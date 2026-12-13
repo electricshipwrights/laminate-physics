@@ -8,6 +8,25 @@ A corpus of eight progressive 3D marine hydrodynamics, boundary-element, reverse
 
 ---
 
+## Shared Physics Standard Library ([`stdlib/`](stdlib/))
+
+All physics corpora share a modular `.lam` standard library imported natively via `import "../stdlib/<module>.lam" ;` (with diamond deduplication and compile-time dead-word tree-shaking in `lam`):
+
+| Module | Scope & Shared Primitives |
+|---|---|
+| [`stdlib/core.lam`](stdlib/core.lam) | Mnemonic zero-SSA routing sigils (`~^`, `^2`, `.\.`, `\~`, `~\~`, `..`, `,,`), higher-order tuple combinators (`pair_*`, `tuple3_*`, `quad_*`), branchless `clamp`/`lerp`/`smooth5`/`harm_mean`, and Float32 `ln_pos`, `softplus_min`, `atan2_f32` |
+| [`stdlib/vec.lam`](stdlib/vec.lam) | 2D vectors & complex phasors (`cis`, `rot2_cw`, `c_mul`, `c_exp`), 3D vector algebra (`v3_add`/`sub`/`scale`/`dot`/`cross`/`lerp`/`brink`), `3×3` tensors (`m3_transpose`, `m3_norm2`), and `SE(3)` quaternion-to-`SO(3)` `quat_to_rt` |
+| [`stdlib/stencil3d.lam`](stdlib/stencil3d.lam) | Zero-copy 3D `shift3d` neighbor-gather combinators (`shift3d_neg`, `pull_nbr_pair`, `pull_nbr6_k`, `pull_nbr6`, `map_nbr6`) |
+| [`stdlib/rootfind.lam`](stdlib/rootfind.lam) | Fixed-iteration differentiable 12-step Pegasus bracketed root-finder (`pegasus_loop`) |
+| [`stdlib/waves.lam`](stdlib/waves.lam) | Linear/Havelock wave dispersion (`wave_disp`, `hollow_transfer`, `seg_phase`, `havelock_mode`) and 2nd-order directional finite-depth Stokes wave kinematics (`wave_eta_cp`, `wave_ch_pr`, `wave_hyp_vel`) |
+| [`stdlib/panels.lam`](stdlib/panels.lam) | 9-point curved-quad Gauss–Legendre quadrature (`quad_gauss9`, `quad_coeffs5`), Froude free-surface reflections, and exact Katz–Plotkin 3D triangle/quad source & doublet potentials (`tri_sd`, `tri_c`, `quad_sd`) |
+| [`stdlib/turbulence.lam`](stdlib/turbulence.lam) | Spalart–Allmaras damping & 3D strain invariants (`sa_chi_fv1`, `sa_eddy_visc`, `strain_s2`, `egorov_fs_damp`) plus Vreman (2004) & WALE (1999) algebraic SGS closures (`vreman_ratio`, `vreman_wale_sgs`) |
+| [`stdlib/lbm.lam`](stdlib/lbm.lam) | 3D `D3Q19` Hermite macroscopic moments, equilibrium, regularized stress reconstruction, zero-copy 19-velocity streaming, link bounce-back, and sponge relaxation (`d3q19_moments`, `d3q19_eq`, `stream_c19_grid`, `bounce_back`, `lerp_c19`) |
+| [`stdlib/vof.lam`](stdlib/vof.lam) | 833:1 air–water mixture EOS (`rho_of`, `mu_of`, `gz_of`), 3D CICSAM / Van Leer TVD face flux (`cicsam_face_flux`), 2-pass Zalesak-MULES FCT limiters (`zalesak_ew_stat`, `zalesak_r_lims`, `zalesak_flux`), and 2nd-order `tvd_lw_face` |
+| [`stdlib/physics.lam`](stdlib/physics.lam) | Umbrella module re-exporting all physics stdlib modules (verified across 8 test entrypoints in [`stdlib/tests.lam`](stdlib/tests.lam)) |
+
+---
+
 ## Physics Corpora Overview
 
 | Directory | `.lam` Specification | Entrypoints | Physical Model & Highlights |
@@ -35,10 +54,10 @@ go install github.com/electricshipwrights/laminate/cmd/lam@latest
 
 *(Alternatively, set `LAM_BIN=/path/to/lam` or place a compiled `lam` binary in the root of this repository.)*
 
-### 2. Verify All Eight Physics Corpora
+### 2. Verify All Eight Physics Corpora (+ `stdlib/`)
 
 ```bash
-# Fast VM + DAG + sigil-naming + static Metal GPU tensor-shape verification across all 47 entrypoints
+# Fast VM + DAG + sigil-naming + static Metal GPU tensor-shape verification across stdlib + all 47 physics entrypoints
 python3 scripts/check_all.py
 
 # Dual-backend verification (VM vs. IEEE-compliant clang -O3 C99)

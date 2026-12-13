@@ -1,0 +1,77 @@
+# === Laminate Physics Standard Library: Core Routing, Tuple Combinators & Float32 Math ===
+
+# --- Zero-cost compile-time routing plies ([plumb]) ---
+: ~^ [ ^ ] \ ~ ;
+: ^2 ~^ ~^ ;
+: ^2\ [ ^2 ] \ ;
+: ~^\ [ ~^ ] \ ;
+: \~ [ ~ ] \ ;
+: ~\~ ~ \~ ;
+: \~~ \~ ~ ;
+: ~\ \ ~ ;
+: \^ [ ^ ] \ ;
+: \^\ \^ \ ;
+: \_ [ _ ] \ ;
+: __ _ _ ;
+: ._ . _ ;
+: .~_ . ~ _ ;
+: .. . . ;
+: ,, , , ;
+: ,,, ,, , ;
+: \. [ . ] \ ;
+: \, [ , ] \ ;
+: .\\ [ . ] \ \ ;
+: \\\ [ \ ] \ \ ;
+: ,,\ [ ,, ] \ ;
+: ..\ [ .. ] \ ;
+: ~, ~ , ;
+: .~ . ~ ;
+: ~. ~ . ;
+: ,^. , ^ . ;
+: .\. \. . \~ ;
+
+# --- Higher-order tuple & array combinators ([comp]) ---
+: pair_map \. ^ \~ i [ i ] \ , ;
+: pair_with ' pair_map ;
+: pair_zip [ .\. ] \ ^ [ ~\~ ] \ i [ i ] \ , ;
+: tuple3_map \. ^ [ pair_map ] ~\ [ i ] \ , ;
+: tuple3_with ' tuple3_map ;
+: tuple3_zip [ .\. ] \ ^ [ ~\~ ] \ pair_zip [ i ] \ , ;
+: quad_map \. ^ [ tuple3_map ] ~\ [ i ] \ , ;
+: quad_with ' quad_map ;
+: curry_map ' map ;
+: zip_pair [ , ] zip ;
+: adj_pairs ^ 0 1 slice ~ 1 0 slice ;
+
+# --- Scalar arithmetic, comparisons & branchless selection ([comp]) ---
+: sq ^ * ;
+: half 0.5 * ;
+: neg -1.0 * ;
+: rsub ~ - ;
+: rdiv ~ / ;
+: complement1 1.0 ~ - ;
+: mul_under [ * ] \ ;
+: fma * + ;
+: pos? 0.0 > ;
+: non_neg 0.0 < not ;
+: bool_f32 1.0 0.0 select ;
+: nonzero ^ 0.0 = 1.0 0.0 select + ;
+: max ^2 > ~\~ select ;
+: min ^2 < ~\~ select ;
+: pos_part 0.0 max ;
+: abs ^ 0.0 < ~ ^ neg ~ select ;
+: clamp [ max ] \ min ;
+: clamp01 0.0 max 1.0 min ;
+: lerp [ ~^ - ] \ * + ;
+: smooth5 clamp01 ^ ^ sq * ~ ^ 6.0 * -15.0 + * 10.0 + * ;
+: harm_mean ^2 * 2.0 * [ + 1e-12 + ] \ rdiv ;
+: make_sum_diff ^2 + ~\~ - , ;
+: reduce_minmax_pairs ^ 0 at [ .\. ,^. > ~. select [ ,^. < ~. select ] \ , ] reduce ;
+
+# --- High-accuracy branchless Float32 log, softplus & 4-quadrant atan2 from sqrt/exp ([comp]) ---
+: atanh_horner ^ sq ^ 0.0769230769 * 0.0909090909 + ~^ * 0.1111111111 + ~^ * 0.1428571429 + ~^ * 0.2 + ~^ * 0.3333333333 + * 1.0 + * ;
+: ln_seed sqrt sqrt sqrt sqrt sqrt ^ 1.0 - ~ 1.0 + / atanh_horner 64.0 * ;
+: ln_pos 1e-20 max ^ ln_seed ~ [ ^ exp ] \ ~ ^2 - 2.0 * [ + ] \ ~ / + ;
+: softplus_u ^ -20.0 max 20.0 min exp 1.0 + ln_pos ~^ -20.0 < ~ 0.0 ~ select ~^ 20.0 > ~\~ select ;
+: softplus_min . [ ~ ~^ - ] \ ^ [ / ] \ ~ softplus_u * + ;
+: atan2_f32 ^2 sq ~ sq + 1e-30 + sqrt ~^ abs + [ ~^ ] \ ^2 sq ~ sq + sqrt + / ^ sq ^ 0.068055 * -0.090605 + ~^ * 0.111103 + ~^ * -0.14285705 + ~^ * 0.19999999 + ~^ * -0.3333333333 + * 1.0 + * 4.0 * [ 0.0 < ] \ [ [ 0.0 < -3.1415926536 3.1415926536 select ] \ ] \ \~ ^ [ - ] \ select ;

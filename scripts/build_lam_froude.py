@@ -26,131 +26,24 @@ LF_DIR = os.path.join(ROOT, "lam_froude")
 
 PRIMAL_SRC = """# === Laminate Froude-Blended Morino 4-Image Katz-Plotkin Body & Wake Corpus ===
 # Pure point-free static-control corpus (100% differentiable via `./lam grad`).
-
-# --- Zero-cost compile-time routing plies ([plumb]) ---
-: ~^ [ ^ ] \\ ~ ;
-: ^2 ~^ ~^ ;
-: \\~ [ ~ ] \\ ;
-: ~\\~ ~ \\~ ;
-: \\~~ \\~ ~ ;
-: ~\\ \\ ~ ;
-: ._ . _ ;
-: .~_ . ~ _ ;
-: \\. [ . ] \\ ;
-: \\, [ , ] \\ ;
-: ~, ~ , ;
-: ,, , , ;
-: .. . . ;
-: ~1 \\. . \\~ ;
-: ~2 \\ , ;
-
-# --- Tuple & 3D vector algebra ([comp]) ---
-: pair_map \\. ^ \\~ i [ i ] ~2 ;
-: pair_with ' pair_map ;
-: pair_zip [ ~1 ] \\ ^ [ ~\\~ ] \\ i [ i ] ~2 ;
-: tuple3_map \\. ^ [ pair_map ] ~\\ [ i ] ~2 ;
-: tuple3_with ' tuple3_map ;
-: tuple3_zip [ ~1 ] \\ ^ [ ~\\~ ] \\ pair_zip [ i ] ~2 ;
-: quad_map \\. ^ [ tuple3_map ] ~\\ [ i ] ~2 ;
-: quad_with ' quad_map ;
-
-: sq ^ * ;
-: neg -1.0 * ;
-: abs_f ^ 0.0 < ~ ^ neg ~ select ;
-: max_f ^2 > ~\\~ select ;
-: min_f ^2 < ~\\~ select ;
-: clamp01 0.0 max_f 1.0 min_f ;
-: smooth5 clamp01 ^ ^ sq * ~ ^ 6.0 * -15.0 + * 10.0 + * ;
-
-# High-accuracy branchless Float32 natural log, softplus, & 4-quadrant atan2 from sqrt
-: atanh_horner ^ sq ^ 0.0769230769 * 0.0909090909 + ~^ * 0.1111111111 + ~^ * 0.1428571429 + ~^ * 0.2 + ~^ * 0.3333333333 + * 1.0 + * ;
-: ln_seed sqrt sqrt sqrt sqrt sqrt ^ 1.0 - ~ 1.0 + / atanh_horner 64.0 * ;
-: ln_pos 1e-20 max_f ^ ln_seed ~ [ ^ exp ] \\ ~ ^2 - 2.0 * [ + ] \\ ~ / + ;
-: softplus_u ^ -20.0 max_f 20.0 min_f exp 1.0 + ln_pos ~^ -20.0 < ~ 0.0 ~ select ~^ 20.0 > ~\\~ select ;
-: softplus_min . [ ~ ~^ - ] \\ ^ [ / ] \\ ~ softplus_u * + ;
-
-: atan2_f32 ^2 sq ~ sq + 1e-30 + sqrt ~^ abs_f + [ ~^ ] \\ ^2 sq ~ sq + sqrt + / ^ sq ^ 0.068055 * -0.090605 + ~^ * 0.111103 + ~^ * -0.14285705 + ~^ * 0.19999999 + ~^ * -0.3333333333 + * 1.0 + * 4.0 * [ 0.0 < ] \\ [ [ 0.0 < -3.1415926536 3.1415926536 select ] \\ ] \\ \\~ ^ [ - ] \\ select ;
-
-: bc_add [ + ] pair_zip ;
-: bc_scale [ * ] pair_with ;
-: v3_add [ + ] tuple3_zip ;
-: v3_sub [ - ] tuple3_zip ;
-: v3_scale [ * ] tuple3_with ;
-: v3_div [ / ] tuple3_with ;
-: v3_sum .. + + ;
-: v3_dot [ * ] tuple3_zip v3_sum ;
-: v3_norm2 ^ v3_dot ;
-: ~3 .. \\~~ ,, ;
-: ~4 .. ~\\~ ,, ;
-: v3_cross ^2 [ ~3 ] \\ ~4 [ * ] tuple3_zip [ [ ~4 ] \\ ~3 [ * ] tuple3_zip ] \\ ~ v3_sub ;
-
-# Mirror reflections preserving outward panel winding (swapping p1 <-> p3 on single reflection)
-: v3_ref_y .. [ neg ] \\ ,, ;
-: v3_neg_z .. neg ,, ;
-: v3_ref_z [ .. ] \\ ~ - ,, ;
-: ~5 .. . ~ \\~~ ,, , ;
-: quad_ref_y [ v3_ref_y ] quad_map ~5 ;
-: quad_ref_z [ v3_ref_z ] quad_with ~5 ;
-
-: panel_ref_y . [ quad_ref_y ] \\ .. [ [ v3_ref_y ] \\ v3_ref_y ] \\ ,, , ;
-: panel_ref_z [ . ] \\ ^ [ \\~ quad_ref_z ~ ] \\ [ .. ] \\ [ [ v3_neg_z ] \\ ] \\ ~ [ \\~ v3_ref_z ~ ] \\ ,, , ;
-
-# --- Froude-Blended Hull & Submerged Component Image Weights ---
-: froude_w_from_fr2 ^ 1.0 ~ - ~ 1.0 + / ;
-: comp_depth [ . ~ ^ 1e-12 > [ ^ 1e-12 > ~ 1.0 select / ] \\ ] \\ \\~ ~ - 0.05 select 0.05 0.001 , softplus_min ;
-: comp_w . [ comp_depth ] \\ ~ / froude_w_from_fr2 ;
-
-# --- Exact Katz-Plotkin Triangle Source & Doublet Potential ---
-: u_and_r v3_sub ^ v3_norm2 1e-24 + sqrt , ;
-: tri_make_vr [ ~ u_and_r ] ' tuple3_map ;
-: tri_normal .. [ ~^ ] \\ ~ v3_sub [ ~ v3_sub ] \\ v3_cross ^ v3_norm2 ^ 1e-26 > ~ ~^ ~ 1.0 select sqrt \\~ v3_div ;
-: rot_dot .. _ v3_dot ;
-: pick_rot ^2 [ rot_dot ] \\ rot_dot < ~\\~ select ;
-: tri_den_u ^ [ ^ ~3 pick_rot ] \\ ~4 pick_rot .. [ v3_add ^ 0.5 v3_scale ] \\ v3_add v3_dot ;
-: tri_omega [ . v3_div ] tuple3_map ^ .. v3_cross v3_dot ~ tri_den_u ^2 sq ~ sq + 1e-26 > [ atan2_f32 2.0 * ] \\ ~ 0.0 select ;
-: tri_uz_om ^ [ .~_ ] tuple3_map [ ^ tri_omega ~ ._ ._ ] \\ [ \\~ v3_dot ] \\ ;
-
-: edge_unpack_vr . \\. . \\~ ^2 * [ + ] \\ ~ , [ ^2 v3_sub [ , ] \\ ~ ] \\ ~\\~ ;
-: edge_len_hat ^ v3_norm2 ^ 1e-24 > [ ^ 1e-24 > ~ 1.0 select sqrt ] \\ [ ^ [ v3_div ] \\ ] \\ ;
-: u12_stats ^ . v3_cross v3_norm2 ~ . v3_dot ;
-: edge_rp [ u12_stats ] \\ ~ ^ 0.0 < [ ^2 + [ - 1e-24 max_f / ] \\ ] \\ ~\\~ select ;
-: edge_log_lagrange [ \\. + 1e-14 max_f ] \\ ~ [ ~ edge_rp 2.0 * ] \\ ^ [ / 1e-14 max_f ] \\ ~ / ln_pos ;
-: tri_edge_eval . [ ~ ] \\ [ [ v3_cross ] \\ ] \\ ~ [ v3_dot ] \\ * ;
-: tri_edge [ edge_unpack_vr ] \\ . [ [ v3_sub ] ' pair_map ^ ._ ] \\ , [ [ edge_len_hat ] \\ ~ [ [ [ ~ ] \\ ] \\ edge_log_lagrange ] \\ ] \\ ~ [ tri_edge_eval ] \\ ~ 0.0 select ;
-: tri_edges_sum [ [ , ] tuple3_zip ^ ~3 [ , ] tuple3_zip ] \\ [ tri_edge ] ' tuple3_map v3_sum ;
-
-: tri_finish \\~ [ . ~ ] \\ ~ 0.0 select ^ [ * - -0.07957747154594767 * ] \\ 0.07957747154594767 * , ;
-: tri_core [ ^2 ._ tri_make_vr [ ^ .~_ ] \\ tri_uz_om [ , ] \\ [ ~ ] \\ ~ [ [ ~ ] \\ ] \\ tri_edges_sum ] \\ tri_finish ;
-: tri_sd [ ~ [ ^ tri_normal ] \\ ~ , [ ~ ] \\ ] \\ tri_core 0.0 0.0 , select ;
-: tri_c [ ^ tri_normal _ ] \\ ~ [ tri_make_vr tri_omega 0.07957747154594767 * ] \\ ~ 0.0 select ;
-
-# --- Quad Source & Doublet (2-Triangle Near-Field + Smoothstep5 Monopole/Dipole Far-Field) ---
-: ~6 .. ^ ._ [ ~ ] \\ , [ ~^ ~, ] \\ \\~ , ~, ;
-: quad_near ^ [ \\~ , [ ~6 ] \\ ] \\ [ [ . [ ~ ] \\ tri_sd ] ' pair_map . bc_add ] \\ [ . ] \\ ~ -0.5 select , ;
-
-: diff_rsq_ndot [ v3_sub ^ v3_norm2 ] \\ \\~ v3_dot ;
-: r_terms ^ 1e-24 + sqrt ^ [ * 1e-24 + ] \\ ;
-: quad_far .. [ diff_rsq_ndot ] \\ [ [ r_terms ~ ] \\ ] \\ [ ~ / ] \\ . 1e-12 max_f [ 0.07957747154594767 * ^ [ * ] \\ ~ [ ~^ neg / ] \\ , ] \\ \\~ / ~ ;
-: lerp_bc ^ 1.0 ~ - [ bc_scale ] \\ \\~ bc_scale bc_add ;
-: quad_sd [ . [ ~^ ] \\ quad_far ~ -4.5 + 0.5 * smooth5 ] \\ ^ [ ~ 0.0 select ] \\ [ , ] \\ [ ~\\~ ] \\ quad_near ~ . lerp_bc ;
+import "../stdlib/panels.lam" ;
 
 # --- 4-Image Froude-Blended Body Panel Interaction ---
 : quad_1img true quad_sd ;
-: sym_quad_sum [ ^2 ] \\ . [ ~ ] \\ [ [ ~ ] \\ ] \\ quad_sd [ [ panel_ref_y quad_1img ] \\ ~ 0.0 0.0 , select ] \\ bc_add ;
-: z_quad_sum [ . ] \\ . ~ [ ~ ] \\ [ [ panel_ref_z ] \\ ] \\ ~ [ true , sym_quad_sum ] \\ bc_scale ;
+: sym_quad_sum [ ^2 ] \\ . [ ~ ] \\ [ [ ~ ] \\ ] \\ quad_sd [ [ panel_ref_y quad_1img ] \\ ~ 0.0 0.0 , select ] \\ c_add ;
+: z_quad_sum [ . ] \\ . ~ [ ~ ] \\ [ [ panel_ref_z ] \\ ] \\ ~ [ true , sym_quad_sum ] \\ c_scale ;
 : ~7 .. . [ ~^ ] \\ , , [ ~ , ] \\ ;
-: body_4img [ ^2 ._ ] \\ ~7 [ sym_quad_sum ] \\ [ ~\\~ ] \\ . [ ~\\~ ] \\ z_quad_sum 0.0 0.0 , select bc_add ;
+: body_4img [ ^2 ._ ] \\ ~7 [ sym_quad_sum ] \\ [ ~\\~ ] \\ . [ ~\\~ ] \\ z_quad_sum 0.0 0.0 , select c_add ;
 
 # --- 4-Image Wake Quad Doublet + Downstream Vortex-Core Regularization ---
-: wake_c_exact ~6 ~ [ tri_c ] ' pair_map . + ;
-: wake_te_info .. . ~ _ , ^2 [ ._ ] \\ ~ [ ~ ._ - abs_f ] ' pair_map . < ^ [ ~ . select ] \\ -1.0 1.0 select ;
+: wake_c_exact ..^._~ ~ [ tri_c ] ' pair_map . + ;
+: wake_te_info .. . ~ _ , ^2 [ ._ ] \\ ~ [ ~ ._ - abs ] ' pair_map . < ^ [ ~ . select ] \\ -1.0 1.0 select ;
 : wake_dx_ax . v3_add 0.5 v3_scale ^ ._ ~ v3_norm2 1e-24 + sqrt ~^ ~ / 1.0 + 0.5 * ;
 : yz_cross . . ~ , [ * ] pair_zip . - ;
-: yz_dot . [ * ] pair_zip . + ;
-: yz_ds . [ - ] pair_zip . sq ~ sq + 1e-24 + sqrt ;
-: yz_cross_dot_ds ^ yz_ds [ ^ yz_cross ~ yz_dot , ] \\ ;
+: yz_ds . c_sub v2_norm2 1e-24 + sqrt ;
+: yz_cross_dot_ds ^ yz_ds [ ^ yz_cross ~ . v2_dot , ] \\ ;
 : wake_atan [ . ] \\ 0.10 * sq + ^2 sq ~ sq + 1e-26 > [ atan2_f32 ] \\ ~ 0.0 select ;
-: wake_reg_eval [ ^ wake_dx_ax , ~ [ .~_ ] pair_map yz_cross_dot_ds ] \\ . [ ^ 0.0 > [ ~ ] \\ ~\\~ select 0.01 max_f ] \\ [ ^ [ wake_atan ] \\ ] \\ \\~ * 0.15915494309189535 * [ [ . ] \\ ] \\ [ ~ ] \\ * [ / -0.8 + 1.8 / smooth5 ] \\ ;
+: wake_reg_eval [ ^ wake_dx_ax , ~ [ .~_ ] pair_map yz_cross_dot_ds ] \\ . [ ^ 0.0 > [ ~ ] \\ ~\\~ select 0.01 max ] \\ [ ^ [ wake_atan ] \\ ] \\ \\~ * 0.15915494309189535 * [ [ . ] \\ ] \\ [ ~ ] \\ * [ / -0.8 + 1.8 / smooth5 ] \\ ;
 : lerp_f [ ^ 1.0 ~ - ~ [ * ] \\ ] \\ * + ;
 : wake_1img . [ ^2 wake_c_exact ] \\ \\~ [ wake_te_info ] \\ ~ , [ , ] \\ [ [ ~ ] \\ ] \\ [ ~ [ ~ v3_sub ] ' pair_map ] \\ wake_reg_eval lerp_f ;
 
@@ -163,7 +56,7 @@ PRIMAL_SRC = """# === Laminate Froude-Blended Morino 4-Image Katz-Plotkin Body &
 
 # --- Batched Row Assembly Helpers ---
 : make_body_ctx [ . . \\~ = not ] \\ , ;
-: eval_body_col [ . ] \\ ~ [ [ . ~ ] \\ . [ , ] \\ make_body_ctx \\~ body_4img ] \\ [ * ] pair_zip . + ;
+: eval_body_col [ . ] \\ ~ [ [ . ~ ] \\ . [ , ] \\ make_body_ctx \\~ body_4img ] \\ v2_dot ;
 : eval_wake_col [ . ] \\ ~ [ . [ ~ ] \\ wake_4img ] \\ * ;
 : ~9 [ ^ ._ ] \\ ^ [ , ] \\ \\~ , ;
 """
@@ -305,36 +198,40 @@ def main():
     ]
 
     synthesized_lines = []
-    for word, name, in_sh, act, keep_p, split in grad_jobs:
-        tmp_path = "/tmp/froude_grad_tmp.lam"
-        with open(tmp_path, "w") as f:
-            f.write(PRIMAL_SRC)
-        cmd = [
-            LAM_BIN, "grad",
-            "-corpus", tmp_path,
-            "-word", word,
-            "-name", name,
-            "-in", in_sh,
-            "-active", act,
-            "-write",
-        ]
-        if keep_p:
-            cmd.append("-keep-primal")
-        if split:
-            cmd.append("-split")
-        out = run(cmd)
-        print(out.strip())
-        with open(tmp_path) as f:
-            extra = f.read()[len(PRIMAL_SRC):]
-        for line in extra.splitlines():
-            s = line.strip()
-            if s.startswith(": "):
-                parts = s[2:-2].strip().split()
-                wname, toks = parts[0], parts[1:]
-                # Skip unused combined _vjp when -split is used
-                if split and wname == name:
-                    continue
-                synthesized_lines.append((wname, toks))
+    tmp_path = os.path.join(LF_DIR, ".froude_grad_tmp.lam")
+    try:
+        for word, name, in_sh, act, keep_p, split in grad_jobs:
+            with open(tmp_path, "w") as f:
+                f.write(PRIMAL_SRC)
+            cmd = [
+                LAM_BIN, "grad",
+                "-corpus", tmp_path,
+                "-word", word,
+                "-name", name,
+                "-in", in_sh,
+                "-active", act,
+                "-write",
+            ]
+            if keep_p:
+                cmd.append("-keep-primal")
+            if split:
+                cmd.append("-split")
+            out = run(cmd)
+            print(out.strip())
+            with open(tmp_path) as f:
+                extra = f.read()[len(PRIMAL_SRC):]
+            for line in extra.splitlines():
+                s = line.strip()
+                if s.startswith(": "):
+                    parts = s[2:-2].strip().split()
+                    wname, toks = parts[0], parts[1:]
+                    # Skip unused combined _vjp when -split is used
+                    if split and wname == name:
+                        continue
+                    synthesized_lines.append((wname, toks))
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
 
     compressed = compress_ad_defs(synthesized_lines, max_rounds=40)
 
@@ -364,10 +261,14 @@ def main():
             f.write(f": {nm} {' '.join(tks)} ;\n")
         f.write(wrappers)
 
-    print(run([sys.executable, os.path.join(ROOT, "scripts", "gen_froude_problems.py")]).strip())
+    if "--regen-problems" in sys.argv:
+        print(run([sys.executable, os.path.join(ROOT, "scripts", "gen_froude_problems.py")]).strip())
     probs_path = os.path.join(LF_DIR, "problems.json")
     print(run([LAM_BIN, "check", "-corpus", corpus_path, "-problems", probs_path, "-all", "-backend", "vm"]).strip())
     print(run([LAM_BIN, "stats", "-corpus", corpus_path, "-problems", probs_path]).strip())
+
+    if "--skip-compile" in sys.argv:
+        return
 
     compile_targets = [
         ("f2_katz_plotkin_4img", "/tmp/lam_froude_f2"),

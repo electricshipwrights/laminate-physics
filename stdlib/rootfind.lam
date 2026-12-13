@@ -1,0 +1,8 @@
+# === Laminate Physics Standard Library: Fixed-Iteration Differentiable Pegasus Root-Finding ===
+import "core.lam" ;
+
+# Bracketed 12-step Pegasus superlinear root-finder (state: (iters_left, ((a, fa), (b, fb))))
+: pegasus_next [ . . 1 - ~ \~ \^ ~ \^ ~ .\. [ [ ^ \~ - ] \ ] \ ,^. * pos? ~. ^ \~ rsub nonzero / 0.5 ~ select * + ] ~\ ;
+: pegasus_finish [ .~_ ~ ^ .~_ \~ ,^. * pos? [ ^ . + nonzero ~ .~_ ~ / ] \ [ ~ [ \. * , ] \ ] ~\ \~ select ] \^\ \~ ~ ,, ;
+: pegasus_step [ _ ] \ pegasus_next ;
+: pegasus_loop [ [ 12 ,, ] \ ] \ ' [ 12 iota ~ ] \ reduce .~_ ._ ._ ;

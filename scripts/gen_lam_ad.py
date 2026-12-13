@@ -229,98 +229,32 @@ def fd_mesh_grad(quads, p_metas, wakes, wave_params, sig_weights, eps=1e-6):
 # =============================================================================
 
 PRIMAL_SRC = r"""# === Laminate 3D Kochin Mesh-to-Wave-Drag Primal + Auto-Differentiated Adjoint Corpus ===
-: ~^ [ ^ ] \ ~ ;
-: \~ [ ~ ] \ ;
-: ~\~ ~ \~ ;
-: \~~ \~ ~ ;
-: ~\ \ ~ ;
-: ^2 ~^ ~^ ;
-: ._ . _ ;
-: .~_ . ~ _ ;
-: \. [ . ] \ ;
-: \, [ , ] \ ;
-: muld [ * ] \ ;
-: ~, ~ , ;
-: ,, , , ;
-: ,,\ [ ,, ] \ ;
-: .. . . ;
-: ..\ [ .. ] \ ;
-: ~1 \. . \~ ;
-: ~2 \ , ;
-: pair_map \. ^ \~ i [ i ] ~2 ;
-: pair_with ' pair_map ;
-: ~\~\ [ ~\~ ] \ ;
-: pair_zip [ ~1 ] \ ^ ~\~\ i [ i ] ~2 ;
-: c_add [ + ] pair_zip ;
-: v3_add ~1 c_add [ + ] ~2 ;
-: c_scale [ * ] pair_with ;
-: v3_scale \. ^ \~ c_scale muld , ;
-: sq ^ * ;
-: sum_sq2 sq ~ sq + ;
-: v3_norm2 .. sum_sq2 ~ sq + ;
-: v3_sub -1.0 v3_scale v3_add ;
-: v3_det_yz [ .~_ ] \ .~_ ~1 ~\~ * muld - ;
-: v3_cross_step ^2 v3_det_yz ~\~ [ .. \~ ~, , ] \ .. \~ ~, , ;
-: v3_cross v3_cross_step v3_cross_step v3_det_yz ,, ;
-: v3_fma2 [ \. v3_scale v3_add ] pair_with ;
-: v3_sum_diff . ^2 v3_add ~\~ ~ v3_sub , ;
-: cis ^ cos ~ sin , ;
-: .\\ [ . ] \ \ ;
-: c_exp [ exp ] .\\ cis ~ c_scale ;
-: c_mul ^2 ~1 * muld - ~\~ ~1 ~\~ * muld + , ;
-: cp_add [ c_add ] pair_zip ;
-: sum_cp [ [ 0.0 ^ , ^ , ] \ ] \ ' reduce ;
-: pair_diff . ~ [ - ] pair_zip ;
-: pmul_sum_diff [ * ] pair_zip . ^2 + ~\~ - , ;
-: max ^2 > ~\~ select ;
-: sym_fold ~^ . c_add ^ , \~~ select ;
-: hollow_transfer * 0.5 * ^ -1.0 * ~ ^ sq ^ 0.04 < ~ ^ -1.0 15120.0 / * 1.0 280.0 / + ~^ * -0.1 + * 1.0 + \~ [ ^ ^ cis . ~\~ * - 3.0 * ~ ^ sq * [ ~^ ] \ 1.0 ~ select / ] ~\ select ~, ;
-: seg_phase \, [ ~1 ~1 * muld , muld , ] pair_with 1.0 -1.0 , ~ [ ~ [ ..\ ~ [ * + -1.0 * ] \ ~, ] pair_with ^ pair_diff [ ^ . c_add 0.5 c_scale c_exp ~ [ c_exp ] pair_map pair_diff ] \ ^ [ . -1.0 * , c_mul ] \ . sum_sq2 ^ 0.0001 < ^ \~~ 1.0 ~ select \~ [ / ] pair_with \~ select ] pair_with ;
-: wave_disp ~^ sq ~^ + ~ sqrt \~~ , ~^ sqrt c_scale ^2 . _ / \~~ ;
-: curry_map ' map ;
+import "../stdlib/waves.lam" ;
+import "../stdlib/panels.lam" ;
 
 # 1. Single 3D quad -> (coeffs5, quad9) where quad is active (12 floats) and (p_meta, (gl_grid, surface_z)) is ctx:
-: quad_quad9
-  [ [ .. \, . ~, , [ v3_sum_diff ] pair_map . ~1 , \, , [ v3_sum_diff [ 0.25 v3_scale ] pair_map ] pair_map ] ~\ ] .\\
-  [ [ [ .. ~\~ ] \ ^ [ .~_ ] pair_map ~\~ ~ v3_fma2 ^ .~_ [ ~, ~ v3_fma2 ] \ \. v3_cross_step v3_cross_step v3_det_yz sum_sq2 ~ sq + 1e-30 + sqrt \~~ * , ] curry_map ] \
-  [ ^ 0.0 [ .~_ + ] reduce 1e-20 max ] \ ~,
-  [ ~1 / [ ..\ - 0.0 ^2 < ~\~ select ] ~2 ,, ] curry_map ;
-
-: quad_coeffs5
-  [ .. . [ ~ ] \ ~ v3_sub [ ~ v3_sub ] \ v3_cross ^ v3_norm2 1e-24 + sqrt 0.5 * ] \
-  . [ . ~ [ * ] \ [ ~^ ._ ] \ 0.5 * * + ] \
-  \~ . [ 0.5 * v3_scale .. ] \
-  , , , , ;
-
 : panel_prep
-  . [ ~^ ] \ [ [ quad_coeffs5 ] \ ] \ quad_quad9 , ;
+  . [ ~^ ] \ [ [ quad_coeffs5 ] \ ] \ quad_gauss9 , ;
 
 # 2. Single (body_panel, mode_ctx) -> ((dp_re, dp_im), (dm_re, dm_im))
 : panel_c_and_qctx
   [ .. . [ , ] \ . ] \
   . [ ~ ] \ [ 0.5 > ] \ 1.0 0.0 , select .
   [ ~ .. [ , ] \ ] \
-  , ^2 , [ . _ ] \
+  , ^2 , [ ._ ] \
   [ [ ~ ] \ [ [ ~ ] \ ] \ [ ~ ] \ * [ [ pmul_sum_diff ] \ ] \ [ ~ ] \ [ [ * ] \ ] \ [ ~ ] \ - [ ~, ] pair_with ] \ ;
-
-: zero_c  0.0 ^ , ;
-: zero_cp zero_c ^ , ;
 
 : quad9_mode_sum
   [ zero_cp ] \ [
-    [ .. [ , ] \ , ] \ ~1
+    [ .. [ , ] \ , ] \ .\.
     [ [ [ * ] pair_zip ] \ ] \
-    ~1 [ [ * ^ -45.0 > ~ exp 0.0 select ] \ * ] \
+    .\. [ [ * ^ -45.0 > ~ exp 0.0 select ] \ * ] \
     ~ [ [ . ] \ ~ [ - ] \ ^2 + ~\~ - , -1.0 c_scale ] \
     [ [ cis ] \ c_scale ] pair_with cp_add
   ] ' reduce ;
 
 : panel_mode
   [ . ] \ \~ panel_c_and_qctx [ ~ ] \ quad9_mode_sum [ c_mul ] pair_zip ;
-
-# 3. Single mode Havelock wave-resistance term: ((bp, bm), (pref_lam_w, y_sym)) -> r_wave_m
-: havelock_mode
-  . \~ sym_fold [ . sum_sq2 ] pair_map . + 0.5 * * ;
 """
 
 
@@ -443,27 +377,26 @@ def main():
 
         # Append GPU-parallel forward+mode-adjoint & 256-panel vertex-adjoint entrypoints!
         CLEAN_ENTRYPOINTS = r"""
-: zero_v3 0.0 ^ ^ ,, ;
 : zero_coeffs5 0.0 ^ ^ ^ ^ , , , , ;
-: add_quadpt4 ~1 [ [ + ] \ ] \ v3_add , ;
-: add_coeffs5 ~1 [ [ + ] \ ] \ add_quadpt4 , ;
-: add_body_panel ~1 [ [ add_coeffs5 ] \ ] \ [ add_quadpt4 ] zip , ;
+: add_quadpt4 .\. [ [ + ] \ ] \ v3_add , ;
+: add_coeffs5 .\. [ [ + ] \ ] \ add_quadpt4 , ;
+: add_body_panel .\. [ [ add_coeffs5 ] \ ] \ [ add_quadpt4 ] zip , ;
 
 : prep_all_panels
   [ \. , panel_prep ] curry_map ;
 
 : kochin_mode_with_ctx
   ~ [ .. \~ . ~ ] \ ~ wave_disp \~ ~^ . ~ /
-  [ \. ,, ] \ \~~ , [ ^ ] ~2 ~\~
-  \. ^ ._ \~~ hollow_transfer \~ . muld ,,
+  [ \. ,, ] \ \~~ , [ ^ ] \ , ~\~
+  \. ^ ._ \~~ hollow_transfer \~ . mul_under ,,
   ^ [
     \~ [ panel_mode cp_add ] sum_cp
     ~ ^ .~_ .~_ [
-      [ ..\ . \~ [ * ] pair_zip ^ . -1.0 ~ muld ,,
+      [ ..\ . \~ [ * ] pair_zip ^ . -1.0 ~ mul_under ,,
         [ ^ .~_ .~_ [ [ ~^ .~_ .~_ ~^ .~_ .~_ max ] ~\ ] \ * -45.0 >
           [ seg_phase ] \ ] \ \~ [ c_mul ] pair_zip [ ~^ ] \ cp_add \~~ select
       ] ' reduce
-    ] ~2
+    ] \ ,
   ] \ ;
 
 : build_ad1_ctx
@@ -471,7 +404,7 @@ def main():
   .. \, \~ , \, ,,\ , ;
 
 : eval_one_mode_adj
-  ~1 [ [ kochin_mode_with_ctx ] \ ] \
+  .\. [ [ kochin_mode_with_ctx ] \ ] \
   . [ * ] \
   [ ~ [ \. * ] \ ~ ] \
   , ~ [ 1.0 havelock_mode_vjp ] \

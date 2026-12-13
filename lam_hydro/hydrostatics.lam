@@ -1,45 +1,50 @@
-# === Dictionary ===
-: \~ [ ~ ] \ ;
-: \. [ . ] \ ;
-: \^ [ ^ ] \ ;
-: mul-under [ * ] \ ;
-: \, [ , ] \ ;
-: \^\ \^ \ ;
-: ,^. , ^ . ;
+# === Laminate 3D Hull Cross-Section & 2-DOF Free-Trim Hydrostatics Corpus ===
+import "../stdlib/vec.lam" ;
+import "../stdlib/rootfind.lam" ;
+
+# --- Local tuple-head scaling & submerged polygon clipping plies ---
 : .\~ . \~ ;
-: ~1 \. .\~ ;
-: add-pair [ + ] \ , ;
-: scale-head \^ . mul-under \~ ;
-: ._ . _ ;
-: .~_ . ~ _ ;
-: ,, , , ;
-: ~. ~ . ;
-: reduce-minmax ^ 0 at [ ~1 ,^. > ~. select [ ,^. < ~. select ] \ , ] reduce ;
-: cross \. . ~ \~ * mul-under - ;
-: unit-vec ^ cos ~ sin , ;
-: ~\ \ ~ ;
-: rot-cw ,^. ~1 * mul-under + [ . ~ cross ] ~\ , ;
-: vadd3 ~1 ~1 + add-pair add-pair ;
-: nonzero ^ 0.0 = 1.0 0.0 select + ;
-: zero3 0.0 ^ ^ ,, ;
-: ~, ~ , ;
-: pos? 0.0 > ;
-: rev-sub ~ - ;
-: adj-pairs ^ 0 1 slice ~ 1 0 slice ;
-: x-intercept ,^. .~_ [ .~_ ] ~\ - nonzero [ ^ . cross ] \ / ;
+: scale-head \^ . mul_under \~ ;
+: x-intercept ,^. .~_ [ .~_ ] ~\ - nonzero [ ^ . v2_cross ] \ / ;
 : clamp-pt [ ^ .~_ pos? ] \ \~ ~ select ;
-: section-hydro [ ~ unit-vec ~, [ . [ rot-cw . ] \ - , ] ' map ^ 1 rotate [ x-intercept 0.0 , \. ^ [ clamp-pt ] ~\ [ clamp-pt ] \ ,^. ~1 + add-pair [ . cross ] \ \^ scale-head * ,, ] zip zero3 [ vadd3 ] reduce ] \^\ ~. [ 0.5 * ^ mul-under ~ ] \ . [ 6.0 / ] \ 6.0 / \~ + , ,^. _ pos? ~ zero3 select ;
-: pitched-hull-hydro ~ unit-vec [ ,, [ [ . \^ ~ ] \ .\~ .\~ . ~ [ * - ] \ / section-hydro . [ ,^. * \. ] \ ,, , ] ' map adj-pairs [ ~1 ~1 vadd3 add-pair [ rev-sub 0.5 * ] \ scale-head scale-head scale-head * ,, , ] zip 0.0 zero3 , [ ~1 vadd3 add-pair ] reduce . [ ^ nonzero 1.0 ~ / ] \ scale-head scale-head * ,, ] \^\ . 0.0 rev-sub , [ . .\~ , ] \ rot-cw .\~ , , ,^. _ pos? ~ 0.0 zero3 , select ;
+
+# --- 2D Green's theorem section area/moments & 3D trapezoidal station integration ---
+: section-hydro
+  [ ~ cis ~, [ . [ rot2_cw . ] \ - , ] ' map ^ 1 rotate
+    [ x-intercept 0.0 , \. ^ [ clamp-pt ] ~\ [ clamp-pt ] \ ,^. c_add [ . v2_cross ] \ \^ scale-head * ,, ] zip
+    zero_v3 [ v3_add ] reduce ] \^\
+  ~. [ 0.5 * ^ mul_under ~ ] \ . [ 6.0 / ] \ 6.0 / \~ + , ,^. _ pos? ~ zero_v3 select ;
+
+: pitched-hull-hydro
+  ~ cis
+  [ ,, [ [ . \^ ~ ] \ .\~ .\~ . ~ [ * - ] \ / section-hydro . [ ,^. * \. ] \ ,, , ] ' map
+    adj_pairs [ .\. .\. v3_add [ + ] \ , [ rsub 0.5 * ] \ scale-head scale-head scale-head * ,, , ] zip
+    0.0 zero_v3 , [ .\. v3_add [ + ] \ , ] reduce . [ ^ nonzero 1.0 ~ / ] \ scale-head scale-head * ,, ] \^\
+  . 0.0 rsub , [ . .\~ , ] \ rot2_cw .\~ , , ,^. _ pos? ~ 0.0 zero_v3 , select ;
+
 : packed-hull-hydro [ . \. ] \ pitched-hull-hydro ;
-: pegasus-next [ . . 1 - ~ \~ \^ ~ \^ ~ ~1 [ [ ^ \~ - ] \ ] \ ,^. * pos? ~. ^ \~ rev-sub nonzero / 0.5 ~ select * + ] ~\ ;
-: pegasus-finish [ .~_ ~ ^ .~_ \~ ,^. * pos? [ ^ . + nonzero ~ .~_ ~ / ] \ [ ~ [ \. * , ] \ ] ~\ \~ select ] \^\ \~ ~ ,, ;
-: pegasus-step [ _ ] \ pegasus-next ;
-: pegasus-loop [ [ 12 ,, ] \ ] \ ' [ 12 iota ~ ] \ reduce .~_ ._ ._ ;
+
+# --- Nested 12-step Pegasus 1-DOF sinkage & 2-DOF sinkage + free-trim equilibrium ---
 : eval-vol-err [ ~. [ ~ packed-hull-hydro ._ ] \ - ] \^\ ~, ;
-: pitched-eq-zwl [ \, , [ . \. unit-vec [ unit-vec ] \ , [ \. . [ [ ~ cross ^ , ] ' map reduce-minmax ] \ \~ .\~ * [ ~ scale-head * , ] \ ^ , ~1 + add-pair ] ' map reduce-minmax ] \^\ ] \ , \. [ .~_ 0.0 rev-sub ] \^\ [ \~ , ~ ] \ [ ~ eval-vol-err ] \^\ [ pegasus-step eval-vol-err pegasus-finish ] pegasus-loop ;
+
+: pitched-eq-zwl
+  [ \, ,
+    [ . \. cis [ cis ] \ ,
+      [ \. . [ [ ~ v2_cross ^ , ] ' map reduce_minmax_pairs ] \ \~ .\~ * [ ~ scale-head * , ] \ ^ , c_add ] ' map
+      reduce_minmax_pairs ] \^\ ] \ , \.
+  [ .~_ 0.0 rsub ] \^\ [ \~ , ~ ] \
+  [ ~ eval-vol-err ] \^\
+  [ pegasus_step eval-vol-err pegasus_finish ] pegasus_loop ;
+
 : eval-2dof ~. \~ [ ,^. \. ] \ pitched-eq-zwl [ packed-hull-hydro .~_ . ._ , ] \^\ ~, ;
-: eval-theta-err [ ~. [ ~ [ eval-2dof .~_ ._ ] \^\ ] ~\ unit-vec . ~, cross - ] \^\ ~, ;
-: batch-2dof-eq [ \, ~ \, , ] ~\ [ [ ^ unit-vec ] \ . . [ \~ ] \ \~ ~ scale-head * , . \, [ [ . \~ \, , ] \ ] \ \, \^ , ~ [ -0.6 eval-theta-err ] \^\ [ 0.6 eval-theta-err ] \^\ [ pegasus-step eval-theta-err pegasus-finish ] pegasus-loop \. [ [ ._ ] \ ] \ [ \~ eval-2dof ] \^\ [ . .~_ \~ rev-sub ] ~\ ,, ] ' map ;
+: eval-theta-err [ ~. [ ~ [ eval-2dof .~_ ._ ] \^\ ] ~\ cis . ~, v2_cross - ] \^\ ~, ;
+
+: batch-2dof-eq
+  [ \, ~ \, , ] ~\
+  [ [ ^ cis ] \ . . [ \~ ] \ \~ ~ scale-head * , . \, [ [ . \~ \, , ] \ ] \ \, \^ , ~
+    [ -0.6 eval-theta-err ] \^\ [ 0.6 eval-theta-err ] \^\
+    [ pegasus_step eval-theta-err pegasus_finish ] pegasus_loop
+    \. [ [ ._ ] \ ] \ [ \~ eval-2dof ] \^\ [ . .~_ \~ rsub ] ~\ ,, ] ' map ;
 
 # === Solutions ===
 @g1_section_hydro section-hydro ;
@@ -47,4 +52,9 @@
 @g3_equilibrium_zwl 0.0 ~ pitched-eq-zwl ;
 @g4_pitched_hull_cb pitched-hull-hydro ;
 @g5_batch_2dof_eq batch-2dof-eq ;
-@g6_free_trim_stability ^ [ batch-2dof-eq ] \ ~ ^ 0 at .~_ ._ [ [ .~_ .~_ , ] zip ^ reduce-minmax .~_ [ adj-pairs [ ,^. .~_ pos? ~ .~_ pos? false ~ select ~ . x-intercept \^ [ ._ . ] \ \~ ^ [ rev-sub * ] \ , ~ . ~1 + [ rev-sub ] \ * 0.0 , select ] zip 0.0 ^ , [ [ . ] \ [ ^ pos? ~ 0.0 ~, ] \ select . add-pair ] reduce . ~ 0.5 * , ] \ ~, ] \ ~, ;
+@g6_free_trim_stability
+  ^ [ batch-2dof-eq ] \ ~ ^ 0 at .~_ ._
+  [ [ .~_ .~_ , ] zip ^ reduce_minmax_pairs .~_
+    [ adj_pairs
+      [ ,^. .~_ pos? ~ .~_ pos? false ~ select ~ . x-intercept \^ [ ._ . ] \ \~ ^ [ rsub * ] \ , ~ . .\. + [ rsub ] \ * 0.0 , select ] zip
+      0.0 ^ , [ [ . ] \ [ ^ pos? ~ 0.0 ~, ] \ select . [ + ] \ , ] reduce . ~ 0.5 * , ] \ ~, ] \ ~, ;
