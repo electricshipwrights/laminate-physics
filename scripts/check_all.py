@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Verifies all eight Laminate physics & 3D CFD simulation corpora using the `lam` CLI.
+Verifies the shared `stdlib` and all eight Laminate physics & 3D CFD simulation corpora using the `lam` CLI.
 
 Usage:
   python3 scripts/check_all.py                    # Fast VM + shape + Metal syntax gate
@@ -18,6 +18,7 @@ from lam_cli import find_lam_bin
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 CORPORA = [
+    ("stdlib", "tests.lam", "problems.json"),
     ("lam_hydro", "hydrostatics.lam", "problems.json"),
     ("lam_kochin", "kochin.lam", "problems.json"),
     ("lam_ad", "kochin_ad.lam", "problems.json"),

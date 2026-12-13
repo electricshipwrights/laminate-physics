@@ -1,0 +1,37 @@
+# === Laminate Physics Standard Library Verification Corpus ===
+import "physics.lam" ;
+
+# f(c, x) = x^3 - 2*x - c -> (x, f(c, x))
+: cubic_err [ ^ ^ sq * ~ 2.0 * - ~ - ] \^\ ~, ;
+
+# 7-point discrete 3D Laplacian from (cell, ((xm,xp), ((ym,yp), (zm,zp))))
+: lap7_cell . [ . + ] tuple3_map v3_sum ~ 6.0 * - ;
+
+@std1_math_transcend
+  . [ . [ ln_pos ] \ . atan2_f32 , ] \
+  . [ . softplus_min ] \ . [ smooth5 ] \ . harm_mean , , , ;
+
+@std2_vec_quat
+  . [ ^ [ . c_mul ] \ ._ c_exp , ] \
+  . [ . [ ^ [ . v3_cross ] \ . v3_dot , ] \ ] \
+  ~ [ quat_to_rt ^ m3_transpose ~ ] \ [ v3_dot ] ' tuple3_map , , , ;
+
+@std3_stencil_nbr6
+  0.0 [ _ lap7_cell ] map_nbr6 ;
+
+@std4_pegasus_root
+  .. [ pegasus_step cubic_err pegasus_finish ] pegasus_loop ;
+
+@std5_waves_stokes
+  . [ .. [ wave_disp ,, ^ ._ ._ ] \ hollow_transfer , ] \
+  . [ . wave_eta_cp ] \ . ^2 wave_ch_pr [ wave_hyp_vel ] \ ~ , , , ;
+
+@std6_panels_bem
+  . [ . quad_gauss9 ] \ . [ .. quad_sd ] \ froude_w_from_fr2 , , ;
+
+@std7_turbulence_sgs
+  . [ . sa_eddy_visc ] \ . [ strain_s2 ] \ . vreman_wale_sgs , , ;
+
+@std8_vof_lbm
+  . [ . [ mu_and_rho , ] \ . [ cicsam_face_flux ] \ . zalesak_r_lims , , ] \
+  d3q19_eq d3q19_moments , ;

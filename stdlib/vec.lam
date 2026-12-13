@@ -1,0 +1,64 @@
+# === Laminate Physics Standard Library: 2D/3D Vectors, Complex Phasors, 3x3 Tensors & SE(3) Quaternions ===
+import "core.lam" ;
+
+# --- 2D Vectors & Complex Phasor Algebra (re, im) / (x, y) ---
+: zero_c 0.0 ^ , ;
+: zero_cp zero_c ^ , ;
+: c_add [ + ] pair_zip ;
+: c_sub [ - ] pair_zip ;
+: c_scale [ * ] pair_with ;
+: pair_sum . + ;
+: pair_mean pair_map . + half ;
+: sum_sq2 sq ~ sq + ;
+: v2_norm2 . sum_sq2 ;
+: v2_dot [ * ] pair_zip . + ;
+: v2_cross \. . ~ \~ * mul_under - ;
+: cis ^ cos ~ sin , ;
+: rot2_cw ,^. .\. * mul_under + [ . ~ v2_cross ] ~\ , ;
+: c_mul ^2 .\. * mul_under - ~\~ .\. ~\~ * mul_under + , ;
+: c_exp [ exp ] .\\ cis ~ c_scale ;
+: cp_add [ c_add ] pair_zip ;
+: lerp_pair [ lerp ] ' pair_zip ;
+
+# --- 3D Vector Algebra (x, (y, z)) ---
+: zero_v3 0.0 ^ ^ ,, ;
+: v3_add [ + ] tuple3_zip ;
+: v3_sub [ - ] tuple3_zip ;
+: v3_scale [ * ] tuple3_with ;
+: v3_div [ / ] tuple3_with ;
+: v3_sum .. + + ;
+: v3_dot [ * ] tuple3_zip v3_sum ;
+: v3_norm2 ^ v3_dot ;
+: v3_l1 [ abs ] tuple3_map v3_sum ;
+: v3_lerp [ lerp ] ' tuple3_zip ;
+: v3_select [ , ] tuple3_zip ~ [ ~ . select ] tuple3_with ;
+: v3_brink [ [ , ] tuple3_zip ] \ [ [ . ] \ ^ [ * + ] \ 1.0 + / ] tuple3_with ;
+: v3_pair_add .\. v3_add [ v3_add ] \ , ;
+: v3_det_yz [ .~_ ] \ .~_ .\. ~\~ * mul_under - ;
+: v3_cross_step ^2 v3_det_yz ~\~ [ .. \~ ~, , ] \ .. \~ ~, , ;
+: v3_cross v3_cross_step v3_cross_step v3_det_yz ,, ;
+: v3_fma2 [ \. v3_scale v3_add ] pair_with ;
+: v3_sum_diff . ^2 v3_add ~\~ ~ -1.0 v3_scale v3_add , ;
+
+# --- 3x3 Second-Rank Tensors (row0, (row1, row2)) ---
+: m3_add [ v3_add ] tuple3_zip ;
+: m3_scale [ v3_scale ] tuple3_with ;
+: m3_norm2 [ v3_norm2 ] tuple3_map v3_sum ;
+: m3_transpose ^ [ ._ ] tuple3_map ~ ^ [ .~_ ._ ] tuple3_map ~ [ .~_ .~_ ] tuple3_map ,, ;
+: m3_trace ^ ._ ._ ~ ^ .~_ ._ .~_ ._ ~ .~_ .~_ .~_ .~_ + + ;
+: m3_diag ^ 0.0 ^ ,, ~ ^ 0.0 , 0.0 ~ , ~ 0.0 ~ , 0.0 ~ , ,, ;
+
+# --- SE(3) Unit Quaternion ((qw, qx), (qy, qz)) -> SO(3) World-to-Body Rotation R^T ---
+: q_xx ._ .~_ sq ;
+: q_yy .~_ ._ sq ;
+: q_zz .~_ .~_ sq ;
+: q_xy ^ ._ .~_ ~ .~_ ._ * ;
+: q_xz ^ ._ .~_ ~ .~_ .~_ * ;
+: q_yz ^ .~_ ._ ~ .~_ .~_ * ;
+: q_wx ^ ._ ._ ~ ._ .~_ * ;
+: q_wy ^ ._ ._ ~ .~_ ._ * ;
+: q_wz ^ ._ ._ ~ .~_ .~_ * ;
+: q_row1 ^ ^ q_yy ~ q_zz + 2.0 * 1.0 ~ - ~ ^ ^ q_xy ~ q_wz + 2.0 * ~ ^ q_xz ~ q_wy - 2.0 * ,, ;
+: q_row2 ^ ^ q_xy ~ q_wz - 2.0 * ~ ^ ^ q_xx ~ q_zz + 2.0 * 1.0 ~ - ~ ^ q_yz ~ q_wx + 2.0 * ,, ;
+: q_row3 ^ ^ q_xz ~ q_wy + 2.0 * ~ ^ ^ q_yz ~ q_wx - 2.0 * ~ ^ q_xx ~ q_yy + 2.0 * 1.0 ~ - ,, ;
+: quat_to_rt ^ q_row1 ~ ^ q_row2 ~ q_row3 ,, ;

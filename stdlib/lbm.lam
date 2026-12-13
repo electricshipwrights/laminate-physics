@@ -1,0 +1,62 @@
+# === Laminate Physics Standard Library: 3D D3Q19 Hermite Lattice-Boltzmann Moments, Streaming & BCs ===
+import "vec.lam" ;
+import "stencil3d.lam" ;
+
+# --- Double-dip pair/triple shelters ([plumb]) ---
+: ,\\. [ , ] \ \ . ;
+: ,,\\.. [ ,, ] \ \ .. ;
+
+# --- D3Q19 Macroscopic Moments (rho, u3) & 2nd-Order Hermite Equilibrium ---
+: lbm_add_d2 [ [ + ] \ ] \ ;
+: split_mass_mom3 tuple3_map ^ [ ._ ] tuple3_map v3_sum ~ [ .~_ ] tuple3_map ;
+
+: d3q19_moments
+  .. [ [ . make_sum_diff ] split_mass_mom3 ] \
+  [ [ . make_sum_diff ] pair_map . .\. lbm_add_d2 make_sum_diff , ] split_mass_mom3
+  .. .\. + [ , ] \ [ [ + ] pair_zip ] \ \. ,,
+  [ \~ + ] ~\ [ v3_add ] ~\
+  [ + ^ 1e-12 max 1.0 rdiv ] ~\ v3_scale , ;
+
+: d3q19_eq_pair . [ ^2 * 3.0 * ] \ [ [ ~ sq 4.5 * ] \ ] ~\ [ + * ] \ make_sum_diff ;
+: d3q19_eq
+  . ^ v3_norm2 -1.5 * 1.0 + \~ ^2 * 0.3333333333333333 * ~\~
+  ^2 [ 0.05555555555555555 * ] \ , [ [ 0.027777777777777776 * ] \ , ] [ [ ~ ] \ ~^ ] \\\
+  [ d3q19_eq_pair ] tuple3_with
+  [ [ .. ^2 make_sum_diff [ ~^\ make_sum_diff ] [ [ make_sum_diff ] \ ] \\\ ,, ] \
+    [ [ d3q19_eq_pair ] ' pair_map ] tuple3_with ] ~\ ,, ;
+
+# --- Non-Equilibrium Second-Moment Stress Tensor & Regularized Hermite Reconstruction ---
+: ax_neq [ [ pair_sum ] tuple3_map ] \ [ pair_sum ] tuple3_map v3_sub ;
+: ed_neq [ [ [ pair_sum ] pair_map ] tuple3_map ] \ [ [ pair_sum ] pair_map ] tuple3_map [ c_sub ] tuple3_zip [ . make_sum_diff ] tuple3_map ^ [ ._ ] tuple3_map .. ^2 + [ ~^\ + ] \ lbm_add_d2 ,, ~ [ .~_ ] tuple3_map ;
+: neq_stress_lbm [ .~_ . ] \ .~_ . \~ [ ax_neq ] ,\\. ed_neq [ v3_add ] \ , ;
+
+: add_both_pair [ + ] ' pair_map ;
+: add_both_quad [ add_both_pair ] pair_zip ;
+: ed_pair_f1 2.0 * make_sum_diff [ 0.125 * ] pair_map ;
+: pi_to_f1 . ~ ^ v3_sum 3.0 / ^ -1.5 * [ ^2 [ - ] tuple3_with 0.25 v3_scale ] \ [ [ .. ^2 + [ ~^\ + ] \ lbm_add_d2 ,, ] \ [ - ] tuple3_with ] ,\\. [ ~ [ ed_pair_f1 ] tuple3_zip ] ,\\. ~ \~ ~ ,, ;
+: scale_f1 .. [ ~^ * ~ ] ,\\. [ ~^ v3_scale ~ ] \ ~ [ [ * ] ' pair_map ] tuple3_with ,, ;
+: add_f1 .\. [ + ] ,\\. .\. [ [ add_both_pair ] tuple3_zip ] ,\\. [ add_both_quad ] tuple3_zip ,, ;
+: reconstruct_col19 [ 1.0 rsub ] \ pi_to_f1 scale_f1 add_f1 ;
+: omega_of 3.0 * 0.5 + 1.0 rdiv ;
+
+# --- Zero-Copy 3D D3Q19 Streaming, Link Bounce-Back & 19-Population Sponge Relaxation ---
+: stream_pair pull_nbr_pair [ . [ ._ ] \ .~_ , ] map ;
+: dup2_map_mid ^2 [ [ .~_ ._ ] map ] \ ;
+: map_third_dip [ [ .~_ .~_ ] map ] \ ;
+: map_first_dip [ [ ._ ] map ] \ ;
+: stream_quad2 . [ ^2\ ] \ [ [ map_first_dip ] \ stream_pair ] ~\ [ [ [ [ .~_ ] map ] \ ] \ stream_pair ] ~\ zip_pair ;
+: stream_c19_grid
+  ~^ [ ._ ] map
+  [ dup2_map_mid ^2 map_first_dip 1 0 0 ,, stream_pair
+    [ dup2_map_mid 0 1 0 ,, stream_pair ]
+    [ [ map_third_dip 0 0 1 ,, stream_pair ] \ ] \\\ zip3_fields ]
+  [ [ map_third_dip ^2 map_first_dip 1 1 0 ,, 1 -1 0 ,, , stream_quad2
+      [ dup2_map_mid 1 0 1 ,, 1 0 -1 ,, , stream_quad2 ]
+      [ [ map_third_dip 0 1 1 ,, 0 1 -1 ,, , stream_quad2 ] \ ] \\\ zip3_fields ] \ ] \\\
+  zip3_fields ;
+
+: bounce_back .. [ [ . ~ , ] tuple3_map ] \ [ [ . ~ , ] pair_map ] tuple3_map ,, ;
+: lerp_quad [ lerp_pair ] ' pair_zip ;
+: lerp_ax6 [ lerp_pair ] ' tuple3_zip ;
+: lerp_ed12 [ lerp_quad ] ' tuple3_zip ;
+: lerp_c19 [ .\. ] \ [ .\. ] \ ^ [ lerp_ed12 ] \ ~ [ ^ [ lerp_ax6 ] \ ~ [ lerp ] \ ] \ ,, ;

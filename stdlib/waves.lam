@@ -1,0 +1,27 @@
+# === Laminate Physics Standard Library: Water-Wave Dispersion, Kochin Spectra & 2nd-Order Stokes Waves ===
+import "vec.lam" ;
+
+# --- Havelock / Kochin Free-Surface Dispersion & Line-Segment Phase Integrals ---
+: sum_cp [ [ zero_cp ] \ ] \ ' reduce ;
+: pair_diff . ~ c_sub ;
+: pmul_sum_diff [ * ] pair_zip . make_sum_diff ;
+: sym_fold ~^ . c_add ^ , \~~ select ;
+: wave_disp ~^ sq ~^ + ~ sqrt \~~ , ~^ sqrt c_scale ^2 ._ / \~~ ;
+: hollow_transfer * 0.5 * ^ -1.0 * ~ ^ sq ^ 0.04 < ~ ^ -1.0 15120.0 / * 1.0 280.0 / + ~^ * -0.1 + * 1.0 + \~ [ ^ ^ cis . ~\~ * - 3.0 * ~ ^ sq * [ ~^ ] \ 1.0 ~ select / ] ~\ select ~, ;
+: seg_phase \, [ .\. .\. * mul_under , mul_under , ] pair_with 1.0 -1.0 , ~ [ ~ [ ..\ ~ [ * + -1.0 * ] \ ~, ] pair_with ^ pair_diff [ ^ . c_add 0.5 c_scale c_exp ~ [ c_exp ] pair_map pair_diff ] \ ^ [ . -1.0 * , c_mul ] \ . sum_sq2 ^ 0.0001 < ^ \~~ 1.0 ~ select \~ [ / ] pair_with \~ select ] pair_with ;
+: havelock_mode . \~ sym_fold [ . sum_sq2 ] pair_map . + 0.5 * * ;
+
+# --- Directional Oblique 2nd-Order Finite-Depth Stokes Wave Kinematics ---
+: wave_eta_cp ^2 ._ * [ . ~ ^ sq [ _ ] \ * 0.5 * [ sq 2.0 * 1.0 - ] \ * ] \ + ;
+: stokes_sz .~_ ^ [ + 0.0 ] \ clamp ;
+: stokes_ep . ~ [ - ] \ * exp ;
+: stokes_em . ~ [ + -1.0 * ] \ * exp ;
+: stokes_e0 . * 0.05 max -2.0 * exp ;
+: wave_ch_pr
+  [ . - 0.0 min ] \ ^2 stokes_sz [ \_ ] \ ~
+  ^2 stokes_ep [ ^2 stokes_em [ \_ stokes_e0 ] \ ] \
+  + ~ 1.0 + / ;
+: wave_hyp_vel
+  [ . - 0.0 min ] \ ^2 stokes_sz [ \_ ] \ ~
+  ^2 stokes_ep [ ^2 stokes_em [ \_ stokes_e0 ] \ ] \
+  ^2 + [ ~ - ] \ ~ , ~ 1.0 ~ - 1e-06 max [ / ] ' pair_map ;

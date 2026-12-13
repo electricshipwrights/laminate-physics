@@ -1,0 +1,64 @@
+# === Laminate Physics Standard Library: 3D Panel Quadrature, Katz-Plotkin BEM & Froude Reflections ===
+import "vec.lam" ;
+
+# --- Pure-plumbing cyclic tuple3 & quad-to-2-triangles routing plies ([plumb]) ---
+: ..\~~,, .. \~~ ,, ;
+: ..~\~,, .. ~\~ ,, ;
+: ..^._~ .. ^ ._ [ ~ ] \ , [ ~^ ~, ] \ \~ , ~, ;
+
+# --- 9-Point Curved Quadrilateral Gauss-Legendre Surface Quadrature & Panel Moments ---
+: quad_gauss9
+  [ [ .. \, . ~, , [ v3_sum_diff ] pair_map . .\. , \, , [ v3_sum_diff [ 0.25 v3_scale ] pair_map ] pair_map ] ~\ ] .\\
+  [ [ [ .. ~\~ ] \ ^ [ .~_ ] pair_map ~\~ ~ v3_fma2 ^ .~_ [ ~, ~ v3_fma2 ] \ \. v3_cross_step v3_cross_step v3_det_yz sum_sq2 ~ sq + 1e-30 + sqrt \~~ * , ] curry_map ] \
+  [ ^ 0.0 [ .~_ + ] reduce 1e-20 max ] \ ~,
+  [ .\. / [ ..\ - 0.0 ^2 < ~\~ select ] \ , ,, ] curry_map ;
+
+: quad_coeffs5
+  [ .. . [ ~ ] \ ~ v3_sub [ ~ v3_sub ] \ v3_cross ^ v3_norm2 1e-24 + sqrt 0.5 * ] \
+  . [ . ~ [ * ] \ [ ~^ ._ ] \ 0.5 * * + ] \
+  \~ . [ 0.5 * v3_scale .. ] \
+  , , , , ;
+
+# --- Mirror Reflections Preserving Outward Quad Winding & Froude Image Weights ---
+: v3_ref_y .. [ neg ] \ ,, ;
+: v3_neg_z .. neg ,, ;
+: v3_ref_z [ .. ] \ ~ - ,, ;
+: quad_ref_y [ v3_ref_y ] quad_map .. . ~ \~~ ,, , ;
+: quad_ref_z [ v3_ref_z ] quad_with .. . ~ \~~ ,, , ;
+: panel_ref_y . [ quad_ref_y ] \ .. [ [ v3_ref_y ] \ v3_ref_y ] \ ,, , ;
+: panel_ref_z [ . ] \ ^ [ \~ quad_ref_z ~ ] \ [ .. ] \ [ [ v3_neg_z ] \ ] \ ~ [ \~ v3_ref_z ~ ] \ ,, , ;
+
+: froude_w_from_fr2 ^ 1.0 ~ - ~ 1.0 + / ;
+: comp_depth [ . ~ ^ 1e-12 > [ ^ 1e-12 > ~ 1.0 select / ] \ ] \ \~ ~ - 0.05 select 0.05 0.001 , softplus_min ;
+: comp_w . [ comp_depth ] \ ~ / froude_w_from_fr2 ;
+
+# --- Exact Katz-Plotkin 3D Triangle & Quadrilateral Constant Source / Doublet Potentials ---
+: u_and_r v3_sub ^ v3_norm2 1e-24 + sqrt , ;
+: tri_make_vr [ ~ u_and_r ] ' tuple3_map ;
+: tri_normal .. [ ~^ ] \ ~ v3_sub [ ~ v3_sub ] \ v3_cross ^ v3_norm2 ^ 1e-26 > ~ ~^ ~ 1.0 select sqrt \~ v3_div ;
+: rot_dot .. _ v3_dot ;
+: pick_rot ^2 [ rot_dot ] \ rot_dot < ~\~ select ;
+: tri_den_u ^ [ ^ ..\~~,, pick_rot ] \ ..~\~,, pick_rot .. [ v3_add ^ 0.5 v3_scale ] \ v3_add v3_dot ;
+: tri_omega [ . v3_div ] tuple3_map ^ .. v3_cross v3_dot ~ tri_den_u ^2 sq ~ sq + 1e-26 > [ atan2_f32 2.0 * ] \ ~ 0.0 select ;
+: tri_uz_om ^ [ .~_ ] tuple3_map [ ^ tri_omega ~ ._ ._ ] \ [ \~ v3_dot ] \ ;
+
+: edge_unpack_vr . .\. ^2 * [ + ] \ ~ , [ ^2 v3_sub [ , ] \ ~ ] \ ~\~ ;
+: edge_len_hat ^ v3_norm2 ^ 1e-24 > [ ^ 1e-24 > ~ 1.0 select sqrt ] \ [ ^ [ v3_div ] \ ] \ ;
+: u12_stats ^ . v3_cross v3_norm2 ~ . v3_dot ;
+: edge_rp [ u12_stats ] \ ~ ^ 0.0 < [ ^2 + [ - 1e-24 max / ] \ ] \ ~\~ select ;
+: edge_log_lagrange [ \. + 1e-14 max ] \ ~ [ ~ edge_rp 2.0 * ] \ ^ [ / 1e-14 max ] \ ~ / ln_pos ;
+: tri_edge_eval . [ ~ ] \ [ [ v3_cross ] \ ] \ ~ [ v3_dot ] \ * ;
+: tri_edge [ edge_unpack_vr ] \ . [ [ v3_sub ] ' pair_map ^ ._ ] \ , [ [ edge_len_hat ] \ ~ [ [ [ ~ ] \ ] \ edge_log_lagrange ] \ ] \ ~ [ tri_edge_eval ] \ ~ 0.0 select ;
+: tri_edges_sum [ [ , ] tuple3_zip ^ ..\~~,, [ , ] tuple3_zip ] \ [ tri_edge ] ' tuple3_map v3_sum ;
+
+: tri_finish \~ [ . ~ ] \ ~ 0.0 select ^ [ * - -0.07957747154594767 * ] \ 0.07957747154594767 * , ;
+: tri_core [ ^2 ._ tri_make_vr [ ^ .~_ ] \ tri_uz_om [ , ] \ [ ~ ] \ ~ [ [ ~ ] \ ] \ tri_edges_sum ] \ tri_finish ;
+: tri_sd [ ~ [ ^ tri_normal ] \ ~ , [ ~ ] \ ] \ tri_core 0.0 0.0 , select ;
+: tri_c [ ^ tri_normal _ ] \ ~ [ tri_make_vr tri_omega 0.07957747154594767 * ] \ ~ 0.0 select ;
+
+: quad_near ^ [ \~ , [ ..^._~ ] \ ] \ [ [ . [ ~ ] \ tri_sd ] ' pair_map . c_add ] \ [ . ] \ ~ -0.5 select , ;
+: diff_rsq_ndot [ v3_sub ^ v3_norm2 ] \ \~ v3_dot ;
+: r_terms ^ 1e-24 + sqrt ^ [ * 1e-24 + ] \ ;
+: quad_far .. [ diff_rsq_ndot ] \ [ [ r_terms ~ ] \ ] \ [ ~ / ] \ . 1e-12 max [ 0.07957747154594767 * ^ [ * ] \ ~ [ ~^ neg / ] \ , ] \ \~ / ~ ;
+: lerp_c ^ 1.0 ~ - [ c_scale ] \ \~ c_scale c_add ;
+: quad_sd [ . [ ~^ ] \ quad_far ~ -4.5 + 0.5 * smooth5 ] \ ^ [ ~ 0.0 select ] \ [ , ] \ [ ~\~ ] \ quad_near ~ . lerp_c ;

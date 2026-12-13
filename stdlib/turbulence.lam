@@ -1,0 +1,28 @@
+# === Laminate Physics Standard Library: Spalart-Allmaras URANS, Vreman (2004) & WALE (1999) SGS Closures ===
+import "vec.lam" ;
+
+# --- Spalart-Allmaras Viscous Damping & 3D Strain-Rate Tensor Invariants ---
+: sa_chi_fv1 [ 0.0 max ] \ 1e-12 max / ^ ^ sq * ^ 357.911 + / , ;
+: sa_eddy_visc ~^ 0.0 max ~\~ sa_chi_fv1 .~_ * ;
+
+: strain_s_diag ^ ._ ._ sq ~ ^ .~_ ._ .~_ ._ sq ~ .~_ .~_ .~_ .~_ sq + + 2.0 * ;
+: strain_s_off1 ^ .~_ ._ ._ ~ ._ .~_ ._ + sq ;
+: strain_s_off2 ^ .~_ .~_ ._ ~ ._ .~_ .~_ + sq ;
+: strain_s_off3 ^ .~_ .~_ .~_ ._ ~ .~_ ._ .~_ .~_ + sq ;
+: strain_s2 ^ strain_s_diag ~ ^ strain_s_off1 ~ ^ strain_s_off2 ~ strain_s_off3 + + + ;
+: egorov_fs_damp * 1.0 + 1.0 rdiv ;
+
+# --- Vreman (2004) & WALE (1999) 3x3 Velocity-Gradient Algebraic SGS Invariants ---
+: m3_a0 m3_norm2 1e-24 + sqrt ;
+: pair_det2 ^2 [ v3_norm2 ] \ v3_norm2 * [ v3_dot sq ] \ rsub ;
+: vreman_b_inv ^ .. _ pair_det2 ~ ^ .. [ _ ] \ pair_det2 ~ .~_ . pair_det2 + + pos_part ;
+: vreman_b_sqrt vreman_b_inv sqrt ;
+: vreman_ratio ^ m3_norm2 1e-12 + ~ vreman_b_inv rdiv sqrt 0.07225 * ;
+
+: wale_s2 m3_add m3_norm2 0.25 * 0.0 max ;
+: mat_g2 ~ [ ~ [ v3_dot ] tuple3_with ] ' tuple3_map ;
+: wale_d4 ^ m3_transpose m3_add 0.5 m3_scale ^ m3_trace -0.3333333333333333 * m3_diag m3_add m3_norm2 0.0 max ;
+: pow2p5 ^ sq ~ sqrt * ;
+: wale_ratio [ pow2p5 ] \ ^ sqrt ^2 * [ sqrt * + 1e-12 + ] \ rdiv ;
+: sgs_unit_pair ^ m3_a0 ^ 1.0 rdiv [ ~ ] \ m3_scale ^ m3_transpose ^ vreman_b_sqrt [ ^2 wale_s2 [ mat_g2 wale_d4 ] \ ~ wale_ratio ] \ ~ , ~ [ * ] ' pair_map ;
+: vreman_wale_sgs [ sgs_unit_pair ^ ] \ [ * ] pair_zip . + , ;
