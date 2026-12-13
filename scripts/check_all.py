@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Verifies all seven Laminate physics & 3D CFD simulation corpora using the `lam` CLI.
+Verifies all eight Laminate physics & 3D CFD simulation corpora using the `lam` CLI.
 
 Usage:
   python3 scripts/check_all.py                    # Fast VM + shape + Metal syntax gate
@@ -25,6 +25,7 @@ CORPORA = [
     ("lam_vof", "vof3d.lam", "problems.json"),
     ("lam_interfoam", "interfoam.lam", "problems.json"),
     ("lam_froude", "froude.lam", "problems.json"),
+    ("lam_seakeeping", "seakeeping.lam", "problems.json"),
 ]
 
 

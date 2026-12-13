@@ -1,0 +1,494 @@
+# === Laminate 3D Two-Phase Free-Surface Seakeeping Solver (seakeeping.lam) ===
+# Analytic 3D Wigley/Chine Hull SDF Cut-Cell Apertures + Implicit Brinkman FSI +
+# 2-Pass Zalesak-MULES / 3D CICSAM VOF + 833:1 p_rgh Poisson + Dual-Zone Stokes Wave-Maker
+
+: ~^ [ ^ ] \ ~ ;
+: ^2 ~^ ~^ ;
+: \_ [ _ ] \ ;
+: \~ [ ~ ] \ ;
+: ~\~ ~ \~ ;
+: \. [ . ] \ ;
+: ._ . _ ;
+: .~_ . ~ _ ;
+: ,, , , ;
+: .. . . ;
+: ~1 \. . \~ ;
+: ~4 [ , ] ;
+: ~10 ._ ._ ._ ;
+: ~11 ._ ._ .~_ ;
+: ~12 ._ .~_ ._ ;
+: ~13 ._ .~_ .~_ ;
+: ~14 .~_ ._ ;
+: ~15 .~_ ._ ._ ;
+: ~17 .~_ ._ .~_ .~_ ;
+: ~18 .~_ .~_ ._ ;
+: ~19 .~_ .~_ .~_ ._ ;
+: ~20 .~_ .~_ .~_ .~_ ._ ;
+: ~21 .~_ .~_ .~_ .~_ .~_ ;
+: ~30 ._ ._ ;
+: ~31 ._ .~_ ;
+: ~32 .~_ ;
+: ~33 .~_ ~31 ._ ._ ;
+: ~34 .~_ ~31 . [ ._ .~_ ] \ , ;
+: ~35 .~_ ~30 ._ .~_ ;
+: ~36 .~_ ~30 .~_ ._ ._ ;
+: ~37 ._ .~_ ;
+: ~40 ._ ._ ;
+: ~41 ._ .~_ ;
+: ~42 .~_ ;
+: ~43 ._ .~_ .~_ .~_ ._ ;
+: pair_map \. ^ [ ~ [ i ] \ ] \ i , ;
+: tuple3_map \. ^ [ ~ [ i ] \ ] \ pair_map , ;
+: ~5 ~1 ~1 , [ , ] \ , [ , ] \ , ;
+: tuple3_sum .. + + ;
+: zip_pair ~4 zip ;
+: max ^2 > ~\~ select ;
+: min ^2 < ~\~ select ;
+: abs ^ 0.0 ~ - max ;
+: pos_part 0.0 max ;
+: clamp [ max ] \ min ;
+: lerp [ ~^ - ] \ * + ;
+: bool_f32 1.0 0.0 select ;
+: non_neg 0.0 < not ;
+: sq ^ * ;
+: half 0.5 * ;
+: rdiv ~ / ;
+: vec3_add ~5 [ . + ] tuple3_map ;
+: vec3_sub ~5 [ . - ] tuple3_map ;
+: vec3_scale [ * ] ' tuple3_map ;
+: vec3_lerp [ ~5 ] \ [ [ . ] \ lerp ] ' tuple3_map ;
+: vec3_brink [ ~5 ] \ [ [ . ] \ ^ [ * + ] \ 1.0 + / ] ' tuple3_map ;
+: ~50 [ . . ._ ] \ , , , ;
+: ~51 [ . . .~_ ] \ ~ , , , ;
+: ~52 [ . ] \ ~ [ [ . [ ._ ] \ ] \ ~ [ , ] \ , ] \ , ;
+: ~53 [ . ] \ ~ [ [ . [ .~_ ] \ ] \ ~ [ ~ , ] \ , ] \ , ;
+: rho_of 998.8 * 1.2 + ;
+: mu_of 0.000982 * 1.8e-05 + ;
+: gz_of 9.81 * ;
+: is_atm -1.75 < bool_f32 ;
+: is_fluid_dom -1.125 > bool_f32 ;
+: not_wall ^ is_fluid_dom ~ is_atm + ;
+: sp_in 0.0 1.0 clamp ;
+: sp_out ^ is_fluid_dom ~ 0.0 ~ - 0.0 1.0 clamp * ;
+: chi_ap [ ~12 ] \ ~12 + half 1.0 ~ - 0.0 1.0 clamp ;
+: face_open_vof ^2 [ ~13 is_fluid_dom ] \ ~13 is_fluid_dom * [ chi_ap ] \ * ;
+: face_open_p ^2 [ ~13 not_wall ] \ ~13 not_wall * [ chi_ap ] \ * ;
+: face_hull_ap ^2 [ ~13 not_wall ] \ ~13 not_wall * [ chi_ap 1.0 ~ - ] \ * ;
+: beta_raw [ ~10 rho_of ] \ ~10 rho_of + 2.0 rdiv ;
+: shift3d_neg [ 0 ~ - ] tuple3_map shift3d ;
+: pull_pair ^2 [ . ] \ shift3d_neg [ [ . ] \ shift3d ] \ ~ zip_pair ;
+: pull_nbr6_k
+  [ , ] \ ^2 0 0 ,, pull_pair
+  [ ^2 [ 0 ] \ 0 ,, pull_pair
+    [ [ 0 0 ] \ ,, pull_pair ] \ ~ zip_pair ] \ ~ zip_pair ;
+: map_nbr6 [ [ [ ^ ] \ 1 pull_nbr6_k zip_pair ] \ ] \ ' map ;
+: proj_ax3 .. [ [ .~_ ._ ] pair_map ] \ [ .~_ .~_ ] pair_map , [ [ ._ ] pair_map ] \ , ;
+: hull_body_vel
+  [ , ] \ ~32 .~_ .~_ . [ ._ ~1 - [ - ] \ ] \
+  . ~ [ ^ [ * ] \ ~ [ * ] \ ~ , ] \
+  ~1 ~ - [ + ] \ 0.0 ~ ,, ;
+: cell_ub [ ^ ~15 ~ ~17 ] \ hull_body_vel ;
+: body_coords
+  ~32 .~_ .~_ ._ . ^ cos ~ sin ,
+  [ [ .. [ ~ ] \ , ] \ ~1 - [ - ] \ , ] \
+  ^2 ~1 * [ * ] \ -
+  [ . ~ , ~1 * [ * ] \ + ] \
+  ~ [ ~ ] \ ,, ;
+: sdf_x_eval
+  ^ half [ ~ ] \ ^2 [ abs ] \ -
+  [ ^ 0.0 ~ - ~ clamp ] \
+  [ ~ ^ [ [ 2.0 * ] \ / ] \ -4.0 ~ / ~ ^ sq 1.0 ~ - pos_part [ * ] \ ~ , ] \ , ;
+: fz_val ^ 1.0 ~ - [ ~ ^ sq 1.0 ~ - [ 1.0 ~ - * ] \ ] \ * + ;
+: dfz_val ^ 1.0 ~ - [ [ 2.0 * ] \ ] \ [ ~ ] \ * + ;
+: dz_box_fn ^2 .~_ - [ ._ + 0.0 ~ - ] \ max ;
+: hz_s_fn ^ ._ [ . [ 0.0 ~ - ] \ clamp 0.0 ~ - ] \ / pos_part ;
+: scale_z_fn ._ ^ [ half / 0.5 ~ - 0.0 1.0 clamp ] \ / ;
+: sdf_z_eval
+  . [ ^2 dz_box_fn [ ^2 hz_s_fn [ scale_z_fn ] \ ] \ ] \
+  ~ [ ^2 fz_val [ dfz_val ] \ [ * ] \ ~ , ] \ , ;
+: combine_fxz
+  ^2 [ ._ ] \ ._ *
+  [ ^2 [ .~_ ] \ ._ * ] \
+  [ [ [ ._ ] \ .~_ * ] \ ] \
+  ~ [ ~ ] \ ,, ;
+: skin_dist
+  . [ ~ ] \ [ * ] ' tuple3_map ..
+  sq ~ sq + 1.0 + sqrt
+  [ [ abs ] \ - ] \ / ;
+: box_phi
+  ^ [ pos_part sq ] tuple3_map tuple3_sum sqrt
+  ~ .. max max 0.0 min + ;
+: eval_x_part [ ._ ] \ ~32 ._ ._ ._ sdf_x_eval ;
+: eval_z_part [ .~_ .~_ ] \ ~32 . [ .~_ ] \ ._ ._ , sdf_z_eval ;
+: eval_yb_hb [ .~_ ._ ] \ ~32 ._ ._ .~_ half , ;
+: hull_phi
+  ^2 body_coords [ \_ ] \ ~
+  ^2 eval_x_part
+  [ ^2 eval_z_part ] \ ~
+  ~1 , [ combine_fxz ] \
+  [ [ eval_yb_hb ] \ ~ skin_dist ] \
+  , box_phi ;
+: hull_sdf_chi
+  ^ ~32 .~_ ._ .~_
+  [ hull_phi ] \
+  2.0 * / 0.5 ~ - 0.0 1.0 clamp
+  ^ sq ~ 2.0 * 3.0 ~ - * ;
+: wave_psi [ ._ ] \ ~31 ._ . [ .~_ ] \ .~_ [ * ] \ - ;
+: wave_eta_cs [ ._ ] \ ^2 ._ * [ . ~ ^ sq [ _ ] \ * 0.5 * [ sq 2.0 * 1.0 - ] \ * ] \ + ;
+: sz_fn .~_ ^ [ + 0.0 ] \ clamp ;
+: ep_fn . ~ [ - ] \ * exp ;
+: em_fn . ~ [ + -1.0 * ] \ * exp ;
+: e0_fn . * 0.05 max -2.0 * exp ;
+: wave_hyp_ratios
+  [ . - 0.0 min ] \ ^2 sz_fn [ \_ ] \ ~
+  ^2 ep_fn [ ^2 em_fn [ \_ e0_fn ] \ ] \
+  ^2 + [ ~ - ] \ [ ~ ] \ ~ [ , ] \
+  ^ 1.0 ~ - 1e-06 max ~ 1.0 +
+  [ ~ ^ .~_ ] \ /
+  [ ~ [ / ] ' pair_map . ~ ] \ ,, ;
+: sw_cs . wave_psi ^ cos ~ sin , ;
+: sw_aom .~_ ~31 ._ . [ ._ ] \ ._ * ;
+: sw_eta_from_wcs ^ .~_ ~ ._ ~33 wave_eta_cs ;
+: sw_a_wave . [ ^ ~37 ~ ~35 ] \ ~ [ ~ - ] \ / 0.5 + 0.0 1.0 clamp ;
+: sw_a_calm ._ ^ ~37 ~ ~35 / 0.5 ~ - 0.0 1.0 clamp ;
+: eval_hyps [ ^ ~37 ~ ~34 ] \ ~ [ , ] \ wave_hyp_ratios ;
+: sw_alphas ^ sw_a_wave ~ sw_a_calm , ;
+: sw_b_alp ^ ._ ._ ~ .~_ , sw_alphas ;
+: sw_b_hyp ^ ._ ._ ~ .~_ eval_hyps ;
+: sw_b_aom ._ ._ sw_aom ;
+: sw_bind , ^ sw_cs , ^ sw_eta_from_wcs , ^ ^ sw_b_alp ~ ^ sw_b_hyp ~ sw_b_aom , , , ;
+: sw_u_b ^ ._ ._ ._ ~36 ~ ^ .~_ .~_ ._ ._ ~ ^ ._ ._ .~_ ._ ~ .~_ .~_ .~_ * * + ;
+: sw_w_b ^ .~_ .~_ ._ .~_ ._ ~ ^ ._ ._ .~_ .~_ ~ .~_ .~_ .~_ * * ;
+: sw_p_b ^ .~_ ._ ._ ~ ^ ._ .~_ ~ .~_ .~_ ._ .~_ .~_ 9810.0 * * * ;
+: stokes_wave
+  sw_bind
+  ^ .~_ ._ ~ ^ sw_u_b ~ ^ sw_w_b ~ sw_p_b
+  [ , ] \ , , ;
+: env_ub ^ ~40 ~15 ~ ^ ~40 ~17 ~ ~42 hull_body_vel ;
+: env_stokes ^ ~40 ^ ~15 ~ ~17 , ~ ~42 stokes_wave ;
+: env_wave_vel env_stokes .~_ ._ . 0.0 ~ ,, ;
+: env_calm_vel ~42 ~30 .~_ ._ ._ 0.0 ^ ,, ;
+: apply_vel_bc
+  ^ env_ub ~ ^ ~40 ~12 2.0 * 1.0 - pos_part sq 25.0 * ~
+  [ vec3_brink ] \
+  ^ env_wave_vel ~ ^ ~40 ~13 sp_in ~
+  [ vec3_lerp ] \
+  ^ env_calm_vel ~ ^ ~40 ~13 sp_out ~
+  [ vec3_lerp ] \
+  ^ ~40 ~13 is_fluid_dom ~ [ vec3_scale ] \
+  ^ ~43 ~18 ~ ~40 ~13 is_atm vec3_scale
+  vec3_add ;
+: sk3_fl_conv ^ ._ . face_open_p ~ .~_ ._ . + half * ;
+: sk3_gzf ^ ._ ._ ~17 gz_of ~ ._ .~_ ~17 gz_of + half ;
+: sk3_drho ^ ._ .~_ ~10 rho_of ~ ._ ._ ~10 rho_of - ;
+: sk3_bp ^ ._ . face_open_p ~ ._ . beta_raw * ;
+: sk3_buoy ^ sk3_bp ~ ^ sk3_gzf ~ ^ sk3_drho ~ .~_ .~_ .~_ * * * ;
+: sk3_pist ^ ._ . face_hull_ap ~ .~_ .~_ ._ . + half * ;
+: sk3_face ^ sk3_fl_conv ~ ^ sk3_buoy ~ sk3_pist + + ;
+: ~54 ^ .~_ ._ ~ ._ ._ .~_ , ;
+: ~55 ^ ._ .~_ .~_ .~_ ._ ~ ._ .~_ ._ .~_ , ;
+: ~56 ^ ._ .~_ .~_ .~_ .~_ ~ ._ .~_ .~_ ._ .~_ , ;
+: ~57 ^ ~54 ~ ^ ~55 ~ ^ ~56 ~ .~_ .~_ , , , ;
+: ~58 ^ ._ ._ ._ ~ .~_ ._ , ;
+: ~59 ^ ._ .~_ ._ ._ ~ ._ .~_ .~_ .~_ ._ , ;
+: ~60 ^ ._ .~_ .~_ ._ ._ ~ ._ .~_ .~_ .~_ .~_ , ;
+: ~61 ^ ~58 ~ ^ ~59 ~ ^ ~60 ~ .~_ .~_ , , , ;
+: sk3_axis , ^ ~57 sk3_face ~ ~61 sk3_face - ;
+: sk3_v_nb ~41 [ [ ~18 ] pair_map ] tuple3_map proj_ax3 ;
+: sk3_ub_nb ^ ~41 ~ ~42 [ [ cell_ub ] ' pair_map ] ' tuple3_map proj_ax3 ;
+: sk3_cub ^ ~40 ~18 ~ env_ub ~5 ;
+: sk3_lhs3 ^ ~41 ~ ^ sk3_v_nb ~ ^ sk3_ub_nb ~ sk3_cub ~5 ~5 ~5 ;
+: sk3_rhs_ctx ^ ~40 ~ ~42 ~30 ._ . / , ;
+: sk3_div_uf ^ sk3_lhs3 ~ sk3_rhs_ctx [ sk3_axis ] ' tuple3_map tuple3_sum ;
+: sk3_rhs_val ^ sk3_div_uf ~ ^ ~42 ~30 ._ . ~ / ~ ~40 ~13 is_fluid_dom * * ;
+: sk3_p_sp1 ^ ~40 ~19 ~ ^ env_stokes .~_ .~_ ~ ~40 ~13 sp_in lerp ;
+: sk3_p_sp2 ^ sk3_p_sp1 ~ 0.0 ~ ~40 ~13 sp_out lerp ;
+: sk3_p_clean ^ sk3_p_sp2 ~ ^ ~40 ~13 is_fluid_dom ~ ~40 ~12 1.0 ~ - * * ;
+: sk4_bp ^ ._ .~_ ~ .~_ ^2 face_open_p [ beta_raw ] \ * ;
+: sk4_bm ^ ._ ._ ~ .~_ ^2 face_open_p [ beta_raw ] \ * ;
+: sk4_pw_p ^ sk4_bp ~ ._ .~_ ~19 * ;
+: sk4_pw_m ^ sk4_bm ~ ._ ._ ~19 * ;
+: sk4_b_sum ^ sk4_bp ~ sk4_bm + ;
+: sk4_pw_sum ^ sk4_pw_p ~ sk4_pw_m + ;
+: sk4_axis , ^ sk4_b_sum ~ sk4_pw_sum , ;
+: sk4_axes ^ ~41 ~ ~40 [ sk4_axis ] ' tuple3_map ;
+: sk4_btot [ ._ ] tuple3_map tuple3_sum 1e-09 + ;
+: sk4_pw [ .~_ ] tuple3_map tuple3_sum ;
+: sk4_pstar ^ sk4_axes , ^ .~_ sk4_pw ~ ^ ._ ~40 ~21 ~ [ - ] \ .~_ sk4_btot / ;
+: sk4_pjac ^ ~40 ~19 ~ ^ sk4_pstar ~ ~42 ~30 .~_ .~_ ._ lerp ;
+: sk4_phb ^ sk4_pjac , ^ .~_ ~ ^ .~_ ~ ^ ._ ~40 ~20 ~ [ - ] \ ._ ~42 ~30 .~_ .~_ .~_ * + ;
+: sk4_sp1 ^ sk4_phb ~ ^ env_stokes .~_ .~_ ~ ~40 ~13 sp_in half lerp ;
+: sk4_sp2 ^ sk4_sp1 ~ 0.0 ~ ~40 ~13 sp_out half lerp ;
+: sk4_pnext ^ sk4_sp2 ~ ^ ~40 ~13 is_fluid_dom ~ ~40 ~12 0.999 < bool_f32 * * ;
+: sk5_op_p ^ .~_ ._ ~ ._ ._ .~_ face_open_p ;
+: sk5_op_m ^ ._ ._ ._ ~ .~_ ._ face_open_p ;
+: sk5_bp ^ sk5_op_p ~ ^ .~_ ._ ~ ._ ._ .~_ beta_raw * ;
+: sk5_bm ^ sk5_op_m ~ ^ ._ ._ ._ ~ .~_ ._ beta_raw * ;
+: sk5_dp_p ^ ._ ._ .~_ ~19 ~ .~_ ._ ~19 - ;
+: sk5_dp_m ^ .~_ ._ ~19 ~ ._ ._ ._ ~19 - ;
+: sk5_bf_p ^ .~_ ._ ~17 gz_of ~ ._ ._ .~_ ~17 gz_of + half ;
+: sk5_bf_m ^ ._ ._ ._ ~17 gz_of ~ .~_ ._ ~17 gz_of + half ;
+: sk5_dr_p ^ ._ ._ .~_ ~10 rho_of ~ .~_ ._ ~10 rho_of - ;
+: sk5_dr_m ^ .~_ ._ ~10 rho_of ~ ._ ._ ._ ~10 rho_of - ;
+: sk5_dbf_p ^ sk5_dp_p ~ ^ sk5_bf_p ~ sk5_dr_p * - ;
+: sk5_dbf_m ^ sk5_dp_m ~ ^ sk5_bf_m ~ sk5_dr_m * - ;
+: sk5_gp_p ^ sk5_bp ~ ^ sk5_dbf_p ~ .~_ .~_ .~_ [ * ] \ / ;
+: sk5_gp_m ^ sk5_bm ~ ^ sk5_dbf_m ~ .~_ .~_ .~_ [ * ] \ / ;
+: sk5_wt ^ sk5_op_p ~ sk5_op_m + 1.0 max ;
+: sk5_gsum ^ sk5_gp_p ~ sk5_gp_m + ;
+: sk5_vc
+  , ^ ._ .~_ ~ ^ .~_ .~_ ._ ~ ^ sk5_gsum ~ ^ sk5_wt ~ .~_ ._ ~13 is_fluid_dom
+  [ / * - ] \ * -7.5 7.5 clamp ;
+: sk5_vel_corr
+  ^ ~41 ~ ^ ~40 ~18 ~ [ ~5 ] \
+  ^ ~40 ~ ~42 ~30 ._ , [ sk5_vc ] ' tuple3_map ;
+: sk2_op_pair [ face_open_p ] ' pair_map ;
+: sk2_op3 ^ ~41 ~ ~40 [ sk2_op_pair ] ' tuple3_map ;
+: sk2_da [ . ~10 [ ~10 ] \ - ] \ * sq ;
+: sk2_grad_a_sq ^ ~41 ~ ~42 ~30 ._ .~_ 0.5 ~ / [ sk2_da ] ' tuple3_map tuple3_sum ;
+: sk2_nm_nu ^ .~_ ._ ~ ^ ._ ._ ._ ._ ~11 ~ ._ ._ .~_ ._ lerp ;
+: sk2_np_nu ^ .~_ ._ ~ ^ ._ ._ ._ .~_ ~11 ~ ._ ._ .~_ .~_ lerp ;
+: sk2_lap_ax ^ sk2_np_nu ~ ^ sk2_nm_nu ~ [ + ] \ ^ .~_ ._ 2.0 * ~ [ - ] \ .~_ .~_ sq / ;
+: sk2_dnu_pos ^ .~_ ._ ~ sk2_nm_nu - ;
+: sk2_dnu_neg ^ sk2_np_nu ~ .~_ ._ - ;
+: sk2_dnu_upw ^ ._ .~_ non_neg ~ ^ sk2_dnu_pos ~ sk2_dnu_neg select ;
+: sk2_adv_ax ^ ._ .~_ ~ ^ sk2_dnu_upw ~ [ * ] \ .~_ .~_ / ;
+: sk2_nu_ax , ^ sk2_lap_ax ~ sk2_adv_ax , ;
+: ~82 ^ ._ ~41 ~ ^ .~_ ~ [ ~5 ] \ ._ ~40 ~18 ~5 ;
+: ~62 ^ ~40 ~11 ~ ~42 ~30 ._ .~_ , ;
+: sk2_nu_sums_b ^ ~82 ~ ._ ~62 [ sk2_nu_ax ] ' tuple3_map ;
+: sk2_dud_b ^ ^ ._ ~41 ~ .~_ ~5 ~ ._ sk2_dud_ctx [ sk2_gvec ] ' tuple3_map ;
+: sk2_smag_b sk2_dud_b ^ sk2_s_diag ~ ^ sk2_s_off1 ~ ^ sk2_s_off2 ~ sk2_s_off3 + + + 1e-12 + sqrt ;
+: sk2_b_fsd ._ sk2_fs_damp ;
+: sk2_bind_sa
+  ^ sk2_op3 ,
+  ^ ^ sk2_smag_b ~ ^ sk2_b_fsd ~ sk2_nu_sums_b , , , ;
+: sk2_b_prod ^ .~_ ._ ~ ^ ._ ._ ~40 ~11 ~ .~_ .~_ ._ * * 0.1355 * ;
+: sk2_b_diff ^ ._ ._ sk2_nu_mol ~ ^ ._ ._ ~40 ~11 ~ [ + 1.5 * ] \ .~_ .~_ .~_ [ ._ ] tuple3_map tuple3_sum * ;
+: sk2_b_adv .~_ .~_ .~_ [ .~_ ] tuple3_map tuple3_sum ;
+: sk2_b_rhs ^ sk2_b_prod ~ ^ sk2_b_diff ~ [ + ] \ ^ sk2_b_adv ~ [ - ] \ ._ ._ sk2_nu_dest - ;
+: sk2_b_raw ^ ._ ._ ~40 ~11 ~ ^ ._ ._ ~42 ~30 ._ ._ ~ sk2_b_rhs * + ;
+: sk2_b_sgs ^ ._ ._ ~42 ~30 ._ .~_ 0.16 * sq ~ ^ .~_ ._ ~ .~_ .~_ ._ * * 1e-06 max ;
+: sk2_b_nunew
+  ^ sk2_b_raw ~ ^ sk2_b_sgs ~ ^ ._ ._ ~42 ~30 ._ .~_ 0.05 * ~ [ clamp ] \
+  ^ ._ ._ ~40 ~13 is_fluid_dom ~ ._ ._ ~40 ~12 1.0 ~ - * * ;
+: ~83 ^ ._ ._ ~40 ~ .~_ ~52 ;
+: sk2_en_ctx ^ ._ ._ ~ .~_ , sk2_cur_ctx ;
+: sk2_en_acc ^ ._ ~82 ~ sk2_en_ctx [ sk2_acc_ax ] ' tuple3_map .. vec3_add vec3_add ;
+: sk2_vpred ^ sk2_en_acc ~ ^ ._ ._ ~42 ~30 ._ ._ ~ [ vec3_scale ] \ ._ ._ ~40 ~18 vec3_add ;
+: sk2_vnew ^ sk2_vpred ~ ._ ._ apply_vel_bc ;
+: sk2_step_env sk2_bind_sa ^ ._ ~ sk2_b_nunew , ^ ~83 ~ sk2_vnew ~51 ;
+: sk2_vm_vec ^ .~_ ._ ~ ^ ._ ._ ._ ~18 ~ ._ .~_ ._ vec3_lerp ;
+: sk2_vp_vec ^ .~_ ._ ~ ^ ._ ._ .~_ ~18 ~ ._ .~_ .~_ vec3_lerp ;
+: sk2_gvec , ^ sk2_vp_vec ~ ^ sk2_vm_vec ~ [ vec3_sub ] \ .~_ .~_ vec3_scale ;
+: sk2_dud_ctx ^ ~40 ~18 ~ ~42 ~30 ._ .~_ 0.5 ~ / , ;
+: sk2_s_diag ^ ._ ._ sq ~ ^ .~_ ._ .~_ ._ sq ~ .~_ .~_ .~_ .~_ sq + + 2.0 * ;
+: sk2_s_off1 ^ .~_ ._ ._ ~ ._ .~_ ._ + sq ;
+: sk2_s_off2 ^ .~_ .~_ ._ ~ ._ .~_ .~_ + sq ;
+: sk2_s_off3 ^ .~_ .~_ .~_ ._ ~ .~_ ._ .~_ .~_ + sq ;
+: sk2_fs_damp ^ ~42 ~30 ._ .~_ sq half ~ sk2_grad_a_sq * 1.0 + 1.0 rdiv ;
+: sk2_nu_mol ~40 ~10 ^ mu_of ~ rho_of / ;
+: sk2_nu_dest ^ ~40 ~11 sq 0.0625 * ~ ~42 ~30 ._ .~_ sq / ;
+: cell_mu ^ ~10 mu_of ~ ^ ~10 rho_of ~ ~11 * + ;
+: sk2_qm ^ .~_ ._ ~ ^ ._ ._ ._ ._ ~18 ~ ._ ._ .~_ ._ vec3_lerp ;
+: sk2_qp ^ .~_ ._ ~ ^ ._ ._ ._ .~_ ~18 ~ ._ ._ .~_ .~_ vec3_lerp ;
+: sk2_dq_pos ^ .~_ ._ ~ sk2_qm vec3_sub ;
+: sk2_dq_neg ^ sk2_qp ~ .~_ ._ vec3_sub ;
+: sk2_dq_upw ^ ._ .~_ non_neg ~ ^ sk2_dq_pos ~ sk2_dq_neg select ;
+: sk2_adv_v ^ sk2_dq_upw ~ ^ ._ .~_ ~ .~_ .~_ .~_ .~_ / vec3_scale ;
+: harm_mean ^2 * 2.0 * [ + 1e-12 + ] \ rdiv ;
+: sk2_muf_p ^ .~_ .~_ ._ ~ ^ ._ ._ ._ .~_ cell_mu ~ [ harm_mean ] \ ._ ._ .~_ .~_ * ;
+: sk2_muf_m ^ .~_ .~_ ._ ~ ^ ._ ._ ._ ._ cell_mu ~ [ harm_mean ] \ ._ ._ .~_ ._ * ;
+: sk2_fp_v ^ ._ ._ ._ .~_ ~18 ~ ^ .~_ ._ ~ [ vec3_sub ] \ ^ sk2_muf_p ~ .~_ .~_ .~_ .~_ / vec3_scale ;
+: sk2_fm_v ^ .~_ ._ ~ ^ ._ ._ ._ ._ ~18 ~ [ vec3_sub ] \ ^ sk2_muf_m ~ .~_ .~_ .~_ .~_ / vec3_scale ;
+: sk2_visc_v
+  ^ sk2_fp_v ~ ^ sk2_fm_v ~ [ vec3_sub ] \
+  ^ .~_ .~_ .~_ .~_ ~ .~_ .~_ .~_ ._ * 1.0 rdiv vec3_scale ;
+: sk2_acc_ax , ^ sk2_visc_v ~ sk2_adv_v vec3_sub ;
+: sk2_mu_c ^ ._ ~40 ~10 mu_of ~ ^ ._ ~40 ~10 rho_of ~ .~_ * + ;
+: sk2_cur_ctx ^ ._ ~40 ~18 ~ ^ sk2_mu_c ~ ^ ._ ~40 ~10 rho_of ~ ._ ~42 ~30 ._ .~_ , , , ;
+: add2 ~1 + [ + ] \ , ;
+: pair6_add ~1 ~1 add2 [ add2 ] \ , [ add2 ] \ , ;
+: sk6_vec4_add ~1 ~1 add2 [ + ] \ , [ + ] \ , ;
+: sk6_cell_wt ^ ~13 is_fluid_dom ~ ~12 1.0 ~ - * ;
+: sk6_nb_v4
+  ^ sk6_cell_wt ,
+  ^ ^ .~_ ~ ._ ~10 *
+  ~ ^ ^ .~_ ~ ._ ~19 *
+  ~ ^ ^ .~_ ~ ._ ~18 ._ *
+  ~ ^ .~_ ~ ._ ~18 .~_ .~_ *
+  , , , ;
+: sk6_nb_term ^ sk6_cell_wt ~ sk6_nb_v4 , ;
+: sk6_pair_add ~1 sk6_vec4_add [ + ] \ , ;
+: sk6_pair_term [ sk6_nb_term ] pair_map . sk6_pair_add ;
+: sk6_wet4
+  ^ ~40 sk6_nb_term . [ 1e-06 + ] \ ,
+  ~ ~41 [ sk6_pair_term ] tuple3_map ..
+  sk6_pair_add sk6_pair_add sk6_pair_add
+  . [ ^ ] \ . [ ~ / ] \ [ ~ ] \ ~ [ / ] ' tuple3_map , ;
+: sk6_ds_pair . [ ^ ~13 is_fluid_dom ~ ~12 * ] \ ^ ~13 is_fluid_dom ~ ~12 * ~ - ;
+: sk6_ds3
+  ^ ~41 [ sk6_ds_pair ] tuple3_map
+  ~ ^ ~40 ~13 is_fluid_dom ~ ~42 ~30 ._ .~_ sq half *
+  vec3_scale ;
+: sk6_dvol ^ ~40 sk6_cell_wt ~ ^ ~40 ~10 ~ [ * ] \ ~42 ~30 ._ .~_ ^ sq * * ;
+: sk6_vsq ~40 ~18 [ sq ] tuple3_map tuple3_sum ;
+: sk6_dke ^ ~40 sk6_cell_wt ~ ^ ~40 ~10 rho_of half ~ [ * ] \ ^ sk6_vsq ~ [ * ] \ ~42 ~30 ._ .~_ ^ sq * * ;
+: sk6_rho_w .~_ ._ ._ rho_of ;
+: sk6_mu_w ^ .~_ ._ ._ mu_of ~ ^ sk6_rho_w ~ ._ ~40 ~11 * + ;
+: sk6_phyd ^ sk6_rho_w -9.81 * ~ ._ ~40 ~17 * ;
+: sk6_ptot ^ .~_ ._ .~_ ._ ~ sk6_phyd + ;
+: sk6_dsmag .~_ .~_ [ sq ] tuple3_map tuple3_sum sqrt ;
+: sk6_du_dx ^ .~_ ._ .~_ .~_ ._ ~ ^ ._ env_ub ._ ~ [ - ] \ ._ ~42 ~30 ._ .~_ / ;
+: sk6_dw_dx ^ .~_ ._ .~_ .~_ .~_ ~ ^ ._ env_ub .~_ .~_ ~ [ - ] \ ._ ~42 ~30 ._ .~_ / ;
+: sk6_fx_v ^ sk6_mu_w ~ ^ sk6_du_dx ~ sk6_dsmag * * ;
+: sk6_fz_v ^ sk6_mu_w ~ ^ sk6_dw_dx ~ sk6_dsmag * * ;
+: sk6_dfx ^ sk6_ptot ~ ^ .~_ .~_ ._ ~ [ * ] \ sk6_fx_v + ;
+: sk6_dfz ^ sk6_ptot ~ ^ .~_ .~_ .~_ .~_ ~ [ * ] \ sk6_fz_v + ;
+: sk6_dz_cg ^ ._ ~40 ~17 ~ ._ ~42 ~32 .~_ .~_ ._ ._ .~_ - ;
+: sk6_dx_cg ^ ._ ~40 ~15 ~ ._ ~42 ~32 .~_ .~_ ._ ._ ._ - ;
+: sk6_dmy ^ sk6_dz_cg ~ ^ sk6_dfx ~ [ * ] \ ^ sk6_dx_cg ~ sk6_dfz * - ;
+: sk6_dbuoy ^ sk6_phyd ~ .~_ .~_ .~_ .~_ * ;
+: sk6_p1 ^ ._ sk6_dvol ~ ._ sk6_dke , ;
+: sk6_p2 ^ sk6_dfx ~ sk6_dfz , ;
+: sk6_p3 ^ sk6_dmy ~ sk6_dbuoy , ;
+: sk6_elem , ^ ^ sk6_wet4 ~ sk6_ds3 , , ^ sk6_p1 ~ ^ sk6_p2 ~ sk6_p3 , , ;
+: sk1_gsq_am ^ .~_ ~10 ~ ^ ._ ._ ~10 ~ ^ ._ ._ ~ .~_ face_open_vof lerp ;
+: sk1_gsq_ap ^ .~_ ~10 ~ ^ ._ .~_ ~10 ~ ^ .~_ ~ ._ .~_ face_open_vof lerp ;
+: sk1_gsq_ax , ^ sk1_gsq_ap ~ sk1_gsq_am - half sq ;
+: sk1_gsq_cell . ~ [ sk1_gsq_ax ] ' tuple3_map tuple3_sum ;
+: sk1_gsq_grid [ ^ ] \ 1 pull_nbr6_k zip_pair [ sk1_gsq_cell ] map ;
+: ef_all ^ ._ ._ .~_ ~10 ~ ^ ._ ._ ._ ~10 ~ ._ ._ . face_open_vof lerp ;
+: ef_arr ^ ._ .~_ ._ ~10 ~ ^ ._ .~_ .~_ ~10 ~ ._ .~_ . face_open_vof lerp ;
+: ef_ovof ^ ._ ._ .~_ ~ ._ .~_ ._ face_open_vof ;
+: ef_beta ^ ._ ._ .~_ ~ ._ .~_ ._ beta_raw ;
+: ef_gzf ^ ._ ._ .~_ ~17 gz_of ~ ._ .~_ ._ ~17 gz_of + half ;
+: ef_dp ^ ._ .~_ ._ ~19 ~ ._ ._ .~_ ~19 - ;
+: ef_drho ^ ._ .~_ ._ ~10 rho_of ~ ._ ._ .~_ ~10 rho_of - ;
+: ef_dpbf ^ ef_dp ~ ^ ef_gzf ~ ef_drho * - ;
+: ef_vavg .~_ .~_ ._ . + half ;
+: ef_bterm ^ .~_ .~_ .~_ ._ 2.0 * ~ ^ ef_beta ~ ef_dpbf * * ;
+: ef_phiraw ^ ef_vavg ~ ^ ef_bterm ~ [ - ] \ ef_ovof * ;
+: ef_philam ^ .~_ .~_ .~_ ._ ~ ^ ef_phiraw ~ [ * -0.165 0.165 clamp ] \ ef_ovof * ;
+: ef_a4 ^ ef_all ~ ^ ._ ._ .~_ ~10 ~ ^ ._ .~_ ._ ~10 ~ ef_arr , , , ;
+: ~70 .~_ .~_ ._ ;
+: fc_pos ~70 non_neg ;
+: fc_don ^ fc_pos ~ ^ ._ .~_ ._ ~ ._ .~_ .~_ ._ select ;
+: fc_acc ^ fc_pos ~ ^ ._ .~_ .~_ ._ ~ ._ .~_ ._ select ;
+: fc_upr ^ fc_pos ~ ^ ._ ._ ~ ._ .~_ .~_ .~_ select ;
+: fc_fupw ^ ~70 ~ fc_don * ;
+: fc_c ~70 abs 1.0 min ;
+: fc_dup ^ fc_don ~ fc_upr - ;
+: fc_ddn ^ fc_acc ~ fc_don - ;
+: fc_dasq ^ ._ .~_ .~_ ._ ~ ._ .~_ ._ - sq ;
+: fc_g3d ^ fc_dasq ~ .~_ ._ . + half max ;
+: fc_gam ^ fc_dasq 1.5 * ~ fc_g3d 1e-08 + / 1.0 min ;
+: fc_sup fc_dup non_neg 1.0 -1.0 select ;
+: fc_sph fc_pos 1.0 -1.0 select ;
+: cb_build
+  ^ fc_fupw
+  ~ ^ fc_c ^ 1.0 ~ - ,
+  ~ ^ ^ fc_sup ~ ^ fc_dup ~ fc_ddn , ,
+  ~ ^ fc_sph ~ ^ fc_gam ~ .~_ .~_ .~_ , ,
+  , , , ;
+: ~80 .~_ ._ ._ ;
+: ~81 .~_ ._ .~_ ;
+: cb_pc .~_ ._ . * ;
+: cb_u .~_ .~_ ._ ^ ._ ~ .~_ ._ * ;
+: cb_d .~_ .~_ ._ ^ ._ ~ .~_ .~_ * pos_part ;
+: cb_sig ^ .~_ .~_ .~_ ._ ~ .~_ .~_ ._ ._ * ;
+: cb_mvl ^ cb_pc ~ ^ cb_u ~ ^ cb_d ~ [ * * ] \ ^ cb_u ~ cb_d + 1e-06 + / ;
+: cb_chi ^ ~80 ~ ^ cb_d ~ [ * ] \ ^ ~81 ~ cb_u * min ;
+: cb_cuq ^ cb_chi ~ ^ cb_pc ~ ^ cb_u ~ cb_d 3.0 * + * 0.125 * min ;
+: cb_mcic ^ cb_cuq ~ ^ cb_chi ~ .~_ .~_ .~_ .~_ ._ lerp ;
+: cb_aanti ^ cb_sig ~ ^ cb_mvl ~ ^ cb_mcic ~ .~_ .~_ .~_ .~_ .~_ lerp * ;
+: sk1_cicsam_fc2 cb_build ^ ._ ~ cb_aanti , ;
+: sk1_east_flux
+  ^ ef_a4 ~ ^ .~_ ._ ~ ^ ef_philam ~ .~_ .~_ .~_ .~_ , , ,
+  sk1_cicsam_fc2 ;
+: sk1_st_cll ^ ._ ._ ~ ^ ._ .~_ .~_ ~ .~_ shift3d_neg ;
+: ~71 ._ ._ ;
+: sk1_st_cr ^ ._ ._ ~ ^ ._ .~_ .~_ ~ .~_ shift3d ;
+: sk1_st_crr ^ ._ ._ ~ ^ ._ .~_ .~_ ~ .~_ [ 2 * ] tuple3_map shift3d ;
+: ~72 ._ .~_ ._ ;
+: sk1_st_gr ^ ._ .~_ ._ ~ ^ ._ .~_ .~_ ~ .~_ shift3d ;
+: sk1_st_ll_l ^ sk1_st_cll ~ ~71 zip_pair ;
+: sk1_st_r_rr ^ sk1_st_cr ~ sk1_st_crr zip_pair ;
+: sk1_st_g2 ^ ~72 ~ sk1_st_gr zip_pair ;
+: sk1_stencil , ^ sk1_st_ll_l ~ ^ sk1_st_r_rr ~ [ zip_pair ] \ sk1_st_g2 zip_pair ;
+: ~73 ^ ._ ._ .~_ ~ ._ .~_ ._ , ;
+: ~74 ^ ._ ._ ._ .~_ ~18 ._ ~ ._ ._ .~_ ._ ~18 ._ , ;
+: ~75 ^ ._ ._ ._ .~_ ~18 .~_ ._ ~ ._ ._ .~_ ._ ~18 .~_ ._ , ;
+: ~76 ^ ._ ._ ._ .~_ ~18 .~_ .~_ ~ ._ ._ .~_ ._ ~18 .~_ .~_ , ;
+: ~77 , ^ ._ ._ ~ ^ ._ .~_ ~ ^ ~74 ~ .~_ , , , ;
+: ~78 , ^ ._ ._ ~ ^ ._ .~_ ~ ^ ~75 ~ .~_ , , , ;
+: ~79 , ^ ._ ._ ~ ^ ._ .~_ ~ ^ ~76 ~ .~_ , , , ;
+: sk1_cell_ef_x ~77 ^ sk1_east_flux ~ ~73 , ;
+: sk1_cell_ef_y ~78 ^ sk1_east_flux ~ ~73 , ;
+: sk1_cell_ef_z ~79 ^ sk1_east_flux ~ ~73 , ;
+: sk1_lw ^ ~30 ._ . [ half ] \ / ~ ~30 .~_ ._ .~_ 0.0 1.0 clamp , ;
+: sk1_base_ctx , ^ . sk1_gsq_grid ~ . [ ~ ] \ , , ;
+: sk1a_ew_div ^ ._ ._ ~ .~_ ._ - ;
+: sk1a_ew_pin ^ ._ .~_ 0.0 ~ - pos_part ~ .~_ .~_ pos_part + ;
+: sk1a_ew_pout ^ ._ .~_ pos_part ~ .~_ .~_ 0.0 ~ - pos_part + ;
+: sk1a_ew_stat ^ sk1a_ew_div ~ ^ sk1a_ew_pin ~ sk1a_ew_pout , , ;
+: sk1a_x ^ ._ 1 0 0 ,, sk1_stencil ~ .~_ [ sk1_cell_ef_x ._ ] ' map ;
+: sk1a_y ^ ._ 0 1 0 ,, sk1_stencil ~ .~_ [ sk1_cell_ef_y ._ ] ' map ;
+: sk1a_z ^ ._ 0 0 1 ,, sk1_stencil ~ .~_ [ sk1_cell_ef_z ._ ] ' map ;
+: sk1a_sum3 ~1 add2 [ + ] \ , ;
+: sk1a_stat_x ^ sk1a_x ~ ._ .~_ .~_ [ ^ ] \ 1 0 0 ,, shift3d_neg zip_pair [ sk1a_ew_stat ] map ;
+: sk1a_stat_y ^ sk1a_y ~ ._ .~_ .~_ [ ^ ] \ 0 1 0 ,, shift3d_neg zip_pair [ sk1a_ew_stat ] map ;
+: sk1a_stat_z ^ sk1a_z ~ ._ .~_ .~_ [ ^ ] \ 0 0 1 ,, shift3d_neg zip_pair [ sk1a_ew_stat ] map ;
+: sk1a_all3 , ^ sk1a_stat_x ~ ^ sk1a_stat_y ~ sk1a_stat_z [ sk1a_sum3 ] zip [ sk1a_sum3 ] zip ;
+: sk1a_rp ^ ^ ._ ~10 ~ .~_ ._ - 1.0 ~ - pos_part ~ .~_ .~_ ._ 1e-12 + / 1.0 min ;
+: sk1a_rm ^ ^ ._ ~10 ~ .~_ ._ - pos_part ~ .~_ .~_ .~_ 1e-12 + / 1.0 min ;
+: sk1a_cell ^ ._ ~ ^ ._ ~19 ~ ^ sk1a_rp ~ sk1a_rm ,, ~50 ;
+: sk1b_lpos ^ .~_ ._ ~21 ~ .~_ .~_ ~20 min ;
+: sk1b_lneg ^ .~_ .~_ ~21 ~ .~_ ._ ~20 min ;
+: sk1b_lam ^ ._ .~_ non_neg ~ ^ sk1b_lpos ~ sk1b_lneg select ;
+: sk1b_ftot ^ ._ ._ ~ ^ sk1b_lam ~ ._ .~_ * + ;
+: sk1b_x ^ ._ 1 0 0 ,, sk1_stencil ~ .~_ [ sk1_cell_ef_x sk1b_ftot ] ' map ;
+: sk1b_y ^ ._ 0 1 0 ,, sk1_stencil ~ .~_ [ sk1_cell_ef_y sk1b_ftot ] ' map ;
+: sk1b_z ^ ._ 0 0 1 ,, sk1_stencil ~ .~_ [ sk1_cell_ef_z sk1b_ftot ] ' map ;
+: sk1b_div_x ^ sk1b_x ~ ._ .~_ .~_ [ ^ ] \ 1 0 0 ,, shift3d_neg [ - ] zip ;
+: sk1b_div_y ^ sk1b_y ~ ._ .~_ .~_ [ ^ ] \ 0 1 0 ,, shift3d_neg [ - ] zip ;
+: sk1b_div_z ^ sk1b_z ~ ._ .~_ .~_ [ ^ ] \ 0 0 1 ,, shift3d_neg [ - ] zip ;
+: sk1b_div3 , ^ sk1b_div_x ~ ^ sk1b_div_y ~ sk1b_div_z [ + ] zip [ + ] zip ;
+: sk1b_nb_w ^ ~13 is_fluid_dom ~ ~12 1.0 ~ - 1e-04 + * ;
+: sk1b_nb_wa ^ sk1b_nb_w ~ ^ sk1b_nb_w ~ ~10 * , ;
+: sk1b_pair_wa [ sk1b_nb_wa ] pair_map . add2 ;
+: sk1b_wet_ext
+  ^ ._ ._ ._ sk1b_nb_wa . [ 1e-06 + ] \ ,
+  ~ ._ .~_ [ sk1b_pair_wa ] tuple3_map ..
+  add2 add2 add2 . ~ / ;
+: sk1b_a_adv ^ ._ ._ ._ ~10 ~ ._ ._ .~_ - 0.0 1.0 clamp ;
+: sk1b_a_ext ^ sk1b_a_adv ~ ^ sk1b_wet_ext ~ ._ ._ ._ ~12 sq lerp ;
+: sk1b_stokes ^ ._ ._ ._ ^ ~15 ~ ~17 , ~ .~_ stokes_wave ._ ;
+: sk1b_sp1 ^ sk1b_a_ext ~ ^ sk1b_stokes ._ ~ ._ ._ ._ ~13 sp_in lerp ;
+: sk1b_sp2 ^ sk1b_sp1 ~ ^ sk1b_stokes .~_ ~ ._ ._ ._ ~13 sp_out lerp ;
+: sk1b_anew ^ sk1b_sp2 0.0 1.0 clamp ~ ._ ._ ._ ~13 is_fluid_dom * ;
+: sk1b_cell , ^ ._ ._ ._ ~ sk1b_anew ~53 ;
+: sk1b_base ._ . sk1_base_ctx ;
+: sk1b_divs ^ sk1b_base ~ .~_ sk1_lw sk1b_div3 ;
+: sk1b_nbrs ._ . 1 pull_nbr6_k ;
+
+@sk0_sdf_hull
+  \_
+  [ [ ^ ~14 ] \ hull_sdf_chi ~ ^ ~13 is_fluid_dom ~ [ * ] \
+    . [ . .~_ [ ~ ] \ ,, ] \ , ] ' map ;
+@sk1a_cicsam_limiters
+  sk1_lw [ sk1_base_ctx ^ ._ ] \
+  [ ~ ] \ sk1a_all3 zip_pair [ sk1a_cell ] map ;
+@sk1b_cicsam_advance
+  [ , ] \ , ^ ._ ._ ~ ^ sk1b_divs ~ [ zip_pair ] \
+  ^ sk1b_nbrs ~ [ zip_pair ] \ .~_ [ sk1b_cell ] ' map ;
+@sk2_mom_sa_predict
+  [ , sk2_step_env ] map_nbr6 ;
+@sk3_prgh_rhs_init
+  [ , ^ ~40 ~ ^ sk3_p_clean ~ [ ^ ] \ sk3_rhs_val ,, ~50 ] map_nbr6 ;
+@sk4_prgh_poisson
+  [ , ^ ~40 ~ ^ sk4_pnext ~ ^ ~40 ~19 ~ ~40 ~21 ,, ~50 ] map_nbr6 ;
+@sk5_vel_correct
+  [ , ^ ~40 ~ ^ sk5_vel_corr ~ apply_vel_bc ~51 ] map_nbr6 ;
+@sk6_forces_moments
+  [ sk6_elem ] map_nbr6 0.0 ^ , ^ ^ ,, [ pair6_add ] reduce ;

@@ -17,11 +17,10 @@ def find_lam_bin(root: str | None = None) -> str:
         if os.path.isfile(local_bin) and os.access(local_bin, os.X_OK):
             return local_bin
 
-    path_bin = shutil.which("lam")
-    if path_bin:
-        return path_bin
-
-    candidates = [os.path.expanduser("~/go/bin/lam")]
+    candidates = []
+    if root:
+        candidates.append(os.path.join(os.path.dirname(os.path.abspath(root)), "laminate", "lam"))
+    candidates.append(os.path.expanduser("~/go/bin/lam"))
     try:
         gopath = subprocess.check_output(["go", "env", "GOPATH"], text=True, stderr=subprocess.DEVNULL).strip()
         if gopath:
@@ -29,6 +28,11 @@ def find_lam_bin(root: str | None = None) -> str:
                 candidates.append(os.path.join(gp, "bin", "lam"))
     except Exception:
         pass
+
+    # Ignore macOS's built-in BSD `/usr/bin/lam` text-column utility when searching PATH:
+    path_bin = shutil.which("lam")
+    if path_bin and os.path.abspath(path_bin) != "/usr/bin/lam":
+        candidates.insert(0, path_bin)
 
     for c in candidates:
         if os.path.isfile(c) and os.access(c, os.X_OK):

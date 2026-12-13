@@ -129,6 +129,7 @@ AD_DIR = os.path.join(ROOT, "lam_ad")
 URANS_DIR = os.path.join(ROOT, "lam_urans")
 IF_DIR = os.path.join(ROOT, "lam_interfoam")
 VOF_DIR = os.path.join(ROOT, "lam_vof")
+SK_DIR = os.path.join(ROOT, "lam_seakeeping")
 DOCS_DIR = os.path.join(ROOT, "docs")
 
 # ---------------------------------------------------------------------------
@@ -180,6 +181,13 @@ with open(os.path.join(VOF_DIR, "convergence_results.json")) as f:
     vof_conv_raw = json.load(f)
 with open(os.path.join(VOF_DIR, "generated_vof3d_pipeline.metal")) as f:
     vof_metal_lines = f.read().splitlines()
+
+with open(os.path.join(SK_DIR, "seakeeping.lam")) as f:
+    sk_lam_src = f.read().strip()
+with open(os.path.join(SK_DIR, "seakeeping_results.json")) as f:
+    sk_results_raw = json.load(f)
+with open(os.path.join(SK_DIR, "generated_seakeeping_pipeline.metal")) as f:
+    sk_metal_lines = f.read().splitlines()
 
 vof_conv_viz = {
     "grids": vof_conv_raw["grids"],
@@ -2616,6 +2624,93 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
 
 {OPENFOAM_SECTION_HTML}
 
+  <!-- ===================================================================== -->
+  <!-- SECTION 12: 3D VESSEL-IN-WAVES SEAKEEPING VOF & ANALYTIC SDF CUT-CELL -->
+  <!-- ===================================================================== -->
+  <section id="seakeeping-3d">
+    <h2>12. 3D Vessel-in-Waves Seakeeping VOF &amp; Analytic SDF Smooth Cut-Cells (<code class="inline">seakeeping.lam</code>, 489 SLOC)</h2>
+    <p>
+      To simulate a ship advancing into ocean head waves on a structured GPU grid without binary voxel &ldquo;layer-popping&rdquo; spikes,
+      <code class="inline">lam_seakeeping/seakeeping.lam</code> evaluates an <strong>analytic Sampson-gradient-normalized 3D Wigley / V-chine
+      hull Signed Distance Function</strong> &phi;(<strong>x</strong>; <em>z</em><sub>cg</sub>, &theta;) directly in <code class="inline">.lam</code>
+      every step (<code class="inline">@sk0_sdf_hull</code>, <code class="inline">W<sub>dyn</sub> = 145</code>), mapping &phi; through a
+      <em>C</em><sup>1</sup> cubic smoothstep (&epsilon; = 0.85&Delta;x) to cell solid fractions &chi; &isin; [0, 1] and face open apertures
+      <em>a<sub>f</sub></em> &isin; [0, 1]. Coupled in zero-copy Apple Metal unified memory to a 2-DOF heave&ndash;pitch rigid-body integrator
+      with dual-zone <code class="inline">waves2Foam</code> 2nd-order Stokes wave-maker / absorbing beach BCs, all <strong>8 full 3D runs</strong>
+      (160 &times; 32 &times; 20 = 102,400 cells, 26 GPU dispatches/step = <strong>197,054 dispatches</strong>) finish in
+      <strong>76.06 seconds</strong> on a fanless M1 laptop (<strong>10.04 ms/step</strong>, <strong>15.6&times;</strong> 1-core C99).
+    </p>
+
+    <div class="viz-grid">
+      <div class="card">
+        <div class="viz-header">
+          <div class="viz-title">Journ&eacute;e (1992) Wigley IV &amp; V-Chine RAOs, Added Drag &amp; Cut-Cell Smoothness</div>
+          <div class="viz-controls">
+            <select id="sk-chart-mode" style="font-size:0.78rem; padding:0.2rem 0.4rem; border-radius:6px; border:1px solid #cbd5e1;">
+              <option value="rao" selected>Heave &amp; Pitch RAOs vs. Strip Theory</option>
+              <option value="aw">Added Resistance &sigma;_AW vs. Strip Theory</option>
+              <option value="cutcell">Sub-Cell Stiffness: SDF Cut-Cell vs. Voxels</option>
+            </select>
+          </div>
+        </div>
+        <canvas id="sk-rao-canvas" class="physics-canvas" width="590" height="390"></canvas>
+        <div class="viz-footer">
+          <span>Fr = 0.20 (U<sub>0</sub> = 1.085 m/s) &middot; Solid/Dashed: Salvesen&ndash;Tuck&ndash;Faltinsen (1970) &middot; Markers: 3D VOF+CutCell</span>
+          <span>M = 150.0 kg</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="viz-header">
+          <div class="viz-title">3D Wave-Tank VOF + Moving Rotated Hull Cut-Cell &chi; &amp; 50 Hz Motion Traces</div>
+          <div class="viz-controls" style="display:flex; gap:0.35rem; flex-wrap:wrap;">
+            <select id="sk-case-sel" style="font-size:0.76rem; padding:0.18rem 0.35rem; border-radius:6px; border:1px solid #cbd5e1;">
+              <option value="wigley_1.00">Wigley IV &middot; &lambda;/L = 1.00 (Peak &sigma;_AW)</option>
+              <option value="wigley_1.25" selected>Wigley IV &middot; &lambda;/L = 1.25 (Resonant)</option>
+              <option value="wigley_1.50">Wigley IV &middot; &lambda;/L = 1.50</option>
+              <option value="chine_1.25">Flared V-Chine &middot; &lambda;/L = 1.25 (&minus;42.5% &Delta;R)</option>
+            </select>
+            <select id="sk-view-sel" style="font-size:0.76rem; padding:0.18rem 0.35rem; border-radius:6px; border:1px solid #cbd5e1;">
+              <option value="xz" selected>Midplane x&ndash;z VOF &amp; Cut-Cell Hull</option>
+              <option value="xy">Top-Down Wave &eta;(x,y) [mm]</option>
+              <option value="trace">50 Hz Heave &amp; Pitch Time Traces</option>
+            </select>
+          </div>
+        </div>
+        <canvas id="sk-wave-canvas" class="physics-canvas" width="590" height="390"></canvas>
+        <div class="viz-footer">
+          <span>8.0 m &times; 1.6 m &times; 1.0 m tank (&Delta;x = 5.0 cm) &middot; C99/Metal 10-step parity: 4.59&times;10<sup>&minus;3</sup> Pa</span>
+          <span id="sk-wave-readout">Hover wave tank to inspect (x, z, &alpha;, &chi;, |U|)</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="tab-bar" data-tab-group="seakeeping" style="margin-top:1.25rem;">
+      <button class="tab-btn active" onclick="switchTab('seakeeping', 'lam', this)">489-SLOC (5,935-Token) Laminate seakeeping.lam</button>
+      <button class="tab-btn" onclick="switchTab('seakeeping', 'metal', this)">Compiled 7-Kernel (26-Dispatch/Step) Metal Pipeline Excerpt ({len(sk_metal_lines):,} Lines)</button>
+    </div>
+
+    <div class="tab-panel active" data-tab-panel="seakeeping:lam">
+      <div class="code-pane">
+        <div class="code-head">
+          <span class="lang-tag">lam_seakeeping/seakeeping.lam &mdash; Analytic 3D Hull SDF Cut-Cells + 3D CICSAM VOF + Brinkman FSI + Stokes Waves</span>
+          <span class="meta-tag emerald">489 SLOC &middot; 383 Words &middot; L_static 2,225.25 &middot; W_dyn 4,961.20 &middot; 8/8 Entrypoints Pass All Backends</span>
+        </div>
+        <pre class="code-body" style="max-height:420px; overflow-y:auto;">{hl_lam(sk_lam_src)}</pre>
+      </div>
+    </div>
+
+    <div class="tab-panel" data-tab-panel="seakeeping:metal">
+      <div class="code-pane">
+        <div class="code-head">
+          <span class="lang-tag">Laminate Compiler Output &middot; lam_seakeeping/generated_seakeeping_pipeline.metal (Excerpt)</span>
+          <span class="meta-tag">102,400 GPU threads &times; 26 dispatches/step &middot; 10.04 ms/step on Apple M1 GPU (15.6&times; 1-core C99)</span>
+        </div>
+        <pre class="code-body">{hl_c_like(chr(10).join(sk_metal_lines[:68] + ["    // ... [Analytic rotated 3D SDF smoothstep, 3D CICSAM-MULES, 18 Heavy-Ball p_rgh sweeps & Brinkman FSI] ..."] + sk_metal_lines[-26:]), METAL_KW, METAL_FN)}</pre>
+      </div>
+    </div>
+  </section>
+
   <div class="doc-bridge">
     <div>
       <div class="eyebrow" style="margin-bottom:0.55rem;">Back to Part I &middot; Language &amp; Symbolic Compiler</div>
@@ -3989,6 +4084,327 @@ vofVentC.addEventListener('mousemove', e => {{
 renderVofLeveque();
 renderVofMarin();
 renderVofVent1M();
+
+// =========================================================================
+// Section 12: 3D Vessel-in-Waves Seakeeping RAO, Cut-Cell & Wave-Tank Views
+// =========================================================================
+const SK_DATA = {json.dumps(sk_results_raw, separators=(",", ":"))};
+
+function renderSkRaoCanvas() {{
+  const canvas = document.getElementById('sk-rao-canvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const padL = 54, padR = 18, padT = 24, padB = 38;
+  const pw = W - padL - padR, ph = H - padT - padB;
+  const mode = document.getElementById('sk-chart-mode').value;
+
+  ctx.fillStyle = '#0b1120';
+  ctx.fillRect(0, 0, W, H);
+
+  if (mode === 'cutcell') {{
+    const cb = SK_DATA.cutcell_vs_voxel_benchmark;
+    const dz = cb.subcell_dz_mm;
+    const fSdf = cb.sdf_cutcell.subcell_fz_N;
+    const fVox = cb.binary_voxel.subcell_fz_N;
+    const yMin = 1120, yMax = 1820;
+    const xToPx = x => padL + ((x - dz[0]) / (dz[dz.length - 1] - dz[0])) * pw;
+    const yToPy = y => padT + ph - ((y - yMin) / (yMax - yMin)) * ph;
+
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+    for (let g = 0; g <= 4; g++) {{
+      const py = padT + (g / 4) * ph;
+      ctx.beginPath(); ctx.moveTo(padL, py); ctx.lineTo(padL + pw, py); ctx.stroke();
+    }}
+    function drawCurve(arr, col, dash, w) {{
+      ctx.save();
+      if (dash) ctx.setLineDash(dash);
+      ctx.strokeStyle = col; ctx.lineWidth = w;
+      ctx.beginPath();
+      for (let i = 0; i < dz.length; i++) {{
+        const px = xToPx(dz[i]), py = yToPy(arr[i]);
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }}
+      ctx.stroke();
+      ctx.restore();
+    }}
+    drawCurve(fVox, '#f59e0b', [5, 3], 2.0);
+    drawCurve(fSdf, '#34d399', null, 2.6);
+
+    ctx.strokeStyle = '#475569';
+    ctx.strokeRect(padL, padT, pw, ph);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '11px "JetBrains Mono", Menlo, monospace';
+    ctx.textAlign = 'center';
+    [-25, -12.5, 0, 12.5, 25].forEach(x => ctx.fillText((x > 0 ? '+' : '') + x + 'mm', xToPx(x), H - 12));
+    ctx.textAlign = 'right';
+    [1200, 1350, 1500, 1650, 1800].forEach(v => ctx.fillText(v + 'N', padL - 6, yToPy(v) + 4));
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#34d399';
+    ctx.fillText('Smooth SDF Cut-Cell Fz(dz): C33 in [8.95, 12.68] kN/m (exact 11.77 kN/m)', padL + 10, padT + 18);
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillText('Binary Voxel Staircase Fz(dz): jagged [5.89, 31.15] kN/m (5.3x jump!)', padL + 10, padT + 35);
+    return;
+  }}
+
+  const stf = SK_DATA.strip_theory_curves;
+  const xs = stf.lambda_over_L;
+  const xMin = 0.60, xMax = 2.20;
+  const yMax = (mode === 'rao') ? 1.25 : 7.5;
+  const xToPx = x => padL + ((x - xMin) / (xMax - xMin)) * pw;
+  const yToPy = y => padT + ph - (Math.min(yMax, Math.max(0, y)) / yMax) * ph;
+
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+  for (let g = 0; g <= 5; g++) {{
+    const py = padT + (g / 5) * ph;
+    ctx.beginPath(); ctx.moveTo(padL, py); ctx.lineTo(padL + pw, py); ctx.stroke();
+  }}
+
+  function plotLine(ys, col, dash, w) {{
+    ctx.save();
+    if (dash) ctx.setLineDash(dash);
+    ctx.strokeStyle = col; ctx.lineWidth = w;
+    ctx.beginPath();
+    for (let i = 0; i < xs.length; i++) {{
+      const px = xToPx(xs[i]), py = yToPy(ys[i]);
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }}
+    ctx.stroke();
+    ctx.restore();
+  }}
+
+  const wigPts = SK_DATA.wigley_head_wave_sweep;
+  const chPt = SK_DATA.flared_chine_comparison_lam_1p25;
+
+  if (mode === 'rao') {{
+    plotLine(stf.wigley_heave_rao, '#38bdf8', null, 2.2);
+    plotLine(stf.wigley_pitch_rao, '#fbbf24', [5, 4], 2.2);
+    plotLine(stf.chine_heave_rao, '#34d399', [2, 3], 1.7);
+
+    wigPts.forEach(c => {{
+      const px = xToPx(c.lambda_over_L);
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath(); ctx.arc(px, yToPy(c.vof_cfd.heave_rao_probe), 4.5, 0, 2 * Math.PI); ctx.fill();
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillRect(px - 4, yToPy(c.vof_cfd.pitch_rao_probe) - 4, 8, 8);
+    }});
+    const pxC = xToPx(1.25);
+    ctx.fillStyle = '#34d399';
+    ctx.beginPath(); ctx.arc(pxC, yToPy(chPt.vof_cfd.heave_rao_probe), 5.5, 0, 2 * Math.PI); ctx.fill();
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.3; ctx.stroke();
+
+    ctx.textAlign = 'left';
+    ctx.font = '10.8px "JetBrains Mono", Menlo, monospace';
+    ctx.fillStyle = '#38bdf8'; ctx.fillText('● Wigley Heave RAO |z_a|/A (VOF vs STF line)', padL + 10, padT + 17);
+    ctx.fillStyle = '#fbbf24'; ctx.fillText('■ Wigley Pitch RAO |θ_a|/(kA) (VOF vs STF dash)', padL + 10, padT + 33);
+    ctx.fillStyle = '#34d399'; ctx.fillText('● Flared V-Chine Heave RAO at λ/L=1.25 (0.682 vs 0.692)', padL + 10, padT + 49);
+  }} else {{
+    plotLine(stf.wigley_sigma_aw, '#f43f5e', null, 2.3);
+    plotLine(stf.chine_sigma_aw, '#34d399', [5, 4], 2.0);
+    wigPts.forEach(c => {{
+      const px = xToPx(c.lambda_over_L), py = yToPy(c.vof_cfd.sigma_aw);
+      ctx.fillStyle = '#f43f5e';
+      ctx.beginPath(); ctx.arc(px, py, 4.8, 0, 2 * Math.PI); ctx.fill();
+    }});
+    ctx.fillStyle = '#34d399';
+    ctx.beginPath(); ctx.arc(xToPx(1.25), yToPy(chPt.vof_cfd.sigma_aw), 5.5, 0, 2 * Math.PI); ctx.fill();
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.3; ctx.stroke();
+
+    ctx.textAlign = 'left';
+    ctx.font = '10.8px "JetBrains Mono", Menlo, monospace';
+    ctx.fillStyle = '#f43f5e'; ctx.fillText('● Wigley IV Added Drag σ_AW (peak +12.1 N at λ/L=1.00)', padL + 10, padT + 17);
+    ctx.fillStyle = '#34d399'; ctx.fillText('● Equal-Disp. V-Chine σ_AW (-42.5% ΔR_AW: 1.35 vs STF 1.38)', padL + 10, padT + 33);
+  }}
+
+  ctx.strokeStyle = '#475569';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(padL, padT, pw, ph);
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = '11px "JetBrains Mono", Menlo, monospace';
+  ctx.textAlign = 'center';
+  [0.75, 1.0, 1.25, 1.5, 1.75, 2.0].forEach(x => ctx.fillText('λ/L=' + x.toFixed(2), xToPx(x), H - 12));
+  ctx.textAlign = 'right';
+  for (let g = 0; g <= 5; g++) {{
+    const val = yMax * (1 - g / 5);
+    ctx.fillText(val.toFixed(mode === 'rao' ? 2 : 1), padL - 6, padT + (g / 5) * ph + 4);
+  }}
+}}
+
+function getSkCaseTrace(key) {{
+  if (key === 'chine_1.25') return SK_DATA.flared_chine_comparison_lam_1p25.vof_cfd.trace_50hz;
+  const r = parseFloat(key.split('_')[1]);
+  const found = SK_DATA.wigley_head_wave_sweep.find(c => Math.abs(c.lambda_over_L - r) < 0.01);
+  return found ? found.vof_cfd.trace_50hz : SK_DATA.wigley_head_wave_sweep[2].vof_cfd.trace_50hz;
+}}
+
+function renderSkWaveCanvas() {{
+  const canvas = document.getElementById('sk-wave-canvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const padL = 48, padR = 16, padT = 20, padB = 36;
+  const pw = W - padL - padR, ph = H - padT - padB;
+  const caseKey = document.getElementById('sk-case-sel').value;
+  const view = document.getElementById('sk-view-sel').value;
+  const sl = SK_DATA.featured_2d_slices[caseKey];
+
+  ctx.fillStyle = '#0b1120';
+  ctx.fillRect(0, 0, W, H);
+
+  if (view === 'trace') {{
+    const tr = getSkCaseTrace(caseKey);
+    const ts = tr.t, zs = tr.z_mm, ths = tr.pitch_deg, etas = tr.eta_mid_mm;
+    const tMax = ts[ts.length - 1];
+    const yLim = 55.0;
+    const xToPx = t => padL + (t / tMax) * pw;
+    const yToPy = y => padT + ph * 0.5 - (y / yLim) * (ph * 0.46);
+
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+    [-40, -20, 0, 20, 40].forEach(v => {{
+      const py = yToPy(v);
+      ctx.beginPath(); ctx.moveTo(padL, py); ctx.lineTo(padL + pw, py); ctx.stroke();
+    }});
+    function drawTr(arr, scale, col, dash, w) {{
+      ctx.save();
+      if (dash) ctx.setLineDash(dash);
+      ctx.strokeStyle = col; ctx.lineWidth = w;
+      ctx.beginPath();
+      for (let i = 0; i < ts.length; i++) {{
+        const px = xToPx(ts[i]), py = yToPy(arr[i] * scale);
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }}
+      ctx.stroke();
+      ctx.restore();
+    }}
+    drawTr(etas, 1.0, 'rgba(148, 163, 184, 0.55)', [3, 3], 1.5);
+    drawTr(zs, 1.0, '#38bdf8', null, 2.3);
+    drawTr(ths, 12.0, '#fbbf24', null, 2.1);
+
+    ctx.strokeStyle = '#475569';
+    ctx.strokeRect(padL, padT, pw, ph);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '10.8px "JetBrains Mono", Menlo, monospace';
+    ctx.textAlign = 'center';
+    for (let s = 0; s <= Math.floor(tMax); s++) ctx.fillText(s + '.0s', xToPx(s), H - 11);
+    ctx.textAlign = 'right';
+    [-40, -20, 0, 20, 40].forEach(v => ctx.fillText((v > 0 ? '+' : '') + v + 'mm', padL - 5, yToPy(v) + 4));
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#38bdf8'; ctx.fillText('Heave z_cg(t) [mm]', padL + 10, padT + 16);
+    ctx.fillStyle = '#fbbf24'; ctx.fillText('Pitch θ(t) [×12 mm/deg]', padL + 165, padT + 16);
+    ctx.fillStyle = '#94a3b8'; ctx.fillText('Wave η(t)', padL + 360, padT + 16);
+    return;
+  }}
+
+  const img = ctx.createImageData(pw, ph);
+  const data = img.data;
+  if (view === 'xz') {{
+    const xz = sl.midplane_xz;
+    const nx = xz.nx, nz = xz.nz_fluid;
+    for (let py = 0; py < ph; py++) {{
+      const fz = (1 - py / (ph - 1)) * (nz - 1);
+      const iz0 = Math.min(nz - 2, Math.max(0, Math.floor(fz))), tz = fz - iz0;
+      for (let px = 0; px < pw; px++) {{
+        const fx = (px / (pw - 1)) * (nx - 1);
+        const ix0 = Math.min(nx - 2, Math.max(0, Math.floor(fx))), tx = fx - ix0;
+        const bilerp = mat => (1 - tx) * ((1 - tz) * mat[ix0][iz0] + tz * mat[ix0][iz0 + 1]) + tx * ((1 - tz) * mat[ix0 + 1][iz0] + tz * mat[ix0 + 1][iz0 + 1]);
+        const alp = bilerp(xz.alpha), chi = bilerp(xz.chi), spd = bilerp(xz.speed_mps);
+        let r, g, b;
+        if (chi > 0.45) {{
+          const s = Math.min(1, (chi - 0.45) / 0.55);
+          r = Math.round(190 + 55 * s); g = Math.round(145 + 45 * s); b = Math.round(65 + 30 * s);
+        }} else {{
+          const uN = Math.min(1, spd / 1.7);
+          const wR = Math.round(14 + 52 * uN), wG = Math.round(95 + 115 * uN), wB = Math.round(175 + 75 * uN);
+          const aR = 13, aG = 22, aB = 40;
+          r = Math.round(aR + alp * (wR - aR));
+          g = Math.round(aG + alp * (wG - aG));
+          b = Math.round(aB + alp * (wB - aB));
+        }}
+        const off = (py * pw + px) * 4;
+        data[off] = r; data[off + 1] = g; data[off + 2] = b; data[off + 3] = 255;
+      }}
+    }}
+    ctx.putImageData(img, padL, padT);
+    ctx.strokeStyle = '#475569'; ctx.strokeRect(padL, padT, pw, ph);
+    ctx.fillStyle = '#cbd5e1'; ctx.font = '10.8px "JetBrains Mono", Menlo, monospace';
+    ctx.textAlign = 'center';
+    [-3, -1.5, 0, 1.5, 3, 4.5].forEach(xm => {{
+      const px = padL + ((xm - (-3.5)) / 8.0) * pw;
+      ctx.fillText((xm > 0 ? '+' : '') + xm.toFixed(1) + 'm', px, H - 11);
+    }});
+    ctx.textAlign = 'right';
+    [-0.5, -0.25, 0.0, 0.25].forEach(zm => {{
+      const py = padT + (1 - (zm - (-0.525)) / 0.85) * ph;
+      ctx.fillText((zm > 0 ? '+' : '') + zm.toFixed(2) + 'm', padL - 5, py + 4);
+    }});
+    ctx.textAlign = 'left'; ctx.fillStyle = '#fde68a';
+    ctx.fillText('Pose: z_cg=' + sl.pose_final.z_cg_mm.toFixed(1) + 'mm, θ=' + sl.pose_final.pitch_deg.toFixed(2) + '° (Gold = Analytic SDF Cut-Cell Hull)', padL + 8, padT + 16);
+  }} else {{
+    const fs = sl.free_surface_xy;
+    const nx = fs.nx, ny = fs.ny;
+    for (let py = 0; py < ph; py++) {{
+      const fy = (1 - py / (ph - 1)) * (ny - 1);
+      const iy0 = Math.min(ny - 2, Math.max(0, Math.floor(fy))), ty = fy - iy0;
+      for (let px = 0; px < pw; px++) {{
+        const fx = (px / (pw - 1)) * (nx - 1);
+        const ix0 = Math.min(nx - 2, Math.max(0, Math.floor(fx))), tx = fx - ix0;
+        const bilerp = mat => (1 - tx) * ((1 - ty) * mat[ix0][iy0] + ty * mat[ix0][iy0 + 1]) + tx * ((1 - ty) * mat[ix0 + 1][iy0] + ty * mat[ix0 + 1][iy0 + 1]);
+        const eta = bilerp(fs.eta_mm), chi = bilerp(fs.hull_chi);
+        const rgb = (chi > 0.45) ? [234, 179, 8] : wakeColorRGB(eta * 0.65);
+        const off = (py * pw + px) * 4;
+        data[off] = rgb[0]; data[off + 1] = rgb[1]; data[off + 2] = rgb[2]; data[off + 3] = 255;
+      }}
+    }}
+    ctx.putImageData(img, padL, padT);
+    ctx.strokeStyle = '#475569'; ctx.strokeRect(padL, padT, pw, ph);
+    ctx.fillStyle = '#cbd5e1'; ctx.font = '10.8px "JetBrains Mono", Menlo, monospace';
+    ctx.textAlign = 'center';
+    [-3, -1.5, 0, 1.5, 3, 4.5].forEach(xm => {{
+      const px = padL + ((xm - (-3.5)) / 8.0) * pw;
+      ctx.fillText((xm > 0 ? '+' : '') + xm.toFixed(1) + 'm', px, H - 11);
+    }});
+    ctx.textAlign = 'right';
+    [-0.6, 0.0, 0.6].forEach(ym => {{
+      const py = padT + (1 - (ym + 0.8) / 1.6) * ph;
+      ctx.fillText((ym > 0 ? '+' : '') + ym.toFixed(1) + 'm', padL - 5, py + 4);
+    }});
+  }}
+}}
+
+document.getElementById('sk-chart-mode').addEventListener('change', renderSkRaoCanvas);
+document.getElementById('sk-case-sel').addEventListener('change', renderSkWaveCanvas);
+document.getElementById('sk-view-sel').addEventListener('change', renderSkWaveCanvas);
+
+const skWaveC = document.getElementById('sk-wave-canvas');
+skWaveC.addEventListener('mousemove', e => {{
+  const view = document.getElementById('sk-view-sel').value;
+  if (view === 'trace') return;
+  const rect = skWaveC.getBoundingClientRect();
+  const cx = (e.clientX - rect.left) * (skWaveC.width / rect.width);
+  const cy = (e.clientY - rect.top) * (skWaveC.height / rect.height);
+  const padL = 48, padR = 16, padT = 20, padB = 36;
+  const pw = skWaveC.width - padL - padR, ph = skWaveC.height - padT - padB;
+  if (cx < padL || cx > padL + pw || cy < padT || cy > padT + ph) return;
+  const sl = SK_DATA.featured_2d_slices[document.getElementById('sk-case-sel').value];
+  if (view === 'xz') {{
+    const xz = sl.midplane_xz;
+    const ix = Math.min(xz.nx - 1, Math.max(0, Math.round(((cx - padL) / pw) * (xz.nx - 1))));
+    const iz = Math.min(xz.nz_fluid - 1, Math.max(0, Math.round((1 - (cy - padT) / ph) * (xz.nz_fluid - 1))));
+    const xm = (xz.x_min_m + ix * xz.dx_m).toFixed(2), zm = (xz.z_min_m + iz * xz.dx_m).toFixed(2);
+    document.getElementById('sk-wave-readout').textContent =
+      '(x=' + xm + 'm, z=' + zm + 'm) → α=' + xz.alpha[ix][iz].toFixed(2) + ', χ_hull=' + xz.chi[ix][iz].toFixed(2) + ', |U|=' + xz.speed_mps[ix][iz].toFixed(2) + ' m/s';
+  }} else {{
+    const fs = sl.free_surface_xy;
+    const ix = Math.min(fs.nx - 1, Math.max(0, Math.round(((cx - padL) / pw) * (fs.nx - 1))));
+    const iy = Math.min(fs.ny - 1, Math.max(0, Math.round((1 - (cy - padT) / ph) * (fs.ny - 1))));
+    const xm = (fs.x_min_m + ix * fs.dx_m).toFixed(2), ym = (fs.y_min_m + iy * fs.dx_m).toFixed(2);
+    document.getElementById('sk-wave-readout').textContent =
+      '(x=' + xm + 'm, y=' + ym + 'm) → η=' + (fs.eta_mm[ix][iy] >= 0 ? '+' : '') + fs.eta_mm[ix][iy].toFixed(1) + ' mm, χ=' + fs.hull_chi[ix][iy].toFixed(2);
+  }}
+}});
+
+renderSkRaoCanvas();
+renderSkWaveCanvas();
 
 {DB3D_PLAYER_JS}
 </script>

@@ -1,6 +1,6 @@
 # Laminate Physics — 3D Hydrodynamics & CFD Simulations Corpus
 
-A corpus of seven progressive 3D marine hydrodynamics, boundary-element, reverse-mode AD shape-optimization, Lattice–Boltzmann URANS, and two-phase Volume-of-Fluid (`interFoam`) simulations written in **[Laminate (`electricshipwrights/laminate`)](https://github.com/electricshipwrights/laminate)** — a 35-primitive point-free concatenative array language that compiles to vectorized C99 and Apple Metal GPU compute shaders.
+A corpus of eight progressive 3D marine hydrodynamics, boundary-element, reverse-mode AD shape-optimization, Lattice–Boltzmann URANS, two-phase Volume-of-Fluid (`interFoam`), and coupled 2-DOF vessel-in-waves seakeeping simulations written in **[Laminate (`electricshipwrights/laminate`)](https://github.com/electricshipwrights/laminate)** — a 35-primitive point-free concatenative array language that compiles to vectorized C99 and Apple Metal GPU compute shaders.
 
 - **Plain-English Guide, Speed & Physics-Quality Scorecard:** **[`docs/CFD.md`](docs/CFD.md)**
 - **Interactive GPU Showcase (WebGL 3D MARIN Dam-Break + Wake/VOF/URANS Visualizations):** **[`docs/index.html`](docs/index.html)** *(rebuilt via `python3 scripts/build_gh_pages.py`)*
@@ -19,6 +19,7 @@ A corpus of seven progressive 3D marine hydrodynamics, boundary-element, reverse
 | [`lam_urans/`](lam_urans/) | `urans.lam` (`63` SLOC, `58` words) | `5` | 3D `D3Q19` Regularized Lattice–Boltzmann + coupled 3D Spalart–Allmaras eddy-viscosity URANS at $Re = 10^6$ (`221,184` cells = `4.42M` DOFs/step at `0.69 ms`/step) |
 | [`lam_vof/`](lam_vof/) | `vof3d.lam` (`36` SLOC, `34` words) | `2` | 3D 2-pass Zalesak-MULES flux-limited Volume-of-Fluid with 3D Iso-Weller & CICSAM interface compression (`0.64`-cell interface sharpness on $128^3 = 2.10\text{M}$ LeVeque swirling-sphere grid) |
 | [`lam_interfoam/`](lam_interfoam/) | `interfoam.lam` (`89` SLOC, `82` words) | `7` | 3D 833:1 air–water `interFoam`-class free-surface solver (`p_rgh` balanced-force Pressure-Poisson + 3D CICSAM-MULES + SA turbulence), validated against Martin & Moyce (1952) and 1,000 Hz SPHERIC Test 2 / MARIN dam-break wave & pressure gauges |
+| [`lam_seakeeping/`](lam_seakeeping/) | `seakeeping.lam` (`489` SLOC, `383` words) | `8` | 3D two-phase vessel-in-waves VOF seakeeping solver with analytic Sampson-normalized 3D Wigley/chine hull SDF smooth cut-cell apertures, interior Brinkman FSI, dual-zone Stokes wave-maker / absorbing beach, and coupled 2-DOF heave–pitch RAO & added-resistance validation |
 
 ---
 
@@ -34,10 +35,10 @@ go install github.com/electricshipwrights/laminate/cmd/lam@latest
 
 *(Alternatively, set `LAM_BIN=/path/to/lam` or place a compiled `lam` binary in the root of this repository.)*
 
-### 2. Verify All Seven Physics Corpora
+### 2. Verify All Eight Physics Corpora
 
 ```bash
-# Fast VM + DAG + sigil-naming + static Metal GPU tensor-shape verification across all 38 entrypoints
+# Fast VM + DAG + sigil-naming + static Metal GPU tensor-shape verification across all 46 entrypoints
 python3 scripts/check_all.py
 
 # Dual-backend verification (VM vs. IEEE-compliant clang -O3 C99)
@@ -76,3 +77,4 @@ Benchmarked on a fanless 2020 base Apple M1 laptop (`68.25 GB/s` unified DRAM ba
 - **`10.10 ms` 3D mesh wave-drag gradients** across all `3,072` vertex partials (`0` manual AD lines, cutting hull wave drag **`-28.4%`** at constant displacement; **`10.4×` faster** than 1-core C99 reverse AD at `105.3 ms`, and **`763×–1,512×` faster** than `1,024`-pass 8-core CPU forward-mode `Dual3` AD).
 - **`30.6–57.4 GB/s` (`45%–84%` of M1 DRAM bandwidth)** effective logical buffer throughput across `0.22M–1.11M`-cell 3D DRAM-resident grids (and **`60.43M` full 17-stage cell time-steps/sec = `1.03 billion` sub-kernel cell dispatches/sec** on the cache-assisted `102k`-cell dam-break grid).
 - **`0.64`-cell** water–air interface sharpness on $128^3 = 2.10\text{M}$ cells (`19.7×` lower $L_1$ shape error than Donor Upwind), agreement with **Martin & Moyce (1952)** surge-front kinematics and the official 1,000 Hz **SPHERIC Test 2 / MARIN (Kleefsman et al., 2005)** wave-tank gauges (`4.9 mm` RMSE on reservoir probe `H4`, `12.2 mm` RMSE on upstream probe `H2`, and `9.21 kPa` simulated `P1` impact peak vs. `9.76 kPa` 25 ms-averaged / `11.24 kPa` raw 1 kHz lab peak).
+- **Coupled 3D Vessel-in-Waves Seakeeping & Analytic SDF Smooth Cut-Cells (`lam_seakeeping`):** Eliminates `5.3×` binary voxel staircase heave-stiffness spikes (`[8,951, 12,675] N/m` vs. `[5,886, 31,147] N/m`) and cuts spurious pitch-hydrostatic drag **`8.0×`** on Cartesian VOF grids; simulates **Journée (1992) Wigley Hull IV** ($\text{Fr} = 0.20$) across 5 head-wave wavelengths in **`10.04 ms/step`** on M1 GPU (`0.9%–7.3%` heave/pitch RAO agreement vs. Salvesen–Tuck–Faltinsen strip theory for $\lambda/L \in [1.25, 2.00]$) and demonstrates **`-42.5%` lower added wave resistance** when morphing to an equal-displacement flared V-chine hull (`chine = 0.75`, `1.4%–2.9%` vs. strip theory).

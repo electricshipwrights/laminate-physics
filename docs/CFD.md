@@ -7,7 +7,7 @@
 
 ## 1. What Are We Actually Simulating? (A Layman's Guide to Marine CFD)
 
-"Computational Fluid Dynamics" (CFD) isn't one single algorithm. When engineers design a modern **hydrofoil-assisted boat**—a slender hull skimming the water surface, lifted by an underwater airplane-like wing (*hydrofoil*) attached via a vertical strut slicing through the waterline—they climb a **four-rung ladder of physical difficulty**. Each rung adds a major real-world physical effect that normally requires a different class of simulation software.
+"Computational Fluid Dynamics" (CFD) isn't one single algorithm. When engineers design a modern **hydrofoil-assisted boat**—a slender hull skimming the water surface, lifted by an underwater airplane-like wing (*hydrofoil*) attached via a vertical strut slicing through the waterline—they climb a **five-rung ladder of physical difficulty**. Each rung adds a major real-world physical effect that normally requires a different class of simulation software.
 
 *(Note on code size: `.lam` files in this repository are written in dense, comment-free point-free concatenative notation with file-local numbered `[plumb]` wiring helpers such as `~1` and long single-line definitions up to `1,682–5,288` characters; we therefore report both non-blank line counts and syntactic token counts below.)*
 
@@ -32,6 +32,12 @@
   1. **The 833-to-1 Weight Cliff:** Water (`1,000 kg/m³`) is **833 times heavier** than air (`1.2 kg/m³`) across a paper-thin surface. Naive pressure solvers generate fake hurricane-speed air currents over calm water; `interfoam.lam` uses *balanced-force hydrostatic-shifted pressure* (`p_rgh`) so calm water produces exact zero spurious motion.
   2. **Water Cannot Be Squeezed (Global Pressure Coupling):** Because water is incompressible, pushing fluid in one cell instantaneously pushes fluid across the whole tank. Every single time step runs **12 to 20 coupled 3D Pressure-Poisson sweeps** across the entire grid so velocity remains divergence-free.
   3. **Keeping Water From Blurring Into Fog (Volume-of-Fluid / VOF):** Each 3D cell stores its water fraction $\alpha \in [0, 1]$ (`1` = pure water, `0` = pure air). Standard fluid schemes smear that sharp jump across **6 to 16 grid cells** within seconds—turning splashing water into grey fog! Laminate implements **2-Pass Zalesak-MULES** flux limiting coupled with **3D CICSAM** interface sharpening, holding the water–air surface inside **0.64–0.66 of a single grid cell** while conserving water volume to parts per million.
+
+### Rung 5 — Vessels Pitching & Heaving in Ocean Waves With Analytic SDF Smooth Cut-Cells (`seakeeping.lam`, 489 SLOC / 5,935 tokens)
+- **Physical question:** When a ship advances at forward speed ($\text{Fr} = 0.20$) into oncoming ocean head waves, how strongly does it heave and pitch (*Response Amplitude Operators*, RAOs), how much extra fuel-burning wave drag (*added resistance in waves*, $\sigma_{AW}$) does it suffer at resonance, and how does morphing from a round parabolic Wigley hull to a flared V-chine hull damp those motions?
+- **Why moving curved hulls break Cartesian voxel grids (and how Analytic SDF Cut-Cells fix it):**
+  1. **Eliminating Voxel Staircase "Layer Popping":** Representing a curved, pitching ship hull as binary `0/1` Lego-brick voxels on a `5.0 cm` Cartesian grid causes whole layers of cells to pop abruptly from water to solid as the keel heaves by millimetres—creating **`5.3×` jagged stiffness spikes** (`[5,886, 31,147] N/m`) and spurious horizontal hydrostatic drag when pitched. `seakeeping.lam` evaluates an **analytic Sampson-gradient-normalized 3D hull Signed Distance Function** $\phi(\mathbf{x}; z_{\text{cg}}, \theta)$ directly in `.lam` every step (`W_dyn = 145`), maps $\phi$ through a $C^1$ cubic smoothstep ($\epsilon = 0.85\Delta x$) to continuous cell solid fractions $\chi \in [0, 1]$ and face open apertures $a_f \in [0, 1]$, and integrates Gauss–Green surface normals $\nabla\chi$—cutting spurious pitch-hydrostatic drag **`8.0×`** and keeping sub-cell heave stiffness smooth (`[8,951, 12,675] N/m`).
+  2. **Moving-Hull Piston Fluxes, Interior Brinkman FSI & Dual-Zone Stokes Wave Tank:** Every VOF, momentum, and Pressure-Poisson face flux scales by $a_f$, moving hull faces inject rigid-body piston flux $(1 - a_f)\mathbf{u}_{\text{body}}$, interior-only Brinkman penalization ($\chi > 0.5$) enforces hull kinematics without freezing outer fluid boundary layers, and upstream/downstream `waves2Foam` relaxation zones generate Doppler-shifted 2nd-order Stokes head waves while absorbing reflections.
 
 ---
 
@@ -91,6 +97,7 @@ All benchmarks below were measured on **one fanless 2020 base Apple M1 laptop** 
 | **4. 3D `D3Q19` LBM + Spalart–Allmaras URANS**<br>([`urans.lam`](../lam_urans/urans.lam) · [`RESULTS.md`](../lam_urans/RESULTS.md)) | **63 SLOC**<br>(`1,448` tokens) | `221,184` cells (`4.42M` DOFs/step), $\alpha=14^\circ$ NACA-4415 foil + T-strut, $Re=10^6$ | **`0.69 ms`/step (`1,800` steps in `1.24 s` = `321.71 MLUPS`; `54.05 GB/s` = `79.2%` M1 DRAM BW; `16.6×` C99)** | **`4.17e-7` 25-step C99/Metal parity** (all `4.42M` floats); mass drift `< 0.030%`; suction stall & twin wingtip vortices |
 | **5. 3D 5-Scheme VOF Interface Engine**<br>([`vof3d.lam`](../lam_vof/vof3d.lam) · [`RESULTS.md`](../lam_vof/RESULTS.md)) | **36 SLOC**<br>(`1,122` tokens) | 3D LeVeque swirling sphere: $64^3 \to 96^3 \to 128^3 =$ **`2,097,152` cells** (`8.05B` dispatches) | **`235.1 MDUPS` (`117.6 MCUPS` / sub-step) at $128^3$ (`34.6×` 1-core C99)**; `0` bytes per-thread stack spill | **`4.32%` rel. $L_1$ error** (**`19.7× <` Upwind**'s `85.0%`); **`0.64`-cell** interface thickness; `dV/V0 = -1.9e-6`; `3.17e-5` $\alpha$ parity |
 | **6. 3D Two-Phase 833:1 `interFoam` CFD**<br>([`interfoam.lam`](../lam_interfoam/interfoam.lam) · [`RESULTS.md`](../lam_interfoam/RESULTS.md)) | **89 SLOC**<br>(`2,501` tokens) | `102k` dam-break · `221k` towing · **`573k` MARIN** · **`1.11M`-cell** breaking/ventilation | **`60.4 MCUPS`** (`1.03 GDUPS`, `0.81 s`) at `102k`; **`30.6–57.4 GB/s` (`45%–84%` DRAM BW)** at `0.22–1.11M` (`15.5–42.2 MCUPS`) | Matches **Martin & Moyce** + **SPHERIC/MARIN** (`H4` `4.9 mm` & `H2` `12.2 mm` RMSE, `P1` `9.21` vs. `9.76 kPa` 25 ms-avg); **`0.66`-cell** `42.8°` wave |
+| **7. 3D Vessel-in-Waves VOF Seakeeping & SDF Cut-Cells**<br>([`seakeeping.lam`](../lam_seakeeping/seakeeping.lam) · [`RESULTS.md`](../lam_seakeeping/RESULTS.md)) | **489 SLOC**<br>(`5,935` tokens) | `102,400` cells × `26` disp/step × `8` coupled 2-DOF heave–pitch wave runs (`197,054` GPU dispatches) | **`10.04 ms`/step** (`7,579` steps in **`76.06 s`** = **`265.3 MDUPS`**; **`15.6×` 1-core C99**; `0.0046 Pa` 10-step `p_rgh` parity) | **Journée (1992) Wigley IV** ($\text{Fr}=0.20$) matches **Salvesen–Tuck–Faltinsen** RAO to **`0.9%–7.3%`** ($\lambda/L \in [1.25, 2.0]$); flared V-chine cuts $\Delta R_{AW}$ **`-42.5%`** (`1.4%–2.9%` vs. STF) |
 
 ---
 
@@ -145,7 +152,8 @@ Every `.lam` solver has a deterministic verification suite (`problems.json`), pr
 ./lam check -corpus lam_ad/kochin_ad.lam        -problems lam_ad/problems.json           -all -backend both
 ./lam check -corpus lam_urans/urans.lam         -problems lam_urans/problems.json        -all -backend both
 ./lam check -corpus lam_vof/vof3d.lam           -problems lam_vof/problems.json          -all -backend both
-./lam check -corpus lam_interfoam/interfoam.lam -problems lam_interfoam/problems.json    -all -backend both
+./lam check -corpus lam_interfoam/interfoam.lam   -problems lam_interfoam/problems.json      -all -backend both
+./lam check -corpus lam_seakeeping/seakeeping.lam -problems lam_seakeeping/problems.json     -all -backend both
 
 # Inspect static sigil/compute cost + dynamic hardware ops/cell (W_dyn):
 ./lam stats -corpus lam_interfoam/interfoam.lam -problems lam_interfoam/problems.json

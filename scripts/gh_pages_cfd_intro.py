@@ -22,6 +22,7 @@ CFD_EXTRA_CSS = """
   .rung-card.r2 { border-top-color: #7c3aed; }
   .rung-card.r3 { border-top-color: #0d9488; }
   .rung-card.r4 { border-top-color: #d97706; }
+  .rung-card.r5 { border-top-color: #e11d48; }
   .rung-num {
     font-family: var(--font-mono);
     font-size: 0.74rem;
@@ -180,6 +181,7 @@ CFD_HERO_AND_INTRO_HTML = """
     <a href="#dambreak-3d" style="color:var(--accent);">&#9654; 3D Dam-Break</a>
     <a href="#vof-highres">10. 2.1M-Cell VOF &amp; MARIN</a>
     <a href="#openfoam-comparison">11. vs. OpenFOAM</a>
+    <a href="#seakeeping-3d" style="color:#e11d48; font-weight:700;">12. 3D Vessel in Waves</a>
   </div>
 </nav>
 
@@ -189,7 +191,7 @@ CFD_HERO_AND_INTRO_HTML = """
   <!-- SECTION 1: LAYMAN'S GUIDE TO MARINE FLUID SIMULATION                  -->
   <!-- ===================================================================== -->
   <section id="layman-intro">
-    <h2>1. A Layman&rsquo;s Guide to Marine Fluid Simulation: Four Rungs of Difficulty</h2>
+    <h2>1. A Layman&rsquo;s Guide to Marine Fluid Simulation: Five Rungs of Difficulty</h2>
     <p>
       &ldquo;Computational Fluid Dynamics&rdquo; (CFD) sounds monolithic, as if simulating water around a boat were a single equation.
       In practice, naval architects climb a <strong>four-rung ladder of physical models</strong>. Each rung adds a major real-world
@@ -249,6 +251,18 @@ CFD_HERO_AND_INTRO_HTML = """
           <strong>reduces wing lift by 45.8%</strong>, or when air gets sucked down a yawed strut (<em>ventilation</em>, forming a 90&ndash;130 mm air pocket).
         </p>
         <span class="rung-meta">vof3d.lam (36 SLOC / 1,122 tok) + interfoam.lam (89 SLOC / 2,501 tok)</span>
+      </div>
+
+      <div class="rung-card r5">
+        <div class="rung-num">Rung 5 &middot; Vessel in Waves &amp; SDF Cut-Cells</div>
+        <h4>Coupled Heave&ndash;Pitch Seakeeping</h4>
+        <p>
+          How strongly does a moving ship heave and pitch in ocean head waves (<strong>RAOs</strong>), how much extra wave drag
+          (<strong>added resistance &sigma;<sub>AW</sub></strong>) does it fight at resonance, and how do flared V-chines damp motions?
+          Evaluates an <strong>analytic 3D hull SDF</strong> directly in <code class="inline">.lam</code> to form smooth <em>C</em><sup>1</sup>
+          cut-cell apertures&mdash;eliminating 5.3&times; binary voxel staircase stiffness spikes.
+        </p>
+        <span class="rung-meta">seakeeping.lam &middot; 489 SLOC (5,935 tokens)</span>
       </div>
     </div>
 
@@ -348,6 +362,13 @@ CFD_HERO_AND_INTRO_HTML = """
             <td>102k &rarr; 221k &rarr; <strong>573k MARIN</strong> (31.0B dispatches) &rarr; <strong>1.11M-cell</strong> foil breaking/ventilation</td>
             <td><strong>60.4 MCUPS</strong> (1.03 GDUPS, 0.81 s) at 102k; <strong>30.6&ndash;57.4 GB/s (45%&ndash;84% DRAM)</strong> &amp; <strong>15.5&ndash;42.2 MCUPS</strong> at 0.22&ndash;1.11M</td>
             <td><span class="badge badge-fast">Martin&ndash;Moyce &amp; SPHERIC/MARIN</span> (H4 <strong>4.9 mm</strong> &amp; H2 <strong>12.2 mm</strong> RMSE, P1 <strong>9.21</strong> vs. <strong>9.76 kPa</strong> 25 ms-avg); <strong>0.66-cell</strong> 42.8&deg; wave &amp; &minus;45.8% shallow-<em>h/C</em> lift drop</td>
+          </tr>
+          <tr class="highlight-row">
+            <td><strong>7. 3D Vessel-in-Waves Seakeeping &amp; SDF Cut-Cells</strong><br><span style="font-size:0.78rem;color:var(--ink-subtle);">Coupled heave&ndash;pitch RAOs &amp; added drag (<a href="#seakeeping-3d">Sec. 12</a>)</span></td>
+            <td class="num"><strong>489 SLOC</strong><br><span style="font-size:0.75rem;color:var(--ink-subtle);">5,935 tok &middot; seakeeping.lam</span></td>
+            <td>102,400 cells &times; 26 disp/step &times; 8 coupled 2-DOF wave runs (<strong>197,054 GPU dispatches</strong>)</td>
+            <td><strong>10.04 ms/step</strong> (7,579 steps in <strong>76.06 s</strong> = <strong>265.3 MDUPS</strong>; <strong>15.6&times;</strong> 1-core C99; 4.6&times;10&#8315;&sup3; Pa parity)</td>
+            <td><span class="badge badge-fast">Journ&eacute;e Wigley IV &amp; V-Chine</span> matches <strong>Salvesen&ndash;Tuck&ndash;Faltinsen</strong> RAO to <strong>0.9%&ndash;7.3%</strong> (&lambda;/L &isin; [1.25, 2.0]); cuts flared V-chine &Delta;R<sub>AW</sub> <strong>&minus;42.5%</strong> (1.4%&ndash;2.9% vs. STF)</td>
           </tr>
         </tbody>
       </table>
