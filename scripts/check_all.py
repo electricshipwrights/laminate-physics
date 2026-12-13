@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Verifies the shared `stdlib` and all eight Laminate physics & 3D CFD simulation corpora using the `lam` CLI.
+Verifies all nine Laminate physics & 3D CFD simulation corpora using the `lam` CLI.
 
 Usage:
   python3 scripts/check_all.py                    # Fast VM + shape + Metal syntax gate
@@ -23,6 +23,7 @@ CORPORA = [
     ("lam_kochin", "kochin.lam", "problems.json"),
     ("lam_ad", "kochin_ad.lam", "problems.json"),
     ("lam_urans", "urans.lam", "problems.json"),
+    ("lam_les", "les.lam", "problems.json"),
     ("lam_vof", "vof3d.lam", "problems.json"),
     ("lam_interfoam", "interfoam.lam", "problems.json"),
     ("lam_froude", "froude.lam", "problems.json"),

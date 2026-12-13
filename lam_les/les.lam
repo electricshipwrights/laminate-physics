@@ -1,0 +1,51 @@
+# === Laminate 3D Hybrid Regularized D3Q19 LBM + Vreman (2004) & WALE (1999) Algebraic SGS LES ===
+import "../stdlib/lbm.lam" ;
+import "../stdlib/turbulence.lam" ;
+
+: ~4 [ ._ ] ;
+: ~6 .~_ ._ ;
+: ~7 .~_ .~_ ;
+: ~8 ^ ._ ._ ~ ^ ~6 ~6 ~ ~7 ~7 ,, ;
+: ~9 ^ ._ ~6 ~ ^ ._ ~7 ~ ~6 ~7 ,, ;
+: ~13 . [ .~_ ] \ ._ . [ .~_ ] \ [ , ] \ ~ , ;
+
+: sgs_only vreman_wale_sgs .~_ ;
+
+# --- Jacob-Malaspinas-Sagaut (2018) Hybrid Regularized Hermite D3Q19 Collision ---
+: c19_rho_neq_eq ^ d3q19_moments ^ ._ 1e-12 max ~ d3q19_eq \~ ^ [ neq_stress_lbm ] \ ;
+: fd_unit_of ^ m3_transpose m3_add ^ ~8 ~ ~9 , ;
+: p6_scale [ v3_scale ] ' pair_map ;
+: p6_add [ v3_add ] pair_zip ;
+: p6_blend ^ 1.0 rsub \~ p6_scale [ p6_scale ] \ p6_add ;
+: fd_nu_fac 1.0 6.0 / + -1.0 * ;
+: grad_cfg_eval [ ^ fd_unit_of ~ ] \ . . [ , ] \ \~ sgs_only \. \~ ^ [ + ] \ ;
+: hrr_collide
+  [ c19_rho_neq_eq , ~ ] ,\\. grad_cfg_eval [ ~ p6_scale ] ,,\\..
+  [ ^ omega_of ~ fd_nu_fac ] \ ~ [ , ] \ [ , ] \ ~ [ p6_scale ] \ [ . ~ ] ,\\.
+  . [ p6_blend ] \ ^ ._ ~ [ ~ reconstruct_col19 ] \ ~ , ;
+
+# --- 3D Neighbor Velocity Gradients, Time-Stepper & Flow Diagnostics ---
+: pair_diff_half . ~ v3_sub 0.5 v3_scale ;
+: nbr6_to_grad [ pair_diff_half ] tuple3_map ;
+: bc_solid _ ._ ._ bounce_back zero_v3 0.0 , , ;
+: bc_sp_unpack . [ .~_ ] \ . [ .~_ ] \ \~ . \. [ ~ ] ,\\. ^ [ v3_lerp ] \ ~ [ lerp_c19 ] \ 0.0 , , ;
+: les_cell_step
+  [ . . nbr6_to_grad ] \ . [ [ ^ ^ d3q19_moments .~_ , ~ ] ,\\. hrr_collide ] \ , ,
+  ~ ^ 1 = [ bc_solid ] [ 2 = [ bc_sp_unpack ] [ ~13 ] branch ] branch ;
+: prep_les_ctx . . . . [ , ] \ . [ ^ 1.0 ~ , d3q19_eq ~ , ] \ , , ;
+: prep_les_grids \~ [ ^ ~4 map ~ [ ~6 ] map ] \ ^ [ pull_nbr6 ] \ ~ [ stream_c19_grid ] \ zip_pair zip_pair ;
+
+: diag_zero zero_v3 ^ , ;
+: add_mkr .\. [ + ] ,\\. .\. max [ + ] \ ,, ;
+: diag_fluid
+  [ . [ d3q19_moments . ] \ .~_ 0.0 max ] \ *
+  [ ^2 ~ v3_scale ] \ [ ^2 v3_norm2 * 0.5 * [ _ ] \ ] ,\\. ~ [ ,, ] \
+  [ . ] ,\\. \~ v3_add [ add_mkr ] \ , ;
+: diag_step \. ~ 1 = [ __ ] [ diag_fluid ] branch ;
+
+# === Solutions ===
+@les1_d3q19_moments_eq d3q19_moments ^ d3q19_eq , ;
+@les2_vreman_wale_sgs vreman_wale_sgs ;
+@les3_hrr_d3q19_collide hrr_collide ;
+@les4_d3q19_les_step prep_les_ctx [ prep_les_grids ] \ [ les_cell_step ] ' map ;
+@les5_flow_diagnostics 1e-12 max 1.0 rdiv [ zip_pair diag_zero ] \ [ diag_step ] ' reduce ;
