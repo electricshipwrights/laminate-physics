@@ -1,0 +1,78 @@
+# Laminate Physics — 3D Hydrodynamics & CFD Simulations Corpus
+
+A corpus of seven progressive 3D marine hydrodynamics, boundary-element, reverse-mode AD shape-optimization, Lattice–Boltzmann URANS, and two-phase Volume-of-Fluid (`interFoam`) simulations written in **[Laminate (`electricshipwrights/laminate`)](https://github.com/electricshipwrights/laminate)** — a 35-primitive point-free concatenative array language that compiles to vectorized C99 and Apple Metal GPU compute shaders.
+
+- **Plain-English Guide, Speed & Physics-Quality Scorecard:** **[`docs/CFD.md`](docs/CFD.md)**
+- **Interactive GPU Showcase (WebGL 3D MARIN Dam-Break + Wake/VOF/URANS Visualizations):** **[`docs/index.html`](docs/index.html)** *(rebuilt via `python3 scripts/build_gh_pages.py`)*
+- **Language & Compiler Toolchain (`lam`):** **[`electricshipwrights/laminate`](https://github.com/electricshipwrights/laminate)**
+
+---
+
+## Physics Corpora Overview
+
+| Directory | `.lam` Specification | Entrypoints | Physical Model & Highlights |
+|---|---|---:|---|
+| [`lam_hydro/`](lam_hydro/) | `hydrostatics.lam` (`47` SLOC, `41` words) | `6` | 3D hull cross-section clipping via Green's theorem, nested 12-step `12 iota` Pegasus 2-DOF sinkage + pitch equilibrium, and free-trim $GZ$ stability curves |
+| [`lam_kochin/`](lam_kochin/) | `kochin.lam` (`51` SLOC, `46` words) | `5` | 9-point Gauss–Legendre 3D panel quadrature, 1,024-mode Kochin/Havelock wave-resistance spectrum, and 4,096-point 2D Kelvin free-surface ship wake (`1.80 ms` on Apple M1 GPU) |
+| [`lam_ad/`](lam_ad/) | `kochin_ad.lam` (`155` SLOC, `152` words) | `3` | Auto-synthesized reverse-mode AD (`lam grad`, `0` manual derivative lines) evaluating all `3,072` 3D mesh vertex wave-drag partials in `10.10 ms` on M1 GPU (`-28.4%` wave drag via L-BFGS) |
+| [`lam_froude/`](lam_froude/) | `froude.lam` (`207` lines, `162` words) | `10` | 4-image & 1-image Katz–Plotkin quadrilateral source/doublet panel & trailing-wake influence kernels plus auto-synthesized reverse-AD Jacobians and standalone `.metal` shaders |
+| [`lam_urans/`](lam_urans/) | `urans.lam` (`63` SLOC, `58` words) | `5` | 3D `D3Q19` Regularized Lattice–Boltzmann + coupled 3D Spalart–Allmaras eddy-viscosity URANS at $Re = 10^6$ (`221,184` cells = `4.42M` DOFs/step at `0.69 ms`/step) |
+| [`lam_vof/`](lam_vof/) | `vof3d.lam` (`36` SLOC, `34` words) | `2` | 3D 2-pass Zalesak-MULES flux-limited Volume-of-Fluid with 3D Iso-Weller & CICSAM interface compression (`0.64`-cell interface sharpness on $128^3 = 2.10\text{M}$ LeVeque swirling-sphere grid) |
+| [`lam_interfoam/`](lam_interfoam/) | `interfoam.lam` (`89` SLOC, `82` words) | `7` | 3D 833:1 air–water `interFoam`-class free-surface solver (`p_rgh` balanced-force Pressure-Poisson + 3D CICSAM-MULES + SA turbulence), validated against Martin & Moyce (1952) and 1,000 Hz SPHERIC Test 2 / MARIN dam-break wave & pressure gauges |
+
+---
+
+## Quickstart
+
+### 1. Install the `lam` Compiler CLI
+
+Install `lam` from **[`electricshipwrights/laminate`](https://github.com/electricshipwrights/laminate)** (requires Go 1.23+):
+
+```bash
+go install github.com/electricshipwrights/laminate/cmd/lam@latest
+```
+
+*(Alternatively, set `LAM_BIN=/path/to/lam` or place a compiled `lam` binary in the root of this repository.)*
+
+### 2. Verify All Seven Physics Corpora
+
+```bash
+# Fast VM + DAG + sigil-naming + static Metal GPU tensor-shape verification across all 38 entrypoints
+python3 scripts/check_all.py
+
+# Dual-backend verification (VM vs. IEEE-compliant clang -O3 C99)
+python3 scripts/check_all.py --backend both
+
+# Triple-backend verification on macOS with an Apple Metal GPU (VM vs. C99 vs. Metal compute shaders)
+python3 scripts/check_all.py --backend all
+```
+
+### 3. Profile Cost Ledgers & Compile Standalone C99 / Apple Metal Pipelines
+
+```bash
+# Inspect static ledger (L_compute + L_plumbing) and hardware-weighted dynamic ops/item (W_dyn)
+lam stats -corpus lam_kochin/kochin.lam -problems lam_kochin/problems.json
+
+# Compile the 4,096-point 2D Kelvin ship-wake kernel to standalone C99 & Apple Metal
+lam compile -corpus lam_kochin/kochin.lam -problems lam_kochin/bench_k5_4096.json \
+  -entry k5_kelvin_wake -out /tmp/kelvin_metal
+
+# Compile the 17-dispatch 3D two-phase interFoam GPU layup schedule
+lam pipeline -corpus lam_interfoam/interfoam.lam -problems lam_interfoam/problems.json \
+  -schedule "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:12,if1a_cicsam_limiters:1,if1b_cicsam_advance:1,if5_vel_correct:1" \
+  -resize-arrays 102400 -out /tmp/interfoam_dambreak
+
+# Rebuild the interactive HTML showcase (docs/index.html)
+python3 scripts/build_gh_pages.py
+```
+
+---
+
+## Headline Results Summary ([Full Scorecard & Analysis → `docs/CFD.md`](docs/CFD.md))
+
+Benchmarked on a fanless 2020 base Apple M1 laptop (`68.25 GB/s` unified DRAM bandwidth):
+
+- **`8.4×–25.2×` faster** 3D wave resistance & 2D Kelvin wakes than the external `Chine` Swift + GCD + Apple MLX reference (`1.80 ms` vs. `18.95 ms`).
+- **`10.10 ms` 3D mesh wave-drag gradients** across all `3,072` vertex partials (`0` manual AD lines, cutting hull wave drag **`-28.4%`** at constant displacement; **`10.4×` faster** than 1-core C99 reverse AD at `105.3 ms`, and **`763×–1,512×` faster** than `1,024`-pass 8-core CPU forward-mode `Dual3` AD).
+- **`30.6–57.4 GB/s` (`45%–84%` of M1 DRAM bandwidth)** effective logical buffer throughput across `0.22M–1.11M`-cell 3D DRAM-resident grids (and **`60.43M` full 17-stage cell time-steps/sec = `1.03 billion` sub-kernel cell dispatches/sec** on the cache-assisted `102k`-cell dam-break grid).
+- **`0.64`-cell** water–air interface sharpness on $128^3 = 2.10\text{M}$ cells (`19.7×` lower $L_1$ shape error than Donor Upwind), agreement with **Martin & Moyce (1952)** surge-front kinematics and the official 1,000 Hz **SPHERIC Test 2 / MARIN (Kleefsman et al., 2005)** wave-tank gauges (`4.9 mm` RMSE on reservoir probe `H4`, `12.2 mm` RMSE on upstream probe `H2`, and `9.21 kPa` simulated `P1` impact peak vs. `9.76 kPa` 25 ms-averaged / `11.24 kPa` raw 1 kHz lab peak).

@@ -1,0 +1,39 @@
+# === Dictionary ===
+: ~\ \ ~ ;
+: ^~\ [ ^ ] ~\ ;
+: \~ [ ~ ] \ ;
+: ~\~ ~ \~ ;
+: ~1 ^~\ ^~\ ;
+: ._ . _ ;
+: .~_ . ~ _ ;
+: ,, , , ;
+: \. [ . ] \ ;
+: ~2 \. . \~ ;
+: ~\\ ~ [ \ ] \ ;
+: pair_map \. ^ [ ~ [ i ] \ ] \ i , ;
+: \^ \ ^ ;
+: tuple3_map \. ^ [ ~ [ i ] \ ] \ pair_map , ;
+: tuple3_zip [ ~2 ] \^ [ ~\~ [ i ] ~\\ ] \ [ ~2 ] \^ [ ~\~ [ i ] ~\\ ] \ i , , ;
+: max ~1 > ~\~ select ;
+: min ~1 < ~\~ select ;
+: abs ^ 0.0 ~ - max ;
+: ._._ ._ ._ ;
+: ~3 [ , ] ;
+: zip_pair ~3 zip ;
+: ~1\^ [ ~1 ] \^ ;
+: pull_nbr_pair ~1\^ [ [ 0 ~ - ] tuple3_map shift3d ] ~\ [ shift3d ] ~\ zip_pair ;
+: pull_nbr6_k ~1\^ [ 0 0 ,, pull_nbr_pair ] ~\ [ ~1\^ [ 0 ~ 0 ,, pull_nbr_pair ] ~\ ] \ [ 0 0 ~\~ ~\~ ,, pull_nbr_pair ] ~\\ ~\~ ~ zip_pair zip_pair ;
+: ~4 .~_ .~_ ;
+: pos_part 0.0 max ;
+: vof_east_fluxes ^ .~_ ._ \~ [ . . ] ~\ [ [ ^ ._ ] ~\\ [ [ . ~ - ^ abs ] \ . + 0.5 * 1e-12 + sqrt ^~\ max ] \ [ ^~\ - ] \ * + 0.0001 + / ^~\ ._ ~ ] \^ [ ,, ] ~\ [ ^ 0.0 < not ~ [ [ ^ . \. ._ ,, ~ . [ . ~ ] \ .~_ ,, ] \ ~\~ select ] \ ^~\ ._ * ] ~\ ~3 ~\ [ ~ ] ~\ . \. .~_ [ [ ^~\ ~ [ ^ ._ ~ ~4 .~_ ] \ [ ^ abs 1e-06 0.999 [ max ] \ min 1.0 ~ - 0.5 * * [ . . [ ^~\ ] \ - [ ^~\ - ] \ ^~\ 0.0 < not 1.0 -1.0 select ~\~ ~1 * pos_part 2.0 * [ abs ~ abs + 1e-06 + ] ~\ / * ~ _ ] \ * ] \ * ] \ [ ^~\ ] \ [ ^ .~_ ._ ~ ~4 . ] \ [ abs * [ . + 0.5 * ^ 1.0 ~ - * pos_part ] \ * ] \ * + ] \ \~ [ ^ ._ ~ ~4 . ] \ [ ^ [ abs 1e-06 0.999 [ max ] \ min [ ^ * 1.5 * 1.0 min ] ~\ , [ . . [ ^~\ ] \ - [ ^~\ - ] \ [ ~ _ ] ~\ ~1 + [ ^~\ * 0.0 > ] \^ abs 1e-06 > \~ and ^ [ ^~\ 1.0 select ] \ [ ~ [ / ] ~\ ] \^ [ ~ 0.0 select ] \ ] ~\ [ ^~\ ~ . [ ^~\ ^~\ / 1.0 min ] \ [ [ ~1 * 8.0 * [ 1.0 ~ - [ 6.0 * 3.0 + ] \ * ] \ + 0.125 * ] \^ [ min ] \ ] \ [ ^~\ - ] \ * + ~ - * ] ~\ 0.0 select ] \ * ] \ * + , ;
+: .._\ . [ ._ ] \ ;
+: ~5 ~\ ~3 \ , ;
+: ~6 ~\ [ ~ , ] \ , ;
+: ~7 . [ .~_ ] \ ._ ;
+: prep_cell_ew3 [ . . ] \ . [ [ [ ^~\ ._ ^~\ ] \ ] ~\ [ [ ^~\ ~4 [ . . [ ._ ~4 ._ ] ~\\ [ ._ ~4 .~_ ._ ] \ ._ ~4 ~4 ,, ] ~\ ~3 tuple3_zip ] \ [ ^~\ ._ .~_ cos ] \ * [ [ * ] ' pair_map ] ' tuple3_map ~ _ ] \ . ~\~ ~\~ [ ^ ] ~ [ ~\\ ] \ ~3 tuple3_zip [ [ [ [ ._._ ] pair_map ] tuple3_map ] \ ~3 tuple3_zip ] \ ~3 tuple3_zip [ . ^~\ ._._ ~ , ] ~\\ \~ ] \ \~ , [ . [ ~1 ~2 [ [ . \. .~_ \~ , ] ~6 ] ~\\ [ ~7 ] ~6 , [ ~2 [ [ . \. ._ ~ , ] ~5 ] ~\\ [ .._\ .~_ ] ~5 , ] ~\ ] ~\ ^~\ [ vof_east_fluxes ] ~\\ vof_east_fluxes , ] ' tuple3_map ;
+: prepare_vof_grid ~1 [ [ ._._ ] map ] \ 1 pull_nbr6_k [ [ . ~ - 0.5 * ^ * ] tuple3_map . . + + ] map [ ^ ] ~\\ ^ [ [ ~1 1 pull_nbr6_k ] \ [ [ ^~\ [ ._._ ] map ^~\ 2 pull_nbr6_k ] \ ] \ [ ~ _ ] ~ [ ~\\ ] \ [ ~\~ ~\~ ] ~\ 1 pull_nbr6_k \~ zip_pair zip_pair ] ~\ [ zip_pair ] \ zip_pair ;
+: lim3_add ~2 [ + ] ~\\ [ + ] [ ~2 ] \^ [ ~\~ [ i ] ~\\ ] \ i , , ;
+
+# === Solutions ===
+@vof1_mules_limiters .._\ , [ prepare_vof_grid ] \ [ prep_cell_ew3 [ _ ] \ [ . ~2 [ - ] ~\\ ~1 [ 0.0 ~ - pos_part ] \ pos_part + [ [ pos_part ] \ 0.0 ~ - pos_part + ] ~\ , , ] tuple3_map . . lim3_add lim3_add . [ ^~\ ._._ ~ - ] \ . [ ^~\ 1.0 ~ - pos_part ~ 1e-12 + / 1.0 min ] \ [ ~ pos_part ] \ 1e-12 + / 1.0 min , ~ . .~_ \~ , , ] ' map ;
+@vof2_mules_advance . [ . ] ~5 [ prepare_vof_grid ] \ [ . [ prep_cell_ew3 [ ^~\ .~_ ._ [ [ [ .~_ ._ ] pair_map . ] ~\ ^~\ ~ , ~3 ~\ , ] ' tuple3_map ] ~\ [ [ ^ ~7 min ~ .._\ .~_ min [ . ^ 0.0 < not ] ~\\ select * + ] [ ~2 ] \^ [ ~\~ [ i ] ~\\ ] \ i , . - ] tuple3_zip . . + + ^~\ ._._ ~ - 0.0 1.0 [ max ] \ min ] \ [ ^~\ ._ .~_ ] \ + , ~ .~_ , ] ' map ;

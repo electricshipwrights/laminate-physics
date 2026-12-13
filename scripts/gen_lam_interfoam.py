@@ -1,0 +1,773 @@
+#!/usr/bin/env python3
+"""
+64-bit Reference Oracle & Test/Fixture Generator for `lam_interfoam/interfoam.lam`:
+3D Two-Phase Free-Surface Volume-of-Fluid (Van Leer TVD + Weller Interface Compression + MULES) +
+Balanced-Force Variable-Density (833:1 Water/Air) Pressure-Poisson (`p_rgh`) +
+Free-Surface-Damped Spalart-Allmaras URANS (`interFoam` PIMPLE Pipeline).
+
+7 Progressive Milestones (1-to-1 with OpenFOAM `interFoam` + 2-Pass Zalesak-MULES + 3D CICSAM):
+  1a. `@if1a_cicsam_limiters` <-> `alphaEqn.H` Pass 1 (Rhie-Chow face flux + 3D CICSAM/TVD/Weller + Zalesak R+, R- in `(p_prev, rhs)`)
+  1b. `@if1b_cicsam_advance`  <-> `alphaEqn.H` Pass 2 (Symmetric Zalesak-limited VOF integration + sponge BC)
+  2.  `@if2_mom_sa_predict`   <-> `UEqn.H` + `SpalartAllmaras.C` (3D momentum + Egorov-damped SA eddy viscosity)
+  3.  `@if3_prgh_rhs_init`    <-> `pEqn.H` (`phiHbyA` + balanced-force `ghf * snGrad(rho)` divergence RHS)
+  4.  `@if4_prgh_poisson`     <-> `p_rghEqn.solve()` (variable-density 833:1 Heavy-Ball elliptic Poisson sweep)
+  5.  `@if5_vel_correct`      <-> `pEqn.H` velocity reconstruction (`U = U* - dt * beta_f * (grad p_rgh - gz_f grad rho)`)
+  6.  `@if6_two_phase_forces` <-> `postProcessing/forces` (water volume, mixture KE/momentum, 3D craft pressure+viscous force)
+
+Cell Layout (10 floats, balanced 2x2 pair tree):
+  Cell = ( ((alpha, nu_t), (gz, bc)), ((u, (v, w)), (p_rgh, (p_prev, rhs))) )
+"""
+import json
+import math
+import os
+import random
+import struct
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+IF_DIR = os.path.join(ROOT, "lam_interfoam")
+
+RHO_A = 1.2
+DRHO  = 998.8      # RHO_W = 1000.0 -> 833.33:1 water/air density ratio!
+MU_A  = 1.8e-5
+DMU   = 9.82e-4    # MU_W  = 1.0e-3
+GRAV  = 9.81
+
+
+def jint(n):
+    return {"int": int(n)}
+
+
+def jpair(a, b):
+    return {"pair": [a, b]}
+
+
+def j_dims(dims):
+    nx, ny, nz = dims
+    return jpair(jint(nx), jpair(jint(ny), jint(nz)))
+
+
+def j_cfg(cfg):
+    dt, dx, u_inf, c_alpha, omega_j, beta_hb = cfg
+    return jpair(
+        jpair(float(dt), float(dx)),
+        jpair(jpair(float(u_inf), float(c_alpha)), jpair(float(omega_j), float(beta_hb))),
+    )
+
+
+def j_cell(c):
+    alpha, nu_t, gz, bc, u, v, w, p_rgh, p_prev, rhs = [float(x) for x in c]
+    meta4 = jpair(jpair(alpha, nu_t), jpair(gz, bc))
+    dyn6  = jpair(jpair(u, jpair(v, w)), jpair(p_rgh, jpair(p_prev, rhs)))
+    return jpair(meta4, dyn6)
+
+
+def pack_input_binary(path, cells_flat_10, dims, cfg):
+    """Writes binary float32 input buffer matching Laminate's FlattenValue((StateGrid, Dims, Cfg))."""
+    dt, dx, u_inf, c_alpha, omega_j, beta_hb = cfg
+    nx, ny, nz = dims
+    tail = [
+        float(nx), float(ny), float(nz),
+        float(dt), float(dx), float(u_inf), float(c_alpha), float(omega_j), float(beta_hb),
+    ]
+    with open(path, "wb") as f:
+        f.write(struct.pack(f"<{len(cells_flat_10)}f", *cells_flat_10))
+        f.write(struct.pack(f"<{len(tail)}f", *tail))
+    return len(cells_flat_10) + len(tail)
+
+
+# =============================================================================
+# Exact 64-bit Reference Physics Matching Concatenative Laminate Primitives
+# =============================================================================
+
+def rho_of(a):
+    return RHO_A + DRHO * a
+
+
+def mu_of(a):
+    return MU_A + DMU * a
+
+
+def is_atm_of(bc):
+    return 1.0 if bc < -1.75 else 0.0
+
+
+def is_fluid_of(bc):
+    return 1.0 if bc > -0.5 else 0.0
+
+
+def not_solid_of(bc):
+    return is_fluid_of(bc) + is_atm_of(bc)
+
+
+def is_craft_of(bc):
+    # 1.0 strictly for bc == -1.25 (immersed obstacle / hull / foil / strut)
+    return (1.0 if bc < -1.125 else 0.0) * (1.0 - is_atm_of(bc))
+
+
+def sponge_of(bc):
+    return max(bc, 0.0)
+
+
+def clamp_py(x, lo, hi):
+    return min(max(x, lo), hi)
+
+
+def shift3d_grid(grid, dims, delta):
+    nx, ny, nz = dims
+    dx, dy, dz = delta
+    out = [None] * len(grid)
+    for ix in range(nx):
+        sx = (ix + dx) % nx
+        for iy in range(ny):
+            sy = (iy + dy) % ny
+            for iz in range(nz):
+                sz = (iz + dz) % nz
+                out[(ix * ny + iy) * nz + iz] = grid[(sx * ny + sy) * nz + sz]
+    return out
+
+
+def lerp_py(a, b, t):
+    return a + (b - a) * t
+
+
+def compute_if_gsq_grid(grid, dims):
+    """
+    Computes 3D isotropic `|grad(alpha)|^2` (in dimensionless cell units) with zero-Neumann
+    reflection across solid/atmosphere boundaries (`bc <= -0.5`) so submerged walls never induce
+    spurious interface normals.
+    """
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nm = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    np_ = [shift3d_grid(grid, dims, d) for d in axes]
+    gsq = []
+    for i, c in enumerate(grid):
+        a_c = c[0]
+        s = 0.0
+        for ax in range(3):
+            cm = nm[ax][i]
+            cp = np_[ax][i]
+            am = lerp_py(a_c, cm[0], is_fluid_of(cm[3]))
+            ap = lerp_py(a_c, cp[0], is_fluid_of(cp[3]))
+            da = 0.5 * (ap - am)
+            s += da * da
+        gsq.append(s)
+    return gsq
+
+
+def if_cicsam_east_fluxes_py(c_ll, gsq_l, c_l, c_r, gsq_r, c_rr, axis_idx, dt, dx, c_alpha):
+    """
+    Zero-`sqrt`, zero-NVD-division 3D CICSAM / Van Leer TVD face decomposition `(f_upw, a_anti)`
+    across East face `(L -> R)`:
+      - `c_alpha == 0.0` -> Pure 2nd-Order Van Leer TVD + 2-Pass Zalesak MULES
+      - `c_alpha == 1.0` -> Pure 3D Isotropic CICSAM (Ubbink & Issa Hyper-C / ULTIMATE-QUICKEST) + 2-Pass Zalesak MULES
+      - `0 < c_alpha < 1` -> Continuous blend between Van Leer TVD and 3D CICSAM
+    """
+    a_l, _, gz_l, bc_l, u_l, v_l, w_l, p_l, _, _ = c_l
+    a_r, _, gz_r, bc_r, u_r, v_r, w_r, p_r, _, _ = c_r
+    vel_l = (u_l, v_l, w_l)[axis_idx]
+    vel_r = (u_r, v_r, w_r)[axis_idx]
+
+    # Zero-Neumann ghost reflection for 2-hop donor-upwind neighbors across solid boundaries
+    a_ll = lerp_py(a_l, c_ll[0], is_fluid_of(c_ll[3]))
+    a_rr = lerp_py(a_r, c_rr[0], is_fluid_of(c_rr[3]))
+
+    open_vof = is_fluid_of(bc_l) * is_fluid_of(bc_r)
+    lam = (0.5 * dt) / dx
+
+    rho_l = rho_of(a_l)
+    rho_r = rho_of(a_r)
+    beta_f = 2.0 / (rho_l + rho_r)
+    gz_f = 0.5 * (gz_l + gz_r)
+    dp_bf = (p_r - p_l) - gz_f * (rho_r - rho_l)
+    phi_raw = (0.5 * (vel_l + vel_r) - (2.0 * lam) * beta_f * dp_bf) * open_vof
+    phi_lam = clamp_py(lam * phi_raw, -0.165, 0.165) * open_vof
+
+    pos = phi_lam >= 0.0
+    donor = a_l if pos else a_r
+    accep = a_r if pos else a_l
+    uprev = a_ll if pos else a_rr
+
+    f_upw = phi_lam * donor
+    c = min(abs(phi_lam), 1.0)
+    omc = 1.0 - c
+    p_c = c * omc
+
+    d_up = donor - uprev
+    d_dn = accep - donor
+    da_lr = a_r - a_l
+    da_sq = da_lr * da_lr
+    g3d_sq = max(da_sq, 0.5 * (gsq_l + gsq_r))
+    gamma_f = min(1.0, (1.5 * da_sq) / (g3d_sq + 1e-8))
+
+    s_up = 1.0 if d_up >= 0.0 else -1.0
+    s_ph = 1.0 if pos else -1.0
+    sigma = s_ph * s_up
+    u = s_up * d_up
+    d = max(0.0, s_up * d_dn)
+
+    mag_vl = (p_c * u * d) / (u + d + 1e-6)
+    c_hi = min(c * d, omc * u)
+    c_uq = min(c_hi, p_c * (u + 3.0 * d) * 0.125)
+    mag_cic = lerp_py(c_uq, c_hi, gamma_f)
+
+    w_cic = clamp_py(c_alpha, 0.0, 1.0)
+    a_anti = sigma * lerp_py(mag_vl, mag_cic, w_cic)
+    return f_upw, a_anti
+
+
+def oracle_if1a_cicsam_limiters(grid, dims, cfg):
+    """
+    Pass 1 of 2-Pass Zalesak-MULES + 3D CICSAM (`alphaEqn.H`):
+    Evaluates low-order donor solution `a_low = alpha - div(f_upw)` and exact multidimensional
+    cell inflow/outflow allowances `(r_plus, r_minus)`, storing them zero-overhead inside `(p_prev, rhs)`!
+    """
+    dt, dx, _, c_alpha, _, _ = cfg
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_m1 = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    nbr_p1 = [shift3d_grid(grid, dims, d) for d in axes]
+    nbr_m2 = [shift3d_grid(grid, dims, (-2 * d[0], -2 * d[1], -2 * d[2])) for d in axes]
+    nbr_p2 = [shift3d_grid(grid, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
+
+    gsq = compute_if_gsq_grid(grid, dims)
+    gsq_m1 = [shift3d_grid(gsq, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    gsq_p1 = [shift3d_grid(gsq, dims, d) for d in axes]
+
+    out = []
+    for idx, c in enumerate(grid):
+        alpha, nu_t, gz, bc, u, v, w, p_rgh, _, _ = c
+        div_upw = 0.0
+        p_in = 0.0
+        p_out = 0.0
+        for ax in range(3):
+            cm1 = nbr_m1[ax][idx]
+            cp1 = nbr_p1[ax][idx]
+            cm2 = nbr_m2[ax][idx]
+            cp2 = nbr_p2[ax][idx]
+            ue, ae = if_cicsam_east_fluxes_py(cm1, gsq[idx], c, cp1, gsq_p1[ax][idx], cp2, ax, dt, dx, c_alpha)
+            uw, aw = if_cicsam_east_fluxes_py(cm2, gsq_m1[ax][idx], cm1, c, gsq[idx], cp1, ax, dt, dx, c_alpha)
+            div_upw += (ue - uw)
+            p_in  += max(-ae, 0.0) + max(aw, 0.0)
+            p_out += max(ae, 0.0) + max(-aw, 0.0)
+
+        a_low = alpha - div_upw
+        r_plus  = min(1.0, max(0.0, 1.0 - a_low) / (p_in + 1e-12))
+        r_minus = min(1.0, max(0.0, a_low) / (p_out + 1e-12))
+        out.append((alpha, nu_t, gz, bc, u, v, w, p_rgh, r_plus, r_minus))
+    return out
+
+
+def oracle_if1b_cicsam_advance(grid, dims, cfg):
+    """
+    Pass 2 of 2-Pass Zalesak-MULES + 3D CICSAM (`alphaEqn.H`):
+    Reads `(r_plus, r_minus)` from `(p_prev, rhs)`, forms symmetric face limiters `lam_f(L, R)`,
+    integrates `alpha^{n+1}` with exact telescoping conservation & strict [0,1] bounds, and applies
+    far-field sponge relaxation.
+    """
+    dt, dx, _, c_alpha, _, _ = cfg
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_m1 = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    nbr_p1 = [shift3d_grid(grid, dims, d) for d in axes]
+    nbr_m2 = [shift3d_grid(grid, dims, (-2 * d[0], -2 * d[1], -2 * d[2])) for d in axes]
+    nbr_p2 = [shift3d_grid(grid, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
+
+    gsq = compute_if_gsq_grid(grid, dims)
+    gsq_m1 = [shift3d_grid(gsq, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    gsq_p1 = [shift3d_grid(gsq, dims, d) for d in axes]
+
+    out = []
+    for idx, c in enumerate(grid):
+        alpha, nu_t, gz, bc, u, v, w, p_rgh, rp_c, rm_c = c
+        div_tot = 0.0
+        for ax in range(3):
+            cm1 = nbr_m1[ax][idx]
+            cp1 = nbr_p1[ax][idx]
+            cm2 = nbr_m2[ax][idx]
+            cp2 = nbr_p2[ax][idx]
+            ue, ae = if_cicsam_east_fluxes_py(cm1, gsq[idx], c, cp1, gsq_p1[ax][idx], cp2, ax, dt, dx, c_alpha)
+            uw, aw = if_cicsam_east_fluxes_py(cm2, gsq_m1[ax][idx], cm1, c, gsq[idx], cp1, ax, dt, dx, c_alpha)
+            lam_e = min(rm_c, cp1[8]) if ae >= 0.0 else min(cp1[9], rp_c)
+            lam_w = min(cm1[9], rp_c) if aw >= 0.0 else min(rm_c, cm1[8])
+            div_tot += (ue + lam_e * ae) - (uw + lam_w * aw)
+
+        a_adv = clamp_py(alpha - div_tot, 0.0, 1.0)
+        sp = sponge_of(bc)
+        a_inf = 1.0 if gz < 0.0 else 0.0
+        a_sp = (1.0 - sp) * a_adv + sp * a_inf
+        a_new = clamp_py(a_sp, 0.0, 1.0) * is_fluid_of(bc)
+        out.append((a_new, nu_t, gz, bc, u, v, w, p_rgh, rp_c, rm_c))
+    return out
+
+
+def eff_mu_cell_py(alpha, nu_t, s_mag_est_or_0=0.0):
+    return mu_of(alpha) + rho_of(alpha) * nu_t
+
+
+def oracle_if2_mom_sa_predict(grid, dims, cfg):
+    """
+    Single-hop 6-neighbor Momentum + Free-Surface-Damped Spalart-Allmaras predictor:
+      - Updates `nu_t` via 3D SA production (with Egorov free-surface interface damping), diffusion,
+        upwind advection, and near-wall/grid scale destruction, plus subgrid Smagorinsky floor `(0.16*dx)^2 * |S| * fs_damp`.
+      - Updates `(u*, v*, w*)` via 3D upwind advection, two-phase face-averaged dynamic viscosity
+        `mu_f = 0.5*(mu_P + mu_N)` stress divergence `(1/rho_P) * div(mu_f grad u)`, wave-sponge relaxation,
+        and top-atmosphere zero-gradient venting from `cz_m` (`z - 1`).
+    """
+    dt, dx, u_inf, _, _, _ = cfg
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
+
+    inv_dx = 1.0 / dx
+    inv_2dx = 0.5 / dx
+    inv_dx2 = 1.0 / (dx * dx)
+
+    out = []
+    for idx, c in enumerate(grid):
+        alpha, nu_t, gz, bc, u, v, w, p_rgh, p_prev, rhs = c
+        fl = is_fluid_of(bc)
+        atm = is_atm_of(bc)
+        ns_c = not_solid_of(bc)
+        sp = sponge_of(bc)
+        rho_c = rho_of(alpha)
+        vel_c = (u, v, w)
+
+        cm = [nbr_m[ax][idx] for ax in range(3)]
+        cp = [nbr_p[ax][idx] for ax in range(3)]
+
+        # Open non-solid faces on (-x/+x, -y/+y, -z/+z)
+        op_m = [ns_c * not_solid_of(cm[ax][3]) for ax in range(3)]
+        op_p = [ns_c * not_solid_of(cp[ax][3]) for ax in range(3)]
+
+        # Central velocity gradients (using center fallback across solid walls) for strain magnitude |S|
+        du_d = []  # du_d[ax] = (du/dx_ax, dv/dx_ax, dw/dx_ax)
+        grad_a_sq = 0.0
+        lap_nu = 0.0
+        adv_nu = 0.0
+        for ax in range(3):
+            a_m = cm[ax][0] if op_m[ax] > 0.5 else alpha
+            a_p = cp[ax][0] if op_p[ax] > 0.5 else alpha
+            da_d = (a_p - a_m) * inv_2dx
+            grad_a_sq += da_d * da_d
+
+            nu_m = cm[ax][1] if op_m[ax] > 0.5 else nu_t
+            nu_p = cp[ax][1] if op_p[ax] > 0.5 else nu_t
+            lap_nu += (nu_p + nu_m - 2.0 * nu_t) * inv_dx2
+            va = vel_c[ax]
+            dnu_upw = (nu_t - nu_m) if va >= 0.0 else (nu_p - nu_t)
+            adv_nu += va * dnu_upw * inv_dx
+
+            vm_vec = (cm[ax][4], cm[ax][5], cm[ax][6])
+            vp_vec = (cp[ax][4], cp[ax][5], cp[ax][6])
+            g_vec = tuple(
+                ((vp_vec[c_i] if op_p[ax] > 0.5 else vel_c[c_i]) -
+                 (vm_vec[c_i] if op_m[ax] > 0.5 else vel_c[c_i])) * inv_2dx
+                for c_i in range(3)
+            )
+            du_d.append(g_vec)
+
+        dudx, dvdx, dwdx = du_d[0]
+        dudy, dvdy, dwdy = du_d[1]
+        dudz, dvdz, dwdz = du_d[2]
+        s2 = (
+            2.0 * (dudx * dudx + dvdy * dvdy + dwdz * dwdz)
+            + (dudy + dvdx) ** 2
+            + (dudz + dwdx) ** 2
+            + (dvdz + dwdy) ** 2
+        )
+        s_mag = math.sqrt(s2 + 1e-12)
+        fs_damp = 1.0 / (1.0 + 0.5 * (dx * dx) * grad_a_sq)
+
+        nu_mol = mu_of(alpha) / rho_c
+        nu_dest = 0.0625 * (nu_t * nu_t) * inv_dx2  # 0.25 * (nu_t / (2*dx))^2
+        nu_raw = nu_t + dt * (
+            0.1355 * s_mag * nu_t * fs_damp
+            + 1.5 * (nu_mol + nu_t) * lap_nu
+            - adv_nu
+            - nu_dest
+        )
+        sgs_floor = max(1e-6, (0.16 * dx) ** 2 * s_mag * fs_damp)
+        nu_new = clamp_py(nu_raw, sgs_floor, 0.5 * dx) * fl
+
+        # Two-phase mixture viscous stress divergence + upwind momentum advection for each component (u, v, w)
+        mu_c = mu_of(alpha) + rho_c * nu_new
+        mu_m = [(mu_of(cm[ax][0]) + rho_of(cm[ax][0]) * cm[ax][1]) for ax in range(3)]
+        mu_p = [(mu_of(cp[ax][0]) + rho_of(cp[ax][0]) * cp[ax][1]) for ax in range(3)]
+
+        vel_out = []
+        targets = (u_inf, 0.0, 0.0)
+        cz_m_vel = (cm[2][4], cm[2][5], cm[2][6])
+        for c_i in range(3):
+            qc = vel_c[c_i]
+            adv_q = 0.0
+            visc_f = 0.0
+            for ax in range(3):
+                qm = cm[ax][4 + c_i] if op_m[ax] > 0.5 else qc
+                qp = cp[ax][4 + c_i] if op_p[ax] > 0.5 else qc
+                va = vel_c[ax]
+                dq_upw = (qc - qm) if va >= 0.0 else (qp - qc)
+                adv_q += va * dq_upw * inv_dx
+
+                muf_p = 0.5 * (mu_c + mu_p[ax]) * op_p[ax]
+                muf_m = 0.5 * (mu_c + mu_m[ax]) * op_m[ax]
+                fp = muf_p * (cm_or_cp := (cp[ax][4 + c_i] - qc)) * inv_dx
+                fm = muf_m * (qc - cm[ax][4 + c_i]) * inv_dx
+                visc_f += (fp - fm)
+            visc_acc = visc_f * inv_dx / rho_c
+            q_pred = qc + dt * (-adv_q + visc_acc)
+            q_sp = (1.0 - sp) * q_pred + sp * targets[c_i]
+            q_final = fl * q_sp + atm * cz_m_vel[c_i]
+            vel_out.append(q_final)
+
+        out.append((alpha, nu_new, gz, bc, vel_out[0], vel_out[1], vel_out[2], p_rgh, p_prev, rhs))
+    return out
+
+
+def oracle_if3_prgh_rhs_init(grid, dims, cfg):
+    """
+    Assembles `pEqn.H` divergence RHS from predicted velocities `(u*, v*, w*)` + balanced-force
+    buoyancy face flux `+dt * beta_f * gz_f * (rho_N - rho_P) / dx`, and initializes `p_prev = p_clean`.
+    """
+    dt, dx, _, _, _, _ = cfg
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
+
+    out = []
+    for idx, c in enumerate(grid):
+        alpha, nu_t, gz, bc, us, vs, ws, p_rgh, _, _ = c
+        fl = is_fluid_of(bc)
+        ns_c = not_solid_of(bc)
+        sp = sponge_of(bc)
+        rho_c = rho_of(alpha)
+        vel_c = (us, vs, ws)
+
+        div_uf = 0.0
+        for ax in range(3):
+            cm = nbr_m[ax][idx]
+            cp = nbr_p[ax][idx]
+            op_p = ns_c * not_solid_of(cp[3])
+            op_m = ns_c * not_solid_of(cm[3])
+
+            rho_p = rho_of(cp[0])
+            rho_m = rho_of(cm[0])
+            bp = (2.0 / (rho_c + rho_p)) * op_p
+            bm = (2.0 / (rho_c + rho_m)) * op_m
+            gzf_p = 0.5 * (gz + cp[2])
+            gzf_m = 0.5 * (cm[2] + gz)
+
+            uf_east = (0.5 * (vel_c[ax] + cp[4 + ax]) + dt * bp * gzf_p * (rho_p - rho_c) / dx) * op_p
+            uf_west = (0.5 * (cm[4 + ax] + vel_c[ax]) + dt * bm * gzf_m * (rho_c - rho_m) / dx) * op_m
+            div_uf += (uf_east - uf_west)
+
+        rhs_new = (dx / dt) * div_uf * fl
+        p_clean = p_rgh * (1.0 - sp) * fl
+        out.append((alpha, nu_t, gz, bc, us, vs, ws, p_clean, p_clean, rhs_new))
+    return out
+
+
+def oracle_if4_prgh_poisson(grid, dims, cfg):
+    """
+    One translation-invariant Heavy-Ball Accelerated Variable-Density (833:1) Elliptic Poisson Sweep:
+      sum_f beta_f * (p_N - p_P) = rhs_P
+    """
+    _, _, _, _, omega_j, beta_hb = cfg
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
+
+    out = []
+    for idx, c in enumerate(grid):
+        alpha, nu_t, gz, bc, us, vs, ws, p_rgh, p_prev, rhs = c
+        fl = is_fluid_of(bc)
+        ns_c = not_solid_of(bc)
+        sp = sponge_of(bc)
+        rho_c = rho_of(alpha)
+
+        b_tot = 1e-12
+        p_weighted = 0.0
+        for ax in range(3):
+            cm = nbr_m[ax][idx]
+            cp = nbr_p[ax][idx]
+            op_p = ns_c * not_solid_of(cp[3])
+            op_m = ns_c * not_solid_of(cm[3])
+            bp = (2.0 / (rho_c + rho_of(cp[0]))) * op_p
+            bm = (2.0 / (rho_c + rho_of(cm[0]))) * op_m
+            b_tot += (bp + bm)
+            p_weighted += bp * cp[7] + bm * cm[7]
+
+        p_star = (p_weighted - rhs) / b_tot
+        p_jac = (1.0 - omega_j) * p_rgh + omega_j * p_star
+        active = fl * (1.0 - 0.5 * sp)
+        p_next = (p_jac + beta_hb * (p_jac - p_prev)) * active
+        out.append((alpha, nu_t, gz, bc, us, vs, ws, p_next, p_rgh, rhs))
+    return out
+
+
+def oracle_if5_vel_correct(grid, dims, cfg):
+    """
+    Balanced-force cell velocity projection from converged `p_rgh` + sponge/atmosphere BCs.
+    """
+    dt, dx, u_inf, _, _, _ = cfg
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
+
+    out = []
+    targets = (u_inf, 0.0, 0.0)
+    for idx, c in enumerate(grid):
+        alpha, nu_t, gz, bc, us, vs, ws, p_rgh, p_prev, rhs = c
+        fl = is_fluid_of(bc)
+        atm = is_atm_of(bc)
+        ns_c = not_solid_of(bc)
+        sp = sponge_of(bc)
+        rho_c = rho_of(alpha)
+        vel_s = (us, vs, ws)
+        cz_m = nbr_m[2][idx]
+        cz_m_vel = (cz_m[4], cz_m[5], cz_m[6])
+
+        vel_new = []
+        for ax in range(3):
+            cm = nbr_m[ax][idx]
+            cp = nbr_p[ax][idx]
+            op_p = ns_c * not_solid_of(cp[3])
+            op_m = ns_c * not_solid_of(cm[3])
+            rho_p = rho_of(cp[0])
+            rho_m = rho_of(cm[0])
+            bp = (2.0 / (rho_c + rho_p)) * op_p
+            bm = (2.0 / (rho_c + rho_m)) * op_m
+            gzf_p = 0.5 * (gz + cp[2])
+            gzf_m = 0.5 * (cm[2] + gz)
+            gp_p = bp * ((cp[7] - p_rgh) - gzf_p * (rho_p - rho_c)) / dx
+            gp_m = bm * ((p_rgh - cm[7]) - gzf_m * (rho_c - rho_m)) / dx
+            wt = max(1.0, op_p + op_m)
+            vc = clamp_py((vel_s[ax] - dt * (gp_p + gp_m) / wt) * fl, -7.5, 7.5)
+            v_sp = (1.0 - sp) * vc + sp * targets[ax] * fl
+            vel_new.append(fl * v_sp + atm * cz_m_vel[ax])
+
+        out.append((alpha, nu_t, gz, bc, vel_new[0], vel_new[1], vel_new[2], p_rgh, p_prev, rhs))
+    return out
+
+
+def oracle_if6_two_phase_forces(grid, dims, cfg):
+    """
+    OpenFOAM `postProcessing/forces` + global two-phase conservation reducer:
+      Returns: ((water_vol, mixture_ke), ((px_mom, pz_mom), (fx_craft, fz_craft)))
+      where:
+        - water_vol  = sum_{fluid} alpha * dx^3
+        - mixture_ke = sum_{fluid} 0.5 * rho(alpha) * |u|^2 * dx^3
+        - px_mom     = sum_{fluid} rho(alpha) * u * dx^3
+        - pz_mom     = sum_{fluid} rho(alpha) * w * dx^3
+        - (fx_craft, fz_craft) = total static pressure p = p_rgh - rho(alpha)*gz + VOF-mixture viscous
+          shear force exerted by fluid cells on adjacent immersed craft/obstacle faces (bc == -1.25)!
+    """
+    _, dx, _, _, _, _ = cfg
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
+
+    dv = dx * dx * dx
+    area = dx * dx
+    water_vol = 0.0
+    mix_ke = 0.0
+    px_mom = 0.0
+    pz_mom = 0.0
+    fx_craft = 0.0
+    fz_craft = 0.0
+
+    for idx, c in enumerate(grid):
+        alpha, nu_t, gz, bc, u, v, w, p_rgh, _, _ = c
+        fl = is_fluid_of(bc)
+        rho_c = rho_of(alpha)
+        mu_c = mu_of(alpha) + rho_c * nu_t
+        p_tot = p_rgh - rho_c * gz
+
+        water_vol += fl * alpha * dv
+        mix_ke    += fl * 0.5 * rho_c * (u * u + v * v + w * w) * dv
+        px_mom    += fl * rho_c * u * dv
+        pz_mom    += fl * rho_c * w * dv
+
+        # Check adjacent immersed craft/obstacle faces (`is_craft == 1`) along x (ax=0) and z (ax=2)
+        # Plus viscous shear force `mu_c * u / (0.5*dx) * area = 2 * dx * mu_c * u` on craft wall faces!
+        n_craft_faces = 0.0
+        for ax in range(3):
+            cr_p = is_craft_of(nbr_p[ax][idx][3])
+            cr_m = is_craft_of(nbr_m[ax][idx][3])
+            n_craft_faces += fl * (cr_p + cr_m)
+            if ax == 0:
+                # If craft is at +x of fluid cell, fluid pushes craft in +x with +p_tot * area
+                fx_craft += fl * (cr_p - cr_m) * p_tot * area
+            elif ax == 2:
+                fz_craft += fl * (cr_p - cr_m) * p_tot * area
+
+        fx_craft += n_craft_faces * (2.0 * dx * mu_c * u)
+        fz_craft += n_craft_faces * (2.0 * dx * mu_c * w)
+
+    return ((water_vol, mix_ke), ((px_mom, pz_mom), (fx_craft, fz_craft)))
+
+
+def j_diag6(d):
+    (wv, ke), ((px, pz), (fx, fz)) = d
+    return jpair(jpair(float(wv), float(ke)), jpair(jpair(float(px), float(pz)), jpair(float(fx), float(fz))))
+
+
+# =============================================================================
+# Build 4x3x4 = 48-Cell Non-Trivial 3D Test Fixtures (Closed Tank + Towing Tank)
+# =============================================================================
+
+def make_fixture_grid(seed, towing=False):
+    rng = random.Random(seed)
+    dims = (4, 3, 4)
+    nx, ny, nz = dims
+    dx = 0.05
+    dt = 0.003
+    u_inf = 1.65 if towing else 0.0
+    cfg = (dt, dx, u_inf, 1.2, 0.78, 0.58)
+
+    grid = []
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                z = (iz + 0.5) * dx
+                gz = GRAV * (z - 0.10)
+                # Assign rich boundary codes covering all regimes
+                if iz == nz - 1 and towing:
+                    bc = -2.0  # top open atmosphere (tested on Test #2!)
+                elif iz == 0 or (iz == nz - 1 and not towing):
+                    bc = -1.0  # tank floor (& closed roof on Test #1 for exact mass-conservation oracle!)
+                elif (not towing) and (ix == 0 or ix == nx - 1):
+                    bc = -1.0  # closed tank end walls -> guarantees exact mass conservation!
+                elif ix == 2 and iy == 1 and iz == 1:
+                    bc = -1.25  # immersed 3D craft / obstacle cell!
+                elif towing and ix == 0:
+                    bc = 0.35   # towing tank wave-sponge cell!
+                else:
+                    bc = 0.0    # interior two-phase fluid cell
+
+                fl = is_fluid_of(bc)
+                atm = is_atm_of(bc)
+                if fl > 0.5:
+                    if iz == 1 and (ix + iy) % 2 == 0:
+                        alpha = 0.9995
+                    elif iz == 2 and (ix + iy) % 2 == 1:
+                        alpha = 0.0005
+                    elif iz == 1:
+                        alpha = rng.uniform(0.65, 0.98)
+                    else:
+                        alpha = rng.uniform(0.02, 0.55)
+                    nu_t = rng.uniform(5e-5, 8e-4)
+                    u = (u_inf if towing else 0.0) + rng.uniform(-0.45, 0.55)
+                    v = rng.uniform(-0.25, 0.25)
+                    w = rng.uniform(-0.30, 0.30)
+                    p_rgh = rng.uniform(-35.0, 45.0)
+                    p_prev = p_rgh + rng.uniform(-5.0, 5.0)
+                    rhs = rng.uniform(-12.0, 12.0)
+                elif atm > 0.5:
+                    alpha = 0.0
+                    nu_t = 0.0
+                    u = u_inf if towing else 0.15
+                    v = -0.05
+                    w = 0.08
+                    p_rgh = 0.0
+                    p_prev = 0.0
+                    rhs = 0.0
+                else:
+                    alpha = 0.0
+                    nu_t = 0.0
+                    u = 0.0; v = 0.0; w = 0.0
+                    p_rgh = 0.0; p_prev = 0.0; rhs = 0.0
+
+                grid.append((alpha, nu_t, gz, bc, u, v, w, p_rgh, p_prev, rhs))
+    return grid, dims, cfg
+
+
+def generate_problems():
+    os.makedirs(IF_DIR, exist_ok=True)
+    # Test #1: Closed tank with pure 3D Isotropic CICSAM (c_alpha = 1.0) projected onto divergence-free manifold
+    f1_raw, f1_dims, f1_cfg = make_fixture_grid(101, towing=False)
+    f1_cfg = (0.025, f1_cfg[1], f1_cfg[2], 1.0, f1_cfg[4], f1_cfg[5])
+    f1_grid = oracle_if3_prgh_rhs_init(f1_raw, f1_dims, f1_cfg)
+    for _ in range(100):
+        f1_grid = oracle_if4_prgh_poisson(f1_grid, f1_dims, f1_cfg)
+
+    # Test #2: Towing tank with pure Van Leer / CICSAM blend (c_alpha = 0.65, active CFL) so all 3 branches + Zalesak limiters are tested!
+    f2_grid, f2_dims, f2_cfg = make_fixture_grid(202, towing=True)
+    f2_cfg = (0.015, f2_cfg[1], f2_cfg[2], 0.65, f2_cfg[4], f2_cfg[5])
+
+    # Sanity check: closed-tank Test #1 MUST conserve water mass sum(alpha) to machine precision across Pass 1 + Pass 2!
+    f1_lim = oracle_if1a_cicsam_limiters(f1_grid, f1_dims, f1_cfg)
+    f1_vof = oracle_if1b_cicsam_advance(f1_lim, f1_dims, f1_cfg)
+    f2_lim = oracle_if1a_cicsam_limiters(f2_grid, f2_dims, f2_cfg)
+    m_before = sum(c[0] for c in f1_grid)
+    m_after  = sum(c[0] for c in f1_vof)
+    assert abs(m_after - m_before) < 1e-13, f"Mass conservation bug: {m_before} -> {m_after}"
+    assert all(0.0 <= c[0] <= 1.0 for c in f1_vof), "VOF boundedness [0,1] violated"
+
+    def make_tc(fn, is_diag=False, grids=None):
+        src = grids if grids is not None else [(f1_grid, f1_dims, f1_cfg), (f2_grid, f2_dims, f2_cfg)]
+        tcs = []
+        for g, d, c in src:
+            res = fn(g, d, c)
+            j_in = [[j_cell(cell) for cell in g], j_dims(d), j_cfg(c)]
+            j_out = j_diag6(res) if is_diag else [j_cell(cell) for cell in res]
+            tcs.append({"in": j_in, "out": j_out})
+        return tcs
+
+    problems = [
+        {
+            "id": "if1a_cicsam_limiters",
+            "title": "3D CICSAM + Isotropic Weller + Zalesak MULES Pass 1: Limiters (alphaEqn.H)",
+            "effect": "( StateGrid Dims Cfg -- StateGrid )",
+            "description": "Evaluates Rhie-Chow balanced-force face fluxes, 3D CICSAM / Van Leer / isotropic-normal Weller anti-diffusive fluxes, and exact Zalesak MULES cell allowances (R+, R-) stored zero-overhead in (p_prev, rhs).",
+            "tests": make_tc(oracle_if1a_cicsam_limiters),
+        },
+        {
+            "id": "if1b_cicsam_advance",
+            "title": "3D CICSAM + Isotropic Weller + Zalesak MULES Pass 2: Advance (alphaEqn.H)",
+            "effect": "( StateGrid Dims Cfg -- StateGrid )",
+            "description": "Applies symmetric Zalesak face limiters min(R-_donor, R+_acceptor), updates strictly bounded & conservative Volume-of-Fluid alpha in [0,1], and applies wave-sponge relaxation.",
+            "tests": make_tc(oracle_if1b_cicsam_advance, grids=[(f1_lim, f1_dims, f1_cfg), (f2_lim, f2_dims, f2_cfg)]),
+        },
+        {
+            "id": "if2_mom_sa_predict",
+            "title": "3D Two-Phase Mixture Momentum + Free-Surface-Damped Spalart-Allmaras Predictor (UEqn.H)",
+            "effect": "( StateGrid Dims Cfg -- StateGrid )",
+            "description": "Updates 3D Spalart-Allmaras eddy viscosity with Egorov free-surface damping and predicts (u*, v*, w*) across an 833:1 water-air density & viscosity jump.",
+            "tests": make_tc(oracle_if2_mom_sa_predict),
+        },
+        {
+            "id": "if3_prgh_rhs_init",
+            "title": "3D Balanced-Force Buoyancy + Velocity Divergence Poisson RHS Assembly (pEqn.H)",
+            "effect": "( StateGrid Dims Cfg -- StateGrid )",
+            "description": "Forms the variable-density p_rgh elliptic RHS from predicted face velocities + balanced-force ghf*snGrad(rho) buoyancy and initializes Heavy-Ball pressure history.",
+            "tests": make_tc(oracle_if3_prgh_rhs_init),
+        },
+        {
+            "id": "if4_prgh_poisson",
+            "title": "3D Variable-Density (833:1) Heavy-Ball Elliptic p_rgh Pressure-Poisson Sweep",
+            "effect": "( StateGrid Dims Cfg -- StateGrid )",
+            "description": "Executes one translation-invariant Heavy-Ball accelerated variable-density div((1/rho_f) grad p_rgh) = rhs elliptic sweep.",
+            "tests": make_tc(oracle_if4_prgh_poisson),
+        },
+        {
+            "id": "if5_vel_correct",
+            "title": "3D Balanced-Force Two-Phase Velocity Reconstruction & Boundary Projection",
+            "effect": "( StateGrid Dims Cfg -- StateGrid )",
+            "description": "Projects predicted (u*, v*, w*) onto a divergence-free two-phase velocity field using face-weighted (1/rho_f)*(grad p_rgh - gz_f grad rho).",
+            "tests": make_tc(oracle_if5_vel_correct),
+        },
+        {
+            "id": "if6_two_phase_forces",
+            "title": "3D Two-Phase Conservation & VOF-Mixture Craft Force Diagnostics (postProcessing/forces)",
+            "effect": "( StateGrid Dims Cfg -- Diag6 )",
+            "description": "Reduces total water volume, two-phase mixture kinetic energy & momentum, and 3D craft pressure + mixture-viscous forces (Fx, Fz).",
+            "tests": make_tc(oracle_if6_two_phase_forces, is_diag=True),
+        },
+    ]
+
+    out_path = os.path.join(IF_DIR, "problems.json")
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(problems, f, indent=2)
+    print(f"Wrote {out_path} ({os.path.getsize(out_path):,} bytes, 7 milestones, closed-tank dMass={m_after - m_before:.2e})!")
+
+
+if __name__ == "__main__":
+    generate_problems()

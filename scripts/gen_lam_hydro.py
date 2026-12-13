@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""
+Generates rectangularized SoA/tensor hydrostatics milestone fixtures for Laminate (pull-array / Metal),
+plus a 16,384-point parallel 2-DOF free-trim equilibrium batch benchmark fixture for Apple Silicon Metal GPU.
+"""
+import json
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import gen_hydro_benchmarks as ref
+
+
+def pad_poly(poly, target_v):
+    assert len(poly) <= target_v
+    return list(poly) + [list(poly[-1])] * (target_v - len(poly))
+
+
+def rect_hull(hull):
+    max_v = max(len(st[1]) for st in hull)
+    return [[st[0], pad_poly(st[1], max_v)] for st in hull]
+
+
+def jpair(a, b):
+    return {"pair": [a, b]}
+
+
+def jtuple(items):
+    return {"tuple": list(items)}
+
+
+def jpoly(poly):
+    return [jpair(float(p[0]), float(p[1])) for p in poly]
+
+
+def jhull(hull):
+    rh = rect_hull(hull)
+    return [jpair(float(st[0]), jpoly(st[1])) for st in rh]
+
+
+def main():
+    # Verify rectangular vertex padding preserves exact 2-DOF hydrostatics to < 1e-12
+    skiff_rect = rect_hull(ref.CHINE_SKIFF)
+    s_orig = ref.free_trim_stability(ref.CHINE_SKIFF, 3.3, 0.72, 3.2, [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0])
+    s_rect = ref.free_trim_stability(skiff_rect, 3.3, 0.72, 3.2, [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0])
+    for a, b in zip(s_orig, s_rect):
+        assert abs(a - b) < 1e-12, f"Padding mismatch: {s_orig} vs {s_rect}"
+    print("Rectangular tensor padding check passed (< 1e-12)!")
+
+    problems = [
+        {
+            "id": "g1_section_hydro",
+            "title": "Allocation-Free Submerged Section Area & Moments",
+            "effect": "poly phi zwl -- (area, (my, mz))",
+            "description": (
+                "Given a closed CCW 2D section polygon array [(y_0, z_0), ...], heel angle phi (radians), "
+                "and world waterline zwl: transform vertices into world (Y, Z) where Y = y*cos(phi) + z*sin(phi) "
+                "and Z = -y*sin(phi) + z*cos(phi), shift Z' = Z - zwl, and integrate submerged (Z' <= 0) "
+                "[area, my, mz] WITHOUT dynamic vertex lists: for each cyclic edge (P_i, P_{(i+1)%V}) via `dup 1 rotate`, "
+                "clamp any endpoint with Z' > 0 onto its Z'=0 intercept (X_zero, 0.0) (contributing 0 if both Z' > 0), "
+                "accumulate Green's theorem shoelace terms via `reduce`, unshift mz = mz_shifted + area*zwl, "
+                "and return right-nested pair (area, (my, mz)) (or (0.0, (0.0, 0.0)) if area <= 0)."
+            ),
+            "tests": [
+                {"in": [jpoly(ref.BOX_SEC), 0.0, 1.0], "out": jtuple(ref.section_hydro(ref.BOX_SEC, 0.0, 1.0))},
+                {"in": [jpoly(ref.BOX_SEC), 0.5, 0.2], "out": jtuple(ref.section_hydro(ref.BOX_SEC, 0.5, 0.2))},
+                {"in": [jpoly(ref.BOX_SEC), 1.1, 0.5], "out": jtuple(ref.section_hydro(ref.BOX_SEC, 1.1, 0.5))},
+                {"in": [jpoly(ref.V_SEC), 0.35, 1.1], "out": jtuple(ref.section_hydro(ref.V_SEC, 0.35, 1.1))},
+                {"in": [jpoly(skiff_rect[4][1]), 0.0, 0.25], "out": jtuple(ref.section_hydro(skiff_rect[4][1], 0.0, 0.25))},
+                {"in": [jpoly(skiff_rect[2][1]), 0.6, 0.45], "out": jtuple(ref.section_hydro(skiff_rect[2][1], 0.6, 0.45))},
+            ],
+        },
+        {
+            "id": "g2_hull_volume_cb",
+            "title": "3D Multi-Station Volume & World Center of Buoyancy",
+            "effect": "hull phi zwl -- (vol, (lcb, (ycb, zcb)))",
+            "description": (
+                "Given rectangularized 3D hull [(x_0, poly_0), ...], heel phi, and waterline zwl: "
+                "map section hydrostatics across stations and integrate area(x), x*area(x), my(x), and mz(x) "
+                "across adjacent station intervals via `0 1 slice`, `1 0 slice`, `zip`, and `reduce` (trapezoidal rule), "
+                "returning (vol, (lcb, (ycb, zcb)))."
+            ),
+            "tests": [
+                {"in": [jhull(ref.BOX_BARGE), 0.0, 1.0], "out": jtuple(ref.hull_volume_cb(ref.BOX_BARGE, 0.0, 1.0))},
+                {"in": [jhull(ref.BOX_BARGE), 0.4, 0.3], "out": jtuple(ref.hull_volume_cb(ref.BOX_BARGE, 0.4, 0.3))},
+                {"in": [jhull(ref.VHULL), 0.0, 1.0], "out": jtuple(ref.hull_volume_cb(ref.VHULL, 0.0, 1.0))},
+                {"in": [jhull(skiff_rect), 0.0, 0.45], "out": jtuple(ref.hull_volume_cb(skiff_rect, 0.0, 0.45))},
+                {"in": [jhull(skiff_rect), 0.5, 0.35], "out": jtuple(ref.hull_volume_cb(skiff_rect, 0.5, 0.35))},
+            ],
+        },
+        {
+            "id": "g3_equilibrium_zwl",
+            "title": "Scale-Free 1-DOF Sinkage Equilibrium Solver",
+            "effect": "hull phi target_vol -- zwl",
+            "description": (
+                "Given 3D hull, heel phi, and target_vol: compute [z_min, z_max] across all heeled hull vertices "
+                "via `map`/`reduce` and solve for world waterline zwl where displaced volume equals target_vol "
+                "(using a fixed 12-step `reduce` over `12 iota`; note float32 precision ~1e-6)."
+            ),
+            "tests": [
+                {"in": [jhull(ref.BOX_BARGE), 0.0, 40.0], "out": ref.equilibrium_zwl(ref.BOX_BARGE, 0.0, 40.0)},
+                {"in": [jhull(ref.BOX_BARGE), 0.6, 40.0], "out": ref.equilibrium_zwl(ref.BOX_BARGE, 0.6, 40.0)},
+                {"in": [jhull(ref.BIG_BARGE), 0.3, 960.0], "out": ref.equilibrium_zwl(ref.BIG_BARGE, 0.3, 960.0)},
+                {"in": [jhull(skiff_rect), 0.0, 3.2], "out": ref.equilibrium_zwl(skiff_rect, 0.0, 3.2)},
+                {"in": [jhull(skiff_rect), 0.75, 3.2], "out": ref.equilibrium_zwl(skiff_rect, 0.75, 3.2)},
+            ],
+        },
+        {
+            "id": "g4_pitched_hull_cb",
+            "title": "3D Heeled & Pitched Hull Volume and World Buoyancy Center",
+            "effect": "hull phi theta zwl -- (vol, (xb, (yb, zb)))",
+            "description": (
+                "Given 3D hull, starboard heel phi (rad), bow-up pitch/trim theta (rad, |theta| < pi/2: "
+                "X = x*cos(theta) - z1*sin(theta), Y = y1, Z = x*sin(theta) + z1*cos(theta)), and world waterline zwl: "
+                "station x slices at z1 <= (zwl - x*sin(theta))/cos(theta). Integrate across stations and return "
+                "(vol, (xb, (yb, zb))) in 3D world coordinates."
+            ),
+            "tests": [
+                {"in": [jhull(ref.BOX_BARGE), 0.0, 0.0, 1.0], "out": jtuple(ref.pitched_hull_cb(ref.BOX_BARGE, 0.0, 0.0, 1.0))},
+                {"in": [jhull(ref.BOX_BARGE), 0.0, 0.1, 1.4], "out": jtuple(ref.pitched_hull_cb(ref.BOX_BARGE, 0.0, 0.1, 1.4))},
+                {"in": [jhull(ref.BOX_BARGE), 0.4, -0.08, 0.2], "out": jtuple(ref.pitched_hull_cb(ref.BOX_BARGE, 0.4, -0.08, 0.2))},
+                {"in": [jhull(skiff_rect), 0.5, -0.05, 0.25], "out": jtuple(ref.pitched_hull_cb(skiff_rect, 0.5, -0.05, 0.25))},
+                {"in": [jhull(skiff_rect), 1.1, 0.08, -0.2], "out": jtuple(ref.pitched_hull_cb(skiff_rect, 1.1, 0.08, -0.2))},
+            ],
+        },
+        {
+            "id": "g5_batch_2dof_eq",
+            "title": "Parallel Batch 2-DOF Free-Trim Equilibrium Sweep (Metal GPU Kernel)",
+            "effect": "hull lcg kg target_vol heels -- [ (zwl_i, (theta_i, gz_i)), ... ]",
+            "description": (
+                "Given 3D hull, lcg, kg (body CG = [lcg, 0, kg], world X_G = lcg*cos(theta) - (kg*cos(phi))*sin(theta), "
+                "world Y_G = kg*sin(phi)), target_vol, and array of heel angles `heels`: map coupled 2-DOF free-trim "
+                "equilibrium (vol == target_vol and X_B - X_G == 0 on theta in [-0.6, 0.6]) across `heels` via `map` "
+                "(so top-level `map` compiles directly to 1 GPU thread per heel angle on Metal!), returning the array of "
+                "(zwl, (theta, gz)) tuples where gz = Y_B - kg*sin(phi)."
+            ),
+            "tests": [
+                {
+                    "in": [jhull(ref.BOX_BARGE), 4.3, 1.1, 40.0, [0.0, 0.25, 0.5]],
+                    "out": [jtuple(ref.equilibrium_2dof(ref.BOX_BARGE, p, 40.0, 4.3, 1.1)) for p in [0.0, 0.25, 0.5]],
+                },
+                {
+                    "in": [jhull(skiff_rect), 3.3, 0.72, 3.2, [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]],
+                    "out": [jtuple(ref.equilibrium_2dof(skiff_rect, p, 3.2, 3.3, 0.72)) for p in [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]],
+                },
+            ],
+        },
+        {
+            "id": "g6_free_trim_stability",
+            "title": "2-DOF Free-Trim Stability Curve Summary",
+            "effect": "hull lcg kg target_vol heels -- (trim0, (max_gz, (avs, dyn_area)))",
+            "description": (
+                "Given 3D hull, lcg, kg, target_vol, and ascending heel grid `heels` (starting at 0.0 and extending past capsize "
+                "where free-trim GZ <= 0): evaluate `@g5_batch_2dof_eq`'s 2-DOF equilibrium sweep and reduce the curve to "
+                "(trim0, (max_gz, (avs, dyn_area))) where trim0 is theta at index 0 (`0 at`), max_gz is maximum GZ, "
+                "avs is linearly interpolated first positive-to-nonpositive GZ crossing, and dyn_area is the trapezoidal "
+                "integral of GZ(phi) from 0.0 up to [avs, 0.0]."
+            ),
+            "tests": [
+                {
+                    "in": [jhull(ref.BOX_BARGE), 4.4, 1.35, 40.0, [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75]],
+                    "out": jtuple(ref.free_trim_stability(ref.BOX_BARGE, 4.4, 1.35, 40.0, [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75])),
+                },
+                {
+                    "in": [jhull(skiff_rect), 3.3, 0.72, 3.2, [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]],
+                    "out": jtuple(ref.free_trim_stability(skiff_rect, 3.3, 0.72, 3.2, [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0])),
+                },
+                {
+                    "in": [jhull(skiff_rect), 3.85, 0.72, 3.2, [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]],
+                    "out": jtuple(ref.free_trim_stability(skiff_rect, 3.85, 0.72, 3.2, [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0])),
+                },
+            ],
+        },
+    ]
+
+    out_dir = os.path.join(ROOT, "lam_hydro")
+    os.makedirs(out_dir, exist_ok=True)
+    probs_path = os.path.join(out_dir, "problems.json")
+    with open(probs_path, "w") as f:
+        json.dump(problems, f, indent=2)
+
+    # Also generate a 4,096-angle high-resolution GPU benchmark input for g5_batch_2dof_eq!
+    n_gpu = 4096
+    heels_4k = [2.0 * i / (n_gpu - 1) for i in range(n_gpu)]
+    bench_problems = [
+        {
+            "id": "g5_batch_2dof_eq",
+            "title": "4096-Angle Parallel GPU Benchmark",
+            "effect": "hull lcg kg target_vol heels -- results",
+            "description": "4096 parallel 2-DOF free-trim equilibrium solves across 0..2.0 rad",
+            "tests": [
+                {
+                    "in": [jhull(skiff_rect), 3.3, 0.72, 3.2, heels_4k],
+                    "out": [jtuple([0.0, 0.0, 0.0])] * n_gpu,
+                }
+            ],
+        }
+    ]
+    with open(os.path.join(out_dir, "bench_4096.json"), "w") as f:
+        json.dump(bench_problems, f)
+
+    print(f"Generated {len(problems)} Laminate milestones in {probs_path} + 4,096-thread GPU benchmark!")
+
+
+if __name__ == "__main__":
+    main()
