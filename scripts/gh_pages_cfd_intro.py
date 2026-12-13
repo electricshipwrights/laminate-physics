@@ -254,15 +254,15 @@ CFD_HERO_AND_INTRO_HTML = """
       </div>
 
       <div class="rung-card r5">
-        <div class="rung-num">Rung 5 &middot; Vessel in Waves &amp; SDF Cut-Cells</div>
-        <h4>Coupled Heave&ndash;Pitch Seakeeping</h4>
+        <div class="rung-num">Rung 5 &middot; 6-DOF Vessel in Oblique Waves &amp; SE(3) Cut-Cells</div>
+        <h4>Coupled 6-DOF Seakeeping &amp; Roll Decay</h4>
         <p>
-          How strongly does a moving ship heave and pitch in ocean head waves (<strong>RAOs</strong>), how much extra wave drag
-          (<strong>added resistance &sigma;<sub>AW</sub></strong>) does it fight at resonance, and how do flared V-chines damp motions?
-          Evaluates an <strong>analytic 3D hull SDF</strong> directly in <code class="inline">.lam</code> to form smooth <em>C</em><sup>1</sup>
-          cut-cell apertures&mdash;eliminating 5.3&times; binary voxel staircase stiffness spikes.
+          How strongly does a ship surge, sway, heave, roll, pitch, and yaw in head, bow-quartering (135&deg;), and beam (90&deg;) waves
+          (<strong>6-DOF RAOs &amp; 2nd-order drift forces</strong>), and how do flared hard-chines damp resonant roll?
+          Hoists a unit-quaternion rotation <code class="inline">R<sup>T</sup>(q) &isin; SO(3)</code> into an <strong>analytic 3D hull SDF</strong>
+          directly in <code class="inline">.lam</code> to form smooth <em>C</em><sup>1</sup> cut-cells&mdash;eliminating 5.3&times; voxel heave spikes and &minus;22% roll metacentric error.
         </p>
-        <span class="rung-meta">seakeeping.lam &middot; 519 SLOC (6,251 tokens)</span>
+        <span class="rung-meta">seakeeping.lam &middot; 556 SLOC (6,529 tokens)</span>
       </div>
     </div>
 
@@ -364,11 +364,11 @@ CFD_HERO_AND_INTRO_HTML = """
             <td><span class="badge badge-fast">Martin&ndash;Moyce &amp; SPHERIC/MARIN</span> (H4 <strong>4.9 mm</strong> &amp; H2 <strong>12.2 mm</strong> RMSE, P1 <strong>9.21</strong> vs. <strong>9.76 kPa</strong> 25 ms-avg); <strong>0.66-cell</strong> 42.8&deg; wave &amp; &minus;45.8% shallow-<em>h/C</em> lift drop</td>
           </tr>
           <tr class="highlight-row">
-            <td><strong>7. 3D Vessel-in-Waves Seakeeping &amp; SDF Cut-Cells</strong><br><span style="font-size:0.78rem;color:var(--ink-subtle);">Coupled heave&ndash;pitch RAOs &amp; added drag (<a href="#seakeeping-3d">Sec. 12</a>)</span></td>
-            <td class="num"><strong>519 SLOC</strong><br><span style="font-size:0.75rem;color:var(--ink-subtle);">6,251 tok &middot; seakeeping.lam</span></td>
-            <td>102,400 cells &times; 26 disp/step &times; 8 coupled 2-DOF wave runs (<strong>197,054 GPU dispatches</strong>)</td>
-            <td><strong>9.45 ms/step</strong> (7,579 steps in <strong>71.63 s</strong> = <strong>281.7 MDUPS</strong>; <strong>11.6&times;</strong> 1-core C99; 4.3&times;10&#8315;&sup3; Pa parity)</td>
-            <td><span class="badge badge-fast">Journ&eacute;e Wigley IV &amp; V-Chine</span> matches <strong>Salvesen&ndash;Tuck&ndash;Faltinsen</strong> RAO to <strong>0.9%&ndash;7.3%</strong> (&lambda;/L &isin; [1.25, 2.0]); cuts flared V-chine &Delta;R<sub>AW</sub> <strong>&minus;42.5%</strong> (1.4%&ndash;2.9% vs. STF)</td>
+            <td><strong>7. 3D 6-DOF Vessel-in-Waves Seakeeping &amp; SE(3) Cut-Cells</strong><br><span style="font-size:0.78rem;color:var(--ink-subtle);">Roll decay, oblique/beam 6-DOF RAOs &amp; drift (<a href="#seakeeping-3d">Sec. 12</a>)</span></td>
+            <td class="num"><strong>556 SLOC</strong><br><span style="font-size:0.75rem;color:var(--ink-subtle);">6,529 tok &middot; seakeeping.lam</span></td>
+            <td>102k head tank + 164k 6-DOF basin &times; 26 disp/step &times; 15 runs (<strong>343,174 GPU dispatches</strong>)</td>
+            <td><strong>9.81 ms/step</strong> (102k) &amp; <strong>15.10 ms/step</strong> (164k; <strong>277&ndash;282 MDUPS</strong>, <strong>12.5&times;</strong> 1-core C99; 4.0&times;10&#8315;&sup3; Pa 6-DOF parity)</td>
+            <td><span class="badge badge-fast">6-DOF Roll Decay &amp; Oblique Seas</span> Wigley roll T<sub>n</sub>=1.476 s (&minus;1.8% vs. GM<sub>T</sub>); hard-chine <strong>1.91&times; roll damping</strong>, cuts beam-sea Roll RAO <strong>&minus;61.6%</strong> &amp; head &Delta;R<sub>AW</sub> <strong>&minus;44.3%</strong></td>
           </tr>
         </tbody>
       </table>

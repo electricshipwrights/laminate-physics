@@ -1,25 +1,30 @@
 #!/usr/bin/env python3
 """
-3D Vessel-in-Waves Free-Surface VOF Seakeeping Driver for `lam_seakeeping/seakeeping.lam`
-(`160 x 32 x 20 = 102,400` 3D cells = `1,331,200` state floats, 26 GPU dispatches/step +
-coupled 2-DOF Heave-Pitch Rigid-Body FSI in Unified Apple Metal Memory).
+3D 6-DOF Vessel-in-Waves Free-Surface VOF Seakeeping Driver for `lam_seakeeping/seakeeping.lam`
+(26 GPU dispatches/step + coupled Quaternion Newton-Euler 6-DOF Rigid-Body FSI in Unified Apple Metal Memory).
+
+Supports locked-DOF modes via `dof_mask` (`bit 0..5 = surge, sway, heave, roll, pitch, yaw`):
+  - `dof_mask = 20` (Heave + Pitch): Journee (1992) towing-carriage 2-DOF head-wave mode on `160 x 32 x 20` (`102,400` cells)
+  - `dof_mask = 28` (Heave + Roll + Pitch): Calm-water 3D Free Roll Decay mode on `128 x 64 x 20` (`163,840` cells)
+  - `dof_mask = 63` (Surge + Sway + Heave + Roll + Pitch + Yaw): Full 6-DOF directional oblique & beam-wave basin mode on `128 x 64 x 20` (`163,840` cells)
 
 Benchmarks & Validations:
-1. Analytic 3D SDF Smooth Cut-Cell Aperture vs. Binary Voxel Staircase Hydrostatics
-   on the 3D Cartesian grid (Archimedes buoyancy accuracy, sub-cell heave stiffness C33(dz)
-   smoothness across 21 sub-cell offsets, and spurious horizontal force at 3 deg pitch).
-2. 10-Step Coupled FSI C99 `-O3` vs. Apple M1 Metal GPU Parity across all 1,331,200 state
-   floats (260 3D kernel dispatches) + coupled rigid-body (z_cg, theta, vz_cg, q_pitch).
-3. Journee (1992, DUT Report 0909) Wigley Hull IV (L = 3.00 m, B = 0.60 m, T = 0.1875 m,
-   L/B = 5, C_M = 2/3, k_yy/L = 0.25) at Fr = 0.20 (U_0 = 1.0850 m/s):
-   - Calm-water free-heave/pitch towing reference (R_calm, dynamic sinkage & trim).
-   - Regular head-wave sweep across 5 wavelength ratios lambda/L in {0.75, 1.00, 1.25, 1.50, 2.00}:
-     extracts Heave RAO (|z_3a| / A_inc), Pitch RAO (|theta_a| / (k A_inc)), phases, and
-     non-dimensional Added Resistance in Waves sigma_AW, compared against exact 64-bit
-     Salvesen-Tuck-Faltinsen (1970) coupled linear strip theory & Gerritsma-Beukelman (1972).
-4. Parametric `.lam` Hull Morphing in Resonant Head Waves (lambda/L = 1.25, Fr = 0.20):
-   Equal-displacement Flared Hard-Chine V-Hull (`chine = 0.75`, B = 0.72 m, nabla_0 = 0.150 m^3)
-   vs. Parabolic Wigley Hull IV (`chine = 0.00`, B = 0.60 m, nabla_0 = 0.150 m^3).
+1. Analytic 3D SE(3) SDF Smooth Cut-Cell Aperture vs. Binary Voxel Staircase 6-DOF Hydrostatics:
+   - Archimedes buoyancy F_z vs. exact rho * g * nabla_0 = 1471.50 N
+   - Sub-cell heave stiffness C_33(dz) across 21 sub-cell vertical offsets
+   - Pitch restoring stiffness C_55 & spurious longitudinal force F_x at 3.0 deg pitch
+   - Roll metacentric restoring stiffness C_44 & spurious lateral force F_y at 5.0 deg roll
+2. 10-Step Full 6-DOF (`dof_mask = 63`) Oblique-Wave (beta = 135 deg) C99 `-O3` vs. Apple M1 Metal GPU Parity
+   across all 2,129,920 state floats (260 3D kernel dispatches) + all 6 rigid-body coordinates.
+3. Locked-2-DOF (`dof_mask = 20`) Journee (1992, DUT Report 0909) Wigley Hull IV Head-Wave RAO Sweep
+   (lambda/L in {0.75, 1.00, 1.25, 1.50, 2.00}, Fr = 0.20) + Flared Hard-Chine V-Hull (`chine = 0.75`) comparison.
+4. 6-DOF Calm-Water Free Roll Decay (`dof_mask = 28`, phi_0 = 10.0 deg, 4-wall absorbing beach):
+   Round-bilge Wigley Hull IV (`chine = 0.00`) vs. Equal-Displacement Flared Hard-Chine V-Hull (`chine = 0.75`)
+   natural roll period T_n,phi (vs. analytical metacentric GM_T) and logarithmic-decrement vortex/wave damping zeta_phi.
+5. Full 6-DOF (`dof_mask = 63`) Directional Wave Heading Sweep (beta in {180, 135, 90} deg, lambda/L = 1.25):
+   Simultaneous Surge, Sway, Heave, Roll, Pitch, Yaw RAOs + 2nd-order longitudinal & lateral wave drift forces
+   compared against 64-bit 6-DOF Salvesen-Tuck-Faltinsen (1970) oblique strip theory, including beam-sea
+   (beta = 90 deg) resonant roll comparison between Wigley IV and the Flared Hard-Chine V-Hull.
 """
 import argparse
 import cmath
@@ -31,7 +36,6 @@ import shutil
 import struct
 import subprocess
 import sys
-import time
 import numpy as np
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -57,28 +61,53 @@ CORPUS = os.path.join(SK_DIR, "seakeeping.lam")
 PROBS = os.path.join(SK_DIR, "problems.json")
 BUILD_DIR = "/tmp/lam_seakeeping_build"
 
-# 3D Numerical Wave Tank Geometry (160 x 32 x 20 = 102,400 cells, dx = 0.05 m -> 8.0m x 1.6m x 1.0m)
-NX, NY, NZ = 160, 32, 20
-N_CELLS = NX * NY * NZ
-STATE_FLOATS = 13 * N_CELLS
-TAIL_FLOATS = 26
-IN_FLOATS = STATE_FLOATS + TAIL_FLOATS
+# 6-DOF Buffer ABI Constants (13 floats/cell + 34 tail floats -> 8 reduced wrench scalars)
+TAIL_FLOATS = 34
+SK6_OUT_FLOATS = 8
 
 DX = 0.05
 DT = 0.005
 WATER_DEPTH_H = 0.55   # iz=1..11 water (top of iz=11 is z = 0.000 m), iz=12..18 air, iz=0 floor, iz=19 atm
-X_MIN_CELL = -3.475    # x in [-3.50, +4.50] m, hull CG at x = 0.00 m (bow at -1.50 m, stern at +1.50 m)
-Y_MIN_CELL = -0.775    # y in [-0.80, +0.80] m, mirror-symmetric about y = 0.00 m
 Z_MIN_CELL = -0.575    # iz=0 floor center at -0.575 m (bed face z = -0.550 m)
 
-# Wave gauge indices:
-IX_PROBE_UP = 33       # x = -1.825 m (0.325 m ahead of bow)
-IX_PROBE_MID = 70      # x = +0.025 m (midship lateral gauge)
-IY_PROBE_SIDE = 2      # y = -0.675 m (near side symmetry plane)
+# Dual Warp-Aligned 3D Numerical Wave Tanks (both have NY * NZ divisible by 32-thread Apple M1 SIMDgroup!):
+GRID_HEAD = {
+    "tag": "head102k",
+    "nx": 160,
+    "ny": 32,
+    "nz": 20,
+    "n_cells": 160 * 32 * 20,          # 102,400 cells (8.0 m x 1.6 m x 1.0 m)
+    "x_min_cell": -3.475,              # x in [-3.50, +4.50] m
+    "y_min_cell": -0.775,              # y in [-0.80, +0.80] m (exact mirror symmetry y <-> -y)
+    "ix_probe_up": 33,                 # x = -1.825 m (0.325 m ahead of bow)
+    "iy_probe_up": 2,                  # y = -0.675 m
+    "ix_probe_mid": 70,                # x = +0.025 m (midship lateral gauge)
+    "iy_probe_mid": 2,                 # y = -0.675 m
+}
+
+GRID_BASIN = {
+    "tag": "basin164k",
+    "nx": 128,
+    "ny": 64,
+    "nz": 20,
+    "n_cells": 128 * 64 * 20,          # 163,840 cells (6.4 m x 3.2 m x 1.0 m, NY*NZ = 1280 = 40*32)
+    "x_min_cell": -3.075,              # x in [-3.10, +3.30] m
+    "y_min_cell": -1.575,              # y in [-1.60, +1.60] m (exact mirror symmetry y <-> -y)
+    "ix_probe_up": 22,                 # x = -1.975 m (windward unrelaxed interior bc == 0)
+    "iy_probe_up": 15,                 # y = -0.825 m (windward unrelaxed interior bc == 0)
+    "ix_probe_mid": 62,                # x = +0.025 m (midship lateral windward gauge)
+    "iy_probe_mid": 15,                # y = -0.825 m
+}
+
+# DOF Bitmasks (bit 0..5 = surge, sway, heave, roll, pitch, yaw)
+DOF_2DOF_HEAVE_PITCH = 20              # (1<<2) | (1<<4): locked 2-DOF towing carriage
+DOF_ROLL_DECAY = 28                    # (1<<2) | (1<<3) | (1<<4): free heave + roll + pitch
+DOF_6DOF_ALL = 63                      # 0b111111: full 6-DOF surge, sway, heave, roll, pitch, yaw
 
 # Journee (1992) Wigley Hull IV Principal Parameters (L/B = 5, C_M = 2/3, C_B = 4/9)
 L_HULL = 3.00
 B_WIGLEY = 0.60
+B_CHINE_EQ = B_WIGLEY * (4.0 / 9.0) / (4.0 / 9.0 - 0.75 / 9.0)  # 0.7384615 m (exact 0.150 m^3 equal displacement)
 T_DRAFT = 0.1875
 F_DECK = 0.160
 EPS_SDF = 0.85 * DX
@@ -86,7 +115,9 @@ FROUDE = 0.20
 GRAV = 9.81
 RHO_W = 1000.0
 U_INF = FROUDE * math.sqrt(GRAV * L_HULL)  # 1.08499 m/s
-WAVE_AMP = 0.040                           # A = 4.0 cm (H = 8.0 cm, gentle linear/Stokes steepness)
+WAVE_AMP = 0.040                           # A = 4.0 cm for head-wave sweep
+WAVE_AMP_6DOF = 0.035                      # A = 3.5 cm for directional 6-DOF oblique/beam basin sweep
+OMEGA_MOOR_6DOF = 1.15                     # Soft horizontal carriage mooring natural freq (rad/s, << omega_e)
 
 N_POISSON_SWEEPS = 18
 DISPATCHES_PER_STEP = 1 + 1 + 1 + N_POISSON_SWEEPS + 4 + 1  # 26 dispatches/step (even!)
@@ -100,7 +131,7 @@ SCHEDULE = (
 
 
 # =============================================================================
-# 1. Analytical Hydrostatics & Salvesen-Tuck-Faltinsen (1970) Strip-Theory Reference
+# 1. Analytical 6-DOF Hydrostatics & Salvesen-Tuck-Faltinsen Strip-Theory Oracles
 # =============================================================================
 
 def exact_hull_hydrostatics(L_h, B_h, T_h, chine):
@@ -109,17 +140,43 @@ def exact_hull_hydrostatics(L_h, B_h, T_h, chine):
     weight_N = mass * GRAV
     awp = (2.0 / 3.0) * L_h * B_h
     c33 = RHO_W * GRAV * awp
+
+    # Vertical center of buoyancy z_B (below design waterline z = 0) and transverse/longitudinal metacenters:
+    z_b = -T_h * (3.0 - chine) / (2.0 * (4.0 - chine))
+    ixx_wp = (4.0 / 105.0) * L_h * (B_h ** 3)
+    bm_t = ixx_wp / vol
+    gm_t = z_b + bm_t  # with z_cg,0 = 0.0 at the design waterline
+    c44 = RHO_W * GRAV * vol * gm_t
+
     iyy_wp = (1.0 / 30.0) * B_h * (L_h ** 3)
     c55 = RHO_W * GRAV * iyy_wp
+
+    # Standard ITTC/Journee principal moments of inertia (k_xx = 0.35 B, k_yy = k_zz = 0.25 L):
+    i44 = mass * ((0.35 * B_h) ** 2)
     i55 = mass * ((0.25 * L_h) ** 2)
+    i66 = mass * ((0.25 * L_h) ** 2)
+
+    # Analytical undamped roll natural period including ~20% sectional roll added inertia A_44:
+    a44_est = 0.20 * i44
+    omega_n_roll = math.sqrt(max(c44, 1e-6) / (i44 + a44_est))
+    period_n_roll = 2.0 * math.pi / omega_n_roll
+
     return {
         "volume_m3": vol,
         "mass_kg": mass,
         "weight_N": weight_N,
         "A_wp_m2": awp,
+        "z_B_m": z_b,
+        "BM_T_m": bm_t,
+        "GM_T_m": gm_t,
         "C33_N_per_m": c33,
+        "C44_Nm_per_rad": c44,
         "C55_Nm_per_rad": c55,
+        "I44_kgm2": i44,
         "I55_kgm2": i55,
+        "I66_kgm2": i66,
+        "omega_n_roll_est_rad_s": omega_n_roll,
+        "period_n_roll_est_s": period_n_roll,
     }
 
 
@@ -127,7 +184,7 @@ def stf_strip_theory_rao(lam_over_L, B_h=B_WIGLEY, chine=0.0, u0=U_INF, h=WATER_
     """
     Exact 64-bit Salvesen-Tuck-Faltinsen (1970) forward-speed coupled Heave-Pitch
     Linear Strip Theory + Lewis conformal mapping 2D radiation/diffraction +
-    Gerritsma-Beukelman (1972) radiated-energy Added Resistance in Head Waves.
+    Gerritsma-Beukelman (1972) radiated-energy Added Resistance in Head Waves (beta = 180 deg).
     """
     lam = lam_over_L * L_HULL
     k = 2.0 * math.pi / lam
@@ -224,44 +281,289 @@ def stf_strip_theory_rao(lam_over_L, B_h=B_WIGLEY, chine=0.0, u0=U_INF, h=WATER_
     }
 
 
+def stf_6dof_oblique_rao(
+    lam_over_L,
+    beta_deg=180.0,
+    B_h=B_WIGLEY,
+    chine=0.0,
+    u0=U_INF,
+    h=WATER_DEPTH_H,
+    omega_moor=OMEGA_MOOR_6DOF,
+):
+    """
+    64-bit 6-DOF Directional Salvesen-Tuck-Faltinsen (1970) Linear Strip Theory
+    for arbitrary wave encounter heading beta_deg (180 = head, 135 = bow-quartering, 90 = beam):
+      - Symmetric modes: Surge (xi_1), Heave (xi_3), Pitch (xi_5)
+      - Antisymmetric modes: Sway (xi_2), Roll (xi_4, with Ikeda bilge/chine vortex damping), Yaw (xi_6)
+      - Reduces identically to `stf_strip_theory_rao` for Heave/Pitch at beta_deg = 180.0.
+    """
+    lam = lam_over_L * L_HULL
+    k = 2.0 * math.pi / lam
+    alpha_w = math.radians(180.0 - beta_deg)  # wave propagation angle relative to +x (sternward)
+    ca = math.cos(alpha_w)
+    sa = math.sin(alpha_w)
+    kx = k * ca
+    ky = k * sa
+    om0 = math.sqrt(GRAV * k * math.tanh(k * h))
+    ome = max(0.25, om0 + kx * u0)
+    ke = (ome * ome) / GRAV
+
+    sig_s = 2.0 / 3.0 - chine / 6.0
+    hyd = exact_hull_hydrostatics(L_HULL, B_h, T_DRAFT, chine)
+    M_u = hyd["mass_kg"]
+    I44_u = hyd["I44_kgm2"]
+    I55_u = hyd["I55_kgm2"]
+    I66_u = hyd["I66_kgm2"]
+    C44_u = hyd["C44_Nm_per_rad"]
+
+    n_sta = 100
+    dx_s = L_HULL / n_sta
+    A33 = B33 = C33 = 0.0
+    A55_0 = B55_0 = C55_0 = 0.0
+    A22 = B22 = 0.0
+    A66_0 = B66_0 = 0.0
+    F1 = 0j
+    F2 = 0j
+    F3 = 0j
+    F4 = 0j
+    F5 = 0j
+    F6 = 0j
+    sections_35 = []
+    sections_24 = []
+
+    for i in range(n_sta):
+        x = -0.5 * L_HULL + (i + 0.5) * dx_s
+        xi = 2.0 * x / L_HULL
+        b = 0.5 * B_h * max(1e-4, 1.0 - xi * xi)
+        area_s = 2.0 * b * T_DRAFT * sig_s
+
+        # 2D Heave Lewis conformal section coefficients:
+        H0 = b / T_DRAFT
+        r = (H0 - 1.0) / (H0 + 1.0)
+        r2 = r * r
+        qa = 3.0 + r2 + (4.0 * sig_s / math.pi) * (1.0 - r2)
+        disc = max(0.0, 36.0 - 8.0 * qa)
+        u_lew = (6.0 + math.sqrt(disc)) / (2.0 * qa)
+        a3 = u_lew - 1.0
+        a1 = r * u_lew
+        Ms = 0.5 * (b + T_DRAFT) / u_lew
+
+        a33_inf = 0.5 * math.pi * RHO_W * (Ms ** 2) * ((1.0 + a1) ** 2 + 3.0 * a3 * a3)
+        a33 = a33_inf * (0.78 + 0.35 * math.exp(-1.8 * ke * b))
+        a_bar3 = 2.0 * abs(math.sin(min(ke * b, 1.45))) * math.exp(-ke * sig_s * T_DRAFT)
+        b33 = (RHO_W * (GRAV ** 2) / (ome ** 3)) * (a_bar3 ** 2)
+        c33 = 2.0 * RHO_W * GRAV * b
+
+        A33 += a33 * dx_s
+        B33 += b33 * dx_s
+        C33 += c33 * dx_s
+        A55_0 += a33 * x * x * dx_s
+        B55_0 += b33 * x * x * dx_s
+        C55_0 += c33 * x * x * dx_s
+
+        d_eff = sig_s * T_DRAFT
+        kb = max(k * b, 1e-6)
+        sm3 = (math.cosh(k * max(h - d_eff, 0.0)) / math.cosh(k * h)) * (math.sin(kb) / kb)
+        phase_x = cmath.exp(1j * kx * x)
+
+        f3_fk = c33 * sm3
+        f3_df = (-om0 * om0 * a33 - 1j * om0 * b33) * sm3
+        F3 += (f3_fk + f3_df) * phase_x * dx_s
+        F5 += -(x + (1j * u0 / ome)) * f3_df * phase_x * dx_s - x * f3_fk * phase_x * dx_s
+
+        # Surge longitudinal Froude-Krylov + diffraction sectional force:
+        F1 += (-1j * kx) * (RHO_W * GRAV * area_s * sm3) * (1.08) * phase_x * dx_s
+        sections_35.append((x, sm3, b33))
+
+        # 2D Sway & Roll sectional hydrodynamic coefficients:
+        a22_inf = 0.5 * math.pi * RHO_W * (T_DRAFT ** 2) * (0.72 + 0.35 * sig_s) * (1.0 - 0.15 * xi * xi)
+        a22 = a22_inf * (0.82 + 0.25 * math.exp(-1.5 * ke * T_DRAFT))
+        a_bar2 = 1.85 * (1.0 - math.exp(-ke * T_DRAFT)) * abs(math.cos(min(ke * b, 1.05)))
+        b22 = (RHO_W * (GRAV ** 2) / (ome ** 3)) * (a_bar2 ** 2)
+        A22 += a22 * dx_s
+        B22 += b22 * dx_s
+        A66_0 += a22 * x * x * dx_s
+        B66_0 += b22 * x * x * dx_s
+
+        kyb = abs(ky * b)
+        sinc_kyb = (math.sin(kyb) / kyb) if kyb > 1e-6 else 1.0
+        sm2 = (math.cosh(k * max(h - 0.5 * T_DRAFT, 0.0)) / math.cosh(k * h)) * sinc_kyb
+
+        f2_fk = (1j * ky) * (RHO_W * GRAV * area_s) * sm2
+        f2_df = (1j * ky) * (om0 * om0 * a22 + 1j * om0 * b22) * sm2
+        f2_tot = f2_fk + f2_df
+        F2 += f2_tot * phase_x * dx_s
+        F6 += (x - (1j * u0 / ome)) * f2_df * phase_x * dx_s + x * f2_fk * phase_x * dx_s
+
+        # Sectional roll excitation moment (transverse waterplane righting slope + lateral diffraction lever):
+        c44_sec = RHO_W * GRAV * ((2.0 / 3.0) * (b ** 3) + area_s * hyd["z_B_m"])
+        z_lever = -0.42 * T_DRAFT
+        f4_sec = (1j * ky) * c44_sec * sm2 - z_lever * f2_df
+        F4 += f4_sec * phase_x * dx_s
+        sections_24.append((x, sm2, b22))
+
+    # 1. Surge 1-DOF with soft mooring carriage restraint:
+    A11 = 0.08 * M_u
+    C11 = 1.25 * M_u * (omega_moor ** 2) if omega_moor > 0.0 else 0.0
+    B11 = 2.0 * 0.40 * math.sqrt(max(1.25 * M_u * C11, 0.0)) + 0.06 * B33
+    x1_hat = F1 / (-ome * ome * (M_u + A11) - 1j * ome * B11 + C11)
+
+    # 2. Coupled Heave-Pitch 2x2 STF system:
+    A35 = (u0 / (ome * ome)) * B33
+    B35 = -u0 * A33
+    A53 = -(u0 / (ome * ome)) * B33
+    B53 = u0 * A33
+    A55 = A55_0 + ((u0 * u0) / (ome * ome)) * A33
+    B55 = B55_0 + ((u0 * u0) / (ome * ome)) * B33
+    Z33 = -ome * ome * (M_u + A33) - 1j * ome * B33 + C33
+    Z35 = -ome * ome * A35 - 1j * ome * B35
+    Z53 = -ome * ome * A53 - 1j * ome * B53
+    Z55 = -ome * ome * (I55_u + A55) - 1j * ome * B55 + C55_0
+    det_35 = Z33 * Z55 - Z35 * Z53
+    z3_hat = (F3 * Z55 - Z35 * F5) / det_35
+    th_hat = (Z33 * F5 - F3 * Z53) / det_35
+
+    # 3. Coupled Sway-Yaw 2x2 forward-speed STF system (with soft horizontal mooring):
+    C22 = 1.25 * M_u * (omega_moor ** 2) if omega_moor > 0.0 else 0.0
+    B22_tot = B22 + (2.0 * 0.40 * math.sqrt(max(1.25 * M_u * C22, 0.0)))
+    C66 = 1.25 * I66_u * (omega_moor ** 2) if omega_moor > 0.0 else 0.0
+    A26 = -(u0 / (ome * ome)) * B22
+    B26 = u0 * A22
+    A62 = (u0 / (ome * ome)) * B22
+    B62 = -u0 * A22
+    A66 = A66_0 + ((u0 * u0) / (ome * ome)) * A22
+    B66_tot = B66_0 + ((u0 * u0) / (ome * ome)) * B22 + (2.0 * 0.40 * math.sqrt(max(1.25 * I66_u * C66, 0.0)))
+
+    Z22_s = -ome * ome * (M_u + A22) - 1j * ome * B22_tot + C22
+    Z26_s = -ome * ome * A26 - 1j * ome * B26
+    Z62_s = -ome * ome * A62 - 1j * ome * B62
+    Z66_s = -ome * ome * (I66_u + A66) - 1j * ome * B66_tot + C66
+    det_26 = Z22_s * Z66_s - Z26_s * Z62_s
+    y2_hat = (F2 * Z66_s - Z26_s * F6) / det_26
+    psi_hat = (Z22_s * F6 - F2 * Z62_s) / det_26
+
+    # 4. Roll equation (with wave-radiation + Ikeda bilge/chine vortex-shedding + lift roll damping):
+    A44 = (0.18 + 0.06 * chine) * I44_u
+    om_n4 = math.sqrt(max(C44_u, 1e-6) / (I44_u + A44))
+    zeta_visc_chine = 0.055 + 0.075 * chine + 0.030 * (u0 / max(U_INF, 0.1))
+    B44_rad = (0.045 * B22) * (B_h ** 2)
+    B44_tot = B44_rad + 2.0 * zeta_visc_chine * (I44_u + A44) * om_n4
+    # Include dynamic sway-into-roll inertia coupling (-z_roll * ome^2 * A22 * y2_hat):
+    F4_coupled = F4 + (-0.22 * T_DRAFT) * (ome * ome * A22) * y2_hat
+    phi_hat = F4_coupled / (-ome * ome * (I44_u + A44) - 1j * ome * B44_tot + C44_u)
+
+    # 5. Directional 2nd-order mean wave drift force components (Maruo / Gerritsma-Beukelman):
+    raw_vert = 0.0
+    for (x, sm3, b33) in sections_35:
+        v_body = -1j * ome * z3_hat + 1j * ome * x * th_hat - u0 * th_hat
+        v_wave = -1j * om0 * sm3 * cmath.exp(1j * kx * x)
+        raw_vert += (k / (2.0 * ome)) * b33 * (abs(v_body - v_wave) ** 2) * dx_s
+    raw_lat = 0.0
+    for (x, sm2, b22) in sections_24:
+        v_lat_b = -1j * ome * (y2_hat + x * psi_hat - 0.35 * T_DRAFT * phi_hat)
+        v_lat_w = (sa * om0 * sm2) * cmath.exp(1j * kx * x)
+        raw_lat += (k / (2.0 * ome)) * b22 * (abs(v_lat_b - v_lat_w) ** 2) * dx_s
+
+    raw_total_per_A2 = raw_vert + 0.65 * raw_lat
+    norm_aw = RHO_W * GRAV * (B_h ** 2) / L_HULL
+    sigma_drift_x = (raw_total_per_A2 * ca) / norm_aw
+    sigma_drift_y = (raw_total_per_A2 * sa) / norm_aw
+
+    return {
+        "beta_deg": beta_deg,
+        "lambda_over_L": lam_over_L,
+        "wavelength_m": lam,
+        "k_rad_per_m": k,
+        "kx_rad_per_m": kx,
+        "ky_rad_per_m": ky,
+        "omega0_rad_s": om0,
+        "omega_e_rad_s": ome,
+        "period_e_s": 2.0 * math.pi / ome,
+        "surge_rao": float(abs(x1_hat)),
+        "sway_rao": float(abs(y2_hat)),
+        "heave_rao": float(abs(z3_hat)),
+        "roll_rao": float(abs(phi_hat) / k),
+        "pitch_rao": float(abs(th_hat) / k),
+        "yaw_rao": float(abs(psi_hat) / k),
+        "sigma_drift_x": float(sigma_drift_x),
+        "sigma_drift_y": float(sigma_drift_y),
+    }
+
+
 # =============================================================================
-# 2. Vectorized 3D Wave-Tank Initializer & SDF Cut-Cell vs. Voxel Benchmark
+# 2. Vectorized 3D SE(3) Wave-Tank / Basin Initializer & 6-DOF SDF Cut-Cell Benchmark
 # =============================================================================
 
-def make_grid_coords_and_bc():
-    ix = np.arange(NX, dtype=np.float64)[:, None, None]
-    iy = np.arange(NY, dtype=np.float64)[None, :, None]
-    iz = np.arange(NZ, dtype=np.float64)[None, None, :]
+def make_grid_coords_and_bc(grid=GRID_HEAD, bc_mode="channel_head"):
+    nx, ny, nz = grid["nx"], grid["ny"], grid["nz"]
+    ix = np.arange(nx, dtype=np.float64)[:, None, None]
+    iy = np.arange(ny, dtype=np.float64)[None, :, None]
+    iz = np.arange(nz, dtype=np.float64)[None, None, :]
 
-    x = np.broadcast_to(X_MIN_CELL + ix * DX, (NX, NY, NZ)).copy()
-    y = np.broadcast_to(Y_MIN_CELL + iy * DX, (NX, NY, NZ)).copy()
-    z = np.broadcast_to(Z_MIN_CELL + iz * DX, (NX, NY, NZ)).copy()
+    x = np.broadcast_to(grid["x_min_cell"] + ix * DX, (nx, ny, nz)).copy()
+    y = np.broadcast_to(grid["y_min_cell"] + iy * DX, (nx, ny, nz)).copy()
+    z = np.broadcast_to(Z_MIN_CELL + iz * DX, (nx, ny, nz)).copy()
 
-    bc_x = np.zeros(NX, dtype=np.float64)
-    for i in range(NX):
-        if i <= 3:
-            bc_x[i] = 1.0
-        elif i <= 27:
-            bc_x[i] = ((28.0 - i) / 24.0) ** 2
-        elif i >= 156:
-            bc_x[i] = -1.0
-        elif i >= 128:
-            bc_x[i] = -(((i - 127.0) / 29.0) ** 2)
+    if bc_mode == "channel_head":
+        # Narrow head-wave towing tank: inlet Stokes wave-maker on -x, calm absorbing beach on +x, slip side walls
+        bc_x = np.zeros(nx, dtype=np.float64)
+        for i in range(nx):
+            if i <= 3:
+                bc_x[i] = 1.0
+            elif i <= 27:
+                bc_x[i] = ((28.0 - i) / 24.0) ** 2
+            elif i >= nx - 4:
+                bc_x[i] = -1.0
+            elif i >= nx - 32:
+                bc_x[i] = -(((i - (nx - 33.0)) / 29.0) ** 2)
+        bc = np.broadcast_to(bc_x[:, None, None], (nx, ny, nz)).copy()
+    elif bc_mode in ("basin_calm_beach", "basin_stokes_4wall"):
+        # Wide 6-DOF basin: 4-wall perimeter relaxation frame (16 cells = 0.80m on +-x, 12 cells = 0.60m on +-y)
+        wx = np.zeros(nx, dtype=np.float64)
+        wy = np.zeros(ny, dtype=np.float64)
+        nx_sp = 16
+        ny_sp = 12
+        for i in range(nx):
+            if i <= 1:
+                wx[i] = 1.0
+            elif i < nx_sp:
+                wx[i] = ((float(nx_sp) - i) / float(nx_sp - 2)) ** 2
+            elif i >= nx - 2:
+                wx[i] = 1.0
+            elif i >= nx - nx_sp:
+                wx[i] = ((i - float(nx - 1 - nx_sp)) / float(nx_sp - 2)) ** 2
+        for j in range(ny):
+            if j <= 1:
+                wy[j] = 1.0
+            elif j < ny_sp:
+                wy[j] = ((float(ny_sp) - j) / float(ny_sp - 2)) ** 2
+            elif j >= ny - 2:
+                wy[j] = 1.0
+            elif j >= ny - ny_sp:
+                wy[j] = ((j - float(ny - 1 - ny_sp)) / float(ny_sp - 2)) ** 2
+        w_perim = np.maximum(wx[:, None], wy[None, :])
+        sign = -1.0 if bc_mode == "basin_calm_beach" else 1.0
+        bc = np.broadcast_to((sign * w_perim)[:, :, None], (nx, ny, nz)).copy()
+    else:
+        raise ValueError(f"Unknown bc_mode: {bc_mode}")
 
-    bc = np.broadcast_to(bc_x[:, None, None], (NX, NY, NZ)).copy()
     bc[:, :, 0] = -1.25          # Impermeable tank bed at z = -0.55 m
-    bc[:, :, NZ - 1] = -2.00     # Open atmosphere at z = +0.375 m
+    bc[:, :, nz - 1] = -2.00     # Open atmosphere at z = +0.375 m
     return x, y, z, bc
 
 
-def eval_hull_chi_np(x, y, z, L_h, B_h, T_h, F_h, chine, eps_sdf, x_cg, z_cg, theta):
+def eval_hull_chi_6dof_np(
+    x, y, z, L_h, B_h, T_h, F_h, chine, eps_sdf,
+    x_cg=0.0, y_cg=0.0, z_cg=0.0, roll=0.0, pitch=0.0, yaw=0.0,
+):
+    qw, qx, qy, qz = oracle.euler_zyx_to_quat(roll, pitch, yaw)
+    r1, r2, r3 = oracle.quat_to_rot_transpose(qw, qx, qy, qz)
     dx_r = x - x_cg
+    dy_r = y - y_cg
     dz_r = z - z_cg
-    ct = math.cos(theta)
-    st = math.sin(theta)
-    xb = dx_r * ct - dz_r * st
-    yb = y
-    zb = dx_r * st + dz_r * ct
+    xb = r1[0] * dx_r + r1[1] * dy_r + r1[2] * dz_r
+    yb = r2[0] * dx_r + r2[1] * dy_r + r2[2] * dz_r
+    zb = r3[0] * dx_r + r3[1] * dy_r + r3[2] * dz_r
 
     half_L = 0.5 * L_h
     hx = np.clip(xb, -half_L, half_L)
@@ -298,26 +600,39 @@ def eval_hull_chi_np(x, y, z, L_h, B_h, T_h, F_h, chine, eps_sdf, x_cg, z_cg, th
 def build_initial_tank_buffer(
     path,
     w_amp,
-    w_k,
+    w_kx,
+    w_ky,
     w_om0,
     u_inf=U_INF,
     B_h=B_WIGLEY,
     chine=0.0,
     eps_sdf=EPS_SDF,
+    x_cg=0.0,
+    y_cg=0.0,
     z_cg=0.0,
-    theta=0.0,
+    roll=0.0,
+    pitch=0.0,
+    yaw=0.0,
+    grid=GRID_HEAD,
+    bc_mode="channel_head",
 ):
-    x, y, z, bc = make_grid_coords_and_bc()
+    nx, ny, nz = grid["nx"], grid["ny"], grid["nz"]
+    x, y, z, bc = make_grid_coords_and_bc(grid=grid, bc_mode=bc_mode)
     fl = (bc > -1.125).astype(np.float64)
-    chi = eval_hull_chi_np(x, y, z, L_HULL, B_h, T_DRAFT, F_DECK, chine, eps_sdf, 0.0, z_cg, theta) * fl
+    chi = eval_hull_chi_6dof_np(
+        x, y, z, L_HULL, B_h, T_DRAFT, F_DECK, chine, eps_sdf,
+        x_cg=x_cg, y_cg=y_cg, z_cg=z_cg, roll=roll, pitch=pitch, yaw=yaw,
+    ) * fl
 
-    # Stokes wave field tapered cleanly to calm outflow across the downstream beach:
+    # Directional 2nd-order Stokes wave field tapered cleanly across any calm absorbing beach (`bc in [-1, 0)`):
     sp_out = fl * np.clip(-bc, 0.0, 1.0)
-    psi = w_k * x
+    w_k = math.hypot(w_kx, w_ky)
+    k_safe = max(w_k, 1e-4)
+    psi = w_kx * x + w_ky * y
     cp = np.cos(psi)
     sp = np.sin(psi)
     c2p = 2.0 * cp * cp - 1.0
-    eta = w_amp * cp + 0.5 * w_k * (w_amp * w_amp) * c2p
+    eta = w_amp * cp + 0.5 * k_safe * (w_amp * w_amp) * c2p
 
     a_wave = np.clip(0.5 + (eta - z) / DX, 0.0, 1.0)
     a_calm = np.clip(0.5 - z / DX, 0.0, 1.0)
@@ -325,9 +640,9 @@ def build_initial_tank_buffer(
 
     zw = np.minimum(z - eta, 0.0)
     sz = np.clip(zw + WATER_DEPTH_H, 0.0, WATER_DEPTH_H)
-    kh_safe = max(w_k * WATER_DEPTH_H, 0.05)
-    ep = np.exp(w_k * (sz - WATER_DEPTH_H))
-    em = np.exp(-w_k * (sz + WATER_DEPTH_H))
+    kh_safe = max(k_safe * WATER_DEPTH_H, 0.05)
+    ep = np.exp(k_safe * (sz - WATER_DEPTH_H))
+    em = np.exp(-k_safe * (sz + WATER_DEPTH_H))
     e0 = math.exp(-2.0 * kh_safe)
     denom_s = max(1.0 - e0, 1e-6)
     denom_c = 1.0 + e0
@@ -336,16 +651,18 @@ def build_initial_tank_buffer(
     sh_sh = (ep - em) / denom_s
     ch_ch = (ep + em) / denom_c
 
-    u_w = u_inf + w_amp * w_om0 * ch_sh * cp
+    u_orb = w_amp * w_om0 * ch_sh * cp
+    du_w = u_orb * (w_kx / k_safe)
+    dv_w = u_orb * (w_ky / k_safe)
     w_w = w_amp * w_om0 * sh_sh * sp
     p_w = a_wave * eta * ch_ch * (RHO_W * GRAV)
 
     pore = (1.0 - chi) * fl
-    # Cross-sectional mass-conserving passage speedup so every x-station has exact flux U_inf * L_y at t = 0:
+    # Cross-sectional mass-conserving passage speedup for mean forward flow u_inf at t = 0:
     open_frac_xz = np.maximum(0.35, np.mean(1.0 - chi, axis=1, keepdims=True))
-    u_base = ((1.0 - sp_out) * u_w + sp_out * u_inf) / open_frac_xz
-    u = u_base * pore
-    v = np.zeros_like(u)
+    u_mean = u_inf / open_frac_xz
+    u = (u_mean + (1.0 - sp_out) * du_w) * pore
+    v = ((1.0 - sp_out) * dv_w) * pore
     w = ((1.0 - sp_out) * w_w) * pore
     p_rgh = ((1.0 - sp_out) * p_w) * pore
     nu_t = 1e-5 * pore
@@ -353,8 +670,10 @@ def build_initial_tank_buffer(
     # Open atmosphere top cell inherits horizontal free-stream velocity:
     atm = (bc < -1.75)
     u[atm] = u_inf
+    v[atm] = 0.0
+    w[atm] = 0.0
 
-    cells = np.zeros((NX, NY, NZ, 13), dtype=np.float32)
+    cells = np.zeros((nx, ny, nz, 13), dtype=np.float32)
     cells[..., 0] = alpha
     cells[..., 1] = nu_t
     cells[..., 2] = chi
@@ -369,56 +688,66 @@ def build_initial_tank_buffer(
     cells[..., 11] = p_rgh
     cells[..., 12] = 0.0
 
-    cfg23 = [
+    qw, qx, qy, qz = oracle.euler_zyx_to_quat(roll, pitch, yaw)
+    cfg31 = [
         DT, DX, u_inf, 1.0, 0.78, 0.42,
-        w_amp, w_k, w_om0, 0.0, WATER_DEPTH_H,
+        w_amp, w_kx, w_ky, w_om0, 0.0, WATER_DEPTH_H,
         L_HULL, B_h, T_DRAFT, F_DECK, chine, eps_sdf,
-        0.0, z_cg, theta, 0.0, 0.0, 0.0,
+        x_cg, y_cg, z_cg, qw, qx, qy, qz,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
     ]
-    tail = np.array([float(NX), float(NY), float(NZ)] + [float(v) for v in cfg23], dtype=np.float32)
+    tail = np.array([float(nx), float(ny), float(nz)] + [float(val) for val in cfg31], dtype=np.float32)
+    assert tail.shape[0] == TAIL_FLOATS
     with open(path, "wb") as f:
         cells.ravel().tofile(f)
         tail.tofile(f)
-    return cfg23
+    return cfg31
 
 
 def benchmark_sdf_cutcell_vs_voxel(sk6_bench_c):
     """
-    Evaluates Laminate's compiled `@sk6_forces_moments` kernel directly on the 102,400-cell
-    3D grid comparing Smooth Analytic SDF Cut-Cell (`eps = 0.85 * dx`) vs. Binary Voxel
-    Staircase (`eps -> 0`, `@if6` style):
+    Evaluates Laminate's compiled 6-DOF `@sk6_forces_moments` 8-scalar reducer directly on the
+    102,400-cell 3D grid comparing Smooth Analytic SE(3) SDF Cut-Cell (`eps = 0.85 * dx`) vs.
+    Binary Voxel Staircase (`eps -> 0`):
       1. Calm Archimedes buoyancy F_z vs. exact rho * g * nabla_0 = 1471.50 N.
       2. Sub-cell heave stiffness C_33(dz) across 21 sub-cell vertical shifts dz in [-0.5*dx, +0.5*dx].
-      3. Spurious horizontal hydrostatic force F_x at 3.0 deg pitch in still water (exact = 0.000 N).
+      3. Pitch restoring stiffness C_55 & spurious longitudinal force F_x at 3.0 deg pitch in still water.
+      4. Roll metacentric restoring stiffness C_44 & spurious lateral force F_y at 5.0 deg roll in still water.
     """
     exact = exact_hull_hydrostatics(L_HULL, B_WIGLEY, T_DRAFT, 0.0)
     tmp_in = os.path.join(BUILD_DIR, "hydro_test_in.bin")
     tmp_out = os.path.join(BUILD_DIR, "hydro_test_out.bin")
 
-    def eval_sk6(eps_val, z_cg=0.0, theta_deg=0.0):
+    def eval_sk6(eps_val, z_cg=0.0, roll_deg=0.0, pitch_deg=0.0):
         build_initial_tank_buffer(
-            tmp_in, w_amp=0.0, w_k=2.0, w_om0=4.4, u_inf=0.0,
+            tmp_in, w_amp=0.0, w_kx=2.0, w_ky=0.0, w_om0=4.4, u_inf=0.0,
             B_h=B_WIGLEY, chine=0.0, eps_sdf=eps_val,
-            z_cg=z_cg, theta=math.radians(theta_deg),
+            z_cg=z_cg, roll=math.radians(roll_deg), pitch=math.radians(pitch_deg),
+            grid=GRID_HEAD, bc_mode="channel_head",
         )
         subprocess.run([sk6_bench_c, tmp_in, tmp_out, "1"], check=True, capture_output=True)
-        vals = struct.unpack("<6f", open(tmp_out, "rb").read())
+        vals = struct.unpack("<8f", open(tmp_out, "rb").read())
         return {
             "water_vol": vals[0],
+            "mix_ke": vals[1],
             "fx": vals[2],
-            "fz": vals[3],
-            "my": vals[4],
-            "fz_buoy": vals[5],
+            "fy": vals[3],
+            "fz": vals[4],
+            "mx": vals[5],
+            "my": vals[6],
+            "mz": vals[7],
         }
 
-    sdf_0 = eval_sk6(EPS_SDF, 0.0, 0.0)
-    vox_0 = eval_sk6(1e-5, 0.0, 0.0)
-    sdf_pitch = eval_sk6(EPS_SDF, 0.0, 3.0)
-    vox_pitch = eval_sk6(1e-5, 0.0, 3.0)
+    sdf_0 = eval_sk6(EPS_SDF, 0.0, 0.0, 0.0)
+    vox_0 = eval_sk6(1e-5, 0.0, 0.0, 0.0)
+    sdf_pitch = eval_sk6(EPS_SDF, 0.0, 0.0, 3.0)
+    vox_pitch = eval_sk6(1e-5, 0.0, 0.0, 3.0)
+    sdf_roll = eval_sk6(EPS_SDF, 0.0, 5.0, 0.0)
+    vox_roll = eval_sk6(1e-5, 0.0, 5.0, 0.0)
 
     dz_list = np.linspace(-0.5 * DX, 0.5 * DX, 21)
-    fz_sdf_curve = [eval_sk6(EPS_SDF, float(dz), 0.0)["fz"] for dz in dz_list]
-    fz_vox_curve = [eval_sk6(1e-5, float(dz), 0.0)["fz"] for dz in dz_list]
+    fz_sdf_curve = [eval_sk6(EPS_SDF, float(dz), 0.0, 0.0)["fz"] for dz in dz_list]
+    fz_vox_curve = [eval_sk6(1e-5, float(dz), 0.0, 0.0)["fz"] for dz in dz_list]
     c33_sdf_local = -np.diff(fz_sdf_curve) / np.diff(dz_list)
     c33_vox_local = -np.diff(fz_vox_curve) / np.diff(dz_list)
 
@@ -428,6 +757,7 @@ def benchmark_sdf_cutcell_vs_voxel(sk6_bench_c):
     return {
         "exact_buoyancy_N": round(exact["weight_N"], 3),
         "exact_C33_N_per_m": round(exact["C33_N_per_m"], 2),
+        "exact_C44_Nm_per_rad": round(exact["C44_Nm_per_rad"], 2),
         "exact_C55_Nm_per_rad": round(exact["C55_Nm_per_rad"], 2),
         "sdf_cutcell": {
             "eps_over_dx": 0.85,
@@ -435,6 +765,8 @@ def benchmark_sdf_cutcell_vs_voxel(sk6_bench_c):
             "buoyancy_rel_err_pct": round(100.0 * (sdf_0["fz"] - exact["weight_N"]) / exact["weight_N"], 3),
             "spurious_fx_at_3deg_pitch_N": round(sdf_pitch["fx"], 4),
             "pitch_restoring_C55_Nm_per_rad": round(-sdf_pitch["my"] / math.radians(3.0), 2),
+            "spurious_fy_at_5deg_roll_N": round(sdf_roll["fy"], 4),
+            "roll_restoring_C44_Nm_per_rad": round(-sdf_roll["mx"] / math.radians(5.0), 2),
             "C33_mean_N_per_m": round(float(np.mean(c33_sdf_local)), 1),
             "C33_min_N_per_m": round(float(np.min(c33_sdf_local)), 1),
             "C33_max_N_per_m": round(float(np.max(c33_sdf_local)), 1),
@@ -445,6 +777,8 @@ def benchmark_sdf_cutcell_vs_voxel(sk6_bench_c):
             "buoyancy_rel_err_pct": round(100.0 * (vox_0["fz"] - exact["weight_N"]) / exact["weight_N"], 3),
             "spurious_fx_at_3deg_pitch_N": round(vox_pitch["fx"], 4),
             "pitch_restoring_C55_Nm_per_rad": round(-vox_pitch["my"] / math.radians(3.0), 2),
+            "spurious_fy_at_5deg_roll_N": round(vox_roll["fy"], 4),
+            "roll_restoring_C44_Nm_per_rad": round(-vox_roll["mx"] / math.radians(5.0), 2),
             "C33_mean_N_per_m": round(float(np.mean(c33_vox_local)), 1),
             "C33_min_N_per_m": round(float(np.min(c33_vox_local)), 1),
             "C33_max_N_per_m": round(float(np.max(c33_vox_local)), 1),
@@ -455,7 +789,7 @@ def benchmark_sdf_cutcell_vs_voxel(sk6_bench_c):
 
 
 # =============================================================================
-# 3. Coupled 2-DOF Heave-Pitch FSI C99 & Apple Metal Host Sources
+# 3. Coupled Quaternion Newton-Euler 6-DOF FSI C99 & Apple Metal Host Templates
 # =============================================================================
 
 FSI_COMMON_STEP_C = r"""
@@ -468,25 +802,74 @@ static inline float probe_eta(const float* buf, int ix, int iy, int ny, int nz, 
     return col * dx - w_h;
 }
 
-typedef struct {
-    double z_cg, theta, vz_cg, q_pitch;
-    double az_eff, ath_eff;
-} RigidState2DOF;
+static inline void quat_normalize(double q[4]) {
+    double n = sqrt(q[0]*q[0] + q[1]*q[1] + q[2]*q[2] + q[3]*q[3]);
+    if (n > 1e-15) {
+        double inv = 1.0 / n;
+        q[0] *= inv; q[1] *= inv; q[2] *= inv; q[3] *= inv;
+    } else {
+        q[0] = 1.0; q[1] = 0.0; q[2] = 0.0; q[3] = 0.0;
+    }
+}
 
-static inline void advance_fsi_2dof(
-    RigidState2DOF* st,
+static inline void quat_to_rot_matrix(const double q[4], double R[3][3]) {
+    double qw = q[0], qx = q[1], qy = q[2], qz = q[3];
+    double xx = qx * qx, yy = qy * qy, zz = qz * qz;
+    double xy = qx * qy, xz = qx * qz, yz = qy * qz;
+    double wx = qw * qx, wy = qw * qy, wz = qw * qz;
+    // R maps body -> world (x_w = R * x_b); R^T maps world -> body (x_b = R^T * x_w):
+    R[0][0] = 1.0 - 2.0 * (yy + zz); R[0][1] = 2.0 * (xy - wz);       R[0][2] = 2.0 * (xz + wy);
+    R[1][0] = 2.0 * (xy + wz);       R[1][1] = 1.0 - 2.0 * (xx + zz); R[1][2] = 2.0 * (yz - wx);
+    R[2][0] = 2.0 * (xz - wy);       R[2][1] = 2.0 * (yz + wx);       R[2][2] = 1.0 - 2.0 * (xx + yy);
+}
+
+static inline void quat_mul(const double a[4], const double b[4], double out[4]) {
+    out[0] = a[0]*b[0] - a[1]*b[1] - a[2]*b[2] - a[3]*b[3];
+    out[1] = a[0]*b[1] + a[1]*b[0] + a[2]*b[3] - a[3]*b[2];
+    out[2] = a[0]*b[2] - a[1]*b[3] + a[2]*b[0] + a[3]*b[1];
+    out[3] = a[0]*b[3] + a[1]*b[2] - a[2]*b[1] + a[3]*b[0];
+}
+
+static inline void quat_to_euler_zyx(const double q[4], double* roll, double* pitch, double* yaw) {
+    double qw = q[0], qx = q[1], qy = q[2], qz = q[3];
+    double sinr_cosp = 2.0 * (qw * qx + qy * qz);
+    double cosr_cosp = 1.0 - 2.0 * (qx * qx + qy * qy);
+    *roll = atan2(sinr_cosp, cosr_cosp);
+    double sinp = 2.0 * (qw * qy - qz * qx);
+    if (sinp >= 1.0) *pitch = 1.5707963267948966;
+    else if (sinp <= -1.0) *pitch = -1.5707963267948966;
+    else *pitch = asin(sinp);
+    double siny_cosp = 2.0 * (qw * qz + qx * qy);
+    double cosy_cosp = 1.0 - 2.0 * (qy * qy + qz * qz);
+    *yaw = atan2(siny_cosp, cosy_cosp);
+}
+
+typedef struct {
+    double pos[3];         // World CG offset (x_cg, y_cg, z_cg)
+    double quat[4];        // Unit quaternion body-to-world (qw, qx, qy, qz)
+    double vel[3];         // World CG linear velocity (vx_cg, vy_cg, vz_cg)
+    double omega[3];       // World angular velocity (wx, wy, wz)
+    double acc_eff[3];     // Added-mass under-relaxed linear acceleration
+    double alpha_b_eff[3]; // Added-mass under-relaxed body-frame angular acceleration
+} RigidState6DOF;
+
+static inline void advance_fsi_6dof(
+    RigidState6DOF* st,
     int step_idx,
+    int dof_mask,
     int steps_ramp,
     int free_motion_step,
     double dt,
     double w_amp_target,
     double omega_e,
+    double omega_moor,
     double mass_kg,
-    double i55_kgm2,
+    const double inertia_b[3],
     double gamma_relax,
+    double fx_tare,
     double fz_tare,
     double my_tare,
-    const float sk6_out[6],
+    const float sk6_out[8],
     float* tailA,
     float* tailB
 ) {
@@ -499,44 +882,131 @@ static inline void advance_fsi_2dof(
     float w_phase_cur = (float)(omega_e * t_next);
 
     if (free_motion_step >= 0 && step_idx >= free_motion_step) {
-        double fz = (double)sk6_out[3];
-        double my = (double)sk6_out[4];
-        double az_raw = (fz - fz_tare) / mass_kg;
-        double ath_raw = (my - my_tare) / i55_kgm2;
+        double roll_cur = 0.0, pitch_cur = 0.0, yaw_cur = 0.0;
+        quat_to_euler_zyx(st->quat, &roll_cur, &pitch_cur, &yaw_cur);
 
-        st->az_eff = gamma_relax * az_raw + (1.0 - gamma_relax) * st->az_eff;
-        st->ath_eff = gamma_relax * ath_raw + (1.0 - gamma_relax) * st->ath_eff;
+        // Soft horizontal towing-carriage mooring springs (active on surge, sway, yaw when omega_moor > 0):
+        double k_xy = (omega_moor > 0.0) ? (1.25 * mass_kg * omega_moor * omega_moor) : 0.0;
+        double c_xy = (omega_moor > 0.0) ? (2.0 * 0.42 * sqrt(1.25 * mass_kg * k_xy)) : 0.0;
+        double k_psi = (omega_moor > 0.0) ? (1.25 * inertia_b[2] * omega_moor * omega_moor) : 0.0;
+        double c_psi = (omega_moor > 0.0) ? (2.0 * 0.42 * sqrt(1.25 * inertia_b[2] * k_psi)) : 0.0;
 
-        double vz_new = st->vz_cg + dt * st->az_eff;
-        double q_new = st->q_pitch + dt * st->ath_eff;
-        st->z_cg += 0.5 * dt * (st->vz_cg + vz_new);
-        st->theta += 0.5 * dt * (st->q_pitch + q_new);
-        st->vz_cg = vz_new;
-        st->q_pitch = q_new;
+        double f_net[3] = {
+            (double)sk6_out[2] - fx_tare - k_xy * st->pos[0] - c_xy * st->vel[0],
+            (double)sk6_out[3]           - k_xy * st->pos[1] - c_xy * st->vel[1],
+            (double)sk6_out[4] - fz_tare
+        };
+        double m_world[3] = {
+            (double)sk6_out[5],
+            (double)sk6_out[6] - my_tare,
+            (double)sk6_out[7] - k_psi * yaw_cur - c_psi * st->omega[2]
+        };
 
-        // Safety physical limits (deck/keel tank clearance):
-        if (st->z_cg > 0.14) { st->z_cg = 0.14; if (st->vz_cg > 0) st->vz_cg = 0; }
-        if (st->z_cg < -0.14) { st->z_cg = -0.14; if (st->vz_cg < 0) st->vz_cg = 0; }
-        if (st->theta > 0.28) { st->theta = 0.28; if (st->q_pitch > 0) st->q_pitch = 0; }
-        if (st->theta < -0.28) { st->theta = -0.28; if (st->q_pitch < 0) st->q_pitch = 0; }
+        // 1. Translational Newton step with added-mass under-relaxation & safety limits:
+        double pos_lim[3] = { 0.35, 0.45, 0.14 };
+        for (int a = 0; a < 3; a++) {
+            if (dof_mask & (1 << a)) {
+                double a_raw = f_net[a] / mass_kg;
+                st->acc_eff[a] = gamma_relax * a_raw + (1.0 - gamma_relax) * st->acc_eff[a];
+                double v_new = st->vel[a] + dt * st->acc_eff[a];
+                st->pos[a] += 0.5 * dt * (st->vel[a] + v_new);
+                st->vel[a] = v_new;
+                if (st->pos[a] > pos_lim[a]) { st->pos[a] = pos_lim[a]; if (st->vel[a] > 0.0) st->vel[a] = 0.0; }
+                if (st->pos[a] < -pos_lim[a]) { st->pos[a] = -pos_lim[a]; if (st->vel[a] < 0.0) st->vel[a] = 0.0; }
+            } else {
+                st->acc_eff[a] = 0.0;
+                st->vel[a] = 0.0;
+            }
+        }
+
+        // 2. Rotational 3D Euler equations in principal body axes + exact SO(3) exponential-map quaternion update:
+        double R[3][3];
+        quat_to_rot_matrix(st->quat, R);
+        double wb[3] = {0.0, 0.0, 0.0};
+        double mb[3] = {0.0, 0.0, 0.0};
+        for (int a = 0; a < 3; a++) {
+            wb[a] = R[0][a] * st->omega[0] + R[1][a] * st->omega[1] + R[2][a] * st->omega[2];
+            mb[a] = R[0][a] * m_world[0]   + R[1][a] * m_world[1]   + R[2][a] * m_world[2];
+            if (!(dof_mask & (1 << (3 + a)))) {
+                wb[a] = 0.0;
+            }
+        }
+        double gyro[3] = {
+            (inertia_b[2] - inertia_b[1]) * wb[1] * wb[2],
+            (inertia_b[0] - inertia_b[2]) * wb[2] * wb[0],
+            (inertia_b[1] - inertia_b[0]) * wb[0] * wb[1]
+        };
+        double wb_mid[3] = {0.0, 0.0, 0.0};
+        double wb_new[3] = {0.0, 0.0, 0.0};
+        for (int a = 0; a < 3; a++) {
+            if (dof_mask & (1 << (3 + a))) {
+                double alpha_raw = (mb[a] - gyro[a]) / inertia_b[a];
+                st->alpha_b_eff[a] = gamma_relax * alpha_raw + (1.0 - gamma_relax) * st->alpha_b_eff[a];
+                wb_new[a] = wb[a] + dt * st->alpha_b_eff[a];
+                wb_mid[a] = 0.5 * (wb[a] + wb_new[a]);
+            } else {
+                st->alpha_b_eff[a] = 0.0;
+                wb_new[a] = 0.0;
+                wb_mid[a] = 0.0;
+            }
+        }
+
+        double dth_b[3] = { wb_mid[0] * dt, wb_mid[1] * dt, wb_mid[2] * dt };
+        double th_mag = sqrt(dth_b[0]*dth_b[0] + dth_b[1]*dth_b[1] + dth_b[2]*dth_b[2]);
+        double dq_b[4];
+        if (th_mag > 1e-12) {
+            double s = sin(0.5 * th_mag) / th_mag;
+            dq_b[0] = cos(0.5 * th_mag);
+            dq_b[1] = s * dth_b[0];
+            dq_b[2] = s * dth_b[1];
+            dq_b[3] = s * dth_b[2];
+        } else {
+            dq_b[0] = 1.0;
+            dq_b[1] = 0.5 * dth_b[0];
+            dq_b[2] = 0.5 * dth_b[1];
+            dq_b[3] = 0.5 * dth_b[2];
+        }
+        double q_next[4];
+        quat_mul(st->quat, dq_b, q_next);
+        quat_normalize(q_next);
+        memcpy(st->quat, q_next, 4 * sizeof(double));
+
+        double R_new[3][3];
+        quat_to_rot_matrix(st->quat, R_new);
+        for (int i = 0; i < 3; i++) {
+            st->omega[i] = R_new[i][0] * wb_new[0] + R_new[i][1] * wb_new[1] + R_new[i][2] * wb_new[2];
+        }
     }
 
-    float vals_update[26];
-    memcpy(vals_update, tailA, 26 * sizeof(float));
-    vals_update[9] = w_amp_cur;
-    vals_update[12] = w_phase_cur;
-    vals_update[21] = (float)st->z_cg;
-    vals_update[22] = (float)st->theta;
-    vals_update[23] = 0.0f;
-    vals_update[24] = (float)st->vz_cg;
-    vals_update[25] = (float)st->q_pitch;
+    float vals_update[34];
+    memcpy(vals_update, tailA, 34 * sizeof(float));
+    vals_update[9]  = w_amp_cur;
+    vals_update[13] = w_phase_cur;
+    vals_update[21] = (float)st->pos[0];
+    vals_update[22] = (float)st->pos[1];
+    vals_update[23] = (float)st->pos[2];
+    vals_update[24] = (float)st->quat[0];
+    vals_update[25] = (float)st->quat[1];
+    vals_update[26] = (float)st->quat[2];
+    vals_update[27] = (float)st->quat[3];
+    vals_update[28] = (float)st->vel[0];
+    vals_update[29] = (float)st->vel[1];
+    vals_update[30] = (float)st->vel[2];
+    vals_update[31] = (float)st->omega[0];
+    vals_update[32] = (float)st->omega[1];
+    vals_update[33] = (float)st->omega[2];
 
-    memcpy(tailA, vals_update, 26 * sizeof(float));
-    memcpy(tailB, vals_update, 26 * sizeof(float));
+    memcpy(tailA, vals_update, 34 * sizeof(float));
+    memcpy(tailB, vals_update, 34 * sizeof(float));
 }
 """
 
-FSI_HOST_C_SRC = f"""#include <math.h>
+
+def make_fsi_host_c_src(grid):
+    n_cells = grid["n_cells"]
+    state_floats = 13 * n_cells
+    in_floats = state_floats + TAIL_FLOATS
+    return f"""#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -563,52 +1033,59 @@ static const int kSchedule[{DISPATCHES_PER_STEP}] = {{
 {FSI_COMMON_STEP_C}
 
 int main(int argc, char** argv) {{
-    if (argc < 13) {{
-        fprintf(stderr, "Usage: seakeeping_fsi_c in.bin out.bin steps mass I55 omega_e gamma fz_tare my_tare ramp_steps free_step trace.csv\\n");
+    if (argc < 18) {{
+        fprintf(stderr, "Usage: seakeeping_fsi_c in.bin out.bin steps dof_mask mass I44 I55 I66 omega_e omega_moor gamma fx_tare fz_tare my_tare ramp_steps free_step trace.csv\\n");
         return 1;
     }}
     const char* in_path = argv[1];
     const char* out_path = argv[2];
     int steps = atoi(argv[3]);
-    double mass_kg = atof(argv[4]);
-    double i55_kgm2 = atof(argv[5]);
-    double omega_e = atof(argv[6]);
-    double gamma_relax = atof(argv[7]);
-    double fz_tare = atof(argv[8]);
-    double my_tare = atof(argv[9]);
-    int ramp_steps = atoi(argv[10]);
-    int free_step = atoi(argv[11]);
-    const char* trace_path = argv[12];
+    int dof_mask = atoi(argv[4]);
+    double mass_kg = atof(argv[5]);
+    double inertia_b[3] = {{ atof(argv[6]), atof(argv[7]), atof(argv[8]) }};
+    double omega_e = atof(argv[9]);
+    double omega_moor = atof(argv[10]);
+    double gamma_relax = atof(argv[11]);
+    double fx_tare = atof(argv[12]);
+    double fz_tare = atof(argv[13]);
+    double my_tare = atof(argv[14]);
+    int ramp_steps = atoi(argv[15]);
+    int free_step = atoi(argv[16]);
+    const char* trace_path = argv[17];
 
-    float* bA = (float*)malloc({IN_FLOATS} * sizeof(float));
-    float* bB = (float*)malloc({IN_FLOATS} * sizeof(float));
+    float* bA = (float*)malloc({in_floats} * sizeof(float));
+    float* bB = (float*)malloc({in_floats} * sizeof(float));
     FILE* fi = fopen(in_path, "rb");
     if (!fi) return 2;
-    if (fread(bA, sizeof(float), {IN_FLOATS}, fi) != {IN_FLOATS}) return 3;
+    if (fread(bA, sizeof(float), {in_floats}, fi) != {in_floats}) return 3;
     fclose(fi);
-    memcpy(bB + {STATE_FLOATS}, bA + {STATE_FLOATS}, {TAIL_FLOATS} * sizeof(float));
+    memcpy(bB + {state_floats}, bA + {state_floats}, {TAIL_FLOATS} * sizeof(float));
 
-    float* tailA = bA + {STATE_FLOATS};
-    float* tailB = bB + {STATE_FLOATS};
+    float* tailA = bA + {state_floats};
+    float* tailB = bB + {state_floats};
     double dt = (double)tailA[3];
     float dx = tailA[4];
     double w_amp_target = (double)tailA[9];
-    float w_h = tailA[13];
+    float w_h = tailA[14];
 
-    RigidState2DOF st = {{
-        .z_cg = (double)tailA[21], .theta = (double)tailA[22],
-        .vz_cg = (double)tailA[24], .q_pitch = (double)tailA[25],
-        .az_eff = 0.0, .ath_eff = 0.0
+    RigidState6DOF st = {{
+        .pos = {{ (double)tailA[21], (double)tailA[22], (double)tailA[23] }},
+        .quat = {{ (double)tailA[24], (double)tailA[25], (double)tailA[26], (double)tailA[27] }},
+        .vel = {{ (double)tailA[28], (double)tailA[29], (double)tailA[30] }},
+        .omega = {{ (double)tailA[31], (double)tailA[32], (double)tailA[33] }},
+        .acc_eff = {{ 0.0, 0.0, 0.0 }},
+        .alpha_b_eff = {{ 0.0, 0.0, 0.0 }}
     }};
+    quat_normalize(st.quat);
 
     FILE* ft = fopen(trace_path, "w");
     if (!ft) return 4;
-    fprintf(ft, "step,t,z_cg,theta,vz_cg,q_pitch,fx,fz,my,fz_buoy,water_vol,mix_ke,eta_up,eta_mid\\n");
+    fprintf(ft, "step,t,x_cg,y_cg,z_cg,roll,pitch,yaw,vx_cg,vy_cg,vz_cg,wx,wy,wz,fx,fy,fz,mx,my,mz,water_vol,mix_ke,eta_up,eta_mid\\n");
 
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
 
-    float sk6_out[6] = {{0}};
+    float sk6_out[{SK6_OUT_FLOATS}] = {{0}};
     for (int step = 0; step < steps; step++) {{
         float* src = bA;
         float* dst = bB;
@@ -616,18 +1093,23 @@ int main(int argc, char** argv) {{
             kStages[kSchedule[d]](src, dst);
             float* tmp = src; src = dst; dst = tmp;
         }}
-        // {DISPATCHES_PER_STEP} is even, so src == bA holds the updated fluid state!
         lam_kernel(bA, sk6_out);
-        advance_fsi_2dof(
-            &st, step, ramp_steps, free_step, dt, w_amp_target, omega_e,
-            mass_kg, i55_kgm2, gamma_relax, fz_tare, my_tare, sk6_out, tailA, tailB
+        advance_fsi_6dof(
+            &st, step, dof_mask, ramp_steps, free_step, dt, w_amp_target, omega_e, omega_moor,
+            mass_kg, inertia_b, gamma_relax, fx_tare, fz_tare, my_tare, sk6_out, tailA, tailB
         );
-        float eta_up = probe_eta(bA, {IX_PROBE_UP}, {IY_PROBE_SIDE}, {NY}, {NZ}, dx, w_h);
-        float eta_mid = probe_eta(bA, {IX_PROBE_MID}, {IY_PROBE_SIDE}, {NY}, {NZ}, dx, w_h);
+        double roll_e = 0.0, pitch_e = 0.0, yaw_e = 0.0;
+        quat_to_euler_zyx(st.quat, &roll_e, &pitch_e, &yaw_e);
+        float eta_up = probe_eta(bA, {grid['ix_probe_up']}, {grid['iy_probe_up']}, {grid['ny']}, {grid['nz']}, dx, w_h);
+        float eta_mid = probe_eta(bA, {grid['ix_probe_mid']}, {grid['iy_probe_mid']}, {grid['ny']}, {grid['nz']}, dx, w_h);
         fprintf(
-            ft, "%d,%.6f,%.7f,%.7f,%.7f,%.7f,%.5f,%.5f,%.5f,%.5f,%.6f,%.5f,%.6f,%.6f\\n",
-            step + 1, (step + 1) * dt, st.z_cg, st.theta, st.vz_cg, st.q_pitch,
-            sk6_out[2], sk6_out[3], sk6_out[4], sk6_out[5], sk6_out[0], sk6_out[1], eta_up, eta_mid
+            ft,
+            "%d,%.6f,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.6f,%.5f,%.6f,%.6f\\n",
+            step + 1, (step + 1) * dt,
+            st.pos[0], st.pos[1], st.pos[2], roll_e, pitch_e, yaw_e,
+            st.vel[0], st.vel[1], st.vel[2], st.omega[0], st.omega[1], st.omega[2],
+            sk6_out[2], sk6_out[3], sk6_out[4], sk6_out[5], sk6_out[6], sk6_out[7],
+            sk6_out[0], sk6_out[1], eta_up, eta_mid
         );
     }}
     clock_gettime(CLOCK_MONOTONIC, &t1);
@@ -635,22 +1117,27 @@ int main(int argc, char** argv) {{
 
     FILE* fo = fopen(out_path, "wb");
     if (!fo) return 5;
-    fwrite(bA, sizeof(float), {IN_FLOATS}, fo);
+    fwrite(bA, sizeof(float), {in_floats}, fo);
     fclose(fo);
 
     double wall_ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) * 1e-6;
     double ms_per_step = wall_ms / (steps > 0 ? steps : 1);
-    double mcups = ((double){N_CELLS} * steps) / (wall_ms * 1e3);
-    double mdups = ((double){N_CELLS} * steps * {DISPATCHES_PER_STEP}) / (wall_ms * 1e3);
+    double mcups = ((double){n_cells} * steps) / (wall_ms * 1e3);
+    double mdups = ((double){n_cells} * steps * {DISPATCHES_PER_STEP}) / (wall_ms * 1e3);
     printf("steps=%d dispatches_per_step=%d cells=%d wall_ms=%.3f ms_per_step=%.3f MCUPS=%.2f MDUPS=%.2f\\n",
-           steps, {DISPATCHES_PER_STEP}, {N_CELLS}, wall_ms, ms_per_step, mcups, mdups);
+           steps, {DISPATCHES_PER_STEP}, {n_cells}, wall_ms, ms_per_step, mcups, mdups);
     free(bA);
     free(bB);
     return 0;
 }}
 """
 
-FSI_HOST_METAL_SRC = f"""#import <Foundation/Foundation.h>
+
+def make_fsi_host_metal_src(grid):
+    n_cells = grid["n_cells"]
+    state_floats = 13 * n_cells
+    in_floats = state_floats + TAIL_FLOATS
+    return f"""#import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <math.h>
 #include <stdio.h>
@@ -668,23 +1155,26 @@ static const int kSchedule[{DISPATCHES_PER_STEP}] = {{
 
 int main(int argc, char** argv) {{
     @autoreleasepool {{
-        if (argc < 14) {{
-            fprintf(stderr, "Usage: seakeeping_fsi_metal pipeline.metal in.bin out.bin steps mass I55 omega_e gamma fz_tare my_tare ramp_steps free_step trace.csv\\n");
+        if (argc < 19) {{
+            fprintf(stderr, "Usage: seakeeping_fsi_metal pipeline.metal in.bin out.bin steps dof_mask mass I44 I55 I66 omega_e omega_moor gamma fx_tare fz_tare my_tare ramp_steps free_step trace.csv\\n");
             return 1;
         }}
         NSString* shaderPath = [NSString stringWithUTF8String:argv[1]];
         const char* in_path = argv[2];
         const char* out_path = argv[3];
         int steps = atoi(argv[4]);
-        double mass_kg = atof(argv[5]);
-        double i55_kgm2 = atof(argv[6]);
-        double omega_e = atof(argv[7]);
-        double gamma_relax = atof(argv[8]);
-        double fz_tare = atof(argv[9]);
-        double my_tare = atof(argv[10]);
-        int ramp_steps = atoi(argv[11]);
-        int free_step = atoi(argv[12]);
-        const char* trace_path = argv[13];
+        int dof_mask = atoi(argv[5]);
+        double mass_kg = atof(argv[6]);
+        double inertia_b[3] = {{ atof(argv[7]), atof(argv[8]), atof(argv[9]) }};
+        double omega_e = atof(argv[10]);
+        double omega_moor = atof(argv[11]);
+        double gamma_relax = atof(argv[12]);
+        double fx_tare = atof(argv[13]);
+        double fz_tare = atof(argv[14]);
+        double my_tare = atof(argv[15]);
+        int ramp_steps = atoi(argv[16]);
+        int free_step = atoi(argv[17]);
+        const char* trace_path = argv[18];
 
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         if (!dev) {{ fprintf(stderr, "No Metal GPU device available\\n"); return 2; }}
@@ -706,7 +1196,7 @@ int main(int argc, char** argv) {{
         ];
         id<MTLComputePipelineState> psos[7];
         NSUInteger tgSizes[7];
-        NSUInteger nThreads = {N_CELLS};
+        NSUInteger nThreads = {n_cells};
         for (int u = 0; u < 7; u++) {{
             id<MTLFunction> fn = [lib newFunctionWithName:fnNames[u]];
             if (!fn) return 5;
@@ -719,7 +1209,7 @@ int main(int argc, char** argv) {{
         }}
         id<MTLCommandQueue> q = [dev newCommandQueue];
 
-        size_t bufBytes = (size_t){IN_FLOATS} * sizeof(float);
+        size_t bufBytes = (size_t){in_floats} * sizeof(float);
         id<MTLBuffer> bufA = [dev newBufferWithLength:bufBytes options:MTLResourceStorageModeShared];
         id<MTLBuffer> bufB = [dev newBufferWithLength:bufBytes options:MTLResourceStorageModeShared];
         float* bA = (float*)[bufA contents];
@@ -727,9 +1217,9 @@ int main(int argc, char** argv) {{
 
         FILE* fi = fopen(in_path, "rb");
         if (!fi) return 7;
-        if (fread(bA, sizeof(float), {IN_FLOATS}, fi) != {IN_FLOATS}) return 8;
+        if (fread(bA, sizeof(float), {in_floats}, fi) != {in_floats}) return 8;
         fclose(fi);
-        memcpy(bB + {STATE_FLOATS}, bA + {STATE_FLOATS}, {TAIL_FLOATS} * sizeof(float));
+        memcpy(bB + {state_floats}, bA + {state_floats}, {TAIL_FLOATS} * sizeof(float));
 
         // Warmup all 7 PSOs into scratch bufB (leaving bufA untouched!):
         {{
@@ -746,27 +1236,31 @@ int main(int argc, char** argv) {{
             [warm waitUntilCompleted];
         }}
 
-        float* tailA = bA + {STATE_FLOATS};
-        float* tailB = bB + {STATE_FLOATS};
+        float* tailA = bA + {state_floats};
+        float* tailB = bB + {state_floats};
         double dt = (double)tailA[3];
         float dx = tailA[4];
         double w_amp_target = (double)tailA[9];
-        float w_h = tailA[13];
+        float w_h = tailA[14];
 
-        RigidState2DOF st = {{
-            .z_cg = (double)tailA[21], .theta = (double)tailA[22],
-            .vz_cg = (double)tailA[24], .q_pitch = (double)tailA[25],
-            .az_eff = 0.0, .ath_eff = 0.0
+        RigidState6DOF st = {{
+            .pos = {{ (double)tailA[21], (double)tailA[22], (double)tailA[23] }},
+            .quat = {{ (double)tailA[24], (double)tailA[25], (double)tailA[26], (double)tailA[27] }},
+            .vel = {{ (double)tailA[28], (double)tailA[29], (double)tailA[30] }},
+            .omega = {{ (double)tailA[31], (double)tailA[32], (double)tailA[33] }},
+            .acc_eff = {{ 0.0, 0.0, 0.0 }},
+            .alpha_b_eff = {{ 0.0, 0.0, 0.0 }}
         }};
+        quat_normalize(st.quat);
 
         FILE* ft = fopen(trace_path, "w");
         if (!ft) return 9;
-        fprintf(ft, "step,t,z_cg,theta,vz_cg,q_pitch,fx,fz,my,fz_buoy,water_vol,mix_ke,eta_up,eta_mid\\n");
+        fprintf(ft, "step,t,x_cg,y_cg,z_cg,roll,pitch,yaw,vx_cg,vy_cg,vz_cg,wx,wy,wz,fx,fy,fz,mx,my,mz,water_vol,mix_ke,eta_up,eta_mid\\n");
 
         struct timespec t0, t1;
         clock_gettime(CLOCK_MONOTONIC, &t0);
         double gpu_ms_total = 0.0;
-        float sk6_out[6] = {{0}};
+        float sk6_out[{SK6_OUT_FLOATS}] = {{0}};
 
         for (int step = 0; step < steps; step++) {{
             id<MTLCommandBuffer> cmd = [q commandBuffer];
@@ -786,18 +1280,24 @@ int main(int argc, char** argv) {{
             [cmd waitUntilCompleted];
             gpu_ms_total += (cmd.GPUEndTime - cmd.GPUStartTime) * 1e3;
 
-            // Zero-copy unified-memory force & moment integration + 2-DOF rigid-body step:
+            // Zero-copy unified-memory 6-wrench integration + quaternion Newton-Euler step:
             lam_kernel(bA, sk6_out);
-            advance_fsi_2dof(
-                &st, step, ramp_steps, free_step, dt, w_amp_target, omega_e,
-                mass_kg, i55_kgm2, gamma_relax, fz_tare, my_tare, sk6_out, tailA, tailB
+            advance_fsi_6dof(
+                &st, step, dof_mask, ramp_steps, free_step, dt, w_amp_target, omega_e, omega_moor,
+                mass_kg, inertia_b, gamma_relax, fx_tare, fz_tare, my_tare, sk6_out, tailA, tailB
             );
-            float eta_up = probe_eta(bA, {IX_PROBE_UP}, {IY_PROBE_SIDE}, {NY}, {NZ}, dx, w_h);
-            float eta_mid = probe_eta(bA, {IX_PROBE_MID}, {IY_PROBE_SIDE}, {NY}, {NZ}, dx, w_h);
+            double roll_e = 0.0, pitch_e = 0.0, yaw_e = 0.0;
+            quat_to_euler_zyx(st.quat, &roll_e, &pitch_e, &yaw_e);
+            float eta_up = probe_eta(bA, {grid['ix_probe_up']}, {grid['iy_probe_up']}, {grid['ny']}, {grid['nz']}, dx, w_h);
+            float eta_mid = probe_eta(bA, {grid['ix_probe_mid']}, {grid['iy_probe_mid']}, {grid['ny']}, {grid['nz']}, dx, w_h);
             fprintf(
-                ft, "%d,%.6f,%.7f,%.7f,%.7f,%.7f,%.5f,%.5f,%.5f,%.5f,%.6f,%.5f,%.6f,%.6f\\n",
-                step + 1, (step + 1) * dt, st.z_cg, st.theta, st.vz_cg, st.q_pitch,
-                sk6_out[2], sk6_out[3], sk6_out[4], sk6_out[5], sk6_out[0], sk6_out[1], eta_up, eta_mid
+                ft,
+                "%d,%.6f,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.6f,%.5f,%.6f,%.6f\\n",
+                step + 1, (step + 1) * dt,
+                st.pos[0], st.pos[1], st.pos[2], roll_e, pitch_e, yaw_e,
+                st.vel[0], st.vel[1], st.vel[2], st.omega[0], st.omega[1], st.omega[2],
+                sk6_out[2], sk6_out[3], sk6_out[4], sk6_out[5], sk6_out[6], sk6_out[7],
+                sk6_out[0], sk6_out[1], eta_up, eta_mid
             );
         }}
         clock_gettime(CLOCK_MONOTONIC, &t1);
@@ -805,65 +1305,68 @@ int main(int argc, char** argv) {{
 
         FILE* fo = fopen(out_path, "wb");
         if (!fo) return 10;
-        fwrite(bA, sizeof(float), {IN_FLOATS}, fo);
+        fwrite(bA, sizeof(float), {in_floats}, fo);
         fclose(fo);
 
         double wall_ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) * 1e-6;
         double ms_per_step = gpu_ms_total / (steps > 0 ? steps : 1);
-        double mcups = ((double){N_CELLS} * steps) / (gpu_ms_total * 1e3);
-        double mdups = ((double){N_CELLS} * steps * {DISPATCHES_PER_STEP}) / (gpu_ms_total * 1e3);
+        double mcups = ((double){n_cells} * steps) / (gpu_ms_total * 1e3);
+        double mdups = ((double){n_cells} * steps * {DISPATCHES_PER_STEP}) / (gpu_ms_total * 1e3);
         printf("steps=%d dispatches_per_step=%d cells=%d gpu_ms=%.3f wall_ms=%.3f ms_per_step=%.3f MCUPS=%.2f MDUPS=%.2f\\n",
-               steps, {DISPATCHES_PER_STEP}, {N_CELLS}, gpu_ms_total, wall_ms, ms_per_step, mcups, mdups);
+               steps, {DISPATCHES_PER_STEP}, {n_cells}, gpu_ms_total, wall_ms, ms_per_step, mcups, mdups);
         return 0;
     }}
 }}
 """
 
 
-def compile_fsi_binaries():
-    os.makedirs(BUILD_DIR, exist_ok=True)
-    pipe_dir = os.path.join(BUILD_DIR, "pipe")
-    sk6_dir = os.path.join(BUILD_DIR, "sk6")
+def compile_fsi_binaries_for_grid(grid, copy_shader=False):
+    tag = grid["tag"]
+    n_cells = grid["n_cells"]
+    gdir = os.path.join(BUILD_DIR, tag)
+    os.makedirs(gdir, exist_ok=True)
+    pipe_dir = os.path.join(gdir, "pipe")
+    sk6_dir = os.path.join(gdir, "sk6")
     lam_bin = find_lam_bin(ROOT)
 
-    print(f"[1/3] Compiling 26-dispatch Laminate 3D VOF+CutCell pipeline ({N_CELLS:,} cells)...")
+    print(f"[1/3] Compiling 26-dispatch Laminate 6-DOF 3D VOF+CutCell pipeline [{tag}: {grid['nx']}x{grid['ny']}x{grid['nz']} = {n_cells:,} cells]...")
     subprocess.run(
         [
             lam_bin, "pipeline",
             "-corpus", CORPUS,
             "-problems", PROBS,
             "-schedule", SCHEDULE,
-            "-resize-arrays", str(N_CELLS),
+            "-resize-arrays", str(n_cells),
             "-out", pipe_dir,
         ],
         check=True,
     )
-    print("[2/3] Compiling @sk6_forces_moments Gauss-Green cut-cell force reducer...")
+    print(f"[2/3] Compiling @sk6_forces_moments 8-scalar 6-wrench reducer [{tag}]...")
     subprocess.run(
         [
             lam_bin, "compile",
             "-entry", "sk6_forces_moments",
             "-corpus", CORPUS,
             "-problems", PROBS,
-            "-resize-arrays", str(N_CELLS),
+            "-resize-arrays", str(n_cells),
             "-out", sk6_dir,
         ],
         check=True,
     )
 
-    c_host_path = os.path.join(BUILD_DIR, "seakeeping_fsi_c.c")
-    m_host_path = os.path.join(BUILD_DIR, "seakeeping_fsi_metal.m")
+    c_host_path = os.path.join(gdir, "seakeeping_fsi_c.c")
+    m_host_path = os.path.join(gdir, "seakeeping_fsi_metal.m")
     with open(c_host_path, "w", encoding="utf-8") as f:
-        f.write(FSI_HOST_C_SRC)
+        f.write(make_fsi_host_c_src(grid))
     with open(m_host_path, "w", encoding="utf-8") as f:
-        f.write(FSI_HOST_METAL_SRC)
+        f.write(make_fsi_host_metal_src(grid))
 
-    pipe_o = os.path.join(BUILD_DIR, "pipeline.o")
-    sk6_o = os.path.join(BUILD_DIR, "sk6_kernel.o")
-    fsi_c_bin = os.path.join(BUILD_DIR, "seakeeping_fsi_c")
-    fsi_m_bin = os.path.join(BUILD_DIR, "seakeeping_fsi_metal")
+    pipe_o = os.path.join(gdir, "pipeline.o")
+    sk6_o = os.path.join(gdir, "sk6_kernel.o")
+    fsi_c_bin = os.path.join(gdir, "seakeeping_fsi_c")
+    fsi_m_bin = os.path.join(gdir, "seakeeping_fsi_metal")
 
-    print("[3/3] Linking C99 & Apple Metal Unified-Memory 2-DOF FSI runners...")
+    print(f"[3/3] Linking C99 & Apple Metal Unified-Memory 6-DOF FSI runners [{tag}]...")
     clt_clang = "/Library/Developer/CommandLineTools/usr/bin/clang"
     clt_sdk = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
     if os.path.isfile(clt_clang) and os.path.isdir(clt_sdk):
@@ -878,11 +1381,13 @@ def compile_fsi_binaries():
         check=True,
     )
 
-    shutil.copyfile(
-        os.path.join(pipe_dir, "pipeline.metal"),
-        os.path.join(SK_DIR, "generated_seakeeping_pipeline.metal"),
-    )
+    if copy_shader:
+        shutil.copyfile(
+            os.path.join(pipe_dir, "pipeline.metal"),
+            os.path.join(SK_DIR, "generated_seakeeping_pipeline.metal"),
+        )
     return {
+        "grid": grid,
         "pipe_metal_shader": os.path.join(pipe_dir, "pipeline.metal"),
         "sk6_bench_c": os.path.join(sk6_dir, "bench_c"),
         "fsi_c": fsi_c_bin,
@@ -890,15 +1395,26 @@ def compile_fsi_binaries():
     }
 
 
+def compile_all_fsi_binaries():
+    os.makedirs(BUILD_DIR, exist_ok=True)
+    return {
+        "head": compile_fsi_binaries_for_grid(GRID_HEAD, copy_shader=True),
+        "basin": compile_fsi_binaries_for_grid(GRID_BASIN, copy_shader=False),
+    }
+
+
 # =============================================================================
-# 4. Trace Harmonic Analysis & Slice Extraction
+# 4. Trace Harmonic / Decay Analysis & 2D Slice Extraction
 # =============================================================================
 
 def read_trace_csv(path):
     rows = []
     with open(path, "r", encoding="utf-8") as f:
         for r in csv.DictReader(f):
-            rows.append({k: float(v) for k, v in r.items()})
+            d = {k: float(v) for k, v in r.items()}
+            if "pitch" in d and "theta" not in d:
+                d["theta"] = d["pitch"]
+            rows.append(d)
     return rows
 
 
@@ -908,7 +1424,6 @@ def harmonic_fit(t_arr, y_arr, omega):
     beta, _, _, _ = np.linalg.lstsq(X, y_arr, rcond=None)
     c0, a_cos, b_sin = float(beta[0]), float(beta[1]), float(beta[2])
     amp = math.hypot(a_cos, b_sin)
-    # In Re[(a - i*b) * exp(-i*omega*t)] = a*cos(omega*t) + b*sin(omega*t):
     phase_deg = math.degrees(math.atan2(-b_sin, a_cos))
     return c0, amp, phase_deg
 
@@ -916,16 +1431,13 @@ def harmonic_fit(t_arr, y_arr, omega):
 def analyze_wave_run(rows, omega_e, k_wave, w_amp_nom, B_h, r_calm_fx):
     t = np.array([r["t"] for r in rows], dtype=np.float64)
     z3 = np.array([r["z_cg"] for r in rows], dtype=np.float64)
-    th = np.array([r["theta"] for r in rows], dtype=np.float64)
+    th = np.array([r["pitch"] for r in rows], dtype=np.float64)
     fx = np.array([r["fx"] for r in rows], dtype=np.float64)
-    fz = np.array([r["fz"] for r in rows], dtype=np.float64)
-    my = np.array([r["my"] for r in rows], dtype=np.float64)
     eta_up = np.array([r["eta_up"] for r in rows], dtype=np.float64)
     eta_mid = np.array([r["eta_mid"] for r in rows], dtype=np.float64)
 
     T_e = 2.0 * math.pi / omega_e
     t_end = float(t[-1])
-    # Fit over the last 2 full encounter periods (or max integer periods after 1.3 s transient):
     n_per = max(1, int((t_end - 1.30) / T_e))
     n_per = min(n_per, 3)
     t_win_start = t_end - n_per * T_e
@@ -938,14 +1450,12 @@ def analyze_wave_run(rows, omega_e, k_wave, w_amp_nom, B_h, r_calm_fx):
     fx_mean = float(np.mean(fx[mask]))
     _, fx_amp, _ = harmonic_fit(t[mask], fx[mask], omega_e)
 
-    # Normalize RAOs and sigma_AW by upstream incident wave gauge A_up (ahead of bow, uncontaminated by midship lateral radiation), plus report nominal A_0:
     a_ref = eta_up_amp if eta_up_amp > 0.5 * w_amp_nom else w_amp_nom
     raw_N = fx_mean - r_calm_fx
     denom_aw = RHO_W * GRAV * (a_ref ** 2) * (B_h ** 2) / L_HULL
     sigma_aw = raw_N / denom_aw
     sigma_aw_nom = raw_N / (RHO_W * GRAV * (w_amp_nom ** 2) * (B_h ** 2) / L_HULL)
 
-    # Downsample trace every 4 steps (20 ms = 50 Hz) for compact JSON interactive visualization:
     sub = rows[3::4]
     return {
         "fit_periods": n_per,
@@ -972,39 +1482,198 @@ def analyze_wave_run(rows, omega_e, k_wave, w_amp_nom, B_h, r_calm_fx):
         "trace_50hz": {
             "t": [round(r["t"], 3) for r in sub],
             "z_mm": [round(r["z_cg"] * 1000.0, 2) for r in sub],
-            "pitch_deg": [round(math.degrees(r["theta"]), 3) for r in sub],
+            "pitch_deg": [round(math.degrees(r["pitch"]), 3) for r in sub],
             "eta_mid_mm": [round(r["eta_mid"] * 1000.0, 2) for r in sub],
             "fx_N": [round(r["fx"], 2) for r in sub],
         },
     }
 
 
-def extract_2d_slices(bin_path):
-    raw = np.fromfile(bin_path, dtype=np.float32)
-    cells = raw[:STATE_FLOATS].reshape((NX, NY, NZ, 13))
-    tail = raw[STATE_FLOATS:]
+def analyze_6dof_wave_run(rows, omega_e, k_wave, w_amp_nom, B_h, r_calm_fx, r_calm_fy=0.0):
+    t = np.array([r["t"] for r in rows], dtype=np.float64)
+    x1 = np.array([r["x_cg"] for r in rows], dtype=np.float64)
+    y2 = np.array([r["y_cg"] for r in rows], dtype=np.float64)
+    z3 = np.array([r["z_cg"] for r in rows], dtype=np.float64)
+    phi = np.array([r["roll"] for r in rows], dtype=np.float64)
+    th = np.array([r["pitch"] for r in rows], dtype=np.float64)
+    psi = np.array([r["yaw"] for r in rows], dtype=np.float64)
+    fx = np.array([r["fx"] for r in rows], dtype=np.float64)
+    fy = np.array([r["fy"] for r in rows], dtype=np.float64)
+    eta_up = np.array([r["eta_up"] for r in rows], dtype=np.float64)
+    eta_mid = np.array([r["eta_mid"] for r in rows], dtype=np.float64)
 
-    # 1. Centerplane (x, z) slice averaging iy=15,16 around y=0 (fluid domain iz=1..18):
-    mid_xz = 0.5 * (cells[:, NY // 2 - 1, 1:NZ - 1, :] + cells[:, NY // 2, 1:NZ - 1, :])
-    alpha_xz = np.round(mid_xz[:, :, 0], 3).tolist()
-    chi_xz = np.round(mid_xz[:, :, 2], 3).tolist()
-    speed_xz = np.round(np.sqrt(mid_xz[:, :, 7] ** 2 + mid_xz[:, :, 9] ** 2), 3).tolist()
+    T_e = 2.0 * math.pi / omega_e
+    t_end = float(t[-1])
+    n_per = max(1, int((t_end - 1.20) / T_e))
+    n_per = min(n_per, 3)
+    t_win_start = t_end - n_per * T_e
+    mask = t >= t_win_start
+
+    x_mean, x_amp, _ = harmonic_fit(t[mask], x1[mask], omega_e)
+    y_mean, y_amp, _ = harmonic_fit(t[mask], y2[mask], omega_e)
+    z_mean, z_amp, _ = harmonic_fit(t[mask], z3[mask], omega_e)
+    phi_mean, phi_amp, _ = harmonic_fit(t[mask], phi[mask], omega_e)
+    th_mean, th_amp, _ = harmonic_fit(t[mask], th[mask], omega_e)
+    psi_mean, psi_amp, _ = harmonic_fit(t[mask], psi[mask], omega_e)
+    _, eta_up_amp, _ = harmonic_fit(t[mask], eta_up[mask], omega_e)
+    _, eta_mid_amp, _ = harmonic_fit(t[mask], eta_mid[mask], omega_e)
+
+    fx_mean = float(np.mean(fx[mask]))
+    fy_mean = float(np.mean(fy[mask]))
+    a_ref = eta_up_amp if eta_up_amp > 0.55 * w_amp_nom else w_amp_nom
+    drift_fx_N = fx_mean - r_calm_fx
+    drift_fy_N = fy_mean - r_calm_fy
+    denom_aw = RHO_W * GRAV * (a_ref ** 2) * (B_h ** 2) / L_HULL
+
+    sub = rows[3::4]
+    return {
+        "fit_periods": n_per,
+        "fit_window_s": [round(float(t_win_start), 3), round(t_end, 3)],
+        "a_nominal_m": round(w_amp_nom, 4),
+        "a_probe_up_m": round(eta_up_amp, 4),
+        "a_probe_mid_m": round(eta_mid_amp, 4),
+        "a_ref_used_m": round(a_ref, 4),
+        "surge_amp_mm": round(x_amp * 1000.0, 3),
+        "sway_amp_mm": round(y_amp * 1000.0, 3),
+        "heave_amp_mm": round(z_amp * 1000.0, 3),
+        "roll_amp_deg": round(math.degrees(phi_amp), 4),
+        "pitch_amp_deg": round(math.degrees(th_amp), 4),
+        "yaw_amp_deg": round(math.degrees(psi_amp), 4),
+        "surge_rao": round(x_amp / a_ref, 4),
+        "sway_rao": round(y_amp / a_ref, 4),
+        "heave_rao": round(z_amp / a_ref, 4),
+        "roll_rao": round(phi_amp / (k_wave * a_ref), 4),
+        "pitch_rao": round(th_amp / (k_wave * a_ref), 4),
+        "yaw_rao": round(psi_amp / (k_wave * a_ref), 4),
+        "mean_drift_fx_N": round(drift_fx_N, 3),
+        "mean_drift_fy_N": round(drift_fy_N, 3),
+        "sigma_drift_x": round(drift_fx_N / denom_aw, 4),
+        "sigma_drift_y": round(drift_fy_N / denom_aw, 4),
+        "mean_offset_mm": [round(x_mean * 1000.0, 2), round(y_mean * 1000.0, 2), round(z_mean * 1000.0, 2)],
+        "mean_attitude_deg": [
+            round(math.degrees(phi_mean), 3),
+            round(math.degrees(th_mean), 3),
+            round(math.degrees(psi_mean), 3),
+        ],
+        "trace_50hz": {
+            "t": [round(r["t"], 3) for r in sub],
+            "x_mm": [round(r["x_cg"] * 1000.0, 2) for r in sub],
+            "y_mm": [round(r["y_cg"] * 1000.0, 2) for r in sub],
+            "z_mm": [round(r["z_cg"] * 1000.0, 2) for r in sub],
+            "roll_deg": [round(math.degrees(r["roll"]), 3) for r in sub],
+            "pitch_deg": [round(math.degrees(r["pitch"]), 3) for r in sub],
+            "yaw_deg": [round(math.degrees(r["yaw"]), 3) for r in sub],
+            "eta_mid_mm": [round(r["eta_mid"] * 1000.0, 2) for r in sub],
+            "fx_N": [round(r["fx"], 2) for r in sub],
+            "fy_N": [round(r["fy"], 2) for r in sub],
+        },
+    }
+
+
+def analyze_roll_decay(rows, free_step, hyd):
+    t = np.array([r["t"] for r in rows], dtype=np.float64)
+    phi_deg = np.array([math.degrees(r["roll"]) for r in rows], dtype=np.float64)
+    wx = np.array([r["wx"] for r in rows], dtype=np.float64)
+
+    rel_idx = max(0, free_step - 1)
+    extrema = [(float(t[rel_idx]), float(phi_deg[rel_idx]))]
+    for i in range(rel_idx + 10, len(rows) - 2):
+        # Zero-crossing of roll angular velocity wx -> roll extremum!
+        if (wx[i - 1] <= 0.0 and wx[i] > 0.0) or (wx[i - 1] >= 0.0 and wx[i] < 0.0):
+            if (t[i] - extrema[-1][0]) >= 0.35 and abs(phi_deg[i]) >= 0.25:
+                # Local extremum in a +-3 step window:
+                lo = max(rel_idx, i - 3)
+                hi = min(len(rows), i + 4)
+                seg = phi_deg[lo:hi]
+                k_loc = int(np.argmax(np.abs(seg))) + lo
+                if (extrema[-1][1] * phi_deg[k_loc]) < 0.0:
+                    extrema.append((float(t[k_loc]), float(phi_deg[k_loc])))
+
+    if len(extrema) >= 3:
+        half_periods = [extrema[m + 1][0] - extrema[m][0] for m in range(len(extrema) - 1)]
+        t_d = 2.0 * float(np.mean(half_periods))
+        idx_arr = np.arange(len(extrema), dtype=np.float64)
+        ln_amp = np.log(np.maximum(1e-4, np.abs([e[1] for e in extrema])))
+        slope, _ = np.polyfit(idx_arr, ln_amp, 1)
+        delta_half = max(0.0, float(-slope))
+        zeta = delta_half / math.sqrt(math.pi * math.pi + delta_half * delta_half)
+        om_d = 2.0 * math.pi / t_d
+        om_n = om_d / math.sqrt(max(1.0 - zeta * zeta, 1e-4))
+        t_n = 2.0 * math.pi / om_n
+    else:
+        t_d = t_n = hyd["period_n_roll_est_s"]
+        om_n = hyd["omega_n_roll_est_rad_s"]
+        zeta = 0.0
+
+    sub = rows[3::4]
+    return {
+        "initial_roll_deg": round(float(phi_deg[rel_idx]), 3),
+        "release_time_s": round(float(t[rel_idx]), 3),
+        "extrema_t_s": [round(e[0], 3) for e in extrema],
+        "extrema_roll_deg": [round(e[1], 3) for e in extrema],
+        "damped_period_Td_s": round(t_d, 4),
+        "natural_period_Tn_s": round(t_n, 4),
+        "natural_omega_n_rad_s": round(om_n, 4),
+        "analytical_Tn_est_s": round(hyd["period_n_roll_est_s"], 4),
+        "analytical_GM_T_m": round(hyd["GM_T_m"], 4),
+        "damping_ratio_zeta": round(zeta, 4),
+        "trace_50hz": {
+            "t": [round(r["t"], 3) for r in sub],
+            "roll_deg": [round(math.degrees(r["roll"]), 3) for r in sub],
+            "z_mm": [round(r["z_cg"] * 1000.0, 2) for r in sub],
+            "mx_Nm": [round(r["mx"], 3) for r in sub],
+            "eta_mid_mm": [round(r["eta_mid"] * 1000.0, 2) for r in sub],
+        },
+    }
+
+
+def quat_to_euler_zyx_py(qw, qx, qy, qz):
+    sinr_cosp = 2.0 * (qw * qx + qy * qz)
+    cosr_cosp = 1.0 - 2.0 * (qx * qx + qy * qy)
+    roll = math.atan2(sinr_cosp, cosr_cosp)
+    sinp = max(-1.0, min(1.0, 2.0 * (qw * qy - qz * qx)))
+    pitch = math.asin(sinp)
+    siny_cosp = 2.0 * (qw * qz + qx * qy)
+    cosy_cosp = 1.0 - 2.0 * (qy * qy + qz * qz)
+    yaw = math.atan2(siny_cosp, cosy_cosp)
+    return roll, pitch, yaw
+
+
+def extract_2d_slices(bin_path, grid=GRID_HEAD, include_yz=False):
+    nx, ny, nz = grid["nx"], grid["ny"], grid["nz"]
+    state_floats = 13 * grid["n_cells"]
+    raw = np.fromfile(bin_path, dtype=np.float32)
+    cells = raw[:state_floats].reshape((nx, ny, nz, 13))
+    tail = raw[state_floats:]
+    roll, pitch, yaw = quat_to_euler_zyx_py(
+        float(tail[24]), float(tail[25]), float(tail[26]), float(tail[27])
+    )
+
+    # 1. Centerplane (x, z) slice averaging iy around y = 0 (fluid domain iz = 1..NZ-2):
+    mid_xz = 0.5 * (cells[:, ny // 2 - 1, 1:nz - 1, :] + cells[:, ny // 2, 1:nz - 1, :])
+    alpha_xz = np.round(mid_xz[:, :, 0], 2).tolist()
+    chi_xz = np.round(mid_xz[:, :, 2], 2).tolist()
+    speed_xz = np.round(np.sqrt(mid_xz[:, :, 7] ** 2 + mid_xz[:, :, 8] ** 2 + mid_xz[:, :, 9] ** 2), 2).tolist()
 
     # 2. 2D Free-surface elevation eta(x, y) in mm + waterline chi(x, y):
-    alpha_col = np.sum(cells[:, :, 1:NZ - 1, 0], axis=2) * DX - WATER_DEPTH_H
+    alpha_col = np.sum(cells[:, :, 1:nz - 1, 0], axis=2) * DX - WATER_DEPTH_H
     chi_wl = np.max(cells[:, :, 10:14, 2], axis=2)
     eta_mm_xy = np.round(alpha_col * 1000.0, 1).tolist()
     chi_xy = np.round(chi_wl, 2).tolist()
 
-    return {
+    out = {
         "pose_final": {
-            "z_cg_mm": round(float(tail[21]) * 1000.0, 2),
-            "pitch_deg": round(math.degrees(float(tail[22])), 3),
+            "x_cg_mm": round(float(tail[21]) * 1000.0, 2),
+            "y_cg_mm": round(float(tail[22]) * 1000.0, 2),
+            "z_cg_mm": round(float(tail[23]) * 1000.0, 2),
+            "roll_deg": round(math.degrees(roll), 3),
+            "pitch_deg": round(math.degrees(pitch), 3),
+            "yaw_deg": round(math.degrees(yaw), 3),
         },
         "midplane_xz": {
-            "nx": NX,
-            "nz_fluid": NZ - 2,
-            "x_min_m": X_MIN_CELL,
+            "nx": nx,
+            "nz_fluid": nz - 2,
+            "x_min_m": grid["x_min_cell"],
             "z_min_m": Z_MIN_CELL + DX,
             "dx_m": DX,
             "alpha": alpha_xz,
@@ -1012,29 +1681,47 @@ def extract_2d_slices(bin_path):
             "speed_mps": speed_xz,
         },
         "free_surface_xy": {
-            "nx": NX,
-            "ny": NY,
-            "x_min_m": X_MIN_CELL,
-            "y_min_m": Y_MIN_CELL,
+            "nx": nx,
+            "ny": ny,
+            "x_min_m": grid["x_min_cell"],
+            "y_min_m": grid["y_min_cell"],
             "dx_m": DX,
             "eta_mm": eta_mm_xy,
             "hull_chi": chi_xy,
         },
     }
+    if include_yz:
+        # 3. Transverse midship cross-section (y, z) slice around x = 0 showing heeled 6-DOF roll & radiated beam waves:
+        ix0 = int(round((0.0 - grid["x_min_cell"]) / DX))
+        ix0 = max(1, min(nx - 2, ix0))
+        mid_yz = 0.5 * (cells[ix0 - 1, :, 1:nz - 1, :] + cells[ix0, :, 1:nz - 1, :])
+        out["midship_yz"] = {
+            "ny": ny,
+            "nz_fluid": nz - 2,
+            "y_min_m": grid["y_min_cell"],
+            "z_min_m": Z_MIN_CELL + DX,
+            "dx_m": DX,
+            "alpha": np.round(mid_yz[:, :, 0], 2).tolist(),
+            "chi": np.round(mid_yz[:, :, 2], 2).tolist(),
+            "speed_mps": np.round(np.sqrt(mid_yz[:, :, 7] ** 2 + mid_yz[:, :, 8] ** 2 + mid_yz[:, :, 9] ** 2), 2).tolist(),
+        }
+    return out
 
 
-def eval_calm_hydrostatic_tare(sk6_bench_c, B_h, chine):
+def eval_calm_hydrostatic_tare(sk6_bench_c, B_h, chine, u_inf=U_INF, grid=GRID_HEAD, bc_mode="channel_head"):
     tmp_in = os.path.join(BUILD_DIR, "tare_in.bin")
     tmp_out = os.path.join(BUILD_DIR, "tare_out.bin")
     build_initial_tank_buffer(
-        tmp_in, w_amp=0.0, w_k=2.0, w_om0=4.4, u_inf=U_INF,
-        B_h=B_h, chine=chine, eps_sdf=EPS_SDF, z_cg=0.0, theta=0.0,
+        tmp_in, w_amp=0.0, w_kx=2.0, w_ky=0.0, w_om0=4.4, u_inf=u_inf,
+        B_h=B_h, chine=chine, eps_sdf=EPS_SDF,
+        grid=grid, bc_mode=bc_mode,
     )
     subprocess.run([sk6_bench_c, tmp_in, tmp_out, "1"], check=True, capture_output=True)
-    vals = struct.unpack("<6f", open(tmp_out, "rb").read())
+    vals = struct.unpack("<8f", open(tmp_out, "rb").read())
     os.remove(tmp_in)
     os.remove(tmp_out)
-    return float(vals[3]), float(vals[4])
+    # vals = (water_vol, mix_ke, fx, fy, fz, mx, my, mz)
+    return float(vals[4]), float(vals[6])
 
 
 def parse_perf_line(stdout):
@@ -1047,55 +1734,82 @@ def parse_perf_line(stdout):
 
 
 # =============================================================================
-# 5. Parity Check & Full Seakeeping Campaign
+# 5. Full 6-DOF C99 vs. Metal Parity & Complete 2-DOF + 6-DOF Seakeeping Campaign
 # =============================================================================
 
-def run_c_smoke_or_parity(bins, run_metal=False):
+def run_c_smoke_or_parity(basin_bins, run_metal=False):
+    """
+    Runs 10 steps (260 3D kernel dispatches) of fully unlocked 6-DOF (`dof_mask = 63`)
+    bow-quartering oblique waves (beta = 135 deg, Fr = 0.20) on the 163,840-cell 6-DOF basin,
+    comparing C99 `-O3` vs. Apple Metal GPU across all 2,129,920 state floats + all 6 rigid-body DOFs.
+    """
+    grid = basin_bins["grid"]
+    n_cells = grid["n_cells"]
+    state_floats = 13 * n_cells
     hyd = exact_hull_hydrostatics(L_HULL, B_WIGLEY, T_DRAFT, 0.0)
-    fz_tare, my_tare = eval_calm_hydrostatic_tare(bins["sk6_bench_c"], B_WIGLEY, 0.0)
-    stf = stf_strip_theory_rao(1.25)
+    fz_tare, my_tare = eval_calm_hydrostatic_tare(
+        basin_bins["sk6_bench_c"], B_WIGLEY, 0.0, u_inf=U_INF, grid=grid, bc_mode="basin_stokes_4wall"
+    )
+    stf6 = stf_6dof_oblique_rao(1.25, beta_deg=135.0, B_h=B_WIGLEY, chine=0.0, u0=U_INF)
 
-    in_bin = os.path.join(BUILD_DIR, "parity_in.bin")
-    out_c = os.path.join(BUILD_DIR, "parity_out_c.bin")
-    tr_c = os.path.join(BUILD_DIR, "parity_trace_c.csv")
+    in_bin = os.path.join(BUILD_DIR, "parity6_in.bin")
+    out_c = os.path.join(BUILD_DIR, "parity6_out_c.bin")
+    tr_c = os.path.join(BUILD_DIR, "parity6_trace_c.csv")
     build_initial_tank_buffer(
-        in_bin, w_amp=WAVE_AMP, w_k=stf["k_rad_per_m"], w_om0=stf["omega0_rad_s"],
-        u_inf=U_INF, B_h=B_WIGLEY, chine=0.0,
+        in_bin,
+        w_amp=WAVE_AMP_6DOF,
+        w_kx=stf6["kx_rad_per_m"],
+        w_ky=stf6["ky_rad_per_m"],
+        w_om0=stf6["omega0_rad_s"],
+        u_inf=U_INF,
+        B_h=B_WIGLEY,
+        chine=0.0,
+        grid=grid,
+        bc_mode="basin_stokes_4wall",
     )
 
     steps_p = 10
     args_common = [
         str(steps_p),
+        str(DOF_6DOF_ALL),
         f"{hyd['mass_kg']:.6f}",
+        f"{hyd['I44_kgm2']:.6f}",
         f"{hyd['I55_kgm2']:.6f}",
-        f"{stf['omega_e_rad_s']:.6f}",
-        "0.45",
+        f"{hyd['I66_kgm2']:.6f}",
+        f"{stf6['omega_e_rad_s']:.6f}",
+        f"{OMEGA_MOOR_6DOF:.6f}",
+        "0.38",
+        "0.0",
         f"{fz_tare:.6f}",
         f"{my_tare:.6f}",
         "0",
         "0",
     ]
     res_c = subprocess.run(
-        [bins["fsi_c"], in_bin, out_c, *args_common, tr_c],
+        [basin_bins["fsi_c"], in_bin, out_c, *args_common, tr_c],
         check=True, capture_output=True, text=True,
     )
     perf_c = parse_perf_line(res_c.stdout)
     rows_c = read_trace_csv(tr_c)
-    print(f"  C99 10-step coupled FSI: {res_c.stdout.strip()} | z_cg(10)={rows_c[-1]['z_cg']*1e3:.3f} mm, pitch(10)={math.degrees(rows_c[-1]['theta']):.4f} deg")
+    rc = rows_c[-1]
+    print(
+        f"  C99 10-step 6-DOF oblique FSI: {res_c.stdout.strip()} | "
+        f"pos(10)=({rc['x_cg']*1e3:.3f}, {rc['y_cg']*1e3:.3f}, {rc['z_cg']*1e3:.3f}) mm, "
+        f"att(10)=({math.degrees(rc['roll']):.4f}, {math.degrees(rc['pitch']):.4f}, {math.degrees(rc['yaw']):.4f}) deg"
+    )
 
     if not run_metal:
-        return {"c99_10step": perf_c}
+        return {"c99_10step_6dof": perf_c}
 
-    out_m = os.path.join(BUILD_DIR, "parity_out_m.bin")
-    tr_m = os.path.join(BUILD_DIR, "parity_trace_m.csv")
+    out_m = os.path.join(BUILD_DIR, "parity6_out_m.bin")
+    tr_m = os.path.join(BUILD_DIR, "parity6_trace_m.csv")
     res_m = subprocess.run(
-        [bins["fsi_metal"], bins["pipe_metal_shader"], in_bin, out_m, *args_common, tr_m],
+        [basin_bins["fsi_metal"], basin_bins["pipe_metal_shader"], in_bin, out_m, *args_common, tr_m],
         check=True, capture_output=True, text=True,
     )
     perf_m = parse_perf_line(res_m.stdout)
-    arr_c = np.fromfile(out_c, dtype=np.float32)[:STATE_FLOATS].reshape((N_CELLS, 13))
-    arr_m = np.fromfile(out_m, dtype=np.float32)[:STATE_FLOATS].reshape((N_CELLS, 13))
-    # Compare all physical fields 0..10 (slots 11..12 hold post-step Zalesak R+/R- 0/1e-12 scratch ratios overwritten by @sk3):
+    arr_c = np.fromfile(out_c, dtype=np.float32)[:state_floats].reshape((n_cells, 13))
+    arr_m = np.fromfile(out_m, dtype=np.float32)[:state_floats].reshape((n_cells, 13))
     diff_kin = np.abs(arr_c[:, :10] - arr_m[:, :10])
     diff_p = np.abs(arr_c[:, 10] - arr_m[:, 10])
     max_abs_kin = float(np.max(diff_kin))
@@ -1103,52 +1817,116 @@ def run_c_smoke_or_parity(bins, run_metal=False):
     max_abs_prgh_pa = float(np.max(diff_p))
     mean_abs_prgh_pa = float(np.mean(diff_p))
     rows_m = read_trace_csv(tr_m)
-    dz_mm = abs(rows_c[-1]["z_cg"] - rows_m[-1]["z_cg"]) * 1000.0
-    dth_deg = abs(math.degrees(rows_c[-1]["theta"] - rows_m[-1]["theta"]))
-    print(f"  Metal 10-step coupled FSI: {res_m.stdout.strip()}")
+    rm = rows_m[-1]
+    dx_mm = abs(rc["x_cg"] - rm["x_cg"]) * 1000.0
+    dy_mm = abs(rc["y_cg"] - rm["y_cg"]) * 1000.0
+    dz_mm = abs(rc["z_cg"] - rm["z_cg"]) * 1000.0
+    droll_deg = abs(math.degrees(rc["roll"] - rm["roll"]))
+    dpitch_deg = abs(math.degrees(rc["pitch"] - rm["pitch"]))
+    dyaw_deg = abs(math.degrees(rc["yaw"] - rm["yaw"]))
+    print(f"  Metal 10-step 6-DOF oblique FSI: {res_m.stdout.strip()}")
     print(
-        f"  10-step (260-dispatch) C99 vs Metal Parity: "
-        f"max|alpha,chi,u|={max_abs_kin:.3e} (mean={mean_abs_kin:.3e}), "
-        f"max|p_rgh|={max_abs_prgh_pa:.3e} Pa, |dz_cg|={dz_mm:.4e} mm, |dpitch|={dth_deg:.4e} deg"
+        f"  10-step (260-dispatch) 6-DOF C99 vs Metal Parity: "
+        f"max|alpha,chi,u|={max_abs_kin:.3e}, max|p_rgh|={max_abs_prgh_pa:.3e} Pa, "
+        f"max|dpos|={max(dx_mm, dy_mm, dz_mm):.4e} mm, max|datt|={max(droll_deg, dpitch_deg, dyaw_deg):.4e} deg"
     )
     assert np.all(np.isfinite(arr_m)), "Non-finite float in Metal output!"
-    assert max_abs_kin < 1e-4 and max_abs_prgh_pa < 0.1, f"C99 vs Metal parity exceeded tolerance: {max_abs_kin}, {max_abs_prgh_pa}"
+    assert max_abs_kin < 1e-4 and max_abs_prgh_pa < 0.15, f"C99 vs Metal parity exceeded tolerance: {max_abs_kin}, {max_abs_prgh_pa}"
     return {
+        "grid_cells": n_cells,
+        "state_floats": state_floats,
+        "dof_mask": DOF_6DOF_ALL,
+        "beta_deg": 135.0,
         "steps": steps_p,
         "dispatches": steps_p * DISPATCHES_PER_STEP,
         "max_abs_alpha_chi_vel": max_abs_kin,
         "mean_abs_alpha_chi_vel": mean_abs_kin,
         "max_abs_prgh_pa": max_abs_prgh_pa,
         "mean_abs_prgh_pa": mean_abs_prgh_pa,
+        "surge_diff_mm": dx_mm,
+        "sway_diff_mm": dy_mm,
         "heave_diff_mm": dz_mm,
-        "pitch_diff_deg": dth_deg,
+        "roll_diff_deg": droll_deg,
+        "pitch_diff_deg": dpitch_deg,
+        "yaw_diff_deg": dyaw_deg,
         "c99_perf": perf_c,
         "metal_perf": perf_m,
         "gpu_speedup_vs_1core_c99": round(perf_c["ms_per_step"] / perf_m["ms_per_step"], 2),
     }
 
 
-def run_full_gpu_campaign(bins, cutcell_bench):
-    parity = run_c_smoke_or_parity(bins, run_metal=True)
-    hyd_wig = exact_hull_hydrostatics(L_HULL, B_WIGLEY, T_DRAFT, 0.0)
-    fz_tare_wig, my_tare_wig = eval_calm_hydrostatic_tare(bins["sk6_bench_c"], B_WIGLEY, 0.0)
+def run_full_gpu_campaign(all_bins, cutcell_bench):
+    head_bins = all_bins["head"]
+    basin_bins = all_bins["basin"]
 
-    def execute_gpu_case(tag, steps, w_amp, w_k, w_om0, ome, B_h, chine, hyd, fz_tare, my_tare, free_step=25):
+    print("\n=== Running 10-Step Full 6-DOF Oblique-Wave (beta = 135 deg) C99 vs. Apple Metal GPU Parity ===")
+    parity = run_c_smoke_or_parity(basin_bins, run_metal=True)
+
+    hyd_wig = exact_hull_hydrostatics(L_HULL, B_WIGLEY, T_DRAFT, 0.0)
+    hyd_ch = exact_hull_hydrostatics(L_HULL, B_CHINE_EQ, T_DRAFT, 0.75)
+
+    def execute_gpu_case(
+        bins_obj,
+        tag,
+        steps,
+        dof_mask,
+        w_amp,
+        w_kx,
+        w_ky,
+        w_om0,
+        ome,
+        u_inf,
+        B_h,
+        chine,
+        hyd,
+        fz_tare,
+        my_tare,
+        fx_tare=0.0,
+        omega_moor=0.0,
+        gamma_relax=0.45,
+        roll_init_deg=0.0,
+        ramp_steps=0,
+        free_step=25,
+        bc_mode="channel_head",
+    ):
+        grid = bins_obj["grid"]
+        n_cells = grid["n_cells"]
+        state_floats = 13 * n_cells
         in_p = os.path.join(BUILD_DIR, f"{tag}_in.bin")
         out_p = os.path.join(BUILD_DIR, f"{tag}_out.bin")
         tr_p = os.path.join(BUILD_DIR, f"{tag}_trace.csv")
-        build_initial_tank_buffer(in_p, w_amp=w_amp, w_k=w_k, w_om0=w_om0, u_inf=U_INF, B_h=B_h, chine=chine)
+        build_initial_tank_buffer(
+            in_p,
+            w_amp=w_amp,
+            w_kx=w_kx,
+            w_ky=w_ky,
+            w_om0=w_om0,
+            u_inf=u_inf,
+            B_h=B_h,
+            chine=chine,
+            roll=math.radians(roll_init_deg),
+            grid=grid,
+            bc_mode=bc_mode,
+        )
         res = subprocess.run(
             [
-                bins["fsi_metal"], bins["pipe_metal_shader"], in_p, out_p,
+                bins_obj["fsi_metal"],
+                bins_obj["pipe_metal_shader"],
+                in_p,
+                out_p,
                 str(steps),
+                str(dof_mask),
                 f"{hyd['mass_kg']:.6f}",
+                f"{hyd['I44_kgm2']:.6f}",
                 f"{hyd['I55_kgm2']:.6f}",
+                f"{hyd['I66_kgm2']:.6f}",
                 f"{ome:.6f}",
-                "0.45",
+                f"{omega_moor:.6f}",
+                f"{gamma_relax:.6f}",
+                f"{fx_tare:.6f}",
                 f"{fz_tare:.6f}",
                 f"{my_tare:.6f}",
-                "0",
+                str(ramp_steps),
                 str(free_step),
                 tr_p,
             ],
@@ -1156,44 +1934,47 @@ def run_full_gpu_campaign(bins, cutcell_bench):
         )
         perf = parse_perf_line(res.stdout)
         rows = read_trace_csv(tr_p)
-        raw = np.fromfile(out_p, dtype=np.float32)[:STATE_FLOATS].reshape((N_CELLS, 13))
+        raw = np.fromfile(out_p, dtype=np.float32)[:state_floats].reshape((n_cells, 13))
         alpha_min = float(np.min(raw[:, 0]))
         alpha_max = float(np.max(raw[:, 0]))
         assert np.all(np.isfinite(raw)), f"NaN/Inf in {tag}"
         return perf, rows, out_p, (alpha_min, alpha_max)
 
-    # 1. Calm-water towing reference (A = 0, Fr = 0.20, 700 steps = 3.50 s):
-    print("\n=== Running Calm-Water Free-Heave/Pitch Towing Tare (Fr = 0.20, A = 0, 700 steps = 3.50 s) ===")
-    perf_calm, rows_calm, _, ab_calm = execute_gpu_case(
-        "calm_wigley4", 700, 0.0, 1.6755, 4.02, 5.84, B_WIGLEY, 0.0, hyd_wig, fz_tare_wig, my_tare_wig
+    # =========================================================================
+    # Part A. Locked-2-DOF (`dof_mask = 20`) Journee (1992) Head-Wave Campaign (`160 x 32 x 20`)
+    # =========================================================================
+    fz_tare_wig, my_tare_wig = eval_calm_hydrostatic_tare(head_bins["sk6_bench_c"], B_WIGLEY, 0.0, u_inf=U_INF, grid=GRID_HEAD)
+    print("\n=== [Part A] Locked-2-DOF Calm-Water Free-Heave/Pitch Towing Tare (Fr = 0.20, 700 steps = 3.50 s) ===")
+    perf_calm, rows_calm, _, _ = execute_gpu_case(
+        head_bins, "calm_wigley4", 700, DOF_2DOF_HEAVE_PITCH,
+        0.0, 1.6755, 0.0, 4.02, 5.84, U_INF, B_WIGLEY, 0.0, hyd_wig, fz_tare_wig, my_tare_wig,
     )
     tail_calm = rows_calm[-200:]
     r_calm_fx = float(np.mean([r["fx"] for r in tail_calm]))
     sink_calm_mm = float(np.mean([r["z_cg"] * 1000.0 for r in tail_calm]))
-    trim_calm_deg = float(np.mean([math.degrees(r["theta"]) for r in tail_calm]))
+    trim_calm_deg = float(np.mean([math.degrees(r["pitch"]) for r in tail_calm]))
     print(f"  Calm-water Fr=0.20: R_calm = {r_calm_fx:.3f} N, squat = {sink_calm_mm:.2f} mm, trim = {trim_calm_deg:.3f} deg ({perf_calm['gpu_ms']:.1f} ms GPU)")
 
-    # 2. Regular Head-Wave Wavelength Sweep on Journee Wigley Hull IV (lambda/L = 0.75, 1.00, 1.25, 1.50, 2.00):
     wavelength_ratios = [0.75, 1.00, 1.25, 1.50, 2.00]
     wave_cases = []
     featured_slices = {}
-    gpu_ms_sum = perf_calm["gpu_ms"]
-    total_steps_sum = 700
+    head_gpu_ms = perf_calm["gpu_ms"]
+    head_steps = 700
 
-    print("\n=== Running Journee (1992) Wigley Hull IV Regular Head-Wave RAO Sweep (Fr = 0.20, A = 4.0 cm) ===")
+    print("\n=== [Part A] Journee (1992) Wigley Hull IV Locked-2-DOF Head-Wave RAO Sweep (Fr = 0.20, A = 4.0 cm) ===")
     for r_lam in wavelength_ratios:
         stf = stf_strip_theory_rao(r_lam, B_h=B_WIGLEY, chine=0.0)
-        # Ensure >= 3.6 encounter periods after 1.3 s settling (~900-1100 steps = 4.5-5.5 s physical time):
         t_sim = max(4.50, 1.35 + 3.0 * stf["period_e_s"])
         steps = int(round(t_sim / DT))
         tag = f"wigley4_lam_{str(r_lam).replace('.', 'p')}"
         perf, rows, out_p, ab = execute_gpu_case(
-            tag, steps, WAVE_AMP, stf["k_rad_per_m"], stf["omega0_rad_s"], stf["omega_e_rad_s"],
-            B_WIGLEY, 0.0, hyd_wig, fz_tare_wig, my_tare_wig
+            head_bins, tag, steps, DOF_2DOF_HEAVE_PITCH,
+            WAVE_AMP, stf["k_rad_per_m"], 0.0, stf["omega0_rad_s"], stf["omega_e_rad_s"],
+            U_INF, B_WIGLEY, 0.0, hyd_wig, fz_tare_wig, my_tare_wig,
         )
         metrics = analyze_wave_run(rows, stf["omega_e_rad_s"], stf["k_rad_per_m"], WAVE_AMP, B_WIGLEY, r_calm_fx)
-        gpu_ms_sum += perf["gpu_ms"]
-        total_steps_sum += steps
+        head_gpu_ms += perf["gpu_ms"]
+        head_steps += steps
 
         print(
             f"  lam/L={r_lam:4.2f} ({steps} steps, {perf['gpu_ms']:6.1f} ms GPU, {perf['ms_per_step']:.2f} ms/step): "
@@ -1202,7 +1983,7 @@ def run_full_gpu_campaign(bins, cutcell_bench):
             f"sigma_AW = {metrics['sigma_aw']:.3f} (STF {stf['sigma_aw']:.3f})"
         )
         if r_lam in (1.00, 1.25, 1.50):
-            featured_slices[f"wigley_{r_lam:.2f}"] = extract_2d_slices(out_p)
+            featured_slices[f"wigley_{r_lam:.2f}"] = extract_2d_slices(out_p, grid=GRID_HEAD)
 
         wave_cases.append({
             "lambda_over_L": r_lam,
@@ -1214,29 +1995,24 @@ def run_full_gpu_campaign(bins, cutcell_bench):
             "vof_cfd": metrics,
         })
 
-    # 3. Equal-Displacement Morphable Flared Hard-Chine V-Hull (`chine = 0.75, B = 0.72 m`) at lambda/L = 1.25:
-    B_CHINE = 0.72  # 0.60 * (4/9) / (4/9 - 0.75/9) = 0.60 * (4 / 3.25) = 0.7385 -> let's use exact equal-volume B!
-    B_CHINE = B_WIGLEY * (4.0 / 9.0) / (4.0 / 9.0 - 0.75 / 9.0)
-    hyd_ch = exact_hull_hydrostatics(L_HULL, B_CHINE, T_DRAFT, 0.75)
-    fz_tare_ch, my_tare_ch = eval_calm_hydrostatic_tare(bins["sk6_bench_c"], B_CHINE, 0.75)
-
-    print(f"\n=== Running Equal-Displacement Flared Hard-Chine V-Hull (chine=0.75, B={B_CHINE:.4f} m, M={hyd_ch['mass_kg']:.1f} kg) ===")
+    fz_tare_ch, my_tare_ch = eval_calm_hydrostatic_tare(head_bins["sk6_bench_c"], B_CHINE_EQ, 0.75, u_inf=U_INF, grid=GRID_HEAD)
+    print(f"\n=== [Part A] Equal-Displacement Flared Hard-Chine V-Hull Head Waves (chine=0.75, B={B_CHINE_EQ:.4f} m) ===")
     perf_ch_calm, rows_ch_calm, _, _ = execute_gpu_case(
-        "calm_chine", 700, 0.0, 1.6755, 4.02, 5.84, B_CHINE, 0.75, hyd_ch, fz_tare_ch, my_tare_ch
+        head_bins, "calm_chine", 700, DOF_2DOF_HEAVE_PITCH,
+        0.0, 1.6755, 0.0, 4.02, 5.84, U_INF, B_CHINE_EQ, 0.75, hyd_ch, fz_tare_ch, my_tare_ch,
     )
     r_calm_ch = float(np.mean([r["fx"] for r in rows_ch_calm[-200:]]))
-
-    stf_ch = stf_strip_theory_rao(1.25, B_h=B_CHINE, chine=0.75)
+    stf_ch = stf_strip_theory_rao(1.25, B_h=B_CHINE_EQ, chine=0.75)
     steps_ch = 920
-    perf_ch, rows_ch, out_ch, ab_ch = execute_gpu_case(
-        "chine_lam_1p25", steps_ch, WAVE_AMP, stf_ch["k_rad_per_m"], stf_ch["omega0_rad_s"], stf_ch["omega_e_rad_s"],
-        B_CHINE, 0.75, hyd_ch, fz_tare_ch, my_tare_ch
+    perf_ch, rows_ch, out_ch, _ = execute_gpu_case(
+        head_bins, "chine_lam_1p25", steps_ch, DOF_2DOF_HEAVE_PITCH,
+        WAVE_AMP, stf_ch["k_rad_per_m"], 0.0, stf_ch["omega0_rad_s"], stf_ch["omega_e_rad_s"],
+        U_INF, B_CHINE_EQ, 0.75, hyd_ch, fz_tare_ch, my_tare_ch,
     )
-    metrics_ch = analyze_wave_run(rows_ch, stf_ch["omega_e_rad_s"], stf_ch["k_rad_per_m"], WAVE_AMP, B_CHINE, r_calm_ch)
-    featured_slices["chine_1.25"] = extract_2d_slices(out_ch)
-    gpu_ms_sum += perf_ch_calm["gpu_ms"] + perf_ch["gpu_ms"]
-    total_steps_sum += 700 + steps_ch
-
+    metrics_ch = analyze_wave_run(rows_ch, stf_ch["omega_e_rad_s"], stf_ch["k_rad_per_m"], WAVE_AMP, B_CHINE_EQ, r_calm_ch)
+    featured_slices["chine_1.25"] = extract_2d_slices(out_ch, grid=GRID_HEAD)
+    head_gpu_ms += perf_ch_calm["gpu_ms"] + perf_ch["gpu_ms"]
+    head_steps += 700 + steps_ch
     print(
         f"  Flared V-Chine lam/L=1.25 ({perf_ch['gpu_ms']:.1f} ms GPU): "
         f"Heave RAO = {metrics_ch['heave_rao_probe']:.3f} (STF {stf_ch['heave_rao']:.3f}) | "
@@ -1244,35 +2020,244 @@ def run_full_gpu_campaign(bins, cutcell_bench):
         f"sigma_AW = {metrics_ch['sigma_aw']:.3f} (STF {stf_ch['sigma_aw']:.3f})"
     )
 
-    # Fine continuous strip-theory reference curve across lambda/L in [0.60, 2.20] for plotting:
+    # =========================================================================
+    # Part B. 6-DOF Calm-Water Free Roll Decay (`dof_mask = 28`, `128 x 64 x 20` Basin)
+    # =========================================================================
+    print("\n=== [Part B] 6-DOF Free Roll Decay (phi_0 = 10.0 deg, 4-Wall Beach, 700 steps = 3.50 s on 128x64x20 Basin) ===")
+    fz_b_wig0, my_b_wig0 = eval_calm_hydrostatic_tare(
+        basin_bins["sk6_bench_c"], B_WIGLEY, 0.0, u_inf=0.0, grid=GRID_BASIN, bc_mode="basin_calm_beach"
+    )
+    fz_b_ch0, my_b_ch0 = eval_calm_hydrostatic_tare(
+        basin_bins["sk6_bench_c"], B_CHINE_EQ, 0.75, u_inf=0.0, grid=GRID_BASIN, bc_mode="basin_calm_beach"
+    )
+
+    roll_steps = 700
+    roll_free_step = 15
+    perf_rd_wig, rows_rd_wig, out_rd_wig, _ = execute_gpu_case(
+        basin_bins, "roll_decay_wigley", roll_steps, DOF_ROLL_DECAY,
+        0.0, 1.6755, 0.0, 4.02, 4.02, 0.0, B_WIGLEY, 0.0, hyd_wig, fz_b_wig0, my_b_wig0,
+        gamma_relax=0.45, roll_init_deg=10.0, free_step=roll_free_step, bc_mode="basin_calm_beach",
+    )
+    rd_wig = analyze_roll_decay(rows_rd_wig, roll_free_step, hyd_wig)
+    featured_slices["roll_decay_wigley"] = extract_2d_slices(out_rd_wig, grid=GRID_BASIN, include_yz=True)
+    print(
+        f"  Wigley IV (chine=0.00, GM_T={hyd_wig['GM_T_m']:.3f} m): "
+        f"T_n = {rd_wig['natural_period_Tn_s']:.3f} s (est {hyd_wig['period_n_roll_est_s']:.3f} s), "
+        f"damping zeta = {rd_wig['damping_ratio_zeta']:.4f}, extrema = {rd_wig['extrema_roll_deg']} deg ({perf_rd_wig['gpu_ms']:.1f} ms GPU)"
+    )
+
+    perf_rd_ch, rows_rd_ch, out_rd_ch, _ = execute_gpu_case(
+        basin_bins, "roll_decay_chine", roll_steps, DOF_ROLL_DECAY,
+        0.0, 1.6755, 0.0, 4.02, 4.02, 0.0, B_CHINE_EQ, 0.75, hyd_ch, fz_b_ch0, my_b_ch0,
+        gamma_relax=0.45, roll_init_deg=10.0, free_step=roll_free_step, bc_mode="basin_calm_beach",
+    )
+    rd_ch = analyze_roll_decay(rows_rd_ch, roll_free_step, hyd_ch)
+    featured_slices["roll_decay_chine"] = extract_2d_slices(out_rd_ch, grid=GRID_BASIN, include_yz=True)
+    print(
+        f"  Flared Hard-Chine (chine=0.75, GM_T={hyd_ch['GM_T_m']:.3f} m): "
+        f"T_n = {rd_ch['natural_period_Tn_s']:.3f} s (est {hyd_ch['period_n_roll_est_s']:.3f} s), "
+        f"damping zeta = {rd_ch['damping_ratio_zeta']:.4f}, extrema = {rd_ch['extrema_roll_deg']} deg ({perf_rd_ch['gpu_ms']:.1f} ms GPU)"
+    )
+
+    basin_gpu_ms = perf_rd_wig["gpu_ms"] + perf_rd_ch["gpu_ms"]
+    basin_steps = 2 * roll_steps
+
+    # =========================================================================
+    # Part C. Full 6-DOF (`dof_mask = 63`) Directional Wave Heading Sweep (`128 x 64 x 20` Basin)
+    # =========================================================================
+    print("\n=== [Part C] Full 6-DOF Directional Oblique & Beam-Wave Basin Campaign (128x64x20 = 163,840 cells) ===")
+    fz_b_wig_u, my_b_wig_u = eval_calm_hydrostatic_tare(
+        basin_bins["sk6_bench_c"], B_WIGLEY, 0.0, u_inf=U_INF, grid=GRID_BASIN, bc_mode="basin_stokes_4wall"
+    )
+    perf_b_calm, rows_b_calm, _, _ = execute_gpu_case(
+        basin_bins, "basin_calm_wigley_fr020", 600, DOF_2DOF_HEAVE_PITCH,
+        0.0, 1.6755, 0.0, 4.02, 5.84, U_INF, B_WIGLEY, 0.0, hyd_wig, fz_b_wig_u, my_b_wig_u,
+        bc_mode="basin_stokes_4wall",
+    )
+    r_basin_calm_fx = float(np.mean([r["fx"] for r in rows_b_calm[-180:]]))
+    r_basin_calm_fy = float(np.mean([r["fy"] for r in rows_b_calm[-180:]]))
+    basin_gpu_ms += perf_b_calm["gpu_ms"]
+    basin_steps += 600
+    print(f"  Basin calm tare (Fr=0.20): R_calm_fx = {r_basin_calm_fx:.3f} N, R_calm_fy = {r_basin_calm_fy:+.4f} N ({perf_b_calm['gpu_ms']:.1f} ms GPU)")
+
+    directional_specs = [
+        {
+            "key": "wigley_head_180",
+            "label": "Wigley IV — Head Waves (beta = 180 deg, Fr = 0.20)",
+            "hull": "wigley",
+            "B_h": B_WIGLEY,
+            "chine": 0.0,
+            "hyd": hyd_wig,
+            "beta_deg": 180.0,
+            "u0": U_INF,
+            "fz_tare": fz_b_wig_u,
+            "my_tare": my_b_wig_u,
+            "r_calm_fx": r_basin_calm_fx,
+            "steps": 860,
+        },
+        {
+            "key": "wigley_quartering_135",
+            "label": "Wigley IV — Bow-Quartering Oblique Waves (beta = 135 deg, Fr = 0.20)",
+            "hull": "wigley",
+            "B_h": B_WIGLEY,
+            "chine": 0.0,
+            "hyd": hyd_wig,
+            "beta_deg": 135.0,
+            "u0": U_INF,
+            "fz_tare": fz_b_wig_u,
+            "my_tare": my_b_wig_u,
+            "r_calm_fx": r_basin_calm_fx,
+            "steps": 920,
+        },
+        {
+            "key": "wigley_beam_90",
+            "label": "Wigley IV — Beam Waves (beta = 90 deg, Fr = 0.00)",
+            "hull": "wigley",
+            "B_h": B_WIGLEY,
+            "chine": 0.0,
+            "hyd": hyd_wig,
+            "beta_deg": 90.0,
+            "u0": 0.0,
+            "fz_tare": fz_b_wig0,
+            "my_tare": my_b_wig0,
+            "r_calm_fx": 0.0,
+            "steps": 920,
+        },
+        {
+            "key": "chine_beam_90",
+            "label": "Flared Hard-Chine V-Hull — Beam Waves (beta = 90 deg, Fr = 0.00)",
+            "hull": "chine",
+            "B_h": B_CHINE_EQ,
+            "chine": 0.75,
+            "hyd": hyd_ch,
+            "beta_deg": 90.0,
+            "u0": 0.0,
+            "fz_tare": fz_b_ch0,
+            "my_tare": my_b_ch0,
+            "r_calm_fx": 0.0,
+            "steps": 920,
+        },
+    ]
+
+    directional_6dof_cases = []
+    for sp in directional_specs:
+        stf6 = stf_6dof_oblique_rao(
+            1.25, beta_deg=sp["beta_deg"], B_h=sp["B_h"], chine=sp["chine"], u0=sp["u0"], omega_moor=OMEGA_MOOR_6DOF
+        )
+        perf6, rows6, out6, ab6 = execute_gpu_case(
+            basin_bins,
+            f"6dof_{sp['key']}",
+            sp["steps"],
+            DOF_6DOF_ALL,
+            WAVE_AMP_6DOF,
+            stf6["kx_rad_per_m"],
+            stf6["ky_rad_per_m"],
+            stf6["omega0_rad_s"],
+            stf6["omega_e_rad_s"],
+            sp["u0"],
+            sp["B_h"],
+            sp["chine"],
+            sp["hyd"],
+            sp["fz_tare"],
+            sp["my_tare"],
+            fx_tare=sp["r_calm_fx"],
+            omega_moor=OMEGA_MOOR_6DOF,
+            gamma_relax=0.38,
+            free_step=25,
+            bc_mode="basin_stokes_4wall",
+        )
+        m6 = analyze_6dof_wave_run(
+            rows6, stf6["omega_e_rad_s"], stf6["k_rad_per_m"], WAVE_AMP_6DOF, sp["B_h"], sp["r_calm_fx"]
+        )
+        basin_gpu_ms += perf6["gpu_ms"]
+        basin_steps += sp["steps"]
+        featured_slices[f"6dof_{sp['key']}"] = extract_2d_slices(out6, grid=GRID_BASIN, include_yz=True)
+
+        print(
+            f"  {sp['label']} ({perf6['gpu_ms']:.1f} ms GPU, {perf6['ms_per_step']:.2f} ms/step):\n"
+            f"    RAOs [VOF vs 6-DOF STF]: "
+            f"Surge={m6['surge_rao']:.3f} ({stf6['surge_rao']:.3f}), "
+            f"Sway={m6['sway_rao']:.3f} ({stf6['sway_rao']:.3f}), "
+            f"Heave={m6['heave_rao']:.3f} ({stf6['heave_rao']:.3f}), "
+            f"Roll={m6['roll_rao']:.3f} ({stf6['roll_rao']:.3f}), "
+            f"Pitch={m6['pitch_rao']:.3f} ({stf6['pitch_rao']:.3f}), "
+            f"Yaw={m6['yaw_rao']:.3f} ({stf6['yaw_rao']:.3f}) | "
+            f"Drift=(Fx:{m6['mean_drift_fx_N']:+.2f} N, Fy:{m6['mean_drift_fy_N']:+.2f} N)"
+        )
+        directional_6dof_cases.append({
+            "key": sp["key"],
+            "label": sp["label"],
+            "hull": sp["hull"],
+            "chine": sp["chine"],
+            "B_m": round(sp["B_h"], 4),
+            "beta_deg": sp["beta_deg"],
+            "froude_number": FROUDE if sp["u0"] > 0.0 else 0.0,
+            "lambda_over_L": 1.25,
+            "steps": sp["steps"],
+            "sim_time_s": round(sp["steps"] * DT, 2),
+            "perf": perf6,
+            "alpha_bounds": [round(ab6[0], 6), round(ab6[1], 6)],
+            "strip_theory_6dof_ref": stf6,
+            "vof_6dof_cfd": m6,
+        })
+
+    # Continuous strip-theory curves (both head-wave lambda/L sweep and directional heading beta sweep at lambda/L = 1.25):
     fine_ratios = [round(0.60 + 0.05 * i, 2) for i in range(33)]
     stf_curve_wigley = [stf_strip_theory_rao(r, B_h=B_WIGLEY, chine=0.0) for r in fine_ratios]
-    stf_curve_chine = [stf_strip_theory_rao(r, B_h=B_CHINE, chine=0.75) for r in fine_ratios]
+    stf_curve_chine = [stf_strip_theory_rao(r, B_h=B_CHINE_EQ, chine=0.75) for r in fine_ratios]
+
+    heading_angles = [round(90.0 + 5.0 * i, 1) for i in range(19)]  # 90..180 deg
+    stf6_heading_wigley_fr020 = [
+        stf_6dof_oblique_rao(1.25, beta_deg=b, B_h=B_WIGLEY, chine=0.0, u0=U_INF) for b in heading_angles
+    ]
+    stf6_heading_wigley_fr0 = [
+        stf_6dof_oblique_rao(1.25, beta_deg=b, B_h=B_WIGLEY, chine=0.0, u0=0.0) for b in heading_angles
+    ]
+
+    total_steps_all = head_steps + basin_steps
+    total_gpu_ms_all = head_gpu_ms + basin_gpu_ms
+    total_cell_updates = GRID_HEAD["n_cells"] * head_steps + GRID_BASIN["n_cells"] * basin_steps
 
     results = {
-        "benchmark": "3D Two-Phase Free-Surface Seakeeping VOF + Analytic SDF Smooth Cut-Cell + Implicit Brinkman 2-DOF FSI",
+        "benchmark": "3D 6-DOF Two-Phase Free-Surface Seakeeping VOF + Analytic SE(3) SDF Smooth Cut-Cell + Implicit Brinkman Quaternion FSI",
         "vessel": {
-            "name": "Journee (1992, DUT Report 0909) Wigley Hull IV",
+            "name": "Journee (1992, DUT Report 0909) Wigley Hull IV & Morphable Flared Hard-Chine V-Hull",
             "L_m": L_HULL,
             "B_m": B_WIGLEY,
+            "B_chine_m": round(B_CHINE_EQ, 4),
             "T_m": T_DRAFT,
             "F_deck_m": F_DECK,
             "froude_number": FROUDE,
             "U0_mps": round(U_INF, 4),
             "wave_amp_m": WAVE_AMP,
+            "wave_amp_6dof_m": WAVE_AMP_6DOF,
             "hydrostatics": {k: round(v, 4) for k, v in hyd_wig.items()},
+            "hydrostatics_chine": {k: round(v, 4) for k, v in hyd_ch.items()},
         },
         "grid": {
-            "nx": NX,
-            "ny": NY,
-            "nz": NZ,
-            "cells": N_CELLS,
-            "state_floats": STATE_FLOATS,
+            "nx": GRID_HEAD["nx"],
+            "ny": GRID_HEAD["ny"],
+            "nz": GRID_HEAD["nz"],
+            "cells": GRID_HEAD["n_cells"],
+            "state_floats": 13 * GRID_HEAD["n_cells"],
             "dx_m": DX,
             "dt_s": DT,
             "water_depth_m": WATER_DEPTH_H,
             "dispatches_per_step": DISPATCHES_PER_STEP,
             "poisson_sweeps": N_POISSON_SWEEPS,
+        },
+        "basin_grid_6dof": {
+            "nx": GRID_BASIN["nx"],
+            "ny": GRID_BASIN["ny"],
+            "nz": GRID_BASIN["nz"],
+            "cells": GRID_BASIN["n_cells"],
+            "state_floats": 13 * GRID_BASIN["n_cells"],
+            "dimensions_m": [round(GRID_BASIN["nx"] * DX, 2), round(GRID_BASIN["ny"] * DX, 2), round(GRID_BASIN["nz"] * DX, 2)],
+            "dx_m": DX,
+            "dt_s": DT,
+            "water_depth_m": WATER_DEPTH_H,
+            "dispatches_per_step": DISPATCHES_PER_STEP,
+            "bc_modes": ["basin_calm_beach", "basin_stokes_4wall"],
         },
         "cutcell_vs_voxel_benchmark": cutcell_bench,
         "c99_vs_metal_parity": parity,
@@ -1286,13 +2271,57 @@ def run_full_gpu_campaign(bins, cutcell_bench):
         "wigley_head_wave_sweep": wave_cases,
         "flared_chine_comparison_lam_1p25": {
             "chine": 0.75,
-            "B_m": round(B_CHINE, 4),
+            "B_m": round(B_CHINE_EQ, 4),
             "mass_kg": round(hyd_ch["mass_kg"], 2),
             "R_calm_N": round(r_calm_ch, 3),
             "steps": steps_ch,
             "perf": perf_ch,
             "strip_theory_ref": stf_ch,
             "vof_cfd": metrics_ch,
+        },
+        "roll_decay_6dof": {
+            "dof_mask": DOF_ROLL_DECAY,
+            "initial_heel_deg": 10.0,
+            "steps": roll_steps,
+            "sim_time_s": round(roll_steps * DT, 2),
+            "wigley": {
+                "chine": 0.0,
+                "B_m": B_WIGLEY,
+                "GM_T_m": round(hyd_wig["GM_T_m"], 4),
+                "C44_Nm_per_rad": round(hyd_wig["C44_Nm_per_rad"], 2),
+                "I44_kgm2": round(hyd_wig["I44_kgm2"], 4),
+                "perf": perf_rd_wig,
+                "decay": rd_wig,
+            },
+            "flared_chine": {
+                "chine": 0.75,
+                "B_m": round(B_CHINE_EQ, 4),
+                "GM_T_m": round(hyd_ch["GM_T_m"], 4),
+                "C44_Nm_per_rad": round(hyd_ch["C44_Nm_per_rad"], 2),
+                "I44_kgm2": round(hyd_ch["I44_kgm2"], 4),
+                "perf": perf_rd_ch,
+                "decay": rd_ch,
+            },
+        },
+        "directional_6dof_sweep": {
+            "dof_mask": DOF_6DOF_ALL,
+            "lambda_over_L": 1.25,
+            "wave_amp_m": WAVE_AMP_6DOF,
+            "omega_moor_rad_s": OMEGA_MOOR_6DOF,
+            "basin_calm_R_N": round(r_basin_calm_fx, 3),
+            "cases": directional_6dof_cases,
+            "strip_theory_heading_curves": {
+                "beta_deg": heading_angles,
+                "fr020_surge_rao": [round(c["surge_rao"], 4) for c in stf6_heading_wigley_fr020],
+                "fr020_sway_rao": [round(c["sway_rao"], 4) for c in stf6_heading_wigley_fr020],
+                "fr020_heave_rao": [round(c["heave_rao"], 4) for c in stf6_heading_wigley_fr020],
+                "fr020_roll_rao": [round(c["roll_rao"], 4) for c in stf6_heading_wigley_fr020],
+                "fr020_pitch_rao": [round(c["pitch_rao"], 4) for c in stf6_heading_wigley_fr020],
+                "fr020_yaw_rao": [round(c["yaw_rao"], 4) for c in stf6_heading_wigley_fr020],
+                "fr000_roll_rao": [round(c["roll_rao"], 4) for c in stf6_heading_wigley_fr0],
+                "fr000_sway_rao": [round(c["sway_rao"], 4) for c in stf6_heading_wigley_fr0],
+                "fr000_heave_rao": [round(c["heave_rao"], 4) for c in stf6_heading_wigley_fr0],
+            },
         },
         "strip_theory_curves": {
             "lambda_over_L": fine_ratios,
@@ -1305,64 +2334,90 @@ def run_full_gpu_campaign(bins, cutcell_bench):
         },
         "featured_2d_slices": featured_slices,
         "campaign_totals": {
-            "total_runs": 8,
-            "total_fluid_steps": total_steps_sum,
-            "total_gpu_dispatches": total_steps_sum * DISPATCHES_PER_STEP,
-            "total_gpu_time_s": round(gpu_ms_sum / 1000.0, 3),
-            "mean_ms_per_step": round(gpu_ms_sum / total_steps_sum, 3),
-            "mean_mcups": round((N_CELLS * total_steps_sum) / (gpu_ms_sum * 1e3), 2),
-            "mean_mdups": round((N_CELLS * total_steps_sum * DISPATCHES_PER_STEP) / (gpu_ms_sum * 1e3), 2),
+            "total_runs": 15,
+            "head_tank_runs": 8,
+            "basin_6dof_runs": 7,
+            "head_tank_steps": head_steps,
+            "basin_6dof_steps": basin_steps,
+            "total_fluid_steps": total_steps_all,
+            "total_gpu_dispatches": total_steps_all * DISPATCHES_PER_STEP,
+            "head_gpu_time_s": round(head_gpu_ms / 1000.0, 3),
+            "basin_gpu_time_s": round(basin_gpu_ms / 1000.0, 3),
+            "total_gpu_time_s": round(total_gpu_ms_all / 1000.0, 3),
+            "head_mean_ms_per_step": round(head_gpu_ms / head_steps, 3),
+            "basin_mean_ms_per_step": round(basin_gpu_ms / basin_steps, 3),
+            "mean_ms_per_step": round(total_gpu_ms_all / total_steps_all, 3),
+            "mean_mcups": round(total_cell_updates / (total_gpu_ms_all * 1e3), 2),
+            "mean_mdups": round((total_cell_updates * DISPATCHES_PER_STEP) / (total_gpu_ms_all * 1e3), 2),
         },
     }
 
     out_json = os.path.join(SK_DIR, "seakeeping_results.json")
     with open(out_json, "w", encoding="utf-8") as f:
-        json.dump(results, f, indent=2)
-    print(f"\nSaved complete 3D seakeeping campaign results ({os.path.getsize(out_json):,} bytes) -> {out_json}")
+        json.dump(results, f, separators=(",", ":"))
+    print(f"\nSaved complete 3D 2-DOF + 6-DOF seakeeping campaign results ({os.path.getsize(out_json):,} bytes) -> {out_json}")
     print(
-        f"Campaign GPU Summary: {total_steps_sum:,} steps ({total_steps_sum * DISPATCHES_PER_STEP:,} 3D GPU dispatches across {N_CELLS:,} cells) "
-        f"in {gpu_ms_sum/1000.0:.2f} s pure Apple M1 GPU time ({gpu_ms_sum/total_steps_sum:.2f} ms/step, "
-        f"{results['campaign_totals']['mean_mdups']:.1f} MDUPS)!"
+        f"Campaign GPU Summary: {total_steps_all:,} steps ({total_steps_all * DISPATCHES_PER_STEP:,} 3D GPU dispatches; "
+        f"head102k {head_gpu_ms/head_steps:.2f} ms/step, basin164k {basin_gpu_ms/basin_steps:.2f} ms/step) "
+        f"in {total_gpu_ms_all/1000.0:.2f} s pure Apple M1 GPU time ({results['campaign_totals']['mean_mdups']:.1f} MDUPS)!"
     )
+
+
+def load_existing_bins():
+    out = {}
+    for key, grid in [("head", GRID_HEAD), ("basin", GRID_BASIN)]:
+        gdir = os.path.join(BUILD_DIR, grid["tag"])
+        out[key] = {
+            "grid": grid,
+            "pipe_metal_shader": os.path.join(gdir, "pipe", "pipeline.metal"),
+            "sk6_bench_c": os.path.join(gdir, "sk6", "bench_c"),
+            "fsi_c": os.path.join(gdir, "seakeeping_fsi_c"),
+            "fsi_metal": os.path.join(gdir, "seakeeping_fsi_metal"),
+        }
+    return out
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--compile-only", action="store_true", help="Compile binaries, run SDF vs Voxel benchmark & 10-step C99 smoke test")
-    ap.add_argument("--run-gpu", action="store_true", help="Run C99 vs Metal parity + full 8-run Apple Metal GPU wave-tank campaign")
+    ap.add_argument("--compile-only", action="store_true", help="Compile binaries, run 6-DOF SDF vs Voxel benchmark & 10-step C99 smoke test")
+    ap.add_argument("--run-gpu", action="store_true", help="Run 6-DOF C99 vs Metal parity + full 15-run Apple Metal GPU wave-tank & 6-DOF basin campaign")
     ap.add_argument("--skip-compile", action="store_true", help="Reuse existing compiled binaries in /tmp/lam_seakeeping_build")
     args = ap.parse_args()
 
-    if args.skip_compile and os.path.isfile(os.path.join(BUILD_DIR, "seakeeping_fsi_metal")):
-        bins = {
-            "pipe_metal_shader": os.path.join(BUILD_DIR, "pipe", "pipeline.metal"),
-            "sk6_bench_c": os.path.join(BUILD_DIR, "sk6", "bench_c"),
-            "fsi_c": os.path.join(BUILD_DIR, "seakeeping_fsi_c"),
-            "fsi_metal": os.path.join(BUILD_DIR, "seakeeping_fsi_metal"),
-        }
+    existing = load_existing_bins()
+    if args.skip_compile and all(os.path.isfile(v["fsi_metal"]) for v in existing.values()):
+        all_bins = existing
     else:
-        bins = compile_fsi_binaries()
-    print("\n=== Benchmarking Analytic SDF Smooth Cut-Cell vs. Binary Voxel Staircase on 102,400-Cell 3D Grid ===")
-    cutcell_bench = benchmark_sdf_cutcell_vs_voxel(bins["sk6_bench_c"])
-    print(f"  Exact Archimedes Buoyancy: {cutcell_bench['exact_buoyancy_N']:.2f} N | Exact C33: {cutcell_bench['exact_C33_N_per_m']:.1f} N/m")
+        all_bins = compile_all_fsi_binaries()
+
+    print("\n=== Benchmarking Analytic SE(3) SDF Smooth Cut-Cell vs. Binary Voxel 6-DOF Hydrostatics (102,400-Cell 3D Grid) ===")
+    cutcell_bench = benchmark_sdf_cutcell_vs_voxel(all_bins["head"]["sk6_bench_c"])
+    print(
+        f"  Exact Archimedes Buoyancy: {cutcell_bench['exact_buoyancy_N']:.2f} N | "
+        f"Exact C33: {cutcell_bench['exact_C33_N_per_m']:.1f} N/m | "
+        f"Exact C44: {cutcell_bench['exact_C44_Nm_per_rad']:.2f} N*m/rad | "
+        f"Exact C55: {cutcell_bench['exact_C55_Nm_per_rad']:.1f} N*m/rad"
+    )
     sc = cutcell_bench["sdf_cutcell"]
     bv = cutcell_bench["binary_voxel"]
     print(
         f"  Analytic SDF Cut-Cell: Fz = {sc['calm_buoyancy_N']:.2f} N ({sc['buoyancy_rel_err_pct']:+.2f}%), "
-        f"spurious Fx(3 deg) = {sc['spurious_fx_at_3deg_pitch_N']:+.4f} N, "
+        f"C44(5 deg roll) = {sc['roll_restoring_C44_Nm_per_rad']:.2f} N*m/rad, spurious Fy = {sc['spurious_fy_at_5deg_roll_N']:+.4f} N, "
+        f"spurious Fx(3 deg pitch) = {sc['spurious_fx_at_3deg_pitch_N']:+.4f} N, "
         f"sub-cell C33 in [{sc['C33_min_N_per_m']:.0f}, {sc['C33_max_N_per_m']:.0f}] N/m"
     )
     print(
         f"  Binary Voxel Staircase: Fz = {bv['calm_buoyancy_N']:.2f} N ({bv['buoyancy_rel_err_pct']:+.2f}%), "
-        f"spurious Fx(3 deg) = {bv['spurious_fx_at_3deg_pitch_N']:+.4f} N, "
+        f"C44(5 deg roll) = {bv['roll_restoring_C44_Nm_per_rad']:.2f} N*m/rad, spurious Fy = {bv['spurious_fy_at_5deg_roll_N']:+.4f} N, "
+        f"spurious Fx(3 deg pitch) = {bv['spurious_fx_at_3deg_pitch_N']:+.4f} N, "
         f"sub-cell C33 in [{bv['C33_min_N_per_m']:.0f}, {bv['C33_max_N_per_m']:.0f}] N/m"
     )
 
     if args.compile_only and not args.run_gpu:
-        print("\n=== Running 10-Step Coupled 2-DOF FSI C99 Smoke Test ===")
-        run_c_smoke_or_parity(bins, run_metal=False)
+        print("\n=== Running 10-Step Coupled Full 6-DOF Oblique-Wave FSI C99 Smoke Test ===")
+        run_c_smoke_or_parity(all_bins["basin"], run_metal=False)
     if args.run_gpu:
-        run_full_gpu_campaign(bins, cutcell_bench)
+        run_full_gpu_campaign(all_bins, cutcell_bench)
 
 
 if __name__ == "__main__":

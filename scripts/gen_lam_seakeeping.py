@@ -1,44 +1,43 @@
 #!/usr/bin/env python3
 """
-64-bit Reference Oracle & Test/Fixture Generator for `lam_seakeeping/seakeeping.lam`:
-3D Two-Phase Free-Surface Seakeeping Solver (2-Pass Zalesak-MULES + 3D CICSAM VOF +
-Analytic 3D Wigley/Chine Hull SDF Smooth Cut-Cell Apertures + Implicit Brinkman FSI +
-Dual-Zone Stokes Wave-Maker / Absorbing Beach + Gauss-Green Heave/Pitch Force & Moment Reducer).
+64-bit Reference Oracle & Deterministic 3D Test/Fixture Generator for `lam_seakeeping/seakeeping.lam`:
+3D 6-DOF Two-Phase Free-Surface Seakeeping Solver (2-Pass Zalesak-MULES + 3D CICSAM VOF +
+Analytic 3D SE(3) Quaternion Wigley/Chine Hull SDF Smooth Cut-Cell Apertures + Implicit Brinkman 6-DOF FSI +
+Directional Oblique 2nd-Order Stokes Wave-Maker / Absorbing Beach + 8-Scalar 6-Wrench Gauss-Green Reducer).
 
 8 Entrypoints:
-  0.  `@sk0_sdf_hull`         — Analytic 3D rotated/translated Wigley/chine hull SDF -> smooth C1 cut-cell `chi`
+  0.  `@sk0_sdf_hull`         — Analytic 3D SE(3) quaternion-rotated Wigley/chine hull SDF -> smooth C1 cut-cell `chi`
   1a. `@sk1a_cicsam_limiters` — Cut-cell aperture-weighted 3D CICSAM/TVD face fluxes & Zalesak (R+, R-) limiters
-  1b. `@sk1b_cicsam_advance`  — Symmetric Zalesak VOF update + upstream Stokes wave-maker / downstream beach BCs
-  2.  `@sk2_mom_sa_predict`   — Cut-cell 3D momentum + Egorov-damped SA turbulence + implicit Brinkman moving-hull BC
-  3.  `@sk3_prgh_rhs_init`    — Moving-hull piston + fluid divergence RHS (`a_f u_fluid + (1-a_f) u_body`)
+  1b. `@sk1b_cicsam_advance`  — Symmetric Zalesak VOF update + directional oblique Stokes wave-maker / beach BCs
+  2.  `@sk2_mom_sa_predict`   — Cut-cell 3D momentum + Egorov-damped SA turbulence + implicit Brinkman 6-DOF hull BC
+  3.  `@sk3_prgh_rhs_init`    — 3D 6-DOF moving-hull piston + fluid divergence RHS (`a_f u_fluid + (1-a_f) u_body`)
   4.  `@sk4_prgh_poisson`     — Aperture-weighted 833:1 variable-density Heavy-Ball elliptic Pressure-Poisson sweep
-  5.  `@sk5_vel_correct`      — Balanced-force cut-cell velocity projection + Brinkman & Stokes wave-maker BCs
-  6.  `@sk6_forces_moments`   — Wet-reconstructed Gauss-Green SDF normal integration -> (vol, ke, Fx, Fz, My, Fz_buoy)
+  5.  `@sk5_vel_correct`      — Balanced-force cut-cell velocity projection + Brinkman & directional Stokes BCs
+  6.  `@sk6_forces_moments`   — Wet-reconstructed Gauss-Green 6-wrench integration -> ((vol, ke), ((Fx, Fy, Fz), (Mx, My, Mz)))
 
 Cell Layout (13 floats):
   Cell = ( ((alpha, nu_t), (chi, bc)), ( (x, (y, z)), ((u, (v, w)), (p_rgh, (p_prev, rhs))) ) )
 
-Cfg Layout (23 floats):
-  Cfg = ( (Sim6, Wave5), Hull12 )
+Cfg Layout (31 floats):
+  Cfg = ( (Sim6, Wave6), Hull19 )
     Sim6   = ( (dt, dx), ( (u_inf, c_alpha), (omega_j, beta_hb) ) )
-    Wave5  = ( ( (wave_amp, wave_k), (wave_omega0, wave_phase) ), water_depth_h )
-    Hull12 = ( ( (L_hull, B_hull), (T_draft, F_deck) ),
-               ( (chine_blend, eps_sdf),
-                 ( ((x_cg, z_cg), theta), ((vx_cg, vz_cg), q_pitch) ) ) )
+    Wave6  = ( ( (wave_amp, (wave_kx, wave_ky)), (wave_omega0, wave_phase) ), water_depth_h )
+    Hull19 = ( ( ((L_hull, B_hull), (T_draft, F_deck)), (chine_blend, eps_sdf) ),
+               ( ((x_cg, (y_cg, z_cg)), ((qw, qx), (qy, qz))),
+                 ((vx_cg, (vy_cg, vz_cg)), (wx, (wy, wz))) ) )
 """
 import json
 import math
 import os
 import random
-import struct
+import sys
 
 RHO_A = 1.2
-DRHO = 998.8       # RHO_W = 1000.0 (833.33:1 water/air density ratio)
+DRHO = 998.8
 RHO_W = 1000.0
 MU_A = 1.8e-5
-DMU = 9.82e-4      # MU_W = 1.0e-3
+DMU = 9.82e-4
 GRAV = 9.81
-BRINKMAN_LAM = 40.0
 
 
 def jint(n):
@@ -54,32 +53,52 @@ def j_dims(dims):
     return jpair(jint(nx), jpair(jint(ny), jint(nz)))
 
 
+def euler_zyx_to_quat(roll, pitch, yaw):
+    cr, sr = math.cos(0.5 * roll), math.sin(0.5 * roll)
+    cp, sp = math.cos(0.5 * pitch), math.sin(0.5 * pitch)
+    cy, sy = math.cos(0.5 * yaw), math.sin(0.5 * yaw)
+    qw = cr * cp * cy + sr * sp * sy
+    qx = sr * cp * cy - cr * sp * sy
+    qy = cr * sp * cy + sr * cp * sy
+    qz = cr * cp * sy - sr * sp * cy
+    n = math.sqrt(qw * qw + qx * qx + qy * qy + qz * qz)
+    return (qw / n, qx / n, qy / n, qz / n)
+
+
+def quat_to_rot_transpose(qw, qx, qy, qz):
+    xx, yy, zz = qx * qx, qy * qy, qz * qz
+    xy, xz, yz = qx * qy, qx * qz, qy * qz
+    wx, wy, wz = qw * qx, qw * qy, qw * qz
+    r1 = (1.0 - 2.0 * (yy + zz), 2.0 * (xy + wz), 2.0 * (xz - wy))
+    r2 = (2.0 * (xy - wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz + wx))
+    r3 = (2.0 * (xz + wy), 2.0 * (yz - wx), 1.0 - 2.0 * (xx + yy))
+    return (r1, r2, r3)
+
+
 def j_cfg(cfg):
     (
         dt, dx, u_inf, c_alpha, omega_j, beta_hb,
-        w_amp, w_k, w_om0, w_phase, w_h,
+        w_amp, w_kx, w_ky, w_om0, w_phase, w_h,
         L_h, B_h, T_h, F_h, chine, eps_sdf,
-        x_cg, z_cg, theta, vx_cg, vz_cg, q_pitch,
+        x_cg, y_cg, z_cg, qw, qx, qy, qz,
+        vx_cg, vy_cg, vz_cg, wx, wy, wz,
     ) = [float(v) for v in cfg]
-    sim6 = jpair(
-        jpair(dt, dx),
-        jpair(jpair(u_inf, c_alpha), jpair(omega_j, beta_hb)),
-    )
-    wave5 = jpair(
-        jpair(jpair(w_amp, w_k), jpair(w_om0, w_phase)),
+    sim6 = jpair(jpair(dt, dx), jpair(jpair(u_inf, c_alpha), jpair(omega_j, beta_hb)))
+    wave6 = jpair(
+        jpair(jpair(w_amp, jpair(w_kx, w_ky)), jpair(w_om0, w_phase)),
         w_h,
     )
-    hull12 = jpair(
-        jpair(jpair(L_h, B_h), jpair(T_h, F_h)),
-        jpair(
-            jpair(chine, eps_sdf),
-            jpair(
-                jpair(jpair(x_cg, z_cg), theta),
-                jpair(jpair(vx_cg, vz_cg), q_pitch),
-            ),
-        ),
+    geom6 = jpair(jpair(jpair(L_h, B_h), jpair(T_h, F_h)), jpair(chine, eps_sdf))
+    pose7 = jpair(
+        jpair(x_cg, jpair(y_cg, z_cg)),
+        jpair(jpair(qw, qx), jpair(qy, qz)),
     )
-    return jpair(jpair(sim6, wave5), hull12)
+    vel6 = jpair(
+        jpair(vx_cg, jpair(vy_cg, vz_cg)),
+        jpair(wx, jpair(wy, wz)),
+    )
+    hull19 = jpair(geom6, jpair(pose7, vel6))
+    return jpair(jpair(sim6, wave6), hull19)
 
 
 def j_cell(c):
@@ -89,20 +108,6 @@ def j_cell(c):
     dyn6 = jpair(jpair(u, jpair(v, w)), jpair(p_rgh, jpair(p_prev, rhs)))
     return jpair(meta4, jpair(pos3, dyn6))
 
-
-def pack_input_binary(path, cells_flat_13, dims, cfg23):
-    """Writes binary float32 input buffer matching Laminate's FlattenValue((StateGrid, Dims, Cfg))."""
-    nx, ny, nz = dims
-    tail = [float(nx), float(ny), float(nz)] + [float(v) for v in cfg23]
-    with open(path, "wb") as f:
-        f.write(struct.pack(f"<{len(cells_flat_13)}f", *cells_flat_13))
-        f.write(struct.pack(f"<{len(tail)}f", *tail))
-    return len(cells_flat_13) + len(tail)
-
-
-# =============================================================================
-# Helper Primitives (Exact 1-to-1 Match With seakeeping.lam)
-# =============================================================================
 
 def clamp_py(x, lo, hi):
     return min(max(x, lo), hi)
@@ -145,21 +150,15 @@ def sp_out_of(bc):
 
 
 def face_open_vof(c_l, c_r):
-    fl = is_fluid_dom_of(c_l[3]) * is_fluid_dom_of(c_r[3])
-    ap = clamp_py(1.0 - 0.5 * (c_l[2] + c_r[2]), 0.0, 1.0)
-    return fl * ap
+    return is_fluid_dom_of(c_l[3]) * is_fluid_dom_of(c_r[3]) * clamp_py(1.0 - 0.5 * (c_l[2] + c_r[2]), 0.0, 1.0)
 
 
 def face_open_p(c_l, c_r):
-    nw = not_wall_of(c_l[3]) * not_wall_of(c_r[3])
-    ap = clamp_py(1.0 - 0.5 * (c_l[2] + c_r[2]), 0.0, 1.0)
-    return nw * ap
+    return not_wall_of(c_l[3]) * not_wall_of(c_r[3]) * clamp_py(1.0 - 0.5 * (c_l[2] + c_r[2]), 0.0, 1.0)
 
 
 def face_hull_ap(c_l, c_r):
-    nw = not_wall_of(c_l[3]) * not_wall_of(c_r[3])
-    ap = clamp_py(1.0 - 0.5 * (c_l[2] + c_r[2]), 0.0, 1.0)
-    return nw * (1.0 - ap)
+    return not_wall_of(c_l[3]) * not_wall_of(c_r[3]) * (1.0 - clamp_py(1.0 - 0.5 * (c_l[2] + c_r[2]), 0.0, 1.0))
 
 
 def shift3d_grid(grid, dims, delta):
@@ -176,68 +175,66 @@ def shift3d_grid(grid, dims, delta):
     return out
 
 
-def hull_body_vel_py(x, z, cfg):
-    x_cg, z_cg, _, vx_cg, vz_cg, q_pitch = cfg[17:23]
+def hull_body_vel_py(x, y, z, cfg):
+    x_cg, y_cg, z_cg = cfg[18], cfg[19], cfg[20]
+    vx_cg, vy_cg, vz_cg, wx, wy, wz = cfg[25:31]
     dx_r = x - x_cg
+    dy_r = y - y_cg
     dz_r = z - z_cg
-    return (vx_cg + q_pitch * dz_r, 0.0, vz_cg - q_pitch * dx_r)
+    return (
+        vx_cg + (wy * dz_r - wz * dy_r),
+        vy_cg + (wz * dx_r - wx * dz_r),
+        vz_cg + (wx * dy_r - wy * dx_r),
+    )
 
 
 def hull_sdf_chi_py(x, y, z, cfg):
-    L_h, B_h, T_h, F_h, chine, eps_sdf, x_cg, z_cg, theta = cfg[11:20]
-    dx_r = x - x_cg
-    dz_r = z - z_cg
-    ct = math.cos(theta)
-    st = math.sin(theta)
-    xb = dx_r * ct - dz_r * st
-    yb = y
-    zb = dx_r * st + dz_r * ct
+    L_h, B_h, T_h, F_h, chine, eps_sdf = cfg[12:18]
+    x_cg, y_cg, z_cg = cfg[18], cfg[19], cfg[20]
+    qw, qx, qy, qz = cfg[21:25]
+    r1, r2, r3 = quat_to_rot_transpose(qw, qx, qy, qz)
+    dx_r, dy_r, dz_r = x - x_cg, y - y_cg, z - z_cg
+    xb = r1[0] * dx_r + r1[1] * dy_r + r1[2] * dz_r
+    yb = r2[0] * dx_r + r2[1] * dy_r + r2[2] * dz_r
+    zb = r3[0] * dx_r + r3[1] * dy_r + r3[2] * dz_r
 
     half_L = 0.5 * L_h
     hx = clamp_py(xb, -half_L, half_L)
     hz = clamp_py(zb, -T_h, F_h)
     dx_box = abs(xb) - half_L
     dz_box = max(-T_h - zb, zb - F_h)
-
     xi = (2.0 * hx) / L_h
     fx = max(0.0, 1.0 - xi * xi)
     dfx_dx = -(4.0 / L_h) * xi
-
     s = max(0.0, -hz / T_h)
     omc = 1.0 - chine
     fz = omc * (1.0 - s * s) + chine * (1.0 - s)
     w_sub = clamp_py(0.5 - zb / (0.5 * T_h), 0.0, 1.0)
     dfz_dz = w_sub * ((omc * (2.0 * s) + chine) / T_h)
-
     half_B = 0.5 * B_h
     yh = half_B * fx * fz
     hy_x = half_B * dfx_dx * fz
     hy_z = half_B * fx * dfz_dz
     d_skin = (abs(yb) - yh) / math.sqrt(1.0 + hy_x * hy_x + hy_z * hy_z)
-
     out_sq = max(d_skin, 0.0) ** 2 + max(dx_box, 0.0) ** 2 + max(dz_box, 0.0) ** 2
     in_neg = min(max(d_skin, max(dx_box, dz_box)), 0.0)
-    phi = math.sqrt(out_sq + 1e-24) - 1e-12 + in_neg
-    # Note: let us use exact `sqrt(out_sq)` (in Laminate `sqrt(0.0) == 0.0`!):
     phi = math.sqrt(out_sq) + in_neg
-
     sig = clamp_py(0.5 - phi / (2.0 * eps_sdf), 0.0, 1.0)
     return sig * sig * (3.0 - 2.0 * sig)
 
 
-def stokes_wave_py(x, z, cfg):
-    """Returns (alpha_wave, alpha_calm, u_wave, w_wave, prgh_wave) at (x, z)."""
+def stokes_wave_py(x, y, z, cfg):
     _, dx, u_inf = cfg[0], cfg[1], cfg[2]
-    w_amp, w_k, w_om0, w_phase, w_h = cfg[6:11]
-    psi = w_k * x - w_phase
+    w_amp, w_kx, w_ky, w_om0, w_phase, w_h = cfg[6:12]
+    w_k = math.sqrt(w_kx * w_kx + w_ky * w_ky)
+    k_safe = max(w_k, 1e-6)
+    psi = w_kx * x + w_ky * y - w_phase
     cp = math.cos(psi)
     sp = math.sin(psi)
     c2p = 2.0 * cp * cp - 1.0
     eta = w_amp * cp + 0.5 * w_k * (w_amp * w_amp) * c2p
-
     a_wave = clamp_py(0.5 + (eta - z) / dx, 0.0, 1.0)
     a_calm = clamp_py(0.5 - z / dx, 0.0, 1.0)
-
     zw = min(z - eta, 0.0)
     sz = clamp_py(zw + w_h, 0.0, w_h)
     kh_safe = max(w_k * w_h, 0.05)
@@ -246,28 +243,35 @@ def stokes_wave_py(x, z, cfg):
     e0 = math.exp(-2.0 * kh_safe)
     denom_s = max(1.0 - e0, 1e-6)
     denom_c = 1.0 + e0
-
     ch_over_sh = (ep + em) / denom_s
     sh_over_sh = (ep - em) / denom_s
     ch_over_ch = (ep + em) / denom_c
-
-    u_wave = u_inf + w_amp * w_om0 * ch_over_sh * cp
+    u_orb = w_amp * w_om0 * ch_over_sh * cp
+    u_wave = u_inf + u_orb * (w_kx / k_safe)
+    v_wave = u_orb * (w_ky / k_safe)
     w_wave = w_amp * w_om0 * sh_over_sh * sp
     prgh_wave = RHO_W * GRAV * eta * ch_over_ch * a_wave
-    return a_wave, a_calm, u_wave, w_wave, prgh_wave
+    return a_wave, a_calm, (u_wave, v_wave, w_wave), prgh_wave
 
 
-# =============================================================================
-# 8 Exact Stage Oracles
-# =============================================================================
-
-def oracle_sk0_sdf_hull(grid, dims, cfg):
-    out = []
-    for c in grid:
-        alpha, nu_t, _, bc, x, y, z, u, v, w, p_rgh, p_prev, rhs = c
-        chi_new = hull_sdf_chi_py(x, y, z, cfg) * is_fluid_dom_of(bc)
-        out.append((alpha, nu_t, chi_new, bc, x, y, z, u, v, w, p_rgh, p_prev, rhs))
-    return out
+def apply_vel_bc_py(vel, chi, bc, x, y, z, cz_m_vel, cfg):
+    u_inf = cfg[2]
+    ub = hull_body_vel_py(x, y, z, cfg)
+    _, _, vel_wave, _ = stokes_wave_py(x, y, z, cfg)
+    vel_calm = (u_inf, 0.0, 0.0)
+    chi_in = max(0.0, 2.0 * chi - 1.0)
+    b_wt = 25.0 * chi_in * chi_in
+    w_in = sp_in_of(bc)
+    w_out = sp_out_of(bc)
+    fl = is_fluid_dom_of(bc)
+    atm = is_atm_of(bc)
+    res = []
+    for k in range(3):
+        v1 = (vel[k] + b_wt * ub[k]) / (1.0 + b_wt)
+        v2 = lerp_py(v1, vel_wave[k], w_in)
+        v3 = lerp_py(v2, vel_calm[k], w_out)
+        res.append(v3 * fl + cz_m_vel[k] * atm)
+    return res[0], res[1], res[2]
 
 
 def compute_sk_gsq_grid(grid, dims):
@@ -279,12 +283,9 @@ def compute_sk_gsq_grid(grid, dims):
         a_c = c[0]
         s = 0.0
         for ax in range(3):
-            cm = nm[ax][i]
-            cp = np_[ax][i]
-            wm = face_open_vof(cm, c)
-            wp = face_open_vof(c, cp)
-            am = lerp_py(a_c, cm[0], wm)
-            ap = lerp_py(a_c, cp[0], wp)
+            cm, cp = nm[ax][i], np_[ax][i]
+            am = lerp_py(a_c, cm[0], face_open_vof(cm, c))
+            ap = lerp_py(a_c, cp[0], face_open_vof(c, cp))
             da = 0.5 * (ap - am)
             s += da * da
         gsq.append(s)
@@ -296,54 +297,51 @@ def sk_cicsam_east_fluxes_py(c_ll, gsq_l, c_l, c_r, gsq_r, c_rr, axis_idx, dt, d
     a_r, _, _, _, _, _, z_r, u_r, v_r, w_r, p_r, _, _ = c_r
     vel_l = (u_l, v_l, w_l)[axis_idx]
     vel_r = (u_r, v_r, w_r)[axis_idx]
-
-    w_ll = face_open_vof(c_ll, c_l)
-    w_rr = face_open_vof(c_r, c_rr)
-    a_ll = lerp_py(a_l, c_ll[0], w_ll)
-    a_rr = lerp_py(a_r, c_rr[0], w_rr)
-
+    a_ll = lerp_py(a_l, c_ll[0], face_open_vof(c_ll, c_l))
+    a_rr = lerp_py(a_r, c_rr[0], face_open_vof(c_r, c_rr))
     open_vof = face_open_vof(c_l, c_r)
     lam = (0.5 * dt) / dx
-
-    rho_l = rho_of(a_l)
-    rho_r = rho_of(a_r)
+    rho_l, rho_r = rho_of(a_l), rho_of(a_r)
     beta_f = 2.0 / (rho_l + rho_r)
     gz_f = 0.5 * (gz_of(z_l) + gz_of(z_r))
     dp_bf = (p_r - p_l) - gz_f * (rho_r - rho_l)
     phi_raw = (0.5 * (vel_l + vel_r) - (2.0 * lam) * beta_f * dp_bf) * open_vof
     phi_lam = clamp_py(lam * phi_raw, -0.165, 0.165) * open_vof
-
     pos = phi_lam >= 0.0
     donor = a_l if pos else a_r
     accep = a_r if pos else a_l
     uprev = a_ll if pos else a_rr
-
     f_upw = phi_lam * donor
     c = min(abs(phi_lam), 1.0)
     omc = 1.0 - c
     p_c = c * omc
-
     d_up = donor - uprev
     d_dn = accep - donor
     da_lr = a_r - a_l
     da_sq = da_lr * da_lr
     g3d_sq = max(da_sq, 0.5 * (gsq_l + gsq_r))
     gamma_f = min(1.0, (1.5 * da_sq) / (g3d_sq + 1e-8))
-
     s_up = 1.0 if d_up >= 0.0 else -1.0
     s_ph = 1.0 if pos else -1.0
     sigma = s_ph * s_up
     u = s_up * d_up
     d = max(0.0, s_up * d_dn)
-
     mag_vl = (p_c * u * d) / (u + d + 1e-6)
     c_hi = min(c * d, omc * u)
     c_uq = min(c_hi, p_c * (u + 3.0 * d) * 0.125)
     mag_cic = lerp_py(c_uq, c_hi, gamma_f)
-
     w_cic = clamp_py(c_alpha, 0.0, 1.0)
     a_anti = sigma * lerp_py(mag_vl, mag_cic, w_cic)
     return f_upw, a_anti
+
+
+def oracle_sk0_sdf_hull(grid, dims, cfg):
+    out = []
+    for c in grid:
+        alpha, nu_t, _, bc, x, y, z, u, v, w, p_rgh, p_prev, rhs = c
+        chi_new = hull_sdf_chi_py(x, y, z, cfg) * is_fluid_dom_of(bc)
+        out.append((alpha, nu_t, chi_new, bc, x, y, z, u, v, w, p_rgh, p_prev, rhs))
+    return out
 
 
 def oracle_sk1a_cicsam_limiters(grid, dims, cfg):
@@ -353,30 +351,27 @@ def oracle_sk1a_cicsam_limiters(grid, dims, cfg):
     nbr_p1 = [shift3d_grid(grid, dims, d) for d in axes]
     nbr_m2 = [shift3d_grid(grid, dims, (-2 * d[0], -2 * d[1], -2 * d[2])) for d in axes]
     nbr_p2 = [shift3d_grid(grid, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
-
     gsq = compute_sk_gsq_grid(grid, dims)
     gsq_m1 = [shift3d_grid(gsq, dims, (-d[0], -d[1], -d[2])) for d in axes]
     gsq_p1 = [shift3d_grid(gsq, dims, d) for d in axes]
-
     out = []
     for idx, c in enumerate(grid):
         alpha, nu_t, chi, bc, x, y, z, u, v, w, p_rgh, _, _ = c
-        div_upw = 0.0
-        p_in = 0.0
-        p_out = 0.0
+        div_upw = p_in = p_out = 0.0
         for ax in range(3):
-            cm1, cp1 = nbr_m1[ax][idx], nbr_p1[ax][idx]
-            cm2, cp2 = nbr_m2[ax][idx], nbr_p2[ax][idx]
-            ue, ae = sk_cicsam_east_fluxes_py(cm1, gsq[idx], c, cp1, gsq_p1[ax][idx], cp2, ax, dt, dx, c_alpha)
-            uw, aw = sk_cicsam_east_fluxes_py(cm2, gsq_m1[ax][idx], cm1, c, gsq[idx], cp1, ax, dt, dx, c_alpha)
-            div_upw += (ue - uw)
-            p_in += max(-ae, 0.0) + max(aw, 0.0)
-            p_out += max(ae, 0.0) + max(-aw, 0.0)
-
-        a_low = alpha - div_upw
-        r_plus = min(1.0, max(0.0, 1.0 - a_low) / (p_in + 1e-12))
-        r_minus = min(1.0, max(0.0, a_low) / (p_out + 1e-12))
-        out.append((alpha, nu_t, chi, bc, x, y, z, u, v, w, p_rgh, r_plus, r_minus))
+            fe_u, fe_a = sk_cicsam_east_fluxes_py(
+                nbr_m1[ax][idx], gsq[idx], c, nbr_p1[ax][idx], gsq_p1[ax][idx], nbr_p2[ax][idx], ax, dt, dx, c_alpha
+            )
+            fw_u, fw_a = sk_cicsam_east_fluxes_py(
+                nbr_m2[ax][idx], gsq_m1[ax][idx], nbr_m1[ax][idx], c, gsq[idx], nbr_p1[ax][idx], ax, dt, dx, c_alpha
+            )
+            div_upw += (fe_u - fw_u)
+            p_in += max(0.0, -fe_a) + max(0.0, fw_a)
+            p_out += max(0.0, fe_a) + max(0.0, -fw_a)
+        a_upw = alpha - div_upw
+        r_pos = min(1.0, max(0.0, 1.0 - a_upw) / (p_in + 1e-12))
+        r_neg = min(1.0, max(0.0, a_upw) / (p_out + 1e-12))
+        out.append((alpha, nu_t, chi, bc, x, y, z, u, v, w, p_rgh, r_pos, r_neg))
     return out
 
 
@@ -387,67 +382,42 @@ def oracle_sk1b_cicsam_advance(grid, dims, cfg):
     nbr_p1 = [shift3d_grid(grid, dims, d) for d in axes]
     nbr_m2 = [shift3d_grid(grid, dims, (-2 * d[0], -2 * d[1], -2 * d[2])) for d in axes]
     nbr_p2 = [shift3d_grid(grid, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
-
     gsq = compute_sk_gsq_grid(grid, dims)
     gsq_m1 = [shift3d_grid(gsq, dims, (-d[0], -d[1], -d[2])) for d in axes]
     gsq_p1 = [shift3d_grid(gsq, dims, d) for d in axes]
-
     out = []
     for idx, c in enumerate(grid):
-        alpha, nu_t, chi, bc, x, y, z, u, v, w, p_rgh, rp_c, rm_c = c
+        alpha, nu_t, chi, bc, x, y, z, u, v, w, p_rgh, r_pos, r_neg = c
         div_tot = 0.0
-        w0_c = is_fluid_dom_of(bc) * (1.0 - chi + 1e-4)
-        a_wet_num = w0_c * alpha
-        a_wet_den = w0_c + 1e-6
         for ax in range(3):
-            cm1, cp1 = nbr_m1[ax][idx], nbr_p1[ax][idx]
-            cm2, cp2 = nbr_m2[ax][idx], nbr_p2[ax][idx]
-            ue, ae = sk_cicsam_east_fluxes_py(cm1, gsq[idx], c, cp1, gsq_p1[ax][idx], cp2, ax, dt, dx, c_alpha)
-            uw, aw = sk_cicsam_east_fluxes_py(cm2, gsq_m1[ax][idx], cm1, c, gsq[idx], cp1, ax, dt, dx, c_alpha)
-            lam_e = min(rm_c, cp1[11]) if ae >= 0.0 else min(cp1[12], rp_c)
-            lam_w = min(cm1[12], rp_c) if aw >= 0.0 else min(rm_c, cm1[11])
-            div_tot += (ue + lam_e * ae) - (uw + lam_w * aw)
-            wm = is_fluid_dom_of(cm1[3]) * (1.0 - cm1[2] + 1e-4)
-            wp = is_fluid_dom_of(cp1[3]) * (1.0 - cp1[2] + 1e-4)
-            a_wet_num += wm * cm1[0] + wp * cp1[0]
-            a_wet_den += wm + wp
-
+            cp, cm = nbr_p1[ax][idx], nbr_m1[ax][idx]
+            fe_u, fe_a = sk_cicsam_east_fluxes_py(
+                cm, gsq[idx], c, cp, gsq_p1[ax][idx], nbr_p2[ax][idx], ax, dt, dx, c_alpha
+            )
+            lam_e = min(r_neg, cp[11]) if fe_a >= 0.0 else min(cp[12], r_pos)
+            fw_u, fw_a = sk_cicsam_east_fluxes_py(
+                nbr_m2[ax][idx], gsq_m1[ax][idx], cm, c, gsq[idx], cp, ax, dt, dx, c_alpha
+            )
+            lam_w = min(cm[12], r_pos) if fw_a >= 0.0 else min(r_neg, cm[11])
+            div_tot += (fe_u + lam_e * fe_a) - (fw_u + lam_w * fw_a)
         a_adv = clamp_py(alpha - div_tot, 0.0, 1.0)
-        # Smooth ghost extension into hull interior so moving cut-cells inherit surrounding pore-fluid phase:
-        a_ext = lerp_py(a_adv, a_wet_num / a_wet_den, chi * chi)
-
-        a_wave, a_calm, _, _, _ = stokes_wave_py(x, z, cfg)
-        w_in = sp_in_of(bc)
-        w_out = sp_out_of(bc)
-        a_sp1 = lerp_py(a_ext, a_wave, w_in)
-        a_sp2 = lerp_py(a_sp1, a_calm, w_out)
+        w0 = is_fluid_dom_of(bc) * (1.0 - chi + 1e-4)
+        ws = w0 + 1e-6
+        wa = w0 * alpha
+        for ax in range(3):
+            cm, cp = nbr_m1[ax][idx], nbr_p1[ax][idx]
+            wm = is_fluid_dom_of(cm[3]) * (1.0 - cm[2] + 1e-4)
+            wp = is_fluid_dom_of(cp[3]) * (1.0 - cp[2] + 1e-4)
+            ws += wm + wp
+            wa += wm * cm[0] + wp * cp[0]
+        a_wet_ext = wa / ws
+        a_ext = lerp_py(a_adv, a_wet_ext, chi * chi)
+        a_wave, a_calm, _, _ = stokes_wave_py(x, y, z, cfg)
+        a_sp1 = lerp_py(a_ext, a_wave, sp_in_of(bc))
+        a_sp2 = lerp_py(a_sp1, a_calm, sp_out_of(bc))
         a_new = clamp_py(a_sp2, 0.0, 1.0) * is_fluid_dom_of(bc)
-        out.append((a_new, nu_t, chi, bc, x, y, z, u, v, w, p_rgh, rp_c, rm_c))
+        out.append((a_new, nu_t, chi, bc, x, y, z, u, v, w, p_rgh, r_pos, r_neg))
     return out
-
-
-def apply_vel_bc_py(vel_raw, chi, bc, x, z, cz_m_vel, cfg):
-    u_inf = cfg[2]
-    fl = is_fluid_dom_of(bc)
-    atm = is_atm_of(bc)
-    w_in = sp_in_of(bc)
-    w_out = sp_out_of(bc)
-    _, _, u_wave, w_wave, _ = stokes_wave_py(x, z, cfg)
-    ub = hull_body_vel_py(x, z, cfg)
-
-    wave_tgt = (u_wave, 0.0, w_wave)
-    calm_tgt = (u_inf, 0.0, 0.0)
-    b_sub = max(0.0, 2.0 * chi - 1.0)
-    b_wt = 25.0 * b_sub * b_sub
-
-    res = []
-    for i in range(3):
-        # Implicit Brinkman enforcement toward moving hull rigid-body velocity:
-        q_brink = (vel_raw[i] + b_wt * ub[i]) / (1.0 + b_wt)
-        q_in = lerp_py(q_brink, wave_tgt[i], w_in)
-        q_out = lerp_py(q_in, calm_tgt[i], w_out)
-        res.append(fl * q_out + atm * cz_m_vel[i])
-    return res[0], res[1], res[2]
 
 
 def oracle_sk2_mom_sa_predict(grid, dims, cfg):
@@ -455,26 +425,18 @@ def oracle_sk2_mom_sa_predict(grid, dims, cfg):
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
     nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
-
-    inv_dx = 1.0 / dx
-    inv_2dx = 0.5 / dx
-    inv_dx2 = 1.0 / (dx * dx)
-
+    inv_dx, inv_2dx, inv_dx2 = 1.0 / dx, 0.5 / dx, 1.0 / (dx * dx)
     out = []
     for idx, c in enumerate(grid):
         alpha, nu_t, chi, bc, x, y, z, u, v, w, p_rgh, p_prev, rhs = c
         fl = is_fluid_dom_of(bc) * (1.0 - chi)
         rho_c = rho_of(alpha)
         vel_c = (u, v, w)
-
         cm = [nbr_m[ax][idx] for ax in range(3)]
         cp = [nbr_p[ax][idx] for ax in range(3)]
         op_m = [face_open_p(cm[ax], c) for ax in range(3)]
         op_p = [face_open_p(c, cp[ax]) for ax in range(3)]
-
-        grad_a_sq = 0.0
-        lap_nu = 0.0
-        adv_nu = 0.0
+        grad_a_sq = lap_nu = adv_nu = 0.0
         du_d = []
         for ax in range(3):
             da = (cp[ax][0] - cm[ax][0]) * inv_2dx
@@ -485,64 +447,43 @@ def oracle_sk2_mom_sa_predict(grid, dims, cfg):
             va = vel_c[ax]
             dnu_upw = (nu_t - nm_nu) if va >= 0.0 else (np_nu - nu_t)
             adv_nu += va * dnu_upw * inv_dx
-
             vm_vec = (cm[ax][7], cm[ax][8], cm[ax][9])
             vp_vec = (cp[ax][7], cp[ax][8], cp[ax][9])
-            g_vec = tuple(
-                (lerp_py(vel_c[ci], vp_vec[ci], op_p[ax]) - lerp_py(vel_c[ci], vm_vec[ci], op_m[ax])) * inv_2dx
-                for ci in range(3)
+            du_d.append(
+                tuple((lerp_py(vel_c[ci], vp_vec[ci], op_p[ax]) - lerp_py(vel_c[ci], vm_vec[ci], op_m[ax])) * inv_2dx for ci in range(3))
             )
-            du_d.append(g_vec)
-
         dudx, dvdx, dwdx = du_d[0]
         dudy, dvdy, dwdy = du_d[1]
         dudz, dvdz, dwdz = du_d[2]
-        s2 = (
-            2.0 * (dudx * dudx + dvdy * dvdy + dwdz * dwdz)
-            + (dudy + dvdx) ** 2
-            + (dudz + dwdx) ** 2
-            + (dvdz + dwdy) ** 2
-        )
+        s2 = 2.0 * (dudx * dudx + dvdy * dvdy + dwdz * dwdz) + (dudy + dvdx) ** 2 + (dudz + dwdx) ** 2 + (dvdz + dwdy) ** 2
         s_mag = math.sqrt(s2 + 1e-12)
         fs_damp = 1.0 / (1.0 + 0.5 * (dx * dx) * grad_a_sq)
-
         nu_mol = mu_of(alpha) / rho_c
         nu_dest = 0.0625 * (nu_t * nu_t) * inv_dx2
-        nu_raw = nu_t + dt * (
-            0.1355 * s_mag * nu_t * fs_damp
-            + 1.5 * (nu_mol + nu_t) * lap_nu
-            - adv_nu
-            - nu_dest
-        )
+        nu_raw = nu_t + dt * (0.1355 * s_mag * nu_t * fs_damp + 1.5 * (nu_mol + nu_t) * lap_nu - adv_nu - nu_dest)
         sgs_floor = max(1e-6, (0.16 * dx) ** 2 * s_mag * fs_damp)
         nu_new = clamp_py(nu_raw, sgs_floor, 0.05 * dx) * fl
-
         mu_c = mu_of(alpha) + rho_c * nu_new
         mu_m = [(mu_of(cm[ax][0]) + rho_of(cm[ax][0]) * cm[ax][1]) for ax in range(3)]
         mu_p = [(mu_of(cp[ax][0]) + rho_of(cp[ax][0]) * cp[ax][1]) for ax in range(3)]
-
         vel_pred = []
         for ci in range(3):
             qc = vel_c[ci]
-            adv_q = 0.0
-            visc_f = 0.0
+            adv_q = visc_f = 0.0
             for ax in range(3):
                 qm = lerp_py(qc, cm[ax][7 + ci], op_m[ax])
                 qp = lerp_py(qc, cp[ax][7 + ci], op_p[ax])
                 va = vel_c[ax]
                 dq_upw = (qc - qm) if va >= 0.0 else (qp - qc)
                 adv_q += va * dq_upw * inv_dx
-
                 muf_p = ((2.0 * mu_c * mu_p[ax]) / (mu_c + mu_p[ax] + 1e-12)) * op_p[ax]
                 muf_m = ((2.0 * mu_c * mu_m[ax]) / (mu_c + mu_m[ax] + 1e-12)) * op_m[ax]
                 fp = muf_p * (cp[ax][7 + ci] - qc) * inv_dx
                 fm = muf_m * (qc - cm[ax][7 + ci]) * inv_dx
                 visc_f += (fp - fm)
-            visc_acc = visc_f * inv_dx / rho_c
-            vel_pred.append(qc + dt * (-adv_q + visc_acc))
-
+            vel_pred.append(qc + dt * (-adv_q + (visc_f * inv_dx / rho_c)))
         cz_m_vel = (cm[2][7], cm[2][8], cm[2][9])
-        u_out, v_out, w_out = apply_vel_bc_py(vel_pred, chi, bc, x, z, cz_m_vel, cfg)
+        u_out, v_out, w_out = apply_vel_bc_py(vel_pred, chi, bc, x, y, z, cz_m_vel, cfg)
         out.append((alpha, nu_new, chi, bc, x, y, z, u_out, v_out, w_out, p_rgh, p_prev, rhs))
     return out
 
@@ -552,46 +493,28 @@ def oracle_sk3_prgh_rhs_init(grid, dims, cfg):
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
     nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
-
     out = []
     for idx, c in enumerate(grid):
         alpha, nu_t, chi, bc, x, y, z, us, vs, ws, p_rgh, _, _ = c
         fl_dom = is_fluid_dom_of(bc)
-        rho_c = rho_of(alpha)
-        gz_c = gz_of(z)
+        rho_c, gz_c = rho_of(alpha), gz_of(z)
         vel_c = (us, vs, ws)
-        ub_c = hull_body_vel_py(x, z, cfg)
-
+        ub_c = hull_body_vel_py(x, y, z, cfg)
         div_uf = 0.0
         for ax in range(3):
-            cm = nbr_m[ax][idx]
-            cp = nbr_p[ax][idx]
-            op_p = face_open_p(c, cp)
-            op_m = face_open_p(cm, c)
-            hap_p = face_hull_ap(c, cp)
-            hap_m = face_hull_ap(cm, c)
-
-            rho_p = rho_of(cp[0])
-            rho_m = rho_of(cm[0])
-            bp = (2.0 / (rho_c + rho_p)) * op_p
-            bm = (2.0 / (rho_c + rho_m)) * op_m
-            gzf_p = 0.5 * (gz_c + gz_of(cp[6]))
-            gzf_m = 0.5 * (gz_of(cm[6]) + gz_c)
-
-            ub_p = hull_body_vel_py(cp[4], cp[6], cfg)
-            ub_m = hull_body_vel_py(cm[4], cm[6], cfg)
-            ubf_e = 0.5 * (ub_c[ax] + ub_p[ax])
-            ubf_w = 0.5 * (ub_m[ax] + ub_c[ax])
-
-            uf_fl_e = 0.5 * (vel_c[ax] + cp[7 + ax]) * op_p + dt * bp * gzf_p * (rho_p - rho_c) / dx
-            uf_fl_w = 0.5 * (cm[7 + ax] + vel_c[ax]) * op_m + dt * bm * gzf_m * (rho_c - rho_m) / dx
-
-            uf_east = uf_fl_e + hap_p * ubf_e
-            uf_west = uf_fl_w + hap_m * ubf_w
+            cm, cp = nbr_m[ax][idx], nbr_p[ax][idx]
+            op_p, op_m = face_open_p(c, cp), face_open_p(cm, c)
+            hap_p, hap_m = face_hull_ap(c, cp), face_hull_ap(cm, c)
+            rho_p, rho_m = rho_of(cp[0]), rho_of(cm[0])
+            bp, bm = (2.0 / (rho_c + rho_p)) * op_p, (2.0 / (rho_c + rho_m)) * op_m
+            gzf_p, gzf_m = 0.5 * (gz_c + gz_of(cp[6])), 0.5 * (gz_of(cm[6]) + gz_c)
+            ub_p = hull_body_vel_py(cp[4], cp[5], cp[6], cfg)
+            ub_m = hull_body_vel_py(cm[4], cm[5], cm[6], cfg)
+            uf_east = 0.5 * (vel_c[ax] + cp[7 + ax]) * op_p + dt * bp * gzf_p * (rho_p - rho_c) / dx + hap_p * 0.5 * (ub_c[ax] + ub_p[ax])
+            uf_west = 0.5 * (cm[7 + ax] + vel_c[ax]) * op_m + dt * bm * gzf_m * (rho_c - rho_m) / dx + hap_m * 0.5 * (ub_m[ax] + ub_c[ax])
             div_uf += (uf_east - uf_west)
-
         rhs_new = (dx / dt) * div_uf * fl_dom
-        _, _, _, _, prgh_wave = stokes_wave_py(x, z, cfg)
+        _, _, _, prgh_wave = stokes_wave_py(x, y, z, cfg)
         p_sp1 = lerp_py(p_rgh, prgh_wave, sp_in_of(bc))
         p_sp2 = lerp_py(p_sp1, 0.0, sp_out_of(bc))
         p_clean = p_sp2 * fl_dom * (1.0 - chi)
@@ -604,35 +527,27 @@ def oracle_sk4_prgh_poisson(grid, dims, cfg):
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
     nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
-
     out = []
     for idx, c in enumerate(grid):
         alpha, nu_t, chi, bc, x, y, z, us, vs, ws, p_rgh, p_prev, rhs = c
         fl_dom = is_fluid_dom_of(bc)
         rho_c = rho_of(alpha)
-
         b_tot = 1e-9
         p_weighted = 0.0
         for ax in range(3):
-            cm = nbr_m[ax][idx]
-            cp = nbr_p[ax][idx]
-            op_p = face_open_p(c, cp)
-            op_m = face_open_p(cm, c)
-            bp = (2.0 / (rho_c + rho_of(cp[0]))) * op_p
-            bm = (2.0 / (rho_c + rho_of(cm[0]))) * op_m
+            cm, cp = nbr_m[ax][idx], nbr_p[ax][idx]
+            bp = (2.0 / (rho_c + rho_of(cp[0]))) * face_open_p(c, cp)
+            bm = (2.0 / (rho_c + rho_of(cm[0]))) * face_open_p(cm, c)
             b_tot += (bp + bm)
             p_weighted += bp * cp[10] + bm * cm[10]
-
         p_star = (p_weighted - rhs) / b_tot
         p_jac = lerp_py(p_rgh, p_star, omega_j)
         p_hb = p_jac + beta_hb * (p_jac - p_prev)
-
-        _, _, _, _, prgh_wave = stokes_wave_py(x, z, cfg)
+        _, _, _, prgh_wave = stokes_wave_py(x, y, z, cfg)
         p_sp1 = lerp_py(p_hb, prgh_wave, 0.5 * sp_in_of(bc))
         p_sp2 = lerp_py(p_sp1, 0.0, 0.5 * sp_out_of(bc))
-        # Open-pore mask: zero pressure smoothly inside pure solid core (chi > 0.999) while keeping cut-cells active!
-        pore_act = 1.0 if chi < 0.999 else 0.0
-        p_next = p_sp2 * fl_dom * pore_act
+        active = fl_dom * (1.0 if chi < 0.999 else 0.0)
+        p_next = p_sp2 * active
         out.append((alpha, nu_t, chi, bc, x, y, z, us, vs, ws, p_next, p_rgh, rhs))
     return out
 
@@ -642,80 +557,54 @@ def oracle_sk5_vel_correct(grid, dims, cfg):
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
     nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
-
     out = []
     for idx, c in enumerate(grid):
         alpha, nu_t, chi, bc, x, y, z, us, vs, ws, p_rgh, p_prev, rhs = c
         fl_dom = is_fluid_dom_of(bc)
-        rho_c = rho_of(alpha)
-        gz_c = gz_of(z)
+        rho_c, gz_c = rho_of(alpha), gz_of(z)
         vel_s = (us, vs, ws)
-        cz_m = nbr_m[2][idx]
-        cz_m_vel = (cz_m[7], cz_m[8], cz_m[9])
-
+        cm = [nbr_m[ax][idx] for ax in range(3)]
+        cp = [nbr_p[ax][idx] for ax in range(3)]
+        cz_m_vel = (cm[2][7], cm[2][8], cm[2][9])
         vel_corr = []
         for ax in range(3):
-            cm = nbr_m[ax][idx]
-            cp = nbr_p[ax][idx]
-            op_p = face_open_p(c, cp)
-            op_m = face_open_p(cm, c)
-            rho_p = rho_of(cp[0])
-            rho_m = rho_of(cm[0])
-            bp = (2.0 / (rho_c + rho_p)) * op_p
-            bm = (2.0 / (rho_c + rho_m)) * op_m
-            gzf_p = 0.5 * (gz_c + gz_of(cp[6]))
-            gzf_m = 0.5 * (gz_of(cm[6]) + gz_c)
-            gp_p = bp * ((cp[10] - p_rgh) - gzf_p * (rho_p - rho_c)) / dx
-            gp_m = bm * ((p_rgh - cm[10]) - gzf_m * (rho_c - rho_m)) / dx
+            op_p, op_m = face_open_p(c, cp[ax]), face_open_p(cm[ax], c)
+            bp = (2.0 / (rho_c + rho_of(cp[ax][0]))) * op_p
+            bm = (2.0 / (rho_c + rho_of(cm[ax][0]))) * op_m
+            gzf_p = 0.5 * (gz_c + gz_of(cp[ax][6]))
+            gzf_m = 0.5 * (gz_of(cm[ax][6]) + gz_c)
+            dp_p = (cp[ax][10] - p_rgh) - gzf_p * (rho_of(cp[ax][0]) - rho_c)
+            dp_m = (p_rgh - cm[ax][10]) - gzf_m * (rho_c - rho_of(cm[ax][0]))
+            gp_p = bp * (dp_p / dx)
+            gp_m = bm * (dp_m / dx)
             wt = max(1.0, op_p + op_m)
-            vc = clamp_py((vel_s[ax] - dt * (gp_p + gp_m) / wt) * fl_dom, -7.5, 7.5)
-            vel_corr.append(vc)
-
-        u_out, v_out, w_out = apply_vel_bc_py(vel_corr, chi, bc, x, z, cz_m_vel, cfg)
+            vel_corr.append(clamp_py((vel_s[ax] - dt * (gp_p + gp_m) / wt) * fl_dom, -7.5, 7.5))
+        u_out, v_out, w_out = apply_vel_bc_py(vel_corr, chi, bc, x, y, z, cz_m_vel, cfg)
         out.append((alpha, nu_t, chi, bc, x, y, z, u_out, v_out, w_out, p_rgh, p_prev, rhs))
     return out
 
 
 def oracle_sk6_forces_moments(grid, dims, cfg):
-    """
-    Wet-aperture-reconstructed Gauss-Green SDF cut-cell Force & Pitching-Moment Reducer:
-      Returns: ((water_vol, mix_ke), ((fx_total, fz_total), (my_pitch, fz_buoy_only)))
-    """
     dx = cfg[1]
-    x_cg, z_cg = cfg[17], cfg[18]
+    x_cg, y_cg, z_cg = cfg[18], cfg[19], cfg[20]
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
     nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
-
-    dv = dx * dx * dx
-    half_area = 0.5 * dx * dx
-
-    water_vol = 0.0
-    mix_ke = 0.0
-    fx_tot = 0.0
-    fz_tot = 0.0
-    my_tot = 0.0
-    fz_buoy = 0.0
-
+    dv, half_area = dx * dx * dx, 0.5 * dx * dx
+    water_vol = mix_ke = fx_tot = fy_tot = fz_tot = mx_tot = my_tot = mz_tot = 0.0
     for idx, c in enumerate(grid):
         alpha, nu_t, chi, bc, x, y, z, u, v, w, p_rgh, _, _ = c
         fl = is_fluid_dom_of(bc)
         pore = 1.0 - chi
         rho_c = rho_of(alpha)
-
         water_vol += fl * pore * alpha * dv
         mix_ke += fl * pore * 0.5 * rho_c * (u * u + v * v + w * w) * dv
-
-        # Wet-fluid reconstruction of (alpha, p_rgh, u, w) across cell + 6 neighbors:
         cm = [nbr_m[ax][idx] for ax in range(3)]
         cp = [nbr_p[ax][idx] for ax in range(3)]
-
         w0 = fl * pore
         w_sum = w0 + 1e-6
-        a_num = w0 * alpha
-        p_num = w0 * p_rgh
-        u_num = w0 * u
-        w_vel_num = w0 * w
+        a_num, p_num = w0 * alpha, w0 * p_rgh
+        u_num, v_num, w_vel_num = w0 * u, w0 * v, w0 * w
         for ax in range(3):
             wm = is_fluid_dom_of(cm[ax][3]) * (1.0 - cm[ax][2])
             wp = is_fluid_dom_of(cp[ax][3]) * (1.0 - cp[ax][2])
@@ -723,62 +612,61 @@ def oracle_sk6_forces_moments(grid, dims, cfg):
             a_num += wm * cm[ax][0] + wp * cp[ax][0]
             p_num += wm * cm[ax][10] + wp * cp[ax][10]
             u_num += wm * cm[ax][7] + wp * cp[ax][7]
+            v_num += wm * cm[ax][8] + wp * cp[ax][8]
             w_vel_num += wm * cm[ax][9] + wp * cp[ax][9]
-
-        a_wet = a_num / w_sum
-        p_rgh_wet = p_num / w_sum
-        u_wet = u_num / w_sum
-        w_wet = w_vel_num / w_sum
-
+        a_wet, p_rgh_wet = a_num / w_sum, p_num / w_sum
+        u_wet, v_wet, w_wet = u_num / w_sum, v_num / w_sum, w_vel_num / w_sum
         rho_wet = rho_of(a_wet)
         mu_wet = mu_of(a_wet) + rho_wet * nu_t
         p_hydro = -rho_wet * GRAV * z
         p_tot = p_rgh_wet + p_hydro
-
-        # Gauss-Green SDF cut-cell area vector dS = 0.5 * (chi_+ - chi_-) * dx^2 (only inside fluid domain):
-        # Multiply neighbor chi by is_fluid_dom so tank floor/walls never masquerade as hull surface!
         ds_x = fl * (is_fluid_dom_of(cp[0][3]) * cp[0][2] - is_fluid_dom_of(cm[0][3]) * cm[0][2]) * half_area
         ds_y = fl * (is_fluid_dom_of(cp[1][3]) * cp[1][2] - is_fluid_dom_of(cm[1][3]) * cm[1][2]) * half_area
         ds_z = fl * (is_fluid_dom_of(cp[2][3]) * cp[2][2] - is_fluid_dom_of(cm[2][3]) * cm[2][2]) * half_area
-        ds_mag = math.sqrt(ds_x * ds_x + ds_y * ds_y + ds_z * ds_z + 1e-24) - 1e-12
         ds_mag = math.sqrt(ds_x * ds_x + ds_y * ds_y + ds_z * ds_z)
-
-        # Viscous shear force across cut-cell boundary layer (~ mu_wet * (u_wet - u_body) / dx * |dS|):
-        ub = hull_body_vel_py(x, z, cfg)
-        dfx_visc = mu_wet * ((u_wet - ub[0]) / dx) * ds_mag
-        dfz_visc = mu_wet * ((w_wet - ub[2]) / dx) * ds_mag
-
-        dfx = p_tot * ds_x + dfx_visc
-        dfz = p_tot * ds_z + dfz_visc
-        dmy = (z - z_cg) * dfx - (x - x_cg) * dfz
-
+        ub = hull_body_vel_py(x, y, z, cfg)
+        visc_k = mu_wet * ds_mag / dx
+        dfx = p_tot * ds_x + visc_k * (u_wet - ub[0])
+        dfy = p_tot * ds_y + visc_k * (v_wet - ub[1])
+        dfz = p_tot * ds_z + visc_k * (w_wet - ub[2])
+        rx, ry, rz = x - x_cg, y - y_cg, z - z_cg
+        dmx = ry * dfz - rz * dfy
+        dmy = rz * dfx - rx * dfz
+        dmz = rx * dfy - ry * dfx
         fx_tot += dfx
+        fy_tot += dfy
         fz_tot += dfz
+        mx_tot += dmx
         my_tot += dmy
-        fz_buoy += p_hydro * ds_z
-
+        mz_tot += dmz
     return jpair(
         jpair(water_vol, mix_ke),
-        jpair(jpair(fx_tot, fz_tot), jpair(my_tot, fz_buoy)),
+        jpair(
+            jpair(fx_tot, jpair(fy_tot, fz_tot)),
+            jpair(mx_tot, jpair(my_tot, mz_tot)),
+        ),
     )
 
 
-def build_test_fixtures():
-    rng = random.Random(20261213)
+if __name__ == "__main__":
     dims = (6, 4, 5)
     nx, ny, nz = dims
     dx = 0.08
+    qa = euler_zyx_to_quat(0.12, 0.08, -0.10)
+    qb = euler_zyx_to_quat(-0.14, -0.06, 0.09)
     cfg_a = (
-        0.005, dx, 0.65, 1.0, 0.85, 0.45,        # Sim6
-        0.035, 2.1, 4.54, 0.4, 0.40,             # Wave5
-        0.36, 0.18, 0.12, 0.08, 0.15, 0.85 * dx, # Hull dims + chine + eps
-        0.01, -0.01, 0.08, 0.0, -0.04, 0.12,     # Hull pose + vel
+        0.005, dx, 0.65, 1.0, 0.85, 0.45,
+        0.035, 1.65, 1.30, 4.54, 0.4, 0.40,
+        0.36, 0.18, 0.12, 0.08, 0.15, 0.85 * dx,
+        0.01, -0.008, -0.01, *qa,
+        0.02, -0.03, -0.04, 0.18, 0.12, -0.09,
     )
     cfg_b = (
-        0.004, dx, 0.0, 0.5, 0.80, 0.35,         # Zero forward speed moored wave case
-        0.025, 2.6, 5.05, 1.1, 0.40,
-        0.36, 0.18, 0.12, 0.08, 0.60, 0.85 * dx, # Flared chine blend = 0.60
-        0.0, 0.005, -0.06, 0.0, 0.03, -0.08,
+        0.004, dx, 0.0, 0.5, 0.80, 0.35,
+        0.025, 0.40, 2.55, 5.05, 1.1, 0.40,
+        0.36, 0.18, 0.12, 0.08, 0.65, 0.85 * dx,
+        -0.005, 0.012, 0.005, *qb,
+        -0.01, 0.025, 0.03, -0.15, -0.08, 0.11,
     )
 
     def make_grid(seed_offset, cfg):
@@ -786,51 +674,35 @@ def build_test_fixtures():
         g = []
         for ix in range(nx):
             x = (ix - 0.5 * (nx - 1)) * dx
-            if ix == 0:
-                bc_x = 0.65      # upstream Stokes wave-maker zone
-            elif ix == nx - 1:
-                bc_x = -0.55     # downstream absorbing beach
-            else:
-                bc_x = 0.0
+            bc_x = 0.65 if ix == 0 else (-0.55 if ix == nx - 1 else 0.0)
             for iy in range(ny):
                 y = (iy - 0.5 * (ny - 1)) * dx
                 for iz in range(nz):
                     z = -0.20 + (iz + 0.5) * dx
-                    if iz == 0:
-                        bc = -1.25  # tank floor
-                    elif iz == nz - 1:
-                        bc = -2.0   # open atmosphere
-                    else:
-                        bc = bc_x
+                    bc = -1.25 if iz == 0 else (-2.0 if iz == nz - 1 else bc_x)
                     fl = is_fluid_dom_of(bc)
                     a0 = clamp_py(0.5 - z / dx + 0.12 * r.uniform(-1, 1), 0.0, 1.0) * fl
                     nut0 = (1e-4 + 3e-4 * r.random()) * fl
                     chi0 = hull_sdf_chi_py(x, y, z, cfg) * fl
                     u0 = (cfg[2] + 0.15 * r.uniform(-1, 1)) * fl
-                    v0 = 0.08 * r.uniform(-1, 1) * fl
-                    w0 = 0.10 * r.uniform(-1, 1) * fl
-                    pr0 = 25.0 * r.uniform(-1, 1) * fl * (1.0 - chi0)
-                    pp0 = 20.0 * r.uniform(-1, 1) * fl * (1.0 - chi0)
-                    rhs0 = 5.0 * r.uniform(-1, 1) * fl
+                    v0 = 0.10 * r.uniform(-1, 1) * fl
+                    w0 = 0.08 * r.uniform(-1, 1) * fl
+                    pr0 = 150.0 * r.uniform(-1, 1) * fl
+                    pp0 = (pr0 + 12.0 * r.uniform(-1, 1)) * fl
+                    rhs0 = 25.0 * r.uniform(-1, 1) * fl
                     g.append((a0, nut0, chi0, bc, x, y, z, u0, v0, w0, pr0, pp0, rhs0))
         return g
 
-    g_a = make_grid(1, cfg_a)
-    g_b = make_grid(2, cfg_b)
-
-    # For sk0 test, perturb initial chi to 0.0 to verify sk0 computes exact SDF chi from scratch:
+    g_a, g_b = make_grid(1, cfg_a), make_grid(2, cfg_b)
     g_a_nochi = [(c[0], c[1], 0.0, *c[3:]) for c in g_a]
     g_b_nochi = [(c[0], c[1], 0.0, *c[3:]) for c in g_b]
-
     g_a_1a = oracle_sk1a_cicsam_limiters(g_a, dims, cfg_a)
     g_b_1a = oracle_sk1a_cicsam_limiters(g_b, dims, cfg_b)
-
     g_a_3 = oracle_sk3_prgh_rhs_init(g_a, dims, cfg_a)
     g_b_3 = oracle_sk3_prgh_rhs_init(g_b, dims, cfg_b)
 
     def wrap_tests(fn, ga_in, gb_in, out_is_grid=True):
-        oa = fn(ga_in, dims, cfg_a)
-        ob = fn(gb_in, dims, cfg_b)
+        oa, ob = fn(ga_in, dims, cfg_a), fn(gb_in, dims, cfg_b)
         return [
             {
                 "in": [[j_cell(c) for c in ga_in], j_dims(dims), j_cfg(cfg_a)],
@@ -852,17 +724,8 @@ def build_test_fixtures():
         {"id": "sk5_vel_correct", "tests": wrap_tests(oracle_sk5_vel_correct, g_a_3, g_b_3)},
         {"id": "sk6_forces_moments", "tests": wrap_tests(oracle_sk6_forces_moments, g_a, g_b, out_is_grid=False)},
     ]
-    return problems
-
-
-if __name__ == "__main__":
-    import sys
-    out_dir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lam_seakeeping"
-    )
-    os.makedirs(out_dir, exist_ok=True)
-    probs = build_test_fixtures()
-    out_path = os.path.join(out_dir, "problems.json")
-    with open(out_path, "w") as f:
-        json.dump(probs, f, indent=2)
-    print(f"Wrote {len(probs)} milestone problems to {out_path}")
+    default_out = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lam_seakeeping", "problems.json")
+    out_path = sys.argv[1] if len(sys.argv) > 1 else default_out
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(problems, f)
+    print(f"Generated 6-DOF oracle problems -> {out_path} ({os.path.getsize(out_path):,} bytes)")

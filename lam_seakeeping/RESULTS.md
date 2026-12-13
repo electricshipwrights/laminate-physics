@@ -1,67 +1,99 @@
-# Laminate `seakeeping` — 3D Two-Phase Vessel-in-Waves VOF + Analytic 3D Hull SDF Cut-Cell Apertures + Coupled 2-DOF Heave–Pitch FSI
+# Laminate `seakeeping` — 3D 6-DOF Two-Phase Vessel-in-Waves VOF + Analytic `SE(3)` Hull SDF Cut-Cell Apertures + Quaternion Brinkman FSI
 
 ## 1. Laminate Static & `W_dyn` Dynamic Cost Ledger (`lam_seakeeping/seakeeping.lam`)
 
 | Metric | Value |
 |---|---|
-| Source Size | **`519` non-blank SLOC** (`548` total lines, **`6,251` syntactic tokens**) |
-| Dictionary Words | **`394` words** (`60 [plumb]` sigil+digit + `334 [comp]` words; `0` dead words) |
-| **Static Cost `L_static`** | **`2,342.45`** (`L_compute = 2,149.50` + `L_plumbing = 192.95`; expanded `5,654.70` = **`2.41×` dictionary static compression**) |
-| **Dynamic Op Cost `W_dyn_total`** | **`2,916.48`** (cut **`-65.3%`** from initial `8,397.20` and **`-41.2%`** from `4,961.20`; 26-dispatch schedule-weighted `W_dyn`/step cut **`2.22×`** from `15,258.55` to **`6,887.01`**, led by `@sk4_prgh_poisson` **`3.28×`** `496.07 → 151.18`) |
-| Compiled Apple Metal Pipeline | **`7,233` lines** (`generated_seakeeping_pipeline.metal`, 7 unique kernels × `26` dispatches/step across `102,400` 3D cells) |
-| Cell & Config Layout | `13`-float `Cell` (`52 B/cell`, caching `(x, y, z)` and smooth solid fraction `chi`) + `23`-float `Cfg` (`Sim6`, `Wave5`, `Hull12`) |
-| Multi-Backend Verification (`lam_seakeeping/problems.json`) | **`8/8` entrypoints (`16/16` 3D test cases) PASS** `lam check -all -backend all` (VM + IEEE C99 `-O3` + live Apple Metal GPU) |
+| Source Size | **`556` non-blank SLOC** (`581` total lines, **`6,529` syntactic tokens**) |
+| Dictionary Words | **`439` words** (`57 [plumb]` sigil+digit + `382 [comp]` words; `0` dead words) |
+| **Static Cost `L_static`** | **`2,530.95`** (`L_compute = 2,336.00` + `L_plumbing = 194.95`; expanded `5,829.90` = **`2.30×` dictionary static compression**) |
+| **Dynamic Op Cost `W_dyn_total`** | **`2,907.44`** (**lower** than the optimized 2-DOF solver's `2,916.48` despite full 3D `SE(3)` quaternion geometry, 3D cross-product kinematics, directional `(k_x, k_y)` Stokes waves, and 8-scalar 6-wrench reduction! 26-dispatch schedule-weighted `W_dyn`/step = **`6,754.39`**, led by `@sk4_prgh_poisson = 152.07`) |
+| Compiled Apple Metal Pipeline | **`7,376` lines** (`generated_seakeeping_pipeline.metal`, 7 unique kernels × `26` dispatches/step across `102,400` head-wave cells or `163,840` wide 6-DOF basin cells) |
+| Cell & Config Layout | `13`-float `Cell` (`52 B/cell`, caching `(x, y, z)` and smooth solid fraction `chi`) + `31`-float `Cfg` (`Sim6`, `Wave6`, `Hull19`: 6 geometry scalars + 7 `SE(3)` pose scalars `(x_cg, y_cg, z_cg, qw, qx, qy, qz)` + 6 rigid-body velocities `(vx, vy, vz, wx, wy, wz)`) |
+| Multi-Backend Verification (`lam_seakeeping/problems.json`) | **`8/8` entrypoints (`16/16` 3D 6-DOF oblique-wave test cases) PASS** `lam check -all -backend all` (VM + IEEE C99 `-O3` + live Apple Metal GPU) |
 
-### Analytic 3D Hull SDF + Smooth Cut-Cell Apertures + Implicit Brinkman FSI Architecture
-1. **Zero-Lookup Analytic 3D Wigley / Hard-Chine Hull SDF (`@sk0_sdf_hull`, `W_dyn = 122.27`)**: Hoists pose trig and geometry reciprocals (`cos θ, sin θ, 2/L, -4/L, 1/T, 2/T, 1/(2ε)`) outside `map` (`O(1)` per grid) and evaluates the exact rigid-body inverse rotation $R_y^T(\theta)(\mathbf{x} - \mathbf{x}_{\text{cg}})$ and Sampson-gradient-normalized signed distance $\phi(\mathbf{x}; z_{\text{cg}}, \theta)$ for a continuous parametric family morphing between parabolic Wigley cross-sections (`chine = 0.0`) and sharp deadrise V-chine hulls (`chine = 1.0`), mapped through a $C^1$ cubic smoothstep ($\epsilon = 0.85\thinspace\Delta x$) to cell solid fraction $\chi \in [0, 1]$ and face open apertures $a_f = \mathrm{clamp}(1 - \tfrac{1}{2}(\chi_L + \chi_R), 0, 1)$.
-2. **Moving-Boundary Piston Projection & Interior-Only Brinkman Penalization (`@sk2`–`@sk5`)**:
-   - Face fluxes in `@sk1a/@sk1b` (2-pass Zalesak-MULES + 3D CICSAM), `@sk2` (Patankar harmonic-viscosity two-phase momentum + Egorov-damped SA turbulence), `@sk3` (moving-hull piston divergence $\nabla \cdot (a_f \mathbf{u}^* + (1 - a_f)\mathbf{u}_{\text{body}})$), `@sk4` (`18` Heavy-Ball `833:1` variable-density `p_rgh` sweeps), and `@sk5` (balanced-force cut-cell projection) weight every flux by $a_f$.
-   - Implicit Brinkman velocity enforcement ($b_{\text{wt}} = 25 \max(0, 2\chi - 1)^2$) turns on strictly inside the hull skin ($\chi > 0.5 \iff \phi < 0$), leaving outer fluid cut-cells ($\chi \le 0.5$) free of artificial drag halos while `@sk1b` harmonically extends wet-fluid $\alpha$ inward across $\chi > 0$ so submerging/emerging cut-cells never trap artificial underwater air pockets.
-3. **Dual-Zone `waves2Foam` 2nd-Order Stokes Wave-Maker & Absorbing Beach**: Upstream relaxation zone (`bc ∈ (0, 1]`) injects Doppler-shifted finite-depth 2nd-order Stokes head waves ($\psi = k x - \omega_e t$, $\omega_e = \omega_0 + k U_0$, overflow-free negative-argument exponentials) while absorbing bow-reflected waves; downstream beach (`bc ∈ [-1, 0)`) relaxes outflow to calm free-stream conditions.
-4. **Wet-Pore-Reconstructed Gauss–Green Force & Moment Reducer (`@sk6_forces_moments`)**: Integrates pressure and viscous shear across the smooth hull surface area vector $d\mathbf{S} = \int_{\Omega_i} \nabla\chi\thinspace dV \approx \tfrac{1}{2}(\chi_+ - \chi_-)\thinspace\Delta x^2$ using 7-point pore-weighted wet reconstructions of $(\alpha, p_{\text{rgh}}, u, w)$, coupled in zero-copy Apple Metal unified memory (`MTLResourceStorageModeShared`) to a virtual-added-mass-stabilized ($\gamma = 0.45$) trapezoidal 2-DOF heave–pitch rigid-body integrator.
+### Analytic `SE(3)` 3D Hull SDF + Smooth Cut-Cell Apertures + Quaternion 6-DOF Brinkman FSI Architecture
+1. **Zero-Lookup Analytic `SE(3)` Quaternion Wigley / Hard-Chine Hull SDF (`@sk0_sdf_hull`, `W_dyn = 132.53`)**: Hoists the unit quaternion $\mathbf{q} = (q_w, q_x, q_y, q_z) \in S^3 \mapsto R^T(\mathbf{q}) \in SO(3)$ (`3×3` transpose rotation matrix) and hull geometry reciprocals (`2/L, -4/L, 1/T, 2/T, 1/(2ε)`) outside `map` (`O(1)` per grid, `0` per-cell trig calls!), transforming each cell center into body coordinates $\mathbf{x}_b = R^T(\mathbf{q})(\mathbf{x} - \mathbf{x}_{\text{cg}})$ in `9` FMAs and evaluating the Sampson-gradient-normalized signed distance $\phi(\mathbf{x}_b)$ for a continuous parametric family morphing between parabolic Wigley cross-sections (`chine = 0.0`) and flared V-chine hulls (`chine = 1.0`). A $C^1$ cubic smoothstep ($\epsilon = 0.85\thinspace\Delta x$) maps $\phi$ to cell solid fraction $\chi \in [0, 1]$ and face open apertures $a_f = \mathrm{clamp}(1 - \tfrac{1}{2}(\chi_L + \chi_R), 0, 1)$.
+2. **6-DOF Moving-Boundary Piston Projection & Interior-Only Brinkman Penalization (`@sk2`–`@sk5`)**:
+   - Every cell inside or adjacent to the hull evaluates the exact 3D rigid-body velocity field $\mathbf{u}_{\text{body}}(\mathbf{x}) = \mathbf{v}_{\text{cg}} + \boldsymbol{\omega} \times (\mathbf{x} - \mathbf{x}_{\text{cg}})$.
+   - Face fluxes in `@sk1a/@sk1b` (2-pass Zalesak-MULES + 3D CICSAM), `@sk2` (division-hoisted Patankar harmonic-viscosity two-phase momentum + Egorov-damped SA turbulence, `W_dyn = 461.34`), `@sk3` (exact 3-axis face-invariant 6-DOF moving-hull piston divergence $\nabla \cdot (a_f \mathbf{u}^* + (1 - a_f)\mathbf{u}_{\text{body}})$, `W_dyn = 346.04`), `@sk4` (`18` Heavy-Ball `833:1` variable-density `p_rgh` sweeps, `W_dyn = 152.07`), and `@sk5` (balanced-force cut-cell projection, `W_dyn = 268.34`) weight every flux by $a_f$.
+   - Implicit 3-vector Brinkman velocity enforcement ($b_{\text{wt}} = 25 \max(0, 2\chi - 1)^2$) turns on strictly inside the hull skin ($\chi > 0.5 \iff \phi < 0$), leaving outer fluid cut-cells ($\chi \le 0.5$) free of artificial drag halos.
+3. **Directional Oblique `waves2Foam` 2nd-Order Stokes Wave-Maker & 4-Wall Absorbing Basin**: Supports arbitrary 2D horizontal wavevectors $\mathbf{k} = (k_x, k_y) = k(\cos(180^\circ-\beta), \sin(180^\circ-\beta))$ ($\psi = k_x x + k_y y - \omega_e t$, Doppler-shifted $\omega_e = \omega_0 + k_x U_0$, orbital velocity $(U_0 + u_{\text{orb}} k_x/k,\; u_{\text{orb}} k_y/k,\; w_{\text{orb}})$). On the narrow `160 × 32 × 20` head-wave towing tank, longitudinal relaxation (`bc ∈ (0, 1]` inlet, `bc ∈ [-1, 0)` outlet) drives head waves; on the wide `128 × 64 × 20` 6-DOF basin (`6.4 m × 3.2 m × 1.0 m`), a 4-wall perimeter frame acts either as an omnidirectional calm absorbing beach (`bc ∈ [-1, 0)`, for free roll decay) or a 4-wall directional incident-Stokes relaxation basin (`bc ∈ (0, 1]`, simultaneously injecting oblique/beam waves and absorbing radiated/diffracted waves on all 4 walls).
+4. **8-Scalar 6-Wrench Gauss–Green Reducer & Quaternion Newton–Euler Host Integrator (`@sk6_forces_moments`, `W_dyn = 142.68`)**: Reconstructs wet-fluid $(\alpha, p_{\text{rgh}}, u, v, w)$ across a 7-point pore-weighted stencil using `1` reciprocal division per cell, integrates pressure + 3D viscous traction $d\mathbf{F}$ and torque $d\mathbf{M} = (\mathbf{x} - \mathbf{x}_{\text{cg}}) \times d\mathbf{F}$ over $d\mathbf{S} = \int \nabla\chi\thinspace dV$, and reduces **`8` scalars** `((water_vol, mix_ke), ((Fx, Fy, Fz), (Mx, My, Mz)))`. Coupled in zero-copy Apple Metal unified memory (`MTLResourceStorageModeShared`) to a principal-axis Euler rotational equation $I_b \dot{\boldsymbol{\omega}}_b + \boldsymbol{\omega}_b \times (I_b \boldsymbol{\omega}_b) = R^T \mathbf{M}_w$ with exact exponential-map unit-quaternion updates $\mathbf{q} \leftarrow \mathbf{q} \otimes \exp(\tfrac{1}{2}\overline{\boldsymbol{\omega}}_b \Delta t)$, `dof_mask` bitmask locking (`20` = 2-DOF heave+pitch, `28` = free roll decay, `63` = full 6-DOF), and soft horizontal towing-carriage mooring springs ($\omega_{\text{moor}} = 1.15\text{ rad/s} \ll \omega_e$).
 
 ---
 
-## 2. Analytic SDF Smooth Cut-Cell vs. Binary Voxel Staircase Benchmark (`102,400`-Cell 3D Grid)
+## 2. Analytic `SE(3)` SDF Smooth Cut-Cell vs. Binary Voxel 6-DOF Hydrostatics (`102,400`-Cell 3D Grid)
 
-Evaluated directly via compiled `@sk6_forces_moments` on the `160 × 32 × 20` ($\Delta x = 5.0\text{ cm}$) 3D wave-tank mesh for **Journée (1992) Wigley Hull IV** ($L = 3.00\text{ m}, B = 0.60\text{ m} = 12\Delta x, T = 0.1875\text{ m} = 3.75\Delta x$, exact $\rho_w g \nabla_0 = 1,471.50\text{ N}$, exact $C_{33} = 11,772.0\text{ N/m}$):
+Evaluated directly via compiled `@sk6_forces_moments` on the `160 × 32 × 20` ($\Delta x = 5.0\text{ cm}$) 3D mesh for **Journée (1992) Wigley Hull IV** ($L = 3.00\text{ m}, B = 0.60\text{ m} = 12\Delta x, T = 0.1875\text{ m} = 3.75\Delta x$, CG at design waterline $z_{\text{cg},0} = 0 \implies GM_T = +0.0943\text{ m}$, exact $\rho_w g \nabla_0 = 1,471.50\text{ N}$, exact $C_{33} = 11,772.0\text{ N/m}$, exact $C_{44} = 138.70\text{ N}\cdot\text{m/rad}$):
 
-| Hydrostatic Quality Metric (`dx = 5.0 cm`) | Exact Analytical | Smooth SDF Cut-Cell ($\epsilon = 0.85\Delta x$) | Binary Voxel Staircase (`@if6`-style) | Improvement |
+| 6-DOF Hydrostatic Quality Metric (`dx = 5.0 cm`) | Exact Analytical | Smooth `SE(3)` SDF Cut-Cell ($\epsilon = 0.85\Delta x$) | Binary Voxel Staircase (`@if6`-style) | Improvement |
 |---|---:|---:|---:|---|
 | Calm Buoyancy $F_z(0)$ | `1,471.50 N` | `1,501.47 N` (`+2.04%`) | `1,494.07 N` (`+1.53%`) | Comparable static volume |
-| Spurious Horizontal Force $F_x$ at $\theta = 3.0^\circ$ Pitch | `0.0000 N` | **`-0.0640 N`** | `-0.5104 N` | **`8.0×` lower spurious pitch drag** |
+| **Roll Metacentric Stiffness $C_{44}$ at $\phi = 5.0^\circ$ Heel** | **`138.70 N·m/rad`** | **`131.98 N·m/rad` (`-4.8%`)** | `108.15 N·m/rad` (`-22.0%`) | **`4.5×` more accurate transverse $GM_T$ stiffness** |
+| **Spurious Lateral Force $F_y$ at $\phi = 5.0^\circ$ Roll** | `0.0000 N` | **`+0.0889 N`** | `+0.2960 N` | **`3.3×` lower spurious roll side-force** |
+| Spurious Longitudinal Force $F_x$ at $\theta = 3.0^\circ$ Pitch | `0.0000 N` | **`-0.0640 N`** | `-0.5104 N` | **`8.0×` lower spurious pitch drag** |
 | Sub-Cell Heave Stiffness $C_{33}(\delta z)$ Range ($\delta z \in \pm 0.5\Delta x$) | `11,772 N/m` | **`[8,951, 12,675] N/m`** (`1.42×` span) | `[5,886, 31,147] N/m` (`5.29×` span) | **Eliminates `5.3×` voxel layer-popping spikes** |
 
 ---
 
-## 3. Apple M1 Metal GPU Throughput & 10-Step Coupled FSI C99/Metal Parity
+## 3. Apple M1 Metal GPU Throughput & 10-Step Full 6-DOF Oblique-Wave C99/Metal Parity
 
-- **Grid & Campaign Scale**: `160 × 32 × 20 = 102,400` 3D cells (`1,331,226` `f32` buffer = `5.32 MB`/buffer), `26` GPU dispatches/step (`18` `p_rgh` sweeps + `2×2` VOF sub-cycles + SDF + momentum + RHS + projection), `8` full 3D runs = **`7,579` physical fluid steps = `197,054` 3D Metal GPU kernel dispatches (`20.18 Billion` cell-dispatches)** completed in **`71.63 seconds`** pure Apple M1 GPU time (**`9.45 ms/step`** mean, **`9.33 ms/step`** sustained, **`10.84 MCUPS` / `281.7 MDUPS`**, **`11.6×` faster** than `W_dyn`-optimized single-core `-O3` C99 at `109.3 ms/step`, which itself sped up **`1.44×`** from `156.9 ms/step`).
-- **Warp-Coherent SIMD vs. Scalar `W_dyn` Co-Design**:
-  - Because `gid = (ix * 32 + iy) * 20 + iz` lays out `NY × NZ = 32 × 20 = 640` threads (`20` exact 32-thread Apple M1 SIMDgroups) per `ix` slab, `branch` predicates on longitudinal wave/sponge slabs (`bc > 0.0` inlet, `-1.125 < bc < 0.0` outlet) are **100% SIMDgroup-coherent**, skipping `stokes_prgh`, `stokes_a_wave`, and `stokes_vel3` transcendentals across `82.5%` of GPU warps with zero warp divergence, while vertical `z`-column predicates (`bc > -1.125`, `not_wall`, `a_l == a_r`) stay branchless (`select`) so 32-wide GPU warps spanning `iz = 0..19` never serialize divergent `if/else` arms (`9.45 ms/step` vs. `12.67 ms/step` with `z`-divergent branches, whereas 1-core scalar C99 reaches `102.7 ms/step` at `W_dyn_total = 1,507.71`).
-- **10-Step (`260`-Dispatch) Coupled 2-DOF FSI C99 vs. Metal Parity**:
-  - Kinematic & VOF fields (`alpha, nu_t, chi, u, v, w`): **`max_abs = 6.199 × 10⁻⁶`**, `mean_abs = 1.572 × 10⁻⁸`.
-  - Dynamic pressure `p_rgh` (scale `~1,500 Pa`): **`max_abs = 4.272 × 10⁻³ Pa`** (`~3 × 10⁻⁶` relative).
-  - Coupled rigid-body heave & pitch trajectory: **`|Δz_cg| = 0.0000 mm`**, **`|Δθ| = 0.0000°`**.
+- **Campaign Scale Across Dual Warp-Aligned 3D Grids (`NY × NZ` divisible by 32-thread M1 SIMDgroup)**:
+  - **Narrow Head-Wave Tank (`160 × 32 × 20 = 102,400` cells)**: `8` locked-2-DOF (`dof_mask = 20`) runs (`7,579` steps) at **`9.81 ms/step`** sustained (`9.68 ms/step` peak).
+  - **Wide 6-DOF Directional Wave Basin (`128 × 64 × 20 = 163,840` cells = `2,129,954` `f32` buffer)**: `7` 6-DOF free-roll-decay & directional oblique/beam-wave runs (`5,620` steps) at **`15.10 ms/step`** sustained (**`10.85 MCUPS` / `282.1 MDUPS`**, **`12.54×` faster** than 1-core `-O3` C99 at `192.0 ms/step`).
+  - **15-Run Campaign Total**: **`13,199` physical 3D steps = `343,174` Metal GPU kernel dispatches (`44.13 Billion` cell-dispatches)** completed in **`159.21 seconds`** pure Apple M1 GPU time (**`277.1 MDUPS`** mean across all 15 back-to-back runs).
+- **10-Step (`260`-Dispatch) Full Unlocked 6-DOF (`dof_mask = 63`) Oblique-Wave ($\beta = 135^\circ$) C99 vs. Metal Parity (`163,840` cells = `2,129,920` state floats)**:
+  - Kinematic & VOF fields (`alpha, nu_t, chi, u, v, w`): **`max_abs = 4.545 × 10⁻⁶`**, `mean_abs = 2.660 × 10⁻⁸`.
+  - Dynamic pressure `p_rgh`: **`max_abs = 3.990 × 10⁻³ Pa`**.
+  - Coupled 6-DOF trajectory `(x_cg, y_cg, z_cg, roll, pitch, yaw)`: **`max |Δpos| = 0.0000 mm`**, **`max |Δatt| = 0.0000°`**.
 
 ---
 
-## 4. 3D Head-Wave RAO & Added-Resistance Validation — Journée (1992) Wigley Hull IV + Flared V-Chine Hull
+## 4. 6-DOF Calm-Water Free Roll Decay (`128 × 64 × 20` Basin, 4-Wall Absorbing Beach)
 
-Towed at $\text{Fr} = 0.20$ ($U_0 = 1.0850\text{ m/s}$, $M = 150.0\text{ kg}$, $I_{55} = M(0.25 L)^2 = 84.375\text{ kg}\cdot\text{m}^2$, nominal wave amplitude $A_0 = 4.0\text{ cm}$, $\Delta t = 5.0\text{ ms}$). Calm-water free-heave/pitch towing ($A_0 = 0$, `3.50 s`) establishes steady resistance $R_{\text{calm}} = 18.326\text{ N}$, dynamic Bernoulli squat `-12.37 mm`, and bow-up dynamic trim `+0.342°`. Wave runs are compared against exact 64-bit **Salvesen–Tuck–Faltinsen (1970)** forward-speed coupled linear strip theory (Lewis conformal mapping 2D sections) and **Gerritsma–Beukelman (1972)** radiated-energy added resistance:
+Released from an initial heel angle $\phi_0 = +10.0^\circ$ in still water ($A_0 = 0, U_0 = 0$, `dof_mask = 28`: free heave + roll + pitch, `700` steps = `3.50 s`, 4-wall calm absorbing beach eliminating side-wall reflections) at constant displacement $\nabla_0 = 0.150\text{ m}^3$ ($M = 150.0\text{ kg}$):
+
+| Hull Form (`M = 150.0 kg`) | Beam $B$ (m) | Analytical $GM_T$ (m) | Analytical $T_{n,\phi}$ Est. (s) | VOF Measured $T_{n,\phi}$ (s) | Log-Decrement Damping $\zeta_\phi$ | Roll Extrema Sequence Across `3.50 s` (deg) |
+|---|---:|---:|---:|---:|---:|---|
+| **Round-Bilge Wigley IV (`chine = 0.00`)** | `0.6000` | `+0.0943` | `1.503 s` | **`1.476 s` (`-1.8%`)** | **`0.0429`** (`4.29%`) | `+10.00° → -8.76° → +7.48° → -6.60° → +5.87°` |
+| **Flared Hard-Chine V-Hull (`chine = 0.75`)** | `0.7385` | `+0.2419` | `1.155 s` | **`1.230 s` (`+6.5%`)** | **`0.0818`** (**`1.91×` Wigley**) | `+10.00° → -7.94° → +5.71° → -4.38° → +3.52° → -2.83°` |
+
+- **Physical Insight**: The round-bilge Wigley hull matches its analytical metacentric roll period to **`1.8%`** (`1.476 s` vs. `1.503 s`) and exhibits light roll damping (`ζ_φ = 4.29%`). Morphing `.lam`'s hull SDF to the equal-displacement flared hard-chine V-hull (`chine = 0.75`) raises transverse metacentric height `2.57×` (`0.0943 → 0.2419 m`, shortening $T_{n,\phi}$ to `1.230 s`) while **nearly doubling total roll damping (`ζ_φ = 8.18%`, `1.91×`)** via bilge-chine vortex shedding and stronger beam-wave radiation—decaying initial $10^\circ$ roll down to `2.83°` in `3.50 s` vs. `5.87°` for Wigley IV.
+
+---
+
+## 5. Full Unlocked 6-DOF Directional Wave Heading Sweep ($\beta = 180^\circ, 135^\circ, 90^\circ$ on `128 × 64 × 20` Basin)
+
+All 6 DOFs unlocked (`dof_mask = 63`, soft horizontal carriage mooring $\omega_{\text{moor}} = 1.15\text{ rad/s} \ll \omega_e$, 4-wall directional `waves2Foam` Stokes relaxation basin, $\lambda / L = 1.25$ [$\lambda = 3.75\text{ m}, k = 1.6755\text{ rad/m}$], nominal $A_0 = 3.5\text{ cm}$), compared against 64-bit 6-DOF directional Salvesen–Tuck–Faltinsen strip theory *(translational RAOs = $|\xi_a|/A$, rotational RAOs = $|\alpha_a|/(k A)$)*:
+
+| Hull, Heading $\beta$ & Froude Number | Surge RAO (VOF / STF) | Sway RAO (VOF / STF) | Heave RAO (VOF / STF) | Roll RAO (VOF / STF) | Pitch RAO (VOF / STF) | Yaw RAO (VOF / STF) | Mean Wave Drift $(\Delta\overline{F}_x,\; \Delta\overline{F}_y)$ |
+|---|---|---|---|---|---|---|---|
+| **Wigley IV · $\beta = 180^\circ$ Head** ($\text{Fr} = 0.20$) | **`0.175`** / `0.247` | **`0.000`** / `0.000` | **`0.679`** / `0.801` | **`0.000`** / `0.000` | **`1.036`** / `0.958` | **`0.000`** / `0.000` | **`(+3.18 N, -0.00 N)`** |
+| **Wigley IV · $\beta = 135^\circ$ Quartering** ($\text{Fr} = 0.20$) | **`0.280`** / `0.315` | **`0.286`** / `0.394` | **`0.796`** / `0.877` | **`3.469`** / `1.732` | **`0.702`** / `0.830` | **`0.391`** / `0.295` | **`(+2.11 N, +6.30 N)`** |
+| **Wigley IV · $\beta = 90^\circ$ Beam** ($\text{Fr} = 0.00$) | **`0.003`** / `0.000` | **`1.838`** / `1.328` | **`0.999`** / `0.988` | **`3.405`** / `4.714` | **`0.003`** / `0.000` | **`0.002`** / `0.000` | **`(-0.01 N, +7.04 N)`** |
+| **Flared V-Chine · $\beta = 90^\circ$ Beam** ($\text{Fr} = 0.00$) | **`0.004`** / `0.000` | **`1.581`** / `1.309` | **`0.968`** / `0.952` | **`1.306`** / `2.114` (**`-61.6%`**) | **`0.002`** / `0.000` | **`0.002`** / `0.000` | **`(-0.01 N, +6.33 N)`** |
+
+- **Exact 6-DOF Symmetry Preservation & Simultaneous 6-Mode Excitation**:
+  - In unlocked 6-DOF head waves ($\beta = 180^\circ$), port–starboard mirror symmetry holds Sway, Roll, Yaw, and lateral drift $\Delta\overline{F}_y$ to **`0.000`** with zero artificial DOF locks; in pure beam waves ($\beta = 90^\circ, \text{Fr} = 0$), fore–aft symmetry holds Surge, Pitch, Yaw, and longitudinal drift $\Delta\overline{F}_x$ to **`≤ 0.004`** (`-0.01 N`) while beam-wave Heave RAO matches strip theory to **`1.1%–1.7%`** (`0.999 vs. 0.988`, `0.968 vs. 0.952`).
+  - In bow-quartering oblique waves ($\beta = 135^\circ, \text{Fr} = 0.20$), **all 6 rigid-body DOFs oscillate simultaneously**, generating both longitudinal added wave resistance ($\Delta\overline{F}_x = +2.11\text{ N}$) and strong lateral wave drift ($\Delta\overline{F}_y = +6.30\text{ N}$).
+  - **Beam-Sea Resonant Roll Suppression (`-61.6%`)**: At $\beta = 90^\circ$ ($\omega_0 = 3.84\text{ rad/s}$, right beside Wigley IV's natural roll frequency $\omega_{n,\phi} = 4.26\text{ rad/s}$), round-bilge Wigley IV experiences `3.41×` resonant wave-slope amplification ($\phi_a \approx 11.5^\circ$), whereas the equal-displacement flared hard-chine V-hull cuts beam-sea Roll RAO by **`-61.6%` (`3.405 → 1.306`, $\phi_a \approx 4.4^\circ$)** via combined metacentric detuning and chine vortex/radiation damping.
+
+---
+
+## 6. Locked-2-DOF (`dof_mask = 20`) Head-Wave Wavelength Sweep — Journée (1992) Wigley Hull IV (`160 × 32 × 20` Tank)
+
+Towed at $\text{Fr} = 0.20$ ($U_0 = 1.0850\text{ m/s}$, $M = 150.0\text{ kg}$, $I_{55} = 84.375\text{ kg}\cdot\text{m}^2$, $A_0 = 4.0\text{ cm}$, calm reference $R_{\text{calm}} = 18.321\text{ N}$, squat `-12.37 mm`, trim `+0.342°`):
 
 | Hull & Wavelength Ratio $\lambda / L$ | Encounter $\omega_e$ (rad/s) | Upstream Gauge $A_{\text{up}}$ (mm) | Heave RAO $\vert z_{3a}\vert/A_{\text{up}}$ (VOF vs. STF) | Pitch RAO $\vert\theta_a\vert/(k A_{\text{up}})$ (VOF vs. STF) | Added Drag $\Delta R_{AW}$ (N) | $\sigma_{AW}$ (VOF vs. STF) |
 |---|---:|---:|---|---|---:|---|
-| **Wigley IV** · $\lambda/L = 0.75$ | `7.90` | `40.7` | **`0.176`** vs. `0.022` | **`0.133`** vs. `0.124` | `+4.79 N` | **`2.46`** vs. `0.98` |
-| **Wigley IV** · $\lambda/L = 1.00$ *(Resonant $\sigma_{AW}$ peak)* | `6.14` | `38.5` | **`0.800`** vs. `0.729` | **`0.897`** vs. `0.785` | **`+12.09 N`** (`+66%`) | **`6.93`** vs. `5.16` |
-| **Wigley IV** · $\lambda/L = 1.25$ | `5.00` | `40.8` | **`0.759`** vs. `0.801` (`-5.2%`) | **`0.888`** vs. `0.958` (`-7.3%`) | `+6.12 N` | **`3.12`** vs. `2.11` |
-| **Wigley IV** · $\lambda/L = 1.50$ | `4.23` | `40.5` | **`0.626`** vs. `0.810` | **`1.007`** vs. `1.016` (`-0.9%`) | `+2.96 N` | **`1.54`** vs. `0.90` |
-| **Wigley IV** · $\lambda/L = 2.00$ *(Long-wave contour)* | `3.26` | `39.2` | **`0.819`** vs. `0.844` (`-3.0%`) | **`0.904`** vs. `1.071` | `+0.17 N` | **`0.09`** vs. `0.28` |
-| **Flared V-Chine (`chine=0.75`, $B=0.7385\text{ m}$)** · $\lambda/L = 1.25$ | `5.00` | `38.2` | **`0.682`** vs. `0.692` (**`-1.4%`**) | **`0.791`** vs. `0.815` (**`-2.9%`**) | **`+3.52 N`** (`-42.5%` vs. Wigley) | **`1.35`** vs. `1.38` (**`-2.2%`**) |
+| **Wigley IV** · $\lambda/L = 0.75$ | `7.90` | `40.9` | **`0.175`** vs. `0.022` | **`0.134`** vs. `0.124` | `+4.76 N` | **`2.37`** vs. `0.98` |
+| **Wigley IV** · $\lambda/L = 1.00$ *(Resonant $\sigma_{AW}$ peak)* | `6.14` | `38.6` | **`0.798`** vs. `0.729` | **`0.894`** vs. `0.785` | **`+12.09 N`** (`+66%`) | **`6.89`** vs. `5.16` |
+| **Wigley IV** · $\lambda/L = 1.25$ | `5.00` | `40.9` | **`0.756`** vs. `0.801` (`-5.6%`) | **`0.882`** vs. `0.958` (`-7.9%`) | `+6.10 N` | **`3.10`** vs. `2.11` |
+| **Wigley IV** · $\lambda/L = 1.50$ | `4.23` | `40.5` | **`0.626`** vs. `0.810` | **`1.006`** vs. `1.016` (`-1.0%`) | `+2.99 N` | **`1.55`** vs. `0.90` |
+| **Wigley IV** · $\lambda/L = 2.00$ *(Long-wave contour)* | `3.26` | `39.1` | **`0.822`** vs. `0.844` (`-2.6%`) | **`0.907`** vs. `1.071` | `+0.20 N` | **`0.11`** vs. `0.28` |
+| **Flared V-Chine (`chine=0.75`, $B=0.7385\text{ m}$)** · $\lambda/L = 1.25$ | `5.00` | `38.1` | **`0.683`** vs. `0.692` (**`-1.3%`**) | **`0.796`** vs. `0.815` (**`-2.3%`**) | **`+3.40 N`** (`-44.3%` vs. Wigley) | **`1.31`** vs. `1.38` (**`-5.4%`**) |
 
-### Key Physical Findings & Honest Engineering Trade-Offs
-1. **Radiation-Damped Wide-Beam Seakeeping & Added-Resistance Peak**: Matching Journée's (1992) experimental findings on $L/B = 5$ Wigley hulls, strong free-surface wave radiation prevents resonant heave overshoot ($\vert z_{3a}\vert/A \approx 0.76\text{–}0.82$ across $\lambda/L \in [1.0, 2.0]$), while pitch transitions from short-wave cancellation (`0.133` at $\lambda/L = 0.75$) to wave-slope tracking (`0.89–1.01` for $\lambda/L \ge 1.0$) and added resistance exhibits a sharp radiation/diffraction peak at $\lambda/L = 1.00$ (`+12.09 N`, $\sigma_{AW} = 6.93$) before vanishing (`0.09`) in long contour-following waves ($\lambda/L = 2.00$).
-2. **Parametric `.lam` Hull Morphing (`chine = 0.0 → 0.75` at Constant Displacement `150.0 kg`)**: Morphing the analytic `.lam` hull SDF to a flared V-chine cross-section (`chine = 0.75`) widens the equilibrium waterline beam by `+23.1%` ($0.600 \to 0.7385\text{ m}$) at identical displaced volume $\nabla_0 = 0.150\text{ m}^3$. The increased waterplane radiation damping cuts resonant heave amplitude by **`-10.1%`**, pitch amplitude by **`-10.9%`**, and absolute added wave resistance by **`-42.5%`** (`+6.12 N → +3.52 N`), matching Salvesen–Tuck–Faltinsen / Gerritsma–Beukelman predictions to **`1.4%–2.9%`**.
-3. **Finite Tank-Width Side-Wall Reflection & Coarse-Draft Resolution (`dx = 5.0 cm`)**:
-   - Because the tank width is $L_y = 1.60\text{ m}$ ($2.67 B$) with mirror-symmetry lateral boundaries (zero lateral sponge), transverse ship-radiated waves reflect back onto the hull when the radiated transverse wavelength matches $L_y$ (producing the local heave dip `0.626` vs. open-ocean STF `0.810` at $\lambda/L = 1.50$, and standing-wave modulation at the midship lateral gauge $A_{\text{mid}}$ at $\lambda/L = 1.00\text{–}1.25$).
-   - At $\Delta x = 5.0\text{ cm}$ ($T / \Delta x = 3.75$ cells across draft, $18$ fixed Heavy-Ball Poisson sweeps/step), nonlinear blunt-bow wave reflection and coarse viscous boundary-layer shear add ~`20–35%` higher short/resonant-wave added resistance $\sigma_{AW}$ than inviscid slender-body Gerritsma–Beukelman strip theory. Widening the tank ($L_y \ge 4 L$) with lateral sponge zones and refining to $\Delta x = 2.0\text{–}2.5\text{ cm}$ with multigrid `p_rgh` eliminates side-wall interference at higher GPU cost.
+### Honest Engineering Trade-Offs
+- **Coarse-Draft Resolution (`dx = 5.0 cm`, $T/\Delta x = 3.75$ cells) & Fixed 18-Sweep Poisson**: Nonlinear bow reflection and finite boundary-layer resolution add ~`20–35%` higher short/resonant-wave $\sigma_{AW}$ than inviscid slender-body Gerritsma–Beukelman strip theory, while in oblique quartering waves ($\beta = 135^\circ$) nonlinear wave-slope/sway-roll coupling near Doppler-shifted encounter resonance amplifies Roll RAO relative to uncoupled linear strip theory (`3.47` vs. `1.73`).
+- **Narrow Towing Channel vs. 4-Wall Directional Basin**: On the narrow `1.60 m` head-wave channel (`160 × 32 × 20`, slip walls), transverse radiated waves reflect at $\lambda/L = 1.50$ (`0.626` vs. `0.810`); switching to the `3.20 m`-wide 4-wall relaxation basin (`128 × 64 × 20`) eliminates side-wall reflections across roll decay and oblique/beam-wave headings at `1.60×` per-step GPU cost (`15.10 ms/step` vs. `9.81 ms/step`).
