@@ -2628,17 +2628,17 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
   <!-- SECTION 12: 3D VESSEL-IN-WAVES SEAKEEPING VOF & ANALYTIC SDF CUT-CELL -->
   <!-- ===================================================================== -->
   <section id="seakeeping-3d">
-    <h2>12. 3D Vessel-in-Waves Seakeeping VOF &amp; Analytic SDF Smooth Cut-Cells (<code class="inline">seakeeping.lam</code>, 489 SLOC)</h2>
+    <h2>12. 3D Vessel-in-Waves Seakeeping VOF &amp; Analytic SDF Smooth Cut-Cells (<code class="inline">seakeeping.lam</code>, 519 SLOC)</h2>
     <p>
       To simulate a ship advancing into ocean head waves on a structured GPU grid without binary voxel &ldquo;layer-popping&rdquo; spikes,
       <code class="inline">lam_seakeeping/seakeeping.lam</code> evaluates an <strong>analytic Sampson-gradient-normalized 3D Wigley / V-chine
       hull Signed Distance Function</strong> &phi;(<strong>x</strong>; <em>z</em><sub>cg</sub>, &theta;) directly in <code class="inline">.lam</code>
-      every step (<code class="inline">@sk0_sdf_hull</code>, <code class="inline">W<sub>dyn</sub> = 145</code>), mapping &phi; through a
+      every step (<code class="inline">@sk0_sdf_hull</code>, <code class="inline">W<sub>dyn</sub> = 122</code>), mapping &phi; through a
       <em>C</em><sup>1</sup> cubic smoothstep (&epsilon; = 0.85&Delta;x) to cell solid fractions &chi; &isin; [0, 1] and face open apertures
       <em>a<sub>f</sub></em> &isin; [0, 1]. Coupled in zero-copy Apple Metal unified memory to a 2-DOF heave&ndash;pitch rigid-body integrator
-      with dual-zone <code class="inline">waves2Foam</code> 2nd-order Stokes wave-maker / absorbing beach BCs, all <strong>8 full 3D runs</strong>
+      with warp-coherent dual-zone <code class="inline">waves2Foam</code> 2nd-order Stokes wave-maker / absorbing beach BCs, all <strong>8 full 3D runs</strong>
       (160 &times; 32 &times; 20 = 102,400 cells, 26 GPU dispatches/step = <strong>197,054 dispatches</strong>) finish in
-      <strong>76.06 seconds</strong> on a fanless M1 laptop (<strong>10.04 ms/step</strong>, <strong>15.6&times;</strong> 1-core C99).
+      <strong>71.63 seconds</strong> on a fanless M1 laptop (<strong>9.45 ms/step</strong>, <strong>281.7 MDUPS</strong>, <strong>11.6&times;</strong> optimized 1-core C99).
     </p>
 
     <div class="viz-grid">
@@ -2679,14 +2679,14 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
         </div>
         <canvas id="sk-wave-canvas" class="physics-canvas" width="590" height="390"></canvas>
         <div class="viz-footer">
-          <span>8.0 m &times; 1.6 m &times; 1.0 m tank (&Delta;x = 5.0 cm) &middot; C99/Metal 10-step parity: 4.59&times;10<sup>&minus;3</sup> Pa</span>
+          <span>8.0 m &times; 1.6 m &times; 1.0 m tank (&Delta;x = 5.0 cm) &middot; C99/Metal 10-step parity: 4.27&times;10<sup>&minus;3</sup> Pa</span>
           <span id="sk-wave-readout">Hover wave tank to inspect (x, z, &alpha;, &chi;, |U|)</span>
         </div>
       </div>
     </div>
 
     <div class="tab-bar" data-tab-group="seakeeping" style="margin-top:1.25rem;">
-      <button class="tab-btn active" onclick="switchTab('seakeeping', 'lam', this)">489-SLOC (5,935-Token) Laminate seakeeping.lam</button>
+      <button class="tab-btn active" onclick="switchTab('seakeeping', 'lam', this)">519-SLOC (6,251-Token) Laminate seakeeping.lam</button>
       <button class="tab-btn" onclick="switchTab('seakeeping', 'metal', this)">Compiled 7-Kernel (26-Dispatch/Step) Metal Pipeline Excerpt ({len(sk_metal_lines):,} Lines)</button>
     </div>
 
@@ -2694,7 +2694,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
       <div class="code-pane">
         <div class="code-head">
           <span class="lang-tag">lam_seakeeping/seakeeping.lam &mdash; Analytic 3D Hull SDF Cut-Cells + 3D CICSAM VOF + Brinkman FSI + Stokes Waves</span>
-          <span class="meta-tag emerald">489 SLOC &middot; 383 Words &middot; L_static 2,225.25 &middot; W_dyn 4,961.20 &middot; 8/8 Entrypoints Pass All Backends</span>
+          <span class="meta-tag emerald">519 SLOC &middot; 394 Words &middot; L_static 2,342.45 &middot; W_dyn 2,916.48 &middot; 8/8 Entrypoints Pass All Backends</span>
         </div>
         <pre class="code-body" style="max-height:420px; overflow-y:auto;">{hl_lam(sk_lam_src)}</pre>
       </div>
@@ -2704,7 +2704,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
       <div class="code-pane">
         <div class="code-head">
           <span class="lang-tag">Laminate Compiler Output &middot; lam_seakeeping/generated_seakeeping_pipeline.metal (Excerpt)</span>
-          <span class="meta-tag">102,400 GPU threads &times; 26 dispatches/step &middot; 10.04 ms/step on Apple M1 GPU (15.6&times; 1-core C99)</span>
+          <span class="meta-tag">102,400 GPU threads &times; 26 dispatches/step &middot; 9.45 ms/step on Apple M1 GPU (281.7 MDUPS)</span>
         </div>
         <pre class="code-body">{hl_c_like(chr(10).join(sk_metal_lines[:68] + ["    // ... [Analytic rotated 3D SDF smoothstep, 3D CICSAM-MULES, 18 Heavy-Ball p_rgh sweeps & Brinkman FSI] ..."] + sk_metal_lines[-26:]), METAL_KW, METAL_FN)}</pre>
       </div>

@@ -262,7 +262,7 @@ CFD_HERO_AND_INTRO_HTML = """
           Evaluates an <strong>analytic 3D hull SDF</strong> directly in <code class="inline">.lam</code> to form smooth <em>C</em><sup>1</sup>
           cut-cell apertures&mdash;eliminating 5.3&times; binary voxel staircase stiffness spikes.
         </p>
-        <span class="rung-meta">seakeeping.lam &middot; 489 SLOC (5,935 tokens)</span>
+        <span class="rung-meta">seakeeping.lam &middot; 519 SLOC (6,251 tokens)</span>
       </div>
     </div>
 
@@ -365,9 +365,9 @@ CFD_HERO_AND_INTRO_HTML = """
           </tr>
           <tr class="highlight-row">
             <td><strong>7. 3D Vessel-in-Waves Seakeeping &amp; SDF Cut-Cells</strong><br><span style="font-size:0.78rem;color:var(--ink-subtle);">Coupled heave&ndash;pitch RAOs &amp; added drag (<a href="#seakeeping-3d">Sec. 12</a>)</span></td>
-            <td class="num"><strong>489 SLOC</strong><br><span style="font-size:0.75rem;color:var(--ink-subtle);">5,935 tok &middot; seakeeping.lam</span></td>
+            <td class="num"><strong>519 SLOC</strong><br><span style="font-size:0.75rem;color:var(--ink-subtle);">6,251 tok &middot; seakeeping.lam</span></td>
             <td>102,400 cells &times; 26 disp/step &times; 8 coupled 2-DOF wave runs (<strong>197,054 GPU dispatches</strong>)</td>
-            <td><strong>10.04 ms/step</strong> (7,579 steps in <strong>76.06 s</strong> = <strong>265.3 MDUPS</strong>; <strong>15.6&times;</strong> 1-core C99; 4.6&times;10&#8315;&sup3; Pa parity)</td>
+            <td><strong>9.45 ms/step</strong> (7,579 steps in <strong>71.63 s</strong> = <strong>281.7 MDUPS</strong>; <strong>11.6&times;</strong> 1-core C99; 4.3&times;10&#8315;&sup3; Pa parity)</td>
             <td><span class="badge badge-fast">Journ&eacute;e Wigley IV &amp; V-Chine</span> matches <strong>Salvesen&ndash;Tuck&ndash;Faltinsen</strong> RAO to <strong>0.9%&ndash;7.3%</strong> (&lambda;/L &isin; [1.25, 2.0]); cuts flared V-chine &Delta;R<sub>AW</sub> <strong>&minus;42.5%</strong> (1.4%&ndash;2.9% vs. STF)</td>
           </tr>
         </tbody>

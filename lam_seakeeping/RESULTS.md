@@ -4,16 +4,16 @@
 
 | Metric | Value |
 |---|---|
-| Source Size | **`489` non-blank SLOC** (`494` total lines, **`5,935` syntactic tokens**) |
-| Dictionary Words | **`383` words** (`63 [plumb]` sigil+digit + `320 [comp]` words; `0` dead words) |
-| **Static Cost `L_static`** | **`2,225.25`** (`L_compute = 2,041.50` + `L_plumbing = 183.75`; expanded `6,625.75` = **`2.98×` dictionary static compression**) |
-| **Dynamic Op Cost `W_dyn_total`** | **`4,961.20`** (cut **`-40.9%`** from `8,397.20` via CSE tuple bindings in `sw_bind`, `sk2_bind_sa`, and `cb_build`) |
-| Compiled Apple Metal Pipeline | **`8,545` lines** (`generated_seakeeping_pipeline.metal`, 7 unique kernels × `26` dispatches/step across `102,400` 3D cells) |
+| Source Size | **`519` non-blank SLOC** (`548` total lines, **`6,251` syntactic tokens**) |
+| Dictionary Words | **`394` words** (`60 [plumb]` sigil+digit + `334 [comp]` words; `0` dead words) |
+| **Static Cost `L_static`** | **`2,342.45`** (`L_compute = 2,149.50` + `L_plumbing = 192.95`; expanded `5,654.70` = **`2.41×` dictionary static compression**) |
+| **Dynamic Op Cost `W_dyn_total`** | **`2,916.48`** (cut **`-65.3%`** from initial `8,397.20` and **`-41.2%`** from `4,961.20`; 26-dispatch schedule-weighted `W_dyn`/step cut **`2.22×`** from `15,258.55` to **`6,887.01`**, led by `@sk4_prgh_poisson` **`3.28×`** `496.07 → 151.18`) |
+| Compiled Apple Metal Pipeline | **`7,233` lines** (`generated_seakeeping_pipeline.metal`, 7 unique kernels × `26` dispatches/step across `102,400` 3D cells) |
 | Cell & Config Layout | `13`-float `Cell` (`52 B/cell`, caching `(x, y, z)` and smooth solid fraction `chi`) + `23`-float `Cfg` (`Sim6`, `Wave5`, `Hull12`) |
 | Multi-Backend Verification (`lam_seakeeping/problems.json`) | **`8/8` entrypoints (`16/16` 3D test cases) PASS** `lam check -all -backend all` (VM + IEEE C99 `-O3` + live Apple Metal GPU) |
 
 ### Analytic 3D Hull SDF + Smooth Cut-Cell Apertures + Implicit Brinkman FSI Architecture
-1. **Zero-Lookup Analytic 3D Wigley / Hard-Chine Hull SDF (`@sk0_sdf_hull`, `W_dyn = 145.00`)**: Evaluates the exact rigid-body inverse rotation $R_y^T(\theta)(\mathbf{x} - \mathbf{x}_{\text{cg}})$ and Sampson-gradient-normalized signed distance $\phi(\mathbf{x}; z_{\text{cg}}, \theta)$ for a continuous parametric family morphing between parabolic Wigley cross-sections (`chine = 0.0`) and sharp deadrise V-chine hulls (`chine = 1.0`), mapped through a $C^1$ cubic smoothstep ($\epsilon = 0.85\thinspace\Delta x$) to cell solid fraction $\chi \in [0, 1]$ and face open apertures $a_f = \mathrm{clamp}(1 - \tfrac{1}{2}(\chi_L + \chi_R), 0, 1)$.
+1. **Zero-Lookup Analytic 3D Wigley / Hard-Chine Hull SDF (`@sk0_sdf_hull`, `W_dyn = 122.27`)**: Hoists pose trig and geometry reciprocals (`cos θ, sin θ, 2/L, -4/L, 1/T, 2/T, 1/(2ε)`) outside `map` (`O(1)` per grid) and evaluates the exact rigid-body inverse rotation $R_y^T(\theta)(\mathbf{x} - \mathbf{x}_{\text{cg}})$ and Sampson-gradient-normalized signed distance $\phi(\mathbf{x}; z_{\text{cg}}, \theta)$ for a continuous parametric family morphing between parabolic Wigley cross-sections (`chine = 0.0`) and sharp deadrise V-chine hulls (`chine = 1.0`), mapped through a $C^1$ cubic smoothstep ($\epsilon = 0.85\thinspace\Delta x$) to cell solid fraction $\chi \in [0, 1]$ and face open apertures $a_f = \mathrm{clamp}(1 - \tfrac{1}{2}(\chi_L + \chi_R), 0, 1)$.
 2. **Moving-Boundary Piston Projection & Interior-Only Brinkman Penalization (`@sk2`–`@sk5`)**:
    - Face fluxes in `@sk1a/@sk1b` (2-pass Zalesak-MULES + 3D CICSAM), `@sk2` (Patankar harmonic-viscosity two-phase momentum + Egorov-damped SA turbulence), `@sk3` (moving-hull piston divergence $\nabla \cdot (a_f \mathbf{u}^* + (1 - a_f)\mathbf{u}_{\text{body}})$), `@sk4` (`18` Heavy-Ball `833:1` variable-density `p_rgh` sweeps), and `@sk5` (balanced-force cut-cell projection) weight every flux by $a_f$.
    - Implicit Brinkman velocity enforcement ($b_{\text{wt}} = 25 \max(0, 2\chi - 1)^2$) turns on strictly inside the hull skin ($\chi > 0.5 \iff \phi < 0$), leaving outer fluid cut-cells ($\chi \le 0.5$) free of artificial drag halos while `@sk1b` harmonically extends wet-fluid $\alpha$ inward across $\chi > 0$ so submerging/emerging cut-cells never trap artificial underwater air pockets.
@@ -36,10 +36,12 @@ Evaluated directly via compiled `@sk6_forces_moments` on the `160 × 32 × 20` (
 
 ## 3. Apple M1 Metal GPU Throughput & 10-Step Coupled FSI C99/Metal Parity
 
-- **Grid & Campaign Scale**: `160 × 32 × 20 = 102,400` 3D cells (`1,331,226` `f32` buffer = `5.32 MB`/buffer), `26` GPU dispatches/step (`18` `p_rgh` sweeps + `2×2` VOF sub-cycles + SDF + momentum + RHS + projection), `8` full 3D runs = **`7,579` physical fluid steps = `197,054` 3D Metal GPU kernel dispatches (`20.18 Billion` cell-dispatches)** completed in **`76.06 seconds`** pure Apple M1 GPU time (**`10.04 ms/step`**, **`10.20 MCUPS` / `265.3 MDUPS`**, **`15.6×` faster** than single-core `-O3` C99 at `149.4 ms/step`).
+- **Grid & Campaign Scale**: `160 × 32 × 20 = 102,400` 3D cells (`1,331,226` `f32` buffer = `5.32 MB`/buffer), `26` GPU dispatches/step (`18` `p_rgh` sweeps + `2×2` VOF sub-cycles + SDF + momentum + RHS + projection), `8` full 3D runs = **`7,579` physical fluid steps = `197,054` 3D Metal GPU kernel dispatches (`20.18 Billion` cell-dispatches)** completed in **`71.63 seconds`** pure Apple M1 GPU time (**`9.45 ms/step`** mean, **`9.33 ms/step`** sustained, **`10.84 MCUPS` / `281.7 MDUPS`**, **`11.6×` faster** than `W_dyn`-optimized single-core `-O3` C99 at `109.3 ms/step`, which itself sped up **`1.44×`** from `156.9 ms/step`).
+- **Warp-Coherent SIMD vs. Scalar `W_dyn` Co-Design**:
+  - Because `gid = (ix * 32 + iy) * 20 + iz` lays out `NY × NZ = 32 × 20 = 640` threads (`20` exact 32-thread Apple M1 SIMDgroups) per `ix` slab, `branch` predicates on longitudinal wave/sponge slabs (`bc > 0.0` inlet, `-1.125 < bc < 0.0` outlet) are **100% SIMDgroup-coherent**, skipping `stokes_prgh`, `stokes_a_wave`, and `stokes_vel3` transcendentals across `82.5%` of GPU warps with zero warp divergence, while vertical `z`-column predicates (`bc > -1.125`, `not_wall`, `a_l == a_r`) stay branchless (`select`) so 32-wide GPU warps spanning `iz = 0..19` never serialize divergent `if/else` arms (`9.45 ms/step` vs. `12.67 ms/step` with `z`-divergent branches, whereas 1-core scalar C99 reaches `102.7 ms/step` at `W_dyn_total = 1,507.71`).
 - **10-Step (`260`-Dispatch) Coupled 2-DOF FSI C99 vs. Metal Parity**:
-  - Kinematic & VOF fields (`alpha, nu_t, chi, u, v, w`): **`max_abs = 5.364 × 10⁻⁶`**, `mean_abs = 1.120 × 10⁻⁸`.
-  - Dynamic pressure `p_rgh` (scale `~1,500 Pa`): **`max_abs = 4.585 × 10⁻³ Pa`** (`~3 × 10⁻⁶` relative).
+  - Kinematic & VOF fields (`alpha, nu_t, chi, u, v, w`): **`max_abs = 6.199 × 10⁻⁶`**, `mean_abs = 1.572 × 10⁻⁸`.
+  - Dynamic pressure `p_rgh` (scale `~1,500 Pa`): **`max_abs = 4.272 × 10⁻³ Pa`** (`~3 × 10⁻⁶` relative).
   - Coupled rigid-body heave & pitch trajectory: **`|Δz_cg| = 0.0000 mm`**, **`|Δθ| = 0.0000°`**.
 
 ---
