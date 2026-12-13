@@ -1,0 +1,246 @@
+{
+  "stokes_wave_31k": {
+    "setup": {
+      "nx": 96,
+      "ny": 8,
+      "nz": 40,
+      "dx": 0.02,
+      "h0": 0.44,
+      "lambda_m": 0.96,
+      "k": 6.544984694978736,
+      "A0_m": 0.025,
+      "omega": 7.987663125219505,
+      "T_s": 0.7866112038878607,
+      "dt_s": 0.001,
+      "steps": 2400,
+      "periods": 3.051
+    },
+    "initial": {
+      "A1_mm": 25.0,
+      "eta_crest_mm": 29.11,
+      "eta_trough_mm": -20.79,
+      "ke_J": 0.46952,
+      "pe_wave_J": 0.48414,
+      "mech_energy_J": 0.95366,
+      "iface_nu_over_nuw_mean": 10.0,
+      "iface_nu_over_nuw_max": 10.0,
+      "bulk_nu_over_nuw_mean": 10.0,
+      "diffuse_cells": 512
+    },
+    "models": {
+      "sa_upwind": {
+        "gpu_ms": 3703.339,
+        "ms_per_step": 1.5431,
+        "mcups": 19.91,
+        "mdups": 457.9,
+        "final": {
+          "A1_mm": 19.713,
+          "eta_crest_mm": 22.12,
+          "eta_trough_mm": -17.52,
+          "ke_J": 0.35152,
+          "pe_wave_J": 0.29701,
+          "mech_energy_J": 0.64853,
+          "iface_nu_over_nuw_mean": 131.4,
+          "iface_nu_over_nuw_max": 151.6,
+          "bulk_nu_over_nuw_mean": 25.7,
+          "diffuse_cells": 640
+        },
+        "amplitude_retention": 0.7885,
+        "energy_retention": 0.68,
+        "rel_vol_drift": -4.253965435606061e-05
+      },
+      "vreman_les": {
+        "gpu_ms": 4143.146,
+        "ms_per_step": 1.7263,
+        "mcups": 17.8,
+        "mdups": 409.29,
+        "final": {
+          "A1_mm": 20.282,
+          "eta_crest_mm": 22.27,
+          "eta_trough_mm": -18.89,
+          "ke_J": 0.47772,
+          "pe_wave_J": 0.31821,
+          "mech_energy_J": 0.79593,
+          "iface_nu_over_nuw_mean": 11.2,
+          "iface_nu_over_nuw_max": 29.5,
+          "bulk_nu_over_nuw_mean": 6.2,
+          "diffuse_cells": 576
+        },
+        "amplitude_retention": 0.8113,
+        "energy_retention": 0.8346,
+        "rel_vol_drift": -4.554517341382576e-05
+      }
+    }
+  },
+  "dambreak_102k": {
+    "models": {
+      "sa_upwind": {
+        "cpu_c99_ms_per_step": 77.7138,
+        "gpu_ms_480": 2138.361,
+        "gpu_ms_per_step": 4.4549,
+        "mcups": 22.99,
+        "mdups": 436.73,
+        "parity_20step_alpha": 9.5367431640625e-07,
+        "parity_20step_all": 0.9506005644798279,
+        "martin_moyce_rmse": 0.341,
+        "surge_series": [
+          {
+            "T_star": 0.0,
+            "X_over_a": 1.0
+          },
+          {
+            "T_star": 0.223,
+            "X_over_a": 1.05
+          },
+          {
+            "T_star": 0.446,
+            "X_over_a": 1.2
+          },
+          {
+            "T_star": 0.669,
+            "X_over_a": 1.45
+          },
+          {
+            "T_star": 0.891,
+            "X_over_a": 1.65
+          },
+          {
+            "T_star": 1.114,
+            "X_over_a": 1.95
+          },
+          {
+            "T_star": 1.337,
+            "X_over_a": 2.25
+          },
+          {
+            "T_star": 1.56,
+            "X_over_a": 2.55
+          },
+          {
+            "T_star": 1.783,
+            "X_over_a": 2.9
+          }
+        ],
+        "rel_vol_drift": -0.19025460472713648,
+        "alpha_bounds": [
+          0.0,
+          1.0
+        ]
+      },
+      "vreman_les": {
+        "cpu_c99_ms_per_step": 85.4077,
+        "gpu_ms_480": 2441.598,
+        "gpu_ms_per_step": 5.0867,
+        "mcups": 20.13,
+        "mdups": 382.49,
+        "parity_20step_alpha": 1.0132789611816406e-06,
+        "parity_20step_all": 0.9633049964904785,
+        "martin_moyce_rmse": 0.4248,
+        "surge_series": [
+          {
+            "T_star": 0.0,
+            "X_over_a": 1.0
+          },
+          {
+            "T_star": 0.223,
+            "X_over_a": 1.05
+          },
+          {
+            "T_star": 0.446,
+            "X_over_a": 1.25
+          },
+          {
+            "T_star": 0.669,
+            "X_over_a": 1.45
+          },
+          {
+            "T_star": 0.891,
+            "X_over_a": 1.7
+          },
+          {
+            "T_star": 1.114,
+            "X_over_a": 2.0
+          },
+          {
+            "T_star": 1.337,
+            "X_over_a": 2.3
+          },
+          {
+            "T_star": 1.56,
+            "X_over_a": 2.65
+          },
+          {
+            "T_star": 1.783,
+            "X_over_a": 3.0
+          }
+        ],
+        "rel_vol_drift": -0.002372262678842704,
+        "alpha_bounds": [
+          0.0,
+          1.0
+        ]
+      }
+    }
+  },
+  "marin_573k": {
+    "baseline_sa_upwind": {
+      "gpu_ms": 74178.9,
+      "ms_per_step": 37.0894,
+      "mcups": 15.46,
+      "mdups": 417.45,
+      "P1_peak_kPa": 9.209,
+      "P1_peak_t_s": 0.475,
+      "box_Fx_peak_N": 303.05,
+      "H4_rmse_m": 0.0049,
+      "H2_rmse_m": 0.0122,
+      "P1_plateau_rmse_kPa": 0.576
+    },
+    "vreman_les": {
+      "cpu_c99_ms_per_step": 528.7293,
+      "gpu_ms": 80943.94,
+      "ms_per_step": 40.472,
+      "mcups": 14.17,
+      "mdups": 382.56,
+      "parity_10step_alpha": 4.76837158203125e-07,
+      "parity_10step_all": 1.0,
+      "P1_peak_kPa": 9.742,
+      "P1_peak_t_s": 0.475,
+      "box_Fx_peak_N": 291.7,
+      "H4_rmse_m": 0.0053,
+      "H2_rmse_m": 0.0144,
+      "P1_plateau_rmse_kPa": 0.827,
+      "final_rel_vol_drift": -0.00015414499407696646
+    }
+  },
+  "foil_breaking_1m": {
+    "baseline_sa_upwind": {
+      "gpu_ms": 29173.17,
+      "ms_per_step": 60.7774,
+      "mcups": 18.2,
+      "mdups": 382.12,
+      "final_lift_fz_N": 413.75,
+      "final_drag_fx_N": 239.54,
+      "eta_trough_mm": -115.6,
+      "eta_crest_mm": 173.8,
+      "max_wave_slope_deta_dx": 0.9273,
+      "strut_ventilation_depth_mm": 90.0,
+      "eff_interface_thickness_cells": 0.655,
+      "diffuse_cells_active": 7124
+    },
+    "vreman_les": {
+      "gpu_ms": 33677.49,
+      "ms_per_step": 70.1614,
+      "mcups": 15.76,
+      "mdups": 331.01,
+      "final_lift_fz_N": 476.89,
+      "final_drag_fx_N": 208.21,
+      "eta_trough_mm": -143.7,
+      "eta_crest_mm": 181.7,
+      "max_wave_slope_deta_dx": 0.9011,
+      "strut_ventilation_depth_mm": 110.0,
+      "strut_ventilation_vol_cm3": 1886.13,
+      "eff_interface_thickness_cells": 0.636,
+      "diffuse_cells_active": 6924
+    }
+  }
+}

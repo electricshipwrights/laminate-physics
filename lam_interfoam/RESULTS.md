@@ -1,16 +1,16 @@
-# Laminate `interFoam` — 3D Two-Phase 2-Pass Zalesak-MULES + 3D CICSAM + Balanced-Force `p_rgh` + SA-URANS
+# Laminate `interFoam` — 3D Two-Phase 2-Pass Zalesak-MULES + 3D CICSAM + Balanced-Force `p_rgh` + Switchable SA-URANS / Vreman-LES
 
 ## 1. Laminate Static & `W_dyn` Dynamic Cost Ledger (`lam_interfoam/interfoam.lam`)
 
 | Metric | Value |
 |---|---|
-| Source Size | **`89` non-blank SLOC** (`92` total lines, **`2,501` syntactic tokens** / `2,467` AST lexemes; longest line `1,682` chars) |
-| Dictionary Words | **82 words** (`35 [plumb]` sigil+digit + `47 [comp]` words) |
-| **Static Cost `L_static`** | **`789.30`** (`L_compute = 701.50` + `L_plumbing = 87.80`; expanded `3,184.65` = **`4.03×` dictionary static compression**) |
-| **Dynamic Op Cost `W_dyn_total`** | **`2,125.98`** (cut **`-39.7%`** from `3,526.77` via 0-div/0-`sqrt` algebraic CICSAM + `shift3d` East-face hoisting) |
-| Expanded Primitive AST Size | `2,467` AST lexemes → **`17,343` expanded primitive lexemes** (**`7.03×` AST expansion**) |
-| Zero-Extra-Memory 2-Pass VOF Architecture | Reuses `(p_prev, rhs)` in the 10-float `Cell` tuple to store `(r_plus, r_minus)` during VOF sub-cycles (**`40` bytes/cell unchanged**) |
-| Multi-Backend Verification (`lam_interfoam/problems.json`) | **7/7 milestones (`14/14` 3D test cases) PASS** `./lam check -all -backend both` (`closed-tank dMass = 0.00e+00`) |
+| Source Size | **`176` non-blank SLOC** (`181` total lines, **`3,781` syntactic tokens** / `3,747` code tokens: `89`-SLOC / `2,501`-token 7-kernel SA-URANS core + `87`-SLOC modular Vreman-LES / 2nd-order Favre TVD-LW predictor) |
+| Dictionary Words | **`168` words** (`50 [plumb]` sigil+digit + `118 [comp]` words; baseline 7-kernel SA core uses `82` words) |
+| **Static Cost `L_static`** | **`1,245.60`** (`L_compute = 1,118.50` + `L_plumbing = 127.10`; expanded `4,663.65` = **`3.74×` dictionary static compression**; baseline SA core `789.30`) |
+| **Dynamic Op Cost `W_dyn`** | **`2,125.98`** active 7-stage SA-URANS schedule (`@if2_mom_sa_predict = 408.19`, cut **`-39.7%`** from `3,526.77`) · **`2,906.48`** active 7-stage Vreman-LES schedule (`@if2_mom_les_predict = 1,188.69`; all-8-entrypoint `W_dyn_total = 3,314.67`) |
+| Compiled Apple Metal Pipeline Size | `4,426` MSL lines (SA-Upwind schedule) · `5,207` MSL lines (Vreman-LES + 13-point TVD-LW schedule), **`0` per-thread stack spills** |
+| Zero-Extra-Memory 2-Pass VOF & Algebraic SGS | Reuses `(p_prev, rhs)` in the 10-float `Cell` tuple for `(r_plus, r_minus)` during VOF sub-cycles and stores diagnostic `nu_sgs` in slot `nu_tilde` (**`40` bytes/cell unchanged**) |
+| Multi-Backend Verification (`lam_interfoam/problems.json`) | **`8/8` milestones (`16/16` 3D test cases) PASS** `lam check -all -backend all` across VM, IEEE C99 (`-O3`), and live Apple M1 Metal GPU (`closed-tank dMass = 0.00e+00`) |
 
 ### Laminate `W_dyn`-Driven Algorithmic Optimizations & Air-Phase CFL Clamping
 1. **Division-Free, `sqrt`-Free Closed-Form 3D CICSAM Law**: Inspecting `./lam stats -problems` (`W_dyn`) revealed `@if1a + @if1b` consumed `2,234.66` dynamic op units (`63%` of total solver cost) due to NVD divisions and 3D normal `sqrt` calls across 6 faces. Multiplying normalized CICSAM increments by `|phi_lam| = c` cancels `1 - td`, `da_tot`, and `1 / c` identically:
@@ -59,3 +59,30 @@
 | **1. Deep + 3D CICSAM (`c_alpha=1.0`)** | `0.75` (`0.91`) | **`763.08 N`** | `313.11 N` | `[-147.0, +142.5]` | `0.710` (`35.4°`) | `130.0 mm` (`31%` of $h$) | **`0.85` cells** (`9,255`) |
 | **2. Shallow Breaking + 3D CICSAM (`c_alpha=1.0`)** | `0.28` (`1.49`) | **`413.75 N` (`-45.8%` vs. Deep)** | `239.54 N` | `[-115.6, +173.8]` | **`0.927` (`42.8°`)** | **`90.0 mm`** (`57%` of $h$) | **`0.66` cells (`7,124`)** |
 | **3. Shallow Breaking + Van Leer TVD (`c_alpha=0.0`)** | `0.28` (`1.49`) | `413.46 N` | `240.20 N` | `[-119.3, +170.0]` | `0.477` (`25.5°`, **`-48.5%`**) | `90.0 mm` (smeared) | `1.78` cells (`19,370`, **`2.72×` blur**) |
+
+---
+
+## 5. Switchable Two-Phase Large-Eddy Simulation (`@if2_mom_les_predict`) — Vreman (2004) Algebraic SGS + 2nd-Order Favre TVD-LW Validation
+
+Replacing `@if2_mom_sa_predict` (`1`st-order donor upwind momentum + 1-equation Spalart–Allmaras URANS + arithmetic face viscosity) with `@if2_mom_les_predict` upgrades momentum and subgrid turbulence in `lam pipeline` schedules with zero changes to `@if1a`, `@if1b`, `@if3`, `@if4`, `@if5`, `@if6`, or the `40`-byte cell state layout:
+
+1. **Interface-Damped Vreman (2004) Algebraic Subgrid-Scale (SGS) Eddy Viscosity (`W_dyn`-fused, `0` PDE transport steps)**:
+   $$\nu_{\text{sgs}} = \min\negthinspace\left(\nu_{\text{cap}},\ f_{\text{fs}}\thinspace C_v \sqrt{\frac{B_\beta}{\alpha_{ij}\alpha_{ij} + 10^{-12}}}\right), \quad C_v = 2.5\thinspace C_S^2 = 0.07225, \quad f_{\text{fs}} = \frac{1}{1 + 4\thinspace\Delta x^2 \lvert\nabla_h \alpha\rvert^2}$$
+   where $\alpha_{ij} = \partial u_j / \partial x_i$, $\beta_{ij} = \Delta x^2 \sum_m \alpha_{mi}\alpha_{mj}$, $B_\beta = \beta_{11}\beta_{22} - \beta_{12}^2 + \beta_{11}\beta_{33} - \beta_{13}^2 + \beta_{22}\beta_{33} - \beta_{23}^2$, and $\nu_{\text{cap}} = 0.12\thinspace\Delta x^2/\Delta t$. Unlike standard Smagorinsky or unstabilized 1-equation URANS models—which convert irrotational orbital gravity-wave strain $S_{ij}S_{ij} > 0$ and `833:1` interface velocity kinks into severe eddy-viscosity overproduction (Larsen & Fuhrman 2018; Devolder et al. 2017)—$B_\beta$ vanishes identically in pure planar shear and 1D/2D boundary-layer limits while $f_{\text{fs}}$ damps unresolved two-phase interface jumps across $\lvert\nabla_h \alpha\rvert \sim 1/\Delta x$.
+2. **2nd-Order Favre Mass-Weighted, 3D-Courant-Stabilized Van Leer TVD-LW Convection (`zip_nbr12` `±2` Stencil)**:
+   $$\mathbf{u}_f = \frac{\rho_L \mathbf{u}_L + \rho_R \mathbf{u}_R}{\rho_L + \rho_R}, \quad w_f = 1 - \min\negthinspace\Big(1,\ \big(\lvert u_{f,x}\rvert + \lvert u_{f,y}\rvert + \lvert u_{f,z}\rvert\big)\frac{\Delta t}{\Delta x}\Big), \quad q_f = q_U + \frac{1}{2}\thinspace w_f\thinspace \psi_{\text{VL}}(r)\thinspace(q_D - q_U)$$
+   with $\psi_{\text{VL}}(r) = (r + \lvert r\rvert)/(1 + \lvert r\rvert)$. Von Neumann analysis of 3D unsplit forward-Euler advection shows that 1D per-axis Lax–Wendroff weights $1 - c_d$ are unstable along 3D diagonals ($\lvert G\rvert = 1.105$ at $c_x = c_y = c_z = 0.23$), whereas weighting by the **3D face Courant sum** guarantees $\lvert G(\boldsymbol{\theta})\rvert \le 1.000000$ across all 3D wavevectors and produces zero local-extremum violations across `833:1` density discontinuities. Favre mass-weighted face advection prevents `1.2 kg/m³` air spray from dragging `1,000 kg/m³` water without Rudman conservative density-division spikes; `SymVal` SROA loads only `(bc, u, v, w)` (`4` of `10` floats) from the outer `±2` stencil ring (`[ cell_ns_vel ] map -> 2 pull_nbr6_k`).
+3. **Patankar Harmonic-Mean Face Dynamic Viscosity**:
+   $$\mu_f = \frac{2\thinspace\mu_L\thinspace\mu_R}{\mu_L + \mu_R + 10^{-12}}, \quad \mu = \mu_{\text{mol}}(\alpha) + \rho(\alpha)\thinspace\nu_{\text{sgs}}$$
+   Replaces arithmetic face averaging $\tfrac{1}{2}(\mu_L + \mu_R)$, preventing adjacent turbulent water cells ($\mu_w \gg \mu_a$) from imposing $\nu_{\text{eff,air}} \sim \mu_w/\rho_a \approx 833\thinspace\nu_w$ explicit diffusion blowup on light air cells at larger Courant steps.
+
+### Head-to-Head Apple M1 Metal GPU Speed & Physics Validation (`scripts/run_interfoam_les_validation.py`, `lam_interfoam/les_validation_results.json`)
+
+Because momentum prediction executes **`1` dispatch out of `19–27` dispatches per physical step**, increasing single-stage momentum compute from `W_dyn = 408.19` (`@if2_mom_sa_predict`) to `W_dyn = 1,188.69` (`@if2_mom_les_predict`, `2.91×`) adds only **`+9.1%` to `+15.4%` wall-clock GPU time per full two-phase step** on the Apple M1:
+
+| 3D Validation Benchmark | SA-Upwind (`@if2_mom_sa_predict`) M1 GPU Speed | Vreman-LES (`@if2_mom_les_predict`) M1 GPU Speed (`Δt_wall`) | Key Physical Validation & Measured Trade-Offs (SA-Upwind → Vreman-LES) |
+|---|---:|---:|---|
+| **1. Progressive 2nd-Order Stokes Wave**<br>(`96×8×40 = 30,720` cells, `λ = 0.96 m`, `A₀ = 25 mm`, `2,400` steps = `3.05 T`, `23` disp/step) | `1.543 ms/step`<br>(`19.91 MCUPS`, `457.9 MDUPS`) | **`1.726 ms/step` (`+11.9%`)**<br>(`17.80 MCUPS`, `409.3 MDUPS`) | Spurious interface $\nu_t/\nu_w$ ($0.1 < \alpha < 0.9$) cut **`11.7×`** (`131.4×` mean / `151.6×` max → **`11.2×` mean / `29.5×` max**; bulk water `25.7× → 6.2×`); 3-period wave mechanical energy retention jumps **`68.0% → 83.5%`** (spurious energy loss nearly halved from `32.0%` to `16.5%`); diffuse cells `640 → 576` (`-10.0%`). |
+| **2. 3D Dam-Break + Column Obstacle**<br>(`80×32×40 = 102,400` cells, `480` steps at `dt = 1.5 ms`, `19` disp/step, `2×` VOF) | `4.455 ms/step`<br>(`22.99 MCUPS`, `436.7 MDUPS`) | **`5.087 ms/step` (`+14.2%`)**<br>(`20.13 MCUPS`, `382.5 MDUPS`, `1.01e-6` 20-step `α` parity) | At high `dt = 1.5 ms`, SA-Upwind's arithmetic face viscosity triggers explicit air-diffusion blowup (`u_max = 12.99 m/s` pinned at the `±7.5 m/s` clamp, losing `19.0%` water volume out the open top), whereas Patankar harmonic-viscosity Vreman-LES stays physical (**`u_max = 4.22 m/s`**, never touching the clamp, open-top volume drift **`-0.24%` = `80×` better**). |
+| **3. SPHERIC Test 2 / MARIN 3D Dam-Break**<br>(`160×56×64 = 573,440` cells, `2,000` steps = `54,000` dispatches, `27` disp/step) | `37.09 ms/step`<br>(`74.18 s`, `15.46 MCUPS`, `417.5 MDUPS`) | **`40.47 ms/step` (`+9.1%`)**<br>(`80.94 s`, `14.17 MCUPS`, `382.6 MDUPS`, `4.77e-7` 10-step `α` parity) | Box `P1` slamming impact arrives **`25.0 ms` (`40` steps) earlier** (`t = 0.4375 s` at `6.10 kPa` vs. `0.4625 s`, cutting arrival lag vs. MARIN's `0.40–0.415 s` impact by `~40%`); **`P1` peak reaches `9.742 kPa` vs. MARIN `9.759 kPa` `25 ms`-avg peak (`0.17%` diff**, vs. `9.209 kPa` / `-5.6%` in SA); `H2` onset at `0.4125 s` improves `0.026 → 0.046 m` (lab `0.053 m`); volume drift improves **`-2.26e-4 → -1.54e-4`**. Lower dissipation raises full-run `H4`/`H2` RMSE slightly (`4.9 → 5.3 mm`, `12.2 → 14.4 mm` from a faster far-wall return wave) and `P1` plateau RMSE (`0.58 → 0.83 kPa` under 20 fixed Jacobi sweeps). |
+| **4. `1.11M`-Cell Shallow Breaking Foil & Strut**<br>(`192×72×80 = 1,105,920` cells, $h/C = 0.28$, `480` steps = `10,080` dispatches, `21` disp/step) | `60.78 ms/step`<br>(`29.17 s`, `18.20 MCUPS`, `382.1 MDUPS`) | **`70.16 ms/step` (`+15.4%`)**<br>(`33.68 s`, `15.76 MCUPS`, `331.0 MDUPS`) | Avoiding URANS eddy-viscosity damping inside the yawed T-strut suction vortex deepens the subsurface air-ventilation pocket **`+22.2%` (`90.0 → 110.0 mm`**, `1,886 cm³` pocket, `70%` of $h$), widens breaking wave elevation (`[-115.6, +173.8] → [-143.7, +181.7] mm`), sharpens interface thickness (`0.655 → 0.636` cells, `7,124 → 6,924` diffuse cells), increases hydrofoil lift (`413.8 → 476.9 N`, `+15.3%`), and cuts drag (`239.5 → 208.2 N`, `-13.1%`). |

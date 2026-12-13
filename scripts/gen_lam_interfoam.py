@@ -9,6 +9,7 @@ Free-Surface-Damped Spalart-Allmaras URANS (`interFoam` PIMPLE Pipeline).
   1a. `@if1a_cicsam_limiters` <-> `alphaEqn.H` Pass 1 (Rhie-Chow face flux + 3D CICSAM/TVD/Weller + Zalesak R+, R- in `(p_prev, rhs)`)
   1b. `@if1b_cicsam_advance`  <-> `alphaEqn.H` Pass 2 (Symmetric Zalesak-limited VOF integration + sponge BC)
   2.  `@if2_mom_sa_predict`   <-> `UEqn.H` + `SpalartAllmaras.C` (3D momentum + Egorov-damped SA eddy viscosity)
+  2b. `@if2_mom_les_predict`  <-> `UEqn.H` + `Vreman.C` (2nd-order Favre TVD-LW momentum + interface-damped Vreman SGS + Patankar harmonic viscosity)
   3.  `@if3_prgh_rhs_init`    <-> `pEqn.H` (`phiHbyA` + balanced-force `ghf * snGrad(rho)` divergence RHS)
   4.  `@if4_prgh_poisson`     <-> `p_rghEqn.solve()` (variable-density 833:1 Heavy-Ball elliptic Poisson sweep)
   5.  `@if5_vel_correct`      <-> `pEqn.H` velocity reconstruction (`U = U* - dt * beta_f * (grad p_rgh - gz_f grad rho)`)
@@ -421,6 +422,176 @@ def oracle_if2_mom_sa_predict(grid, dims, cfg):
     return out
 
 
+def tvd_lw_face_py(q_l, q_r, dup_pos, dup_neg, u_fn, w_f):
+    if u_fn >= 0.0:
+        q_d = q_l
+        ddn = q_r - q_l
+        dup = dup_pos
+    else:
+        q_d = q_r
+        ddn = q_l - q_r
+        dup = dup_neg
+    s = 1.0 if dup >= 0.0 else -1.0
+    a = s * dup
+    b = max(0.0, s * ddn)
+    return q_d + w_f * s * ((a * b) / (a + b + 1e-8))
+
+
+def oracle_if2_mom_les_predict(grid, dims, cfg):
+    """
+    2nd-Order Two-Phase LES Momentum + Interface-Consistent Vreman (2004) SGS Predictor:
+      - Evaluates Vreman (2004) algebraic subgrid eddy viscosity `nu_vreman = 0.07225 * dx^2 * sqrt(B_beta / (A + 1e-12))`
+        (vanishing identically in pure shear & at walls) multiplied by sharp free-surface interface damping
+        `f_fs = 1 / (1 + 4 * dx^2 * |grad alpha|^2)` and capped at explicit 3D viscous CFL ceiling `0.12 * dx^2 / dt`.
+      - Advances `(u*, v*, w*)` via 2nd-order Favre mass-weighted, 3D-Courant-stabilized Van Leer TVD-LW
+        flux-difference convection (`|G| <= 1`, strict 3D discrete maximum principle across 833:1 air-water jumps)
+        and Patankar harmonic-mean dynamic viscosity `mu_f = 2 * mu_P * mu_N / (mu_P + mu_N + 1e-12)` stress divergence.
+    """
+    dt, dx, u_inf, _, _, _ = cfg
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_m1 = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    nbr_p1 = [shift3d_grid(grid, dims, d) for d in axes]
+    nbr_m2 = [shift3d_grid(grid, dims, (-2 * d[0], -2 * d[1], -2 * d[2])) for d in axes]
+    nbr_p2 = [shift3d_grid(grid, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
+
+    inv_dx = 1.0 / dx
+    inv_2dx = 0.5 / dx
+    dx2 = dx * dx
+    dt_over_dx = dt * inv_dx
+    nu_cap = 0.12 * dx2 / dt
+
+    out = []
+    for idx, c in enumerate(grid):
+        alpha, nu_t, gz, bc, u, v, w, p_rgh, p_prev, rhs = c
+        fl = is_fluid_of(bc)
+        atm = is_atm_of(bc)
+        ns_c = not_solid_of(bc)
+        sp = sponge_of(bc)
+        rho_c = rho_of(alpha)
+        vel_c = (u, v, w)
+
+        cm1 = [nbr_m1[ax][idx] for ax in range(3)]
+        cp1 = [nbr_p1[ax][idx] for ax in range(3)]
+        cm2 = [nbr_m2[ax][idx] for ax in range(3)]
+        cp2 = [nbr_p2[ax][idx] for ax in range(3)]
+
+        ns_m1 = [not_solid_of(cm1[ax][3]) for ax in range(3)]
+        ns_p1 = [not_solid_of(cp1[ax][3]) for ax in range(3)]
+        op_m1 = [ns_c * ns_m1[ax] for ax in range(3)]
+        op_p1 = [ns_c * ns_p1[ax] for ax in range(3)]
+        op_m2 = [ns_m1[ax] * not_solid_of(cm2[ax][3]) for ax in range(3)]
+        op_p2 = [ns_p1[ax] * not_solid_of(cp2[ax][3]) for ax in range(3)]
+
+        du_d = []
+        grad_a_sq = 0.0
+        for ax in range(3):
+            a_m = cm1[ax][0] if op_m1[ax] > 0.5 else alpha
+            a_p = cp1[ax][0] if op_p1[ax] > 0.5 else alpha
+            da_d = (a_p - a_m) * inv_2dx
+            grad_a_sq += da_d * da_d
+
+            vm_vec = (cm1[ax][4], cm1[ax][5], cm1[ax][6])
+            vp_vec = (cp1[ax][4], cp1[ax][5], cp1[ax][6])
+            g_vec = tuple(
+                ((vp_vec[c_i] if op_p1[ax] > 0.5 else vel_c[c_i]) -
+                 (vm_vec[c_i] if op_m1[ax] > 0.5 else vel_c[c_i])) * inv_2dx
+                for c_i in range(3)
+            )
+            du_d.append(g_vec)
+
+        # Columns c_j = grad(u_j) = (du_j/dx, du_j/dy, du_j/dz) for j = 0, 1, 2
+        c0 = (du_d[0][0], du_d[1][0], du_d[2][0])
+        c1 = (du_d[0][1], du_d[1][1], du_d[2][1])
+        c2 = (du_d[0][2], du_d[1][2], du_d[2][2])
+
+        b11 = c0[0] * c0[0] + c0[1] * c0[1] + c0[2] * c0[2]
+        b22 = c1[0] * c1[0] + c1[1] * c1[1] + c1[2] * c1[2]
+        b33 = c2[0] * c2[0] + c2[1] * c2[1] + c2[2] * c2[2]
+        b12 = c0[0] * c1[0] + c0[1] * c1[1] + c0[2] * c1[2]
+        b13 = c0[0] * c2[0] + c0[1] * c2[1] + c0[2] * c2[2]
+        b23 = c1[0] * c2[0] + c1[1] * c2[1] + c1[2] * c2[2]
+
+        a_frob = b11 + b22 + b33
+        b_inv = max(
+            0.0,
+            (b11 * b22 - b12 * b12) + (b11 * b33 - b13 * b13) + (b22 * b33 - b23 * b23),
+        )
+        nu_vreman = 0.07225 * dx2 * math.sqrt(b_inv / (a_frob + 1e-12))
+        f_fs = 1.0 / (1.0 + 4.0 * dx2 * grad_a_sq)
+        nu_sgs = min(nu_vreman * f_fs, nu_cap) * fl
+
+        mu_c = mu_of(alpha) + rho_c * nu_sgs
+        mu_m = [(mu_of(cm1[ax][0]) + rho_of(cm1[ax][0]) * cm1[ax][1]) for ax in range(3)]
+        mu_p = [(mu_of(cp1[ax][0]) + rho_of(cp1[ax][0]) * cp1[ax][1]) for ax in range(3)]
+
+        # Precompute West & East face Favre transport velocities, 3D Courant weights, and Patankar harmonic viscosities
+        u_wn = []
+        w_wf = []
+        muf_w = []
+        u_en = []
+        w_ef = []
+        muf_e = []
+        for ax in range(3):
+            rho_m = rho_of(cm1[ax][0])
+            rho_p = rho_of(cp1[ax][0])
+            inv_rm = 1.0 / (rho_m + rho_c)
+            inv_rp = 1.0 / (rho_c + rho_p)
+
+            ufw = tuple((rho_m * cm1[ax][4 + j] + rho_c * vel_c[j]) * inv_rm for j in range(3))
+            ufe = tuple((rho_c * vel_c[j] + rho_p * cp1[ax][4 + j]) * inv_rp for j in range(3))
+
+            cw3 = min(1.0, (abs(ufw[0]) + abs(ufw[1]) + abs(ufw[2])) * dt_over_dx)
+            ce3 = min(1.0, (abs(ufe[0]) + abs(ufe[1]) + abs(ufe[2])) * dt_over_dx)
+
+            u_wn.append(ufw[ax] * op_m1[ax])
+            w_wf.append((1.0 - cw3) * op_m1[ax])
+            muf_w.append(((2.0 * mu_m[ax] * mu_c) / (mu_m[ax] + mu_c + 1e-12)) * op_m1[ax])
+
+            u_en.append(ufe[ax] * op_p1[ax])
+            w_ef.append((1.0 - ce3) * op_p1[ax])
+            muf_e.append(((2.0 * mu_c * mu_p[ax]) / (mu_c + mu_p[ax] + 1e-12)) * op_p1[ax])
+
+        vel_out = []
+        targets = (u_inf, 0.0, 0.0)
+        cz_m_vel = (cm1[2][4], cm1[2][5], cm1[2][6])
+        for c_i in range(3):
+            qc = vel_c[c_i]
+            adv_q = 0.0
+            visc_f = 0.0
+            for ax in range(3):
+                q_m2 = cm2[ax][4 + c_i]
+                q_m1 = cm1[ax][4 + c_i]
+                q_p1 = cp1[ax][4 + c_i]
+                q_p2 = cp2[ax][4 + c_i]
+
+                qw = tvd_lw_face_py(
+                    q_m1, qc,
+                    op_m2[ax] * (q_m1 - q_m2),
+                    op_p1[ax] * (qc - q_p1),
+                    u_wn[ax], w_wf[ax],
+                )
+                qe = tvd_lw_face_py(
+                    qc, q_p1,
+                    op_m1[ax] * (qc - q_m1),
+                    op_p2[ax] * (q_p1 - q_p2),
+                    u_en[ax], w_ef[ax],
+                )
+                adv_q += (u_en[ax] * (qe - qc) + u_wn[ax] * (qc - qw)) * inv_dx
+
+                fp = muf_e[ax] * (q_p1 - qc) * inv_dx
+                fm = muf_w[ax] * (qc - q_m1) * inv_dx
+                visc_f += (fp - fm)
+
+            visc_acc = visc_f * inv_dx / rho_c
+            q_pred = qc + dt * (-adv_q + visc_acc)
+            q_sp = (1.0 - sp) * q_pred + sp * targets[c_i]
+            q_final = fl * q_sp + atm * cz_m_vel[c_i]
+            vel_out.append(q_final)
+
+        out.append((alpha, nu_sgs, gz, bc, vel_out[0], vel_out[1], vel_out[2], p_rgh, p_prev, rhs))
+    return out
+
+
 def oracle_if3_prgh_rhs_init(grid, dims, cfg):
     """
     Assembles `pEqn.H` divergence RHS from predicted velocities `(u*, v*, w*)` + balanced-force
@@ -734,6 +905,13 @@ def generate_problems():
             "tests": make_tc(oracle_if2_mom_sa_predict),
         },
         {
+            "id": "if2_mom_les_predict",
+            "title": "3D Two-Phase Favre TVD-LW Momentum + Interface-Damped Vreman LES Predictor (UEqn.H + Vreman SGS)",
+            "effect": "( StateGrid Dims Cfg -- StateGrid )",
+            "description": "Evaluates Vreman (2004) algebraic subgrid eddy viscosity with sharp free-surface interface damping and advances (u*, v*, w*) via 2nd-order Favre mass-weighted, 3D-Courant-stabilized Van Leer TVD-LW convection and Patankar harmonic dynamic viscosity.",
+            "tests": make_tc(oracle_if2_mom_les_predict),
+        },
+        {
             "id": "if3_prgh_rhs_init",
             "title": "3D Balanced-Force Buoyancy + Velocity Divergence Poisson RHS Assembly (pEqn.H)",
             "effect": "( StateGrid Dims Cfg -- StateGrid )",
@@ -766,7 +944,7 @@ def generate_problems():
     out_path = os.path.join(IF_DIR, "problems.json")
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(problems, f, indent=2)
-    print(f"Wrote {out_path} ({os.path.getsize(out_path):,} bytes, 7 milestones, closed-tank dMass={m_after - m_before:.2e})!")
+    print(f"Wrote {out_path} ({os.path.getsize(out_path):,} bytes, {len(problems)} milestones, closed-tank dMass={m_after - m_before:.2e})!")
 
 
 if __name__ == "__main__":

@@ -122,6 +122,7 @@ from gh_pages_cfd_intro import (
     OPENFOAM_SECTION_HTML,
     DB3D_PLAYER_JS,
 )
+from gh_pages_suite_demos import build_suite_demos
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KOCHIN_DIR = os.path.join(ROOT, "lam_kochin")
@@ -1575,6 +1576,8 @@ BASE_CSS = f"""  :root {{
   }}
 """
 
+SUITE_DEMOS_HTML, SUITE_DEMOS_JS = build_suite_demos(hl_lam)
+
 CFD_HTML_PAGE = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -2321,7 +2324,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
     </div>
 
     <div class="tab-bar" data-tab-group="interfoam" style="margin-top:1.25rem;">
-      <button class="tab-btn active" onclick="switchTab('interfoam', 'lam', this)">Complete 89-SLOC (2,501-Token) Laminate interfoam.lam</button>
+      <button class="tab-btn active" onclick="switchTab('interfoam', 'lam', this)">Complete interfoam.lam (89-SLOC SA Core + 87-SLOC Switchable Vreman-LES)</button>
       <button class="tab-btn" onclick="switchTab('interfoam', 'metal', this)">Compiled 6-Stage GPU Shader: generated_interfoam_pipeline.metal ({len(if_metal_lines):,} Lines)</button>
     </div>
 
@@ -2329,7 +2332,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
       <div class="code-pane">
         <div class="code-head">
           <span class="lang-tag">lam_interfoam/interfoam.lam &mdash; Laminate 2-Pass Zalesak-MULES + 3D CICSAM + p_rgh + SA-URANS</span>
-          <span class="meta-tag emerald">89 SLOC &middot; 2,501 Tokens &middot; L_static 789.30 &middot; W_dyn &minus;39.7% &middot; 60.4 MCUPS</span>
+          <span class="meta-tag emerald">SA core: 89 SLOC &middot; 2,501 Tokens &middot; L_static 789.30 &middot; W_dyn &minus;39.7% &middot; 60.4 MCUPS</span>
         </div>
         <pre class="code-body" style="max-height:460px; overflow-y:auto;">{hl_lam(interfoam_lam_src)}</pre>
       </div>
@@ -2795,6 +2798,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
       </div>
     </div>
   </section>
+{SUITE_DEMOS_HTML}
 
   <div class="doc-bridge">
     <div>
@@ -4658,6 +4662,8 @@ skWaveC.addEventListener('mousemove', e => {{
 
 renderSkRaoCanvas();
 renderSkWaveCanvas();
+
+{SUITE_DEMOS_JS}
 
 {DB3D_PLAYER_JS}
 </script>

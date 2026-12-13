@@ -182,6 +182,9 @@ CFD_HERO_AND_INTRO_HTML = """
     <a href="#vof-highres">10. 2.1M-Cell VOF &amp; MARIN</a>
     <a href="#openfoam-comparison">11. vs. OpenFOAM</a>
     <a href="#seakeeping-3d" style="color:#e11d48; font-weight:700;">12. 3D Vessel in Waves</a>
+    <a href="#hydrostatics">13. Hull Stability (GZ)</a>
+    <a href="#froude-kernels">14. Froude Panel Kernels</a>
+    <a href="#les-waves">15. SA vs. Vreman-LES</a>
   </div>
 </nav>
 
