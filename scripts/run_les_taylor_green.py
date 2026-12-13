@@ -4,14 +4,17 @@ Phase 1 Benchmark & DNS Validation Suite (`lam_les/les.lam` vs. `lam_urans/urans
 3D Taylor-Green Vortex Breakdown & Turbulence Cascade at Re = 1600 (Brachet et al. 1983;
 van Rees et al. 2011; NASA HiOCFD Case C3.3).
 
-Compares four models on identical 64^3 (262,144 cells) periodic lattices + 128^3 (2,097,152 cells)
-mesh-refinement runs on live Apple M1 Metal GPU against 128^3 float64 Fourier pseudo-spectral DNS:
+Compares all four turbulence closures on both 64^3 (262,144 cells) and 128^3 (2,097,152 cells)
+periodic lattices on live Apple M1 Metal GPU against 256^3-equivalent float64 spectral DNS
+(`scripts/gen_tgv_dns_ref.py` -> `lam_les/tgv_dns_re1600_ref.json`):
   1. `sa_urans`   : `lam_urans/urans.lam` (`@u4_d3q19_sa_urans_step`, Spalart-Allmaras URANS, nu_tilde_0 = 3*nu0)
   2. `hrr_nosgs`  : `lam_les/les.lam` (`@les4_d3q19_les_step`, sigma_hrr = 0.98, c_vreman = 0, c_wale = 0)
   3. `vreman_les` : `lam_les/les.lam` (`@les4_d3q19_les_step`, sigma_hrr = 0.98, c_vreman = 0.036 [C_S = 0.12])
   4. `wale_les`   : `lam_les/les.lam` (`@les4_d3q19_les_step`, sigma_hrr = 0.98, c_wale = 0.105625 [C_w = 0.325])
 """
 import argparse
+import glob
+import hashlib
 import json
 import math
 import os
@@ -28,6 +31,7 @@ from lam_cli import find_lam_bin
 
 LES_DIR = os.path.join(ROOT, "lam_les")
 URANS_DIR = os.path.join(ROOT, "lam_urans")
+STDLIB_DIR = os.path.join(ROOT, "stdlib")
 DNS_REF_JSON = os.path.join(LES_DIR, "tgv_dns_re1600_ref.json")
 OUT_JSON = os.path.join(LES_DIR, "tgv_validation_results.json")
 
@@ -196,53 +200,86 @@ def analyze_snapshot(state_f32: np.ndarray, N: int, stride: int, nu0: float, L_r
     }
 
 
+def compute_build_digest(lam_bin: str, corpus_path: str, probs_path: str, entry: str, n_cells: int) -> str:
+    """Content fingerprint over compiler binary, target corpus/problems, and stdlib/*.lam."""
+    h = hashlib.sha256()
+    h.update(f"{entry}:{n_cells}\n".encode("utf-8"))
+    for path in [lam_bin, corpus_path, probs_path] + sorted(glob.glob(os.path.join(STDLIB_DIR, "*.lam"))):
+        h.update(os.path.basename(path).encode("utf-8"))
+        with open(path, "rb") as f:
+            while True:
+                chunk = f.read(1 << 16)
+                if not chunk:
+                    break
+                h.update(chunk)
+    return h.hexdigest()[:12]
+
+
+def compile_cached_target(
+    lam_bin: str,
+    corpus_path: str,
+    probs_path: str,
+    entry: str,
+    n_cells: int,
+    prefix: str,
+    required_bins: tuple[str, ...],
+) -> str:
+    digest = compute_build_digest(lam_bin, corpus_path, probs_path, entry, n_cells)
+    out_dir = f"/tmp/{prefix}_{digest}"
+    stamp_path = os.path.join(out_dir, ".build_stamp")
+    have_all = os.path.isfile(stamp_path) and all(
+        os.path.isfile(os.path.join(out_dir, b)) and os.access(os.path.join(out_dir, b), os.X_OK)
+        for b in required_bins
+    )
+    if have_all:
+        with open(stamp_path, "r", encoding="utf-8") as f:
+            if f.read().strip() == digest:
+                return out_dir
+    subprocess.run(
+        [
+            lam_bin, "compile",
+            "-corpus", corpus_path,
+            "-problems", probs_path,
+            "-entry", entry,
+            "-resize-arrays", str(n_cells),
+            "-out", out_dir,
+        ],
+        check=True,
+    )
+    missing = [b for b in required_bins if not os.path.isfile(os.path.join(out_dir, b))]
+    if missing:
+        raise RuntimeError(f"lam compile into {out_dir} did not emit expected binaries: {missing}")
+    with open(stamp_path, "w", encoding="utf-8") as f:
+        f.write(digest + "\n")
+    return out_dir
+
+
 def compile_les_targets(N: int, lam_bin: str):
     n_cells = N * N * N
-    step_dir = f"/tmp/lam_tgv_les4_{N}"
-    diag_dir = f"/tmp/lam_tgv_les5_{N}"
-    if not os.path.exists(os.path.join(step_dir, "sim_metal")):
-        subprocess.run(
-            [
-                lam_bin, "compile",
-                "-corpus", os.path.join(LES_DIR, "les.lam"),
-                "-problems", os.path.join(LES_DIR, "problems.json"),
-                "-entry", "les4_d3q19_les_step",
-                "-resize-arrays", str(n_cells),
-                "-out", step_dir,
-            ],
-            check=True,
-        )
-    if not os.path.exists(os.path.join(diag_dir, "bench_c")):
-        subprocess.run(
-            [
-                lam_bin, "compile",
-                "-corpus", os.path.join(LES_DIR, "les.lam"),
-                "-problems", os.path.join(LES_DIR, "problems.json"),
-                "-entry", "les5_flow_diagnostics",
-                "-resize-arrays", str(n_cells),
-                "-out", diag_dir,
-            ],
-            check=True,
-        )
+    corpus = os.path.join(LES_DIR, "les.lam")
+    probs = os.path.join(LES_DIR, "problems.json")
+    step_dir = compile_cached_target(
+        lam_bin, corpus, probs, "les4_d3q19_les_step", n_cells,
+        f"lam_tgv_les4_{N}", ("sim_metal", "sim_c"),
+    )
+    diag_dir = compile_cached_target(
+        lam_bin, corpus, probs, "les5_flow_diagnostics", n_cells,
+        f"lam_tgv_les5_{N}", ("bench_c",),
+    )
     return step_dir, diag_dir
 
 
 def compile_urans_target(N: int, lam_bin: str):
     n_cells = N * N * N
-    step_dir = f"/tmp/lam_tgv_u4_{N}"
-    if not os.path.exists(os.path.join(step_dir, "sim_metal")):
-        subprocess.run(
-            [
-                lam_bin, "compile",
-                "-corpus", os.path.join(URANS_DIR, "urans.lam"),
-                "-problems", os.path.join(URANS_DIR, "problems.json"),
-                "-entry", "u4_d3q19_sa_urans_step",
-                "-resize-arrays", str(n_cells),
-                "-out", step_dir,
-            ],
-            check=True,
-        )
-    return step_dir
+    return compile_cached_target(
+        lam_bin,
+        os.path.join(URANS_DIR, "urans.lam"),
+        os.path.join(URANS_DIR, "problems.json"),
+        "u4_d3q19_sa_urans_step",
+        n_cells,
+        f"lam_tgv_u4_{N}",
+        ("sim_metal", "sim_c"),
+    )
 
 
 def interp_dns(dns_series, t_val: float, key: str) -> float:
@@ -269,10 +306,11 @@ def run_model_tgv(
 ):
     n_cells = N * N * N
     t_conv = L_ref / U0_LBM
-    # 32 intervals of dt* ~ 0.5 up to t* = 16.0:
+    # Step to exact t*_k = 0.5 * k (k = 1..32, t* in [0, 16.0]) carrying cumulative fractional remainder
+    # so 64^3 (2,037 steps, t*_end = 15.9986) and 128^3 (4,074 steps, t*_end = 15.9986) cover identical windows:
     n_chunks = 32
-    steps_per_chunk = max(1, int(round(0.5 * t_conv)))
-    total_steps = n_chunks * steps_per_chunk
+    target_steps = [max(chk, int(round((chk * 0.5) * t_conv))) for chk in range(1, n_chunks + 1)]
+    total_steps = target_steps[-1]
 
     work_dir = f"/tmp/lam_tgv_run_{N}_{model_key}"
     os.makedirs(work_dir, exist_ok=True)
@@ -335,18 +373,20 @@ def run_model_tgv(
 
     total_gpu_ms = 0.0
     cur_state = state0
-    for chk in range(1, n_chunks + 1):
+    prev_step = 0
+    for step_now in target_steps:
+        chunk_steps = step_now - prev_step
+        prev_step = step_now
         with open(in_bin, "wb") as f:
             f.write(cur_state.tobytes())
             f.write(static_bytes)
         res = subprocess.run(
-            [os.path.join(step_dir, "sim_metal"), in_bin, out_bin, str(steps_per_chunk)],
+            [os.path.join(step_dir, "sim_metal"), in_bin, out_bin, str(chunk_steps)],
             capture_output=True, text=True, check=True,
         )
         info = parse_sim_line(res.stdout)
         total_gpu_ms += info.get("ms", 0.0)
         cur_state = np.fromfile(out_bin, dtype=np.float32)
-        step_now = chk * steps_per_chunk
         t_star = step_now / t_conv
         snap = analyze_snapshot(cur_state, N, stride, nu0, L_ref, is_urans)
         snap["step"] = step_now
@@ -378,7 +418,7 @@ def run_model_tgv(
     if os.path.exists(out_bin):
         os.remove(out_bin)
 
-    # Compute total dissipation rate -dEk/dt* and RMSE vs 128^3 spectral DNS
+    # Compute total dissipation rate -dEk/dt* and RMSE vs spectral DNS across all 33 checkpoints t* in [0, 16]:
     sq_err_ek = []
     sq_err_eps = []
     peak_eps = -1.0
@@ -399,12 +439,11 @@ def run_model_tgv(
             peak_eps = float(eps_tot)
             peak_t = series[k]["t_star"]
         t_k = series[k]["t_star"]
-        if t_k <= 16.0:
-            dns_ek = interp_dns(dns_series, t_k, "ek")
-            dns_eps = interp_dns(dns_series, t_k, "eps_dns")
-            sq_err_ek.append((series[k]["ek"] - dns_ek) ** 2)
-            if 0 < k < len(series) - 1:
-                sq_err_eps.append((eps_tot - dns_eps) ** 2)
+        dns_ek = interp_dns(dns_series, t_k, "ek")
+        dns_eps = interp_dns(dns_series, t_k, "eps_dns")
+        sq_err_ek.append((series[k]["ek"] - dns_ek) ** 2)
+        if 0 < k < len(series) - 1:
+            sq_err_eps.append((eps_tot - dns_eps) ** 2)
 
     ms_per_step = total_gpu_ms / total_steps
     mlups = (total_steps * n_cells) / (total_gpu_ms * 1000.0)
@@ -414,6 +453,9 @@ def run_model_tgv(
         "grid_N": N,
         "n_cells": n_cells,
         "total_steps": total_steps,
+        "t_star_end": series[-1]["t_star"],
+        "n_rmse_ek_samples": len(sq_err_ek),
+        "n_rmse_eps_samples": len(sq_err_eps),
         "gpu_ms": round(total_gpu_ms, 2),
         "ms_per_step": round(ms_per_step, 4),
         "mlups": round(mlups, 2),
@@ -430,12 +472,35 @@ def run_model_tgv(
         "series": series,
     }
     print(
-        f"  [{N}^3 {model_key:10s}] {ms_per_step:.4f} ms/step ({mlups:6.2f} MLUPS, {bw_gbs:5.2f} GB/s) | "
+        f"  [{N}^3 {model_key:10s}] {total_steps} steps (t*_end={series[-1]['t_star']:.4f}) | "
+        f"{ms_per_step:.4f} ms/step ({mlups:6.2f} MLUPS, {bw_gbs:5.2f} GB/s) | "
         f"peak -dEk/dt* = {peak_eps:.5f} at t* = {peak_t:5.2f} | "
         f"RMSE(Ek) = {res_obj['rmse_ek_vs_dns']:.5f}, RMSE(eps) = {res_obj['rmse_eps_vs_dns']:.5f}"
         + (f" | parity({parity_steps}) = {parity_max_diff:.2e}" if parity_max_diff is not None else "")
     )
     return res_obj
+
+
+def build_same_grid_comparisons(runs: dict) -> dict:
+    summary = {}
+    for N in (64, 128):
+        sa_key = f"{N}_sa_urans"
+        if sa_key not in runs:
+            continue
+        sa_ek = runs[sa_key]["rmse_ek_vs_dns"]
+        sa_eps = runs[sa_key]["rmse_eps_vs_dns"]
+        grid_cmp = {}
+        for m in ("hrr_nosgs", "vreman_les", "wale_les"):
+            mk = f"{N}_{m}"
+            if mk in runs:
+                ek_r = runs[mk]["rmse_ek_vs_dns"]
+                ep_r = runs[mk]["rmse_eps_vs_dns"]
+                grid_cmp[m] = {
+                    "same_grid_ek_rmse_gain_over_sa": round(sa_ek / max(ek_r, 1e-12), 2),
+                    "same_grid_eps_rmse_gain_over_sa": round(sa_eps / max(ep_r, 1e-12), 2),
+                }
+        summary[f"{N}^3"] = grid_cmp
+    return summary
 
 
 def main():
@@ -445,24 +510,46 @@ def main():
     args = ap.parse_args()
 
     if not os.path.exists(DNS_REF_JSON):
-        raise RuntimeError(f"Missing spectral DNS reference file: {DNS_REF_JSON}")
+        raise RuntimeError(
+            f"Missing spectral DNS reference file: {DNS_REF_JSON} (run `python3 scripts/gen_tgv_dns_ref.py` first)"
+        )
     with open(DNS_REF_JSON, "r", encoding="utf-8") as f:
         dns_ref = json.load(f)
     dns_series = dns_ref["series"]
     print(
-        f"Loaded 128^3 float64 Fourier Spectral DNS reference (Re=1600): "
-        f"peak eps = {dns_ref['peak_eps']:.6f} at t* = {dns_ref['peak_t_star']:.2f}"
+        f"Loaded Spectral DNS reference ({dns_ref['method']}):\n"
+        f"  peak -dEk/dt* = {dns_ref['peak_eps']:.6f} (2*nu*E = {dns_ref.get('peak_eps_enst', 0.0):.6f}) "
+        f"at t* = {dns_ref['peak_t_star']:.2f}"
     )
 
     lam_bin = args.lam_bin or find_lam_bin(ROOT)
-    results = {"reynolds_number": RE_TGV, "u0_lbm": U0_LBM, "dns_reference_summary": {
-        "method": dns_ref["method"],
-        "peak_eps": dns_ref["peak_eps"],
-        "peak_t_star": dns_ref["peak_t_star"],
-    }, "runs": {}}
+
+    # Preserve existing runs when executing a subset (--grids 64 or --grids 128):
+    existing_runs = {}
+    if os.path.exists(OUT_JSON):
+        try:
+            with open(OUT_JSON, "r", encoding="utf-8") as f:
+                prev = json.load(f)
+            if isinstance(prev, dict) and isinstance(prev.get("runs"), dict):
+                existing_runs = dict(prev["runs"])
+        except (OSError, json.JSONDecodeError):
+            existing_runs = {}
+
+    results = {
+        "reynolds_number": RE_TGV,
+        "u0_lbm": U0_LBM,
+        "dns_reference_summary": {
+            "generator": dns_ref.get("generator", "scripts/gen_tgv_dns_ref.py"),
+            "method": dns_ref["method"],
+            "peak_eps": dns_ref["peak_eps"],
+            "peak_eps_enst": dns_ref.get("peak_eps_enst"),
+            "peak_t_star": dns_ref["peak_t_star"],
+        },
+        "runs": existing_runs,
+    }
 
     if args.grids in ("64", "all"):
-        print("\n=== Phase 1A: 64^3 (262,144 cells) 4-Way SGS Turbulence Ablation ===")
+        print("\n=== Phase 1A: 64^3 (262,144 cells) 4-Way Same-Grid SGS Turbulence Ablation ===")
         les4_64, les5_64 = compile_les_targets(64, lam_bin)
         u4_64 = compile_urans_target(64, lam_bin)
         f19_64, u3_64, nu0_64, L_64 = build_tgv_initial_fields(64)
@@ -485,18 +572,29 @@ def main():
         )
 
     if args.grids in ("128", "all"):
-        print("\n=== Phase 1B: 128^3 (2,097,152 cells = 48.23M DOFs/step) Mesh-Refinement Convergence ===")
+        print("\n=== Phase 1B: 128^3 (2,097,152 cells = 48.23M DOFs/step) 4-Way Same-Grid Mesh-Refinement ===")
         les4_128, les5_128 = compile_les_targets(128, lam_bin)
+        u4_128 = compile_urans_target(128, lam_bin)
         f19_128, u3_128, nu0_128, L_128 = build_tgv_initial_fields(128)
 
+        results["runs"]["128_sa_urans"] = run_model_tgv(
+            128, "sa_urans", u4_128, None, f19_128, u3_128, nu0_128, L_128, dns_series,
+            is_urans=True, parity_steps=5,
+        )
+        results["runs"]["128_hrr_nosgs"] = run_model_tgv(
+            128, "hrr_nosgs", les4_128, les5_128, f19_128, u3_128, nu0_128, L_128, dns_series,
+            sigma_hrr=0.98, c_vreman=0.0, c_wale=0.0,
+        )
         results["runs"]["128_vreman_les"] = run_model_tgv(
             128, "vreman_les", les4_128, les5_128, f19_128, u3_128, nu0_128, L_128, dns_series,
             sigma_hrr=0.98, c_vreman=0.036, c_wale=0.0, parity_steps=5,
         )
         results["runs"]["128_wale_les"] = run_model_tgv(
             128, "wale_les", les4_128, les5_128, f19_128, u3_128, nu0_128, L_128, dns_series,
-            sigma_hrr=0.98, c_vreman=0.0, c_wale=0.105625,
+            sigma_hrr=0.98, c_vreman=0.0, c_wale=0.105625, parity_steps=5,
         )
+
+    results["same_grid_comparisons"] = build_same_grid_comparisons(results["runs"])
 
     with open(OUT_JSON, "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2)
