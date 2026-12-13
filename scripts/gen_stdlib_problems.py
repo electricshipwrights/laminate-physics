@@ -10,7 +10,6 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import gen_lam_kochin as gk
 import gen_lam_seakeeping as gsk
 import gen_lam_interfoam as gif
-import gen_lam_les as gles
 import gen_froude_problems as gfr
 
 
@@ -44,6 +43,70 @@ def softplus_min_py(a, b, tau):
 def smooth5_py(t):
     c = min(max(t, 0.0), 1.0)
     return c * c * c * (c * (c * 6.0 - 15.0) + 10.0)
+
+
+def vreman_wale_sgs_py(grad_u, sgs_weights):
+    """
+    Scale-normalized Vreman (2004) & WALE (1999) algebraic SGS reference for `stdlib/turbulence.lam`:
+    grad_u[i][j] = alpha_{i+1, j+1} = d u_j / d x_i (rows = x,y,z derivative; cols = ux,uy,uz component).
+    """
+    c_vreman, c_wale = sgs_weights
+    a11, a12, a13 = grad_u[0]
+    a21, a22, a23 = grad_u[1]
+    a31, a32, a33 = grad_u[2]
+
+    aa = (
+        a11 * a11 + a12 * a12 + a13 * a13
+        + a21 * a21 + a22 * a22 + a23 * a23
+        + a31 * a31 + a32 * a32 + a33 * a33
+    )
+    a0 = math.sqrt(aa + 1e-24)
+    inv_a0 = 1.0 / a0
+
+    h11, h12, h13 = a11 * inv_a0, a12 * inv_a0, a13 * inv_a0
+    h21, h22, h23 = a21 * inv_a0, a22 * inv_a0, a23 * inv_a0
+    h31, h32, h33 = a31 * inv_a0, a32 * inv_a0, a33 * inv_a0
+
+    b11 = h11 * h11 + h21 * h21 + h31 * h31
+    b22 = h12 * h12 + h22 * h22 + h32 * h32
+    b33 = h13 * h13 + h23 * h23 + h33 * h33
+    b12 = h11 * h12 + h21 * h22 + h31 * h32
+    b13 = h11 * h13 + h21 * h23 + h31 * h33
+    b23 = h12 * h13 + h22 * h23 + h32 * h33
+    b_beta = max(0.0, (b11 * b22 - b12 * b12) + (b11 * b33 - b13 * b13) + (b22 * b33 - b23 * b23))
+    nu_vreman_unit = a0 * math.sqrt(b_beta)
+
+    o12 = h12 + h21
+    o13 = h13 + h31
+    o23 = h23 + h32
+    s2 = max(0.0, h11 * h11 + h22 * h22 + h33 * h33 + 0.5 * (o12 * o12 + o13 * o13 + o23 * o23))
+
+    m11 = h11 * h11 + h21 * h12 + h31 * h13
+    m22 = h12 * h21 + h22 * h22 + h32 * h23
+    m33 = h13 * h31 + h23 * h32 + h33 * h33
+    m12 = h11 * h21 + h21 * h22 + h31 * h23
+    m21 = h12 * h11 + h22 * h12 + h32 * h13
+    m13 = h11 * h31 + h21 * h32 + h31 * h33
+    m31 = h13 * h11 + h23 * h12 + h33 * h13
+    m23 = h12 * h31 + h22 * h32 + h32 * h33
+    m32 = h13 * h21 + h23 * h22 + h33 * h23
+
+    sd12 = 0.5 * (m12 + m21)
+    sd13 = 0.5 * (m13 + m31)
+    sd23 = 0.5 * (m23 + m32)
+    tr3 = (m11 + m22 + m33) / 3.0
+    sd11 = m11 - tr3
+    sd22 = m22 - tr3
+    sd33 = m33 - tr3
+
+    d4 = max(0.0, sd11 * sd11 + sd22 * sd22 + sd33 * sd33 + 2.0 * (sd12 * sd12 + sd13 * sd13 + sd23 * sd23))
+    sqrt_d4 = math.sqrt(d4)
+    num_w = d4 * sqrt_d4
+    den_w = s2 * s2 * math.sqrt(s2) + d4 * math.sqrt(sqrt_d4) + 1e-12
+    nu_wale_unit = a0 * (num_w / den_w)
+
+    nu_sgs = c_vreman * nu_vreman_unit + c_wale * nu_wale_unit
+    return (nu_vreman_unit, nu_wale_unit), nu_sgs
 
 
 def main():
@@ -200,8 +263,8 @@ def main():
         + (g_rows[2][1] + g_rows[1][2]) ** 2
     )
     pure_shear = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (2.5, 0.0, 0.0))
-    sgs_shear = gles.les2_vreman_wale_sgs_py(pure_shear, (0.07225, 0.0))
-    sgs_3d = gles.les2_vreman_wale_sgs_py(g_rows, (0.07225, 0.106))
+    sgs_shear = vreman_wale_sgs_py(pure_shear, (0.07225, 0.0))
+    sgs_3d = vreman_wale_sgs_py(g_rows, (0.07225, 0.106))
 
     def make_in7(grad_m, cw):
         return jpair(
