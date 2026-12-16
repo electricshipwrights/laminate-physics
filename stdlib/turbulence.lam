@@ -1,28 +1,63 @@
-# === Laminate Physics Standard Library: Spalart-Allmaras URANS, Vreman (2004) & WALE (1999) SGS Closures ===
-import "vec.lam" ;
+// Spalart-Allmaras URANS damping & 3D strain invariants, plus scale-normalized
+// Vreman (2004) & WALE (1999) algebraic subgrid-scale LES closures.
+package stdlib.turbulence
 
-# --- Spalart-Allmaras Viscous Damping & 3D Strain-Rate Tensor Invariants ---
-: sa_chi_fv1 [ 0.0 max ] \ 1e-12 max / ^ ^ sq * ^ 357.911 + / , ;
-: sa_eddy_visc ~^ 0.0 max ~\~ sa_chi_fv1 .~_ * ;
+import stdlib.core.*
+import stdlib.vec.*
 
-: strain_s_diag ^ ._ ._ sq ~ ^ .~_ ._ .~_ ._ sq ~ .~_ .~_ .~_ .~_ sq + + 2.0 * ;
-: strain_s_off1 ^ .~_ ._ ._ ~ ._ .~_ ._ + sq ;
-: strain_s_off2 ^ .~_ .~_ ._ ~ ._ .~_ .~_ + sq ;
-: strain_s_off3 ^ .~_ .~_ .~_ ._ ~ .~_ ._ .~_ .~_ + sq ;
-: strain_s2 ^ strain_s_diag ~ ^ strain_s_off1 ~ ^ strain_s_off2 ~ strain_s_off3 + + + ;
-: egorov_fs_damp * 1.0 + 1.0 rdiv ;
+def saChiFv1(nuTilde, nu0) = {
+  val chi = nuTilde.max(0.0) / nu0.max(1e-12)
+  val chi3 = chi * chi.sq
+  val fv1 = chi3 / (chi3 + 357.911)
+  Complex(chi, fv1)
+}
 
-# --- Vreman (2004) & WALE (1999) 3x3 Velocity-Gradient Algebraic SGS Invariants ---
-: m3_a0 m3_norm2 1e-24 + sqrt ;
-: pair_det2 ^2 [ v3_norm2 ] \ v3_norm2 * [ v3_dot sq ] \ rsub ;
-: vreman_b_inv ^ .. _ pair_det2 ~ ^ .. [ _ ] \ pair_det2 ~ .~_ . pair_det2 + + pos_part ;
-: vreman_b_sqrt vreman_b_inv sqrt ;
-: vreman_ratio ^ m3_norm2 1e-12 + ~ vreman_b_inv rdiv sqrt 0.07225 * ;
+def saEddyVisc(nuTilde, nu0) = {
+  val nt = nuTilde.max(0.0)
+  nt * saChiFv1(nt, nu0).im
+}
 
-: wale_s2 m3_add m3_norm2 0.25 * 0.0 max ;
-: mat_g2 ~ [ ~ [ v3_dot ] tuple3_with ] ' tuple3_map ;
-: wale_d4 ^ m3_transpose m3_add 0.5 m3_scale ^ m3_trace -0.3333333333333333 * m3_diag m3_add m3_norm2 0.0 max ;
-: pow2p5 ^ sq ~ sqrt * ;
-: wale_ratio [ pow2p5 ] \ ^ sqrt ^2 * [ sqrt * + 1e-12 + ] \ rdiv ;
-: sgs_unit_pair ^ m3_a0 ^ 1.0 rdiv [ ~ ] \ m3_scale ^ m3_transpose ^ vreman_b_sqrt [ ^2 wale_s2 [ mat_g2 wale_d4 ] \ ~ wale_ratio ] \ ~ , ~ [ * ] ' pair_map ;
-: vreman_wale_sgs [ sgs_unit_pair ^ ] \ [ * ] pair_zip . + , ;
+def strainS2(g) = {
+  val diagTerm = 2.0 * (g.r0.x.sq + g.r1.y.sq + g.r2.z.sq)
+  val off1 = (g.r1.x + g.r0.y).sq
+  val off2 = (g.r2.x + g.r0.z).sq
+  val off3 = (g.r2.y + g.r1.z).sq
+  diagTerm + off1 + off2 + off3
+}
+
+def egorovFsDamp(gradAlphaSq, coeff) = 1.0 / (1.0 + gradAlphaSq * coeff)
+
+def pairDet2(a, b) = a.normSq * b.normSq - a.dot(b).sq
+
+def vremanBInv(m) = {
+  (pairDet2(m.r0, m.r1) + pairDet2(m.r0, m.r2) + pairDet2(m.r1, m.r2)).posPart
+}
+
+def vremanRatio(gradU) = {
+  val aa = gradU.normSq + 1e-12
+  val bb = vremanBInv(gradU.transpose)
+  (bb / aa).sqrt * 0.07225
+}
+
+def vremanWaleSgs(gradU, cVreman, cWale) = {
+  val a0 = (gradU.normSq + 1e-24).sqrt
+  val invA0 = 1.0 / a0
+  val h = gradU.scale(invA0)
+  val ht = h.transpose
+
+  val nuVremanUnit = a0 * vremanBInv(ht).sqrt
+
+  val symH = h + ht
+  val s2 = (symH.normSq * 0.25).max(0.0)
+  val g2 = h * h
+  val symG2 = (g2 + g2.transpose).scale(0.5)
+  val sd = symG2 + mat3Diag(-symG2.trace / 3.0)
+  val d4 = sd.normSq.max(0.0)
+  val sqrtD4 = d4.sqrt
+  val numW = d4 * sqrtD4
+  val denW = s2 * s2 * s2.sqrt + d4 * sqrtD4.sqrt + 1e-12
+  val nuWaleUnit = a0 * (numW / denW)
+
+  val nuSgs = cVreman * nuVremanUnit + cWale * nuWaleUnit
+  (Complex(nuVremanUnit, nuWaleUnit), nuSgs)
+}

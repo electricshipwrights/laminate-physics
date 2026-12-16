@@ -1,6 +1,6 @@
 # Laminate Physics — 3D Hydrodynamics & CFD Simulations Corpus
 
-A corpus of nine progressive 3D marine hydrodynamics, boundary-element, reverse-mode AD shape-optimization, Lattice–Boltzmann URANS & Large-Eddy Simulation (LES), two-phase Volume-of-Fluid (`interFoam`), and coupled 6-DOF vessel-in-waves seakeeping simulations written in **[Laminate (`electricshipwrights/laminate`)](https://github.com/electricshipwrights/laminate)** — a 35-primitive point-free concatenative array language that compiles to vectorized C99 and Apple Metal GPU compute shaders.
+A corpus of ten progressive 3D marine hydrodynamics, boundary-element, reverse-mode AD shape-optimization, Lattice–Boltzmann URANS & Large-Eddy Simulation (LES), two-phase Volume-of-Fluid (`interFoam`), and coupled 6-DOF vessel-in-waves seakeeping simulations written in **[Laminate v2 (`electricshipwrights/laminate`)](https://github.com/electricshipwrights/laminate)** — a typed functional GPU array & stencil language (`.lam` per-thread algebra + `.lay` multi-dispatch buffer/view stages, split-precision `F32`/`F64` Metal `df64`, in-memory `@grad` reverse-mode AD + `solves` IFT, and `lam compile -target swift` Swift 6 bindings).
 
 - **Plain-English Guide, Speed & Physics-Quality Scorecard:** **[`docs/CFD.md`](docs/CFD.md)**
 - **Interactive GPU Showcase (WebGL 3D MARIN Dam-Break + Wake/VOF/URANS Visualizations):** **[`docs/index.html`](docs/index.html)** *(rebuilt via `python3 scripts/build_gh_pages.py`)*
@@ -10,36 +10,36 @@ A corpus of nine progressive 3D marine hydrodynamics, boundary-element, reverse-
 
 ## Shared Physics Standard Library ([`stdlib/`](stdlib/))
 
-All physics corpora share a modular `.lam` standard library imported natively via `import "../stdlib/<module>.lam" ;` (with diamond deduplication and compile-time dead-word tree-shaking in `lam`):
+All physics corpora share a modular `.lam` / `.lay` standard library imported via `import stdlib.<module>.*` (resolved through [`laminate.toml`](laminate.toml) with compile-time dead-code tree-shaking in `lam`):
 
 | Module | Scope & Shared Primitives |
 |---|---|
-| [`stdlib/core.lam`](stdlib/core.lam) | Mnemonic zero-SSA routing sigils (`~^`, `^2`, `.\.`, `\~`, `~\~`, `..`, `,,`), higher-order tuple combinators (`pair_*`, `tuple3_*`, `quad_*`), branchless `clamp`/`lerp`/`smooth5`/`harm_mean`, and Float32 `ln_pos`, `softplus_min`, `atan2_f32` |
-| [`stdlib/vec.lam`](stdlib/vec.lam) | 2D vectors & complex phasors (`cis`, `rot2_cw`, `c_mul`, `c_exp`), 3D vector algebra (`v3_add`/`sub`/`scale`/`dot`/`cross`/`lerp`/`brink`), `3×3` tensors (`m3_transpose`, `m3_norm2`), and `SE(3)` quaternion-to-`SO(3)` `quat_to_rt` |
-| [`stdlib/stencil3d.lam`](stdlib/stencil3d.lam) | Zero-copy 3D `shift3d` neighbor-gather combinators (`shift3d_neg`, `pull_nbr_pair`, `pull_nbr6_k`, `pull_nbr6`, `map_nbr6`) |
-| [`stdlib/rootfind.lam`](stdlib/rootfind.lam) | Fixed-iteration differentiable 12-step Pegasus bracketed root-finder (`pegasus_loop`) |
-| [`stdlib/waves.lam`](stdlib/waves.lam) | Linear/Havelock wave dispersion (`wave_disp`, `hollow_transfer`, `seg_phase`, `havelock_mode`) and 2nd-order directional finite-depth Stokes wave kinematics (`wave_eta_cp`, `wave_ch_pr`, `wave_hyp_vel`) |
-| [`stdlib/panels.lam`](stdlib/panels.lam) | 9-point curved-quad Gauss–Legendre quadrature (`quad_gauss9`, `quad_coeffs5`), Froude free-surface reflections, and exact Katz–Plotkin 3D triangle/quad source & doublet potentials (`tri_sd`, `tri_c`, `quad_sd`) |
-| [`stdlib/turbulence.lam`](stdlib/turbulence.lam) | Spalart–Allmaras damping & 3D strain invariants (`sa_chi_fv1`, `sa_eddy_visc`, `strain_s2`, `egorov_fs_damp`) plus Vreman (2004) & WALE (1999) algebraic SGS closures (`vreman_ratio`, `vreman_wale_sgs`) |
-| [`stdlib/lbm.lam`](stdlib/lbm.lam) | 3D `D3Q19` Hermite macroscopic moments, equilibrium, regularized stress reconstruction, zero-copy 19-velocity streaming, link bounce-back, and sponge relaxation (`d3q19_moments`, `d3q19_eq`, `stream_c19_grid`, `bounce_back`, `lerp_c19`) |
-| [`stdlib/vof.lam`](stdlib/vof.lam) | 833:1 air–water mixture EOS (`rho_of`, `mu_of`, `gz_of`), 3D CICSAM / Van Leer TVD face flux (`cicsam_face_flux`), 2-pass Zalesak-MULES FCT limiters (`zalesak_ew_stat`, `zalesak_r_lims`, `zalesak_flux`), and 2nd-order `tvd_lw_face` |
-| [`stdlib/physics.lam`](stdlib/physics.lam) | Umbrella module re-exporting all physics stdlib modules (verified across 8 test entrypoints in [`stdlib/tests.lam`](stdlib/tests.lam)) |
+| [`stdlib/core.lam`](stdlib/core.lam) | Precision-polymorphic scalar math (`sq`, `clamp`, `clamp01`, `lerp`, `smooth5`, `harmMean`), `F32`/`F64`-accurate `lnPos` & `softplusMin`, and 3-reduction 8-term `atan2Of` (`< 5e-13` in `F64`) |
+| [`stdlib/vec.lam`](stdlib/vec.lam) | 2D complex phasors (`Complex`, `cis`, `rotateCwBy`, `cexp`), 3D/4D vector algebra (`Vec3`, `Vec4`), `3×3` tensors (`Mat3`), `Quad`, and `ComplexPair` |
+| [`stdlib/stencil3d.lay`](stdlib/stencil3d.lay) | Zero-DRAM 3D periodic `shift3d` neighbor-gather view combinators (`pullNbrPair`, `pullNbr6K`, `pullNbr6`) |
+| [`stdlib/rootfind.lam`](stdlib/rootfind.lam) | Differentiable 12-step Pegasus bracketed root-finder (`PegasusBracket`) paired with Laminate v2 `x.solves(tol)` IFT reverse-mode AD |
+| [`stdlib/waves.lam`](stdlib/waves.lam) | Linear/Havelock wave dispersion (`waveDisp`, `hollowTransfer`, `segPhasePair`, `havelockMode`, `kelvinPrepMode`) and 2nd-order directional finite-depth Stokes wave kinematics |
+| [`stdlib/panels.lam`](stdlib/panels.lam) + [`stdlib/panels.lay`](stdlib/panels.lay) | 9-point curved-quad Gauss–Legendre quadrature (`quadGauss9`, `quadCoeffs5`), Froude free-surface reflections, and exact Katz–Plotkin 3D triangle/quad source & doublet potentials (`triSd`, `triC`, `quadSd`) |
+| [`stdlib/turbulence.lam`](stdlib/turbulence.lam) | Spalart–Allmaras damping & 3D strain invariants (`saChiFv1`, `saEddyVisc`, `strainS2`, `egorovFsDamp`) plus scale-normalized Vreman (2004) & WALE (1999) algebraic SGS closures (`vremanRatio`, `vremanWaleSgs`) |
+| [`stdlib/lbm.lam`](stdlib/lbm.lam) + [`stdlib/lbm.lay`](stdlib/lbm.lay) | 3D `D3Q19` Hermite macroscopic moments, equilibrium, regularized stress reconstruction, zero-DRAM 19-velocity `View` streaming (`streamC19Grid`), link bounce-back, and sponge relaxation |
+| [`stdlib/vof.lam`](stdlib/vof.lam) | 833:1 air–water mixture EOS (`rhoOf`, `muOf`, `gzOf`), 3D CICSAM / Van Leer TVD face flux (`cicsamFaceFlux`), and 2-pass Zalesak-MULES FCT limiters (`zalesakEwStat`, `zalesakRLims`, `zalesakFlux`) |
+| [`stdlib/tests.lam`](stdlib/tests.lam) + [`stdlib/tests.lay`](stdlib/tests.lay) | 8 stdlib verification kernels (`std1`..`std8`, with `@grad` G4 central-FD gradient verification across `std1`, `std2`, `std4`, `std5`, `std6`, `std7`) |
 
 ---
 
 ## Physics Corpora Overview
 
-| Directory | `.lam` Specification | Entrypoints | Physical Model & Highlights |
+| Directory | `.lam` + `.lay` Modules | Entrypoints | Physical Model & Highlights |
 |---|---|---:|---|
-| [`lam_hydro/`](lam_hydro/) | `hydrostatics.lam` (`47` SLOC, `41` words) | `6` | 3D hull cross-section clipping via Green's theorem, nested 12-step `12 iota` Pegasus 2-DOF sinkage + pitch equilibrium, and free-trim $GZ$ stability curves |
-| [`lam_kochin/`](lam_kochin/) | `kochin.lam` (`51` SLOC, `46` words) | `5` | 9-point Gauss–Legendre 3D panel quadrature, 1,024-mode Kochin/Havelock wave-resistance spectrum, and 4,096-point 2D Kelvin free-surface ship wake (`1.80 ms` on Apple M1 GPU) |
-| [`lam_ad/`](lam_ad/) | `kochin_ad.lam` (`155` SLOC, `152` words) | `3` | Auto-synthesized reverse-mode AD (`lam grad`, `0` manual derivative lines) evaluating all `3,072` 3D mesh vertex wave-drag partials in `10.10 ms` on M1 GPU (`-28.4%` wave drag via L-BFGS) |
-| [`lam_froude/`](lam_froude/) | `froude.lam` (`207` lines, `162` words) | `10` | 4-image & 1-image Katz–Plotkin quadrilateral source/doublet panel & trailing-wake influence kernels plus auto-synthesized reverse-AD Jacobians and standalone `.metal` shaders |
-| [`lam_urans/`](lam_urans/) | `urans.lam` (`63` SLOC, `58` words) | `5` | 3D `D3Q19` Regularized Lattice–Boltzmann + coupled 3D Spalart–Allmaras eddy-viscosity URANS at $Re = 10^6$ (`221,184` cells = `4.42M` DOFs/step at `0.69 ms`/step) |
-| [`lam_les/`](lam_les/) | `les.lam` (`41` local SLOC, `116` words w/ `stdlib`) | `5` | 3D Hybrid Regularized `D3Q19` LBM + scale-normalized Vreman (2004) & WALE (1999) algebraic SGS LES (`245–280 MLUPS`, `59.9–68.4 GB/s`), validated against `256³`-equivalent $Re = 1600$ Taylor–Green Vortex spectral DNS (`16.5×–17.1×` lower same-grid `128³` $E_k$ RMSE than SA-URANS; `4.5×–4.9×` on `64³`) and time-averaged tandem hydrofoil tip-vortex / aft-stabilizer downwash |
-| [`lam_vof/`](lam_vof/) | `vof3d.lam` (`36` SLOC, `34` words) | `2` | 3D 2-pass Zalesak-MULES flux-limited Volume-of-Fluid with 3D Iso-Weller & CICSAM interface compression (`0.64`-cell interface sharpness on $128^3 = 2.10\text{M}$ LeVeque swirling-sphere grid) |
-| [`lam_interfoam/`](lam_interfoam/) | `interfoam.lam` (`176` SLOC, `168` words) | `8` | 3D 833:1 air–water `interFoam`-class free-surface solver (`p_rgh` balanced-force Pressure-Poisson + 3D CICSAM-MULES + switchable SA-URANS or Vreman 2004 SGS LES + 2nd-order Favre TVD-LW), validated against Stokes wave propagation, Martin & Moyce (1952), and 1,000 Hz SPHERIC Test 2 / MARIN dam-break wave & pressure gauges |
-| [`lam_seakeeping/`](lam_seakeeping/) | `seakeeping.lam` (`556` SLOC, `439` words) | `8` | 3D 6-DOF two-phase vessel-in-waves VOF seakeeping solver with analytic `SE(3)` quaternion-rotated 3D Wigley/chine hull SDF smooth cut-cell apertures, interior Brinkman 6-DOF FSI, directional oblique/beam Stokes wave-maker & 4-wall absorbing basin, calm-water free roll decay, and full 6-DOF RAO & wave-drift validation |
+| [`lam_hydro/`](lam_hydro/) | `hydrostatics.{lam,lay}` | `7` | 3D hull cross-section Green's theorem clipping, closed-form **M1** `(Volume, CB, BM_L)` (`@grad`), `x.solves` IFT 1-DOF sinkage AD (`@grad`), and 2-DOF free-trim $GZ$ stability curves |
+| [`lam_kochin/`](lam_kochin/) | `kochin_core.{lam,lay}`, `kochin.{lam,lay}` | `5` | `F64` (Metal `df64`) 9-point Gauss–Legendre 3D panel quadrature, 2D `reduce2d` Kochin/Havelock wave-resistance spectrum (`@grad`), and 2D Kelvin free-surface ship wake (`@grad`) |
+| [`lam_ad/`](lam_ad/) | `kochin_ad.{lam,lay}` | `4` | Zero-atomic 2D GPU transposed-reduction reverse-mode AD (`@grad`, `0` lines of checked-in AD code) from Havelock wave drag back to all 3D curved-quad mesh vertices (`kochinMeshRw`) |
+| [`lam_froude/`](lam_froude/) | `froude.{lam,lay}` | `12` | 4-image & 1-image Katz–Plotkin quadrilateral source/doublet panel & trailing-wake influence kernels, `@grad` `.fwd`/`.bwd` Jacobians, shared-tape `bodyDual3`/`wakeDual3` `Buf2D` assembly, and Swift 6 `FroudeKernels.swift` |
+| [`lam_urans/`](lam_urans/) | `urans.{lam,lay}` | `5` | 3D `D3Q19` Regularized Lattice–Boltzmann + coupled 3D Spalart–Allmaras eddy-viscosity URANS at $Re = 10^6$ |
+| [`lam_les/`](lam_les/) | `les.{lam,lay}` | `5` | 3D Hybrid Regularized `D3Q19` LBM + scale-normalized Vreman (2004) & WALE (1999) algebraic SGS LES |
+| [`lam_vof/`](lam_vof/) | `vof3d.{lam,lay}` | `2` | 3D 2-pass Zalesak-MULES flux-limited Volume-of-Fluid with 3D Iso-Weller & CICSAM interface compression |
+| [`lam_interfoam/`](lam_interfoam/) | `interfoam.{lam,lay}` | `8` | 3D 833:1 air–water `interFoam`-class free-surface solver (`p_rgh` balanced-force Pressure-Poisson + 3D CICSAM-MULES + switchable SA-URANS or Vreman 2004 SGS LES + 2nd-order Favre TVD-LW) |
+| [`lam_seakeeping/`](lam_seakeeping/) | `seakeeping.{lam,lay}` | `8` | 3D 6-DOF two-phase vessel-in-waves VOF seakeeping solver with analytic `SE(3)` quaternion-rotated 3D Wigley/chine hull SDF smooth cut-cell apertures, interior Brinkman 6-DOF FSI, and 6-wrench Gauss–Green integration |
 
 ---
 
@@ -55,33 +55,32 @@ go install github.com/electricshipwrights/laminate/cmd/lam@latest
 
 *(Alternatively, set `LAM_BIN=/path/to/lam` or place a compiled `lam` binary in the root of this repository.)*
 
-### 2. Verify All Nine Physics Corpora
+### 2. Verify All Ten Physics Corpora
 
 ```bash
-# Fast VM + DAG + sigil-naming + static Metal GPU tensor-shape verification across all 52 entrypoints
+# Fast VM verification across all 10 corpora (64 typed .lay entrypoints)
 python3 scripts/check_all.py
 
-# Dual-backend verification (VM vs. IEEE-compliant clang -O3 C99)
+# Dual-backend verification (VM vs. IEEE-compliant clang -O3 -ffp-contract=off C99)
 python3 scripts/check_all.py --backend both
 
-# Triple-backend verification on macOS with an Apple Metal GPU (VM vs. C99 vs. Metal compute shaders)
+# Triple-backend verification on macOS with an Apple Silicon Metal GPU (VM vs. C99 vs. Metal f32/df64)
 python3 scripts/check_all.py --backend all
+
+# Exhaustive G4 central-FD gradient & VJP parity + Swift 6 Metal bindings compilation
+python3 scripts/check_all.py --backend c --grad --target-swift
 ```
 
-### 3. Profile Cost Ledgers & Compile Standalone C99 / Apple Metal Pipelines
+### 3. Profile Cost Ledgers & Compile Swift 6 / Apple Metal Bindings
 
 ```bash
-# Inspect static ledger (L_compute + L_plumbing) and hardware-weighted dynamic ops/item (W_dyn)
-lam stats -corpus lam_kochin/kochin.lam -problems lam_kochin/problems.json
+# Inspect static ledger (L_compute + L_plumbing) and dynamic ops/item (W_dyn)
+lam stats -corpus lam_kochin/kochin.lay -problems lam_kochin/problems.json
 
-# Compile the 4,096-point 2D Kelvin ship-wake kernel to standalone C99 & Apple Metal
-lam compile -corpus lam_kochin/kochin.lam -problems lam_kochin/bench_k5_4096.json \
-  -entry k5_kelvin_wake -out /tmp/kelvin_metal
-
-# Compile the 17-dispatch 3D two-phase interFoam GPU layup schedule
-lam pipeline -corpus lam_interfoam/interfoam.lam -problems lam_interfoam/problems.json \
-  -schedule "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:12,if1a_cicsam_limiters:1,if1b_cicsam_advance:1,if5_vel_correct:1" \
-  -resize-arrays 102400 -out /tmp/interfoam_dambreak
+# Compile @frozen Swift 6 structs, async/sync Metal encoders, and SHA-256 provenance headers (G1/C8)
+lam compile -target swift lam_froude/froude.lay -out /tmp/froude_swift
+lam compile -target swift lam_kochin/kochin.lay -out /tmp/kochin_swift
+lam compile -target swift lam_hydro/hydrostatics.lay -out /tmp/hydro_swift
 
 # Rebuild the interactive HTML showcase (docs/index.html)
 python3 scripts/build_gh_pages.py

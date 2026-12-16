@@ -1,0 +1,155 @@
+// Typed `.lay` half of `cfd.seakeeping` (`sk0`..`sk6` 3D 6-DOF Cut-Cell Two-Phase Seakeeping Pipeline).
+package cfd.seakeeping
+
+import stdlib.core.*
+import stdlib.vec.*
+import stdlib.stencil3d.*
+import stdlib.vof.*
+
+type SkCell = ((Complex[F64], Complex[F64]), (Vec3[F64], (Vec3[F64], Vec3[F64])))
+type SkSim6 = (Complex[F64], (Complex[F64], Complex[F64]))
+type SkWave6 = (((F64, Complex[F64]), Complex[F64]), F64)
+type SkGeom6 = ((Complex[F64], Complex[F64]), Complex[F64])
+type SkPose7 = (Vec3[F64], (Complex[F64], Complex[F64]))
+type SkVel6 = (Vec3[F64], Vec3[F64])
+type SkHull19 = (SkGeom6, (SkPose7, SkVel6))
+type SkCfg = ((SkSim6, SkWave6), SkHull19)
+type SkWrench8 = (Complex[F64], (Vec3[F64], Vec3[F64]))
+
+def skEastFluxView[N](
+  grid:   Buf[SkCell, N],
+  gsqBuf: Buf[F64, N],
+  dims:   (I32, I32, I32),
+  delta:  (I32, I32, I32),
+  ax:     I32,
+  cfg:    SkCfg,
+): View[Complex[F64], N] = {
+  val neg1 = (-delta._1, -delta._2, -delta._3)
+  val pos2 = (2 * delta._1, 2 * delta._2, 2 * delta._3)
+  val cLL = grid.view.shift3d(dims, neg1, Halo.Periodic)
+  val cR = grid.view.shift3d(dims, delta, Halo.Periodic)
+  val cRR = grid.view.shift3d(dims, pos2, Halo.Periodic)
+  val gsqR = gsqBuf.view.shift3d(dims, delta, Halo.Periodic)
+  cLL.zip(gsqBuf.view).zip(grid.view).zip(cR).zip(gsqR).zip(cRR).map { (rest, crr) =>
+    val ((((cll, gl), cl), cr), gr) = rest
+    skCicsamEastFlux(cll, gl, cl, cr, gr, crr, ax, cfg)
+  }
+}
+
+kernel def sk0_sdf_hull[N](
+  grid: Buf[SkCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+): Buf[SkCell, N] = {
+  val _ = dims
+  grid.map { c => sk0SdfHullCell(c, cfg) }
+}
+
+kernel def sk1a_cicsam_limiters[N](
+  grid: Buf[SkCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+): Buf[SkCell, N] = {
+  val nbr6 = pullNbr6(grid.view, dims)
+  val gsqBuf = grid.view.zip(nbr6).map { (c, n6) => skGsqCell(c, n6) }.toBuf
+
+  val ex = skEastFluxView(grid, gsqBuf, dims, (1, 0, 0), 0, cfg).toBuf
+  val ey = skEastFluxView(grid, gsqBuf, dims, (0, 1, 0), 1, cfg).toBuf
+  val ez = skEastFluxView(grid, gsqBuf, dims, (0, 0, 1), 2, cfg).toBuf
+
+  val wx = ex.view.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val wy = ey.view.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val wz = ez.view.shift3d(dims, (0, 0, -1), Halo.Periodic)
+
+  val sx = ex.view.zip(wx).map { (e, w) => zalesakEwStat(e, w) }
+  val sy = ey.view.zip(wy).map { (e, w) => zalesakEwStat(e, w) }
+  val sz = ez.view.zip(wz).map { (e, w) => zalesakEwStat(e, w) }
+
+  grid.view.zip(sx).zip(sy).zip(sz).map { (csxy, stZ) =>
+    val ((c, stX), stY) = csxy
+    sk1aUpdateCell(c, stX, stY, stZ)
+  }.toBuf
+}
+
+kernel def sk1b_cicsam_advance[N](
+  grid: Buf[SkCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+): Buf[SkCell, N] = {
+  val nbr6 = pullNbr6(grid.view, dims)
+  val gsqBuf = grid.view.zip(nbr6).map { (c, n6) => skGsqCell(c, n6) }.toBuf
+  val rView = grid.view.map { c => Complex(c._2._2._2.y, c._2._2._2.z) }
+
+  val ex = skEastFluxView(grid, gsqBuf, dims, (1, 0, 0), 0, cfg)
+  val ey = skEastFluxView(grid, gsqBuf, dims, (0, 1, 0), 1, cfg)
+  val ez = skEastFluxView(grid, gsqBuf, dims, (0, 0, 1), 2, cfg)
+
+  val rXp = rView.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val rYp = rView.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val rZp = rView.shift3d(dims, (0, 0, 1), Halo.Periodic)
+
+  val fxTot = ex.zip(rView).zip(rXp).map { (er, rp) => zalesakFlux(er._1, er._2, rp) }.toBuf
+  val fyTot = ey.zip(rView).zip(rYp).map { (er, rp) => zalesakFlux(er._1, er._2, rp) }.toBuf
+  val fzTot = ez.zip(rView).zip(rZp).map { (er, rp) => zalesakFlux(er._1, er._2, rp) }.toBuf
+
+  val fxW = fxTot.view.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val fyW = fyTot.view.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val fzW = fzTot.view.shift3d(dims, (0, 0, -1), Halo.Periodic)
+
+  val divX = fxTot.view.zip(fxW).map { (e, w) => e - w }
+  val divY = fyTot.view.zip(fyW).map { (e, w) => e - w }
+  val divZ = fzTot.view.zip(fzW).map { (e, w) => e - w }
+
+  grid.view.zip(nbr6).zip(divX).zip(divY).zip(divZ).map { (cndxy, dz) =>
+    val (((c, n6), dx), dy) = cndxy
+    sk1bUpdateCell(c, n6, dx + dy + dz, cfg)
+  }.toBuf
+}
+
+kernel def sk2_mom_sa_predict[N](
+  grid: Buf[SkCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+): Buf[SkCell, N] = {
+  val nbr6 = pullNbr6(grid.view, dims)
+  grid.view.zip(nbr6).map { (c, n6) => sk2MomSaCell(c, n6, cfg) }.toBuf
+}
+
+kernel def sk3_prgh_rhs_init[N](
+  grid: Buf[SkCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+): Buf[SkCell, N] = {
+  val nbr6 = pullNbr6(grid.view, dims)
+  grid.view.zip(nbr6).map { (c, n6) => sk3PrghRhsCell(c, n6, cfg) }.toBuf
+}
+
+kernel def sk4_prgh_poisson[N](
+  grid: Buf[SkCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+): Buf[SkCell, N] = {
+  val nbr6 = pullNbr6(grid.view, dims)
+  grid.view.zip(nbr6).map { (c, n6) => sk4PrghPoissonCell(c, n6, cfg) }.toBuf
+}
+
+kernel def sk5_vel_correct[N](
+  grid: Buf[SkCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+): Buf[SkCell, N] = {
+  val nbr6 = pullNbr6(grid.view, dims)
+  grid.view.zip(nbr6).map { (c, n6) => sk5VelCorrectCell(c, n6, cfg) }.toBuf
+}
+
+kernel def sk6_forces_moments[N](
+  grid: Buf[SkCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+): SkWrench8 = {
+  val nbr6 = pullNbr6(grid.view, dims)
+  val zero8: SkWrench8 = (Complex(0.0, 0.0), (Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 0.0)))
+  grid.view.zip(nbr6).map { (c, n6) => sk6ForceCell(c, n6, cfg) }.fold(zero8) { (a, b) =>
+    (a._1 + b._1, (a._2._1 + b._2._1, a._2._2 + b._2._2))
+  }
+}

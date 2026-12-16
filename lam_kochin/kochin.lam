@@ -1,31 +1,4 @@
-# === Laminate 3D Kochin Wave-Resistance Spectrum & 2D Kelvin Ship-Wake Corpus ===
-import "../stdlib/waves.lam" ;
-import "../stdlib/panels.lam" ;
+// Companion `.lam` half of `hydro.kochin` (delegates shared plies to `lam_kochin.kochin_core`).
+package hydro.kochin
 
-: ~\~\ [ ~\~ ] \ ;
-
-: kochin_mode
-  ~ [ .. \~ . ~ ] \ ~ wave_disp \~ ~^ . ~ / [ \. ,, ] \ \~~ , [ ^ ] \ , ~\~
-  \. ^ ._ \~~ hollow_transfer \~ . mul_under ,,
-  \~ [ \. \~ . \~ [ .. .. [ \, \~ , ] \ ] \ ~ 0.5 > ~ 1.0 0.0 , select \, [ \~~ ^ ] .\\ , ~ ~\~\ . . \, \~~ ~ , \~~ . \~~ .\. * mul_under -
-       [ pmul_sum_diff ] \ [ ~, ] pair_with
-       [ [ . ~\~ .\. .\. \. \~ * ^ -45.0 > ~\~ exp * 0.0 select mul_under [ [ * ~ - ] \ ] \ [ ^2 + ~\~ - , -1.0 c_scale ] \ [ [ cis ] \ c_scale ] pair_with cp_add ] sum_cp ] ~\
-       [ c_mul ] pair_zip cp_add ] sum_cp
-  ~ ^ .~_ .~_
-  [ [ ..\ . \~ [ * ] pair_zip ^ . -1.0 ~ mul_under ,,
-      [ ^ .~_ .~_ [ [ ~^ .~_ .~_ ~^ .~_ .~_ max ] ~\ ] \ * -45.0 > [ seg_phase ] \ ] \
-      \~ [ c_mul ] pair_zip [ ~^ ] \ cp_add \~~ select ] ' reduce ] \ , ;
-
-# === Solutions ===
-@k1_quad_gauss9 , [ quad_gauss9 ] curry_map ;
-@k2_hollow_and_segment ~^ ._ ~ hollow_transfer [ seg_phase ] ~\ , ;
-@k3_kochin_spectrum ,,\ ~ [ kochin_mode ._ ] curry_map ;
-@k4_wave_resistance
-  [ \, [ .. \~~ sq / ^ ^ sqrt * \~~ * 3.14159265 / ~ ] .\\ .. ,,\ , \~ [ \. ,, ] .\\ , ] ~\
-  [ \. [ \~ kochin_mode . ] .\\ \~~ ~ sym_fold [ . sum_sq2 ] pair_map . + 0.5 * * * ] curry_map
-  0.0 [ + ] reduce * ;
-@k5_kelvin_wake
-  [ [ . ~^ sq / ^ sqrt \~~ 3.14159265 * / 0.5 * ~ ] .\\ .. ~ ~\~\ ,,\ \~~ ,
-    [ [ [ \~~ ~ sym_fold ~ . ~ ] .\\ [ wave_disp ] .\\ / sq sq -1.0 * exp * \~~ * ~ [ [ c_scale ] pair_with ] \ , ] ' zip ] \ ] \ \,
-  ~ [ [ ~ ] .\\ [ ~^ ._ - 4.0 * 40.0 ^2 < ~\~ select -40.0 max exp 1.0 + 1.0 ~ / ] .\\ *
-      [ 0.0 ~ [ \. pmul_sum_diff [ cis ] pair_map [ c_mul .~_ ] pair_zip . + + ] ' reduce ] \ * ] curry_map ;
+import lam_kochin.kochin_core.*

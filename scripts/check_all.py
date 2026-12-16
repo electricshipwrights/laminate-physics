@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """
-Verifies all nine Laminate physics & 3D CFD simulation corpora using the `lam` CLI.
+Verifies all ten Laminate v2 physics & 3D CFD simulation corpora using the `lam` CLI.
 
 Usage:
   python3 scripts/check_all.py                    # Fast VM + shape + Metal syntax gate
-  python3 scripts/check_all.py --backend both     # VM + compiled C99 (-O3) IEEE parity
-  python3 scripts/check_all.py --backend all      # VM + C99 + live Apple Metal GPU parity
+  python3 scripts/check_all.py --backend both     # VM + compiled C99 (-O3 -ffp-contract=off) IEEE parity
+  python3 scripts/check_all.py --backend all      # VM + C99 + live Apple Silicon Metal GPU parity
+  python3 scripts/check_all.py --grad             # Exhaustive G4 central-FD gradient & VJP parity
+  python3 scripts/check_all.py --target-swift     # Compile Swift 6 Metal bindings for hydro corpora
 """
 import argparse
 import os
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lam_cli import find_lam_bin
@@ -18,45 +21,76 @@ from lam_cli import find_lam_bin
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 CORPORA = [
-    ("stdlib", "tests.lam", "problems.json"),
-    ("lam_hydro", "hydrostatics.lam", "problems.json"),
-    ("lam_kochin", "kochin.lam", "problems.json"),
-    ("lam_ad", "kochin_ad.lam", "problems.json"),
-    ("lam_urans", "urans.lam", "problems.json"),
-    ("lam_les", "les.lam", "problems.json"),
-    ("lam_vof", "vof3d.lam", "problems.json"),
-    ("lam_interfoam", "interfoam.lam", "problems.json"),
-    ("lam_froude", "froude.lam", "problems.json"),
-    ("lam_seakeeping", "seakeeping.lam", "problems.json"),
+    ("stdlib", "tests.lay", "problems.json", True, False),
+    ("lam_hydro", "hydrostatics.lay", "problems.json", True, True),
+    ("lam_kochin", "kochin.lay", "problems.json", True, True),
+    ("lam_ad", "kochin_ad.lay", "problems.json", True, True),
+    ("lam_froude", "froude.lay", "problems.json", False, True),
+    ("lam_urans", "urans.lay", "problems.json", False, False),
+    ("lam_les", "les.lay", "problems.json", False, False),
+    ("lam_vof", "vof3d.lay", "problems.json", False, False),
+    ("lam_interfoam", "interfoam.lay", "problems.json", False, False),
+    ("lam_seakeeping", "seakeeping.lay", "problems.json", False, False),
 ]
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Verify all Laminate physics corpora.")
+    ap = argparse.ArgumentParser(description="Verify all Laminate v2 physics corpora.")
     ap.add_argument(
         "--backend",
         default="vm",
-        choices=["vm", "c", "metal", "both", "all"],
+        choices=["vm", "c", "c-emu", "metal", "both", "all"],
         help="Execution backend passed to `lam check -backend` (default: vm)",
+    )
+    ap.add_argument(
+        "--grad",
+        action="store_true",
+        help="Also run exhaustive G4 central-FD `-grad` checks on `@grad`-annotated corpora",
+    )
+    ap.add_argument(
+        "--target-swift",
+        action="store_true",
+        help="Also compile Swift 6 Metal bindings (`lam compile -target swift`) for hydro corpora",
     )
     args = ap.parse_args()
 
     lam_bin = find_lam_bin(ROOT)
     print(f"Using lam CLI: {lam_bin} (backend={args.backend})\n")
 
-    for subdir, lam_file, prob_file in CORPORA:
-        corpus_path = os.path.join(ROOT, subdir, lam_file)
+    for subdir, lay_file, prob_file, has_grad, has_swift in CORPORA:
+        corpus_path = os.path.join(ROOT, subdir, lay_file)
         probs_path = os.path.join(ROOT, subdir, prob_file)
-        print(f"=== {subdir}/{lam_file} ===")
-        res = subprocess.run(
-            [lam_bin, "check", "-all", "-backend", args.backend, "-corpus", corpus_path, "-problems", probs_path],
-            cwd=ROOT,
-        )
+        print(f"=== {subdir}/{lay_file} ===")
+        cmd = [lam_bin, "check", "-all", "-backend", args.backend, "-corpus", corpus_path, "-problems", probs_path]
+        if args.grad and has_grad:
+            grad_backend = "c" if args.backend in ("c", "both", "all") else args.backend
+            cmd = [
+                lam_bin,
+                "check",
+                "-all",
+                "-grad",
+                "-backend",
+                grad_backend,
+                "-corpus",
+                corpus_path,
+                "-problems",
+                probs_path,
+            ]
+        res = subprocess.run(cmd, cwd=ROOT)
         if res.returncode != 0:
             return res.returncode
+
+        if args.target_swift and has_swift:
+            with tempfile.TemporaryDirectory(prefix=f"lam_swift_{subdir}_") as out_dir:
+                sw = subprocess.run(
+                    [lam_bin, "compile", "-target", "swift", corpus_path, "-out", out_dir],
+                    cwd=ROOT,
+                )
+                if sw.returncode != 0:
+                    return sw.returncode
         print()
 
-    print(f"All {len(CORPORA)} physics corpora passed ({args.backend}).")
+    print(f"All {len(CORPORA)} Laminate v2 physics corpora passed ({args.backend}).")
     return 0
 
 

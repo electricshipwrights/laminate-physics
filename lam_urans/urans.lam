@@ -1,53 +1,47 @@
-# === Laminate 3D D3Q19 Regularized Lattice-Boltzmann + Spalart-Allmaras URANS Corpus ===
-import "../stdlib/lbm.lam" ;
-import "../stdlib/turbulence.lam" ;
+// 3D D3Q19 Regularized Lattice-Boltzmann + Spalart-Allmaras URANS per-thread math (.lam).
+package cfd.urans
 
-: ~1 [ ~ ] ;
-: ~2 [ , ] ;
-: ~4 [ ._ ] ;
-: ~5 [ .~_ ] ;
-: ~6 \ , ;
-: q_add [ + ] ;
-: q_sub [ - ] ;
-: q_pair_sum [ . + ] ;
+import stdlib.core.*
+import stdlib.vec.*
+import stdlib.lbm.*
+import stdlib.turbulence.*
 
-: rlbm_collide
-  ~ ~^ sa_eddy_visc + omega_of
-  [ ^ d3q19_moments ^ d3q19_eq , . [ ._ 1e-12 max ] \ ^ [ \~ neq_stress_lbm ] \ ]
-  [ [ ^ . [ v3_norm2 ] \ v3_norm2 2.0 * + 2.0 * 1e-30 + sqrt ] ~\ ] \\\
-  ^2 * 1.5 * [ [ _ ] \ ] [ [ \~ ~ ] \ ] \\\ \~ ~ / ^2 ,
-  [ _ \~~ reconstruct_col19 ] ~\ , ;
+def rlbmCollide(c19, nuTilde, nu0) = {
+  val (rho, u) = d3q19Moments(c19)
+  val feq = d3q19Eq(rho, u)
+  val (piDiag, piOff) = neqStressLbm(c19, feq)
+  val nuT = saEddyVisc(nuTilde, nu0)
+  val omega = omegaOf(nu0 + nuT)
+  val piNorm2 = piDiag.normSq + 2.0 * piOff.normSq
+  val strain = (1.5 * omega / rho.max(1e-12)) * (2.0 * piNorm2 + 1e-28).sqrt
+  val fCol = reconstructCol19(feq, piDiag, piOff, omega)
+  (Complex(omega, strain), fCol)
+}
 
-: sa_update_cell
-  [ .. .. ~ ] ~\
-  ^ 1 = [ __ __ __ 0.0 ]
-  [ 2 = [ [ __ __ ] \ 3.0 * ]
-    [ ,, [ [ . [ 0.0 max ] \ ] \ ]
-      [ ^2\ \~ ~ [ ~2 tuple3_zip ] \ [ \. ~ [ \. ^ q_sub ~\ [ rsub ] \ ] \ ^ [ 0.0 > ~\~ select ] \ * ] tuple3_with v3_sum -1.0 * ] \\\
-      .. [ ,, ] \ ^
-      [ ~ [ [ [ ^ ] \ ] \ ~^\ + [ ~ [ ^ q_pair_sum tuple3_map v3_sum ] \ 6.0 * - ] \ * [ [ . rsub 0.5 * sq ] tuple3_map v3_sum 1.622 * ] \ + 1.5 * ] \ ]
-      [ .. lbm_add_d2 [ \~ ] \ ] \\\
-      ~2 \ ~^\ sa_chi_fv1 . ~^ * 1.0 + / 1.0 rsub ~ . sq 0.25 max [ ~^\ ] \ \~ / ~\~
-      [ ~^ 0.1681 / ] [ ~ ~^ * ] \\\ + 1e-12 max ^2 / 10.0 ^2 < ~\~ select [ ~ _ ] \
-      ^ 2.0 * ~ sq 3.0 + sqrt / 3.2391 * \~ * 1.0 + [ 0.1355 * ~^ * + ] \ [ + 0.0 max ] \ / 0.05 ^2 < ~\~ select
-    ] branch
-  ] branch ;
+def saCellUpdate(nuC, nbr6, u, strain, bcCode, wallDist, nu0) = {
+  val ((nxm, nxp), ((nym, nyp), (nzm, nzp))) = nbr6
+  val nt = nuC.max(0.0)
 
-# === Solutions ===
-@u1_d3q19_moments_eq d3q19_moments ^ d3q19_eq , ;
-@u2_sa_eddy_and_rlbm_collide rlbm_collide ;
-@u3_sa_transport_step [ \~ ~^ ~ pull_nbr6 zip_pair ~ zip_pair ] \ [ sa_update_cell ] ' map ;
-@u4_d3q19_sa_urans_step
-  .. .. [ 1.0 ~ , d3q19_eq ] ~6 ,
-  [ \~ [ ^ ~4 map ~ ~5 map ] ~\ ~^ ~^ ~ pull_nbr6 zip_pair [ stream_c19_grid ] \ zip_pair ~ zip_pair ] \
-  [ [ . \. ] \ .
-    [ ~2 [ [ ^ d3q19_moments .~_ ] \ ] \\\ [ . ~1 ~6 , ] [ ^ ._ ._ ] \\\
-      ^ [ [ ~^\ ] \ rlbm_collide ] [ . ~5 ~\ ] \\\ [ ~ [ [ .. ] ~\ ^ ._ [ ,, , ] \ ] \ ] \ ~2 \ \~ sa_update_cell ] ~\
-    [ ~ . ~ ^ 1 = [ __ _ bounce_back ]
-      [ 2 = [ [ ~ _ ] ~\ . lerp_c19 ] [ [ __ ] \ ] branch ] branch ] ~6
-  ] ' map ;
-@u5_hydrofoil_diagnostics
-  [ zip_pair 0.0 ^ , zero_v3 , ] \
-  [ [ .. _ ] ~\ 1 = [ __ ]
-    [ [ . [ d3q19_moments . ] \ ] ~\ ~^ sa_eddy_visc ~ 1e-12 max / [ ~^ v3_scale ] ~\ ~2 ~6 .\. v3_add [ .\. lbm_add_d2 max , ] ~6 ] branch
-  ] ' reduce ;
+  val ax = u.x * select(u.x > 0.0, nt - nxm, nxp - nt)
+  val ay = u.y * select(u.y > 0.0, nt - nym, nyp - nt)
+  val az = u.z * select(u.z > 0.0, nt - nzm, nzp - nt)
+  val adv = -(ax + ay + az)
+
+  val lap = (nxm + nxp + nym + nyp + nzm + nzp) - 6.0 * nt
+  val grad2 = (0.5 * (nxp - nxm)).sq + (0.5 * (nyp - nym)).sq + (0.5 * (nzp - nzm)).sq
+  val diff = 1.5 * ((nu0 + nt) * lap + 1.622 * grad2)
+
+  val cf = saChiFv1(nt, nu0)
+  val fv2 = 1.0 - cf.re / (1.0 + cf.re * cf.im)
+  val d2 = wallDist.sq.max(0.25)
+  val k2d2 = 0.1681 * d2
+  val sTilde = (strain + (nt / k2d2) * fv2).max(1e-12)
+  val prod = 0.1355 * sTilde * nt
+
+  val r = (nt / (sTilde * k2d2)).min(10.0)
+  val fw = (2.0 * r) / (3.0 + r.sq).sqrt
+  val denom = 1.0 + 3.2391 * fw * (nt / d2)
+  val cand = ((nt + adv + diff + prod).max(0.0) / denom).min(0.05)
+
+  select(bcCode == 1, 0.0, select(bcCode == 2, 3.0 * nu0, cand))
+}

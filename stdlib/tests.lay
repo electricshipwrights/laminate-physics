@@ -1,0 +1,67 @@
+// Typed `.lay` verification entrypoints for `stdlib/problems.json`.
+package stdlib.tests
+
+import stdlib.vec.*
+import stdlib.panels.*
+import stdlib.stencil3d.*
+
+@grad
+kernel def std1_math_transcend(
+  in1: ((F64, (F64, F64)), ((F64, (F64, F64)), (F64, (F64, F64)))),
+): ((F64, F64), (F64, (F64, F64))) = {
+  evalStd1(in1)
+}
+
+@grad
+kernel def std2_vec_quat(
+  in2: ((Complex[F64], Complex[F64]), (((Vec3[F64], Vec3[F64]), Vec3[F64]), Quat2x2[Complex[F64]])),
+): ((Complex[F64], Complex[F64]), ((Vec3[F64], F64), (Mat3[Vec3[F64]], Vec3[F64]))) = {
+  evalStd2(in2)
+}
+
+@grad
+kernel def std3_stencil_nbr6[N](
+  grid: Buf[F64, N],
+  dims: (I32, I32, I32),
+): Buf[F64, N] = {
+  val nbrs = pullNbr6(grid.view, dims)
+  grid.zip(nbrs).map { (cell, nbr6) => lap7Cell(cell, nbr6) }.toBuf
+}
+
+@grad
+kernel def std4_pegasus_root(
+  in4: ((F64, F64), ((F64, F64), F64)),
+): F64 = {
+  evalStd4(in4)
+}
+
+@grad
+kernel def std5_waves_stokes(
+  in5: ((F64, (F64, F64)), ((F64, (F64, F64)), ((F64, F64), (F64, F64)))),
+): ((((Complex[F64], Complex[F64]), Complex[F64])), (F64, (F64, Complex[F64]))) = {
+  evalStd5(in5)
+}
+
+case class Std6PanelQuery(
+  geom:   PanelGeomTuple[F64],
+  active: Bool,
+)
+
+@grad
+kernel def std6_panels_bem(
+  in6: ((Quad[Vec3[F64]], (Arr[GaussPt[F64], 9], F64)), ((Vec3[F64], Std6PanelQuery), F64)),
+): (Arr[QuadSample[F64], 9], (Complex[F64], F64)) = {
+  evalStd6(in6)
+}
+
+kernel def std7_turbulence_sgs(
+  in7: ((F64, F64), (Mat3[Vec3[F64]], (Mat3[Vec3[F64]], (F64, F64)))),
+): (F64, (F64, (Complex[F64], F64))) = {
+  evalStd7(in7)
+}
+
+kernel def std8_vof_lbm(
+  in8: ((F64, (((F64, (F64, (F64, F64))), ((F64, F64), (F64, F64))), (F64, (F64, (F64, F64))))), (F64, Vec3[F64])),
+): ((Complex[F64], (Complex[F64], Complex[F64])), (F64, Vec3[F64])) = {
+  evalStd8(in8)
+}

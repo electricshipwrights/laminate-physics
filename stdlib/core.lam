@@ -1,77 +1,90 @@
-# === Laminate Physics Standard Library: Core Routing, Tuple Combinators & Float32 Math ===
+// Core precision-polymorphic scalar math, branchless limiters, and high-accuracy
+// log / softplus / 4-quadrant atan2 built from Laminate's 4 SFU primitives.
+package stdlib.core
 
-# --- Zero-cost compile-time routing plies ([plumb]) ---
-: ~^ [ ^ ] \ ~ ;
-: ^2 ~^ ~^ ;
-: ^2\ [ ^2 ] \ ;
-: ~^\ [ ~^ ] \ ;
-: \~ [ ~ ] \ ;
-: ~\~ ~ \~ ;
-: \~~ \~ ~ ;
-: ~\ \ ~ ;
-: \^ [ ^ ] \ ;
-: \^\ \^ \ ;
-: \_ [ _ ] \ ;
-: __ _ _ ;
-: ._ . _ ;
-: .~_ . ~ _ ;
-: .. . . ;
-: ,, , , ;
-: ,,, ,, , ;
-: \. [ . ] \ ;
-: \, [ , ] \ ;
-: .\\ [ . ] \ \ ;
-: \\\ [ \ ] \ \ ;
-: ,,\ [ ,, ] \ ;
-: ..\ [ .. ] \ ;
-: ~, ~ , ;
-: .~ . ~ ;
-: ~. ~ . ;
-: ,^. , ^ . ;
-: .\. \. . \~ ;
+val Pi = 3.14159265358979323846
+val TwoPi = 6.28318530717958647692
+val Inv2Pi = 0.15915494309189533577
+val Inv4Pi = 0.07957747154594766788
 
-# --- Higher-order tuple & array combinators ([comp]) ---
-: pair_map \. ^ \~ i [ i ] \ , ;
-: pair_with ' pair_map ;
-: pair_zip [ .\. ] \ ^ [ ~\~ ] \ i [ i ] \ , ;
-: tuple3_map \. ^ [ pair_map ] ~\ [ i ] \ , ;
-: tuple3_with ' tuple3_map ;
-: tuple3_zip [ .\. ] \ ^ [ ~\~ ] \ pair_zip [ i ] \ , ;
-: quad_map \. ^ [ tuple3_map ] ~\ [ i ] \ , ;
-: quad_with ' quad_map ;
-: curry_map ' map ;
-: zip_pair [ , ] zip ;
-: adj_pairs ^ 0 1 slice ~ 1 0 slice ;
+extension (x: Num) {
+  def sq = x * x
+}
 
-# --- Scalar arithmetic, comparisons & branchless selection ([comp]) ---
-: sq ^ * ;
-: half 0.5 * ;
-: neg -1.0 * ;
-: rsub ~ - ;
-: rdiv ~ / ;
-: complement1 1.0 ~ - ;
-: mul_under [ * ] \ ;
-: fma * + ;
-: pos? 0.0 > ;
-: non_neg 0.0 < not ;
-: bool_f32 1.0 0.0 select ;
-: nonzero ^ 0.0 = 1.0 0.0 select + ;
-: max ^2 > ~\~ select ;
-: min ^2 < ~\~ select ;
-: pos_part 0.0 max ;
-: abs ^ 0.0 < ~ ^ neg ~ select ;
-: clamp [ max ] \ min ;
-: clamp01 0.0 max 1.0 min ;
-: lerp [ ~^ - ] \ * + ;
-: smooth5 clamp01 ^ ^ sq * ~ ^ 6.0 * -15.0 + * 10.0 + * ;
-: harm_mean ^2 * 2.0 * [ + 1e-12 + ] \ rdiv ;
-: make_sum_diff ^2 + ~\~ - , ;
-: reduce_minmax_pairs ^ 0 at [ .\. ,^. > ~. select [ ,^. < ~. select ] \ , ] reduce ;
+extension (x: Float) {
+  def max(other) = select(x > other, x, other)
+  def min(other) = select(x < other, x, other)
+  def abs = select(x < 0.0, -x, x)
+  def posPart = x.max(0.0)
+  def nonZero = select(x == 0.0, 1.0, x)
+  def clamp(lo, hi) = x.max(lo).min(hi)
+  def clamp01 = x.max(0.0).min(1.0)
 
-# --- High-accuracy branchless Float32 log, softplus & 4-quadrant atan2 from sqrt/exp ([comp]) ---
-: atanh_horner ^ sq ^ 0.0769230769 * 0.0909090909 + ~^ * 0.1111111111 + ~^ * 0.1428571429 + ~^ * 0.2 + ~^ * 0.3333333333 + * 1.0 + * ;
-: ln_seed sqrt sqrt sqrt sqrt sqrt ^ 1.0 - ~ 1.0 + / atanh_horner 64.0 * ;
-: ln_pos 1e-20 max ^ ln_seed ~ [ ^ exp ] \ ~ ^2 - 2.0 * [ + ] \ ~ / + ;
-: softplus_u ^ -20.0 max 20.0 min exp 1.0 + ln_pos ~^ -20.0 < ~ 0.0 ~ select ~^ 20.0 > ~\~ select ;
-: softplus_min . [ ~ ~^ - ] \ ^ [ / ] \ ~ softplus_u * + ;
-: atan2_f32 ^2 sq ~ sq + 1e-30 + sqrt ~^ abs + [ ~^ ] \ ^2 sq ~ sq + sqrt + / ^ sq ^ 0.068055 * -0.090605 + ~^ * 0.111103 + ~^ * -0.14285705 + ~^ * 0.19999999 + ~^ * -0.3333333333 + * 1.0 + * 4.0 * [ 0.0 < ] \ [ [ 0.0 < -3.1415926536 3.1415926536 select ] \ ] \ \~ ^ [ - ] \ select ;
+  def smooth5 = {
+    val u = x.clamp01
+    u * u.sq * (u * (u * 6.0 - 15.0) + 10.0)
+  }
+
+  def atanhHorner = {
+    val s = x.sq
+    x * (1.0 + s * (1.0 / 3.0 + s * (1.0 / 5.0 + s * (1.0 / 7.0 + s * (1.0 / 9.0 + s * (1.0 / 11.0 + s * (1.0 / 13.0)))))))
+  }
+
+  def lnSeed = {
+    val r = x.sqrt.sqrt.sqrt.sqrt.sqrt
+    val u = (r - 1.0) / (r + 1.0)
+    u.atanhHorner * 64.0
+  }
+
+  def lnPos = {
+    val xp = x.max(1e-20)
+    val s = xp.lnSeed
+    val es = s.exp
+    s + 2.0 * (xp - es) / (xp + es)
+  }
+}
+
+def boolFloat(b) = select(b, 1.0, 0.0)
+
+def lerp(a, b, t) = a + (b - a) * t
+
+def harmMean(a, b) = (2.0 * a * b) / (a + b + 1e-12)
+
+def softplusU(u) = {
+  val uc = u.clamp(-20.0, 20.0)
+  val sp = (uc.exp + 1.0).lnPos
+  val lo = select(u < -20.0, 0.0, sp)
+  select(u > 20.0, u, lo)
+}
+
+def softplusMin(x, floor, tau) = {
+  floor + tau * softplusU((x - floor) / tau)
+}
+
+// Precision-polymorphic 4-quadrant atan2(y, x) using 3 half-angle reductions
+// (|t| <= tan(pi/16) = 0.1989) + 8-term Taylor (< 5e-13 max error in F64, < 1 ULP in F32).
+// Guard epsilon 1e-28 stays inside Metal df64's normal range [1e-28, 1e35].
+def atan2Of(y, x) = {
+  val r0 = (y.sq + x.sq + 1e-28).sqrt
+  val r1 = r0 + x.abs
+  val r2 = (r1.sq + y.sq).sqrt + r1
+  val r3 = (r2.sq + y.sq).sqrt + r2
+  val t = y / r3
+  val s = t.sq
+  val poly = 1.0 + s * (
+    -1.0 / 3.0 + s * (
+      1.0 / 5.0 + s * (
+        -1.0 / 7.0 + s * (
+          1.0 / 9.0 + s * (
+            -1.0 / 11.0 + s * (
+              1.0 / 13.0 + s * (-1.0 / 15.0)
+            )
+          )
+        )
+      )
+    )
+  )
+  val ang = t * poly * 8.0
+  val shift = select(y < 0.0, -Pi, Pi)
+  select(x < 0.0, shift - ang, ang)
+}

@@ -1,0 +1,88 @@
+// Typed `.lay` half of `cfd.urans` (`u1`..`u5` D3Q19 + Spalart-Allmaras URANS).
+package cfd.urans
+
+import stdlib.core.*
+import stdlib.vec.*
+import stdlib.stencil3d.*
+import stdlib.lbm.*
+import stdlib.turbulence.*
+
+type UransStateCell = (D3Q19[F64], F64)
+type UransGeomCell = (I32, F64)
+type UransFlowCell = (Vec3[F64], (F64, UransGeomCell))
+
+kernel def u1_d3q19_moments_eq(
+  c19: D3Q19[F64],
+): ((F64, Vec3[F64]), D3Q19[F64]) = {
+  val (rho, u) = d3q19Moments(c19)
+  ((rho, u), d3q19Eq(rho, u))
+}
+
+kernel def u2_sa_eddy_and_rlbm_collide(
+  c19:     D3Q19[F64],
+  nuTilde: F64,
+  nu0:     F64,
+): (Complex[F64], D3Q19[F64]) = {
+  rlbmCollide(c19, nuTilde, nu0)
+}
+
+kernel def u3_sa_transport_step[N](
+  nuField:   Buf[F64, N],
+  flowField: Buf[UransFlowCell, N],
+  dims:      (I32, I32, I32),
+  nu0:       F64,
+): Buf[F64, N] = {
+  val nbr6View = pullNbr6(nuField.view, dims)
+  nuField.view.zip(nbr6View).zip(flowField.view).map { (nn, fl) =>
+    val (nuC, nbr6) = nn
+    val (u, (strain, (bc, dw))) = fl
+    saCellUpdate(nuC, nbr6, u, strain, bc, dw, nu0)
+  }.toBuf
+}
+
+kernel def u4_d3q19_sa_urans_step[N](
+  stateGrid: Buf[UransStateCell, N],
+  staticCtx: (Buf[UransGeomCell, N], ((I32, I32, I32), (F64, (Vec3[F64], F64)))),
+): Buf[UransStateCell, N] = {
+  val (geomGrid, (dims, (nu0, (uInf, spongeRate)))) = staticCtx
+  val c19View = stateGrid.view.map { s => s._1 }
+  val nuView = stateGrid.view.map { s => s._2 }
+  val fStreamed = streamC19Grid(c19View, dims)
+  val nuNbr6 = pullNbr6(nuView, dims)
+  val oneF: F64 = 1.0
+  val eqInf = d3q19Eq(oneF, uInf)
+
+  fStreamed.zip(nuView).zip(nuNbr6).zip(geomGrid.view).map { (fnn, gm) =>
+    val ((fStr, nuOld), nbr6) = fnn
+    val (bc, dw) = gm
+    val (_, uLoc) = d3q19Moments(fStr)
+    val (omSt, fCol) = rlbmCollide(fStr, nuOld, nu0)
+    val nuNext = saCellUpdate(nuOld, nbr6, uLoc, omSt.im, bc, dw, nu0)
+    val fNext = select(
+      bc == 1,
+      bounceBack(fStr),
+      select(bc == 2, lerpC19(fCol, eqInf, spongeRate), fCol),
+    )
+    (fNext, nuNext)
+  }.toBuf
+}
+
+kernel def u5_hydrofoil_diagnostics[N](
+  stateGrid: Buf[UransStateCell, N],
+  geomGrid:  Buf[UransGeomCell, N],
+  nu0:       F64,
+): (Complex[F64], Vec3[F64]) = {
+  val epsF: F64 = 1e-12
+  val invNu0 = 1.0 / nu0.max(epsF)
+  val zeroDiag: (Complex[F64], Vec3[F64]) = (Complex(0.0, 0.0), Vec3(0.0, 0.0, 0.0))
+  stateGrid.view.zip(geomGrid.view).map { (st, gm) =>
+    val (c19, nuTVar) = st
+    val (bc, _) = gm
+    val (rho, u) = d3q19Moments(c19)
+    val ratio = saEddyVisc(nuTVar, nu0) * invNu0
+    select(bc == 1, zeroDiag, (Complex(rho, ratio), u * rho))
+  }.fold(zeroDiag) { (a, b) =>
+    val maxRat = select(a._1.im >= b._1.im, a._1.im, b._1.im)
+    (Complex(a._1.re + b._1.re, maxRat), a._2 + b._2)
+  }
+}

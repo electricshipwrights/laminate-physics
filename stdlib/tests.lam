@@ -1,37 +1,83 @@
-# === Laminate Physics Standard Library Verification Corpus ===
-import "physics.lam" ;
+// Per-thread verification helpers for the Laminate Physics Standard Library (`stdlib/problems.json`).
+package stdlib.tests
 
-# f(c, x) = x^3 - 2*x - c -> (x, f(c, x))
-: cubic_err [ ^ ^ sq * ~ 2.0 * - ~ - ] \^\ ~, ;
+import stdlib.core.*
+import stdlib.vec.*
+import stdlib.rootfind.*
+import stdlib.waves.*
+import stdlib.panels.*
+import stdlib.turbulence.*
+import stdlib.lbm.*
+import stdlib.vof.*
 
-# 7-point discrete 3D Laplacian from (cell, ((xm,xp), ((ym,yp), (zm,zp))))
-: lap7_cell . [ . + ] tuple3_map v3_sum ~ 6.0 * - ;
+def evalStd1(in1) = {
+  val ((xLn, (yAt, xAt)), ((aSp, (bSp, tauSp)), (tSm, (hA, hB)))) = in1
+  (
+    (xLn.lnPos, atan2Of(yAt, xAt)),
+    (softplusMin(aSp, bSp, tauSp), (tSm.smooth5, harmMean(hA, hB))),
+  )
+}
 
-@std1_math_transcend
-  . [ . [ ln_pos ] \ . atan2_f32 , ] \
-  . [ . softplus_min ] \ . [ smooth5 ] \ . harm_mean , , , ;
+def evalStd2(in2) = {
+  val ((z1, z2), (((vA, vB), vP), quat)) = in2
+  val rt = quat.toRotTranspose
+  (
+    (z1 * z2, z1.cexp),
+    ((vA.cross(vB), vA.dot(vB)), (rt.transpose, rt.mulVec(vP))),
+  )
+}
 
-@std2_vec_quat
-  . [ ^ [ . c_mul ] \ ._ c_exp , ] \
-  . [ . [ ^ [ . v3_cross ] \ . v3_dot , ] \ ] \
-  ~ [ quat_to_rt ^ m3_transpose ~ ] \ [ v3_dot ] ' tuple3_map , , , ;
+def lap7Cell(cell, nbr6) = {
+  val (xp, (yp, zp)) = nbr6
+  val sum6 = (xp._1 + xp._2) + (yp._1 + yp._2) + (zp._1 + zp._2)
+  sum6 - 6.0 * cell
+}
 
-@std3_stencil_nbr6
-  0.0 [ _ lap7_cell ] map_nbr6 ;
+def cubicResidual(x, c) = x * x.sq - 2.0 * x - c
 
-@std4_pegasus_root
-  .. [ pegasus_step cubic_err pegasus_finish ] pegasus_loop ;
+def evalStd4(in4) = {
+  val ((a0, fa0), ((b0, fb0), c)) = in4
+  val init = PegasusBracket(a0, fa0, b0, fb0, 12)
+  val fin = (0 until 12).foldLeft(init) { (br, _) =>
+    val xNew = br.nextCandidate
+    br.updateAt(xNew, cubicResidual(xNew, c))
+  }
+  fin.b.solves(1e-5) { x => cubicResidual(x, c) }
+}
 
-@std5_waves_stokes
-  . [ .. [ wave_disp ,, ^ ._ ._ ] \ hollow_transfer , ] \
-  . [ . wave_eta_cp ] \ . ^2 wave_ch_pr [ wave_hyp_vel ] \ ~ , , , ;
+def evalStd5(in5) = {
+  val ((sig, (nu, hLen)), ((cosPsi, (amp, wk)), ((zPt, etaIn), (wk2, depth)))) = in5
+  val disp = waveDisp(sig, nu)
+  val kx = disp._1.re
+  val hTr = hollowTransfer(kx, hLen)
+  val eta = waveEtaCp(cosPsi, amp, wk)
+  val chPr = waveChPr(zPt, etaIn, wk2, depth)
+  val hypVel = waveHypVel(zPt, etaIn, wk2, depth)
+  ((disp, hTr), (eta, (chPr, hypVel)))
+}
 
-@std6_panels_bem
-  . [ . quad_gauss9 ] \ . [ .. quad_sd ] \ froude_w_from_fr2 , , ;
+def evalStd6(in6) = {
+  val ((quad, (glGrid, surfZ)), ((ptEval, query), fr2)) = in6
+  val q9 = quadGauss9(quad, glGrid, surfZ)
+  val sd = quadSd(ptEval, query.geom, query.active)
+  val fw = froudeWFromFr2(fr2)
+  (q9, (sd, fw))
+}
 
-@std7_turbulence_sgs
-  . [ . sa_eddy_visc ] \ . [ strain_s2 ] \ . vreman_wale_sgs , , ;
+def evalStd7(in7) = {
+  val ((nuTilde, nu0), (gRows, (gradM, (cVr, cWa)))) = in7
+  val nuT = saEddyVisc(nuTilde, nu0)
+  val s2 = strainS2(gRows)
+  val sgs = vremanWaleSgs(gradM, cVr, cWa)
+  (nuT, (s2, sgs))
+}
 
-@std8_vof_lbm
-  . [ . [ mu_and_rho , ] \ . [ cicsam_face_flux ] \ . zalesak_r_lims , , ] \
-  d3q19_eq d3q19_moments , ;
+def evalStd8(in8) = {
+  val ((alpha, (((aLL, (aL, (aR, aRR))), ((gsqL, gsqR), (phiLam, wCic))), (alpha2, (divUpw, (pIn, pOut))))), (rhoLbm, uLbm)) = in8
+  val mr = muAndRho(alpha)
+  val cic = cicsamFaceFlux(aLL, aL, aR, aRR, gsqL, gsqR, phiLam, wCic)
+  val rLims = zalesakRLims(alpha2, divUpw, pIn, pOut)
+  val c19 = d3q19Eq(rhoLbm, uLbm)
+  val mom = d3q19Moments(c19)
+  ((mr, (cic, rLims)), mom)
+}

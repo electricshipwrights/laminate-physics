@@ -1,55 +1,57 @@
-# === Laminate Unified 5-Scheme 3D Volume-of-Fluid + 2-Pass Zalesak-MULES Engine ===
-import "../stdlib/vof.lam" ;
+// Unified 5-scheme 3D Volume-of-Fluid face decomposition (Van Leer TVD + 3D Isotropic
+// Unit-Normal Weller Compression + Ubbink-Issa 3D CICSAM) + 2-Pass Zalesak-MULES (.lam).
+package cfd.vof3d
 
-: ~\\ ~ [ \ ] \ ;
-: ~1 \ ^ ;
-: ._._ ._ ._ ;
-: ~3 [ , ] ;
-: ~4 .~_ .~_ ;
-: .._\ . [ ._ ] \ ;
-: ~5 ~\ ~3 \ , ;
-: ~6 ~\ [ ~ , ] \ , ;
-: ~7 . [ .~_ ] \ ._ ;
+import stdlib.core.*
+import stdlib.vec.*
+import stdlib.vof.*
 
-: vof_east_fluxes
-  ^ .~_ ._ \~ [ . . ] ~\
-  [ [ ^ ._ ] ~\\ [ [ . ~ - ^ abs ] \ . + 0.5 * 1e-12 + sqrt ~^ max ] \ [ ~^ - ] \ * + 0.0001 + / ~^ ._ ~ ] ~1
-  [ ,, ] ~\
-  [ ^ non_neg ~ [ [ ^ . \. ._ ,, ~ . [ . ~ ] \ .~_ ,, ] \ ~\~ select ] \ ~^ ._ * ] ~\
-  ~3 ~\ [ ~ ] ~\ . \. .~_
-  [ [ ~^ ~ [ ^ ._ ~ ~4 .~_ ] \
-      [ ^ abs 1e-06 0.999 clamp 1.0 ~ - 0.5 * *
-        [ . . [ ~^ ] \ - [ ~^ - ] \ ~^ non_neg 1.0 -1.0 select ~\~ ^2 * pos_part 2.0 * [ abs ~ abs + 1e-06 + ] ~\ / * ~ _ ] \ * ] \ * ] \
-    [ ~^ ] \ [ ^ .~_ ._ ~ ~4 . ] \ [ abs * [ . + 0.5 * ^ 1.0 ~ - * pos_part ] \ * ] \ * + ] \ \~
-  [ ^ ._ ~ ~4 . ] \
-  [ ^ [ abs 1e-06 0.999 clamp [ ^ * 1.5 * 1.0 min ] ~\ ,
-        [ . . [ ~^ ] \ - [ ~^ - ] \ [ ~ _ ] ~\ ^2 + [ ~^ * 0.0 > ] ~1 abs 1e-06 > \~ and ^ [ ~^ 1.0 select ] \ [ ~ [ / ] ~\ ] ~1 [ ~ 0.0 select ] \ ] ~\
-        [ ~^ ~ . [ ~^ ~^ / 1.0 min ] \ [ [ ^2 * 8.0 * [ 1.0 ~ - [ 6.0 * 3.0 + ] \ * ] \ + 0.125 * ] ~1 [ min ] \ ] \ lerp ~ - * ] ~\ 0.0 select ] \ * ] \ * + , ;
+def vofEastFluxes(aLL, aL, aR, aRR, gsqL, gsqR, phiLam, schemeA, schemeB) = {
+  val wVl = schemeA.re
+  val cWeller = schemeA.im
+  val iso3d = schemeB.re
+  val wCicsam = schemeB.im
 
-: prep_cell_ew3
-  [ . . ] \ .
-  [ [ [ ~^ ._ ~^ ] \ ] ~\
-    [ [ ~^ ~4 [ . . [ ._ ~4 ._ ] ~\\ [ ._ ~4 .~_ ._ ] \ ._ ~4 ~4 ,, ] ~\ ~3 tuple3_zip ] \ [ ~^ ._ .~_ cos ] \ * [ [ * ] ' pair_map ] ' tuple3_map ~ _ ] \
-    . ~\~ ~\~ [ ^ ] ~ [ ~\\ ] \ ~3 tuple3_zip [ [ [ [ ._._ ] pair_map ] tuple3_map ] \ ~3 tuple3_zip ] \ ~3 tuple3_zip [ . ~^ ._._ ~ , ] ~\\ \~ ] \ \~ ,
-  [ . [ ^2 .\. [ [ . \. .~_ \~ , ] ~6 ] ~\\ [ ~7 ] ~6 , [ .\. [ [ . \. ._ ~ , ] ~5 ] ~\\ [ .._\ .~_ ] ~5 , ] ~\ ] ~\ ~^ [ vof_east_fluxes ] ~\\ vof_east_fluxes , ] ' tuple3_map ;
+  val pos = phiLam >= 0.0
+  val donor = select(pos, aL, aR)
+  val accep = select(pos, aR, aL)
+  val uprev = select(pos, aLL, aRR)
 
-: prepare_vof_grid
-  ^2 [ [ ._._ ] map ] \ 1 pull_nbr6_k [ [ . ~ - 0.5 * sq ] tuple3_map v3_sum ] map
-  [ ^ ] ~\\ ^
-  [ [ ^2 1 pull_nbr6_k ] \ [ [ ~^ [ ._._ ] map ~^ 2 pull_nbr6_k ] \ ] \ [ ~ _ ] ~ [ ~\\ ] \ [ ~\~ ~\~ ] ~\ 1 pull_nbr6_k \~ zip_pair zip_pair ] ~\
-  [ zip_pair ] \ zip_pair ;
+  val fUpw = phiLam * donor
+  val cfl = phiLam.abs.clamp(1e-6, 0.999)
 
-: lim3_add .\. [ + ] ~\\ [ + ] pair_zip , ;
+  val dUp = donor - uprev
+  val dDn = accep - donor
+  val daTot = accep - uprev
+  val daLr = aR - aL
 
-# === Solutions ===
-@vof1_mules_limiters
-  .._\ , [ prepare_vof_grid ] \
-  [ prep_cell_ew3 [ _ ] \ [ zalesak_ew_stat ] tuple3_map .. lim3_add lim3_add
-    ~^ ._._ ~ zalesak_r_lims ~ . .~_ \~ , , ] ' map ;
+  val g3d = daLr.abs.max((0.5 * (gsqL + gsqR) + 1e-12).sqrt)
+  val denomN = lerp(daLr.abs, g3d, iso3d) + 1e-4
+  val nDir = daLr / denomN
 
-@vof2_mules_advance
-  . [ . ] ~5 [ prepare_vof_grid ] \
-  [ . [ prep_cell_ew3 [ ~^ .~_ ._ [ [ [ .~_ ._ ] pair_map . ] ~\ ~^ ~ , ~3 ~\ , ] ' tuple3_map ] ~\
-        [ [ zalesak_flux ] pair_zip . - ] tuple3_zip v3_sum
-        ~^ ._._ ~ - 0.0 1.0 clamp ] \
-    [ ~^ ._ .~_ ] \ + , ~ .~_ , ] ' map ;
+  val prod = (dUp * dDn).posPart
+  val sgnDn = select(dDn >= 0.0, 1.0, -1.0)
+  val vl = sgnDn * (2.0 * prod) / (dUp.abs + dDn.abs + 1e-6)
+  val aVl = wVl * phiLam * (0.5 * (1.0 - cfl) * vl)
+
+  val aMid = 0.5 * (aL + aR)
+  val aComp = (aMid * (1.0 - aMid)).posPart
+  val aWel = cWeller * phiLam.abs * nDir * aComp
+
+  val mono = (dUp * dDn > 0.0) && (daTot.abs > 1e-6)
+  val safeTot = select(mono, daTot, 1.0)
+  val td = select(mono, dUp / safeTot, 0.0)
+  val tfCbc = (td / cfl).min(1.0)
+  val tfUq = ((8.0 * cfl * td + (1.0 - cfl) * (6.0 * td + 3.0)) * 0.125).min(tfCbc)
+  val gammaF = (1.5 * nDir.sq).min(1.0)
+  val tf = lerp(tfUq, tfCbc, gammaF)
+  val daCic = select(mono, (tf - td) * daTot, 0.0)
+  val aCic = wCicsam * phiLam * daCic
+
+  Complex(fUpw, aVl + aWel + aCic)
+}
+
+def vofGsqCell(nbr6Alpha) = {
+  val ((xm, xp), ((ym, yp), (zm, zp))) = nbr6Alpha
+  (0.5 * (xp - xm)).sq + (0.5 * (yp - ym)).sq + (0.5 * (zp - zm)).sq
+}
