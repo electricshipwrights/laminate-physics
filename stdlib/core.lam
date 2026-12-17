@@ -61,15 +61,20 @@ def softplusMin(x, floor, tau) = {
   floor + tau * softplusU((x - floor) / tau)
 }
 
-// Precision-polymorphic 4-quadrant atan2(y, x) using 3 half-angle reductions
-// (|t| <= tan(pi/16) = 0.1989) + 8-term Taylor (< 5e-13 max error in F64, < 1 ULP in F32).
-// Guard epsilon 1e-28 stays inside Metal df64's normal range [1e-28, 1e35].
+// Precision-polymorphic 4-quadrant atan2(y, x) using max-component normalization + 3 half-angle
+// reductions (|t| <= tan(pi/16) = 0.1989) + 8-term Taylor (< 5e-13 max error in F64, < 1 ULP in F32)
+// across all normal input magnitudes (down to 1e-28, matching Metal df64's normal range [1e-28, 1e35]).
 def atan2Of(y, x) = {
-  val r0 = (y.sq + x.sq + 1e-28).sqrt
-  val r1 = r0 + x.abs
-  val r2 = (r1.sq + y.sq).sqrt + r1
-  val r3 = (r2.sq + y.sq).sqrt + r2
-  val t = y / r3
+  val m = x.abs.max(y.abs)
+  val isZero = m <= 1e-28
+  val invM = 1.0 / select(isZero, 1.0, m)
+  val ys = y * invM
+  val xs = x * invM
+  val r0 = select(isZero, 1.0, ys.sq + xs.sq).sqrt
+  val r1 = r0 + xs.abs
+  val r2 = (r1.sq + ys.sq).sqrt + r1
+  val r3 = (r2.sq + ys.sq).sqrt + r2
+  val t = ys / r3
   val s = t.sq
   val poly = 1.0 + s * (
     -1.0 / 3.0 + s * (
@@ -86,5 +91,5 @@ def atan2Of(y, x) = {
   )
   val ang = t * poly * 8.0
   val shift = select(y < 0.0, -Pi, Pi)
-  select(x < 0.0, shift - ang, ang)
+  select(isZero, 0.0, select(x < 0.0, shift - ang, ang))
 }

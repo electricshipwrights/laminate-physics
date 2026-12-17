@@ -31,7 +31,7 @@ All physics corpora share a modular `.lam` / `.lay` standard library imported vi
 
 | Directory | `.lam` + `.lay` Modules | Entrypoints | Physical Model & Highlights |
 |---|---|---:|---|
-| [`lam_hydro/`](lam_hydro/) | `hydrostatics.{lam,lay}` | `7` | 3D hull cross-section Green's theorem clipping, closed-form **M1** `(Volume, CB, BM_L)` (`@grad`), `x.solves` IFT 1-DOF sinkage AD (`@grad`), and 2-DOF free-trim $GZ$ stability curves |
+| [`lam_hydro/`](lam_hydro/) | `hydrostatics.{lam,lay}` | `7` | 3D hull cross-section Green's theorem clipping, closed-form **M1** `(Volume, CB, BM_L)` (`@grad`), `x.solves` IFT 1-DOF sinkage AD (`@grad`), and 2-DOF free-trim $GZ$ stability curves *(8 vertices/station; `g3`/`g5`/`g6` use fixed 9×8 register hulls padded by repeating the last vertex/station)* |
 | [`lam_kochin/`](lam_kochin/) | `kochin_core.{lam,lay}`, `kochin.{lam,lay}` | `5` | `F64` (Metal `df64`) 9-point Gauss–Legendre 3D panel quadrature, 2D `reduce2d` Kochin/Havelock wave-resistance spectrum (`@grad`), and 2D Kelvin free-surface ship wake (`@grad`) |
 | [`lam_ad/`](lam_ad/) | `kochin_ad.{lam,lay}` | `4` | Zero-atomic 2D GPU transposed-reduction reverse-mode AD (`@grad`, `0` lines of checked-in AD code) from Havelock wave drag back to all 3D curved-quad mesh vertices (`kochinMeshRw`) |
 | [`lam_froude/`](lam_froude/) | `froude.{lam,lay}` | `12` | 4-image & 1-image Katz–Plotkin quadrilateral source/doublet panel & trailing-wake influence kernels, `@grad` `.fwd`/`.bwd` Jacobians, shared-tape `bodyDual3`/`wakeDual3` `Buf2D` assembly, and Swift 6 `FroudeKernels.swift` |

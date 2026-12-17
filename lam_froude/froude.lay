@@ -163,63 +163,59 @@ kernel def f5_katz_plotkin_4img_jac(
   flags: BodyImageFlags,
 ): (Complex[F32], ((Vec3[F32], WeightedPanelGeom), (Vec3[F32], WeightedPanelGeom))) = {
   val g0 = wpan.geom
-  val (bc0, t0) = quad1Img.fwd(pt, g0, flags.actPrimary)
-  val gb0 = quad1Img.bwd(t0, Complex(1.0, 0.0))
-  val gc0 = quad1Img.bwd(t0, Complex(0.0, 1.0))
+  val w = wpan.imgW
+  val z3 = Vec3(0.0, 0.0, 0.0)
+  val zg = mkZeroGeom()
+  val zwp = WeightedPanelGeom(zg, 0.0)
+  val zeroOut: (Complex[F32], ((Vec3[F32], WeightedPanelGeom), (Vec3[F32], WeightedPanelGeom))) =
+    (Complex(0.0, 0.0), ((z3, zwp), (z3, zwp)))
 
-  val (bcY, dPtBY, dGBY, dPtCY, dGCY) = if (flags.ySym) {
-    val (bcy, ty) = quad1Img.fwd(pt, reflectGeomY(g0), true)
-    val gby = quad1Img.bwd(ty, Complex(1.0, 0.0))
-    val gcy = quad1Img.bwd(ty, Complex(0.0, 1.0))
-    (bcy, gby.pt, reflectGeomY(gby.geom), gcy.pt, reflectGeomY(gcy.geom))
-  } else {
-    val z3 = Vec3(0.0, 0.0, 0.0)
-    val zg = mkZeroGeom()
-    (Complex(0.0, 0.0), z3, zg, z3, zg)
-  }
-
-  val (bcZRaw, dPtBZ, dGBZ, dPtCZ, dGCZ) = if (flags.hasZ) {
-    val gz = reflectGeomZ(g0, flags.twoSurfZ)
-    val (bcz0, tz0) = quad1Img.fwd(pt, gz, true)
-    val gbz0 = quad1Img.bwd(tz0, Complex(1.0, 0.0))
-    val gcz0 = quad1Img.bwd(tz0, Complex(0.0, 1.0))
-    val dGzB0 = reflectGeomZ(gbz0.geom, 0.0)
-    val dGzC0 = reflectGeomZ(gcz0.geom, 0.0)
-    if (flags.ySym) {
-      val (bczy, tzy) = quad1Img.fwd(pt, reflectGeomY(gz), true)
-      val gbzy = quad1Img.bwd(tzy, Complex(1.0, 0.0))
-      val gczy = quad1Img.bwd(tzy, Complex(0.0, 1.0))
-      val dGzyB = reflectGeomZ(reflectGeomY(gbzy.geom), 0.0)
-      val dGzyC = reflectGeomZ(reflectGeomY(gczy.geom), 0.0)
+  (0 until 4).map { i =>
+    val isY = (i == 1) || (i == 3)
+    val isZ = (i == 2) || (i == 3)
+    val enabled = select(
+      i == 0,
+      true,
+      select(i == 1, flags.ySym, select(i == 2, flags.hasZ, flags.hasZ && flags.ySym)),
+    )
+    val act = select(i == 0, flags.actPrimary, true)
+    val gZ = select(isZ, reflectGeomZ(g0, flags.twoSurfZ), g0)
+    val g = select(isY, reflectGeomY(gZ), gZ)
+    if (enabled) {
+      val (bc, t) = quad1Img.fwd(pt, g, act)
+      val gb = quad1Img.bwd(t, Complex(1.0, 0.0))
+      val gc = quad1Img.bwd(t, Complex(0.0, 1.0))
+      val dGB1 = select(isY, reflectGeomY(gb.geom), gb.geom)
+      val dGB2 = select(isZ, reflectGeomZ(dGB1, 0.0), dGB1)
+      val dGC1 = select(isY, reflectGeomY(gc.geom), gc.geom)
+      val dGC2 = select(isZ, reflectGeomZ(dGC1, 0.0), dGC1)
+      val wScale = select(isZ, w, 1.0)
+      val wDeriv = select(isZ, bc, Complex(0.0, 0.0))
       (
-        bcz0 + bczy,
-        gbz0.pt + gbzy.pt,
-        addGeom(dGzB0, dGzyB),
-        gcz0.pt + gczy.pt,
-        addGeom(dGzC0, dGzyC),
+        scaleComplex(bc, wScale),
+        (
+          (scaleVec3(gb.pt, wScale), WeightedPanelGeom(scaleGeom(dGB2, wScale), wDeriv.re)),
+          (scaleVec3(gc.pt, wScale), WeightedPanelGeom(scaleGeom(dGC2, wScale), wDeriv.im)),
+        ),
       )
     } else {
-      (bcz0, gbz0.pt, dGzB0, gcz0.pt, dGzC0)
+      zeroOut
     }
-  } else {
-    val z3 = Vec3(0.0, 0.0, 0.0)
-    val zg = mkZeroGeom()
-    (Complex(0.0, 0.0), z3, zg, z3, zg)
-  }
-
-  val w = wpan.imgW
-  val bcTot = bc0 + bcY + scaleComplex(bcZRaw, w)
-  val dPtB = gb0.pt + dPtBY + scaleVec3(dPtBZ, w)
-  val dGeomB = addGeom(addGeom(gb0.geom, dGBY), scaleGeom(dGBZ, w))
-  val dPtC = gc0.pt + dPtCY + scaleVec3(dPtCZ, w)
-  val dGeomC = addGeom(addGeom(gc0.geom, dGCY), scaleGeom(dGCZ, w))
-  (
-    bcTot,
+  }.fold(zeroOut) { (a, b) =>
     (
-      (dPtB, WeightedPanelGeom(dGeomB, bcZRaw.re)),
-      (dPtC, WeightedPanelGeom(dGeomC, bcZRaw.im)),
-    ),
-  )
+      a._1 + b._1,
+      (
+        (
+          a._2._1._1 + b._2._1._1,
+          WeightedPanelGeom(addGeom(a._2._1._2.geom, b._2._1._2.geom), a._2._1._2.imgW + b._2._1._2.imgW),
+        ),
+        (
+          a._2._2._1 + b._2._2._1,
+          WeightedPanelGeom(addGeom(a._2._2._2.geom, b._2._2._2.geom), a._2._2._2.imgW + b._2._2._2.imgW),
+        ),
+      ),
+    )
+  }
 }
 
 kernel def f6_wake_doublet_4img_jac(

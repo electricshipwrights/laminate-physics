@@ -12,14 +12,21 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import gen_hydro_benchmarks as ref
 
 
-def pad_poly(poly, target_v):
+V_FIXED = 8
+S_FIXED = 9
+
+
+def pad_poly(poly, target_v=V_FIXED):
     assert len(poly) <= target_v
     return list(poly) + [list(poly[-1])] * (target_v - len(poly))
 
 
-def rect_hull(hull):
-    max_v = max(len(st[1]) for st in hull)
-    return [[st[0], pad_poly(st[1], max_v)] for st in hull]
+def rect_hull(hull, target_v=V_FIXED, target_s=None):
+    st_list = [[st[0], pad_poly(st[1], target_v)] for st in hull]
+    if target_s is not None:
+        assert len(st_list) <= target_s
+        st_list = st_list + [st_list[-1]] * (target_s - len(st_list))
+    return st_list
 
 
 def jpair(a, b):
@@ -34,9 +41,35 @@ def jpoly(poly):
     return [jpair(float(p[0]), float(p[1])) for p in poly]
 
 
-def jhull(hull):
-    rh = rect_hull(hull)
+def jhull(hull, target_s=None):
+    rh = rect_hull(hull, target_v=V_FIXED, target_s=target_s)
     return [jpair(float(st[0]), jpoly(st[1])) for st in rh]
+
+
+def hull_bml_oracle(hull, phi, zwl):
+    """Exact 64-bit closed-form M1 (Volume, CB, BM_L) oracle matching hydrostatics.lam."""
+    vol, lcb, ycb, zcb = ref.hull_volume_cb(hull, phi, zwl)
+    awp = mx = ixx0 = 0.0
+    breadths = [(st[0], ref.section_waterplane(st[1], phi, zwl)[0]) for st in hull]
+    for i in range(len(breadths) - 1):
+        x0, b0 = breadths[i]
+        x1, b1 = breadths[i + 1]
+        if x1 <= x0:
+            continue
+        dx = x1 - x0
+        awp += 0.5 * dx * (b0 + b1)
+        mx += (dx / 6.0) * (b0 * (2.0 * x0 + x1) + b1 * (x0 + 2.0 * x1))
+        ixx0 += (dx / 12.0) * (
+            b0 * (3.0 * x0 * x0 + 2.0 * x0 * x1 + x1 * x1)
+            + b1 * (x0 * x0 + 2.0 * x0 * x1 + 3.0 * x1 * x1)
+        )
+    if awp > 1e-12 and vol > 1e-12:
+        xcf = mx / awp
+        il = max(0.0, ixx0 - awp * xcf * xcf)
+        bml = il / vol
+    else:
+        bml = 0.0
+    return jpair(vol, jpair(jtuple([lcb, ycb, zcb]), bml))
 
 
 def main():
@@ -99,11 +132,11 @@ def main():
                 "(using a fixed 12-step `reduce` over `12 iota`; note float32 precision ~1e-6)."
             ),
             "tests": [
-                {"in": [jhull(ref.BOX_BARGE), 0.0, 40.0], "out": ref.equilibrium_zwl(ref.BOX_BARGE, 0.0, 40.0)},
-                {"in": [jhull(ref.BOX_BARGE), 0.6, 40.0], "out": ref.equilibrium_zwl(ref.BOX_BARGE, 0.6, 40.0)},
-                {"in": [jhull(ref.BIG_BARGE), 0.3, 960.0], "out": ref.equilibrium_zwl(ref.BIG_BARGE, 0.3, 960.0)},
-                {"in": [jhull(skiff_rect), 0.0, 3.2], "out": ref.equilibrium_zwl(skiff_rect, 0.0, 3.2)},
-                {"in": [jhull(skiff_rect), 0.75, 3.2], "out": ref.equilibrium_zwl(skiff_rect, 0.75, 3.2)},
+                {"in": [jhull(ref.BOX_BARGE, S_FIXED), 0.0, 40.0], "out": ref.equilibrium_zwl(ref.BOX_BARGE, 0.0, 40.0)},
+                {"in": [jhull(ref.BOX_BARGE, S_FIXED), 0.6, 40.0], "out": ref.equilibrium_zwl(ref.BOX_BARGE, 0.6, 40.0)},
+                {"in": [jhull(ref.BIG_BARGE, S_FIXED), 0.3, 960.0], "out": ref.equilibrium_zwl(ref.BIG_BARGE, 0.3, 960.0)},
+                {"in": [jhull(skiff_rect, S_FIXED), 0.0, 3.2], "out": ref.equilibrium_zwl(skiff_rect, 0.0, 3.2)},
+                {"in": [jhull(skiff_rect, S_FIXED), 0.75, 3.2], "out": ref.equilibrium_zwl(skiff_rect, 0.75, 3.2)},
             ],
         },
         {
@@ -137,11 +170,11 @@ def main():
             ),
             "tests": [
                 {
-                    "in": [jhull(ref.BOX_BARGE), 4.3, 1.1, 40.0, [0.0, 0.25, 0.5]],
+                    "in": [jhull(ref.BOX_BARGE, S_FIXED), 4.3, 1.1, 40.0, [0.0, 0.25, 0.5]],
                     "out": [jtuple(ref.equilibrium_2dof(ref.BOX_BARGE, p, 40.0, 4.3, 1.1)) for p in [0.0, 0.25, 0.5]],
                 },
                 {
-                    "in": [jhull(skiff_rect), 3.3, 0.72, 3.2, [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]],
+                    "in": [jhull(skiff_rect, S_FIXED), 3.3, 0.72, 3.2, [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]],
                     "out": [jtuple(ref.equilibrium_2dof(skiff_rect, p, 3.2, 3.3, 0.72)) for p in [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]],
                 },
             ],
@@ -159,17 +192,25 @@ def main():
             ),
             "tests": [
                 {
-                    "in": [jhull(ref.BOX_BARGE), 4.4, 1.35, 40.0, [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75]],
+                    "in": [jhull(ref.BOX_BARGE, S_FIXED), 4.4, 1.35, 40.0, [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75]],
                     "out": jtuple(ref.free_trim_stability(ref.BOX_BARGE, 4.4, 1.35, 40.0, [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75])),
                 },
                 {
-                    "in": [jhull(skiff_rect), 3.3, 0.72, 3.2, [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]],
+                    "in": [jhull(skiff_rect, S_FIXED), 3.3, 0.72, 3.2, [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]],
                     "out": jtuple(ref.free_trim_stability(skiff_rect, 3.3, 0.72, 3.2, [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0])),
                 },
                 {
-                    "in": [jhull(skiff_rect), 3.85, 0.72, 3.2, [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]],
+                    "in": [jhull(skiff_rect, S_FIXED), 3.85, 0.72, 3.2, [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]],
                     "out": jtuple(ref.free_trim_stability(skiff_rect, 3.85, 0.72, 3.2, [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0])),
                 },
+            ],
+        },
+        {
+            "id": "m1_hull_hydro_bml",
+            "title": "Closed-Form M1 Fixed-Waterline Hydrostatics (Volume, CB, BM_L)",
+            "tests": [
+                {"in": [jhull(ref.BOX_BARGE), 0.0, 1.0], "out": hull_bml_oracle(ref.BOX_BARGE, 0.0, 1.0)},
+                {"in": [jhull(ref.VHULL), 0.0, 1.0], "out": hull_bml_oracle(ref.VHULL, 0.0, 1.0)},
             ],
         },
     ]
@@ -181,6 +222,7 @@ def main():
         json.dump(problems, f, indent=2)
 
     # Also generate a 4,096-angle high-resolution GPU benchmark input for g5_batch_2dof_eq!
+    # Padded to 9 stations x 8 vertices matching `Arr[HullStationTuple, 9]` in `hydrostatics.lay`.
     n_gpu = 4096
     heels_4k = [2.0 * i / (n_gpu - 1) for i in range(n_gpu)]
     bench_problems = [
@@ -188,10 +230,10 @@ def main():
             "id": "g5_batch_2dof_eq",
             "title": "4096-Angle Parallel GPU Benchmark",
             "effect": "hull lcg kg target_vol heels -- results",
-            "description": "4096 parallel 2-DOF free-trim equilibrium solves across 0..2.0 rad",
+            "description": "4096 parallel 2-DOF free-trim equilibrium solves across 0..2.0 rad (9x8 padded hull)",
             "tests": [
                 {
-                    "in": [jhull(skiff_rect), 3.3, 0.72, 3.2, heels_4k],
+                    "in": [jhull(skiff_rect, S_FIXED), 3.3, 0.72, 3.2, heels_4k],
                     "out": [jtuple([0.0, 0.0, 0.0])] * n_gpu,
                 }
             ],

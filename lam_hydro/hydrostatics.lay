@@ -2,6 +2,14 @@
 // - Fixed-waterline 2D/3D hydrostatics (`g1`, `g2`, `g4`) and closed-form M1 `(Volume, CB, BM_L)` (`m1_hull_hydro_bml`)
 //   over runtime-sized `[V]` / `[S]` buffers with `@grad` reverse-mode AD.
 // - 1-DOF `x.solves` IFT sinkage equilibrium (`g3`, `@grad`) and parallel `[H]`-thread 2-DOF free-trim sweeps (`g5`, `g6`).
+//
+// Hull array layout & padding rule:
+// - Every station stores a fixed-size register polygon `Arr[Complex[F64], 8]` (8 vertices per station).
+// - `g2`, `g4`, and `m1_hull_hydro_bml` accept runtime-sized `Buf[HullStationTuple, S]` (any station count `S >= 2`).
+// - `g3`, `g5`, and `g6` run per-thread register root-finders (`x.solves` / nested 12x12 Pegasus across `[H]` GPU threads)
+//   and therefore require fixed-size `Arr[HullStationTuple, 9]` (9 stations x 8 vertices).
+// - Smaller hulls (< 8 vertices/station or < 9 stations) are padded with zero numerical change by repeating the final
+//   vertex of each polygon (zero-length cyclic edge) and repeating the final station (zero `dx` trapezoidal interval).
 package hydro.hydrostatics
 
 import stdlib.core.*

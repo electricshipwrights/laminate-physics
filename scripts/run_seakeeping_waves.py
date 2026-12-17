@@ -42,6 +42,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if os.path.isfile(os.path.join(SCRIPT_DIR, "lam_cli.py")):
     sys.path.insert(0, SCRIPT_DIR)
     from lam_cli import find_lam_bin
+    from lam_sim import compile_kernel, compile_kernel_modules, parse_schedule
     ROOT = os.path.dirname(SCRIPT_DIR)
     SK_DIR = os.path.join(ROOT, "lam_seakeeping")
 else:
@@ -57,7 +58,7 @@ else:
 sys.path.insert(0, SK_DIR if os.path.isfile(os.path.join(SK_DIR, "gen_lam_seakeeping.py")) else SCRIPT_DIR)
 import gen_lam_seakeeping as oracle
 
-CORPUS = os.path.join(SK_DIR, "seakeeping.lam")
+CORPUS = os.path.join(SK_DIR, "seakeeping.lay")
 PROBS = os.path.join(SK_DIR, "problems.json")
 BUILD_DIR = "/tmp/lam_seakeeping_build"
 
@@ -1013,18 +1014,18 @@ def make_fsi_host_c_src(grid):
 #include <string.h>
 #include <time.h>
 
-extern void lam_stage_0(const float* restrict in_buf, float* restrict out_buf);
-extern void lam_stage_1(const float* restrict in_buf, float* restrict out_buf);
-extern void lam_stage_2(const float* restrict in_buf, float* restrict out_buf);
-extern void lam_stage_3(const float* restrict in_buf, float* restrict out_buf);
-extern void lam_stage_4(const float* restrict in_buf, float* restrict out_buf);
-extern void lam_stage_5(const float* restrict in_buf, float* restrict out_buf);
-extern void lam_stage_6(const float* restrict in_buf, float* restrict out_buf);
-extern void lam_kernel(const float* restrict in_buf, float* restrict out_buf);
+extern void lam_mod_c_0(int32_t, const float*, const float*, float*);
+extern void lam_mod_c_1(int32_t, const float*, const float*, float*);
+extern void lam_mod_c_2(int32_t, const float*, const float*, float*);
+extern void lam_mod_c_3(int32_t, const float*, const float*, float*);
+extern void lam_mod_c_4(int32_t, const float*, const float*, float*);
+extern void lam_mod_c_5(int32_t, const float*, const float*, float*);
+extern void lam_mod_c_6(int32_t, const float*, const float*, float*);
+extern void lam_mod_c_7(int32_t, const float*, const float*, float*);
 
-typedef void (*stage_fn)(const float* restrict, float* restrict);
+typedef void (*stage_fn)(int32_t, const float*, const float*, float*);
 static const stage_fn kStages[7] = {{
-    lam_stage_0, lam_stage_1, lam_stage_2, lam_stage_3, lam_stage_4, lam_stage_5, lam_stage_6
+    lam_mod_c_0, lam_mod_c_1, lam_mod_c_2, lam_mod_c_3, lam_mod_c_4, lam_mod_c_5, lam_mod_c_6
 }};
 static const int kSchedule[{DISPATCHES_PER_STEP}] = {{
     0, 1, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 5, 4, 5, 6
@@ -1090,10 +1091,10 @@ int main(int argc, char** argv) {{
         float* src = bA;
         float* dst = bB;
         for (int d = 0; d < {DISPATCHES_PER_STEP}; d++) {{
-            kStages[kSchedule[d]](src, dst);
+            kStages[kSchedule[d]]({n_cells}, src, tailA, dst);
             float* tmp = src; src = dst; dst = tmp;
         }}
-        lam_kernel(bA, sk6_out);
+        lam_mod_c_7({n_cells}, bA, tailA, sk6_out);
         advance_fsi_6dof(
             &st, step, dof_mask, ramp_steps, free_step, dt, w_amp_target, omega_e, omega_moor,
             mass_kg, inertia_b, gamma_relax, fx_tare, fz_tare, my_tare, sk6_out, tailA, tailB
@@ -1140,12 +1141,34 @@ def make_fsi_host_metal_src(grid):
     return f"""#import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-extern void lam_kernel(const float* restrict in_buf, float* restrict out_buf);
+extern void lam_mod_m_init_0(id<MTLDevice>);
+extern void lam_mod_m_init_1(id<MTLDevice>);
+extern void lam_mod_m_init_2(id<MTLDevice>);
+extern void lam_mod_m_init_3(id<MTLDevice>);
+extern void lam_mod_m_init_4(id<MTLDevice>);
+extern void lam_mod_m_init_5(id<MTLDevice>);
+extern void lam_mod_m_init_6(id<MTLDevice>);
+extern void lam_mod_m_init_7(id<MTLDevice>);
+extern void lam_mod_m_encode_0(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>);
+extern void lam_mod_m_encode_1(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>);
+extern void lam_mod_m_encode_2(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>);
+extern void lam_mod_m_encode_3(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>);
+extern void lam_mod_m_encode_4(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>);
+extern void lam_mod_m_encode_5(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>);
+extern void lam_mod_m_encode_6(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>);
+extern void lam_mod_m_reduce_7(id<MTLDevice>, id<MTLCommandQueue>, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, float*);
+
+typedef void (*lam_m_enc_fn_t)(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>);
+static lam_m_enc_fn_t kMFns[7] = {{
+    lam_mod_m_encode_0, lam_mod_m_encode_1, lam_mod_m_encode_2, lam_mod_m_encode_3,
+    lam_mod_m_encode_4, lam_mod_m_encode_5, lam_mod_m_encode_6
+}};
 
 static const int kSchedule[{DISPATCHES_PER_STEP}] = {{
     0, 1, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 5, 4, 5, 6
@@ -1159,7 +1182,7 @@ int main(int argc, char** argv) {{
             fprintf(stderr, "Usage: seakeeping_fsi_metal pipeline.metal in.bin out.bin steps dof_mask mass I44 I55 I66 omega_e omega_moor gamma fx_tare fz_tare my_tare ramp_steps free_step trace.csv\\n");
             return 1;
         }}
-        NSString* shaderPath = [NSString stringWithUTF8String:argv[1]];
+        (void)argv[1];
         const char* in_path = argv[2];
         const char* out_path = argv[3];
         int steps = atoi(argv[4]);
@@ -1178,36 +1201,17 @@ int main(int argc, char** argv) {{
 
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         if (!dev) {{ fprintf(stderr, "No Metal GPU device available\\n"); return 2; }}
-        NSError* err = nil;
-        NSString* src = [NSString stringWithContentsOfFile:shaderPath encoding:NSUTF8StringEncoding error:&err];
-        if (!src) {{ fprintf(stderr, "Cannot read shader: %s\\n", [[err localizedDescription] UTF8String]); return 3; }}
-
-        MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
-        #pragma clang diagnostic push
-        #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        opts.fastMathEnabled = YES;
-        #pragma clang diagnostic pop
-        id<MTLLibrary> lib = [dev newLibraryWithSource:src options:opts error:&err];
-        if (!lib) {{ fprintf(stderr, "Metal compile error: %s\\n", [[err localizedDescription] UTF8String]); return 4; }}
-
-        NSArray<NSString*>* fnNames = @[
-            @"lam_stage_0", @"lam_stage_1", @"lam_stage_2", @"lam_stage_3",
-            @"lam_stage_4", @"lam_stage_5", @"lam_stage_6"
-        ];
-        id<MTLComputePipelineState> psos[7];
-        NSUInteger tgSizes[7];
-        NSUInteger nThreads = {n_cells};
-        for (int u = 0; u < 7; u++) {{
-            id<MTLFunction> fn = [lib newFunctionWithName:fnNames[u]];
-            if (!fn) return 5;
-            psos[u] = [dev newComputePipelineStateWithFunction:fn error:&err];
-            if (!psos[u]) return 6;
-            NSUInteger tg = psos[u].maxTotalThreadsPerThreadgroup;
-            if (tg > nThreads) tg = nThreads;
-            if (tg == 0) tg = 1;
-            tgSizes[u] = tg;
-        }}
+        lam_mod_m_init_0(dev);
+        lam_mod_m_init_1(dev);
+        lam_mod_m_init_2(dev);
+        lam_mod_m_init_3(dev);
+        lam_mod_m_init_4(dev);
+        lam_mod_m_init_5(dev);
+        lam_mod_m_init_6(dev);
+        lam_mod_m_init_7(dev);
         id<MTLCommandQueue> q = [dev newCommandQueue];
+        id<MTLBuffer> fault_buf = [dev newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModeShared];
+        *(uint32_t*)[fault_buf contents] = 0u;
 
         size_t bufBytes = (size_t){in_floats} * sizeof(float);
         id<MTLBuffer> bufA = [dev newBufferWithLength:bufBytes options:MTLResourceStorageModeShared];
@@ -1220,21 +1224,6 @@ int main(int argc, char** argv) {{
         if (fread(bA, sizeof(float), {in_floats}, fi) != {in_floats}) return 8;
         fclose(fi);
         memcpy(bB + {state_floats}, bA + {state_floats}, {TAIL_FLOATS} * sizeof(float));
-
-        // Warmup all 7 PSOs into scratch bufB (leaving bufA untouched!):
-        {{
-            id<MTLCommandBuffer> warm = [q commandBuffer];
-            for (int u = 0; u < 7; u++) {{
-                id<MTLComputeCommandEncoder> enc = [warm computeCommandEncoder];
-                [enc setComputePipelineState:psos[u]];
-                [enc setBuffer:bufA offset:0 atIndex:0];
-                [enc setBuffer:bufB offset:0 atIndex:1];
-                [enc dispatchThreads:MTLSizeMake(nThreads, 1, 1) threadsPerThreadgroup:MTLSizeMake(tgSizes[u], 1, 1)];
-                [enc endEncoding];
-            }}
-            [warm commit];
-            [warm waitUntilCompleted];
-        }}
 
         float* tailA = bA + {state_floats};
         float* tailB = bB + {state_floats};
@@ -1263,25 +1252,23 @@ int main(int argc, char** argv) {{
         float sk6_out[{SK6_OUT_FLOATS}] = {{0}};
 
         for (int step = 0; step < steps; step++) {{
-            id<MTLCommandBuffer> cmd = [q commandBuffer];
+            id<MTLCommandBuffer> cmd = nil;
+            id<MTLComputeCommandEncoder> enc = nil;
             id<MTLBuffer> src = bufA;
             id<MTLBuffer> dst = bufB;
             for (int d = 0; d < {DISPATCHES_PER_STEP}; d++) {{
-                int u = kSchedule[d];
-                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-                [enc setComputePipelineState:psos[u]];
-                [enc setBuffer:src offset:0 atIndex:0];
-                [enc setBuffer:dst offset:0 atIndex:1];
-                [enc dispatchThreads:MTLSizeMake(nThreads, 1, 1) threadsPerThreadgroup:MTLSizeMake(tgSizes[u], 1, 1)];
-                [enc endEncoding];
+                kMFns[kSchedule[d]](dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst);
                 id<MTLBuffer> tmp = src; src = dst; dst = tmp;
             }}
-            [cmd commit];
-            [cmd waitUntilCompleted];
-            gpu_ms_total += (cmd.GPUEndTime - cmd.GPUStartTime) * 1e3;
+            if (enc != nil) {{ [enc endEncoding]; enc = nil; }}
+            if (cmd != nil) {{
+                [cmd commit];
+                [cmd waitUntilCompleted];
+                gpu_ms_total += (cmd.GPUEndTime - cmd.GPUStartTime) * 1e3;
+            }}
 
             // Zero-copy unified-memory 6-wrench integration + quaternion Newton-Euler step:
-            lam_kernel(bA, sk6_out);
+            lam_mod_m_reduce_7(dev, q, fault_buf, {n_cells}, bufA, tailA, sk6_out);
             advance_fsi_6dof(
                 &st, step, dof_mask, ramp_steps, free_step, dt, w_amp_target, omega_e, omega_moor,
                 mass_kg, inertia_b, gamma_relax, fx_tare, fz_tare, my_tare, sk6_out, tailA, tailB
@@ -1330,29 +1317,10 @@ def compile_fsi_binaries_for_grid(grid, copy_shader=False):
     lam_bin = find_lam_bin(ROOT)
 
     print(f"[1/3] Compiling 26-dispatch Laminate 6-DOF 3D VOF+CutCell pipeline [{tag}: {grid['nx']}x{grid['ny']}x{grid['nz']} = {n_cells:,} cells]...")
-    subprocess.run(
-        [
-            lam_bin, "pipeline",
-            "-corpus", CORPUS,
-            "-problems", PROBS,
-            "-schedule", SCHEDULE,
-            "-resize-arrays", str(n_cells),
-            "-out", pipe_dir,
-        ],
-        check=True,
-    )
+    unique_stages, _ = parse_schedule(SCHEDULE)
+    mod_info = compile_kernel_modules(lam_bin, CORPUS, unique_stages + ["sk6_forces_moments"], n_cells, pipe_dir)
     print(f"[2/3] Compiling @sk6_forces_moments 8-scalar 6-wrench reducer [{tag}]...")
-    subprocess.run(
-        [
-            lam_bin, "compile",
-            "-entry", "sk6_forces_moments",
-            "-corpus", CORPUS,
-            "-problems", PROBS,
-            "-resize-arrays", str(n_cells),
-            "-out", sk6_dir,
-        ],
-        check=True,
-    )
+    compile_kernel(lam_bin, CORPUS, "sk6_forces_moments", sk6_dir, dims=f"N={n_cells}")
 
     c_host_path = os.path.join(gdir, "seakeeping_fsi_c.c")
     m_host_path = os.path.join(gdir, "seakeeping_fsi_metal.m")
@@ -1361,8 +1329,6 @@ def compile_fsi_binaries_for_grid(grid, copy_shader=False):
     with open(m_host_path, "w", encoding="utf-8") as f:
         f.write(make_fsi_host_metal_src(grid))
 
-    pipe_o = os.path.join(gdir, "pipeline.o")
-    sk6_o = os.path.join(gdir, "sk6_kernel.o")
     fsi_c_bin = os.path.join(gdir, "seakeeping_fsi_c")
     fsi_m_bin = os.path.join(gdir, "seakeeping_fsi_metal")
 
@@ -1373,11 +1339,9 @@ def compile_fsi_binaries_for_grid(grid, copy_shader=False):
         clang_base = [clt_clang, "-isysroot", clt_sdk]
     else:
         clang_base = ["clang"]
-    subprocess.run([*clang_base, "-O3", "-ffast-math", "-c", os.path.join(pipe_dir, "pipeline.c"), "-o", pipe_o], check=True)
-    subprocess.run([*clang_base, "-O3", "-ffast-math", "-c", os.path.join(sk6_dir, "kernel.c"), "-o", sk6_o], check=True)
-    subprocess.run([*clang_base, "-O3", "-ffast-math", c_host_path, pipe_o, sk6_o, "-lm", "-o", fsi_c_bin], check=True)
+    subprocess.run([*clang_base, "-O3", "-ffp-contract=off", c_host_path, *mod_info["c_objs"], "-lm", "-o", fsi_c_bin], check=True)
     subprocess.run(
-        [*clang_base, "-O3", "-ffast-math", "-fobjc-arc", m_host_path, sk6_o, "-framework", "Foundation", "-framework", "Metal", "-lm", "-o", fsi_m_bin],
+        [*clang_base, "-O3", "-ffp-contract=off", "-fobjc-arc", m_host_path, *mod_info["m_objs"], "-framework", "Foundation", "-framework", "Metal", "-framework", "QuartzCore", "-lm", "-o", fsi_m_bin],
         check=True,
     )
 

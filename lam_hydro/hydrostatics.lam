@@ -140,10 +140,12 @@ def solveZwlPitchedArr(hull, phi, theta, targetVol) = {
   fin.b
 }
 
-// 1-DOF equilibrium sinkage certified with `x.solves(1e-5)` for O(1)-register IFT reverse-mode AD!
+// 1-DOF equilibrium sinkage certified with `x.solves(resTol)` for O(1)-register IFT reverse-mode AD!
+// Tolerance scales with `targetVol` so tiny hulls still fault on unreachable targets while large ships avoid false faults.
 def equilibriumZwlIftArr(hull, phi, targetVol) = {
   val root = solveZwlPitchedArr(hull, phi, 0.0, targetVol)
-  root.solves(1e-5) { zwl =>
+  val resTol = targetVol.abs * 1e-5
+  root.solves(resTol) { zwl =>
     pitchedHullHydroArr(hull, phi, 0.0, zwl)._1 - targetVol
   }
 }

@@ -923,6 +923,8 @@ def generate_problems():
             "title": "3D Variable-Density (833:1) Heavy-Ball Elliptic p_rgh Pressure-Poisson Sweep",
             "effect": "( StateGrid Dims Cfg -- StateGrid )",
             "description": "Executes one translation-invariant Heavy-Ball accelerated variable-density div((1/rho_f) grad p_rgh) = rhs elliptic sweep.",
+            "tol": 5e-6,
+            "g3_budget": "F32 833:1 air-water density-weighted Jacobi Poisson division (~1.6e-6 rel vs 64-bit C99 oracle)",
             "tests": make_tc(oracle_if4_prgh_poisson),
         },
         {

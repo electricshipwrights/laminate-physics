@@ -53649,7 +53649,9 @@
           }
         ]
       }
-    ]
+    ],
+    "tol": 5e-06,
+    "g3_budget": "F32 833:1 air-water density-weighted Jacobi Poisson division (~1.6e-6 rel vs 64-bit C99 oracle)"
   },
   {
     "id": "if5_vel_correct",

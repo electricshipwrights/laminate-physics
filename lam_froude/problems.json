@@ -2968,7 +2968,7 @@
     "title": "Reverse-Mode 17-Scalar Gradient of 4-Image Wake Doublet Kernel",
     "effect": "field_pt ((wake_quad, chord), img_w) flags -- (cw4, grad_cw4)",
     "description": "Synthesized via `./lam grad`: emits exact primal cw4 and all 17 partials wrt field point, 4 wake quad vertices, reference chord, and Froude image weight.",
-    "tol": 5e-6,
+    "tol": 5e-06,
     "g3_budget": "Single-precision F32 4-image reverse-mode AD accumulation vs 64-bit reference oracle",
     "tests": [
       {

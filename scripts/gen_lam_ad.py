@@ -343,89 +343,7 @@ def make_ad_craft_fixture():
 
 def main():
     os.makedirs(AD_DIR, exist_ok=True)
-    corpus_path = os.path.join(AD_DIR, "kochin_ad.lam")
-    if "--regen-corpus" in os.sys.argv or not os.path.exists(corpus_path):
-        with open(corpus_path, "w") as f:
-            f.write(PRIMAL_SRC)
-
-        # Invoke `./lam grad` to synthesize pure `.lam` VJPs automatically!
-        quad_shape = "((f32,f32,f32),(f32,f32,f32),(f32,f32,f32),(f32,f32,f32))"
-        p_ctx_shape = "(((f32,f32),(f32,f32)),([9](f32,f32,f32),f32))"
-        body_panel_shape = "((f32,f32,f32,f32,f32),[9](f32,f32,f32,f32))"
-        mode_ctx_shape = "((f32,f32,f32),(f32,f32))"
-        cp_shape = "((f32,f32),(f32,f32))"
-
-        for word, in_sh, act, keep in [
-            ("havelock_mode", f"{cp_shape}; (f32,bool)", "1,0", True),
-            ("panel_mode", f"{body_panel_shape}; {mode_ctx_shape}", "1,0", False),
-            ("panel_prep", f"{quad_shape}; {p_ctx_shape}", "1,0", False),
-        ]:
-            cmd = [
-                LAM_BIN, "grad",
-                "-corpus", corpus_path,
-                "-word", word,
-                "-in", in_sh,
-                "-active", act,
-                "-write",
-            ]
-            if keep:
-                cmd.append("-keep-primal")
-            res = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
-            if res.returncode != 0:
-                raise RuntimeError(f"lam grad {word} failed:\n{res.stdout}\n{res.stderr}")
-            print(res.stdout.strip())
-
-        # Append GPU-parallel forward+mode-adjoint & 256-panel vertex-adjoint entrypoints!
-        CLEAN_ENTRYPOINTS = r"""
-: zero_coeffs5 0.0 ^ ^ ^ ^ , , , , ;
-: add_quadpt4 .\. [ [ + ] \ ] \ v3_add , ;
-: add_coeffs5 .\. [ [ + ] \ ] \ add_quadpt4 , ;
-: add_body_panel .\. [ [ add_coeffs5 ] \ ] \ [ add_quadpt4 ] zip , ;
-
-: prep_all_panels
-  [ \. , panel_prep ] curry_map ;
-
-: kochin_mode_with_ctx
-  ~ [ .. \~ . ~ ] \ ~ wave_disp \~ ~^ . ~ /
-  [ \. ,, ] \ \~~ , [ ^ ] \ , ~\~
-  \. ^ ._ \~~ hollow_transfer \~ . mul_under ,,
-  ^ [
-    \~ [ panel_mode cp_add ] sum_cp
-    ~ ^ .~_ .~_ [
-      [ ..\ . \~ [ * ] pair_zip ^ . -1.0 ~ mul_under ,,
-        [ ^ .~_ .~_ [ [ ~^ .~_ .~_ ~^ .~_ .~_ max ] ~\ ] \ * -45.0 >
-          [ seg_phase ] \ ] \ \~ [ c_mul ] pair_zip [ ~^ ] \ cp_add \~~ select
-      ] ' reduce
-    ] \ ,
-  ] \ ;
-
-: build_ad1_ctx
-  . [ .. \~~ sq / ^ ^ sqrt * \~~ * 3.141592653589793 / ] \
-  .. \, \~ , \, ,,\ , ;
-
-: eval_one_mode_adj
-  .\. [ [ kochin_mode_with_ctx ] \ ] \
-  . [ * ] \
-  [ ~ [ \. * ] \ ~ ] \
-  , ~ [ 1.0 havelock_mode_vjp ] \
-  ~, , ;
-
-@ad0_prep_panels
-  prep_all_panels ;
-
-@ad1_mode_adjoints
-  [ build_ad1_ctx ] \ ~ [ eval_one_mode_adj ] curry_map ;
-
-@ad2_mesh_vertex_grad
-  , [
-    . [ \. , ^2 panel_prep ] \
-    [ ^ .~_ [ _ 0.0 zero_v3 , ] map zero_coeffs5 ~, ] \
-    ~\~ ~ [ [ .~_ . ] \ ~\~ panel_mode_vjp add_body_panel ] ' reduce
-    panel_prep_vjp
-  ] curry_map ;
-"""
-        with open(corpus_path, "a") as f:
-            f.write(CLEAN_ENTRYPOINTS)
+    corpus_path = os.path.join(AD_DIR, "kochin_ad.lay")
 
     # Build small verification test suite (6 panels, 4 wakes, 8 modes) with exact 64-bit central FD oracle!
     quads_full, metas_full, wakes_full = make_ad_craft_fixture()
@@ -568,6 +486,32 @@ def main():
                         p1_t2,
                     ],
                     "out": p2_t2,
+                },
+            ],
+        },
+        {
+            "id": "kochinMeshRw",
+            "title": "End-to-End 3D Mesh -> Havelock Wave Drag (@grad Zero-Atomic GPU Adjoint)",
+            "tests": [
+                {
+                    "in": [
+                        [j_qmeta(q, m) for q, m in zip(quads_sub, metas_sub)],
+                        j_gl_ctx(GL9, 0.0),
+                        [j_wake(*w) for w in wakes_sub],
+                        jpair(jtuple([vel, rho, grav]), jtuple([tr_w, hollow_len, True])),
+                        [jpair(s, w) for s, w in sig_w_sub],
+                    ],
+                    "out": total_rwave_from_mesh(quads_sub, metas_sub, wakes_sub, wp1, sig_w_sub),
+                },
+                {
+                    "in": [
+                        [j_qmeta(q, m) for q, m in zip(quads_sub, metas_sub)],
+                        j_gl_ctx(GL9, 0.0),
+                        [j_wake(*w) for w in wakes_sub],
+                        jpair(jtuple([5.8, rho, grav]), jtuple([1.0, 0.35, False])),
+                        [jpair(s, w) for s, w in sig_w_sub],
+                    ],
+                    "out": total_rwave_from_mesh(quads_sub, metas_sub, wakes_sub, wp2, sig_w_sub),
                 },
             ],
         },

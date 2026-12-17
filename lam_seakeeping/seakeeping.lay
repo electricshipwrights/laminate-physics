@@ -6,24 +6,24 @@ import stdlib.vec.*
 import stdlib.stencil3d.*
 import stdlib.vof.*
 
-type SkCell = ((Complex[F64], Complex[F64]), (Vec3[F64], (Vec3[F64], Vec3[F64])))
-type SkSim6 = (Complex[F64], (Complex[F64], Complex[F64]))
-type SkWave6 = (((F64, Complex[F64]), Complex[F64]), F64)
-type SkGeom6 = ((Complex[F64], Complex[F64]), Complex[F64])
-type SkPose7 = (Vec3[F64], (Complex[F64], Complex[F64]))
-type SkVel6 = (Vec3[F64], Vec3[F64])
+type SkCell = ((Complex[F32], Complex[F32]), (Vec3[F32], (Vec3[F32], Vec3[F32])))
+type SkSim6 = (Complex[F32], (Complex[F32], Complex[F32]))
+type SkWave6 = (((F32, Complex[F32]), Complex[F32]), F32)
+type SkGeom6 = ((Complex[F32], Complex[F32]), Complex[F32])
+type SkPose7 = (Vec3[F32], (Complex[F32], Complex[F32]))
+type SkVel6 = (Vec3[F32], Vec3[F32])
 type SkHull19 = (SkGeom6, (SkPose7, SkVel6))
 type SkCfg = ((SkSim6, SkWave6), SkHull19)
-type SkWrench8 = (Complex[F64], (Vec3[F64], Vec3[F64]))
+type SkWrench8 = (Complex[F32], (Vec3[F32], Vec3[F32]))
 
 def skEastFluxView[N](
   grid:   Buf[SkCell, N],
-  gsqBuf: Buf[F64, N],
+  gsqBuf: Buf[F32, N],
   dims:   (I32, I32, I32),
   delta:  (I32, I32, I32),
   ax:     I32,
   cfg:    SkCfg,
-): View[Complex[F64], N] = {
+): View[Complex[F32], N] = {
   val neg1 = (-delta._1, -delta._2, -delta._3)
   val pos2 = (2 * delta._1, 2 * delta._2, 2 * delta._3)
   val cLL = grid.view.shift3d(dims, neg1, Halo.Periodic)

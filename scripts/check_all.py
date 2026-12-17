@@ -25,7 +25,7 @@ CORPORA = [
     ("lam_hydro", "hydrostatics.lay", "problems.json", True, True),
     ("lam_kochin", "kochin.lay", "problems.json", True, True),
     ("lam_ad", "kochin_ad.lay", "problems.json", True, True),
-    ("lam_froude", "froude.lay", "problems.json", False, True),
+    ("lam_froude", "froude.lay", "problems.json", True, True),
     ("lam_urans", "urans.lay", "problems.json", False, False),
     ("lam_les", "les.lay", "problems.json", False, False),
     ("lam_vof", "vof3d.lay", "problems.json", False, False),
@@ -57,6 +57,7 @@ def main() -> int:
     lam_bin = find_lam_bin(ROOT)
     print(f"Using lam CLI: {lam_bin} (backend={args.backend})\n")
 
+    failures = []
     for subdir, lay_file, prob_file, has_grad, has_swift in CORPORA:
         corpus_path = os.path.join(ROOT, subdir, lay_file)
         probs_path = os.path.join(ROOT, subdir, prob_file)
@@ -78,7 +79,7 @@ def main() -> int:
             ]
         res = subprocess.run(cmd, cwd=ROOT)
         if res.returncode != 0:
-            return res.returncode
+            failures.append(f"{subdir}/{lay_file} (check exit {res.returncode})")
 
         if args.target_swift and has_swift:
             with tempfile.TemporaryDirectory(prefix=f"lam_swift_{subdir}_") as out_dir:
@@ -87,8 +88,14 @@ def main() -> int:
                     cwd=ROOT,
                 )
                 if sw.returncode != 0:
-                    return sw.returncode
+                    failures.append(f"{subdir}/{lay_file} (swift exit {sw.returncode})")
         print()
+
+    if failures:
+        print(f"FAILED {len(failures)} check(s) across {len(CORPORA)} corpora ({args.backend}):")
+        for f in failures:
+            print(f"  - {f}")
+        return 1
 
     print(f"All {len(CORPORA)} Laminate v2 physics corpora passed ({args.backend}).")
     return 0

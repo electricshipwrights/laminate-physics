@@ -17,6 +17,7 @@ import os
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lam_cli import find_lam_bin
+from lam_sim import compile_kernel, compile_pipeline
 import re
 import struct
 import subprocess
@@ -28,7 +29,7 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from gen_lam_interfoam import GRAV, RHO_A, DRHO, pack_input_binary
 
 IF_DIR = os.path.join(ROOT, "lam_interfoam")
-CORPUS = os.path.join(IF_DIR, "interfoam.lam")
+CORPUS = os.path.join(IF_DIR, "interfoam.lay")
 PROBS  = os.path.join(IF_DIR, "problems.json")
 SCHEDULE = "if1a_cicsam_limiters:1,if1b_cicsam_advance:1,if1a_cicsam_limiters:1,if1b_cicsam_advance:1,if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:12,if5_vel_correct:1"
 
@@ -130,21 +131,9 @@ def main():
     os.makedirs(build_dir, exist_ok=True)
 
     print(f"1. Compiling 17-dispatch/step 3D interFoam pipeline for {nx}x{ny}x{nz} = {n_cells:,} cells...")
-    subprocess.run([
-        find_lam_bin(ROOT), "pipeline",
-        "-corpus", CORPUS, "-problems", PROBS,
-        "-schedule", SCHEDULE,
-        "-resize-arrays", str(n_cells),
-        "-out", build_dir,
-    ], check=True)
-
-    subprocess.run([
-        find_lam_bin(ROOT), "compile",
-        "-corpus", CORPUS, "-problems", PROBS,
-        "-entry", "if6_two_phase_forces",
-        "-resize-arrays", str(n_cells),
-        "-out", diag_dir,
-    ], check=True)
+    lam_bin = find_lam_bin(ROOT)
+    compile_pipeline(lam_bin, CORPUS, SCHEDULE, n_cells, build_dir)
+    compile_kernel(lam_bin, CORPUS, "if6_two_phase_forces", diag_dir, dims=f"N={n_cells}")
 
     # Save generated multi-stage Metal shader into lam_interfoam/
     with open(os.path.join(build_dir, "pipeline.metal"), "r", encoding="utf-8") as f:

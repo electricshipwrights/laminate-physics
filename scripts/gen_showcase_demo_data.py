@@ -31,6 +31,7 @@ ROOT = os.path.dirname(SCRIPT_DIR)
 sys.path.insert(0, SCRIPT_DIR)
 
 from lam_cli import find_lam_bin  # noqa: E402
+from lam_sim import compile_kernel, compile_pipeline  # noqa: E402
 
 HYDRO_DIR = os.path.join(ROOT, "lam_hydro")
 FROUDE_DIR = os.path.join(ROOT, "lam_froude")
@@ -48,12 +49,26 @@ def write_f32(path, vals):
         f.write(struct.pack("%df" % len(vals), *vals))
 
 
-def lam_compile(lam_bin, corpus, problems, entry, out_dir):
-    subprocess.run(
-        [lam_bin, "compile", "-corpus", corpus, "-problems", problems, "-entry", entry, "-out", out_dir],
-        check=True, capture_output=True, text=True,
-    )
-    return out_dir
+def flatten_json_val(v):
+    if isinstance(v, bool):
+        return [1.0 if v else 0.0]
+    if isinstance(v, (int, float)):
+        return [float(v)]
+    if isinstance(v, list):
+        out = []
+        for item in v:
+            out.extend(flatten_json_val(item))
+        return out
+    if isinstance(v, dict):
+        if "pair" in v:
+            return flatten_json_val(v["pair"][0]) + flatten_json_val(v["pair"][1])
+        if "tuple" in v:
+            return flatten_json_val(v["tuple"])
+    raise ValueError(f"Unsupported JSON fixture value: {v!r}")
+
+
+def lam_compile(lam_bin, corpus_lay, entry, out_dir, dims=""):
+    return compile_kernel(lam_bin, corpus_lay, entry, out_dir, dims=dims)
 
 
 def run_kernel(build_dir, vals, backend="bench_c"):
@@ -69,24 +84,19 @@ def run_kernel(build_dir, vals, backend="bench_c"):
 # =============================================================================
 
 def gen_hydro(lam_bin, work):
-    corpus = os.path.join(HYDRO_DIR, "hydrostatics.lam")
+    corpus = os.path.join(HYDRO_DIR, "hydrostatics.lay")
     bench = os.path.join(HYDRO_DIR, "bench_4096.json")
     with open(bench) as f:
         bench_prob = json.load(f)[0]
-    with open(os.path.join(HYDRO_DIR, "problems.json")) as f:
-        g6_prob = next(p for p in json.load(f) if p["id"] == "g6_free_trim_stability")
     test_in = bench_prob["tests"][0]["in"]
     hull_j, lcg, kg0, vol, heels = test_in
     stations = [{"x": s["pair"][0], "poly": [v["pair"] for v in s["pair"][1]]} for s in hull_j]
     n_heel = len(heels)
 
-    g5_dir = lam_compile(lam_bin, corpus, bench, "g5_batch_2dof_eq", os.path.join(work, "g5"))
-    g6_problems = os.path.join(work, "g6_problems.json")
-    with open(g6_problems, "w") as f:
-        json.dump([{**g6_prob, "tests": [{"in": test_in, "out": {"tuple": [0.0, 0.0, 0.0, 0.0]}}]}], f)
-    g6_dir = lam_compile(lam_bin, corpus, g6_problems, "g6_free_trim_stability", os.path.join(work, "g6"))
+    g5_dir = lam_compile(lam_bin, corpus, "g5_batch_2dof_eq", os.path.join(work, "g5"), dims=f"H={n_heel}")
+    g6_dir = lam_compile(lam_bin, corpus, "g6_free_trim_stability", os.path.join(work, "g6"), dims=f"H={n_heel}")
 
-    base = read_f32(os.path.join(g5_dir, "input.bin"))
+    base = flatten_json_val(test_in)
     n_hull = sum(1 + 2 * len(s["poly"]) for s in stations)
     assert len(base) == n_hull + 3 + n_heel
     assert abs(base[n_hull + 1] - kg0) < 1e-6 and abs(base[n_hull + 2] - vol) < 1e-6
@@ -136,16 +146,21 @@ def gen_hydro(lam_bin, work):
 # =============================================================================
 
 def gen_froude(lam_bin, work):
-    corpus = os.path.join(FROUDE_DIR, "froude.lam")
-    problems = os.path.join(FROUDE_DIR, "problems.json")
-    f1_dir = lam_compile(lam_bin, corpus, problems, "f1_froude_weights", os.path.join(work, "f1"))
-    f2_dir = lam_compile(lam_bin, corpus, problems, "f2_katz_plotkin_4img", os.path.join(work, "f2"))
-    f3_dir = lam_compile(lam_bin, corpus, problems, "f3_wake_doublet_4img", os.path.join(work, "f3"))
+    corpus = os.path.join(FROUDE_DIR, "froude.lay")
+    with open(os.path.join(FROUDE_DIR, "problems.json")) as f:
+        froude_probs = {p["id"]: p for p in json.load(f)}
+    f1_in = froude_probs["f1_froude_weights"]["tests"][0]["in"]
+    f2_in = froude_probs["f2_katz_plotkin_4img"]["tests"][0]["in"]
+    f3_in = froude_probs["f3_wake_doublet_4img"]["tests"][0]["in"]
+
+    f1_dir = lam_compile(lam_bin, corpus, "f1_froude_weights", os.path.join(work, "f1"), dims=f"C={len(f1_in[1])}")
+    f2_dir = lam_compile(lam_bin, corpus, "f2_katz_plotkin_4img", os.path.join(work, "f2"))
+    f3_dir = lam_compile(lam_bin, corpus, "f3_wake_doublet_4img", os.path.join(work, "f3"))
 
     # Input layouts (flattened f32): f2 = field(3) verts(12) center(3) normal(3) (area, r_far)(2) w(1)
     # flags(active_primary, y_sym, has_z, surf_z)(4); f3 = field(3) wake_quad(12) chord(1) w(1) flags(3)
-    f2_base = read_f32(os.path.join(f2_dir, "input.bin"))
-    f3_base = read_f32(os.path.join(f3_dir, "input.bin"))
+    f2_base = flatten_json_val(f2_in)
+    f3_base = flatten_json_val(f3_in)
     assert len(f2_base) == 28 and len(f3_base) == 20
     f2_base[24:28] = [1.0, 1.0, 1.0, 0.0]  # off-panel field point, y-symmetry on, free surface at z = 0
     f3_base[17:20] = [1.0, 1.0, 0.0]
@@ -191,7 +206,7 @@ def gen_froude(lam_bin, work):
     print(f"  [froude] max affine-in-w residual at w=-0.62: {lin_err:.2e}")
 
     # Speed -> hull image weight map from the real @f1 kernel (L_hull = 8.5 m, free surface z = 0)
-    f1_base = read_f32(os.path.join(f1_dir, "input.bin"))
+    f1_base = flatten_json_val(f1_in)
     speeds = [round(0.25 * i, 2) for i in range(0, 61)]
     w_hull = []
     for u in speeds:
@@ -265,10 +280,7 @@ def gen_les(lam_bin, work):
             "if1a_cicsam_limiters:1,if1b_cicsam_advance:1,if5_vel_correct:1"
         )
         bdir = os.path.join(work, f"stokes_{key}")
-        os.makedirs(bdir, exist_ok=True)
-        subprocess.run([lam_bin, "pipeline", "-corpus", lv.CORPUS, "-problems", lv.PROBS, "-schedule", sched,
-                        "-resize-arrays", str(n_cells), "-out", bdir], check=True, capture_output=True, text=True)
-        pipe_m = os.path.join(bdir, "pipe_metal")
+        _, pipe_m = compile_pipeline(lam_bin, lv.CORPUS, sched, n_cells, bdir)
         cur, nxt = os.path.join(bdir, "cur.bin"), os.path.join(bdir, "nxt.bin")
         write_full_input(cur, cells0, tail)
         frames = [snapshot(cells0, 0)]

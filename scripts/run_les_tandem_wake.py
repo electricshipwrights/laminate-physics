@@ -129,11 +129,11 @@ def naca_cambered_sdf(
 
 def compile_solver(lam_bin: str, is_urans: bool, n_cells: int, prefix: str) -> str:
     if is_urans:
-        corpus = os.path.join(URANS_DIR, "urans.lam")
+        corpus = os.path.join(URANS_DIR, "urans.lay")
         probs = os.path.join(URANS_DIR, "problems.json")
         entry = "u4_d3q19_sa_urans_step"
     else:
-        corpus = os.path.join(LES_DIR, "les.lam")
+        corpus = os.path.join(LES_DIR, "les.lay")
         probs = os.path.join(LES_DIR, "problems.json")
         entry = "les4_d3q19_les_step"
     return compile_cached_target(

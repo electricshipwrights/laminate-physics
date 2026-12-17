@@ -7,34 +7,34 @@ import stdlib.stencil3d.*
 import stdlib.lbm.*
 import stdlib.turbulence.*
 
-type LesStateCell = (D3Q19[F64], (Vec3[F64], F64))
-type LesColCfg = (F64, (F64, Complex[F64]))
+type LesStateCell = (D3Q19[F32], (Vec3[F32], F32))
+type LesColCfg = (F32, (F32, Complex[F32]))
 
 kernel def les1_d3q19_moments_eq(
-  c19: D3Q19[F64],
-): ((F64, Vec3[F64]), D3Q19[F64]) = {
+  c19: D3Q19[F32],
+): ((F32, Vec3[F32]), D3Q19[F32]) = {
   val (rho, u) = d3q19Moments(c19)
   ((rho, u), d3q19Eq(rho, u))
 }
 
 kernel def les2_vreman_wale_sgs(
-  gradU:      Mat3[Vec3[F64]],
-  sgsWeights: Complex[F64],
-): (Complex[F64], F64) = {
+  gradU:      Mat3[Vec3[F32]],
+  sgsWeights: Complex[F32],
+): (Complex[F32], F32) = {
   vremanWaleSgs(gradU, sgsWeights.re, sgsWeights.im)
 }
 
 kernel def les3_hrr_d3q19_collide(
-  c19:    D3Q19[F64],
-  gradU:  Mat3[Vec3[F64]],
+  c19:    D3Q19[F32],
+  gradU:  Mat3[Vec3[F32]],
   colCfg: LesColCfg,
-): (Complex[F64], D3Q19[F64]) = {
+): (Complex[F32], D3Q19[F32]) = {
   hrrCollide(c19, gradU, colCfg)
 }
 
 kernel def les4_d3q19_les_step[N](
   stateGrid: Buf[LesStateCell, N],
-  staticCtx: (Buf[I32, N], ((I32, I32, I32), (F64, ((F64, Complex[F64]), (Vec3[F64], F64))))),
+  staticCtx: (Buf[I32, N], ((I32, I32, I32), (F32, ((F32, Complex[F32]), (Vec3[F32], F32))))),
 ): Buf[LesStateCell, N] = {
   val (bcGrid, (dims, (nu0, (hrrSgsCfg, (uInf, spongeRate))))) = staticCtx
   val colCfg: LesColCfg = (nu0, hrrSgsCfg)
@@ -42,9 +42,9 @@ kernel def les4_d3q19_les_step[N](
   val uView = stateGrid.view.map { s => s._2._1 }
   val fStreamed = streamC19Grid(c19View, dims)
   val uNbr6 = pullNbr6(uView, dims)
-  val oneF: F64 = 1.0
+  val oneF: F32 = 1.0
   val eqInf = d3q19Eq(oneF, uInf)
-  val zeroV3: Vec3[F64] = Vec3(0.0, 0.0, 0.0)
+  val zeroV3: Vec3[F32] = Vec3(0.0, 0.0, 0.0)
 
   fStreamed.zip(uNbr6).zip(bcGrid.view).map { (fu, bc) =>
     val (fStr, nbr6) = fu
@@ -64,12 +64,12 @@ kernel def les4_d3q19_les_step[N](
 kernel def les5_flow_diagnostics[N](
   stateGrid: Buf[LesStateCell, N],
   bcGrid:    Buf[I32, N],
-  nu0:       F64,
-): ((F64, Complex[F64]), Vec3[F64]) = {
-  val zeroF: F64 = 0.0
-  val epsF: F64 = 1e-12
+  nu0:       F32,
+): ((F32, Complex[F32]), Vec3[F32]) = {
+  val zeroF: F32 = 0.0
+  val epsF: F32 = 1e-12
   val invNu0 = 1.0 / nu0.max(epsF)
-  val zeroDiag: ((F64, Complex[F64]), Vec3[F64]) = ((0.0, Complex(0.0, 0.0)), Vec3(0.0, 0.0, 0.0))
+  val zeroDiag: ((F32, Complex[F32]), Vec3[F32]) = ((0.0, Complex(0.0, 0.0)), Vec3(0.0, 0.0, 0.0))
   stateGrid.view.zip(bcGrid.view).map { (st, bc) =>
     val (c19, (_, nuSgs)) = st
     val (rho, u) = d3q19Moments(c19)

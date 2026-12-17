@@ -6,23 +6,23 @@ import stdlib.vec.*
 import stdlib.stencil3d.*
 import stdlib.vof.*
 
-type VofCell = (Complex[F64], (Complex[F64], Vec3[F64]))
-type VofCfg = (Complex[F64], (Complex[F64], Complex[F64]))
+type VofCell = (Complex[F32], (Complex[F32], Vec3[F32]))
+type VofCfg = (Complex[F32], (Complex[F32], Complex[F32]))
 
-def axisPhi0(phi0: Vec3[F64], ax: I32): F64 = {
+def axisPhi0(phi0: Vec3[F32], ax: I32): F32 = {
   select(ax == 0, phi0.x, select(ax == 1, phi0.y, phi0.z))
 }
 
 def computeAxisEastFlux[N](
   grid:    Buf[VofCell, N],
-  gsqBuf:  Buf[F64, N],
+  gsqBuf:  Buf[F32, N],
   dims:    (I32, I32, I32),
   delta:   (I32, I32, I32),
   ax:      I32,
-  dtDx:    F64,
-  schemeA: Complex[F64],
-  schemeB: Complex[F64],
-): View[Complex[F64], N] = {
+  dtDx:    F32,
+  schemeA: Complex[F32],
+  schemeB: Complex[F32],
+): View[Complex[F32], N] = {
   val neg1 = (-delta._1, -delta._2, -delta._3)
   val pos2 = (2 * delta._1, 2 * delta._2, 2 * delta._3)
   val alphas = grid.view.map { c => c._1.re }
@@ -39,14 +39,14 @@ def computeAxisEastFlux[N](
 
 def computeAxisWestFlux[N](
   grid:    Buf[VofCell, N],
-  gsqBuf:  Buf[F64, N],
+  gsqBuf:  Buf[F32, N],
   dims:    (I32, I32, I32),
   delta:   (I32, I32, I32),
   ax:      I32,
-  dtDx:    F64,
-  schemeA: Complex[F64],
-  schemeB: Complex[F64],
-): View[Complex[F64], N] = {
+  dtDx:    F32,
+  schemeA: Complex[F32],
+  schemeB: Complex[F32],
+): View[Complex[F32], N] = {
   val neg1 = (-delta._1, -delta._2, -delta._3)
   val neg2 = (-2 * delta._1, -2 * delta._2, -2 * delta._3)
   val alphas = grid.view.map { c => c._1.re }
@@ -129,8 +129,8 @@ kernel def vof2_mules_advance[N](
     zalesakFlux(e, rc, rp1) - zalesakFlux(w, rm1, rc)
   }
 
-  val zeroF: F64 = 0.0
-  val oneF: F64 = 1.0
+  val zeroF: F32 = 0.0
+  val oneF: F32 = 1.0
   grid.view.zip(dxDiv).zip(dyDiv).zip(dzDiv).map { (cdxy, dz) =>
     val ((c, dx), dy) = cdxy
     val aNext = (c._1.re - (dx + dy + dz)).clamp(zeroF, oneF)

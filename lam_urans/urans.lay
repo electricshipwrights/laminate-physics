@@ -7,31 +7,31 @@ import stdlib.stencil3d.*
 import stdlib.lbm.*
 import stdlib.turbulence.*
 
-type UransStateCell = (D3Q19[F64], F64)
-type UransGeomCell = (I32, F64)
-type UransFlowCell = (Vec3[F64], (F64, UransGeomCell))
+type UransStateCell = (D3Q19[F32], F32)
+type UransGeomCell = (I32, F32)
+type UransFlowCell = (Vec3[F32], (F32, UransGeomCell))
 
 kernel def u1_d3q19_moments_eq(
-  c19: D3Q19[F64],
-): ((F64, Vec3[F64]), D3Q19[F64]) = {
+  c19: D3Q19[F32],
+): ((F32, Vec3[F32]), D3Q19[F32]) = {
   val (rho, u) = d3q19Moments(c19)
   ((rho, u), d3q19Eq(rho, u))
 }
 
 kernel def u2_sa_eddy_and_rlbm_collide(
-  c19:     D3Q19[F64],
-  nuTilde: F64,
-  nu0:     F64,
-): (Complex[F64], D3Q19[F64]) = {
+  c19:     D3Q19[F32],
+  nuTilde: F32,
+  nu0:     F32,
+): (Complex[F32], D3Q19[F32]) = {
   rlbmCollide(c19, nuTilde, nu0)
 }
 
 kernel def u3_sa_transport_step[N](
-  nuField:   Buf[F64, N],
+  nuField:   Buf[F32, N],
   flowField: Buf[UransFlowCell, N],
   dims:      (I32, I32, I32),
-  nu0:       F64,
-): Buf[F64, N] = {
+  nu0:       F32,
+): Buf[F32, N] = {
   val nbr6View = pullNbr6(nuField.view, dims)
   nuField.view.zip(nbr6View).zip(flowField.view).map { (nn, fl) =>
     val (nuC, nbr6) = nn
@@ -42,14 +42,14 @@ kernel def u3_sa_transport_step[N](
 
 kernel def u4_d3q19_sa_urans_step[N](
   stateGrid: Buf[UransStateCell, N],
-  staticCtx: (Buf[UransGeomCell, N], ((I32, I32, I32), (F64, (Vec3[F64], F64)))),
+  staticCtx: (Buf[UransGeomCell, N], ((I32, I32, I32), (F32, (Vec3[F32], F32)))),
 ): Buf[UransStateCell, N] = {
   val (geomGrid, (dims, (nu0, (uInf, spongeRate)))) = staticCtx
   val c19View = stateGrid.view.map { s => s._1 }
   val nuView = stateGrid.view.map { s => s._2 }
   val fStreamed = streamC19Grid(c19View, dims)
   val nuNbr6 = pullNbr6(nuView, dims)
-  val oneF: F64 = 1.0
+  val oneF: F32 = 1.0
   val eqInf = d3q19Eq(oneF, uInf)
 
   fStreamed.zip(nuView).zip(nuNbr6).zip(geomGrid.view).map { (fnn, gm) =>
@@ -70,11 +70,11 @@ kernel def u4_d3q19_sa_urans_step[N](
 kernel def u5_hydrofoil_diagnostics[N](
   stateGrid: Buf[UransStateCell, N],
   geomGrid:  Buf[UransGeomCell, N],
-  nu0:       F64,
-): (Complex[F64], Vec3[F64]) = {
-  val epsF: F64 = 1e-12
+  nu0:       F32,
+): (Complex[F32], Vec3[F32]) = {
+  val epsF: F32 = 1e-12
   val invNu0 = 1.0 / nu0.max(epsF)
-  val zeroDiag: (Complex[F64], Vec3[F64]) = (Complex(0.0, 0.0), Vec3(0.0, 0.0, 0.0))
+  val zeroDiag: (Complex[F32], Vec3[F32]) = (Complex(0.0, 0.0), Vec3(0.0, 0.0, 0.0))
   stateGrid.view.zip(geomGrid.view).map { (st, gm) =>
     val (c19, nuTVar) = st
     val (bc, _) = gm
