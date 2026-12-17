@@ -111,30 +111,32 @@ def emit_read_val(
     structs: dict[str, list[FieldSpec]],
     indent: str = "    ",
     depth: int = 0,
+    io_c: str = "float",
 ) -> list[str]:
     if c_type == "double":
         return [f"{indent}{expr} = (double)(*{ptr_var}++);"]
     if c_type == "uint64_t":
         return [f"{indent}{{ double _d = (double)(*{ptr_var}++); memcpy(&({expr}), &_d, 8); }}"]
     if c_type == "float":
-        return [f"{indent}{expr} = *{ptr_var}++;"]
+        return [f"{indent}{expr} = (float)(*{ptr_var}++);"]
     if c_type == "df64":
-        return [f"{indent}{expr} = df64_from_f32(*{ptr_var}++);"]
+        return [f"{indent}{expr} = df64_from_f32((float)(*{ptr_var}++));"]
     if c_type in ("int32_t", "int"):
-        return [f"{indent}{expr} = (int32_t)lroundf(*{ptr_var}++);"]
+        rnd = "lround" if io_c == "double" else "lroundf"
+        return [f"{indent}{expr} = (int32_t){rnd}(*{ptr_var}++);"]
     if c_type == "bool":
-        return [f"{indent}{expr} = (*{ptr_var}++ != 0.0f);"]
+        return [f"{indent}{expr} = (*{ptr_var}++ != 0.0);"]
     if c_type == "uint8_t":
-        return [f"{indent}{expr} = (*{ptr_var}++ != 0.0f) ? 1u : 0u;"]
+        return [f"{indent}{expr} = (*{ptr_var}++ != 0.0) ? 1u : 0u;"]
     lines: list[str] = []
     for f in structs[c_type]:
         if f.array_len > 0:
             iv = f"_i{depth}"
             lines.append(f"{indent}for (int {iv} = 0; {iv} < {f.array_len}; {iv}++) {{")
-            lines.extend(emit_read_val(f.c_type, f"({expr}).{f.name}[{iv}]", ptr_var, structs, indent + "    ", depth + 1))
+            lines.extend(emit_read_val(f.c_type, f"({expr}).{f.name}[{iv}]", ptr_var, structs, indent + "    ", depth + 1, io_c=io_c))
             lines.append(f"{indent}}}")
         else:
-            lines.extend(emit_read_val(f.c_type, f"({expr}).{f.name}", ptr_var, structs, indent, depth + 1))
+            lines.extend(emit_read_val(f.c_type, f"({expr}).{f.name}", ptr_var, structs, indent, depth + 1, io_c=io_c))
     return lines
 
 
@@ -145,28 +147,31 @@ def emit_write_val(
     structs: dict[str, list[FieldSpec]],
     indent: str = "    ",
     depth: int = 0,
+    io_c: str = "float",
 ) -> list[str]:
     if c_type == "double":
-        return [f"{indent}*{ptr_var}++ = (float)({expr});"]
+        return [f"{indent}*{ptr_var}++ = ({io_c})({expr});"]
     if c_type == "uint64_t":
-        return [f"{indent}{{ double _d; memcpy(&_d, &({expr}), 8); *{ptr_var}++ = (float)_d; }}"]
+        return [f"{indent}{{ double _d; memcpy(&_d, &({expr}), 8); *{ptr_var}++ = ({io_c})_d; }}"]
     if c_type == "float":
-        return [f"{indent}*{ptr_var}++ = {expr};"]
+        return [f"{indent}*{ptr_var}++ = ({io_c})({expr});"]
     if c_type == "df64":
-        return [f"{indent}*{ptr_var}++ = df64_to_f32({expr});"]
+        return [f"{indent}*{ptr_var}++ = ({io_c})df64_to_f32({expr});"]
     if c_type in ("int32_t", "int"):
-        return [f"{indent}*{ptr_var}++ = (float)({expr});"]
+        return [f"{indent}*{ptr_var}++ = ({io_c})({expr});"]
     if c_type in ("bool", "uint8_t"):
-        return [f"{indent}*{ptr_var}++ = ({expr}) ? 1.0f : 0.0f;"]
+        one = "1.0" if io_c == "double" else "1.0f"
+        zero = "0.0" if io_c == "double" else "0.0f"
+        return [f"{indent}*{ptr_var}++ = ({expr}) ? {one} : {zero};"]
     lines: list[str] = []
     for f in structs[c_type]:
         if f.array_len > 0:
             iv = f"_i{depth}"
             lines.append(f"{indent}for (int {iv} = 0; {iv} < {f.array_len}; {iv}++) {{")
-            lines.extend(emit_write_val(f.c_type, f"({expr}).{f.name}[{iv}]", ptr_var, structs, indent + "    ", depth + 1))
+            lines.extend(emit_write_val(f.c_type, f"({expr}).{f.name}[{iv}]", ptr_var, structs, indent + "    ", depth + 1, io_c=io_c))
             lines.append(f"{indent}}}")
         else:
-            lines.extend(emit_write_val(f.c_type, f"({expr}).{f.name}", ptr_var, structs, indent, depth + 1))
+            lines.extend(emit_write_val(f.c_type, f"({expr}).{f.name}", ptr_var, structs, indent, depth + 1, io_c=io_c))
     return lines
 
 
@@ -381,17 +386,38 @@ def _parse_dims_map(dims_spec: str, dim_names: list[str]) -> dict[str, int]:
     return res
 
 
-def _emit_dim_decls(abi: KernelABI, dims_map: dict[str, int]) -> list[str]:
+def _emit_dim_decls(abi: KernelABI, dims_map: dict[str, int], allow_cli_override: bool = False) -> list[str]:
     lines: list[str] = []
     for d in abi.dims:
-        if d not in dims_map:
+        if d not in dims_map and not allow_cli_override:
             raise ValueError(f"Missing required runtime dimension {d} for {abi.fn_name}")
-        lines.append(f"    int32_t {d} = {dims_map[d]};")
+        lines.append(f"    int32_t {d} = {dims_map.get(d, 0)};")
+    if allow_cli_override and abi.dims:
+        lines.append("    for (int _ai = 4; _ai < argc; _ai++) {")
+        lines.append("        const char* _eq = strchr(argv[_ai], '=');")
+        lines.append("        if (!_eq) continue;")
+        lines.append("        size_t _kl = (size_t)(_eq - argv[_ai]);")
+        lines.append("        int32_t _kv = atoi(_eq + 1);")
+        for d in abi.dims:
+            short = d[4:] if d.startswith("dim_") else d
+            lines.append(
+                f'        if ((_kl == {len(d)}u && strncmp(argv[_ai], "{d}", {len(d)}u) == 0) || '
+                f'(_kl == {len(short)}u && strncmp(argv[_ai], "{short}", {len(short)}u) == 0)) {{ {d} = _kv; }}'
+            )
+        lines.append("    }")
     return lines
 
 
-def _build_c_bench_or_sim(out_dir: str, abi: KernelABI, dims_map: dict[str, int], mode: str) -> str:
-    """Builds `bench_c` (mode='bench') or `sim_c` (mode='sim') with v1 `<in.bin> <out.bin> <steps>` CLI."""
+def _build_c_bench_or_sim(
+    out_dir: str,
+    abi: KernelABI,
+    dims_map: dict[str, int],
+    mode: str,
+    io_dtype: str = "f32",
+    allow_cli_dims: bool = False,
+) -> str:
+    """Builds `bench_c` (mode='bench') or `sim_c` (mode='sim') with `<in.bin> <out.bin> [steps] [K=V ...]` CLI."""
+    io_c = "double" if io_dtype == "f64" else "float"
     lines = [
         "#include <math.h>",
         "#include <stdbool.h>",
@@ -402,30 +428,30 @@ def _build_c_bench_or_sim(out_dir: str, abi: KernelABI, dims_map: dict[str, int]
         "#include <time.h>",
         '#include "kernel.h"',
         "",
-        "static float* read_all_f32(const char* path, size_t expected) {",
+        f"static {io_c}* read_all_io(const char* path, size_t expected) {{",
         '    FILE* f = fopen(path, "rb");',
         '    if (!f) { fprintf(stderr, "cannot open input %s\\n", path); exit(2); }',
-        "    float* buf = (float*)malloc(expected * sizeof(float));",
+        f"    {io_c}* buf = ({io_c}*)malloc(expected * sizeof({io_c}));",
         "    if (!buf) { fprintf(stderr, \"oom\\n\"); exit(3); }",
-        "    size_t got = fread(buf, sizeof(float), expected, f);",
+        f"    size_t got = fread(buf, sizeof({io_c}), expected, f);",
         "    fclose(f);",
         "    if (got != expected) {",
-        '        fprintf(stderr, "short read on %s: got %zu floats, expected %zu\\n", path, got, expected);',
+        '        fprintf(stderr, "short read on %s: got %zu vals, expected %zu\\n", path, got, expected);',
         "        exit(4);",
         "    }",
         "    return buf;",
         "}",
         "",
         "int main(int argc, char** argv) {",
-        '    if (argc < 3) { fprintf(stderr, "Usage: %s <in.bin> <out.bin> [iters_or_steps]\\n", argv[0]); return 1; }',
+        '    if (argc < 3) { fprintf(stderr, "Usage: %s <in.bin> <out.bin> [iters_or_steps] [DIM=VAL ...]\\n", argv[0]); return 1; }',
         "    const char* in_path = argv[1];",
         "    const char* out_path = argv[2];",
         "    int steps = argc > 3 ? atoi(argv[3]) : 1;",
         "    if (steps <= 0) steps = 1;",
     ]
-    lines.extend(_emit_dim_decls(abi, dims_map))
+    lines.extend(_emit_dim_decls(abi, dims_map, allow_cli_override=allow_cli_dims))
 
-    # Compute total expected input floats
+    # Compute total expected input values
     in_terms = []
     for inp in abi.inputs:
         nl = count_leaves(inp.c_type, abi.structs)
@@ -434,22 +460,22 @@ def _build_c_bench_or_sim(out_dir: str, abi: KernelABI, dims_map: dict[str, int]
         else:
             in_terms.append(f"{nl}u")
     lines.append(f"    size_t total_in = {' + '.join(in_terms) if in_terms else '0u'};")
-    lines.append("    float* raw_in = total_in > 0 ? read_all_f32(in_path, total_in) : NULL;")
-    lines.append("    const float* _rp = raw_in;")
+    lines.append(f"    {io_c}* raw_in = total_in > 0 ? read_all_io(in_path, total_in) : NULL;")
+    lines.append(f"    const {io_c}* _rp = raw_in;")
 
     # Allocate & unpack inputs
     call_args = list(abi.dims)
     for i, inp in enumerate(abi.inputs):
         if inp.is_buf:
             lines.append(f"    size_t _in_{i}_n = (size_t)({inp.dim_expr});")
-            lines.append(f"    {inp.c_type}* _in_{i} = ({inp.c_type}*)calloc(_in_{i}_n, sizeof({inp.c_type}));")
+            lines.append(f"    {inp.c_type}* _in_{i} = ({inp.c_type}*)calloc(_in_{i}_n > 0 ? _in_{i}_n : 1u, sizeof({inp.c_type}));")
             lines.append(f"    for (size_t _k = 0; _k < _in_{i}_n; _k++) {{")
-            lines.extend(emit_read_val(inp.c_type, f"_in_{i}[_k]", "_rp", abi.structs, "        "))
+            lines.extend(emit_read_val(inp.c_type, f"_in_{i}[_k]", "_rp", abi.structs, "        ", io_c=io_c))
             lines.append("    }")
             call_args.append(f"_in_{i}")
         else:
             lines.append(f"    {inp.c_type} _in_{i}; memset(&_in_{i}, 0, sizeof(_in_{i}));")
-            lines.extend(emit_read_val(inp.c_type, f"_in_{i}", "_rp", abi.structs, "    "))
+            lines.extend(emit_read_val(inp.c_type, f"_in_{i}", "_rp", abi.structs, "    ", io_c=io_c))
             call_args.append(f"_in_{i}")
     lines.append("    free(raw_in);")
 
@@ -460,7 +486,7 @@ def _build_c_bench_or_sim(out_dir: str, abi: KernelABI, dims_map: dict[str, int]
         if outp.is_buf:
             out_terms.append(f"((size_t)({outp.dim_expr}) * {nl}u)")
             lines.append(f"    size_t _out_{i}_n = (size_t)({outp.dim_expr});")
-            lines.append(f"    {outp.c_type}* _out_{i} = ({outp.c_type}*)calloc(_out_{i}_n, sizeof({outp.c_type}));")
+            lines.append(f"    {outp.c_type}* _out_{i} = ({outp.c_type}*)calloc(_out_{i}_n > 0 ? _out_{i}_n : 1u, sizeof({outp.c_type}));")
             call_args.append(f"_out_{i}")
         else:
             out_terms.append(f"{nl}u")
@@ -496,21 +522,21 @@ def _build_c_bench_or_sim(out_dir: str, abi: KernelABI, dims_map: dict[str, int]
         "    clock_gettime(CLOCK_MONOTONIC, &_t1);",
         "    double total_ms = (_t1.tv_sec - _t0.tv_sec) * 1e3 + (_t1.tv_nsec - _t0.tv_nsec) * 1e-6;",
         f"    size_t total_out = {' + '.join(out_terms) if out_terms else '0u'};",
-        "    float* raw_out = (float*)malloc(total_out * sizeof(float));",
-        "    float* _wp = raw_out;",
+        f"    {io_c}* raw_out = ({io_c}*)malloc((total_out > 0 ? total_out : 1u) * sizeof({io_c}));",
+        f"    {io_c}* _wp = raw_out;",
     ])
     for i, outp in enumerate(abi.outputs):
         if outp.is_buf:
             lines.append(f"    for (size_t _k = 0; _k < _out_{i}_n; _k++) {{")
-            lines.extend(emit_write_val(outp.c_type, f"_out_{i}[_k]", "_wp", abi.structs, "        "))
+            lines.extend(emit_write_val(outp.c_type, f"_out_{i}[_k]", "_wp", abi.structs, "        ", io_c=io_c))
             lines.append("    }")
         else:
-            lines.extend(emit_write_val(outp.c_type, f"_out_{i}", "_wp", abi.structs, "    "))
+            lines.extend(emit_write_val(outp.c_type, f"_out_{i}", "_wp", abi.structs, "    ", io_c=io_c))
 
     lines.extend([
         '    FILE* fo = fopen(out_path, "wb");',
         '    if (!fo) { fprintf(stderr, "cannot open output %s\\n", out_path); return 5; }',
-        "    fwrite(raw_out, sizeof(float), total_out, fo);",
+        f"    fwrite(raw_out, sizeof({io_c}), total_out, fo);",
         "    fclose(fo);",
         "    free(raw_out);",
     ])
@@ -547,8 +573,11 @@ def _build_metal_bench_or_sim(
     driver_src: str,
     dims_map: dict[str, int],
     mode: str,
+    io_dtype: str = "f32",
+    allow_cli_dims: bool = False,
 ) -> str:
-    """Builds `bench_metal` (mode='bench') or `sim_metal` (mode='sim') with v1 `<in.bin> <out.bin> <steps>` CLI."""
+    """Builds `bench_metal` (mode='bench') or `sim_metal` (mode='sim') with `<in.bin> <out.bin> [steps] [K=V ...]` CLI."""
+    io_c = "double" if io_dtype == "f64" else "float"
     patched = _patch_metal_driver_for_batching(driver_src, abi.fn_name)
     lines = [
         patched,
@@ -564,15 +593,15 @@ def _build_metal_bench_or_sim(
         "    return gpu_ms;",
         "}",
         "",
-        "static float* read_all_f32(const char* path, size_t expected) {",
+        f"static {io_c}* read_all_io(const char* path, size_t expected) {{",
         '    FILE* f = fopen(path, "rb");',
         '    if (!f) { fprintf(stderr, "cannot open input %s\\n", path); exit(2); }',
-        "    float* buf = (float*)malloc(expected * sizeof(float));",
+        f"    {io_c}* buf = ({io_c}*)malloc(expected * sizeof({io_c}));",
         '    if (!buf) { fprintf(stderr, "oom\\n"); exit(3); }',
-        "    size_t got = fread(buf, sizeof(float), expected, f);",
+        f"    size_t got = fread(buf, sizeof({io_c}), expected, f);",
         "    fclose(f);",
         "    if (got != expected) {",
-        '        fprintf(stderr, "short read on %s: got %zu floats, expected %zu\\n", path, got, expected);',
+        '        fprintf(stderr, "short read on %s: got %zu vals, expected %zu\\n", path, got, expected);',
         "        exit(4);",
         "    }",
         "    return buf;",
@@ -580,7 +609,7 @@ def _build_metal_bench_or_sim(
         "",
         "int main(int argc, char** argv) {",
         "    @autoreleasepool {",
-        '        if (argc < 3) { fprintf(stderr, "Usage: %s <in.bin> <out.bin> [iters_or_steps]\\n", argv[0]); return 1; }',
+        '        if (argc < 3) { fprintf(stderr, "Usage: %s <in.bin> <out.bin> [iters_or_steps] [DIM=VAL ...]\\n", argv[0]); return 1; }',
         "        const char* in_path = argv[1];",
         "        const char* out_path = argv[2];",
         "        int steps = argc > 3 ? atoi(argv[3]) : 1;",
@@ -622,7 +651,7 @@ def _build_metal_bench_or_sim(
     lines.append("        id<MTLBuffer> fault_buf = [dev newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModeShared];")
     lines.append("        *(uint32_t*)[fault_buf contents] = 0u;")
 
-    for d_line in _emit_dim_decls(abi, dims_map):
+    for d_line in _emit_dim_decls(abi, dims_map, allow_cli_override=allow_cli_dims):
         lines.append("    " + d_line)
 
     in_terms = []
@@ -633,8 +662,8 @@ def _build_metal_bench_or_sim(
         else:
             in_terms.append(f"{nl}u")
     lines.append(f"        size_t total_in = {' + '.join(in_terms) if in_terms else '0u'};")
-    lines.append("        float* raw_in = total_in > 0 ? read_all_f32(in_path, total_in) : NULL;")
-    lines.append("        const float* _rp = raw_in;")
+    lines.append(f"        {io_c}* raw_in = total_in > 0 ? read_all_io(in_path, total_in) : NULL;")
+    lines.append(f"        const {io_c}* _rp = raw_in;")
 
     call_args = ["dev", "queue", "&cb", "&enc", "fault_buf", "psos"] + list(abi.dims)
     for i, inp in enumerate(abi.inputs):
@@ -642,20 +671,20 @@ def _build_metal_bench_or_sim(
             nl = count_leaves(inp.c_type, abi.structs)
             lines.append(f"        size_t _in_{i}_n = (size_t)({inp.dim_expr});")
             lines.append(
-                f"        id<MTLBuffer> _in_{i} = [dev newBufferWithLength:_in_{i}_n * {inp.elem_bytes}u options:MTLResourceStorageModeShared];"
+                f"        id<MTLBuffer> _in_{i} = [dev newBufferWithLength:(_in_{i}_n > 0 ? _in_{i}_n : 1u) * {inp.elem_bytes}u options:MTLResourceStorageModeShared];"
             )
-            if is_all_float32(inp.c_type, abi.structs) and inp.elem_bytes == nl * 4:
+            if io_dtype == "f32" and is_all_float32(inp.c_type, abi.structs) and inp.elem_bytes == nl * 4:
                 lines.append(f"        memcpy([_in_{i} contents], _rp, _in_{i}_n * {inp.elem_bytes}u);")
                 lines.append(f"        _rp += _in_{i}_n * {nl}u;")
             else:
                 lines.append(f"        {inp.c_type}* _in_{i}_p = ({inp.c_type}*)[_in_{i} contents];")
                 lines.append(f"        for (size_t _k = 0; _k < _in_{i}_n; _k++) {{")
-                lines.extend(emit_read_val(inp.c_type, f"_in_{i}_p[_k]", "_rp", abi.structs, "            "))
+                lines.extend(emit_read_val(inp.c_type, f"_in_{i}_p[_k]", "_rp", abi.structs, "            ", io_c=io_c))
                 lines.append("        }")
             call_args.append(f"_in_{i}")
         else:
             lines.append(f"        {inp.c_type} _in_{i}; memset(&_in_{i}, 0, sizeof(_in_{i}));")
-            lines.extend(emit_read_val(inp.c_type, f"_in_{i}", "_rp", abi.structs, "        "))
+            lines.extend(emit_read_val(inp.c_type, f"_in_{i}", "_rp", abi.structs, "        ", io_c=io_c))
             call_args.append(f"_in_{i}")
     lines.append("        free(raw_in);")
 
@@ -666,7 +695,7 @@ def _build_metal_bench_or_sim(
             out_terms.append(f"((size_t)({outp.dim_expr}) * {nl}u)")
             lines.append(f"        size_t _out_{i}_n = (size_t)({outp.dim_expr});")
             lines.append(
-                f"        id<MTLBuffer> _out_{i} = [dev newBufferWithLength:_out_{i}_n * {outp.elem_bytes}u options:MTLResourceStorageModeShared];"
+                f"        id<MTLBuffer> _out_{i} = [dev newBufferWithLength:(_out_{i}_n > 0 ? _out_{i}_n : 1u) * {outp.elem_bytes}u options:MTLResourceStorageModeShared];"
             )
             call_args.append(f"_out_{i}")
         else:
@@ -712,27 +741,27 @@ def _build_metal_bench_or_sim(
         "        double wall_ms = (CACurrentMediaTime() - t0) * 1e3;",
         "        _flt |= *(const uint32_t*)[fault_buf contents];",
         f"        size_t total_out = {' + '.join(out_terms) if out_terms else '0u'};",
-        "        float* raw_out = (float*)malloc(total_out * sizeof(float));",
-        "        float* _wp = raw_out;",
+        f"        {io_c}* raw_out = ({io_c}*)malloc((total_out > 0 ? total_out : 1u) * sizeof({io_c}));",
+        f"        {io_c}* _wp = raw_out;",
     ])
     for i, outp in enumerate(abi.outputs):
         nl = count_leaves(outp.c_type, abi.structs)
         if outp.is_buf:
-            if is_all_float32(outp.c_type, abi.structs) and outp.elem_bytes == nl * 4:
+            if io_dtype == "f32" and is_all_float32(outp.c_type, abi.structs) and outp.elem_bytes == nl * 4:
                 lines.append(f"        memcpy(_wp, [_out_{i} contents], _out_{i}_n * {outp.elem_bytes}u);")
                 lines.append(f"        _wp += _out_{i}_n * {nl}u;")
             else:
                 lines.append(f"        const {outp.c_type}* _out_{i}_p = (const {outp.c_type}*)[_out_{i} contents];")
                 lines.append(f"        for (size_t _k = 0; _k < _out_{i}_n; _k++) {{")
-                lines.extend(emit_write_val(outp.c_type, f"_out_{i}_p[_k]", "_wp", abi.structs, "            "))
+                lines.extend(emit_write_val(outp.c_type, f"_out_{i}_p[_k]", "_wp", abi.structs, "            ", io_c=io_c))
                 lines.append("        }")
         else:
-            lines.extend(emit_write_val(outp.c_type, f"_out_{i}", "_wp", abi.structs, "        "))
+            lines.extend(emit_write_val(outp.c_type, f"_out_{i}", "_wp", abi.structs, "        ", io_c=io_c))
 
     lines.extend([
         '        FILE* fo = fopen(out_path, "wb");',
         '        if (!fo) { fprintf(stderr, "cannot open output %s\\n", out_path); return 5; }',
-        "        fwrite(raw_out, sizeof(float), total_out, fo);",
+        f"        fwrite(raw_out, sizeof({io_c}), total_out, fo);",
         "        fclose(fo);",
         "        free(raw_out);",
     ])
@@ -788,9 +817,12 @@ def compile_kernel(
     out_dir: str,
     dims: str = "",
     build_sim: bool = False,
+    io_dtype: str = "f32",
+    allow_cli_dims: bool = False,
+    build_metal: bool = True,
 ) -> str:
     """
-    Compiles a `.lay` kernel via `lam compile` and builds packed-f32 binary-I/O
+    Compiles a `.lay` kernel via `lam compile` and builds packed-f32 (or f64) binary-I/O
     `bench_c`, `bench_metal` (and `sim_c`, `sim_metal` when `build_sim=True`).
     """
     os.makedirs(out_dir, exist_ok=True)
@@ -800,14 +832,17 @@ def compile_kernel(
     subprocess.run(cmd, check=True)
 
     c_abi = parse_c_abi(out_dir)
-    m_abi, m_driver = parse_metal_abi(out_dir)
     dims_map = _parse_dims_map(dims, c_abi.dims)
 
-    _build_c_bench_or_sim(out_dir, c_abi, dims_map, mode="bench")
-    _build_metal_bench_or_sim(out_dir, m_abi, m_driver, dims_map, mode="bench")
+    _build_c_bench_or_sim(out_dir, c_abi, dims_map, mode="bench", io_dtype=io_dtype, allow_cli_dims=allow_cli_dims)
+    if build_metal:
+        m_abi, m_driver = parse_metal_abi(out_dir)
+        _build_metal_bench_or_sim(out_dir, m_abi, m_driver, dims_map, mode="bench", io_dtype=io_dtype, allow_cli_dims=allow_cli_dims)
     if build_sim:
-        _build_c_bench_or_sim(out_dir, c_abi, dims_map, mode="sim")
-        _build_metal_bench_or_sim(out_dir, m_abi, m_driver, dims_map, mode="sim")
+        _build_c_bench_or_sim(out_dir, c_abi, dims_map, mode="sim", io_dtype=io_dtype, allow_cli_dims=allow_cli_dims)
+        if build_metal:
+            m_abi, m_driver = parse_metal_abi(out_dir)
+            _build_metal_bench_or_sim(out_dir, m_abi, m_driver, dims_map, mode="sim", io_dtype=io_dtype, allow_cli_dims=allow_cli_dims)
     return out_dir
 
 

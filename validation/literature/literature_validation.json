@@ -1,0 +1,203 @@
+{
+  "schema_version": 1,
+  "description": "Published analytical and experimental hydrodynamic validation benchmarks for Chine.",
+  "wigley_kajitani_1983": {
+    "citation": "Kajitani, H., Miyata, H., Ikehata, M., Tanaka, H., & Adachi, H. (1983). Summary of the Cooperative Experiment on Wigley Parabolic Model in Japan. 17th ITTC Resistance Committee / 2nd DTNSRDC Workshop; separated resistance breakdown via Univ. of Southampton validation tables.",
+    "aspect_ratios": {
+      "L_over_B": 10.0,
+      "B_over_T": 1.6,
+      "Cb_exact": 0.4444444444444444,
+      "Cwp_exact": 0.6666666666666666
+    },
+    "points": [
+      { "Fn": 0.250, "Ct_exp_e3": 5.92, "Cnorm_ref_e3": 1.03 },
+      { "Fn": 0.267, "Ct_exp_e3": 5.84, "Cnorm_ref_e3": 1.12 },
+      { "Fn": 0.289, "Ct_exp_e3": 6.16, "Cnorm_ref_e3": 1.47 },
+      { "Fn": 0.316, "Ct_exp_e3": 6.32, "Cnorm_ref_e3": 1.75 },
+      { "Fn": 0.354, "Ct_exp_e3": 6.12, "Cnorm_ref_e3": 1.72 },
+      { "Fn": 0.408, "Ct_exp_e3": 6.91, "Cnorm_ref_e3": 2.69 }
+    ]
+  },
+  "npl_4b_molland_1994": {
+    "citation": "Molland, A. F., Wellicome, J. F., & Couser, P. R. (1994). Resistance Experiments on a Systematic Series of High Speed Displacement Catamaran Forms: Variations of Length-Displacement Ratio and Breadth-Draught Ratio. University of Southampton Ship Science Report No. 71 (Model 4b).",
+    "model_particulars": {
+      "length_m": 1.60,
+      "L_over_B": 9.0,
+      "B_over_T": 2.0,
+      "L_over_vol_cbrt": 7.41,
+      "Cb": 0.397
+    },
+    "cr_e3_table": [
+      { "Fn": 0.20, "mono": 2.613, "s_l_02": 2.929, "s_l_03": 2.841, "s_l_04": 2.721, "s_l_05": 2.820 },
+      { "Fn": 0.25, "mono": 2.629, "s_l_02": 3.686, "s_l_03": 3.374, "s_l_04": 3.365, "s_l_05": 3.396 },
+      { "Fn": 0.30, "mono": 3.532, "s_l_02": 4.311, "s_l_03": 4.113, "s_l_04": 4.150, "s_l_05": 3.902 },
+      { "Fn": 0.35, "mono": 3.738, "s_l_02": 5.385, "s_l_03": 4.882, "s_l_04": 4.410, "s_l_05": 4.492 },
+      { "Fn": 0.40, "mono": 4.380, "s_l_02": 5.620, "s_l_03": 6.210, "s_l_04": 6.105, "s_l_05": 5.480 },
+      { "Fn": 0.45, "mono": 5.612, "s_l_02": 8.840, "s_l_03": 8.420, "s_l_04": 7.610, "s_l_05": 6.650 },
+      { "Fn": 0.50, "mono": 5.820, "s_l_02": 8.910, "s_l_03": 7.530, "s_l_04": 7.020, "s_l_05": 6.410 },
+      { "Fn": 0.55, "mono": 5.250, "s_l_02": 7.420, "s_l_03": 6.210, "s_l_04": 5.910, "s_l_05": 5.820 },
+      { "Fn": 0.60, "mono": 4.580, "s_l_02": 6.100, "s_l_03": 5.310, "s_l_04": 5.090, "s_l_05": 5.180 },
+      { "Fn": 0.80, "mono": 2.904, "s_l_02": 3.224, "s_l_03": 3.187, "s_l_04": 3.252, "s_l_05": 3.296 }
+    ]
+  },
+  "duncan_1983_naca0012": {
+    "citation": "Duncan, J. H. (1983). The breaking and non-breaking wave resistance of a two-dimensional hydrofoil. Journal of Fluid Mechanics, 126, 507-520; Lamb (1932) / Havelock (1927) submerged 2D vortex theory.",
+    "naca_code": "0012",
+    "chord_m": 0.203,
+    "alpha_deg": 5.0,
+    "velocity_m_s": 0.80,
+    "submergence_h_over_c": [1.034, 1.167, 1.286]
+  },
+  "wadlin_1955_naca1232": {
+    "citation": "Wadlin, K. L., Shuford, C. L., & McGehee, J. R. (1955). A Theoretical and Experimental Investigation of the Lift and Drag Characteristics of Hydrofoils at Subcritical and Supercritical Speeds. NACA Report 1232 (NTRS 19930092241).",
+    "ar10_depths_h_over_c": [0.84, 3.84],
+    "ar4_depths_h_over_c": [0.59, 4.09]
+  },
+  "abbott_von_doenhoff_1959": {
+    "citation": "Abbott, I. H., & von Doenhoff, A. E. (1959). Theory of Wing Sections (NACA TR 824). Dover Publications; Ladson, C. L. (1988), NASA TM-4074.",
+    "naca0012": {
+      "alpha_zero_lift_deg": 0.0,
+      "vmax_over_vinf_alpha0": 1.178,
+      "cp_min_alpha0": -0.388,
+      "cd0_smooth_re3e6_lo": 0.0055,
+      "cd0_smooth_re3e6_hi": 0.0085
+    },
+    "naca2412": {
+      "alpha_zero_lift_deg": -2.05,
+      "polar_re3e6": [
+        { "alpha_deg": -2.0, "Cl": 0.05, "Cd": 0.0060 },
+        { "alpha_deg": 0.0, "Cl": 0.24, "Cd": 0.0062 },
+        { "alpha_deg": 2.0, "Cl": 0.45, "Cd": 0.0065 },
+        { "alpha_deg": 5.0, "Cl": 0.76, "Cd": 0.0073 }
+      ]
+    }
+  },
+  "hoerner_1965_and_harwood_2016": {
+    "citation": "Hoerner, S. F. (1965). Fluid-Dynamic Drag (Ch. 8 & Ch. 10); Harwood, C. M., Young, Y. L., & Ceccio, S. L. (2016). Ventilated cavities on a surface-piercing hydrofoil at moderate Froude numbers. J. Fluid Mech., 800, 5-56.",
+    "spray_cd_t2_asymptote": 0.24,
+    "harwood_fr_h_range": [0.5, 1.0, 1.5, 2.0, 2.5]
+  },
+  "cad_hull_benchmarks": {
+    "dtmb_5415": {
+      "citation": "Olivieri, A., Pistani, F., Avanzini, A., Stern, F., & Penna, R. (2001). IIHR Report 421 (INSEAN Model 2340); Gothenburg 2010 / ITTC Cooperative Resistance Campaign. Geometry: Gothenburg 2010 bare-hull IGES converted to STEP.",
+      "cad_filename": "dtmb5415.stp",
+      "Lpp_m": 5.720,
+      "Bwl_m": 0.768,
+      "T_m": 0.248,
+      "volume_m3": 0.554,
+      "wetted_surface_m2": 4.861,
+      "points": [
+        { "Fn": 0.28, "Ct_efd_e3": 4.23 },
+        { "Fn": 0.41, "Ct_efd_e3": 6.48 }
+      ]
+    },
+    "kcs_tokyo_2015": {
+      "citation": "Tokyo 2015 Workshop on CFD in Ship Hydrodynamics (NMRI / KRISO Case 2.1, Model 1, scale 1:31.5994). Geometry: official Tokyo 2015 KCS_hull_SVA.igs scaled to Model 1 and converted to STEP.",
+      "cad_filename": "kcs_model.stp",
+      "Lpp_m": 7.2786,
+      "Lwl_m": 7.3577,
+      "Bwl_m": 1.0190,
+      "T_m": 0.3418,
+      "volume_m3": 1.6490,
+      "wetted_surface_m2": 9.4379,
+      "Cb": 0.6505,
+      "points": [
+        { "Fn": 0.108, "Ct_efd_e3": 3.796, "sinkage_cm": -0.090, "trim_deg": -0.017 },
+        { "Fn": 0.152, "Ct_efd_e3": 3.641, "sinkage_cm": -0.275, "trim_deg": -0.053 },
+        { "Fn": 0.195, "Ct_efd_e3": 3.475, "sinkage_cm": -0.599, "trim_deg": -0.097 },
+        { "Fn": 0.227, "Ct_efd_e3": 3.467, "sinkage_cm": -0.944, "trim_deg": -0.127 },
+        { "Fn": 0.260, "Ct_efd_e3": 3.711, "sinkage_cm": -1.394, "trim_deg": -0.169 },
+        { "Fn": 0.282, "Ct_efd_e3": 4.501, "sinkage_cm": -1.702, "trim_deg": -0.159 }
+      ]
+    },
+    "jbc_tokyo_2015": {
+      "citation": "Tokyo 2015 Workshop on CFD in Ship Hydrodynamics (NMRI Case 1.1a, bare hull, scale 1:40). Geometry: official Tokyo 2015 jbc.igs converted to STEP.",
+      "cad_filename": "jbc_model.stp",
+      "Lpp_m": 7.000,
+      "Lwl_m": 7.125,
+      "Bwl_m": 1.125,
+      "T_m": 0.4125,
+      "volume_m3": 2.7870,
+      "wetted_surface_m2": 12.2226,
+      "Cb": 0.8580,
+      "Fn": 0.142,
+      "U_m_s": 1.179,
+      "Ct_efd_e3": 4.289,
+      "sinkage_pct_Lpp": -0.0857,
+      "trim_pct_Lpp": -0.180
+    },
+    "dtc_el_moctar_2012": {
+      "citation": "el Moctar, O., Shigunov, V., & Zorn, T. (2012). Duisburg Test Case: Post-Panamax Container Ship for Benchmarking. Ship Technology Research, 59(3), 50-64 (SVA Potsdam calm-water model tests, scale 1:59.407).",
+      "cad_filename": "dtc_model.stp",
+      "Lpp_m": 5.976,
+      "Bwl_m": 0.859,
+      "T_m": 0.244,
+      "volume_m3": 0.827,
+      "wetted_surface_m2": 6.243,
+      "Cb": 0.661,
+      "density_kg_m3": 998.8,
+      "kinematic_viscosity_m2_s": 1.090e-6,
+      "points": [
+        { "Fn": 0.174, "U_m_s": 1.335, "Rt_efd_N": 20.34, "Ct_efd_e3": 3.661 },
+        { "Fn": 0.183, "U_m_s": 1.401, "Rt_efd_N": 22.06, "Ct_efd_e3": 3.606 },
+        { "Fn": 0.192, "U_m_s": 1.468, "Rt_efd_N": 24.14, "Ct_efd_e3": 3.594 },
+        { "Fn": 0.200, "U_m_s": 1.535, "Rt_efd_N": 26.46, "Ct_efd_e3": 3.603 },
+        { "Fn": 0.209, "U_m_s": 1.601, "Rt_efd_N": 28.99, "Ct_efd_e3": 3.628 },
+        { "Fn": 0.218, "U_m_s": 1.668, "Rt_efd_N": 31.83, "Ct_efd_e3": 3.670 }
+      ]
+    },
+    "dsyhs_sysser01": {
+      "citation": "Gerritsma, J., Onnink, R., & Versluis, A. (1981). Delft Systematic Yacht Hull Series (Sysser 1 parent hull); 4TU.ResearchData IGES (DOI: 10.4121/21501330); UCI Yacht Hydrodynamics Dataset (DOI: 10.24432/C5XG7R).",
+      "cad_filename": "dsyhs_sysser01.stp",
+      "Lwl_m": 1.600,
+      "Lwl_over_Bwl": 3.17,
+      "Bwl_over_Tc": 3.99,
+      "Lwl_over_vol_cbrt": 4.78,
+      "Cp": 0.568,
+      "Tc_m": 0.1265,
+      "volume_m3": 0.0375,
+      "points": [
+        { "Fn": 0.200, "Rr_over_W_e3": 0.78 },
+        { "Fn": 0.250, "Rr_over_W_e3": 1.82 },
+        { "Fn": 0.300, "Rr_over_W_e3": 3.76 },
+        { "Fn": 0.350, "Rr_over_W_e3": 7.16 },
+        { "Fn": 0.400, "Rr_over_W_e3": 20.11 },
+        { "Fn": 0.450, "Rr_over_W_e3": 49.49 }
+      ]
+    },
+    "dsyhs_design_sensitivity": {
+      "citation": "Gerritsma, J., Onnink, R., & Versluis, A. (1981). Delft Systematic Yacht Hull Series (Sysser 1, 16, 19, 20); 4TU.ResearchData IGES (DOI: 10.4121/21501330); UCI Yacht Hydrodynamics Dataset (DOI: 10.24432/C5XG7R).",
+      "Lwl_m": 1.600,
+      "hulls": [
+        {
+          "name": "Sysser01",
+          "cad_filename": "dsyhs_sysser01.stp",
+          "LCB_pct": -2.3, "Cp": 0.568, "Lwl_over_vol_cbrt": 4.78, "Bwl_over_Tc": 3.99, "Lwl_over_Bwl": 3.17,
+          "Tc_m": 0.1265, "volume_m3": 0.0375,
+          "Rr_over_W_e3_Fn030": 3.76, "Rr_over_W_e3_Fn040": 20.11, "Rr_over_W_e3_Fn045": 49.49
+        },
+        {
+          "name": "Sysser16",
+          "cad_filename": "dsyhs_sysser16.stp",
+          "LCB_pct": -2.3, "Cp": 0.530, "Lwl_over_vol_cbrt": 4.34, "Bwl_over_Tc": 2.81, "Lwl_over_Bwl": 3.15,
+          "Tc_m": 0.1808, "volume_m3": 0.0501,
+          "Rr_over_W_e3_Fn030": 2.73, "Rr_over_W_e3_Fn040": 25.18, "Rr_over_W_e3_Fn045": 62.42
+        },
+        {
+          "name": "Sysser19",
+          "cad_filename": "dsyhs_sysser19.stp",
+          "LCB_pct": 0.0, "Cp": 0.530, "Lwl_over_vol_cbrt": 4.78, "Bwl_over_Tc": 3.75, "Lwl_over_Bwl": 3.15,
+          "Tc_m": 0.1355, "volume_m3": 0.0375,
+          "Rr_over_W_e3_Fn030": 3.70, "Rr_over_W_e3_Fn040": 27.34, "Rr_over_W_e3_Fn045": 60.85
+        },
+        {
+          "name": "Sysser20",
+          "cad_filename": "dsyhs_sysser20.stp",
+          "LCB_pct": -5.0, "Cp": 0.530, "Lwl_over_vol_cbrt": 4.78, "Bwl_over_Tc": 3.75, "Lwl_over_Bwl": 3.15,
+          "Tc_m": 0.1355, "volume_m3": 0.0375,
+          "Rr_over_W_e3_Fn030": 3.69, "Rr_over_W_e3_Fn040": 23.55, "Rr_over_W_e3_Fn045": 55.87
+        }
+      ]
+    }
+  }
+}
