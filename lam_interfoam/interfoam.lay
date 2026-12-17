@@ -1,0 +1,153 @@
+// Typed `.lay` half of `cfd.interfoam` (`if1a`..`if6` 3D OpenFOAM `interFoam` PIMPLE Pipeline).
+package cfd.interfoam
+
+import stdlib.core.*
+import stdlib.vec.*
+import stdlib.stencil3d.*
+import stdlib.vof.*
+
+type IfCell = ((Complex[F32], Complex[F32]), (Vec3[F32], Vec3[F32]))
+type IfCfg = (Complex[F32], (Complex[F32], Complex[F32]))
+type IfDiag6 = (Complex[F32], (Complex[F32], Complex[F32]))
+
+def ifEastFluxView[N](
+  grid:   Buf[IfCell, N],
+  gsqBuf: Buf[F32, N],
+  dims:   (I32, I32, I32),
+  delta:  (I32, I32, I32),
+  ax:     I32,
+  cfg:    IfCfg,
+): View[Complex[F32], N] = {
+  val neg1 = (-delta._1, -delta._2, -delta._3)
+  val pos2 = (2 * delta._1, 2 * delta._2, 2 * delta._3)
+  val cLL = grid.view.shift3d(dims, neg1, Halo.Periodic)
+  val cR = grid.view.shift3d(dims, delta, Halo.Periodic)
+  val cRR = grid.view.shift3d(dims, pos2, Halo.Periodic)
+  val gsqR = gsqBuf.view.shift3d(dims, delta, Halo.Periodic)
+  cLL.zip(gsqBuf.view).zip(grid.view).zip(cR).zip(gsqR).zip(cRR).map { (rest, crr) =>
+    val ((((cll, gl), cl), cr), gr) = rest
+    ifCicsamEastFlux(cll, gl, cl, cr, gr, crr, ax, cfg)
+  }
+}
+
+kernel def if1a_cicsam_limiters[N](
+  grid: Buf[IfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): Buf[IfCell, N] = {
+  val nbr6 = pullNbr6(grid.view, dims)
+  val gsqBuf = grid.view.zip(nbr6).map { (c, n6) => ifGsqCell(c, n6) }.toBuf
+
+  val ex = ifEastFluxView(grid, gsqBuf, dims, (1, 0, 0), 0, cfg).toBuf
+  val ey = ifEastFluxView(grid, gsqBuf, dims, (0, 1, 0), 1, cfg).toBuf
+  val ez = ifEastFluxView(grid, gsqBuf, dims, (0, 0, 1), 2, cfg).toBuf
+
+  val wx = ex.view.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val wy = ey.view.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val wz = ez.view.shift3d(dims, (0, 0, -1), Halo.Periodic)
+
+  val sx = ex.view.zip(wx).map { (e, w) => zalesakEwStat(e, w) }
+  val sy = ey.view.zip(wy).map { (e, w) => zalesakEwStat(e, w) }
+  val sz = ez.view.zip(wz).map { (e, w) => zalesakEwStat(e, w) }
+
+  grid.view.zip(sx).zip(sy).zip(sz).map { (csxy, stZ) =>
+    val ((c, stX), stY) = csxy
+    if1aUpdateCell(c, stX, stY, stZ)
+  }.toBuf
+}
+
+kernel def if1b_cicsam_advance[N](
+  grid: Buf[IfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): Buf[IfCell, N] = {
+  val nbr6 = pullNbr6(grid.view, dims)
+  val gsqBuf = grid.view.zip(nbr6).map { (c, n6) => ifGsqCell(c, n6) }.toBuf
+  val rView = grid.view.map { c => Complex(c._2._2.y, c._2._2.z) }
+
+  val ex = ifEastFluxView(grid, gsqBuf, dims, (1, 0, 0), 0, cfg)
+  val ey = ifEastFluxView(grid, gsqBuf, dims, (0, 1, 0), 1, cfg)
+  val ez = ifEastFluxView(grid, gsqBuf, dims, (0, 0, 1), 2, cfg)
+
+  val rXp = rView.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val rYp = rView.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val rZp = rView.shift3d(dims, (0, 0, 1), Halo.Periodic)
+
+  val fxTot = ex.zip(rView).zip(rXp).map { (er, rp) => zalesakFlux(er._1, er._2, rp) }.toBuf
+  val fyTot = ey.zip(rView).zip(rYp).map { (er, rp) => zalesakFlux(er._1, er._2, rp) }.toBuf
+  val fzTot = ez.zip(rView).zip(rZp).map { (er, rp) => zalesakFlux(er._1, er._2, rp) }.toBuf
+
+  val fxW = fxTot.view.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val fyW = fyTot.view.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val fzW = fzTot.view.shift3d(dims, (0, 0, -1), Halo.Periodic)
+
+  val divX = fxTot.view.zip(fxW).map { (e, w) => e - w }
+  val divY = fyTot.view.zip(fyW).map { (e, w) => e - w }
+  val divZ = fzTot.view.zip(fzW).map { (e, w) => e - w }
+
+  grid.view.zip(divX).zip(divY).zip(divZ).map { (cdxy, dz) =>
+    val ((c, dx), dy) = cdxy
+    if1bUpdateCell(c, dx + dy + dz)
+  }.toBuf
+}
+
+kernel def if2_mom_sa_predict[N](
+  grid: Buf[IfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): Buf[IfCell, N] = {
+  val nbr6 = pullNbr6(grid.view, dims)
+  grid.view.zip(nbr6).map { (c, n6) => if2MomSaCell(c, n6, cfg) }.toBuf
+}
+
+kernel def if2_mom_les_predict[N](
+  grid: Buf[IfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): Buf[IfCell, N] = {
+  val nbr6_1 = pullNbr6K(grid.view, dims, 1)
+  val nbr6_2 = pullNbr6K(grid.view, dims, 2)
+  grid.view.zip(nbr6_1).zip(nbr6_2).map { (cn1, n2) =>
+    val (c, n1) = cn1
+    if2MomLesCell(c, n1, n2, cfg)
+  }.toBuf
+}
+
+kernel def if3_prgh_rhs_init[N](
+  grid: Buf[IfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): Buf[IfCell, N] = {
+  val nbr6 = pullNbr6(grid.view, dims)
+  grid.view.zip(nbr6).map { (c, n6) => if3PrghRhsCell(c, n6, cfg) }.toBuf
+}
+
+kernel def if4_prgh_poisson[N](
+  grid: Buf[IfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): Buf[IfCell, N] = {
+  val nbr6 = pullNbr6(grid.view, dims)
+  grid.view.zip(nbr6).map { (c, n6) => if4PrghPoissonCell(c, n6, cfg) }.toBuf
+}
+
+kernel def if5_vel_correct[N](
+  grid: Buf[IfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): Buf[IfCell, N] = {
+  val nbr6 = pullNbr6(grid.view, dims)
+  grid.view.zip(nbr6).map { (c, n6) => if5VelCorrectCell(c, n6, cfg) }.toBuf
+}
+
+kernel def if6_two_phase_forces[N](
+  grid: Buf[IfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): IfDiag6 = {
+  val nbr6 = pullNbr6(grid.view, dims)
+  val zero6: IfDiag6 = (Complex(0.0, 0.0), (Complex(0.0, 0.0), Complex(0.0, 0.0)))
+  grid.view.zip(nbr6).map { (c, n6) => if6ForceCell(c, n6, cfg) }.fold(zero6) { (a, b) =>
+    (a._1 + b._1, (a._2._1 + b._2._1, a._2._2 + b._2._2))
+  }
+}

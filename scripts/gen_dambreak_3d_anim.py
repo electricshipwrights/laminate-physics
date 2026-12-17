@@ -16,6 +16,7 @@ import os
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lam_cli import find_lam_bin
+from lam_sim import compile_pipeline
 import struct
 import subprocess
 import zlib
@@ -63,13 +64,7 @@ def do_prep():
 
     n_cells = NX * NY * NZ
     print(f"1. Compiling 25-dispatch/step Laminate 3D interFoam pipeline for {NX}x{NY}x{NZ} = {n_cells:,} cells...")
-    subprocess.run([
-        find_lam_bin(ROOT), "pipeline",
-        "-corpus", CORPUS, "-problems", PROBS,
-        "-schedule", SCHEDULE_ANIM,
-        "-resize-arrays", str(n_cells),
-        "-out", os.path.join(WORK_DIR, "pipe"),
-    ], check=True)
+    compile_pipeline(find_lam_bin(ROOT), CORPUS, SCHEDULE_ANIM, n_cells, os.path.join(WORK_DIR, "pipe"))
 
     print("2. Compiling C99 3D Surface-Nets extractor & 2x2-SSAA water renderer...")
     subprocess.run([

@@ -719,8 +719,18 @@ if __name__ == "__main__":
         {"id": "sk1a_cicsam_limiters", "tests": wrap_tests(oracle_sk1a_cicsam_limiters, g_a, g_b)},
         {"id": "sk1b_cicsam_advance", "tests": wrap_tests(oracle_sk1b_cicsam_advance, g_a_1a, g_b_1a)},
         {"id": "sk2_mom_sa_predict", "tests": wrap_tests(oracle_sk2_mom_sa_predict, g_a, g_b)},
-        {"id": "sk3_prgh_rhs_init", "tests": wrap_tests(oracle_sk3_prgh_rhs_init, g_a, g_b)},
-        {"id": "sk4_prgh_poisson", "tests": wrap_tests(oracle_sk4_prgh_poisson, g_a_3, g_b_3)},
+        {
+            "id": "sk3_prgh_rhs_init",
+            "tol": 5e-6,
+            "g3_budget": "F32 833:1 air-water Rhie-Chow divergence scaling (dx/dt)*divUf (~1.5e-6 rel vs 64-bit C99 oracle)",
+            "tests": wrap_tests(oracle_sk3_prgh_rhs_init, g_a, g_b),
+        },
+        {
+            "id": "sk4_prgh_poisson",
+            "tol": 5e-6,
+            "g3_budget": "F32 833:1 air-water cut-cell Jacobi Poisson division (~1.8e-6 rel vs 64-bit C99 oracle)",
+            "tests": wrap_tests(oracle_sk4_prgh_poisson, g_a_3, g_b_3),
+        },
         {"id": "sk5_vel_correct", "tests": wrap_tests(oracle_sk5_vel_correct, g_a_3, g_b_3)},
         {"id": "sk6_forces_moments", "tests": wrap_tests(oracle_sk6_forces_moments, g_a, g_b, out_is_grid=False)},
     ]

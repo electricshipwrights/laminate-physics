@@ -20,6 +20,7 @@ import os
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lam_cli import find_lam_bin
+from lam_sim import compile_kernel, compile_pipeline
 import re
 import struct
 import subprocess
@@ -27,7 +28,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IF_DIR = os.path.join(ROOT, "lam_interfoam")
-CORPUS = os.path.join(IF_DIR, "interfoam.lam")
+CORPUS = os.path.join(IF_DIR, "interfoam.lay")
 PROBS = os.path.join(IF_DIR, "problems.json")
 EXP_JSON = os.path.join(IF_DIR, "marin_spheric_test2_exp.json")
 
@@ -228,20 +229,9 @@ def main():
     pipe_m = os.path.join(build_dir, "pipe_metal")
     if args.force_compile or not (os.path.exists(pipe_c) and os.path.exists(pipe_m)):
         print(f"1. Compiling {DISPATCHES_PER_STEP}-dispatch/step Laminate 3D interFoam pipeline for {nx}x{ny}x{nz} = {n_cells:,} cells...")
-        subprocess.run([
-            find_lam_bin(ROOT), "pipeline",
-            "-corpus", CORPUS, "-problems", PROBS,
-            "-schedule", SCHEDULE,
-            "-resize-arrays", str(n_cells),
-            "-out", build_dir,
-        ], check=True)
-        subprocess.run([
-            find_lam_bin(ROOT), "compile",
-            "-corpus", CORPUS, "-problems", PROBS,
-            "-entry", "if6_two_phase_forces",
-            "-resize-arrays", str(n_cells),
-            "-out", diag_dir,
-        ], check=True)
+        lam_bin = find_lam_bin(ROOT)
+        compile_pipeline(lam_bin, CORPUS, SCHEDULE, n_cells, build_dir)
+        compile_kernel(lam_bin, CORPUS, "if6_two_phase_forces", diag_dir, dims=f"N={n_cells}")
         with open(os.path.join(build_dir, "pipeline.metal"), "r", encoding="utf-8") as fi:
             msl = fi.read()
         saved_msl = os.path.join(IF_DIR, "generated_interfoam_pipeline.metal")

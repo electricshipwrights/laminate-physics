@@ -1,123 +1,22 @@
-# === Laminate 3D Kochin Mesh-to-Wave-Drag Reverse-Mode AD Corpus ===
-import "../stdlib/waves.lam" ;
-import "../stdlib/panels.lam" ;
+// 3D Curved-Mesh -> Kochin Spectrum -> Havelock Wave-Drag Per-Thread Plies (.lam).
+// Companion to kochin_ad.lay (`package hydro.kochin_ad`).
+package hydro.kochin_ad
 
-: \^~ \^ ~ ;
-: ~1 \^~ \^~ ;
-: q_mul [ * ] ;
-: ~2 \. . \~ ;
-: ~3 \ , ;
-: ~4 \. ^ \~ ;
-: ~5 [ ~\~ ] ;
-: q_add [ + ] ;
-: ~6 [ .~_ ] ;
-: cis_pair ^ cos ~ sin ;
-: ~7 [ \^~ ] ;
-: over_fst_half [ \^~ ._ ] \ half ;
-: ~8 [ .. ~\~ ] \ ^ ;
-: panel_prep . [ ~^ ] \ [ [ quad_coeffs5 ] \ ] \ quad_gauss9 , ;
-: mul_bwd_pair . [ \^~ * ] ~\ mul_under ;
-: pop_mul_bwd ~\ mul_bwd_pair ;
-: \,\\ [ [ \, ] \ ] \ ;
-: ~9 [ \,\\ ] \ ;
-: \.\ [ \. ] \ ;
-: ~10 [ [ \.\ ] \ ] \ ;
-: ~\\ [ ~ ] \ \ ;
-: ~11 ~5 ~\\ \,\\ ;
-: ~12 [ \.\ ] \ [ \~~ ] ;
-: mul_fwd_tape , ^ . * ~ ;
-: ~13 [ ~5 ~\\ ] ~\\ ;
-: ~14 [ [ \~~ ] ~\ ] ;
-: ~15 \~ , \, ;
-: ~16 [ ~13 ] ~\\ ;
-: ~17 [ ~14 ~\ ] ;
-: ~18 [ ~9 ] ;
-: ~19 [ ~16 ] ~\\ ;
-: ~20 [ ~18 \ ] \ ;
-: ~20\ [ ~20 ] \ ;
-: ~21 [ ~19 ] ~\\ ~20\ ;
-: ~22 [ ~17 ~\ ] ;
-: ~23 [ [ ~10 ] \ ] \ ;
-: ~23\ [ ~23 ] \ ;
-: ~24 ~23\ [ ~22 ~\ ] ;
-: v3_add_adj ~2 c_add q_add ~3 ;
-: accum_adj \~ + \, ;
-: mul_const_bwd * 0.0 ;
-: neg_const_bwd [ -1.0 mul_const_bwd ] .\\ ;
-: accum2_adj accum_adj accum_adj ;
-: v3_sub_bwd ^ ~15 ~15 neg_const_bwd neg_const_bwd -1.0 mul_const_bwd accum2_adj _ ~ ;
-: pair_mul_step * mul_under , ;
-: v3_scale_bwd_step ~4 ~4 pair_mul_step mul_under , ;
-: q_v3_add [ v3_add_adj ] ;
-: .\^ . \^ ;
-: ~25 .\^ ^ ~15 ;
-: walsh_v3_bwd .. \^ .\^ v3_sub_bwd \~~ .\^ ~25 ~15 ~ q_v3_add ~\ q_v3_add \ ;
-: quarter_v3_bwd [ 0.25 mul_const_bwd ] .\\ [ 0.25 mul_const_bwd ] .\\ 0.25 mul_const_bwd accum2_adj _ ;
-: scale_fwd_tape ^ mul_under ;
-: ~26 [ [ ~19 ] ~\\ ] ~\\ ;
-: tape_stash7_scale scale_fwd_tape [ ~26 ] ~\\ [ [ ~20\ ] \ ] \ ;
-: cross_det_bwd_split pop_mul_bwd \~~ ~15 0.0 ~, [ 0.0 ~, ] ;
-: cross_det_bwd_accum cross_det_bwd_split ~\ q_v3_add ~\ q_v3_add \ ;
-: cross_det_fwd ~6 \ .~_ ~2 ~\~ mul_fwd_tape ;
-: dup_neg ^ neg ;
-: cross_unrot_bwd .. ~\~ ,, [ .. ~\~ ,, ] \ \~~ dup_neg ;
-: unpair_add_fst ~2 [ q_add \ ] \ ;
-: pop_scale_bwd ~\ mul_const_bwd ;
-: ~27 [ [ ~22 ~\ ] ~\ ] ;
-: fma_v3_tape_step [ [ ~23\ ] \ ] \ [ ~27 ~\ ] pop_scale_bwd ;
-: ~28 [ ~10 ] \ ~17 ;
-: cross_jac_bwd_step \^ ~25 ~15 [ ~28 pop_scale_bwd ] .\\ [ ~24 pop_scale_bwd ] .\\ fma_v3_tape_step accum2_adj ;
-: cross_rot_fwd \ - ~\~ [ .. \~~ ,, ] \ .. \~~ ,, ;
-: ~29 \.\ \~~ ;
-: \\~ \ \~ ;
-: select_mask_zero \ select [ [ false ] \ ] ;
-: select_f32_bwd ~12 ~\ ~ \^ ^ [ 0.0 select ] \\~ [ 0.0 ] select_mask_zero \ ;
-: ~30 ~\~ [ \, ] ;
-: zero2 0.0 0.0 ;
-: phase_pm_tape_step ~1 v3_add_adj ~ \~~ -1.0 v3_scale_bwd_step v3_add_adj , ;
-: sum_diff_pair + ~\~ - , ;
-: q_sub [ - ] ;
-: phase_pm_step ~\ [ \. q_sub ~\\ ~1 sum_diff_pair -1.0 ~4 pair_mul_step ] \ ~4 ;
-: pop4_mul_bwd ~10 ~14 pop_mul_bwd ;
-: q_c_add [ c_add ] ;
-: mul_stash3 mul_fwd_tape ~13 ~9 ;
-: ~31 [ ._ ] ;
-: pair_v3_add_adj ~2 v3_add_adj q_v3_add ~3 ;
-: select_fwd_tape [ \^ ] \ select ~ ;
-: safe_sqrt_bwd ^ 1e-18 > ^ [ ~ 1.0 select / ] ~\ 0.0 select ^ _ ^ ;
-: ~32 ~16 ~18 \ ;
-: fma_v3_taped \. ~4 ~4 tape_stash7_scale [ scale_fwd_tape ~21 ] ~3 [ scale_fwd_tape ~32 ] ~3 v3_add_adj ;
-: init_zero_cp [ zero_cp ] \ ;
-: q_exp_depth_guard [ [ * ^ -45.0 > ~ exp 0.0 select ] \ * ] ;
-: q_scale_tape [ scale_fwd_tape ~30 \ ] ;
-: pop4_mul_pop6 [ ~28 pop_mul_bwd ] \ ~24 ;
-: ~^1 ~ ^ ;
-: stash6_q_mul4 ~21 [ mul_fwd_tape ~32 ] ;
-: ~33 [ .. \, , ] \ ;
-: q_pop_scale_bwd [ ~29 mul_const_bwd ] ;
-: swap_add2 ~ q_add ~\ q_add ;
-: pop3_mul_dip [ ~12 pop_mul_bwd ] \ ;
-: cis_dip [ cis_pair , ] \ ;
-: ~34 \~ [ \~ ] \\~ ;
-: stash5_q_mul3 ~19 ~20 [ mul_stash3 ] ;
-: fma_v3_fwd_taped phase_pm_tape_step . 0.25 v3_scale_bwd_step [ 0.25 v3_scale_bwd_step ] ~3 ;
-: cmul_im_bwd_step curry_map ^ ~6 map ~ ~31 map ~30 ;
-: mul_stash2 mul_fwd_tape ~11 ;
-: stash4_sub_mul2 ~32 [ mul_stash2 ] \ - ;
-: drop_zero2 _ zero2 ;
-: add2_c_adj q_c_add ~\ q_c_add \ ;
-: cp_add_adj ~2 c_add q_c_add ~3 ;
-: bilinear_basis_bwd [ quarter_v3_bwd ] .\\ quarter_v3_bwd , walsh_v3_bwd ;
-: panel_coeff_unpack \. \~ [ .. . \, . ] \ . \~ [ 0.5 > ] \ 1.0 0.0 , select . [ ~ .. \, ] ~3 ;
-: zip_unzip_bwd zip ^ ~31 map ~ ~6 map ;
-: cmul_re_fwd_taped mul_stash3 [ mul_fwd_tape ~30 \ ] ;
-: quad_add_adj ~2 pair_v3_add_adj [ pair_v3_add_adj ] ~3 ;
-: norm3_sq_taped .. ^ mul_stash3 ~^1 mul_stash3 + ;
-: clamp_z_bwd select_f32_bwd \~~ drop_zero2 swap_add2 \ _ ;
-: pop4_mul_pop5 [ pop4_mul_bwd ] \ ~23 ~22 ;
-: norm3_sq_bwd pop4_mul_bwd + ~ pop4_mul_bwd + ,, ;
+import stdlib.core.*
+import stdlib.vec.*
+import stdlib.waves.*
+import stdlib.panels.*
+import lam_kochin.kochin_core.*
 
-# === Solutions ===
-@ad0_prep_panels [ \. , panel_prep ] curry_map ;
-@ad1_mode_adjoints [ [ .. \~~ sq / ^ ^ sqrt * \~~ * 3.141592653589793 / ] .\\ .. \, ~15 [ ,, ] ~3 ] ~\ [ ~2 [ [ ~ [ .. \~ .~ ] ~\ wave_disp \~ \^~ .~ / [ \. ,, ] \ \~~ , [ ^ ] ~3 ~\~ \. ^ ._ \~~ hollow_transfer \~ . mul_under ,, ^ [ \~ [ panel_coeff_unpack ~1 , ~31 \ [ ~34 * [ [ pmul_sum_diff ] \ ] \\~ [ mul_under ] \\~ - [ ~, ] pair_with ] \\~ init_zero_cp [ ~33 ~2 [ [ q_mul pair_zip ] \ ] \ ~2 q_exp_depth_guard ~\ [ \. q_sub ~\\ ~1 sum_diff_pair -1.0 c_scale ] \ [ cis_dip c_scale ] pair_with cp_add ] ' reduce [ c_mul ] pair_zip cp_add ] sum_cp ~^1 .~_ .~_ [ [ ..\ . \~ q_mul pair_zip ^ . -1.0 ~ mul_under ,, [ ^ .~_ .~_ [ [ \^~ .~_ .~_ \^~ .~_ .~_ max ] ~\ ] \ * -45.0 > [ seg_phase ] \ ] \\~ [ c_mul ] pair_zip ~7 \ cp_add \~~ select ] ' reduce ] ~3 ] \ ] \ ] \ . mul_under [ ~ [ \. * ] ~\ ] ~3 ~ [ 1.0 [ . \~ \^~ . c_add ^ , \~~ select_fwd_tape ~\~ norm3_sq_taped [ . ^ mul_stash2 ~^1 mul_stash2 + ] ~3 . + half \^ * ~ ~ \, ] \\~ \. ~ mul_const_bwd ~ 0.5 mul_const_bwd _ ^ , [ ^ ~12 pop_mul_bwd + ~ ~12 pop_mul_bwd + , ] .\\ ^ norm3_sq_bwd \~~ ~ \^ ^ [ zero_cp select ] \\~ [ zero_cp ] select_mask_zero ~\ \~ . c_add ~25 , [ cp_add_adj ] ~\\ \~ , _ ] ~\ ,, ] curry_map ;
-@ad2_mesh_vertex_grad , [ [ \. , ~1 panel_prep ] .\\ [ ^ .~_ [ drop_zero2 ^ ^ ,,, ] map 0.0 ^ ^ ^ ^ ,, ,, ~, ] \ ~\~ ~ [ [ .~_ . ] \ ~\~ [ panel_coeff_unpack ~1 , ~31 \ [ ~34 scale_fwd_tape ~19 [ [ ~2 scale_fwd_tape ~32 [ scale_fwd_tape ~11 ] ~3 . ~1 sum_diff_pair ] \ ] \\~ [ q_scale_tape \ ] \\~ - ~4 ~, [ ~, ] ~3 ] \\~ init_zero_cp [ \^ ] \ ^ [ [ ~33 ~2 [ [ ~2 pair_mul_step ] \ ] \ ~2 q_exp_depth_guard phase_pm_step cis_dip ~4 pair_mul_step [ cis_dip ~4 pair_mul_step ] ~3 cp_add_adj ] ' reduce ] \\~ , ~30 \ ~2 ~1 ~2 mul_fwd_tape stash6_q_mul4 \ - ~\~ ~2 ~\~ mul_fwd_tape stash5_q_mul3 \ + , [ ~1 ~2 mul_fwd_tape stash4_sub_mul2 ~\~ ~2 ~\~ cmul_re_fwd_taped \ + , ] ~3 ] ~\ _ [ . ^ [ ~29 mul_bwd_pair ] \ pop4_mul_bwd \~~ ~15 \~~ dup_neg pop3_mul_dip ~28 pop_mul_bwd ~15 ~ add2_c_adj ] .\\ . ^ pop4_mul_pop5 pop_mul_bwd \~~ ~15 \~~ dup_neg pop4_mul_pop6 pop_mul_bwd ~15 ~ add2_c_adj ~15 ~29 \^ . \~~ , [ . [ zero_cp ~\~ ~33 ~2 [ [ ~2 scale_fwd_tape ~13 q_scale_tape ~3 ] \ ] \ ~2 [ [ scale_fwd_tape ~11 ^ -45.0 > ~ exp ^ ~13 ~9 0.0 select_fwd_tape ~11 ] \ mul_stash2 ] phase_pm_step [ ^ cis_pair neg ~16 ~18 ~\ ^ sin ~ cos ~16 ~18 ~3 ] \ ~4 mul_fwd_tape stash5_q_mul3 ~3 [ [ ^ cis_pair neg ~11 ~^1 sin ~ cos ~11 , ] \ ~4 cmul_re_fwd_taped ~3 ] ~3 cp_add_adj ] ~\ _ [ ~25 ] .\\ ~25 ~15 [ [ ~29 mul_bwd_pair ] .\\ pop4_mul_bwd accum_adj [ . ~12 ~\ * ~ ~12 ~\ * + ] \ ] .\\ [ pop4_mul_bwd ] .\\ ~23 ~22 pop_mul_bwd accum_adj [ . ~28 ~\ * ~ ~28 ~\ * + ] \ accum_adj [ neg_const_bwd -1.0 mul_const_bwd accum_adj _ . dup_neg \~~ ^ swap_add2 \ [ dup_neg ] ~\ \, ] ~\ [ ~12 pop_mul_bwd [ select_f32_bwd _ ~10 ~14 ~\ * ~ drop_zero2 _ + ~12 pop_scale_bwd ] \ ] \ ~15 [ [ q_pop_scale_bwd .\\ ~14 pop_scale_bwd ~15 ] \ ] \ ~15 [ . \. ,, ] \ \~~ .. _ _ ._ _ _ ] curry_map ~ zero_cp [ . c_add . + _ ] \\~ [ [ .~ ] .\\ .~ accum_adj dup_neg \~ [ q_pop_scale_bwd \ ] \\~ [ [ . dup_neg \~~ ^ swap_add2 ~3 [ ~12 pop_scale_bwd ] .\\ ~28 pop_scale_bwd ~15 ] \ ] \ ~22 pop_scale_bwd ~34 ] \ [ 0.0 , ] \ .~ add2_c_adj . [ \. ,, ~ ] ~3 _ false zero2 , zero2 , ._ _ [ drop_zero2 _ ] \\~ , [ , \. ,,, ] \\~ \, _ ~2 [ [ unpair_add_fst unpair_add_fst v3_add , , ] \ ] \ [ unpair_add_fst v3_add , ] zip , ] ' reduce [ ~7 .\\ [ [ [ .. . \~~ -1.0 v3_scale_bwd_step v3_add_adj [ ~ -1.0 v3_scale_bwd_step v3_add_adj ] \ ~1 cross_det_fwd ~16 [ mul_stash2 ] cross_rot_fwd ~1 cross_det_fwd stash5_q_mul3 cross_rot_fwd cross_det_fwd stash4_sub_mul2 ,, ^ norm3_sq_taped ~^1 mul_stash2 + 1e-24 + sqrt ^ 2.0 * ~30 \ half ] \ [ . q_scale_tape ~\\ over_fst_half scale_fwd_tape ~11 + ] .\\ \~ . [ half ~4 ~4 scale_fwd_tape ~19 ~20 [ scale_fwd_tape ~13 ~9 ] ~3 q_scale_tape ~3 .. ] ~3 ,,, ] \ ] \ [ [ .. \, .~ ,, .. phase_pm_tape_step [ . phase_pm_tape_step ] ~3 . ~2 , \, , .. fma_v3_fwd_taped [ . fma_v3_fwd_taped ] ~3 ] ~\ ] .\\ [ [ ~8 .. ~ _ ~6 ~3 ~ \~~ ~4 \. ~4 ~4 scale_fwd_tape [ [ [ ~26 ] ~\\ ] ~\\ ] ~\\ [ tape_stash7_scale ] ~3 [ scale_fwd_tape ~21 ] ~3 v3_add_adj [ fma_v3_taped ] ~3 ^ .~_ [ ~, ~ ~4 fma_v3_taped [ \. ~4 ~4 scale_fwd_tape ~21 [ scale_fwd_tape ~32 ] ~3 [ scale_fwd_tape ~11 ] ~3 v3_add_adj ] ~3 ] \ \. ~1 cross_det_fwd stash6_q_mul4 cross_rot_fwd ~1 cross_det_fwd ~26 [ ~20\ ] \ [ mul_fwd_tape ~19 ~20 ] cross_rot_fwd cross_det_fwd stash6_q_mul4 \ - ^ mul_fwd_tape ~16 ~18 ~\ ^ mul_fwd_tape ~32 + ~^1 mul_stash3 + 1e-30 + sqrt ^ 2.0 * ~11 \~~ scale_fwd_tape ~30 ~3 , ] cmul_im_bwd_step \ ] \ [ ^ 0.0 \^ [ .~_ + ] reduce ~ ~11 1e-20 ~1 > ~\~ select_fwd_tape ~11 ] ~\ , [ ~2 ^ [ / ] \ \^ ~, ~5 ~\\ [ [ .. ] \ - 0.0 ~1 < ~\~ select_fwd_tape ~11 ] ~3 ,,, ] cmul_im_bwd_step ~3 ] ~\ _ . ~29 ~ [ .. [ clamp_z_bwd dup_neg [ ,, ] \ ] .\\ [ \~~ ] ~\ [ / ^ ] .\\ * neg ~15 , ] zip_unzip_bwd zero2 , q_c_add reduce . [ clamp_z_bwd ~12 ~\ \^~ [ [ 0.0 ~ .~_ + ] ~\ _ ^ zero_v3 ~, ~ _ ] curry_map ~ _ [ ~2 + q_v3_add ~3 ] zip ] ~\\ [ ~29 ~ [ . ~29 mul_const_bwd ~\~ ~12 ~\ safe_sqrt_bwd pop4_mul_bwd + ~^1 ~28 pop_mul_bwd + ~ ~28 pop_mul_bwd + dup_neg pop4_mul_pop6 cross_det_bwd_split \ cross_unrot_bwd [ ~23 ~22 pop_mul_bwd ] \ [ ~23\ ] \ ~27 cross_det_bwd_accum cross_unrot_bwd pop4_mul_pop6 cross_det_bwd_accum \, [ [ .\^ ~25 ~15 [ ~12 pop_scale_bwd ] .\\ [ ~28 pop_scale_bwd ] .\\ ~24 pop_scale_bwd accum2_adj \, ] .\\ . cross_jac_bwd_step \, accum_adj ~ .~ ] \ zero_v3 ~, pair_v3_add_adj [ . cross_jac_bwd_step \, ] .\\ .\^ ~25 ~15 [ ~24 pop_scale_bwd ] .\\ [ fma_v3_tape_step ] .\\ [ [ [ ~27 ~\ ] ~\ ] ~\ ] pop_scale_bwd accum2_adj \, accum_adj ~ \~~ [ zero_v3 ~, ] .\\ zero_v3 ~ ,, quad_add_adj [ \~~ ,, ] ~3 ] zip_unzip_bwd zero_v3 zero_v3 , zero_v3 zero_v3 ,, [ quad_add_adj ] reduce ] \ [ [ [ bilinear_basis_bwd , ] .\\ bilinear_basis_bwd ,, . ~2 , \, , [ walsh_v3_bwd , ] .\\ walsh_v3_bwd ,, .. ~, \. ,, ] ~\\ ] ~3 [ [ .. .. [ ,, q_pop_scale_bwd .\\ [ ~10 ~14 pop_scale_bwd ] .\\ ~23 ~22 pop_scale_bwd accum2_adj drop_zero2 _ ] ~3 \~ [ ^ ~12 pop_scale_bwd drop_zero2 _ [ zero2 ,, ~ q_v3_add \ ] \ q_pop_scale_bwd ~\ , ] ~3 [ 0.5 mul_const_bwd _ ~29 safe_sqrt_bwd ~12 pop_mul_bwd + ~^1 norm3_sq_bwd v3_add_adj .. dup_neg pop3_mul_dip ~28 cross_det_bwd_split \ cross_unrot_bwd pop4_mul_pop5 cross_det_bwd_accum cross_unrot_bwd pop3_mul_dip ~17 cross_det_bwd_accum [ .\^ .\^ v3_sub_bwd ] \ .\^ .\^ v3_sub_bwd \~ ,,, ] \ ] \ ] \ [ [ ~2 ~2 pair_v3_add_adj q_v3_add ~3 q_v3_add ~3 ] ~\\ ] ~3 _ ] curry_map ;
+def prepOnePanel(quad, meta, glGrid, surfaceZ) = {
+  val coeffs = quadCoeffs5(quad, meta.p.re, meta.p.im, meta.m.re, meta.m.im)
+  val q9 = quadGauss9(quad, glGrid, surfaceZ)
+  (coeffs, q9)
+}
+
+def zeroBodyPanelTuple = {
+  val zc = PanelCoeffs5(0.0, 0.0, 0.0, 0.0, 0.0)
+  val zs = QuadSample(0.0, 0.0, 0.0, 0.0)
+  val zq9 = Arr(zs, zs, zs, zs, zs, zs, zs, zs, zs)
+  (zc, zq9)
+}

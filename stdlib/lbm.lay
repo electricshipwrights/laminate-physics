@@ -1,0 +1,52 @@
+// Zero-DRAM 3D D3Q19 pull-streaming view over `View[D3Q19[T], N]`.
+package stdlib.lbm
+
+import stdlib.vec.*
+import stdlib.stencil3d.*
+
+type D3Q19[T: Float] = (T, (LbmAxis3[Complex[T]], LbmAxis3[ComplexPair[Complex[T]]]))
+
+def streamPair[T: Float, N](
+  pairView: View[Complex[T], N],
+  dims:     (I32, I32, I32),
+  delta:    (I32, I32, I32),
+): View[Complex[T], N] = {
+  pullNbrPair(pairView, dims, delta).map { (xm, xp) =>
+    Complex(xm.re, xp.im)
+  }
+}
+
+def streamC19Grid[T: Float, N](
+  grid: View[D3Q19[T], N],
+  dims: (I32, I32, I32),
+): View[D3Q19[T], N] = {
+  val f0View = grid.map { c => c._1 }
+
+  val axX = streamPair(grid.map { c => c._2._1.x }, dims, (1, 0, 0))
+  val axY = streamPair(grid.map { c => c._2._1.y }, dims, (0, 1, 0))
+  val axZ = streamPair(grid.map { c => c._2._1.z }, dims, (0, 0, 1))
+
+  val xyPP = streamPair(grid.map { c => c._2._2.x.p }, dims, (1, 1, 0))
+  val xyPM = streamPair(grid.map { c => c._2._2.x.m }, dims, (1, -1, 0))
+  val xzPP = streamPair(grid.map { c => c._2._2.y.p }, dims, (1, 0, 1))
+  val xzPM = streamPair(grid.map { c => c._2._2.y.m }, dims, (1, 0, -1))
+  val yzPP = streamPair(grid.map { c => c._2._2.z.p }, dims, (0, 1, 1))
+  val yzPM = streamPair(grid.map { c => c._2._2.z.m }, dims, (0, 1, -1))
+
+  val axView = axX.zip(axY).zip(axZ).map { (xy, z) =>
+    val (x, y) = xy
+    LbmAxis3(x, y, z)
+  }
+  val edX = xyPP.zip(xyPM).map { (p, m) => ComplexPair(p, m) }
+  val edY = xzPP.zip(xzPM).map { (p, m) => ComplexPair(p, m) }
+  val edZ = yzPP.zip(yzPM).map { (p, m) => ComplexPair(p, m) }
+  val edView = edX.zip(edY).zip(edZ).map { (xy, z) =>
+    val (x, y) = xy
+    LbmAxis3(x, y, z)
+  }
+
+  f0View.zip(axView).zip(edView).map { (f0Ax, ed) =>
+    val (f0, ax) = f0Ax
+    (f0, (ax, ed))
+  }
+}

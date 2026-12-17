@@ -18,10 +18,15 @@ import os
 import random
 import struct
 import subprocess
+import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lam_cli import find_lam_bin
+from lam_sim import compile_kernel
 AD_DIR = os.path.join(ROOT, "lam_ad")
+AD_CORPUS = os.path.join(AD_DIR, "kochin_ad.lay")
 PI = 3.141592653589793
 
 N_U, N_V = 16, 10
@@ -305,6 +310,16 @@ class LamAdjointRunner:
     def __init__(self, fx):
         self.fx = fx
         self.p_metas = fx["p_metas"]
+        lam_bin = find_lam_bin(ROOT)
+        n_p = len(self.p_metas)
+        n_w = len(fx["wakes"])
+        n_m = len(fx["sigma_weights"])
+        if not os.path.isfile("/tmp/lam_ad0/bench_c"):
+            compile_kernel(lam_bin, AD_CORPUS, "ad0_prep_panels", "/tmp/lam_ad0", dims=f"P={n_p}")
+        if not os.path.isfile("/tmp/lam_ad1/bench_c"):
+            compile_kernel(lam_bin, AD_CORPUS, "ad1_mode_adjoints", "/tmp/lam_ad1", dims=f"P={n_p},W={n_w},M={n_m}")
+        if not os.path.isfile("/tmp/lam_ad2/bench_c"):
+            compile_kernel(lam_bin, AD_CORPUS, "ad2_mesh_vertex_grad", "/tmp/lam_ad2", dims=f"P={n_p},M={n_m}")
         # Static tail for ad0: gl_ctx = (GL9 (27f), surface_z (1f)) = 28 floats
         self.ad0_tail = struct.pack("<28f", *(GL9_FLAT + [0.0]))
 

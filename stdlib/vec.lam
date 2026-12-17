@@ -1,64 +1,114 @@
-# === Laminate Physics Standard Library: 2D/3D Vectors, Complex Phasors, 3x3 Tensors & SE(3) Quaternions ===
-import "core.lam" ;
+// 2D Complex Phasors, 3D Euclidean Vectors, 3x3 Tensors, and SE(3) Unit Quaternions.
+package stdlib.vec
 
-# --- 2D Vectors & Complex Phasor Algebra (re, im) / (x, y) ---
-: zero_c 0.0 ^ , ;
-: zero_cp zero_c ^ , ;
-: c_add [ + ] pair_zip ;
-: c_sub [ - ] pair_zip ;
-: c_scale [ * ] pair_with ;
-: pair_sum . + ;
-: pair_mean pair_map . + half ;
-: sum_sq2 sq ~ sq + ;
-: v2_norm2 . sum_sq2 ;
-: v2_dot [ * ] pair_zip . + ;
-: v2_cross \. . ~ \~ * mul_under - ;
-: cis ^ cos ~ sin , ;
-: rot2_cw ,^. .\. * mul_under + [ . ~ v2_cross ] ~\ , ;
-: c_mul ^2 .\. * mul_under - ~\~ .\. ~\~ * mul_under + , ;
-: c_exp [ exp ] .\\ cis ~ c_scale ;
-: cp_add [ c_add ] pair_zip ;
-: lerp_pair [ lerp ] ' pair_zip ;
+import stdlib.core.*
 
-# --- 3D Vector Algebra (x, (y, z)) ---
-: zero_v3 0.0 ^ ^ ,, ;
-: v3_add [ + ] tuple3_zip ;
-: v3_sub [ - ] tuple3_zip ;
-: v3_scale [ * ] tuple3_with ;
-: v3_div [ / ] tuple3_with ;
-: v3_sum .. + + ;
-: v3_dot [ * ] tuple3_zip v3_sum ;
-: v3_norm2 ^ v3_dot ;
-: v3_l1 [ abs ] tuple3_map v3_sum ;
-: v3_lerp [ lerp ] ' tuple3_zip ;
-: v3_select [ , ] tuple3_zip ~ [ ~ . select ] tuple3_with ;
-: v3_brink [ [ , ] tuple3_zip ] \ [ [ . ] \ ^ [ * + ] \ 1.0 + / ] tuple3_with ;
-: v3_pair_add .\. v3_add [ v3_add ] \ , ;
-: v3_det_yz [ .~_ ] \ .~_ .\. ~\~ * mul_under - ;
-: v3_cross_step ^2 v3_det_yz ~\~ [ .. \~ ~, , ] \ .. \~ ~, , ;
-: v3_cross v3_cross_step v3_cross_step v3_det_yz ,, ;
-: v3_fma2 [ \. v3_scale v3_add ] pair_with ;
-: v3_sum_diff . ^2 v3_add ~\~ ~ -1.0 v3_scale v3_add , ;
+case class Complex(re, im) {
+  def +(other) = Complex(re + other.re, im + other.im)
+  def -(other) = Complex(re - other.re, im - other.im)
+  def *(other) = Complex(re * other.re - im * other.im, re * other.im + im * other.re)
+  def scale(s) = Complex(re * s, im * s)
+  def /(s) = Complex(re / s, im / s)
+  def unary_- = Complex(-re, -im)
+  def compSum = re + im
+  def diff = re - im
+  def normSq = re.sq + im.sq
+  def dot(other) = re * other.re + im * other.im
+  def cross(other) = re * other.im - im * other.re
+  def rotateCwBy(cs) = Complex(re * cs.re + im * cs.im, cs.re * im - cs.im * re)
+  def cexp = {
+    val ea = re.exp
+    Complex(ea * im.cos, ea * im.sin)
+  }
+  def lerpTo(other, t) = Complex(lerp(re, other.re, t), lerp(im, other.im, t))
+}
 
-# --- 3x3 Second-Rank Tensors (row0, (row1, row2)) ---
-: m3_add [ v3_add ] tuple3_zip ;
-: m3_scale [ v3_scale ] tuple3_with ;
-: m3_norm2 [ v3_norm2 ] tuple3_map v3_sum ;
-: m3_transpose ^ [ ._ ] tuple3_map ~ ^ [ .~_ ._ ] tuple3_map ~ [ .~_ .~_ ] tuple3_map ,, ;
-: m3_trace ^ ._ ._ ~ ^ .~_ ._ .~_ ._ ~ .~_ .~_ .~_ .~_ + + ;
-: m3_diag ^ 0.0 ^ ,, ~ ^ 0.0 , 0.0 ~ , ~ 0.0 ~ , 0.0 ~ , ,, ;
+extension (theta: Float) {
+  def cis = Complex(theta.cos, theta.sin)
+}
 
-# --- SE(3) Unit Quaternion ((qw, qx), (qy, qz)) -> SO(3) World-to-Body Rotation R^T ---
-: q_xx ._ .~_ sq ;
-: q_yy .~_ ._ sq ;
-: q_zz .~_ .~_ sq ;
-: q_xy ^ ._ .~_ ~ .~_ ._ * ;
-: q_xz ^ ._ .~_ ~ .~_ .~_ * ;
-: q_yz ^ .~_ ._ ~ .~_ .~_ * ;
-: q_wx ^ ._ ._ ~ ._ .~_ * ;
-: q_wy ^ ._ ._ ~ .~_ ._ * ;
-: q_wz ^ ._ ._ ~ .~_ .~_ * ;
-: q_row1 ^ ^ q_yy ~ q_zz + 2.0 * 1.0 ~ - ~ ^ ^ q_xy ~ q_wz + 2.0 * ~ ^ q_xz ~ q_wy - 2.0 * ,, ;
-: q_row2 ^ ^ q_xy ~ q_wz - 2.0 * ~ ^ ^ q_xx ~ q_zz + 2.0 * 1.0 ~ - ~ ^ q_yz ~ q_wx + 2.0 * ,, ;
-: q_row3 ^ ^ q_xz ~ q_wy + 2.0 * ~ ^ ^ q_yz ~ q_wx - 2.0 * ~ ^ q_xx ~ q_yy + 2.0 * 1.0 ~ - ,, ;
-: quat_to_rt ^ q_row1 ~ ^ q_row2 ~ q_row3 ,, ;
+case class ComplexPair(p, m) {
+  def +(other) = ComplexPair(p + other.p, m + other.m)
+  def scale(s) = ComplexPair(p.scale(s), m.scale(s))
+}
+
+case class Vec3(x, y, z) {
+  def +(other) = Vec3(x + other.x, y + other.y, z + other.z)
+  def -(other) = Vec3(x - other.x, y - other.y, z - other.z)
+  def *(s) = Vec3(x * s, y * s, z * s)
+  def scale(s) = Vec3(x * s, y * s, z * s)
+  def /(s) = Vec3(x / s, y / s, z / s)
+  def unary_- = Vec3(-x, -y, -z)
+  def compSum = x + y + z
+  def dot(other) = x * other.x + y * other.y + z * other.z
+  def normSq = x.sq + y.sq + z.sq
+  def l1 = x.abs + y.abs + z.abs
+  def cross(other) = Vec3(
+    y * other.z - z * other.y,
+    z * other.x - x * other.z,
+    x * other.y - y * other.x,
+  )
+  def lerpTo(other, t) = Vec3(lerp(x, other.x, t), lerp(y, other.y, t), lerp(z, other.z, t))
+  def brinkman(uTarget, pen) = {
+    val inv = 1.0 / (1.0 + pen)
+    Vec3((x + uTarget.x * pen) * inv, (y + uTarget.y * pen) * inv, (z + uTarget.z * pen) * inv)
+  }
+  def clampEach(lo, hi) = Vec3(x.clamp(lo, hi), y.clamp(lo, hi), z.clamp(lo, hi))
+}
+
+def v3Select(cond, t, f) = Vec3(
+  select(cond, t.x, f.x),
+  select(cond, t.y, f.y),
+  select(cond, t.z, f.z),
+)
+
+case class Mat3(r0, r1, r2) {
+  def +(other) = Mat3(r0 + other.r0, r1 + other.r1, r2 + other.r2)
+  def -(other) = Mat3(r0 - other.r0, r1 - other.r1, r2 - other.r2)
+  def scale(s) = Mat3(r0 * s, r1 * s, r2 * s)
+  def normSq = r0.normSq + r1.normSq + r2.normSq
+  def trace = r0.x + r1.y + r2.z
+  def transpose = Mat3(
+    Vec3(r0.x, r1.x, r2.x),
+    Vec3(r0.y, r1.y, r2.y),
+    Vec3(r0.z, r1.z, r2.z),
+  )
+  def mulVec(v) = Vec3(r0.dot(v), r1.dot(v), r2.dot(v))
+  def *(other) = {
+    val ot = other.transpose
+    Mat3(
+      Vec3(r0.dot(ot.r0), r0.dot(ot.r1), r0.dot(ot.r2)),
+      Vec3(r1.dot(ot.r0), r1.dot(ot.r1), r1.dot(ot.r2)),
+      Vec3(r2.dot(ot.r0), r2.dot(ot.r1), r2.dot(ot.r2)),
+    )
+  }
+}
+
+def mat3Diag(d) = Mat3(
+  Vec3(d, 0.0, 0.0),
+  Vec3(0.0, d, 0.0),
+  Vec3(0.0, 0.0, d),
+)
+
+case class Quat2x2(wx, yz) {
+  def toRotTranspose = {
+    val qw = wx.re
+    val qx = wx.im
+    val qy = yz.re
+    val qz = yz.im
+    val xx = qx.sq
+    val yy = qy.sq
+    val zz = qz.sq
+    val xy = qx * qy
+    val xz = qx * qz
+    val yzP = qy * qz
+    val wxP = qw * qx
+    val wyP = qw * qy
+    val wzP = qw * qz
+    Mat3(
+      Vec3(1.0 - 2.0 * (yy + zz), 2.0 * (xy + wzP), 2.0 * (xz - wyP)),
+      Vec3(2.0 * (xy - wzP), 1.0 - 2.0 * (xx + zz), 2.0 * (yzP + wxP)),
+      Vec3(2.0 * (xz + wyP), 2.0 * (yzP - wxP), 1.0 - 2.0 * (xx + yy)),
+    )
+  }
+}

@@ -1,65 +1,74 @@
-# === Laminate Physics Standard Library: Two-Phase Air-Water EOS & 3D CICSAM / Zalesak-MULES VOF ===
-import "vec.lam" ;
-import "stencil3d.lam" ;
+// Two-phase 833:1 air-water mixture EOS, 2-pass Zalesak-MULES multidimensional
+// FCT limiters, 3D isotropic CICSAM face flux, and 2nd-order Van Leer TVD-LW.
+package stdlib.vof
 
-# --- 833.33:1 Water/Air Mixture Equations of State (rho_a=1.2, rho_w=1000.0; mu_a=1.8e-5, mu_w=1.0e-3) ---
-: rho_of 998.8 * 1.2 + ;
-: mu_of 0.000982 * 1.8e-05 + ;
-: mu_and_rho ^ mu_of ~ rho_of ;
-: gz_of 9.81 * ;
-: inv_rho_avg + 2.0 rdiv ;
+import stdlib.core.*
+import stdlib.vec.*
 
-# --- 2-Pass Zalesak-MULES Multidimensional Flux-Corrected Transport (FCT) ---
-# ((ue, ae), (uw, aw)) -- (div_upw, (p_in, p_out))
-: zalesak_ew_div ^ ._ ._ ~ .~_ ._ - ;
-: zalesak_ew_pin ^ ._ .~_ 0.0 ~ - pos_part ~ .~_ .~_ pos_part + ;
-: zalesak_ew_pout ^ ._ .~_ pos_part ~ .~_ .~_ 0.0 ~ - pos_part + ;
-: zalesak_ew_stat ^ zalesak_ew_div ~ ^ zalesak_ew_pin ~ zalesak_ew_pout , , ;
+def rhoOf(alpha) = alpha * 998.8 + 1.2
+def muOf(alpha) = alpha * 0.000982 + 1.8e-5
+def muAndRho(alpha) = Complex(muOf(alpha), rhoOf(alpha))
+def gzOf(z) = z * 9.81
+def invRhoAvg(rhoL, rhoR) = 2.0 / (rhoL + rhoR)
 
-# alpha (div_upw, (p_in, p_out)) -- (r_plus, r_minus)
-: zalesak_r_lims
-  . [ - ] \ .
-  [ ~^ complement1 pos_part ~ 1e-12 + / 1.0 min ] \
-  [ ~ pos_part ] \ 1e-12 + / 1.0 min , ;
+def zalesakEwStat(east, west) = {
+  val divUpw = east.re - west.re
+  val pIn = (-east.im).posPart + west.im.posPart
+  val pOut = east.im.posPart + (-west.im).posPart
+  (divUpw, Complex(pIn, pOut))
+}
 
-# (f_upw, a_anti) ((rp_L, rm_L), (rp_R, rm_R)) -- f_tot
-: zalesak_lim_pos . [ .~_ ] \ ._ min ;
-: zalesak_lim_neg . [ ._ ] \ .~_ min ;
-: zalesak_flux \. ~^ non_neg ~ ^ zalesak_lim_pos ~ zalesak_lim_neg select * + ;
+def zalesakRLims(alpha, divUpw, pIn, pOut) = {
+  val aLow = alpha - divUpw
+  val rPlus = ((1.0 - aLow).posPart / (pIn + 1e-12)).min(1.0)
+  val rMinus = (aLow.posPart / (pOut + 1e-12)).min(1.0)
+  Complex(rPlus, rMinus)
+}
 
-# --- Zero-sqrt 3D Isotropic CICSAM (Hyper-C / ULTIMATE-QUICKEST) + Van Leer TVD Face Flux ---
-# Input: ((a_ll, (a_l, (a_r, a_rr))), ((gsq_l, gsq_r), (phi_lam, w_cic))) -- (f_upw, a_anti)
-: cic_pos .~_ .~_ ._ non_neg ;
-: cic_don ^ cic_pos ~ ^ ._ .~_ ._ ~ ._ .~_ .~_ ._ select ;
-: cic_acc ^ cic_pos ~ ^ ._ .~_ .~_ ._ ~ ._ .~_ ._ select ;
-: cic_upr ^ cic_pos ~ ^ ._ ._ ~ ._ .~_ .~_ .~_ select ;
-: cic_fupw ^ .~_ .~_ ._ ~ cic_don * ;
-: cic_c .~_ .~_ ._ abs 1.0 min ;
-: cic_dup ^ cic_don ~ cic_upr - ;
-: cic_ddn ^ cic_acc ~ cic_don - ;
-: cic_dasq ^ ._ .~_ .~_ ._ ~ ._ .~_ ._ - sq ;
-: cic_g3d ^ cic_dasq ~ .~_ ._ . + half max ;
-: cic_gam ^ cic_dasq 1.5 * ~ cic_g3d 1e-08 + / 1.0 min ;
-: cic_sup cic_dup non_neg 1.0 -1.0 select ;
-: cic_sph cic_pos 1.0 -1.0 select ;
-: cic_u_p ^ ._ ~ .~_ cic_dup * ;
-: cic_d_p ^ ._ ~ .~_ cic_ddn * pos_part ;
-: cic_ud ^ cic_sup ~ , ^ cic_u_p ~ cic_d_p , ;
-: cic_build
-  ^ cic_fupw
-  ~ ^ cic_c ^ 1.0 ~ - ^2 * [ , ] \ ,
-  ~ ^ cic_ud
-  ~ ^ ^ cic_sph ~ cic_dup non_neg 1.0 -1.0 select * ~ ^ cic_gam ~ .~_ .~_ .~_ , ,
-  , , , ;
-: cic_mvl ^ .~_ ._ .~_ ~ ^ .~_ .~_ ._ ._ ~ ^ .~_ .~_ ._ .~_ ~ [ * * ] \ ^ .~_ .~_ ._ ._ ~ .~_ .~_ ._ .~_ + 1e-06 + / ;
-: cic_chi ^ .~_ ._ ._ ._ ~ ^ .~_ .~_ ._ .~_ ~ [ * ] \ ^ .~_ ._ ._ .~_ ~ .~_ .~_ ._ ._ * min ;
-: cic_cuq ^ .~_ ~ ^ ._ .~_ ._ .~_ ~ ^ ._ .~_ .~_ ._ ._ ~ ._ .~_ .~_ ._ .~_ 3.0 * + * 0.125 * min ;
-: cic_mcic ^ cic_chi , ^ cic_cuq ~ ^ .~_ ~ ._ .~_ .~_ .~_ .~_ ._ lerp ;
-: cic_aanti ^ .~_ .~_ .~_ ._ ~ ^ cic_mvl ~ ^ cic_mcic ~ .~_ .~_ .~_ .~_ .~_ lerp * ;
-: cicsam_face_flux cic_build ^ ._ ~ cic_aanti , ;
+def zalesakFlux(fluxPair, rL, rR) = {
+  val fUpw = fluxPair.re
+  val aAnti = fluxPair.im
+  val limPos = rL.im.min(rR.re)
+  val limNeg = rL.re.min(rR.im)
+  val lim = select(aAnti >= 0.0, limPos, limNeg)
+  fUpw + aAnti * lim
+}
 
-# --- 2nd-Order Van Leer TVD Lax-Wendroff Face Reconstruction ---
-: tvd_branch_pos . [ ^ ._ ~ . ~ - ] \ ._ ,, ;
-: tvd_branch_neg . [ ^ .~_ ~ . - ] \ .~_ ,, ;
-: tvd_vl_inc ^ non_neg 1.0 -1.0 select ~ ~^ * [ ~ ~^ * pos_part ] \ ^2 * [ + 1e-08 + ] \ rdiv * ;
-: tvd_lw_face . [ non_neg ~ ^ tvd_branch_pos ~ tvd_branch_neg select .. tvd_vl_inc ] \ fma ;
+def cicsamFaceFlux(aLL, aL, aR, aRR, gsqL, gsqR, phiLam, wCic) = {
+  val pos = phiLam >= 0.0
+  val don = select(pos, aL, aR)
+  val acc = select(pos, aR, aL)
+  val upr = select(pos, aLL, aRR)
+  val fUpw = phiLam * don
+  val c = phiLam.abs.min(1.0)
+  val omc = 1.0 - c
+  val pc = c * omc
+  val dUp = don - upr
+  val dDn = acc - don
+  val daSq = (aR - aL).sq
+  val g3d = daSq.max(0.5 * (gsqL + gsqR))
+  val gam = (1.5 * daSq / (g3d + 1e-8)).min(1.0)
+  val sUp = select(dUp >= 0.0, 1.0, -1.0)
+  val sPh = select(pos, 1.0, -1.0)
+  val uV = sUp * dUp
+  val dV = (sUp * dDn).posPart
+  val mVl = (pc * uV * dV) / (uV + dV + 1e-6)
+  val chiC = (c * dV).min(omc * uV)
+  val cuq = chiC.min(pc * (uV + 3.0 * dV) * 0.125)
+  val mCic = lerp(cuq, chiC, gam)
+  val aAnti = (sPh * sUp) * lerp(mVl, mCic, wCic)
+  Complex(fUpw, aAnti)
+}
+
+def tvdLwFace(qL, qR, dqPos, dqNeg, phi) = {
+  val pos = phi >= 0.0
+  val qDon = select(pos, qL, qR)
+  val dUp = select(pos, dqPos, dqNeg)
+  val dDn = select(pos, qR - qL, qL - qR)
+  val sUp = select(dUp >= 0.0, 1.0, -1.0)
+  val u = sUp * dUp
+  val d = (sUp * dDn).posPart
+  val limiter = (2.0 * u * d) / (u + d + 1e-8)
+  val qFace = qDon + 0.5 * (1.0 - phi.abs) * sUp * limiter
+  phi * qFace
+}

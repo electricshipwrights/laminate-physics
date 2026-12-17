@@ -1,0 +1,7 @@
+// Precision-polymorphic `.lay` type aliases for 3D BEM panel geometry tuples.
+package stdlib.panels
+
+import stdlib.vec.*
+
+type PanelSurfTuple[T: Float] = (Vec3[T], (Vec3[T], (T, T)))
+type PanelGeomTuple[T: Float] = (Quad[Vec3[T]], PanelSurfTuple[T])

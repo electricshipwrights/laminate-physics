@@ -25,6 +25,7 @@ ROOT = os.path.dirname(SCRIPT_DIR)
 sys.path.insert(0, SCRIPT_DIR)
 
 from lam_cli import find_lam_bin
+from lam_sim import compile_kernel, compile_pipeline
 from run_interfoam_dambreak import (
     MARTIN_MOYCE_EXP,
     build_dambreak_initial_state,
@@ -46,7 +47,7 @@ from run_interfoam_ventilation import (
 )
 
 IF_DIR = os.path.join(ROOT, "lam_interfoam")
-CORPUS = os.path.join(IF_DIR, "interfoam.lam")
+CORPUS = os.path.join(IF_DIR, "interfoam.lay")
 PROBS = os.path.join(IF_DIR, "problems.json")
 OUT_JSON = os.path.join(IF_DIR, "les_validation_results.json")
 
@@ -57,26 +58,11 @@ NU_WATER = 1.0e-6
 
 
 def compile_if_pipeline(lam_bin, schedule, n_cells, out_dir):
-    os.makedirs(out_dir, exist_ok=True)
-    subprocess.run([
-        lam_bin, "pipeline",
-        "-corpus", CORPUS, "-problems", PROBS,
-        "-schedule", schedule,
-        "-resize-arrays", str(n_cells),
-        "-out", out_dir,
-    ], check=True)
-    return os.path.join(out_dir, "pipe_c"), os.path.join(out_dir, "pipe_metal")
+    return compile_pipeline(lam_bin, CORPUS, schedule, n_cells, out_dir)
 
 
 def compile_if_diag(lam_bin, n_cells, out_dir):
-    os.makedirs(out_dir, exist_ok=True)
-    subprocess.run([
-        lam_bin, "compile",
-        "-corpus", CORPUS, "-problems", PROBS,
-        "-entry", "if6_two_phase_forces",
-        "-resize-arrays", str(n_cells),
-        "-out", out_dir,
-    ], check=True)
+    compile_kernel(lam_bin, CORPUS, "if6_two_phase_forces", out_dir, dims=f"N={n_cells}")
     return os.path.join(out_dir, "bench_metal")
 
 

@@ -22,7 +22,11 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lam_cli import find_lam_bin
+from lam_sim import compile_kernel
 URANS_DIR = os.path.join(ROOT, "lam_urans")
+CORPUS = os.path.join(URANS_DIR, "urans.lay")
 U4_DIR = "/tmp/lam_u4_full"
 U5_DIR = "/tmp/lam_u5_full"
 
@@ -170,7 +174,16 @@ def moments_from_flat20(buf, base):
     return rho, ux, uy, uz, nt_pos, nu_t / NU0
 
 
+def ensure_compiled():
+    lam_bin = find_lam_bin(ROOT)
+    if not (os.path.isfile(os.path.join(U4_DIR, "sim_c")) and os.path.isfile(os.path.join(U4_DIR, "sim_metal"))):
+        compile_kernel(lam_bin, CORPUS, "u4_d3q19_sa_urans_step", U4_DIR, dims=f"N={N_CELLS}", build_sim=True)
+    if not os.path.isfile(os.path.join(U5_DIR, "bench_c")):
+        compile_kernel(lam_bin, CORPUS, "u5_hydrofoil_diagnostics", U5_DIR, dims=f"N={N_CELLS}", build_sim=False)
+
+
 def prep():
+    ensure_compiled()
     print(f"Building 3D NACA-4415 hydrofoil (alpha={ALPHA_DEG} deg) + NACA-0012 vertical strut on {NX}x{NY}x{NZ} = {N_CELLS:,} lattice...")
     state_floats = array.array("f")
     geom_floats = array.array("f")

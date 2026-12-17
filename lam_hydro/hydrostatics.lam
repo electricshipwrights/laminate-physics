@@ -1,60 +1,180 @@
-# === Laminate 3D Hull Cross-Section & 2-DOF Free-Trim Hydrostatics Corpus ===
-import "../stdlib/vec.lam" ;
-import "../stdlib/rootfind.lam" ;
+// 3D Boat Hull Cross-Section Green's Theorem Moments, Closed-Form M1 Waterplane BM_L,
+// and Coupled 1-DOF / 2-DOF Free-Trim Equilibrium Solvers (.lam).
+package hydro.hydrostatics
 
-# --- Local tuple-head scaling & submerged polygon clipping plies ---
-: .\~ . \~ ;
-: scale-head \^ . mul_under \~ ;
-: x-intercept ,^. .~_ [ .~_ ] ~\ - nonzero [ ^ . v2_cross ] \ / ;
-: clamp-pt [ ^ .~_ pos? ] \ \~ ~ select ;
+import stdlib.core.*
+import stdlib.vec.*
+import stdlib.rootfind.*
 
-# --- 2D Green's theorem section area/moments & 3D trapezoidal station integration ---
-: section-hydro
-  [ ~ cis ~, [ . [ rot2_cw . ] \ - , ] ' map ^ 1 rotate
-    [ x-intercept 0.0 , \. ^ [ clamp-pt ] ~\ [ clamp-pt ] \ ,^. c_add [ . v2_cross ] \ \^ scale-head * ,, ] zip
-    zero_v3 [ v3_add ] reduce ] \^\
-  ~. [ 0.5 * ^ mul_under ~ ] \ . [ 6.0 / ] \ 6.0 / \~ + , ,^. _ pos? ~ zero_v3 select ;
+def sectionEdgeContrib(a, b) = {
+  val xInt = a.cross(b) / (b.im - a.im).nonZero
+  val intercept = Complex(xInt, 0.0)
+  val aC = select(a.im > 0.0, intercept, a)
+  val bC = select(b.im > 0.0, intercept, b)
+  val cr = aC.cross(bC)
+  Vec3(cr, (aC.re + bC.re) * cr, (aC.im + bC.im) * cr)
+}
 
-: pitched-hull-hydro
-  ~ cis
-  [ ,, [ [ . \^ ~ ] \ .\~ .\~ . ~ [ * - ] \ / section-hydro . [ ,^. * \. ] \ ,, , ] ' map
-    adj_pairs [ .\. .\. v3_add [ + ] \ , [ rsub 0.5 * ] \ scale-head scale-head scale-head * ,, , ] zip
-    0.0 zero_v3 , [ .\. v3_add [ + ] \ , ] reduce . [ ^ nonzero 1.0 ~ / ] \ scale-head scale-head * ,, ] \^\
-  . 0.0 rsub , [ . .\~ , ] \ rot2_cw .\~ , , ,^. _ pos? ~ 0.0 zero_v3 , select ;
+def sectionWaterplaneBreadthEdge(a, b) = {
+  val xInt = a.cross(b) / (b.im - a.im).nonZero
+  val exits = (a.im <= 0.0) && (b.im > 0.0)
+  val enters = (a.im > 0.0) && (b.im <= 0.0)
+  select(exits, xInt, 0.0) - select(enters, xInt, 0.0)
+}
 
-: packed-hull-hydro [ . \. ] \ pitched-hull-hydro ;
+def finishSectionHydro(rawSum, zwl) = {
+  val area = 0.5 * rawSum.x
+  val my = rawSum.y / 6.0
+  val mz = rawSum.z / 6.0 + area * zwl
+  select(area > 0.0, Vec3(area, my, mz), Vec3(0.0, 0.0, 0.0))
+}
 
-# --- Nested 12-step Pegasus 1-DOF sinkage & 2-DOF sinkage + free-trim equilibrium ---
-: eval-vol-err [ ~. [ ~ packed-hull-hydro ._ ] \ - ] \^\ ~, ;
+def sectionHydroPoly(poly, phi, zwl) = {
+  val cs = phi.cis
+  val shifted = poly.map { p =>
+    val r = p.rotateCwBy(cs)
+    Complex(r.re, r.im - zwl)
+  }
+  val nextPts = shifted.rotate(1)
+  val rawSum = shifted.zip(nextPts).map { (a, b) =>
+    sectionEdgeContrib(a, b)
+  }.foldLeft(Vec3(0.0, 0.0, 0.0)) { (acc, term) => acc + term }
+  finishSectionHydro(rawSum, zwl)
+}
 
-: pitched-eq-zwl
-  [ \, ,
-    [ . \. cis [ cis ] \ ,
-      [ \. . [ [ ~ v2_cross ^ , ] ' map reduce_minmax_pairs ] \ \~ .\~ * [ ~ scale-head * , ] \ ^ , c_add ] ' map
-      reduce_minmax_pairs ] \^\ ] \ , \.
-  [ .~_ 0.0 rsub ] \^\ [ \~ , ~ ] \
-  [ ~ eval-vol-err ] \^\
-  [ pegasus_step eval-vol-err pegasus_finish ] pegasus_loop ;
+def sectionWaterplaneBreadthPoly(poly, phi, zwl) = {
+  val cs = phi.cis
+  val shifted = poly.map { p =>
+    val r = p.rotateCwBy(cs)
+    Complex(r.re, r.im - zwl)
+  }
+  val nextPts = shifted.rotate(1)
+  shifted.zip(nextPts).map { (a, b) =>
+    sectionWaterplaneBreadthEdge(a, b)
+  }.foldLeft(0.0) { (acc, term) => acc + term }.max(0.0)
+}
 
-: eval-2dof ~. \~ [ ,^. \. ] \ pitched-eq-zwl [ packed-hull-hydro .~_ . ._ , ] \^\ ~, ;
-: eval-theta-err [ ~. [ ~ [ eval-2dof .~_ ._ ] \^\ ] ~\ cis . ~, v2_cross - ] \^\ ~, ;
+def pitchedStationMom(st, phi, csTheta, zwl) = {
+  val (x, poly) = st
+  val zwlLoc = (zwl - x * csTheta.im) / csTheta.re
+  val sec = sectionHydroPoly(poly, phi, zwlLoc)
+  (x, (sec.x, Vec3(x * sec.x, sec.y, sec.z)))
+}
 
-: batch-2dof-eq
-  [ \, ~ \, , ] ~\
-  [ [ ^ cis ] \ . . [ \~ ] \ \~ ~ scale-head * , . \, [ [ . \~ \, , ] \ ] \ \, \^ , ~
-    [ -0.6 eval-theta-err ] \^\ [ 0.6 eval-theta-err ] \^\
-    [ pegasus_step eval-theta-err pegasus_finish ] pegasus_loop
-    \. [ [ ._ ] \ ] \ [ \~ eval-2dof ] \^\ [ . .~_ \~ rsub ] ~\ ,, ] ' map ;
+def trapzHullPair(cur, nxt) = {
+  val (x0, (a0, m0)) = cur
+  val (x1, (a1, m1)) = nxt
+  val hDx = 0.5 * (x1 - x0)
+  ((a0 + a1) * hDx, (m0 + m1) * hDx)
+}
 
-# === Solutions ===
-@g1_section_hydro section-hydro ;
-@g2_hull_volume_cb 0.0 ~ pitched-hull-hydro ;
-@g3_equilibrium_zwl 0.0 ~ pitched-eq-zwl ;
-@g4_pitched_hull_cb pitched-hull-hydro ;
-@g5_batch_2dof_eq batch-2dof-eq ;
-@g6_free_trim_stability
-  ^ [ batch-2dof-eq ] \ ~ ^ 0 at .~_ ._
-  [ [ .~_ .~_ , ] zip ^ reduce_minmax_pairs .~_
-    [ adj_pairs
-      [ ,^. .~_ pos? ~ .~_ pos? false ~ select ~ . x-intercept \^ [ ._ . ] \ \~ ^ [ rsub * ] \ , ~ . .\. + [ rsub ] \ * 0.0 , select ] zip
-      0.0 ^ , [ [ . ] \ [ ^ pos? ~ 0.0 ~, ] \ select . [ + ] \ , ] reduce . ~ 0.5 * , ] \ ~, ] \ ~, ;
+def finishPitchedHullCb(vol, mom3, csTheta) = {
+  val pos = vol > 0.0
+  val invVol = 1.0 / select(pos, vol, 1.0)
+  val loc = mom3 * invVol
+  val ct = csTheta.re
+  val st = csTheta.im
+  val worldCb = Vec3(loc.x * ct - loc.z * st, loc.y, loc.x * st + loc.z * ct)
+  select(pos, (vol, worldCb), (0.0, Vec3(0.0, 0.0, 0.0)))
+}
+
+// Exact piecewise-linear waterplane longitudinal moments (A_wp, M_x, I_xx0) across [x0, x1].
+def waterplaneIntervalMoments(x0, b0, x1, b1) = {
+  val dx = x1 - x0
+  val awp = 0.5 * dx * (b0 + b1)
+  val mx = (dx / 6.0) * (b0 * (2.0 * x0 + x1) + b1 * (x0 + 2.0 * x1))
+  val ixx0 = (dx / 12.0) * (
+    b0 * (3.0 * x0.sq + 2.0 * x0 * x1 + x1.sq)
+    + b1 * (x0.sq + 2.0 * x0 * x1 + 3.0 * x1.sq)
+  )
+  Vec3(awp, mx, ixx0)
+}
+
+def finishHullBml(vol, wpMoms) = {
+  val awp = wpMoms.x
+  val hasWp = (awp > 1e-12) && (vol > 1e-12)
+  val xCf = wpMoms.y / select(hasWp, awp, 1.0)
+  val iL = (wpMoms.z - awp * xCf.sq).max(0.0)
+  select(hasWp, iL / select(hasWp, vol, 1.0), 0.0)
+}
+
+// Fixed-size 9-station register hull evaluation for single-thread 1-DOF `solves` & 4096-thread 2-DOF GPU sweeps.
+def pitchedHullHydroArr(hull, phi, theta, zwl) = {
+  val csT = theta.cis
+  val moms = hull.map { st => pitchedStationMom(st, phi, csT, zwl) }
+  val left = moms.slice(0, 1)
+  val right = moms.slice(1, 0)
+  val (vol, mom3) = left.zip(right).map { (c, n) =>
+    trapzHullPair(c, n)
+  }.foldLeft((0.0, Vec3(0.0, 0.0, 0.0))) { (acc, term) =>
+    (acc._1 + term._1, acc._2 + term._2)
+  }
+  finishPitchedHullCb(vol, mom3, csT)
+}
+
+def hullZBoundsPitchedArr(hull, phi, theta) = {
+  val csPhi = phi.cis
+  val csT = theta.cis
+  val p00 = hull(0)._2(0).rotateCwBy(csPhi)
+  val zInit = hull(0)._1 * csT.im + p00.im * csT.re
+  hull.foldLeft((zInit, zInit)) { (accSt, st) =>
+    val (x, poly) = st
+    poly.foldLeft(accSt) { (bounds, pt) =>
+      val r = pt.rotateCwBy(csPhi)
+      val zWorld = x * csT.im + r.im * csT.re
+      (bounds._1.min(zWorld), bounds._2.max(zWorld))
+    }
+  }
+}
+
+def solveZwlPitchedArr(hull, phi, theta, targetVol) = {
+  val (zMin, zMax) = hullZBoundsPitchedArr(hull, phi, theta)
+  val fa0 = pitchedHullHydroArr(hull, phi, theta, zMin)._1 - targetVol
+  val fb0 = pitchedHullHydroArr(hull, phi, theta, zMax)._1 - targetVol
+  val init = PegasusBracket(zMin, fa0, zMax, fb0, 12)
+  val fin = (0 until 12).foldLeft(init) { (br, _) =>
+    val zNew = br.nextCandidate
+    val fNew = pitchedHullHydroArr(hull, phi, theta, zNew)._1 - targetVol
+    br.updateAt(zNew, fNew)
+  }
+  fin.b
+}
+
+// 1-DOF equilibrium sinkage certified with `x.solves(resTol)` for O(1)-register IFT reverse-mode AD!
+// Tolerance scales with `targetVol` so tiny hulls still fault on unreachable targets while large ships avoid false faults.
+def equilibriumZwlIftArr(hull, phi, targetVol) = {
+  val root = solveZwlPitchedArr(hull, phi, 0.0, targetVol)
+  val resTol = targetVol.abs * 1e-5
+  root.solves(resTol) { zwl =>
+    pitchedHullHydroArr(hull, phi, 0.0, zwl)._1 - targetVol
+  }
+}
+
+def thetaTrimErrArr(hull, phi, targetVol, lcg, kgCosPhi, theta) = {
+  val zwl = solveZwlPitchedArr(hull, phi, theta, targetVol)
+  val (_, cb) = pitchedHullHydroArr(hull, phi, theta, zwl)
+  val csT = theta.cis
+  val xG = lcg * csT.re - kgCosPhi * csT.im
+  cb.x - xG
+}
+
+def equilibrium2DofArr(hull, phi, targetVol, lcg, kg) = {
+  val csPhi = phi.cis
+  val kgCosPhi = kg * csPhi.re
+  val kgSinPhi = kg * csPhi.im
+  val thLo = -0.6
+  val thHi = 0.6
+  val fLo = thetaTrimErrArr(hull, phi, targetVol, lcg, kgCosPhi, thLo)
+  val fHi = thetaTrimErrArr(hull, phi, targetVol, lcg, kgCosPhi, thHi)
+  val init = PegasusBracket(thLo, fLo, thHi, fHi, 12)
+  val fin = (0 until 12).foldLeft(init) { (br, _) =>
+    val thNew = br.nextCandidate
+    val fNew = thetaTrimErrArr(hull, phi, targetVol, lcg, kgCosPhi, thNew)
+    br.updateAt(thNew, fNew)
+  }
+  val thetaEq = fin.b
+  val zwlEq = solveZwlPitchedArr(hull, phi, thetaEq, targetVol)
+  val (_, cb) = pitchedHullHydroArr(hull, phi, thetaEq, zwlEq)
+  val gz = cb.y - kgSinPhi
+  Vec3(zwlEq, thetaEq, gz)
+}

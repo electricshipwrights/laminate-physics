@@ -1,0 +1,134 @@
+// Typed `.lay` half of `hydro.kochin_ad`:
+// Zero-atomic GPU reverse-mode AD from Havelock wave resistance back to all 3D curved-quad
+// mesh vertices, synthesized in memory via `@grad` (`0` lines of manual or checked-in AD code).
+package hydro.kochin_ad
+
+import stdlib.core.*
+import stdlib.vec.*
+import stdlib.waves.*
+import stdlib.panels.*
+import lam_kochin.kochin_core.*
+
+case class QuadWithMeta(
+  quad: Quad[Vec3[F64]],
+  meta: ComplexPair[Complex[F64]],
+)
+
+case class GlQuadCtx(
+  grid:     Arr[GaussPt[F64], 9],
+  surfaceZ: F64,
+)
+
+case class ModePhaseCtx(
+  waveK:    Vec3[F64],
+  trHollow: Complex[F64],
+)
+
+case class ModeAdjPayload(
+  ctx:   ModePhaseCtx,
+  dAmps: ComplexPair[Complex[F64]],
+)
+
+case class KochinModeAdjoint(
+  rwMode:  F64,
+  payload: ModeAdjPayload,
+)
+
+@grad
+def panelPrep(
+  quad:  Quad[Vec3[F64]],
+  meta:  ComplexPair[Complex[F64]],
+  glCtx: GlQuadCtx,
+): KochinBodyPanel = {
+  val (coeffs, q9) = prepOnePanel(quad, meta, glCtx.grid, glCtx.surfaceZ)
+  KochinBodyPanel(coeffs, q9)
+}
+
+@grad
+def panelMode(
+  bp:  KochinBodyPanel,
+  ctx: ModePhaseCtx,
+): ComplexPair[Complex[F64]] = {
+  panelModeEval(bp.coeffs, bp.quad9, ctx.waveK, ctx.trHollow)
+}
+
+@grad
+def havelockWeighted(
+  amps: ComplexPair[Complex[F64]],
+  plw:  F64,
+  ySym: Bool,
+): F64 = {
+  havelockMode(amps, plw, ySym)
+}
+
+@grad
+kernel def ad0_prep_panels[P](
+  quadsWithMeta: Buf[QuadWithMeta, P],
+  glCtx:         GlQuadCtx,
+): Buf[KochinBodyPanel, P] = {
+  quadsWithMeta.map { qm => panelPrep(qm.quad, qm.meta, glCtx) }
+}
+
+kernel def ad1_mode_adjoints[P, W, M](
+  bodyPanels:   Buf[KochinBodyPanel, P],
+  wakeSegs:     Buf[KochinWakeSeg, W],
+  waveParams:   (Vec3[F64], WaveSymCfg),
+  sigmaWeights: Buf[Complex[F64], M],
+): Buf[KochinModeAdjoint, M] = {
+  val (vrg, symCfg) = waveParams
+  val vel = vrg.x
+  val rho = vrg.y
+  val grav = vrg.z
+  val v2 = vel * vel
+  val nu = grav / v2
+  val pref = rho * (grav * grav) / (Pi * (v2 * v2) * nu.sqrt)
+  val sigmas = sigmaWeights.map { sw => sw.re }
+  val spec = computeSpectrum(bodyPanels, wakeSegs, nu, symCfg.trWeight, symCfg.hollowLen, sigmas)
+
+  sigmaWeights.zip(spec).map { (sw, amps) =>
+    val sig = sw.re
+    val w = sw.im
+    val (wk, trh) = modePhaseCtx(nu, symCfg.trWeight, symCfg.hollowLen, sig)
+    val mCtx = ModePhaseCtx(wk, trh)
+    val lam = ((nu + sig * sig) / nu).sqrt
+    val plw = pref * lam * w
+    val (rwMode, tape) = havelockWeighted.fwd(amps, plw, symCfg.ySym)
+    val one: F64 = 1.0
+    val g = havelockWeighted.bwd(tape, one)
+    KochinModeAdjoint(rwMode, ModeAdjPayload(mCtx, g.amps))
+  }.toBuf
+}
+
+def makeZeroBodyPanel(): KochinBodyPanel = {
+  val zc = PanelCoeffs5(0.0, 0.0, 0.0, 0.0, 0.0)
+  val zs = QuadSample(0.0, 0.0, 0.0, 0.0)
+  KochinBodyPanel(zc, Arr(zs, zs, zs, zs, zs, zs, zs, zs, zs))
+}
+
+kernel def ad2_mesh_vertex_grad[P, M](
+  quadsWithMeta: Buf[QuadWithMeta, P],
+  glCtx:         GlQuadCtx,
+  modeAdjoints:  Buf[KochinModeAdjoint, M],
+): Buf[Quad[Vec3[F64]], P] = {
+  val prepped = quadsWithMeta.map { qm => panelPrep(qm.quad, qm.meta, glCtx) }
+  val zeroPanel = makeZeroBodyPanel()
+  val dPanels = prepped.reduce2d(modeAdjoints, zeroPanel) { (bp, ma) =>
+    panelMode.vjp(bp, ma.payload.ctx)(ma.payload.dAmps).bp
+  }
+  quadsWithMeta.zip(dPanels).map { (qm, dBp) =>
+    panelPrep.vjp(qm.quad, qm.meta, glCtx)(dBp).quad
+  }.toBuf
+}
+
+// End-to-end `@grad` mesh-to-wave-drag kernel for direct `.vjp` / `.fwd` / `.bwd` Swift bindings.
+@grad
+kernel def kochinMeshRw[P, W, M](
+  quadsWithMeta: Buf[QuadWithMeta, P],
+  glCtx:         GlQuadCtx,
+  wakeSegs:      Buf[KochinWakeSeg, W],
+  waveParams:    (Vec3[F64], WaveSymCfg),
+  sigmaWeights:  Buf[Complex[F64], M],
+): F64 = {
+  val prepped = quadsWithMeta.map { qm => panelPrep(qm.quad, qm.meta, glCtx) }
+  computeWaveResistance(prepped, wakeSegs, waveParams, sigmaWeights)
+}

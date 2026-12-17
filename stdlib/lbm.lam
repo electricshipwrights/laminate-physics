@@ -1,62 +1,178 @@
-# === Laminate Physics Standard Library: 3D D3Q19 Hermite Lattice-Boltzmann Moments, Streaming & BCs ===
-import "vec.lam" ;
-import "stencil3d.lam" ;
+// 3D D3Q19 Hermite Lattice-Boltzmann moments, equilibrium, regularized stress
+// reconstruction, link bounce-back, and sponge relaxation (.lam per-thread math).
+package stdlib.lbm
 
-# --- Double-dip pair/triple shelters ([plumb]) ---
-: ,\\. [ , ] \ \ . ;
-: ,,\\.. [ ,, ] \ \ .. ;
+import stdlib.core.*
+import stdlib.vec.*
 
-# --- D3Q19 Macroscopic Moments (rho, u3) & 2nd-Order Hermite Equilibrium ---
-: lbm_add_d2 [ [ + ] \ ] \ ;
-: split_mass_mom3 tuple3_map ^ [ ._ ] tuple3_map v3_sum ~ [ .~_ ] tuple3_map ;
+case class LbmAxis3(x, y, z)
 
-: d3q19_moments
-  .. [ [ . make_sum_diff ] split_mass_mom3 ] \
-  [ [ . make_sum_diff ] pair_map . .\. lbm_add_d2 make_sum_diff , ] split_mass_mom3
-  .. .\. + [ , ] \ [ [ + ] pair_zip ] \ \. ,,
-  [ \~ + ] ~\ [ v3_add ] ~\
-  [ + ^ 1e-12 max 1.0 rdiv ] ~\ v3_scale , ;
+def makeSumDiff(even, odd) = Complex(even + odd, even - odd)
 
-: d3q19_eq_pair . [ ^2 * 3.0 * ] \ [ [ ~ sq 4.5 * ] \ ] ~\ [ + * ] \ make_sum_diff ;
-: d3q19_eq
-  . ^ v3_norm2 -1.5 * 1.0 + \~ ^2 * 0.3333333333333333 * ~\~
-  ^2 [ 0.05555555555555555 * ] \ , [ [ 0.027777777777777776 * ] \ , ] [ [ ~ ] \ ~^ ] \\\
-  [ d3q19_eq_pair ] tuple3_with
-  [ [ .. ^2 make_sum_diff [ ~^\ make_sum_diff ] [ [ make_sum_diff ] \ ] \\\ ,, ] \
-    [ [ d3q19_eq_pair ] ' pair_map ] tuple3_with ] ~\ ,, ;
+def d3q19Moments(f) = {
+  val (f0, (ax, ed)) = f
+  val axXSum = ax.x.compSum
+  val axXDiff = ax.x.diff
+  val axYSum = ax.y.compSum
+  val axYDiff = ax.y.diff
+  val axZSum = ax.z.compSum
+  val axZDiff = ax.z.diff
+  val axMass = axXSum + axYSum + axZSum
+  val axMom = Vec3(axXDiff, axYDiff, axZDiff)
 
-# --- Non-Equilibrium Second-Moment Stress Tensor & Regularized Hermite Reconstruction ---
-: ax_neq [ [ pair_sum ] tuple3_map ] \ [ pair_sum ] tuple3_map v3_sub ;
-: ed_neq [ [ [ pair_sum ] pair_map ] tuple3_map ] \ [ [ pair_sum ] pair_map ] tuple3_map [ c_sub ] tuple3_zip [ . make_sum_diff ] tuple3_map ^ [ ._ ] tuple3_map .. ^2 + [ ~^\ + ] \ lbm_add_d2 ,, ~ [ .~_ ] tuple3_map ;
-: neq_stress_lbm [ .~_ . ] \ .~_ . \~ [ ax_neq ] ,\\. ed_neq [ v3_add ] \ , ;
+  val xyPPSum = ed.x.p.compSum
+  val xyPPDiff = ed.x.p.diff
+  val xyPMSum = ed.x.m.compSum
+  val xyPMDiff = ed.x.m.diff
 
-: add_both_pair [ + ] ' pair_map ;
-: add_both_quad [ add_both_pair ] pair_zip ;
-: ed_pair_f1 2.0 * make_sum_diff [ 0.125 * ] pair_map ;
-: pi_to_f1 . ~ ^ v3_sum 3.0 / ^ -1.5 * [ ^2 [ - ] tuple3_with 0.25 v3_scale ] \ [ [ .. ^2 + [ ~^\ + ] \ lbm_add_d2 ,, ] \ [ - ] tuple3_with ] ,\\. [ ~ [ ed_pair_f1 ] tuple3_zip ] ,\\. ~ \~ ~ ,, ;
-: scale_f1 .. [ ~^ * ~ ] ,\\. [ ~^ v3_scale ~ ] \ ~ [ [ * ] ' pair_map ] tuple3_with ,, ;
-: add_f1 .\. [ + ] ,\\. .\. [ [ add_both_pair ] tuple3_zip ] ,\\. [ add_both_quad ] tuple3_zip ,, ;
-: reconstruct_col19 [ 1.0 rsub ] \ pi_to_f1 scale_f1 add_f1 ;
-: omega_of 3.0 * 0.5 + 1.0 rdiv ;
+  val xzPPSum = ed.y.p.compSum
+  val xzPPDiff = ed.y.p.diff
+  val xzPMSum = ed.y.m.compSum
+  val xzPMDiff = ed.y.m.diff
 
-# --- Zero-Copy 3D D3Q19 Streaming, Link Bounce-Back & 19-Population Sponge Relaxation ---
-: stream_pair pull_nbr_pair [ . [ ._ ] \ .~_ , ] map ;
-: dup2_map_mid ^2 [ [ .~_ ._ ] map ] \ ;
-: map_third_dip [ [ .~_ .~_ ] map ] \ ;
-: map_first_dip [ [ ._ ] map ] \ ;
-: stream_quad2 . [ ^2\ ] \ [ [ map_first_dip ] \ stream_pair ] ~\ [ [ [ [ .~_ ] map ] \ ] \ stream_pair ] ~\ zip_pair ;
-: stream_c19_grid
-  ~^ [ ._ ] map
-  [ dup2_map_mid ^2 map_first_dip 1 0 0 ,, stream_pair
-    [ dup2_map_mid 0 1 0 ,, stream_pair ]
-    [ [ map_third_dip 0 0 1 ,, stream_pair ] \ ] \\\ zip3_fields ]
-  [ [ map_third_dip ^2 map_first_dip 1 1 0 ,, 1 -1 0 ,, , stream_quad2
-      [ dup2_map_mid 1 0 1 ,, 1 0 -1 ,, , stream_quad2 ]
-      [ [ map_third_dip 0 1 1 ,, 0 1 -1 ,, , stream_quad2 ] \ ] \\\ zip3_fields ] \ ] \\\
-  zip3_fields ;
+  val yzPPSum = ed.z.p.compSum
+  val yzPPDiff = ed.z.p.diff
+  val yzPMSum = ed.z.m.compSum
+  val yzPMDiff = ed.z.m.diff
 
-: bounce_back .. [ [ . ~ , ] tuple3_map ] \ [ [ . ~ , ] pair_map ] tuple3_map ,, ;
-: lerp_quad [ lerp_pair ] ' pair_zip ;
-: lerp_ax6 [ lerp_pair ] ' tuple3_zip ;
-: lerp_ed12 [ lerp_quad ] ' tuple3_zip ;
-: lerp_c19 [ .\. ] \ [ .\. ] \ ^ [ lerp_ed12 ] \ ~ [ ^ [ lerp_ax6 ] \ ~ [ lerp ] \ ] \ ,, ;
+  val edMass = (xyPPSum + xyPMSum) + (xzPPSum + xzPMSum) + (yzPPSum + yzPMSum)
+  val edMom = Vec3(
+    (xyPPDiff + xyPMDiff) + (xzPPDiff + xzPMDiff),
+    (xyPPDiff - xyPMDiff) + (yzPPDiff + yzPMDiff),
+    (xzPPDiff - xzPMDiff) + (yzPPDiff - yzPMDiff),
+  )
+
+  val rho = f0 + axMass + edMass
+  val invRho = 1.0 / rho.max(1e-12)
+  val u = (axMom + edMom) * invRho
+  (rho, u)
+}
+
+def d3q19EqPair(cu, baseTerm, wRho) = {
+  val odd = wRho * (3.0 * cu)
+  val even = wRho * (baseTerm + 4.5 * cu.sq)
+  makeSumDiff(even, odd)
+}
+
+def d3q19Eq(rho, u) = {
+  val baseTerm = 1.0 - 1.5 * u.normSq
+  val f0 = rho * (1.0 / 3.0) * baseTerm
+  val wAx = rho * (1.0 / 18.0)
+  val wEd = rho * (1.0 / 36.0)
+
+  val ax = LbmAxis3(
+    d3q19EqPair(u.x, baseTerm, wAx),
+    d3q19EqPair(u.y, baseTerm, wAx),
+    d3q19EqPair(u.z, baseTerm, wAx),
+  )
+  val ed = LbmAxis3(
+    ComplexPair(d3q19EqPair(u.x + u.y, baseTerm, wEd), d3q19EqPair(u.x - u.y, baseTerm, wEd)),
+    ComplexPair(d3q19EqPair(u.x + u.z, baseTerm, wEd), d3q19EqPair(u.x - u.z, baseTerm, wEd)),
+    ComplexPair(d3q19EqPair(u.y + u.z, baseTerm, wEd), d3q19EqPair(u.y - u.z, baseTerm, wEd)),
+  )
+  (f0, (ax, ed))
+}
+
+def neqStressLbm(f, feq) = {
+  val (_, (ax, ed)) = f
+  val (_, (axEq, edEq)) = feq
+  val axNeq = Vec3(
+    ax.x.compSum - axEq.x.compSum,
+    ax.y.compSum - axEq.y.compSum,
+    ax.z.compSum - axEq.z.compSum,
+  )
+  val xyPP = ed.x.p.compSum - edEq.x.p.compSum
+  val xyPM = ed.x.m.compSum - edEq.x.m.compSum
+  val xzPP = ed.y.p.compSum - edEq.y.p.compSum
+  val xzPM = ed.y.m.compSum - edEq.y.m.compSum
+  val yzPP = ed.z.p.compSum - edEq.z.p.compSum
+  val yzPM = ed.z.m.compSum - edEq.z.m.compSum
+
+  val sumXY = xyPP + xyPM
+  val sumXZ = xzPP + xzPM
+  val sumYZ = yzPP + yzPM
+
+  val diag = Vec3(
+    axNeq.x + sumXY + sumXZ,
+    axNeq.y + sumXY + sumYZ,
+    axNeq.z + sumXZ + sumYZ,
+  )
+  val off = Vec3(xyPP - xyPM, xzPP - xzPM, yzPP - yzPM)
+  (diag, off)
+}
+
+def addBothPair(cp, dPair) = ComplexPair(
+  Complex(cp.p.re + dPair.re, cp.p.im + dPair.re),
+  Complex(cp.m.re + dPair.im, cp.m.im + dPair.im),
+)
+
+def reconstructCol19(feq, piDiag, piOff, omega) = {
+  val (feq0, (feqAx, feqEd)) = feq
+  val scale = 1.0 - omega
+  val tr = piDiag.compSum / 3.0
+  val f1_0 = (-1.5 * tr) * scale
+
+  val ax1 = (piDiag - Vec3(tr, tr, tr)) * (0.25 * scale)
+  val ax = LbmAxis3(
+    Complex(feqAx.x.re + ax1.x, feqAx.x.im + ax1.x),
+    Complex(feqAx.y.re + ax1.y, feqAx.y.im + ax1.y),
+    Complex(feqAx.z.re + ax1.z, feqAx.z.im + ax1.z),
+  )
+
+  val edScale = 0.125 * scale
+  val dXY = piDiag.x + piDiag.y - tr
+  val dXZ = piDiag.x + piDiag.z - tr
+  val dYZ = piDiag.y + piDiag.z - tr
+
+  val edXY = Complex((dXY + 2.0 * piOff.x) * edScale, (dXY - 2.0 * piOff.x) * edScale)
+  val edXZ = Complex((dXZ + 2.0 * piOff.y) * edScale, (dXZ - 2.0 * piOff.y) * edScale)
+  val edYZ = Complex((dYZ + 2.0 * piOff.z) * edScale, (dYZ - 2.0 * piOff.z) * edScale)
+
+  val ed = LbmAxis3(
+    addBothPair(feqEd.x, edXY),
+    addBothPair(feqEd.y, edXZ),
+    addBothPair(feqEd.z, edYZ),
+  )
+  (feq0 + f1_0, (ax, ed))
+}
+
+def omegaOf(nu) = 1.0 / (3.0 * nu + 0.5)
+
+def flipPair(c) = Complex(c.im, c.re)
+
+def bounceBack(f) = {
+  val (f0, (ax, ed)) = f
+  (
+    f0,
+    (
+      LbmAxis3(flipPair(ax.x), flipPair(ax.y), flipPair(ax.z)),
+      LbmAxis3(
+        ComplexPair(flipPair(ed.x.p), flipPair(ed.x.m)),
+        ComplexPair(flipPair(ed.y.p), flipPair(ed.y.m)),
+        ComplexPair(flipPair(ed.z.p), flipPair(ed.z.m)),
+      ),
+    ),
+  )
+}
+
+def lerpPairC(a, b, t) = ComplexPair(a.p.lerpTo(b.p, t), a.m.lerpTo(b.m, t))
+
+def lerpC19(a, b, t) = {
+  val (af0, (aAx, aEd)) = a
+  val (bf0, (bAx, bEd)) = b
+  (
+    lerp(af0, bf0, t),
+    (
+      LbmAxis3(
+        aAx.x.lerpTo(bAx.x, t),
+        aAx.y.lerpTo(bAx.y, t),
+        aAx.z.lerpTo(bAx.z, t),
+      ),
+      LbmAxis3(
+        lerpPairC(aEd.x, bEd.x, t),
+        lerpPairC(aEd.y, bEd.y, t),
+        lerpPairC(aEd.z, bEd.z, t),
+      ),
+    ),
+  )
+}

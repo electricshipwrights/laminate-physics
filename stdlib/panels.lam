@@ -1,64 +1,209 @@
-# === Laminate Physics Standard Library: 3D Panel Quadrature, Katz-Plotkin BEM & Froude Reflections ===
-import "vec.lam" ;
+// 3D curved-quad 9-point Gauss-Legendre surface quadrature, Froude free-surface
+// mirror reflections, and exact Katz-Plotkin 3D triangle/quad source & doublet potentials.
+package stdlib.panels
 
-# --- Pure-plumbing cyclic tuple3 & quad-to-2-triangles routing plies ([plumb]) ---
-: ..\~~,, .. \~~ ,, ;
-: ..~\~,, .. ~\~ ,, ;
-: ..^._~ .. ^ ._ [ ~ ] \ , [ ~^ ~, ] \ \~ , ~, ;
+import stdlib.core.*
+import stdlib.vec.*
 
-# --- 9-Point Curved Quadrilateral Gauss-Legendre Surface Quadrature & Panel Moments ---
-: quad_gauss9
-  [ [ .. \, . ~, , [ v3_sum_diff ] pair_map . .\. , \, , [ v3_sum_diff [ 0.25 v3_scale ] pair_map ] pair_map ] ~\ ] .\\
-  [ [ [ .. ~\~ ] \ ^ [ .~_ ] pair_map ~\~ ~ v3_fma2 ^ .~_ [ ~, ~ v3_fma2 ] \ \. v3_cross_step v3_cross_step v3_det_yz sum_sq2 ~ sq + 1e-30 + sqrt \~~ * , ] curry_map ] \
-  [ ^ 0.0 [ .~_ + ] reduce 1e-20 max ] \ ~,
-  [ .\. / [ ..\ - 0.0 ^2 < ~\~ select ] \ , ,, ] curry_map ;
+case class GaussPt(xi, eta, w)
 
-: quad_coeffs5
-  [ .. . [ ~ ] \ ~ v3_sub [ ~ v3_sub ] \ v3_cross ^ v3_norm2 1e-24 + sqrt 0.5 * ] \
-  . [ . ~ [ * ] \ [ ~^ ._ ] \ 0.5 * * + ] \
-  \~ . [ 0.5 * v3_scale .. ] \
-  , , , , ;
+val Gauss9 = {
+  val s = (3.0 / 5.0).sqrt
+  val wEdge = 5.0 / 9.0
+  val wMid = 8.0 / 9.0
+  val wCorner = wEdge * wEdge
+  val wSide = wEdge * wMid
+  val wCenter = wMid * wMid
+  Arr(
+    GaussPt(-s, -s, wCorner),
+    GaussPt(-s, 0.0, wSide),
+    GaussPt(-s, s, wCorner),
+    GaussPt(0.0, -s, wSide),
+    GaussPt(0.0, 0.0, wCenter),
+    GaussPt(0.0, s, wSide),
+    GaussPt(s, -s, wCorner),
+    GaussPt(s, 0.0, wSide),
+    GaussPt(s, s, wCorner),
+  )
+}
 
-# --- Mirror Reflections Preserving Outward Quad Winding & Froude Image Weights ---
-: v3_ref_y .. [ neg ] \ ,, ;
-: v3_neg_z .. neg ,, ;
-: v3_ref_z [ .. ] \ ~ - ,, ;
-: quad_ref_y [ v3_ref_y ] quad_map .. . ~ \~~ ,, , ;
-: quad_ref_z [ v3_ref_z ] quad_with .. . ~ \~~ ,, , ;
-: panel_ref_y . [ quad_ref_y ] \ .. [ [ v3_ref_y ] \ v3_ref_y ] \ ,, , ;
-: panel_ref_z [ . ] \ ^ [ \~ quad_ref_z ~ ] \ [ .. ] \ [ [ v3_neg_z ] \ ] \ ~ [ \~ v3_ref_z ~ ] \ ,, , ;
+case class QuadSample(x, y, z, w)
 
-: froude_w_from_fr2 ^ 1.0 ~ - ~ 1.0 + / ;
-: comp_depth [ . ~ ^ 1e-12 > [ ^ 1e-12 > ~ 1.0 select / ] \ ] \ \~ ~ - 0.05 select 0.05 0.001 , softplus_min ;
-: comp_w . [ comp_depth ] \ ~ / froude_w_from_fr2 ;
+case class Quad(p0, p1, p2, p3) {
+  def reflectY = Quad(
+    Vec3(p0.x, -p0.y, p0.z),
+    Vec3(p3.x, -p3.y, p3.z),
+    Vec3(p2.x, -p2.y, p2.z),
+    Vec3(p1.x, -p1.y, p1.z),
+  )
 
-# --- Exact Katz-Plotkin 3D Triangle & Quadrilateral Constant Source / Doublet Potentials ---
-: u_and_r v3_sub ^ v3_norm2 1e-24 + sqrt , ;
-: tri_make_vr [ ~ u_and_r ] ' tuple3_map ;
-: tri_normal .. [ ~^ ] \ ~ v3_sub [ ~ v3_sub ] \ v3_cross ^ v3_norm2 ^ 1e-26 > ~ ~^ ~ 1.0 select sqrt \~ v3_div ;
-: rot_dot .. _ v3_dot ;
-: pick_rot ^2 [ rot_dot ] \ rot_dot < ~\~ select ;
-: tri_den_u ^ [ ^ ..\~~,, pick_rot ] \ ..~\~,, pick_rot .. [ v3_add ^ 0.5 v3_scale ] \ v3_add v3_dot ;
-: tri_omega [ . v3_div ] tuple3_map ^ .. v3_cross v3_dot ~ tri_den_u ^2 sq ~ sq + 1e-26 > [ atan2_f32 2.0 * ] \ ~ 0.0 select ;
-: tri_uz_om ^ [ .~_ ] tuple3_map [ ^ tri_omega ~ ._ ._ ] \ [ \~ v3_dot ] \ ;
+  def reflectZ(twoSurfZ) = Quad(
+    Vec3(p0.x, p0.y, twoSurfZ - p0.z),
+    Vec3(p3.x, p3.y, twoSurfZ - p3.z),
+    Vec3(p2.x, p2.y, twoSurfZ - p2.z),
+    Vec3(p1.x, p1.y, twoSurfZ - p1.z),
+  )
+}
 
-: edge_unpack_vr . .\. ^2 * [ + ] \ ~ , [ ^2 v3_sub [ , ] \ ~ ] \ ~\~ ;
-: edge_len_hat ^ v3_norm2 ^ 1e-24 > [ ^ 1e-24 > ~ 1.0 select sqrt ] \ [ ^ [ v3_div ] \ ] \ ;
-: u12_stats ^ . v3_cross v3_norm2 ~ . v3_dot ;
-: edge_rp [ u12_stats ] \ ~ ^ 0.0 < [ ^2 + [ - 1e-24 max / ] \ ] \ ~\~ select ;
-: edge_log_lagrange [ \. + 1e-14 max ] \ ~ [ ~ edge_rp 2.0 * ] \ ^ [ / 1e-14 max ] \ ~ / ln_pos ;
-: tri_edge_eval . [ ~ ] \ [ [ v3_cross ] \ ] \ ~ [ v3_dot ] \ * ;
-: tri_edge [ edge_unpack_vr ] \ . [ [ v3_sub ] ' pair_map ^ ._ ] \ , [ [ edge_len_hat ] \ ~ [ [ [ ~ ] \ ] \ edge_log_lagrange ] \ ] \ ~ [ tri_edge_eval ] \ ~ 0.0 select ;
-: tri_edges_sum [ [ , ] tuple3_zip ^ ..\~~,, [ , ] tuple3_zip ] \ [ tri_edge ] ' tuple3_map v3_sum ;
+case class PanelCoeffs5(aSig, aMuNx, aMuNy, aMuNz, trMask)
 
-: tri_finish \~ [ . ~ ] \ ~ 0.0 select ^ [ * - -0.07957747154594767 * ] \ 0.07957747154594767 * , ;
-: tri_core [ ^2 ._ tri_make_vr [ ^ .~_ ] \ tri_uz_om [ , ] \ [ ~ ] \ ~ [ [ ~ ] \ ] \ tri_edges_sum ] \ tri_finish ;
-: tri_sd [ ~ [ ^ tri_normal ] \ ~ , [ ~ ] \ ] \ tri_core 0.0 0.0 , select ;
-: tri_c [ ^ tri_normal _ ] \ ~ [ tri_make_vr tri_omega 0.07957747154594767 * ] \ ~ 0.0 select ;
+def reflectPanelGeomY(geom) = {
+  val (quad, (cent, (norm, (area, diag)))) = geom
+  (
+    quad.reflectY,
+    (
+      Vec3(cent.x, -cent.y, cent.z),
+      (Vec3(norm.x, -norm.y, norm.z), (area, diag)),
+    ),
+  )
+}
 
-: quad_near ^ [ \~ , [ ..^._~ ] \ ] \ [ [ . [ ~ ] \ tri_sd ] ' pair_map . c_add ] \ [ . ] \ ~ -0.5 select , ;
-: diff_rsq_ndot [ v3_sub ^ v3_norm2 ] \ \~ v3_dot ;
-: r_terms ^ 1e-24 + sqrt ^ [ * 1e-24 + ] \ ;
-: quad_far .. [ diff_rsq_ndot ] \ [ [ r_terms ~ ] \ ] \ [ ~ / ] \ . 1e-12 max [ 0.07957747154594767 * ^ [ * ] \ ~ [ ~^ neg / ] \ , ] \ \~ / ~ ;
-: lerp_c ^ 1.0 ~ - [ c_scale ] \ \~ c_scale c_add ;
-: quad_sd [ . [ ~^ ] \ quad_far ~ -4.5 + 0.5 * smooth5 ] \ ^ [ ~ 0.0 select ] \ [ , ] \ [ ~\~ ] \ quad_near ~ . lerp_c ;
+def reflectPanelGeomZ(geom, twoSurfZ) = {
+  val (quad, (cent, (norm, (area, diag)))) = geom
+  (
+    quad.reflectZ(twoSurfZ),
+    (
+      Vec3(cent.x, cent.y, twoSurfZ - cent.z),
+      (Vec3(norm.x, norm.y, -norm.z), (area, diag)),
+    ),
+  )
+}
+
+def quadGauss9(quad, glGrid, surfaceZ) = {
+  val s03 = quad.p0 + quad.p3
+  val d03 = quad.p3 - quad.p0
+  val s12 = quad.p1 + quad.p2
+  val d12 = quad.p2 - quad.p1
+  val c00 = (s12 + s03) * 0.25
+  val c10 = (s12 - s03) * 0.25
+  val c01 = (d12 + d03) * 0.25
+  val c11 = (d12 - d03) * 0.25
+  val raw = glGrid.map { gp =>
+    val dxi = c10 + c11 * gp.eta
+    val deta = c01 + c11 * gp.xi
+    val pos = c00 + c10 * gp.xi + deta * gp.eta
+    val jac = (dxi.cross(deta).normSq + 1e-28).sqrt
+    QuadSample(pos.x, pos.y, pos.z, jac * gp.w)
+  }
+  val totalW = raw.foldLeft(0.0) { (acc, s) => acc + s.w }.max(1e-20)
+  raw.map { s =>
+    QuadSample(s.x, s.y, (s.z - surfaceZ).min(0.0), s.w / totalW)
+  }
+}
+
+def quadCoeffs5(quad, sNx, sC, muEff, trMask) = {
+  val cr = (quad.p2 - quad.p0).cross(quad.p3 - quad.p1)
+  val area = 0.5 * (cr.normSq + 1e-24).sqrt
+  val aSig = 0.5 * sNx * cr.x + area * sC
+  val halfMu = 0.5 * muEff
+  PanelCoeffs5(aSig, halfMu * cr.x, halfMu * cr.y, halfMu * cr.z, trMask)
+}
+
+def froudeWFromFr2(fr2) = (1.0 - fr2) / (1.0 + fr2)
+
+def compDepth(aSum, azSum, surfaceZ) = {
+  val valid = aSum > 1e-12
+  val meanZ = select(valid, azSum / select(valid, aSum, 1.0), surfaceZ - 0.05)
+  softplusMin(surfaceZ - meanZ, 0.05, 0.001)
+}
+
+def compW(aSum, azSum, surfaceZ, gOverV2) = {
+  val hComp = compDepth(aSum, azSum, surfaceZ)
+  val frSq = 1.0 / (gOverV2 * hComp)
+  froudeWFromFr2(frSq)
+}
+
+def triEdgeContrib(pt, pM, pP, rM, rP, nTri) = {
+  val edge = pP - pM
+  val lSq = edge.normSq
+  val validEdge = lSq > 1e-24
+  val lE = select(validEdge, lSq, 1.0).sqrt
+  val lHat = edge / lE
+  val mE = lHat.cross(nTri)
+  val dE = (pM - pt).dot(mE)
+  val sumR = rP + rM
+  val u1 = pt - pM
+  val u2 = pt - pP
+  val crossNorm = u1.cross(u2).normSq
+  val dotU = u1.dot(u2)
+  val prodR = rP * rM
+  val edgeRp = select(
+    dotU < 0.0,
+    crossNorm / (prodR - dotU).max(1e-14),
+    prodR + dotU,
+  )
+  val logNum = (sumR + lE).max(1e-14)
+  val logDen = ((2.0 * edgeRp) / logNum).max(1e-14)
+  val term = dE * (logNum / logDen).lnPos
+  select(validEdge, term, 0.0)
+}
+
+def triSd(pt, a, b, c, active) = {
+  val nRaw = (b - a).cross(c - a)
+  val area2Sq = nRaw.normSq
+  val validTri = area2Sq > 1e-26
+  val nTri = nRaw / select(validTri, area2Sq, 1.0).sqrt
+
+  val ua = pt - a
+  val ub = pt - b
+  val uc = pt - c
+  val ra = (ua.normSq + 1e-24).sqrt
+  val rb = (ub.normSq + 1e-24).sqrt
+  val rc = (uc.normSq + 1e-24).sqrt
+
+  val dAB = ua.dot(ub)
+  val dBC = ub.dot(uc)
+  val dCA = uc.dot(ua)
+  val det = ua.dot(ub.cross(uc))
+  val den = ra * rb * rc + dAB * rc + dBC * ra + dCA * rb
+  val nonZero = active && (det.sq + den.sq > 1e-26)
+  val omega = select(nonZero, 2.0 * atan2Of(det, den), 0.0)
+  val z = select(active, ua.dot(nTri), 0.0)
+
+  val edgeSum = (
+    triEdgeContrib(pt, a, b, ra, rb, nTri)
+    + triEdgeContrib(pt, b, c, rb, rc, nTri)
+    + triEdgeContrib(pt, c, a, rc, ra, nTri)
+  )
+  val iSrc = edgeSum - z * omega
+  val bTri = select(validTri, -Inv4Pi * iSrc, 0.0)
+  val cTri = select(validTri && active, Inv4Pi * omega, 0.0)
+  Complex(bTri, cTri)
+}
+
+def triC(pt, a, b, c) = {
+  val nRaw = (b - a).cross(c - a)
+  val validTri = nRaw.normSq > 1e-26
+  val ua = pt - a
+  val ub = pt - b
+  val uc = pt - c
+  val ra = (ua.normSq + 1e-24).sqrt
+  val rb = (ub.normSq + 1e-24).sqrt
+  val rc = (uc.normSq + 1e-24).sqrt
+  val det = ua.dot(ub.cross(uc))
+  val den = ra * rb * rc + ua.dot(ub) * rc + ub.dot(uc) * ra + uc.dot(ua) * rb
+  val nonZero = validTri && (det.sq + den.sq > 1e-26)
+  select(nonZero, (2.0 * Inv4Pi) * atan2Of(det, den), 0.0)
+}
+
+def quadSd(pt, geom, active) = {
+  val (q, (cent, (norm, (area, diag)))) = geom
+  val diff = pt - cent
+  val rSq = diff.normSq
+  val rSafe = (rSq + 1e-24).sqrt
+  val diagSafe = diag.max(1e-12)
+  val rho = rSafe / diagSafe
+  val bFar = (-Inv4Pi) * area / rSafe
+  val r3Safe = (rSafe * rSq).max(1e-12)
+  val cFar = (Inv4Pi * area) * diff.dot(norm) / r3Safe
+  val far = Complex(bFar, cFar)
+
+  val sd1 = triSd(pt, q.p0, q.p1, q.p2, active)
+  val sd2 = triSd(pt, q.p0, q.p2, q.p3, active)
+  val bNear = sd1.re + sd2.re
+  val cNear = select(active, sd1.im + sd2.im, -0.5)
+  val near = Complex(bNear, cNear)
+
+  val wFar = select(active, ((rho - 4.5) * 0.5).smooth5, 0.0)
+  near.lerpTo(far, wFar)
+}

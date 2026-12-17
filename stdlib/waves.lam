@@ -1,27 +1,87 @@
-# === Laminate Physics Standard Library: Water-Wave Dispersion, Kochin Spectra & 2nd-Order Stokes Waves ===
-import "vec.lam" ;
+// Water-wave dispersion, Kochin hollow-transom & line-segment phase integrals,
+// and 2nd-order finite-depth directional Stokes wave kinematics.
+package stdlib.waves
 
-# --- Havelock / Kochin Free-Surface Dispersion & Line-Segment Phase Integrals ---
-: sum_cp [ [ zero_cp ] \ ] \ ' reduce ;
-: pair_diff . ~ c_sub ;
-: pmul_sum_diff [ * ] pair_zip . make_sum_diff ;
-: sym_fold ~^ . c_add ^ , \~~ select ;
-: wave_disp ~^ sq ~^ + ~ sqrt \~~ , ~^ sqrt c_scale ^2 ._ / \~~ ;
-: hollow_transfer * 0.5 * ^ -1.0 * ~ ^ sq ^ 0.04 < ~ ^ -1.0 15120.0 / * 1.0 280.0 / + ~^ * -0.1 + * 1.0 + \~ [ ^ ^ cis . ~\~ * - 3.0 * ~ ^ sq * [ ~^ ] \ 1.0 ~ select / ] ~\ select ~, ;
-: seg_phase \, [ .\. .\. * mul_under , mul_under , ] pair_with 1.0 -1.0 , ~ [ ~ [ ..\ ~ [ * + -1.0 * ] \ ~, ] pair_with ^ pair_diff [ ^ . c_add 0.5 c_scale c_exp ~ [ c_exp ] pair_map pair_diff ] \ ^ [ . -1.0 * , c_mul ] \ . sum_sq2 ^ 0.0001 < ^ \~~ 1.0 ~ select \~ [ / ] pair_with \~ select ] pair_with ;
-: havelock_mode . \~ sym_fold [ . sum_sq2 ] pair_map . + 0.5 * * ;
+import stdlib.core.*
+import stdlib.vec.*
 
-# --- Directional Oblique 2nd-Order Finite-Depth Stokes Wave Kinematics ---
-: wave_eta_cp ^2 ._ * [ . ~ ^ sq [ _ ] \ * 0.5 * [ sq 2.0 * 1.0 - ] \ * ] \ + ;
-: stokes_sz .~_ ^ [ + 0.0 ] \ clamp ;
-: stokes_ep . ~ [ - ] \ * exp ;
-: stokes_em . ~ [ + -1.0 * ] \ * exp ;
-: stokes_e0 . * 0.05 max -2.0 * exp ;
-: wave_ch_pr
-  [ . - 0.0 min ] \ ^2 stokes_sz [ \_ ] \ ~
-  ^2 stokes_ep [ ^2 stokes_em [ \_ stokes_e0 ] \ ] \
-  + ~ 1.0 + / ;
-: wave_hyp_vel
-  [ . - 0.0 min ] \ ^2 stokes_sz [ \_ ] \ ~
-  ^2 stokes_ep [ ^2 stokes_em [ \_ stokes_e0 ] \ ] \
-  ^2 + [ ~ - ] \ ~ , ~ 1.0 ~ - 1e-06 max [ / ] ' pair_map ;
+def symFold(cp, ySym) = {
+  val s = cp.p + cp.m
+  select(ySym, ComplexPair(s, s), cp)
+}
+
+def waveDisp(sig, nu) = {
+  val kappa = nu + sig.sq
+  val sqrtNu = nu.sqrt
+  val sqrtKap = kappa.sqrt
+  val kx = sqrtNu * sqrtKap
+  val ky = sig * sqrtKap
+  val lam = sqrtKap / sqrtNu
+  (Complex(kx, ky), Complex(lam, kappa))
+}
+
+def hollowTransfer(kx, hLen) = {
+  val beta = 0.5 * kx * hLen
+  val b2 = beta.sq
+  val small = b2 < 0.04
+  val mac = 1.0 + b2 * (-0.1 + b2 * (1.0 / 280.0 - b2 * (1.0 / 15120.0)))
+  val cs = beta.cis
+  val num = (cs.im - beta * cs.re) * 3.0
+  val b3 = beta * b2
+  val exact = num / select(small, 1.0, b3)
+  Complex(select(small, mac, exact), -beta)
+}
+
+def segPhaseSign(pa, pb, kx, ky, kappa, sign) = {
+  val reA = pa.z * kappa
+  val reB = pb.z * kappa
+  val imA = -(pa.x * kx + sign * pa.y * ky)
+  val imB = -(pb.x * kx + sign * pb.y * ky)
+  val dRe = reB - reA
+  val dIm = imB - imA
+  val mag2 = dRe.sq + dIm.sq
+  val small = mag2 < 1e-4
+  val zMid = Complex(0.5 * (reA + reB), 0.5 * (imA + imB)).cexp
+  val zA = Complex(reA, imA).cexp
+  val zB = Complex(reB, imB).cexp
+  val num = zB - zA
+  val den = select(small, 1.0, mag2)
+  val exact = Complex(
+    (num.re * dRe + num.im * dIm) / den,
+    (num.im * dRe - num.re * dIm) / den,
+  )
+  select(small, zMid, exact)
+}
+
+def segPhasePair(pa, pb, kx, ky, kappa) = ComplexPair(
+  segPhaseSign(pa, pb, kx, ky, kappa, 1.0),
+  segPhaseSign(pa, pb, kx, ky, kappa, -1.0),
+)
+
+def havelockMode(cp, lw, ySym) = {
+  val f = symFold(cp, ySym)
+  0.5 * (f.p.normSq + f.m.normSq) * lw
+}
+
+def waveEtaCp(cosPsi, amp, wk) = {
+  amp * cosPsi + 0.5 * wk * amp.sq * (2.0 * cosPsi.sq - 1.0)
+}
+
+def waveChPr(zPt, eta, wk, depth) = {
+  val zEff = (zPt - eta).min(0.0)
+  val sz = (zEff + depth).clamp(0.0, depth)
+  val ep = (wk * (sz - depth)).exp
+  val em = (-wk * (sz + depth)).exp
+  val e0 = (-2.0 * (wk * depth).max(0.05)).exp
+  (ep + em) / (1.0 + e0)
+}
+
+def waveHypVel(zPt, eta, wk, depth) = {
+  val zEff = (zPt - eta).min(0.0)
+  val sz = (zEff + depth).clamp(0.0, depth)
+  val ep = (wk * (sz - depth)).exp
+  val em = (-wk * (sz + depth)).exp
+  val e0 = (-2.0 * (wk * depth).max(0.05)).exp
+  val den = (1.0 - e0).max(1e-6)
+  Complex((ep + em) / den, (ep - em) / den)
+}

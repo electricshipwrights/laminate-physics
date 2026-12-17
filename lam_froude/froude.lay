@@ -1,0 +1,324 @@
+// Typed `.lay` half of `hydro.froude`:
+// - Differentiates single-image `quad1Img` & `wake1Img` ONCE in memory via `@grad` (0 checked-in AD soup)
+//   and composes 4-image Froude-blended potentials & 2x24 / 17-scalar Jacobians across mirror images.
+// - Exposes shared-tape `bodyDual3` & `wakeDual3` `Buf2D` assembly for Chine Stage 1 (`lam compile -target swift`).
+package hydro.froude
+
+import stdlib.vec.*
+import stdlib.panels.*
+
+case class PanelSurf(
+  cent:     Vec3[F32],
+  norm:     Vec3[F32],
+  areaDiag: Complex[F32],
+)
+
+case class PanelGeom(
+  quad: Quad[Vec3[F32]],
+  surf: PanelSurf,
+)
+
+case class WakeStrip(
+  quad:  Quad[Vec3[F32]],
+  chord: F32,
+)
+
+case class WeightedPanelGeom(
+  geom: PanelGeom,
+  imgW: F32,
+)
+
+case class WeightedWakeStrip(
+  strip: WakeStrip,
+  imgW:  F32,
+)
+
+case class BodyImageFlags(
+  actPrimary: Bool,
+  ySym:       Bool,
+  hasZ:       Bool,
+  twoSurfZ:   F32,
+)
+
+case class WakeImageFlags(
+  ySym:     Bool,
+  hasZ:     Bool,
+  twoSurfZ: F32,
+)
+
+case class MorinoRowQuery(
+  pt:     Vec3[F32],
+  selfId: I32,
+)
+
+case class IndexedWeightedPanel(
+  panelId: I32,
+  wpan:    WeightedPanelGeom,
+)
+
+case class MorinoBodyCol(
+  panel:     IndexedWeightedPanel,
+  strengths: Complex[F32],
+)
+
+case class MorinoWakeCol(
+  wwake: WeightedWakeStrip,
+  gamma: F32,
+)
+
+@grad
+def quad1Img(
+  pt:     Vec3[F32],
+  geom:   PanelGeom,
+  active: Bool,
+): Complex[F32] = {
+  quadSdGeom(pt, geom, active)
+}
+
+@grad
+def wake1Img(
+  pt:    Vec3[F32],
+  strip: WakeStrip,
+): F32 = {
+  wake1ImgEval(pt, strip)
+}
+
+def reflectGeomY(g: PanelGeom): PanelGeom = g.reflectY
+def reflectGeomZ(g: PanelGeom, twoSurfZ: F32): PanelGeom = g.reflectZ(twoSurfZ)
+def addGeom(a: PanelGeom, b: PanelGeom): PanelGeom = a + b
+def scaleGeom(g: PanelGeom, s: F32): PanelGeom = g.scale(s)
+def mkZeroGeom(): PanelGeom = zeroPanelGeom
+
+def reflectWakeY(s: WakeStrip): WakeStrip = s.reflectY
+def reflectWakeZ(s: WakeStrip, twoSurfZ: F32): WakeStrip = s.reflectZ(twoSurfZ)
+def addWake(a: WakeStrip, b: WakeStrip): WakeStrip = a + b
+def scaleWake(w: WakeStrip, s: F32): WakeStrip = w.scale(s)
+def mkZeroWake(): WakeStrip = zeroWakeStrip
+def scaleComplex(c: Complex[F32], s: F32): Complex[F32] = c.scale(s)
+def scaleVec3(v: Vec3[F32], s: F32): Vec3[F32] = v * s
+
+kernel def f1_froude_weights[C](
+  cfg:   ((F32, F32), (F32, F32)),
+  comps: Buf[Complex[F32], C],
+): (F32, Buf[F32, C]) = {
+  val ((vel, grav), (lHullRaw, surfaceZ)) = cfg
+  val wHull = hullFroudeWeight(vel, grav, lHullRaw)
+  val gOverV2 = grav / (vel * vel)
+  val wComps = comps.map { c => compW(c.re, c.im, surfaceZ, gOverV2) }
+  (wHull, wComps)
+}
+
+kernel def f2_katz_plotkin_4img(
+  pt:    Vec3[F32],
+  wpan:  WeightedPanelGeom,
+  flags: BodyImageFlags,
+): Complex[F32] = {
+  body4ImgEval(pt, wpan.geom, wpan.imgW, flags.actPrimary, flags.ySym, flags.hasZ, flags.twoSurfZ)
+}
+
+kernel def f3_wake_doublet_4img(
+  pt:    Vec3[F32],
+  wwake: WeightedWakeStrip,
+  flags: WakeImageFlags,
+): F32 = {
+  wake4ImgEval(pt, wwake.strip, wwake.imgW, flags.ySym, flags.hasZ, flags.twoSurfZ)
+}
+
+kernel def f4_morino_row_pot[N, W](
+  row:   MorinoRowQuery,
+  body:  Buf[MorinoBodyCol, N],
+  wakes: Buf[MorinoWakeCol, W],
+  flags: WakeImageFlags,
+): F32 = {
+  val bodySum = body.view.map { col =>
+    val act = col.panel.panelId != row.selfId
+    val bc = body4ImgEval(
+      row.pt,
+      col.panel.wpan.geom,
+      col.panel.wpan.imgW,
+      act,
+      flags.ySym,
+      flags.hasZ,
+      flags.twoSurfZ,
+    )
+    bc.dot(col.strengths)
+  }.sum
+  val wakeSum = wakes.view.map { col =>
+    val cw = wake4ImgEval(
+      row.pt,
+      col.wwake.strip,
+      col.wwake.imgW,
+      flags.ySym,
+      flags.hasZ,
+      flags.twoSurfZ,
+    )
+    cw * col.gamma
+  }.sum
+  bodySum + wakeSum
+}
+
+kernel def f5_katz_plotkin_4img_jac(
+  pt:    Vec3[F32],
+  wpan:  WeightedPanelGeom,
+  flags: BodyImageFlags,
+): (Complex[F32], ((Vec3[F32], WeightedPanelGeom), (Vec3[F32], WeightedPanelGeom))) = {
+  val g0 = wpan.geom
+  val w = wpan.imgW
+  val z3 = Vec3(0.0, 0.0, 0.0)
+  val zg = mkZeroGeom()
+  val zwp = WeightedPanelGeom(zg, 0.0)
+  val zeroOut: (Complex[F32], ((Vec3[F32], WeightedPanelGeom), (Vec3[F32], WeightedPanelGeom))) =
+    (Complex(0.0, 0.0), ((z3, zwp), (z3, zwp)))
+
+  (0 until 4).map { i =>
+    val isY = (i == 1) || (i == 3)
+    val isZ = (i == 2) || (i == 3)
+    val enabled = select(
+      i == 0,
+      true,
+      select(i == 1, flags.ySym, select(i == 2, flags.hasZ, flags.hasZ && flags.ySym)),
+    )
+    val act = select(i == 0, flags.actPrimary, true)
+    val gZ = select(isZ, reflectGeomZ(g0, flags.twoSurfZ), g0)
+    val g = select(isY, reflectGeomY(gZ), gZ)
+    if (enabled) {
+      val (bc, t) = quad1Img.fwd(pt, g, act)
+      val gb = quad1Img.bwd(t, Complex(1.0, 0.0))
+      val gc = quad1Img.bwd(t, Complex(0.0, 1.0))
+      val dGB1 = select(isY, reflectGeomY(gb.geom), gb.geom)
+      val dGB2 = select(isZ, reflectGeomZ(dGB1, 0.0), dGB1)
+      val dGC1 = select(isY, reflectGeomY(gc.geom), gc.geom)
+      val dGC2 = select(isZ, reflectGeomZ(dGC1, 0.0), dGC1)
+      val wScale = select(isZ, w, 1.0)
+      val wDeriv = select(isZ, bc, Complex(0.0, 0.0))
+      (
+        scaleComplex(bc, wScale),
+        (
+          (scaleVec3(gb.pt, wScale), WeightedPanelGeom(scaleGeom(dGB2, wScale), wDeriv.re)),
+          (scaleVec3(gc.pt, wScale), WeightedPanelGeom(scaleGeom(dGC2, wScale), wDeriv.im)),
+        ),
+      )
+    } else {
+      zeroOut
+    }
+  }.fold(zeroOut) { (a, b) =>
+    (
+      a._1 + b._1,
+      (
+        (
+          a._2._1._1 + b._2._1._1,
+          WeightedPanelGeom(addGeom(a._2._1._2.geom, b._2._1._2.geom), a._2._1._2.imgW + b._2._1._2.imgW),
+        ),
+        (
+          a._2._2._1 + b._2._2._1,
+          WeightedPanelGeom(addGeom(a._2._2._2.geom, b._2._2._2.geom), a._2._2._2.imgW + b._2._2._2.imgW),
+        ),
+      ),
+    )
+  }
+}
+
+kernel def f6_wake_doublet_4img_jac(
+  pt:    Vec3[F32],
+  wwake: WeightedWakeStrip,
+  flags: WakeImageFlags,
+): (F32, (Vec3[F32], WeightedWakeStrip)) = {
+  val s0 = wwake.strip
+  val (cw0, t0) = wake1Img.fwd(pt, s0)
+  val g0 = wake1Img.bwd(t0, 1.0)
+
+  val (cwY, dPtY, dSY) = if (flags.ySym) {
+    val (cwy, ty) = wake1Img.fwd(pt, reflectWakeY(s0))
+    val gy = wake1Img.bwd(ty, 1.0)
+    (cwy, gy.pt, reflectWakeY(gy.strip))
+  } else {
+    (0.0, Vec3(0.0, 0.0, 0.0), mkZeroWake())
+  }
+
+  val (cwZRaw, dPtZ, dSZ) = if (flags.hasZ) {
+    val sz = reflectWakeZ(s0, flags.twoSurfZ)
+    val (cwz0, tz0) = wake1Img.fwd(pt, sz)
+    val gz0 = wake1Img.bwd(tz0, 1.0)
+    val dSz0 = reflectWakeZ(gz0.strip, 0.0)
+    if (flags.ySym) {
+      val (cwzy, tzy) = wake1Img.fwd(pt, reflectWakeY(sz))
+      val gzy = wake1Img.bwd(tzy, 1.0)
+      val dSzy = reflectWakeZ(reflectWakeY(gzy.strip), 0.0)
+      (cwz0 + cwzy, gz0.pt + gzy.pt, addWake(dSz0, dSzy))
+    } else {
+      (cwz0, gz0.pt, dSz0)
+    }
+  } else {
+    (0.0, Vec3(0.0, 0.0, 0.0), mkZeroWake())
+  }
+
+  val w = wwake.imgW
+  val cwTot = cw0 + cwY + cwZRaw * w
+  val dPt = g0.pt + dPtY + scaleVec3(dPtZ, w)
+  val dStrip = addWake(addWake(g0.strip, dSY), scaleWake(dSZ, w))
+  (cwTot, (dPt, WeightedWakeStrip(dStrip, cwZRaw)))
+}
+
+@grad
+kernel def f7_quad_1img(
+  pt:     Vec3[F32],
+  geom:   PanelGeom,
+  active: Bool,
+): Complex[F32] = {
+  quad1Img(pt, geom, active)
+}
+
+kernel def f8_quad_1img_jac(
+  pt:     Vec3[F32],
+  geom:   PanelGeom,
+  active: Bool,
+): (Complex[F32], ((Vec3[F32], PanelGeom), (Vec3[F32], PanelGeom))) = {
+  val (bc, tape) = quad1Img.fwd(pt, geom, active)
+  val gb = quad1Img.bwd(tape, Complex(1.0, 0.0))
+  val gc = quad1Img.bwd(tape, Complex(0.0, 1.0))
+  (bc, ((gb.pt, gb.geom), (gc.pt, gc.geom)))
+}
+
+kernel def f9_wake_1img_jac(
+  pt:    Vec3[F32],
+  strip: WakeStrip,
+): (F32, (Vec3[F32], WakeStrip)) = {
+  val (cw, tape) = wake1Img.fwd(pt, strip)
+  val g = wake1Img.bwd(tape, 1.0)
+  (cw, (g.pt, g.strip))
+}
+
+@grad
+kernel def f10_wake_1img(
+  pt:    Vec3[F32],
+  strip: WakeStrip,
+): F32 = {
+  wake1Img(pt, strip)
+}
+
+// Chine Stage 1 (`froude_blended`) shared-tape 2D `Dual2` influence matrix assembly (`lam compile -target swift`).
+kernel def bodyDual3[M, N](
+  pts:    Buf[Dual2[Vec3[F32]], M],
+  panels: Buf[Dual2[PanelGeom], N],
+): Buf2D[(Dual2[F32], Dual2[F32]), M, N] = {
+  pts.tabulate2d(panels) { (pt, pan) =>
+    val (bc, tape) = quad1Img.fwd(pt.v, pan.v, active = true)
+    val gb = quad1Img.bwd(tape, Complex(1.0, 0.0))
+    val gc = quad1Img.bwd(tape, Complex(0.0, 1.0))
+    (
+      Dual2(bc.re, gb.dot(pt.d0, pan.d0).toF32, gb.dot(pt.d1, pan.d1).toF32),
+      Dual2(bc.im, gc.dot(pt.d0, pan.d0).toF32, gc.dot(pt.d1, pan.d1).toF32),
+    )
+  }
+}
+
+kernel def wakeDual3[M, W](
+  pts:   Buf[Dual2[Vec3[F32]], M],
+  wakes: Buf[Dual2[WakeStrip], W],
+): Buf2D[Dual2[F32], M, W] = {
+  pts.tabulate2d(wakes) { (pt, wk) =>
+    val (cw, tape) = wake1Img.fwd(pt.v, wk.v)
+    val g = wake1Img.bwd(tape, 1.0)
+    Dual2(cw, g.dot(pt.d0, wk.d0).toF32, g.dot(pt.d1, wk.d1).toF32)
+  }
+}

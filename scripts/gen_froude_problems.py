@@ -351,14 +351,6 @@ def fd_wake_jac(P, wq, chord, imgW, y_sym, has_z, two_surf_z, eps=1e-6):
 
 
 def main():
-    # Clean comment line in froude.lam if needed
-    lam_path = os.path.join(os.path.dirname(__file__), "..", "lam_froude", "froude.lam")
-    with open(lam_path) as f:
-        txt = f.read()
-    if "Synthesized by \n" in txt or "Synthesized by  ---" in txt:
-        txt = txt.replace("Synthesized by  ---", "Synthesized by lam grad ---")
-        with open(lam_path, "w") as f:
-            f.write(txt)
 
     # 1. @f1_froude_weights
     f1_tests = []
@@ -586,6 +578,8 @@ def main():
             "title": "Reverse-Mode 17-Scalar Gradient of 4-Image Wake Doublet Kernel",
             "effect": "field_pt ((wake_quad, chord), img_w) flags -- (cw4, grad_cw4)",
             "description": "Synthesized via `./lam grad`: emits exact primal cw4 and all 17 partials wrt field point, 4 wake quad vertices, reference chord, and Froude image weight.",
+            "tol": 5e-6,
+            "g3_budget": "Single-precision F32 4-image reverse-mode AD accumulation vs 64-bit reference oracle",
             "tests": f6_tests,
         },
         {
@@ -615,6 +609,58 @@ def main():
             "effect": "field_pt (wake_quad, chord) -- cw",
             "description": "Single-image trailing wake strip doublet potential with smoothstep5 downstream transition to 0.10*chord Rankine vortex-core regularized sheet kernel.",
             "tests": f10_tests,
+        },
+        {
+            "id": "bodyDual3",
+            "title": "Shared-Tape Dual2 2D Body Influence Matrix Assembly",
+            "tests": [
+                {
+                    "in": [
+                        [j_tuple(j_v3((1.35, 0.48, -0.19)), j_v3((1.0, 0.0, 0.0)), j_v3((0.0, 1.0, 0.0)))],
+                        [j_tuple(
+                            j_panel_geom(*pA),
+                            j_pair(j_quad(((0.0, 0.0, 0.0),) * 4), j_tuple(j_v3((0.0, 0.0, 0.0)), j_v3((0.0, 0.0, 0.0)), j_pair(0.0, 0.0))),
+                            j_pair(j_quad(((0.0, 0.0, 0.0),) * 4), j_tuple(j_v3((0.0, 0.0, 0.0)), j_v3((0.0, 0.0, 0.0)), j_pair(0.0, 0.0))),
+                        )],
+                    ],
+                    "out": [
+                        (lambda b0, c0, bx, cx, by, cy: j_pair(j_tuple(b0, bx, by), j_tuple(c0, cx, cy)))(
+                            *quad_source_doublet((1.35, 0.48, -0.19), *pA, is_self=False),
+                            *[
+                                (quad_source_doublet((1.35 + 1e-6, 0.48, -0.19), *pA, is_self=False)[k] - quad_source_doublet((1.35 - 1e-6, 0.48, -0.19), *pA, is_self=False)[k]) / 2e-6
+                                for k in (0, 1)
+                            ],
+                            *[
+                                (quad_source_doublet((1.35, 0.48 + 1e-6, -0.19), *pA, is_self=False)[k] - quad_source_doublet((1.35, 0.48 - 1e-6, -0.19), *pA, is_self=False)[k]) / 2e-6
+                                for k in (0, 1)
+                            ],
+                        )
+                    ],
+                }
+            ],
+        },
+        {
+            "id": "wakeDual3",
+            "title": "Shared-Tape Dual2 2D Wake Influence Matrix Assembly",
+            "tests": [
+                {
+                    "in": [
+                        [j_tuple(j_v3((2.1, 0.41, -0.31)), j_v3((1.0, 0.0, 0.0)), j_v3((0.0, 0.0, 1.0)))],
+                        [j_tuple(
+                            j_pair(j_quad(wq1), 0.26),
+                            j_pair(j_quad(((0.0, 0.0, 0.0),) * 4), 0.0),
+                            j_pair(j_quad(((0.0, 0.0, 0.0),) * 4), 0.0),
+                        )],
+                    ],
+                    "out": [
+                        j_tuple(
+                            wake_doublet_1img((2.1, 0.41, -0.31), wq1, 0.26),
+                            (wake_doublet_1img((2.1 + 1e-6, 0.41, -0.31), wq1, 0.26) - wake_doublet_1img((2.1 - 1e-6, 0.41, -0.31), wq1, 0.26)) / 2e-6,
+                            (wake_doublet_1img((2.1, 0.41, -0.31 + 1e-6), wq1, 0.26) - wake_doublet_1img((2.1, 0.41, -0.31 - 1e-6), wq1, 0.26)) / 2e-6,
+                        )
+                    ],
+                }
+            ],
         },
     ]
 

@@ -1,0 +1,77 @@
+// Typed `.lay` entrypoints for `hydro.kochin` (`lam_kochin/problems.json`).
+package hydro.kochin
+
+import stdlib.core.*
+import stdlib.vec.*
+import stdlib.waves.*
+import stdlib.panels.*
+import lam_kochin.kochin_core.*
+
+@grad
+kernel def k1_quad_gauss9[P](
+  quads:    Buf[Quad[Vec3[F64]], P],
+  glGrid:   Arr[GaussPt[F64], 9],
+  surfaceZ: F64,
+): Buf[Arr[QuadSample[F64], 9], P] = {
+  quads.map { q => quadGauss9(q, glGrid, surfaceZ) }
+}
+
+@grad
+kernel def k2_hollow_and_segment(
+  pa:        Vec3[F64],
+  pb:        Vec3[F64],
+  waveK:     Vec3[F64],
+  hollowLen: F64,
+): (Complex[F64], ComplexPair[Complex[F64]]) = {
+  (
+    hollowTransfer(waveK.x, hollowLen),
+    segPhasePair(pa, pb, waveK.x, waveK.y, waveK.z),
+  )
+}
+
+@grad
+kernel def k3_kochin_spectrum[P, W, M](
+  bodyPanels: Buf[KochinBodyPanel, P],
+  wakeSegs:   Buf[KochinWakeSeg, W],
+  params:     Vec3[F64],
+  sigmaNodes: Buf[F64, M],
+): Buf[ComplexPair[Complex[F64]], M] = {
+  computeSpectrum(bodyPanels, wakeSegs, params.x, params.y, params.z, sigmaNodes)
+}
+
+@grad
+kernel def k4_wave_resistance[P, W, M](
+  bodyPanels:   Buf[KochinBodyPanel, P],
+  wakeSegs:     Buf[KochinWakeSeg, W],
+  waveParams:   (Vec3[F64], WaveSymCfg),
+  sigmaWeights: Buf[Complex[F64], M],
+): F64 = {
+  computeWaveResistance(bodyPanels, wakeSegs, waveParams, sigmaWeights)
+}
+
+@grad
+kernel def k5_kelvin_wake[M, Q](
+  spectrum:     Buf[ComplexPair[Complex[F64]], M],
+  sigmaWeights: Buf[Complex[F64], M],
+  wakeParams:   (Complex[F64], KelvinSymCfg),
+  xyPoints:     Buf[Complex[F64], Q],
+): Buf[F64, Q] = {
+  val (vg, kCfg) = wakeParams
+  val vel = vg.re
+  val grav = vg.im
+  val kCap = kCfg.kCap
+  val xSrcMean = kCfg.xSrcMean
+  val ySym = kCfg.ySym
+  val nu = grav / (vel * vel)
+  val pref = -grav / (Pi * vel * vel * vel * nu.sqrt)
+  val modes = spectrum.zip(sigmaWeights).map { (amp, sw) =>
+    val (kxy, (lw, fAmp)) = kelvinPrepMode(amp, sw, nu, kCap, ySym)
+    KelvinModeData(kxy, lw, fAmp)
+  }.toBuf
+  val rawField = xyPoints.reduce2d(modes, 0.0) { (xy, md) =>
+    kelvinPointModeContrib(xy, (md.kxy, (md.lw, md.amps)))
+  }
+  xyPoints.zip(rawField).map { (xy, acc) =>
+    kelvinEnvelope(xy.re, xSrcMean) * pref * acc
+  }.toBuf
+}

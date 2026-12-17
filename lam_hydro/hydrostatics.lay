@@ -1,0 +1,164 @@
+// Typed `.lay` half of `hydro.hydrostatics`:
+// - Fixed-waterline 2D/3D hydrostatics (`g1`, `g2`, `g4`) and closed-form M1 `(Volume, CB, BM_L)` (`m1_hull_hydro_bml`)
+//   over runtime-sized `[V]` / `[S]` buffers with `@grad` reverse-mode AD.
+// - 1-DOF `x.solves` IFT sinkage equilibrium (`g3`, `@grad`) and parallel `[H]`-thread 2-DOF free-trim sweeps (`g5`, `g6`).
+//
+// Hull array layout & padding rule:
+// - Every station stores a fixed-size register polygon `Arr[Complex[F64], 8]` (8 vertices per station).
+// - `g2`, `g4`, and `m1_hull_hydro_bml` accept runtime-sized `Buf[HullStationTuple, S]` (any station count `S >= 2`).
+// - `g3`, `g5`, and `g6` run per-thread register root-finders (`x.solves` / nested 12x12 Pegasus across `[H]` GPU threads)
+//   and therefore require fixed-size `Arr[HullStationTuple, 9]` (9 stations x 8 vertices).
+// - Smaller hulls (< 8 vertices/station or < 9 stations) are padded with zero numerical change by repeating the final
+//   vertex of each polygon (zero-length cyclic edge) and repeating the final station (zero `dx` trapezoidal interval).
+package hydro.hydrostatics
+
+import stdlib.core.*
+import stdlib.vec.*
+
+type HullStationTuple = (F64, Arr[Complex[F64], 8])
+
+@grad
+kernel def g1_section_hydro[V](
+  poly: Buf[Complex[F64], V],
+  phi:  F64,
+  zwl:  F64,
+): Vec3[F64] = {
+  val n = poly.size
+  val cs = phi.cis
+  val shifted = poly.map { p =>
+    val r = p.rotateCwBy(cs)
+    Complex(r.re, r.im - zwl)
+  }
+  val nextPts = shifted.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
+  val rawSum = shifted.zip(nextPts).map { (a, b) =>
+    sectionEdgeContrib(a, b)
+  }.sum
+  finishSectionHydro(rawSum, zwl)
+}
+
+def integratePitchedHull[S](
+  hull:  Buf[HullStationTuple, S],
+  phi:   F64,
+  theta: F64,
+  zwl:   F64,
+): (F64, Vec3[F64]) = {
+  val n = hull.size
+  val csT = theta.cis
+  val moms = hull.map { st => pitchedStationMom(st, phi, csT, zwl) }
+  val nextMoms = moms.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
+  val zeroPair: (F64, Vec3[F64]) = (0.0, Vec3(0.0, 0.0, 0.0))
+  val (vol, mom3) = moms.zip(nextMoms).map { (cur, nxt) =>
+    select(nxt._1 > cur._1, trapzHullPair(cur, nxt), zeroPair)
+  }.fold(zeroPair) { (a, b) => (a._1 + b._1, a._2 + b._2) }
+  finishPitchedHullCb(vol, mom3, csT)
+}
+
+kernel def g2_hull_volume_cb[S](
+  hull: Buf[HullStationTuple, S],
+  phi:  F64,
+  zwl:  F64,
+): (F64, F64, F64, F64) = {
+  val zTheta: F64 = 0.0
+  val (vol, cb) = integratePitchedHull(hull, phi, zTheta, zwl)
+  (vol, cb.x, cb.y, cb.z)
+}
+
+@grad
+kernel def g3_equilibrium_zwl(
+  hull:      Arr[HullStationTuple, 9],
+  phi:       F64,
+  targetVol: F64,
+): F64 = {
+  equilibriumZwlIftArr(hull, phi, targetVol)
+}
+
+@grad
+kernel def g4_pitched_hull_cb[S](
+  hull:  Buf[HullStationTuple, S],
+  phi:   F64,
+  theta: F64,
+  zwl:   F64,
+): (F64, F64, F64, F64) = {
+  val (vol, cb) = integratePitchedHull(hull, phi, theta, zwl)
+  (vol, cb.x, cb.y, cb.z)
+}
+
+kernel def g5_batch_2dof_eq[H](
+  hull:      Arr[HullStationTuple, 9],
+  lcg:       F64,
+  kg:        F64,
+  targetVol: F64,
+  heels:     Buf[F64, H],
+): Buf[Vec3[F64], H] = {
+  heels.map { phi => equilibrium2DofArr(hull, phi, targetVol, lcg, kg) }
+}
+
+kernel def g6_free_trim_stability[H](
+  hull:      Arr[HullStationTuple, 9],
+  lcg:       F64,
+  kg:        F64,
+  targetVol: F64,
+  heels:     Buf[F64, H],
+): (F64, F64, F64, F64) = {
+  val n = heels.size
+  val idx = 0 until n
+  val eqPts = heels.map { phi => equilibrium2DofArr(hull, phi, targetVol, lcg, kg) }
+
+  val trim0 = idx.zip(eqPts).map { (i, pt) =>
+    select(i == 0, pt.y, 0.0)
+  }.sum
+
+  val maxGz = eqPts.view.map { pt => pt.z }.fold(-1e30) { (a, b) =>
+    select(a >= b, a, b)
+  }
+
+  val maxHeel = heels.fold(-1e30) { (a, b) =>
+    select(a >= b, a, b)
+  }
+
+  val curve = heels.zip(eqPts).map { (phi, pt) => Complex(phi, pt.z) }.toBuf
+  val nextCurve = curve.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
+
+  val avs = idx.zip(curve).zip(nextCurve).map { (ic, c1) =>
+    val (i, c0) = ic
+    val valid = (i > 0) && (i + 1 < n) && (c0.im > 0.0) && (c1.im <= 0.0)
+    val crossPhi = c0.re + (c1.re - c0.re) * (c0.im / (c0.im - c1.im).nonZero)
+    select(valid, crossPhi, maxHeel)
+  }.fold(1e30) { (a, b) =>
+    select(a <= b, a, b)
+  }
+
+  val dynArea = idx.zip(curve).zip(nextCurve).map { (ic, c1) =>
+    val (i, c0) = ic
+    val inBounds = i + 1 < n
+    val beforeAvs = c1.re <= avs
+    val crossesAvs = (c0.re < avs) && (c1.re > avs)
+    val fullArea = 0.5 * (c0.im + c1.im) * (c1.re - c0.re)
+    val crossArea = 0.5 * c0.im * (avs - c0.re)
+    select(inBounds, select(beforeAvs, fullArea, select(crossesAvs, crossArea, 0.0)), 0.0)
+  }.sum
+
+  (trim0, maxGz, avs, dynArea)
+}
+
+// Phase 1 Closed-Form M1 Hydrostatics (`Volume, CB, BM_L`) with `@grad` over runtime `[S]` stations.
+@grad
+kernel def m1_hull_hydro_bml[S](
+  hull: Buf[HullStationTuple, S],
+  phi:  F64,
+  zwl:  F64,
+): (F64, (Vec3[F64], F64)) = {
+  val n = hull.size
+  val zTheta: F64 = 0.0
+  val (vol, cb) = integratePitchedHull(hull, phi, zTheta, zwl)
+  val breadths = hull.map { st =>
+    Complex(st._1, sectionWaterplaneBreadthPoly(st._2, phi, zwl))
+  }
+  val nextBreadths = breadths.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
+  val zeroVec: Vec3[F64] = Vec3(0.0, 0.0, 0.0)
+  val wpMoms = breadths.zip(nextBreadths).map { (b0, b1) =>
+    select(b1.re > b0.re, waterplaneIntervalMoments(b0.re, b0.im, b1.re, b1.im), zeroVec)
+  }.sum
+  val bml = finishHullBml(vol, wpMoms)
+  (vol, (cb, bml))
+}

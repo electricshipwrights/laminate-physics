@@ -1,0 +1,87 @@
+// Shared 3D Kochin Wave-Resistance Spectrum & Kelvin Ship-Wake Per-Thread Plies (.lam).
+package lam_kochin.kochin_core
+
+import stdlib.core.*
+import stdlib.vec.*
+import stdlib.waves.*
+import stdlib.panels.*
+
+def modePhaseCtx(nu, trWeight, hollowLen, sig) = {
+  val (kxy, lamKap) = waveDisp(sig, nu)
+  val hTr = hollowTransfer(kxy.re, hollowLen)
+  (Vec3(kxy.re, kxy.im, lamKap.im), Complex(trWeight * hTr.re, hTr.im))
+}
+
+def panelModeEval(coeffs, quad9, waveK, trHollow) = {
+  val kx = waveK.x
+  val ky = waveK.y
+  val kappa = waveK.z
+  val isTr = coeffs.trMask > 0.5
+  val trScale = select(isTr, trHollow.re, 1.0)
+  val phaseShift = select(isTr, trHollow.im, 0.0)
+
+  val cRe = coeffs.aSig * trScale - coeffs.aMuNz * kappa
+  val cImX = coeffs.aMuNx * kx
+  val cImY = coeffs.aMuNy * ky
+
+  val zeroPair = ComplexPair(Complex(0.0, 0.0), Complex(0.0, 0.0))
+  val iSum = quad9.foldLeft(zeroPair) { (acc, q) =>
+    val argZ = q.z * kappa
+    val active = argZ > -45.0
+    val wq = select(active, q.w * select(active, argZ, 0.0).exp, 0.0)
+    val px = q.x * kx - phaseShift
+    val py = q.y * ky
+    val pp = (-px - py).cis.scale(wq)
+    val pm = (-px + py).cis.scale(wq)
+    acc + ComplexPair(pp, pm)
+  }
+
+  val cp = Complex(cRe, cImX + cImY) * iSum.p
+  val cm = Complex(cRe, cImX - cImY) * iSum.m
+  ComplexPair(cp, cm)
+}
+
+def wakeModeEval(pa, pb, gNyNz, nu, sig) = {
+  val (kxy, lamKap) = waveDisp(sig, nu)
+  val kx = kxy.re
+  val ky = kxy.im
+  val lam = lamKap.re
+  val kappa = lamKap.im
+  val sTan = sig / nu.sqrt
+  val maxZ = pa.z.max(pb.z)
+  val active = maxZ * kappa > -45.0
+  val epEm = segPhasePair(pa, pb, kx, ky, kappa)
+  val termZ = lam * gNyNz.im
+  val termYp = sTan * gNyNz.re
+  val wp = Complex(termYp, termZ) * epEm.p
+  val wm = Complex(-termYp, termZ) * epEm.m
+  select(active, ComplexPair(wp, wm), ComplexPair(Complex(0.0, 0.0), Complex(0.0, 0.0)))
+}
+
+def kelvinPrepMode(amp, sigW, nu, kCap, ySym) = {
+  val sig = sigW.re
+  val rawW = sigW.im
+  val (kxy, lamKap) = waveDisp(sig, nu)
+  val lam = lamKap.re
+  val kap = lamKap.im
+  val r2 = (kap / kCap).sq
+  val wEff = rawW * (-r2.sq).exp * lam
+  val folded = symFold(amp, ySym)
+  (kxy, (wEff, folded))
+}
+
+def kelvinPointModeContrib(xy, kMode) = {
+  val (kxy, (lw, amp)) = kMode
+  val px = xy.re * kxy.re
+  val py = xy.im * kxy.im
+  val csP = (px + py).cis
+  val csM = (px - py).cis
+  val tp = -(amp.p.re * csP.im + amp.p.im * csP.re)
+  val tm = -(amp.m.re * csM.im + amp.m.im * csM.re)
+  0.5 * (tp + tm) * lw
+}
+
+def kelvinEnvelope(x, xSrcMean) = {
+  val uArg = (-4.0 * (x - xSrcMean)).clamp(-40.0, 40.0)
+  1.0 / (1.0 + uArg.exp)
+}

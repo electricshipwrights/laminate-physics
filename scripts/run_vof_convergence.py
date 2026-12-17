@@ -17,6 +17,7 @@ import os
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lam_cli import find_lam_bin
+from lam_sim import compile_pipeline
 import re
 import struct
 import subprocess
@@ -24,7 +25,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VOF_DIR = os.path.join(ROOT, "lam_vof")
-CORPUS = os.path.join(VOF_DIR, "vof3d.lam")
+CORPUS = os.path.join(VOF_DIR, "vof3d.lay")
 PROBS = os.path.join(VOF_DIR, "problems.json")
 SCHEDULE = "vof1_mules_limiters:1,vof2_mules_advance:1"
 
@@ -202,13 +203,7 @@ def main():
         pipe_m = os.path.join(bdir, "pipe_metal")
         if args.force_compile or not (os.path.exists(pipe_c) and os.path.exists(pipe_m)):
             print(f"[Compile] Building 2-pass 3D VOF pipeline for {n}^3 = {n_cells:,} cells -> {bdir} ...")
-            subprocess.run([
-                find_lam_bin(ROOT), "pipeline",
-                "-corpus", CORPUS, "-problems", PROBS,
-                "-schedule", SCHEDULE,
-                "-resize-arrays", str(n_cells),
-                "-out", bdir,
-            ], check=True)
+            compile_pipeline(find_lam_bin(ROOT), CORPUS, SCHEDULE, n_cells, bdir)
         if n == res_list[-1]:
             msl_src = os.path.join(bdir, "pipeline.metal")
             if os.path.exists(msl_src):

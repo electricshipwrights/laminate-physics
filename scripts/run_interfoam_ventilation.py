@@ -17,6 +17,7 @@ import os
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lam_cli import find_lam_bin
+from lam_sim import compile_kernel, compile_pipeline
 import re
 import struct
 import subprocess
@@ -24,7 +25,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IF_DIR = os.path.join(ROOT, "lam_interfoam")
-CORPUS = os.path.join(IF_DIR, "interfoam.lam")
+CORPUS = os.path.join(IF_DIR, "interfoam.lay")
 PROBS = os.path.join(IF_DIR, "problems.json")
 SCHEDULE = (
     "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:14,"
@@ -283,20 +284,9 @@ def main():
 
     if args.force_compile or not (os.path.exists(pipe_c) and os.path.exists(pipe_m) and os.path.exists(diag_m)):
         print(f"1. Compiling {DISP_PER_STEP}-dispatch/step Laminate interFoam pipeline for {nx}x{ny}x{nz} = {n_cells:,} cells ({n_cells*10:,} floats)...")
-        subprocess.run([
-            find_lam_bin(ROOT), "pipeline",
-            "-corpus", CORPUS, "-problems", PROBS,
-            "-schedule", SCHEDULE,
-            "-resize-arrays", str(n_cells),
-            "-out", build_dir,
-        ], check=True)
-        subprocess.run([
-            find_lam_bin(ROOT), "compile",
-            "-corpus", CORPUS, "-problems", PROBS,
-            "-entry", "if6_two_phase_forces",
-            "-resize-arrays", str(n_cells),
-            "-out", diag_dir,
-        ], check=True)
+        lam_bin = find_lam_bin(ROOT)
+        compile_pipeline(lam_bin, CORPUS, SCHEDULE, n_cells, build_dir)
+        compile_kernel(lam_bin, CORPUS, "if6_two_phase_forces", diag_dir, dims=f"N={n_cells}")
 
     # 5-step C99 -O3 baseline on 1,105,920 cells inside sandbox
     c5_txt = os.path.join(build_dir, "out_c5.txt")

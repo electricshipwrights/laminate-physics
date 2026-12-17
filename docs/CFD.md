@@ -144,20 +144,21 @@ Speed on structured grids is not a free lunch—OpenFOAM pays its `lduMatrix` in
 
 ## 5. Reproducing or Inspecting Individual Solvers
 
-Every `.lam` solver has a deterministic verification suite (`problems.json`), pre-emitted Apple Metal compute shader (`generated_*.metal`), and detailed engineering writeup (`RESULTS.md`):
+Every `.lay` / `.lam` solver package has a deterministic verification suite (`problems.json`), pre-emitted Apple Metal compute shader (`generated_*.metal`), and detailed engineering writeup (`RESULTS.md`):
 
 ```bash
 # Run dual-backend (VM + IEEE C99 -O3 + static Metal shape) verification on all corpora
 # (or pass `-backend all` on macOS with a Metal GPU to also execute and cross-check live Metal shaders):
-./lam check -corpus lam_hydro/hydrostatics.lam  -problems lam_hydro/problems.json        -all -backend both
-./lam check -corpus lam_kochin/kochin.lam       -problems lam_kochin/problems.json       -all -backend both
-./lam check -corpus lam_ad/kochin_ad.lam        -problems lam_ad/problems.json           -all -backend both
-./lam check -corpus lam_urans/urans.lam         -problems lam_urans/problems.json        -all -backend both
-./lam check -corpus lam_les/les.lam             -problems lam_les/problems.json          -all -backend both
-./lam check -corpus lam_vof/vof3d.lam           -problems lam_vof/problems.json          -all -backend both
-./lam check -corpus lam_interfoam/interfoam.lam   -problems lam_interfoam/problems.json      -all -backend both
-./lam check -corpus lam_seakeeping/seakeeping.lam -problems lam_seakeeping/problems.json     -all -backend both
+./lam check -corpus lam_hydro/hydrostatics.lay  -problems lam_hydro/problems.json        -all -backend both
+./lam check -corpus lam_kochin/kochin.lay       -problems lam_kochin/problems.json       -all -backend both
+./lam check -corpus lam_ad/kochin_ad.lay        -problems lam_ad/problems.json           -all -backend both
+./lam check -corpus lam_froude/froude.lay       -problems lam_froude/problems.json       -all -backend both
+./lam check -corpus lam_urans/urans.lay         -problems lam_urans/problems.json        -all -backend both
+./lam check -corpus lam_les/les.lay             -problems lam_les/problems.json          -all -backend both
+./lam check -corpus lam_vof/vof3d.lay           -problems lam_vof/problems.json          -all -backend both
+./lam check -corpus lam_interfoam/interfoam.lay   -problems lam_interfoam/problems.json      -all -backend both
+./lam check -corpus lam_seakeeping/seakeeping.lay -problems lam_seakeeping/problems.json     -all -backend both
 
-# Inspect static sigil/compute cost + dynamic hardware ops/cell (W_dyn):
-./lam stats -corpus lam_interfoam/interfoam.lam -problems lam_interfoam/problems.json
+# Inspect static cost ledger + dynamic hardware ops/cell (W_dyn):
+./lam stats -corpus lam_interfoam/interfoam.lay -problems lam_interfoam/problems.json
 ```
