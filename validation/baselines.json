@@ -1,0 +1,117 @@
+{
+  "schema_version": 1,
+  "description": "Recorded static baseline constants from Chine VALIDATION.md & Chine#178 for public literature validation benchmarks in laminate-physics. Excludes private/proprietary boat designs and unconfirmed-redistribution external CAD files.",
+  "source_commit_note": "Recorded from Chine docs/VALIDATION.md and docs/laminate-roadmap.md (2026-12-13, main @ 8889705 / a329a75).",
+  "gates": {
+    "G2_backend_parity_rel": 1e-6,
+    "G4_grad_median_rel": 1e-5,
+    "G4_grad_max_rel": 1e-4,
+    "M1_michell_max_rel_err": 0.006,
+    "M1_catamaran_tau_vs_baseline_rel": 0.005,
+    "M1_hydro_wigley_rel": 0.002,
+    "M1_hydro_scribanti_rel": 1e-4
+  },
+  "m1_baselines": {
+    "wigley_thin_michell": {
+      "citation": "Michell (1898); Chine VALIDATION #1B (L=10m, B=0.20m, T=0.625m, nU=48, nV=14)",
+      "points": [
+        { "Fn": 0.250, "Rw_michell_N": 1.989,  "Rw_chine_kochin_N": 1.979 },
+        { "Fn": 0.267, "Rw_michell_N": 2.080,  "Rw_chine_kochin_N": 2.073 },
+        { "Fn": 0.289, "Rw_michell_N": 4.964,  "Rw_chine_kochin_N": 4.935 },
+        { "Fn": 0.316, "Rw_michell_N": 5.470,  "Rw_chine_kochin_N": 5.444 },
+        { "Fn": 0.354, "Rw_michell_N": 4.815,  "Rw_chine_kochin_N": 4.807 },
+        { "Fn": 0.408, "Rw_michell_N": 15.087, "Rw_chine_kochin_N": 15.014 }
+      ]
+    },
+    "wigley_kajitani_kochin": {
+      "citation": "Kajitani et al. (1983) / 17th ITTC; Chine VALIDATION #2 (L=2.5m, L/B=10, B/T=1.6, nU=36, nV=12)",
+      "points": [
+        { "Fn": 0.250, "Cw_ref_e3": 1.03, "Cw_chine_kochin_e3": 1.2222, "ratio_baseline": 1.1866 },
+        { "Fn": 0.267, "Cw_ref_e3": 1.12, "Cw_chine_kochin_e3": 1.1461, "ratio_baseline": 1.02333 },
+        { "Fn": 0.289, "Cw_ref_e3": 1.47, "Cw_chine_kochin_e3": 2.1681, "ratio_baseline": 1.47488 },
+        { "Fn": 0.316, "Cw_ref_e3": 1.75, "Cw_chine_kochin_e3": 2.0551, "ratio_baseline": 1.17432 },
+        { "Fn": 0.354, "Cw_ref_e3": 1.72, "Cw_chine_kochin_e3": 1.5596, "ratio_baseline": 0.906716 },
+        { "Fn": 0.408, "Cw_ref_e3": 2.69, "Cw_chine_kochin_e3": 3.3006, "ratio_baseline": 1.227 }
+      ]
+    },
+    "wigley_catamaran_tau": {
+      "citation": "Insel & Molland (1992) Model C2; Chine VALIDATION #3A (L=1.8m, L/B=10, B/T=1.6, nU=28, nV=8)",
+      "rows": [
+        { "Fn": 0.30, "s0.2": 1.343, "s0.3": 1.168, "s0.4": 0.936 },
+        { "Fn": 0.40, "s0.2": 1.414, "s0.3": 1.522, "s0.4": 1.380 },
+        { "Fn": 0.45, "s0.2": 1.628, "s0.3": 1.444, "s0.4": 1.257 },
+        { "Fn": 0.50, "s0.2": 1.569, "s0.3": 1.296, "s0.4": 1.155 },
+        { "Fn": 0.60, "s0.2": 1.289, "s0.3": 1.087, "s0.4": 1.035 }
+      ]
+    },
+    "npl4b_catamaran_tau": {
+      "citation": "Molland, Wellicome & Couser (1994) Report 71; Chine VALIDATION #35 (L=1.6m, nU=28, nV=9)",
+      "Fn0.50": {
+        "tau_efd":    { "s0.2": 1.563, "s0.3": 1.423, "s0.4": 1.285, "s0.5": 1.221 },
+        "tau_kochin": { "s0.2": 1.491, "s0.3": 1.489, "s0.4": 1.397, "s0.5": 1.273 }
+      },
+      "Fn0.80": {
+        "tau_efd":    { "s0.2": 1.265 },
+        "tau_kochin": { "s0.2": 1.237 }
+      }
+    },
+    "wigley_hydrostatics": {
+      "citation": "Wigley exact analytical hydrostatics; Chine VALIDATION #1A (L=10m, B=1.0m, T=0.625m)",
+      "V_exact_m3": 2.7777777777777777,
+      "Awp_exact_m2": 6.666666666666667,
+      "zCB_exact_m": -0.234375,
+      "BML_exact_m": 12.0,
+      "chine_BML_m": 12.0007
+    },
+    "scribanti_box_barge": {
+      "citation": "Scribanti (1904) exact wall-sided formula; Chine VALIDATION #19 (L=6m, B=2m, T=0.5m, F=0.5m, zCG=0)",
+      "V_exact_m3": 6.0,
+      "zCB_exact_m": -0.25,
+      "BMT_exact_m": 0.6666666666666666,
+      "BML_exact_m": 6.0,
+      "GM0_exact_m": 0.41666666666666663,
+      "phi_dei_deg": 26.56505117707799,
+      "gz_by_deg": {
+        "5.0":  0.03654192,
+        "10.0": 0.07414704,
+        "15.0": 0.11403871,
+        "20.0": 0.15760958,
+        "25.0": 0.20671849
+      }
+    }
+  },
+  "future_phase_gates": {
+    "M2_rankine_fs": {
+      "requires": ["C1", "C2", "C3", "C4", "C8"],
+      "wigley_kajitani_cw_rel": 0.15,
+      "athena_ct_rel": 0.02,
+      "series64_trim_deg": 0.05,
+      "npl4b_catamaran_tau_rel": 0.10,
+      "duncan_wave_amp_rel": 0.10,
+      "kelvin_wavelength_rel": 0.03
+    },
+    "V1_vof_stage3": {
+      "requires": ["C4", "C5", "C6", "C7", "C9"],
+      "poisson_residual_max": 1e-6,
+      "mass_conservation_rel": 0.001,
+      "marin_p1_peak_rel": 0.10,
+      "marin_h4_rmse_mm": 4.9,
+      "marin_h2_rmse_mm": 12.2,
+      "grid_gci_max": 0.05,
+      "adjoint_fd_rel": 0.05
+    },
+    "S1_seakeeping": {
+      "requires": ["C4", "C7", "C9"],
+      "wigley_journee_rao_rel": 0.10,
+      "wigley_journee_added_res_rel": 0.20,
+      "small_amplitude_linear_limit_rel": 0.05
+    },
+    "U1_urans_foil": {
+      "requires": ["C1", "C4", "C5", "C9"],
+      "naca_cl_rel": 0.03,
+      "naca_cd_rel": 0.15,
+      "helmbold_wing_cl_rel": 0.03,
+      "parkin_perry_wu_lift_ratio_rel": 0.10
+    }
+  }
+}
