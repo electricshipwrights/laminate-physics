@@ -132,3 +132,20 @@ kernel def kochinMeshRw[P, W, M](
   val prepped = quadsWithMeta.map { qm => panelPrep(qm.quad, qm.meta, glCtx) }
   computeWaveResistance(prepped, wakeSegs, waveParams, sigmaWeights)
 }
+
+// End-to-end `@grad` curved-quad + explicit `PanelCoeffs5` wave-drag kernel (matches Chine's
+// `KochinReverseAdjointCache` `(gradVertices, gradPanelCoeffs, gradWakes, gradTransom)` in one command buffer).
+@grad
+kernel def kochinCoeffsRw[P, W, M](
+  quads:        Buf[Quad[Vec3[F64]], P],
+  coeffs:       Buf[PanelCoeffs5[F64], P],
+  glCtx:        GlQuadCtx,
+  wakeSegs:     Buf[KochinWakeSeg, W],
+  waveParams:   (Vec3[F64], WaveSymCfg),
+  sigmaWeights: Buf[Complex[F64], M],
+): F64 = {
+  val prepped = quads.zip(coeffs).map { (q, c) =>
+    KochinBodyPanel(c, quadGauss9(q, glCtx.grid, glCtx.surfaceZ))
+  }.toBuf
+  computeWaveResistance(prepped, wakeSegs, waveParams, sigmaWeights)
+}

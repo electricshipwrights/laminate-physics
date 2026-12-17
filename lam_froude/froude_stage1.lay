@@ -1,0 +1,305 @@
+// Chine Stage 1 (`froude_blended`) 4-image GPU `Buf2D` primal & 2-tangent `Dual2` matrix assembly.
+// Uses `F64` (Metal `df64`) world-space `P - C^img` subtraction for 48-bit thin-foil accuracy,
+// `42.25 * diag^2` far-field monopole/dipole shortcut, and `@grad` shared-tape derivatives (`0` hand-written AD).
+package hydro.froude_stage1
+
+import stdlib.core.*
+import stdlib.vec.*
+import stdlib.panels.*
+
+case class PanelSurf(
+  cent:     Vec3[F32],
+  norm:     Vec3[F32],
+  areaDiag: Complex[F32],
+)
+
+case class PanelGeom(
+  quad: Quad[Vec3[F32]],
+  surf: PanelSurf,
+)
+
+case class WakeStrip(
+  quad:  Quad[Vec3[F32]],
+  chord: F32,
+)
+
+case class ImageFlags64(
+  ySym:     Bool,
+  hasZ:     Bool,
+  twoSurfZ: F64,
+)
+
+case class SingleImageCfg64(
+  isY:      Bool,
+  isZ:      Bool,
+  twoSurfZ: F64,
+)
+
+case class BodyRowQuery(
+  pt:     Vec3[F64],
+  selfId: I32,
+)
+
+case class BodyPanel4Img(
+  panelId:  I32,
+  cent:     Vec3[F64],
+  qRel:     Quad[Vec3[F32]],
+  norm:     Vec3[F32],
+  areaDiag: Complex[F32],
+  imgW:     F32,
+)
+
+case class WakeCol4Img(
+  wMid:  Vec3[F64],
+  qRel:  Quad[Vec3[F32]],
+  chord: F32,
+  imgW:  F32,
+)
+
+case class BodyRowQueryD2(
+  pt:     Vec3[F64],
+  d0:     Vec3[F32],
+  d1:     Vec3[F32],
+  selfId: I32,
+)
+
+case class BodyPanel4ImgD2(
+  panelId:  I32,
+  cent:     Vec3[F64],
+  centD0:   Vec3[F32],
+  centD1:   Vec3[F32],
+  qRel:     Dual2[Quad[Vec3[F32]]],
+  norm:     Dual2[Vec3[F32]],
+  areaDiag: Dual2[Complex[F32]],
+  imgW:     Dual2[F32],
+)
+
+case class WakeRowQueryD2(
+  pt: Vec3[F64],
+  d0: Vec3[F32],
+  d1: Vec3[F32],
+)
+
+case class WakeCol4ImgD2(
+  wMid:   Vec3[F64],
+  wMidD0: Vec3[F32],
+  wMidD1: Vec3[F32],
+  qRel:   Dual2[Quad[Vec3[F32]]],
+  chord:  Dual2[F32],
+  imgW:   Dual2[F32],
+)
+
+@grad
+def farfield1Img(
+  d:    Vec3[F32],
+  norm: Vec3[F32],
+  area: F32,
+): Complex[F32] = {
+  farfield1ImgEval(d, norm, area)
+}
+
+@grad
+def quad1Img(
+  pt:     Vec3[F32],
+  geom:   PanelGeom,
+  active: Bool,
+): Complex[F32] = {
+  quadSdGeom(pt, geom, active)
+}
+
+@grad
+def wake1Img(
+  pt:    Vec3[F32],
+  strip: WakeStrip,
+): F32 = {
+  wake1ImgEval(pt, strip)
+}
+
+def bodyOneImgPrimal(
+  row:      BodyRowQuery,
+  pan:      BodyPanel4Img,
+  twoSurfZ: F64,
+  isSelf:   Bool,
+  isY:      Bool,
+  isZ:      Bool,
+): Complex[F32] = {
+  val d = diffImgF64(row.pt, pan.cent, twoSurfZ, isY, isZ)
+  val diag = pan.areaDiag.im.max(1e-12)
+  val cut2 = 42.25 * diag * diag
+  val r2 = d.normSq
+  val normImg = reflectVec3Img(pan.norm, isY, isZ)
+  if (!isSelf && r2 >= cut2) {
+    farfield1Img(d, normImg, pan.areaDiag.re)
+  } else {
+    val qRelImg = reflectQuadImg(pan.qRel, isY, isZ)
+    val z3 = Vec3(0.0, 0.0, 0.0)
+    val geom = PanelGeom(qRelImg, PanelSurf(z3, normImg, Complex(pan.areaDiag.re, diag)))
+    quad1Img(d, geom, !isSelf)
+  }
+}
+
+def wakeOneImgPrimal(
+  pt:       Vec3[F64],
+  wk:       WakeCol4Img,
+  twoSurfZ: F64,
+  isY:      Bool,
+  isZ:      Bool,
+): F32 = {
+  val d = diffImgF64(pt, wk.wMid, twoSurfZ, isY, isZ)
+  val qRelImg = reflectQuadImg(wk.qRel, isY, isZ)
+  wake1Img(d, WakeStrip(qRelImg, wk.chord))
+}
+
+def bodyOneImgDual3(
+  row:      BodyRowQueryD2,
+  pan:      BodyPanel4ImgD2,
+  twoSurfZ: F64,
+  isSelf:   Bool,
+  isY:      Bool,
+  isZ:      Bool,
+): (Dual2[F32], Dual2[F32]) = {
+  val d = diffImgF64(row.pt, pan.cent, twoSurfZ, isY, isZ)
+  val diagRaw = pan.areaDiag.v.im
+  val diag = diagRaw.max(1e-12)
+  val cut2 = 42.25 * diag * diag
+  val r2 = d.normSq
+  val normImg = reflectVec3Img(pan.norm.v, isY, isZ)
+  val dd0 = diffImgTangent(row.d0, pan.centD0, isY, isZ)
+  val dd1 = diffImgTangent(row.d1, pan.centD1, isY, isZ)
+  val dn0 = reflectVec3Img(pan.norm.d0, isY, isZ)
+  val dn1 = reflectVec3Img(pan.norm.d1, isY, isZ)
+  if (!isSelf && r2 >= cut2) {
+    val (bc, tape) = farfield1Img.fwd(d, normImg, pan.areaDiag.v.re)
+    val gb = farfield1Img.bwd(tape, Complex(1.0, 0.0))
+    val gc = farfield1Img.bwd(tape, Complex(0.0, 1.0))
+    val db0 = gb.d.dot(dd0) + gb.norm.dot(dn0) + gb.area * pan.areaDiag.d0.re
+    val dc0 = gc.d.dot(dd0) + gc.norm.dot(dn0) + gc.area * pan.areaDiag.d0.re
+    val db1 = gb.d.dot(dd1) + gb.norm.dot(dn1) + gb.area * pan.areaDiag.d1.re
+    val dc1 = gc.d.dot(dd1) + gc.norm.dot(dn1) + gc.area * pan.areaDiag.d1.re
+    (Dual2(bc.re, db0, db1), Dual2(bc.im, dc0, dc1))
+  } else {
+    val qRelImg = reflectQuadImg(pan.qRel.v, isY, isZ)
+    val z3 = Vec3(0.0, 0.0, 0.0)
+    val geom = PanelGeom(qRelImg, PanelSurf(z3, normImg, Complex(pan.areaDiag.v.re, diag)))
+    val (bc, tape) = quad1Img.fwd(d, geom, !isSelf)
+    val gb = quad1Img.bwd(tape, Complex(1.0, 0.0))
+    val gc = quad1Img.bwd(tape, Complex(0.0, 1.0))
+    val diagD0 = select(diagRaw > 1e-12, pan.areaDiag.d0.im, 0.0)
+    val diagD1 = select(diagRaw > 1e-12, pan.areaDiag.d1.im, 0.0)
+    val gD0 = PanelGeom(reflectQuadImg(pan.qRel.d0, isY, isZ), PanelSurf(z3, dn0, Complex(pan.areaDiag.d0.re, diagD0)))
+    val gD1 = PanelGeom(reflectQuadImg(pan.qRel.d1, isY, isZ), PanelSurf(z3, dn1, Complex(pan.areaDiag.d1.re, diagD1)))
+    (
+      Dual2(bc.re, gb.dot(dd0, gD0).toF32, gb.dot(dd1, gD1).toF32),
+      Dual2(bc.im, gc.dot(dd0, gD0).toF32, gc.dot(dd1, gD1).toF32),
+    )
+  }
+}
+
+def wakeOneImgDual3(
+  row:      WakeRowQueryD2,
+  wk:       WakeCol4ImgD2,
+  twoSurfZ: F64,
+  isY:      Bool,
+  isZ:      Bool,
+): Dual2[F32] = {
+  val d = diffImgF64(row.pt, wk.wMid, twoSurfZ, isY, isZ)
+  val strip = WakeStrip(reflectQuadImg(wk.qRel.v, isY, isZ), wk.chord.v)
+  val (cw, tape) = wake1Img.fwd(d, strip)
+  val g = wake1Img.bwd(tape, 1.0)
+  val dd0 = diffImgTangent(row.d0, wk.wMidD0, isY, isZ)
+  val dd1 = diffImgTangent(row.d1, wk.wMidD1, isY, isZ)
+  val sD0 = WakeStrip(reflectQuadImg(wk.qRel.d0, isY, isZ), wk.chord.d0)
+  val sD1 = WakeStrip(reflectQuadImg(wk.qRel.d1, isY, isZ), wk.chord.d1)
+  Dual2(cw, g.dot(dd0, sD0).toF32, g.dot(dd1, sD1).toF32)
+}
+
+def addDual2Pair(a: (Dual2[F32], Dual2[F32]), b: (Dual2[F32], Dual2[F32])): (Dual2[F32], Dual2[F32]) = {
+  (a._1 + b._1, a._2 + b._2)
+}
+
+def scaleDual2Pair(a: (Dual2[F32], Dual2[F32]), w: Dual2[F32]): (Dual2[F32], Dual2[F32]) = {
+  (a._1.mulScalar(w), a._2.mulScalar(w))
+}
+
+kernel def bodyPrimal4Img[M, N](
+  pts:    Buf[BodyRowQuery, M],
+  panels: Buf[BodyPanel4Img, N],
+  flags:  ImageFlags64,
+): Buf2D[Complex[F32], M, N] = {
+  val zc = Complex(0.0, 0.0)
+  pts.tabulate2d(panels) { (row, pan) =>
+    val isSelf = row.selfId == pan.panelId
+    val p0 = bodyOneImgPrimal(row, pan, flags.twoSurfZ, isSelf, false, false)
+    val p1 = if (flags.ySym) {
+      bodyOneImgPrimal(row, pan, flags.twoSurfZ, false, true, false)
+    } else {
+      zc
+    }
+    val zHalf = if (flags.hasZ) {
+      val p2 = bodyOneImgPrimal(row, pan, flags.twoSurfZ, false, false, true)
+      val p3 = if (flags.ySym) {
+        bodyOneImgPrimal(row, pan, flags.twoSurfZ, false, true, true)
+      } else {
+        zc
+      }
+      (p2 + p3).scale(pan.imgW)
+    } else {
+      zc
+    }
+    p0 + p1 + zHalf
+  }
+}
+
+kernel def wakePrimal4Img[M, W](
+  pts:   Buf[Vec3[F64], M],
+  wakes: Buf[WakeCol4Img, W],
+  flags: ImageFlags64,
+): Buf2D[F32, M, W] = {
+  pts.tabulate2d(wakes) { (pt, wk) =>
+    val p0 = wakeOneImgPrimal(pt, wk, flags.twoSurfZ, false, false)
+    val p1 = if (flags.ySym) {
+      wakeOneImgPrimal(pt, wk, flags.twoSurfZ, true, false)
+    } else {
+      0.0
+    }
+    val zHalf = if (flags.hasZ) {
+      val p2 = wakeOneImgPrimal(pt, wk, flags.twoSurfZ, false, true)
+      val p3 = if (flags.ySym) {
+        wakeOneImgPrimal(pt, wk, flags.twoSurfZ, true, true)
+      } else {
+        0.0
+      }
+      (p2 + p3) * wk.imgW
+    } else {
+      0.0
+    }
+    p0 + p1 + zHalf
+  }
+}
+
+kernel def bodyDual3Img[M, N](
+  pts:    Buf[BodyRowQueryD2, M],
+  panels: Buf[BodyPanel4ImgD2, N],
+  imgCfg: SingleImageCfg64,
+): Buf2D[(Dual2[F32], Dual2[F32]), M, N] = {
+  val oneD = Dual2(1.0, 0.0, 0.0)
+  pts.tabulate2d(panels) { (row, pan) =>
+    val isSelf = (!imgCfg.isY) && (!imgCfg.isZ) && (row.selfId == pan.panelId)
+    val bc = bodyOneImgDual3(row, pan, imgCfg.twoSurfZ, isSelf, imgCfg.isY, imgCfg.isZ)
+    val wScale = select(imgCfg.isZ, pan.imgW, oneD)
+    scaleDual2Pair(bc, wScale)
+  }
+}
+
+kernel def wakeDual3Img[M, W](
+  pts:    Buf[WakeRowQueryD2, M],
+  wakes:  Buf[WakeCol4ImgD2, W],
+  imgCfg: SingleImageCfg64,
+): Buf2D[Dual2[F32], M, W] = {
+  val oneD = Dual2(1.0, 0.0, 0.0)
+  pts.tabulate2d(wakes) { (row, wk) =>
+    val cw = wakeOneImgDual3(row, wk, imgCfg.twoSurfZ, imgCfg.isY, imgCfg.isZ)
+    val wScale = select(imgCfg.isZ, wk.imgW, oneD)
+    cw.mulScalar(wScale)
+  }
+}
