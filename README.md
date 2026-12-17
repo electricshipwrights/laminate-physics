@@ -3,6 +3,7 @@
 A corpus of ten progressive 3D marine hydrodynamics, boundary-element, reverse-mode AD shape-optimization, Lattice–Boltzmann URANS & Large-Eddy Simulation (LES), two-phase Volume-of-Fluid (`interFoam`), and coupled 6-DOF vessel-in-waves seakeeping simulations written in **[Laminate v2 (`electricshipwrights/laminate`)](https://github.com/electricshipwrights/laminate)** — a typed functional GPU array & stencil language (`.lam` per-thread algebra + `.lay` multi-dispatch buffer/view stages, split-precision `F32`/`F64` Metal `df64`, in-memory `@grad` reverse-mode AD + `solves` IFT, and `lam compile -target swift` Swift 6 bindings).
 
 - **Plain-English Guide, Speed & Physics-Quality Scorecard:** **[`docs/CFD.md`](docs/CFD.md)**
+- **Literature & Analytic Hydrodynamic Validation Suite (M1):** **[`validation/README.md`](validation/README.md)** *(run via `python3 scripts/run_validation.py`)*
 - **Interactive GPU Showcase (WebGL 3D MARIN Dam-Break + Wake/VOF/URANS Visualizations):** **[`docs/index.html`](docs/index.html)** *(rebuilt via `python3 scripts/build_gh_pages.py`)*
 - **Language & Compiler Toolchain (`lam`):** **[`electricshipwrights/laminate`](https://github.com/electricshipwrights/laminate)**
 
@@ -69,6 +70,9 @@ python3 scripts/check_all.py --backend all
 
 # Exhaustive G4 central-FD gradient & VJP parity + Swift 6 Metal bindings compilation
 python3 scripts/check_all.py --backend c --grad --target-swift
+
+# Literature & closed-form analytic validation suite (Michell, Kajitani, Wigley/NPL 4b catamarans, Scribanti, AD)
+python3 scripts/run_validation.py
 ```
 
 ### 3. Profile Cost Ledgers & Compile Swift 6 / Apple Metal Bindings
