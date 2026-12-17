@@ -149,3 +149,24 @@ kernel def kochinCoeffsRw[P, W, M](
   }.toBuf
   computeWaveResistance(prepped, wakeSegs, waveParams, sigmaWeights)
 }
+
+case class GlQuadCtxF32(
+  grid:     Arr[GaussPt[F32], 9],
+  surfaceZ: F32,
+)
+
+// Native F32-inner `@grad` variant for Stage-1 interactive / optimization speed on Apple Silicon Metal.
+@grad
+kernel def kochinCoeffsRwF32[P, W, M](
+  quads:        Buf[Quad[Vec3[F32]], P],
+  coeffs:       Buf[PanelCoeffs5[F32], P],
+  glCtx:        GlQuadCtxF32,
+  wakeSegs:     Buf[KochinWakeSegF32, W],
+  waveParams:   (Vec3[F32], WaveSymCfgF32),
+  sigmaWeights: Buf[Complex[F32], M],
+): F32 = {
+  val prepped = quads.zip(coeffs).map { (q, c) =>
+    KochinBodyPanelF32(c, quadGauss9(q, glCtx.grid, glCtx.surfaceZ))
+  }.toBuf
+  computeWaveResistanceF32(prepped, wakeSegs, waveParams, sigmaWeights)
+}
