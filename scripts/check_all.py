@@ -26,6 +26,7 @@ CORPORA = [
     ("lam_kochin", "kochin.lay", "problems.json", True, True),
     ("lam_ad", "kochin_ad.lay", "problems.json", True, True),
     ("lam_froude", "froude.lay", "problems.json", True, True),
+    ("lam_froude", "froude_stage1.lay", "problems_stage1.json", False, True),
     ("lam_urans", "urans.lay", "problems.json", False, False),
     ("lam_les", "les.lay", "problems.json", False, False),
     ("lam_vof", "vof3d.lay", "problems.json", False, False),

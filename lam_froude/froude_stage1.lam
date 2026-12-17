@@ -1,0 +1,95 @@
+// 4-Image Froude-Blended Stage 1 BEM Matrix Assembly Plies (.lam).
+// Companion to froude_stage1.lay (`package hydro.froude_stage1`).
+package hydro.froude_stage1
+
+import stdlib.core.*
+import stdlib.vec.*
+import stdlib.panels.*
+
+case class Dual2(v, d0, d1) {
+  def +(o) = Dual2(v + o.v, d0 + o.d0, d1 + o.d1)
+  def mulScalar(w) = Dual2(v * w.v, w.v * d0 + w.d0 * v, w.v * d1 + w.d1 * v)
+}
+
+case class PanelSurf(cent, norm, areaDiag) {
+  def area = areaDiag.re
+  def diag = areaDiag.im
+}
+
+case class PanelGeom(quad, surf) {
+  def toTuple = (quad, (surf.cent, (surf.norm, (surf.areaDiag.re, surf.areaDiag.im))))
+}
+
+case class WakeStrip(quad, chord)
+
+def reflectVec3Img(v, isY, isZ) = {
+  Vec3(v.x, select(isY, -v.y, v.y), select(isZ, -v.z, v.z))
+}
+
+def reflectQuadImg(q, isY, isZ) = {
+  val qz = select(isZ, q.reflectZ(0.0), q)
+  select(isY, qz.reflectY, qz)
+}
+
+def diffImgF64(pt, cent, twoSurfZ, isY, isZ) = {
+  val dx = (pt.x - cent.x).toF32
+  val dy = select(isY, pt.y + cent.y, pt.y - cent.y).toF32
+  val cz = select(isZ, twoSurfZ - cent.z, cent.z)
+  val dz = (pt.z - cz).toF32
+  Vec3(dx, dy, dz)
+}
+
+def diffImgTangent(ptD, centD, isY, isZ) = {
+  Vec3(
+    ptD.x - centD.x,
+    select(isY, ptD.y + centD.y, ptD.y - centD.y),
+    select(isZ, ptD.z + centD.z, ptD.z - centD.z),
+  )
+}
+
+def farfield1ImgEval(d, norm, area) = {
+  val inv4pi = 0.07957747154594767
+  val r2 = d.normSq
+  val rSafe = (r2 + 1e-24).sqrt
+  val a4pi = inv4pi * area
+  val bOut = -a4pi / rSafe
+  val cOut = a4pi * d.dot(norm) / (rSafe * r2 + 1e-24)
+  Complex(bOut, cOut)
+}
+
+def quadSdGeom(pt, geom, active) = quadSd(pt, geom.toTuple, active)
+
+def wake1ImgEval(pt, strip) = {
+  val q = strip.quad
+  val cExact = triC(pt, q.p0, q.p1, q.p2) + triC(pt, q.p0, q.p2, q.p3)
+
+  val isRef = (q.p1.x - q.p0.x).abs < (q.p3.x - q.p0.x).abs
+  val teA = q.p0
+  val teB = select(isRef, q.p1, q.p3)
+  val sgn = select(isRef, -1.0, 1.0)
+
+  val teMid = (teA + teB) * 0.5
+  val dMid = pt - teMid
+  val dist = (dMid.normSq + 1e-24).sqrt
+  val dx = dMid.x
+  val axFactor = (dx / dist + 1.0) * 0.5
+
+  val teDy = teB.y - teA.y
+  val teDz = teB.z - teA.z
+  val stripDs = (teDy.sq + teDz.sq + 1e-24).sqrt
+  val cRef = select(strip.chord > 0.0, strip.chord, stripDs).max(0.01)
+
+  val r1y = pt.y - teA.y
+  val r1z = pt.z - teA.z
+  val r2y = pt.y - teB.y
+  val r2z = pt.z - teB.z
+  val crossX = r1y * r2z - r1z * r2y
+  val rCore = cRef * 0.10
+  val dotYZ = r1y * r2y + r1z * r2z + rCore.sq
+  val nz = crossX.sq + dotYZ.sq > 1e-26
+  val ang = select(nz, atan2Of(crossX, dotYZ), 0.0)
+  val cReg = sgn * Inv2Pi * ang * axFactor
+
+  val wDn = ((dx / cRef - 0.8) / 1.8).smooth5
+  lerp(cExact, cReg, wDn)
+}

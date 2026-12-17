@@ -138,6 +138,33 @@ def triEdgeContrib(pt, pM, pP, rM, rP, nTri) = {
   select(validEdge, term, 0.0)
 }
 
+// Cancellation-free unit-sphere Van Oosterom-Strackee solid angle for triangle (a, b, c).
+// Grouping the most-antipodal unit-vector pair (p, q) as s = p + q computes
+// den = s . (0.5*s + r) = 1 + p.q + p.r + q.r without catastrophic F32 cancellation
+// when a field point lies sub-millimeters from an opposite thin-foil surface.
+def triSolidAngle(ua, ub, uc, ra, rb, rc, active) = {
+  val ha = ua / ra
+  val hb = ub / rb
+  val hc = uc / rc
+  val det = ha.dot(hb.cross(hc))
+  val dAB = ha.dot(hb)
+  val dBC = hb.dot(hc)
+  val dCA = hc.dot(ha)
+  val pickAB = dAB < dBC
+  val p1 = select(pickAB, ha, hb)
+  val q1 = select(pickAB, hb, hc)
+  val r1 = select(pickAB, hc, ha)
+  val min1 = select(pickAB, dAB, dBC)
+  val pick1 = min1 < dCA
+  val p = select(pick1, p1, hc)
+  val q = select(pick1, q1, ha)
+  val r = select(pick1, r1, hb)
+  val s = p + q
+  val den = s.dot(s * 0.5 + r)
+  val nonZero = active && (det.sq + den.sq > 1e-26)
+  select(nonZero, 2.0 * atan2Of(det, den), 0.0)
+}
+
 def triSd(pt, a, b, c, active) = {
   val nRaw = (b - a).cross(c - a)
   val area2Sq = nRaw.normSq
@@ -151,13 +178,7 @@ def triSd(pt, a, b, c, active) = {
   val rb = (ub.normSq + 1e-24).sqrt
   val rc = (uc.normSq + 1e-24).sqrt
 
-  val dAB = ua.dot(ub)
-  val dBC = ub.dot(uc)
-  val dCA = uc.dot(ua)
-  val det = ua.dot(ub.cross(uc))
-  val den = ra * rb * rc + dAB * rc + dBC * ra + dCA * rb
-  val nonZero = active && (det.sq + den.sq > 1e-26)
-  val omega = select(nonZero, 2.0 * atan2Of(det, den), 0.0)
+  val omega = triSolidAngle(ua, ub, uc, ra, rb, rc, active)
   val z = select(active, ua.dot(nTri), 0.0)
 
   val edgeSum = (
@@ -180,10 +201,8 @@ def triC(pt, a, b, c) = {
   val ra = (ua.normSq + 1e-24).sqrt
   val rb = (ub.normSq + 1e-24).sqrt
   val rc = (uc.normSq + 1e-24).sqrt
-  val det = ua.dot(ub.cross(uc))
-  val den = ra * rb * rc + ua.dot(ub) * rc + ub.dot(uc) * ra + uc.dot(ua) * rb
-  val nonZero = validTri && (det.sq + den.sq > 1e-26)
-  select(nonZero, (2.0 * Inv4Pi) * atan2Of(det, den), 0.0)
+  val omega = triSolidAngle(ua, ub, uc, ra, rb, rc, validTri)
+  select(validTri, Inv4Pi * omega, 0.0)
 }
 
 def quadSd(pt, geom, active) = {
