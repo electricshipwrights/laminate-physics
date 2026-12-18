@@ -213,11 +213,11 @@ def parse_c_abi(out_dir: str) -> KernelABI:
     # Extract dim expressions from bench_c.c calloc lines for buffer inputs/outputs
     for idx, inp in enumerate(inputs):
         if inp.is_buf:
-            cm = re.search(rf"_in_{idx}\s*=\s*\([^)]+\)calloc\(\(size_t\)\(([^)]+)\),\s*sizeof\(", bc_text)
+            cm = re.search(rf"_in_{idx}\s*=\s*\([^)]+\)calloc\(\(size_t\)\((.+?)\),\s*sizeof\(", bc_text)
             if cm:
                 inp.dim_expr = cm.group(1)
     for idx, outp in enumerate(outputs):
-        cm = re.search(rf"_out_{idx}\s*=\s*\([^)]+\)calloc\(\(size_t\)\(([^)]+)\),\s*sizeof\(", bc_text)
+        cm = re.search(rf"_out_{idx}\s*=\s*\([^)]+\)calloc\(\(size_t\)\((.+?)\),\s*sizeof\(", bc_text)
         if cm:
             outp.is_buf = True
             outp.dim_expr = cm.group(1)
@@ -275,7 +275,7 @@ def parse_metal_abi(out_dir: str) -> tuple[KernelABI, str]:
 
     for idx, inp in enumerate(inputs):
         if inp.is_buf:
-            bm = re.search(rf"_in_{idx}\s*=\s*\[dev newBufferWithLength:\(NSUInteger\)\(([^)]+)\)\s*\*\s*(\d+)u", main_src)
+            bm = re.search(rf"_in_{idx}\s*=\s*\[dev newBufferWithLength:\(NSUInteger\)\((.+?)\)\s*\*\s*(\d+)u", main_src)
             if bm:
                 inp.dim_expr = bm.group(1)
                 inp.elem_bytes = int(bm.group(2))
@@ -283,7 +283,7 @@ def parse_metal_abi(out_dir: str) -> tuple[KernelABI, str]:
                     inp.c_type = "uint64_t" if inp.elem_bytes == 8 else "float"
     for idx, outp in enumerate(outputs):
         if outp.is_buf:
-            bm = re.search(rf"_out_{idx}\s*=\s*\[dev newBufferWithLength:\(NSUInteger\)\(([^)]+)\)\s*\*\s*(\d+)u", main_src)
+            bm = re.search(rf"_out_{idx}\s*=\s*\[dev newBufferWithLength:\(NSUInteger\)\((.+?)\)\s*\*\s*(\d+)u", main_src)
             if bm:
                 outp.dim_expr = bm.group(1)
                 outp.elem_bytes = int(bm.group(2))

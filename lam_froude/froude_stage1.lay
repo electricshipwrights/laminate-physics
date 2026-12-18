@@ -41,6 +41,23 @@ case class ImageFlags64(
   twoSurfZ: F64,
 )
 
+// Host-Side Near-Pair Contract (`pairs: Buf[NearPairIdx, K]`):
+// `*Far4Img` and `*NearPairs` partition each enabled `(row, col, img)` interaction at the exact
+// GPU `F32` cutoff `cut2 = 42.25 * diag^2` (`6.5^2 * max(areaDiag.im, 1e-12)^2`) using `diffImgF64`:
+//   - `*Far4Img` evaluates `!isSelf && r2 >= cut2` and outputs `0` otherwise.
+//   - `*NearPairs` evaluates `isSelf || r2 < cut2` and outputs `0` otherwise (and already multiplies
+//     `img in {2, 3}` by `pan.imgW`).
+// Because `*NearPairs` only iterates over `pairs` and does NOT take `ImageFlags64`, the host
+// builder MUST uphold all four invariants (violations silently produce a wrong matrix):
+//   1. Complete: every `(row, col, img)` with `isSelf || r2 < 42.25 * diag^2` for enabled images
+//      MUST be included. Because `*NearPairs` re-checks `isSelf || r2 < cut2` in GPU `F32`, the
+//      host may safely use a slightly conservative outer margin (e.g. `r2_f64 <= 42.5 * diag^2`)
+//      to prevent F64/F32 boundary drops without double-counting, but MUST NEVER drop a near pair.
+//   2. No duplicates: each `(row, col, img)` MUST appear at most once in `pairs`.
+//   3. Enabled images only: `img == 0` always; `img == 1` only if `flags.ySym`; `img == 2` only
+//      if `flags.hasZ`; `img == 3` only if `flags.ySym && flags.hasZ`. Never pass `img < 0` or `> 3`.
+//   4. Consistent bounds & `twoSurfZ`: `0 <= row < M`, `0 <= col < N`, same `flags.twoSurfZ` as
+//      `*Far4Img`; host accumulates `mat[p.row, p.col] += nearOut[k]` (weight `1.0`).
 case class NearPairIdx(
   row: I32,
   col: I32,
@@ -238,6 +255,8 @@ def wakeOneImgDual3(
   wake1ImgDual2(d, qImg, wk.chord)
 }
 
+// Dense far-field primal body assembly (`!isSelf && r2 >= 42.25*diag^2`); pair with `bodyPrimalNearPairs`
+// using a host pair list satisfying the `NearPairIdx` invariants.
 kernel def bodyPrimalFar4Img[M, N](
   pts:    Buf[BodyRowQuery, M],
   panels: Buf[BodyPanel4Img, N],
@@ -267,6 +286,8 @@ kernel def bodyPrimalFar4Img[M, N](
   }
 }
 
+// Compact near-field exact Katz-Plotkin primal pairs. See `NearPairIdx` for mandatory host
+// pair-list invariants (complete, no duplicates, enabled images only, matching `42.25*diag^2` cutoff).
 kernel def bodyPrimalNearPairs[M, N, K](
   pts:      Buf[BodyRowQuery, M],
   panels:   Buf[BodyPanel4Img, N],
@@ -278,6 +299,8 @@ kernel def bodyPrimalNearPairs[M, N, K](
   }
 }
 
+// Dense far-field Dual2 body assembly (`!isSelf && r2 >= 42.25*diag^2`); pair with `bodyDual3NearPairs`
+// using a host pair list satisfying the `NearPairIdx` invariants.
 kernel def bodyDual3Far4Img[M, N](
   pts:    Buf[BodyRowQueryD2, M],
   panels: Buf[BodyPanel4ImgD2, N],
@@ -308,6 +331,8 @@ kernel def bodyDual3Far4Img[M, N](
   }
 }
 
+// Compact near-field exact Katz-Plotkin Dual2 pairs. See `NearPairIdx` for mandatory host
+// pair-list invariants (complete, no duplicates, enabled images only, matching `42.25*diag^2` cutoff).
 kernel def bodyDual3NearPairs[M, N, K](
   pts:      Buf[BodyRowQueryD2, M],
   panels:   Buf[BodyPanel4ImgD2, N],
