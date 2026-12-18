@@ -71,6 +71,37 @@ def _solve_quadratic_prefilter_1d(v: np.ndarray, even_low: bool = False) -> np.n
     return out
 
 
+def _pad_linear_1d(v: np.ndarray, even_low: bool = False) -> np.ndarray:
+    n = int(v.shape[0])
+    out = np.empty(n + 2, dtype=np.float64)
+    if n == 1:
+        out[:] = v[0]
+        return out
+    out[1 : n + 1] = v
+    out[0] = v[1] if even_low else (2.0 * v[0] - v[1])
+    out[n + 1] = 2.0 * v[n - 1] - v[n - 2]
+    return out
+
+
+def pad_3d_quadratic_linear(values: np.ndarray, sym_axis: int = 1) -> np.ndarray:
+    """Variation-diminishing C1 quadratic B-spline padding (`coeffs = values`, exact mirror ghost on sym_axis, linear ghosts on outer faces)."""
+    nx, ny, nz = values.shape
+    px, py, pz = nx + 2, ny + 2, nz + 2
+    buf_z = np.empty((nx, ny, pz), dtype=np.float64)
+    for ix in range(nx):
+        for iy in range(ny):
+            buf_z[ix, iy, :] = _pad_linear_1d(values[ix, iy, :], even_low=(sym_axis == 2))
+    buf_yz = np.empty((nx, py, pz), dtype=np.float64)
+    for ix in range(nx):
+        for iz in range(pz):
+            buf_yz[ix, :, iz] = _pad_linear_1d(buf_z[ix, :, iz], even_low=(sym_axis == 1))
+    coeffs = np.empty((px, py, pz), dtype=np.float64)
+    for iy in range(py):
+        for iz in range(pz):
+            coeffs[:, iy, iz] = _pad_linear_1d(buf_yz[:, iy, iz], even_low=(sym_axis == 0))
+    return coeffs
+
+
 def prefilter_3d_quadratic(values: np.ndarray, sym_axis: int = 1) -> np.ndarray:
     """Prefilters a `(nx, ny, nz)` nodal SDF array into `(nx+2, ny+2, nz+2)` C1 quadratic B-spline coeffs."""
     nx, ny, nz = values.shape
@@ -115,7 +146,7 @@ def analytic_wigley_phi_body(xb, yb, zb, L_h, B_h, T_h, F_h, chine):
     return math.sqrt(out_sq) + in_neg
 
 
-def bake_analytic_hull_brick(L_h, B_h, T_h, F_h, chine, spacing=0.025, padding=0.14):
+def bake_analytic_hull_brick(L_h, B_h, T_h, F_h, chine, spacing=0.025, padding=0.14, prefilter=False):
     """Bakes a starboard C1 quadratic B-spline SDF brick for the Wigley/chine hull."""
     hx = hy = hz = float(spacing)
     x_min = -0.5 * L_h - padding
@@ -138,7 +169,7 @@ def bake_analytic_hull_brick(L_h, B_h, T_h, F_h, chine, spacing=0.025, padding=0
                 zb = z_min + iz * hz
                 vals[ix, iy, iz] = analytic_wigley_phi_body(xb, yb, zb, L_h, B_h, T_h, F_h, chine)
 
-    coeffs = prefilter_3d_quadratic(vals, sym_axis=1)
+    coeffs = prefilter_3d_quadratic(vals, sym_axis=1) if prefilter else pad_3d_quadratic_linear(vals, sym_axis=1)
     return {
         "dims": (nx, ny, nz),
         "origin": (x_min, y_min, z_min),
