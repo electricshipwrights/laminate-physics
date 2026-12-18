@@ -1,0 +1,175 @@
+// Pure Laminate GPU Sphere-Tracing / 3D Cut-Cell & Cutaway Visualizer helpers (.lam)
+// for packed multi-brick C1 quadratic B-spline CSG SDF crafts.
+package geom.sdf_raymarch
+
+import stdlib.core.*
+import stdlib.vec.*
+import stdlib.sdf_brick.*
+
+def v3Norm(v) = {
+  val l2 = v.normSq
+  val inv = select(l2 > 1e-24, 1.0 / select(l2 > 1e-24, l2, 1.0).sqrt, 0.0)
+  v * inv
+}
+
+// Ray-AABB slab intersection: returns Complex(tNear, tFar); misses when tFar < tNear.
+def rayBoxHit(ro, rd, bMin, bMax) = {
+  val invX = 1.0 / select(rd.x.abs > 1e-9, rd.x, 1e-9)
+  val invY = 1.0 / select(rd.y.abs > 1e-9, rd.y, 1e-9)
+  val invZ = 1.0 / select(rd.z.abs > 1e-9, rd.z, 1e-9)
+
+  val tx0 = (bMin.x - ro.x) * invX
+  val tx1 = (bMax.x - ro.x) * invX
+  val ty0 = (bMin.y - ro.y) * invY
+  val ty1 = (bMax.y - ro.y) * invY
+  val tz0 = (bMin.z - ro.z) * invZ
+  val tz1 = (bMax.z - ro.z) * invZ
+
+  val tMin = tx0.min(tx1).max(ty0.min(ty1)).max(tz0.min(tz1)).max(0.0)
+  val tMax = tx0.max(tx1).min(ty0.max(ty1)).min(tz0.max(tz1))
+  Complex(tMin, tMax)
+}
+
+// Generates world-space unit camera ray `(ro, rd)` for pixel `(px, py)` in `(width, height)`.
+def cameraRay(pixIdx, width, height, eye, lookAt, upHint, tanHalfFov) = {
+  val px = pixIdx % width
+  val py = pixIdx / width
+  val aspect = (width * 1.0) / (height * 1.0)
+  val ndcX = (2.0 * ((px * 1.0 + 0.5) / (width * 1.0)) - 1.0) * aspect * tanHalfFov
+  val ndcY = (1.0 - 2.0 * ((py * 1.0 + 0.5) / (height * 1.0))) * tanHalfFov
+  val fwd = v3Norm(lookAt - eye)
+  val right = v3Norm(fwd.cross(upHint))
+  val camUp = right.cross(fwd)
+  val rd = v3Norm(fwd + right * ndcX + camUp * ndcY)
+  (eye, rd)
+}
+
+// Smooth turbo-inspired colormap for cut-cell solid fraction chi in [0, 1]
+// (cyan -> emerald -> amber -> coral red).
+def chiColormap(chi) = {
+  val t = chi.clamp01
+  val c0 = Vec3(0.14, 0.72, 0.88) // low chi (~0.1): cyan
+  val c1 = Vec3(0.97, 0.72, 0.14) // mid chi (~0.5): warm amber
+  val c2 = Vec3(0.90, 0.28, 0.18) // high chi (~0.9): coral red
+  val lo = c0.lerpTo(c1, (t * 2.0).clamp01)
+  val hi = c1.lerpTo(c2, ((t - 0.5) * 2.0).clamp01)
+  v3Select(t < 0.5, lo, hi)
+}
+
+// Studio sky gradient background.
+def skyColor(rd) = {
+  val t = (0.5 * rd.z + 0.35).clamp01
+  val horizon = Vec3(0.86, 0.91, 0.95)
+  val zenith = Vec3(0.56, 0.71, 0.86)
+  horizon.lerpTo(zenith, t)
+}
+
+// Crisp SDF contour coloring on a transverse cutaway plane (`p.x == sliceX`),
+// showing phi=0 skin, +-epsSdf cut-cell band, iso-distance rings, and CFD dx grid lines.
+def shadeSdfSlice(p, phi, epsSdf, dx) = {
+  val inside = phi < 0.0
+  // Repeating iso-contour stripes every 0.5 * dx
+  val period = 0.5 * dx
+  val q = (phi.abs / period)
+  val qInt = floorNonNeg11(q.clamp(0.0, 2000.0))
+  val frac = q - qInt
+  val ringDist = frac.min(1.0 - frac)
+  val ringLine = (1.0 - (ringDist / 0.07).clamp01)
+
+  // Base fill: deep marine blue inside solid, crisp warm-white / pale-teal outside
+  val inBase = Vec3(0.12, 0.34, 0.52).lerpTo(Vec3(0.20, 0.52, 0.72), (-phi / 0.18).clamp01)
+  val outBase = Vec3(0.86, 0.92, 0.95).lerpTo(Vec3(0.72, 0.82, 0.89), (phi / 0.35).clamp01)
+  val baseCol = v3Select(inside, inBase, outBase)
+
+  // Highlight cut-cell band |phi| <= epsSdf in warm translucent gold
+  val inBand = phi.abs <= epsSdf
+  val bandTint = Vec3(0.98, 0.78, 0.24)
+  val col1 = v3Select(inBand, baseCol.lerpTo(bandTint, 0.38), baseCol)
+
+  // Subtle CFD dx grid lines on the slice
+  val gy = (p.y + 10.0) / dx
+  val gz = (p.z + 10.0) / dx
+  val fy = gy - floorNonNeg11(gy.clamp(0.0, 2000.0))
+  val fz = gz - floorNonNeg11(gz.clamp(0.0, 2000.0))
+  val gDist = fy.min(1.0 - fy).min(fz.min(1.0 - fz))
+  val gridLine = (1.0 - (gDist / 0.045).clamp01) * 0.28
+  val col2 = col1.lerpTo(Vec3(0.18, 0.24, 0.30), gridLine)
+
+  // Iso-contour lines + bright phi=0 surface contour + gold +-epsSdf boundaries
+  val col3 = col2.lerpTo(Vec3(0.10, 0.18, 0.26), ringLine * 0.28)
+  val onEps = (phi.abs - epsSdf).abs < 0.0045
+  val col4 = v3Select(onEps, Vec3(0.92, 0.54, 0.06), col3)
+  val onZero = phi.abs < 0.0055
+  val col5 = v3Select(onZero, Vec3(1.0, 1.0, 1.0), col4)
+
+  // Calm waterline z = 0 marker on the slice
+  val onWl = p.z.abs < 0.004
+  v3Select(onWl, Vec3(0.10, 0.65, 0.90), col5)
+}
+
+// Studio 3-point PBR-lite shading for the smooth C1 hull + bridgedeck + subtle station/waterline ribs.
+def shadeHullSurface(p, nWorld, rd, ao, shadow) = {
+  val n = v3Norm(nWorld)
+  val lKey = v3Norm(Vec3(-0.55, 0.62, 0.78))
+  val lFill = v3Norm(Vec3(0.65, -0.55, 0.35))
+  val hVec = v3Norm(lKey - rd)
+
+  val ndlKey = n.dot(lKey).posPart
+  val ndlFill = n.dot(lFill).posPart
+  val spec = n.dot(hVec).posPart
+  val specPow = spec.sq.sq.sq.sq.sq // ~spec^32 crisp gelcoat highlight
+  val fres = (1.0 - n.dot(-rd).posPart).clamp01
+  val fres3 = fres * fres.sq
+
+  // Hull paint: crisp antifouling navy below z=0, warm gelcoat ivory-white above z=0, thin red bootstripe!
+  val belowWl = Vec3(0.15, 0.34, 0.48)
+  val aboveWl = Vec3(0.89, 0.91, 0.93)
+  val bootCol = Vec3(0.76, 0.22, 0.16)
+  val wlBlend = ((p.z + 0.006) / 0.012).clamp01
+  val basePaint = belowWl.lerpTo(aboveWl, wlBlend)
+  val onBoot = (p.z - 0.010).abs < 0.009
+  val paint = v3Select(onBoot, bootCol, basePaint)
+
+  // Subtle longitudinal station & horizontal buttock contour lines to showcase C1/C2 fairness & smooth fillets
+  val sx = (p.x + 10.0) / 0.25
+  val fx = sx - floorNonNeg11(sx.clamp(0.0, 2000.0))
+  val stLine = (1.0 - (fx.min(1.0 - fx) / 0.018).clamp01) * 0.16
+  val albedo = paint.lerpTo(Vec3(0.25, 0.32, 0.38), stLine)
+
+  val skyAmb = Vec3(0.55, 0.67, 0.78) * (0.5 + 0.5 * n.z)
+  val waterBounce = Vec3(0.16, 0.36, 0.46) * (0.5 - 0.5 * n.z)
+  val lit = Vec3(
+    albedo.x * (0.34 * (skyAmb.x + waterBounce.x) * ao + 0.74 * ndlKey * shadow + 0.24 * ndlFill * ao),
+    albedo.y * (0.34 * (skyAmb.y + waterBounce.y) * ao + 0.74 * ndlKey * shadow + 0.24 * ndlFill * ao),
+    albedo.z * (0.34 * (skyAmb.z + waterBounce.z) * ao + 0.74 * ndlKey * shadow + 0.24 * ndlFill * ao),
+  )
+  val specCol = Vec3(1.0, 0.98, 0.95) * (0.28 * specPow * shadow + 0.10 * fres3 * ao)
+  (lit + specCol).clampEach(0.0, 1.0)
+}
+
+// Shades a 3D CFD cut-cell voxel face hit with wireframe edges & chi color.
+def shadeVoxelCube(hitPt, cellOrigin, dx, faceNormal, chi) = {
+  val lKey = v3Norm(Vec3(-0.55, 0.62, 0.78))
+  val ndl = faceNormal.dot(lKey).posPart
+  val u = ((hitPt.x - cellOrigin.x) / dx).clamp01
+  val v = ((hitPt.y - cellOrigin.y) / dx).clamp01
+  val w = ((hitPt.z - cellOrigin.z) / dx).clamp01
+  val du = u.min(1.0 - u)
+  val dv = v.min(1.0 - v)
+  val dw = w.min(1.0 - w)
+  // On a cube face, one of (du, dv, dw) is ~0; wireframe edge is where the SECOND smallest is < 0.08
+  val dMin1 = du.min(dv).min(dw)
+  val dMax1 = du.max(dv).max(dw)
+  val dMid = (du + dv + dw) - dMin1 - dMax1
+  val edge = (1.0 - (dMid / 0.075).clamp01)
+  val baseCol = chiColormap(chi) * (0.42 + 0.58 * ndl)
+  baseCol.lerpTo(Vec3(0.08, 0.11, 0.15), edge * 0.68).clampEach(0.0, 1.0)
+}
+
+// ACES-lite gamma encoding (linear -> sRGB 2.2 approximation via sqrt + slight toe).
+def linearToDisplay(c) = {
+  val x = c.clampEach(0.0, 1.0)
+  // Fast accurate sRGB curve: x^(1/2.2) ~ 1.055 * x^0.4545 - 0.055, approximated cleanly via sqrt(x) blend
+  val s = Vec3(x.x.sqrt, x.y.sqrt, x.z.sqrt)
+  x.lerpTo(s, 0.88).clampEach(0.0, 1.0)
+}
