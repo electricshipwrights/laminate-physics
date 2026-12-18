@@ -1,0 +1,445 @@
+// Typed `.lay` companion for `stdlib.sdf_brick` — precision-polymorphic C1 quadratic B-spline SDF brick
+// sampling views and `@grad` differentiable batch sampler with exact zero-atomic `dCoeffs` + `dPose` + `dGeom` VJP.
+package stdlib.sdf_brick
+
+import stdlib.vec.*
+
+case class SdfBrickGeom[T: Float](
+  origin:   Vec3[T],
+  spacing:  Vec3[T],
+  symValue: T,
+) {
+  def +(other: SdfBrickGeom[T]): SdfBrickGeom[T] = SdfBrickGeom(
+    origin + other.origin,
+    spacing + other.spacing,
+    symValue + other.symValue,
+  )
+}
+
+case class SdfPose[T: Float](
+  cg:             Vec3[T],
+  pivot:          Vec3[T],
+  quat:           Quat2x2[Complex[T]],
+  demihullOffset: T,
+) {
+  def +(other: SdfPose[T]): SdfPose[T] = SdfPose(
+    cg + other.cg,
+    pivot + other.pivot,
+    Quat2x2(quat.wx + other.quat.wx, quat.yz + other.quat.yz),
+    demihullOffset + other.demihullOffset,
+  )
+}
+
+case class SdfSample[T: Float](
+  phi:  T,
+  dPhi: Vec3[T],
+)
+
+// One component brick inside a packed multi-brick CSG craft atlas `Buf[T, B]`.
+// `csgOp`: 0=union, 1=smoothUnion, 2=subtract, 3=smoothSubtract, 4=intersect, 5=smoothIntersect.
+// PRECONDITION for AABB early-out (`sampleCraftPhi4`, `sampleCraftChi4`): each active brick must be padded
+// so `phi >= 0` on all outer (non-symmetry) AABB faces, ensuring `phi(p) >= aabbDist(p)` outside the brick.
+case class SdfCraftComp[T: Float](
+  atlasOffset: I32,
+  nx:          I32,
+  ny:          I32,
+  nz:          I32,
+  symAxis:     I32,
+  csgOp:       I32,
+  geom:        SdfBrickGeom[T],
+  localOffset: Vec3[T],
+  demiOff:     T,
+  smoothK:     T,
+  active:      Bool,
+)
+
+case class SdfStencilRec[T: Float](
+  ix:   I32,
+  iy:   I32,
+  iz:   I32,
+  bx:   Vec3[T],
+  by:   Vec3[T],
+  bz:   Vec3[T],
+  dPhi: T,
+)
+
+// Differentiable single-brick C1 quadratic B-spline sampler.
+// NOTE (backward scaling): `bwd` accumulates `dCoeffs` via deterministic zero-atomic `reduce2d` in `O(B * N)`
+// until Laminate Phase 3 `scatterAdd` lowers the 27-point stencil adjoint to `O(27 * N)` for large CFD grids.
+@grad
+def sampleBrickPhi[T: Float, B, N](
+  coeffs:  Buf[T, B],
+  pts:     Buf[Vec3[T], N],
+  dims:    (I32, I32, I32),
+  symAxis: I32,
+  geom:    SdfBrickGeom[T],
+  pose:    SdfPose[T],
+): Buf[T, N] = {
+  val py = dims._2 + 2
+  val pz = dims._3 + 2
+  val geomT = (geom.origin, (geom.spacing, geom.symValue))
+  val poseT = ((pose.cg, pose.pivot), (pose.quat, pose.demihullOffset))
+  pts.map { p =>
+    val prep = sdfBrickPrep(dims, symAxis, geomT, poseT, p)
+    val c27 = (0 until 27).map { m =>
+      val da = m / 9
+      val db = (m / 3) % 3
+      val dc = m % 3
+      coeffs(((prep.ix - 1 + da) * py + (prep.iy - 1 + db)) * pz + (prep.iz - 1 + dc))
+    }
+    sdfEvalFromArr27(dims, geomT, prep, c27)._1
+  }
+}
+
+grad sampleBrickPhi[T: Float, B, N] {
+  opaque type Tape = (Buf[T, B], Buf[Vec3[T], N], (I32, I32, I32), I32, SdfBrickGeom[T], SdfPose[T])
+  case class Grad(
+    coeffs: Buf[T, B],
+    pts:    Buf[Vec3[T], N],
+    geom:   SdfBrickGeom[T],
+    pose:   SdfPose[T],
+  )
+
+  def fwd(
+    coeffs:  Buf[T, B],
+    pts:     Buf[Vec3[T], N],
+    dims:    (I32, I32, I32),
+    symAxis: I32,
+    geom:    SdfBrickGeom[T],
+    pose:    SdfPose[T],
+  ): (Buf[T, N], Tape) = {
+    val py = dims._2 + 2
+    val pz = dims._3 + 2
+    val geomT = (geom.origin, (geom.spacing, geom.symValue))
+    val poseT = ((pose.cg, pose.pivot), (pose.quat, pose.demihullOffset))
+    val out = pts.map { p =>
+      val prep = sdfBrickPrep(dims, symAxis, geomT, poseT, p)
+      val c27 = (0 until 27).map { m =>
+        val da = m / 9
+        val db = (m / 3) % 3
+        val dc = m % 3
+        coeffs(((prep.ix - 1 + da) * py + (prep.iy - 1 + db)) * pz + (prep.iz - 1 + dc))
+      }
+      sdfEvalFromArr27(dims, geomT, prep, c27)._1
+    }
+    (out, (coeffs, pts, dims, symAxis, geom, pose))
+  }
+
+  def bwd(tape: Tape, dOut: Buf[T, N]): Grad = {
+    val (coeffs, pts, dims, symAxis, geom, pose) = tape
+    val py = dims._2 + 2
+    val pz = dims._3 + 2
+    val geomT = (geom.origin, (geom.spacing, geom.symValue))
+    val poseT = ((pose.cg, pose.pivot), (pose.quat, pose.demihullOffset))
+    val perPt = pts.view.zip(dOut.view).map { (p, dPhi) =>
+      val prep = sdfBrickPrep(dims, symAxis, geomT, poseT, p)
+      val c27 = (0 until 27).map { m =>
+        val da = m / 9
+        val db = (m / 3) % 3
+        val dc = m % 3
+        coeffs(((prep.ix - 1 + da) * py + (prep.iy - 1 + db)) * pz + (prep.iz - 1 + dc))
+      }
+      sdfBwdFromArr27(dims, symAxis, geomT, poseT, prep, c27, dPhi)
+    }
+    val dPts = perPt.map { r => r._1 }.toBuf
+    val zeroG: SdfBrickGeom[T] = SdfBrickGeom(Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 0.0), 0.0)
+    val zeroP: SdfPose[T] = SdfPose(
+      Vec3(0.0, 0.0, 0.0),
+      Vec3(0.0, 0.0, 0.0),
+      Quat2x2(Complex(0.0, 0.0), Complex(0.0, 0.0)),
+      0.0,
+    )
+    val dGeomPose = perPt.map { r =>
+      val ((dO, (dS, dSym)), ((dCg, dPiv), (dQ, dDemi))) = r._2
+      (SdfBrickGeom(dO, dS, dSym), SdfPose(dCg, dPiv, dQ, dDemi))
+    }.fold((zeroG, zeroP)) { (a, b) =>
+      (a._1 + b._1, a._2 + b._2)
+    }
+    val stencils = pts.view.zip(dOut.view).map { (p, dPhi) =>
+      val prep = sdfBrickPrep(dims, symAxis, geomT, poseT, p)
+      SdfStencilRec(prep.ix, prep.iy, prep.iz, prep.bx, prep.by, prep.bz, dPhi)
+    }.toBuf
+    val dCoeffs = (0 until B).reduce2d(stencils, 0.0) { (k, st) =>
+      sdfBrickCoeffContrib(k, dims, st.ix, st.iy, st.iz, st.bx, st.by, st.bz, st.dPhi)
+    }
+    Grad(coeffs = dCoeffs, pts = dPts, geom = dGeomPose._1, pose = dGeomPose._2)
+  }
+}
+
+// Differentiable sampler for a brick stored at `atlasOffset` inside a packed multi-brick `atlas: Buf[T, B]`.
+// Multiple calls in one `@grad` kernel accumulate their `dAtlas` cotangents cleanly across all CSG components.
+// NOTE (backward scaling): Uses deterministic `reduce2d` (`O(B * N)`) pending Laminate Phase 3 `scatterAdd` (`O(27 * N)`).
+@grad
+def sampleAtlasBrickPhi[T: Float, B, N](
+  atlas:       Buf[T, B],
+  atlasOffset: I32,
+  pts:         Buf[Vec3[T], N],
+  dims:        (I32, I32, I32),
+  symAxis:     I32,
+  geom:        SdfBrickGeom[T],
+  pose:        SdfPose[T],
+): Buf[T, N] = {
+  val py = dims._2 + 2
+  val pz = dims._3 + 2
+  val geomT = (geom.origin, (geom.spacing, geom.symValue))
+  val poseT = ((pose.cg, pose.pivot), (pose.quat, pose.demihullOffset))
+  pts.map { p =>
+    val prep = sdfBrickPrep(dims, symAxis, geomT, poseT, p)
+    val c27 = (0 until 27).map { m =>
+      val da = m / 9
+      val db = (m / 3) % 3
+      val dc = m % 3
+      atlas(atlasOffset + ((prep.ix - 1 + da) * py + (prep.iy - 1 + db)) * pz + (prep.iz - 1 + dc))
+    }
+    sdfEvalFromArr27(dims, geomT, prep, c27)._1
+  }
+}
+
+grad sampleAtlasBrickPhi[T: Float, B, N] {
+  opaque type Tape = (Buf[T, B], I32, Buf[Vec3[T], N], (I32, I32, I32), I32, SdfBrickGeom[T], SdfPose[T])
+  case class Grad(
+    atlas: Buf[T, B],
+    pts:   Buf[Vec3[T], N],
+    geom:  SdfBrickGeom[T],
+    pose:  SdfPose[T],
+  )
+
+  def fwd(
+    atlas:       Buf[T, B],
+    atlasOffset: I32,
+    pts:         Buf[Vec3[T], N],
+    dims:        (I32, I32, I32),
+    symAxis:     I32,
+    geom:        SdfBrickGeom[T],
+    pose:        SdfPose[T],
+  ): (Buf[T, N], Tape) = {
+    val py = dims._2 + 2
+    val pz = dims._3 + 2
+    val geomT = (geom.origin, (geom.spacing, geom.symValue))
+    val poseT = ((pose.cg, pose.pivot), (pose.quat, pose.demihullOffset))
+    val out = pts.map { p =>
+      val prep = sdfBrickPrep(dims, symAxis, geomT, poseT, p)
+      val c27 = (0 until 27).map { m =>
+        val da = m / 9
+        val db = (m / 3) % 3
+        val dc = m % 3
+        atlas(atlasOffset + ((prep.ix - 1 + da) * py + (prep.iy - 1 + db)) * pz + (prep.iz - 1 + dc))
+      }
+      sdfEvalFromArr27(dims, geomT, prep, c27)._1
+    }
+    (out, (atlas, atlasOffset, pts, dims, symAxis, geom, pose))
+  }
+
+  def bwd(tape: Tape, dOut: Buf[T, N]): Grad = {
+    val (atlas, atlasOffset, pts, dims, symAxis, geom, pose) = tape
+    val py = dims._2 + 2
+    val pz = dims._3 + 2
+    val geomT = (geom.origin, (geom.spacing, geom.symValue))
+    val poseT = ((pose.cg, pose.pivot), (pose.quat, pose.demihullOffset))
+    val perPt = pts.view.zip(dOut.view).map { (p, dPhi) =>
+      val prep = sdfBrickPrep(dims, symAxis, geomT, poseT, p)
+      val c27 = (0 until 27).map { m =>
+        val da = m / 9
+        val db = (m / 3) % 3
+        val dc = m % 3
+        atlas(atlasOffset + ((prep.ix - 1 + da) * py + (prep.iy - 1 + db)) * pz + (prep.iz - 1 + dc))
+      }
+      sdfBwdFromArr27(dims, symAxis, geomT, poseT, prep, c27, dPhi)
+    }
+    val dPts = perPt.map { r => r._1 }.toBuf
+    val zeroG: SdfBrickGeom[T] = SdfBrickGeom(Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 0.0), 0.0)
+    val zeroP: SdfPose[T] = SdfPose(
+      Vec3(0.0, 0.0, 0.0),
+      Vec3(0.0, 0.0, 0.0),
+      Quat2x2(Complex(0.0, 0.0), Complex(0.0, 0.0)),
+      0.0,
+    )
+    val dGeomPose = perPt.map { r =>
+      val ((dO, (dS, dSym)), ((dCg, dPiv), (dQ, dDemi))) = r._2
+      (SdfBrickGeom(dO, dS, dSym), SdfPose(dCg, dPiv, dQ, dDemi))
+    }.fold((zeroG, zeroP)) { (a, b) =>
+      (a._1 + b._1, a._2 + b._2)
+    }
+    val stencils = pts.view.zip(dOut.view).map { (p, dPhi) =>
+      val prep = sdfBrickPrep(dims, symAxis, geomT, poseT, p)
+      SdfStencilRec(prep.ix, prep.iy, prep.iz, prep.bx, prep.by, prep.bz, dPhi)
+    }.toBuf
+    val dAtlas = (0 until B).reduce2d(stencils, 0.0) { (k, st) =>
+      sdfBrickCoeffContribOff(k, atlasOffset, dims, st.ix, st.iy, st.iz, st.bx, st.by, st.bz, st.dPhi)
+    }
+    Grad(atlas = dAtlas, pts = dPts, geom = dGeomPose._1, pose = dGeomPose._2)
+  }
+}
+
+extension [T: Float, B](coeffs: Buf[T, B]) {
+  def samplePoints[N](
+    pts:     View[Vec3[T], N],
+    dims:    (I32, I32, I32),
+    symAxis: I32,
+    geom:    SdfBrickGeom[T],
+    pose:    SdfPose[T],
+  ): View[SdfSample[T], N] = {
+    val py = dims._2 + 2
+    val pz = dims._3 + 2
+    val geomT = (geom.origin, (geom.spacing, geom.symValue))
+    val poseT = ((pose.cg, pose.pivot), (pose.quat, pose.demihullOffset))
+    pts.map { p =>
+      val prep = sdfBrickPrep(dims, symAxis, geomT, poseT, p)
+      val c27 = (0 until 27).map { m =>
+        val da = m / 9
+        val db = (m / 3) % 3
+        val dc = m % 3
+        coeffs(((prep.ix - 1 + da) * py + (prep.iy - 1 + db)) * pz + (prep.iz - 1 + dc))
+      }
+      val (phi, g) = sdfEvalFromArr27(dims, geomT, prep, c27)
+      SdfSample(phi, g)
+    }
+  }
+
+  def sampleChiView[N](
+    pts:     View[Vec3[T], N],
+    dims:    (I32, I32, I32),
+    symAxis: I32,
+    geom:    SdfBrickGeom[T],
+    pose:    SdfPose[T],
+    epsSdf:  T,
+  ): View[T, N] = {
+    val py = dims._2 + 2
+    val pz = dims._3 + 2
+    val geomT = (geom.origin, (geom.spacing, geom.symValue))
+    val poseT = ((pose.cg, pose.pivot), (pose.quat, pose.demihullOffset))
+    pts.map { p =>
+      val prep = sdfBrickPrep(dims, symAxis, geomT, poseT, p)
+      val c27 = (0 until 27).map { m =>
+        val da = m / 9
+        val db = (m / 3) % 3
+        val dc = m % 3
+        coeffs(((prep.ix - 1 + da) * py + (prep.iy - 1 + db)) * pz + (prep.iz - 1 + dc))
+      }
+      val (phi, _) = sdfEvalFromArr27(dims, geomT, prep, c27)
+      sdfSmoothstepChi(phi, epsSdf)
+    }
+  }
+
+  // Evaluates exact CSG-composed `(phi, grad)` across up to 4 packed component bricks in one shared craft pose,
+  // using exact bit-preserving body-frame AABB early-out on secondary components.
+  def sampleCraftPhi4[N](
+    pts:   View[Vec3[T], N],
+    comps: Arr[SdfCraftComp[T], 4],
+    cg:    Vec3[T],
+    quat:  Quat2x2[Complex[T]],
+  ): View[SdfSample[T], N] = {
+    val rotT = quat.toRotTranspose
+    val c0 = comps(0)
+    val d0 = (c0.nx, c0.ny, c0.nz)
+    val g0 = (c0.geom.origin, (c0.geom.spacing, c0.geom.symValue))
+    val py0 = c0.ny + 2
+    val pz0 = c0.nz + 2
+    pts.map { p =>
+      val dw = p - cg
+      val craftBodyPt = rotT.mulVec(dw)
+      val prep0 = sdfBrickPrepBody(d0, c0.symAxis, g0, c0.localOffset, c0.demiOff, rotT, dw, craftBodyPt)
+      val arr0 = (0 until 27).map { m =>
+        val da = m / 9
+        val db = (m / 3) % 3
+        val dc = m % 3
+        coeffs(c0.atlasOffset + ((prep0.ix - 1 + da) * py0 + (prep0.iy - 1 + db)) * pz0 + (prep0.iz - 1 + dc))
+      }
+      val s0 = sdfEvalFromArr27(d0, g0, prep0, arr0)
+      val sFinal = (0 until 3).foldLeft(s0) { (acc, j) =>
+        val cj = comps(j + 1)
+        if (!cj.active) {
+          acc
+        } else {
+          val dj = (cj.nx, cj.ny, cj.nz)
+          val gj = (cj.geom.origin, (cj.geom.spacing, cj.geom.symValue))
+          val aabbD = sdfBrickAabbDistBody(dj, cj.symAxis, gj, cj.localOffset, cj.demiOff, craftBodyPt)
+          if (sdfCsgCanSkipPhi(cj.csgOp, acc._1, aabbD, cj.smoothK)) {
+            acc
+          } else {
+            val pyj = cj.ny + 2
+            val pzj = cj.nz + 2
+            val prepj = sdfBrickPrepBody(dj, cj.symAxis, gj, cj.localOffset, cj.demiOff, rotT, dw, craftBodyPt)
+            val arrj = (0 until 27).map { m =>
+              val da = m / 9
+              val db = (m / 3) % 3
+              val dc = m % 3
+              coeffs(cj.atlasOffset + ((prepj.ix - 1 + da) * pyj + (prepj.iy - 1 + db)) * pzj + (prepj.iz - 1 + dc))
+            }
+            val sj = sdfEvalFromArr27(dj, gj, prepj, arrj)
+            sdfCsgOpSample(cj.csgOp, acc, sj, cj.smoothK)
+          }
+        }
+      }
+      SdfSample(sFinal._1, sFinal._2)
+    }
+  }
+
+  // Evaluates exact CSG-composed cut-cell solid fraction `chi(phi, epsSdf)` across up to 4 packed component bricks,
+  // with exact bit-preserving AABB early-out on ALL components (including base Component 0).
+  // Suffix sums of downstream smooth-union radii (`remKAfter`) ensure early-out never drops a union that a later
+  // smooth union could pull below `epsSdf`.
+  def sampleCraftChi4[N](
+    pts:    View[Vec3[T], N],
+    comps:  Arr[SdfCraftComp[T], 4],
+    cg:     Vec3[T],
+    quat:   Quat2x2[Complex[T]],
+    epsSdf: T,
+  ): View[T, N] = {
+    val rotT = quat.toRotTranspose
+    val c0 = comps(0)
+    val d0 = (c0.nx, c0.ny, c0.nz)
+    val g0 = (c0.geom.origin, (c0.geom.spacing, c0.geom.symValue))
+    val py0 = c0.ny + 2
+    val pz0 = c0.nz + 2
+    val k1u = select(comps(1).active && comps(1).csgOp == 1, comps(1).smoothK, 0.0)
+    val k2u = select(comps(2).active && comps(2).csgOp == 1, comps(2).smoothK, 0.0)
+    val k3u = select(comps(3).active && comps(3).csgOp == 1, comps(3).smoothK, 0.0)
+    val skip0Thresh = epsSdf + k1u + k2u + k3u
+    // Suffix smooth-union radii strictly AFTER component j+1 (j = 0 -> comps(1), j = 1 -> comps(2), j = 2 -> comps(3)):
+    val remKAfter = Arr(k2u + k3u, k3u, 0.0)
+    pts.map { p =>
+      val dw = p - cg
+      val craftBodyPt = rotT.mulVec(dw)
+      val aabb0 = sdfBrickAabbDistBody(d0, c0.symAxis, g0, c0.localOffset, c0.demiOff, craftBodyPt)
+      val phi0 = if (aabb0 > 0.0 && aabb0 >= skip0Thresh) {
+        aabb0 + 1.0
+      } else {
+        val prep0 = sdfBrickPrepBody(d0, c0.symAxis, g0, c0.localOffset, c0.demiOff, rotT, dw, craftBodyPt)
+        val arr0 = (0 until 27).map { m =>
+          val da = m / 9
+          val db = (m / 3) % 3
+          val dc = m % 3
+          coeffs(c0.atlasOffset + ((prep0.ix - 1 + da) * py0 + (prep0.iy - 1 + db)) * pz0 + (prep0.iz - 1 + dc))
+        }
+        sdfEvalFromArr27(d0, g0, prep0, arr0)._1
+      }
+      val phiFinal = (0 until 3).foldLeft(phi0) { (acc, j) =>
+        val cj = comps(j + 1)
+        if (!cj.active) {
+          acc
+        } else {
+          val dj = (cj.nx, cj.ny, cj.nz)
+          val gj = (cj.geom.origin, (cj.geom.spacing, cj.geom.symValue))
+          val aabbD = sdfBrickAabbDistBody(dj, cj.symAxis, gj, cj.localOffset, cj.demiOff, craftBodyPt)
+          if (sdfCsgCanSkipChi(cj.csgOp, acc, aabbD, cj.smoothK, epsSdf + remKAfter(j))) {
+            acc
+          } else {
+            val pyj = cj.ny + 2
+            val pzj = cj.nz + 2
+            val prepj = sdfBrickPrepBody(dj, cj.symAxis, gj, cj.localOffset, cj.demiOff, rotT, dw, craftBodyPt)
+            val arrj = (0 until 27).map { m =>
+              val da = m / 9
+              val db = (m / 3) % 3
+              val dc = m % 3
+              coeffs(cj.atlasOffset + ((prepj.ix - 1 + da) * pyj + (prepj.iy - 1 + db)) * pzj + (prepj.iz - 1 + dc))
+            }
+            val phij = sdfEvalFromArr27(dj, gj, prepj, arrj)._1
+            sdfCsgOp(cj.csgOp, acc, phij, cj.smoothK)
+          }
+        }
+      }
+      sdfSmoothstepChi(phiFinal, epsSdf)
+    }
+  }
+}

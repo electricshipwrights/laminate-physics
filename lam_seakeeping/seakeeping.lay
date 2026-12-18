@@ -5,6 +5,7 @@ import stdlib.core.*
 import stdlib.vec.*
 import stdlib.stencil3d.*
 import stdlib.vof.*
+import stdlib.sdf_brick.*
 
 type SkCell = ((Complex[F32], Complex[F32]), (Vec3[F32], (Vec3[F32], Vec3[F32])))
 type SkSim6 = (Complex[F32], (Complex[F32], Complex[F32]))
@@ -43,6 +44,64 @@ kernel def sk0_sdf_hull[N](
 ): Buf[SkCell, N] = {
   val _ = dims
   grid.map { c => sk0SdfHullCell(c, cfg) }
+}
+
+// Drop-in C1 quadratic B-spline SDF brick cut-cell stage supporting arbitrary variational B-spline
+// monohulls and twin-hull catamarans (`demiOff > 0`) from a single compact starboard half-brick.
+kernel def sk0_sdf_brick_hull[N, B](
+  grid:      Buf[SkCell, N],
+  brick:     Buf[F32, B],
+  brickDims: (I32, I32, I32),
+  symAxis:   I32,
+  brickGeom: SdfBrickGeom[F32],
+  demiOff:   F32,
+  cfg:       SkCfg,
+): Buf[SkCell, N] = {
+  val hull19 = cfg._2
+  val epsSdf = hull19._1._2.im
+  val pose7 = hull19._2._1
+  val cg = pose7._1
+  val quat = Quat2x2(pose7._2._1, pose7._2._2)
+  val py = brickDims._2 + 2
+  val pz = brickDims._3 + 2
+  val geomT = (brickGeom.origin, (brickGeom.spacing, brickGeom.symValue))
+  val poseT = ((cg, Vec3(0.0, 0.0, 0.0)), (quat, demiOff))
+  grid.map { c =>
+    val bc = c._1._2.im
+    val pos = c._2._1
+    val prep = sdfBrickPrep(brickDims, symAxis, geomT, poseT, pos)
+    val c27 = (0 until 27).map { m =>
+      val da = m / 9
+      val db = (m / 3) % 3
+      val dc = m % 3
+      brick(((prep.ix - 1 + da) * py + (prep.iy - 1 + db)) * pz + (prep.iz - 1 + dc))
+    }
+    val (phi, _) = sdfEvalFromArr27(brickDims, geomT, prep, c27)
+    val chiNew = sdfSmoothstepChi(phi, epsSdf) * isFluidDomOf(bc)
+    ((c._1._1, Complex(chiNew, bc)), c._2)
+  }
+}
+
+// Multi-brick CSG craft cut-cell stage (up to 4 packed component bricks with sharp or C2 cubic smooth
+// union/subtract/intersect + bit-preserving AABB early-out — supports catamaran bridgedeck tunnels,
+// stepped hulls, bulbous bows, hydrofoils/struts, and recessed cutouts in 1 fused GPU dispatch).
+kernel def sk0_sdf_brick_craft[N, B](
+  grid:  Buf[SkCell, N],
+  atlas: Buf[F32, B],
+  comps: Arr[SdfCraftComp[F32], 4],
+  cfg:   SkCfg,
+): Buf[SkCell, N] = {
+  val hull19 = cfg._2
+  val epsSdf = hull19._1._2.im
+  val pose7 = hull19._2._1
+  val cg = pose7._1
+  val quat = Quat2x2(pose7._2._1, pose7._2._2)
+  val pts = grid.view.map { c => c._2._1 }
+  val chis = atlas.sampleCraftChi4(pts, comps, cg, quat, epsSdf)
+  grid.view.zip(chis).map { (c, chi) =>
+    val bc = c._1._2.im
+    ((c._1._1, Complex(chi * isFluidDomOf(bc), bc)), c._2)
+  }.toBuf
 }
 
 kernel def sk1a_cicsam_limiters[N](
