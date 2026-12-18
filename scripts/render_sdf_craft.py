@@ -337,13 +337,15 @@ def main():
                     f"{raw_p} {W} {H} {mode} {eye[0]} {eye[1]} {eye[2]} "
                     f"{look[0]} {look[1]} {look[2]} {FOV} {DX} {EPS} {slx} {sw}\n"
                 )
-        open(meta_path, "w", encoding="utf-8").write(json.dumps({
+        meta = {
             "runner": runner_bin,
             "atlas_bin": atlas_bin,
             "total_coeffs": atlas_info["totalCoeffs"],
             "comps_txt": comps_txt,
             "shots_txt": shots_txt,
-        }))
+        }
+        with open(meta_path, "w", encoding="utf-8") as f:
+            f.write(json.dumps(meta))
         if build_only:
             print(f"Built Metal SDF raymarcher + baked 3-component catamaran atlas ({atlas_info['totalCoeffs']*4/1024:.1f} KB f32)")
             return
