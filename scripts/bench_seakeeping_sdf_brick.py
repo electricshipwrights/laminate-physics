@@ -3,6 +3,10 @@
 Head-to-head Apple Silicon Metal GPU benchmark for `lam_seakeeping`'s `sk0_sdf_brick_hull`
 vs. analytic `sk0_sdf_hull` on the full `160 x 32 x 20` (102,400-cell) 3D wave tank:
 
+Prerequisites:
+  - Sibling `../network-surface` checkout built via `npm run build` (`dist/index.js`) for the
+    variational B-spline `warped-planing` and arched bridgedeck bricks.
+
   1. Journee (1992) Wigley Hull IV 6-DOF hydrostatics (Archimedes F_z, 21-point sub-cell C_33,
      3 deg pitch C_55 & spurious F_x, 5 deg roll C_44 & spurious F_y): Analytic SDF vs. Baked C1 Brick.
   2. Real `network-surface` variational B-spline `warped-planing` hard-chine hull brick (monohull

@@ -133,7 +133,7 @@ kernel def render_sdf_craft[B, P](
     if (tFar < tNear) {
       RayHit(1e9, false)
     } else {
-      val res = (0 until 72).foldLeft((tNear, false)) { (st, _) =>
+      val res = (0 until 112).foldLeft((tNear, false)) { (st, _) =>
         val (t, hit) = st
         if (hit || t > tFar) {
           st
@@ -191,10 +191,10 @@ kernel def render_sdf_craft[B, P](
             }
           }
           val phi = select(rcfg.mode == 2, phiRaw.max(rcfg.sliceX - p.x), phiRaw)
-          if (phi < 0.0012) {
+          if (phi < 0.0004) {
             (t, true)
           } else {
-            (t + (phi * 0.90).max(0.003), false)
+            (t + (phi * 0.85).max(0.0005), false)
           }
         }
       }
@@ -222,13 +222,13 @@ kernel def render_sdf_craft[B, P](
         shadeSdfSlice(hp, s.phi, rcfg.epsSdf, rcfg.dx)
       } else {
         val n = v3Norm(s.dPhi)
-        // Unified 24-step loop: k=0..3 are 4-tap AO probes; k=4..23 are 20-step soft shadow march toward lKey!
-        val aoDists = Arr(0.03, 0.07, 0.14, 0.25)
-        val aoWeights = Arr(1.0, 0.75, 0.50, 0.30)
-        val litRes = (0 until 24).foldLeft((0.0, (0.025, 1.0))) { (st, k) =>
+        // Unified 44-step loop: k=0..3 are 4-tap AO probes; k=4..43 are 40-step smooth soft shadow march toward lKey!
+        val aoDists = Arr(0.02, 0.05, 0.11, 0.22)
+        val aoWeights = Arr(1.0, 0.72, 0.48, 0.28)
+        val litRes = (0 until 44).foldLeft((0.0, (0.016, 1.0))) { (st, k) =>
           val (aoSum, (ts, sh)) = st
           val isAo = k < 4
-          if (!isAo && (ts > 1.8 || sh < 0.15)) {
+          if (!isAo && (ts > 2.0 || sh < 0.22)) {
             st
           } else {
             val dProbe = select(isAo, aoDists(select(isAo, k, 0)), ts)
@@ -292,12 +292,12 @@ kernel def render_sdf_craft[B, P](
               (aoSum + aoWeights(k) * occ, (ts, sh))
             } else {
               val dSh = select(rcfg.mode == 2, phiRaw.max(rcfg.sliceX - p.x), phiRaw)
-              val shNew = sh.min((6.0 * dSh / ts).clamp(0.15, 1.0))
-              (aoSum, (ts + dSh.max(0.025), shNew))
+              val shNew = sh.min((7.5 * dSh / ts).clamp(0.22, 1.0))
+              (aoSum, (ts + dSh.clamp(0.008, 0.10), shNew))
             }
           }
         }
-        val ao = (1.0 - 0.18 * litRes._1).clamp(0.22, 1.0)
+        val ao = (1.0 - 0.16 * litRes._1).clamp(0.32, 1.0)
         shadeHullSurface(hp, n, rd, ao, litRes._2._2)
       }
     }
@@ -337,24 +337,29 @@ kernel def render_sdf_craft[B, P](
   // Stage 5 (host-dispatched): Mode 1 3D CFD cut-cell voxel shell (`0.06 < chi < 0.94`) for `p.x >= sliceX`.
   val colVox = if (rcfg.mode == 1) {
     val dx = rcfg.dx
-    val stepSz = 0.28 * dx
+    val stepSz = 0.25 * dx
     (0 until P).zip(hits.view).zip(colSlice.view).map { (ph, col) =>
       val (pix, h) = ph
       val (ro, rd) = cameraRay(pix, rcfg.width, rcfg.height, rcfg.eye, rcfg.lookAt, rcfg.upHint, rcfg.tanHalfFov)
       val span = rayBoxHit(ro, rd, rcfg.boxMin, rcfg.boxMax)
       val tNear = span.re
       val tFar = span.im
-      if (tFar < tNear) {
+      // Clip ray interval directly against the `p.x >= sliceX` half-space so zero steps are wasted in `p.x < sliceX`!
+      val tSl = (rcfg.sliceX - ro.x) / select(rd.x.abs > 1e-6, rd.x, 1.0)
+      val tStart = select(rd.x > 1e-6, tNear.max(tSl), tNear)
+      val tEndBox = select(rd.x < -1e-6, tFar.min(tSl), tFar)
+      val validX = rd.x.abs > 1e-6 || ro.x >= rcfg.sliceX
+      val maxT = select(h.hit, h.t.min(tEndBox), tEndBox)
+      if (!validX || maxT < tStart) {
         col
       } else {
-        val maxT = select(h.hit, h.t, tFar)
-        val voxRes = (0 until 128).foldLeft((tNear, (false, (0.0, Vec3(0.0, 0.0, 0.0))))) { (vs, _) =>
+        val voxRes = (0 until 192).foldLeft((tStart, (false, (0.0, Vec3(0.0, 0.0, 0.0))))) { (vs, _) =>
           val (tv, (vhit, _)) = vs
           if (vhit || tv > maxT) {
             vs
           } else {
             val p = ro + rd * tv
-            if (p.x >= rcfg.sliceX) {
+            if (p.x >= rcfg.sliceX - 1e-4) {
               val ix = floorNonNeg11(((p.x - rcfg.boxMin.x) / dx).clamp(0.0, 2000.0))
               val iy = floorNonNeg11(((p.y - rcfg.boxMin.y) / dx).clamp(0.0, 2000.0))
               val iz = floorNonNeg11(((p.z - rcfg.boxMin.z) / dx).clamp(0.0, 2000.0))

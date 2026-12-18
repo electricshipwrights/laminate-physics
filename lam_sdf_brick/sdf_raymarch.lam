@@ -44,13 +44,13 @@ def cameraRay(pixIdx, width, height, eye, lookAt, upHint, tanHalfFov) = {
   (eye, rd)
 }
 
-// Smooth turbo-inspired colormap for cut-cell solid fraction chi in [0, 1]
-// (cyan -> emerald -> amber -> coral red).
+// High-contrast diverging colormap for cut-cell solid fraction chi in [0, 1]
+// (vivid cyan for low chi -> crisp pale ivory at chi=0.5 -> bold vermilion-coral for high chi).
 def chiColormap(chi) = {
   val t = chi.clamp01
-  val c0 = Vec3(0.14, 0.72, 0.88) // low chi (~0.1): cyan
-  val c1 = Vec3(0.97, 0.72, 0.14) // mid chi (~0.5): warm amber
-  val c2 = Vec3(0.90, 0.28, 0.18) // high chi (~0.9): coral red
+  val c0 = Vec3(0.06, 0.64, 0.90) // low chi (~0.1): vivid cyan (mostly fluid)
+  val c1 = Vec3(0.95, 0.94, 0.86) // mid chi (~0.5): crisp neutral ivory (phi ~= 0)
+  val c2 = Vec3(0.90, 0.24, 0.12) // high chi (~0.9): bold vermilion (mostly solid)
   val lo = c0.lerpTo(c1, (t * 2.0).clamp01)
   val hi = c1.lerpTo(c2, ((t - 0.5) * 2.0).clamp01)
   v3Select(t < 0.5, lo, hi)
@@ -81,10 +81,11 @@ def shadeSdfSlice(p, phi, epsSdf, dx) = {
   val outBase = Vec3(0.86, 0.92, 0.95).lerpTo(Vec3(0.72, 0.82, 0.89), (phi / 0.35).clamp01)
   val baseCol = v3Select(inside, inBase, outBase)
 
-  // Highlight cut-cell band |phi| <= epsSdf in warm translucent gold
-  val inBand = phi.abs <= epsSdf
+  // Smoothly highlight the active cut-cell band `0 < chi < 1` (peaks at phi=0, fades smoothly to 0 at +-epsSdf)
+  val chiSl = sdfSmoothstepChi(phi, epsSdf)
+  val bandW = (4.0 * chiSl * (1.0 - chiSl)).clamp01
   val bandTint = Vec3(0.98, 0.78, 0.24)
-  val col1 = v3Select(inBand, baseCol.lerpTo(bandTint, 0.38), baseCol)
+  val col1 = baseCol.lerpTo(bandTint, 0.48 * bandW)
 
   // Subtle CFD dx grid lines on the slice
   val gy = (p.y + 10.0) / dx
@@ -95,11 +96,13 @@ def shadeSdfSlice(p, phi, epsSdf, dx) = {
   val gridLine = (1.0 - (gDist / 0.045).clamp01) * 0.28
   val col2 = col1.lerpTo(Vec3(0.18, 0.24, 0.30), gridLine)
 
-  // Iso-contour lines + bright phi=0 surface contour + gold +-epsSdf boundaries
-  val col3 = col2.lerpTo(Vec3(0.10, 0.18, 0.26), ringLine * 0.28)
-  val onEps = (phi.abs - epsSdf).abs < 0.0045
-  val col4 = v3Select(onEps, Vec3(0.92, 0.54, 0.06), col3)
-  val onZero = phi.abs < 0.0055
+  // Iso-contour lines (exterior phi > 0 only, avoiding interior CSG overlap squiggles)
+  // + bright white phi=0 surface contour + amber exterior +epsSdf cut-cell boundary.
+  val extRing = select(inside, 0.0, ringLine * 0.26)
+  val col3 = col2.lerpTo(Vec3(0.10, 0.18, 0.26), extRing)
+  val onPlusEps = (phi - epsSdf).abs < 0.0045
+  val col4 = v3Select(onPlusEps, Vec3(0.92, 0.52, 0.06), col3)
+  val onZero = phi.abs < 0.005
   val col5 = v3Select(onZero, Vec3(1.0, 1.0, 1.0), col4)
 
   // Calm waterline z = 0 marker on the slice
@@ -107,7 +110,7 @@ def shadeSdfSlice(p, phi, epsSdf, dx) = {
   v3Select(onWl, Vec3(0.10, 0.65, 0.90), col5)
 }
 
-// Studio 3-point PBR-lite shading for the smooth C1 hull + bridgedeck + subtle station/waterline ribs.
+// Studio 3-point PBR-lite shading for the smooth C1 hull + bridgedeck (clean gelcoat without aliased grid lines).
 def shadeHullSurface(p, nWorld, rd, ao, shadow) = {
   val n = v3Norm(nWorld)
   val lKey = v3Norm(Vec3(-0.55, 0.62, 0.78))
@@ -123,21 +126,15 @@ def shadeHullSurface(p, nWorld, rd, ao, shadow) = {
 
   // Hull paint: crisp antifouling navy below z=0, warm gelcoat ivory-white above z=0, thin red bootstripe!
   val belowWl = Vec3(0.15, 0.34, 0.48)
-  val aboveWl = Vec3(0.89, 0.91, 0.93)
+  val aboveWl = Vec3(0.90, 0.92, 0.94)
   val bootCol = Vec3(0.76, 0.22, 0.16)
   val wlBlend = ((p.z + 0.006) / 0.012).clamp01
   val basePaint = belowWl.lerpTo(aboveWl, wlBlend)
   val onBoot = (p.z - 0.010).abs < 0.009
-  val paint = v3Select(onBoot, bootCol, basePaint)
+  val albedo = v3Select(onBoot, bootCol, basePaint)
 
-  // Subtle longitudinal station & horizontal buttock contour lines to showcase C1/C2 fairness & smooth fillets
-  val sx = (p.x + 10.0) / 0.25
-  val fx = sx - floorNonNeg11(sx.clamp(0.0, 2000.0))
-  val stLine = (1.0 - (fx.min(1.0 - fx) / 0.018).clamp01) * 0.16
-  val albedo = paint.lerpTo(Vec3(0.25, 0.32, 0.38), stLine)
-
-  val skyAmb = Vec3(0.55, 0.67, 0.78) * (0.5 + 0.5 * n.z)
-  val waterBounce = Vec3(0.16, 0.36, 0.46) * (0.5 - 0.5 * n.z)
+  val skyAmb = Vec3(0.58, 0.70, 0.80) * (0.5 + 0.5 * n.z)
+  val waterBounce = Vec3(0.28, 0.48, 0.58) * (0.5 - 0.5 * n.z)
   val lit = Vec3(
     albedo.x * (0.34 * (skyAmb.x + waterBounce.x) * ao + 0.74 * ndlKey * shadow + 0.24 * ndlFill * ao),
     albedo.y * (0.34 * (skyAmb.y + waterBounce.y) * ao + 0.74 * ndlKey * shadow + 0.24 * ndlFill * ao),

@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 /**
  * Generates golden SDF-brick & multi-brick CSG verification fixtures (`lam_sdf_brick/problems.json`)
- * directly from `/Users/avi/network-surface`'s watertight variational B-spline solid SDF & C1 quadratic brick baker.
+ * directly from a sibling `../network-surface` checkout's watertight variational B-spline solid SDF & C1 quadratic brick baker.
+ *
+ * Prerequisites:
+ *   - Sibling checkout at `../network-surface` built via `npm run build` (`dist/index.js`).
+ *   - Run from repo root: `node --import ../network-surface/scripts/ts-loader.mjs scripts/gen_sdf_brick_fixtures.mjs`
  *
  * Tests:
  *   1. `brick_sample_f64`: Monohull + 6-DOF + catamaran (`demihullOffset > 0`) + exterior extension.
@@ -361,6 +365,83 @@ for (const p of ptsCraft) {
   outCraftChi.push(ns.smoothstepCutCellChi(u012.phi, epsMed)[0])
 }
 
+// 4b. Chained-union AABB early-out regression test (reviewer's exact 3-brick repro + 4-brick multi-union sweep):
+//     Verifies `sampleCraftChi4` AABB skip matches an un-skipped exact CSG oracle when an earlier sharp/smooth union
+//     is followed by one or more downstream smooth unions (`epsPlusRemUnionK` suffix-sum invariant).
+function makeConstBrick2x2x2(origin, val) {
+  const coeffs = new Float64Array(64).fill(val)
+  return {
+    nx: 2,
+    ny: 2,
+    nz: 2,
+    origin,
+    spacing: [1, 1, 1],
+    symmetry: null,
+    coeffs,
+    toFloat32Coeffs: () => Float32Array.from(coeffs),
+    sampleExactNoSkip: (p) => {
+      const ex = p[0] < origin[0] ? origin[0] - p[0] : p[0] > origin[0] + 1 ? p[0] - (origin[0] + 1) : 0
+      const ey = p[1] < origin[1] ? origin[1] - p[1] : p[1] > origin[1] + 1 ? p[1] - (origin[1] + 1) : 0
+      const ez = p[2] < origin[2] ? origin[2] - p[2] : p[2] > origin[2] + 1 ? p[2] - (origin[2] + 1) : 0
+      return val + Math.hypot(ex, ey, ez)
+    },
+  }
+}
+
+const rBrick0 = makeConstBrick2x2x2([0.0, 0.0, 0.0], 0.375)
+const rBrick1 = makeConstBrick2x2x2([0.625, 0.0, 0.0], 0.0)   // dist=0.125 from (0.5, 0.5, 0.5)
+const rBrick2 = makeConstBrick2x2x2([-0.625, 0.0, 0.0], 0.0)  // dist=0.125 from (0.5, 0.5, 0.5)
+const rBrick3 = makeConstBrick2x2x2([0.0, 0.65, 0.0], 0.0)    // dist=0.150 from (0.5, 0.5, 0.5)
+const rAtlasF32 = [
+  ...rBrick0.toFloat32Coeffs(),
+  ...rBrick1.toFloat32Coeffs(),
+  ...rBrick2.toFloat32Coeffs(),
+  ...rBrick3.toFloat32Coeffs(),
+]
+const rComps3 = [
+  encodeCraftComp({ atlasOffset: 0, brick: rBrick0, csgOp: 0, active: true }),
+  encodeCraftComp({ atlasOffset: 64, brick: rBrick1, csgOp: 0, smoothK: 0.0, active: true }),
+  encodeCraftComp({ atlasOffset: 128, brick: rBrick2, csgOp: 1, smoothK: 0.25, active: true }),
+  encodeCraftComp({ atlasOffset: 192, brick: rBrick3, csgOp: 1, smoothK: 0.0, active: false }),
+]
+const rComps4 = [
+  encodeCraftComp({ atlasOffset: 0, brick: rBrick0, csgOp: 0, active: true }),
+  encodeCraftComp({ atlasOffset: 64, brick: rBrick1, csgOp: 1, smoothK: 0.18, active: true }),
+  encodeCraftComp({ atlasOffset: 128, brick: rBrick2, csgOp: 1, smoothK: 0.22, active: true }),
+  encodeCraftComp({ atlasOffset: 192, brick: rBrick3, csgOp: 1, smoothK: 0.20, active: true }),
+]
+const rEps = 0.125
+const rPts = [
+  [0.5, 0.5, 0.5],     // reviewer's exact repro: expected chi = 2/27 = 0.074074074...
+  [0.5, 0.5, 1.05],    // outside comp0 slightly, near comp1/comp2
+  [0.5, 1.15, 0.5],    // outside comp0 & comp1/2 in y, inside comp3
+  [-0.75, 0.5, 0.5],   // far outside comp0 (tests Component-0 skip0Thresh with chained smooth unions!)
+  [0.5, 0.5, 1.35],    // far exterior (all skipped -> chi = 0)
+  [0.48, 0.58, 0.45],  // triple smooth-union overlap zone
+  [0.52, -0.10, 0.5],  // outside all 4 boxes in y, within smoothK pull-down zone
+  [0.50, 0.50, -0.12], // near bottom edge of all 4 boxes
+]
+const idQuat = [1, 0, 0, 0]
+const zeroCg = [0, 0, 0]
+const outRepro3Chi = rPts.map((p) => {
+  const p0 = rBrick0.sampleExactNoSkip(p)
+  const p1 = rBrick1.sampleExactNoSkip(p)
+  const p2 = rBrick2.sampleExactNoSkip(p)
+  const u01 = Math.min(p0, p1)
+  const u012 = csgSmoothUnionSample({ phi: u01, grad: [0, 0, 0] }, { phi: p2, grad: [0, 0, 0] }, 0.25).phi
+  return ns.smoothstepCutCellChi(u012, rEps)[0]
+})
+const outRepro4Chi = rPts.map((p) => {
+  const p0 = rBrick0.sampleExactNoSkip(p)
+  const p1 = rBrick1.sampleExactNoSkip(p)
+  const p2 = rBrick2.sampleExactNoSkip(p)
+  const p3 = rBrick3.sampleExactNoSkip(p)
+  const u01 = csgSmoothUnionSample({ phi: p0, grad: [0, 0, 0] }, { phi: p1, grad: [0, 0, 0] }, 0.18).phi
+  const u012 = csgSmoothUnionSample({ phi: u01, grad: [0, 0, 0] }, { phi: p2, grad: [0, 0, 0] }, 0.22).phi
+  const u0123 = csgSmoothUnionSample({ phi: u012, grad: [0, 0, 0] }, { phi: p3, grad: [0, 0, 0] }, 0.20).phi
+  return ns.smoothstepCutCellChi(u0123, rEps)[0]
+})
+
 // 5. Two-brick C2 smooth-union exhaustive G4 `@grad` fixture
 const smoothKGrad = 0.14
 const epsCsgGrad = 0.22
@@ -484,6 +565,14 @@ const probs = [
       {
         in: [atlasF32, ptsCraft.map(vec3), craftCompsEncoded, vec3(craftCg), quat2x2(craftQuat), epsMed],
         out: outCraftChi,
+      },
+      {
+        in: [rAtlasF32, rPts.map(vec3), rComps3, vec3(zeroCg), quat2x2(idQuat), rEps],
+        out: outRepro3Chi,
+      },
+      {
+        in: [rAtlasF32, rPts.map(vec3), rComps4, vec3(zeroCg), quat2x2(idQuat), rEps],
+        out: outRepro4Chi,
       },
     ],
   },

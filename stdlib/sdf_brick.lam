@@ -479,7 +479,10 @@ def sdfBrickPrepBody(dims, symAxis, geomT, localOffset, demiOff, rotT, dw, craft
   )
 }
 
-// Exact bit-preserving AABB skip predicate when evaluating full `phi` across padded watertight bricks (phi_face >= 0).
+// Exact bit-preserving AABB skip predicate when evaluating full `phi`.
+// PRECONDITION: Every padded brick in the atlas must satisfy `phi >= 0` on all outer (non-symmetry) AABB faces
+// so that exterior evaluation `phi(p) = phi_clamped(p) + aabbDist(p) >= aabbDist(p)` holds for all `aabbDist > 0`.
+// (Satisfied automatically by `network-surface`'s `bakeBrick` and `sdf_brick_py.py` with positive outer padding.)
 def sdfCsgCanSkipPhi(op, acc, aabbDist, k) = {
   val outBox = aabbDist > 0.0
   val skipU0 = outBox && aabbDist > acc
@@ -499,10 +502,16 @@ def sdfCsgCanSkipPhi(op, acc, aabbDist, k) = {
 }
 
 // Exact bit-preserving AABB skip predicate when only cut-cell `chi(phi, epsSdf)` is needed.
-def sdfCsgCanSkipChi(op, acc, aabbDist, k, epsSdf) = {
+// PRECONDITION: Same `phi >= 0` outer-face bound as `sdfCsgCanSkipPhi`, AND `epsPlusRemUnionK` MUST equal
+// `epsSdf + sum(smoothK of all active smooth-union (op == 1) components strictly AFTER this component)`.
+// Proof: If `a >= B + k` and `b >= B`, then `smin_k(a, b) >= B` (and if `b <= B`, `smin_k(a, b) === b`
+// independent of `a`), so skipping union updates when both `acc` and `aabbDist` stay above `epsSdf + remUnionK`
+// preserves the final `chi(phiFinal, epsSdf)` bit-for-bit across arbitrary chained unions, smooth unions,
+// subtractions, and intersections.
+def sdfCsgCanSkipChi(op, acc, aabbDist, k, epsPlusRemUnionK) = {
   val outBox = aabbDist > 0.0
-  val skipU0 = outBox && (aabbDist > acc || (acc >= epsSdf && aabbDist >= epsSdf))
-  val skipU1 = outBox && (aabbDist > acc + k || (acc >= epsSdf + k && aabbDist >= epsSdf + k))
+  val skipU0 = outBox && (aabbDist > acc || (acc >= epsPlusRemUnionK && aabbDist >= epsPlusRemUnionK))
+  val skipU1 = outBox && (aabbDist > acc + k || (acc >= epsPlusRemUnionK + k && aabbDist >= epsPlusRemUnionK + k))
   val skipS2 = outBox && aabbDist > -acc
   val skipS3 = outBox && aabbDist > -acc + k
   select(

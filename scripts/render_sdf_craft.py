@@ -3,6 +3,9 @@
 Apple Silicon Metal GPU 3D Visualizer for Laminate C1 Quadratic B-Spline CSG SDF Bricks
 (`lam_sdf_brick/sdf_raymarch.lay`).
 
+Prerequisites:
+  - Sibling `../network-surface` checkout built via `npm run build` (`dist/index.js`).
+
 Bakes a 3-component `network-surface` variational B-spline catamaran:
   - Comp 0: `warped-planing` hard-chine demihull (`demiOff = 0.42 m`, 3.0 m scale)
   - Comp 1: Arched bridgedeck wetdeck tunnel (`csgOp = 1`, C2 smooth union `smoothK = 0.045 m`)
@@ -87,17 +90,17 @@ const cx = 0.5 * (minX + maxX);
 const zWl = minZ + 0.42 * (maxZ - minZ);
 const hullCps = surf.controlPoints.map((p) => [(p[0] - cx) * scale, p[1] * scale, (p[2] - zWl) * scale]);
 const hullSurf = ns.createBSplineSurface(surf.uKnots, surf.vKnots, surf.nu, surf.nv, hullCps, surf.creases);
-const hullBrick = ns.createSolidSDF(hullSurf).bakeBrick({{ spacing: 0.018, padding: 0.14, epsSdf: 0.0425, narrowBand: 0.20 }});
+const hullBrick = ns.createSolidSDF(hullSurf).bakeBrick({{ spacing: 0.015, padding: 0.14, epsSdf: 0.0425, narrowBand: 0.20 }});
 
-// 2. Arched bridgedeck wetdeck tunnel (y >= 0, spans x in [-0.72, +1.08], y in [0, 0.58] overlapping inboard demihull at demi=0.52)
-function makeBoxyBridge(x0, x1, yMax, zBotCenter, zBotEdge, zTop) {{
+// 2. Cathedral-arched bridgedeck wetdeck tunnel (y >= 0, spans x in [-0.72, +1.08], y in [0, 0.56] overlapping demihull at demi=0.52)
+function makeBoxyBridge(x0, x1, yMax, zBotCenter, zBotEdge, zTop, bowLiftMax = 0.018) {{
   const uVals = [0, 0.25, 0.5, 0.75, 1.0];
   const vVals = [0, 0.25, 0.5, 0.75, 1.0];
   const groups = uVals.map((u, idx) => {{
     const x = x0 + (x1 - x0) * u;
     const samples = [], targets = [];
-    // Slight bow taper on bridgedeck leading edge for realistic wave-piercing look
-    const bowLift = u < 0.25 ? 0.035 * (1 - u / 0.25) : 0.0;
+    // Gentle leading-edge wave-piercing bow rise
+    const bowLift = u < 0.25 ? bowLiftMax * (1 - u / 0.25) : 0.0;
     for (const v of vVals) {{
       let y, z;
       if (v <= 0.5) {{
@@ -122,12 +125,12 @@ function makeBoxyBridge(x0, x1, yMax, zBotCenter, zBotEdge, zTop) {{
   }});
   return m.evaluate(m.baselineTargets).surface;
 }}
-const bdBrick = ns.createSolidSDF(makeBoxyBridge(-0.72, 1.08, 0.58, 0.145, 0.075, 0.225))
-  .bakeBrick({{ spacing: 0.020, padding: 0.14, epsSdf: 0.0425, narrowBand: 0.20 }});
+const bdBrick = ns.createSolidSDF(makeBoxyBridge(-0.72, 1.08, 0.56, 0.170, 0.048, 0.255, 0.0))
+  .bakeBrick({{ spacing: 0.018, padding: 0.14, epsSdf: 0.0425, narrowBand: 0.20 }});
 
-// 3. Recessed aft cockpit cutout (C2 smooth-subtracted out of bridgedeck top!)
-const ckBrick = ns.createSolidSDF(makeBoxyBridge(0.18, 0.92, 0.36, 0.165, 0.165, 0.34))
-  .bakeBrick({{ spacing: 0.020, padding: 0.12, epsSdf: 0.0425, narrowBand: 0.18 }});
+// 3. Recessed aft cockpit cutout (C2 smooth-subtracted out of bridgedeck top, 4.0 cm solid sole above arch crown!)
+const ckBrick = ns.createSolidSDF(makeBoxyBridge(0.18, 0.92, 0.36, 0.210, 0.210, 0.36, 0.0))
+  .bakeBrick({{ spacing: 0.018, padding: 0.12, epsSdf: 0.0425, narrowBand: 0.18 }});
 
 const f0 = hullBrick.toFloat32Coeffs();
 const f1 = bdBrick.toFloat32Coeffs();
@@ -306,10 +309,10 @@ def main():
 
     shots = [
         # (filename, mode, eye, lookAt, sliceX, showWater)
-        ("catamaran_tunnel_studio.png", 0, (-2.55, 1.08, 0.42), (0.05, 0.0, 0.02), 0.0, 1),
-        ("catamaran_cutcells_3d.png",   1, (-2.35, 1.55, 0.82), (0.05, 0.0, 0.02), -0.05, 0),
-        ("catamaran_cutaway_slice.png", 2, (-1.85, 1.25, 0.58), (0.15, 0.0, 0.03), 0.08, 0),
-        ("catamaran_cockpit_aft.png",   0, (2.35, 1.40, 0.98), (0.05, 0.0, 0.04), 0.0, 1),
+        ("catamaran_tunnel_studio.png", 0, (-2.50, 0.92, 0.27), (0.02, 0.0, 0.05), 0.0, 1),
+        ("catamaran_cutcells_3d.png",   1, (-2.38, 1.08, 0.42), (0.05, 0.0, 0.05), -0.15, 0),
+        ("catamaran_cutaway_slice.png", 2, (-1.85, 1.18, 0.52), (0.15, 0.0, 0.05), 0.08, 0),
+        ("catamaran_cockpit_aft.png",   0, (2.35, 1.10, 0.68), (0.05, 0.0, 0.06), 0.0, 1),
     ]
 
     if not run_only:

@@ -37,6 +37,8 @@ case class SdfSample[T: Float](
 
 // One component brick inside a packed multi-brick CSG craft atlas `Buf[T, B]`.
 // `csgOp`: 0=union, 1=smoothUnion, 2=subtract, 3=smoothSubtract, 4=intersect, 5=smoothIntersect.
+// PRECONDITION for AABB early-out (`sampleCraftPhi4`, `sampleCraftChi4`): each active brick must be padded
+// so `phi >= 0` on all outer (non-symmetry) AABB faces, ensuring `phi(p) >= aabbDist(p)` outside the brick.
 case class SdfCraftComp[T: Float](
   atlasOffset: I32,
   nx:          I32,
@@ -61,6 +63,9 @@ case class SdfStencilRec[T: Float](
   dPhi: T,
 )
 
+// Differentiable single-brick C1 quadratic B-spline sampler.
+// NOTE (backward scaling): `bwd` accumulates `dCoeffs` via deterministic zero-atomic `reduce2d` in `O(B * N)`
+// until Laminate Phase 3 `scatterAdd` lowers the 27-point stencil adjoint to `O(27 * N)` for large CFD grids.
 @grad
 def sampleBrickPhi[T: Float, B, N](
   coeffs:  Buf[T, B],
@@ -163,6 +168,7 @@ grad sampleBrickPhi[T: Float, B, N] {
 
 // Differentiable sampler for a brick stored at `atlasOffset` inside a packed multi-brick `atlas: Buf[T, B]`.
 // Multiple calls in one `@grad` kernel accumulate their `dAtlas` cotangents cleanly across all CSG components.
+// NOTE (backward scaling): Uses deterministic `reduce2d` (`O(B * N)`) pending Laminate Phase 3 `scatterAdd` (`O(27 * N)`).
 @grad
 def sampleAtlasBrickPhi[T: Float, B, N](
   atlas:       Buf[T, B],
@@ -371,6 +377,8 @@ extension [T: Float, B](coeffs: Buf[T, B]) {
 
   // Evaluates exact CSG-composed cut-cell solid fraction `chi(phi, epsSdf)` across up to 4 packed component bricks,
   // with exact bit-preserving AABB early-out on ALL components (including base Component 0).
+  // Suffix sums of downstream smooth-union radii (`remKAfter`) ensure early-out never drops a union that a later
+  // smooth union could pull below `epsSdf`.
   def sampleCraftChi4[N](
     pts:    View[Vec3[T], N],
     comps:  Arr[SdfCraftComp[T], 4],
@@ -384,15 +392,17 @@ extension [T: Float, B](coeffs: Buf[T, B]) {
     val g0 = (c0.geom.origin, (c0.geom.spacing, c0.geom.symValue))
     val py0 = c0.ny + 2
     val pz0 = c0.nz + 2
-    val maxK = select(comps(1).active, comps(1).smoothK, 0.0)
-      .max(select(comps(2).active, comps(2).smoothK, 0.0))
-      .max(select(comps(3).active, comps(3).smoothK, 0.0))
-    val skip0Thresh = epsSdf + 1.2 * maxK
+    val k1u = select(comps(1).active && comps(1).csgOp == 1, comps(1).smoothK, 0.0)
+    val k2u = select(comps(2).active && comps(2).csgOp == 1, comps(2).smoothK, 0.0)
+    val k3u = select(comps(3).active && comps(3).csgOp == 1, comps(3).smoothK, 0.0)
+    val skip0Thresh = epsSdf + k1u + k2u + k3u
+    // Suffix smooth-union radii strictly AFTER component j+1 (j = 0 -> comps(1), j = 1 -> comps(2), j = 2 -> comps(3)):
+    val remKAfter = Arr(k2u + k3u, k3u, 0.0)
     pts.map { p =>
       val dw = p - cg
       val craftBodyPt = rotT.mulVec(dw)
       val aabb0 = sdfBrickAabbDistBody(d0, c0.symAxis, g0, c0.localOffset, c0.demiOff, craftBodyPt)
-      val phi0 = if (aabb0 > skip0Thresh) {
+      val phi0 = if (aabb0 > 0.0 && aabb0 >= skip0Thresh) {
         aabb0 + 1.0
       } else {
         val prep0 = sdfBrickPrepBody(d0, c0.symAxis, g0, c0.localOffset, c0.demiOff, rotT, dw, craftBodyPt)
@@ -412,7 +422,7 @@ extension [T: Float, B](coeffs: Buf[T, B]) {
           val dj = (cj.nx, cj.ny, cj.nz)
           val gj = (cj.geom.origin, (cj.geom.spacing, cj.geom.symValue))
           val aabbD = sdfBrickAabbDistBody(dj, cj.symAxis, gj, cj.localOffset, cj.demiOff, craftBodyPt)
-          if (sdfCsgCanSkipChi(cj.csgOp, acc, aabbD, cj.smoothK, epsSdf)) {
+          if (sdfCsgCanSkipChi(cj.csgOp, acc, aabbD, cj.smoothK, epsSdf + remKAfter(j))) {
             acc
           } else {
             val pyj = cj.ny + 2
