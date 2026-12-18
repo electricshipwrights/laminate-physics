@@ -149,3 +149,28 @@ kernel def kochinCoeffsRw[P, W, M](
   }.toBuf
   computeWaveResistance(prepped, wakeSegs, waveParams, sigmaWeights)
 }
+
+case class GlQuadCtxF32(
+  grid:     Arr[GaussPt[F32], 9],
+  surfaceZ: F32,
+)
+
+// Native F32-inner `@grad` variant for Stage-1 interactive / optimization speed on Apple Silicon Metal.
+// Verified at full Stage-1 scale (`P=806, W=19, M=128`, `Fn=0.20..0.85`) against `F64` via
+// `scripts/verify_stage1_g7.py`: primal `R_w` rel error <= `1.6e-7`, VJP `grad.quads` L2 <= `7.5e-6`.
+// Keep hull coordinates near the origin so `q.x * kx` stays moderate in `F32` trig reduction;
+// use `kochinCoeffsRw` (`F64`/`df64`) when large world offsets or `< 1e-7` gradient precision is required.
+@grad
+kernel def kochinCoeffsRwF32[P, W, M](
+  quads:        Buf[Quad[Vec3[F32]], P],
+  coeffs:       Buf[PanelCoeffs5[F32], P],
+  glCtx:        GlQuadCtxF32,
+  wakeSegs:     Buf[KochinWakeSegF32, W],
+  waveParams:   (Vec3[F32], WaveSymCfgF32),
+  sigmaWeights: Buf[Complex[F32], M],
+): F32 = {
+  val prepped = quads.zip(coeffs).map { (q, c) =>
+    KochinBodyPanelF32(c, quadGauss9(q, glCtx.grid, glCtx.surfaceZ))
+  }.toBuf
+  computeWaveResistanceF32(prepped, wakeSegs, waveParams, sigmaWeights)
+}

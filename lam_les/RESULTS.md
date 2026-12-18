@@ -48,7 +48,9 @@
 
 ### 3A. `221,184`-Cell ($96 \times 48 \times 48, Re = 10^6, \alpha = 14^\circ$, `SPEED_SPONGE_RATE = 0.28`) 1-to-1 Throughput & Background $\nu_t$ Comparison
 
-| Solver (`96×48×48 = 221,184` cells, `1,800` steps) | 1-Core C99 `-O3` | Apple M1 Metal GPU | GPU Throughput (`MLUPS`) | Logical Bandwidth (`vs. 68.25 GB/s` DRAM) | 25-Step C99/Metal Parity | Domain-Mean $\nu_t / \nu_0$ (Peak) |
+> **Compiler-version note:** The tables below preserve the original Laminate v1 (`les.lam` / `urans.lam`) benchmark sweep (`0.79 ms/step` LES, `0.70 ms/step` URANS). With the current Laminate v2 compiler (`les.lay` / `urans.lay`, `laminate` `0fa959e`), `96×48×48` Apple M1 Metal step times measure **`0.89 ms/step`** (`248.5 MLUPS`, `60.6 GB/s` = `88.8%` M1 DRAM) for LES and **`0.85 ms/step`** (`260.2 MLUPS`, `50.0 GB/s` = `73.2%` M1 DRAM) for URANS.
+
+| Solver (`96×48×48 = 221,184` cells, `1,800` steps, Laminate v1 baseline) | 1-Core C99 `-O3` | Apple M1 Metal GPU | GPU Throughput (`MLUPS`) | Logical Bandwidth (`vs. 68.25 GB/s` DRAM) | 25-Step C99/Metal Parity | Domain-Mean $\nu_t / \nu_0$ (Peak) |
 |---|---:|---:|---:|---:|---:|---:|
 | **`urans.lam` (`SA-URANS`, `20` f32/cell)** | `11.79 ms/step` | `0.6967 ms/step` (`1.25 s`) | `317.48 MLUPS` (`16.9×` C99) | `60.96 GB/s` (`89.3%`) | `4.47e-7` | `1,732.8×` (`7,993.8×`) |
 | **`les.lam` (`Vreman-LES`, `23` f32/cell)** | `14.58 ms/step` | **`0.7889 ms/step` (`1.42 s`, `+13.2%`)** | **`280.36 MLUPS` (`18.5×` C99)** | **`68.41 GB/s` (`100.2%`, SLC-assisted)** | **`6.26e-7`** | **`65.6×` (`26.4× <` SA)** (`1,005.5×`) |
