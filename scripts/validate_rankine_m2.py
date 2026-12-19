@@ -837,7 +837,9 @@ def run_athena_and_series64_benchmarks(kcache: KernelCache) -> tuple[bool, list[
         cf = ittc57_cf(u * L_ath / nu_visc)
         cw = ld_a[0] / (0.5 * rho * u * u * s_wet_a)
         ct_e3 = (cw + cf) * 1e3
-        trim_deg = math.degrees(eq_ha[1])
+        # lam_hydro uses zWorld = x*sin(theta) + z*cos(theta) (+theta lifts +x stern),
+        # so bow-up trim (matching Rankine/Jenkins convention) is -theta.
+        trim_deg = -math.degrees(eq_ha[1])
         trim_efd = math.degrees(math.asin(row["Ctau_e2"] * 1e-2))
         trims_ath[target_fn] = trim_deg
         print(f"    {target_fn:.2f}    | {row['CT_fixed_e3']:12.3f} | {ct_e3:12.3f} | {trim_efd:+14.3f} | {trim_deg:+13.3f} | {dt_a:8.1f}")
@@ -890,7 +892,7 @@ def run_athena_and_series64_benchmarks(kcache: KernelCache) -> tuple[bool, list[
             print(f"    Series64 Fn=0.30 in-kernel r5_rankine_equilibrium: sink={eq_65[0]/T_64*100:+.2f}%T, trim={math.degrees(eq_65[1]):+.4f}deg ({dt_65:.1f} ms)")
 
         sink_pct = (eq_h6[0] / T_64) * 100.0
-        trim_m2 = math.degrees(eq_h6[1])
+        trim_m2 = -math.degrees(eq_h6[1])
         s64_trims[target_fn] = trim_m2
         print(f"    {target_fn:.2f}      | {row['mono_sinkage']:+13.2f} | {sink_pct:+12.2f} | {row['mono_trim']:+14.3f} | {trim_m2:+13.3f} | {dt_6:8.1f}")
         notes.append(f"Series64 Fn={target_fn:.2f}: sink={sink_pct:+.2f}%T (EFD {row['mono_sinkage']:+.2f}), trim={trim_m2:+.3f}deg (EFD={row['mono_trim']:+.3f}deg)")

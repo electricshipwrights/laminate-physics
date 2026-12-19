@@ -421,6 +421,9 @@ kernel def r2_build_dawson_block[NF](
     )
     val wLat0 = -(wLatL + wLatR)
 
+    // Inflow row (i == 0): Chine Robin inflow radiation damping BC with unit damping nu_inflow = 1.0 s^-1
+    // (the phi_xx = 0 limit of the Rayleigh sponge row: (U/g)*nu_inflow*phi_x - 0.5*sigma_fs = 0,
+    // matching Chine/Sources/ChineSolver/RankineFS.swift:149-151).
     val w0Tot = select(isInflow, ug, u2g * (sw0 - dyDx * wLat0) + ug * dampW(k))
     val w1Tot = u2g * sw1
     val w2Tot = u2g * sw2
@@ -500,6 +503,8 @@ def solveRankineCore[NB, NF, M](
       + dr.wL * dxBF(dr.idxL, cB).im
       + dr.wR * dxBF(dr.idxR, cB).im
     )
+    // Diagonal source jump -0.5*sigma_fs applies to both interior Dawson rows and the Robin inflow damping row
+    // (exact parity with Chine RankineFS.swift:149-154).
     val diagJump = select(rF == cF, -0.5, 0.0)
     val valFF = (
       dr.w0 * phiX(dr.idx0, cF)

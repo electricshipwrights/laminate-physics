@@ -180,10 +180,13 @@ def equilibrium2DofArr(hull, phi, targetVol, lcg, kg) = {
 }
 
 // Phase 2 runtime-[S] 2-DOF (zwl, theta) fixed-point equilibrium step for `Solver.converge` + IFT `@grad`.
+// Returns Vec3(x, x, halfBeam) where halfBeam = 0.5 * (maxY - minY) is translation-invariant in y
+// (handling laterally offset catamaran demihulls cleanly).
 def stationSpanBox(st) = {
   val (x, poly) = st
-  val maxY = poly.foldLeft(0.0) { (m, p) => m.max(p.re.abs) }
-  Vec3(x, x, maxY)
+  val y0 = poly(0).re
+  val (yMin, yMax) = poly.foldLeft((y0, y0)) { (mm, p) => (mm._1.min(p.re), mm._2.max(p.re)) }
+  Vec3(x, x, 0.5 * (yMax - yMin))
 }
 
 def hydroEqFixedPointStep(
@@ -192,7 +195,9 @@ def hydroEqFixedPointStep(
   val csT = theta.cis
   val xG = lcg * csT.re - kgCosPhi * csT.im
   val rVol = vol - targetVol
-  val rMom = vol * (cb.x - xG) + mYExtVol
+  // Right-handed +y buoyancy moment about G is -rho*g*vol*(cb.x - xG), so M_y,buoy + M_y,ext = 0
+  // with mYExtVol = M_y,ext / (rho * g) gives vol * (cb.x - xG) - mYExtVol = 0.
+  val rMom = vol * (cb.x - xG) - mYExtVol
 
   val hullLen = (xMax - xMin).max(1e-6)
   val xMid = 0.5 * (xMin + xMax)
