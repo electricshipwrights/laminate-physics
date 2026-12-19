@@ -32,10 +32,11 @@ All physics corpora share a modular `.lam` / `.lay` standard library imported vi
 
 | Directory | `.lam` + `.lay` Modules | Entrypoints | Physical Model & Highlights |
 |---|---|---:|---|
-| [`lam_hydro/`](lam_hydro/) | `hydrostatics.{lam,lay}` | `7` | 3D hull cross-section Green's theorem clipping, closed-form **M1** `(Volume, CB, BM_L)` (`@grad`), `x.solves` IFT 1-DOF sinkage AD (`@grad`), and 2-DOF free-trim $GZ$ stability curves *(8 vertices/station; `g3`/`g5`/`g6` use fixed 9×8 register hulls padded by repeating the last vertex/station)* |
+| [`lam_hydro/`](lam_hydro/) | `hydrostatics.{lam,lay}` | `8` | 3D hull cross-section Green's theorem clipping, closed-form **M1** `(Volume, CB, BM_L)` (`@grad`), `x.solves` IFT 1-DOF sinkage AD (`@grad`), **M2** runtime-`[S]` `Solver.converge` 2-DOF sinkage-trim equilibrium (`m2_hull_equilibrium`, `@grad`), and 2-DOF free-trim $GZ$ stability curves |
 | [`lam_kochin/`](lam_kochin/) | `kochin_core.{lam,lay}`, `kochin.{lam,lay}` | `5` | `F64` (Metal `df64`) 9-point Gauss–Legendre 3D panel quadrature, 2D `reduce2d` Kochin/Havelock wave-resistance spectrum (`@grad`), and 2D Kelvin free-surface ship wake (`@grad`) |
 | [`lam_ad/`](lam_ad/) | `kochin_ad.{lam,lay}` | `4` | Zero-atomic 2D GPU transposed-reduction reverse-mode AD (`@grad`, `0` lines of checked-in AD code) from Havelock wave drag back to all 3D curved-quad mesh vertices (`kochinMeshRw`) |
 | [`lam_froude/`](lam_froude/) | `froude.{lam,lay}` | `12` | 4-image & 1-image Katz–Plotkin quadrilateral source/doublet panel & trailing-wake influence kernels, `@grad` `.fwd`/`.bwd` Jacobians, shared-tape `bodyDual3`/`wakeDual3` `Buf2D` assembly, and Swift 6 `FroudeKernels.swift` |
+| [`lam_rankine/`](lam_rankine/) | `rankine.{lam,lay}` | `5` | **M2** Free-Surface Rankine BEM (`F64` / Metal `df64`): exact analytical `DualX` streamwise derivatives (`r1`), curvilinear 4-point Dawson upstream stencil + Rayleigh sponge (`r2`), coupled `(NB+NF)×(NB+NF)` `tabulate2d` + `Solver.luSolve` (`r3`), rigid-lid tare-subtracted wave resistance & waterline lip drag (`r4`), and coupled 2-DOF `Solver.converge` dynamic equilibrium (`r5`, all 5 `@grad` + Swift 6 `RankineKernels.swift`) |
 | [`lam_urans/`](lam_urans/) | `urans.{lam,lay}` | `5` | 3D `D3Q19` Regularized Lattice–Boltzmann + coupled 3D Spalart–Allmaras eddy-viscosity URANS at $Re = 10^6$ |
 | [`lam_les/`](lam_les/) | `les.{lam,lay}` | `5` | 3D Hybrid Regularized `D3Q19` LBM + scale-normalized Vreman (2004) & WALE (1999) algebraic SGS LES |
 | [`lam_vof/`](lam_vof/) | `vof3d.{lam,lay}` | `2` | 3D 2-pass Zalesak-MULES flux-limited Volume-of-Fluid with 3D Iso-Weller & CICSAM interface compression |
@@ -71,8 +72,9 @@ python3 scripts/check_all.py --backend all
 # Exhaustive G4 central-FD gradient & VJP parity + Swift 6 Metal bindings compilation
 python3 scripts/check_all.py --backend c --grad --target-swift
 
-# Literature & closed-form analytic validation suite (Michell, Kajitani, Wigley/NPL 4b catamarans, Scribanti, AD)
+# Literature & closed-form analytic validation suites (M1 + M2 Rankine BEM / Equilibrium)
 python3 scripts/run_validation.py
+python3 scripts/validate_rankine_m2.py
 ```
 
 ### 3. Profile Cost Ledgers & Compile Swift 6 / Apple Metal Bindings
@@ -85,6 +87,7 @@ lam stats -corpus lam_kochin/kochin.lay -problems lam_kochin/problems.json
 lam compile -target swift lam_froude/froude.lay -out /tmp/froude_swift
 lam compile -target swift lam_kochin/kochin.lay -out /tmp/kochin_swift
 lam compile -target swift lam_hydro/hydrostatics.lay -out /tmp/hydro_swift
+lam compile -target swift lam_rankine/rankine.lay -out /tmp/rankine_swift
 
 # Rebuild the interactive HTML showcase (docs/index.html)
 python3 scripts/build_gh_pages.py

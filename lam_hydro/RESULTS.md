@@ -26,3 +26,16 @@ Evaluated across a 4,096-heel-angle capsize sweep (`0.0 .. 2.0 rad`, 200 timed G
 | **Boxed Joy-Style List VM** | Interpreted boxed immutable lists (boxed immutable lists) | `45.6 / sec` | `89,820 ms` *(est)* | `1.0x` | `< 1e-9` (`f64`) |
 | **Laminate C99 (`-O3`)** | Single-core compiled SSA (`kernel.c`, `./lam check -all -backend both`) | `50,494 / sec` | `81.12 ms` | **`1,107x`** | `1.15e-6` (`f32`) |
 | **Laminate Apple Metal GPU** | Parallel `.metal` compute shader on **Apple M1** | **`3,283,267 / sec`** | **`1.25 ms`** | **`72,000x`** | **`1.15e-6` (`f32`)** |
+
+---
+
+## Phase 2 (M2) Runtime-`[S]` Coupled Sinkage–Trim Equilibrium (`m2_hull_equilibrium`)
+
+Added in `lam_hydro/hydrostatics.lay` (using Laminate v2 Phase 2 `Solver.converge` + Implicit Function Theorem `@grad`):
+
+- **Runtime station count `[S]`**: Eliminates the fixed 9-station register padding of `g3`/`g5`/`g6`, accepting arbitrary runtime-sized hull offset tables (`S = 2, 3, 31, 101, ...`) with optional external hydrodynamic lift (`targetVol = (W - F_z_hydro) / (rho * g)`) and pitching moment (`mYExtVol = M_y / (rho * g)`).
+- **Scale-invariant contraction (`hydroEqFixedPointStep`)**: Upper-bound waterplane stiffness `(awpScale = 2 * halfBeam * L, iLScale = 0.14 * awpScale * L^2)` with `0.5` relaxation converges monotonically to `1e-13` relative residual from 2-station barges down to fine 31-station towing-tank models (**R/V Athena 5365**: `(8.15e-14, 2.16e-14)` residual in `98 ms`; **Series 64 Model 5s**: exact coupled dynamic sinkage-trim balance).
+- **Verification**:
+  - **4-backend parity (`lam check -all -backend all`)**: **8/8** kernels pass across VM, C99 (`-O3`), `c-emu`, and live Apple Silicon Metal GPU (`df64`).
+  - **Exhaustive G4 central-FD `@grad`**: `m2_hull_equilibrium` passes 3/3 fixtures (`coords = 58`, `med_rel = 0.00e+00`, `max_rel = 2.71e-06`, well below G4 gates `1e-5` / `1e-4`).
+  - **Swift 6 Metal bindings**: `lam compile -target swift lam_hydro/hydrostatics.lay` emits standalone `HydrostaticsKernels.swift` + `hydrostatics.metal` (`596` shaders) and passes `swiftc -swift-version 6 -typecheck`.

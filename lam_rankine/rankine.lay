@@ -1,0 +1,674 @@
+// Typed `.lay` Free-Surface Rankine BEM (`hydro.rankine`) — Phase 2 M2:
+// - Analytical `grad fastLn` / `grad fastAtan2` overrides for compact, fast exact F64 Katz-Plotkin AD
+// - Exact F64 (Metal `df64`) rigid-lid body + free-surface source potentials & streamwise derivatives (DualX)
+// - Curvilinear 4-point Dawson upstream finite-difference operator + Rayleigh damping sponge + inflow radiation BC
+// - Coupled `(nB + nF) x (nB + nF)` Morino + Dawson linear system via `tabulate2d` -> `Buf2D[F64, M, M]` + `Solver.luSolve`
+// - Rigid-lid tare-subtracted wave resistance, Bernoulli dynamic pressure loads, and waterline lip drag
+// - Coupled 2-DOF dynamic sinkage-trim equilibrium via `Solver.converge` + `Solver.luSolve` with full IFT `@grad`
+// - Compiles cleanly to standalone Swift 6 + Apple Metal bindings (`lam compile -target swift`)
+package hydro.rankine
+
+import stdlib.core.*
+import stdlib.vec.*
+import stdlib.panels.*
+
+case class RankinePanel(
+  p0:   Vec3[F64],
+  p1:   Vec3[F64],
+  p2:   Vec3[F64],
+  p3:   Vec3[F64],
+  cent: Vec3[F64],
+  norm: Vec3[F64],
+  area: F64,
+  diag: F64,
+)
+
+case class FSPanel(
+  p0:     Vec3[F64],
+  p1:     Vec3[F64],
+  p2:     Vec3[F64],
+  p3:     Vec3[F64],
+  colloc: Vec3[F64],
+  cent:   Vec3[F64],
+  norm:   Vec3[F64],
+  area:   F64,
+  diag:   F64,
+)
+
+// 6-tap sparse curvilinear Dawson + Rayleigh sponge + inflow BC row (1 per FS panel).
+case class DawsonRow(
+  idx0: I32, w0: F64,
+  idx1: I32, w1: F64,
+  idx2: I32, w2: F64,
+  idx3: I32, w3: F64,
+  idxL: I32, wL: F64,
+  idxR: I32, wR: F64,
+)
+
+// Surface-gradient stencil on body panel i for Bernoulli velocity `v_s = v_rel_tan + grad_s(mu)`.
+case class BodyGradStencil(
+  tU:           Vec3[F64],
+  iUm:          I32, wUm: F64,
+  iU0:          I32, wU0: F64,
+  iUp:          I32, wUp: F64,
+  tV:           Vec3[F64],
+  iVm:          I32, wVm: F64,
+  iV0:          I32, wV0: F64,
+  iVp:          I32, wVp: F64,
+  activeWeight: F64,
+)
+
+// Second-order waterline pressure-lip drag segment: F_x_lip = -0.5 * rho * g * sum(zeta_wl^2 * nxDs).
+case class WaterlineSeg(
+  fsIdx0: I32, fsW0: F64,
+  fsIdx1: I32, fsW1: F64,
+  nxDs:   F64,
+)
+
+case class RankineForces(
+  dWave: F64,
+  fZDyn: F64,
+  mYDyn: F64,
+  fXLip: F64,
+  fXDyn: F64,
+  fXRL:  F64,
+)
+
+// --- Compact analytical `grad` overrides for `lnPos` and `atan2Of` ---
+
+@grad
+def fastLn(x: F64): F64 = x.lnPos
+
+grad fastLn {
+  opaque type Tape = F64
+  case class Grad(x: F64)
+
+  def fwd(x: F64): (F64, Tape) = (x.lnPos, x)
+
+  def bwd(tape: Tape, dOut: F64): Grad = {
+    val active = tape > 1e-20
+    Grad(x = select(active, dOut / select(active, tape, 1.0), 0.0))
+  }
+}
+
+@grad
+def fastAtan2(y: F64, x: F64): F64 = atan2Of(y, x)
+
+grad fastAtan2 {
+  opaque type Tape = (F64, F64)
+  case class Grad(y: F64, x: F64)
+
+  def fwd(y: F64, x: F64): (F64, Tape) = (atan2Of(y, x), (y, x))
+
+  def bwd(tape: Tape, dOut: F64): Grad = {
+    val (y, x) = tape
+    val r2 = x * x + y * y
+    val ok = r2 > 1e-26
+    val inv = select(ok, dOut / select(ok, r2, 1.0), 0.0)
+    Grad(y = x * inv, x = -y * inv)
+  }
+}
+
+// --- Exact F64 Katz-Plotkin potential & streamwise derivative (DualX) helpers ---
+
+def triEdgeF64(pt: Vec3[F64], pM: Vec3[F64], pP: Vec3[F64], rM: F64, rP: F64, nTri: Vec3[F64]): F64 = {
+  val edge = pP - pM
+  val lSq = edge.normSq
+  val valid = lSq > 1e-24
+  val lE = select(valid, lSq, 1.0).sqrt
+  val mE = (edge / lE).cross(nTri)
+  val dE = (pM - pt).dot(mE)
+  val sumR = rP + rM
+  val num = (sumR + lE).max(1e-14)
+  val den = (sumR - lE).max(1e-14)
+  select(valid, dE * fastLn(num / den), 0.0)
+}
+
+def triOmegaF64(ua: Vec3[F64], ub: Vec3[F64], uc: Vec3[F64], ra: F64, rb: F64, rc: F64, active: Bool): F64 = {
+  val det = ua.dot(ub.cross(uc))
+  val den = ra * rb * rc + ua.dot(ub) * rc + ub.dot(uc) * ra + uc.dot(ua) * rb
+  val ok = active && (det * det + den * den > 1e-26)
+  select(ok, 2.0 * fastAtan2(det, den), 0.0)
+}
+
+def triSdF64(pt: Vec3[F64], a: Vec3[F64], b: Vec3[F64], c: Vec3[F64], active: Bool): Complex[F64] = {
+  val nRaw = (b - a).cross(c - a)
+  val a2Sq = nRaw.normSq
+  val valid = a2Sq > 1e-26
+  val nTri = nRaw / select(valid, a2Sq, 1.0).sqrt
+  val ua = pt - a
+  val ub = pt - b
+  val uc = pt - c
+  val ra = (ua.normSq + 1e-24).sqrt
+  val rb = (ub.normSq + 1e-24).sqrt
+  val rc = (uc.normSq + 1e-24).sqrt
+  val omega = triOmegaF64(ua, ub, uc, ra, rb, rc, active)
+  val z = select(active, ua.dot(nTri), 0.0)
+  val edgeSum = triEdgeF64(pt, a, b, ra, rb, nTri) + triEdgeF64(pt, b, c, rb, rc, nTri) + triEdgeF64(pt, c, a, rc, ra, nTri)
+  val bTri = select(valid, -Inv4Pi * (edgeSum - z * omega), 0.0)
+  val cTri = select(valid && active, Inv4Pi * omega, 0.0)
+  Complex(bTri, cTri)
+}
+
+def quadSdF64(pt: Vec3[F64], p: RankinePanel, active: Bool): Complex[F64] = {
+  val diff = pt - p.cent
+  val rSq = diff.normSq
+  val rSafe = (rSq + 1e-24).sqrt
+  val rho = rSafe / p.diag.max(1e-12)
+  val bFar = (-Inv4Pi) * p.area / rSafe
+  val cFar = (Inv4Pi * p.area) * diff.dot(p.norm) / (rSafe * rSq).max(1e-12)
+  val sd1 = triSdF64(pt, p.p0, p.p1, p.p2, active)
+  val sd2 = triSdF64(pt, p.p0, p.p2, p.p3, active)
+  val bNear = sd1.re + sd2.re
+  val cNear = select(active, sd1.im + sd2.im, -0.5)
+  val wFar = select(active, ((rho - 4.5) * 0.5).smooth5, 0.0)
+  Complex(bNear + (bFar - bNear) * wFar, cNear + (cFar - cNear) * wFar)
+}
+
+def reflectVecY(v: Vec3[F64]): Vec3[F64] = Vec3(v.x, -v.y, v.z)
+def reflectVecZ(v: Vec3[F64], twoSurfZ: F64): Vec3[F64] = Vec3(v.x, v.y, twoSurfZ - v.z)
+
+def reflectRankineY(p: RankinePanel): RankinePanel = {
+  RankinePanel(
+    reflectVecY(p.p0), reflectVecY(p.p3), reflectVecY(p.p2), reflectVecY(p.p1),
+    reflectVecY(p.cent), reflectVecY(p.norm), p.area, p.diag,
+  )
+}
+
+def reflectRankineZ(p: RankinePanel, twoSurfZ: F64): RankinePanel = {
+  RankinePanel(
+    reflectVecZ(p.p0, twoSurfZ), reflectVecZ(p.p3, twoSurfZ), reflectVecZ(p.p2, twoSurfZ), reflectVecZ(p.p1, twoSurfZ),
+    reflectVecZ(p.cent, twoSurfZ), Vec3(p.norm.x, p.norm.y, -p.norm.z), p.area, p.diag,
+  )
+}
+
+def bodyRigidLidPotF64(pt: Vec3[F64], p: RankinePanel, active: Bool, twoSurfZ: F64, ySym: Bool): Complex[F64] = {
+  val half = quadSdF64(pt, p, active) + quadSdF64(pt, reflectRankineZ(p, twoSurfZ), true)
+  val py = reflectRankineY(p)
+  val yPair = quadSdF64(pt, py, true) + quadSdF64(pt, reflectRankineZ(py, twoSurfZ), true)
+  select(ySym, half + yPair, half)
+}
+
+def fsSourcePotF64(pt: Vec3[F64], f: FSPanel, ySym: Bool): F64 = {
+  val p0 = RankinePanel(f.p0, f.p1, f.p2, f.p3, f.cent, f.norm, f.area, f.diag)
+  val b0 = quadSdF64(pt, p0, true).re
+  val bY = quadSdF64(pt, reflectRankineY(p0), true).re
+  select(ySym, b0 + bY, b0)
+}
+
+// Exact analytical streamwise derivative d/dx of triangle edge source log in F64.
+def triEdgeDxF64(pt: Vec3[F64], pM: Vec3[F64], pP: Vec3[F64], rM: F64, drM: F64, rP: F64, drP: F64, nTri: Vec3[F64]): Complex[F64] = {
+  val edge = pP - pM
+  val lSq = edge.normSq
+  val valid = lSq > 1e-24
+  val lE = select(valid, lSq, 1.0).sqrt
+  val mE = (edge / lE).cross(nTri)
+  val dE = (pM - pt).dot(mE)
+  val ddE = -mE.x
+  val sumR = rP + rM
+  val dsumR = drP + drM
+  val numRaw = sumR + lE
+  val denRaw = sumR - lE
+  val num = numRaw.max(1e-14)
+  val den = denRaw.max(1e-14)
+  val dnum = select(numRaw > 1e-14, dsumR, 0.0)
+  val dden = select(denRaw > 1e-14, dsumR, 0.0)
+  val lnVal = fastLn(num / den)
+  val dlnVal = dnum / num - dden / den
+  select(valid, Complex(dE * lnVal, ddE * lnVal + dE * dlnVal), Complex(0.0, 0.0))
+}
+
+// Exact analytical streamwise derivative d/dx of F64 Van Oosterom-Strackee solid angle (Complex(omega, dOmega/dx)).
+def triOmegaDxF64(ua: Vec3[F64], ub: Vec3[F64], uc: Vec3[F64], ra: F64, dra: F64, rb: F64, drb: F64, rc: F64, drc: F64): Complex[F64] = {
+  val bc = ub.cross(uc)
+  val dbc = Vec3(0.0, ub.z - uc.z, uc.y - ub.y)
+  val det = ua.dot(bc)
+  val ddet = bc.x + ua.dot(dbc)
+  val ab = ua.dot(ub)
+  val ubc = ub.dot(uc)
+  val ca = uc.dot(ua)
+  val den = ra * rb * rc + ab * rc + ubc * ra + ca * rb
+  val dden = (
+    dra * rb * rc + ra * drb * rc + ra * rb * drc
+    + (ua.x + ub.x) * rc + ab * drc
+    + (ub.x + uc.x) * ra + ubc * dra
+    + (uc.x + ua.x) * rb + ca * drb
+  )
+  val r2 = det * det + den * den
+  val ok = r2 > 1e-26
+  val r2Safe = select(ok, r2, 1.0)
+  Complex(
+    select(ok, 2.0 * fastAtan2(det, den), 0.0),
+    select(ok, 2.0 * (den * ddet - det * dden) / r2Safe, 0.0),
+  )
+}
+
+// Exact triangle (dB/dx, dC/dx) returned as Complex(dBx, dCx), plus (B, C) for smoothstep blending.
+def triSdDxF64(pt: Vec3[F64], a: Vec3[F64], b: Vec3[F64], c: Vec3[F64]): (Complex[F64], Complex[F64]) = {
+  val nRaw = (b - a).cross(c - a)
+  val a2Sq = nRaw.normSq
+  val valid = a2Sq > 1e-26
+  val nTri = nRaw / select(valid, a2Sq, 1.0).sqrt
+  val ua = pt - a
+  val ub = pt - b
+  val uc = pt - c
+  val ra = (ua.normSq + 1e-24).sqrt
+  val rb = (ub.normSq + 1e-24).sqrt
+  val rc = (uc.normSq + 1e-24).sqrt
+  val dra = ua.x / ra
+  val drb = ub.x / rb
+  val drc = uc.x / rc
+  val om = triOmegaDxF64(ua, ub, uc, ra, dra, rb, drb, rc, drc)
+  val z = ua.dot(nTri)
+  val dz = nTri.x
+  val eSum = triEdgeDxF64(pt, a, b, ra, dra, rb, drb, nTri) + triEdgeDxF64(pt, b, c, rb, drb, rc, drc, nTri) + triEdgeDxF64(pt, c, a, rc, drc, ra, dra, nTri)
+  val iSrc = eSum.re - z * om.re
+  val diSrc = eSum.im - (dz * om.re + z * om.im)
+  (
+    select(valid, Complex(-Inv4Pi * iSrc, -Inv4Pi * diSrc), Complex(0.0, 0.0)),
+    select(valid, Complex(Inv4Pi * om.re, Inv4Pi * om.im), Complex(0.0, 0.0)),
+  )
+}
+
+// Exact quad streamwise derivatives returned as Complex(dB/dx, dC/dx).
+def quadSdDxF64(pt: Vec3[F64], p: RankinePanel): Complex[F64] = {
+  val diff = pt - p.cent
+  val rSq = diff.normSq
+  val rSafe = (rSq + 1e-24).sqrt
+  val dr = diff.x / rSafe
+  val diagSafe = p.diag.max(1e-12)
+  val rho = rSafe / diagSafe
+
+  val bFar = (-Inv4Pi) * p.area / rSafe
+  val dbFar = Inv4Pi * p.area * diff.x / (rSafe * (rSq + 1e-24))
+  val dn = diff.dot(p.norm)
+  val r3Safe = (rSafe * rSq).max(1e-12)
+  val cFar = (Inv4Pi * p.area) * dn / r3Safe
+  val dcFar = (Inv4Pi * p.area) * (p.norm.x * rSafe - 3.0 * dn * dr) / (r3Safe * rSafe).max(1e-12)
+
+  val (b1, c1) = triSdDxF64(pt, p.p0, p.p1, p.p2)
+  val (b2, c2) = triSdDxF64(pt, p.p0, p.p2, p.p3)
+  val bNear = b1 + b2
+  val cNear = c1 + c2
+
+  val t = (rho - 4.5) * 0.5
+  val wFar = t.smooth5
+  val tC = t.clamp01
+  val inBlend = (t > 0.0) && (t < 1.0)
+  val dwFar = select(inBlend, 30.0 * tC * tC * (1.0 - tC) * (1.0 - tC) * 0.5 * dr / diagSafe, 0.0)
+
+  val dbVal = bNear.im + (dbFar - bNear.im) * wFar + (bFar - bNear.re) * dwFar
+  val dcVal = cNear.im + (dcFar - cNear.im) * wFar + (cFar - cNear.re) * dwFar
+  Complex(dbVal, dcVal)
+}
+
+// Planar free-surface source panel streamwise derivative dB/dx on z = surfaceZ (z = 0, dz = 0 => zero atan2!).
+def triSrcPlanarDxF64(pt: Vec3[F64], a: Vec3[F64], b: Vec3[F64], c: Vec3[F64]): Complex[F64] = {
+  val nRaw = (b - a).cross(c - a)
+  val a2Sq = nRaw.normSq
+  val valid = a2Sq > 1e-26
+  val nTri = nRaw / select(valid, a2Sq, 1.0).sqrt
+  val ua = pt - a
+  val ub = pt - b
+  val uc = pt - c
+  val ra = (ua.normSq + 1e-24).sqrt
+  val rb = (ub.normSq + 1e-24).sqrt
+  val rc = (uc.normSq + 1e-24).sqrt
+  val dra = ua.x / ra
+  val drb = ub.x / rb
+  val drc = uc.x / rc
+  val eSum = triEdgeDxF64(pt, a, b, ra, dra, rb, drb, nTri) + triEdgeDxF64(pt, b, c, rb, drb, rc, drc, nTri) + triEdgeDxF64(pt, c, a, rc, drc, ra, dra, nTri)
+  select(valid, Complex(-Inv4Pi * eSum.re, -Inv4Pi * eSum.im), Complex(0.0, 0.0))
+}
+
+def quadSrcPlanarDxF64(pt: Vec3[F64], p: RankinePanel): F64 = {
+  val diff = pt - p.cent
+  val rSq = diff.normSq
+  val rSafe = (rSq + 1e-24).sqrt
+  val dr = diff.x / rSafe
+  val diagSafe = p.diag.max(1e-12)
+  val rho = rSafe / diagSafe
+  val bFar = (-Inv4Pi) * p.area / rSafe
+  val dbFar = Inv4Pi * p.area * diff.x / (rSafe * (rSq + 1e-24))
+  val bNear = triSrcPlanarDxF64(pt, p.p0, p.p1, p.p2) + triSrcPlanarDxF64(pt, p.p0, p.p2, p.p3)
+  val t = (rho - 4.5) * 0.5
+  val wFar = t.smooth5
+  val tC = t.clamp01
+  val inBlend = (t > 0.0) && (t < 1.0)
+  val dwFar = select(inBlend, 30.0 * tC * tC * (1.0 - tC) * (1.0 - tC) * 0.5 * dr / diagSafe, 0.0)
+  bNear.im + (dbFar - bNear.im) * wFar + (bFar - bNear.re) * dwFar
+}
+
+def bodyOnFSDxF64(pt: Vec3[F64], p: RankinePanel, ySym: Bool): Complex[F64] = {
+  val d0 = quadSdDxF64(pt, p)
+  val dY = quadSdDxF64(pt, reflectRankineY(p))
+  select(ySym, d0 + dY, d0).scale(2.0)
+}
+
+def fsSourceDxF64(pt: Vec3[F64], f: FSPanel, ySym: Bool): F64 = {
+  val p0 = RankinePanel(f.p0, f.p1, f.p2, f.p3, f.cent, f.norm, f.area, f.diag)
+  val d0 = quadSrcPlanarDxF64(pt, p0)
+  val dY = quadSrcPlanarDxF64(pt, reflectRankineY(p0))
+  select(ySym, d0 + dY, d0)
+}
+
+// --- Kernels ---
+
+// 1. Exact F64 Katz-Plotkin rigid-lid body streamwise derivatives `Complex(dBx, dCx)` on z = surfaceZ (`@grad`).
+@grad
+kernel def r1_panel_sd_dx[M, N](
+  pts:    Buf[Vec3[F64], M],
+  panels: Buf[RankinePanel, N],
+  ySym:   Bool,
+): Buf2D[Complex[F64], M, N] = {
+  pts.tabulate2d(panels) { (pt, p) =>
+    bodyOnFSDxF64(pt, p, ySym)
+  }
+}
+
+// 2. Build curvilinear 4-point Dawson upstream stencil + Rayleigh sponge + inflow BC on a structured `(nx, ny)` FS block.
+@grad
+kernel def r2_build_dawson_block[NF](
+  yGrid:         Buf[F64, NF],
+  dampW:         Buf[F64, NF],
+  nx:            I32,
+  ny:            I32,
+  dx:            F64,
+  uInf:          F64,
+  grav:          F64,
+  centerlineSym: Bool,
+): Buf[DawsonRow, NF] = {
+  val invDx = 1.0 / dx.max(1e-12)
+  val u2g = (uInf * uInf) / grav
+  val ug = uInf / grav
+  (0 until NF).map { k =>
+    val i = k / ny
+    val j = k % ny
+    val isInflow = i == 0
+    val isI1 = i == 1
+    val isI2 = i == 2
+    val sw0 = select(isInflow, 0.0, select(isI1, 1.0, select(isI2, 1.5, 10.0 / 6.0))) * invDx
+    val sw1 = select(isInflow, 0.0, select(isI1, -1.0, select(isI2, -2.0, -15.0 / 6.0))) * invDx
+    val sw2 = select(isI2, 0.5, select(i >= 3, 1.0, 0.0)) * invDx
+    val sw3 = select(i >= 3, -1.0 / 6.0, 0.0) * invDx
+
+    val i1 = select(i >= 1, (i - 1) * ny + j, k)
+    val i2 = select(i >= 2, (i - 2) * ny + j, k)
+    val i3 = select(i >= 3, (i - 3) * ny + j, k)
+
+    val iPrev = select(i > 0, (i - 1) * ny + j, k)
+    val iNext = select(i + 1 < nx, (i + 1) * ny + j, k)
+    val dxSpan = select((i > 0) && (i + 1 < nx), 2.0 * dx, dx).max(1e-12)
+    val dyDx = select(isInflow || (nx <= 1), 0.0, (yGrid(iNext) - yGrid(iPrev)) / dxSpan)
+
+    val jL = select(j > 0, i * ny + (j - 1), k)
+    val jR = select(j + 1 < ny, i * ny + (j + 1), k)
+    val hasTwoY = ny >= 2
+    val isLeft = j == 0
+    val isRight = j + 1 == ny
+    val dyCen = (yGrid(jR) - yGrid(jL)).abs.max(1e-12)
+    val dyFwd = (yGrid(jR) - yGrid(k)).abs.max(1e-12)
+    val dyBwd = (yGrid(k) - yGrid(jL)).abs.max(1e-12)
+
+    val latActive = (!isInflow) && hasTwoY && (!(isLeft && centerlineSym))
+    val wLatL = select(
+      !latActive, 0.0,
+      select(isLeft, 0.0, select(isRight, -1.0 / dyBwd, -1.0 / dyCen)),
+    )
+    val wLatR = select(
+      !latActive, 0.0,
+      select(isRight, 0.0, select(isLeft, 1.0 / dyFwd, 1.0 / dyCen)),
+    )
+    val wLat0 = -(wLatL + wLatR)
+
+    val w0Tot = select(isInflow, ug, u2g * (sw0 - dyDx * wLat0) + ug * dampW(k))
+    val w1Tot = u2g * sw1
+    val w2Tot = u2g * sw2
+    val w3Tot = u2g * sw3
+    val wLTot = -u2g * dyDx * wLatL
+    val wRTot = -u2g * dyDx * wLatR
+
+    DawsonRow(k, w0Tot, i1, w1Tot, i2, w2Tot, i3, w3Tot, jL, wLTot, jR, wRTot)
+  }.toBuf
+}
+
+// Helper: solve coupled Morino rigid-lid + Dawson free-surface Rankine BEM system.
+def solveRankineCore[NB, NF, M](
+  body:       Buf[RankinePanel, NB],
+  fs:         Buf[FSPanel, NF],
+  dawson:     Buf[DawsonRow, NF],
+  coupledIdx: Buf[I32, M],
+  uInf:       F64,
+  grav:       F64,
+  surfaceZ:   F64,
+  ySym:       Bool,
+): (Buf[F64, NB], Buf[F64, NB], Buf[F64, NF], Buf[F64, NF]) = {
+  val nB = body.size
+  val twoSurfZ = 2.0 * surfaceZ
+  val vRel: Vec3[F64] = Vec3(uInf, 0.0, 0.0)
+  val sigma = body.map { p => -vRel.dot(p.norm) }
+
+  // 1. Assemble body rigid-lid Morino (B, C) once, extract A_bb and RHS -B_bb * sigma, and solve rigid-lid tare:
+  val bIdx = 0 until NB
+  val sdBB = bIdx.tabulate2d(bIdx) { (i, j) =>
+    bodyRigidLidPotF64(body(i).cent, body(j), i != j, twoSurfZ, ySym)
+  }
+  val aBB = bIdx.tabulate2d(bIdx) { (i, j) => sdBB(i, j).im }
+  val rhsBB = bIdx.reduce2d(bIdx, 0.0) { (i, j) => -sdBB(i, j).re * sigma(j) }
+  val muRL = Solver.luSolve(aBB, rhsBB)
+
+  // 2. Assemble body-from-FS potential A_bf, body-on-FS (dBx, dCx) once, and planar FS phiX:
+  val aBF = body.tabulate2d(fs) { (pi, fj) => fsSourcePotF64(pi.cent, fj, ySym) }
+  val dxBF = fs.tabulate2d(body) { (fi, pj) => bodyOnFSDxF64(fi.colloc, pj, ySym) }
+  val fIdx = 0 until NF
+  val dBxSig = fIdx.reduce2d(bIdx, 0.0) { (i, j) => dxBF(i, j).re * sigma(j) }
+  val phiX = fs.tabulate2d(fs) { (fi, fj) => fsSourceDxF64(fi.colloc, fj, ySym) }
+
+  // 3. Apply sparse 6-tap Dawson/Kelvin BC row-wise and assemble coupled M x M system (M = NB + NF):
+  val rhsCoupled = coupledIdx.map { r =>
+    val isB = r < nB
+    val rB = select(isB, r, 0)
+    val rF = select(isB, 0, r - nB)
+    val dr = dawson(rF)
+    val bfVal = -(
+      dr.w0 * dBxSig(dr.idx0)
+      + dr.w1 * dBxSig(dr.idx1)
+      + dr.w2 * dBxSig(dr.idx2)
+      + dr.w3 * dBxSig(dr.idx3)
+      + dr.wL * dBxSig(dr.idxL)
+      + dr.wR * dBxSig(dr.idxR)
+    )
+    select(isB, rhsBB(rB), bfVal)
+  }
+
+  val aCoupled = coupledIdx.tabulate2d(coupledIdx) { (r, c) =>
+    val isRB = r < nB
+    val isCB = c < nB
+    val rB = select(isRB, r, 0)
+    val cB = select(isCB, c, 0)
+    val rF = select(isRB, 0, r - nB)
+    val cF = select(isCB, 0, c - nB)
+    val dr = dawson(rF)
+
+    val valBB = aBB(rB, cB)
+    val valBF = aBF(rB, cF)
+    val valFB = (
+      dr.w0 * dxBF(dr.idx0, cB).im
+      + dr.w1 * dxBF(dr.idx1, cB).im
+      + dr.w2 * dxBF(dr.idx2, cB).im
+      + dr.w3 * dxBF(dr.idx3, cB).im
+      + dr.wL * dxBF(dr.idxL, cB).im
+      + dr.wR * dxBF(dr.idxR, cB).im
+    )
+    val diagJump = select(rF == cF, -0.5, 0.0)
+    val valFF = (
+      dr.w0 * phiX(dr.idx0, cF)
+      + dr.w1 * phiX(dr.idx1, cF)
+      + dr.w2 * phiX(dr.idx2, cF)
+      + dr.w3 * phiX(dr.idx3, cF)
+      + dr.wL * phiX(dr.idxL, cF)
+      + dr.wR * phiX(dr.idxR, cF)
+      + diagJump
+    )
+    select(isRB, select(isCB, valBB, valBF), select(isCB, valFB, valFF))
+  }
+
+  val sol = Solver.luSolve(aCoupled, rhsCoupled)
+  val mu = bIdx.map { i => sol(i) }.toBuf
+  val sigmaFS = fIdx.map { i => sol(nB + i) }.toBuf
+
+  // 4. Reconstruct free-surface streamwise velocity phi_x and wave elevation zeta = -(U/g) * phi_x:
+  val phiXBody = fIdx.reduce2d(bIdx, 0.0) { (i, j) => dxBF(i, j).im * mu(j) }
+  val phiXSelf = fIdx.reduce2d(fIdx, 0.0) { (i, j) => phiX(i, j) * sigmaFS(j) }
+  val ug = uInf / grav
+  val zetaFS = fIdx.map { i => -ug * (dBxSig(i) + phiXBody(i) + phiXSelf(i)) }.toBuf
+
+  (mu, muRL, sigmaFS, zetaFS)
+}
+
+// Helper: integrate Bernoulli dynamic pressure loads + rigid-lid tare + second-order waterline lip drag.
+def integrateRankineLoads[NB, NF, NW](
+  body:   Buf[RankinePanel, NB],
+  gradSt: Buf[BodyGradStencil, NB],
+  wlSegs: Buf[WaterlineSeg, NW],
+  mu:     Buf[F64, NB],
+  muRL:   Buf[F64, NB],
+  zetaFS: Buf[F64, NF],
+  uInf:   F64,
+  rho:    F64,
+  grav:   F64,
+  xRef:   F64,
+  ySym:   Bool,
+): RankineForces = {
+  val vRel: Vec3[F64] = Vec3(uInf, 0.0, 0.0)
+  val symFactor = select(ySym, 2.0, 1.0)
+
+  val dynSum = body.zip(gradSt).map { (p, gs) =>
+    val dMuU = gs.wUm * mu(gs.iUm) + gs.wU0 * mu(gs.iU0) + gs.wUp * mu(gs.iUp)
+    val dMuV = gs.wVm * mu(gs.iVm) + gs.wV0 * mu(gs.iV0) + gs.wVp * mu(gs.iVp)
+    val gradMu = gs.tU * dMuU + gs.tV * dMuV
+    panelDynLoad(p.cent, p.norm, p.area, vRel, gradMu, rho, xRef, gs.activeWeight, symFactor)
+  }.sum
+
+  val rlSum = body.zip(gradSt).map { (p, gs) =>
+    val dMuU = gs.wUm * muRL(gs.iUm) + gs.wU0 * muRL(gs.iU0) + gs.wUp * muRL(gs.iUp)
+    val dMuV = gs.wVm * muRL(gs.iVm) + gs.wV0 * muRL(gs.iV0) + gs.wVp * muRL(gs.iVp)
+    val gradMu = gs.tU * dMuU + gs.tV * dMuV
+    panelDynLoad(p.cent, p.norm, p.area, vRel, gradMu, rho, xRef, gs.activeWeight, symFactor)
+  }.sum
+
+  val fXLip = -0.5 * rho * grav * wlSegs.map { seg =>
+    val zWl = seg.fsW0 * zetaFS(seg.fsIdx0) + seg.fsW1 * zetaFS(seg.fsIdx1)
+    zWl * zWl * seg.nxDs
+  }.sum
+
+  val dWave = (dynSum.x - rlSum.x) + fXLip
+  RankineForces(dWave, dynSum.y, dynSum.z, fXLip, dynSum.x, rlSum.x)
+}
+
+// 3. Coupled Free-Surface Rankine BEM Solver (`@grad`).
+@grad
+kernel def r3_rankine_fs_solve[NB, NF, M](
+  body:       Buf[RankinePanel, NB],
+  fs:         Buf[FSPanel, NF],
+  dawson:     Buf[DawsonRow, NF],
+  coupledIdx: Buf[I32, M],
+  uInf:       F64,
+  grav:       F64,
+  surfaceZ:   F64,
+  ySym:       Bool,
+): (Buf[F64, NB], Buf[F64, NF], Buf[F64, NF]) = {
+  val (mu, _, sigmaFS, zetaFS) = solveRankineCore(body, fs, dawson, coupledIdx, uInf, grav, surfaceZ, ySym)
+  (mu, sigmaFS, zetaFS)
+}
+
+// 4. End-to-End Free-Surface Rankine BEM Wave Resistance & Dynamic Loads (`@grad`).
+@grad
+kernel def r4_rankine_fs_loads[NB, NF, M, NW](
+  body:       Buf[RankinePanel, NB],
+  gradSt:     Buf[BodyGradStencil, NB],
+  fs:         Buf[FSPanel, NF],
+  dawson:     Buf[DawsonRow, NF],
+  wlSegs:     Buf[WaterlineSeg, NW],
+  coupledIdx: Buf[I32, M],
+  uInf:       F64,
+  rho:        F64,
+  grav:       F64,
+  surfaceZ:   F64,
+  xRef:       F64,
+  ySym:       Bool,
+): RankineForces = {
+  val (mu, muRL, _, zetaFS) = solveRankineCore(body, fs, dawson, coupledIdx, uInf, grav, surfaceZ, ySym)
+  integrateRankineLoads(body, gradSt, wlSegs, mu, muRL, zetaFS, uInf, rho, grav, xRef, ySym)
+}
+
+// 5. Dynamic Coupled Sinkage-Trim Rankine Equilibrium via `Solver.converge` + `Solver.luSolve` + IFT `@grad`.
+@grad
+kernel def r5_rankine_equilibrium[NB, NF, M, NW](
+  body0:      Buf[RankinePanel, NB],
+  gradSt0:    Buf[BodyGradStencil, NB],
+  fs:         Buf[FSPanel, NF],
+  dawson:     Buf[DawsonRow, NF],
+  wlSegs:     Buf[WaterlineSeg, NW],
+  coupledIdx: Buf[I32, M],
+  uInf:       F64,
+  rho:        F64,
+  grav:       F64,
+  surfaceZ:   F64,
+  xRef:       F64,
+  ySym:       Bool,
+  kHeave:     F64,
+  kPitch:     F64,
+  kCross:     F64,
+  sink0:      F64,
+  trim0:      F64,
+): (F64, F64) = {
+  val detK = (kHeave * kPitch - kCross * kCross).max(1e-9)
+  val invDetK = 1.0 / detK
+  val lScale = (kPitch / kHeave.max(1e-9)).sqrt.max(1.0)
+  Solver.converge((sink0, trim0), 1e-11, 60) { att =>
+    val (sink, trim) = att
+    val csT = trim.cis
+    val bodyAt = body0.map { p =>
+      RankinePanel(
+        transformPointAttitude(p.p0, xRef, sink, csT),
+        transformPointAttitude(p.p1, xRef, sink, csT),
+        transformPointAttitude(p.p2, xRef, sink, csT),
+        transformPointAttitude(p.p3, xRef, sink, csT),
+        transformPointAttitude(p.cent, xRef, sink, csT),
+        transformDirAttitude(p.norm, csT),
+        p.area,
+        p.diag,
+      )
+    }
+    val gradAt = gradSt0.map { gs =>
+      BodyGradStencil(
+        transformDirAttitude(gs.tU, csT), gs.iUm, gs.wUm, gs.iU0, gs.wU0, gs.iUp, gs.wUp,
+        transformDirAttitude(gs.tV, csT), gs.iVm, gs.wVm, gs.iV0, gs.wV0, gs.iVp, gs.wVp,
+        gs.activeWeight,
+      )
+    }
+    val (mu, muRL, _, zetaFS) = solveRankineCore(bodyAt, fs, dawson, coupledIdx, uInf, grav, surfaceZ, ySym)
+    val loads = integrateRankineLoads(bodyAt, gradAt, wlSegs, mu, muRL, zetaFS, uInf, rho, grav, xRef, ySym)
+
+    val rZ = loads.fZDyn + kHeave * sink + kCross * trim
+    val rM = loads.mYDyn - kCross * sink - kPitch * trim
+    val dsRaw = (kPitch * rZ + kCross * rM) * invDetK
+    val dthRaw = (-kCross * rZ - kHeave * rM) * invDetK
+    val ds = select(dsRaw > 0.25, 0.25, select(dsRaw < -0.25, -0.25, dsRaw))
+    val dth = select(dthRaw > 0.15, 0.15, select(dthRaw < -0.15, -0.15, dthRaw))
+    val sNext = sink - 0.7 * ds
+    val thRaw = trim - 0.7 * dth
+    val thNext = select(thRaw > 0.4, 0.4, select(thRaw < -0.4, -0.4, thRaw))
+    val fZAbs = select(loads.fZDyn < 0.0, -loads.fZDyn, loads.fZDyn)
+    val kh01 = kHeave * 0.1
+    val fs1 = select(kh01 > fZAbs, kh01, fZAbs)
+    val fScale = select(fs1 > 1.0, fs1, 1.0)
+    val rZAbs = select(rZ < 0.0, -rZ, rZ)
+    val rMAbs = select(rM < 0.0, -rM, rM)
+    val res1 = rZAbs / fScale
+    val res2 = rMAbs / (fScale * lScale)
+    val relRes = select(res1 > res2, res1, res2)
+    ((sNext, thNext), relRes)
+  }
+}

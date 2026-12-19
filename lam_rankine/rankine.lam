@@ -1,0 +1,45 @@
+// Pure `.lam` geometry, attitude transform, Rayleigh sponge, and Bernoulli load helpers for `hydro.rankine`.
+package hydro.rankine
+
+import stdlib.core.*
+import stdlib.vec.*
+import stdlib.panels.*
+
+def makePanelTuple(p0, p1, p2, p3, cent, norm, area, diag) = {
+  (Quad(p0, p1, p2, p3), (cent, (norm, (area, diag))))
+}
+
+// Rigid-body vertical sinkage `sink` (positive downward => z' = z - sink) and
+// bow-up pitch trim `trim` around `xRef` (right-handed +y rotation: bow x < xRef rises).
+def transformPointAttitude(p, xRef, sink, csTrim) = {
+  val dx = p.x - xRef
+  val ct = csTrim.re
+  val st = csTrim.im
+  Vec3(xRef + dx * ct + p.z * st, p.y, -dx * st + p.z * ct - sink)
+}
+
+def transformDirAttitude(d, csTrim) = {
+  val ct = csTrim.re
+  val st = csTrim.im
+  Vec3(d.x * ct + d.z * st, d.y, -d.x * st + d.z * ct)
+}
+
+// Rayleigh lateral damping sponge weight nu(eta) = 2 * ((eta - 0.72) / 0.28)^2 for eta > 0.72.
+def rayleighDampWeight(eta) = {
+  val s = ((eta - 0.72) / 0.28).max(0.0)
+  2.0 * s.sq
+}
+
+// Dynamic pressure force & pitching moment contribution on one body panel (`vRel = (+uInf, 0, 0)`).
+// Returns Vec3(fX, fZ, mY) already multiplied by `symFactor` (2.0 if ySymmetric else 1.0).
+def panelDynLoad(cent, norm, area, vRel, gradMu, rho, xRef, activeWeight, symFactor) = {
+  val vn = vRel.dot(norm)
+  val vTan = vRel - norm * vn
+  val vSurf = vTan + gradMu
+  val pDyn = 0.5 * rho * (vRel.normSq - vSurf.normSq)
+  val wA = activeWeight * symFactor * area
+  val fX = -pDyn * norm.x * wA
+  val fZ = -pDyn * norm.z * wA
+  val mY = cent.z * fX - (cent.x - xRef) * fZ
+  Vec3(fX, fZ, mY)
+}

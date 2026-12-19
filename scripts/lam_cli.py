@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Locates the `lam` Laminate compiler CLI binary across $LAM_BIN, ./lam, PATH, and GOPATH/bin."""
+from __future__ import annotations
+
 import os
 import shutil
 import subprocess
