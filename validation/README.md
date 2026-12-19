@@ -36,6 +36,10 @@ python3 scripts/run_validation.py --backend c
 # Run targeted subset(s): analytic, hydro, kochin, ad
 python3 scripts/run_validation.py --only analytic,hydro
 
+# Full Phase 2 (M2) Free-Surface Rankine BEM & Coupled Sinkage-Trim Equilibrium validation
+python3 scripts/validate_rankine_m2.py
+python3 scripts/validate_rankine_m2.py --backend metal --only kelvin,wigley
+
 # Regenerate the 4 fixed-grid validation meshes deterministically
 python3 scripts/gen_validation_meshes.py
 ```
@@ -60,3 +64,18 @@ Measured with Laminate v2 (`lam` C99 64-bit oracle + live Apple M1 Metal `df64`/
 | **K3** | Wigley Catamaran interference $\tau$ (Insel & Molland 1992, 15 cases) | `k1_quad_gauss9`, `k4_wave_resistance` | **`0.043%`** max vs baseline (gate `<= 0.50%`, all 15 match to 3 decimals) | `1.12e-14` (`df64`) |
 | **K4** | Exact Digitized Southampton NPL 4b Catamaran sweep (Report 71) | `k1_quad_gauss9`, `k4_wave_resistance` | Monotonic decay `1.519 > 1.513 > 1.418 > 1.292 > 1.0` | `7.24e-15` (`df64`) |
 | **AD1** | Thin Wigley end-to-end mesh wave-drag & 8,064-coord reverse AD | `kochinMeshRw`, `ad0`/`ad1`/`ad2` | `0.00` primal parity; `5.07e-7` central-FD max rel | `9.04e-15` / `6.04e-11` (`df64`) |
+
+---
+
+## Phase 2 (M2) Verification Scorecard (`scripts/validate_rankine_m2.py`)
+
+Measured with Laminate v2 (`lam_rankine/rankine.lay` + `lam_hydro/hydrostatics.lay`, 64-bit C99 oracle + live Apple Silicon Metal `df64`):
+
+| ID | Benchmark | Kernels | Accuracy vs Exact / Literature | Metal vs C99 Parity (G2) |
+|---|---|---|---|---|
+| **M2-1** | Lord Kelvin (1887) 3D ship-wave dispersion & bow/midship signature ($L=4\text{ m}$, `M=1,088`) | `r2_build_dawson_block`, `r3_rankine_fs_solve` | `2.40%` ($F_n=0.289$), `3.40%` ($F_n=0.354$); bow crest `+28.5/+37.4 mm`, midship trough `-14.0/-26.2 mm` | **`7.55e-14`** (`df64`) |
+| **M2-2** | Kajitani et al. (1983) / 17th ITTC Wigley wave resistance ($L=2.5\text{ m}$, 6 $F_n$, `M=784`) | `r2_build_dawson_block`, `r4_rankine_fs_loads` | Full hump–hollow $C_w \times 10^3 = 0.693 \to 2.234$ (`0.67–0.86×` EFD), squat `-13.3..-43.3 N` | **`2.32e-14`** (`df64`) |
+| **M2-3** | Lamb (1932) / Duncan (1983) submerged NACA0012 trailing wave train ($h/c=1.034$) | `r2_build_dawson_block`, `r3_rankine_fs_solve` | **`0.15%`** dispersion ($\lambda=0.4094$ vs $0.4101\text{ m}$), 3D $A=2.207\text{ mm}$ vs 2D Lamb $3.143\text{ mm}$ | `df64` |
+| **M2-4** | Southampton NPL 4b Catamaran multi-block interference $\tau(S/L)$ at $F_n=0.50$ (Report 71) | `r2_build_dawson_block`, `r4_rankine_fs_loads` | **`1.91%`** at $S/L=0.3$ (`1.396` vs `1.423`), **`9.49%`** at $S/L=0.4$ (`1.163` vs `1.285`) | `df64` |
+| **M2-5** | R/V Athena Model 5365 (Jenkins 1984) hydrostatics & bow-up trim transition | `m1`, `m2_hull_equilibrium`, `r4`, `r5_rankine_equilibrium` | `m2` converges to `9.6e-14`; bow-up trim `-0.023° -> +1.362°`; `r5` converges at $F_n=0.28$ | `df64` |
+| **M2-6** | Series 64 Model 5s (Wellicome et al. 1999, Report 106) coupled sinkage–trim equilibrium | `m1`, `m2_hull_equilibrium`, `r4`, `r5_rankine_equilibrium` | `r5` sinkage `+1.84% T` vs EFD `+1.80% T` (`2.2%`); `m2` bow-up trim `-0.036° -> +0.825°` | `df64` |

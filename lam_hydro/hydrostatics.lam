@@ -178,3 +178,41 @@ def equilibrium2DofArr(hull, phi, targetVol, lcg, kg) = {
   val gz = cb.y - kgSinPhi
   Vec3(zwlEq, thetaEq, gz)
 }
+
+// Phase 2 runtime-[S] 2-DOF (zwl, theta) fixed-point equilibrium step for `Solver.converge` + IFT `@grad`.
+// Returns Vec3(x, x, halfBeam) where halfBeam = 0.5 * (maxY - minY) is translation-invariant in y
+// (handling laterally offset catamaran demihulls cleanly).
+def stationSpanBox(st) = {
+  val (x, poly) = st
+  val y0 = poly(0).re
+  val (yMin, yMax) = poly.foldLeft((y0, y0)) { (mm, p) => (mm._1.min(p.re), mm._2.max(p.re)) }
+  Vec3(x, x, 0.5 * (yMax - yMin))
+}
+
+def hydroEqFixedPointStep(
+  zwl, theta, vol, cb, xMin, xMax, halfBeam, targetVol, lcg, kgCosPhi, mYExtVol,
+) = {
+  val csT = theta.cis
+  val xG = lcg * csT.re - kgCosPhi * csT.im
+  val rVol = vol - targetVol
+  // Right-handed +y buoyancy moment about G is -rho*g*vol*(cb.x - xG), so M_y,buoy + M_y,ext = 0
+  // with mYExtVol = M_y,ext / (rho * g) gives vol * (cb.x - xG) - mYExtVol = 0.
+  val rMom = vol * (cb.x - xG) - mYExtVol
+
+  val hullLen = (xMax - xMin).max(1e-6)
+  val xMid = 0.5 * (xMin + xMax)
+  // Scale-invariant upper-bound waterplane stiffness (A_wp <= 2*halfBeam*L, I_L <= 0.25*A_wp*L^2 on 2-station barges):
+  // with 0.5 relaxation, iLScale = 0.14*A_wp*L^2 contracts monotonically from 2-station barges (rho~0.11)
+  // down to fine multi-station towing-tank models (L=1.6m, B=0.125m) while canceling identically in IFT @grad.
+  val awpScale = (2.0 * halfBeam.max(1e-6) * hullLen).max(1e-9)
+  val iLScale = (awpScale * hullLen.sq * 0.14).max(1e-9)
+
+  val dth = (-rMom / iLScale).clamp(-0.15, 0.15)
+  val dz = ((rVol / awpScale) + xMid * dth).clamp(-0.4 * hullLen, 0.4 * hullLen)
+  val zNext = zwl - 0.5 * dz
+  val thNext = (theta - 0.5 * dth).clamp(-0.7, 0.7)
+
+  val vScale = targetVol.abs.max(1e-9)
+  val relRes = (rVol.abs / vScale).max(rMom.abs / (vScale * hullLen))
+  ((zNext, thNext), relRes)
+}

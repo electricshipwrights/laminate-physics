@@ -162,3 +162,35 @@ kernel def m1_hull_hydro_bml[S](
   val bml = finishHullBml(vol, wpMoms)
   (vol, (cb, bml))
 }
+
+// Phase 2 M2 Runtime-`[S]` Coupled 2-DOF `(zwl, theta)` Sinkage-Trim Equilibrium via `Solver.converge` + IFT `@grad`.
+// Supports arbitrary runtime station counts `[S]` (including laterally offset catamaran demihulls) and optional
+// external right-handed hydrodynamic pitching moment `mYExtVol = M_y / (rho * g)` (positive = bow-up, i.e. -x rises,
+// +x sinks -> negative `theta` in `lam_hydro`'s `zWorld = x*sin(theta) + z*cos(theta)` convention).
+// Pass `targetVol = (W - F_z_hydro) / (rho * g)` for dynamic sinkage coupling, or `mYExtVol = 0.0` for static free-trim.
+@grad
+kernel def m2_hull_equilibrium[S](
+  hull:      Buf[HullStationTuple, S],
+  phi:       F64,
+  lcg:       F64,
+  kg:        F64,
+  targetVol: F64,
+  mYExtVol:  F64,
+  zwl0:      F64,
+  theta0:    F64,
+): Vec3[F64] = {
+  val csPhi = phi.cis
+  val kgCosPhi = kg * csPhi.re
+  val kgSinPhi = kg * csPhi.im
+  val spanInit: Vec3[F64] = Vec3(1e30, -1e30, 0.0)
+  val span = hull.view.map { hst => stationSpanBox(hst) }.fold(spanInit) { (a, b) =>
+    Vec3(select(a.x <= b.x, a.x, b.x), select(a.y >= b.y, a.y, b.y), select(a.z >= b.z, a.z, b.z))
+  }
+  val (zwlEq, thetaEq) = Solver.converge((zwl0, theta0), 1e-13, 1000) { st =>
+    val (zwl, theta) = st
+    val (vol, cb) = integratePitchedHull(hull, phi, theta, zwl)
+    hydroEqFixedPointStep(zwl, theta, vol, cb, span.x, span.y, span.z, targetVol, lcg, kgCosPhi, mYExtVol)
+  }
+  val (_, cbEq) = integratePitchedHull(hull, phi, thetaEq, zwlEq)
+  Vec3(zwlEq, thetaEq, cbEq.y - kgSinPhi)
+}

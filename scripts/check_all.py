@@ -9,6 +9,8 @@ Usage:
   python3 scripts/check_all.py --grad             # Exhaustive G4 central-FD gradient & VJP parity
   python3 scripts/check_all.py --target-swift     # Compile Swift 6 Metal bindings for hydro corpora
 """
+from __future__ import annotations
+
 import argparse
 import os
 import subprocess
@@ -28,6 +30,7 @@ CORPORA = [
     ("lam_ad", "kochin_ad.lay", "problems.json", True, True),
     ("lam_froude", "froude.lay", "problems.json", True, True),
     ("lam_froude", "froude_stage1.lay", "problems_stage1.json", False, True),
+    ("lam_rankine", "rankine.lay", "problems.json", True, True),
     ("lam_urans", "urans.lay", "problems.json", False, False),
     ("lam_les", "les.lay", "problems.json", False, False),
     ("lam_vof", "vof3d.lay", "problems.json", False, False),
