@@ -1,0 +1,487 @@
+#!/usr/bin/env python3
+"""
+Exact signed-distance bricks for hulls given as offset tables (stations x levels -> half-breadth).
+
+The solid is the symmetric hull `{(x, y, z) : (x, z) in R, |y| < h(x, z)}`, where `h` is the
+piecewise-linear interpolant of the table on a fixed triangulation of the (x, z) grid. Its
+starboard boundary is the triangulated surface `y = h(x, z)` plus flat caps (deck, transom, bow,
+bottom) wherever the table is nonzero on the edge of `R`. Grid triangles with `h = 0` at all three
+corners are zero-thickness "fins" (no solid), so they are left out.
+
+- Distance: exact distance to the nearest boundary triangle. Points are evaluated in spatial
+  clusters; each cluster only tests triangles that can be nearer than an upper bound on its
+  distance (nearest surface vertex + cluster radius), so the result is the same as a brute-force
+  search, independent of how points are batched.
+- Sign: the inside test uses the same piecewise-linear `h`, so sign and distance describe one solid.
+- For points on the `y >= 0` side, the port half of the boundary is never nearer than its mirror
+  image, so only the starboard half is searched (the brick folds `y -> |y|` before sampling).
+
+`bake_two_level_brick` lays out the fine and coarse levels exactly as Chine's
+`SDFBakeGrid` / `SDFTwoLevelBake` do (`Chine/docs/sdf-brick-format.md`), and produces the same
+arrays as `sdf_brick_py.build_two_level_brick_py`, but evaluates the exact distance only at the
+nodes the stored blocks read. `write_two_level_brick_laminate` writes the format-v2 files that
+`sdf_brick_py.read_two_level_brick_laminate` and Chine's `SDFBrick.readLaminate` read.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import time
+
+import numpy as np
+
+from sdf_brick_py import pad_3d_quadratic_linear
+
+# Chine's frame for bricks: -X bow, +Y starboard, +Z up, metres.
+CHINE_FRAME = {"forward": "-x", "starboard": "+y", "up": "+z", "units": "m"}
+
+
+# =============================================================================
+# Offset-table hull solid
+# =============================================================================
+
+class OffsetHull:
+    """Symmetric hull solid from a half-breadth table `hb[i][j]` at `(xs[i], zs[j])`.
+
+    `xs` and `zs` must be strictly increasing. Each grid cell (i, j) is split along its
+    (i, j)-(i+1, j+1) diagonal; the same triangles define the surface and the inside test.
+    """
+
+    def __init__(self, xs, zs, hb):
+        self.xs = np.asarray(xs, dtype=np.float64)
+        self.zs = np.asarray(zs, dtype=np.float64)
+        self.hb = np.maximum(np.asarray(hb, dtype=np.float64), 0.0)
+        if self.hb.shape != (self.xs.size, self.zs.size):
+            raise ValueError(f"hb shape {self.hb.shape} != ({self.xs.size}, {self.zs.size})")
+        if np.any(np.diff(self.xs) <= 0) or np.any(np.diff(self.zs) <= 0):
+            raise ValueError("stations and levels must be strictly increasing")
+        self._build_triangles()
+
+    # ---- geometry ---------------------------------------------------------
+
+    @property
+    def box(self):
+        """Starboard solid AABB `((xmin, ymin, zmin), (xmax, ymax, zmax))`."""
+        return (
+            (float(self.xs[0]), 0.0, float(self.zs[0])),
+            (float(self.xs[-1]), float(self.hb.max()), float(self.zs[-1])),
+        )
+
+    def _build_triangles(self):
+        xs, zs, hb = self.xs, self.zs, self.hb
+        tris = []
+
+        # Surface y = h(x, z): two triangles per cell, diagonal (i, j)-(i+1, j+1).
+        X, Z = np.meshgrid(xs, zs, indexing="ij")
+        P = np.stack([X, hb, Z], axis=-1)
+        p00, p10, p11, p01 = P[:-1, :-1], P[1:, :-1], P[1:, 1:], P[:-1, 1:]
+        h00, h10, h11, h01 = hb[:-1, :-1], hb[1:, :-1], hb[1:, 1:], hb[:-1, 1:]
+        t1 = np.stack([p00, p10, p11], axis=-2).reshape(-1, 3, 3)
+        t2 = np.stack([p00, p11, p01], axis=-2).reshape(-1, 3, 3)
+        keep1 = ((h00 > 0) | (h10 > 0) | (h11 > 0)).reshape(-1)
+        keep2 = ((h00 > 0) | (h11 > 0) | (h01 > 0)).reshape(-1)
+        tris.append(t1[keep1])
+        tris.append(t2[keep2])
+
+        # Caps: flat strips between the centreplane (y = 0) and the table edge.
+        def strip(edge_pts, edge_h):
+            # edge_pts: (n, 3) surface points along a table edge; their y = 0 feet close the strip.
+            feet = edge_pts.copy()
+            feet[:, 1] = 0.0
+            a0, a1 = feet[:-1], feet[1:]
+            b0, b1 = edge_pts[:-1], edge_pts[1:]
+            keep = (edge_h[:-1] > 0) | (edge_h[1:] > 0)
+            s1 = np.stack([a0, b0, b1], axis=1)[keep]
+            s2 = np.stack([a0, b1, a1], axis=1)[keep]
+            return [s1, s2]
+
+        tris += strip(P[:, -1], hb[:, -1])   # deck (top level)
+        tris += strip(P[:, 0], hb[:, 0])     # bottom (lowest level)
+        tris += strip(P[0, :], hb[0, :])     # bow-end station
+        tris += strip(P[-1, :], hb[-1, :])   # stern-end station (transom)
+
+        T = np.concatenate(tris, axis=0)
+        # Drop zero-area triangles (cap pieces where h = 0 at one end, etc.).
+        area2 = np.linalg.norm(np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]), axis=1)
+        T = T[area2 > 1e-18]
+        self.tris = T
+        self.tri_min = T.min(axis=1)
+        self.tri_max = T.max(axis=1)
+        verts = T.reshape(-1, 3)
+        self.verts = np.unique(np.round(verts, 12), axis=0)
+
+    def half_breadth(self, x, z):
+        """Piecewise-linear `h(x, z)` on the table's triangulation; 0 outside the table."""
+        x = np.asarray(x, dtype=np.float64)
+        z = np.asarray(z, dtype=np.float64)
+        xs, zs, hb = self.xs, self.zs, self.hb
+        inside = (x >= xs[0]) & (x <= xs[-1]) & (z >= zs[0]) & (z <= zs[-1])
+        i = np.clip(np.searchsorted(xs, x, side="right") - 1, 0, xs.size - 2)
+        j = np.clip(np.searchsorted(zs, z, side="right") - 1, 0, zs.size - 2)
+        u = (x - xs[i]) / (xs[i + 1] - xs[i])
+        v = (z - zs[j]) / (zs[j + 1] - zs[j])
+        h00, h10, h11, h01 = hb[i, j], hb[i + 1, j], hb[i + 1, j + 1], hb[i, j + 1]
+        lower = u >= v  # triangle (00, 10, 11)
+        h = np.where(
+            lower,
+            h00 + u * (h10 - h00) + v * (h11 - h10),
+            h00 + v * (h01 - h00) + u * (h11 - h01),
+        )
+        return np.where(inside, h, 0.0)
+
+    def inside(self, P):
+        P = np.asarray(P, dtype=np.float64)
+        return np.abs(P[:, 1]) < self.half_breadth(P[:, 0], P[:, 2])
+
+    def volume_below(self, z_cut=0.0, nx=4001, nz=2001):
+        """Volume of the full (both sides) solid below `z = z_cut`, by midpoint quadrature of 2*h."""
+        x0, x1 = self.xs[0], self.xs[-1]
+        z0, z1 = self.zs[0], min(self.zs[-1], z_cut)
+        if z1 <= z0:
+            return 0.0
+        dx, dz = (x1 - x0) / nx, (z1 - z0) / nz
+        xm = x0 + (np.arange(nx) + 0.5) * dx
+        zm = z0 + (np.arange(nz) + 0.5) * dz
+        X, Z = np.meshgrid(xm, zm, indexing="ij")
+        return float(2.0 * self.half_breadth(X, Z).sum() * dx * dz)
+
+    # ---- signed distance --------------------------------------------------
+
+    def signed_distance(self, P, cell=None):
+        """Exact signed distance (< 0 inside) at points `P` (m, 3); `y` is folded to `|y|`."""
+        P = np.array(P, dtype=np.float64, copy=True).reshape(-1, 3)
+        P[:, 1] = np.abs(P[:, 1])
+        if P.shape[0] == 0:
+            return np.zeros(0)
+        if cell is None:
+            (lo, hi) = self.box
+            cell = max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 40.0
+        d2 = _clustered_min_dist2(P, self.tris, self.tri_min, self.tri_max, self.verts, cell)
+        d = np.sqrt(d2)
+        return np.where(self.inside(P), -d, d)
+
+
+# =============================================================================
+# Exact point-triangle distance (vectorized) with bound-based culling
+# =============================================================================
+
+def _point_tri_dist2(P, A, B, C):
+    """Squared distance from points P (m, 3) to triangles A, B, C (k, 3): returns (m, k).
+
+    Ericson, Real-Time Collision Detection, 5.1.5 (closest point on triangle), vectorized.
+    """
+    P = P[:, None, :]
+    A = A[None]
+    B = B[None]
+    C = C[None]
+    ab = B - A
+    ac = C - A
+    ap = P - A
+    d1 = np.einsum("...i,...i->...", ab, ap)
+    d2 = np.einsum("...i,...i->...", ac, ap)
+    bp = P - B
+    d3 = np.einsum("...i,...i->...", ab, bp)
+    d4 = np.einsum("...i,...i->...", ac, bp)
+    cp = P - C
+    d5 = np.einsum("...i,...i->...", ab, cp)
+    d6 = np.einsum("...i,...i->...", ac, cp)
+    va = d3 * d6 - d5 * d4
+    vb = d5 * d2 - d1 * d6
+    vc = d1 * d4 - d3 * d2
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        denom = va + vb + vc
+        v_in = np.where(denom != 0, vb / denom, 0.0)
+        w_in = np.where(denom != 0, vc / denom, 0.0)
+        # Default: interior (barycentric v on ac... written as A + ab*v + ac*w).
+        cv = v_in
+        cw = w_in
+        # Region priorities (earlier wins), applied in reverse so the first matching region sticks.
+        bc_t = np.where((d4 - d3) + (d5 - d6) != 0, (d4 - d3) / ((d4 - d3) + (d5 - d6)), 0.0)
+        m_bc = (va <= 0) & ((d4 - d3) >= 0) & ((d5 - d6) >= 0)
+        cv = np.where(m_bc, 1.0 - bc_t, cv)
+        cw = np.where(m_bc, bc_t, cw)
+        ac_t = np.where(d2 - d6 != 0, d2 / (d2 - d6), 0.0)
+        m_ac = (vb <= 0) & (d2 >= 0) & (d6 <= 0)
+        cv = np.where(m_ac, 0.0, cv)
+        cw = np.where(m_ac, ac_t, cw)
+        m_c = (d6 >= 0) & (d5 <= d6)
+        cv = np.where(m_c, 0.0, cv)
+        cw = np.where(m_c, 1.0, cw)
+        ab_t = np.where(d1 - d3 != 0, d1 / (d1 - d3), 0.0)
+        m_ab = (vc <= 0) & (d1 >= 0) & (d3 <= 0)
+        cv = np.where(m_ab, ab_t, cv)
+        cw = np.where(m_ab, 0.0, cw)
+        m_b = (d3 >= 0) & (d4 <= d3)
+        cv = np.where(m_b, 1.0, cv)
+        cw = np.where(m_b, 0.0, cw)
+        m_a = (d1 <= 0) & (d2 <= 0)
+        cv = np.where(m_a, 0.0, cv)
+        cw = np.where(m_a, 0.0, cw)
+    Q = A + ab * cv[..., None] + ac * cw[..., None]
+    diff = P - Q
+    return np.einsum("...i,...i->...", diff, diff)
+
+
+def _aabb_box_dist2(qmin, qmax, tmin, tmax):
+    gap = np.maximum(0.0, np.maximum(tmin - qmax, qmin - tmax))
+    return np.einsum("ki,ki->k", gap, gap)
+
+
+def _clustered_min_dist2(P, tris, tmin, tmax, verts, cell, tri_chunk=384, pt_chunk=1024):
+    keys = np.floor((P - P.min(axis=0)) / cell).astype(np.int64)
+    order = np.lexsort((keys[:, 2], keys[:, 1], keys[:, 0]))
+    ks = keys[order]
+    brk = np.nonzero(np.any(np.diff(ks, axis=0) != 0, axis=1))[0] + 1
+    groups = np.split(order, brk)
+    out = np.empty(P.shape[0], dtype=np.float64)
+    A, B, C = tris[:, 0], tris[:, 1], tris[:, 2]
+    for g in groups:
+        for s in range(0, g.size, pt_chunk):
+            idx = g[s : s + pt_chunk]
+            Q = P[idx]
+            qmin, qmax = Q.min(axis=0), Q.max(axis=0)
+            c = 0.5 * (qmin + qmax)
+            r = 0.5 * float(np.linalg.norm(qmax - qmin))
+            # Upper bound on every point's distance: nearest surface vertex to the centre + radius.
+            dv = verts - c
+            ub = math.sqrt(float(np.einsum("ki,ki->k", dv, dv).min())) + r
+            cand = np.nonzero(_aabb_box_dist2(qmin, qmax, tmin, tmax) <= ub * ub * (1 + 1e-12) + 1e-30)[0]
+            best = np.full(idx.size, np.inf)
+            for t in range(0, cand.size, tri_chunk):
+                ci = cand[t : t + tri_chunk]
+                best = np.minimum(best, _point_tri_dist2(Q, A[ci], B[ci], C[ci]).min(axis=1))
+            out[idx] = best
+    return out
+
+
+# =============================================================================
+# Two-level brick bake (Chine layout)
+# =============================================================================
+
+def bake_two_level_brick(hull: OffsetHull, h: float, coarse_factor: int = 4, block_size: int = 8,
+                         eps_sdf: float | None = None, band: float | None = None, padding: float | None = None,
+                         max_axis_nodes: int = 2048):
+    """Bake a format-v2 two-level brick of `hull` with isotropic fine spacing `h`.
+
+    Defaults follow `Chine/docs/sdf-brick-format.md`: eps = 0.85 * 2h, band = eps + 1.5h,
+    fine padding max(3h, 2.5 eps), coarse spacing `coarse_factor * h` padded by 2 coarse cells,
+    symmetry plane y = 0 at node 0 of both levels.
+    """
+    t0 = time.time()
+    eps = 0.85 * 2.0 * h if eps_sdf is None else float(eps_sdf)
+    band = eps + 1.5 * h if band is None else float(band)
+    pad = max(3.0 * h, 2.5 * eps) if padding is None else float(padding)
+    (sx0, sy0, sz0), (sx1, sy1, sz1) = hull.box
+
+    # Fine grid (SDFBakeGrid): node 0 of the symmetry axis on the plane.
+    o = np.array([sx0 - pad, 0.0, sz0 - pad])
+    hi = np.array([sx1 + pad, sy1 + pad, sz1 + pad])
+    n = np.maximum(3, np.ceil((hi - o) / h).astype(int) + 1)
+    nx, ny, nz = (int(v) for v in n)
+    if max(nx, ny, nz) > max_axis_nodes:
+        raise ValueError(
+            f"fine dims {(nx, ny, nz)} exceed {max_axis_nodes} nodes on an axis; "
+            "stdlib/sdf_brick's floorNonNeg11 stencil search stops at 2047"
+        )
+    fine_max = o + (n - 1) * h
+
+    # Coarse grid (SDFTwoLevelBake): fine box grown by 2 coarse cells, node 0 on the plane.
+    H = coarse_factor * h
+    cpad = 2.0 * H
+    c_lo = o - cpad
+    c_lo[1] = 0.0
+    c_hi = fine_max + cpad
+    cn = np.maximum(3, np.ceil((c_hi - c_lo) / H).astype(int) + 1)
+    cnx, cny, cnz = (int(v) for v in cn)
+
+    # 1. Coarse level: exact at every node.
+    ci = np.stack(np.meshgrid(np.arange(cnx), np.arange(cny), np.arange(cnz), indexing="ij"), -1).reshape(-1, 3)
+    c_vals = hull.signed_distance(c_lo + ci * H, cell=8 * H).reshape(cnx, cny, cnz)
+    coarse_coeffs = pad_3d_quadratic_linear(c_vals, sym_axis=1).reshape(-1)
+
+    # 2. Active fine blocks: |phi(centre)| - half_diag < band + h.
+    B = int(block_size)
+    bd = (n + B - 1) // B
+    bdx, bdy, bdz = (int(v) for v in bd)
+    bi = np.stack(np.meshgrid(np.arange(bdx), np.arange(bdy), np.arange(bdz), indexing="ij"), -1).reshape(-1, 3)
+    cnt = np.minimum(B, n[None, :] - bi * B)
+    centres = o + (bi * B + 0.5 * (cnt - 1)) * h
+    rad = 0.5 * np.linalg.norm((cnt - 1) * h, axis=1)
+    phi_c = hull.signed_distance(centres, cell=8 * B * h)
+    active = np.abs(phi_c) - rad < band + h
+    slots = np.full(bdx * bdy * bdz, -1, dtype=np.int32)
+    flat = (bi[:, 0] * bdy + bi[:, 1]) * bdz + bi[:, 2]
+    act_idx = np.nonzero(active)[0]
+    slots[flat[act_idx]] = np.arange(act_idx.size, dtype=np.int32)
+    active_blocks = bi[act_idx]
+
+    # 3. Fine nodes read by stored blocks: each block's padded window holds fine nodes
+    #    block*B - 1 .. block*B + B (clipped). Ghosts only need nodes already in the window.
+    need = np.zeros((nx, ny, nz), dtype=bool)
+    for bx, by, bz in active_blocks:
+        need[max(0, bx * B - 1) : min(nx, bx * B + B + 1),
+             max(0, by * B - 1) : min(ny, by * B + B + 1),
+             max(0, bz * B - 1) : min(nz, bz * B + B + 1)] = True
+    f_vals = np.full((nx, ny, nz), np.nan)
+    ni = np.argwhere(need)
+    f_vals[need] = hull.signed_distance(o + ni * h, cell=B * h)
+    f_padded = pad_3d_quadratic_linear(f_vals, sym_axis=1)
+
+    E = B + 2
+    pool = np.zeros((act_idx.size, E, E, E), dtype=np.float64)
+    for s, (bx, by, bz) in enumerate(active_blocks):
+        x0, y0, z0 = bx * B, by * B, bz * B
+        x1, y1, z1 = min(x0 + E, nx + 2), min(y0 + E, ny + 2), min(z0 + E, nz + 2)
+        pool[s, : x1 - x0, : y1 - y0, : z1 - z0] = f_padded[x0:x1, y0:y1, z0:z1]
+    if np.isnan(pool).any():
+        raise AssertionError("stored block read a fine node that was not evaluated")
+
+    return {
+        "fine_dims": (nx, ny, nz),
+        "fine_origin": tuple(float(v) for v in o),
+        "fine_spacing": (h, h, h),
+        "block_size": B,
+        "block_dims": (bdx, bdy, bdz),
+        "coarse_dims": (cnx, cny, cnz),
+        "coarse_origin": tuple(float(v) for v in c_lo),
+        "coarse_spacing": (H, H, H),
+        "sym_axis": 1,
+        "sym_value": 0.0,
+        "band": band,
+        "eps_sdf": eps,
+        "slots": slots,
+        "pool_f64": pool.reshape(-1),
+        "pool_f32": pool.reshape(-1).astype(np.float32),
+        "coarse_f64": coarse_coeffs,
+        "coarse_f32": coarse_coeffs.astype(np.float32),
+        "bake_ms": 1000.0 * (time.time() - t0),
+    }
+
+
+def write_two_level_brick_laminate(brick: dict, base_path: str, frame: dict | None = CHINE_FRAME, extra: dict | None = None):
+    """Write `base.json`, `base.blocks.bin`, `base.pool.bin`, `base.coarse.bin` (format v2, little-endian)."""
+    nx, ny, nz = brick["fine_dims"]
+    cnx, cny, cnz = brick["coarse_dims"]
+    B = int(brick["block_size"])
+    meta = {
+        "formatVersion": 2,
+        "dims": [nx, ny, nz],
+        "paddedDims": [nx + 2, ny + 2, nz + 2],
+        "origin": list(brick["fine_origin"]),
+        "spacing": list(brick["fine_spacing"]),
+        "symAxis": int(brick["sym_axis"]),
+        "symValue": float(brick["sym_value"]),
+        "prefiltered": False,
+        "nCoeffs": (nx + 2) * (ny + 2) * (nz + 2),
+        "bakeMs": round(float(brick.get("bake_ms", 0.0)), 1),
+        "band": float(brick["band"]),
+        "denseFine": False,
+        "blockSize": B,
+        "blockEdge": B + 2,
+        "blockDims": list(brick["block_dims"]),
+        "activeBlockCount": int((np.asarray(brick["slots"]) >= 0).sum()),
+        "coarse": {
+            "dims": [cnx, cny, cnz],
+            "paddedDims": [cnx + 2, cny + 2, cnz + 2],
+            "origin": list(brick["coarse_origin"]),
+            "spacing": list(brick["coarse_spacing"]),
+            "nCoeffs": (cnx + 2) * (cny + 2) * (cnz + 2),
+        },
+    }
+    if frame is not None:
+        meta["frame"] = frame
+    if extra:
+        meta.update(extra)
+    os.makedirs(os.path.dirname(os.path.abspath(base_path)), exist_ok=True)
+    with open(f"{base_path}.json", "w", encoding="utf-8") as f:
+        json.dump(meta, f, indent=2)
+        f.write("\n")
+    np.asarray(brick["slots"], dtype="<i4").tofile(f"{base_path}.blocks.bin")
+    np.asarray(brick["pool_f32"], dtype="<f4").tofile(f"{base_path}.pool.bin")
+    np.asarray(brick["coarse_f32"], dtype="<f4").tofile(f"{base_path}.coarse.bin")
+    return meta
+
+
+# =============================================================================
+# Vectorized body-frame sampling (phi only) of a two-level brick
+# =============================================================================
+
+def _quad_basis_vec(u, n):
+    u = np.clip(u, 0.0, n - 1.0)
+    i = np.clip(np.floor(u + 0.5).astype(np.int64), 0, n - 1)
+    s = u - i
+    a, b = 0.5 - s, 0.5 + s
+    return i, np.stack([0.5 * a * a, 0.75 - s * s, 0.5 * b * b], axis=-1)
+
+
+def _sample_level(coeff, dims, origin, spacing, P, base_fn):
+    """Generic 27-point stencil; `base_fn(ix, iy, iz)` -> (flat base index, strides)."""
+    n = np.asarray(dims)
+    o = np.asarray(origin)
+    h = np.asarray(spacing)
+    ix, wx = _quad_basis_vec((P[:, 0] - o[0]) / h[0], n[0])
+    iy, wy = _quad_basis_vec((P[:, 1] - o[1]) / h[1], n[1])
+    iz, wz = _quad_basis_vec((P[:, 2] - o[2]) / h[2], n[2])
+    base, sx, sy = base_fn(ix, iy, iz)
+    phi = np.zeros(P.shape[0])
+    for da in range(3):
+        for db in range(3):
+            off = base + da * sx + db * sy
+            fz = wz[:, 0] * coeff[off] + wz[:, 1] * coeff[off + 1] + wz[:, 2] * coeff[off + 2]
+            phi += wx[:, da] * wy[:, db] * fz
+    hi = o + (n - 1) * h
+    e = np.where(P < o, P - o, np.where(P > hi, P - hi, 0.0))
+    return phi + np.sqrt(np.einsum("ki,ki->k", e, e))
+
+
+def fine_slot_vec(brick, P):
+    """Pool slot (or -1) of the fine block each folded body-frame point would sample."""
+    n = np.asarray(brick["fine_dims"])
+    o = np.asarray(brick["fine_origin"])
+    h = np.asarray(brick["fine_spacing"])
+    B = int(brick["block_size"])
+    bdx, bdy, bdz = brick["block_dims"]
+    u = (P - o) / h
+    in_fine = np.all((u >= 0.0) & (u <= n - 1.0), axis=1)
+    i = np.clip(np.floor(np.clip(u, 0.0, n - 1.0) + 0.5).astype(np.int64), 0, n - 1)
+    b = i // B
+    slot = np.asarray(brick["slots"])[(b[:, 0] * bdy + b[:, 1]) * bdz + b[:, 2]]
+    return np.where(in_fine, slot, -1)
+
+
+def sample_two_level_phi_vec(brick, P, use_f32=True):
+    """Body-frame phi of a two-level brick at points `P` (m, 3): folds y about the symmetry plane
+    (sym axis 1 only, no demihull offset) and picks the level as `sample_two_level_brick_py` does."""
+    if int(brick["sym_axis"]) != 1:
+        raise ValueError("only symAxis = 1 bricks are supported here")
+    P = np.array(P, dtype=np.float64, copy=True).reshape(-1, 3)
+    sv = float(brick["sym_value"])
+    P[:, 1] = sv + np.abs(P[:, 1] - sv)
+    pool = np.asarray(brick["pool_f32"] if use_f32 else brick["pool_f64"], dtype=np.float64)
+    coarse = np.asarray(brick["coarse_f32"] if use_f32 else brick["coarse_f64"], dtype=np.float64)
+    slot = fine_slot_vec(brick, P)
+    out = np.empty(P.shape[0])
+
+    fm = slot >= 0
+    if fm.any():
+        B = int(brick["block_size"])
+        E = B + 2
+        sl = slot[fm]
+
+        def fine_base(ix, iy, iz):
+            lx, ly, lz = ix - (ix // B) * B, iy - (iy // B) * B, iz - (iz // B) * B
+            return sl * E ** 3 + (lx * E + ly) * E + lz, E * E, E
+
+        out[fm] = _sample_level(pool, brick["fine_dims"], brick["fine_origin"], brick["fine_spacing"], P[fm], fine_base)
+    cm = ~fm
+    if cm.any():
+        cnx, cny, cnz = brick["coarse_dims"]
+        cpy, cpz = cny + 2, cnz + 2
+
+        def coarse_base(ix, iy, iz):
+            return ix * cpy * cpz + iy * cpz + iz, cpy * cpz, cpz
+
+        out[cm] = _sample_level(coarse, brick["coarse_dims"], brick["coarse_origin"], brick["coarse_spacing"], P[cm], coarse_base)
+    return out

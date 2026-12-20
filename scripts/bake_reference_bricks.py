@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""
+Bake two-level SDF bricks (format v2, `Chine/docs/sdf-brick-format.md`) of the reference vessels
+that have validation data in `validation/`, and check each one.
+
+Hulls (body frame: -X bow, +Y starboard, +Z up, z = 0 at the design waterline, metres):
+
+  athena_5365          R/V Athena Model 5365 offsets (Jenkins 1984); x = 0 at the FP, transom aft.
+  series64_5s          Series 64 Model 5s offsets (Wellicome et al. 1999); x = 0 at the FP.
+  npl4b                Southampton NPL Model 4b (Molland et al. 1994, Report 71): the series'
+                       normalised offsets at L = 1.6 m, L/B = 9, B/T = 2; x = 0 amidships.
+  wigley_kajitani      Standard Wigley, L = 2.5 m, L/B = 10, B/T = 1.6 (Kajitani et al. 1983).
+  wigley_thin_michell  Thin Wigley, L = 10 m, B/L = 0.02, T = 0.625 m (Michell 1898 benchmark).
+  wigley_catamaran     Wigley demihull, L = 1.8 m (Insel & Molland 1992, model C2). One symmetric
+                       demihull: set the catamaran spacing with the pose's `demihullOffset` (S/2).
+
+The offset-table hulls include their tabulated freeboard. The Wigley formula only defines the hull
+below the waterline, so above it the waterline section is extended wall-sided to a freeboard of
+`WIGLEY_FREEBOARD_OVER_T * T` (an assumption: the reference data are all for the wetted hull).
+
+Usage:
+  python3 scripts/bake_reference_bricks.py                       # bake + check all hulls
+  python3 scripts/bake_reference_bricks.py --only athena_5365,npl4b --spacing-scale 2
+  python3 scripts/bake_reference_bricks.py --check-only          # re-check existing files
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import sys
+import time
+
+import numpy as np
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+
+from hull_sdf_baker import (  # noqa: E402
+    OffsetHull,
+    bake_two_level_brick,
+    fine_slot_vec,
+    sample_two_level_phi_vec,
+    write_two_level_brick_laminate,
+)
+from sdf_brick_py import read_two_level_brick_laminate  # noqa: E402
+
+LIT = os.path.join(ROOT, "validation", "literature")
+OUT_DIR = os.path.join(ROOT, "validation", "bricks")
+WIGLEY_FREEBOARD_OVER_T = 1.0
+COARSE_FACTOR = 2  # Chine defaults to 4; 2 keeps the far field within ~5% next to these hulls' sharp edges
+
+
+def _load(name):
+    with open(os.path.join(LIT, name), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _wigley(L, B, T, n_st=161, n_lv_below=41, n_lv_above=11):
+    F = WIGLEY_FREEBOARD_OVER_T * T
+    xs = np.linspace(-0.5 * L, 0.5 * L, n_st)
+    zs = np.concatenate([np.linspace(-T, 0.0, n_lv_below), np.linspace(0.0, F, n_lv_above)[1:]])
+    X, Z = np.meshgrid(xs, zs, indexing="ij")
+    hb = 0.5 * B * (1.0 - (2.0 * X / L) ** 2) * np.where(Z < 0.0, 1.0 - (Z / T) ** 2, 1.0)
+    return OffsetHull(xs, zs, hb), {
+        "L_m": L, "B_m": B, "T_m": T, "freeboard_m": F,
+        "volume_ref_m3": 4.0 / 9.0 * L * B * T,
+        "volume_ref_source": "analytic Wigley volume (4/9) L B T",
+        "origin": "amidships, centreplane, design waterline",
+        "note": f"wall-sided above the waterline to z = {WIGLEY_FREEBOARD_OVER_T:g} T (assumed)",
+    }
+
+
+def hull_athena():
+    d = _load("athena_5365.json")
+    hull = OffsetHull(d["stations_m"], d["levels_m"], d["half_breadths_m"])
+    return hull, {
+        "citation": d["citation"], "L_m": d["Lpp_m"], "B_m": d["Bmax_m"], "T_m": d["H_m"],
+        "origin": "FP (x = 0, bow), centreplane, design waterline; transom at x = Lpp",
+    }
+
+
+def hull_series64():
+    d = _load("series64_5s.json")
+    hull = OffsetHull(d["stations_m"], d["levels_m"], d["half_breadths_m"])
+    return hull, {
+        "citation": d["citation"], "L_m": d["L_m"], "B_m": d["B_m"], "T_m": d["T_m"],
+        "volume_ref_m3": d["Cb"] * d["L_m"] * d["B_m"] * d["T_m"],
+        "volume_ref_source": f"Cb L B T with published Cb = {d['Cb']}",
+        "origin": "FP (x = 0, bow), centreplane, design waterline",
+    }
+
+
+def hull_npl4b():
+    d = _load("southampton_npl_r71.json")
+    L = d["L_m"]
+    m = d["models"]["4b"]
+    B = L / m["LB"]
+    T = B / m["BT"]
+    xs = [-0.5 * L + s * L for s in d["x_over_L"]]
+    zs = [-T + s * T for s in d["z_over_T"]]
+    hb = [[0.5 * B * v for v in row] for row in d["half_breadth_over_half_beam"]]
+    return OffsetHull(xs, zs, hb), {
+        "citation": d["citation"], "L_m": L, "B_m": B, "T_m": T,
+        "volume_ref_m3": d["Cb"] * L * B * T,
+        "volume_ref_source": f"Cb L B T with the series' published Cb = {d['Cb']}",
+        "origin": "amidships, centreplane, design waterline (as validation/meshes/npl4b_catamaran.json)",
+    }
+
+
+def hull_wigley_kajitani():
+    hull, info = _wigley(2.5, 0.25, 0.15625)
+    info["citation"] = "Kajitani et al. (1983), 17th ITTC cooperative experiment, Wigley parabolic model"
+    return hull, info
+
+
+def hull_wigley_thin():
+    hull, info = _wigley(10.0, 0.20, 0.625)
+    info["citation"] = "Michell (1898); Wigley parabolic hull B/L = 0.02"
+    return hull, info
+
+
+def hull_wigley_catamaran():
+    hull, info = _wigley(1.8, 0.18, 0.1125)
+    info["citation"] = "Insel & Molland (1992), Trans. RINA 134, Wigley catamaran model C2 (one demihull)"
+    info["note"] += "; catamaran spacing via the pose's demihullOffset = S/2"
+    return hull, info
+
+
+# name -> (builder, default fine spacing h in metres)
+HULLS = {
+    "athena_5365": (hull_athena, 0.010),
+    "series64_5s": (hull_series64, 0.004),
+    "npl4b": (hull_npl4b, 0.005),
+    "wigley_kajitani": (hull_wigley_kajitani, 0.008),
+    "wigley_thin_michell": (hull_wigley_thin, 0.010),
+    "wigley_catamaran": (hull_wigley_catamaran, 0.005),
+}
+
+
+# =============================================================================
+# Checks
+# =============================================================================
+
+def _near_surface_points(hull, n, spread, rng):
+    """Random points within `spread` of random boundary triangles (area-weighted)."""
+    T = hull.tris
+    area = 0.5 * np.linalg.norm(np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]), axis=1)
+    k = rng.choice(T.shape[0], size=n, p=area / area.sum())
+    r1, r2 = rng.random(n), rng.random(n)
+    s = np.sqrt(r1)
+    bary = np.stack([1 - s, s * (1 - r2), s * r2], axis=1)
+    pts = np.einsum("ki,kij->kj", bary, T[k])
+    return pts + rng.uniform(-spread, spread, size=(n, 3))
+
+
+def check_brick(name, hull, info, base, n_pts=20000, seed=0):
+    rng = np.random.default_rng(seed)
+    br = read_two_level_brick_laminate(base)
+    h = br["fine_spacing"][0]
+    band = br["band"]
+    lo = np.array(br["fine_origin"])
+    hi = lo + (np.array(br["fine_dims"]) - 1) * h
+    results = {}
+    ok = True
+
+    # Points: near the surface (in and just beyond the band) and uniform in the fine box.
+    P = np.concatenate([
+        _near_surface_points(hull, n_pts, 2.0 * band, rng),
+        rng.uniform(lo, hi, size=(n_pts, 3)),
+    ])
+    P[:, 1] = np.abs(P[:, 1])
+    phi_x = hull.signed_distance(P)
+    phi_b = sample_two_level_phi_vec(br, P, use_f32=True)
+    slot = fine_slot_vec(br, P)
+    a = np.abs(phi_x)
+
+    in_band = a < band
+    miss = int((in_band & (slot < 0)).sum())
+    results["in_band_points"] = int(in_band.sum())
+    results["in_band_not_in_stored_block"] = miss
+    ok &= miss == 0
+    err_band = np.abs(phi_b - phi_x)[in_band]
+    results["in_band_abs_err_p50_over_h"] = float(np.percentile(err_band, 50) / h)
+    results["in_band_abs_err_p99_over_h"] = float(np.percentile(err_band, 99) / h)
+    results["in_band_abs_err_max_over_h"] = float(err_band.max() / h)
+
+    far = a > h
+    wrong_sign = int((far & (np.sign(phi_b) != np.sign(phi_x))).sum())
+    results["sign_wrong_beyond_h"] = wrong_sign
+    ok &= wrong_sign == 0
+
+    out_far = (phi_x > band)
+    rel = np.abs(phi_b - phi_x)[out_far] / phi_x[out_far]
+    results["outside_beyond_band_rel_err_max"] = float(rel.max()) if rel.size else 0.0
+    ok &= results["outside_beyond_band_rel_err_max"] <= 0.10
+
+    # Displacement below the waterline: brick (phi < 0 at cell midpoints, cells about h/2 with
+    # edges on the box faces and on z = 0) vs the table's own piecewise-linear volume and, where
+    # published, the reference volume.
+    (x0, _, z0), (x1, y1, _) = hull.box
+    edges = [(x0, x1), (0.0, y1 + h), (z0, 0.0)]
+    mids, cell = [], 1.0
+    for a, b in edges:
+        nc = max(1, int(round((b - a) / (0.5 * h))))
+        gc = (b - a) / nc
+        mids.append(a + (np.arange(nc) + 0.5) * gc)
+        cell *= gc
+    xm, ym, zm = mids
+    vol = 0.0
+    for xi in range(0, xm.size, 64):
+        X, Y, Z = np.meshgrid(xm[xi : xi + 64], ym, zm, indexing="ij")
+        Q = np.stack([X, Y, Z], -1).reshape(-1, 3)
+        vol += float((sample_two_level_phi_vec(br, Q) < 0).sum()) * cell
+    vol *= 2.0
+    v_pl = hull.volume_below(0.0)
+    results["volume_brick_m3"] = vol
+    results["volume_table_m3"] = v_pl
+    results["volume_brick_vs_table_rel"] = vol / v_pl - 1.0
+    if "volume_ref_m3" in info:
+        results["volume_table_vs_ref_rel"] = v_pl / info["volume_ref_m3"] - 1.0
+    ok &= abs(results["volume_brick_vs_table_rel"]) <= 0.02
+    results["ok"] = bool(ok)
+    return results
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--only", default="", help="comma-separated hull names (default: all)")
+    ap.add_argument("--out", default=OUT_DIR, help="output directory (default: validation/bricks)")
+    ap.add_argument("--spacing-scale", type=float, default=1.0, help="multiply every default fine spacing")
+    ap.add_argument("--coarse-factor", type=int, default=COARSE_FACTOR, help=f"coarse spacing / fine spacing (default {COARSE_FACTOR})")
+    ap.add_argument("--check-only", action="store_true", help="re-check existing files without baking")
+    ap.add_argument("--no-check", action="store_true", help="bake without running the checks")
+    args = ap.parse_args()
+
+    names = [s for s in args.only.split(",") if s] or list(HULLS)
+    unknown = [s for s in names if s not in HULLS]
+    if unknown:
+        print(f"unknown hull(s): {', '.join(unknown)}; choose from {', '.join(HULLS)}")
+        return 2
+
+    all_ok = True
+    for name in names:
+        build, h0 = HULLS[name]
+        hull, info = build()
+        h = h0 * args.spacing_scale
+        base = os.path.join(args.out, name)
+        if not args.check_only:
+            t0 = time.time()
+            br = bake_two_level_brick(hull, h, coarse_factor=args.coarse_factor)
+            extra = {"reference": {"name": name, "triangles": int(hull.tris.shape[0]), **info},
+                     "epsSdf": br["eps_sdf"]}
+            meta = write_two_level_brick_laminate(br, base, extra=extra)
+            sizes = sum(os.path.getsize(f"{base}{ext}") for ext in (".json", ".blocks.bin", ".pool.bin", ".coarse.bin"))
+            print(f"[{name}] h = {h * 1000:.1f} mm  fine {tuple(meta['dims'])}  coarse {tuple(meta['coarse']['dims'])}  "
+                  f"blocks {meta['activeBlockCount']}/{int(np.prod(meta['blockDims']))}  "
+                  f"{sizes / 1e6:.1f} MB  ({time.time() - t0:.1f} s)")
+        if not args.no_check:
+            res = check_brick(name, hull, info, base)
+            all_ok &= res["ok"]
+            vr = f"  table vs ref {res['volume_table_vs_ref_rel'] * 100:+.2f}%" if "volume_table_vs_ref_rel" in res else ""
+            print(f"[{name}] {'PASS' if res['ok'] else 'FAIL'}  "
+                  f"band misses {res['in_band_not_in_stored_block']}/{res['in_band_points']}  "
+                  f"sign errors {res['sign_wrong_beyond_h']}  "
+                  f"band |err|/h p50 {res['in_band_abs_err_p50_over_h']:.3f} p99 {res['in_band_abs_err_p99_over_h']:.3f} "
+                  f"max {res['in_band_abs_err_max_over_h']:.3f}  "
+                  f"far rel max {res['outside_beyond_band_rel_err_max'] * 100:.2f}%  "
+                  f"vol brick vs table {res['volume_brick_vs_table_rel'] * 100:+.2f}%{vr}")
+    return 0 if all_ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
