@@ -32,7 +32,11 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from lam_cli import find_lam_bin
 from lam_sim import compile_kernel
 from run_validation import exact_michell_wigley
-from sdf_brick_py import analytic_wigley_phi_body, build_two_level_brick_py
+from sdf_brick_py import (
+    analytic_wigley_phi_body,
+    build_two_level_brick_py,
+    read_two_level_brick_laminate,
+)
 
 
 def write_f64(path: str, vals: list[float]) -> None:
@@ -165,6 +169,7 @@ def build_wave_ib_grid(
     dz = np.append(dz_fl, dz_fl[-1])
 
     nx, ny, nz = len(xc), len(yc), len(zc)
+    assert nx <= 512, f"lam_wave_ib 9-level Kogge-Stone Dawson preconditioner requires nx <= 512, got nx={nx}"
 
     # Choose a 3-plane clean transverse wave-cut slab between stern (+0.5*L) and sponge start
     x_cut_target = 0.5 * L + min(0.65 * lam, 0.5 * (x_core_hi - 0.5 * L))
@@ -174,34 +179,22 @@ def build_wave_ib_grid(
     for i in cut_indices:
         cut_w_arr[i] = 1.0 / len(cut_indices)
 
-    # Precompute stretched 4-pt upstream Dawson weights along x
+    # Precompute stretched 4-pt & 3-pt upstream Dawson weights along x
     dawson = np.zeros((nx, 4), dtype=np.float64)
+    dawson3 = np.zeros((nx, 2), dtype=np.float64)
     for ix in range(nx):
+        if ix >= 2:
+            d3 = lagrange_d2_3pt(xc[ix], xc[ix - 1], xc[ix - 2])
+            dawson3[ix] = (d3[0], d3[1])
         if ix >= 3:
             dawson[ix] = lagrange_d2_4pt(xc[ix], xc[ix - 1], xc[ix - 2], xc[ix - 3])
         elif ix == 2:
             dawson[ix] = lagrange_d2_3pt(xc[ix], xc[ix - 1], xc[ix - 2])
 
-    # Pack WaveCellMetric[F64] (22 floats per cell):
+    # Pack WaveCellMetric[F64] (28 floats per cell):
     # pos(3), dxyz(3), tx(2), ty(2), tz(2), invDistX(2), invDistYZ(2), dawson01(2), dawson23(2),
-    # fsMask(1), inletMask(1), sponge(2), cutWeight(1), rbColor(1) => 26 floats per cell!
-    # Let's verify exact field count in WaveCellMetric:
-    # 1. pos: Vec3 (3)
-    # 2. dxyz: Vec3 (3)
-    # 3. tx: Complex (2)
-    # 4. ty: Complex (2)
-    # 5. tz: Complex (2)
-    # 6. invDistX: Complex (2)
-    # 7. invDistYZ: Complex (2)
-    # 8. dawson01: Complex (2)
-    # 9. dawson23: Complex (2)
-    # 10. fsMask: F64 (1)
-    # 11. inletMask: F64 (1)
-    # 12. sponge: Complex (2)
-    # 13. cutWeight: F64 (1)
-    # 14. rbColor: F64 (1)
-    # Total = 3+3+2+2+2+2+2+2+2+1+1+2+1+1 = 26 floats per cell.
-    metrics_flat = np.empty((nx, ny, nz, 26), dtype=np.float64)
+    # dawson3pt(2), fsMask(1), inletMask(1), sponge(2), cutWeight(1), rbColor(1) => 28 floats per cell.
+    metrics_flat = np.empty((nx, ny, nz, 28), dtype=np.float64)
     inv_k0 = (U * U) / g
     mu_max = 1.8 * math.sqrt(inv_k0)  # gentle dimensionless-scaled Rayleigh damping
     sig_max = 0.6 / max(lam, 0.5 * L)
@@ -220,6 +213,7 @@ def build_wave_ib_grid(
             s = min(1.0, (xi - x_sponge_start) / max(x_ext_hi - x_sponge_start, 1e-6))
             sp_x = math.sin(0.5 * math.pi * s) ** 2
         c0, c1, c2, c3 = dawson[ix]
+        c3_0, c3_1 = dawson3[ix]
         cw = cut_w_arr[ix]
 
         for iy in range(ny):
@@ -267,6 +261,7 @@ def build_wave_ib_grid(
                     inv_2dx, inv_dxm_grad,
                     inv_2dy, inv_2dz,
                     c0, c1, c2, c3,
+                    c3_0, c3_1,
                     fs_m, inlet,
                     sp_mu, sp_sig,
                     cw, rb,
@@ -285,7 +280,13 @@ def build_wave_ib_grid(
     }
 
 
-def pack_wave_ib_forces_input(grid: dict, flow: dict, brick: dict, demi_off: float = 0.0):
+def pack_wave_ib_forces_input(
+    grid: dict,
+    flow: dict,
+    brick: dict,
+    demi_off: float = 0.0,
+    pivot: tuple[float, float, float] = (0.0, 0.0, 0.0),
+):
     """Packs binary f64 input vector matching `wave_ib_forces_f64` parameter order."""
     nx, ny, nz = grid["dims"]
     vals = []
@@ -321,7 +322,7 @@ def pack_wave_ib_forces_input(grid: dict, flow: dict, brick: dict, demi_off: flo
     vals.extend(list(brick["coarse_spacing"]))
     vals.append(float(brick["sym_value"]))
     # SdfPose: cg(3), pivot(3), quat(4), demihullOffset(1)
-    vals.extend([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, float(demi_off)])
+    vals.extend([0.0, 0.0, 0.0, float(pivot[0]), float(pivot[1]), float(pivot[2]), 1.0, 0.0, 0.0, 0.0, float(demi_off)])
     dims = {
         "N": nx * ny * nz,
         "P": len(brick["pool_f64"]),
@@ -329,6 +330,19 @@ def pack_wave_ib_forces_input(grid: dict, flow: dict, brick: dict, demi_off: flo
         "C": len(brick["coarse_f64"]),
     }
     return vals, dims
+
+
+def load_reference_brick(bricks_dir: str, name: str):
+    """Loads a baked PR #12 format-v2 brick (`<bricks_dir>/<name>.{json,blocks.bin,pool.bin,coarse.bin}`),
+    returning `(brick_dict, reference_meta)` or `(None, None)` if not present."""
+    base = os.path.join(bricks_dir, name)
+    json_path = f"{base}.json"
+    if not os.path.isfile(json_path):
+        return None, None
+    brick = read_two_level_brick_laminate(base)
+    with open(json_path, "r", encoding="utf-8") as f:
+        meta = json.load(f)
+    return brick, meta.get("reference", {})
 
 
 def bake_wigley_two_level(L: float, B: float, T: float):
@@ -364,9 +378,20 @@ def bake_wigley_two_level(L: float, B: float, T: float):
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Validate lam_wave_ib against Michell & Kajitani Wigley benchmarks.")
+    ap = argparse.ArgumentParser(
+        description="Validate lam_wave_ib against Michell, Kajitani, Catamaran, NPL 4b, Athena 5365, and Series 64 5s."
+    )
     ap.add_argument("--backend", default="c", choices=["c", "metal"], help="Compiled backend (default: c)")
-    ap.add_argument("--only", default="michell,kajitani", help="Comma-separated benchmarks: michell,kajitani,cat")
+    ap.add_argument(
+        "--only",
+        default="michell,kajitani,cat,npl4b,athena,series64",
+        help="Comma-separated benchmarks: michell,kajitani,cat,npl4b,athena,series64",
+    )
+    ap.add_argument(
+        "--bricks-dir",
+        default=os.path.join(ROOT, "validation", "bricks"),
+        help="Directory containing baked format-v2 reference bricks (default: validation/bricks)",
+    )
     args = ap.parse_args()
     only = set(x.strip() for x in args.only.split(",") if x.strip())
 
@@ -388,8 +413,8 @@ def main() -> int:
         )
         bin_path = os.path.join(kdir, "bench_metal" if args.backend == "metal" else "bench_c")
 
-        def run_forces(grid, flow, brick, demi_off=0.0):
-            vals, dims = pack_wave_ib_forces_input(grid, flow, brick, demi_off=demi_off)
+        def run_forces(grid, flow, brick, demi_off=0.0, pivot=(0.0, 0.0, 0.0)):
+            vals, dims = pack_wave_ib_forces_input(grid, flow, brick, demi_off=demi_off, pivot=pivot)
             in_b = os.path.join(kdir, "in.bin")
             out_b = os.path.join(kdir, "out.bin")
             write_f64(in_b, vals)
@@ -403,13 +428,19 @@ def main() -> int:
             return out[0], out[1], out[2], flt, ms
 
         if "michell" in only:
-            print("=== Benchmark 1: Thin Wigley (B/L = 0.02, L = 2.5 m, T = 0.15625 m) vs Exact Michell ===")
-            L, B, T = 2.5, 0.05, 0.15625
-            brick = bake_wigley_two_level(L, B, T)
-            print(f"  Two-level brick: fine={brick['fine_dims']}, active={int(np.sum(brick['slots']>=0))}/{len(brick['slots'])}, pool={len(brick['pool_f64'])}")
+            brick, ref = load_reference_brick(args.bricks_dir, "wigley_thin_michell")
+            if brick is not None:
+                L, B, T = float(ref["L_m"]), float(ref["B_m"]), float(ref["T_m"])
+                src_tag = f"baked {args.bricks_dir}/wigley_thin_michell"
+            else:
+                L, B, T = 2.5, 0.05, 0.15625
+                brick = bake_wigley_two_level(L, B, T)
+                src_tag = "on-the-fly analytic Wigley"
+            print(f"=== Benchmark 1: Thin Wigley (B/L={B/L:.3f}, L={L} m, T={T} m) vs Exact Michell [{src_tag}] ===")
+            print(f"  Brick: fine={brick['fine_dims']}, active={int(np.sum(brick['slots']>=0))}/{len(brick['slots'])}, pool={len(brick['pool_f64'])}")
             for fn in [0.36, 0.40, 0.45, 0.50]:
                 U = fn * math.sqrt(g * L)
-                grid = build_wave_ib_grid(L, B, T, U, g=g, dx_core=0.065, dy_core=0.008, dz_core=0.026)
+                grid = build_wave_ib_grid(L, B, T, U, g=g, dx_core=0.026 * L, dy_core=0.0032 * L, dz_core=0.0105 * L)
                 flow = dict(
                     uInf=U, g=g, rho=rho, symFactor=2.0,
                     epsScale=0.55, aMin=1e-5, diagReg=0.0,
@@ -425,16 +456,22 @@ def main() -> int:
                 )
 
         if "kajitani" in only:
-            print("\n=== Benchmark 2: Standard Kajitani (1983) Wigley (L = 2.5 m, B = 0.25 m, T = 0.15625 m) ===")
-            L, B, T = 2.5, 0.25, 0.15625
-            brick = bake_wigley_two_level(L, B, T)
-            # Wetted surface S_w of Wigley (L=2.5, B=0.25, T=0.15625) ≈ 0.9293 m^2
-            S_w = 0.9293
+            brick, ref = load_reference_brick(args.bricks_dir, "wigley_kajitani")
+            if brick is not None:
+                L, B, T = float(ref["L_m"]), float(ref["B_m"]), float(ref["T_m"])
+                src_tag = f"baked {args.bricks_dir}/wigley_kajitani"
+            else:
+                L, B, T = 2.5, 0.25, 0.15625
+                brick = bake_wigley_two_level(L, B, T)
+                src_tag = "on-the-fly analytic Wigley"
+            print(f"\n=== Benchmark 2: Standard Kajitani (1983) Wigley (L={L} m, B={B} m, T={T} m) [{src_tag}] ===")
+            print(f"  Brick: fine={brick['fine_dims']}, active={int(np.sum(brick['slots']>=0))}/{len(brick['slots'])}, pool={len(brick['pool_f64'])}")
+            S_w = 0.9293 * (L / 2.5) ** 2
             lit = json.load(open(os.path.join(ROOT, "validation", "literature", "literature_validation.json")))
             kaj_pts = {p["Fn"]: p["Cnorm_ref_e3"] for p in lit["wigley_kajitani_1983"]["points"]}
             for fn in [0.316, 0.354, 0.408]:
                 U = fn * math.sqrt(g * L)
-                grid = build_wave_ib_grid(L, B, T, U, g=g, dx_core=0.075, dy_core=0.032, dz_core=0.026)
+                grid = build_wave_ib_grid(L, B, T, U, g=g, dx_core=0.030 * L, dy_core=0.013 * L, dz_core=0.0105 * L)
                 flow = dict(
                     uInf=U, g=g, rho=rho, symFactor=2.0,
                     epsScale=0.55, aMin=1e-5, diagReg=0.0,
@@ -452,27 +489,132 @@ def main() -> int:
                 )
 
         if "cat" in only:
-            print("\n=== Benchmark 3: Wigley Catamaran Wave Interference tau(S/L, Fn=0.45) ===")
-            L, B, T = 2.5, 0.25, 0.15625
+            brick, ref = load_reference_brick(args.bricks_dir, "wigley_catamaran")
+            if brick is not None:
+                L, B, T = float(ref["L_m"]), float(ref["B_m"]), float(ref["T_m"])
+                src_tag = f"baked {args.bricks_dir}/wigley_catamaran"
+            else:
+                L, B, T = 2.5, 0.25, 0.15625
+                brick = bake_wigley_two_level(L, B, T)
+                src_tag = "on-the-fly analytic Wigley"
+            print(f"\n=== Benchmark 3: Wigley Catamaran Wave Interference tau(S/L, Fn=0.45, L={L} m) [{src_tag}] ===")
             U = 0.45 * math.sqrt(g * L)
-            brick = bake_wigley_two_level(L, B, T)
             flow = dict(
                 uInf=U, g=g, rho=rho, symFactor=2.0,
                 epsScale=0.55, aMin=1e-5, diagReg=0.0,
                 bicgTol=1e-7, bicgMaxIt=1200,
             )
-            g_mono = build_wave_ib_grid(L, B, T, U, g=g, demi_off=0.0, dx_core=0.09, dy_core=0.04, dz_core=0.03)
+            g_mono = build_wave_ib_grid(L, B, T, U, g=g, demi_off=0.0, dx_core=0.036 * L, dy_core=0.016 * L, dz_core=0.012 * L)
             rw_mono, _, _, flt_m, ms_m = run_forces(g_mono, flow, brick, demi_off=0.0)
             print(f"  Monohull (demi=0):    R_W={rw_mono:.3f} N  fault=0x{flt_m:x}  {ms_m:.0f} ms")
             for s_over_l in [0.25, 0.35, 0.50]:
                 demi = 0.5 * s_over_l * L
-                g_cat = build_wave_ib_grid(L, B, T, U, g=g, demi_off=demi, dx_core=0.09, dy_core=0.04, dz_core=0.03)
+                g_cat = build_wave_ib_grid(L, B, T, U, g=g, demi_off=demi, dx_core=0.036 * L, dy_core=0.016 * L, dz_core=0.012 * L)
                 rw_cat, _, _, flt_c, ms_c = run_forces(g_cat, flow, brick, demi_off=demi)
                 tau = rw_cat / (2.0 * rw_mono) if rw_mono > 1e-12 else 0.0
                 print(
                     f"  Catamaran S/L={s_over_l:.2f} (demi={demi:.3f} m): "
                     f"R_W={rw_cat:.3f} N  tau=R_cat/(2*R_mono)={tau:.3f}  fault=0x{flt_c:x}  {ms_c:.0f} ms"
                 )
+
+        if "npl4b" in only:
+            brick, ref = load_reference_brick(args.bricks_dir, "npl4b")
+            if brick is None:
+                print(f"\n=== Benchmark 4: NPL 4b [SKIPPED: {args.bricks_dir}/npl4b.json not found; run scripts/bake_reference_bricks.py] ===")
+            else:
+                L, B, T = float(ref["L_m"]), float(ref["B_m"]), float(ref["T_m"])
+                npl = json.load(open(os.path.join(ROOT, "validation", "literature", "southampton_npl_r71.json")))
+                S_mono = float(npl["models"]["4b"]["area_m2"])
+                cwp_map = {(r["config"], r["Fn"]): r["CWP_e3"] for r in npl["records"] if r["model"] == "4b"}
+                fn = 0.50
+                U = fn * math.sqrt(g * L)
+                print(f"\n=== Benchmark 4: Southampton NPL 4b Mono + Catamaran (L={L} m, Fn={fn:.2f}) [baked npl4b] ===")
+                print(f"  Brick: fine={brick['fine_dims']}, active={int(np.sum(brick['slots']>=0))}/{len(brick['slots'])}, pool={len(brick['pool_f64'])}")
+                flow = dict(
+                    uInf=U, g=g, rho=rho, symFactor=2.0,
+                    epsScale=0.55, aMin=1e-5, diagReg=0.0,
+                    bicgTol=1e-7, bicgMaxIt=1200,
+                )
+                g_mono = build_wave_ib_grid(L, B, T, U, g=g, demi_off=0.0, dx_core=0.036 * L, dy_core=0.016 * L, dz_core=0.012 * L)
+                rw_mono, _, _, flt_m, ms_m = run_forces(g_mono, flow, brick, demi_off=0.0)
+                cwp_m = rw_mono / (0.5 * rho * U * U * S_mono) * 1e3
+                print(
+                    f"  mono    grid={g_mono['dims']}: Cw*1e3={cwp_m:.3f}  EFD_CWP={cwp_map[('mono', fn)]:.3f}  "
+                    f"R_W={rw_mono:.3f} N  fault=0x{flt_m:x}  {ms_m:.0f} ms"
+                )
+                for cfg_name, s_over_l in [("s0.2", 0.20), ("s0.3", 0.30), ("s0.4", 0.40), ("s0.5", 0.50)]:
+                    demi = 0.5 * s_over_l * L
+                    g_cat = build_wave_ib_grid(L, B, T, U, g=g, demi_off=demi, dx_core=0.036 * L, dy_core=0.016 * L, dz_core=0.012 * L)
+                    rw_cat, _, _, flt_c, ms_c = run_forces(g_cat, flow, brick, demi_off=demi)
+                    cwp_c = rw_cat / (0.5 * rho * U * U * (2.0 * S_mono)) * 1e3
+                    tau = rw_cat / (2.0 * rw_mono) if rw_mono > 1e-12 else 0.0
+                    tau_efd = cwp_map[(cfg_name, fn)] / cwp_map[("mono", fn)]
+                    print(
+                        f"  {cfg_name:7s} grid={g_cat['dims']}: Cw*1e3={cwp_c:.3f}  EFD_CWP={cwp_map[(cfg_name, fn)]:.3f}  "
+                        f"tau={tau:.3f} (EFD {tau_efd:.3f})  fault=0x{flt_c:x}  {ms_c:.0f} ms"
+                    )
+
+        if "athena" in only:
+            brick, ref = load_reference_brick(args.bricks_dir, "athena_5365")
+            if brick is None:
+                print(f"\n=== Benchmark 5: Athena 5365 [SKIPPED: {args.bricks_dir}/athena_5365.json not found; run scripts/bake_reference_bricks.py] ===")
+            else:
+                ath = json.load(open(os.path.join(ROOT, "validation", "literature", "athena_5365.json")))
+                L, B, T, S_w = float(ath["Lpp_m"]), float(ath["Bmax_m"]), float(ath["H_m"]), float(ath["S_m2"])
+                # Athena brick origin is at FP (x=0, bow), transom at x=Lpp -> pivot=(0.5*L, 0, 0) centers hull at [-L/2, +L/2].
+                pivot = (0.5 * L, 0.0, 0.0)
+                cwp_map = {r["Fn"]: r["CWP_fixed_e3"] for r in ath["resistance_and_attitude"] if r.get("CWP_fixed_e3") is not None}
+                print(f"\n=== Benchmark 5: R/V Athena Model 5365 Fixed-Attitude CWP (Lpp={L} m, transom) [baked athena_5365] ===")
+                print(f"  Brick: fine={brick['fine_dims']}, active={int(np.sum(brick['slots']>=0))}/{len(brick['slots'])}, pool={len(brick['pool_f64'])}")
+                for fn in [0.41, 0.48, 0.65]:
+                    U = fn * math.sqrt(g * L)
+                    grid = build_wave_ib_grid(L, B, T, U, g=g, dx_core=0.036 * L, dy_core=0.018 * L, dz_core=0.011 * L)
+                    flow = dict(
+                        uInf=U, g=g, rho=rho, symFactor=2.0,
+                        epsScale=0.55, aMin=1e-5, diagReg=0.0,
+                        bicgTol=1e-7, bicgMaxIt=1200,
+                    )
+                    rw, fz, my, flt, ms = run_forces(grid, flow, brick, pivot=pivot)
+                    cwp = rw / (0.5 * rho * U * U * S_w) * 1e3
+                    print(
+                        f"  Fn={fn:.2f} grid={grid['dims']}: Cw*1e3={cwp:.3f}  EFD_CWP_fixed={cwp_map[fn]:.3f}  "
+                        f"Fz={fz:+.1f} N  My={my:+.1f} Nm  fault=0x{flt:x}  {ms:.0f} ms"
+                    )
+
+        if "series64" in only:
+            brick, ref = load_reference_brick(args.bricks_dir, "series64_5s")
+            if brick is None:
+                print(f"\n=== Benchmark 6: Series 64 5s [SKIPPED: {args.bricks_dir}/series64_5s.json not found; run scripts/bake_reference_bricks.py] ===")
+            else:
+                s64 = json.load(open(os.path.join(ROOT, "validation", "literature", "series64_5s.json")))
+                L, B, T, S_w = float(s64["L_m"]), float(s64["B_m"]), float(s64["T_m"]), float(s64["S_m2"])
+                # Series 64 brick origin is at FP (x=0, bow) -> pivot=(0.5*L, 0, 0) centers hull at [-L/2, +L/2].
+                pivot = (0.5 * L, 0.0, 0.0)
+                print(f"\n=== Benchmark 6: Series 64 Model 5s Mono + Catamaran (L={L} m, Fn=0.50) [baked series64_5s] ===")
+                print(f"  Brick: fine={brick['fine_dims']}, active={int(np.sum(brick['slots']>=0))}/{len(brick['slots'])}, pool={len(brick['pool_f64'])}")
+                fn = 0.50
+                U = fn * math.sqrt(g * L)
+                flow = dict(
+                    uInf=U, g=g, rho=rho, symFactor=2.0,
+                    epsScale=0.55, aMin=1e-5, diagReg=0.0,
+                    bicgTol=1e-7, bicgMaxIt=1200,
+                )
+                g_mono = build_wave_ib_grid(L, B, T, U, g=g, demi_off=0.0, dx_core=0.036 * L, dy_core=0.015 * L, dz_core=0.011 * L)
+                rw_mono, fz_m, my_m, flt_m, ms_m = run_forces(g_mono, flow, brick, demi_off=0.0, pivot=pivot)
+                cw_m = rw_mono / (0.5 * rho * U * U * S_w) * 1e3
+                print(
+                    f"  mono    grid={g_mono['dims']}: Cw*1e3={cw_m:.3f}  R_W={rw_mono:.3f} N  "
+                    f"Fz={fz_m:+.2f} N  My={my_m:+.2f} Nm  fault=0x{flt_m:x}  {ms_m:.0f} ms"
+                )
+                for s_over_l in [0.20, 0.30, 0.40]:
+                    demi = 0.5 * s_over_l * L
+                    g_cat = build_wave_ib_grid(L, B, T, U, g=g, demi_off=demi, dx_core=0.036 * L, dy_core=0.015 * L, dz_core=0.011 * L)
+                    rw_cat, fz_c, my_c, flt_c, ms_c = run_forces(g_cat, flow, brick, demi_off=demi, pivot=pivot)
+                    tau = rw_cat / (2.0 * rw_mono) if rw_mono > 1e-12 else 0.0
+                    print(
+                        f"  S/L={s_over_l:.2f} grid={g_cat['dims']}: R_W={rw_cat:.3f} N  tau={tau:.3f}  "
+                        f"Fz={fz_c:+.2f} N  My={my_c:+.2f} Nm  fault=0x{flt_c:x}  {ms_c:.0f} ms"
+                    )
 
     return 0
 

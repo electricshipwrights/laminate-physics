@@ -92,14 +92,16 @@ def waveIbCutRwCell(phiX, phiY, phiZ, dxyz, fsMask, cutWeight, aOpen, rho, g, uI
   symFactor * cutWeight * (keTerm + peTerm)
 }
 
-// Cut-cell dynamic pressure vertical force (Fz) and pitching moment (My about cg) contribution of one cell:
-//   p_dyn = -rho * U * phi_x - 0.5 * rho * (phi_x^2 + phi_y^2 + phi_z^2)
-//   dFz   = -symFactor * p_dyn * (dChi/dz) * dV
-//   dMy   = -symFactor * p_dyn * ((z - cg.z) * (dChi/dx) - (x - cg.x) * (dChi/dz)) * dV
+// Cut-cell dynamic pressure vertical force (Fz, +up) and pitching moment (My about cg, +bow-up) on the hull:
+// Since chi = 1 inside the solid, grad(chi) = -n_out * delta_S, so:
+//   F_hull = -∮ p_dyn n_out dS = +∫ p_dyn grad(chi) dV
+//   p_dyn  = -rho * U * phi_x - 0.5 * rho * (phi_x^2 + phi_y^2 + phi_z^2)
+//   dFz    = +symFactor * p_dyn * (dChi/dz) * dV
+//   dMy    = +symFactor * p_dyn * ((z - cg.z) * (dChi/dx) - (x - cg.x) * (dChi/dz)) * dV
 def waveIbHullForceCell(pos, cg, dxyz, fsMask, phiX, phiY, phiZ, dChiDx, dChiDz, rho, uInf, symFactor) = {
   val dV = dxyz.x * dxyz.y * dxyz.z * (1.0 - fsMask)
   val pDyn = -rho * uInf * phiX - 0.5 * rho * (phiX.sq + phiY.sq + phiZ.sq)
-  val scale = -symFactor * pDyn * dV
+  val scale = symFactor * pDyn * dV
   val fz = scale * dChiDz
   val my = scale * ((pos.z - cg.z) * dChiDx - (pos.x - cg.x) * dChiDz)
   Complex(fz, my)
