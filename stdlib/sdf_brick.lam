@@ -9,7 +9,7 @@ import stdlib.vec.*
 // Internal `.lam`-only preparation bundle (zero runtime overhead via SymVal SROA).
 case class BrickPrep(ix, iy, iz, bx, by, bz, dbx, dby, dbz, rotT, dw, bPt, uClamped, symFlips, flip1, flip2)
 
-// Exact branchless floor(u) -> I32 for 0 <= u < 2048 (covers bricks up to 2048 nodes/axis).
+// Exact branchless floor(u) -> I32 for 0 <= u < 2048 (kept for raymarcher callers).
 // Uses compile-time-folded power-of-2 steps so integer indices stay bit-identical across VM, C99, and Metal.
 def floorNonNeg11(u) = {
   (0 until 11).foldLeft((0, 1024)) { (st, _) =>
@@ -19,13 +19,23 @@ def floorNonNeg11(u) = {
   }._1
 }
 
-// 1D C1 quadratic B-spline stencil on physical axis coordinates uCoord in [0, nAxis - 1].
+// Exact branchless floor(u) -> I32 for 0 <= u < 65536 (covers high-resolution sparse-fine bricks up to 65536 nodes/axis;
+// exact in both F32 and F64 since 65536 << 2^24, bit-identical across VM, C99, c-emu, and Metal).
+def floorNonNeg16(u) = {
+  (0 until 16).foldLeft((0, 32768)) { (st, _) =>
+    val (acc, step) = st
+    val cand = acc + step
+    (select(u >= cand, cand, acc), step / 2)
+  }._1
+}
+
+// 1D C1 quadratic B-spline stencil on physical axis coordinates uCoord in [0, nAxis - 1] (nAxis <= 65536).
 // Returns (paddedCenterIdx in [1, nAxis], (uClamped, (weights: Vec3, dWeightsDu: Vec3))).
 def quadBasis1D(uCoord, nAxis) = {
   val maxIdx = nAxis - 1
   val maxF = maxIdx * 1.0
   val uClamped = uCoord.clamp(0.0, maxF)
-  val iRaw = floorNonNeg11(uClamped + 0.5)
+  val iRaw = floorNonNeg16(uClamped + 0.5)
   val iNode = select(iRaw > maxIdx, maxIdx, iRaw)
   val s = uClamped - iNode
   val a = 0.5 - s
@@ -111,6 +121,7 @@ def sdfTwoLevelFinePrep(fineDims, fineOrigin, fineSpacing, blockSize, blockDims,
   val uy = (bPt.y - fineOrigin.y) / fineSpacing.y
   val uz = (bPt.z - fineOrigin.z) / fineSpacing.z
   val inFineBox = blockSize > 0
+    && nx <= 65536 && ny <= 65536 && nz <= 65536
     && ux >= 0.0 && ux <= (nx - 1) * 1.0
     && uy >= 0.0 && uy <= (ny - 1) * 1.0
     && uz >= 0.0 && uz <= (nz - 1) * 1.0

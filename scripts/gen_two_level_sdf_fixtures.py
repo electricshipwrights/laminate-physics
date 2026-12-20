@@ -263,11 +263,47 @@ def build_fixtures():
     regimes2 = [classify_point(brick2, b, demi2) for b in b_targets2]
     assert {"fine", "inactive_coarse", "outer_coarse", "exterior_coarse"}.issubset(set(regimes2)), regimes2
 
+    # --- Test 3: High-res sparse-fine regression (nx = 4096 > 2048, blockSize = 8, ux > 2048) ---
+    # Directly verifies `floorNonNeg16` handles fine grids exceeding 2048 nodes/axis without clamping.
+    sphere_fn = lambda x, y, z: math.sqrt((x - 2.5003) ** 2 + (y - 0.0015) ** 2 + (z - 0.0012) ** 2) - 0.0025
+    brick3 = build_two_level_brick_py(
+        exact_fn=sphere_fn,
+        fine_dims=(4096, 4, 4),
+        fine_origin=(0.0, 0.0, 0.0),
+        fine_spacing=(0.001, 0.001, 0.001),
+        coarse_dims=(5, 3, 3),
+        coarse_origin=(-0.5, 0.0, -0.5),
+        coarse_spacing=(1.25, 0.5, 0.5),
+        block_size=8,
+        band=0.001,
+        sym_axis=1,
+        sym_value=0.0,
+    )
+    active3 = int(np.sum(brick3["slots"] >= 0))
+    inactive3 = int(np.sum(brick3["slots"] < 0))
+    assert 1 <= active3 <= 3 and inactive3 > 500, f"brick3 slots active={active3}, inactive={inactive3}"
+
+    cg3 = (0.0, 0.0, 0.0)
+    piv3 = (0.0, 0.0, 0.0)
+    q3 = (1.0, 0.0, 0.0, 0.0)
+    rot_t3 = quat_to_rot_transpose(q3)
+    demi3 = 0.0
+    b_targets3 = [
+        (2.5003, 0.0016, 0.0014),   # ux = 2500.3 > 2048, inside active fine block (+y)
+        (2.5018, -0.0012, 0.0011),  # ux = 2501.8 > 2048, inside active fine block (-y mirrored)
+        (0.5000, 0.0015, 0.0015),   # ux = 500.0, inactive fine block -> coarse fallback
+        (4.2000, 0.2000, 0.1000),   # outside fine box -> coarse interior
+    ]
+    pts3 = [body_to_world(cg3, piv3, rot_t3, b) for b in b_targets3]
+    regimes3 = [classify_point(brick3, b, demi3) for b in b_targets3]
+    assert regimes3[:2] == ["fine", "fine"] and "inactive_coarse" in regimes3 and "outer_coarse" in regimes3, regimes3
+
     # --- Problem 1: two_level_sample_f64 ---
     sample_tests = []
     for brick, cg, piv, q, rot_t, demi, pts in [
         (brick1, cg1, piv1, q1, rot_t1, demi1, pts1),
         (brick2, cg2, piv2, q2, rot_t2, demi2, pts2),
+        (brick3, cg3, piv3, q3, rot_t3, demi3, pts3),
     ]:
         out = [encode_sample(*sample_two_level_brick_py(brick, cg, piv, rot_t, demi, p)) for p in pts]
         sample_tests.append({
@@ -390,6 +426,7 @@ def build_fixtures():
 
     print(f"brick1: active={active1}/{len(brick1['slots'])}, pool={len(brick1['pool_f64'])}, coarse={len(brick1['coarse_f64'])}, regimes={regimes1}")
     print(f"brick2: active={active2}/{len(brick2['slots'])}, pool={len(brick2['pool_f64'])}, coarse={len(brick2['coarse_f64'])}, regimes={regimes2}")
+    print(f"brick3: active={active3}/{len(brick3['slots'])}, pool={len(brick3['pool_f64'])}, coarse={len(brick3['coarse_f64'])}, regimes={regimes3}")
     print(f"brick_g: active={active_g}/{len(brick_g['slots'])}, pool={len(brick_g['pool_f64'])}, coarse={len(brick_g['coarse_f64'])}, regimes={regimes_g}, vol={vol_out:.12f}")
 
     return [
