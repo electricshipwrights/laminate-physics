@@ -42,13 +42,15 @@ python3 scripts/bake_reference_bricks.py --check-only     # re-check existing fi
 
 ## Checks (run on every bake)
 
-Against the exact distance at 40k random points per brick (near the surface and through the fine box):
+Against the exact distance at 60k random points per brick (near the surface, through the fine box,
+and through the coarse box):
 
 1. every point within the band samples a stored fine block (contract 1);
 2. the sign is never wrong more than h from the surface (contract 4);
-3. outside the band, |φ − φ*| ≤ 10% of φ* (contract 2);
+3. outside the hull beyond the band, |φ − φ*| ≤ 10% of φ* (contract 2); the same relative error
+   deep inside the hull is reported but not checked, since the contract bounds only the outside;
 4. the brick's displacement below z = 0 is within 2% of the table's own volume (it comes out
-   about 0.3% small, the spline's slight inward rounding of the hull's edges).
+   0.04–0.15% small, the spline's slight inward rounding of the hull's edges).
 
 It also reports the table's volume against the published Cb·L·B·T (or the analytic Wigley
 volume), which checks the source data rather than the brick.

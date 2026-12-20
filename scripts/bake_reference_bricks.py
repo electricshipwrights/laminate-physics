@@ -162,13 +162,17 @@ def check_brick(name, hull, info, base, n_pts=20000, seed=0):
     band = br["band"]
     lo = np.array(br["fine_origin"])
     hi = lo + (np.array(br["fine_dims"]) - 1) * h
+    c_lo = np.array(br["coarse_origin"])
+    c_hi = c_lo + (np.array(br["coarse_dims"]) - 1) * np.array(br["coarse_spacing"])
     results = {}
     ok = True
 
-    # Points: near the surface (in and just beyond the band) and uniform in the fine box.
+    # Points: near the surface (in and just beyond the band), uniform in the fine box, and
+    # uniform in the coarse box (which reaches beyond the fine box).
     P = np.concatenate([
         _near_surface_points(hull, n_pts, 2.0 * band, rng),
         rng.uniform(lo, hi, size=(n_pts, 3)),
+        rng.uniform(c_lo, c_hi, size=(n_pts, 3)),
     ])
     P[:, 1] = np.abs(P[:, 1])
     phi_x = hull.signed_distance(P)
@@ -195,6 +199,10 @@ def check_brick(name, hull, info, base, n_pts=20000, seed=0):
     rel = np.abs(phi_b - phi_x)[out_far] / phi_x[out_far]
     results["outside_beyond_band_rel_err_max"] = float(rel.max()) if rel.size else 0.0
     ok &= results["outside_beyond_band_rel_err_max"] <= 0.10
+    # Deep interior: not part of the format contract (which bounds the outside only); reported.
+    in_far = (phi_x < -band)
+    rel_in = np.abs(phi_b - phi_x)[in_far] / -phi_x[in_far]
+    results["inside_beyond_band_rel_err_max"] = float(rel_in.max()) if rel_in.size else 0.0
 
     # Displacement below the waterline: brick (phi < 0 at cell midpoints, cells about h/2 with
     # edges on the box faces and on z = 0) vs the table's own piecewise-linear volume and, where
@@ -266,7 +274,8 @@ def main() -> int:
                   f"sign errors {res['sign_wrong_beyond_h']}  "
                   f"band |err|/h p50 {res['in_band_abs_err_p50_over_h']:.3f} p99 {res['in_band_abs_err_p99_over_h']:.3f} "
                   f"max {res['in_band_abs_err_max_over_h']:.3f}  "
-                  f"far rel max {res['outside_beyond_band_rel_err_max'] * 100:.2f}%  "
+                  f"far rel max out {res['outside_beyond_band_rel_err_max'] * 100:.2f}% "
+                  f"in {res['inside_beyond_band_rel_err_max'] * 100:.2f}%  "
                   f"vol brick vs table {res['volume_brick_vs_table_rel'] * 100:+.2f}%{vr}")
     return 0 if all_ok else 1
 

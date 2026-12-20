@@ -54,6 +54,8 @@ class OffsetHull:
         self.hb = np.maximum(np.asarray(hb, dtype=np.float64), 0.0)
         if self.hb.shape != (self.xs.size, self.zs.size):
             raise ValueError(f"hb shape {self.hb.shape} != ({self.xs.size}, {self.zs.size})")
+        if self.xs.size < 2 or self.zs.size < 2:
+            raise ValueError("need at least 2 stations and 2 levels")
         if np.any(np.diff(self.xs) <= 0) or np.any(np.diff(self.zs) <= 0):
             raise ValueError("stations and levels must be strictly increasing")
         self._build_triangles()
@@ -108,8 +110,9 @@ class OffsetHull:
         self.tris = T
         self.tri_min = T.min(axis=1)
         self.tri_max = T.max(axis=1)
-        verts = T.reshape(-1, 3)
-        self.verts = np.unique(np.round(verts, 12), axis=0)
+        # Unrounded: the culling bound in _clustered_min_dist2 needs these to be exact triangle
+        # vertices. Shared vertices are already bit-identical (copied straight from xs, zs, hb, 0).
+        self.verts = np.unique(T.reshape(-1, 3), axis=0)
 
     def half_breadth(self, x, z):
         """Piecewise-linear `h(x, z)` on the table's triangulation; 0 outside the table."""
@@ -134,17 +137,38 @@ class OffsetHull:
         P = np.asarray(P, dtype=np.float64)
         return np.abs(P[:, 1]) < self.half_breadth(P[:, 0], P[:, 2])
 
-    def volume_below(self, z_cut=0.0, nx=4001, nz=2001):
-        """Volume of the full (both sides) solid below `z = z_cut`, by midpoint quadrature of 2*h."""
-        x0, x1 = self.xs[0], self.xs[-1]
-        z0, z1 = self.zs[0], min(self.zs[-1], z_cut)
-        if z1 <= z0:
-            return 0.0
-        dx, dz = (x1 - x0) / nx, (z1 - z0) / nz
-        xm = x0 + (np.arange(nx) + 0.5) * dx
-        zm = z0 + (np.arange(nz) + 0.5) * dz
-        X, Z = np.meshgrid(xm, zm, indexing="ij")
-        return float(2.0 * self.half_breadth(X, Z).sum() * dx * dz)
+    def volume_below(self, z_cut=0.0):
+        """Exact volume of the full (both sides) solid below `z = z_cut`: the integral of 2*h over
+        the table's triangulation (same diagonal as `half_breadth`), triangles clipped at z_cut."""
+        X, Z = np.meshgrid(self.xs, self.zs, indexing="ij")
+        Q = np.stack([X, Z, self.hb], axis=-1)  # (x, z, h) at the table nodes
+        q00, q10, q11, q01 = Q[:-1, :-1], Q[1:, :-1], Q[1:, 1:], Q[:-1, 1:]
+        tri = np.concatenate([
+            np.stack([q00, q10, q11], axis=-2).reshape(-1, 3, 3),
+            np.stack([q00, q11, q01], axis=-2).reshape(-1, 3, 3),
+        ])
+
+        def integral(t):  # integral of the linear h over planar triangles (n, 3, 3)
+            e1, e2 = t[:, 1, :2] - t[:, 0, :2], t[:, 2, :2] - t[:, 0, :2]
+            area = 0.5 * np.abs(e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0])
+            return float((area * t[:, :, 2].mean(axis=1)).sum())
+
+        zmax = tri[:, :, 1].max(axis=1)
+        zmin = tri[:, :, 1].min(axis=1)
+        total = integral(tri[zmax <= z_cut])
+        pieces = []
+        for t in tri[(zmin < z_cut) & (zmax > z_cut)]:
+            poly = []  # Sutherland-Hodgman clip of the triangle to z <= z_cut
+            for k in range(3):
+                a, b = t[k], t[(k + 1) % 3]
+                if a[1] <= z_cut:
+                    poly.append(a)
+                if (a[1] <= z_cut) != (b[1] <= z_cut):
+                    poly.append(a + (z_cut - a[1]) / (b[1] - a[1]) * (b - a))
+            pieces += [np.stack([poly[0], poly[k], poly[k + 1]]) for k in range(1, len(poly) - 1)]
+        if pieces:
+            total += integral(np.stack(pieces))
+        return 2.0 * total
 
     # ---- signed distance --------------------------------------------------
 
@@ -262,7 +286,7 @@ def _clustered_min_dist2(P, tris, tmin, tmax, verts, cell, tri_chunk=384, pt_chu
 
 def bake_two_level_brick(hull: OffsetHull, h: float, coarse_factor: int = 4, block_size: int = 8,
                          eps_sdf: float | None = None, band: float | None = None, padding: float | None = None,
-                         max_axis_nodes: int = 2048):
+                         max_axis_nodes: int = 65536):
     """Bake a format-v2 two-level brick of `hull` with isotropic fine spacing `h`.
 
     Defaults follow `Chine/docs/sdf-brick-format.md`: eps = 0.85 * 2h, band = eps + 1.5h,
@@ -283,7 +307,7 @@ def bake_two_level_brick(hull: OffsetHull, h: float, coarse_factor: int = 4, blo
     if max(nx, ny, nz) > max_axis_nodes:
         raise ValueError(
             f"fine dims {(nx, ny, nz)} exceed {max_axis_nodes} nodes on an axis; "
-            "stdlib/sdf_brick's floorNonNeg11 stencil search stops at 2047"
+            "stdlib/sdf_brick's floorNonNeg16 stencil search covers up to 65536"
         )
     fine_max = o + (n - 1) * h
 
