@@ -1,0 +1,106 @@
+// 3D Stretched-Grid Cut-Cell Immersed-Boundary Potential-Flow Wave Solver (.lam helpers).
+// Implements cut-cell face apertures, 4-point upwind Dawson free-surface BC, Rayleigh sponge,
+// transverse wave-cut / Trefftz-plane momentum-flux wave resistance R_W, and hull cut-cell F_z, M_y.
+package hydro.wave_ib
+
+import stdlib.core.*
+import stdlib.vec.*
+
+// Per-cell anisotropic smoothstep half-width: scales with the finest local cell dimension so
+// slender/thin hulls (e.g. B/L = 0.02 Michell Wigley) are resolved without x-direction smearing.
+def waveIbCellEps(dxyz, epsScale) = {
+  epsScale * dxyz.x.min(dxyz.y.min(dxyz.z))
+}
+
+// Smoothly floored symmetric face open aperture a_f in [aMin, 1] from neighboring cut-cell solid fractions.
+// Symmetric around chi = 0.5 (`a_f(0.5-d, 0.5+d) = 0.5`) so displaced hull area has zero O(eps) bias
+// and `div(a_f U)` telescopes conservatively to zero net source/sink.
+def waveIbFaceAperture(chiL, chiR, aMin) = {
+  val raw = 1.0 - 0.5 * (chiL + chiR)
+  aMin + (1.0 - aMin) * raw
+}
+
+// Smoothly floored single-cell open fraction (for top free-surface face z = 0).
+def waveIbOpenFraction(chi, aMin) = {
+  aMin + (1.0 - aMin) * (1.0 - chi)
+}
+
+// 1-point interior flux + 4-point upwind Dawson free-surface + sponge operator row `(A * phi)_i`.
+def waveIbApplyRow(
+  phiC,
+  phiXm, phiXp, phiYm, phiYp, phiZm, phiZp,
+  phiXm2, phiXm3,
+  gx, gy, gz,
+  fsScale,
+  dawson01, dawson23,
+  spMu, spSig,
+  diagReg,
+  inletMask,
+) = {
+  val lap =
+    gx.re * (phiC - phiXm) + gx.im * (phiC - phiXp)
+    + gy.re * (phiC - phiYm) + gy.im * (phiC - phiYp)
+    + gz.re * (phiC - phiZm) + gz.im * (phiC - phiZp)
+  val d2PhiDx2 = dawson01.re * phiC + dawson01.im * phiXm + dawson23.re * phiXm2 + dawson23.im * phiXm3
+  val fsTerm = fsScale * d2PhiDx2 + spMu * (phiC - phiXm) + spSig * phiC
+  val fluidRow = lap + fsTerm + diagReg * phiC
+  select(inletMask > 0.5, phiC, fluidRow)
+}
+
+// Diagonal entry of `A` for Jacobi / Red-Black Gauss-Seidel preconditioning.
+def waveIbDiagEntry(gx, gy, gz, fsScale, dawson0, spMu, spSig, diagReg, inletMask) = {
+  val dFluid = gx.re + gx.im + gy.re + gy.im + gz.re + gz.im + fsScale * dawson0 + spMu + spSig + diagReg
+  select(inletMask > 0.5, 1.0, dFluid)
+}
+
+// 3x3 matrix product `a * b` for Kogge-Stone parallel-prefix 1D Dawson free-surface preconditioning.
+def waveIbMat3Mul(a, b) = {
+  val bt = b.transpose
+  Mat3(
+    Vec3(a.r0.dot(bt.r0), a.r0.dot(bt.r1), a.r0.dot(bt.r2)),
+    Vec3(a.r1.dot(bt.r0), a.r1.dot(bt.r1), a.r1.dot(bt.r2)),
+    Vec3(a.r2.dot(bt.r0), a.r2.dot(bt.r1), a.r2.dot(bt.r2)),
+  )
+}
+
+// Companion transition matrix M_i for 1D 4-point lower-triangular Dawson recurrence on z = 0:
+//   u_i = a1*u_{i-1} + a2*u_{i-2} + a3*u_{i-3} + f_i  (zeroed on interior / inlet cells).
+def waveIbDawsonTransMat(fsMask, inletMask, fsScale, dawson01, dawson23, gxRe, spMu, invD) = {
+  val active = fsMask > 0.5 && inletMask < 0.5
+  val a1 = select(active, -(fsScale * dawson01.im - gxRe - spMu) * invD, 0.0)
+  val a2 = select(active, -(fsScale * dawson23.re) * invD, 0.0)
+  val a3 = select(active, -(fsScale * dawson23.im) * invD, 0.0)
+  val one = select(active, 1.0, 0.0)
+  Mat3(
+    Vec3(a1, a2, a3),
+    Vec3(one, 0.0, 0.0),
+    Vec3(0.0, one, 0.0),
+  )
+}
+
+// Transverse wave-cut / Trefftz-plane momentum-flux contribution of one cell (half-domain y >= 0,
+// multiplied by symFactor = 2.0 for port+starboard symmetry or 1.0 for full domain):
+//   dR_W = symFactor * [ 0.5 * rho * (phi_y^2 + phi_z^2 - phi_x^2) * dy * dz
+//                      + 0.5 * rho * g * eta^2 * dy * fsMask ] * cutWeight
+// where eta = -(U / g) * phi_x on z = 0 (`fsMask == 1`).
+def waveIbCutRwCell(phiX, phiY, phiZ, dxyz, fsMask, cutWeight, aOpen, rho, g, uInf, symFactor) = {
+  val dy = dxyz.y
+  val dz = dxyz.z
+  val keTerm = 0.5 * rho * (phiY.sq + phiZ.sq - phiX.sq) * dy * dz * aOpen * (1.0 - fsMask)
+  val eta = -(uInf / g) * phiX
+  val peTerm = 0.5 * rho * g * eta.sq * dy * fsMask * aOpen
+  symFactor * cutWeight * (keTerm + peTerm)
+}
+
+// Cut-cell dynamic pressure vertical force (Fz) and pitching moment (My about cg) contribution of one cell:
+//   p_dyn = -rho * U * phi_x - 0.5 * rho * (phi_x^2 + phi_y^2 + phi_z^2)
+//   dFz   = -symFactor * p_dyn * (dChi/dz) * dV
+//   dMy   = -symFactor * p_dyn * ((z - cg.z) * (dChi/dx) - (x - cg.x) * (dChi/dz)) * dV
+def waveIbHullForceCell(pos, cg, dxyz, fsMask, phiX, phiY, phiZ, dChiDx, dChiDz, rho, uInf, symFactor) = {
+  val dV = dxyz.x * dxyz.y * dxyz.z * (1.0 - fsMask)
+  val pDyn = -rho * uInf * phiX - 0.5 * rho * (phiX.sq + phiY.sq + phiZ.sq)
+  val scale = -symFactor * pDyn * dV
+  val fz = scale * dChiDz
+  val my = scale * ((pos.z - cg.z) * dChiDx - (pos.x - cg.x) * dChiDz)
+  Complex(fz, my)
+}
