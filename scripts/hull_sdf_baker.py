@@ -253,30 +253,97 @@ def _aabb_box_dist2(qmin, qmax, tmin, tmax):
     return np.einsum("ki,ki->k", gap, gap)
 
 
-def _clustered_min_dist2(P, tris, tmin, tmax, verts, cell, tri_chunk=384, pt_chunk=1024):
+_POOL_ARGS = None
+
+
+def _pool_init(tris, tmin, tmax, verts):
+    global _POOL_ARGS
+    _POOL_ARGS = (tris, tmin, tmax, verts)
+
+
+def _pool_work(P, cell):
+    tris, tmin, tmax, verts = _POOL_ARGS
+    return _clustered_min_dist2(P, tris, tmin, tmax, verts, cell, workers=1)
+
+
+def bake_workers():
+    """Worker processes for distance queries: $LAMINATE_BAKE_WORKERS, else the CPU count."""
+    env = os.environ.get("LAMINATE_BAKE_WORKERS")
+    return max(1, int(env)) if env else max(1, os.cpu_count() or 1)
+
+
+def _clustered_min_dist2(P, tris, tmin, tmax, verts, cell, tri_chunk=384, pt_chunk=1024, leaf_pts=16,
+                         workers=None, parallel_min_points=20000):
+    """Exact min squared distance from each point to `tris`, culled in two levels.
+
+    Points are grouped into cells of size `cell`. Each group keeps the triangles whose AABB is
+    within an upper bound of the group's box (nearest surface vertex to its centre + its radius).
+    A large group is then split into sub-cells of about `leaf_pts` points, each with its own,
+    tighter bound taken from the group's candidate vertices, and only those candidates are tested
+    exactly. Every bound comes from a real surface vertex, so no nearest triangle is ever dropped.
+    """
     keys = np.floor((P - P.min(axis=0)) / cell).astype(np.int64)
     order = np.lexsort((keys[:, 2], keys[:, 1], keys[:, 0]))
     ks = keys[order]
     brk = np.nonzero(np.any(np.diff(ks, axis=0) != 0, axis=1))[0] + 1
     groups = np.split(order, brk)
     out = np.empty(P.shape[0], dtype=np.float64)
+
+    workers = bake_workers() if workers is None else workers
+    if workers > 1 and P.shape[0] >= parallel_min_points and len(groups) > 1:
+        # Whole groups to each task (results are exact, so independent of the split).
+        import concurrent.futures as cf
+        import multiprocessing as mp
+        n_tasks = min(len(groups), 8 * workers)
+        bounds = np.searchsorted(np.cumsum([g.size for g in groups]),
+                                 np.linspace(0, P.shape[0], n_tasks + 1)[1:-1])
+        parts = [np.concatenate(gs) for gs in np.split(np.array(groups, dtype=object), bounds) if len(gs)]
+        with cf.ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn"),
+                                    initializer=_pool_init, initargs=(tris, tmin, tmax, verts)) as ex:
+            for part, d2 in zip(parts, ex.map(_pool_work, [P[pt] for pt in parts], [cell] * len(parts))):
+                out[part] = d2
+        return out
+
     A, B, C = tris[:, 0], tris[:, 1], tris[:, 2]
+
+    def bound_and_cull(Q, cand_idx, cand_verts):
+        qmin, qmax = Q.min(axis=0), Q.max(axis=0)
+        c = 0.5 * (qmin + qmax)
+        r = 0.5 * float(np.linalg.norm(qmax - qmin))
+        dv = cand_verts - c
+        ub = math.sqrt(float(np.einsum("ki,ki->k", dv, dv).min())) + r
+        sub_min = tmin if cand_idx is None else tmin[cand_idx]
+        sub_max = tmax if cand_idx is None else tmax[cand_idx]
+        keep = np.nonzero(_aabb_box_dist2(qmin, qmax, sub_min, sub_max) <= ub * ub * (1 + 1e-12) + 1e-30)[0]
+        return keep if cand_idx is None else cand_idx[keep]
+
+    def exact(idx, cand):
+        Q = P[idx]
+        best = np.full(idx.size, np.inf)
+        for t in range(0, cand.size, tri_chunk):
+            ci = cand[t : t + tri_chunk]
+            best = np.minimum(best, _point_tri_dist2(Q, A[ci], B[ci], C[ci]).min(axis=1))
+        out[idx] = best
+
     for g in groups:
         for s in range(0, g.size, pt_chunk):
             idx = g[s : s + pt_chunk]
             Q = P[idx]
+            cand = bound_and_cull(Q, None, verts)
+            if idx.size <= leaf_pts or cand.size <= 64:
+                exact(idx, cand)
+                continue
+            cand_verts = tris[cand].reshape(-1, 3)
+            k = int(math.ceil((idx.size / leaf_pts) ** (1.0 / 3.0)))
             qmin, qmax = Q.min(axis=0), Q.max(axis=0)
-            c = 0.5 * (qmin + qmax)
-            r = 0.5 * float(np.linalg.norm(qmax - qmin))
-            # Upper bound on every point's distance: nearest surface vertex to the centre + radius.
-            dv = verts - c
-            ub = math.sqrt(float(np.einsum("ki,ki->k", dv, dv).min())) + r
-            cand = np.nonzero(_aabb_box_dist2(qmin, qmax, tmin, tmax) <= ub * ub * (1 + 1e-12) + 1e-30)[0]
-            best = np.full(idx.size, np.inf)
-            for t in range(0, cand.size, tri_chunk):
-                ci = cand[t : t + tri_chunk]
-                best = np.minimum(best, _point_tri_dist2(Q, A[ci], B[ci], C[ci]).min(axis=1))
-            out[idx] = best
+            span = np.maximum(qmax - qmin, 1e-300)
+            sk = np.minimum((((Q - qmin) / span) * k).astype(np.int64), k - 1)
+            skey = (sk[:, 0] * k + sk[:, 1]) * k + sk[:, 2]
+            so = np.argsort(skey, kind="stable")
+            sb = np.nonzero(np.diff(skey[so]) != 0)[0] + 1
+            for sub in np.split(so, sb):
+                sidx = idx[sub]
+                exact(sidx, bound_and_cull(P[sidx], cand, cand_verts))
     return out
 
 

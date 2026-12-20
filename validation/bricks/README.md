@@ -7,7 +7,8 @@ of the reference vessels that have validation data in [`../literature`](../liter
 Baked by [`scripts/bake_reference_bricks.py`](../../scripts/bake_reference_bricks.py) (exact
 triangle distance in [`scripts/hull_sdf_baker.py`](../../scripts/hull_sdf_baker.py)) and fully
 reproducible from the files in `../literature`. The brick files themselves (~37 MB) are not
-committed (see `.gitignore` here); generate them locally (about 4 minutes, numpy only):
+committed (see `.gitignore` here); generate them locally (under a minute on a 10-core machine,
+numpy only; distance queries use every core, or `$LAMINATE_BAKE_WORKERS` processes):
 
 ```bash
 python3 scripts/bake_reference_bricks.py                  # bake + check all
@@ -54,3 +55,47 @@ and through the coarse box):
 
 It also reports the table's volume against the published Cb·L·B·T (or the analytic Wigley
 volume), which checks the source data rather than the brick.
+
+## Third-party CAD hulls (KCS, JBC, DTMB 5415)
+
+These hulls' CAD files are published by the benchmark workshops but not redistributed here (see
+[`../README.md`](../README.md)). [`scripts/bake_cad_bricks.py`](../../scripts/bake_cad_bricks.py)
+downloads each one into a local cache (`~/.cache/laminate-physics/cad`, or `$LAMINATE_CAD_CACHE`),
+checks it against a pinned SHA-256, tessellates it with OpenCASCADE's `DRAWEXE`
+(`brew install opencascade`, or set `$DRAWEXE`), and bakes it like the hulls above:
+
+```bash
+python3 scripts/bake_cad_bricks.py                        # download (cached), bake + check all
+python3 scripts/bake_cad_bricks.py --only kcs             # one hull
+python3 scripts/bake_cad_bricks.py --only jbc --cad ~/Downloads/jbc.igs   # a file you fetched yourself
+```
+
+| Brick | Source | Scale (matches `cad_hull_benchmarks` in `../literature`) |
+|---|---|---|
+| `kcs` | KCS hull, SVA IGES (T2015 geometry page; same file as G2010 and SIMMAN 2014) | T2015 Model 1: Lpp 7.2786 m, T 0.3418 m |
+| `jbc` | JBC hull IGES without the duct, boss or rudder (T2015 geometry page, NMRI) | 1:40: Lpp 7.0 m, T 0.4125 m |
+| `dtmb5415` | DTMB 5415 bare hull IGES with sonar dome (SIMMAN 2008, FORCE/IIHR/INSEAN 2005) | INSEAN model 2340: Lpp 5.719 m, T 0.248 m |
+
+All three use x = 0 at the FP (stern towards +x) and z = 0 on the design waterline.
+
+**How the CAD becomes a solid.** The workshop IGES files are open surface patches with small gaps
+and, in 5415's case, overlapping patches, so they are not watertight meshes. Each of these hulls
+is a single-valued half-breadth `y = h(x, z)`, so the script casts +y rays from the centreplane at
+the nodes of an (x, z) grid with spacing h/2 and keeps the outermost hit. A ray that slips through
+a gap leaves an isolated empty node, which is filled from its neighbours and counted in the brick's
+`reference.table_holes_filled`. The resulting table is then baked exactly like an offset table. The
+deck edge, transom and stem are resolved to the table spacing (h/2), and anything below the
+baseline is dropped (KCS and JBC; 5415's sonar dome is kept).
+
+**Extra checks.** Besides the checks above, every CAD mesh vertex is measured against the table
+surface (99th percentile must be ≤ h/2), and the table's volume is compared with the workshop's
+published displacement. Baking all three takes about 4 minutes on a 10-core machine (~20 MB each).
+
+| Brick | h | Holes filled | CAD → table p99 / max | Table vs published ∇ | Far field (out) |
+|---|---|---|---|---|---|
+| `kcs` | 10 mm | 29 | 0.13h / 0.50h | +0.00% | 4.9% |
+| `jbc` | 10 mm | 0 | 0.13h / 0.34h | −0.02% | 3.5% |
+| `dtmb5415` | 8 mm | 1 | 0.26h / 0.71h | −0.14% | 3.3% |
+
+5415's deep-interior relative error reaches 11% (inside the hull, beyond the band: reported, not
+part of the contract).
