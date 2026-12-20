@@ -75,16 +75,10 @@ def sdfAxisOvershoot(v, lo, hi) = {
   select(v < lo, v - lo, select(v > hi, v - hi, 0.0))
 }
 
-// Computes the padded 3x3x3 stencil center `(ix, iy, iz)` and basis/pose preparation for `worldPt`.
-def sdfBrickPrep(dims, symAxis, geomT, poseT, worldPt) = {
+// Prepares `BrickPrep` from an already-folded body point `bPt` (for two-level bricks that fold once
+// and reuse `(rotT, dw, bPt, symFlips, activeFlip12)` across fine-box check and coarse fallback).
+def sdfBrickPrepFolded(dims, origin, spacing, rotT, dw, bPt, symFlips, activeFlip12) = {
   val (nx, ny, nz) = dims
-  val (origin, (spacing, symValue)) = geomT
-  val ((cg, pivot), (quat, demihullOffset)) = poseT
-  val rotT = quat.toRotTranspose
-  val dw = worldPt - cg
-  val bRaw = pivot + rotT.mulVec(dw)
-  val (bPt, (symFlips, activeFlip12)) = sdfFoldBodyPointFull(bRaw, symAxis, symValue, demihullOffset)
-
   val hx = spacing.x
   val hy = spacing.y
   val hz = spacing.z
@@ -105,6 +99,38 @@ def sdfBrickPrep(dims, symAxis, geomT, poseT, worldPt) = {
     dwx, dwy, dwz,
     rotT, dw, bPt, Vec3(uxC, uyC, uzC), symFlips, activeFlip12.re, activeFlip12.im,
   )
+}
+
+// Two-level sparse-fine lookup metadata matching `Chine/docs/sdf-brick-format.md` and `SDFBrick.fineLookup`:
+// given a folded body point `bPt`, computes `(inFineBox, (slotIdx, (finePrep, (bx, (by, bz)))))`.
+def sdfTwoLevelFinePrep(fineDims, fineOrigin, fineSpacing, blockSize, blockDims, rotT, dw, bPt, symFlips, activeFlip12) = {
+  val (nx, ny, nz) = fineDims
+  val (_, (bdy, bdz)) = blockDims
+  val safeB = select(blockSize > 0, blockSize, 1)
+  val ux = (bPt.x - fineOrigin.x) / fineSpacing.x
+  val uy = (bPt.y - fineOrigin.y) / fineSpacing.y
+  val uz = (bPt.z - fineOrigin.z) / fineSpacing.z
+  val inFineBox = blockSize > 0
+    && ux >= 0.0 && ux <= (nx - 1) * 1.0
+    && uy >= 0.0 && uy <= (ny - 1) * 1.0
+    && uz >= 0.0 && uz <= (nz - 1) * 1.0
+  val prep = sdfBrickPrepFolded(fineDims, fineOrigin, fineSpacing, rotT, dw, bPt, symFlips, activeFlip12)
+  val bx = (prep.ix - 1) / safeB
+  val by = (prep.iy - 1) / safeB
+  val bz = (prep.iz - 1) / safeB
+  val slotIdx = select(inFineBox, (bx * bdy + by) * bdz + bz, 0)
+  (inFineBox, (slotIdx, (prep, (bx, (by, bz)))))
+}
+
+// Computes the padded 3x3x3 stencil center `(ix, iy, iz)` and basis/pose preparation for `worldPt`.
+def sdfBrickPrep(dims, symAxis, geomT, poseT, worldPt) = {
+  val (origin, (spacing, symValue)) = geomT
+  val ((cg, pivot), (quat, demihullOffset)) = poseT
+  val rotT = quat.toRotTranspose
+  val dw = worldPt - cg
+  val bRaw = pivot + rotT.mulVec(dw)
+  val (bPt, (symFlips, activeFlip12)) = sdfFoldBodyPointFull(bRaw, symAxis, symValue, demihullOffset)
+  sdfBrickPrepFolded(dims, origin, spacing, rotT, dw, bPt, symFlips, activeFlip12)
 }
 
 // 1D z-pencil evaluation from 27-element local stencil `c27` (indexed `da*9 + db*3 + dc`).
