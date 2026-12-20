@@ -239,3 +239,254 @@ def sample_brick_phi_py(coeffs_flat, dims, sym_axis, origin, spacing, sym_val, c
     ez = (bz - oz) if bz < oz else ((bz - max_z) if bz > max_z else 0.0)
     ext2 = ex * ex + ey * ey + ez * ez
     return phi_in + (math.sqrt(ext2) if ext2 > 0.0 else 0.0)
+
+
+def _quad_basis_1d_full_py(u_coord: float, n_axis: int):
+    u_c = max(0.0, min(float(n_axis - 1), u_coord))
+    i_node = max(0, min(n_axis - 1, int(math.floor(u_c + 0.5))))
+    s = u_c - i_node
+    a = 0.5 - s
+    b = 0.5 + s
+    return (
+        i_node + 1,
+        (0.5 * a * a, 0.75 - s * s, 0.5 * b * b),
+        (s - 0.5, -2.0 * s, 0.5 + s),
+    )
+
+
+def _fold_axis_full_py(coord: float, sym_val: float, demi: float):
+    d_outer = coord - sym_val
+    if d_outer < 0.0:
+        c1 = sym_val - d_outer
+        f1 = -1.0
+    else:
+        c1 = coord
+        f1 = 1.0
+    c2 = c1 - demi
+    delta = c2 - sym_val
+    if delta < 0.0:
+        return sym_val - delta, f1 * -1.0
+    return c2, f1
+
+
+def build_two_level_brick_py(
+    exact_fn,
+    fine_dims: tuple[int, int, int],
+    fine_origin: tuple[float, float, float],
+    fine_spacing: tuple[float, float, float],
+    coarse_dims: tuple[int, int, int],
+    coarse_origin: tuple[float, float, float],
+    coarse_spacing: tuple[float, float, float],
+    block_size: int = 8,
+    band: float = 0.1,
+    sym_axis: int = 1,
+    sym_value: float = 0.0,
+):
+    """Builds a format-v2 two-level sparse-fine + coarse brick matching `Chine/docs/sdf-brick-format.md`."""
+    nx, ny, nz = fine_dims
+    ox, oy, oz = fine_origin
+    hx, hy, hz = fine_spacing
+    cnx, cny, cnz = coarse_dims
+    cox, coy, coz = coarse_origin
+    chx, chy, chz = coarse_spacing
+    B = int(block_size)
+    bdx = (nx + B - 1) // B
+    bdy = (ny + B - 1) // B
+    bdz = (nz + B - 1) // B
+
+    # 1. Coarse level (exact at every node, linear ghosts + mirror ghost on sym_axis).
+    c_vals = np.empty((cnx, cny, cnz), dtype=np.float64)
+    for ix in range(cnx):
+        for iy in range(cny):
+            for iz in range(cnz):
+                c_vals[ix, iy, iz] = exact_fn(cox + ix * chx, coy + iy * chy, coz + iz * chz)
+    coarse_coeffs = pad_3d_quadratic_linear(c_vals, sym_axis=sym_axis).reshape(-1)
+
+    # 2. Active fine blocks: |phi(centre)| - half_diag < band + max(h).
+    reach = band + max(hx, hy, hz)
+    slots = np.full(bdx * bdy * bdz, -1, dtype=np.int32)
+    active_blocks = []
+    for bx in range(bdx):
+        for by in range(bdy):
+            for bz in range(bdz):
+                cnt = (min(B, nx - bx * B), min(B, ny - by * B), min(B, nz - bz * B))
+                cx = ox + (bx * B + 0.5 * (cnt[0] - 1)) * hx
+                cy = oy + (by * B + 0.5 * (cnt[1] - 1)) * hy
+                cz = oz + (bz * B + 0.5 * (cnt[2] - 1)) * hz
+                rad = 0.5 * math.sqrt(
+                    ((cnt[0] - 1) * hx) ** 2 + ((cnt[1] - 1) * hy) ** 2 + ((cnt[2] - 1) * hz) ** 2
+                )
+                if abs(exact_fn(cx, cy, cz)) - rad < reach:
+                    slots[(bx * bdy + by) * bdz + bz] = len(active_blocks)
+                    active_blocks.append((bx, by, bz))
+
+    # 3. Sparse fine pool: exact on interior + 1-node apron, and exact padLinear3D ghosts on brick faces.
+    # For small/medium bricks, computing dense fine values & padLinear3D guarantees bit-exact match with SDFSparseLevel.build.
+    f_vals = np.empty((nx, ny, nz), dtype=np.float64)
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                f_vals[ix, iy, iz] = exact_fn(ox + ix * hx, oy + iy * hy, oz + iz * hz)
+    f_padded = pad_3d_quadratic_linear(f_vals, sym_axis=sym_axis)
+    E = B + 2
+    pool = np.zeros((len(active_blocks), E, E, E), dtype=np.float64)
+    for s, (bx, by, bz) in enumerate(active_blocks):
+        for lx in range(E):
+            px = bx * B + lx
+            if px > nx + 1:
+                continue
+            for ly in range(E):
+                py = by * B + ly
+                if py > ny + 1:
+                    continue
+                for lz in range(E):
+                    pz = bz * B + lz
+                    if pz > nz + 1:
+                        continue
+                    pool[s, lx, ly, lz] = f_padded[px, py, pz]
+
+    return {
+        "fine_dims": (nx, ny, nz),
+        "fine_origin": fine_origin,
+        "fine_spacing": fine_spacing,
+        "block_size": B,
+        "block_dims": (bdx, bdy, bdz),
+        "coarse_dims": (cnx, cny, cnz),
+        "coarse_origin": coarse_origin,
+        "coarse_spacing": coarse_spacing,
+        "sym_axis": sym_axis,
+        "sym_value": sym_value,
+        "band": band,
+        "slots": slots,
+        "pool_f64": pool.reshape(-1),
+        "pool_f32": pool.reshape(-1).astype(np.float32),
+        "coarse_f64": coarse_coeffs,
+        "coarse_f32": coarse_coeffs.astype(np.float32),
+    }
+
+
+def read_two_level_brick_laminate(base_path: str):
+    """Reads a Chine `SDFBrick.writeLaminate` format-v2 two-level brick (`base.json`, `.blocks.bin`, `.pool.bin`, `.coarse.bin`)."""
+    import json
+
+    with open(f"{base_path}.json", "r", encoding="utf-8") as f:
+        meta = json.load(f)
+    if meta.get("formatVersion") != 2 or "coarse" not in meta:
+        raise ValueError(f"{base_path}.json is not a format-v2 two-level SDF brick")
+    c = meta["coarse"]
+    slots = np.fromfile(f"{base_path}.blocks.bin", dtype="<i4")
+    pool_f32 = np.fromfile(f"{base_path}.pool.bin", dtype="<f4")
+    coarse_f32 = np.fromfile(f"{base_path}.coarse.bin", dtype="<f4")
+    return {
+        "fine_dims": tuple(meta["dims"]),
+        "fine_origin": tuple(meta["origin"]),
+        "fine_spacing": tuple(meta["spacing"]),
+        "block_size": int(meta["blockSize"]),
+        "block_dims": tuple(meta["blockDims"]),
+        "coarse_dims": tuple(c["dims"]),
+        "coarse_origin": tuple(c["origin"]),
+        "coarse_spacing": tuple(c["spacing"]),
+        "sym_axis": int(meta["symAxis"]),
+        "sym_value": float(meta["symValue"]),
+        "band": float(meta.get("band", 0.0)),
+        "frame": meta.get("frame"),
+        "slots": slots,
+        "pool_f64": pool_f32.astype(np.float64),
+        "pool_f32": pool_f32,
+        "coarse_f64": coarse_f32.astype(np.float64),
+        "coarse_f32": coarse_f32,
+    }
+
+
+def sample_two_level_brick_py(brick: dict, cg, pivot, rot_t, demi_off: float, pos):
+    """Exact 64-bit `(phi, grad_world)` reference matching `stdlib/sdf_brick.lay`'s `sampleTwoLevelPoints` & Chine's `SDFBrick.sample`."""
+    dx, dy, dz = pos[0] - cg[0], pos[1] - cg[1], pos[2] - cg[2]
+    r1, r2, r3 = rot_t
+    bx = pivot[0] + r1[0] * dx + r1[1] * dy + r1[2] * dz
+    by = pivot[1] + r2[0] * dx + r2[1] * dy + r2[2] * dz
+    bz = pivot[2] + r3[0] * dx + r3[1] * dy + r3[2] * dz
+    sym_axis = brick["sym_axis"]
+    sym_val = brick["sym_value"]
+    flips = [1.0, 1.0, 1.0]
+    if sym_axis == 0:
+        bx, flips[0] = _fold_axis_full_py(bx, sym_val, demi_off)
+    elif sym_axis == 1:
+        by, flips[1] = _fold_axis_full_py(by, sym_val, demi_off)
+    elif sym_axis == 2:
+        bz, flips[2] = _fold_axis_full_py(bz, sym_val, demi_off)
+
+    nx, ny, nz = brick["fine_dims"]
+    ox, oy, oz = brick["fine_origin"]
+    hx, hy, hz = brick["fine_spacing"]
+    B = brick["block_size"]
+    bdx, bdy, bdz = brick["block_dims"]
+    ux, uy, uz = (bx - ox) / hx, (by - oy) / hy, (bz - oz) / hz
+    in_fine = (0.0 <= ux <= nx - 1) and (0.0 <= uy <= ny - 1) and (0.0 <= uz <= nz - 1)
+    use_fine = False
+    slot = -1
+    if in_fine and len(brick["slots"]) > 0 and len(brick["pool_f64"]) > 0:
+        ix, wx, dwx = _quad_basis_1d_full_py(ux, nx)
+        iy, wy, dwy = _quad_basis_1d_full_py(uy, ny)
+        iz, wz, dwz = _quad_basis_1d_full_py(uz, nz)
+        blx, bly, blz = (ix - 1) // B, (iy - 1) // B, (iz - 1) // B
+        slot = int(brick["slots"][(blx * bdy + bly) * bdz + blz])
+        use_fine = slot >= 0
+
+    if use_fine:
+        E = B + 2
+        E2 = E * E
+        lx, ly, lz = (ix - 1) - blx * B, (iy - 1) - bly * B, (iz - 1) - blz * B
+        base = slot * E * E2 + (lx * E + ly) * E + lz
+        arr = brick["pool_f64"]
+        sx, sy = E2, E
+        o_use, h_use, n_use = (ox, oy, oz), (hx, hy, hz), (nx, ny, nz)
+    else:
+        cnx, cny, cnz = brick["coarse_dims"]
+        cox, coy, coz = brick["coarse_origin"]
+        chx, chy, chz = brick["coarse_spacing"]
+        ix, wx, dwx = _quad_basis_1d_full_py((bx - cox) / chx, cnx)
+        iy, wy, dwy = _quad_basis_1d_full_py((by - coy) / chy, cny)
+        iz, wz, dwz = _quad_basis_1d_full_py((bz - coz) / chz, cnz)
+        cpy, cpz = cny + 2, cnz + 2
+        sx, sy = cpy * cpz, cpz
+        base = (ix - 1) * sx + (iy - 1) * sy + (iz - 1)
+        arr = brick["coarse_f64"]
+        o_use, h_use, n_use = (cox, coy, coz), (chx, chy, chz), (cnx, cny, cnz)
+
+    phi_in = gx_in = gy_in = gz_in = 0.0
+    for da in range(3):
+        wxa, dwxa = wx[da], dwx[da] / h_use[0]
+        for db in range(3):
+            wyb, dwyb = wy[db], dwy[db] / h_use[1]
+            off = base + da * sx + db * sy
+            c0, c1, c2 = arr[off], arr[off + 1], arr[off + 2]
+            fz = wz[0] * c0 + wz[1] * c1 + wz[2] * c2
+            dfz = (dwz[0] * c0 + dwz[1] * c1 + dwz[2] * c2) / h_use[2]
+            phi_in += wxa * wyb * fz
+            gx_in += dwxa * wyb * fz
+            gy_in += wxa * dwyb * fz
+            gz_in += wxa * wyb * dfz
+
+    max_x = o_use[0] + (n_use[0] - 1) * h_use[0]
+    max_y = o_use[1] + (n_use[1] - 1) * h_use[1]
+    max_z = o_use[2] + (n_use[2] - 1) * h_use[2]
+    ex = (bx - o_use[0]) if bx < o_use[0] else ((bx - max_x) if bx > max_x else 0.0)
+    ey = (by - o_use[1]) if by < o_use[1] else ((by - max_y) if by > max_y else 0.0)
+    ez = (bz - o_use[2]) if bz < o_use[2] else ((bz - max_z) if bz > max_z else 0.0)
+    ext2 = ex * ex + ey * ey + ez * ez
+    if ext2 > 0.0:
+        ext = math.sqrt(ext2)
+        phi = phi_in + ext
+        gx = (ex / ext) if ex != 0.0 else gx_in
+        gy = (ey / ext) if ey != 0.0 else gy_in
+        gz = (ez / ext) if ez != 0.0 else gz_in
+    else:
+        phi = phi_in
+        gx, gy, gz = gx_in, gy_in, gz_in
+
+    gbx, gby, gbz = gx * flips[0], gy * flips[1], gz * flips[2]
+    # gradWorld = R * gBody = (rot_t)^T * gBody
+    gwx = r1[0] * gbx + r2[0] * gby + r3[0] * gbz
+    gwy = r1[1] * gbx + r2[1] * gby + r3[1] * gbz
+    gwz = r1[2] * gbx + r2[2] * gby + r3[2] * gbz
+    return phi, (gwx, gwy, gwz)
