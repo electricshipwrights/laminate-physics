@@ -19,7 +19,6 @@ case class WaveCellMetric[T: Float](
   invDistYZ: Complex[T],   // (1 / (y_{j+1} - y_{j-1}), 1 / (z_{k+1} - z_{k-1})) for central gradients
   dawson01:  Complex[T],   // 4-point upstream phi_xx weights (c0, c1) on stretched x-grid (1/m^2)
   dawson23:  Complex[T],   // 4-point upstream phi_xx weights (c2, c3) on stretched x-grid (1/m^2)
-  dawson3pt: Complex[T],   // 3-point upstream phi_xx fallback (c0, c1); c2 = -(c0 + c1) when tap i-3 hits hull
   fsMask:    T,            // 1.0 on free-surface top layer (iz == nz - 1, ix > 0), else 0.0
   inletMask: T,            // 1.0 on upstream Dirichlet inlet (ix == 0), else 0.0
   sponge:    Complex[T],   // Free-surface sponge (mu_sp * S_z / d_{x-}, sigma_sp * S_z)
@@ -57,6 +56,7 @@ case class WaveCutCoeffs[N](
   spMu:    Buf[F64, N],
   spSig:   Buf[F64, N],
   diagReg: Buf[F64, N],
+  diag:    Buf[F64, N],
   invDiag: Buf[F64, N],
   rhs:     Buf[F64, N],
   chi:     Buf[F64, N],
@@ -119,25 +119,29 @@ def waveIbAssembleCutSystem[N, P, S, C](
 
   val invK0 = (flow.uInf * flow.uInf) / flow.g
 
+  // On interior cells (`fsMask == 0`): cut-cell open apertures `a_f`.
+  // On `z = 0` (`fsMask == 1`): `m.tx, m.ty` carry normalized 2D harmonic-extension weights weighted by `chi`
+  // so hull-waterplane cells (`chi == 1`) smoothly extend surrounding open-water `phi` via `div_xy(grad_xy phi) = 0`
+  // (preventing solid-interior `phi` jumps from leaking across transoms) while open-water cells (`chi == 0`) have zero `tx/ty`.
   val gx = chi.view.zip(cXm.zip(cXp)).zip(metrics.view).map { (cc, m) =>
     val (ci, (cm, cp)) = cc
-    val am = waveIbFaceAperture(ci, cm, flow.aMin)
-    val ap = waveIbFaceAperture(ci, cp, flow.aMin)
+    val am = select(m.fsMask > 0.5, ci, waveIbFaceAperture(ci, cm, flow.aMin))
+    val ap = select(m.fsMask > 0.5, ci, waveIbFaceAperture(ci, cp, flow.aMin))
     Complex(m.tx.re * am, m.tx.im * ap)
   }.toBuf
 
   val gy = chi.view.zip(cYm.zip(cYp)).zip(metrics.view).map { (cc, m) =>
     val (ci, (cm, cp)) = cc
-    val am = waveIbFaceAperture(ci, cm, flow.aMin)
-    val ap = waveIbFaceAperture(ci, cp, flow.aMin)
+    val am = select(m.fsMask > 0.5, ci, waveIbFaceAperture(ci, cm, flow.aMin))
+    val ap = select(m.fsMask > 0.5, ci, waveIbFaceAperture(ci, cp, flow.aMin))
     Complex(m.ty.re * am, m.ty.im * ap)
   }.toBuf
 
   val gz = chi.view.zip(cZm.zip(cZp)).zip(metrics.view).map { (cc, m) =>
     val (ci, (cm, cp)) = cc
-    // Keep uniform O(1) row scaling on the dedicated z = 0 free-surface boundary plane (`fsMask > 0.5`)
-    // while fluid cells below (`iz = nz - 2`) enforce exact cut-cell vertical impermeability via `ap`.
-    val am = select(m.fsMask > 0.5, 1.0, waveIbFaceAperture(ci, cm, flow.aMin))
+    // On `z = 0`, open-water cells (`chi == 0`) couple fully to fluid below (`am = 1.0`), while hull-waterplane
+    // cells (`chi == 1`) decouple (`am = aMin`) so discontinuous solid-interior `phi` does not contaminate `z = 0`.
+    val am = select(m.fsMask > 0.5, waveIbOpenFraction(ci, flow.aMin), waveIbFaceAperture(ci, cm, flow.aMin))
     val ap = waveIbFaceAperture(ci, cp, flow.aMin)
     Complex(m.tz.re * am, m.tz.im * ap)
   }.toBuf
@@ -146,37 +150,15 @@ def waveIbAssembleCutSystem[N, P, S, C](
     m.fsMask * (m.dxyz.x * m.dxyz.y) * invK0
   }
 
-  // Waterplane-masked Dawson weights on z = 0:
-  // - All 4 upstream taps open (o0=o1=o2=o3=1): exact 4-pt Dawson `D4`.
-  // - Tap i-3 inside hull (o3=0, o0=o1=o2=1): smooth fallback to 3-pt Dawson `D3` (no tap crosses hull).
-  // - Cell i, i-1, or i-2 inside hull (w3 = o0*o1*o2 = 0): zero Kelvin term -> Neumann continuation `phi_z = 0`.
-  // Preserves `d0 + d1 + d2 + d3 == 0` (constant-potential invariance) and `d0 >= 0` smoothly for all chi in [0, 1].
-  val cXm2 = chi.view.shift3d(dims, (-2, 0, 0), Halo.Zero)
-  val cXm3 = chi.view.shift3d(dims, (-3, 0, 0), Halo.Zero)
-  val d01 = chi.view.zip(cXm.zip(cXm2).zip(cXm3)).zip(metrics.view).map { (cc, m) =>
-    val (ci, ((cm1, cm2), cm3)) = cc
+  // Open-water masked 4-pt Dawson weights on `z = 0`: full Kelvin BC in open water (`chi == 0`),
+  // smoothly zeroed inside the hull waterplane (`chi == 1`) where 2D harmonic continuation takes over.
+  val d01 = chi.view.zip(metrics.view).map { (ci, m) =>
     val o0 = 1.0 - ci
-    val o1 = 1.0 - cm1
-    val o2 = 1.0 - cm2
-    val o3 = 1.0 - cm3
-    val w3 = o0 * o1 * o2
-    Complex(
-      w3 * (o3 * m.dawson01.re + (1.0 - o3) * m.dawson3pt.re),
-      w3 * (o3 * m.dawson01.im + (1.0 - o3) * m.dawson3pt.im),
-    )
+    Complex(o0 * m.dawson01.re, o0 * m.dawson01.im)
   }.toBuf
-  val d23 = chi.view.zip(cXm.zip(cXm2).zip(cXm3)).zip(metrics.view).map { (cc, m) =>
-    val (ci, ((cm1, cm2), cm3)) = cc
+  val d23 = chi.view.zip(metrics.view).map { (ci, m) =>
     val o0 = 1.0 - ci
-    val o1 = 1.0 - cm1
-    val o2 = 1.0 - cm2
-    val o3 = 1.0 - cm3
-    val w3 = o0 * o1 * o2
-    val c3_2 = -(m.dawson3pt.re + m.dawson3pt.im)
-    Complex(
-      w3 * (o3 * m.dawson23.re + (1.0 - o3) * c3_2),
-      w3 * (o3 * m.dawson23.im),
-    )
+    Complex(o0 * m.dawson23.re, o0 * m.dawson23.im)
   }.toBuf
 
   val spMu = chi.view.zip(metrics.view).map { (ci, m) =>
@@ -191,14 +173,14 @@ def waveIbAssembleCutSystem[N, P, S, C](
     flow.diagReg * ci * (m.dxyz.y * m.dxyz.z / m.dxyz.x + m.dxyz.x * m.dxyz.z / m.dxyz.y + m.dxyz.x * m.dxyz.y / m.dxyz.z)
   }.toBuf
 
-  val invDiag = gx.view.zip(gy.view).zip(gz.view)
+  val diag = gx.view.zip(gy.view).zip(gz.view)
     .zip(fsScale.view.zip(d01.view).zip(spMu.view).zip(spSig.view).zip(diagReg.view))
     .zip(metrics.view)
     .map { (rest, m) =>
       val (((gxi, gyi), gzi), ((((fsi, d01i), smi), ssi), dri)) = rest
-      val d = waveIbDiagEntry(gxi, gyi, gzi, fsi, d01i.re, smi, ssi, dri, m.inletMask)
-      1.0 / d
+      waveIbDiagEntry(gxi, gyi, gzi, fsi, d01i.re, smi, ssi, dri, m.inletMask)
     }.toBuf
+  val invDiag = diag.map { d => 1.0 / d }
 
   val rhs = chi.view.zip(cXm.zip(cXp)).zip(metrics.view).map { (cc, m) =>
     val (ci, (cm, cp)) = cc
@@ -224,7 +206,7 @@ def waveIbAssembleCutSystem[N, P, S, C](
   val m7 = waveIbDoubleMat(m6, dims, 64)
   val m8 = waveIbDoubleMat(m7, dims, 128)
 
-  WaveCutCoeffs(gx, gy, gz, fsScale, d01, d23, spMu, spSig, diagReg, invDiag, rhs, chi, m0, m1, m2, m3, m4, m5, m6, m7, m8)
+  WaveCutCoeffs(gx, gy, gz, fsScale, d01, d23, spMu, spSig, diagReg, diag, invDiag, rhs, chi, m0, m1, m2, m3, m4, m5, m6, m7, m8)
 }
 
 // Matrix-free application of the 3D stretched cut-cell Laplace + 4-point upwind Dawson + sponge operator `A * v`.
@@ -272,15 +254,20 @@ def waveIbSolveFs1D[N](
   dims:    (I32, I32, I32),
 ): Buf[F64, N] = {
   val uZm = u.view.shift3d(dims, (0, 0, -1), Halo.Zero)
+  val uXp = u.view.shift3d(dims, (1, 0, 0), Halo.Zero)
   val uYm = u.view.shift3d(dims, (0, -1, 0), Halo.Zero)
   val uYp = u.view.shift3d(dims, (0, 1, 0), Halo.Zero)
-  val v0 = r.view.zip(uZm.zip(uYm.zip(uYp))).zip(sys.gy.view.zip(sys.gz.view)).zip(sys.invDiag.view.zip(metrics.view)).map { (rest, dm) =>
-    val ((ri, (uzm, (uym, uyp))), (gyi, gzi)) = rest
-    val (id, m) = dm
-    val active = m.fsMask > 0.5 && m.inletMask < 0.5
-    val rhsFs = ri + gzi.re * uzm + gyi.re * uym + gyi.im * uyp
-    Vec3(select(active, rhsFs * id, 0.0), 0.0, 0.0)
-  }.toBuf
+  val v0 = r.view
+    .zip(uZm.zip(uXp).zip(uYm.zip(uYp)))
+    .zip(sys.gx.view.zip(sys.gy.view).zip(sys.gz.view))
+    .zip(sys.invDiag.view.zip(metrics.view))
+    .map { (rest, dm) =>
+      val ((ri, ((uzm, uxp), (uym, uyp))), ((gxi, gyi), gzi)) = rest
+      val (id, m) = dm
+      val active = m.fsMask > 0.5 && m.inletMask < 0.5
+      val rhsFs = ri + gzi.re * uzm + gxi.im * uxp + gyi.re * uym + gyi.im * uyp
+      Vec3(select(active, rhsFs * id, 0.0), 0.0, 0.0)
+    }.toBuf
   val v1 = waveIbDoubleVec(v0, sys.m0, dims, 1)
   val v2 = waveIbDoubleVec(v1, sys.m1, dims, 2)
   val v3 = waveIbDoubleVec(v2, sys.m2, dims, 4)
@@ -331,7 +318,7 @@ def waveIbRbHalfSweep[N](
 }
 
 // Coupled block-triangular preconditioner: 2 alternating passes of exact 1D Kogge-Stone Dawson solve
-// on the free surface `z = 0` + 2 Red-Black Gauss-Seidel interior Laplace sweeps (strictly linear in `r`).
+// on the free surface `z = 0` + 2 Red-Black Gauss-Seidel (`omega = 1.0`) interior Laplace sweeps (strictly linear in `r`).
 def waveIbPrecond[N](
   r:       Buf[F64, N],
   sys:     WaveCutCoeffs[N],
@@ -352,9 +339,11 @@ def waveIbPrecond[N](
   waveIbRbHalfSweep(p2c, r, sys, metrics, dims, 0.0, omega)
 }
 
-// Solves the 3D cut-cell Dawson potential-flow system `A(psi) * phi = b(psi)` via preconditioned BiCGSTAB.
-// Guards `dims._1 <= 512` (the exact 9-level Kogge-Stone Dawson prefix window): passing `nx > 512`
-// triggers `FAULT_DOMAIN` immediately rather than silently truncating the preconditioner.
+// Solves the left-diagonally row-scaled, unit-RHS-normalized 3D cut-cell Dawson system
+// `(D^-1 A) (phi / ||b_s||) = b_s / ||b_s||` via preconditioned BiCGSTAB.
+// Row scaling balances stretched far-field rows (diag ~ 250) and fine near-hull rows (diag ~ 0.15);
+// unit-RHS normalization keeps `||r_0|| == 1` across all hull scales, preventing Metal `df64` underflow.
+// Guards `dims._1 <= 512` (the exact 9-level Kogge-Stone Dawson prefix window): passing `nx > 512` triggers `FAULT_DOMAIN`.
 def waveIbSolveCore[N](
   sys:     WaveCutCoeffs[N],
   metrics: Buf[WaveCellMetric[F64], N],
@@ -362,12 +351,21 @@ def waveIbSolveCore[N](
   bicgTol: F64,
   maxIt:   I32,
 ): Buf[F64, N] = {
-  val x0 = sys.rhs.map { _ => 0.0 }
+  val rhsScaled = sys.rhs.view.zip(sys.invDiag.view).map { (b, id) => b * id }.toBuf
+  val bSafe = rhsScaled.map { v => v * v }.sum.sqrt.max(1e-24)
+  val rhsUnit = rhsScaled.map { v => v / bSafe }
+  val x0 = rhsUnit.map { _ => 0.0 }
   val tolChecked = select(dims._1 <= 512, bicgTol, -1.0)
-  Solver.bicgstab(sys.rhs, x0, tolChecked, maxIt)(
-    operator = { v => waveIbApplyOp(v, sys, metrics, dims) },
-    precond = { r => waveIbPrecond(r, sys, metrics, dims) },
+  val phiUnit = Solver.bicgstab(rhsUnit, x0, tolChecked, maxIt)(
+    operator = { v =>
+      waveIbApplyOp(v, sys, metrics, dims).view.zip(sys.invDiag.view).map { (av, id) => av * id }.toBuf
+    },
+    precond = { rs =>
+      val rUnscaled = rs.view.zip(sys.diag.view).map { (ri, di) => ri * di }.toBuf
+      waveIbPrecond(rUnscaled, sys, metrics, dims)
+    },
   )
+  phiUnit.map { v => v * bSafe }
 }
 
 // Computes transverse wave-cut wave resistance R_W and cut-cell hull vertical force F_z & pitch moment M_y.

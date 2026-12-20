@@ -179,22 +179,18 @@ def build_wave_ib_grid(
     for i in cut_indices:
         cut_w_arr[i] = 1.0 / len(cut_indices)
 
-    # Precompute stretched 4-pt & 3-pt upstream Dawson weights along x
+    # Precompute stretched 4-pt upstream Dawson weights along x
     dawson = np.zeros((nx, 4), dtype=np.float64)
-    dawson3 = np.zeros((nx, 2), dtype=np.float64)
     for ix in range(nx):
-        if ix >= 2:
-            d3 = lagrange_d2_3pt(xc[ix], xc[ix - 1], xc[ix - 2])
-            dawson3[ix] = (d3[0], d3[1])
         if ix >= 3:
             dawson[ix] = lagrange_d2_4pt(xc[ix], xc[ix - 1], xc[ix - 2], xc[ix - 3])
         elif ix == 2:
             dawson[ix] = lagrange_d2_3pt(xc[ix], xc[ix - 1], xc[ix - 2])
 
-    # Pack WaveCellMetric[F64] (28 floats per cell):
+    # Pack WaveCellMetric[F64] (26 floats per cell):
     # pos(3), dxyz(3), tx(2), ty(2), tz(2), invDistX(2), invDistYZ(2), dawson01(2), dawson23(2),
-    # dawson3pt(2), fsMask(1), inletMask(1), sponge(2), cutWeight(1), rbColor(1) => 28 floats per cell.
-    metrics_flat = np.empty((nx, ny, nz, 28), dtype=np.float64)
+    # fsMask(1), inletMask(1), sponge(2), cutWeight(1), rbColor(1) => 26 floats per cell.
+    metrics_flat = np.empty((nx, ny, nz, 26), dtype=np.float64)
     inv_k0 = (U * U) / g
     mu_max = 1.8 * math.sqrt(inv_k0)  # gentle dimensionless-scaled Rayleigh damping
     sig_max = 0.6 / max(lam, 0.5 * L)
@@ -213,7 +209,6 @@ def build_wave_ib_grid(
             s = min(1.0, (xi - x_sponge_start) / max(x_ext_hi - x_sponge_start, 1e-6))
             sp_x = math.sin(0.5 * math.pi * s) ** 2
         c0, c1, c2, c3 = dawson[ix]
-        c3_0, c3_1 = dawson3[ix]
         cw = cut_w_arr[ix]
 
         for iy in range(ny):
@@ -240,10 +235,20 @@ def build_wave_ib_grid(
                 sz = dxi * dyj
 
                 is_fs = (iz == nz - 1)
-                tx_m = (sx / dxm) if (ix > 0 and not is_fs) else 0.0
-                tx_p = (sx / dxp) if (0 < ix < nx - 1 and not is_fs) else 0.0
-                ty_m = (sy / dym) if (iy > 0 and not is_fs) else 0.0
-                ty_p = (sy / dyp) if (iy < ny - 1 and not is_fs) else 0.0
+                if is_fs:
+                    # Normalized 2D harmonic-extension weights for hull-waterplane cells (`chi > 0`) on z = 0
+                    wx_m = (dyj / dxm) if ix > 0 else 0.0
+                    wx_p = (dyj / dxp) if (0 < ix < nx - 1) else 0.0
+                    wy_m = (dxi / dym) if (ix > 0 and iy > 0) else 0.0
+                    wy_p = (dxi / dyp) if (ix > 0 and iy < ny - 1) else 0.0
+                    w_tot = wx_m + wx_p + wy_m + wy_p
+                    h_sc = (sz / dzm) / w_tot if w_tot > 0.0 else 0.0
+                    tx_m, tx_p, ty_m, ty_p = wx_m * h_sc, wx_p * h_sc, wy_m * h_sc, wy_p * h_sc
+                else:
+                    tx_m = (sx / dxm) if ix > 0 else 0.0
+                    tx_p = (sx / dxp) if (0 < ix < nx - 1) else 0.0
+                    ty_m = (sy / dym) if iy > 0 else 0.0
+                    ty_p = (sy / dyp) if iy < ny - 1 else 0.0
                 tz_m = (sz / dzm) if iz > 0 else 0.0
                 tz_p = (sz / dzp) if iz < nz - 1 else 0.0
 
@@ -261,7 +266,6 @@ def build_wave_ib_grid(
                     inv_2dx, inv_dxm_grad,
                     inv_2dy, inv_2dz,
                     c0, c1, c2, c3,
-                    c3_0, c3_1,
                     fs_m, inlet,
                     sp_mu, sp_sig,
                     cw, rb,

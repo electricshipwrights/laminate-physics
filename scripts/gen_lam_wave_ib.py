@@ -42,7 +42,7 @@ def encode_complex(re: float, im: float):
 
 
 def encode_wave_cell_metric(row):
-    """Encodes 28-float row into right-nested `WaveCellMetric[F64]` JSON."""
+    """Encodes 26-float row into right-nested `WaveCellMetric[F64]` JSON."""
     return rtuple(
         vec3(row[0:3]),
         vec3(row[3:6]),
@@ -53,12 +53,11 @@ def encode_wave_cell_metric(row):
         encode_complex(row[14], row[15]),
         encode_complex(row[16], row[17]),
         encode_complex(row[18], row[19]),
-        encode_complex(row[20], row[21]),
-        float(row[22]),
-        float(row[23]),
-        encode_complex(row[24], row[25]),
-        float(row[26]),
-        float(row[27]),
+        float(row[20]),
+        float(row[21]),
+        encode_complex(row[22], row[23]),
+        float(row[24]),
+        float(row[25]),
     )
 
 
@@ -85,18 +84,14 @@ def build_compact_stretched_metrics(xc, yc, zc_fl, dx, dy, dz_fl, u_inf: float, 
     dz = np.append(dz_fl, dz_fl[-1])
     nx, ny, nz = len(xc), len(yc), len(zc)
     dawson = np.zeros((nx, 4), dtype=np.float64)
-    dawson3 = np.zeros((nx, 2), dtype=np.float64)
     for ix in range(nx):
-        if ix >= 2:
-            d3 = lagrange_d2_3pt(xc[ix], xc[ix - 1], xc[ix - 2])
-            dawson3[ix] = (d3[0], d3[1])
         if ix >= 3:
             dawson[ix] = lagrange_d2_4pt(xc[ix], xc[ix - 1], xc[ix - 2], xc[ix - 3])
         elif ix == 2:
             dawson[ix] = lagrange_d2_3pt(xc[ix], xc[ix - 1], xc[ix - 2])
 
     inv_k0 = (u_inf * u_inf) / g
-    rows = np.zeros((nx, ny, nz, 28), dtype=np.float64)
+    rows = np.zeros((nx, ny, nz, 26), dtype=np.float64)
     for ix in range(nx):
         xi = xc[ix]
         dxi = dx[ix]
@@ -108,7 +103,6 @@ def build_compact_stretched_metrics(xc, yc, zc_fl, dx, dy, dz_fl, u_inf: float, 
         inlet = 1.0 if ix == 0 else 0.0
         sp_x = 1.0 if ix == nx - 1 else (0.35 if ix == nx - 2 else 0.0)
         c0, c1, c2, c3 = dawson[ix]
-        c3_0, c3_1 = dawson3[ix]
         cw = 1.0 if ix == cut_ix else 0.0
 
         for iy in range(ny):
@@ -130,10 +124,20 @@ def build_compact_stretched_metrics(xc, yc, zc_fl, dx, dy, dz_fl, u_inf: float, 
                 sy = dxi * dzk
                 sz = dxi * dyj
                 is_fs = (iz == nz - 1)
-                tx_m = (sx / dxm) if (ix > 0 and not is_fs) else 0.0
-                tx_p = (sx / dxp) if (0 < ix < nx - 1 and not is_fs) else 0.0
-                ty_m = (sy / dym) if (iy > 0 and not is_fs) else 0.0
-                ty_p = (sy / dyp) if (iy < ny - 1 and not is_fs) else 0.0
+                if is_fs:
+                    # Normalized 2D harmonic-extension weights for hull-waterplane cells (`chi > 0`) on z = 0
+                    wx_m = (dyj / dxm) if ix > 0 else 0.0
+                    wx_p = (dyj / dxp) if (0 < ix < nx - 1) else 0.0
+                    wy_m = (dxi / dym) if (ix > 0 and iy > 0) else 0.0
+                    wy_p = (dxi / dyp) if (ix > 0 and iy < ny - 1) else 0.0
+                    w_tot = wx_m + wx_p + wy_m + wy_p
+                    h_sc = (sz / dzm) / w_tot if w_tot > 0.0 else 0.0
+                    tx_m, tx_p, ty_m, ty_p = wx_m * h_sc, wx_p * h_sc, wy_m * h_sc, wy_p * h_sc
+                else:
+                    tx_m = (sx / dxm) if ix > 0 else 0.0
+                    tx_p = (sx / dxp) if (0 < ix < nx - 1) else 0.0
+                    ty_m = (sy / dym) if iy > 0 else 0.0
+                    ty_p = (sy / dyp) if iy < ny - 1 else 0.0
                 tz_m = (sz / dzm) if iz > 0 else 0.0
                 tz_p = (sz / dzp) if iz < nz - 1 else 0.0
                 fs_m = 1.0 if (is_fs and ix > 0) else 0.0
@@ -144,7 +148,7 @@ def build_compact_stretched_metrics(xc, yc, zc_fl, dx, dy, dz_fl, u_inf: float, 
                     xi, yj, zk, dxi, dyj, dzk,
                     tx_m, tx_p, ty_m, ty_p, tz_m, tz_p,
                     inv_2dx, inv_dxm_grad, inv_2dy, inv_2dz,
-                    c0, c1, c2, c3, c3_0, c3_1, fs_m, inlet, sp_mu, sp_sig, cw, rb,
+                    c0, c1, c2, c3, fs_m, inlet, sp_mu, sp_sig, cw, rb,
                 )
     return (nx, ny, nz), rows
 
@@ -211,40 +215,33 @@ def solve_wave_ib_exact_py(dims, rows, flow, brick, cg, piv, rot_t, demi):
             for iz in range(nz):
                 r = rows[ix, iy, iz]
                 row = idx(ix, iy, iz)
-                if r[23] > 0.5:
+                if r[21] > 0.5:
                     A[row, row] = 1.0
                     b[row] = 0.0
                     continue
                 ci = chi[ix, iy, iz]
                 cxm = chi[ix - 1, iy, iz] if ix > 0 else 0.0
                 cxp = chi[ix + 1, iy, iz] if ix < nx - 1 else 0.0
-                cxm2 = chi[ix - 2, iy, iz] if ix >= 2 else 0.0
-                cxm3 = chi[ix - 3, iy, iz] if ix >= 3 else 0.0
                 cym = chi[ix, iy - 1, iz] if iy > 0 else 0.0
                 cyp = chi[ix, iy + 1, iz] if iy < ny - 1 else 0.0
                 czm = chi[ix, iy, iz - 1] if iz > 0 else 0.0
                 czp = chi[ix, iy, iz + 1] if iz < nz - 1 else 0.0
 
-                fs_m = r[22]
-                gxm = r[6] * face_ap(ci, cxm)
-                gxp = r[7] * face_ap(ci, cxp)
-                gym = r[8] * face_ap(ci, cym)
-                gyp = r[9] * face_ap(ci, cyp)
-                gzm = r[10] * (1.0 if fs_m > 0.5 else face_ap(ci, czm))
+                fs_m = r[20]
+                o0 = 1.0 - ci
+                a_open = a_min + (1.0 - a_min) * o0
+                gxm = r[6] * (ci if fs_m > 0.5 else face_ap(ci, cxm))
+                gxp = r[7] * (ci if fs_m > 0.5 else face_ap(ci, cxp))
+                gym = r[8] * (ci if fs_m > 0.5 else face_ap(ci, cym))
+                gyp = r[9] * (ci if fs_m > 0.5 else face_ap(ci, cyp))
+                gzm = r[10] * (a_open if fs_m > 0.5 else face_ap(ci, czm))
                 gzp = r[11] * face_ap(ci, czp)
 
-                o0, o1, o2, o3 = 1.0 - ci, 1.0 - cxm, 1.0 - cxm2, 1.0 - cxm3
-                w3 = o0 * o1 * o2
-                c3_0, c3_1 = r[20], r[21]
-                c3_2 = -(c3_0 + c3_1)
-                d0 = w3 * (o3 * r[16] + (1.0 - o3) * c3_0)
-                d1 = w3 * (o3 * r[17] + (1.0 - o3) * c3_1)
-                d2 = w3 * (o3 * r[18] + (1.0 - o3) * c3_2)
-                d3 = w3 * (o3 * r[19])
+                d0, d1, d2, d3 = o0 * r[16], o0 * r[17], o0 * r[18], o0 * r[19]
 
                 fs_scale = fs_m * (r[3] * r[4]) * inv_k0
-                sp_mu = fs_m * o0 * r[24]
-                sp_sig = fs_m * o0 * r[25]
+                sp_mu = fs_m * o0 * r[22]
+                sp_sig = fs_m * o0 * r[23]
                 dreg = flow["diagReg"] * ci * (r[4] * r[5] / r[3] + r[3] * r[5] / r[4] + r[3] * r[4] / r[5])
 
                 A[row, row] += gxm + gxp + gym + gyp + gzm + gzp + fs_scale * d0 + sp_mu + sp_sig + dreg
@@ -288,7 +285,7 @@ def solve_wave_ib_exact_py(dims, rows, flow, brick, cg, piv, rot_t, demi):
                 czm = chi[ix, iy, iz - 1] if iz > 0 else 0.0
                 czp = chi[ix, iy, iz + 1] if iz < nz - 1 else 0.0
 
-                fs_m = r[22]
+                fs_m = r[20]
                 phi_x = (pxp - pxm) * r[12] + (pi - pxm) * r[13]
                 phi_y = (pyp - pym) * r[14]
                 phi_z = (pzp - pzm) * r[15] + fs_m * (pi - pzm) * (r[10] / (r[3] * r[4]))
@@ -296,7 +293,7 @@ def solve_wave_ib_exact_py(dims, rows, flow, brick, cg, piv, rot_t, demi):
                 dchi_dz = (czp - czm) * r[15]
 
                 a_open = a_min + (1.0 - a_min) * (1.0 - chi[ix, iy, iz])
-                cw = r[26]
+                cw = r[24]
                 ke = 0.5 * flow["rho"] * (phi_y ** 2 + phi_z ** 2 - phi_x ** 2) * r[4] * r[5] * a_open * (1.0 - fs_m)
                 eta = -(flow["uInf"] / flow["g"]) * phi_x
                 pe = 0.5 * flow["rho"] * flow["g"] * (eta ** 2) * r[4] * fs_m * a_open
@@ -361,7 +358,7 @@ def build_problems():
 
     def pack_base_in(dims, rows, flow, cg, piv, q, demi):
         return [
-            [encode_wave_cell_metric(r) for r in rows.reshape(-1, 28)],
+            [encode_wave_cell_metric(r) for r in rows.reshape(-1, 26)],
             rtuple(jint(dims[0]), jint(dims[1]), jint(dims[2])),
             encode_wave_flow_cfg(flow),
             float(flow["bicgTol"]),
