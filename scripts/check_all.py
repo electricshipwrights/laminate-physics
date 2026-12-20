@@ -33,9 +33,9 @@ CORPORA = [
     ("lam_rankine", "rankine.lay", "problems.json", True, True),
     ("lam_urans", "urans.lay", "problems.json", False, False),
     ("lam_les", "les.lay", "problems.json", False, False),
-    ("lam_vof", "vof3d.lay", "problems.json", False, False),
+    ("lam_vof", "vof3d.lay", "problems.json", True, True),
     ("lam_interfoam", "interfoam.lay", "problems.json", False, False),
-    ("lam_seakeeping", "seakeeping.lay", "problems.json", False, False),
+    ("lam_seakeeping", "seakeeping.lay", "problems.json", True, True),
 ]
 
 
@@ -68,9 +68,13 @@ def main() -> int:
         probs_path = os.path.join(ROOT, subdir, prob_file)
         print(f"=== {subdir}/{lay_file} ===")
         cmd = [lam_bin, "check", "-all", "-backend", args.backend, "-corpus", corpus_path, "-problems", probs_path]
+        res = subprocess.run(cmd, cwd=ROOT)
+        if res.returncode != 0:
+            failures.append(f"{subdir}/{lay_file} (check exit {res.returncode})")
+
         if args.grad and has_grad:
             grad_backend = "c" if args.backend in ("c", "both", "all") else args.backend
-            cmd = [
+            grad_cmd = [
                 lam_bin,
                 "check",
                 "-all",
@@ -82,9 +86,9 @@ def main() -> int:
                 "-problems",
                 probs_path,
             ]
-        res = subprocess.run(cmd, cwd=ROOT)
-        if res.returncode != 0:
-            failures.append(f"{subdir}/{lay_file} (check exit {res.returncode})")
+            gres = subprocess.run(grad_cmd, cwd=ROOT)
+            if gres.returncode != 0:
+                failures.append(f"{subdir}/{lay_file} (grad exit {gres.returncode})")
 
         if args.target_swift and has_swift:
             with tempfile.TemporaryDirectory(prefix=f"lam_swift_{subdir}_") as out_dir:
