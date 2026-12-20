@@ -297,7 +297,8 @@ def _clustered_min_dist2(P, tris, tmin, tmax, verts, cell, tri_chunk=384, pt_chu
         n_tasks = min(len(groups), 8 * workers)
         bounds = np.searchsorted(np.cumsum([g.size for g in groups]),
                                  np.linspace(0, P.shape[0], n_tasks + 1)[1:-1])
-        parts = [np.concatenate(gs) for gs in np.split(np.array(groups, dtype=object), bounds) if len(gs)]
+        splits = [0, *bounds.tolist(), len(groups)]  # slice the list: an object array of equal-size groups goes 2-D
+        parts = [np.concatenate(groups[a:b]) for a, b in zip(splits, splits[1:]) if a < b]
         with cf.ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn"),
                                     initializer=_pool_init, initargs=(tris, tmin, tmax, verts)) as ex:
             for part, d2 in zip(parts, ex.map(_pool_work, [P[pt] for pt in parts], [cell] * len(parts))):

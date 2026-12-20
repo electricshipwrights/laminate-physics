@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -169,7 +170,7 @@ def tessellate(cad_path, sew_tol, deflection):
 def read_stl(path):
     with open(path, "rb") as f:
         b = f.read()
-    n = int(np.frombuffer(b, np.uint32, 1, 80)[0])
+    n = int(np.frombuffer(b, "<u4", 1, 80)[0]) if len(b) >= 84 else -1
     if 84 + 50 * n != len(b):
         raise ValueError(f"{path}: not a binary STL")
     rec = np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")])
@@ -311,7 +312,11 @@ def main() -> int:
     all_ok = True
     for name in names:
         spec = HULLS[name]
+        base = os.path.join(args.out, name)
         h = spec["h"] * args.spacing_scale
+        if args.check_only:  # check against the spacing the brick was baked with
+            with open(f"{base}.json", encoding="utf-8") as f:
+                h = float(json.load(f)["spacing"][0])
         t0 = time.time()
         cad, digest = fetch_cad(name, spec, args.cad)
         T = to_body_frame(tessellate(cad, spec["sew_tol"], spec["deflection"]), spec)
@@ -320,7 +325,6 @@ def main() -> int:
               f"({holes} hole nodes filled), {time.time() - t0:.1f} s")
         info = {**spec["ref"], "source": spec["source"], "url": spec["url"], "archive_sha256": digest,
                 "table_stations": int(hull.xs.size), "table_levels": int(hull.zs.size), "table_holes_filled": holes}
-        base = os.path.join(args.out, name)
         if not args.check_only:
             t0 = time.time()
             br = bake_two_level_brick(hull, h, coarse_factor=args.coarse_factor)
