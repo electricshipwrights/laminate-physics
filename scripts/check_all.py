@@ -33,9 +33,9 @@ CORPORA = [
     ("lam_rankine", "rankine.lay", "problems.json", True, True),
     ("lam_urans", "urans.lay", "problems.json", False, False),
     ("lam_les", "les.lay", "problems.json", False, False),
-    ("lam_vof", "vof3d.lay", "problems.json", False, False),
+    ("lam_vof", "vof3d.lay", "problems.json", True, True),
     ("lam_interfoam", "interfoam.lay", "problems.json", False, False),
-    ("lam_seakeeping", "seakeeping.lay", "problems.json", False, False),
+    ("lam_seakeeping", "seakeeping.lay", "problems.json", True, True),
 ]
 
 

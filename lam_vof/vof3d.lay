@@ -5,6 +5,7 @@ import stdlib.core.*
 import stdlib.vec.*
 import stdlib.stencil3d.*
 import stdlib.vof.*
+import stdlib.sdf_brick.*
 
 type VofCell = (Complex[F32], (Complex[F32], Vec3[F32]))
 type VofCfg = (Complex[F32], (Complex[F32], Complex[F32]))
@@ -136,4 +137,105 @@ kernel def vof2_mules_advance[N](
     val aNext = (c._1.re - (dx + dy + dz)).clamp(zeroF, oneF)
     (Complex(aNext, c._1.im + dTheta), c._2)
   }.toBuf
+}
+
+// Checkpointed `Solver.evolve` 3D cut-cell VOF transport driven by a two-level sparse-fine + coarse `SDFBrick`.
+// Differentiates the evolved hull-wetted fluid volume integral through offline Revolve checkpoints and
+// O(27*N) `scatterAdd` back to `(pool, coarse, geom, pose, epsSdf)` and `(alpha0, vel, dt)`.
+@grad
+kernel def vof3_evolve_two_level_f64[N, P, S, C](
+  pts:       Buf[Vec3[F64], N],
+  alpha0:    Buf[F64, N],
+  vel:       Buf[Vec3[F64], N],
+  dims:      (I32, I32, I32),
+  dx:        F64,
+  dt:        F64,
+  steps:     I32,
+  pool:      Buf[F64, P],
+  slots:     Buf[I32, S],
+  coarse:    Buf[F64, C],
+  brickDims: SdfTwoLevelDims,
+  brickGeom: SdfTwoLevelGeom[F64],
+  pose:      SdfPose[F64],
+  epsSdf:    F64,
+): F64 = {
+  val phis = sampleTwoLevelBrickPhi(pool, slots, coarse, pts, brickDims, brickGeom, pose)
+  val chi = phis.map { phi => sdfSmoothstepChi(phi, epsSdf) }
+  val invDx = 1.0 / dx
+  val invDx2 = invDx * invDx
+  val diff = 0.03
+
+  val cXm = chi.view.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val cXp = chi.view.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val cYm = chi.view.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val cYp = chi.view.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val cZm = chi.view.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  val cZp = chi.view.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val apX = chi.view.zip(cXm).zip(cXp).map { (cm, cp) =>
+    Complex(1.0 - 0.5 * (cm._1 + cm._2), 1.0 - 0.5 * (cm._1 + cp))
+  }.toBuf
+  val apY = chi.view.zip(cYm).zip(cYp).map { (cm, cp) =>
+    Complex(1.0 - 0.5 * (cm._1 + cm._2), 1.0 - 0.5 * (cm._1 + cp))
+  }.toBuf
+  val apZ = chi.view.zip(cZm).zip(cZp).map { (cm, cp) =>
+    Complex(1.0 - 0.5 * (cm._1 + cm._2), 1.0 - 0.5 * (cm._1 + cp))
+  }.toBuf
+
+  val uXm = vel.view.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val uXp = vel.view.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val uYm = vel.view.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val uYp = vel.view.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val uZm = vel.view.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  val uZp = vel.view.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val faceU = vel.view
+    .zip(uXm.zip(uXp))
+    .zip(uYm.zip(uYp))
+    .zip(uZm.zip(uZp))
+    .map { (rest, zp) =>
+      val ((u, xp), yp) = rest
+      (
+        Complex(0.5 * (u.x + xp._1.x), 0.5 * (u.x + xp._2.x)),
+        (
+          Complex(0.5 * (u.y + yp._1.y), 0.5 * (u.y + yp._2.y)),
+          Complex(0.5 * (u.z + zp._1.z), 0.5 * (u.z + zp._2.z)),
+        ),
+      )
+    }.toBuf
+
+  val alphaFinal = Solver.evolve(alpha0, steps, 3) { a =>
+    val aXm = a.view.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+    val aXp = a.view.shift3d(dims, (1, 0, 0), Halo.Periodic)
+    val aYm = a.view.shift3d(dims, (0, -1, 0), Halo.Periodic)
+    val aYp = a.view.shift3d(dims, (0, 1, 0), Halo.Periodic)
+    val aZm = a.view.shift3d(dims, (0, 0, -1), Halo.Periodic)
+    val aZp = a.view.shift3d(dims, (0, 0, 1), Halo.Periodic)
+    a.view
+      .zip(apX.view.zip(apY.view).zip(apZ.view))
+      .zip(faceU.view)
+      .zip(aXm.zip(aXp).zip(aYm.zip(aYp)).zip(aZm.zip(aZp)))
+      .map { (rest, aNbr) =>
+        val ((ai, aps), fu) = rest
+        val ((ax, ay), az) = aps
+        val (fux, (fuy, fuz)) = fu
+        val (((axm, axp), (aym, ayp)), (azm, azp)) = aNbr
+        val divAdv = invDx * (
+          ax.im * fux.im * 0.5 * (ai + axp) - ax.re * fux.re * 0.5 * (ai + axm)
+            + ay.im * fuy.im * 0.5 * (ai + ayp) - ay.re * fuy.re * 0.5 * (ai + aym)
+            + az.im * fuz.im * 0.5 * (ai + azp) - az.re * fuz.re * 0.5 * (ai + azm)
+        )
+        val lap = invDx2 * (
+          ax.im * (axp - ai) - ax.re * (ai - axm)
+            + ay.im * (ayp - ai) - ay.re * (ai - aym)
+            + az.im * (azp - ai) - az.re * (ai - azm)
+        )
+        ai + dt * (-divAdv + diff * lap)
+      }.toBuf
+  }
+
+  // Hull-wetted free-surface volume functional
+  val cellVol = dx * dx * dx
+  alphaFinal.view.zip(chi.view).zip(pts.view).map { (ac, pos) =>
+    val (ai, ci) = ac
+    cellVol * (ai * (1.0 - ci) + 0.5 * ai * ci * (1.0 + 0.25 * pos.x))
+  }.sum
 }
