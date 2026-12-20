@@ -1,0 +1,288 @@
+// Analytic signed distance to Chine's parametric H105 hydrofoil section (2D, unit chord).
+//
+// The section is Chine `Sources/ChineGeometry/H105Section.swift` (after Tom Speer; reference Python in
+// electricshipwrights/speer): Bernstein/Kulfan thickness and camber master curves, a Mobius peak-shift
+// warp, and one-sided Hermite endpoint modifiers. Surface points are offset along the camber-line normal.
+//
+// Distance: substitute xi = u^2 with u in [-1, 1] (u < 0 on the lower surface). sign(u) * sqrt(eta) becomes
+// u * sqrt(g / (1 + (g - 1) u^2)), so the whole contour is one smooth curve P(u) through the leading edge.
+// The camber-line foot point gives xi*, Newton runs from u = +-sqrt(xi*) on both sides of the camber line,
+// and the nearer result wins. Python reference and fixtures: `scripts/sdf_foil_py.py`.
+//
+// Reverse mode: the chosen foot point goes through `.solves`, so the Newton steps are not taped and the gradient
+// is the implicit-function adjoint at u*. Compiling a `.sum` over this kernel needs laminate PR #33
+// (fix/lay-assoc-nested-temps): before it, the `.lay` fold analysis copied nested method bodies once per result
+// leaf, which grew exponentially here (over 20 GB).
+package stdlib.sdf_foil
+
+import stdlib.core.*
+import stdlib.vec.*
+
+// ---------------------------------------------------------------- H105 baseline constants
+
+val HBt0 = 0.095931
+val HBt1 = 0.101461
+val HBt2 = 0.207744
+val HBt3 = 0.141241
+val HBt4 = 0.214563
+val HBt5 = 0.105691
+val HBnose = 0.199820
+val HBc0 = 0.080249
+val HBc1 = -0.003853
+val HBc2 = 0.105852
+val HBc3 = 0.032940
+val HBc4 = 0.154909
+val HEtaT0 = 0.379438116534871
+val HT0 = 0.125780798001186
+val HEtaC0 = 0.645935633293794
+val HF0 = 0.016827654576420
+
+// Newton budget for the 2D foot point (see `scripts/sdf_foil_py.py` for the convergence study).
+val FoilNewtonSteps = 6
+val FoilCamberSteps = 2
+// Foot-point residual tolerance (chord^2 per unit u); 6 steps converge to ~1e-15 in F64, ~1e-7 in F32.
+val FoilFootTol = 1e-5
+
+// ---------------------------------------------------------------- second-order jets
+
+// Value with first and second derivative along one curve parameter (P, P', P'' for Newton).
+case class Jet(v, d, dd) {
+  def +(o) = Jet(v + o.v, d + o.d, dd + o.dd)
+  def -(o) = Jet(v - o.v, d - o.d, dd - o.dd)
+  def *(o) = Jet(v * o.v, d * o.v + v * o.d, dd * o.v + 2.0 * d * o.d + v * o.dd)
+  def unary_- = Jet(-v, -d, -dd)
+  def scale(s) = Jet(v * s, d * s, dd * s)
+  def addC(c) = Jet(v + c, d, dd)
+  def recip = {
+    val r = 1.0 / v
+    Jet(r, -d * r * r, 2.0 * d * d * r * r * r - dd * r * r)
+  }
+  def /(o) = Jet(v, d, dd) * o.recip
+  def sqrtJ = {
+    val s = v.sqrt
+    Jet(s, d / (2.0 * s), dd / (2.0 * s) - d * d / (4.0 * s * s * s))
+  }
+}
+
+def jetSelect(c, a, b) = Jet(select(c, a.v, b.v), select(c, a.d, b.d), select(c, a.dd, b.dd))
+
+def jetVar(u) = Jet(u, 1.0, 0.0)
+
+// ---------------------------------------------------------------- section parameters
+
+// H105 section parameters, unit chord. Angles in radians. A `has*` flag > 0.5 means the matching override
+// is set; otherwise that quantity scales with the baseline, as `nil` does in `H105Section`.
+case class H105Params(
+  thickness, xThickness, camber, xCamber,
+  leRadius, teWedge, leCamberAngle, teCamberAngle, teThickness,
+  hasLeRadius, hasTeWedge, hasLeCamberAngle, hasTeCamberAngle,
+) {
+  def +(o) = H105Params(
+    thickness + o.thickness, xThickness + o.xThickness, camber + o.camber, xCamber + o.xCamber,
+    leRadius + o.leRadius, teWedge + o.teWedge, leCamberAngle + o.leCamberAngle,
+    teCamberAngle + o.teCamberAngle, teThickness + o.teThickness,
+    hasLeRadius + o.hasLeRadius, hasTeWedge + o.hasTeWedge,
+    hasLeCamberAngle + o.hasLeCamberAngle, hasTeCamberAngle + o.hasTeCamberAngle,
+  )
+}
+
+// Resolved per-section coefficients (`H105Section.camberCoeffs` + `thicknessCoeffs`).
+case class H105Coeffs(gT, sT, daLE, dsTE, gC, sC, dmLE, dmTE, teThk)
+
+def tanOf(a) = a.sin / a.cos
+
+def h105Resolve(p) = {
+  val gC = (HEtaC0 * (1.0 - p.xCamber)) / (p.xCamber * (1.0 - HEtaC0))
+  val sC = p.camber / HF0
+  val tLE = select(p.hasLeCamberAngle > 0.5, tanOf(p.leCamberAngle), gC * sC * HBc0)
+  val tTE = select(p.hasTeCamberAngle > 0.5, tanOf(p.teCamberAngle), -(sC * HBc4) / gC)
+  val dmLE = tLE / gC - sC * HBc0
+  val dmTE = -(gC * tTE) - sC * HBc4
+  val gT = (HEtaT0 * (1.0 - p.xThickness)) / (p.xThickness * (1.0 - HEtaT0))
+  val sT = p.thickness / HT0
+  val cosLE = 1.0 / (1.0 + tLE.sq).sqrt
+  val b0 = (2.0 * p.leRadius.max(1e-12) / cosLE).sqrt
+  val daLE = select(p.hasLeRadius > 0.5, b0 / gT.sqrt - sT * HBt0, 0.0)
+  val dsTE = select(p.hasTeWedge > 0.5, gT * (tanOf(0.5 * p.teWedge) + 0.5 * p.teThickness) - sT * HBt5, 0.0)
+  H105Coeffs(gT, sT, daLE, dsTE, gC, sC, dmLE, dmTE, p.teThickness)
+}
+
+// ---------------------------------------------------------------- curves
+
+// Mean camber line at chord station `xi` (a Jet): returns (yc, dyc/dxi), both Jets in xi's parameter.
+def h105Camber(c, xi) = {
+  val den = xi.scale(c.gC - 1.0).addC(1.0)
+  val eta = xi.scale(c.gC) / den
+  val deta = (den * den).recip.scale(c.gC)
+  val om = (-eta).addC(1.0)
+  val e2 = eta * eta
+  val e3 = e2 * eta
+  val e4 = e3 * eta
+  val o2 = om * om
+  val o3 = o2 * om
+  val o4 = o3 * om
+  val b0 = o4.scale(HBc0)
+  val b1 = (eta * o3).scale(4.0 * HBc1)
+  val b2 = (e2 * o2).scale(6.0 * HBc2)
+  val b3 = (e3 * om).scale(4.0 * HBc3)
+  val b4 = e4.scale(HBc4)
+  val s = b0 + b1 + b2 + b3 + b4
+  val ds = b0 * eta.scale(-6.0).addC(1.0) + b1 * eta.scale(-6.0).addC(2.0) + b2 * eta.scale(-6.0).addC(3.0) +
+    b3 * eta.scale(-6.0).addC(4.0) + b4 * eta.scale(-6.0).addC(5.0)
+  val yc = (eta * om * s).scale(c.sC)
+  val dyc = ds.scale(c.sC)
+  val qL = eta.scale(-1.0 / HEtaC0).addC(1.0)
+  val ycL = yc + (eta * qL * qL * qL).scale(c.dmLE)
+  val dycL = dyc + (qL * qL * eta.scale(-4.0 / HEtaC0).addC(1.0)).scale(c.dmLE)
+  val sg = eta.addC(-HEtaC0).scale(1.0 / (1.0 - HEtaC0))
+  val ycR = yc + (om * sg * sg * sg).scale(c.dmTE)
+  val dycR = dyc + (sg * sg * sg.scale(-4.0).addC(3.0)).scale(c.dmTE)
+  val lo = eta.v <= HEtaC0
+  (jetSelect(lo, ycL, ycR), jetSelect(lo, dycL, dycR) * deta)
+}
+
+// sign(u) * half thickness at xi = u^2 (a Jet in u), smooth through the leading edge u = 0.
+def h105SignedHalfThickness(c, u) = {
+  val xi = u * u
+  val den = xi.scale(c.gT - 1.0).addC(1.0)
+  val eta = xi.scale(c.gT) / den
+  val om = (-eta).addC(1.0)
+  val sgn = select(u.v >= 0.0, 1.0, -1.0)
+  val sse = u * den.recip.scale(c.gT).sqrtJ
+  val e2 = eta * eta
+  val e3 = e2 * eta
+  val e4 = e3 * eta
+  val e5 = e4 * eta
+  val o2 = om * om
+  val o3 = o2 * om
+  val o4 = o3 * om
+  val o5 = o4 * om
+  val o6 = o5 * om
+  val s = o5.scale(HBt0) + (eta * o4).scale(5.0 * HBt1) + (e2 * o3).scale(10.0 * HBt2) +
+    (e3 * o2).scale(10.0 * HBt3) + (e4 * om).scale(5.0 * HBt4) + e5.scale(HBt5)
+  val y = (sse * om * s + (eta * o6).scale(sgn * HBnose)).scale(c.sT) + xi.scale(sgn * 0.5 * c.teThk)
+  val qL = eta.scale(-1.0 / HEtaT0).addC(1.0)
+  val yL = y + (sse * qL * qL * qL).scale(c.daLE)
+  val sg = eta.addC(-HEtaT0).scale(1.0 / (1.0 - HEtaT0))
+  val yR = y + (om * sg * sg * sg).scale(sgn * c.dsTE)
+  jetSelect(eta.v <= HEtaT0, yL, yR)
+}
+
+// Surface point P(u) = (x, z) as Jets in u.
+def h105Point(c, u) = {
+  val xi = u * u
+  val (yc, dyc) = h105Camber(c, xi)
+  val yS = h105SignedHalfThickness(c, u)
+  val h = (dyc * dyc).addC(1.0).sqrtJ
+  (xi - yS * dyc / h, yc + yS / h)
+}
+
+// ---------------------------------------------------------------- distance
+
+// One clamped Newton step on f(u) = (P(u) - q) . P'(u) toward the foot point of `q` (a Complex: re = x, im = z).
+def h105FootStep(c, q, u) = {
+  val (x, z) = h105Point(c, jetVar(u))
+  val rx = x.v - q.re
+  val rz = z.v - q.im
+  val f = rx * x.d + rz * z.d
+  val speed2 = x.d.sq + z.d.sq
+  val fpN = speed2 + rx * x.dd + rz * z.dd
+  val fp = select(fpN > 1e-14, fpN, speed2)
+  val du = (-f / fp).clamp(-0.25, 0.25)
+  (u + du).clamp(-1.0, 1.0)
+}
+
+// Foot-point condition: (P(u) - q) . P'(u) = 0 inside the curve; at a clamped trailing-edge end the foot
+// stays put (u = +-1), so the residual there is u -+ 1.
+def h105FootResidual(c, q, u) = {
+  val (x, z) = h105Point(c, jetVar(u))
+  val f = (x.v - q.re) * x.d + (z.v - q.im) * z.d
+  select(u.abs < 1.0, f, u - select(u > 0.0, 1.0, -1.0))
+}
+
+def h105Foot(c, q, u0) = (0 until FoilNewtonSteps).foldLeft(u0) { (u, _) => h105FootStep(c, q, u) }
+
+def h105DistSq(c, q, u) = {
+  val (x, z) = h105Point(c, jetVar(u))
+  (q.re - x.v).sq + (q.im - z.v).sq
+}
+
+// Nearest point on the camber line (xi clamped to [0, 1]) and the side of the camber line `q` is on.
+def h105CamberFoot(c, q) = {
+  val xiN = (0 until FoilCamberSteps).foldLeft(q.re.clamp01) { (xi, _) =>
+    val (yc, _) = h105Camber(c, jetVar(xi))
+    val rx = xi - q.re
+    val rz = yc.v - q.im
+    val f = rx + rz * yc.d
+    val fp = 1.0 + yc.d.sq + rz * yc.dd
+    (xi - f / fp).clamp01
+  }
+  val (yc, _) = h105Camber(c, jetVar(xiN))
+  val side = select((q.re - xiN) * (-yc.d) + (q.im - yc.v) >= 0.0, 1.0, -1.0)
+  (xiN, side)
+}
+
+def unitNormal(x, z) = {
+  val l = (x.d.sq + z.d.sq).sqrt
+  Complex(-z.d / l, x.d / l)
+}
+
+// Signed distance and spatial gradient from foot point `u`. `te` = (upper TE point, lower TE point, their normals).
+def h105Classify(c, q, u, te) = {
+  val (pU, pL, nU, nL) = te
+  val (x, z) = h105Point(c, jetVar(u))
+  val dx = q.re - x.v
+  val dz = q.im - z.v
+  val d = (dx.sq + dz.sq).sqrt
+  val n1 = unitNormal(x, z)
+  // At a trailing-edge end the partner face is the TE segment (open TE) or the other surface (closed TE).
+  val t = pL - pU
+  val tl = t.normSq.max(1e-24).sqrt
+  val nSeg = Complex(-t.im / tl, t.re / tl)
+  val nOther = select(u > 0.0, nL.re, nU.re)
+  val nOtherZ = select(u > 0.0, nL.im, nU.im)
+  val open = c.teThk > 0.0
+  val n2 = Complex(select(open, nSeg.re, nOther), select(open, nSeg.im, nOtherZ))
+  val in1 = dx * n1.re + dz * n1.im < 0.0
+  val in2 = dx * n2.re + dz * n2.im < 0.0
+  val inside = select(u.abs < 1.0, in1, in1 && in2)
+  val s = select(inside, -1.0, 1.0)
+  val dSafe = select(d > 0.0, d, 1.0)
+  // Inside the curve the gradient is the unit normal at the foot point (well-conditioned as d -> 0);
+  // at a trailing-edge corner it is the direction from the corner.
+  val interior = u.abs < 1.0
+  (s * d, Complex(select(interior, n1.re, s * dx / dSafe), select(interior, n1.im, s * dz / dSafe)))
+}
+
+// Signed distance and gradient to the section, unit chord, in section coordinates (x aft, z up).
+// Returns (phi, Complex(dphi/dx, dphi/dz)).
+def h105Sdf2(c, q) = {
+  val (pUx, pUz) = h105Point(c, jetVar(1.0))
+  val (pLx, pLz) = h105Point(c, jetVar(-1.0))
+  val pU = Complex(pUx.v, pUz.v)
+  val pL = Complex(pLx.v, pLz.v)
+  val te = (pU, pL, unitNormal(pUx, pUz), unitNormal(pLx, pLz))
+  val (xi, side) = h105CamberFoot(c, q)
+  // max(.., 1e-12) keeps d(sqrt)/dxi finite for reverse mode; the start only seeds Newton.
+  val r0 = xi.max(1e-12).sqrt
+  val uA = h105Foot(c, q, side * r0)
+  val uB = h105Foot(c, q, -side * r0)
+  val uRaw = select(h105DistSq(c, q, uA) <= h105DistSq(c, q, uB), uA, uB)
+  // Newton runs untaped; `.solves` gives reverse mode the implicit-function-theorem adjoint at the chosen u*.
+  val uStar = uRaw.solves(FoilFootTol) { u => h105FootResidual(c, q, u) }
+  val (phiC, gC) = h105Classify(c, q, uStar, te)
+  // Open trailing edge: the straight segment from the upper to the lower TE point.
+  val t = pL - pU
+  val tt = t.normSq.max(1e-24)
+  val w = ((q - pU).dot(t) / tt).clamp01
+  val foot = pU + t.scale(w)
+  val e = q - foot
+  val dSeg = e.normSq.sqrt
+  val nSeg = Complex(-t.im, t.re)
+  val useSeg = c.teThk > 0.0 && dSeg < phiC.abs && w > 0.0 && w < 1.0
+  val sSeg = select(e.dot(nSeg) >= 0.0, 1.0, -1.0)
+  val dSegSafe = select(dSeg > 0.0, dSeg, 1.0)
+  val phi = select(useSeg, sSeg * dSeg, phiC)
+  val g = Complex(select(useSeg, sSeg * e.re / dSegSafe, gC.re), select(useSeg, sSeg * e.im / dSegSafe, gC.im))
+  (phi, g)
+}

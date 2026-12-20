@@ -25,6 +25,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CORPORA = [
     ("stdlib", "tests.lay", "problems.json", True, False),
     ("lam_sdf_brick", "sdf_brick_test.lay", "problems.json", True, True),
+    # Value checks only until laminate PR #33 (fix/lay-assoc-nested-temps) lands: without it the `.lay` fold analysis
+    # of the gradient kernel and the Swift build exhaust memory (~20 GB); see stdlib/sdf_foil.lam.
+    ("lam_sdf_foil", "sdf_foil_test.lay", "problems.json", False, False),
     ("lam_hydro", "hydrostatics.lay", "problems.json", True, True),
     ("lam_kochin", "kochin.lay", "problems.json", True, True),
     ("lam_ad", "kochin_ad.lay", "problems.json", True, True),
