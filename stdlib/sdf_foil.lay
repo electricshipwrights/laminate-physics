@@ -42,13 +42,13 @@ case class SdfFoil3D[T: Float](
   active:      Bool,
 )
 
-def foilBoxSpecOf[T: Float](foil: SdfFoil3D[T]): ((Vec3[T], Vec3[T]), T) = {
+def foilBoxSpecOf[T: Float](foil: SdfFoil3D[T]): ((Vec3[T], Vec3[T]), (T, Bool)) = {
   val pf = foil.planform
   h105Foil3dBoxSpec(
     foil.section,
     pf.spanMin, pf.spanMax, pf.chordRoot, pf.chordTip,
     pf.sweepTip, pf.dihedralTip, pf.twistRoot, pf.twistTip,
-    pf.dThicknessTip, pf.dCamberTip,
+    pf.dThicknessTip, pf.dCamberTip, pf.capMin,
   )
 }
 

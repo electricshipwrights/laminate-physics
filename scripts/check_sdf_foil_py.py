@@ -153,6 +153,7 @@ for name, sec in SECTIONS.items():
 # 5. 3D finite-span foil planform, Sampson unit-gradient check, OBB lower bound & bit-identical CSG skip.
 print("\n--- 3D Finite-Span Foil, OBB Early-Out & Hybrid Brick+Foil CSG Checks ---")
 q_roll_m90 = (math.cos(-0.25 * math.pi), math.sin(-0.25 * math.pi), 0.0, 0.0)
+q_roll_30 = (math.cos(0.5 * math.radians(30.0)), math.sin(0.5 * math.radians(30.0)), 0.0, 0.0)
 q_pitch_5 = (math.cos(0.5 * math.radians(5.0)), 0.0, math.sin(0.5 * math.radians(5.0)), 0.0)
 
 foils_3d = {
@@ -165,6 +166,17 @@ foils_3d = {
         d_thickness_tip=-0.02, d_camber_tip=-0.008,
         tip_radius=0.006, cap_min=False,
         mount_origin=(0.10, 0.0, -0.45), mount_quat=(1.0, 0.0, 0.0, 0.0),
+        sym_axis=1, sym_value=0.0, demi_off=0.0, csg_op=1, smooth_k=0.03, active=True,
+    ),
+    "canted_v_foil_open_root": Foil3D(
+        section_kwargs=dict(thickness=0.12, camber=0.02),
+        span_min=0.0, span_max=0.55,
+        chord_root=0.22, chord_tip=0.14,
+        sweep_tip=0.10, dihedral_tip=0.0,
+        twist_root=math.radians(2.0), twist_tip=math.radians(-1.0),
+        d_thickness_tip=-0.02, d_camber_tip=-0.005,
+        tip_radius=0.005, cap_min=False,
+        mount_origin=(0.05, 0.0, -0.35), mount_quat=q_roll_30,
         sym_axis=1, sym_value=0.0, demi_off=0.0, csg_op=1, smooth_k=0.03, active=True,
     ),
     "vertical_t_strut": Foil3D(
@@ -208,20 +220,55 @@ for fname, foil in foils_3d.items():
             if d_box > phi + 1e-12:
                 violations += 1
                 worst_gap = max(worst_gap, d_box - phi)
-    # (b) Surface unit-gradient check via central FD on an interior span station.
-    s_mid = 0.5
-    y_mid = foil.span_min + s_mid * (foil.span_max - foil.span_min)
-    c_mid = foil.chord_root + s_mid * (foil.chord_tip - foil.chord_root)
-    # Evaluate a point near upper surface in world coords (for identity mount / unmirrored check)
+    # (b) Surface unit-gradient AND analytic-grad vs central-FD check on exact surface points (phi == 0).
+    # Verifies Sampson normalization (|grad_fd| == 1) and analytical gradWorld (including dThick/dCamb morph).
+    h_fd = 1e-6
     surf_gnorms = []
-    for _ in range(40):
-        pt = tuple(float(v) for v in rng.uniform([-0.4, -0.5, -0.7], [0.8, 0.5, 0.2]))
-        phi, g = foil.eval_body(rot_t_id, pt)
-        if abs(phi) < 0.03:
-            surf_gnorms.append(math.sqrt(g[0] ** 2 + g[1] ** 2 + g[2] ** 2))
+    fd_grad_errs = []
+    fd_norm_errs = []
+    mount_rot_t = quat_to_rot_transpose_py(foil.mount_quat)
+    for s_val in (0.25, 0.50, 0.75):
+        y_f = foil.span_min + s_val * (foil.span_max - foil.span_min)
+        c_s = foil.chord_root + s_val * (foil.chord_tip - foil.chord_root)
+        a_s = foil.twist_root + s_val * (foil.twist_tip - foil.twist_root)
+        x_piv = s_val * foil.sweep_tip + 0.25 * c_s
+        z_piv = s_val * foil.dihedral_tip
+        sec_kw = dict(foil.section_kwargs)
+        sec_kw["thickness"] = sec_kw.get("thickness", 0.125780798001186) + s_val * foil.d_thickness_tip
+        sec_kw["camber"] = sec_kw.get("camber", 0.016827654576420) + s_val * foil.d_camber_tip
+        sec_s = H105(**sec_kw)
+        ca, sa = math.cos(a_s), math.sin(a_s)
+        for u_val in (-0.65, 0.55):
+            ux, uz = sec_s.P(u_val)
+            dxs = (ux - 0.25) * c_s
+            dzs = uz * c_s
+            p_f = (x_piv + dxs * ca + dzs * sa, y_f, z_piv - dxs * sa + dzs * ca)
+            # Invert mount transform: b_fold = mount_origin + R_mount * p_f
+            p_b = (
+                foil.mount_origin[0] + mount_rot_t[0][0] * p_f[0] + mount_rot_t[1][0] * p_f[1] + mount_rot_t[2][0] * p_f[2],
+                foil.mount_origin[1] + mount_rot_t[0][1] * p_f[0] + mount_rot_t[1][1] * p_f[1] + mount_rot_t[2][1] * p_f[2],
+                foil.mount_origin[2] + mount_rot_t[0][2] * p_f[0] + mount_rot_t[1][2] * p_f[1] + mount_rot_t[2][2] * p_f[2],
+            )
+            if foil.sym_axis == 1 and p_b[1] <= foil.sym_value + 0.02:
+                continue
+            phi0, g0 = foil.eval_body(rot_t_id, p_b)
+            assert abs(phi0) < 1e-12, f"{fname}: expected surface phi=0, got {phi0}"
+            surf_gnorms.append(math.sqrt(g0[0] ** 2 + g0[1] ** 2 + g0[2] ** 2))
+            g_fd = []
+            for ax in range(3):
+                pp = list(p_b); pm = list(p_b)
+                pp[ax] += h_fd; pm[ax] -= h_fd
+                g_fd.append((foil.eval_body(rot_t_id, tuple(pp))[0] - foil.eval_body(rot_t_id, tuple(pm))[0]) / (2.0 * h_fd))
+            fd_grad_errs.append(max(abs(g0[k] - g_fd[k]) for k in range(3)))
+            fd_norm_errs.append(abs(math.sqrt(sum(v * v for v in g_fd)) - 1.0))
     gn_err = max((abs(v - 1.0) for v in surf_gnorms), default=0.0)
-    print(f"[{fname}] OBB violations: {violations}/{skipped} (worst {worst_gap:.2e}), |grad| err in band: {gn_err:.2e}")
-    ok &= violations == 0 and gn_err < 1e-12
+    fd_err = max(fd_grad_errs, default=0.0)
+    fdn_err = max(fd_norm_errs, default=0.0)
+    print(
+        f"[{fname}] OBB violations: {violations}/{skipped} (worst {worst_gap:.2e}), "
+        f"|g|-1: {gn_err:.2e}, |g - g_fd|: {fd_err:.2e}, |g_fd|-1: {fdn_err:.2e}"
+    )
+    ok &= violations == 0 and gn_err < 1e-12 and fd_err < 1e-6 and fdn_err < 1e-6
 
 # (c) Symmetry-plane root continuity on mirrored centerline half-wing (`capMin = False`).
 mf = foils_3d["mirrored_swept_main_foil"]
@@ -229,14 +276,14 @@ phi_root, _ = mf.eval_body(rot_t_id, (0.20, 0.0, -0.45))
 print(f"[mirrored_root] phi at root interior (y=0): {phi_root:.6f} (must be < -0.01)")
 ok &= phi_root < -0.01
 
-# (d) Hybrid TwoLevelBrick + Analytic Foils CSG: verify OBB skip is bit-identical to unskipped eval!
+# (d) Hybrid TwoLevelBrick + Analytic Foils CSG (including canted open-root V-foil): verify bit-identical OBB skip!
 hull_brick = build_two_level_brick_py(
     exact_fn=lambda x, y, z: math.hypot(x / 1.0, math.hypot(y / 0.22, (z - 0.05) / 0.16)) - 0.45,
     fine_dims=(6, 4, 4), fine_origin=(-0.6, 0.0, -0.25), fine_spacing=(0.24, 0.12, 0.14),
     coarse_dims=(4, 4, 4), coarse_origin=(-1.2, 0.0, -0.6), coarse_spacing=(0.8, 0.4, 0.4),
     block_size=2, band=0.15, sym_axis=1, sym_value=0.0,
 )
-craft_foils = [foils_3d["mirrored_swept_main_foil"], foils_3d["vertical_t_strut"]]
+craft_foils = [foils_3d["mirrored_swept_main_foil"], foils_3d["canted_v_foil_open_root"], foils_3d["vertical_t_strut"]]
 max_skip_diff = 0.0
 for p in rng.uniform([-1.0, -1.0, -1.0], [1.5, 1.0, 0.5], (250, 3)):
     pt = (float(p[0]), float(p[1]), float(p[2]))

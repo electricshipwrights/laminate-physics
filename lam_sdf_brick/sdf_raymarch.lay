@@ -1697,16 +1697,95 @@ kernel def render_two_level_craft[P, S, C, W, N](
     }
   }.toBuf
 
-  // Stage 4: Calm water plane or studio floor + ACES/sRGB tone-mapping.
+  // Stage 4: Water surface (calm z=0 OR live 2D wave heightfield eta(x, y)) or studio floor + ACES/sRGB tone-mapping.
   val waveMaxEff = (wcfg.maxAmp * wcfg.ampScale).max(0.005 * sceneScale)
+  val hWave = wcfg.dx.min(wcfg.dy).max(0.005 * sceneScale)
   (0 until N).zip(hits.view).zip(hitSamples.view).zip(baseCol.view).map { (phhs, col) =>
     val ((pix, h), hs) = phhs
     val (ro, rd) = cameraRayJitter(pix, rcfg.width, rcfg.height, rcfg.eye, fwd, right, camUp, rcfg.tanHalfFov, rcfg.jitterX, rcfg.jitterY)
     val maxWaterT = (150.0 * sceneScale).max(400.0)
     val tObj = select(h.hit, hs.t, 1e9)
-    val finalLin = if (rcfg.showWater && rd.z < -1e-5) {
-      val tWater = -ro.z / rd.z
-      if (tWater > 0.0 && tWater < maxWaterT && tWater < tObj) {
+    val finalLin = if (rcfg.showWater) {
+      val (hasWater, (tWater, nWave)) = if (hasWaveField) {
+        val slab = rayZSlabHit(ro, rd, -waveMaxEff, waveMaxEff)
+        val tS0 = slab.re
+        val tS1 = slab.im.min(tObj).min(maxWaterT)
+        if (rd.z >= -1e-5 || tS1 < tS0) {
+          (false, (1e9, Vec3(0.0, 0.0, 1.0)))
+        } else {
+          val wRes = (0 until 64).foldLeft((tS0, (tS0, false))) { (ws, _) =>
+            val (tw, (twPrev, whit)) = ws
+            if (whit || tw > tS1) {
+              ws
+            } else {
+              val pw = ro + rd * tw
+              val (inD, ((i00, (i10, (i01, i11))), (fx, (fy, eW)))) = waveGridPrep(
+                pw.x, pw.y, wcfg.originX, wcfg.originY, wcfg.dx, wcfg.dy, wcfg.nx, wcfg.ny, wcfg.symY,
+              )
+              val eta = if (inD) {
+                waveBilinearEval(waveEta(i00), waveEta(i10), waveEta(i01), waveEta(i11), fx, fy, eW, wcfg.ampScale)
+              } else {
+                0.0
+              }
+              val dz = pw.z - eta
+              if (dz <= 0.0) {
+                (tw, (twPrev, true))
+              } else {
+                val stepW = (dz * 0.65 / (-rd.z).max(0.12)).clamp(0.35 * hWave, 2.5 * hWave)
+                (tw + stepW, (tw, false))
+              }
+            }
+          }
+          val (twHit, (twLo, wFound)) = wRes
+          if (!wFound) {
+            val twCalm = -ro.z / rd.z
+            (twHit <= tS1 && twCalm > 0.0 && twCalm < maxWaterT && twCalm < tObj, (twCalm, Vec3(0.0, 0.0, 1.0)))
+          } else {
+            val br = (0 until 4).foldLeft((twLo, twHit)) { (ab, _) =>
+              val (tLo, tHi) = ab
+              val tMid = 0.5 * (tLo + tHi)
+              val pm = ro + rd * tMid
+              val (inD, ((i00, (i10, (i01, i11))), (fx, (fy, eW)))) = waveGridPrep(
+                pm.x, pm.y, wcfg.originX, wcfg.originY, wcfg.dx, wcfg.dy, wcfg.nx, wcfg.ny, wcfg.symY,
+              )
+              val etaM = if (inD) {
+                waveBilinearEval(waveEta(i00), waveEta(i10), waveEta(i01), waveEta(i11), fx, fy, eW, wcfg.ampScale)
+              } else {
+                0.0
+              }
+              if (pm.z - etaM > 0.0) { (tMid, tHi) } else { (tLo, tMid) }
+            }
+            val tExact = 0.5 * (br._1 + br._2)
+            val wp0 = ro + rd * tExact
+            val epsW = 1.0 * hWave
+            val (inXm, ((xm00, (xm10, (xm01, xm11))), (fxm, (fym, eXm)))) = waveGridPrep(
+              wp0.x - epsW, wp0.y, wcfg.originX, wcfg.originY, wcfg.dx, wcfg.dy, wcfg.nx, wcfg.ny, wcfg.symY,
+            )
+            val etaXm = if (inXm) { waveBilinearEval(waveEta(xm00), waveEta(xm10), waveEta(xm01), waveEta(xm11), fxm, fym, eXm, wcfg.ampScale) } else { 0.0 }
+            val (inXp, ((xp00, (xp10, (xp01, xp11))), (fxp, (fyp, eXp)))) = waveGridPrep(
+              wp0.x + epsW, wp0.y, wcfg.originX, wcfg.originY, wcfg.dx, wcfg.dy, wcfg.nx, wcfg.ny, wcfg.symY,
+            )
+            val etaXp = if (inXp) { waveBilinearEval(waveEta(xp00), waveEta(xp10), waveEta(xp01), waveEta(xp11), fxp, fyp, eXp, wcfg.ampScale) } else { 0.0 }
+            val (inYm, ((ym00, (ym10, (ym01, ym11))), (fxym, (fyym, eYm)))) = waveGridPrep(
+              wp0.x, wp0.y - epsW, wcfg.originX, wcfg.originY, wcfg.dx, wcfg.dy, wcfg.nx, wcfg.ny, wcfg.symY,
+            )
+            val etaYm = if (inYm) { waveBilinearEval(waveEta(ym00), waveEta(ym10), waveEta(ym01), waveEta(ym11), fxym, fyym, eYm, wcfg.ampScale) } else { 0.0 }
+            val (inYp, ((yp00, (yp10, (yp01, yp11))), (fxyp, (fyyp, eYp)))) = waveGridPrep(
+              wp0.x, wp0.y + epsW, wcfg.originX, wcfg.originY, wcfg.dx, wcfg.dy, wcfg.nx, wcfg.ny, wcfg.symY,
+            )
+            val etaYp = if (inYp) { waveBilinearEval(waveEta(yp00), waveEta(yp10), waveEta(yp01), waveEta(yp11), fxyp, fyyp, eYp, wcfg.ampScale) } else { 0.0 }
+            val dEx = (etaXp - etaXm) / (2.0 * epsW)
+            val dEy = (etaYp - etaYm) / (2.0 * epsW)
+            (true, (tExact, v3Norm(Vec3(-dEx, -dEy, 1.0))))
+          }
+        }
+      } else {
+        val hitPlane = rd.z < -1e-5
+        val tw = select(hitPlane, -ro.z / select(hitPlane, rd.z, -1.0), 1e9)
+        (hitPlane && tw > 0.0 && tw < maxWaterT && tw < tObj, (tw, Vec3(0.0, 0.0, 1.0)))
+      }
+
+      if (hasWater && tWater < tObj) {
         val wp = ro + rd * tWater
         val cbpW = pose.pivot + rotT.mulVec(wp - pose.cg)
         val bPtW = sdfFoldBodyPointPhi(cbpW, dims.symAxis, geom.symValue, pose.demihullOffset)
@@ -1723,7 +1802,7 @@ kernel def render_two_level_craft[P, S, C, W, N](
         val phiW = sdfEvalPhiFromArr27(coarseDims, geom.coarseOrigin, geom.coarseSpacing, bPtW, cwxW, cwyW, cwzW, c27W)
         val pxWorld = pixelWorldSize(tWater, rcfg.tanHalfFov, rcfg.height)
         shadeWaterSurface(
-          col, ro, rd, wp, Vec3(0.0, 0.0, 1.0), lSun, tWater, tObj, h.hit,
+          col, ro, rd, wp, nWave, lSun, tWater, tObj, h.hit,
           phiW, Vec3(0.0, 0.0, 0.0), false, 0.0, sceneScale, pxWorld, hasWaveField, waveMaxEff, rcfg.showLines,
         )
       } else {

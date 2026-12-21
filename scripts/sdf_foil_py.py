@@ -415,6 +415,102 @@ def smoothstep_chi_py(phi, eps_sdf):
     return sig * sig * (3.0 - 2.0 * sig)
 
 
+def _resolve_deriv_s_py(p_list, sec, d_thick_tip, d_camb_tip):
+    """Exact derivative of H105Coeffs wrt span fraction s (matches `h105ResolveDerivS`)."""
+    le_r = p_list[4]
+    le_a = p_list[6]
+    has_le_r = p_list[9] > 0.5
+    has_te_w = p_list[10] > 0.5
+    has_le_a = p_list[11] > 0.5
+    has_te_a = p_list[12] > 0.5
+    ds_c = d_camb_tip / F0
+    ds_t = d_thick_tip / T0
+    t_le = math.tan(le_a) if has_le_a else (sec.gC * sec.sC * BC[0])
+    dt_le = 0.0 if has_le_a else (sec.gC * ds_c * BC[0])
+    dt_te = 0.0 if has_te_a else (-(ds_c * BC[4]) / sec.gC)
+    ddm_le = dt_le / sec.gC - ds_c * BC[0]
+    ddm_te = -(sec.gC * dt_te) - ds_c * BC[4]
+    cos_le = 1.0 / math.sqrt(1.0 + t_le * t_le)
+    b0 = math.sqrt(2.0 * max(le_r, 1e-12) / cos_le)
+    db0 = b0 * (0.5 * t_le * dt_le / (1.0 + t_le * t_le))
+    dda_le = (db0 / math.sqrt(sec.gT) - ds_t * BT[0]) if has_le_r else 0.0
+    dds_te = (-ds_t * BT[5]) if has_te_w else 0.0
+    return (ds_t, dda_le, dds_te, ds_c, ddm_le, ddm_te)
+
+
+def _point_deriv_s_py(sec, dc, u):
+    """Scalar `(dPx/ds, dPz/ds)` at contour parameter `u` (matches `h105PointDerivS`)."""
+    ds_t, dda_le, dds_te, ds_c, ddm_le, ddm_te = dc
+    xi = u * u
+    den_c = 1.0 + (sec.gC - 1.0) * xi
+    eta_c = sec.gC * xi / den_c
+    deta_c = sec.gC / (den_c * den_c)
+    om_c = 1.0 - eta_c
+    s_c_base = 0.0
+    ds_c_base = 0.0
+    for k in range(5):
+        b = BC[k] * C4[k] * ipow(eta_c, k) * ipow(om_c, 4 - k)
+        s_c_base += b
+        ds_c_base += b * (k + 1.0 - 6.0 * eta_c)
+    if eta_c <= ETA_C0:
+        q_lc = 1.0 - eta_c / ETA_C0
+        m_yc = eta_c * q_lc * q_lc * q_lc
+        m_dyc = q_lc * q_lc * (1.0 - 4.0 * eta_c / ETA_C0)
+        dyc = (ds_c_base * sec.sC + m_dyc * sec.dmLE) * deta_c
+        d_yc_ds = (eta_c * om_c * s_c_base) * ds_c + m_yc * ddm_le
+        d_dyc_ds = (ds_c_base * ds_c + m_dyc * ddm_le) * deta_c
+    else:
+        sg_c = (eta_c - ETA_C0) / (1.0 - ETA_C0)
+        m_yc = om_c * sg_c * sg_c * sg_c
+        m_dyc = sg_c * sg_c * (3.0 - 4.0 * sg_c)
+        dyc = (ds_c_base * sec.sC + m_dyc * sec.dmTE) * deta_c
+        d_yc_ds = (eta_c * om_c * s_c_base) * ds_c + m_yc * ddm_te
+        d_dyc_ds = (ds_c_base * ds_c + m_dyc * ddm_te) * deta_c
+
+    den_t = 1.0 + (sec.gT - 1.0) * xi
+    eta_t = sec.gT * xi / den_t
+    om_t = 1.0 - eta_t
+    sgn = 1.0 if u >= 0.0 else -1.0
+    sse = u * math.sqrt(sec.gT / den_t)
+    s_t_base = 0.0
+    for k in range(6):
+        s_t_base += BT[k] * C5[k] * ipow(eta_t, k) * ipow(om_t, 5 - k)
+    y_t_base = sse * om_t * s_t_base + (eta_t * ipow(om_t, 6)) * (sgn * BNOSE)
+    if eta_t <= ETA_T0:
+        q_lt = 1.0 - eta_t / ETA_T0
+        m_yt = sse * q_lt * q_lt * q_lt
+        y_s = y_t_base * sec.sT + xi * (sgn * 0.5 * sec.teThickness) + m_yt * sec.daLE
+        d_ys_ds = y_t_base * ds_t + m_yt * dda_le
+    else:
+        sg_t = (eta_t - ETA_T0) / (1.0 - ETA_T0)
+        m_yt = om_t * sg_t * sg_t * sg_t * sgn
+        y_s = y_t_base * sec.sT + xi * (sgn * 0.5 * sec.teThickness) + m_yt * sec.dsTE
+        d_ys_ds = y_t_base * ds_t + m_yt * dds_te
+
+    h2 = 1.0 + dyc * dyc
+    h = math.sqrt(h2)
+    inv_h = 1.0 / h
+    inv_h3 = inv_h / h2
+    d_px_ds = -(d_ys_ds * dyc * inv_h + y_s * d_dyc_ds * inv_h3)
+    d_pz_ds = d_yc_ds + d_ys_ds * inv_h - y_s * dyc * d_dyc_ds * inv_h3
+    return d_px_ds, d_pz_ds
+
+
+def _sdf_kernel_with_foot_py(sec, q):
+    """Mirrors `h105Sdf2WithFoot`: returns `(phi, g, u_star, use_seg, w_seg)`."""
+    phi, g, u_star = sdf_kernel(sec, q)
+    use_seg = False
+    w_seg = 0.0
+    if sec.teThickness > 0.0:
+        a, b = te_segment(sec)
+        d, t, _ = _segment(q, a, b)
+        phi_c, _ = _classify(sec, q, u_star)
+        if d < abs(phi_c) and 0.0 < t < 1.0:
+            use_seg = True
+            w_seg = t
+    return phi, g, u_star, use_seg, w_seg
+
+
 class Foil3D:
     """Reference 3D finite-span H105 foil/strut matching `SdfFoil3D` in `stdlib/sdf_foil.{lam,lay}`."""
 
@@ -487,18 +583,19 @@ class Foil3D:
         d_chord = self.chord_tip - self.chord_root
         dx_piv_ds = self.sweep_tip + 0.25 * d_chord
         piv_slope = math.hypot(dx_piv_ds, self.dihedral_tip)
-        slope_bound = (piv_slope + 0.90 * abs(d_chord) + 0.90 * c_max * d_twist_abs) / span_len
+        morph_bound = c_max * (1.2 * abs(self.d_thickness_tip) + 2.5 * abs(self.d_camber_tip))
+        slope_bound = (piv_slope + 0.90 * abs(d_chord) + 0.90 * c_max * d_twist_abs + morph_bound) / span_len
         inv_lip = 1.0 / math.sqrt(1.0 + slope_bound * slope_bound)
-        return (min_pt, max_pt), inv_lip
+        return (min_pt, max_pt), inv_lip, self.cap_min
 
     def box_dist_body(self, craft_body_pt):
-        (min_pt, max_pt), inv_lip = self.box_spec()
+        (min_pt, max_pt), inv_lip, cap_min = self.box_spec()
         mount_rot_t = quat_to_rot_transpose_py(self.mount_quat)
         b_fold, _ = _fold_body_point(craft_body_pt, self.sym_axis, self.sym_value, self.demi_off)
         rel = (b_fold[0] - self.mount_origin[0], b_fold[1] - self.mount_origin[1], b_fold[2] - self.mount_origin[2])
         p_foil = _mat3_mul_vec(mount_rot_t, rel)
         ex = _overshoot(p_foil[0], min_pt[0], max_pt[0])
-        ey = _overshoot(p_foil[1], min_pt[1], max_pt[1])
+        ey = _overshoot(p_foil[1], min_pt[1], max_pt[1]) if cap_min else max(0.0, p_foil[1] - max_pt[1])
         ez = _overshoot(p_foil[2], min_pt[2], max_pt[2])
         d2 = ex * ex + ey * ey + ez * ez
         return (math.sqrt(d2) if d2 > 0.0 else 0.0) * inv_lip
@@ -534,15 +631,23 @@ class Foil3D:
         sec_kw["thickness"] = base_t + s * self.d_thickness_tip
         sec_kw["camber"] = base_c + s * self.d_camber_tip
         sec = H105(**sec_kw)
-        phi2, g2, _ = sdf_kernel(sec, q)
+        phi2, g2, u_star, use_seg, w_seg = _sdf_kernel_with_foot_py(sec, q)
+
+        dc = _resolve_deriv_s_py(lam_params(sec_kw), sec, self.d_thickness_tip, self.d_camber_tip)
+        if use_seg:
+            dpu = _point_deriv_s_py(sec, dc, 1.0)
+            dpl = _point_deriv_s_py(sec, dc, -1.0)
+            dp_foot_ds = (dpu[0] + w_seg * (dpl[0] - dpu[0]), dpu[1] + w_seg * (dpl[1] - dpu[1]))
+        else:
+            dp_foot_ds = _point_deriv_s_py(sec, dc, u_star)
 
         x_surf_u = (q[0] - phi2 * g2[0]) - 0.25
         z_surf_u = q[1] - phi2 * g2[1]
         dx_piv_ds = self.sweep_tip + 0.25 * d_chord
         rot_piv_x = -dx_piv_ds * ca + self.dihedral_tip * sa
         rot_piv_z = -dx_piv_ds * sa - self.dihedral_tip * ca
-        v_sec_x = rot_piv_x - c * z_surf_u * d_twist - x_surf_u * d_chord
-        v_sec_z = rot_piv_z + c * x_surf_u * d_twist - z_surf_u * d_chord
+        v_sec_x = rot_piv_x - c * z_surf_u * d_twist - x_surf_u * d_chord - c * dp_foot_ds[0]
+        v_sec_z = rot_piv_z + c * x_surf_u * d_twist - z_surf_u * d_chord - c * dp_foot_ds[1]
         df_dy_surf = (g2[0] * v_sec_x + g2[1] * v_sec_z) / span_len
         inv_norm = 1.0 / math.sqrt(1.0 + df_dy_surf * df_dy_surf)
 
