@@ -17,7 +17,7 @@ import os
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lam_cli import find_lam_bin
-from lam_sim import check_volume_drift, compile_kernel, compile_pipeline, parse_fault_bits
+from lam_sim import compile_kernel, compile_pipeline, eval_volume_drift, parse_fault_bits
 import re
 import struct
 import subprocess
@@ -329,6 +329,7 @@ def main():
     n_chunks = total_steps // chunk_steps
 
     cases_out = {}
+    vol_violations = []
     cur_in = os.path.join(build_dir, "case_in.bin")
     state_tmp = os.path.join(build_dir, "case_state.bin")
     diag_out = os.path.join(build_dir, "case_diag.bin")
@@ -359,7 +360,9 @@ def main():
             parse_fault_bits(r_dg.stdout, f"ventilation/{c_key} diag step={step_num}")
             with open(diag_out, "rb") as fd:
                 wv, ke, px, pz, fx, fz = struct.unpack("<6f", fd.read(24))
-            rel_dvol = check_volume_drift(vol0, wv, args.max_vol_drift, f"ventilation/{c_key} step={step_num}")
+            rel_dvol, v_err = eval_volume_drift(vol0, wv, args.max_vol_drift, f"ventilation/{c_key} step={step_num}")
+            if v_err is not None:
+                vol_violations.append(v_err)
             hist.append({
                 "step": step_num,
                 "t_sec": round(step_num * dt, 4),
@@ -440,12 +443,19 @@ def main():
             "max_all_fields_diff": max_all_diff5,
         },
         "cases": cases_out,
+        "volume_drift_gate": {
+            "max_rel_drift": args.max_vol_drift,
+            "passed": len(vol_violations) == 0,
+            "violations": vol_violations,
+        },
     }
 
     out_json = os.path.join(IF_DIR, "ventilation_1m_results.json")
     with open(out_json, "w", encoding="utf-8") as f:
         json.dump(summary, f)
     print(f"\nSaved {out_json} ({os.path.getsize(out_json):,} bytes)! Peak 1.11M-cell M1 GPU = {best_mdups:.2f} MDUPS ({speedup:.2f}x CPU)!")
+    if vol_violations:
+        raise RuntimeError("Volume conservation gate failed:\n  " + "\n  ".join(vol_violations))
 
 
 if __name__ == "__main__":

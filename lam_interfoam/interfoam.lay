@@ -134,7 +134,8 @@ def ifEastOpPhiBuf[N](
 // state `(alpha^n, u*, p_rgh^n)`: computes the solenoidal projected face Courant flux ONCE
 // from `(alpha^n, u*, p_rgh^n)`, runs 2 Zalesak-MULES + 3D CICSAM subcycles on `alpha` with
 // that frozen flux, corrects velocity `u* -> u^{n+1}` with the same `alpha^n` used by `if3`/`if4`,
-// and updates `p_rgh` continuously across the density change to preserve exact `z_ref` invariance.
+// and updates `p_rgh` continuously across the density change. Invariant to `z_ref` in the absence
+// of sponge cells (where `bc > 0` defines `gz = 0` as the still-water level).
 kernel def if5_vof_vel_step[N](
   grid: Buf[IfCell, N],
   dims: (I32, I32, I32),

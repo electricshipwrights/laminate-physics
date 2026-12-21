@@ -20,7 +20,7 @@ import os
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lam_cli import find_lam_bin
-from lam_sim import check_volume_drift, compile_kernel, compile_pipeline, parse_fault_bits
+from lam_sim import compile_kernel, compile_pipeline, eval_volume_drift, parse_fault_bits
 import re
 import struct
 import subprocess
@@ -300,6 +300,7 @@ def main():
     diag_bin = os.path.join(diag_dir, "bench_metal")
 
     history = []
+    vol_violations = []
     slices_xz = {}
     snap_steps = {680: "impact_t042", 1040: "vertical_jet_t060", 1760: "overturning_t105"}
     tot_gpu_ms = 0.0
@@ -328,7 +329,9 @@ def main():
         z_splash = float(np.max(z_g[wet_pts])) if np.any(wet_pts) else 0.0
         spd_max = float(np.max(np.sqrt(st[..., 4]**2 + st[..., 5]**2 + st[..., 6]**2)))
 
-        rel_dvol = check_volume_drift(vol0, wv, args.max_vol_drift, f"marin step={step_num}")
+        rel_dvol, v_err = eval_volume_drift(vol0, wv, args.max_vol_drift, f"marin step={step_num}")
+        if v_err is not None:
+            vol_violations.append(v_err)
         history.append({
             "step": step_num,
             "t_sec": round(t_s, 4),
@@ -464,6 +467,11 @@ def main():
         },
         "history": history,
         "centerline_xz_slices": slices_xz,
+        "volume_drift_gate": {
+            "max_rel_drift": args.max_vol_drift,
+            "passed": len(vol_violations) == 0,
+            "violations": vol_violations,
+        },
     }
 
     for tmpf in (init_bin, cur_in, out_c10, out_m10, diag_out):
@@ -479,6 +487,8 @@ def main():
         f"  P1_peak = {p1_peak:.2f} kPa @ {p1_peak_t:.3f}s (MARIN 1kHz: {_EXP_DATA['P1_raw_1000Hz_peak_kPa']:.2f} kPa, 25ms-avg: {_EXP_DATA['P1_25ms_avg_peak_kPa']:.2f} kPa @ {_EXP_DATA['P1_raw_1000Hz_peak_t_s']:.3f}s)\n"
         f"  RMSE vs official MARIN: H4 = {rmse_h4*1000:.1f} mm, H2 = {rmse_h2*1000:.1f} mm, P1 plateau (t>=0.5s) = {rmse_p1_plateau:.3f} kPa | u_max = {umax_all:.2f} m/s"
     )
+    if vol_violations:
+        raise RuntimeError("Volume conservation gate failed:\n  " + "\n  ".join(vol_violations))
 
 
 if __name__ == "__main__":

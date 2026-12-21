@@ -25,7 +25,7 @@ ROOT = os.path.dirname(SCRIPT_DIR)
 sys.path.insert(0, SCRIPT_DIR)
 
 from lam_cli import find_lam_bin
-from lam_sim import check_volume_drift, compile_kernel, compile_pipeline, parse_fault_bits
+from lam_sim import compile_kernel, compile_pipeline, eval_volume_drift, parse_fault_bits
 from run_interfoam_dambreak import (
     MARTIN_MOYCE_EXP,
     build_dambreak_initial_state,
@@ -167,7 +167,7 @@ def measure_stokes_metrics(st, x_g, dx, meta):
     }
 
 
-def run_stokes_suite(lam_bin, max_vol_drift=0.02):
+def run_stokes_suite(lam_bin, max_vol_drift=0.02, violations=None):
     print("\n=== [1/4] 3D Progressive Stokes Wave Attenuation & Free-Surface nu_t Test (30,720 cells) ===")
     cells0, x_g, z_g, meta = build_stokes_wave_state()
     nx, ny, nz = meta["nx"], meta["ny"], meta["nz"]
@@ -196,7 +196,9 @@ def run_stokes_suite(lam_bin, max_vol_drift=0.02):
         eng_ret = m_end["mech_energy_J"] / m0["mech_energy_J"]
         vol0 = float(np.sum(cells0[..., 0]))
         vol1 = float(np.sum(st_end[..., 0]))
-        rel_dvol = check_volume_drift(vol0, vol1, max_vol_drift, f"stokes/{key}")
+        rel_dvol, v_err = eval_volume_drift(vol0, vol1, max_vol_drift, f"stokes/{key}")
+        if v_err is not None and violations is not None:
+            violations.append(v_err)
         results["models"][key] = {
             "gpu_ms": mm["total_or_gpu_ms"],
             "ms_per_step": mm["ms_per_step"],
@@ -206,6 +208,7 @@ def run_stokes_suite(lam_bin, max_vol_drift=0.02):
             "amplitude_retention": round(amp_ret, 4),
             "energy_retention": round(eng_ret, 4),
             "rel_vol_drift": rel_dvol,
+            "vol_drift_passed": v_err is None,
         }
         print(
             f"  [{key:10s}] {mm['ms_per_step']:.3f} ms/step ({mm['mdups']:.1f} MDUPS) | "
@@ -219,7 +222,7 @@ def run_stokes_suite(lam_bin, max_vol_drift=0.02):
 # 2. 102,400-Cell Dam-Break + Column Obstacle Speed & Martin-Moyce Validation
 # =============================================================================
 
-def run_dambreak102k_suite(lam_bin, max_vol_drift=0.02):
+def run_dambreak102k_suite(lam_bin, max_vol_drift=0.02, violations=None):
     print("\n=== [2/4] 102,400-Cell 3D Dam-Break Speed, C99/Metal Parity & Martin-Moyce Validation ===")
     nx, ny, nz = 80, 32, 40
     n_cells = nx * ny * nz
@@ -276,7 +279,9 @@ def run_dambreak102k_suite(lam_bin, max_vol_drift=0.02):
 
         st_end = read_state_tensor(m480_bin, nx, ny, nz)
         vol_end = float(np.sum(st_end[..., 0][fl_mask], dtype=np.float64) * (dx ** 3))
-        rel_dvol = check_volume_drift(vol0, vol_end, max_vol_drift, f"dambreak102k/{key}")
+        rel_dvol, v_err = eval_volume_drift(vol0, vol_end, max_vol_drift, f"dambreak102k/{key}")
+        if v_err is not None and violations is not None:
+            violations.append(v_err)
         ts_arr = np.array([p[0] for p in sim_pts])
         xs_arr = np.array([p[1] for p in sim_pts])
         mm_errs = [float(np.interp(pt["T_star"], ts_arr, xs_arr)) - pt["X_over_a"] for pt in MARTIN_MOYCE_EXP[1:]]
@@ -293,6 +298,7 @@ def run_dambreak102k_suite(lam_bin, max_vol_drift=0.02):
             "martin_moyce_rmse": round(mm_rmse, 4),
             "surge_series": [{"T_star": round(t, 3), "X_over_a": round(x, 3)} for t, x in sim_pts[:9]],
             "rel_vol_drift": rel_dvol,
+            "vol_drift_passed": v_err is None,
             "alpha_bounds": [float(np.min(st_end[..., 0])), float(np.max(st_end[..., 0]))],
         }
         print(
@@ -307,7 +313,7 @@ def run_dambreak102k_suite(lam_bin, max_vol_drift=0.02):
 # 3. 573,440-Cell SPHERIC Test 2 / MARIN 3D Dam-Break Re-Validation
 # =============================================================================
 
-def run_marin573k_les(lam_bin, max_vol_drift=0.02):
+def run_marin573k_les(lam_bin, max_vol_drift=0.02, violations=None):
     print("\n=== [3/4] 573,440-Cell SPHERIC Test 2 / MARIN 3D Dam-Break (Vreman-LES vs. SA-Upwind Baseline) ===")
     nx, ny, nz = 160, 56, 64
     n_cells = nx * ny * nz
@@ -374,7 +380,9 @@ def run_marin573k_les(lam_bin, max_vol_drift=0.02):
         ptot_p1_pa = float(np.mean(wz1 * ptot_patch[:, 0] + wz2 * ptot_patch[:, 1]))
         p1_kpa = max(0.0, ptot_p1_pa / 1000.0)
         spd_max = float(np.max(np.sqrt(st[..., 4]**2 + st[..., 5]**2 + st[..., 6]**2)))
-        rel_dvol = check_volume_drift(vol0, wv, max_vol_drift, f"marin573k/vreman_les step={step_num}")
+        rel_dvol, v_err = eval_volume_drift(vol0, wv, max_vol_drift, f"marin573k/vreman_les step={step_num}")
+        if v_err is not None and violations is not None:
+            violations.append(v_err)
         history.append({
             "step": step_num,
             "t_sec": round(step_num * dt, 4),
@@ -458,7 +466,7 @@ def run_marin573k_les(lam_bin, max_vol_drift=0.02):
 # 4. 1,105,920-Cell Shallow-Submergence Breaking Hydrofoil & Strut Ventilation
 # =============================================================================
 
-def run_foil1m_les(lam_bin, max_vol_drift=0.05):
+def run_foil1m_les(lam_bin, max_vol_drift=0.05, violations=None):
     print("\n=== [4/4] 1,105,920-Cell Shallow Breaking Hydrofoil (h/C = 0.28) & Strut Ventilation ===")
     nx, ny, nz = 192, 72, 80
     n_cells = nx * ny * nz
@@ -493,7 +501,9 @@ def run_foil1m_les(lam_bin, max_vol_drift=0.05):
         parse_fault_bits(r_dg.stdout, f"foil1m/vreman_les diag step={ch*80}")
         with open(diag_out, "rb") as fd:
             wv, _, _, _, fx, fz = struct.unpack("<6f", fd.read(24))
-        rel_dvol = check_volume_drift(vol0, wv, max_vol_drift, f"foil1m/vreman_les step={ch*80}")
+        rel_dvol, v_err = eval_volume_drift(vol0, wv, max_vol_drift, f"foil1m/vreman_les step={ch*80}")
+        if v_err is not None and violations is not None:
+            violations.append(v_err)
         print(f"  step {ch*80:3d} (t={ch*80*dt:.3f}s): Drag Fx={fx:7.2f} N, Lift Fz={fz:7.2f} N, Vol={wv:.4f} m^3 (dV/V0={rel_dvol:+.2e})")
 
     st_final = read_state_tensor(cur_in, nx, ny, nz)
@@ -552,19 +562,28 @@ def main():
 
     lam_bin = find_lam_bin(ROOT)
     data = json.load(open(OUT_JSON)) if os.path.exists(OUT_JSON) else {}
+    vol_violations = []
 
     if args.suite in ("stokes", "fast", "all"):
-        data["stokes_wave_31k"] = run_stokes_suite(lam_bin, max_vol_drift=args.max_vol_drift)
+        data["stokes_wave_31k"] = run_stokes_suite(lam_bin, max_vol_drift=args.max_vol_drift, violations=vol_violations)
     if args.suite in ("dambreak102k", "fast", "all"):
-        data["dambreak_102k"] = run_dambreak102k_suite(lam_bin, max_vol_drift=args.max_vol_drift)
+        data["dambreak_102k"] = run_dambreak102k_suite(lam_bin, max_vol_drift=args.max_vol_drift, violations=vol_violations)
     if args.suite in ("marin573k", "all"):
-        data["marin_573k"] = run_marin573k_les(lam_bin, max_vol_drift=args.max_vol_drift)
+        data["marin_573k"] = run_marin573k_les(lam_bin, max_vol_drift=args.max_vol_drift, violations=vol_violations)
     if args.suite in ("foil1m", "all"):
-        data["foil_breaking_1m"] = run_foil1m_les(lam_bin, max_vol_drift=args.max_open_vol_drift)
+        data["foil_breaking_1m"] = run_foil1m_les(lam_bin, max_vol_drift=args.max_open_vol_drift, violations=vol_violations)
 
+    data["volume_drift_gate"] = {
+        "max_rel_drift": args.max_vol_drift,
+        "max_open_rel_drift": args.max_open_vol_drift,
+        "passed": len(vol_violations) == 0,
+        "violations": vol_violations,
+    }
     with open(OUT_JSON, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
     print(f"\nSaved {OUT_JSON}!")
+    if vol_violations:
+        raise RuntimeError("Volume conservation gate failed:\n  " + "\n  ".join(vol_violations))
 
 
 if __name__ == "__main__":

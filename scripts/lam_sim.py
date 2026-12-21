@@ -1360,19 +1360,31 @@ def parse_fault_bits(stdout: str, label: str = "") -> int:
     return flt
 
 
+def eval_volume_drift(vol0: float, vol_cur: float, max_rel_drift: float, label: str = "") -> tuple[float, str | None]:
+    """
+    Computes relative water-volume drift `(vol_cur - vol0) / vol0` and returns
+    `(rel_drift, violation_msg)` where `violation_msg` is `None` if within threshold.
+    Use this in multi-case campaign scripts to record all results to JSON before failing.
+    """
+    prefix = f"[{label}] " if label else ""
+    if not (math.isfinite(vol0) and math.isfinite(vol_cur)) or vol0 <= 0.0:
+        return float("nan"), f"{prefix}Invalid water volume: vol0={vol0}, vol_cur={vol_cur}"
+    rel = (vol_cur - vol0) / vol0
+    if abs(rel) > max_rel_drift:
+        msg = (
+            f"{prefix}Water volume conservation violated: rel_vol_drift={rel:+.4e} "
+            f"(vol0={vol0:.6f} -> vol={vol_cur:.6f}) exceeds max_rel_drift={max_rel_drift:.4e}"
+        )
+        return rel, msg
+    return rel, None
+
+
 def check_volume_drift(vol0: float, vol_cur: float, max_rel_drift: float, label: str = "") -> float:
     """
     Computes relative water-volume drift `(vol_cur - vol0) / vol0` and raises
     `RuntimeError` (failing with non-zero exit) if non-finite or `|rel_drift| > max_rel_drift`.
     """
-    if not (math.isfinite(vol0) and math.isfinite(vol_cur)) or vol0 <= 0.0:
-        prefix = f"[{label}] " if label else ""
-        raise RuntimeError(f"{prefix}Invalid water volume: vol0={vol0}, vol_cur={vol_cur}")
-    rel = (vol_cur - vol0) / vol0
-    if abs(rel) > max_rel_drift:
-        prefix = f"[{label}] " if label else ""
-        raise RuntimeError(
-            f"{prefix}Water volume conservation violated: rel_vol_drift={rel:+.4e} "
-            f"(vol0={vol0:.6f} -> vol={vol_cur:.6f}) exceeds max_rel_drift={max_rel_drift:.4e}"
-        )
+    rel, err = eval_volume_drift(vol0, vol_cur, max_rel_drift, label=label)
+    if err is not None:
+        raise RuntimeError(err)
     return rel

@@ -73,6 +73,9 @@ def if1aUpdateCell(c, rLims) = {
   (c._1, (c._2._1, Vec3(c._2._2.x, rLims.re, rLims.im)))
 }
 
+// Single VOF sub-step alpha update with [0, 1] clamping and optional sponge relaxation.
+// Note: sponge relaxation (`bc > 0`) uses `gz < 0` to identify still-water depth, so
+// `z_ref` shift-invariance holds strictly in the absence of sponge cells (where `bc <= 0`).
 def ifAlphaSubstep(aCur, gz, bc, divTot) = {
   val aAdv = (aCur - divTot).clamp(0.0, 1.0)
   val sp = spongeOf(bc)
@@ -406,7 +409,8 @@ def if5VofVelCombineCell(c, nbr6, aNew, cfg) = {
   val pOld = c._2._2.x
   // Shift p_rgh across the VOF update so p_tot = p_rgh - rho(alpha)*gz remains continuous;
   // eliminates the warm-start hydrostatic shock on crossed cells and preserves exact z_ref
-  // shift invariance across finite Jacobi Poisson sweeps.
+  // shift invariance across finite Jacobi Poisson sweeps in the absence of sponge cells
+  // (where bc > 0 defines gz = 0 as the still-water level).
   val pWarm = (pOld + (rhoOf(aNew) - rhoOf(aOld)) * gz) * fl
   ((Complex(aNew, nuT), c._1._2), (velCell._2._1, Vec3(pWarm, pOld, c._2._2.z)))
 }

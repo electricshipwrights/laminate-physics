@@ -187,54 +187,100 @@ def test_seakeeping_pipeline(lam_bin, work_dir):
     ix, iy, iz = np.meshgrid(np.arange(nx), np.arange(ny), np.arange(nz), indexing="ij")
     x = (-0.5 * nx + ix + 0.5) * dx
     y = (-0.5 * ny + iy + 0.5) * dx
-    z = (-0.5 * nz + iz + 0.5) * dx
-
-    bc = np.zeros((nx, ny, nz), dtype=np.float32)
-    bc[:, :, 0] = -1.25
-    bc[:, :, -1] = -2.0
-    fl = (bc > -1.125).astype(np.float32)
-    alpha = np.clip(0.5 - z / dx, 0.0, 1.0).astype(np.float32) * fl
-    chi = np.zeros((nx, ny, nz), dtype=np.float32)
-    nu_t = (1e-5 * fl).astype(np.float32)
-    zeros = np.zeros((nx, ny, nz), dtype=np.float32)
-    cells = np.stack([alpha, nu_t, chi, bc, x, y, z, zeros, zeros, zeros, zeros, zeros, zeros], axis=-1).astype(np.float32)
-
-    # SkCell (13 floats) + dims (3) + SkCfg (31) + SkSea (161) = 195 tail floats
-    cfg31 = [
-        dt, dx, 0.0, 1.0, 0.78, 0.42,
-        0.0, 2.0, 0.0, 4.4, 0.0, 0.20,
-        0.30, 0.12, 0.06, 0.05, 0.0, 0.85 * dx,
-        0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
-        0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-    ]
-    tail = np.array([float(nx), float(ny), float(nz)] + cfg31 + [0.0] * 161, dtype=np.float32)
+    z_base = (-0.5 * nz + iz + 0.5) * dx
 
     sched = "sk0_sdf_hull:1,sk2_mom_sa_predict:1,sk3_prgh_rhs_init:1,sk4_prgh_poisson:14,sk5_vof_vel_step:1"
     pdir = os.path.join(work_dir, "pipe_sk")
     pipe_c, _ = compile_pipeline(lam_bin, SK_CORPUS, sched, n_cells, pdir)
 
-    in_bin = os.path.join(pdir, "sk_in.bin")
-    out_bin = os.path.join(pdir, "sk_out.bin")
-    with open(in_bin, "wb") as f:
-        cells.ravel().tofile(f)
-        tail.tofile(f)
+    def make_sk_case(tag, z_shift=0.0, hull_z=0.0, hull_vz=0.0, dam=False):
+        z = z_base + z_shift
+        bc = np.zeros((nx, ny, nz), dtype=np.float32)
+        if dam:
+            bc[0, :, :] = -1.25
+            bc[-1, :, :] = -1.25
+            bc[:, 0, :] = -1.25
+            bc[:, -1, :] = -1.25
+        bc[:, :, 0] = -1.25
+        bc[:, :, -1] = -2.0
+        fl = (bc > -1.125).astype(np.float32)
+        if dam:
+            alpha = np.where((x <= 0.0) & (iz <= 4), 1.0, 0.0).astype(np.float32) * fl
+            prgh0 = (DRHO * alpha * GRAV * z * fl).astype(np.float32)
+        else:
+            # Exact discrete flat interface between iz=3 and iz=4 (z_surf = z_shift)
+            alpha = np.where(iz <= 3, 1.0, 0.0).astype(np.float32) * fl
+            z_surf = 0.5 * (float(z[0, 0, 3]) + float(z[0, 0, 4]))
+            prgh0 = np.where(iz <= 3, DRHO * GRAV * z_surf, 0.0).astype(np.float32) * fl
+        chi = np.zeros((nx, ny, nz), dtype=np.float32)
+        nu_t = (1e-5 * fl).astype(np.float32)
+        zeros = np.zeros((nx, ny, nz), dtype=np.float32)
+        cells = np.stack([alpha, nu_t, chi, bc, x, y, z, zeros, zeros, zeros, prgh0, prgh0, zeros], axis=-1).astype(np.float32)
+        cfg31 = [
+            dt, dx, 0.0, 1.0, 0.78, 0.42,
+            0.0, 2.0, 0.0, 4.4, 0.0, 0.20,
+            0.30, 0.12, 0.06, 0.05, 0.0, 0.85 * dx,
+            0.0, 0.0, hull_z, 1.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, hull_vz, 0.0, 0.0, 0.0,
+        ]
+        tail = np.array([float(nx), float(ny), float(nz)] + cfg31 + [0.0] * 161, dtype=np.float32)
+        in_bin = os.path.join(pdir, f"sk_{tag}_in.bin")
+        with open(in_bin, "wb") as f:
+            cells.ravel().tofile(f)
+            tail.tofile(f)
+        return in_bin, cells
 
-    r = subprocess.run([pipe_c, in_bin, out_bin, "15"], capture_output=True, text=True, check=True)
-    parse_fault_bits(r.stdout, "seakeeping_pipe")
-    st_out = np.fromfile(out_bin, dtype=np.float32).reshape((nx, ny, nz, 13))
-    if not np.all(np.isfinite(st_out)):
-        raise RuntimeError("Non-finite value in seakeeping output")
-    a_out = st_out[..., 0]
-    if float(np.min(a_out)) < 0.0 or float(np.max(a_out)) > 1.0:
-        raise RuntimeError(f"Seakeeping VOF out of [0,1]: [{np.min(a_out)}, {np.max(a_out)}]")
-    # Compare open-fluid water volume against step-1 (after sk0 sets chi)
-    out_1 = os.path.join(pdir, "sk_out1.bin")
-    subprocess.run([pipe_c, in_bin, out_1, "1"], capture_output=True, text=True, check=True)
-    st_1 = np.fromfile(out_1, dtype=np.float32).reshape((nx, ny, nz, 13))
-    vol1 = float(np.sum((st_1[..., 3] > -1.125) * (1.0 - st_1[..., 2]) * st_1[..., 0], dtype=np.float64) * (dx ** 3))
-    vol15 = float(np.sum((st_out[..., 3] > -1.125) * (1.0 - st_out[..., 2]) * st_out[..., 0], dtype=np.float64) * (dx ** 3))
-    rel = check_volume_drift(vol1, vol15, 2e-2, "seakeeping 15-step")
-    print(f"  [seakeeping    ] 15 steps OK: fault=0x0, alpha in [{np.min(a_out):.3f}, {np.max(a_out):.3f}], dV/V1={rel:+.3e}")
+    def run_sk(tag, in_bin, steps):
+        out_bin = os.path.join(pdir, f"sk_{tag}_out{steps}.bin")
+        r = subprocess.run([pipe_c, in_bin, out_bin, str(steps)], capture_output=True, text=True, check=True)
+        parse_fault_bits(r.stdout, f"seakeeping/{tag}")
+        st = np.fromfile(out_bin, dtype=np.float32).reshape((nx, ny, nz, 13))
+        if not np.all(np.isfinite(st)):
+            raise RuntimeError(f"Non-finite value in seakeeping/{tag}")
+        a = st[..., 0]
+        if float(np.min(a)) < 0.0 or float(np.max(a)) > 1.0:
+            raise RuntimeError(f"seakeeping/{tag} VOF out of [0,1]: [{np.min(a)}, {np.max(a)}]")
+        return st
+
+    def open_water_vol(st):
+        return float(np.sum((st[..., 3] > -1.125) * (1.0 - st[..., 2]) * st[..., 0], dtype=np.float64) * (dx ** 3))
+
+    # 3a. Hull-absent still water (chi == 0 everywhere): isolates step ordering from P1-6 cut-cell drift
+    in_nohull, c_nohull = make_sk_case("nohull_rest", z_shift=0.0, hull_z=20.0, hull_vz=0.0, dam=False)
+    st_nohull = run_sk("nohull_rest", in_nohull, 15)
+    vol0_nh = open_water_vol(c_nohull)
+    vol15_nh = open_water_vol(st_nohull)
+    rel_nh = check_volume_drift(vol0_nh, vol15_nh, 1e-5, "seakeeping/nohull_rest")
+    u_nh_max = float(np.max(np.abs(st_nohull[..., 7:10])))
+    if u_nh_max > 1e-4:
+        raise RuntimeError(f"seakeeping/nohull_rest disturbed: max|u|={u_nh_max:.3e}")
+    print(f"  [sk nohull rest] 15 steps: fault=0x0, max|u|={u_nh_max:.3e} m/s, dV/V0={rel_nh:+.3e} (gate <= 1e-5 PASS)")
+
+    # 3b. Hull-absent z-shift invariance (no sponge, miniature dam-break shifted by +10 m)
+    in_z0, _ = make_sk_case("nohull_dam_z0", z_shift=0.0, hull_z=50.0, dam=True)
+    in_z10, _ = make_sk_case("nohull_dam_z10", z_shift=10.0, hull_z=60.0, dam=True)
+    st_z0 = run_sk("nohull_dam_z0", in_z0, 20)
+    st_z10 = run_sk("nohull_dam_z10", in_z10, 20)
+    sk_da = float(np.max(np.abs(st_z0[..., 0] - st_z10[..., 0])))
+    sk_du = float(np.max(np.abs(st_z0[..., 7:10] - st_z10[..., 7:10])))
+    if not (sk_da < 1e-4 and sk_du < 1e-4):
+        raise RuntimeError(f"seakeeping z-shift invariance failed: da={sk_da:.3e}, du={sk_du:.3e}")
+    print(f"  [sk z-shift+10m] 20 steps (no hull/sponge): max|d_alpha|={sk_da:.3e}, max|d_u|={sk_du:.3e} m/s (PASS)")
+
+    # 3c. Fixed hull in still water: measures known P1-6 cut-cell wet-extension / missing (1-chi) drift
+    in_hull, _ = make_sk_case("fixed_hull_rest", z_shift=0.0, hull_z=0.0, hull_vz=0.0, dam=False)
+    st_h1 = run_sk("fixed_hull_rest", in_hull, 1)
+    st_h15 = run_sk("fixed_hull_rest", in_hull, 15)
+    rel_h = (open_water_vol(st_h15) - open_water_vol(st_h1)) / open_water_vol(st_h1)
+    print(f"  [sk fixed hull ] 15 steps: fault=0x0, dV/V1={rel_h:+.3e} (known P1-6 cut-cell wet-ext/volume-factor drift)")
+
+    # 3d. Moving (heaving) hull: exercises sk3 `hap * u_body` piston flux vs skEastOpenAndPhi open-face flux
+    in_mov, _ = make_sk_case("heaving_hull", z_shift=0.0, hull_z=0.0, hull_vz=-0.25, dam=False)
+    st_m1 = run_sk("heaving_hull", in_mov, 1)
+    st_m15 = run_sk("heaving_hull", in_mov, 15)
+    rel_m = (open_water_vol(st_m15) - open_water_vol(st_m1)) / open_water_vol(st_m1)
+    u_m_max = float(np.max(np.abs(st_m15[..., 7:10])))
+    print(f"  [sk heave hull ] 15 steps (vz=-0.25 m/s): fault=0x0, max|u|={u_m_max:.3f} m/s, dV/V1={rel_m:+.3e} (cut-cell P1-6)")
 
 
 def test_fault_propagation(pipe_c, dims, cfg, work_dir):

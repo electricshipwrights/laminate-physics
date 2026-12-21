@@ -278,6 +278,13 @@ def skCicsamEastFlux(cLL, gsqL, cL, cR, gsqR, cRR, ax, cfg) = {
   )
 }
 
+// Open-face projected Courant flux for seakeeping VOF (`faceOpenVof` uses `isFluidDomOf`,
+// excluding the moving-hull piston flux `hap * 0.5 * (u_bL + u_bR)` that `sk3AxisDiv` adds
+// to `faceOpenP` with `notWallOf`). Water is advected through the open fluid aperture only:
+// away from a moving hull this agrees with the Poisson face flux where the masks match,
+// whereas in cut cells adjacent to a moving hull `div(phiLam) = -div(hap * u_body) != 0`
+// and `(aCur - divTot).clamp(0, 1)` + the cut-cell wet-extension blend absorb the mismatch
+// (see REVIEW.md P1-6).
 def skEastOpenAndPhi(cL, cR, ax, cfg) = {
   val sim6 = cfg._1._1
   val dt = sim6._1.re
@@ -301,18 +308,15 @@ def sk1aUpdateCell(c, rLims) = {
   (c._1, (c._2._1, (c._2._2._1, Vec3(c._2._2._2.x, rLims.re, rLims.im))))
 }
 
-def sk1bWetPair(cm, cp) = {
-  val wm = isFluidDomOf(cm._1._2.im) * (1.0 - cm._1._2.re + 1e-4)
-  val wp = isFluidDomOf(cp._1._2.im) * (1.0 - cp._1._2.re + 1e-4)
-  Complex(wm + wp, wm * cm._1._1.re + wp * cp._1._1.re)
-}
-
 def skAlphaWetPair(am, ap, cm, cp) = {
   val wm = isFluidDomOf(cm._1._2.im) * (1.0 - cm._1._2.re + 1e-4)
   val wp = isFluidDomOf(cp._1._2.im) * (1.0 - cp._1._2.re + 1e-4)
   Complex(wm + wp, wm * am + wp * ap)
 }
 
+// Shared VOF sub-step alpha update for both `sk1bUpdateCell` and `sk5_vof_vel_step`.
+// Note: in cut cells (`chi > 0`), `divTot` is not divided by `(1 - chi)` and the wet-extension
+// blend `lerp(aAdv, aWetExt, chi.sq)` is non-conservative (REVIEW.md P1-6).
 def skAlphaSubstep(aCur, aNbr6, c, nbr6, divTot, cfg, sea) = {
   val chi = c._1._2.re
   val bc = c._1._2.im
@@ -335,26 +339,10 @@ def skAlphaSubstep(aCur, aNbr6, c, nbr6, divTot, cfg, sea) = {
 }
 
 def sk1bUpdateCell(c, nbr6, divTot, cfg, sea) = {
-  val alpha = c._1._1.re
-  val nuT = c._1._1.im
-  val chi = c._1._2.re
-  val bc = c._1._2.im
-  val pos = c._2._1
-
-  val aAdv = (alpha - divTot).clamp(0.0, 1.0)
-  val w0 = isFluidDomOf(bc) * (1.0 - chi + 1e-4)
   val ((xm, xp), ((ym, yp), (zm, zp))) = nbr6
-  val wetNb = sk1bWetPair(xm, xp) + sk1bWetPair(ym, yp) + sk1bWetPair(zm, zp)
-  val ws = w0 + 1e-6 + wetNb.re
-  val wa = w0 * alpha + wetNb.im
-  val aWetExt = wa / ws
-  val aExt = lerp(aAdv, aWetExt, chi.sq)
-
-  val aWaveCalm = stokesWaveAlpha(pos, cfg, sea, spInOf(bc))
-  val aSp1 = lerp(aExt, aWaveCalm.re, spInOf(bc))
-  val aSp2 = lerp(aSp1, aWaveCalm.im, spOutOf(bc))
-  val aNew = aSp2.clamp(0.0, 1.0) * isFluidDomOf(bc)
-  ((Complex(aNew, nuT), c._1._2), c._2)
+  val aNbr6 = ((xm._1._1.re, xp._1._1.re), ((ym._1._1.re, yp._1._1.re), (zm._1._1.re, zp._1._1.re)))
+  val aNew = skAlphaSubstep(c._1._1.re, aNbr6, c, nbr6, divTot, cfg, sea)
+  ((Complex(aNew, c._1._1.im), c._1._2), c._2)
 }
 
 def sk2SaAxisStat(c, cm, cp, va, invDx, inv2Dx, invDx2) = {

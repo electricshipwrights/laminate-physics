@@ -18,7 +18,7 @@ import os
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lam_cli import find_lam_bin
-from lam_sim import check_volume_drift, compile_kernel, compile_pipeline, parse_fault_bits
+from lam_sim import compile_kernel, compile_pipeline, eval_volume_drift, parse_fault_bits
 import re
 import struct
 import subprocess
@@ -190,6 +190,7 @@ def main():
     vol0 = float(np.sum(arr0[..., 0]) * (dx ** 3))
 
     history = []
+    vol_violations = []
     slices_xz = {}
     mid_y = ny // 2      # y = 0.33 m, right through center of 3D obstacle!
     bypass_y = 4         # y = 0.09 m, unobstructed side channel for Martin & Moyce front comparison!
@@ -214,7 +215,9 @@ def main():
         wet_pts = alpha_3d > 0.20
         z_splash = float(np.max(z_g[wet_pts])) if np.any(wet_pts) else 0.0
 
-        rel_dvol = check_volume_drift(vol0, wv, args.max_vol_drift, f"dambreak step={step_num}")
+        rel_dvol, v_err = eval_volume_drift(vol0, wv, args.max_vol_drift, f"dambreak step={step_num}")
+        if v_err is not None:
+            vol_violations.append(v_err)
         history.append({
             "step": step_num,
             "t_sec": round(t_sec, 4),
@@ -286,11 +289,18 @@ def main():
         "martin_moyce_experiment": MARTIN_MOYCE_EXP,
         "history": history,
         "centerline_xz_slices": slices_xz,
+        "volume_drift_gate": {
+            "max_rel_drift": args.max_vol_drift,
+            "passed": len(vol_violations) == 0,
+            "violations": vol_violations,
+        },
     }
     out_json = os.path.join(IF_DIR, "dambreak_results.json")
     with open(out_json, "w", encoding="utf-8") as f:
         json.dump(summary, f)
     print(f"\nSaved {out_json} ({os.path.getsize(out_json):,} bytes)! GPU speedup = {speedup:.2f}x ({mm_480['mdups']:.2f} MDUPS)!")
+    if vol_violations:
+        raise RuntimeError("Volume conservation gate failed:\n  " + "\n  ".join(vol_violations))
 
 
 if __name__ == "__main__":

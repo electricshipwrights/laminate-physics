@@ -42,7 +42,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if os.path.isfile(os.path.join(SCRIPT_DIR, "lam_cli.py")):
     sys.path.insert(0, SCRIPT_DIR)
     from lam_cli import find_lam_bin
-    from lam_sim import check_volume_drift, compile_kernel, compile_kernel_modules, parse_fault_bits, parse_schedule
+    from lam_sim import check_volume_drift, compile_kernel, compile_kernel_modules, eval_volume_drift, parse_fault_bits, parse_schedule
     ROOT = os.path.dirname(SCRIPT_DIR)
     SK_DIR = os.path.join(ROOT, "lam_seakeeping")
 else:
@@ -1910,6 +1910,7 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
 
     print("\n=== Running 10-Step Full 6-DOF Oblique-Wave (beta = 135 deg) C99 vs. Apple Metal GPU Parity ===")
     parity = run_c_smoke_or_parity(basin_bins, run_metal=True, max_vol_drift=max_vol_drift)
+    vol_violations = []
 
     hyd_wig = exact_hull_hydrostatics(L_HULL, B_WIGLEY, T_DRAFT, 0.0)
     hyd_ch = exact_hull_hydrostatics(L_HULL, B_CHINE_EQ, T_DRAFT, 0.75)
@@ -1986,7 +1987,9 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
         raw_in = np.fromfile(in_p, dtype=np.float32)[:state_floats].reshape((n_cells, 13))
         vol0 = float(np.sum((raw_in[:, 3] > -1.125) * (1.0 - raw_in[:, 2]) * raw_in[:, 0], dtype=np.float64) * (DX ** 3))
         max_drift_row = max(rows, key=lambda r: abs(r["water_vol"] - vol0))
-        check_volume_drift(vol0, max_drift_row["water_vol"], max_vol_drift, f"seakeeping/{tag} step={int(max_drift_row['step'])}")
+        _, v_err = eval_volume_drift(vol0, max_drift_row["water_vol"], max_vol_drift, f"seakeeping/{tag} step={int(max_drift_row['step'])}")
+        if v_err is not None:
+            vol_violations.append(v_err)
         raw = np.fromfile(out_p, dtype=np.float32)[:state_floats].reshape((n_cells, 13))
         alpha_min = float(np.min(raw[:, 0]))
         alpha_max = float(np.max(raw[:, 0]))
@@ -2404,6 +2407,11 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
             "mean_mcups": round(total_cell_updates / (total_gpu_ms_all * 1e3), 2),
             "mean_mdups": round((total_cell_updates * DISPATCHES_PER_STEP) / (total_gpu_ms_all * 1e3), 2),
         },
+        "volume_drift_gate": {
+            "max_rel_drift": max_vol_drift,
+            "passed": len(vol_violations) == 0,
+            "violations": vol_violations,
+        },
     }
 
     out_json = os.path.join(SK_DIR, "seakeeping_results.json")
@@ -2415,6 +2423,8 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
         f"head102k {head_gpu_ms/head_steps:.2f} ms/step, basin164k {basin_gpu_ms/basin_steps:.2f} ms/step) "
         f"in {total_gpu_ms_all/1000.0:.2f} s pure Apple M1 GPU time ({results['campaign_totals']['mean_mdups']:.1f} MDUPS)!"
     )
+    if vol_violations:
+        raise RuntimeError("Volume conservation gate failed:\n  " + "\n  ".join(vol_violations))
 
 
 def load_existing_bins():

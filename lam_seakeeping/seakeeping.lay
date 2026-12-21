@@ -578,11 +578,15 @@ def skEastOpPhiBuf[N](
   grid.view.zip(cR).map { (cl, cr) => skEastOpenAndPhi(cl, cr, ax, cfg) }.toBuf
 }
 
-// Consistent coupled VOF 2-subcycle advance + matched velocity correction from post-Poisson
-// state `(alpha^n, u*, p_rgh^n)`: computes the solenoidal projected face Courant flux ONCE
-// from `(alpha^n, u*, p_rgh^n)`, runs 2 Zalesak-MULES + 3D CICSAM subcycles on `alpha` with
-// that frozen flux, corrects velocity `u* -> u^{n+1}` with the same `alpha^n` used by `sk3`/`sk4`,
-// and updates `p_rgh` continuously across the density change to preserve exact `z_ref` invariance.
+// Coupled VOF 2-subcycle advance + matched velocity correction from post-Poisson state
+// `(alpha^n, u*, p_rgh^n)`: computes the frozen open-face projected Courant flux ONCE
+// from `(alpha^n, u*, p_rgh^n)` (`faceOpenVof`, without `sk3`'s moving-hull `hap * u_body`
+// piston term—so away from a moving hull it matches the Poisson flux where masks agree,
+// while in moving-hull cut cells `(aCur - divTot).clamp(0, 1)` and `skAlphaSubstep`'s
+// wet-extension blend absorb `div(phiLam) = -div(hap * u_body) != 0`; REVIEW.md P1-6),
+// runs 2 Zalesak-MULES + 3D CICSAM subcycles with that frozen flux, corrects velocity
+// `u* -> u^{n+1}` with the same `alpha^n` used by `sk3`/`sk4`, and shifts `p_rgh`
+// continuously across the density change.
 kernel def sk5_vof_vel_step[N](
   grid: Buf[SkCell, N],
   dims: (I32, I32, I32),
