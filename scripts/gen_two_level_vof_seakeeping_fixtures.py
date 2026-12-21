@@ -597,23 +597,62 @@ def build_sk_evolve_two_level_fsi_test():
     sp_wave = fm * _smooth5(sponge_w)
     sp_calm = fm * _smooth5(-sponge_w)
 
+    # Active analytic 3D H105 main hydrofoil + vertical strut composed with the two-level hull via smooth-union CSG.
+    # Placed smoothly relative to the 3x3x3 test grid so active fluid cells stay inside 0.02 < chi < 0.98 and
+    # away from span-cap/OBB/symmetry boundaries for exact G4 central-FD vs .vjp parity.
+    q_strut = euler_to_quat(-0.5 * math.pi, 0.0, 0.0)
+    main_wing = Foil3D(
+        section_kwargs=dict(thickness=0.14, camber=0.025, xCamber=0.62),
+        span_min=0.0, span_max=0.55,
+        chord_root=0.28, chord_tip=0.18,
+        sweep_tip=0.10, dihedral_tip=0.04,
+        twist_root=math.radians(3.0), twist_tip=math.radians(0.5),
+        d_thickness_tip=-0.02, d_camber_tip=-0.005,
+        tip_radius=0.008, cap_min=False,
+        mount_origin=(-0.50, 0.0, -0.35), mount_quat=(1.0, 0.0, 0.0, 0.0),
+        sym_axis=1, sym_value=0.0, demi_off=0.0,
+        csg_op=1, smooth_k=0.18, active=True,
+    )
+    t_strut = Foil3D(
+        section_kwargs=dict(thickness=0.12, camber=0.0, teThickness=0.004),
+        span_min=0.0, span_max=0.38,
+        chord_root=0.20, chord_tip=0.15,
+        sweep_tip=0.02, dihedral_tip=0.0,
+        twist_root=0.0, twist_tip=0.0,
+        tip_radius=0.006, cap_min=True,
+        mount_origin=(-0.48, 0.0, 0.02), mount_quat=q_strut,
+        sym_axis=-1, sym_value=0.0, demi_off=0.0,
+        csg_op=1, smooth_k=0.14, active=True,
+    )
+    foils4 = [main_wing, t_strut, Foil3D(active=False), Foil3D(active=False)]
+
     chi = np.zeros(dims, dtype=np.float64)
     n_fine = 0
     n_coarse = 0
+    n_foil_affected = 0
     idx = 0
     for ix in range(nx):
         for iy in range(ny):
             for iz in range(nz):
-                phi, _ = sample_two_level_brick_py(brick, cg, piv, rot_t, demi, pts[idx])
-                chi[ix, iy, iz] = smoothstep_chi(phi, eps_sdf) * fm[ix, iy, iz]
+                phi_hull, _ = sample_two_level_brick_py(brick, cg, piv, rot_t, demi, pts[idx])
+                phi_craft, _ = eval_two_level_craft_py(brick, cg, piv, q, demi, foils4, pts[idx], use_obb_skip=True)
+                chi_hull = smoothstep_chi(phi_hull, eps_sdf) * fm[ix, iy, iz]
+                chi_craft = smoothstep_chi(phi_craft, eps_sdf) * fm[ix, iy, iz]
                 if fm[ix, iy, iz] > 0.5:
+                    assert 0.01 < chi_craft < 0.99, (
+                        f"sk_evolve pt {(ix, iy, iz)} left smooth chi band: phi_craft={phi_craft}, chi={chi_craft}"
+                    )
+                    if abs(chi_craft - chi_hull) > 1e-3:
+                        n_foil_affected += 1
                     is_fine, _ = classify_point_fine_or_coarse(brick, cg, piv, rot_t, demi, pts[idx])
                     if is_fine:
                         n_fine += 1
                     else:
                         n_coarse += 1
+                chi[ix, iy, iz] = chi_craft
                 idx += 1
     assert n_fine >= 4 and n_coarse >= 4, f"need both fine ({n_fine}) and coarse ({n_coarse}) fluid cells"
+    assert n_foil_affected >= 4, f"expected >=4 fluid cells modified by active foils, got {n_foil_affected}"
 
     dt = 0.012
     steps = 5
@@ -840,7 +879,7 @@ def build_sk_evolve_two_level_fsi_test():
     phys_enc = rtuple(rho_water, rho_air, nu, nu_alpha, gamma_brink, u_inf, grav_z, z_ref, jint(pcg_max_it))
     print(
         f"sk_evolve_two_level_fsi_f64: dx={dx}, fine_cells={n_fine}, coarse_cells={n_coarse}, "
-        f"max_pcg_it={max_pcg_it}, out={out:.12f}"
+        f"foil_cells={n_foil_affected}, max_pcg_it={max_pcg_it}, out={out:.12f}"
     )
     return {
         "id": "sk_evolve_two_level_fsi_f64",
@@ -867,6 +906,7 @@ def build_sk_evolve_two_level_fsi_test():
                 encode_two_level_dims(brick),
                 encode_two_level_geom(brick, as_f32=False),
                 encode_pose(cg, piv, q, demi, as_f32=False),
+                [pack_foil3d(f) for f in foils4],
                 eps_sdf,
             ],
             "out": out,
