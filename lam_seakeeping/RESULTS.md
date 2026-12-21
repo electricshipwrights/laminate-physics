@@ -143,3 +143,61 @@ Apple M4 Max: **1.74 ms/step** (wave-only) / **1.96 ms/step** (with hull), i.e. 
   or refine the grid / tune the spectrum upstream.
 - **Long-crested, 32 components max:** `SkSea` has a fixed `Arr[_, 32]`. Short-crested (directional) seas use the
   same kernels with spread `(kx, ky)` but need the 4-wall basin and more components to be meaningful.
+
+## 8. Short-Crested Irregular Seas in the 4-Wall Basin (`128 × 64 × 20`, `basin_stokes_4wall`)
+
+`python3 scripts/run_seakeeping_irregular.py --tank basin` → [`irregular_basin_results.json`](irregular_basin_results.json).
+Same JONSWAP sea and seed as §7 (Hs 6 cm, Tp 1.45 s, γ 3.3, Fr 0.20, 60 s records, first 6 s discarded). Short-crested seas
+use cos-2s spreading D(θ) ∝ cos^(2s)(θ/2) with s = 8 by **single summation** (each of the 32 frequency components gets its
+own direction, stratified-sampled from D): component headings 135° ± 27.6° (73°–191°). Directions are drawn after the
+frequencies, amplitudes and phases, so `long_135` and `short_135` share the exact same (ω_i, a_i, ε_i) realisation and
+differ only in heading (a paired A/B comparison of spreading). All four relaxation edges impose the full analytic sum, so
+components enter from whichever sides they come from. Apple M4 Max: **3.6 ms/step** (43 s GPU per run).
+
+- **C99 vs. Metal parity (10 steps, short-crested, full 6-DOF + mooring):** max |Δ(α, χ, u)| = `3.7e-6`, max |Δp_rgh| = `2.8e-3 Pa`;
+  all six rigid-body DOFs agree to the precision of the trace output.
+- **Wave-only basin vs. analytic superposition** (each sea has its own wave-only run):
+
+| Sea | Probe | Hs ratio (meas / analytic) | Correlation | Lag |
+|---|---|---:|---:|---:|
+| Long-crested β = 180° | upstream (x = −1.975 m) | 0.934 | 0.992 | +5 ms |
+| Long-crested β = 180° | midship (x = +0.025 m) | 0.847 (channel: 0.814) | 0.958 | 0 ms |
+| Long-crested β = 135° | upstream | 0.951 | 0.994 | +5 ms |
+| Long-crested β = 135° | midship | 0.906 | 0.986 | −5 ms |
+| Short-crested β = 135°, s = 8 | upstream | 0.954 | **0.995** | +5 ms |
+| Short-crested β = 135°, s = 8 | midship | **0.910** | **0.987** | 0 ms |
+
+- **Wigley IV, full 6-DOF on the soft horizontal mooring (ω_moor = 1.15 rad/s), β = 135°.** CFD σ split into wave-frequency
+  response and slow drift at midway between ω_moor and the lowest component encounter frequency (2.60 rad/s long-crested,
+  2.34 rad/s short-crested; recorded in the JSON). Linear 6-DOF STF is summed over components at their own headings and
+  scaled by that sea's own two-probe incident-wave ratio (0.928 long-crested, 0.932 short-crested):
+
+| Mode | Long-crested: CFD σ (wave-freq) | STF | Short-crested: CFD σ (wave-freq) | STF | Slow-drift share (long / short) |
+|---|---:|---:|---:|---:|---:|
+| Surge | 5.82 (**2.05**) mm | 2.24 | 5.68 (**3.65**) mm | 2.80 | 88% / 59% |
+| Sway | 5.28 (**2.61**) mm | 2.89 | 8.89 (**7.67**) mm | 10.51 | 75% / 26% |
+| Heave | **9.85** mm | 10.03 | **9.98** mm | 9.46 | 0% |
+| Roll | **1.89°** | 1.20° | **2.19°** | 4.18° | 0% |
+| Pitch | **1.07°** | 1.08° | **0.92°** | 0.92° | 0% |
+| Yaw | 0.58 (**0.41**)° | 0.35° | 0.56 (**0.37**)° | 0.51° | 49% / 55% |
+
+**Reading the table**
+- Heave and pitch agree with linear strip theory to within 6% in both seas.
+- Long-crested roll is ~58% above STF, like the regular-wave oblique bias in §5.
+- **Short-crested roll is dominated by two components.** 93% of the short-crested STF roll variance comes from the
+  peak-energy component (ω0 = 4.23 rad/s) landing at β = 73° and another (ω0 = 4.80 rad/s) at β = 94°, both near roll
+  resonance (ω_e ≈ 3.5–5.0 rad/s, linear RAO ≈ 4). The CFD responds at about half of that (2.19° vs. 4.18°), consistent with
+  the viscous/nonlinear roll damping that linear STF lacks near resonance. The ratio therefore reflects which frequencies
+  the 32 directional draws send to beam seas, not a converged short-crested statistic: an earlier unpaired realisation
+  of the same seed (different ω/ε) gave CFD 3.44° vs. STF 2.21°.
+- Surge, sway and yaw on the soft mooring contain a large **slow-drift** part, a 2nd-order difference-frequency response
+  near ω_moor that linear STF cannot contain. Wave-frequency parts agree within ~10% (surge, sway) and +19% (yaw) for the
+  long-crested sea; short-crested wave-frequency surge/sway/yaw differ from STF by +30% / −27% / −27%, again dominated by the
+  few near-beam components.
+
+### Limitations
+- 32 components spread over both frequency and direction gives coarse directional statistics: one or two near-beam
+  components near roll resonance can set the whole short-crested roll/sway/yaw σ. Longer records, more components or an
+  ensemble of seeds are needed for converged short-crested σ.
+- The basin interior is only ~4.8 × 2.0 m (1.6 L × 0.7 L), and the 0.6–0.8 m relaxation frames are thinner than the longest
+  components (λ up to ~4.5 m), so long-wave absorption of the hull's radiated waves is imperfect.
