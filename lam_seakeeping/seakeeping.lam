@@ -270,22 +270,15 @@ def skCicsamEastFlux(cLL, gsqL, cL, cR, gsqR, cRR, ax, cfg) = {
   val aLLRef = lerp(aL, cLL._1._1.re, faceOpenVof(cLL, cL))
   val aRRRef = lerp(aR, cRR._1._1.re, faceOpenVof(cR, cRR))
   val openVof = faceOpenVof(cL, cR)
-  val lam = (0.5 * dt) / dx
-  val rhoL = rhoOf(aL)
-  val rhoR = rhoOf(aR)
-  val betaF = invRhoAvg(rhoL, rhoR)
-  val gzF = 0.5 * (gzOf(cL._2._1.z) + gzOf(cR._2._1.z))
-  val dpBf = (pR - pL) - gzF * (rhoR - rhoL)
-  val phiRaw = (0.5 * (velL + velR) - (2.0 * lam) * betaF * dpBf) * openVof
-  val phiLam = (lam * phiRaw).clamp(-0.165, 0.165) * openVof
-  val wCic = cAlpha.clamp(0.0, 1.0)
-  cicsamFaceFlux(aLLRef, aL, aR, aRRRef, gsqL, gsqR, phiLam, wCic)
+  cicsamRhieChowFlux(
+    aLLRef, aL, aR, aRRRef, gsqL, gsqR,
+    velL, velR, pL, pR,
+    gzOf(cL._2._1.z), gzOf(cR._2._1.z),
+    openVof, dt, dx, cAlpha,
+  )
 }
 
-def sk1aUpdateCell(c, stX, stY, stZ) = {
-  val divUpw = stX._1 + stY._1 + stZ._1
-  val pInOut = stX._2 + stY._2 + stZ._2
-  val rLims = zalesakRLims(c._1._1.re, divUpw, pInOut.re, pInOut.im)
+def sk1aUpdateCell(c, rLims) = {
   (c._1, (c._2._1, (c._2._2._1, Vec3(c._2._2._2.x, rLims.re, rLims.im))))
 }
 

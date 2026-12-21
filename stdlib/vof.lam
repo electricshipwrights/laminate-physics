@@ -60,6 +60,19 @@ def cicsamFaceFlux(aLL, aL, aR, aRR, gsqL, gsqR, phiLam, wCic) = {
   Complex(fUpw, aAnti)
 }
 
+def cicsamRhieChowFlux(aLLRef, aL, aR, aRRRef, gsqL, gsqR, velL, velR, pL, pR, gzL, gzR, openVof, dt, dx, cAlpha) = {
+  val lam = (0.5 * dt) / dx
+  val rhoL = rhoOf(aL)
+  val rhoR = rhoOf(aR)
+  val betaF = invRhoAvg(rhoL, rhoR)
+  val gzF = 0.5 * (gzL + gzR)
+  val dpBf = (pR - pL) - gzF * (rhoR - rhoL)
+  val phiRaw = (0.5 * (velL + velR) - (2.0 * lam) * betaF * dpBf) * openVof
+  val phiLam = (lam * phiRaw).clamp(-0.165, 0.165) * openVof
+  val wCic = cAlpha.clamp(0.0, 1.0)
+  cicsamFaceFlux(aLLRef, aL, aR, aRRRef, gsqL, gsqR, phiLam, wCic)
+}
+
 def tvdLwFace(qL, qR, dqPos, dqNeg, phi) = {
   val pos = phi >= 0.0
   val qDon = select(pos, qL, qR)
