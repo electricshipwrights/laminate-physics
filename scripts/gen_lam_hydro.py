@@ -72,6 +72,26 @@ def hull_bml_oracle(hull, phi, zwl):
     return jpair(vol, jpair(jtuple([lcb, ycb, zcb]), bml))
 
 
+def scale_hull(hull, s):
+    return [[st[0] * s, [[p[0] * s, p[1] * s] for p in st[1]]] for st in hull]
+
+
+def make_box_hull(length, beam, depth, n_stations, y_offset=0.0):
+    hb = 0.5 * beam
+    poly = [
+        [y_offset - hb, 0.0],
+        [y_offset + hb, 0.0],
+        [y_offset + hb, depth],
+        [y_offset - hb, depth],
+    ]
+    return [[length * i / (n_stations - 1), poly] for i in range(n_stations)]
+
+
+def make_vwedge_hull(length, half_beam, depth, n_stations):
+    poly = [[0.0, 0.0], [half_beam, depth], [-half_beam, depth]]
+    return [[length * i / (n_stations - 1), poly] for i in range(n_stations)]
+
+
 def main():
     # Verify rectangular vertex padding preserves exact 2-DOF hydrostatics to < 1e-12
     skiff_rect = rect_hull(ref.CHINE_SKIFF)
@@ -137,6 +157,8 @@ def main():
                 {"in": [jhull(ref.BIG_BARGE, S_FIXED), 0.3, 960.0], "out": ref.equilibrium_zwl(ref.BIG_BARGE, 0.3, 960.0)},
                 {"in": [jhull(skiff_rect, S_FIXED), 0.0, 3.2], "out": ref.equilibrium_zwl(skiff_rect, 0.0, 3.2)},
                 {"in": [jhull(skiff_rect, S_FIXED), 0.75, 3.2], "out": ref.equilibrium_zwl(skiff_rect, 0.75, 3.2)},
+                # Millimeter-scale regression (s=1.5e-3, L=15mm, targetVol=1.35e-7 m^3; compatible with G4 central-FD)
+                {"in": [jhull(scale_hull(ref.BOX_BARGE, 1.5e-3), S_FIXED), 0.0, 40.0 * (1.5e-3 ** 3)], "out": ref.equilibrium_zwl(ref.BOX_BARGE, 0.0, 40.0) * 1.5e-3},
             ],
         },
         {
@@ -177,6 +199,21 @@ def main():
                     "in": [jhull(skiff_rect, S_FIXED), 3.3, 0.72, 3.2, [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]],
                     "out": [jtuple(ref.equilibrium_2dof(skiff_rect, p, 3.2, 3.3, 0.72)) for p in [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]],
                 },
+                # Sub-centimeter / millimeter-scale regression (s=3e-4, L~2mm, targetVol=8.64e-11 m^3):
+                # guards both inner solveZwlPitchedRotArr (volTol/zTol) and outer equilibrium2DofArr (fbTol) against absolute floors.
+                {
+                    "in": [
+                        jhull(scale_hull(skiff_rect, 3e-4), S_FIXED),
+                        3.3 * 3e-4,
+                        0.72 * 3e-4,
+                        3.2 * (3e-4 ** 3),
+                        [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0],
+                    ],
+                    "out": [
+                        jtuple([r[0] * 3e-4, r[1], r[2] * 3e-4])
+                        for r in (ref.equilibrium_2dof(skiff_rect, p, 3.2, 3.3, 0.72) for p in [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0])
+                    ],
+                },
             ],
         },
         {
@@ -211,6 +248,24 @@ def main():
             "tests": [
                 {"in": [jhull(ref.BOX_BARGE), 0.0, 1.0], "out": hull_bml_oracle(ref.BOX_BARGE, 0.0, 1.0)},
                 {"in": [jhull(ref.VHULL), 0.0, 1.0], "out": hull_bml_oracle(ref.VHULL, 0.0, 1.0)},
+            ],
+        },
+        {
+            "id": "m2_hull_equilibrium",
+            "title": "Phase 2 Runtime-[S] 2-DOF Sinkage-Trim Equilibrium (Solver.converge + IFT @grad)",
+            "effect": "hull phi lcg kg targetVol mYExtVol zwl0 theta0 -- Vec3(zwlEq, thetaEq, gz)",
+            "description": "Coupled 2-DOF (zwl, theta) hydrostatic + hydrodynamic equilibrium over arbitrary runtime [S] stations via Solver.converge with exact trapezoidal Newton step and IFT reverse-mode AD.",
+            "tests": [
+                {"in": [jhull(ref.BOX_BARGE), 0.0, 5.0, 0.8, 40.0, 0.0, 1.3, 0.04], "out": jtuple([1.0, 0.0, 0.0])},
+                {"in": [jhull(ref.BOX_BARGE), 0.0, 4.3, 1.1, 40.0, 0.0, 0.5, 0.0], "out": jtuple(ref.equilibrium_2dof(ref.BOX_BARGE, 0.0, 40.0, 4.3, 1.1))},
+                {"in": [jhull(ref.VHULL), 0.15, 3.15, 0.85, 6.0, 0.35, 1.1, 0.0], "out": jtuple([0.9424398755209907, -0.011435936695030386, 0.07491600063340956])},
+                {"in": [jhull(make_box_hull(10.0, 0.2, 2.0, 3, y_offset=1.5)), 0.0, 5.2, 0.9, 2.0, 0.15, 0.8, 0.0], "out": jtuple([0.8861571934805987, -0.022718903006256796, 1.5])},
+                # PR #47 review regressions: rough initial guesses (shallow V-wedge, high-pitch box barge)
+                # and short/low-CG hulls where vol*(zB - zG) dominates longitudinal pitch stiffness.
+                {"in": [jhull(make_vwedge_hull(10.0, 2.0, 2.0, 5)), 0.0, 5.0, 0.8, 22.5, 0.0, 0.6, 0.0], "out": jtuple([1.5, 0.0, 0.0])},
+                {"in": [jhull(make_box_hull(10.0, 4.0, 2.0, 9)), 0.0, 5.0, 0.8, 40.0, 0.0, 1.0, 0.3], "out": jtuple([1.0, 0.0, 0.0])},
+                {"in": [jhull(make_box_hull(3.0, 4.0, 2.0, 9)), 0.0, 1.55, -1.0, 12.0, 0.0, 1.0, 0.0], "out": jtuple(ref.equilibrium_2dof(make_box_hull(3.0, 4.0, 2.0, 9), 0.0, 12.0, 1.55, -1.0))},
+                {"in": [jhull(make_box_hull(5.0, 4.0, 2.0, 9)), 0.0, 2.55, -3.0, 20.0, 0.0, 0.8, 0.0], "out": jtuple(ref.equilibrium_2dof(make_box_hull(5.0, 4.0, 2.0, 9), 0.0, 20.0, 2.55, -3.0))},
             ],
         },
     ]

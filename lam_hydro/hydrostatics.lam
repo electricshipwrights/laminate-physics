@@ -276,15 +276,16 @@ def hullZBoundsPitchedRotArr(hullRot, csT) = {
 }
 
 // Volume-only 12-step Pegasus with exact endpoint values (fa0 = -targetVol, fb0 = volTotal - targetVol)
-// and early-exit convergence check once bracket or residual hits 1e-13.
+// and scale-invariant early-exit convergence checks once bracket width or volume residual hits 1e-13 relative.
 def solveZwlPitchedRotArr(hullRot, csT, invCt, targetVol, volTotal) = {
   val (zMin, zMax) = hullZBoundsPitchedRotArr(hullRot, csT)
   val fa0 = -targetVol
   val fb0 = volTotal - targetVol
   val init = PegasusBracket(zMin, fa0, zMax, fb0, 12)
-  val volTol = targetVol.abs.max(1.0) * 1e-13
+  val zTol = (zMax - zMin).abs * 1e-13
+  val volTol = targetVol.abs * 1e-13
   val fin = (0 until 12).foldLeft(init) { (br, _) =>
-    if (((br.b - br.a).abs <= 1e-13) || (br.fb.abs <= volTol)) {
+    if (((br.b - br.a).abs <= zTol) || (br.fb.abs <= volTol)) {
       br
     } else {
       val zNew = br.nextCandidate
@@ -322,6 +323,9 @@ def equilibrium2DofArr(hull, phi, targetVol, lcg, kg) = {
   val csPhi = phi.cis
   val hullRot = rotateHullArr(hull, csPhi)
   val volTotal = totalHullVolArr(hull)
+  val x0 = hull(0)._1
+  val (xMin, xMax) = hull.foldLeft((x0, x0)) { (mm, st) => (mm._1.min(st._1), mm._2.max(st._1)) }
+  val fbTol = (xMax - xMin).abs * 1e-13
   val kgCosPhi = kg * csPhi.re
   val kgSinPhi = kg * csPhi.im
   val thLo = -0.6
@@ -330,7 +334,7 @@ def equilibrium2DofArr(hull, phi, targetVol, lcg, kg) = {
   val fHi = thetaTrimErrRotArr(hullRot, targetVol, volTotal, lcg, kgCosPhi, thHi)
   val init = PegasusBracket(thLo, fLo, thHi, fHi, 12)
   val fin = (0 until 12).foldLeft(init) { (br, _) =>
-    if (((br.b - br.a).abs <= 1e-13) || (br.fb.abs <= 1e-13)) {
+    if (((br.b - br.a).abs <= 1e-13) || (br.fb.abs <= fbTol)) {
       br
     } else {
       val thNew = br.nextCandidate
@@ -347,56 +351,66 @@ def equilibrium2DofArr(hull, phi, targetVol, lcg, kg) = {
   Vec3(zwlEq, thetaEq, gz)
 }
 
-// Phase 2 runtime-[S] 2-DOF (zwl, theta) exact-waterplane Newton step for `Solver.converge` + IFT `@grad`.
-// Returns Vec3(x, x, halfBeam) where halfBeam = 0.5 * (maxY - minY) is translation-invariant in y
-// (handling laterally offset catamaran demihulls cleanly).
-def stationSpanBox(st) = {
+// Phase 2 runtime-[S] 2-DOF (zwl, theta) exact-Jacobian Newton step for `Solver.converge` + IFT `@grad`.
+// Returns ((x, x), (halfBeam, depth)) in the heeled frame, where halfBeam and depth are translation-invariant
+// (handling laterally offset catamaran demihulls and large heel angles cleanly).
+def stationSpanBoxRot(st, csPhi) = {
   val (x, poly) = st
-  val y0 = poly(0).re
-  val (yMin, yMax) = poly.foldLeft((y0, y0)) { (mm, p) => (mm._1.min(p.re), mm._2.max(p.re)) }
-  Vec3(x, x, 0.5 * (yMax - yMin))
+  val r0 = poly(0).rotateCwBy(csPhi)
+  val ((yMin, yMax), (zMin, zMax)) = poly.foldLeft(((r0.re, r0.re), (r0.im, r0.im))) { (mm, p) =>
+    val r = p.rotateCwBy(csPhi)
+    ((mm._1._1.min(r.re), mm._1._2.max(r.re)), (mm._2._1.min(r.im), mm._2._2.max(r.im)))
+  }
+  ((x, x), (0.5 * (yMax - yMin), zMax - zMin))
 }
 
-// Precompute discrete trapezoidal waterplane chord-Newton stiffness `(awpEff, iLEff, xCfEff, relax)` once
-// outside `Solver.converge`, with bounding-box fallback when the initial guess starts dry or submerged.
-def hydroEqChordStiffness(wpMoms, xMin, xMax, halfBeam, theta0) = {
-  val csT = theta0.cis
+// Per-iteration damped exact-Jacobian Newton step on discrete trapezoidal `(vol, cb, wpMoms)`.
+// Exact 2x2 Schur-complement pitch stiffness is K_th = I_L / cos^3(theta) + vol * (cb.z - zG),
+// with residual-proportional bounding-box regularization that prevents dry/submerged overshoot
+// far from equilibrium and vanishes smoothly as relRes -> 0 for quadratic convergence and exact IFT @grad.
+def hydroEqNewtonStep(
+  zwl, theta, vol, cb, wpMoms, xMin, xMax, halfBeam, hullDepth, targetVol, lcg, kgCosPhi, mYExtVol,
+) = {
+  val csT = theta.cis
   val invCt = 1.0 / csT.re.max(1e-3)
-  val hullLen = (xMax - xMin).max(1e-6)
+  val hullLen = (xMax - xMin).max(1e-24)
+  val depthEff = hullDepth.max(1e-15 * hullLen)
   val xMid = 0.5 * (xMin + xMax)
-  val awpBox = (2.0 * halfBeam.max(1e-6) * hullLen).max(1e-9)
-  val iLBox = (awpBox * hullLen.sq * 0.14).max(1e-9)
+  val awpBox = (2.0 * halfBeam.max(1e-15 * hullLen) * hullLen).max(1e-24)
+  val iLBox = (awpBox * hullLen.sq * 0.14).max(1e-24)
+
+  val xG = lcg * csT.re - kgCosPhi * csT.im
+  val zG = lcg * csT.im + kgCosPhi * csT.re
+  val rVol = vol - targetVol
+  val rMom = vol * (cb.x - xG) - mYExtVol
+
+  val vScale = targetVol.abs.max(1e-24)
+  val relRes = (rVol.abs / vScale).max(rMom.abs / (vScale * hullLen))
 
   val awp = wpMoms.x
   val hasWp = awp > 1e-5 * awpBox
-  val xCf = select(hasWp, wpMoms.y / select(hasWp, awp, 1.0), xMid)
-  val iL = (wpMoms.z - awp * xCf.sq).max(0.0)
+  val xCfLoc = select(hasWp, wpMoms.y / select(hasWp, awp, 1.0), xMid)
+  val iL = (wpMoms.z - awp * xCfLoc.sq).max(0.0)
   val hasIl = hasWp && (iL > 1e-5 * iLBox)
 
-  // Floor against overly small initial waterplane on flared hulls so chord-Newton always contracts.
-  val awpEff = select(hasIl, (awp * invCt).max(0.25 * awpBox), awpBox)
-  val iLEff = select(hasIl, (iL * invCt).max(0.15 * iLBox), iLBox)
-  val xCfEff = select(hasIl, xCf, xMid)
-  val relax = select(hasIl, 0.85, 0.5)
-  ((awpEff, iLEff), (xCfEff, (hullLen, relax)))
-}
+  val xCfWorld = (select(hasWp, xCfLoc, xMid) - zwl * csT.im) * invCt
+  val awpNewton = awp * invCt
+  val iLWorld = iL * invCt * invCt.sq
+  val vGmExtra = vol * (cb.z - zG)
+  val kThNewton = (iLWorld + vGmExtra).max((0.05 * iLWorld).max(1e-4 * iLBox))
 
-def hydroEqChordStep(
-  zwl, theta, vol, cb, stiff, targetVol, lcg, kgCosPhi, mYExtVol,
-) = {
-  val ((awpEff, iLEff), (xCfEff, (hullLen, relax))) = stiff
-  val csT = theta.cis
-  val xG = lcg * csT.re - kgCosPhi * csT.im
-  val rVol = vol - targetVol
-  val rMom = vol * (cb.x - xG) - mYExtVol
-  val rMomEff = rMom - (xCfEff - xG) * rVol
+  val lm = (2.0 * relRes).min(1.0)
+  val kThBox = iLBox + vGmExtra.max(0.0)
+  val awpEff = select(hasWp, awpNewton.max(lm * awpBox), awpBox)
+  val kThEff = select(hasIl, kThNewton.max(lm * kThBox), kThBox)
+  val relax = select(hasIl, 1.0 - 0.5 * lm, 0.5)
 
-  val dth = (-rMomEff / iLEff).clamp(-0.15, 0.15)
-  val dz = ((rVol / awpEff) + xCfEff * dth).clamp(-0.4 * hullLen, 0.4 * hullLen)
+  val rMomEff = rMom - (xCfWorld - xG) * rVol
+  val dth = (-rMomEff / kThEff).clamp(-0.15, 0.15)
+  val dzVol = (rVol / awpEff).clamp(-0.35 * depthEff, 0.35 * depthEff)
+  val dz = (dzVol + xCfWorld * dth).clamp(-0.4 * hullLen, 0.4 * hullLen)
   val zNext = zwl - relax * dz
   val thNext = (theta - relax * dth).clamp(-0.7, 0.7)
 
-  val vScale = targetVol.abs.max(1e-9)
-  val relRes = (rVol.abs / vScale).max(rMom.abs / (vScale * hullLen))
   ((zNext, thNext), relRes)
 }

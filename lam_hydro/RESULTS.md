@@ -46,10 +46,10 @@ Added in `lam_hydro/hydrostatics.lay` (using Laminate v2 Phase 2 `Solver.converg
 
 | Metric / Benchmark | Before (`c352369`) | After (`perf/hydro-opt`) | Speedup / Delta |
 |---|---:|---:|---:|
-| Corpus `W_dyn_total` (`lam stats`) | `6,968,651.6` | `565,250.2` | **`12.3×` (`-91.9%`)** |
-| `g5_batch_2dof_eq` `W_dyn` | `3,472,190.5` | `245,260.8` | **`14.2×`** |
-| `g6_free_trim_stability` `W_dyn` / dispatches | `3,343,760.3` / `12` | `275,663.3` / `8` | **`12.1×` / `-33.3%`** |
+| Corpus `W_dyn_total` (`lam stats`, baseline fixtures) | `6,968,651.6` | `540,514.9` (`572,502.2` w/ +6 regressions) | **`12.9×` (`-92.2%`)** |
+| `g5_batch_2dof_eq` `W_dyn` | `3,472,190.5` | `243,977.3` | **`14.2×`** |
+| `g6_free_trim_stability` `W_dyn` / dispatches | `3,343,760.3` / `12` | `271,956.3` / `8` | **`12.3×` / `-33.3%`** |
 | `m1_hull_hydro_bml` dispatches | `6` | `3` | **`2.0×` fewer** |
-| `m2_hull_equilibrium` `W_dyn` / dispatches / DRAM | `120,216` / `191.0` / `42.0 KB` | `35,221` / `59.8` / `13.6 KB` | **`3.4×` / `3.2×` / `3.1×`** |
+| `m2_hull_equilibrium` `W_dyn` / dispatches / DRAM | `120,216` / `191.0` / `42.0 KB` | `15,474` / `23.0` / `6.0 KB` | **`7.8×` / `8.3×` / `7.0×`** |
 | `g5_batch_2dof_eq` (`H = 4,096`, F64 C99) | `1,424.59 ms` | `25.62 ms` | **`55.6×`** |
 | `g5_batch_2dof_eq` (`H = 4,096`, Metal `df64` GPU) | `46.96 ms` (`49.03 ms` wall) | `2.97 ms` (`5.66 ms` wall) | **`15.8×` GPU (`8.7×` wall)** |

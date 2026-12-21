@@ -214,19 +214,18 @@ kernel def m2_hull_equilibrium[S](
   val csPhi = phi.cis
   val kgCosPhi = kg * csPhi.re
   val kgSinPhi = kg * csPhi.im
-  val spanInit: Vec3[F64] = Vec3(1e30, -1e30, 0.0)
-  val span = hull.view.map { hst => stationSpanBox(hst) }.fold(spanInit) { (a, b) =>
-    Vec3(select(a.x <= b.x, a.x, b.x), select(a.y >= b.y, a.y, b.y), select(a.z >= b.z, a.z, b.z))
+  val spanInit: ((F64, F64), (F64, F64)) = ((1e30, -1e30), (0.0, 0.0))
+  val ((xMin, xMax), (halfBeam, hullDepth)) = hull.view.map { hst => stationSpanBoxRot(hst, csPhi) }.fold(spanInit) { (a, b) =>
+    (
+      (select(a._1._1 <= b._1._1, a._1._1, b._1._1), select(a._1._2 >= b._1._2, a._1._2, b._1._2)),
+      (select(a._2._1 >= b._2._1, a._2._1, b._2._1), select(a._2._2 >= b._2._2, a._2._2, b._2._2))
+    )
   }
-  // Evaluate exact discrete waterplane stiffness once outside `Solver.converge` and warm-start (zwl1, theta1),
-  // keeping the inner IFT loop identical in width to `integratePitchedHull`.
-  val ((vol0, cb0), wpMoms0) = integratePitchedHullWithWpCs(hull, csPhi, theta0, zwl0)
-  val stiff = hydroEqChordStiffness(wpMoms0, span.x, span.y, span.z, theta0)
-  val ((zwl1, theta1), _) = hydroEqChordStep(zwl0, theta0, vol0, cb0, stiff, targetVol, lcg, kgCosPhi, mYExtVol)
-  val (zwlEq, thetaEq) = Solver.converge((zwl1, theta1), 1e-13, 1000) { st =>
+  // Exact per-iteration fused trapezoidal waterplane + hydrostatic Newton inside `Solver.converge`.
+  val (zwlEq, thetaEq) = Solver.converge((zwl0, theta0), 1e-13, 1000) { st =>
     val (zwl, theta) = st
-    val (vol, cb) = integratePitchedHullCs(hull, csPhi, theta, zwl)
-    hydroEqChordStep(zwl, theta, vol, cb, stiff, targetVol, lcg, kgCosPhi, mYExtVol)
+    val ((vol, cb), wpMoms) = integratePitchedHullWithWpCs(hull, csPhi, theta, zwl)
+    hydroEqNewtonStep(zwl, theta, vol, cb, wpMoms, xMin, xMax, halfBeam, hullDepth, targetVol, lcg, kgCosPhi, mYExtVol)
   }
   val (_, cbEq) = integratePitchedHullCs(hull, csPhi, thetaEq, zwlEq)
   Vec3(zwlEq, thetaEq, cbEq.y - kgSinPhi)
