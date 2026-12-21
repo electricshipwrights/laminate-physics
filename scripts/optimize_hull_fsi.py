@@ -50,6 +50,7 @@ from gen_two_level_vof_seakeeping_fixtures import (  # noqa: E402
     sample_two_level_brick_py,
     smoothstep_chi,
 )
+from sdf_foil_py import Foil3D, lam_params  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -159,6 +160,101 @@ class SdfPoseC(ctypes.Structure):
     ]
 
 
+class H105ParamsC(ctypes.Structure):
+    _fields_ = [
+        ("thickness", ctypes.c_double),
+        ("xThickness", ctypes.c_double),
+        ("camber", ctypes.c_double),
+        ("xCamber", ctypes.c_double),
+        ("leRadius", ctypes.c_double),
+        ("teWedge", ctypes.c_double),
+        ("leCamberAngle", ctypes.c_double),
+        ("teCamberAngle", ctypes.c_double),
+        ("teThickness", ctypes.c_double),
+        ("hasLeRadius", ctypes.c_double),
+        ("hasTeWedge", ctypes.c_double),
+        ("hasLeCamberAngle", ctypes.c_double),
+        ("hasTeCamberAngle", ctypes.c_double),
+    ]
+
+
+class FoilPlanformC(ctypes.Structure):
+    _fields_ = [
+        ("spanMin", ctypes.c_double),
+        ("spanMax", ctypes.c_double),
+        ("chordRoot", ctypes.c_double),
+        ("chordTip", ctypes.c_double),
+        ("sweepTip", ctypes.c_double),
+        ("dihedralTip", ctypes.c_double),
+        ("twistRoot", ctypes.c_double),
+        ("twistTip", ctypes.c_double),
+        ("dThicknessTip", ctypes.c_double),
+        ("dCamberTip", ctypes.c_double),
+        ("tipRadius", ctypes.c_double),
+        ("capMin", ctypes.c_uint8),
+    ]
+
+
+class SdfFoil3DC(ctypes.Structure):
+    _fields_ = [
+        ("section", H105ParamsC),
+        ("planform", FoilPlanformC),
+        ("mountOrigin", Vec3F64),
+        ("mountQuat", Quat2x2C),
+        ("symAxis", ctypes.c_int32),
+        ("symValue", ctypes.c_double),
+        ("demiOff", ctypes.c_double),
+        ("csgOp", ctypes.c_int32),
+        ("smoothK", ctypes.c_double),
+        ("active", ctypes.c_uint8),
+    ]
+
+
+class FoilArr4C(ctypes.Structure):
+    _fields_ = [("el", SdfFoil3DC * 4)]
+
+
+class FoilPlanformCotC(ctypes.Structure):
+    _fields_ = [
+        ("spanMin", ctypes.c_double),
+        ("spanMax", ctypes.c_double),
+        ("chordRoot", ctypes.c_double),
+        ("chordTip", ctypes.c_double),
+        ("sweepTip", ctypes.c_double),
+        ("dihedralTip", ctypes.c_double),
+        ("twistRoot", ctypes.c_double),
+        ("twistTip", ctypes.c_double),
+        ("dThicknessTip", ctypes.c_double),
+        ("dCamberTip", ctypes.c_double),
+        ("tipRadius", ctypes.c_double),
+    ]
+
+
+class SdfFoil3DCotC(ctypes.Structure):
+    _fields_ = [
+        ("section", H105ParamsC),
+        ("planform", FoilPlanformCotC),
+        ("mountOrigin", Vec3F64),
+        ("mountQuat", Quat2x2C),
+        ("symValue", ctypes.c_double),
+        ("demiOff", ctypes.c_double),
+        ("smoothK", ctypes.c_double),
+    ]
+
+
+class FoilArr4CotC(ctypes.Structure):
+    _fields_ = [("el", SdfFoil3DCotC * 4)]
+
+
+assert ctypes.sizeof(H105ParamsC) == 104
+assert ctypes.sizeof(FoilPlanformC) == 96
+assert ctypes.sizeof(SdfFoil3DC) == 304
+assert ctypes.sizeof(FoilArr4C) == 1216
+assert ctypes.sizeof(FoilPlanformCotC) == 88
+assert ctypes.sizeof(SdfFoil3DCotC) == 272
+assert ctypes.sizeof(FoilArr4CotC) == 1088
+
+
 BC_FLUID = 0
 BC_WALL = 1
 BC_ATMOSPHERE = 2
@@ -179,6 +275,7 @@ void wrap_primal(
     const lam_sh_SdfTwoLevelDims_f32_4_t* in_brickDims,
     const lam_sh_SdfTwoLevelGeom_lay_F64_f32_5_t* in_brickGeom,
     const lam_sh_SdfPose_lay_F64_f32_7_t* in_pose,
+    const lam_arr_1_t* in_foils,
     double in_epsSdf, double* out_0, uint32_t* fault_bits
 ) {
     lam_cfd__seakeeping__sk_evolve_two_level_fsi_f64(
@@ -187,7 +284,7 @@ void wrap_primal(
         *in_dims, in_dx, in_dt, in_steps, *in_phys,
         *in_wave, in_seaComps, in_seaEnable,
         in_pool, in_slots, in_coarse,
-        *in_brickDims, *in_brickGeom, *in_pose, in_epsSdf,
+        *in_brickDims, *in_brickGeom, *in_pose, *in_foils, in_epsSdf,
         out_0, fault_bits
     );
 }
@@ -206,14 +303,16 @@ void wrap_vjp(
     const lam_sh_SdfTwoLevelDims_f32_4_t* in_brickDims,
     const lam_sh_SdfTwoLevelGeom_lay_F64_f32_5_t* in_brickGeom,
     const lam_sh_SdfPose_lay_F64_f32_7_t* in_pose,
+    const lam_arr_1_t* in_foils,
     double in_epsSdf, double in_dOut,
     lam_sh_Vec3_f64_1_t* out_0, double* out_1, double* out_2,
     lam_sh_Vec3_f64_1_t* out_3, double* out_4, double* out_5, double* out_6,
-    lam_sh_SkCutPhysCfg__Cot_f32_8_t* out_7,
+    lam_sh_SkCutPhysCfg__Cot_f32_11_t* out_7,
     lam_tup_5_t* out_8, lam_tup_6_t* out_9,
     double* out_10, double* out_11,
     lam_sh_SdfTwoLevelGeom_lay_F64_f32_5_t* out_12,
-    lam_sh_SdfPose_lay_F64_f32_7_t* out_13, double* out_14, uint32_t* fault_bits
+    lam_sh_SdfPose_lay_F64_f32_7_t* out_13,
+    lam_arr_2_t* out_14, double* out_15, uint32_t* fault_bits
 ) {
     lam_cfd__seakeeping__sk_evolve_two_level_fsi_f64__vjp(
         dim_N, dim_K, dim_P, dim_S, dim_C,
@@ -221,9 +320,9 @@ void wrap_vjp(
         *in_dims, in_dx, in_dt, in_steps, *in_phys,
         *in_wave, in_seaComps, in_seaEnable,
         in_pool, in_slots, in_coarse,
-        *in_brickDims, *in_brickGeom, *in_pose, in_epsSdf, in_dOut,
+        *in_brickDims, *in_brickGeom, *in_pose, *in_foils, in_epsSdf, in_dOut,
         out_0, out_1, out_2, out_3, out_4, out_5, out_6,
-        out_7, out_8, out_9, out_10, out_11, out_12, out_13, out_14, fault_bits
+        out_7, out_8, out_9, out_10, out_11, out_12, out_13, out_14, out_15, fault_bits
     );
 }
 """
@@ -374,6 +473,7 @@ class SeakeepingFsiEngine:
             ctypes.POINTER(SkCutWaveC), ctypes.POINTER(SkCutSeaCompC), ctypes.c_int32,
             c_dbl_p, c_i32_p, c_dbl_p,
             ctypes.POINTER(SdfTwoLevelDimsC), ctypes.POINTER(SdfTwoLevelGeomC), ctypes.POINTER(SdfPoseC),
+            ctypes.POINTER(FoilArr4C),
             ctypes.c_double,
         ]
         self.fn_p.argtypes = common_in + [c_dbl_p, c_u32_p]
@@ -385,7 +485,7 @@ class SeakeepingFsiEngine:
             c_dbl_p, c_dbl_p, ctypes.POINTER(SkCutPhysCfgCotC),
             ctypes.POINTER(SkCutWaveC), ctypes.POINTER(SkCutSeaCompC),
             c_dbl_p, c_dbl_p, ctypes.POINTER(SdfTwoLevelGeomC),
-            ctypes.POINTER(SdfPoseC), c_dbl_p, c_u32_p,
+            ctypes.POINTER(SdfPoseC), ctypes.POINTER(FoilArr4CotC), c_dbl_p, c_u32_p,
         ]
         self.fn_v.restype = None
 
@@ -489,10 +589,44 @@ class SeakeepingFsiEngine:
             )
         return arr, len(comps)
 
+    @staticmethod
+    def _make_foils_arr(foils: list[Foil3D] | None) -> FoilArr4C:
+        if foils is None:
+            specs = [Foil3D(active=False) for _ in range(4)]
+        else:
+            if len(foils) > 4:
+                raise ValueError(f"Expected at most 4 foils, got {len(foils)}")
+            specs = list(foils) + [Foil3D(active=False) for _ in range(4 - len(foils))]
+        arr = FoilArr4C()
+        for i, f in enumerate(specs):
+            sec = [float(x) for x in lam_params(f.section_kwargs)]
+            arr.el[i] = SdfFoil3DC(
+                section=H105ParamsC(*sec),
+                planform=FoilPlanformC(
+                    float(f.span_min), float(f.span_max), float(f.chord_root), float(f.chord_tip),
+                    float(f.sweep_tip), float(f.dihedral_tip), float(f.twist_root), float(f.twist_tip),
+                    float(f.d_thickness_tip), float(f.d_camber_tip), float(f.tip_radius),
+                    1 if f.cap_min else 0,
+                ),
+                mountOrigin=Vec3F64(*[float(v) for v in f.mount_origin]),
+                mountQuat=Quat2x2C(
+                    ComplexF64(float(f.mount_quat[0]), float(f.mount_quat[1])),
+                    ComplexF64(float(f.mount_quat[2]), float(f.mount_quat[3])),
+                ),
+                symAxis=int(f.sym_axis),
+                symValue=float(f.sym_value),
+                demiOff=float(f.demi_off),
+                csgOp=int(f.csg_op),
+                smoothK=float(f.smooth_k),
+                active=1 if f.active else 0,
+            )
+        return arr
+
     def eval_primal(
         self, pts, bc_tag, sponge_w, alpha0, vel0, p0, dims, dx, dt, steps, phys,
         pool, slots, coarse, brick, cg, pivot, quat, demi_off, eps_sdf,
         wave=None, sea_comps=None, sea_enable: int = 0, water_depth: float | None = None,
+        foils: list[Foil3D] | None = None,
     ) -> float:
         pts_a = np.ascontiguousarray(pts, dtype=np.float64)
         bc_a, sp_a = self._validate_bc_and_sponge(bc_tag, sponge_w, dims)
@@ -506,6 +640,7 @@ class SeakeepingFsiEngine:
             dims, phys, brick, cg, pivot, quat, demi_off,
             wave=wave, sea_comps=sea_comps, sea_enable=sea_enable, water_depth=water_depth,
         )
+        foils_c = self._make_foils_arr(foils)
         sea_arr, K = self._make_sea_array(sea_comps)
         out_fx = ctypes.c_double(0.0)
         flt = ctypes.c_uint32(0)
@@ -522,7 +657,8 @@ class SeakeepingFsiEngine:
             pool_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             slots_a.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
             coarse_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            ctypes.byref(bdims_c), ctypes.byref(bgeom_c), ctypes.byref(pose_c), float(eps_sdf),
+            ctypes.byref(bdims_c), ctypes.byref(bgeom_c), ctypes.byref(pose_c),
+            ctypes.byref(foils_c), float(eps_sdf),
             ctypes.byref(out_fx), ctypes.byref(flt),
         )
         if flt.value != 0:
@@ -533,6 +669,7 @@ class SeakeepingFsiEngine:
         self, pts, bc_tag, sponge_w, alpha0, vel0, p0, dims, dx, dt, steps, phys,
         pool, slots, coarse, brick, cg, pivot, quat, demi_off, eps_sdf,
         wave=None, sea_comps=None, sea_enable: int = 0, water_depth: float | None = None,
+        foils: list[Foil3D] | None = None,
     ) -> dict:
         pts_a = np.ascontiguousarray(pts, dtype=np.float64)
         bc_a, sp_a = self._validate_bc_and_sponge(bc_tag, sponge_w, dims)
@@ -546,6 +683,7 @@ class SeakeepingFsiEngine:
             dims, phys, brick, cg, pivot, quat, demi_off,
             wave=wave, sea_comps=sea_comps, sea_enable=sea_enable, water_depth=water_depth,
         )
+        foils_c = self._make_foils_arr(foils)
         sea_arr, K = self._make_sea_array(sea_comps)
 
         N, P, S, C = bc_a.size, pool_a.size, slots_a.size, coarse_a.size
@@ -563,6 +701,7 @@ class SeakeepingFsiEngine:
         d_coarse = np.zeros(C, dtype=np.float64)
         d_bgeom = SdfTwoLevelGeomC()
         d_pose = SdfPoseC()
+        d_foils = FoilArr4CotC()
         d_eps = ctypes.c_double(0.0)
         flt = ctypes.c_uint32(0)
 
@@ -579,7 +718,8 @@ class SeakeepingFsiEngine:
             pool_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             slots_a.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
             coarse_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            ctypes.byref(bdims_c), ctypes.byref(bgeom_c), ctypes.byref(pose_c), float(eps_sdf),
+            ctypes.byref(bdims_c), ctypes.byref(bgeom_c), ctypes.byref(pose_c),
+            ctypes.byref(foils_c), float(eps_sdf),
             1.0,  # dOut = 1.0
             d_pts.ctypes.data_as(ctypes.POINTER(Vec3F64)),
             d_sp.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
@@ -590,7 +730,7 @@ class SeakeepingFsiEngine:
             ctypes.byref(d_wave), d_sea,
             d_pool.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             d_coarse.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            ctypes.byref(d_bgeom), ctypes.byref(d_pose), ctypes.byref(d_eps),
+            ctypes.byref(d_bgeom), ctypes.byref(d_pose), ctypes.byref(d_foils), ctypes.byref(d_eps),
             ctypes.byref(flt),
         )
         if flt.value != 0:
@@ -604,6 +744,27 @@ class SeakeepingFsiEngine:
             "d_quat": np.array([d_pose.quat.wx.re, d_pose.quat.wx.im, d_pose.quat.yz.re, d_pose.quat.yz.im], dtype=np.float64),
             "d_demi": float(d_pose.demihullOffset),
             "d_uInf": float(d_phys.uInf),
+            "d_foils": [
+                {
+                    "thickness": float(d_foils.el[i].section.thickness),
+                    "camber": float(d_foils.el[i].section.camber),
+                    "chordRoot": float(d_foils.el[i].planform.chordRoot),
+                    "chordTip": float(d_foils.el[i].planform.chordTip),
+                    "sweepTip": float(d_foils.el[i].planform.sweepTip),
+                    "dihedralTip": float(d_foils.el[i].planform.dihedralTip),
+                    "twistRoot": float(d_foils.el[i].planform.twistRoot),
+                    "twistTip": float(d_foils.el[i].planform.twistTip),
+                    "dThicknessTip": float(d_foils.el[i].planform.dThicknessTip),
+                    "dCamberTip": float(d_foils.el[i].planform.dCamberTip),
+                    "mountOrigin": np.array([
+                        d_foils.el[i].mountOrigin.x,
+                        d_foils.el[i].mountOrigin.y,
+                        d_foils.el[i].mountOrigin.z,
+                    ], dtype=np.float64),
+                    "smoothK": float(d_foils.el[i].smoothK),
+                }
+                for i in range(4)
+            ],
         }
 
 
