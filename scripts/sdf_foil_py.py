@@ -91,6 +91,12 @@ T0 = 0.125780798001186
 ETA_C0 = 0.645935633293794
 F0 = 0.016827654576420
 
+# Exact Horner monomial coefficients matching `stdlib/sdf_foil.lam` (derived algebraically from BC, BT).
+HPC = [0.080249, -0.336408, 1.162842, -1.505696, 0.753922]
+HDC = [0.080249, -0.833314, 4.497750, -10.674152, 11.298090, -4.523532]
+HPT = [0.095931, 0.027650, 1.007530, -2.735390, 2.930750, -1.220780]
+HD2C1 = -1.285570
+
 
 class H105:
     def __init__(self, thickness=T0, xThickness=ETA_T0, camber=F0, xCamber=ETA_C0,
@@ -110,7 +116,7 @@ class H105:
         sT = thickness / T0
         cosLE = 1.0 / math.hypot(1.0, tLE)
         if leRadius is not None:
-            b0 = math.sqrt(2 * leRadius / cosLE)
+            b0 = math.sqrt(2 * max(leRadius, 1e-12) / cosLE)
             self.daLE = b0 / math.sqrt(gT) - sT * BT[0]
         else:
             self.daLE = 0.0
@@ -121,8 +127,31 @@ class H105:
             self.dsTE = 0.0
         self.gT, self.sT = gT, sT
 
-    # Camber line as a function of xi (float or jet): returns (yc, dyc/dxi).
+    # Camber line (Horner monomials + shared-warp modifiers, mirroring `h105Camber` in `stdlib/sdf_foil.lam`).
     def camber_line(self, xi):
+        g = self.gC
+        den = 1.0 + (g - 1.0) * xi
+        inv_den = den.recip() if isinstance(den, J) else (1.0 / den)
+        eta = (g * xi) * inv_den
+        deta = g * (inv_den * inv_den)
+        ev = val(eta)
+        om_v = 1.0 - ev
+        s_v = (((HPC[4] * ev + HPC[3]) * ev + HPC[2]) * ev + HPC[1]) * ev + HPC[0]
+        ds = ((((HDC[5] * eta + HDC[4]) * eta + HDC[3]) * eta + HDC[2]) * eta + HDC[1]) * eta + HDC[0]
+        is_l = ev <= ETA_C0
+        w = eta * (-1.0 / ETA_C0 if is_l else 1.0 / (1.0 - ETA_C0)) + (1.0 if is_l else -ETA_C0 / (1.0 - ETA_C0))
+        w2 = w * w
+        wv = val(w)
+        w2v = val(w2)
+        yc_v = (ev * om_v * s_v) * self.sC + (ev * self.dmLE if is_l else om_v * self.dmTE) * (w2v * wv)
+        dyc = (ds * self.sC + (w2 * (4.0 * w - 3.0)) * (self.dmLE if is_l else -self.dmTE)) * deta
+        if isinstance(xi, J):
+            yc = J(yc_v, dyc.v * xi.d, dyc.d * xi.d + dyc.v * xi.dd)
+            return yc, dyc
+        return yc_v, dyc
+
+    # Independent Bernstein camber line (original Chine Swift formulation, used by `sdf_reference`).
+    def camber_line_bernstein(self, xi):
         g = self.gC
         den = 1 + (g - 1) * xi
         eta = g * xi / den
@@ -145,8 +174,27 @@ class H105:
             dyc = dyc + self.dmTE * sg * sg * (3 - 4 * sg)
         return yc, dyc * deta
 
-    # Signed half thickness at u (xi = u^2): sign(u) * yt(u^2), smooth through u = 0.
+    # Signed half thickness at u (Horner monomials + shared-warp modifiers, mirroring `h105SignedHalfThickness`).
     def signed_half_thickness(self, u):
+        g = self.gT
+        xi = u * u
+        den = 1.0 + (g - 1.0) * xi
+        inv_den = den.recip() if isinstance(den, J) else (1.0 / den)
+        eta = (g * xi) * inv_den
+        om = 1.0 - eta
+        sgn = 1.0 if val(u) >= 0.0 else -1.0
+        sse = u * (jsqrt(g * inv_den) if isinstance(u, J) else math.sqrt(g * inv_den))
+        om3 = om * om * om
+        s = ((((HPT[5] * eta + HPT[4]) * eta + HPT[3]) * eta + HPT[2]) * eta + HPT[1]) * eta + HPT[0]
+        y = (sse * om * s + (eta * om3 * om3) * (sgn * BNOSE)) * self.sT + xi * (sgn * 0.5 * self.teThickness)
+        is_l = val(eta) <= ETA_T0
+        w = eta * (-1.0 / ETA_T0 if is_l else 1.0 / (1.0 - ETA_T0)) + (1.0 if is_l else -ETA_T0 / (1.0 - ETA_T0))
+        w3 = w * w * w
+        m_base = sse if is_l else om
+        return y + (m_base * w3) * (self.daLE if is_l else sgn * self.dsTE)
+
+    # Independent Bernstein signed half thickness (original Chine Swift formulation, used by `sdf_reference`).
+    def signed_half_thickness_bernstein(self, u):
         g = self.gT
         xi = u * u
         den = 1 + (g - 1) * xi
@@ -167,13 +215,35 @@ class H105:
             y = y + sgn * self.dsTE * (1 - eta) * sg * sg * sg
         return y
 
-    # Surface point P(u) as (x, z), each a jet if u is.
+    # Surface point P(u) as (x, z), each a jet if u is (Horner form matching `stdlib/sdf_foil.lam`).
     def P(self, u):
         xi = u * u
         yc, dyc = self.camber_line(xi)
         Y = self.signed_half_thickness(u)
+        inv_h = (jsqrt(1.0 + dyc * dyc).recip() if isinstance(u, J) else (1.0 / math.sqrt(1.0 + dyc * dyc)))
+        return xi - Y * dyc * inv_h, yc + Y * inv_h
+
+    # Independent Bernstein surface point P(u) (used by `sdf_reference` and Horner equivalence checks).
+    def P_bernstein(self, u):
+        xi = u * u
+        yc, dyc = self.camber_line_bernstein(xi)
+        Y = self.signed_half_thickness_bernstein(u)
         h = jsqrt(1 + dyc * dyc) if isinstance(u, J) else math.sqrt(1 + dyc * dyc)
         return xi - Y * dyc / h, yc + Y / h
+
+    # Closed-form TE segment metadata (cancellation-free, matching `h105TeMeta` in `stdlib/sdf_foil.lam`).
+    def te_meta(self):
+        dyc = -(self.sC * BC[4] + self.dmTE) / self.gC
+        inv_h = 1.0 / math.sqrt(1.0 + dyc * dyc)
+        half_te = 0.5 * self.teThickness
+        dx_te = half_te * dyc * inv_h
+        dz_te = half_te * inv_h
+        p_u = (1.0 - dx_te, dz_te)
+        p_l = (1.0 + dx_te, -dz_te)
+        t_unit = (dyc * inv_h, -inv_h)
+        tl = max(self.teThickness, 1e-12)
+        n_seg = (inv_h, dyc * inv_h)
+        return p_u, p_l, t_unit, tl, n_seg
 
     # Same ordering as H105Section.contour, for the fixture check.
     def contour(self, n):
@@ -188,15 +258,11 @@ class H105:
 
 
 # ---------------------------------------------------------------- distance
-def _foot_newton(sec, q, u, steps, b0=0.25, tol=0.0):
-    """Newton on f(u) = (P(u) - q) . P'(u), clamped to [-1, 1], with a trust region: each step is at most
-    b, and b halves whenever f changes sign (the step overshot the foot). Without it, far-field points
-    whose foot is on a flat stretch of the curve 2-cycle between two u's. Where the distance is not convex
-    (q beyond the centre of curvature of a concave stretch) the step is a full b downhill: Gauss-Newton
-    there crawls away from the local maximum at ~1e-3 per step."""
+def _foot_newton_ref(sec, q, u, steps, b0=0.25, tol=1e-15):
+    """High-precision trust-region Newton on Bernstein P(u) for the independent `sdf_reference` oracle."""
     b, fprev = b0, 0.0
     for _ in range(steps):
-        x, z = sec.P(J(u, 1.0, 0.0))
+        x, z = sec.P_bernstein(J(u, 1.0, 0.0))
         rx, rz = x.v - q[0], z.v - q[1]
         f = rx * x.d + rz * z.d
         s2 = x.d ** 2 + z.d ** 2
@@ -214,6 +280,45 @@ def _foot_newton(sec, q, u, steps, b0=0.25, tol=0.0):
     return u
 
 
+def _foot_newton_kernel(sec, q, u, steps, b0=0.25):
+    """Exact mirror of `h105FootStep` in `stdlib/sdf_foil.lam` (Horner curves, 1e-12 convexity & early-exit)."""
+    b, du_prev, done = b0, 0.0, False
+    for _ in range(steps):
+        if done:
+            du = 0.0
+        else:
+            x, z = sec.P(J(u, 1.0, 0.0))
+            rx, rz = x.v - q[0], z.v - q[1]
+            f = rx * x.d + rz * z.d
+            s2 = x.d * x.d + z.d * z.d
+            fp = s2 + rx * x.dd + rz * z.dd
+            b_n = 0.5 * b if (-f) * du_prev < 0.0 else b
+            if fp > 1e-12 * s2:
+                du = max(-b_n, min(b_n, -f / fp))
+            else:
+                du = -b_n if f >= 0.0 else b_n
+        u_next = min(1.0, max(-1.0, u + du))
+        b_next = 0.5 * b if du * du_prev < 0.0 else b
+        done = done or abs(u_next - u) < 1e-12
+        u, b, du_prev = u_next, b_next, du
+    return u
+
+
+def _foot_polish(sec, q, u):
+    """Mirror of `h105FootPolish` in `stdlib/sdf_foil.lam`: 1 guarded Newton polish step on interior foot."""
+    if abs(u) >= 1.0:
+        return u
+    x, z = sec.P(J(u, 1.0, 0.0))
+    rx, rz = x.v - q[0], z.v - q[1]
+    f = rx * x.d + rz * z.d
+    s2 = x.d * x.d + z.d * z.d
+    fp = s2 + rx * x.dd + rz * z.dd
+    if fp > 1e-12 * s2:
+        du = max(-0.05, min(0.05, -f / fp))
+        return min(1.0, max(-1.0, u + du))
+    return u
+
+
 def foot_residual(sec, q, u):
     """Normalised foot-point residual: the cosine between P - q and the tangent, times |P - q| when that is
     below one chord. Zero at a trailing-edge end (u = +-1). Mirrors `h105FootResidual`."""
@@ -224,16 +329,17 @@ def foot_residual(sec, q, u):
     return (rx * x.d + rz * z.d) / (math.hypot(x.d, z.d) * max(math.hypot(rx, rz), 1.0))
 
 
-def _classify(sec, q, u):
+def _classify(sec, q, u, d2_floor=1e-24, eval_fn=None):
     """Signed distance and gradient from foot point u on the curve (plus TE corners).
 
     At an interior foot point q - P is along the normal, so phi = (q - P) . n: the sign comes for free and
     there is no sqrt(|q - P|^2) to differentiate at |q - P| = 0."""
-    x, z = sec.P(J(u, 1.0, 0.0))
+    p_fn = eval_fn if eval_fn is not None else sec.P
+    x, z = p_fn(J(u, 1.0, 0.0))
     dx, dz = q[0] - x.v, q[1] - z.v
     # Outward normal of the curve run lower TE -> LE -> upper TE: (-z', x').
     def nrm(uu):
-        a, b = sec.P(J(uu, 1.0, 0.0))
+        a, b = p_fn(J(uu, 1.0, 0.0))
         l = math.hypot(a.d, b.d)
         return -b.d / l, a.d / l
     if abs(u) < 1.0:
@@ -242,15 +348,12 @@ def _classify(sec, q, u):
     # Trailing-edge corner: inside only if inside both adjacent faces.
     n1 = nrm(u)
     if sec.teThickness > 0:
-        ex, ez = te_segment(sec)
-        tx, tz = ez[0] - ex[0], ez[1] - ex[1]
-        l = math.hypot(tx, tz)
-        n2 = (-tz / l, tx / l)
+        _, _, _, _, n2 = sec.te_meta()
     else:
         n2 = nrm(-u)
     inside = (dx * n1[0] + dz * n1[1] < 0) and (dx * n2[0] + dz * n2[1] < 0)
     s = -1.0 if inside else 1.0
-    d = math.sqrt(max(dx * dx + dz * dz, 1e-28))
+    d = math.sqrt(max(dx * dx + dz * dz, d2_floor))
     return s * d, (s * dx / d, s * dz / d)
 
 
@@ -259,24 +362,15 @@ def te_segment(sec):
     return sec.P(1.0), sec.P(-1.0)
 
 
-def _segment(q, a, b):
-    ax, az = a; bx, bz = b
-    tx, tz = bx - ax, bz - az
-    t = ((q[0] - ax) * tx + (q[1] - az) * tz) / (tx * tx + tz * tz)
-    t = min(1.0, max(0.0, t))
-    px, pz = ax + t * tx, az + t * tz
-    return math.hypot(q[0] - px, q[1] - pz), t, (px, pz)
-
-
 def _with_te(sec, q, phi, g):
     if sec.teThickness <= 0:
         return phi, g
-    a, b = te_segment(sec)
-    d, t, p = _segment(q, a, b)
-    if d < abs(phi) and 0 < t < 1:
-        # Interior of the segment: signed projection on its unit normal (+x side outward).
-        n = (-(b[1] - a[1]), b[0] - a[0]); l = math.hypot(*n); n = (n[0] / l, n[1] / l)
-        return (q[0] - p[0]) * n[0] + (q[1] - p[1]) * n[1], n
+    p_u, _, t_unit, tl, n_seg = sec.te_meta()
+    dx, dz = q[0] - p_u[0], q[1] - p_u[1]
+    w = min(1.0, max(0.0, (dx * t_unit[0] + dz * t_unit[1]) / tl))
+    phi_seg = dx * n_seg[0] + dz * n_seg[1]
+    if abs(phi_seg) < abs(phi) and 0.0 < w < 1.0:
+        return phi_seg, n_seg
     return phi, g
 
 
@@ -284,9 +378,10 @@ _U_GRID = np.linspace(-1, 1, 8001)
 
 
 def sdf_reference(sec, q, cache={}):
+    """Independent high-precision reference oracle (Bernstein curves, 8001-pt dense grid, 50-step Newton)."""
     key = id(sec)
     if key not in cache:
-        cache[key] = (sec, np.array([sec.P(u) for u in _U_GRID]))
+        cache[key] = (sec, np.array([sec.P_bernstein(u) for u in _U_GRID]))
     pts = cache[key][1]
     d2 = (pts[:, 0] - q[0]) ** 2 + (pts[:, 1] - q[1]) ** 2
     # Newton from the best grid sample on each side of the LE, then the nearer foot. One global argmin would
@@ -295,18 +390,18 @@ def sdf_reference(sec, q, cache={}):
     best = None
     for lo, hi in ((0, mid + 1), (mid, len(_U_GRID))):
         i = lo + int(np.argmin(d2[lo:hi]))
-        u = _foot_newton(sec, q, float(_U_GRID[i]), 50, tol=1e-15)
-        x, z = sec.P(u)
+        u = _foot_newton_ref(sec, q, float(_U_GRID[i]), 50, tol=1e-15)
+        x, z = sec.P_bernstein(u)
         e = (x - q[0]) ** 2 + (z - q[1]) ** 2
         if best is None or e < best[0]:
             best = (e, u)
-    return _with_te(sec, q, *_classify(sec, q, best[1]))
+    return _with_te(sec, q, *_classify(sec, q, best[1], d2_floor=1e-28, eval_fn=sec.P_bernstein))
 
 
 def sdf_kernel(sec, q, seeds=4, newton_steps=10, starts=2):
     """Mirror of `h105Sdf2`. On each side of the leading edge, sample the cell centres u = +-(k + 1/2) / seeds,
     run `newton_steps` trust-region Newton steps from the `starts` nearest, keep the nearest of those feet and
-    the two trailing-edge corners, then the open-TE segment. Returns (phi, grad, u*).
+    the two trailing-edge corners, apply 1 guarded polish step, then the open-TE segment. Returns (phi, grad, u*).
 
     Two starts per side: far below an S-cambered (reflex) section the lower surface has several local feet
     within 0.1% of each other in distance, and one start can settle on the wrong one, even on the upper
@@ -319,14 +414,14 @@ def sdf_kernel(sec, q, seeds=4, newton_steps=10, starts=2):
         # Nearest first; ties keep the sample nearer the LE (matches the lam fold's strict comparisons).
         us = sorted((side * (k + 0.5) / seeds for k in range(seeds)), key=d2)[:starts]
         for u0 in us:
-            u = _foot_newton(sec, q, u0, newton_steps, b0=1.0 / seeds)
+            u = _foot_newton_kernel(sec, q, u0, newton_steps, b0=1.0 / seeds)
             if best is None or d2(u) < best[0]:
                 best = (d2(u), u)
     for uc in (1.0, -1.0):
         if d2(uc) < best[0]:
             best = (d2(uc), uc)
-    u = best[1]
-    phi, g = _with_te(sec, q, *_classify(sec, q, u))
+    u = _foot_polish(sec, q, best[1])
+    phi, g = _with_te(sec, q, *_classify(sec, q, u, d2_floor=1e-24))
     return phi, g, u
 
 
@@ -439,53 +534,39 @@ def _resolve_deriv_s_py(p_list, sec, d_thick_tip, d_camb_tip):
 
 
 def _point_deriv_s_py(sec, dc, u):
-    """Scalar `(dPx/ds, dPz/ds)` at contour parameter `u` (matches `h105PointDerivS`)."""
+    """Scalar `(dPx/ds, dPz/ds)` at contour parameter `u` (Horner form matching `h105PointDerivS`)."""
     ds_t, dda_le, dds_te, ds_c, ddm_le, ddm_te = dc
     xi = u * u
     den_c = 1.0 + (sec.gC - 1.0) * xi
-    eta_c = sec.gC * xi / den_c
-    deta_c = sec.gC / (den_c * den_c)
+    inv_den_c = 1.0 / den_c
+    eta_c = (sec.gC * xi) * inv_den_c
+    deta_c = sec.gC * (inv_den_c * inv_den_c)
     om_c = 1.0 - eta_c
-    s_c_base = 0.0
-    ds_c_base = 0.0
-    for k in range(5):
-        b = BC[k] * C4[k] * ipow(eta_c, k) * ipow(om_c, 4 - k)
-        s_c_base += b
-        ds_c_base += b * (k + 1.0 - 6.0 * eta_c)
-    if eta_c <= ETA_C0:
-        q_lc = 1.0 - eta_c / ETA_C0
-        m_yc = eta_c * q_lc * q_lc * q_lc
-        m_dyc = q_lc * q_lc * (1.0 - 4.0 * eta_c / ETA_C0)
-        dyc = (ds_c_base * sec.sC + m_dyc * sec.dmLE) * deta_c
-        d_yc_ds = (eta_c * om_c * s_c_base) * ds_c + m_yc * ddm_le
-        d_dyc_ds = (ds_c_base * ds_c + m_dyc * ddm_le) * deta_c
-    else:
-        sg_c = (eta_c - ETA_C0) / (1.0 - ETA_C0)
-        m_yc = om_c * sg_c * sg_c * sg_c
-        m_dyc = sg_c * sg_c * (3.0 - 4.0 * sg_c)
-        dyc = (ds_c_base * sec.sC + m_dyc * sec.dmTE) * deta_c
-        d_yc_ds = (eta_c * om_c * s_c_base) * ds_c + m_yc * ddm_te
-        d_dyc_ds = (ds_c_base * ds_c + m_dyc * ddm_te) * deta_c
+    s_c_base = (((HPC[4] * eta_c + HPC[3]) * eta_c + HPC[2]) * eta_c + HPC[1]) * eta_c + HPC[0]
+    ds_c_base = ((((HDC[5] * eta_c + HDC[4]) * eta_c + HDC[3]) * eta_c + HDC[2]) * eta_c + HDC[1]) * eta_c + HDC[0]
+    is_lc = eta_c <= ETA_C0
+    w_c = eta_c * (-1.0 / ETA_C0 if is_lc else 1.0 / (1.0 - ETA_C0)) + (1.0 if is_lc else -ETA_C0 / (1.0 - ETA_C0))
+    w_c2 = w_c * w_c
+    m_yc = (eta_c if is_lc else om_c) * (w_c2 * w_c)
+    m_dyc = w_c2 * ((4.0 * w_c - 3.0) if is_lc else (3.0 - 4.0 * w_c))
+    dyc = (ds_c_base * sec.sC + m_dyc * (sec.dmLE if is_lc else sec.dmTE)) * deta_c
+    d_yc_ds = (eta_c * om_c * s_c_base) * ds_c + m_yc * (ddm_le if is_lc else ddm_te)
+    d_dyc_ds = (ds_c_base * ds_c + m_dyc * (ddm_le if is_lc else ddm_te)) * deta_c
 
     den_t = 1.0 + (sec.gT - 1.0) * xi
-    eta_t = sec.gT * xi / den_t
+    inv_den_t = 1.0 / den_t
+    eta_t = (sec.gT * xi) * inv_den_t
     om_t = 1.0 - eta_t
     sgn = 1.0 if u >= 0.0 else -1.0
-    sse = u * math.sqrt(sec.gT / den_t)
-    s_t_base = 0.0
-    for k in range(6):
-        s_t_base += BT[k] * C5[k] * ipow(eta_t, k) * ipow(om_t, 5 - k)
-    y_t_base = sse * om_t * s_t_base + (eta_t * ipow(om_t, 6)) * (sgn * BNOSE)
-    if eta_t <= ETA_T0:
-        q_lt = 1.0 - eta_t / ETA_T0
-        m_yt = sse * q_lt * q_lt * q_lt
-        y_s = y_t_base * sec.sT + xi * (sgn * 0.5 * sec.teThickness) + m_yt * sec.daLE
-        d_ys_ds = y_t_base * ds_t + m_yt * dda_le
-    else:
-        sg_t = (eta_t - ETA_T0) / (1.0 - ETA_T0)
-        m_yt = om_t * sg_t * sg_t * sg_t * sgn
-        y_s = y_t_base * sec.sT + xi * (sgn * 0.5 * sec.teThickness) + m_yt * sec.dsTE
-        d_ys_ds = y_t_base * ds_t + m_yt * dds_te
+    sse = u * math.sqrt(sec.gT * inv_den_t)
+    om_t3 = om_t * om_t * om_t
+    s_t_base = ((((HPT[5] * eta_t + HPT[4]) * eta_t + HPT[3]) * eta_t + HPT[2]) * eta_t + HPT[1]) * eta_t + HPT[0]
+    y_t_base = sse * om_t * s_t_base + (eta_t * om_t3 * om_t3) * (sgn * BNOSE)
+    is_lt = eta_t <= ETA_T0
+    w_t = eta_t * (-1.0 / ETA_T0 if is_lt else 1.0 / (1.0 - ETA_T0)) + (1.0 if is_lt else -ETA_T0 / (1.0 - ETA_T0))
+    m_yt = (sse if is_lt else om_t * sgn) * (w_t * w_t * w_t)
+    y_s = y_t_base * sec.sT + xi * (sgn * 0.5 * sec.teThickness) + m_yt * (sec.daLE if is_lt else sec.dsTE)
+    d_ys_ds = y_t_base * ds_t + m_yt * (dda_le if is_lt else dds_te)
 
     h2 = 1.0 + dyc * dyc
     h = math.sqrt(h2)
@@ -502,12 +583,14 @@ def _sdf_kernel_with_foot_py(sec, q):
     use_seg = False
     w_seg = 0.0
     if sec.teThickness > 0.0:
-        a, b = te_segment(sec)
-        d, t, _ = _segment(q, a, b)
-        phi_c, _ = _classify(sec, q, u_star)
-        if d < abs(phi_c) and 0.0 < t < 1.0:
+        p_u, _, t_unit, tl, n_seg = sec.te_meta()
+        dx, dz = q[0] - p_u[0], q[1] - p_u[1]
+        w = min(1.0, max(0.0, (dx * t_unit[0] + dz * t_unit[1]) / tl))
+        phi_seg = dx * n_seg[0] + dz * n_seg[1]
+        phi_c, _ = _classify(sec, q, u_star, d2_floor=1e-24)
+        if abs(phi_seg) < abs(phi_c) and 0.0 < w < 1.0:
             use_seg = True
-            w_seg = t
+            w_seg = w
     return phi, g, u_star, use_seg, w_seg
 
 

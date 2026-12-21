@@ -198,20 +198,6 @@ def sampleFoilChiViewPrimal[T: Float, N](
   }
 }
 
-// Differentiable 3D foil signed distance (`@grad` via `.solves` IFT wrt all `section`, `planform`, `mount`, `pose`, `pts`).
-def sampleFoilPhi[T: Float, N](
-  pts:  Buf[Vec3[T], N],
-  foil: SdfFoil3D[T],
-  pose: SdfPose[T],
-): Buf[T, N] = {
-  val craftRotT = pose.quat.toRotTranspose
-  val mountRotT = foil.mountQuat.toRotTranspose
-  pts.map { p =>
-    val craftBodyPt = pose.pivot + craftRotT.mulVec(p - pose.cg)
-    evalFoil3dPhiBody(foil, mountRotT, craftBodyPt)
-  }
-}
-
 // Differentiable 3D foil cut-cell solid fraction `chi(phi, epsSdf)` with exact OBB early-out (`@grad` via `.solves` IFT).
 def sampleFoilChi[T: Float, N](
   pts:    Buf[Vec3[T], N],
@@ -424,27 +410,6 @@ def sampleTwoLevelCraftChiViewPrimal[T: Float, P, S, C, N](
     }
     sdfSmoothstepChi(phiFinal, epsSdf)
   }
-}
-
-// Differentiable hybrid craft signed distance (`TwoLevelBrick` hull + up to 4 analytic H105 foils/struts).
-// Combines O(27 * N) `scatterAdd` reverse-mode pullback on `(pool, coarse)` with staged `.solves` IFT
-// reverse-mode AD on each active foil (`section`, `planform`, `mountOrigin`, `mountQuat`, `smoothK`) & `pose`.
-def sampleTwoLevelCraftPhi[T: Float, P, S, C, N](
-  pool:   Buf[T, P],
-  slots:  Buf[I32, S],
-  coarse: Buf[T, C],
-  pts:    Buf[Vec3[T], N],
-  dims:   SdfTwoLevelDims,
-  geom:   SdfTwoLevelGeom[T],
-  pose:   SdfPose[T],
-  foils:  Arr[SdfFoil3D[T], 4],
-): Buf[T, N] = {
-  val z: T = 0.0
-  val p0 = sampleTwoLevelBrickPhi(pool, slots, coarse, pts, dims, geom, pose)
-  val p1 = composeFoilCsgStage(p0, pts, foils(0), pose, false, z)
-  val p2 = composeFoilCsgStage(p1, pts, foils(1), pose, false, z)
-  val p3 = composeFoilCsgStage(p2, pts, foils(2), pose, false, z)
-  composeFoilCsgStage(p3, pts, foils(3), pose, false, z)
 }
 
 // Differentiable hybrid craft cut-cell solid fraction `chi(phi, epsSdf)` with staged exact OBB early-out.
