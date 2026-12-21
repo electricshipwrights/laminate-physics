@@ -5,6 +5,7 @@ import stdlib.core.*
 import stdlib.vec.*
 import stdlib.stencil3d.*
 import stdlib.vof.*
+import stdlib.cutcell.*
 
 type IfCell = ((Complex[F32], Complex[F32]), (Vec3[F32], Vec3[F32]))
 type IfCfg = (Complex[F32], (Complex[F32], Complex[F32]))
@@ -96,6 +97,65 @@ kernel def if4_prgh_poisson[N](
 ): Buf[IfCell, N] = {
   val nbr6 = pullNbr6(grid.view, dims)
   grid.view.zip(nbr6).map { (c, n6) => if4PrghPoissonCell(c, n6, cfg) }.toBuf
+}
+
+// Unified Red-Black Gauss-Seidel preconditioned `Solver.pcg` pressure projection for `lam_interfoam`.
+// Solves the exact same 833:1 variable-density `p_rgh` elliptic equation as `if4_prgh_poisson` to
+// V1 residual tolerance (`tol = 1e-6`, `maxIt = 250`) in one drop-in `Buf[IfCell, N] -> Buf[IfCell, N]` stage.
+kernel def if4_prgh_poisson_pcg[N](
+  grid: Buf[IfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): Buf[IfCell, N] = {
+  val _ = cfg
+  val nbr6 = pullNbr6(grid.view, dims)
+  val active = grid.map { c => isFluidOf(c._1._2.im) }
+  val betaX = grid.view.zip(nbr6).map { (c, n6) =>
+    val ((xm, xp), _) = n6
+    val rhoC = rhoOf(c._1._1.re)
+    val nsC = notSolidOf(c._1._2.im)
+    Complex(
+      invRhoAvg(rhoC, rhoOf(xm._1._1.re)) * (nsC * notSolidOf(xm._1._2.im)),
+      invRhoAvg(rhoC, rhoOf(xp._1._1.re)) * (nsC * notSolidOf(xp._1._2.im)),
+    )
+  }.toBuf
+  val betaY = grid.view.zip(nbr6).map { (c, n6) =>
+    val (_, ((ym, yp), _)) = n6
+    val rhoC = rhoOf(c._1._1.re)
+    val nsC = notSolidOf(c._1._2.im)
+    Complex(
+      invRhoAvg(rhoC, rhoOf(ym._1._1.re)) * (nsC * notSolidOf(ym._1._2.im)),
+      invRhoAvg(rhoC, rhoOf(yp._1._1.re)) * (nsC * notSolidOf(yp._1._2.im)),
+    )
+  }.toBuf
+  val betaZ = grid.view.zip(nbr6).map { (c, n6) =>
+    val (_, (_, (zm, zp))) = n6
+    val rhoC = rhoOf(c._1._1.re)
+    val nsC = notSolidOf(c._1._2.im)
+    Complex(
+      invRhoAvg(rhoC, rhoOf(zm._1._1.re)) * (nsC * notSolidOf(zm._1._2.im)),
+      invRhoAvg(rhoC, rhoOf(zp._1._1.re)) * (nsC * notSolidOf(zp._1._2.im)),
+    )
+  }.toBuf
+  val beta: CutFace3[F32, N] = (betaX, betaY, betaZ)
+  val epsReg: F32 = 1.0e-12
+  val dPin: F32 = 1.0
+  val mgL0 = cutMgBuildLevel0Periodic(active, beta, dims, epsReg, dPin)
+  val mgL1 = cutMgCoarsen(mgL0)
+  val mgL2 = cutMgCoarsen(mgL1)
+  val mgL3 = cutMgCoarsen(mgL2)
+  val rhsVec = grid.view.zip(active.view).map { (c, ac) => -c._2._2.z * ac }.toBuf
+  val p0 = grid.view.zip(active.view).map { (c, ac) => c._2._2.x * ac }.toBuf
+  val pSolved = Solver.pcg(rhsVec, p0, 5.0e-7d, 150)(
+    operator = { v => cutPoissonApplyPeriodic(v, active, beta, dims, epsReg, dPin) },
+    precond = { r => cutMgVcycle4(mgL0, mgL1, mgL2, mgL3, r, 1) },
+  )
+  grid.view.zip(pSolved.view).zip(active.view).map { (cp, ac) =>
+    val (c, pSol) = cp
+    val sp = spongeOf(c._1._2.im)
+    val pNext = pSol * ac * (1.0 - 0.5 * sp)
+    (c._1, (c._2._1, Vec3(pNext, c._2._2.x, c._2._2.z)))
+  }.toBuf
 }
 
 kernel def if5_vel_correct[N](

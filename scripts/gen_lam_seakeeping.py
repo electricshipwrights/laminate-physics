@@ -34,6 +34,7 @@ import math
 import os
 import random
 import sys
+import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sdf_brick_py import bake_analytic_hull_brick, sample_brick_phi_py
@@ -603,6 +604,56 @@ def oracle_sk4_prgh_poisson(grid, dims, cfg, sea=SEA_OFF):
     return out
 
 
+def oracle_sk4_prgh_poisson_pcg(grid, dims, cfg, sea=SEA_OFF):
+    """
+    Exact 64-bit direct solve of the SPD cut-cell variable-density `p_rgh` elliptic system solved by
+    `sk4_prgh_poisson_pcg` (`A p = -rhs` on active fluid cells, followed by wave-maker/beach relaxation).
+    """
+    nx, ny, nz = dims
+    n = nx * ny * nz
+    active = [is_fluid_dom_of(c[3]) * (1.0 if c[2] < 0.999 else 0.0) for c in grid]
+    A = np.zeros((n, n), dtype=np.float64)
+    b = np.zeros(n, dtype=np.float64)
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                idx = (ix * ny + iy) * nz + iz
+                c = grid[idx]
+                ac = active[idx]
+                if ac < 0.5:
+                    A[idx, idx] = 1.0
+                    b[idx] = 0.0
+                    continue
+                rho_c = rho_of(c[0])
+                b_sum = 1e-9
+                for dx_i, dy_i, dz_i in ((-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)):
+                    jx = (ix + dx_i) % nx
+                    jy = (iy + dy_i) % ny
+                    jz = (iz + dz_i) % nz
+                    jdx = (jx * ny + jy) * nz + jz
+                    cn = grid[jdx]
+                    # face_open_p is symmetric in its two cell arguments
+                    bf = (2.0 / (rho_c + rho_of(cn[0]))) * face_open_p(c, cn)
+                    b_sum += bf
+                    if active[jdx] > 0.5:
+                        A[idx, jdx] -= bf
+                A[idx, idx] += b_sum
+                b[idx] = -c[12]
+    p_sol = np.linalg.solve(A, b)
+    rel = float(np.linalg.norm(b - A @ p_sol) / max(np.linalg.norm(b), 1.0))
+    assert rel < 1e-12, f"sk4_prgh_poisson_pcg oracle residual {rel}"
+    out = []
+    for idx, c in enumerate(grid):
+        alpha, nu_t, chi, bc, x, y, z, us, vs, ws, p_rgh, p_prev, rhs = c
+        ac = active[idx]
+        _, _, _, prgh_wave = stokes_wave_py(x, y, z, cfg, sea, sp_in_of(bc))
+        p_sp1 = lerp_py(float(p_sol[idx]), prgh_wave, 0.5 * sp_in_of(bc))
+        p_sp2 = lerp_py(p_sp1, 0.0, 0.5 * sp_out_of(bc))
+        p_next = p_sp2 * ac
+        out.append((alpha, nu_t, chi, bc, x, y, z, us, vs, ws, p_next, p_rgh, rhs))
+    return out
+
+
 def oracle_sk5_vel_correct(grid, dims, cfg, sea=SEA_OFF):
     dt, dx = cfg[0], cfg[1]
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
@@ -973,6 +1024,12 @@ if __name__ == "__main__":
             "tol": 5e-6,
             "g3_budget": "F32 833:1 air-water cut-cell Jacobi Poisson division (~1.8e-6 rel vs 64-bit C99 oracle)",
             "tests": wrap_tests(oracle_sk4_prgh_poisson, g_a_3, g_b_3, with_sea=True),
+        },
+        {
+            "id": "sk4_prgh_poisson_pcg",
+            "tol": 2e-4,
+            "g3_budget": "F32 833:1 air-water cut-cell MG-PCG iterative solve to 1e-6 relative residual vs 64-bit direct LU oracle (kappa * 1e-6 solution error)",
+            "tests": wrap_tests(oracle_sk4_prgh_poisson_pcg, g_a_3, g_b_3, with_sea=True),
         },
         {"id": "sk5_vel_correct", "tests": wrap_tests(oracle_sk5_vel_correct, g_a_3, g_b_3, with_sea=True)},
         {"id": "sk6_forces_moments", "tests": wrap_tests(oracle_sk6_forces_moments, g_a, g_b, out_is_grid=False)},

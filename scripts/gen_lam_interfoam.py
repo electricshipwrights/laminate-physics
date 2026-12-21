@@ -23,6 +23,7 @@ import math
 import os
 import random
 import struct
+import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IF_DIR = os.path.join(ROOT, "lam_interfoam")
@@ -673,6 +674,54 @@ def oracle_if4_prgh_poisson(grid, dims, cfg):
     return out
 
 
+def oracle_if4_prgh_poisson_pcg(grid, dims, cfg):
+    """
+    Exact 64-bit direct solve of the SPD variable-density `p_rgh` elliptic system solved by
+    `if4_prgh_poisson_pcg` (`A p = -rhs` on active fluid cells, followed by sponge relaxation).
+    """
+    nx, ny, nz = dims
+    n = nx * ny * nz
+    active = [is_fluid_of(c[3]) for c in grid]
+    A = np.zeros((n, n), dtype=np.float64)
+    b = np.zeros(n, dtype=np.float64)
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                idx = (ix * ny + iy) * nz + iz
+                c = grid[idx]
+                ac = active[idx]
+                if ac < 0.5:
+                    A[idx, idx] = 1.0
+                    b[idx] = 0.0
+                    continue
+                rho_c = rho_of(c[0])
+                ns_c = not_solid_of(c[3])
+                b_sum = 1e-12
+                for dx_i, dy_i, dz_i in ((-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)):
+                    jx = (ix + dx_i) % nx
+                    jy = (iy + dy_i) % ny
+                    jz = (iz + dz_i) % nz
+                    jdx = (jx * ny + jy) * nz + jz
+                    cn = grid[jdx]
+                    bf = (2.0 / (rho_c + rho_of(cn[0]))) * (ns_c * not_solid_of(cn[3]))
+                    b_sum += bf
+                    if active[jdx] > 0.5:
+                        A[idx, jdx] -= bf
+                A[idx, idx] += b_sum
+                b[idx] = -c[9]
+    p_sol = np.linalg.solve(A, b)
+    rel = float(np.linalg.norm(b - A @ p_sol) / max(np.linalg.norm(b), 1.0))
+    assert rel < 1e-12, f"if4_prgh_poisson_pcg oracle residual {rel}"
+    out = []
+    for idx, c in enumerate(grid):
+        alpha, nu_t, gz, bc, us, vs, ws, p_rgh, p_prev, rhs = c
+        ac = active[idx]
+        sp = sponge_of(bc)
+        p_next = float(p_sol[idx]) * ac * (1.0 - 0.5 * sp)
+        out.append((alpha, nu_t, gz, bc, us, vs, ws, p_next, p_rgh, rhs))
+    return out
+
+
 def oracle_if5_vel_correct(grid, dims, cfg):
     """
     Balanced-force cell velocity projection from converged `p_rgh` + sponge/atmosphere BCs.
@@ -863,6 +912,11 @@ def generate_problems():
     f2_grid, f2_dims, f2_cfg = make_fixture_grid(202, towing=True)
     f2_cfg = (0.015, f2_cfg[1], f2_cfg[2], 0.65, f2_cfg[4], f2_cfg[5])
 
+    # Open-atmosphere well-posed elliptic fixture for `if4_prgh_poisson_pcg` (nonsingular SPD in both F32 & F64)
+    f3_grid, f3_dims, f3_cfg = make_fixture_grid(303, towing=True)
+    f3_cfg = (0.012, f3_cfg[1], 0.0, 1.0, f3_cfg[4], f3_cfg[5])
+    f3_grid = oracle_if3_prgh_rhs_init(f3_grid, f3_dims, f3_cfg)
+
     # Sanity check: closed-tank Test #1 MUST conserve water mass sum(alpha) to machine precision across Pass 1 + Pass 2!
     f1_lim = oracle_if1a_cicsam_limiters(f1_grid, f1_dims, f1_cfg)
     f1_vof = oracle_if1b_cicsam_advance(f1_lim, f1_dims, f1_cfg)
@@ -926,6 +980,15 @@ def generate_problems():
             "tol": 5e-6,
             "g3_budget": "F32 833:1 air-water density-weighted Jacobi Poisson division (~1.6e-6 rel vs 64-bit C99 oracle)",
             "tests": make_tc(oracle_if4_prgh_poisson),
+        },
+        {
+            "id": "if4_prgh_poisson_pcg",
+            "title": "3D Variable-Density (833:1) MG-Preconditioned Solver.pcg p_rgh Pressure Projection",
+            "effect": "( StateGrid Dims Cfg -- StateGrid )",
+            "description": "Solves the strictly SPD variable-density p_rgh elliptic system to V1 residual <= 1e-6 via 4-level Exact-Galerkin geometric multigrid V-cycle preconditioned Solver.pcg.",
+            "tol": 2e-4,
+            "g3_budget": "F32 833:1 air-water MG-PCG iterative solve to 1e-6 relative residual vs 64-bit direct LU oracle (kappa * 1e-6 solution error)",
+            "tests": make_tc(oracle_if4_prgh_poisson_pcg, grids=[(f2_grid, f2_dims, f2_cfg), (f3_grid, f3_dims, f3_cfg)]),
         },
         {
             "id": "if5_vel_correct",
