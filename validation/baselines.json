@@ -7,7 +7,10 @@
     "G4_grad_median_rel": 1e-5,
     "G4_grad_max_rel": 1e-4,
     "M1_michell_max_rel_err": 0.006,
+    "M1_kajitani_vs_chine_rel": 0.02,
     "M1_catamaran_tau_vs_baseline_rel": 0.005,
+    "M1_npl4b_tau_vs_chine_rel": 0.02,
+    "M1_npl4b_tau_vs_efd_rel": 0.15,
     "M1_hydro_wigley_rel": 0.002,
     "M1_hydro_scribanti_rel": 1e-4
   },
@@ -112,6 +115,15 @@
       "naca_cd_rel": 0.15,
       "helmbold_wing_cl_rel": 0.03,
       "parkin_perry_wu_lift_ratio_rel": 0.10
+    },
+    "W1_wave_ib": {
+      "michell_rp_rel": 0.15,
+      "michell_rw_rel": 0.15,
+      "wigley_kajitani_cw_rel": 0.15,
+      "npl4b_catamaran_tau_rel": 0.10,
+      "athena_cwp_rel": 0.15,
+      "athena_trim_deg": 0.10,
+      "series64_trim_deg": 0.05
     }
   }
 }
