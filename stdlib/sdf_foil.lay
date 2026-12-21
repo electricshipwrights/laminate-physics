@@ -70,6 +70,24 @@ def evalFoil3dBody[T: Float](
   SdfSample(phi, g)
 }
 
+def evalFoil3dBodyPrimal[T: Float](
+  foil:        SdfFoil3D[T],
+  mountRotT:   Mat3[Vec3[T]],
+  craftRotT:   Mat3[Vec3[T]],
+  craftBodyPt: Vec3[T],
+): SdfSample[T] = {
+  val pf = foil.planform
+  val (phi, g) = h105Foil3dEvalBodyPrimal(
+    foil.section,
+    pf.spanMin, pf.spanMax, pf.chordRoot, pf.chordTip,
+    pf.sweepTip, pf.dihedralTip, pf.twistRoot, pf.twistTip,
+    pf.dThicknessTip, pf.dCamberTip, pf.tipRadius, pf.capMin,
+    foil.mountOrigin, mountRotT, foil.symAxis, foil.symValue, foil.demiOff,
+    craftRotT, craftBodyPt,
+  )
+  SdfSample(phi, g)
+}
+
 def evalFoil3dPhiBody[T: Float](
   foil:        SdfFoil3D[T],
   mountRotT:   Mat3[Vec3[T]],
@@ -86,11 +104,28 @@ def evalFoil3dPhiBody[T: Float](
   )
 }
 
+def evalFoil3dPhiBodyPrimal[T: Float](
+  foil:        SdfFoil3D[T],
+  mountRotT:   Mat3[Vec3[T]],
+  craftBodyPt: Vec3[T],
+): T = {
+  val pf = foil.planform
+  h105Foil3dPhiBodyPrimal(
+    foil.section,
+    pf.spanMin, pf.spanMax, pf.chordRoot, pf.chordTip,
+    pf.sweepTip, pf.dihedralTip, pf.twistRoot, pf.twistTip,
+    pf.dThicknessTip, pf.dCamberTip, pf.tipRadius, pf.capMin,
+    foil.mountOrigin, mountRotT, foil.symAxis, foil.symValue, foil.demiOff,
+    craftBodyPt,
+  )
+}
+
 // ============================================================================
 // Standalone 3D Foil Sampling (`View` & `@grad` `Buf`)
 // ============================================================================
 
 // Evaluates `(phi, gradWorld)` on a 3D finite-span H105 foil from a `View[Vec3[T], N]` with zero intermediate DRAM.
+// Uses primal non-`.solves` Newton so F32 forward/raymarcher callers never hit `FAULT_NOCONVERGE`.
 def sampleFoilPoints[T: Float, N](
   pts:  View[Vec3[T], N],
   foil: SdfFoil3D[T],
@@ -100,12 +135,13 @@ def sampleFoilPoints[T: Float, N](
   val mountRotT = foil.mountQuat.toRotTranspose
   pts.map { p =>
     val craftBodyPt = pose.pivot + craftRotT.mulVec(p - pose.cg)
-    evalFoil3dBody(foil, mountRotT, craftRotT, craftBodyPt)
+    evalFoil3dBodyPrimal(foil, mountRotT, craftRotT, craftBodyPt)
   }
 }
 
 // Zero-DRAM `View[T, N]` evaluating C1 smoothstep cut-cell solid fraction `chi(phi, epsSdf)` on a 3D H105 foil
 // with exact bit-preserving OBB early-out (skips Newton whenever `dBox * invLip >= epsSdf`).
+// Uses primal non-`.solves` Newton for fault-free F32 forward cut-cell sampling.
 def sampleFoilChiView[T: Float, N](
   pts:    View[Vec3[T], N],
   foil:   SdfFoil3D[T],
@@ -124,7 +160,7 @@ def sampleFoilChiView[T: Float, N](
       if (dBox >= epsSdf) {
         0.0
       } else {
-        val phi = evalFoil3dPhiBody(foil, mountRotT, craftBodyPt)
+        val phi = evalFoil3dPhiBodyPrimal(foil, mountRotT, craftBodyPt)
         sdfSmoothstepChi(phi, epsSdf)
       }
     }
@@ -145,14 +181,30 @@ def sampleFoilPhi[T: Float, N](
   }
 }
 
-// Differentiable 3D foil cut-cell solid fraction `chi(phi, epsSdf)` with exact OBB early-out.
+// Differentiable 3D foil cut-cell solid fraction `chi(phi, epsSdf)` with exact OBB early-out (`@grad` via `.solves` IFT).
 def sampleFoilChi[T: Float, N](
   pts:    Buf[Vec3[T], N],
   foil:   SdfFoil3D[T],
   pose:   SdfPose[T],
   epsSdf: T,
 ): Buf[T, N] = {
-  sampleFoilChiView(pts.view, foil, pose, epsSdf).toBuf
+  val craftRotT = pose.quat.toRotTranspose
+  val mountRotT = foil.mountQuat.toRotTranspose
+  val boxSpec = foilBoxSpecOf(foil)
+  pts.view.map { p =>
+    if (!foil.active) {
+      0.0
+    } else {
+      val craftBodyPt = pose.pivot + craftRotT.mulVec(p - pose.cg)
+      val dBox = h105Foil3dBoxDist(boxSpec, foil.mountOrigin, mountRotT, foil.symAxis, foil.symValue, foil.demiOff, craftBodyPt)
+      if (dBox >= epsSdf) {
+        0.0
+      } else {
+        val phi = evalFoil3dPhiBody(foil, mountRotT, craftBodyPt)
+        sdfSmoothstepChi(phi, epsSdf)
+      }
+    }
+  }.toBuf
 }
 
 // ============================================================================
@@ -242,7 +294,7 @@ def sampleTwoLevelCraftPoints[T: Float, P, S, C, N](
         if (sdfCsgCanSkipPhi(fj.csgOp, acc._1, dBox, fj.smoothK)) {
           acc
         } else {
-          val fs = evalFoil3dBody(fj, mRot, craftRotT, craftBodyPt)
+          val fs = evalFoil3dBodyPrimal(fj, mRot, craftRotT, craftBodyPt)
           sdfCsgOpSample(fj.csgOp, acc, (fs.phi, fs.dPhi), fj.smoothK)
         }
       }
@@ -253,6 +305,7 @@ def sampleTwoLevelCraftPoints[T: Float, P, S, C, N](
 
 // Zero-DRAM `View[T, N]` evaluating C1 smoothstep cut-cell solid fraction `chi(phi, epsSdf)` for a hybrid
 // two-level `SDFBrick` hull + up to 4 analytic H105 foils/struts, with exact suffix-`remKAfter` OBB early-out.
+// Uses primal non-`.solves` Newton for fault-free F32 forward cut-cell sampling.
 def sampleTwoLevelCraftChiView[T: Float, P, S, C, N](
   pool:   Buf[T, P],
   slots:  Buf[I32, S],
@@ -295,7 +348,7 @@ def sampleTwoLevelCraftChiView[T: Float, P, S, C, N](
         if (sdfCsgCanSkipChi(fj.csgOp, acc, dBox, fj.smoothK, epsSdf + remKAfter(j))) {
           acc
         } else {
-          val phiF = evalFoil3dPhiBody(fj, mRot, craftBodyPt)
+          val phiF = evalFoil3dPhiBodyPrimal(fj, mRot, craftBodyPt)
           sdfCsgOp(fj.csgOp, acc, phiF, fj.smoothK)
         }
       }

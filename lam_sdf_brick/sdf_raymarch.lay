@@ -1544,7 +1544,7 @@ kernel def render_two_level_craft[P, S, C, W, N](
               if (sdfCsgCanSkipPhi(fj.csgOp, acc, dBox, fj.smoothK)) {
                 acc
               } else {
-                val phiF = evalFoil3dPhiBody(fj, mRots(j), craftBodyPt)
+                val phiF = evalFoil3dPhiBodyPrimal(fj, mRots(j), craftBodyPt)
                 sdfCsgOp(fj.csgOp, acc, phiF, fj.smoothK)
               }
             }
@@ -1626,7 +1626,7 @@ kernel def render_two_level_craft[P, S, C, W, N](
           if (sdfCsgCanSkipPhi(fj.csgOp, acc._1, dBox, fj.smoothK)) {
             acc
           } else {
-            val fs = evalFoil3dBody(fj, mRots(j), rotT, craftBodyPt)
+            val fs = evalFoil3dBodyPrimal(fj, mRots(j), rotT, craftBodyPt)
             sdfCsgOpSample(fj.csgOp, acc, (fs.phi, fs.dPhi), fj.smoothK)
           }
         }
@@ -1678,7 +1678,7 @@ kernel def render_two_level_craft[P, S, C, W, N](
               if (sdfCsgCanSkipPhi(fj.csgOp, a, dBox, fj.smoothK)) {
                 a
               } else {
-                val phiF = evalFoil3dPhiBody(fj, mRots(j), cbp)
+                val phiF = evalFoil3dPhiBodyPrimal(fj, mRots(j), cbp)
                 sdfCsgOp(fj.csgOp, a, phiF, fj.smoothK)
               }
             }
