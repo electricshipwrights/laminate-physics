@@ -4,7 +4,7 @@
 
 ## 1. Selected Subsystem: 3D Kochin Free-Surface Wave-Resistance & 2D Kelvin Ship-Wake Engine
 
-*(Note: `lam_kochin/chine_fixture.json` captures the shared 3D craft mesh and reference fixtures from the external `Chine` run.)*
+*(Note: `lam_kochin/chine_fixture.json` captures the shared 3D craft mesh and Python reference samples; `ref_zeta_sample` was regenerated with the post-P0-5 corrected Kelvin wake formula and no longer reflects the pre-fix archived `Chine` output.)*
 
 From `Chine` (`Sources/ChineKernels/Kochin.swift` + `Sources/ChineKernels/MetalPanelKernels.swift`), we selected the **3D Kochin Free-Surface Wave-Resistance & 2D Kelvin Ship-Wake Subsystem** — a potential-flow hydrodynamics pipeline combining 3D curved surface differential geometry, removable-singularity complex Fourier–Laplace integrals, transom-stern hollow spherical-Bessel/Taylor transfer functions, Havelock wave-resistance integration, and 2D free-surface ship-wake synthesis:
 
@@ -57,7 +57,9 @@ From `Chine` (`Sources/ChineKernels/Kochin.swift` + `Sources/ChineKernels/MetalP
 | **Havelock Wave Resistance $R_W$** | `40.192648 N` (`Chine` `f64`; standalone Python `f64` in `lam_ad` is `40.192671 N`) | `40.192648 N` / `40.192648 N` | `40.192662 N` (from Metal GPU spectrum) | **`3.49e-7`** (vs. `Chine` `f64`) |
 | **`k1` 2,304 GL Nodes & Weights** | exact `f64` | `< 1e-15` | `max_abs = 3.25e-7`, `rms = 6.20e-8` | **`4.09e-8`** (rel to peak) |
 | **`k3` 1,024-Mode Complex Spectrum** | exact `f64` | `3.62e-8` (MLX `f32`) | `max_abs = 6.07e-7`, `rms = 6.09e-8` (Metal) | **`1.18e-6`** (rel to peak) |
-| **`k5` 4,096-Point Kelvin Wake $\zeta(x,y)$** | exact `f64` | `1.61e-19` (CPU `f64`) | `max_abs = 2.96e-8`, `rms = 4.89e-9` (Metal) | **`8.11e-7`** (rel to peak) |
+| **`k5` 4,096-Point Kelvin Wake $\zeta(x,y)$** | exact `f64` *(archived pre-P0-5)* | `1.61e-19` (CPU `f64`, *pre-P0-5*) | `max_abs = 2.96e-8`, `rms = 4.89e-9` (Metal, *pre-P0-5*) | **`8.11e-7`** *(archived pre-P0-5; see note below)* |
+
+> **P0-5 Kelvin wake correction note:** The archived `k5` parity row (`1.61e-19` vs. external `Chine`'s `computeFreeSurfaceElevation`) predates the P0-5 fix in `lam_kochin/kochin.lay` and `kochin_core.lam`. The original port faithfully reproduced two errors from upstream `Chine`: a `0.5×` amplitude factor (`0.25×` wave energy flux relative to `k4_wave_resistance`) and a `90°` phase shift (`Im[B e^{ip}]` instead of `Re[B e^{ip}]`). `k5_kelvin_wake` now implements the physically verified Wehausen & Laitone (1960) eq. 13.36 formula (validated against `k4` transverse wave-cut energy flux to `1e-9` and the 2D Fourier Kelvin Green's function in `scripts/validate_kelvin_wake.py`), and therefore intentionally diverges from the archived `Chine` output until upstream `Chine` applies the same fix.
 
 ---
 
