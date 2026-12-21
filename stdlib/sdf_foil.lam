@@ -481,6 +481,7 @@ def h105Sdf2WithFoot(c, q) = {
 
 // Primal non-`.solves` signed distance, gradient, and foot metadata for non-differentiated F32 forward &
 // raymarcher pipelines: avoids `FAULT_NOCONVERGE` on grazing/far F32 pixels and skips the extra residual check.
+// DO NOT differentiate through `*Primal*` helpers (`@grad` callers must use `h105Sdf2WithFoot` / `h105Sdf2`).
 def h105Sdf2PrimalWithFoot(c, q) = {
   val (uRaw, tePack) = h105FindFootAndTe(c, q)
   h105FinalizeFromFoot(c, q, uRaw, tePack)
@@ -785,6 +786,7 @@ def h105Foil3dEvalBody(
 }
 
 // Primal non-`.solves` 3D finite-span H105 `(phi, gradWorld)` for F32 forward/raymarcher pipelines (zero `FAULT_NOCONVERGE`).
+// DO NOT use inside `@grad` kernels (drops `.solves` IFT and short-circuits zero-morph `dP/ds`).
 def h105Foil3dEvalBodyPrimal(
   section,
   spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, dThickTip, dCambTip, tipRadius, capMin,
@@ -829,6 +831,7 @@ def h105Foil3dPhiBody(
 }
 
 // Primal non-`.solves` value-only 3D finite-span H105 `phi` for F32 forward/raymarcher pipelines (zero `FAULT_NOCONVERGE`).
+// DO NOT use inside `@grad` kernels (drops `.solves` IFT and short-circuits zero-morph `dP/ds`).
 def h105Foil3dPhiBodyPrimal(
   section,
   spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, dThickTip, dCambTip, tipRadius, capMin,

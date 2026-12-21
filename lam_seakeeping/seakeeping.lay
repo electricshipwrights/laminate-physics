@@ -154,7 +154,7 @@ kernel def sk0_sdf_two_level_hull[N, P, S, C](
 
 // Drop-in hybrid craft cut-cell stage combining a two-level sparse-fine + coarse `SDFBrick` hull
 // with up to 4 analytic 3D H105 hydrofoil/strut appendages (`Arr[SdfFoil3D[F32], 4]`) via exact
-// bit-preserving OBB early-out (`sampleTwoLevelCraftChiView`).
+// bit-preserving OBB early-out (`sampleTwoLevelCraftChiViewPrimal` for fault-free F32 forward sampling).
 kernel def sk0_sdf_two_level_craft[N, P, S, C](
   grid:      Buf[SkCell, N],
   pool:      Buf[F32, P],
@@ -173,7 +173,7 @@ kernel def sk0_sdf_two_level_craft[N, P, S, C](
   val quat = Quat2x2(pose7._2._1, pose7._2._2)
   val pose = SdfPose(cg, Vec3(0.0, 0.0, 0.0), quat, demiOff)
   val pts = grid.view.map { c => c._2._1 }
-  val chis = sampleTwoLevelCraftChiView(pool, slots, coarse, pts, brickDims, brickGeom, pose, foils, epsSdf)
+  val chis = sampleTwoLevelCraftChiViewPrimal(pool, slots, coarse, pts, brickDims, brickGeom, pose, foils, epsSdf)
   grid.view.zip(chis).map { (c, chi) =>
     val bc = c._1._2.im
     ((c._1._1, Complex(chi * isFluidDomOf(bc), bc)), c._2)

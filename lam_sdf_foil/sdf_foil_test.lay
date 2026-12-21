@@ -63,7 +63,7 @@ kernel def h105_foil3d_chi_f32[N](
   pose:   SdfPose[F32],
   epsSdf: F32,
 ): Buf[F32, N] = {
-  sampleFoilChiView(pts.view, foil, pose, epsSdf).toBuf
+  sampleFoilChiViewPrimal(pts.view, foil, pose, epsSdf).toBuf
 }
 
 // Differentiable 3D foil cut-cell volume functional with OBB early-out: verifies reverse-mode `@grad`
@@ -108,7 +108,7 @@ kernel def h105_craft_chi_f32[P, S, C, N](
   foils:  Arr[SdfFoil3D[F32], 4],
   epsSdf: F32,
 ): Buf[F32, N] = {
-  sampleTwoLevelCraftChiView(pool, slots, coarse, pts.view, dims, geom, pose, foils, epsSdf).toBuf
+  sampleTwoLevelCraftChiViewPrimal(pool, slots, coarse, pts.view, dims, geom, pose, foils, epsSdf).toBuf
 }
 
 // Differentiable hybrid craft cut-cell volume functional: simultaneously verifies O(27 * N) `scatterAdd`
