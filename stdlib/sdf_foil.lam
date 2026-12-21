@@ -6,8 +6,9 @@
 //
 // Distance: substitute xi = u^2 with u in [-1, 1] (u < 0 on the lower surface). sign(u) * sqrt(eta) becomes
 // u * sqrt(g / (1 + (g - 1) u^2)), so the whole contour is one smooth curve P(u) through the leading edge.
-// The camber-line foot point gives xi*, Newton runs from u = +-sqrt(xi*) on both sides of the camber line,
-// and the nearer result wins. Python reference and fixtures: `scripts/sdf_foil_py.py`.
+// On each side of the leading edge the nearest of FoilSeeds cell-centre samples starts trust-region Newton on
+// (P(u) - q) . P'(u) = 0; the nearer of the two feet and the two trailing-edge corners wins. Python reference
+// and fixtures: `scripts/sdf_foil_py.py`.
 //
 // Reverse mode: the chosen foot point goes through `.solves`, so the Newton steps are not taped and the gradient
 // is the implicit-function adjoint at u*. Compiling a `.sum` over this kernel needs laminate PR #33
@@ -37,10 +38,12 @@ val HT0 = 0.125780798001186
 val HEtaC0 = 0.645935633293794
 val HF0 = 0.016827654576420
 
-// Newton budget for the 2D foot point (see `scripts/sdf_foil_py.py` for the convergence study).
-val FoilNewtonSteps = 6
-val FoilCamberSteps = 2
-// Foot-point residual tolerance (chord^2 per unit u); 6 steps converge to ~1e-15 in F64, ~1e-7 in F32.
+// Foot-point search budget (convergence study: `scripts/check_sdf_foil_py.py`): per side, FoilSeeds samples
+// pick the start and FoilNewtonSteps trust-region steps follow.
+val FoilSeeds = 4
+val FoilNewtonSteps = 8
+// Tolerance on the normalised foot residual (`h105FootResidual`, a cosine scaled by min(|P - q|, 1)). Over
+// six sections and points out to 50 chords the F64 search leaves at most ~1e-9.
 val FoilFootTol = 1e-5
 
 // ---------------------------------------------------------------- second-order jets
@@ -179,47 +182,57 @@ def h105Point(c, u) = {
 
 // ---------------------------------------------------------------- distance
 
-// One clamped Newton step on f(u) = (P(u) - q) . P'(u) toward the foot point of `q` (a Complex: re = x, im = z).
-def h105FootStep(c, q, u) = {
+// One trust-region Newton step on f(u) = (P(u) - q) . P'(u) toward the foot point of `q` (a Complex: re = x,
+// im = z). State (u, b, fPrev): the step is clamped to b, which halves whenever f changes sign (the last step
+// overshot). Plain clamped Newton 2-cycles on far-field points whose foot sits on a flat stretch of the curve.
+def h105FootStep(c, q, st) = {
+  val (u, b, fPrev) = st
   val (x, z) = h105Point(c, jetVar(u))
   val rx = x.v - q.re
   val rz = z.v - q.im
   val f = rx * x.d + rz * z.d
   val speed2 = x.d.sq + z.d.sq
   val fpN = speed2 + rx * x.dd + rz * z.dd
-  val fp = select(fpN > 1e-14, fpN, speed2)
-  val du = (-f / fp).clamp(-0.25, 0.25)
-  (u + du).clamp(-1.0, 1.0)
+  // Gauss-Newton where the distance is not locally convex (q beyond the centre of curvature).
+  val fp = select(fpN > 1e-14 * speed2, fpN, speed2)
+  val bN = select(f * fPrev < 0.0, 0.5 * b, b)
+  val du = (-f / fp).clamp(-bN, bN)
+  ((u + du).clamp(-1.0, 1.0), bN, f)
 }
 
-// Foot-point condition: (P(u) - q) . P'(u) = 0 inside the curve; at a clamped trailing-edge end the foot
-// stays put (u = +-1), so the residual there is u -+ 1.
+def h105Foot(c, q, u0) = {
+  val (u, _, _) = (0 until FoilNewtonSteps).foldLeft((u0, 1.0 / FoilSeeds, 0.0)) { (st, _) => h105FootStep(c, q, st) }
+  u
+}
+
+// Foot-point condition, normalised: the cosine between P - q and the tangent, times |P - q| below one chord,
+// so one tolerance serves the near field and the far field. At a trailing-edge end (u = +-1) the foot stays
+// put, so the residual there is u -+ 1.
 def h105FootResidual(c, q, u) = {
   val (x, z) = h105Point(c, jetVar(u))
-  val f = (x.v - q.re) * x.d + (z.v - q.im) * z.d
+  val rx = x.v - q.re
+  val rz = z.v - q.im
+  val f = (rx * x.d + rz * z.d) / ((x.d.sq + z.d.sq).sqrt * (rx.sq + rz.sq).max(1.0).sqrt)
   select(u.abs < 1.0, f, u - select(u > 0.0, 1.0, -1.0))
 }
-
-def h105Foot(c, q, u0) = (0 until FoilNewtonSteps).foldLeft(u0) { (u, _) => h105FootStep(c, q, u) }
 
 def h105DistSq(c, q, u) = {
   val (x, z) = h105Point(c, jetVar(u))
   (q.re - x.v).sq + (q.im - z.v).sq
 }
 
-// Nearest point on the camber line (xi clamped to [0, 1]) and the side of the camber line `q` is on.
-def h105CamberFoot(c, q) = {
-  val xiN = (0 until FoilCamberSteps).foldLeft(q.re.clamp01) { (xi, _) =>
-    val (yc, _) = h105Camber(c, jetVar(xi))
-    val rx = xi - q.re
-    val rz = yc.v - q.im
-    val f = rx + rz * yc.d
-    val fp = 1.0 + yc.d.sq + rz * yc.dd
-    (xi - f / fp).clamp01
+// Newton start on one side (side = +-1): the nearest of the cell centres u = side * (k + 1/2) / FoilSeeds.
+// Cell centres, not the ends: at u = +-1 the clamp pins Newton to the trailing edge.
+def h105Seed(c, q, side) = {
+  val h = side / FoilSeeds
+  // 1e30 > any squared distance (and fits F32); the first sample always replaces it.
+  val (_, uBest, _) = (0 until FoilSeeds).foldLeft((-0.5 * h, 0.5 * h, 1e30)) { (st, _) =>
+    val (uPrev, uB, dB) = st
+    val u = uPrev + h
+    val d = h105DistSq(c, q, u)
+    (u, select(d < dB, u, uB), select(d < dB, d, dB))
   }
-  val (yc, _) = h105Camber(c, jetVar(xiN))
-  val side = select((q.re - xiN) * (-yc.d) + (q.im - yc.v) >= 0.0, 1.0, -1.0)
-  (xiN, side)
+  uBest
 }
 
 def unitNormal(x, z) = {
@@ -228,13 +241,15 @@ def unitNormal(x, z) = {
 }
 
 // Signed distance and spatial gradient from foot point `u`. `te` = (upper TE point, lower TE point, their normals).
+// At an interior foot point q - P lies along the normal, so phi = (q - P) . n: the sign comes for free and there
+// is no |q - P| to differentiate where it is zero (q on the contour).
 def h105Classify(c, q, u, te) = {
   val (pU, pL, nU, nL) = te
   val (x, z) = h105Point(c, jetVar(u))
   val dx = q.re - x.v
   val dz = q.im - z.v
-  val d = (dx.sq + dz.sq).sqrt
   val n1 = unitNormal(x, z)
+  val proj = dx * n1.re + dz * n1.im
   // At a trailing-edge end the partner face is the TE segment (open TE) or the other surface (closed TE).
   val t = pL - pU
   val tl = t.normSq.max(1e-24).sqrt
@@ -243,16 +258,15 @@ def h105Classify(c, q, u, te) = {
   val nOtherZ = select(u > 0.0, nL.im, nU.im)
   val open = c.teThk > 0.0
   val n2 = Complex(select(open, nSeg.re, nOther), select(open, nSeg.im, nOtherZ))
-  val in1 = dx * n1.re + dz * n1.im < 0.0
   val in2 = dx * n2.re + dz * n2.im < 0.0
-  val inside = select(u.abs < 1.0, in1, in1 && in2)
-  val s = select(inside, -1.0, 1.0)
-  val dSafe = select(d > 0.0, d, 1.0)
-  // Inside the curve the gradient is the unit normal at the foot point (well-conditioned as d -> 0);
-  // at a trailing-edge corner it is the direction from the corner.
+  val s = select(proj < 0.0 && in2, -1.0, 1.0)
+  // The floor keeps both sqrt and the gradient finite at the corner itself (select masks, it does not skip).
+  val d = (dx.sq + dz.sq).max(1e-28).sqrt
   val interior = u.abs < 1.0
-  (s * d, Complex(select(interior, n1.re, s * dx / dSafe), select(interior, n1.im, s * dz / dSafe)))
+  (select(interior, proj, s * d), Complex(select(interior, n1.re, s * dx / d), select(interior, n1.im, s * dz / d)))
 }
+
+def nearerFoot(c, q, a, b) = select(h105DistSq(c, q, a) <= h105DistSq(c, q, b), a, b)
 
 // Signed distance and gradient to the section, unit chord, in section coordinates (x aft, z up).
 // Returns (phi, Complex(dphi/dx, dphi/dz)).
@@ -262,27 +276,24 @@ def h105Sdf2(c, q) = {
   val pU = Complex(pUx.v, pUz.v)
   val pL = Complex(pLx.v, pLz.v)
   val te = (pU, pL, unitNormal(pUx, pUz), unitNormal(pLx, pLz))
-  val (xi, side) = h105CamberFoot(c, q)
-  // max(.., 1e-12) keeps d(sqrt)/dxi finite for reverse mode; the start only seeds Newton.
-  val r0 = xi.max(1e-12).sqrt
-  val uA = h105Foot(c, q, side * r0)
-  val uB = h105Foot(c, q, -side * r0)
-  val uRaw = select(h105DistSq(c, q, uA) <= h105DistSq(c, q, uB), uA, uB)
+  val uA = h105Foot(c, q, h105Seed(c, q, 1.0))
+  val uB = h105Foot(c, q, h105Seed(c, q, -1.0))
+  val uSurf = nearerFoot(c, q, uA, uB)
+  // The trailing-edge corners are candidates too: Newton clamped at u = +-1 cannot always reach them.
+  val uCorner = select((q - pU).normSq <= (q - pL).normSq, 1.0, -1.0)
+  val uRaw = nearerFoot(c, q, uSurf, uCorner)
   // Newton runs untaped; `.solves` gives reverse mode the implicit-function-theorem adjoint at the chosen u*.
   val uStar = uRaw.solves(FoilFootTol) { u => h105FootResidual(c, q, u) }
   val (phiC, gC) = h105Classify(c, q, uStar, te)
-  // Open trailing edge: the straight segment from the upper to the lower TE point.
+  // Open trailing edge: the straight segment from the upper to the lower TE point; inside it, phi is the
+  // signed projection on the segment's unit normal (outward is +x).
   val t = pL - pU
-  val tt = t.normSq.max(1e-24)
-  val w = ((q - pU).dot(t) / tt).clamp01
-  val foot = pU + t.scale(w)
-  val e = q - foot
-  val dSeg = e.normSq.sqrt
-  val nSeg = Complex(-t.im, t.re)
-  val useSeg = c.teThk > 0.0 && dSeg < phiC.abs && w > 0.0 && w < 1.0
-  val sSeg = select(e.dot(nSeg) >= 0.0, 1.0, -1.0)
-  val dSegSafe = select(dSeg > 0.0, dSeg, 1.0)
-  val phi = select(useSeg, sSeg * dSeg, phiC)
-  val g = Complex(select(useSeg, sSeg * e.re / dSegSafe, gC.re), select(useSeg, sSeg * e.im / dSegSafe, gC.im))
+  val tl = t.normSq.max(1e-24).sqrt
+  val nSeg = Complex(-t.im / tl, t.re / tl)
+  val w = ((q - pU).dot(t) / (tl * tl)).clamp01
+  val phiSeg = (q - pU).dot(nSeg)
+  val useSeg = c.teThk > 0.0 && phiSeg.abs < phiC.abs && w > 0.0 && w < 1.0
+  val phi = select(useSeg, phiSeg, phiC)
+  val g = Complex(select(useSeg, nSeg.re, gC.re), select(useSeg, nSeg.im, gC.im))
   (phi, g)
 }

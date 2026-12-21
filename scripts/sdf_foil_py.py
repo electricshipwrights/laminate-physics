@@ -8,13 +8,13 @@ P(u) through the leading edge.
 
 Two distance routines:
   sdf_reference(q)  global search on a dense u grid, then Newton to convergence
-  sdf_kernel(q)     mirror of `h105Sdf2` in `stdlib/sdf_foil.lam`: camber-line foot
-                    point as the start, 6 clamped Newton steps on P(u) from each
-                    side, the nearer result, then the open-TE segment
+  sdf_kernel(q)     mirror of `h105Sdf2` in `stdlib/sdf_foil.lam`: on each side, the nearest
+                    of 4 cell-centre samples starts 8 trust-region Newton steps; the
+                    nearer foot or trailing-edge corner wins, then the open-TE segment
 
-Convergence study (six sections, `scripts/check_sdf_foil_py.py`): 4 steps leave up to
-5e-4 chord in the |phi| < 0.05 band; 6 steps leave at most 2e-8. Unclamped steps
-jump to the wrong surface.
+Convergence study (six sections, three random samples out to 50 chords): the worst
+normalised foot residual is 3.6e-7 with 6 steps and 2e-9 with 8, whether 4, 6 or 8 seeds
+per side. Plain clamped Newton (no trust region) 2-cycles on far-field points below the TE.
 """
 import math
 import numpy as np
@@ -186,28 +186,46 @@ class H105:
 
 
 # ---------------------------------------------------------------- distance
-def _foot_newton(sec, q, u, steps, tol=0.0):
-    """Newton on f(u) = (P(u) - q) . P'(u), clamped to [-1, 1]."""
+def _foot_newton(sec, q, u, steps, b0=0.25, tol=0.0):
+    """Newton on f(u) = (P(u) - q) . P'(u), clamped to [-1, 1], with a trust region: each step is at most
+    b, and b halves whenever f changes sign (the step overshot the foot). Without it, far-field points
+    whose foot is on a flat stretch of the curve 2-cycle between two u's."""
+    b, fprev = b0, 0.0
     for _ in range(steps):
         x, z = sec.P(J(u, 1.0, 0.0))
         rx, rz = x.v - q[0], z.v - q[1]
         f = rx * x.d + rz * z.d
-        fp = x.d ** 2 + z.d ** 2 + rx * x.dd + rz * z.dd
-        if fp <= 1e-14:  # fall back to Gauss-Newton away from convexity
-            fp = x.d ** 2 + z.d ** 2
-        du = -f / fp
-        du = max(-0.25, min(0.25, du))
+        s2 = x.d ** 2 + z.d ** 2
+        fp = s2 + rx * x.dd + rz * z.dd
+        if f * fprev < 0:
+            b *= 0.5
+        fprev = f
+        if fp <= 1e-14 * s2:  # fall back to Gauss-Newton away from convexity
+            fp = s2
+        du = max(-b, min(b, -f / fp))
         u = min(1.0, max(-1.0, u + du))
         if abs(du) < tol:
             break
     return u
 
 
+def foot_residual(sec, q, u):
+    """Normalised foot-point residual: the cosine between P - q and the tangent, times |P - q| when that is
+    below one chord. Zero at a trailing-edge end (u = +-1). Mirrors `h105FootResidual`."""
+    if abs(u) >= 1.0:
+        return 0.0
+    x, z = sec.P(J(u, 1.0, 0.0))
+    rx, rz = x.v - q[0], z.v - q[1]
+    return (rx * x.d + rz * z.d) / (math.hypot(x.d, z.d) * max(math.hypot(rx, rz), 1.0))
+
+
 def _classify(sec, q, u):
-    """Distance, sign and gradient from foot point u on the curve (plus TE)."""
+    """Signed distance and gradient from foot point u on the curve (plus TE corners).
+
+    At an interior foot point q - P is along the normal, so phi = (q - P) . n: the sign comes for free and
+    there is no sqrt(|q - P|^2) to differentiate at |q - P| = 0."""
     x, z = sec.P(J(u, 1.0, 0.0))
     dx, dz = q[0] - x.v, q[1] - z.v
-    d = math.hypot(dx, dz)
     # Outward normal of the curve run lower TE -> LE -> upper TE: (-z', x').
     def nrm(uu):
         a, b = sec.P(J(uu, 1.0, 0.0))
@@ -215,24 +233,20 @@ def _classify(sec, q, u):
         return -b.d / l, a.d / l
     if abs(u) < 1.0:
         n = nrm(u)
-        inside = dx * n[0] + dz * n[1] < 0
+        return dx * n[0] + dz * n[1], n
+    # Trailing-edge corner: inside only if inside both adjacent faces.
+    n1 = nrm(u)
+    if sec.teThickness > 0:
+        ex, ez = te_segment(sec)
+        tx, tz = ez[0] - ex[0], ez[1] - ex[1]
+        l = math.hypot(tx, tz)
+        n2 = (-tz / l, tx / l)
     else:
-        # Trailing-edge corner: inside only if inside both adjacent faces.
-        n1 = nrm(u)
-        if sec.teThickness > 0:
-            ex, ez = te_segment(sec)
-            tx, tz = ez[0] - ex[0], ez[1] - ex[1]
-            l = math.hypot(tx, tz)
-            n2 = (-tz / l, tx / l)
-        else:
-            n2 = nrm(-u)
-        inside = (dx * n1[0] + dz * n1[1] < 0) and (dx * n2[0] + dz * n2[1] < 0)
+        n2 = nrm(-u)
+    inside = (dx * n1[0] + dz * n1[1] < 0) and (dx * n2[0] + dz * n2[1] < 0)
     s = -1.0 if inside else 1.0
-    if abs(u) < 1.0:
-        g = n  # unit normal at the foot point: well-conditioned as d -> 0
-    else:
-        g = (s * dx / d, s * dz / d) if d > 0 else (0.0, 0.0)
-    return s * d, g
+    d = math.sqrt(max(dx * dx + dz * dz, 1e-28))
+    return s * d, (s * dx / d, s * dz / d)
 
 
 def te_segment(sec):
@@ -255,10 +269,9 @@ def _with_te(sec, q, phi, g):
     a, b = te_segment(sec)
     d, t, p = _segment(q, a, b)
     if d < abs(phi) and 0 < t < 1:
+        # Interior of the segment: signed projection on its unit normal (+x side outward).
         n = (-(b[1] - a[1]), b[0] - a[0]); l = math.hypot(*n); n = (n[0] / l, n[1] / l)
-        dx, dz = q[0] - p[0], q[1] - p[1]
-        s = 1.0 if dx * n[0] + dz * n[1] >= 0 else -1.0
-        return s * d, (s * dx / d, s * dz / d) if d > 0 else (0.0, 0.0)
+        return (q[0] - p[0]) * n[0] + (q[1] - p[1]) * n[1], n
     return phi, g
 
 
@@ -275,32 +288,25 @@ def sdf_reference(sec, q, cache={}):
     return _with_te(sec, q, *_classify(sec, q, u))
 
 
-def camber_foot(sec, q, steps=3):
-    """Nearest point on the camber line, xi clamped to [0, 1]; returns (xi, side)."""
-    xi = min(1.0, max(0.0, q[0]))
-    for _ in range(steps):
-        yc, dyc = sec.camber_line(J(xi, 1.0, 0.0))
-        rx, rz = xi - q[0], yc.v - q[1]
-        f = rx + rz * yc.d
-        fp = 1 + yc.d ** 2 + rz * yc.dd
-        xi = min(1.0, max(0.0, xi - f / fp))
-    yc, dyc = sec.camber_line(xi)
-    # Side of the camber line: sign of (q - C) . normal, normal = (-dyc, 1).
-    side = 1.0 if (q[0] - xi) * (-dyc) + (q[1] - yc) >= 0 else -1.0
-    return xi, side
-
-
-def sdf_kernel(sec, q, newton_steps=6, camber_steps=2, starts=2):
-    """Mirror of `h105Sdf2`: Newton from u = +-sqrt(xi*) (the point's side of the
-    camber line first), keep the nearer, then the open-TE segment."""
-    xi, side = camber_foot(sec, q, camber_steps)
-    r0 = math.sqrt(max(xi, 1e-12))
+def sdf_kernel(sec, q, seeds=4, newton_steps=8):
+    """Mirror of `h105Sdf2`. On each side of the leading edge, start from the nearest of `seeds` cell-centre
+    samples u = +-(k + 1/2) / seeds, run `newton_steps` trust-region Newton steps, keep the nearer of the two
+    feet and the two trailing-edge corners, then the open-TE segment. Returns (phi, grad, u*)."""
+    def d2(u):
+        x, z = sec.P(u)
+        return (x - q[0]) ** 2 + (z - q[1]) ** 2
     best = None
-    for s in ((side, -side) if starts == 2 else (side,)):
-        r = _classify(sec, q, _foot_newton(sec, q, s * r0, newton_steps))
-        if best is None or abs(r[0]) < abs(best[0]):
-            best = r
-    return _with_te(sec, q, *best)
+    for side in (1.0, -1.0):
+        u0 = min((side * (k + 0.5) / seeds for k in range(seeds)), key=d2)
+        u = _foot_newton(sec, q, u0, newton_steps, b0=1.0 / seeds)
+        if best is None or d2(u) < best[0]:
+            best = (d2(u), u)
+    for uc in (1.0, -1.0):
+        if d2(uc) < best[0]:
+            best = (d2(uc), uc)
+    u = best[1]
+    phi, g = _with_te(sec, q, *_classify(sec, q, u))
+    return phi, g, u
 
 
 # ---------------------------------------------------------------- lam parameters
