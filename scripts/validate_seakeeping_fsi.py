@@ -37,6 +37,26 @@ from gen_two_level_vof_seakeeping_fixtures import (  # noqa: E402
 )
 
 
+_CANONICAL_BC = (-2.0, -1.5, -1.0, 0.0, 1.0)
+
+
+def validate_fsi_bc(bc: np.ndarray) -> None:
+    """Validates `sk_evolve_two_level_fsi_f64`'s discrete canonical `bc` contract (rejects continuous sponge
+    weights and non-outer-x-min inlets)."""
+    b = np.asarray(bc, dtype=np.float64)
+    if b.ndim != 3:
+        raise ValueError(f"Expected 3D bc array (nx, ny, nz), got shape {b.shape}")
+    dist = np.min(np.stack([np.abs(b - v) for v in _CANONICAL_BC], axis=0), axis=0)
+    if float(np.max(dist)) > 1e-6:
+        bad = b[dist > 1e-6][:5].tolist()
+        raise ValueError(
+            f"Non-canonical bc value(s) {bad}: sk_evolve_two_level_fsi_f64 expects discrete classes "
+            f"{_CANONICAL_BC} (not continuous seakeeping.lam sponge weights)."
+        )
+    if b.shape[0] > 1 and np.any(b[1:, :, :] > 0.5):
+        raise ValueError("Dirichlet inlet (bc = +1.0) is only supported on the outer x-min face (ix == 0).")
+
+
 def write_f64(path: str, vals) -> None:
     np.asarray(vals, dtype=np.float64).tofile(path)
 
@@ -76,7 +96,7 @@ def pack_sk_evolve_input(
     vals.append(float(dx))
     vals.append(float(dt))
     vals.append(float(steps))
-    # SkCutPhysCfg: rhoWater, rhoAir, nu, nuAlpha, gammaBrink, uInf, gravZ, pcgMaxIt
+    # SkCutPhysCfg: rhoWater, rhoAir, nu, nuAlpha, gammaBrink, uInf, gravZ, zRef, pcgMaxIt
     vals.extend([
         float(phys["rhoWater"]),
         float(phys["rhoAir"]),
@@ -85,6 +105,7 @@ def pack_sk_evolve_input(
         float(phys["gammaBrink"]),
         float(phys["uInf"]),
         float(phys["gravZ"]),
+        float(phys.get("zRef", 0.0)),
         float(phys["pcgMaxIt"]),
     ])
     vals.extend(brick["pool_f64"].tolist())
@@ -209,6 +230,7 @@ def main() -> int:
         bin_path = os.path.join(kdir, "bench_metal" if args.backend == "metal" else "bench_c")
 
         def run_fsi(pts, bc, alpha0, vel0, p0, dims, dx, dt, steps, phys, brick, cg, eps_sdf):
+            validate_fsi_bc(bc)
             vals, dim_map = pack_sk_evolve_input(
                 pts, bc, alpha0, vel0, p0, dims, dx, dt, steps, phys, brick, cg=cg, eps_sdf=eps_sdf
             )
@@ -320,34 +342,46 @@ def main() -> int:
         wigley_brick = bake_wigley_brick(L, B, T)
         grav_z = 9.81
 
-        def run_wigley(U: float, heave_z: float, steps: int = 80, nu_alpha: float = 1e-3):
-            alpha0 = (Z <= 0.0).astype(np.float64)
+        def run_wigley(U: float, heave_z: float, steps: int = 80, nu_alpha: float = 1e-3, z_shift: float = 0.0):
+            pts_s = pts.copy()
+            pts_s[..., 2] += z_shift
+            alpha0 = (pts_s[..., 2] <= z_shift).astype(np.float64)
             alpha0[:, :, -1] = 0.0
             vel0 = np.zeros((nx, ny, nz, 3), dtype=np.float64)
             vel0[..., 0] = U * (bc != -2.0)
-            # Piezometric p_rgh = p + rho * g * z starts identically at 0 in flat hydrostatic water!
+            # Piezometric p_rgh = p + rho * g * (z - zRef) starts identically at 0 in flat hydrostatic water!
             p0 = np.zeros((nx, ny, nz), dtype=np.float64)
             phys = dict(
                 rhoWater=rho_w, rhoAir=1.2, nu=1e-3, nuAlpha=nu_alpha,
-                gammaBrink=400.0, uInf=U, gravZ=grav_z, pcgMaxIt=160,
+                gammaBrink=400.0, uInf=U, gravZ=grav_z, zRef=z_shift, pcgMaxIt=160,
             )
-            return run_fsi(pts, bc, alpha0, vel0, p0, (nx, ny, nz), dx, 0.02, steps, phys, wigley_brick, (xc, 0.0, heave_z), eps_sdf)
+            return run_fsi(
+                pts_s, bc, alpha0, vel0, p0, (nx, ny, nz), dx, 0.02, steps, phys,
+                wigley_brick, (xc, 0.0, heave_z + z_shift), eps_sdf,
+            )
 
         # Also check exact hydrostatic rest (U = 0, nuAlpha = 0) with open inlet/outlet/atmosphere & g = 9.81!
         fx_rest, ms_rest = run_wigley(0.0, heave_z=0.0, steps=20, nu_alpha=0.0)
         fx_u1, ms1 = run_wigley(1.0, heave_z=0.0, steps=90)
         fx_u15, ms15 = run_wigley(1.5, heave_z=0.0, steps=60)
         fx_heave, msh = run_wigley(1.0, heave_z=0.12, steps=90)
+        # Shifted-waterline invariance check (z_ref = +0.75 m, e.g. z in [0, H] with still water at z = 0.75):
+        fx_rest_shift, _ = run_wigley(0.0, heave_z=0.0, steps=20, nu_alpha=0.0, z_shift=0.75)
+        fx_u1_shift, _ = run_wigley(1.0, heave_z=0.0, steps=90, z_shift=0.75)
         ratio_u = fx_u15 / fx_u1
         print(f"  U=0.00 m/s, heave= 0.00 m (hydrostatic rest): F_x = {fx_rest:.3e} N ({ms_rest:.0f} ms)")
+        print(f"  U=0.00 m/s, zRef=+0.75 m (shifted rest):      F_x = {fx_rest_shift:.3e} N (|dFx| = {abs(fx_rest_shift - fx_rest):.2e})")
         print(f"  U=1.00 m/s, heave= 0.00 m: F_x = {fx_u1:9.3f} N ({ms1:.0f} ms)")
+        print(f"  U=1.00 m/s, zRef=+0.75 m:  F_x = {fx_u1_shift:9.3f} N (|dFx| = {abs(fx_u1_shift - fx_u1):.2e})")
         print(f"  U=1.50 m/s, heave= 0.00 m: F_x = {fx_u15:9.3f} N ({ms15:.0f} ms)  [ratio = {ratio_u:.2f}x, U^2 = 2.25x]")
         print(f"  U=1.00 m/s, heave=+0.12 m: F_x = {fx_heave:9.3f} N ({msh:.0f} ms)  [dFx = {fx_heave - fx_u1:+.3f} N]")
         # epsU = 1e-6 smooth-upwind regularization introduces O(1e-4 N) residual (~1e-6 of towing drag)
         assert abs(fx_rest) < 1e-2, f"Expected hydrostatic rest |F_x| < 1e-2 N, got {fx_rest}"
+        assert abs(fx_rest_shift - fx_rest) < 1e-9, f"Shifted-waterline rest drift: {fx_rest_shift} vs {fx_rest}"
+        assert abs(fx_u1_shift - fx_u1) < 1e-9, f"Shifted-waterline towing drift: {fx_u1_shift} vs {fx_u1}"
         assert fx_u1 > 0.0 and fx_u15 > fx_u1 * 1.8, f"Expected superlinear Wigley towing drag, got ratio={ratio_u:.2f}"
         assert fx_heave < fx_u1, f"Expected raising hull (+heave) to reduce drag, got {fx_heave} vs {fx_u1}"
-        print("  PASS: Two-phase 1000:1 free-surface Wigley hull hydrostatic rest, towing & heave sensitivity verified!")
+        print("  PASS: Two-phase 1000:1 free-surface Wigley hull hydrostatic rest, zRef shift invariance, towing & heave sensitivity verified!")
 
     print("\nALL SEAKEEPING FINITE-RE FSI VALIDATION BENCHMARKS PASSED.")
     return 0

@@ -29,6 +29,7 @@ case class SkCutFluidState[N](
 )
 
 // Physical parameters for differentiable finite-Re two-phase cut-cell FSI evolution.
+// `zRef` is the still-water free-surface reference elevation for `p_rgh = p + rho * g * (z - zRef)`.
 case class SkCutPhysCfg(
   rhoWater:   F64,
   rhoAir:     F64,
@@ -37,6 +38,7 @@ case class SkCutPhysCfg(
   gammaBrink: F64,
   uInf:       F64,
   gravZ:      F64,
+  zRef:       F64,
   pcgMaxIt:   I32,
 )
 
@@ -266,11 +268,18 @@ def skCutPoissonApply[N](
 // `Solver.pcg` pressure-Poisson projection + O(27*N) `scatterAdd` AD).
 // Features:
 //   - Nonlinear smooth-upwind `(u · grad) u` momentum advection & VOF transport,
-//   - Strictly SPD variable-density Brinkman-consistent cut-cell pressure-Poisson projection via `Solver.pcg`,
-//   - Open-water `bc` semantics (`1.0` inlet with exact freestream flux, `-1.0` open `p = 0` convective
-//     outlet, `-2.0` open `p = 0` atmosphere with exact hydrostatic balance, `-1.5` sealed wall, `0.0` fluid),
+//   - Strictly SPD variable-density Brinkman-consistent cut-cell pressure-Poisson projection via `Solver.pcg`
+//     using piezometric `p_rgh = p + rho * g * (z - phys.zRef)` (exact flat-water hydrostatic equilibrium for
+//     still water at `z = phys.zRef` at any `gravZ`),
+//   - Discrete canonical open-water `bc` contract (distinct from `seakeeping.lam`'s continuous sponge weights —
+//     do not pass `basin_stokes_4wall` / `basin_calm_beach` relaxation frames):
+//       `+1.0` = Dirichlet velocity `(uInf, 0, 0)` & `alpha0` inlet (supported strictly on outer `x`-min `ix == 0`),
+//       ` 0.0` = interior fluid,
+//       `-1.0` = open `p_rgh = 0` convective outlet,
+//       `-1.5` = sealed solid wall,
+//       `-2.0` = open `p_rgh = 0` atmosphere,
 //   - Matched face-mobility velocity correction for unconditional high-density-ratio & cut-cell stability.
-// Returns the physical hull x-drag force `F_x = ∫ (p * d(chi)/dx + gammaBrink * chi * rho * u_x) dV`
+// Returns the physical hull x-drag force `F_x = ∫ (p_tot * d(chi)/dx + gammaBrink * chi * rho * u_x) dV`
 // differentiated back to `(pool, coarse, brickGeom, pose, epsSdf)` and `(alpha0, vel0, p0, phys, dt)`.
 @grad
 kernel def sk_evolve_two_level_fsi_f64[N, P, S, C](
@@ -292,10 +301,16 @@ kernel def sk_evolve_two_level_fsi_f64[N, P, S, C](
   pose:      SdfPose[F64],
   epsSdf:    F64,
 ): F64 = {
-  // BC masks matching `seakeeping.lam` thresholds (`-1.75` atm, `-1.125` wall, `-0.5` outlet, `+0.5` inlet).
+  // Discrete canonical `bc` class masks (mid-interval thresholds `-1.75`, `-1.125`, `-0.5`, `+0.5` keep
+  // `@grad` central-FD perturbations kink-free around canonical values `-2.0, -1.5, -1.0, 0.0, +1.0`).
+  // Note: unlike `seakeeping.lam`, `bc` here is a discrete class tag, not a continuous sponge weight.
+  // Outer `x`-min face indicator (`1.0` iff `ix == 0`): restricts Dirichlet inflow to the outer west face
+  // so `nwXm == 0` and `apPX.re == 0` hold identically (no double-counting next to atmosphere, no flux
+  // through sealed interior walls, and no unfluxed Dirichlet velocities on `y`/`z` faces).
+  val isXMin = bc.map { _ => 1.0 }.view.shift3d(dims, (-1, 0, 0), Halo.Zero).map { w => 1.0 - w }.toBuf
   val fm = bc.map { b => isFluidDomOf(b) }
   val nw = bc.map { b => notWallOf(b) }
-  val inMask = bc.map { b => select(b > 0.5, 1.0, 0.0) }
+  val inMask = bc.view.zip(isXMin.view).map { (b, xm) => xm * select(b > 0.5, 1.0, 0.0) }.toBuf
   val outMask = bc.map { b => select(b < -0.5, isFluidDomOf(b), 0.0) }
   val pFree = fm.view.zip(outMask.view).map { (f, om) => f * (1.0 - om) }.toBuf
 
@@ -377,15 +392,15 @@ kernel def sk_evolve_two_level_fsi_f64[N, P, S, C](
       )
     }.toBuf
 
-  // West boundary inflow flux on inlet cells (`inMask == 1`, `fmXm == 0`) for exact freestream preservation.
-  val inFluxW = inMask.view.zip(fmXm.view).zip(chi.view).map { (imf, ci) =>
-    val (im, fxm) = imf
-    im * (1.0 - fxm) * (1.0 - ci) * phys.uInf
+  // West boundary inflow flux on outer x-min inlet cells (`inMask == 1`, `nwXm == 0`, so `apPX.re == 0`).
+  val inFluxW = inMask.view.zip(nwXm).zip(chi.view).map { (imn, ci) =>
+    val (im, nwm) = imn
+    im * (1.0 - nwm) * (1.0 - ci) * phys.uInf
   }.toBuf
 
-  // Brinkman implicit denominator `1 + dt * gammaBrink * chi` and cell z-coordinates for `p_rgh` buoyancy.
+  // Brinkman implicit denominator `1 + dt * gammaBrink * chi` and relative height `z - zRef` for `p_rgh` buoyancy.
   val brinkDenom = chi.map { ci => 1.0 + dt * phys.gammaBrink * ci }
-  val zBuf = pts.map { pt => pt.z }
+  val zBuf = pts.map { pt => pt.z - phys.zRef }
   val gzXm = zBuf.view.zip(zBuf.view.shift3d(dims, (-1, 0, 0), Halo.Zero)).map { (zi, zm) => 0.5 * phys.gravZ * (zi + zm) }.toBuf
   val gzXp = zBuf.view.zip(zBuf.view.shift3d(dims, (1, 0, 0), Halo.Zero)).map { (zi, zp) => 0.5 * phys.gravZ * (zi + zp) }.toBuf
   val gzYm = zBuf.view.zip(zBuf.view.shift3d(dims, (0, -1, 0), Halo.Zero)).map { (zi, zm) => 0.5 * phys.gravZ * (zi + zm) }.toBuf
@@ -434,9 +449,10 @@ kernel def sk_evolve_two_level_fsi_f64[N, P, S, C](
       }.toBuf
 
     // 2. Nonlinear momentum predictor `u*`: smooth-upwind `(u · grad) u` + viscous Laplacian
-    //    + implicit Brinkman penalization, with open-water inlet Dirichlet velocity `(uInf, 0, 0)`.
-    //    (Hydrostatic head is handled via piezometric `p_rgh = p + rho * g * z` so open outlets `p_rgh = 0`
-    //    and open atmosphere `p_rgh = 0` maintain exact flat-water hydrostatic equilibrium at any `gravZ`.)
+    //    + implicit Brinkman penalization, with outer x-min inlet Dirichlet velocity `(uInf, 0, 0)`.
+    //    (Hydrostatic head is handled via piezometric `p_rgh = p + rho * g * (z - phys.zRef)` so open
+    //    outlets `p_rgh = 0` and open atmosphere `p_rgh = 0` maintain exact flat-water hydrostatic
+    //    equilibrium for still water at `z = phys.zRef` at any `gravZ`.)
     val advUx = skCutAdvectUpwind(uxBuf, fuxBuf, fuyBuf, fuzBuf, apX, apY, apZ, dims, invDx)
     val advUy = skCutAdvectUpwind(uyBuf, fuxBuf, fuyBuf, fuzBuf, apX, apY, apZ, dims, invDx)
     val advUz = skCutAdvectUpwind(uzBuf, fuxBuf, fuyBuf, fuzBuf, apX, apY, apZ, dims, invDx)
@@ -500,8 +516,8 @@ kernel def sk_evolve_two_level_fsi_f64[N, P, S, C](
       Complex(ap.re * 2.0 / (ri + rmEff), ap.im * 2.0 / (ri + rpEff))
     }.toBuf
 
-    // Piezometric buoyancy face pressure jump `dBuoy_{ij} = g * z_{ij} * (rho_j - rho_i)` (zero on flat z = 0
-    // waterline and on open fluid-atmosphere faces where `fm_nbr == 0`; drives Kelvin free-surface gravity waves).
+    // Piezometric buoyancy face pressure jump `dBuoy_{ij} = g * (z_{ij} - zRef) * (rho_j - rho_i)` (zero on flat
+    // `z = zRef` waterline and on open fluid-atmosphere faces where `fm_nbr == 0`; drives Kelvin gravity waves).
     val rpXm = rhoPhys.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
     val rpXp = rhoPhys.view.shift3d(dims, (1, 0, 0), Halo.Zero)
     val rpYm = rhoPhys.view.shift3d(dims, (0, -1, 0), Halo.Zero)
@@ -605,7 +621,7 @@ kernel def sk_evolve_two_level_fsi_f64[N, P, S, C](
   }
 
   // Physical hull x-drag force `F_x = ∫ (p_tot * d(chi)/dx + gammaBrink * chi * rho * u_x) dV`,
-  // where `p_tot = p_rgh - rho * g * z` recovers both dynamic & free-surface wave-elevation head drag.
+  // where `p_tot = p_rgh - rho * g * (z - zRef)` recovers both dynamic & free-surface wave-elevation head drag.
   val cellVol = dx * dx * dx
   stFinal.alpha.view.zip(stFinal.vel.view).zip(stFinal.p.view)
     .zip(chi.view.zip(gradChiX.view)).zip(fm.view.zip(zBuf.view))

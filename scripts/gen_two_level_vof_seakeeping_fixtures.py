@@ -380,10 +380,11 @@ def build_sk_evolve_two_level_fsi_test():
     bc[0, 0, 0] = -1.5
     bc[1, 2, 2] = -2.0
 
+    is_x_min = 1.0 - shift3d_zero(np.ones(dims, dtype=np.float64), -1, 0, 0)
     fm = (bc > -1.125).astype(np.float64)
     is_atm = (bc < -1.75).astype(np.float64)
     nw = fm + is_atm
-    in_mask = (bc > 0.5).astype(np.float64)
+    in_mask = is_x_min * (bc > 0.5).astype(np.float64)
     out_mask = np.where(bc < -0.5, fm, 0.0)
     p_free = fm * (1.0 - out_mask)
 
@@ -415,6 +416,7 @@ def build_sk_evolve_two_level_fsi_test():
     gamma_brink = 10.0
     u_inf = 0.45
     grav_z = 0.15
+    z_ref = 0.08
     pcg_max_it = 80
     pcg_tol = 1.0e-10
 
@@ -457,9 +459,9 @@ def build_sk_evolve_two_level_fsi_test():
     gy_scale = 2.0 / np.maximum(nw * (nwym + nwyp), 1.0)
     gz_scale = 2.0 / np.maximum(nw * (nwzm + nwzp), 1.0)
 
-    in_flux_w = in_mask * (1.0 - fmxm) * (1.0 - chi) * u_inf
+    in_flux_w = in_mask * (1.0 - nwxm) * (1.0 - chi) * u_inf
     brink_denom = 1.0 + dt * gamma_brink * chi
-    z_arr = np.array([pt[2] for pt in pts], dtype=np.float64).reshape(dims)
+    z_arr = np.array([pt[2] - z_ref for pt in pts], dtype=np.float64).reshape(dims)
     gz_xm = 0.5 * grav_z * (z_arr + shift3d_zero(z_arr, -1, 0, 0))
     gz_xp = 0.5 * grav_z * (z_arr + shift3d_zero(z_arr, 1, 0, 0))
     gz_ym = 0.5 * grav_z * (z_arr + shift3d_zero(z_arr, 0, -1, 0))
@@ -582,7 +584,7 @@ def build_sk_evolve_two_level_fsi_test():
     p_tot = p - rho_f * grav_z * z_arr
     out = float(np.sum(cell_vol * fm * (p_tot * grad_chi_x + gamma_brink * chi * rho_f * u_x)))
 
-    phys_enc = rtuple(rho_water, rho_air, nu, nu_alpha, gamma_brink, u_inf, grav_z, jint(pcg_max_it))
+    phys_enc = rtuple(rho_water, rho_air, nu, nu_alpha, gamma_brink, u_inf, grav_z, z_ref, jint(pcg_max_it))
     print(
         f"sk_evolve_two_level_fsi_f64: dx={dx}, fine_cells={n_fine}, coarse_cells={n_coarse}, "
         f"max_pcg_it={max_pcg_it}, out={out:.12f}"

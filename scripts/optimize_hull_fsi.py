@@ -78,6 +78,7 @@ class SkCutPhysCfgC(ctypes.Structure):
         ("gammaBrink", ctypes.c_double),
         ("uInf", ctypes.c_double),
         ("gravZ", ctypes.c_double),
+        ("zRef", ctypes.c_double),
         ("pcgMaxIt", ctypes.c_int32),
     ]
 
@@ -91,6 +92,7 @@ class SkCutPhysCfgCotC(ctypes.Structure):
         ("gammaBrink", ctypes.c_double),
         ("uInf", ctypes.c_double),
         ("gravZ", ctypes.c_double),
+        ("zRef", ctypes.c_double),
     ]
 
 
@@ -356,7 +358,8 @@ class SeakeepingFsiEngine:
         dims_c = Tup3I32(nx, Tup2I32(ny, nz))
         phys_c = SkCutPhysCfgC(
             phys["rhoWater"], phys["rhoAir"], phys["nu"], phys["nuAlpha"],
-            phys["gammaBrink"], phys["uInf"], phys["gravZ"], int(phys["pcgMaxIt"]),
+            phys["gammaBrink"], phys["uInf"], phys["gravZ"], float(phys.get("zRef", 0.0)),
+            int(phys["pcgMaxIt"]),
         )
         fnx, fny, fnz = brick["fine_dims"]
         bdx, bdy, bdz = brick["block_dims"]
