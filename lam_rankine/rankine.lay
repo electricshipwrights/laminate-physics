@@ -1,6 +1,8 @@
 // Typed `.lay` Free-Surface Rankine BEM (`hydro.rankine`) — Phase 2 M2:
-// - Analytical `grad fastLn` / `grad fastAtan2` overrides for compact, fast exact F64 Katz-Plotkin AD
-// - Exact F64 (Metal `df64`) rigid-lid body + free-surface source potentials & streamwise derivatives (DualX)
+// - Analytical `grad fastLn` / `grad fastAtan2` overrides for compact, fast F64 Katz-Plotkin AD
+// - F64 (Metal `df64`) rigid-lid body + free-surface source potentials & streamwise derivatives (DualX;
+//   exact 2-triangle Katz-Plotkin near-field for rho <= 4.5, smooth5-blended over 4.5..6.5 diagonals
+//   [~1e-3 transition error] to a point monopole/dipole far-field fast path at rho >= 6.5)
 // - Curvilinear 4-point Dawson upstream finite-difference operator + Rayleigh damping sponge + inflow radiation BC
 // - Coupled `(nB + nF) x (nB + nF)` Morino + Dawson linear system via `tabulate2d` -> `Buf2D[F64, M, M]` + `Solver.luSolve`
 // - Rigid-lid tare-subtracted wave resistance, Bernoulli dynamic pressure loads, and waterline lip drag
@@ -109,7 +111,11 @@ grad fastAtan2 {
   }
 }
 
-// --- Exact F64 Katz-Plotkin potential & streamwise derivative (DualX) helpers ---
+// --- F64 Katz-Plotkin potential & streamwise derivative (DualX) helpers ---
+// Near-field (rho <= 4.5) evaluates exact 2-triangle Katz-Plotkin using cancellation-free Hess-Smith
+// edge logs and unit-sphere Van Oosterom-Strackee solid angles (matching `stdlib/panels.lam` while
+// keeping `fastLn`/`fastAtan2` AD overrides). Over 4.5 <= rho <= 6.5 diagonals, `smooth5` blends to
+// a point monopole/dipole (~1e-3 relative transition error), with a far-field fast path for rho >= 6.5.
 
 def triEdgeF64(pt: Vec3[F64], pM: Vec3[F64], pP: Vec3[F64], rM: F64, rP: F64, nTri: Vec3[F64]): F64 = {
   val edge = pP - pM
@@ -119,14 +125,40 @@ def triEdgeF64(pt: Vec3[F64], pM: Vec3[F64], pP: Vec3[F64], rM: F64, rP: F64, nT
   val mE = (edge * (1.0 / lE)).cross(nTri)
   val dE = (pM - pt).dot(mE)
   val sumR = rP + rM
-  val num = (sumR + lE).max(1e-14)
-  val den = (sumR - lE).max(1e-14)
-  select(valid, dE * fastLn(num / den), 0.0)
+  val u1 = pt - pM
+  val u2 = pt - pP
+  val crossNorm = u1.cross(u2).normSq
+  val dotU = u1.dot(u2)
+  val prodR = rP * rM
+  val edgeRp = select(
+    dotU < 0.0,
+    crossNorm / (prodR - dotU).max(1e-14),
+    prodR + dotU,
+  )
+  val logNum = (sumR + lE).max(1e-14)
+  val logDen = ((2.0 * edgeRp) / logNum).max(1e-14)
+  select(valid, dE * fastLn(logNum / logDen), 0.0)
 }
 
 def triOmegaF64(ua: Vec3[F64], ub: Vec3[F64], uc: Vec3[F64], ra: F64, rb: F64, rc: F64, active: Bool): F64 = {
-  val det = ua.dot(ub.cross(uc))
-  val den = ra * rb * rc + ua.dot(ub) * rc + ub.dot(uc) * ra + uc.dot(ua) * rb
+  val ha = ua * (1.0 / ra)
+  val hb = ub * (1.0 / rb)
+  val hc = uc * (1.0 / rc)
+  val det = ha.dot(hb.cross(hc))
+  val dAB = ha.dot(hb)
+  val dBC = hb.dot(hc)
+  val dCA = hc.dot(ha)
+  val pickAB = dAB < dBC
+  val p1 = select(pickAB, ha, hb)
+  val q1 = select(pickAB, hb, hc)
+  val r1 = select(pickAB, hc, ha)
+  val min1 = select(pickAB, dAB, dBC)
+  val pick1 = min1 < dCA
+  val p = select(pick1, p1, hc)
+  val q = select(pick1, q1, ha)
+  val r = select(pick1, r1, hb)
+  val s = p + q
+  val den = s.dot(s * 0.5 + r)
   val ok = active && (det * det + den * den > 1e-26)
   select(ok, 2.0 * fastAtan2(det, den), 0.0)
 }
@@ -327,7 +359,7 @@ grad fsSourcePotF64 {
   }
 }
 
-// Exact analytical streamwise derivative d/dx of triangle edge source log in F64.
+// Analytical streamwise derivative d/dx of cancellation-free triangle edge source log in F64.
 def triEdgeDxF64(pt: Vec3[F64], pM: Vec3[F64], pP: Vec3[F64], rM: F64, drM: F64, rP: F64, drP: F64, nTri: Vec3[F64]): Complex[F64] = {
   val edge = pP - pM
   val lSq = edge.normSq
@@ -338,35 +370,78 @@ def triEdgeDxF64(pt: Vec3[F64], pM: Vec3[F64], pP: Vec3[F64], rM: F64, drM: F64,
   val ddE = -mE.x
   val sumR = rP + rM
   val dsumR = drP + drM
+  val u1 = pt - pM
+  val u2 = pt - pP
+  val cr = u1.cross(u2)
+  val dcr = Vec3(0.0, edge.z, -edge.y)
+  val crossNorm = cr.normSq
+  val dcrossNorm = 2.0 * cr.dot(dcr)
+  val dotU = u1.dot(u2)
+  val ddotU = u1.x + u2.x
+  val prodR = rP * rM
+  val dprodR = drP * rM + rP * drM
+  val subRaw = prodR - dotU
+  val subSafe = subRaw.max(1e-14)
+  val dsubSafe = select(subRaw > 1e-14, dprodR - ddotU, 0.0)
+  val negDot = dotU < 0.0
+  val edgeRpNeg = crossNorm / subSafe
+  val dedgeRpNeg = (dcrossNorm - edgeRpNeg * dsubSafe) / subSafe
+  val edgeRp = select(negDot, edgeRpNeg, prodR + dotU)
+  val dedgeRp = select(negDot, dedgeRpNeg, dprodR + ddotU)
   val numRaw = sumR + lE
-  val denRaw = sumR - lE
-  val num = numRaw.max(1e-14)
-  val den = denRaw.max(1e-14)
-  val dnum = select(numRaw > 1e-14, dsumR, 0.0)
-  val dden = select(denRaw > 1e-14, dsumR, 0.0)
-  val invNum = 1.0 / num
-  val invDen = 1.0 / den
-  val lnVal = fastLn(num * invDen)
-  val dlnVal = dnum * invNum - dden * invDen
+  val logNum = numRaw.max(1e-14)
+  val dlogNum = select(numRaw > 1e-14, dsumR, 0.0)
+  val invNum = 1.0 / logNum
+  val denRaw = (2.0 * edgeRp) * invNum
+  val ddenRaw = (2.0 * dedgeRp - denRaw * dlogNum) * invNum
+  val logDen = denRaw.max(1e-14)
+  val dlogDen = select(denRaw > 1e-14, ddenRaw, 0.0)
+  val invDen = 1.0 / logDen
+  val lnVal = fastLn(logNum * invDen)
+  val dlnVal = dlogNum * invNum - dlogDen * invDen
   select(valid, Complex(dE * lnVal, ddE * lnVal + dE * dlnVal), Complex(0.0, 0.0))
 }
 
-// Exact analytical streamwise derivative d/dx of F64 Van Oosterom-Strackee solid angle (Complex(omega, dOmega/dx)).
+// Analytical streamwise derivative d/dx of unit-sphere Van Oosterom-Strackee solid angle (Complex(omega, dOmega/dx)).
 def triOmegaDxF64(ua: Vec3[F64], ub: Vec3[F64], uc: Vec3[F64], ra: F64, dra: F64, rb: F64, drb: F64, rc: F64, drc: F64): Complex[F64] = {
-  val bc = ub.cross(uc)
-  val dbc = Vec3(0.0, ub.z - uc.z, uc.y - ub.y)
-  val det = ua.dot(bc)
-  val ddet = bc.x + ua.dot(dbc)
-  val ab = ua.dot(ub)
-  val ubc = ub.dot(uc)
-  val ca = uc.dot(ua)
-  val den = ra * rb * rc + ab * rc + ubc * ra + ca * rb
-  val dden = (
-    dra * rb * rc + ra * drb * rc + ra * rb * drc
-    + (ua.x + ub.x) * rc + ab * drc
-    + (ub.x + uc.x) * ra + ubc * dra
-    + (uc.x + ua.x) * rb + ca * drb
-  )
+  val invRa = 1.0 / ra
+  val invRb = 1.0 / rb
+  val invRc = 1.0 / rc
+  val ha = ua * invRa
+  val hb = ub * invRb
+  val hc = uc * invRc
+  val dha = Vec3((1.0 - ha.x * dra) * invRa, -ha.y * dra * invRa, -ha.z * dra * invRa)
+  val dhb = Vec3((1.0 - hb.x * drb) * invRb, -hb.y * drb * invRb, -hb.z * drb * invRb)
+  val dhc = Vec3((1.0 - hc.x * drc) * invRc, -hc.y * drc * invRc, -hc.z * drc * invRc)
+
+  val hbc = hb.cross(hc)
+  val dhbc = dhb.cross(hc) + hb.cross(dhc)
+  val det = ha.dot(hbc)
+  val ddet = dha.dot(hbc) + ha.dot(dhbc)
+
+  val dAB = ha.dot(hb)
+  val dBC = hb.dot(hc)
+  val dCA = hc.dot(ha)
+  val pickAB = dAB < dBC
+  val p1 = select(pickAB, ha, hb)
+  val q1 = select(pickAB, hb, hc)
+  val r1 = select(pickAB, hc, ha)
+  val dp1 = select(pickAB, dha, dhb)
+  val dq1 = select(pickAB, dhb, dhc)
+  val dr1 = select(pickAB, dhc, dha)
+  val min1 = select(pickAB, dAB, dBC)
+  val pick1 = min1 < dCA
+  val p = select(pick1, p1, hc)
+  val q = select(pick1, q1, ha)
+  val r = select(pick1, r1, hb)
+  val dp = select(pick1, dp1, dhc)
+  val dq = select(pick1, dq1, dha)
+  val dr = select(pick1, dr1, dhb)
+  val s = p + q
+  val ds = dp + dq
+  val den = s.dot(s * 0.5 + r)
+  val dden = ds.dot(s + r) + s.dot(dr)
+
   val r2 = det * det + den * den
   val ok = r2 > 1e-26
   val r2Safe = select(ok, r2, 1.0)
@@ -449,7 +524,8 @@ def quadSdDxNearF64(pt: Vec3[F64], p: RankinePanel): Complex[F64] = {
   Complex(dbVal, dcVal)
 }
 
-// Exact quad streamwise derivatives returned as Complex(dB/dx, dC/dx).
+// Analytical streamwise derivatives Complex(dB/dx, dC/dx) of the blended quadSdF64 kernel
+// (exact 2-triangle Katz-Plotkin for rho <= 4.5, smooth5 blend to point monopole/dipole over 4.5..6.5 diagonals).
 @grad
 def quadSdDxF64(pt: Vec3[F64], p: RankinePanel): Complex[F64] = {
   val diff = pt - p.cent
@@ -645,9 +721,14 @@ grad fsSourceDxF64 {
   }
 }
 
+def safeSignedDy(dy: F64): F64 = {
+  select(dy < 0.0, dy.min(-1e-12), dy.max(1e-12))
+}
+
 // --- Kernels ---
 
-// 1. Exact F64 Katz-Plotkin rigid-lid body streamwise derivatives `Complex(dBx, dCx)` on z = surfaceZ (`@grad`).
+// 1. F64 Katz-Plotkin rigid-lid body streamwise derivatives `Complex(dBx, dCx)` on z = surfaceZ (`@grad`;
+//    exact 2-triangle near-field, smooth5 blend over 4.5..6.5 panel diagonals to far-field monopole/dipole).
 @grad
 kernel def r1_panel_sd_dx[M, N](
   pts:    Buf[Vec3[F64], M],
@@ -660,6 +741,8 @@ kernel def r1_panel_sd_dx[M, N](
 }
 
 // 2. Build curvilinear 4-point Dawson upstream stencil + Rayleigh sponge + inflow BC on a structured `(nx, ny)` FS block.
+// Precondition: `nx > 0`, `ny > 0`, and `nx * ny == NF` (mismatched shapes emit zero-weight rows instead of reading out of bounds).
+// Uses signed `dy` differences so both increasing (`y > 0` starboard) and decreasing (`y < 0` port) lateral grids yield the right `-dy/dx * df/dy` metric sign.
 @grad
 kernel def r2_build_dawson_block[NF](
   yGrid:         Buf[F64, NF],
@@ -671,60 +754,66 @@ kernel def r2_build_dawson_block[NF](
   grav:          F64,
   centerlineSym: Bool,
 ): Buf[DawsonRow, NF] = {
+  val nF = yGrid.size
+  val validShape = (nx > 0) && (ny > 0) && (nx * ny == nF)
   val invDx = 1.0 / dx.max(1e-12)
   val u2g = (uInf * uInf) / grav
   val ug = uInf / grav
   (0 until NF).map { k =>
-    val i = k / ny
-    val j = k % ny
-    val isInflow = i == 0
-    val isI1 = i == 1
-    val isI2 = i == 2
-    val sw0 = select(isInflow, 0.0, select(isI1, 1.0, select(isI2, 1.5, 10.0 / 6.0))) * invDx
-    val sw1 = select(isInflow, 0.0, select(isI1, -1.0, select(isI2, -2.0, -15.0 / 6.0))) * invDx
-    val sw2 = select(isI2, 0.5, select(i >= 3, 1.0, 0.0)) * invDx
-    val sw3 = select(i >= 3, -1.0 / 6.0, 0.0) * invDx
+    if (validShape) {
+      val i = k / ny
+      val j = k % ny
+      val isInflow = i == 0
+      val isI1 = i == 1
+      val isI2 = i == 2
+      val sw0 = select(isInflow, 0.0, select(isI1, 1.0, select(isI2, 1.5, 10.0 / 6.0))) * invDx
+      val sw1 = select(isInflow, 0.0, select(isI1, -1.0, select(isI2, -2.0, -15.0 / 6.0))) * invDx
+      val sw2 = select(isI2, 0.5, select(i >= 3, 1.0, 0.0)) * invDx
+      val sw3 = select(i >= 3, -1.0 / 6.0, 0.0) * invDx
 
-    val i1 = select(i >= 1, (i - 1) * ny + j, k)
-    val i2 = select(i >= 2, (i - 2) * ny + j, k)
-    val i3 = select(i >= 3, (i - 3) * ny + j, k)
+      val i1 = select(i >= 1, (i - 1) * ny + j, k)
+      val i2 = select(i >= 2, (i - 2) * ny + j, k)
+      val i3 = select(i >= 3, (i - 3) * ny + j, k)
 
-    val iPrev = select(i > 0, (i - 1) * ny + j, k)
-    val iNext = select(i + 1 < nx, (i + 1) * ny + j, k)
-    val dxSpan = select((i > 0) && (i + 1 < nx), 2.0 * dx, dx).max(1e-12)
-    val dyDx = select(isInflow || (nx <= 1), 0.0, (yGrid(iNext) - yGrid(iPrev)) / dxSpan)
+      val iPrev = select(i > 0, (i - 1) * ny + j, k)
+      val iNext = select(i + 1 < nx, (i + 1) * ny + j, k)
+      val dxSpan = select((i > 0) && (i + 1 < nx), 2.0 * dx, dx).max(1e-12)
+      val dyDx = select(isInflow || (nx <= 1), 0.0, (yGrid(iNext) - yGrid(iPrev)) / dxSpan)
 
-    val jL = select(j > 0, i * ny + (j - 1), k)
-    val jR = select(j + 1 < ny, i * ny + (j + 1), k)
-    val hasTwoY = ny >= 2
-    val isLeft = j == 0
-    val isRight = j + 1 == ny
-    val dyCen = (yGrid(jR) - yGrid(jL)).abs.max(1e-12)
-    val dyFwd = (yGrid(jR) - yGrid(k)).abs.max(1e-12)
-    val dyBwd = (yGrid(k) - yGrid(jL)).abs.max(1e-12)
+      val jL = select(j > 0, i * ny + (j - 1), k)
+      val jR = select(j + 1 < ny, i * ny + (j + 1), k)
+      val hasTwoY = ny >= 2
+      val isLeft = j == 0
+      val isRight = j + 1 == ny
+      val dyCen = safeSignedDy(yGrid(jR) - yGrid(jL))
+      val dyFwd = safeSignedDy(yGrid(jR) - yGrid(k))
+      val dyBwd = safeSignedDy(yGrid(k) - yGrid(jL))
 
-    val latActive = (!isInflow) && hasTwoY && (!(isLeft && centerlineSym))
-    val wLatL = select(
-      !latActive, 0.0,
-      select(isLeft, 0.0, select(isRight, -1.0 / dyBwd, -1.0 / dyCen)),
-    )
-    val wLatR = select(
-      !latActive, 0.0,
-      select(isRight, 0.0, select(isLeft, 1.0 / dyFwd, 1.0 / dyCen)),
-    )
-    val wLat0 = -(wLatL + wLatR)
+      val latActive = (!isInflow) && hasTwoY && (!(isLeft && centerlineSym))
+      val wLatL = select(
+        !latActive, 0.0,
+        select(isLeft, 0.0, select(isRight, -1.0 / dyBwd, -1.0 / dyCen)),
+      )
+      val wLatR = select(
+        !latActive, 0.0,
+        select(isRight, 0.0, select(isLeft, 1.0 / dyFwd, 1.0 / dyCen)),
+      )
+      val wLat0 = -(wLatL + wLatR)
 
-    // Inflow row (i == 0): Chine Robin inflow radiation damping BC with unit damping nu_inflow = 1.0 s^-1
-    // (the phi_xx = 0 limit of the Rayleigh sponge row: (U/g)*nu_inflow*phi_x - 0.5*sigma_fs = 0,
-    // matching Chine/Sources/ChineSolver/RankineFS.swift:149-151).
-    val w0Tot = select(isInflow, ug, u2g * (sw0 - dyDx * wLat0) + ug * dampW(k))
-    val w1Tot = u2g * sw1
-    val w2Tot = u2g * sw2
-    val w3Tot = u2g * sw3
-    val wLTot = -u2g * dyDx * wLatL
-    val wRTot = -u2g * dyDx * wLatR
+      // Inflow row (i == 0): Chine Robin inflow radiation damping BC with unit damping nu_inflow = 1.0 s^-1
+      // (the phi_xx = 0 limit of the Rayleigh sponge row: (U/g)*nu_inflow*phi_x - 0.5*sigma_fs = 0,
+      // matching Chine/Sources/ChineSolver/RankineFS.swift:149-151).
+      val w0Tot = select(isInflow, ug, u2g * (sw0 - dyDx * wLat0) + ug * dampW(k))
+      val w1Tot = u2g * sw1
+      val w2Tot = u2g * sw2
+      val w3Tot = u2g * sw3
+      val wLTot = -u2g * dyDx * wLatL
+      val wRTot = -u2g * dyDx * wLatR
 
-    DawsonRow(k, w0Tot, i1, w1Tot, i2, w2Tot, i3, w3Tot, jL, wLTot, jR, wRTot)
+      DawsonRow(k, w0Tot, i1, w1Tot, i2, w2Tot, i3, w3Tot, jL, wLTot, jR, wRTot)
+    } else {
+      DawsonRow(k, 0.0, k, 0.0, k, 0.0, k, 0.0, k, 0.0, k, 0.0)
+    }
   }.toBuf
 }
 

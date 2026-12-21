@@ -537,6 +537,70 @@ def main():
             "out": wake_doublet_1img(P, wq, chord),
         })
 
+    def j_zero_panel_geom():
+        return j_pair(
+            j_quad(((0.0, 0.0, 0.0),) * 4),
+            j_tuple(j_v3((0.0, 0.0, 0.0)), j_v3((0.0, 0.0, 0.0)), j_pair(0.0, 0.0)),
+        )
+
+    def make_trans_panel_tangent(shift):
+        return (
+            (shift, shift, shift, shift),
+            shift,
+            (0.0, 0.0, 0.0),
+            0.0,
+            0.0,
+        )
+
+    def make_scale_panel_tangent(pan):
+        q, cent, _, area, diag = pan
+        dq = tuple(v3_sub(p, cent) for p in q)
+        return (dq, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 2.0 * area, diag)
+
+    def perturb_panel(pan, dpan, s):
+        q, cent, norm, area, diag = pan
+        dq, dcent, dnorm, darea, ddiag = dpan
+        return (
+            tuple(v3_add(q[k], v3_scale(dq[k], s)) for k in range(4)),
+            v3_add(cent, v3_scale(dcent, s)),
+            v3_add(norm, v3_scale(dnorm, s)),
+            area + s * darea,
+            diag + s * ddiag,
+        )
+
+    def body_dual3_entry_oracle(pt_v, pt_d0, pt_d1, pan_v, pan_d0, pan_d1, eps=1e-6):
+        diff = v3_sub(pt_v, pan_v[1])
+        tol = 1e-5 * max(pan_v[4], 1e-12)
+        is_self = v3_norm_sq(diff) <= tol * tol
+        b0, c0 = quad_source_doublet(pt_v, *pan_v, is_self=is_self)
+        bp0, cp0 = quad_source_doublet(v3_add(pt_v, v3_scale(pt_d0, eps)), *perturb_panel(pan_v, pan_d0, eps), is_self=is_self)
+        bm0, cm0 = quad_source_doublet(v3_add(pt_v, v3_scale(pt_d0, -eps)), *perturb_panel(pan_v, pan_d0, -eps), is_self=is_self)
+        bp1, cp1 = quad_source_doublet(v3_add(pt_v, v3_scale(pt_d1, eps)), *perturb_panel(pan_v, pan_d1, eps), is_self=is_self)
+        bm1, cm1 = quad_source_doublet(v3_add(pt_v, v3_scale(pt_d1, -eps)), *perturb_panel(pan_v, pan_d1, -eps), is_self=is_self)
+        return j_pair(
+            j_tuple(b0, (bp0 - bm0) / (2.0 * eps), (bp1 - bm1) / (2.0 * eps)),
+            j_tuple(c0, (cp0 - cm0) / (2.0 * eps), (cp1 - cm1) / (2.0 * eps)),
+        )
+
+    # 2x2 self-influence + cross-influence case: pts = [pA.cent, pB.cent], panels = [pA, pB]
+    # d0 = rigid +x translation (diagonal dB/d0 = 0, dC/d0 = 0), d1 = uniform panel dilation about centroid
+    # (diagonal dB/d1 = B_ii != 0, C_ii = -0.5 with dC/d1 = 0).
+    shift_x = (1.0, 0.0, 0.0)
+    zero3 = (0.0, 0.0, 0.0)
+    bd_pts2 = [
+        (pA[1], shift_x, zero3),
+        (pB[1], shift_x, zero3),
+    ]
+    bd_pans2 = [
+        (pA, make_trans_panel_tangent(shift_x), make_scale_panel_tangent(pA)),
+        (pB, make_trans_panel_tangent(shift_x), make_scale_panel_tangent(pB)),
+    ]
+    bd_out2 = [
+        body_dual3_entry_oracle(pt_v, pt_d0, pt_d1, pan_v, pan_d0, pan_d1)
+        for (pt_v, pt_d0, pt_d1) in bd_pts2
+        for (pan_v, pan_d0, pan_d1) in bd_pans2
+    ]
+
     problems = [
         {
             "id": "f1_froude_weights",
@@ -613,15 +677,13 @@ def main():
         {
             "id": "bodyDual3",
             "title": "Shared-Tape Dual2 2D Body Influence Matrix Assembly",
+            "effect": "pts panels -- Buf2D[(Dual2[F32], Dual2[F32]), M, N]",
+            "description": "Shared-tape 2D Dual2 body influence matrix assembly with geometric self-influence detection (|pt - cent| <= 1e-5 * diag -> exact -0.5 solid angle with zero doublet tangents).",
             "tests": [
                 {
                     "in": [
                         [j_tuple(j_v3((1.35, 0.48, -0.19)), j_v3((1.0, 0.0, 0.0)), j_v3((0.0, 1.0, 0.0)))],
-                        [j_tuple(
-                            j_panel_geom(*pA),
-                            j_pair(j_quad(((0.0, 0.0, 0.0),) * 4), j_tuple(j_v3((0.0, 0.0, 0.0)), j_v3((0.0, 0.0, 0.0)), j_pair(0.0, 0.0))),
-                            j_pair(j_quad(((0.0, 0.0, 0.0),) * 4), j_tuple(j_v3((0.0, 0.0, 0.0)), j_v3((0.0, 0.0, 0.0)), j_pair(0.0, 0.0))),
-                        )],
+                        [j_tuple(j_panel_geom(*pA), j_zero_panel_geom(), j_zero_panel_geom())],
                     ],
                     "out": [
                         (lambda b0, c0, bx, cx, by, cy: j_pair(j_tuple(b0, bx, by), j_tuple(c0, cx, cy)))(
@@ -636,12 +698,21 @@ def main():
                             ],
                         )
                     ],
-                }
+                },
+                {
+                    "in": [
+                        [j_tuple(j_v3(pv), j_v3(pd0), j_v3(pd1)) for (pv, pd0, pd1) in bd_pts2],
+                        [j_tuple(j_panel_geom(*pv), j_panel_geom(*pd0), j_panel_geom(*pd1)) for (pv, pd0, pd1) in bd_pans2],
+                    ],
+                    "out": bd_out2,
+                },
             ],
         },
         {
             "id": "wakeDual3",
             "title": "Shared-Tape Dual2 2D Wake Influence Matrix Assembly",
+            "effect": "pts wakes -- Buf2D[Dual2[F32], M, W]",
+            "description": "Shared-tape 2D Dual2 wake influence matrix assembly for single-image trailing wake strips.",
             "tests": [
                 {
                     "in": [

@@ -297,12 +297,17 @@ kernel def f10_wake_1img(
 }
 
 // Chine Stage 1 (`froude_blended`) shared-tape 2D `Dual2` influence matrix assembly (`lam compile -target swift`).
+// Detects self-influence (`|pt - cent| <= 1e-5 * diag`) so diagonal collocation entries return
+// the exact `-0.5` solid-angle self-term with zero doublet tangents and finite self-source derivatives.
 kernel def bodyDual3[M, N](
   pts:    Buf[Dual2[Vec3[F32]], M],
   panels: Buf[Dual2[PanelGeom], N],
 ): Buf2D[(Dual2[F32], Dual2[F32]), M, N] = {
   pts.tabulate2d(panels) { (pt, pan) =>
-    val (bc, tape) = quad1Img.fwd(pt.v, pan.v, active = true)
+    val diff = pt.v - pan.v.surf.cent
+    val tol = 1e-5 * pan.v.surf.areaDiag.im.max(1e-12)
+    val active = diff.normSq > tol * tol
+    val (bc, tape) = quad1Img.fwd(pt.v, pan.v, active)
     val gb = quad1Img.bwd(tape, Complex(1.0, 0.0))
     val gc = quad1Img.bwd(tape, Complex(0.0, 1.0))
     (
