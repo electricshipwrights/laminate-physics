@@ -5,16 +5,19 @@ Verifies all 16 Laminate v2 physics, geometry & 3D CFD corpora using the `lam` C
   - 1 compile-verified raymarcher corpus (`lam_sdf_brick/sdf_raymarch.lay` + `sdf_raymarch.lam`, 3 kernels)
 
 Also verifies that every `.lay` file with `kernel def` under `stdlib/` and `lam_*/` is
-registered, auto-detects `@grad` kernels from source for `--grad`, and compiles Swift 6
-Metal bindings for all corpora under `--target-swift`.
+registered, auto-detects `@grad` kernels from source for `--grad` / `--grad-only`, fails
+if any `@grad`-annotated kernel is skipped or missing from `lam check -grad` passed output,
+and compiles Swift 6 Metal bindings for all 16 corpora under `--target-swift` / `--swift-only`.
 
 Usage:
-  python3 scripts/check_all.py                    # Fast VM + shape + raymarcher stats gate
-  python3 scripts/check_all.py --backend both     # VM + compiled C99 (-O3 -ffp-contract=off) parity + raymarcher C99 compile
-  python3 scripts/check_all.py --backend all      # VM + C99 + live Apple Silicon Metal GPU parity
-  python3 scripts/check_all.py --grad             # Auto-detected exhaustive G4 central-FD gradient & VJP parity
-  python3 scripts/check_all.py --target-swift     # Compile Swift 6 Metal bindings for all 16 corpora
-  python3 scripts/check_all.py --validate         # Also run Python SDF oracle, reference bricks, and M1 C99 validation
+  python3 scripts/check_all.py                          # Fast VM + shape + raymarcher stats gate
+  python3 scripts/check_all.py --backend both           # VM + compiled C99 (-O3 -ffp-contract=off) parity + raymarcher C99 compile
+  python3 scripts/check_all.py --backend all            # VM + C99 + live Apple Silicon Metal GPU parity
+  python3 scripts/check_all.py --grad                   # Primal + auto-detected exhaustive G4 central-FD gradient & VJP parity
+  python3 scripts/check_all.py --backend c --grad-only  # Exhaustive G4 central-FD gradient & VJP parity only
+  python3 scripts/check_all.py --swift-only             # Compile Swift 6 Metal bindings for all 16 corpora only
+  python3 scripts/check_all.py --only lam_rankine       # Restrict to one or more corpora (subdir or subdir/file.lay)
+  python3 scripts/check_all.py --validate               # Also run Python SDF oracle, reference bricks, M1 & G7 C99 validation
 """
 from __future__ import annotations
 
@@ -32,7 +35,7 @@ from lam_cli import find_lam_bin
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Fixture-verified corpora: (subdir, lay_file, problems_file)
-# `@grad` kernels are auto-detected from each `.lay` file; `--target-swift` compiles all corpora.
+# `@grad` kernels are auto-detected from each `.lay` file; `--target-swift` / `--swift-only` compiles all corpora.
 CORPORA: list[tuple[str, str, str]] = [
     ("stdlib", "tests.lay", "problems.json"),
     ("lam_sdf_brick", "sdf_brick_test.lay", "problems.json"),
@@ -72,6 +75,8 @@ _BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _LINE_COMMENT_RE = re.compile(r"//[^\n]*")
 _KERNEL_DEF_RE = re.compile(r"\bkernel\s+def\s+(\w+)")
 _GRAD_KERNEL_DEF_RE = re.compile(r"@grad\b(?:\s+@\w+)*\s+kernel\s+def\s+(\w+)")
+_GRAD_PASS_RE = re.compile(r"^\s+PASS\s+(\w+)\s+->\s+")
+_GRAD_SKIP_RE = re.compile(r"^\s+SKIP\s+(\w+)\s+\((.+)\)\s*$")
 
 
 def strip_comments(src: str) -> str:
@@ -87,6 +92,101 @@ def corpus_kernels(lay_path: str) -> list[str]:
 def corpus_grad_kernels(lay_path: str) -> list[str]:
     with open(lay_path, encoding="utf-8") as f:
         return _GRAD_KERNEL_DEF_RE.findall(strip_comments(f.read()))
+
+
+def parse_grad_check_output(output: str) -> tuple[bool, set[str], dict[str, str]]:
+    """Parses the `=== Exhaustive Gradient & VJP Parity Check` section from `lam check -grad`."""
+    saw_section = False
+    in_section = False
+    passed: set[str] = set()
+    skipped: dict[str, str] = {}
+    for line in output.splitlines():
+        if line.startswith("=== Exhaustive Gradient & VJP Parity Check"):
+            saw_section = True
+            in_section = True
+            continue
+        if not in_section:
+            continue
+        if line.startswith("Grad Summary:"):
+            in_section = False
+            continue
+        mp = _GRAD_PASS_RE.match(line)
+        if mp:
+            passed.add(mp.group(1))
+            continue
+        ms = _GRAD_SKIP_RE.match(line)
+        if ms:
+            skipped[ms.group(1)] = ms.group(2)
+    return saw_section, passed, skipped
+
+
+def run_streaming(cmd: list[str], cwd: str) -> tuple[int, str]:
+    """Runs a command, streaming combined stdout+stderr live while capturing it for inspection."""
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    chunks: list[str] = []
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+        chunks.append(line)
+    rc = proc.wait()
+    return rc, "".join(chunks)
+
+
+def run_grad_check(
+    lam_bin: str,
+    subdir: str,
+    lay_file: str,
+    corpus_path: str,
+    probs_path: str,
+    grad_backend: str,
+    grad_kernels: list[str],
+) -> list[str]:
+    failures: list[str] = []
+    print(f"--- @grad ({len(grad_kernels)} kernel(s): {', '.join(grad_kernels)}) ---")
+    grad_cmd = [
+        lam_bin,
+        "check",
+        "-all",
+        "-grad",
+        "-backend",
+        grad_backend,
+        "-corpus",
+        corpus_path,
+        "-problems",
+        probs_path,
+    ]
+    rc, output = run_streaming(grad_cmd, cwd=ROOT)
+    if rc != 0:
+        failures.append(f"{subdir}/{lay_file} (grad exit {rc})")
+        return failures
+
+    saw_section, passed, skipped = parse_grad_check_output(output)
+    if not saw_section:
+        failures.append(
+            f"{subdir}/{lay_file} (lam check -grad exited 0 without running Exhaustive Gradient section)"
+        )
+        return failures
+
+    missing = [k for k in grad_kernels if k not in passed]
+    if missing:
+        details = []
+        for k in missing:
+            reason = skipped.get(k, "not reported by lam check -grad")
+            details.append(f"{k} ({reason})")
+        msg = f"{subdir}/{lay_file} (@grad kernel(s) skipped/unverified: {', '.join(details)})"
+        print(f"ERROR: {msg}", file=sys.stderr)
+        failures.append(msg)
+    else:
+        print(f"Verified all {len(grad_kernels)}/{len(grad_kernels)} @grad kernel(s) passed.")
+    return failures
 
 
 def find_unregistered_corpora(root: str) -> list[str]:
@@ -107,6 +207,29 @@ def find_unregistered_corpora(root: str) -> list[str]:
     return unregistered
 
 
+def filter_corpora(
+    only_arg: str,
+) -> tuple[list[tuple[str, str, str]], list[tuple[str, str]], list[str]]:
+    if not only_arg.strip():
+        return list(CORPORA), list(COMPILE_ONLY_CORPORA), []
+    tokens = [t.strip().strip("/") for t in only_arg.split(",") if t.strip()]
+    matched_tokens: set[str] = set()
+
+    def matches(subdir: str, lay_file: str) -> bool:
+        rel = f"{subdir}/{lay_file}"
+        hit = False
+        for tok in tokens:
+            if tok == rel or tok == subdir:
+                matched_tokens.add(tok)
+                hit = True
+        return hit
+
+    sel_fixture = [c for c in CORPORA if matches(c[0], c[1])]
+    sel_compile = [c for c in COMPILE_ONLY_CORPORA if matches(c[0], c[1])]
+    unknown = [tok for tok in tokens if tok not in matched_tokens]
+    return sel_fixture, sel_compile, unknown
+
+
 def reference_bricks_present(bricks_dir: str) -> bool:
     for name in REFERENCE_BRICKS:
         for ext in (".json", ".blocks.bin", ".pool.bin", ".coarse.bin"):
@@ -120,6 +243,7 @@ def run_compile_only_corpus(
     subdir: str,
     lay_file: str,
     backend: str,
+    run_primal: bool,
     check_grad: bool,
     target_swift: bool,
 ) -> list[str]:
@@ -133,42 +257,43 @@ def run_compile_only_corpus(
         failures.append(f"{subdir}/{lay_file} (no kernels found)")
         return failures
 
-    # Always run `lam stats` to parse, resolve companion `.lam`/stdlib imports, typecheck, and lower stages.
-    st = subprocess.run(
-        [lam_bin, "stats", "-corpus", corpus_path],
-        cwd=ROOT,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    if st.returncode != 0:
-        if st.stdout:
-            print(st.stdout)
-        if st.stderr:
-            print(st.stderr, file=sys.stderr)
-        failures.append(f"{subdir}/{lay_file} (stats exit {st.returncode})")
-    else:
-        for ln in st.stdout.splitlines():
-            if ln.startswith("=== Helper Methods"):
-                break
-            if ln.strip():
-                print(ln)
+    if run_primal:
+        # Always run `lam stats` to parse, resolve companion `.lam`/stdlib imports, typecheck, and lower stages.
+        st = subprocess.run(
+            [lam_bin, "stats", "-corpus", corpus_path],
+            cwd=ROOT,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        if st.returncode != 0:
+            if st.stdout:
+                print(st.stdout)
+            if st.stderr:
+                print(st.stderr, file=sys.stderr)
+            failures.append(f"{subdir}/{lay_file} (stats exit {st.returncode})")
+        else:
+            for ln in st.stdout.splitlines():
+                if ln.startswith("=== Helper Methods"):
+                    break
+                if ln.strip():
+                    print(ln)
+
+        # When a compiled backend is requested, compile every kernel through C99 (and Metal on macOS).
+        if backend != "vm":
+            for kernel in kernels:
+                with tempfile.TemporaryDirectory(prefix=f"lam_compile_{subdir}_{kernel}_") as out_dir:
+                    cp = subprocess.run(
+                        [lam_bin, "compile", "-corpus", corpus_path, "-entry", kernel, "-out", out_dir],
+                        cwd=ROOT,
+                    )
+                    if cp.returncode != 0:
+                        failures.append(f"{subdir}/{lay_file}:{kernel} (compile exit {cp.returncode})")
 
     if check_grad and grad_kernels:
         failures.append(
             f"{subdir}/{lay_file} (has @grad kernels {grad_kernels} but no problems.json fixture)"
         )
-
-    # When a compiled backend is requested, compile every kernel through C99 (and Metal on macOS).
-    if backend != "vm":
-        for kernel in kernels:
-            with tempfile.TemporaryDirectory(prefix=f"lam_compile_{subdir}_{kernel}_") as out_dir:
-                cp = subprocess.run(
-                    [lam_bin, "compile", "-corpus", corpus_path, "-entry", kernel, "-out", out_dir],
-                    cwd=ROOT,
-                )
-                if cp.returncode != 0:
-                    failures.append(f"{subdir}/{lay_file}:{kernel} (compile exit {cp.returncode})")
 
     if target_swift:
         with tempfile.TemporaryDirectory(prefix=f"lam_swift_{subdir}_") as out_dir:
@@ -232,6 +357,16 @@ def run_validation_scripts(lam_bin: str) -> list[str]:
         failures.append(f"scripts/run_validation.py --backend c (exit {r_val.returncode})")
     print()
 
+    print("=== validation: scripts/verify_stage1_g7.py --backend c ===")
+    r_g7 = subprocess.run(
+        [sys.executable, os.path.join(ROOT, "scripts", "verify_stage1_g7.py"), "--backend", "c"],
+        cwd=ROOT,
+        env=env,
+    )
+    if r_g7.returncode != 0:
+        failures.append(f"scripts/verify_stage1_g7.py --backend c (exit {r_g7.returncode})")
+    print()
+
     return failures
 
 
@@ -249,22 +384,74 @@ def main() -> int:
         help="Also run exhaustive G4 central-FD `-grad` checks on all corpora containing `@grad` kernels",
     )
     ap.add_argument(
+        "--grad-only",
+        action="store_true",
+        help="Run only the exhaustive G4 `-grad` checks (skipping the separate primal pass)",
+    )
+    ap.add_argument(
         "--target-swift",
         action="store_true",
         help="Also compile Swift 6 Metal bindings (`lam compile -target swift`) for all corpora",
+    )
+    ap.add_argument(
+        "--swift-only",
+        action="store_true",
+        help="Run only `lam compile -target swift` across selected corpora",
+    )
+    ap.add_argument(
+        "--only",
+        default="",
+        help="Comma-separated list of corpora to run (by `subdir` or `subdir/file.lay`)",
+    )
+    ap.add_argument(
+        "--list-grad-corpora",
+        action="store_true",
+        help="Print one `subdir/file.lay` per line for every corpus containing `@grad` kernels and exit",
     )
     ap.add_argument(
         "--validate",
         "--full",
         dest="validate",
         action="store_true",
-        help="Also run check_sdf_foil_py.py, bake_reference_bricks.py, and run_validation.py --backend c",
+        help="Also run check_sdf_foil_py.py, bake_reference_bricks.py, run_validation.py, and verify_stage1_g7.py",
     )
     args = ap.parse_args()
 
+    if args.list_grad_corpora:
+        for subdir, lay_file, _ in CORPORA:
+            if corpus_grad_kernels(os.path.join(ROOT, subdir, lay_file)):
+                print(f"{subdir}/{lay_file}")
+        for subdir, lay_file in COMPILE_ONLY_CORPORA:
+            if corpus_grad_kernels(os.path.join(ROOT, subdir, lay_file)):
+                print(f"{subdir}/{lay_file}")
+        return 0
+
+    if args.grad_only and args.swift_only:
+        print("ERROR: --grad-only and --swift-only are mutually exclusive", file=sys.stderr)
+        return 2
+
+    sel_fixture, sel_compile, unknown = filter_corpora(args.only)
+    if unknown:
+        valid = [f"{s}/{l}" for s, l, _ in CORPORA] + [f"{s}/{l}" for s, l in COMPILE_ONLY_CORPORA]
+        print(f"ERROR: unknown corpus selector(s) in --only: {', '.join(unknown)}", file=sys.stderr)
+        print(f"Valid corpora: {', '.join(valid)}", file=sys.stderr)
+        return 2
+
+    run_primal = not args.grad_only and not args.swift_only
+    run_grad = args.grad or args.grad_only
+    run_swift = args.target_swift or args.swift_only
+
     lam_bin = find_lam_bin(ROOT)
-    total_corpora = len(CORPORA) + len(COMPILE_ONLY_CORPORA)
-    print(f"Using lam CLI: {lam_bin} (backend={args.backend}, corpora={total_corpora})\n")
+    total_corpora = len(sel_fixture) + len(sel_compile)
+    mode_bits = []
+    if run_primal:
+        mode_bits.append(f"backend={args.backend}")
+    if run_grad:
+        grad_backend = "c" if args.backend in ("c", "both", "all") else args.backend
+        mode_bits.append(f"grad={grad_backend}")
+    if run_swift:
+        mode_bits.append("swift")
+    print(f"Using lam CLI: {lam_bin} ({', '.join(mode_bits)}, corpora={total_corpora})\n")
 
     failures: list[str] = []
 
@@ -276,36 +463,34 @@ def main() -> int:
             failures.append(msg)
         print()
 
-    for subdir, lay_file, prob_file in CORPORA:
+    grad_corpora_run = 0
+    for subdir, lay_file, prob_file in sel_fixture:
         corpus_path = os.path.join(ROOT, subdir, lay_file)
         probs_path = os.path.join(ROOT, subdir, prob_file)
         grad_kernels = corpus_grad_kernels(corpus_path)
+
+        if args.grad_only and not grad_kernels:
+            if args.only:
+                msg = f"{subdir}/{lay_file} (selected with --grad-only, but contains no @grad kernels)"
+                print(f"ERROR: {msg}", file=sys.stderr)
+                failures.append(msg)
+            continue
+
         print(f"=== {subdir}/{lay_file} ===")
-        cmd = [lam_bin, "check", "-all", "-backend", args.backend, "-corpus", corpus_path, "-problems", probs_path]
-        res = subprocess.run(cmd, cwd=ROOT)
-        if res.returncode != 0:
-            failures.append(f"{subdir}/{lay_file} (check exit {res.returncode})")
+        if run_primal:
+            cmd = [lam_bin, "check", "-all", "-backend", args.backend, "-corpus", corpus_path, "-problems", probs_path]
+            res = subprocess.run(cmd, cwd=ROOT)
+            if res.returncode != 0:
+                failures.append(f"{subdir}/{lay_file} (check exit {res.returncode})")
 
-        if args.grad and grad_kernels:
+        if run_grad and grad_kernels:
+            grad_corpora_run += 1
             grad_backend = "c" if args.backend in ("c", "both", "all") else args.backend
-            print(f"--- @grad ({len(grad_kernels)} kernel(s): {', '.join(grad_kernels)}) ---")
-            grad_cmd = [
-                lam_bin,
-                "check",
-                "-all",
-                "-grad",
-                "-backend",
-                grad_backend,
-                "-corpus",
-                corpus_path,
-                "-problems",
-                probs_path,
-            ]
-            gres = subprocess.run(grad_cmd, cwd=ROOT)
-            if gres.returncode != 0:
-                failures.append(f"{subdir}/{lay_file} (grad exit {gres.returncode})")
+            failures.extend(
+                run_grad_check(lam_bin, subdir, lay_file, corpus_path, probs_path, grad_backend, grad_kernels)
+            )
 
-        if args.target_swift:
+        if run_swift:
             with tempfile.TemporaryDirectory(prefix=f"lam_swift_{subdir}_") as out_dir:
                 sw = subprocess.run(
                     [lam_bin, "compile", "-target", "swift", corpus_path, "-out", out_dir],
@@ -315,30 +500,43 @@ def main() -> int:
                     failures.append(f"{subdir}/{lay_file} (swift exit {sw.returncode})")
         print()
 
-    for subdir, lay_file in COMPILE_ONLY_CORPORA:
+    for subdir, lay_file in sel_compile:
+        if args.grad_only:
+            grad_kernels = corpus_grad_kernels(os.path.join(ROOT, subdir, lay_file))
+            if grad_kernels:
+                failures.append(
+                    f"{subdir}/{lay_file} (has @grad kernels {grad_kernels} but no problems.json fixture)"
+                )
+            elif args.only:
+                failures.append(f"{subdir}/{lay_file} (selected with --grad-only, but contains no @grad kernels)")
+            continue
         failures.extend(
             run_compile_only_corpus(
                 lam_bin,
                 subdir,
                 lay_file,
                 backend=args.backend,
-                check_grad=args.grad,
-                target_swift=args.target_swift,
+                run_primal=run_primal,
+                check_grad=run_grad,
+                target_swift=run_swift,
             )
         )
         print()
+
+    if args.grad_only and grad_corpora_run == 0 and not failures:
+        failures.append("no @grad corpora matched selection")
 
     if args.validate:
         failures.extend(run_validation_scripts(lam_bin))
 
     if failures:
-        print(f"FAILED {len(failures)} check(s) across {total_corpora} corpora ({args.backend}):")
+        print(f"FAILED {len(failures)} check(s) across {total_corpora} corpus/corpora ({', '.join(mode_bits)}):")
         for f in failures:
             print(f"  - {f}")
         return 1
 
     extra = " + validation" if args.validate else ""
-    print(f"All {total_corpora} Laminate v2 corpora passed ({args.backend}{extra}).")
+    print(f"All {total_corpora} Laminate v2 corpus/corpora passed ({', '.join(mode_bits)}{extra}).")
     return 0
 
 
