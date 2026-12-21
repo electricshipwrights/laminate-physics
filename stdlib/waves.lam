@@ -85,3 +85,139 @@ def waveHypVel(zPt, eta, wk, depth) = {
   val den = (1.0 - e0).max(1e-6)
   Complex((ep + em) / den, (ep - em) / den)
 }
+
+// Smooth C-infinity vertical-shift finite-depth profile for `@grad`-differentiable wave relaxation.
+// Uses smooth clamping via `softplusMin` and smooth min `0.5 * (a + b - sqrt((a - b)^2 + eps^2))`
+// so derivatives wrt `(pos, eta, k, depth)` stay smooth everywhere (including across `z == eta`).
+def waveVertProfileSmooth(zRel, eta, k, depth) = {
+  val d = zRel - eta
+  val tau = 1.0e-3 * depth.max(1.0e-2)
+  val zw = 0.5 * (d - (d.sq + tau.sq).sqrt)
+  val sLo = softplusMin(zw + depth, 0.0, tau)
+  val sz = depth - softplusMin(depth - sLo, 0.0, tau)
+  val khSafe = softplusMin(k * depth, 0.05, 0.01)
+  val ep = (k * (sz - depth)).exp
+  val em = (-k * (sz + depth)).exp
+  val e0 = (-2.0 * khSafe).exp
+  (Complex(ep, em), Complex((1.0 - e0).max(1.0e-6), 1.0 + e0))
+}
+
+// Smooth C-infinity free-surface VOF fraction `0.5 * (1 + tanh((eta - zRel) / (0.5 * width)))`
+// using exp-only logistic `1 / (1 + exp(2 * (zRel - eta) / width))` (`@grad`-safe everywhere).
+def waveAlphaSmooth(zRel, eta, width) = {
+  val u = ((2.0 * (zRel - eta)) / width.max(1.0e-6)).clamp(-30.0, 30.0)
+  1.0 / (1.0 + u.exp)
+}
+
+// Smooth C-infinity 2nd-order directional Stokes + optional linear Airy irregular-sea kinematics
+// evaluated at relative elevation `zRel = pos.z - zRef` and simulation time `t`.
+// `wave` layout: `((amp, (kx, ky)), ((omega0, omegaE), (phase0, depth)))`.
+// `sea`  layout: `(enable, Arr[((amp, (kx, ky)), (omega0, (omegaE, phase0))), 32])` (when `enable <= 0.5`
+//                only the primary Stokes wave is evaluated).
+def smoothSeaCompEta(pos, c, t) = {
+  val amp = c._1._1
+  val kx = c._1._2.re
+  val ky = c._1._2.im
+  val omE = c._2._2.re
+  val ph0 = c._2._2.im
+  amp * (kx * pos.x + ky * pos.y - (ph0 + omE * t)).cos
+}
+
+def smoothSeaCompVel(pos, zRel, eta, c, t, depth) = {
+  val amp = c._1._1
+  val kx = c._1._2.re
+  val ky = c._1._2.im
+  val om0 = c._2._1
+  val omE = c._2._2.re
+  val ph0 = c._2._2.im
+  val k = (kx.sq + ky.sq + 1.0e-12).sqrt
+  val psi = kx * pos.x + ky * pos.y - (ph0 + omE * t)
+  val (epm, den) = waveVertProfileSmooth(zRel, eta, k, depth)
+  val uOrb = amp * om0 * ((epm.re + epm.im) / den.re) * psi.cos
+  Vec3(uOrb * (kx / k), uOrb * (ky / k), amp * om0 * ((epm.re - epm.im) / den.re) * psi.sin)
+}
+
+def smoothSeaCompPe(pos, zRel, eta, c, t, depth) = {
+  val amp = c._1._1
+  val kx = c._1._2.re
+  val ky = c._1._2.im
+  val omE = c._2._2.re
+  val ph0 = c._2._2.im
+  val k = (kx.sq + ky.sq + 1.0e-12).sqrt
+  val psi = kx * pos.x + ky * pos.y - (ph0 + omE * t)
+  val (epm, den) = waveVertProfileSmooth(zRel, eta, k, depth)
+  amp * psi.cos * ((epm.re + epm.im) / den.im)
+}
+
+// Evaluates `(alphaWave, (velWave, prghWave))` for primary 2nd-order directional Stokes wave at `(pos, zRel, t)`.
+def stokesWaveEvalSmooth(pos, zRel, t, dx, uInf, rhoWater, gravZ, wave) = {
+  val wAmp = wave._1._1
+  val wKx = wave._1._2.re
+  val wKy = wave._1._2.im
+  val wOm0 = wave._2._1.re
+  val wOmE = wave._2._1.im
+  val wPh0 = wave._2._2.re
+  val wDepth = wave._2._2.im
+  val wK = (wKx.sq + wKy.sq + 1.0e-12).sqrt
+  val psi = wKx * pos.x + wKy * pos.y - (wPh0 + wOmE * t)
+  val cp = psi.cos
+  val sp = psi.sin
+  val c2p = 2.0 * cp.sq - 1.0
+  val eta = wAmp * cp + 0.5 * wK * wAmp.sq * c2p
+  val aWave = waveAlphaSmooth(zRel, eta, dx)
+  val (epm, den) = waveVertProfileSmooth(zRel, eta, wK, wDepth)
+  val uOrb = wAmp * wOm0 * ((epm.re + epm.im) / den.re) * cp
+  val vel = Vec3(
+    uInf + uOrb * (wKx / wK),
+    uOrb * (wKy / wK),
+    wAmp * wOm0 * ((epm.re - epm.im) / den.re) * sp,
+  )
+  val prgh = rhoWater * gravZ * eta * ((epm.re + epm.im) / den.im) * aWave
+  (aWave, (vel, prgh))
+}
+
+// Evaluates `(alphaWave, (velWave, prghWave))` for primary 2nd-order Stokes wave + optional irregular sea
+// at `(pos, zRel, t)` with fluid parameters `(uInf, rhoWater, gravZ, dx)`.
+// Uses `stokesWaveEvalSmooth` for the primary Stokes component and adds `sea`'s linear Airy modes when `sea._1 > 0.5`.
+def stokesSeaEvalSmooth(pos, zRel, t, dx, uInf, rhoWater, gravZ, wave, sea) = {
+  val wAmp = wave._1._1
+  val wKx = wave._1._2.re
+  val wKy = wave._1._2.im
+  val wOm0 = wave._2._1.re
+  val wOmE = wave._2._1.im
+  val wPh0 = wave._2._2.re
+  val wDepth = wave._2._2.im
+  val wK = (wKx.sq + wKy.sq + 1.0e-12).sqrt
+  val psi = wKx * pos.x + wKy * pos.y - (wPh0 + wOmE * t)
+  val cp = psi.cos
+  val sp = psi.sin
+  val c2p = 2.0 * cp.sq - 1.0
+  val etaP = wAmp * cp + 0.5 * wK * wAmp.sq * c2p
+  val useSea = sea._1 > 0.5
+  val etaS = if (useSea) {
+    sea._2.foldLeft(0.0) { (acc, c) => acc + smoothSeaCompEta(pos, c, t) }
+  } else {
+    0.0
+  }
+  val eta = etaP + etaS
+  val aWave = waveAlphaSmooth(zRel, eta, dx)
+  val (epm, den) = waveVertProfileSmooth(zRel, eta, wK, wDepth)
+  val uOrb = wAmp * wOm0 * ((epm.re + epm.im) / den.re) * cp
+  val velP = Vec3(
+    uInf + uOrb * (wKx / wK),
+    uOrb * (wKy / wK),
+    wAmp * wOm0 * ((epm.re - epm.im) / den.re) * sp,
+  )
+  val velS = if (useSea) {
+    sea._2.foldLeft(Vec3(0.0, 0.0, 0.0)) { (acc, c) => acc + smoothSeaCompVel(pos, zRel, eta, c, t, wDepth) }
+  } else {
+    Vec3(0.0, 0.0, 0.0)
+  }
+  val prghP = rhoWater * gravZ * etaP * ((epm.re + epm.im) / den.im) * aWave
+  val pS = if (useSea) {
+    sea._2.foldLeft(0.0) { (acc, c) => acc + smoothSeaCompPe(pos, zRel, eta, c, t, wDepth) }
+  } else {
+    0.0
+  }
+  (aWave, (velP + velS, prghP + rhoWater * gravZ * pS * aWave))
+}

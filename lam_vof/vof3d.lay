@@ -118,14 +118,15 @@ kernel def vof2_mules_advance[N](
 }
 
 // Checkpointed `Solver.evolve` 3D cut-cell VOF transport driven by a two-level sparse-fine + coarse `SDFBrick`.
-// Uses non-periodic `Halo.Zero` + `bc` domain masking and uniform-fluid-preserving face-flux transport
+// Uses non-periodic `Halo.Zero` + discrete typed `bcTag: Buf[I32, N]` domain masking (`BcFluid`, `BcWall`,
+// `BcAtmosphere`, `BcOpenOutlet`, `BcDirichletInlet`) and uniform-fluid-preserving face-flux transport
 // `-(div(ap * u_f * alpha_f) - alpha * div(ap * u_f)) + diff * div(ap * grad(alpha))`.
 // Differentiates the evolved open-fluid water volume `∫ alpha * (1 - chi) dV` through offline Revolve
 // checkpoints and O(27*N) `scatterAdd` back to `(pool, coarse, geom, pose, epsSdf)` and `(alpha0, vel, dt, diff)`.
 @grad
 kernel def vof3_evolve_two_level_f64[N, P, S, C](
   pts:       Buf[Vec3[F64], N],
-  bc:        Buf[F64, N],
+  bcTag:     Buf[I32, N],
   alpha0:    Buf[F64, N],
   vel:       Buf[Vec3[F64], N],
   dims:      (I32, I32, I32),
@@ -141,7 +142,7 @@ kernel def vof3_evolve_two_level_f64[N, P, S, C](
   pose:      SdfPose[F64],
   epsSdf:    F64,
 ): F64 = {
-  val fm = bc.map { b => select(b > -1.125, 1.0, 0.0) }
+  val fm: Buf[F64, N] = bcTag.map { tag => cutIsFluidDom(tag) }
   val phis = sampleTwoLevelBrickPhi(pool, slots, coarse, pts, brickDims, brickGeom, pose)
   val chi = phis.view.zip(fm.view).map { (phi, f) => sdfSmoothstepChi(phi, epsSdf) * f }.toBuf
   val invDx = 1.0 / dx

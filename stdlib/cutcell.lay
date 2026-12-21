@@ -6,6 +6,29 @@ import stdlib.core.*
 import stdlib.vec.*
 import stdlib.stencil3d.*
 
+// Discrete boundary-condition topology tags (`bcTag: I32`), decoupled from continuous wave-sponge
+// relaxation weights (`spongeW: T`, `> 0` incident wave-maker, `< 0` calm absorbing beach, `0` inactive).
+val BcFluid:          I32 = 0
+val BcWall:           I32 = 1
+val BcAtmosphere:     I32 = 2
+val BcOpenOutlet:     I32 = 3
+val BcDirichletInlet: I32 = 4
+
+// Per-cell BC mask conversions from discrete `bcTag: I32` (non-differentiable topology flags).
+def cutIsFluidDom[T: Float](tag: I32): T = select(tag == BcFluid || tag == BcOpenOutlet || tag == BcDirichletInlet, 1.0, 0.0)
+def cutNotWall[T: Float](tag: I32): T = select(tag == BcWall, 0.0, 1.0)
+def cutIsAtmosphere[T: Float](tag: I32): T = select(tag == BcAtmosphere, 1.0, 0.0)
+def cutIsOpenOutlet[T: Float](tag: I32): T = select(tag == BcOpenOutlet, 1.0, 0.0)
+def cutIsDirichletInlet[T: Float](tag: I32): T = select(tag == BcDirichletInlet, 1.0, 0.0)
+
+// C^2-smooth split of signed relaxation strength `spongeW in [-1, 1]` into quintic smoothstep weights:
+//   - `wWave = smooth5(spongeW)` (incident wave-maker relaxation, active for `spongeW > 0`)
+//   - `wCalm = smooth5(-spongeW)` (calm absorbing beach relaxation, active for `spongeW < 0`)
+// Satisfies `w(0) = w'(0) = w''(0) = 0` and `w(±1) = 1, w'(±1) = w''(±1) = 0`, so both inactive
+// `spongeW == 0` interior cells and saturated `spongeW == ±1` boundary cells are C^2-smooth for `@grad`.
+def cutSpongeWaveWeight[T: Float](w: T): T = w.smooth5
+def cutSpongeCalmWeight[T: Float](w: T): T = (-w).smooth5
+
 // Per-axis face-pair buffers on a 3D rectilinear grid: `._1`/`._2`/`._3` = x/y/z axes;
 // within each `Complex[T]`, `.re` = minus face (i - 1/2), `.im` = plus face (i + 1/2).
 type CutFace3[T: Float, N] = (Buf[Complex[T], N], Buf[Complex[T], N], Buf[Complex[T], N])

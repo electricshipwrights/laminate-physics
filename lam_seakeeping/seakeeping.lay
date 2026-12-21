@@ -5,6 +5,7 @@ import stdlib.core.*
 import stdlib.vec.*
 import stdlib.stencil3d.*
 import stdlib.vof.*
+import stdlib.waves.*
 import stdlib.cutcell.*
 import stdlib.sdf_brick.*
 import stdlib.sdf_foil.*
@@ -22,6 +23,12 @@ type SkWrench8 = (Complex[F32], (Vec3[F32], Vec3[F32]))
 // primary Stokes wave only). Appended after `cfg` so the flattened host tail keeps all existing offsets.
 type SkWaveComp = ((F32, Complex[F32]), Complex[F32])
 type SkSea = (F32, Arr[SkWaveComp, 32])
+
+// Differentiable F64 wave-maker & irregular-sea descriptors for `sk_evolve_two_level_fsi_f64`.
+// Primary 2nd-order directional Stokes wave: `((amp, (kx, ky)), ((omega0, omegaE), (phase0, depth)))`.
+type SkCutWave = ((F64, Complex[F64]), (Complex[F64], Complex[F64]))
+// Linear Airy irregular-sea component: `((amp, (kx, ky)), (omega0, (omegaE, phase0)))`.
+type SkCutSeaComp = ((F64, Complex[F64]), (F64, Complex[F64]))
 
 // Checkpointed 3D cut-cell two-phase fluid state for `Solver.evolve` reverse-mode AD (V1/S1).
 case class SkCutFluidState[N](
@@ -187,20 +194,22 @@ kernel def sk0_sdf_two_level_craft[N, P, S, C](
 //   - Strictly SPD variable-density Brinkman-consistent cut-cell pressure-Poisson projection via `Solver.pcg`
 //     using piezometric `p_rgh = p + rho * g * (z - phys.zRef)` (exact flat-water hydrostatic equilibrium for
 //     still water at `z = phys.zRef` at any `gravZ`),
-//   - Discrete canonical open-water `bc` contract (distinct from `seakeeping.lam`'s continuous sponge weights —
-//     do not pass `basin_stokes_4wall` / `basin_calm_beach` relaxation frames):
-//       `+1.0` = Dirichlet velocity `(uInf, 0, 0)` & `alpha0` inlet (supported strictly on outer `x`-min `ix == 0`),
-//       ` 0.0` = interior fluid,
-//       `-1.0` = open `p_rgh = 0` convective outlet,
-//       `-1.5` = sealed solid wall,
-//       `-2.0` = open `p_rgh = 0` atmosphere,
+//   - Decoupled `(bcTag, spongeW)` boundary contract:
+//       `bcTag: Buf[I32, N]` discrete topology class (`BcFluid = 0`, `BcWall = 1`, `BcAtmosphere = 2`,
+//         `BcOpenOutlet = 3`, `BcDirichletInlet = 4`, with Dirichlet inlet supported on outer `x`-min `ix == 0`),
+//       `spongeW: Buf[F64, N]` continuous signed relaxation weight in `[-1, 1]` (`0` inactive, `> 0` incident
+//         2nd-order Stokes + optional `seaComps: Buf[SkCutSeaComp, K]` Airy wave-maker, `< 0` calm absorbing beach),
+//   - Smooth C-infinity Stokes + `reduce2d`-superposed linear Airy wave-maker / beach relaxation advancing wave
+//     phase `t += dt` inside `Solver.evolve` (fully `@grad`-differentiable wrt `wave`, `seaComps`, `spongeW`,
+//     `pool`, `coarse`, `pose`, and supports arbitrary `K` sea components without fixed-array SSA unrolling),
 //   - Matched face-mobility velocity correction for unconditional high-density-ratio & cut-cell stability.
 // Returns the physical hull x-drag force `F_x = ∫ (p_tot * d(chi)/dx + gammaBrink * chi * rho * u_x) dV`
-// differentiated back to `(pool, coarse, brickGeom, pose, epsSdf)` and `(alpha0, vel0, p0, phys, dt)`.
+// differentiated back to `(pool, coarse, brickGeom, pose, epsSdf)`, `(wave, seaComps, spongeW)`, and `(alpha0, vel0, p0, phys, dt)`.
 @grad
-kernel def sk_evolve_two_level_fsi_f64[N, P, S, C](
+kernel def sk_evolve_two_level_fsi_f64[N, K, P, S, C](
   pts:       Buf[Vec3[F64], N],
-  bc:        Buf[F64, N],
+  bcTag:     Buf[I32, N],
+  spongeW:   Buf[F64, N],
   alpha0:    Buf[F64, N],
   vel0:      Buf[Vec3[F64], N],
   p0:        Buf[F64, N],
@@ -209,6 +218,9 @@ kernel def sk_evolve_two_level_fsi_f64[N, P, S, C](
   dt:        F64,
   steps:     I32,
   phys:      SkCutPhysCfg,
+  wave:      SkCutWave,
+  seaComps:  Buf[SkCutSeaComp, K],
+  seaEnable: I32,
   pool:      Buf[F64, P],
   slots:     Buf[I32, S],
   coarse:    Buf[F64, C],
@@ -217,18 +229,25 @@ kernel def sk_evolve_two_level_fsi_f64[N, P, S, C](
   pose:      SdfPose[F64],
   epsSdf:    F64,
 ): F64 = {
-  // Discrete canonical `bc` class masks (mid-interval thresholds `-1.75`, `-1.125`, `-0.5`, `+0.5` keep
-  // `@grad` central-FD perturbations kink-free around canonical values `-2.0, -1.5, -1.0, 0.0, +1.0`).
-  // Note: unlike `seakeeping.lam`, `bc` here is a discrete class tag, not a continuous sponge weight.
+  // Decoupled discrete topology masks from `bcTag: Buf[I32, N]` (no overloaded continuous float tags).
   // Outer `x`-min face indicator (`1.0` iff `ix == 0`): restricts Dirichlet inflow to the outer west face
-  // so `nwXm == 0` and `apP.x.re == 0` hold identically (no double-counting next to atmosphere, no flux
+  // so `nwXm == 0` and `apP._1.re == 0` hold identically (no double-counting next to atmosphere, no flux
   // through sealed interior walls, and no unfluxed Dirichlet velocities on `y`/`z` faces).
-  val isXMin = bc.map { _ => 1.0 }.view.shift3d(dims, (-1, 0, 0), Halo.Zero).map { w => 1.0 - w }.toBuf
-  val fm = bc.map { b => isFluidDomOf(b) }
-  val nw = bc.map { b => notWallOf(b) }
-  val inMask = bc.view.zip(isXMin.view).map { (b, xm) => xm * select(b > 0.5, 1.0, 0.0) }.toBuf
-  val outMask = bc.map { b => select(b < -0.5, isFluidDomOf(b), 0.0) }
+  val isXMin = spongeW.map { _ => 1.0 }.view.shift3d(dims, (-1, 0, 0), Halo.Zero).map { w => 1.0 - w }.toBuf
+  val fm: Buf[F64, N] = bcTag.map { tag => cutIsFluidDom(tag) }
+  val nw: Buf[F64, N] = bcTag.map { tag => cutNotWall(tag) }
+  val inMask = bcTag.view.zip(isXMin.view).map { (tag, xm) =>
+    val isIn: F64 = cutIsDirichletInlet(tag)
+    xm * isIn
+  }.toBuf
+  val outMask: Buf[F64, N] = bcTag.map { tag => cutIsOpenOutlet(tag) }
   val pFree = fm.view.zip(outMask.view).map { (f, om) => f * (1.0 - om) }.toBuf
+
+  // C^2-smooth wave-maker (`spongeW > 0`) and calm absorbing beach (`spongeW < 0`) relaxation weights,
+  // masked to open-fluid domain cells (`fm`). Since `cutSponge*Weight` maps `r -> smooth5(±r)`,
+  // inactive `spongeW == 0` and saturated `spongeW == ±1` cells are C^2-smooth (`w' = w'' = 0`) for `@grad`.
+  val spWave = spongeW.view.zip(fm.view).map { (w, fi) => fi * cutSpongeWaveWeight(w) }.toBuf
+  val spCalm = spongeW.view.zip(fm.view).map { (w, fi) => fi * cutSpongeCalmWeight(w) }.toBuf
 
   val phis = sampleTwoLevelBrickPhi(pool, slots, coarse, pts, brickDims, brickGeom, pose)
   val chi = phis.view.zip(fm.view).map { (phi, f) => sdfSmoothstepChi(phi, epsSdf) * f }.toBuf
@@ -240,13 +259,13 @@ kernel def sk_evolve_two_level_fsi_f64[N, P, S, C](
 
   // Precompute symmetric face apertures & boundary-aware pressure gradient weights once outside `Solver.evolve`:
   // - `ap` seals non-fluid boundaries (`fm`) for advection & viscous diffusion.
-  // - `apP` opens to fluid AND atmosphere (`nw`), sealing only walls (`bc = -1.5`) and outer box (`Halo.Zero`).
+  // - `apP` opens to fluid AND atmosphere (`nw`), sealing only walls (`BcWall`) and outer box (`Halo.Zero`).
   val fmNbr = cutNbrPairs(fm, dims)
   val ap = cutFaceApertures(chi, fm, dims)
   val apP = cutFaceApertures(chi, nw, dims)
   val gScale = cutGradScale(nw, dims)
 
-  // West boundary inflow flux on outer x-min inlet cells (`inMask == 1`, `nwXm == 0`, so `apP.x.re == 0`).
+  // West boundary inflow flux on outer x-min inlet cells (`inMask == 1`, `nwXm == 0`, so `apP._1.re == 0`).
   val nwXm = nw.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
   val inFluxW = inMask.view.zip(nwXm).zip(chi.view).map { (imn, ci) =>
     val (im, nwm) = imn
@@ -257,11 +276,16 @@ kernel def sk_evolve_two_level_fsi_f64[N, P, S, C](
   val brinkDenom = chi.map { ci => 1.0 + dt * phys.gammaBrink * ci }
   val zBuf = pts.map { pt => pt.z - phys.zRef }
   val gzFace = cutFaceGz(zBuf, dims, phys.gravZ)
+  // Calm still-water target VOF fraction for absorbing beach (`spongeW < 0`).
+  val alphaCalm = zBuf.map { zRel => waveAlphaSmooth(zRel, 0.0, dx) }
 
   // Fluid-domain masked d(chi)/dx for hull pressure form drag `+∫ p * d(chi)/dx dV` (zero boundary jump).
   val gradChiX = cutGradAxisMasked(chi, fm, fmNbr._1, dims, (1, 0, 0), inv2Dx)
 
-  val stFinal = Solver.evolve(SkCutFluidState(alpha0, vel0, p0), steps, 3) { st =>
+  val t0: F64 = 0.0
+  val (stFinal, _) = Solver.evolve((SkCutFluidState(alpha0, vel0, p0), t0), steps, 3) { stT =>
+    val (st, tCur) = stT
+    val tNext = tCur + dt
     val a = st.alpha
     val u = st.vel
     val p = st.p
@@ -271,19 +295,94 @@ kernel def sk_evolve_two_level_fsi_f64[N, P, S, C](
     val uzBuf = u.map { v => v.z }
     val faceU = cutFaceVelComps(uxBuf, uyBuf, uzBuf, dims)
 
-    // 1. Smooth-upwind VOF advection + cut-cell diffusion (inlet cells pinned to `alpha0`).
+    // Pre-evaluate smooth incident wave targets `(alphaWave, (velWave, prghWave))` at `tNext`:
+    // primary 2nd-order Stokes wave plus optional irregular-sea Airy modes (`seaComps: Buf[SkCutSeaComp, K]`,
+    // summed via `reduce2d` when `seaEnable > 0.5` so K can be any size without fixed-array SSA blowup).
+    // `wDepth = wave._2._2.im` is the shared physical basin water depth for both Stokes and Airy modes;
+    // Python wrappers require explicit `wave['depth']` or `water_depth` whenever `seaEnable != 0`.
+    val wDepth = wave._2._2.im
+    val seaOn = select(seaEnable != 0, 1.0, 0.0)
+    val ptsSp = pts.view.zip(spWave.view).toBuf
+    val etaSea = ptsSp.reduce2d(seaComps, 0.0) { (ps, c) =>
+      if (seaOn > 0.5 && ps._2 > 0.0) smoothSeaCompEta(ps._1, c, tNext) else 0.0
+    }
+    val etaTot = pts.view.zip(spWave.view).zip(etaSea.view).map { (ps, es) =>
+      val (pt, sw) = ps
+      if (sw > 0.0) {
+        val wAmp = wave._1._1
+        val wKx = wave._1._2.re
+        val wKy = wave._1._2.im
+        val wOmE = wave._2._1.im
+        val wPh0 = wave._2._2.re
+        val wK = (wKx.sq + wKy.sq + 1.0e-12).sqrt
+        val cp = (wKx * pt.x + wKy * pt.y - (wPh0 + wOmE * tNext)).cos
+        val etaP = wAmp * cp + 0.5 * wK * wAmp.sq * (2.0 * cp.sq - 1.0)
+        etaP + seaOn * es
+      } else {
+        0.0
+      }
+    }.toBuf
+    val pzesBuf = pts.view.zip(zBuf.view).zip(etaTot.view).zip(spWave.view).toBuf
+    val zeroKin: (Vec3[F64], F64) = (Vec3(0.0, 0.0, 0.0), 0.0)
+    val seaKin = pzesBuf.reduce2d(seaComps, zeroKin) { (pzes, c) =>
+      val (((pt, zRel), eta), sw) = pzes
+      if (seaOn > 0.5 && sw > 0.0) {
+        (
+          smoothSeaCompVel(pt, zRel, eta, c, tNext, wDepth),
+          smoothSeaCompPe(pt, zRel, eta, c, tNext, wDepth),
+        )
+      } else {
+        (Vec3(0.0, 0.0, 0.0), 0.0)
+      }
+    }
+    val waveTarget = pts.view.zip(zBuf.view).zip(etaTot.view).zip(seaKin.view).zip(spWave.view).map { (rest, sw) =>
+      val ((((pt, zRel), eta), (vS, pS))) = rest
+      if (sw > 0.0) {
+        val wAmp = wave._1._1
+        val wKx = wave._1._2.re
+        val wKy = wave._1._2.im
+        val wOm0 = wave._2._1.re
+        val wOmE = wave._2._1.im
+        val wPh0 = wave._2._2.re
+        val wK = (wKx.sq + wKy.sq + 1.0e-12).sqrt
+        val psi = wKx * pt.x + wKy * pt.y - (wPh0 + wOmE * tNext)
+        val cp = psi.cos
+        val sp = psi.sin
+        val etaP = wAmp * cp + 0.5 * wK * wAmp.sq * (2.0 * cp.sq - 1.0)
+        val aWave = waveAlphaSmooth(zRel, eta, dx)
+        val (epm, den) = waveVertProfileSmooth(zRel, eta, wK, wDepth)
+        val uOrb = wAmp * wOm0 * ((epm.re + epm.im) / den.re) * cp
+        val velP = Vec3(
+          phys.uInf + uOrb * (wKx / wK),
+          uOrb * (wKy / wK),
+          wAmp * wOm0 * ((epm.re - epm.im) / den.re) * sp,
+        )
+        val prghP = phys.rhoWater * phys.gravZ * etaP * ((epm.re + epm.im) / den.im) * aWave
+        (aWave, (velP + vS * seaOn, prghP + phys.rhoWater * phys.gravZ * (seaOn * pS) * aWave))
+      } else {
+        (0.0, (Vec3(0.0, 0.0, 0.0), 0.0))
+      }
+    }.toBuf
+
+    // 1. Smooth-upwind VOF advection + cut-cell diffusion + wave-maker/calm-beach sponge relaxation
+    //    (outer x-min inlet cells pinned to `alpha0`).
     val advA = cutAdvectUpwind(a, faceU, ap, dims, invDx)
     val lapA = cutLapFromAp(a, ap, dims, invDx2)
-    val alphaNext = a.view.zip(alpha0.view).zip(advA.view.zip(lapA.view)).zip(fm.view.zip(inMask.view))
+    val alphaNext = a.view.zip(alpha0.view).zip(advA.view.zip(lapA.view))
+      .zip(waveTarget.view.zip(alphaCalm.view))
+      .zip(spWave.view.zip(spCalm.view))
+      .zip(fm.view.zip(inMask.view))
       .map { (rest, fmi) =>
-        val (((ai, a0i), (adva, la))) = rest
+        val ((((ai, a0i), (adva, la)), (wt, ac)), (sw, sc)) = rest
         val (fi, im) = fmi
         val aStep = ai + dt * fi * (-adva + phys.nuAlpha * la)
-        im * a0i + (1.0 - im) * aStep
+        val aSp1 = lerp(aStep, wt._1, sw)
+        val aSp2 = lerp(aSp1, ac, sc)
+        im * a0i + (1.0 - im) * aSp2
       }.toBuf
 
     // 2. Nonlinear momentum predictor `u*`: smooth-upwind `(u · grad) u` + viscous Laplacian
-    //    + implicit Brinkman penalization, with outer x-min inlet Dirichlet velocity `(uInf, 0, 0)`.
+    //    + implicit Brinkman penalization + wave/beach velocity relaxation + outer x-min inlet Dirichlet.
     val advUx = cutAdvectUpwind(uxBuf, faceU, ap, dims, invDx)
     val advUy = cutAdvectUpwind(uyBuf, faceU, ap, dims, invDx)
     val advUz = cutAdvectUpwind(uzBuf, faceU, ap, dims, invDx)
@@ -295,18 +394,23 @@ kernel def sk_evolve_two_level_fsi_f64[N, P, S, C](
       .zip(advUx.view.zip(advUy.view).zip(advUz.view))
       .zip(lapUx.view.zip(lapUy.view).zip(lapUz.view))
       .zip(chi.view.zip(brinkDenom.view))
+      .zip(waveTarget.view.zip(spWave.view.zip(spCalm.view)))
       .zip(fm.view.zip(inMask.view))
       .map { (rest, fmi) =>
-        val ((((ui, ((ax, ay), az)), ((lx, ly), lz)), (ci, den))) = rest
+        val (((((ui, ((ax, ay), az)), ((lx, ly), lz)), (ci, den)), (wt, (sw, sc)))) = rest
         val (fi, im) = fmi
-        val uxPred = fi * (ui.x + dt * (-ax + phys.nu * lx)) / den
-        val uyPred = fi * (ui.y + dt * (-ay + phys.nu * ly)) / den
-        val uzPred = fi * (ui.z + dt * (-az + phys.nu * lz)) / den
-        val uxIn = (1.0 - ci) * phys.uInf
+        val vPred = Vec3(
+          fi * (ui.x + dt * (-ax + phys.nu * lx)) / den,
+          fi * (ui.y + dt * (-ay + phys.nu * ly)) / den,
+          fi * (ui.z + dt * (-az + phys.nu * lz)) / den,
+        )
+        val vWave = wt._2._1 * (1.0 - ci)
+        val vCalm = Vec3((1.0 - ci) * phys.uInf, 0.0, 0.0)
+        val vSp = vPred.lerpTo(vWave, sw).lerpTo(vCalm, sc)
         Vec3(
-          im * uxIn + (1.0 - im) * uxPred,
-          (1.0 - im) * uyPred,
-          (1.0 - im) * uzPred,
+          im * vCalm.x + (1.0 - im) * vSp.x,
+          (1.0 - im) * vSp.y,
+          (1.0 - im) * vSp.z,
         )
       }.toBuf
 
@@ -326,22 +430,33 @@ kernel def sk_evolve_two_level_fsi_f64[N, P, S, C](
       operator = { v => cutPoissonApply(v, pFree, beta, dims, invDx2, sigmaReg, dPin) },
       precond = { r => r.view.zip(diagA.view).map { (ri, di) => ri / di }.toBuf },
     )
-    val pNext = pSolved.view.zip(pFree.view).map { (pi, pf) => pi * pf }.toBuf
+    val pNext = pSolved.view.zip(pFree.view).zip(waveTarget.view).zip(spWave.view.zip(spCalm.view))
+      .map { (pwt, swc) =>
+        val ((pi, pf), wt) = pwt
+        val (sw, sc) = swc
+        val pBase = pi * pf
+        val pSp = lerp(lerp(pBase, wt._2._2, sw), 0.0, sc)
+        pSp * pf
+      }.toBuf
 
-    // 4. Matched face-mobility `p_rgh` velocity correction with inlet Dirichlet velocity re-enforced.
+    // 4. Matched face-mobility `p_rgh` velocity correction with wave/beach relaxation and inlet Dirichlet re-enforced.
     val velNext = cutPrghVelCorrectView(velStar, pNext, gScale, beta, buoy, fm, dims, inv2Dx, dt)
+      .zip(waveTarget.view.zip(spWave.view.zip(spCalm.view)))
       .zip(chi.view.zip(inMask.view))
-      .map { (vc, cim) =>
+      .map { (vcw, cim) =>
+        val (vc, (wt, (sw, sc))) = vcw
         val (ci, im) = cim
-        val uxIn = (1.0 - ci) * phys.uInf
+        val vWave = wt._2._1 * (1.0 - ci)
+        val vCalm = Vec3((1.0 - ci) * phys.uInf, 0.0, 0.0)
+        val vSp = vc.lerpTo(vWave, sw).lerpTo(vCalm, sc)
         Vec3(
-          im * uxIn + (1.0 - im) * vc.x,
-          (1.0 - im) * vc.y,
-          (1.0 - im) * vc.z,
+          im * vCalm.x + (1.0 - im) * vSp.x,
+          (1.0 - im) * vSp.y,
+          (1.0 - im) * vSp.z,
         )
       }.toBuf
 
-    SkCutFluidState(alphaNext, velNext, pNext)
+    (SkCutFluidState(alphaNext, velNext, pNext), tNext)
   }
 
   // Physical hull x-drag force `F_x = ∫ (p_tot * d(chi)/dx + gammaBrink * chi * rho * u_x) dV`,
