@@ -220,7 +220,7 @@ def kelvin_wake_field(spectrum, sigma_weights, wake_params, xy_points):
     (vel, grav), (k_cap, x_src_mean, y_sym) = wake_params
     nu = grav / (vel * vel)
     sqrt_nu = math.sqrt(nu)
-    pref = -grav / (PI * vel * vel * vel * sqrt_nu)
+    pref = grav / (PI * vel * vel * vel * sqrt_nu)
 
     modes = []
     for m, (sig, raw_w) in enumerate(sigma_weights):
@@ -248,9 +248,9 @@ def kelvin_wake_field(spectrum, sigma_weights, wake_params, xy_points):
             py = y * ky
             pp = px + py
             pm = px - py
-            tp = -(bp_re * math.sin(pp) + bp_im * math.cos(pp))
-            tm = -(bm_re * math.sin(pm) + bm_im * math.cos(pm))
-            acc += 0.5 * (tp + tm) * lw
+            tp = bp_re * math.cos(pp) - bp_im * math.sin(pp)
+            tm = bm_re * math.cos(pm) - bm_im * math.sin(pm)
+            acc += (tp + tm) * lw
         out.append(env * pref * acc)
     return out
 
@@ -594,12 +594,12 @@ def main():
                 "Given `spectrum = [ ((bp_re, bp_im), (bm_re, bm_im)), ... ]`, `sigma_weights = [ (sig_m, raw_w_m), ... ]`, "
                 "`wake_params = ((vel, grav), (k_cap, (x_src_mean, y_sym)))`, and `xy_points = [ (x_i, y_i), ... ]`: "
                 "map across `xy_points` at top level (1 GPU thread per field point!). "
-                "With `nu = grav / vel^2`, `pref = -grav / (3.14159265 * vel^3 * sqrt(nu))`, and causal envelope "
+                "With `nu = grav / vel^2`, `pref = grav / (3.141592653589793 * vel^3 * sqrt(nu))`, and causal envelope "
                 "`env = 0.5*(1 + tanh((x - x_src_mean)/0.5)) = 1.0 / (1.0 + exp(clamp(-4.0*(x - x_src_mean), -40.0, 40.0)))`, "
                 "for each mode `m`: `kap = nu + sig^2`, `lam = sqrt(kap/nu)`, `kx = sqrt(nu*kap)`, `ky = sig*sqrt(kap)`, "
                 "`r2 = (kap/k_cap)^2`, `w_eff = raw_w * exp(-r2^2)`. If `y_sym`, replace both `bp` and `bm` with `bp + bm`. "
                 "With `pp = x*kx + y*ky` and `pm = x*kx - y*ky`, accumulate "
-                "`-0.5 * ((bp_re*sin(pp) + bp_im*cos(pp)) + (bm_re*sin(pm) + bm_im*cos(pm))) * lam * w_eff`, "
+                "`((bp_re*cos(pp) - bp_im*sin(pp)) + (bm_re*cos(pm) - bm_im*sin(pm))) * lam * w_eff`, "
                 "and multiply by `env * pref`."
             ),
             "tests": [
