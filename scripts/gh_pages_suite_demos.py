@@ -84,7 +84,7 @@ _HTML = """
   </section>
 
   <section id="froude-kernels">
-    <h2>14. Froude-Blended 4-Image Panel Kernels (<code class="inline">froude.lam</code>, 10 Entrypoints + Auto-Synthesized Jacobians)</h2>
+    <h2>14. Froude-Blended 4-Image Panel Kernels (<code class="inline">froude.lay</code> / <code class="inline">froude.lam</code>, __FR_N_ENTRIES__ Entrypoints + Auto-Synthesized Jacobians)</h2>
     <p>
       <code class="inline">lam_froude/froude.lam</code> holds the influence kernels of a Morino boundary-element solver: exact two-triangle
       Katz&ndash;Plotkin constant <strong>source</strong> and <strong>doublet</strong> panel potentials and a vortex-core-regularized

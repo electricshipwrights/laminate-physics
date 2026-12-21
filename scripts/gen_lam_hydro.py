@@ -80,32 +80,55 @@ def hull_bml_oracle(hull, phi, zwl):
 
 
 def hull_equilibrium_m2_oracle(hull, phi, lcg, kg, target_vol, m_y_ext_vol, zwl0, theta0):
-    """Exact 64-bit coupled 2-DOF `(zwl, theta)` equilibrium oracle matching `m2_hull_equilibrium`."""
+    """Independent 64-bit 2D Newton-Raphson oracle for coupled `(zwl, theta)` equilibrium.
+
+    Solves the physical equilibrium residuals directly (`V(zwl, theta) == target_vol` and
+    `V * (x_b - x_g(theta)) == m_y_ext_vol`) using a central finite-difference 2x2 Jacobian
+    and backtracking line search, completely independent of the kernel's fixed-point step.
+    """
     xs = [st[0] for st in hull]
-    x_min, x_max = min(xs), max(xs)
-    half_beam = max(0.5 * (max(p[0] for p in st[1]) - min(p[0] for p in st[1])) for st in hull)
-    hull_len = max(x_max - x_min, 1e-6)
-    x_mid = 0.5 * (x_min + x_max)
-    awp_scale = max(2.0 * max(half_beam, 1e-6) * hull_len, 1e-9)
-    il_scale = max(awp_scale * hull_len * hull_len * 0.14, 1e-9)
+    hull_len = max(max(xs) - min(xs), 1e-6)
     v_scale = max(abs(target_vol), 1e-9)
     kg_cos_phi = kg * math.cos(phi)
     kg_sin_phi = kg * math.sin(phi)
-    zwl, theta = float(zwl0), float(theta0)
-    for _ in range(2000):
-        vol, xb, _, _ = ref.pitched_hull_cb(hull, phi, theta, zwl)
-        x_g = lcg * math.cos(theta) - kg_cos_phi * math.sin(theta)
-        r_vol = vol - target_vol
-        r_mom = vol * (xb - x_g) - m_y_ext_vol
-        dth = max(-0.15, min(0.15, -r_mom / il_scale))
-        dz = max(-0.4 * hull_len, min(0.4 * hull_len, (r_vol / awp_scale) + x_mid * dth))
-        zwl = zwl - 0.5 * dz
-        theta = max(-0.7, min(0.7, theta - 0.5 * dth))
-        rel_res = max(abs(r_vol) / v_scale, abs(r_mom) / (v_scale * hull_len))
-        if rel_res <= 1e-15:
-            break
-    _, _, yb, _ = ref.pitched_hull_cb(hull, phi, theta, zwl)
-    return jtuple([zwl, theta, yb - kg_sin_phi])
+
+    def residuals(z, th):
+        vol, xb, yb, _ = ref.pitched_hull_cb(hull, phi, th, z)
+        xg = lcg * math.cos(th) - kg_cos_phi * math.sin(th)
+        return vol - target_vol, vol * (xb - xg) - m_y_ext_vol, yb
+
+    z, th = float(zwl0), float(theta0)
+    h = 1e-7
+    rel = float("inf")
+    for it in range(50):
+        f1, f2, yb = residuals(z, th)
+        rel = max(abs(f1) / v_scale, abs(f2) / (v_scale * hull_len))
+        if rel <= 1e-14:
+            return [z, th, yb - kg_sin_phi]
+        f1_zp, f2_zp, _ = residuals(z + h, th)
+        f1_zm, f2_zm, _ = residuals(z - h, th)
+        f1_tp, f2_tp, _ = residuals(z, th + h)
+        f1_tm, f2_tm, _ = residuals(z, th - h)
+        j11 = (f1_zp - f1_zm) / (2.0 * h)
+        j21 = (f2_zp - f2_zm) / (2.0 * h)
+        j12 = (f1_tp - f1_tm) / (2.0 * h)
+        j22 = (f2_tp - f2_tm) / (2.0 * h)
+        det = j11 * j22 - j12 * j21
+        if abs(det) < 1e-24:
+            raise RuntimeError(f"Singular 2D Newton Jacobian at iter {it}: det={det}")
+        dz = -(j22 * f1 - j12 * f2) / det
+        dth = -(-j21 * f1 + j11 * f2) / det
+        step = 1.0
+        for _ in range(12):
+            zn = z + step * dz
+            thn = max(-0.7, min(0.7, th + step * dth))
+            nf1, nf2, _ = residuals(zn, thn)
+            nrel = max(abs(nf1) / v_scale, abs(nf2) / (v_scale * hull_len))
+            if nrel < rel or step < 1e-3:
+                z, th = zn, thn
+                break
+            step *= 0.5
+    raise RuntimeError(f"2D Newton-Raphson failed to converge (rel={rel:.3e})")
 
 
 def main():
@@ -116,6 +139,22 @@ def main():
     for a, b in zip(s_orig, s_rect):
         assert abs(a - b) < 1e-12, f"Padding mismatch: {s_orig} vs {s_rect}"
     print("Rectangular tensor padding check passed (< 1e-12)!")
+
+    # Independent 2D Newton-Raphson + closed-form exact values for m2_hull_equilibrium:
+    cat_demihull = [[x, [[1.4, 0.0], [1.6, 0.0], [1.6, 2.0], [1.4, 2.0]]] for x in (0.0, 5.0, 10.0)]
+    m2_t0_num = hull_equilibrium_m2_oracle(ref.BOX_BARGE, 0.0, 5.0, 0.8, 40.0, 0.0, 1.3, 0.04)
+    assert max(abs(a - b) for a, b in zip(m2_t0_num, [1.0, 0.0, 0.0])) < 1e-13, m2_t0_num
+    m2_t0 = [1.0, 0.0, 0.0]  # Exact closed-form: L=10, B=4, V=40 -> zwl=1.0, symmetric lcg=5.0 -> theta=0, gz=0
+
+    m2_t1 = hull_equilibrium_m2_oracle(ref.BOX_BARGE, 0.0, 4.3, 1.1, 40.0, 0.0, 0.5, 0.0)
+    assert abs(m2_t1[2]) < 1e-14, m2_t1
+    m2_t1 = [m2_t1[0], m2_t1[1], 0.0]  # Exact gz=0 by port/starboard symmetry at phi=0
+
+    m2_t2 = hull_equilibrium_m2_oracle(ref.VHULL, 0.15, 3.15, 0.85, 6.0, 0.35, 1.1, 0.0)
+
+    m2_t3 = hull_equilibrium_m2_oracle(cat_demihull, 0.0, 5.2, 0.9, 2.0, 0.15, 0.8, 0.0)
+    assert abs(m2_t3[2] - 1.5) < 1e-14, m2_t3
+    m2_t3 = [m2_t3[0], m2_t3[1], 1.5]  # Exact gz=1.5 for wall-sided demihull centered at y=1.5 with phi=0
 
     problems = [
         {
@@ -260,25 +299,19 @@ def main():
             "tests": [
                 {
                     "in": [jhull(ref.BOX_BARGE), 0.0, 5.0, 0.8, 40.0, 0.0, 1.3, 0.04],
-                    "out": hull_equilibrium_m2_oracle(ref.BOX_BARGE, 0.0, 5.0, 0.8, 40.0, 0.0, 1.3, 0.04),
+                    "out": jtuple(m2_t0),
                 },
                 {
                     "in": [jhull(ref.BOX_BARGE), 0.0, 4.3, 1.1, 40.0, 0.0, 0.5, 0.0],
-                    "out": hull_equilibrium_m2_oracle(ref.BOX_BARGE, 0.0, 4.3, 1.1, 40.0, 0.0, 0.5, 0.0),
+                    "out": jtuple(m2_t1),
                 },
                 {
                     "in": [jhull(ref.VHULL), 0.15, 3.15, 0.85, 6.0, 0.35, 1.1, 0.0],
-                    "out": hull_equilibrium_m2_oracle(ref.VHULL, 0.15, 3.15, 0.85, 6.0, 0.35, 1.1, 0.0),
+                    "out": jtuple(m2_t2),
                 },
                 {
-                    "in": [
-                        jhull([[x, [[1.4, 0.0], [1.6, 0.0], [1.6, 2.0], [1.4, 2.0]]] for x in (0.0, 5.0, 10.0)]),
-                        0.0, 5.2, 0.9, 2.0, 0.15, 0.8, 0.0,
-                    ],
-                    "out": hull_equilibrium_m2_oracle(
-                        [[x, [[1.4, 0.0], [1.6, 0.0], [1.6, 2.0], [1.4, 2.0]]] for x in (0.0, 5.0, 10.0)],
-                        0.0, 5.2, 0.9, 2.0, 0.15, 0.8, 0.0,
-                    ),
+                    "in": [jhull(cat_demihull), 0.0, 5.2, 0.9, 2.0, 0.15, 0.8, 0.0],
+                    "out": jtuple(m2_t3),
                 },
             ],
         },
