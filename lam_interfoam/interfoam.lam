@@ -48,22 +48,10 @@ def ifCicsamEastFlux(cLL, gsqL, cL, cR, gsqR, cRR, ax, cfg) = {
   val aRRRef = lerp(aR, cRR._1._1.re, isFluidOf(cRR._1._2.im))
 
   val openVof = isFluidOf(bcL) * isFluidOf(bcR)
-  val lam = (0.5 * dt) / dx
-  val rhoL = rhoOf(aL)
-  val rhoR = rhoOf(aR)
-  val betaF = invRhoAvg(rhoL, rhoR)
-  val gzF = 0.5 * (gzL + gzR)
-  val dpBf = (pR - pL) - gzF * (rhoR - rhoL)
-  val phiRaw = (0.5 * (velL + velR) - (2.0 * lam) * betaF * dpBf) * openVof
-  val phiLam = (lam * phiRaw).clamp(-0.165, 0.165) * openVof
-  val wCic = cAlpha.clamp(0.0, 1.0)
-  cicsamFaceFlux(aLLRef, aL, aR, aRRRef, gsqL, gsqR, phiLam, wCic)
+  cicsamRhieChowFlux(aLLRef, aL, aR, aRRRef, gsqL, gsqR, velL, velR, pL, pR, gzL, gzR, openVof, dt, dx, cAlpha)
 }
 
-def if1aUpdateCell(c, stX, stY, stZ) = {
-  val divUpw = stX._1 + stY._1 + stZ._1
-  val pInOut = stX._2 + stY._2 + stZ._2
-  val rLims = zalesakRLims(c._1._1.re, divUpw, pInOut.re, pInOut.im)
+def if1aUpdateCell(c, rLims) = {
   (c._1, (c._2._1, Vec3(c._2._2.x, rLims.re, rLims.im)))
 }
 

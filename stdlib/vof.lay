@@ -1,0 +1,121 @@
+// Precision-polymorphic `[T: Float]` 3D 2-pass Zalesak-MULES / CICSAM east-face flux plumbing
+// shared across `lam_vof`, `lam_interfoam`, and `lam_seakeeping`.
+package stdlib.vof
+
+import stdlib.core.*
+import stdlib.vec.*
+import stdlib.stencil3d.*
+
+// Zero-DRAM 4-point periodic east-face stencil gather:
+// `((cLL, gsqL), ((cL, cR), (gsqR, cRR)))` along axis step `delta`.
+def mulesEastStencil4[C: Val, T: Float, N](
+  grid:  View[C, N],
+  gsq:   View[T, N],
+  dims:  (I32, I32, I32),
+  delta: (I32, I32, I32),
+): View[((C, T), ((C, C), (T, C))), N] = {
+  val neg1 = (-delta._1, -delta._2, -delta._3)
+  val pos2 = (2 * delta._1, 2 * delta._2, 2 * delta._3)
+  val cLL = grid.shift3d(dims, neg1, Halo.Periodic)
+  val cR = grid.shift3d(dims, delta, Halo.Periodic)
+  val cRR = grid.shift3d(dims, pos2, Halo.Periodic)
+  val gsqR = gsq.shift3d(dims, delta, Halo.Periodic)
+  cLL.zip(gsq).zip(grid.zip(cR).zip(gsqR.zip(cRR)))
+}
+
+// Zalesak-MULES Pass 1 per-cell `(rPlus, rMinus)` limiters from explicit east & west `(fUpw, aAnti)` flux views.
+def mulesLimitersFromEw[T: Float, N](
+  alphas: View[T, N],
+  ex:     View[Complex[T], N],
+  wx:     View[Complex[T], N],
+  ey:     View[Complex[T], N],
+  wy:     View[Complex[T], N],
+  ez:     View[Complex[T], N],
+  wz:     View[Complex[T], N],
+): View[Complex[T], N] = {
+  val sx = ex.zip(wx).map { (e, w) => zalesakEwStat(e, w) }
+  val sy = ey.zip(wy).map { (e, w) => zalesakEwStat(e, w) }
+  val sz = ez.zip(wz).map { (e, w) => zalesakEwStat(e, w) }
+  alphas.zip(sx).zip(sy).zip(sz).map { (asxy, stZ) =>
+    val ((a, stX), stY) = asxy
+    val divUpw = stX._1 + stY._1 + stZ._1
+    val pInOut = stX._2 + stY._2 + stZ._2
+    zalesakRLims(a, divUpw, pInOut.re, pInOut.im)
+  }
+}
+
+// Zalesak-MULES Pass 1 per-cell `(rPlus, rMinus)` limiters from east-face flux views:
+// materializes `(ex, ey, ez)` once per axis and shifts west with `Halo.Periodic` so each face flux
+// is evaluated once per cell instead of twice.
+def mulesLimitersFromEast[T: Float, N](
+  alphas: View[T, N],
+  ex:     View[Complex[T], N],
+  ey:     View[Complex[T], N],
+  ez:     View[Complex[T], N],
+  dims:   (I32, I32, I32),
+): View[Complex[T], N] = {
+  val exB = ex.toBuf
+  val eyB = ey.toBuf
+  val ezB = ez.toBuf
+  val wx = exB.view.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val wy = eyB.view.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val wz = ezB.view.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  mulesLimitersFromEw(alphas, exB.view, wx, eyB.view, wy, ezB.view, wz)
+}
+
+// Zalesak-MULES Pass 2 flux-limited divergence `divX + divY + divZ` from explicit east & west flux views.
+def mulesDivFromEw[T: Float, N](
+  rView: View[Complex[T], N],
+  ex:    View[Complex[T], N],
+  wx:    View[Complex[T], N],
+  ey:    View[Complex[T], N],
+  wy:    View[Complex[T], N],
+  ez:    View[Complex[T], N],
+  wz:    View[Complex[T], N],
+  dims:  (I32, I32, I32),
+): View[T, N] = {
+  val rxNbr = pullNbrPair(rView, dims, (1, 0, 0))
+  val ryNbr = pullNbrPair(rView, dims, (0, 1, 0))
+  val rzNbr = pullNbrPair(rView, dims, (0, 0, 1))
+  val dxDiv = rView.zip(rxNbr).zip(ex).zip(wx).map { (rre, w) =>
+    val ((rc, (rm1, rp1)), e) = rre
+    zalesakFlux(e, rc, rp1) - zalesakFlux(w, rm1, rc)
+  }
+  val dyDiv = rView.zip(ryNbr).zip(ey).zip(wy).map { (rre, w) =>
+    val ((rc, (rm1, rp1)), e) = rre
+    zalesakFlux(e, rc, rp1) - zalesakFlux(w, rm1, rc)
+  }
+  val dzDiv = rView.zip(rzNbr).zip(ez).zip(wz).map { (rre, w) =>
+    val ((rc, (rm1, rp1)), e) = rre
+    zalesakFlux(e, rc, rp1) - zalesakFlux(w, rm1, rc)
+  }
+  dxDiv.zip(dyDiv).zip(dzDiv).map { (dxy, dz) => dxy._1 + dxy._2 + dz }
+}
+
+// Zalesak-MULES Pass 2 flux-limited divergence `divX + divY + divZ` from east-face flux views:
+// fuses `zalesakFlux(e, r_i, r_{i+1})` into per-axis total east-face flux buffers, shifts west, and sums.
+def mulesDivFromEast[T: Float, N](
+  rView: View[Complex[T], N],
+  ex:    View[Complex[T], N],
+  ey:    View[Complex[T], N],
+  ez:    View[Complex[T], N],
+  dims:  (I32, I32, I32),
+): View[T, N] = {
+  val rXp = rView.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val rYp = rView.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val rZp = rView.shift3d(dims, (0, 0, 1), Halo.Periodic)
+
+  val fxTot = ex.zip(rView).zip(rXp).map { (er, rp) => zalesakFlux(er._1, er._2, rp) }.toBuf
+  val fyTot = ey.zip(rView).zip(rYp).map { (er, rp) => zalesakFlux(er._1, er._2, rp) }.toBuf
+  val fzTot = ez.zip(rView).zip(rZp).map { (er, rp) => zalesakFlux(er._1, er._2, rp) }.toBuf
+
+  val fxW = fxTot.view.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val fyW = fyTot.view.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val fzW = fzTot.view.shift3d(dims, (0, 0, -1), Halo.Periodic)
+
+  val divX = fxTot.view.zip(fxW).map { (e, w) => e - w }
+  val divY = fyTot.view.zip(fyW).map { (e, w) => e - w }
+  val divZ = fzTot.view.zip(fzW).map { (e, w) => e - w }
+
+  divX.zip(divY).zip(divZ).map { (dxy, dz) => dxy._1 + dxy._2 + dz }
+}

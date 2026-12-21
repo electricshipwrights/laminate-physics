@@ -1,0 +1,426 @@
+// Precision-polymorphic `[T: Float]` 3D `Halo.Zero` cut-cell finite-volume operators shared across
+// `lam_vof`, `lam_interfoam`, and `lam_seakeeping` (forward and `@grad` differentiable tracks).
+package stdlib.cutcell
+
+import stdlib.core.*
+import stdlib.vec.*
+import stdlib.stencil3d.*
+
+// Per-axis face-pair buffers on a 3D rectilinear grid: `._1`/`._2`/`._3` = x/y/z axes;
+// within each `Complex[T]`, `.re` = minus face (i - 1/2), `.im` = plus face (i + 1/2).
+type CutFace3[T: Float, N] = (Buf[Complex[T], N], Buf[Complex[T], N], Buf[Complex[T], N])
+
+// Smooth C-infinity upwind velocity splits (epsU = 1e-6) for G4 `@grad`-safe finite-Re advection.
+def cutPosSmooth[T: Float](v: T): T = 0.5 * (v + (v * v + 1.0e-12).sqrt)
+def cutNegSmooth[T: Float](v: T): T = 0.5 * (v - (v * v + 1.0e-12).sqrt)
+
+// Precomputes `Halo.Zero` neighbor pairs `(f_{i-1}, f_{i+1})` along all three axes.
+def cutNbrPairs[T: Float, N](
+  f:    Buf[T, N],
+  dims: (I32, I32, I32),
+): CutFace3[T, N] = (
+  pullNbrPairZero(f.view, dims, (1, 0, 0)).map { (m, p) => Complex(m, p) }.toBuf,
+  pullNbrPairZero(f.view, dims, (0, 1, 0)).map { (m, p) => Complex(m, p) }.toBuf,
+  pullNbrPairZero(f.view, dims, (0, 0, 1)).map { (m, p) => Complex(m, p) }.toBuf,
+)
+
+// Symmetric `Halo.Zero` cut-cell face apertures along one axis:
+// `mask_i * mask_j * (1 - 0.5 * (chi_i + chi_j))`.
+def cutAxisAperture[T: Float, N](
+  chi:   Buf[T, N],
+  mask:  Buf[T, N],
+  dims:  (I32, I32, I32),
+  delta: (I32, I32, I32),
+): Buf[Complex[T], N] = {
+  val cNbr = pullNbrPairZero(chi.view, dims, delta)
+  val mNbr = pullNbrPairZero(mask.view, dims, delta)
+  chi.view.zip(mask.view).zip(cNbr).zip(mNbr).map { (rest, mm) =>
+    val ((ci, mi), (cm, cp)) = rest
+    val (mm0, mp0) = mm
+    Complex(mi * mm0 * (1.0 - 0.5 * (ci + cm)), mi * mp0 * (1.0 - 0.5 * (ci + cp)))
+  }.toBuf
+}
+
+// Symmetric `Halo.Zero` cut-cell face apertures across all three axes (`apX/Y/Z` with `fm`, `apPX/Y/Z` with `nw`).
+def cutFaceApertures[T: Float, N](
+  chi:  Buf[T, N],
+  mask: Buf[T, N],
+  dims: (I32, I32, I32),
+): CutFace3[T, N] = (
+  cutAxisAperture(chi, mask, dims, (1, 0, 0)),
+  cutAxisAperture(chi, mask, dims, (0, 1, 0)),
+  cutAxisAperture(chi, mask, dims, (0, 0, 1)),
+)
+
+// Boundary-aware pressure-gradient normalization (`1.0` in interior, `2.0` when one side is a sealed wall)
+// so hydrostatic balance holds to machine precision without dividing by cut-cell `chi`.
+def cutGradScale[T: Float, N](
+  nw:   Buf[T, N],
+  dims: (I32, I32, I32),
+): Buf[Vec3[T], N] = {
+  val nbr6 = pullNbr6Zero(nw.view, dims)
+  nw.view.zip(nbr6).map { (nwi, nbr) =>
+    val ((xm, xp), ((ym, yp), (zm, zp))) = nbr
+    Vec3(
+      2.0 / (nwi * (xm + xp)).max(1.0),
+      2.0 / (nwi * (ym + yp)).max(1.0),
+      2.0 / (nwi * (zm + zp)).max(1.0),
+    )
+  }.toBuf
+}
+
+// Face-averaged scalar field `(0.5 * (q_i + q_{i-1}), 0.5 * (q_i + q_{i+1}))` along one axis (`Halo.Zero`).
+def cutFaceAvgAxis[T: Float, N](
+  q:     View[T, N],
+  dims:  (I32, I32, I32),
+  delta: (I32, I32, I32),
+): Buf[Complex[T], N] = {
+  val nbr = pullNbrPairZero(q, dims, delta)
+  q.zip(nbr).map { (qi, mp) => Complex(0.5 * (qi + mp._1), 0.5 * (qi + mp._2)) }.toBuf
+}
+
+// Face-averaged velocities from pre-extracted velocity component buffers.
+def cutFaceVelComps[T: Float, N](
+  ux:   Buf[T, N],
+  uy:   Buf[T, N],
+  uz:   Buf[T, N],
+  dims: (I32, I32, I32),
+): CutFace3[T, N] = (
+  cutFaceAvgAxis(ux.view, dims, (1, 0, 0)),
+  cutFaceAvgAxis(uy.view, dims, (0, 1, 0)),
+  cutFaceAvgAxis(uz.view, dims, (0, 0, 1)),
+)
+
+// Face-averaged velocities directly from a `Buf[Vec3[T], N]`.
+def cutFaceVel[T: Float, N](
+  vel:  Buf[Vec3[T], N],
+  dims: (I32, I32, I32),
+): CutFace3[T, N] = (
+  cutFaceAvgAxis(vel.view.map { v => v.x }, dims, (1, 0, 0)),
+  cutFaceAvgAxis(vel.view.map { v => v.y }, dims, (0, 1, 0)),
+  cutFaceAvgAxis(vel.view.map { v => v.z }, dims, (0, 0, 1)),
+)
+
+// Fluid-domain masked central gradient along one axis:
+// `fm_i * inv2Dx * (fm_+ * (f_+ - f_i) + fm_- * (f_i - f_-))` (zero jump across domain boundaries).
+def cutGradAxisMasked[T: Float, N](
+  f:      Buf[T, N],
+  fm:     Buf[T, N],
+  fmAxis: Buf[Complex[T], N],
+  dims:   (I32, I32, I32),
+  delta:  (I32, I32, I32),
+  inv2Dx: T,
+): Buf[T, N] = {
+  val fNbr = pullNbrPairZero(f.view, dims, delta)
+  f.view.zip(fm.view).zip(fmAxis.view).zip(fNbr).map { (rest, fmp) =>
+    val ((fi, mi), fmPair) = rest
+    val (fm0, fp0) = fmp
+    mi * inv2Dx * (fmPair.im * (fp0 - fi) + fmPair.re * (fi - fm0))
+  }.toBuf
+}
+
+// 3D cut-cell face-aperture Laplacian `div(a_f * grad(f))` from precomputed face apertures `ap`.
+// Uses `Halo.Zero` (domain & wall boundary faces carry `ap == 0.0`, so no wrap-around occurs on any axis).
+def cutLapFromAp[T: Float, N](
+  f:      Buf[T, N],
+  ap:     CutFace3[T, N],
+  dims:   (I32, I32, I32),
+  invDx2: T,
+): Buf[T, N] = {
+  val nbr6 = pullNbr6Zero(f.view, dims)
+  f.view
+    .zip(ap._1.view.zip(ap._2.view).zip(ap._3.view))
+    .zip(nbr6)
+    .map { (rest, fNbr) =>
+      val (fi, ((ax, ay), az)) = rest
+      val ((fxm, fxp), ((fym, fyp), (fzm, fzp))) = fNbr
+      invDx2 * (
+        ax.im * (fxp - fi) - ax.re * (fi - fxm)
+          + ay.im * (fyp - fi) - ay.re * (fi - fym)
+          + az.im * (fzp - fi) - az.re * (fi - fzm)
+      )
+    }.toBuf
+}
+
+// Fused non-conservative central face-flux advection + cut-cell diffusion update:
+// `q + dt * fm * (-(div(ap * u_f * q_f) - q * div(ap * u_f)) + diff * div(ap * grad(q)))`.
+// Preserves uniform `q == const` identically even next to varying hull apertures.
+def cutAdvectDiffCentralStep[T: Float, N](
+  q:      Buf[T, N],
+  fm:     Buf[T, N],
+  faceU:  CutFace3[T, N],
+  ap:     CutFace3[T, N],
+  dims:   (I32, I32, I32),
+  inv2Dx: T,
+  invDx2: T,
+  dt:     T,
+  diff:   T,
+): Buf[T, N] = {
+  val nbr6 = pullNbr6Zero(q.view, dims)
+  q.view
+    .zip(fm.view)
+    .zip(ap._1.view.zip(ap._2.view).zip(ap._3.view))
+    .zip(faceU._1.view.zip(faceU._2.view).zip(faceU._3.view))
+    .zip(nbr6)
+    .map { (rest, qNbr) =>
+      val (((qi, fi), ((ax, ay), az)), ((fux, fuy), fuz)) = rest
+      val ((qxm, qxp), ((qym, qyp), (qzm, qzp))) = qNbr
+      val advTerm = inv2Dx * (
+        ax.im * fux.im * (qxp - qi) + ax.re * fux.re * (qi - qxm)
+          + ay.im * fuy.im * (qyp - qi) + ay.re * fuy.re * (qi - qym)
+          + az.im * fuz.im * (qzp - qi) + az.re * fuz.re * (qi - qzm)
+      )
+      val lap = invDx2 * (
+        ax.im * (qxp - qi) - ax.re * (qi - qxm)
+          + ay.im * (qyp - qi) - ay.re * (qi - qym)
+          + az.im * (qzp - qi) - az.re * (qi - qzm)
+      )
+      qi + dt * fi * (-advTerm + diff * lap)
+    }.toBuf
+}
+
+// 3D cut-cell smooth-upwind non-conservative advection `(u · grad) q` using precomputed face apertures
+// `ap` and face-averaged velocities `faceU`. Preserves uniform `q = const` identically across cut cells,
+// provides TVD upwind stability at finite Re, and yields automatic convective outflow at open outlets
+// (`ap._1.im == 0`, `u_x > 0`).
+def cutAdvectUpwind[T: Float, N](
+  q:     Buf[T, N],
+  faceU: CutFace3[T, N],
+  ap:    CutFace3[T, N],
+  dims:  (I32, I32, I32),
+  invDx: T,
+): Buf[T, N] = {
+  val nbr6 = pullNbr6Zero(q.view, dims)
+  q.view
+    .zip(ap._1.view.zip(ap._2.view).zip(ap._3.view))
+    .zip(faceU._1.view.zip(faceU._2.view).zip(faceU._3.view))
+    .zip(nbr6)
+    .map { (rest, qNbr) =>
+      val ((qi, ((ax, ay), az)), ((uxf, uyf), uzf)) = rest
+      val ((qxm, qxp), ((qym, qyp), (qzm, qzp))) = qNbr
+      invDx * (
+        ax.re * cutPosSmooth(uxf.re) * (qi - qxm) + ax.im * cutNegSmooth(uxf.im) * (qxp - qi)
+          + ay.re * cutPosSmooth(uyf.re) * (qi - qym) + ay.im * cutNegSmooth(uyf.im) * (qyp - qi)
+          + az.re * cutPosSmooth(uzf.re) * (qi - qzm) + az.im * cutNegSmooth(uzf.im) * (qzp - qi)
+      )
+    }.toBuf
+}
+
+// Symmetric face mobilities along one axis: `beta_{ij} = apP_{ij} * 2 / (rhoEff_i + rhoEff_j)` with
+// fluid-side density on open fluid-atmosphere faces (`fm_j == 0 => use rhoEff_i`).
+def cutAxisMobility[T: Float, N](
+  rhoEff: Buf[T, N],
+  apAxis: Buf[Complex[T], N],
+  fmAxis: Buf[Complex[T], N],
+  dims:   (I32, I32, I32),
+  delta:  (I32, I32, I32),
+): Buf[Complex[T], N] = {
+  val rNbr = pullNbrPairZero(rhoEff.view, dims, delta)
+  rhoEff.view.zip(apAxis.view).zip(fmAxis.view).zip(rNbr).map { (rest, rmp) =>
+    val ((ri, ap), fm) = rest
+    val (rm, rp) = rmp
+    val rmEff = fm.re * rm + (1.0 - fm.re) * ri
+    val rpEff = fm.im * rp + (1.0 - fm.im) * ri
+    Complex(ap.re * 2.0 / (ri + rmEff), ap.im * 2.0 / (ri + rpEff))
+  }.toBuf
+}
+
+// Symmetric variable-density face mobilities `betaX/Y/Z` across all three axes.
+def cutFaceMobility[T: Float, N](
+  rhoEff: Buf[T, N],
+  apP:    CutFace3[T, N],
+  fmNbr:  CutFace3[T, N],
+  dims:   (I32, I32, I32),
+): CutFace3[T, N] = (
+  cutAxisMobility(rhoEff, apP._1, fmNbr._1, dims, (1, 0, 0)),
+  cutAxisMobility(rhoEff, apP._2, fmNbr._2, dims, (0, 1, 0)),
+  cutAxisMobility(rhoEff, apP._3, fmNbr._3, dims, (0, 0, 1)),
+)
+
+// Face hydrostatic potential `0.5 * gravZ * ((z_i - zRef) + (z_j - zRef))` along one axis.
+def cutAxisGz[T: Float, N](
+  zRel:  Buf[T, N],
+  dims:  (I32, I32, I32),
+  delta: (I32, I32, I32),
+  gravZ: T,
+): Buf[Complex[T], N] = {
+  val zNbr = pullNbrPairZero(zRel.view, dims, delta)
+  zRel.view.zip(zNbr).map { (zi, zmp) =>
+    Complex(0.5 * gravZ * (zi + zmp._1), 0.5 * gravZ * (zi + zmp._2))
+  }.toBuf
+}
+
+// Face hydrostatic potentials `gzX/Y/Z` across all three axes.
+def cutFaceGz[T: Float, N](
+  zRel:  Buf[T, N],
+  dims:  (I32, I32, I32),
+  gravZ: T,
+): CutFace3[T, N] = (
+  cutAxisGz(zRel, dims, (1, 0, 0), gravZ),
+  cutAxisGz(zRel, dims, (0, 1, 0), gravZ),
+  cutAxisGz(zRel, dims, (0, 0, 1), gravZ),
+)
+
+// Piezometric buoyancy face pressure jump along one axis:
+// `(gz_- * fm_- * (rho_i - rho_-), gz_+ * fm_+ * (rho_+ - rho_i))`.
+def cutAxisBuoyancy[T: Float, N](
+  rhoPhys: Buf[T, N],
+  fmAxis:  Buf[Complex[T], N],
+  gzAxis:  Buf[Complex[T], N],
+  dims:    (I32, I32, I32),
+  delta:   (I32, I32, I32),
+): Buf[Complex[T], N] = {
+  val rNbr = pullNbrPairZero(rhoPhys.view, dims, delta)
+  rhoPhys.view.zip(fmAxis.view).zip(gzAxis.view).zip(rNbr).map { (rest, rmp) =>
+    val ((ri, fm), gz) = rest
+    val (rm, rp) = rmp
+    Complex(gz.re * fm.re * (ri - rm), gz.im * fm.im * (rp - ri))
+  }.toBuf
+}
+
+// Piezometric `p_rgh` buoyancy face jumps `buoyX/Y/Z` across all three axes.
+// Zero on flat `z = zRef` waterlines and on open fluid-atmosphere faces (`fm_nbr == 0`); drives gravity waves.
+def cutFaceBuoyancy[T: Float, N](
+  rhoPhys: Buf[T, N],
+  fmNbr:   CutFace3[T, N],
+  gzFace:  CutFace3[T, N],
+  dims:    (I32, I32, I32),
+): CutFace3[T, N] = (
+  cutAxisBuoyancy(rhoPhys, fmNbr._1, gzFace._1, dims, (1, 0, 0)),
+  cutAxisBuoyancy(rhoPhys, fmNbr._2, gzFace._2, dims, (0, 1, 0)),
+  cutAxisBuoyancy(rhoPhys, fmNbr._3, gzFace._3, dims, (0, 0, 1)),
+)
+
+// Piezometric `p_rgh` pressure-Poisson RHS:
+// `rhs = -pFree / dt * div(a_f * u*_f + (dt / dx) * beta_f * buoy_f + inFluxW_x-)`.
+def cutPrghRhs[T: Float, N](
+  velStar: Buf[Vec3[T], N],
+  pFree:   Buf[T, N],
+  inFluxW: Buf[T, N],
+  apP:     CutFace3[T, N],
+  beta:    CutFace3[T, N],
+  buoy:    CutFace3[T, N],
+  fmNbr:   CutFace3[T, N],
+  dims:    (I32, I32, I32),
+  invDx:   T,
+  dt:      T,
+): Buf[T, N] = {
+  val invDt = 1.0 / dt
+  val dtOverDx = dt * invDx
+  val usX = velStar.map { v => v.x }
+  val usY = velStar.map { v => v.y }
+  val usZ = velStar.map { v => v.z }
+  val usxNbr = pullNbrPairZero(usX.view, dims, (1, 0, 0))
+  val usyNbr = pullNbrPairZero(usY.view, dims, (0, 1, 0))
+  val uszNbr = pullNbrPairZero(usZ.view, dims, (0, 0, 1))
+  velStar.view.zip(pFree.view).zip(inFluxW.view)
+    .zip(apP._1.view.zip(apP._2.view).zip(apP._3.view))
+    .zip(beta._1.view.zip(beta._2.view).zip(beta._3.view))
+    .zip(buoy._1.view.zip(buoy._2.view).zip(buoy._3.view))
+    .zip(fmNbr._1.view.zip(fmNbr._2.view).zip(fmNbr._3.view))
+    .zip(usxNbr.zip(usyNbr).zip(uszNbr))
+    .map { (rest, usNbr) =>
+      val (((((((ui, pf), ifw), ((ax, ay), az)), ((bx, by), bz)), ((qx, qy), qz)), ((fmx, fmy), fmz))) = rest
+      val (((xm, xp), (ym, yp)), (zm, zp)) = usNbr
+      val flxE = ax.im * (ui.x + 0.5 * fmx.im * (xp - ui.x)) + dtOverDx * bx.im * qx.im
+      val flxW = ax.re * (ui.x + 0.5 * fmx.re * (xm - ui.x)) + dtOverDx * bx.re * qx.re + ifw
+      val flyN = ay.im * (ui.y + 0.5 * fmy.im * (yp - ui.y)) + dtOverDx * by.im * qy.im
+      val flyS = ay.re * (ui.y + 0.5 * fmy.re * (ym - ui.y)) + dtOverDx * by.re * qy.re
+      val flzT = az.im * (ui.z + 0.5 * fmz.im * (zp - ui.z)) + dtOverDx * bz.im * qz.im
+      val flzB = az.re * (ui.z + 0.5 * fmz.re * (zm - ui.z)) + dtOverDx * bz.re * qz.re
+      val divUs = invDx * ((flxE - flxW) + (flyN - flyS) + (flzT - flzB))
+      pf * (-invDt * divUs)
+    }.toBuf
+}
+
+// Strictly symmetric positive-definite (SPD) variable-density cut-cell pressure-Poisson operator
+// `A(v)` for `Solver.pcg`. Free cells (`pFree == 1`) enforce `-div(beta * grad(v)) + sigmaReg * v`;
+// pinned cells (`pFree == 0`: outlet, atmosphere, walls) pin `dPin * v` with zero off-diagonal coupling.
+def cutPoissonApply[T: Float, N](
+  v:        Buf[T, N],
+  pFree:    Buf[T, N],
+  beta:     CutFace3[T, N],
+  dims:     (I32, I32, I32),
+  invDx2:   T,
+  sigmaReg: T,
+  dPin:     T,
+): Buf[T, N] = {
+  val vm = v.view.zip(pFree.view).map { (vi, pf) => vi * pf }.toBuf
+  val nbr6 = pullNbr6Zero(vm.view, dims)
+  v.view.zip(vm.view).zip(pFree.view)
+    .zip(beta._1.view.zip(beta._2.view).zip(beta._3.view))
+    .zip(nbr6)
+    .map { (rest, vNbr) =>
+      val ((((vi, vmi), pf), ((bx, by), bz))) = rest
+      val ((vxm, vxp), ((vym, vyp), (vzm, vzp))) = vNbr
+      val avFree = invDx2 * (
+        bx.re * (vmi - vxm) + bx.im * (vmi - vxp)
+          + by.re * (vmi - vym) + by.im * (vmi - vyp)
+          + bz.re * (vmi - vzm) + bz.im * (vmi - vzp)
+      ) + sigmaReg * vmi
+      pf * avFree + (1.0 - pf) * (dPin * vi)
+    }.toBuf
+}
+
+// Diagonal of `cutPoissonApply` for Jacobi preconditioning inside `Solver.pcg`.
+def cutPoissonDiag[T: Float, N](
+  pFree:    Buf[T, N],
+  beta:     CutFace3[T, N],
+  invDx2:   T,
+  sigmaReg: T,
+  dPin:     T,
+): Buf[T, N] = {
+  pFree.view.zip(beta._1.view.zip(beta._2.view).zip(beta._3.view)).map { (pf, b) =>
+    val ((bx, by), bz) = b
+    val dFree = invDx2 * (bx.re + bx.im + by.re + by.im + bz.re + bz.im) + sigmaReg
+    pf * dFree + (1.0 - pf) * dPin
+  }.toBuf
+}
+
+// Matched face-mobility `p_rgh` velocity correction view:
+// `u_corr = fm * (u* - dt * gScale * grad_beta(p_rgh - buoy))`.
+// Returns a zero-DRAM `View` so callers can fuse inlet/sponge/body velocity BCs in the same dispatch.
+def cutPrghVelCorrectView[T: Float, N](
+  velStar: Buf[Vec3[T], N],
+  pNext:   Buf[T, N],
+  gScale:  Buf[Vec3[T], N],
+  beta:    CutFace3[T, N],
+  buoy:    CutFace3[T, N],
+  fm:      Buf[T, N],
+  dims:    (I32, I32, I32),
+  inv2Dx:  T,
+  dt:      T,
+): View[Vec3[T], N] = {
+  val pNbr6 = pullNbr6Zero(pNext.view, dims)
+  velStar.view.zip(pNext.view).zip(gScale.view)
+    .zip(beta._1.view.zip(beta._2.view).zip(beta._3.view))
+    .zip(buoy._1.view.zip(buoy._2.view).zip(buoy._3.view))
+    .zip(pNbr6)
+    .zip(fm.view)
+    .map { (rest, fi) =>
+      val ((((((ui, pi), gs), ((bx, by), bz)), ((qx, qy), qz)), ((pxm, pxp), ((pym, pyp), (pzm, pzp))))) = rest
+      val gpx = inv2Dx * gs.x * (bx.im * ((pxp - pi) - qx.im) + bx.re * ((pi - pxm) - qx.re))
+      val gpy = inv2Dx * gs.y * (by.im * ((pyp - pi) - qy.im) + by.re * ((pi - pym) - qy.re))
+      val gpz = inv2Dx * gs.z * (bz.im * ((pzp - pi) - qz.im) + bz.re * ((pi - pzm) - qz.re))
+      Vec3(
+        fi * (ui.x - dt * gpx),
+        fi * (ui.y - dt * gpy),
+        fi * (ui.z - dt * gpz),
+      )
+    }
+}
+
+// Materialized variant of `cutPrghVelCorrectView`.
+def cutPrghVelCorrect[T: Float, N](
+  velStar: Buf[Vec3[T], N],
+  pNext:   Buf[T, N],
+  gScale:  Buf[Vec3[T], N],
+  beta:    CutFace3[T, N],
+  buoy:    CutFace3[T, N],
+  fm:      Buf[T, N],
+  dims:    (I32, I32, I32),
+  inv2Dx:  T,
+  dt:      T,
+): Buf[Vec3[T], N] = {
+  cutPrghVelCorrectView(velStar, pNext, gScale, beta, buoy, fm, dims, inv2Dx, dt).toBuf
+}
