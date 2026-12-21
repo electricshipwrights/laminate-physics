@@ -1,0 +1,1352 @@
+#!/usr/bin/env python3
+"""
+End-to-end differentiable 3D hull shape & pose optimization driven by Laminate's compiled
+reverse-mode `@grad` VJP (`sk_evolve_two_level_fsi_f64.vjp` in `lam_seakeeping/seakeeping.lay`).
+
+Zero external dependencies beyond NumPy + Python stdlib (built-in pure-Python PNG & 5x7 font renderer).
+
+Demonstrates:
+  1. Live VJP vs Central-FD gradient parity check on a real 3D finite-Re towing grid.
+  2. Demo 1 (`--demo shape`): Constant-displacement 3D free-form `SDFBrick` shape optimization
+     (bluff 3D sphere -> streamlined low-drag hull at exact constant 3D volume `V / V0 = 1.00000000`,
+     combining Sobolev-smoothed `dPool` gradients, tangent-plane volume projection, and 3D
+     Sussman-Godunov Eikonal SDF re-distancing `|grad phi| -> 1`).
+  3. Demo 2 (`--demo trim`): Constant-displacement two-phase 1000:1 water+air free-surface
+     Wigley hull trim optimization (`g = 9.81`, open inlet/outlet/atmosphere, driven by `dPose`
+     from `sk_evolve_two_level_fsi_f64.vjp` with implicit constant-displacement heave equilibrium).
+
+Outputs (saved to `--out-dir`):
+  - `hull_shape_opt.png`:  3-panel iter-0 `dFx/dphi` adjoint sensitivity + `z=0` & `y=0` before/after slices.
+  - `wigley_trim_opt.png`: 2-panel Wigley waterline profile before/after + `F_x(trim)` landscape & `@grad` path.
+"""
+from __future__ import annotations
+
+import argparse
+import ctypes
+import math
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import zlib
+import numpy as np
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(SCRIPT_DIR)
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+from lam_cli import find_lam_bin  # noqa: E402
+from lam_sim import _clang_cmd  # noqa: E402
+from gen_two_level_vof_seakeeping_fixtures import (  # noqa: E402
+    analytic_wigley_phi_body,
+    build_two_level_brick_py,
+    quat_to_rot_transpose,
+    sample_two_level_brick_py,
+    smoothstep_chi,
+)
+
+
+# ---------------------------------------------------------------------------
+# Direct ctypes ABI bindings for compiled C99 `-O3` primal + `.vjp` shared libs
+# (pointer-argument C wrappers avoid libffi ARM64 large-struct-by-value quirks)
+# ---------------------------------------------------------------------------
+
+class Vec3F64(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double), ("z", ctypes.c_double)]
+
+
+class Tup2I32(ctypes.Structure):
+    _fields_ = [("f0", ctypes.c_int32), ("f1", ctypes.c_int32)]
+
+
+class Tup3I32(ctypes.Structure):
+    _fields_ = [("f0", ctypes.c_int32), ("f1", Tup2I32)]
+
+
+class SkCutPhysCfgC(ctypes.Structure):
+    _fields_ = [
+        ("rhoWater", ctypes.c_double),
+        ("rhoAir", ctypes.c_double),
+        ("nu", ctypes.c_double),
+        ("nuAlpha", ctypes.c_double),
+        ("gammaBrink", ctypes.c_double),
+        ("uInf", ctypes.c_double),
+        ("gravZ", ctypes.c_double),
+        ("pcgMaxIt", ctypes.c_int32),
+    ]
+
+
+class SkCutPhysCfgCotC(ctypes.Structure):
+    _fields_ = [
+        ("rhoWater", ctypes.c_double),
+        ("rhoAir", ctypes.c_double),
+        ("nu", ctypes.c_double),
+        ("nuAlpha", ctypes.c_double),
+        ("gammaBrink", ctypes.c_double),
+        ("uInf", ctypes.c_double),
+        ("gravZ", ctypes.c_double),
+    ]
+
+
+class SdfTwoLevelDimsC(ctypes.Structure):
+    _fields_ = [
+        ("nx", ctypes.c_int32),
+        ("ny", ctypes.c_int32),
+        ("nz", ctypes.c_int32),
+        ("blockSize", ctypes.c_int32),
+        ("bdx", ctypes.c_int32),
+        ("bdy", ctypes.c_int32),
+        ("bdz", ctypes.c_int32),
+        ("cnx", ctypes.c_int32),
+        ("cny", ctypes.c_int32),
+        ("cnz", ctypes.c_int32),
+        ("symAxis", ctypes.c_int32),
+    ]
+
+
+class SdfTwoLevelGeomC(ctypes.Structure):
+    _fields_ = [
+        ("fineOrigin", Vec3F64),
+        ("fineSpacing", Vec3F64),
+        ("coarseOrigin", Vec3F64),
+        ("coarseSpacing", Vec3F64),
+        ("symValue", ctypes.c_double),
+    ]
+
+
+class ComplexF64(ctypes.Structure):
+    _fields_ = [("re", ctypes.c_double), ("im", ctypes.c_double)]
+
+
+class Quat2x2C(ctypes.Structure):
+    _fields_ = [("wx", ComplexF64), ("yz", ComplexF64)]
+
+
+class SdfPoseC(ctypes.Structure):
+    _fields_ = [
+        ("cg", Vec3F64),
+        ("pivot", Vec3F64),
+        ("quat", Quat2x2C),
+        ("demihullOffset", ctypes.c_double),
+    ]
+
+
+_PRIMAL_WRAP_C = """
+#include "kernel.h"
+void wrap_primal(
+    int32_t dim_N, int32_t dim_P, int32_t dim_S, int32_t dim_C,
+    const lam_sh_Vec3_f64_1_t* in_pts, const double* in_bc, const double* in_alpha0,
+    const lam_sh_Vec3_f64_1_t* in_vel0, const double* in_p0,
+    const lam_tup_2_t* in_dims, double in_dx, double in_dt, int32_t in_steps,
+    const lam_sh_SkCutPhysCfg_f32_2_t* in_phys,
+    const double* in_pool, const int32_t* in_slots, const double* in_coarse,
+    const lam_sh_SdfTwoLevelDims_f32_3_t* in_brickDims,
+    const lam_sh_SdfTwoLevelGeom_lay_F64_f32_4_t* in_brickGeom,
+    const lam_sh_SdfPose_lay_F64_f32_7_t* in_pose,
+    double in_epsSdf, double* out_0, uint32_t* fault_bits
+) {
+    lam_cfd__seakeeping__sk_evolve_two_level_fsi_f64(
+        dim_N, dim_P, dim_S, dim_C,
+        in_pts, in_bc, in_alpha0, in_vel0, in_p0,
+        *in_dims, in_dx, in_dt, in_steps, *in_phys,
+        in_pool, in_slots, in_coarse,
+        *in_brickDims, *in_brickGeom, *in_pose, in_epsSdf,
+        out_0, fault_bits
+    );
+}
+"""
+
+_VJP_WRAP_C = """
+#include "kernel.h"
+void wrap_vjp(
+    int32_t dim_N, int32_t dim_P, int32_t dim_S, int32_t dim_C,
+    const lam_sh_Vec3_f64_1_t* in_pts, const double* in_bc, const double* in_alpha0,
+    const lam_sh_Vec3_f64_1_t* in_vel0, const double* in_p0,
+    const lam_tup_2_t* in_dims, double in_dx, double in_dt, int32_t in_steps,
+    const lam_sh_SkCutPhysCfg_f32_2_t* in_phys,
+    const double* in_pool, const int32_t* in_slots, const double* in_coarse,
+    const lam_sh_SdfTwoLevelDims_f32_3_t* in_brickDims,
+    const lam_sh_SdfTwoLevelGeom_lay_F64_f32_4_t* in_brickGeom,
+    const lam_sh_SdfPose_lay_F64_f32_7_t* in_pose,
+    double in_epsSdf, double in_dOut,
+    lam_sh_Vec3_f64_1_t* out_0, double* out_1, double* out_2,
+    lam_sh_Vec3_f64_1_t* out_3, double* out_4, double* out_5, double* out_6,
+    lam_sh_SkCutPhysCfg__Cot_f32_8_t* out_7, double* out_8, double* out_9,
+    lam_sh_SdfTwoLevelGeom_lay_F64_f32_4_t* out_10,
+    lam_sh_SdfPose_lay_F64_f32_7_t* out_11, double* out_12, uint32_t* fault_bits
+) {
+    lam_cfd__seakeeping__sk_evolve_two_level_fsi_f64__vjp(
+        dim_N, dim_P, dim_S, dim_C,
+        in_pts, in_bc, in_alpha0, in_vel0, in_p0,
+        *in_dims, in_dx, in_dt, in_steps, *in_phys,
+        in_pool, in_slots, in_coarse,
+        *in_brickDims, *in_brickGeom, *in_pose, in_epsSdf, in_dOut,
+        out_0, out_1, out_2, out_3, out_4, out_5, out_6,
+        out_7, out_8, out_9, out_10, out_11, out_12, fault_bits
+    );
+}
+"""
+
+
+def ensure_dylib(lam_bin: str | None, entry: str, out_dir: str, wrap_src: str) -> str:
+    ext = ".dylib" if sys.platform == "darwin" else ".so"
+    dylib = os.path.join(out_dir, f"libkernel_wrap{ext}")
+    c_src = os.path.join(out_dir, "kernel.c")
+    w_src = os.path.join(out_dir, "wrap.c")
+    lay_src = os.path.join(ROOT, "lam_seakeeping", "seakeeping.lay")
+    need_compile = not os.path.isfile(c_src) or (
+        lam_bin is not None and os.path.getmtime(c_src) < os.path.getmtime(lay_src)
+    )
+    if need_compile:
+        if lam_bin is None:
+            raise RuntimeError(f"Missing compiled {c_src} and could not locate `lam` CLI.")
+        os.makedirs(out_dir, exist_ok=True)
+        print(f"Compiling {entry} via {lam_bin} -> {out_dir} ...")
+        subprocess.run(
+            [lam_bin, "compile", "-corpus", lay_src, "-entry", entry, "-out", out_dir],
+            check=True,
+        )
+    if not os.path.isfile(w_src) or open(w_src, encoding="utf-8").read() != wrap_src:
+        with open(w_src, "w", encoding="utf-8") as f:
+            f.write(wrap_src)
+    if not os.path.isfile(dylib) or os.path.getmtime(dylib) < max(os.path.getmtime(c_src), os.path.getmtime(w_src)):
+        cmd = _clang_cmd() + ["-O3", "-shared", "-fPIC", "-I", out_dir, c_src, w_src, "-lm", "-o", dylib]
+        print(f"Building shared library {dylib} ...")
+        subprocess.run(cmd, check=True)
+    return dylib
+
+
+class SeakeepingFsiEngine:
+    """Zero-overhead in-process C99 `-O3` runner for both primal `sk_evolve_two_level_fsi_f64`
+    and reverse-mode `@grad` `sk_evolve_two_level_fsi_f64.vjp`."""
+
+    def __init__(self, lam_bin: str | None, cache_dir: str):
+        primal_so = ensure_dylib(lam_bin, "sk_evolve_two_level_fsi_f64", os.path.join(cache_dir, "sk_primal"), _PRIMAL_WRAP_C)
+        vjp_so = ensure_dylib(lam_bin, "sk_evolve_two_level_fsi_f64.vjp", os.path.join(cache_dir, "sk_vjp"), _VJP_WRAP_C)
+        self.lib_p = ctypes.CDLL(primal_so)
+        self.lib_v = ctypes.CDLL(vjp_so)
+
+        self.fn_p = self.lib_p.wrap_primal
+        self.fn_v = self.lib_v.wrap_vjp
+
+        c_dbl_p = ctypes.POINTER(ctypes.c_double)
+        c_i32_p = ctypes.POINTER(ctypes.c_int32)
+        c_u32_p = ctypes.POINTER(ctypes.c_uint32)
+        c_v3_p = ctypes.POINTER(Vec3F64)
+
+        common_in = [
+            ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+            c_v3_p, c_dbl_p, c_dbl_p, c_v3_p, c_dbl_p,
+            ctypes.POINTER(Tup3I32), ctypes.c_double, ctypes.c_double, ctypes.c_int32,
+            ctypes.POINTER(SkCutPhysCfgC), c_dbl_p, c_i32_p, c_dbl_p,
+            ctypes.POINTER(SdfTwoLevelDimsC), ctypes.POINTER(SdfTwoLevelGeomC), ctypes.POINTER(SdfPoseC),
+            ctypes.c_double,
+        ]
+        self.fn_p.argtypes = common_in + [c_dbl_p, c_u32_p]
+        self.fn_p.restype = None
+
+        self.fn_v.argtypes = common_in + [
+            ctypes.c_double,  # in_dOut
+            c_v3_p, c_dbl_p, c_dbl_p, c_v3_p, c_dbl_p,
+            c_dbl_p, c_dbl_p, ctypes.POINTER(SkCutPhysCfgCotC),
+            c_dbl_p, c_dbl_p, ctypes.POINTER(SdfTwoLevelGeomC),
+            ctypes.POINTER(SdfPoseC), c_dbl_p, c_u32_p,
+        ]
+        self.fn_v.restype = None
+
+    def _make_structs(self, dims, phys, brick, cg, pivot, quat, demi_off):
+        nx, ny, nz = dims
+        dims_c = Tup3I32(nx, Tup2I32(ny, nz))
+        phys_c = SkCutPhysCfgC(
+            phys["rhoWater"], phys["rhoAir"], phys["nu"], phys["nuAlpha"],
+            phys["gammaBrink"], phys["uInf"], phys["gravZ"], int(phys["pcgMaxIt"]),
+        )
+        fnx, fny, fnz = brick["fine_dims"]
+        bdx, bdy, bdz = brick["block_dims"]
+        cnx, cny, cnz = brick["coarse_dims"]
+        bdims_c = SdfTwoLevelDimsC(
+            fnx, fny, fnz, int(brick["block_size"]), bdx, bdy, bdz, cnx, cny, cnz, int(brick["sym_axis"])
+        )
+        bgeom_c = SdfTwoLevelGeomC(
+            Vec3F64(*brick["fine_origin"]), Vec3F64(*brick["fine_spacing"]),
+            Vec3F64(*brick["coarse_origin"]), Vec3F64(*brick["coarse_spacing"]),
+            float(brick["sym_value"]),
+        )
+        pose_c = SdfPoseC(
+            Vec3F64(*cg), Vec3F64(*pivot),
+            Quat2x2C(ComplexF64(quat[0], quat[1]), ComplexF64(quat[2], quat[3])),
+            float(demi_off),
+        )
+        return dims_c, phys_c, bdims_c, bgeom_c, pose_c
+
+    def eval_primal(
+        self, pts, bc, alpha0, vel0, p0, dims, dx, dt, steps, phys,
+        pool, slots, coarse, brick, cg, pivot, quat, demi_off, eps_sdf,
+    ) -> float:
+        pts_a = np.ascontiguousarray(pts, dtype=np.float64)
+        bc_a = np.ascontiguousarray(bc, dtype=np.float64)
+        a0_a = np.ascontiguousarray(alpha0, dtype=np.float64)
+        v0_a = np.ascontiguousarray(vel0, dtype=np.float64)
+        p0_a = np.ascontiguousarray(p0, dtype=np.float64)
+        pool_a = np.ascontiguousarray(pool, dtype=np.float64)
+        slots_a = np.ascontiguousarray(slots, dtype=np.int32)
+        coarse_a = np.ascontiguousarray(coarse, dtype=np.float64)
+        dims_c, phys_c, bdims_c, bgeom_c, pose_c = self._make_structs(dims, phys, brick, cg, pivot, quat, demi_off)
+        out_fx = ctypes.c_double(0.0)
+        flt = ctypes.c_uint32(0)
+        self.fn_p(
+            bc_a.size, pool_a.size, slots_a.size, coarse_a.size,
+            pts_a.ctypes.data_as(ctypes.POINTER(Vec3F64)),
+            bc_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            a0_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            v0_a.ctypes.data_as(ctypes.POINTER(Vec3F64)),
+            p0_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ctypes.byref(dims_c), float(dx), float(dt), int(steps), ctypes.byref(phys_c),
+            pool_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            slots_a.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            coarse_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ctypes.byref(bdims_c), ctypes.byref(bgeom_c), ctypes.byref(pose_c), float(eps_sdf),
+            ctypes.byref(out_fx), ctypes.byref(flt),
+        )
+        assert flt.value == 0, f"Primal fault=0x{flt.value:x}"
+        return float(out_fx.value)
+
+    def eval_vjp(
+        self, pts, bc, alpha0, vel0, p0, dims, dx, dt, steps, phys,
+        pool, slots, coarse, brick, cg, pivot, quat, demi_off, eps_sdf,
+    ) -> dict:
+        pts_a = np.ascontiguousarray(pts, dtype=np.float64)
+        bc_a = np.ascontiguousarray(bc, dtype=np.float64)
+        a0_a = np.ascontiguousarray(alpha0, dtype=np.float64)
+        v0_a = np.ascontiguousarray(vel0, dtype=np.float64)
+        p0_a = np.ascontiguousarray(p0, dtype=np.float64)
+        pool_a = np.ascontiguousarray(pool, dtype=np.float64)
+        slots_a = np.ascontiguousarray(slots, dtype=np.int32)
+        coarse_a = np.ascontiguousarray(coarse, dtype=np.float64)
+        dims_c, phys_c, bdims_c, bgeom_c, pose_c = self._make_structs(dims, phys, brick, cg, pivot, quat, demi_off)
+
+        N, P, S, C = bc_a.size, pool_a.size, slots_a.size, coarse_a.size
+        d_pts = np.zeros((N, 3), dtype=np.float64)
+        d_bc = np.zeros(N, dtype=np.float64)
+        d_a0 = np.zeros(N, dtype=np.float64)
+        d_v0 = np.zeros((N, 3), dtype=np.float64)
+        d_p0 = np.zeros(N, dtype=np.float64)
+        d_dx = ctypes.c_double(0.0)
+        d_dt = ctypes.c_double(0.0)
+        d_phys = SkCutPhysCfgCotC()
+        d_pool = np.zeros(P, dtype=np.float64)
+        d_coarse = np.zeros(C, dtype=np.float64)
+        d_bgeom = SdfTwoLevelGeomC()
+        d_pose = SdfPoseC()
+        d_eps = ctypes.c_double(0.0)
+        flt = ctypes.c_uint32(0)
+
+        self.fn_v(
+            N, P, S, C,
+            pts_a.ctypes.data_as(ctypes.POINTER(Vec3F64)),
+            bc_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            a0_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            v0_a.ctypes.data_as(ctypes.POINTER(Vec3F64)),
+            p0_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ctypes.byref(dims_c), float(dx), float(dt), int(steps), ctypes.byref(phys_c),
+            pool_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            slots_a.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            coarse_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ctypes.byref(bdims_c), ctypes.byref(bgeom_c), ctypes.byref(pose_c), float(eps_sdf),
+            1.0,  # dOut = 1.0
+            d_pts.ctypes.data_as(ctypes.POINTER(Vec3F64)),
+            d_bc.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            d_a0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            d_v0.ctypes.data_as(ctypes.POINTER(Vec3F64)),
+            d_p0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ctypes.byref(d_dx), ctypes.byref(d_dt), ctypes.byref(d_phys),
+            d_pool.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            d_coarse.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ctypes.byref(d_bgeom), ctypes.byref(d_pose), ctypes.byref(d_eps),
+            ctypes.byref(flt),
+        )
+        assert flt.value == 0, f"VJP fault=0x{flt.value:x}"
+        return {
+            "d_pool": d_pool,
+            "d_coarse": d_coarse,
+            "d_cg": np.array([d_pose.cg.x, d_pose.cg.y, d_pose.cg.z], dtype=np.float64),
+            "d_quat": np.array([d_pose.quat.wx.re, d_pose.quat.wx.im, d_pose.quat.yz.re, d_pose.quat.yz.im], dtype=np.float64),
+            "d_demi": float(d_pose.demihullOffset),
+            "d_uInf": float(d_phys.uInf),
+        }
+
+
+# ---------------------------------------------------------------------------
+# Vectorized two-level B-spline SDF helpers, volume gradient, Sobolev & Eikonal
+# ---------------------------------------------------------------------------
+
+def bspline_q_weights(t: np.ndarray):
+    w0 = 0.5 * (0.5 - t) ** 2
+    w1 = 0.75 - t * t
+    w2 = 0.5 * (0.5 + t) ** 2
+    return w0, w1, w2
+
+
+def precompute_fine_sampling_map(brick: dict, pts_flat: np.ndarray, cg: tuple[float, float, float]):
+    fnx, fny, fnz = brick["fine_dims"]
+    fo = np.array(brick["fine_origin"], dtype=np.float64)
+    fs = np.array(brick["fine_spacing"], dtype=np.float64)
+    B = int(brick["block_size"])
+    P_b = B + 2
+    _, bdy, bdz = brick["block_dims"]
+    slots = np.asarray(brick["slots"], dtype=np.int32)
+    sv = float(brick["sym_value"])
+
+    bx = pts_flat[:, 0] - cg[0]
+    by = pts_flat[:, 1] - cg[1]
+    bz = pts_flat[:, 2] - cg[2]
+    by_f = np.where(by < sv, 2.0 * sv - by, by)
+
+    ux = (bx - fo[0]) / fs[0]
+    uy = (by_f - fo[1]) / fs[1]
+    uz = (bz - fo[2]) / fs[2]
+
+    in_fine = (ux >= 0.0) & (ux <= fnx - 1) & (uy >= 0.0) & (uy <= fny - 1) & (uz >= 0.0) & (uz <= fnz - 1)
+    ix = np.clip(np.floor(ux + 0.5).astype(np.int32), 0, fnx - 1)
+    iy = np.clip(np.floor(uy + 0.5).astype(np.int32), 0, fny - 1)
+    iz = np.clip(np.floor(uz + 0.5).astype(np.int32), 0, fnz - 1)
+
+    flat_blk = ((ix // B) * bdy + (iy // B)) * bdz + (iz // B)
+    sl = np.where(in_fine, slots[np.clip(flat_blk, 0, len(slots) - 1)], -1)
+    act_cells = np.nonzero(sl >= 0)[0]
+
+    wx = bspline_q_weights(ux[act_cells] - ix[act_cells])
+    wy = bspline_q_weights(uy[act_cells] - iy[act_cells])
+    wz = bspline_q_weights(uz[act_cells] - iz[act_cells])
+
+    lx = (ix[act_cells] % B) + 1
+    ly = (iy[act_cells] % B) + 1
+    lz = (iz[act_cells] % B) + 1
+    base = sl[act_cells] * (P_b ** 3)
+
+    idxs = np.empty((len(act_cells), 27), dtype=np.int32)
+    wts = np.empty((len(act_cells), 27), dtype=np.float64)
+    k = 0
+    for da in (-1, 0, 1):
+        for db in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                idxs[:, k] = base + ((lx + da) * P_b + (ly + db)) * P_b + (lz + dc)
+                wts[:, k] = wx[da + 1] * wy[db + 1] * wz[dc + 1]
+                k += 1
+
+    return {"act_cells": act_cells, "idxs": idxs, "wts": wts, "n_cells": len(pts_flat)}
+
+
+def eval_vol_and_grad_from_pool(pool: np.ndarray, fmap: dict, fm_flat: np.ndarray, dx: float, eps_sdf: float):
+    phi_act = np.sum(pool[fmap["idxs"]] * fmap["wts"], axis=1)
+    t = np.clip((eps_sdf - phi_act) / (2.0 * eps_sdf), 0.0, 1.0)
+    chi_act = t * t * (3.0 - 2.0 * t)
+    dchi_dphi = -3.0 * t * (1.0 - t) / eps_sdf
+    w_cell = (dx ** 3) * fm_flat[fmap["act_cells"]]
+    vol = float(np.sum(w_cell * chi_act))
+    g_pool = np.zeros_like(pool)
+    np.add.at(g_pool, fmap["idxs"], (w_cell * dchi_dphi)[:, None] * fmap["wts"])
+    return vol, g_pool, phi_act
+
+
+def unpack_dense_fine_grid(pool: np.ndarray, brick: dict) -> np.ndarray:
+    fnx, fny, fnz = brick["fine_dims"]
+    B = int(brick["block_size"])
+    P_b = B + 2
+    bdx, bdy, bdz = brick["block_dims"]
+    slots = brick["slots"]
+    dense = np.zeros((fnx + 2, fny + 2, fnz + 2), dtype=np.float64)
+    counts = np.zeros_like(dense)
+    for bx in range(bdx):
+        for by in range(bdy):
+            for bz in range(bdz):
+                sl = int(slots[(bx * bdy + by) * bdz + bz])
+                if sl < 0:
+                    continue
+                blk = pool[sl * (P_b ** 3) : (sl + 1) * (P_b ** 3)].reshape(P_b, P_b, P_b)
+                x0, y0, z0 = bx * B, by * B, bz * B
+                x1, y1, z1 = min(x0 + P_b, fnx + 2), min(y0 + P_b, fny + 2), min(z0 + P_b, fnz + 2)
+                dense[x0:x1, y0:y1, z0:z1] += blk[: x1 - x0, : y1 - y0, : z1 - z0]
+                counts[x0:x1, y0:y1, z0:z1] += 1.0
+    return np.where(counts > 0.0, dense / np.maximum(counts, 1.0), 10.0)
+
+
+def pack_dense_fine_grid(dense: np.ndarray, brick: dict) -> np.ndarray:
+    fnx, fny, fnz = brick["fine_dims"]
+    B = int(brick["block_size"])
+    P_b = B + 2
+    bdx, bdy, bdz = brick["block_dims"]
+    slots = brick["slots"]
+    n_act = int(np.sum(slots >= 0))
+    pool = np.zeros(n_act * (P_b ** 3), dtype=np.float64)
+    for bx in range(bdx):
+        for by in range(bdy):
+            for bz in range(bdz):
+                sl = int(slots[(bx * bdy + by) * bdz + bz])
+                if sl < 0:
+                    continue
+                blk = np.zeros((P_b, P_b, P_b), dtype=np.float64)
+                x0, y0, z0 = bx * B, by * B, bz * B
+                for lx in range(P_b):
+                    gx = min(max(x0 + lx, 0), fnx + 1)
+                    for ly in range(P_b):
+                        gy = min(max(y0 + ly, 0), fny + 1)
+                        for lz in range(P_b):
+                            gz = min(max(z0 + lz, 0), fnz + 1)
+                            blk[lx, ly, lz] = dense[gx, gy, gz]
+                pool[sl * (P_b ** 3) : (sl + 1) * (P_b ** 3)] = blk.reshape(-1)
+    return pool
+
+
+def scatter_grad_to_dense(g_pool: np.ndarray, brick: dict) -> np.ndarray:
+    """Exact transpose of `pack_dense_fine_grid` across overlapping block halos."""
+    fnx, fny, fnz = brick["fine_dims"]
+    B = int(brick["block_size"])
+    P_b = B + 2
+    bdx, bdy, bdz = brick["block_dims"]
+    slots = brick["slots"]
+    g_dense = np.zeros((fnx + 2, fny + 2, fnz + 2), dtype=np.float64)
+    for bx in range(bdx):
+        for by in range(bdy):
+            for bz in range(bdz):
+                sl = int(slots[(bx * bdy + by) * bdz + bz])
+                if sl < 0:
+                    continue
+                blk = g_pool[sl * (P_b ** 3) : (sl + 1) * (P_b ** 3)].reshape(P_b, P_b, P_b)
+                x0, y0, z0 = bx * B, by * B, bz * B
+                for lx in range(P_b):
+                    gx = min(max(x0 + lx, 0), fnx + 1)
+                    for ly in range(P_b):
+                        gy = min(max(y0 + ly, 0), fny + 1)
+                        for lz in range(P_b):
+                            gz = min(max(z0 + lz, 0), fnz + 1)
+                            g_dense[gx, gy, gz] += blk[lx, ly, lz]
+    return g_dense
+
+
+def gaussian_smooth_3d(arr: np.ndarray, sigma: float = 1.35, n_passes: int = 2) -> np.ndarray:
+    r = max(1, int(math.ceil(2.5 * sigma)))
+    ks = np.arange(-r, r + 1, dtype=np.float64)
+    ker = np.exp(-0.5 * (ks / sigma) ** 2)
+    ker /= np.sum(ker)
+    out = arr.copy()
+    for _ in range(n_passes):
+        for ax in range(3):
+            pad_w = [(0, 0), (0, 0), (0, 0)]
+            pad_w[ax] = (r, r)
+            mode = "reflect" if ax == 1 else "edge"
+            padded = np.pad(out, pad_w, mode=mode)
+            res = np.zeros_like(out)
+            n_ax = out.shape[ax]
+            for k_idx, w in enumerate(ker):
+                slc = [slice(None), slice(None), slice(None)]
+                slc[ax] = slice(k_idx, k_idx + n_ax)
+                res += w * padded[tuple(slc)]
+            out = res
+    return out
+
+
+def redistance_sdf_3d(
+    phi0: np.ndarray,
+    spacing: tuple[float, float, float],
+    n_steps: int = 16,
+    cfl: float = 0.4,
+) -> np.ndarray:
+    """Sussman-Smereka-Osher 3D Godunov upwind Eikonal re-distancing (`|grad phi| -> 1`)
+    preserving `phi = 0` so the optimized SDFBrick remains a genuine watertight unit-gradient SDF."""
+    hx, hy, hz = spacing
+    h_min = min(hx, hy, hz)
+    dtau = cfl * h_min
+    s0 = phi0 / np.sqrt(phi0 * phi0 + h_min * h_min)
+    phi = phi0.copy()
+    for _ in range(n_steps):
+        phi[:, 0, :] = phi[:, 2, :]
+        p_xm = np.pad(phi[:-1, :, :], ((1, 0), (0, 0), (0, 0)), mode="edge")
+        p_xp = np.pad(phi[1:, :, :], ((0, 1), (0, 0), (0, 0)), mode="edge")
+        p_ym = np.pad(phi[:, :-1, :], ((0, 0), (1, 0), (0, 0)), mode="edge")
+        p_yp = np.pad(phi[:, 1:, :], ((0, 0), (0, 1), (0, 0)), mode="edge")
+        p_zm = np.pad(phi[:, :, :-1], ((0, 0), (0, 0), (1, 0)), mode="edge")
+        p_zp = np.pad(phi[:, :, 1:], ((0, 0), (0, 0), (0, 1)), mode="edge")
+
+        dxm, dxp = (phi - p_xm) / hx, (p_xp - phi) / hx
+        dym, dyp = (phi - p_ym) / hy, (p_yp - phi) / hy
+        dzm, dzp = (phi - p_zm) / hz, (p_zp - phi) / hz
+
+        gx_pos = np.maximum(np.maximum(dxm, 0.0) ** 2, np.minimum(dxp, 0.0) ** 2)
+        gy_pos = np.maximum(np.maximum(dym, 0.0) ** 2, np.minimum(dyp, 0.0) ** 2)
+        gz_pos = np.maximum(np.maximum(dzm, 0.0) ** 2, np.minimum(dzp, 0.0) ** 2)
+        gx_neg = np.maximum(np.minimum(dxm, 0.0) ** 2, np.maximum(dxp, 0.0) ** 2)
+        gy_neg = np.maximum(np.minimum(dym, 0.0) ** 2, np.maximum(dyp, 0.0) ** 2)
+        gz_neg = np.maximum(np.minimum(dzm, 0.0) ** 2, np.maximum(dzp, 0.0) ** 2)
+
+        g_sq = np.where(s0 >= 0.0, gx_pos + gy_pos + gz_pos, gx_neg + gy_neg + gz_neg)
+        phi = phi - dtau * s0 * (np.sqrt(g_sq) - 1.0)
+    phi[:, 0, :] = phi[:, 2, :]
+    return phi
+
+
+def project_constant_volume(
+    dense_base: np.ndarray,
+    direction: np.ndarray,
+    step: float,
+    box_mask: np.ndarray,
+    brick: dict,
+    fmap: dict,
+    fm_flat: np.ndarray,
+    dx: float,
+    eps_sdf: float,
+    v_target: float,
+):
+    trial0 = redistance_sdf_3d(dense_base + step * box_mask * direction, brick["fine_spacing"], n_steps=16)
+    outer_floor = np.where(box_mask < 0.01, np.maximum(trial0, 0.25), trial0)
+    lo, hi = -0.5, 0.5
+    for _ in range(42):
+        mid = 0.5 * (lo + hi)
+        cand = np.where(box_mask < 0.01, np.maximum(outer_floor + mid, 0.20), outer_floor + mid)
+        cand[:, 0, :] = cand[:, 2, :]
+        v_mid, _, _ = eval_vol_and_grad_from_pool(pack_dense_fine_grid(cand, brick), fmap, fm_flat, dx, eps_sdf)
+        if v_mid > v_target:
+            lo = mid
+        else:
+            hi = mid
+    c_vol = 0.5 * (lo + hi)
+    dense_new = np.where(box_mask < 0.01, np.maximum(outer_floor + c_vol, 0.20), outer_floor + c_vol)
+    dense_new[:, 0, :] = dense_new[:, 2, :]
+    pool_new = pack_dense_fine_grid(dense_new, brick)
+    v_new, _, _ = eval_vol_and_grad_from_pool(pool_new, fmap, fm_flat, dx, eps_sdf)
+    return dense_new, pool_new, v_new
+
+
+# ---------------------------------------------------------------------------
+# Pure-Python PNG writer & crisp 5x7 bitmap text / drawing primitives
+# ---------------------------------------------------------------------------
+
+def write_png_rgb(path: str, img: np.ndarray) -> None:
+    h, w, _ = img.shape
+    raw = b"".join(b"\x00" + img[y].tobytes() for y in range(h))
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b"")
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(png)
+
+
+_FONT_5X7 = {
+    "0": ["01110", "10001", "10011", "10101", "11001", "10001", "01110"],
+    "1": ["00100", "01100", "00100", "00100", "00100", "00100", "01110"],
+    "2": ["01110", "10001", "00001", "00010", "00100", "01000", "11111"],
+    "3": ["11110", "00001", "00001", "01110", "00001", "00001", "11110"],
+    "4": ["00010", "00110", "01010", "10010", "11111", "00010", "00010"],
+    "5": ["11111", "10000", "11110", "00001", "00001", "10001", "01110"],
+    "6": ["00110", "01000", "10000", "11110", "10001", "10001", "01110"],
+    "7": ["11111", "00001", "00010", "00100", "01000", "01000", "01000"],
+    "8": ["01110", "10001", "10001", "01110", "10001", "10001", "01110"],
+    "9": ["01110", "10001", "10001", "01111", "00001", "00010", "01100"],
+    "A": ["01110", "10001", "10001", "11111", "10001", "10001", "10001"],
+    "B": ["11110", "10001", "10001", "11110", "10001", "10001", "11110"],
+    "C": ["01110", "10001", "10000", "10000", "10000", "10001", "01110"],
+    "D": ["11100", "10010", "10001", "10001", "10001", "10010", "11100"],
+    "E": ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
+    "F": ["11111", "10000", "10000", "11110", "10000", "10000", "10000"],
+    "G": ["01110", "10001", "10000", "10111", "10001", "10001", "01111"],
+    "H": ["10001", "10001", "10001", "11111", "10001", "10001", "10001"],
+    "I": ["01110", "00100", "00100", "00100", "00100", "00100", "01110"],
+    "J": ["00111", "00010", "00010", "00010", "00010", "10010", "01100"],
+    "K": ["10001", "10010", "10100", "11000", "10100", "10010", "10001"],
+    "L": ["10000", "10000", "10000", "10000", "10000", "10000", "11111"],
+    "M": ["10001", "11011", "10101", "10101", "10001", "10001", "10001"],
+    "N": ["10001", "11001", "10101", "10011", "10001", "10001", "10001"],
+    "O": ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
+    "P": ["11110", "10001", "10001", "11110", "10000", "10000", "10000"],
+    "Q": ["01110", "10001", "10001", "10001", "10101", "10010", "01101"],
+    "R": ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
+    "S": ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
+    "T": ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
+    "U": ["10001", "10001", "10001", "10001", "10001", "10001", "01110"],
+    "V": ["10001", "10001", "10001", "10001", "10001", "01010", "00100"],
+    "W": ["10001", "10001", "10001", "10101", "10101", "11011", "10001"],
+    "X": ["10001", "10001", "01010", "00100", "01010", "10001", "10001"],
+    "Y": ["10001", "10001", "01010", "00100", "00100", "00100", "00100"],
+    "Z": ["11111", "00001", "00010", "00100", "01000", "10000", "11111"],
+    "a": ["00000", "00000", "01110", "00001", "01111", "10001", "01111"],
+    "b": ["10000", "10000", "11110", "10001", "10001", "10001", "11110"],
+    "c": ["00000", "00000", "01110", "10000", "10000", "10001", "01110"],
+    "d": ["00001", "00001", "01111", "10001", "10001", "10001", "01111"],
+    "e": ["00000", "00000", "01110", "10001", "11111", "10000", "01110"],
+    "f": ["00110", "01001", "01000", "11100", "01000", "01000", "01000"],
+    "g": ["00000", "01111", "10001", "10001", "01111", "00001", "01110"],
+    "h": ["10000", "10000", "11110", "10001", "10001", "10001", "10001"],
+    "i": ["00100", "00000", "01100", "00100", "00100", "00100", "01110"],
+    "j": ["00010", "00000", "00110", "00010", "00010", "10010", "01100"],
+    "k": ["10000", "10000", "10010", "10100", "11000", "10100", "10010"],
+    "l": ["01100", "00100", "00100", "00100", "00100", "00100", "01110"],
+    "m": ["00000", "00000", "11010", "10101", "10101", "10001", "10001"],
+    "n": ["00000", "00000", "11110", "10001", "10001", "10001", "10001"],
+    "o": ["00000", "00000", "01110", "10001", "10001", "10001", "01110"],
+    "p": ["00000", "11110", "10001", "10001", "11110", "10000", "10000"],
+    "r": ["00000", "00000", "10110", "11001", "10000", "10000", "10000"],
+    "s": ["00000", "00000", "01111", "10000", "01110", "00001", "11110"],
+    "t": ["01000", "01000", "11100", "01000", "01000", "01001", "00110"],
+    "u": ["00000", "00000", "10001", "10001", "10001", "10011", "01101"],
+    "v": ["00000", "00000", "10001", "10001", "10001", "01010", "00100"],
+    "w": ["00000", "00000", "10001", "10001", "10101", "10101", "01010"],
+    "x": ["00000", "00000", "10001", "01010", "00100", "01010", "10001"],
+    "y": ["00000", "10001", "10001", "01111", "00001", "00010", "01100"],
+    "z": ["00000", "00000", "11111", "00010", "00100", "01000", "11111"],
+    "-": ["00000", "00000", "00000", "11111", "00000", "00000", "00000"],
+    "+": ["00000", "00100", "00100", "11111", "00100", "00100", "00000"],
+    ".": ["00000", "00000", "00000", "00000", "00000", "01100", "01100"],
+    ",": ["00000", "00000", "00000", "00000", "00100", "00100", "01000"],
+    ":": ["00000", "01100", "01100", "00000", "01100", "01100", "00000"],
+    "=": ["00000", "00000", "11111", "00000", "11111", "00000", "00000"],
+    "(": ["00010", "00100", "01000", "01000", "01000", "00100", "00010"],
+    ")": ["01000", "00100", "00010", "00010", "00010", "00100", "01000"],
+    "[": ["01110", "01000", "01000", "01000", "01000", "01000", "01110"],
+    "]": ["01110", "00010", "00010", "00010", "00010", "00010", "01110"],
+    "/": ["00001", "00010", "00010", "00100", "01000", "01000", "10000"],
+    "%": ["11001", "11010", "00010", "00100", "01000", "01011", "10011"],
+    ">": ["10000", "01000", "00100", "00010", "00100", "01000", "10000"],
+    "@": ["01110", "10001", "10111", "10101", "10110", "10000", "01110"],
+    "&": ["01100", "10010", "10100", "01000", "10101", "10010", "01101"],
+    "_": ["00000", "00000", "00000", "00000", "00000", "00000", "11111"],
+    " ": ["00000", "00000", "00000", "00000", "00000", "00000", "00000"],
+}
+
+
+def draw_text(img: np.ndarray, x: int, y: int, text: str, color=(25, 30, 40), scale: int = 2):
+    h, w, _ = img.shape
+    cx = x
+    for ch in text:
+        glyph = _FONT_5X7.get(ch, _FONT_5X7[" "])
+        for gy, row in enumerate(glyph):
+            for gx, bit in enumerate(row):
+                if bit == "1":
+                    y0, x0 = y + gy * scale, cx + gx * scale
+                    if 0 <= y0 < h and 0 <= x0 < w:
+                        img[y0 : min(y0 + scale, h), x0 : min(x0 + scale, w)] = color
+        cx += 6 * scale
+
+
+def draw_line(img: np.ndarray, x0: float, y0: float, x1: float, y1: float, color, thickness: int = 2):
+    h, w, _ = img.shape
+    n = max(2, int(math.hypot(x1 - x0, y1 - y0) * 1.5))
+    xs = np.linspace(x0, x1, n)
+    ys = np.linspace(y0, y1, n)
+    r = thickness // 2
+    for dx in range(-r, r + 1):
+        for dy in range(-r, r + 1):
+            xi = np.clip(np.round(xs + dx).astype(np.int32), 0, w - 1)
+            yi = np.clip(np.round(ys + dy).astype(np.int32), 0, h - 1)
+            img[yi, xi] = color
+
+
+def draw_circle(img: np.ndarray, cx: float, cy: float, radius: int, fill_color, border_color=None):
+    h, w, _ = img.shape
+    y0, y1 = max(0, int(cy) - radius - 2), min(h, int(cy) + radius + 3)
+    x0, x1 = max(0, int(cx) - radius - 2), min(w, int(cx) + radius + 3)
+    yy, xx = np.mgrid[y0:y1, x0:x1]
+    d = np.hypot(xx - cx, yy - cy)
+    img[y0:y1, x0:x1][d <= radius] = fill_color
+    if border_color is not None:
+        img[y0:y1, x0:x1][(d > radius - 1.5) & (d <= radius + 0.6)] = border_color
+
+
+def _eval_dense_bspline_slice(dense: np.ndarray, brick: dict, XX: np.ndarray, YY: np.ndarray, ZZ: np.ndarray) -> np.ndarray:
+    fnx, fny, fnz = brick["fine_dims"]
+    fo = brick["fine_origin"]
+    fs = brick["fine_spacing"]
+    ux = (XX - fo[0]) / fs[0]
+    uy = (np.abs(YY) - fo[1]) / fs[1]
+    uz = (ZZ - fo[2]) / fs[2]
+    ix = np.clip(np.floor(ux + 0.5).astype(np.int32), 0, fnx - 1)
+    iy = np.clip(np.floor(uy + 0.5).astype(np.int32), 0, fny - 1)
+    iz = np.clip(np.floor(uz + 0.5).astype(np.int32), 0, fnz - 1)
+    wx = bspline_q_weights(ux - ix)
+    wy = bspline_q_weights(uy - iy)
+    wz = bspline_q_weights(uz - iz)
+    out = np.zeros_like(XX, dtype=np.float64)
+    for da in (-1, 0, 1):
+        for db in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                out += wx[da + 1] * wy[db + 1] * wz[dc + 1] * dense[ix + 1 + da, iy + 1 + db, iz + 1 + dc]
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Demo 1: Constant-Volume 3D Free-Form SDFBrick Shape Optimization
+# ---------------------------------------------------------------------------
+
+def run_shape_optimization(engine: SeakeepingFsiEngine, n_iters: int = 14) -> dict:
+    print("\n" + "=" * 78)
+    print("DEMO 1: Constant-Displacement 3D Free-Form SDFBrick Shape Optimization")
+    print("        (Bluff 3D Sphere -> Streamlined Low-Drag Hull via @grad VJP)")
+    print("=" * 78)
+
+    nx, ny, nz = 24, 12, 12
+    dx = 0.15
+    xs = (np.arange(nx) + 0.5) * dx
+    ys = (np.arange(ny) + 0.5 - 0.5 * ny) * dx
+    zs = (np.arange(nz) + 0.5 - 0.5 * nz) * dx
+    X, Y, Z = np.meshgrid(xs, ys, zs, indexing="ij")
+    pts = np.stack([X, Y, Z], axis=-1).astype(np.float64)
+    pts_flat = pts.reshape(-1, 3)
+
+    bc = np.zeros((nx, ny, nz), dtype=np.float64)
+    bc[0, :, :] = 1.0
+    bc[-1, :, :] = -1.0
+    fm_flat = (bc > -1.125).astype(np.float64).reshape(-1)
+
+    R0 = 0.28
+    cg = (9.0 * dx, 0.0, 0.0)
+    pivot = (0.0, 0.0, 0.0)
+    quat = (1.0, 0.0, 0.0, 0.0)
+    demi_off = 0.0
+    eps_sdf = 1.0 * dx
+
+    sphere_fn = lambda x, y, z: math.sqrt(x * x + y * y + z * z) - R0
+    fnx, fny, fnz = 16, 8, 12
+    f_ox, f_oy, f_oz = -0.82, 0.0, -0.56
+    f_hx, f_hy, f_hz = 1.80 / (fnx - 1), 0.56 / (fny - 1), 1.12 / (fnz - 1)
+    brick = build_two_level_brick_py(
+        exact_fn=sphere_fn,
+        fine_dims=(fnx, fny, fnz),
+        fine_origin=(f_ox, f_oy, f_oz),
+        fine_spacing=(f_hx, f_hy, f_hz),
+        coarse_dims=(9, 6, 9),
+        coarse_origin=(-1.6, 0.0, -1.2),
+        coarse_spacing=(3.2 / 8.0, 1.2 / 5.0, 2.4 / 8.0),
+        block_size=2,
+        band=1.2,
+        sym_axis=1,
+        sym_value=0.0,
+    )
+    print(f"  Grid: {nx}x{ny}x{nz} (dx={dx}m) | Fine SDFBrick: {brick['fine_dims']} "
+          f"(active blocks={int(np.sum(brick['slots']>=0))}/{len(brick['slots'])}, pool={len(brick['pool_f64'])})")
+
+    GX, GY, GZ = np.meshgrid(np.arange(fnx + 2), np.arange(fny + 2), np.arange(fnz + 2), indexing="ij")
+    mx = np.clip(np.minimum(GX - 1.0, fnx - GX) / 2.0, 0.0, 1.0)
+    my = np.clip((fny - GY) / 2.0, 0.0, 1.0)
+    mz = np.clip(np.minimum(GZ - 1.0, fnz - GZ) / 2.0, 0.0, 1.0)
+    box_mask = (mx * my * mz) ** 2
+
+    U = 1.5
+    dt = 0.025
+    steps = 35
+    phys = dict(
+        rhoWater=1000.0, rhoAir=1.2, nu=5e-4, nuAlpha=1e-4,
+        gammaBrink=500.0, uInf=U, gravZ=0.0, pcgMaxIt=140,
+    )
+    alpha0 = np.ones((nx, ny, nz), dtype=np.float64)
+    vel0 = np.zeros((nx, ny, nz, 3), dtype=np.float64)
+    vel0[..., 0] = U
+    p0 = np.zeros((nx, ny, nz), dtype=np.float64)
+
+    fmap = precompute_fine_sampling_map(brick, pts_flat, cg)
+    dense = unpack_dense_fine_grid(brick["pool_f64"], brick)
+    dense[:, 0, :] = dense[:, 2, :]
+    pool = pack_dense_fine_grid(dense, brick)
+    coarse = brick["coarse_f64"].copy()
+    v0, _, _ = eval_vol_and_grad_from_pool(pool, fmap, fm_flat, dx, eps_sdf)
+    print(f"  Initial sphere volume V_0 = {v0:.6f} m^3 (analytic 4/3 pi R^3 = {4/3*math.pi*R0**3:.6f} m^3)")
+
+    # Live VJP vs Central-FD gradient check on iteration 0
+    t0 = time.perf_counter()
+    fx0 = engine.eval_primal(pts, bc, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+                             pool, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
+    tp = (time.perf_counter() - t0) * 1000.0
+    t1 = time.perf_counter()
+    vjp0 = engine.eval_vjp(pts, bc, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+                           pool, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
+    tv = (time.perf_counter() - t1) * 1000.0
+    g_dense0 = scatter_grad_to_dense(vjp0["d_pool"], brick)
+
+    flat_order = np.argsort(np.abs(g_dense0).reshape(-1))[::-1]
+    print(f"  Timing: primal = {tp:.0f} ms, full @grad VJP = {tv:.0f} ms (overhead = {tv/tp:.2f}x)")
+    print("  VJP vs Central-FD check on top-3 active 3D SDFBrick coefficients:")
+    eps_fd = 1e-6
+    for rank in range(3):
+        idx_3d = tuple(int(c) for c in np.unravel_index(flat_order[rank * 5], g_dense0.shape))
+        dp_plus = dense.copy(); dp_plus[idx_3d] += eps_fd
+        dp_minus = dense.copy(); dp_minus[idx_3d] -= eps_fd
+        fp = engine.eval_primal(pts, bc, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+                                pack_dense_fine_grid(dp_plus, brick), brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
+        fm_v = engine.eval_primal(pts, bc, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+                                  pack_dense_fine_grid(dp_minus, brick), brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
+        fd = (fp - fm_v) / (2.0 * eps_fd)
+        ad = float(g_dense0[idx_3d])
+        rel = abs(ad - fd) / max(abs(fd), 1e-12)
+        print(f"    coeff {idx_3d}: VJP = {ad:+12.6f}, FD = {fd:+12.6f}, rel_err = {rel:.2e}")
+        assert rel < 1e-5, f"VJP/FD mismatch: {rel}"
+
+    # Projected Sobolev Gradient Descent + Eikonal Re-Distancing on Exact Constant-Volume Manifold
+    dense_init = dense.copy()
+    history = []
+    step_size = 0.08
+    fx = fx0
+    vjp = vjp0
+    xs_f = f_ox + np.arange(fnx) * f_hx
+    ys_f = f_oy + np.arange(fny) * f_hy
+    zs_f = f_oz + np.arange(fnz) * f_hz
+
+    for it in range(n_iters + 1):
+        vol, g_vol_pool, _ = eval_vol_and_grad_from_pool(pool, fmap, fm_flat, dx, eps_sdf)
+        interior = dense[1 : fnx + 1, 1 : fny + 1, 1 : fnz + 1]
+        phi_min = float(np.min(interior))
+        gx_c = (dense[2:, 1:-1, 1:-1] - dense[:-2, 1:-1, 1:-1]) / (2.0 * f_hx)
+        gy_c = (dense[1:-1, 2:, 1:-1] - dense[1:-1, :-2, 1:-1]) / (2.0 * f_hy)
+        gz_c = (dense[1:-1, 1:-1, 2:] - dense[1:-1, 1:-1, :-2]) / (2.0 * f_hz)
+        gmag = np.sqrt(gx_c * gx_c + gy_c * gy_c + gz_c * gz_c)
+        band_m = np.abs(interior) < 0.18
+        mean_g = float(np.mean(gmag[band_m])) if np.any(band_m) else 1.0
+        in_mask = interior <= 0.0
+        if np.any(in_mask):
+            ixs, iys, izs = np.nonzero(in_mask)
+            L_body = float(xs_f[ixs.max()] - xs_f[ixs.min()])
+            B_body = float(2.0 * ys_f[iys.max()])
+            H_body = float(zs_f[izs.max()] - zs_f[izs.min()])
+        else:
+            L_body = B_body = H_body = 0.0
+
+        history.append(dict(it=it, fx=fx, vol=vol, L=L_body, B=B_body, H=H_body, phi_min=phi_min, mean_g=mean_g))
+        print(
+            f"  iter {it:2d}: F_x = {fx:8.3f} N ({(fx/fx0 - 1)*100:+6.1f}%)  "
+            f"V/V0 = {vol/v0:.8f}  L={L_body:.2f}m B={B_body:.2f}m H={H_body:.2f}m  "
+            f"min_phi={phi_min:+.3f} |grad_phi|={mean_g:.2f}"
+        )
+        if it == n_iters:
+            break
+
+        g_fx_dense = scatter_grad_to_dense(vjp["d_pool"], brick)
+        g_vol_dense = scatter_grad_to_dense(g_vol_pool, brick)
+        g_fx_dense[:, 0, :] = g_fx_dense[:, 2, :]
+        g_vol_dense[:, 0, :] = g_vol_dense[:, 2, :]
+
+        s_fx = gaussian_smooth_3d(g_fx_dense * box_mask, sigma=1.35, n_passes=2) * box_mask
+        s_vol = gaussian_smooth_3d(g_vol_dense * box_mask, sigma=1.35, n_passes=2) * box_mask
+
+        denom_v = float(np.sum(s_vol * g_vol_dense))
+        lam = float(np.sum(s_fx * g_vol_dense)) / max(abs(denom_v), 1e-18)
+        d_raw = -(s_fx - lam * s_vol)
+        d_max = float(np.max(np.abs(d_raw)))
+        if d_max < 1e-12:
+            break
+        d_dir = d_raw / d_max
+
+        accepted = False
+        cur_step = step_size
+        for _ in range(7):
+            dense_try, pool_try, _ = project_constant_volume(
+                dense, d_dir, cur_step, box_mask, brick, fmap, fm_flat, dx, eps_sdf, v0
+            )
+            fx_try = engine.eval_primal(pts, bc, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+                                        pool_try, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
+            if fx_try < fx - 1e-4:
+                dense, pool, fx = dense_try, pool_try, fx_try
+                step_size = min(cur_step * 1.15, 0.12)
+                accepted = True
+                break
+            cur_step *= 0.5
+
+        if not accepted:
+            print("  Line search converged (no further decrease).")
+            break
+
+        vjp = engine.eval_vjp(pts, bc, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+                              pool, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
+
+    reduction = (1.0 - fx / fx0) * 100.0
+    print(f"  => RESULT: Drag reduced from {fx0:.2f} N -> {fx:.2f} N (-{reduction:.1f}%) "
+          f"at exact constant volume V/V0 = {history[-1]['vol']/v0:.8f}!")
+    assert reduction > 25.0, f"Expected substantial drag reduction, got {reduction:.1f}%"
+    assert abs(history[-1]["vol"] / v0 - 1.0) < 1e-7, "Constant-volume constraint violated"
+    return {
+        "history": history,
+        "dense_init": dense_init,
+        "dense_opt": dense,
+        "g_dense0": g_dense0,
+        "brick": brick,
+    }
+
+
+def render_shape_png(shape_res: dict, out_path: str) -> None:
+    brick = shape_res["brick"]
+    W, H_p = 760, 320
+    xs_q = np.linspace(-0.80, 0.96, W)
+    ys_q = np.linspace(0.54, -0.54, H_p)
+    zs_q = np.linspace(0.54, -0.54, H_p)
+
+    XX_xy, YY_xy = np.meshgrid(xs_q, ys_q, indexing="xy")
+    ZZ_xy = np.zeros_like(XX_xy)
+    phi0_xy = _eval_dense_bspline_slice(shape_res["dense_init"], brick, XX_xy, YY_xy, ZZ_xy)
+    phi1_xy = _eval_dense_bspline_slice(shape_res["dense_opt"], brick, XX_xy, YY_xy, ZZ_xy)
+    g0_xy = _eval_dense_bspline_slice(shape_res["g_dense0"], brick, XX_xy, YY_xy, ZZ_xy)
+
+    XX_xz, ZZ_xz = np.meshgrid(xs_q, zs_q, indexing="xy")
+    YY_xz = np.zeros_like(XX_xz)
+    phi0_xz = _eval_dense_bspline_slice(shape_res["dense_init"], brick, XX_xz, YY_xz, ZZ_xz)
+    phi1_xz = _eval_dense_bspline_slice(shape_res["dense_opt"], brick, XX_xz, YY_xz, ZZ_xz)
+
+    fx0 = shape_res["history"][0]["fx"]
+    fx1 = shape_res["history"][-1]["fx"]
+    red = (1.0 - fx1 / fx0) * 100.0
+
+    # Panel 1: Iter 0 adjoint sensitivity
+    vmax = float(np.percentile(np.abs(g0_xy), 99.5)) + 1e-12
+    v = np.clip(g0_xy / vmax, -1.0, 1.0)
+    r = np.where(v >= 0, 255.0, 255.0 * (1.0 + 0.85 * v))
+    g = 255.0 * (1.0 - 0.82 * np.abs(v))
+    b = np.where(v <= 0, 255.0, 255.0 * (1.0 - 0.85 * v))
+    p1 = np.clip(np.stack([r, g, b], axis=-1), 0, 255).astype(np.uint8)
+    p1[np.abs(phi0_xy) < 0.012] = [25, 25, 30]
+    draw_text(p1, 14, 12, "Iter 0 @grad Sensitivity dFx/dphi (Red=Push Out, Blue=Pull In)", (20, 28, 42), scale=2)
+
+    def make_slice_panel(phi0, phi1, title: str):
+        img = np.full((H_p, W, 3), 248, dtype=np.uint8)
+        img[::40, :, :] = 235
+        img[:, ::40, :] = 235
+        img[phi0 <= 0.0] = [215, 218, 224]
+        img[phi1 <= 0.0] = [44, 123, 182]
+        img[np.abs(phi1) < 0.010] = [10, 48, 92]
+        xx_i = np.arange(W)[None, :]
+        yy_i = np.arange(H_p)[:, None]
+        dash = ((xx_i + yy_i) // 6) % 2 == 0
+        img[(np.abs(phi0) < 0.010) & dash] = [90, 90, 100]
+        draw_text(img, 14, 12, title, (18, 30, 50), scale=2)
+        return img
+
+    p2 = make_slice_panel(phi0_xy, phi1_xy, f"Top View (z=0): {fx0:.1f} N -> {fx1:.1f} N (-{red:.1f}%, V/V0=1.0000)")
+    p3 = make_slice_panel(phi0_xz, phi1_xz, "Side View (y=0): Constant-Displacement Eikonal SDF [Flow ->]")
+    sep = np.full((10, W, 3), 40, dtype=np.uint8)
+    full = np.concatenate([p1, sep, p2, sep, p3], axis=0)
+    write_png_rgb(out_path, full)
+    print(f"Saved Demo 1 shape figure -> {out_path} ({full.shape[1]}x{full.shape[0]} px)")
+
+
+# ---------------------------------------------------------------------------
+# Demo 2: Two-Phase 1000:1 Free-Surface Wigley Hull Trim Optimization
+# ---------------------------------------------------------------------------
+
+def run_wigley_trim_optimization(
+    engine: SeakeepingFsiEngine,
+    n_iters: int = 8,
+    sweep_landscape: bool = True,
+) -> dict:
+    print("\n" + "=" * 78)
+    print("DEMO 2: Constant-Displacement Two-Phase 1000:1 Wigley Hull Trim Optimization")
+    print("        (g = 9.81, Open Inlet/Outlet/Atmosphere, via @grad dPose)")
+    print("=" * 78)
+
+    nx, ny, nz = 24, 12, 12
+    dx = 0.25
+    xs = (np.arange(nx) + 0.5) * dx
+    ys = (np.arange(ny) + 0.5 - 0.5 * ny) * dx
+    zs = (np.arange(nz) + 0.5 - 0.5 * nz) * dx
+    X, Y, Z = np.meshgrid(xs, ys, zs, indexing="ij")
+    pts = np.stack([X, Y, Z], axis=-1).astype(np.float64)
+    pts_flat = pts.reshape(-1, 3)
+
+    bc = np.zeros((nx, ny, nz), dtype=np.float64)
+    bc[0, :, :] = 1.0
+    bc[-1, :, :] = -1.0
+    bc[:, :, -1] = -2.0
+    fm = (bc > -1.125).astype(np.float64)
+
+    L, B, T = 2.0, 0.40, 0.40
+    xc = 2.25
+    eps_sdf = 1.0 * dx
+    hull_fn = lambda x, y, z: analytic_wigley_phi_body(x, y, z, L, B, T, 0.15 * L, 0.25 * T)
+    brick = build_two_level_brick_py(
+        exact_fn=hull_fn,
+        fine_dims=(24, 10, 12),
+        fine_origin=(-0.65 * L, 0.0, -1.3 * T),
+        fine_spacing=(1.30 * L / 23.0, 0.80 * B / 9.0, (1.3 * T + 0.3 * L) / 11.0),
+        coarse_dims=(10, 6, 7),
+        coarse_origin=(-1.0 * L, 0.0, -2.0 * T),
+        coarse_spacing=(2.0 * L / 9.0, 1.5 * B / 5.0, (2.0 * T + 0.6 * L) / 6.0),
+        block_size=2,
+        band=0.15 * L,
+        sym_axis=1,
+        sym_value=0.0,
+    )
+
+    U = 1.25
+    dt = 0.02
+    steps = 40
+    grav_z = 9.81
+    phys = dict(
+        rhoWater=1000.0, rhoAir=1.2, nu=1e-3, nuAlpha=1e-3,
+        gammaBrink=400.0, uInf=U, gravZ=grav_z, pcgMaxIt=140,
+    )
+    alpha0 = (Z <= 0.0).astype(np.float64)
+    alpha0[:, :, -1] = 0.0
+    vel0 = np.zeros((nx, ny, nz, 3), dtype=np.float64)
+    vel0[..., 0] = U * (bc != -2.0)
+    p0 = np.zeros((nx, ny, nz), dtype=np.float64)
+    water_mask = (alpha0 * fm).reshape(-1)
+    cell_vol = dx ** 3
+    sub_idx = np.nonzero((water_mask > 0.5) & (np.abs(pts_flat[:, 0] - xc) < 1.5) & (np.abs(pts_flat[:, 1]) < 0.7))[0]
+
+    def submerged_vol(theta_rad: float, z_cg: float) -> float:
+        q = (math.cos(0.5 * theta_rad), 0.0, math.sin(0.5 * theta_rad), 0.0)
+        rot_t = quat_to_rot_transpose(q)
+        v = 0.0
+        cg = (xc, 0.0, z_cg)
+        for idx in sub_idx:
+            phi, _ = sample_two_level_brick_py(brick, cg, (0.0, 0.0, 0.0), rot_t, 0.0, tuple(pts_flat[idx]))
+            v += smoothstep_chi(phi, eps_sdf)
+        return cell_vol * v
+
+    v_target = submerged_vol(0.0, 0.0)
+
+    def solve_equilibrium_heave(theta_rad: float) -> float:
+        lo, hi = -0.35, 0.35
+        for _ in range(32):
+            mid = 0.5 * (lo + hi)
+            if submerged_vol(theta_rad, mid) > v_target:
+                lo = mid
+            else:
+                hi = mid
+        return 0.5 * (lo + hi)
+
+    def eval_primal_trim(theta_rad: float):
+        z_cg = solve_equilibrium_heave(theta_rad)
+        q = (math.cos(0.5 * theta_rad), 0.0, math.sin(0.5 * theta_rad), 0.0)
+        fx = engine.eval_primal(
+            pts, bc, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+            brick["pool_f64"], brick["slots"], brick["coarse_f64"], brick,
+            (xc, 0.0, z_cg), (0.0, 0.0, 0.0), q, 0.0, eps_sdf,
+        )
+        return fx, z_cg
+
+    def eval_fx_and_dtheta(theta_rad: float):
+        fx, z_cg = eval_primal_trim(theta_rad)
+        q = (math.cos(0.5 * theta_rad), 0.0, math.sin(0.5 * theta_rad), 0.0)
+        vjp = engine.eval_vjp(
+            pts, bc, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+            brick["pool_f64"], brick["slots"], brick["coarse_f64"], brick,
+            (xc, 0.0, z_cg), (0.0, 0.0, 0.0), q, 0.0, eps_sdf,
+        )
+        dq = np.array([-0.5 * math.sin(0.5 * theta_rad), 0.0, 0.5 * math.cos(0.5 * theta_rad), 0.0])
+        df_dtheta_fixed_z = float(np.dot(vjp["d_quat"], dq))
+        df_dz = float(vjp["d_cg"][2])
+        eps_t = 1e-4
+        dz_dtheta = (solve_equilibrium_heave(theta_rad + eps_t) - solve_equilibrium_heave(theta_rad - eps_t)) / (2.0 * eps_t)
+        return fx, z_cg, df_dtheta_fixed_z + df_dz * dz_dtheta
+
+    theta = math.radians(-8.0)
+    history = []
+    lr = 0.0025
+
+    for it in range(n_iters + 1):
+        fx, z_cg, g_th = eval_fx_and_dtheta(theta)
+        history.append(dict(it=it, theta_deg=math.degrees(theta), z_cg=z_cg, fx=fx, grad_deg=g_th * math.pi / 180.0))
+        print(
+            f"  iter {it:2d}: trim = {math.degrees(theta):+6.2f} deg  heave = {z_cg:+.4f} m  "
+            f"F_x = {fx:8.3f} N  dFx/d(trim) = {g_th * math.pi / 180.0:+7.3f} N/deg"
+        )
+        if it == n_iters or abs(g_th * math.pi / 180.0) < 0.15:
+            break
+        step_th = -float(np.clip(lr * g_th, -math.radians(3.5), math.radians(3.5)))
+        for _ in range(5):
+            th_try = float(np.clip(theta + step_th, math.radians(-12.0), math.radians(12.0)))
+            fx_try, _ = eval_primal_trim(th_try)
+            if fx_try < fx:
+                theta = th_try
+                break
+            step_th *= 0.5
+        else:
+            break
+
+    red = (1.0 - history[-1]["fx"] / history[0]["fx"]) * 100.0
+    print(f"  => RESULT: Trim optimized {history[0]['theta_deg']:+.2f} deg -> {history[-1]['theta_deg']:+.2f} deg, "
+          f"F_x: {history[0]['fx']:.2f} N -> {history[-1]['fx']:.2f} N (-{red:.1f}%) at constant displacement!")
+    assert red > 15.0, f"Expected substantial trim drag reduction, got {red:.1f}%"
+
+    sweep_degs = None
+    sweep_fxs = None
+    if sweep_landscape:
+        print("  Sweeping 33-point constant-displacement F_x(trim) landscape for visualization...")
+        sweep_degs = np.linspace(-10.0, 6.0, 33)
+        sweep_fxs = np.array([eval_primal_trim(math.radians(float(td)))[0] for td in sweep_degs])
+
+    return {
+        "history": history,
+        "hull_fn": hull_fn,
+        "sweep_degs": sweep_degs,
+        "sweep_fxs": sweep_fxs,
+    }
+
+
+def render_trim_png(trim_res: dict, out_path: str) -> None:
+    history = trim_res["history"]
+    hull_fn = trim_res["hull_fn"]
+    h0, h1 = history[0], history[-1]
+    red = (1.0 - h1["fx"] / h0["fx"]) * 100.0
+
+    # Panel 1: Side-view y = 0 Wigley hull at calm waterline z = 0
+    W, H1 = 920, 410
+    p1 = np.full((H1, W, 3), 245, dtype=np.uint8)
+    x_min, x_max = -1.65, 1.65
+    z_min, z_max = -0.68, 0.92
+    XX, ZZ = np.meshgrid(np.linspace(x_min, x_max, W), np.linspace(z_max, z_min, H1), indexing="xy")
+    p1[ZZ > 0.0] = [244, 248, 253]
+    p1[ZZ <= 0.0] = [208, 232, 248]
+
+    for gx in np.arange(-1.2, 1.3, 0.4):
+        ix = int(round((gx - x_min) / (x_max - x_min) * (W - 1)))
+        p1[:, ix] = np.clip(p1[:, ix].astype(np.int32) - 10, 0, 255).astype(np.uint8)
+    for gz in np.arange(-0.6, 0.85, 0.2):
+        iz = int(round((z_max - gz) / (z_max - z_min) * (H1 - 1)))
+        p1[iz, :] = np.clip(p1[iz, :].astype(np.int32) - 10, 0, 255).astype(np.uint8)
+
+    def eval_hull_xz(theta_deg: float, z_cg: float) -> np.ndarray:
+        th = math.radians(theta_deg)
+        c, s = math.cos(th), math.sin(th)
+        bx = c * XX - s * (ZZ - z_cg)
+        bz = s * XX + c * (ZZ - z_cg)
+        out = np.empty_like(XX)
+        for j in range(H1):
+            for i in range(W):
+                out[j, i] = hull_fn(float(bx[j, i]), 0.0, float(bz[j, i]))
+        return out
+
+    phi_i = eval_hull_xz(h0["theta_deg"], h0["z_cg"])
+    phi_o = eval_hull_xz(h1["theta_deg"], h1["z_cg"])
+
+    mi = phi_i <= 0.0
+    p1[mi] = (0.55 * p1[mi] + 0.45 * np.array([175, 178, 185])).astype(np.uint8)
+    mo = phi_o <= 0.0
+    p1[mo & (ZZ > 0.0)] = [78, 146, 201]
+    p1[mo & (ZZ <= 0.0)] = [34, 102, 162]
+    p1[np.abs(phi_o) < 0.009] = [12, 46, 86]
+
+    yy_i, xx_i = np.mgrid[0:H1, 0:W]
+    dash = ((xx_i + yy_i) // 7) % 2 == 0
+    p1[(np.abs(phi_i) < 0.009) & dash] = [95, 95, 105]
+
+    iz0 = int(round((z_max - 0.0) / (z_max - z_min) * (H1 - 1)))
+    p1[iz0 - 1 : iz0 + 2, :] = [20, 115, 185]
+
+    draw_text(p1, 18, 12, "DEMO 2: Two-Phase 1000:1 Wigley Hull Trim Optimization (g=9.81, U=1.25 m/s)", (18, 30, 50), scale=2)
+    draw_text(p1, 18, 34, "Side Profile (y = 0) at Constant Submerged Volume V = V0  [Flow ->]", (65, 80, 100), scale=2)
+    p1[58:108, 18:680] = [252, 253, 255]
+    p1[58:60, 18:680] = [190, 200, 215]; p1[106:108, 18:680] = [190, 200, 215]
+    p1[58:108, 18:20] = [190, 200, 215]; p1[58:108, 678:680] = [190, 200, 215]
+    draw_line(p1, 28, 72, 56, 72, (95, 95, 105), 3)
+    draw_text(p1, 66, 65, f"Iter 0: trim = {h0['theta_deg']:+.2f} deg   Fx = {h0['fx']:.1f} N", (70, 75, 85), scale=2)
+    draw_line(p1, 28, 93, 56, 93, (12, 46, 86), 4)
+    draw_text(p1, 66, 86, f"Iter {h1['it']}: trim = {h1['theta_deg']:+.2f} deg   Fx = {h1['fx']:.1f} N (-{red:.1f}%)", (12, 46, 86), scale=2)
+    draw_text(p1, W - 205, iz0 - 20, "Waterline z = 0", (20, 100, 165), scale=2)
+
+    # Panel 2: Constant-displacement drag landscape + @grad path
+    H2 = 380
+    p2 = np.full((H2, W, 3), 252, dtype=np.uint8)
+    m_l, m_r, m_t, m_b = 88, 36, 54, 58
+    pw, ph = W - m_l - m_r, H2 - m_t - m_b
+    th_min, th_max = -10.5, 6.5
+    fx_min, fx_max = 580.0, 960.0
+
+    def to_px(td: float, fv: float):
+        return m_l + (td - th_min) / (th_max - th_min) * pw, m_t + (fx_max - fv) / (fx_max - fx_min) * ph
+
+    p2[m_t : m_t + ph, m_l : m_l + pw] = [248, 250, 253]
+    for td in range(-10, 7, 2):
+        px, _ = to_px(td, fx_min)
+        draw_line(p2, px, m_t, px, m_t + ph, (226, 232, 240), 1)
+        draw_text(p2, int(px) - 14, m_t + ph + 10, f"{td:+d}", (50, 60, 75), scale=2)
+    for fv in range(600, 951, 50):
+        _, py = to_px(th_min, fv)
+        draw_line(p2, m_l, py, m_l + pw, py, (226, 232, 240), 1)
+        draw_text(p2, 20, int(py) - 6, f"{fv:3d} N", (50, 60, 75), scale=2)
+
+    draw_line(p2, m_l, m_t, m_l, m_t + ph, (60, 70, 85), 2)
+    draw_line(p2, m_l, m_t + ph, m_l + pw, m_t + ph, (60, 70, 85), 2)
+    draw_line(p2, m_l, m_t, m_l + pw, m_t, (200, 210, 222), 1)
+    draw_line(p2, m_l + pw, m_t, m_l + pw, m_t + ph, (200, 210, 222), 1)
+
+    if trim_res["sweep_degs"] is not None:
+        s_d, s_f = trim_res["sweep_degs"], trim_res["sweep_fxs"]
+        for k in range(len(s_d) - 1):
+            x0, y0 = to_px(float(s_d[k]), float(s_f[k]))
+            x1, y1 = to_px(float(s_d[k + 1]), float(s_f[k + 1]))
+            draw_line(p2, x0, y0, x1, y1, (38, 108, 168), 3)
+
+    for k in range(len(history) - 1):
+        x0, y0 = to_px(history[k]["theta_deg"], history[k]["fx"])
+        x1, y1 = to_px(history[k + 1]["theta_deg"], history[k + 1]["fx"])
+        draw_line(p2, x0, y0, x1, y1, (222, 92, 28), 3)
+
+    last_it = h1["it"]
+    for h in history:
+        px, py = to_px(h["theta_deg"], h["fx"])
+        if h["it"] == 0:
+            draw_circle(p2, px, py, 7, (222, 92, 28), (120, 35, 10))
+            draw_text(p2, int(px) + 12, int(py) - 16, f"Iter 0 ({h['theta_deg']:+.1f} deg, {h['fx']:.0f} N)", (180, 62, 16), scale=2)
+        elif h["it"] == 1:
+            draw_circle(p2, px, py, 5, (235, 130, 50), (140, 50, 15))
+            draw_text(p2, int(px) + 12, int(py) - 8, f"Iter 1 ({h['theta_deg']:+.1f} deg)", (180, 75, 22), scale=2)
+        elif h["it"] == last_it:
+            draw_circle(p2, px, py, 8, (30, 155, 85), (12, 80, 42))
+            draw_text(p2, int(px) - 25, int(py) - 48, f"Iter {last_it} Optimum ({h['theta_deg']:+.2f} deg, {h['fx']:.1f} N)", (18, 110, 55), scale=2)
+        else:
+            draw_circle(p2, px, py, 4, (235, 140, 55), (140, 55, 15))
+
+    draw_text(p2, m_l, 16, "Constant-Displacement Drag Landscape Fx(trim) & @grad Adjoint Path", (18, 30, 50), scale=2)
+    draw_text(p2, m_l + pw // 2 - 120, H2 - 24, "Running Trim Angle (deg)", (40, 50, 65), scale=2)
+
+    sep = np.full((10, W, 3), 38, dtype=np.uint8)
+    full = np.concatenate([p1, sep, p2], axis=0)
+    write_png_rgb(out_path, full)
+    print(f"Saved Demo 2 trim figure  -> {out_path} ({full.shape[1]}x{full.shape[0]} px)")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        description="End-to-end differentiable 3D hull shape & pose optimization via @grad sk_evolve_two_level_fsi_f64.vjp."
+    )
+    ap.add_argument("--demo", default="all", choices=["all", "shape", "trim"], help="Which demo(s) to run (default: all)")
+    ap.add_argument("--shape-iters", type=int, default=14, help="Max iterations for Demo 1 free-form SDFBrick shape opt")
+    ap.add_argument("--trim-iters", type=int, default=8, help="Max iterations for Demo 2 two-phase Wigley trim opt")
+    ap.add_argument("--skip-landscape", action="store_true", help="Skip 33-point F_x(trim) sweep in Demo 2 plot")
+    ap.add_argument(
+        "--cache-dir",
+        default=os.path.join(tempfile.gettempdir(), "laminate_sk_fsi_opt_cache"),
+        help="Directory to cache compiled primal & VJP C99 shared libraries",
+    )
+    ap.add_argument(
+        "--out-dir",
+        default=os.path.join(tempfile.gettempdir(), "laminate_sk_fsi_opt_out"),
+        help="Directory for output PNG figures",
+    )
+    args = ap.parse_args()
+
+    try:
+        lam_bin = find_lam_bin(ROOT)
+    except RuntimeError:
+        lam_bin = None
+    engine = SeakeepingFsiEngine(lam_bin, args.cache_dir)
+
+    if args.demo in ("all", "shape"):
+        shape_res = run_shape_optimization(engine, n_iters=args.shape_iters)
+        render_shape_png(shape_res, os.path.join(args.out_dir, "hull_shape_opt.png"))
+
+    if args.demo in ("all", "trim"):
+        trim_res = run_wigley_trim_optimization(
+            engine, n_iters=args.trim_iters, sweep_landscape=(not args.skip_landscape)
+        )
+        render_trim_png(trim_res, os.path.join(args.out_dir, "wigley_trim_opt.png"))
+
+    print("\nALL DIFFERENTIABLE FSI HULL/POSE OPTIMIZATION DEMOS PASSED.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
