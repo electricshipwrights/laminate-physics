@@ -118,3 +118,48 @@ kernel def if6_two_phase_forces[N](
     (a._1 + b._1, (a._2._1 + b._2._1, a._2._2 + b._2._2))
   }
 }
+
+def ifEastOpPhiBuf[N](
+  grid:  Buf[IfCell, N],
+  dims:  (I32, I32, I32),
+  delta: (I32, I32, I32),
+  ax:    I32,
+  cfg:   IfCfg,
+): Buf[Complex[F32], N] = {
+  val cR = grid.view.shift3d(dims, delta, Halo.Periodic)
+  grid.view.zip(cR).map { (cl, cr) => ifEastOpenAndPhi(cl, cr, ax, cfg) }.toBuf
+}
+
+// Consistent coupled VOF 2-subcycle advance + matched velocity correction from post-Poisson
+// state `(alpha^n, u*, p_rgh^n)`: computes the solenoidal projected face Courant flux ONCE
+// from `(alpha^n, u*, p_rgh^n)`, runs 2 Zalesak-MULES + 3D CICSAM subcycles on `alpha` with
+// that frozen flux, corrects velocity `u* -> u^{n+1}` with the same `alpha^n` used by `if3`/`if4`,
+// and updates `p_rgh` continuously across the density change to preserve exact `z_ref` invariance.
+kernel def if5_vof_vel_step[N](
+  grid: Buf[IfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): Buf[IfCell, N] = {
+  val wCic = cfg._2._1.im.clamp(0.0, 1.0)
+  val opPhiX = ifEastOpPhiBuf(grid, dims, (1, 0, 0), 0, cfg)
+  val opPhiY = ifEastOpPhiBuf(grid, dims, (0, 1, 0), 1, cfg)
+  val opPhiZ = ifEastOpPhiBuf(grid, dims, (0, 0, 1), 2, cfg)
+
+  val a0 = grid.map { c => c._1._1.re }
+  val div1 = cicsamMulesDivFrozen(a0, opPhiX, opPhiY, opPhiZ, dims, wCic)
+  val a1 = grid.view.zip(a0.view).zip(div1).map { (ca, dtot) =>
+    val (c, aCur) = ca
+    ifAlphaSubstep(aCur, c._1._2.re, c._1._2.im, dtot)
+  }.toBuf
+
+  val div2 = cicsamMulesDivFrozen(a1, opPhiX, opPhiY, opPhiZ, dims, wCic)
+  val a2 = grid.view.zip(a1.view).zip(div2).map { (ca, dtot) =>
+    val (c, aCur) = ca
+    ifAlphaSubstep(aCur, c._1._2.re, c._1._2.im, dtot)
+  }.toBuf
+
+  val nbr6 = pullNbr6(grid.view, dims)
+  grid.view.zip(nbr6).zip(a2.view).map { (cn, aNew) =>
+    if5VofVelCombineCell(cn._1, cn._2, aNew, cfg)
+  }.toBuf
+}

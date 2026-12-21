@@ -49,12 +49,7 @@ NX, NY, NZ = 112, 40, 46  # 206,080 3D cells (dx = 2.927 cm)
 DT = 0.0009               # 0.9 ms/step -> 1,600 steps = 1.440 s physical flow
 CHUNK_STEPS = 32          # 32 * 0.0009 = 0.0288 s per frame
 N_CHUNKS = 50             # 51 frames total: t = 0.000 .. 1.440 s!
-SCHEDULE_ANIM = (
-    "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:18,"
-    "if1a_cicsam_limiters:1,if1b_cicsam_advance:1,"
-    "if1a_cicsam_limiters:1,if1b_cicsam_advance:1,"
-    "if5_vel_correct:1"
-)
+SCHEDULE_ANIM = "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:18,if5_vof_vel_step:1"
 
 
 def do_prep():

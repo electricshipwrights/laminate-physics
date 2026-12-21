@@ -20,7 +20,7 @@ import os
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lam_cli import find_lam_bin
-from lam_sim import compile_kernel, compile_pipeline
+from lam_sim import check_volume_drift, compile_kernel, compile_pipeline, parse_fault_bits
 import re
 import struct
 import subprocess
@@ -33,13 +33,8 @@ PROBS = os.path.join(IF_DIR, "problems.json")
 EXP_JSON = os.path.join(IF_DIR, "marin_spheric_test2_exp.json")
 
 N_POISSON_SWEEPS = 20
-DISPATCHES_PER_STEP = 1 + 1 + N_POISSON_SWEEPS + 4 + 1  # 27 dispatches/step
-SCHEDULE = (
-    f"if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:{N_POISSON_SWEEPS},"
-    "if1a_cicsam_limiters:1,if1b_cicsam_advance:1,"
-    "if1a_cicsam_limiters:1,if1b_cicsam_advance:1,"
-    "if5_vel_correct:1"
-)
+DISPATCHES_PER_STEP = 1 + 1 + N_POISSON_SWEEPS + 1  # 23 pipeline stages/step
+SCHEDULE = f"if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:{N_POISSON_SWEEPS},if5_vof_vel_step:1"
 
 GRAV = 9.81
 RHO_A = 1.2
@@ -63,6 +58,7 @@ def parse_pipe_metrics(stdout):
     )
     if not m:
         raise RuntimeError(f"Could not parse pipeline output:\n{stdout}")
+    flt = parse_fault_bits(stdout, "pipe")
     return {
         "steps": int(m.group(1)),
         "dispatches_per_step": int(m.group(2)),
@@ -72,6 +68,7 @@ def parse_pipe_metrics(stdout):
         "ms_per_step": float(m.group(7)),
         "mcups": float(m.group(8)),
         "mdups": float(m.group(9)),
+        "fault": flt,
     }
 
 
@@ -210,6 +207,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--compile-only", action="store_true")
     ap.add_argument("--force-compile", action="store_true")
+    ap.add_argument("--max-vol-drift", type=float, default=0.02, help="Fail if |dV/V0| exceeds this relative threshold")
     args = ap.parse_args()
 
     nx, ny, nz = 160, 56, 64
@@ -330,6 +328,7 @@ def main():
         z_splash = float(np.max(z_g[wet_pts])) if np.any(wet_pts) else 0.0
         spd_max = float(np.max(np.sqrt(st[..., 4]**2 + st[..., 5]**2 + st[..., 6]**2)))
 
+        rel_dvol = check_volume_drift(vol0, wv, args.max_vol_drift, f"marin step={step_num}")
         history.append({
             "step": step_num,
             "t_sec": round(t_s, 4),
@@ -340,7 +339,7 @@ def main():
             "box_fz_N": round(fz, 2),
             "Z_splash_m": round(z_splash, 4),
             "water_vol_m3": round(wv, 6),
-            "rel_vol_drift": (wv - vol0) / vol0,
+            "rel_vol_drift": rel_dvol,
             "diffuse_cells": blur_cells,
             "u_max_mps": round(spd_max, 3),
             "alpha_min": float(np.min(a3)),

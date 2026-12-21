@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import glob
 import hashlib
+import math
 import os
 import re
 import subprocess
@@ -546,7 +547,11 @@ def _build_c_bench_or_sim(
             f"    long long n_cells = (long long)({cells_expr});",
             "    double ms_per_step = total_ms / (double)steps;",
             "    double mlups = ((double)n_cells * (double)steps) / (total_ms * 1e3);",
-            '    printf("steps=%d cells=%lld total_ms=%.3f ms_per_step=%.4f MLUPS=%.2f\\n", steps, n_cells, total_ms, ms_per_step, mlups);',
+            '    printf("steps=%d cells=%lld total_ms=%.3f ms_per_step=%.4f MLUPS=%.2f fault=0x%x\\n", steps, n_cells, total_ms, ms_per_step, mlups, _flt);',
+            "    if (_flt != 0u) {",
+            f'        fprintf(stderr, "FATAL: runtime fault detected in {abi.fn_name} sim_c (fault=0x%x)\\n", _flt);',
+            "        return 10;",
+            "    }",
         ])
     else:
         lines.append(
@@ -771,7 +776,11 @@ def _build_metal_bench_or_sim(
             f"        long long n_cells = (long long)({cells_expr});",
             "        double ms_per_step = gpu_ms / (double)steps;",
             "        double mlups = ((double)n_cells * (double)steps) / (gpu_ms * 1e3);",
-            '        printf("steps=%d cells=%lld gpu_ms=%.3f wall_ms=%.3f ms_per_step=%.4f MLUPS=%.2f\\n", steps, n_cells, gpu_ms, wall_ms, ms_per_step, mlups);',
+            '        printf("steps=%d cells=%lld gpu_ms=%.3f wall_ms=%.3f ms_per_step=%.4f MLUPS=%.2f fault=0x%x\\n", steps, n_cells, gpu_ms, wall_ms, ms_per_step, mlups, _flt);',
+            "        if (_flt != 0u) {",
+            f'            fprintf(stderr, "FATAL: runtime fault detected in {abi.fn_name} sim_metal (fault=0x%x)\\n", _flt);',
+            "            return 10;",
+            "        }",
         ])
     else:
         lines.append(
@@ -878,9 +887,10 @@ def compile_kernel_modules(
     """
     Compiles each `.lay` kernel in `entries` into isolated C99 (`.o`) and Metal (`.o`)
     modules exposing uniform C entrypoints:
-      - C99:   `void lam_mod_c_<idx>(int32_t dim_N, const float* state_in, const float* tail_in, float* state_out)`
+      - C99:   `void lam_mod_c_<idx>(int32_t dim_N, const float* state_in, const float* tail_in, float* state_out, uint32_t* fault_out)`
       - Metal: `void lam_mod_m_init_<idx>(id<MTLDevice> dev)`
-               `void lam_mod_m_encode_<idx>(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLCommandBuffer>* cb, id<MTLComputeCommandEncoder>* enc, id<MTLBuffer> flt, int32_t dim_N, id<MTLBuffer> state_in, const float* tail_in, id<MTLBuffer> state_out)`
+               `void lam_mod_m_encode_<idx>(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLCommandBuffer>* cb, id<MTLComputeCommandEncoder>* enc, id<MTLBuffer> flt, int32_t dim_N, id<MTLBuffer> state_in, const float* tail_in, id<MTLBuffer> state_out, uint32_t* fault_out)`
+               `void lam_mod_m_reduce_<idx>(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLBuffer> flt, int32_t dim_N, id<MTLBuffer> state_in, const float* tail_in, float* out_f32, uint32_t* fault_out)`
     Assumes each kernel takes `(Buf[StateCell, N], scalar_tail...) -> Buf[StateCell, N]` or scalar reduction output.
     """
     os.makedirs(out_dir, exist_ok=True)
@@ -919,7 +929,7 @@ def compile_kernel_modules(
             "#include <string.h>",
             '#include "kernel.h"',
             "",
-            f"void lam_mod_c_{idx}(int32_t dim_N, const float* state_in, const float* tail_in, float* out_f32) {{",
+            f"void lam_mod_c_{idx}(int32_t dim_N, const float* state_in, const float* tail_in, float* out_f32, uint32_t* fault_out) {{",
             f"    static {c_abi.inputs[0].c_type}* _in_buf = NULL;",
             "    static int32_t _in_cap = 0;",
             f"    if (_in_cap < dim_N) {{ free(_in_buf); _in_buf = ({c_abi.inputs[0].c_type}*)malloc((size_t)dim_N * sizeof({c_abi.inputs[0].c_type})); _in_cap = dim_N; }}",
@@ -942,6 +952,7 @@ def compile_kernel_modules(
                 f"    if (_out_cap < dim_N) {{ free(_out_buf); _out_buf = ({c_abi.outputs[0].c_type}*)malloc((size_t)dim_N * sizeof({c_abi.outputs[0].c_type})); _out_cap = dim_N; }}",
                 "    uint32_t _flt = 0u;",
                 f"    {c_abi.fn_name}({', '.join(call_args)}, _out_buf, &_flt);",
+                "    if (fault_out) *fault_out |= _flt;",
                 "    float* _wp = out_f32;",
                 "    for (int32_t _k = 0; _k < dim_N; _k++) {",
             ])
@@ -952,6 +963,7 @@ def compile_kernel_modules(
                 f"    {c_abi.outputs[0].c_type} _out_s; memset(&_out_s, 0, sizeof(_out_s));",
                 "    uint32_t _flt = 0u;",
                 f"    {c_abi.fn_name}({', '.join(call_args)}, &_out_s, &_flt);",
+                "    if (fault_out) *fault_out |= _flt;",
                 "    float* _wp = out_f32;",
             ])
             c_mod.extend(emit_write_val(c_abi.outputs[0].c_type, "_out_s", "_wp", c_abi.structs, "    "))
@@ -1009,7 +1021,7 @@ def compile_kernel_modules(
             m_mod.append(
                 f"void lam_mod_m_encode_{idx}(id<MTLDevice> dev, id<MTLCommandQueue> queue, "
                 "id<MTLCommandBuffer>* cb, id<MTLComputeCommandEncoder>* enc, id<MTLBuffer> fault_buf, "
-                "int32_t dim_N, id<MTLBuffer> state_in, const float* tail_in, id<MTLBuffer> state_out) {"
+                "int32_t dim_N, id<MTLBuffer> state_in, const float* tail_in, id<MTLBuffer> state_out, uint32_t* fault_out) {"
             )
             m_mod.append("    const float* _tp = tail_in;")
             m_args = ["dev", "queue", "cb", "enc", "fault_buf", f"_mod_psos_{idx}", "dim_N", "state_in"]
@@ -1020,12 +1032,13 @@ def compile_kernel_modules(
             m_mod.extend([
                 "    uint32_t _flt = 0u;",
                 f"    {m_abi.fn_name}_metal_encode({', '.join(m_args)}, state_out, &_flt);",
+                "    if (fault_out) *fault_out |= _flt;",
                 "}",
             ])
         else:
             m_mod.append(
                 f"void lam_mod_m_reduce_{idx}(id<MTLDevice> dev, id<MTLCommandQueue> queue, "
-                "id<MTLBuffer> fault_buf, int32_t dim_N, id<MTLBuffer> state_in, const float* tail_in, float* out_f32) {"
+                "id<MTLBuffer> fault_buf, int32_t dim_N, id<MTLBuffer> state_in, const float* tail_in, float* out_f32, uint32_t* fault_out) {"
             )
             m_mod.append("    const float* _tp = tail_in;")
             m_args = ["dev", "queue", "&cb", "&enc", "fault_buf", f"_mod_psos_{idx}", "dim_N", "state_in"]
@@ -1040,6 +1053,8 @@ def compile_kernel_modules(
                 "    uint32_t _flt = 0u;",
                 f"    {m_abi.fn_name}_metal_encode({', '.join(m_args)}, &_out_s, &_flt);",
                 "    lam_flush_gpu(&cb, &enc);",
+                "    _flt |= *(const uint32_t*)[fault_buf contents];",
+                "    if (fault_out) *fault_out |= _flt;",
                 "    float* _wp = out_f32;",
             ])
             m_mod.extend(emit_write_val(m_abi.outputs[0].c_type, "_out_s", "_wp", m_abi.structs, "    "))
@@ -1093,7 +1108,7 @@ def compile_pipeline(
     sched_init = ", ".join(str(x) for x in sched_flat)
 
     # 1. pipe_c main
-    c_decls = [f"extern void lam_mod_c_{i}(int32_t, const float*, const float*, float*);" for i in range(len(unique))]
+    c_decls = [f"extern void lam_mod_c_{i}(int32_t, const float*, const float*, float*, uint32_t*);" for i in range(len(unique))]
     c_fn_arr = ", ".join(f"lam_mod_c_{i}" for i in range(len(unique)))
     pipe_c_src = f"""#include <stdint.h>
 #include <stdio.h>
@@ -1102,7 +1117,7 @@ def compile_pipeline(
 #include <time.h>
 
 {chr(10).join(c_decls)}
-typedef void (*lam_step_fn_t)(int32_t, const float*, const float*, float*);
+typedef void (*lam_step_fn_t)(int32_t, const float*, const float*, float*, uint32_t*);
 static lam_step_fn_t kFns[{len(unique)}] = {{ {c_fn_arr} }};
 static const int kSched[{dispatches_per_step}] = {{ {sched_init} }};
 
@@ -1128,9 +1143,15 @@ int main(int argc, char** argv) {{
     clock_gettime(CLOCK_MONOTONIC, &t0);
     float* cur_in = bufA;
     float* cur_out = bufB;
+    uint32_t fault_bits = 0u;
     for (int s = 0; s < steps; s++) {{
         for (int d = 0; d < {dispatches_per_step}; d++) {{
-            kFns[kSched[d]](n_cells, cur_in, tail, cur_out);
+            kFns[kSched[d]](n_cells, cur_in, tail, cur_out, &fault_bits);
+            if (fault_bits != 0u) {{
+                fprintf(stderr, "FATAL: pipeline C99 runtime fault at step %d dispatch %d (fault=0x%x)\\n", s + 1, d, fault_bits);
+                free(bufA); free(bufB); free(tail);
+                return 10;
+            }}
             float* tmp = cur_in; cur_in = cur_out; cur_out = tmp;
         }}
     }}
@@ -1146,8 +1167,8 @@ int main(int argc, char** argv) {{
     double ms_per_step = total_ms / (double)steps;
     double mcups = ((double)n_cells * (double)steps) / (total_ms * 1e3);
     double mdups = ((double)n_cells * (double)steps * {dispatches_per_step}.0) / (total_ms * 1e3);
-    printf("steps=%d dispatches_per_step=%d cells=%d total_ms=%.3f ms_per_step=%.4f MCUPS=%.2f MDUPS=%.2f\\n",
-           steps, {dispatches_per_step}, n_cells, total_ms, ms_per_step, mcups, mdups);
+    printf("steps=%d dispatches_per_step=%d cells=%d total_ms=%.3f ms_per_step=%.4f MCUPS=%.2f MDUPS=%.2f fault=0x%x\\n",
+           steps, {dispatches_per_step}, n_cells, total_ms, ms_per_step, mcups, mdups, fault_bits);
     return 0;
 }}
 """
@@ -1163,7 +1184,7 @@ int main(int argc, char** argv) {{
     # 2. pipe_metal main
     m_init_decls = [f"extern void lam_mod_m_init_{i}(id<MTLDevice>);" for i in range(len(unique))]
     m_enc_decls = [
-        f"extern void lam_mod_m_encode_{i}(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>);"
+        f"extern void lam_mod_m_encode_{i}(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);"
         for i in range(len(unique))
     ]
     m_init_calls = "\n        ".join(f"lam_mod_m_init_{i}(dev);" for i in range(len(unique)))
@@ -1180,7 +1201,7 @@ int main(int argc, char** argv) {{
 
 {chr(10).join(m_init_decls)}
 {chr(10).join(m_enc_decls)}
-typedef void (*lam_m_enc_fn_t)(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>);
+typedef void (*lam_m_enc_fn_t)(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
 static lam_m_enc_fn_t kMFns[{len(unique)}] = {{ {m_fn_arr} }};
 static const int kSched[{dispatches_per_step}] = {{ {sched_init} }};
 
@@ -1227,18 +1248,31 @@ int main(int argc, char** argv) {{
         id<MTLComputeCommandEncoder> enc = nil;
         id<MTLBuffer> cur_in = bufA;
         id<MTLBuffer> cur_out = bufB;
+        uint32_t fault_bits = 0u;
         double gpu_ms = 0.0;
         double t0 = CACurrentMediaTime();
         for (int s = 0; s < steps; s++) {{
             for (int d = 0; d < {dispatches_per_step}; d++) {{
-                kMFns[kSched[d]](dev, queue, &cb, &enc, fault_buf, n_cells, cur_in, tail, cur_out);
+                kMFns[kSched[d]](dev, queue, &cb, &enc, fault_buf, n_cells, cur_in, tail, cur_out, &fault_bits);
                 id<MTLBuffer> tmp = cur_in; cur_in = cur_out; cur_out = tmp;
             }}
             if (((s + 1) % {batch_flush}) == 0) {{
                 gpu_ms += flush_timed(&cb, &enc);
+                fault_bits |= *(const uint32_t*)[fault_buf contents];
+                if (fault_bits != 0u) {{
+                    fprintf(stderr, "FATAL: pipeline Metal runtime fault at step %d (fault=0x%x)\\n", s + 1, fault_bits);
+                    free(tail);
+                    return 10;
+                }}
             }}
         }}
         gpu_ms += flush_timed(&cb, &enc);
+        fault_bits |= *(const uint32_t*)[fault_buf contents];
+        if (fault_bits != 0u) {{
+            fprintf(stderr, "FATAL: pipeline Metal runtime fault at step %d (fault=0x%x)\\n", steps, fault_bits);
+            free(tail);
+            return 10;
+        }}
         double wall_ms = (CACurrentMediaTime() - t0) * 1e3;
 
         FILE* fo = fopen(out_path, "wb");
@@ -1250,8 +1284,8 @@ int main(int argc, char** argv) {{
         double ms_per_step = gpu_ms / (double)steps;
         double mcups = ((double)n_cells * (double)steps) / (gpu_ms * 1e3);
         double mdups = ((double)n_cells * (double)steps * {dispatches_per_step}.0) / (gpu_ms * 1e3);
-        printf("steps=%d dispatches_per_step=%d cells=%d gpu_ms=%.3f wall_ms=%.3f ms_per_step=%.4f MCUPS=%.2f MDUPS=%.2f\\n",
-               steps, {dispatches_per_step}, n_cells, gpu_ms, wall_ms, ms_per_step, mcups, mdups);
+        printf("steps=%d dispatches_per_step=%d cells=%d gpu_ms=%.3f wall_ms=%.3f ms_per_step=%.4f MCUPS=%.2f MDUPS=%.2f fault=0x%x\\n",
+               steps, {dispatches_per_step}, n_cells, gpu_ms, wall_ms, ms_per_step, mcups, mdups, fault_bits);
         return 0;
     }}
 }}
@@ -1308,3 +1342,37 @@ def compute_corpus_digest(lam_bin: str, corpus_lay: str, key: str) -> str:
                     break
                 h.update(chunk)
     return h.hexdigest()[:12]
+
+
+def parse_fault_bits(stdout: str, label: str = "") -> int:
+    """
+    Parses mandatory `fault=0x...` from a Laminate runner's stdout and raises
+    `RuntimeError` if missing or non-zero.
+    """
+    m = re.search(r"fault=0x([0-9a-fA-F]+)", stdout)
+    if not m:
+        prefix = f"[{label}] " if label else ""
+        raise RuntimeError(f"{prefix}Missing fault=0x... field in runner output:\n{stdout}")
+    flt = int(m.group(1), 16)
+    if flt != 0:
+        prefix = f"[{label}] " if label else ""
+        raise RuntimeError(f"{prefix}Non-zero runtime fault detected: fault=0x{flt:x}")
+    return flt
+
+
+def check_volume_drift(vol0: float, vol_cur: float, max_rel_drift: float, label: str = "") -> float:
+    """
+    Computes relative water-volume drift `(vol_cur - vol0) / vol0` and raises
+    `RuntimeError` (failing with non-zero exit) if non-finite or `|rel_drift| > max_rel_drift`.
+    """
+    if not (math.isfinite(vol0) and math.isfinite(vol_cur)) or vol0 <= 0.0:
+        prefix = f"[{label}] " if label else ""
+        raise RuntimeError(f"{prefix}Invalid water volume: vol0={vol0}, vol_cur={vol_cur}")
+    rel = (vol_cur - vol0) / vol0
+    if abs(rel) > max_rel_drift:
+        prefix = f"[{label}] " if label else ""
+        raise RuntimeError(
+            f"{prefix}Water volume conservation violated: rel_vol_drift={rel:+.4e} "
+            f"(vol0={vol0:.6f} -> vol={vol_cur:.6f}) exceeds max_rel_drift={max_rel_drift:.4e}"
+        )
+    return rel

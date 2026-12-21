@@ -48,24 +48,42 @@ def ifCicsamEastFlux(cLL, gsqL, cL, cR, gsqR, cRR, ax, cfg) = {
   val aRRRef = lerp(aR, cRR._1._1.re, isFluidOf(cRR._1._2.im))
 
   val openVof = isFluidOf(bcL) * isFluidOf(bcR)
-  cicsamRhieChowFlux(aLLRef, aL, aR, aRRRef, gsqL, gsqR, velL, velR, pL, pR, gzL, gzR, openVof, dt, dx, cAlpha)
+  cicsamProjectedFlux(aLLRef, aL, aR, aRRRef, gsqL, gsqR, velL, velR, pL, pR, gzL, gzR, openVof, dt, 0.5 * dt, dx, cAlpha)
+}
+
+def ifEastOpenAndPhi(cL, cR, ax, cfg) = {
+  val dt = cfg._1.re
+  val dx = cfg._1.im
+  val aL = cL._1._1.re
+  val gzL = cL._1._2.re
+  val bcL = cL._1._2.im
+  val velL = axisComp(cL._2._1, ax)
+  val pL = cL._2._2.x
+  val aR = cR._1._1.re
+  val gzR = cR._1._2.re
+  val bcR = cR._1._2.im
+  val velR = axisComp(cR._2._1, ax)
+  val pR = cR._2._2.x
+  val openVof = isFluidOf(bcL) * isFluidOf(bcR)
+  val phiLam = projectedFaceCourant(aL, aR, velL, velR, pL, pR, gzL, gzR, openVof, dt, 0.5 * dt, dx)
+  Complex(openVof, phiLam)
 }
 
 def if1aUpdateCell(c, rLims) = {
   (c._1, (c._2._1, Vec3(c._2._2.x, rLims.re, rLims.im)))
 }
 
-def if1bUpdateCell(c, divTot) = {
-  val alpha = c._1._1.re
-  val nuT = c._1._1.im
-  val gz = c._1._2.re
-  val bc = c._1._2.im
-  val aAdv = (alpha - divTot).clamp(0.0, 1.0)
+def ifAlphaSubstep(aCur, gz, bc, divTot) = {
+  val aAdv = (aCur - divTot).clamp(0.0, 1.0)
   val sp = spongeOf(bc)
   val aInf = select(gz < 0.0, 1.0, 0.0)
   val aSp = lerp(aAdv, aInf, sp)
-  val aNew = aSp.clamp(0.0, 1.0) * isFluidOf(bc)
-  ((Complex(aNew, nuT), c._1._2), c._2)
+  aSp.clamp(0.0, 1.0) * isFluidOf(bc)
+}
+
+def if1bUpdateCell(c, divTot) = {
+  val aNew = ifAlphaSubstep(c._1._1.re, c._1._2.re, c._1._2.im, divTot)
+  ((Complex(aNew, c._1._1.im), c._1._2), c._2)
 }
 
 def ifSaAxisStat(c, cm, cp, va, invDx, inv2Dx, invDx2) = {
@@ -376,6 +394,21 @@ def if5VelCorrectCell(c, nbr6, cfg) = {
     if5AxisVel(c, zm, zp, vs.z, 0.0, czmVel.z, dt, dx),
   )
   (c._1, (vNew, c._2._2))
+}
+
+def if5VofVelCombineCell(c, nbr6, aNew, cfg) = {
+  val velCell = if5VelCorrectCell(c, nbr6, cfg)
+  val aOld = c._1._1.re
+  val nuT = c._1._1.im
+  val gz = c._1._2.re
+  val bc = c._1._2.im
+  val fl = isFluidOf(bc)
+  val pOld = c._2._2.x
+  // Shift p_rgh across the VOF update so p_tot = p_rgh - rho(alpha)*gz remains continuous;
+  // eliminates the warm-start hydrostatic shock on crossed cells and preserves exact z_ref
+  // shift invariance across finite Jacobi Poisson sweeps.
+  val pWarm = (pOld + (rhoOf(aNew) - rhoOf(aOld)) * gz) * fl
+  ((Complex(aNew, nuT), c._1._2), (velCell._2._1, Vec3(pWarm, pOld, c._2._2.z)))
 }
 
 def if6ForceCell(c, nbr6, cfg) = {

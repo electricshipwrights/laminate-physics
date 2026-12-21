@@ -42,7 +42,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if os.path.isfile(os.path.join(SCRIPT_DIR, "lam_cli.py")):
     sys.path.insert(0, SCRIPT_DIR)
     from lam_cli import find_lam_bin
-    from lam_sim import compile_kernel, compile_kernel_modules, parse_schedule
+    from lam_sim import check_volume_drift, compile_kernel, compile_kernel_modules, parse_fault_bits, parse_schedule
     ROOT = os.path.dirname(SCRIPT_DIR)
     SK_DIR = os.path.join(ROOT, "lam_seakeeping")
 else:
@@ -125,13 +125,10 @@ WAVE_AMP_6DOF = 0.035                      # A = 3.5 cm for directional 6-DOF ob
 OMEGA_MOOR_6DOF = 1.15                     # Soft horizontal carriage mooring natural freq (rad/s, << omega_e)
 
 N_POISSON_SWEEPS = 18
-DISPATCHES_PER_STEP = 1 + 1 + 1 + N_POISSON_SWEEPS + 4 + 1  # 26 dispatches/step (even!)
+DISPATCHES_PER_STEP = 1 + 1 + 1 + N_POISSON_SWEEPS + 1  # 22 pipeline stages/step (even!)
 SCHEDULE = (
     f"sk0_sdf_hull:1,sk2_mom_sa_predict:1,sk3_prgh_rhs_init:1,"
-    f"sk4_prgh_poisson:{N_POISSON_SWEEPS},"
-    "sk1a_cicsam_limiters:1,sk1b_cicsam_advance:1,"
-    "sk1a_cicsam_limiters:1,sk1b_cicsam_advance:1,"
-    "sk5_vel_correct:1"
+    f"sk4_prgh_poisson:{N_POISSON_SWEEPS},sk5_vof_vel_step:1"
 )
 
 
@@ -1063,6 +1060,20 @@ def make_fsi_host_c_src(grid):
     n_cells = grid["n_cells"]
     state_floats = 13 * n_cells
     in_floats = state_floats + TAIL_FLOATS
+    unique_stages, sched_pairs = parse_schedule(SCHEDULE)
+    sched_flat = []
+    for uidx, rep in sched_pairs:
+        sched_flat.extend([uidx] * rep)
+    if len(sched_flat) != DISPATCHES_PER_STEP or (len(sched_flat) % 2) != 0:
+        raise RuntimeError(f"Seakeeping schedule must have even length {DISPATCHES_PER_STEP}, got {len(sched_flat)}")
+    n_stages = len(unique_stages)
+    sk6_idx = n_stages
+    c_decls = "\n".join(
+        f"extern void lam_mod_c_{i}(int32_t, const float*, const float*, float*, uint32_t*);"
+        for i in range(n_stages + 1)
+    )
+    c_stages = ", ".join(f"lam_mod_c_{i}" for i in range(n_stages))
+    c_sched = ", ".join(str(x) for x in sched_flat)
     return f"""#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1070,21 +1081,14 @@ def make_fsi_host_c_src(grid):
 #include <string.h>
 #include <time.h>
 
-extern void lam_mod_c_0(int32_t, const float*, const float*, float*);
-extern void lam_mod_c_1(int32_t, const float*, const float*, float*);
-extern void lam_mod_c_2(int32_t, const float*, const float*, float*);
-extern void lam_mod_c_3(int32_t, const float*, const float*, float*);
-extern void lam_mod_c_4(int32_t, const float*, const float*, float*);
-extern void lam_mod_c_5(int32_t, const float*, const float*, float*);
-extern void lam_mod_c_6(int32_t, const float*, const float*, float*);
-extern void lam_mod_c_7(int32_t, const float*, const float*, float*);
+{c_decls}
 
-typedef void (*stage_fn)(int32_t, const float*, const float*, float*);
-static const stage_fn kStages[7] = {{
-    lam_mod_c_0, lam_mod_c_1, lam_mod_c_2, lam_mod_c_3, lam_mod_c_4, lam_mod_c_5, lam_mod_c_6
+typedef void (*stage_fn)(int32_t, const float*, const float*, float*, uint32_t*);
+static const stage_fn kStages[{n_stages}] = {{
+    {c_stages}
 }};
 static const int kSchedule[{DISPATCHES_PER_STEP}] = {{
-    0, 1, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 5, 4, 5, 6
+    {c_sched}
 }};
 
 {FSI_COMMON_STEP_C}
@@ -1145,14 +1149,22 @@ int main(int argc, char** argv) {{
     clock_gettime(CLOCK_MONOTONIC, &t0);
 
     float sk6_out[{SK6_OUT_FLOATS}] = {{0}};
+    uint32_t fault_bits = 0u;
     for (int step = 0; step < steps; step++) {{
         float* src = bA;
         float* dst = bB;
         for (int d = 0; d < {DISPATCHES_PER_STEP}; d++) {{
-            kStages[kSchedule[d]]({n_cells}, src, tailA, dst);
+            kStages[kSchedule[d]]({n_cells}, src, tailA, dst, &fault_bits);
             float* tmp = src; src = dst; dst = tmp;
         }}
-        lam_mod_c_7({n_cells}, bA, tailA, sk6_out);
+        lam_mod_c_{sk6_idx}({n_cells}, bA, tailA, sk6_out, &fault_bits);
+        if (fault_bits != 0u) {{
+            fprintf(stderr, "FATAL: seakeeping_fsi_c runtime fault at step %d (fault=0x%x)\\n", step + 1, fault_bits);
+            fclose(ft);
+            free(bA);
+            free(bB);
+            return 10;
+        }}
         advance_fsi_6dof(
             &st, step, dof_mask, ramp_steps, free_step, dt, w_amp_target, omega_e, omega_moor,
             mass_kg, inertia_b, gamma_relax, fx_tare, fz_tare, my_tare, sk6_out, tailA, tailB
@@ -1184,8 +1196,8 @@ int main(int argc, char** argv) {{
     double ms_per_step = wall_ms / (steps > 0 ? steps : 1);
     double mcups = ((double){n_cells} * steps) / (wall_ms * 1e3);
     double mdups = ((double){n_cells} * steps * {DISPATCHES_PER_STEP}) / (wall_ms * 1e3);
-    printf("steps=%d dispatches_per_step=%d cells=%d wall_ms=%.3f ms_per_step=%.3f MCUPS=%.2f MDUPS=%.2f\\n",
-           steps, {DISPATCHES_PER_STEP}, {n_cells}, wall_ms, ms_per_step, mcups, mdups);
+    printf("steps=%d dispatches_per_step=%d cells=%d wall_ms=%.3f ms_per_step=%.3f MCUPS=%.2f MDUPS=%.2f fault=0x%x\\n",
+           steps, {DISPATCHES_PER_STEP}, {n_cells}, wall_ms, ms_per_step, mcups, mdups, fault_bits);
     free(bA);
     free(bB);
     return 0;
@@ -1197,6 +1209,23 @@ def make_fsi_host_metal_src(grid):
     n_cells = grid["n_cells"]
     state_floats = 13 * n_cells
     in_floats = state_floats + TAIL_FLOATS
+    unique_stages, sched_pairs = parse_schedule(SCHEDULE)
+    sched_flat = []
+    for uidx, rep in sched_pairs:
+        sched_flat.extend([uidx] * rep)
+    if len(sched_flat) != DISPATCHES_PER_STEP or (len(sched_flat) % 2) != 0:
+        raise RuntimeError(f"Seakeeping schedule must have even length {DISPATCHES_PER_STEP}, got {len(sched_flat)}")
+    n_stages = len(unique_stages)
+    sk6_idx = n_stages
+    m_init_decls = "\n".join(f"extern void lam_mod_m_init_{i}(id<MTLDevice>);" for i in range(n_stages + 1))
+    m_enc_decls = "\n".join(
+        f"extern void lam_mod_m_encode_{i}(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);"
+        for i in range(n_stages)
+    )
+    m_red_decl = f"extern void lam_mod_m_reduce_{sk6_idx}(id<MTLDevice>, id<MTLCommandQueue>, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, float*, uint32_t*);"
+    m_fns = ", ".join(f"lam_mod_m_encode_{i}" for i in range(n_stages))
+    m_sched = ", ".join(str(x) for x in sched_flat)
+    m_init_calls = "\n        ".join(f"lam_mod_m_init_{i}(dev);" for i in range(n_stages + 1))
     return f"""#import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <math.h>
@@ -1206,31 +1235,17 @@ def make_fsi_host_metal_src(grid):
 #include <string.h>
 #include <time.h>
 
-extern void lam_mod_m_init_0(id<MTLDevice>);
-extern void lam_mod_m_init_1(id<MTLDevice>);
-extern void lam_mod_m_init_2(id<MTLDevice>);
-extern void lam_mod_m_init_3(id<MTLDevice>);
-extern void lam_mod_m_init_4(id<MTLDevice>);
-extern void lam_mod_m_init_5(id<MTLDevice>);
-extern void lam_mod_m_init_6(id<MTLDevice>);
-extern void lam_mod_m_init_7(id<MTLDevice>);
-extern void lam_mod_m_encode_0(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>);
-extern void lam_mod_m_encode_1(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>);
-extern void lam_mod_m_encode_2(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>);
-extern void lam_mod_m_encode_3(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>);
-extern void lam_mod_m_encode_4(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>);
-extern void lam_mod_m_encode_5(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>);
-extern void lam_mod_m_encode_6(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>);
-extern void lam_mod_m_reduce_7(id<MTLDevice>, id<MTLCommandQueue>, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, float*);
+{m_init_decls}
+{m_enc_decls}
+{m_red_decl}
 
-typedef void (*lam_m_enc_fn_t)(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>);
-static lam_m_enc_fn_t kMFns[7] = {{
-    lam_mod_m_encode_0, lam_mod_m_encode_1, lam_mod_m_encode_2, lam_mod_m_encode_3,
-    lam_mod_m_encode_4, lam_mod_m_encode_5, lam_mod_m_encode_6
+typedef void (*lam_m_enc_fn_t)(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
+static lam_m_enc_fn_t kMFns[{n_stages}] = {{
+    {m_fns}
 }};
 
 static const int kSchedule[{DISPATCHES_PER_STEP}] = {{
-    0, 1, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 5, 4, 5, 6
+    {m_sched}
 }};
 
 {FSI_COMMON_STEP_C}
@@ -1260,14 +1275,7 @@ int main(int argc, char** argv) {{
 
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         if (!dev) {{ fprintf(stderr, "No Metal GPU device available\\n"); return 2; }}
-        lam_mod_m_init_0(dev);
-        lam_mod_m_init_1(dev);
-        lam_mod_m_init_2(dev);
-        lam_mod_m_init_3(dev);
-        lam_mod_m_init_4(dev);
-        lam_mod_m_init_5(dev);
-        lam_mod_m_init_6(dev);
-        lam_mod_m_init_7(dev);
+        {m_init_calls}
         id<MTLCommandQueue> q = [dev newCommandQueue];
         id<MTLBuffer> fault_buf = [dev newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModeShared];
         *(uint32_t*)[fault_buf contents] = 0u;
@@ -1311,6 +1319,7 @@ int main(int argc, char** argv) {{
         clock_gettime(CLOCK_MONOTONIC, &t0);
         double gpu_ms_total = 0.0;
         float sk6_out[{SK6_OUT_FLOATS}] = {{0}};
+        uint32_t fault_bits = 0u;
 
         for (int step = 0; step < steps; step++) {{
             id<MTLCommandBuffer> cmd = nil;
@@ -1318,7 +1327,7 @@ int main(int argc, char** argv) {{
             id<MTLBuffer> src = bufA;
             id<MTLBuffer> dst = bufB;
             for (int d = 0; d < {DISPATCHES_PER_STEP}; d++) {{
-                kMFns[kSchedule[d]](dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst);
+                kMFns[kSchedule[d]](dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &fault_bits);
                 id<MTLBuffer> tmp = src; src = dst; dst = tmp;
             }}
             if (enc != nil) {{ [enc endEncoding]; enc = nil; }}
@@ -1327,9 +1336,15 @@ int main(int argc, char** argv) {{
                 [cmd waitUntilCompleted];
                 gpu_ms_total += (cmd.GPUEndTime - cmd.GPUStartTime) * 1e3;
             }}
+            fault_bits |= *(const uint32_t*)[fault_buf contents];
 
             // Zero-copy unified-memory 6-wrench integration + quaternion Newton-Euler step:
-            lam_mod_m_reduce_7(dev, q, fault_buf, {n_cells}, bufA, tailA, sk6_out);
+            lam_mod_m_reduce_{sk6_idx}(dev, q, fault_buf, {n_cells}, bufA, tailA, sk6_out, &fault_bits);
+            if (fault_bits != 0u) {{
+                fprintf(stderr, "FATAL: seakeeping_fsi_metal runtime fault at step %d (fault=0x%x)\\n", step + 1, fault_bits);
+                fclose(ft);
+                return 10;
+            }}
             advance_fsi_6dof(
                 &st, step, dof_mask, ramp_steps, free_step, dt, w_amp_target, omega_e, omega_moor,
                 mass_kg, inertia_b, gamma_relax, fx_tare, fz_tare, my_tare, sk6_out, tailA, tailB
@@ -1361,8 +1376,8 @@ int main(int argc, char** argv) {{
         double ms_per_step = gpu_ms_total / (steps > 0 ? steps : 1);
         double mcups = ((double){n_cells} * steps) / (gpu_ms_total * 1e3);
         double mdups = ((double){n_cells} * steps * {DISPATCHES_PER_STEP}) / (gpu_ms_total * 1e3);
-        printf("steps=%d dispatches_per_step=%d cells=%d gpu_ms=%.3f wall_ms=%.3f ms_per_step=%.3f MCUPS=%.2f MDUPS=%.2f\\n",
-               steps, {DISPATCHES_PER_STEP}, {n_cells}, gpu_ms_total, wall_ms, ms_per_step, mcups, mdups);
+        printf("steps=%d dispatches_per_step=%d cells=%d gpu_ms=%.3f wall_ms=%.3f ms_per_step=%.3f MCUPS=%.2f MDUPS=%.2f fault=0x%x\\n",
+               steps, {DISPATCHES_PER_STEP}, {n_cells}, gpu_ms_total, wall_ms, ms_per_step, mcups, mdups, fault_bits);
         return 0;
     }}
 }}
@@ -1751,11 +1766,12 @@ def eval_calm_hydrostatic_tare(sk6_bench_c, B_h, chine, u_inf=U_INF, grid=GRID_H
 
 
 def parse_perf_line(stdout):
+    parse_fault_bits(stdout, "seakeeping_fsi")
     out = {}
     for tok in stdout.strip().split():
         if "=" in tok:
             k, v = tok.split("=", 1)
-            out[k] = float(v) if ("." in v) else int(v)
+            out[k] = float(v) if ("." in v) else int(v, 0)
     return out
 
 
@@ -1763,7 +1779,7 @@ def parse_perf_line(stdout):
 # 5. Full 6-DOF C99 vs. Metal Parity & Complete 2-DOF + 6-DOF Seakeeping Campaign
 # =============================================================================
 
-def run_c_smoke_or_parity(basin_bins, run_metal=False):
+def run_c_smoke_or_parity(basin_bins, run_metal=False, max_vol_drift=0.05):
     """
     Runs 10 steps (260 3D kernel dispatches) of fully unlocked 6-DOF (`dof_mask = 63`)
     bow-quartering oblique waves (beta = 135 deg, Fr = 0.20) on the 163,840-cell 6-DOF basin,
@@ -1818,6 +1834,10 @@ def run_c_smoke_or_parity(basin_bins, run_metal=False):
     perf_c = parse_perf_line(res_c.stdout)
     rows_c = read_trace_csv(tr_c)
     rc = rows_c[-1]
+    in_cells = np.fromfile(in_bin, dtype=np.float32)[:state_floats].reshape((n_cells, 13))
+    fl_in = (in_cells[:, 3] > -1.125).astype(np.float64)
+    vol0 = float(np.sum(fl_in * (1.0 - in_cells[:, 2]) * in_cells[:, 0]) * (DX ** 3))
+    check_volume_drift(vol0, rc["water_vol"], max_vol_drift, "seakeeping_parity_c99")
     print(
         f"  C99 10-step 6-DOF oblique FSI: {res_c.stdout.strip()} | "
         f"pos(10)=({rc['x_cg']*1e3:.3f}, {rc['y_cg']*1e3:.3f}, {rc['z_cg']*1e3:.3f}) mm, "
@@ -1856,8 +1876,11 @@ def run_c_smoke_or_parity(basin_bins, run_metal=False):
         f"max|alpha,chi,u|={max_abs_kin:.3e}, max|p_rgh|={max_abs_prgh_pa:.3e} Pa, "
         f"max|dpos|={max(dx_mm, dy_mm, dz_mm):.4e} mm, max|datt|={max(droll_deg, dpitch_deg, dyaw_deg):.4e} deg"
     )
-    assert np.all(np.isfinite(arr_m)), "Non-finite float in Metal output!"
-    assert max_abs_kin < 1e-4 and max_abs_prgh_pa < 0.15, f"C99 vs Metal parity exceeded tolerance: {max_abs_kin}, {max_abs_prgh_pa}"
+    if not np.all(np.isfinite(arr_m)):
+        raise RuntimeError("Non-finite float in Metal output!")
+    check_volume_drift(vol0, rm["water_vol"], max_vol_drift, "seakeeping_parity_metal")
+    if not (max_abs_kin < 1e-4 and max_abs_prgh_pa < 0.15):
+        raise RuntimeError(f"C99 vs Metal parity exceeded tolerance: {max_abs_kin}, {max_abs_prgh_pa}")
     return {
         "grid_cells": n_cells,
         "state_floats": state_floats,
@@ -1881,12 +1904,12 @@ def run_c_smoke_or_parity(basin_bins, run_metal=False):
     }
 
 
-def run_full_gpu_campaign(all_bins, cutcell_bench):
+def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
     head_bins = all_bins["head"]
     basin_bins = all_bins["basin"]
 
     print("\n=== Running 10-Step Full 6-DOF Oblique-Wave (beta = 135 deg) C99 vs. Apple Metal GPU Parity ===")
-    parity = run_c_smoke_or_parity(basin_bins, run_metal=True)
+    parity = run_c_smoke_or_parity(basin_bins, run_metal=True, max_vol_drift=max_vol_drift)
 
     hyd_wig = exact_hull_hydrostatics(L_HULL, B_WIGLEY, T_DRAFT, 0.0)
     hyd_ch = exact_hull_hydrostatics(L_HULL, B_CHINE_EQ, T_DRAFT, 0.75)
@@ -1960,10 +1983,15 @@ def run_full_gpu_campaign(all_bins, cutcell_bench):
         )
         perf = parse_perf_line(res.stdout)
         rows = read_trace_csv(tr_p)
+        raw_in = np.fromfile(in_p, dtype=np.float32)[:state_floats].reshape((n_cells, 13))
+        vol0 = float(np.sum((raw_in[:, 3] > -1.125) * (1.0 - raw_in[:, 2]) * raw_in[:, 0], dtype=np.float64) * (DX ** 3))
+        max_drift_row = max(rows, key=lambda r: abs(r["water_vol"] - vol0))
+        check_volume_drift(vol0, max_drift_row["water_vol"], max_vol_drift, f"seakeeping/{tag} step={int(max_drift_row['step'])}")
         raw = np.fromfile(out_p, dtype=np.float32)[:state_floats].reshape((n_cells, 13))
         alpha_min = float(np.min(raw[:, 0]))
         alpha_max = float(np.max(raw[:, 0]))
-        assert np.all(np.isfinite(raw)), f"NaN/Inf in {tag}"
+        if not np.all(np.isfinite(raw)):
+            raise RuntimeError(f"NaN/Inf in {tag}")
         return perf, rows, out_p, (alpha_min, alpha_max)
 
     # =========================================================================
@@ -2408,6 +2436,7 @@ def main():
     ap.add_argument("--compile-only", action="store_true", help="Compile binaries, run 6-DOF SDF vs Voxel benchmark & 10-step C99 smoke test")
     ap.add_argument("--run-gpu", action="store_true", help="Run 6-DOF C99 vs Metal parity + full 15-run Apple Metal GPU wave-tank & 6-DOF basin campaign")
     ap.add_argument("--skip-compile", action="store_true", help="Reuse existing compiled binaries in /tmp/lam_seakeeping_build")
+    ap.add_argument("--max-vol-drift", type=float, default=0.05, help="Fail if |dV/V0| exceeds this relative threshold")
     args = ap.parse_args()
 
     existing = load_existing_bins()
@@ -2441,9 +2470,9 @@ def main():
 
     if args.compile_only and not args.run_gpu:
         print("\n=== Running 10-Step Coupled Full 6-DOF Oblique-Wave FSI C99 Smoke Test ===")
-        run_c_smoke_or_parity(all_bins["basin"], run_metal=False)
+        run_c_smoke_or_parity(all_bins["basin"], run_metal=False, max_vol_drift=args.max_vol_drift)
     if args.run_gpu:
-        run_full_gpu_campaign(all_bins, cutcell_bench)
+        run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=args.max_vol_drift)
 
 
 if __name__ == "__main__":

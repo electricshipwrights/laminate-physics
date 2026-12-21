@@ -718,6 +718,156 @@ def oracle_if5_vel_correct(grid, dims, cfg):
     return out
 
 
+def oracle_if5_vof_vel_step(grid, dims, cfg):
+    """
+    Consistent coupled VOF 2-subcycle advance + matched velocity correction from post-Poisson
+    state `(alpha^n, u*, p_rgh^n)`:
+      1. Computes frozen projected face Courant numbers `phi_lam = clamp((0.5*dt/dx)*u_f^proj, -0.165, 0.165)`
+         and east-face VOF openness masks ONCE from `(alpha^n, u*, p_rgh^n)`.
+      2. Runs 2 subcycles of 2-pass Zalesak-MULES + 3D CICSAM on `alpha` using that frozen flux.
+      3. Corrects velocity `u* -> u^{n+1}` with `oracle_if5_vel_correct` using the ORIGINAL `alpha^n`.
+      4. Shifts `p_rgh` continuously by `(rho(alpha^{n+1}) - rho(alpha^n)) * gz` on fluid cells to keep
+         `p_tot = p_rgh - rho*gz` continuous and preserve exact `z_ref` shift invariance across finite sweeps.
+    """
+    dt, dx, _, c_alpha, _, _ = cfg
+    w_cic = clamp_py(c_alpha, 0.0, 1.0)
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_p1 = [shift3d_grid(grid, dims, d) for d in axes]
+
+    # 1. Precompute frozen (open_vof, phi_lam) on east faces from (alpha^n, u*, p_rgh^n)
+    op_axes = []
+    phi_axes = []
+    for ax in range(3):
+        ops = []
+        phis = []
+        for idx, cL in enumerate(grid):
+            cR = nbr_p1[ax][idx]
+            aL, _, gzL, bcL, uL, vL, wL, pL, _, _ = cL
+            aR, _, gzR, bcR, uR, vR, wR, pR, _, _ = cR
+            velL = (uL, vL, wL)[ax]
+            velR = (uR, vR, wR)[ax]
+            open_vof = is_fluid_of(bcL) * is_fluid_of(bcR)
+            rhoL = rho_of(aL)
+            rhoR = rho_of(aR)
+            betaF = 2.0 / (rhoL + rhoR)
+            gzF = 0.5 * (gzL + gzR)
+            dpBf = (pR - pL) - gzF * (rhoR - rhoL)
+            phiRaw = (0.5 * (velL + velR) - (dt / dx) * betaF * dpBf) * open_vof
+            phiLam = clamp_py(((0.5 * dt) / dx) * phiRaw, -0.165, 0.165) * open_vof
+            ops.append(open_vof)
+            phis.append(phiLam)
+        op_axes.append(ops)
+        phi_axes.append(phis)
+
+    op_w_axes = [shift3d_grid(op_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
+    op_ee_axes = [shift3d_grid(op_axes[ax], dims, d) for ax, d in enumerate(axes)]
+
+    # 2. Two Zalesak-MULES + 3D CICSAM subcycles with frozen (op, phi)
+    a_cur = [c[0] for c in grid]
+    for _ in range(2):
+        am1 = [shift3d_grid(a_cur, dims, (-d[0], -d[1], -d[2])) for d in axes]
+        ap1 = [shift3d_grid(a_cur, dims, d) for d in axes]
+        ap2 = [shift3d_grid(a_cur, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
+
+        gsq = []
+        for idx, ac in enumerate(a_cur):
+            s = 0.0
+            for ax in range(3):
+                am_ref = lerp_py(ac, am1[ax][idx], op_w_axes[ax][idx])
+                ap_ref = lerp_py(ac, ap1[ax][idx], op_axes[ax][idx])
+                da = 0.5 * (ap_ref - am_ref)
+                s += da * da
+            gsq.append(s)
+        gsq_p1 = [shift3d_grid(gsq, dims, d) for d in axes]
+
+        # Compute east fluxes once
+        ex_axes = []
+        for ax in range(3):
+            ef = []
+            for idx, aL in enumerate(a_cur):
+                aLL = am1[ax][idx]
+                aR = ap1[ax][idx]
+                aRR = ap2[ax][idx]
+                aLL_ref = lerp_py(aL, aLL, op_w_axes[ax][idx])
+                aRR_ref = lerp_py(aR, aRR, op_ee_axes[ax][idx])
+                phiLam = phi_axes[ax][idx]
+                pos = phiLam >= 0.0
+                don = aL if pos else aR
+                acc = aR if pos else aL
+                upr = aLL_ref if pos else aRR_ref
+                f_upw = phiLam * don
+                c_cfl = min(abs(phiLam), 1.0)
+                omc = 1.0 - c_cfl
+                pc = c_cfl * omc
+                d_up = don - upr
+                d_dn = acc - don
+                da_sq = (aR - aL) ** 2
+                g3d = max(da_sq, 0.5 * (gsq[idx] + gsq_p1[ax][idx]))
+                gam = min(1.0, (1.5 * da_sq) / (g3d + 1e-8))
+                s_up = 1.0 if d_up >= 0.0 else -1.0
+                s_ph = 1.0 if pos else -1.0
+                uV = s_up * d_up
+                dV = max(0.0, s_up * d_dn)
+                mVl = (pc * uV * dV) / (uV + dV + 1e-6)
+                chiC = min(c_cfl * dV, omc * uV)
+                cuq = min(chiC, pc * (uV + 3.0 * dV) * 0.125)
+                mCic = lerp_py(cuq, chiC, gam)
+                a_anti = (s_ph * s_up) * lerp_py(mVl, mCic, w_cic)
+                ef.append((f_upw, a_anti))
+            ex_axes.append(ef)
+
+        wx_axes = [shift3d_grid(ex_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
+        r_lims = []
+        for idx, ac in enumerate(a_cur):
+            div_upw = 0.0
+            p_in = 0.0
+            p_out = 0.0
+            for ax in range(3):
+                ue, ae = ex_axes[ax][idx]
+                uw, aw = wx_axes[ax][idx]
+                div_upw += ue - uw
+                p_in += max(-ae, 0.0) + max(aw, 0.0)
+                p_out += max(ae, 0.0) + max(-aw, 0.0)
+            a_low = ac - div_upw
+            rP = min(1.0, max(0.0, 1.0 - a_low) / (p_in + 1e-12))
+            rM = min(1.0, max(0.0, a_low) / (p_out + 1e-12))
+            r_lims.append((rP, rM))
+
+        r_p1 = [shift3d_grid(r_lims, dims, d) for d in axes]
+        ftot_axes = []
+        for ax in range(3):
+            ft = []
+            for idx in range(len(a_cur)):
+                ue, ae = ex_axes[ax][idx]
+                rL = r_lims[idx]
+                rR = r_p1[ax][idx]
+                lim = min(rL[1], rR[0]) if ae >= 0.0 else min(rL[0], rR[1])
+                ft.append(ue + ae * lim)
+            ftot_axes.append(ft)
+        ftot_w = [shift3d_grid(ftot_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
+
+        a_next = []
+        for idx, (ac, c) in enumerate(zip(a_cur, grid)):
+            div_tot = sum(ftot_axes[ax][idx] - ftot_w[ax][idx] for ax in range(3))
+            gz, bc = c[2], c[3]
+            a_adv = clamp_py(ac - div_tot, 0.0, 1.0)
+            sp = sponge_of(bc)
+            a_inf = 1.0 if gz < 0.0 else 0.0
+            a_sp = lerp_py(a_adv, a_inf, sp)
+            a_next.append(clamp_py(a_sp, 0.0, 1.0) * is_fluid_of(bc))
+        a_cur = a_next
+
+    # 3. Velocity correction using ORIGINAL grid (alpha^n, u*, p_rgh^n) + continuous p_rgh shift
+    vel_cells = oracle_if5_vel_correct(grid, dims, cfg)
+    out = []
+    for c_old, c_vel, a_new in zip(grid, vel_cells, a_cur):
+        a_old, nu_t, gz, bc, _, _, _, p_old, _, rhs = c_old
+        _, _, _, _, u_n, v_n, w_n, _, _, _ = c_vel
+        p_warm = (p_old + (rho_of(a_new) - rho_of(a_old)) * gz) * is_fluid_of(bc)
+        out.append((a_new, nu_t, gz, bc, u_n, v_n, w_n, p_warm, p_old, rhs))
+    return out
+
+
 def oracle_if6_two_phase_forces(grid, dims, cfg):
     """
     OpenFOAM `postProcessing/forces` + global two-phase conservation reducer:
@@ -940,6 +1090,13 @@ def generate_problems():
             "effect": "( StateGrid Dims Cfg -- Diag6 )",
             "description": "Reduces total water volume, two-phase mixture kinetic energy & momentum, and 3D craft pressure + mixture-viscous forces (Fx, Fz).",
             "tests": make_tc(oracle_if6_two_phase_forces, is_diag=True),
+        },
+        {
+            "id": "if5_vof_vel_step",
+            "title": "3D Consistent Coupled 2-Subcycle Frozen-Flux CICSAM/MULES VOF + Matched Velocity Projection",
+            "effect": "( StateGrid Dims Cfg -- StateGrid )",
+            "description": "Computes the solenoidal projected face Courant flux ONCE from post-Poisson (alpha^n, u*, p_rgh^n), runs 2 Zalesak-MULES + 3D CICSAM subcycles on alpha with that frozen flux, corrects velocity using alpha^n, and shifts p_rgh continuously by (rho(alpha^{n+1}) - rho(alpha^n))*gz for exact z_ref shift invariance.",
+            "tests": make_tc(oracle_if5_vof_vel_step),
         },
     ]
 

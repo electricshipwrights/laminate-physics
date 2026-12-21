@@ -6,13 +6,14 @@ Step 6 Flagship 3D Naval Hydrodynamics Benchmark:
 (`96 x 48 x 48 = 221,184` 3D cells = `2,211,840` state floats, 833.3:1 water-air density ratio,
 17 GPU PIMPLE/MULES/Poisson kernel dispatches per physical time step = `3,760,128` cell-dispatches/step).
 """
+import argparse
 import json
 import math
 import os
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lam_cli import find_lam_bin
-from lam_sim import compile_kernel, compile_pipeline
+from lam_sim import check_volume_drift, compile_kernel, compile_pipeline, parse_fault_bits
 import re
 import struct
 import subprocess
@@ -27,7 +28,7 @@ from run_interfoam_dambreak import parse_pipe_metrics, read_state_tensor, append
 IF_DIR = os.path.join(ROOT, "lam_interfoam")
 CORPUS = os.path.join(IF_DIR, "interfoam.lay")
 PROBS  = os.path.join(IF_DIR, "problems.json")
-SCHEDULE = "if1a_cicsam_limiters:1,if1b_cicsam_advance:1,if1a_cicsam_limiters:1,if1b_cicsam_advance:1,if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:12,if5_vel_correct:1"
+SCHEDULE = "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:12,if5_vof_vel_step:1"
 
 
 def build_towing_tank_initial_state(nx=96, ny=48, nz=48, dx=0.040, u_inf=1.95):
@@ -99,6 +100,10 @@ def build_towing_tank_initial_state(nx=96, ny=48, nz=48, dx=0.040, u_inf=1.95):
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--max-vol-drift", type=float, default=0.05, help="Fail if |dV/V0| exceeds this relative threshold")
+    args = ap.parse_args()
+
     nx, ny, nz = 96, 48, 48
     n_cells = nx * ny * nz  # 221,184 cells = 2,211,840 state floats!
     dx = 0.040
@@ -150,17 +155,23 @@ def main():
     with open(init_bin, "rb") as fi, open(cur_file, "wb") as fo:
         fo.write(fi.read())
 
+    arr0 = read_state_tensor(init_bin, nx, ny, nz)
+    vol0 = float(np.sum(arr0[..., 0], dtype=np.float64) * (dx ** 3))
+
     history = []
     strut_cols = np.any(in_strut, axis=2)
     foil_cols  = np.any(in_foil, axis=2)
 
     for s_idx in range(1, 9):
         step_num = s_idx * 40
-        subprocess.run([os.path.join(build_dir, "pipe_metal"), cur_file, state_tmp, "40"], capture_output=True, check=True)
+        r_ch = subprocess.run([os.path.join(build_dir, "pipe_metal"), cur_file, state_tmp, "40"], capture_output=True, text=True, check=True)
+        parse_fault_bits(r_ch.stdout, f"hydrofoil step={step_num}")
         append_static_tail(state_tmp, cur_file, dims, cfg)
-        subprocess.run([os.path.join(diag_dir, "bench_c"), cur_file, diag_out, "1"], capture_output=True, check=True)
+        r_dg = subprocess.run([os.path.join(diag_dir, "bench_c"), cur_file, diag_out, "1"], capture_output=True, text=True, check=True)
+        parse_fault_bits(r_dg.stdout, f"hydrofoil diag step={step_num}")
         with open(diag_out, "rb") as f:
             wv, ke, px, pz, fx, fz = struct.unpack("<6f", f.read(24))
+        rel_dvol = check_volume_drift(vol0, wv, args.max_vol_drift, f"hydrofoil step={step_num}")
         st = read_state_tensor(state_tmp, nx, ny, nz)
         alpha_3d = st[..., 0]
         # Free-surface elevation eta(x, y) outside solid-piercing strut columns:
@@ -176,6 +187,7 @@ def main():
             "step": step_num,
             "t_sec": round(step_num * dt, 4),
             "water_vol_m3": round(wv, 5),
+            "rel_vol_drift": rel_dvol,
             "craft_drag_fx_N": round(fx, 2),
             "craft_lift_fz_N": round(fz, 2),
             "eta_trough_mm": round(eta_min, 1),
@@ -184,7 +196,7 @@ def main():
         })
         print(
             f"   step {step_num:3d} (t={step_num*dt:.3f}s): eta=[{eta_min:+.1f} mm, {eta_max:+.1f} mm], "
-            f"Drag Fx={fx:7.2f} N, Lift Fz={fz:7.2f} N, |U|max={umax:.2f} m/s"
+            f"Drag Fx={fx:7.2f} N, Lift Fz={fz:7.2f} N, |U|max={umax:.2f} m/s, dV/V0={rel_dvol:+.2e}"
         )
 
     # Extract final 2D free-surface wave elevation map eta(x, y) [mm] & mid-semispan vertical slice (y = +0.24 m -> iy = 30)
