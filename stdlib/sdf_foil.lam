@@ -18,6 +18,7 @@ package stdlib.sdf_foil
 
 import stdlib.core.*
 import stdlib.vec.*
+import stdlib.sdf_brick.*
 
 // ---------------------------------------------------------------- H105 baseline constants
 
@@ -302,4 +303,224 @@ def h105Sdf2(c, q) = {
   val phi = select(useSeg, phiSeg, phiC)
   val g = Complex(select(useSeg, nSeg.re, gC.re), select(useSeg, nSeg.im, gC.im))
   (phi, g)
+}
+
+// ---------------------------------------------------------------- 3D finite-span planform & OBB early-out
+
+// Conservative foil-local AABB `(minPt: Vec3, maxPt: Vec3)` and Sampson Lipschitz factor `invLip = 1 / L_max`
+// enclosing the entire swept/tapered/dihedral/twisted H105 foil across `s in [0, 1]`.
+// Guaranteed: for every point outside `[minPt, maxPt]`, `phi_foil(p) >= aabbDist(p) * invLip`.
+def h105Foil3dBoxSpec(section, spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, dThickTip, dCambTip) = {
+  val spanLen = (spanMax - spanMin).max(1e-12)
+  val cMax = chordRoot.max(chordTip).max(1e-12)
+  val maxT = section.thickness.abs.max((section.thickness + dThickTip).abs) + 0.5 * section.teThickness.abs
+  val maxC = section.camber.abs.max((section.camber + dCambTip).abs)
+  val xPiv0 = 0.25 * chordRoot
+  val xPiv1 = sweepTip + 0.25 * chordTip
+  val zPiv0 = 0.0
+  val zPiv1 = dihedralTip
+  // Conservative rotated unit-section radii around quarter-chord (0.25, 0) covering LE/TE & camber/wedge overrides.
+  val rx = 0.85 * cMax
+  val rz = (0.18 + 0.85 * maxT + 1.5 * maxC) * cMax
+  val dTwistAbs = (twistTip - twistRoot).abs
+  val sinEnd = twistRoot.sin.abs.max(twistTip.sin.abs)
+  val sinMax = select(dTwistAbs > 0.5, 1.0, sinEnd)
+  val exHalf = rx + rz * sinMax
+  val ezHalf = rz + rx * sinMax
+  val minPt = Vec3(xPiv0.min(xPiv1) - exHalf, spanMin, zPiv0.min(zPiv1) - ezHalf)
+  val maxPt = Vec3(xPiv0.max(xPiv1) + exHalf, spanMax, zPiv0.max(zPiv1) + ezHalf)
+  // Upper bound on surface-evaluated `|df/dy_f|` across all `s in [0, 1]` and all contour points.
+  val dChord = chordTip - chordRoot
+  val dxPivDs = sweepTip + 0.25 * dChord
+  val pivSlope = (dxPivDs.sq + dihedralTip.sq).sqrt
+  val slopeBound = (pivSlope + 0.90 * dChord.abs + 0.90 * cMax * dTwistAbs) / spanLen
+  val invLip = 1.0 / (1.0 + slopeBound.sq).sqrt
+  ((minPt, maxPt), invLip)
+}
+
+// Conservative lower bound `dBoxScaled <= phi_foil(p)` from an already-computed craft body point `craftBodyPt`.
+// Returns `0.0` inside the foil OBB and `> 0.0` outside (strictly `<= phi_foil`, bit-preserving for CSG skip).
+def h105Foil3dBoxDist(boxSpec, mountOrigin, mountRotT, symAxis, symValue, demiOff, craftBodyPt) = {
+  val ((minPt, maxPt), invLip) = boxSpec
+  val bFold = sdfFoldBodyPointPhi(craftBodyPt, symAxis, symValue, demiOff)
+  val pFoil = mountRotT.mulVec(bFold - mountOrigin)
+  val ex = sdfAxisOvershoot(pFoil.x, minPt.x, maxPt.x)
+  val ey = sdfAxisOvershoot(pFoil.y, minPt.y, maxPt.y)
+  val ez = sdfAxisOvershoot(pFoil.z, minPt.z, maxPt.z)
+  val d2 = ex.sq + ey.sq + ez.sq
+  val dBox = select(d2 > 0.0, select(d2 > 0.0, d2, 1.0).sqrt, 0.0)
+  dBox * invLip
+}
+
+// Evaluates exact 3D finite-span H105 foil/strut signed distance and world-space gradient `(phi, gradWorld)`
+// from craft body coordinates `craftBodyPt = pose.pivot + craftRotT * (worldPt - pose.cg)`.
+// Planform: linear chord taper, LE sweep, dihedral, quarter-chord twist (+ = LE up), optional root-to-tip
+// thickness/camber morph, surface-point Sampson normalization (`|grad| = 1` on swept/tapered/twisted surfaces),
+// optional root cap (`capMin = false` for mirrored centerline half-wings), and smooth `tipRadius` rounding.
+def h105Foil3dEvalBody(
+  section,
+  spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, dThickTip, dCambTip, tipRadius, capMin,
+  mountOrigin, mountRotT, symAxis, symValue, demiOff,
+  craftRotT, craftBodyPt,
+) = {
+  val (bFold, (symFlips, _)) = sdfFoldBodyPointFull(craftBodyPt, symAxis, symValue, demiOff)
+  val pFoil = mountRotT.mulVec(bFold - mountOrigin)
+
+  val spanLen = (spanMax - spanMin).max(1e-12)
+  val sRaw = (pFoil.y - spanMin) / spanLen
+  val s = sRaw.clamp01
+  val inSpan = sRaw > 0.0 && sRaw < 1.0
+
+  val c = lerp(chordRoot, chordTip, s).max(1e-12)
+  val dChord = chordTip - chordRoot
+  val a = lerp(twistRoot, twistTip, s)
+  val dTwist = twistTip - twistRoot
+  val xPiv = s * sweepTip + 0.25 * c
+  val zPiv = s * dihedralTip
+
+  // Inverse pitch rotation R_y(-a) into section frame (+x aft, +z up; +a raises LE and lowers TE).
+  val ca = a.cos
+  val sa = a.sin
+  val dxf = pFoil.x - xPiv
+  val dzf = pFoil.z - zPiv
+  val dxs = dxf * ca - dzf * sa
+  val dzs = dxf * sa + dzf * ca
+  val invC = 1.0 / c
+  val q = Complex(0.25 + dxs * invC, dzs * invC)
+
+  val secS = H105Params(
+    section.thickness + s * dThickTip,
+    section.xThickness,
+    section.camber + s * dCambTip,
+    section.xCamber,
+    section.leRadius,
+    section.teWedge,
+    section.leCamberAngle,
+    section.teCamberAngle,
+    section.teThickness,
+    section.hasLeRadius,
+    section.hasTeWedge,
+    section.hasLeCamberAngle,
+    section.hasTeCamberAngle,
+  )
+  val coeffs = h105Resolve(secS)
+  val (phi2, g2) = h105Sdf2(coeffs, q)
+
+  // Surface-point Sampson normalization: exact `|grad| = 1` on swept/tapered/twisted zero level-set,
+  // strictly bounded in the far field (linear growth as r -> inf) and C0-continuous across span ends.
+  val xSurfU = (q.re - phi2 * g2.re) - 0.25
+  val zSurfU = q.im - phi2 * g2.im
+  val dxPivDs = sweepTip + 0.25 * dChord
+  val rotPivX = -dxPivDs * ca + dihedralTip * sa
+  val rotPivZ = -dxPivDs * sa - dihedralTip * ca
+  val vSecX = rotPivX - c * zSurfU * dTwist - xSurfU * dChord
+  val vSecZ = rotPivZ + c * xSurfU * dTwist - zSurfU * dChord
+  val dfDySurf = (g2.re * vSecX + g2.im * vSecZ) / spanLen
+  val invNorm = 1.0 / (1.0 + dfDySurf.sq).sqrt
+
+  val dSec = (c * phi2) * invNorm
+  val dfDx = g2.re * ca + g2.im * sa
+  val dfDz = -g2.re * sa + g2.im * ca
+  val gSec = Vec3(dfDx * invNorm, select(inSpan, dfDySurf * invNorm, 0.0), dfDz * invNorm)
+
+  // Spanwise extrusion cap (`capMin = false` keeps symmetry-plane root uncapped).
+  val dLo = spanMin - pFoil.y
+  val dHi = pFoil.y - spanMax
+  val useLo = capMin && dLo > dHi
+  val dSpan = select(useLo, dLo, dHi)
+  val gSpan = Vec3(0.0, select(useLo, -1.0, 1.0), 0.0)
+
+  // Exact extrusion with optional C1 rounded tip fillet of radius `r = tipRadius.posPart`.
+  val r = tipRadius.posPart
+  val ra = dSec + r
+  val rb = dSpan + r
+  val pa = ra.posPart
+  val pb = rb.posPart
+  val h2 = pa.sq + pb.sq
+  val hasOut = h2 > 0.0
+  val hSafe = select(hasOut, h2, 1.0).sqrt
+  val h = select(hasOut, hSafe, 0.0)
+  val invH = select(hasOut, 1.0 / hSafe, 0.0)
+  val phi = ra.max(rb).min(0.0) + h - r
+  val gFoil = v3Select(
+    hasOut,
+    (gSec * pa + gSpan * pb) * invH,
+    v3Select(ra >= rb, gSec, gSpan),
+  )
+
+  val gFold = mountRotT.transpose.mulVec(gFoil)
+  val gBody = Vec3(gFold.x * symFlips.x, gFold.y * symFlips.y, gFold.z * symFlips.z)
+  val gradWorld = craftRotT.transpose.mulVec(gBody)
+  (phi, gradWorld)
+}
+
+// Value-only 3D finite-span H105 foil/strut signed distance `phi` (skips gradient assembly for lighter `@grad` / `chi`).
+def h105Foil3dPhiBody(
+  section,
+  spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, dThickTip, dCambTip, tipRadius, capMin,
+  mountOrigin, mountRotT, symAxis, symValue, demiOff,
+  craftBodyPt,
+) = {
+  val bFold = sdfFoldBodyPointPhi(craftBodyPt, symAxis, symValue, demiOff)
+  val pFoil = mountRotT.mulVec(bFold - mountOrigin)
+
+  val spanLen = (spanMax - spanMin).max(1e-12)
+  val s = ((pFoil.y - spanMin) / spanLen).clamp01
+
+  val c = lerp(chordRoot, chordTip, s).max(1e-12)
+  val dChord = chordTip - chordRoot
+  val a = lerp(twistRoot, twistTip, s)
+  val dTwist = twistTip - twistRoot
+  val xPiv = s * sweepTip + 0.25 * c
+  val zPiv = s * dihedralTip
+
+  val ca = a.cos
+  val sa = a.sin
+  val dxf = pFoil.x - xPiv
+  val dzf = pFoil.z - zPiv
+  val dxs = dxf * ca - dzf * sa
+  val dzs = dxf * sa + dzf * ca
+  val invC = 1.0 / c
+  val q = Complex(0.25 + dxs * invC, dzs * invC)
+
+  val secS = H105Params(
+    section.thickness + s * dThickTip,
+    section.xThickness,
+    section.camber + s * dCambTip,
+    section.xCamber,
+    section.leRadius,
+    section.teWedge,
+    section.leCamberAngle,
+    section.teCamberAngle,
+    section.teThickness,
+    section.hasLeRadius,
+    section.hasTeWedge,
+    section.hasLeCamberAngle,
+    section.hasTeCamberAngle,
+  )
+  val coeffs = h105Resolve(secS)
+  val (phi2, g2) = h105Sdf2(coeffs, q)
+
+  val xSurfU = (q.re - phi2 * g2.re) - 0.25
+  val zSurfU = q.im - phi2 * g2.im
+  val dxPivDs = sweepTip + 0.25 * dChord
+  val rotPivX = -dxPivDs * ca + dihedralTip * sa
+  val rotPivZ = -dxPivDs * sa - dihedralTip * ca
+  val vSecX = rotPivX - c * zSurfU * dTwist - xSurfU * dChord
+  val vSecZ = rotPivZ + c * xSurfU * dTwist - zSurfU * dChord
+  val dfDySurf = (g2.re * vSecX + g2.im * vSecZ) / spanLen
+  val dSec = (c * phi2) / (1.0 + dfDySurf.sq).sqrt
+
+  val dLo = spanMin - pFoil.y
+  val dHi = pFoil.y - spanMax
+  val dSpan = select(capMin && dLo > dHi, dLo, dHi)
+
+  val r = tipRadius.posPart
+  val ra = dSec + r
+  val rb = dSpan + r
+  val pa = ra.posPart
+  val pb = rb.posPart
+  val h2 = pa.sq + pb.sq
+  val h = select(h2 > 0.0, select(h2 > 0.0, h2, 1.0).sqrt, 0.0)
+  ra.max(rb).min(0.0) + h - r
 }

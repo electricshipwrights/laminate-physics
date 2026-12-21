@@ -349,3 +349,318 @@ def lam_params(sec_kwargs):
     return [k.get("thickness", T0), k.get("xThickness", ETA_T0), k.get("camber", F0),
             k.get("xCamber", ETA_C0), le_r, te_w, le_a, te_a, k.get("teThickness", 0.0),
             has_le_r, has_te_w, has_le_a, has_te_a]
+
+
+# ---------------------------------------------------------------- 3D finite-span foil, OBB early-out & hybrid CSG
+
+def quat_to_rot_transpose_py(q):
+    w, x, y, z = q
+    r00 = 1.0 - 2.0 * (y * y + z * z)
+    r01 = 2.0 * (x * y - w * z)
+    r02 = 2.0 * (x * z + w * y)
+    r10 = 2.0 * (x * y + w * z)
+    r11 = 1.0 - 2.0 * (x * x + z * z)
+    r12 = 2.0 * (y * z - w * x)
+    r20 = 2.0 * (x * z - w * y)
+    r21 = 2.0 * (y * z + w * x)
+    r22 = 1.0 - 2.0 * (x * x + y * y)
+    return ((r00, r10, r20), (r01, r11, r21), (r02, r12, r22))
+
+
+def _mat3_mul_vec(m, v):
+    return (
+        m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+        m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+        m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+    )
+
+
+def _mat3_transpose_mul_vec(m, v):
+    return (
+        m[0][0] * v[0] + m[1][0] * v[1] + m[2][0] * v[2],
+        m[0][1] * v[0] + m[1][1] * v[1] + m[2][1] * v[2],
+        m[0][2] * v[0] + m[1][2] * v[1] + m[2][2] * v[2],
+    )
+
+
+def _fold_axis_full(coord, sym_val, demi):
+    d_outer = coord - sym_val
+    if d_outer < 0.0:
+        c1 = sym_val - d_outer
+        f1 = -1.0
+    else:
+        c1 = coord
+        f1 = 1.0
+    c2 = c1 - demi
+    delta = c2 - sym_val
+    if delta < 0.0:
+        return sym_val - delta, f1 * -1.0
+    return c2, f1
+
+
+def _fold_body_point(b_pt, sym_axis, sym_val, demi):
+    flips = [1.0, 1.0, 1.0]
+    out = list(b_pt)
+    if sym_axis in (0, 1, 2):
+        out[sym_axis], flips[sym_axis] = _fold_axis_full(out[sym_axis], sym_val, demi)
+    return tuple(out), tuple(flips)
+
+
+def _overshoot(v, lo, hi):
+    return (v - lo) if v < lo else ((v - hi) if v > hi else 0.0)
+
+
+def smoothstep_chi_py(phi, eps_sdf):
+    sig = max(0.0, min(1.0, 0.5 - phi / (2.0 * eps_sdf)))
+    return sig * sig * (3.0 - 2.0 * sig)
+
+
+class Foil3D:
+    """Reference 3D finite-span H105 foil/strut matching `SdfFoil3D` in `stdlib/sdf_foil.{lam,lay}`."""
+
+    def __init__(
+        self,
+        section_kwargs=None,
+        span_min=0.0,
+        span_max=0.5,
+        chord_root=0.25,
+        chord_tip=0.25,
+        sweep_tip=0.0,
+        dihedral_tip=0.0,
+        twist_root=0.0,
+        twist_tip=0.0,
+        d_thickness_tip=0.0,
+        d_camber_tip=0.0,
+        tip_radius=0.0,
+        cap_min=True,
+        mount_origin=(0.0, 0.0, 0.0),
+        mount_quat=(1.0, 0.0, 0.0, 0.0),
+        sym_axis=-1,
+        sym_value=0.0,
+        demi_off=0.0,
+        csg_op=0,
+        smooth_k=0.0,
+        active=True,
+    ):
+        self.section_kwargs = dict(section_kwargs or {})
+        self.span_min = float(span_min)
+        self.span_max = float(span_max)
+        self.chord_root = float(chord_root)
+        self.chord_tip = float(chord_tip)
+        self.sweep_tip = float(sweep_tip)
+        self.dihedral_tip = float(dihedral_tip)
+        self.twist_root = float(twist_root)
+        self.twist_tip = float(twist_tip)
+        self.d_thickness_tip = float(d_thickness_tip)
+        self.d_camber_tip = float(d_camber_tip)
+        self.tip_radius = float(tip_radius)
+        self.cap_min = bool(cap_min)
+        self.mount_origin = tuple(float(v) for v in mount_origin)
+        self.mount_quat = tuple(float(v) for v in mount_quat)
+        self.sym_axis = int(sym_axis)
+        self.sym_value = float(sym_value)
+        self.demi_off = float(demi_off)
+        self.csg_op = int(csg_op)
+        self.smooth_k = float(smooth_k)
+        self.active = bool(active)
+
+    def box_spec(self):
+        p = lam_params(self.section_kwargs)
+        thickness, camber, te_thk = p[0], p[2], p[8]
+        span_len = max(self.span_max - self.span_min, 1e-12)
+        c_max = max(self.chord_root, self.chord_tip, 1e-12)
+        max_t = max(abs(thickness), abs(thickness + self.d_thickness_tip)) + 0.5 * abs(te_thk)
+        max_c = max(abs(camber), abs(camber + self.d_camber_tip))
+        x_piv0 = 0.25 * self.chord_root
+        x_piv1 = self.sweep_tip + 0.25 * self.chord_tip
+        z_piv0 = 0.0
+        z_piv1 = self.dihedral_tip
+        rx = 0.85 * c_max
+        rz = (0.18 + 0.85 * max_t + 1.5 * max_c) * c_max
+        d_twist_abs = abs(self.twist_tip - self.twist_root)
+        sin_end = max(abs(math.sin(self.twist_root)), abs(math.sin(self.twist_tip)))
+        sin_max = 1.0 if d_twist_abs > 0.5 else sin_end
+        ex_half = rx + rz * sin_max
+        ez_half = rz + rx * sin_max
+        min_pt = (min(x_piv0, x_piv1) - ex_half, self.span_min, min(z_piv0, z_piv1) - ez_half)
+        max_pt = (max(x_piv0, x_piv1) + ex_half, self.span_max, max(z_piv0, z_piv1) + ez_half)
+        d_chord = self.chord_tip - self.chord_root
+        dx_piv_ds = self.sweep_tip + 0.25 * d_chord
+        piv_slope = math.hypot(dx_piv_ds, self.dihedral_tip)
+        slope_bound = (piv_slope + 0.90 * abs(d_chord) + 0.90 * c_max * d_twist_abs) / span_len
+        inv_lip = 1.0 / math.sqrt(1.0 + slope_bound * slope_bound)
+        return (min_pt, max_pt), inv_lip
+
+    def box_dist_body(self, craft_body_pt):
+        (min_pt, max_pt), inv_lip = self.box_spec()
+        mount_rot_t = quat_to_rot_transpose_py(self.mount_quat)
+        b_fold, _ = _fold_body_point(craft_body_pt, self.sym_axis, self.sym_value, self.demi_off)
+        rel = (b_fold[0] - self.mount_origin[0], b_fold[1] - self.mount_origin[1], b_fold[2] - self.mount_origin[2])
+        p_foil = _mat3_mul_vec(mount_rot_t, rel)
+        ex = _overshoot(p_foil[0], min_pt[0], max_pt[0])
+        ey = _overshoot(p_foil[1], min_pt[1], max_pt[1])
+        ez = _overshoot(p_foil[2], min_pt[2], max_pt[2])
+        d2 = ex * ex + ey * ey + ez * ez
+        return (math.sqrt(d2) if d2 > 0.0 else 0.0) * inv_lip
+
+    def eval_body(self, craft_rot_t, craft_body_pt):
+        mount_rot_t = quat_to_rot_transpose_py(self.mount_quat)
+        b_fold, sym_flips = _fold_body_point(craft_body_pt, self.sym_axis, self.sym_value, self.demi_off)
+        rel = (b_fold[0] - self.mount_origin[0], b_fold[1] - self.mount_origin[1], b_fold[2] - self.mount_origin[2])
+        p_foil = _mat3_mul_vec(mount_rot_t, rel)
+
+        span_len = max(self.span_max - self.span_min, 1e-12)
+        s_raw = (p_foil[1] - self.span_min) / span_len
+        s = max(0.0, min(1.0, s_raw))
+        in_span = 0.0 < s_raw < 1.0
+
+        c = max(self.chord_root + (self.chord_tip - self.chord_root) * s, 1e-12)
+        d_chord = self.chord_tip - self.chord_root
+        a = self.twist_root + (self.twist_tip - self.twist_root) * s
+        d_twist = self.twist_tip - self.twist_root
+        x_piv = s * self.sweep_tip + 0.25 * c
+        z_piv = s * self.dihedral_tip
+
+        ca, sa = math.cos(a), math.sin(a)
+        dxf = p_foil[0] - x_piv
+        dzf = p_foil[2] - z_piv
+        dxs = dxf * ca - dzf * sa
+        dzs = dxf * sa + dzf * ca
+        q = (0.25 + dxs / c, dzs / c)
+
+        sec_kw = dict(self.section_kwargs)
+        base_t = sec_kw.get("thickness", T0)
+        base_c = sec_kw.get("camber", F0)
+        sec_kw["thickness"] = base_t + s * self.d_thickness_tip
+        sec_kw["camber"] = base_c + s * self.d_camber_tip
+        sec = H105(**sec_kw)
+        phi2, g2, _ = sdf_kernel(sec, q)
+
+        x_surf_u = (q[0] - phi2 * g2[0]) - 0.25
+        z_surf_u = q[1] - phi2 * g2[1]
+        dx_piv_ds = self.sweep_tip + 0.25 * d_chord
+        rot_piv_x = -dx_piv_ds * ca + self.dihedral_tip * sa
+        rot_piv_z = -dx_piv_ds * sa - self.dihedral_tip * ca
+        v_sec_x = rot_piv_x - c * z_surf_u * d_twist - x_surf_u * d_chord
+        v_sec_z = rot_piv_z + c * x_surf_u * d_twist - z_surf_u * d_chord
+        df_dy_surf = (g2[0] * v_sec_x + g2[1] * v_sec_z) / span_len
+        inv_norm = 1.0 / math.sqrt(1.0 + df_dy_surf * df_dy_surf)
+
+        d_sec = (c * phi2) * inv_norm
+        df_dx = g2[0] * ca + g2[1] * sa
+        df_dz = -g2[0] * sa + g2[1] * ca
+        g_sec = (df_dx * inv_norm, (df_dy_surf * inv_norm) if in_span else 0.0, df_dz * inv_norm)
+
+        d_lo = self.span_min - p_foil[1]
+        d_hi = p_foil[1] - self.span_max
+        use_lo = self.cap_min and d_lo > d_hi
+        d_span = d_lo if use_lo else d_hi
+        g_span = (0.0, -1.0 if use_lo else 1.0, 0.0)
+
+        r = max(0.0, self.tip_radius)
+        ra = d_sec + r
+        rb = d_span + r
+        pa = max(0.0, ra)
+        pb = max(0.0, rb)
+        h2 = pa * pa + pb * pb
+        if h2 > 0.0:
+            h = math.sqrt(h2)
+            inv_h = 1.0 / h
+            phi = min(0.0, max(ra, rb)) + h - r
+            g_foil = (
+                (g_sec[0] * pa + g_span[0] * pb) * inv_h,
+                (g_sec[1] * pa + g_span[1] * pb) * inv_h,
+                (g_sec[2] * pa + g_span[2] * pb) * inv_h,
+            )
+        else:
+            phi = min(0.0, max(ra, rb)) - r
+            g_foil = g_sec if ra >= rb else g_span
+
+        g_fold = _mat3_transpose_mul_vec(mount_rot_t, g_foil)
+        g_body = (g_fold[0] * sym_flips[0], g_fold[1] * sym_flips[1], g_fold[2] * sym_flips[2])
+        g_world = _mat3_transpose_mul_vec(craft_rot_t, g_body)
+        return phi, g_world
+
+    def eval_world(self, cg, pivot, quat, pos):
+        craft_rot_t = quat_to_rot_transpose_py(quat)
+        dw = (pos[0] - cg[0], pos[1] - cg[1], pos[2] - cg[2])
+        r_dw = _mat3_mul_vec(craft_rot_t, dw)
+        craft_body_pt = (pivot[0] + r_dw[0], pivot[1] + r_dw[1], pivot[2] + r_dw[2])
+        return self.eval_body(craft_rot_t, craft_body_pt)
+
+
+def csg_op_sample_py(op, sa, sb, k):
+    a, ga = sa
+    b, gb = sb
+    if op == 0:
+        return (a, ga) if a <= b else (b, gb)
+    if op == 1:
+        if k > 1e-12:
+            h = max(k - abs(a - b), 0.0) / k
+            phi = min(a, b) - (k / 6.0) * h * h * h
+            wb = (0.5 * h * h) if a <= b else (1.0 - 0.5 * h * h)
+            wa = 1.0 - wb
+            return phi, (ga[0] * wa + gb[0] * wb, ga[1] * wa + gb[1] * wb, ga[2] * wa + gb[2] * wb)
+        return (a, ga) if a <= b else (b, gb)
+    if op == 2:
+        return csg_op_sample_py(4, sa, (-b, (-gb[0], -gb[1], -gb[2])), k)
+    if op == 3:
+        return csg_op_sample_py(5, sa, (-b, (-gb[0], -gb[1], -gb[2])), k)
+    if op == 4:
+        return (a, ga) if a >= b else (b, gb)
+    if op == 5:
+        if k > 1e-12:
+            h = max(k - abs(a - b), 0.0) / k
+            phi = max(a, b) + (k / 6.0) * h * h * h
+            wb = (0.5 * h * h) if a >= b else (1.0 - 0.5 * h * h)
+            wa = 1.0 - wb
+            return phi, (ga[0] * wa + gb[0] * wb, ga[1] * wa + gb[1] * wb, ga[2] * wa + gb[2] * wb)
+        return (a, ga) if a >= b else (b, gb)
+    raise ValueError(f"Unknown csg op {op}")
+
+
+def csg_can_skip_phi_py(op, acc, d_box, k):
+    if d_box <= 0.0:
+        return False
+    if op == 0:
+        return d_box > acc
+    if op == 1:
+        return d_box > acc + k
+    if op == 2:
+        return d_box > -acc
+    if op == 3:
+        return d_box > -acc + k
+    return False
+
+
+def csg_can_skip_chi_py(op, acc, d_box, k, eps_rem):
+    if d_box <= 0.0:
+        return False
+    if op == 0:
+        return d_box > acc or (acc >= eps_rem and d_box >= eps_rem)
+    if op == 1:
+        return d_box > acc + k or (acc >= eps_rem + k and d_box >= eps_rem + k)
+    if op == 2:
+        return d_box > -acc
+    if op == 3:
+        return d_box > -acc + k
+    return False
+
+
+def eval_two_level_craft_py(brick, cg, pivot, quat, demi_off, foils, pos, use_obb_skip=True):
+    from sdf_brick_py import sample_two_level_brick_py
+
+    craft_rot_t = quat_to_rot_transpose_py(quat)
+    acc = sample_two_level_brick_py(brick, cg, pivot, craft_rot_t, demi_off, pos)
+    dw = (pos[0] - cg[0], pos[1] - cg[1], pos[2] - cg[2])
+    r_dw = _mat3_mul_vec(craft_rot_t, dw)
+    craft_body_pt = (pivot[0] + r_dw[0], pivot[1] + r_dw[1], pivot[2] + r_dw[2])
+    for fj in foils:
+        if not fj.active:
+            continue
+        if use_obb_skip and csg_can_skip_phi_py(fj.csg_op, acc[0], fj.box_dist_body(craft_body_pt), fj.smooth_k):
+            continue
+        fs = fj.eval_body(craft_rot_t, craft_body_pt)
+        acc = csg_op_sample_py(fj.csg_op, acc, fs, fj.smooth_k)
+    return acc
+

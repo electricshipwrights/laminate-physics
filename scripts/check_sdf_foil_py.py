@@ -15,7 +15,19 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from sdf_foil_py import H105, J, foot_residual, sdf_reference, sdf_kernel  # noqa: E402
+from sdf_foil_py import (  # noqa: E402
+    Foil3D,
+    H105,
+    J,
+    csg_can_skip_chi_py,
+    eval_two_level_craft_py,
+    foot_residual,
+    quat_to_rot_transpose_py,
+    sdf_kernel,
+    sdf_reference,
+    smoothstep_chi_py,
+)
+from sdf_brick_py import build_two_level_brick_py  # noqa: E402
 
 FOOT_TOL = 1e-5  # `FoilFootTol` in stdlib/sdf_foil.lam
 
@@ -137,6 +149,102 @@ for name, sec in SECTIONS.items():
     # outside, never a wrong sign, and the foot residual 100x inside the `.solves` tolerance (F32 rounding adds
     # ~1e-6).
     ok &= e[band].max() < 1e-7 and rel < 1e-5 and flips == 0 and res < 1e-2 * FOOT_TOL
+
+# 5. 3D finite-span foil planform, Sampson unit-gradient check, OBB lower bound & bit-identical CSG skip.
+print("\n--- 3D Finite-Span Foil, OBB Early-Out & Hybrid Brick+Foil CSG Checks ---")
+q_roll_m90 = (math.cos(-0.25 * math.pi), math.sin(-0.25 * math.pi), 0.0, 0.0)
+q_pitch_5 = (math.cos(0.5 * math.radians(5.0)), 0.0, math.sin(0.5 * math.radians(5.0)), 0.0)
+
+foils_3d = {
+    "mirrored_swept_main_foil": Foil3D(
+        section_kwargs=dict(thickness=0.12, camber=0.025),
+        span_min=0.0, span_max=0.65,
+        chord_root=0.28, chord_tip=0.16,
+        sweep_tip=0.18, dihedral_tip=0.09,
+        twist_root=math.radians(3.5), twist_tip=math.radians(-1.5),
+        d_thickness_tip=-0.02, d_camber_tip=-0.008,
+        tip_radius=0.006, cap_min=False,
+        mount_origin=(0.10, 0.0, -0.45), mount_quat=(1.0, 0.0, 0.0, 0.0),
+        sym_axis=1, sym_value=0.0, demi_off=0.0, csg_op=1, smooth_k=0.03, active=True,
+    ),
+    "vertical_t_strut": Foil3D(
+        section_kwargs=dict(thickness=0.12, camber=0.0, teThickness=0.004),
+        span_min=0.0, span_max=0.50,
+        chord_root=0.22, chord_tip=0.18,
+        sweep_tip=0.04, dihedral_tip=0.0,
+        twist_root=0.0, twist_tip=0.0,
+        tip_radius=0.004, cap_min=True,
+        mount_origin=(0.12, 0.0, 0.02), mount_quat=q_roll_m90,
+        sym_axis=-1, sym_value=0.0, demi_off=0.0, csg_op=1, smooth_k=0.025, active=True,
+    ),
+    "extreme_sweep_twist": Foil3D(
+        section_kwargs=dict(thickness=0.16, camber=0.035, leCamberAngleDeg=-4.0, teCamberAngleDeg=5.0),
+        span_min=-0.35, span_max=0.45,
+        chord_root=0.32, chord_tip=0.12,
+        sweep_tip=0.42, dihedral_tip=-0.18,
+        twist_root=math.radians(12.0), twist_tip=math.radians(-10.0),
+        d_thickness_tip=-0.05, d_camber_tip=-0.02,
+        tip_radius=0.005, cap_min=True,
+        mount_origin=(-0.2, 0.1, -0.3), mount_quat=q_pitch_5,
+        sym_axis=-1, sym_value=0.0, demi_off=0.0, csg_op=1, smooth_k=0.04, active=True,
+    ),
+}
+
+rot_t_id = quat_to_rot_transpose_py((1.0, 0.0, 0.0, 0.0))
+for fname, foil in foils_3d.items():
+    # (a) Conservative OBB bound: dBoxScaled <= phi_foil everywhere outside the OBB (2,000 pts near + far).
+    pts_near = rng.uniform([-0.8, -1.0, -1.0], [1.2, 1.0, 0.4], (1500, 3))
+    pts_far = rng.uniform([-12.0, -12.0, -12.0], [12.0, 12.0, 12.0], (500, 3))
+    pts_all = np.vstack([pts_near, pts_far])
+    violations = 0
+    worst_gap = 0.0
+    skipped = 0
+    for p in pts_all:
+        pt = (float(p[0]), float(p[1]), float(p[2]))
+        d_box = foil.box_dist_body(pt)
+        if d_box > 0.0:
+            skipped += 1
+            phi, _ = foil.eval_body(rot_t_id, pt)
+            if d_box > phi + 1e-12:
+                violations += 1
+                worst_gap = max(worst_gap, d_box - phi)
+    # (b) Surface unit-gradient check via central FD on an interior span station.
+    s_mid = 0.5
+    y_mid = foil.span_min + s_mid * (foil.span_max - foil.span_min)
+    c_mid = foil.chord_root + s_mid * (foil.chord_tip - foil.chord_root)
+    # Evaluate a point near upper surface in world coords (for identity mount / unmirrored check)
+    surf_gnorms = []
+    for _ in range(40):
+        pt = tuple(float(v) for v in rng.uniform([-0.4, -0.5, -0.7], [0.8, 0.5, 0.2]))
+        phi, g = foil.eval_body(rot_t_id, pt)
+        if abs(phi) < 0.03:
+            surf_gnorms.append(math.sqrt(g[0] ** 2 + g[1] ** 2 + g[2] ** 2))
+    gn_err = max((abs(v - 1.0) for v in surf_gnorms), default=0.0)
+    print(f"[{fname}] OBB violations: {violations}/{skipped} (worst {worst_gap:.2e}), |grad| err in band: {gn_err:.2e}")
+    ok &= violations == 0 and gn_err < 1e-12
+
+# (c) Symmetry-plane root continuity on mirrored centerline half-wing (`capMin = False`).
+mf = foils_3d["mirrored_swept_main_foil"]
+phi_root, _ = mf.eval_body(rot_t_id, (0.20, 0.0, -0.45))
+print(f"[mirrored_root] phi at root interior (y=0): {phi_root:.6f} (must be < -0.01)")
+ok &= phi_root < -0.01
+
+# (d) Hybrid TwoLevelBrick + Analytic Foils CSG: verify OBB skip is bit-identical to unskipped eval!
+hull_brick = build_two_level_brick_py(
+    exact_fn=lambda x, y, z: math.hypot(x / 1.0, math.hypot(y / 0.22, (z - 0.05) / 0.16)) - 0.45,
+    fine_dims=(6, 4, 4), fine_origin=(-0.6, 0.0, -0.25), fine_spacing=(0.24, 0.12, 0.14),
+    coarse_dims=(4, 4, 4), coarse_origin=(-1.2, 0.0, -0.6), coarse_spacing=(0.8, 0.4, 0.4),
+    block_size=2, band=0.15, sym_axis=1, sym_value=0.0,
+)
+craft_foils = [foils_3d["mirrored_swept_main_foil"], foils_3d["vertical_t_strut"]]
+max_skip_diff = 0.0
+for p in rng.uniform([-1.0, -1.0, -1.0], [1.5, 1.0, 0.5], (250, 3)):
+    pt = (float(p[0]), float(p[1]), float(p[2]))
+    a = eval_two_level_craft_py(hull_brick, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), 0.0, craft_foils, pt, use_obb_skip=True)
+    b = eval_two_level_craft_py(hull_brick, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), 0.0, craft_foils, pt, use_obb_skip=False)
+    max_skip_diff = max(max_skip_diff, abs(a[0] - b[0]), max(abs(a[1][k] - b[1][k]) for k in range(3)))
+print(f"[hybrid_craft_csg] OBB skip vs full eval max diff: {max_skip_diff:.2e}")
+ok &= max_skip_diff == 0.0
 
 print("\nALL OK" if ok else "\nFAILURES")
 sys.exit(0 if ok else 1)

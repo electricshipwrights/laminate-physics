@@ -6,6 +6,7 @@ import stdlib.vec.*
 import stdlib.stencil3d.*
 import stdlib.vof.*
 import stdlib.sdf_brick.*
+import stdlib.sdf_foil.*
 
 type SkCell = ((Complex[F32], Complex[F32]), (Vec3[F32], (Vec3[F32], Vec3[F32])))
 type SkSim6 = (Complex[F32], (Complex[F32], Complex[F32]))
@@ -150,6 +151,34 @@ kernel def sk0_sdf_two_level_hull[N, P, S, C](
   val pose = SdfPose(cg, Vec3(0.0, 0.0, 0.0), quat, demiOff)
   val pts = grid.view.map { c => c._2._1 }
   val chis = sampleTwoLevelChiView(pool, slots, coarse, pts, brickDims, brickGeom, pose, epsSdf)
+  grid.view.zip(chis).map { (c, chi) =>
+    val bc = c._1._2.im
+    ((c._1._1, Complex(chi * isFluidDomOf(bc), bc)), c._2)
+  }.toBuf
+}
+
+// Drop-in hybrid craft cut-cell stage combining a two-level sparse-fine + coarse `SDFBrick` hull
+// with up to 4 analytic 3D H105 hydrofoil/strut appendages (`Arr[SdfFoil3D[F32], 4]`) via exact
+// bit-preserving OBB early-out (`sampleTwoLevelCraftChiView`).
+kernel def sk0_sdf_two_level_craft[N, P, S, C](
+  grid:      Buf[SkCell, N],
+  pool:      Buf[F32, P],
+  slots:     Buf[I32, S],
+  coarse:    Buf[F32, C],
+  brickDims: SdfTwoLevelDims,
+  brickGeom: SdfTwoLevelGeom[F32],
+  foils:     Arr[SdfFoil3D[F32], 4],
+  demiOff:   F32,
+  cfg:       SkCfg,
+): Buf[SkCell, N] = {
+  val hull19 = cfg._2
+  val epsSdf = hull19._1._2.im
+  val pose7 = hull19._2._1
+  val cg = pose7._1
+  val quat = Quat2x2(pose7._2._1, pose7._2._2)
+  val pose = SdfPose(cg, Vec3(0.0, 0.0, 0.0), quat, demiOff)
+  val pts = grid.view.map { c => c._2._1 }
+  val chis = sampleTwoLevelCraftChiView(pool, slots, coarse, pts, brickDims, brickGeom, pose, foils, epsSdf)
   grid.view.zip(chis).map { (c, chi) =>
     val bc = c._1._2.im
     ((c._1._1, Complex(chi * isFluidDomOf(bc), bc)), c._2)
