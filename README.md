@@ -24,7 +24,7 @@ All physics corpora share a modular `.lam` / `.lay` standard library imported vi
 | [`stdlib/turbulence.lam`](stdlib/turbulence.lam) | Spalart–Allmaras damping & 3D strain invariants (`saChiFv1`, `saEddyVisc`, `strainS2`, `egorovFsDamp`) plus scale-normalized Vreman (2004) & WALE (1999) algebraic SGS closures (`vremanRatio`, `vremanWaleSgs`) |
 | [`stdlib/lbm.lam`](stdlib/lbm.lam) + [`stdlib/lbm.lay`](stdlib/lbm.lay) | 3D `D3Q19` Hermite macroscopic moments, equilibrium, regularized stress reconstruction, zero-DRAM 19-velocity `View` streaming (`streamC19Grid`), link bounce-back, and sponge relaxation |
 | [`stdlib/vof.lam`](stdlib/vof.lam) + [`stdlib/vof.lay`](stdlib/vof.lay) | 833:1 air–water mixture EOS (`rhoOf`, `muOf`, `gzOf`), explicit-step projected face fluxes (`projectedFaceCourant`, `cicsamProjectedFlux`, `cicsamFaceFlux`), and shared 2-pass Zalesak-MULES `.lay` east-face flux plumbing (`mulesEastStencil4`, `mulesLimitersFromEw`/`mulesLimitersFromEast`, `mulesDivFromEw`/`mulesDivFromEast`, `cicsamMulesDivFrozen`) |
-| [`stdlib/cutcell.lay`](stdlib/cutcell.lay) | Precision-polymorphic `[T: Float]` 3D `Halo.Zero` cut-cell operators, discrete typed BC tags (`BcFluid`..`BcDirichletInlet`) + $C^2$ sponge splitters (`cutSpongeWaveWeight`, `cutSpongeCalmWeight`), and cut-cell FVM/Poisson primitives (`cutFaceApertures`, `cutGradScale`, `cutFaceVel`, `cutLapFromAp`, `cutAdvectDiffCentralStep`, `cutAdvectUpwind`, `cutFaceMobility`, `cutFaceGz`, `cutFaceBuoyancy`, `cutPrghRhs`, `cutPoissonApply`, `cutPoissonDiag`, `cutPrghVelCorrectView`) |
+| [`stdlib/cutcell.lay`](stdlib/cutcell.lay) | Precision-polymorphic `[T: Float]` 3D `Halo.Zero` & periodic cut-cell operators, discrete typed BC tags (`BcFluid`..`BcDirichletInlet`) + $C^2$ sponge splitters (`cutSpongeWaveWeight`, `cutSpongeCalmWeight`), matrix-free Red–Black Gauss–Seidel & Exact-Galerkin 3D Geometric Multigrid V-Cycle preconditioners (`cutPoissonRbPrecond*`, `cutMgBuildLevel0*`, `cutMgCoarsen`, `cutMgVcycle3`, `cutMgVcycle4`, `cutPinClosedDomainPeriodic`), and cut-cell FVM/Poisson primitives (`cutFaceApertures`, `cutGradScale`, `cutFaceVel`, `cutLapFromAp`, `cutAdvectDiffCentralStep`, `cutAdvectUpwind`, `cutFaceMobility`, `cutFaceGz`, `cutFaceBuoyancy`, `cutPrghRhs`, `cutPoissonApply*`, `cutPoissonDiag`, `cutPrghVelCorrectView`) |
 | [`stdlib/sdf_brick.lam`](stdlib/sdf_brick.lam) + [`stdlib/sdf_brick.lay`](stdlib/sdf_brick.lay) | $C^1$ quadratic B-spline 3D SDF brick & two-level sparse-fine/coarse sampling, `SE(3)` rigid pose & catamaran symmetry fold, $C^1$ smoothstep cut-cell $\chi(\phi)$, CSG smooth union, and analytical reverse-mode pullback |
 | [`stdlib/sdf_foil.lam`](stdlib/sdf_foil.lam) + [`stdlib/sdf_foil.lay`](stdlib/sdf_foil.lay) | Analytic 2D H105 hydrofoil section SDF (`.solves` IFT `@grad` + primal `F32` helpers), 3D finite-span planform with OBB early-out, and hybrid two-level `SDFBrick` hull + analytic foil CSG composition |
 | [`stdlib/tests.lam`](stdlib/tests.lam) + [`stdlib/tests.lay`](stdlib/tests.lay) | 8 stdlib verification kernels (`std1`..`std8`, with `@grad` G4 central-FD gradient verification across `std1`, `std2`, `std4`, `std5`, `std6`, `std7`) |
@@ -46,10 +46,10 @@ All physics corpora share a modular `.lam` / `.lay` standard library imported vi
 | [`lam_urans/`](lam_urans/) | `urans.{lam,lay}` | `5` | 3D `D3Q19` Regularized Lattice–Boltzmann + coupled 3D Spalart–Allmaras-style eddy-viscosity URANS at $Re = 10^6$ |
 | [`lam_les/`](lam_les/) | `les.{lam,lay}` | `5` | 3D Hybrid Regularized `D3Q19` LBM + scale-normalized Vreman (2004) & WALE (1999) algebraic SGS LES |
 | [`lam_vof/`](lam_vof/) | `vof3d.{lam,lay}` | `3` | 3D 2-pass Zalesak-MULES flux-limited Volume-of-Fluid with 3D Iso-Weller & CICSAM interface compression, plus `@grad` differentiable two-level evolution (`vof3_evolve_two_level_f64`) |
-| [`lam_interfoam/`](lam_interfoam/) | `interfoam.{lam,lay}` | `9` | 3D 833:1 air–water `interFoam`-class free-surface solver (`p_rgh` balanced-force Pressure-Poisson + coupled frozen-flux `if5_vof_vel_step` 3D CICSAM-MULES + switchable SA-style URANS or Vreman 2004 SGS LES + 2nd-order Favre TVD-LW) |
-| [`lam_seakeeping/`](lam_seakeeping/) | `seakeeping.{lam,lay}` | `14` | 3D 6-DOF two-phase vessel-in-waves VOF seakeeping solver with analytic `SE(3)` SDF / `SDFBrick` / two-level cut-cell apertures, coupled `sk5_vof_vel_step` VOF+projection, interior Brinkman 6-DOF FSI, 6-wrench Gauss–Green integration, and `@grad` differentiable finite-$Re$ FSI evolution (`sk_evolve_two_level_fsi_f64`) |
+| [`lam_interfoam/`](lam_interfoam/) | `interfoam.{lam,lay}` | `10` | 3D 833:1 air–water `interFoam`-class free-surface solver (`p_rgh` balanced-force Pressure-Poisson via fixed Heavy-Ball Jacobi or 4-level Exact-Galerkin MG-PCG `if4_prgh_poisson_pcg` to `V1 <= 1e-6` + coupled frozen-flux `if5_vof_vel_step` 3D CICSAM-MULES + switchable SA-style URANS or Vreman 2004 SGS LES + 2nd-order Favre TVD-LW) |
+| [`lam_seakeeping/`](lam_seakeeping/) | `seakeeping.{lam,lay}` | `15` | 3D 6-DOF two-phase vessel-in-waves VOF seakeeping solver with analytic `SE(3)`, two-level `SDFBrick`, & 3D H105 hydrofoil cut-cell apertures, coupled `sk5_vof_vel_step` VOF+projection, interior Brinkman FSI, 6-wrench Gauss–Green integration, 4-level MG-PCG (`sk4_prgh_poisson_pcg`), and `@grad` differentiable `sk_evolve_two_level_fsi_f64` with 3-level Exact-Galerkin MG-PCG |
 
-*Verification totals: `scripts/check_all.py` runs **15 suites** (`stdlib/tests.lay` [`8`] + 14 `lam_*` suites [`100`]) covering **108 checked `kernel def` entrypoints** (**111** total `kernel def` entrypoints across the repository including the 3 interactive GPU renderers in `lam_sdf_brick/sdf_raymarch.lay`).*
+*Verification totals: `scripts/check_all.py` runs **15 suites** (`stdlib/tests.lay` [`8`] + 14 `lam_*` suites [`102`]) covering **110 checked `kernel def` entrypoints** (**113** total `kernel def` entrypoints across the repository including the 3 interactive GPU renderers in `lam_sdf_brick/sdf_raymarch.lay`).*
 
 ---
 
@@ -65,10 +65,10 @@ go install github.com/electricshipwrights/laminate/cmd/lam@latest
 
 *(Alternatively, set `LAM_BIN=/path/to/lam` or place a compiled `lam` binary in the root of this repository.)*
 
-### 2. Verify All 15 Verification Suites (`108` Typed `.lay` Entrypoints)
+### 2. Verify All 15 Verification Suites (`110` Typed `.lay` Entrypoints)
 
 ```bash
-# Fast VM verification across all 15 suites (108 typed .lay entrypoints across stdlib + 13 lam_* corpora)
+# Fast VM verification across all 15 suites (110 typed .lay entrypoints across stdlib + 13 lam_* corpora)
 python3 scripts/check_all.py
 
 # Dual-backend verification (VM vs. IEEE-compliant clang -O3 -ffp-contract=off C99)

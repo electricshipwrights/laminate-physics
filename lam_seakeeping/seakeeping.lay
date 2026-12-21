@@ -260,7 +260,7 @@ kernel def sk_evolve_two_level_fsi_f64[N, K, P, S, C](
   val sigmaReg = 1.0e-10 * invDx2 / phys.rhoWater
   val dPin = invDx2 / phys.rhoWater
 
-  // Precompute symmetric face apertures & boundary-aware pressure gradient weights once outside `Solver.evolve`:
+  // Precompute symmetric face apertures, checkerboard parity, & pressure gradient weights once outside `Solver.evolve`:
   // - `ap` seals non-fluid boundaries (`fm`) for advection & viscous diffusion.
   // - `apP` opens to fluid AND atmosphere (`nw`), sealing only walls (`BcWall`) and outer box (`Halo.Zero`).
   val fmNbr = cutNbrPairs(fm, dims)
@@ -426,12 +426,14 @@ kernel def sk_evolve_two_level_fsi_f64[N, K, P, S, C](
     val beta = cutFaceMobility(rhoEff, apP, fmNbr, dims)
     val buoy = cutFaceBuoyancy(rhoPhys, fmNbr, gzFace, dims)
     val rhs = cutPrghRhs(velStar, pFree, inFluxW, apP, beta, buoy, fmNbr, dims, invDx, dt)
-    val diagA = cutPoissonDiag(pFree, beta, invDx2, sigmaReg, dPin)
+    val mgL0 = cutMgBuildLevel0Zero(pFree, beta, dims, invDx2, sigmaReg, dPin)
+    val mgL1 = cutMgCoarsen(mgL0)
+    val mgL2 = cutMgCoarsen(mgL1)
 
     val pGuess = p.view.zip(pFree.view).map { (pi, pf) => pi * pf }.toBuf
     val pSolved = Solver.pcg(rhs, pGuess, 1.0e-10, phys.pcgMaxIt)(
       operator = { v => cutPoissonApply(v, pFree, beta, dims, invDx2, sigmaReg, dPin) },
-      precond = { r => r.view.zip(diagA.view).map { (ri, di) => ri / di }.toBuf },
+      precond = { r => cutMgVcycle3(mgL0, mgL1, mgL2, r, 0) },
     )
     val pNext = pSolved.view.zip(pFree.view).zip(waveTarget.view).zip(spWave.view.zip(spCalm.view))
       .map { (pwt, swc) =>
@@ -543,6 +545,101 @@ kernel def sk4_prgh_poisson[N](
 ): Buf[SkCell, N] = {
   val nbr6 = pullNbr6(grid.view, dims)
   grid.view.zip(nbr6).map { (c, n6) => sk4PrghPoissonCell(c, n6, cfg, sea) }.toBuf
+}
+
+// Unified 4-level Exact-Galerkin MG-preconditioned `Solver.pcg` pressure projection for forward seakeeping.
+// Solves the exact same variable-density cut-cell `p_rgh` elliptic system as `sk4_prgh_poisson`
+// (folding the exact fixed-point wave-maker and beach sponge Robin penalties directly into the SPD
+// operator and RHS, plus automatic reference-cell pinning on pure-Neumann closed tanks) to V1 tolerance
+// (`tol = 5e-7`, `maxIt = 150`).
+kernel def sk4_prgh_poisson_pcg[N](
+  grid: Buf[SkCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+  sea:  SkSea,
+): Buf[SkCell, N] = {
+  val omegaEff: F32 = ((1.0 + cfg._1._1._2._2.im) * cfg._1._1._2._2.re).max(0.1)
+  val nbr6 = pullNbr6(grid.view, dims)
+  val active = grid.map { c =>
+    val chi = c._1._2.re
+    val bc = c._1._2.im
+    isFluidDomOf(bc) * select(chi < 0.999, 1.0, 0.0)
+  }
+  val betaX = grid.view.zip(nbr6).map { (c, n6) =>
+    val ((xm, xp), _) = n6
+    val rhoC = rhoOf(c._1._1.re)
+    Complex(
+      invRhoAvg(rhoC, rhoOf(xm._1._1.re)) * faceOpenP(xm, c),
+      invRhoAvg(rhoC, rhoOf(xp._1._1.re)) * faceOpenP(c, xp),
+    )
+  }.toBuf
+  val betaY = grid.view.zip(nbr6).map { (c, n6) =>
+    val (_, ((ym, yp), _)) = n6
+    val rhoC = rhoOf(c._1._1.re)
+    Complex(
+      invRhoAvg(rhoC, rhoOf(ym._1._1.re)) * faceOpenP(ym, c),
+      invRhoAvg(rhoC, rhoOf(yp._1._1.re)) * faceOpenP(c, yp),
+    )
+  }.toBuf
+  val betaZ = grid.view.zip(nbr6).map { (c, n6) =>
+    val (_, (_, (zm, zp))) = n6
+    val rhoC = rhoOf(c._1._1.re)
+    Complex(
+      invRhoAvg(rhoC, rhoOf(zm._1._1.re)) * faceOpenP(zm, c),
+      invRhoAvg(rhoC, rhoOf(zp._1._1.re)) * faceOpenP(c, zp),
+    )
+  }.toBuf
+  val beta: CutFace3[F32, N] = (betaX, betaY, betaZ)
+  val epsReg: F32 = 1.0e-9
+  val dPin: F32 = 1.0
+  // Exact fixed-point wave-maker (`spIn -> prghWave`) & beach (`spOut -> 0`) Robin penalty:
+  //   `(bTot + gamma) * p - sum(beta_f p_f) = -rhs + rhsSp`,
+  // where `wIn = 0.5*spIn`, `wOut = 0.5*spOut`, `cK = (1 - wOut)*(1 - wIn) in [0.25, 1.0]`,
+  // `gamma = ((1 - cK) / (cK * omegaEff)) * bTot >= 0`, `rhsSp = (wIn / ((1 - wIn) * omegaEff)) * bTot * prghWave`.
+  val spInfo = grid.view.zip(active.view)
+    .zip(betaX.view.zip(betaY.view).zip(betaZ.view))
+    .map { (ca, b3) =>
+      val (c, ac) = ca
+      val ((bx, by), bz) = b3
+      val bc = c._1._2.im
+      val spIn = spInOf(bc)
+      val wIn = 0.5 * spIn
+      val wOut = 0.5 * spOutOf(bc)
+      val cK = (1.0 - wOut) * (1.0 - wIn)
+      val bTot = bx.re + bx.im + by.re + by.im + bz.re + bz.im + epsReg
+      val gamma = ac * ((1.0 - cK) / (cK * omegaEff)) * bTot
+      val prghWave = stokesWavePrgh(c._2._1, cfg, sea, spIn)
+      val rhsSp = ac * (wIn / ((1.0 - wIn) * omegaEff)) * bTot * prghWave
+      Complex(gamma, rhsSp)
+    }.toBuf
+  val diagExtra = spInfo.map { z => z.re }
+  val (activeEff, (isClosed, pinIdx)) = cutPinClosedDomainPeriodic(active, beta, diagExtra, dims)
+  val mgL0 = cutMgBuildLevel0Periodic(activeEff, beta, diagExtra, dims, epsReg, dPin)
+  val mgL1 = cutMgCoarsen(mgL0)
+  val mgL2 = cutMgCoarsen(mgL1)
+  val mgL3 = cutMgCoarsen(mgL2)
+  val nAct = active.sum.max(1.0)
+  val rhsRaw = grid.view.zip(spInfo.view).zip(active.view).map { (cs, ac) =>
+    val (c, sp) = cs
+    (-c._2._2._2.z + sp.im) * ac
+  }.toBuf
+  val rhsMean = rhsRaw.sum / nAct
+  val rhsVec = rhsRaw.view.zip(activeEff.view).map { (r, ae) => (r - isClosed * rhsMean) * ae }.toBuf
+  val zeroF: F32 = 0.0
+  val pPin = (0 until N).map { i => select(i == pinIdx, grid(i)._2._2._2.x, zeroF) }.sum
+  val p0 = grid.view.zip(activeEff.view).map { (c, ae) => (c._2._2._2.x - isClosed * pPin) * ae }.toBuf
+  val pSolved = Solver.pcg(rhsVec, p0, 5.0e-7d, 150)(
+    operator = { v => cutPoissonApplyPeriodic(v, activeEff, beta, diagExtra, dims, epsReg, dPin) },
+    precond = { r => cutMgVcycle4(mgL0, mgL1, mgL2, mgL3, r, 1) },
+  )
+  grid.view.zip(pSolved.view).zip(activeEff.view).map { (cp, ae) =>
+    val (c, pSol) = cp
+    val pos = c._2._1
+    val pOld = c._2._2._2.x
+    val rhs = c._2._2._2.z
+    val pNext = pSol * ae
+    (c._1, (pos, (c._2._2._1, Vec3(pNext, pOld, rhs))))
+  }.toBuf
 }
 
 kernel def sk5_vel_correct[N](
