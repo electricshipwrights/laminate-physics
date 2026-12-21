@@ -477,27 +477,76 @@ def cutPoissonRbPrecond[T: Float, N](
 }
 
 // Periodic-halo SPD variable-density Poisson operator `A(v)` for packed forward solvers (`interFoam` / `seakeeping`).
-// Matches `if4_prgh_poisson` / `sk4_prgh_poisson` (`bTot * p - sum(beta_f * p_nbr) = -rhs` on active fluid cells).
+// Matches `if4_prgh_poisson` / `sk4_prgh_poisson` (`(bTot + diagExtra) * p - sum(beta_f * p_nbr) = -rhs + rhsSp` on active fluid cells).
 def cutPoissonApplyPeriodic[T: Float, N](
-  v:      Buf[T, N],
-  active: Buf[T, N],
-  beta:   CutFace3[T, N],
-  dims:   (I32, I32, I32),
-  epsReg: T,
-  dPin:   T,
+  v:         Buf[T, N],
+  active:    Buf[T, N],
+  beta:      CutFace3[T, N],
+  diagExtra: Buf[T, N],
+  dims:      (I32, I32, I32),
+  epsReg:    T,
+  dPin:      T,
 ): Buf[T, N] = {
   val vm = v.view.zip(active.view).map { (vi, ac) => vi * ac }.toBuf
   val nbr6 = pullNbr6(vm.view, dims)
-  v.view.zip(vm.view).zip(active.view)
+  v.view.zip(vm.view).zip(active.view).zip(diagExtra.view)
     .zip(beta._1.view.zip(beta._2.view).zip(beta._3.view))
     .zip(nbr6)
     .map { (rest, vNbr) =>
-      val ((((vi, vmi), ac), ((bx, by), bz))) = rest
+      val (((((vi, vmi), ac), dEx), ((bx, by), bz))) = rest
       val ((vxm, vxp), ((vym, vyp), (vzm, vzp))) = vNbr
-      val bSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im + epsReg
+      val bSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im + epsReg + dEx
       val avAct = bSum * vmi - (bx.re * vxm + bx.im * vxp + by.re * vym + by.im * vyp + bz.re * vzm + bz.im * vzp)
       ac * avAct + (1.0 - ac) * (dPin * vi)
     }.toBuf
+}
+
+// Detects pure-Neumann closed domains (zero external Dirichlet/sponge coupling) and pins the first
+// connected active cell (`activeEff(pinIdx) = 0`) to remove the 1D constant pressure nullspace
+// in F32 without affecting open-atmosphere or sponge-damped domains (`totalExt > 1e-12`).
+// Returns `(activeEff, (isClosed, pinIdx))`.
+def cutPinClosedDomainPeriodic[T: Float, N](
+  active:    Buf[T, N],
+  beta:      CutFace3[T, N],
+  diagExtra: Buf[T, N],
+  dims:      (I32, I32, I32),
+): (Buf[T, N], (T, I32)) = {
+  val aNbr6 = pullNbr6(active.view, dims)
+  val totalExt = active.view
+    .zip(diagExtra.view)
+    .zip(beta._1.view.zip(beta._2.view).zip(beta._3.view))
+    .zip(aNbr6)
+    .map { (rest, n6) =>
+      val (((ac, dEx), ((bx, by), bz))) = rest
+      val ((axm, axp), ((aym, ayp), (azm, azp))) = n6
+      ac * (
+        bx.re * (1.0 - axm) + bx.im * (1.0 - axp) +
+        by.re * (1.0 - aym) + by.im * (1.0 - ayp) +
+        bz.re * (1.0 - azm) + bz.im * (1.0 - azp) + dEx
+      )
+    }.sum
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+  val isClosed = select(totalExt <= 1.0e-12, oneT, zeroT)
+  val nTot = dims._1 * dims._2 * dims._3
+  val bFaceSum = active.view
+    .zip(beta._1.view.zip(beta._2.view).zip(beta._3.view))
+    .map { (ac, b3) =>
+      val ((bx, by), bz) = b3
+      ac * (bx.re + bx.im + by.re + by.im + bz.re + bz.im)
+    }.toBuf
+  val maxB = bFaceSum.fold(zeroT) { (a, b) => a.max(b) }
+  val threshB = 0.5 * maxB
+  val pinIdx = (0 until N).map { i =>
+    val ac = active(i)
+    val bSum = bFaceSum(i)
+    if (ac > 0.5 && bSum >= threshB && bSum > zeroT) i else nTot
+  }.fold(nTot) { (a, b) => if (a < b) a else b }
+  val activeEff = (0 until N).map { i =>
+    val ac = active(i)
+    select(isClosed > 0.5 && i == pinIdx, zeroT, ac)
+  }.toBuf
+  (activeEff, (isClosed, pinIdx))
 }
 
 // One Red or Black half-sweep for `cutPoissonApplyPeriodic` (`Halo.Periodic`).
@@ -601,13 +650,14 @@ def cutMgBuildLevel0Zero[T: Float, N](
   (dims, ((cX, cY, cZ), diagInfo))
 }
 
-// Builds fine level `L0` for `Halo.Periodic` (`cutPoissonApplyPeriodic`) from `active`, `beta`, `epsReg`, `dPin`.
+// Builds fine level `L0` for `Halo.Periodic` (`cutPoissonApplyPeriodic`) from `active`, `beta`, `diagExtra`, `epsReg`, `dPin`.
 def cutMgBuildLevel0Periodic[T: Float, N](
-  active: Buf[T, N],
-  beta:   CutFace3[T, N],
-  dims:   (I32, I32, I32),
-  epsReg: T,
-  dPin:   T,
+  active:    Buf[T, N],
+  beta:      CutFace3[T, N],
+  diagExtra: Buf[T, N],
+  dims:      (I32, I32, I32),
+  epsReg:    T,
+  dPin:      T,
 ): CutMgLevel[T, N] = {
   val aNbr6 = pullNbr6(active.view, dims)
   val cX = active.view.zip(beta._1.view).zip(aNbr6).map { (pb, n6) =>
@@ -626,16 +676,17 @@ def cutMgBuildLevel0Periodic[T: Float, N](
     Complex(bz.re * ac * azm, bz.im * ac * azp)
   }.toBuf
   val diagInfo = active.view
+    .zip(diagExtra.view)
     .zip(beta._1.view.zip(beta._2.view).zip(beta._3.view))
     .zip(aNbr6)
     .map { (rest, n6) =>
-      val (ac, ((bx, by), bz)) = rest
+      val (((ac, dEx), ((bx, by), bz))) = rest
       val ((axm, axp), ((aym, ayp), (azm, azp))) = n6
       val dexAct = bx.re * (1.0 - axm) + bx.im * (1.0 - axp) +
         by.re * (1.0 - aym) + by.im * (1.0 - ayp) +
-        bz.re * (1.0 - azm) + bz.im * (1.0 - azp) + epsReg
+        bz.re * (1.0 - azm) + bz.im * (1.0 - azp) + epsReg + dEx
       val dex = ac * dexAct + (1.0 - ac) * dPin
-      val diag = ac * (bx.re + bx.im + by.re + by.im + bz.re + bz.im + epsReg) + (1.0 - ac) * dPin
+      val diag = ac * (bx.re + bx.im + by.re + by.im + bz.re + bz.im + epsReg + dEx) + (1.0 - ac) * dPin
       Vec3(1.0 / diag, dex, ac)
     }.toBuf
   (dims, ((cX, cY, cZ), diagInfo))

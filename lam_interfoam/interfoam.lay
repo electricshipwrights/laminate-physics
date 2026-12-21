@@ -99,15 +99,16 @@ kernel def if4_prgh_poisson[N](
   grid.view.zip(nbr6).map { (c, n6) => if4PrghPoissonCell(c, n6, cfg) }.toBuf
 }
 
-// Unified Red-Black Gauss-Seidel preconditioned `Solver.pcg` pressure projection for `lam_interfoam`.
-// Solves the exact same 833:1 variable-density `p_rgh` elliptic equation as `if4_prgh_poisson` to
-// V1 residual tolerance (`tol = 1e-6`, `maxIt = 250`) in one drop-in `Buf[IfCell, N] -> Buf[IfCell, N]` stage.
+// Unified 4-level Exact-Galerkin MG-preconditioned `Solver.pcg` pressure projection for `lam_interfoam`.
+// Solves the exact same 833:1 variable-density `p_rgh` elliptic equation as `if4_prgh_poisson`
+// (folding the exact Jacobi fixed-point sponge Robin penalty into the SPD operator and automatically
+// pinning a reference fluid cell on pure-Neumann closed tanks) to V1 tolerance (`tol = 5e-7`, `maxIt = 150`).
 kernel def if4_prgh_poisson_pcg[N](
   grid: Buf[IfCell, N],
   dims: (I32, I32, I32),
   cfg:  IfCfg,
 ): Buf[IfCell, N] = {
-  val _ = cfg
+  val omegaEff: F32 = ((1.0 + cfg._2._2.im) * cfg._2._2.re).max(0.1)
   val nbr6 = pullNbr6(grid.view, dims)
   val active = grid.map { c => isFluidOf(c._1._2.im) }
   val betaX = grid.view.zip(nbr6).map { (c, n6) =>
@@ -140,20 +141,36 @@ kernel def if4_prgh_poisson_pcg[N](
   val beta: CutFace3[F32, N] = (betaX, betaY, betaZ)
   val epsReg: F32 = 1.0e-12
   val dPin: F32 = 1.0
-  val mgL0 = cutMgBuildLevel0Periodic(active, beta, dims, epsReg, dPin)
+  // Exact fixed-point sponge Robin penalty: `(bTot + gamma)*p - sum(beta_f p_f) = -rhs`,
+  // where `w = 0.5 * sp in [0, 0.5]` and `gamma = (w / ((1 - w) * omegaEff)) * bTot >= 0`.
+  val diagExtra = grid.view.zip(active.view)
+    .zip(betaX.view.zip(betaY.view).zip(betaZ.view))
+    .map { (ca, b3) =>
+      val (c, ac) = ca
+      val ((bx, by), bz) = b3
+      val w = 0.5 * spongeOf(c._1._2.im)
+      val bTot = bx.re + bx.im + by.re + by.im + bz.re + bz.im + epsReg
+      ac * (w / ((1.0 - w) * omegaEff)) * bTot
+    }.toBuf
+  val (activeEff, (isClosed, pinIdx)) = cutPinClosedDomainPeriodic(active, beta, diagExtra, dims)
+  val mgL0 = cutMgBuildLevel0Periodic(activeEff, beta, diagExtra, dims, epsReg, dPin)
   val mgL1 = cutMgCoarsen(mgL0)
   val mgL2 = cutMgCoarsen(mgL1)
   val mgL3 = cutMgCoarsen(mgL2)
-  val rhsVec = grid.view.zip(active.view).map { (c, ac) => -c._2._2.z * ac }.toBuf
-  val p0 = grid.view.zip(active.view).map { (c, ac) => c._2._2.x * ac }.toBuf
+  val nAct = active.sum.max(1.0)
+  val rhsRaw = grid.view.zip(active.view).map { (c, ac) => -c._2._2.z * ac }.toBuf
+  val rhsMean = rhsRaw.sum / nAct
+  val rhsVec = rhsRaw.view.zip(activeEff.view).map { (r, ae) => (r - isClosed * rhsMean) * ae }.toBuf
+  val zeroF: F32 = 0.0
+  val pPin = (0 until N).map { i => select(i == pinIdx, grid(i)._2._2.x, zeroF) }.sum
+  val p0 = grid.view.zip(activeEff.view).map { (c, ae) => (c._2._2.x - isClosed * pPin) * ae }.toBuf
   val pSolved = Solver.pcg(rhsVec, p0, 5.0e-7d, 150)(
-    operator = { v => cutPoissonApplyPeriodic(v, active, beta, dims, epsReg, dPin) },
+    operator = { v => cutPoissonApplyPeriodic(v, activeEff, beta, diagExtra, dims, epsReg, dPin) },
     precond = { r => cutMgVcycle4(mgL0, mgL1, mgL2, mgL3, r, 1) },
   )
-  grid.view.zip(pSolved.view).zip(active.view).map { (cp, ac) =>
+  grid.view.zip(pSolved.view).zip(activeEff.view).map { (cp, ae) =>
     val (c, pSol) = cp
-    val sp = spongeOf(c._1._2.im)
-    val pNext = pSol * ac * (1.0 - 0.5 * sp)
+    val pNext = pSol * ae
     (c._1, (c._2._1, Vec3(pNext, c._2._2.x, c._2._2.z)))
   }.toBuf
 }

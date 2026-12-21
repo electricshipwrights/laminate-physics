@@ -42,7 +42,7 @@ All physics corpora share a modular `.lam` / `.lay` standard library imported vi
 | [`lam_les/`](lam_les/) | `les.{lam,lay}` | `5` | 3D Hybrid Regularized `D3Q19` LBM + scale-normalized Vreman (2004) & WALE (1999) algebraic SGS LES |
 | [`lam_vof/`](lam_vof/) | `vof3d.{lam,lay}` | `2` | 3D 2-pass Zalesak-MULES flux-limited Volume-of-Fluid with 3D Iso-Weller & CICSAM interface compression |
 | [`lam_interfoam/`](lam_interfoam/) | `interfoam.{lam,lay}` | `9` | 3D 833:1 air–water `interFoam`-class free-surface solver (`p_rgh` balanced-force Pressure-Poisson via fixed Heavy-Ball Jacobi or 4-level Exact-Galerkin MG-PCG `if4_prgh_poisson_pcg` to `V1 <= 1e-6` + 3D CICSAM-MULES + switchable SA-URANS or Vreman 2004 SGS LES + 2nd-order Favre TVD-LW) |
-| [`lam_seakeeping/`](lam_seakeeping/) | `seakeeping.{lam,lay}` | `13` | 3D 6-DOF two-phase vessel-in-waves VOF seakeeping solver with analytic `SE(3)` & two-level `SDFBrick` cut-cell apertures, interior Brinkman FSI, 6-wrench Gauss–Green integration, 4-level MG-PCG (`sk4_prgh_poisson_pcg`), and `@grad` differentiable `sk_evolve_two_level_fsi_f64` with 3-level Exact-Galerkin MG-PCG |
+| [`lam_seakeeping/`](lam_seakeeping/) | `seakeeping.{lam,lay}` | `14` | 3D 6-DOF two-phase vessel-in-waves VOF seakeeping solver with analytic `SE(3)`, two-level `SDFBrick`, & 3D H105 hydrofoil cut-cell apertures, interior Brinkman FSI, 6-wrench Gauss–Green integration, 4-level MG-PCG (`sk4_prgh_poisson_pcg`), and `@grad` differentiable `sk_evolve_two_level_fsi_f64` with 3-level Exact-Galerkin MG-PCG |
 
 ---
 

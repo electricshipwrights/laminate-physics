@@ -677,47 +677,89 @@ def oracle_if4_prgh_poisson(grid, dims, cfg):
 def oracle_if4_prgh_poisson_pcg(grid, dims, cfg):
     """
     Exact 64-bit direct solve of the SPD variable-density `p_rgh` elliptic system solved by
-    `if4_prgh_poisson_pcg` (`A p = -rhs` on active fluid cells, followed by sponge relaxation).
+    `if4_prgh_poisson_pcg`, including the exact Jacobi fixed-point sponge Robin penalty in the
+    operator and automatic reference-cell pinning on pure-Neumann closed tanks.
     """
     nx, ny, nz = dims
     n = nx * ny * nz
+    omega_eff = max((1.0 + cfg[5]) * cfg[4], 0.1)
+    eps_reg = 1e-12
     active = [is_fluid_of(c[3]) for c in grid]
+    nbr_offsets = ((-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1))
+
+    diag_extra = [0.0] * n
+    b_face_sum = [0.0] * n
+    total_ext = 0.0
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                idx = (ix * ny + iy) * nz + iz
+                ac = active[idx]
+                if ac < 0.5:
+                    continue
+                c = grid[idx]
+                rho_c = rho_of(c[0])
+                ns_c = not_solid_of(c[3])
+                b_sum = 0.0
+                ext_i = 0.0
+                for dx_i, dy_i, dz_i in nbr_offsets:
+                    jdx = (((ix + dx_i) % nx) * ny + ((iy + dy_i) % ny)) * nz + ((iz + dz_i) % nz)
+                    cn = grid[jdx]
+                    bf = (2.0 / (rho_c + rho_of(cn[0]))) * (ns_c * not_solid_of(cn[3]))
+                    b_sum += bf
+                    if active[jdx] < 0.5:
+                        ext_i += bf
+                b_face_sum[idx] = b_sum
+                w = 0.5 * sponge_of(c[3])
+                gamma = (w / ((1.0 - w) * omega_eff)) * (b_sum + eps_reg)
+                diag_extra[idx] = gamma
+                total_ext += ext_i + gamma
+
+    is_closed = total_ext <= 1e-12
+    pin_idx = n
+    if is_closed:
+        max_b = max((b_face_sum[idx] for idx in range(n) if active[idx] > 0.5), default=0.0)
+        thresh_b = 0.5 * max_b
+        for idx in range(n):
+            if active[idx] > 0.5 and b_face_sum[idx] >= thresh_b and b_face_sum[idx] > 0.0:
+                pin_idx = idx
+                break
+    active_eff = [0.0 if (is_closed and idx == pin_idx) else active[idx] for idx in range(n)]
+    n_act = max(sum(active), 1.0)
+    rhs_raw = [-grid[idx][9] * active[idx] for idx in range(n)]
+    rhs_mean = sum(rhs_raw) / n_act
+
     A = np.zeros((n, n), dtype=np.float64)
     b = np.zeros(n, dtype=np.float64)
     for ix in range(nx):
         for iy in range(ny):
             for iz in range(nz):
                 idx = (ix * ny + iy) * nz + iz
-                c = grid[idx]
-                ac = active[idx]
-                if ac < 0.5:
+                ae = active_eff[idx]
+                if ae < 0.5:
                     A[idx, idx] = 1.0
                     b[idx] = 0.0
                     continue
+                c = grid[idx]
                 rho_c = rho_of(c[0])
                 ns_c = not_solid_of(c[3])
-                b_sum = 1e-12
-                for dx_i, dy_i, dz_i in ((-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)):
-                    jx = (ix + dx_i) % nx
-                    jy = (iy + dy_i) % ny
-                    jz = (iz + dz_i) % nz
-                    jdx = (jx * ny + jy) * nz + jz
+                b_sum = eps_reg + diag_extra[idx]
+                for dx_i, dy_i, dz_i in nbr_offsets:
+                    jdx = (((ix + dx_i) % nx) * ny + ((iy + dy_i) % ny)) * nz + ((iz + dz_i) % nz)
                     cn = grid[jdx]
                     bf = (2.0 / (rho_c + rho_of(cn[0]))) * (ns_c * not_solid_of(cn[3]))
                     b_sum += bf
-                    if active[jdx] > 0.5:
+                    if active_eff[jdx] > 0.5:
                         A[idx, jdx] -= bf
                 A[idx, idx] += b_sum
-                b[idx] = -c[9]
+                b[idx] = (rhs_raw[idx] - (rhs_mean if is_closed else 0.0)) * ae
     p_sol = np.linalg.solve(A, b)
     rel = float(np.linalg.norm(b - A @ p_sol) / max(np.linalg.norm(b), 1.0))
     assert rel < 1e-12, f"if4_prgh_poisson_pcg oracle residual {rel}"
     out = []
     for idx, c in enumerate(grid):
         alpha, nu_t, gz, bc, us, vs, ws, p_rgh, p_prev, rhs = c
-        ac = active[idx]
-        sp = sponge_of(bc)
-        p_next = float(p_sol[idx]) * ac * (1.0 - 0.5 * sp)
+        p_next = float(p_sol[idx]) * active_eff[idx]
         out.append((alpha, nu_t, gz, bc, us, vs, ws, p_next, p_rgh, rhs))
     return out
 
@@ -904,7 +946,8 @@ def generate_problems():
     # Test #1: Closed tank with pure 3D Isotropic CICSAM (c_alpha = 1.0) projected onto divergence-free manifold
     f1_raw, f1_dims, f1_cfg = make_fixture_grid(101, towing=False)
     f1_cfg = (0.025, f1_cfg[1], f1_cfg[2], 1.0, f1_cfg[4], f1_cfg[5])
-    f1_grid = oracle_if3_prgh_rhs_init(f1_raw, f1_dims, f1_cfg)
+    f1_rhs = oracle_if3_prgh_rhs_init(f1_raw, f1_dims, f1_cfg)
+    f1_grid = f1_rhs
     for _ in range(100):
         f1_grid = oracle_if4_prgh_poisson(f1_grid, f1_dims, f1_cfg)
 
@@ -912,10 +955,20 @@ def generate_problems():
     f2_grid, f2_dims, f2_cfg = make_fixture_grid(202, towing=True)
     f2_cfg = (0.015, f2_cfg[1], f2_cfg[2], 0.65, f2_cfg[4], f2_cfg[5])
 
-    # Open-atmosphere well-posed elliptic fixture for `if4_prgh_poisson_pcg` (nonsingular SPD in both F32 & F64)
+    # Open-atmosphere + wave-sponge elliptic fixture for `if4_prgh_poisson_pcg`
     f3_grid, f3_dims, f3_cfg = make_fixture_grid(303, towing=True)
     f3_cfg = (0.012, f3_cfg[1], 0.0, 1.0, f3_cfg[4], f3_cfg[5])
     f3_grid = oracle_if3_prgh_rhs_init(f3_grid, f3_dims, f3_cfg)
+
+    # Sanity check: converged Jacobi (`if4_prgh_poisson`) MUST match `if4_prgh_poisson_pcg` on ALL cells
+    # (interior AND active sponge cells `bc = 0.35`)!
+    f2_jac = f2_grid
+    for _ in range(1500):
+        f2_jac = oracle_if4_prgh_poisson(f2_jac, f2_dims, f2_cfg)
+    f2_pcg = oracle_if4_prgh_poisson_pcg(f2_grid, f2_dims, f2_cfg)
+    p_jac_max = max(abs(c[7]) for c in f2_pcg)
+    sp_diff = max(abs(a[7] - b[7]) for a, b in zip(f2_jac, f2_pcg)) / max(p_jac_max, 1.0)
+    assert sp_diff < 1e-8, f"if4 sponge Jacobi-vs-PCG fixed-point mismatch: {sp_diff:.3e}"
 
     # Sanity check: closed-tank Test #1 MUST conserve water mass sum(alpha) to machine precision across Pass 1 + Pass 2!
     f1_lim = oracle_if1a_cicsam_limiters(f1_grid, f1_dims, f1_cfg)
@@ -985,10 +1038,10 @@ def generate_problems():
             "id": "if4_prgh_poisson_pcg",
             "title": "3D Variable-Density (833:1) MG-Preconditioned Solver.pcg p_rgh Pressure Projection",
             "effect": "( StateGrid Dims Cfg -- StateGrid )",
-            "description": "Solves the strictly SPD variable-density p_rgh elliptic system to V1 residual <= 1e-6 via 4-level Exact-Galerkin geometric multigrid V-cycle preconditioned Solver.pcg.",
+            "description": "Solves the strictly SPD variable-density p_rgh elliptic system (with exact fixed-point sponge penalty and automatic closed-tank reference pinning) to V1 residual <= 1e-6 via 4-level Exact-Galerkin geometric multigrid V-cycle preconditioned Solver.pcg.",
             "tol": 2e-4,
-            "g3_budget": "F32 833:1 air-water MG-PCG iterative solve to 1e-6 relative residual vs 64-bit direct LU oracle (kappa * 1e-6 solution error)",
-            "tests": make_tc(oracle_if4_prgh_poisson_pcg, grids=[(f2_grid, f2_dims, f2_cfg), (f3_grid, f3_dims, f3_cfg)]),
+            "g3_budget": "F32 833:1 air-water MG-PCG iterative solve to 5e-7 relative residual vs 64-bit direct LU oracle across closed-tank, sponge, and open-atmosphere domains (kappa * 5e-7 solution error)",
+            "tests": make_tc(oracle_if4_prgh_poisson_pcg, grids=[(f1_rhs, f1_dims, f1_cfg), (f2_grid, f2_dims, f2_cfg), (f3_grid, f3_dims, f3_cfg)]),
         },
         {
             "id": "if5_vel_correct",
