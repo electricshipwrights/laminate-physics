@@ -1,6 +1,6 @@
 # Laminate Hydrostatics — 3D Hull Geometry & 2-DOF Equilibrium (`lam_hydro/hydrostatics.{lam,lay}`)
 
-> **Provenance & freshness note:** Current Laminate v2 source is `hydrostatics.lam` (`182` SLOC) + `hydrostatics.lay` (`160` SLOC) = **`342` non-blank, non-comment SLOC** (`8` checked entrypoints: `g1`–`g6`, `m1_hull_hydro_bml`, `m2_hull_equilibrium`). The compression table below reflects the **archived Laminate v1 (`2026-12-12`)** implementation (`46` SLOC), while `bench_4096.json` was recorded `2026-12-16` and the Phase 2 `m2_hull_equilibrium` section describes the current Laminate v2 kernel.
+> **Provenance & freshness note:** Current Laminate v2 source is `hydrostatics.lam` (`182` SLOC) + `hydrostatics.lay` (`160` SLOC) = **`342` non-blank, non-comment SLOC** (`8` checked entrypoints: `g1`–`g6`, `m1_hull_hydro_bml`, `m2_hull_equilibrium`). The compression and throughput tables below reflect the **archived Laminate v1 (`2026-12-12`)** implementation (`46` SLOC; note that `bench_4096.json` is an input fixture holding no timing records, so the `1.25 ms` / `81.12 ms` timings have no checked-in JSON record), while the Phase 2 `m2_hull_equilibrium` section describes the current Laminate v2 kernel.
 
 ## Language & Compiler Model (Laminate v2)
 **[Laminate v2 (`electricshipwrights/laminate`)](https://github.com/electricshipwrights/laminate)** separates per-thread algebra (`.lam`) from multi-dispatch buffer/view stages (`.lay`):

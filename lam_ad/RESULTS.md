@@ -1,6 +1,6 @@
 # Reverse-Mode Differentiable Laminate (`@grad`) — 3D Mesh Wave-Drag Adjoints & Shape Optimization (`lam_ad/`)
 
-> **Provenance & freshness note:** All timings and optimization results below (`bench_ad*.json`, `opt_results.json`) were recorded on **`2026-12-12` under the archived Laminate v1 compiler/sources**, prior to the Laminate v2 rewrite (`2026-12-16`). In addition, **`Chine` is an external unbundled Swift codebase, and no script in this repository reproduces the `Chine` `Dual3` timings below**.
+> **Provenance & freshness note:** The optimization results in `opt_results.json` and the timings reported below come from **`2026-12-12` under the archived Laminate v1 compiler/sources**, prior to the Laminate v2 rewrite (`2026-12-16`). Note that `bench_ad*.json` are input fixtures holding no timing records, so the **Laminate-side timing figures (`10.10 ms` / `105.3 ms`) have no checked-in JSON record**, in addition to **`Chine` being an external unbundled Swift codebase with no reproduction script in this repository**.
 
 ## 1. Current Laminate v2 Reverse-Mode AD Architecture (`lam_ad/kochin_ad.{lam,lay}`)
 
