@@ -3,6 +3,8 @@
 // extracts a watertight 3D manifold triangle mesh of the alpha = 0.50 water body,
 // writes quantized binary mesh data for WebGL, and renders a 2x2-supersampled 3D PPM frame.
 
+#include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -27,6 +29,186 @@ static inline Vec3 v3_norm(Vec3 a) {
 }
 static inline float clampf(float v, float lo, float hi) {
     return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static int mul_size_overflow(size_t a, size_t b, size_t* out) {
+    if (a != 0 && b > SIZE_MAX / a) {
+        return 1;
+    }
+    *out = a * b;
+    return 0;
+}
+
+static int parse_dim(const char* s, size_t* out, const char* name) {
+    char* end = NULL;
+    errno = 0;
+    long v = strtol(s, &end, 10);
+    if (errno != 0 || end == s || *end != '\0' || v < 2 || v > INT32_MAX) {
+        fprintf(stderr, "surface_nets_3d: error: invalid grid dimension %s='%s' (must be integer >= 2)\n", name, s);
+        return 0;
+    }
+    *out = (size_t)v;
+    return 1;
+}
+
+static int parse_float_arg(const char* s, float* out, const char* name) {
+    char* end = NULL;
+    errno = 0;
+    float v = strtof(s, &end);
+    if (errno == ERANGE || end == s || *end != '\0' || !isfinite(v)) {
+        fprintf(stderr, "surface_nets_3d: error: invalid float argument %s='%s'\n", name, s);
+        return 0;
+    }
+    *out = v;
+    return 1;
+}
+
+static void* checked_malloc(size_t count, size_t elem_size, const char* label) {
+    size_t n = (count == 0) ? 1 : count;
+    size_t bytes = 0;
+    if (mul_size_overflow(n, elem_size, &bytes)) {
+        fprintf(stderr, "surface_nets_3d: error: allocation size overflow for %s (%zu * %zu)\n", label, count, elem_size);
+        return NULL;
+    }
+    void* p = malloc(bytes);
+    if (!p) {
+        fprintf(stderr, "surface_nets_3d: error: out of memory allocating %zu bytes for %s\n", bytes, label);
+    }
+    return p;
+}
+
+static void* checked_calloc(size_t count, size_t elem_size, const char* label) {
+    size_t n = (count == 0) ? 1 : count;
+    size_t bytes = 0;
+    if (mul_size_overflow(n, elem_size, &bytes)) {
+        fprintf(stderr, "surface_nets_3d: error: allocation size overflow for %s (%zu * %zu)\n", label, count, elem_size);
+        return NULL;
+    }
+    void* p = calloc(n, elem_size);
+    if (!p) {
+        fprintf(stderr, "surface_nets_3d: error: out of memory zero-allocating %zu bytes for %s\n", bytes, label);
+    }
+    return p;
+}
+
+static int checked_fwrite(const void* ptr, size_t size, size_t nmemb, FILE* f, const char* path) {
+    if (nmemb == 0) return 1;
+    if (fwrite(ptr, size, nmemb, f) != nmemb) {
+        fprintf(stderr, "surface_nets_3d: error: failed writing to '%s': %s\n", path, strerror(errno));
+        return 0;
+    }
+    return 1;
+}
+
+typedef struct {
+    uint32_t* quads;
+    uint8_t*  q_plane;
+    uint32_t* tris;
+    uint8_t*  t_plane;
+    size_t n_quads;
+    size_t n_tris;
+    size_t cap_quads;
+} MeshBuffers;
+
+static void mesh_buffers_free(MeshBuffers* mb) {
+    free(mb->quads);
+    free(mb->q_plane);
+    free(mb->tris);
+    free(mb->t_plane);
+    mb->quads = NULL;
+    mb->q_plane = NULL;
+    mb->tris = NULL;
+    mb->t_plane = NULL;
+    mb->n_quads = 0;
+    mb->n_tris = 0;
+    mb->cap_quads = 0;
+}
+
+static int mesh_buffers_reserve(MeshBuffers* mb, size_t min_quads) {
+    if (min_quads <= mb->cap_quads) return 1;
+    size_t new_cap = (mb->cap_quads > 0) ? mb->cap_quads : 1024;
+    while (new_cap < min_quads) {
+        if (new_cap > SIZE_MAX / 2) {
+            new_cap = min_quads;
+            break;
+        }
+        new_cap *= 2;
+    }
+
+    size_t quads_bytes = 0, qplane_bytes = 0, tris_elems = 0, tris_bytes = 0, tplane_bytes = 0;
+    if (mul_size_overflow(new_cap, 4 * sizeof(uint32_t), &quads_bytes) ||
+        mul_size_overflow(new_cap, sizeof(uint8_t), &qplane_bytes) ||
+        mul_size_overflow(new_cap, 2, &tplane_bytes) ||
+        mul_size_overflow(tplane_bytes, 3, &tris_elems) ||
+        mul_size_overflow(tris_elems, sizeof(uint32_t), &tris_bytes)) {
+        fprintf(stderr, "surface_nets_3d: error: quad/tri buffer capacity overflow (%zu quads)\n", new_cap);
+        return 0;
+    }
+
+    uint32_t* new_quads = (uint32_t*)realloc(mb->quads, quads_bytes);
+    if (!new_quads) {
+        fprintf(stderr, "surface_nets_3d: error: realloc failed for quads (%zu bytes)\n", quads_bytes);
+        return 0;
+    }
+    mb->quads = new_quads;
+
+    uint8_t* new_qplane = (uint8_t*)realloc(mb->q_plane, qplane_bytes);
+    if (!new_qplane) {
+        fprintf(stderr, "surface_nets_3d: error: realloc failed for q_plane (%zu bytes)\n", qplane_bytes);
+        return 0;
+    }
+    mb->q_plane = new_qplane;
+
+    uint32_t* new_tris = (uint32_t*)realloc(mb->tris, tris_bytes);
+    if (!new_tris) {
+        fprintf(stderr, "surface_nets_3d: error: realloc failed for tris (%zu bytes)\n", tris_bytes);
+        return 0;
+    }
+    mb->tris = new_tris;
+
+    uint8_t* new_tplane = (uint8_t*)realloc(mb->t_plane, tplane_bytes);
+    if (!new_tplane) {
+        fprintf(stderr, "surface_nets_3d: error: realloc failed for t_plane (%zu bytes)\n", tplane_bytes);
+        return 0;
+    }
+    mb->t_plane = new_tplane;
+
+    mb->cap_quads = new_cap;
+    return 1;
+}
+
+static int emit_quad_pl(
+    MeshBuffers* mb,
+    int32_t v0, int32_t v1, int32_t v2, int32_t v3_id,
+    int flip, uint8_t pl
+) {
+    if (v0 < 0 || v1 < 0 || v2 < 0 || v3_id < 0) return 1;
+    if (mb->n_quads == SIZE_MAX || !mesh_buffers_reserve(mb, mb->n_quads + 1)) {
+        return 0;
+    }
+    uint32_t u0 = (uint32_t)v0, u1 = (uint32_t)v1, u2 = (uint32_t)v2, u3 = (uint32_t)v3_id;
+    size_t q = mb->n_quads;
+    size_t t = mb->n_tris;
+    if (!flip) {
+        mb->quads[q * 4 + 0] = u0; mb->quads[q * 4 + 1] = u1;
+        mb->quads[q * 4 + 2] = u2; mb->quads[q * 4 + 3] = u3;
+        mb->q_plane[q] = pl;
+        mb->tris[t * 3 + 0] = u0; mb->tris[t * 3 + 1] = u1; mb->tris[t * 3 + 2] = u2;
+        mb->t_plane[t] = pl;
+        mb->tris[(t + 1) * 3 + 0] = u0; mb->tris[(t + 1) * 3 + 1] = u2; mb->tris[(t + 1) * 3 + 2] = u3;
+        mb->t_plane[t + 1] = pl;
+    } else {
+        mb->quads[q * 4 + 0] = u0; mb->quads[q * 4 + 1] = u3;
+        mb->quads[q * 4 + 2] = u2; mb->quads[q * 4 + 3] = u1;
+        mb->q_plane[q] = pl;
+        mb->tris[t * 3 + 0] = u0; mb->tris[t * 3 + 1] = u2; mb->tris[t * 3 + 2] = u1;
+        mb->t_plane[t] = pl;
+        mb->tris[(t + 1) * 3 + 0] = u0; mb->tris[(t + 1) * 3 + 1] = u3; mb->tris[(t + 1) * 3 + 2] = u2;
+        mb->t_plane[t + 1] = pl;
+    }
+    mb->n_quads = q + 1;
+    mb->n_tris = t + 2;
+    return 1;
 }
 
 // Camera projection (Width x Height supersampled buffer)
@@ -291,55 +473,122 @@ int main(int argc, char** argv) {
         return 1;
     }
     const char* in_path = argv[1];
-    int nx = atoi(argv[2]), ny = atoi(argv[3]), nz = atoi(argv[4]);
-    float x0 = atof(argv[5]), dx = atof(argv[6]);
-    float y0 = atof(argv[7]), dy = atof(argv[8]);
-    float z0 = atof(argv[9]), dz = atof(argv[10]);
+    size_t nx = 0, ny = 0, nz = 0;
+    float x0 = 0.0f, dx = 0.0f, y0 = 0.0f, dy = 0.0f, z0 = 0.0f, dz = 0.0f;
+    float az_deg = -56.0f;
+    if (!parse_dim(argv[2], &nx, "nx") ||
+        !parse_dim(argv[3], &ny, "ny") ||
+        !parse_dim(argv[4], &nz, "nz") ||
+        !parse_float_arg(argv[5], &x0, "x0") ||
+        !parse_float_arg(argv[6], &dx, "dx") ||
+        !parse_float_arg(argv[7], &y0, "y0") ||
+        !parse_float_arg(argv[8], &dy, "dy") ||
+        !parse_float_arg(argv[9], &z0, "z0") ||
+        !parse_float_arg(argv[10], &dz, "dz")) {
+        return 1;
+    }
     const char* mesh_path = argv[11];
     const char* ppm_path = (argc > 12) ? argv[12] : "";
-    float az_deg = (argc > 13) ? atof(argv[13]) : -56.0f;
+    if (argc > 13 && !parse_float_arg(argv[13], &az_deg, "az_deg")) {
+        return 1;
+    }
     const char* hud_str = (argc > 14) ? argv[14] : "";
 
-    int n_tot = nx * ny * nz;
-    float* alpha = (float*)malloc((size_t)n_tot * sizeof(float));
-    float* speed = (float*)malloc((size_t)n_tot * sizeof(float));
-    FILE* fi = fopen(in_path, "rb");
-    if (!fi) return 2;
-    fread(alpha, sizeof(float), (size_t)n_tot, fi);
-    fread(speed, sizeof(float), (size_t)n_tot, fi);
+    size_t n_xy = 0, n_tot = 0;
+    size_t c_xy = 0, n_cubes = 0;
+    if (mul_size_overflow(nx, ny, &n_xy) ||
+        mul_size_overflow(n_xy, nz, &n_tot) ||
+        mul_size_overflow(nx - 1, ny - 1, &c_xy) ||
+        mul_size_overflow(c_xy, nz - 1, &n_cubes) ||
+        n_cubes > (size_t)INT32_MAX) {
+        fprintf(stderr, "surface_nets_3d: error: grid dimensions (%zu x %zu x %zu) overflow size limits\n", nx, ny, nz);
+        return 1;
+    }
+
+    int rc = 0;
+    float* alpha = NULL;
+    float* speed = NULL;
+    int32_t* cube_vid = NULL;
+    Vec3* verts = NULL;
+    float* v_spd = NULL;
+    uint8_t* v_wall = NULL;
+    MeshBuffers mb = {0};
+    Vec3* smooth_acc = NULL;
+    uint32_t* smooth_deg = NULL;
+    Vec3* v_norm = NULL;
+    uint8_t* rgb = NULL;
+    float* zbuf = NULL;
+    Vec3* v_col = NULL;
+    Vec3* v_col_w = NULL;
+    uint8_t* out_rgb = NULL;
+    FILE* fi = NULL;
+    FILE* fm = NULL;
+    FILE* fp = NULL;
+
+    alpha = (float*)checked_malloc(n_tot, sizeof(float), "alpha");
+    speed = (float*)checked_malloc(n_tot, sizeof(float), "speed");
+    if (!alpha || !speed) {
+        rc = 3;
+        goto cleanup;
+    }
+
+    fi = fopen(in_path, "rb");
+    if (!fi) {
+        fprintf(stderr, "surface_nets_3d: error: cannot open input '%s': %s\n", in_path, strerror(errno));
+        rc = 2;
+        goto cleanup;
+    }
+    size_t got_alpha = fread(alpha, sizeof(float), n_tot, fi);
+    if (got_alpha != n_tot) {
+        fprintf(stderr, "surface_nets_3d: error: truncated/failed read of alpha field from '%s' (got %zu/%zu floats)\n",
+                in_path, got_alpha, n_tot);
+        rc = 2;
+        goto cleanup;
+    }
+    size_t got_speed = fread(speed, sizeof(float), n_tot, fi);
+    if (got_speed != n_tot) {
+        fprintf(stderr, "surface_nets_3d: error: truncated/failed read of speed field from '%s' (got %zu/%zu floats)\n",
+                in_path, got_speed, n_tot);
+        rc = 2;
+        goto cleanup;
+    }
     fclose(fi);
+    fi = NULL;
 
-    #define IDX(i, j, k) (((i) * ny + (j)) * nz + (k))
-    int n_cubes = (nx - 1) * (ny - 1) * (nz - 1);
-    int* cube_vid = (int*)malloc((size_t)n_cubes * sizeof(int));
-    for (int i = 0; i < n_cubes; i++) cube_vid[i] = -1;
-    #define CIDX(i, j, k) (((i) * (ny - 1) + (j)) * (nz - 1) + (k))
+    #define IDX(i, j, k) ((((size_t)(i) * ny) + (size_t)(j)) * nz + (size_t)(k))
+    #define CIDX(i, j, k) ((((size_t)(i) * (ny - 1)) + (size_t)(j)) * (nz - 1) + (size_t)(k))
 
-    Vec3* verts = (Vec3*)malloc((size_t)n_cubes * sizeof(Vec3));
-    float* v_spd = (float*)malloc((size_t)n_cubes * sizeof(float));
-    uint8_t* v_wall = (uint8_t*)malloc((size_t)n_cubes * sizeof(uint8_t));
-    int n_verts = 0;
+    cube_vid = (int32_t*)checked_malloc(n_cubes, sizeof(int32_t), "cube_vid");
+    verts = (Vec3*)checked_malloc(n_cubes, sizeof(Vec3), "verts");
+    v_spd = (float*)checked_malloc(n_cubes, sizeof(float), "v_spd");
+    v_wall = (uint8_t*)checked_malloc(n_cubes, sizeof(uint8_t), "v_wall");
+    if (!cube_vid || !verts || !v_spd || !v_wall) {
+        rc = 3;
+        goto cleanup;
+    }
+    for (size_t i = 0; i < n_cubes; i++) cube_vid[i] = -1;
 
+    size_t n_verts = 0;
     const int edge_corners[12][2] = {
         {0,1},{2,3},{4,5},{6,7},
         {0,2},{1,3},{4,6},{5,7},
         {0,4},{1,5},{2,6},{3,7}
     };
 
-    for (int i = 0; i < nx - 1; i++) {
-        for (int j = 0; j < ny - 1; j++) {
-            for (int k = 0; k < nz - 1; k++) {
+    for (size_t i = 0; i < nx - 1; i++) {
+        for (size_t j = 0; j < ny - 1; j++) {
+            for (size_t k = 0; k < nz - 1; k++) {
                 float a[8], s[8];
                 Vec3 p[8];
                 int mask = 0;
                 for (int c = 0; c < 8; c++) {
-                    int ci = i + (c & 1);
-                    int cj = j + ((c >> 1) & 1);
-                    int ck = k + ((c >> 2) & 1);
-                    int id = IDX(ci, cj, ck);
+                    size_t ci = i + (size_t)(c & 1);
+                    size_t cj = j + (size_t)((c >> 1) & 1);
+                    size_t ck = k + (size_t)((c >> 2) & 1);
+                    size_t id = IDX(ci, cj, ck);
                     a[c] = alpha[id];
                     s[c] = speed[id];
-                    p[c] = v3(x0 + ci * dx, y0 + cj * dy, z0 + ck * dz);
+                    p[c] = v3(x0 + (float)ci * dx, y0 + (float)cj * dy, z0 + (float)ck * dz);
                     if (a[c] >= 0.5f) mask |= (1 << c);
                 }
                 if (mask == 0 || mask == 255) continue;
@@ -371,8 +620,8 @@ int main(int argc, char** argv) {
                 if (j == ny - 2) { bmask |= 8;  pos.y =  0.505f; }
                 if (k == 0)      { bmask |= 16; pos.z = 0.0f; }
 
-                int vid = n_verts++;
-                cube_vid[CIDX(i, j, k)] = vid;
+                size_t vid = n_verts++;
+                cube_vid[CIDX(i, j, k)] = (int32_t)vid;
                 verts[vid] = pos;
                 v_spd[vid] = spd_acc / (float)cnt;
                 v_wall[vid] = bmask;
@@ -380,171 +629,221 @@ int main(int argc, char** argv) {
         }
     }
 
-    int max_quads = n_verts * 3 + 1024;
-    int max_tris = max_quads * 2;
-    int* quads = (int*)malloc((size_t)max_quads * 4 * sizeof(int));
-    uint8_t* q_plane = (uint8_t*)malloc((size_t)max_quads * sizeof(uint8_t));
-    int* tris = (int*)malloc((size_t)max_tris * 3 * sizeof(int));
-    uint8_t* t_plane = (uint8_t*)malloc((size_t)max_tris * sizeof(uint8_t));
-    int n_quads = 0;
-    int n_tris = 0;
-
-    #define EMIT_QUAD_PL(v0, v1, v2, v3_id, flip, pl) do { \
-        if ((v0)>=0 && (v1)>=0 && (v2)>=0 && (v3_id)>=0 && n_quads + 1 < max_quads) { \
-            if (!(flip)) { \
-                quads[n_quads*4+0]=(v0); quads[n_quads*4+1]=(v1); quads[n_quads*4+2]=(v2); quads[n_quads*4+3]=(v3_id); \
-                q_plane[n_quads]=(uint8_t)(pl); n_quads++; \
-                tris[n_tris*3+0]=(v0); tris[n_tris*3+1]=(v1); tris[n_tris*3+2]=(v2); t_plane[n_tris]=(uint8_t)(pl); n_tris++; \
-                tris[n_tris*3+0]=(v0); tris[n_tris*3+1]=(v2); tris[n_tris*3+2]=(v3_id); t_plane[n_tris]=(uint8_t)(pl); n_tris++; \
-            } else { \
-                quads[n_quads*4+0]=(v0); quads[n_quads*4+1]=(v3_id); quads[n_quads*4+2]=(v2); quads[n_quads*4+3]=(v1); \
-                q_plane[n_quads]=(uint8_t)(pl); n_quads++; \
-                tris[n_tris*3+0]=(v0); tris[n_tris*3+1]=(v2); tris[n_tris*3+2]=(v1); t_plane[n_tris]=(uint8_t)(pl); n_tris++; \
-                tris[n_tris*3+0]=(v0); tris[n_tris*3+1]=(v3_id); tris[n_tris*3+2]=(v2); t_plane[n_tris]=(uint8_t)(pl); n_tris++; \
-            } \
-        } \
-    } while (0)
+    size_t init_quads = (n_verts > (SIZE_MAX - 1024) / 3) ? 1024 : (n_verts * 3 + 1024);
+    if (!mesh_buffers_reserve(&mb, init_quads)) {
+        rc = 3;
+        goto cleanup;
+    }
 
     // X-edges: plane 1 = -X wall (i==0), plane 2 = +X wall (i==nx-2), plane 0 = interior free surface
-    for (int i = 0; i < nx - 1; i++) {
+    for (size_t i = 0; i < nx - 1; i++) {
         uint8_t pl = (i == 0) ? 1 : ((i == nx - 2) ? 2 : 0);
-        for (int j = 1; j < ny - 1; j++) {
-            for (int k = 1; k < nz - 1; k++) {
+        for (size_t j = 1; j < ny - 1; j++) {
+            for (size_t k = 1; k < nz - 1; k++) {
                 int b0 = alpha[IDX(i, j, k)] >= 0.5f;
                 int b1 = alpha[IDX(i + 1, j, k)] >= 0.5f;
                 if (b0 == b1) continue;
-                EMIT_QUAD_PL(
-                    cube_vid[CIDX(i, j - 1, k - 1)],
-                    cube_vid[CIDX(i, j,     k - 1)],
-                    cube_vid[CIDX(i, j,     k    )],
-                    cube_vid[CIDX(i, j - 1, k    )],
-                    b0 ? 0 : 1, pl
-                );
+                if (!emit_quad_pl(
+                        &mb,
+                        cube_vid[CIDX(i, j - 1, k - 1)],
+                        cube_vid[CIDX(i, j,     k - 1)],
+                        cube_vid[CIDX(i, j,     k    )],
+                        cube_vid[CIDX(i, j - 1, k    )],
+                        b0 ? 0 : 1, pl)) {
+                    rc = 3;
+                    goto cleanup;
+                }
             }
         }
     }
     // Y-edges: plane 3 = -Y front glass (j==0), plane 4 = +Y back glass (j==ny-2), plane 0 = interior
-    for (int i = 1; i < nx - 1; i++) {
-        for (int j = 0; j < ny - 1; j++) {
+    for (size_t i = 1; i < nx - 1; i++) {
+        for (size_t j = 0; j < ny - 1; j++) {
             uint8_t pl = (j == 0) ? 3 : ((j == ny - 2) ? 4 : 0);
-            for (int k = 1; k < nz - 1; k++) {
+            for (size_t k = 1; k < nz - 1; k++) {
                 int b0 = alpha[IDX(i, j, k)] >= 0.5f;
                 int b1 = alpha[IDX(i, j + 1, k)] >= 0.5f;
                 if (b0 == b1) continue;
-                EMIT_QUAD_PL(
-                    cube_vid[CIDX(i - 1, j, k - 1)],
-                    cube_vid[CIDX(i - 1, j, k    )],
-                    cube_vid[CIDX(i,     j, k    )],
-                    cube_vid[CIDX(i,     j, k - 1)],
-                    b0 ? 0 : 1, pl
-                );
+                if (!emit_quad_pl(
+                        &mb,
+                        cube_vid[CIDX(i - 1, j, k - 1)],
+                        cube_vid[CIDX(i - 1, j, k    )],
+                        cube_vid[CIDX(i,     j, k    )],
+                        cube_vid[CIDX(i,     j, k - 1)],
+                        b0 ? 0 : 1, pl)) {
+                    rc = 3;
+                    goto cleanup;
+                }
             }
         }
     }
     // Z-edges: plane 5 = -Z tank floor (k==0), plane 0 = interior free surface
-    for (int i = 1; i < nx - 1; i++) {
-        for (int j = 1; j < ny - 1; j++) {
-            for (int k = 0; k < nz - 1; k++) {
+    for (size_t i = 1; i < nx - 1; i++) {
+        for (size_t j = 1; j < ny - 1; j++) {
+            for (size_t k = 0; k < nz - 1; k++) {
                 uint8_t pl = (k == 0) ? 5 : 0;
                 int b0 = alpha[IDX(i, j, k)] >= 0.5f;
                 int b1 = alpha[IDX(i, j, k + 1)] >= 0.5f;
                 if (b0 == b1) continue;
-                EMIT_QUAD_PL(
-                    cube_vid[CIDX(i - 1, j - 1, k)],
-                    cube_vid[CIDX(i,     j - 1, k)],
-                    cube_vid[CIDX(i,     j,     k)],
-                    cube_vid[CIDX(i - 1, j,     k)],
-                    b0 ? 0 : 1, pl
-                );
+                if (!emit_quad_pl(
+                        &mb,
+                        cube_vid[CIDX(i - 1, j - 1, k)],
+                        cube_vid[CIDX(i,     j - 1, k)],
+                        cube_vid[CIDX(i,     j,     k)],
+                        cube_vid[CIDX(i - 1, j,     k)],
+                        b0 ? 0 : 1, pl)) {
+                    rc = 3;
+                    goto cleanup;
+                }
             }
         }
+    }
+
+    // Refuse to write corrupt uint16_t indices when vertex count exceeds 65,535.
+    if (n_verts > (size_t)UINT16_MAX) {
+        fprintf(stderr,
+                "surface_nets_3d: error: extracted %zu vertices, exceeding uint16_t binary mesh index limit (%u); refusing to write corrupt indices\n",
+                n_verts, (unsigned)UINT16_MAX);
+        rc = 4;
+        goto cleanup;
+    }
+    if (mb.n_quads > (size_t)UINT32_MAX) {
+        fprintf(stderr,
+                "surface_nets_3d: error: extracted %zu quads, exceeding uint32_t header limit (%u)\n",
+                mb.n_quads, (unsigned)UINT32_MAX);
+        rc = 4;
+        goto cleanup;
     }
 
     // 3 passes of tangential Laplacian smoothing (free surface + smooth waterline sliding along locked glass planes!)
-    Vec3* smooth_acc = (Vec3*)calloc((size_t)(n_verts + 1), sizeof(Vec3));
-    int* smooth_deg = (int*)calloc((size_t)(n_verts + 1), sizeof(int));
-    for (int pass = 0; pass < 3; pass++) {
-        memset(smooth_acc, 0, (size_t)n_verts * sizeof(Vec3));
-        memset(smooth_deg, 0, (size_t)n_verts * sizeof(int));
-        for (int t = 0; t < n_tris; t++) {
-            int a = tris[t * 3 + 0], b = tris[t * 3 + 1], c = tris[t * 3 + 2];
-            smooth_acc[a] = v3_add(smooth_acc[a], v3_add(verts[b], verts[c])); smooth_deg[a] += 2;
-            smooth_acc[b] = v3_add(smooth_acc[b], v3_add(verts[a], verts[c])); smooth_deg[b] += 2;
-            smooth_acc[c] = v3_add(smooth_acc[c], v3_add(verts[a], verts[b])); smooth_deg[c] += 2;
-        }
-        for (int v = 0; v < n_verts; v++) {
-            if (smooth_deg[v] > 0) {
-                Vec3 avg = v3_scale(smooth_acc[v], 1.0f / (float)smooth_deg[v]);
-                Vec3 p = v3_add(v3_scale(verts[v], 0.62f), v3_scale(avg, 0.38f));
-                uint8_t bm = v_wall[v];
-                if (bm & 1)  p.x = 0.0f;
-                if (bm & 2)  p.x = 3.22f;
-                if (bm & 4)  p.y = -0.505f;
-                if (bm & 8)  p.y =  0.505f;
-                if (bm & 16) p.z = 0.0f;
-                verts[v] = p;
-            }
-        }
+    smooth_acc = (Vec3*)checked_calloc(n_verts + 1, sizeof(Vec3), "smooth_acc");
+    smooth_deg = (uint32_t*)checked_calloc(n_verts + 1, sizeof(uint32_t), "smooth_deg");
+    v_norm = (Vec3*)checked_calloc(n_verts + 1, sizeof(Vec3), "v_norm");
+    if (!smooth_acc || !smooth_deg || !v_norm) {
+        rc = 3;
+        goto cleanup;
     }
 
-    // Compute smooth area-weighted vertex normals strictly from free-surface (plane==0) triangles
-    // so vertical glass walls never bevel or darken the free-surface meniscus!
-    Vec3* v_norm = (Vec3*)calloc((size_t)(n_verts + 1), sizeof(Vec3));
-    for (int t = 0; t < n_tris; t++) {
-        if (t_plane[t] != 0) continue;
-        int a = tris[t * 3 + 0], b = tris[t * 3 + 1], c = tris[t * 3 + 2];
-        Vec3 fn = v3_cross(v3_sub(verts[b], verts[a]), v3_sub(verts[c], verts[a]));
-        v_norm[a] = v3_add(v_norm[a], fn);
-        v_norm[b] = v3_add(v_norm[b], fn);
-        v_norm[c] = v3_add(v_norm[c], fn);
-    }
-    // Fallback for purely-wall vertices that touch zero plane==0 triangles
-    for (int t = 0; t < n_tris; t++) {
-        if (t_plane[t] == 0) continue;
-        int a = tris[t * 3 + 0], b = tris[t * 3 + 1], c = tris[t * 3 + 2];
-        Vec3 fn = v3_cross(v3_sub(verts[b], verts[a]), v3_sub(verts[c], verts[a]));
-        if (v3_dot(v_norm[a], v_norm[a]) < 1e-12f) v_norm[a] = v3_add(v_norm[a], fn);
-        if (v3_dot(v_norm[b], v_norm[b]) < 1e-12f) v_norm[b] = v3_add(v_norm[b], fn);
-        if (v3_dot(v_norm[c], v_norm[c]) < 1e-12f) v_norm[c] = v3_add(v_norm[c], fn);
-    }
-    for (int v = 0; v < n_verts; v++) {
-        v_norm[v] = v3_norm(v_norm[v]);
+    if (n_verts > 0) {
+        for (int pass = 0; pass < 3; pass++) {
+            memset(smooth_acc, 0, n_verts * sizeof(Vec3));
+            memset(smooth_deg, 0, n_verts * sizeof(uint32_t));
+            for (size_t t = 0; t < mb.n_tris; t++) {
+                uint32_t a = mb.tris[t * 3 + 0], b = mb.tris[t * 3 + 1], c = mb.tris[t * 3 + 2];
+                smooth_acc[a] = v3_add(smooth_acc[a], v3_add(verts[b], verts[c])); smooth_deg[a] += 2;
+                smooth_acc[b] = v3_add(smooth_acc[b], v3_add(verts[a], verts[c])); smooth_deg[b] += 2;
+                smooth_acc[c] = v3_add(smooth_acc[c], v3_add(verts[a], verts[b])); smooth_deg[c] += 2;
+            }
+            for (size_t v = 0; v < n_verts; v++) {
+                if (smooth_deg[v] > 0) {
+                    Vec3 avg = v3_scale(smooth_acc[v], 1.0f / (float)smooth_deg[v]);
+                    Vec3 p = v3_add(v3_scale(verts[v], 0.62f), v3_scale(avg, 0.38f));
+                    uint8_t bm = v_wall[v];
+                    if (bm & 1)  p.x = 0.0f;
+                    if (bm & 2)  p.x = 3.22f;
+                    if (bm & 4)  p.y = -0.505f;
+                    if (bm & 8)  p.y =  0.505f;
+                    if (bm & 16) p.z = 0.0f;
+                    verts[v] = p;
+                }
+            }
+        }
+
+        // Compute smooth area-weighted vertex normals strictly from free-surface (plane==0) triangles
+        // so vertical glass walls never bevel or darken the free-surface meniscus!
+        for (size_t t = 0; t < mb.n_tris; t++) {
+            if (mb.t_plane[t] != 0) continue;
+            uint32_t a = mb.tris[t * 3 + 0], b = mb.tris[t * 3 + 1], c = mb.tris[t * 3 + 2];
+            Vec3 fn = v3_cross(v3_sub(verts[b], verts[a]), v3_sub(verts[c], verts[a]));
+            v_norm[a] = v3_add(v_norm[a], fn);
+            v_norm[b] = v3_add(v_norm[b], fn);
+            v_norm[c] = v3_add(v_norm[c], fn);
+        }
+        // Fallback for purely-wall vertices that touch zero plane==0 triangles
+        for (size_t t = 0; t < mb.n_tris; t++) {
+            if (mb.t_plane[t] == 0) continue;
+            uint32_t a = mb.tris[t * 3 + 0], b = mb.tris[t * 3 + 1], c = mb.tris[t * 3 + 2];
+            Vec3 fn = v3_cross(v3_sub(verts[b], verts[a]), v3_sub(verts[c], verts[a]));
+            if (v3_dot(v_norm[a], v_norm[a]) < 1e-12f) v_norm[a] = v3_add(v_norm[a], fn);
+            if (v3_dot(v_norm[b], v_norm[b]) < 1e-12f) v_norm[b] = v3_add(v_norm[b], fn);
+            if (v3_dot(v_norm[c], v_norm[c]) < 1e-12f) v_norm[c] = v3_add(v_norm[c], fn);
+        }
+        for (size_t v = 0; v < n_verts; v++) {
+            v_norm[v] = v3_norm(v_norm[v]);
+        }
     }
 
     // Write compact full-resolution quantized binary quad mesh for WebGL:
     // Header: uint32 n_verts, uint32 n_quads
     // Per vertex: uint16 qx, qy, qz, uint8 qspd, uint8 bmask (8 bytes)
     // Per quad:   uint16 i0, i1, i2, i3 (8 bytes, winding: (i0,i1,i2) + (i0,i2,i3)) + uint8 plane (1 byte)
-    FILE* fm = fopen(mesh_path, "wb");
-    if (fm) {
-        uint32_t hdr[2] = {(uint32_t)n_verts, (uint32_t)n_quads};
-        fwrite(hdr, sizeof(uint32_t), 2, fm);
-        for (int v = 0; v < n_verts; v++) {
+    fm = fopen(mesh_path, "wb");
+    if (!fm) {
+        fprintf(stderr, "surface_nets_3d: error: cannot open output mesh '%s': %s\n", mesh_path, strerror(errno));
+        rc = 5;
+        goto cleanup;
+    }
+    {
+        uint32_t hdr[2] = {(uint32_t)n_verts, (uint32_t)mb.n_quads};
+        if (!checked_fwrite(hdr, sizeof(uint32_t), 2, fm, mesh_path)) {
+            rc = 5;
+            goto cleanup;
+        }
+        for (size_t v = 0; v < n_verts; v++) {
             uint16_t qx = (uint16_t)(clampf(verts[v].x / 3.22f, 0.0f, 1.0f) * 65535.0f + 0.5f);
             uint16_t qy = (uint16_t)(clampf((verts[v].y + 0.51f) / 1.02f, 0.0f, 1.0f) * 65535.0f + 0.5f);
             uint16_t qz = (uint16_t)(clampf(verts[v].z / 1.25f, 0.0f, 1.0f) * 65535.0f + 0.5f);
             uint8_t qs = (uint8_t)(clampf(v_spd[v] / 6.0f, 0.0f, 1.0f) * 255.0f + 0.5f);
             uint8_t fl = v_wall[v];
-            fwrite(&qx, 2, 1, fm);
-            fwrite(&qy, 2, 1, fm);
-            fwrite(&qz, 2, 1, fm);
-            fwrite(&qs, 1, 1, fm);
-            fwrite(&fl, 1, 1, fm);
+            if (!checked_fwrite(&qx, 2, 1, fm, mesh_path) ||
+                !checked_fwrite(&qy, 2, 1, fm, mesh_path) ||
+                !checked_fwrite(&qz, 2, 1, fm, mesh_path) ||
+                !checked_fwrite(&qs, 1, 1, fm, mesh_path) ||
+                !checked_fwrite(&fl, 1, 1, fm, mesh_path)) {
+                rc = 5;
+                goto cleanup;
+            }
         }
-        for (int q = 0; q < n_quads * 4; q++) {
-            uint16_t idx16 = (uint16_t)quads[q];
-            fwrite(&idx16, 2, 1, fm);
+        for (size_t q = 0; q < mb.n_quads * 4; q++) {
+            uint32_t idx32 = mb.quads[q];
+            if (idx32 > UINT16_MAX) {
+                fprintf(stderr, "surface_nets_3d: error: quad index %u exceeds uint16_t limit\n", idx32);
+                rc = 4;
+                goto cleanup;
+            }
+            uint16_t idx16 = (uint16_t)idx32;
+            if (!checked_fwrite(&idx16, 2, 1, fm, mesh_path)) {
+                rc = 5;
+                goto cleanup;
+            }
         }
-        fwrite(q_plane, 1, (size_t)n_quads, fm);
-        fclose(fm);
+        if (!checked_fwrite(mb.q_plane, 1, mb.n_quads, fm, mesh_path)) {
+            rc = 5;
+            goto cleanup;
+        }
+        if (fclose(fm) != 0) {
+            fm = NULL;
+            fprintf(stderr, "surface_nets_3d: error: failed closing output mesh '%s': %s\n", mesh_path, strerror(errno));
+            rc = 5;
+            goto cleanup;
+        }
+        fm = NULL;
     }
 
     // Optional high-resolution 2x2-SSAA 3D perspective PPM render!
     if (ppm_path[0] != '\0') {
         const int outW = 800, outH = 450;
         const int ssW = outW * 2, ssH = outH * 2;
-        uint8_t* rgb = (uint8_t*)malloc((size_t)ssW * ssH * 3);
-        float* zbuf = (float*)malloc((size_t)ssW * ssH * sizeof(float));
+        size_t ss_pix = (size_t)ssW * (size_t)ssH;
+        rgb = (uint8_t*)checked_malloc(ss_pix, 3, "rgb");
+        zbuf = (float*)checked_malloc(ss_pix, sizeof(float), "zbuf");
+        v_col = (Vec3*)checked_malloc(n_verts + 1, sizeof(Vec3), "v_col");
+        v_col_w = (Vec3*)checked_malloc(n_verts + 1, sizeof(Vec3), "v_col_w");
+        out_rgb = (uint8_t*)checked_malloc((size_t)outW * (size_t)outH, 3, "out_rgb");
+        if (!rgb || !zbuf || !v_col || !v_col_w || !out_rgb) {
+            rc = 3;
+            goto cleanup;
+        }
 
         // Vertical dark slate -> deep navy studio gradient background
         for (int y = 0; y < ssH; y++) {
@@ -592,9 +891,7 @@ int main(int argc, char** argv) {
         draw_box_solid(&cam, rgb, zbuf, 2.3955f, 2.5565f, -0.2015f, 0.2015f, 0.0f, 0.161f, v3(0.92f, 0.58f, 0.15f), light_dir);
 
         // 3. Shade all 3D water vertices (free-surface color in v_col, wall-contact color in v_col_w)
-        Vec3* v_col = (Vec3*)malloc((size_t)(n_verts + 1) * sizeof(Vec3));
-        Vec3* v_col_w = (Vec3*)malloc((size_t)(n_verts + 1) * sizeof(Vec3));
-        for (int v = 0; v < n_verts; v++) {
+        for (size_t v = 0; v < n_verts; v++) {
             Vec3 N = v_norm[v];
             Vec3 V = v3_norm(v3_sub(cam.eye, verts[v]));
             float ndv = fabsf(v3_dot(N, V));
@@ -627,27 +924,26 @@ int main(int argc, char** argv) {
         }
 
         // First pass: back/floor glass walls (plane in {1, 2, 4, 5}) + interior free surface (plane == 0)
-        for (int t = 0; t < n_tris; t++) {
-            uint8_t pl = t_plane[t];
+        for (size_t t = 0; t < mb.n_tris; t++) {
+            uint8_t pl = mb.t_plane[t];
             if (pl == 1 || pl == 2 || pl == 4 || pl == 5) {
-                int a = tris[t * 3 + 0], b = tris[t * 3 + 1], c = tris[t * 3 + 2];
+                uint32_t a = mb.tris[t * 3 + 0], b = mb.tris[t * 3 + 1], c = mb.tris[t * 3 + 2];
                 raster_tri(&cam, rgb, zbuf, verts[a], verts[b], verts[c], v_col_w[a], v_col_w[b], v_col_w[c], 0.84f);
             }
         }
-        for (int t = 0; t < n_tris; t++) {
-            if (t_plane[t] == 0) {
-                int a = tris[t * 3 + 0], b = tris[t * 3 + 1], c = tris[t * 3 + 2];
+        for (size_t t = 0; t < mb.n_tris; t++) {
+            if (mb.t_plane[t] == 0) {
+                uint32_t a = mb.tris[t * 3 + 0], b = mb.tris[t * 3 + 1], c = mb.tris[t * 3 + 2];
                 raster_tri(&cam, rgb, zbuf, verts[a], verts[b], verts[c], v_col[a], v_col[b], v_col[c], 1.0f);
             }
         }
         // Final pass: front aquarium glass wall (plane == 3, y = -0.505) translucent cutaway!
-        for (int t = 0; t < n_tris; t++) {
-            if (t_plane[t] == 3) {
-                int a = tris[t * 3 + 0], b = tris[t * 3 + 1], c = tris[t * 3 + 2];
+        for (size_t t = 0; t < mb.n_tris; t++) {
+            if (mb.t_plane[t] == 3) {
+                uint32_t a = mb.tris[t * 3 + 0], b = mb.tris[t * 3 + 1], c = mb.tris[t * 3 + 2];
                 raster_tri(&cam, rgb, zbuf, verts[a], verts[b], verts[c], v_col_w[a], v_col_w[b], v_col_w[c], 0.44f);
             }
         }
-        free(v_col_w);
 
         // 4. Glass tank wireframe & MARIN wave-probe staffs (H4 @ x=0.582m, H2 @ x=2.228m)
         Vec3 tw[8] = {
@@ -665,7 +961,6 @@ int main(int argc, char** argv) {
         draw_line_3d(&cam, rgb, zbuf, v3(2.228f, 0.0f, 0.0f), v3(2.228f, 0.0f, 0.95f), 52, 211, 153, 0.85f, 1);
 
         // Downsample 2x2 SSAA -> outW x outH PPM
-        uint8_t* out_rgb = (uint8_t*)malloc((size_t)outW * outH * 3);
         for (int y = 0; y < outH; y++) {
             for (int x = 0; x < outW; x++) {
                 int i00 = (2 * y) * ssW + (2 * x);
@@ -685,30 +980,44 @@ int main(int argc, char** argv) {
             draw_hud_text(out_rgb, outW, outH, 18, 36, hud_str, 2, 241, 245, 249);
             draw_hud_text(out_rgb, outW, outH, 18, outH - 22, "CYAN: PROBE H4 (0.58m) | GREEN: PROBE H2 (2.23m) | GOLD: MARIN BOX SENSOR P1", 1, 148, 163, 184);
         }
-        FILE* fp = fopen(ppm_path, "wb");
-        if (fp) {
-            fprintf(fp, "P6\n%d %d\n255\n", outW, outH);
-            fwrite(out_rgb, 1, (size_t)outW * outH * 3, fp);
-            fclose(fp);
+        fp = fopen(ppm_path, "wb");
+        if (!fp) {
+            fprintf(stderr, "surface_nets_3d: error: cannot open output PPM '%s': %s\n", ppm_path, strerror(errno));
+            rc = 5;
+            goto cleanup;
         }
-        free(out_rgb);
-        free(v_col);
-        free(zbuf);
-        free(rgb);
+        if (fprintf(fp, "P6\n%d %d\n255\n", outW, outH) < 0 ||
+            !checked_fwrite(out_rgb, 1, (size_t)outW * (size_t)outH * 3, fp, ppm_path)) {
+            rc = 5;
+            goto cleanup;
+        }
+        if (fclose(fp) != 0) {
+            fp = NULL;
+            fprintf(stderr, "surface_nets_3d: error: failed closing output PPM '%s': %s\n", ppm_path, strerror(errno));
+            rc = 5;
+            goto cleanup;
+        }
+        fp = NULL;
     }
 
+cleanup:
+    if (fi) fclose(fi);
+    if (fm) fclose(fm);
+    if (fp) fclose(fp);
+    free(out_rgb);
+    free(v_col_w);
+    free(v_col);
+    free(zbuf);
+    free(rgb);
     free(v_norm);
     free(smooth_deg);
     free(smooth_acc);
-    free(t_plane);
-    free(tris);
-    free(q_plane);
-    free(quads);
+    mesh_buffers_free(&mb);
     free(v_wall);
     free(v_spd);
     free(verts);
     free(cube_vid);
     free(speed);
     free(alpha);
-    return 0;
+    return rc;
 }

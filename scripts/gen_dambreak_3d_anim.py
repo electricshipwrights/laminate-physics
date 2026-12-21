@@ -15,8 +15,9 @@ import json
 import os
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lam_cache import user_work_dir
 from lam_cli import find_lam_bin
-from lam_sim import compile_pipeline
+from lam_sim import _clang_cmd, compile_pipeline
 import struct
 import subprocess
 import zlib
@@ -41,7 +42,7 @@ from run_interfoam_marin import (
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IF_DIR = os.path.join(ROOT, "lam_interfoam")
 DOCS_DIR = os.path.join(ROOT, "docs")
-WORK_DIR = "/tmp/lam_marin_3d_anim"
+WORK_DIR = user_work_dir("marin_3d_anim")
 SNAP_DIR = os.path.join(WORK_DIR, "snaps")
 PPM_DIR = os.path.join(WORK_DIR, "ppms")
 
@@ -67,14 +68,15 @@ def do_prep():
     compile_pipeline(find_lam_bin(ROOT), CORPUS, SCHEDULE_ANIM, n_cells, os.path.join(WORK_DIR, "pipe"))
 
     print("2. Compiling C99 3D Surface-Nets extractor & 2x2-SSAA water renderer...")
-    subprocess.run([
-        "/Library/Developer/CommandLineTools/usr/bin/clang",
-        "-isysroot", "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
-        "-O3", "-ffast-math",
-        "-o", os.path.join(WORK_DIR, "surface_nets_3d"),
-        os.path.join(ROOT, "scripts", "surface_nets_3d.c"),
-        "-lm",
-    ], check=True)
+    subprocess.run(
+        _clang_cmd() + [
+            "-O3", "-ffast-math",
+            "-o", os.path.join(WORK_DIR, "surface_nets_3d"),
+            os.path.join(ROOT, "scripts", "surface_nets_3d.c"),
+            "-lm",
+        ],
+        check=True,
+    )
 
     cells_np, dx, _, _, _, _ = build_marin_tank_state(NX, NY, NZ)
     cfg = (DT, dx, 0.0, 1.0, 0.75, 0.45)
@@ -118,7 +120,16 @@ def do_run_gpu():
 
 
 def pack_frame_soa_delta(raw_mesh):
+    if len(raw_mesh) < 8:
+        raise ValueError(f"Truncated binary mesh header ({len(raw_mesh)} bytes)")
     nv, nq = struct.unpack("<2I", raw_mesh[:8])
+    if nv > 65535:
+        raise ValueError(f"Mesh vertex count {nv} exceeds uint16_t SOA format limit (65535)")
+    expected_bytes = 8 + nv * 8 + nq * 8 + nq
+    if len(raw_mesh) != expected_bytes:
+        raise ValueError(
+            f"Binary mesh byte length mismatch: got {len(raw_mesh)}, expected {expected_bytes} for nv={nv}, nq={nq}"
+        )
     v_off = 8
     v_bytes = nv * 8
     q_off = v_off + v_bytes

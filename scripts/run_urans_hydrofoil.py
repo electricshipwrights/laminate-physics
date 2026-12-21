@@ -5,8 +5,8 @@ for `lam_urans/urans.lam` (`96 x 48 x 48 = 221,184` 3D lattice cells = `4.42M` D
 
 Modes:
   --prep     (sandboxed): Generates 3D NACA-4415 hydrofoil (alpha = 14 deg) + NACA-0012 vertical
-             T-strut geometry & analytical 3D wall distance field `d_w`, writes `/tmp/lam_u4_full/input.bin`,
-             and benchmarks single-core C99 `-O3` (`sim_c`, 25 steps -> MLUPS & parity reference).
+             T-strut geometry & analytical 3D wall distance field `d_w`, writes `input.bin` into
+             the per-user work directory, and benchmarks single-core C99 `-O3` (`sim_c`, 25 steps).
   --analyze  (sandboxed): Verifies 25-step C99 vs. Apple M1 Metal GPU trajectory parity across all
              4,423,680 floats, evaluates `@u5_hydrofoil_diagnostics` across checkpoints (t = 0, 300,
              600, 900, 1200), extracts mid-span (x-z) and cross-wake (y-z) slices of velocity |u|/U0,
@@ -23,15 +23,21 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lam_cache import ensure_cached_kernel, user_work_dir
 from lam_cli import find_lam_bin
-from lam_sim import compile_kernel
 URANS_DIR = os.path.join(ROOT, "lam_urans")
 CORPUS = os.path.join(URANS_DIR, "urans.lay")
-U4_DIR = "/tmp/lam_u4_full"
-U5_DIR = "/tmp/lam_u5_full"
 
 NX, NY, NZ = 96, 48, 48
 N_CELLS = NX * NY * NZ  # 221,184 cells
+
+
+def get_work_dir() -> str:
+    override = os.environ.get("LAM_URANS_WORK_DIR", "").strip()
+    if override:
+        os.makedirs(override, mode=0o700, exist_ok=True)
+        return override
+    return user_work_dir(f"urans_hydrofoil_{N_CELLS}")
 
 # High-Re Hydrofoil Flow Parameters:
 # Chord C = 22.0, U_inf = 0.085 (Ma = 0.147), Re = U_inf * C / nu0 = 1.0e6
@@ -176,14 +182,26 @@ def moments_from_flat20(buf, base):
 
 def ensure_compiled():
     lam_bin = find_lam_bin(ROOT)
-    if not (os.path.isfile(os.path.join(U4_DIR, "sim_c")) and os.path.isfile(os.path.join(U4_DIR, "sim_metal"))):
-        compile_kernel(lam_bin, CORPUS, "u4_d3q19_sa_urans_step", U4_DIR, dims=f"N={N_CELLS}", build_sim=True)
-    if not os.path.isfile(os.path.join(U5_DIR, "bench_c")):
-        compile_kernel(lam_bin, CORPUS, "u5_hydrofoil_diagnostics", U5_DIR, dims=f"N={N_CELLS}", build_sim=False)
+    u4_dir = ensure_cached_kernel(
+        lam_bin, CORPUS, "u4_d3q19_sa_urans_step",
+        prefix=f"lam_u4_{N_CELLS}",
+        required_bins=("sim_c", "sim_metal"),
+        dims=f"N={N_CELLS}",
+        build_sim=True,
+    )
+    u5_dir = ensure_cached_kernel(
+        lam_bin, CORPUS, "u5_hydrofoil_diagnostics",
+        prefix=f"lam_u5_{N_CELLS}",
+        required_bins=("bench_c",),
+        dims=f"N={N_CELLS}",
+        build_sim=False,
+    )
+    return u4_dir, u5_dir
 
 
 def prep():
-    ensure_compiled()
+    u4_dir, _ = ensure_compiled()
+    work_dir = get_work_dir()
     print(f"Building 3D NACA-4415 hydrofoil (alpha={ALPHA_DEG} deg) + NACA-0012 vertical strut on {NX}x{NY}x{NZ} = {N_CELLS:,} lattice...")
     state_floats = array.array("f")
     geom_floats = array.array("f")
@@ -229,55 +247,58 @@ def prep():
     # Static scalar tail: dims=(NX, NY, NZ), nu0, u_inf=(U_INF, 0, 0), sponge_rate (8 floats)
     tail_floats = array.array("f", [float(NX), float(NY), float(NZ), NU0, U_INF, 0.0, 0.0, SPONGE_RATE])
 
-    in_path = os.path.join(U4_DIR, "input.bin")
+    in_path = os.path.join(work_dir, "input.bin")
     with open(in_path, "wb") as f:
         state_floats.tofile(f)
         geom_floats.tofile(f)
         tail_floats.tofile(f)
-    with open(os.path.join(U4_DIR, "geom.bin"), "wb") as f:
+    with open(os.path.join(work_dir, "geom.bin"), "wb") as f:
         geom_floats.tofile(f)
 
     total_f = len(state_floats) + len(geom_floats) + len(tail_floats)
     print(f"  Wrote {in_path} ({total_f:,} floats = {total_f * 4 / (1024*1024):.2f} MB)")
+    print(f"  Cached Metal runner: {os.path.join(u4_dir, 'sim_metal')}")
 
     # Benchmark 25 steps on single-core C99 (-O3) inside sandbox!
     print("\nRunning 25-step single-core C99 (-O3) benchmark & parity reference (`sim_c`)...")
     res = subprocess.run(
-        [os.path.join(U4_DIR, "sim_c"), in_path, os.path.join(U4_DIR, "out_c_25.bin"), "25"],
+        [os.path.join(u4_dir, "sim_c"), in_path, os.path.join(work_dir, "out_c_25.bin"), "25"],
         capture_output=True, text=True, check=True,
     )
     print("  " + res.stdout.strip())
-    with open(os.path.join(U4_DIR, "c_bench.txt"), "w") as f:
+    with open(os.path.join(work_dir, "c_bench.txt"), "w") as f:
         f.write(res.stdout.strip() + "\n")
 
 
-def run_u5_diag(state_bin_path, geom_bytes):
-    u5_in = "/tmp/lam_u5_in.bin"
-    u5_out = "/tmp/lam_u5_out.bin"
+def run_u5_diag(state_bin_path, geom_bytes, u5_dir, work_dir):
+    u5_in = os.path.join(work_dir, "lam_u5_in.bin")
+    u5_out = os.path.join(work_dir, "lam_u5_out.bin")
     with open(state_bin_path, "rb") as f:
         st_bytes = f.read(N_CELLS * 20 * 4)
     with open(u5_in, "wb") as f:
         f.write(st_bytes)
         f.write(geom_bytes)
         f.write(struct.pack("<f", NU0))
-    subprocess.run([os.path.join(U5_DIR, "bench_c"), u5_in, u5_out, "1"], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([os.path.join(u5_dir, "bench_c"), u5_in, u5_out, "1"], check=True, stdout=subprocess.DEVNULL)
     with open(u5_out, "rb") as f:
         mass, max_eddy, mx, my, mz = struct.unpack("<5f", f.read())
     return {"fluid_mass": round(mass, 3), "max_eddy_ratio": round(max_eddy, 2), "mom_x": round(mx, 4), "mom_y": round(my, 4), "mom_z": round(mz, 4)}
 
 
 def analyze():
+    _, u5_dir = ensure_compiled()
+    work_dir = get_work_dir()
     # 1. Verify 25-step C99 (-O3) vs Apple M1 Metal GPU parity across all 4,423,680 floats!
     c25 = array.array("f")
     m25 = array.array("f")
-    with open(os.path.join(U4_DIR, "out_c_25.bin"), "rb") as f:
+    with open(os.path.join(work_dir, "out_c_25.bin"), "rb") as f:
         c25.fromfile(f, N_CELLS * 20)
-    with open(os.path.join(U4_DIR, "out_metal_25.bin"), "rb") as f:
+    with open(os.path.join(work_dir, "out_metal_25.bin"), "rb") as f:
         m25.fromfile(f, N_CELLS * 20)
     max_diff = max(abs(a - b) for a, b in zip(c25, m25))
     print(f"25-step C99 vs. Apple M1 Metal GPU max diff across {len(c25):,} floats: {max_diff:.3e}")
 
-    with open(os.path.join(U4_DIR, "geom.bin"), "rb") as f:
+    with open(os.path.join(work_dir, "geom.bin"), "rb") as f:
         geom_bytes = f.read()
     geom_arr = array.array("f")
     geom_arr.frombytes(geom_bytes)
@@ -292,18 +313,18 @@ def analyze():
         (1200, "out_metal_1200.bin"),
         (1800, "out_metal_1800.bin"),
     ]:
-        fpath = os.path.join(U4_DIR, fname)
+        fpath = os.path.join(work_dir, fname)
         if os.path.exists(fpath):
-            d = run_u5_diag(fpath, geom_bytes)
+            d = run_u5_diag(fpath, geom_bytes, u5_dir, work_dir)
             d["step"] = step_t
             checkpoints.append(d)
             print(f"  Step {step_t:4d}: mass = {d['fluid_mass']:.2f} | peak nu_t/nu_0 = {d['max_eddy_ratio']:6.2f}x | mom = ({d['mom_x']:.3f}, {d['mom_y']:.3f}, {d['mom_z']:.3f})")
 
     # 3. Extract 2D Mid-Span Slice (iy = 17, away from central strut so full cambered hydrofoil cross-section + separated wake are crystal clear!)
     #    AND 2D Cross-Stream Wake Slice (ix = 52, downstream of trailing edge x_TE ~ 40, showing twin 3D wingtip vortices + vertical T-strut wake!)
-    final_bin = "out_metal_1800.bin" if os.path.exists(os.path.join(U4_DIR, "out_metal_1800.bin")) else "out_metal_1200.bin"
+    final_bin = "out_metal_1800.bin" if os.path.exists(os.path.join(work_dir, "out_metal_1800.bin")) else "out_metal_1200.bin"
     final_arr = array.array("f")
-    with open(os.path.join(U4_DIR, final_bin), "rb") as f:
+    with open(os.path.join(work_dir, final_bin), "rb") as f:
         final_arr.fromfile(f, N_CELLS * 20)
 
     def cell_idx(ix, iy, iz):
@@ -371,12 +392,12 @@ def analyze():
             wake_vort_x[iy][iz] = round((duz_dy - duy_dz) * scale_v, 3)
 
     c_bench_line = ""
-    if os.path.exists(os.path.join(U4_DIR, "c_bench.txt")):
-        with open(os.path.join(U4_DIR, "c_bench.txt")) as f:
+    if os.path.exists(os.path.join(work_dir, "c_bench.txt")):
+        with open(os.path.join(work_dir, "c_bench.txt")) as f:
             c_bench_line = f.read().strip()
     m_bench_line = ""
-    if os.path.exists(os.path.join(U4_DIR, "metal_bench.txt")):
-        with open(os.path.join(U4_DIR, "metal_bench.txt")) as f:
+    if os.path.exists(os.path.join(work_dir, "metal_bench.txt")):
+        with open(os.path.join(work_dir, "metal_bench.txt")) as f:
             m_bench_line = f.read().strip()
 
     out_json = {

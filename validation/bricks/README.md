@@ -47,11 +47,15 @@ Against the exact distance at 60k random points per brick (near the surface, thr
 and through the coarse box):
 
 1. every point within the band samples a stored fine block (contract 1);
-2. the sign is never wrong more than h from the surface (contract 4);
-3. outside the hull beyond the band, |φ − φ*| ≤ 10% of φ* (contract 2); the same relative error
+2. in-band absolute error is gated at `p50 ≤ 0.05h`, `p99 ≤ 0.30h`, and `max ≤ 0.50h` (the spline
+   is O(h²) accurate across smooth hull surfaces with p50 < 0.01h, and rounds sharp 90° edges at
+   the keel, stem, and transom by ~0.35h–0.45h);
+3. the sign is never wrong more than h from the surface (contract 4);
+4. outside the hull beyond the band, |φ − φ*| ≤ 10% of φ* (contract 2); the same relative error
    deep inside the hull is reported but not checked, since the contract bounds only the outside;
-4. the brick's displacement below z = 0 is within 2% of the table's own volume (it comes out
-   0.04–0.15% small, the spline's slight inward rounding of the hull's edges).
+5. the brick's displacement below z = 0 is within 2% of the table's own volume (typically
+   0.1–0.5% small depending on hull and spacing, due to the spline's slight inward rounding of
+   sharp edges).
 
 It also reports the table's volume against the published Cb·L·B·T (or the analytic Wigley
 volume), which checks the source data rather than the brick.

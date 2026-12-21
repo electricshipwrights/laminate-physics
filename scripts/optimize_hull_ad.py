@@ -19,12 +19,13 @@ import random
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lam_cache import ensure_cached_kernel, user_work_dir
 from lam_cli import find_lam_bin
-from lam_sim import compile_kernel
 AD_DIR = os.path.join(ROOT, "lam_ad")
 AD_CORPUS = os.path.join(AD_DIR, "kochin_ad.lay")
 PI = 3.141592653589793
@@ -306,7 +307,7 @@ def build_mesh_and_jacobian(theta, fx):
 
 
 class LamAdjointRunner:
-    """Drives the compiled Laminate @ad0, @ad1, @ad2 binaries via binary buffers in /tmp."""
+    """Drives the compiled Laminate @ad0, @ad1, @ad2 binaries via source-digest-cached builds."""
     def __init__(self, fx):
         self.fx = fx
         self.p_metas = fx["p_metas"]
@@ -314,12 +315,23 @@ class LamAdjointRunner:
         n_p = len(self.p_metas)
         n_w = len(fx["wakes"])
         n_m = len(fx["sigma_weights"])
-        if not os.path.isfile("/tmp/lam_ad0/bench_c"):
-            compile_kernel(lam_bin, AD_CORPUS, "ad0_prep_panels", "/tmp/lam_ad0", dims=f"P={n_p}")
-        if not os.path.isfile("/tmp/lam_ad1/bench_c"):
-            compile_kernel(lam_bin, AD_CORPUS, "ad1_mode_adjoints", "/tmp/lam_ad1", dims=f"P={n_p},W={n_w},M={n_m}")
-        if not os.path.isfile("/tmp/lam_ad2/bench_c"):
-            compile_kernel(lam_bin, AD_CORPUS, "ad2_mesh_vertex_grad", "/tmp/lam_ad2", dims=f"P={n_p},M={n_m}")
+        self.ad0_dir = ensure_cached_kernel(
+            lam_bin, AD_CORPUS, "ad0_prep_panels",
+            prefix=f"lam_ad0_P{n_p}", required_bins=("bench_c",), dims=f"P={n_p}",
+        )
+        self.ad1_dir = ensure_cached_kernel(
+            lam_bin, AD_CORPUS, "ad1_mode_adjoints",
+            prefix=f"lam_ad1_P{n_p}_W{n_w}_M{n_m}", required_bins=("bench_c",),
+            dims=f"P={n_p},W={n_w},M={n_m}",
+        )
+        self.ad2_dir = ensure_cached_kernel(
+            lam_bin, AD_CORPUS, "ad2_mesh_vertex_grad",
+            prefix=f"lam_ad2_P{n_p}_M{n_m}", required_bins=("bench_c",),
+            dims=f"P={n_p},M={n_m}",
+        )
+        self._tmp_dir = tempfile.TemporaryDirectory(
+            prefix="lam_opt_", dir=user_work_dir("optimize_hull_ad")
+        )
         # Static tail for ad0: gl_ctx = (GL9 (27f), surface_z (1f)) = 28 floats
         self.ad0_tail = struct.pack("<28f", *(GL9_FLAT + [0.0]))
 
@@ -333,6 +345,9 @@ class LamAdjointRunner:
             sw_flat.extend([s, w])
         self.ad1_tail = struct.pack(f"<{len(w_flat) + 6 + len(sw_flat)}f", *(w_flat + wp_flat + sw_flat))
 
+    def close(self):
+        self._tmp_dir.cleanup()
+
     def pack_qmetas(self, quads):
         buf = []
         for q, m in zip(quads, self.p_metas):
@@ -343,24 +358,25 @@ class LamAdjointRunner:
 
     def eval_rw_and_vertex_grad(self, quads):
         qm_bytes = self.pack_qmetas(quads)
+        work = self._tmp_dir.name
 
         # Pass 0: @ad0_prep_panels (4,124 floats -> 10,496 floats)
-        in0 = "/tmp/lam_opt_in0.bin"
-        out0 = "/tmp/lam_opt_out0.bin"
+        in0 = os.path.join(work, "lam_opt_in0.bin")
+        out0 = os.path.join(work, "lam_opt_out0.bin")
         with open(in0, "wb") as f:
             f.write(qm_bytes)
             f.write(self.ad0_tail)
-        subprocess.run(["/tmp/lam_ad0/bench_c", in0, out0, "1"], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run([os.path.join(self.ad0_dir, "bench_c"), in0, out0, "1"], check=True, stdout=subprocess.DEVNULL)
         with open(out0, "rb") as f:
             bpanels_bytes = f.read()
 
         # Pass 1: @ad1_mode_adjoints (12,806 floats -> 10,240 floats)
-        in1 = "/tmp/lam_opt_in1.bin"
-        out1 = "/tmp/lam_opt_out1.bin"
+        in1 = os.path.join(work, "lam_opt_in1.bin")
+        out1 = os.path.join(work, "lam_opt_out1.bin")
         with open(in1, "wb") as f:
             f.write(bpanels_bytes)
             f.write(self.ad1_tail)
-        subprocess.run(["/tmp/lam_ad1/bench_c", in1, out1, "1"], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run([os.path.join(self.ad1_dir, "bench_c"), in1, out1, "1"], check=True, stdout=subprocess.DEVNULL)
         with open(out1, "rb") as f:
             mode_adj_bytes = f.read()
 
@@ -368,13 +384,13 @@ class LamAdjointRunner:
         r_wave = sum(ad1_floats[m * 10] for m in range(1024))
 
         # Pass 2: @ad2_mesh_vertex_grad (14,364 floats -> 3,072 floats)
-        in2 = "/tmp/lam_opt_in2.bin"
-        out2 = "/tmp/lam_opt_out2.bin"
+        in2 = os.path.join(work, "lam_opt_in2.bin")
+        out2 = os.path.join(work, "lam_opt_out2.bin")
         with open(in2, "wb") as f:
             f.write(qm_bytes)
             f.write(self.ad0_tail)
             f.write(mode_adj_bytes)
-        subprocess.run(["/tmp/lam_ad2/bench_c", in2, out2, "1"], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run([os.path.join(self.ad2_dir, "bench_c"), in2, out2, "1"], check=True, stdout=subprocess.DEVNULL)
         with open(out2, "rb") as f:
             d_quads = struct.unpack("<3072f", f.read())
 
@@ -390,6 +406,7 @@ def eval_kelvin_wake_grid(quads, fx, nx=64, ny=48):
 
     vel, grav = fx["velocity"], fx["gravity"]
     tr_w, hollow_len = fx["transom_weight"], fx["hollow_length"]
+    y_sym = bool(fx.get("y_symmetric", True))
     nu = grav / (vel * vel)
     snu = math.sqrt(nu)
     k_cap, x_src_mean = 12.0, 4.0
@@ -414,12 +431,18 @@ def eval_kelvin_wake_grid(quads, fx, nx=64, ny=48):
             bpi += typ * epi + tz * epr
             bmr += -typ * emr - tz * emi
             bmi += -typ * emi + tz * emr
-        sr, si = bpr + bmr, bpi + bmi
+        if y_sym:
+            pr, pi = bpr + bmr, bpi + bmi
+            mr, mi = pr, pi
+        else:
+            pr, pi, mr, mi = bpr, bpi, bmr, bmi
         r2 = (kap / k_cap) ** 2
         lw = lam * raw_w * math.exp(-r2 * r2)
-        modes.append((kx, ky, lw, sr, si))
+        modes.append((kx, ky, lw, pr, pi, mr, mi))
 
-    pref = -grav / (PI * (vel ** 3) * snu)
+    # Match k5_kelvin_wake (Wehausen & Laitone 13.36 / PR #48):
+    #   zeta(x, y) = +(g / (pi * U^3 * sqrt(nu))) * int_0^inf (Re[B_+ e^{i p_+}] + Re[B_- e^{i p_-}]) lambda dsigma
+    pref = grav / (PI * (vel ** 3) * snu)
     xs = [-3.0 + 24.0 * (i / (nx - 1)) for i in range(nx)]
     ys = [0.0 + 9.0 * (j / (ny - 1)) for j in range(ny)]
     grid = []
@@ -428,12 +451,12 @@ def eval_kelvin_wake_grid(quads, fx, nx=64, ny=48):
         row = []
         for y in ys:
             acc = 0.0
-            for kx, ky, lw, sr, si in modes:
+            for kx, ky, lw, pr, pi, mr, mi in modes:
                 px, py = x * kx, y * ky
                 pp, pm = px + py, px - py
-                tp = -(sr * math.sin(pp) + si * math.cos(pp))
-                tm = -(sr * math.sin(pm) + si * math.cos(pm))
-                acc += 0.5 * (tp + tm) * lw
+                tp = pr * math.cos(pp) - pi * math.sin(pp)
+                tm = mr * math.cos(pm) - mi * math.sin(pm)
+                acc += (tp + tm) * lw
             row.append(round(env * pref * acc, 5))
         grid.append(row)
     return {"xs": [round(v, 3) for v in xs], "ys": [round(v, 3) for v in ys], "zeta": grid}
@@ -444,6 +467,13 @@ def main():
         fx = json.load(f)
 
     runner = LamAdjointRunner(fx)
+    try:
+        _run_optimization(fx, runner)
+    finally:
+        runner.close()
+
+
+def _run_optimization(fx, runner):
 
     # Smoothness regularization weight + box bounds on modes so geometry remains clean, non-self-intersecting, and physical!
     reg_w = 0.15
