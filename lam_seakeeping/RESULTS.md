@@ -1,16 +1,15 @@
 # Laminate `seakeeping` — 3D 6-DOF Two-Phase Vessel-in-Waves VOF + Analytic `SE(3)` Hull SDF Cut-Cell Apertures + Quaternion Brinkman FSI
 
-## 1. Laminate Static & `W_dyn` Dynamic Cost Ledger (`lam_seakeeping/seakeeping.lam`)
+> **Provenance & freshness note:** Sections 2–6 (`seakeeping_results.json`) were recorded on **`2026-12-13` under the archived Laminate v1 compiler/sources**, prior to the v2 rewrite (`2026-12-16`) and subsequent updates (`2026-12-21`). Sections 7–8 (`irregular_results.json`, `irregular_basin_results.json`) were run on **`2026-12-20`** on Laminate v2, and Section 9 describes the current v2 differentiable FSI kernel (`sk_evolve_two_level_fsi_f64`).
+
+## 1. Current Laminate v2 Source & Archived v1 Cost Ledger (`lam_seakeeping/seakeeping.{lam,lay}`)
 
 | Metric | Value |
 |---|---|
-| Source Size | **`556` non-blank SLOC** (`581` total lines, **`6,529` syntactic tokens**) |
-| Dictionary Words | **`439` words** (`57 [plumb]` sigil+digit + `382 [comp]` words; `0` dead words) |
-| **Static Cost `L_static`** | **`2,530.95`** (`L_compute = 2,336.00` + `L_plumbing = 194.95`; expanded `5,829.90` = **`2.30×` dictionary static compression**) |
-| **Dynamic Op Cost `W_dyn_total`** | **`2,907.44`** (**lower** than the optimized 2-DOF solver's `2,916.48` despite full 3D `SE(3)` quaternion geometry, 3D cross-product kinematics, directional `(k_x, k_y)` Stokes waves, and 8-scalar 6-wrench reduction! 26-dispatch schedule-weighted `W_dyn`/step = **`6,754.39`**, led by `@sk4_prgh_poisson = 152.07`) |
-| Compiled Apple Metal Pipeline | **`7,376` lines** (`generated_seakeeping_pipeline.metal`, 7 unique kernels × `26` dispatches/step across `102,400` head-wave cells or `163,840` wide 6-DOF basin cells) |
-| Cell & Config Layout | `13`-float `Cell` (`52 B/cell`, caching `(x, y, z)` and smooth solid fraction `chi`) + `31`-float `Cfg` (`Sim6`, `Wave6`, `Hull19`: 6 geometry scalars + 7 `SE(3)` pose scalars `(x_cg, y_cg, z_cg, qw, qx, qy, qz)` + 6 rigid-body velocities `(vx, vy, vz, wx, wy, wz)`) |
-| Multi-Backend Verification (`lam_seakeeping/problems.json`) | **`8/8` entrypoints (`16/16` 3D 6-DOF oblique-wave test cases) PASS** `lam check -all -backend all` (VM + IEEE C99 `-O3` + live Apple Metal GPU) |
+| Current Laminate v2 Source Size | **`938` non-blank, non-comment SLOC** (`1,140` total lines: `seakeeping.lam` `479` SLOC + `seakeeping.lay` `459` SLOC, importing `stdlib.{core,vec,vof,turbulence,waves,stencil3d,cutcell,sdf_brick}`) |
+| Archived v1 Cost Ledger (`2026-12-13`) | `556` v1 SLOC (`6,529` tokens, `L_static = 2,530.95`, `W_dyn_total = 2,907.44` across the 8 regular-wave kernels; `26`-dispatch schedule-weighted `W_dyn`/step = `6,754.39`); current v2 `lam stats` spans all 13 kernels (`seakeeping.lay` adds `SDFBrick`, two-level brick, and `@grad` FSI evolution) |
+| Cell & Config Layout (Regular/Irregular VOF Pipeline) | `13`-float `Cell` (`52 B/cell`, caching `(x, y, z)` and smooth solid fraction `chi`) + `31`-float `Cfg` (`Sim6`, `Wave6`, `Hull19`: 6 geometry scalars + 7 `SE(3)` pose scalars `(x_cg, y_cg, z_cg, qw, qx, qy, qz)` + 6 rigid-body velocities `(vx, vy, vz, wx, wy, wz)`) + optional `SkSea` irregular-sea tail |
+| Multi-Backend Verification (`lam_seakeeping/problems.json`) | **`13/13` entrypoints PASS** `lam check -all -backend all` (VM + IEEE C99 `-O3` + live Apple Silicon Metal GPU) |
 
 ### Analytic `SE(3)` 3D Hull SDF + Smooth Cut-Cell Apertures + Quaternion 6-DOF Brinkman FSI Architecture
 1. **Zero-Lookup Analytic `SE(3)` Quaternion Wigley / Hard-Chine Hull SDF (`@sk0_sdf_hull`, `W_dyn = 132.53`)**: Hoists the unit quaternion $\mathbf{q} = (q_w, q_x, q_y, q_z) \in S^3 \mapsto R^T(\mathbf{q}) \in SO(3)$ (`3×3` transpose rotation matrix) and hull geometry reciprocals (`2/L, -4/L, 1/T, 2/T, 1/(2ε)`) outside `map` (`O(1)` per grid, `0` per-cell trig calls!), transforming each cell center into body coordinates $\mathbf{x}_b = R^T(\mathbf{q})(\mathbf{x} - \mathbf{x}_{\text{cg}})$ in `9` FMAs and evaluating the Sampson-gradient-normalized signed distance $\phi(\mathbf{x}_b)$ for a continuous parametric family morphing between parabolic Wigley cross-sections (`chine = 0.0`) and flared V-chine hulls (`chine = 1.0`). A $C^1$ cubic smoothstep ($\epsilon = 0.85\thinspace\Delta x$) maps $\phi$ to cell solid fraction $\chi \in [0, 1]$ and face open apertures $a_f = \mathrm{clamp}(1 - \tfrac{1}{2}(\chi_L + \chi_R), 0, 1)$.
@@ -63,9 +62,9 @@ Released from an initial heel angle $\phi_0 = +10.0^\circ$ in still water ($A_0 
 
 ---
 
-## 5. Full Unlocked 6-DOF Directional Wave Heading Sweep ($\beta = 180^\circ, 135^\circ, 90^\circ$ on `128 × 64 × 20` Basin)
+## 5. Full Unlocked 6-DOF Directional Wave Heading Sweep ($\beta = 180^\circ, 135^\circ, 90^\circ$ on `128 × 64 × 20` Basin, Archived v1)
 
-All 6 DOFs unlocked (`dof_mask = 63`, soft horizontal carriage mooring $\omega_{\text{moor}} = 1.15\text{ rad/s} \ll \omega_e$, 4-wall directional `waves2Foam` Stokes relaxation basin, $\lambda / L = 1.25$ [$\lambda = 3.75\text{ m}, k = 1.6755\text{ rad/m}$], nominal $A_0 = 3.5\text{ cm}$), compared against 64-bit 6-DOF directional Salvesen–Tuck–Faltinsen strip theory *(translational RAOs = $|\xi_a|/A$, rotational RAOs = $|\alpha_a|/(k A)$)*:
+All 6 DOFs unlocked (`dof_mask = 63`, soft horizontal carriage mooring $\omega_{\text{moor}} = 1.15\text{ rad/s} \ll \omega_e$, 4-wall directional `waves2Foam` Stokes relaxation basin, $\lambda / L = 1.25$ [$\lambda = 3.75\text{ m}, k = 1.6755\text{ rad/m}$], nominal $A_0 = 3.5\text{ cm}$), compared against an **in-repo closed-form analytical strip-theory approximation** (`stf_6dof_oblique_rao` in `scripts/run_seakeeping_waves.py` — **not** an external validated strip-theory solver or experimental dataset; *translational RAOs = $|\xi_a|/A$, rotational RAOs = $|\alpha_a|/(k A)$, normalized by the upstream bow wave gauge while numerical damping attenuates amplitude along the hull*):
 
 | Hull, Heading $\beta$ & Froude Number | Surge RAO (VOF / STF) | Sway RAO (VOF / STF) | Heave RAO (VOF / STF) | Roll RAO (VOF / STF) | Pitch RAO (VOF / STF) | Yaw RAO (VOF / STF) | Mean Wave Drift $(\Delta\overline{F}_x,\; \Delta\overline{F}_y)$ |
 |---|---|---|---|---|---|---|---|
@@ -81,22 +80,25 @@ All 6 DOFs unlocked (`dof_mask = 63`, soft horizontal carriage mooring $\omega_{
 
 ---
 
-## 6. Locked-2-DOF (`dof_mask = 20`) Head-Wave Wavelength Sweep — Journée (1992) Wigley Hull IV (`160 × 32 × 20` Tank)
+## 6. Locked-2-DOF (`dof_mask = 20`) Head-Wave Wavelength Sweep — Wigley Hull IV Geometry (`160 × 32 × 20` Tank, Archived v1)
+
+> **Reference caveat:** This sweep uses the **Journée (1992) Wigley Hull IV geometry**, but **no Journée experimental towing-tank data is loaded or compared**. The "STF" column comes from `stf_strip_theory_rao` in `scripts/run_seakeeping_waves.py`, an in-repo closed-form analytical Lewis-form / Gerritsma–Beukelman approximation with empirical added-mass and wave-damping fits.
 
 Towed at $\text{Fr} = 0.20$ ($U_0 = 1.0850\text{ m/s}$, $M = 150.0\text{ kg}$, $I_{55} = 84.375\text{ kg}\cdot\text{m}^2$, $A_0 = 4.0\text{ cm}$, calm reference $R_{\text{calm}} = 18.321\text{ N}$, squat `-12.37 mm`, trim `+0.342°`):
 
-| Hull & Wavelength Ratio $\lambda / L$ | Encounter $\omega_e$ (rad/s) | Upstream Gauge $A_{\text{up}}$ (mm) | Heave RAO $\vert z_{3a}\vert/A_{\text{up}}$ (VOF vs. STF) | Pitch RAO $\vert\theta_a\vert/(k A_{\text{up}})$ (VOF vs. STF) | Added Drag $\Delta R_{AW}$ (N) | $\sigma_{AW}$ (VOF vs. STF) |
+| Hull & Wavelength Ratio $\lambda / L$ | Encounter $\omega_e$ (rad/s) | Upstream Gauge $A_{\text{up}}$ (mm) | Heave RAO $\vert z_{3a}\vert/A_{\text{up}}$ (VOF vs. in-repo STF) | Pitch RAO $\vert\theta_a\vert/(k A_{\text{up}})$ (VOF vs. in-repo STF) | Added Drag $\Delta R_{AW}$ (N) | $\sigma_{AW}$ (VOF vs. in-repo STF) |
 |---|---:|---:|---|---|---:|---|
-| **Wigley IV** · $\lambda/L = 0.75$ | `7.90` | `40.9` | **`0.175`** vs. `0.022` | **`0.134`** vs. `0.124` | `+4.76 N` | **`2.37`** vs. `0.98` |
-| **Wigley IV** · $\lambda/L = 1.00$ *(Resonant $\sigma_{AW}$ peak)* | `6.14` | `38.6` | **`0.798`** vs. `0.729` | **`0.894`** vs. `0.785` | **`+12.09 N`** (`+66%`) | **`6.89`** vs. `5.16` |
-| **Wigley IV** · $\lambda/L = 1.25$ | `5.00` | `40.9` | **`0.756`** vs. `0.801` (`-5.6%`) | **`0.882`** vs. `0.958` (`-7.9%`) | `+6.10 N` | **`3.10`** vs. `2.11` |
-| **Wigley IV** · $\lambda/L = 1.50$ | `4.23` | `40.5` | **`0.626`** vs. `0.810` | **`1.006`** vs. `1.016` (`-1.0%`) | `+2.99 N` | **`1.55`** vs. `0.90` |
-| **Wigley IV** · $\lambda/L = 2.00$ *(Long-wave contour)* | `3.26` | `39.1` | **`0.822`** vs. `0.844` (`-2.6%`) | **`0.907`** vs. `1.071` | `+0.20 N` | **`0.11`** vs. `0.28` |
-| **Flared V-Chine (`chine=0.75`, $B=0.7385\text{ m}$)** · $\lambda/L = 1.25$ | `5.00` | `38.1` | **`0.683`** vs. `0.692` (**`-1.3%`**) | **`0.796`** vs. `0.815` (**`-2.3%`**) | **`+3.40 N`** (`-44.3%` vs. Wigley) | **`1.31`** vs. `1.38` (**`-5.4%`**) |
+| **Wigley IV** · $\lambda/L = 0.75$ | `7.90` | `40.9` | `0.175` vs. `0.022` (**`8.0×`**) | `0.134` vs. `0.124` (`+8.1%`) | `+4.76 N` | `2.37` vs. `0.98` (**`2.42×`**) |
+| **Wigley IV** · $\lambda/L = 1.00$ *(Resonant $\sigma_{AW}$ peak)* | `6.14` | `38.6` | `0.798` vs. `0.729` (`+9.5%`) | `0.894` vs. `0.785` (**`+13.9%`**) | `+12.09 N` (`+66%`) | `6.89` vs. `5.16` (`1.34×`) |
+| **Wigley IV** · $\lambda/L = 1.25$ | `5.00` | `40.9` | `0.756` vs. `0.801` (`-5.6%`) | `0.882` vs. `0.958` (`-7.9%`) | `+6.10 N` | `3.10` vs. `2.11` (`1.47×`) |
+| **Wigley IV** · $\lambda/L = 1.50$ | `4.23` | `40.5` | `0.626` vs. `0.810` (**`-22.7%`**) | `1.006` vs. `1.016` (`-1.0%`) | `+2.99 N` | `1.55` vs. `0.90` (`1.72×`) |
+| **Wigley IV** · $\lambda/L = 2.00$ *(Long-wave contour)* | `3.26` | `39.1` | `0.822` vs. `0.844` (`-2.6%`) | `0.907` vs. `1.071` (**`-15.3%`**) | `+0.20 N` | `0.11` vs. `0.28` (**`0.39×`**) |
+| **Flared V-Chine (`chine=0.75`, $B=0.7385\text{ m}$)** · $\lambda/L = 1.25$ | `5.00` | `38.1` | `0.683` vs. `0.692` (`-1.3%`) | `0.796` vs. `0.815` (`-2.3%`) | `+3.40 N` (`-44.3%` vs. Wigley) | `1.31` vs. `1.38` (`-5.4%`) |
 
 ### Honest Engineering Trade-Offs
-- **Coarse-Draft Resolution (`dx = 5.0 cm`, $T/\Delta x = 3.75$ cells) & Fixed 18-Sweep Poisson**: Nonlinear bow reflection and finite boundary-layer resolution add ~`20–35%` higher short/resonant-wave $\sigma_{AW}$ than inviscid slender-body Gerritsma–Beukelman strip theory, while in oblique quartering waves ($\beta = 135^\circ$) nonlinear wave-slope/sway-roll coupling near Doppler-shifted encounter resonance amplifies Roll RAO relative to uncoupled linear strip theory (`3.47` vs. `1.73`).
-- **Narrow Towing Channel vs. 4-Wall Directional Basin**: On the narrow `1.60 m` head-wave channel (`160 × 32 × 20`, slip walls), transverse radiated waves reflect at $\lambda/L = 1.50$ (`0.626` vs. `0.810`); switching to the `3.20 m`-wide 4-wall relaxation basin (`128 × 64 × 20`) eliminates side-wall reflections across roll decay and oblique/beam-wave headings at `1.60×` per-step GPU cost (`15.10 ms/step` vs. `9.81 ms/step`).
+- **Full Discrepancy Range vs. In-Repo Analytical Fit**: Across all 5 Wigley head-wave points (`λ/L = 0.75, 1.00, 1.25, 1.50, 2.00`), heave RAO differs from the in-repo STF fit by **`0.175` vs. `0.022`** at `0.75`, `+9.5%` at `1.00`, `-5.6%` at `1.25`, **`-22.7%`** at `1.50`, and `-2.6%` at `2.00`; pitch RAO spans **`-15.3%` to `+13.9%`**; and added resistance $\sigma_{AW}$ differs by up to **`2.42×`** (`2.37` vs. `0.98` at `0.75`) and **`0.39×`** (`0.11` vs. `0.28` at `2.00`).
+- **Wave Damping & Bow-Gauge Normalization**: Regular-wave RAOs above divide hull motion by the upstream bow gauge `A_up`, while numerical wave dissipation attenuates wave amplitude along the tank and hull (cf. `78.9%–81.1%` 3-period Stokes amplitude retention in `lam_interfoam` and `81%–91%` midship `Hs` ratio measured directly in §7–8 below).
+- **Coarse-Draft Resolution (`dx = 5.0 cm`, $T/\Delta x = 3.75$ cells), Fixed 18-Sweep Poisson & Narrow Channel**: Nonlinear bow reflection, coarse draft discretization, and narrow `1.60 m` slip side-wall reflections (especially near $\lambda/L = 1.50$) contribute to the deviations above; in oblique quartering waves ($\beta = 135^\circ$), VOF Roll RAO is `2.0×` the in-repo linear fit (`3.47` vs. `1.73`). Switching to the `3.20 m`-wide 4-wall relaxation basin (`128 × 64 × 20`) reduces side-wall reflections at `1.60×` per-step GPU cost (`15.10 ms/step` vs. `9.81 ms/step`).
 
 ## 7. Long-Crested JONSWAP Irregular Head Seas (`160 × 32 × 20` Tank, Fr = 0.20)
 
