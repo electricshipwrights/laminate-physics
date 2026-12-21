@@ -1,9 +1,11 @@
-// Verification kernels for `stdlib.sdf_foil` (analytic H105 section signed distance).
-// Fixtures: `python3 scripts/gen_sdf_foil_fixtures.py` from the Python reference `scripts/sdf_foil_py.py`.
+// Verification kernels for `stdlib.sdf_foil` (2D analytic H105 section, 3D finite-span planform + OBB
+// early-out, and hybrid two-level `SDFBrick` hull + analytic H105 appendage CSG composition).
+// Fixtures: `python3 scripts/gen_sdf_foil_fixtures.py` from `scripts/sdf_foil_py.py`.
 package geom.sdf_foil_test
 
 import stdlib.core.*
 import stdlib.vec.*
+import stdlib.sdf_brick.*
 import stdlib.sdf_foil.*
 
 // 2D signed distance and gradient, unit chord: Vec3(phi, dphi/dx, dphi/dz) per point.
@@ -42,5 +44,91 @@ kernel def h105_band_area_f64[N](
     val (phi, _) = h105Sdf2(c, q)
     val t = (0.5 - phi / (2.0 * epsSdf)).clamp01
     t * t * (3.0 - 2.0 * t) * (1.0 + 0.3 * q.re)
+  }.sum
+}
+
+// ---------------------------------------------------------------- 3D finite-span foil & OBB early-out
+
+kernel def h105_foil3d_sample_f64[N](
+  pts:  Buf[Vec3[F64], N],
+  foil: SdfFoil3D[F64],
+  pose: SdfPose[F64],
+): Buf[SdfSample[F64], N] = {
+  sampleFoilPoints(pts.view, foil, pose).toBuf
+}
+
+kernel def h105_foil3d_chi_f32[N](
+  pts:    Buf[Vec3[F32], N],
+  foil:   SdfFoil3D[F32],
+  pose:   SdfPose[F32],
+  epsSdf: F32,
+): Buf[F32, N] = {
+  sampleFoilChiView(pts.view, foil, pose, epsSdf).toBuf
+}
+
+// Differentiable 3D foil cut-cell volume functional with OBB early-out: verifies reverse-mode `@grad`
+// wrt all H105 section params, 3D planform (span, taper, sweep, dihedral, twist, morph, tipRadius),
+// foil mount origin/quaternion, craft 6-DOF pose, query points, and `epsSdf`.
+@grad
+kernel def h105_foil3d_volume_f64[N](
+  pts:    Buf[Vec3[F64], N],
+  foil:   SdfFoil3D[F64],
+  pose:   SdfPose[F64],
+  epsSdf: F64,
+): F64 = {
+  val chis = sampleFoilChi(pts, foil, pose, epsSdf)
+  chis.view.zip(pts.view).map { (chi, p) =>
+    chi * (1.0 + 0.2 * p.x - 0.1 * p.z)
+  }.sum
+}
+
+// ---------------------------------------------------------------- Hybrid craft CSG (TwoLevelBrick + 4 H105 foils)
+
+kernel def h105_craft_sample_f64[P, S, C, N](
+  pool:   Buf[F64, P],
+  slots:  Buf[I32, S],
+  coarse: Buf[F64, C],
+  pts:    Buf[Vec3[F64], N],
+  dims:   SdfTwoLevelDims,
+  geom:   SdfTwoLevelGeom[F64],
+  pose:   SdfPose[F64],
+  foils:  Arr[SdfFoil3D[F64], 4],
+): Buf[SdfSample[F64], N] = {
+  sampleTwoLevelCraftPoints(pool, slots, coarse, pts.view, dims, geom, pose, foils).toBuf
+}
+
+kernel def h105_craft_chi_f32[P, S, C, N](
+  pool:   Buf[F32, P],
+  slots:  Buf[I32, S],
+  coarse: Buf[F32, C],
+  pts:    Buf[Vec3[F32], N],
+  dims:   SdfTwoLevelDims,
+  geom:   SdfTwoLevelGeom[F32],
+  pose:   SdfPose[F32],
+  foils:  Arr[SdfFoil3D[F32], 4],
+  epsSdf: F32,
+): Buf[F32, N] = {
+  sampleTwoLevelCraftChiView(pool, slots, coarse, pts.view, dims, geom, pose, foils, epsSdf).toBuf
+}
+
+// Differentiable hybrid craft cut-cell volume functional: simultaneously verifies O(27 * N) `scatterAdd`
+// pullback into two-level hull `(pool, coarse)` AND `.solves` IFT reverse-mode AD through smooth-union
+// CSG fillets into all active analytic H105 foil/strut appendages, craft `pose`, `geom`, `pts`, and `epsSdf`.
+@grad
+kernel def h105_craft_volume_f64[P, S, C, N](
+  pool:   Buf[F64, P],
+  slots:  Buf[I32, S],
+  coarse: Buf[F64, C],
+  pts:    Buf[Vec3[F64], N],
+  dims:   SdfTwoLevelDims,
+  geom:   SdfTwoLevelGeom[F64],
+  pose:   SdfPose[F64],
+  foils:  Arr[SdfFoil3D[F64], 4],
+  epsSdf: F64,
+): F64 = {
+  val chis = sampleTwoLevelCraftChi(pool, slots, coarse, pts, dims, geom, pose, foils, epsSdf)
+  chis.view.zip(pts.view).map { (chi, p) =>
+    val subW = (0.5 - p.z / (2.0 * epsSdf)).clamp01
+    chi * subW * (1.0 + 0.15 * p.x)
   }.sum
 }
