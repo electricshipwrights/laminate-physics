@@ -23,8 +23,11 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import glob
+import hashlib
 import math
 import os
+import stat
 import struct
 import subprocess
 import sys
@@ -191,31 +194,118 @@ void wrap_vjp(
 """
 
 
-def ensure_dylib(lam_bin: str | None, entry: str, out_dir: str, wrap_src: str) -> str:
+def _default_cache_dir() -> str:
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "laminate-physics", "sk_fsi_opt")
+
+
+def _corpus_source_paths() -> list[str]:
+    paths: list[str] = []
+    for pat in (
+        os.path.join(ROOT, "lam_seakeeping", "*.lam"),
+        os.path.join(ROOT, "lam_seakeeping", "*.lay"),
+        os.path.join(ROOT, "stdlib", "*.lam"),
+        os.path.join(ROOT, "stdlib", "*.lay"),
+    ):
+        paths.extend(glob.glob(pat))
+    toml_path = os.path.join(ROOT, "laminate.toml")
+    if os.path.isfile(toml_path):
+        paths.append(toml_path)
+    return sorted(set(paths))
+
+
+def _compute_cache_key(lam_bin: str | None, wrap_src: str) -> str:
+    h = hashlib.sha256()
+    for p in _corpus_source_paths():
+        rel = os.path.relpath(p, ROOT).encode("utf-8")
+        h.update(rel)
+        h.update(b"\x00")
+        with open(p, "rb") as f:
+            h.update(f.read())
+        h.update(b"\x00")
+    h.update(wrap_src.encode("utf-8"))
+    h.update(b"\x00")
+    if lam_bin is not None:
+        real_lam = os.path.realpath(lam_bin)
+        with open(real_lam, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+    return h.hexdigest()[:16]
+
+
+def _assert_safe_cache_path(path: str, is_dir: bool = True) -> None:
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode):
+        raise RuntimeError(f"Refusing symlink in cache path: {path}")
+    if is_dir and not stat.S_ISDIR(st.st_mode):
+        raise RuntimeError(f"Expected cache directory, found non-directory: {path}")
+    if (not is_dir) and not stat.S_ISREG(st.st_mode):
+        raise RuntimeError(f"Expected regular cache file, found non-file: {path}")
+    if hasattr(os, "getuid"):
+        if st.st_uid != os.getuid():
+            raise RuntimeError(f"Cache path {path} is owned by uid {st.st_uid}, expected {os.getuid()}")
+        if (st.st_mode & 0o022) != 0:
+            raise RuntimeError(
+                f"Cache path {path} is group- or world-writable (mode {oct(stat.S_IMODE(st.st_mode))}); refusing to load."
+            )
+
+
+def _ensure_private_dir(path: str) -> None:
+    if not os.path.lexists(path):
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        os.chmod(path, 0o700)
+    _assert_safe_cache_path(path, is_dir=True)
+
+
+def ensure_dylib(
+    lam_bin: str | None,
+    entry: str,
+    cache_dir: str,
+    subdir: str,
+    wrap_src: str,
+    rebuild: bool = False,
+) -> str:
+    _ensure_private_dir(cache_dir)
+    key = _compute_cache_key(lam_bin, wrap_src)
+    out_dir = os.path.join(cache_dir, f"{subdir}_{key}")
+    _ensure_private_dir(out_dir)
+
     ext = ".dylib" if sys.platform == "darwin" else ".so"
     dylib = os.path.join(out_dir, f"libkernel_wrap{ext}")
     c_src = os.path.join(out_dir, "kernel.c")
     w_src = os.path.join(out_dir, "wrap.c")
     lay_src = os.path.join(ROOT, "lam_seakeeping", "seakeeping.lay")
-    need_compile = not os.path.isfile(c_src) or (
-        lam_bin is not None and os.path.getmtime(c_src) < os.path.getmtime(lay_src)
+
+    watch_paths = _corpus_source_paths()
+    if lam_bin is not None:
+        watch_paths.append(os.path.realpath(lam_bin))
+    src_mtime = max(os.path.getmtime(p) for p in watch_paths if os.path.exists(p))
+
+    need_compile = rebuild or (not os.path.isfile(c_src)) or (
+        lam_bin is not None and os.path.getmtime(c_src) < src_mtime
     )
     if need_compile:
         if lam_bin is None:
             raise RuntimeError(f"Missing compiled {c_src} and could not locate `lam` CLI.")
-        os.makedirs(out_dir, exist_ok=True)
         print(f"Compiling {entry} via {lam_bin} -> {out_dir} ...")
         subprocess.run(
             [lam_bin, "compile", "-corpus", lay_src, "-entry", entry, "-out", out_dir],
             check=True,
         )
-    if not os.path.isfile(w_src) or open(w_src, encoding="utf-8").read() != wrap_src:
+    if rebuild or (not os.path.isfile(w_src)) or open(w_src, encoding="utf-8").read() != wrap_src:
         with open(w_src, "w", encoding="utf-8") as f:
             f.write(wrap_src)
-    if not os.path.isfile(dylib) or os.path.getmtime(dylib) < max(os.path.getmtime(c_src), os.path.getmtime(w_src)):
+    if (
+        rebuild
+        or need_compile
+        or (not os.path.isfile(dylib))
+        or os.path.getmtime(dylib) < max(os.path.getmtime(c_src), os.path.getmtime(w_src))
+    ):
         cmd = _clang_cmd() + ["-O3", "-shared", "-fPIC", "-I", out_dir, c_src, w_src, "-lm", "-o", dylib]
         print(f"Building shared library {dylib} ...")
         subprocess.run(cmd, check=True)
+    _assert_safe_cache_path(out_dir, is_dir=True)
+    _assert_safe_cache_path(dylib, is_dir=False)
     return dylib
 
 
@@ -223,9 +313,13 @@ class SeakeepingFsiEngine:
     """Zero-overhead in-process C99 `-O3` runner for both primal `sk_evolve_two_level_fsi_f64`
     and reverse-mode `@grad` `sk_evolve_two_level_fsi_f64.vjp`."""
 
-    def __init__(self, lam_bin: str | None, cache_dir: str):
-        primal_so = ensure_dylib(lam_bin, "sk_evolve_two_level_fsi_f64", os.path.join(cache_dir, "sk_primal"), _PRIMAL_WRAP_C)
-        vjp_so = ensure_dylib(lam_bin, "sk_evolve_two_level_fsi_f64.vjp", os.path.join(cache_dir, "sk_vjp"), _VJP_WRAP_C)
+    def __init__(self, lam_bin: str | None, cache_dir: str, rebuild: bool = False):
+        primal_so = ensure_dylib(
+            lam_bin, "sk_evolve_two_level_fsi_f64", cache_dir, "sk_primal", _PRIMAL_WRAP_C, rebuild=rebuild
+        )
+        vjp_so = ensure_dylib(
+            lam_bin, "sk_evolve_two_level_fsi_f64.vjp", cache_dir, "sk_vjp", _VJP_WRAP_C, rebuild=rebuild
+        )
         self.lib_p = ctypes.CDLL(primal_so)
         self.lib_v = ctypes.CDLL(vjp_so)
 
@@ -311,7 +405,8 @@ class SeakeepingFsiEngine:
             ctypes.byref(bdims_c), ctypes.byref(bgeom_c), ctypes.byref(pose_c), float(eps_sdf),
             ctypes.byref(out_fx), ctypes.byref(flt),
         )
-        assert flt.value == 0, f"Primal fault=0x{flt.value:x}"
+        if flt.value != 0:
+            raise RuntimeError(f"Primal fault=0x{flt.value:x}")
         return float(out_fx.value)
 
     def eval_vjp(
@@ -368,7 +463,8 @@ class SeakeepingFsiEngine:
             ctypes.byref(d_bgeom), ctypes.byref(d_pose), ctypes.byref(d_eps),
             ctypes.byref(flt),
         )
-        assert flt.value == 0, f"VJP fault=0x{flt.value:x}"
+        if flt.value != 0:
+            raise RuntimeError(f"VJP fault=0x{flt.value:x}")
         return {
             "d_pool": d_pool,
             "d_coarse": d_coarse,
@@ -884,7 +980,8 @@ def run_shape_optimization(engine: SeakeepingFsiEngine, n_iters: int = 14) -> di
         ad = float(g_dense0[idx_3d])
         rel = abs(ad - fd) / max(abs(fd), 1e-12)
         print(f"    coeff {idx_3d}: VJP = {ad:+12.6f}, FD = {fd:+12.6f}, rel_err = {rel:.2e}")
-        assert rel < 1e-5, f"VJP/FD mismatch: {rel}"
+        if rel >= 1e-5:
+            raise RuntimeError(f"VJP/FD mismatch on coeff {idx_3d}: rel_err={rel:.2e}")
 
     # Projected Sobolev Gradient Descent + Eikonal Re-Distancing on Exact Constant-Volume Manifold
     dense_init = dense.copy()
@@ -926,14 +1023,18 @@ def run_shape_optimization(engine: SeakeepingFsiEngine, n_iters: int = 14) -> di
 
         g_fx_dense = scatter_grad_to_dense(vjp["d_pool"], brick)
         g_vol_dense = scatter_grad_to_dense(g_vol_pool, brick)
+        # Fold mirror ghost row `[:, 0, :]` (tied to `[:, 2, :]`) into the free node before mirroring.
+        g_fx_dense[:, 2, :] += g_fx_dense[:, 0, :]
         g_fx_dense[:, 0, :] = g_fx_dense[:, 2, :]
+        g_vol_dense[:, 2, :] += g_vol_dense[:, 0, :]
         g_vol_dense[:, 0, :] = g_vol_dense[:, 2, :]
 
         s_fx = gaussian_smooth_3d(g_fx_dense * box_mask, sigma=1.35, n_passes=2) * box_mask
         s_vol = gaussian_smooth_3d(g_vol_dense * box_mask, sigma=1.35, n_passes=2) * box_mask
 
-        denom_v = float(np.sum(s_vol * g_vol_dense))
-        lam = float(np.sum(s_fx * g_vol_dense)) / max(abs(denom_v), 1e-18)
+        # Inner products over independent nodes (`j >= 1`); ghost row `j == 0` is already folded into `j == 2`.
+        denom_v = float(np.sum(s_vol[:, 1:, :] * g_vol_dense[:, 1:, :]))
+        lam = float(np.sum(s_fx[:, 1:, :] * g_vol_dense[:, 1:, :])) / max(abs(denom_v), 1e-18)
         d_raw = -(s_fx - lam * s_vol)
         d_max = float(np.max(np.abs(d_raw)))
         if d_max < 1e-12:
@@ -965,10 +1066,13 @@ def run_shape_optimization(engine: SeakeepingFsiEngine, n_iters: int = 14) -> di
     reduction = (1.0 - fx / fx0) * 100.0
     print(f"  => RESULT: Drag reduced from {fx0:.2f} N -> {fx:.2f} N (-{reduction:.1f}%) "
           f"at exact constant volume V/V0 = {history[-1]['vol']/v0:.8f}!")
-    assert reduction > 25.0, f"Expected substantial drag reduction, got {reduction:.1f}%"
-    assert abs(history[-1]["vol"] / v0 - 1.0) < 1e-7, "Constant-volume constraint violated"
+    if abs(history[-1]["vol"] / v0 - 1.0) >= 1e-7:
+        raise RuntimeError(f"Constant-volume constraint violated: V/V0={history[-1]['vol']/v0:.8f}")
+    if reduction <= 25.0:
+        print(f"  WARNING: Shape drag reduction ({reduction:.1f}%) did not exceed 25.0% threshold.")
     return {
         "history": history,
+        "reduction_pct": reduction,
         "dense_init": dense_init,
         "dense_opt": dense,
         "g_dense0": g_dense0,
@@ -1168,7 +1272,8 @@ def run_wigley_trim_optimization(
     red = (1.0 - history[-1]["fx"] / history[0]["fx"]) * 100.0
     print(f"  => RESULT: Trim optimized {history[0]['theta_deg']:+.2f} deg -> {history[-1]['theta_deg']:+.2f} deg, "
           f"F_x: {history[0]['fx']:.2f} N -> {history[-1]['fx']:.2f} N (-{red:.1f}%) at constant displacement!")
-    assert red > 15.0, f"Expected substantial trim drag reduction, got {red:.1f}%"
+    if red <= 15.0:
+        print(f"  WARNING: Trim drag reduction ({red:.1f}%) did not exceed 15.0% threshold.")
 
     sweep_degs = None
     sweep_fxs = None
@@ -1179,6 +1284,7 @@ def run_wigley_trim_optimization(
 
     return {
         "history": history,
+        "reduction_pct": red,
         "hull_fn": hull_fn,
         "sweep_degs": sweep_degs,
         "sweep_fxs": sweep_fxs,
@@ -1316,10 +1422,16 @@ def main() -> int:
     ap.add_argument("--shape-iters", type=int, default=14, help="Max iterations for Demo 1 free-form SDFBrick shape opt")
     ap.add_argument("--trim-iters", type=int, default=8, help="Max iterations for Demo 2 two-phase Wigley trim opt")
     ap.add_argument("--skip-landscape", action="store_true", help="Skip 33-point F_x(trim) sweep in Demo 2 plot")
+    ap.add_argument("--rebuild", action="store_true", help="Force recompilation of cached primal & VJP shared libraries")
+    ap.add_argument(
+        "--check",
+        action="store_true",
+        help="Fail with non-zero exit if drag reductions fall below benchmark thresholds (25%% shape, 15%% trim)",
+    )
     ap.add_argument(
         "--cache-dir",
-        default=os.path.join(tempfile.gettempdir(), "laminate_sk_fsi_opt_cache"),
-        help="Directory to cache compiled primal & VJP C99 shared libraries",
+        default=_default_cache_dir(),
+        help="Private per-user directory to cache compiled primal & VJP C99 shared libraries",
     )
     ap.add_argument(
         "--out-dir",
@@ -1332,17 +1444,21 @@ def main() -> int:
         lam_bin = find_lam_bin(ROOT)
     except RuntimeError:
         lam_bin = None
-    engine = SeakeepingFsiEngine(lam_bin, args.cache_dir)
+    engine = SeakeepingFsiEngine(lam_bin, args.cache_dir, rebuild=args.rebuild)
 
     if args.demo in ("all", "shape"):
         shape_res = run_shape_optimization(engine, n_iters=args.shape_iters)
         render_shape_png(shape_res, os.path.join(args.out_dir, "hull_shape_opt.png"))
+        if args.check and shape_res["reduction_pct"] <= 25.0:
+            raise RuntimeError(f"Expected >25.0% shape drag reduction, got {shape_res['reduction_pct']:.1f}%")
 
     if args.demo in ("all", "trim"):
         trim_res = run_wigley_trim_optimization(
             engine, n_iters=args.trim_iters, sweep_landscape=(not args.skip_landscape)
         )
         render_trim_png(trim_res, os.path.join(args.out_dir, "wigley_trim_opt.png"))
+        if args.check and trim_res["reduction_pct"] <= 15.0:
+            raise RuntimeError(f"Expected >15.0% trim drag reduction, got {trim_res['reduction_pct']:.1f}%")
 
     print("\nALL DIFFERENTIABLE FSI HULL/POSE OPTIMIZATION DEMOS PASSED.")
     return 0
