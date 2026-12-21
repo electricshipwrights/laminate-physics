@@ -31,6 +31,8 @@ SECTIONS = {
     "te_thick_1pct": dict(thickness=0.12, teThickness=0.01),
     "morphed_full": dict(thickness=0.11, xThickness=0.41, camber=0.022, xCamber=0.61, leRadius=0.0052,
                          teWedgeAngleDeg=11.0, leCamberAngleDeg=3.5, teCamberAngleDeg=-5.5),
+    # Reflex camber: concave aft lower surface, several near-equal local feet far below it.
+    "reflex": dict(thickness=0.12, camber=0.02, leCamberAngleDeg=-5.0, teCamberAngleDeg=5.0),
 }
 
 
@@ -43,10 +45,10 @@ def query_points(sec, rng, n_near=24, n_far=12):
         pts.append((float(q[0]), float(q[1])))
     # Leading-edge and trailing-edge neighbourhoods.
     pts += [(-0.004, 0.0), (-0.002, 0.01), (0.002, -0.006), (1.01, 0.0), (1.005, 0.004), (0.995, -0.003)]
-    # Far field, including points from the PR #14 review where the old camber-line start left `.solves`
-    # above tolerance, and points below the TE where untrusted Newton 2-cycles.
+    # Far field, including points from the PR #14 reviews: the old camber-line start, TE 2-cycles, Gauss-Newton
+    # crawl below a concave aft surface, and a reflex-section sign flip.
     pts += [(0.934, -1.356), (0.966, -1.049), (2.63, -23.73), (1.002, -2.022), (0.990, -1.988), (-3.0, 2.0),
-            (12.0, 0.5)]
+            (12.0, 0.5), (1.2049, -4.8544), (0.8895, -2.0569), (0.8822, -1.9590), (1.7287, -18.7969)]
     for a, r in zip(rng.uniform(0, 2 * math.pi, 3), rng.uniform(2, 40, 3)):
         pts.append((0.5 + r * math.cos(a), r * math.sin(a)))
     return pts

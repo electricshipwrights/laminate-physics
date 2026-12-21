@@ -9,12 +9,14 @@ P(u) through the leading edge.
 Two distance routines:
   sdf_reference(q)  global search on a dense u grid, then Newton to convergence
   sdf_kernel(q)     mirror of `h105Sdf2` in `stdlib/sdf_foil.lam`: on each side, the nearest
-                    of 4 cell-centre samples starts 8 trust-region Newton steps; the
-                    nearer foot or trailing-edge corner wins, then the open-TE segment
+                    2 of 4 cell-centre samples start 10 trust-region Newton steps; the
+                    nearest foot or trailing-edge corner wins, then the open-TE segment
 
-Convergence study (six sections, three random samples out to 50 chords): the worst
-normalised foot residual is 3.6e-7 with 6 steps and 2e-9 with 8, whether 4, 6 or 8 seeds
-per side. Plain clamped Newton (no trust region) 2-cycles on far-field points below the TE.
+Convergence study (`scripts/check_sdf_foil_py.py`: ten sections including zero/positive TE
+camber and reflex camber, points out to 50 chords and around each section's evolute): the
+worst normalised foot residual is ~1e-7, with no sign errors. Plain clamped Newton 2-cycles
+on far-field points below the TE; Gauss-Newton in non-convex stretches crawls; one start per
+side can settle on the wrong one of several near-equal local feet below a reflex section.
 """
 import math
 import numpy as np
@@ -189,7 +191,9 @@ class H105:
 def _foot_newton(sec, q, u, steps, b0=0.25, tol=0.0):
     """Newton on f(u) = (P(u) - q) . P'(u), clamped to [-1, 1], with a trust region: each step is at most
     b, and b halves whenever f changes sign (the step overshot the foot). Without it, far-field points
-    whose foot is on a flat stretch of the curve 2-cycle between two u's."""
+    whose foot is on a flat stretch of the curve 2-cycle between two u's. Where the distance is not convex
+    (q beyond the centre of curvature of a concave stretch) the step is a full b downhill: Gauss-Newton
+    there crawls away from the local maximum at ~1e-3 per step."""
     b, fprev = b0, 0.0
     for _ in range(steps):
         x, z = sec.P(J(u, 1.0, 0.0))
@@ -200,9 +204,10 @@ def _foot_newton(sec, q, u, steps, b0=0.25, tol=0.0):
         if f * fprev < 0:
             b *= 0.5
         fprev = f
-        if fp <= 1e-14 * s2:  # fall back to Gauss-Newton away from convexity
-            fp = s2
-        du = max(-b, min(b, -f / fp))
+        if fp > 1e-14 * s2:
+            du = max(-b, min(b, -f / fp))
+        else:
+            du = -b if f >= 0 else b
         u = min(1.0, max(-1.0, u + du))
         if abs(du) < tol:
             break
@@ -283,24 +288,40 @@ def sdf_reference(sec, q, cache={}):
     if key not in cache:
         cache[key] = (sec, np.array([sec.P(u) for u in _U_GRID]))
     pts = cache[key][1]
-    i = int(np.argmin((pts[:, 0] - q[0]) ** 2 + (pts[:, 1] - q[1]) ** 2))
-    u = _foot_newton(sec, q, float(_U_GRID[i]), 50, tol=1e-15)
-    return _with_te(sec, q, *_classify(sec, q, u))
+    d2 = (pts[:, 0] - q[0]) ** 2 + (pts[:, 1] - q[1]) ** 2
+    # Newton from the best grid sample on each side of the LE, then the nearer foot. One global argmin would
+    # always take u = -1 when a closed TE (P(-1) = P(+1)) is the nearest sample, and miss an upper-surface foot.
+    mid = len(_U_GRID) // 2
+    best = None
+    for lo, hi in ((0, mid + 1), (mid, len(_U_GRID))):
+        i = lo + int(np.argmin(d2[lo:hi]))
+        u = _foot_newton(sec, q, float(_U_GRID[i]), 50, tol=1e-15)
+        x, z = sec.P(u)
+        e = (x - q[0]) ** 2 + (z - q[1]) ** 2
+        if best is None or e < best[0]:
+            best = (e, u)
+    return _with_te(sec, q, *_classify(sec, q, best[1]))
 
 
-def sdf_kernel(sec, q, seeds=4, newton_steps=8):
-    """Mirror of `h105Sdf2`. On each side of the leading edge, start from the nearest of `seeds` cell-centre
-    samples u = +-(k + 1/2) / seeds, run `newton_steps` trust-region Newton steps, keep the nearer of the two
-    feet and the two trailing-edge corners, then the open-TE segment. Returns (phi, grad, u*)."""
+def sdf_kernel(sec, q, seeds=4, newton_steps=10, starts=2):
+    """Mirror of `h105Sdf2`. On each side of the leading edge, sample the cell centres u = +-(k + 1/2) / seeds,
+    run `newton_steps` trust-region Newton steps from the `starts` nearest, keep the nearest of those feet and
+    the two trailing-edge corners, then the open-TE segment. Returns (phi, grad, u*).
+
+    Two starts per side: far below an S-cambered (reflex) section the lower surface has several local feet
+    within 0.1% of each other in distance, and one start can settle on the wrong one, even on the upper
+    surface (a sign flip ~19 chords below the foil)."""
     def d2(u):
         x, z = sec.P(u)
         return (x - q[0]) ** 2 + (z - q[1]) ** 2
     best = None
     for side in (1.0, -1.0):
-        u0 = min((side * (k + 0.5) / seeds for k in range(seeds)), key=d2)
-        u = _foot_newton(sec, q, u0, newton_steps, b0=1.0 / seeds)
-        if best is None or d2(u) < best[0]:
-            best = (d2(u), u)
+        # Nearest first; ties keep the sample nearer the LE (matches the lam fold's strict comparisons).
+        us = sorted((side * (k + 0.5) / seeds for k in range(seeds)), key=d2)[:starts]
+        for u0 in us:
+            u = _foot_newton(sec, q, u0, newton_steps, b0=1.0 / seeds)
+            if best is None or d2(u) < best[0]:
+                best = (d2(u), u)
     for uc in (1.0, -1.0):
         if d2(uc) < best[0]:
             best = (d2(uc), uc)
