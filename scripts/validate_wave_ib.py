@@ -465,8 +465,8 @@ def main() -> int:
     ap.add_argument("--backend", default="c", choices=["c", "metal"], help="Compiled backend (default: c)")
     ap.add_argument(
         "--only",
-        default="michell,kajitani,cat,npl4b,athena,series64",
-        help="Comma-separated benchmarks: michell,kajitani,cat,npl4b,athena,series64,eq",
+        default="michell,kajitani,cat,npl4b,athena,series64,eq",
+        help="Comma-separated benchmarks: michell,kajitani,cat,npl4b,athena,series64,eq (default: all)",
     )
     ap.add_argument(
         "--bricks-dir",
@@ -487,7 +487,8 @@ def main() -> int:
 
     baselines = json.load(open(os.path.join(ROOT, "validation", "baselines.json")))
     w1_gates = baselines["future_phase_gates"]["W1_wave_ib"]
-    print(f"Enforced W1_wave_ib gates from validation/baselines.json: {json.dumps(w1_gates)}")
+    w1_numeric = {k: v for k, v in w1_gates.items() if not k.startswith("_")}
+    print(f"Enforced W1_wave_ib gates from validation/baselines.json: {json.dumps(w1_numeric)}")
 
     lam_bin = find_lam_bin(ROOT)
     rho = 1025.0
@@ -580,7 +581,7 @@ def main() -> int:
                 L, B, T = 2.5, 0.25, 0.15625
                 brick = bake_wigley_two_level(L, B, T)
                 src_tag = "on-the-fly analytic Wigley"
-            print(f"\n=== Benchmark 2: Standard Kajitani (1983) Wigley (L={L} m, B={B} m, T={T} m) [{src_tag}] (gate: Cw_Rp <= {gate_cw:.1%} vs EFD) ===")
+            print(f"\n=== Benchmark 2: Standard Kajitani (1983) Wigley (L={L} m, B={B} m, T={T} m) [{src_tag}] (gates: Cw_Rp & Cw_Rw <= {gate_cw:.1%} vs EFD) ===")
             print(f"  Brick: fine={brick['fine_dims']}, active={int(np.sum(brick['slots']>=0))}/{len(brick['slots'])}, pool={len(brick['pool_f64'])}")
             S_w = 0.9293 * (L / 2.5) ** 2
             lit = json.load(open(os.path.join(ROOT, "validation", "literature", "literature_validation.json")))
@@ -601,22 +602,27 @@ def main() -> int:
                 rw_michell = exact_michell_wigley(L, B, T, U, rho=rho, g=g)
                 cw_m_e3 = rw_michell / (0.5 * rho * U * U * S_w) * 1e3
                 cw_efd_e3 = kaj_pts[fn]
-                rel_cp = abs(cp_e3 - cw_efd_e3) / cw_efd_e3
+                rel_cw = (cw_e3 - cw_efd_e3) / cw_efd_e3
+                rel_cp = (cp_e3 - cw_efd_e3) / cw_efd_e3
                 pt_ok = (
                     flt == 0
                     and all(math.isfinite(v) for v in (rw, rp, fz, my))
                     and cw_e3 > 0.0
                     and cp_e3 > 0.0
-                    and rel_cp <= gate_cw
+                    and abs(rel_cp) <= gate_cw
+                    and abs(rel_cw) <= gate_cw
                 )
                 status = "PASS" if pt_ok else "FAIL"
                 print(
                     f"  [{status}] Fn={fn:.3f} grid={grid['dims']} (N={int(np.prod(grid['dims']))}): "
-                    f"Cw_Rw={cw_e3:.3f}  Cw_Rp={cp_e3:.3f} ({rel_cp:.1%} vs EFD)  Michell={cw_m_e3:.3f}  "
-                    f"Kajitani_EFD={cw_efd_e3:.3f}  fault=0x{flt:x}  {ms:.0f} ms"
+                    f"Cw_Rw={cw_e3:.3f} ({rel_cw*100:+.1f}%)  Cw_Rp={cp_e3:.3f} ({rel_cp*100:+.1f}%)  "
+                    f"Michell={cw_m_e3:.3f}  Kajitani_EFD={cw_efd_e3:.3f}  fault=0x{flt:x}  {ms:.0f} ms"
                 )
                 if not pt_ok:
-                    failures.append(f"kajitani Fn={fn:.3f}: Cw_Rp={cp_e3:.3f} vs EFD {cw_efd_e3:.3f} (rel={rel_cp:.1%} > {gate_cw:.1%}), fault=0x{flt:x}")
+                    failures.append(
+                        f"kajitani Fn={fn:.3f}: Cw_Rw={cw_e3:.3f} ({rel_cw:+.1%}), Cw_Rp={cp_e3:.3f} ({rel_cp:+.1%}) "
+                        f"vs EFD {cw_efd_e3:.3f} (gate <= {gate_cw:.1%}), fault=0x{flt:x}"
+                    )
             if cp_by_fn.get(0.408, 0.0) <= cp_by_fn.get(0.316, 0.0):
                 failures.append(f"kajitani hump ordering failed: Cw_Rp(0.408)={cp_by_fn.get(0.408):.3f} <= Cw_Rp(0.316)={cp_by_fn.get(0.316):.3f}")
 

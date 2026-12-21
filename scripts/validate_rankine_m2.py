@@ -511,8 +511,11 @@ def pack_offset_hull_for_lam_hydro(stations, levels, half_breadths, n_stations: 
 # M2 Validation Benchmarks
 # =============================================================================
 
-def run_kelvin_benchmark(kcache: KernelCache, m2_gates: dict, g2_tol: float, backend: str) -> tuple[bool, list[str], list[str]]:
+def run_kelvin_benchmark(
+    kcache: KernelCache, m2_gates: dict, reg_bounds: dict, g2_tol: float, backend: str
+) -> tuple[bool, list[str], list[str], list[str]]:
     gate_lam = float(m2_gates["kelvin_wavelength_rel"])
+    reg_lam = reg_bounds["kelvin_wavelength_rel_max"]
     print(f"\n=== M2-1: Lord Kelvin (1887) 3D Ship-Wave Dispersion & Wake Pattern (Wigley L=4m, gate <= {gate_lam:.1%}) ===")
     rho, g, L, B, T = 1000.0, 9.80665, 4.0, 0.40, 0.25
     nu, nv, nx, ny = 28, 8, 72, 12
@@ -527,6 +530,7 @@ def run_kelvin_benchmark(kcache: KernelCache, m2_gates: dict, g2_tol: float, bac
     ok = True
     notes: list[str] = []
     failures: list[str] = []
+    regressions: list[str] = []
     print("  Fn    | lambda_Ex [m] | lambda_Sim [m] | RelErr | z_bow [mm] | z_mid [mm] | Status | Time [ms]")
     for fn in (0.289, 0.354):
         u = fn * math.sqrt(g * L)
@@ -558,10 +562,14 @@ def run_kelvin_benchmark(kcache: KernelCache, m2_gates: dict, g2_tol: float, bac
         else:
             lam_sim = 0.0
         rel = abs(lam_sim - lam_ex) / lam_ex
+        reg_max = float(reg_lam[f"{fn:.3f}"])
+        reg_ok = (z_bow > 0.0) and (z_mid < 0.0) and (rel <= reg_max)
         pt_ok = (z_bow > 0.0) and (z_mid < 0.0) and (rel <= gate_lam)
-        status = "PASS" if pt_ok else "FAIL"
+        status = "PASS" if pt_ok else ("REGR" if not reg_ok else "GAP")
         print(f"  {fn:.3f} | {lam_ex:13.4f} | {lam_sim:14.4f} | {rel:6.2%} | {z_bow*1e3:+10.2f} | {z_mid*1e3:+10.2f} | {status:6s} | {dt_ms:8.1f}")
-        notes.append(f"[{status}] Kelvin Fn={fn:.3f}: lambda={lam_sim:.4f}m vs {lam_ex:.4f}m ({rel:.2%}, gate <= {gate_lam:.1%}), z_bow={z_bow*1e3:+.2f}mm")
+        notes.append(f"[{status}] Kelvin Fn={fn:.3f}: lambda={lam_sim:.4f}m vs {lam_ex:.4f}m ({rel:.2%}, gate <= {gate_lam:.1%}, reg <= {reg_max:.1%}), z_bow={z_bow*1e3:+.2f}mm")
+        if not reg_ok:
+            regressions.append(f"M2-1 Kelvin Fn={fn:.3f}: lambda rel_err={rel:.2%} > reg_bound {reg_max:.1%} (or bow/mid sign)")
         if not pt_ok:
             ok = False
             failures.append(f"M2-1 Kelvin Fn={fn:.3f}: lambda rel_err={rel:.2%} > {gate_lam:.1%} (or bow/mid sign)")
@@ -571,15 +579,19 @@ def run_kelvin_benchmark(kcache: KernelCache, m2_gates: dict, g2_tol: float, bac
             require_no_fault(flt_m, "M2-1 r3_rankine_fs_solve Metal Fn=0.289")
             max_diff = max(abs(a - b) for a, b in zip(out, out_m)) / max(max(abs(a) for a in out), 1e-12)
             par_ok = max_diff <= g2_tol
-            print(f"    [{'PASS' if par_ok else 'FAIL'}] Metal df64 parity (Fn=0.289, M={m_tot}): rel_diff={max_diff:.2e} (gate <= {g2_tol:.1e}, {dt_m:.1f} ms)")
+            print(f"    [{'PASS' if par_ok else 'REGR'}] Metal df64 parity (Fn=0.289, M={m_tot}): rel_diff={max_diff:.2e} (gate <= {g2_tol:.1e}, {dt_m:.1f} ms)")
             if not par_ok:
                 ok = False
                 failures.append(f"M2-1 Metal df64 parity Fn=0.289: rel_diff={max_diff:.2e} > {g2_tol:.1e}")
-    return ok, notes, failures
+                regressions.append(f"M2-1 Metal df64 parity Fn=0.289: rel_diff={max_diff:.2e} > {g2_tol:.1e}")
+    return ok, notes, failures, regressions
 
 
-def run_wigley_kajitani_benchmark(kcache: KernelCache, baselines: dict, m2_gates: dict, g2_tol: float, backend: str) -> tuple[bool, list[str], list[str]]:
+def run_wigley_kajitani_benchmark(
+    kcache: KernelCache, baselines: dict, m2_gates: dict, reg_bounds: dict, g2_tol: float, backend: str
+) -> tuple[bool, list[str], list[str], list[str]]:
     gate_cw = float(m2_gates["wigley_kajitani_cw_rel"])
+    reg_cw = reg_bounds["wigley_cw_rel_max"]
     print(f"\n=== M2-2: Wigley Parabolic Hull (Kajitani 1983 / 17th ITTC, L=2.5m) Wave Resistance Cw (gate <= {gate_cw:.1%}/pt) ===")
     rho, g, L = 1000.0, 9.80665, 2.5
     B, T = L / 10.0, (L / 10.0) / 1.6
@@ -602,6 +614,7 @@ def run_wigley_kajitani_benchmark(kcache: KernelCache, baselines: dict, m2_gates
     ratios = []
     notes: list[str] = []
     failures: list[str] = []
+    regressions: list[str] = []
     ok = True
     for pt in pts:
         fn = pt["Fn"]
@@ -618,10 +631,14 @@ def run_wigley_kajitani_benchmark(kcache: KernelCache, baselines: dict, m2_gates
         ratio = cw_sim / cw_ref
         rel = abs(cw_sim - cw_ref) / cw_ref
         ratios.append(ratio)
+        reg_max = float(reg_cw[f"{fn:.3f}"])
+        reg_ok = (cw_sim > 0.0) and (fz_dyn < 0.0) and (rel <= reg_max)
         pt_ok = (cw_sim > 0.0) and (fz_dyn < 0.0) and (rel <= gate_cw)
-        status = "PASS" if pt_ok else "FAIL"
+        status = "PASS" if pt_ok else ("REGR" if not reg_ok else "GAP")
         print(f"  {fn:.3f} | {cw_ref:12.3f} | {cw_sim:16.3f} | {ratio:6.3f} | {rel:6.2%} | {fz_dyn:+10.2f} | {status:6s} | {dt_ms:8.1f}")
-        notes.append(f"[{status}] Wigley Fn={fn:.3f}: Cw={cw_sim:.3f}e-3 vs EFD {cw_ref:.3f}e-3 (ratio={ratio:.3f}, rel={rel:.2%}, gate <= {gate_cw:.1%})")
+        notes.append(f"[{status}] Wigley Fn={fn:.3f}: Cw={cw_sim:.3f}e-3 vs EFD {cw_ref:.3f}e-3 (ratio={ratio:.3f}, rel={rel:.2%}, gate <= {gate_cw:.1%}, reg <= {reg_max:.1%})")
+        if not reg_ok:
+            regressions.append(f"M2-2 Wigley Fn={fn:.3f}: Cw rel_err={rel:.2%} > reg_bound {reg_max:.1%} (ratio={ratio:.3f}, fZ={fz_dyn:+.2f}N)")
         if not pt_ok:
             ok = False
             failures.append(f"M2-2 Wigley Fn={fn:.3f}: Cw rel_err={rel:.2%} > {gate_cw:.1%} (ratio={ratio:.3f}, fZ={fz_dyn:+.2f}N)")
@@ -631,21 +648,25 @@ def run_wigley_kajitani_benchmark(kcache: KernelCache, baselines: dict, m2_gates
             require_no_fault(flt_m, "M2-2 r4_rankine_fs_loads Metal Fn=0.316")
             rel_m = abs(out[0] - out_m[0]) / max(abs(out[0]), 1e-12)
             par_ok = rel_m <= g2_tol
-            print(f"    [{'PASS' if par_ok else 'FAIL'}] Metal df64 parity (Fn=0.316): dWave rel_diff={rel_m:.2e} (gate <= {g2_tol:.1e}, {dt_m:.1f} ms)")
+            print(f"    [{'PASS' if par_ok else 'REGR'}] Metal df64 parity (Fn=0.316): dWave rel_diff={rel_m:.2e} (gate <= {g2_tol:.1e}, {dt_m:.1f} ms)")
             if not par_ok:
                 ok = False
                 failures.append(f"M2-2 Metal df64 parity Fn=0.316: rel_diff={rel_m:.2e} > {g2_tol:.1e}")
+                regressions.append(f"M2-2 Metal df64 parity Fn=0.316: rel_diff={rel_m:.2e} > {g2_tol:.1e}")
 
     mean_ratio = float(np.mean(ratios))
     max_rel = max(abs(r - 1.0) for r in ratios)
     print(f"  Summary: mean Cw_Rankine/Cw_EFD = {mean_ratio:.3f}, max point |rel| = {max_rel:.2%} (gate <= {gate_cw:.1%})")
-    return ok, notes, failures
+    return ok, notes, failures, regressions
 
 
-def run_duncan_submerged_benchmark(kcache: KernelCache, m2_gates: dict) -> tuple[bool, list[str], list[str]]:
+def run_duncan_submerged_benchmark(
+    kcache: KernelCache, m2_gates: dict, reg_bounds: dict
+) -> tuple[bool, list[str], list[str], list[str]]:
     gate_lam = float(m2_gates["kelvin_wavelength_rel"])
     gate_amp = float(m2_gates["duncan_wave_amp_rel"])
-    print(f"\n=== M2-3: Lamb (1932) / Duncan (1983) Submerged NACA0012 Foil Wave Train (gates: lambda <= {gate_lam:.1%}, amp <= {gate_amp:.1%}) ===")
+    reg_d = reg_bounds["duncan_max"]
+    print(f"\n=== M2-3: Lamb (1932) / Duncan (1983) Submerged NACA0012 Foil Wave Train (gates: lambda <= {gate_lam:.1%}, amp_vs_2D_Lamb <= {gate_amp:.1%}) ===")
     # Symmetric submerged NACA0012 at alpha=0 (non-lifting thickness wave train: Lamb 1932 exact dispersion & amplitude scaling)
     rho, g, c, h_over_c, u = 1000.0, 9.80665, 0.203, 1.034, 0.80
     h = h_over_c * c
@@ -726,25 +747,36 @@ def run_duncan_submerged_benchmark(kcache: KernelCache, m2_gates: dict) -> tuple
     amp_lamb = 2.0 * math.exp(-kappa * h) * abs(np.trapezoid(2.0 * dydx_f * np.exp(1j * kappa * x_f), x_f))
     rel_lam = abs(lam_sim - lam_ex) / lam_ex
     rel_amp = abs(amp_sim - amp_lamb) / amp_lamb
+    reg_lam_max = float(reg_d["wavelength_rel"])
+    reg_amp_max = float(reg_d["amp_rel_vs_2d_lamb"])
     lam_ok = rel_lam <= gate_lam
     amp_ok = (amp_sim > 0.0) and (rel_amp <= gate_amp)
+    reg_ok = (rel_lam <= reg_lam_max) and (amp_sim > 0.0) and (rel_amp <= reg_amp_max)
     ok = lam_ok and amp_ok
-    status = "PASS" if ok else "FAIL"
+    status = "PASS" if ok else ("REGR" if not reg_ok else "GAP")
     print(
-        f"  [{status}] NACA0012 (c={c}m, h/c={h_over_c}, U={u} m/s): "
+        f"  [{status}] NACA0012 (c={c}m, h/c={h_over_c}, U={u} m/s, 3D span_half=4c): "
         f"lambda={lam_sim:.4f}m vs {lam_ex:.4f}m ({rel_lam:.2%}, gate <= {gate_lam:.1%}), "
-        f"A_sim={amp_sim*1e3:.3f}mm vs A_Lamb2D={amp_lamb*1e3:.3f}mm ({rel_amp:.2%}, gate <= {gate_amp:.1%}) ({dt_ms:.1f} ms)"
+        f"A_3D_cl={amp_sim*1e3:.3f}mm vs A_Lamb2D={amp_lamb*1e3:.3f}mm ({rel_amp:.2%}, gate <= {gate_amp:.1%}, reg <= {reg_amp_max:.1%}; 2D-ref geometric offset) ({dt_ms:.1f} ms)"
     )
     failures: list[str] = []
+    regressions: list[str] = []
     if not lam_ok:
         failures.append(f"M2-3 Duncan/Lamb wavelength: rel_err={rel_lam:.2%} > {gate_lam:.1%}")
+    if rel_lam > reg_lam_max:
+        regressions.append(f"M2-3 Duncan/Lamb wavelength: rel_err={rel_lam:.2%} > reg_bound {reg_lam_max:.1%}")
     if not amp_ok:
-        failures.append(f"M2-3 Duncan/Lamb wave amplitude: A_sim={amp_sim*1e3:.3f}mm vs {amp_lamb*1e3:.3f}mm (rel_err={rel_amp:.2%} > {gate_amp:.1%})")
-    return ok, [f"[{status}] Duncan/Lamb NACA0012: lambda={lam_sim:.4f}m ({rel_lam:.2%}), A={amp_sim*1e3:.3f}mm vs {amp_lamb*1e3:.3f}mm ({rel_amp:.2%}, gate <= {gate_amp:.1%})"], failures
+        failures.append(f"M2-3 Duncan/Lamb 3D centerline vs 2D Lamb amplitude: A_3D={amp_sim*1e3:.3f}mm vs A_2D={amp_lamb*1e3:.3f}mm (rel_err={rel_amp:.2%} > {gate_amp:.1%}; known 3D-vs-2D offset)")
+    if not (amp_sim > 0.0 and rel_amp <= reg_amp_max):
+        regressions.append(f"M2-3 Duncan/Lamb 3D centerline vs 2D Lamb amplitude: rel_err={rel_amp:.2%} > reg_bound {reg_amp_max:.1%}")
+    return ok, [f"[{status}] Duncan/Lamb NACA0012: lambda={lam_sim:.4f}m ({rel_lam:.2%}), A_3D={amp_sim*1e3:.3f}mm vs A_Lamb2D={amp_lamb*1e3:.3f}mm ({rel_amp:.2%}, gate <= {gate_amp:.1%}, reg <= {reg_amp_max:.1%}; 2D-ref offset)"], failures, regressions
 
 
-def run_npl4b_catamaran_benchmark(kcache: KernelCache, baselines: dict, m2_gates: dict) -> tuple[bool, list[str], list[str]]:
+def run_npl4b_catamaran_benchmark(
+    kcache: KernelCache, baselines: dict, m2_gates: dict, reg_bounds: dict
+) -> tuple[bool, list[str], list[str], list[str]]:
     gate_tau = float(m2_gates["npl4b_catamaran_tau_rel"])
+    reg_tau = reg_bounds["npl4b_tau_rel_max"]
     print(f"\n=== M2-4: Southampton NPL 4b Catamaran Wave Interference tau(S/L) at Fn=0.50 (Report 71, gate <= {gate_tau:.1%}/pt) ===")
     data = json.load(open(os.path.join(LIT_DIR, "southampton_npl_r71.json")))
     L = float(data["L_m"])
@@ -784,8 +816,10 @@ def run_npl4b_catamaran_benchmark(kcache: KernelCache, baselines: dict, m2_gates
     ok = d_mono > 0.0
     notes: list[str] = []
     failures: list[str] = []
+    regressions: list[str] = []
     if d_mono <= 0.0:
         failures.append(f"M2-4 NPL4b monohull dWave={d_mono:.4f} <= 0")
+        regressions.append(f"M2-4 NPL4b monohull dWave={d_mono:.4f} <= 0")
     for sl_key, sl_val in (("s0.2", 0.2), ("s0.3", 0.3), ("s0.4", 0.4), ("s0.5", 0.5)):
         spacing = sl_val * L
         body_c, gs_c, wlx_c, wlyo_c, wlyi_c = build_offset_hull_panels(st, lv, hb, nu, nv, y_offset=0.5 * spacing, full_demihull=True)
@@ -809,23 +843,31 @@ def run_npl4b_catamaran_benchmark(kcache: KernelCache, baselines: dict, m2_gates
         tau = d_cat_per_hull / d_mono
         tau_ref = float(ref_efd[sl_key])
         rel = abs(tau - tau_ref) / tau_ref
+        reg_max = float(reg_tau[sl_key])
+        reg_ok = (tau > 1.0) and (rel <= reg_max)
         pt_ok = (tau > 1.0) and (rel <= gate_tau)
-        status = "PASS" if pt_ok else "FAIL"
+        status = "PASS" if pt_ok else ("REGR" if not reg_ok else "GAP")
         print(f"  {sl_val:.1f}  | {d_cat_per_hull:15.4f} | {tau:11.3f} | {tau_ref:7.3f} | {rel:6.2%} | {status:6s} | {dt_c:8.1f}")
-        notes.append(f"[{status}] NPL4b {sl_key}: tau={tau:.3f} vs EFD {tau_ref:.3f} ({rel:.2%}, gate <= {gate_tau:.1%})")
+        notes.append(f"[{status}] NPL4b {sl_key}: tau={tau:.3f} vs EFD {tau_ref:.3f} ({rel:.2%}, gate <= {gate_tau:.1%}, reg <= {reg_max:.1%})")
+        if not reg_ok:
+            regressions.append(f"M2-4 NPL4b {sl_key}: tau={tau:.3f} vs EFD {tau_ref:.3f} (rel_err={rel:.2%} > reg_bound {reg_max:.1%})")
         if not pt_ok:
             ok = False
             failures.append(f"M2-4 NPL4b {sl_key}: tau={tau:.3f} vs EFD {tau_ref:.3f} (rel_err={rel:.2%} > {gate_tau:.1%})")
-    return ok, notes, failures
+    return ok, notes, failures, regressions
 
 
-def run_athena_benchmark(kcache: KernelCache, m2_gates: dict) -> tuple[bool, list[str], list[str]]:
+def run_athena_benchmark(
+    kcache: KernelCache, m2_gates: dict, reg_bounds: dict
+) -> tuple[bool, list[str], list[str], list[str]]:
     gate_ct = float(m2_gates["athena_ct_rel"])
+    reg_ct = reg_bounds["athena_ct_rel_max"]
     print(f"\n=== M2-5: R/V Athena Model 5365 (Jenkins 1984) Hydrostatics & Rankine Resistance (CT gate <= {gate_ct:.1%}/pt) ===")
     rho, nu_visc, g = 999.1, 1.139e-6, 9.80665
     ok = True
     notes: list[str] = []
     failures: list[str] = []
+    regressions: list[str] = []
 
     ath = json.load(open(os.path.join(LIT_DIR, "athena_5365.json")))
     L_ath, H_ath, S_ath, cb_ref = float(ath["Lpp_m"]), float(ath["H_m"]), float(ath["S_m2"]), float(ath["Cb_mid"])
@@ -846,7 +888,7 @@ def run_athena_benchmark(kcache: KernelCache, m2_gates: dict) -> tuple[bool, lis
     out_eqh, flt_eqh, dt_eqh = kcache.run("lam_hydro/hydrostatics.lay", "m2_hull_equilibrium", eq_h_in, {"S": n_st})
     require_no_fault(flt_eqh, "M2-5 Athena m2_hull_equilibrium")
     hydro_ok = (cb_err <= 0.035) and (abs(out_eqh[0]) <= 1e-6) and (abs(out_eqh[1]) <= 1e-6) and (abs(out_eqh[2]) <= 1e-12)
-    h_status = "PASS" if hydro_ok else "FAIL"
+    h_status = "PASS" if hydro_ok else "REGR"
     print(
         f"  [{h_status}] Athena 5365 hydrostatics (`m1`+`m2`): V={vol_ath:.4f} m^3, "
         f"Cb_mid={cb_mid_sim:.4f} vs {cb_ref:.4f} ({cb_err:.2%}), Awp={awp_ath:.3f} m^2, BML={bml_ath:.2f}m, "
@@ -854,7 +896,9 @@ def run_athena_benchmark(kcache: KernelCache, m2_gates: dict) -> tuple[bool, lis
     )
     if not hydro_ok:
         ok = False
-        failures.append(f"M2-5 Athena hydrostatics: Cb_err={cb_err:.2%}, zwl={out_eqh[0]:.2e}, theta={out_eqh[1]:.2e}, GZ={out_eqh[2]:.2e}")
+        msg = f"M2-5 Athena hydrostatics: Cb_err={cb_err:.2%}, zwl={out_eqh[0]:.2e}, theta={out_eqh[1]:.2e}, GZ={out_eqh[2]:.2e}"
+        failures.append(msg)
+        regressions.append(msg)
     notes.append(f"[{h_status}] Athena hydrostatics: Cb_mid={cb_mid_sim:.4f} ({cb_err:.2%}), m2_eq=(zwl={out_eqh[0]:.1e}, theta={out_eqh[1]:.1e}, GZ={out_eqh[2]:.1e})")
 
     # 3. Coupled Rankine BEM + 2-DOF sinkage-trim equilibrium (`r5_rankine_equilibrium` + `r4_rankine_fs_loads`)
@@ -901,23 +945,32 @@ def run_athena_benchmark(kcache: KernelCache, m2_gates: dict) -> tuple[bool, lis
         # so bow-up trim (matching Rankine/Jenkins convention) is -theta.
         trim_deg = -math.degrees(eq_ha[1])
         trim_efd = math.degrees(math.asin(row["Ctau_e2"] * 1e-2))
+        reg_max = float(reg_ct[f"{target_fn:.2f}"])
+        reg_ok = ct_rel <= reg_max
         pt_ok = ct_rel <= gate_ct
-        status = "PASS" if pt_ok else "FAIL"
+        status = "PASS" if pt_ok else ("REGR" if not reg_ok else "GAP")
         print(f"    {target_fn:.2f}    | {ct_ref:12.3f} | {ct_e3:12.3f} | {ct_rel:9.2%} | {trim_efd:+14.3f} | {trim_deg:+13.3f} | {status:6s} | {dt_a:8.1f}")
-        notes.append(f"[{status}] Athena Fn={target_fn:.2f}: CT={ct_e3:.3f}e-3 vs EFD {ct_ref:.3f}e-3 ({ct_rel:.2%}, gate <= {gate_ct:.1%}), trim={trim_deg:+.3f}deg (EFD={trim_efd:+.3f}deg)")
+        notes.append(f"[{status}] Athena Fn={target_fn:.2f}: CT={ct_e3:.3f}e-3 vs EFD {ct_ref:.3f}e-3 ({ct_rel:.2%}, gate <= {gate_ct:.1%}, reg <= {reg_max:.1%}), trim={trim_deg:+.3f}deg (EFD={trim_efd:+.3f}deg)")
+        if not reg_ok:
+            regressions.append(f"M2-5 Athena Fn={target_fn:.2f}: CT rel_err={ct_rel:.2%} > reg_bound {reg_max:.1%}")
         if not pt_ok:
             ok = False
             failures.append(f"M2-5 Athena Fn={target_fn:.2f}: CT rel_err={ct_rel:.2%} > {gate_ct:.1%}")
-    return ok, notes, failures
+    return ok, notes, failures, regressions
 
 
-def run_series64_benchmark(kcache: KernelCache, m2_gates: dict) -> tuple[bool, list[str], list[str]]:
+def run_series64_benchmark(
+    kcache: KernelCache, m2_gates: dict, reg_bounds: dict
+) -> tuple[bool, list[str], list[str], list[str]]:
     gate_trim = float(m2_gates["series64_trim_deg"])
+    reg_trim = reg_bounds["series64_trim_deg_max"]
+    reg_sink = reg_bounds["series64_sink_pct_err_max"]
     print(f"\n=== M2-6: Series 64 Model 5s (Wellicome et al. 1999, Report 106) Coupled 2-DOF Equilibrium (trim gate <= {gate_trim:.2f} deg/pt) ===")
     rho, g = 999.1, 9.80665
     ok = True
     notes: list[str] = []
     failures: list[str] = []
+    regressions: list[str] = []
 
     s64 = json.load(open(os.path.join(LIT_DIR, "series64_5s.json")))
     L_64, B_64, T_64, cb_64_ref = float(s64["L_m"]), float(s64["B_m"]), float(s64["T_m"]), float(s64["Cb"])
@@ -966,29 +1019,46 @@ def run_series64_benchmark(kcache: KernelCache, m2_gates: dict) -> tuple[bool, l
             print(f"    Series64 Fn=0.30 in-kernel r5_rankine_equilibrium: sink={eq_65[0]/T_64*100:+.2f}%T, trim={math.degrees(eq_65[1]):+.4f}deg ({dt_65:.1f} ms)")
 
         sink_pct = (eq_h6[0] / T_64) * 100.0
+        sink_efd = float(row["mono_sinkage"])
+        sink_err = abs(sink_pct - sink_efd)
         trim_m2 = -math.degrees(eq_h6[1])
         trim_efd = float(row["mono_trim"])
         trim_err = abs(trim_m2 - trim_efd)
+        fn_key = f"{target_fn:.2f}"
+        reg_trim_max = float(reg_trim[fn_key])
+        reg_sink_max = float(reg_sink[fn_key])
+        reg_ok = (trim_err <= reg_trim_max) and (sink_err <= reg_sink_max)
         pt_ok = trim_err <= gate_trim
-        status = "PASS" if pt_ok else "FAIL"
-        print(f"    {target_fn:.2f}      | {row['mono_sinkage']:+13.2f} | {sink_pct:+12.2f} | {trim_efd:+14.3f} | {trim_m2:+13.3f} | {trim_err:13.3f} | {status:6s} | {dt_6:8.1f}")
-        notes.append(f"[{status}] Series64 Fn={target_fn:.2f}: sink={sink_pct:+.2f}%T (EFD {row['mono_sinkage']:+.2f}), trim={trim_m2:+.3f}deg vs EFD {trim_efd:+.3f}deg (|err|={trim_err:.3f}deg, gate <= {gate_trim:.2f}deg)")
+        status = "PASS" if pt_ok else ("REGR" if not reg_ok else "GAP")
+        print(f"    {target_fn:.2f}      | {sink_efd:+13.2f} | {sink_pct:+12.2f} | {trim_efd:+14.3f} | {trim_m2:+13.3f} | {trim_err:13.3f} | {status:6s} | {dt_6:8.1f}")
+        notes.append(f"[{status}] Series64 Fn={target_fn:.2f}: sink={sink_pct:+.2f}%T (EFD {sink_efd:+.2f}%T, |err|={sink_err:.2f}%T, reg <= {reg_sink_max:.1f}%T), trim={trim_m2:+.3f}deg vs EFD {trim_efd:+.3f}deg (|err|={trim_err:.3f}deg, gate <= {gate_trim:.2f}deg, reg <= {reg_trim_max:.2f}deg)")
+        if trim_err > reg_trim_max:
+            regressions.append(f"M2-6 Series64 Fn={target_fn:.2f}: |trim_err|={trim_err:.3f}deg > reg_bound {reg_trim_max:.2f}deg")
+        if sink_err > reg_sink_max:
+            regressions.append(f"M2-6 Series64 Fn={target_fn:.2f}: |sink_err|={sink_err:.2f}%T > reg_bound {reg_sink_max:.1f}%T")
         if not pt_ok:
             ok = False
             failures.append(f"M2-6 Series64 Fn={target_fn:.2f}: |trim_err|={trim_err:.3f}deg > {gate_trim:.2f}deg")
 
-    return ok, notes, failures
+    return ok, notes, failures, regressions
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="M2 Free-Surface Rankine BEM & Hydrostatics Equilibrium Validation")
     ap.add_argument("--backend", default="c", choices=["c", "metal"], help="Execution backend (c or metal parity)")
     ap.add_argument("--only", default="all", help="Comma-separated subset: kelvin,wigley,duncan,npl4b,athena,series64")
+    ap.add_argument(
+        "--mode",
+        default="gates",
+        choices=["gates", "regression"],
+        help="Exit-code mode: 'gates' (default: exit 2 on regression, 1 on roadmap gate gap, 0 on all pass) or 'regression' (exit 2 on regression, 0 otherwise)",
+    )
     args = ap.parse_args()
 
     lam_bin = find_lam_bin(ROOT)
     baselines = json.load(open(os.path.join(VAL_DIR, "baselines.json")))
     m2_gates = baselines["future_phase_gates"]["M2_rankine_fs"]
+    reg_bounds = baselines["m2_regression_bounds"]
     g2_tol = float(baselines["gates"]["G2_backend_parity_rel"])
     valid_suites = {"kelvin", "wigley", "duncan", "npl4b", "athena", "series64"}
     suites = valid_suites if args.only == "all" else {s.strip() for s in args.only.split(",") if s.strip()}
@@ -996,53 +1066,77 @@ def main() -> int:
     if unknown:
         raise ValueError(f"Unknown --only suite(s): {sorted(unknown)}; valid: {sorted(valid_suites)}")
 
-    print(f"Using lam CLI: {lam_bin} (backend={args.backend}, suites={sorted(suites)})")
-    print(f"Enforced M2_rankine_fs gates from validation/baselines.json: {json.dumps(m2_gates)}")
+    m2_numeric = {k: v for k, v in m2_gates.items() if not k.startswith("_")}
+    print(f"Using lam CLI: {lam_bin} (backend={args.backend}, mode={args.mode}, suites={sorted(suites)})")
+    print(f"Enforced M2_rankine_fs roadmap gates from validation/baselines.json: {json.dumps(m2_numeric)}")
     all_ok = True
     all_notes: list[str] = []
     all_failures: list[str] = []
+    all_regressions: list[str] = []
     with tempfile.TemporaryDirectory(prefix="lam_m2_val_") as work_dir:
         kcache = KernelCache(lam_bin, work_dir, build_metal=(args.backend == "metal"))
         if "kelvin" in suites:
-            ok, notes, fails = run_kelvin_benchmark(kcache, m2_gates, g2_tol, args.backend)
+            ok, notes, fails, regrs = run_kelvin_benchmark(kcache, m2_gates, reg_bounds, g2_tol, args.backend)
             all_ok &= ok
             all_notes.extend(notes)
             all_failures.extend(fails)
+            all_regressions.extend(regrs)
         if "wigley" in suites:
-            ok, notes, fails = run_wigley_kajitani_benchmark(kcache, baselines, m2_gates, g2_tol, args.backend)
+            ok, notes, fails, regrs = run_wigley_kajitani_benchmark(kcache, baselines, m2_gates, reg_bounds, g2_tol, args.backend)
             all_ok &= ok
             all_notes.extend(notes)
             all_failures.extend(fails)
+            all_regressions.extend(regrs)
         if "duncan" in suites:
-            ok, notes, fails = run_duncan_submerged_benchmark(kcache, m2_gates)
+            ok, notes, fails, regrs = run_duncan_submerged_benchmark(kcache, m2_gates, reg_bounds)
             all_ok &= ok
             all_notes.extend(notes)
             all_failures.extend(fails)
+            all_regressions.extend(regrs)
         if "npl4b" in suites:
-            ok, notes, fails = run_npl4b_catamaran_benchmark(kcache, baselines, m2_gates)
+            ok, notes, fails, regrs = run_npl4b_catamaran_benchmark(kcache, baselines, m2_gates, reg_bounds)
             all_ok &= ok
             all_notes.extend(notes)
             all_failures.extend(fails)
+            all_regressions.extend(regrs)
         if "athena" in suites:
-            ok, notes, fails = run_athena_benchmark(kcache, m2_gates)
+            ok, notes, fails, regrs = run_athena_benchmark(kcache, m2_gates, reg_bounds)
             all_ok &= ok
             all_notes.extend(notes)
             all_failures.extend(fails)
+            all_regressions.extend(regrs)
         if "series64" in suites:
-            ok, notes, fails = run_series64_benchmark(kcache, m2_gates)
+            ok, notes, fails, regrs = run_series64_benchmark(kcache, m2_gates, reg_bounds)
             all_ok &= ok
             all_notes.extend(notes)
             all_failures.extend(fails)
+            all_regressions.extend(regrs)
 
     print("\n=== M2 Validation Summary ===")
     for n in all_notes:
         print(f"  - {n}")
+    if all_regressions:
+        print(f"\nREGRESSIONS vs m2_regression_bounds ({len(all_regressions)}):")
+        for r in all_regressions:
+            print(f"  [REGR] {r}")
+    else:
+        print("\nRegression check vs m2_regression_bounds: PASS (0 regressions)")
     if all_failures:
-        print(f"\nFailed M2_rankine_fs gate checks ({len(all_failures)}):")
+        print(f"\nKnown gaps to roadmap M2_rankine_fs gates ({len(all_failures)}):")
         for f in all_failures:
-            print(f"  [FAIL] {f}")
-    print(f"Overall M2 validation: {'PASS' if all_ok else f'FAIL ({len(all_failures)} gate failure(s))'}")
-    return 0 if all_ok else 1
+            print(f"  [GAP]  {f}")
+
+    if all_regressions:
+        print(f"Overall M2 validation: REGRESSION ({len(all_regressions)} regression(s), {len(all_failures)} roadmap gate failure(s))")
+        return 2
+    if args.mode == "regression":
+        print(f"Overall M2 validation (regression mode): PASS (0 regressions; {len(all_failures)} known roadmap gate gap(s))")
+        return 0
+    if not all_ok:
+        print(f"Overall M2 validation: FAIL ({len(all_failures)} roadmap gate failure(s), 0 regressions)")
+        return 1
+    print("Overall M2 validation: PASS")
+    return 0
 
 
 if __name__ == "__main__":
