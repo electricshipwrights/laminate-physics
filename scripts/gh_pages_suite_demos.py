@@ -68,7 +68,7 @@ _HTML = """
       <div class="code-pane">
         <div class="code-head">
           <span class="lang-tag">lam_hydro/hydrostatics.lam &mdash; Green&rsquo;s-Theorem Section Clipping + Nested Pegasus 2-DOF Equilibrium</span>
-          <span class="meta-tag emerald">6 Entrypoints &middot; Metal vs. C99 parity &le; __HY_PARITY__ on this sweep</span>
+          <span class="meta-tag emerald">__HY_N_ENTRIES__ Entrypoints &middot; Metal vs. C99 parity &le; __HY_PARITY__ on this sweep</span>
         </div>
         <pre class="code-body" style="max-height:420px; overflow-y:auto;">__HY_SRC__</pre>
       </div>
@@ -928,6 +928,7 @@ def build_suite_demos(hl_lam):
             fr_lines.append(line)
     fr_src = "\n".join(fr_lines)
     fr_probs = _load("lam_froude", "problems.json")
+    hy_probs = _load("lam_hydro", "problems.json")
 
     n_heel = len(hy["heel_rad"])
     mid = len(hy["hull_stations"]) // 2
@@ -973,6 +974,7 @@ def build_suite_demos(hl_lam):
         "__HY_VOL__": f'{hy["target_vol_m3"]:.1f}',
         "__HY_LCG__": f'{hy["lcg_m"]:.1f}',
         "__HY_SLOC__": str(len(hy_src.splitlines())),
+        "__HY_N_ENTRIES__": str(len(hy_probs)),
         "__HY_PARITY__": _sci(max(c["metal_vs_c99_max_abs"] for c in hy["kg_cases"])),
         "__HY_SRC__": hl_lam(hy_src),
         "__HY_ROWS__": hy_rows,

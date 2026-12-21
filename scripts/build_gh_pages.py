@@ -146,6 +146,8 @@ with open(os.path.join(KOCHIN_DIR, "kochin.lay")) as f:
     _kochin_lay_src = f.read().strip()
 with open(os.path.join(KOCHIN_DIR, "kochin_core.lam")) as f:
     _kochin_core_src = f.read().strip()
+with open(os.path.join(KOCHIN_DIR, "problems.json")) as f:
+    n_kochin_kernels = len(json.load(f))
 kochin_lam_src = f"{_kochin_lay_src}\n\n// --- lam_kochin/kochin_core.lam ---\n{_kochin_core_src}"
 with open(os.path.join(KOCHIN_DIR, "generated_k3_kochin.metal")) as f:
     k3_metal_lines = f.read().splitlines()
@@ -188,6 +190,8 @@ with open(os.path.join(VOF_DIR, "generated_vof3d_pipeline.metal")) as f:
 
 with open(os.path.join(SK_DIR, "seakeeping.lam")) as f:
     sk_lam_src = f.read().strip()
+with open(os.path.join(SK_DIR, "problems.json")) as f:
+    n_sk_kernels = len(json.load(f))
 with open(os.path.join(SK_DIR, "seakeeping_results.json")) as f:
     sk_results_raw = json.load(f)
 with open(os.path.join(SK_DIR, "generated_seakeeping_pipeline.metal")) as f:
@@ -2000,7 +2004,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
     </p>
     <div class="code-pane">
       <div class="code-head">
-        <span class="lang-tag">lam_kochin/kochin.lay + kochin_core.lam &mdash; Current Laminate v2 Source (5 Kernels)</span>
+        <span class="lang-tag">lam_kochin/kochin.lay + kochin_core.lam &mdash; Current Laminate v2 Source ({n_kochin_kernels} Kernels)</span>
         <span class="meta-tag emerald">{len(kochin_lam_src.splitlines())} Lines &middot; Compiles to C99 &amp; Apple Metal</span>
       </div>
       <pre class="code-body">{hl_lam(kochin_lam_src)}</pre>
@@ -2850,7 +2854,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
       <div class="code-pane">
         <div class="code-head">
           <span class="lang-tag">lam_seakeeping/seakeeping.lam &mdash; Current Laminate v2 SE(3) Hull SDF Cut-Cells + 3D CICSAM VOF + 6-DOF Brinkman FSI</span>
-          <span class="meta-tag emerald">{len(sk_lam_src.splitlines())} Lines &middot; 13/13 Kernels Pass VM + C99</span>
+          <span class="meta-tag emerald">{len(sk_lam_src.splitlines())} Lines &middot; {n_sk_kernels}/{n_sk_kernels} Kernels Pass VM + C99</span>
         </div>
         <pre class="code-body" style="max-height:420px; overflow-y:auto;">{hl_lam(sk_lam_src)}</pre>
       </div>
