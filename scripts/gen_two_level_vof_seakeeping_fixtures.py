@@ -432,6 +432,58 @@ def _advect_upwind(q, fuxm, fuxp, fuym, fuyp, fuzm, fuzp, aps, inv_dx):
     )
 
 
+def _vof_compress_face_flux(a_l, a_r, ux_l, uy_l, uz_l, ux_r, uy_r, uz_r, n_l, n_r, c_alpha_smooth):
+    ufx = 0.5 * (ux_l + ux_r)
+    ufy = 0.5 * (uy_l + uy_r)
+    ufz = 0.5 * (uz_l + uz_r)
+    u_mag = np.sqrt(ufx * ufx + ufy * ufy + ufz * ufz + 1.0e-12)
+    vc = u_mag * 0.5 * (n_l + n_r)
+    vc_pos = _pos_smooth(vc)
+    vc_neg = _neg_smooth(vc)
+    f_pos = _pos_smooth(a_l) * _pos_smooth(1.0 - a_r)
+    f_neg = _pos_smooth(a_r) * _pos_smooth(1.0 - a_l)
+    return c_alpha_smooth * (vc_pos * f_pos + vc_neg * f_neg)
+
+
+def _vof_compress_div(a, ux, uy, uz, aps, gs_fm, inv_dx, c_alpha_smooth):
+    axm, axp, aym, ayp, azm, azp = aps
+    gsx, gsy, gsz = gs_fm
+    inv_2dx = 0.5 * inv_dx
+    eps_n2 = 1.0e-8 * inv_dx * inv_dx
+
+    ax_m, ax_p = shift3d_zero(a, -1, 0, 0), shift3d_zero(a, 1, 0, 0)
+    ay_m, ay_p = shift3d_zero(a, 0, -1, 0), shift3d_zero(a, 0, 1, 0)
+    az_m, az_p = shift3d_zero(a, 0, 0, -1), shift3d_zero(a, 0, 0, 1)
+
+    gx = inv_2dx * gsx * (axp * (ax_p - a) + axm * (a - ax_m))
+    gy = inv_2dx * gsy * (ayp * (ay_p - a) + aym * (a - ay_m))
+    gz = inv_2dx * gsz * (azp * (az_p - a) + azm * (a - az_m))
+    inv_mag = 1.0 / np.sqrt(gx * gx + gy * gy + gz * gz + eps_n2)
+    nx_h, ny_h, nz_h = gx * inv_mag, gy * inv_mag, gz * inv_mag
+
+    ux_xm, ux_xp = shift3d_zero(ux, -1, 0, 0), shift3d_zero(ux, 1, 0, 0)
+    uy_xm, uy_xp = shift3d_zero(uy, -1, 0, 0), shift3d_zero(uy, 1, 0, 0)
+    uz_xm, uz_xp = shift3d_zero(uz, -1, 0, 0), shift3d_zero(uz, 1, 0, 0)
+    ux_ym, ux_yp = shift3d_zero(ux, 0, -1, 0), shift3d_zero(ux, 0, 1, 0)
+    uy_ym, uy_yp = shift3d_zero(uy, 0, -1, 0), shift3d_zero(uy, 0, 1, 0)
+    uz_ym, uz_yp = shift3d_zero(uz, 0, -1, 0), shift3d_zero(uz, 0, 1, 0)
+    ux_zm, ux_zp = shift3d_zero(ux, 0, 0, -1), shift3d_zero(ux, 0, 0, 1)
+    uy_zm, uy_zp = shift3d_zero(uy, 0, 0, -1), shift3d_zero(uy, 0, 0, 1)
+    uz_zm, uz_zp = shift3d_zero(uz, 0, 0, -1), shift3d_zero(uz, 0, 0, 1)
+
+    nx_m, nx_p = shift3d_zero(nx_h, -1, 0, 0), shift3d_zero(nx_h, 1, 0, 0)
+    ny_m, ny_p = shift3d_zero(ny_h, 0, -1, 0), shift3d_zero(ny_h, 0, 1, 0)
+    nz_m, nz_p = shift3d_zero(nz_h, 0, 0, -1), shift3d_zero(nz_h, 0, 0, 1)
+
+    fx_p = axp * _vof_compress_face_flux(a, ax_p, ux, uy, uz, ux_xp, uy_xp, uz_xp, nx_h, nx_p, c_alpha_smooth)
+    fx_m = axm * _vof_compress_face_flux(ax_m, a, ux_xm, uy_xm, uz_xm, ux, uy, uz, nx_m, nx_h, c_alpha_smooth)
+    fy_p = ayp * _vof_compress_face_flux(a, ay_p, ux, uy, uz, ux_yp, uy_yp, uz_yp, ny_h, ny_p, c_alpha_smooth)
+    fy_m = aym * _vof_compress_face_flux(ay_m, a, ux_ym, uy_ym, uz_ym, ux, uy, uz, ny_m, ny_h, c_alpha_smooth)
+    fz_p = azp * _vof_compress_face_flux(a, az_p, ux, uy, uz, ux_zp, uy_zp, uz_zp, nz_h, nz_p, c_alpha_smooth)
+    fz_m = azm * _vof_compress_face_flux(az_m, a, ux_zm, uy_zm, uz_zm, ux, uy, uz, nz_m, nz_h, c_alpha_smooth)
+    return inv_dx * ((fx_p - fx_m) + (fy_p - fy_m) + (fz_p - fz_m))
+
+
 def _pcg_solve_f64(apply_a, diag_a, rhs, x0, tol, max_it):
     x = x0.copy()
     r = rhs - apply_a(x)
@@ -665,6 +717,7 @@ def build_sk_evolve_two_level_fsi_test():
     u_inf = 0.45
     grav_z = 0.15
     z_ref = 0.08
+    c_alpha_smooth = 0.75
     pcg_max_it = 80
     pcg_tol = 1.0e-10
 
@@ -720,6 +773,12 @@ def build_sk_evolve_two_level_fsi_test():
     gy_scale = 2.0 / np.maximum(nw * (nwym + nwyp), 1.0)
     gz_scale = 2.0 / np.maximum(nw * (nwzm + nwzp), 1.0)
 
+    gs_fm = (
+        2.0 / np.maximum(fm * (fmxm + fmxp), 1.0),
+        2.0 / np.maximum(fm * (fmym + fmyp), 1.0),
+        2.0 / np.maximum(fm * (fmzm + fmzp), 1.0),
+    )
+
     in_flux_w = in_mask * (1.0 - nwxm) * (1.0 - chi) * u_inf
     brink_denom = 1.0 + dt * gamma_brink * chi
     px_arr = np.array([pt[0] for pt in pts], dtype=np.float64).reshape(dims)
@@ -764,10 +823,12 @@ def build_sk_evolve_two_level_fsi_test():
             px_arr, py_arr, z_arr, sp_wave, t_next, dx, u_inf, rho_water, grav_z, wave, sea_comps, sea_enable
         )
 
-        # 1. Smooth-upwind VOF advection + diffusion + wave/beach relaxation (inlet pinned to alpha0)
+        # 1. Smooth-upwind VOF advection + C-infinity conservative compression + diffusion + wave/beach relaxation
         adv_a = _advect_upwind(a, fuxm, fuxp, fuym, fuyp, fuzm, fuzp, aps, inv_dx)
+        div_c = _vof_compress_div(a, u_x, u_y, u_z, aps, gs_fm, inv_dx, c_alpha_smooth)
+        assert abs(float(np.sum(fm * div_c))) < 1e-13, f"compression flux non-conservative: {np.sum(fm * div_c)}"
         lap_a = cut_laplacian_from_ap(a, aps, inv_dx2)
-        a_step = a + dt * fm * (-adv_a + nu_alpha * lap_a)
+        a_step = a + dt * fm * (-adv_a - div_c + nu_alpha * lap_a)
         a_sp1 = a_step + (a_w - a_step) * sp_wave
         a_sp2 = a_sp1 + (alpha_calm - a_sp1) * sp_calm
         a_next = in_mask * alpha + (1.0 - in_mask) * a_sp2
@@ -876,7 +937,9 @@ def build_sk_evolve_two_level_fsi_test():
     p_tot = p - rho_f * grav_z * z_arr
     out = float(np.sum(cell_vol * fm * (p_tot * grad_chi_x + gamma_brink * chi * rho_f * u_x)))
 
-    phys_enc = rtuple(rho_water, rho_air, nu, nu_alpha, gamma_brink, u_inf, grav_z, z_ref, jint(pcg_max_it))
+    phys_enc = rtuple(
+        rho_water, rho_air, nu, nu_alpha, gamma_brink, u_inf, grav_z, z_ref, c_alpha_smooth, jint(pcg_max_it)
+    )
     print(
         f"sk_evolve_two_level_fsi_f64: dx={dx}, fine_cells={n_fine}, coarse_cells={n_coarse}, "
         f"foil_cells={n_foil_affected}, max_pcg_it={max_pcg_it}, out={out:.12f}"
@@ -929,6 +992,7 @@ def build_vof3_evolve_two_level_test():
     nx, ny, nz = dims
     dt = 0.010
     diff = 0.03
+    c_alpha_smooth = 0.85
     steps = 6
 
     alpha = np.zeros(dims, dtype=np.float64)
@@ -947,8 +1011,14 @@ def build_vof3_evolve_two_level_test():
     alpha0_flat = [float(x) for x in alpha.reshape(-1)]
     vel_flat = [vec3((ux.reshape(-1)[i], uy.reshape(-1)[i], uz.reshape(-1)[i])) for i in range(nx * ny * nz)]
 
-    aps, _ = compute_face_apertures(chi, fm)
-    axm, axp, aym, ayp, azm, azp = aps
+    aps, (_, _, fmxm, fmxp) = compute_face_apertures(chi, fm)
+    fmym, fmyp = shift3d_zero(fm, 0, -1, 0), shift3d_zero(fm, 0, 1, 0)
+    fmzm, fmzp = shift3d_zero(fm, 0, 0, -1), shift3d_zero(fm, 0, 0, 1)
+    gs_fm = (
+        2.0 / np.maximum(fm * (fmxm + fmxp), 1.0),
+        2.0 / np.maximum(fm * (fmym + fmyp), 1.0),
+        2.0 / np.maximum(fm * (fmzm + fmzp), 1.0),
+    )
 
     fuxm = 0.5 * (ux + shift3d_zero(ux, -1, 0, 0))
     fuxp = 0.5 * (ux + shift3d_zero(ux, 1, 0, 0))
@@ -958,31 +1028,18 @@ def build_vof3_evolve_two_level_test():
     fuzp = 0.5 * (uz + shift3d_zero(uz, 0, 0, 1))
 
     inv_dx = 1.0 / dx
-    inv_2dx = 0.5 * inv_dx
     inv_dx2 = inv_dx * inv_dx
     a = alpha.copy()
     for _ in range(steps):
-        a_xm = shift3d_zero(a, -1, 0, 0)
-        a_xp = shift3d_zero(a, 1, 0, 0)
-        a_ym = shift3d_zero(a, 0, -1, 0)
-        a_yp = shift3d_zero(a, 0, 1, 0)
-        a_zm = shift3d_zero(a, 0, 0, -1)
-        a_zp = shift3d_zero(a, 0, 0, 1)
-        adv_term = inv_2dx * (
-            axp * fuxp * (a_xp - a) + axm * fuxm * (a - a_xm)
-            + ayp * fuyp * (a_yp - a) + aym * fuym * (a - a_ym)
-            + azp * fuzp * (a_zp - a) + azm * fuzm * (a - a_zm)
-        )
-        lap = inv_dx2 * (
-            axp * (a_xp - a) - axm * (a - a_xm)
-            + ayp * (a_yp - a) - aym * (a - a_ym)
-            + azp * (a_zp - a) - azm * (a - a_zm)
-        )
-        a = a + dt * fm * (-adv_term + diff * lap)
+        adv_a = _advect_upwind(a, fuxm, fuxp, fuym, fuyp, fuzm, fuzp, aps, inv_dx)
+        div_c = _vof_compress_div(a, ux, uy, uz, aps, gs_fm, inv_dx, c_alpha_smooth)
+        assert abs(float(np.sum(fm * div_c))) < 1e-13, f"vof3 compression flux non-conservative: {np.sum(fm * div_c)}"
+        lap = cut_laplacian_from_ap(a, aps, inv_dx2)
+        a = a + dt * fm * (-adv_a - div_c + diff * lap)
 
     out = float(np.sum((dx ** 3) * fm * a * (1.0 - chi)))
 
-    print(f"vof3_evolve_two_level_f64: dx={dx}, fine_cells={n_fine}, coarse_cells={n_coarse}, out={out:.12f}")
+    print(f"vof3_evolve_two_level_f64: dx={dx}, fine_cells={n_fine}, coarse_cells={n_coarse}, cAlphaSmooth={c_alpha_smooth}, out={out:.12f}")
     return {
         "id": "vof3_evolve_two_level_f64",
         "tol": 1e-11,
@@ -996,6 +1053,7 @@ def build_vof3_evolve_two_level_test():
                 dx,
                 dt,
                 diff,
+                c_alpha_smooth,
                 jint(steps),
                 [float(x) for x in brick["pool_f64"]],
                 [jint(int(s)) for s in brick["slots"]],
