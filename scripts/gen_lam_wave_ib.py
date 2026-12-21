@@ -24,6 +24,7 @@ from gen_two_level_sdf_fixtures import (
     euler_to_quat,
     jint,
     pair,
+    q_mul,
     quat_to_rot_transpose,
     rtuple,
     smoothstep_chi,
@@ -34,7 +35,7 @@ from sdf_brick_py import (
     build_two_level_brick_py,
     sample_two_level_brick_py,
 )
-from validate_wave_ib import lagrange_d2_3pt, lagrange_d2_4pt
+from validate_wave_ib import lagrange_d2_3pt, lagrange_d2_4pt, lagrange_d2_central_3pt
 
 
 def encode_complex(re: float, im: float):
@@ -42,7 +43,7 @@ def encode_complex(re: float, im: float):
 
 
 def encode_wave_cell_metric(row):
-    """Encodes 26-float row into right-nested `WaveCellMetric[F64]` JSON."""
+    """Encodes 28-leaf row into right-nested `WaveCellMetric[F64]` JSON."""
     return rtuple(
         vec3(row[0:3]),
         vec3(row[3:6]),
@@ -55,9 +56,11 @@ def encode_wave_cell_metric(row):
         encode_complex(row[18], row[19]),
         float(row[20]),
         float(row[21]),
-        encode_complex(row[22], row[23]),
-        float(row[24]),
+        float(row[22]),
+        encode_complex(row[23], row[24]),
         float(row[25]),
+        float(row[26]),
+        jint(int(round(row[27]))),
     )
 
 
@@ -74,24 +77,86 @@ def encode_wave_flow_cfg(flow: dict):
     )
 
 
-def encode_wave_forces(rw: float, fz: float, my: float):
-    return rtuple(float(rw), float(fz), float(my))
+def encode_wave_forces(rw: float, rp: float, fz: float, my: float):
+    return rtuple(float(rw), float(rp), float(fz), float(my))
 
 
-def build_compact_stretched_metrics(xc, yc, zc_fl, dx, dy, dz_fl, u_inf: float, g: float, cut_ix: int):
+def encode_wave_eq_cfg(eq: dict):
+    return rtuple(
+        float(eq["kHeave"]),
+        float(eq["kPitch"]),
+        float(eq["kCross"]),
+        float(eq["sink0"]),
+        float(eq["trim0"]),
+        jint(eq["eqMaxIt"]),
+    )
+
+
+def encode_wave_eq_result(sink: float, trim: float, forces):
+    return rtuple(float(sink), float(trim), encode_wave_forces(*forces))
+
+
+def solve_wave_ib_equilibrium_py(dims, rows, flow, brick, cg0, piv0, q0, demi0, eq_cfg, eq_tol):
+    """Independent 64-bit NumPy direct-LU fixed-point oracle matching `wave_ib_equilibrium_f64`."""
+    kH, kP, kC = eq_cfg["kHeave"], eq_cfg["kPitch"], eq_cfg["kCross"]
+    detK = max(kH * kP - kC * kC, 1e-9)
+    invDetK = 1.0 / detK
+    lScale = max(math.sqrt(kP / max(kH, 1e-9)), 1.0)
+    sink = float(eq_cfg["sink0"])
+    trim = float(eq_cfg["trim0"])
+
+    def eval_at(s_val, t_val):
+        cg_at = (cg0[0], cg0[1], cg0[2] - s_val)
+        q_pitch = (math.cos(0.5 * t_val), 0.0, math.sin(0.5 * t_val), 0.0)
+        q_at = q_mul(q_pitch, q0)
+        rot_t = quat_to_rot_transpose(q_at)
+        _, forces, _ = solve_wave_ib_exact_py(dims, rows, flow, brick, cg_at, piv0, rot_t, demi0)
+        return forces
+
+    for it in range(int(eq_cfg["eqMaxIt"])):
+        forces = eval_at(sink, trim)
+        fz, my = forces[2], forces[3]
+        rZ = fz + kH * sink + kC * trim
+        rM = my - kC * sink - kP * trim
+        ds = max(-0.25, min(0.25, (kP * rZ + kC * rM) * invDetK))
+        dth = max(-0.15, min(0.15, (-kC * rZ - kH * rM) * invDetK))
+        s_next = sink - 0.7 * ds
+        th_next = max(-0.4, min(0.4, trim - 0.7 * dth))
+        fScale = max(kH * 0.1, abs(fz), 1.0)
+        relRes = max(abs(rZ) / fScale, abs(rM) / (fScale * lScale))
+        sink, trim = s_next, th_next
+        if relRes <= eq_tol:
+            break
+    return sink, trim, it + 1
+
+
+def build_compact_stretched_metrics(xc, yc, zc_fl, dx, dy, dz_fl, u_inf: float, g: float, cut_ix: int, dawson_blend: float = 0.25):
     """Builds exact `WaveCellMetric` array matching `wave_ib.lay` with dedicated `z = 0` top plane."""
     zc = np.append(zc_fl, 0.0)
     dz = np.append(dz_fl, dz_fl[-1])
     nx, ny, nz = len(xc), len(yc), len(zc)
-    dawson = np.zeros((nx, 4), dtype=np.float64)
+    dawson = np.zeros((nx, 5), dtype=np.float64)
     for ix in range(nx):
-        if ix >= 3:
-            dawson[ix] = lagrange_d2_4pt(xc[ix], xc[ix - 1], xc[ix - 2], xc[ix - 3])
+        if dawson_blend > 0.0 and 3 <= ix < nx - 1:
+            cp1, c0c, cm1 = lagrange_d2_central_3pt(xc[ix - 1], xc[ix], xc[ix + 1])
+            b0, b1, b2, b3 = lagrange_d2_4pt(xc[ix], xc[ix - 1], xc[ix - 2], xc[ix - 3])
+            a = dawson_blend
+            dawson[ix] = (
+                a * c0c + (1.0 - a) * b0,
+                a * cm1 + (1.0 - a) * b1,
+                (1.0 - a) * b2,
+                (1.0 - a) * b3,
+                a * cp1,
+            )
+        elif ix >= 3:
+            b0, b1, b2, b3 = lagrange_d2_4pt(xc[ix], xc[ix - 1], xc[ix - 2], xc[ix - 3])
+            dawson[ix] = (b0, b1, b2, b3, 0.0)
         elif ix == 2:
-            dawson[ix] = lagrange_d2_3pt(xc[ix], xc[ix - 1], xc[ix - 2])
+            b0, b1, b2, b3 = lagrange_d2_3pt(xc[ix], xc[ix - 1], xc[ix - 2])
+            dawson[ix] = (b0, b1, b2, b3, 0.0)
 
     inv_k0 = (u_inf * u_inf) / g
-    rows = np.zeros((nx, ny, nz, 26), dtype=np.float64)
+    rows = np.zeros((nx, ny, nz, 28), dtype=np.float64)
     for ix in range(nx):
         xi = xc[ix]
         dxi = dx[ix]
@@ -102,7 +167,7 @@ def build_compact_stretched_metrics(xc, yc, zc_fl, dx, dy, dz_fl, u_inf: float, 
         inv_dxm_sp = (1.0 / dxm) if ix > 0 else 0.0
         inlet = 1.0 if ix == 0 else 0.0
         sp_x = 1.0 if ix == nx - 1 else (0.35 if ix == nx - 2 else 0.0)
-        c0, c1, c2, c3 = dawson[ix]
+        c0, c1, c2, c3, cp1 = dawson[ix]
         cw = 1.0 if ix == cut_ix else 0.0
 
         for iy in range(ny):
@@ -113,6 +178,7 @@ def build_compact_stretched_metrics(xc, yc, zc_fl, dx, dy, dz_fl, u_inf: float, 
             inv_2dy = (1.0 / (yc[iy + 1] - yc[iy - 1])) if (0 < iy < ny - 1) else 0.0
             sp_y = 0.25 if iy == ny - 1 else 0.0
             sp = min(1.0, sp_x + sp_y)
+            fs_col = float(ix * ny + iy)
 
             for iz in range(nz):
                 zk = zc[iz]
@@ -148,7 +214,7 @@ def build_compact_stretched_metrics(xc, yc, zc_fl, dx, dy, dz_fl, u_inf: float, 
                     xi, yj, zk, dxi, dyj, dzk,
                     tx_m, tx_p, ty_m, ty_p, tz_m, tz_p,
                     inv_2dx, inv_dxm_grad, inv_2dy, inv_2dz,
-                    c0, c1, c2, c3, fs_m, inlet, sp_mu, sp_sig, cw, rb,
+                    c0, c1, c2, c3, cp1, fs_m, inlet, sp_mu, sp_sig, cw, rb, fs_col,
                 )
     return (nx, ny, nz), rows
 
@@ -215,7 +281,7 @@ def solve_wave_ib_exact_py(dims, rows, flow, brick, cg, piv, rot_t, demi):
             for iz in range(nz):
                 r = rows[ix, iy, iz]
                 row = idx(ix, iy, iz)
-                if r[21] > 0.5:
+                if r[22] > 0.5:
                     A[row, row] = 1.0
                     b[row] = 0.0
                     continue
@@ -227,7 +293,7 @@ def solve_wave_ib_exact_py(dims, rows, flow, brick, cg, piv, rot_t, demi):
                 czm = chi[ix, iy, iz - 1] if iz > 0 else 0.0
                 czp = chi[ix, iy, iz + 1] if iz < nz - 1 else 0.0
 
-                fs_m = r[20]
+                fs_m = r[21]
                 o0 = 1.0 - ci
                 a_open = a_min + (1.0 - a_min) * o0
                 gxm = r[6] * (ci if fs_m > 0.5 else face_ap(ci, cxm))
@@ -237,18 +303,18 @@ def solve_wave_ib_exact_py(dims, rows, flow, brick, cg, piv, rot_t, demi):
                 gzm = r[10] * (a_open if fs_m > 0.5 else face_ap(ci, czm))
                 gzp = r[11] * face_ap(ci, czp)
 
-                d0, d1, d2, d3 = o0 * r[16], o0 * r[17], o0 * r[18], o0 * r[19]
+                d0, d1, d2, d3, dp1 = o0 * r[16], o0 * r[17], o0 * r[18], o0 * r[19], o0 * r[20]
 
                 fs_scale = fs_m * (r[3] * r[4]) * inv_k0
-                sp_mu = fs_m * o0 * r[22]
-                sp_sig = fs_m * o0 * r[23]
+                sp_mu = fs_m * o0 * r[23]
+                sp_sig = fs_m * o0 * r[24]
                 dreg = flow["diagReg"] * ci * (r[4] * r[5] / r[3] + r[3] * r[5] / r[4] + r[3] * r[4] / r[5])
 
                 A[row, row] += gxm + gxp + gym + gyp + gzm + gzp + fs_scale * d0 + sp_mu + sp_sig + dreg
                 if ix > 0:
                     A[row, idx(ix - 1, iy, iz)] += -gxm + fs_scale * d1 - sp_mu
                 if ix < nx - 1:
-                    A[row, idx(ix + 1, iy, iz)] += -gxp
+                    A[row, idx(ix + 1, iy, iz)] += -gxp + fs_scale * dp1
                 if iy > 0:
                     A[row, idx(ix, iy - 1, iz)] += -gym
                 if iy < ny - 1:
@@ -268,7 +334,7 @@ def solve_wave_ib_exact_py(dims, rows, flow, brick, cg, piv, rot_t, demi):
     phi_flat = np.linalg.solve(A, b)
     phi = phi_flat.reshape(dims)
 
-    rw = fz = my = 0.0
+    rw = rp = fz = my = 0.0
     for ix in range(nx):
         for iy in range(ny):
             for iz in range(nz):
@@ -285,7 +351,7 @@ def solve_wave_ib_exact_py(dims, rows, flow, brick, cg, piv, rot_t, demi):
                 czm = chi[ix, iy, iz - 1] if iz > 0 else 0.0
                 czp = chi[ix, iy, iz + 1] if iz < nz - 1 else 0.0
 
-                fs_m = r[20]
+                fs_m = r[21]
                 phi_x = (pxp - pxm) * r[12] + (pi - pxm) * r[13]
                 phi_y = (pyp - pym) * r[14]
                 phi_z = (pzp - pzm) * r[15] + fs_m * (pi - pzm) * (r[10] / (r[3] * r[4]))
@@ -293,19 +359,21 @@ def solve_wave_ib_exact_py(dims, rows, flow, brick, cg, piv, rot_t, demi):
                 dchi_dz = (czp - czm) * r[15]
 
                 a_open = a_min + (1.0 - a_min) * (1.0 - chi[ix, iy, iz])
-                cw = r[24]
+                cw = r[25]
                 ke = 0.5 * flow["rho"] * (phi_y ** 2 + phi_z ** 2 - phi_x ** 2) * r[4] * r[5] * a_open * (1.0 - fs_m)
                 eta = -(flow["uInf"] / flow["g"]) * phi_x
                 pe = 0.5 * flow["rho"] * flow["g"] * (eta ** 2) * r[4] * fs_m * a_open
                 rw += flow["symFactor"] * cw * (ke + pe)
 
                 dV = r[3] * r[4] * r[5] * (1.0 - fs_m)
-                p_dyn = -flow["rho"] * flow["uInf"] * phi_x - 0.5 * flow["rho"] * (phi_x ** 2 + phi_y ** 2 + phi_z ** 2)
+                p_lin = -flow["rho"] * flow["uInf"] * phi_x
+                p_dyn = p_lin - 0.5 * flow["rho"] * (phi_x ** 2 + phi_y ** 2 + phi_z ** 2)
+                rp += flow["symFactor"] * p_lin * dV * dchi_dx
                 sc = flow["symFactor"] * p_dyn * dV
                 fz += sc * dchi_dz
                 my += sc * ((r[2] - cg[2]) * dchi_dx - (r[0] - cg[0]) * dchi_dz)
 
-    return phi_flat, (rw, fz, my), (n_fine, n_coarse, n_smooth)
+    return phi_flat, (rw, rp, fz, my), (n_fine, n_coarse, n_smooth)
 
 
 def make_compact_brick():
@@ -345,7 +413,7 @@ def build_problems():
     rot_ta = quat_to_rot_transpose(q_a)
     demi_a = 0.0
     phi_a, forces_a, cov_a = solve_wave_ib_exact_py(dims_a, rows_a, flow_a, brick, cg_a, piv_a, rot_ta, demi_a)
-    print(f"Test A (mono {dims_a}): R_W={forces_a[0]:.6f} Fz={forces_a[1]:.6f} My={forces_a[2]:.6f} cov(fine,coarse,smooth)={cov_a}")
+    print(f"Test A (mono {dims_a}): R_W={forces_a[0]:.6f} R_p={forces_a[1]:.6f} Fz={forces_a[2]:.6f} My={forces_a[3]:.6f} cov(fine,coarse,smooth)={cov_a}")
 
     # --- Problem 2 Test B: Catamaran stretched 6x4x4 grid ---
     cg_b = (-0.03, 0.02, -0.01)
@@ -354,12 +422,15 @@ def build_problems():
     rot_tb = quat_to_rot_transpose(q_b)
     demi_b = 0.34
     phi_b, forces_b, cov_b = solve_wave_ib_exact_py(dims_a, rows_a, flow_a, brick, cg_b, piv_b, rot_tb, demi_b)
-    print(f"Test B (cat  {dims_a}): R_W={forces_b[0]:.6f} Fz={forces_b[1]:.6f} My={forces_b[2]:.6f} cov(fine,coarse,smooth)={cov_b}")
+    print(f"Test B (cat  {dims_a}): R_W={forces_b[0]:.6f} R_p={forces_b[1]:.6f} Fz={forces_b[2]:.6f} My={forces_b[3]:.6f} cov(fine,coarse,smooth)={cov_b}")
 
     def pack_base_in(dims, rows, flow, cg, piv, q, demi):
+        nx, ny, nz = dims
+        fs_map = [jint(f * nz + (nz - 1)) for f in range(nx * ny)]
         return [
-            [encode_wave_cell_metric(r) for r in rows.reshape(-1, 26)],
-            rtuple(jint(dims[0]), jint(dims[1]), jint(dims[2])),
+            [encode_wave_cell_metric(r) for r in rows.reshape(-1, 28)],
+            fs_map,
+            rtuple(jint(nx), jint(ny), jint(nz)),
             encode_wave_flow_cfg(flow),
             float(flow["bicgTol"]),
             [float(x) for x in brick["pool_f64"]],
@@ -378,7 +449,7 @@ def build_problems():
     zc_g = np.array([-0.46, -0.22, -0.06])
     dz_g = np.array([0.28, 0.20, 0.12])
     # Wide epsScale and well-conditioned aMin/diagReg so smoothstep chi stays strictly away from
-    # clamp corners and BiCGSTAB reaches <1e-14 VM-vs-C parity across all 1974 VJP coordinates.
+    # clamp corners and BiCGSTAB reaches <1e-14 VM-vs-C parity across all VJP coordinates.
     flow_g = dict(uInf=1.55, g=9.80665, rho=1025.0, symFactor=2.0, epsScale=8.5, aMin=0.02, diagReg=0.01, bicgTol=1e-14, bicgMaxIt=200)
     dims_g, rows_g = build_compact_stretched_metrics(xc_g, yc_g, zc_g, dx_g, dy_g, dz_g, flow_g["uInf"], flow_g["g"], cut_ix=3)
     cg_g = (0.03, -0.02, 0.01)
@@ -388,9 +459,21 @@ def build_problems():
     demi_g = 0.32
     _, forces_g, cov_g = solve_wave_ib_exact_py(dims_g, rows_g, flow_g, brick, cg_g, piv_g, rot_tg, demi_g)
     assert cov_g[0] >= 4 and cov_g[1] >= 4 and cov_g[2] >= 20, f"grad grid coverage too low: {cov_g}"
-    w_fz, w_my = 0.15, 0.25
-    obj_g = forces_g[0] + w_fz * forces_g[1] + w_my * forces_g[2]
-    print(f"Grad test ({dims_g}): obj={obj_g:.9f} (R_W={forces_g[0]:.6f}, Fz={forces_g[1]:.6f}, My={forces_g[2]:.6f}) cov={cov_g}")
+    w_rp, w_fz, w_my = 0.35, 0.15, 0.25
+    obj_g = forces_g[0] + w_rp * forces_g[1] + w_fz * forces_g[2] + w_my * forces_g[3]
+    print(f"Grad test ({dims_g}): obj={obj_g:.9f} (R_W={forces_g[0]:.6f}, R_p={forces_g[1]:.6f}, Fz={forces_g[2]:.6f}, My={forces_g[3]:.6f}) cov={cov_g}")
+
+    # --- Problem 4: @grad wave_ib_equilibrium_f64 (coupled 2-DOF sinkage-trim via Solver.converge + IFT @grad) ---
+    # Compact 4x3x4 = 48-cell grid so exhaustive G4 central-FD across all active coords runs fast.
+    xc_e = np.array([-0.82, -0.22, 0.42, 1.18])
+    dx_e = np.array([0.60, 0.56, 0.64, 0.80])
+    dims_e, rows_e = build_compact_stretched_metrics(xc_e, yc_g, zc_g, dx_e, dy_g, dz_g, flow_g["uInf"], flow_g["g"], cut_ix=2)
+    eq_cfg_g = dict(kHeave=12000.0, kPitch=9000.0, kCross=800.0, sink0=0.0, trim0=0.0, eqMaxIt=40)
+    eq_tol_g = 1e-11
+    sink_eq, trim_eq, eq_iters = solve_wave_ib_equilibrium_py(
+        dims_e, rows_e, flow_g, brick, cg_g, piv_g, q_g, demi_g, eq_cfg_g, eq_tol_g
+    )
+    print(f"Eq test   ({dims_e}): iters={eq_iters} sink={sink_eq:+.8f} m trim={trim_eq:+.8f} rad")
 
     return [
         {
@@ -418,12 +501,22 @@ def build_problems():
         {
             "id": "wave_ib_objective_f64",
             "tol": 1e-10,
-            # Exclude only non-differentiable Krylov convergence tolerance `bicgTol` (slot 3) from FD perturbation
-            # (perturbing 1e-14 by -1e-6 hits FAULT_DOMAIN); all 12-param float coordinates remain active.
-            "grad_active": [True, True, True, False, True, True, True, True, True, True, True, True],
+            # Exclude only non-differentiable Krylov convergence tolerance `bicgTol` (slot 4) from FD perturbation
+            # (perturbing 1e-14 by -1e-6 hits FAULT_DOMAIN); all other float coordinates remain active.
+            "grad_active": [True, True, True, True, False, True, True, True, True, True, True, True, True, True],
             "tests": [{
-                "in": pack_base_in(dims_g, rows_g, flow_g, cg_g, piv_g, q_g, demi_g) + [w_fz, w_my],
+                "in": pack_base_in(dims_g, rows_g, flow_g, cg_g, piv_g, q_g, demi_g) + [w_rp, w_fz, w_my],
                 "out": float(obj_g),
+            }],
+        },
+        {
+            "id": "wave_ib_equilibrium_f64",
+            "tol": 1e-9,
+            # Exclude non-differentiable solver tolerances `bicgTol` (slot 4) and `eqTol` (slot 12) from FD perturbation.
+            "grad_active": [True, True, True, True, False, True, True, True, True, True, True, True, False],
+            "tests": [{
+                "in": pack_base_in(dims_e, rows_e, flow_g, cg_g, piv_g, q_g, demi_g) + [encode_wave_eq_cfg(eq_cfg_g), eq_tol_g],
+                "out": pair(float(sink_eq), float(trim_eq)),
             }],
         },
     ]
