@@ -1,6 +1,6 @@
 // 3D Stretched-Grid Cut-Cell Immersed-Boundary Potential-Flow Wave Solver (.lam helpers).
-// Implements cut-cell face apertures, 4-point upwind Dawson free-surface BC, Rayleigh sponge,
-// transverse wave-cut / Trefftz-plane momentum-flux wave resistance R_W, and hull cut-cell F_z, M_y.
+// Implements cut-cell face apertures, 4-pt / 5-pt upwind-blended Dawson free-surface BC, Rayleigh sponge,
+// transverse wave-cut / Trefftz-plane wave resistance R_W, and direct cut-cell hull loads (R_p, F_z, M_y).
 package hydro.wave_ib
 
 import stdlib.core.*
@@ -25,29 +25,7 @@ def waveIbOpenFraction(chi, aMin) = {
   aMin + (1.0 - aMin) * (1.0 - chi)
 }
 
-// 1-point interior flux + 4-point upwind Dawson free-surface + sponge operator row `(A * phi)_i`.
-def waveIbApplyRow(
-  phiC,
-  phiXm, phiXp, phiYm, phiYp, phiZm, phiZp,
-  phiXm2, phiXm3,
-  gx, gy, gz,
-  fsScale,
-  dawson01, dawson23,
-  spMu, spSig,
-  diagReg,
-  inletMask,
-) = {
-  val lap =
-    gx.re * (phiC - phiXm) + gx.im * (phiC - phiXp)
-    + gy.re * (phiC - phiYm) + gy.im * (phiC - phiYp)
-    + gz.re * (phiC - phiZm) + gz.im * (phiC - phiZp)
-  val d2PhiDx2 = dawson01.re * phiC + dawson01.im * phiXm + dawson23.re * phiXm2 + dawson23.im * phiXm3
-  val fsTerm = fsScale * d2PhiDx2 + spMu * (phiC - phiXm) + spSig * phiC
-  val fluidRow = lap + fsTerm + diagReg * phiC
-  select(inletMask > 0.5, phiC, fluidRow)
-}
-
-// Diagonal entry of `A` for Jacobi / Red-Black Gauss-Seidel preconditioning.
+// Diagonal entry of unscaled `A` for left diagonal row-scaling (`D^-1 A`) and Red-Black Gauss-Seidel.
 def waveIbDiagEntry(gx, gy, gz, fsScale, dawson0, spMu, spSig, diagReg, inletMask) = {
   val dFluid = gx.re + gx.im + gy.re + gy.im + gz.re + gz.im + fsScale * dawson0 + spMu + spSig + diagReg
   select(inletMask > 0.5, 1.0, dFluid)
@@ -63,13 +41,14 @@ def waveIbMat3Mul(a, b) = {
   )
 }
 
-// Companion transition matrix M_i for 1D 4-point lower-triangular Dawson recurrence on z = 0:
-//   u_i = a1*u_{i-1} + a2*u_{i-2} + a3*u_{i-3} + f_i  (zeroed on interior / inlet cells).
-def waveIbDawsonTransMat(fsMask, inletMask, fsScale, dawson01, dawson23, gxRe, spMu, invD) = {
-  val active = fsMask > 0.5 && inletMask < 0.5
-  val a1 = select(active, -(fsScale * dawson01.im - gxRe - spMu) * invD, 0.0)
-  val a2 = select(active, -(fsScale * dawson23.re) * invD, 0.0)
-  val a3 = select(active, -(fsScale * dawson23.im) * invD, 0.0)
+// Companion transition matrix M_i for 2D free-surface 1D lower-triangular Dawson recurrence on z = 0
+// (already row-scaled by D^-1 so diagonal == 1.0):
+//   u_i = a1*u_{i-1} + a2*u_{i-2} + a3*u_{i-3} + f_i
+def waveIbDawsonTransMatScaled(fsActive, w1Re, w23) = {
+  val active = fsActive > 0.5
+  val a1 = select(active, -w1Re, 0.0)
+  val a2 = select(active, -w23.re, 0.0)
+  val a3 = select(active, -w23.im, 0.0)
   val one = select(active, 1.0, 0.0)
   Mat3(
     Vec3(a1, a2, a3),
@@ -92,17 +71,40 @@ def waveIbCutRwCell(phiX, phiY, phiZ, dxyz, fsMask, cutWeight, aOpen, rho, g, uI
   symFactor * cutWeight * (keTerm + peTerm)
 }
 
-// Cut-cell dynamic pressure vertical force (Fz, +up) and pitching moment (My about cg, +bow-up) on the hull:
+// Cut-cell dynamic pressure loads on the hull: (R_p drag +x, F_z heave +up, M_y pitch +bow-up about cg).
 // Since chi = 1 inside the solid, grad(chi) = -n_out * delta_S, so:
 //   F_hull = -∮ p_dyn n_out dS = +∫ p_dyn grad(chi) dV
-//   p_dyn  = -rho * U * phi_x - 0.5 * rho * (phi_x^2 + phi_y^2 + phi_z^2)
+//   p_lin  = -rho * U * phi_x  (used for near-field linear wave drag R_p, matching thin-ship / Bernoulli pressure)
+//   p_dyn  = p_lin - 0.5 * rho * (phi_x^2 + phi_y^2 + phi_z^2)  (full Bernoulli pressure for F_z, M_y)
+//   dRp    = +symFactor * p_lin * (dChi/dx) * dV
 //   dFz    = +symFactor * p_dyn * (dChi/dz) * dV
 //   dMy    = +symFactor * p_dyn * ((z - cg.z) * (dChi/dx) - (x - cg.x) * (dChi/dz)) * dV
-def waveIbHullForceCell(pos, cg, dxyz, fsMask, phiX, phiY, phiZ, dChiDx, dChiDz, rho, uInf, symFactor) = {
+def waveIbHullLoadsCell(pos, cg, dxyz, fsMask, phiX, phiY, phiZ, dChiDx, dChiDz, rho, uInf, symFactor) = {
   val dV = dxyz.x * dxyz.y * dxyz.z * (1.0 - fsMask)
-  val pDyn = -rho * uInf * phiX - 0.5 * rho * (phiX.sq + phiY.sq + phiZ.sq)
-  val scale = symFactor * pDyn * dV
-  val fz = scale * dChiDz
-  val my = scale * ((pos.z - cg.z) * dChiDx - (pos.x - cg.x) * dChiDz)
-  Complex(fz, my)
+  val pLin = -rho * uInf * phiX
+  val pDyn = pLin - 0.5 * rho * (phiX.sq + phiY.sq + phiZ.sq)
+  val sLin = symFactor * pLin * dV
+  val sDyn = symFactor * pDyn * dV
+  val rp = sLin * dChiDx
+  val fz = sDyn * dChiDz
+  val my = sDyn * ((pos.z - cg.z) * dChiDx - (pos.x - cg.x) * dChiDz)
+  Vec3(rp, fz, my)
 }
+
+// Left-multiplies body-to-world quaternion `q0` by a bow-up pitch rotation `trim` (rad) about +y:
+//   q_pitch(trim) = (cos(trim/2), 0, sin(trim/2), 0)
+// With flow in +x (bow at x < 0, stern at x > 0), +trim lifts the bow (+z) and dips the stern (-z).
+def waveIbPitchQuat(q0, trim) = {
+  val half = 0.5 * trim
+  val c = half.cos
+  val s = half.sin
+  val w0 = q0.wx.re
+  val x0 = q0.wx.im
+  val y0 = q0.yz.re
+  val z0 = q0.yz.im
+  Quat2x2(
+    Complex(c * w0 - s * y0, c * x0 + s * z0),
+    Complex(c * y0 + s * w0, c * z0 - s * x0),
+  )
+}
+
