@@ -1,17 +1,18 @@
-# 3D GPU Lattice–Boltzmann D3Q19 + Spalart–Allmaras Unsteady RANS (`lam_urans/`)
+# 3D GPU Lattice–Boltzmann D3Q19 + Spalart–Allmaras-Style Unsteady RANS (`lam_urans/`)
 
-## 1. Architecture & Static/Dynamic Cost Factoring
+> **Provenance & freshness note:** `urans_sim_results.json` (Sections 2–3) was recorded on **`2026-12-12` under the archived Laminate v1 compiler/sources**, prior to the Laminate v2 rewrite (`2026-12-16`). Under the current Laminate v2 compiler, `96×48×48` Apple M1 Metal step time measures **`0.85 ms/step`** (`260.2 MLUPS`, `50.0 GB/s` = `73.2%` M1 DRAM; see `lam_les/RESULTS.md` §3A).
 
-`lam_urans/urans.lam` implements a complete **3D Regularized D3Q19 Lattice–Boltzmann + Spalart–Allmaras One-Equation Eddy-Viscosity Unsteady RANS** solver in pure concatenative Laminate, compiled directly to zero-allocation C99 (`-O3`) and Apple M1 Metal compute shaders (`generated_u4_urans.metal`) with GPU-resident ping-pong time-stepping (`sim_metal`):
+## 1. Current Laminate v2 Architecture & Cost Ledger (`lam_urans/urans.{lam,lay}`)
 
-- **Source Size**: **`63` non-blank SLOC (`66` total lines, `1,448` syntactic tokens / `1,430` AST lexemes; longest line `1,030` chars)** — `1,078` dictionary lexemes across `58` words (`21 [plumb]`, `37 [comp]`, `L_static = 554.80`) + `352` entrypoint lexemes across 5 progressive milestones (`@u1`..`@u5`), passing `./lam check -all -backend both`.
-- **Primitive Expansion**: Expands **7.30×** overall (`1,430 -> 10,443` primitive lexemes), and **20.86×** on the fused 3D GPU URANS time-stepper `@u4_d3q19_sa_urans_step` (`271 -> 5,653` primitive lexemes, `792` lines of generated Metal Shading Language with **zero** local array spills).
-- **Zero-Copy 3D Stencil Views (`shift3d`)**: Opposite D3Q19 velocity pairs `(f_plus, f_minus)` and 3D 6-neighbor Spalart–Allmaras PDE stencils share the exact same `((x+, x-), ((y+, y-), (z+, z-)))` unboxed register-tuple algebra (`tuple3_map`, `tuple3_zip`, `split_mass_mom3`, `seq_dip2`), while `readFromImmutableBuf` loads only the single requested scalar population per shifted neighbor (`19` D3Q19 streaming loads + `6` SA neighbor loads per cell).
-- **High-$Re$ Stability ($Re = 10^6$)**: Combines **Latt & Chopard 2nd-order Hermite Regularized LBM** (filtering spurious ghost modes via $\boldsymbol{\Pi}^{\text{neq}}$ while computing exact local strain-rate magnitude $|S|$ without finite differences) with **3D upwind Spalart–Allmaras eddy-viscosity transport** and **Patankar semi-implicit near-wall destruction**.
+`lam_urans/urans.{lam,lay}` implements a **3D Regularized D3Q19 Lattice–Boltzmann + Spalart–Allmaras-style One-Equation Eddy-Viscosity Unsteady RANS** solver in Laminate v2, compiled to zero-allocation C99 (`-O3`) and Apple Silicon Metal compute shaders with GPU-resident ping-pong time-stepping:
+
+- **Current Laminate v2 Source Size**: `urans.lam` (`38` SLOC) + `urans.lay` (`79` SLOC) = **`117` non-blank, non-comment SLOC** (`135` total lines, importing `stdlib.{core,vec,lbm,turbulence,stencil3d}`; `5` checked entrypoints `u1`..`u5` passing `lam check -all -backend both`; `lam stats`: `L_static = 846.9`, `W_dyn_total = 1,140.9`, `u4_d3q19_sa_urans_step`: `1` dispatch, `0` intermediates, `W_dyn = 519.5`; archived v1 source was `63` SLOC).
+- **Zero-Copy 3D Stencil Views (`shift3d`)**: Opposite D3Q19 velocity pairs and 3D 6-neighbor eddy-viscosity stencils stream via `stdlib.lbm` and `stdlib.stencil3d` views (`19` D3Q19 streaming loads + `6` SA neighbor loads per cell).
+- **High-$Re$ Stability ($Re = 10^6$) & Model Simplifications**: Combines **Latt & Chopard 2nd-order Hermite Regularized LBM** (filtering spurious ghost modes via $\boldsymbol{\Pi}^{\text{neq}}$ while computing local strain-rate magnitude $|S|$ without finite differences) with **3D upwind eddy-viscosity transport** and **Patankar semi-implicit near-wall destruction**. *(Model note: `urans.lam` is a simplified SA-style closure—it drives production with strain magnitude $|S|$ rather than vorticity, uses the algebraic surrogate $f_w = 2r/\sqrt{3 + r^2}$ instead of the standard SA $g/f_w$ formula, and caps $\tilde{\nu}$ at `0.05` lattice units.)*
 
 ---
 
-## 2. Apple M1 Throughput & Memory Bandwidth (`96 × 48 × 48 = 221,184` Cells)
+## 2. Archived v1 Apple M1 Throughput & Memory Bandwidth (`96 × 48 × 48 = 221,184` Cells)
 
 Simulation setup: **3D pitched cambered NACA-4415 hydrofoil ($\alpha = 14^\circ$, finite span with twin wingtips) + vertical surface-piercing NACA-0012 T-junction strut** at **$Re = 1.0 \times 10^6$** ($U_\infty = 0.085$, $C = 22.0$, $\nu_0 = 1.87 \times 10^{-6}$, `4,423,680` D3Q19+SA degrees of freedom updated per step, `17.7 MB` per buffer).
 

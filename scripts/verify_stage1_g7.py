@@ -45,6 +45,7 @@ import array
 import math
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -78,6 +79,59 @@ from gen_froude_stage1_problems import (
 from gen_lam_ad import DEPTH_CUTOFF, GL9, PI, mode_ctx_py, panel_mode_py, panel_prep_py, segment_phase_py
 
 
+def _check(cond: bool, msg: str) -> None:
+    if not cond:
+        raise AssertionError(msg)
+
+
+def _collect_watch_paths(seed_paths: list[str], lam_bin: str) -> list[str]:
+    """Transitively collect `.lay`/`.lam` dependencies (including stdlib) plus compiler/driver mtimes."""
+    seen: set[str] = set()
+    queue: list[str] = []
+
+    def add_path(p: str) -> None:
+        ap = os.path.abspath(p)
+        if os.path.isfile(ap) and ap not in seen:
+            seen.add(ap)
+            queue.append(ap)
+
+    for p in seed_paths:
+        add_path(p)
+        base, ext = os.path.splitext(p)
+        if ext == ".lay":
+            add_path(base + ".lam")
+        elif ext == ".lam":
+            add_path(base + ".lay")
+
+    # Always watch core stdlib files, lam_sim.py, and the compiler binary itself
+    for rel in (
+        "stdlib/core.lam",
+        "stdlib/vec.lam",
+        "stdlib/panels.lam",
+        "stdlib/panels.lay",
+        "stdlib/waves.lam",
+        "scripts/lam_sim.py",
+    ):
+        add_path(os.path.join(ROOT, rel))
+    if os.path.isfile(lam_bin):
+        seen.add(os.path.abspath(lam_bin))
+
+    import_re = re.compile(r"^\s*import\s+([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)\.", re.M)
+    while queue:
+        cur = queue.pop()
+        if not cur.endswith((".lam", ".lay")):
+            continue
+        try:
+            text = open(cur, "r", encoding="utf-8").read()
+        except OSError:
+            continue
+        for pkg_dir, mod_name in import_re.findall(text):
+            for ext in (".lam", ".lay"):
+                add_path(os.path.join(ROOT, pkg_dir, mod_name + ext))
+
+    return sorted(seen)
+
+
 def _sources_mtime(paths: list[str]) -> float:
     return max(os.path.getmtime(p) for p in paths if os.path.exists(p))
 
@@ -95,7 +149,8 @@ def ensure_compiled(
     need_files = [os.path.join(out_dir, "bench_c")]
     if build_metal:
         need_files.append(os.path.join(out_dir, "bench_metal"))
-    src_mt = _sources_mtime(watch_paths)
+    full_watch = _collect_watch_paths([corpus_lay, *watch_paths], lam_bin)
+    src_mt = _sources_mtime(full_watch)
     if (not rebuild) and all(os.path.isfile(f) and os.path.getmtime(f) >= src_mt for f in need_files):
         return out_dir
     lam_sim.compile_kernel(
@@ -118,10 +173,16 @@ def run_bin(exe: str, vals: list[float], out_count: int, dim_args: list[str], tm
         array.array("d", vals).tofile(f)
     cmd = [exe, in_path, out_path, "1", *dim_args]
     res = subprocess.run(cmd, capture_output=True)
+    so = res.stdout.decode("utf-8", errors="replace")
+    se = res.stderr.decode("utf-8", errors="replace")
     if res.returncode != 0:
-        so = res.stdout.decode("utf-8", errors="replace")
-        se = res.stderr.decode("utf-8", errors="replace")
         raise RuntimeError(f"Runner failed ({exe}, rc={res.returncode}):\n{so}\n{se}")
+    m = re.search(r"fault=0x([0-9a-fA-F]+)", so)
+    if m is None:
+        raise RuntimeError(f"Missing fault=0x... line in runner output ({exe}, tag={tag}):\n{so}\n{se}")
+    flt = int(m.group(1), 16)
+    if flt != 0:
+        raise RuntimeError(f"Non-zero fault=0x{flt:x} in runner ({exe}, tag={tag}):\n{so}\n{se}")
     out = array.array("d")
     with open(out_path, "rb") as f:
         out.frombytes(f.read())
@@ -519,12 +580,12 @@ def verify_froude_stage1(lam_bin: str, backends: list[str], build_root: str, com
                     primal_sup[(r_i * N_b + c_i) * 2 + 1] += out_pn_sup[k * 2 + 1]
                 sup_abs, _ = max_scaled_err(primal_tot, primal_sup)
                 worst_superset_diff = max(worst_superset_diff, sup_abs)
-                assert sup_abs == 0.0, f"Conservative superset near-pair list not bit-identical on {bk}: diff={sup_abs}"
+                _check(sup_abs == 0.0, f"Conservative superset near-pair list not bit-identical on {bk}: diff={sup_abs}")
 
                 primal_ref = [v for dp in body_fd_ref[fi] for v in (dp[0][0], dp[1][0])]
                 _, p_rel = max_scaled_err(primal_tot, primal_ref)
                 worst_p_rel = max(worst_p_rel, p_rel)
-                assert p_rel <= tol_primal, f"Body primal Far+Near error {p_rel:.2e} > {tol_primal:.2e} ({bk}, flags={fl})"
+                _check(p_rel <= tol_primal, f"Body primal Far+Near error {p_rel:.2e} > {tol_primal:.2e} ({bk}, flags={fl})")
 
                 in_df = [x for r in body_rows for x in pack_body_row_d2(r)] + [x for p in body_panels for x in pack_body_pan_d2(p)] + pack_flags(fl)
                 out_df = run_bin(os.path.join(dirs["bodyDual3Far4Img"], exe_name), in_df, M_b * N_b * 6, [f"M={M_b}", f"N={N_b}"], io_dir, f"df_{bk}_{fi}")
@@ -541,7 +602,7 @@ def verify_froude_stage1(lam_bin: str, backends: list[str], build_root: str, com
                 fd_flat = [v for dp in body_fd_ref[fi] for v in (*dp[0], *dp[1])]
                 _, fd_rel = max_scaled_err(d2_tot, fd_flat)
                 worst_fd_rel = max(worst_fd_rel, fd_rel)
-                assert fd_rel <= tol_fd, f"Body Dual2 vs central FD error {fd_rel:.2e} > {tol_fd:.2e} ({bk}, flags={fl})"
+                _check(fd_rel <= tol_fd, f"Body Dual2 vs central FD error {fd_rel:.2e} > {tol_fd:.2e} ({bk}, flags={fl})")
 
                 for r_i, c_i, g_ref in body_grad_ref[fi]:
                     base = (r_i * N_b + c_i) * 6
@@ -549,7 +610,7 @@ def verify_froude_stage1(lam_bin: str, backends: list[str], build_root: str, com
                     exp = [*g_ref[0], *g_ref[1]]
                     _, g_rel = max_scaled_err(got, exp)
                     worst_grad_rel = max(worst_grad_rel, g_rel)
-                    assert g_rel <= tol_grad, f"Body Dual2 vs @grad f8 error {g_rel:.2e} > {tol_grad:.2e} ({bk}, ({r_i},{c_i}))"
+                    _check(g_rel <= tol_grad, f"Body Dual2 vs @grad f8 error {g_rel:.2e} > {tol_grad:.2e} ({bk}, ({r_i},{c_i}))")
 
             print(
                 f"  [PASS] Body 48x6x4 [{bk:5s}]: primal_err={worst_p_rel:.2e} | "
@@ -594,21 +655,21 @@ def verify_froude_stage1(lam_bin: str, backends: list[str], build_root: str, com
                 wp_ref = [x[0] for x in wake_fd_ref[fi]]
                 _, p_rel = max_scaled_err(list(out_wp), wp_ref)
                 worst_p_rel = max(worst_p_rel, p_rel)
-                assert p_rel <= tol_primal, f"Wake primal error {p_rel:.2e} > {tol_primal:.2e} ({bk}, flags={fl})"
+                _check(p_rel <= tol_primal, f"Wake primal error {p_rel:.2e} > {tol_primal:.2e} ({bk}, flags={fl})")
 
                 in_wd = [x for r in wake_rows for x in pack_wake_row_d2(r)] + [x for w in wake_cols for x in pack_wake_col_d2(w)] + pack_flags(fl)
                 out_wd = run_bin(os.path.join(dirs["wakeDual3_4Img"], exe_name), in_wd, M_w * W_w * 3, [f"M={M_w}", f"W={W_w}"], io_dir, f"wd_{bk}_{fi}")
                 wd_ref = [v for t in wake_fd_ref[fi] for v in t]
                 _, fd_rel = max_scaled_err(list(out_wd), wd_ref)
                 worst_fd_rel = max(worst_fd_rel, fd_rel)
-                assert fd_rel <= tol_fd, f"Wake Dual2 vs central FD error {fd_rel:.2e} > {tol_fd:.2e} ({bk}, flags={fl})"
+                _check(fd_rel <= tol_fd, f"Wake Dual2 vs central FD error {fd_rel:.2e} > {tol_fd:.2e} ({bk}, flags={fl})")
 
                 for r_i, c_i, g_ref in wake_grad_ref[fi]:
                     base = (r_i * W_w + c_i) * 3
                     got = list(out_wd[base : base + 3])
                     _, g_rel = max_scaled_err(got, list(g_ref))
                     worst_grad_rel = max(worst_grad_rel, g_rel)
-                    assert g_rel <= tol_grad, f"Wake Dual2 vs @grad f9 error {g_rel:.2e} > {tol_grad:.2e} ({bk}, ({r_i},{c_i}))"
+                    _check(g_rel <= tol_grad, f"Wake Dual2 vs @grad f9 error {g_rel:.2e} > {tol_grad:.2e} ({bk}, ({r_i},{c_i}))")
 
             print(
                 f"  [PASS] Wake 24x6x4 [{bk:5s}]: primal_err={worst_p_rel:.2e} | "
@@ -766,46 +827,92 @@ def verify_kochin_f32_scale(lam_bin: str, backends: list[str], build_root: str, 
     vjp_out_len = P * 12 + P * 5 + 28 + W * 8 + 5 + M * 2
 
     with tempfile.TemporaryDirectory(prefix="kochin_scale_io_") as io_dir:
+        o0 = 0
+        o1 = P * 12
+        o2 = o1 + P * 5
+        o3 = o2 + 28
+        o4 = o3 + W * 8
+        o5 = o4 + 5
+        p_c_exe = os.path.join(p_dir, "bench_c")
+        v_c_exe = os.path.join(v_dir, "bench_c")
+
+        def check_c_vjp_directional_fd(ci: int, in_p: list[float], g_c: array.array) -> tuple[float, float, float, float]:
+            """Verify all 4 differentiable VJP blocks against independent central directional FD."""
+            _check(all(math.isfinite(x) for x in g_c), f"Non-finite entry in C99 VJP (case {ci})")
+            # Note: in_p has ySym bool at index o4 + 5, whereas g_c omits the non-differentiable bool (5 floats at [o4:o5]).
+            blocks = [
+                ("quads", o0, o1, o0, o1, 1e-6),
+                ("coeffs", o1, o2, o1, o2, 1e-6),
+                ("wakes", o3, o4, o3, o4, 1e-6),
+                ("waveParams", o4, o5, o4, o5, 1e-6),
+            ]
+            errs: list[float] = []
+            for bi, (bname, in_lo, in_hi, g_lo, g_hi, h_fd) in enumerate(blocks):
+                n = in_hi - in_lo
+                rng = random.Random(1000 + ci * 17 + bi)
+                d = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+                # Keep wake z perturbation small enough not to cross depth cutoff, and scale by input magnitude
+                if bname == "coeffs":
+                    # Do not perturb discrete trMask (every 5th element, index 4 mod 5)
+                    for k in range(4, n, 5):
+                        d[k] = 0.0
+                d_norm = math.sqrt(sum(v * v for v in d))
+                d = [v / max(d_norm, 1e-30) for v in d]
+                ad_dot = sum(g_c[g_lo + k] * d[k] for k in range(n))
+                in_plus = list(in_p)
+                in_minus = list(in_p)
+                for k in range(n):
+                    in_plus[in_lo + k] += h_fd * d[k]
+                    in_minus[in_lo + k] -= h_fd * d[k]
+                rw_p = run_bin(p_c_exe, in_plus, 1, [], io_dir, f"kfd_p_{ci}_{bi}")[0]
+                rw_m = run_bin(p_c_exe, in_minus, 1, [], io_dir, f"kfd_m_{ci}_{bi}")[0]
+                fd_dot = (rw_p - rw_m) / (2.0 * h_fd)
+                rel = abs(ad_dot - fd_dot) / max(abs(fd_dot), 1e-12)
+                _check(
+                    rel <= 1e-5,
+                    f"C99 VJP directional FD mismatch on case {ci} ({bname}): ad={ad_dot:.6e}, fd={fd_dot:.6e}, rel={rel:.2e} > 1e-5",
+                )
+                errs.append(rel)
+            return errs[0], errs[1], errs[2], errs[3]
+
         for ci, (label, vel, y_sym, x_off, tol_rw, tol_grad) in enumerate(cases):
             quads, coeffs, wakes = build_kochin_806_mesh(P=P, W=W, x_off=x_off)
             in_p = pack_kochin_inputs(quads, coeffs, wakes, vel, 1025.0, 9.80665, 0.72, 0.85, y_sym, sig_w, False)
             in_v = pack_kochin_inputs(quads, coeffs, wakes, vel, 1025.0, 9.80665, 0.72, 0.85, y_sym, sig_w, True)
 
-            rw_c = run_bin(os.path.join(p_dir, "bench_c"), in_p, 1, [], io_dir, f"kp_c_{ci}")[0]
-            g_c = run_bin(os.path.join(v_dir, "bench_c"), in_v, vjp_out_len, [], io_dir, f"kv_c_{ci}")
+            rw_c = run_bin(p_c_exe, in_p, 1, [], io_dir, f"kp_c_{ci}")[0]
+            g_c = run_bin(v_c_exe, in_v, vjp_out_len, [], io_dir, f"kv_c_{ci}")
 
-            if ci == 0:
-                rw_py = eval_kochin_py_f64(quads, coeffs, wakes, vel, 1025.0, 9.80665, 0.72, 0.85, y_sym, sig_w)
-                py_rel = abs(rw_c - rw_py) / max(abs(rw_py), 1e-12)
-                assert py_rel < 1e-12, f"C99 vs Python F64 oracle mismatch: {py_rel:.2e}"
+            # Verify C99 primal against independent Python F64 oracle AND C99 VJP against directional central FD for EVERY case
+            rw_py = eval_kochin_py_f64(quads, coeffs, wakes, vel, 1025.0, 9.80665, 0.72, 0.85, y_sym, sig_w)
+            py_rel = abs(rw_c - rw_py) / max(abs(rw_py), 1e-12)
+            _check(py_rel < 1e-12, f"[{label}] C99 vs Python F64 oracle mismatch: {py_rel:.2e}")
+            fd_q, fd_c, fd_w, fd_wp = check_c_vjp_directional_fd(ci, in_p, g_c)
 
             if want_metal:
                 rw_m = run_bin(os.path.join(p_dir, "bench_metal"), in_p, 1, [], io_dir, f"kp_m_{ci}")[0]
                 g_m = run_bin(os.path.join(v_dir, "bench_metal"), in_v, vjp_out_len, [], io_dir, f"kv_m_{ci}")
                 rw_rel = abs(rw_m - rw_c) / max(abs(rw_c), 1e-12)
-                o0 = 0
-                o1 = P * 12
-                o2 = o1 + P * 5
-                o3 = o2 + 28
-                o4 = o3 + W * 8
-                o5 = o4 + 5
                 ql2, qmax = vec_l2_and_inf(g_m[o0:o1], g_c[o0:o1])
                 cl2, cmax = vec_l2_and_inf(g_m[o1:o2], g_c[o1:o2])
                 wl2, _ = vec_l2_and_inf(g_m[o3:o4], g_c[o3:o4])
                 wpl2, _ = vec_l2_and_inf(g_m[o4:o5], g_c[o4:o5])
 
-                assert rw_rel <= tol_rw, f"[{label}] Rw_rel {rw_rel:.2e} > {tol_rw:.2e}"
-                assert ql2 <= tol_grad, f"[{label}] grad.quads L2 {ql2:.2e} > {tol_grad:.2e}"
-                assert cl2 <= tol_grad, f"[{label}] grad.coeffs L2 {cl2:.2e} > {tol_grad:.2e}"
-                assert wl2 <= max(tol_grad, 1e-4), f"[{label}] grad.wakes L2 {wl2:.2e} > 1e-4"
-                assert wpl2 <= tol_grad, f"[{label}] grad.waveParams L2 {wpl2:.2e} > {tol_grad:.2e}"
+                _check(rw_rel <= tol_rw, f"[{label}] Rw_rel {rw_rel:.2e} > {tol_rw:.2e}")
+                _check(ql2 <= tol_grad, f"[{label}] grad.quads L2 {ql2:.2e} > {tol_grad:.2e}")
+                _check(cl2 <= tol_grad, f"[{label}] grad.coeffs L2 {cl2:.2e} > {tol_grad:.2e}")
+                _check(wl2 <= max(tol_grad, 1e-4), f"[{label}] grad.wakes L2 {wl2:.2e} > 1e-4")
+                _check(wpl2 <= tol_grad, f"[{label}] grad.waveParams L2 {wpl2:.2e} > {tol_grad:.2e}")
 
                 print(
-                    f"  [PASS] {label:25s} | Rw64={rw_c:9.2f} | Rw_rel={rw_rel:.2e} | "
+                    f"  [PASS] {label:25s} | Rw64={rw_c:9.2f} (vs py={py_rel:.1e}) | Rw_rel={rw_rel:.2e} | "
                     f"gQuads={ql2:.2e} (max/inf={qmax:.2e}) | gCoeffs={cl2:.2e} | gWakes={wl2:.2e}"
                 )
             else:
-                print(f"  [PASS] {label:25s} | Rw64={rw_c:9.2f} (C99 F64 primal+VJP OK; pass --backend all for Metal F32)")
+                print(
+                    f"  [PASS] {label:25s} | Rw64={rw_c:9.2f} (vs py={py_rel:.2e}) | "
+                    f"C99 VJP vs FD: quads={fd_q:.2e}, coeffs={fd_c:.2e}, wakes={fd_w:.2e}, waveP={fd_wp:.2e}"
+                )
 
 
 def main() -> int:

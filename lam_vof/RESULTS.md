@@ -1,10 +1,12 @@
-# High-Resolution 3D VOF Grid-Convergence & 6-Configuration Ablation (`lam_vof/vof3d.lam`)
+# High-Resolution 3D VOF Grid-Convergence & 6-Configuration Ablation (`lam_vof/vof3d.{lam,lay}`)
+
+> **Provenance & freshness note:** The convergence table below (`convergence_results.json`) was recorded on **`2026-12-12` under the archived Laminate v1 compiler/sources**, prior to the Laminate v2 rewrite (`2026-12-16`) and subsequent updates (`2026-12-21`).
 
 ## 1. Laminate Corpus & Benchmark Configuration — 3D LeVeque (1996) Swirling Sphere
-- **Laminate Source**: `lam_vof/vof3d.lam` (**`36` non-blank SLOC** / `39` total lines, **`1,122` syntactic tokens** / `1,110` AST lexemes expanding to `7,988` primitives; `34` dictionary words: `20 [plumb]` + `14 [comp]`, `L_static = 336.10` expanding to `1,454.00`; passes `./lam check -all -backend both`)
-- **Unified 2-Pass GPU Pipeline**: `vof1_mules_limiters:1,vof2_mules_advance:1` (`2` Metal compute dispatches per advection step, `7` floats = `28` bytes/cell, `2,024` lines of zero-spill Apple Metal MSL)
+- **Current Laminate v2 Source**: `lam_vof/vof3d.lam` (`44` SLOC) + `lam_vof/vof3d.lay` (`141` SLOC) = **`185` non-blank, non-comment SLOC** (`222` total lines, importing `stdlib.{core,vec,vof,stencil3d,sdf_brick}`; `3` checked entrypoints: `vof1_mules_limiters`, `vof2_mules_advance`, and `@grad vof3_evolve_two_level_f64`; passes `lam check -all -backend both`; archived v1 source was `36` SLOC)
+- **Unified 2-Pass GPU Pipeline**: `vof1_mules_limiters:1,vof2_mules_advance:1` (`2` Metal compute dispatches per advection step, `7` floats = `28` bytes/cell)
 - **Domain & Exact Solenoidal Deformation Field**: $[0, 1]^3$ with sphere radius $R = 0.15$ centered at $(0.35, 0.35, 0.35)$ (`64`-point subcell quadrature), discrete edge-streamfunction Stokes face fluxes ($\max |\nabla_h \cdot \boldsymbol{\phi}_0| < 10^{-15}$), time-reversing period $T = 1.5$ ($\cos(\pi t / T)$)
-- **$64^3$ 20-Step (`40`-Dispatch) C99 `-O3` vs. Apple M1 Metal GPU Parity**: `max |diff(alpha)| = 3.171e-05` (`max_all_fields_diff = 1.0` on auxiliary scratch limiter slots `r_plus`/`r_minus` at degenerate `0/0` uniform-phase cells), single-core GPU speedup **`34.64×`**
+- **$64^3$ 20-Step (`40`-Dispatch) C99 `-O3` vs. Apple M1 Metal GPU Parity (archived v1)**: `max |diff(alpha)| = 3.171e-05` (`max_all_fields_diff = 1.0` on auxiliary scratch limiter slots `r_plus`/`r_minus` at degenerate `0/0` uniform-phase cells), single-core GPU speedup **`34.64×`**
 
 ## 2. Grid-Convergence & Ablation Matrix ($64^3 = 262\text{k} \to 96^3 = 885\text{k} \to 128^3 = 2.10\text{M}$ 3D Cells)
 
