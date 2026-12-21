@@ -25,6 +25,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CORPORA = [
     ("stdlib", "tests.lay", "problems.json", True, False),
     ("lam_sdf_brick", "sdf_brick_test.lay", "problems.json", True, True),
+    # Gradient and Swift checks need laminate PR #35 (fix/lay-assoc-residual-folds): older `.lay` fold analysis
+    # unrolls the foil's Newton loops and overflows the SSA budget.
+    ("lam_sdf_foil", "sdf_foil_test.lay", "problems.json", True, True),
     ("lam_hydro", "hydrostatics.lay", "problems.json", True, True),
     ("lam_kochin", "kochin.lay", "problems.json", True, True),
     ("lam_ad", "kochin_ad.lay", "problems.json", True, True),

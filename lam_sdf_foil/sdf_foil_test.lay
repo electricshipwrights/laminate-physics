@@ -1,0 +1,46 @@
+// Verification kernels for `stdlib.sdf_foil` (analytic H105 section signed distance).
+// Fixtures: `python3 scripts/gen_sdf_foil_fixtures.py` from the Python reference `scripts/sdf_foil_py.py`.
+package geom.sdf_foil_test
+
+import stdlib.core.*
+import stdlib.vec.*
+import stdlib.sdf_foil.*
+
+// 2D signed distance and gradient, unit chord: Vec3(phi, dphi/dx, dphi/dz) per point.
+kernel def h105_sdf2_f64[N](
+  pts:    Buf[Complex[F64], N],
+  params: H105Params[F64],
+): Buf[Vec3[F64], N] = {
+  val c = h105Resolve(params)
+  pts.view.map { q =>
+    val (phi, g) = h105Sdf2(c, q)
+    Vec3(phi, g.re, g.im)
+  }.toBuf
+}
+
+kernel def h105_sdf2_f32[N](
+  pts:    Buf[Complex[F32], N],
+  params: H105Params[F32],
+): Buf[Vec3[F32], N] = {
+  val c = h105Resolve(params)
+  pts.view.map { q =>
+    val (phi, g) = h105Sdf2(c, q)
+    Vec3(phi, g.re, g.im)
+  }.toBuf
+}
+
+// Smoothed near-surface area functional: `lam check -grad` verifies reverse mode with respect to every
+// section parameter (through `.solves` at the foot point) and the query points.
+@grad
+kernel def h105_band_area_f64[N](
+  pts:    Buf[Complex[F64], N],
+  params: H105Params[F64],
+  epsSdf: F64,
+): F64 = {
+  val c = h105Resolve(params)
+  pts.view.map { q =>
+    val (phi, _) = h105Sdf2(c, q)
+    val t = (0.5 - phi / (2.0 * epsSdf)).clamp01
+    t * t * (3.0 - 2.0 * t) * (1.0 + 0.3 * q.re)
+  }.sum
+}
