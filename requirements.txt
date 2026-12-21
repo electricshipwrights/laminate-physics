@@ -1,0 +1,22 @@
+# Python dependencies for laminate-physics scripts (audited across scripts/*.py).
+# All other Python imports in scripts/ are from the Python standard library.
+numpy>=1.24
+
+# External / optional system toolchains (not installable via pip):
+#
+# Required for kernel verification and compiled C99 execution:
+#   - `lam` CLI (github.com/electricshipwrights/laminate, Go 1.23+):
+#       Pinned commit: c68f6de769343bd18ff70687993917be51d9fc03
+#       go install github.com/electricshipwrights/laminate/cmd/lam@c68f6de769343bd18ff70687993917be51d9fc03
+#   - `clang` (C99 compiler for --backend c/both/all, --grad, scripts/lam_sim.py,
+#       scripts/run_validation.py, and scripts/surface_nets_3d.c)
+#
+# Optional tools for specific workflows:
+#   - Apple Xcode / Command Line Tools (`swiftc`, Metal framework; macOS only):
+#       Live Apple Silicon Metal GPU execution (--backend metal/all) and compiling Swift 6 bindings
+#   - Node.js (`node`) + built sibling `../network-surface` checkout:
+#       Regenerating `lam_sdf_brick/problems.json` via `scripts/gen_sdf_brick_fixtures.mjs`
+#   - `ffmpeg`:
+#       Encoding 3D animation videos in `scripts/gen_dambreak_3d_anim.py`
+#   - OpenCASCADE (`DRAWEXE`, e.g. `brew install opencascade` or `DRAWEXE=/path/to/DRAWEXE`):
+#       Tessellating third-party CAD hulls (KCS, JBC, DTMB 5415) in `scripts/bake_cad_bricks.py`
