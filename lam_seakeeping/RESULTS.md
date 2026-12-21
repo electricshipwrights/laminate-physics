@@ -201,3 +201,24 @@ components enter from whichever sides they come from. Apple M4 Max: **3.6 ms/ste
   ensemble of seeds are needed for converged short-crested σ.
 - The basin interior is only ~4.8 × 2.0 m (1.6 L × 0.7 L), and the 0.6–0.8 m relaxation frames are thinner than the longest
   components (λ up to ~4.5 m), so long-wave absorption of the hull's radiated waves is imperfect.
+
+---
+
+## 9. Differentiable Finite-Re FSI Evolution (`@grad sk_evolve_two_level_fsi_f64`)
+
+Upgraded from the PR #11 linear-Stokes prototype to finite-Re two-phase hydrodynamics in `lam_seakeeping/seakeeping.lay`, preserving full reverse-mode `@grad` differentiability through `Solver.evolve` + `Solver.pcg` + two-level `SDFBrick` `scatterAdd` AD:
+
+- **Discrete Physics**:
+  1. **Nonlinear Smooth-Upwind Advection (`skCutAdvectUpwind`)**: $C^\infty$-smooth velocity split $u^\pm = \tfrac{1}{2}(u \pm \sqrt{u^2 + \epsilon_u^2})$ ($\epsilon_u = 10^{-6}$) for both $(\mathbf{u}\cdot\nabla)\mathbf{u}$ momentum and VOF $\alpha$ transport — preserves uniform fields identically across cut cells, maintains TVD upwind stability at finite $Re$, and gives automatic convective outflow at open outlets.
+  2. **Strictly SPD Variable-Density `p_rgh` Pressure-Poisson Projection (`Solver.pcg` + `skCutPoissonApply`)**: Solves the Brinkman-consistent piezometric pressure equation ($p_{\text{rgh}} = p + \rho g (z - z_{\text{ref}})$) with diagonal Jacobi preconditioning (`tol = 1e-10`) and matched face-mobility velocity correction for unconditional `1000:1` water-air and cut-cell stability at any still-water elevation $z_{\text{ref}}$.
+  3. **Canonical Open-Water `bc` Contract**: Outer `x`-min inlet (`bc = +1.0` on `ix == 0`, Dirichlet velocity + exact West boundary inflow flux), open outlet (`bc = -1.0`, $p_{\text{rgh}} = 0$ + convective outflow), open atmosphere (`bc = -2.0`, $p_{\text{rgh}} = 0$ + zero-gradient velocity + fluid-side face density), sealed walls (`bc = -1.5`), and interior fluid (`bc = 0.0`). (Distinct from `seakeeping.lam`'s continuous sponge weights.)
+- **Verification & Physics Benchmarks (`scripts/validate_seakeeping_fsi.py`)**:
+  - **Multi-Backend Parity**: `12/12` PASS on `lam check -all -backend all` (VM + C99 + `c-emu` `df64` + Apple Metal GPU) and clean `lam compile -target swift` Swift 6 Metal bindings.
+  - **Exhaustive G4 `@grad` AD**: `659/659` coordinates PASS (`med_rel = 0.00e+00`, `max_rel < 1e-7` vs `1e-4` G4 gate) across `(pts, bc, alpha0, vel0, p0, dx, dt, phys, pool, coarse, brickGeom, pose, epsSdf)`.
+  - **Exact Open-Water Freestream Preservation (`chi = 0`)**: $|F_x| = 0.000\text{ N}$ at $U \in \{0.5, 1.5\}\text{ m/s}$.
+  - **Finite-Re Quadratic Drag Scaling (`F_x ∝ U^2`, `28×16×16` Two-Level `SDFBrick` Sphere, $R = 0.30\text{ m}$, $\nu = 10^{-4}$)**: $U \in \{0.5, 1.0, 1.5, 2.0\}\text{ m/s}$ ($Re = 3{,}000\text{–}12{,}000$) yields $F_x = 103.1,\; 392.8,\; 866.6,\; 1523.5\text{ N}$ ($C_D = 2.92 \to 2.69$, `8.0%` spread), log-log exponent **`p = 1.9420`** (vs linear Stokes $p = 1.0$).
+  - **Two-Phase `1000:1` Water+Air Free-Surface Wigley Hull (`g = 9.81`, open inlet/outlet/atmosphere)**: hydrostatic rest $|F_x| = 3.77 \times 10^{-4}\text{ N}$, towing drag $F_x(1.0\text{ m/s}) = 333.9\text{ N} \to F_x(1.5\text{ m/s}) = 769.1\text{ N}$ (`2.30×` vs $U^2 = 2.25\times$), heave-draft sensitivity $\Delta F_x(+0.12\text{ m}) = -28.35\text{ N}$, and exact `zRef`-invariance under vertical shift to $z_{\text{ref}} = +0.75\text{ m}$.
+- **End-to-End `@grad` Hull Shape & Pose Optimization (`scripts/optimize_hull_fsi.py`)**:
+  - **Live VJP Speed & Accuracy (`24×12×12` grid, `12,288` fine `SDFBrick` coeffs)**: C99 `-O3` primal `168 ms`, full reverse-mode `sk_evolve_two_level_fsi_f64.vjp` `984 ms` (`5.86×` primal), matching central FD to `6.4e-10 .. 2.5e-8`.
+  - **Demo 1 (Constant-Displacement 3D Free-Form `SDFBrick` Shape Optimization)**: Projected Sobolev gradient descent + 3D Sussman–Godunov Eikonal re-distancing ($|\nabla\phi| = 0.97$) morphs a blunt 3D sphere ($R = 0.28\text{ m}$) into a streamlined teardrop hull in `8` iterations, reducing drag **`986.87 N → 585.05 N` (`-40.7%`)** at exact constant 3D volume (`V / V_0 = 1.00000000`).
+  - **Demo 2 (Two-Phase `1000:1` Free-Surface Wigley Hull Trim Optimization, `g = 9.81`)**: Adjoint `dPose` descent with implicit constant-displacement heave equilibrium optimizes running trim **`-8.00° → -2.06°`** in `7` iterations, reducing drag **`838.22 N → 620.42 N` (`-26.0%`)**.

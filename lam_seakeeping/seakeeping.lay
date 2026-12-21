@@ -28,16 +28,18 @@ case class SkCutFluidState[N](
   p:     Buf[F64, N],
 )
 
-// Physical parameters for differentiable two-phase cut-cell FSI evolution.
+// Physical parameters for differentiable finite-Re two-phase cut-cell FSI evolution.
+// `zRef` is the still-water free-surface reference elevation for `p_rgh = p + rho * g * (z - zRef)`.
 case class SkCutPhysCfg(
   rhoWater:   F64,
   rhoAir:     F64,
   nu:         F64,
   nuAlpha:    F64,
   gammaBrink: F64,
-  cpSq:       F64,
-  kappaP:     F64,
+  uInf:       F64,
   gravZ:      F64,
+  zRef:       F64,
+  pcgMaxIt:   I32,
 )
 
 def skEastFluxView[N](
@@ -184,12 +186,101 @@ def skCutLapFromAp[N](
     }.toBuf
 }
 
-// End-to-end differentiable 3D cut-cell two-phase VOF + Brinkman FSI evolution driven by a two-level
-// sparse-fine + coarse `SDFBrick` (Phase 3 offline Revolve `Solver.evolve` + O(27*N) `scatterAdd` AD).
-// Uses non-periodic `Halo.Zero` + `bc` domain masking, uniform-fluid-preserving face-flux VOF transport,
-// clamped two-phase density, and mutually adjoint aperture-weighted `(gradP, divU)`.
-// Returns the physical hull x-drag force `F_x = ∫ (p * d(chi)/dx + gammaBrink * chi * rho * u_x) dV`
-// differentiated back to `(pool, coarse, geom, pose, epsSdf)` and `(alpha0, vel0, p0, phys, dt)`.
+// Smooth C-infinity upwind velocity splits (epsU = 1e-6) for G4 `@grad`-safe finite-Re advection.
+def skCutPosSmooth(v: F64): F64 = 0.5 * (v + (v * v + 1.0e-12).sqrt)
+def skCutNegSmooth(v: F64): F64 = 0.5 * (v - (v * v + 1.0e-12).sqrt)
+
+// Helper: 3D cut-cell smooth-upwind non-conservative advection `(u · grad) q` using precomputed face
+// apertures `apX/Y/Z` and face-averaged velocities `fux/y/z`. Preserves uniform `q = const` identically
+// across cut cells, provides TVD upwind stability at finite Re, and yields automatic convective outflow
+// at open outlet boundaries (`apX.im == 0`, `u_x > 0`).
+def skCutAdvectUpwind[N](
+  q:     Buf[F64, N],
+  fux:   Buf[Complex[F64], N],
+  fuy:   Buf[Complex[F64], N],
+  fuz:   Buf[Complex[F64], N],
+  apX:   Buf[Complex[F64], N],
+  apY:   Buf[Complex[F64], N],
+  apZ:   Buf[Complex[F64], N],
+  dims:  (I32, I32, I32),
+  invDx: F64,
+): Buf[F64, N] = {
+  val qXm = q.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val qXp = q.view.shift3d(dims, (1, 0, 0), Halo.Zero)
+  val qYm = q.view.shift3d(dims, (0, -1, 0), Halo.Zero)
+  val qYp = q.view.shift3d(dims, (0, 1, 0), Halo.Zero)
+  val qZm = q.view.shift3d(dims, (0, 0, -1), Halo.Zero)
+  val qZp = q.view.shift3d(dims, (0, 0, 1), Halo.Zero)
+  q.view
+    .zip(apX.view.zip(apY.view).zip(apZ.view))
+    .zip(fux.view.zip(fuy.view).zip(fuz.view))
+    .zip(qXm.zip(qXp).zip(qYm.zip(qYp)).zip(qZm.zip(qZp)))
+    .map { (rest, qNbr) =>
+      val ((qi, ((ax, ay), az)), ((uxf, uyf), uzf)) = rest
+      val (((qxm, qxp), (qym, qyp)), (qzm, qzp)) = qNbr
+      invDx * (
+        ax.re * skCutPosSmooth(uxf.re) * (qi - qxm) + ax.im * skCutNegSmooth(uxf.im) * (qxp - qi)
+          + ay.re * skCutPosSmooth(uyf.re) * (qi - qym) + ay.im * skCutNegSmooth(uyf.im) * (qyp - qi)
+          + az.re * skCutPosSmooth(uzf.re) * (qi - qzm) + az.im * skCutNegSmooth(uzf.im) * (qzp - qi)
+      )
+    }.toBuf
+}
+
+// Helper: Strictly symmetric positive-definite (SPD) variable-density cut-cell pressure-Poisson operator
+// `A(v)` for `Solver.pcg`. Free cells (`pFree == 1`: interior & inlet fluid) enforce
+// `-div(beta * grad(v)) + sigmaReg * v`; pinned cells (`pFree == 0`: outlet `bc = -1`, atmosphere
+// `bc = -2`, walls `bc = -1.5`) pin `dPin * v` so `p === 0` with zero off-diagonal coupling.
+def skCutPoissonApply[N](
+  v:        Buf[F64, N],
+  pFree:    Buf[F64, N],
+  betaX:    Buf[Complex[F64], N],
+  betaY:    Buf[Complex[F64], N],
+  betaZ:    Buf[Complex[F64], N],
+  dims:     (I32, I32, I32),
+  invDx2:   F64,
+  sigmaReg: F64,
+  dPin:     F64,
+): Buf[F64, N] = {
+  val vm = v.view.zip(pFree.view).map { (vi, pf) => vi * pf }.toBuf
+  val vXm = vm.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val vXp = vm.view.shift3d(dims, (1, 0, 0), Halo.Zero)
+  val vYm = vm.view.shift3d(dims, (0, -1, 0), Halo.Zero)
+  val vYp = vm.view.shift3d(dims, (0, 1, 0), Halo.Zero)
+  val vZm = vm.view.shift3d(dims, (0, 0, -1), Halo.Zero)
+  val vZp = vm.view.shift3d(dims, (0, 0, 1), Halo.Zero)
+  v.view.zip(vm.view).zip(pFree.view)
+    .zip(betaX.view.zip(betaY.view).zip(betaZ.view))
+    .zip(vXm.zip(vXp).zip(vYm.zip(vYp)).zip(vZm.zip(vZp)))
+    .map { (rest, vNbr) =>
+      val ((((vi, vmi), pf), ((bx, by), bz))) = rest
+      val (((vxm, vxp), (vym, vyp)), (vzm, vzp)) = vNbr
+      val avFree = invDx2 * (
+        bx.re * (vmi - vxm) + bx.im * (vmi - vxp)
+          + by.re * (vmi - vym) + by.im * (vmi - vyp)
+          + bz.re * (vmi - vzm) + bz.im * (vmi - vzp)
+      ) + sigmaReg * vmi
+      pf * avFree + (1.0 - pf) * (dPin * vi)
+    }.toBuf
+}
+
+// End-to-end differentiable finite-Re 3D cut-cell two-phase VOF + Brinkman FSI evolution driven by a
+// two-level sparse-fine + coarse `SDFBrick` (Phase 3 offline Revolve `Solver.evolve` + implicit-adjoint
+// `Solver.pcg` pressure-Poisson projection + O(27*N) `scatterAdd` AD).
+// Features:
+//   - Nonlinear smooth-upwind `(u · grad) u` momentum advection & VOF transport,
+//   - Strictly SPD variable-density Brinkman-consistent cut-cell pressure-Poisson projection via `Solver.pcg`
+//     using piezometric `p_rgh = p + rho * g * (z - phys.zRef)` (exact flat-water hydrostatic equilibrium for
+//     still water at `z = phys.zRef` at any `gravZ`),
+//   - Discrete canonical open-water `bc` contract (distinct from `seakeeping.lam`'s continuous sponge weights —
+//     do not pass `basin_stokes_4wall` / `basin_calm_beach` relaxation frames):
+//       `+1.0` = Dirichlet velocity `(uInf, 0, 0)` & `alpha0` inlet (supported strictly on outer `x`-min `ix == 0`),
+//       ` 0.0` = interior fluid,
+//       `-1.0` = open `p_rgh = 0` convective outlet,
+//       `-1.5` = sealed solid wall,
+//       `-2.0` = open `p_rgh = 0` atmosphere,
+//   - Matched face-mobility velocity correction for unconditional high-density-ratio & cut-cell stability.
+// Returns the physical hull x-drag force `F_x = ∫ (p_tot * d(chi)/dx + gammaBrink * chi * rho * u_x) dV`
+// differentiated back to `(pool, coarse, brickGeom, pose, epsSdf)` and `(alpha0, vel0, p0, phys, dt)`.
 @grad
 kernel def sk_evolve_two_level_fsi_f64[N, P, S, C](
   pts:       Buf[Vec3[F64], N],
@@ -210,46 +301,115 @@ kernel def sk_evolve_two_level_fsi_f64[N, P, S, C](
   pose:      SdfPose[F64],
   epsSdf:    F64,
 ): F64 = {
+  // Discrete canonical `bc` class masks (mid-interval thresholds `-1.75`, `-1.125`, `-0.5`, `+0.5` keep
+  // `@grad` central-FD perturbations kink-free around canonical values `-2.0, -1.5, -1.0, 0.0, +1.0`).
+  // Note: unlike `seakeeping.lam`, `bc` here is a discrete class tag, not a continuous sponge weight.
+  // Outer `x`-min face indicator (`1.0` iff `ix == 0`): restricts Dirichlet inflow to the outer west face
+  // so `nwXm == 0` and `apPX.re == 0` hold identically (no double-counting next to atmosphere, no flux
+  // through sealed interior walls, and no unfluxed Dirichlet velocities on `y`/`z` faces).
+  val isXMin = bc.map { _ => 1.0 }.view.shift3d(dims, (-1, 0, 0), Halo.Zero).map { w => 1.0 - w }.toBuf
   val fm = bc.map { b => isFluidDomOf(b) }
+  val nw = bc.map { b => notWallOf(b) }
+  val inMask = bc.view.zip(isXMin.view).map { (b, xm) => xm * select(b > 0.5, 1.0, 0.0) }.toBuf
+  val outMask = bc.map { b => select(b < -0.5, isFluidDomOf(b), 0.0) }
+  val pFree = fm.view.zip(outMask.view).map { (f, om) => f * (1.0 - om) }.toBuf
+
   val phis = sampleTwoLevelBrickPhi(pool, slots, coarse, pts, brickDims, brickGeom, pose)
   val chi = phis.view.zip(fm.view).map { (phi, f) => sdfSmoothstepChi(phi, epsSdf) * f }.toBuf
   val invDx = 1.0 / dx
   val inv2Dx = 0.5 / dx
   val invDx2 = invDx * invDx
+  val invDt = 1.0 / dt
+  val sigmaReg = 1.0e-10 * invDx2 / phys.rhoWater
+  val dPin = invDx2 / phys.rhoWater
 
-  // Precompute symmetric no-flux face apertures once outside `Solver.evolve` (`Halo.Zero` seals outer walls;
-  // `fm` seals non-fluid `bc` boundary cells so `ap[i].im == ap[i+1].re` everywhere with zero wrap-around).
+  // Precompute symmetric face apertures once outside `Solver.evolve`:
+  // - `apX/Y/Z` seal non-fluid boundaries (`fm`) for advection & viscous diffusion.
+  // - `apPX/Y/Z` open to fluid AND atmosphere (`nw`), sealing only walls (`bc = -1.5`) and outer box (`Halo.Zero`).
   val cXm = chi.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
   val cXp = chi.view.shift3d(dims, (1, 0, 0), Halo.Zero)
   val cYm = chi.view.shift3d(dims, (0, -1, 0), Halo.Zero)
   val cYp = chi.view.shift3d(dims, (0, 1, 0), Halo.Zero)
   val cZm = chi.view.shift3d(dims, (0, 0, -1), Halo.Zero)
   val cZp = chi.view.shift3d(dims, (0, 0, 1), Halo.Zero)
-  val fmXm = fm.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val fmXp = fm.view.shift3d(dims, (1, 0, 0), Halo.Zero)
-  val fmYm = fm.view.shift3d(dims, (0, -1, 0), Halo.Zero)
-  val fmYp = fm.view.shift3d(dims, (0, 1, 0), Halo.Zero)
-  val fmZm = fm.view.shift3d(dims, (0, 0, -1), Halo.Zero)
-  val fmZp = fm.view.shift3d(dims, (0, 0, 1), Halo.Zero)
 
-  val apX = chi.view.zip(fm.view).zip(cXm.zip(fmXm)).zip(cXp.zip(fmXp)).map { (rest, xp) =>
+  val fmXm = fm.view.shift3d(dims, (-1, 0, 0), Halo.Zero).toBuf
+  val fmXp = fm.view.shift3d(dims, (1, 0, 0), Halo.Zero).toBuf
+  val fmYm = fm.view.shift3d(dims, (0, -1, 0), Halo.Zero).toBuf
+  val fmYp = fm.view.shift3d(dims, (0, 1, 0), Halo.Zero).toBuf
+  val fmZm = fm.view.shift3d(dims, (0, 0, -1), Halo.Zero).toBuf
+  val fmZp = fm.view.shift3d(dims, (0, 0, 1), Halo.Zero).toBuf
+
+  val nwXm = nw.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val nwXp = nw.view.shift3d(dims, (1, 0, 0), Halo.Zero)
+  val nwYm = nw.view.shift3d(dims, (0, -1, 0), Halo.Zero)
+  val nwYp = nw.view.shift3d(dims, (0, 1, 0), Halo.Zero)
+  val nwZm = nw.view.shift3d(dims, (0, 0, -1), Halo.Zero)
+  val nwZp = nw.view.shift3d(dims, (0, 0, 1), Halo.Zero)
+
+  val apX = chi.view.zip(fm.view).zip(cXm.zip(fmXm.view)).zip(cXp.zip(fmXp.view)).map { (rest, xp) =>
     val ((ci, fi), (cxm, fxm)) = rest
     val (cxp, fxp) = xp
     Complex(fi * fxm * (1.0 - 0.5 * (ci + cxm)), fi * fxp * (1.0 - 0.5 * (ci + cxp)))
   }.toBuf
-  val apY = chi.view.zip(fm.view).zip(cYm.zip(fmYm)).zip(cYp.zip(fmYp)).map { (rest, yp) =>
+  val apY = chi.view.zip(fm.view).zip(cYm.zip(fmYm.view)).zip(cYp.zip(fmYp.view)).map { (rest, yp) =>
     val ((ci, fi), (cym, fym)) = rest
     val (cyp, fyp) = yp
     Complex(fi * fym * (1.0 - 0.5 * (ci + cym)), fi * fyp * (1.0 - 0.5 * (ci + cyp)))
   }.toBuf
-  val apZ = chi.view.zip(fm.view).zip(cZm.zip(fmZm)).zip(cZp.zip(fmZp)).map { (rest, zp) =>
+  val apZ = chi.view.zip(fm.view).zip(cZm.zip(fmZm.view)).zip(cZp.zip(fmZp.view)).map { (rest, zp) =>
     val ((ci, fi), (czm, fzm)) = rest
     val (czp, fzp) = zp
     Complex(fi * fzm * (1.0 - 0.5 * (ci + czm)), fi * fzp * (1.0 - 0.5 * (ci + czp)))
   }.toBuf
 
+  val apPX = chi.view.zip(nw.view).zip(cXm.zip(nwXm)).zip(cXp.zip(nwXp)).map { (rest, xp) =>
+    val ((ci, nwi), (cxm, nwm)) = rest
+    val (cxp, nwp) = xp
+    Complex(nwi * nwm * (1.0 - 0.5 * (ci + cxm)), nwi * nwp * (1.0 - 0.5 * (ci + cxp)))
+  }.toBuf
+  val apPY = chi.view.zip(nw.view).zip(cYm.zip(nwYm)).zip(cYp.zip(nwYp)).map { (rest, yp) =>
+    val ((ci, nwi), (cym, nwm)) = rest
+    val (cyp, nwp) = yp
+    Complex(nwi * nwm * (1.0 - 0.5 * (ci + cym)), nwi * nwp * (1.0 - 0.5 * (ci + cyp)))
+  }.toBuf
+  val apPZ = chi.view.zip(nw.view).zip(cZm.zip(nwZm)).zip(cZp.zip(nwZp)).map { (rest, zp) =>
+    val ((ci, nwi), (czm, nwm)) = rest
+    val (czp, nwp) = zp
+    Complex(nwi * nwm * (1.0 - 0.5 * (ci + czm)), nwi * nwp * (1.0 - 0.5 * (ci + czp)))
+  }.toBuf
+
+  // Boundary-aware pressure gradient normalization (1.0 in interior, 2.0 when one side is a sealed wall)
+  // so hydrostatic balance holds to machine precision without dividing by cut-cell `chi`.
+  val gScale = nw.view
+    .zip(nwXm.zip(nwXp).zip(nwYm.zip(nwYp)).zip(nwZm.zip(nwZp)))
+    .map { (nwi, nbr) =>
+      val (((xm, xp), (ym, yp)), (zm, zp)) = nbr
+      Vec3(
+        2.0 / (nwi * (xm + xp)).max(1.0),
+        2.0 / (nwi * (ym + yp)).max(1.0),
+        2.0 / (nwi * (zm + zp)).max(1.0),
+      )
+    }.toBuf
+
+  // West boundary inflow flux on outer x-min inlet cells (`inMask == 1`, `nwXm == 0`, so `apPX.re == 0`).
+  val inFluxW = inMask.view.zip(nwXm).zip(chi.view).map { (imn, ci) =>
+    val (im, nwm) = imn
+    im * (1.0 - nwm) * (1.0 - ci) * phys.uInf
+  }.toBuf
+
+  // Brinkman implicit denominator `1 + dt * gammaBrink * chi` and relative height `z - zRef` for `p_rgh` buoyancy.
+  val brinkDenom = chi.map { ci => 1.0 + dt * phys.gammaBrink * ci }
+  val zBuf = pts.map { pt => pt.z - phys.zRef }
+  val gzXm = zBuf.view.zip(zBuf.view.shift3d(dims, (-1, 0, 0), Halo.Zero)).map { (zi, zm) => 0.5 * phys.gravZ * (zi + zm) }.toBuf
+  val gzXp = zBuf.view.zip(zBuf.view.shift3d(dims, (1, 0, 0), Halo.Zero)).map { (zi, zp) => 0.5 * phys.gravZ * (zi + zp) }.toBuf
+  val gzYm = zBuf.view.zip(zBuf.view.shift3d(dims, (0, -1, 0), Halo.Zero)).map { (zi, zm) => 0.5 * phys.gravZ * (zi + zm) }.toBuf
+  val gzYp = zBuf.view.zip(zBuf.view.shift3d(dims, (0, 1, 0), Halo.Zero)).map { (zi, zp) => 0.5 * phys.gravZ * (zi + zp) }.toBuf
+  val gzZm = zBuf.view.zip(zBuf.view.shift3d(dims, (0, 0, -1), Halo.Zero)).map { (zi, zm) => 0.5 * phys.gravZ * (zi + zm) }.toBuf
+  val gzZp = zBuf.view.zip(zBuf.view.shift3d(dims, (0, 0, 1), Halo.Zero)).map { (zi, zp) => 0.5 * phys.gravZ * (zi + zp) }.toBuf
+
   // Fluid-domain masked d(chi)/dx for hull pressure form drag `+∫ p * d(chi)/dx dV` (zero boundary jump).
-  val gradChiX = chi.view.zip(fm.view).zip(cXm.zip(fmXm)).zip(cXp.zip(fmXp)).map { (rest, xp) =>
+  val gradChiX = chi.view.zip(fm.view).zip(cXm.zip(fmXm.view)).zip(cXp.zip(fmXp.view)).map { (rest, xp) =>
     val ((ci, fi), (cxm, fxm)) = rest
     val (cxp, fxp) = xp
     fi * inv2Dx * (fxp * (cxp - ci) + fxm * (ci - cxm))
@@ -260,12 +420,10 @@ kernel def sk_evolve_two_level_fsi_f64[N, P, S, C](
     val u = st.vel
     val p = st.p
 
-    // 1. Uniform-fluid-preserving face-flux VOF advection + smoothing:
-    //    d(alpha)/dt = -(div(a_f * u_f * alpha_f) - alpha * div(a_f * u_f)) + nuAlpha * div(a_f * grad(alpha))
-    val lapA = skCutLapFromAp(a, apX, apY, apZ, dims, invDx2)
     val uxBuf = u.map { v => v.x }
     val uyBuf = u.map { v => v.y }
     val uzBuf = u.map { v => v.z }
+
     val fuxBuf = uxBuf.view
       .zip(uxBuf.view.shift3d(dims, (-1, 0, 0), Halo.Zero))
       .zip(uxBuf.view.shift3d(dims, (1, 0, 0), Halo.Zero))
@@ -279,107 +437,200 @@ kernel def sk_evolve_two_level_fsi_f64[N, P, S, C](
       .zip(uzBuf.view.shift3d(dims, (0, 0, 1), Halo.Zero))
       .map { (lm, zp) => Complex(0.5 * (lm._1 + lm._2), 0.5 * (lm._1 + zp)) }.toBuf
 
-    val aXm = a.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
-    val aXp = a.view.shift3d(dims, (1, 0, 0), Halo.Zero)
-    val aYm = a.view.shift3d(dims, (0, -1, 0), Halo.Zero)
-    val aYp = a.view.shift3d(dims, (0, 1, 0), Halo.Zero)
-    val aZm = a.view.shift3d(dims, (0, 0, -1), Halo.Zero)
-    val aZp = a.view.shift3d(dims, (0, 0, 1), Halo.Zero)
-
-    val alphaNext = a.view.zip(lapA.view).zip(fm.view)
-      .zip(apX.view.zip(apY.view).zip(apZ.view))
-      .zip(fuxBuf.view.zip(fuyBuf.view).zip(fuzBuf.view))
-      .zip(aXm.zip(aXp).zip(aYm.zip(aYp)).zip(aZm.zip(aZp)))
-      .map { (rest, aNbr) =>
-        val ((((ai, la), fi), ((ax, ay), az)), ((fux, fuy), fuz)) = rest
-        val (((axm, axp), (aym, ayp)), (azm, azp)) = aNbr
-        val advTerm = inv2Dx * (
-          ax.im * fux.im * (axp - ai) + ax.re * fux.re * (ai - axm)
-            + ay.im * fuy.im * (ayp - ai) + ay.re * fuy.re * (ai - aym)
-            + az.im * fuz.im * (azp - ai) + az.re * fuz.re * (ai - azm)
-        )
-        ai + dt * fi * (-advTerm + phys.nuAlpha * la)
+    // 1. Smooth-upwind VOF advection + cut-cell diffusion (inlet cells pinned to `alpha0`).
+    val advA = skCutAdvectUpwind(a, fuxBuf, fuyBuf, fuzBuf, apX, apY, apZ, dims, invDx)
+    val lapA = skCutLapFromAp(a, apX, apY, apZ, dims, invDx2)
+    val alphaNext = a.view.zip(alpha0.view).zip(advA.view.zip(lapA.view)).zip(fm.view.zip(inMask.view))
+      .map { (rest, fmi) =>
+        val (((ai, a0i), (adva, la))) = rest
+        val (fi, im) = fmi
+        val aStep = ai + dt * fi * (-adva + phys.nuAlpha * la)
+        im * a0i + (1.0 - im) * aStep
       }.toBuf
 
-    // 2. Implicit Brinkman momentum update with clamped two-phase density & aperture-weighted grad(p)
-    //    (exact negative adjoint of the face-averaged aperture-weighted divergence in step 3).
+    // 2. Nonlinear momentum predictor `u*`: smooth-upwind `(u · grad) u` + viscous Laplacian
+    //    + implicit Brinkman penalization, with outer x-min inlet Dirichlet velocity `(uInf, 0, 0)`.
+    //    (Hydrostatic head is handled via piezometric `p_rgh = p + rho * g * (z - phys.zRef)` so open
+    //    outlets `p_rgh = 0` and open atmosphere `p_rgh = 0` maintain exact flat-water hydrostatic
+    //    equilibrium for still water at `z = phys.zRef` at any `gravZ`.)
+    val advUx = skCutAdvectUpwind(uxBuf, fuxBuf, fuyBuf, fuzBuf, apX, apY, apZ, dims, invDx)
+    val advUy = skCutAdvectUpwind(uyBuf, fuxBuf, fuyBuf, fuzBuf, apX, apY, apZ, dims, invDx)
+    val advUz = skCutAdvectUpwind(uzBuf, fuxBuf, fuyBuf, fuzBuf, apX, apY, apZ, dims, invDx)
     val lapUx = skCutLapFromAp(uxBuf, apX, apY, apZ, dims, invDx2)
     val lapUy = skCutLapFromAp(uyBuf, apX, apY, apZ, dims, invDx2)
     val lapUz = skCutLapFromAp(uzBuf, apX, apY, apZ, dims, invDx2)
-    val pXm = p.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
-    val pXp = p.view.shift3d(dims, (1, 0, 0), Halo.Zero)
-    val pYm = p.view.shift3d(dims, (0, -1, 0), Halo.Zero)
-    val pYp = p.view.shift3d(dims, (0, 1, 0), Halo.Zero)
-    val pZm = p.view.shift3d(dims, (0, 0, -1), Halo.Zero)
-    val pZp = p.view.shift3d(dims, (0, 0, 1), Halo.Zero)
-    val gradP = p.view
-      .zip(apX.view.zip(apY.view).zip(apZ.view))
-      .zip(pXm.zip(pXp).zip(pYm.zip(pYp)).zip(pZm.zip(pZp)))
-      .map { (rest, pNbr) =>
-        val (pi, ((ax, ay), az)) = rest
-        val (((pxm, pxp), (pym, pyp)), (pzm, pzp)) = pNbr
-        Vec3(
-          inv2Dx * (ax.im * (pxp - pi) + ax.re * (pi - pxm)),
-          inv2Dx * (ay.im * (pyp - pi) + ay.re * (pi - pym)),
-          inv2Dx * (az.im * (pzp - pi) + az.re * (pi - pzm)),
-        )
-      }.toBuf
 
-    val velNext = u.view.zip(a.view).zip(chi.view).zip(fm.view)
+    val velStar = u.view
+      .zip(advUx.view.zip(advUy.view).zip(advUz.view))
       .zip(lapUx.view.zip(lapUy.view).zip(lapUz.view))
-      .zip(gradP.view)
-      .map { (rest, gp) =>
-        val (((((ui, ai), ci), fi), ((lux, luy), luz))) = rest
-        val aSafe = ai.clamp(0.0, 1.0)
-        val invRho = 1.0 / (phys.rhoAir + (phys.rhoWater - phys.rhoAir) * aSafe)
-        val denom = 1.0 + dt * phys.gammaBrink * ci
+      .zip(chi.view.zip(brinkDenom.view))
+      .zip(fm.view.zip(inMask.view))
+      .map { (rest, fmi) =>
+        val ((((ui, ((ax, ay), az)), ((lx, ly), lz)), (ci, den))) = rest
+        val (fi, im) = fmi
+        val uxPred = fi * (ui.x + dt * (-ax + phys.nu * lx)) / den
+        val uyPred = fi * (ui.y + dt * (-ay + phys.nu * ly)) / den
+        val uzPred = fi * (ui.z + dt * (-az + phys.nu * lz)) / den
+        val uxIn = (1.0 - ci) * phys.uInf
         Vec3(
-          fi * (ui.x + dt * (-gp.x * invRho + phys.nu * lux)) / denom,
-          fi * (ui.y + dt * (-gp.y * invRho + phys.nu * luy)) / denom,
-          fi * (ui.z + dt * (-gp.z * invRho + phys.nu * luz - phys.gravZ)) / denom,
+          im * uxIn + (1.0 - im) * uxPred,
+          (1.0 - im) * uyPred,
+          (1.0 - im) * uzPred,
         )
       }.toBuf
 
-    // 3. Cut-cell pressure projection update with conservative face-flux divergence `div(a_f * u_f^{n+1})`:
-    //    p^{n+1} = p^n - cpSq * dt * div(a_f * u_f^{n+1}) + kappaP * dt * div(a_f * grad(p^n))
-    val lapP = skCutLapFromAp(p, apX, apY, apZ, dims, invDx2)
-    val unX = velNext.map { v => v.x }
-    val unY = velNext.map { v => v.y }
-    val unZ = velNext.map { v => v.z }
-    val unXm = unX.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
-    val unXp = unX.view.shift3d(dims, (1, 0, 0), Halo.Zero)
-    val unYm = unY.view.shift3d(dims, (0, -1, 0), Halo.Zero)
-    val unYp = unY.view.shift3d(dims, (0, 1, 0), Halo.Zero)
-    val unZm = unZ.view.shift3d(dims, (0, 0, -1), Halo.Zero)
-    val unZp = unZ.view.shift3d(dims, (0, 0, 1), Halo.Zero)
+    // 3. Strictly SPD variable-density Brinkman-consistent `p_rgh` pressure-Poisson projection (`Solver.pcg`).
+    val rhoPhys = alphaNext.map { ai =>
+      phys.rhoAir + (phys.rhoWater - phys.rhoAir) * ai.clamp(0.0, 1.0)
+    }
+    val rhoEff = rhoPhys.view.zip(brinkDenom.view).map { (r, den) => r * den }.toBuf
 
-    val pNext = p.view.zip(lapP.view).zip(fm.view)
-      .zip(apX.view.zip(apY.view).zip(apZ.view))
-      .zip(velNext.view)
-      .zip(unXm.zip(unXp).zip(unYm.zip(unYp)).zip(unZm.zip(unZp)))
-      .map { (rest, uNbr) =>
-        val ((((pi, lp), fi), ((ax, ay), az)), ui) = rest
-        val (((xm, xp), (ym, yp)), (zm, zp)) = uNbr
-        val divU = inv2Dx * (
-          ax.im * (ui.x + xp) - ax.re * (ui.x + xm)
-            + ay.im * (ui.y + yp) - ay.re * (ui.y + ym)
-            + az.im * (ui.z + zp) - az.re * (ui.z + zm)
+    val rXm = rhoEff.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
+    val rXp = rhoEff.view.shift3d(dims, (1, 0, 0), Halo.Zero)
+    val rYm = rhoEff.view.shift3d(dims, (0, -1, 0), Halo.Zero)
+    val rYp = rhoEff.view.shift3d(dims, (0, 1, 0), Halo.Zero)
+    val rZm = rhoEff.view.shift3d(dims, (0, 0, -1), Halo.Zero)
+    val rZp = rhoEff.view.shift3d(dims, (0, 0, 1), Halo.Zero)
+
+    // Face mobilities `beta_{ij} = apP_{ij} * 2 / (rhoEff_i + rhoEff_j)` with fluid-side density on
+    // open fluid-atmosphere faces (`fm_nbr == 0 => use rhoEff_i`; strictly symmetric on all pFree-pFree faces).
+    val betaX = rhoEff.view.zip(apPX.view).zip(rXm.zip(fmXm.view)).zip(rXp.zip(fmXp.view)).map { (rest, xp) =>
+      val ((ri, ap), (rm, fxm)) = rest
+      val (rp, fxp) = xp
+      val rmEff = fxm * rm + (1.0 - fxm) * ri
+      val rpEff = fxp * rp + (1.0 - fxp) * ri
+      Complex(ap.re * 2.0 / (ri + rmEff), ap.im * 2.0 / (ri + rpEff))
+    }.toBuf
+    val betaY = rhoEff.view.zip(apPY.view).zip(rYm.zip(fmYm.view)).zip(rYp.zip(fmYp.view)).map { (rest, yp) =>
+      val ((ri, ap), (rm, fym)) = rest
+      val (rp, fyp) = yp
+      val rmEff = fym * rm + (1.0 - fym) * ri
+      val rpEff = fyp * rp + (1.0 - fyp) * ri
+      Complex(ap.re * 2.0 / (ri + rmEff), ap.im * 2.0 / (ri + rpEff))
+    }.toBuf
+    val betaZ = rhoEff.view.zip(apPZ.view).zip(rZm.zip(fmZm.view)).zip(rZp.zip(fmZp.view)).map { (rest, zp) =>
+      val ((ri, ap), (rm, fzm)) = rest
+      val (rp, fzp) = zp
+      val rmEff = fzm * rm + (1.0 - fzm) * ri
+      val rpEff = fzp * rp + (1.0 - fzp) * ri
+      Complex(ap.re * 2.0 / (ri + rmEff), ap.im * 2.0 / (ri + rpEff))
+    }.toBuf
+
+    // Piezometric buoyancy face pressure jump `dBuoy_{ij} = g * (z_{ij} - zRef) * (rho_j - rho_i)` (zero on flat
+    // `z = zRef` waterline and on open fluid-atmosphere faces where `fm_nbr == 0`; drives Kelvin gravity waves).
+    val rpXm = rhoPhys.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
+    val rpXp = rhoPhys.view.shift3d(dims, (1, 0, 0), Halo.Zero)
+    val rpYm = rhoPhys.view.shift3d(dims, (0, -1, 0), Halo.Zero)
+    val rpYp = rhoPhys.view.shift3d(dims, (0, 1, 0), Halo.Zero)
+    val rpZm = rhoPhys.view.shift3d(dims, (0, 0, -1), Halo.Zero)
+    val rpZp = rhoPhys.view.shift3d(dims, (0, 0, 1), Halo.Zero)
+
+    val buoyX = rhoPhys.view.zip(rpXm.zip(fmXm.view).zip(gzXm.view)).zip(rpXp.zip(fmXp.view).zip(gzXp.view)).map { (rest, xp) =>
+      val (ri, ((rm, fxm), gzm)) = rest
+      val ((rp, fxp), gzp) = xp
+      Complex(gzm * fxm * (ri - rm), gzp * fxp * (rp - ri))
+    }.toBuf
+    val buoyY = rhoPhys.view.zip(rpYm.zip(fmYm.view).zip(gzYm.view)).zip(rpYp.zip(fmYp.view).zip(gzYp.view)).map { (rest, yp) =>
+      val (ri, ((rm, fym), gzm)) = rest
+      val ((rp, fyp), gzp) = yp
+      Complex(gzm * fym * (ri - rm), gzp * fyp * (rp - ri))
+    }.toBuf
+    val buoyZ = rhoPhys.view.zip(rpZm.zip(fmZm.view).zip(gzZm.view)).zip(rpZp.zip(fmZp.view).zip(gzZp.view)).map { (rest, zp) =>
+      val (ri, ((rm, fzm), gzm)) = rest
+      val ((rp, fzp), gzp) = zp
+      Complex(gzm * fzm * (ri - rm), gzp * fzp * (rp - ri))
+    }.toBuf
+
+    val usX = velStar.map { v => v.x }
+    val usY = velStar.map { v => v.y }
+    val usZ = velStar.map { v => v.z }
+    val usXm = usX.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
+    val usXp = usX.view.shift3d(dims, (1, 0, 0), Halo.Zero)
+    val usYm = usY.view.shift3d(dims, (0, -1, 0), Halo.Zero)
+    val usYp = usY.view.shift3d(dims, (0, 1, 0), Halo.Zero)
+    val usZm = usZ.view.shift3d(dims, (0, 0, -1), Halo.Zero)
+    val usZp = usZ.view.shift3d(dims, (0, 0, 1), Halo.Zero)
+    val dtOverDx = dt * invDx
+
+    // Face-flux divergence `div(a_f * u*_f + (dt/dx) * beta_f * g*z_f * d(rho))` with atmosphere & inlet BCs.
+    val rhs = velStar.view.zip(pFree.view).zip(inFluxW.view)
+      .zip(apPX.view.zip(apPY.view).zip(apPZ.view))
+      .zip(betaX.view.zip(betaY.view).zip(betaZ.view))
+      .zip(buoyX.view.zip(buoyY.view).zip(buoyZ.view))
+      .zip(usXm.zip(fmXm.view).zip(usXp.zip(fmXp.view)))
+      .zip(usYm.zip(fmYm.view).zip(usYp.zip(fmYp.view)))
+      .zip(usZm.zip(fmZm.view).zip(usZp.zip(fmZp.view)))
+      .map { (rest, zNbr) =>
+        val ((((((((ui, pf), ifw), ((ax, ay), az)), ((bx, by), bz)), ((qx, qy), qz)), ((xm, fxm), (xp, fxp))), ((ym, fym), (yp, fyp)))) = rest
+        val ((zm, fzm), (zp, fzp)) = zNbr
+        val flxE = ax.im * (ui.x + 0.5 * fxp * (xp - ui.x)) + dtOverDx * bx.im * qx.im
+        val flxW = ax.re * (ui.x + 0.5 * fxm * (xm - ui.x)) + dtOverDx * bx.re * qx.re + ifw
+        val flyN = ay.im * (ui.y + 0.5 * fyp * (yp - ui.y)) + dtOverDx * by.im * qy.im
+        val flyS = ay.re * (ui.y + 0.5 * fym * (ym - ui.y)) + dtOverDx * by.re * qy.re
+        val flzT = az.im * (ui.z + 0.5 * fzp * (zp - ui.z)) + dtOverDx * bz.im * qz.im
+        val flzB = az.re * (ui.z + 0.5 * fzm * (zm - ui.z)) + dtOverDx * bz.re * qz.re
+        val divUs = invDx * ((flxE - flxW) + (flyN - flyS) + (flzT - flzB))
+        pf * (-invDt * divUs)
+      }.toBuf
+
+    val diagA = pFree.view.zip(betaX.view.zip(betaY.view).zip(betaZ.view)).map { (pf, b) =>
+      val ((bx, by), bz) = b
+      val dFree = invDx2 * (bx.re + bx.im + by.re + by.im + bz.re + bz.im) + sigmaReg
+      pf * dFree + (1.0 - pf) * dPin
+    }.toBuf
+
+    val pGuess = p.view.zip(pFree.view).map { (pi, pf) => pi * pf }.toBuf
+    val pSolved = Solver.pcg(rhs, pGuess, 1.0e-10, phys.pcgMaxIt)(
+      operator = { v => skCutPoissonApply(v, pFree, betaX, betaY, betaZ, dims, invDx2, sigmaReg, dPin) },
+      precond = { r => r.view.zip(diagA.view).map { (ri, di) => ri / di }.toBuf },
+    )
+    val pNext = pSolved.view.zip(pFree.view).map { (pi, pf) => pi * pf }.toBuf
+
+    // 4. Matched face-mobility `p_rgh` velocity correction `u^{n+1} = u* - dt * beta_f * (grad(p_rgh) - g*z*grad(rho))`
+    //    with inlet Dirichlet velocity re-enforced.
+    val pXm = pNext.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
+    val pXp = pNext.view.shift3d(dims, (1, 0, 0), Halo.Zero)
+    val pYm = pNext.view.shift3d(dims, (0, -1, 0), Halo.Zero)
+    val pYp = pNext.view.shift3d(dims, (0, 1, 0), Halo.Zero)
+    val pZm = pNext.view.shift3d(dims, (0, 0, -1), Halo.Zero)
+    val pZp = pNext.view.shift3d(dims, (0, 0, 1), Halo.Zero)
+
+    val velNext = velStar.view.zip(pNext.view).zip(gScale.view)
+      .zip(betaX.view.zip(betaY.view).zip(betaZ.view))
+      .zip(buoyX.view.zip(buoyY.view).zip(buoyZ.view))
+      .zip(pXm.zip(pXp).zip(pYm.zip(pYp)).zip(pZm.zip(pZp)))
+      .zip(chi.view.zip(fm.view).zip(inMask.view))
+      .map { (rest, masks) =>
+        val ((((((ui, pi), gs), ((bx, by), bz)), ((qx, qy), qz)), (((pxm, pxp), (pym, pyp)), (pzm, pzp)))) = rest
+        val ((ci, fi), im) = masks
+        val gpx = inv2Dx * gs.x * (bx.im * ((pxp - pi) - qx.im) + bx.re * ((pi - pxm) - qx.re))
+        val gpy = inv2Dx * gs.y * (by.im * ((pyp - pi) - qy.im) + by.re * ((pi - pym) - qy.re))
+        val gpz = inv2Dx * gs.z * (bz.im * ((pzp - pi) - qz.im) + bz.re * ((pi - pzm) - qz.re))
+        val uxCorr = fi * (ui.x - dt * gpx)
+        val uyCorr = fi * (ui.y - dt * gpy)
+        val uzCorr = fi * (ui.z - dt * gpz)
+        val uxIn = (1.0 - ci) * phys.uInf
+        Vec3(
+          im * uxIn + (1.0 - im) * uxCorr,
+          (1.0 - im) * uyCorr,
+          (1.0 - im) * uzCorr,
         )
-        pi + dt * fi * (-phys.cpSq * divU + phys.kappaP * lp)
       }.toBuf
 
     SkCutFluidState(alphaNext, velNext, pNext)
   }
 
-  // Physical hull x-drag force `F_x = ∫ (p * d(chi)/dx + gammaBrink * chi * rho * u_x) dV`:
-  // `+∫ p ∇χ dV = -∮ p n_out dS` (since chi = 1 inside hull => ∇χ = -n_out δ_S) + Brinkman drag.
+  // Physical hull x-drag force `F_x = ∫ (p_tot * d(chi)/dx + gammaBrink * chi * rho * u_x) dV`,
+  // where `p_tot = p_rgh - rho * g * (z - zRef)` recovers both dynamic & free-surface wave-elevation head drag.
   val cellVol = dx * dx * dx
   stFinal.alpha.view.zip(stFinal.vel.view).zip(stFinal.p.view)
-    .zip(chi.view.zip(gradChiX.view)).zip(fm.view)
-    .map { (avpcg, fi) =>
+    .zip(chi.view.zip(gradChiX.view)).zip(fm.view.zip(zBuf.view))
+    .map { (avpcg, fz) =>
       val ((((ai, ui), pi), (ci, gcx))) = avpcg
+      val (fi, zi) = fz
       val rho = phys.rhoAir + (phys.rhoWater - phys.rhoAir) * ai.clamp(0.0, 1.0)
-      val pressDragX = pi * gcx
+      val pTot = pi - rho * phys.gravZ * zi
+      val pressDragX = pTot * gcx
       val brinkDragX = phys.gammaBrink * ci * rho * ui.x
       cellVol * fi * (pressDragX + brinkDragX)
     }.sum
