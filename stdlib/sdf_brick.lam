@@ -45,6 +45,95 @@ def quadBasis1D(uCoord, nAxis) = {
   (iNode + 1, (uClamped, (w, dw)))
 }
 
+// Value-only 1D C1 quadratic B-spline stencil (skips derivative weights; nAxis <= 65536).
+// Returns (paddedCenterIdx in [1, nAxis], weights: Vec3).
+def quadBasis1DPhi(uCoord, nAxis) = {
+  val maxIdx = nAxis - 1
+  val uClamped = uCoord.clamp(0.0, maxIdx * 1.0)
+  val iRaw = floorNonNeg16(uClamped + 0.5)
+  val iNode = select(iRaw > maxIdx, maxIdx, iRaw)
+  val s = uClamped - iNode
+  val a = 0.5 - s
+  val b = 0.5 + s
+  (iNode + 1, Vec3(0.5 * a.sq, 0.75 - s.sq, 0.5 * b.sq))
+}
+
+// Value-only 1D C1 quadratic B-spline stencil for grids with nAxis <= 2048 (11-bit floor, faster in raymarching).
+def quadBasis1DPhi11(uCoord, nAxis) = {
+  val maxIdx = nAxis - 1
+  val uClamped = uCoord.clamp(0.0, maxIdx * 1.0)
+  val iRaw = floorNonNeg11(uClamped + 0.5)
+  val iNode = select(iRaw > maxIdx, maxIdx, iRaw)
+  val s = uClamped - iNode
+  val a = 0.5 - s
+  val b = 0.5 + s
+  (iNode + 1, Vec3(0.5 * a.sq, 0.75 - s.sq, 0.5 * b.sq))
+}
+
+// Value-only mirror & catamaran demihull fold (skips gradient flip signs).
+def sdfFoldAxisPhi(coord, symVal, demi) = {
+  val dOuter = coord - symVal
+  val coord1 = select(dOuter < 0.0, symVal - dOuter, coord)
+  val coord2 = coord1 - demi
+  val delta = coord2 - symVal
+  select(delta < 0.0, symVal - delta, coord2)
+}
+
+def sdfFoldBodyPointPhi(bPt, symAxis, symValue, demihullOffset) = {
+  val fx = sdfFoldAxisPhi(bPt.x, symValue, demihullOffset)
+  val fy = sdfFoldAxisPhi(bPt.y, symValue, demihullOffset)
+  val fz = sdfFoldAxisPhi(bPt.z, symValue, demihullOffset)
+  Vec3(
+    select(symAxis == 0, fx, bPt.x),
+    select(symAxis == 1, fy, bPt.y),
+    select(symAxis == 2, fz, bPt.z),
+  )
+}
+
+// Cheap fine-box containment test & normalized fine grid coordinates `(inFineBox, Vec3(ux, uy, uz))`.
+// Lets callers defer `quadBasis1D` / `floorNonNeg16` until `inFineBox` is actually true.
+def sdfInFineBox(fineDims, fineOrigin, fineSpacing, blockSize, bPt) = {
+  val (nx, ny, nz) = fineDims
+  val ux = (bPt.x - fineOrigin.x) / fineSpacing.x
+  val uy = (bPt.y - fineOrigin.y) / fineSpacing.y
+  val uz = (bPt.z - fineOrigin.z) / fineSpacing.z
+  val inBox = blockSize > 0
+    && nx <= 65536 && ny <= 65536 && nz <= 65536
+    && ux >= 0.0 && ux <= (nx - 1) * 1.0
+    && uy >= 0.0 && uy <= (ny - 1) * 1.0
+    && uz >= 0.0 && uz <= (nz - 1) * 1.0
+  (inBox, Vec3(ux, uy, uz))
+}
+
+// Value-only 27-point C1 quadratic B-spline evaluator + Euclidean exterior extension (skips gradient ALU).
+def sdfEvalZLinePhiArr(wz, c27, base) = {
+  wz.x * c27(base) + wz.y * c27(base + 1) + wz.z * c27(base + 2)
+}
+
+def sdfEvalYZSlicePhiArr(wy, wz, c27, sliceBase) = {
+  val z0 = sdfEvalZLinePhiArr(wz, c27, sliceBase)
+  val z1 = sdfEvalZLinePhiArr(wz, c27, sliceBase + 3)
+  val z2 = sdfEvalZLinePhiArr(wz, c27, sliceBase + 6)
+  wy.x * z0 + wy.y * z1 + wy.z * z2
+}
+
+def sdfEvalPhiFromArr27(dims, origin, spacing, bPt, wx, wy, wz, c27) = {
+  val (nx, ny, nz) = dims
+  val s0 = sdfEvalYZSlicePhiArr(wy, wz, c27, 0)
+  val s1 = sdfEvalYZSlicePhiArr(wy, wz, c27, 9)
+  val s2 = sdfEvalYZSlicePhiArr(wy, wz, c27, 18)
+  val phiIn = wx.x * s0 + wx.y * s1 + wx.z * s2
+  val maxX = origin.x + (nx - 1) * spacing.x
+  val maxY = origin.y + (ny - 1) * spacing.y
+  val maxZ = origin.z + (nz - 1) * spacing.z
+  val ex = sdfAxisOvershoot(bPt.x, origin.x, maxX)
+  val ey = sdfAxisOvershoot(bPt.y, origin.y, maxY)
+  val ez = sdfAxisOvershoot(bPt.z, origin.z, maxZ)
+  val ext2 = ex.sq + ey.sq + ez.sq
+  val ext = select(ext2 > 0.0, select(ext2 > 0.0, ext2, 1.0).sqrt, 0.0)
+  phiIn + ext
+}
+
 // Single-axis mirror & catamaran demihull fold matching `network-surface/src/sdf.ts`.
 // Continuous across demihullOffset == 0: folds outer symmetry plane first, shifts by demi, then folds local centerplane.
 // Returns (coordOut, Complex(flip1, flip2)).

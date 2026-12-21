@@ -1,74 +1,1028 @@
-// Laminate GPU Multi-Stage Sphere-Tracing, 3D Cut-Cell Voxel Band, & Cutaway SDF Slice Visualizer (.lay).
-// Renders directly on Apple Metal GPU from the exact packed multi-brick CSG `Buf[F32, B]` atlas
-// used by `lam_seakeeping`, with host-dispatched `if (rcfg.mode == 1)` voxel stage for peak GPU occupancy.
+// Laminate GPU Multi-Stage Sphere-Tracing, 3D DDA Cut-Cell Voxel Band, Cutaway SDF Slice,
+// Zebra Fairness, Two-Level Brick Diagnostics, @grad Adjoint Sensitivity, & Live Wave Visualizer (.lay).
+// Provides two Apple Metal GPU kernels:
+//   1. `render_two_level_sdf`: native format-v2 two-level sparse-fine + coarse SDF brick renderer
+//      with optional `@grad` adjoint sensitivity (`dPool`, `dCoarse`) and 2D wave heightfield `eta(x, y)`.
+//   2. `render_sdf_craft`:     packed 4-component dense CSG SDF atlas renderer (`atlas`, `comps`).
 package geom.sdf_raymarch
 
 import stdlib.core.*
 import stdlib.vec.*
 import stdlib.sdf_brick.*
 
-// Render configuration:
-//   mode = 0: Smooth C1 CSG hull + arched bridgedeck + translucent calm waterline
-//   mode = 1: 3D CFD cut-cell voxel shell (`0.06 < chi < 0.94`, color-coded by chi) for `p.x >= sliceX`,
-//             revealing the smooth C1 hull underneath on `p.x < sliceX`!
-//   mode = 2: 3D CSG cutaway cross-section at `p.x == sliceX` showing exact SDF iso-contours,
-//             `+-epsSdf` cut-cell band, and `dx` CFD grid lines right through the catamaran tunnel!
+// Render configuration shared by `render_two_level_sdf` and `render_sdf_craft`:
+//   mode = 0: Smooth C1 hull + studio softbox IBL + waterline meniscus & planar hull reflection
+//   mode = 1: Exact 3D DDA CFD cut-cell voxel shell (`0.06 < chi < 0.94`) for `dot(p, sliceNormal) >= sliceOffset`
+//   mode = 2: 3D cutaway cross-section at `dot(p, sliceNormal) == sliceOffset` with AA SDF iso-contours & cut-cell band
+//   mode = 3: Angled zebra-stripe reflection hull fairness inspection
+//   mode = 4: Two-level brick diagnostics (fine vs coarse level, 8^3 sparse block boundaries, eikonal | ||grad|| - 1 |)
+//   mode = 5: Reverse-mode `@grad` shape sensitivity `dJ/dphi` heat-map (red = push out, blue = pull in)
 case class SdfRenderCfg(
-  width:      I32,
-  height:     I32,
-  mode:       I32,
-  eye:        Vec3[F32],
-  lookAt:     Vec3[F32],
-  upHint:     Vec3[F32],
-  tanHalfFov: F32,
-  boxMin:     Vec3[F32],
-  boxMax:     Vec3[F32],
-  dx:         F32,
-  epsSdf:     F32,
-  sliceX:     F32,
-  showWater:  Bool,
+  width:        I32,
+  height:       I32,
+  mode:         I32,
+  eye:          Vec3[F32],
+  lookAt:       Vec3[F32],
+  upHint:       Vec3[F32],
+  tanHalfFov:   F32,
+  boxMin:       Vec3[F32],
+  boxMax:       Vec3[F32],
+  dx:           F32,
+  epsSdf:       F32,
+  sliceNormal:  Vec3[F32],
+  sliceOffset:  F32,
+  sceneScale:   F32,
+  fineBand:     F32,
+  jitterX:      F32,
+  jitterY:      F32,
+  showWater:    Bool,
+  showLines:    Bool,
+  lineSpacing:  F32,
+  showFloor:    Bool,
+  floorZ:       F32,
+  adjScale:     F32,
+  outputLinear: Bool,
+)
+
+// Optional 2D free-surface wave elevation heightfield `eta(x, y)` (row-major `ix * ny + iy`),
+// e.g. exported from `lam_wave_ib` or `lam_seakeeping`. Smoothly tapers to calm `z = 0` outside domain.
+case class WaveFieldCfg(
+  nx:       I32,
+  ny:       I32,
+  originX:  F32,
+  originY:  F32,
+  dx:       F32,
+  dy:       F32,
+  maxAmp:   F32,
+  ampScale: F32,
+  symY:     Bool,
+  active:   Bool,
 )
 
 case class RayHit(
-  t:   F32,
-  hit: Bool,
+  t:      F32,
+  tPrev:  F32,
+  phiHit: F32,
+  hit:    Bool,
 )
 
-// Helper stage: evaluates exact CSG `(phi, grad)` at one world point per pixel where `mask` is true.
-def evalCraftSamplesStage[B, P](
-  atlas:  Buf[F32, B],
-  comps:  Arr[SdfCraftComp[F32], 4],
-  cg:     Vec3[F32],
-  rotT:   Mat3[Vec3[F32]],
-  pts:    View[Vec3[F32], P],
-  active: View[Bool, P],
-): Buf[SdfSample[F32], P] = {
+case class SdfHitSample(
+  t:         F32,
+  phi:       F32,
+  dPhi:      Vec3[F32],
+  isFine:    Bool,
+  blockDist: F32,
+  adjVal:    F32,
+)
+
+case class VoxOut(
+  col:   Vec3[F32],
+  tVis:  F32,
+  hasOb: Bool,
+)
+
+// ============================================================================
+// Kernel 1: Two-Level Sparse-Fine + Coarse SDF Brick Metal GPU Raymarcher
+// ============================================================================
+kernel def render_two_level_sdf[P, S, C, DP, DC, W, N](
+  pool:    Buf[F32, P],
+  slots:   Buf[I32, S],
+  coarse:  Buf[F32, C],
+  dPool:   Buf[F32, DP],
+  dCoarse: Buf[F32, DC],
+  waveEta: Buf[F32, W],
+  dims:    SdfTwoLevelDims,
+  geom:    SdfTwoLevelGeom[F32],
+  pose:    SdfPose[F32],
+  wcfg:    WaveFieldCfg,
+  rcfg:    SdfRenderCfg,
+): Buf[Vec3[F32], N] = {
+  val (fwd, (right, camUp)) = cameraBasis(rcfg.eye, rcfg.lookAt, rcfg.upHint)
+  val (lStudioKey, (lFill, lRim)) = studioLights(fwd, right, rcfg.upHint)
+  val lSun = oceanSunDir(fwd, right, rcfg.upHint)
+  val lKey = v3Select(rcfg.showWater, lSun, lStudioKey)
+  val sliceN = v3Norm(rcfg.sliceNormal)
+  val (sliceU, sliceV) = sliceTangentBasis(sliceN)
+  val sceneScale = rcfg.sceneScale.max(0.25)
+
+  val rotT = pose.quat.toRotTranspose
+  val fineDims = (dims.nx, dims.ny, dims.nz)
+  val coarseDims = (dims.cnx, dims.cny, dims.cnz)
+  val blkDims = (dims.bdx, (dims.bdy, dims.bdz))
+  val fineGeomT = (geom.fineOrigin, (geom.fineSpacing, geom.symValue))
+  val coarseGeomT = (geom.coarseOrigin, (geom.coarseSpacing, geom.symValue))
+  val bSz = dims.blockSize
+  val safeB = select(bSz > 0, bSz, 1)
+  val edge = select(bSz > 0, bSz + 2, 2)
+  val edge2 = edge * edge
+  val blkStride = edge * edge2
+  val maxSlots = P / blkStride
+  val cpy = dims.cny + 2
+  val cpz = dims.cnz + 2
+  val csx = cpy * cpz
+  val fineSmall = dims.nx <= 2048 && dims.ny <= 2048 && dims.nz <= 2048
+  val coarseSmall = dims.cnx <= 2048 && dims.cny <= 2048 && dims.cnz <= 2048
+  val hFine = geom.fineSpacing.x.max(geom.fineSpacing.y).max(geom.fineSpacing.z)
+  val hCoarse = geom.coarseSpacing.x.max(geom.coarseSpacing.y).max(geom.coarseSpacing.z)
+  val fineBandGuard = select(rcfg.fineBand > 0.0, rcfg.fineBand + 1.75 * hCoarse, 0.0)
+  val hasAdjPool = rcfg.mode == 5 && DP >= P && P > 0
+  val hasAdjCoarse = rcfg.mode == 5 && DC >= C && C > 0
+  val hasWaveField = rcfg.showWater && wcfg.active && wcfg.nx >= 2 && wcfg.ny >= 2 && W >= wcfg.nx * wcfg.ny
+
+  // Stage 1: Verified over-relaxed sphere tracing with coarse-only empty-space pre-march & cone hit tolerance.
+  val hits = (0 until N).map { pix =>
+    val (ro, rd) = cameraRayJitter(pix, rcfg.width, rcfg.height, rcfg.eye, fwd, right, camUp, rcfg.tanHalfFov, rcfg.jitterX, rcfg.jitterY)
+    val boxSpan = rayBoxHit(ro, rd, rcfg.boxMin, rcfg.boxMax)
+    val span = if (rcfg.mode == 2) {
+      clipRayHalfSpace(ro, rd, boxSpan.re, boxSpan.im, sliceN, rcfg.sliceOffset)
+    } else {
+      boxSpan
+    }
+    val tStart = span.re
+    val tEnd = span.im
+    if (tEnd < tStart) {
+      RayHit(1e9, 1e9, 10.0, false)
+    } else {
+      val initSt = (tStart, (tStart, (0.0, (0.0, (0.0, false)))))
+      val res = (0 until 144).foldLeft(initSt) { (st, _) =>
+        val (t, (tPrev, (prevSafeR, (prevStep, (lastPhi, hit))))) = st
+        if (hit || t > tEnd) {
+          st
+        } else {
+          val p = ro + rd * t
+          val dw = p - pose.cg
+          val bPt = sdfFoldBodyPointPhi(pose.pivot + rotT.mulVec(dw), dims.symAxis, geom.symValue, pose.demihullOffset)
+          val useCoarseOnly = fineBandGuard > 0.0 && lastPhi > fineBandGuard
+          val (inFineBox, uFine) = if (useCoarseOnly) {
+            (false, Vec3(0.0, 0.0, 0.0))
+          } else {
+            sdfInFineBox(fineDims, geom.fineOrigin, geom.fineSpacing, bSz, bPt)
+          }
+          val (useFine, (fBase, (fwx, (fwy, fwz)))) = if (inFineBox) {
+            val (ix, wx) = if (fineSmall) { quadBasis1DPhi11(uFine.x, dims.nx) } else { quadBasis1DPhi(uFine.x, dims.nx) }
+            val (iy, wy) = if (fineSmall) { quadBasis1DPhi11(uFine.y, dims.ny) } else { quadBasis1DPhi(uFine.y, dims.ny) }
+            val (iz, wz) = if (fineSmall) { quadBasis1DPhi11(uFine.z, dims.nz) } else { quadBasis1DPhi(uFine.z, dims.nz) }
+            val bx = (ix - 1) / safeB
+            val by = (iy - 1) / safeB
+            val bz = (iz - 1) / safeB
+            val slotIdx = (bx * dims.bdy + by) * dims.bdz + bz
+            val rawSlot = if (slotIdx >= 0 && slotIdx < S) { slots(slotIdx) } else { -1 }
+            val ok = rawSlot >= 0 && rawSlot < maxSlots
+            val lx = (ix - 1) - bx * bSz
+            val ly = (iy - 1) - by * bSz
+            val lz = (iz - 1) - bz * bSz
+            (ok, (rawSlot * blkStride + (lx * edge + ly) * edge + lz, (wx, (wy, wz))))
+          } else {
+            (false, (0, (Vec3(0.0, 0.0, 0.0), (Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 0.0)))))
+          }
+          val phi = if (useFine) {
+            val c27 = (0 until 27).map { m =>
+              val da = m / 9
+              val db = (m / 3) % 3
+              val dc = m % 3
+              pool(fBase + da * edge2 + db * edge + dc)
+            }
+            sdfEvalPhiFromArr27(fineDims, geom.fineOrigin, geom.fineSpacing, bPt, fwx, fwy, fwz, c27)
+          } else {
+            val ucx = (bPt.x - geom.coarseOrigin.x) / geom.coarseSpacing.x
+            val ucy = (bPt.y - geom.coarseOrigin.y) / geom.coarseSpacing.y
+            val ucz = (bPt.z - geom.coarseOrigin.z) / geom.coarseSpacing.z
+            val (cix, cwx) = if (coarseSmall) { quadBasis1DPhi11(ucx, dims.cnx) } else { quadBasis1DPhi(ucx, dims.cnx) }
+            val (ciy, cwy) = if (coarseSmall) { quadBasis1DPhi11(ucy, dims.cny) } else { quadBasis1DPhi(ucy, dims.cny) }
+            val (ciz, cwz) = if (coarseSmall) { quadBasis1DPhi11(ucz, dims.cnz) } else { quadBasis1DPhi(ucz, dims.cnz) }
+            val cBase = (cix - 1) * csx + (ciy - 1) * cpz + (ciz - 1)
+            val c27 = (0 until 27).map { m =>
+              val da = m / 9
+              val db = (m / 3) % 3
+              val dc = m % 3
+              coarse(cBase + da * csx + db * cpz + dc)
+            }
+            sdfEvalPhiFromArr27(coarseDims, geom.coarseOrigin, geom.coarseSpacing, bPt, cwx, cwy, cwz, c27)
+          }
+          val safeR = phi * 0.82
+          val overshot = prevStep > 0.0 && (prevSafeR + safeR.posPart) < prevStep
+          if (overshot) {
+            val tBack = (t - prevStep) + prevSafeR
+            (tBack, (tPrev, (0.0, (0.0, (0.0, false)))))
+          } else {
+            val pixTol = (0.35 * t * rcfg.tanHalfFov / (rcfg.height * 1.0)).clamp(1e-5 * sceneScale, 0.002 * sceneScale)
+            if (phi < pixTol) {
+              (t, (tPrev, (prevSafeR, (prevStep, (phi, true)))))
+            } else {
+              val omega = select(safeR > 2.5 * hFine, 1.30, 1.0)
+              val step = (safeR * omega).max(0.5 * pixTol)
+              (t + step, (t, (safeR, (step, (phi, false)))))
+            }
+          }
+        }
+      }
+      RayHit(res._1, res._2._1, res._2._2._2._2._1, res._2._2._2._2._2)
+    }
+  }.toBuf
+
+  // Stage 2: 4-step bisection root refinement + exact analytical C1 (phi, dPhi) + level diag + @grad adjoint sample.
+  val hitSamples = (0 until N).zip(hits.view).map { (pix, h) =>
+    if (!h.hit) {
+      SdfHitSample(1e9, 10.0, Vec3(0.0, 0.0, 1.0), false, -1.0, 0.0)
+    } else {
+      val (ro, rd) = cameraRayJitter(pix, rcfg.width, rcfg.height, rcfg.eye, fwd, right, camUp, rcfg.tanHalfFov, rcfg.jitterX, rcfg.jitterY)
+      val tRefined = if (h.phiHit < 0.0 && h.t > h.tPrev + 1e-6 * sceneScale) {
+        val br = (0 until 4).foldLeft((h.tPrev, h.t)) { (ab, _) =>
+          val (tLo, tHi) = ab
+          val tMid = 0.5 * (tLo + tHi)
+          val pm = ro + rd * tMid
+          val dwm = pm - pose.cg
+          val bPtm = sdfFoldBodyPointPhi(pose.pivot + rotT.mulVec(dwm), dims.symAxis, geom.symValue, pose.demihullOffset)
+          val (inFm, uFm) = sdfInFineBox(fineDims, geom.fineOrigin, geom.fineSpacing, bSz, bPtm)
+          val (useFm, (fBm, (fwxm, (fwym, fwzm)))) = if (inFm) {
+            val (ix, wx) = if (fineSmall) { quadBasis1DPhi11(uFm.x, dims.nx) } else { quadBasis1DPhi(uFm.x, dims.nx) }
+            val (iy, wy) = if (fineSmall) { quadBasis1DPhi11(uFm.y, dims.ny) } else { quadBasis1DPhi(uFm.y, dims.ny) }
+            val (iz, wz) = if (fineSmall) { quadBasis1DPhi11(uFm.z, dims.nz) } else { quadBasis1DPhi(uFm.z, dims.nz) }
+            val bx = (ix - 1) / safeB
+            val by = (iy - 1) / safeB
+            val bz = (iz - 1) / safeB
+            val slotIdx = (bx * dims.bdy + by) * dims.bdz + bz
+            val rawSlot = if (slotIdx >= 0 && slotIdx < S) { slots(slotIdx) } else { -1 }
+            val ok = rawSlot >= 0 && rawSlot < maxSlots
+            (ok, (rawSlot * blkStride + (((ix - 1) - bx * bSz) * edge + ((iy - 1) - by * bSz)) * edge + ((iz - 1) - bz * bSz), (wx, (wy, wz))))
+          } else {
+            (false, (0, (Vec3(0.0, 0.0, 0.0), (Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 0.0)))))
+          }
+          val phiMid = if (useFm) {
+            val c27 = (0 until 27).map { m =>
+              val da = m / 9
+              val db = (m / 3) % 3
+              val dc = m % 3
+              pool(fBm + da * edge2 + db * edge + dc)
+            }
+            sdfEvalPhiFromArr27(fineDims, geom.fineOrigin, geom.fineSpacing, bPtm, fwxm, fwym, fwzm, c27)
+          } else {
+            val ucx = (bPtm.x - geom.coarseOrigin.x) / geom.coarseSpacing.x
+            val ucy = (bPtm.y - geom.coarseOrigin.y) / geom.coarseSpacing.y
+            val ucz = (bPtm.z - geom.coarseOrigin.z) / geom.coarseSpacing.z
+            val (cix, cwx) = if (coarseSmall) { quadBasis1DPhi11(ucx, dims.cnx) } else { quadBasis1DPhi(ucx, dims.cnx) }
+            val (ciy, cwy) = if (coarseSmall) { quadBasis1DPhi11(ucy, dims.cny) } else { quadBasis1DPhi(ucy, dims.cny) }
+            val (ciz, cwz) = if (coarseSmall) { quadBasis1DPhi11(ucz, dims.cnz) } else { quadBasis1DPhi(ucz, dims.cnz) }
+            val cBase = (cix - 1) * csx + (ciy - 1) * cpz + (ciz - 1)
+            val c27 = (0 until 27).map { m =>
+              val da = m / 9
+              val db = (m / 3) % 3
+              val dc = m % 3
+              coarse(cBase + da * csx + db * cpz + dc)
+            }
+            sdfEvalPhiFromArr27(coarseDims, geom.coarseOrigin, geom.coarseSpacing, bPtm, cwx, cwy, cwz, c27)
+          }
+          if (phiMid > 0.0) { (tMid, tHi) } else { (tLo, tMid) }
+        }
+        0.5 * (br._1 + br._2)
+      } else {
+        h.t
+      }
+      val hp = ro + rd * tRefined
+      val dw = hp - pose.cg
+      val bRaw = pose.pivot + rotT.mulVec(dw)
+      val (bPt, (symFlips, activeFlip12)) = sdfFoldBodyPointFull(bRaw, dims.symAxis, geom.symValue, pose.demihullOffset)
+      val (inF0, uFine) = sdfInFineBox(fineDims, geom.fineOrigin, geom.fineSpacing, bSz, bPt)
+      val (inF, (slotIdx, (finePrep, (bx, (by, bz))))) = sdfTwoLevelFinePrep(
+        fineDims, geom.fineOrigin, geom.fineSpacing, bSz, blkDims, rotT, dw, bPt, symFlips, activeFlip12,
+      )
+      val rawSlot = if (inF0 && inF && slotIdx >= 0 && slotIdx < S) { slots(slotIdx) } else { -1 }
+      if (inF0 && inF && rawSlot >= 0 && rawSlot < maxSlots) {
+        val lx = (finePrep.ix - 1) - bx * bSz
+        val ly = (finePrep.iy - 1) - by * bSz
+        val lz = (finePrep.iz - 1) - bz * bSz
+        val base = rawSlot * blkStride + (lx * edge + ly) * edge + lz
+        val c27 = (0 until 27).map { m =>
+          val da = m / 9
+          val db = (m / 3) % 3
+          val dc = m % 3
+          pool(base + da * edge2 + db * edge + dc)
+        }
+        val (phi, g) = sdfEvalFromArr27(fineDims, fineGeomT, finePrep, c27)
+        val adjVal = if (hasAdjPool) {
+          val a27 = (0 until 27).map { m =>
+            val da = m / 9
+            val db = (m / 3) % 3
+            val dc = m % 3
+            dPool(base + da * edge2 + db * edge + dc)
+          }
+          val s0 = sdfEvalYZSlicePhiArr(finePrep.by, finePrep.bz, a27, 0)
+          val s1 = sdfEvalYZSlicePhiArr(finePrep.by, finePrep.bz, a27, 9)
+          val s2 = sdfEvalYZSlicePhiArr(finePrep.by, finePrep.bz, a27, 18)
+          finePrep.bx.x * s0 + finePrep.bx.y * s1 + finePrep.bx.z * s2
+        } else {
+          0.0
+        }
+        val bF = bSz * 1.0
+        val fx = (uFine.x + 0.5) - bx * bF
+        val fy = (uFine.y + 0.5) - by * bF
+        val fz = (uFine.z + 0.5) - bz * bF
+        val dBx = fx.abs.min((bF - fx).abs) * geom.fineSpacing.x
+        val dBy = fy.abs.min((bF - fy).abs) * geom.fineSpacing.y
+        val dBz = fz.abs.min((bF - fz).abs) * geom.fineSpacing.z
+        SdfHitSample(tRefined, phi, g, true, dBx.min(dBy).min(dBz), adjVal)
+      } else {
+        val cPrep = sdfBrickPrepFolded(coarseDims, geom.coarseOrigin, geom.coarseSpacing, rotT, dw, bPt, symFlips, activeFlip12)
+        val cBase = (cPrep.ix - 1) * csx + (cPrep.iy - 1) * cpz + (cPrep.iz - 1)
+        val c27 = (0 until 27).map { m =>
+          val da = m / 9
+          val db = (m / 3) % 3
+          val dc = m % 3
+          coarse(cBase + da * csx + db * cpz + dc)
+        }
+        val (phi, g) = sdfEvalFromArr27(coarseDims, coarseGeomT, cPrep, c27)
+        val adjVal = if (hasAdjCoarse) {
+          val a27 = (0 until 27).map { m =>
+            val da = m / 9
+            val db = (m / 3) % 3
+            val dc = m % 3
+            dCoarse(cBase + da * csx + db * cpz + dc)
+          }
+          val s0 = sdfEvalYZSlicePhiArr(cPrep.by, cPrep.bz, a27, 0)
+          val s1 = sdfEvalYZSlicePhiArr(cPrep.by, cPrep.bz, a27, 9)
+          val s2 = sdfEvalYZSlicePhiArr(cPrep.by, cPrep.bz, a27, 18)
+          cPrep.bx.x * s0 + cPrep.bx.y * s1 + cPrep.bx.z * s2
+        } else {
+          0.0
+        }
+        SdfHitSample(tRefined, phi, g, false, -1.0, adjVal)
+      }
+    }
+  }.toBuf
+
+  // Stage 3: Scale-invariant 4-tap AO + 40-step IQ soft shadows + studio IBL / zebra / diag / adjoint shading.
+  val baseCol = (0 until N).zip(hits.view).zip(hitSamples.view).map { (ph, hs) =>
+    val (pix, h) = ph
+    val (ro, rd) = cameraRayJitter(pix, rcfg.width, rcfg.height, rcfg.eye, fwd, right, camUp, rcfg.tanHalfFov, rcfg.jitterX, rcfg.jitterY)
+    if (!h.hit) {
+      if (rcfg.showWater) { oceanSkyColor(rd, lSun) } else { skyColor(rd) }
+    } else {
+      val hp = ro + rd * hs.t
+      val pxWorld = pixelWorldSize(hs.t, rcfg.tanHalfFov, rcfg.height)
+      val gradNorm = hs.dPhi.normSq.max(1e-24).sqrt
+      val cutTol = (2.2 * pxWorld).max(0.002 * sceneScale)
+      val onCutPlane = rcfg.mode == 2 && (hp.dot(sliceN) - rcfg.sliceOffset).abs < cutTol && hs.phi <= cutTol
+      if (onCutPlane) {
+        shadeSdfSliceV2(hp, hs.phi, rcfg.epsSdf, rcfg.dx, sliceU, sliceV, pxWorld, false, hs.isFine, gradNorm)
+      } else {
+        val n = v3Norm(hs.dPhi)
+        val aoDists = Arr(0.008 * sceneScale, 0.022 * sceneScale, 0.050 * sceneScale, 0.110 * sceneScale)
+        val aoWeights = Arr(1.0, 0.72, 0.48, 0.28)
+        val tMinSh = (0.008 * sceneScale).max(2.0 * hFine)
+        val tMaxSh = 1.25 * sceneScale
+        val nBias = (0.003 * sceneScale).max(1.2 * hFine)
+        val shMinStep = 0.0025 * sceneScale
+        val shMaxStep = 0.065 * sceneScale
+
+        val litRes = (0 until 44).foldLeft((0.0, (tMinSh, (1.0, (1e10, 0.0))))) { (st, k) =>
+          val (aoSum, (ts, (sh, (prevD, lastPhi)))) = st
+          val isAo = k < 4
+          if (!isAo && (ts > tMaxSh || sh <= 0.21)) {
+            st
+          } else {
+            val dProbe = select(isAo, aoDists(select(isAo, k, 0)), ts)
+            val p = if (isAo) { hp + n * dProbe } else { hp + n * nBias + lKey * ts }
+            val dw = p - pose.cg
+            val bPt = sdfFoldBodyPointPhi(pose.pivot + rotT.mulVec(dw), dims.symAxis, geom.symValue, pose.demihullOffset)
+            val useCoarseOnly = !isAo && fineBandGuard > 0.0 && lastPhi > fineBandGuard
+            val (inFineBox, uFine) = if (useCoarseOnly) {
+              (false, Vec3(0.0, 0.0, 0.0))
+            } else {
+              sdfInFineBox(fineDims, geom.fineOrigin, geom.fineSpacing, bSz, bPt)
+            }
+            val (useFine, (fBase, (fwx, (fwy, fwz)))) = if (inFineBox) {
+              val (ix, wx) = if (fineSmall) { quadBasis1DPhi11(uFine.x, dims.nx) } else { quadBasis1DPhi(uFine.x, dims.nx) }
+              val (iy, wy) = if (fineSmall) { quadBasis1DPhi11(uFine.y, dims.ny) } else { quadBasis1DPhi(uFine.y, dims.ny) }
+              val (iz, wz) = if (fineSmall) { quadBasis1DPhi11(uFine.z, dims.nz) } else { quadBasis1DPhi(uFine.z, dims.nz) }
+              val bx = (ix - 1) / safeB
+              val by = (iy - 1) / safeB
+              val bz = (iz - 1) / safeB
+              val slotIdx = (bx * dims.bdy + by) * dims.bdz + bz
+              val rawSlot = if (slotIdx >= 0 && slotIdx < S) { slots(slotIdx) } else { -1 }
+              val ok = rawSlot >= 0 && rawSlot < maxSlots
+              (ok, (rawSlot * blkStride + (((ix - 1) - bx * bSz) * edge + ((iy - 1) - by * bSz)) * edge + ((iz - 1) - bz * bSz), (wx, (wy, wz))))
+            } else {
+              (false, (0, (Vec3(0.0, 0.0, 0.0), (Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 0.0)))))
+            }
+            val phiRaw = if (useFine) {
+              val c27 = (0 until 27).map { m =>
+                val da = m / 9
+                val db = (m / 3) % 3
+                val dc = m % 3
+                pool(fBase + da * edge2 + db * edge + dc)
+              }
+              sdfEvalPhiFromArr27(fineDims, geom.fineOrigin, geom.fineSpacing, bPt, fwx, fwy, fwz, c27)
+            } else {
+              val ucx = (bPt.x - geom.coarseOrigin.x) / geom.coarseSpacing.x
+              val ucy = (bPt.y - geom.coarseOrigin.y) / geom.coarseSpacing.y
+              val ucz = (bPt.z - geom.coarseOrigin.z) / geom.coarseSpacing.z
+              val (cix, cwx) = if (coarseSmall) { quadBasis1DPhi11(ucx, dims.cnx) } else { quadBasis1DPhi(ucx, dims.cnx) }
+              val (ciy, cwy) = if (coarseSmall) { quadBasis1DPhi11(ucy, dims.cny) } else { quadBasis1DPhi(ucy, dims.cny) }
+              val (ciz, cwz) = if (coarseSmall) { quadBasis1DPhi11(ucz, dims.cnz) } else { quadBasis1DPhi(ucz, dims.cnz) }
+              val cBase = (cix - 1) * csx + (ciy - 1) * cpz + (ciz - 1)
+              val c27 = (0 until 27).map { m =>
+                val da = m / 9
+                val db = (m / 3) % 3
+                val dc = m % 3
+                coarse(cBase + da * csx + db * cpz + dc)
+              }
+              sdfEvalPhiFromArr27(coarseDims, geom.coarseOrigin, geom.coarseSpacing, bPt, cwx, cwy, cwz, c27)
+            }
+            val dEff = select(rcfg.mode == 2, phiRaw.max(rcfg.sliceOffset - p.dot(sliceN)), phiRaw)
+            if (isAo) {
+              val occ = (dProbe - dEff).posPart / dProbe
+              (aoSum + aoWeights(k) * occ, (ts, (sh, (prevD, lastPhi))))
+            } else {
+              val (nextTs, (shNew, nextPrevD)) = iqShadowStep(ts, sh, prevD, dEff, sceneScale, shMinStep, shMaxStep)
+              (aoSum, (nextTs, (shNew, (nextPrevD, phiRaw))))
+            }
+          }
+        }
+        val ao = (1.0 - 0.18 * litRes._1).clamp(0.28, 1.0)
+        // Paint / hull lines are evaluated in body coordinates so dynamic heave/pitch moves the bootstripe with the hull!
+        val bodyPaintPt = pose.pivot + rotT.mulVec(hp - pose.cg)
+        shadeHullSurfaceV2(
+          bodyPaintPt, n, rd, lKey, lFill, lRim, ao, litRes._2._2._1,
+          sceneScale, pxWorld, rcfg.mode, rcfg.showLines, rcfg.lineSpacing,
+          hs.isFine, gradNorm, hs.blockDist, hs.adjVal, rcfg.adjScale,
+        )
+      }
+    }
+  }.toBuf
+
+  // Stage 4 (host-dispatched): Mode 2 translucent exterior SDF contour slice (skips interior cut face).
+  val colSlice = if (rcfg.mode == 2) {
+    val margin = 0.015 * sceneScale
+    (0 until N).zip(hits.view).zip(hitSamples.view).zip(baseCol.view).map { (phhs, col) =>
+      val ((pix, h), hs) = phhs
+      val (ro, rd) = cameraRayJitter(pix, rcfg.width, rcfg.height, rcfg.eye, fwd, right, camUp, rcfg.tanHalfFov, rcfg.jitterX, rcfg.jitterY)
+      val denom = rd.dot(sliceN)
+      val tSl = (rcfg.sliceOffset - ro.dot(sliceN)) / select(denom.abs > 1e-5, denom, 1.0)
+      val span = rayBoxHit(ro, rd, rcfg.boxMin, rcfg.boxMax)
+      val sp = ro + rd * tSl
+      val pxWorld = pixelWorldSize(tSl.max(1e-3), rcfg.tanHalfFov, rcfg.height)
+      val cutTol = (2.2 * pxWorld).max(0.002 * sceneScale)
+      val inSliceBox = denom.abs > 1e-5 && tSl > span.re && tSl < span.im
+        && (!h.hit || tSl < hs.t - cutTol)
+        && sp.x >= rcfg.boxMin.x + margin && sp.x <= rcfg.boxMax.x - margin
+        && sp.y >= rcfg.boxMin.y + margin && sp.y <= rcfg.boxMax.y - margin
+        && sp.z >= rcfg.boxMin.z + margin && sp.z <= rcfg.boxMax.z - margin
+      if (inSliceBox) {
+        val dw = sp - pose.cg
+        val bPt = sdfFoldBodyPointPhi(pose.pivot + rotT.mulVec(dw), dims.symAxis, geom.symValue, pose.demihullOffset)
+        val (inFineBox, uFine) = sdfInFineBox(fineDims, geom.fineOrigin, geom.fineSpacing, bSz, bPt)
+        val (useFine, (fBase, (fwx, (fwy, fwz)))) = if (inFineBox) {
+          val (ix, wx) = if (fineSmall) { quadBasis1DPhi11(uFine.x, dims.nx) } else { quadBasis1DPhi(uFine.x, dims.nx) }
+          val (iy, wy) = if (fineSmall) { quadBasis1DPhi11(uFine.y, dims.ny) } else { quadBasis1DPhi(uFine.y, dims.ny) }
+          val (iz, wz) = if (fineSmall) { quadBasis1DPhi11(uFine.z, dims.nz) } else { quadBasis1DPhi(uFine.z, dims.nz) }
+          val bx = (ix - 1) / safeB
+          val by = (iy - 1) / safeB
+          val bz = (iz - 1) / safeB
+          val slotIdx = (bx * dims.bdy + by) * dims.bdz + bz
+          val rawSlot = if (slotIdx >= 0 && slotIdx < S) { slots(slotIdx) } else { -1 }
+          val ok = rawSlot >= 0 && rawSlot < maxSlots
+          (ok, (rawSlot * blkStride + (((ix - 1) - bx * bSz) * edge + ((iy - 1) - by * bSz)) * edge + ((iz - 1) - bz * bSz), (wx, (wy, wz))))
+        } else {
+          (false, (0, (Vec3(0.0, 0.0, 0.0), (Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 0.0)))))
+        }
+        val phiSl = if (useFine) {
+          val c27 = (0 until 27).map { m =>
+            val da = m / 9
+            val db = (m / 3) % 3
+            val dc = m % 3
+            pool(fBase + da * edge2 + db * edge + dc)
+          }
+          sdfEvalPhiFromArr27(fineDims, geom.fineOrigin, geom.fineSpacing, bPt, fwx, fwy, fwz, c27)
+        } else {
+          val ucx = (bPt.x - geom.coarseOrigin.x) / geom.coarseSpacing.x
+          val ucy = (bPt.y - geom.coarseOrigin.y) / geom.coarseSpacing.y
+          val ucz = (bPt.z - geom.coarseOrigin.z) / geom.coarseSpacing.z
+          val (cix, cwx) = if (coarseSmall) { quadBasis1DPhi11(ucx, dims.cnx) } else { quadBasis1DPhi(ucx, dims.cnx) }
+          val (ciy, cwy) = if (coarseSmall) { quadBasis1DPhi11(ucy, dims.cny) } else { quadBasis1DPhi(ucy, dims.cny) }
+          val (ciz, cwz) = if (coarseSmall) { quadBasis1DPhi11(ucz, dims.cnz) } else { quadBasis1DPhi(ucz, dims.cnz) }
+          val cBase = (cix - 1) * csx + (ciy - 1) * cpz + (ciz - 1)
+          val c27 = (0 until 27).map { m =>
+            val da = m / 9
+            val db = (m / 3) % 3
+            val dc = m % 3
+            coarse(cBase + da * csx + db * cpz + dc)
+          }
+          sdfEvalPhiFromArr27(coarseDims, geom.coarseOrigin, geom.coarseSpacing, bPt, cwx, cwy, cwz, c27)
+        }
+        val sc = shadeSdfSliceV2(sp, phiSl, rcfg.epsSdf, rcfg.dx, sliceU, sliceV, pxWorld, false, useFine, 1.0)
+        val aSl = select(phiSl <= 0.004 * sceneScale, 1.0, select(phiSl <= rcfg.epsSdf * 2.5, 0.82, 0.48))
+        col.lerpTo(sc, aSl)
+      } else {
+        col
+      }
+    }.toBuf
+  } else {
+    baseCol
+  }
+
+  // Stage 5 (host-dispatched): Mode 1 Exact Amanatides-Woo 3D DDA cut-cell voxel shell (`0.06 < chi < 0.94`).
+  val voxStage = if (rcfg.mode == 1) {
+    val dx = rcfg.dx.max(1e-4)
+    (0 until N).zip(hits.view).zip(hitSamples.view).zip(colSlice.view).map { (phhs, col) =>
+      val ((pix, h), hs) = phhs
+      val (ro, rd) = cameraRayJitter(pix, rcfg.width, rcfg.height, rcfg.eye, fwd, right, camUp, rcfg.tanHalfFov, rcfg.jitterX, rcfg.jitterY)
+      val boxSpan = rayBoxHit(ro, rd, rcfg.boxMin, rcfg.boxMax)
+      val clipSpan = clipRayHalfSpace(ro, rd, boxSpan.re, boxSpan.im, sliceN, rcfg.sliceOffset)
+      val tStart = clipSpan.re
+      val tEnd = select(h.hit, hs.t.min(clipSpan.im), clipSpan.im)
+      if (tEnd < tStart) {
+        VoxOut(col, hs.t, h.hit)
+      } else {
+        val stepX = select(rd.x >= 0.0, 1, -1)
+        val stepY = select(rd.y >= 0.0, 1, -1)
+        val stepZ = select(rd.z >= 0.0, 1, -1)
+        val invX = 1.0 / select(rd.x.abs > 1e-9, rd.x, 1e-9)
+        val invY = 1.0 / select(rd.y.abs > 1e-9, rd.y, 1e-9)
+        val invZ = 1.0 / select(rd.z.abs > 1e-9, rd.z, 1e-9)
+        val tDeltaX = select(rd.x.abs > 1e-9, dx * invX.abs, 1e9)
+        val tDeltaY = select(rd.y.abs > 1e-9, dx * invY.abs, 1e9)
+        val tDeltaZ = select(rd.z.abs > 1e-9, dx * invZ.abs, 1e9)
+        val (ijk0, tMax0) = ddaResetAt(ro, rd, tStart, rcfg.boxMin, dx, invX, invY, invZ)
+
+        val initDda = (ijk0, ((tStart, tMax0), (false, (0.0, (false, Vec3(0.0, 0.0, 1.0))))))
+        val ddaRes = (0 until 256).foldLeft(initDda) { (vs, _) =>
+          val ((ix, (iy, iz)), ((tCurr, (tmx, (tmy, tmz))), (vhit, _))) = vs
+          if (vhit || tCurr > tEnd || ix < 0 || iy < 0 || iz < 0 || ix > 2000 || iy > 2000 || iz > 2000) {
+            vs
+          } else {
+            val cOrg = Vec3(rcfg.boxMin.x + ix * dx, rcfg.boxMin.y + iy * dx, rcfg.boxMin.z + iz * dx)
+            val cCtr = cOrg + Vec3(0.5 * dx, 0.5 * dx, 0.5 * dx)
+            val dw = cCtr - pose.cg
+            val bPt = sdfFoldBodyPointPhi(pose.pivot + rotT.mulVec(dw), dims.symAxis, geom.symValue, pose.demihullOffset)
+            val (inFineBox, uFine) = sdfInFineBox(fineDims, geom.fineOrigin, geom.fineSpacing, bSz, bPt)
+            val (useFine, (fBase, (fwx, (fwy, fwz)))) = if (inFineBox) {
+              val (fix, wx) = if (fineSmall) { quadBasis1DPhi11(uFine.x, dims.nx) } else { quadBasis1DPhi(uFine.x, dims.nx) }
+              val (fiy, wy) = if (fineSmall) { quadBasis1DPhi11(uFine.y, dims.ny) } else { quadBasis1DPhi(uFine.y, dims.ny) }
+              val (fiz, wz) = if (fineSmall) { quadBasis1DPhi11(uFine.z, dims.nz) } else { quadBasis1DPhi(uFine.z, dims.nz) }
+              val bx = (fix - 1) / safeB
+              val by = (fiy - 1) / safeB
+              val bz = (fiz - 1) / safeB
+              val slotIdx = (bx * dims.bdy + by) * dims.bdz + bz
+              val rawSlot = if (slotIdx >= 0 && slotIdx < S) { slots(slotIdx) } else { -1 }
+              val ok = rawSlot >= 0 && rawSlot < maxSlots
+              (ok, (rawSlot * blkStride + (((fix - 1) - bx * bSz) * edge + ((fiy - 1) - by * bSz)) * edge + ((fiz - 1) - bz * bSz), (wx, (wy, wz))))
+            } else {
+              (false, (0, (Vec3(0.0, 0.0, 0.0), (Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 0.0)))))
+            }
+            val phiC = if (useFine) {
+              val c27 = (0 until 27).map { m =>
+                val da = m / 9
+                val db = (m / 3) % 3
+                val dc = m % 3
+                pool(fBase + da * edge2 + db * edge + dc)
+              }
+              sdfEvalPhiFromArr27(fineDims, geom.fineOrigin, geom.fineSpacing, bPt, fwx, fwy, fwz, c27)
+            } else {
+              val ucx = (bPt.x - geom.coarseOrigin.x) / geom.coarseSpacing.x
+              val ucy = (bPt.y - geom.coarseOrigin.y) / geom.coarseSpacing.y
+              val ucz = (bPt.z - geom.coarseOrigin.z) / geom.coarseSpacing.z
+              val (cix, cwx) = if (coarseSmall) { quadBasis1DPhi11(ucx, dims.cnx) } else { quadBasis1DPhi(ucx, dims.cnx) }
+              val (ciy, cwy) = if (coarseSmall) { quadBasis1DPhi11(ucy, dims.cny) } else { quadBasis1DPhi(ucy, dims.cny) }
+              val (ciz, cwz) = if (coarseSmall) { quadBasis1DPhi11(ucz, dims.cnz) } else { quadBasis1DPhi(ucz, dims.cnz) }
+              val cBase = (cix - 1) * csx + (ciy - 1) * cpz + (ciz - 1)
+              val c27 = (0 until 27).map { m =>
+                val da = m / 9
+                val db = (m / 3) % 3
+                val dc = m % 3
+                coarse(cBase + da * csx + db * cpz + dc)
+              }
+              sdfEvalPhiFromArr27(coarseDims, geom.coarseOrigin, geom.coarseSpacing, bPt, cwx, cwy, cwz, c27)
+            }
+            val chiC = sdfSmoothstepChi(phiC, rcfg.epsSdf)
+            val onKeptSide = cCtr.dot(sliceN) >= rcfg.sliceOffset - 0.5 * dx
+            if (onKeptSide && chiC > 0.06 && chiC < 0.94) {
+              val (_, (_, (_, (_, (fromDda, fN))))) = vs
+              ((ix, (iy, iz)), ((tCurr, (tmx, (tmy, tmz))), (true, (chiC, (fromDda, fN)))))
+            } else {
+              val tNext = tmx.min(tmy).min(tmz)
+              val tJump = tCurr + (phiC - rcfg.epsSdf - 1.15 * dx).posPart * 0.80
+              if (phiC > rcfg.epsSdf + 1.85 * dx && tJump > tNext + 0.5 * dx) {
+                val (jIjk, jTmax) = ddaResetAt(ro, rd, tJump, rcfg.boxMin, dx, invX, invY, invZ)
+                (jIjk, ((tJump, jTmax), (false, (0.0, (false, Vec3(0.0, 0.0, 1.0))))))
+              } else {
+                val (nIjk, (nTstate, nfN)) = ddaStepOne(ix, iy, iz, tmx, tmy, tmz, stepX, stepY, stepZ, tDeltaX, tDeltaY, tDeltaZ)
+                (nIjk, (nTstate, (false, (0.0, (true, nfN)))))
+              }
+            }
+          }
+        }
+        val ((ixV, (iyV, izV)), ((tDda, _), (vFound, (chiV, (fromDda, ddaN))))) = ddaRes
+        if (vFound) {
+          val cOrgV = Vec3(rcfg.boxMin.x + ixV * dx, rcfg.boxMin.y + iyV * dx, rcfg.boxMin.z + izV * dx)
+          val cSpan = rayBoxHit(ro, rd, cOrgV, cOrgV + Vec3(dx, dx, dx))
+          val tVox = select(fromDda, tDda, cSpan.re)
+          if (!h.hit || tVox < hs.t) {
+            val vp = ro + rd * tVox
+            val nFace = if (fromDda) { ddaN } else { voxelBoxFaceNormal(vp, cOrgV, dx) }
+            val pxWorld = pixelWorldSize(tVox, rcfg.tanHalfFov, rcfg.height)
+            val vCol = shadeVoxelCubeV2(vp, cOrgV, dx, nFace, lKey, lFill, chiV, pxWorld)
+            VoxOut(col.lerpTo(vCol, 0.90), tVox, true)
+          } else {
+            VoxOut(col, hs.t, h.hit)
+          }
+        } else {
+          VoxOut(col, hs.t, h.hit)
+        }
+      }
+    }.toBuf
+  } else {
+    hits.view.zip(hitSamples.view).zip(colSlice.view).map { (hhs, col) =>
+      VoxOut(col, hhs._2.t, hhs._1.hit)
+    }.toBuf
+  }
+
+  // Stage 6: Water surface (calm z=0 OR live 2D wave heightfield eta(x, y)) with Beer-Lambert absorption,
+  // waterline meniscus/contact AO, & fast coarse-only planar hull reflection; OR studio floor + drop shadow.
+  val waveMaxEff = (wcfg.maxAmp * wcfg.ampScale).max(0.005 * sceneScale)
+  val hWave = wcfg.dx.min(wcfg.dy).max(0.005 * sceneScale)
+  (0 until N).zip(voxStage.view).map { (pix, vo) =>
+    val (ro, rd) = cameraRayJitter(pix, rcfg.width, rcfg.height, rcfg.eye, fwd, right, camUp, rcfg.tanHalfFov, rcfg.jitterX, rcfg.jitterY)
+    val maxWaterT = (150.0 * sceneScale).max(400.0)
+    val tObj = select(vo.hasOb, vo.tVis, 1e9)
+
+    val finalLin = if (rcfg.showWater) {
+      // Intersect water: either dynamic 2D wave heightfield eta(x, y) or calm plane z = 0
+      val (hasWater, (tWater, nWave)) = if (hasWaveField) {
+        val slab = rayZSlabHit(ro, rd, -waveMaxEff, waveMaxEff)
+        val tS0 = slab.re
+        val tS1 = slab.im.min(tObj).min(maxWaterT)
+        if (rd.z >= -1e-5 || tS1 < tS0) {
+          (false, (1e9, Vec3(0.0, 0.0, 1.0)))
+        } else {
+          val wRes = (0 until 64).foldLeft((tS0, (tS0, false))) { (ws, _) =>
+            val (tw, (twPrev, whit)) = ws
+            if (whit || tw > tS1) {
+              ws
+            } else {
+              val pw = ro + rd * tw
+              val (inD, ((i00, (i10, (i01, i11))), (fx, (fy, eW)))) = waveGridPrep(
+                pw.x, pw.y, wcfg.originX, wcfg.originY, wcfg.dx, wcfg.dy, wcfg.nx, wcfg.ny, wcfg.symY,
+              )
+              val eta = if (inD) {
+                waveBilinearEval(waveEta(i00), waveEta(i10), waveEta(i01), waveEta(i11), fx, fy, eW, wcfg.ampScale)
+              } else {
+                0.0
+              }
+              val dz = pw.z - eta
+              if (dz <= 0.0) {
+                (tw, (twPrev, true))
+              } else {
+                val stepW = (dz * 0.65 / (-rd.z).max(0.12)).clamp(0.35 * hWave, 2.5 * hWave)
+                (tw + stepW, (tw, false))
+              }
+            }
+          }
+          val (twHit, (twLo, wFound)) = wRes
+          if (!wFound) {
+            // Grazing distant horizon rays beyond the 64-step wave slab fall back smoothly to calm z = 0
+            // (do not fall back if the march terminated at tS1, e.g. hull above a wave trough).
+            val twCalm = -ro.z / rd.z
+            (twHit <= tS1 && twCalm > 0.0 && twCalm < maxWaterT && twCalm < tObj, (twCalm, Vec3(0.0, 0.0, 1.0)))
+          } else {
+            // 4-step bisection refinement on [twLo, twHit]
+            val br = (0 until 4).foldLeft((twLo, twHit)) { (ab, _) =>
+              val (tLo, tHi) = ab
+              val tMid = 0.5 * (tLo + tHi)
+              val pm = ro + rd * tMid
+              val (inD, ((i00, (i10, (i01, i11))), (fx, (fy, eW)))) = waveGridPrep(
+                pm.x, pm.y, wcfg.originX, wcfg.originY, wcfg.dx, wcfg.dy, wcfg.nx, wcfg.ny, wcfg.symY,
+              )
+              val etaM = if (inD) {
+                waveBilinearEval(waveEta(i00), waveEta(i10), waveEta(i01), waveEta(i11), fx, fy, eW, wcfg.ampScale)
+              } else {
+                0.0
+              }
+              if (pm.z - etaM > 0.0) { (tMid, tHi) } else { (tLo, tMid) }
+            }
+            val tExact = 0.5 * (br._1 + br._2)
+            val wp0 = ro + rd * tExact
+            // Full-cell central difference acts as a smooth C1 derivative filter across bilinear cells
+            val epsW = 1.0 * hWave
+            val (inXm, ((xm00, (xm10, (xm01, xm11))), (fxm, (fym, eXm)))) = waveGridPrep(
+              wp0.x - epsW, wp0.y, wcfg.originX, wcfg.originY, wcfg.dx, wcfg.dy, wcfg.nx, wcfg.ny, wcfg.symY,
+            )
+            val etaXm = if (inXm) { waveBilinearEval(waveEta(xm00), waveEta(xm10), waveEta(xm01), waveEta(xm11), fxm, fym, eXm, wcfg.ampScale) } else { 0.0 }
+            val (inXp, ((xp00, (xp10, (xp01, xp11))), (fxp, (fyp, eXp)))) = waveGridPrep(
+              wp0.x + epsW, wp0.y, wcfg.originX, wcfg.originY, wcfg.dx, wcfg.dy, wcfg.nx, wcfg.ny, wcfg.symY,
+            )
+            val etaXp = if (inXp) { waveBilinearEval(waveEta(xp00), waveEta(xp10), waveEta(xp01), waveEta(xp11), fxp, fyp, eXp, wcfg.ampScale) } else { 0.0 }
+            val (inYm, ((ym00, (ym10, (ym01, ym11))), (fxym, (fyym, eYm)))) = waveGridPrep(
+              wp0.x, wp0.y - epsW, wcfg.originX, wcfg.originY, wcfg.dx, wcfg.dy, wcfg.nx, wcfg.ny, wcfg.symY,
+            )
+            val etaYm = if (inYm) { waveBilinearEval(waveEta(ym00), waveEta(ym10), waveEta(ym01), waveEta(ym11), fxym, fyym, eYm, wcfg.ampScale) } else { 0.0 }
+            val (inYp, ((yp00, (yp10, (yp01, yp11))), (fxyp, (fyyp, eYp)))) = waveGridPrep(
+              wp0.x, wp0.y + epsW, wcfg.originX, wcfg.originY, wcfg.dx, wcfg.dy, wcfg.nx, wcfg.ny, wcfg.symY,
+            )
+            val etaYp = if (inYp) { waveBilinearEval(waveEta(yp00), waveEta(yp10), waveEta(yp01), waveEta(yp11), fxyp, fyyp, eYp, wcfg.ampScale) } else { 0.0 }
+            val dEx = (etaXp - etaXm) / (2.0 * epsW)
+            val dEy = (etaYp - etaYm) / (2.0 * epsW)
+            (true, (tExact, v3Norm(Vec3(-dEx, -dEy, 1.0))))
+          }
+        }
+      } else {
+        val hitPlane = rd.z < -1e-5
+        val tw = select(hitPlane, -ro.z / select(hitPlane, rd.z, -1.0), 1e9)
+        (hitPlane && tw > 0.0 && tw < maxWaterT && tw < tObj, (tw, Vec3(0.0, 0.0, 1.0)))
+      }
+
+      if (hasWater && tWater < tObj) {
+        val wp = ro + rd * tWater
+        // 1 coarse SDF eval at wp for waterline contact AO & meniscus/foam rim
+        val dwW = wp - pose.cg
+        val bPtW = sdfFoldBodyPointPhi(pose.pivot + rotT.mulVec(dwW), dims.symAxis, geom.symValue, pose.demihullOffset)
+        val (cixW, cwxW) = if (coarseSmall) { quadBasis1DPhi11((bPtW.x - geom.coarseOrigin.x) / geom.coarseSpacing.x, dims.cnx) } else { quadBasis1DPhi((bPtW.x - geom.coarseOrigin.x) / geom.coarseSpacing.x, dims.cnx) }
+        val (ciyW, cwyW) = if (coarseSmall) { quadBasis1DPhi11((bPtW.y - geom.coarseOrigin.y) / geom.coarseSpacing.y, dims.cny) } else { quadBasis1DPhi((bPtW.y - geom.coarseOrigin.y) / geom.coarseSpacing.y, dims.cny) }
+        val (cizW, cwzW) = if (coarseSmall) { quadBasis1DPhi11((bPtW.z - geom.coarseOrigin.z) / geom.coarseSpacing.z, dims.cnz) } else { quadBasis1DPhi((bPtW.z - geom.coarseOrigin.z) / geom.coarseSpacing.z, dims.cnz) }
+        val cBaseW = (cixW - 1) * csx + (ciyW - 1) * cpz + (cizW - 1)
+        val c27W = (0 until 27).map { m =>
+          val da = m / 9
+          val db = (m / 3) % 3
+          val dc = m % 3
+          coarse(cBaseW + da * csx + db * cpz + dc)
+        }
+        val phiW = sdfEvalPhiFromArr27(coarseDims, geom.coarseOrigin, geom.coarseSpacing, bPtW, cwxW, cwyW, cwzW, c27W)
+
+        // Fast 36-step coarse-only planar hull reflection (only traces when reflected ray hits hull AABB)
+        val rdRefl = v3Norm(rd - nWave * (2.0 * rd.dot(nWave)))
+        val roRefl = wp + Vec3(0.0, 0.0, 0.002 * sceneScale)
+        val rSpan = rayBoxHit(roRefl, rdRefl, rcfg.boxMin, rcfg.boxMax)
+        val (hasRefl, (reflCol, reflFade)) = if (rdRefl.z > -0.15 && rSpan.im >= rSpan.re) {
+          val rRes = (0 until 36).foldLeft((rSpan.re, false)) { (rs, _) =>
+            val (tr, rhit) = rs
+            if (rhit || tr > rSpan.im) {
+              rs
+            } else {
+              val rp = roRefl + rdRefl * tr
+              val dwR = rp - pose.cg
+              val bPtR = sdfFoldBodyPointPhi(pose.pivot + rotT.mulVec(dwR), dims.symAxis, geom.symValue, pose.demihullOffset)
+              val (ixR, wxR) = if (coarseSmall) { quadBasis1DPhi11((bPtR.x - geom.coarseOrigin.x) / geom.coarseSpacing.x, dims.cnx) } else { quadBasis1DPhi((bPtR.x - geom.coarseOrigin.x) / geom.coarseSpacing.x, dims.cnx) }
+              val (iyR, wyR) = if (coarseSmall) { quadBasis1DPhi11((bPtR.y - geom.coarseOrigin.y) / geom.coarseSpacing.y, dims.cny) } else { quadBasis1DPhi((bPtR.y - geom.coarseOrigin.y) / geom.coarseSpacing.y, dims.cny) }
+              val (izR, wzR) = if (coarseSmall) { quadBasis1DPhi11((bPtR.z - geom.coarseOrigin.z) / geom.coarseSpacing.z, dims.cnz) } else { quadBasis1DPhi((bPtR.z - geom.coarseOrigin.z) / geom.coarseSpacing.z, dims.cnz) }
+              val bR = (ixR - 1) * csx + (iyR - 1) * cpz + (izR - 1)
+              val c27R = (0 until 27).map { m =>
+                val da = m / 9
+                val db = (m / 3) % 3
+                val dc = m % 3
+                coarse(bR + da * csx + db * cpz + dc)
+              }
+              val phiR = sdfEvalPhiFromArr27(coarseDims, geom.coarseOrigin, geom.coarseSpacing, bPtR, wxR, wyR, wzR, c27R)
+              if (phiR < 0.0025 * sceneScale) {
+                (tr, true)
+              } else {
+                (tr + (phiR * 0.85).max(0.002 * sceneScale), false)
+              }
+            }
+          }
+          if (rRes._2) {
+            val rp = roRefl + rdRefl * rRes._1
+            val dwR = rp - pose.cg
+            val bRawR = pose.pivot + rotT.mulVec(dwR)
+            val (bPtR, (sFlipsR, aFlipR)) = sdfFoldBodyPointFull(bRawR, dims.symAxis, geom.symValue, pose.demihullOffset)
+            val cPrepR = sdfBrickPrepFolded(coarseDims, geom.coarseOrigin, geom.coarseSpacing, rotT, dwR, bPtR, sFlipsR, aFlipR)
+            val bR = (cPrepR.ix - 1) * csx + (cPrepR.iy - 1) * cpz + (cPrepR.iz - 1)
+            val c27R = (0 until 27).map { m =>
+              val da = m / 9
+              val db = (m / 3) % 3
+              val dc = m % 3
+              coarse(bR + da * csx + db * cpz + dc)
+            }
+            val (_, gR) = sdfEvalFromArr27(coarseDims, coarseGeomT, cPrepR, c27R)
+            val rCol = shadeHullReflected(bRawR, gR, rdRefl, lKey, sceneScale)
+            val rFade = (-0.45 * rRes._1 / sceneScale).exp
+            (true, (rCol, rFade))
+          } else {
+            (false, (Vec3(0.0, 0.0, 0.0), 0.0))
+          }
+        } else {
+          (false, (Vec3(0.0, 0.0, 0.0), 0.0))
+        }
+
+        val pxWorld = pixelWorldSize(tWater, rcfg.tanHalfFov, rcfg.height)
+        shadeWaterSurface(
+          vo.col, ro, rd, wp, nWave, lSun, tWater, tObj, vo.hasOb,
+          phiW, reflCol, hasRefl, reflFade, sceneScale, pxWorld, hasWaveField, waveMaxEff, rcfg.showLines,
+        )
+      } else {
+        vo.col
+      }
+    } else if (rcfg.showFloor && rd.z < -1e-5) {
+      val tFloor = (rcfg.floorZ - ro.z) / rd.z
+      if (tFloor > 0.0 && tFloor < maxWaterT && tFloor < tObj) {
+        val fp = ro + rd * tFloor
+        val dwF = fp - pose.cg
+        val bPtF = sdfFoldBodyPointPhi(pose.pivot + rotT.mulVec(dwF), dims.symAxis, geom.symValue, pose.demihullOffset)
+        val (cixF, cwxF) = if (coarseSmall) { quadBasis1DPhi11((bPtF.x - geom.coarseOrigin.x) / geom.coarseSpacing.x, dims.cnx) } else { quadBasis1DPhi((bPtF.x - geom.coarseOrigin.x) / geom.coarseSpacing.x, dims.cnx) }
+        val (ciyF, cwyF) = if (coarseSmall) { quadBasis1DPhi11((bPtF.y - geom.coarseOrigin.y) / geom.coarseSpacing.y, dims.cny) } else { quadBasis1DPhi((bPtF.y - geom.coarseOrigin.y) / geom.coarseSpacing.y, dims.cny) }
+        val (cizF, cwzF) = if (coarseSmall) { quadBasis1DPhi11((bPtF.z - geom.coarseOrigin.z) / geom.coarseSpacing.z, dims.cnz) } else { quadBasis1DPhi((bPtF.z - geom.coarseOrigin.z) / geom.coarseSpacing.z, dims.cnz) }
+        val cBaseF = (cixF - 1) * csx + (ciyF - 1) * cpz + (cizF - 1)
+        val c27F = (0 until 27).map { m =>
+          val da = m / 9
+          val db = (m / 3) % 3
+          val dc = m % 3
+          coarse(cBaseF + da * csx + db * cpz + dc)
+        }
+        val phiF = sdfEvalPhiFromArr27(coarseDims, geom.coarseOrigin, geom.coarseSpacing, bPtF, cwxF, cwyF, cwzF, c27F)
+        val pxWorld = pixelWorldSize(tFloor, rcfg.tanHalfFov, rcfg.height)
+        shadeStudioFloor(vo.col, fp, rd, tFloor, phiF, sceneScale, pxWorld)
+      } else {
+        vo.col
+      }
+    } else {
+      vo.col
+    }
+    if (rcfg.outputLinear) { finalLin } else { linearToDisplay(finalLin) }
+  }.toBuf
+}
+
+// ============================================================================
+// Kernel 2: Upgraded 4-Component Packed Dense CSG Craft Metal GPU Raymarcher
+// ============================================================================
+kernel def render_sdf_craft[B, N](
+  atlas: Buf[F32, B],
+  comps: Arr[SdfCraftComp[F32], 4],
+  cg:    Vec3[F32],
+  quat:  Quat2x2[Complex[F32]],
+  rcfg:  SdfRenderCfg,
+): Buf[Vec3[F32], N] = {
+  val (fwd, (right, camUp)) = cameraBasis(rcfg.eye, rcfg.lookAt, rcfg.upHint)
+  val (lStudioKey, (lFill, lRim)) = studioLights(fwd, right, rcfg.upHint)
+  val lSun = oceanSunDir(fwd, right, rcfg.upHint)
+  val lKey = v3Select(rcfg.showWater, lSun, lStudioKey)
+  val sliceN = v3Norm(rcfg.sliceNormal)
+  val (sliceU, sliceV) = sliceTangentBasis(sliceN)
+  val sceneScale = rcfg.sceneScale.max(0.25)
+  val rotT = quat.toRotTranspose
   val c0 = comps(0)
   val d0 = (c0.nx, c0.ny, c0.nz)
   val g0 = (c0.geom.origin, (c0.geom.spacing, c0.geom.symValue))
   val py0 = c0.ny + 2
   val pz0 = c0.nz + 2
-  pts.zip(active).map { (p, act) =>
-    if (!act) {
-      SdfSample(10.0, Vec3(0.0, 0.0, 1.0))
+  val sx0 = py0 * pz0
+  val hBase = c0.geom.spacing.x.max(c0.geom.spacing.y).max(c0.geom.spacing.z)
+
+  // Stage 1: Verified over-relaxed sphere tracing with cone hit tolerance.
+  val hits = (0 until N).map { pix =>
+    val (ro, rd) = cameraRayJitter(pix, rcfg.width, rcfg.height, rcfg.eye, fwd, right, camUp, rcfg.tanHalfFov, rcfg.jitterX, rcfg.jitterY)
+    val boxSpan = rayBoxHit(ro, rd, rcfg.boxMin, rcfg.boxMax)
+    val span = if (rcfg.mode == 2) {
+      clipRayHalfSpace(ro, rd, boxSpan.re, boxSpan.im, sliceN, rcfg.sliceOffset)
     } else {
-      val dw = p - cg
+      boxSpan
+    }
+    val tStart = span.re
+    val tEnd = span.im
+    if (tEnd < tStart) {
+      RayHit(1e9, 1e9, 10.0, false)
+    } else {
+      val initSt = (tStart, (tStart, (0.0, (0.0, (0.0, false)))))
+      val res = (0 until 144).foldLeft(initSt) { (st, _) =>
+        val (t, (tPrev, (prevSafeR, (prevStep, (_, hit))))) = st
+        if (hit || t > tEnd) {
+          st
+        } else {
+          val p = ro + rd * t
+          val dw = p - cg
+          val craftBodyPt = rotT.mulVec(dw)
+          val bPt0 = sdfFoldBodyPointPhi(craftBodyPt - c0.localOffset, c0.symAxis, c0.geom.symValue, c0.demiOff)
+          val (ix0, wx0) = quadBasis1DPhiSafe((bPt0.x - c0.geom.origin.x) / c0.geom.spacing.x, c0.nx)
+          val (iy0, wy0) = quadBasis1DPhiSafe((bPt0.y - c0.geom.origin.y) / c0.geom.spacing.y, c0.ny)
+          val (iz0, wz0) = quadBasis1DPhiSafe((bPt0.z - c0.geom.origin.z) / c0.geom.spacing.z, c0.nz)
+          val base0 = c0.atlasOffset + (ix0 - 1) * sx0 + (iy0 - 1) * pz0 + (iz0 - 1)
+          val arr0 = (0 until 27).map { m =>
+            val da = m / 9
+            val db = (m / 3) % 3
+            val dc = m % 3
+            atlas(base0 + da * sx0 + db * pz0 + dc)
+          }
+          val phi0 = sdfEvalPhiFromArr27(d0, c0.geom.origin, c0.geom.spacing, bPt0, wx0, wy0, wz0, arr0)
+          val phi = (0 until 3).foldLeft(phi0) { (acc, j) =>
+            val cj = comps(j + 1)
+            if (!cj.active) {
+              acc
+            } else {
+              val dj = (cj.nx, cj.ny, cj.nz)
+              val gj = (cj.geom.origin, (cj.geom.spacing, cj.geom.symValue))
+              val aabbD = sdfBrickAabbDistBody(dj, cj.symAxis, gj, cj.localOffset, cj.demiOff, craftBodyPt)
+              if (sdfCsgCanSkipPhi(cj.csgOp, acc, aabbD, cj.smoothK)) {
+                acc
+              } else {
+                val pyj = cj.ny + 2
+                val pzj = cj.nz + 2
+                val sxj = pyj * pzj
+                val bPtj = sdfFoldBodyPointPhi(craftBodyPt - cj.localOffset, cj.symAxis, cj.geom.symValue, cj.demiOff)
+                val (ixj, wxj) = quadBasis1DPhiSafe((bPtj.x - cj.geom.origin.x) / cj.geom.spacing.x, cj.nx)
+                val (iyj, wyj) = quadBasis1DPhiSafe((bPtj.y - cj.geom.origin.y) / cj.geom.spacing.y, cj.ny)
+                val (izj, wzj) = quadBasis1DPhiSafe((bPtj.z - cj.geom.origin.z) / cj.geom.spacing.z, cj.nz)
+                val basej = cj.atlasOffset + (ixj - 1) * sxj + (iyj - 1) * pzj + (izj - 1)
+                val arrj = (0 until 27).map { m =>
+                  val da = m / 9
+                  val db = (m / 3) % 3
+                  val dc = m % 3
+                  atlas(basej + da * sxj + db * pzj + dc)
+                }
+                val phij = sdfEvalPhiFromArr27(dj, cj.geom.origin, cj.geom.spacing, bPtj, wxj, wyj, wzj, arrj)
+                sdfCsgOp(cj.csgOp, acc, phij, cj.smoothK)
+              }
+            }
+          }
+          val safeR = phi * 0.85
+          val overshot = prevStep > 0.0 && (prevSafeR + safeR.posPart) < prevStep
+          if (overshot) {
+            val tBack = (t - prevStep) + prevSafeR
+            (tBack, (tPrev, (0.0, (0.0, (0.0, false)))))
+          } else {
+            val pixTol = (0.35 * t * rcfg.tanHalfFov / (rcfg.height * 1.0)).clamp(1e-5 * sceneScale, 0.002 * sceneScale)
+            if (phi < pixTol) {
+              (t, (tPrev, (prevSafeR, (prevStep, (phi, true)))))
+            } else {
+              val omega = select(safeR > 2.5 * hBase, 1.30, 1.0)
+              val step = (safeR * omega).max(0.5 * pixTol)
+              (t + step, (t, (safeR, (step, (phi, false)))))
+            }
+          }
+        }
+      }
+      RayHit(res._1, res._2._1, res._2._2._2._2._1, res._2._2._2._2._2)
+    }
+  }.toBuf
+
+  // Stage 2: 4-step bisection root refinement + exact analytical C1 normal.
+  val hitSamples = (0 until N).zip(hits.view).map { (pix, h) =>
+    if (!h.hit) {
+      SdfHitSample(1e9, 10.0, Vec3(0.0, 0.0, 1.0), true, -1.0, 0.0)
+    } else {
+      val (ro, rd) = cameraRayJitter(pix, rcfg.width, rcfg.height, rcfg.eye, fwd, right, camUp, rcfg.tanHalfFov, rcfg.jitterX, rcfg.jitterY)
+      val tRefined = if (h.phiHit < 0.0 && h.t > h.tPrev + 1e-6 * sceneScale) {
+        val br = (0 until 4).foldLeft((h.tPrev, h.t)) { (ab, _) =>
+          val (tLo, tHi) = ab
+          val tMid = 0.5 * (tLo + tHi)
+          val pm = ro + rd * tMid
+          val dwm = pm - cg
+          val cbm = rotT.mulVec(dwm)
+          val bPt0 = sdfFoldBodyPointPhi(cbm - c0.localOffset, c0.symAxis, c0.geom.symValue, c0.demiOff)
+          val (ix0, wx0) = quadBasis1DPhiSafe((bPt0.x - c0.geom.origin.x) / c0.geom.spacing.x, c0.nx)
+          val (iy0, wy0) = quadBasis1DPhiSafe((bPt0.y - c0.geom.origin.y) / c0.geom.spacing.y, c0.ny)
+          val (iz0, wz0) = quadBasis1DPhiSafe((bPt0.z - c0.geom.origin.z) / c0.geom.spacing.z, c0.nz)
+          val base0 = c0.atlasOffset + (ix0 - 1) * sx0 + (iy0 - 1) * pz0 + (iz0 - 1)
+          val arr0 = (0 until 27).map { m =>
+            val da = m / 9
+            val db = (m / 3) % 3
+            val dc = m % 3
+            atlas(base0 + da * sx0 + db * pz0 + dc)
+          }
+          val phi0 = sdfEvalPhiFromArr27(d0, c0.geom.origin, c0.geom.spacing, bPt0, wx0, wy0, wz0, arr0)
+          val phiMid = (0 until 3).foldLeft(phi0) { (acc, j) =>
+            val cj = comps(j + 1)
+            if (!cj.active) {
+              acc
+            } else {
+              val dj = (cj.nx, cj.ny, cj.nz)
+              val gj = (cj.geom.origin, (cj.geom.spacing, cj.geom.symValue))
+              val aabbD = sdfBrickAabbDistBody(dj, cj.symAxis, gj, cj.localOffset, cj.demiOff, cbm)
+              if (sdfCsgCanSkipPhi(cj.csgOp, acc, aabbD, cj.smoothK)) {
+                acc
+              } else {
+                val pyj = cj.ny + 2
+                val pzj = cj.nz + 2
+                val sxj = pyj * pzj
+                val bPtj = sdfFoldBodyPointPhi(cbm - cj.localOffset, cj.symAxis, cj.geom.symValue, cj.demiOff)
+                val (ixj, wxj) = quadBasis1DPhiSafe((bPtj.x - cj.geom.origin.x) / cj.geom.spacing.x, cj.nx)
+                val (iyj, wyj) = quadBasis1DPhiSafe((bPtj.y - cj.geom.origin.y) / cj.geom.spacing.y, cj.ny)
+                val (izj, wzj) = quadBasis1DPhiSafe((bPtj.z - cj.geom.origin.z) / cj.geom.spacing.z, cj.nz)
+                val basej = cj.atlasOffset + (ixj - 1) * sxj + (iyj - 1) * pzj + (izj - 1)
+                val arrj = (0 until 27).map { m =>
+                  val da = m / 9
+                  val db = (m / 3) % 3
+                  val dc = m % 3
+                  atlas(basej + da * sxj + db * pzj + dc)
+                }
+                val phij = sdfEvalPhiFromArr27(dj, cj.geom.origin, cj.geom.spacing, bPtj, wxj, wyj, wzj, arrj)
+                sdfCsgOp(cj.csgOp, acc, phij, cj.smoothK)
+              }
+            }
+          }
+          if (phiMid > 0.0) { (tMid, tHi) } else { (tLo, tMid) }
+        }
+        0.5 * (br._1 + br._2)
+      } else {
+        h.t
+      }
+      val hp = ro + rd * tRefined
+      val dw = hp - cg
       val craftBodyPt = rotT.mulVec(dw)
       val prep0 = sdfBrickPrepBody(d0, c0.symAxis, g0, c0.localOffset, c0.demiOff, rotT, dw, craftBodyPt)
-      val b0 = c0.atlasOffset + ((prep0.ix - 1) * py0 + (prep0.iy - 1)) * pz0 + (prep0.iz - 1)
-      val b1 = b0 + py0 * pz0
-      val b2 = b1 + py0 * pz0
-      val arr0 = Arr(
-        atlas(b0), atlas(b0 + 1), atlas(b0 + 2),
-        atlas(b0 + pz0), atlas(b0 + pz0 + 1), atlas(b0 + pz0 + 2),
-        atlas(b0 + 2 * pz0), atlas(b0 + 2 * pz0 + 1), atlas(b0 + 2 * pz0 + 2),
-        atlas(b1), atlas(b1 + 1), atlas(b1 + 2),
-        atlas(b1 + pz0), atlas(b1 + pz0 + 1), atlas(b1 + pz0 + 2),
-        atlas(b1 + 2 * pz0), atlas(b1 + 2 * pz0 + 1), atlas(b1 + 2 * pz0 + 2),
-        atlas(b2), atlas(b2 + 1), atlas(b2 + 2),
-        atlas(b2 + pz0), atlas(b2 + pz0 + 1), atlas(b2 + pz0 + 2),
-        atlas(b2 + 2 * pz0), atlas(b2 + 2 * pz0 + 1), atlas(b2 + 2 * pz0 + 2),
-      )
+      val base0 = c0.atlasOffset + (prep0.ix - 1) * sx0 + (prep0.iy - 1) * pz0 + (prep0.iz - 1)
+      val arr0 = (0 until 27).map { m =>
+        val da = m / 9
+        val db = (m / 3) % 3
+        val dc = m % 3
+        atlas(base0 + da * sx0 + db * pz0 + dc)
+      }
       val s0 = sdfEvalFromArr27(d0, g0, prep0, arr0)
       val sf = (0 until 3).foldLeft(s0) { (acc, j) =>
         val cj = comps(j + 1)
@@ -83,177 +1037,70 @@ def evalCraftSamplesStage[B, P](
           } else {
             val pyj = cj.ny + 2
             val pzj = cj.nz + 2
+            val sxj = pyj * pzj
             val prepj = sdfBrickPrepBody(dj, cj.symAxis, gj, cj.localOffset, cj.demiOff, rotT, dw, craftBodyPt)
-            val j0 = cj.atlasOffset + ((prepj.ix - 1) * pyj + (prepj.iy - 1)) * pzj + (prepj.iz - 1)
-            val j1 = j0 + pyj * pzj
-            val j2 = j1 + pyj * pzj
-            val arrj = Arr(
-              atlas(j0), atlas(j0 + 1), atlas(j0 + 2),
-              atlas(j0 + pzj), atlas(j0 + pzj + 1), atlas(j0 + pzj + 2),
-              atlas(j0 + 2 * pzj), atlas(j0 + 2 * pzj + 1), atlas(j0 + 2 * pzj + 2),
-              atlas(j1), atlas(j1 + 1), atlas(j1 + 2),
-              atlas(j1 + pzj), atlas(j1 + pzj + 1), atlas(j1 + pzj + 2),
-              atlas(j1 + 2 * pzj), atlas(j1 + 2 * pzj + 1), atlas(j1 + 2 * pzj + 2),
-              atlas(j2), atlas(j2 + 1), atlas(j2 + 2),
-              atlas(j2 + pzj), atlas(j2 + pzj + 1), atlas(j2 + pzj + 2),
-              atlas(j2 + 2 * pzj), atlas(j2 + 2 * pzj + 1), atlas(j2 + 2 * pzj + 2),
-            )
+            val basej = cj.atlasOffset + (prepj.ix - 1) * sxj + (prepj.iy - 1) * pzj + (prepj.iz - 1)
+            val arrj = (0 until 27).map { m =>
+              val da = m / 9
+              val db = (m / 3) % 3
+              val dc = m % 3
+              atlas(basej + da * sxj + db * pzj + dc)
+            }
             val sj = sdfEvalFromArr27(dj, gj, prepj, arrj)
             sdfCsgOpSample(cj.csgOp, acc, sj, cj.smoothK)
           }
         }
       }
-      SdfSample(sf._1, sf._2)
-    }
-  }.toBuf
-}
-
-// Apple Metal GPU raymarcher rendering `P = width * height` RGB pixels (`Vec3[F32]`).
-kernel def render_sdf_craft[B, P](
-  atlas: Buf[F32, B],
-  comps: Arr[SdfCraftComp[F32], 4],
-  cg:    Vec3[F32],
-  quat:  Quat2x2[Complex[F32]],
-  rcfg:  SdfRenderCfg,
-): Buf[Vec3[F32], P] = {
-  val rotT = quat.toRotTranspose
-  val lKey = v3Norm(Vec3(-0.55, 0.62, 0.78))
-  val c0 = comps(0)
-  val d0 = (c0.nx, c0.ny, c0.nz)
-  val g0 = (c0.geom.origin, (c0.geom.spacing, c0.geom.symValue))
-  val py0 = c0.ny + 2
-  val pz0 = c0.nz + 2
-
-  // Stage 1: Sphere-trace smooth CSG craft (with optional CSG cutaway half-space x >= sliceX in mode 2).
-  val hits = (0 until P).map { pix =>
-    val (ro, rd) = cameraRay(pix, rcfg.width, rcfg.height, rcfg.eye, rcfg.lookAt, rcfg.upHint, rcfg.tanHalfFov)
-    val span = rayBoxHit(ro, rd, rcfg.boxMin, rcfg.boxMax)
-    val tNear = span.re
-    val tFar = span.im
-    if (tFar < tNear) {
-      RayHit(1e9, false)
-    } else {
-      val res = (0 until 112).foldLeft((tNear, false)) { (st, _) =>
-        val (t, hit) = st
-        if (hit || t > tFar) {
-          st
-        } else {
-          val p = ro + rd * t
-          val dw = p - cg
-          val craftBodyPt = rotT.mulVec(dw)
-          val prep0 = sdfBrickPrepBody(d0, c0.symAxis, g0, c0.localOffset, c0.demiOff, rotT, dw, craftBodyPt)
-          val b0 = c0.atlasOffset + ((prep0.ix - 1) * py0 + (prep0.iy - 1)) * pz0 + (prep0.iz - 1)
-          val b1 = b0 + py0 * pz0
-          val b2 = b1 + py0 * pz0
-          val arr0 = Arr(
-            atlas(b0), atlas(b0 + 1), atlas(b0 + 2),
-            atlas(b0 + pz0), atlas(b0 + pz0 + 1), atlas(b0 + pz0 + 2),
-            atlas(b0 + 2 * pz0), atlas(b0 + 2 * pz0 + 1), atlas(b0 + 2 * pz0 + 2),
-            atlas(b1), atlas(b1 + 1), atlas(b1 + 2),
-            atlas(b1 + pz0), atlas(b1 + pz0 + 1), atlas(b1 + pz0 + 2),
-            atlas(b1 + 2 * pz0), atlas(b1 + 2 * pz0 + 1), atlas(b1 + 2 * pz0 + 2),
-            atlas(b2), atlas(b2 + 1), atlas(b2 + 2),
-            atlas(b2 + pz0), atlas(b2 + pz0 + 1), atlas(b2 + pz0 + 2),
-            atlas(b2 + 2 * pz0), atlas(b2 + 2 * pz0 + 1), atlas(b2 + 2 * pz0 + 2),
-          )
-          val phi0 = sdfEvalFromArr27(d0, g0, prep0, arr0)._1
-          val phiRaw = (0 until 3).foldLeft(phi0) { (acc, j) =>
-            val cj = comps(j + 1)
-            if (!cj.active) {
-              acc
-            } else {
-              val dj = (cj.nx, cj.ny, cj.nz)
-              val gj = (cj.geom.origin, (cj.geom.spacing, cj.geom.symValue))
-              val aabbD = sdfBrickAabbDistBody(dj, cj.symAxis, gj, cj.localOffset, cj.demiOff, craftBodyPt)
-              if (sdfCsgCanSkipPhi(cj.csgOp, acc, aabbD, cj.smoothK)) {
-                acc
-              } else {
-                val pyj = cj.ny + 2
-                val pzj = cj.nz + 2
-                val prepj = sdfBrickPrepBody(dj, cj.symAxis, gj, cj.localOffset, cj.demiOff, rotT, dw, craftBodyPt)
-                val j0 = cj.atlasOffset + ((prepj.ix - 1) * pyj + (prepj.iy - 1)) * pzj + (prepj.iz - 1)
-                val j1 = j0 + pyj * pzj
-                val j2 = j1 + pyj * pzj
-                val arrj = Arr(
-                  atlas(j0), atlas(j0 + 1), atlas(j0 + 2),
-                  atlas(j0 + pzj), atlas(j0 + pzj + 1), atlas(j0 + pzj + 2),
-                  atlas(j0 + 2 * pzj), atlas(j0 + 2 * pzj + 1), atlas(j0 + 2 * pzj + 2),
-                  atlas(j1), atlas(j1 + 1), atlas(j1 + 2),
-                  atlas(j1 + pzj), atlas(j1 + pzj + 1), atlas(j1 + pzj + 2),
-                  atlas(j1 + 2 * pzj), atlas(j1 + 2 * pzj + 1), atlas(j1 + 2 * pzj + 2),
-                  atlas(j2), atlas(j2 + 1), atlas(j2 + 2),
-                  atlas(j2 + pzj), atlas(j2 + pzj + 1), atlas(j2 + pzj + 2),
-                  atlas(j2 + 2 * pzj), atlas(j2 + 2 * pzj + 1), atlas(j2 + 2 * pzj + 2),
-                )
-                val phij = sdfEvalFromArr27(dj, gj, prepj, arrj)._1
-                sdfCsgOp(cj.csgOp, acc, phij, cj.smoothK)
-              }
-            }
-          }
-          val phi = select(rcfg.mode == 2, phiRaw.max(rcfg.sliceX - p.x), phiRaw)
-          if (phi < 0.0004) {
-            (t, true)
-          } else {
-            (t + (phi * 0.85).max(0.0005), false)
-          }
-        }
-      }
-      RayHit(res._1, res._2)
+      SdfHitSample(tRefined, sf._1, sf._2, true, -1.0, 0.0)
     }
   }.toBuf
 
-  // Stage 2: Exact analytical C1 normal + phi at every hit point.
-  val hitPts = (0 until P).zip(hits.view).map { (pix, h) =>
-    val (ro, rd) = cameraRay(pix, rcfg.width, rcfg.height, rcfg.eye, rcfg.lookAt, rcfg.upHint, rcfg.tanHalfFov)
-    ro + rd * select(h.hit, h.t, 0.0)
-  }
-  val hitSamples = evalCraftSamplesStage(atlas, comps, cg, rotT, hitPts, hits.view.map { h => h.hit })
-
-  // Stage 3: 4-tap AO + 20-step soft shadow ray in one compact probe loop + studio shading.
-  val baseCol = (0 until P).zip(hits.view).zip(hitSamples.view).map { (ph, s) =>
+  // Stage 3: Scale-invariant 4-tap AO + 40-step IQ soft shadow + shading.
+  val baseCol = (0 until N).zip(hits.view).zip(hitSamples.view).map { (ph, hs) =>
     val (pix, h) = ph
-    val (ro, rd) = cameraRay(pix, rcfg.width, rcfg.height, rcfg.eye, rcfg.lookAt, rcfg.upHint, rcfg.tanHalfFov)
+    val (ro, rd) = cameraRayJitter(pix, rcfg.width, rcfg.height, rcfg.eye, fwd, right, camUp, rcfg.tanHalfFov, rcfg.jitterX, rcfg.jitterY)
     if (!h.hit) {
-      skyColor(rd)
+      if (rcfg.showWater) { oceanSkyColor(rd, lSun) } else { skyColor(rd) }
     } else {
-      val hp = ro + rd * h.t
-      val onCutPlane = rcfg.mode == 2 && (hp.x - rcfg.sliceX).abs < 0.004 && s.phi <= 0.005
+      val hp = ro + rd * hs.t
+      val pxWorld = pixelWorldSize(hs.t, rcfg.tanHalfFov, rcfg.height)
+      val gradNorm = hs.dPhi.normSq.max(1e-24).sqrt
+      val cutTol = (2.2 * pxWorld).max(0.002 * sceneScale)
+      val onCutPlane = rcfg.mode == 2 && (hp.dot(sliceN) - rcfg.sliceOffset).abs < cutTol && hs.phi <= cutTol
       if (onCutPlane) {
-        shadeSdfSlice(hp, s.phi, rcfg.epsSdf, rcfg.dx)
+        shadeSdfSliceV2(hp, hs.phi, rcfg.epsSdf, rcfg.dx, sliceU, sliceV, pxWorld, false, true, gradNorm)
       } else {
-        val n = v3Norm(s.dPhi)
-        // Unified 44-step loop: k=0..3 are 4-tap AO probes; k=4..43 are 40-step smooth soft shadow march toward lKey!
-        val aoDists = Arr(0.02, 0.05, 0.11, 0.22)
+        val n = v3Norm(hs.dPhi)
+        val aoDists = Arr(0.008 * sceneScale, 0.022 * sceneScale, 0.050 * sceneScale, 0.110 * sceneScale)
         val aoWeights = Arr(1.0, 0.72, 0.48, 0.28)
-        val litRes = (0 until 44).foldLeft((0.0, (0.016, 1.0))) { (st, k) =>
-          val (aoSum, (ts, sh)) = st
+        val tMinSh = (0.008 * sceneScale).max(2.0 * hBase)
+        val tMaxSh = 1.25 * sceneScale
+        val nBias = (0.003 * sceneScale).max(1.2 * hBase)
+        val shMinStep = 0.0025 * sceneScale
+        val shMaxStep = 0.065 * sceneScale
+
+        val litRes = (0 until 44).foldLeft((0.0, (tMinSh, (1.0, 1e10)))) { (st, k) =>
+          val (aoSum, (ts, (sh, prevD))) = st
           val isAo = k < 4
-          if (!isAo && (ts > 2.0 || sh < 0.22)) {
+          if (!isAo && (ts > tMaxSh || sh <= 0.21)) {
             st
           } else {
             val dProbe = select(isAo, aoDists(select(isAo, k, 0)), ts)
-            val sp = select(isAo, hp.x + n.x * dProbe, hp.x + n.x * 0.004 + lKey.x * ts)
-            val spy = select(isAo, hp.y + n.y * dProbe, hp.y + n.y * 0.004 + lKey.y * ts)
-            val spz = select(isAo, hp.z + n.z * dProbe, hp.z + n.z * 0.004 + lKey.z * ts)
-            val p = Vec3(sp, spy, spz)
+            val p = if (isAo) { hp + n * dProbe } else { hp + n * nBias + lKey * ts }
             val dw = p - cg
             val craftBodyPt = rotT.mulVec(dw)
-            val prep0 = sdfBrickPrepBody(d0, c0.symAxis, g0, c0.localOffset, c0.demiOff, rotT, dw, craftBodyPt)
-            val b0 = c0.atlasOffset + ((prep0.ix - 1) * py0 + (prep0.iy - 1)) * pz0 + (prep0.iz - 1)
-            val b1 = b0 + py0 * pz0
-            val b2 = b1 + py0 * pz0
-            val arr0 = Arr(
-              atlas(b0), atlas(b0 + 1), atlas(b0 + 2),
-              atlas(b0 + pz0), atlas(b0 + pz0 + 1), atlas(b0 + pz0 + 2),
-              atlas(b0 + 2 * pz0), atlas(b0 + 2 * pz0 + 1), atlas(b0 + 2 * pz0 + 2),
-              atlas(b1), atlas(b1 + 1), atlas(b1 + 2),
-              atlas(b1 + pz0), atlas(b1 + pz0 + 1), atlas(b1 + pz0 + 2),
-              atlas(b1 + 2 * pz0), atlas(b1 + 2 * pz0 + 1), atlas(b1 + 2 * pz0 + 2),
-              atlas(b2), atlas(b2 + 1), atlas(b2 + 2),
-              atlas(b2 + pz0), atlas(b2 + pz0 + 1), atlas(b2 + pz0 + 2),
-              atlas(b2 + 2 * pz0), atlas(b2 + 2 * pz0 + 1), atlas(b2 + 2 * pz0 + 2),
-            )
-            val phi0 = sdfEvalFromArr27(d0, g0, prep0, arr0)._1
+            val bPt0 = sdfFoldBodyPointPhi(craftBodyPt - c0.localOffset, c0.symAxis, c0.geom.symValue, c0.demiOff)
+            val (ix0, wx0) = quadBasis1DPhiSafe((bPt0.x - c0.geom.origin.x) / c0.geom.spacing.x, c0.nx)
+            val (iy0, wy0) = quadBasis1DPhiSafe((bPt0.y - c0.geom.origin.y) / c0.geom.spacing.y, c0.ny)
+            val (iz0, wz0) = quadBasis1DPhiSafe((bPt0.z - c0.geom.origin.z) / c0.geom.spacing.z, c0.nz)
+            val base0 = c0.atlasOffset + (ix0 - 1) * sx0 + (iy0 - 1) * pz0 + (iz0 - 1)
+            val arr0 = (0 until 27).map { m =>
+              val da = m / 9
+              val db = (m / 3) % 3
+              val dc = m % 3
+              atlas(base0 + da * sx0 + db * pz0 + dc)
+            }
+            val phi0 = sdfEvalPhiFromArr27(d0, c0.geom.origin, c0.geom.spacing, bPt0, wx0, wy0, wz0, arr0)
             val phiRaw = (0 until 3).foldLeft(phi0) { (acc, j) =>
               val cj = comps(j + 1)
               if (!cj.active) {
@@ -267,64 +1114,108 @@ kernel def render_sdf_craft[B, P](
                 } else {
                   val pyj = cj.ny + 2
                   val pzj = cj.nz + 2
-                  val prepj = sdfBrickPrepBody(dj, cj.symAxis, gj, cj.localOffset, cj.demiOff, rotT, dw, craftBodyPt)
-                  val j0 = cj.atlasOffset + ((prepj.ix - 1) * pyj + (prepj.iy - 1)) * pzj + (prepj.iz - 1)
-                  val j1 = j0 + pyj * pzj
-                  val j2 = j1 + pyj * pzj
-                  val arrj = Arr(
-                    atlas(j0), atlas(j0 + 1), atlas(j0 + 2),
-                    atlas(j0 + pzj), atlas(j0 + pzj + 1), atlas(j0 + pzj + 2),
-                    atlas(j0 + 2 * pzj), atlas(j0 + 2 * pzj + 1), atlas(j0 + 2 * pzj + 2),
-                    atlas(j1), atlas(j1 + 1), atlas(j1 + 2),
-                    atlas(j1 + pzj), atlas(j1 + pzj + 1), atlas(j1 + pzj + 2),
-                    atlas(j1 + 2 * pzj), atlas(j1 + 2 * pzj + 1), atlas(j1 + 2 * pzj + 2),
-                    atlas(j2), atlas(j2 + 1), atlas(j2 + 2),
-                    atlas(j2 + pzj), atlas(j2 + pzj + 1), atlas(j2 + pzj + 2),
-                    atlas(j2 + 2 * pzj), atlas(j2 + 2 * pzj + 1), atlas(j2 + 2 * pzj + 2),
-                  )
-                  val phij = sdfEvalFromArr27(dj, gj, prepj, arrj)._1
+                  val sxj = pyj * pzj
+                  val bPtj = sdfFoldBodyPointPhi(craftBodyPt - cj.localOffset, cj.symAxis, cj.geom.symValue, cj.demiOff)
+                  val (ixj, wxj) = quadBasis1DPhiSafe((bPtj.x - cj.geom.origin.x) / cj.geom.spacing.x, cj.nx)
+                  val (iyj, wyj) = quadBasis1DPhiSafe((bPtj.y - cj.geom.origin.y) / cj.geom.spacing.y, cj.ny)
+                  val (izj, wzj) = quadBasis1DPhiSafe((bPtj.z - cj.geom.origin.z) / cj.geom.spacing.z, cj.nz)
+                  val basej = cj.atlasOffset + (ixj - 1) * sxj + (iyj - 1) * pzj + (izj - 1)
+                  val arrj = (0 until 27).map { m =>
+                    val da = m / 9
+                    val db = (m / 3) % 3
+                    val dc = m % 3
+                    atlas(basej + da * sxj + db * pzj + dc)
+                  }
+                  val phij = sdfEvalPhiFromArr27(dj, cj.geom.origin, cj.geom.spacing, bPtj, wxj, wyj, wzj, arrj)
                   sdfCsgOp(cj.csgOp, acc, phij, cj.smoothK)
                 }
               }
             }
+            val dEff = select(rcfg.mode == 2, phiRaw.max(rcfg.sliceOffset - p.dot(sliceN)), phiRaw)
             if (isAo) {
-              val occ = (dProbe - phiRaw).posPart / dProbe
-              (aoSum + aoWeights(k) * occ, (ts, sh))
+              val occ = (dProbe - dEff).posPart / dProbe
+              (aoSum + aoWeights(k) * occ, (ts, (sh, prevD)))
             } else {
-              val dSh = select(rcfg.mode == 2, phiRaw.max(rcfg.sliceX - p.x), phiRaw)
-              val shNew = sh.min((7.5 * dSh / ts).clamp(0.22, 1.0))
-              (aoSum, (ts + dSh.clamp(0.008, 0.10), shNew))
+              val (nextTs, (shNew, nextPrevD)) = iqShadowStep(ts, sh, prevD, dEff, sceneScale, shMinStep, shMaxStep)
+              (aoSum, (nextTs, (shNew, nextPrevD)))
             }
           }
         }
-        val ao = (1.0 - 0.16 * litRes._1).clamp(0.32, 1.0)
-        shadeHullSurface(hp, n, rd, ao, litRes._2._2)
+        val ao = (1.0 - 0.18 * litRes._1).clamp(0.28, 1.0)
+        val bodyPaintPt = rotT.mulVec(hp - cg)
+        shadeHullSurfaceV2(
+          bodyPaintPt, n, rd, lKey, lFill, lRim, ao, litRes._2._2._1,
+          sceneScale, pxWorld, rcfg.mode, rcfg.showLines, rcfg.lineSpacing,
+          true, gradNorm, -1.0, 0.0, 1.0,
+        )
       }
     }
   }.toBuf
 
-  // Stage 4 (host-dispatched): Mode 2 translucent exterior SDF contour slice disk at x == sliceX.
+  // Stage 4: Mode 2 translucent exterior SDF contour slice.
   val colSlice = if (rcfg.mode == 2) {
-    val slPts = (0 until P).map { pix =>
-      val (ro, rd) = cameraRay(pix, rcfg.width, rcfg.height, rcfg.eye, rcfg.lookAt, rcfg.upHint, rcfg.tanHalfFov)
-      val tSl = (rcfg.sliceX - ro.x) / select(rd.x.abs > 1e-5, rd.x, 1.0)
-      ro + rd * tSl
-    }
-    val slAct = (0 until P).zip(hits.view).map { (pix, h) =>
-      val (ro, rd) = cameraRay(pix, rcfg.width, rcfg.height, rcfg.eye, rcfg.lookAt, rcfg.upHint, rcfg.tanHalfFov)
+    val margin = 0.015 * sceneScale
+    (0 until N).zip(hits.view).zip(hitSamples.view).zip(baseCol.view).map { (phhs, col) =>
+      val ((pix, h), hs) = phhs
+      val (ro, rd) = cameraRayJitter(pix, rcfg.width, rcfg.height, rcfg.eye, fwd, right, camUp, rcfg.tanHalfFov, rcfg.jitterX, rcfg.jitterY)
+      val denom = rd.dot(sliceN)
+      val tSl = (rcfg.sliceOffset - ro.dot(sliceN)) / select(denom.abs > 1e-5, denom, 1.0)
       val span = rayBoxHit(ro, rd, rcfg.boxMin, rcfg.boxMax)
-      val tSl = (rcfg.sliceX - ro.x) / select(rd.x.abs > 1e-5, rd.x, 1.0)
       val sp = ro + rd * tSl
-      rd.x.abs > 1e-5 && tSl > span.re && tSl < span.im && (!h.hit || tSl < h.t + 0.003)
-        && sp.y >= rcfg.boxMin.y + 0.04 && sp.y <= rcfg.boxMax.y - 0.04
-        && sp.z >= rcfg.boxMin.z + 0.04 && sp.z <= rcfg.boxMax.z - 0.04
-    }
-    val slSamples = evalCraftSamplesStage(atlas, comps, cg, rotT, slPts, slAct)
-    baseCol.view.zip(slPts).zip(slAct).zip(slSamples.view).map { (csa, samp) =>
-      val ((col, sp), act) = csa
-      if (act) {
-        val sc = shadeSdfSlice(sp, samp.phi, rcfg.epsSdf, rcfg.dx)
-        val aSl = select(samp.phi <= 0.004, 1.0, select(samp.phi <= rcfg.epsSdf * 2.5, 0.72, 0.32))
+      val pxWorld = pixelWorldSize(tSl.max(1e-3), rcfg.tanHalfFov, rcfg.height)
+      val cutTol = (2.2 * pxWorld).max(0.002 * sceneScale)
+      val inSliceBox = denom.abs > 1e-5 && tSl > span.re && tSl < span.im
+        && (!h.hit || tSl < hs.t - cutTol)
+        && sp.x >= rcfg.boxMin.x + margin && sp.x <= rcfg.boxMax.x - margin
+        && sp.y >= rcfg.boxMin.y + margin && sp.y <= rcfg.boxMax.y - margin
+        && sp.z >= rcfg.boxMin.z + margin && sp.z <= rcfg.boxMax.z - margin
+      if (inSliceBox) {
+        val dw = sp - cg
+        val craftBodyPt = rotT.mulVec(dw)
+        val bPt0 = sdfFoldBodyPointPhi(craftBodyPt - c0.localOffset, c0.symAxis, c0.geom.symValue, c0.demiOff)
+        val (ix0, wx0) = quadBasis1DPhiSafe((bPt0.x - c0.geom.origin.x) / c0.geom.spacing.x, c0.nx)
+        val (iy0, wy0) = quadBasis1DPhiSafe((bPt0.y - c0.geom.origin.y) / c0.geom.spacing.y, c0.ny)
+        val (iz0, wz0) = quadBasis1DPhiSafe((bPt0.z - c0.geom.origin.z) / c0.geom.spacing.z, c0.nz)
+        val base0 = c0.atlasOffset + (ix0 - 1) * sx0 + (iy0 - 1) * pz0 + (iz0 - 1)
+        val arr0 = (0 until 27).map { m =>
+          val da = m / 9
+          val db = (m / 3) % 3
+          val dc = m % 3
+          atlas(base0 + da * sx0 + db * pz0 + dc)
+        }
+        val phi0 = sdfEvalPhiFromArr27(d0, c0.geom.origin, c0.geom.spacing, bPt0, wx0, wy0, wz0, arr0)
+        val phiSl = (0 until 3).foldLeft(phi0) { (acc, j) =>
+          val cj = comps(j + 1)
+          if (!cj.active) {
+            acc
+          } else {
+            val dj = (cj.nx, cj.ny, cj.nz)
+            val gj = (cj.geom.origin, (cj.geom.spacing, cj.geom.symValue))
+            val aabbD = sdfBrickAabbDistBody(dj, cj.symAxis, gj, cj.localOffset, cj.demiOff, craftBodyPt)
+            if (sdfCsgCanSkipPhi(cj.csgOp, acc, aabbD, cj.smoothK)) {
+              acc
+            } else {
+              val pyj = cj.ny + 2
+              val pzj = cj.nz + 2
+              val sxj = pyj * pzj
+              val bPtj = sdfFoldBodyPointPhi(craftBodyPt - cj.localOffset, cj.symAxis, cj.geom.symValue, cj.demiOff)
+              val (ixj, wxj) = quadBasis1DPhiSafe((bPtj.x - cj.geom.origin.x) / cj.geom.spacing.x, cj.nx)
+              val (iyj, wyj) = quadBasis1DPhiSafe((bPtj.y - cj.geom.origin.y) / cj.geom.spacing.y, cj.ny)
+              val (izj, wzj) = quadBasis1DPhiSafe((bPtj.z - cj.geom.origin.z) / cj.geom.spacing.z, cj.nz)
+              val basej = cj.atlasOffset + (ixj - 1) * sxj + (iyj - 1) * pzj + (izj - 1)
+              val arrj = (0 until 27).map { m =>
+                val da = m / 9
+                val db = (m / 3) % 3
+                val dc = m % 3
+                atlas(basej + da * sxj + db * pzj + dc)
+              }
+              val phij = sdfEvalPhiFromArr27(dj, cj.geom.origin, cj.geom.spacing, bPtj, wxj, wyj, wzj, arrj)
+              sdfCsgOp(cj.csgOp, acc, phij, cj.smoothK)
+            }
+          }
+        }
+        val sc = shadeSdfSliceV2(sp, phiSl, rcfg.epsSdf, rcfg.dx, sliceU, sliceV, pxWorld, false, true, 1.0)
+        val aSl = select(phiSl <= 0.004 * sceneScale, 1.0, select(phiSl <= rcfg.epsSdf * 2.5, 0.82, 0.48))
         col.lerpTo(sc, aSl)
       } else {
         col
@@ -334,154 +1225,180 @@ kernel def render_sdf_craft[B, P](
     baseCol
   }
 
-  // Stage 5 (host-dispatched): Mode 1 3D CFD cut-cell voxel shell (`0.06 < chi < 0.94`) for `p.x >= sliceX`.
-  val colVox = if (rcfg.mode == 1) {
-    val dx = rcfg.dx
-    val stepSz = 0.25 * dx
-    (0 until P).zip(hits.view).zip(colSlice.view).map { (ph, col) =>
-      val (pix, h) = ph
-      val (ro, rd) = cameraRay(pix, rcfg.width, rcfg.height, rcfg.eye, rcfg.lookAt, rcfg.upHint, rcfg.tanHalfFov)
-      val span = rayBoxHit(ro, rd, rcfg.boxMin, rcfg.boxMax)
-      val tNear = span.re
-      val tFar = span.im
-      // Clip ray interval directly against the `p.x >= sliceX` half-space so zero steps are wasted in `p.x < sliceX`!
-      val tSl = (rcfg.sliceX - ro.x) / select(rd.x.abs > 1e-6, rd.x, 1.0)
-      val tStart = select(rd.x > 1e-6, tNear.max(tSl), tNear)
-      val tEndBox = select(rd.x < -1e-6, tFar.min(tSl), tFar)
-      val validX = rd.x.abs > 1e-6 || ro.x >= rcfg.sliceX
-      val maxT = select(h.hit, h.t.min(tEndBox), tEndBox)
-      if (!validX || maxT < tStart) {
-        col
+  // Stage 5: Mode 1 Exact Amanatides-Woo 3D DDA cut-cell voxel shell.
+  val voxStage = if (rcfg.mode == 1) {
+    val dx = rcfg.dx.max(1e-4)
+    (0 until N).zip(hits.view).zip(hitSamples.view).zip(colSlice.view).map { (phhs, col) =>
+      val ((pix, h), hs) = phhs
+      val (ro, rd) = cameraRayJitter(pix, rcfg.width, rcfg.height, rcfg.eye, fwd, right, camUp, rcfg.tanHalfFov, rcfg.jitterX, rcfg.jitterY)
+      val boxSpan = rayBoxHit(ro, rd, rcfg.boxMin, rcfg.boxMax)
+      val clipSpan = clipRayHalfSpace(ro, rd, boxSpan.re, boxSpan.im, sliceN, rcfg.sliceOffset)
+      val tStart = clipSpan.re
+      val tEnd = select(h.hit, hs.t.min(clipSpan.im), clipSpan.im)
+      if (tEnd < tStart) {
+        VoxOut(col, hs.t, h.hit)
       } else {
-        val voxRes = (0 until 192).foldLeft((tStart, (false, (0.0, Vec3(0.0, 0.0, 0.0))))) { (vs, _) =>
-          val (tv, (vhit, _)) = vs
-          if (vhit || tv > maxT) {
+        val stepX = select(rd.x >= 0.0, 1, -1)
+        val stepY = select(rd.y >= 0.0, 1, -1)
+        val stepZ = select(rd.z >= 0.0, 1, -1)
+        val invX = 1.0 / select(rd.x.abs > 1e-9, rd.x, 1e-9)
+        val invY = 1.0 / select(rd.y.abs > 1e-9, rd.y, 1e-9)
+        val invZ = 1.0 / select(rd.z.abs > 1e-9, rd.z, 1e-9)
+        val tDeltaX = select(rd.x.abs > 1e-9, dx * invX.abs, 1e9)
+        val tDeltaY = select(rd.y.abs > 1e-9, dx * invY.abs, 1e9)
+        val tDeltaZ = select(rd.z.abs > 1e-9, dx * invZ.abs, 1e9)
+        val (ijk0, tMax0) = ddaResetAt(ro, rd, tStart, rcfg.boxMin, dx, invX, invY, invZ)
+
+        val initDda = (ijk0, ((tStart, tMax0), (false, (0.0, (false, Vec3(0.0, 0.0, 1.0))))))
+        val ddaRes = (0 until 256).foldLeft(initDda) { (vs, _) =>
+          val ((ix, (iy, iz)), ((tCurr, (tmx, (tmy, tmz))), (vhit, _))) = vs
+          if (vhit || tCurr > tEnd || ix < 0 || iy < 0 || iz < 0 || ix > 2000 || iy > 2000 || iz > 2000) {
             vs
           } else {
-            val p = ro + rd * tv
-            if (p.x >= rcfg.sliceX - 1e-4) {
-              val ix = floorNonNeg11(((p.x - rcfg.boxMin.x) / dx).clamp(0.0, 2000.0))
-              val iy = floorNonNeg11(((p.y - rcfg.boxMin.y) / dx).clamp(0.0, 2000.0))
-              val iz = floorNonNeg11(((p.z - rcfg.boxMin.z) / dx).clamp(0.0, 2000.0))
-              val cOrg = Vec3(rcfg.boxMin.x + ix * dx, rcfg.boxMin.y + iy * dx, rcfg.boxMin.z + iz * dx)
-              val cCtr = cOrg + Vec3(0.5 * dx, 0.5 * dx, 0.5 * dx)
-              val dw = cCtr - cg
-              val craftBodyPt = rotT.mulVec(dw)
-              val prep0 = sdfBrickPrepBody(d0, c0.symAxis, g0, c0.localOffset, c0.demiOff, rotT, dw, craftBodyPt)
-              val b0 = c0.atlasOffset + ((prep0.ix - 1) * py0 + (prep0.iy - 1)) * pz0 + (prep0.iz - 1)
-              val b1 = b0 + py0 * pz0
-              val b2 = b1 + py0 * pz0
-              val arr0 = Arr(
-                atlas(b0), atlas(b0 + 1), atlas(b0 + 2),
-                atlas(b0 + pz0), atlas(b0 + pz0 + 1), atlas(b0 + pz0 + 2),
-                atlas(b0 + 2 * pz0), atlas(b0 + 2 * pz0 + 1), atlas(b0 + 2 * pz0 + 2),
-                atlas(b1), atlas(b1 + 1), atlas(b1 + 2),
-                atlas(b1 + pz0), atlas(b1 + pz0 + 1), atlas(b1 + pz0 + 2),
-                atlas(b1 + 2 * pz0), atlas(b1 + 2 * pz0 + 1), atlas(b1 + 2 * pz0 + 2),
-                atlas(b2), atlas(b2 + 1), atlas(b2 + 2),
-                atlas(b2 + pz0), atlas(b2 + pz0 + 1), atlas(b2 + pz0 + 2),
-                atlas(b2 + 2 * pz0), atlas(b2 + 2 * pz0 + 1), atlas(b2 + 2 * pz0 + 2),
-              )
-              val phi0 = sdfEvalFromArr27(d0, g0, prep0, arr0)._1
-              val phiC = (0 until 3).foldLeft(phi0) { (acc, j) =>
-                val cj = comps(j + 1)
-                if (!cj.active) {
+            val cOrg = Vec3(rcfg.boxMin.x + ix * dx, rcfg.boxMin.y + iy * dx, rcfg.boxMin.z + iz * dx)
+            val cCtr = cOrg + Vec3(0.5 * dx, 0.5 * dx, 0.5 * dx)
+            val dw = cCtr - cg
+            val craftBodyPt = rotT.mulVec(dw)
+            val bPt0 = sdfFoldBodyPointPhi(craftBodyPt - c0.localOffset, c0.symAxis, c0.geom.symValue, c0.demiOff)
+            val (ix0, wx0) = quadBasis1DPhiSafe((bPt0.x - c0.geom.origin.x) / c0.geom.spacing.x, c0.nx)
+            val (iy0, wy0) = quadBasis1DPhiSafe((bPt0.y - c0.geom.origin.y) / c0.geom.spacing.y, c0.ny)
+            val (iz0, wz0) = quadBasis1DPhiSafe((bPt0.z - c0.geom.origin.z) / c0.geom.spacing.z, c0.nz)
+            val base0 = c0.atlasOffset + (ix0 - 1) * sx0 + (iy0 - 1) * pz0 + (iz0 - 1)
+            val arr0 = (0 until 27).map { m =>
+              val da = m / 9
+              val db = (m / 3) % 3
+              val dc = m % 3
+              atlas(base0 + da * sx0 + db * pz0 + dc)
+            }
+            val phi0 = sdfEvalPhiFromArr27(d0, c0.geom.origin, c0.geom.spacing, bPt0, wx0, wy0, wz0, arr0)
+            val phiC = (0 until 3).foldLeft(phi0) { (acc, j) =>
+              val cj = comps(j + 1)
+              if (!cj.active) {
+                acc
+              } else {
+                val dj = (cj.nx, cj.ny, cj.nz)
+                val gj = (cj.geom.origin, (cj.geom.spacing, cj.geom.symValue))
+                val aabbD = sdfBrickAabbDistBody(dj, cj.symAxis, gj, cj.localOffset, cj.demiOff, craftBodyPt)
+                if (sdfCsgCanSkipPhi(cj.csgOp, acc, aabbD, cj.smoothK)) {
                   acc
                 } else {
-                  val dj = (cj.nx, cj.ny, cj.nz)
-                  val gj = (cj.geom.origin, (cj.geom.spacing, cj.geom.symValue))
-                  val aabbD = sdfBrickAabbDistBody(dj, cj.symAxis, gj, cj.localOffset, cj.demiOff, craftBodyPt)
-                  if (sdfCsgCanSkipPhi(cj.csgOp, acc, aabbD, cj.smoothK)) {
-                    acc
-                  } else {
-                    val pyj = cj.ny + 2
-                    val pzj = cj.nz + 2
-                    val prepj = sdfBrickPrepBody(dj, cj.symAxis, gj, cj.localOffset, cj.demiOff, rotT, dw, craftBodyPt)
-                    val j0 = cj.atlasOffset + ((prepj.ix - 1) * pyj + (prepj.iy - 1)) * pzj + (prepj.iz - 1)
-                    val j1 = j0 + pyj * pzj
-                    val j2 = j1 + pyj * pzj
-                    val arrj = Arr(
-                      atlas(j0), atlas(j0 + 1), atlas(j0 + 2),
-                      atlas(j0 + pzj), atlas(j0 + pzj + 1), atlas(j0 + pzj + 2),
-                      atlas(j0 + 2 * pzj), atlas(j0 + 2 * pzj + 1), atlas(j0 + 2 * pzj + 2),
-                      atlas(j1), atlas(j1 + 1), atlas(j1 + 2),
-                      atlas(j1 + pzj), atlas(j1 + pzj + 1), atlas(j1 + pzj + 2),
-                      atlas(j1 + 2 * pzj), atlas(j1 + 2 * pzj + 1), atlas(j1 + 2 * pzj + 2),
-                      atlas(j2), atlas(j2 + 1), atlas(j2 + 2),
-                      atlas(j2 + pzj), atlas(j2 + pzj + 1), atlas(j2 + pzj + 2),
-                      atlas(j2 + 2 * pzj), atlas(j2 + 2 * pzj + 1), atlas(j2 + 2 * pzj + 2),
-                    )
-                    val phij = sdfEvalFromArr27(dj, gj, prepj, arrj)._1
-                    sdfCsgOp(cj.csgOp, acc, phij, cj.smoothK)
+                  val pyj = cj.ny + 2
+                  val pzj = cj.nz + 2
+                  val sxj = pyj * pzj
+                  val bPtj = sdfFoldBodyPointPhi(craftBodyPt - cj.localOffset, cj.symAxis, cj.geom.symValue, cj.demiOff)
+                  val (ixj, wxj) = quadBasis1DPhiSafe((bPtj.x - cj.geom.origin.x) / cj.geom.spacing.x, cj.nx)
+                  val (iyj, wyj) = quadBasis1DPhiSafe((bPtj.y - cj.geom.origin.y) / cj.geom.spacing.y, cj.ny)
+                  val (izj, wzj) = quadBasis1DPhiSafe((bPtj.z - cj.geom.origin.z) / cj.geom.spacing.z, cj.nz)
+                  val basej = cj.atlasOffset + (ixj - 1) * sxj + (iyj - 1) * pzj + (izj - 1)
+                  val arrj = (0 until 27).map { m =>
+                    val da = m / 9
+                    val db = (m / 3) % 3
+                    val dc = m % 3
+                    atlas(basej + da * sxj + db * pzj + dc)
                   }
+                  val phij = sdfEvalPhiFromArr27(dj, cj.geom.origin, cj.geom.spacing, bPtj, wxj, wyj, wzj, arrj)
+                  sdfCsgOp(cj.csgOp, acc, phij, cj.smoothK)
                 }
               }
-              val chiC = sdfSmoothstepChi(phiC, rcfg.epsSdf)
-              if (chiC > 0.06 && chiC < 0.94) {
-                val cSpan = rayBoxHit(ro, rd, cOrg, cOrg + Vec3(dx, dx, dx))
-                (cSpan.re, (true, (chiC, cOrg)))
-              } else {
-                val skip = (phiC - rcfg.epsSdf - dx).posPart * 0.80
-                (tv + stepSz.max(skip), (false, (0.0, Vec3(0.0, 0.0, 0.0))))
-              }
+            }
+            val chiC = sdfSmoothstepChi(phiC, rcfg.epsSdf)
+            val onKeptSide = cCtr.dot(sliceN) >= rcfg.sliceOffset - 0.5 * dx
+            if (onKeptSide && chiC > 0.06 && chiC < 0.94) {
+              val (_, (_, (_, (_, (fromDda, fN))))) = vs
+              ((ix, (iy, iz)), ((tCurr, (tmx, (tmy, tmz))), (true, (chiC, (fromDda, fN)))))
             } else {
-              (tv + stepSz * 1.5, (false, (0.0, Vec3(0.0, 0.0, 0.0))))
+              val tNext = tmx.min(tmy).min(tmz)
+              val tJump = tCurr + (phiC - rcfg.epsSdf - 1.15 * dx).posPart * 0.80
+              if (phiC > rcfg.epsSdf + 1.85 * dx && tJump > tNext + 0.5 * dx) {
+                val (jIjk, jTmax) = ddaResetAt(ro, rd, tJump, rcfg.boxMin, dx, invX, invY, invZ)
+                (jIjk, ((tJump, jTmax), (false, (0.0, (false, Vec3(0.0, 0.0, 1.0))))))
+              } else {
+                val (nIjk, (nTstate, nfN)) = ddaStepOne(ix, iy, iz, tmx, tmy, tmz, stepX, stepY, stepZ, tDeltaX, tDeltaY, tDeltaZ)
+                (nIjk, (nTstate, (false, (0.0, (true, nfN)))))
+              }
             }
           }
         }
-        val (tVox, (vFound, (chiV, cOrgV))) = voxRes
-        if (vFound && (!h.hit || tVox < h.t)) {
-          val vp = ro + rd * tVox
-          val cCtr = cOrgV + Vec3(0.5 * dx, 0.5 * dx, 0.5 * dx)
-          val rel = vp - cCtr
-          val ax = rel.x.abs
-          val ay = rel.y.abs
-          val az = rel.z.abs
-          val nFace = v3Select(
-            ax >= ay && ax >= az,
-            Vec3(select(rel.x >= 0.0, 1.0, -1.0), 0.0, 0.0),
-            v3Select(
-              ay >= az,
-              Vec3(0.0, select(rel.y >= 0.0, 1.0, -1.0), 0.0),
-              Vec3(0.0, 0.0, select(rel.z >= 0.0, 1.0, -1.0)),
-            ),
-          )
-          val vCol = shadeVoxelCube(vp, cOrgV, dx, nFace, chiV)
-          col.lerpTo(vCol, 0.88)
+        val ((ixV, (iyV, izV)), ((tDda, _), (vFound, (chiV, (fromDda, ddaN))))) = ddaRes
+        if (vFound) {
+          val cOrgV = Vec3(rcfg.boxMin.x + ixV * dx, rcfg.boxMin.y + iyV * dx, rcfg.boxMin.z + izV * dx)
+          val cSpan = rayBoxHit(ro, rd, cOrgV, cOrgV + Vec3(dx, dx, dx))
+          val tVox = select(fromDda, tDda, cSpan.re)
+          if (!h.hit || tVox < hs.t) {
+            val vp = ro + rd * tVox
+            val nFace = if (fromDda) { ddaN } else { voxelBoxFaceNormal(vp, cOrgV, dx) }
+            val pxWorld = pixelWorldSize(tVox, rcfg.tanHalfFov, rcfg.height)
+            val vCol = shadeVoxelCubeV2(vp, cOrgV, dx, nFace, lKey, lFill, chiV, pxWorld)
+            VoxOut(col.lerpTo(vCol, 0.90), tVox, true)
+          } else {
+            VoxOut(col, hs.t, h.hit)
+          }
         } else {
-          col
+          VoxOut(col, hs.t, h.hit)
         }
       }
     }.toBuf
   } else {
-    colSlice
+    hits.view.zip(hitSamples.view).zip(colSlice.view).map { (hhs, col) =>
+      VoxOut(col, hhs._2.t, hhs._1.hit)
+    }.toBuf
   }
 
-  // Stage 6: Translucent calm water plane z = 0 + sRGB display gamma.
-  (0 until P).zip(hits.view).zip(colVox.view).map { (ph, col) =>
-    val (pix, h) = ph
-    val (ro, rd) = cameraRay(pix, rcfg.width, rcfg.height, rcfg.eye, rcfg.lookAt, rcfg.upHint, rcfg.tanHalfFov)
-    val hitWaterPlane = rcfg.showWater && rd.z < -1e-5
-    val tWater = select(hitWaterPlane, -ro.z / select(hitWaterPlane, rd.z, -1.0), 1e9)
-    val hasWater = hitWaterPlane && tWater > 0.0 && tWater < 40.0
-    val tObj = select(h.hit, h.t, 1e9)
-    val finalLin = if (hasWater && tWater < tObj) {
-      val wp = ro + rd * tWater
-      val fres = (1.0 - (-rd.z).clamp01)
-      val alphaW = select(h.hit, 0.34 + 0.34 * fres.sq, 0.82)
-      val waterBase = Vec3(0.11, 0.32, 0.45).lerpTo(skyColor(Vec3(rd.x, rd.y, -rd.z)), 0.12 + 0.50 * fres * fres.sq)
-      val gx = (wp.x + 20.0) / 0.25
-      val gy = (wp.y + 20.0) / 0.25
-      val fx = gx - floorNonNeg11(gx.clamp(0.0, 2000.0))
-      val fy = gy - floorNonNeg11(gy.clamp(0.0, 2000.0))
-      val gd = fx.min(1.0 - fx).min(fy.min(1.0 - fy))
-      val gl = (1.0 - (gd / 0.02).clamp01) * 0.15
-      val wCol = waterBase.lerpTo(Vec3(0.45, 0.70, 0.82), gl)
-      val fade = (1.0 - (tWater / 14.0).clamp01).sq
-      col.lerpTo(wCol, alphaW * fade)
+  // Stage 6: Translucent calm water plane z = 0 (meniscus + Beer-Lambert) OR studio floor + ACES/sRGB.
+  (0 until N).zip(voxStage.view).map { (pix, vo) =>
+    val (ro, rd) = cameraRayJitter(pix, rcfg.width, rcfg.height, rcfg.eye, fwd, right, camUp, rcfg.tanHalfFov, rcfg.jitterX, rcfg.jitterY)
+    val maxWaterT = (8.0 * sceneScale).max(20.0)
+    val tObj = select(vo.hasOb, vo.tVis, 1e9)
+    val finalLin = if (rcfg.showWater && rd.z < -1e-5) {
+      val tWater = -ro.z / rd.z
+      if (tWater > 0.0 && tWater < maxWaterT && tWater < tObj) {
+        val wp = ro + rd * tWater
+        val dwW = wp - cg
+        val bPtW = sdfFoldBodyPointPhi(rotT.mulVec(dwW) - c0.localOffset, c0.symAxis, c0.geom.symValue, c0.demiOff)
+        val (ixW, wxW) = quadBasis1DPhiSafe((bPtW.x - c0.geom.origin.x) / c0.geom.spacing.x, c0.nx)
+        val (iyW, wyW) = quadBasis1DPhiSafe((bPtW.y - c0.geom.origin.y) / c0.geom.spacing.y, c0.ny)
+        val (izW, wzW) = quadBasis1DPhiSafe((bPtW.z - c0.geom.origin.z) / c0.geom.spacing.z, c0.nz)
+        val baseW = c0.atlasOffset + (ixW - 1) * sx0 + (iyW - 1) * pz0 + (izW - 1)
+        val arrW = (0 until 27).map { m =>
+          val da = m / 9
+          val db = (m / 3) % 3
+          val dc = m % 3
+          atlas(baseW + da * sx0 + db * pz0 + dc)
+        }
+        val phiW = sdfEvalPhiFromArr27(d0, c0.geom.origin, c0.geom.spacing, bPtW, wxW, wyW, wzW, arrW)
+        val pxWorld = pixelWorldSize(tWater, rcfg.tanHalfFov, rcfg.height)
+        shadeWaterSurface(
+          vo.col, ro, rd, wp, Vec3(0.0, 0.0, 1.0), lKey, tWater, tObj, vo.hasOb,
+          phiW, Vec3(0.0, 0.0, 0.0), false, 0.0, sceneScale, pxWorld, false, 1.0, rcfg.showLines,
+        )
+      } else {
+        vo.col
+      }
+    } else if (rcfg.showFloor && rd.z < -1e-5) {
+      val tFloor = (rcfg.floorZ - ro.z) / rd.z
+      if (tFloor > 0.0 && tFloor < maxWaterT && tFloor < tObj) {
+        val fp = ro + rd * tFloor
+        val dwF = fp - cg
+        val bPtF = sdfFoldBodyPointPhi(rotT.mulVec(dwF) - c0.localOffset, c0.symAxis, c0.geom.symValue, c0.demiOff)
+        val (ixF, wxF) = quadBasis1DPhiSafe((bPtF.x - c0.geom.origin.x) / c0.geom.spacing.x, c0.nx)
+        val (iyF, wyF) = quadBasis1DPhiSafe((bPtF.y - c0.geom.origin.y) / c0.geom.spacing.y, c0.ny)
+        val (izF, wzF) = quadBasis1DPhiSafe((bPtF.z - c0.geom.origin.z) / c0.geom.spacing.z, c0.nz)
+        val baseF = c0.atlasOffset + (ixF - 1) * sx0 + (iyF - 1) * pz0 + (izF - 1)
+        val arrF = (0 until 27).map { m =>
+          val da = m / 9
+          val db = (m / 3) % 3
+          val dc = m % 3
+          atlas(baseF + da * sx0 + db * pz0 + dc)
+        }
+        val phiF = sdfEvalPhiFromArr27(d0, c0.geom.origin, c0.geom.spacing, bPtF, wxF, wyF, wzF, arrF)
+        val pxWorld = pixelWorldSize(tFloor, rcfg.tanHalfFov, rcfg.height)
+        shadeStudioFloor(vo.col, fp, rd, tFloor, phiF, sceneScale, pxWorld)
+      } else {
+        vo.col
+      }
     } else {
-      col
+      vo.col
     }
-    linearToDisplay(finalLin)
+    if (rcfg.outputLinear) { finalLin } else { linearToDisplay(finalLin) }
   }.toBuf
 }

@@ -98,22 +98,126 @@ Towed at $\text{Fr} = 0.20$ ($U_0 = 1.0850\text{ m/s}$, $M = 150.0\text{ kg}$, $
 - **Coarse-Draft Resolution (`dx = 5.0 cm`, $T/\Delta x = 3.75$ cells) & Fixed 18-Sweep Poisson**: Nonlinear bow reflection and finite boundary-layer resolution add ~`20–35%` higher short/resonant-wave $\sigma_{AW}$ than inviscid slender-body Gerritsma–Beukelman strip theory, while in oblique quartering waves ($\beta = 135^\circ$) nonlinear wave-slope/sway-roll coupling near Doppler-shifted encounter resonance amplifies Roll RAO relative to uncoupled linear strip theory (`3.47` vs. `1.73`).
 - **Narrow Towing Channel vs. 4-Wall Directional Basin**: On the narrow `1.60 m` head-wave channel (`160 × 32 × 20`, slip walls), transverse radiated waves reflect at $\lambda/L = 1.50$ (`0.626` vs. `0.810`); switching to the `3.20 m`-wide 4-wall relaxation basin (`128 × 64 × 20`) eliminates side-wall reflections across roll decay and oblique/beam-wave headings at `1.60×` per-step GPU cost (`15.10 ms/step` vs. `9.81 ms/step`).
 
+## 7. Long-Crested JONSWAP Irregular Head Seas (`160 × 32 × 20` Tank, Fr = 0.20)
+
+The wave-maker kernels (`sk1b`, `sk2`, `sk3`, `sk4`, `sk5`) now take an extra `sea: SkSea = (enable, Arr[SkWaveComp, 32])`
+argument: up to 32 linear finite-depth Airy components `((amp, (kx, ky)), (omega0, phase))` superposed on the primary
+2nd-order Stokes wave, stretched by the total free surface. The 32-component sum runs only in wave-maker cells
+(`if (spIn > 0)` compiles to a real branch), and each kernel evaluates only what it consumes (`stokesWaveAlpha` for
+`sk1b`, `stokesWaveVel` for `sk2`/`sk5`, `stokesWavePrgh` for `sk3`/`sk4`). With `enable = 0` every kernel output is
+bit-identical to the regular-wave pipeline (`problems.json` test B of each wave kernel is unchanged; test A drives a random 32-component directional sea).
+The block is appended after `cfg`, so the host tail grows from 34 to 195 floats with all existing offsets unchanged; the
+C99/Metal hosts advance `phase_i = omega_e,i t + eps_i` with `omega_e,i = omega0_i + kx_i u_inf`. Spectrum synthesis
+lives in [`scripts/irregular_sea.py`](../scripts/irregular_sea.py); the campaign is
+[`scripts/run_seakeeping_irregular.py`](../scripts/run_seakeeping_irregular.py) → [`irregular_results.json`](irregular_results.json).
+
+**Sea:** JONSWAP Hs = 6.0 cm, Tp = 1.45 s (λp/L ≈ 1.05), γ = 3.3, 32 random-phase frequency-jittered components over
+ω0 ∈ [0.65, 2.6] ωp (discrete Hs = 5.97 cm), 60 s records (12,000 steps), first 6 s discarded.
+Apple M4 Max: **1.74 ms/step** (wave-only) / **1.96 ms/step** (with hull), i.e. ~21–24 s GPU per 60 s record
+(idle machine; the timings in the checked-in JSON were re-recorded under concurrent CPU load).
+
+- **C99 vs. Metal parity (10 steps, irregular sea + free heave/pitch):** max |Δ(α, χ, u)| = `1.3e-5`, max |Δp_rgh| = `3.1e-3 Pa`;
+  host-advanced tail phases match ω_e t + ε to `4.4e-7 rad`.
+- **Wave-only tank vs. analytic linear superposition** (deterministic sea, same points and times):
+
+| Probe | Hs measured | Hs analytic | Ratio | Correlation | Lag | Encounter peak ω_e (meas / analytic) |
+|---|---:|---:|---:|---:|---:|---:|
+| Upstream (x = −1.825 m) | 5.51 cm | 5.90 cm | 0.934 | **0.991** | +5 ms | 6.68 / 6.68 rad/s |
+| Midship lateral (x = +0.025 m) | 4.79 cm | 5.89 cm | 0.814 | **0.949** | −10 ms | 6.28 / 6.28 rad/s |
+
+- **Wigley IV free heave + pitch in the same sea:** σ_heave = **7.48 mm** (linear STF × target spectrum: 7.22 mm),
+  σ_pitch = **1.06°** (STF: 0.96°). The tank's numerical wave decay is strongly frequency dependent (midship amplitude
+  ratio ≈ 0.88–0.96 in the response band vs. ≈ 0.65–0.77 in the short-wave tail), so the STF reference integrates each
+  component against the sea actually measured at midship in the wave-only run (√(S_meas/S_ana) at its ω_e): 6.56 mm /
+  0.87°, i.e. the CFD responds **+14% (heave) / +22% (pitch)** above strip theory, consistent with the regular-wave bias
+  in §6. (A single broadband ×0.814 scaling would give 5.88 mm / 0.78° and overstate the bias at ~25–35%, because it
+  applies the heavily damped tail's loss to the band the hull responds to.) H1 cross-spectral RAOs (coherence 0.83–0.99) from this one run track the regular-wave CFD sweep:
+  heave 0.84 at λ/L ≈ 1.02 (regular CFD 0.80 at 1.00), pitch 0.93 (regular 0.89); at λ/L ≈ 0.77 heave 0.30 vs. STF 0.06
+  (regular CFD at 0.75: 0.175 vs. STF 0.022).
+
+### Limitations
+- **Linear superposition only:** no 2nd-order bound sum/difference waves (set-down, bound long waves), so keep
+  Hs/λp to a few percent. The primary 2nd-order Stokes wave remains available for regular-wave runs.
+- **Numerical wave decay:** at dx = 5 cm the shortest components (λ ≈ 0.5 m ≈ 10 cells) decay along the tank, so the
+  incident Hs at midship is 81% of target. Report responses against measured incident waves (as the H1 estimate does),
+  or refine the grid / tune the spectrum upstream.
+- **Long-crested, 32 components max:** `SkSea` has a fixed `Arr[_, 32]`. Short-crested (directional) seas use the
+  same kernels with spread `(kx, ky)` but need the 4-wall basin and more components to be meaningful.
+
+## 8. Short-Crested Irregular Seas in the 4-Wall Basin (`128 × 64 × 20`, `basin_stokes_4wall`)
+
+`python3 scripts/run_seakeeping_irregular.py --tank basin` → [`irregular_basin_results.json`](irregular_basin_results.json).
+Same JONSWAP sea and seed as §7 (Hs 6 cm, Tp 1.45 s, γ 3.3, Fr 0.20, 60 s records, first 6 s discarded). Short-crested seas
+use cos-2s spreading D(θ) ∝ cos^(2s)(θ/2) with s = 8 by **single summation** (each of the 32 frequency components gets its
+own direction, stratified-sampled from D): component headings 135° ± 27.6° (73°–191°). Directions are drawn after the
+frequencies, amplitudes and phases, so `long_135` and `short_135` share the exact same (ω_i, a_i, ε_i) realisation and
+differ only in heading (a paired A/B comparison of spreading). All four relaxation edges impose the full analytic sum, so
+components enter from whichever sides they come from. Apple M4 Max: **3.6 ms/step** (43 s GPU per run).
+
+- **C99 vs. Metal parity (10 steps, short-crested, full 6-DOF + mooring):** max |Δ(α, χ, u)| = `3.7e-6`, max |Δp_rgh| = `2.8e-3 Pa`;
+  all six rigid-body DOFs agree to the precision of the trace output.
+- **Wave-only basin vs. analytic superposition** (each sea has its own wave-only run):
+
+| Sea | Probe | Hs ratio (meas / analytic) | Correlation | Lag |
+|---|---|---:|---:|---:|
+| Long-crested β = 180° | upstream (x = −1.975 m) | 0.934 | 0.992 | +5 ms |
+| Long-crested β = 180° | midship (x = +0.025 m) | 0.847 (channel: 0.814) | 0.958 | 0 ms |
+| Long-crested β = 135° | upstream | 0.951 | 0.994 | +5 ms |
+| Long-crested β = 135° | midship | 0.906 | 0.986 | −5 ms |
+| Short-crested β = 135°, s = 8 | upstream | 0.954 | **0.995** | +5 ms |
+| Short-crested β = 135°, s = 8 | midship | **0.910** | **0.987** | 0 ms |
+
+- **Wigley IV, full 6-DOF on the soft horizontal mooring (ω_moor = 1.15 rad/s), β = 135°.** CFD σ split into wave-frequency
+  response and slow drift at midway between ω_moor and the lowest component encounter frequency (2.60 rad/s long-crested,
+  2.34 rad/s short-crested; recorded in the JSON). Linear 6-DOF STF is summed over components at their own headings and
+  scaled by that sea's own two-probe incident-wave ratio (0.928 long-crested, 0.932 short-crested):
+
+| Mode | Long-crested: CFD σ (wave-freq) | STF | Short-crested: CFD σ (wave-freq) | STF | Slow-drift share (long / short) |
+|---|---:|---:|---:|---:|---:|
+| Surge | 5.82 (**2.05**) mm | 2.24 | 5.68 (**3.65**) mm | 2.80 | 88% / 59% |
+| Sway | 5.28 (**2.61**) mm | 2.89 | 8.89 (**7.67**) mm | 10.51 | 75% / 26% |
+| Heave | **9.85** mm | 10.03 | **9.98** mm | 9.46 | 0% |
+| Roll | **1.89°** | 1.20° | **2.19°** | 4.18° | 0% |
+| Pitch | **1.07°** | 1.08° | **0.92°** | 0.92° | 0% |
+| Yaw | 0.58 (**0.41**)° | 0.35° | 0.56 (**0.37**)° | 0.51° | 49% / 55% |
+
+**Reading the table**
+- Heave and pitch agree with linear strip theory to within 6% in both seas.
+- Long-crested roll is ~58% above STF, like the regular-wave oblique bias in §5.
+- **Short-crested roll is dominated by two components.** 93% of the short-crested STF roll variance comes from the
+  peak-energy component (ω0 = 4.23 rad/s) landing at β = 73° and another (ω0 = 4.80 rad/s) at β = 94°, both near roll
+  resonance (ω_e ≈ 3.5–5.0 rad/s, linear RAO ≈ 4). The CFD responds at about half of that (2.19° vs. 4.18°), consistent with
+  the viscous/nonlinear roll damping that linear STF lacks near resonance. The ratio therefore reflects which frequencies
+  the 32 directional draws send to beam seas, not a converged short-crested statistic: an earlier unpaired realisation
+  of the same seed (different ω/ε) gave CFD 3.44° vs. STF 2.21°.
+- Surge, sway and yaw on the soft mooring contain a large **slow-drift** part, a 2nd-order difference-frequency response
+  near ω_moor that linear STF cannot contain. Wave-frequency parts agree within ~10% (surge, sway) and +19% (yaw) for the
+  long-crested sea; short-crested wave-frequency surge/sway/yaw differ from STF by +30% / −27% / −27%, again dominated by the
+  few near-beam components.
+
+### Limitations
+- 32 components spread over both frequency and direction gives coarse directional statistics: one or two near-beam
+  components near roll resonance can set the whole short-crested roll/sway/yaw σ. Longer records, more components or an
+  ensemble of seeds are needed for converged short-crested σ.
+- The basin interior is only ~4.8 × 2.0 m (1.6 L × 0.7 L), and the 0.6–0.8 m relaxation frames are thinner than the longest
+  components (λ up to ~4.5 m), so long-wave absorption of the hull's radiated waves is imperfect.
+
 ---
 
-## 7. Differentiable Finite-Re FSI Evolution (`@grad sk_evolve_two_level_fsi_f64`)
+## 9. Differentiable Finite-Re FSI Evolution (`@grad sk_evolve_two_level_fsi_f64`)
 
 Upgraded from the PR #11 linear-Stokes prototype to finite-Re two-phase hydrodynamics in `lam_seakeeping/seakeeping.lay`, preserving full reverse-mode `@grad` differentiability through `Solver.evolve` + `Solver.pcg` + two-level `SDFBrick` `scatterAdd` AD:
 
 - **Discrete Physics**:
   1. **Nonlinear Smooth-Upwind Advection (`skCutAdvectUpwind`)**: $C^\infty$-smooth velocity split $u^\pm = \tfrac{1}{2}(u \pm \sqrt{u^2 + \epsilon_u^2})$ ($\epsilon_u = 10^{-6}$) for both $(\mathbf{u}\cdot\nabla)\mathbf{u}$ momentum and VOF $\alpha$ transport — preserves uniform fields identically across cut cells, maintains TVD upwind stability at finite $Re$, and gives automatic convective outflow at open outlets.
-  2. **Strictly SPD Variable-Density `p_rgh` Pressure-Poisson Projection (`Solver.pcg` + `skCutPoissonApply`)**: Solves the Brinkman-consistent piezometric pressure equation ($p_{\text{rgh}} = p + \rho g z$) with diagonal Jacobi preconditioning (`tol = 1e-10`) and matched face-mobility velocity correction for unconditional `1000:1` water-air and cut-cell stability.
-  3. **Open-Water `bc` Semantics**: Inlet (`bc = 1.0`, Dirichlet velocity + exact West boundary inflow flux), open outlet (`bc = -1.0`, $p_{\text{rgh}} = 0$ + convective outflow), open atmosphere (`bc = -2.0`, $p_{\text{rgh}} = 0$ + zero-gradient velocity + fluid-side face density), sealed walls (`bc = -1.5`), and interior fluid (`bc = 0.0`).
+  2. **Strictly SPD Variable-Density `p_rgh` Pressure-Poisson Projection (`Solver.pcg` + `skCutPoissonApply`)**: Solves the Brinkman-consistent piezometric pressure equation ($p_{\text{rgh}} = p + \rho g (z - z_{\text{ref}})$) with diagonal Jacobi preconditioning (`tol = 1e-10`) and matched face-mobility velocity correction for unconditional `1000:1` water-air and cut-cell stability at any still-water elevation $z_{\text{ref}}$.
+  3. **Canonical Open-Water `bc` Contract**: Outer `x`-min inlet (`bc = +1.0` on `ix == 0`, Dirichlet velocity + exact West boundary inflow flux), open outlet (`bc = -1.0`, $p_{\text{rgh}} = 0$ + convective outflow), open atmosphere (`bc = -2.0`, $p_{\text{rgh}} = 0$ + zero-gradient velocity + fluid-side face density), sealed walls (`bc = -1.5`), and interior fluid (`bc = 0.0`). (Distinct from `seakeeping.lam`'s continuous sponge weights.)
 - **Verification & Physics Benchmarks (`scripts/validate_seakeeping_fsi.py`)**:
   - **Multi-Backend Parity**: `12/12` PASS on `lam check -all -backend all` (VM + C99 + `c-emu` `df64` + Apple Metal GPU) and clean `lam compile -target swift` Swift 6 Metal bindings.
-  - **Exhaustive G4 `@grad` AD**: `658/658` coordinates PASS (`med_rel = 0.00e+00`, `max_rel = 6.29e-08` vs `1e-4` G4 gate) across `(pts, bc, alpha0, vel0, p0, dx, dt, phys, pool, coarse, brickGeom, pose, epsSdf)`.
+  - **Exhaustive G4 `@grad` AD**: `659/659` coordinates PASS (`med_rel = 0.00e+00`, `max_rel < 1e-7` vs `1e-4` G4 gate) across `(pts, bc, alpha0, vel0, p0, dx, dt, phys, pool, coarse, brickGeom, pose, epsSdf)`.
   - **Exact Open-Water Freestream Preservation (`chi = 0`)**: $|F_x| = 0.000\text{ N}$ at $U \in \{0.5, 1.5\}\text{ m/s}$.
   - **Finite-Re Quadratic Drag Scaling (`F_x ∝ U^2`, `28×16×16` Two-Level `SDFBrick` Sphere, $R = 0.30\text{ m}$, $\nu = 10^{-4}$)**: $U \in \{0.5, 1.0, 1.5, 2.0\}\text{ m/s}$ ($Re = 3{,}000\text{–}12{,}000$) yields $F_x = 103.1,\; 392.8,\; 866.6,\; 1523.5\text{ N}$ ($C_D = 2.92 \to 2.69$, `8.0%` spread), log-log exponent **`p = 1.9420`** (vs linear Stokes $p = 1.0$).
-  - **Two-Phase `1000:1` Water+Air Free-Surface Wigley Hull (`g = 9.81`, open inlet/outlet/atmosphere)**: hydrostatic rest $|F_x| = 3.77 \times 10^{-4}\text{ N}$, towing drag $F_x(1.0\text{ m/s}) = 333.9\text{ N} \to F_x(1.5\text{ m/s}) = 769.1\text{ N}$ (`2.30×` vs $U^2 = 2.25\times$), heave-draft sensitivity $\Delta F_x(+0.12\text{ m}) = -28.35\text{ N}$.
+  - **Two-Phase `1000:1` Water+Air Free-Surface Wigley Hull (`g = 9.81`, open inlet/outlet/atmosphere)**: hydrostatic rest $|F_x| = 3.77 \times 10^{-4}\text{ N}$, towing drag $F_x(1.0\text{ m/s}) = 333.9\text{ N} \to F_x(1.5\text{ m/s}) = 769.1\text{ N}$ (`2.30×` vs $U^2 = 2.25\times$), heave-draft sensitivity $\Delta F_x(+0.12\text{ m}) = -28.35\text{ N}$, and exact `zRef`-invariance under vertical shift to $z_{\text{ref}} = +0.75\text{ m}$.
 - **End-to-End `@grad` Hull Shape & Pose Optimization (`scripts/optimize_hull_fsi.py`)**:
   - **Live VJP Speed & Accuracy (`24×12×12` grid, `12,288` fine `SDFBrick` coeffs)**: C99 `-O3` primal `168 ms`, full reverse-mode `sk_evolve_two_level_fsi_f64.vjp` `984 ms` (`5.86×` primal), matching central FD to `6.4e-10 .. 2.5e-8`.
   - **Demo 1 (Constant-Displacement 3D Free-Form `SDFBrick` Shape Optimization)**: Projected Sobolev gradient descent + 3D Sussman–Godunov Eikonal re-distancing ($|\nabla\phi| = 0.97$) morphs a blunt 3D sphere ($R = 0.28\text{ m}$) into a streamlined teardrop hull in `8` iterations, reducing drag **`986.87 N → 585.05 N` (`-40.7%`)** at exact constant 3D volume (`V / V_0 = 1.00000000`).
