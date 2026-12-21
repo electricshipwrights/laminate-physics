@@ -4,6 +4,7 @@
 // - Exposes shared-tape `bodyDual3` & `wakeDual3` `Buf2D` assembly for Chine Stage 1 (`lam compile -target swift`).
 package hydro.froude
 
+import stdlib.core.*
 import stdlib.vec.*
 import stdlib.panels.*
 
@@ -66,13 +67,370 @@ case class MorinoWakeCol(
   gamma: F32,
 )
 
+// --- Compact analytical `grad` overrides for F32 `lnPos` and `atan2Of` ---
+
+@grad
+def fastLnF32(x: F32): F32 = x.lnPos
+
+grad fastLnF32 {
+  opaque type Tape = F32
+  case class Grad(x: F32)
+
+  def fwd(x: F32): (F32, Tape) = (x.lnPos, x)
+
+  def bwd(tape: Tape, dOut: F32): Grad = {
+    val active = tape > 1e-20
+    Grad(x = select(active, dOut / select(active, tape, 1.0), 0.0))
+  }
+}
+
+@grad
+def fastAtan2F32(y: F32, x: F32): F32 = atan2Of(y, x)
+
+grad fastAtan2F32 {
+  opaque type Tape = (F32, F32)
+  case class Grad(y: F32, x: F32)
+
+  def fwd(y: F32, x: F32): (F32, Tape) = (atan2Of(y, x), (y, x))
+
+  def bwd(tape: Tape, dOut: F32): Grad = {
+    val (y, x) = tape
+    val m = x.abs.max(y.abs)
+    val isZero = m <= 1e-28
+    val invM = 1.0 / select(isZero, 1.0, m)
+    val ys = y * invM
+    val xs = x * invM
+    val invDen = invM / (xs * xs + ys * ys)
+    val s = select(isZero, 0.0, dOut * invDen)
+    Grad(y = xs * s, x = -ys * s)
+  }
+}
+
+// Flat non-generic internal structs for custom `grad` checkpoints (avoids generic `Quad[Vec3[F32]]` in custom-grad harness).
+case class FlatPanelF32(
+  p0:       Vec3[F32],
+  p1:       Vec3[F32],
+  p2:       Vec3[F32],
+  p3:       Vec3[F32],
+  cent:     Vec3[F32],
+  norm:     Vec3[F32],
+  areaDiag: Complex[F32],
+)
+
+case class FlatWakeF32(
+  p0:    Vec3[F32],
+  p1:    Vec3[F32],
+  p2:    Vec3[F32],
+  p3:    Vec3[F32],
+  chord: F32,
+)
+
+def toFlatPanel(g: PanelGeom): FlatPanelF32 =
+  FlatPanelF32(g.quad.p0, g.quad.p1, g.quad.p2, g.quad.p3, g.surf.cent, g.surf.norm, g.surf.areaDiag)
+
+def fromFlatPanel(p: FlatPanelF32): PanelGeom =
+  PanelGeom(Quad(p.p0, p.p1, p.p2, p.p3), PanelSurf(p.cent, p.norm, p.areaDiag))
+
+def toFlatWake(w: WakeStrip): FlatWakeF32 =
+  FlatWakeF32(w.quad.p0, w.quad.p1, w.quad.p2, w.quad.p3, w.chord)
+
+def fromFlatWake(w: FlatWakeF32): WakeStrip =
+  WakeStrip(Quad(w.p0, w.p1, w.p2, w.p3), w.chord)
+
+// --- Exact cancellation-free F32 Katz-Plotkin helpers using analytical `fastLnF32` / `fastAtan2F32` ---
+
+@grad
+def triEdgeF32(pt: Vec3[F32], pM: Vec3[F32], pP: Vec3[F32], rM: F32, rP: F32, nTri: Vec3[F32]): F32 = {
+  val edge = pP - pM
+  val lSq = edge.normSq
+  val validEdge = lSq > 1e-24
+  val lE = select(validEdge, lSq, 1.0).sqrt
+  val lHat = edge / lE
+  val mE = lHat.cross(nTri)
+  val dE = (pM - pt).dot(mE)
+  val sumR = rP + rM
+  val u1 = pt - pM
+  val u2 = pt - pP
+  val crossNorm = u1.cross(u2).normSq
+  val dotU = u1.dot(u2)
+  val prodR = rP * rM
+  val edgeRp = select(
+    dotU < 0.0,
+    crossNorm / (prodR - dotU).max(1e-14),
+    prodR + dotU,
+  )
+  val logNum = (sumR + lE).max(1e-14)
+  val logDen = ((2.0 * edgeRp) / logNum).max(1e-14)
+  val term = dE * fastLnF32(logNum / logDen)
+  select(validEdge, term, 0.0)
+}
+
+@grad
+def triSolidAngleF32(
+  ua:     Vec3[F32],
+  ub:     Vec3[F32],
+  uc:     Vec3[F32],
+  ra:     F32,
+  rb:     F32,
+  rc:     F32,
+  active: Bool,
+): F32 = {
+  val ha = ua / ra
+  val hb = ub / rb
+  val hc = uc / rc
+  val det = ha.dot(hb.cross(hc))
+  val dAB = ha.dot(hb)
+  val dBC = hb.dot(hc)
+  val dCA = hc.dot(ha)
+  val pickAB = dAB < dBC
+  val p1 = select(pickAB, ha, hb)
+  val q1 = select(pickAB, hb, hc)
+  val r1 = select(pickAB, hc, ha)
+  val min1 = select(pickAB, dAB, dBC)
+  val pick1 = min1 < dCA
+  val p = select(pick1, p1, hc)
+  val q = select(pick1, q1, ha)
+  val r = select(pick1, r1, hb)
+  val s = p + q
+  val den = s.dot(s * 0.5 + r)
+  val nonZero = active && (det * det + den * den > 1e-26)
+  select(nonZero, 2.0 * fastAtan2F32(det, den), 0.0)
+}
+
+def triSdF32(pt: Vec3[F32], a: Vec3[F32], b: Vec3[F32], c: Vec3[F32], active: Bool): Complex[F32] = {
+  val nRaw = (b - a).cross(c - a)
+  val area2Sq = nRaw.normSq
+  val validTri = area2Sq > 1e-26
+  val nTri = nRaw / select(validTri, area2Sq, 1.0).sqrt
+
+  val ua = pt - a
+  val ub = pt - b
+  val uc = pt - c
+  val ra = (ua.normSq + 1e-24).sqrt
+  val rb = (ub.normSq + 1e-24).sqrt
+  val rc = (uc.normSq + 1e-24).sqrt
+
+  val omega = triSolidAngleF32(ua, ub, uc, ra, rb, rc, active)
+  val z = select(active, ua.dot(nTri), 0.0)
+
+  val edgeSum = (
+    triEdgeF32(pt, a, b, ra, rb, nTri)
+    + triEdgeF32(pt, b, c, rb, rc, nTri)
+    + triEdgeF32(pt, c, a, rc, ra, nTri)
+  )
+  val iSrc = edgeSum - z * omega
+  val bTri = select(validTri, -Inv4Pi * iSrc, 0.0)
+  val cTri = select(validTri && active, Inv4Pi * omega, 0.0)
+  Complex(bTri, cTri)
+}
+
+def triCF32(pt: Vec3[F32], a: Vec3[F32], b: Vec3[F32], c: Vec3[F32]): F32 = {
+  val nRaw = (b - a).cross(c - a)
+  val validTri = nRaw.normSq > 1e-26
+  val ua = pt - a
+  val ub = pt - b
+  val uc = pt - c
+  val ra = (ua.normSq + 1e-24).sqrt
+  val rb = (ub.normSq + 1e-24).sqrt
+  val rc = (uc.normSq + 1e-24).sqrt
+  val omega = triSolidAngleF32(ua, ub, uc, ra, rb, rc, validTri)
+  select(validTri, Inv4Pi * omega, 0.0)
+}
+
+def isQuadFarF32(pt: Vec3[F32], cent: Vec3[F32], diag: F32, active: Bool): Bool = {
+  val diff = pt - cent
+  val rSafe = (diff.normSq + 1e-24).sqrt
+  val diagSafe = diag.max(1e-12)
+  active && (rSafe >= 6.5 * diagSafe)
+}
+
+@grad
+def quad1ImgFar(pt: Vec3[F32], p: FlatPanelF32): Complex[F32] = {
+  val diff = pt - p.cent
+  val rSq = diff.normSq
+  val rSafe = (rSq + 1e-24).sqrt
+  val a4pi = Inv4Pi * p.areaDiag.re
+  val bFar = (-a4pi) / rSafe
+  val r3Safe = (rSafe * rSq).max(1e-12)
+  val cFar = a4pi * diff.dot(p.norm) / r3Safe
+  Complex(bFar, cFar)
+}
+
+@grad
+def quad1ImgNear(pt: Vec3[F32], p: FlatPanelF32, active: Bool): Complex[F32] = {
+  val diff = pt - p.cent
+  val rSq = diff.normSq
+  val rSafe = (rSq + 1e-24).sqrt
+  val diagSafe = p.areaDiag.im.max(1e-12)
+  val rho = rSafe / diagSafe
+  val a4pi = Inv4Pi * p.areaDiag.re
+  val bFar = (-a4pi) / rSafe
+  val r3Safe = (rSafe * rSq).max(1e-12)
+  val cFar = a4pi * diff.dot(p.norm) / r3Safe
+  val far = Complex(bFar, cFar)
+
+  val sd1 = triSdF32(pt, p.p0, p.p1, p.p2, active)
+  val sd2 = triSdF32(pt, p.p0, p.p2, p.p3, active)
+  val bNear = sd1.re + sd2.re
+  val cNear = select(active, sd1.im + sd2.im, -0.5)
+  val near = Complex(bNear, cNear)
+
+  val wFar = select(active, ((rho - 4.5) * 0.5).smooth5, 0.0)
+  near.lerpTo(far, wFar)
+}
+
+@grad
+def quad1ImgFlat(
+  pt:     Vec3[F32],
+  p:      FlatPanelF32,
+  active: Bool,
+): Complex[F32] = {
+  if (isQuadFarF32(pt, p.cent, p.areaDiag.im, active)) {
+    quad1ImgFar(pt, p)
+  } else {
+    quad1ImgNear(pt, p, active)
+  }
+}
+
+grad quad1ImgFlat {
+  opaque type Tape = (Vec3[F32], FlatPanelF32, Bool)
+  case class Grad(pt: Vec3[F32], p: FlatPanelF32)
+
+  def fwd(pt: Vec3[F32], p: FlatPanelF32, active: Bool): (Complex[F32], Tape) =
+    (quad1ImgFlat(pt, p, active), (pt, p, active))
+
+  def bwd(tape: Tape, dOut: Complex[F32]): Grad = {
+    val (pt, p, active) = tape
+    if (isQuadFarF32(pt, p.cent, p.areaDiag.im, active)) {
+      val g = quad1ImgFar.vjp(pt, p)(dOut)
+      Grad(pt = g.pt, p = g.p)
+    } else {
+      val g = quad1ImgNear.vjp(pt, p, active)(dOut)
+      Grad(pt = g.pt, p = g.p)
+    }
+  }
+}
+
 @grad
 def quad1Img(
   pt:     Vec3[F32],
   geom:   PanelGeom,
   active: Bool,
 ): Complex[F32] = {
-  quadSdGeom(pt, geom, active)
+  quad1ImgFlat(pt, toFlatPanel(geom), active)
+}
+
+def wakeDnCoordF32(pt: Vec3[F32], strip: FlatWakeF32): F32 = {
+  val isRef = (strip.p1.x - strip.p0.x).abs < (strip.p3.x - strip.p0.x).abs
+  val teA = strip.p0
+  val teB = select(isRef, strip.p1, strip.p3)
+  val teMidX = (teA.x + teB.x) * 0.5
+  val dx = pt.x - teMidX
+  val teDy = teB.y - teA.y
+  val teDz = teB.z - teA.z
+  val stripDs = (teDy * teDy + teDz * teDz + 1e-24).sqrt
+  val cRef = select(strip.chord > 0.0, strip.chord, stripDs).max(0.01)
+  (dx / cRef - 0.8) / 1.8
+}
+
+@grad
+def wake1ImgExact(pt: Vec3[F32], strip: FlatWakeF32): F32 = {
+  triCF32(pt, strip.p0, strip.p1, strip.p2) + triCF32(pt, strip.p0, strip.p2, strip.p3)
+}
+
+@grad
+def wake1ImgReg(pt: Vec3[F32], strip: FlatWakeF32): F32 = {
+  val isRef = (strip.p1.x - strip.p0.x).abs < (strip.p3.x - strip.p0.x).abs
+  val teA = strip.p0
+  val teB = select(isRef, strip.p1, strip.p3)
+  val sgn = select(isRef, -1.0, 1.0)
+  val teMid = (teA + teB) * 0.5
+  val dMid = pt - teMid
+  val dist = (dMid.normSq + 1e-24).sqrt
+  val dx = dMid.x
+  val axFactor = (dx / dist + 1.0) * 0.5
+  val teDy = teB.y - teA.y
+  val teDz = teB.z - teA.z
+  val stripDs = (teDy * teDy + teDz * teDz + 1e-24).sqrt
+  val cRef = select(strip.chord > 0.0, strip.chord, stripDs).max(0.01)
+  val r1y = pt.y - teA.y
+  val r1z = pt.z - teA.z
+  val r2y = pt.y - teB.y
+  val r2z = pt.z - teB.z
+  val crossX = r1y * r2z - r1z * r2y
+  val rCore = cRef * 0.10
+  val dotYZ = r1y * r2y + r1z * r2z + rCore * rCore
+  val nz = crossX * crossX + dotYZ * dotYZ > 1e-26
+  val ang = select(nz, fastAtan2F32(crossX, dotYZ), 0.0)
+  sgn * Inv2Pi * ang * axFactor
+}
+
+@grad
+def wake1ImgBlend(pt: Vec3[F32], strip: FlatWakeF32): F32 = {
+  val cExact = triCF32(pt, strip.p0, strip.p1, strip.p2) + triCF32(pt, strip.p0, strip.p2, strip.p3)
+  val isRef = (strip.p1.x - strip.p0.x).abs < (strip.p3.x - strip.p0.x).abs
+  val teA = strip.p0
+  val teB = select(isRef, strip.p1, strip.p3)
+  val sgn = select(isRef, -1.0, 1.0)
+  val teMid = (teA + teB) * 0.5
+  val dMid = pt - teMid
+  val dist = (dMid.normSq + 1e-24).sqrt
+  val dx = dMid.x
+  val axFactor = (dx / dist + 1.0) * 0.5
+  val teDy = teB.y - teA.y
+  val teDz = teB.z - teA.z
+  val stripDs = (teDy * teDy + teDz * teDz + 1e-24).sqrt
+  val cRef = select(strip.chord > 0.0, strip.chord, stripDs).max(0.01)
+  val r1y = pt.y - teA.y
+  val r1z = pt.z - teA.z
+  val r2y = pt.y - teB.y
+  val r2z = pt.z - teB.z
+  val crossX = r1y * r2z - r1z * r2y
+  val rCore = cRef * 0.10
+  val dotYZ = r1y * r2y + r1z * r2z + rCore * rCore
+  val nz = crossX * crossX + dotYZ * dotYZ > 1e-26
+  val ang = select(nz, fastAtan2F32(crossX, dotYZ), 0.0)
+  val cReg = sgn * Inv2Pi * ang * axFactor
+  val wDn = ((dx / cRef - 0.8) / 1.8).smooth5
+  lerp(cExact, cReg, wDn)
+}
+
+@grad
+def wake1ImgFlat(
+  pt:    Vec3[F32],
+  strip: FlatWakeF32,
+): F32 = {
+  val uDn = wakeDnCoordF32(pt, strip)
+  if (uDn <= 0.0) {
+    wake1ImgExact(pt, strip)
+  } else if (uDn >= 1.0) {
+    wake1ImgReg(pt, strip)
+  } else {
+    wake1ImgBlend(pt, strip)
+  }
+}
+
+grad wake1ImgFlat {
+  opaque type Tape = (Vec3[F32], FlatWakeF32)
+  case class Grad(pt: Vec3[F32], strip: FlatWakeF32)
+
+  def fwd(pt: Vec3[F32], strip: FlatWakeF32): (F32, Tape) =
+    (wake1ImgFlat(pt, strip), (pt, strip))
+
+  def bwd(tape: Tape, dOut: F32): Grad = {
+    val (pt, strip) = tape
+    val uDn = wakeDnCoordF32(pt, strip)
+    if (uDn <= 0.0) {
+      val g = wake1ImgExact.vjp(pt, strip)(dOut)
+      Grad(pt = g.pt, strip = g.strip)
+    } else if (uDn >= 1.0) {
+      val g = wake1ImgReg.vjp(pt, strip)(dOut)
+      Grad(pt = g.pt, strip = g.strip)
+    } else {
+      val g = wake1ImgBlend.vjp(pt, strip)(dOut)
+      Grad(pt = g.pt, strip = g.strip)
+    }
+  }
 }
 
 @grad
@@ -80,7 +438,48 @@ def wake1Img(
   pt:    Vec3[F32],
   strip: WakeStrip,
 ): F32 = {
-  wake1ImgEval(pt, strip)
+  wake1ImgFlat(pt, toFlatWake(strip))
+}
+
+// Shared-tape single-image Jacobians (zero primal recomputation across B/C cotangent pulls).
+def quad1ImgJac(
+  pt:     Vec3[F32],
+  geom:   PanelGeom,
+  active: Bool,
+): (Complex[F32], ((Vec3[F32], PanelGeom), (Vec3[F32], PanelGeom))) = {
+  val p = toFlatPanel(geom)
+  if (isQuadFarF32(pt, p.cent, p.areaDiag.im, active)) {
+    val (bc, t) = quad1ImgFar.fwd(pt, p)
+    val gb = quad1ImgFar.bwd(t, Complex(1.0, 0.0))
+    val gc = quad1ImgFar.bwd(t, Complex(0.0, 1.0))
+    (bc, ((gb.pt, fromFlatPanel(gb.p)), (gc.pt, fromFlatPanel(gc.p))))
+  } else {
+    val (bc, t) = quad1ImgNear.fwd(pt, p, active)
+    val gb = quad1ImgNear.bwd(t, Complex(1.0, 0.0))
+    val gc = quad1ImgNear.bwd(t, Complex(0.0, 1.0))
+    (bc, ((gb.pt, fromFlatPanel(gb.p)), (gc.pt, fromFlatPanel(gc.p))))
+  }
+}
+
+def wake1ImgJac(
+  pt:    Vec3[F32],
+  strip: WakeStrip,
+): (F32, (Vec3[F32], WakeStrip)) = {
+  val fw = toFlatWake(strip)
+  val uDn = wakeDnCoordF32(pt, fw)
+  if (uDn <= 0.0) {
+    val (cw, t) = wake1ImgExact.fwd(pt, fw)
+    val g = wake1ImgExact.bwd(t, 1.0)
+    (cw, (g.pt, fromFlatWake(g.strip)))
+  } else if (uDn >= 1.0) {
+    val (cw, t) = wake1ImgReg.fwd(pt, fw)
+    val g = wake1ImgReg.bwd(t, 1.0)
+    (cw, (g.pt, fromFlatWake(g.strip)))
+  } else {
+    val (cw, t) = wake1ImgBlend.fwd(pt, fw)
+    val g = wake1ImgBlend.bwd(t, 1.0)
+    (cw, (g.pt, fromFlatWake(g.strip)))
+  }
 }
 
 def reflectGeomY(g: PanelGeom): PanelGeom = g.reflectY
@@ -182,20 +581,18 @@ kernel def f5_katz_plotkin_4img_jac(
     val gZ = select(isZ, reflectGeomZ(g0, flags.twoSurfZ), g0)
     val g = select(isY, reflectGeomY(gZ), gZ)
     if (enabled) {
-      val (bc, t) = quad1Img.fwd(pt, g, act)
-      val gb = quad1Img.bwd(t, Complex(1.0, 0.0))
-      val gc = quad1Img.bwd(t, Complex(0.0, 1.0))
-      val dGB1 = select(isY, reflectGeomY(gb.geom), gb.geom)
+      val (bc, ((gbPt, gbGeom), (gcPt, gcGeom))) = quad1ImgJac(pt, g, act)
+      val dGB1 = select(isY, reflectGeomY(gbGeom), gbGeom)
       val dGB2 = select(isZ, reflectGeomZ(dGB1, 0.0), dGB1)
-      val dGC1 = select(isY, reflectGeomY(gc.geom), gc.geom)
+      val dGC1 = select(isY, reflectGeomY(gcGeom), gcGeom)
       val dGC2 = select(isZ, reflectGeomZ(dGC1, 0.0), dGC1)
       val wScale = select(isZ, w, 1.0)
       val wDeriv = select(isZ, bc, Complex(0.0, 0.0))
       (
         scaleComplex(bc, wScale),
         (
-          (scaleVec3(gb.pt, wScale), WeightedPanelGeom(scaleGeom(dGB2, wScale), wDeriv.re)),
-          (scaleVec3(gc.pt, wScale), WeightedPanelGeom(scaleGeom(dGC2, wScale), wDeriv.im)),
+          (scaleVec3(gbPt, wScale), WeightedPanelGeom(scaleGeom(dGB2, wScale), wDeriv.re)),
+          (scaleVec3(gcPt, wScale), WeightedPanelGeom(scaleGeom(dGC2, wScale), wDeriv.im)),
         ),
       )
     } else {
@@ -224,29 +621,25 @@ kernel def f6_wake_doublet_4img_jac(
   flags: WakeImageFlags,
 ): (F32, (Vec3[F32], WeightedWakeStrip)) = {
   val s0 = wwake.strip
-  val (cw0, t0) = wake1Img.fwd(pt, s0)
-  val g0 = wake1Img.bwd(t0, 1.0)
+  val (cw0, (g0Pt, g0Strip)) = wake1ImgJac(pt, s0)
 
   val (cwY, dPtY, dSY) = if (flags.ySym) {
-    val (cwy, ty) = wake1Img.fwd(pt, reflectWakeY(s0))
-    val gy = wake1Img.bwd(ty, 1.0)
-    (cwy, gy.pt, reflectWakeY(gy.strip))
+    val (cwy, (gyPt, gyStrip)) = wake1ImgJac(pt, reflectWakeY(s0))
+    (cwy, gyPt, reflectWakeY(gyStrip))
   } else {
     (0.0, Vec3(0.0, 0.0, 0.0), mkZeroWake())
   }
 
   val (cwZRaw, dPtZ, dSZ) = if (flags.hasZ) {
     val sz = reflectWakeZ(s0, flags.twoSurfZ)
-    val (cwz0, tz0) = wake1Img.fwd(pt, sz)
-    val gz0 = wake1Img.bwd(tz0, 1.0)
-    val dSz0 = reflectWakeZ(gz0.strip, 0.0)
+    val (cwz0, (gz0Pt, gz0Strip)) = wake1ImgJac(pt, sz)
+    val dSz0 = reflectWakeZ(gz0Strip, 0.0)
     if (flags.ySym) {
-      val (cwzy, tzy) = wake1Img.fwd(pt, reflectWakeY(sz))
-      val gzy = wake1Img.bwd(tzy, 1.0)
-      val dSzy = reflectWakeZ(reflectWakeY(gzy.strip), 0.0)
-      (cwz0 + cwzy, gz0.pt + gzy.pt, addWake(dSz0, dSzy))
+      val (cwzy, (gzyPt, gzyStrip)) = wake1ImgJac(pt, reflectWakeY(sz))
+      val dSzy = reflectWakeZ(reflectWakeY(gzyStrip), 0.0)
+      (cwz0 + cwzy, gz0Pt + gzyPt, addWake(dSz0, dSzy))
     } else {
-      (cwz0, gz0.pt, dSz0)
+      (cwz0, gz0Pt, dSz0)
     }
   } else {
     (0.0, Vec3(0.0, 0.0, 0.0), mkZeroWake())
@@ -254,8 +647,8 @@ kernel def f6_wake_doublet_4img_jac(
 
   val w = wwake.imgW
   val cwTot = cw0 + cwY + cwZRaw * w
-  val dPt = g0.pt + dPtY + scaleVec3(dPtZ, w)
-  val dStrip = addWake(addWake(g0.strip, dSY), scaleWake(dSZ, w))
+  val dPt = g0Pt + dPtY + scaleVec3(dPtZ, w)
+  val dStrip = addWake(addWake(g0Strip, dSY), scaleWake(dSZ, w))
   (cwTot, (dPt, WeightedWakeStrip(dStrip, cwZRaw)))
 }
 
@@ -273,19 +666,14 @@ kernel def f8_quad_1img_jac(
   geom:   PanelGeom,
   active: Bool,
 ): (Complex[F32], ((Vec3[F32], PanelGeom), (Vec3[F32], PanelGeom))) = {
-  val (bc, tape) = quad1Img.fwd(pt, geom, active)
-  val gb = quad1Img.bwd(tape, Complex(1.0, 0.0))
-  val gc = quad1Img.bwd(tape, Complex(0.0, 1.0))
-  (bc, ((gb.pt, gb.geom), (gc.pt, gc.geom)))
+  quad1ImgJac(pt, geom, active)
 }
 
 kernel def f9_wake_1img_jac(
   pt:    Vec3[F32],
   strip: WakeStrip,
 ): (F32, (Vec3[F32], WakeStrip)) = {
-  val (cw, tape) = wake1Img.fwd(pt, strip)
-  val g = wake1Img.bwd(tape, 1.0)
-  (cw, (g.pt, g.strip))
+  wake1ImgJac(pt, strip)
 }
 
 @grad
@@ -302,13 +690,26 @@ kernel def bodyDual3[M, N](
   panels: Buf[Dual2[PanelGeom], N],
 ): Buf2D[(Dual2[F32], Dual2[F32]), M, N] = {
   pts.tabulate2d(panels) { (pt, pan) =>
-    val (bc, tape) = quad1Img.fwd(pt.v, pan.v, active = true)
-    val gb = quad1Img.bwd(tape, Complex(1.0, 0.0))
-    val gc = quad1Img.bwd(tape, Complex(0.0, 1.0))
-    (
-      Dual2(bc.re, gb.dot(pt.d0, pan.d0).toF32, gb.dot(pt.d1, pan.d1).toF32),
-      Dual2(bc.im, gc.dot(pt.d0, pan.d0).toF32, gc.dot(pt.d1, pan.d1).toF32),
-    )
+    val pv = toFlatPanel(pan.v)
+    val pd0 = toFlatPanel(pan.d0)
+    val pd1 = toFlatPanel(pan.d1)
+    if (isQuadFarF32(pt.v, pv.cent, pv.areaDiag.im, true)) {
+      val (bc, tape) = quad1ImgFar.fwd(pt.v, pv)
+      val gb = quad1ImgFar.bwd(tape, Complex(1.0, 0.0))
+      val gc = quad1ImgFar.bwd(tape, Complex(0.0, 1.0))
+      (
+        Dual2(bc.re, gb.dot(pt.d0, pd0).toF32, gb.dot(pt.d1, pd1).toF32),
+        Dual2(bc.im, gc.dot(pt.d0, pd0).toF32, gc.dot(pt.d1, pd1).toF32),
+      )
+    } else {
+      val (bc, tape) = quad1ImgNear.fwd(pt.v, pv, active = true)
+      val gb = quad1ImgNear.bwd(tape, Complex(1.0, 0.0))
+      val gc = quad1ImgNear.bwd(tape, Complex(0.0, 1.0))
+      (
+        Dual2(bc.re, gb.dot(pt.d0, pd0).toF32, gb.dot(pt.d1, pd1).toF32),
+        Dual2(bc.im, gc.dot(pt.d0, pd0).toF32, gc.dot(pt.d1, pd1).toF32),
+      )
+    }
   }
 }
 
@@ -317,8 +718,22 @@ kernel def wakeDual3[M, W](
   wakes: Buf[Dual2[WakeStrip], W],
 ): Buf2D[Dual2[F32], M, W] = {
   pts.tabulate2d(wakes) { (pt, wk) =>
-    val (cw, tape) = wake1Img.fwd(pt.v, wk.v)
-    val g = wake1Img.bwd(tape, 1.0)
-    Dual2(cw, g.dot(pt.d0, wk.d0).toF32, g.dot(pt.d1, wk.d1).toF32)
+    val wv = toFlatWake(wk.v)
+    val wd0 = toFlatWake(wk.d0)
+    val wd1 = toFlatWake(wk.d1)
+    val uDn = wakeDnCoordF32(pt.v, wv)
+    if (uDn <= 0.0) {
+      val (cw, tape) = wake1ImgExact.fwd(pt.v, wv)
+      val g = wake1ImgExact.bwd(tape, 1.0)
+      Dual2(cw, g.dot(pt.d0, wd0).toF32, g.dot(pt.d1, wd1).toF32)
+    } else if (uDn >= 1.0) {
+      val (cw, tape) = wake1ImgReg.fwd(pt.v, wv)
+      val g = wake1ImgReg.bwd(tape, 1.0)
+      Dual2(cw, g.dot(pt.d0, wd0).toF32, g.dot(pt.d1, wd1).toF32)
+    } else {
+      val (cw, tape) = wake1ImgBlend.fwd(pt.v, wv)
+      val g = wake1ImgBlend.bwd(tape, 1.0)
+      Dual2(cw, g.dot(pt.d0, wd0).toF32, g.dot(pt.d1, wd1).toF32)
+    }
   }
 }

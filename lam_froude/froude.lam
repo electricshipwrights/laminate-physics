@@ -68,28 +68,28 @@ def zeroWakeStrip = {
   WakeStrip(Quad(z3, z3, z3, z3), 0.0)
 }
 
-def quadSdGeom(pt, geom, active) = quadSd(pt, geom.toTuple, active)
+def quadSdGeom(pt, geom, active) = quadSdFast(pt, geom.toTuple, active)
 
 def symQuadSum(pt, geom, actPrimary, ySym) = {
   val primary = quadSdGeom(pt, geom, actPrimary)
-  val yMirror = select(ySym, quadSdGeom(pt, geom.reflectY, true), Complex(0.0, 0.0))
-  primary + yMirror
+  if (ySym) {
+    primary + quadSdGeom(pt, geom.reflectY, true)
+  } else {
+    primary
+  }
 }
 
 def body4ImgEval(pt, geom, imgW, actPrimary, ySym, hasZ, twoSurfZ) = {
   val realHalf = symQuadSum(pt, geom, actPrimary, ySym)
-  val zHalf = select(
-    hasZ,
-    symQuadSum(pt, geom.reflectZ(twoSurfZ), true, ySym).scale(imgW),
-    Complex(0.0, 0.0),
-  )
-  realHalf + zHalf
+  if (hasZ) {
+    realHalf + symQuadSum(pt, geom.reflectZ(twoSurfZ), true, ySym).scale(imgW)
+  } else {
+    realHalf
+  }
 }
 
 def wake1ImgEval(pt, strip) = {
   val q = strip.quad
-  val cExact = triC(pt, q.p0, q.p1, q.p2) + triC(pt, q.p0, q.p2, q.p3)
-
   val isRef = (q.p1.x - q.p0.x).abs < (q.p3.x - q.p0.x).abs
   val teA = q.p0
   val teB = select(isRef, q.p1, q.p3)
@@ -97,44 +97,57 @@ def wake1ImgEval(pt, strip) = {
 
   val teMid = (teA + teB) * 0.5
   val dMid = pt - teMid
-  val dist = (dMid.normSq + 1e-24).sqrt
   val dx = dMid.x
-  val axFactor = (dx / dist + 1.0) * 0.5
 
   val teDy = teB.y - teA.y
   val teDz = teB.z - teA.z
   val stripDs = (teDy.sq + teDz.sq + 1e-24).sqrt
   val cRef = select(strip.chord > 0.0, strip.chord, stripDs).max(0.01)
+  val uDn = (dx / cRef - 0.8) / 1.8
 
-  val r1y = pt.y - teA.y
-  val r1z = pt.z - teA.z
-  val r2y = pt.y - teB.y
-  val r2z = pt.z - teB.z
-  val crossX = r1y * r2z - r1z * r2y
-  val rCore = cRef * 0.10
-  val dotYZ = r1y * r2y + r1z * r2z + rCore.sq
-  val nz = crossX.sq + dotYZ.sq > 1e-26
-  val ang = select(nz, atan2Of(crossX, dotYZ), 0.0)
-  val cReg = sgn * Inv2Pi * ang * axFactor
+  if (uDn <= 0.0) {
+    triC(pt, q.p0, q.p1, q.p2) + triC(pt, q.p0, q.p2, q.p3)
+  } else {
+    val dist = (dMid.normSq + 1e-24).sqrt
+    val axFactor = (dx / dist + 1.0) * 0.5
 
-  val wDn = ((dx / cRef - 0.8) / 1.8).smooth5
-  lerp(cExact, cReg, wDn)
+    val r1y = pt.y - teA.y
+    val r1z = pt.z - teA.z
+    val r2y = pt.y - teB.y
+    val r2z = pt.z - teB.z
+    val crossX = r1y * r2z - r1z * r2y
+    val rCore = cRef * 0.10
+    val dotYZ = r1y * r2y + r1z * r2z + rCore.sq
+    val nz = crossX.sq + dotYZ.sq > 1e-26
+    val ang = select(nz, atan2Of(crossX, dotYZ), 0.0)
+    val cReg = sgn * Inv2Pi * ang * axFactor
+
+    if (uDn >= 1.0) {
+      cReg
+    } else {
+      val cExact = triC(pt, q.p0, q.p1, q.p2) + triC(pt, q.p0, q.p2, q.p3)
+      val wDn = uDn.smooth5
+      lerp(cExact, cReg, wDn)
+    }
+  }
 }
 
 def symWakeSum(pt, strip, ySym) = {
   val primary = wake1ImgEval(pt, strip)
-  val yMirror = select(ySym, wake1ImgEval(pt, strip.reflectY), 0.0)
-  primary + yMirror
+  if (ySym) {
+    primary + wake1ImgEval(pt, strip.reflectY)
+  } else {
+    primary
+  }
 }
 
 def wake4ImgEval(pt, strip, imgW, ySym, hasZ, twoSurfZ) = {
   val realHalf = symWakeSum(pt, strip, ySym)
-  val zHalf = select(
-    hasZ,
-    symWakeSum(pt, strip.reflectZ(twoSurfZ), ySym) * imgW,
-    0.0,
-  )
-  realHalf + zHalf
+  if (hasZ) {
+    realHalf + symWakeSum(pt, strip.reflectZ(twoSurfZ), ySym) * imgW
+  } else {
+    realHalf
+  }
 }
 
 def hullFroudeWeight(vel, grav, lHullRaw) = {
