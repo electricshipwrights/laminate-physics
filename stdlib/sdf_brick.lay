@@ -623,6 +623,7 @@ def sampleTwoLevelPoints[T: Float, P, S, C, N](
   val invFineSp = Vec3(1.0 / geom.fineSpacing.x, 1.0 / geom.fineSpacing.y, 1.0 / geom.fineSpacing.z)
   val invCoarseSp = Vec3(1.0 / geom.coarseSpacing.x, 1.0 / geom.coarseSpacing.y, 1.0 / geom.coarseSpacing.z)
   val bSz = dims.blockSize
+  val fineBounds: (Bool, (Vec3[T], Vec3[T])) = sdfFineBoxBounds(fineDims, bSz)
   val safeB = select(bSz > 0, bSz, 1)
   val edge = select(bSz > 0, bSz + 2, 2)
   val edge2 = edge * edge
@@ -637,7 +638,7 @@ def sampleTwoLevelPoints[T: Float, P, S, C, N](
     val dw = p - pose.cg
     val bRaw = pose.pivot + rotT.mulVec(dw)
     val (bPt, (symFlips, activeFlip12)) = sdfFoldBodyPointFull(bRaw, dims.symAxis, geom.symValue, pose.demihullOffset)
-    val (inFineBox, uFine) = sdfInFineBoxInv(fineDims, geom.fineOrigin, invFineSp, bSz, bPt)
+    val (inFineBox, uFine) = sdfInFineBoxInvBounds(fineBounds, geom.fineOrigin, invFineSp, bPt)
     val (useFine, (fBase, ((nix, uxC), ((niy, uyC), (niz, uzC))))) = if (inFineBox) {
       val (ix0, uxc0) = sdfNodeIdxClampedFast(uFine.x, dims.nx)
       val (iy0, uyc0) = sdfNodeIdxClampedFast(uFine.y, dims.ny)
@@ -715,6 +716,7 @@ def sampleTwoLevelPhiView[T: Float, P, S, C, N](
   val invFineSp = Vec3(1.0 / geom.fineSpacing.x, 1.0 / geom.fineSpacing.y, 1.0 / geom.fineSpacing.z)
   val invCoarseSp = Vec3(1.0 / geom.coarseSpacing.x, 1.0 / geom.coarseSpacing.y, 1.0 / geom.coarseSpacing.z)
   val bSz = dims.blockSize
+  val fineBounds: (Bool, (Vec3[T], Vec3[T])) = sdfFineBoxBounds(fineDims, bSz)
   val safeB = select(bSz > 0, bSz, 1)
   val edge = select(bSz > 0, bSz + 2, 2)
   val edge2 = edge * edge
@@ -730,7 +732,7 @@ def sampleTwoLevelPhiView[T: Float, P, S, C, N](
   pts.map { p =>
     val bRaw = pose.pivot + rotT.mulVec(p - pose.cg)
     val bPt = sdfFoldBodyPointPhi(bRaw, dims.symAxis, geom.symValue, pose.demihullOffset)
-    val (inFineBox, uFine) = sdfInFineBoxInv(fineDims, geom.fineOrigin, invFineSp, bSz, bPt)
+    val (inFineBox, uFine) = sdfInFineBoxInvBounds(fineBounds, geom.fineOrigin, invFineSp, bPt)
     val (useFine, (fBase, (wx, (wy, wz)))) = if (inFineBox) {
       val (fIx, fWx) = quadBasis1DPhi(uFine.x, dims.nx)
       val (fIy, fWy) = quadBasis1DPhi(uFine.y, dims.ny)
@@ -766,7 +768,7 @@ def sampleTwoLevelPhiView[T: Float, P, S, C, N](
       val s2 = wy.x * (wz.x * pool(b2) + wz.y * pool(b2 + 1) + wz.z * pool(b2 + 2))
         + wy.y * (wz.x * pool(b2 + edge) + wz.y * pool(b2 + edge + 1) + wz.z * pool(b2 + edge + 2))
         + wy.z * (wz.x * pool(b2 + edge2x) + wz.y * pool(b2 + edge2x + 1) + wz.z * pool(b2 + edge2x + 2))
-      // Inside `inFineBox`, `bPt` is strictly inside the fine AABB so exterior overshoot is identically 0.
+      // Inside `inFineBox`, `bPt` is inside the fine AABB (within `<= 1e-6` relative face-rounding tolerance) so exterior overshoot is 0.
       wx.x * s0 + wx.y * s1 + wx.z * s2
     } else {
       val (cix, cwx) = quadBasis1DPhi((bPt.x - geom.coarseOrigin.x) * invCoarseSp.x, dims.cnx)
@@ -854,6 +856,7 @@ grad sampleTwoLevelBrickPhi[T: Float, P, S, C, N] {
     val invCoarseSp = Vec3(1.0 / geom.coarseSpacing.x, 1.0 / geom.coarseSpacing.y, 1.0 / geom.coarseSpacing.z)
     val poseT = ((pose.cg, pose.pivot), (pose.quat, pose.demihullOffset))
     val bSz = dims.blockSize
+    val fineBounds: (Bool, (Vec3[T], Vec3[T])) = sdfFineBoxBounds(fineDims, bSz)
     val safeB = select(bSz > 0, bSz, 1)
     val edge = select(bSz > 0, bSz + 2, 2)
     val edge2 = edge * edge
@@ -869,7 +872,7 @@ grad sampleTwoLevelBrickPhi[T: Float, P, S, C, N] {
       val dw = p - pose.cg
       val bRaw = pose.pivot + rotT.mulVec(dw)
       val (bPt, (symFlips, activeFlip12)) = sdfFoldBodyPointFull(bRaw, dims.symAxis, geom.symValue, pose.demihullOffset)
-      val (inFineBox, uFine) = sdfInFineBoxInv(fineDims, geom.fineOrigin, invFineSp, bSz, bPt)
+      val (inFineBox, uFine) = sdfInFineBoxInvBounds(fineBounds, geom.fineOrigin, invFineSp, bPt)
       val (useFine, (fBase, ((nix, uxC), ((niy, uyC), (niz, uzC))))) = if (inFineBox) {
         val (ix0, uxc0) = sdfNodeIdxClampedFast(uFine.x, dims.nx)
         val (iy0, uyc0) = sdfNodeIdxClampedFast(uFine.y, dims.ny)
@@ -948,7 +951,7 @@ grad sampleTwoLevelBrickPhi[T: Float, P, S, C, N] {
     val (fineRecs, coarseRecs) = pts.view.zip(dOut.view).map { (p, dPhi) =>
       val bRaw = pose.pivot + rotT.mulVec(p - pose.cg)
       val bPt = sdfFoldBodyPointPhi(bRaw, dims.symAxis, geom.symValue, pose.demihullOffset)
-      val (inFineBox, uFine) = sdfInFineBoxInv(fineDims, geom.fineOrigin, invFineSp, bSz, bPt)
+      val (inFineBox, uFine) = sdfInFineBoxInvBounds(fineBounds, geom.fineOrigin, invFineSp, bPt)
       val (useFine, (fBase, (wx, (wy, wz)))) = if (inFineBox) {
         val (fIx, fWx) = quadBasis1DPhi(uFine.x, dims.nx)
         val (fIy, fWy) = quadBasis1DPhi(uFine.y, dims.ny)
