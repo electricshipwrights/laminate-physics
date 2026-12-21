@@ -187,8 +187,9 @@ kernel def sk0_sdf_two_level_craft[N, P, S, C](
   }.toBuf
 }
 // End-to-end differentiable finite-Re 3D cut-cell two-phase VOF + Brinkman FSI evolution driven by a
-// two-level sparse-fine + coarse `SDFBrick` (Phase 3 offline Revolve `Solver.evolve` + implicit-adjoint
-// `Solver.pcg` pressure-Poisson projection + O(27*N) `scatterAdd` AD).
+// hybrid two-level sparse-fine + coarse `SDFBrick` hull plus up to 4 analytic 3D H105 hydrofoil/strut
+// appendages (`Arr[SdfFoil3D[F64], 4]`) via staged OBB-guarded smooth CSG (`sampleTwoLevelCraftChi`),
+// offline Revolve `Solver.evolve`, implicit-adjoint `Solver.pcg`, and O(27*N) `scatterAdd` AD.
 // Features:
 //   - Nonlinear smooth-upwind `(u · grad) u` momentum advection & VOF transport,
 //   - Strictly SPD variable-density Brinkman-consistent cut-cell pressure-Poisson projection via `Solver.pcg`
@@ -201,10 +202,11 @@ kernel def sk0_sdf_two_level_craft[N, P, S, C](
 //         2nd-order Stokes + optional `seaComps: Buf[SkCutSeaComp, K]` Airy wave-maker, `< 0` calm absorbing beach),
 //   - Smooth C-infinity Stokes + `reduce2d`-superposed linear Airy wave-maker / beach relaxation advancing wave
 //     phase `t += dt` inside `Solver.evolve` (fully `@grad`-differentiable wrt `wave`, `seaComps`, `spongeW`,
-//     `pool`, `coarse`, `pose`, and supports arbitrary `K` sea components without fixed-array SSA unrolling),
-//   - Matched face-mobility velocity correction for unconditional high-density-ratio & cut-cell stability.
-// Returns the physical hull x-drag force `F_x = ∫ (p_tot * d(chi)/dx + gammaBrink * chi * rho * u_x) dV`
-// differentiated back to `(pool, coarse, brickGeom, pose, epsSdf)`, `(wave, seaComps, spongeW)`, and `(alpha0, vel0, p0, phys, dt)`.
+//     `pool`, `coarse`, `foils`, `pose`, and supports arbitrary `K` sea components without fixed-array SSA unrolling),
+//   - Matched face-mobility velocity correction for unconditional high-density-ratio & cut-cell stability,
+//   - Zero-dispatch fast path when all 4 foils have `active = false`.
+// Returns the physical craft x-drag force `F_x = ∫ (p_tot * d(chi)/dx + gammaBrink * chi * rho * u_x) dV`
+// differentiated back to `(pool, coarse, brickGeom, pose, foils, epsSdf)`, `(wave, seaComps, spongeW)`, and `(alpha0, vel0, p0, phys, dt)`.
 @grad
 kernel def sk_evolve_two_level_fsi_f64[N, K, P, S, C](
   pts:       Buf[Vec3[F64], N],
@@ -227,6 +229,7 @@ kernel def sk_evolve_two_level_fsi_f64[N, K, P, S, C](
   brickDims: SdfTwoLevelDims,
   brickGeom: SdfTwoLevelGeom[F64],
   pose:      SdfPose[F64],
+  foils:     Arr[SdfFoil3D[F64], 4],
   epsSdf:    F64,
 ): F64 = {
   // Decoupled discrete topology masks from `bcTag: Buf[I32, N]` (no overloaded continuous float tags).
@@ -249,8 +252,8 @@ kernel def sk_evolve_two_level_fsi_f64[N, K, P, S, C](
   val spWave = spongeW.view.zip(fm.view).map { (w, fi) => fi * cutSpongeWaveWeight(w) }.toBuf
   val spCalm = spongeW.view.zip(fm.view).map { (w, fi) => fi * cutSpongeCalmWeight(w) }.toBuf
 
-  val phis = sampleTwoLevelBrickPhi(pool, slots, coarse, pts, brickDims, brickGeom, pose)
-  val chi = phis.view.zip(fm.view).map { (phi, f) => sdfSmoothstepChi(phi, epsSdf) * f }.toBuf
+  val chisRaw = sampleTwoLevelCraftChi(pool, slots, coarse, pts, brickDims, brickGeom, pose, foils, epsSdf)
+  val chi = chisRaw.view.zip(fm.view).map { (c, f) => c * f }.toBuf
   val invDx = 1.0 / dx
   val inv2Dx = 0.5 / dx
   val invDx2 = invDx * invDx
