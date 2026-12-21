@@ -50,9 +50,20 @@ def jonswap(omega, hs: float, tp: float, gamma: float = 3.3):
         r = np.exp(-((ws - wp) ** 2) / (2.0 * sig * sig * wp * wp))
         return ws ** -5 * np.exp(-1.25 * (wp / ws) ** 4) * gamma ** r * (w > 0)
 
-    wq = np.linspace(0.2 * wp, 12.0 * wp, 40001)
-    m0_shape = float(np.sum(shape(wq)) * (wq[1] - wq[0]))
-    return shape(omega) * (hs * hs / 16.0) / m0_shape
+    return shape(omega) * (hs * hs / 16.0) / _jonswap_m0_shape(tp, gamma, shape)
+
+
+_M0_CACHE: dict = {}
+
+
+def _jonswap_m0_shape(tp: float, gamma: float, shape) -> float:
+    """Zeroth moment of the unnormalised JONSWAP shape (40,001-point quadrature), cached per (tp, gamma)."""
+    key = (float(tp), float(gamma))
+    if key not in _M0_CACHE:
+        wp = 2.0 * math.pi / tp
+        wq = np.linspace(0.2 * wp, 12.0 * wp, 40001)
+        _M0_CACHE[key] = float(np.sum(shape(wq)) * (wq[1] - wq[0]))
+    return _M0_CACHE[key]
 
 
 def synthesize_jonswap(
@@ -125,7 +136,7 @@ def eta_linear(sea, x, y, t):
 
 
 def sea_grid_fields(sea, x, y, z, eta, w_h):
-    """Linear stretched kinematics summed over components on a grid (numpy mirror of `seaKinSum`):
+    """Linear stretched kinematics summed over components on a grid (numpy mirror of `seaVelSum` / `seaPeSum`):
     returns (u, v, w, eta_cosh_sum) at t = 0 with the total free surface `eta` used for stretching."""
     u = np.zeros_like(z)
     v = np.zeros_like(z)

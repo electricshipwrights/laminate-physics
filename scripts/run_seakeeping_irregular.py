@@ -86,8 +86,10 @@ def run_parity(bins, sea, hyd, fz_tare, my_tare):
     ph_err = 0.0
     for i, c in enumerate(sea["comps"]):
         o = rsw.CFG_TAIL_FLOATS + 1 + 5 * i
-        ph_ref = math.fmod(isea.omega_e_of(c, sea["u_inf"]) * t_end + c[4], 2.0 * math.pi)
-        ph_err = max(ph_err, abs(float(tail[o + 4]) - ph_ref))
+        ph_ref = isea.omega_e_of(c, sea["u_inf"]) * t_end + c[4]
+        # Wrapped angular difference: the f32 host and f64 reference may wrap on opposite sides of 2 pi.
+        d_ph = (float(tail[o + 4]) - ph_ref + math.pi) % (2.0 * math.pi) - math.pi
+        ph_err = max(ph_err, abs(d_ph))
         assert abs(float(tail[o]) - c[0]) <= 1e-6 * max(1.0, c[0])
     out = {
         "steps": steps,
@@ -192,8 +194,22 @@ def analyze_hull_run(rows, rows_wave, sea, settle_s):
     eta_meas = eta_meas - np.mean(eta_meas)
     hs_inc_ratio = float(np.std(eta_meas) / np.std(eta_ana))
 
+    # Frequency-dependent incident-wave reference: numerical decay along the tank is strongly frequency
+    # dependent (short components lose far more than the peak band), so a single broadband ratio over-scales
+    # the band the hull actually responds to. Scale each component by the measured/analytic midship amplitude
+    # ratio sqrt(S_meas / S_ana) at its encounter frequency (Welch spectra over the same window).
+    w_s, s_meas = isea.welch_psd(eta_meas, dt)
+    _, s_ana = isea.welch_psd(eta_ana, dt)
+    band = s_ana >= 1e-3 * np.max(s_ana)
+    amp_ratio = np.sqrt(s_meas[band] / s_ana[band])
+    w_band = w_s[band]
+    for e in tab:
+        e["amp_ratio_midship"] = float(np.interp(e["omega_e"], w_band, amp_ratio))
+    var_z_meas = sum(0.5 * (e["heave_rao"] * e["amp"] * e["amp_ratio_midship"]) ** 2 for e in tab)
+    var_th_meas = sum(0.5 * (e["pitch_rao_per_kA"] * e["k"] * e["amp"] * e["amp_ratio_midship"]) ** 2 for e in tab)
+
     tf = {}
-    for name, sig, scale in (("heave", z, 1.0), ("pitch", th, None)):
+    for name, sig in (("heave", z), ("pitch", th)):
         w, sxx, syy, sxy = isea.welch_csd(eta_meas, sig, dt)
         h1 = np.abs(sxy) / np.maximum(sxx, 1e-30)
         coh = np.abs(sxy) ** 2 / np.maximum(sxx * syy, 1e-30)
@@ -220,16 +236,20 @@ def analyze_hull_run(rows, rows_wave, sea, settle_s):
         "sigma_pitch_deg": round(math.degrees(sig_th), 4),
         "sigma_heave_linear_stf_mm": round(math.sqrt(var_z_lin) * 1e3, 3),
         "sigma_pitch_linear_stf_deg": round(math.degrees(math.sqrt(var_th_lin)), 4),
-        "sigma_heave_linear_stf_scaled_mm": round(math.sqrt(var_z_lin) * hs_inc_ratio * 1e3, 3),
-        "sigma_pitch_linear_stf_scaled_deg": round(math.degrees(math.sqrt(var_th_lin)) * hs_inc_ratio, 4),
+        "sigma_heave_linear_stf_broadband_scaled_mm": round(math.sqrt(var_z_lin) * hs_inc_ratio * 1e3, 3),
+        "sigma_pitch_linear_stf_broadband_scaled_deg": round(math.degrees(math.sqrt(var_th_lin)) * hs_inc_ratio, 4),
+        "sigma_heave_linear_stf_measured_sea_mm": round(math.sqrt(var_z_meas) * 1e3, 3),
+        "sigma_pitch_linear_stf_measured_sea_deg": round(math.degrees(math.sqrt(var_th_meas)), 4),
         "incident_hs_ratio_measured_over_analytic": round(hs_inc_ratio, 4),
         "transfer_functions_H1": tf,
         "component_stf_table": [{k: round(v, 5) for k, v in e.items()} for e in tab],
     }
     print(f"  sigma_heave: CFD {out['sigma_heave_mm']:.2f} mm | linear STF x spectrum {out['sigma_heave_linear_stf_mm']:.2f} mm "
-          f"(x measured incident-wave ratio {hs_inc_ratio:.3f} -> {out['sigma_heave_linear_stf_scaled_mm']:.2f} mm)")
+          f"| x measured midship sea (per-frequency) {out['sigma_heave_linear_stf_measured_sea_mm']:.2f} mm "
+          f"(broadband x{hs_inc_ratio:.3f}: {out['sigma_heave_linear_stf_broadband_scaled_mm']:.2f} mm)")
     print(f"  sigma_pitch: CFD {out['sigma_pitch_deg']:.3f} deg | linear STF x spectrum {out['sigma_pitch_linear_stf_deg']:.3f} deg "
-          f"(scaled {out['sigma_pitch_linear_stf_scaled_deg']:.3f} deg)")
+          f"| x measured midship sea {out['sigma_pitch_linear_stf_measured_sea_deg']:.3f} deg "
+          f"(broadband: {out['sigma_pitch_linear_stf_broadband_scaled_deg']:.3f} deg)")
     for name in ("heave", "pitch"):
         for p in tf[name]:
             print(f"    {name} H1 @ omega_e = {p['omega_e']:5.2f} (lambda/L = {p['lambda_over_L']:.2f}): "
@@ -285,7 +305,7 @@ def main():
     print(f"  {perf_h['gpu_ms']/1e3:.1f} s GPU, {perf_h['ms_per_step']:.2f} ms/step")
     hull = analyze_hull_run(rows_h, rows_w, sea, args.settle)
 
-    sub = slice(None, None, 4)
+    sub = slice(3, None, 4)  # 50 Hz samples at t = 0.020, 0.040, ... (same as run_seakeeping_waves.py)
     results = {
         "sea": {k: (v if k != "comps" else [[round(x, 6) for x in c] for c in v]) for k, v in sea.items()},
         "grid": GRID["tag"],
@@ -305,7 +325,7 @@ def main():
         },
     }
     with open(RESULTS_PATH, "w", encoding="utf-8") as f:
-        json.dump(results, f, indent=1)
+        json.dump(results, f, separators=(",", ":"))
     print(f"\nWrote {RESULTS_PATH}")
 
 

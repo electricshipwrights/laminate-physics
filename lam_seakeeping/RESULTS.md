@@ -103,8 +103,9 @@ Towed at $\text{Fr} = 0.20$ ($U_0 = 1.0850\text{ m/s}$, $M = 150.0\text{ kg}$, $
 The wave-maker kernels (`sk1b`, `sk2`, `sk3`, `sk4`, `sk5`) now take an extra `sea: SkSea = (enable, Arr[SkWaveComp, 32])`
 argument: up to 32 linear finite-depth Airy components `((amp, (kx, ky)), (omega0, phase))` superposed on the primary
 2nd-order Stokes wave, stretched by the total free surface. The 32-component sum runs only in wave-maker cells
-(`if (spIn > 0)` compiles to a real branch), and with `enable = 0` every kernel output is bit-identical to the regular-wave
-pipeline (`problems.json` test B of each wave kernel is unchanged; test A drives a random 32-component directional sea).
+(`if (spIn > 0)` compiles to a real branch), and each kernel evaluates only what it consumes (`stokesWaveAlpha` for
+`sk1b`, `stokesWaveVel` for `sk2`/`sk5`, `stokesWavePrgh` for `sk3`/`sk4`). With `enable = 0` every kernel output is
+bit-identical to the regular-wave pipeline (`problems.json` test B of each wave kernel is unchanged; test A drives a random 32-component directional sea).
 The block is appended after `cfg`, so the host tail grows from 34 to 195 floats with all existing offsets unchanged; the
 C99/Metal hosts advance `phase_i = omega_e,i t + eps_i` with `omega_e,i = omega0_i + kx_i u_inf`. Spectrum synthesis
 lives in [`scripts/irregular_sea.py`](../scripts/irregular_sea.py); the campaign is
@@ -112,7 +113,8 @@ lives in [`scripts/irregular_sea.py`](../scripts/irregular_sea.py); the campaign
 
 **Sea:** JONSWAP Hs = 6.0 cm, Tp = 1.45 s (λp/L ≈ 1.05), γ = 3.3, 32 random-phase frequency-jittered components over
 ω0 ∈ [0.65, 2.6] ωp (discrete Hs = 5.97 cm), 60 s records (12,000 steps), first 6 s discarded.
-Apple M4 Max: **1.74 ms/step** (wave-only) / **1.96 ms/step** (with hull), i.e. ~21–24 s GPU per 60 s record.
+Apple M4 Max: **1.74 ms/step** (wave-only) / **1.96 ms/step** (with hull), i.e. ~21–24 s GPU per 60 s record
+(idle machine; the timings in the checked-in JSON were re-recorded under concurrent CPU load).
 
 - **C99 vs. Metal parity (10 steps, irregular sea + free heave/pitch):** max |Δ(α, χ, u)| = `1.3e-5`, max |Δp_rgh| = `3.1e-3 Pa`;
   host-advanced tail phases match ω_e t + ε to `4.4e-7 rad`.
@@ -123,10 +125,13 @@ Apple M4 Max: **1.74 ms/step** (wave-only) / **1.96 ms/step** (with hull), i.e. 
 | Upstream (x = −1.825 m) | 5.51 cm | 5.90 cm | 0.934 | **0.991** | +5 ms | 6.68 / 6.68 rad/s |
 | Midship lateral (x = +0.025 m) | 4.79 cm | 5.89 cm | 0.814 | **0.949** | −10 ms | 6.28 / 6.28 rad/s |
 
-- **Wigley IV free heave + pitch in the same sea:** σ_heave = **7.48 mm** (linear STF × spectrum: 7.22 mm),
-  σ_pitch = **1.06°** (STF: 0.96°). Referenced to the wave actually measured at midship in the wave-only run (×0.814),
-  linear STF predicts 5.88 mm / 0.78°, so the CFD responds ~25–35% above strip theory — the same bias as the regular-wave
-  sweep in §6. H1 cross-spectral RAOs (coherence 0.83–0.99) from this one run track the regular-wave CFD sweep:
+- **Wigley IV free heave + pitch in the same sea:** σ_heave = **7.48 mm** (linear STF × target spectrum: 7.22 mm),
+  σ_pitch = **1.06°** (STF: 0.96°). The tank's numerical wave decay is strongly frequency dependent (midship amplitude
+  ratio ≈ 0.88–0.96 in the response band vs. ≈ 0.65–0.77 in the short-wave tail), so the STF reference integrates each
+  component against the sea actually measured at midship in the wave-only run (√(S_meas/S_ana) at its ω_e): 6.56 mm /
+  0.87°, i.e. the CFD responds **+14% (heave) / +22% (pitch)** above strip theory, consistent with the regular-wave bias
+  in §6. (A single broadband ×0.814 scaling would give 5.88 mm / 0.78° and overstate the bias at ~25–35%, because it
+  applies the heavily damped tail's loss to the band the hull responds to.) H1 cross-spectral RAOs (coherence 0.83–0.99) from this one run track the regular-wave CFD sweep:
   heave 0.84 at λ/L ≈ 1.02 (regular CFD 0.80 at 1.00), pitch 0.93 (regular 0.89); at λ/L ≈ 0.77 heave 0.30 vs. STF 0.06
   (regular CFD at 0.75: 0.175 vs. STF 0.022).
 
