@@ -11,9 +11,9 @@
 // and fixtures: `scripts/sdf_foil_py.py`.
 //
 // Reverse mode: the chosen foot point goes through `.solves`, so the Newton steps are not taped and the gradient
-// is the implicit-function adjoint at u*. Compiling a `.sum` over this kernel needs laminate PR #33
-// (fix/lay-assoc-nested-temps): before it, the `.lay` fold analysis copied nested method bodies once per result
-// leaf, which grew exponentially here (over 20 GB).
+// is the implicit-function adjoint at u*. Compiling a `.sum` over this kernel needs laminate f551a6e (PR #33)
+// or later: before it, the `.lay` fold analysis copied nested method bodies once per result leaf, which grew
+// exponentially here (over 20 GB).
 package stdlib.sdf_foil
 
 import stdlib.core.*
