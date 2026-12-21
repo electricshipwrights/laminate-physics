@@ -39,10 +39,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SAFE_GENERATORS: list[tuple[str, str, float]] = [
     ("scripts/gen_stdlib_problems.py", "stdlib/problems.json", 1e-12),
     ("scripts/gen_lam_kochin.py", "lam_kochin/problems.json", 1e-12),
-    ("scripts/gen_froude_problems.py", "lam_froude/problems.json", 1e-12),
-    # Stage-1 Dual2 reference derivatives exhibit ~2.8e-11 platform/FD rounding noise:
-    ("scripts/gen_froude_stage1_problems.py", "lam_froude/problems_stage1.json", 1e-10),
-    ("scripts/gen_lam_rankine.py", "lam_rankine/problems.json", 1e-12),
+    # Finite-difference reference generators amplify 1-ULP cross-platform libm differences
+    # (macOS arm64 vs Linux x86_64) by ~1 / (2 * eps_fd):
+    #   - gen_froude_problems.py (eps=1e-6 -> ~1e-10)
+    #   - gen_froude_stage1_problems.py (central-FD Dual2 -> ~3e-11)
+    #   - gen_lam_rankine.py (quad_sd_dx_fd h=1e-7 -> ~1e-9)
+    ("scripts/gen_froude_problems.py", "lam_froude/problems.json", 1e-9),
+    ("scripts/gen_froude_stage1_problems.py", "lam_froude/problems_stage1.json", 1e-9),
+    ("scripts/gen_lam_rankine.py", "lam_rankine/problems.json", 1e-8),
     ("scripts/gen_lam_wave_ib.py", "lam_wave_ib/problems.json", 1e-12),
     ("scripts/gen_lam_urans.py", "lam_urans/problems.json", 1e-12),
     ("scripts/gen_lam_les.py", "lam_les/problems.json", 1e-12),
