@@ -1,15 +1,15 @@
 # 3D GPU Hybrid Regularized `D3Q19` LBM + Switchable Vreman (2004) & WALE (1999) Algebraic LES (`lam_les/`)
 
-## 1. Laminate Static & `W_dyn` Dynamic Cost Ledger (`lam_les/les.lam`)
+> **Provenance & freshness note:** `tgv_validation_results.json` and `tandem_wake_results.json` were recorded on **`2026-12-13` under the archived Laminate v1 compiler/sources**, prior to the v2 rewrite (`2026-12-16`). Current Laminate v2 `96×48×48` timings are noted in Section 3A below.
+
+## 1. Current Laminate v2 Source & Cost Ledger (`lam_les/les.{lam,lay}`)
 
 | Metric | Value |
 |---|---|
-| Source Size | **`41` local non-blank SLOC** (`51` total lines, **`542` syntactic tokens** / `499` code tokens; imports `../stdlib/lbm.lam` & `../stdlib/turbulence.lam`) |
-| Dictionary Words | **`26` local words + `90` reachable `stdlib` words = `116` words** (`23 [plumb]` sigil + `93 [comp]` words) |
-| **Static Cost `L_static`** | **`703.35`** (`L_compute = 650.00` + `L_plumbing = 53.35`; expanded `2,513.25` = **`3.57×` dictionary static compression**; `@les4_d3q19_les_step` entrypoint `L_static = 5.80 → 1,209.50` = **`208.5×` expansion**) |
-| **Dynamic Op Cost `W_dyn`** | **`623.69` ops/cell** on `@les4_d3q19_les_step` (`W_dyn_total = 1,618.92` across `@les1..@les5`) |
-| Compiled Apple Metal Shader (`generated_les4_step.metal`) | **`999` lines of zero-spill Metal Shading Language** (`19` D3Q19 streaming reads + `18` neighbor velocity reads + `1` `bc` read + `23` state writes = `244 B`/cell logical R+W, `0` local array spills) |
-| Multi-Backend Verification (`lam_les/problems.json`) | **`5/5` milestones (`13/13` 3D test cases) PASS** `./lam check -all -backend all` across VM, IEEE C99 (`-O3`), and live Apple M1 Metal GPU |
+| Current Laminate v2 Source Size | **`110` non-blank, non-comment SLOC** (`126` total lines: `les.lam` `33` SLOC + `les.lay` `77` SLOC, importing `stdlib.{core,vec,lbm,turbulence,stencil3d}`) |
+| **Static & Dynamic Cost (`lam stats`, v2)** | `L_static = 842.9` (`L_compute = 753.0` + `L_plumbing = 89.9`), `W_dyn_total = 1,654.6` across `les1..les5` (`les4_d3q19_les_step`: `1` dispatch, `0` intermediates, `W_dyn = 668.5`; archived v1 `W_dyn = 623.69` / `1,618.92`) |
+| Memory Footprint per Step | `19` D3Q19 streaming reads + `18` neighbor velocity reads + `1` `bc` read + `23` state writes = `244 B`/cell logical R+W, `0` local array spills |
+| Multi-Backend Verification (`lam_les/problems.json`) | **`5/5` entrypoints (`13/13` 3D test cases) PASS** `lam check -all -backend all` across VM, IEEE C99 (`-O3`), and live Apple Silicon Metal GPU |
 
 ### Key Algorithmic & `float32`-Stability Innovations
 1. **Scale-Normalized Vreman (2004) & WALE (1999) Tensor Invariants (`@les2_vreman_wale_sgs`, `0` PDE Transport, `0` Wall Distance $d_w$)**:
@@ -38,9 +38,9 @@
 | **`128³` Vreman-LES (`2.10M` cells, `4,074` st)** | **`11.7583 ms`** | **`178.36`** | **`43.52 GB/s` (`63.8%`)** | **`2.09e-7`** (`5` st, `48.2M` floats) | **`0.01167` (`8.50`)** | **`0.00174` (`16.5× <` `128³` SA)** | **`0.00076` (`7.7× <` `128³` SA)** |
 | **`128³` WALE-LES (`2.10M` cells, `4,074` st)** | **`11.7583 ms`** | **`178.36`** | **`43.52 GB/s` (`63.8%`)** | **`2.09e-7`** (`5` st, `48.2M` floats) | **`0.01170` (`8.50`)** | **`0.00167` (`17.1× <` `128³` SA)** | **`0.00074` (`7.9× <` `128³` SA)** |
 
-- **Physical Takeaways**:
-  1. **Why `SA-URANS` Fails to Converge Under Mesh Refinement (`0.02892 → 0.02858`)**: Transported 1-equation `SA-URANS` uses grid-independent vorticity production $c_{b1}\lvert\boldsymbol{\Omega}\rvert\tilde{\nu}$ with fixed macro length scale $d_w = L_{\text{ref}}$, so refining `64³ → 128³` leaves its premature laminar-stretching eddy-viscosity spike ($t^* = 6.0\text{–}6.5$) unchanged. By contrast, $\Delta^2$-scaled `Vreman-LES` and `WALE-LES` cut $E_k$ RMSE by **`4.5×–4.9×` on `64³`** and **`16.5×–17.1×` on `128³`** (while running **`5.2%` faster per step** than `SA-URANS` at `128³` due to avoiding 7-point $\tilde{\nu}$ transport halo misses).
-  2. **Implicit HRR (`C = 0`) vs. Explicit Algebraic SGS (`Vreman` / `WALE`)**: On smooth, wall-free periodic $Re = 1600$ TGV, `HRR` ($\sigma_{\text{hrr}} = 0.98$) already provides mild 3rd-order numerical regularization, so `hrr_nosgs` achieves the lowest $E_k$ RMSE (`0.00379` on `64³`, `0.00112` on `128³`), whereas adding explicit `Vreman`/`WALE` subgrid viscosity slightly increases coarse-grid damping on `64³` (`0.00594–0.00648`) before converging closely onto `HRR` and DNS on `128³` (`0.00167–0.00174`). Explicit `Vreman`/`WALE` SGS dissipation becomes essential at marine Reynolds numbers ($Re = 10^5\text{–}10^6$) with sharp immersed-solid hydrofoil shear layers (Section 3).
+- **Physical Takeaways & Caveats**:
+  1. **No-SGS HRR Beats Both Explicit SGS Closures on Both Grids**: On wall-free periodic $Re = 1600$ TGV, `hrr_nosgs` (`C = 0`, where $\sigma_{\text{hrr}} = 0.98$ supplies mild numerical regularization) achieves the **lowest $E_k$ and $-\mathrm{d}E_k/\mathrm{d}t^*$ RMSE on both `64³` (`0.00379` vs. `0.00594–0.00648`) and `128³` (`0.00112` vs. `0.00167–0.00174`)**. Adding explicit `Vreman` or `WALE` subgrid viscosity slightly degrades TGV accuracy relative to `hrr_nosgs` on both meshes, though all three converge toward DNS on `128³`.
+  2. **The `"16.5×–17.1×"` Ratio Is Relative Only to the Simplified SA-URANS Baseline (Unsuitable for TGV)**: Transported 1-equation `SA-URANS` (`urans.lam`, which uses strain-magnitude production $|S|$ rather than vorticity and a simplified `fw = 2r/sqrt(3+r^2)` surrogate with fixed macro length scale $d_w = L_{\text{ref}}$) is a wall-bounded RANS closure, not an appropriate model for periodic decaying TGV turbulence. Refining `64³ → 128³` leaves its premature eddy-viscosity spike ($t^* = 6.0\text{–}6.5$) unchanged (`0.02892 → 0.02858`), so the `4.5×–4.9×` (`64³`) and `16.5×–17.1×` (`128³`) headline ratios reflect how poorly that SA baseline fits TGV rather than SGS superiority over no-SGS HRR. Explicit `Vreman`/`WALE` SGS dissipation is targeted at higher-$Re$ ($Re = 10^5\text{–}10^6$) immersed-solid shear layers (Section 3).
 
 ---
 
@@ -57,6 +57,8 @@
 | **`les.lam` (`WALE-LES`, `23` f32/cell)** | `14.53 ms/step` | **`0.7902 ms/step` (`1.42 s`, `+13.4%`)** | **`279.92 MLUPS` (`18.4×` C99)** | **`68.30 GB/s` (`100.1%`, SLC-assisted)** | **`5.96e-7`** | **`34.7×` (`49.9× <` SA)** (`2,588.1×`) |
 
 ### 3B. Time-Averaged `331,776`-Cell ($144 \times 48 \times 48, Re = 10^5, \alpha = 8^\circ$, `WAKE_SPONGE_RATE = 0.08`) Tip-Vortex Evolution vs. `Chine` Potential Wake
+
+> **Aerodynamic lift caveat (important):** On this coarse `C = 22` cells/chord staircase bounce-back mesh without wall functions, the NACA 4415 main foil at $\alpha = 8^\circ$ produces **severely under-predicted lift**: **`C_L ≈ 0.098–0.099` in Vreman/WALE LES and `0.296` in SA-URANS** (far below realistic NACA 4415 lift at $8^\circ$). Because tip-vortex circulation and downwash scale with wing lift, the wake and tandem-stabilizer figures in §3B–3C below are **qualitative coarse-grid diagnostics drawn from an under-lifting flow**, not calibrated aerodynamic truth.
 
 All `144 × 48 × 48` wake and tandem runs use a gentler `WAKE_SPONGE_RATE = 0.08` across the 10-cell outlet buffer (`ix ≥ nx - 10`), advance **`2,000` spin-up steps** (`7.73 C` flow-throughs), and **time-average** 3D `(rho, u, nu_t)` fields and forces over **`24` snapshots spanning `600` late steps** (`steps 2,025..2,600` = `2.32` main-foil chords / `4.25` stabilizer chords). Port and starboard tip-vortex filaments are tracked plane-by-plane ($\Delta x = 1$ cell) via 2D $Q_{yz}$ swirling strength with unconstrained `3×3` local-maximum, circulation-retention ($\ge 35\%$ of `0.5 C`), and port/starboard symmetry validation across wide radial bins $r \in [0.75, 13.5]$ cells (`0` upper-bin hits), enforcing a **`2.0`-cell (`0.091 C`) central-difference resolution floor** whenever raw core radii fall below `2` lattice cells:
 
@@ -78,6 +80,6 @@ All `144 × 48 × 48` wake and tandem runs use a gentler `WAKE_SPONGE_RATE = 0.0
 | **Tandem `Vreman-LES` (`les.lam`)** | `0.0973 ± 0.0087` | **`+0.1251 ± 0.0934`** | **`-33.1%`** | **`0.2039 ± 0.0120` (`0.0%` spurious drag bloat)** |
 | **Tandem `WALE-LES` (`les.lam`)** | `0.0971 ± 0.0092` | **`+0.1332 ± 0.0862`** | **`-28.8%`** | **`0.2008 ± 0.0129` (`-1.5%`)** |
 
-**Engineering Conclusions for `Chine`'s Potential-Flow Wake Model:**
-1. **`Chine`'s `rCore = 0.10 C` Does *Not* Need Viscous Core Inflation**: Unclipped radial profiles confirm that `SA-URANS`'s `r_c / C = 0.256–0.324` (`5.6–7.1` cells) core bloat across $2.0\text{–}3.5\thinspace C$ is driven by `~480×` eddy-viscosity flooding inside rotational vortex cores. Under `Vreman-LES` and `WALE-LES` (`5.5×–6.4×` core $\nu_t/\nu_0$, `75×–88×` lower than SA), tracked vortex cores remain at or below the `2.0`-cell (`0.091 C`) grid resolution floor (**`≥ 2.8×–3.6×` tighter than SA-URANS**), matching `Chine`'s `rCore = 0.10 C` regularization closely.
-2. **Inward Betz Tip-Vortex Roll-Up (`b_eff / b ≈ 0.68–0.75`) Amplifies Aft-Stabilizer Downwash**: Across tracked $2.0\text{–}3.5\thinspace C$ stations, trailing tip vortices contract inward to $2\lvert y_c - y_{\text{mid}}\rvert / b \approx 0.62\text{–}0.75$ (near Betz's $\pi/4 \approx 0.785$), raising circulation-matched aft-stabilizer mean downwash from `1.69°` (unrolled straight wake strips at $2\lvert y_c\rvert/b = 1.00$) to **`2.36°–2.49° ± 0.50°`** in LES and cutting time-averaged $+6^\circ$ tandem stabilizer lift by **`-28.8%` to `-33.1%`** (with `±0.086–0.093` unsteady wake-buffeting RMS).
+**Qualitative Takeaways & Scope Limits:**
+1. **Core Diffusion vs. SA-URANS**: Unclipped radial profiles confirm that `SA-URANS`'s `r_c / C = 0.256–0.324` (`5.6–7.1` cells) core bloat across $2.0\text{–}3.5\thinspace C$ is driven by `~480×` eddy-viscosity flooding inside rotational vortex cores. Under `Vreman-LES` and `WALE-LES` (`5.5×–6.4×` core $\nu_t/\nu_0$, `75×–88×` lower than SA), tracked vortex cores remain at or below the `2.0`-cell (`0.091 C`) grid resolution floor (`≥ 2.8×–3.6×` tighter than SA-URANS).
+2. **Inward Roll-Up & Under-Lifting Caveat**: Across tracked $2.0\text{–}3.5\thinspace C$ stations, trailing tip vortices contract inward to $2\lvert y_c - y_{\text{mid}}\rvert / b \approx 0.62\text{–}0.75$, producing `2.36°–2.49° ± 0.50°` aft-stabilizer mean downwash and `-28.8%` to `-33.1%` tandem stabilizer lift reduction (with `±0.086–0.093` unsteady RMS). However, because the coarse staircase main foil produces only `C_L ≈ 0.097–0.099` in LES (`0.25–0.30` in SA) for NACA 4415 at $\alpha = 8^\circ$, quantitative calibration of `Chine`'s wake model requires a finer/wall-modeled or immersed-boundary hydrofoil simulation that recovers physical foil lift.
