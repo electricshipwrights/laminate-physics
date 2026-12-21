@@ -56,6 +56,68 @@ def read_f64(path: str) -> np.ndarray:
     return np.fromfile(path, dtype=np.float64)
 
 
+def validate_bc_tag(bc_tag: np.ndarray, dims: tuple[int, int, int]) -> np.ndarray:
+    """Validates discrete `bc_tag` shape, enum range, and outer x-min inlet placement."""
+    bc_i32 = np.asarray(bc_tag, dtype=np.int32)
+    if bc_i32.shape != dims:
+        raise ValueError(f"Expected bc_tag shape {dims}, got {bc_i32.shape}")
+    if np.any((bc_i32 < BC_FLUID) | (bc_i32 > BC_DIRICHLET_INLET)):
+        raise ValueError(f"Invalid bc_tag values outside [{BC_FLUID}..{BC_DIRICHLET_INLET}]")
+    if bc_i32.shape[0] > 1 and np.any(bc_i32[1:, :, :] == BC_DIRICHLET_INLET):
+        raise ValueError(
+            "BC_DIRICHLET_INLET is only supported on the outer x-min face (ix == 0); "
+            "found BC_DIRICHLET_INLET at ix > 0"
+        )
+    return bc_i32
+
+
+def resolve_wave_and_depth(
+    wave: dict | None,
+    sea_comps: list[dict] | None,
+    sea_enable: int,
+    water_depth: float | None = None,
+) -> dict:
+    """Resolves `SkCutWave` and enforces explicit basin water depth when `sea_enable` is active."""
+    sea_on = int(sea_enable) != 0
+    if wave is None:
+        if sea_on:
+            if water_depth is None:
+                raise ValueError(
+                    "sea_enable requires an explicit basin water depth: pass `water_depth=<meters>` "
+                    "or a `wave` dict with `depth > 0`"
+                )
+            d = float(water_depth)
+            if not (math.isfinite(d) and d > 0.0):
+                raise ValueError(f"water_depth must be finite and > 0, got {water_depth}")
+            w = dict(DEFAULT_WAVE, depth=d)
+        elif water_depth is not None:
+            d = float(water_depth)
+            if not (math.isfinite(d) and d > 0.0):
+                raise ValueError(f"water_depth must be finite and > 0, got {water_depth}")
+            w = dict(DEFAULT_WAVE, depth=d)
+        else:
+            w = dict(DEFAULT_WAVE)
+    else:
+        if "depth" not in wave:
+            raise ValueError("wave dict must include an explicit positive 'depth'")
+        d = float(wave["depth"])
+        if not (math.isfinite(d) and d > 0.0):
+            raise ValueError(f"wave['depth'] must be finite and > 0, got {wave['depth']}")
+        if water_depth is not None and abs(float(water_depth) - d) > 1e-12:
+            raise ValueError(
+                f"Conflicting water_depth ({water_depth}) and wave['depth'] ({d})"
+            )
+        w = dict(wave, depth=d)
+
+    if sea_on and sea_comps:
+        for idx, c in enumerate(sea_comps):
+            if "depth" in c and abs(float(c["depth"]) - w["depth"]) > 1e-12:
+                raise ValueError(
+                    f"sea_comps[{idx}]['depth'] ({c['depth']}) does not match basin water depth ({w['depth']})"
+                )
+    return w
+
+
 def pack_sk_evolve_input(
     pts: np.ndarray,
     bc_tag: np.ndarray,
@@ -72,6 +134,7 @@ def pack_sk_evolve_input(
     wave: dict | None = None,
     sea_comps: list[dict] | None = None,
     sea_enable: int = 0,
+    water_depth: float | None = None,
     cg: tuple[float, float, float] = (0.0, 0.0, 0.0),
     pivot: tuple[float, float, float] = (0.0, 0.0, 0.0),
     quat: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0),
@@ -81,15 +144,11 @@ def pack_sk_evolve_input(
     """Packs binary f64 input vector matching `sk_evolve_two_level_fsi_f64` parameter order."""
     nx, ny, nz = dims
     n_cells = nx * ny * nz
-    bc_i32 = np.asarray(bc_tag, dtype=np.int32)
-    if bc_i32.shape != dims:
-        raise ValueError(f"Expected bc_tag shape {dims}, got {bc_i32.shape}")
-    if np.any((bc_i32 < BC_FLUID) | (bc_i32 > BC_DIRICHLET_INLET)):
-        raise ValueError(f"Invalid bc_tag values outside [{BC_FLUID}..{BC_DIRICHLET_INLET}]")
+    bc_i32 = validate_bc_tag(bc_tag, dims)
     sp_f64 = np.asarray(sponge_w, dtype=np.float64)
     if sp_f64.shape != dims:
         raise ValueError(f"Expected sponge_w shape {dims}, got {sp_f64.shape}")
-    w = DEFAULT_WAVE if wave is None else wave
+    w = resolve_wave_and_depth(wave, sea_comps, sea_enable, water_depth=water_depth)
     comps = [DEFAULT_SEA_COMP] if not sea_comps else sea_comps
     vals = []
     vals.extend(pts.reshape(-1).tolist())
@@ -251,11 +310,12 @@ def main() -> int:
 
         def run_fsi(
             pts, bc_tag, sponge_w, alpha0, vel0, p0, dims, dx, dt, steps, phys, brick, cg, eps_sdf,
-            wave=None, sea_comps=None, sea_enable=0,
+            wave=None, sea_comps=None, sea_enable=0, water_depth=None,
         ):
             vals, dim_map = pack_sk_evolve_input(
                 pts, bc_tag, sponge_w, alpha0, vel0, p0, dims, dx, dt, steps, phys, brick,
-                wave=wave, sea_comps=sea_comps, sea_enable=sea_enable, cg=cg, eps_sdf=eps_sdf,
+                wave=wave, sea_comps=sea_comps, sea_enable=sea_enable, water_depth=water_depth,
+                cg=cg, eps_sdf=eps_sdf,
             )
             in_b = os.path.join(kdir, "in.bin")
             out_b = os.path.join(kdir, "out.bin")
@@ -375,7 +435,7 @@ def main() -> int:
 
         def run_wigley(
             U: float, heave_z: float, steps: int = 80, nu_alpha: float = 1e-3, z_shift: float = 0.0,
-            sponge_w=None, wave=None, sea_comps=None, sea_enable: int = 0,
+            sponge_w=None, wave=None, sea_comps=None, sea_enable: int = 0, water_depth: float | None = None,
         ):
             pts_s = pts.copy()
             pts_s[..., 2] += z_shift
@@ -393,7 +453,7 @@ def main() -> int:
             return run_fsi(
                 pts_s, bc_tag, sp, alpha0, vel0, p0, (nx, ny, nz), dx, 0.02, steps, phys,
                 wigley_brick, (xc, 0.0, heave_z + z_shift), eps_sdf,
-                wave=wave, sea_comps=sea_comps, sea_enable=sea_enable,
+                wave=wave, sea_comps=sea_comps, sea_enable=sea_enable, water_depth=water_depth,
             )
 
         # Also check exact hydrostatic rest (U = 0, nuAlpha = 0) with open inlet/outlet/atmosphere & g = 9.81!

@@ -34,7 +34,10 @@ from gen_two_level_sdf_fixtures import (
     vec3,
 )
 
-SK_NEW_IDS = {"sk0_sdf_two_level_hull", "sk_evolve_two_level_fsi_f64"}
+from gen_sdf_foil_fixtures import pack_foil3d
+from sdf_foil_py import Foil3D, eval_two_level_craft_py
+
+SK_NEW_IDS = {"sk0_sdf_two_level_hull", "sk0_sdf_two_level_craft", "sk_evolve_two_level_fsi_f64"}
 VOF_NEW_IDS = {"vof3_evolve_two_level_f64"}
 
 
@@ -309,6 +312,104 @@ def build_sk0_two_level_tests(existing_sk_probs):
             "out": grid_out,
         })
     return {"id": "sk0_sdf_two_level_hull", "tests": tests}
+
+
+def build_sk0_two_level_craft_tests(existing_sk_problems: list[dict]) -> dict:
+    """Golden fixture for `sk0_sdf_two_level_craft` (TwoLevelBrick hull + analytic 3D H105 hydrofoil/strut CSG)."""
+    ref_entry = next(p for p in existing_sk_problems if p["id"] == "sk0_sdf_brick_hull")
+    ref_t = ref_entry["tests"][0]
+    grid_in = copy.deepcopy(ref_t["in"][0])
+    cfg = copy.deepcopy(ref_t["in"][6])
+
+    hull19 = cfg["pair"][1]
+    eps_sdf = float(np.float32(hull19["pair"][0]["pair"][1]["pair"][1]))
+    pose7 = hull19["pair"][1]["pair"][0]
+    cg = tuple(float(np.float32(x)) for x in unpack_vec3(pose7["pair"][0]))
+    q1 = unpack_complex(pose7["pair"][1]["pair"][0])
+    q2 = unpack_complex(pose7["pair"][1]["pair"][1])
+    q32 = tuple(float(np.float32(x)) for x in (q1[0], q1[1], q2[0], q2[1]))
+    demi32 = float(np.float32(0.0))
+
+    brick = build_two_level_brick_py(
+        exact_fn=lambda x, y, z: analytic_wigley_phi_body(x, y, z, 0.36, 0.08, 0.05, 0.04, 0.0),
+        fine_dims=(8, 6, 6),
+        fine_origin=(-0.22, 0.0, -0.08),
+        fine_spacing=(0.44 / 7.0, 0.14 / 5.0, 0.18 / 5.0),
+        coarse_dims=(6, 4, 4),
+        coarse_origin=(-0.35, 0.0, -0.20),
+        coarse_spacing=(0.70 / 5.0, 0.24 / 3.0, 0.40 / 3.0),
+        block_size=4,
+        band=0.06,
+        sym_axis=1,
+        sym_value=0.0,
+    )
+    b32 = dict(brick)
+    b32["pool_f64"] = brick["pool_f32"].astype(np.float64)
+    b32["coarse_f64"] = brick["coarse_f32"].astype(np.float64)
+    b32["fine_origin"] = tuple(float(np.float32(x)) for x in brick["fine_origin"])
+    b32["fine_spacing"] = tuple(float(np.float32(x)) for x in brick["fine_spacing"])
+    b32["coarse_origin"] = tuple(float(np.float32(x)) for x in brick["coarse_origin"])
+    b32["coarse_spacing"] = tuple(float(np.float32(x)) for x in brick["coarse_spacing"])
+    b32["sym_value"] = float(np.float32(brick["sym_value"]))
+
+    q_strut = (math.cos(-0.25 * math.pi), math.sin(-0.25 * math.pi), 0.0, 0.0)
+    main_wing = Foil3D(
+        section_kwargs=dict(thickness=0.14, camber=0.025),
+        span_min=0.0, span_max=0.11,
+        chord_root=0.12, chord_tip=0.08,
+        sweep_tip=0.03, dihedral_tip=0.015,
+        twist_root=math.radians(3.0), twist_tip=math.radians(0.0),
+        tip_radius=0.002, cap_min=False,
+        mount_origin=(-0.05, 0.0, -0.10), mount_quat=(1.0, 0.0, 0.0, 0.0),
+        sym_axis=1, sym_value=0.0, demi_off=0.0,
+        csg_op=1, smooth_k=0.015, active=True,
+    )
+    t_strut = Foil3D(
+        section_kwargs=dict(thickness=0.12, camber=0.0, teThickness=0.004),
+        span_min=0.0, span_max=0.10,
+        chord_root=0.08, chord_tip=0.06,
+        tip_radius=0.002, cap_min=True,
+        mount_origin=(-0.02, 0.0, 0.0), mount_quat=q_strut,
+        sym_axis=-1, sym_value=0.0, demi_off=0.0,
+        csg_op=1, smooth_k=0.012, active=True,
+    )
+    foils4 = [main_wing, t_strut, Foil3D(active=False), Foil3D(active=False)]
+
+    grid_out = copy.deepcopy(grid_in)
+    n_foil_changed = 0
+    for cell in grid_out:
+        bc = float(cell["pair"][0]["pair"][1]["pair"][1])
+        pos = tuple(float(np.float32(x)) for x in unpack_vec3(cell["pair"][1]["pair"][0]))
+        phi_craft, _ = eval_two_level_craft_py(b32, cg, (0.0, 0.0, 0.0), q32, demi32, foils4, pos, use_obb_skip=True)
+        phi_hull, _ = sample_two_level_brick_py(b32, cg, (0.0, 0.0, 0.0), quat_to_rot_transpose(q32), demi32, pos)
+        is_fluid = 1.0 if bc > -1.125 else 0.0
+        chi_craft = smoothstep_chi(phi_craft, eps_sdf) * is_fluid
+        chi_hull = smoothstep_chi(phi_hull, eps_sdf) * is_fluid
+        if abs(chi_craft - chi_hull) > 1e-3:
+            n_foil_changed += 1
+        cell["pair"][0]["pair"][1]["pair"][0] = float(chi_craft)
+    assert n_foil_changed >= 2, f"sk0_sdf_two_level_craft: expected >=2 cells affected by foils, got {n_foil_changed}"
+    print(f"sk0_sdf_two_level_craft[0]: foil-affected cells={n_foil_changed}")
+
+    return {
+        "id": "sk0_sdf_two_level_craft",
+        "tol": 5e-5,
+        "g3_budget": "F32 hybrid TwoLevelBrick + 3D H105 foil/strut CSG smoothstep chi",
+        "tests": [{
+            "in": [
+                grid_in,
+                [float(x) for x in brick["pool_f32"]],
+                [jint(int(s)) for s in brick["slots"]],
+                [float(x) for x in brick["coarse_f32"]],
+                encode_two_level_dims(brick),
+                encode_two_level_geom(brick, as_f32=True),
+                [pack_foil3d(f) for f in foils4],
+                demi32,
+                cfg,
+            ],
+            "out": grid_out,
+        }],
+    }
 
 
 def _pos_smooth(v: np.ndarray, eps_u: float = 1e-6) -> np.ndarray:
@@ -874,7 +975,11 @@ def main() -> int:
     with open(sk_path, "r", encoding="utf-8") as f:
         sk_probs = json.load(f)
     sk_kept = [p for p in sk_probs if p["id"] not in SK_NEW_IDS]
-    sk_new = [build_sk0_two_level_tests(sk_kept), build_sk_evolve_two_level_fsi_test()]
+    sk_new = [
+        build_sk0_two_level_tests(sk_kept),
+        build_sk0_two_level_craft_tests(sk_kept),
+        build_sk_evolve_two_level_fsi_test(),
+    ]
     with open(sk_path, "w", encoding="utf-8") as f:
         json.dump(sk_kept + sk_new, f)
     print(f"Wrote {len(sk_kept) + len(sk_new)} problems to {sk_path}")

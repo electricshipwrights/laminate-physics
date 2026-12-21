@@ -389,7 +389,63 @@ class SeakeepingFsiEngine:
         ]
         self.fn_v.restype = None
 
-    def _make_structs(self, dims, phys, brick, cg, pivot, quat, demi_off, wave=None):
+    @staticmethod
+    def _validate_bc_and_sponge(bc_tag, sponge_w, dims):
+        bc_i32 = np.asarray(bc_tag, dtype=np.int32)
+        if bc_i32.shape != tuple(dims):
+            raise ValueError(f"Expected bc_tag shape {tuple(dims)}, got {bc_i32.shape}")
+        if np.any((bc_i32 < BC_FLUID) | (bc_i32 > BC_DIRICHLET_INLET)):
+            raise ValueError(f"Invalid bc_tag values outside [{BC_FLUID}..{BC_DIRICHLET_INLET}]")
+        if bc_i32.shape[0] > 1 and np.any(bc_i32[1:, :, :] == BC_DIRICHLET_INLET):
+            raise ValueError(
+                "BC_DIRICHLET_INLET is only supported on the outer x-min face (ix == 0); "
+                "found BC_DIRICHLET_INLET at ix > 0"
+            )
+        sp_f64 = np.asarray(sponge_w, dtype=np.float64)
+        if sp_f64.shape != tuple(dims):
+            raise ValueError(f"Expected sponge_w shape {tuple(dims)}, got {sp_f64.shape}")
+        return np.ascontiguousarray(bc_i32, dtype=np.int32), np.ascontiguousarray(sp_f64, dtype=np.float64)
+
+    @staticmethod
+    def _resolve_wave(wave, sea_comps, sea_enable: int, water_depth: float | None = None) -> dict:
+        default_wave = {"amp": 0.0, "kx": 1.0, "ky": 0.0, "omega0": 0.0, "omegaE": 0.0, "phase0": 0.0, "depth": 1.0}
+        sea_on = int(sea_enable) != 0
+        if wave is None:
+            if sea_on:
+                if water_depth is None:
+                    raise ValueError(
+                        "sea_enable requires an explicit basin water depth: pass `water_depth=<meters>` "
+                        "or a `wave` dict with `depth > 0`"
+                    )
+                d = float(water_depth)
+                if not (math.isfinite(d) and d > 0.0):
+                    raise ValueError(f"water_depth must be finite and > 0, got {water_depth}")
+                w = dict(default_wave, depth=d)
+            elif water_depth is not None:
+                d = float(water_depth)
+                if not (math.isfinite(d) and d > 0.0):
+                    raise ValueError(f"water_depth must be finite and > 0, got {water_depth}")
+                w = dict(default_wave, depth=d)
+            else:
+                w = default_wave
+        else:
+            if "depth" not in wave:
+                raise ValueError("wave dict must include an explicit positive 'depth'")
+            d = float(wave["depth"])
+            if not (math.isfinite(d) and d > 0.0):
+                raise ValueError(f"wave['depth'] must be finite and > 0, got {wave['depth']}")
+            if water_depth is not None and abs(float(water_depth) - d) > 1e-12:
+                raise ValueError(f"Conflicting water_depth ({water_depth}) and wave['depth'] ({d})")
+            w = dict(wave, depth=d)
+        if sea_on and sea_comps:
+            for idx, c in enumerate(sea_comps):
+                if "depth" in c and abs(float(c["depth"]) - w["depth"]) > 1e-12:
+                    raise ValueError(
+                        f"sea_comps[{idx}]['depth'] ({c['depth']}) does not match basin water depth ({w['depth']})"
+                    )
+        return w
+
+    def _make_structs(self, dims, phys, brick, cg, pivot, quat, demi_off, wave=None, sea_comps=None, sea_enable=0, water_depth=None):
         nx, ny, nz = dims
         dims_c = Tup3I32(nx, Tup2I32(ny, nz))
         phys_c = SkCutPhysCfgC(
@@ -397,9 +453,7 @@ class SeakeepingFsiEngine:
             phys["gammaBrink"], phys["uInf"], phys["gravZ"], float(phys.get("zRef", 0.0)),
             int(phys["pcgMaxIt"]),
         )
-        w = {"amp": 0.0, "kx": 1.0, "ky": 0.0, "omega0": 0.0, "omegaE": 0.0, "phase0": 0.0, "depth": 1.0}
-        if wave is not None:
-            w = wave
+        w = self._resolve_wave(wave, sea_comps, sea_enable, water_depth=water_depth)
         wave_c = SkCutWaveC(
             SkCutWaveAmpKC(float(w["amp"]), ComplexF64(float(w["kx"]), float(w["ky"]))),
             SkCutWaveFreqC(
@@ -438,11 +492,10 @@ class SeakeepingFsiEngine:
     def eval_primal(
         self, pts, bc_tag, sponge_w, alpha0, vel0, p0, dims, dx, dt, steps, phys,
         pool, slots, coarse, brick, cg, pivot, quat, demi_off, eps_sdf,
-        wave=None, sea_comps=None, sea_enable: int = 0,
+        wave=None, sea_comps=None, sea_enable: int = 0, water_depth: float | None = None,
     ) -> float:
         pts_a = np.ascontiguousarray(pts, dtype=np.float64)
-        bc_a = np.ascontiguousarray(bc_tag, dtype=np.int32)
-        sp_a = np.ascontiguousarray(sponge_w, dtype=np.float64)
+        bc_a, sp_a = self._validate_bc_and_sponge(bc_tag, sponge_w, dims)
         a0_a = np.ascontiguousarray(alpha0, dtype=np.float64)
         v0_a = np.ascontiguousarray(vel0, dtype=np.float64)
         p0_a = np.ascontiguousarray(p0, dtype=np.float64)
@@ -450,7 +503,8 @@ class SeakeepingFsiEngine:
         slots_a = np.ascontiguousarray(slots, dtype=np.int32)
         coarse_a = np.ascontiguousarray(coarse, dtype=np.float64)
         dims_c, phys_c, wave_c, bdims_c, bgeom_c, pose_c = self._make_structs(
-            dims, phys, brick, cg, pivot, quat, demi_off, wave=wave
+            dims, phys, brick, cg, pivot, quat, demi_off,
+            wave=wave, sea_comps=sea_comps, sea_enable=sea_enable, water_depth=water_depth,
         )
         sea_arr, K = self._make_sea_array(sea_comps)
         out_fx = ctypes.c_double(0.0)
@@ -478,11 +532,10 @@ class SeakeepingFsiEngine:
     def eval_vjp(
         self, pts, bc_tag, sponge_w, alpha0, vel0, p0, dims, dx, dt, steps, phys,
         pool, slots, coarse, brick, cg, pivot, quat, demi_off, eps_sdf,
-        wave=None, sea_comps=None, sea_enable: int = 0,
+        wave=None, sea_comps=None, sea_enable: int = 0, water_depth: float | None = None,
     ) -> dict:
         pts_a = np.ascontiguousarray(pts, dtype=np.float64)
-        bc_a = np.ascontiguousarray(bc_tag, dtype=np.int32)
-        sp_a = np.ascontiguousarray(sponge_w, dtype=np.float64)
+        bc_a, sp_a = self._validate_bc_and_sponge(bc_tag, sponge_w, dims)
         a0_a = np.ascontiguousarray(alpha0, dtype=np.float64)
         v0_a = np.ascontiguousarray(vel0, dtype=np.float64)
         p0_a = np.ascontiguousarray(p0, dtype=np.float64)
@@ -490,7 +543,8 @@ class SeakeepingFsiEngine:
         slots_a = np.ascontiguousarray(slots, dtype=np.int32)
         coarse_a = np.ascontiguousarray(coarse, dtype=np.float64)
         dims_c, phys_c, wave_c, bdims_c, bgeom_c, pose_c = self._make_structs(
-            dims, phys, brick, cg, pivot, quat, demi_off, wave=wave
+            dims, phys, brick, cg, pivot, quat, demi_off,
+            wave=wave, sea_comps=sea_comps, sea_enable=sea_enable, water_depth=water_depth,
         )
         sea_arr, K = self._make_sea_array(sea_comps)
 
