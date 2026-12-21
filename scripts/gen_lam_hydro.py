@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
 """
-Generates rectangularized SoA/tensor hydrostatics milestone fixtures for Laminate (pull-array / Metal),
-plus a 16,384-point parallel 2-DOF free-trim equilibrium batch benchmark fixture for Apple Silicon Metal GPU.
+Generates fixture (`lam_hydro/problems.json`) and GPU benchmark (`lam_hydro/bench_4096.json`)
+JSON files for `lam_hydro/hydrostatics.lay` (the hand-written `.lam`/`.lay` sources are not
+modified by this script).
+
+Covers all 8 kernels: `g1_section_hydro`, `g2_hull_volume_cb`, `g3_equilibrium_zwl`,
+`g4_pitched_hull_cb`, `g5_batch_2dof_eq`, `g6_free_trim_stability`, `m1_hull_hydro_bml`,
+and `m2_hull_equilibrium`.
 """
 import json
+import math
 import os
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
@@ -70,6 +77,35 @@ def hull_bml_oracle(hull, phi, zwl):
     else:
         bml = 0.0
     return jpair(vol, jpair(jtuple([lcb, ycb, zcb]), bml))
+
+
+def hull_equilibrium_m2_oracle(hull, phi, lcg, kg, target_vol, m_y_ext_vol, zwl0, theta0):
+    """Exact 64-bit coupled 2-DOF `(zwl, theta)` equilibrium oracle matching `m2_hull_equilibrium`."""
+    xs = [st[0] for st in hull]
+    x_min, x_max = min(xs), max(xs)
+    half_beam = max(0.5 * (max(p[0] for p in st[1]) - min(p[0] for p in st[1])) for st in hull)
+    hull_len = max(x_max - x_min, 1e-6)
+    x_mid = 0.5 * (x_min + x_max)
+    awp_scale = max(2.0 * max(half_beam, 1e-6) * hull_len, 1e-9)
+    il_scale = max(awp_scale * hull_len * hull_len * 0.14, 1e-9)
+    v_scale = max(abs(target_vol), 1e-9)
+    kg_cos_phi = kg * math.cos(phi)
+    kg_sin_phi = kg * math.sin(phi)
+    zwl, theta = float(zwl0), float(theta0)
+    for _ in range(2000):
+        vol, xb, _, _ = ref.pitched_hull_cb(hull, phi, theta, zwl)
+        x_g = lcg * math.cos(theta) - kg_cos_phi * math.sin(theta)
+        r_vol = vol - target_vol
+        r_mom = vol * (xb - x_g) - m_y_ext_vol
+        dth = max(-0.15, min(0.15, -r_mom / il_scale))
+        dz = max(-0.4 * hull_len, min(0.4 * hull_len, (r_vol / awp_scale) + x_mid * dth))
+        zwl = zwl - 0.5 * dz
+        theta = max(-0.7, min(0.7, theta - 0.5 * dth))
+        rel_res = max(abs(r_vol) / v_scale, abs(r_mom) / (v_scale * hull_len))
+        if rel_res <= 1e-15:
+            break
+    _, _, yb, _ = ref.pitched_hull_cb(hull, phi, theta, zwl)
+    return jtuple([zwl, theta, yb - kg_sin_phi])
 
 
 def main():
@@ -213,13 +249,60 @@ def main():
                 {"in": [jhull(ref.VHULL), 0.0, 1.0], "out": hull_bml_oracle(ref.VHULL, 0.0, 1.0)},
             ],
         },
+        {
+            "id": "m2_hull_equilibrium",
+            "title": "Phase 2 Runtime-[S] 2-DOF Sinkage-Trim Equilibrium (Solver.converge + IFT @grad)",
+            "effect": "hull phi lcg kg targetVol mYExtVol zwl0 theta0 -- Vec3(zwlEq, thetaEq, gz)",
+            "description": (
+                "Coupled 2-DOF (zwl, theta) hydrostatic + hydrodynamic equilibrium over arbitrary runtime [S] "
+                "stations via Solver.converge with exact trapezoidal Newton step and IFT reverse-mode AD."
+            ),
+            "tests": [
+                {
+                    "in": [jhull(ref.BOX_BARGE), 0.0, 5.0, 0.8, 40.0, 0.0, 1.3, 0.04],
+                    "out": hull_equilibrium_m2_oracle(ref.BOX_BARGE, 0.0, 5.0, 0.8, 40.0, 0.0, 1.3, 0.04),
+                },
+                {
+                    "in": [jhull(ref.BOX_BARGE), 0.0, 4.3, 1.1, 40.0, 0.0, 0.5, 0.0],
+                    "out": hull_equilibrium_m2_oracle(ref.BOX_BARGE, 0.0, 4.3, 1.1, 40.0, 0.0, 0.5, 0.0),
+                },
+                {
+                    "in": [jhull(ref.VHULL), 0.15, 3.15, 0.85, 6.0, 0.35, 1.1, 0.0],
+                    "out": hull_equilibrium_m2_oracle(ref.VHULL, 0.15, 3.15, 0.85, 6.0, 0.35, 1.1, 0.0),
+                },
+                {
+                    "in": [
+                        jhull([[x, [[1.4, 0.0], [1.6, 0.0], [1.6, 2.0], [1.4, 2.0]]] for x in (0.0, 5.0, 10.0)]),
+                        0.0, 5.2, 0.9, 2.0, 0.15, 0.8, 0.0,
+                    ],
+                    "out": hull_equilibrium_m2_oracle(
+                        [[x, [[1.4, 0.0], [1.6, 0.0], [1.6, 2.0], [1.4, 2.0]]] for x in (0.0, 5.0, 10.0)],
+                        0.0, 5.2, 0.9, 2.0, 0.15, 0.8, 0.0,
+                    ),
+                },
+            ],
+        },
     ]
 
     out_dir = os.path.join(ROOT, "lam_hydro")
     os.makedirs(out_dir, exist_ok=True)
     probs_path = os.path.join(out_dir, "problems.json")
-    with open(probs_path, "w") as f:
-        json.dump(problems, f, indent=2)
+    gen_ids = {p["id"] for p in problems}
+    if os.path.exists(probs_path):
+        with open(probs_path, "r", encoding="utf-8") as f:
+            existing = json.load(f)
+        problems.extend(p for p in existing if p["id"] not in gen_ids)
+
+    fd, tmp_path = tempfile.mkstemp(prefix=".problems.", suffix=".json", dir=out_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(problems, f, indent=2)
+            f.write("\n")
+        os.replace(tmp_path, probs_path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
 
     # Also generate a 4,096-angle high-resolution GPU benchmark input for g5_batch_2dof_eq!
     # Padded to 9 stations x 8 vertices matching `Arr[HullStationTuple, 9]` in `hydrostatics.lay`.

@@ -1,19 +1,29 @@
 #!/usr/bin/env python3
 """
-64-bit Reference Oracle & Deterministic 3D Test/Fixture Generator for `lam_seakeeping/seakeeping.lam`:
+64-bit Reference Oracle & Deterministic 3D Fixture Generator for `lam_seakeeping/seakeeping.lay`
+(generates `lam_seakeeping/problems.json` only; `.lam`/`.lay` sources are hand-written).
+
 3D 6-DOF Two-Phase Free-Surface Seakeeping Solver (2-Pass Zalesak-MULES + 3D CICSAM VOF +
 Analytic 3D SE(3) Quaternion Wigley/Chine Hull SDF Smooth Cut-Cell Apertures + Implicit Brinkman 6-DOF FSI +
 Directional Oblique 2nd-Order Stokes Wave-Maker / Absorbing Beach + 8-Scalar 6-Wrench Gauss-Green Reducer).
 
-8 Entrypoints:
-  0.  `@sk0_sdf_hull`         — Analytic 3D SE(3) quaternion-rotated Wigley/chine hull SDF -> smooth C1 cut-cell `chi`
-  1a. `@sk1a_cicsam_limiters` — Cut-cell aperture-weighted 3D CICSAM/TVD face fluxes & Zalesak (R+, R-) limiters
-  1b. `@sk1b_cicsam_advance`  — Symmetric Zalesak VOF update + directional oblique Stokes wave-maker / beach BCs
-  2.  `@sk2_mom_sa_predict`   — Cut-cell 3D momentum + Egorov-damped SA turbulence + implicit Brinkman 6-DOF hull BC
-  3.  `@sk3_prgh_rhs_init`    — 3D 6-DOF moving-hull piston + fluid divergence RHS (`a_f u_fluid + (1-a_f) u_body`)
-  4.  `@sk4_prgh_poisson`     — Aperture-weighted 833:1 variable-density Heavy-Ball elliptic Pressure-Poisson sweep
-  5.  `@sk5_vel_correct`      — Balanced-force cut-cell velocity projection + Brinkman & directional Stokes BCs
-  6.  `@sk6_forces_moments`   — Wet-reconstructed Gauss-Green 6-wrench integration -> ((vol, ke), ((Fx, Fy, Fz), (Mx, My, Mz)))
+All 13 Fixtures in `lam_seakeeping/problems.json`:
+  - 10 base kernels generated directly in this script (`sk0_sdf_hull`, `sk0_sdf_brick_hull`,
+    `sk0_sdf_brick_craft`, `sk1a_cicsam_limiters`, `sk1b_cicsam_advance`, `sk2_mom_sa_predict`,
+    `sk3_prgh_rhs_init`, `sk4_prgh_poisson`, `sk5_vel_correct`, `sk6_forces_moments`).
+  - 3 two-level sparse-fine/coarse SDF + FSI kernels (`sk0_sdf_two_level_hull`,
+    `sk0_sdf_two_level_craft`, `sk_evolve_two_level_fsi_f64`) generated via shared builders from
+    `scripts/gen_two_level_vof_seakeeping_fixtures.py` so running this script never drops them.
+
+Multi-Script Fixture Generation Workflow (SDF / VOF / Seakeeping):
+  - `lam_seakeeping/problems.json`: run `python3 scripts/gen_lam_seakeeping.py` (generates all 13
+    problems), or `python3 scripts/gen_two_level_vof_seakeeping_fixtures.py` to refresh only the
+    two-level problems in both `lam_seakeeping/problems.json` and `lam_vof/problems.json`.
+  - `lam_vof/problems.json`: run `python3 scripts/gen_lam_vof.py` (generates all 3 problems,
+    including `vof3_evolve_two_level_f64` via `gen_two_level_vof_seakeeping_fixtures.py`).
+  - `lam_sdf_brick/problems.json`: requires Node.js + a built sibling `../network-surface` checkout:
+      1. `node --import ../network-surface/scripts/ts-loader.mjs scripts/gen_sdf_brick_fixtures.mjs`
+      2. `python3 scripts/gen_two_level_sdf_fixtures.py`
 
 Cell Layout (13 floats):
   Cell = ( ((alpha, nu_t), (chi, bc)), ( (x, (y, z)), ((u, (v, w)), (p_rgh, (p_prev, rhs))) ) )
@@ -34,6 +44,7 @@ import math
 import os
 import random
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sdf_brick_py import bake_analytic_hull_brick, sample_brick_phi_py
@@ -977,8 +988,38 @@ if __name__ == "__main__":
         {"id": "sk5_vel_correct", "tests": wrap_tests(oracle_sk5_vel_correct, g_a_3, g_b_3, with_sea=True)},
         {"id": "sk6_forces_moments", "tests": wrap_tests(oracle_sk6_forces_moments, g_a, g_b, out_is_grid=False)},
     ]
+
+    # Include the 3 two-level SDF & FSI problems owned by `gen_two_level_vof_seakeeping_fixtures.py`
+    # so running `gen_lam_seakeeping.py` directly always produces the complete 13-problem suite.
+    from gen_two_level_vof_seakeeping_fixtures import (
+        build_sk0_two_level_tests,
+        build_sk0_two_level_craft_tests,
+        build_sk_evolve_two_level_fsi_test,
+    )
+    problems.extend([
+        build_sk0_two_level_tests(problems),
+        build_sk0_two_level_craft_tests(problems),
+        build_sk_evolve_two_level_fsi_test(),
+    ])
+
     default_out = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lam_seakeeping", "problems.json")
     out_path = sys.argv[1] if len(sys.argv) > 1 else default_out
-    with open(out_path, "w", encoding="utf-8") as f:
-        json.dump(problems, f)
-    print(f"Generated 6-DOF oracle problems -> {out_path} ({os.path.getsize(out_path):,} bytes)")
+    gen_ids = {p["id"] for p in problems}
+    if os.path.exists(out_path):
+        with open(out_path, "r", encoding="utf-8") as f:
+            existing = json.load(f)
+        problems.extend(p for p in existing if p["id"] not in gen_ids)
+
+    out_dir = os.path.dirname(os.path.abspath(out_path))
+    os.makedirs(out_dir, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".problems.", suffix=".json", dir=out_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(problems, f)
+            f.write("\n")
+        os.replace(tmp_path, out_path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+    print(f"Generated {len(problems)} 6-DOF oracle problems -> {out_path} ({os.path.getsize(out_path):,} bytes)")

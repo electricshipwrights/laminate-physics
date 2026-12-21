@@ -142,8 +142,11 @@ with open(os.path.join(KOCHIN_DIR, "bench_k3_1024.json")) as f:
     b3 = json.load(f)
 with open(os.path.join(KOCHIN_DIR, "bench_k5_4096.json")) as f:
     b5 = json.load(f)
-with open(os.path.join(KOCHIN_DIR, "kochin.lam")) as f:
-    kochin_lam_src = f.read().strip()
+with open(os.path.join(KOCHIN_DIR, "kochin.lay")) as f:
+    _kochin_lay_src = f.read().strip()
+with open(os.path.join(KOCHIN_DIR, "kochin_core.lam")) as f:
+    _kochin_core_src = f.read().strip()
+kochin_lam_src = f"{_kochin_lay_src}\n\n// --- lam_kochin/kochin_core.lam ---\n{_kochin_core_src}"
 with open(os.path.join(KOCHIN_DIR, "generated_k3_kochin.metal")) as f:
     k3_metal_lines = f.read().splitlines()
 with open(os.path.join(KOCHIN_DIR, "generated_k5_kelvin.metal")) as f:
@@ -320,7 +323,54 @@ LAM_PRIMS = {
 NUM_RE = re.compile(r"^-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?f?$", re.IGNORECASE)
 
 
+LAM_V2_KW = {
+    "package", "import", "case", "class", "type", "kernel", "def", "val",
+    "true", "false", "until", "if", "else", "match",
+}
+LAM_V2_TYPES = {
+    "F64", "F32", "I32", "Bool", "Buf", "Buf2D", "Arr", "Vec3",
+    "Complex", "ComplexPair", "Quad", "Dual2", "Halo", "Solver",
+}
+
+
+def _hl_lam_v2(code: str) -> str:
+    token_re = re.compile(
+        r'(//[^\n]*|"(?:\\.|[^"\\])*"|@[A-Za-z_]\w*|\b[A-Za-z_]\w*\b|-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?f?)'
+    )
+    out = []
+    last = 0
+    for m in token_re.finditer(code):
+        if m.start() > last:
+            out.append(html.escape(code[last:m.start()]))
+        tok = m.group(0)
+        esc = html.escape(tok)
+        if tok.startswith("//"):
+            out.append(f'<span class="hl-cmt">{esc}</span>')
+        elif tok.startswith('"'):
+            out.append(f'<span class="hl-str">{esc}</span>')
+        elif tok.startswith("@"):
+            out.append(f'<span class="hl-entry">{esc}</span>')
+        elif tok in LAM_V2_KW:
+            out.append(f'<span class="hl-kw">{esc}</span>')
+        elif tok in LAM_V2_TYPES:
+            out.append(f'<span class="hl-prim">{esc}</span>')
+        elif NUM_RE.match(tok):
+            out.append(f'<span class="hl-num">{esc}</span>')
+        else:
+            out.append(esc)
+        last = m.end()
+    if last < len(code):
+        out.append(html.escape(code[last:]))
+    return "".join(out)
+
+
 def hl_lam(code: str) -> str:
+    if any(
+        ln.lstrip().startswith(("//", "package ", "def ", "kernel def ", "case class ", "type "))
+        for ln in code.splitlines()
+    ):
+        return _hl_lam_v2(code)
+
     out_lines = []
     for raw_line in code.splitlines():
         comment = ""
@@ -485,26 +535,43 @@ EX5_LAM_AD = r"""# Zero hand-written derivatives! `./lam grad` differentiates .l
 @ad1_mode_adjoints    ... ; # 1,024 wave modes -> R_W + dR_W/d(B+, B-) via auto-synthesized havelock_mode_vjp
 @ad2_mesh_vertex_grad ... ; # 256 curved 3D panels -> 3,072 exact 3D vertex partials (10.10 ms total GPU!)"""
 
-EX5_METAL_AD2 = "\n".join(
-    ad2_metal_lines[:68]
-    + ["    // ... streams 1,024 modes in accbuf_168[41] registers + runs panel_prep_vjp -> 12 vertex partials ..."]
-    + ad2_metal_lines[-20:]
+def _metal_kernel_excerpt(lines, match_substr, ellipsis, head=48, tail=18):
+    start = next(
+        (i for i, ln in enumerate(lines) if ln.startswith("kernel void ") and match_substr in ln),
+        next((i for i, ln in enumerate(lines) if ln.startswith("kernel void ")), 0),
+    )
+    end = next(
+        (i for i in range(start + 1, len(lines)) if lines[i].startswith("}")),
+        min(start + head + tail, len(lines) - 1),
+    )
+    body = lines[start:end + 1]
+    if len(body) <= head + tail + 2:
+        return "\n".join(body)
+    return "\n".join(body[:head] + [ellipsis] + body[-tail:])
+
+
+EX5_METAL_AD2 = _metal_kernel_excerpt(
+    ad2_metal_lines,
+    "ad2_mesh_vertex_grad",
+    "    // ... streams 1,024 modes in registers + runs panel_prep_vjp -> 12 vertex partials ...",
+    head=50,
+    tail=18,
 )
 
-EX6_METAL_U4 = "\n".join(
-    u4_metal_lines[:62]
-    + ["    // ... 19 zero-copy shift3d D3Q19 pulls + Hermite RLBM collision + 3D Spalart-Allmaras PDE ..."]
-    + u4_metal_lines[-24:]
+EX6_METAL_U4 = _metal_kernel_excerpt(
+    u4_metal_lines,
+    "u4_d3q19_sa_urans_step",
+    "    // ... 19 zero-copy shift3d D3Q19 pulls + Hermite RLBM collision + 3D Spalart-Allmaras PDE ...",
+    head=50,
+    tail=20,
 )
 
-_if4_idx = next((i for i, ln in enumerate(if_metal_lines) if "@if4_prgh_poisson" in ln), 0)
-_if4_end = next((i for i in range(_if4_idx + 1, len(if_metal_lines)) if if_metal_lines[i].startswith("}")), min(_if4_idx + 180, len(if_metal_lines) - 1))
-EX7_METAL_IF = "\n".join(
-    if_metal_lines[:24]
-    + ["", "// ... Stages 0..4 (@if2_mom_sa_predict, @if3_prgh_rhs_init, @if1a/@if1b 3D CICSAM-MULES) ..."]
-    + if_metal_lines[_if4_idx:_if4_idx + 52]
-    + ["    // ... 6-face 833:1 variable-density beta_f = 2/(rho_P + rho_N) + Heavy-Ball relaxation ..."]
-    + if_metal_lines[max(_if4_idx + 52, _if4_end - 22):_if4_end + 1]
+EX7_METAL_IF = _metal_kernel_excerpt(
+    if_metal_lines,
+    "if4_prgh_poisson",
+    "    // ... 6-face 833:1 variable-density beta_f = 2/(rho_P + rho_N) + Heavy-Ball relaxation ...",
+    head=52,
+    tail=22,
 )
 
 EX0_LAM_HYDRO = r"""# Cyclic polygon hydrostatic section via Green's theorem (hydrostatics.lam)
@@ -709,16 +776,12 @@ EX3_LAM_K3 = r"""# Laminate: lam_kochin/kochin.lam (BOTH 2,304 GL body nodes & 3
 # Entire 1,024-thread GPU spectrum entrypoint = 1 line:
 @k3_kochin_spectrum  ,,\ ~ [ kochin_mode . _ ] curry_map ;"""
 
-EX3_METAL_K3 = "\n".join(
-    k3_metal_lines[15:35]
-    + ["    // ... [hollow_transfer SSA registers v_14 .. v_36] ..."]
-    + k3_metal_lines[57:92]
-    + ["            // ... [cis(-px-py) & cis(-px+py) accumulated into acc_57..acc_60] ..."]
-    + k3_metal_lines[114:120]
-    + ["        // ... [complex panel contribution folded into acc_37..acc_40] ..."]
-    + k3_metal_lines[135:157]
-    + ["        // ... [3D wake segment Fourier-Laplace transform folded into acc_106..acc_109] ..."]
-    + k3_metal_lines[268:282]
+EX3_METAL_K3 = _metal_kernel_excerpt(
+    k3_metal_lines,
+    "k3_kochin_spectrum",
+    "    // ... [3x3 Gauss-Legendre curved panels + 32 3D wake segments fused in registers] ...",
+    head=52,
+    tail=20,
 )
 
 EX4_CHINE_K5 = """// Chine: Sources/ChineKernels/Kochin.swift (computeFreeSurfaceElevation, CPU 8-core GCD)
@@ -758,10 +821,12 @@ EX4_LAM_K5 = r"""# Laminate: lam_kochin/kochin.lam (@k5_kelvin_wake: hoisted on 
     [ 0.0 ~ [ \. pmul_sum_diff [ cis ] pair_map [ c_mul .~_ ] pair_zip . + + ] ' reduce ] \ *
   ] curry_map ;"""
 
-EX4_METAL_K5 = "\n".join(
-    k5_metal_lines[15:62]
-    + ["        // ... [super-Gaussian filter & complex phasor dot product in registers] ..."]
-    + k5_metal_lines[85:103]
+EX4_METAL_K5 = _metal_kernel_excerpt(
+    k5_metal_lines,
+    "k5_kelvin_wake",
+    "    // ... [super-Gaussian filter & complex phasor dot product in registers] ...",
+    head=48,
+    tail=18,
 )
 
 WORKED_DRAFT_LAM = """# Draft: Three 2D wave/geometry kernels written independently with routing sigils
@@ -2624,7 +2689,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
           <span class="lang-tag">Laminate Compiler Output &middot; lam_vof/generated_vof3d_pipeline.metal (Excerpt)</span>
           <span class="meta-tag">2,097,152 GPU threads at 128&sup3; &middot; Zero per-thread stack spills &middot; 34.6&times; 1-core C99</span>
         </div>
-        <pre class="code-body">{hl_c_like(chr(10).join(vof_metal_lines[:56] + ["    // ... [3D isotropic |grad alpha|, branchless NVD Hyper-C/UQ & symmetric Zalesak R+/R-] ..."] + vof_metal_lines[-22:]), METAL_KW, METAL_FN)}</pre>
+        <pre class="code-body">{hl_c_like(_metal_kernel_excerpt(vof_metal_lines, "vof1_mules_limiters", "    // ... [3D isotropic |grad alpha|, branchless NVD Hyper-C/UQ & symmetric Zalesak R+/R-] ...", head=52, tail=22), METAL_KW, METAL_FN)}</pre>
       </div>
     </div>
   </section>
@@ -2798,7 +2863,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
           <span class="lang-tag">Laminate Compiler Output &middot; lam_seakeeping/generated_seakeeping_pipeline.metal (Excerpt)</span>
           <span class="meta-tag">102k&ndash;164k GPU threads &times; 26 dispatches/step &middot; 9.81&ndash;15.10 ms/step on Apple M1 GPU (277&ndash;282 MDUPS)</span>
         </div>
-        <pre class="code-body">{hl_c_like(chr(10).join(sk_metal_lines[:68] + ["    // ... [Hoisted SO(3) quaternion SDF smoothstep, 3D CICSAM-MULES, 18 Heavy-Ball p_rgh sweeps & 6-DOF Brinkman FSI] ..."] + sk_metal_lines[-26:]), METAL_KW, METAL_FN)}</pre>
+        <pre class="code-body">{hl_c_like(_metal_kernel_excerpt(sk_metal_lines, "sk0_sdf_hull", "    // ... [Hoisted SO(3) quaternion SDF smoothstep, 3D CICSAM-MULES, 18 Heavy-Ball p_rgh sweeps & 6-DOF Brinkman FSI] ...", head=56, tail=24), METAL_KW, METAL_FN)}</pre>
       </div>
     </div>
   </section>

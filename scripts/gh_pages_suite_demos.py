@@ -130,8 +130,8 @@ _HTML = """
     </div>
 
     <div class="tab-bar" data-tab-group="froude14" style="margin-top:1.25rem;">
-      <button class="tab-btn active" onclick="switchTab('froude14', 'lam', this)">froude.lam (__FR_SLOC__ Lines, __FR_ELIDED__ Synthesized Adjoint Words Abbreviated)</button>
-      <button class="tab-btn" onclick="switchTab('froude14', 'entries', this)">The 10 Entrypoints</button>
+      <button class="tab-btn active" onclick="switchTab('froude14', 'lam', this)">__FR_TAB_LABEL__</button>
+      <button class="tab-btn" onclick="switchTab('froude14', 'entries', this)">The __FR_N_ENTRIES__ Entrypoints</button>
     </div>
     <div class="tab-panel active" data-tab-panel="froude14:lam">
       <div class="code-pane">
@@ -946,10 +946,21 @@ def build_suite_demos(hl_lam):
         f'<td class="num">{c["summary"]["dyn_area_m_rad"]:.3f}</td></tr>'
         for c in hy["kg_cases"]
     )
+    _FROUDE_EFFECT_FALLBACK = {
+        "bodyDual3": "pts panels -- Buf2D[(Dual2[F32], Dual2[F32])]",
+        "wakeDual3": "pts wakes -- Buf2D[Dual2[F32]]",
+    }
     fr_rows = "".join(
-        f'<tr><td><code class="inline">@{p["id"]}</code></td><td>{_esc(p["title"])}</td>'
-        f'<td><code class="inline">{_esc(p["effect"])}</code></td></tr>'
+        f'<tr><td><code class="inline">@{_esc(p["id"])}</code></td>'
+        f'<td>{_esc(p.get("title", p["id"]))}</td>'
+        f'<td><code class="inline">{_esc(p.get("effect") or _FROUDE_EFFECT_FALLBACK.get(p["id"], "—"))}</code></td></tr>'
         for p in fr_probs
+    )
+    fr_sloc = len(fr_src.splitlines())
+    fr_tab_label = (
+        f"froude.lam ({fr_sloc} Lines, {fr_elided} Synthesized Adjoint Words Abbreviated)"
+        if fr_elided > 0
+        else f"froude.lam ({fr_sloc} Lines)"
     )
 
     html = _HTML
@@ -967,8 +978,8 @@ def build_suite_demos(hl_lam):
         "__HY_ROWS__": hy_rows,
         "__FR_LIN__": _sci(fr["affine_in_w_max_residual"]),
         "__FR_LHULL__": f'{fr["froude_map"]["l_hull_m"]:.1f}',
-        "__FR_SLOC__": str(len(fr_src.splitlines())),
-        "__FR_ELIDED__": str(fr_elided),
+        "__FR_TAB_LABEL__": fr_tab_label,
+        "__FR_N_ENTRIES__": str(len(fr_probs)),
         "__FR_SRC__": hl_lam(fr_src),
         "__FR_ROWS__": fr_rows,
         "__LS_PERIODS__": f'{ls["setup"]["steps"] * ls["setup"]["dt_s"] / ls["setup"]["T_s"]:.2f}',
