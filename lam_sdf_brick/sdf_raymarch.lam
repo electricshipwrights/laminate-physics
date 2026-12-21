@@ -1,5 +1,5 @@
-// Pure Laminate GPU Sphere-Tracing / 3D Cut-Cell & Cutaway Visualizer helpers (.lam)
-// for packed multi-brick C1 quadratic B-spline CSG SDF crafts.
+// Pure Laminate GPU Sphere-Tracing, 3D DDA Cut-Cell Voxel, Cutaway SDF Slice,
+// Zebra Fairness, Two-Level Brick Diagnostics, Adjoint Sensitivity, & Free-Surface Wave Visualizer (.lam).
 package geom.sdf_raymarch
 
 import stdlib.core.*
@@ -10,6 +10,24 @@ def v3Norm(v) = {
   val l2 = v.normSq
   val inv = select(l2 > 1e-24, 1.0 / select(l2 > 1e-24, l2, 1.0).sqrt, 0.0)
   v * inv
+}
+
+def quadBasis1DPhiSafe(uCoord, nAxis) = {
+  if (nAxis <= 2048) { quadBasis1DPhi11(uCoord, nAxis) } else { quadBasis1DPhi(uCoord, nAxis) }
+}
+
+def smoothstep01(x) = {
+  val t = x.clamp01
+  t.sq * (3.0 - 2.0 * t)
+}
+
+// Distance-aware anti-aliased line coverage in [0, 1] with sub-pixel fade to prevent moire.
+def aaLine(dist, halfWidth, pxSize) = {
+  val fw = pxSize.max(1e-6)
+  val effHalf = halfWidth.max(0.55 * fw)
+  val fade = ((2.0 * halfWidth) / fw).clamp01
+  val cov = 1.0 - smoothstep01((dist.abs - effHalf) / fw + 0.5)
+  cov * fade
 }
 
 // Ray-AABB slab intersection: returns Complex(tNear, tFar); misses when tFar < tNear.
@@ -30,143 +48,702 @@ def rayBoxHit(ro, rd, bMin, bMax) = {
   Complex(tMin, tMax)
 }
 
-// Generates world-space unit camera ray `(ro, rd)` for pixel `(px, py)` in `(width, height)`.
-def cameraRay(pixIdx, width, height, eye, lookAt, upHint, tanHalfFov) = {
+// Ray-horizontal-slab intersection for z in [zLo, zHi]: returns Complex(tNear, tFar).
+def rayZSlabHit(ro, rd, zLo, zHi) = {
+  val hasZ = rd.z.abs > 1e-7
+  val invZ = 1.0 / select(hasZ, rd.z, 1.0)
+  val tz0 = (zLo - ro.z) * invZ
+  val tz1 = (zHi - ro.z) * invZ
+  val inPar = ro.z >= zLo && ro.z <= zHi
+  val tNear = select(hasZ, tz0.min(tz1).max(0.0), select(inPar, 0.0, 1e9))
+  val tFar = select(hasZ, tz0.max(tz1), select(inPar, 1e9, -1e9))
+  Complex(tNear, tFar)
+}
+
+// Clips ray interval [tNear, tFar] to the kept half-space `dot(ro + rd * t, planeN) >= planeOff`.
+// Returns Complex(tStart, tEnd); empty when tEnd < tStart.
+def clipRayHalfSpace(ro, rd, tNear, tFar, planeN, planeOff) = {
+  val denom = rd.dot(planeN)
+  val d0 = ro.dot(planeN) - planeOff
+  val safeDen = select(denom.abs > 1e-7, denom, 1.0)
+  val tPlane = -d0 / safeDen
+  val tStart = select(denom > 1e-7, tNear.max(tPlane), tNear)
+  val tEnd = select(denom < -1e-7, tFar.min(tPlane), tFar)
+  val validPar = denom.abs > 1e-7 || d0 >= -1e-5
+  Complex(select(validPar, tStart, 1e9), select(validPar, tEnd, -1e9))
+}
+
+// Precomputes orthonormal camera basis `(fwd, (right, camUp))` once per frame (safe for top-down views).
+def cameraBasis(eye, lookAt, upHint) = {
+  val fwd = v3Norm(lookAt - eye)
+  val c0 = fwd.cross(upHint)
+  val altUp = Vec3(0.0, 1.0, 0.0)
+  val rightRaw = v3Select(c0.normSq > 1e-10, c0, fwd.cross(altUp))
+  val right = v3Norm(rightRaw)
+  val camUp = right.cross(fwd)
+  (fwd, (right, camUp))
+}
+
+// Generates world-space unit camera ray `(eye, rd)` with subpixel jitter `(jx, jy)` in [0, 1].
+def cameraRayJitter(pixIdx, width, height, eye, fwd, right, camUp, tanHalfFov, jx, jy) = {
   val px = pixIdx % width
   val py = pixIdx / width
   val aspect = (width * 1.0) / (height * 1.0)
-  val ndcX = (2.0 * ((px * 1.0 + 0.5) / (width * 1.0)) - 1.0) * aspect * tanHalfFov
-  val ndcY = (1.0 - 2.0 * ((py * 1.0 + 0.5) / (height * 1.0))) * tanHalfFov
-  val fwd = v3Norm(lookAt - eye)
-  val right = v3Norm(fwd.cross(upHint))
-  val camUp = right.cross(fwd)
+  val ndcX = (2.0 * ((px * 1.0 + jx) / (width * 1.0)) - 1.0) * aspect * tanHalfFov
+  val ndcY = (1.0 - 2.0 * ((py * 1.0 + jy) / (height * 1.0))) * tanHalfFov
   val rd = v3Norm(fwd + right * ndcX + camUp * ndcY)
   (eye, rd)
+}
+
+// Backward-compatible unjittered camera ray helper.
+def cameraRay(pixIdx, width, height, eye, lookAt, upHint, tanHalfFov) = {
+  val (fwd, (right, camUp)) = cameraBasis(eye, lookAt, upHint)
+  cameraRayJitter(pixIdx, width, height, eye, fwd, right, camUp, tanHalfFov, 0.5, 0.5)
+}
+
+// Camera-relative 3-point studio light rig `(lKey, (lFill, lRim))`.
+def studioLights(fwd, right, upHint) = {
+  val up = v3Norm(upHint)
+  val lKey = v3Norm(right * (-0.64) - fwd * 0.48 + up * 0.58)
+  val lFill = v3Norm(right * 0.78 - fwd * 0.34 + up * 0.28)
+  val lRim = v3Norm(right * 0.42 + fwd * 0.68 + up * 0.56)
+  (lKey, (lFill, lRim))
+}
+
+// Maritime sun positioned just offset from the ocean mirror-reflection path (~27 deg elevation,
+// slightly ahead-left of camera). Gentle 2-6 deg Kelvin wave slopes swing straight into the
+// solar glitter halo on sunlit faces and into deep azure zenith on back-slopes!
+def oceanSunDir(fwd, right, upHint) = {
+  val up = v3Norm(upHint)
+  val fwdH = v3Norm(fwd - up * fwd.dot(up))
+  v3Norm(fwdH * 0.76 - right * 0.44 + up * 0.48)
+}
+
+// Orthonormal tangent pair `(u, v)` aligned to world axes on the cutaway plane with unit normal `n`.
+def sliceTangentBasis(n) = {
+  val ax = n.x.abs
+  val ay = n.y.abs
+  val az = n.z.abs
+  val ref = v3Select(ax >= ay && ax >= az, Vec3(0.0, 1.0, 0.0), Vec3(1.0, 0.0, 0.0))
+  val u = v3Norm(ref - n * ref.dot(n))
+  val v = v3Norm(n.cross(u))
+  (u, v)
+}
+
+// World-space pixel footprint at ray distance `t`.
+def pixelWorldSize(t, tanHalfFov, height) = {
+  (2.0 * t.max(1e-4) * tanHalfFov) / (height * 1.0)
 }
 
 // High-contrast diverging colormap for cut-cell solid fraction chi in [0, 1]
 // (vivid cyan for low chi -> crisp pale ivory at chi=0.5 -> bold vermilion-coral for high chi).
 def chiColormap(chi) = {
   val t = chi.clamp01
-  val c0 = Vec3(0.06, 0.64, 0.90) // low chi (~0.1): vivid cyan (mostly fluid)
-  val c1 = Vec3(0.95, 0.94, 0.86) // mid chi (~0.5): crisp neutral ivory (phi ~= 0)
-  val c2 = Vec3(0.90, 0.24, 0.12) // high chi (~0.9): bold vermilion (mostly solid)
+  val c0 = Vec3(0.06, 0.64, 0.90)
+  val c1 = Vec3(0.95, 0.94, 0.86)
+  val c2 = Vec3(0.90, 0.24, 0.12)
   val lo = c0.lerpTo(c1, (t * 2.0).clamp01)
   val hi = c1.lerpTo(c2, ((t - 0.5) * 2.0).clamp01)
   v3Select(t < 0.5, lo, hi)
 }
 
-// Studio sky gradient background.
+// Diverging shape-optimization adjoint colormap for normalized sensitivity `u = (dJ/dphi) / scale` in [-1, 1]:
+//   u > 0 (push hull OUTWARD to reduce J): ivory -> amber -> crimson-vermilion
+//   u < 0 (pull hull INWARD  to reduce J): ivory -> sky-cyan -> cobalt blue
+def adjointColormap(uRaw) = {
+  val u = uRaw.clamp(-1.0, 1.0)
+  val a = u.abs
+  val mid = Vec3(0.84, 0.86, 0.89)
+  val posMid = Vec3(0.96, 0.64, 0.16)
+  val posHi = Vec3(0.88, 0.12, 0.08)
+  val negMid = Vec3(0.14, 0.68, 0.88)
+  val negHi = Vec3(0.06, 0.26, 0.78)
+  val posCol = v3Select(a < 0.5, mid.lerpTo(posMid, a * 2.0), posMid.lerpTo(posHi, (a - 0.5) * 2.0))
+  val negCol = v3Select(a < 0.5, mid.lerpTo(negMid, a * 2.0), negMid.lerpTo(negHi, (a - 0.5) * 2.0))
+  v3Select(u >= 0.0, posCol, negCol)
+}
+
+// Studio sky backdrop gradient (linear space, clean slate-blue contrast for white gelcoat & contours).
 def skyColor(rd) = {
-  val t = (0.5 * rd.z + 0.35).clamp01
-  val horizon = Vec3(0.86, 0.91, 0.95)
-  val zenith = Vec3(0.56, 0.71, 0.86)
+  val t = (0.55 * rd.z + 0.36).clamp01
+  val horizon = Vec3(0.56, 0.67, 0.78)
+  val zenith = Vec3(0.20, 0.35, 0.56)
   horizon.lerpTo(zenith, t)
 }
 
-// Crisp SDF contour coloring on a transverse cutaway plane (`p.x == sliceX`),
-// showing phi=0 skin, +-epsSdf cut-cell band, iso-distance rings, and CFD dx grid lines.
-def shadeSdfSlice(p, phi, epsSdf, dx) = {
-  val inside = phi < 0.0
-  // Repeating iso-contour stripes every 0.5 * dx
-  val period = 0.5 * dx
-  val q = (phi.abs / period)
-  val qInt = floorNonNeg11(q.clamp(0.0, 2000.0))
-  val frac = q - qInt
-  val ringDist = frac.min(1.0 - frac)
-  val ringLine = (1.0 - (ringDist / 0.07).clamp01)
+// Physically-inspired sunlit maritime sky dome (deep Rayleigh azure zenith, crisp horizon,
+// bright Mie solar glitter halo + HDR sun disc, and subtle wispy clouds).
+def oceanSkyColor(rDir, lSun) = {
+  val r = v3Norm(rDir)
+  val rz = r.z.clamp01
+  val h1 = 1.0 - rz
+  val h2 = h1 * h1
+  val h4 = h2 * h2
+  val h8 = h4 * h4
 
-  // Base fill: deep marine blue inside solid, crisp warm-white / pale-teal outside
-  val inBase = Vec3(0.12, 0.34, 0.52).lerpTo(Vec3(0.20, 0.52, 0.72), (-phi / 0.18).clamp01)
-  val outBase = Vec3(0.86, 0.92, 0.95).lerpTo(Vec3(0.72, 0.82, 0.89), (phi / 0.35).clamp01)
-  val baseCol = v3Select(inside, inBase, outBase)
+  val zenith = Vec3(0.018, 0.095, 0.32)
+  val midSky = Vec3(0.08, 0.25, 0.56)
+  val horizon = Vec3(0.54, 0.68, 0.80)
+  val rayleigh = zenith.lerpTo(midSky, smoothstep01(h1 * 1.35)).lerpTo(horizon, h4 * 0.82 + h8 * 0.18)
 
-  // Smoothly highlight the active cut-cell band `0 < chi < 1` (peaks at phi=0, fades smoothly to 0 at +-epsSdf)
-  val chiSl = sdfSmoothstepChi(phi, epsSdf)
-  val bandW = (4.0 * chiSl * (1.0 - chiSl)).clamp01
-  val bandTint = Vec3(0.98, 0.78, 0.24)
-  val col1 = baseCol.lerpTo(bandTint, 0.48 * bandW)
+  // Subtle high-altitude wispy clouds
+  val invZ = 1.0 / (rz + 0.18)
+  val cu = r.x * invZ
+  val cv = r.y * invZ
+  val c1 = (cu * 1.7 + cv * 0.9).sin * (cu * 0.8 - cv * 1.5).cos
+  val c2 = (cu * 3.4 - cv * 2.1 + 1.2).sin * (cu * 2.2 + cv * 2.9).cos
+  val cMask = smoothstep01((0.55 * c1 + 0.35 * c2 - 0.10) / 0.52) * smoothstep01(rz / 0.15) * (1.0 - 0.40 * rz)
+  val withClouds = rayleigh.lerpTo(Vec3(0.95, 0.97, 1.0), cMask * 0.28)
 
-  // Subtle CFD dx grid lines on the slice
-  val gy = (p.y + 10.0) / dx
-  val gz = (p.z + 10.0) / dx
-  val fy = gy - floorNonNeg11(gy.clamp(0.0, 2000.0))
-  val fz = gz - floorNonNeg11(gz.clamp(0.0, 2000.0))
-  val gDist = fy.min(1.0 - fy).min(fz.min(1.0 - fz))
-  val gridLine = (1.0 - (gDist / 0.045).clamp01) * 0.28
-  val col2 = col1.lerpTo(Vec3(0.18, 0.24, 0.30), gridLine)
+  // Mie forward scatter + warm solar glitter halo + HDR sun disc
+  val cosS = r.dot(lSun).posPart
+  val cosS4 = cosS.sq.sq
+  val cosS16 = cosS4.sq.sq
+  val cosS64 = cosS16.sq.sq
+  val mie = Vec3(1.05, 0.88, 0.64) * (0.20 * cosS4 + 0.85 * cosS16)
+  val sunCore = Vec3(5.5, 4.7, 3.6) * cosS64 + Vec3(16.0, 14.0, 11.0) * smoothstep01((cosS - 0.9985) / 0.0012)
+  val skyAbove = withClouds + mie + sunCore
 
-  // Iso-contour lines (exterior phi > 0 only, avoiding interior CSG overlap squiggles)
-  // + bright white phi=0 surface contour + amber exterior +epsSdf cut-cell boundary.
-  val extRing = select(inside, 0.0, ringLine * 0.26)
-  val col3 = col2.lerpTo(Vec3(0.10, 0.18, 0.26), extRing)
-  val onPlusEps = (phi - epsSdf).abs < 0.0045
-  val col4 = v3Select(onPlusEps, Vec3(0.92, 0.52, 0.06), col3)
-  val onZero = phi.abs < 0.005
-  val col5 = v3Select(onZero, Vec3(1.0, 1.0, 1.0), col4)
-
-  // Calm waterline z = 0 marker on the slice
-  val onWl = p.z.abs < 0.004
-  v3Select(onWl, Vec3(0.10, 0.65, 0.90), col5)
+  val darkSea = Vec3(0.008, 0.04, 0.10)
+  v3Select(r.z >= 0.0, skyAbove, horizon.lerpTo(darkSea, (-r.z * 3.8).clamp01))
 }
 
-// Studio 3-point PBR-lite shading for the smooth C1 hull + bridgedeck (clean gelcoat without aliased grid lines).
-def shadeHullSurface(p, nWorld, rd, ao, shadow) = {
+// Trowbridge-Reitz GGX microfacet specular term (for crisp water sun glints & wet gelcoat).
+def ggxSpecular(n, v, l, rough) = {
+  val h = v3Norm(l + v)
+  val ndh = n.dot(h).posPart
+  val ndl = n.dot(l).posPart
+  val ndv = n.dot(v).posPart.max(1e-4)
+  val a = rough * rough
+  val a2 = a * a
+  val denom = ndh * ndh * (a2 - 1.0) + 1.0
+  val d = a2 / (Pi * denom * denom).max(1e-12)
+  val k = 0.5 * a
+  val gv = ndv / (ndv * (1.0 - k) + k)
+  val gl = ndl / (ndl * (1.0 - k) + k)
+  val spec = (d * gv * gl) / (4.0 * ndv * ndl.max(1e-4)).max(1e-6)
+  spec * ndl
+}
+
+// 6-octave golden-angle domain-warped anti-aliased capillary micro-ripple gradient (zero corduroy banding).
+def waterMicroGrad(wp, sceneScale, pxWorld) = {
+  val sc = sceneScale.max(0.5)
+  val l0 = 0.160 * sc
+  val l1 = 0.101 * sc
+  val l2 = 0.064 * sc
+  val l3 = 0.040 * sc
+  val l4 = 0.025 * sc
+  val l5 = 0.016 * sc
+
+  val aa0 = 1.0 / (1.0 + (4.5 * pxWorld / l0).sq)
+  val aa1 = 1.0 / (1.0 + (4.5 * pxWorld / l1).sq)
+  val aa2 = 1.0 / (1.0 + (4.5 * pxWorld / l2).sq)
+  val aa3 = 1.0 / (1.0 + (4.5 * pxWorld / l3).sq)
+  val aa4 = 1.0 / (1.0 + (4.5 * pxWorld / l4).sq)
+  val aa5 = 1.0 / (1.0 + (4.5 * pxWorld / l5).sq)
+
+  // Slight organic domain warp breaks up plane-wave regularity completely
+  val wx = wp.x + 0.03 * sc * (wp.y * (TwoPi / (0.35 * sc))).sin
+  val wy = wp.y + 0.03 * sc * (wp.x * (TwoPi / (0.31 * sc))).cos
+
+  val p0 = (TwoPi / l0) * ( 0.92 * wx + 0.39 * wy)
+  val p1 = (TwoPi / l1) * (-0.54 * wx + 0.84 * wy + 0.7)
+  val p2 = (TwoPi / l2) * (-0.29 * wx - 0.96 * wy + 1.9)
+  val p3 = (TwoPi / l3) * ( 0.79 * wx - 0.61 * wy + 3.1)
+  val p4 = (TwoPi / l4) * ( 0.17 * wx + 0.98 * wy + 4.3)
+  val p5 = (TwoPi / l5) * (-0.98 * wx - 0.19 * wy + 5.7)
+
+  val a0 = 0.0085 * aa0 * p0.cos
+  val a1 = 0.0075 * aa1 * p1.cos
+  val a2 = 0.0065 * aa2 * p2.cos
+  val a3 = 0.0055 * aa3 * p3.cos
+  val a4 = 0.0045 * aa4 * p4.cos
+  val a5 = 0.0035 * aa5 * p5.cos
+
+  val gx = 0.92 * a0 - 0.54 * a1 - 0.29 * a2 + 0.79 * a3 + 0.17 * a4 - 0.98 * a5
+  val gy = 0.39 * a0 + 0.84 * a1 - 0.96 * a2 - 0.61 * a3 + 0.98 * a4 - 0.19 * a5
+  Complex(gx, gy)
+}
+
+// Organic lacy foam noise in [0, 1] for bow wave spray, waterline aeration, and Kelvin crest wisps.
+def waterFoamNoise(wp, sceneScale) = {
+  val s = 1.0 / (0.045 * sceneScale.max(0.5))
+  val x = wp.x * s
+  val y = wp.y * s
+  val n1 = (x * 1.1 + y * 0.7).sin * (x * 0.6 - y * 1.3).cos
+  val n2 = (x * 2.4 - y * 1.9 + 0.8).sin * (x * 1.8 + y * 2.3).cos
+  val n3 = (x * 4.7 + y * 3.8 + 2.1).sin * (x * 3.5 - y * 4.9).cos
+  val v = 0.50 + 0.30 * n1 + 0.22 * n2 + 0.14 * n3
+  smoothstep01((v - 0.32) / 0.52)
+}
+
+// Procedural yacht-studio softbox environment dome sampled along reflection direction `r`.
+// Includes a crisp darker studio horizon band + overhead feathered softbox strip so glossy white
+// gelcoat decks, chines, and sheer curvature read with unmistakable 3D form.
+def studioEnvColor(rDir) = {
+  val r = v3Norm(rDir)
+  val rz = r.z
+  // Lower bounce (deep slate-teal water reflection)
+  val lower = Vec3(0.10, 0.20, 0.28).lerpTo(Vec3(0.22, 0.32, 0.42), (rz + 1.0).clamp01)
+  // Upper studio dome (cool slate-blue)
+  val upper = Vec3(0.46, 0.58, 0.72).lerpTo(Vec3(0.24, 0.38, 0.58), rz.clamp01)
+  val base = v3Select(rz >= 0.0, upper, lower)
+
+  // Crisp studio horizon band right around rz == 0 (defines topside curvature & chines)
+  val horBand = 1.0 - smoothstep01((rz.abs - 0.02) / 0.11)
+  val withHor = base.lerpTo(Vec3(0.16, 0.22, 0.30), horBand * 0.58)
+
+  // Overhead feathered softbox light panel (rz > 0.48)
+  val softZ = smoothstep01((rz - 0.46) / 0.22)
+  val softSide = smoothstep01((0.88 - r.y.abs) / 0.35)
+  val topBox = softZ * (0.55 + 0.45 * softSide)
+  val withTop = withHor.lerpTo(Vec3(1.18, 1.16, 1.12), topBox * 0.72)
+
+  // Subtle side accent strip for sheer/bow highlights
+  val sideStrip = (1.0 - smoothstep01(((rz - 0.24).abs) / 0.08)) * smoothstep01((r.y - 0.25) / 0.45)
+  withTop + Vec3(0.32, 0.34, 0.38) * sideStrip
+}
+
+// Hull paint base albedo (scale-invariant, anti-aliased antifouling navy + gelcoat ivory + red bootstripe).
+def hullBasePaint(p, sceneScale, pxWorld) = {
+  val bootHalf = (0.004 * sceneScale).clamp(0.003, 0.025)
+  val wlSoft = (0.65 * bootHalf + pxWorld).max(1e-5)
+  val wlBlend = smoothstep01(p.z / wlSoft + 0.5)
+  val belowWl = Vec3(0.10, 0.26, 0.40)
+  val aboveWl = Vec3(0.84, 0.87, 0.90)
+  val bootCol = Vec3(0.72, 0.15, 0.11)
+  val bootCov = aaLine(p.z - 1.15 * bootHalf, bootHalf, pxWorld)
+  belowWl.lerpTo(aboveWl, wlBlend).lerpTo(bootCol, bootCov)
+}
+
+// Naval-architecture surface drafting lines (stations x, buttocks y, waterlines z).
+def applyHullLines(albedo, p, lineSpacing, pxWorld) = {
+  val spX = lineSpacing.max(0.05)
+  val spY = (0.25 * spX).max(0.02)
+  val spZ = (0.25 * spX).max(0.02)
+
+  val qx = (p.x / spX + 1000.0).clamp(0.0, 2000.0)
+  val fx = qx - floorNonNeg11(qx)
+  val dxL = fx.min(1.0 - fx) * spX
+  val covX = aaLine(dxL, (0.011 * spX).max(0.65 * pxWorld), pxWorld) * 0.48
+
+  val qy = (p.y / spY + 1000.0).clamp(0.0, 2000.0)
+  val fy = qy - floorNonNeg11(qy)
+  val dyL = fy.min(1.0 - fy) * spY
+  val covY = aaLine(dyL, (0.016 * spY).max(0.55 * pxWorld), pxWorld) * 0.24
+
+  val qz = (p.z / spZ + 1000.0).clamp(0.0, 2000.0)
+  val fz = qz - floorNonNeg11(qz)
+  val dzL = fz.min(1.0 - fz) * spZ
+  val covZ = aaLine(dzL, (0.016 * spZ).max(0.55 * pxWorld), pxWorld) * 0.26
+
+  val lineInk = Vec3(0.10, 0.16, 0.22)
+  val cov = covX.max(covY).max(covZ)
+  albedo.lerpTo(lineInk, cov)
+}
+
+// Scale-invariant, anti-aliased SDF contour coloring on an arbitrary cutaway plane.
+def shadeSdfSliceV2(p, phi, epsSdf, dx, sliceU, sliceV, pxWorld, isDiag, isFine, gradNorm) = {
+  val inside = phi < 0.0
+  val dxSafe = dx.max(1e-4)
+  val period = 0.5 * dxSafe
+  val q = (phi.abs / period).clamp(0.0, 2000.0)
+  val qInt = floorNonNeg11(q)
+  val frac = q - qInt
+  val ringDist = frac.min(1.0 - frac) * period
+  val ringCov = aaLine(ringDist, 0.032 * dxSafe, pxWorld)
+
+  val depthScale = (4.0 * dxSafe).max(epsSdf * 2.5)
+  val inBase = Vec3(0.10, 0.30, 0.48).lerpTo(Vec3(0.18, 0.48, 0.68), (-phi / depthScale).clamp01)
+  val outBase = Vec3(0.84, 0.90, 0.94).lerpTo(Vec3(0.68, 0.79, 0.87), (phi / (2.0 * depthScale)).clamp01)
+  val baseStd = v3Select(inside, inBase, outBase)
+
+  val fineTint = v3Select(isFine, Vec3(0.16, 0.68, 0.54), Vec3(0.36, 0.34, 0.68))
+  val eikErr = ((gradNorm - 1.0).abs / 0.20).clamp01
+  val diagCol = fineTint.lerpTo(Vec3(0.96, 0.22, 0.28), eikErr * 0.75)
+  val baseCol = v3Select(isDiag, baseStd.lerpTo(diagCol, 0.55), baseStd)
+
+  val chiSl = sdfSmoothstepChi(phi, epsSdf)
+  val bandW = (4.0 * chiSl * (1.0 - chiSl)).clamp01
+  val bandTint = Vec3(0.96, 0.72, 0.16)
+  val col1 = baseCol.lerpTo(bandTint, 0.45 * bandW)
+
+  val gu = (p.dot(sliceU) / dxSafe + 1000.0).clamp(0.0, 2000.0)
+  val gv = (p.dot(sliceV) / dxSafe + 1000.0).clamp(0.0, 2000.0)
+  val fu = gu - floorNonNeg11(gu)
+  val fv = gv - floorNonNeg11(gv)
+  val gDist = fu.min(1.0 - fu).min(fv.min(1.0 - fv)) * dxSafe
+  val gridCov = aaLine(gDist, 0.028 * dxSafe, pxWorld) * 0.38
+  val col2 = col1.lerpTo(Vec3(0.14, 0.20, 0.27), gridCov)
+
+  val extRing = select(inside, 0.0, ringCov * 0.40)
+  val col3 = col2.lerpTo(Vec3(0.06, 0.14, 0.22), extRing)
+  val minusEpsCov = aaLine(phi + epsSdf, (0.055 * dxSafe).max(0.55 * pxWorld), pxWorld)
+  val col3b = col3.lerpTo(Vec3(0.12, 0.72, 0.78), minusEpsCov * 0.75)
+  val plusEpsCov = aaLine(phi - epsSdf, (0.075 * dxSafe).max(0.70 * pxWorld), pxWorld)
+  val col4 = col3b.lerpTo(Vec3(0.92, 0.48, 0.04), plusEpsCov * 0.92)
+  val zeroCov = aaLine(phi, (0.095 * dxSafe).max(0.85 * pxWorld), pxWorld)
+  val col5 = col4.lerpTo(Vec3(1.0, 1.0, 1.0), zeroCov)
+
+  val wlCov = aaLine(p.z, (0.075 * dxSafe).max(0.70 * pxWorld), pxWorld)
+  col5.lerpTo(Vec3(0.08, 0.62, 0.90), wlCov * 0.90)
+}
+
+// Studio softbox IBL + PBR-lite shading (modes 0,1,2), Zebra fairness (mode 3),
+// Two-level block & eikonal diagnostics (mode 4), and Adjoint dJ/dphi heat-map (mode 5).
+def shadeHullSurfaceV2(
+  p, nWorld, rd, lKey, lFill, lRim, ao, shadow,
+  sceneScale, pxWorld, mode, showLines, lineSpacing,
+  isFine, gradNorm, blockDist, adjVal, adjScale,
+) = {
   val n = v3Norm(nWorld)
-  val lKey = v3Norm(Vec3(-0.55, 0.62, 0.78))
-  val lFill = v3Norm(Vec3(0.65, -0.55, 0.35))
   val hVec = v3Norm(lKey - rd)
+  val refl = v3Norm(rd - n * (2.0 * rd.dot(n)))
 
   val ndlKey = n.dot(lKey).posPart
   val ndlFill = n.dot(lFill).posPart
+  val ndlRim = n.dot(lRim).posPart
+  val ndv = n.dot(-rd).posPart
   val spec = n.dot(hVec).posPart
-  val specPow = spec.sq.sq.sq.sq.sq // ~spec^32 crisp gelcoat highlight
-  val fres = (1.0 - n.dot(-rd).posPart).clamp01
-  val fres3 = fres * fres.sq
+  val specBroad = spec.sq.sq.sq.sq          // spec^16 satin sheen
+  val specCoat = specBroad.sq.sq            // spec^64 crisp gelcoat clearcoat
+  val omv = (1.0 - ndv).clamp01
+  val omv5 = omv * omv.sq.sq
+  val fres = 0.04 + 0.96 * omv5             // Schlick Fresnel F0 = 0.04
 
-  // Hull paint: crisp antifouling navy below z=0, warm gelcoat ivory-white above z=0, thin red bootstripe!
-  val belowWl = Vec3(0.15, 0.34, 0.48)
-  val aboveWl = Vec3(0.90, 0.92, 0.94)
-  val bootCol = Vec3(0.76, 0.22, 0.16)
-  val wlBlend = ((p.z + 0.006) / 0.012).clamp01
-  val basePaint = belowWl.lerpTo(aboveWl, wlBlend)
-  val onBoot = (p.z - 0.010).abs < 0.009
-  val albedo = v3Select(onBoot, bootCol, basePaint)
+  // Mode 0/1/2: hull paint
+  val paintAlbedo = hullBasePaint(p, sceneScale, pxWorld)
 
-  val skyAmb = Vec3(0.58, 0.70, 0.80) * (0.5 + 0.5 * n.z)
-  val waterBounce = Vec3(0.28, 0.48, 0.58) * (0.5 - 0.5 * n.z)
+  // Mode 3: Angled zebra-stripe reflection fairness (shows curvature on both topsides AND decks!)
+  val zProj = refl.z * 0.80 + refl.y * 0.48 + refl.x * 0.36
+  val zWave = (zProj * 18.0 * Pi).sin
+  val zStripe = smoothstep01(zWave * 3.4 + 0.5)
+  val zDark = Vec3(0.06, 0.08, 0.11)
+  val zLight = Vec3(0.92, 0.94, 0.96)
+  val zebraCol = zDark.lerpTo(zLight, zStripe) * (0.56 + 0.30 * ao + 0.18 * ndlKey * shadow)
+    + studioEnvColor(refl) * (0.22 * fres * ao)
+
+  // Mode 4: Two-level fine (emerald) vs coarse (indigo) + sparse 8^3 block grid + eikonal heat
+  val levelCol = v3Select(isFine, Vec3(0.12, 0.64, 0.50), Vec3(0.32, 0.34, 0.72))
+  val eikErr = (gradNorm - 1.0).abs
+  val errLo = (eikErr / 0.08).clamp01
+  val errHi = ((eikErr - 0.08) / 0.14).clamp01
+  val errCol = levelCol.lerpTo(Vec3(0.98, 0.84, 0.12), errLo * 0.85).lerpTo(Vec3(0.95, 0.14, 0.12), errHi)
+  val blkEdge = select(isFine && blockDist >= 0.0, aaLine(blockDist, 0.65 * pxWorld, pxWorld) * 0.55, 0.0)
+  val diagAlbedo = errCol.lerpTo(Vec3(0.05, 0.07, 0.10), blkEdge)
+
+  // Mode 5: Reverse-mode @grad adjoint sensitivity dJ/dphi heat-map + iso-sensitivity contours
+  val adjNorm = (adjVal / adjScale.max(1e-12)).clamp(-1.0, 1.0)
+  val adjBase = adjointColormap(adjNorm)
+  val aq = (adjNorm.abs * 4.0).clamp(0.0, 4.0)
+  val af = aq - floorNonNeg11(aq)
+  val aContour = (1.0 - smoothstep01((af.min(1.0 - af) - 0.025) / 0.035)) * smoothstep01((adjNorm.abs - 0.08) / 0.06)
+  val adjWl = aaLine(p.z, (0.0025 * sceneScale).max(0.6 * pxWorld), pxWorld)
+  val adjAlbedo = adjBase.lerpTo(Vec3(0.08, 0.10, 0.14), aContour * 0.38).lerpTo(Vec3(1.0, 1.0, 1.0), adjWl * 0.55)
+
+  val rawAlbedo = v3Select(mode == 5, adjAlbedo, v3Select(mode == 4, diagAlbedo, paintAlbedo))
+  val albedo = v3Select(showLines, applyHullLines(rawAlbedo, p, lineSpacing, pxWorld), rawAlbedo)
+
+  // Procedural studio softbox IBL + 3-point direct lighting
+  val envRefl = studioEnvColor(refl)
+  val skyAmb = Vec3(0.42, 0.54, 0.68) * (0.5 + 0.5 * n.z)
+  val waterBounce = Vec3(0.16, 0.30, 0.40) * (0.5 - 0.5 * n.z)
+  val keyTerm = 0.78 * ndlKey * shadow
+  val fillTerm = 0.22 * ndlFill * ao
   val lit = Vec3(
-    albedo.x * (0.34 * (skyAmb.x + waterBounce.x) * ao + 0.74 * ndlKey * shadow + 0.24 * ndlFill * ao),
-    albedo.y * (0.34 * (skyAmb.y + waterBounce.y) * ao + 0.74 * ndlKey * shadow + 0.24 * ndlFill * ao),
-    albedo.z * (0.34 * (skyAmb.z + waterBounce.z) * ao + 0.74 * ndlKey * shadow + 0.24 * ndlFill * ao),
+    albedo.x * (0.32 * (skyAmb.x + waterBounce.x) * ao + keyTerm + fillTerm),
+    albedo.y * (0.32 * (skyAmb.y + waterBounce.y) * ao + keyTerm + fillTerm),
+    albedo.z * (0.32 * (skyAmb.z + waterBounce.z) * ao + keyTerm + fillTerm),
   )
-  val specCol = Vec3(1.0, 0.98, 0.95) * (0.28 * specPow * shadow + 0.10 * fres3 * ao)
-  (lit + specCol).clampEach(0.0, 1.0)
+  val iblSpec = envRefl * (0.28 * fres * ao)
+  val directSpec = Vec3(1.0, 0.98, 0.95) * ((0.30 * specCoat + 0.07 * specBroad) * shadow + 0.18 * ndlRim * fres * ao)
+  val studioCol = lit + iblSpec + directSpec
+
+  v3Select(mode == 3, zebraCol, studioCol)
 }
 
-// Shades a 3D CFD cut-cell voxel face hit with wireframe edges & chi color.
-def shadeVoxelCube(hitPt, cellOrigin, dx, faceNormal, chi) = {
-  val lKey = v3Norm(Vec3(-0.55, 0.62, 0.78))
+// Fast maritime-lit hull color for wavy planar water reflections (single coarse normal, no nested shadows).
+def shadeHullReflected(p, nWorld, rdRefl, lSun, sceneScale) = {
+  val n = v3Norm(nWorld)
+  val ndl = n.dot(lSun).posPart
+  val albedo = hullBasePaint(p, sceneScale, 0.004 * sceneScale)
+  val skyAmb = Vec3(0.30, 0.44, 0.62) * (0.5 + 0.5 * n.z) + Vec3(0.08, 0.18, 0.26) * (0.5 - 0.5 * n.z)
+  val sunTint = Vec3(1.12, 1.05, 0.94) * (0.85 * ndl)
+  Vec3(
+    albedo.x * (0.42 * skyAmb.x + sunTint.x),
+    albedo.y * (0.42 * skyAmb.y + sunTint.y),
+    albedo.z * (0.42 * skyAmb.z + sunTint.z),
+  )
+}
+
+// Shades a 3D CFD cut-cell voxel face hit with anti-aliased wireframe edges & chi colormap.
+def shadeVoxelCubeV2(hitPt, cellOrigin, dx, faceNormal, lKey, lFill, chi, pxWorld) = {
   val ndl = faceNormal.dot(lKey).posPart
+  val ndf = faceNormal.dot(lFill).posPart
   val u = ((hitPt.x - cellOrigin.x) / dx).clamp01
   val v = ((hitPt.y - cellOrigin.y) / dx).clamp01
   val w = ((hitPt.z - cellOrigin.z) / dx).clamp01
   val du = u.min(1.0 - u)
   val dv = v.min(1.0 - v)
   val dw = w.min(1.0 - w)
-  // On a cube face, one of (du, dv, dw) is ~0; wireframe edge is where the SECOND smallest is < 0.08
   val dMin1 = du.min(dv).min(dw)
   val dMax1 = du.max(dv).max(dw)
-  val dMid = (du + dv + dw) - dMin1 - dMax1
-  val edge = (1.0 - (dMid / 0.075).clamp01)
-  val baseCol = chiColormap(chi) * (0.42 + 0.58 * ndl)
-  baseCol.lerpTo(Vec3(0.08, 0.11, 0.15), edge * 0.68).clampEach(0.0, 1.0)
+  val dMidWorld = ((du + dv + dw) - dMin1 - dMax1) * dx
+  val edgeCov = aaLine(dMidWorld, (0.045 * dx).max(0.55 * pxWorld), pxWorld)
+  val baseCol = chiColormap(chi) * (0.36 + 0.60 * ndl + 0.18 * ndf)
+  baseCol.lerpTo(Vec3(0.06, 0.09, 0.13), edgeCov * 0.72)
 }
 
-// ACES-lite gamma encoding (linear -> sRGB 2.2 approximation via sqrt + slight toe).
+// Physically-based realistic ocean water (calm OR live Kelvin wake heightfield eta(x, y)):
+//   - Deep ocean volume absorption (Beer-Lambert) + subsurface turquoise crest scattering
+//   - Multi-octave anti-aliased capillary micro-ripples blended onto macro Kelvin normals
+//   - High-contrast maritime Rayleigh/Mie sky reflection + wavy planar hull reflection
+//   - Dual-lobe GGX solar sparkle glints across wave crests
+//   - Organic lacy foam at bow wave run-up, waterline contact, and steep Kelvin crests
+//   - True exponential atmospheric horizon haze (preserving crisp contrast right at the hull & wake!)
+def shadeWaterSurface(
+  col, ro, rd, wp, nWaveMacro, lSun, tWater, tObj, hasHit,
+  phiHullAtW, reflCol, hasRefl, reflFade, sceneScale, pxWorld, hasWaves, waveMaxAmp, showGrid,
+) = {
+  // Combine macro Kelvin wave normal with subtle anti-aliased capillary micro-ripples
+  // Slightly amplify macro Kelvin normal contrast (optical steepness) so even gentle 2-5 deg waves pop naturally
+  val mGrad = waterMicroGrad(wp, sceneScale, pxWorld)
+  val microAmt = select(hasWaves, 0.70, 0.65)
+  val macroBoost = select(hasWaves, 1.85, 1.0)
+  val n = v3Norm(Vec3(
+    macroBoost * nWaveMacro.x - microAmt * mGrad.re,
+    macroBoost * nWaveMacro.y - microAmt * mGrad.im,
+    nWaveMacro.z,
+  ))
+
+  val viewDir = -rd
+  val ndv = n.dot(viewDir).posPart.clamp01
+  val omv = (1.0 - ndv).clamp01
+  // Water IOR n = 1.333 -> Schlick F0 = 0.020
+  val fres = (0.020 + 0.980 * (omv * omv.sq.sq)).clamp01
+
+  // Deep ocean volume + Beer-Lambert underwater hull absorption
+  val subDist = select(hasHit, (tObj - tWater).posPart / sceneScale.max(0.5), 6.0)
+  val trR = (-2.20 * subDist).exp
+  val trG = (-0.72 * subDist).exp
+  val trB = (-0.42 * subDist).exp
+
+  val elevNorm = select(hasWaves, (wp.z / waveMaxAmp.max(1e-4)).clamp(-1.0, 1.0), 0.0)
+  val deepOcean = Vec3(0.004, 0.026, 0.068)
+  val sunlitOcean = Vec3(0.010, 0.088, 0.155)
+  val ndlMacro = n.dot(lSun).posPart
+  val oceanBody = deepOcean.lerpTo(sunlitOcean, (0.20 + 0.80 * ndlMacro).clamp01)
+
+  // Subsurface emerald-turquoise scattering through sunlit thin wave crests
+  val fwdScatter = (rd.dot(lSun) * 0.5 + 0.5).clamp01
+  val sssPow = fwdScatter.sq * (0.40 + 0.60 * omv)
+  val crestSss = select(hasWaves, smoothstep01((elevNorm + 0.05) / 0.70) * sssPow, 0.0)
+  val volumeCol = oceanBody + Vec3(0.02, 0.28, 0.28) * (crestSss * 0.85)
+
+  val refractedCol = Vec3(
+    volumeCol.x + (col.x - volumeCol.x) * trR,
+    volumeCol.y + (col.y - volumeCol.y) * trG,
+    volumeCol.z + (col.z - volumeCol.z) * trB,
+  )
+
+  // High-contrast sunlit maritime sky reflection + wavy planar hull reflection
+  val reflDir = v3Norm(rd - n * (2.0 * rd.dot(n)))
+  val skyRefl = oceanSkyColor(reflDir, lSun)
+  val envWithHull = v3Select(hasRefl, skyRefl.lerpTo(reflCol, reflFade * 0.88), skyRefl)
+
+  // Physically energy-conserving Fresnel blend between refracted ocean volume and reflected sky/hull
+  val waterBase = refractedCol.lerpTo(envWithHull, fres)
+
+  // Dual-lobe GGX sun specular sparkle (crisp crest glints + silky solar path sheen)
+  val sunCol = Vec3(2.20, 1.95, 1.55)
+  val specSharp = ggxSpecular(n, viewDir, lSun, 0.042) * 0.55
+  val specBroad = ggxSpecular(n, viewDir, lSun, 0.140) * 0.22
+  val waterLit = waterBase + sunCol * ((specSharp + specBroad) * (0.30 + 0.70 * fres))
+
+  // Waterline contact darkening + organic lacy bow-wave / waterline / Kelvin-crest whitewater foam
+  val contactZone = (0.040 * sceneScale).max(0.035)
+  val contactAo = 1.0 - 0.28 * (1.0 - smoothstep01(phiHullAtW.posPart / contactZone))
+  val fNoise = waterFoamNoise(wp, sceneScale)
+  val wlBand = (0.018 * sceneScale).max(1.5 * pxWorld)
+  val wlProx = 1.0 - smoothstep01(phiHullAtW.abs / wlBand)
+  val bowBoost = select(hasWaves, 0.55 + 0.75 * smoothstep01((elevNorm + 0.12) / 0.55), 0.45)
+  val wlFoam = (wlProx * (0.35 + 0.65 * fNoise) * bowBoost).clamp01
+
+  // Aerated crest wisps on steepest Kelvin wave peaks
+  val macroSlope = (1.0 - nWaveMacro.z.clamp01).posPart.sqrt
+  val crestFoam = select(
+    hasWaves,
+    smoothstep01((elevNorm - 0.34) / 0.42) * smoothstep01((macroSlope - 0.035) / 0.07) * fNoise * 0.55,
+    0.0,
+  )
+  val foamAmt = wlFoam.max(crestFoam).clamp(0.0, 0.90)
+  val foamLit = Vec3(0.88, 0.93, 0.96) * (0.45 + 0.65 * n.dot(lSun).posPart)
+  val withFoam = (waterLit * contactAo).lerpTo(foamLit, foamAmt)
+
+  // Optional calm reference grid (only when explicitly enabled via showLines on calm water)
+  val gridSp = (0.12 * sceneScale).clamp(0.10, 1.0)
+  val gx = (wp.x / gridSp + 1000.0).clamp(0.0, 2000.0)
+  val gy = (wp.y / gridSp + 1000.0).clamp(0.0, 2000.0)
+  val fx = gx - floorNonNeg11(gx)
+  val fy = gy - floorNonNeg11(gy)
+  val gd = fx.min(1.0 - fx).min(fy.min(1.0 - fy)) * gridSp
+  val gl = select(showGrid && !hasWaves, aaLine(gd, 0.010 * gridSp, pxWorld) * 0.14, 0.0)
+  val wCol = withFoam.lerpTo(Vec3(0.42, 0.68, 0.82), gl)
+
+  // Distant atmospheric perspective (stays crisp across hull & full Kelvin wake, merges cleanly at horizon)
+  val fogScale = (36.0 * sceneScale).max(65.0)
+  val fog = 1.0 - (-tWater / fogScale).exp
+  val horCol = oceanSkyColor(Vec3(rd.x, rd.y, 0.004), lSun)
+  wCol.lerpTo(horCol, fog * 0.90)
+}
+
+// Studio cyclorama floor plane with instant SDF contact drop shadow (when water is off).
+def shadeStudioFloor(col, fp, rd, tFloor, phiHullAtF, sceneScale, pxWorld) = {
+  val floorBase = Vec3(0.52, 0.61, 0.70)
+  // Soft contact drop shadow directly beneath the hull using exact SDF distance
+  val shSoft = (0.20 * sceneScale).max(0.15)
+  val shFloor = 0.44 + 0.56 * smoothstep01((phiHullAtF - 0.01 * sceneScale) / shSoft)
+  val shadowed = floorBase * shFloor
+
+  // Very subtle scale grid on the studio floor
+  val gridSp = (0.15 * sceneScale).clamp(0.15, 1.0)
+  val gx = (fp.x / gridSp + 1000.0).clamp(0.0, 2000.0)
+  val gy = (fp.y / gridSp + 1000.0).clamp(0.0, 2000.0)
+  val fx = gx - floorNonNeg11(gx)
+  val fy = gy - floorNonNeg11(gy)
+  val gd = fx.min(1.0 - fx).min(fy.min(1.0 - fy)) * gridSp
+  val gl = aaLine(gd, 0.010 * gridSp, pxWorld) * 0.10
+  val fCol = shadowed.lerpTo(Vec3(0.32, 0.40, 0.48), gl)
+
+  val fadeDist = (5.0 * sceneScale).max(10.0)
+  val fade = (1.0 - (tFloor / fadeDist).clamp01).sq
+  col.lerpTo(fCol, fade)
+}
+
+// Bilinear 2D wave heightfield preparation with smooth outer-margin taper to calm z=0.
+// Returns (inDom, ((i00, (i10, (i01, i11))), (fx, (fy, edgeW)))).
+def waveGridPrep(x, y, originX, originY, dx, dy, nx, ny, symY) = {
+  val yEff = select(symY, (y - originY).abs + originY, y)
+  val maxX = (nx - 1) * 1.0
+  val maxY = (ny - 1) * 1.0
+  val ux = (x - originX) / dx.max(1e-6)
+  val uy = (yEff - originY) / dy.max(1e-6)
+  val inDom = nx >= 2 && ny >= 2 && ux >= 0.0 && ux <= maxX && uy >= 0.0 && uy <= maxY
+  val uxC = ux.clamp(0.0, maxX)
+  val uyC = uy.clamp(0.0, maxY)
+  val ixRaw = floorNonNeg16(uxC)
+  val iyRaw = floorNonNeg16(uyC)
+  val maxIx = select(nx >= 2, nx - 2, 0)
+  val maxIy = select(ny >= 2, ny - 2, 0)
+  val ix0 = select(ixRaw > maxIx, maxIx, select(ixRaw < 0, 0, ixRaw))
+  val iy0 = select(iyRaw > maxIy, maxIy, select(iyRaw < 0, 0, iyRaw))
+  val fx = (uxC - ix0).clamp01
+  val fy = (uyC - iy0).clamp01
+  val i00 = ix0 * ny + iy0
+  val i10 = (ix0 + 1) * ny + iy0
+  val i01 = i00 + 1
+  val i11 = i10 + 1
+
+  // Smooth cosine/smoothstep taper over the outer 10% of the domain so waves blend cleanly into calm z=0
+  val txLo = smoothstep01(uxC / (0.10 * maxX).max(1.0))
+  val txHi = smoothstep01((maxX - uxC) / (0.10 * maxX).max(1.0))
+  val tyLo = select(symY, 1.0, smoothstep01(uyC / (0.10 * maxY).max(1.0)))
+  val tyHi = smoothstep01((maxY - uyC) / (0.10 * maxY).max(1.0))
+  val edgeW = select(inDom, txLo * txHi * tyLo * tyHi, 0.0)
+  (inDom, ((i00, (i10, (i01, i11))), (fx, (fy, edgeW))))
+}
+
+def waveBilinearEval(v00, v10, v01, v11, fx, fy, edgeW, ampScale) = {
+  val a = v00 + (v10 - v00) * fx
+  val b = v01 + (v11 - v01) * fx
+  (a + (b - a) * fy) * edgeW * ampScale
+}
+
+// Narkowicz ACES Filmic tone mapping curve (linear HDR -> [0, 1]).
+def acesToneMap(c) = {
+  val e = 1.12
+  val x = c.x.posPart * e
+  val y = c.y.posPart * e
+  val z = c.z.posPart * e
+  val rx = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)
+  val ry = (y * (2.51 * y + 0.03)) / (y * (2.43 * y + 0.59) + 0.14)
+  val rz = (z * (2.51 * z + 0.03)) / (z * (2.43 * z + 0.59) + 0.14)
+  Vec3(rx, ry, rz).clampEach(0.0, 1.0)
+}
+
+// Exact IEC 61966-2-1 linear -> sRGB transfer for a single channel in [0, 1].
+def linearToSrgb1(x) = {
+  val xc = x.clamp01
+  val hi = 1.055 * (xc.max(0.0031308).lnPos * (1.0 / 2.4)).exp - 0.055
+  select(xc <= 0.0031308, 12.92 * xc, hi).clamp01
+}
+
+// ACES Filmic tone mapping + exact sRGB display encoding.
 def linearToDisplay(c) = {
-  val x = c.clampEach(0.0, 1.0)
-  // Fast accurate sRGB curve: x^(1/2.2) ~ 1.055 * x^0.4545 - 0.055, approximated cleanly via sqrt(x) blend
-  val s = Vec3(x.x.sqrt, x.y.sqrt, x.z.sqrt)
-  x.lerpTo(s, 0.88).clampEach(0.0, 1.0)
+  val tm = acesToneMap(c)
+  Vec3(linearToSrgb1(tm.x), linearToSrgb1(tm.y), linearToSrgb1(tm.z))
+}
+
+// ============================================================================
+// Pure Per-Thread Raymarch / Shadow / 3D-DDA Step Helpers
+// ============================================================================
+
+// Inigo Quilez triangulated soft-shadow penumbra step (safe when ray moves away from surface).
+def iqShadowStep(ts, sh, prevD, dEff, sceneScale, shMinStep, shMaxStep) = {
+  val useTri = prevD < 1e9 && dEff > 0.0 && dEff <= prevD
+  val y = select(useTri, (dEff * dEff) / (2.0 * prevD).max(1e-12), 0.0)
+  val dPerp = select(useTri, (dEff * dEff - y * y).posPart.sqrt, dEff.posPart)
+  val tEff = (ts - y).max(1e-5 * sceneScale)
+  val penumbra = select(dEff <= 0.0, 0.20, (7.5 * dPerp / tEff).clamp(0.20, 1.0))
+  val shNew = sh.min(penumbra)
+  val nextTs = ts + (dEff * 0.85).clamp(shMinStep, shMaxStep)
+  (nextTs, (shNew, dEff.max(1e-6 * sceneScale)))
+}
+
+// Computes Amanatides-Woo 3D DDA cell index `(ix, (iy, iz))` and next boundary `(tmx, (tmy, tmz))` at `tAt`.
+def ddaResetAt(ro, rd, tAt, boxMin, dx, invX, invY, invZ) = {
+  val p = ro + rd * (tAt + 1e-4 * dx)
+  val ix = floorNonNeg11(((p.x - boxMin.x) / dx).clamp(0.0, 2000.0))
+  val iy = floorNonNeg11(((p.y - boxMin.y) / dx).clamp(0.0, 2000.0))
+  val iz = floorNonNeg11(((p.z - boxMin.z) / dx).clamp(0.0, 2000.0))
+  val tmx = select(rd.x.abs > 1e-9, (boxMin.x + (ix + select(rd.x >= 0.0, 1, 0)) * dx - ro.x) * invX, 1e9)
+  val tmy = select(rd.y.abs > 1e-9, (boxMin.y + (iy + select(rd.y >= 0.0, 1, 0)) * dx - ro.y) * invY, 1e9)
+  val tmz = select(rd.z.abs > 1e-9, (boxMin.z + (iz + select(rd.z >= 0.0, 1, 0)) * dx - ro.z) * invZ, 1e9)
+  ((ix, (iy, iz)), (tmx, (tmy, tmz)))
+}
+
+// Advances Amanatides-Woo 3D DDA by one exact cell face.
+def ddaStepOne(ix, iy, iz, tmx, tmy, tmz, stepX, stepY, stepZ, tDeltaX, tDeltaY, tDeltaZ) = {
+  val tNext = tmx.min(tmy).min(tmz)
+  val stepIsX = tmx <= tmy && tmx <= tmz
+  val stepIsY = !stepIsX && tmy <= tmz
+  val nix = select(stepIsX, ix + stepX, ix)
+  val niy = select(stepIsY, iy + stepY, iy)
+  val niz = select(!stepIsX && !stepIsY, iz + stepZ, iz)
+  val ntmx = select(stepIsX, tmx + tDeltaX, tmx)
+  val ntmy = select(stepIsY, tmy + tDeltaY, tmy)
+  val ntmz = select(!stepIsX && !stepIsY, tmz + tDeltaZ, tmz)
+  val nfN = v3Select(
+    stepIsX,
+    Vec3(-stepX * 1.0, 0.0, 0.0),
+    v3Select(stepIsY, Vec3(0.0, -stepY * 1.0, 0.0), Vec3(0.0, 0.0, -stepZ * 1.0)),
+  )
+  ((nix, (niy, niz)), ((tNext, (ntmx, (ntmy, ntmz))), nfN))
+}
+
+// Fallback voxel face normal from hit point `vp` relative to voxel origin `cOrg`.
+def voxelBoxFaceNormal(vp, cOrg, dx) = {
+  val rel = vp - (cOrg + Vec3(0.5 * dx, 0.5 * dx, 0.5 * dx))
+  val ax = rel.x.abs
+  val ay = rel.y.abs
+  val az = rel.z.abs
+  v3Select(
+    ax >= ay && ax >= az,
+    Vec3(select(rel.x >= 0.0, 1.0, -1.0), 0.0, 0.0),
+    v3Select(
+      ay >= az,
+      Vec3(0.0, select(rel.y >= 0.0, 1.0, -1.0), 0.0),
+      Vec3(0.0, 0.0, select(rel.z >= 0.0, 1.0, -1.0)),
+    ),
+  )
 }
