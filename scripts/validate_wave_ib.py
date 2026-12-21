@@ -431,7 +431,7 @@ def compute_waterplane_stiffness(stations_m, levels_m, half_breadths_m, rho: flo
     st = np.asarray(stations_m, dtype=np.float64)
     lv = np.asarray(levels_m, dtype=np.float64)
     hb = np.asarray(half_breadths_m, dtype=np.float64)
-    trap = getattr(np, "trapezoid", np.trapz)
+    trap = getattr(np, "trapezoid", None) or np.trapz
     k = int(np.searchsorted(lv, 0.0))
     if k <= 0:
         y_wl = hb[:, 0]
