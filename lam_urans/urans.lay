@@ -1,4 +1,4 @@
-// Typed `.lay` half of `cfd.urans` (`u1`..`u5` D3Q19 + Spalart-Allmaras URANS).
+// Typed `.lay` half of `cfd.urans` (`u1`..`u6` D3Q19 + Spalart-Allmaras 1992 URANS).
 package cfd.urans
 
 import stdlib.core.*
@@ -9,7 +9,7 @@ import stdlib.turbulence.*
 
 type UransStateCell = (D3Q19[F32], F32)
 type UransGeomCell = (I32, F32)
-type UransFlowCell = (Vec3[F32], (F32, UransGeomCell))
+type UransFlowCell = (Vec3[F32], UransGeomCell)
 
 kernel def u1_d3q19_moments_eq(
   c19: D3Q19[F32],
@@ -32,11 +32,18 @@ kernel def u3_sa_transport_step[N](
   dims:      (I32, I32, I32),
   nu0:       F32,
 ): Buf[F32, N] = {
-  val nbr6View = pullNbr6(nuField.view, dims)
-  nuField.view.zip(nbr6View).zip(flowField.view).map { (nn, fl) =>
-    val (nuC, nbr6) = nn
-    val (u, (strain, (bc, dw))) = fl
-    saCellUpdate(nuC, nbr6, u, strain, bc, dw, nu0)
+  val zeroV3: Vec3[F32] = Vec3(0.0, 0.0, 0.0)
+  val nuNbr6View = pullNbr6(nuField.view, dims)
+  val uView = flowField.view.map { fl =>
+    val (u, (bc, _)) = fl
+    select(bc == 1, zeroV3, u)
+  }
+  val uNbr6View = pullNbr6(uView, dims)
+  nuField.view.zip(nuNbr6View).zip(flowField.view.zip(uNbr6View)).map { (nn, fu) =>
+    val (nuC, nuNbr6) = nn
+    val ((u, (bc, dw)), uNbr6) = fu
+    val vortMag = vortMagNbr6(uNbr6)
+    saCellUpdate(nuC, nuNbr6, u, vortMag, bc, dw, nu0)
   }.toBuf
 }
 
@@ -47,17 +54,23 @@ kernel def u4_d3q19_sa_urans_step[N](
   val (geomGrid, (dims, (nu0, (uInf, spongeRate)))) = staticCtx
   val c19View = stateGrid.view.map { s => s._1 }
   val nuView = stateGrid.view.map { s => s._2 }
+  val zeroV3: Vec3[F32] = Vec3(0.0, 0.0, 0.0)
+  val uPreBuf = stateGrid.view.zip(geomGrid.view).map { (st, gm) =>
+    select(gm._1 == 1, zeroV3, d3q19Moments(st._1)._2)
+  }.toBuf
   val fStreamed = streamC19Grid(c19View, dims)
   val nuNbr6 = pullNbr6(nuView, dims)
+  val uNbr6 = pullNbr6(uPreBuf.view, dims)
   val oneF: F32 = 1.0
   val eqInf = d3q19Eq(oneF, uInf)
 
-  fStreamed.zip(nuView).zip(nuNbr6).zip(geomGrid.view).map { (fnn, gm) =>
+  fStreamed.zip(nuView).zip(nuNbr6).zip(uNbr6.zip(geomGrid.view)).map { (fnn, ug) =>
     val ((fStr, nuOld), nbr6) = fnn
-    val (bc, dw) = gm
-    val (_, uLoc) = d3q19Moments(fStr)
-    val (omSt, fCol) = rlbmCollide(fStr, nuOld, nu0)
-    val nuNext = saCellUpdate(nuOld, nbr6, uLoc, omSt.im, bc, dw, nu0)
+    val (uN6, (bc, dw)) = ug
+    val (rhoLoc, uLoc) = d3q19Moments(fStr)
+    val (_, fCol) = rlbmCollideMoments(fStr, rhoLoc, uLoc, nuOld, nu0)
+    val vortMag = vortMagNbr6(uN6)
+    val nuNext = saCellUpdate(nuOld, nbr6, uLoc, vortMag, bc, dw, nu0)
     val fNext = select(
       bc == 1,
       bounceBack(fStr),
@@ -85,4 +98,10 @@ kernel def u5_hydrofoil_diagnostics[N](
     val maxRat = select(a._1.im >= b._1.im, a._1.im, b._1.im)
     (Complex(a._1.re + b._1.re, maxRat), a._2 + b._2)
   }
+}
+
+kernel def u6_sa_fw(
+  r: F32,
+): F32 = {
+  saFw(r)
 }

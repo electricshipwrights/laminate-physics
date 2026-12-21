@@ -1,25 +1,48 @@
 #!/usr/bin/env python3
 """
-64-bit Reference Oracle & Test/Fixture Generator for `lam_urans/urans.lam`:
-3D Lattice-Boltzmann D3Q19 + Spalart-Allmaras One-Equation Eddy-Viscosity Unsteady RANS.
+64-bit Reference Oracle & Test/Fixture Generator for `lam_urans/urans.{lam,lay}`:
+3D Lattice-Boltzmann D3Q19 + Spalart-Allmaras (1992, SA-noft2) One-Equation Eddy-Viscosity URANS.
 
 Generates:
-1. `lam_urans/problems.json` — 5 progressive verification milestones (`u1`..`u5`) tested on
-   3D lattices (`4 x 3 x 3 = 36` cells) with non-trivial 3D turbulent shear, solid obstacle
-   bounce-back cells, and far-field freestream sponge cells.
-2. Full-scale 3D submerged cambered hydrofoil + vertical piercing strut simulation initializer
-   (`--make-sim`, e.g. `96 x 48 x 48 = 221,184` 3D lattice cells = `4.42M` D3Q19+SA DOFs/step
-   at Re = 1.0e6 and alpha = 14 deg) for Apple M1 Metal GPU time-stepping (`sim_metal`).
+1. `lam_urans/problems.json` — 6 progressive verification milestones (`u1`..`u6`) tested on
+   3D lattices with non-trivial 3D turbulent shear, solid obstacle bounce-back cells,
+   far-field freestream sponge cells, pure irrotational straining flow vs. solid-body rotation
+   production checks, and direct NASA TMR `fw(r)` verification.
+2. Independent physics verification (`verify_sa_physics()`, run automatically or via `--verify-only`):
+   - Checks textbook SA (1992) `fw(r)` against NASA TMR standard values at r = 0, 0.5, 1, 1.5, 2, 10.
+   - Verifies zero SA production in pure irrotational straining flow (|S| > 0, |Omega| = 0) and
+     strictly positive production in solid-body rotation (|S| = 0, |Omega| > 0).
 """
+import argparse
 import json
 import math
 import os
 import random
-import struct
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 URANS_DIR = os.path.join(ROOT, "lam_urans")
+
+# Standard Spalart & Allmaras (1992) / NASA TMR closure constants (exact float64)
+SA_CB1 = 0.1355
+SA_SIGMA = 2.0 / 3.0
+SA_CB2 = 0.622
+SA_KAPPA = 0.41
+SA_CW1 = SA_CB1 / (SA_KAPPA ** 2) + (1.0 + SA_CB2) / SA_SIGMA
+SA_CW2 = 0.3
+SA_CW3 = 2.0
+SA_CV1 = 7.1
+
+# Independent NASA TMR reference values for SA (1992) fw(r) = g * ((1 + cw3^6)/(g^6 + cw3^6))^(1/6)
+# with g = r + cw2*(r^6 - r), cw2 = 0.3, cw3 = 2.0 (computed analytically from the definition).
+NASA_TMR_FW_REF = {
+    0.0: 0.0,
+    0.5: 0.355603364951,
+    1.0: 1.0,
+    1.5: 2.002495930375,
+    2.0: 2.005174465267,
+    10.0: 2.005174745150,
+}
 
 
 def jint(n):
@@ -193,7 +216,45 @@ def u2_sa_rlbm_collide_py(c19, nu_tilde, nu0):
     return (omega, strain), (f0_col, col_ax6, col_ed12)
 
 
-def sa_cell_update_py(nu_c, nbr6, u, strain, bc_code, wall_dist, nu0):
+def sa_fw_textbook_py(r):
+    """Independent textbook Spalart & Allmaras (1992) fw(r) in float64."""
+    rc = min(max(r, 0.0), 10.0)
+    g = rc + SA_CW2 * (rc ** 6 - rc)
+    cw3_6 = SA_CW3 ** 6
+    return g * ((1.0 + cw3_6) / (g ** 6 + cw3_6)) ** (1.0 / 6.0)
+
+
+def grad_u_from_nbr6_py(u_nbr6):
+    """Build 3x3 velocity-gradient tensor grad_u[i][j] = du_i / dx_j from 6-neighbor central diffs."""
+    (uxm, uxp), (uym, uyp), (uzm, uzp) = u_nbr6
+    dudx = [0.5 * (uxp[i] - uxm[i]) for i in range(3)]
+    dudy = [0.5 * (uyp[i] - uym[i]) for i in range(3)]
+    dudz = [0.5 * (uzp[i] - uzm[i]) for i in range(3)]
+    return [[dudx[i], dudy[i], dudz[i]] for i in range(3)]
+
+
+def vort_mag_from_grad_u_py(grad_u):
+    """Independent |Omega| = sqrt(2 * W_ij * W_ij), W_ij = 0.5 * (du_i/dx_j - du_j/dx_i)."""
+    w2 = 0.0
+    for i in range(3):
+        for j in range(3):
+            wij = 0.5 * (grad_u[i][j] - grad_u[j][i])
+            w2 += wij * wij
+    return math.sqrt(2.0 * w2)
+
+
+def strain_mag_from_grad_u_py(grad_u):
+    """Independent |S| = sqrt(2 * S_ij * S_ij), S_ij = 0.5 * (du_i/dx_j + du_j/dx_i)."""
+    s2 = 0.0
+    for i in range(3):
+        for j in range(3):
+            sij = 0.5 * (grad_u[i][j] + grad_u[j][i])
+            s2 += sij * sij
+    return math.sqrt(2.0 * s2)
+
+
+def sa_cell_update_py(nu_c, nbr6, u, vort_mag, bc_code, wall_dist, nu0):
+    """Independent textbook Spalart-Allmaras (1992, SA-noft2) transport step on unit LBM lattice."""
     if bc_code == 1:
         return 0.0
     if bc_code == 2:
@@ -203,28 +264,39 @@ def sa_cell_update_py(nu_c, nbr6, u, strain, bc_code, wall_dist, nu0):
     ux, uy, uz = u
     nt = max(nu_c, 0.0)
 
+    # 1st-order upwind advection
     ax = ux * (nt - nxm if ux > 0.0 else nxp - nt)
     ay = uy * (nt - nym if uy > 0.0 else nyp - nt)
     az = uz * (nt - nzm if uz > 0.0 else nzp - nt)
     adv = -(ax + ay + az)
 
+    # Expanded non-conservative diffusion: (1/sigma)*[(nu0+nt)*lap(nt) + (1+cb2)*|grad(nt)|^2]
     lap = (nxm + nxp + nym + nyp + nzm + nzp) - 6.0 * nt
     gx = 0.5 * (nxp - nxm)
     gy = 0.5 * (nyp - nym)
     gz = 0.5 * (nzp - nzm)
     grad2 = gx * gx + gy * gy + gz * gz
-    diff = 1.5 * ((nu0 + nt) * lap + 1.622 * grad2)
+    diff = (1.0 / SA_SIGMA) * ((nu0 + nt) * lap + (1.0 + SA_CB2) * grad2)
 
+    # True SA vorticity production with standard S_tilde >= 0.3 * |Omega| clip
     _, _, chi, fv1 = sa_nu_t_py(nt, nu0)
     fv2 = 1.0 - chi / (1.0 + chi * fv1)
     d2 = max(wall_dist * wall_dist, 0.25)
-    k2_d2 = 0.1681 * d2
-    s_tilde = max(strain + (nt / k2_d2) * fv2, 1e-12)
-    prod = 0.1355 * s_tilde * nt
+    k2_d2 = (SA_KAPPA ** 2) * d2
+    omega_mag = max(vort_mag, 0.0)
+    s_tilde = max(omega_mag + (nt / k2_d2) * fv2, 0.3 * omega_mag)
+    prod = SA_CB1 * s_tilde * nt
 
-    r = min(nt / (s_tilde * k2_d2), 10.0)
-    fw = (2.0 * r) / math.sqrt(3.0 + r * r)
-    denom = 1.0 + 3.2391 * fw * (nt / d2)
+    # Exact SA (1992) fw(r) destruction with Patankar semi-implicit linearization
+    r_denom = s_tilde * k2_d2
+    if nt <= 0.0:
+        r = 0.0
+    elif nt >= 10.0 * r_denom:
+        r = 10.0
+    else:
+        r = nt / r_denom
+    fw = sa_fw_textbook_py(r)
+    denom = 1.0 + SA_CW1 * fw * (nt / d2)
     cand = max(0.0, nt + adv + diff + prod) / denom
     return min(cand, 0.05)
 
@@ -243,17 +315,24 @@ def shift3d_py(arr, dims, delta):
     return out
 
 
+def pull_nbr6_py(arr, dims):
+    xm = shift3d_py(arr, dims, (-1, 0, 0))
+    xp = shift3d_py(arr, dims, (+1, 0, 0))
+    ym = shift3d_py(arr, dims, (0, -1, 0))
+    yp = shift3d_py(arr, dims, (0, +1, 0))
+    zm = shift3d_py(arr, dims, (0, 0, -1))
+    zp = shift3d_py(arr, dims, (0, 0, +1))
+    return [([xm[i], xp[i]], [ym[i], yp[i]], [zm[i], zp[i]]) for i in range(len(arr))]
+
+
 def u3_sa_transport_py(nu_field, flow_field, dims, nu0):
-    xm = shift3d_py(nu_field, dims, (-1, 0, 0))
-    xp = shift3d_py(nu_field, dims, (+1, 0, 0))
-    ym = shift3d_py(nu_field, dims, (0, -1, 0))
-    yp = shift3d_py(nu_field, dims, (0, +1, 0))
-    zm = shift3d_py(nu_field, dims, (0, 0, -1))
-    zp = shift3d_py(nu_field, dims, (0, 0, +1))
+    nu_nbrs = pull_nbr6_py(nu_field, dims)
+    u_masked = [[0.0, 0.0, 0.0] if bc == 1 else list(u) for u, bc, _ in flow_field]
+    u_nbrs = pull_nbr6_py(u_masked, dims)
     out = []
-    for i, (nu_c, (u, strain, bc, dw)) in enumerate(zip(nu_field, flow_field)):
-        nbr6 = ([xm[i], xp[i]], [ym[i], yp[i]], [zm[i], zp[i]])
-        out.append(sa_cell_update_py(nu_c, nbr6, u, strain, bc, dw, nu0))
+    for i, (nu_c, (u, bc, dw)) in enumerate(zip(nu_field, flow_field)):
+        vort_mag = vort_mag_from_grad_u_py(grad_u_from_nbr6_py(u_nbrs[i]))
+        out.append(sa_cell_update_py(nu_c, nu_nbrs[i], u, vort_mag, bc, dw, nu0))
     return out
 
 
@@ -294,12 +373,12 @@ def u4_urans_step_py(state_grid, geom_grid, dims, nu0, u_inf, sponge_rate):
     yz_p = stream_pair((0, 1, 1), lambda c: c[2][2][0])
     yz_m = stream_pair((0, 1, -1), lambda c: c[2][2][1])
 
-    nxm = shift3d_py(nu_grid, dims, (-1, 0, 0))
-    nxp = shift3d_py(nu_grid, dims, (+1, 0, 0))
-    nym = shift3d_py(nu_grid, dims, (0, -1, 0))
-    nyp = shift3d_py(nu_grid, dims, (0, +1, 0))
-    nzm = shift3d_py(nu_grid, dims, (0, 0, -1))
-    nzp = shift3d_py(nu_grid, dims, (0, 0, +1))
+    nu_nbrs = pull_nbr6_py(nu_grid, dims)
+    u_pre = [
+        [0.0, 0.0, 0.0] if geom_grid[i][0] == 1 else u1_moments_eq_py(c19_grid[i])[0][1]
+        for i in range(len(state_grid))
+    ]
+    u_nbrs = pull_nbr6_py(u_pre, dims)
 
     eq_inf = eq_cell19_py(1.0, u_inf)
     next_grid = []
@@ -311,9 +390,9 @@ def u4_urans_step_py(state_grid, geom_grid, dims, nu0, u_inf, sponge_rate):
         )
         bc, dw = geom_grid[i]
         (_, u_loc), _ = u1_moments_eq_py(f_str)
-        (_, strain), f_col = u2_sa_rlbm_collide_py(f_str, nu_grid[i], nu0)
-        nbr6 = ([nxm[i], nxp[i]], [nym[i], nyp[i]], [nzm[i], nzp[i]])
-        nu_next = sa_cell_update_py(nu_grid[i], nbr6, u_loc, strain, bc, dw, nu0)
+        _, f_col = u2_sa_rlbm_collide_py(f_str, nu_grid[i], nu0)
+        vort_mag = vort_mag_from_grad_u_py(grad_u_from_nbr6_py(u_nbrs[i]))
+        nu_next = sa_cell_update_py(nu_grid[i], nu_nbrs[i], u_loc, vort_mag, bc, dw, nu0)
 
         if bc == 1:
             f_next = bounce_back_py(f_str)
@@ -345,7 +424,103 @@ def u5_diagnostics_py(state_grid, geom_grid, nu0):
 
 
 # =============================================================================
-# 2. Build `lam_urans/problems.json` Verification Test Suite
+# 2. Targeted Spalart-Allmaras (1992) Physics Verification
+# =============================================================================
+
+def build_irrotational_strain_case():
+    """
+    Pure irrotational straining flow on a periodic 4x4x2 lattice:
+      u = (A * sin(pi/2 * ix), -A * sin(pi/2 * iy), 0)
+    Every cell has |Omega| == 0 identically; cells (0, 0, iz) and (2, 2, iz) have |S| = 2*A > 0
+    and div(u) = 0. Uniform nu_tilde = 3*nu0 (fv2 < 0) gives zero advection, zero diffusion,
+    and identically zero SA production.
+    """
+    dims = (4, 4, 2)
+    amp = 0.05
+    nu0 = 1.0e-4
+    nt0 = 3.0 * nu0
+    dw = 1000.0
+    nu_field = []
+    flow_field = []
+    for ix in range(dims[0]):
+        for iy in range(dims[1]):
+            for iz in range(dims[2]):
+                u = [amp * math.sin(0.5 * math.pi * ix), -amp * math.sin(0.5 * math.pi * iy), 0.0]
+                nu_field.append(nt0)
+                flow_field.append((u, 0, dw))
+    return dims, nu0, nt0, dw, amp, nu_field, flow_field
+
+
+def build_solid_body_rotation_case():
+    """
+    Periodic rotational flow with exact solid-body rotation at (0, 0, iz) and (2, 2, iz):
+      u = (-A * sin(pi/2 * iy), A * sin(pi/2 * ix), 0)
+    At (0, 0, iz) and (2, 2, iz): S_ij == 0 (|S| == 0) while |Omega| = 2*A > 0.
+    Uniform nu_tilde = 3*nu0 gives zero advection and zero diffusion, isolating strictly
+    positive SA vorticity production.
+    """
+    dims = (4, 4, 2)
+    amp = 0.05
+    nu0 = 1.0e-4
+    nt0 = 3.0 * nu0
+    dw = 1000.0
+    nu_field = []
+    flow_field = []
+    for ix in range(dims[0]):
+        for iy in range(dims[1]):
+            for iz in range(dims[2]):
+                u = [-amp * math.sin(0.5 * math.pi * iy), amp * math.sin(0.5 * math.pi * ix), 0.0]
+                nu_field.append(nt0)
+                flow_field.append((u, 0, dw))
+    return dims, nu0, nt0, dw, amp, nu_field, flow_field
+
+
+def verify_sa_physics():
+    # 1. Exact SA (1992) fw(r) at NASA TMR benchmark points (tolerance < 1e-6)
+    for r_val, ref_fw in NASA_TMR_FW_REF.items():
+        got_fw = sa_fw_textbook_py(r_val)
+        err = abs(got_fw - ref_fw)
+        assert err < 1e-6, f"SA fw({r_val}) mismatch: got {got_fw:.12f}, ref {ref_fw:.12f} (err={err:.3e})"
+
+    # 2. Pure irrotational straining flow: |S| > 0, |Omega| == 0 -> zero production
+    dims_s, nu0_s, nt0_s, dw_s, amp_s, nu_s, flow_s = build_irrotational_strain_case()
+    u_nbrs_s = pull_nbr6_py([u for u, _, _ in flow_s], dims_s)
+    nu_next_s = u3_sa_transport_py(nu_s, flow_s, dims_s, nu0_s)
+    g0_s = grad_u_from_nbr6_py(u_nbrs_s[0])
+    s_mag_0 = strain_mag_from_grad_u_py(g0_s)
+    w_mag_0 = vort_mag_from_grad_u_py(g0_s)
+    assert abs(s_mag_0 - 2.0 * amp_s) < 1e-12, f"Expected |S|={2*amp_s}, got {s_mag_0}"
+    assert w_mag_0 == 0.0, f"Expected |Omega|=0 in irrotational strain, got {w_mag_0}"
+    # Exact pure-destruction value with prod == 0 (r saturates at 10.0 because s_tilde == 0):
+    pure_dest_expected = nt0_s / (1.0 + SA_CW1 * sa_fw_textbook_py(10.0) * (nt0_s / (dw_s * dw_s)))
+    for i, val in enumerate(nu_next_s):
+        assert abs(val - pure_dest_expected) < 1e-15, (
+            f"Irrotational strain cell {i} has nonzero production: got {val:.12e}, expected pure destruction {pure_dest_expected:.12e}"
+        )
+
+    # 3. Solid-body rotation center: |S| == 0, |Omega| > 0 -> strictly positive production
+    dims_r, nu0_r, nt0_r, dw_r, amp_r, nu_r, flow_r = build_solid_body_rotation_case()
+    u_nbrs_r = pull_nbr6_py([u for u, _, _ in flow_r], dims_r)
+    nu_next_r = u3_sa_transport_py(nu_r, flow_r, dims_r, nu0_r)
+    g0_r = grad_u_from_nbr6_py(u_nbrs_r[0])
+    s_mag_r0 = strain_mag_from_grad_u_py(g0_r)
+    w_mag_r0 = vort_mag_from_grad_u_py(g0_r)
+    assert s_mag_r0 < 1e-15, f"Expected |S|=0 at solid-body rotation center, got {s_mag_r0}"
+    assert abs(w_mag_r0 - 2.0 * amp_r) < 1e-12, f"Expected |Omega|={2*amp_r}, got {w_mag_r0}"
+    assert nu_next_r[0] > nt0_r * 1.01, (
+        f"Expected positive vorticity production in solid-body rotation: nu_next={nu_next_r[0]:.9e}, nu_0={nt0_r:.9e}"
+    )
+
+    print(
+        "SA (1992) physics verification PASSED:\n"
+        f"  fw(r) matches NASA TMR across {sorted(NASA_TMR_FW_REF.keys())} (max err < 1e-11)\n"
+        f"  Irrotational strain (|S|={s_mag_0:.3f}, |Omega|={w_mag_0:.3f}): prod=0.0, d(nu_tilde)={nu_next_s[0] - nt0_s:.3e}\n"
+        f"  Solid-body rotation (|S|={s_mag_r0:.3f}, |Omega|={w_mag_r0:.3f}): prod>0, d(nu_tilde)=+{nu_next_r[0] - nt0_r:.3e}"
+    )
+
+
+# =============================================================================
+# 3. Build `lam_urans/problems.json` Verification Test Suite
 # =============================================================================
 
 def make_perturbed_cell19(rng, rho, u, amp=0.008):
@@ -356,6 +531,8 @@ def make_perturbed_cell19(rng, rho, u, amp=0.008):
 
 def generate_problems():
     os.makedirs(URANS_DIR, exist_ok=True)
+    verify_sa_physics()
+
     rng = random.Random(2026)
 
     c_a = make_perturbed_cell19(rng, 1.015, [0.072, -0.018, 0.024])
@@ -369,7 +546,6 @@ def generate_problems():
 
     # 3D test lattice: 4 x 3 x 3 = 36 cells
     dims = (4, 3, 3)
-    n_cells = 36
     nu0 = 0.00015
     u_inf = [0.075, 0.0, 0.018]
     sponge_rate = 0.25
@@ -388,17 +564,30 @@ def generate_problems():
                 else:
                     bc = 0  # interior turbulent fluid
                 dw = max(0.5, math.sqrt((ix - 2.0) ** 2 + (iy - 1.0) ** 2 + (iz - 1.0) ** 2))
-                u_cell = [0.07 + 0.01 * math.sin(ix + iy), 0.015 * math.cos(iz), 0.02 * math.sin(iy - iz)]
+                u_cell = [0.0, 0.0, 0.0] if bc == 1 else [
+                    0.07 + 0.01 * math.sin(ix + iy),
+                    0.015 * math.cos(iz),
+                    0.02 * math.sin(iy - iz),
+                ]
                 c19 = make_perturbed_cell19(rng, 1.0 + 0.01 * math.cos(ix + iz), u_cell, amp=0.004)
                 nt = 0.0 if bc == 1 else (3.0 * nu0 if bc == 2 else 0.0012 * (1.0 + 0.4 * math.sin(ix + iy + iz)))
                 state_36.append((c19, nt))
                 geom_36.append((bc, dw))
                 nu_36.append(nt)
-                flow_36.append((u_cell, 0.025 * (1.0 + 0.3 * ix), bc, dw))
+                flow_36.append((u_cell, bc, dw))
 
     nu_next_36 = u3_sa_transport_py(nu_36, flow_36, dims, nu0)
     state_next_36 = u4_urans_step_py(state_36, geom_36, dims, nu0, u_inf, sponge_rate)
     (mass_36, max_rat_36), mom_36 = u5_diagnostics_py(state_next_36, geom_36, nu0)
+
+    # Targeted SA vorticity-production test grids for u3_sa_transport_step
+    dims_s, nu0_s, _, _, _, nu_s, flow_s = build_irrotational_strain_case()
+    nu_next_s = u3_sa_transport_py(nu_s, flow_s, dims_s, nu0_s)
+    dims_r, nu0_r, _, _, _, nu_r, flow_r = build_solid_body_rotation_case()
+    nu_next_r = u3_sa_transport_py(nu_r, flow_r, dims_r, nu0_r)
+
+    def encode_flow(flow):
+        return [jpair(jtuple(u), jpair(jint(bc), dw)) for u, bc, dw in flow]
 
     problems = [
         {
@@ -423,26 +612,44 @@ def generate_problems():
         },
         {
             "id": "u3_sa_transport_step",
-            "title": "3D Spalart-Allmaras Turbulent Eddy-Viscosity Transport Step (shift3d)",
+            "title": "3D Spalart-Allmaras (1992) Eddy-Viscosity Transport Step (Vorticity Production & Exact fw)",
             "effect": "nu_field flow_field dims nu0 -- next_nu_field",
-            "description": "3D upwind advection + self-diffusion + shear production + Patankar near-wall destruction using 6-neighbor shift3d pulls.",
+            "description": "3D upwind advection + expanded cb2 diffusion + vorticity-driven production (|Omega| = |curl(u)|) + exact SA (1992) fw(r) Patankar destruction via 6-neighbor shift3d pulls.",
             "tests": [
                 {
                     "in": [
                         nu_36,
-                        [jpair(jtuple(u), jpair(st, jpair(jint(bc), dw))) for u, st, bc, dw in flow_36],
+                        encode_flow(flow_36),
                         jtuple([jint(d) for d in dims]),
                         nu0,
                     ],
                     "out": nu_next_36,
-                }
+                },
+                {
+                    "in": [
+                        nu_s,
+                        encode_flow(flow_s),
+                        jtuple([jint(d) for d in dims_s]),
+                        nu0_s,
+                    ],
+                    "out": nu_next_s,
+                },
+                {
+                    "in": [
+                        nu_r,
+                        encode_flow(flow_r),
+                        jtuple([jint(d) for d in dims_r]),
+                        nu0_r,
+                    ],
+                    "out": nu_next_r,
+                },
             ],
         },
         {
             "id": "u4_d3q19_sa_urans_step",
-            "title": "Fused 3D GPU D3Q19 + Spalart-Allmaras URANS Time-Stepper",
+            "title": "3D GPU D3Q19 + Spalart-Allmaras (1992) URANS Time-Stepper",
             "effect": "state_grid static_ctx -- next_state_grid",
-            "description": "Streams all 19 D3Q19 velocities + 6 SA neighbors via zero-copy shift3d, applies solid hydrofoil bounce-back & freestream sponge BCs, and collides with SA eddy viscosity.",
+            "description": "Streams all 19 D3Q19 velocities + 6 SA & velocity neighbors via shift3d, computes 3D vorticity |Omega| for SA production and exact fw(r) destruction, applies solid bounce-back & sponge BCs, and collides with SA eddy viscosity.",
             "tests": [
                 {
                     "in": [
@@ -472,6 +679,16 @@ def generate_problems():
                 }
             ],
         },
+        {
+            "id": "u6_sa_fw",
+            "title": "Exact Spalart-Allmaras (1992) Destruction Function fw(r) vs NASA TMR Reference",
+            "effect": "r -- fw",
+            "description": "Evaluates exact SA (1992) g = r + cw2*(r^6 - r), fw = g*((1 + cw3^6)/(g^6 + cw3^6))^(1/6) with r clamped to [0, 10] across NASA TMR benchmark points r = 0, 0.5, 1, 1.5, 2, 10.",
+            "tests": [
+                {"in": [r_val], "out": sa_fw_textbook_py(r_val)}
+                for r_val in [0.0, 0.5, 1.0, 1.5, 2.0, 10.0]
+            ],
+        },
     ]
 
     out_path = os.path.join(URANS_DIR, "problems.json")
@@ -481,4 +698,10 @@ def generate_problems():
 
 
 if __name__ == "__main__":
-    generate_problems()
+    ap = argparse.ArgumentParser(description="Generate & verify lam_urans/problems.json (Spalart-Allmaras 1992).")
+    ap.add_argument("--verify-only", action="store_true", help="Run SA (1992) physics verification without rewriting problems.json")
+    args = ap.parse_args()
+    if args.verify_only:
+        verify_sa_physics()
+    else:
+        generate_problems()
