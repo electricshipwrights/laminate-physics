@@ -205,7 +205,7 @@ def pack_sk_evolve_input(
     vals.append(float(dx))
     vals.append(float(dt))
     vals.append(float(steps))
-    # SkCutPhysCfg: rhoWater, rhoAir, nu, nuAlpha, gammaBrink, uInf, gravZ, zRef, pcgMaxIt
+    # SkCutPhysCfg: rhoWater, rhoAir, nu, nuAlpha, gammaBrink, uInf, gravZ, zRef, cAlphaSmooth, pcgMaxIt
     vals.extend([
         float(phys["rhoWater"]),
         float(phys["rhoAir"]),
@@ -215,6 +215,7 @@ def pack_sk_evolve_input(
         float(phys["uInf"]),
         float(phys["gravZ"]),
         float(phys.get("zRef", 0.0)),
+        float(phys.get("cAlphaSmooth", 0.0)),
         float(phys["pcgMaxIt"]),
     ])
     # SkCutWave: ((amp, (kx, ky)), ((omega0, omegaE), (phase0, depth)))
@@ -270,6 +271,290 @@ def pack_sk_evolve_input(
         "C": len(brick["coarse_f64"]),
     }
     return vals, dim_map
+
+
+def pack_vof3_evolve_input(
+    pts: np.ndarray,
+    bc_tag: np.ndarray,
+    alpha0: np.ndarray,
+    vel: np.ndarray,
+    dims: tuple[int, int, int],
+    dx: float,
+    dt: float,
+    diff: float,
+    c_alpha_smooth: float,
+    steps: int,
+    brick: dict,
+    cg: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    pivot: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    quat: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0),
+    demi_off: float = 0.0,
+    eps_sdf: float = 0.15,
+):
+    """Packs binary f64 input vector matching `vof3_evolve_two_level_f64` parameter order."""
+    nx, ny, nz = dims
+    n_cells = nx * ny * nz
+    bc_i32 = validate_bc_tag(bc_tag, dims)
+    vals = []
+    vals.extend(pts.reshape(-1).tolist())
+    vals.extend([float(int(t)) for t in bc_i32.reshape(-1)])
+    vals.extend(alpha0.reshape(-1).tolist())
+    vals.extend(vel.reshape(-1).tolist())
+    vals.extend([float(nx), float(ny), float(nz)])
+    vals.extend([float(dx), float(dt), float(diff), float(c_alpha_smooth), float(steps)])
+    vals.extend(brick["pool_f64"].tolist())
+    vals.extend([float(int(s)) for s in brick["slots"]])
+    vals.extend(brick["coarse_f64"].tolist())
+    fnx, fny, fnz = brick["fine_dims"]
+    bdx, bdy, bdz = brick["block_dims"]
+    cnx, cny, cnz = brick["coarse_dims"]
+    vals.extend([
+        float(fnx), float(fny), float(fnz),
+        float(brick["block_size"]),
+        float(bdx), float(bdy), float(bdz),
+        float(cnx), float(cny), float(cnz),
+        float(brick["sym_axis"]),
+    ])
+    vals.extend([float(x) for x in brick["fine_origin"]])
+    vals.extend([float(x) for x in brick["fine_spacing"]])
+    vals.extend([float(x) for x in brick["coarse_origin"]])
+    vals.extend([float(x) for x in brick["coarse_spacing"]])
+    vals.append(float(brick["sym_value"]))
+    vals.extend([
+        float(cg[0]), float(cg[1]), float(cg[2]),
+        float(pivot[0]), float(pivot[1]), float(pivot[2]),
+        float(quat[0]), float(quat[1]), float(quat[2]), float(quat[3]),
+        float(demi_off),
+    ])
+    vals.append(float(eps_sdf))
+    dim_map = {
+        "N": n_cells,
+        "P": len(brick["pool_f64"]),
+        "S": len(brick["slots"]),
+        "C": len(brick["coarse_f64"]),
+    }
+    return vals, dim_map
+
+
+_VOF_FIELD_DIAG_LAY = """
+package cfd.vof_diag
+
+import stdlib.core.*
+import stdlib.vec.*
+import stdlib.stencil3d.*
+import stdlib.waves.*
+import stdlib.cutcell.*
+
+case class VofDiagState[N](
+  alpha: Buf[F64, N],
+  vel:   Buf[Vec3[F64], N],
+  p:     Buf[F64, N],
+)
+
+case class VofDiagPhys(
+  rhoWater:     F64,
+  rhoAir:       F64,
+  nu:           F64,
+  nuAlpha:      F64,
+  gammaBrink:   F64,
+  uInf:         F64,
+  gravZ:        F64,
+  zRef:         F64,
+  cAlphaSmooth: F64,
+  pcgMaxIt:     I32,
+)
+
+type VofDiagWave = ((F64, Complex[F64]), (Complex[F64], Complex[F64]))
+
+kernel def vof_diag_two_phase_alpha[N](
+  pts:      Buf[Vec3[F64], N],
+  bcTag:    Buf[I32, N],
+  spongeW:  Buf[F64, N],
+  chiIn:    Buf[F64, N],
+  alpha0:   Buf[F64, N],
+  vel0:     Buf[Vec3[F64], N],
+  p0:       Buf[F64, N],
+  dims:     (I32, I32, I32),
+  dx:       F64,
+  dt:       F64,
+  steps:    I32,
+  phys:     VofDiagPhys,
+  wave:     VofDiagWave,
+): Buf[F64, N] = {
+  val isXMin = spongeW.map { _ => 1.0 }.view.shift3d(dims, (-1, 0, 0), Halo.Zero).map { w => 1.0 - w }.toBuf
+  val fm: Buf[F64, N] = bcTag.map { tag => cutIsFluidDom(tag) }
+  val nw: Buf[F64, N] = bcTag.map { tag => cutNotWall(tag) }
+  val inMask = bcTag.view.zip(isXMin.view).map { (tag, xm) =>
+    val isIn: F64 = cutIsDirichletInlet(tag)
+    xm * isIn
+  }.toBuf
+  val outMask: Buf[F64, N] = bcTag.map { tag => cutIsOpenOutlet(tag) }
+  val pFree = fm.view.zip(outMask.view).map { (f, om) => f * (1.0 - om) }.toBuf
+  val spWave = spongeW.view.zip(fm.view).map { (w, fi) => fi * cutSpongeWaveWeight(w) }.toBuf
+  val spCalm = spongeW.view.zip(fm.view).map { (w, fi) => fi * cutSpongeCalmWeight(w) }.toBuf
+  val chi = chiIn.view.zip(fm.view).map { (c, f) => c * f }.toBuf
+
+  val invDx = 1.0 / dx
+  val inv2Dx = 0.5 / dx
+  val invDx2 = invDx * invDx
+  val sigmaReg = 1.0e-10 * invDx2 / phys.rhoWater
+  val dPin = invDx2 / phys.rhoWater
+
+  val fmNbr = cutNbrPairs(fm, dims)
+  val ap = cutFaceApertures(chi, fm, dims)
+  val apP = cutFaceApertures(chi, nw, dims)
+  val gScale = cutGradScale(nw, dims)
+  val gScaleFm = cutGradScale(fm, dims)
+
+  val nwXm = nw.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val inFluxW = inMask.view.zip(nwXm).zip(chi.view).map { (imn, ci) =>
+    val (im, nwm) = imn
+    im * (1.0 - nwm) * (1.0 - ci) * phys.uInf
+  }.toBuf
+
+  val brinkDenom = chi.map { ci => 1.0 + dt * phys.gammaBrink * ci }
+  val zBuf = pts.map { pt => pt.z - phys.zRef }
+  val gzFace = cutFaceGz(zBuf, dims, phys.gravZ)
+  val alphaCalm = zBuf.map { zRel => waveAlphaSmooth(zRel, 0.0, dx) }
+
+  val t0: F64 = 0.0
+  val (stFinal, _) = Solver.evolve((VofDiagState(alpha0, vel0, p0), t0), steps, 3) { stT =>
+    val (st, tCur) = stT
+    val tNext = tCur + dt
+    val a = st.alpha
+    val u = st.vel
+    val p = st.p
+
+    val uxBuf = u.map { v => v.x }
+    val uyBuf = u.map { v => v.y }
+    val uzBuf = u.map { v => v.z }
+    val faceU = cutFaceVelComps(uxBuf, uyBuf, uzBuf, dims)
+
+    val wDepth = wave._2._2.im
+    val waveTarget = pts.view.zip(zBuf.view).zip(spWave.view).map { (pz, sw) =>
+      val (pt, zRel) = pz
+      if (sw > 0.0) {
+        val wAmp = wave._1._1
+        val wKx = wave._1._2.re
+        val wKy = wave._1._2.im
+        val wOm0 = wave._2._1.re
+        val wOmE = wave._2._1.im
+        val wPh0 = wave._2._2.re
+        val wK = (wKx.sq + wKy.sq + 1.0e-12).sqrt
+        val psi = wKx * pt.x + wKy * pt.y - (wPh0 + wOmE * tNext)
+        val cp = psi.cos
+        val sp = psi.sin
+        val etaP = wAmp * cp + 0.5 * wK * wAmp.sq * (2.0 * cp.sq - 1.0)
+        val aWave = waveAlphaSmooth(zRel, etaP, dx)
+        val (epm, den) = waveVertProfileSmooth(zRel, etaP, wK, wDepth)
+        val uOrb = wAmp * wOm0 * ((epm.re + epm.im) / den.re) * cp
+        val velP = Vec3(
+          phys.uInf + uOrb * (wKx / wK),
+          uOrb * (wKy / wK),
+          wAmp * wOm0 * ((epm.re - epm.im) / den.re) * sp,
+        )
+        val prghP = phys.rhoWater * phys.gravZ * etaP * ((epm.re + epm.im) / den.im) * aWave
+        (aWave, (velP, prghP))
+      } else {
+        (0.0, (Vec3(0.0, 0.0, 0.0), 0.0))
+      }
+    }.toBuf
+
+    val advA = cutAdvectUpwind(a, faceU, ap, dims, invDx)
+    val divC = cutVofCompressDiv(a, u, ap, gScaleFm, dims, invDx, phys.cAlphaSmooth)
+    val lapA = cutLapFromAp(a, ap, dims, invDx2)
+    val alphaNext = a.view.zip(alpha0.view).zip(advA.view.zip(divC.view).zip(lapA.view))
+      .zip(waveTarget.view.zip(alphaCalm.view))
+      .zip(spWave.view.zip(spCalm.view))
+      .zip(fm.view.zip(inMask.view))
+      .map { (rest, fmi) =>
+        val ((((ai, a0i), ((adva, dc), la)), (wt, ac)), (sw, sc)) = rest
+        val (fi, im) = fmi
+        val aStep = ai + dt * fi * (-adva - dc + phys.nuAlpha * la)
+        val aSp1 = lerp(aStep, wt._1, sw)
+        val aSp2 = lerp(aSp1, ac, sc)
+        im * a0i + (1.0 - im) * aSp2
+      }.toBuf
+
+    val advUx = cutAdvectUpwind(uxBuf, faceU, ap, dims, invDx)
+    val advUy = cutAdvectUpwind(uyBuf, faceU, ap, dims, invDx)
+    val advUz = cutAdvectUpwind(uzBuf, faceU, ap, dims, invDx)
+    val lapUx = cutLapFromAp(uxBuf, ap, dims, invDx2)
+    val lapUy = cutLapFromAp(uyBuf, ap, dims, invDx2)
+    val lapUz = cutLapFromAp(uzBuf, ap, dims, invDx2)
+
+    val velStar = u.view
+      .zip(advUx.view.zip(advUy.view).zip(advUz.view))
+      .zip(lapUx.view.zip(lapUy.view).zip(lapUz.view))
+      .zip(chi.view.zip(brinkDenom.view))
+      .zip(waveTarget.view.zip(spWave.view.zip(spCalm.view)))
+      .zip(fm.view.zip(inMask.view))
+      .map { (rest, fmi) =>
+        val (((((ui, ((ax, ay), az)), ((lx, ly), lz)), (ci, den)), (wt, (sw, sc)))) = rest
+        val (fi, im) = fmi
+        val vPred = Vec3(
+          fi * (ui.x + dt * (-ax + phys.nu * lx)) / den,
+          fi * (ui.y + dt * (-ay + phys.nu * ly)) / den,
+          fi * (ui.z + dt * (-az + phys.nu * lz)) / den,
+        )
+        val vWave = wt._2._1 * (1.0 - ci)
+        val vCalm = Vec3((1.0 - ci) * phys.uInf, 0.0, 0.0)
+        val vSp = vPred.lerpTo(vWave, sw).lerpTo(vCalm, sc)
+        Vec3(
+          im * vCalm.x + (1.0 - im) * vSp.x,
+          (1.0 - im) * vSp.y,
+          (1.0 - im) * vSp.z,
+        )
+      }.toBuf
+
+    val rhoPhys = alphaNext.map { ai =>
+      phys.rhoAir + (phys.rhoWater - phys.rhoAir) * ai.clamp(0.0, 1.0)
+    }
+    val rhoEff = rhoPhys.view.zip(brinkDenom.view).map { (r, den) => r * den }.toBuf
+
+    val beta = cutFaceMobility(rhoEff, apP, fmNbr, dims)
+    val buoy = cutFaceBuoyancy(rhoPhys, fmNbr, gzFace, dims)
+    val rhs = cutPrghRhs(velStar, pFree, inFluxW, apP, beta, buoy, fmNbr, dims, invDx, dt)
+    val mgL0 = cutMgBuildLevel0Zero(pFree, beta, dims, invDx2, sigmaReg, dPin)
+    val mgL1 = cutMgCoarsen(mgL0)
+    val mgL2 = cutMgCoarsen(mgL1)
+
+    val pGuess = p.view.zip(pFree.view).map { (pi, pf) => pi * pf }.toBuf
+    val pSolved = Solver.pcg(rhs, pGuess, 1.0e-10, phys.pcgMaxIt)(
+      operator = { v => cutPoissonApply(v, pFree, beta, dims, invDx2, sigmaReg, dPin) },
+      precond = { r => cutMgVcycle3(mgL0, mgL1, mgL2, r, 0) },
+    )
+    val pNext = pSolved.view.zip(pFree.view).zip(waveTarget.view).zip(spWave.view.zip(spCalm.view))
+      .map { (pwt, swc) =>
+        val ((pi, pf), wt) = pwt
+        val (sw, sc) = swc
+        val pBase = pi * pf
+        val pSp = lerp(lerp(pBase, wt._2._2, sw), 0.0, sc)
+        pSp * pf
+      }.toBuf
+
+    val velNext = cutPrghVelCorrectView(velStar, pNext, gScale, beta, buoy, fm, dims, inv2Dx, dt)
+      .zip(waveTarget.view.zip(spWave.view.zip(spCalm.view)))
+      .zip(chi.view.zip(inMask.view))
+      .map { (vcw, cim) =>
+        val (vc, (wt, (sw, sc))) = vcw
+        val (ci, im) = cim
+        val vWave = wt._2._1 * (1.0 - ci)
+        val vCalm = Vec3((1.0 - ci) * phys.uInf, 0.0, 0.0)
+        val vSp = vc.lerpTo(vWave, sw).lerpTo(vCalm, sc)
+        Vec3(
+          im * vCalm.x + (1.0 - im) * vSp.x,
+          (1.0 - im) * vSp.y,
+          (1.0 - im) * vSp.z,
+        )
+      }.toBuf
+
+    (VofDiagState(alphaNext, velNext, pNext), tNext)
+  }
+
+  stFinal.alpha
+}
+"""
 
 
 def make_grid_pts(nx: int, ny: int, nz: int, dx: float):
@@ -483,7 +768,7 @@ def main() -> int:
         def run_wigley(
             U: float, heave_z: float, steps: int = 80, nu_alpha: float = 1e-3, z_shift: float = 0.0,
             sponge_w=None, wave=None, sea_comps=None, sea_enable: int = 0, water_depth: float | None = None,
-            foils: list[Foil3D] | None = None,
+            foils: list[Foil3D] | None = None, c_alpha_smooth: float = 0.0,
         ):
             pts_s = pts.copy()
             pts_s[..., 2] += z_shift
@@ -495,7 +780,8 @@ def main() -> int:
             p0 = np.zeros((nx, ny, nz), dtype=np.float64)
             phys = dict(
                 rhoWater=rho_w, rhoAir=1.2, nu=1e-3, nuAlpha=nu_alpha,
-                gammaBrink=400.0, uInf=U, gravZ=grav_z, zRef=z_shift, pcgMaxIt=160,
+                gammaBrink=400.0, uInf=U, gravZ=grav_z, zRef=z_shift,
+                cAlphaSmooth=c_alpha_smooth, pcgMaxIt=160,
             )
             sp = sponge_zero if sponge_w is None else sponge_w
             return run_fsi(
@@ -598,6 +884,221 @@ def main() -> int:
             f"Expected thicker/higher-AoA foil to increase drag: {fx_foils_thick} vs {fx_foils_base}"
         )
         print("  PASS: Hybrid TwoLevelBrick hull + analytic 3D H105 T-foil/strut drag & sensitivity verified!")
+
+        # ------------------------------------------------------------------
+        # 6. Smooth Differentiable VOF Interface Compression (`cAlphaSmooth`):
+        #    Sharpness + Water-Volume Conservation (`|dV / V0| < 0.001`)
+        # ------------------------------------------------------------------
+        print("\n=== Test 6: Smooth Differentiable VOF Interface Compression (Sharpness & Volume Conservation) ===")
+
+        # 6A. Compiled `vof3_evolve_two_level_f64` closed-box solenoidal vortex conservation check
+        vof_kdir = os.path.join(work_dir, "vof3_evolve_two_level_f64")
+        compile_kernel(
+            lam_bin,
+            os.path.join(ROOT, "lam_vof", "vof3d.lay"),
+            "vof3_evolve_two_level_f64",
+            vof_kdir,
+            dims="",
+            io_dtype="f64",
+            allow_cli_dims=True,
+            build_metal=(args.backend == "metal"),
+        )
+        vof_bin = os.path.join(vof_kdir, "bench_metal" if args.backend == "metal" else "bench_c")
+
+        vnx, vny, vnz = 18, 10, 18
+        vdx = 0.15
+        vxs = (np.arange(vnx) + 0.5) * vdx
+        vys = (np.arange(vny) + 0.5 - 0.5 * vny) * vdx
+        vzs = (np.arange(vnz) + 0.5) * vdx
+        VX, VY, VZ = np.meshgrid(vxs, vys, vzs, indexing="ij")
+        vpts = np.stack([VX, VY, VZ], axis=-1).astype(np.float64)
+        vbc = np.full((vnx, vny, vnz), BC_FLUID, dtype=np.int32)
+        vbc[0, :, :] = BC_WALL
+        vbc[-1, :, :] = BC_WALL
+        vbc[:, 0, :] = BC_WALL
+        vbc[:, -1, :] = BC_WALL
+        vbc[:, :, 0] = BC_WALL
+        vbc[:, :, -1] = BC_WALL
+        # Exact divergence-free 2D Taylor-Green vortex inside interior `[1..vnx-2] x [1..vnz-2]` (zero wall normal vel)
+        x_lo, x_hi = vxs[1] - 0.5 * vdx, vxs[-2] + 0.5 * vdx
+        z_lo, z_hi = vzs[1] - 0.5 * vdx, vzs[-2] + 0.5 * vdx
+        Lx_in, Lz_in = x_hi - x_lo, z_hi - z_lo
+        sx = np.pi * (VX - x_lo) / Lx_in
+        sz = np.pi * (VZ - z_lo) / Lz_in
+        vfm = (vbc == BC_FLUID).astype(np.float64)
+        vvel = np.zeros((vnx, vny, vnz, 3), dtype=np.float64)
+        vvel[..., 0] = vfm * (0.45 * np.sin(sx) * np.cos(sz))
+        vvel[..., 2] = vfm * (-0.45 * np.cos(sx) * np.sin(sz))
+        # Smoothly initialized water blob well inside the vortex
+        r_drop = np.sqrt((VX - 0.42 * (x_lo + x_hi)) ** 2 + (VZ - 0.50 * (z_lo + z_hi)) ** 2)
+        valpha0 = vfm / (1.0 + np.exp((r_drop - 0.48) / (0.35 * vdx)))
+        v0_vof = float(np.sum(vfm * valpha0) * (vdx ** 3))
+
+        for c_a in (0.0, 1.0):
+            v_vals, v_dims = pack_vof3_evolve_input(
+                vpts, vbc, valpha0, vvel, (vnx, vny, vnz), vdx, 0.015, 0.0, c_a, 40,
+                empty_brick, cg=(0.0, 0.0, 0.0), eps_sdf=0.2,
+            )
+            vin_b = os.path.join(vof_kdir, "in.bin")
+            vout_b = os.path.join(vof_kdir, "out.bin")
+            write_f64(vin_b, v_vals)
+            cmd = [vof_bin, vin_b, vout_b, "1"] + [f"{k}={v}" for k, v in v_dims.items()]
+            res = subprocess.run(cmd, check=True, capture_output=True, text=True)
+            m = re.search(r"fault=0x([0-9a-fA-F]+)", res.stdout)
+            assert (int(m.group(1), 16) if m else 0) == 0, f"vof3 fault: {res.stdout}"
+            v_fin = float(read_f64(vout_b)[0])
+            dv_rel = abs(v_fin - v0_vof) / v0_vof
+            print(f"  [6A vof3_evolve_two_level_f64] cAlphaSmooth={c_a:.1f}: V0={v0_vof:.6f}, V1={v_fin:.6f}, |dV/V0|={dv_rel:.2e}")
+            assert dv_rel < 1e-3, f"vof3 volume conservation failed (cAlphaSmooth={c_a}): |dV/V0|={dv_rel:.2e}"
+
+        # 6B. Compiled `stdlib.cutcell` full-field `1000:1` free-surface sharpness + volume conservation
+        # Symlink `laminate.toml` and `stdlib` inside `work_dir` so `lam compile` resolves `stdlib.*`
+        # without writing any temporary `.lay` file inside the repository tree.
+        os.symlink(os.path.join(ROOT, "laminate.toml"), os.path.join(work_dir, "laminate.toml"))
+        os.symlink(os.path.join(ROOT, "stdlib"), os.path.join(work_dir, "stdlib"))
+        diag_lay = os.path.join(work_dir, "vof_diag.lay")
+        with open(diag_lay, "w", encoding="utf-8") as f:
+            f.write(_VOF_FIELD_DIAG_LAY)
+        diag_kdir = os.path.join(work_dir, "vof_diag_two_phase_alpha")
+        compile_kernel(
+            lam_bin,
+            diag_lay,
+            "vof_diag_two_phase_alpha",
+            diag_kdir,
+            dims="",
+            io_dtype="f64",
+            allow_cli_dims=True,
+            build_metal=(args.backend == "metal"),
+        )
+        diag_bin = os.path.join(diag_kdir, "bench_metal" if args.backend == "metal" else "bench_c")
+
+        def run_diag_alpha(pts_d, bc_d, sp_d, chi_d, a0_d, v0_d, p0_d, dims_d, dx_d, dt_d, steps_d, phys_d, wave_d):
+            nx_d, ny_d, nz_d = dims_d
+            w = resolve_wave_and_depth(wave_d, None, 0)
+            vals = []
+            vals.extend(pts_d.reshape(-1).tolist())
+            vals.extend([float(int(t)) for t in bc_d.reshape(-1)])
+            vals.extend(sp_d.reshape(-1).tolist())
+            vals.extend(chi_d.reshape(-1).tolist())
+            vals.extend(a0_d.reshape(-1).tolist())
+            vals.extend(v0_d.reshape(-1).tolist())
+            vals.extend(p0_d.reshape(-1).tolist())
+            vals.extend([float(nx_d), float(ny_d), float(nz_d), float(dx_d), float(dt_d), float(steps_d)])
+            vals.extend([
+                float(phys_d["rhoWater"]), float(phys_d["rhoAir"]), float(phys_d["nu"]), float(phys_d["nuAlpha"]),
+                float(phys_d["gammaBrink"]), float(phys_d["uInf"]), float(phys_d["gravZ"]), float(phys_d.get("zRef", 0.0)),
+                float(phys_d.get("cAlphaSmooth", 0.0)), float(phys_d["pcgMaxIt"]),
+            ])
+            vals.extend([
+                float(w["amp"]), float(w["kx"]), float(w["ky"]),
+                float(w["omega0"]), float(w["omegaE"]), float(w["phase0"]), float(w["depth"]),
+            ])
+            in_b = os.path.join(diag_kdir, "in.bin")
+            out_b = os.path.join(diag_kdir, "out.bin")
+            write_f64(in_b, vals)
+            cmd = [diag_bin, in_b, out_b, "1", f"N={nx_d * ny_d * nz_d}"]
+            res = subprocess.run(cmd, check=True, capture_output=True, text=True)
+            m = re.search(r"fault=0x([0-9a-fA-F]+)", res.stdout)
+            assert (int(m.group(1), 16) if m else 0) == 0, f"vof_diag fault: {res.stdout}"
+            return read_f64(out_b).reshape(dims_d)
+
+        # 6B-1: Closed-tank 1000:1 free-surface gravity wave sloshing (`g = 9.81`, `BcWall` sides/bottom, `BcAtmosphere` top)
+        snx, sny, snz = 20, 6, 14
+        sdx = 0.20
+        SX, SY, SZ, spts = make_grid_pts(snx, sny, snz, sdx)
+        sbc = np.full((snx, sny, snz), BC_FLUID, dtype=np.int32)
+        sbc[0, :, :] = BC_WALL
+        sbc[-1, :, :] = BC_WALL
+        sbc[:, 0, :] = BC_WALL
+        sbc[:, -1, :] = BC_WALL
+        sbc[:, :, 0] = BC_WALL
+        sbc[:, :, -1] = BC_ATMOSPHERE
+        sfm = (sbc == BC_FLUID).astype(np.float64)
+        ssp = np.zeros((snx, sny, snz), dtype=np.float64)
+        schi = np.zeros((snx, sny, snz), dtype=np.float64)
+        Lx_slosh = (snx - 2) * sdx
+        eta_slosh = 0.22 * np.cos(np.pi * (SX - sdx) / Lx_slosh)
+        sa0 = sfm / (1.0 + np.exp(2.0 * (SZ - eta_slosh) / (0.65 * sdx)))
+        sv0 = np.zeros((snx, sny, snz, 3), dtype=np.float64)
+        sp0 = np.zeros((snx, sny, snz), dtype=np.float64)
+        v0_slosh = float(np.sum(sfm * (1.0 - schi) * sa0) * (sdx ** 3))
+        slosh_metrics = {}
+        for c_a in (0.0, 1.0):
+            sphys = dict(
+                rhoWater=1000.0, rhoAir=1.2, nu=1e-3, nuAlpha=1e-4,
+                gammaBrink=400.0, uInf=0.0, gravZ=grav_z, zRef=0.0,
+                cAlphaSmooth=c_a, pcgMaxIt=160,
+            )
+            a_fin = run_diag_alpha(spts, sbc, ssp, schi, sa0, sv0, sp0, (snx, sny, snz), sdx, 0.02, 60, sphys, None)
+            a_fl = a_fin[sfm > 0.5]
+            v_fin = float(np.sum(sfm * (1.0 - schi) * a_fin) * (sdx ** 3))
+            dv_rel = abs(v_fin - v0_slosh) / v0_slosh
+            w_alpha = float(np.sum(sfm * (1.0 - schi) * 4.0 * a_fin * (1.0 - a_fin)) * (sdx ** 3))
+            smeared = int(np.sum((sfm > 0.5) & (a_fin > 0.05) & (a_fin < 0.95)))
+            slosh_metrics[c_a] = (w_alpha, smeared, float(a_fl.min()), float(a_fl.max()), dv_rel)
+            print(
+                f"  [6B-1 1000:1 Sloshing 60 steps] cAlphaSmooth={c_a:.1f}: "
+                f"W_alpha={w_alpha:.5f} m^3, smeared={smeared:3d}, "
+                f"alpha=[{a_fl.min():+.6f}, {a_fl.max():.6f}], |dV/V0|={dv_rel:.2e}"
+            )
+            assert a_fl.min() >= -1e-6 and a_fl.max() <= 1.0 + 1e-6, (
+                f"Sloshing alpha overshoot/undershoot (cAlpha={c_a}): [{a_fl.min()}, {a_fl.max()}]"
+            )
+            assert dv_rel < 1e-3, f"Sloshing V1 volume conservation failed (cAlpha={c_a}): |dV/V0|={dv_rel:.2e}"
+        w0_s, sm0_s, _, _, _ = slosh_metrics[0.0]
+        w1_s, sm1_s, _, _, _ = slosh_metrics[1.0]
+        sharp_gain_s = (1.0 - w1_s / w0_s) * 100.0
+        print(f"  => Sloshing sharpness gain: W_alpha reduced by {sharp_gain_s:.1f}% ({w0_s:.5f} -> {w1_s:.5f}), smeared {sm0_s} -> {sm1_s}")
+        assert w1_s < 0.90 * w0_s and sm1_s < sm0_s, (
+            f"Expected cAlphaSmooth=1.0 to sharpen sloshing interface: W={w1_s} vs {w0_s}, smeared={sm1_s} vs {sm0_s}"
+        )
+
+        # 6B-2: Open 1000:1 Wigley hull towing + incident Stokes wave propagation (`sk_evolve_two_level_fsi_f64` + field diagnostic)
+        fx_rest_c1, _ = run_wigley(0.0, heave_z=0.0, steps=20, nu_alpha=0.0, c_alpha_smooth=1.0)
+        fx_wave_c0, _ = run_wigley(1.0, heave_z=0.0, steps=60, sponge_w=sponge_wave, wave=wave_head, c_alpha_smooth=0.0)
+        fx_wave_c1, _ = run_wigley(1.0, heave_z=0.0, steps=60, sponge_w=sponge_wave, wave=wave_head, c_alpha_smooth=1.0)
+        print(
+            f"  [6B-2 sk_evolve_two_level_fsi_f64 1000:1] hydrostatic rest (cAlpha=1.0): F_x={fx_rest_c1:.3e} N; "
+            f"wave towing F_x(cAlpha=0.0)={fx_wave_c0:.3f} N, F_x(cAlpha=1.0)={fx_wave_c1:.3f} N"
+        )
+        assert abs(fx_rest_c1) < 1e-2, f"Hydrostatic rest perturbed by cAlphaSmooth=1.0: F_x={fx_rest_c1}"
+        assert fx_wave_c1 > 0.0 and math.isfinite(fx_wave_c1), f"Invalid towing+wave drag with cAlphaSmooth=1.0: {fx_wave_c1}"
+
+        # Measure actual free-surface sharpness on the same 1000:1 towing + incident Stokes wave tank
+        tfm = np.isin(bc_tag, (BC_FLUID, BC_OPEN_OUTLET, BC_DIRICHLET_INLET)).astype(np.float64)
+        tchi = np.zeros((nx, ny, nz), dtype=np.float64)
+        ta0 = (Z <= 0.0).astype(np.float64)
+        ta0[:, :, -1] = 0.0
+        tv0 = np.zeros((nx, ny, nz, 3), dtype=np.float64)
+        tv0[..., 0] = 1.0 * (bc_tag != BC_ATMOSPHERE)
+        tp0 = np.zeros((nx, ny, nz), dtype=np.float64)
+        wave_metrics = {}
+        for c_a in (0.0, 1.0):
+            tphys = dict(
+                rhoWater=1000.0, rhoAir=1.2, nu=1e-3, nuAlpha=1e-3,
+                gammaBrink=400.0, uInf=1.0, gravZ=grav_z, zRef=0.0,
+                cAlphaSmooth=c_a, pcgMaxIt=160,
+            )
+            a_fin = run_diag_alpha(pts, bc_tag, sponge_wave, tchi, ta0, tv0, tp0, (nx, ny, nz), dx, 0.02, 60, tphys, wave_head)
+            a_fl = a_fin[tfm > 0.5]
+            w_alpha = float(np.sum(tfm * 4.0 * a_fin * (1.0 - a_fin)) * (dx ** 3))
+            smeared = int(np.sum((tfm > 0.5) & (a_fin > 0.05) & (a_fin < 0.95)))
+            wave_metrics[c_a] = (w_alpha, smeared, float(a_fl.min()), float(a_fl.max()))
+            print(
+                f"  [6B-2 1000:1 Wave+Towing 60 steps] cAlphaSmooth={c_a:.1f}: "
+                f"W_alpha={w_alpha:.5f} m^3, smeared={smeared:3d}, alpha=[{a_fl.min():+.6f}, {a_fl.max():.6f}]"
+            )
+            assert a_fl.min() >= -1e-6 and a_fl.max() <= 1.0 + 1e-6, (
+                f"Wave+towing alpha overshoot/undershoot (cAlpha={c_a}): [{a_fl.min()}, {a_fl.max()}]"
+            )
+        w0_w, sm0_w, _, _ = wave_metrics[0.0]
+        w1_w, sm1_w, _, _ = wave_metrics[1.0]
+        sharp_gain_w = (1.0 - w1_w / w0_w) * 100.0
+        print(f"  => Wave+towing sharpness gain: W_alpha reduced by {sharp_gain_w:.1f}% ({w0_w:.5f} -> {w1_w:.5f}), smeared {sm0_w} -> {sm1_w}")
+        assert w1_w < 0.95 * w0_w and sm1_w <= sm0_w, (
+            f"Expected cAlphaSmooth=1.0 to sharpen towing+wave interface: W={w1_w} vs {w0_w}, smeared={sm1_w} vs {sm0_w}"
+        )
+        print("  PASS: Smooth VOF interface compression sharpness, [0, 1] boundedness & V1 volume conservation verified!")
 
     print("\nALL SEAKEEPING FINITE-RE FSI VALIDATION BENCHMARKS PASSED.")
     return 0

@@ -80,6 +80,7 @@ class SkCutPhysCfgC(ctypes.Structure):
         ("uInf", ctypes.c_double),
         ("gravZ", ctypes.c_double),
         ("zRef", ctypes.c_double),
+        ("cAlphaSmooth", ctypes.c_double),
         ("pcgMaxIt", ctypes.c_int32),
     ]
 
@@ -94,6 +95,7 @@ class SkCutPhysCfgCotC(ctypes.Structure):
         ("uInf", ctypes.c_double),
         ("gravZ", ctypes.c_double),
         ("zRef", ctypes.c_double),
+        ("cAlphaSmooth", ctypes.c_double),
     ]
 
 
@@ -551,7 +553,7 @@ class SeakeepingFsiEngine:
         phys_c = SkCutPhysCfgC(
             phys["rhoWater"], phys["rhoAir"], phys["nu"], phys["nuAlpha"],
             phys["gammaBrink"], phys["uInf"], phys["gravZ"], float(phys.get("zRef", 0.0)),
-            int(phys["pcgMaxIt"]),
+            float(phys.get("cAlphaSmooth", 0.0)), int(phys["pcgMaxIt"]),
         )
         w = self._resolve_wave(wave, sea_comps, sea_enable, water_depth=water_depth)
         wave_c = SkCutWaveC(
@@ -744,6 +746,7 @@ class SeakeepingFsiEngine:
             "d_quat": np.array([d_pose.quat.wx.re, d_pose.quat.wx.im, d_pose.quat.yz.re, d_pose.quat.yz.im], dtype=np.float64),
             "d_demi": float(d_pose.demihullOffset),
             "d_uInf": float(d_phys.uInf),
+            "d_cAlphaSmooth": float(d_phys.cAlphaSmooth),
             "d_foils": [
                 {
                     "thickness": float(d_foils.el[i].section.thickness),

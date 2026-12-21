@@ -39,16 +39,18 @@ case class SkCutFluidState[N](
 
 // Physical parameters for differentiable finite-Re two-phase cut-cell FSI evolution.
 // `zRef` is the still-water free-surface reference elevation for `p_rgh = p + rho * g * (z - zRef)`.
+// `cAlphaSmooth` toggles C-infinity conservative VOF interface compression (`0.0` = pure smooth-upwind).
 case class SkCutPhysCfg(
-  rhoWater:   F64,
-  rhoAir:     F64,
-  nu:         F64,
-  nuAlpha:    F64,
-  gammaBrink: F64,
-  uInf:       F64,
-  gravZ:      F64,
-  zRef:       F64,
-  pcgMaxIt:   I32,
+  rhoWater:     F64,
+  rhoAir:       F64,
+  nu:           F64,
+  nuAlpha:      F64,
+  gammaBrink:   F64,
+  uInf:         F64,
+  gravZ:        F64,
+  zRef:         F64,
+  cAlphaSmooth: F64,
+  pcgMaxIt:     I32,
 )
 
 def skEastFluxView[N](
@@ -269,6 +271,7 @@ kernel def sk_evolve_two_level_fsi_f64[N, K, P, S, C](
   val ap = cutFaceApertures(chi, fm, dims)
   val apP = cutFaceApertures(chi, nw, dims)
   val gScale = cutGradScale(nw, dims)
+  val gScaleFm = cutGradScale(fm, dims)
 
   // West boundary inflow flux on outer x-min inlet cells (`inMask == 1`, `nwXm == 0`, so `apP._1.re == 0`).
   val nwXm = nw.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
@@ -369,18 +372,19 @@ kernel def sk_evolve_two_level_fsi_f64[N, K, P, S, C](
       }
     }.toBuf
 
-    // 1. Smooth-upwind VOF advection + cut-cell diffusion + wave-maker/calm-beach sponge relaxation
-    //    (outer x-min inlet cells pinned to `alpha0`).
+    // 1. Smooth-upwind VOF advection + C-infinity conservative interface compression + cut-cell diffusion
+    //    + wave-maker/calm-beach sponge relaxation (outer x-min inlet cells pinned to `alpha0`).
     val advA = cutAdvectUpwind(a, faceU, ap, dims, invDx)
+    val divC = cutVofCompressDiv(a, u, ap, gScaleFm, dims, invDx, phys.cAlphaSmooth)
     val lapA = cutLapFromAp(a, ap, dims, invDx2)
-    val alphaNext = a.view.zip(alpha0.view).zip(advA.view.zip(lapA.view))
+    val alphaNext = a.view.zip(alpha0.view).zip(advA.view.zip(divC.view).zip(lapA.view))
       .zip(waveTarget.view.zip(alphaCalm.view))
       .zip(spWave.view.zip(spCalm.view))
       .zip(fm.view.zip(inMask.view))
       .map { (rest, fmi) =>
-        val ((((ai, a0i), (adva, la)), (wt, ac)), (sw, sc)) = rest
+        val ((((ai, a0i), ((adva, dc), la)), (wt, ac)), (sw, sc)) = rest
         val (fi, im) = fmi
-        val aStep = ai + dt * fi * (-adva + phys.nuAlpha * la)
+        val aStep = ai + dt * fi * (-adva - dc + phys.nuAlpha * la)
         val aSp1 = lerp(aStep, wt._1, sw)
         val aSp2 = lerp(aSp1, ac, sc)
         im * a0i + (1.0 - im) * aSp2
