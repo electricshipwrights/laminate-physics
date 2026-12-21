@@ -97,3 +97,20 @@ Towed at $\text{Fr} = 0.20$ ($U_0 = 1.0850\text{ m/s}$, $M = 150.0\text{ kg}$, $
 ### Honest Engineering Trade-Offs
 - **Coarse-Draft Resolution (`dx = 5.0 cm`, $T/\Delta x = 3.75$ cells) & Fixed 18-Sweep Poisson**: Nonlinear bow reflection and finite boundary-layer resolution add ~`20–35%` higher short/resonant-wave $\sigma_{AW}$ than inviscid slender-body Gerritsma–Beukelman strip theory, while in oblique quartering waves ($\beta = 135^\circ$) nonlinear wave-slope/sway-roll coupling near Doppler-shifted encounter resonance amplifies Roll RAO relative to uncoupled linear strip theory (`3.47` vs. `1.73`).
 - **Narrow Towing Channel vs. 4-Wall Directional Basin**: On the narrow `1.60 m` head-wave channel (`160 × 32 × 20`, slip walls), transverse radiated waves reflect at $\lambda/L = 1.50$ (`0.626` vs. `0.810`); switching to the `3.20 m`-wide 4-wall relaxation basin (`128 × 64 × 20`) eliminates side-wall reflections across roll decay and oblique/beam-wave headings at `1.60×` per-step GPU cost (`15.10 ms/step` vs. `9.81 ms/step`).
+
+---
+
+## 7. Differentiable Finite-Re FSI Evolution (`@grad sk_evolve_two_level_fsi_f64`)
+
+Upgraded from the PR #11 linear-Stokes prototype to finite-Re two-phase hydrodynamics in `lam_seakeeping/seakeeping.lay`, preserving full reverse-mode `@grad` differentiability through `Solver.evolve` + `Solver.pcg` + two-level `SDFBrick` `scatterAdd` AD:
+
+- **Discrete Physics**:
+  1. **Nonlinear Smooth-Upwind Advection (`skCutAdvectUpwind`)**: $C^\infty$-smooth velocity split $u^\pm = \tfrac{1}{2}(u \pm \sqrt{u^2 + \epsilon_u^2})$ ($\epsilon_u = 10^{-6}$) for both $(\mathbf{u}\cdot\nabla)\mathbf{u}$ momentum and VOF $\alpha$ transport — preserves uniform fields identically across cut cells, maintains TVD upwind stability at finite $Re$, and gives automatic convective outflow at open outlets.
+  2. **Strictly SPD Variable-Density `p_rgh` Pressure-Poisson Projection (`Solver.pcg` + `skCutPoissonApply`)**: Solves the Brinkman-consistent piezometric pressure equation ($p_{\text{rgh}} = p + \rho g z$) with diagonal Jacobi preconditioning (`tol = 1e-10`) and matched face-mobility velocity correction for unconditional `1000:1` water-air and cut-cell stability.
+  3. **Open-Water `bc` Semantics**: Inlet (`bc = 1.0`, Dirichlet velocity + exact West boundary inflow flux), open outlet (`bc = -1.0`, $p_{\text{rgh}} = 0$ + convective outflow), open atmosphere (`bc = -2.0`, $p_{\text{rgh}} = 0$ + zero-gradient velocity + fluid-side face density), sealed walls (`bc = -1.5`), and interior fluid (`bc = 0.0`).
+- **Verification & Physics Benchmarks (`scripts/validate_seakeeping_fsi.py`)**:
+  - **Multi-Backend Parity**: `12/12` PASS on `lam check -all -backend all` (VM + C99 + `c-emu` `df64` + Apple Metal GPU) and clean `lam compile -target swift` Swift 6 Metal bindings.
+  - **Exhaustive G4 `@grad` AD**: `658/658` coordinates PASS (`med_rel = 0.00e+00`, `max_rel = 6.29e-08` vs `1e-4` G4 gate) across `(pts, bc, alpha0, vel0, p0, dx, dt, phys, pool, coarse, brickGeom, pose, epsSdf)`.
+  - **Exact Open-Water Freestream Preservation (`chi = 0`)**: $|F_x| = 0.000\text{ N}$ at $U \in \{0.5, 1.5\}\text{ m/s}$.
+  - **Finite-Re Quadratic Drag Scaling (`F_x ∝ U^2`, `28×16×16` Two-Level `SDFBrick` Sphere, $R = 0.30\text{ m}$, $\nu = 10^{-4}$)**: $U \in \{0.5, 1.0, 1.5, 2.0\}\text{ m/s}$ ($Re = 3{,}000\text{–}12{,}000$) yields $F_x = 103.1,\; 392.8,\; 866.6,\; 1523.5\text{ N}$ ($C_D = 2.92 \to 2.69$, `8.0%` spread), log-log exponent **`p = 1.9420`** (vs linear Stokes $p = 1.0$).
+  - **Two-Phase `1000:1` Water+Air Free-Surface Wigley Hull (`g = 9.81`, open inlet/outlet/atmosphere)**: hydrostatic rest $|F_x| = 3.77 \times 10^{-4}\text{ N}$, towing drag $F_x(1.0\text{ m/s}) = 333.9\text{ N} \to F_x(1.5\text{ m/s}) = 769.1\text{ N}$ (`2.30×` vs $U^2 = 2.25\times$), heave-draft sensitivity $\Delta F_x(+0.12\text{ m}) = -28.35\text{ N}$.

@@ -309,6 +309,54 @@ def build_sk0_two_level_tests(existing_sk_probs):
     return {"id": "sk0_sdf_two_level_hull", "tests": tests}
 
 
+def _pos_smooth(v: np.ndarray, eps_u: float = 1e-6) -> np.ndarray:
+    return 0.5 * (v + np.sqrt(v * v + eps_u * eps_u))
+
+
+def _neg_smooth(v: np.ndarray, eps_u: float = 1e-6) -> np.ndarray:
+    return 0.5 * (v - np.sqrt(v * v + eps_u * eps_u))
+
+
+def _advect_upwind(q, fuxm, fuxp, fuym, fuyp, fuzm, fuzp, aps, inv_dx):
+    axm, axp, aym, ayp, azm, azp = aps
+    qxm, qxp = shift3d_zero(q, -1, 0, 0), shift3d_zero(q, 1, 0, 0)
+    qym, qyp = shift3d_zero(q, 0, -1, 0), shift3d_zero(q, 0, 1, 0)
+    qzm, qzp = shift3d_zero(q, 0, 0, -1), shift3d_zero(q, 0, 0, 1)
+    return inv_dx * (
+        axm * _pos_smooth(fuxm) * (q - qxm) + axp * _neg_smooth(fuxp) * (qxp - q)
+        + aym * _pos_smooth(fuym) * (q - qym) + ayp * _neg_smooth(fuyp) * (qyp - q)
+        + azm * _pos_smooth(fuzm) * (q - qzm) + azp * _neg_smooth(fuzp) * (qzp - q)
+    )
+
+
+def _pcg_solve_f64(apply_a, diag_a, rhs, x0, tol, max_it):
+    x = x0.copy()
+    r = rhs - apply_a(x)
+    bnorm = float(np.linalg.norm(rhs))
+    scale = max(bnorm, 1.0)
+    if float(np.linalg.norm(r)) <= tol * scale:
+        return x, 0
+    z = r / diag_a
+    p = z.copy()
+    rz = float(np.sum(r * z))
+    for it in range(1, max_it + 1):
+        ap = apply_a(p)
+        pap = float(np.sum(p * ap))
+        if abs(pap) < 1e-30:
+            break
+        alpha = rz / pap
+        x = x + alpha * p
+        r = r - alpha * ap
+        if float(np.linalg.norm(r)) <= tol * scale:
+            return x, it
+        z = r / diag_a
+        rz_new = float(np.sum(r * z))
+        beta = rz_new / rz if abs(rz) > 1e-30 else 0.0
+        p = z + beta * p
+        rz = rz_new
+    return x, max_it
+
+
 def build_sk_evolve_two_level_fsi_test():
     brick = make_compact_two_level_brick()
     cg = (0.03, -0.02, 0.01)
@@ -318,21 +366,57 @@ def build_sk_evolve_two_level_fsi_test():
     demi = 0.28
     eps_sdf = 1.15
 
-    dims, dx, pts, bc, fm, chi, n_fine, n_coarse = build_uniform_smooth_grid_3x3x3(
+    dims, dx, pts, _, _, _, _, _ = build_uniform_smooth_grid_3x3x3(
         brick, cg, piv, rot_t, demi, eps_sdf
     )
     nx, ny, nz = dims
-    dt = 0.008
-    steps = 6
+
+    # Exercise all 5 open-water BC classes with safe G4 FD margins from all thresholds
+    # (-1.75 atm, -1.125 wall, -0.5 outlet, +0.5 inlet):
+    #   inlet (1.0), interior (0.0), open outlet (-1.0), solid wall (-1.5), open atmosphere (-2.0).
+    bc = np.zeros(dims, dtype=np.float64)
+    bc[0, :, :] = 1.0
+    bc[2, :, :] = -1.0
+    bc[0, 0, 0] = -1.5
+    bc[1, 2, 2] = -2.0
+
+    fm = (bc > -1.125).astype(np.float64)
+    is_atm = (bc < -1.75).astype(np.float64)
+    nw = fm + is_atm
+    in_mask = (bc > 0.5).astype(np.float64)
+    out_mask = np.where(bc < -0.5, fm, 0.0)
+    p_free = fm * (1.0 - out_mask)
+
+    chi = np.zeros(dims, dtype=np.float64)
+    n_fine = 0
+    n_coarse = 0
+    idx = 0
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                phi, _ = sample_two_level_brick_py(brick, cg, piv, rot_t, demi, pts[idx])
+                chi[ix, iy, iz] = smoothstep_chi(phi, eps_sdf) * fm[ix, iy, iz]
+                if fm[ix, iy, iz] > 0.5:
+                    is_fine, _ = classify_point_fine_or_coarse(brick, cg, piv, rot_t, demi, pts[idx])
+                    if is_fine:
+                        n_fine += 1
+                    else:
+                        n_coarse += 1
+                idx += 1
+    assert n_fine >= 4 and n_coarse >= 4, f"need both fine ({n_fine}) and coarse ({n_coarse}) fluid cells"
+
+    dt = 0.012
+    steps = 5
 
     rho_water = 1.0
     rho_air = 0.2
-    nu = 0.04
-    nu_alpha = 0.03
-    gamma_brink = 12.0
-    cp_sq = 0.35
-    kappa_p = 0.04
+    nu = 0.03
+    nu_alpha = 0.025
+    gamma_brink = 10.0
+    u_inf = 0.45
     grav_z = 0.15
+    pcg_max_it = 80
+    pcg_tol = 1.0e-10
 
     alpha = np.zeros(dims, dtype=np.float64)
     ux = np.zeros(dims, dtype=np.float64)
@@ -343,9 +427,9 @@ def build_sk_evolve_two_level_fsi_test():
         for iy in range(ny):
             for iz in range(nz):
                 alpha[ix, iy, iz] = 0.55 - 0.16 * (iz - 1) + 0.05 * math.sin(0.9 * ix + 0.7 * iy)
-                ux[ix, iy, iz] = 0.35 + 0.06 * math.cos(0.8 * iy + 0.5 * iz)
-                uy[ix, iy, iz] = 0.04 * math.sin(1.1 * ix - 0.6 * iz)
-                uz[ix, iy, iz] = -0.03 * math.cos(0.7 * ix + 0.9 * iy)
+                ux[ix, iy, iz] = 0.40 + 0.06 * math.cos(0.8 * iy + 0.5 * iz)
+                uy[ix, iy, iz] = 0.05 * math.sin(1.1 * ix - 0.6 * iz)
+                uz[ix, iy, iz] = -0.04 * math.cos(0.7 * ix + 0.9 * iy)
                 p_arr[ix, iy, iz] = 0.12 + 0.05 * (1 - iz) + 0.03 * math.sin(0.6 * ix + 0.8 * iy)
 
     bc_flat = [float(x) for x in bc.reshape(-1)]
@@ -356,12 +440,36 @@ def build_sk_evolve_two_level_fsi_test():
     inv_dx = 1.0 / dx
     inv_2dx = 0.5 * inv_dx
     inv_dx2 = inv_dx * inv_dx
+    inv_dt = 1.0 / dt
+    sigma_reg = 1.0e-10 * inv_dx2 / rho_water
+    d_pin = inv_dx2 / rho_water
 
     aps, (cxm, cxp, fmxm, fmxp) = compute_face_apertures(chi, fm)
-    axm, axp, aym, ayp, azm, azp = aps
+    fmym, fmyp = shift3d_zero(fm, 0, -1, 0), shift3d_zero(fm, 0, 1, 0)
+    fmzm, fmzp = shift3d_zero(fm, 0, 0, -1), shift3d_zero(fm, 0, 0, 1)
+
+    ap_ps, (_, _, nwxm, nwxp) = compute_face_apertures(chi, nw)
+    apx_re, apx_im, apy_re, apy_im, apz_re, apz_im = ap_ps
+    nwym, nwyp = shift3d_zero(nw, 0, -1, 0), shift3d_zero(nw, 0, 1, 0)
+    nwzm, nwzp = shift3d_zero(nw, 0, 0, -1), shift3d_zero(nw, 0, 0, 1)
+
+    gx_scale = 2.0 / np.maximum(nw * (nwxm + nwxp), 1.0)
+    gy_scale = 2.0 / np.maximum(nw * (nwym + nwyp), 1.0)
+    gz_scale = 2.0 / np.maximum(nw * (nwzm + nwzp), 1.0)
+
+    in_flux_w = in_mask * (1.0 - fmxm) * (1.0 - chi) * u_inf
+    brink_denom = 1.0 + dt * gamma_brink * chi
+    z_arr = np.array([pt[2] for pt in pts], dtype=np.float64).reshape(dims)
+    gz_xm = 0.5 * grav_z * (z_arr + shift3d_zero(z_arr, -1, 0, 0))
+    gz_xp = 0.5 * grav_z * (z_arr + shift3d_zero(z_arr, 1, 0, 0))
+    gz_ym = 0.5 * grav_z * (z_arr + shift3d_zero(z_arr, 0, -1, 0))
+    gz_yp = 0.5 * grav_z * (z_arr + shift3d_zero(z_arr, 0, 1, 0))
+    gz_zm = 0.5 * grav_z * (z_arr + shift3d_zero(z_arr, 0, 0, -1))
+    gz_zp = 0.5 * grav_z * (z_arr + shift3d_zero(z_arr, 0, 0, 1))
+    dt_over_dx = dt * inv_dx
     grad_chi_x = fm * inv_2dx * (fmxp * (cxp - chi) + fmxm * (chi - cxm))
 
-    # Sanity check: uniform alpha == 1.0 stays identically 1.0 across cut-cell apertures!
+    # Sanity check: uniform scalar stays identically constant under smooth-upwind advection across cut cells!
     a_uni = np.ones(dims, dtype=np.float64)
     fuxm0 = 0.5 * (ux + shift3d_zero(ux, -1, 0, 0))
     fuxp0 = 0.5 * (ux + shift3d_zero(ux, 1, 0, 0))
@@ -369,71 +477,119 @@ def build_sk_evolve_two_level_fsi_test():
     fuyp0 = 0.5 * (uy + shift3d_zero(uy, 0, 1, 0))
     fuzm0 = 0.5 * (uz + shift3d_zero(uz, 0, 0, -1))
     fuzp0 = 0.5 * (uz + shift3d_zero(uz, 0, 0, 1))
-    adv_uni = inv_2dx * (
-        axp * fuxp0 * (shift3d_zero(a_uni, 1, 0, 0) - a_uni) + axm * fuxm0 * (a_uni - shift3d_zero(a_uni, -1, 0, 0))
-        + ayp * fuyp0 * (shift3d_zero(a_uni, 0, 1, 0) - a_uni) + aym * fuym0 * (a_uni - shift3d_zero(a_uni, 0, -1, 0))
-        + azp * fuzp0 * (shift3d_zero(a_uni, 0, 0, 1) - a_uni) + azm * fuzm0 * (a_uni - shift3d_zero(a_uni, 0, 0, -1))
-    )
+    adv_uni = _advect_upwind(a_uni, fuxm0, fuxp0, fuym0, fuyp0, fuzm0, fuzp0, aps, inv_dx)
     assert np.max(np.abs(adv_uni)) < 1e-15, f"uniform fluid drift: {np.max(np.abs(adv_uni))}"
 
     a = alpha.copy()
     u_x, u_y, u_z = ux.copy(), uy.copy(), uz.copy()
     p = p_arr.copy()
+    max_pcg_it = 0
     for _ in range(steps):
-        lap_a = cut_laplacian_from_ap(a, aps, inv_dx2)
         fuxm = 0.5 * (u_x + shift3d_zero(u_x, -1, 0, 0))
         fuxp = 0.5 * (u_x + shift3d_zero(u_x, 1, 0, 0))
         fuym = 0.5 * (u_y + shift3d_zero(u_y, 0, -1, 0))
         fuyp = 0.5 * (u_y + shift3d_zero(u_y, 0, 1, 0))
         fuzm = 0.5 * (u_z + shift3d_zero(u_z, 0, 0, -1))
         fuzp = 0.5 * (u_z + shift3d_zero(u_z, 0, 0, 1))
-        ax_m, ax_p = shift3d_zero(a, -1, 0, 0), shift3d_zero(a, 1, 0, 0)
-        ay_m, ay_p = shift3d_zero(a, 0, -1, 0), shift3d_zero(a, 0, 1, 0)
-        az_m, az_p = shift3d_zero(a, 0, 0, -1), shift3d_zero(a, 0, 0, 1)
-        adv_term = inv_2dx * (
-            axp * fuxp * (ax_p - a) + axm * fuxm * (a - ax_m)
-            + ayp * fuyp * (ay_p - a) + aym * fuym * (a - ay_m)
-            + azp * fuzp * (az_p - a) + azm * fuzm * (a - az_m)
-        )
-        a_next = a + dt * fm * (-adv_term + nu_alpha * lap_a)
 
+        # 1. Smooth-upwind VOF advection + diffusion (inlet pinned to alpha0)
+        adv_a = _advect_upwind(a, fuxm, fuxp, fuym, fuyp, fuzm, fuzp, aps, inv_dx)
+        lap_a = cut_laplacian_from_ap(a, aps, inv_dx2)
+        a_next = in_mask * alpha + (1.0 - in_mask) * (a + dt * fm * (-adv_a + nu_alpha * lap_a))
+        assert np.all((a_next > 0.02) & (a_next < 0.98)), f"alpha left smooth clamp range: [{a_next.min()}, {a_next.max()}]"
+
+        # 2. Nonlinear momentum predictor (u*)
+        adv_ux = _advect_upwind(u_x, fuxm, fuxp, fuym, fuyp, fuzm, fuzp, aps, inv_dx)
+        adv_uy = _advect_upwind(u_y, fuxm, fuxp, fuym, fuyp, fuzm, fuzp, aps, inv_dx)
+        adv_uz = _advect_upwind(u_z, fuxm, fuxp, fuym, fuyp, fuzm, fuzp, aps, inv_dx)
         lap_ux = cut_laplacian_from_ap(u_x, aps, inv_dx2)
         lap_uy = cut_laplacian_from_ap(u_y, aps, inv_dx2)
         lap_uz = cut_laplacian_from_ap(u_z, aps, inv_dx2)
-        pxm, pxp = shift3d_zero(p, -1, 0, 0), shift3d_zero(p, 1, 0, 0)
-        pym, pyp = shift3d_zero(p, 0, -1, 0), shift3d_zero(p, 0, 1, 0)
-        pzm, pzp = shift3d_zero(p, 0, 0, -1), shift3d_zero(p, 0, 0, 1)
-        gpx = inv_2dx * (axp * (pxp - p) + axm * (p - pxm))
-        gpy = inv_2dx * (ayp * (pyp - p) + aym * (p - pym))
-        gpz = inv_2dx * (azp * (pzp - p) + azm * (p - pzm))
-        a_safe = np.clip(a, 0.0, 1.0)
-        # Keep strictly interior to (0, 1) during fixture for smooth G4 FD across clamp
-        assert np.all((a > 0.02) & (a < 0.98)), f"alpha left smooth clamp range: [{a.min()}, {a.max()}]"
-        inv_rho = 1.0 / (rho_air + (rho_water - rho_air) * a_safe)
-        denom = 1.0 + dt * gamma_brink * chi
-        ux_next = fm * (u_x + dt * (-gpx * inv_rho + nu * lap_ux)) / denom
-        uy_next = fm * (u_y + dt * (-gpy * inv_rho + nu * lap_uy)) / denom
-        uz_next = fm * (u_z + dt * (-gpz * inv_rho + nu * lap_uz - grav_z)) / denom
 
-        lap_p = cut_laplacian_from_ap(p, aps, inv_dx2)
-        div_u = inv_2dx * (
-            axp * (ux_next + shift3d_zero(ux_next, 1, 0, 0)) - axm * (ux_next + shift3d_zero(ux_next, -1, 0, 0))
-            + ayp * (uy_next + shift3d_zero(uy_next, 0, 1, 0)) - aym * (uy_next + shift3d_zero(uy_next, 0, -1, 0))
-            + azp * (uz_next + shift3d_zero(uz_next, 0, 0, 1)) - azm * (uz_next + shift3d_zero(uz_next, 0, 0, -1))
-        )
-        p_next = p + dt * fm * (-cp_sq * div_u + kappa_p * lap_p)
+        ux_in = (1.0 - chi) * u_inf
+        ux_s = in_mask * ux_in + (1.0 - in_mask) * (fm * (u_x + dt * (-adv_ux + nu * lap_ux)) / brink_denom)
+        uy_s = (1.0 - in_mask) * (fm * (u_y + dt * (-adv_uy + nu * lap_uy)) / brink_denom)
+        uz_s = (1.0 - in_mask) * (fm * (u_z + dt * (-adv_uz + nu * lap_uz)) / brink_denom)
+
+        # 3. SPD variable-density Brinkman-consistent p_rgh pressure-Poisson projection
+        rho_phys = rho_air + (rho_water - rho_air) * np.clip(a_next, 0.0, 1.0)
+        rho_eff = rho_phys * brink_denom
+        rxm, rxp = shift3d_zero(rho_eff, -1, 0, 0), shift3d_zero(rho_eff, 1, 0, 0)
+        rym, ryp = shift3d_zero(rho_eff, 0, -1, 0), shift3d_zero(rho_eff, 0, 1, 0)
+        rzm, rzp = shift3d_zero(rho_eff, 0, 0, -1), shift3d_zero(rho_eff, 0, 0, 1)
+
+        bx_re = apx_re * 2.0 / (rho_eff + fmxm * rxm + (1.0 - fmxm) * rho_eff)
+        bx_im = apx_im * 2.0 / (rho_eff + fmxp * rxp + (1.0 - fmxp) * rho_eff)
+        by_re = apy_re * 2.0 / (rho_eff + fmym * rym + (1.0 - fmym) * rho_eff)
+        by_im = apy_im * 2.0 / (rho_eff + fmyp * ryp + (1.0 - fmyp) * rho_eff)
+        bz_re = apz_re * 2.0 / (rho_eff + fmzm * rzm + (1.0 - fmzm) * rho_eff)
+        bz_im = apz_im * 2.0 / (rho_eff + fmzp * rzp + (1.0 - fmzp) * rho_eff)
+
+        rpxm, rpxp = shift3d_zero(rho_phys, -1, 0, 0), shift3d_zero(rho_phys, 1, 0, 0)
+        rpym, rpyp = shift3d_zero(rho_phys, 0, -1, 0), shift3d_zero(rho_phys, 0, 1, 0)
+        rpzm, rpzp = shift3d_zero(rho_phys, 0, 0, -1), shift3d_zero(rho_phys, 0, 0, 1)
+        qx_re, qx_im = gz_xm * fmxm * (rho_phys - rpxm), gz_xp * fmxp * (rpxp - rho_phys)
+        qy_re, qy_im = gz_ym * fmym * (rho_phys - rpym), gz_yp * fmyp * (rpyp - rho_phys)
+        qz_re, qz_im = gz_zm * fmzm * (rho_phys - rpzm), gz_zp * fmzp * (rpzp - rho_phys)
+
+        usxm, usxp = shift3d_zero(ux_s, -1, 0, 0), shift3d_zero(ux_s, 1, 0, 0)
+        usym, usyp = shift3d_zero(uy_s, 0, -1, 0), shift3d_zero(uy_s, 0, 1, 0)
+        uszm, uszp = shift3d_zero(uz_s, 0, 0, -1), shift3d_zero(uz_s, 0, 0, 1)
+
+        flx_e = apx_im * (ux_s + 0.5 * fmxp * (usxp - ux_s)) + dt_over_dx * bx_im * qx_im
+        flx_w = apx_re * (ux_s + 0.5 * fmxm * (usxm - ux_s)) + dt_over_dx * bx_re * qx_re + in_flux_w
+        fly_n = apy_im * (uy_s + 0.5 * fmyp * (usyp - uy_s)) + dt_over_dx * by_im * qy_im
+        fly_s = apy_re * (uy_s + 0.5 * fmym * (usym - uy_s)) + dt_over_dx * by_re * qy_re
+        flz_t = apz_im * (uz_s + 0.5 * fmzp * (uszp - uz_s)) + dt_over_dx * bz_im * qz_im
+        flz_b = apz_re * (uz_s + 0.5 * fmzm * (uszm - uz_s)) + dt_over_dx * bz_re * qz_re
+
+        div_us = inv_dx * ((flx_e - flx_w) + (fly_n - fly_s) + (flz_t - flz_b))
+        rhs = p_free * (-inv_dt * div_us)
+        diag_a = p_free * (inv_dx2 * (bx_re + bx_im + by_re + by_im + bz_re + bz_im) + sigma_reg) + (1.0 - p_free) * d_pin
+
+        def apply_a(v):
+            vm = p_free * v
+            vxm, vxp = shift3d_zero(vm, -1, 0, 0), shift3d_zero(vm, 1, 0, 0)
+            vym, vyp = shift3d_zero(vm, 0, -1, 0), shift3d_zero(vm, 0, 1, 0)
+            vzm, vzp = shift3d_zero(vm, 0, 0, -1), shift3d_zero(vm, 0, 0, 1)
+            av_free = inv_dx2 * (
+                bx_re * (vm - vxm) + bx_im * (vm - vxp)
+                + by_re * (vm - vym) + by_im * (vm - vyp)
+                + bz_re * (vm - vzm) + bz_im * (vm - vzp)
+            ) + sigma_reg * vm
+            return p_free * av_free + (1.0 - p_free) * (d_pin * v)
+
+        p_solved, it_used = _pcg_solve_f64(apply_a, diag_a, rhs, p_free * p, pcg_tol, pcg_max_it)
+        max_pcg_it = max(max_pcg_it, it_used)
+        p_next = p_free * p_solved
+
+        # 4. Matched face-mobility p_rgh velocity correction
+        pxm, pxp = shift3d_zero(p_next, -1, 0, 0), shift3d_zero(p_next, 1, 0, 0)
+        pym, pyp = shift3d_zero(p_next, 0, -1, 0), shift3d_zero(p_next, 0, 1, 0)
+        pzm, pzp = shift3d_zero(p_next, 0, 0, -1), shift3d_zero(p_next, 0, 0, 1)
+
+        gpx = inv_2dx * gx_scale * (bx_im * ((pxp - p_next) - qx_im) + bx_re * ((p_next - pxm) - qx_re))
+        gpy = inv_2dx * gy_scale * (by_im * ((pyp - p_next) - qy_im) + by_re * ((p_next - pym) - qy_re))
+        gpz = inv_2dx * gz_scale * (bz_im * ((pzp - p_next) - qz_im) + bz_re * ((p_next - pzm) - qz_re))
+
+        ux_next = in_mask * ux_in + (1.0 - in_mask) * (fm * (ux_s - dt * gpx))
+        uy_next = (1.0 - in_mask) * (fm * (uy_s - dt * gpy))
+        uz_next = (1.0 - in_mask) * (fm * (uz_s - dt * gpz))
         a, u_x, u_y, u_z, p = a_next, ux_next, uy_next, uz_next, p_next
 
-    assert np.all((a > 0.02) & (a < 0.98)), f"final alpha left smooth clamp range: [{a.min()}, {a.max()}]"
     cell_vol = dx ** 3
     rho_f = rho_air + (rho_water - rho_air) * np.clip(a, 0.0, 1.0)
-    out = float(np.sum(cell_vol * fm * (p * grad_chi_x + gamma_brink * chi * rho_f * u_x)))
+    p_tot = p - rho_f * grav_z * z_arr
+    out = float(np.sum(cell_vol * fm * (p_tot * grad_chi_x + gamma_brink * chi * rho_f * u_x)))
 
-    phys_enc = rtuple(rho_water, rho_air, nu, nu_alpha, gamma_brink, cp_sq, kappa_p, grav_z)
-    print(f"sk_evolve_two_level_fsi_f64: dx={dx}, fine_cells={n_fine}, coarse_cells={n_coarse}, out={out:.12f}")
+    phys_enc = rtuple(rho_water, rho_air, nu, nu_alpha, gamma_brink, u_inf, grav_z, jint(pcg_max_it))
+    print(
+        f"sk_evolve_two_level_fsi_f64: dx={dx}, fine_cells={n_fine}, coarse_cells={n_coarse}, "
+        f"max_pcg_it={max_pcg_it}, out={out:.12f}"
+    )
     return {
         "id": "sk_evolve_two_level_fsi_f64",
-        "tol": 1e-11,
+        "tol": 1e-10,
         "tests": [{
             "in": [
                 [vec3(pt) for pt in pts],
