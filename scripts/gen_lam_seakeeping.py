@@ -18,6 +18,9 @@ Directional Oblique 2nd-Order Stokes Wave-Maker / Absorbing Beach + 8-Scalar 6-W
 Cell Layout (13 floats):
   Cell = ( ((alpha, nu_t), (chi, bc)), ( (x, (y, z)), ((u, (v, w)), (p_rgh, (p_prev, rhs))) ) )
 
+Irregular Sea (`sea` argument of sk1b..sk5, appended after `cfg`; 161 floats):
+  Sea = ( enable, Arr[ ((amp, (kx, ky)), (omega0, phase)), 32 ] )   -- linear Airy components summed in wave-maker cells
+
 Cfg Layout (31 floats):
   Cfg = ( (Sim6, Wave6), Hull19 )
     Sim6   = ( (dt, dx), ( (u_inf, c_alpha), (omega_j, beta_hb) ) )
@@ -226,7 +229,39 @@ def hull_sdf_chi_py(x, y, z, cfg):
     return sig * sig * (3.0 - 2.0 * sig)
 
 
-def stokes_wave_py(x, y, z, cfg):
+SEA_K = 32  # Must match `type SkSea = (F32, Arr[SkWaveComp, 32])` in seakeeping.lay
+SEA_OFF = (0.0, [(0.0, 0.0, 0.0, 0.0, 0.0)] * SEA_K)
+
+
+def j_sea(sea):
+    enable, comps = sea
+    assert len(comps) == SEA_K
+    return jpair(float(enable), [
+        jpair(jpair(float(a), jpair(float(kx), float(ky))), jpair(float(om0), float(ph)))
+        for (a, kx, ky, om0, ph) in comps
+    ])
+
+
+def sea_comp_kin_py(x, y, z, eta, comp, w_h):
+    amp, kx, ky, om0, ph = comp
+    k = math.sqrt(kx * kx + ky * ky)
+    k_safe = max(k, 1e-6)
+    psi = kx * x + ky * y - ph
+    cp, sp = math.cos(psi), math.sin(psi)
+    zw = min(z - eta, 0.0)
+    sz = clamp_py(zw + w_h, 0.0, w_h)
+    kh_safe = max(k * w_h, 0.05)
+    ep = math.exp(k * (sz - w_h))
+    em = math.exp(-k * (sz + w_h))
+    e0 = math.exp(-2.0 * kh_safe)
+    denom_s = max(1.0 - e0, 1e-6)
+    denom_c = 1.0 + e0
+    u_orb = amp * om0 * ((ep + em) / denom_s) * cp
+    vel = (u_orb * (kx / k_safe), u_orb * (ky / k_safe), amp * om0 * ((ep - em) / denom_s) * sp)
+    return vel, amp * cp * ((ep + em) / denom_c)
+
+
+def stokes_wave_py(x, y, z, cfg, sea=SEA_OFF, sp_in=1.0):
     _, dx, u_inf = cfg[0], cfg[1], cfg[2]
     w_amp, w_kx, w_ky, w_om0, w_phase, w_h = cfg[6:12]
     w_k = math.sqrt(w_kx * w_kx + w_ky * w_ky)
@@ -235,7 +270,11 @@ def stokes_wave_py(x, y, z, cfg):
     cp = math.cos(psi)
     sp = math.sin(psi)
     c2p = 2.0 * cp * cp - 1.0
-    eta = w_amp * cp + 0.5 * w_k * (w_amp * w_amp) * c2p
+    eta_p = w_amp * cp + 0.5 * w_k * (w_amp * w_amp) * c2p
+    use_sea = sea[0] > 0.5 and sp_in > 0.0
+    comps = sea[1]
+    eta_s = sum(c[0] * math.cos(c[1] * x + c[2] * y - c[4]) for c in comps) if use_sea else 0.0
+    eta = eta_p + eta_s
     a_wave = clamp_py(0.5 + (eta - z) / dx, 0.0, 1.0)
     a_calm = clamp_py(0.5 - z / dx, 0.0, 1.0)
     zw = min(z - eta, 0.0)
@@ -253,14 +292,23 @@ def stokes_wave_py(x, y, z, cfg):
     u_wave = u_inf + u_orb * (w_kx / k_safe)
     v_wave = u_orb * (w_ky / k_safe)
     w_wave = w_amp * w_om0 * sh_over_sh * sp
-    prgh_wave = RHO_W * GRAV * eta * ch_over_ch * a_wave
+    prgh_wave = RHO_W * GRAV * eta_p * ch_over_ch * a_wave
+    if use_sea:
+        p_s = 0.0
+        for c in comps:
+            dv, dp = sea_comp_kin_py(x, y, z, eta, c, w_h)
+            u_wave += dv[0]
+            v_wave += dv[1]
+            w_wave += dv[2]
+            p_s += dp
+        prgh_wave += RHO_W * GRAV * p_s * a_wave
     return a_wave, a_calm, (u_wave, v_wave, w_wave), prgh_wave
 
 
-def apply_vel_bc_py(vel, chi, bc, x, y, z, cz_m_vel, cfg):
+def apply_vel_bc_py(vel, chi, bc, x, y, z, cz_m_vel, cfg, sea=SEA_OFF):
     u_inf = cfg[2]
     ub = hull_body_vel_py(x, y, z, cfg)
-    _, _, vel_wave, _ = stokes_wave_py(x, y, z, cfg)
+    _, _, vel_wave, _ = stokes_wave_py(x, y, z, cfg, sea, sp_in_of(bc))
     vel_calm = (u_inf, 0.0, 0.0)
     chi_in = max(0.0, 2.0 * chi - 1.0)
     b_wt = 25.0 * chi_in * chi_in
@@ -378,7 +426,7 @@ def oracle_sk1a_cicsam_limiters(grid, dims, cfg):
     return out
 
 
-def oracle_sk1b_cicsam_advance(grid, dims, cfg):
+def oracle_sk1b_cicsam_advance(grid, dims, cfg, sea=SEA_OFF):
     dt, dx, _, c_alpha = cfg[0], cfg[1], cfg[2], cfg[3]
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m1 = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
@@ -415,7 +463,7 @@ def oracle_sk1b_cicsam_advance(grid, dims, cfg):
             wa += wm * cm[0] + wp * cp[0]
         a_wet_ext = wa / ws
         a_ext = lerp_py(a_adv, a_wet_ext, chi * chi)
-        a_wave, a_calm, _, _ = stokes_wave_py(x, y, z, cfg)
+        a_wave, a_calm, _, _ = stokes_wave_py(x, y, z, cfg, sea, sp_in_of(bc))
         a_sp1 = lerp_py(a_ext, a_wave, sp_in_of(bc))
         a_sp2 = lerp_py(a_sp1, a_calm, sp_out_of(bc))
         a_new = clamp_py(a_sp2, 0.0, 1.0) * is_fluid_dom_of(bc)
@@ -423,7 +471,7 @@ def oracle_sk1b_cicsam_advance(grid, dims, cfg):
     return out
 
 
-def oracle_sk2_mom_sa_predict(grid, dims, cfg):
+def oracle_sk2_mom_sa_predict(grid, dims, cfg, sea=SEA_OFF):
     dt, dx = cfg[0], cfg[1]
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
@@ -486,12 +534,12 @@ def oracle_sk2_mom_sa_predict(grid, dims, cfg):
                 visc_f += (fp - fm)
             vel_pred.append(qc + dt * (-adv_q + (visc_f * inv_dx / rho_c)))
         cz_m_vel = (cm[2][7], cm[2][8], cm[2][9])
-        u_out, v_out, w_out = apply_vel_bc_py(vel_pred, chi, bc, x, y, z, cz_m_vel, cfg)
+        u_out, v_out, w_out = apply_vel_bc_py(vel_pred, chi, bc, x, y, z, cz_m_vel, cfg, sea)
         out.append((alpha, nu_new, chi, bc, x, y, z, u_out, v_out, w_out, p_rgh, p_prev, rhs))
     return out
 
 
-def oracle_sk3_prgh_rhs_init(grid, dims, cfg):
+def oracle_sk3_prgh_rhs_init(grid, dims, cfg, sea=SEA_OFF):
     dt, dx = cfg[0], cfg[1]
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
@@ -517,7 +565,7 @@ def oracle_sk3_prgh_rhs_init(grid, dims, cfg):
             uf_west = 0.5 * (cm[7 + ax] + vel_c[ax]) * op_m + dt * bm * gzf_m * (rho_c - rho_m) / dx + hap_m * 0.5 * (ub_m[ax] + ub_c[ax])
             div_uf += (uf_east - uf_west)
         rhs_new = (dx / dt) * div_uf * fl_dom
-        _, _, _, prgh_wave = stokes_wave_py(x, y, z, cfg)
+        _, _, _, prgh_wave = stokes_wave_py(x, y, z, cfg, sea, sp_in_of(bc))
         p_sp1 = lerp_py(p_rgh, prgh_wave, sp_in_of(bc))
         p_sp2 = lerp_py(p_sp1, 0.0, sp_out_of(bc))
         p_clean = p_sp2 * fl_dom * (1.0 - chi)
@@ -525,7 +573,7 @@ def oracle_sk3_prgh_rhs_init(grid, dims, cfg):
     return out
 
 
-def oracle_sk4_prgh_poisson(grid, dims, cfg):
+def oracle_sk4_prgh_poisson(grid, dims, cfg, sea=SEA_OFF):
     omega_j, beta_hb = cfg[4], cfg[5]
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
@@ -546,7 +594,7 @@ def oracle_sk4_prgh_poisson(grid, dims, cfg):
         p_star = (p_weighted - rhs) / b_tot
         p_jac = lerp_py(p_rgh, p_star, omega_j)
         p_hb = p_jac + beta_hb * (p_jac - p_prev)
-        _, _, _, prgh_wave = stokes_wave_py(x, y, z, cfg)
+        _, _, _, prgh_wave = stokes_wave_py(x, y, z, cfg, sea, sp_in_of(bc))
         p_sp1 = lerp_py(p_hb, prgh_wave, 0.5 * sp_in_of(bc))
         p_sp2 = lerp_py(p_sp1, 0.0, 0.5 * sp_out_of(bc))
         active = fl_dom * (1.0 if chi < 0.999 else 0.0)
@@ -555,7 +603,7 @@ def oracle_sk4_prgh_poisson(grid, dims, cfg):
     return out
 
 
-def oracle_sk5_vel_correct(grid, dims, cfg):
+def oracle_sk5_vel_correct(grid, dims, cfg, sea=SEA_OFF):
     dt, dx = cfg[0], cfg[1]
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
@@ -582,7 +630,7 @@ def oracle_sk5_vel_correct(grid, dims, cfg):
             gp_m = bm * (dp_m / dx)
             wt = max(1.0, op_p + op_m)
             vel_corr.append(clamp_py((vel_s[ax] - dt * (gp_p + gp_m) / wt) * fl_dom, -7.5, 7.5))
-        u_out, v_out, w_out = apply_vel_bc_py(vel_corr, chi, bc, x, y, z, cz_m_vel, cfg)
+        u_out, v_out, w_out = apply_vel_bc_py(vel_corr, chi, bc, x, y, z, cz_m_vel, cfg, sea)
         out.append((alpha, nu_t, chi, bc, x, y, z, u_out, v_out, w_out, p_rgh, p_prev, rhs))
     return out
 
@@ -704,15 +752,34 @@ if __name__ == "__main__":
     g_a_3 = oracle_sk3_prgh_rhs_init(g_a, dims, cfg_a)
     g_b_3 = oracle_sk3_prgh_rhs_init(g_b, dims, cfg_b)
 
-    def wrap_tests(fn, ga_in, gb_in, out_is_grid=True):
-        oa, ob = fn(ga_in, dims, cfg_a), fn(gb_in, dims, cfg_b)
+    # Test A drives a random 32-component directional irregular sea through the wave-maker cells on top of the
+    # primary Stokes wave; test B keeps `SEA_OFF` (regular-wave regression of the pre-irregular kernels).
+    def make_sea(seed, w_h):
+        r = random.Random(seed)
+        comps = []
+        for _ in range(SEA_K):
+            k = r.uniform(0.8, 9.0)
+            th = r.uniform(-math.pi, math.pi)
+            om0 = math.sqrt(GRAV * k * math.tanh(k * w_h))
+            comps.append((r.uniform(0.0005, 0.004), k * math.cos(th), k * math.sin(th), om0, r.uniform(-6.0, 6.0)))
+        return (1.0, comps)
+
+    sea_a = make_sea(777, cfg_a[11])
+
+    def wrap_tests(fn, ga_in, gb_in, out_is_grid=True, with_sea=False):
+        if with_sea:
+            oa, ob = fn(ga_in, dims, cfg_a, sea_a), fn(gb_in, dims, cfg_b, SEA_OFF)
+            ex_a, ex_b = [j_sea(sea_a)], [j_sea(SEA_OFF)]
+        else:
+            oa, ob = fn(ga_in, dims, cfg_a), fn(gb_in, dims, cfg_b)
+            ex_a, ex_b = [], []
         return [
             {
-                "in": [[j_cell(c) for c in ga_in], j_dims(dims), j_cfg(cfg_a)],
+                "in": [[j_cell(c) for c in ga_in], j_dims(dims), j_cfg(cfg_a), *ex_a],
                 "out": [j_cell(c) for c in oa] if out_is_grid else oa,
             },
             {
-                "in": [[j_cell(c) for c in gb_in], j_dims(dims), j_cfg(cfg_b)],
+                "in": [[j_cell(c) for c in gb_in], j_dims(dims), j_cfg(cfg_b), *ex_b],
                 "out": [j_cell(c) for c in ob] if out_is_grid else ob,
             },
         ]
@@ -893,21 +960,21 @@ if __name__ == "__main__":
         {"id": "sk0_sdf_brick_hull", "tests": brick_tests},
         {"id": "sk0_sdf_brick_craft", "tests": craft_tests},
         {"id": "sk1a_cicsam_limiters", "tests": wrap_tests(oracle_sk1a_cicsam_limiters, g_a, g_b)},
-        {"id": "sk1b_cicsam_advance", "tests": wrap_tests(oracle_sk1b_cicsam_advance, g_a_1a, g_b_1a)},
-        {"id": "sk2_mom_sa_predict", "tests": wrap_tests(oracle_sk2_mom_sa_predict, g_a, g_b)},
+        {"id": "sk1b_cicsam_advance", "tests": wrap_tests(oracle_sk1b_cicsam_advance, g_a_1a, g_b_1a, with_sea=True)},
+        {"id": "sk2_mom_sa_predict", "tests": wrap_tests(oracle_sk2_mom_sa_predict, g_a, g_b, with_sea=True)},
         {
             "id": "sk3_prgh_rhs_init",
             "tol": 5e-6,
             "g3_budget": "F32 833:1 air-water Rhie-Chow divergence scaling (dx/dt)*divUf (~1.5e-6 rel vs 64-bit C99 oracle)",
-            "tests": wrap_tests(oracle_sk3_prgh_rhs_init, g_a, g_b),
+            "tests": wrap_tests(oracle_sk3_prgh_rhs_init, g_a, g_b, with_sea=True),
         },
         {
             "id": "sk4_prgh_poisson",
             "tol": 5e-6,
             "g3_budget": "F32 833:1 air-water cut-cell Jacobi Poisson division (~1.8e-6 rel vs 64-bit C99 oracle)",
-            "tests": wrap_tests(oracle_sk4_prgh_poisson, g_a_3, g_b_3),
+            "tests": wrap_tests(oracle_sk4_prgh_poisson, g_a_3, g_b_3, with_sea=True),
         },
-        {"id": "sk5_vel_correct", "tests": wrap_tests(oracle_sk5_vel_correct, g_a_3, g_b_3)},
+        {"id": "sk5_vel_correct", "tests": wrap_tests(oracle_sk5_vel_correct, g_a_3, g_b_3, with_sea=True)},
         {"id": "sk6_forces_moments", "tests": wrap_tests(oracle_sk6_forces_moments, g_a, g_b, out_is_grid=False)},
     ]
     default_out = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lam_seakeeping", "problems.json")

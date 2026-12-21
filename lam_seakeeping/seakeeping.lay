@@ -16,6 +16,10 @@ type SkVel6 = (Vec3[F32], Vec3[F32])
 type SkHull19 = (SkGeom6, (SkPose7, SkVel6))
 type SkCfg = ((SkSim6, SkWave6), SkHull19)
 type SkWrench8 = (Complex[F32], (Vec3[F32], Vec3[F32]))
+// Irregular-sea linear wave components `((amp, (kx, ky)), (omega0, phase))` + enable flag (`0.0` = regular
+// primary Stokes wave only). Appended after `cfg` so the flattened host tail keeps all existing offsets.
+type SkWaveComp = ((F32, Complex[F32]), Complex[F32])
+type SkSea = (F32, Arr[SkWaveComp, 32])
 
 // Checkpointed 3D cut-cell two-phase fluid state for `Solver.evolve` reverse-mode AD (V1/S1).
 case class SkCutFluidState[N](
@@ -411,6 +415,7 @@ kernel def sk1b_cicsam_advance[N](
   grid: Buf[SkCell, N],
   dims: (I32, I32, I32),
   cfg:  SkCfg,
+  sea:  SkSea,
 ): Buf[SkCell, N] = {
   val nbr6 = pullNbr6(grid.view, dims)
   val gsqBuf = grid.view.zip(nbr6).map { (c, n6) => skGsqCell(c, n6) }.toBuf
@@ -438,7 +443,7 @@ kernel def sk1b_cicsam_advance[N](
 
   grid.view.zip(nbr6).zip(divX).zip(divY).zip(divZ).map { (cndxy, dz) =>
     val (((c, n6), dx), dy) = cndxy
-    sk1bUpdateCell(c, n6, dx + dy + dz, cfg)
+    sk1bUpdateCell(c, n6, dx + dy + dz, cfg, sea)
   }.toBuf
 }
 
@@ -446,36 +451,40 @@ kernel def sk2_mom_sa_predict[N](
   grid: Buf[SkCell, N],
   dims: (I32, I32, I32),
   cfg:  SkCfg,
+  sea:  SkSea,
 ): Buf[SkCell, N] = {
   val nbr6 = pullNbr6(grid.view, dims)
-  grid.view.zip(nbr6).map { (c, n6) => sk2MomSaCell(c, n6, cfg) }.toBuf
+  grid.view.zip(nbr6).map { (c, n6) => sk2MomSaCell(c, n6, cfg, sea) }.toBuf
 }
 
 kernel def sk3_prgh_rhs_init[N](
   grid: Buf[SkCell, N],
   dims: (I32, I32, I32),
   cfg:  SkCfg,
+  sea:  SkSea,
 ): Buf[SkCell, N] = {
   val nbr6 = pullNbr6(grid.view, dims)
-  grid.view.zip(nbr6).map { (c, n6) => sk3PrghRhsCell(c, n6, cfg) }.toBuf
+  grid.view.zip(nbr6).map { (c, n6) => sk3PrghRhsCell(c, n6, cfg, sea) }.toBuf
 }
 
 kernel def sk4_prgh_poisson[N](
   grid: Buf[SkCell, N],
   dims: (I32, I32, I32),
   cfg:  SkCfg,
+  sea:  SkSea,
 ): Buf[SkCell, N] = {
   val nbr6 = pullNbr6(grid.view, dims)
-  grid.view.zip(nbr6).map { (c, n6) => sk4PrghPoissonCell(c, n6, cfg) }.toBuf
+  grid.view.zip(nbr6).map { (c, n6) => sk4PrghPoissonCell(c, n6, cfg, sea) }.toBuf
 }
 
 kernel def sk5_vel_correct[N](
   grid: Buf[SkCell, N],
   dims: (I32, I32, I32),
   cfg:  SkCfg,
+  sea:  SkSea,
 ): Buf[SkCell, N] = {
   val nbr6 = pullNbr6(grid.view, dims)
-  grid.view.zip(nbr6).map { (c, n6) => sk5VelCorrectCell(c, n6, cfg) }.toBuf
+  grid.view.zip(nbr6).map { (c, n6) => sk5VelCorrectCell(c, n6, cfg, sea) }.toBuf
 }
 
 kernel def sk6_forces_moments[N](

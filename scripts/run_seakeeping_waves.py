@@ -57,13 +57,17 @@ else:
 
 sys.path.insert(0, SK_DIR if os.path.isfile(os.path.join(SK_DIR, "gen_lam_seakeeping.py")) else SCRIPT_DIR)
 import gen_lam_seakeeping as oracle
+import irregular_sea
 
 CORPUS = os.path.join(SK_DIR, "seakeeping.lay")
 PROBS = os.path.join(SK_DIR, "problems.json")
-BUILD_DIR = "/tmp/lam_seakeeping_build"
+BUILD_DIR = os.environ.get("LAM_SEAKEEPING_BUILD_DIR", "/tmp/lam_seakeeping_build")
 
-# 6-DOF Buffer ABI Constants (13 floats/cell + 34 tail floats -> 8 reduced wrench scalars)
-TAIL_FLOATS = 34
+# 6-DOF Buffer ABI Constants (13 floats/cell + 34 tail floats (dims + cfg) + 161 irregular-sea floats
+# (`sea = (enable, Arr[SkWaveComp, 32])`) -> 8 reduced wrench scalars). Kernels without `sea` read the
+# 34-float prefix only, so all pre-existing tail offsets are unchanged.
+CFG_TAIL_FLOATS = 34
+TAIL_FLOATS = CFG_TAIL_FLOATS + irregular_sea.SEA_TAIL_FLOATS
 SK6_OUT_FLOATS = 8
 
 DX = 0.05
@@ -616,6 +620,7 @@ def build_initial_tank_buffer(
     yaw=0.0,
     grid=GRID_HEAD,
     bc_mode="channel_head",
+    sea=None,
 ):
     nx, ny, nz = grid["nx"], grid["ny"], grid["nz"]
     x, y, z, bc = make_grid_coords_and_bc(grid=grid, bc_mode=bc_mode)
@@ -633,7 +638,9 @@ def build_initial_tank_buffer(
     cp = np.cos(psi)
     sp = np.sin(psi)
     c2p = 2.0 * cp * cp - 1.0
-    eta = w_amp * cp + 0.5 * k_safe * (w_amp * w_amp) * c2p
+    eta_p = w_amp * cp + 0.5 * k_safe * (w_amp * w_amp) * c2p
+    # Optional linearly superposed irregular sea at t = 0 (phase_i = eps_i), stretched by the total surface:
+    eta = eta_p + (irregular_sea.eta_linear(sea, x, y, 0.0) if sea is not None else 0.0)
 
     a_wave = np.clip(0.5 + (eta - z) / DX, 0.0, 1.0)
     a_calm = np.clip(0.5 - z / DX, 0.0, 1.0)
@@ -656,7 +663,13 @@ def build_initial_tank_buffer(
     du_w = u_orb * (w_kx / k_safe)
     dv_w = u_orb * (w_ky / k_safe)
     w_w = w_amp * w_om0 * sh_sh * sp
-    p_w = a_wave * eta * ch_ch * (RHO_W * GRAV)
+    p_w = a_wave * eta_p * ch_ch * (RHO_W * GRAV)
+    if sea is not None:
+        su, sv, sw, spe = irregular_sea.sea_grid_fields(sea, x, y, z, eta, WATER_DEPTH_H)
+        du_w = du_w + su
+        dv_w = dv_w + sv
+        w_w = w_w + sw
+        p_w = p_w + a_wave * spe * (RHO_W * GRAV)
 
     pore = (1.0 - chi) * fl
     # Cross-sectional mass-conserving passage speedup for mean forward flow u_inf at t = 0:
@@ -697,7 +710,10 @@ def build_initial_tank_buffer(
         x_cg, y_cg, z_cg, qw, qx, qy, qz,
         0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
     ]
-    tail = np.array([float(nx), float(ny), float(nz)] + [float(val) for val in cfg31], dtype=np.float32)
+    tail = np.array(
+        [float(nx), float(ny), float(nz)] + [float(val) for val in cfg31] + irregular_sea.sea_tail_floats(sea),
+        dtype=np.float32,
+    )
     assert tail.shape[0] == TAIL_FLOATS
     with open(path, "wb") as f:
         cells.ravel().tofile(f)
@@ -843,6 +859,46 @@ static inline void quat_to_euler_zyx(const double q[4], double* roll, double* pi
     double siny_cosp = 2.0 * (qw * qz + qx * qy);
     double cosy_cosp = 1.0 - 2.0 * (qy * qy + qz * qz);
     *yaw = atan2(siny_cosp, cosy_cosp);
+}
+
+// Irregular-sea tail block (`sea = (enable, Arr[((amp, (kx, ky)), (omega0, phase)), SEA_K])` after the
+// 34-float dims + cfg prefix): the host owns each component's encounter phase phase_i = omega_e_i t + eps_i
+// with omega_e_i = omega0_i + kx_i * u_inf, and applies the same cosine amplitude ramp as the primary wave.
+#define SEA_K 32
+#define SEA_TAIL_OFF 34
+typedef struct {
+    int on;
+    double amp[SEA_K];
+    double ome[SEA_K];
+    double eps[SEA_K];
+} SeaState;
+
+static inline void sea_init(SeaState* s, const float* tail) {
+    s->on = tail[SEA_TAIL_OFF] > 0.5f;
+    double u_inf = (double)tail[5];
+    for (int i = 0; i < SEA_K; i++) {
+        const float* c = tail + SEA_TAIL_OFF + 1 + 5 * i;
+        s->amp[i] = (double)c[0];
+        s->ome[i] = (double)c[3] + (double)c[1] * u_inf;
+        s->eps[i] = (double)c[4];
+    }
+}
+
+static inline void sea_advance(const SeaState* s, int step_idx, int steps_ramp, double dt, float* tailA, float* tailB) {
+    if (!s->on) return;
+    double t_next = (double)(step_idx + 1) * dt;
+    double ramp = 1.0;
+    if (steps_ramp > 0 && (step_idx + 1) < steps_ramp) {
+        ramp = 0.5 * (1.0 - cos(3.14159265358979323846 * (double)(step_idx + 1) / (double)steps_ramp));
+    }
+    const double two_pi = 6.28318530717958647692;
+    for (int i = 0; i < SEA_K; i++) {
+        float a = (float)(s->amp[i] * ramp);
+        float ph = (float)fmod(s->ome[i] * t_next + s->eps[i], two_pi);
+        int o = SEA_TAIL_OFF + 1 + 5 * i;
+        tailA[o] = a;     tailB[o] = a;
+        tailA[o + 4] = ph; tailB[o + 4] = ph;
+    }
 }
 
 typedef struct {
@@ -1078,6 +1134,8 @@ int main(int argc, char** argv) {{
         .alpha_b_eff = {{ 0.0, 0.0, 0.0 }}
     }};
     quat_normalize(st.quat);
+    SeaState sea;
+    sea_init(&sea, tailA);
 
     FILE* ft = fopen(trace_path, "w");
     if (!ft) return 4;
@@ -1099,6 +1157,7 @@ int main(int argc, char** argv) {{
             &st, step, dof_mask, ramp_steps, free_step, dt, w_amp_target, omega_e, omega_moor,
             mass_kg, inertia_b, gamma_relax, fx_tare, fz_tare, my_tare, sk6_out, tailA, tailB
         );
+        sea_advance(&sea, step, ramp_steps, dt, tailA, tailB);
         double roll_e = 0.0, pitch_e = 0.0, yaw_e = 0.0;
         quat_to_euler_zyx(st.quat, &roll_e, &pitch_e, &yaw_e);
         float eta_up = probe_eta(bA, {grid['ix_probe_up']}, {grid['iy_probe_up']}, {grid['ny']}, {grid['nz']}, dx, w_h);
@@ -1241,6 +1300,8 @@ int main(int argc, char** argv) {{
             .alpha_b_eff = {{ 0.0, 0.0, 0.0 }}
         }};
         quat_normalize(st.quat);
+        SeaState sea;
+        sea_init(&sea, tailA);
 
         FILE* ft = fopen(trace_path, "w");
         if (!ft) return 9;
@@ -1273,6 +1334,7 @@ int main(int argc, char** argv) {{
                 &st, step, dof_mask, ramp_steps, free_step, dt, w_amp_target, omega_e, omega_moor,
                 mass_kg, inertia_b, gamma_relax, fx_tare, fz_tare, my_tare, sk6_out, tailA, tailB
             );
+            sea_advance(&sea, step, ramp_steps, dt, tailA, tailB);
             double roll_e = 0.0, pitch_e = 0.0, yaw_e = 0.0;
             quat_to_euler_zyx(st.quat, &roll_e, &pitch_e, &yaw_e);
             float eta_up = probe_eta(bA, {grid['ix_probe_up']}, {grid['iy_probe_up']}, {grid['ny']}, {grid['nz']}, dx, w_h);
