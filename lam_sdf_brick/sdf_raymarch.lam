@@ -12,6 +12,10 @@ def v3Norm(v) = {
   v * inv
 }
 
+def quadBasis1DPhiSafe(uCoord, nAxis) = {
+  if (nAxis <= 2048) { quadBasis1DPhi11(uCoord, nAxis) } else { quadBasis1DPhi(uCoord, nAxis) }
+}
+
 def smoothstep01(x) = {
   val t = x.clamp01
   t.sq * (3.0 - 2.0 * t)
@@ -627,8 +631,8 @@ def waveGridPrep(x, y, originX, originY, dx, dy, nx, ny, symY) = {
   val inDom = nx >= 2 && ny >= 2 && ux >= 0.0 && ux <= maxX && uy >= 0.0 && uy <= maxY
   val uxC = ux.clamp(0.0, maxX)
   val uyC = uy.clamp(0.0, maxY)
-  val ixRaw = floorNonNeg11(uxC)
-  val iyRaw = floorNonNeg11(uyC)
+  val ixRaw = floorNonNeg16(uxC)
+  val iyRaw = floorNonNeg16(uyC)
   val maxIx = select(nx >= 2, nx - 2, 0)
   val maxIy = select(ny >= 2, ny - 2, 0)
   val ix0 = select(ixRaw > maxIx, maxIx, select(ixRaw < 0, 0, ixRaw))

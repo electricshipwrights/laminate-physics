@@ -680,8 +680,9 @@ kernel def render_two_level_sdf[P, S, C, DP, DC, W, N](
           val (twHit, (twLo, wFound)) = wRes
           if (!wFound) {
             // Grazing distant horizon rays beyond the 64-step wave slab fall back smoothly to calm z = 0
+            // (do not fall back if the march terminated at tS1, e.g. hull above a wave trough).
             val twCalm = -ro.z / rd.z
-            (twCalm > 0.0 && twCalm < maxWaterT && twCalm < tObj, (twCalm, Vec3(0.0, 0.0, 1.0)))
+            (twHit <= tS1 && twCalm > 0.0 && twCalm < maxWaterT && twCalm < tObj, (twCalm, Vec3(0.0, 0.0, 1.0)))
           } else {
             // 4-step bisection refinement on [twLo, twHit]
             val br = (0 until 4).foldLeft((twLo, twHit)) { (ab, _) =>
@@ -888,9 +889,9 @@ kernel def render_sdf_craft[B, N](
           val dw = p - cg
           val craftBodyPt = rotT.mulVec(dw)
           val bPt0 = sdfFoldBodyPointPhi(craftBodyPt - c0.localOffset, c0.symAxis, c0.geom.symValue, c0.demiOff)
-          val (ix0, wx0) = quadBasis1DPhi11((bPt0.x - c0.geom.origin.x) / c0.geom.spacing.x, c0.nx)
-          val (iy0, wy0) = quadBasis1DPhi11((bPt0.y - c0.geom.origin.y) / c0.geom.spacing.y, c0.ny)
-          val (iz0, wz0) = quadBasis1DPhi11((bPt0.z - c0.geom.origin.z) / c0.geom.spacing.z, c0.nz)
+          val (ix0, wx0) = quadBasis1DPhiSafe((bPt0.x - c0.geom.origin.x) / c0.geom.spacing.x, c0.nx)
+          val (iy0, wy0) = quadBasis1DPhiSafe((bPt0.y - c0.geom.origin.y) / c0.geom.spacing.y, c0.ny)
+          val (iz0, wz0) = quadBasis1DPhiSafe((bPt0.z - c0.geom.origin.z) / c0.geom.spacing.z, c0.nz)
           val base0 = c0.atlasOffset + (ix0 - 1) * sx0 + (iy0 - 1) * pz0 + (iz0 - 1)
           val arr0 = (0 until 27).map { m =>
             val da = m / 9
@@ -914,9 +915,9 @@ kernel def render_sdf_craft[B, N](
                 val pzj = cj.nz + 2
                 val sxj = pyj * pzj
                 val bPtj = sdfFoldBodyPointPhi(craftBodyPt - cj.localOffset, cj.symAxis, cj.geom.symValue, cj.demiOff)
-                val (ixj, wxj) = quadBasis1DPhi11((bPtj.x - cj.geom.origin.x) / cj.geom.spacing.x, cj.nx)
-                val (iyj, wyj) = quadBasis1DPhi11((bPtj.y - cj.geom.origin.y) / cj.geom.spacing.y, cj.ny)
-                val (izj, wzj) = quadBasis1DPhi11((bPtj.z - cj.geom.origin.z) / cj.geom.spacing.z, cj.nz)
+                val (ixj, wxj) = quadBasis1DPhiSafe((bPtj.x - cj.geom.origin.x) / cj.geom.spacing.x, cj.nx)
+                val (iyj, wyj) = quadBasis1DPhiSafe((bPtj.y - cj.geom.origin.y) / cj.geom.spacing.y, cj.ny)
+                val (izj, wzj) = quadBasis1DPhiSafe((bPtj.z - cj.geom.origin.z) / cj.geom.spacing.z, cj.nz)
                 val basej = cj.atlasOffset + (ixj - 1) * sxj + (iyj - 1) * pzj + (izj - 1)
                 val arrj = (0 until 27).map { m =>
                   val da = m / 9
@@ -964,9 +965,9 @@ kernel def render_sdf_craft[B, N](
           val dwm = pm - cg
           val cbm = rotT.mulVec(dwm)
           val bPt0 = sdfFoldBodyPointPhi(cbm - c0.localOffset, c0.symAxis, c0.geom.symValue, c0.demiOff)
-          val (ix0, wx0) = quadBasis1DPhi11((bPt0.x - c0.geom.origin.x) / c0.geom.spacing.x, c0.nx)
-          val (iy0, wy0) = quadBasis1DPhi11((bPt0.y - c0.geom.origin.y) / c0.geom.spacing.y, c0.ny)
-          val (iz0, wz0) = quadBasis1DPhi11((bPt0.z - c0.geom.origin.z) / c0.geom.spacing.z, c0.nz)
+          val (ix0, wx0) = quadBasis1DPhiSafe((bPt0.x - c0.geom.origin.x) / c0.geom.spacing.x, c0.nx)
+          val (iy0, wy0) = quadBasis1DPhiSafe((bPt0.y - c0.geom.origin.y) / c0.geom.spacing.y, c0.ny)
+          val (iz0, wz0) = quadBasis1DPhiSafe((bPt0.z - c0.geom.origin.z) / c0.geom.spacing.z, c0.nz)
           val base0 = c0.atlasOffset + (ix0 - 1) * sx0 + (iy0 - 1) * pz0 + (iz0 - 1)
           val arr0 = (0 until 27).map { m =>
             val da = m / 9
@@ -990,9 +991,9 @@ kernel def render_sdf_craft[B, N](
                 val pzj = cj.nz + 2
                 val sxj = pyj * pzj
                 val bPtj = sdfFoldBodyPointPhi(cbm - cj.localOffset, cj.symAxis, cj.geom.symValue, cj.demiOff)
-                val (ixj, wxj) = quadBasis1DPhi11((bPtj.x - cj.geom.origin.x) / cj.geom.spacing.x, cj.nx)
-                val (iyj, wyj) = quadBasis1DPhi11((bPtj.y - cj.geom.origin.y) / cj.geom.spacing.y, cj.ny)
-                val (izj, wzj) = quadBasis1DPhi11((bPtj.z - cj.geom.origin.z) / cj.geom.spacing.z, cj.nz)
+                val (ixj, wxj) = quadBasis1DPhiSafe((bPtj.x - cj.geom.origin.x) / cj.geom.spacing.x, cj.nx)
+                val (iyj, wyj) = quadBasis1DPhiSafe((bPtj.y - cj.geom.origin.y) / cj.geom.spacing.y, cj.ny)
+                val (izj, wzj) = quadBasis1DPhiSafe((bPtj.z - cj.geom.origin.z) / cj.geom.spacing.z, cj.nz)
                 val basej = cj.atlasOffset + (ixj - 1) * sxj + (iyj - 1) * pzj + (izj - 1)
                 val arrj = (0 until 27).map { m =>
                   val da = m / 9
@@ -1089,9 +1090,9 @@ kernel def render_sdf_craft[B, N](
             val dw = p - cg
             val craftBodyPt = rotT.mulVec(dw)
             val bPt0 = sdfFoldBodyPointPhi(craftBodyPt - c0.localOffset, c0.symAxis, c0.geom.symValue, c0.demiOff)
-            val (ix0, wx0) = quadBasis1DPhi11((bPt0.x - c0.geom.origin.x) / c0.geom.spacing.x, c0.nx)
-            val (iy0, wy0) = quadBasis1DPhi11((bPt0.y - c0.geom.origin.y) / c0.geom.spacing.y, c0.ny)
-            val (iz0, wz0) = quadBasis1DPhi11((bPt0.z - c0.geom.origin.z) / c0.geom.spacing.z, c0.nz)
+            val (ix0, wx0) = quadBasis1DPhiSafe((bPt0.x - c0.geom.origin.x) / c0.geom.spacing.x, c0.nx)
+            val (iy0, wy0) = quadBasis1DPhiSafe((bPt0.y - c0.geom.origin.y) / c0.geom.spacing.y, c0.ny)
+            val (iz0, wz0) = quadBasis1DPhiSafe((bPt0.z - c0.geom.origin.z) / c0.geom.spacing.z, c0.nz)
             val base0 = c0.atlasOffset + (ix0 - 1) * sx0 + (iy0 - 1) * pz0 + (iz0 - 1)
             val arr0 = (0 until 27).map { m =>
               val da = m / 9
@@ -1115,9 +1116,9 @@ kernel def render_sdf_craft[B, N](
                   val pzj = cj.nz + 2
                   val sxj = pyj * pzj
                   val bPtj = sdfFoldBodyPointPhi(craftBodyPt - cj.localOffset, cj.symAxis, cj.geom.symValue, cj.demiOff)
-                  val (ixj, wxj) = quadBasis1DPhi11((bPtj.x - cj.geom.origin.x) / cj.geom.spacing.x, cj.nx)
-                  val (iyj, wyj) = quadBasis1DPhi11((bPtj.y - cj.geom.origin.y) / cj.geom.spacing.y, cj.ny)
-                  val (izj, wzj) = quadBasis1DPhi11((bPtj.z - cj.geom.origin.z) / cj.geom.spacing.z, cj.nz)
+                  val (ixj, wxj) = quadBasis1DPhiSafe((bPtj.x - cj.geom.origin.x) / cj.geom.spacing.x, cj.nx)
+                  val (iyj, wyj) = quadBasis1DPhiSafe((bPtj.y - cj.geom.origin.y) / cj.geom.spacing.y, cj.ny)
+                  val (izj, wzj) = quadBasis1DPhiSafe((bPtj.z - cj.geom.origin.z) / cj.geom.spacing.z, cj.nz)
                   val basej = cj.atlasOffset + (ixj - 1) * sxj + (iyj - 1) * pzj + (izj - 1)
                   val arrj = (0 until 27).map { m =>
                     val da = m / 9
@@ -1172,9 +1173,9 @@ kernel def render_sdf_craft[B, N](
         val dw = sp - cg
         val craftBodyPt = rotT.mulVec(dw)
         val bPt0 = sdfFoldBodyPointPhi(craftBodyPt - c0.localOffset, c0.symAxis, c0.geom.symValue, c0.demiOff)
-        val (ix0, wx0) = quadBasis1DPhi11((bPt0.x - c0.geom.origin.x) / c0.geom.spacing.x, c0.nx)
-        val (iy0, wy0) = quadBasis1DPhi11((bPt0.y - c0.geom.origin.y) / c0.geom.spacing.y, c0.ny)
-        val (iz0, wz0) = quadBasis1DPhi11((bPt0.z - c0.geom.origin.z) / c0.geom.spacing.z, c0.nz)
+        val (ix0, wx0) = quadBasis1DPhiSafe((bPt0.x - c0.geom.origin.x) / c0.geom.spacing.x, c0.nx)
+        val (iy0, wy0) = quadBasis1DPhiSafe((bPt0.y - c0.geom.origin.y) / c0.geom.spacing.y, c0.ny)
+        val (iz0, wz0) = quadBasis1DPhiSafe((bPt0.z - c0.geom.origin.z) / c0.geom.spacing.z, c0.nz)
         val base0 = c0.atlasOffset + (ix0 - 1) * sx0 + (iy0 - 1) * pz0 + (iz0 - 1)
         val arr0 = (0 until 27).map { m =>
           val da = m / 9
@@ -1198,9 +1199,9 @@ kernel def render_sdf_craft[B, N](
               val pzj = cj.nz + 2
               val sxj = pyj * pzj
               val bPtj = sdfFoldBodyPointPhi(craftBodyPt - cj.localOffset, cj.symAxis, cj.geom.symValue, cj.demiOff)
-              val (ixj, wxj) = quadBasis1DPhi11((bPtj.x - cj.geom.origin.x) / cj.geom.spacing.x, cj.nx)
-              val (iyj, wyj) = quadBasis1DPhi11((bPtj.y - cj.geom.origin.y) / cj.geom.spacing.y, cj.ny)
-              val (izj, wzj) = quadBasis1DPhi11((bPtj.z - cj.geom.origin.z) / cj.geom.spacing.z, cj.nz)
+              val (ixj, wxj) = quadBasis1DPhiSafe((bPtj.x - cj.geom.origin.x) / cj.geom.spacing.x, cj.nx)
+              val (iyj, wyj) = quadBasis1DPhiSafe((bPtj.y - cj.geom.origin.y) / cj.geom.spacing.y, cj.ny)
+              val (izj, wzj) = quadBasis1DPhiSafe((bPtj.z - cj.geom.origin.z) / cj.geom.spacing.z, cj.nz)
               val basej = cj.atlasOffset + (ixj - 1) * sxj + (iyj - 1) * pzj + (izj - 1)
               val arrj = (0 until 27).map { m =>
                 val da = m / 9
@@ -1259,9 +1260,9 @@ kernel def render_sdf_craft[B, N](
             val dw = cCtr - cg
             val craftBodyPt = rotT.mulVec(dw)
             val bPt0 = sdfFoldBodyPointPhi(craftBodyPt - c0.localOffset, c0.symAxis, c0.geom.symValue, c0.demiOff)
-            val (ix0, wx0) = quadBasis1DPhi11((bPt0.x - c0.geom.origin.x) / c0.geom.spacing.x, c0.nx)
-            val (iy0, wy0) = quadBasis1DPhi11((bPt0.y - c0.geom.origin.y) / c0.geom.spacing.y, c0.ny)
-            val (iz0, wz0) = quadBasis1DPhi11((bPt0.z - c0.geom.origin.z) / c0.geom.spacing.z, c0.nz)
+            val (ix0, wx0) = quadBasis1DPhiSafe((bPt0.x - c0.geom.origin.x) / c0.geom.spacing.x, c0.nx)
+            val (iy0, wy0) = quadBasis1DPhiSafe((bPt0.y - c0.geom.origin.y) / c0.geom.spacing.y, c0.ny)
+            val (iz0, wz0) = quadBasis1DPhiSafe((bPt0.z - c0.geom.origin.z) / c0.geom.spacing.z, c0.nz)
             val base0 = c0.atlasOffset + (ix0 - 1) * sx0 + (iy0 - 1) * pz0 + (iz0 - 1)
             val arr0 = (0 until 27).map { m =>
               val da = m / 9
@@ -1285,9 +1286,9 @@ kernel def render_sdf_craft[B, N](
                   val pzj = cj.nz + 2
                   val sxj = pyj * pzj
                   val bPtj = sdfFoldBodyPointPhi(craftBodyPt - cj.localOffset, cj.symAxis, cj.geom.symValue, cj.demiOff)
-                  val (ixj, wxj) = quadBasis1DPhi11((bPtj.x - cj.geom.origin.x) / cj.geom.spacing.x, cj.nx)
-                  val (iyj, wyj) = quadBasis1DPhi11((bPtj.y - cj.geom.origin.y) / cj.geom.spacing.y, cj.ny)
-                  val (izj, wzj) = quadBasis1DPhi11((bPtj.z - cj.geom.origin.z) / cj.geom.spacing.z, cj.nz)
+                  val (ixj, wxj) = quadBasis1DPhiSafe((bPtj.x - cj.geom.origin.x) / cj.geom.spacing.x, cj.nx)
+                  val (iyj, wyj) = quadBasis1DPhiSafe((bPtj.y - cj.geom.origin.y) / cj.geom.spacing.y, cj.ny)
+                  val (izj, wzj) = quadBasis1DPhiSafe((bPtj.z - cj.geom.origin.z) / cj.geom.spacing.z, cj.nz)
                   val basej = cj.atlasOffset + (ixj - 1) * sxj + (iyj - 1) * pzj + (izj - 1)
                   val arrj = (0 until 27).map { m =>
                     val da = m / 9
@@ -1354,9 +1355,9 @@ kernel def render_sdf_craft[B, N](
         val wp = ro + rd * tWater
         val dwW = wp - cg
         val bPtW = sdfFoldBodyPointPhi(rotT.mulVec(dwW) - c0.localOffset, c0.symAxis, c0.geom.symValue, c0.demiOff)
-        val (ixW, wxW) = quadBasis1DPhi11((bPtW.x - c0.geom.origin.x) / c0.geom.spacing.x, c0.nx)
-        val (iyW, wyW) = quadBasis1DPhi11((bPtW.y - c0.geom.origin.y) / c0.geom.spacing.y, c0.ny)
-        val (izW, wzW) = quadBasis1DPhi11((bPtW.z - c0.geom.origin.z) / c0.geom.spacing.z, c0.nz)
+        val (ixW, wxW) = quadBasis1DPhiSafe((bPtW.x - c0.geom.origin.x) / c0.geom.spacing.x, c0.nx)
+        val (iyW, wyW) = quadBasis1DPhiSafe((bPtW.y - c0.geom.origin.y) / c0.geom.spacing.y, c0.ny)
+        val (izW, wzW) = quadBasis1DPhiSafe((bPtW.z - c0.geom.origin.z) / c0.geom.spacing.z, c0.nz)
         val baseW = c0.atlasOffset + (ixW - 1) * sx0 + (iyW - 1) * pz0 + (izW - 1)
         val arrW = (0 until 27).map { m =>
           val da = m / 9
@@ -1379,9 +1380,9 @@ kernel def render_sdf_craft[B, N](
         val fp = ro + rd * tFloor
         val dwF = fp - cg
         val bPtF = sdfFoldBodyPointPhi(rotT.mulVec(dwF) - c0.localOffset, c0.symAxis, c0.geom.symValue, c0.demiOff)
-        val (ixF, wxF) = quadBasis1DPhi11((bPtF.x - c0.geom.origin.x) / c0.geom.spacing.x, c0.nx)
-        val (iyF, wyF) = quadBasis1DPhi11((bPtF.y - c0.geom.origin.y) / c0.geom.spacing.y, c0.ny)
-        val (izF, wzF) = quadBasis1DPhi11((bPtF.z - c0.geom.origin.z) / c0.geom.spacing.z, c0.nz)
+        val (ixF, wxF) = quadBasis1DPhiSafe((bPtF.x - c0.geom.origin.x) / c0.geom.spacing.x, c0.nx)
+        val (iyF, wyF) = quadBasis1DPhiSafe((bPtF.y - c0.geom.origin.y) / c0.geom.spacing.y, c0.ny)
+        val (izF, wzF) = quadBasis1DPhiSafe((bPtF.z - c0.geom.origin.z) / c0.geom.spacing.z, c0.nz)
         val baseF = c0.atlasOffset + (ixF - 1) * sx0 + (iyF - 1) * pz0 + (izF - 1)
         val arrF = (0 until 27).map { m =>
           val da = m / 9

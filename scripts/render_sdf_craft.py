@@ -97,6 +97,29 @@ def _euler_to_quat(roll_deg: float, pitch_deg: float, yaw_deg: float):
     return (qw, qx, qy, qz)
 
 
+def _rotated_world_aabb(bmin, bmax, pivot, cg, quat):
+    """Transforms the 8 body-frame AABB corners by `p_world = cg + R(quat) * (p_body - pivot)`."""
+    qw, qx, qy, qz = quat
+    xx, yy, zz = qx * qx, qy * qy, qz * qz
+    xy, xz, yz = qx * qy, qx * qz, qy * qz
+    wx, wy, wz = qw * qx, qw * qy, qw * qz
+    R = np.array([
+        [1.0 - 2.0 * (yy + zz), 2.0 * (xy - wz),       2.0 * (xz + wy)],
+        [2.0 * (xy + wz),       1.0 - 2.0 * (xx + zz), 2.0 * (yz - wx)],
+        [2.0 * (xz - wy),       2.0 * (yz + wx),       1.0 - 2.0 * (xx + yy)],
+    ], dtype=np.float64)
+    pv = np.asarray(pivot, dtype=np.float64)
+    cg_v = np.asarray(cg, dtype=np.float64)
+    corners = np.array([
+        [x, y, z]
+        for x in (bmin[0], bmax[0])
+        for y in (bmin[1], bmax[1])
+        for z in (bmin[2], bmax[2])
+    ], dtype=np.float64)
+    w_corners = cg_v[None, :] + (corners - pv[None, :]) @ R.T
+    return w_corners.min(axis=0).tolist(), w_corners.max(axis=0).tolist()
+
+
 def _aces_srgb_c_helper() -> str:
     return r"""
 static inline float _lam_srgb1(float x) {
@@ -525,6 +548,8 @@ def _load_wave_field(args):
     if eta.ndim != 2:
         raise ValueError(f"wave_npz 'eta' must be 2D (nx, ny), got shape {eta.shape}")
     nx, ny = eta.shape
+    if nx > 65536 or ny > 65536:
+        raise ValueError(f"wave_npz 'eta' axis length exceeds 65536 (got {nx}x{ny})")
     ox = float(z["origin_x"])
     oy = float(z["origin_y"])
     dx = float(z["dx"])
@@ -558,9 +583,8 @@ def render_two_level_brick(args):
     cg = (ctr[0], 0.0, heave)
     quat = _euler_to_quat(args.roll, args.pitch, args.yaw)
 
-    # Expand world AABB for pitch/roll/heave displacement.
-    ang_rad = math.radians(max(abs(args.pitch), abs(args.roll)))
-    rot_pad_z = 0.5 * L * math.sin(ang_rad) + abs(heave)
+    # Expand world AABB from the rotated + translated 8 corners of the body AABB (covers roll, pitch, yaw, heave).
+    w_bmin, w_bmax = _rotated_world_aabb(bmin, bmax, pivot, cg, quat)
     dx_vox = args.dx if args.dx is not None else max(0.03, min(0.15, 0.020 * L))
     eps_vox = 0.85 * dx_vox
     dx_slice = args.dx if args.dx is not None else max(0.015, min(0.12, max(eps_brick / 0.85, 0.015 * L)))
@@ -568,9 +592,9 @@ def render_two_level_brick(args):
 
     pad_x = max(2.0 * dx_vox, 0.05 * L)
     pad_y = max(2.5 * dx_vox, 0.12 * max(B, 0.25 * L))
-    pad_z = max(2.5 * dx_vox, 0.12 * max(D, 0.20 * L)) + rot_pad_z
-    box_min = [bmin[0] - pad_x, bmin[1] - pad_y, bmin[2] - pad_z]
-    box_max = [bmax[0] + pad_x, bmax[1] + pad_y, bmax[2] + pad_z]
+    pad_z = max(2.5 * dx_vox, 0.12 * max(D, 0.20 * L))
+    box_min = [w_bmin[0] - pad_x, w_bmin[1] - pad_y, w_bmin[2] - pad_z]
+    box_max = [w_bmax[0] + pad_x, w_bmax[1] + pad_y, w_bmax[2] + pad_z]
 
     W_px, H_px = args.width, args.height
     tan_fov = math.tan(math.radians(args.fov))
