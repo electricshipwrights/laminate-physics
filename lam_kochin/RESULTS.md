@@ -1,41 +1,33 @@
-# Head-to-Head Benchmark: External `Chine` (Swift / GCD / MLX-Metal) vs. `Laminate` (Concatenative SOACs -> C99 & Metal)
+# Head-to-Head Benchmark: External `Chine` (Swift / GCD / MLX-Metal) vs. `Laminate` (Archived v1 Benchmark)
+
+> **Provenance & freshness note:** All timings and factoring metrics below (`bench_k3_1024.json`, `bench_k5_4096.json`) were recorded on **`2026-12-12` under the archived Laminate v1 compiler/sources**, prior to the Laminate v2 rewrite (`2026-12-16`). Current Laminate v2 source splits the corpus across `kochin_core.{lam,lay}` and `kochin.{lam,lay}` (`275` non-blank, non-comment SLOC total; `kochin.lam` is now a 4-line delegating file; `5` checked entrypoints passing `lam check -all -backend both`). In addition, **`Chine` is an external unbundled Swift/MLX codebase, and no script in this repository reproduces the `Chine` timings below**.
 
 ## 1. Selected Subsystem: 3D Kochin Free-Surface Wave-Resistance & 2D Kelvin Ship-Wake Engine
 
-*(Note: `Chine` is an external Swift + GCD + Apple MLX hydrodynamics codebase measured on the same Apple M1 machine and is not bundled in this repository; `lam_kochin/chine_fixture.json` captures the shared 3D craft mesh and reference fixtures.)*
+*(Note: `lam_kochin/chine_fixture.json` captures the shared 3D craft mesh and reference fixtures from the external `Chine` run.)*
 
 From `Chine` (`Sources/ChineKernels/Kochin.swift` + `Sources/ChineKernels/MetalPanelKernels.swift`), we selected the **3D Kochin Free-Surface Wave-Resistance & 2D Kelvin Ship-Wake Subsystem** — a potential-flow hydrodynamics pipeline combining 3D curved surface differential geometry, removable-singularity complex Fourier–Laplace integrals, transom-stern hollow spherical-Bessel/Taylor transfer functions, Havelock wave-resistance integration, and 2D free-surface ship-wake synthesis:
 
-| Milestone | Physics / Kernel | External `Chine` Implementation | `Laminate` Entrypoint (`kochin.lam`) |
+| Milestone | Physics / Kernel | External `Chine` Implementation | `Laminate` Entrypoint (`kochin.lay`) |
 | :--- | :--- | :--- | :--- |
-| **`k1_quad_gauss9`** | 3D non-planar quad $3\times 3$ Gauss–Legendre surface quadrature ($\partial_\xi\mathbf{x} \times \partial_\eta\mathbf{x}$ Jacobian + free-surface $z$-clamping) | `quadGauss3x3` (single-core Swift `Double`, heap-allocated `[[Vec3]]`/`[[Double]]`) | `@k1_quad_gauss9` (`103` AST lexemes; compiles to C99 SIMD & 256-thread Metal kernel) |
-| **`k2_hollow_and_segment`** | Transom stern hollow transfer ($j_1(\beta)/\beta$ w/ 3-term Taylor) + 3D lifting-wake segment complex Fourier–Laplace integral $(e^{w_B}-e^{w_A})/(w_B-w_A)$ | `hollowTransfer` + `segmentPhaseTransform` (Swift `Double` + duplicated MSL in `hp_kochin_gl9`) | `@k2_hollow_and_segment` (`10` AST lexemes calling `hollow_transfer` & `seg_phase`) |
-| **`k3_kochin_spectrum`** | Full 3D body-panel (2,304 GL nodes + evanescent $-45$ log-depth cutoff + transom hollow) **+ 3D lifting-wake** wave spectrum $(B^+(\sigma_m), B^-(\sigma_m))$ across $M$ modes | `kochinSpectrumCPU` (8-core GCD + `__sincos`) & `kochinSpectrumHybrid` (MLX Metal GPU for body panels + 8-core GCD CPU fallback for wakes) | `@k3_kochin_spectrum` (**`8` AST lexemes**; compiles to a **single fused 1,024-thread Metal GPU kernel** running both body panels and wakes) |
-| **`k4_wave_resistance`** | Havelock free-surface wave-making resistance integral $R_W = \frac{\rho g^2}{\pi V^4 \sqrt{\nu}} \int \vert B\vert^2 \lambda\thinspace d\sigma$ (symmetric & asymmetric craft) | `computeKochinWaveResistance` | `@k4_wave_resistance` (`60` AST lexemes) |
-| **`k5_kelvin_wake`** | 2D Kelvin ship-wake free-surface elevation $\zeta(x, y)$ with super-Gaussian high-$k$ filter $e^{-(\kappa/k_{\text{cap}})^4}$ & causal envelope | `computeFreeSurfaceElevation` (8-core GCD CPU loop) | `@k5_kelvin_wake` (`118` AST lexemes; compiles to zero-allocation 4,096-thread Metal GPU kernel) |
+| **`k1_quad_gauss9`** | 3D non-planar quad $3\times 3$ Gauss–Legendre surface quadrature ($\partial_\xi\mathbf{x} \times \partial_\eta\mathbf{x}$ Jacobian + free-surface $z$-clamping) | `quadGauss3x3` (single-core Swift `Double`, heap-allocated `[[Vec3]]`/`[[Double]]`) | `k1_quad_gauss9` (compiles to C99 SIMD & 256-thread Metal kernel) |
+| **`k2_hollow_and_segment`** | Transom stern hollow transfer ($j_1(\beta)/\beta$ w/ 3-term Taylor) + 3D lifting-wake segment complex Fourier–Laplace integral $(e^{w_B}-e^{w_A})/(w_B-w_A)$ | `hollowTransfer` + `segmentPhaseTransform` (Swift `Double` + duplicated MSL in `hp_kochin_gl9`) | `k2_hollow_and_segment` (calling `hollowTransfer` & `segPhasePair` from `stdlib.waves`) |
+| **`k3_kochin_spectrum`** | Full 3D body-panel (2,304 GL nodes + evanescent $-45$ log-depth cutoff + transom hollow) **+ 3D lifting-wake** wave spectrum $(B^+(\sigma_m), B^-(\sigma_m))$ across $M$ modes | `kochinSpectrumCPU` (8-core GCD + `__sincos`) & `kochinSpectrumHybrid` (MLX Metal GPU for body panels + 8-core GCD CPU fallback for wakes) | `k3_kochin_spectrum` (runs both body panels and wakes on GPU) |
+| **`k4_wave_resistance`** | Havelock free-surface wave-making resistance integral $R_W = \frac{\rho g^2}{\pi V^4 \sqrt{\nu}} \int \vert B\vert^2 \lambda\thinspace d\sigma$ (symmetric & asymmetric craft) | `computeKochinWaveResistance` | `k4_wave_resistance` |
+| **`k5_kelvin_wake`** | 2D Kelvin ship-wake free-surface elevation $\zeta(x, y)$ with super-Gaussian high-$k$ filter $e^{-(\kappa/k_{\text{cap}})^4}$ & causal envelope | `computeFreeSurfaceElevation` (8-core GCD CPU loop) | `k5_kelvin_wake` (4,096-thread Metal GPU kernel) |
 
 ---
 
-## 2. Code Size & Dictionary Factoring Comparison
+## 2. Source Size & Archived v1 Code-Size Comparison
 
-| Codebase / Representation | Non-Comment SLOC | Syntactic Tokens / AST Lexemes | Ratio vs. `Laminate` | Notes |
-| :--- | ---: | ---: | ---: | :--- |
-| **`Chine` Full 5-Function Swift + MLX/Metal** (`Kochin.swift` L100–218, 238–726 + `MetalPanelKernels.swift` L213–312, 805–934) | 769 | **6,332** | **6.15×–6.26×** | Duplicates body-panel physics across Swift (`Double`) and embedded MSL string (`Float`) |
-| **`Chine` Core Math Loops + MLX/Metal Only** (excluding mesh patch helpers) | 657 | **5,573** | **5.42×–5.51×** | Pure numerical kernels + MLX host dispatch |
-| **`Laminate` Inlined Base Primitives** | — | **5,058** AST lexemes | **5.00×** | All 46 dictionary words inlined down to Laminate's 35 base primitives |
-| **`Laminate` Factored Source (`kochin.lam`)** | **51** (`54` total) | **`1,029` tokens** (`1,011` AST lexemes) | **1.00×** | `712` dictionary lexemes (`46` words: `18 [plumb]`, `28 [comp]`) + `299` entrypoint lexemes; longest line `702` chars; passes `./lam check -all -backend both` |
+- **Current Laminate v2 source (`2026-12-16`+):** `kochin_core.lam` (`76` SLOC) + `kochin_core.lay` (`127` SLOC) + `kochin.lam` (`2` SLOC / 4 lines delegating) + `kochin.lay` (`70` SLOC) = **`275` non-blank, non-comment SLOC** (`309` total lines, importing `stdlib.{core,vec,waves,panels}`; `lam stats`: `L_static = 694.8`, `W_dyn_total = 46,484.8`).
+- **Archived Laminate v1 comparison (`2026-12-12`):**
 
-### Progressive Milestone Factoring Trajectory (`lam_kochin/history.json`)
-
-| Step | Milestone Added | Factored AST Lexemes | Dictionary (`Words`) | Entrypoints | Inlined Primitives | Expansion Factor |
-| :---: | :--- | :---: | :---: | :---: | :---: | :---: |
-| **K1** | `@k1_quad_gauss9` | **280** | 143 (`14w`) | 137 | 825 | **2.95×** (`33.9%`) |
-| **K2** | `@k2_hollow_and_segment` | **484** | 197 (`21w`) | 287 | 1,275 | **2.63×** (`38.0%`) |
-| **K3** | `@k3_kochin_spectrum` | **818** | 403 (`32w`) | 415 | 2,866 | **3.50×** (`28.5%`) |
-| **K4** | `@k4_wave_resistance` | **886** | 677 (`41w`) | 209 | 4,555 | **5.14×** (`19.5%`) |
-| **K5** | `@k5_kelvin_wake` | **1,011** | 712 (`46w`) | 299 | 5,058 | **5.00×** (`20.0%`) |
-
-Notice Milestone K4 (`@k4_wave_resistance`): adding the entire Havelock wave-resistance solver grew the factored codebase by only **+68 net AST lexemes** (`818 -> 886`) while inlined primitive size jumped by **+1,689 lexemes** (`2,866 -> 4,555`), because `kochin_mode`, `seg_phase`, and `hollow_transfer` were factored across `@k2`, `@k3`, and `@k4`, shrinking `@k3_kochin_spectrum` itself to **8 AST lexemes** (`,,\ ~ [ kochin_mode . _ ] curry_map`).
+| Codebase / Representation *(archived v1 comparison)* | Non-Comment SLOC | Syntactic Tokens | Notes |
+| :--- | ---: | ---: | :--- |
+| **`Chine` Full 5-Function Swift + MLX/Metal** (`Kochin.swift` + `MetalPanelKernels.swift`) | 769 | 6,332 | External Swift + embedded MSL |
+| **`Chine` Core Math Loops + MLX/Metal Only** | 657 | 5,573 | Pure numerical kernels + MLX host dispatch |
+| **Archived `Laminate` v1 (`kochin.lam`, pre-v2)** | 51 | 1,029 | Superseded by typed v2 `kochin_core.{lam,lay}` + `kochin.{lam,lay}` (`275` SLOC) |
 
 ---
 
@@ -69,12 +61,8 @@ Notice Milestone K4 (`@k4_wave_resistance`): adding the entire Havelock wave-res
 
 ---
 
-## 5. Architectural Reasons Why `Laminate` Outperformed `Chine`
+## 5. Architectural Notes (Archived v1 Benchmark Context)
 
-1. **Algorithmic Reformulation Discovered During Dictionary Factoring (`k1`, 11.7× CPU speedup)**:
-   - To minimize static and dynamic cost in `@k1_quad_gauss9`, the 4-corner shape-function evaluation (`n0*p0 + n1*p1 + n2*p2 + n3*p3` plus separate `dXi` and `dEta` 4-corner blends at each of the 9 Gauss points) was replaced with a **2D Walsh–Hadamard bilinear basis transform** computed once per quad via `v3_sum_diff` and `pair_map`, reducing every Gauss point to four register `v3_fma2` operations with zero heap allocations (`7.9 µs` in single-core C99 vs. `92.7 µs` in `Chine` Swift Release).
-2. **Whole-Kernel GPU Fusion vs. Hybrid Host/GPU Split (`k3`, 3.1× faster than `Chine` MLX-Metal)**:
-   - In `Chine`, `kochinSpectrumHybrid` constructs 5 `MLXArray` objects per call, dispatches `hp_kochin_gl9` on Metal for body panels only, reads 4 `Float` arrays back to Swift, converts them to `Double`, and dispatches `DispatchQueue.concurrentPerform` on CPU for the 32 lifting-foil wake segments (`3.64 ms`).
-   - In `Laminate`, `@k3_kochin_spectrum` (`8` AST lexemes) compiles *both* the 2,304 body-panel quadrature loops and the 32 removable-singularity wake-segment Fourier–Laplace integrals into a **single zero-allocation 282-line Metal compute kernel** (`generated_k3_kochin.metal`), executing in **`1.18 ms` GPU / `1.35 ms` synchronous wall time**.
-3. **Target-Aware Pull-Array Register Streaming (`k5`, 25.2× GPU speedup)**:
-   - `@k5_kelvin_wake` (`118` AST lexemes) zips `spectrum` and `sigma_weights` through `wave_disp` and `sym_fold` before mapping across `xy_points`. Laminate's compiler materializes that 1,024-mode table once in L1 cache on `TargetC` (hoisting `sqrt`/`exp` out of the 4,096-point loop), while keeping arrays `> 64` floats as **lazy pull-arrays** on `TargetMetal` (`generated_k5_kelvin.metal`, 103 lines, **0 bytes** of thread-local array memory — cutting GPU time from `3.42 ms` down to **`0.609 ms`**).
+1. **Bilinear Basis Transform (`k1`):** Replacing separate 4-corner shape-function evaluations at each of the 9 Gauss points with a 2D bilinear basis transform computed once per quad reduced per-point operations with zero heap allocations (`7.9 µs` in single-core C99 in the archived v1 run).
+2. **Whole-Kernel GPU Fusion (`k3`):** Both the 2,304 body-panel quadrature loops and the 32 wake-segment Fourier–Laplace integrals execute on GPU without round-tripping intermediate arrays back to the host.
+3. **Target-Aware Pull-Array Register Streaming (`k5`):** Keeping the 1,024-mode dispersion table as a lazy pull-array on Metal avoids thread-local scratch spills (`0.609 ms` GPU kernel time in the archived v1 run).

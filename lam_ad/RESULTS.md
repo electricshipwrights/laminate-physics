@@ -1,16 +1,12 @@
-# Reverse-Mode Differentiable Laminate (`./lam grad`) vs. External `Chine` Forward-Mode `Dual3` AD
+# Reverse-Mode Differentiable Laminate (`@grad`) — 3D Mesh Wave-Drag Adjoints & Shape Optimization (`lam_ad/`)
 
-## 1. Overview & Concatenative Adjoint Duality
+> **Provenance & freshness note:** All timings and optimization results below (`bench_ad*.json`, `opt_results.json`) were recorded on **`2026-12-12` under the archived Laminate v1 compiler/sources**, prior to the Laminate v2 rewrite (`2026-12-16`). In addition, **`Chine` is an external unbundled Swift codebase, and no script in this repository reproduces the `Chine` `Dual3` timings below**.
 
-`./lam grad` (`pkg/lam/grad.go`) implements a deterministic **source-to-source Reverse-Mode Automatic Differentiation** compiler pass over Laminate's differentiable subset, differentiating `.lam` programs *into pure `.lam` programs* with **zero hand-written derivative code**:
+## 1. Current Laminate v2 Reverse-Mode AD Architecture (`lam_ad/kochin_ad.{lam,lay}`)
 
-1. **Higher-Order Quotation Defunctionalization (`DefunctionalizeSeq`)**: Eliminates stack-resident quotations (`'`, `\`, `i`, and higher-order tuple helpers) into a flat first-order `.lam` AST where quotations appear only as static block arguments to `map`, `zip`, additive `reduce`, and `branch`. *(Every primitive is differentiable, including `slice`, `at`, `branch`, `scan` and every `reduce`; see the table in the README.)*
-2. **Concatenative Reverse-Mode AD (`DifferentiateSeq`)**: Exploits linear stack dualities with zero dynamic tape overhead:
-   - `(f g)† = g† f†`
-   - `^† = +`, `+† = ^`, `_† = zero`, `~† = ~`
-   - `,† = .`, `.† = ,`, `([Q] \)† = [Q†] \`, `shift3d(d)† = shift3d(-d)`
-   - Nonlinear scalar & SOAC operations (`*`, `/`, `sin`, `cos`, `exp`, `sqrt`, `select`, `map`, `zip`, additive `reduce`) pack a minimal unboxed right-nested `pair` tape in registers (`SymVal` SROA).
-3. **Dictionary Factoring Rediscovers AD Algebra**: Expanding the combined primal + reverse-mode VJP corpus (`lam_ad/kochin_ad.lam`) produces `16,502` primitive lexemes (`12,447` pre-factoring lexemes). Dictionary factoring compresses the combined forward + adjoint 3D mesh-to-Kochin wave-resistance engine **5.55×** down to **`2,986` syntactic tokens (`2,972` AST lexemes across `155` non-blank lines / `158` total lines, `152` words, longest line `5,288` chars)** — factoring out `mul_fwd_tape` / `mul_bwd_pair` (the product rule), `select_fwd_tape` / `select_f32_bwd` (branch-mask routing), `map_unzip_tape` / `zip_unzip_bwd` (reverse SOAC unzipping), `safe_sqrt_bwd`, and the self-adjoint 2D Walsh–Hadamard bilinear butterfly.
+- **Source Size**: `kochin_ad.lam` (`17` SLOC) + `kochin_ad.lay` (`147` SLOC) = **`164` non-blank, non-comment SLOC** (`198` total lines, importing `stdlib.{core,vec,waves,panels}` and `lam_kochin`).
+- **Entrypoints (`6` checked in `lam_ad/problems.json`)**: `ad0_prep_panels`, `ad1_mode_adjoints`, `ad2_mesh_vertex_grad`, plus in-memory `@grad` entrypoints `kochinMeshRw`, `kochinCoeffsRw`, and `kochinCoeffsRwF32` (passing `lam check -all -backend all` and `-grad`).
+- **Zero Hand-Written Adjoints**: Laminate v2 synthesizes reverse-mode VJP stages directly from `@grad`-annotated `.lay` kernels (`lam check -grad`), using zero-atomic 2D GPU transposed reductions to accumulate wave-drag gradients back to all `3,072` 3D curved-quad mesh vertex coordinates. *(The archived `2026-12-12` v1 corpus used source-to-source differentiation across `155` v1 SLOC.)*
 
 ---
 
@@ -39,14 +35,14 @@ Craft configuration: **`256` curved 3D panels** (`160` starboard hull & transom 
 
 ---
 
-## 3. Apple M1 Speed & Algorithmic Comparison: `Laminate` Reverse-Mode vs. External `Chine` `Dual3` Forward-Mode
+## 3. Archived v1 Apple M1 Speed & Algorithmic Comparison (`2026-12-12`)
 
-*(Note on algorithmic vs. hardware speedup: `Chine` is an external Swift codebase using 3-lane forward-mode dual numbers `Dual3`, which require $\lceil N_{\text{DOF}} / 3 \rceil = 1{,}024$ forward sweeps for `3,072` vertex coordinates, whereas reverse-mode AD computes all `3,072` sensitivities in a **single** backward pass. Thus, even on 1 CPU core in C99 (`105.29 ms`), reverse-mode AD is `73.3×–145.1×` faster than 8-core forward-mode `Dual3`, and running that reverse pass on the M1 Metal GPU (`10.104 ms`) adds a **`10.4×` hardware speedup** for a combined `763×–1,512×` end-to-end gain.)*
+*(Note on algorithmic vs. hardware speedup and provenance: `Chine` is an external unbundled Swift codebase—no script in this repository reproduces its timings—using 3-lane forward-mode dual numbers `Dual3`, which require $\lceil N_{\text{DOF}} / 3 \rceil = 1{,}024$ forward sweeps for `3,072` vertex coordinates, whereas reverse-mode AD computes all `3,072` sensitivities in a **single** backward pass. In the archived `2026-12-12` v1 run, Laminate took `105.29 ms` on 1 CPU core in C99 and `10.104 ms` on the M1 Metal GPU, a **`10.4×` GPU hardware speedup**.)*
 
-| Benchmark / Metric (`256` panels, `32` wakes, `~1,024` wave modes) | External `Chine` `KochinAD.swift` (`Dual3`) | `Laminate` `kochin_ad.lam` (Reverse AD) | Speedup / Ratio |
+| Benchmark / Metric (`256` panels, `32` wakes, `~1,024` wave modes, archived v1) | External `Chine` `KochinAD.swift` (`Dual3`, unbundled) | `Laminate` `kochin_ad` (Reverse AD) | Speedup / Ratio |
 | :--- | ---: | ---: | ---: |
-| **Hand-Written AD Source Lines** | `2,144` SLOC (`KochinAD` + `ADPrimitives`) | **`0` SLOC** (`./lam grad` auto-VJP) | **Zero manual AD** |
-| **Total Primal + AD Source Size** | `2,913` SLOC (`~24,000` tokens) | **`155` SLOC (`2,986` tokens / `2,972` lexemes)** | **~8.0× fewer tokens** |
+| **Hand-Written AD Source Lines** | `2,144` SLOC (`KochinAD` + `ADPrimitives`) | **`0` SLOC** (`@grad` auto-VJP) | **Zero manual AD** |
+| **Total Primal + AD Source Size** | `2,913` SLOC | **`164` v2 SLOC** (`155` archived v1 SLOC) | — |
 | **3 Global Shape DOFs** (`1` `Dual3` pass, 8-core GCD) | `14.919 ms` (`1-core`: `62.70 ms`) | **`10.104 ms`** (returns all `3,072` DOFs!) | **1.48× faster** |
 | **66 Global Hull+Foil Shape DOFs** (`22` `Dual3` passes, 8c) | `328.227 ms` (`1-core`: `1,379.4 ms`) | **`10.104 ms`** (Apple M1 Metal GPU) | **32.5× faster** |
 | **All 3,072 3D Vertex Partials** (8-core sparse `panelIsMoving`) | `7,712.9 ms` (`1,024` `Dual3` passes) | **`10.104 ms` GPU** (`1-core C99`: `105.29 ms`, `10.4×`) | **763× combined** (`73.3×` 1c C99) |
