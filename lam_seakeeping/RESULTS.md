@@ -97,3 +97,49 @@ Towed at $\text{Fr} = 0.20$ ($U_0 = 1.0850\text{ m/s}$, $M = 150.0\text{ kg}$, $
 ### Honest Engineering Trade-Offs
 - **Coarse-Draft Resolution (`dx = 5.0 cm`, $T/\Delta x = 3.75$ cells) & Fixed 18-Sweep Poisson**: Nonlinear bow reflection and finite boundary-layer resolution add ~`20–35%` higher short/resonant-wave $\sigma_{AW}$ than inviscid slender-body Gerritsma–Beukelman strip theory, while in oblique quartering waves ($\beta = 135^\circ$) nonlinear wave-slope/sway-roll coupling near Doppler-shifted encounter resonance amplifies Roll RAO relative to uncoupled linear strip theory (`3.47` vs. `1.73`).
 - **Narrow Towing Channel vs. 4-Wall Directional Basin**: On the narrow `1.60 m` head-wave channel (`160 × 32 × 20`, slip walls), transverse radiated waves reflect at $\lambda/L = 1.50$ (`0.626` vs. `0.810`); switching to the `3.20 m`-wide 4-wall relaxation basin (`128 × 64 × 20`) eliminates side-wall reflections across roll decay and oblique/beam-wave headings at `1.60×` per-step GPU cost (`15.10 ms/step` vs. `9.81 ms/step`).
+
+## 7. Long-Crested JONSWAP Irregular Head Seas (`160 × 32 × 20` Tank, Fr = 0.20)
+
+The wave-maker kernels (`sk1b`, `sk2`, `sk3`, `sk4`, `sk5`) now take an extra `sea: SkSea = (enable, Arr[SkWaveComp, 32])`
+argument: up to 32 linear finite-depth Airy components `((amp, (kx, ky)), (omega0, phase))` superposed on the primary
+2nd-order Stokes wave, stretched by the total free surface. The 32-component sum runs only in wave-maker cells
+(`if (spIn > 0)` compiles to a real branch), and each kernel evaluates only what it consumes (`stokesWaveAlpha` for
+`sk1b`, `stokesWaveVel` for `sk2`/`sk5`, `stokesWavePrgh` for `sk3`/`sk4`). With `enable = 0` every kernel output is
+bit-identical to the regular-wave pipeline (`problems.json` test B of each wave kernel is unchanged; test A drives a random 32-component directional sea).
+The block is appended after `cfg`, so the host tail grows from 34 to 195 floats with all existing offsets unchanged; the
+C99/Metal hosts advance `phase_i = omega_e,i t + eps_i` with `omega_e,i = omega0_i + kx_i u_inf`. Spectrum synthesis
+lives in [`scripts/irregular_sea.py`](../scripts/irregular_sea.py); the campaign is
+[`scripts/run_seakeeping_irregular.py`](../scripts/run_seakeeping_irregular.py) → [`irregular_results.json`](irregular_results.json).
+
+**Sea:** JONSWAP Hs = 6.0 cm, Tp = 1.45 s (λp/L ≈ 1.05), γ = 3.3, 32 random-phase frequency-jittered components over
+ω0 ∈ [0.65, 2.6] ωp (discrete Hs = 5.97 cm), 60 s records (12,000 steps), first 6 s discarded.
+Apple M4 Max: **1.74 ms/step** (wave-only) / **1.96 ms/step** (with hull), i.e. ~21–24 s GPU per 60 s record
+(idle machine; the timings in the checked-in JSON were re-recorded under concurrent CPU load).
+
+- **C99 vs. Metal parity (10 steps, irregular sea + free heave/pitch):** max |Δ(α, χ, u)| = `1.3e-5`, max |Δp_rgh| = `3.1e-3 Pa`;
+  host-advanced tail phases match ω_e t + ε to `4.4e-7 rad`.
+- **Wave-only tank vs. analytic linear superposition** (deterministic sea, same points and times):
+
+| Probe | Hs measured | Hs analytic | Ratio | Correlation | Lag | Encounter peak ω_e (meas / analytic) |
+|---|---:|---:|---:|---:|---:|---:|
+| Upstream (x = −1.825 m) | 5.51 cm | 5.90 cm | 0.934 | **0.991** | +5 ms | 6.68 / 6.68 rad/s |
+| Midship lateral (x = +0.025 m) | 4.79 cm | 5.89 cm | 0.814 | **0.949** | −10 ms | 6.28 / 6.28 rad/s |
+
+- **Wigley IV free heave + pitch in the same sea:** σ_heave = **7.48 mm** (linear STF × target spectrum: 7.22 mm),
+  σ_pitch = **1.06°** (STF: 0.96°). The tank's numerical wave decay is strongly frequency dependent (midship amplitude
+  ratio ≈ 0.88–0.96 in the response band vs. ≈ 0.65–0.77 in the short-wave tail), so the STF reference integrates each
+  component against the sea actually measured at midship in the wave-only run (√(S_meas/S_ana) at its ω_e): 6.56 mm /
+  0.87°, i.e. the CFD responds **+14% (heave) / +22% (pitch)** above strip theory, consistent with the regular-wave bias
+  in §6. (A single broadband ×0.814 scaling would give 5.88 mm / 0.78° and overstate the bias at ~25–35%, because it
+  applies the heavily damped tail's loss to the band the hull responds to.) H1 cross-spectral RAOs (coherence 0.83–0.99) from this one run track the regular-wave CFD sweep:
+  heave 0.84 at λ/L ≈ 1.02 (regular CFD 0.80 at 1.00), pitch 0.93 (regular 0.89); at λ/L ≈ 0.77 heave 0.30 vs. STF 0.06
+  (regular CFD at 0.75: 0.175 vs. STF 0.022).
+
+### Limitations
+- **Linear superposition only:** no 2nd-order bound sum/difference waves (set-down, bound long waves), so keep
+  Hs/λp to a few percent. The primary 2nd-order Stokes wave remains available for regular-wave runs.
+- **Numerical wave decay:** at dx = 5 cm the shortest components (λ ≈ 0.5 m ≈ 10 cells) decay along the tank, so the
+  incident Hs at midship is 81% of target. Report responses against measured incident waves (as the H1 estimate does),
+  or refine the grid / tune the spectrum upstream.
+- **Long-crested, 32 components max:** `SkSea` has a fixed `Arr[_, 32]`. Short-crested (directional) seas use the
+  same kernels with spread `(kx, ky)` but need the 4-wall basin and more components to be meaningful.
