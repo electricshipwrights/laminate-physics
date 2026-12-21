@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
 """
-Generates rectangularized SoA/tensor hydrostatics milestone fixtures for Laminate (pull-array / Metal),
-plus a 16,384-point parallel 2-DOF free-trim equilibrium batch benchmark fixture for Apple Silicon Metal GPU.
+Generates fixture (`lam_hydro/problems.json`) and GPU benchmark (`lam_hydro/bench_4096.json`)
+JSON files for `lam_hydro/hydrostatics.lay` (the hand-written `.lam`/`.lay` sources are not
+modified by this script).
+
+Covers all 8 kernels: `g1_section_hydro`, `g2_hull_volume_cb`, `g3_equilibrium_zwl`,
+`g4_pitched_hull_cb`, `g5_batch_2dof_eq`, `g6_free_trim_stability`, `m1_hull_hydro_bml`,
+and `m2_hull_equilibrium`.
 """
 import json
+import math
 import os
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
@@ -72,6 +79,58 @@ def hull_bml_oracle(hull, phi, zwl):
     return jpair(vol, jpair(jtuple([lcb, ycb, zcb]), bml))
 
 
+def hull_equilibrium_m2_oracle(hull, phi, lcg, kg, target_vol, m_y_ext_vol, zwl0, theta0):
+    """Independent 64-bit 2D Newton-Raphson oracle for coupled `(zwl, theta)` equilibrium.
+
+    Solves the physical equilibrium residuals directly (`V(zwl, theta) == target_vol` and
+    `V * (x_b - x_g(theta)) == m_y_ext_vol`) using a central finite-difference 2x2 Jacobian
+    and backtracking line search, completely independent of the kernel's fixed-point step.
+    """
+    xs = [st[0] for st in hull]
+    hull_len = max(max(xs) - min(xs), 1e-6)
+    v_scale = max(abs(target_vol), 1e-9)
+    kg_cos_phi = kg * math.cos(phi)
+    kg_sin_phi = kg * math.sin(phi)
+
+    def residuals(z, th):
+        vol, xb, yb, _ = ref.pitched_hull_cb(hull, phi, th, z)
+        xg = lcg * math.cos(th) - kg_cos_phi * math.sin(th)
+        return vol - target_vol, vol * (xb - xg) - m_y_ext_vol, yb
+
+    z, th = float(zwl0), float(theta0)
+    h = 1e-7
+    rel = float("inf")
+    for it in range(50):
+        f1, f2, yb = residuals(z, th)
+        rel = max(abs(f1) / v_scale, abs(f2) / (v_scale * hull_len))
+        if rel <= 1e-14:
+            return [z, th, yb - kg_sin_phi]
+        f1_zp, f2_zp, _ = residuals(z + h, th)
+        f1_zm, f2_zm, _ = residuals(z - h, th)
+        f1_tp, f2_tp, _ = residuals(z, th + h)
+        f1_tm, f2_tm, _ = residuals(z, th - h)
+        j11 = (f1_zp - f1_zm) / (2.0 * h)
+        j21 = (f2_zp - f2_zm) / (2.0 * h)
+        j12 = (f1_tp - f1_tm) / (2.0 * h)
+        j22 = (f2_tp - f2_tm) / (2.0 * h)
+        det = j11 * j22 - j12 * j21
+        if abs(det) < 1e-24:
+            raise RuntimeError(f"Singular 2D Newton Jacobian at iter {it}: det={det}")
+        dz = -(j22 * f1 - j12 * f2) / det
+        dth = -(-j21 * f1 + j11 * f2) / det
+        step = 1.0
+        for _ in range(12):
+            zn = z + step * dz
+            thn = max(-0.7, min(0.7, th + step * dth))
+            nf1, nf2, _ = residuals(zn, thn)
+            nrel = max(abs(nf1) / v_scale, abs(nf2) / (v_scale * hull_len))
+            if nrel < rel or step < 1e-3:
+                z, th = zn, thn
+                break
+            step *= 0.5
+    raise RuntimeError(f"2D Newton-Raphson failed to converge (rel={rel:.3e})")
+
+
 def main():
     # Verify rectangular vertex padding preserves exact 2-DOF hydrostatics to < 1e-12
     skiff_rect = rect_hull(ref.CHINE_SKIFF)
@@ -80,6 +139,22 @@ def main():
     for a, b in zip(s_orig, s_rect):
         assert abs(a - b) < 1e-12, f"Padding mismatch: {s_orig} vs {s_rect}"
     print("Rectangular tensor padding check passed (< 1e-12)!")
+
+    # Independent 2D Newton-Raphson + closed-form exact values for m2_hull_equilibrium:
+    cat_demihull = [[x, [[1.4, 0.0], [1.6, 0.0], [1.6, 2.0], [1.4, 2.0]]] for x in (0.0, 5.0, 10.0)]
+    m2_t0_num = hull_equilibrium_m2_oracle(ref.BOX_BARGE, 0.0, 5.0, 0.8, 40.0, 0.0, 1.3, 0.04)
+    assert max(abs(a - b) for a, b in zip(m2_t0_num, [1.0, 0.0, 0.0])) < 1e-13, m2_t0_num
+    m2_t0 = [1.0, 0.0, 0.0]  # Exact closed-form: L=10, B=4, V=40 -> zwl=1.0, symmetric lcg=5.0 -> theta=0, gz=0
+
+    m2_t1 = hull_equilibrium_m2_oracle(ref.BOX_BARGE, 0.0, 4.3, 1.1, 40.0, 0.0, 0.5, 0.0)
+    assert abs(m2_t1[2]) < 1e-14, m2_t1
+    m2_t1 = [m2_t1[0], m2_t1[1], 0.0]  # Exact gz=0 by port/starboard symmetry at phi=0
+
+    m2_t2 = hull_equilibrium_m2_oracle(ref.VHULL, 0.15, 3.15, 0.85, 6.0, 0.35, 1.1, 0.0)
+
+    m2_t3 = hull_equilibrium_m2_oracle(cat_demihull, 0.0, 5.2, 0.9, 2.0, 0.15, 0.8, 0.0)
+    assert abs(m2_t3[2] - 1.5) < 1e-14, m2_t3
+    m2_t3 = [m2_t3[0], m2_t3[1], 1.5]  # Exact gz=1.5 for wall-sided demihull centered at y=1.5 with phi=0
 
     problems = [
         {
@@ -213,13 +288,54 @@ def main():
                 {"in": [jhull(ref.VHULL), 0.0, 1.0], "out": hull_bml_oracle(ref.VHULL, 0.0, 1.0)},
             ],
         },
+        {
+            "id": "m2_hull_equilibrium",
+            "title": "Phase 2 Runtime-[S] 2-DOF Sinkage-Trim Equilibrium (Solver.converge + IFT @grad)",
+            "effect": "hull phi lcg kg targetVol mYExtVol zwl0 theta0 -- Vec3(zwlEq, thetaEq, gz)",
+            "description": (
+                "Coupled 2-DOF (zwl, theta) hydrostatic + hydrodynamic equilibrium over arbitrary runtime [S] "
+                "stations via Solver.converge with exact trapezoidal Newton step and IFT reverse-mode AD."
+            ),
+            "tests": [
+                {
+                    "in": [jhull(ref.BOX_BARGE), 0.0, 5.0, 0.8, 40.0, 0.0, 1.3, 0.04],
+                    "out": jtuple(m2_t0),
+                },
+                {
+                    "in": [jhull(ref.BOX_BARGE), 0.0, 4.3, 1.1, 40.0, 0.0, 0.5, 0.0],
+                    "out": jtuple(m2_t1),
+                },
+                {
+                    "in": [jhull(ref.VHULL), 0.15, 3.15, 0.85, 6.0, 0.35, 1.1, 0.0],
+                    "out": jtuple(m2_t2),
+                },
+                {
+                    "in": [jhull(cat_demihull), 0.0, 5.2, 0.9, 2.0, 0.15, 0.8, 0.0],
+                    "out": jtuple(m2_t3),
+                },
+            ],
+        },
     ]
 
     out_dir = os.path.join(ROOT, "lam_hydro")
     os.makedirs(out_dir, exist_ok=True)
     probs_path = os.path.join(out_dir, "problems.json")
-    with open(probs_path, "w") as f:
-        json.dump(problems, f, indent=2)
+    gen_ids = {p["id"] for p in problems}
+    if os.path.exists(probs_path):
+        with open(probs_path, "r", encoding="utf-8") as f:
+            existing = json.load(f)
+        problems.extend(p for p in existing if p["id"] not in gen_ids)
+
+    fd, tmp_path = tempfile.mkstemp(prefix=".problems.", suffix=".json", dir=out_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(problems, f, indent=2)
+            f.write("\n")
+        os.replace(tmp_path, probs_path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
 
     # Also generate a 4,096-angle high-resolution GPU benchmark input for g5_batch_2dof_eq!
     # Padded to 9 stations x 8 vertices matching `Arr[HullStationTuple, 9]` in `hydrostatics.lay`.
