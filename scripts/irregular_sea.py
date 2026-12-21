@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-Long-crested irregular sea synthesis for `lam_seakeeping` (JONSWAP spectrum -> K linear Airy components).
+Irregular sea synthesis for `lam_seakeeping` (JONSWAP spectrum -> K linear Airy components), long-crested at a
+single heading or short-crested with cos-2s directional spreading (`spread_s`, single summation).
 
 The seakeeping kernels take `sea = (enable, Arr[((amp, (kx, ky)), (omega0, phase)), SEA_K])` appended after `cfg`.
 Each component's free-surface elevation in the ship-fixed (current = +u_inf along x) frame is
@@ -91,6 +92,17 @@ def synthesize_jonswap(
     wp = 2.0 * math.pi / tp
     w_lo, w_hi = w_lo_over_wp * wp, w_hi_over_wp * wp
     dw = (w_hi - w_lo) / k_comp
+    if spread_s is not None and not spread_s > 0.0:
+        raise ValueError(f"spread_s must be > 0 (got {spread_s})")
+    # Frequencies, amplitudes and phases are drawn first, so for a given seed a short-crested sea has exactly the
+    # same (omega_i, a_i, eps_i) realisation as the long-crested one (paired A/B comparison of spreading), and the
+    # long-crested random stream is unchanged.
+    freq = []
+    for i in range(k_comp):
+        w = w_lo + (i + rng.uniform(0.15, 0.85)) * dw
+        amp = math.sqrt(2.0 * float(jonswap(w, hs, tp, gamma)) * dw)
+        eps = float(rng.uniform(0.0, 2.0 * math.pi))
+        freq.append((w, amp, wavenumber(w, h), eps))
     if spread_s is None:
         thetas = np.zeros(k_comp)
     else:
@@ -101,11 +113,7 @@ def synthesize_jonswap(
         thetas = np.interp(u, cdf, th_grid)
     comps = []
     betas = []
-    for i in range(k_comp):
-        w = w_lo + (i + rng.uniform(0.15, 0.85)) * dw
-        amp = math.sqrt(2.0 * float(jonswap(w, hs, tp, gamma)) * dw)
-        k = wavenumber(w, h)
-        eps = float(rng.uniform(0.0, 2.0 * math.pi))
+    for i, (w, amp, k, eps) in enumerate(freq):
         beta_i = beta_deg + math.degrees(float(thetas[i]))
         alpha_w = math.radians(180.0 - beta_i)
         comps.append((amp, k * math.cos(alpha_w), k * math.sin(alpha_w), w, eps))
