@@ -1,0 +1,150 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LAMINATE_REPO: https://github.com/electricshipwrights/laminate.git
+  # Pinned compiler commit (origin/main at PR #35, fix/lay-assoc-residual-folds).
+  # Keep in sync with the header comment in laminate.toml.
+  LAMINATE_COMMIT: c68f6de769343bd18ff70687993917be51d9fc03
+
+jobs:
+  check-primal:
+    name: Primal checks (VM + C99, 16 corpora)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-lam
+        with:
+          laminate-repo: ${{ env.LAMINATE_REPO }}
+          laminate-commit: ${{ env.LAMINATE_COMMIT }}
+
+      - name: Verify @grad CI matrix matches auto-detected @grad corpora
+        run: |
+          python3 - <<'PY'
+          import re, subprocess, sys
+          detected = subprocess.check_output(
+              [sys.executable, "scripts/check_all.py", "--list-grad-corpora"], text=True
+          ).splitlines()
+          ci_text = open(".github/workflows/ci.yml", encoding="utf-8").read()
+          m = re.search(r"corpus:\n((?:\s+-\s+\S+\n)+)", ci_text)
+          assert m, "Could not find grad matrix corpus list in .github/workflows/ci.yml"
+          matrix = [ln.strip().lstrip("- ").strip() for ln in m.group(1).splitlines() if ln.strip()]
+          if sorted(detected) != sorted(matrix):
+              print("ERROR: ci.yml grad matrix is out of sync with @grad corpora!", file=sys.stderr)
+              print("  detected:", sorted(detected), file=sys.stderr)
+              print("  ci.yml:  ", sorted(matrix), file=sys.stderr)
+              sys.exit(1)
+          print(f"ci.yml grad matrix matches all {len(detected)} @grad corpora.")
+          PY
+
+      - name: Run primal checks across all 16 corpora (--backend both)
+        run: python3 scripts/check_all.py --backend both
+
+  swift:
+    name: Swift 6 bindings codegen (16 corpora)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-lam
+        with:
+          laminate-repo: ${{ env.LAMINATE_REPO }}
+          laminate-commit: ${{ env.LAMINATE_COMMIT }}
+
+      - name: Compile Swift 6 + Metal bindings for all 16 corpora
+        run: python3 scripts/check_all.py --swift-only
+
+  grad:
+    name: "@grad (${{ matrix.corpus }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        corpus:
+          - stdlib/tests.lay
+          - lam_sdf_brick/sdf_brick_test.lay
+          - lam_sdf_foil/sdf_foil_test.lay
+          - lam_hydro/hydrostatics.lay
+          - lam_kochin/kochin.lay
+          - lam_ad/kochin_ad.lay
+          - lam_froude/froude.lay
+          - lam_rankine/rankine.lay
+          - lam_wave_ib/wave_ib.lay
+          - lam_vof/vof3d.lay
+          - lam_seakeeping/seakeeping.lay
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-lam
+        with:
+          laminate-repo: ${{ env.LAMINATE_REPO }}
+          laminate-commit: ${{ env.LAMINATE_COMMIT }}
+
+      - name: Run exhaustive @grad FD + VJP parity check
+        run: python3 scripts/check_all.py --backend c --grad-only --only "${{ matrix.corpus }}"
+
+  fixtures:
+    name: Fixture generator reproducibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-lam
+        with:
+          laminate-repo: ${{ env.LAMINATE_REPO }}
+          laminate-commit: ${{ env.LAMINATE_COMMIT }}
+          install-python-deps: "true"
+
+      - name: Verify fixture generators match checked-in problems.json
+        run: python3 scripts/check_fixtures.py
+
+  validation:
+    name: Python SDF oracles, reference bricks & C99 validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-lam
+        with:
+          laminate-repo: ${{ env.LAMINATE_REPO }}
+          laminate-commit: ${{ env.LAMINATE_COMMIT }}
+          install-python-deps: "true"
+
+      - name: Check Python H105 SDF oracle
+        run: python3 scripts/check_sdf_foil_py.py
+
+      - name: Bake and verify reference SDF bricks
+        run: |
+          python3 scripts/bake_reference_bricks.py --spacing-scale 2 --out /tmp/ci_bricks
+          python3 scripts/bake_reference_bricks.py --check-only --out /tmp/ci_bricks
+
+      - name: Run M1 hydrodynamic validation suite (C99)
+        run: python3 scripts/run_validation.py --backend c
+
+      - name: Run Stage-1 G7 Froude & Kochin F32 regression suite (C99)
+        run: python3 scripts/verify_stage1_g7.py --backend c
+
+      # Follow-up checks to enable once parallel review PRs merge:
+      # - gen_lam_ad.py, gen_lam_hydro.py, gen_lam_seakeeping.py, gen_lam_vof.py
+      #   in scripts/check_fixtures.py (after PR #42 makes them non-destructive)
+      # - scripts/test_interfoam_p0_3.py (after PR #45 merges)
+      # - scripts/validate_kelvin_wake.py (after PR #48 merges)
+      # - scripts/validate_rankine_m2.py regression mode (once known failures are separated from regressions)
