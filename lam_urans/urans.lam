@@ -10,7 +10,8 @@ import stdlib.turbulence.*
 // Returns (Complex(omega, |S|), fCol), where |S| is the local strain-rate magnitude from Pi_neq
 // (exposed as a diagnostic by `u2_sa_eddy_and_rlbm_collide`; SA production in `saCellUpdate` uses
 // true 3D vorticity magnitude |Omega| = |curl(u)| from `vortMagNbr6`).
-def rlbmCollideMoments(c19, rho, u, nuTilde, nu0) = {
+def rlbmCollide(c19, nuTilde, nu0) = {
+  val (rho, u) = d3q19Moments(c19)
   val feq = d3q19Eq(rho, u)
   val (piDiag, piOff) = neqStressLbm(c19, feq)
   val nuT = saEddyVisc(nuTilde, nu0)
@@ -21,22 +22,42 @@ def rlbmCollideMoments(c19, rho, u, nuTilde, nu0) = {
   (Complex(omega, strain), fCol)
 }
 
-def rlbmCollide(c19, nuTilde, nu0) = {
-  val (rho, u) = d3q19Moments(c19)
-  rlbmCollideMoments(c19, rho, u, nuTilde, nu0)
+// 3D velocity-gradient rows (dudx, dudy, dudz) from 6-neighbor central differences (dx = 1).
+def velGradRowsNbr6(uNbr6) = {
+  val ((uxm, uxp), ((uym, uyp), (uzm, uzp))) = uNbr6
+  ((uxp - uxm) * 0.5, ((uyp - uym) * 0.5, (uzp - uzm) * 0.5))
 }
 
-// 3D vorticity magnitude |Omega| = sqrt(2 * W_ij * W_ij) = |curl(u)| from 6-neighbor
-// central differences on unit lattice spacing (dx = 1).
-def vortMagNbr6(uNbr6) = {
-  val ((uxm, uxp), ((uym, uyp), (uzm, uzp))) = uNbr6
-  val dudx = (uxp - uxm) * 0.5
-  val dudy = (uyp - uym) * 0.5
-  val dudz = (uzp - uzm) * 0.5
+// 3D vorticity magnitude |Omega| = sqrt(2 * W_ij * W_ij) = |curl(u)| from central-difference
+// velocity-gradient rows (dudx, dudy, dudz).
+def vortMagFromGradRows(dudx, dudy, dudz) = {
   val wx = dudy.z - dudz.y
   val wy = dudz.x - dudx.z
   val wz = dudx.y - dudy.x
   (wx.sq + wy.sq + wz.sq).sqrt
+}
+
+def vortMagNbr6(uNbr6) = {
+  val (dudx, (dudy, dudz)) = velGradRowsNbr6(uNbr6)
+  vortMagFromGradRows(dudx, dudy, dudz)
+}
+
+// Jacob-Malaspinas-Sagaut (2018) Hybrid Regularized (HRR) D3Q19 collision with SA eddy viscosity.
+// Reuses the central-difference velocity gradient already gathered for SA vorticity (0 extra loads),
+// blending LBM non-equilibrium stress Pi_neq^LBM with Chapman-Enskog strain stress Pi_neq^FD at
+// sigmaHrr = 0.98 to suppress high-Re (Re = 1e5..1e6) acoustic checkerboard modes without adding
+// artificial eddy viscosity to the SA closure.
+def hrrSaCollideMoments(c19, rho, u, dudx, dudy, dudz, nuTilde, nu0) = {
+  val feq = d3q19Eq(rho, u)
+  val (piLbmDiag, piLbmOff) = neqStressLbm(c19, feq)
+  val nuTot = nu0 + saEddyVisc(nuTilde, nu0)
+  val omega = omegaOf(nuTot)
+  val fdScale = -rho.max(1e-12) * ((1.0 / 6.0) + nuTot)
+  val fdDiag = Vec3(2.0 * dudx.x, 2.0 * dudy.y, 2.0 * dudz.z) * fdScale
+  val fdOff = Vec3(dudx.y + dudy.x, dudx.z + dudz.x, dudy.z + dudz.y) * fdScale
+  val piDiag = fdDiag.lerpTo(piLbmDiag, 0.98)
+  val piOff = fdOff.lerpTo(piLbmOff, 0.98)
+  reconstructCol19(feq, piDiag, piOff, omega)
 }
 
 // Exact Spalart-Allmaras (1992) destruction function:

@@ -43,13 +43,13 @@ All physics corpora share a modular `.lam` / `.lay` standard library imported vi
 | [`lam_wave_ib/`](lam_wave_ib/) | `wave_ib.{lam,lay}` | `4` | 3D stretched-grid cut-cell immersed-boundary potential flow driven by two-level `SDFBrick`, solved via preconditioned `Solver.bicgstab`, with wave-cut $R_W$, near-field pressure loads, `@grad` adjoint, and 2-DOF equilibrium |
 | [`lam_sdf_brick/`](lam_sdf_brick/) | `sdf_brick_test.lay` (`9`), `sdf_raymarch.{lam,lay}` (`3` renderers) | `9` *(+3)* | $C^1$ quadratic B-spline SDF brick, CSG craft, and two-level sparse-fine/coarse verification + `@grad` tests (`sdf_brick_test.lay`), plus 3 GPU sphere-tracing / cut-cell / adjoint diagnostic renderers (`sdf_raymarch.lay`, not in `check_all.py`) |
 | [`lam_sdf_foil/`](lam_sdf_foil/) | `sdf_foil_test.lay` | `9` | 2D/3D analytic H105 hydrofoil section, finite-span planform, and hybrid two-level `SDFBrick` hull + foil CSG SDF & `@grad` verification kernels |
-| [`lam_urans/`](lam_urans/) | `urans.{lam,lay}` | `5` | 3D `D3Q19` Regularized Lattice–Boltzmann + coupled 3D Spalart–Allmaras-style eddy-viscosity URANS at $Re = 10^6$ |
+| [`lam_urans/`](lam_urans/) | `urans.{lam,lay}` | `6` | 3D Hybrid Regularized `D3Q19` Lattice–Boltzmann + coupled 3D Spalart–Allmaras (1992, `SA-noft2`) vorticity-driven URANS at $Re = 10^6$ |
 | [`lam_les/`](lam_les/) | `les.{lam,lay}` | `5` | 3D Hybrid Regularized `D3Q19` LBM + scale-normalized Vreman (2004) & WALE (1999) algebraic SGS LES |
 | [`lam_vof/`](lam_vof/) | `vof3d.{lam,lay}` | `3` | 3D 2-pass Zalesak-MULES flux-limited Volume-of-Fluid with 3D Iso-Weller & CICSAM interface compression, plus `@grad` differentiable two-level evolution (`vof3_evolve_two_level_f64`) |
 | [`lam_interfoam/`](lam_interfoam/) | `interfoam.{lam,lay}` | `9` | 3D 833:1 air–water `interFoam`-class free-surface solver (`p_rgh` balanced-force Pressure-Poisson via fixed Heavy-Ball Jacobi or 4-level Exact-Galerkin MG-PCG `if4_prgh_poisson_pcg` to `V1 <= 1e-6` + 3D CICSAM-MULES + switchable SA-style URANS or Vreman 2004 SGS LES + 2nd-order Favre TVD-LW) |
 | [`lam_seakeeping/`](lam_seakeeping/) | `seakeeping.{lam,lay}` | `14` | 3D 6-DOF two-phase vessel-in-waves VOF seakeeping solver with analytic `SE(3)`, two-level `SDFBrick`, & 3D H105 hydrofoil cut-cell apertures, interior Brinkman FSI, 6-wrench Gauss–Green integration, 4-level MG-PCG (`sk4_prgh_poisson_pcg`), and `@grad` differentiable `sk_evolve_two_level_fsi_f64` with 3-level Exact-Galerkin MG-PCG |
 
-*Verification totals: `scripts/check_all.py` runs **15 suites** (`stdlib/tests.lay` [`8`] + 14 `lam_*` suites [`100`]) covering **108 checked `kernel def` entrypoints** (**111** total `kernel def` entrypoints across the repository including the 3 interactive GPU renderers in `lam_sdf_brick/sdf_raymarch.lay`).*
+*Verification totals: `scripts/check_all.py` runs **15 suites** (`stdlib/tests.lay` [`8`] + 14 `lam_*` suites [`101`]) covering **109 checked `kernel def` entrypoints** (**112** total `kernel def` entrypoints across the repository including the 3 interactive GPU renderers in `lam_sdf_brick/sdf_raymarch.lay`).*
 
 ---
 
@@ -65,10 +65,10 @@ go install github.com/electricshipwrights/laminate/cmd/lam@latest
 
 *(Alternatively, set `LAM_BIN=/path/to/lam` or place a compiled `lam` binary in the root of this repository.)*
 
-### 2. Verify All 15 Verification Suites (`108` Typed `.lay` Entrypoints)
+### 2. Verify All 15 Verification Suites (`109` Typed `.lay` Entrypoints)
 
 ```bash
-# Fast VM verification across all 15 suites (108 typed .lay entrypoints across stdlib + 13 lam_* corpora)
+# Fast VM verification across all 15 suites (109 typed .lay entrypoints across stdlib + 13 lam_* corpora)
 python3 scripts/check_all.py
 
 # Dual-backend verification (VM vs. IEEE-compliant clang -O3 -ffp-contract=off C99)

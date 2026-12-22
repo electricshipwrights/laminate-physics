@@ -55,6 +55,15 @@ kernel def u4_d3q19_sa_urans_step[N](
   val c19View = stateGrid.view.map { s => s._1 }
   val nuView = stateGrid.view.map { s => s._2 }
   val zeroV3: Vec3[F32] = Vec3(0.0, 0.0, 0.0)
+  // Notes on the velocity stencil used for 3D vorticity |Omega| and HRR stress blending:
+  // 1. `uPreBuf` is evaluated from pre-stream populations `stateGrid`, so central-difference
+  //    velocity gradients lag the post-stream advection velocity `uLoc` by one lattice step
+  //    (same explicit-step convention as `lam_les/les.lay`).
+  // 2. Solid cells (`bc == 1`) are masked to cell-centered `u = 0`; because link bounce-back
+  //    places the no-slip wall halfway between solid and fluid centers, first-cell wall
+  //    vorticity is underestimated by ~2x relative to a half-cell one-sided gradient.
+  // 3. `pullNbr6` uses periodic wrapping (`Halo.Periodic`), relying on outer sponge layers
+  //    (`bc == 2`) to absorb boundary gradients in non-periodic external-flow domains.
   val uPreBuf = stateGrid.view.zip(geomGrid.view).map { (st, gm) =>
     select(gm._1 == 1, zeroV3, d3q19Moments(st._1)._2)
   }.toBuf
@@ -68,8 +77,9 @@ kernel def u4_d3q19_sa_urans_step[N](
     val ((fStr, nuOld), nbr6) = fnn
     val (uN6, (bc, dw)) = ug
     val (rhoLoc, uLoc) = d3q19Moments(fStr)
-    val (_, fCol) = rlbmCollideMoments(fStr, rhoLoc, uLoc, nuOld, nu0)
-    val vortMag = vortMagNbr6(uN6)
+    val (dudx, (dudy, dudz)) = velGradRowsNbr6(uN6)
+    val fCol = hrrSaCollideMoments(fStr, rhoLoc, uLoc, dudx, dudy, dudz, nuOld, nu0)
+    val vortMag = vortMagFromGradRows(dudx, dudy, dudz)
     val nuNext = saCellUpdate(nuOld, nbr6, uLoc, vortMag, bc, dw, nu0)
     val fNext = select(
       bc == 1,
