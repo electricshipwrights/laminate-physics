@@ -12,17 +12,17 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, hy
 |---|:---:|:---:|:---:|:---:|:---:|:---:|
 | `hydro` | ✓ | · | · | · | · | · |
 | `kochin` | · | ✓ | ✓ | · | · | · |
-| `ad` | · | ✓ | ✓ | · | · | · |
+| `kochin_ad` | · | ✓ | ✓ | · | · | · |
 | `froude` | · | ✓ | ✓ | · | · | · |
 | `rankine` | · | ✓ | · | · | · | · |
 | `wave_ib` | · | · | · | · | ✓ | · |
 | `urans` | · | · | · | ✓ | · | · |
 | `les` | · | · | · | ✓ | · | · |
-| `vof (1/2)` | · | · | · | · | · | · |
-| `vof (3)` | · | · | · | · | ✓ | · |
+| `vof` | · | · | · | · | · | · |
+| `vof_ad` | · | · | · | · | ✓ | · |
 | `interfoam` | · | · | · | ✓ | · | · |
-| `seakeep 6DOF` | · | · | · | · | ✓ | ✓ |
-| `seakeep FSI` | · | · | · | · | ✓ | ✓ |
+| `seakeep` | · | · | · | · | ✓ | ✓ |
+| `sk_ad` | · | · | · | · | ✓ | ✓ |
 
 - **Poly:** 2D station polygons (`8` verts/station; `9` fixed or runtime `[S]`).
 - **Quad / Wake:** 3D body quad panels (`rankine` also couples these to a 2D Dawson free-surface panel patch) and 3D lifting-wake strips.
@@ -37,17 +37,17 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, hy
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | `hydro` | ✓ | ✓ | ✓ | ✓ | · | ✓ | ✓ |
 | `kochin` | ✓ | · | · | · | · | · | ✓ |
-| `ad` | ✓ | · | · | · | · | · | ✓ |
+| `kochin_ad` | ✓ | · | · | · | · | · | ✓ |
 | `froude` | ◐ | · | · | · | · | · | ✓ |
 | `rankine` | ✓ | · | ◐ | · | · | ✓ | ✓ |
 | `wave_ib` | ✓ | · | ✓ | · | · | ✓ | ✓ |
 | `urans` | ✓ | · | · | · | · | · | · |
 | `les` | ✓ | · | · | · | · | · | · |
-| `vof (1/2)` | ✓ | · | · | · | · | · | · |
-| `vof (3)` | ✓ | · | · | · | · | ✓ | ✓ |
+| `vof` | ✓ | · | · | · | · | · | · |
+| `vof_ad` | ✓ | · | · | · | · | ✓ | ✓ |
 | `interfoam` | ✓ | · | · | · | · | · | · |
-| `seakeep 6DOF` | ✓ | ✓ | ✓ | ✓ | ✓ | · | · |
-| `seakeep FSI` | ✓ | · | · | · | · | ✓ | ✓ |
+| `seakeep` | ✓ | ✓ | ✓ | ✓ | ✓ | · | · |
+| `sk_ad` | ✓ | · | · | · | · | ✓ | ✓ |
 
 - **1DOF / 2DOF / Heel:** Sinkage (`g3`), coupled sinkage+trim (`g5/g6/m2`, `r5`, `wave_ib_equilibrium`), and parallel heel sweeps (`g5/g6`). `rankine` `r5` is `◐` (converges most reliably at low-to-moderate `Fn ≈ 0.28–0.30`; falls back to `m2` at higher `Fn`).
 - **6DOF:** `seakeep 6DOF` unlocks any subset via `dof_mask` + soft mooring. `froude` is `◐` (matrix assembly kernels only).
@@ -60,17 +60,17 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, hy
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | `hydro` | ✓ | · | ◐ | · | ✓ | · | · | · | · | · | · |
 | `kochin` | · | ✓ | ◐ | ✓ | ✓ | ✓ | · | · | · | · | · |
-| `ad` | · | ✓ | ◐ | ✓ | ✓ | ✓ | · | · | · | · | · |
+| `kochin_ad` | · | ✓ | ◐ | ✓ | ✓ | ✓ | · | · | · | · | · |
 | `froude` | · | ✓ | ◐ | ✓ | ✓ | ✓ | · | · | · | · | · |
 | `rankine` | · | ✓ | ◐ | · | ✓ | ◐ | · | · | · | · | · |
 | `wave_ib` | · | ✓ | ◐ | · | ✓ | ◐ | · | · | · | · | · |
 | `urans` | · | ✓ | · | ✓ | · | ✓ | ✓ | · | · | · | ✓ |
 | `les` | · | ✓ | · | ✓ | · | ✓ | ✓ | · | · | · | ✓ |
-| `vof (1/2)` | · | · | ◐ | · | · | · | · | ◐ | · | · | · |
-| `vof (3)` | · | · | ◐ | · | ✓ | · | · | ◐ | · | · | · |
+| `vof` | · | · | ◐ | · | · | · | · | ◐ | · | · | · |
+| `vof_ad` | · | · | ◐ | · | ✓ | · | · | ◐ | · | · | · |
 | `interfoam` | ✓ | ✓ | ✓ | ✓ | · | ✓ | · | ✓ | ✓ | · | ✓ |
-| `seakeep 6DOF` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | · | ✓ | ✓ | ✓ | ◐ |
-| `seakeep FSI` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | · |
+| `seakeep` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | · | ✓ | ✓ | ✓ | ◐ |
+| `sk_ad` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | · |
 
 - **V=0 / Calm:** Zero-speed static/sloshing/roll-decay vs. calm-water forward speed (`V > 0`).
 - **FS / Wake:** Free surface (`◐` = flat waterplane, linearized/Froude waves, or passive interface; `✓` = full nonlinear 2-phase VOF) and lifting wakes/circulation (`✓` = explicit trailing Kutta strips or viscous vorticity shedding; `rankine`/`wave_ib` have no lifting wakes).
@@ -86,16 +86,16 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, hy
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | `hydro` | ✓ | · | ◐ | · | · | · | · | · | · |
 | `kochin` | · | ✓ | · | · | · | · | ✓ | · | · |
-| `ad` | · | ✓ | · | · | · | · | · | · | · |
+| `kochin_ad` | · | ✓ | · | · | · | · | · | · | · |
 | `froude` | · | · | · | · | · | · | · | · | · |
 | `rankine` | · | ≈ | ◐ | ◐ | · | · | ✓ | · | · |
 | `wave_ib` | · | ≈ | ≈ | ◐ | ≈ | · | ≈ | · | · |
 | `urans` | · | · | · | △ | △ | · | · | · | · |
 | `les` | · | · | · | △ | △ | · | · | · | · |
-| `vof (1/2, 3)` | · | · | · | · | · | · | · | · | · |
+| `vof` / `vof_ad` | · | · | · | · | · | · | · | · | · |
 | `interfoam` | · | · | · | ≈ | ≈ | ✓ | ✓ | · | · |
-| `seakeep 6DOF` | ✓ | ≈ | ≈ | · | ≈ | · | ≈ | ≈ | ≈ |
-| `seakeep FSI` | ✓ | · | · | · | ≈ | · | · | · | · |
+| `seakeep` | ✓ | ≈ | ≈ | · | ≈ | · | ≈ | ≈ | ≈ |
+| `sk_ad` | ✓ | · | · | · | ≈ | · | · | · | · |
 
 ### Notes Behind `≈`, `◐`, and `△` Entries
 - **`hydro`:** Polygon-exact (`2.7e-16` vs. Scribanti), 8-vert sections lose ~2.8% on smooth hulls; `Sq/T` is `◐` because it balances static or externally prescribed loads only (light-draft `m2` & `g5`/`g6` bracketing hardened in PR #67).
@@ -116,14 +116,14 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, hy
 |---|---:|---|
 | `hydro` | **`~5 ms`** | 4,096-angle 2-DOF `GZ` curve (M1 `df64` GPU; `~15 ms` `m2` F64) |
 | `kochin` | **`~2 ms`** | 256 panels + 32 wakes × 1,024 modes + Kelvin wake (M1 GPU*) |
-| `ad` | **`~5 s`** | 10-iter L-BFGS wave-drag shape opt (`10 ms`/grad, M1 GPU*) |
+| `kochin_ad` | **`~5 s`** | 10-iter L-BFGS wave-drag shape opt (`10 ms`/grad, M1 GPU*) |
 | `froude` | **`~10 ms`** | Est. 1 BEM influence-matrix assembly in external `Chine` |
 | `rankine` | **`~0.3 s`** | 1 steady `r4` solve (`M=784`, C99); `~1 s` for 2-DOF `r5` eq. |
 | `wave_ib` | **`~2 s`** | Est. 1 stretched-grid SDF solve (`~100k` 3D); `~15 s` 2-DOF eq. |
 | `urans` | **`~1.5 s`** | 1,800 steps (`7 C` flow-through, `221k` cells, M1 GPU) |
 | `les` | **`~3 s`** | 2,600-step time-averaged tandem foil wake (`332k` cells, M1 GPU) |
-| `vof (1/2)` | **`~34 s`** | Full `128³` (`2.1M`-cell) 3×-subcycled swirling-sphere cycle (M1 GPU) |
-| `vof (3)` | **`~0.5 s`** | Short Revolve `@grad` cut-cell advection rollout (C99) |
+| `vof` | **`~34 s`** | Full `128³` (`2.1M`-cell) 3×-subcycled swirling-sphere cycle (M1 GPU) |
+| `vof_ad` | **`~0.5 s`** | Short Revolve `@grad` cut-cell advection rollout (C99) |
 | `interfoam` | **`~35 s`** | `1.1M` foil breaking (`480` st, M1 GPU; `~80 s` `573k` MARIN `2k` st) |
-| `seakeep 6DOF` | **`~30 s`** | Full 60 s irregular sea (`12k` st, M4 Max; `~10–15 s` regular / `~2.5 min` 60 s on M1) |
-| `seakeep FSI` | **`~10 s`** | 8-iter `@grad` shape/trim optimization (`24×12×12`, 1c C99) |
+| `seakeep` | **`~30 s`** | Full 60 s irregular sea (`12k` st, M4 Max; `~10–15 s` regular / `~2.5 min` 60 s on M1) |
+| `sk_ad` | **`~10 s`** | 8-iter `@grad` shape/trim optimization (`24×12×12`, 1c C99) |

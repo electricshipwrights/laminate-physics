@@ -177,6 +177,29 @@
     padding: 1rem 1.25rem;
     box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
   }
+  .detail-panel.empty {
+    border-left-color: var(--border-strong);
+    padding: 0.65rem 1.15rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    font-size: 0.84rem;
+    color: var(--ink-muted);
+  }
+  .detail-clear {
+    background: #f1f5f9;
+    border: 1px solid var(--border-strong);
+    color: var(--ink-muted);
+    font-family: var(--font-sans);
+    font-size: 0.74rem;
+    font-weight: 600;
+    padding: 0.18rem 0.55rem;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .detail-clear:hover { background: #e2e8f0; color: var(--ink); }
   .detail-head {
     display: flex;
     justify-content: space-between;
@@ -582,14 +605,14 @@
       <h3>Quick Decision Guide</h3>
       <ul class="decision-list">
         <li><span>Static flotation, BM<sub>L</sub>, or capsize GZ curves</span><code>lam_hydro</code></li>
-        <li><span>Fast slender-hull wave drag R<sub>W</sub> &amp; shape opt</span><code>lam_kochin + lam_ad</code></li>
+        <li><span>Fast slender-hull wave drag R<sub>W</sub> &amp; shape opt</span><code>kochin + kochin_ad</code></li>
         <li><span>Steady potential wave profile &amp; 2-DOF trim (panels)</span><code>lam_rankine</code></li>
         <li><span>Same directly from CAD/offset SDF brick + @grad</span><code>lam_wave_ib</code></li>
         <li><span>GPU matrix assembly for external Morino BEM (Chine)</span><code>lam_froude</code></li>
         <li><span>Single-phase 3D turbulence &amp; tip-vortex wakes</span><code>lam_les</code></li>
         <li><span>Violent 3D dam-breaks, slamming, breaking, ventilation</span><code>lam_interfoam (LES)</code></li>
-        <li><span>Coupled 2-DOF / 6-DOF motions in regular or irregular waves</span><code>lam_seakeeping (6DOF)</code></li>
-        <li><span>Differentiable finite-Re drag opt over SDFBrick / foils / trim</span><code>lam_seakeeping (FSI)</code></li>
+        <li><span>Coupled 2-DOF / 6-DOF motions in regular or irregular waves</span><code>seakeep (6DOF)</code></li>
+        <li><span>Differentiable finite-Re drag opt over SDFBrick / foils / trim</span><code>sk_ad (FSI)</code></li>
       </ul>
     </div>
     <div class="info-card">
@@ -684,11 +707,11 @@ const SOLVERS = [
     },
   },
   {
-    id: "ad",
+    id: "kochin_ad",
     family: "pot",
-    short: "ad",
-    shortSub: "Kochin AD",
-    name: "lam_ad",
+    short: "kochin_ad",
+    shortSub: "Wave AD",
+    name: "kochin_ad (lam_ad)",
     sub: "Reverse-mode AD Kochin shape gradients",
     files: "lam_ad/kochin_ad.{lam,lay}",
     runTime: "~5 s",
@@ -852,9 +875,9 @@ const SOLVERS = [
   {
     id: "vof12",
     family: "vof",
-    short: "vof (1/2)",
+    short: "vof",
     shortSub: "MULES Adv.",
-    name: "lam_vof (1/2)",
+    name: "lam_vof (vof1/2)",
     sub: "5-scheme 3D MULES/CICSAM advection",
     files: "lam_vof/vof3d.{lam,lay}",
     runTime: "~34 s",
@@ -872,9 +895,9 @@ const SOLVERS = [
   {
     id: "vof3",
     family: "vof",
-    short: "vof (3)",
-    shortSub: "SDF VOF AD",
-    name: "lam_vof (3)",
+    short: "vof_ad",
+    shortSub: "Cut-Cell AD",
+    name: "vof_ad (vof3_evolve)",
     sub: "Differentiable cut-cell VOF transport",
     files: "lam_vof/vof3d.lay (vof3_evolve_two_level_f64)",
     runTime: "~0.5 s",
@@ -968,9 +991,9 @@ const SOLVERS = [
   {
     id: "seakeepfsi",
     family: "vof",
-    short: "seakeep",
-    shortSub: "@grad FSI",
-    name: "lam_seakeeping (FSI)",
+    short: "sk_ad",
+    shortSub: "FSI @grad",
+    name: "sk_ad (sk_evolve_two_level_fsi_f64)",
     sub: "Differentiable finite-Re cut-cell FSI",
     files: "lam_seakeeping/seakeeping.lay (sk_evolve_two_level_fsi_f64)",
     runTime: "~10 s",
@@ -1062,7 +1085,7 @@ const tbody = document.getElementById("matrixBody");
 const detailPanel = document.getElementById("detailPanel");
 const tooltip = document.getElementById("tooltip");
 
-let selectedId = "seakeep6";
+let selectedId = null;
 
 function solverSepClass(s, idx) {
   const next = SOLVERS[idx + 1];
@@ -1128,17 +1151,25 @@ function renderMatrix() {
 
   tbody.innerHTML = bodyHtml;
 
-  const cur = SOLVERS.find(s => s.id === selectedId);
-  if (cur) renderDetail(cur);
+  const cur = selectedId ? SOLVERS.find(s => s.id === selectedId) : null;
+  renderDetail(cur);
 }
 
 function renderDetail(s) {
+  if (!s) {
+    detailPanel.className = "detail-panel empty";
+    detailPanel.innerHTML = `
+      <span><strong>Solver notes:</strong> Click any solver column below to inspect its geometry, forces, caveats, and measured runtime.</span>
+      <span class="detail-hint">Hover any ✓ / ≈ / ◐ / △ cell for quick tooltips</span>`;
+    return;
+  }
+  detailPanel.className = "detail-panel";
   detailPanel.innerHTML = `
     <div class="detail-head">
       <h2>${s.name} <span style="font-family:var(--font-sans);font-weight:500;font-size:0.88rem;color:var(--ink-muted)">— ${s.sub}</span></h2>
       <div class="detail-meta">
         <span class="detail-files">${s.files}</span>
-        <span class="detail-hint">Click any column below to switch · Hover cells for details</span>
+        <button class="detail-clear" id="clearDetailBtn" type="button">Clear selection</button>
       </div>
     </div>
     <div class="detail-grid">
@@ -1159,17 +1190,23 @@ function renderDetail(s) {
         <p>${s.speedDetail}</p>
       </div>
     </div>`;
+  document.getElementById("clearDetailBtn").addEventListener("click", () => selectSolver(null));
+}
+
+function selectSolver(id) {
+  selectedId = id;
+  document.querySelectorAll("[data-solver]").forEach(node => {
+    node.classList.toggle("selected", selectedId !== null && node.dataset.solver === selectedId);
+  });
+  const s = selectedId ? SOLVERS.find(x => x.id === selectedId) : null;
+  renderDetail(s);
 }
 
 document.getElementById("solverMatrix").addEventListener("click", (e) => {
   const el = e.target.closest("[data-solver]");
   if (!el) return;
-  selectedId = el.dataset.solver;
-  document.querySelectorAll("[data-solver]").forEach(node => {
-    node.classList.toggle("selected", node.dataset.solver === selectedId);
-  });
-  const s = SOLVERS.find(x => x.id === selectedId);
-  if (s) renderDetail(s);
+  const clicked = el.dataset.solver;
+  selectSolver(clicked === selectedId ? null : clicked);
 });
 
 tbody.addEventListener("mousemove", (e) => {
