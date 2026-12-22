@@ -81,3 +81,55 @@ def evalStd8(in8) = {
   val mom = d3q19Moments(c19)
   ((mr, (cic, rLims)), mom)
 }
+
+def evalStd9Edges(in9) = {
+  val (xLn, (yAt, xAt)) = in9
+  (xLn.lnPos, atan2Of(yAt, xAt))
+}
+
+def evalStd10Bracket(in10) = {
+  val ((a, fa), ((b, fb), (xNew, fNew))) = in10
+  val br = PegasusBracket(a, fa, b, fb, 12)
+  val cand = br.nextCandidate
+  val upd = br.updateAt(xNew, fNew)
+  ((isBracketed(fa, fb), br.bracketed), (cand, ((upd.a, upd.fa), (upd.b, upd.fb))))
+}
+
+def evalStd11WavesExt(in11) = {
+  val (((pa, pb), waveK), ((cosPsi, (amp, wkEta)), ((zPt, etaIn), (wkPr, depth)))) = in11
+  val seg = segPhasePair(pa, pb, waveK.x, waveK.y, waveK.z)
+  val etaFd = waveEtaFiniteDepth(cosPsi, amp, wkEta, depth)
+  val chPr = waveChPr(zPt, etaIn, wkPr, depth)
+  val aSmooth = waveAlphaSmooth(zPt, etaIn, 0.25)
+  val (epm, den) = waveVertProfileSmooth(zPt, etaIn, wkPr, depth)
+  (seg, ((etaFd, chPr), (aSmooth, Complex((epm.re + epm.im) / den.re, (epm.re + epm.im) / den.im))))
+}
+
+def evalStd12VremanRatio(in12) = {
+  val (gradU, (gradAlphaSq, coeff)) = in12
+  (vremanRatio(gradU), egorovFsDamp(gradAlphaSq, coeff))
+}
+
+def evalStd13VofFluxHelpers(in13) = {
+  val (rcIn, (zalIn, tvdIn)) = in13
+  val (((aLL, aL), (aR, aRR)), (((gsqL, gsqR), (velL, velR)), (((pL, pR), (gzL, gzR)), ((openVof, dt), (dx, cAlpha))))) = rcIn
+  val rcFlux = cicsamRhieChowFlux(aLL, aL, aR, aRR, gsqL, gsqR, velL, velR, pL, pR, gzL, gzR, openVof, dt, dx, cAlpha)
+  val ((east, west), (rL, rR)) = zalIn
+  val ewStat = zalesakEwStat(east, west)
+  val zFlux = zalesakFlux(east, rL, rR)
+  val ((qL, qR), ((dqPos, dqNeg), phi)) = tvdIn
+  val tvdFlux = tvdLwFace(qL, qR, dqPos, dqNeg, phi)
+  (rcFlux, ((ewStat, zFlux), tvdFlux))
+}
+
+def evalStd15LbmCollide(in15) = {
+  val ((rho, u), ((piDiag, piOff), (nu, tBlend))) = in15
+  val feq = d3q19Eq(rho, u)
+  val fNeq = reconstructCol19(feq, piDiag, piOff, 0.0)
+  val (dOut, oOut) = neqStressLbm(fNeq, feq)
+  val omega = omegaOf(nu)
+  val fCol = reconstructCol19(feq, dOut, oOut, omega)
+  val fBb = bounceBack(fCol)
+  val fBlend = lerpC19(fCol, fBb, tBlend)
+  ((dOut, oOut), (d3q19Moments(fCol), (d3q19Moments(fBb), d3q19Moments(fBlend))))
+}

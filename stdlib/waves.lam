@@ -1,5 +1,5 @@
 // Water-wave dispersion, Kochin hollow-transom & line-segment phase integrals,
-// and 2nd-order finite-depth directional Stokes wave kinematics.
+// and 2nd-order deep-water & finite-depth directional Stokes wave kinematics.
 package stdlib.waves
 
 import stdlib.core.*
@@ -42,6 +42,10 @@ def segPhaseSign(pa, pb, kx, ky, kappa, sign) = {
   val mag2 = dRe.sq + dIm.sq
   val small = mag2 < 1e-4
   val zMid = Complex(0.5 * (reA + reB), 0.5 * (imA + imB)).cexp
+  val d = Complex(dRe, dIm)
+  val d2 = d * d
+  val d4 = d2 * d2
+  val taylor = zMid * (Complex(1.0, 0.0) + d2.scale(1.0 / 24.0) + d4.scale(1.0 / 1920.0))
   val zA = Complex(reA, imA).cexp
   val zB = Complex(reB, imB).cexp
   val num = zB - zA
@@ -50,7 +54,7 @@ def segPhaseSign(pa, pb, kx, ky, kappa, sign) = {
     (num.re * dRe + num.im * dIm) / den,
     (num.im * dRe - num.re * dIm) / den,
   )
-  select(small, zMid, exact)
+  select(small, taylor, exact)
 }
 
 def segPhasePair(pa, pb, kx, ky, kappa) = ComplexPair(
@@ -63,16 +67,31 @@ def havelockMode(cp, lw, ySym) = {
   0.5 * (f.p.normSq + f.m.normSq) * lw
 }
 
+// Deep-water 2nd-order Stokes free-surface elevation: `a*cos(psi) + 0.5*k*a^2*cos(2*psi)`.
 def waveEtaCp(cosPsi, amp, wk) = {
   amp * cosPsi + 0.5 * wk * amp.sq * (2.0 * cosPsi.sq - 1.0)
 }
 
+// Finite-depth 2nd-order Stokes free-surface elevation:
+//   eta = a*cos(psi) + [cosh(kh)*(2 + cosh(2*kh)) / (4*sinh(kh)^3)] * k*a^2*cos(2*psi)
+// Evaluated in overflow-free `e = exp(-2*kh)` form `(1 + e)*(1 + 4*e + e^2) / (2*(1 - e)^3)`,
+// which reduces smoothly to deep-water `waveEtaCp` (`0.5`) as `kh -> inf`.
+def waveEtaFiniteDepth(cosPsi, amp, wk, depth) = {
+  val kh = (wk * depth).posPart
+  val e = (-2.0 * kh).exp
+  val omE = (1.0 - e).max(1e-4)
+  val c2 = (1.0 + e) * (1.0 + e * (4.0 + e)) / (2.0 * omE * omE.sq)
+  amp * cosPsi + c2 * wk * amp.sq * (2.0 * cosPsi.sq - 1.0)
+}
+
+// Finite-depth dynamic-pressure attenuation `cosh(k*(z + h)) / cosh(k*h)` evaluated in
+// overflow-free `exp(-2*k*h)` form (exact as `k*h -> 0`, returning `1.0` without an artificial floor).
 def waveChPr(zPt, eta, wk, depth) = {
   val zEff = (zPt - eta).min(0.0)
   val sz = (zEff + depth).clamp(0.0, depth)
   val ep = (wk * (sz - depth)).exp
   val em = (-wk * (sz + depth)).exp
-  val e0 = (-2.0 * (wk * depth).max(0.05)).exp
+  val e0 = (-2.0 * (wk * depth).posPart).exp
   (ep + em) / (1.0 + e0)
 }
 

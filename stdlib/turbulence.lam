@@ -36,7 +36,7 @@ def vremanBInv(m) = {
 def vremanRatio(gradU) = {
   val aa = gradU.normSq + 1e-12
   val bb = vremanBInv(gradU.transpose)
-  (bb / aa).sqrt * 0.07225
+  (bb / aa + 1e-24).sqrt * 0.07225
 }
 
 def vremanWaleSgs(gradU, cVreman, cWale) = {
@@ -45,7 +45,7 @@ def vremanWaleSgs(gradU, cVreman, cWale) = {
   val h = gradU.scale(invA0)
   val ht = h.transpose
 
-  val nuVremanUnit = a0 * vremanBInv(ht).sqrt
+  val nuVremanUnit = a0 * (vremanBInv(ht) + 1e-24).sqrt
 
   val symH = h + ht
   val s2 = (symH.normSq * 0.25).max(0.0)
@@ -53,9 +53,9 @@ def vremanWaleSgs(gradU, cVreman, cWale) = {
   val symG2 = (g2 + g2.transpose).scale(0.5)
   val sd = symG2 + mat3Diag(-symG2.trace / 3.0)
   val d4 = sd.normSq.max(0.0)
-  val sqrtD4 = d4.sqrt
+  val sqrtD4 = (d4 + 1e-24).sqrt
   val numW = d4 * sqrtD4
-  val denW = s2 * s2 * s2.sqrt + d4 * sqrtD4.sqrt + 1e-12
+  val denW = s2 * s2 * (s2 + 1e-24).sqrt + d4 * sqrtD4.sqrt + 1e-12
   val nuWaleUnit = a0 * (numW / denW)
 
   val nuSgs = cVreman * nuVremanUnit + cWale * nuWaleUnit

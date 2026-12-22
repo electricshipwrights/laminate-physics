@@ -440,7 +440,7 @@ def eval_kelvin_wake_grid(quads, fx, nx=64, ny=48):
         lw = lam * raw_w * math.exp(-r2 * r2)
         modes.append((kx, ky, lw, pr, pi, mr, mi))
 
-    # Match k5_kelvin_wake (Wehausen & Laitone 13.36 / PR #48):
+    # Match lam_kochin/kochin.lay:k5_kelvin_wake (Wehausen & Laitone 13.36):
     #   zeta(x, y) = +(g / (pi * U^3 * sqrt(nu))) * int_0^inf (Re[B_+ e^{i p_+}] + Re[B_- e^{i p_-}]) lambda dsigma
     pref = grav / (PI * (vel ** 3) * snu)
     xs = [-3.0 + 24.0 * (i / (nx - 1)) for i in range(nx)]
