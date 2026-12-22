@@ -71,7 +71,9 @@ kernel def sk0_sdf_hull[N](
   cfg:  SkCfg,
 ): Buf[SkCell, N] = {
   val _ = dims
-  grid.map { c => sk0SdfHullCell(c, cfg) }
+  val pose7 = cfg._2._2._1
+  val rotT = quatRotTranspose(pose7._2._1, pose7._2._2)
+  grid.map { c => sk0SdfHullCellWithRot(c, cfg, rotT) }
 }
 
 // Drop-in C1 quadratic B-spline SDF brick cut-cell stage supporting arbitrary variational B-spline
