@@ -3501,15 +3501,19 @@ def build_craft_initial_buffer(craft_bins, craft_bin_path, out_path, w_amp, w_kx
     os.remove(tmp_raw)
 
 
-def run_two_level_craft_smoke(craft_bins, with_foils=True, steps=80, backend="both"):
+def run_two_level_craft_smoke(craft_bins, with_foils=True, steps=None, backend="both"):
     """
     Opt-in forward 6-DOF seakeeping verification for `sk0_sdf_two_level_craft`:
       1. Exact calm hydrostatic tare for bare two-level Wigley IV vs Wigley IV + H105 T-foil & strut.
       2. 10-step C99 vs Apple Metal GPU parity check (when `backend == 'both'`).
-      3. Forward towing / head-wave 2-DOF (heave + pitch) A/B comparison of bare two-level Wigley IV
+      3. Forward calm-water 2-DOF (heave + pitch) A/B towing comparison of bare two-level Wigley IV
          vs Wigley IV + submerged H105 T-foil & vertical strut, asserting zero faults/NaNs and physical
-         foil drag & pitch-heave response.
+         foil drag & pitch-heave response. Defaults to 1000 steps (5.0 s, 1.81 L_hull) on Metal and
+         80 steps (0.4 s smoke run) on C99.
     """
+    use_metal = backend in ("metal", "both")
+    if steps is None:
+        steps = 1000 if use_metal else 80
     grid = craft_bins["grid"]
     n_cells = grid["n_cells"]
     state_floats = 13 * n_cells
@@ -3572,8 +3576,9 @@ def run_two_level_craft_smoke(craft_bins, with_foils=True, steps=80, backend="bo
         print(f"    Parity (10 steps = {10 * DISPATCHES_PER_STEP} dispatches): max|alpha,chi,u|={max_kin:.3e}, max|p_rgh|={max_p:.3e} Pa")
         assert max_kin < 1e-4 and max_p < 0.15, f"Craft C99/Metal parity exceeded tolerance: {max_kin}, {max_p}"
 
-    # Forward calm-water towing A/B smoke comparison (bare two-level Wigley vs Wigley + H105 T-foil & strut)
-    use_metal = backend in ("metal", "both")
+    # Forward calm-water towing A/B comparison (bare two-level Wigley vs Wigley + H105 T-foil & strut)
+    t_sim = steps * DT
+    travel_L = U_INF * t_sim / L_HULL
 
     def run_case(label, craft_path, fz_t, my_t):
         in_b = os.path.join(get_build_dir(), f"craft_smoke_{label}_in.bin")
@@ -3600,32 +3605,50 @@ def run_two_level_craft_smoke(craft_bins, with_foils=True, steps=80, backend="bo
         tail = rows[max(0, len(rows) // 2) :]
         fx_mean = float(np.mean([r["fx"] for r in tail]))
         fz_mean = float(np.mean([r["fz"] - fz_t for r in tail]))
+        z_mean_mm = float(np.mean([r["z_cg"] * 1000.0 for r in tail]))
         z_end_mm = float(rows[-1]["z_cg"] * 1000.0)
+        pitch_mean_deg = float(np.mean([math.degrees(r["pitch"]) for r in tail]))
         pitch_end_deg = float(math.degrees(rows[-1]["pitch"]))
         perf = parse_perf_line(res.stdout)
         if perf["clamp_hits_total"] > 0:
             raise RuntimeError(f"Craft smoke run ({label}) hit position/attitude limits: {res.stderr.strip()}")
-        return dict(fx_mean=fx_mean, fz_net_mean=fz_mean, z_end_mm=z_end_mm, pitch_end_deg=pitch_end_deg, perf=perf, stdout=res.stdout.strip())
+        return dict(
+            fx_mean=fx_mean,
+            fz_net_mean=fz_mean,
+            z_mean_mm=z_mean_mm,
+            z_end_mm=z_end_mm,
+            pitch_mean_deg=pitch_mean_deg,
+            pitch_end_deg=pitch_end_deg,
+            perf=perf,
+            stdout=res.stdout.strip(),
+        )
 
-    print(f"\n  Running {steps}-step calm-water Fr=0.20 towing comparison ({'Metal GPU' if use_metal else 'C99'}, free heave+pitch)...")
+    print(
+        f"\n  Running {steps}-step ({t_sim:.2f} s, {travel_L:.2f} L_hull) calm-water Fr=0.20 towing comparison "
+        f"({'Metal GPU' if use_metal else 'C99'}, free heave+pitch; means over last half)..."
+    )
+    if steps < 400:
+        print(f"    Note: {steps} steps ({t_sim:.2f} s) is a short start-up transient smoke run (use --craft-steps 1000 on Metal for steady comparison).")
     res_bare = run_case("bare", bare_craft, fz_bare, my_bare)
     print(
         f"    Bare Two-Level Wigley IV     : F_x = {res_bare['fx_mean']:7.3f} N, "
-        f"heave = {res_bare['z_end_mm']:+6.2f} mm, pitch = {res_bare['pitch_end_deg']:+6.3f} deg | {res_bare['stdout']}"
+        f"heave = {res_bare['z_mean_mm']:+6.2f} mm (end {res_bare['z_end_mm']:+6.2f}), "
+        f"pitch = {res_bare['pitch_mean_deg']:+6.3f} deg (end {res_bare['pitch_end_deg']:+6.3f}) | {res_bare['stdout']}"
     )
     if with_foils:
         res_foil = run_case("tfoil", foil_craft, fz_foil, my_foil)
         print(
             f"    Wigley + H105 T-Foil & Strut : F_x = {res_foil['fx_mean']:7.3f} N ({res_foil['fx_mean'] - res_bare['fx_mean']:+.3f} N), "
-            f"heave = {res_foil['z_end_mm']:+6.2f} mm, pitch = {res_foil['pitch_end_deg']:+6.3f} deg | {res_foil['stdout']}"
+            f"heave = {res_foil['z_mean_mm']:+6.2f} mm (end {res_foil['z_end_mm']:+6.2f}), "
+            f"pitch = {res_foil['pitch_mean_deg']:+6.3f} deg (end {res_foil['pitch_end_deg']:+6.3f}) | {res_foil['stdout']}"
         )
         assert res_foil["fx_mean"] > res_bare["fx_mean"] + 2.0, (
             f"Expected H105 T-foil & strut to add measurable hydrodynamic drag: {res_foil['fx_mean']} vs {res_bare['fx_mean']}"
         )
-        assert abs(res_foil["z_end_mm"] - res_bare["z_end_mm"]) > 0.1 or abs(res_foil["pitch_end_deg"] - res_bare["pitch_end_deg"]) > 0.01, (
+        assert abs(res_foil["z_mean_mm"] - res_bare["z_mean_mm"]) > 0.1 or abs(res_foil["pitch_mean_deg"] - res_bare["pitch_mean_deg"]) > 0.01, (
             "Expected T-foil lift/moment to alter dynamic heave/pitch response"
         )
-    print("  PASS: Forward 6-DOF hybrid two-level craft (`sk0_sdf_two_level_craft`) smoke test verified (0 faults, 0 NaNs)!")
+    print("  PASS: Forward 6-DOF hybrid two-level craft (`sk0_sdf_two_level_craft`) comparison verified (0 faults, 0 NaNs)!")
 
 
 def build_arg_parser():
@@ -3664,7 +3687,12 @@ def build_arg_parser():
         action="store_true",
         help="Opt-in: attach submerged analytic 3D H105 T-foil & vertical strut to the two-level craft (implies --two-level-craft; default OFF)",
     )
-    ap.add_argument("--craft-steps", type=int, default=80, help="Number of towing steps for --two-level-craft / --with-foils smoke comparison")
+    ap.add_argument(
+        "--craft-steps",
+        type=int,
+        default=None,
+        help="Number of towing steps for --two-level-craft / --with-foils comparison (default: 1000 [5.0 s, 1.81 L_hull] on Metal, 80 [0.4 s smoke] on C99)",
+    )
     ap.add_argument("--craft-backend", default="both", choices=["c", "metal", "both"], help="Backend for two-level craft smoke test (default: both)")
     return ap
 
