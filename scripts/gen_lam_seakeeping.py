@@ -255,23 +255,44 @@ def j_sea(sea):
     ])
 
 
+def wave_eta_finite_depth_py(cp, amp, wk, depth):
+    kh = max(wk * depth, 0.0)
+    e = math.exp(-2.0 * kh)
+    om_e = max(1.0 - e, 1e-4)
+    c2 = (1.0 + e) * (1.0 + e * (4.0 + e)) / (2.0 * om_e * om_e * om_e)
+    return amp * cp + c2 * wk * (amp * amp) * (2.0 * cp * cp - 1.0)
+
+
+def wave_ch_pr_py(z_pt, eta, wk, depth):
+    zw = min(z_pt - eta, 0.0)
+    sz = clamp_py(zw + depth, 0.0, depth)
+    ep = math.exp(wk * (sz - depth))
+    em = math.exp(-wk * (sz + depth))
+    e0 = math.exp(-2.0 * max(wk * depth, 0.0))
+    return (ep + em) / (1.0 + e0)
+
+
+def wave_hyp_vel_py(z_pt, eta, wk, depth):
+    zw = min(z_pt - eta, 0.0)
+    sz = clamp_py(zw + depth, 0.0, depth)
+    ep = math.exp(wk * (sz - depth))
+    em = math.exp(-wk * (sz + depth))
+    e0 = math.exp(-2.0 * max(wk * depth, 0.05))
+    den = max(1.0 - e0, 1e-6)
+    return (ep + em) / den, (ep - em) / den
+
+
 def sea_comp_kin_py(x, y, z, eta, comp, w_h):
     amp, kx, ky, om0, ph = comp
     k = math.sqrt(kx * kx + ky * ky)
     k_safe = max(k, 1e-6)
     psi = kx * x + ky * y - ph
     cp, sp = math.cos(psi), math.sin(psi)
-    zw = min(z - eta, 0.0)
-    sz = clamp_py(zw + w_h, 0.0, w_h)
-    kh_safe = max(k * w_h, 0.05)
-    ep = math.exp(k * (sz - w_h))
-    em = math.exp(-k * (sz + w_h))
-    e0 = math.exp(-2.0 * kh_safe)
-    denom_s = max(1.0 - e0, 1e-6)
-    denom_c = 1.0 + e0
-    u_orb = amp * om0 * ((ep + em) / denom_s) * cp
-    vel = (u_orb * (kx / k_safe), u_orb * (ky / k_safe), amp * om0 * ((ep - em) / denom_s) * sp)
-    return vel, amp * cp * ((ep + em) / denom_c)
+    ch_over_sh, sh_over_sh = wave_hyp_vel_py(z, eta, k, w_h)
+    ch_over_ch = wave_ch_pr_py(z, eta, k, w_h)
+    u_orb = amp * om0 * ch_over_sh * cp
+    vel = (u_orb * (kx / k_safe), u_orb * (ky / k_safe), amp * om0 * sh_over_sh * sp)
+    return vel, amp * cp * ch_over_ch
 
 
 def stokes_wave_py(x, y, z, cfg, sea=SEA_OFF, sp_in=1.0):
@@ -282,25 +303,15 @@ def stokes_wave_py(x, y, z, cfg, sea=SEA_OFF, sp_in=1.0):
     psi = w_kx * x + w_ky * y - w_phase
     cp = math.cos(psi)
     sp = math.sin(psi)
-    c2p = 2.0 * cp * cp - 1.0
-    eta_p = w_amp * cp + 0.5 * w_k * (w_amp * w_amp) * c2p
+    eta_p = wave_eta_finite_depth_py(cp, w_amp, w_k, w_h)
     use_sea = sea[0] > 0.5 and sp_in > 0.0
     comps = sea[1]
     eta_s = sum(c[0] * math.cos(c[1] * x + c[2] * y - c[4]) for c in comps) if use_sea else 0.0
     eta = eta_p + eta_s
     a_wave = clamp_py(0.5 + (eta - z) / dx, 0.0, 1.0)
     a_calm = clamp_py(0.5 - z / dx, 0.0, 1.0)
-    zw = min(z - eta, 0.0)
-    sz = clamp_py(zw + w_h, 0.0, w_h)
-    kh_safe = max(w_k * w_h, 0.05)
-    ep = math.exp(w_k * (sz - w_h))
-    em = math.exp(-w_k * (sz + w_h))
-    e0 = math.exp(-2.0 * kh_safe)
-    denom_s = max(1.0 - e0, 1e-6)
-    denom_c = 1.0 + e0
-    ch_over_sh = (ep + em) / denom_s
-    sh_over_sh = (ep - em) / denom_s
-    ch_over_ch = (ep + em) / denom_c
+    ch_over_sh, sh_over_sh = wave_hyp_vel_py(z, eta, w_k, w_h)
+    ch_over_ch = wave_ch_pr_py(z, eta, w_k, w_h)
     u_orb = w_amp * w_om0 * ch_over_sh * cp
     u_wave = u_inf + u_orb * (w_kx / k_safe)
     v_wave = u_orb * (w_ky / k_safe)
@@ -364,13 +375,15 @@ def sk_cicsam_east_fluxes_py(c_ll, gsq_l, c_l, c_r, gsq_r, c_rr, axis_idx, dt, d
     a_ll = lerp_py(a_l, c_ll[0], face_open_vof(c_ll, c_l))
     a_rr = lerp_py(a_r, c_rr[0], face_open_vof(c_r, c_rr))
     open_vof = face_open_vof(c_l, c_r)
+    dom_open = is_fluid_dom_of(c_l[3]) * is_fluid_dom_of(c_r[3])
     lam = (0.5 * dt) / dx
     rho_l, rho_r = rho_of(a_l), rho_of(a_r)
     beta_f = 2.0 / (rho_l + rho_r)
     gz_f = 0.5 * (gz_of(z_l) + gz_of(z_r))
     dp_bf = (p_r - p_l) - gz_f * (rho_r - rho_l)
-    phi_raw = (0.5 * (vel_l + vel_r) - (2.0 * lam) * beta_f * dp_bf) * open_vof
-    phi_lam = clamp_py(lam * phi_raw, -0.165, 0.165) * open_vof
+    phi_raw = (0.5 * (vel_l + vel_r) - (2.0 * lam) * beta_f * dp_bf) * dom_open
+    phi_unit = clamp_py(lam * phi_raw, -0.165, 0.165) * dom_open
+    phi_lam = phi_unit * open_vof
     pos = phi_lam >= 0.0
     donor = a_l if pos else a_r
     accep = a_r if pos else a_l
@@ -464,7 +477,8 @@ def oracle_sk1b_cicsam_advance(grid, dims, cfg, sea=SEA_OFF):
             )
             lam_w = min(cm[12], r_pos) if fw_a >= 0.0 else min(r_neg, cm[11])
             div_tot += (fe_u + lam_e * fe_a) - (fw_u + lam_w * fw_a)
-        a_adv = clamp_py(alpha - div_tot, 0.0, 1.0)
+        vol_frac = max(1.0 - chi, 0.05)
+        a_adv = clamp_py(alpha - div_tot / vol_frac, 0.0, 1.0)
         w0 = is_fluid_dom_of(bc) * (1.0 - chi + 1e-4)
         ws = w0 + 1e-6
         wa = w0 * alpha
@@ -475,7 +489,9 @@ def oracle_sk1b_cicsam_advance(grid, dims, cfg, sea=SEA_OFF):
             ws += wm + wp
             wa += wm * cm[0] + wp * cp[0]
         a_wet_ext = wa / ws
-        a_ext = lerp_py(a_adv, a_wet_ext, chi * chi)
+        s_solid = clamp_py((chi - 0.95) * 20.0, 0.0, 1.0)
+        w_ext = s_solid * s_solid * (3.0 - 2.0 * s_solid)
+        a_ext = lerp_py(a_adv, a_wet_ext, w_ext)
         a_wave, a_calm, _, _ = stokes_wave_py(x, y, z, cfg, sea, sp_in_of(bc))
         a_sp1 = lerp_py(a_ext, a_wave, sp_in_of(bc))
         a_sp2 = lerp_py(a_sp1, a_calm, sp_out_of(bc))
@@ -523,10 +539,11 @@ def oracle_sk2_mom_sa_predict(grid, dims, cfg, sea=SEA_OFF):
         s_mag = math.sqrt(s2 + 1e-12)
         fs_damp = 1.0 / (1.0 + 0.5 * (dx * dx) * grad_a_sq)
         nu_mol = mu_of(alpha) / rho_c
+        nu_cap = max(0.0, 0.08 * (dx * dx) / dt - nu_mol)
         nu_dest = 0.0625 * (nu_t * nu_t) * inv_dx2
         nu_raw = nu_t + dt * (0.1355 * s_mag * nu_t * fs_damp + 1.5 * (nu_mol + nu_t) * lap_nu - adv_nu - nu_dest)
-        sgs_floor = max(1e-6, (0.16 * dx) ** 2 * s_mag * fs_damp)
-        nu_new = clamp_py(nu_raw, sgs_floor, 0.05 * dx) * fl
+        sgs_floor = min(max(1e-6, (0.16 * dx) ** 2 * s_mag * fs_damp), nu_cap)
+        nu_new = clamp_py(nu_raw, sgs_floor, nu_cap) * fl
         mu_c = mu_of(alpha) + rho_c * nu_new
         mu_m = [(mu_of(cm[ax][0]) + rho_of(cm[ax][0]) * cm[ax][1]) for ax in range(3)]
         mu_p = [(mu_of(cp[ax][0]) + rho_of(cp[ax][0]) * cp[ax][1]) for ax in range(3)]
@@ -739,7 +756,8 @@ def oracle_sk5_vel_correct(grid, dims, cfg, sea=SEA_OFF):
             gp_p = bp * (dp_p / dx)
             gp_m = bm * (dp_m / dx)
             wt = max(1.0, op_p + op_m)
-            vel_corr.append(clamp_py((vel_s[ax] - dt * (gp_p + gp_m) / wt) * fl_dom, -7.5, 7.5))
+            u_cap = 0.5 * dx / max(dt, 1e-12)
+            vel_corr.append(clamp_py((vel_s[ax] - dt * (gp_p + gp_m) / wt) * fl_dom, -u_cap, u_cap))
         u_out, v_out, w_out = apply_vel_bc_py(vel_corr, chi, bc, x, y, z, cz_m_vel, cfg, sea)
         out.append((alpha, nu_t, chi, bc, x, y, z, u_out, v_out, w_out, p_rgh, p_prev, rhs))
     return out
@@ -770,12 +788,14 @@ def oracle_sk5_vof_vel_step(grid, dims, cfg, sea=SEA_OFF):
             velL, velR = cL[7 + ax], cR[7 + ax]
             pL, pR = cL[10], cR[10]
             open_vof = face_open_vof(cL, cR)
+            dom_open = is_fluid_dom_of(cL[3]) * is_fluid_dom_of(cR[3])
             rhoL, rhoR = rho_of(aL), rho_of(aR)
             betaF = 2.0 / (rhoL + rhoR)
             gzF = 0.5 * (gz_of(cL[6]) + gz_of(cR[6]))
             dpBf = (pR - pL) - gzF * (rhoR - rhoL)
-            phiRaw = (0.5 * (velL + velR) - (dt / dx) * betaF * dpBf) * open_vof
-            phiLam = clamp_py(((0.5 * dt) / dx) * phiRaw, -0.165, 0.165) * open_vof
+            phiRaw = (0.5 * (velL + velR) - (dt / dx) * betaF * dpBf) * dom_open
+            phiUnit = clamp_py(((0.5 * dt) / dx) * phiRaw, -0.165, 0.165) * dom_open
+            phiLam = phiUnit * open_vof
             ops.append(open_vof)
             phis.append(phiLam)
         op_axes.append(ops)
@@ -865,7 +885,8 @@ def oracle_sk5_vof_vel_step(grid, dims, cfg, sea=SEA_OFF):
         for idx, (ac, c) in enumerate(zip(a_cur, grid)):
             div_tot = sum(ftot_axes[ax][idx] - ftot_w[ax][idx] for ax in range(3))
             _, _, chi, bc, x, y, z = c[:7]
-            a_adv = clamp_py(ac - div_tot, 0.0, 1.0)
+            vol_frac = max(1.0 - chi, 0.05)
+            a_adv = clamp_py(ac - div_tot / vol_frac, 0.0, 1.0)
             w0 = is_fluid_dom_of(bc) * (1.0 - chi + 1e-4)
             ws = w0 + 1e-6
             wa = w0 * ac
@@ -876,7 +897,9 @@ def oracle_sk5_vof_vel_step(grid, dims, cfg, sea=SEA_OFF):
                 ws += wm + wp
                 wa += wm * am1[ax][idx] + wp * ap1[ax][idx]
             a_wet_ext = wa / ws
-            a_ext = lerp_py(a_adv, a_wet_ext, chi * chi)
+            s_solid = clamp_py((chi - 0.95) * 20.0, 0.0, 1.0)
+            w_ext = s_solid * s_solid * (3.0 - 2.0 * s_solid)
+            a_ext = lerp_py(a_adv, a_wet_ext, w_ext)
             a_wave, a_calm, _, _ = stokes_wave_py(x, y, z, cfg, sea, sp_in_of(bc))
             a_sp1 = lerp_py(a_ext, a_wave, sp_in_of(bc))
             a_sp2 = lerp_py(a_sp1, a_calm, sp_out_of(bc))
