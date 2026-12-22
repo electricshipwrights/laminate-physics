@@ -8,26 +8,26 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, hy
 
 ## 1. Geometry Input
 
-| Solver | Poly | Quad | Wake | FS | Vox | AnSDF | Brick | Foil |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| `hydro` | ✓ | · | · | · | · | · | · | · |
-| `kochin` | · | ✓ | ✓ | · | · | · | · | · |
-| `ad` | · | ✓ | ✓ | · | · | · | · | · |
-| `froude` | · | ✓ | ✓ | · | · | · | · | · |
-| `rankine` | · | ✓ | · | ✓ | · | · | · | · |
-| `wave_ib` | · | · | · | · | · | · | ✓ | · |
-| `urans` | · | · | · | · | ✓ | · | · | · |
-| `les` | · | · | · | · | ✓ | · | · | · |
-| `vof (1/2)` | · | · | · | · | · | · | · | · |
-| `vof (3)` | · | · | · | · | · | · | ✓ | · |
-| `interfoam` | · | · | · | · | ✓ | · | · | · |
-| `seakeep 6DOF` | · | · | · | · | · | ✓ | ✓ | ✓ |
-| `seakeep FSI` | · | · | · | · | · | · | ✓ | ✓ |
+| Solver | Poly | Quad | Wake | Vox | Brick | Foil |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|
+| `hydro` | ✓ | · | · | · | · | · |
+| `kochin` | · | ✓ | ✓ | · | · | · |
+| `ad` | · | ✓ | ✓ | · | · | · |
+| `froude` | · | ✓ | ✓ | · | · | · |
+| `rankine` | · | ✓ | · | · | · | · |
+| `wave_ib` | · | · | · | · | ✓ | · |
+| `urans` | · | · | · | ✓ | · | · |
+| `les` | · | · | · | ✓ | · | · |
+| `vof (1/2)` | · | · | · | · | · | · |
+| `vof (3)` | · | · | · | · | ✓ | · |
+| `interfoam` | · | · | · | ✓ | · | · |
+| `seakeep 6DOF` | · | · | · | · | ✓ | ✓ |
+| `seakeep FSI` | · | · | · | · | ✓ | ✓ |
 
 - **Poly:** 2D station polygons (`8` verts/station; `9` fixed or runtime `[S]`).
-- **Quad / Wake / FS:** 3D body quad panels, 3D lifting-wake strips, 2D curvilinear free-surface panels.
+- **Quad / Wake:** 3D body quad panels (`rankine` also couples these to a 2D Dawson free-surface panel patch) and 3D lifting-wake strips.
 - **Vox:** Binary Cartesian solid mask (`urans` also requires wall distance `d_w`; `les` & `interfoam` do not).
-- **AnSDF / Brick / Foil:** Analytic Wigley/chine SDF; C¹ B-spline SDF brick (single, 4-brick CSG atlas, or format-v2 two-level sparse-fine + coarse); analytic 3D H105 hydrofoil/strut SDF (both `seakeep 6DOF` and `seakeep FSI` support hybrid two-level hull brick + up to 4 H105 foils). `vof (1/2)` runs on an empty periodic box.
+- **Brick / Foil:** C¹ B-spline SDF brick (single, 4-brick CSG atlas, or format-v2 two-level sparse-fine + coarse) and analytic 3D H105 hydrofoil/strut SDF (both `seakeep 6DOF` and `seakeep FSI` support hybrid two-level hull brick + up to 4 H105 foils). `vof (1/2)` runs on an empty periodic box.
 
 ---
 
@@ -99,7 +99,7 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, hy
 | `seakeep FSI` | ✓ | · | · | · | ~ | · | · | · | · |
 
 ### Caveats Behind `~` Entries
-- **`hydro`:** Polygon-exact (`2.7e-16` vs. Scribanti), but 8-vert sections lose ~2.8% on smooth hulls; `m2` slows or faults at very light drafts; `g5`/`g6` run 12 fixed Pegasus steps without a convergence certificate.
+- **`hydro`:** Polygon-exact (`2.7e-16` vs. Scribanti), but 8-vert sections lose ~2.8% on smooth hulls; static or prescribed-load equilibrium only (light-draft `m2` convergence & `g5`/`g6` bracket certification fixed in PR #67).
 - **`kochin` / `ad`:** `R_W` matches Michell to `0.38%` (thin hull) and captures cat `τ`, with `2.5e-7` AD accuracy; `k5` Kelvin wake amplitude & phase are fixed on `main`. Inviscid thin-ship theory only.
 - **`froude`:** Exact `(B, C)` influence matrices & Jacobians (`7.4e-14` near-field), not forces.
 - **`rankine`:** Dispersion matches Kelvin/Lamb (`0.15–3.4%`), but bare potential `C_w` is `0.67–0.86×` EFD on Wigley, NPL `τ` is `13–18%` off at `S/L = 0.2, 0.5`, and `r5` works best at low `Fn`.
