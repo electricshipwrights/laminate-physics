@@ -699,6 +699,12 @@ kernel def f10_wake_1img(
 }
 
 // Chine Stage 1 (`froude_blended`) shared-tape 2D `Dual2` influence matrix assembly (`lam compile -target swift`).
+// Detects self-influence geometrically (`|pt - cent| <= 1e-2 * diag`) so diagonal collocation entries
+// return the exact `-0.5` solid-angle self-term with zero doublet tangents and finite self-source
+// derivatives even when F32 coordinates at large `|x| / diag` differ by a few ULPs.
+// Caveat: assumes non-duplicated, non-coincident panels (no distinct panel centroid lies within
+// `1e-2 * diag` of another panel's collocation point; callers requiring explicit `selfId == panelId`
+// matching should use `froude_stage1.lay`).
 kernel def bodyDual3[M, N](
   pts:    Buf[Dual2[Vec3[F32]], M],
   panels: Buf[Dual2[PanelGeom], N],
@@ -707,7 +713,10 @@ kernel def bodyDual3[M, N](
     val pv = toFlatPanel(pan.v)
     val pd0 = toFlatPanel(pan.d0)
     val pd1 = toFlatPanel(pan.d1)
-    if (isQuadFarF32(pt.v, pv.cent, pv.areaDiag.im, true)) {
+    val diff = pt.v - pv.cent
+    val tol = 1e-2 * pv.areaDiag.im.max(1e-12)
+    val active = diff.normSq > tol * tol
+    if (isQuadFarF32(pt.v, pv.cent, pv.areaDiag.im, active)) {
       val (bc, tape) = quad1ImgFar.fwd(pt.v, pv)
       val gb = quad1ImgFar.bwd(tape, Complex(1.0, 0.0))
       val gc = quad1ImgFar.bwd(tape, Complex(0.0, 1.0))
@@ -716,7 +725,7 @@ kernel def bodyDual3[M, N](
         Dual2(bc.im, gc.dot(pt.d0, pd0).toF32, gc.dot(pt.d1, pd1).toF32),
       )
     } else {
-      val (bc, tape) = quad1ImgNear.fwd(pt.v, pv, active = true)
+      val (bc, tape) = quad1ImgNear.fwd(pt.v, pv, active)
       val gb = quad1ImgNear.bwd(tape, Complex(1.0, 0.0))
       val gc = quad1ImgNear.bwd(tape, Complex(0.0, 1.0))
       (

@@ -123,11 +123,18 @@ def quad_sd_dx_fd(pt, p, h=1e-7):
     return (bp - bm) / (2 * h), (cp - cm) / (2 * h)
 
 
+def safe_signed_dy(dy):
+    return min(dy, -1e-12) if dy < 0.0 else max(dy, 1e-12)
+
+
 def build_dawson_block_ref(y_grid, damp_w, nx, ny, dx, u_inf, grav, centerline_sym):
+    nf = len(y_grid)
+    if nx <= 0 or ny <= 0 or nx * ny != nf:
+        raise ValueError(f"Invalid Dawson block shape: nx={nx}, ny={ny}, NF={nf}")
     u2g = u_inf * u_inf / grav
     ug = u_inf / grav
     rows = []
-    for k in range(nx * ny):
+    for k in range(nf):
         i, j = k // ny, k % ny
         if i == 0:
             sw0, sw1, sw2, sw3 = 0.0, 0.0, 0.0, 0.0
@@ -150,11 +157,11 @@ def build_dawson_block_ref(y_grid, damp_w, nx, ny, dx, u_inf, grav, centerline_s
         if not lat_act:
             wL, wR = 0.0, 0.0
         elif j == 0:
-            wL, wR = 0.0, 1.0 / max(abs(y_grid[jR] - y_grid[k]), 1e-12)
+            wL, wR = 0.0, 1.0 / safe_signed_dy(y_grid[jR] - y_grid[k])
         elif j + 1 == ny:
-            wL, wR = -1.0 / max(abs(y_grid[k] - y_grid[jL]), 1e-12), 0.0
+            wL, wR = -1.0 / safe_signed_dy(y_grid[k] - y_grid[jL]), 0.0
         else:
-            dyc = max(abs(y_grid[jR] - y_grid[jL]), 1e-12)
+            dyc = safe_signed_dy(y_grid[jR] - y_grid[jL])
             wL, wR = -1.0 / dyc, 1.0 / dyc
         wLat0 = -(wL + wR)
         w0 = ug if i == 0 else (u2g * (sw0 - dy_dx * wLat0) + ug * damp_w[k])
@@ -461,12 +468,14 @@ def main():
             "out": out_flat,
         })
 
-    # 2. r2_build_dawson_block: 5 x 3 curvilinear block:
+    # 2. r2_build_dawson_block: 5 x 3 curvilinear block (increasing starboard y and decreasing port-side y):
     nx2, ny2, dx2, u2, g2 = 5, 3, 0.5, 2.2, 9.81
     y2 = [0.2 + 0.05 * i + 0.4 * j + 0.1 * j * j for i in range(nx2) for j in range(ny2)]
+    y2_dec = [-y for y in y2]
     d2 = [0.0 if j < 2 else 0.5 for i in range(nx2) for j in range(ny2)]
     r2_out_sym = build_dawson_block_ref(y2, d2, nx2, ny2, dx2, u2, g2, True)
     r2_out_nosym = build_dawson_block_ref(y2, d2, nx2, ny2, dx2, u2, g2, False)
+    r2_out_dec = build_dawson_block_ref(y2_dec, d2, nx2, ny2, dx2, u2, g2, False)
 
     # 3 & 4 & 5: compact 3x1 Wigley half-hull (3 body panels) + 5x2 FS grid (10 FS panels, M=13) for fast FD @grad!
     body3, st3 = build_wigley_half_hull(L=4.0, B=0.5, T=0.3, nu=3, nv=1)
@@ -547,19 +556,20 @@ def main():
     probs = [
         {
             "id": "r1_panel_sd_dx",
-            "title": "Exact F64 Katz-Plotkin Rigid-Lid Streamwise Derivatives (dBx, dCx)",
+            "title": "F64 Katz-Plotkin Rigid-Lid Streamwise Derivatives (dBx, dCx)",
             "effect": "pts panels ySym -- Buf2D[Complex(dBx, dCx), M, N]",
-            "description": "Evaluates exact analytical streamwise derivatives (dB/dx, dC/dx) on z = surfaceZ with rigid-lid (2x) and optional y-symmetry images, verified against central FD of quadSd.",
+            "description": "Evaluates analytical streamwise derivatives (dB/dx, dC/dx) on z = surfaceZ with rigid-lid (2x) and optional y-symmetry images (exact 2-triangle Katz-Plotkin for rho <= 4.5, smooth5-blended to far-field monopole/dipole over 4.5..6.5 diagonals), verified against central FD of quadSd.",
             "tests": r1_tests,
         },
         {
             "id": "r2_build_dawson_block",
             "title": "Curvilinear 4-Point Dawson Upstream Free-Surface Stencil + Rayleigh Sponge",
             "effect": "yGrid dampW nx ny dx uInf grav centerlineSym -- Buf[DawsonRow, NF]",
-            "description": "Builds sparse 6-tap curvilinear Dawson upstream finite-difference rows with inflow radiation BC (i=0), Rayleigh lateral sponge, and -dy/dx * df/dy metric correction.",
+            "description": "Builds sparse 6-tap curvilinear Dawson upstream finite-difference rows with inflow radiation BC (i=0), Rayleigh lateral sponge, signed -dy/dx * df/dy metric correction, and nx*ny == NF FAULT_DOMAIN guard.",
             "tests": [
                 {"in": [y2, d2, nx2, ny2, dx2, u2, g2, True], "out": r2_out_sym},
                 {"in": [y2, d2, nx2, ny2, dx2, u2, g2, False], "out": r2_out_nosym},
+                {"in": [y2_dec, d2, nx2, ny2, dx2, u2, g2, False], "out": r2_out_dec},
             ],
         },
         {
