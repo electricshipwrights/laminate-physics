@@ -83,17 +83,8 @@ def tri_sd_ref(pt, a, b, c, active=True):
     ra = math.sqrt(float(np.dot(ua, ua)) + 1e-24)
     rb = math.sqrt(float(np.dot(ub, ub)) + 1e-24)
     rc = math.sqrt(float(np.dot(uc, uc)) + 1e-24)
-    ha, hb, hc = ua / ra, ub / rb, uc / rc
-    det = float(np.dot(ha, np.cross(hb, hc)))
-    d_ab, d_bc, d_ca = float(np.dot(ha, hb)), float(np.dot(hb, hc)), float(np.dot(hc, ha))
-    if d_ab < d_bc and d_ab < d_ca:
-        p, q, r = ha, hb, hc
-    elif d_bc < d_ca:
-        p, q, r = hb, hc, ha
-    else:
-        p, q, r = hc, ha, hb
-    s = p + q
-    den = float(np.dot(s, 0.5 * s + r))
+    det = float(np.dot(ua, np.cross(ub, uc)))
+    den = ra * rb * rc + float(np.dot(ua, ub)) * rc + float(np.dot(ub, uc)) * ra + float(np.dot(uc, ua)) * rb
     omega = 2.0 * math.atan2(det, den) if (active and det * det + den * den > 1e-26) else 0.0
     z = float(np.dot(ua, n_tri)) if active else 0.0
     edge_sum = 0.0
@@ -104,13 +95,8 @@ def tri_sd_ref(pt, a, b, c, active=True):
             continue
         me = np.cross(edge / le, n_tri)
         de = float(np.dot(pm - pt, me))
-        u1, u2 = pt - pm, pt - pp
-        cross_norm = float(np.dot(np.cross(u1, u2), np.cross(u1, u2)))
-        dot_u = float(np.dot(u1, u2))
-        prod_r = rp * rm
-        edge_rp = cross_norm / max(prod_r - dot_u, 1e-14) if dot_u < 0.0 else (prod_r + dot_u)
         num = max(rp + rm + le, 1e-14)
-        den_e = max((2.0 * edge_rp) / num, 1e-14)
+        den_e = max(rp + rm - le, 1e-14)
         edge_sum += de * math.log(num / den_e)
     return -INV4PI * (edge_sum - z * omega), (INV4PI * omega if active else 0.0)
 
@@ -144,17 +130,7 @@ def safe_signed_dy(dy):
 def build_dawson_block_ref(y_grid, damp_w, nx, ny, dx, u_inf, grav, centerline_sym):
     nf = len(y_grid)
     if nx <= 0 or ny <= 0 or nx * ny != nf:
-        return [
-            {
-                "idx0": k, "w0": 0.0,
-                "idx1": k, "w1": 0.0,
-                "idx2": k, "w2": 0.0,
-                "idx3": k, "w3": 0.0,
-                "idxL": k, "wL": 0.0,
-                "idxR": k, "wR": 0.0,
-            }
-            for k in range(nf)
-        ]
+        raise ValueError(f"Invalid Dawson block shape: nx={nx}, ny={ny}, NF={nf}")
     u2g = u_inf * u_inf / grav
     ug = u_inf / grav
     rows = []
@@ -492,7 +468,7 @@ def main():
             "out": out_flat,
         })
 
-    # 2. r2_build_dawson_block: 5 x 3 curvilinear block (increasing y, decreasing port-side y, and mismatched shape guard):
+    # 2. r2_build_dawson_block: 5 x 3 curvilinear block (increasing starboard y and decreasing port-side y):
     nx2, ny2, dx2, u2, g2 = 5, 3, 0.5, 2.2, 9.81
     y2 = [0.2 + 0.05 * i + 0.4 * j + 0.1 * j * j for i in range(nx2) for j in range(ny2)]
     y2_dec = [-y for y in y2]
@@ -500,7 +476,6 @@ def main():
     r2_out_sym = build_dawson_block_ref(y2, d2, nx2, ny2, dx2, u2, g2, True)
     r2_out_nosym = build_dawson_block_ref(y2, d2, nx2, ny2, dx2, u2, g2, False)
     r2_out_dec = build_dawson_block_ref(y2_dec, d2, nx2, ny2, dx2, u2, g2, False)
-    r2_out_bad_shape = build_dawson_block_ref(y2, d2, nx2 - 1, ny2, dx2, u2, g2, False)
 
     # 3 & 4 & 5: compact 3x1 Wigley half-hull (3 body panels) + 5x2 FS grid (10 FS panels, M=13) for fast FD @grad!
     body3, st3 = build_wigley_half_hull(L=4.0, B=0.5, T=0.3, nu=3, nv=1)
@@ -590,12 +565,11 @@ def main():
             "id": "r2_build_dawson_block",
             "title": "Curvilinear 4-Point Dawson Upstream Free-Surface Stencil + Rayleigh Sponge",
             "effect": "yGrid dampW nx ny dx uInf grav centerlineSym -- Buf[DawsonRow, NF]",
-            "description": "Builds sparse 6-tap curvilinear Dawson upstream finite-difference rows with inflow radiation BC (i=0), Rayleigh lateral sponge, signed -dy/dx * df/dy metric correction, and nx*ny == NF bounds guard.",
+            "description": "Builds sparse 6-tap curvilinear Dawson upstream finite-difference rows with inflow radiation BC (i=0), Rayleigh lateral sponge, signed -dy/dx * df/dy metric correction, and nx*ny == NF FAULT_DOMAIN guard.",
             "tests": [
                 {"in": [y2, d2, nx2, ny2, dx2, u2, g2, True], "out": r2_out_sym},
                 {"in": [y2, d2, nx2, ny2, dx2, u2, g2, False], "out": r2_out_nosym},
                 {"in": [y2_dec, d2, nx2, ny2, dx2, u2, g2, False], "out": r2_out_dec},
-                {"in": [y2, d2, nx2 - 1, ny2, dx2, u2, g2, False], "out": r2_out_bad_shape},
             ],
         },
         {

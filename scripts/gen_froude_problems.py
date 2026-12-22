@@ -570,30 +570,44 @@ def main():
 
     def body_dual3_entry_oracle(pt_v, pt_d0, pt_d1, pan_v, pan_d0, pan_d1, eps=1e-6):
         diff = v3_sub(pt_v, pan_v[1])
-        tol = 1e-5 * max(pan_v[4], 1e-12)
+        tol = 1e-2 * max(pan_v[4], 1e-12)
         is_self = v3_norm_sq(diff) <= tol * tol
         b0, c0 = quad_source_doublet(pt_v, *pan_v, is_self=is_self)
-        bp0, cp0 = quad_source_doublet(v3_add(pt_v, v3_scale(pt_d0, eps)), *perturb_panel(pan_v, pan_d0, eps), is_self=is_self)
-        bm0, cm0 = quad_source_doublet(v3_add(pt_v, v3_scale(pt_d0, -eps)), *perturb_panel(pan_v, pan_d0, -eps), is_self=is_self)
-        bp1, cp1 = quad_source_doublet(v3_add(pt_v, v3_scale(pt_d1, eps)), *perturb_panel(pan_v, pan_d1, eps), is_self=is_self)
-        bm1, cm1 = quad_source_doublet(v3_add(pt_v, v3_scale(pt_d1, -eps)), *perturb_panel(pan_v, pan_d1, -eps), is_self=is_self)
+        if is_self:
+            # Closed-form exact self tangents (no FD ULP noise):
+            # - d0 is a rigid translation of both pt and panel -> dB/d0 = 0, dC/d0 = 0.
+            # - d1 is a uniform panel dilation about its centroid -> B ~ L so dB/d1 = B, dC/d1 = 0.
+            return j_pair(
+                j_tuple(b0, 0.0, b0),
+                j_tuple(-0.5, 0.0, 0.0),
+            )
+        bp0, cp0 = quad_source_doublet(v3_add(pt_v, v3_scale(pt_d0, eps)), *perturb_panel(pan_v, pan_d0, eps), is_self=False)
+        bm0, cm0 = quad_source_doublet(v3_add(pt_v, v3_scale(pt_d0, -eps)), *perturb_panel(pan_v, pan_d0, -eps), is_self=False)
+        bp1, cp1 = quad_source_doublet(v3_add(pt_v, v3_scale(pt_d1, eps)), *perturb_panel(pan_v, pan_d1, eps), is_self=False)
+        bm1, cm1 = quad_source_doublet(v3_add(pt_v, v3_scale(pt_d1, -eps)), *perturb_panel(pan_v, pan_d1, -eps), is_self=False)
         return j_pair(
             j_tuple(b0, (bp0 - bm0) / (2.0 * eps), (bp1 - bm1) / (2.0 * eps)),
             j_tuple(c0, (cp0 - cm0) / (2.0 * eps), (cp1 - cm1) / (2.0 * eps)),
         )
 
-    # 2x2 self-influence + cross-influence case: pts = [pA.cent, pB.cent], panels = [pA, pB]
-    # d0 = rigid +x translation (diagonal dB/d0 = 0, dC/d0 = 0), d1 = uniform panel dilation about centroid
-    # (diagonal dB/d1 = B_ii != 0, C_ii = -0.5 with dC/d1 = 0).
+    # 2x2 self-influence + cross-influence case:
+    # - Panel 0: pA at x ~ 1.32, exact centroid pt = pA.cent.
+    # - Panel 1: small ~5 cm panel at x ~ 10.02 (|x| / diag ~ 202 > 170) with pt perturbed by
+    #   1 F32 ULP (2^-20 m ~ 9.54e-7 m > 1e-5 * diag, < 1e-2 * diag) to pin F32 ULP tolerance.
+    # - d0 = rigid +x translation (diagonal dB/d0 = 0, dC/d0 = 0),
+    # - d1 = uniform panel dilation about centroid (diagonal dB/d1 = B_ii != 0, C_ii = -0.5 with dC/d1 = 0).
+    pFar = make_panel(10.0, 0.35, -0.28, 0.035, 0.035, 0.002, 0.002)
+    ulp_f32_at_10 = math.ldexp(1.0, -20)
+    pt_far_ulp = (pFar[1][0] + ulp_f32_at_10, pFar[1][1], pFar[1][2])
     shift_x = (1.0, 0.0, 0.0)
     zero3 = (0.0, 0.0, 0.0)
     bd_pts2 = [
         (pA[1], shift_x, zero3),
-        (pB[1], shift_x, zero3),
+        (pt_far_ulp, shift_x, zero3),
     ]
     bd_pans2 = [
         (pA, make_trans_panel_tangent(shift_x), make_scale_panel_tangent(pA)),
-        (pB, make_trans_panel_tangent(shift_x), make_scale_panel_tangent(pB)),
+        (pFar, make_trans_panel_tangent(shift_x), make_scale_panel_tangent(pFar)),
     ]
     bd_out2 = [
         body_dual3_entry_oracle(pt_v, pt_d0, pt_d1, pan_v, pan_d0, pan_d1)
@@ -678,7 +692,7 @@ def main():
             "id": "bodyDual3",
             "title": "Shared-Tape Dual2 2D Body Influence Matrix Assembly",
             "effect": "pts panels -- Buf2D[(Dual2[F32], Dual2[F32]), M, N]",
-            "description": "Shared-tape 2D Dual2 body influence matrix assembly with geometric self-influence detection (|pt - cent| <= 1e-5 * diag -> exact -0.5 solid angle with zero doublet tangents).",
+            "description": "Shared-tape 2D Dual2 body influence matrix assembly with geometric self-influence detection (|pt - cent| <= 1e-2 * diag -> exact -0.5 solid angle with zero doublet tangents).",
             "tests": [
                 {
                     "in": [
