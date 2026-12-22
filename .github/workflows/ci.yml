@@ -54,6 +54,10 @@ jobs:
       - name: Run primal checks across all 16 corpora (--backend both)
         run: python3 scripts/check_all.py --backend both
 
+      # CI has no GPU; c-emu runs the same F32 arithmetic on the CPU and catches F32 tolerance failures.
+      - name: Run seakeeping primal checks in emulated F32 (--backend c-emu)
+        run: python3 scripts/check_all.py --backend c-emu --only lam_seakeeping/seakeeping.lay
+
   swift:
     name: Swift 6 bindings codegen (16 corpora)
     runs-on: ubuntu-latest
