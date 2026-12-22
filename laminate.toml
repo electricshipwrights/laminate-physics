@@ -1,2 +1,5 @@
 # Laminate v2 workspace root for laminate-physics
+# Pinned compiler: github.com/electricshipwrights/laminate @ c68f6de769343bd18ff70687993917be51d9fc03
+# Install:
+#   go install github.com/electricshipwrights/laminate/cmd/lam@c68f6de769343bd18ff70687993917be51d9fc03
 name = "laminate-physics"

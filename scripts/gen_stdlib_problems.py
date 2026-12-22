@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Generates deterministic 64-bit reference test fixtures (`stdlib/problems.json`) for `stdlib/tests.lam`."""
+"""Generates deterministic 64-bit reference test fixtures (`stdlib/problems.json`) for `stdlib/tests.lay`."""
+import cmath
 import json
 import math
 import os
@@ -29,20 +30,104 @@ def j_m3(m):
     return jpair(j_v3(m[0]), jpair(j_v3(m[1]), j_v3(m[2])))
 
 
-def softplus_min_py(a, b, tau):
-    u = (a - b) / tau
-    if u < -20.0:
-        sp = 0.0
-    elif u > 20.0:
-        sp = u
-    else:
-        sp = math.log(1.0 + math.exp(u))
-    return a - tau * sp
-
-
 def smooth5_py(t):
     c = min(max(t, 0.0), 1.0)
     return c * c * c * (c * (c * 6.0 - 15.0) + 10.0)
+
+
+def softplus_u_py(u):
+    if u < -20.0:
+        return 0.0
+    if u > 20.0:
+        return u
+    return math.log(1.0 + math.exp(u))
+
+
+def softplus_min_py(x, floor, tau):
+    return floor + tau * softplus_u_py((x - floor) / tau)
+
+
+def seg_phase_exact(pa, pb, kx, ky, kappa, sign):
+    w_a = complex(pa[2] * kappa, -(pa[0] * kx + sign * pa[1] * ky))
+    w_b = complex(pb[2] * kappa, -(pb[0] * kx + sign * pb[1] * ky))
+    d = w_b - w_a
+    if abs(d) < 1e-3:
+        w_mid = 0.5 * (w_a + w_b)
+        d2 = d * d
+        d4 = d2 * d2
+        d6 = d4 * d2
+        val = cmath.exp(w_mid) * (1.0 + d2 / 24.0 + d4 / 1920.0 + d6 / 322560.0)
+    else:
+        val = (cmath.exp(w_b) - cmath.exp(w_a)) / d
+    return (val.real, val.imag)
+
+
+def wave_eta_finite_depth_exact(cos_psi, amp, wk, depth):
+    kh = max(wk * depth, 0.0)
+    if kh > 25.0:
+        c2 = 0.5
+    else:
+        sh = math.sinh(kh)
+        c2 = (math.cosh(kh) * (2.0 + math.cosh(2.0 * kh))) / (4.0 * sh * sh * sh)
+    return amp * cos_psi + c2 * wk * (amp * amp) * (2.0 * cos_psi * cos_psi - 1.0)
+
+
+def wave_ch_pr_exact(z_pt, eta, wk, depth):
+    z_eff = min(z_pt - eta, 0.0)
+    sz = min(max(z_eff + depth, 0.0), depth)
+    kh = max(wk * depth, 0.0)
+    if kh > 50.0:
+        return math.exp(wk * (sz - depth))
+    return math.cosh(wk * sz) / math.cosh(kh)
+
+
+def wave_hyp_vel_py(z_pt, eta, wk, depth):
+    z_eff = min(z_pt - eta, 0.0)
+    sz = min(max(z_eff + depth, 0.0), depth)
+    ep = math.exp(wk * (sz - depth))
+    em = math.exp(-wk * (sz + depth))
+    e0 = math.exp(-2.0 * max(wk * depth, 0.05))
+    den = max(1.0 - e0, 1e-6)
+    return ((ep + em) / den, (ep - em) / den)
+
+
+def wave_alpha_smooth_py(z_rel, eta, width):
+    u = min(max((2.0 * (z_rel - eta)) / max(width, 1e-6), -30.0), 30.0)
+    return 1.0 / (1.0 + math.exp(u))
+
+
+def wave_vert_profile_smooth_py(z_rel, eta, k, depth):
+    d = z_rel - eta
+    tau = 1.0e-3 * max(depth, 1.0e-2)
+    zw = 0.5 * (d - math.sqrt(d * d + tau * tau))
+    s_lo = softplus_min_py(zw + depth, 0.0, tau)
+    sz = depth - softplus_min_py(depth - s_lo, 0.0, tau)
+    kh_safe = softplus_min_py(k * depth, 0.05, 0.01)
+    ep = math.exp(k * (sz - depth))
+    em = math.exp(-k * (sz + depth))
+    e0 = math.exp(-2.0 * kh_safe)
+    return (ep, em), (max(1.0 - e0, 1e-6), 1.0 + e0)
+
+
+def vreman_b_inv_py(m):
+    def dot(a, b):
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+    def nsq(a):
+        return dot(a, a)
+
+    def pdet(a, b):
+        d = dot(a, b)
+        return nsq(a) * nsq(b) - d * d
+
+    return max(0.0, pdet(m[0], m[1]) + pdet(m[0], m[2]) + pdet(m[1], m[2]))
+
+
+def vreman_ratio_py(grad_u):
+    aa = sum(x * x for row in grad_u for x in row) + 1e-12
+    gt = [[grad_u[r][c] for r in range(3)] for c in range(3)]
+    bb = vreman_b_inv_py(gt)
+    return math.sqrt(bb / aa + 1e-24) * 0.07225
 
 
 def vreman_wale_sgs_py(grad_u, sgs_weights):
@@ -63,225 +148,30 @@ def vreman_wale_sgs_py(grad_u, sgs_weights):
     a0 = math.sqrt(aa + 1e-24)
     inv_a0 = 1.0 / a0
 
-    h11, h12, h13 = a11 * inv_a0, a12 * inv_a0, a13 * inv_a0
-    h21, h22, h23 = a21 * inv_a0, a22 * inv_a0, a23 * inv_a0
-    h31, h32, h33 = a31 * inv_a0, a32 * inv_a0, a33 * inv_a0
+    h = [[a * inv_a0 for a in row] for row in grad_u]
+    ht = [[h[r][c] for r in range(3)] for c in range(3)]
+    b_beta = vreman_b_inv_py(ht)
+    nu_vreman_unit = a0 * math.sqrt(b_beta + 1e-24)
 
-    b11 = h11 * h11 + h21 * h21 + h31 * h31
-    b22 = h12 * h12 + h22 * h22 + h32 * h32
-    b33 = h13 * h13 + h23 * h23 + h33 * h33
-    b12 = h11 * h12 + h21 * h22 + h31 * h32
-    b13 = h11 * h13 + h21 * h23 + h31 * h33
-    b23 = h12 * h13 + h22 * h23 + h32 * h33
-    b_beta = max(0.0, (b11 * b22 - b12 * b12) + (b11 * b33 - b13 * b13) + (b22 * b33 - b23 * b23))
-    nu_vreman_unit = a0 * math.sqrt(b_beta)
+    sym_h = [[h[i][j] + ht[i][j] for j in range(3)] for i in range(3)]
+    s2 = max(0.0, sum(x * x for row in sym_h for x in row) * 0.25)
 
-    o12 = h12 + h21
-    o13 = h13 + h31
-    o23 = h23 + h32
-    s2 = max(0.0, h11 * h11 + h22 * h22 + h33 * h33 + 0.5 * (o12 * o12 + o13 * o13 + o23 * o23))
+    g2 = [[sum(h[i][k] * h[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+    sym_g2 = [[0.5 * (g2[i][j] + g2[j][i]) for j in range(3)] for i in range(3)]
+    tr3 = (sym_g2[0][0] + sym_g2[1][1] + sym_g2[2][2]) / 3.0
+    sd = [[sym_g2[i][j] - (tr3 if i == j else 0.0) for j in range(3)] for i in range(3)]
 
-    m11 = h11 * h11 + h21 * h12 + h31 * h13
-    m22 = h12 * h21 + h22 * h22 + h32 * h23
-    m33 = h13 * h31 + h23 * h32 + h33 * h33
-    m12 = h11 * h21 + h21 * h22 + h31 * h23
-    m21 = h12 * h11 + h22 * h12 + h32 * h13
-    m13 = h11 * h31 + h21 * h32 + h31 * h33
-    m31 = h13 * h11 + h23 * h12 + h33 * h13
-    m23 = h12 * h31 + h22 * h32 + h32 * h33
-    m32 = h13 * h21 + h23 * h22 + h33 * h23
-
-    sd12 = 0.5 * (m12 + m21)
-    sd13 = 0.5 * (m13 + m31)
-    sd23 = 0.5 * (m23 + m32)
-    tr3 = (m11 + m22 + m33) / 3.0
-    sd11 = m11 - tr3
-    sd22 = m22 - tr3
-    sd33 = m33 - tr3
-
-    d4 = max(0.0, sd11 * sd11 + sd22 * sd22 + sd33 * sd33 + 2.0 * (sd12 * sd12 + sd13 * sd13 + sd23 * sd23))
-    sqrt_d4 = math.sqrt(d4)
+    d4 = max(0.0, sum(x * x for row in sd for x in row))
+    sqrt_d4 = math.sqrt(d4 + 1e-24)
     num_w = d4 * sqrt_d4
-    den_w = s2 * s2 * math.sqrt(s2) + d4 * math.sqrt(sqrt_d4) + 1e-12
+    den_w = s2 * s2 * math.sqrt(s2 + 1e-24) + d4 * math.sqrt(sqrt_d4) + 1e-12
     nu_wale_unit = a0 * (num_w / den_w)
 
     nu_sgs = c_vreman * nu_vreman_unit + c_wale * nu_wale_unit
     return (nu_vreman_unit, nu_wale_unit), nu_sgs
 
 
-def main():
-    # 1. std1_math_transcend: ((x_ln, (y_at, x_at)), ((a_sp, b_sp, tau_sp), (t_sm, (h_a, h_b))))
-    x_ln, y_at, x_at = 2.718281828, -0.75, -1.25
-    a_sp, b_sp, tau_sp = 0.052, 0.048, 0.002
-    t_sm, h_a, h_b = 0.35, 1.5e-3, 4.5e-3
-    in1 = jpair(
-        jpair(x_ln, jpair(y_at, x_at)),
-        jpair(jpair(a_sp, jpair(b_sp, tau_sp)), jpair(t_sm, jpair(h_a, h_b))),
-    )
-    out1 = jpair(
-        jpair(math.log(x_ln), math.atan2(y_at, x_at)),
-        jpair(
-            gfr.softplus_min(a_sp, b_sp, tau_sp),
-            jpair(smooth5_py(t_sm), (2.0 * h_a * h_b) / (h_a + h_b + 1e-12)),
-        ),
-    )
-
-    # 2. std2_vec_quat: ((z1, z2), (((v_a, v_b), v_p), quat4))
-    z1, z2 = (1.25, -0.5), (-0.4, 0.8)
-    zc_mul = (z1[0] * z2[0] - z1[1] * z2[1], z1[0] * z2[1] + z1[1] * z2[0])
-    zc_exp = (math.exp(z1[0]) * math.cos(z1[1]), math.exp(z1[0]) * math.sin(z1[1]))
-    va, vb, vp = (1.5, -2.0, 0.75), (-0.5, 1.25, 2.0), (2.0, -1.0, 0.5)
-    vcross = (
-        va[1] * vb[2] - va[2] * vb[1],
-        va[2] * vb[0] - va[0] * vb[2],
-        va[0] * vb[1] - va[1] * vb[0],
-    )
-    vdot = sum(a * b for a, b in zip(va, vb))
-    qw, qx, qy, qz = gsk.euler_zyx_to_quat(0.25, -0.15, 0.4)
-    rt = gsk.quat_to_rot_transpose(qw, qx, qy, qz)
-    rt_t = [[rt[r][c] for r in range(3)] for c in range(3)]
-    rt_vp = [sum(rt[r][c] * vp[c] for c in range(3)) for r in range(3)]
-    in2 = jpair(
-        jpair(jpair(*z1), jpair(*z2)),
-        jpair(
-            jpair(jpair(j_v3(va), j_v3(vb)), j_v3(vp)),
-            jpair(jpair(qw, qx), jpair(qy, qz)),
-        ),
-    )
-    out2 = jpair(
-        jpair(jpair(*zc_mul), jpair(*zc_exp)),
-        jpair(
-            jpair(j_v3(vcross), vdot),
-            jpair(j_m3(rt_t), j_v3(rt_vp)),
-        ),
-    )
-
-    # 3. std3_stencil_nbr6: 3x3x3 periodic 7-point Laplacian
-    nx, ny, nz = 3, 3, 3
-    grid = []
-    for ix in range(nx):
-        for iy in range(ny):
-            for iz in range(nz):
-                grid.append(float(ix * 1.5 - iy * 0.75 + iz * iz * 0.5))
-    lap = []
-    for ix in range(nx):
-        for iy in range(ny):
-            for iz in range(nz):
-                def g(x, y, z):
-                    return grid[((x % nx) * ny + (y % ny)) * nz + (z % nz)]
-                c = g(ix, iy, iz)
-                s6 = (
-                    g(ix - 1, iy, iz) + g(ix + 1, iy, iz)
-                    + g(ix, iy - 1, iz) + g(ix, iy + 1, iz)
-                    + g(ix, iy, iz - 1) + g(ix, iy, iz + 1)
-                )
-                lap.append(s6 - 6.0 * c)
-
-    # 4. std4_pegasus_root: x^3 - 2*x - 5 = 0 on [1.0, 3.0] -> Wallis root 2.0945514815423265
-    in4 = jpair(jpair(1.0, -6.0), jpair(jpair(3.0, 16.0), 5.0))
-    out4 = 2.0945514815423265
-
-    # 5. std5_waves_stokes: ((nu, (sig, h_len)), ((cos_psi, (amp, wk)), ((z, eta), (wk, depth))))
-    nu, sig, h_len = 0.25, 0.6, 0.8
-    kap = nu + sig * sig
-    kx = math.sqrt(nu) * math.sqrt(kap)
-    ky = sig * math.sqrt(kap)
-    lam_w = math.sqrt(kap) / math.sqrt(nu)
-    h_tr = gk.hollow_transfer(kx, h_len)
-
-    cos_psi, amp, wk, z_pt, depth = 0.6, 0.08, 2.2, -0.12, 1.2
-    eta = amp * cos_psi + 0.5 * wk * (amp * amp) * (2.0 * cos_psi * cos_psi - 1.0)
-    z_eff = min(z_pt - eta, 0.0)
-    sz = min(max(z_eff + depth, 0.0), depth)
-    ep = math.exp(wk * (sz - depth))
-    em = math.exp(-wk * (sz + depth))
-    e0 = math.exp(-2.0 * max(wk * depth, 0.05))
-    ch_pr = (ep + em) / (1.0 + e0)
-    den_sh = max(1.0 - e0, 1e-6)
-    hyp_vel = ((ep + em) / den_sh, (ep - em) / den_sh)
-
-    in5 = jpair(
-        jpair(sig, jpair(nu, h_len)),
-        jpair(
-            jpair(cos_psi, jpair(amp, wk)),
-            jpair(jpair(z_pt, eta), jpair(wk, depth)),
-        ),
-    )
-    out5 = jpair(
-        jpair(jpair(jpair(kx, ky), jpair(lam_w, kap)), jpair(h_tr[0], h_tr[1])),
-        jpair(eta, jpair(ch_pr, jpair(hyp_vel[0], hyp_vel[1]))),
-    )
-
-    # 6. std6_panels_bem
-    quad = [[-0.5, -0.4, -0.3], [0.5, -0.4, -0.3], [0.5, 0.4, -0.2], [-0.5, 0.4, -0.2]]
-    q9 = gk.quad_gauss9_one(quad, gk.GL9, 0.0)
-    pgeom_quad = quad
-    centroid = [0.0, 0.0, -0.25]
-    normal = [0.0, -0.12403473458920847, 0.9922778767136677]
-    area = 0.806225774829855
-    char_len = math.sqrt(area)
-    pt_eval = [0.15, -0.1, -0.85]
-    sd = gfr.quad_source_doublet(pt_eval, pgeom_quad, centroid, normal, area, char_len, False)
-    fr2 = 0.36
-    fw = (1.0 - fr2) / (1.0 + fr2)
-
-    in6 = jpair(
-        jpair(
-            jpair(j_v3(quad[0]), jpair(j_v3(quad[1]), jpair(j_v3(quad[2]), j_v3(quad[3])))),
-            jpair([j_v3(g) for g in gk.GL9], 0.0),
-        ),
-        jpair(
-            jpair(
-                j_v3(pt_eval),
-                jpair(
-                    jpair(
-                        jpair(j_v3(quad[0]), jpair(j_v3(quad[1]), jpair(j_v3(quad[2]), j_v3(quad[3])))),
-                        jpair(j_v3(centroid), jpair(j_v3(normal), jpair(area, char_len))),
-                    ),
-                    True,
-                ),
-            ),
-            fr2,
-        ),
-    )
-    out6 = jpair(
-        [jpair(g[0], jpair(g[1], jpair(g[2], g[3]))) for g in q9],
-        jpair(jpair(sd[0], sd[1]), fw),
-    )
-
-    # 7. std7_turbulence_sgs: SA eddy visc, strain_s2, and Vreman/WALE SGS (pure shear vs 3D strain)
-    nu_tilde, nu_0 = 4.0e-5, 1.0e-5
-    chi = nu_tilde / nu_0
-    fv1 = (chi ** 3) / (chi ** 3 + 357.911)
-    nu_t = nu_tilde * fv1
-
-    g_rows = ((0.3, -0.2, 0.1), (0.4, -0.1, 0.25), (-0.15, 0.35, -0.2))
-    s2 = (
-        2.0 * (g_rows[0][0] ** 2 + g_rows[1][1] ** 2 + g_rows[2][2] ** 2)
-        + (g_rows[1][0] + g_rows[0][1]) ** 2
-        + (g_rows[2][0] + g_rows[0][2]) ** 2
-        + (g_rows[2][1] + g_rows[1][2]) ** 2
-    )
-    pure_shear = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (2.5, 0.0, 0.0))
-    sgs_shear = vreman_wale_sgs_py(pure_shear, (0.07225, 0.0))
-    sgs_3d = vreman_wale_sgs_py(g_rows, (0.07225, 0.106))
-
-    def make_in7(grad_m, cw):
-        return jpair(
-            jpair(nu_tilde, nu_0),
-            jpair(j_m3(g_rows), jpair(j_m3(grad_m), jpair(cw[0], cw[1]))),
-        )
-
-    def make_out7(sgs_res):
-        return jpair(nu_t, jpair(s2, jpair(jpair(sgs_res[0][0], sgs_res[0][1]), sgs_res[1])))
-
-    # 8. std8_vof_lbm: EOS, CICSAM flux, Zalesak R+/R-, and D3Q19 eq -> moments round-trip
-    alpha = 0.65
-    mu_v = gif.mu_of(alpha)
-    rho_v = gif.rho_of(alpha)
-    a_ll, a_l, a_r, a_rr = 0.95, 0.72, 0.22, 0.02
-    gsq_l, gsq_r, phi_lam, w_cic = 0.18, 0.20, 0.12, 1.0
-    # Exact match with cicsam_face_flux
+def cicsam_face_flux_py(a_ll, a_l, a_r, a_rr, gsq_l, gsq_r, phi_lam, w_cic):
     pos = phi_lam >= 0.0
     don = a_l if pos else a_r
     acc = a_r if pos else a_l
@@ -304,56 +194,821 @@ def main():
     cuq = min(chi_c, pc * (u_v + 3.0 * d_v) * 0.125)
     mcic = cuq + (chi_c - cuq) * gam
     a_anti = (sph * sup) * (mvl + (mcic - mvl) * w_cic)
+    return (f_upw, a_anti)
 
-    div_upw, p_in, p_out = -0.04, 0.35, 0.50
+
+def cicsam_rhie_chow_flux_py(
+    a_ll, a_l, a_r, a_rr, gsq_l, gsq_r, vel_l, vel_r, p_l, p_r, gz_l, gz_r, open_vof, dt, dx, c_alpha
+):
+    lam = (0.5 * dt) / dx
+    rho_l = gif.rho_of(a_l)
+    rho_r = gif.rho_of(a_r)
+    beta_f = 2.0 / (rho_l + rho_r)
+    gz_f = 0.5 * (gz_l + gz_r)
+    dp_bf = (p_r - p_l) - gz_f * (rho_r - rho_l)
+    phi_raw = (0.5 * (vel_l + vel_r) - (2.0 * lam) * beta_f * dp_bf) * open_vof
+    phi_lam = min(max(lam * phi_raw, -0.165), 0.165) * open_vof
+    w_cic = min(max(c_alpha, 0.0), 1.0)
+    return cicsam_face_flux_py(a_ll, a_l, a_r, a_rr, gsq_l, gsq_r, phi_lam, w_cic)
+
+
+def zalesak_ew_stat_py(east, west):
+    div_upw = east[0] - west[0]
+    p_in = max(-east[1], 0.0) + max(west[1], 0.0)
+    p_out = max(east[1], 0.0) + max(-west[1], 0.0)
+    return (div_upw, (p_in, p_out))
+
+
+def zalesak_r_lims_py(alpha, div_upw, p_in, p_out):
     a_low = alpha - div_upw
     rp = min(1.0, max(0.0, 1.0 - a_low) / (p_in + 1e-12))
     rm = min(1.0, max(0.0, a_low) / (p_out + 1e-12))
+    return (rp, rm)
 
-    rho_lbm, u_lbm = 1.04, (0.08, -0.03, 0.05)
 
-    in8 = jpair(
-        jpair(
-            alpha,
+def zalesak_flux_py(flux_pair, r_l, r_r):
+    f_upw, a_anti = flux_pair
+    lim = min(r_l[1], r_r[0]) if a_anti >= 0.0 else min(r_l[0], r_r[1])
+    return f_upw + a_anti * lim
+
+
+def tvd_lw_face_py(q_l, q_r, dq_pos, dq_neg, phi):
+    pos = phi >= 0.0
+    q_don = q_l if pos else q_r
+    d_up = dq_pos if pos else dq_neg
+    d_dn = (q_r - q_l) if pos else (q_l - q_r)
+    s_up = 1.0 if d_up >= 0.0 else -1.0
+    u = s_up * d_up
+    d = max(0.0, s_up * d_dn)
+    limiter = (2.0 * u * d) / (u + d + 1e-8)
+    q_face = q_don + 0.5 * (1.0 - abs(phi)) * s_up * limiter
+    return phi * q_face
+
+
+# D3Q19 discrete velocities (matching stdlib/lbm.lam ordering)
+# Flat list of 19: f0, ax(+x,-x,+y,-y,+z,-z), ed(xy++ (+,+),(-,-), xy+- (+,-),(-,+), xz++, xz+-, yz++, yz+-)
+D3Q19_C = [
+    (0, 0, 0),
+    (1, 0, 0), (-1, 0, 0),
+    (0, 1, 0), (0, -1, 0),
+    (0, 0, 1), (0, 0, -1),
+    (1, 1, 0), (-1, -1, 0), (1, -1, 0), (-1, 1, 0),
+    (1, 0, 1), (-1, 0, -1), (1, 0, -1), (-1, 0, 1),
+    (0, 1, 1), (0, -1, -1), (0, 1, -1), (0, -1, 1),
+]
+D3Q19_W = [1.0 / 3.0] + [1.0 / 18.0] * 6 + [1.0 / 36.0] * 12
+D3Q19_OPP = [0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13, 16, 15, 18, 17]
+
+
+def d3q19_eq_py(rho, u):
+    u2 = u[0] * u[0] + u[1] * u[1] + u[2] * u[2]
+    base = 1.0 - 1.5 * u2
+    f = []
+    for c, w in zip(D3Q19_C, D3Q19_W):
+        cu = c[0] * u[0] + c[1] * u[1] + c[2] * u[2]
+        f.append(rho * w * (base + 3.0 * cu + 4.5 * cu * cu))
+    return f
+
+
+def d3q19_moments_py(f):
+    rho = sum(f)
+    inv_rho = 1.0 / max(rho, 1e-12)
+    ux = sum(fi * c[0] for fi, c in zip(f, D3Q19_C)) * inv_rho
+    uy = sum(fi * c[1] for fi, c in zip(f, D3Q19_C)) * inv_rho
+    uz = sum(fi * c[2] for fi, c in zip(f, D3Q19_C)) * inv_rho
+    return rho, (ux, uy, uz)
+
+
+def d3q19_neq_stress_py(f, feq):
+    df = [a - b for a, b in zip(f, feq)]
+    pxx = sum(d * c[0] * c[0] for d, c in zip(df, D3Q19_C))
+    pyy = sum(d * c[1] * c[1] for d, c in zip(df, D3Q19_C))
+    pzz = sum(d * c[2] * c[2] for d, c in zip(df, D3Q19_C))
+    pxy = sum(d * c[0] * c[1] for d, c in zip(df, D3Q19_C))
+    pxz = sum(d * c[0] * c[2] for d, c in zip(df, D3Q19_C))
+    pyz = sum(d * c[1] * c[2] for d, c in zip(df, D3Q19_C))
+    return (pxx, pyy, pzz), (pxy, pxz, pyz)
+
+
+def d3q19_reconstruct_py(feq, pi_diag, pi_off, omega):
+    scale = 1.0 - omega
+    pxx, pyy, pzz = pi_diag
+    pxy, pxz, pyz = pi_off
+    tr = (pxx + pyy + pzz) / 3.0
+    out = []
+    for feq_i, c, w in zip(feq, D3Q19_C, D3Q19_W):
+        cx, cy, cz = c
+        qxx = cx * cx - 1.0 / 3.0
+        qyy = cy * cy - 1.0 / 3.0
+        qzz = cz * cz - 1.0 / 3.0
+        f1 = 4.5 * w * (
+            qxx * pxx + qyy * pyy + qzz * pzz
+            + 2.0 * (cx * cy * pxy + cx * cz * pxz + cy * cz * pyz)
+        )
+        out.append(feq_i + scale * f1)
+    return out
+
+
+def d3q19_bounce_back_py(f):
+    return [f[D3Q19_OPP[i]] for i in range(19)]
+
+
+def cubic_root(c, lo, hi):
+    # Exact bisection/Newton for x^3 - 2*x - c = 0
+    x = 0.5 * (lo + hi)
+    for _ in range(50):
+        f = x * x * x - 2.0 * x - c
+        df = 3.0 * x * x - 2.0
+        x -= f / df
+    return x
+
+
+def main():
+    # 1. std1_math_transcend: expanded across 4 quadrants + smooth axes & multiple lnPos decades
+    std1_cases = [
+        # (x_ln, (y_at, x_at), (a_sp, b_sp, tau_sp), (t_sm, (h_a, h_b)))
+        (2.718281828, (-0.75, -1.25), (0.052, 0.048, 0.002), (0.35, (1.5e-3, 4.5e-3))),  # Q3 (original)
+        (1.0, (0.75, 1.25), (0.10, 0.05, 0.01), (0.50, (2.0e-3, 2.0e-3))),               # Q1
+        (10.0, (0.75, -1.25), (0.02, 0.05, 0.01), (0.15, (1.0e-3, 9.0e-3))),             # Q2
+        (0.25, (-0.75, 1.25), (0.12, 0.08, 0.01), (0.85, (3.0e-3, 6.0e-3))),             # Q4
+        (1e-3, (0.0, 1.0), (0.05, 0.05, 0.005), (0.25, (1.0, 4.0))),                     # +x axis
+        (1e3, (1.0, 0.0), (0.08, 0.04, 0.005), (0.75, (0.5, 1.5))),                      # +y axis
+        (1e4, (-1.0, 0.0), (0.01, 0.05, 0.005), (0.60, (0.2, 0.8))),                     # -y axis
+    ]
+    std1_tests = []
+    for x_ln, (y_at, x_at), (a_sp, b_sp, tau_sp), (t_sm, (h_a, h_b)) in std1_cases:
+        in1 = jpair(
+            jpair(x_ln, jpair(y_at, x_at)),
+            jpair(jpair(a_sp, jpair(b_sp, tau_sp)), jpair(t_sm, jpair(h_a, h_b))),
+        )
+        out1 = jpair(
+            jpair(math.log(x_ln), math.atan2(y_at, x_at)),
+            jpair(
+                gfr.softplus_min(a_sp, b_sp, tau_sp),
+                jpair(smooth5_py(t_sm), (2.0 * h_a * h_b) / (h_a + h_b + 1e-12)),
+            ),
+        )
+        std1_tests.append({"in": [in1], "out": out1})
+
+    # 2. std2_vec_quat: 2 vectors
+    std2_cases = [
+        ((1.25, -0.5), (-0.4, 0.8), (1.5, -2.0, 0.75), (-0.5, 1.25, 2.0), (2.0, -1.0, 0.5), (0.25, -0.15, 0.4)),
+        ((-0.3, 1.1), (0.6, -0.7), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (-1.5, 0.25, 3.0), (-0.4, 0.3, -0.2)),
+    ]
+    std2_tests = []
+    for z1, z2, va, vb, vp, (roll, pitch, yaw) in std2_cases:
+        zc_mul = (z1[0] * z2[0] - z1[1] * z2[1], z1[0] * z2[1] + z1[1] * z2[0])
+        zc_exp = (math.exp(z1[0]) * math.cos(z1[1]), math.exp(z1[0]) * math.sin(z1[1]))
+        vcross = (
+            va[1] * vb[2] - va[2] * vb[1],
+            va[2] * vb[0] - va[0] * vb[2],
+            va[0] * vb[1] - va[1] * vb[0],
+        )
+        vdot = sum(a * b for a, b in zip(va, vb))
+        qw, qx, qy, qz = gsk.euler_zyx_to_quat(roll, pitch, yaw)
+        rt = gsk.quat_to_rot_transpose(qw, qx, qy, qz)
+        rt_t = [[rt[r][c] for r in range(3)] for c in range(3)]
+        rt_vp = [sum(rt[r][c] * vp[c] for c in range(3)) for r in range(3)]
+        in2 = jpair(
+            jpair(jpair(*z1), jpair(*z2)),
+            jpair(
+                jpair(jpair(j_v3(va), j_v3(vb)), j_v3(vp)),
+                jpair(jpair(qw, qx), jpair(qy, qz)),
+            ),
+        )
+        out2 = jpair(
+            jpair(jpair(*zc_mul), jpair(*zc_exp)),
+            jpair(
+                jpair(j_v3(vcross), vdot),
+                jpair(j_m3(rt_t), j_v3(rt_vp)),
+            ),
+        )
+        std2_tests.append({"in": [in2], "out": out2})
+
+    # 3. std3_stencil_nbr6: 3x3x3 periodic 7-point Laplacian
+    nx, ny, nz = 3, 3, 3
+    grid = []
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                grid.append(float(ix * 1.5 - iy * 0.75 + iz * iz * 0.5))
+    lap = []
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                def g_per(x, y, z):
+                    return grid[((x % nx) * ny + (y % ny)) * nz + (z % nz)]
+                c = g_per(ix, iy, iz)
+                s6 = (
+                    g_per(ix - 1, iy, iz) + g_per(ix + 1, iy, iz)
+                    + g_per(ix, iy - 1, iz) + g_per(ix, iy + 1, iz)
+                    + g_per(ix, iy, iz - 1) + g_per(ix, iy, iz + 1)
+                )
+                lap.append(s6 - 6.0 * c)
+
+    # 4. std4_pegasus_root: multiple bracketed cubic roots x^3 - 2*x - c = 0
+    std4_cases = [
+        (1.0, 3.0, 5.0),   # Wallis root 2.0945514815423265
+        (1.0, 2.0, 0.0),   # sqrt(2) = 1.4142135623730951
+        (2.0, 4.0, 20.0),  # ~2.94885...
+    ]
+    std4_tests = []
+    for a0, b0, c in std4_cases:
+        fa0 = a0 ** 3 - 2.0 * a0 - c
+        fb0 = b0 ** 3 - 2.0 * b0 - c
+        in4 = jpair(jpair(a0, fa0), jpair(jpair(b0, fb0), c))
+        out4 = cubic_root(c, a0, b0)
+        std4_tests.append({"in": [in4], "out": out4})
+
+    # 5. std5_waves_stokes: original (kh=2.64) + shallow (kh=0.001), intermediate (kh=1.0), deep (kh=10.0)
+    std5_cases = [
+        # (sig, nu, h_len, cos_psi, amp, wk, z_pt, depth)
+        (0.6, 0.25, 0.8, 0.6, 0.08, 2.2, -0.12, 1.2),     # original kh = 2.64
+        (0.1, 0.50, 0.1, 0.8, 0.02, 0.001, -0.25, 1.0),   # shallow kh = 0.001 (tests waveChPr fix!)
+        (0.4, 0.36, 1.5, -0.5, 0.05, 1.0, -0.35, 1.0),    # intermediate kh = 1.0 (large beta hollowTransfer)
+        (1.2, 0.81, 0.2, 0.3, 0.04, 10.0, -0.25, 1.0),    # deep kh = 10.0
+    ]
+    std5_tests = []
+    for sig, nu, h_len, cos_psi, amp, wk, z_pt, depth in std5_cases:
+        kap = nu + sig * sig
+        kx = math.sqrt(nu) * math.sqrt(kap)
+        ky = sig * math.sqrt(kap)
+        lam_w = math.sqrt(kap) / math.sqrt(nu)
+        h_tr = gk.hollow_transfer(kx, h_len)
+        eta = amp * cos_psi + 0.5 * wk * (amp * amp) * (2.0 * cos_psi * cos_psi - 1.0)
+        ch_pr = wave_ch_pr_exact(z_pt, eta, wk, depth)
+        hyp_vel = wave_hyp_vel_py(z_pt, eta, wk, depth)
+        in5 = jpair(
+            jpair(sig, jpair(nu, h_len)),
+            jpair(
+                jpair(cos_psi, jpair(amp, wk)),
+                jpair(jpair(z_pt, eta), jpair(wk, depth)),
+            ),
+        )
+        out5 = jpair(
+            jpair(jpair(jpair(kx, ky), jpair(lam_w, kap)), jpair(h_tr[0], h_tr[1])),
+            jpair(eta, jpair(ch_pr, jpair(hyp_vel[0], hyp_vel[1]))),
+        )
+        std5_tests.append({"in": [in5], "out": out5})
+
+    # 6. std6_panels_bem: near-field + far-field evaluation points
+    quad = [[-0.5, -0.4, -0.3], [0.5, -0.4, -0.3], [0.5, 0.4, -0.2], [-0.5, 0.4, -0.2]]
+    q9 = gk.quad_gauss9_one(quad, gk.GL9, 0.0)
+    centroid = [0.0, 0.0, -0.25]
+    normal = [0.0, -0.12403473458920847, 0.9922778767136677]
+    area = 0.806225774829855
+    char_len = math.sqrt(area)
+    std6_tests = []
+    for pt_eval, fr2 in [([0.15, -0.1, -0.85], 0.36), ([3.5, -2.5, -4.0], 0.16)]:
+        sd = gfr.quad_source_doublet(pt_eval, quad, centroid, normal, area, char_len, False)
+        fw = (1.0 - fr2) / (1.0 + fr2)
+        in6 = jpair(
+            jpair(
+                jpair(j_v3(quad[0]), jpair(j_v3(quad[1]), jpair(j_v3(quad[2]), j_v3(quad[3])))),
+                jpair([j_v3(g) for g in gk.GL9], 0.0),
+            ),
             jpair(
                 jpair(
-                    jpair(a_ll, jpair(a_l, jpair(a_r, a_rr))),
-                    jpair(jpair(gsq_l, gsq_r), jpair(phi_lam, w_cic)),
+                    j_v3(pt_eval),
+                    jpair(
+                        jpair(
+                            jpair(j_v3(quad[0]), jpair(j_v3(quad[1]), jpair(j_v3(quad[2]), j_v3(quad[3])))),
+                            jpair(j_v3(centroid), jpair(j_v3(normal), jpair(area, char_len))),
+                        ),
+                        True,
+                    ),
                 ),
-                jpair(alpha, jpair(div_upw, jpair(p_in, p_out))),
+                fr2,
             ),
-        ),
-        jpair(rho_lbm, j_v3(u_lbm)),
+        )
+        out6 = jpair(
+            [jpair(g[0], jpair(g[1], jpair(g[2], g[3]))) for g in q9],
+            jpair(jpair(sd[0], sd[1]), fw),
+        )
+        std6_tests.append({"in": [in6], "out": out6})
+
+    # 7. std7_turbulence_sgs (@grad): pure shear, 3D strain, uniform flow (0), 2D strain, 2D solid-body rotation
+    nu_tilde, nu_0 = 4.0e-3, 1.0e-3
+    chi = nu_tilde / nu_0
+    fv1 = (chi ** 3) / (chi ** 3 + 357.911)
+    nu_t = nu_tilde * fv1
+    g_rows = ((0.3, -0.2, 0.1), (0.4, -0.1, 0.25), (-0.15, 0.35, -0.2))
+    s2 = (
+        2.0 * (g_rows[0][0] ** 2 + g_rows[1][1] ** 2 + g_rows[2][2] ** 2)
+        + (g_rows[1][0] + g_rows[0][1]) ** 2
+        + (g_rows[2][0] + g_rows[0][2]) ** 2
+        + (g_rows[2][1] + g_rows[1][2]) ** 2
     )
-    out8 = jpair(
-        jpair(
-            jpair(mu_v, rho_v),
-            jpair(jpair(f_upw, a_anti), jpair(rp, rm)),
+    pure_shear = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (2.5, 0.0, 0.0))
+    uniform_flow = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+    flow_2d = ((0.3, -0.2, 0.0), (0.4, -0.3, 0.0), (0.0, 0.0, 0.0))
+    rot_2d = ((0.0, -1.5, 0.0), (1.5, 0.0, 0.0), (0.0, 0.0, 0.0))
+
+    std7_cases = [
+        (pure_shear, (0.07225, 0.0)),
+        (g_rows, (0.07225, 0.106)),
+        (uniform_flow, (0.07225, 0.106)),
+        (flow_2d, (0.07225, 0.106)),
+        (rot_2d, (0.07225, 0.106)),
+    ]
+    std7_tests = []
+    for grad_m, cw in std7_cases:
+        sgs_res = vreman_wale_sgs_py(grad_m, cw)
+        in7 = jpair(
+            jpair(nu_tilde, nu_0),
+            jpair(j_m3(g_rows), jpair(j_m3(grad_m), jpair(cw[0], cw[1]))),
+        )
+        out7 = jpair(nu_t, jpair(s2, jpair(jpair(sgs_res[0][0], sgs_res[0][1]), sgs_res[1])))
+        std7_tests.append({"in": [in7], "out": out7})
+
+    # 8. std8_vof_lbm (@grad): positive CICSAM, negative CICSAM, Van Leer blend
+    std8_cases = [
+        (0.65, (0.95, 0.72, 0.22, 0.02), (0.18, 0.20, 0.12, 1.0), (-0.04, 0.35, 0.50), (1.04, (0.08, -0.03, 0.05))),
+        (0.30, (0.05, 0.25, 0.78, 0.96), (0.22, 0.19, -0.09, 1.0), (0.03, 0.45, 0.40), (0.98, (-0.06, 0.04, -0.02))),
+        (0.50, (0.85, 0.60, 0.30, 0.10), (0.12, 0.15, 0.08, 0.0), (-0.02, 0.30, 0.60), (1.02, (0.05, 0.07, -0.04))),
+    ]
+    std8_tests = []
+    for alpha, (a_ll, a_l, a_r, a_rr), (gsq_l, gsq_r, phi_lam, w_cic), (div_upw, p_in, p_out), (rho_lbm, u_lbm) in std8_cases:
+        mu_v = gif.mu_of(alpha)
+        rho_v = gif.rho_of(alpha)
+        f_upw, a_anti = cicsam_face_flux_py(a_ll, a_l, a_r, a_rr, gsq_l, gsq_r, phi_lam, w_cic)
+        rp, rm = zalesak_r_lims_py(alpha, div_upw, p_in, p_out)
+        in8 = jpair(
+            jpair(
+                alpha,
+                jpair(
+                    jpair(
+                        jpair(a_ll, jpair(a_l, jpair(a_r, a_rr))),
+                        jpair(jpair(gsq_l, gsq_r), jpair(phi_lam, w_cic)),
+                    ),
+                    jpair(alpha, jpair(div_upw, jpair(p_in, p_out))),
+                ),
+            ),
+            jpair(rho_lbm, j_v3(u_lbm)),
+        )
+        out8 = jpair(
+            jpair(
+                jpair(mu_v, rho_v),
+                jpair(jpair(f_upw, a_anti), jpair(rp, rm)),
+            ),
+            jpair(rho_lbm, j_v3(u_lbm)),
+        )
+        std8_tests.append({"in": [in8], "out": out8})
+
+    # 9. std9_math_edges: extreme lnPos decades [1e-25, 1e30] + all atan2Of quadrants/axes/branch-cut/origin
+    std9_cases = [
+        (1e-25, (0.0, 0.0)),          # clamped lnPos at 1e-20, origin atan2 = 0
+        (1e-20, (0.0, -1.0)),         # lower range edge, -x branch cut (+pi)
+        (1e-16, (1e-30, -1e-30)),     # 1e-16 decade, sub-threshold atan2 = 0
+        (1e-12, (0.0, 1.0)),          # 1e-12 decade, +x axis
+        (1e-6, (1.0, 0.0)),           # 1e-6 decade, +y axis
+        (1.0, (-1.0, 0.0)),           # unit lnPos, -y axis
+        (1e6, (1.0, 1.0)),            # 1e6 decade, Q1
+        (1e12, (1.0, -1.0)),          # 1e12 decade, Q2
+        (1e16, (-1.0, -1.0)),         # 1e16 decade, Q3
+        (1e20, (-1.0, 1.0)),          # 1e20 decade, Q4
+        (1e30, (1e20, -1e20)),        # 1e30 decade, large-magnitude Q2
+    ]
+    std9_tests = []
+    for x_ln, (y_at, x_at) in std9_cases:
+        ln_ref = math.log(max(x_ln, 1e-20))
+        if max(abs(x_at), abs(y_at)) <= 1e-28:
+            at_ref = 0.0
+        else:
+            at_ref = math.atan2(y_at, x_at)
+        std9_tests.append({"in": [jpair(x_ln, jpair(y_at, x_at))], "out": jpair(ln_ref, at_ref)})
+
+    # 10. std10_pegasus_bracket: bracketed (both signs, endpoint root) + unbracketed midpoint fallback
+    std10_cases = [
+        # (a, fa, b, fb, x_new, f_new)
+        (1.0, -6.0, 3.0, 16.0, 1.5454545454545454, -4.39970 + 0.0),  # bracketed, opposite sign update
+        (1.0, -6.0, 3.0, 16.0, 2.5, 5.625),                          # bracketed, same-sign Pegasus damping
+        (3.0, 16.0, 1.0, -6.0, 1.8, -2.768),                         # reversed bracket, same-sign damping
+        (2.0, 0.0, 3.0, 16.0, 2.0, 0.0),                             # exact endpoint root (bracketed = True)
+        (2.5, 5.625, 4.0, 51.0, 3.25, 22.828125),                    # unbracketed (+, +) -> midpoint fallback
+        (0.0, -5.0, 1.5, -4.625, 0.75, -6.078125),                   # unbracketed (-, -) -> midpoint fallback
+    ]
+    std10_tests = []
+    for a, fa, b, fb, x_new, f_new in std10_cases:
+        is_br = (fa * fb) <= 0.0
+        if fa * fb > 0.0:
+            w = 0.5
+        else:
+            denom = 1.0 if (fa - fb) == 0.0 else (fa - fb)
+            w = fa / denom
+        cand = a + (b - a) * w
+        same_sign = (fb * f_new) > 0.0
+        denom_d = 1.0 if (fb + f_new) == 0.0 else (fb + f_new)
+        damp = fb / denom_d
+        next_a = a if same_sign else b
+        next_fa = (fa * damp) if same_sign else fb
+        in10 = jpair(jpair(a, fa), jpair(jpair(b, fb), jpair(x_new, f_new)))
+        out10 = jpair(jpair(is_br, is_br), jpair(cand, jpair(jpair(next_a, next_fa), jpair(x_new, f_new))))
+        std10_tests.append({"in": [in10], "out": out10})
+
+    # 11. std11_waves_ext (@grad): segPhasePair across mag2=1e-4 threshold + tiny/zero d,
+    #     waveEtaFiniteDepth (shallow/interm/deep), waveChPr (kh=0.001/1.0/10.0), waveAlphaSmooth, waveVertProfileSmooth
+    std11_cases = [
+        # (pa, pb, wave_k=(kx,ky,kap), cos_psi, amp, wk_eta, z_pt, eta_in, wk_pr, depth)
+        # 1) Exact branch (|d| ~ 0.6), intermediate finite-depth kh = 1.0
+        ((0.1, 0.2, -0.3), (0.6, 0.5, -0.4), (0.8, 0.4, 0.9), 0.7, 0.06, 1.0, -0.35, 0.02, 1.0, 1.0),
+        # 2) Just above threshold (mag2 ~ 1.25e-4), shallow kh_eta = 0.5, very shallow kh_pr = 0.001
+        ((0.2, 0.1, -0.25), (0.21, 0.105, -0.255), (0.8, 0.6, 0.7), 0.85, 0.015, 0.5, -0.25, 0.0, 0.001, 1.0),
+        # 3) Just below threshold (mag2 ~ 7.7e-5 -> exercises d^2/24 + d^4/1920 Taylor!), deep kh = 10.0
+        ((0.2, 0.1, -0.25), (0.208, 0.104, -0.254), (0.8, 0.6, 0.7), -0.4, 0.03, 10.0, -0.20, 0.01, 10.0, 1.0),
+        # 4) Right at threshold (mag2 ~ 9.99e-5 so central FD crosses mag2 = 1e-4!), kh = 1.5
+        ((0.0, 0.0, -0.2), (0.009995, 0.0, -0.2), (1.0, 0.5, 0.8), 0.5, 0.05, 1.5, -0.40, -0.02, 1.5, 1.0),
+        # 5) Tiny d (|d| ~ 1e-5) and shallow kh_eta = 0.8, kh_pr = 0.01
+        ((0.3, -0.2, -0.15), (0.30001, -0.200005, -0.150003), (0.9, 0.4, 1.1), 0.9, 0.02, 0.8, -0.30, 0.0, 0.01, 1.0),
+        # 6) Identical endpoints (d = 0) -> proves zero NaN gradient at pa == pb!
+        ((0.25, -0.15, -0.3), (0.25, -0.15, -0.3), (0.8, 0.5, 1.0), 0.6, 0.04, 2.0, -0.25, 0.01, 2.0, 1.0),
+    ]
+    std11_tests = []
+    for pa, pb, wk_v, cos_psi, amp, wk_eta, z_pt, eta_in, wk_pr, depth in std11_cases:
+        sp = seg_phase_exact(pa, pb, wk_v[0], wk_v[1], wk_v[2], 1.0)
+        sm = seg_phase_exact(pa, pb, wk_v[0], wk_v[1], wk_v[2], -1.0)
+        eta_fd = wave_eta_finite_depth_exact(cos_psi, amp, wk_eta, depth)
+        ch_pr = wave_ch_pr_exact(z_pt, eta_in, wk_pr, depth)
+        a_sm = wave_alpha_smooth_py(z_pt, eta_in, 0.25)
+        epm, den = wave_vert_profile_smooth_py(z_pt, eta_in, wk_pr, depth)
+        vp_pair = ((epm[0] + epm[1]) / den[0], (epm[0] + epm[1]) / den[1])
+        in11 = jpair(
+            jpair(jpair(j_v3(pa), j_v3(pb)), j_v3(wk_v)),
+            jpair(
+                jpair(cos_psi, jpair(amp, wk_eta)),
+                jpair(jpair(z_pt, eta_in), jpair(wk_pr, depth)),
+            ),
+        )
+        out11 = jpair(
+            jpair(jpair(*sp), jpair(*sm)),
+            jpair(jpair(eta_fd, ch_pr), jpair(a_sm, jpair(*vp_pair))),
+        )
+        std11_tests.append({"in": [in11], "out": out11})
+
+    # 12. std12_turbulence_vreman_ratio (@grad): uniform, pure shear, 2D flow, 3D strain
+    std12_cases = [
+        (uniform_flow, 0.0, 0.16),
+        (pure_shear, 0.25, 0.16),
+        (flow_2d, 1.5, 0.04),
+        (g_rows, 3.2, 0.10),
+    ]
+    std12_tests = []
+    for gm, ga_sq, coeff in std12_cases:
+        vr = vreman_ratio_py(gm)
+        eg = 1.0 / (1.0 + ga_sq * coeff)
+        std12_tests.append({"in": [jpair(j_m3(gm), jpair(ga_sq, coeff))], "out": jpair(vr, eg)})
+
+    # 13. std13_vof_flux_helpers (@grad): cicsamRhieChowFlux, zalesakEwStat, zalesakFlux, tvdLwFace
+    std13_cases = [
+        # positive flow
+        (
+            (0.95, 0.72, 0.22, 0.02, 0.18, 0.20, 0.65, 0.55, 120.0, 115.0, -0.5, -0.5, 1.0, 0.005, 0.05, 0.75),
+            ((0.08, 0.03), (0.05, -0.02), (0.85, 0.70), (0.90, 0.60)),
+            (0.80, 0.35, -0.25, -0.15, 0.12),
         ),
-        jpair(rho_lbm, j_v3(u_lbm)),
-    )
+        # negative flow
+        (
+            (0.04, 0.24, 0.76, 0.94, 0.20, 0.16, -0.50, -0.60, 110.0, 118.0, -0.8, -0.8, 1.0, 0.005, 0.05, 0.5),
+            ((-0.06, -0.025), (-0.04, 0.015), (0.75, 0.88), (0.65, 0.92)),
+            (0.30, 0.75, 0.20, 0.30, -0.10),
+        ),
+    ]
+    std13_tests = []
+    for rc_t, (east, west, r_l, r_r), (q_l, q_r, dq_p, dq_n, phi) in std13_cases:
+        a_ll, a_l, a_r, a_rr, gsq_l, gsq_r, vel_l, vel_r, p_l, p_r, gz_l, gz_r, open_vof, dt, dx, c_alpha = rc_t
+        rc_f = cicsam_rhie_chow_flux_py(*rc_t)
+        ew_div, ew_pio = zalesak_ew_stat_py(east, west)
+        zf = zalesak_flux_py(east, r_l, r_r)
+        tvd_f = tvd_lw_face_py(q_l, q_r, dq_p, dq_n, phi)
+        in13 = jpair(
+            jpair(
+                jpair(jpair(a_ll, a_l), jpair(a_r, a_rr)),
+                jpair(
+                    jpair(jpair(gsq_l, gsq_r), jpair(vel_l, vel_r)),
+                    jpair(jpair(jpair(p_l, p_r), jpair(gz_l, gz_r)), jpair(jpair(open_vof, dt), jpair(dx, c_alpha))),
+                ),
+            ),
+            jpair(
+                jpair(jpair(jpair(*east), jpair(*west)), jpair(jpair(*r_l), jpair(*r_r))),
+                jpair(jpair(q_l, q_r), jpair(jpair(dq_p, dq_n), phi)),
+            ),
+        )
+        out13 = jpair(
+            jpair(*rc_f),
+            jpair(jpair(jpair(ew_div, jpair(*ew_pio)), zf), tvd_f),
+        )
+        std13_tests.append({"in": [in13], "out": out13})
+
+    # 14. std14_vof_mules_grid (@grad): 3x3x3 mulesEastStencil4 + mulesLimitersFromEast + mulesDivFromEast
+    def idx3(x, y, z):
+        return ((x % nx) * ny + (y % ny)) * nz + (z % nz)
+
+    alphas_g = []
+    vel_g = []
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                a_val = 0.50 + 0.14 * math.sin(1.1 * ix + 0.4) + 0.11 * math.cos(0.9 * iy + 0.3) - 0.13 * (iz - 1) * 0.6
+                alphas_g.append(a_val)
+                vel_g.append((
+                    0.35 + 0.06 * ix - 0.04 * iy,
+                    -0.28 + 0.05 * iy + 0.03 * iz,
+                    0.22 - 0.04 * iz + 0.02 * ix,
+                ))
+    gsq_g = [0.0] * (nx * ny * nz)
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                gx = 0.5 * (alphas_g[idx3(ix + 1, iy, iz)] - alphas_g[idx3(ix - 1, iy, iz)])
+                gy = 0.5 * (alphas_g[idx3(ix, iy + 1, iz)] - alphas_g[idx3(ix, iy - 1, iz)])
+                gz = 0.5 * (alphas_g[idx3(ix, iy, iz + 1)] - alphas_g[idx3(ix, iy, iz - 1)])
+                gsq_g[idx3(ix, iy, iz)] = gx * gx + gy * gy + gz * gz
+
+    ex_g, ey_g, ez_g = [], [], []
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                i_c = idx3(ix, iy, iz)
+                for axis, d, arr in [(0, (1, 0, 0), ex_g), (1, (0, 1, 0), ey_g), (2, (0, 0, 1), ez_g)]:
+                    i_ll = idx3(ix - d[0], iy - d[1], iz - d[2])
+                    i_r = idx3(ix + d[0], iy + d[1], iz + d[2])
+                    i_rr = idx3(ix + 2 * d[0], iy + 2 * d[1], iz + 2 * d[2])
+                    phi_lam = 0.1 * 0.5 * (vel_g[i_c][axis] + vel_g[i_r][axis])
+                    arr.append(cicsam_face_flux_py(
+                        alphas_g[i_ll], alphas_g[i_c], alphas_g[i_r], alphas_g[i_rr],
+                        gsq_g[i_c], gsq_g[i_r], phi_lam, 1.0,
+                    ))
+
+    r_lims_g = []
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                i_c = idx3(ix, iy, iz)
+                sx = zalesak_ew_stat_py(ex_g[i_c], ex_g[idx3(ix - 1, iy, iz)])
+                sy = zalesak_ew_stat_py(ey_g[i_c], ey_g[idx3(ix, iy - 1, iz)])
+                sz = zalesak_ew_stat_py(ez_g[i_c], ez_g[idx3(ix, iy, iz - 1)])
+                div_u = sx[0] + sy[0] + sz[0]
+                p_in = sx[1][0] + sy[1][0] + sz[1][0]
+                p_out = sx[1][1] + sy[1][1] + sz[1][1]
+                r_lims_g.append(zalesak_r_lims_py(alphas_g[i_c], div_u, p_in, p_out))
+
+    fx_tot = [zalesak_flux_py(ex_g[idx3(ix, iy, iz)], r_lims_g[idx3(ix, iy, iz)], r_lims_g[idx3(ix + 1, iy, iz)])
+              for ix in range(nx) for iy in range(ny) for iz in range(nz)]
+    fy_tot = [zalesak_flux_py(ey_g[idx3(ix, iy, iz)], r_lims_g[idx3(ix, iy, iz)], r_lims_g[idx3(ix, iy + 1, iz)])
+              for ix in range(nx) for iy in range(ny) for iz in range(nz)]
+    fz_tot = [zalesak_flux_py(ez_g[idx3(ix, iy, iz)], r_lims_g[idx3(ix, iy, iz)], r_lims_g[idx3(ix, iy, iz + 1)])
+              for ix in range(nx) for iy in range(ny) for iz in range(nz)]
+    div_g = []
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                i_c = idx3(ix, iy, iz)
+                dx_d = fx_tot[i_c] - fx_tot[idx3(ix - 1, iy, iz)]
+                dy_d = fy_tot[i_c] - fy_tot[idx3(ix, iy - 1, iz)]
+                dz_d = fz_tot[i_c] - fz_tot[idx3(ix, iy, iz - 1)]
+                div_g.append(dx_d + dy_d + dz_d)
+
+    dims_j = jpair(jint(nx), jpair(jint(ny), jint(nz)))
+
+    # 15. std15_lbm_collide (@grad): neqStressLbm, reconstructCol19, omegaOf, bounceBack, lerpC19
+    std15_cases = [
+        (1.03, (0.06, -0.04, 0.03), (0.002, -0.0015, -0.0005), (0.001, -0.0008, 0.0006), 0.02, 0.35),
+        (0.97, (-0.05, 0.02, -0.07), (-0.001, 0.0025, -0.0015), (-0.0005, 0.0012, -0.0009), 0.05, 0.50),
+    ]
+    std15_tests = []
+    for rho, u, pi_d, pi_o, nu, t_b in std15_cases:
+        feq = d3q19_eq_py(rho, u)
+        f_neq = d3q19_reconstruct_py(feq, pi_d, pi_o, 0.0)
+        d_out, o_out = d3q19_neq_stress_py(f_neq, feq)
+        omega = 1.0 / (3.0 * nu + 0.5)
+        f_col = d3q19_reconstruct_py(feq, d_out, o_out, omega)
+        f_bb = d3q19_bounce_back_py(f_col)
+        f_bl = [a + (b - a) * t_b for a, b in zip(f_col, f_bb)]
+        m_col = d3q19_moments_py(f_col)
+        m_bb = d3q19_moments_py(f_bb)
+        m_bl = d3q19_moments_py(f_bl)
+        in15 = jpair(jpair(rho, j_v3(u)), jpair(jpair(j_v3(pi_d), j_v3(pi_o)), jpair(nu, t_b)))
+        out15 = jpair(
+            jpair(j_v3(d_out), j_v3(o_out)),
+            jpair(
+                jpair(m_col[0], j_v3(m_col[1])),
+                jpair(jpair(m_bb[0], j_v3(m_bb[1])), jpair(m_bl[0], j_v3(m_bl[1]))),
+            ),
+        )
+        std15_tests.append({"in": [in15], "out": out15})
+
+    # 16. std16_lbm_stream3d (@grad): 3x3x3 D3Q19 pull-streaming via streamC19Grid
+    init_mom = []
+    f_init_grid = []
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                r_c = 1.0 + 0.02 * ix - 0.015 * iy + 0.01 * iz
+                u_c = (0.04 + 0.01 * ix, -0.03 + 0.01 * iy, 0.02 - 0.008 * iz)
+                init_mom.append((r_c, u_c))
+                f_init_grid.append(d3q19_eq_py(r_c, u_c))
+    streamed_mom = []
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                f_cell = []
+                for q, c in enumerate(D3Q19_C):
+                    src = idx3(ix - c[0], iy - c[1], iz - c[2])
+                    f_cell.append(f_init_grid[src][q])
+                streamed_mom.append(d3q19_moments_py(f_cell))
+
+    # 17. std17_stencil_zero_halo (@grad): Halo.Zero pullNbr6Zero + pullNbrPairZero on 3x3x3 grid
+    def g_zero(arr, x, y, z):
+        if 0 <= x < nx and 0 <= y < ny and 0 <= z < nz:
+            return arr[(x * ny + y) * nz + z]
+        return 0.0
+
+    zero_halo_out = []
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                c = g_zero(grid, ix, iy, iz)
+                xm = g_zero(grid, ix - 1, iy, iz)
+                xp = g_zero(grid, ix + 1, iy, iz)
+                ym = g_zero(grid, ix, iy - 1, iz)
+                yp = g_zero(grid, ix, iy + 1, iz)
+                zm = g_zero(grid, ix, iy, iz - 1)
+                zp = g_zero(grid, ix, iy, iz + 1)
+                zero_halo_out.append(jpair((xm + xp + ym + yp + zm + zp) - 6.0 * c, 0.5 * (xp - xm)))
+
+    # 18. std18_cutcell_ops (@grad): 3x3x3 cut-cell operators from stdlib/cutcell.lay
+    # Mix of BcFluid=0, BcWall=1 (bottom corner), BcAtmosphere=2 (top z=2), BcOpenOutlet=3 (x=2, z<2)
+    bc_tag_g = []
+    chi_g = []
+    alpha_cc = []
+    vel_cc = []
+    p_cc = []
+    z_rel_cc = []
+    sponge_w_cc = []
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                if iz == 2:
+                    tag = 2  # BcAtmosphere
+                elif ix == 0 and iy == 0 and iz == 0:
+                    tag = 1  # BcWall
+                elif ix == 2 and iz < 2:
+                    tag = 3  # BcOpenOutlet
+                else:
+                    tag = 0  # BcFluid
+                bc_tag_g.append(tag)
+                chi_g.append(0.15 + 0.08 * ((ix + iy) % 3) if tag == 0 else (0.0 if tag != 1 else 0.35))
+                alpha_cc.append(0.85 - 0.30 * iz + 0.04 * ix - 0.03 * iy)
+                vel_cc.append((0.40 + 0.05 * ix, -0.15 + 0.06 * iy, 0.12 - 0.04 * iz))
+                p_cc.append(0.50 + 0.12 * ix - 0.08 * iy - 0.15 * iz)
+                z_rel_cc.append(-0.25 + 0.25 * iz)
+                sponge_w_cc.append(0.4 if ix == 0 else (-0.5 if ix == 2 else 0.0))
+
+    fm_cc = [1.0 if t in (0, 3, 4) else 0.0 for t in bc_tag_g]
+    nw_cc = [0.0 if t == 1 else 1.0 for t in bc_tag_g]
+    p_free_cc = [1.0 if t == 0 else 0.0 for t in bc_tag_g]
+    rho_cc = [gif.rho_of(a) for a in alpha_cc]
+
+    def g_z(arr, x, y, z):
+        if 0 <= x < nx and 0 <= y < ny and 0 <= z < nz:
+            return arr[(x * ny + y) * nz + z]
+        return 0.0
+
+    def cut_pos_s(v):
+        return 0.5 * (v + math.sqrt(v * v + 1e-12))
+
+    def cut_neg_s(v):
+        return 0.5 * (v - math.sqrt(v * v + 1e-12))
+
+    inv_dx, inv_dx2, dt_cc, grav_z = 4.0, 16.0, 0.02, 9.81
+    sigma_reg, d_pin = 1e-6, 1.0
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    cut_out = []
+    # Precompute beta for cutPoissonApply/Diag
+    vm_cc = [p_cc[i] * p_free_cc[i] for i in range(nx * ny * nz)]
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                i = (ix * ny + iy) * nz + iz
+                fm_i, nw_i, pf_i, chi_i, a_i, r_i, z_i = (
+                    fm_cc[i], nw_cc[i], p_free_cc[i], chi_g[i], alpha_cc[i], rho_cc[i], z_rel_cc[i]
+                )
+                u_i = vel_cc[i]
+                lap_a = 0.0
+                adv_a = 0.0
+                div_us = 0.0
+                av_sum = 0.0
+                diag_sum = 0.0
+                gs_x = 0.0
+                for ax_idx, (dx_i, dy_i, dz_i) in enumerate(axes):
+                    fm_m = g_z(fm_cc, ix - dx_i, iy - dy_i, iz - dz_i)
+                    fm_p = g_z(fm_cc, ix + dx_i, iy + dy_i, iz + dz_i)
+                    nw_m = g_z(nw_cc, ix - dx_i, iy - dy_i, iz - dz_i)
+                    nw_p = g_z(nw_cc, ix + dx_i, iy + dy_i, iz + dz_i)
+                    chi_m = g_z(chi_g, ix - dx_i, iy - dy_i, iz - dz_i)
+                    chi_p = g_z(chi_g, ix + dx_i, iy + dy_i, iz + dz_i)
+                    a_m = g_z(alpha_cc, ix - dx_i, iy - dy_i, iz - dz_i)
+                    a_p = g_z(alpha_cc, ix + dx_i, iy + dy_i, iz + dz_i)
+                    u_m = g_z([v[ax_idx] for v in vel_cc], ix - dx_i, iy - dy_i, iz - dz_i)
+                    u_p = g_z([v[ax_idx] for v in vel_cc], ix + dx_i, iy + dy_i, iz + dz_i)
+                    r_m = g_z(rho_cc, ix - dx_i, iy - dy_i, iz - dz_i)
+                    r_p = g_z(rho_cc, ix + dx_i, iy + dy_i, iz + dz_i)
+                    z_m = g_z(z_rel_cc, ix - dx_i, iy - dy_i, iz - dz_i)
+                    z_p = g_z(z_rel_cc, ix + dx_i, iy + dy_i, iz + dz_i)
+                    vm_m = g_z(vm_cc, ix - dx_i, iy - dy_i, iz - dz_i)
+                    vm_p = g_z(vm_cc, ix + dx_i, iy + dy_i, iz + dz_i)
+
+                    ap_m = fm_i * fm_m * (1.0 - 0.5 * (chi_i + chi_m))
+                    ap_p = fm_i * fm_p * (1.0 - 0.5 * (chi_i + chi_p))
+                    app_m = nw_i * nw_m * (1.0 - 0.5 * (chi_i + chi_m))
+                    app_p = nw_i * nw_p * (1.0 - 0.5 * (chi_i + chi_p))
+                    if ax_idx == 0:
+                        gs_x = 2.0 / max(nw_i * (nw_m + nw_p), 1.0)
+                    uf_m = 0.5 * (u_i[ax_idx] + u_m)
+                    uf_p = 0.5 * (u_i[ax_idx] + u_p)
+                    lap_a += inv_dx2 * (ap_p * (a_p - a_i) - ap_m * (a_i - a_m))
+                    adv_a += inv_dx * (ap_m * cut_pos_s(uf_m) * (a_i - a_m) + ap_p * cut_neg_s(uf_p) * (a_p - a_i))
+
+                    rm_eff = fm_m * r_m + (1.0 - fm_m) * r_i
+                    rp_eff = fm_p * r_p + (1.0 - fm_p) * r_i
+                    bm = app_m * 2.0 / (r_i + rm_eff)
+                    bp = app_p * 2.0 / (r_i + rp_eff)
+                    gz_m = 0.5 * grav_z * (z_i + z_m)
+                    gz_p = 0.5 * grav_z * (z_i + z_p)
+                    buoy_m = gz_m * fm_m * (r_i - r_m)
+                    buoy_p = gz_p * fm_p * (r_p - r_i)
+
+                    fl_p = app_p * (u_i[ax_idx] + 0.5 * fm_p * (u_p - u_i[ax_idx])) + (dt_cc * inv_dx) * bp * buoy_p
+                    fl_m = app_m * (u_i[ax_idx] + 0.5 * fm_m * (u_m - u_i[ax_idx])) + (dt_cc * inv_dx) * bm * buoy_m
+                    div_us += inv_dx * (fl_p - fl_m)
+                    av_sum += inv_dx2 * (bm * (vm_cc[i] - vm_m) + bp * (vm_cc[i] - vm_p))
+                    diag_sum += inv_dx2 * (bm + bp)
+
+                rhs_i = pf_i * (-(1.0 / dt_cc) * div_us)
+                av_i = pf_i * (av_sum + sigma_reg * vm_cc[i]) + (1.0 - pf_i) * (d_pin * p_cc[i])
+                diag_i = pf_i * (diag_sum + sigma_reg) + (1.0 - pf_i) * d_pin
+                sp_net = smooth5_py(sponge_w_cc[i]) - smooth5_py(-sponge_w_cc[i])
+                cut_out.append(jpair(jpair(lap_a, adv_a), jpair(jpair(rhs_i, av_i), jpair(diag_i + gs_x, sp_net))))
 
     problems = [
-        {"id": "std1_math_transcend", "tests": [{"in": [in1], "out": out1}]},
-        {"id": "std2_vec_quat", "tests": [{"in": [in2], "out": out2}]},
-        {"id": "std3_stencil_nbr6", "tests": [{"in": [grid, jpair(jint(nx), jpair(jint(ny), jint(nz)))], "out": lap}]},
-        {"id": "std4_pegasus_root", "tests": [{"in": [in4], "out": out4}]},
-        {"id": "std5_waves_stokes", "tests": [{"in": [in5], "out": out5}]},
-        {"id": "std6_panels_bem", "tests": [{"in": [in6], "out": out6}]},
+        {"id": "std1_math_transcend", "tests": std1_tests},
+        {"id": "std2_vec_quat", "tests": std2_tests},
+        {"id": "std3_stencil_nbr6", "tests": [{"in": [grid, dims_j], "out": lap}]},
+        {"id": "std4_pegasus_root", "tests": std4_tests},
+        {"id": "std5_waves_stokes", "tests": std5_tests},
+        {"id": "std6_panels_bem", "tests": std6_tests},
+        {"id": "std7_turbulence_sgs", "tests": std7_tests},
+        {"id": "std8_vof_lbm", "tests": std8_tests},
+        {"id": "std9_math_edges", "tests": std9_tests},
+        {"id": "std10_pegasus_bracket", "tests": std10_tests},
+        {"id": "std11_waves_ext", "tests": std11_tests},
+        {"id": "std12_turbulence_vreman_ratio", "tests": std12_tests},
+        {"id": "std13_vof_flux_helpers", "tests": std13_tests},
         {
-            "id": "std7_turbulence_sgs",
+            "id": "std14_vof_mules_grid",
             "tests": [
-                {"in": [make_in7(pure_shear, (0.07225, 0.0))], "out": make_out7(sgs_shear)},
-                {"in": [make_in7(g_rows, (0.07225, 0.106))], "out": make_out7(sgs_3d)},
+                {
+                    "in": [alphas_g, [j_v3(v) for v in vel_g], dims_j],
+                    "out": jpair([jpair(*r) for r in r_lims_g], div_g),
+                }
             ],
         },
-        {"id": "std8_vof_lbm", "tests": [{"in": [in8], "out": out8}]},
+        {"id": "std15_lbm_collide", "tests": std15_tests},
+        {
+            "id": "std16_lbm_stream3d",
+            "tests": [
+                {
+                    "in": [[jpair(r, j_v3(u)) for r, u in init_mom], dims_j],
+                    "out": [jpair(r, j_v3(u)) for r, u in streamed_mom],
+                }
+            ],
+        },
+        {"id": "std17_stencil_zero_halo", "tests": [{"in": [grid, dims_j], "out": zero_halo_out}]},
+        {
+            "id": "std18_cutcell_ops",
+            "tests": [
+                {
+                    "in": [
+                        [jint(t) for t in bc_tag_g],
+                        chi_g,
+                        alpha_cc,
+                        [j_v3(v) for v in vel_cc],
+                        p_cc,
+                        z_rel_cc,
+                        sponge_w_cc,
+                        dims_j,
+                    ],
+                    "out": cut_out,
+                }
+            ],
+        },
     ]
 
+    total_vecs = sum(len(p["tests"]) for p in problems)
     out_path = os.path.join(ROOT, "stdlib", "problems.json")
     with open(out_path, "w") as f:
         json.dump(problems, f, indent=2)
-    print(f"Wrote {out_path} ({len(problems)} stdlib verification problems).")
+    print(f"Wrote {out_path} ({len(problems)} stdlib verification kernels, {total_vecs} test vectors).")
 
 
 if __name__ == "__main__":

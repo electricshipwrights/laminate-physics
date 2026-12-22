@@ -27,8 +27,8 @@ import numpy as np
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(SCRIPT_DIR)
 sys.path.insert(0, SCRIPT_DIR)
+from lam_cache import ensure_cached_kernel, user_work_dir
 from lam_cli import find_lam_bin
-from lam_sim import compile_kernel, compute_corpus_digest
 
 LES_DIR = os.path.join(ROOT, "lam_les")
 URANS_DIR = os.path.join(ROOT, "lam_urans")
@@ -225,26 +225,17 @@ def compile_cached_target(
     prefix: str,
     required_bins: tuple[str, ...],
 ) -> str:
-    corpus_lay = corpus_path[:-4] + ".lay" if corpus_path.endswith(".lam") else corpus_path
-    digest = compute_corpus_digest(lam_bin, corpus_lay, f"{entry}:{n_cells}")
-    out_dir = f"/tmp/{prefix}_{digest}"
-    stamp_path = os.path.join(out_dir, ".build_stamp")
-    have_all = os.path.isfile(stamp_path) and all(
-        os.path.isfile(os.path.join(out_dir, b)) and os.access(os.path.join(out_dir, b), os.X_OK)
-        for b in required_bins
-    )
-    if have_all:
-        with open(stamp_path, "r", encoding="utf-8") as f:
-            if f.read().strip() == digest:
-                return out_dir
+    del probs_path
     build_sim = any(b in ("sim_c", "sim_metal") for b in required_bins)
-    compile_kernel(lam_bin, corpus_lay, entry, out_dir, dims=f"N={n_cells}", build_sim=build_sim)
-    missing = [b for b in required_bins if not os.path.isfile(os.path.join(out_dir, b))]
-    if missing:
-        raise RuntimeError(f"lam compile into {out_dir} did not emit expected binaries: {missing}")
-    with open(stamp_path, "w", encoding="utf-8") as f:
-        f.write(digest + "\n")
-    return out_dir
+    return ensure_cached_kernel(
+        lam_bin,
+        corpus_path,
+        entry,
+        prefix=prefix,
+        required_bins=required_bins,
+        dims=f"N={n_cells}",
+        build_sim=build_sim,
+    )
 
 
 def compile_les_targets(N: int, lam_bin: str):
@@ -305,8 +296,7 @@ def run_model_tgv(
     target_steps = [max(chk, int(round((chk * 0.5) * t_conv))) for chk in range(1, n_chunks + 1)]
     total_steps = target_steps[-1]
 
-    work_dir = f"/tmp/lam_tgv_run_{N}_{model_key}"
-    os.makedirs(work_dir, exist_ok=True)
+    work_dir = user_work_dir(f"lam_tgv_run_{N}_{model_key}")
     in_bin = os.path.join(work_dir, "in.bin")
     out_bin = os.path.join(work_dir, "out.bin")
 

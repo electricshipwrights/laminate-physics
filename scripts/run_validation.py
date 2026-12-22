@@ -19,6 +19,8 @@ Metal `df64`/`f32` GPU) against:
     - K2. Standard Wigley (L=2.5m) vs Kajitani et al. (1983) / ITTC (VALIDATION #2)
     - K3. Wigley Catamaran wave interference tau(S/L, Fn) (Insel & Molland 1992, VALIDATION #3A)
     - K4. Exact Digitized Southampton NPL 4b Catamaran spacing sweep (Molland et al. 1994, VALIDATION #35)
+    - K5. Kelvin wake (`k5_kelvin_wake`) energy-flux vs `k4`, Wehausen & Laitone stationary phase,
+          and 2D Fourier Kelvin Green's function (via `scripts/validate_kelvin_wake.py`)
   [ad]
     - AD1. `lam_ad/kochin_ad.lay` `kochinMeshRw` parity vs `k4_wave_resistance` + central-FD vertex
            gradient check on Thin Wigley panel mesh
@@ -944,6 +946,31 @@ def run_kochin_suite(cache: KernelCache, backends: list[str], baselines: dict, g
             f"K4 NPL 4b: monotonic={mono_decay_ok}, base_err={100*k4_max_base_err:.3f}%, "
             f"efd_err={100*k4_max_efd_err:.2f}%, metal_par={k4_max_par:.3e}"
         )
+
+    # K5. Independent Kelvin wake (`k5_kelvin_wake`) energy-flux, stationary-phase, and 2D Fourier Green's fn checks
+    from validate_kelvin_wake import run_kelvin_wake_validation
+
+    print("  K5. Kelvin Wake Free-Surface Elevation (`k5_kelvin_wake`) Physics & Energy-Flux Self-Consistency:")
+    primary_bk = "c" if "c" in backends else backends[0]
+
+    def _run_kochin(bk: str):
+        def _fn(entry: str, vals: list[float], dims: dict[str, int]) -> list[float]:
+            out, flt = cache.run("lam_kochin/kochin.lay", entry, vals, dims=dims, backend=bk)
+            require(flt == 0, f"K5 {entry} ({bk}) fault=0x{flt:x}")
+            return out
+        return _fn
+
+    metal_fn = _run_kochin("metal") if ("metal" in backends and primary_bk != "metal") else None
+    failures.extend(
+        run_kelvin_wake_validation(
+            _run_kochin(primary_bk),
+            backend_label=primary_bk,
+            metal_run_kernel=metal_fn,
+            metal_parity_gate=gates["G2_backend_parity_rel"],
+            indent="    ",
+        )
+    )
+    print()
 
     return failures
 

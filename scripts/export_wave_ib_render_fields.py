@@ -22,6 +22,7 @@ import numpy as np
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(SCRIPT_DIR)
 sys.path.insert(0, SCRIPT_DIR)
+from lam_cache import compute_source_digest, user_cache_root, user_work_dir
 from lam_cli import find_lam_bin
 from lam_sim import compile_kernel
 from sdf_brick_py import read_two_level_brick_laminate
@@ -163,9 +164,11 @@ def main() -> int:
     ap.add_argument("--fn", type=float, default=0.35, help="Froude number Fn = U / sqrt(g L) (default: 0.35)")
     ap.add_argument("--demi", type=float, default=0.0, help="Catamaran demihullOffset S/2 in meters (default: 0.0)")
     ap.add_argument("--w-rp", type=float, default=0.0, help="Weight on pressure resistance R_p if supported (default: 0.0 -> pure R_W)")
-    ap.add_argument("--out-dir", default="/tmp/lam_wave_ib_fields", help="Output directory for .npz files")
-    ap.add_argument("--build-dir", default="/tmp/lam_wave_ib_export_sim", help="Build cache directory")
+    ap.add_argument("--out-dir", default=None, help="Output directory for .npz files (default: per-user work dir)")
+    ap.add_argument("--build-dir", default=None, help="Build cache directory (default: digest-keyed per-user cache)")
     args = ap.parse_args()
+    if args.out_dir is None:
+        args.out_dir = user_work_dir("lam_wave_ib_fields")
 
     base = args.brick[:-5] if args.brick.endswith(".json") else args.brick
     name = os.path.basename(base)
@@ -200,26 +203,41 @@ def main() -> int:
     corpus = os.path.join(ROOT, "lam_wave_ib", "wave_ib.lay")
     base_src = open(corpus, "r", encoding="utf-8").read()
     has_fsmap = "fsMap:" in base_src
-    bench_c = os.path.join(args.build_dir, "bench_c")
-    os.makedirs(args.build_dir, exist_ok=True)
-    need_build = (not os.path.isfile(bench_c)) or (os.path.getmtime(bench_c) < os.path.getmtime(corpus))
+    lam_bin = find_lam_bin(ROOT)
+    digest = compute_source_digest(
+        lam_bin,
+        corpus,
+        f"wave_ib_export_fields_f64:fsmap={int(has_fsmap)}",
+        extra_files=[os.path.abspath(__file__)],
+    )
+    build_dir = args.build_dir or os.path.join(user_cache_root(), f"lam_wave_ib_export_{digest}")
+    os.makedirs(build_dir, mode=0o700, exist_ok=True)
+    bench_c = os.path.join(build_dir, "bench_c")
+    stamp_path = os.path.join(build_dir, ".build_stamp")
+    need_build = not (
+        os.path.isfile(bench_c)
+        and os.access(bench_c, os.X_OK)
+        and os.path.isfile(stamp_path)
+        and open(stamp_path, "r", encoding="utf-8").read().strip() == digest
+    )
     if need_build:
         wrapper_lay = os.path.join(ROOT, "lam_wave_ib", "_tmp_wave_ib_export.lay")
         extra = _EXTRA_FSMAP if has_fsmap else _EXTRA_MAIN
         try:
             with open(wrapper_lay, "w", encoding="utf-8") as wf:
                 wf.write(base_src + extra)
-            lam_bin = find_lam_bin(ROOT)
             compile_kernel(
                 lam_bin,
                 wrapper_lay,
                 "wave_ib_export_fields_f64",
-                args.build_dir,
+                build_dir,
                 dims="",
                 io_dtype="f64",
                 allow_cli_dims=True,
                 build_metal=False,
             )
+            with open(stamp_path, "w", encoding="utf-8") as sf:
+                sf.write(digest + "\n")
         finally:
             if os.path.exists(wrapper_lay):
                 os.unlink(wrapper_lay)
@@ -231,8 +249,8 @@ def main() -> int:
         vals.extend([0.0, 0.0])
 
     os.makedirs(args.out_dir, exist_ok=True)
-    in_bin = os.path.join(args.build_dir, "in.bin")
-    out_bin = os.path.join(args.build_dir, "out.bin")
+    in_bin = os.path.join(build_dir, "in.bin")
+    out_bin = os.path.join(build_dir, "out.bin")
     np.asarray(vals, dtype="<f8").tofile(in_bin)
 
     dim_args = [f"{k}={v}" for k, v in dims.items()]

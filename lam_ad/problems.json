@@ -7444,6 +7444,6 @@
       }
     ],
     "tol": 2e-05,
-    "g3_budget": "docs/froude_precision_budget.md"
+    "g3_budget": "Native F32 curved-quad Kochin wave resistance & VJP vs 64-bit reference oracle (verified by scripts/verify_stage1_g7.py)"
   }
 ]

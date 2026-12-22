@@ -3,7 +3,17 @@ package stdlib.rootfind
 
 import stdlib.core.*
 
+// True iff `(fa, fb)` straddle zero (including an exact endpoint root `fa == 0` or `fb == 0`).
+def isBracketed(fa, fb) = fa * fb <= 0.0
+
 case class PegasusBracket(a, fa, b, fb, steps) {
+  // True iff `[a, b]` currently brackets a root (`fa * fb <= 0`).
+  // Callers that cannot guarantee a sign change should check `isBracketed(fa, fb)` / `bracketed`
+  // or certify the final `b` with `.solves(tol)` so unbracketed roots fault explicitly.
+  def bracketed = isBracketed(fa, fb)
+
+  // Superlinear secant candidate when bracketed (`fa * fb <= 0`); falls back to midpoint `0.5`
+  // when unbracketed (`fa * fb > 0`) so iteration stays bounded inside `[a, b]`.
   def nextCandidate = {
     val w = select(fa * fb > 0.0, 0.5, fa / (fa - fb).nonZero)
     a + (b - a) * w

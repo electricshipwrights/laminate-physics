@@ -31,6 +31,7 @@ import numpy as np
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(SCRIPT_DIR)
 sys.path.insert(0, SCRIPT_DIR)
+from lam_cache import user_work_dir
 from lam_cli import find_lam_bin
 from run_les_taylor_green import compile_cached_target
 from run_urans_hydrofoil import eq19_flat, foil_signed_dist
@@ -210,9 +211,10 @@ def run_suite_speed221k(lam_bin: str) -> dict:
         ("vreman_les", False, les_dir, 0.98, 0.07225, 0.0),
         ("wale_les", False, les_dir, 0.98, 0.0, 0.105625),
     ]
+    work_dir = user_work_dir("les_tandem_wake")
     for name, is_u, bdir, sig, cv, cw in configs:
-        in_bin = f"/tmp/lam_p2_221k_{name}_in.bin"
-        out_bin = f"/tmp/lam_p2_221k_{name}_out.bin"
+        in_bin = os.path.join(work_dir, f"lam_p2_221k_{name}_in.bin")
+        out_bin = os.path.join(work_dir, f"lam_p2_221k_{name}_out.bin")
         if is_u:
             st = np.concatenate([f19_list, nt_list[:, None]], axis=1).reshape(-1)
             gm = np.stack([bc_list, dw_list], axis=1).reshape(-1)
@@ -228,8 +230,8 @@ def run_suite_speed221k(lam_bin: str) -> dict:
             bytes_per_cell = (38 + 23) * 4
 
         # 25-step C99 vs Metal parity
-        c25 = f"/tmp/lam_p2_221k_{name}_c25.bin"
-        m25 = f"/tmp/lam_p2_221k_{name}_m25.bin"
+        c25 = os.path.join(work_dir, f"lam_p2_221k_{name}_c25.bin")
+        m25 = os.path.join(work_dir, f"lam_p2_221k_{name}_m25.bin")
         rc = subprocess.run([os.path.join(bdir, "sim_c"), in_bin, c25, "25"], capture_output=True, text=True, check=True)
         rm25 = subprocess.run([os.path.join(bdir, "sim_metal"), in_bin, m25, "25"], capture_output=True, text=True, check=True)
         c_info = parse_sim_line(rc.stdout)
@@ -685,8 +687,9 @@ def execute_time_averaged_domain_run(
     """
     nx, ny, nz = dims
     n_cells = nx * ny * nz
-    in_bin = f"/tmp/lam_p2_{tag}_in.bin"
-    out_bin = f"/tmp/lam_p2_{tag}_out.bin"
+    work_dir = user_work_dir("les_tandem_wake")
+    in_bin = os.path.join(work_dir, f"lam_p2_{tag}_in.bin")
+    out_bin = os.path.join(work_dir, f"lam_p2_{tag}_out.bin")
     if is_urans:
         cur_state = np.concatenate([f19, nt[:, None]], axis=1).reshape(-1)
         gm = np.stack([bc, dw], axis=1).reshape(-1)

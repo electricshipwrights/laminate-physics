@@ -306,12 +306,15 @@ def eff_mu_cell_py(alpha, nu_t, s_mag_est_or_0=0.0):
 
 def oracle_if2_mom_sa_predict(grid, dims, cfg):
     """
-    Single-hop 6-neighbor Momentum + Free-Surface-Damped Spalart-Allmaras predictor:
-      - Updates `nu_t` via 3D SA production (with Egorov free-surface interface damping), diffusion,
-        upwind advection, and near-wall/grid scale destruction, plus subgrid Smagorinsky floor `(0.16*dx)^2 * |S| * fs_damp`.
-      - Updates `(u*, v*, w*)` via 3D upwind advection, two-phase face-averaged dynamic viscosity
-        `mu_f = 0.5*(mu_P + mu_N)` stress divergence `(1/rho_P) * div(mu_f grad u)`, wave-sponge relaxation,
-        and top-atmosphere zero-gradient venting from `cz_m` (`z - 1`).
+    Single-hop 6-neighbor Momentum + Simplified Free-Surface-Damped SA-Style Predictor:
+      - Updates `nu_t` via simplified wall-distance-free SA-style production (with Egorov free-surface
+        interface damping), diffusion, upwind advection, and grid-scale destruction `0.0625 * nu_t^2 / dx^2`,
+        plus subgrid Smagorinsky floor `(0.16*dx)^2 * |S| * fs_damp`, capped strictly within the 3D explicit
+        diffusive CFL limit `nuCap = max(0, 0.08 * dx^2 / dt - nu_mol)` [m^2/s].
+      - Updates `(u*, v*, w*)` via 3D upwind advection, Patankar harmonic-mean dynamic viscosity
+        `mu_f = 2*mu_P*mu_N/(mu_P + mu_N + 1e-12)` stress divergence, consistent no-slip tangential
+        wall shear `tau_w = -mu_P * u_tan / (0.5*dx)` on solid faces, wave-sponge relaxation, and
+        top-atmosphere zero-gradient venting from `cz_m` (`z - 1`).
     """
     dt, dx, u_inf, _, _, _ = cfg
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
@@ -335,11 +338,13 @@ def oracle_if2_mom_sa_predict(grid, dims, cfg):
         cm = [nbr_m[ax][idx] for ax in range(3)]
         cp = [nbr_p[ax][idx] for ax in range(3)]
 
-        # Open non-solid faces on (-x/+x, -y/+y, -z/+z)
+        # Open non-solid faces and solid wall faces on (-x/+x, -y/+y, -z/+z)
         op_m = [ns_c * not_solid_of(cm[ax][3]) for ax in range(3)]
         op_p = [ns_c * not_solid_of(cp[ax][3]) for ax in range(3)]
+        wall_m = [ns_c - op_m[ax] for ax in range(3)]
+        wall_p = [ns_c - op_p[ax] for ax in range(3)]
 
-        # Central velocity gradients (using center fallback across solid walls) for strain magnitude |S|
+        # Central velocity gradients (no-slip reflection -vel_c across solid walls) for strain magnitude |S|
         du_d = []  # du_d[ax] = (du/dx_ax, dv/dx_ax, dw/dx_ax)
         grad_a_sq = 0.0
         lap_nu = 0.0
@@ -360,8 +365,8 @@ def oracle_if2_mom_sa_predict(grid, dims, cfg):
             vm_vec = (cm[ax][4], cm[ax][5], cm[ax][6])
             vp_vec = (cp[ax][4], cp[ax][5], cp[ax][6])
             g_vec = tuple(
-                ((vp_vec[c_i] if op_p[ax] > 0.5 else vel_c[c_i]) -
-                 (vm_vec[c_i] if op_m[ax] > 0.5 else vel_c[c_i])) * inv_2dx
+                ((vp_vec[c_i] if op_p[ax] > 0.5 else -vel_c[c_i]) -
+                 (vm_vec[c_i] if op_m[ax] > 0.5 else -vel_c[c_i])) * inv_2dx
                 for c_i in range(3)
             )
             du_d.append(g_vec)
@@ -379,6 +384,7 @@ def oracle_if2_mom_sa_predict(grid, dims, cfg):
         fs_damp = 1.0 / (1.0 + 0.5 * (dx * dx) * grad_a_sq)
 
         nu_mol = mu_of(alpha) / rho_c
+        nu_cap = max(0.0, 0.08 * (dx * dx) / dt - nu_mol)
         nu_dest = 0.0625 * (nu_t * nu_t) * inv_dx2  # 0.25 * (nu_t / (2*dx))^2
         nu_raw = nu_t + dt * (
             0.1355 * s_mag * nu_t * fs_damp
@@ -386,10 +392,10 @@ def oracle_if2_mom_sa_predict(grid, dims, cfg):
             - adv_nu
             - nu_dest
         )
-        sgs_floor = max(1e-6, (0.16 * dx) ** 2 * s_mag * fs_damp)
-        nu_new = clamp_py(nu_raw, sgs_floor, 0.5 * dx) * fl
+        sgs_floor = min(max(1e-6, (0.16 * dx) ** 2 * s_mag * fs_damp), nu_cap)
+        nu_new = clamp_py(nu_raw, sgs_floor, nu_cap) * fl
 
-        # Two-phase mixture viscous stress divergence + upwind momentum advection for each component (u, v, w)
+        # Two-phase mixture viscous stress divergence (Patankar harmonic mean) + no-slip wall shear + upwind advection
         mu_c = mu_of(alpha) + rho_c * nu_new
         mu_m = [(mu_of(cm[ax][0]) + rho_of(cm[ax][0]) * cm[ax][1]) for ax in range(3)]
         mu_p = [(mu_of(cp[ax][0]) + rho_of(cp[ax][0]) * cp[ax][1]) for ax in range(3)]
@@ -408,11 +414,12 @@ def oracle_if2_mom_sa_predict(grid, dims, cfg):
                 dq_upw = (qc - qm) if va >= 0.0 else (qp - qc)
                 adv_q += va * dq_upw * inv_dx
 
-                muf_p = 0.5 * (mu_c + mu_p[ax]) * op_p[ax]
-                muf_m = 0.5 * (mu_c + mu_m[ax]) * op_m[ax]
-                fp = muf_p * (cm_or_cp := (cp[ax][4 + c_i] - qc)) * inv_dx
+                muf_p = ((2.0 * mu_c * mu_p[ax]) / (mu_c + mu_p[ax] + 1e-12)) * op_p[ax]
+                muf_m = ((2.0 * mu_c * mu_m[ax]) / (mu_c + mu_m[ax] + 1e-12)) * op_m[ax]
+                fp = muf_p * (cp[ax][4 + c_i] - qc) * inv_dx
                 fm = muf_m * (qc - cm[ax][4 + c_i]) * inv_dx
-                visc_f += (fp - fm)
+                wall_f = (-2.0 * mu_c * inv_dx * (wall_p[ax] + wall_m[ax]) * qc) if c_i != ax else 0.0
+                visc_f += (fp - fm) + wall_f
             visc_acc = visc_f * inv_dx / rho_c
             q_pred = qc + dt * (-adv_q + visc_acc)
             q_sp = (1.0 - sp) * q_pred + sp * targets[c_i]
@@ -443,10 +450,12 @@ def oracle_if2_mom_les_predict(grid, dims, cfg):
     2nd-Order Two-Phase LES Momentum + Interface-Consistent Vreman (2004) SGS Predictor:
       - Evaluates Vreman (2004) algebraic subgrid eddy viscosity `nu_vreman = 0.07225 * dx^2 * sqrt(B_beta / (A + 1e-12))`
         (vanishing identically in pure shear & at walls) multiplied by sharp free-surface interface damping
-        `f_fs = 1 / (1 + 4 * dx^2 * |grad alpha|^2)` and capped at explicit 3D viscous CFL ceiling `0.12 * dx^2 / dt`.
+        `f_fs = 1 / (1 + 4 * dx^2 * |grad alpha|^2)` and capped at explicit 3D diffusive CFL ceiling
+        `max(0, 0.08 * dx^2 / dt - nu_mol)` [m^2/s].
       - Advances `(u*, v*, w*)` via 2nd-order Favre mass-weighted, 3D-Courant-stabilized Van Leer TVD-LW
-        flux-difference convection (`|G| <= 1`, strict 3D discrete maximum principle across 833:1 air-water jumps)
-        and Patankar harmonic-mean dynamic viscosity `mu_f = 2 * mu_P * mu_N / (mu_P + mu_N + 1e-12)` stress divergence.
+        flux-difference convection (`|G| <= 1`, strict 3D discrete maximum principle across 833:1 air-water jumps),
+        Patankar harmonic-mean dynamic viscosity `mu_f = 2 * mu_P * mu_N / (mu_P + mu_N + 1e-12)` stress divergence,
+        and consistent no-slip tangential wall shear `tau_w = -mu_P * u_tan / (0.5*dx)` on solid faces.
     """
     dt, dx, u_inf, _, _, _ = cfg
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
@@ -459,7 +468,6 @@ def oracle_if2_mom_les_predict(grid, dims, cfg):
     inv_2dx = 0.5 / dx
     dx2 = dx * dx
     dt_over_dx = dt * inv_dx
-    nu_cap = 0.12 * dx2 / dt
 
     out = []
     for idx, c in enumerate(grid):
@@ -469,6 +477,8 @@ def oracle_if2_mom_les_predict(grid, dims, cfg):
         ns_c = not_solid_of(bc)
         sp = sponge_of(bc)
         rho_c = rho_of(alpha)
+        nu_mol = mu_of(alpha) / rho_c
+        nu_cap = max(0.0, 0.08 * dx2 / dt - nu_mol)
         vel_c = (u, v, w)
 
         cm1 = [nbr_m1[ax][idx] for ax in range(3)]
@@ -480,6 +490,8 @@ def oracle_if2_mom_les_predict(grid, dims, cfg):
         ns_p1 = [not_solid_of(cp1[ax][3]) for ax in range(3)]
         op_m1 = [ns_c * ns_m1[ax] for ax in range(3)]
         op_p1 = [ns_c * ns_p1[ax] for ax in range(3)]
+        wall_m1 = [ns_c - op_m1[ax] for ax in range(3)]
+        wall_p1 = [ns_c - op_p1[ax] for ax in range(3)]
         op_m2 = [ns_m1[ax] * not_solid_of(cm2[ax][3]) for ax in range(3)]
         op_p2 = [ns_p1[ax] * not_solid_of(cp2[ax][3]) for ax in range(3)]
 
@@ -494,8 +506,8 @@ def oracle_if2_mom_les_predict(grid, dims, cfg):
             vm_vec = (cm1[ax][4], cm1[ax][5], cm1[ax][6])
             vp_vec = (cp1[ax][4], cp1[ax][5], cp1[ax][6])
             g_vec = tuple(
-                ((vp_vec[c_i] if op_p1[ax] > 0.5 else vel_c[c_i]) -
-                 (vm_vec[c_i] if op_m1[ax] > 0.5 else vel_c[c_i])) * inv_2dx
+                ((vp_vec[c_i] if op_p1[ax] > 0.5 else -vel_c[c_i]) -
+                 (vm_vec[c_i] if op_m1[ax] > 0.5 else -vel_c[c_i])) * inv_2dx
                 for c_i in range(3)
             )
             du_d.append(g_vec)
@@ -581,7 +593,8 @@ def oracle_if2_mom_les_predict(grid, dims, cfg):
 
                 fp = muf_e[ax] * (q_p1 - qc) * inv_dx
                 fm = muf_w[ax] * (qc - q_m1) * inv_dx
-                visc_f += (fp - fm)
+                wall_f = (-2.0 * mu_c * inv_dx * (wall_p1[ax] + wall_m1[ax]) * qc) if c_i != ax else 0.0
+                visc_f += (fp - fm) + wall_f
 
             visc_acc = visc_f * inv_dx / rho_c
             q_pred = qc + dt * (-adv_q + visc_acc)
@@ -997,21 +1010,19 @@ def oracle_if6_two_phase_forces(grid, dims, cfg):
         px_mom    += fl * rho_c * u * dv
         pz_mom    += fl * rho_c * w * dv
 
-        # Check adjacent immersed craft/obstacle faces (`is_craft == 1`) along x (ax=0) and z (ax=2)
-        # Plus viscous shear force `mu_c * u / (0.5*dx) * area = 2 * dx * mu_c * u` on craft wall faces!
-        n_craft_faces = 0.0
-        for ax in range(3):
-            cr_p = is_craft_of(nbr_p[ax][idx][3])
-            cr_m = is_craft_of(nbr_m[ax][idx][3])
-            n_craft_faces += fl * (cr_p + cr_m)
-            if ax == 0:
-                # If craft is at +x of fluid cell, fluid pushes craft in +x with +p_tot * area
-                fx_craft += fl * (cr_p - cr_m) * p_tot * area
-            elif ax == 2:
-                fz_craft += fl * (cr_p - cr_m) * p_tot * area
+        # Check adjacent immersed craft/obstacle faces (`is_craft == 1`) along x (ax=0), y (ax=1), z (ax=2)
+        # Plus tangential viscous shear force `mu_c * u_tan / (0.5*dx) * area = 2 * dx * mu_c * u_tan` on craft wall faces!
+        cr_xp = is_craft_of(nbr_p[0][idx][3])
+        cr_xm = is_craft_of(nbr_m[0][idx][3])
+        cr_yp = is_craft_of(nbr_p[1][idx][3])
+        cr_ym = is_craft_of(nbr_m[1][idx][3])
+        cr_zp = is_craft_of(nbr_p[2][idx][3])
+        cr_zm = is_craft_of(nbr_m[2][idx][3])
 
-        fx_craft += n_craft_faces * (2.0 * dx * mu_c * u)
-        fz_craft += n_craft_faces * (2.0 * dx * mu_c * w)
+        n_craft_tan_x = fl * (cr_yp + cr_ym + cr_zp + cr_zm)
+        n_craft_tan_z = fl * (cr_xp + cr_xm + cr_yp + cr_ym)
+        fx_craft += fl * (cr_xp - cr_xm) * p_tot * area + n_craft_tan_x * (2.0 * dx * mu_c * u)
+        fz_craft += fl * (cr_zp - cr_zm) * p_tot * area + n_craft_tan_z * (2.0 * dx * mu_c * w)
 
     return ((water_vol, mix_ke), ((px_mom, pz_mom), (fx_craft, fz_craft)))
 
