@@ -441,6 +441,25 @@ class FoilArr4F32CotC(ctypes.Structure):
     _fields_ = [("el", SdfFoil3DF32CotC * 4)]
 
 
+assert ctypes.sizeof(Vec3F32) == 12
+assert ctypes.sizeof(ComplexF32) == 8
+assert ctypes.sizeof(SkCutPhysCfgF32C) == 40
+assert ctypes.sizeof(SkCutPhysCfgF32CotC) == 36
+assert ctypes.sizeof(SdfTwoLevelGeomF32C) == 52
+assert ctypes.sizeof(SkCutWaveF32C) == 28
+assert ctypes.sizeof(SkCutSeaCompF32C) == 24
+assert ctypes.sizeof(Quat2x2F32C) == 16
+assert ctypes.sizeof(SdfPoseF32C) == 44
+assert ctypes.sizeof(H105ParamsF32C) == 52
+assert ctypes.sizeof(FoilPlanformF32C) == 48
+assert ctypes.sizeof(SdfFoil3DF32C) == 152
+assert ctypes.sizeof(FoilArr4F32C) == 608
+assert ctypes.sizeof(FoilPlanformCotC) == 88
+assert ctypes.sizeof(FoilPlanformF32CotC) == 44
+assert ctypes.sizeof(SdfFoil3DF32CotC) == 136
+assert ctypes.sizeof(FoilArr4F32CotC) == 544
+
+
 class Rigid6StateC(ctypes.Structure):
     _fields_ = [
         ("cg", Vec3F64),
@@ -706,6 +725,8 @@ def ensure_dylib(
         or (not os.path.isfile(dylib))
         or os.path.getmtime(dylib) < max(os.path.getmtime(c_src), os.path.getmtime(w_src))
     ):
+        # Enables pthread C99 worker pool on Linux when compiled with a multi-threaded `lam`
+        # build (laminate PR #45+); harmless no-op on the pinned single-threaded compiler.
         mt_flags = ["-pthread", "-DLAM_USE_PTHREADS"] if sys.platform.startswith("linux") else []
         cmd = _clang_cmd() + ["-O3"] + mt_flags + ["-shared", "-fPIC", "-I", out_dir, c_src, w_src, "-lm", "-o", dylib]
         print(f"Building shared library {dylib} ...")
@@ -797,6 +818,8 @@ def ensure_dylib_dynamic(
         or (not os.path.isfile(dylib))
         or os.path.getmtime(dylib) < max(os.path.getmtime(c_src), os.path.getmtime(w_src))
     ):
+        # Enables pthread C99 worker pool on Linux when compiled with a multi-threaded `lam`
+        # build (laminate PR #45+); harmless no-op on the pinned single-threaded compiler.
         mt_flags = ["-pthread", "-DLAM_USE_PTHREADS"] if sys.platform.startswith("linux") else []
         cmd = _clang_cmd() + [opt_flag] + mt_flags + ["-shared", "-fPIC", "-I", out_dir, c_src, w_src, "-lm", "-o", dylib]
         print(f"Building shared library {dylib} ({opt_flag}) ...")
@@ -1894,255 +1917,6 @@ class Seakeeping6DofEngine:
         }
 
 
-class SeakeepingFsiMetalF32Engine:
-    """In-process Apple Metal GPU native-F32 runner for `sk_evolve_two_level_fsi_f32`
-    and its reverse-mode `@grad` `sk_evolve_two_level_fsi_f32.vjp` (fast coarse optimization
-    stage prior to multi-threaded F64 polish)."""
-
-    is_f32 = True
-
-    def __init__(self, lam_bin: str | None, cache_dir: str, rebuild: bool = False):
-        primal_so = ensure_metal_dylib_dynamic(
-            lam_bin,
-            "sk_evolve_two_level_fsi_f32",
-            "lam_cfd__seakeeping__sk_evolve_two_level_fsi_f32_metal_run",
-            "wrap_primal_f32_metal",
-            cache_dir,
-            "sk_primal_f32_metal",
-            opt_flag="-O2",
-            rebuild=rebuild,
-        )
-        vjp_so = ensure_metal_dylib_dynamic(
-            lam_bin,
-            "sk_evolve_two_level_fsi_f32.vjp",
-            "lam_cfd__seakeeping__sk_evolve_two_level_fsi_f32__vjp_metal_run",
-            "wrap_vjp_f32_metal",
-            cache_dir,
-            "sk_vjp_f32_metal",
-            opt_flag="-O2",
-            rebuild=rebuild,
-        )
-        self.lib_p = ctypes.CDLL(primal_so)
-        self.lib_v = ctypes.CDLL(vjp_so)
-        self.fn_p = self.lib_p.wrap_primal_f32_metal
-        self.fn_v = self.lib_v.wrap_vjp_f32_metal
-
-        c_void_p = ctypes.c_void_p
-        c_flt_p = ctypes.POINTER(ctypes.c_float)
-        c_u32_p = ctypes.POINTER(ctypes.c_uint32)
-
-        common_in = [
-            ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
-            c_void_p, c_void_p, c_void_p, c_void_p, c_void_p, c_void_p,
-            ctypes.POINTER(Tup3I32), ctypes.c_float, ctypes.c_float, ctypes.c_int32,
-            ctypes.POINTER(SkCutPhysCfgF32C),
-            ctypes.POINTER(SkCutWaveF32C), c_void_p, ctypes.c_int32,
-            c_void_p, c_void_p, c_void_p,
-            ctypes.POINTER(SdfTwoLevelDimsC), ctypes.POINTER(SdfTwoLevelGeomF32C), ctypes.POINTER(SdfPoseF32C),
-            ctypes.POINTER(FoilArr4F32C),
-            ctypes.c_float,
-        ]
-        self.fn_p.argtypes = common_in + [c_flt_p, c_u32_p]
-        self.fn_p.restype = None
-
-        self.fn_v.argtypes = common_in + [
-            ctypes.c_float,  # in_dOut
-            c_void_p, c_void_p, c_void_p, c_void_p, c_void_p,
-            c_flt_p, c_flt_p, ctypes.POINTER(SkCutPhysCfgF32CotC),
-            ctypes.POINTER(SkCutWaveF32C), c_void_p,
-            c_void_p, c_void_p, ctypes.POINTER(SdfTwoLevelGeomF32C),
-            ctypes.POINTER(SdfPoseF32C), ctypes.POINTER(FoilArr4F32CotC), c_flt_p, c_u32_p,
-        ]
-        self.fn_v.restype = None
-
-    def _make_structs(self, dims, phys, brick, cg, pivot, quat, demi_off, wave=None, sea_comps=None, sea_enable=0, water_depth=None):
-        nx, ny, nz = dims
-        dims_c = Tup3I32(nx, Tup2I32(ny, nz))
-        phys_c = SkCutPhysCfgF32C(
-            float(phys["rhoWater"]), float(phys["rhoAir"]), float(phys["nu"]), float(phys["nuAlpha"]),
-            float(phys["gammaBrink"]), float(phys["uInf"]), float(phys["gravZ"]), float(phys.get("zRef", 0.0)),
-            float(phys.get("cAlphaSmooth", 0.0)), int(phys["pcgMaxIt"]),
-        )
-        w = SeakeepingFsiEngine._resolve_wave(wave, sea_comps, sea_enable, water_depth=water_depth)
-        wave_c = SkCutWaveF32C(
-            SkCutWaveAmpKF32C(float(w["amp"]), ComplexF32(float(w["kx"]), float(w["ky"]))),
-            SkCutWaveFreqF32C(
-                ComplexF32(float(w["omega0"]), float(w["omegaE"])),
-                ComplexF32(float(w["phase0"]), float(w["depth"])),
-            ),
-        )
-        fnx, fny, fnz = brick["fine_dims"]
-        bdx, bdy, bdz = brick["block_dims"]
-        cnx, cny, cnz = brick["coarse_dims"]
-        bdims_c = SdfTwoLevelDimsC(
-            fnx, fny, fnz, int(brick["block_size"]), bdx, bdy, bdz, cnx, cny, cnz, int(brick["sym_axis"])
-        )
-        bgeom_c = SdfTwoLevelGeomF32C(
-            Vec3F32(*brick["fine_origin"]), Vec3F32(*brick["fine_spacing"]),
-            Vec3F32(*brick["coarse_origin"]), Vec3F32(*brick["coarse_spacing"]),
-            float(brick["sym_value"]),
-        )
-        pose_c = SdfPoseF32C(
-            Vec3F32(*cg), Vec3F32(*pivot),
-            Quat2x2F32C(ComplexF32(quat[0], quat[1]), ComplexF32(quat[2], quat[3])),
-            float(demi_off),
-        )
-        return dims_c, phys_c, wave_c, bdims_c, bgeom_c, pose_c
-
-    def _make_sea_array(self, sea_comps):
-        comps = sea_comps or [{"amp": 0.0, "kx": 1.0, "ky": 0.0, "omega0": 0.0, "omegaE": 0.0, "phase0": 0.0}]
-        arr = (SkCutSeaCompF32C * len(comps))()
-        for i, c in enumerate(comps):
-            arr[i] = SkCutSeaCompF32C(
-                SkCutWaveAmpKF32C(float(c["amp"]), ComplexF32(float(c["kx"]), float(c["ky"]))),
-                SkCutSeaCompFreqF32C(float(c["omega0"]), ComplexF32(float(c["omegaE"]), float(c["phase0"]))),
-            )
-        return arr, len(comps)
-
-    @staticmethod
-    def _make_foils_arr(foils: list[Foil3D] | None) -> FoilArr4F32C:
-        if foils is None:
-            foils = []
-        padded = list(foils[:4]) + [Foil3D(active=False) for _ in range(max(0, 4 - len(foils)))]
-        arr = FoilArr4F32C()
-        for i, f in enumerate(padded):
-            sec = [float(x) for x in lam_params(f.section_kwargs)]
-            arr.el[i] = SdfFoil3DF32C(
-                section=H105ParamsF32C(*sec),
-                planform=FoilPlanformF32C(
-                    float(f.span_min), float(f.span_max),
-                    float(f.chord_root), float(f.chord_tip),
-                    float(f.sweep_tip), float(f.dihedral_tip),
-                    float(f.twist_root), float(f.twist_tip),
-                    float(f.d_thickness_tip), float(f.d_camber_tip),
-                    float(f.tip_radius), 1 if f.cap_min else 0,
-                ),
-                mountOrigin=Vec3F32(*f.mount_origin),
-                mountQuat=Quat2x2F32C(
-                    ComplexF32(float(f.mount_quat[0]), float(f.mount_quat[1])),
-                    ComplexF32(float(f.mount_quat[2]), float(f.mount_quat[3])),
-                ),
-                symAxis=int(f.sym_axis),
-                symValue=float(f.sym_value),
-                demiOff=float(f.demi_off),
-                csgOp=int(f.csg_op),
-                smoothK=float(f.smooth_k),
-                active=1 if f.active else 0,
-            )
-        return arr
-
-    def eval_primal(
-        self, pts, bc_tag, sponge_w, alpha0, vel0, p0, dims, dx, dt, steps, phys,
-        pool, slots, coarse, brick, cg, pivot, quat, demi_off, eps_sdf,
-        wave=None, sea_comps=None, sea_enable: int = 0, water_depth: float | None = None,
-        foils: list[Foil3D] | None = None,
-    ) -> float:
-        pts_a = np.ascontiguousarray(pts, dtype=np.float32)
-        bc_a, sp_f64 = SeakeepingFsiEngine._validate_bc_and_sponge(bc_tag, sponge_w, dims)
-        sp_a = np.ascontiguousarray(sp_f64, dtype=np.float32)
-        a0_a = np.ascontiguousarray(alpha0, dtype=np.float32)
-        v0_a = np.ascontiguousarray(vel0, dtype=np.float32)
-        p0_a = np.ascontiguousarray(p0, dtype=np.float32)
-        pool_a = np.ascontiguousarray(pool, dtype=np.float32)
-        slots_a = np.ascontiguousarray(slots, dtype=np.int32)
-        coarse_a = np.ascontiguousarray(coarse, dtype=np.float32)
-        dims_c, phys_c, wave_c, bdims_c, bgeom_c, pose_c = self._make_structs(
-            dims, phys, brick, cg, pivot, quat, demi_off,
-            wave=wave, sea_comps=sea_comps, sea_enable=sea_enable, water_depth=water_depth,
-        )
-        foils_c = self._make_foils_arr(foils)
-        sea_arr, K = self._make_sea_array(sea_comps)
-        out_fx = ctypes.c_float(0.0)
-        flt = ctypes.c_uint32(0)
-        self.fn_p(
-            bc_a.size, K, pool_a.size, slots_a.size, coarse_a.size,
-            pts_a.ctypes.data, bc_a.ctypes.data, sp_a.ctypes.data,
-            a0_a.ctypes.data, v0_a.ctypes.data, p0_a.ctypes.data,
-            ctypes.byref(dims_c), float(dx), float(dt), int(steps), ctypes.byref(phys_c),
-            ctypes.byref(wave_c), ctypes.addressof(sea_arr), int(sea_enable),
-            pool_a.ctypes.data, slots_a.ctypes.data, coarse_a.ctypes.data,
-            ctypes.byref(bdims_c), ctypes.byref(bgeom_c), ctypes.byref(pose_c),
-            ctypes.byref(foils_c), float(eps_sdf),
-            ctypes.byref(out_fx), ctypes.byref(flt),
-        )
-        if flt.value != 0:
-            raise RuntimeError(f"Metal F32 primal fault=0x{flt.value:x}")
-        return float(out_fx.value)
-
-    def eval_vjp(
-        self, pts, bc_tag, sponge_w, alpha0, vel0, p0, dims, dx, dt, steps, phys,
-        pool, slots, coarse, brick, cg, pivot, quat, demi_off, eps_sdf,
-        wave=None, sea_comps=None, sea_enable: int = 0, water_depth: float | None = None,
-        foils: list[Foil3D] | None = None,
-    ) -> dict:
-        pts_a = np.ascontiguousarray(pts, dtype=np.float32)
-        bc_a, sp_f64 = SeakeepingFsiEngine._validate_bc_and_sponge(bc_tag, sponge_w, dims)
-        sp_a = np.ascontiguousarray(sp_f64, dtype=np.float32)
-        a0_a = np.ascontiguousarray(alpha0, dtype=np.float32)
-        v0_a = np.ascontiguousarray(vel0, dtype=np.float32)
-        p0_a = np.ascontiguousarray(p0, dtype=np.float32)
-        pool_a = np.ascontiguousarray(pool, dtype=np.float32)
-        slots_a = np.ascontiguousarray(slots, dtype=np.int32)
-        coarse_a = np.ascontiguousarray(coarse, dtype=np.float32)
-        dims_c, phys_c, wave_c, bdims_c, bgeom_c, pose_c = self._make_structs(
-            dims, phys, brick, cg, pivot, quat, demi_off,
-            wave=wave, sea_comps=sea_comps, sea_enable=sea_enable, water_depth=water_depth,
-        )
-        foils_c = self._make_foils_arr(foils)
-        sea_arr, K = self._make_sea_array(sea_comps)
-
-        N, P, S, C = bc_a.size, pool_a.size, slots_a.size, coarse_a.size
-        d_pts = np.zeros((N, 3), dtype=np.float32)
-        d_sp = np.zeros(N, dtype=np.float32)
-        d_a0 = np.zeros(N, dtype=np.float32)
-        d_v0 = np.zeros((N, 3), dtype=np.float32)
-        d_p0 = np.zeros(N, dtype=np.float32)
-        d_dx = ctypes.c_float(0.0)
-        d_dt = ctypes.c_float(0.0)
-        d_phys = SkCutPhysCfgF32CotC()
-        d_wave = SkCutWaveF32C()
-        d_sea = (SkCutSeaCompF32C * K)()
-        d_pool = np.zeros(P, dtype=np.float32)
-        d_coarse = np.zeros(C, dtype=np.float32)
-        d_bgeom = SdfTwoLevelGeomF32C()
-        d_pose = SdfPoseF32C()
-        d_foils = FoilArr4F32CotC()
-        d_eps = ctypes.c_float(0.0)
-        flt = ctypes.c_uint32(0)
-
-        self.fn_v(
-            N, K, P, S, C,
-            pts_a.ctypes.data, bc_a.ctypes.data, sp_a.ctypes.data,
-            a0_a.ctypes.data, v0_a.ctypes.data, p0_a.ctypes.data,
-            ctypes.byref(dims_c), float(dx), float(dt), int(steps), ctypes.byref(phys_c),
-            ctypes.byref(wave_c), ctypes.addressof(sea_arr), int(sea_enable),
-            pool_a.ctypes.data, slots_a.ctypes.data, coarse_a.ctypes.data,
-            ctypes.byref(bdims_c), ctypes.byref(bgeom_c), ctypes.byref(pose_c),
-            ctypes.byref(foils_c), float(eps_sdf),
-            1.0,  # dOut = 1.0
-            d_pts.ctypes.data, d_sp.ctypes.data, d_a0.ctypes.data,
-            d_v0.ctypes.data, d_p0.ctypes.data,
-            ctypes.byref(d_dx), ctypes.byref(d_dt), ctypes.byref(d_phys),
-            ctypes.byref(d_wave), ctypes.addressof(d_sea),
-            d_pool.ctypes.data, d_coarse.ctypes.data,
-            ctypes.byref(d_bgeom), ctypes.byref(d_pose), ctypes.byref(d_foils), ctypes.byref(d_eps),
-            ctypes.byref(flt),
-        )
-        if flt.value != 0:
-            raise RuntimeError(f"Metal F32 VJP fault=0x{flt.value:x}")
-        return {
-            "d_pool": d_pool.astype(np.float64),
-            "d_coarse": d_coarse.astype(np.float64),
-            "d_sponge_w": d_sp.astype(np.float64),
-            "d_wave_amp": float(d_wave.ampK.amp),
-            "d_cg": np.array([d_pose.cg.x, d_pose.cg.y, d_pose.cg.z], dtype=np.float64),
-            "d_quat": np.array([d_pose.quat.wx.re, d_pose.quat.wx.im, d_pose.quat.yz.re, d_pose.quat.yz.im], dtype=np.float64),
-            "d_demi": float(d_pose.demihullOffset),
-            "d_uInf": float(d_phys.uInf),
-            "d_cAlphaSmooth": float(d_phys.cAlphaSmooth),
-        }
-
-
 # ---------------------------------------------------------------------------
 # Vectorized two-level B-spline SDF helpers, volume gradient, Sobolev & Eikonal
 # ---------------------------------------------------------------------------
@@ -2363,8 +2137,11 @@ def project_constant_volume(
     dx: float,
     eps_sdf: float,
     v_target: float,
+    redist_steps: int = 0,
 ):
-    trial0 = redistance_sdf_3d(dense_base + step * box_mask * direction, brick["fine_spacing"], n_steps=16)
+    trial0 = dense_base + step * box_mask * direction
+    if redist_steps > 0:
+        trial0 = redistance_sdf_3d(trial0, brick["fine_spacing"], n_steps=redist_steps)
     outer_floor = np.where(box_mask < 0.01, np.maximum(trial0, 0.25), trial0)
     lo, hi = -0.5, 0.5
     for _ in range(42):
@@ -2560,9 +2337,9 @@ def run_shape_optimization(
 ) -> dict:
     is_f32_stage = getattr(engine, "is_f32", False)
     mode_tag = (
-        f"Metal F32 ({max(n_iters - polish_iters, 0)} iters) -> MT F64 polish ({polish_iters} iters)"
+        f"Metal F32 ({max(n_iters - polish_iters, 0)} iters) -> F64 C99 polish ({polish_iters} iters)"
         if (is_f32_stage and polish_engine is not None and polish_iters > 0)
-        else ("Metal F32 @grad" if is_f32_stage else "MT F64 @grad")
+        else ("Metal F32 @grad" if is_f32_stage else "F64 C99 @grad")
     )
     print("\n" + "=" * 78)
     print("DEMO 1: Constant-Displacement 3D Free-Form SDFBrick Shape Optimization")
@@ -2669,10 +2446,11 @@ def run_shape_optimization(
             if rel >= 1e-5:
                 raise RuntimeError(f"VJP/FD mismatch on coeff {idx_3d}: rel_err={rel:.2e}")
 
-    # Projected Sobolev Gradient Descent + Eikonal Re-Distancing on Exact Constant-Volume Manifold
+    # Projected Sobolev Gradient Descent + Conditional Eikonal Re-Distancing on Exact Constant-Volume Manifold
     dense_init = dense.copy()
     history = []
     step_size = 0.08
+    accepted_steps = 0
     fx = fx0
     vjp = vjp0
     xs_f = f_ox + np.arange(fnx) * f_hx
@@ -2682,7 +2460,7 @@ def run_shape_optimization(
 
     for it in range(n_iters + 1):
         if it == switch_iter and active_engine is not polish_engine:
-            print(f"  --- Switching from F32 Metal GPU to multi-threaded F64 polish at iter {it} ---")
+            print(f"  --- Switching from F32 Metal GPU to F64 C99 polish at iter {it} ---")
             active_engine = polish_engine
             t_p0 = time.perf_counter()
             fx = active_engine.eval_primal(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
@@ -2744,9 +2522,15 @@ def run_shape_optimization(
 
         accepted = False
         cur_step = step_size
-        for _ in range(7):
+        # Only re-distance during large steps when |grad phi| has drifted away from 1.0, and fall
+        # back to pure constant-volume projection (redist_steps=0) on backtracking trials so an O(h)
+        # upwind re-distancing perturbation cannot mask true gradient descent as step -> 0.
+        want_redist = 8 if abs(mean_g - 1.0) > 0.06 else 0
+        for bt in range(8):
+            r_steps = want_redist if (bt == 0 and cur_step >= 0.02) else 0
             dense_try, pool_try, _ = project_constant_volume(
-                dense, d_dir, cur_step, box_mask, brick, fmap, fm_flat, dx, eps_sdf, v0
+                dense, d_dir, cur_step, box_mask, brick, fmap, fm_flat, dx, eps_sdf, v0,
+                redist_steps=r_steps,
             )
             fx_try = active_engine.eval_primal(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
                                                pool_try, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
@@ -2754,7 +2538,22 @@ def run_shape_optimization(
                 dense, pool, fx = dense_try, pool_try, fx_try
                 step_size = min(cur_step * 1.15, 0.12)
                 accepted = True
+                accepted_steps += 1
                 break
+            if r_steps > 0:
+                # Retry the same step size without upwind re-distancing before halving.
+                dense_try2, pool_try2, _ = project_constant_volume(
+                    dense, d_dir, cur_step, box_mask, brick, fmap, fm_flat, dx, eps_sdf, v0,
+                    redist_steps=0,
+                )
+                fx_try2 = active_engine.eval_primal(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+                                                    pool_try2, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
+                if fx_try2 < fx - 1e-4:
+                    dense, pool, fx = dense_try2, pool_try2, fx_try2
+                    step_size = min(cur_step * 1.15, 0.12)
+                    accepted = True
+                    accepted_steps += 1
+                    break
             cur_step *= 0.5
 
         if not accepted:
@@ -2774,11 +2573,14 @@ def run_shape_optimization(
           f"at exact constant volume V/V0 = {history[-1]['vol']/v0:.8f}!")
     if abs(history[-1]["vol"] / v0 - 1.0) >= 1e-7:
         raise RuntimeError(f"Constant-volume constraint violated: V/V0={history[-1]['vol']/v0:.8f}")
+    if n_iters > 0 and (accepted_steps == 0 or reduction <= 0.0):
+        raise RuntimeError(f"Shape optimizer made no progress (accepted_steps={accepted_steps}, reduction={reduction:.2f}%)")
     if reduction <= 25.0:
         print(f"  WARNING: Shape drag reduction ({reduction:.1f}%) did not exceed 25.0% threshold.")
     return {
         "history": history,
         "reduction_pct": reduction,
+        "accepted_steps": accepted_steps,
         "dense_init": dense_init,
         "dense_opt": dense,
         "g_dense0": g_dense0,
@@ -4333,7 +4135,7 @@ def main() -> int:
         "--precision",
         default="f64",
         choices=["f64", "f32", "f32-polish"],
-        help="Precision track for Demo 1 shape opt: f64 (multi-threaded C99), f32 (Metal GPU), or f32-polish (Metal F32 -> MT F64 polish)",
+        help="Precision track for Demo 1 shape opt: f64 (C99; multi-threaded when built with laminate PR #45+), f32 (Metal GPU), or f32-polish (Metal F32 -> F64 C99 polish)",
     )
     ap.add_argument("--polish-iters", type=int, default=4, help="Final F64 polish iterations when --precision f32-polish")
     ap.add_argument("--grid", default="24x12x12", help="Fluid mesh dimensions NxMxK for Demo 1 (default: 24x12x12)")
@@ -4381,6 +4183,8 @@ def main() -> int:
         lam_bin = None
 
     if args.demo == "seakeeping":
+        if args.precision != "f64":
+            print(f"Note: --precision {args.precision} applies to Demo 1 (--demo shape/all); Demo 3 (--demo seakeeping) uses F64 6-DOF.")
         sea_cfg = None
         if args.buoy_spec:
             sea_cfg = dict(
