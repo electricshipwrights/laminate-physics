@@ -779,9 +779,11 @@ def oracle_if4_prgh_poisson_pcg(grid, dims, cfg):
 
 def oracle_if5_vel_correct(grid, dims, cfg):
     """
-    Balanced-force cell velocity projection from converged `p_rgh` + sponge/atmosphere BCs.
+    Balanced-force cell velocity projection from converged `p_rgh` + sponge/atmosphere BCs,
+    with CFL-derived per-axis velocity safety guard `u_cap = 0.5 * dx / max(dt, 1e-12)` (`Co_axis <= 0.5`).
     """
     dt, dx, u_inf, _, _, _ = cfg
+    u_cap = 0.5 * dx / max(dt, 1e-12)
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
     nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
@@ -814,7 +816,7 @@ def oracle_if5_vel_correct(grid, dims, cfg):
             gp_p = bp * ((cp[7] - p_rgh) - gzf_p * (rho_p - rho_c)) / dx
             gp_m = bm * ((p_rgh - cm[7]) - gzf_m * (rho_c - rho_m)) / dx
             wt = max(1.0, op_p + op_m)
-            vc = clamp_py((vel_s[ax] - dt * (gp_p + gp_m) / wt) * fl, -7.5, 7.5)
+            vc = clamp_py((vel_s[ax] - dt * (gp_p + gp_m) / wt) * fl, -u_cap, u_cap)
             v_sp = (1.0 - sp) * vc + sp * targets[ax] * fl
             vel_new.append(fl * v_sp + atm * cz_m_vel[ax])
 
@@ -1116,6 +1118,36 @@ def generate_problems():
     f2_grid, f2_dims, f2_cfg = make_fixture_grid(202, towing=True)
     f2_cfg = (0.015, f2_cfg[1], f2_cfg[2], 0.65, f2_cfg[4], f2_cfg[5])
 
+    # Dedicated `if5` fixtures so normal projection cases stay strictly unclamped (`Co < 0.30`)
+    # while a 3rd explicit fixture intentionally triggers both `+u_cap` and `-u_cap`!
+    f2_if5_cfg = (0.005, f2_cfg[1], f2_cfg[2], 0.65, f2_cfg[4], f2_cfg[5])  # u_cap = 5.0 m/s
+    f_clamp_grid = list(f2_grid)
+    interior_fl_idxs = [i for i, c in enumerate(f_clamp_grid) if c[3] == 0.0]
+    assert len(interior_fl_idxs) >= 2
+    for idx_sp, spike_vel in [(interior_fl_idxs[0], (25.0, -25.0, 25.0)), (interior_fl_idxs[-1], (-30.0, 30.0, -30.0))]:
+        a, nu_t, gz, bc, _, _, _, pr, pp, rh = f_clamp_grid[idx_sp]
+        f_clamp_grid[idx_sp] = (a, nu_t, gz, bc, spike_vel[0], spike_vel[1], spike_vel[2], pr, pp, rh)
+
+    for tag_if5, g_if5, d_if5, c_if5, expect_hits in [
+        ("f1_unclamped", f1_grid, f1_dims, f1_cfg, False),
+        ("f2_unclamped", f2_grid, f2_dims, f2_if5_cfg, False),
+        ("f3_clamp_guard", f_clamp_grid, f2_dims, f2_if5_cfg, True),
+    ]:
+        u_cap_chk = 0.5 * c_if5[1] / max(c_if5[0], 1e-12)
+        out_chk = oracle_if5_vel_correct(g_if5, d_if5, c_if5)
+        pos_hits = sum(1 for c in out_chk if c[3] > -0.5 for ax in range(3) if c[4 + ax] >= 0.999 * u_cap_chk)
+        neg_hits = sum(1 for c in out_chk if c[3] > -0.5 for ax in range(3) if c[4 + ax] <= -0.999 * u_cap_chk)
+        if expect_hits:
+            assert pos_hits > 0 and neg_hits > 0, f"{tag_if5} expected both +/-u_cap hits, got ({pos_hits}, {neg_hits})"
+        else:
+            assert pos_hits == 0 and neg_hits == 0, f"{tag_if5} unexpectedly hit u_cap={u_cap_chk}: ({pos_hits}, {neg_hits})"
+
+    if5_grids = [
+        (f1_grid, f1_dims, f1_cfg),
+        (f2_grid, f2_dims, f2_if5_cfg),
+        (f_clamp_grid, f2_dims, f2_if5_cfg),
+    ]
+
     # Open-atmosphere + wave-sponge elliptic fixture for `if4_prgh_poisson_pcg`
     f3_grid, f3_dims, f3_cfg = make_fixture_grid(303, towing=True)
     f3_cfg = (0.012, f3_cfg[1], 0.0, 1.0, f3_cfg[4], f3_cfg[5])
@@ -1208,8 +1240,8 @@ def generate_problems():
             "id": "if5_vel_correct",
             "title": "3D Balanced-Force Two-Phase Velocity Reconstruction & Boundary Projection",
             "effect": "( StateGrid Dims Cfg -- StateGrid )",
-            "description": "Projects predicted (u*, v*, w*) onto a divergence-free two-phase velocity field using face-weighted (1/rho_f)*(grad p_rgh - gz_f grad rho).",
-            "tests": make_tc(oracle_if5_vel_correct),
+            "description": "Projects predicted (u*, v*, w*) onto a divergence-free two-phase velocity field using face-weighted (1/rho_f)*(grad p_rgh - gz_f grad rho) with a CFL-derived +/-0.5*dx/dt safety guard (2 unclamped projection fixtures + 1 explicit guard-trip fixture).",
+            "tests": make_tc(oracle_if5_vel_correct, grids=if5_grids),
         },
         {
             "id": "if6_two_phase_forces",
@@ -1222,8 +1254,8 @@ def generate_problems():
             "id": "if5_vof_vel_step",
             "title": "3D Consistent Coupled 2-Subcycle Frozen-Flux CICSAM/MULES VOF + Matched Velocity Projection",
             "effect": "( StateGrid Dims Cfg -- StateGrid )",
-            "description": "Computes the solenoidal projected face Courant flux ONCE from post-Poisson (alpha^n, u*, p_rgh^n), runs 2 Zalesak-MULES + 3D CICSAM subcycles on alpha with that frozen flux, corrects velocity using alpha^n, and shifts p_rgh continuously by (rho(alpha^{n+1}) - rho(alpha^n))*gz for exact z_ref shift invariance.",
-            "tests": make_tc(oracle_if5_vof_vel_step),
+            "description": "Computes the solenoidal projected face Courant flux ONCE from post-Poisson (alpha^n, u*, p_rgh^n), runs 2 Zalesak-MULES + 3D CICSAM subcycles on alpha with that frozen flux, corrects velocity using alpha^n with CFL-derived +/-0.5*dx/dt guard, and shifts p_rgh continuously by (rho(alpha^{n+1}) - rho(alpha^n))*gz for exact z_ref shift invariance.",
+            "tests": make_tc(oracle_if5_vof_vel_step, grids=if5_grids),
         },
     ]
 

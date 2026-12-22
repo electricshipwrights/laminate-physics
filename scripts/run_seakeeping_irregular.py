@@ -22,7 +22,7 @@ Usage:
   python3 scripts/run_seakeeping_irregular.py [--tank head|basin] [--duration 60] [--settle 6] [--hs 0.06]
                                               [--tp 1.45] [--gamma 3.3] [--seed 7] [--spread-s 8]
                                               [--skip-compile] [--parity-only]
-Build products go to $LAM_SEAKEEPING_BUILD_DIR (default /tmp/lam_seakeeping_build).
+Build products go to $LAM_SEAKEEPING_BUILD_DIR (default: private per-user cache via lam_cache.user_work_dir).
 """
 import argparse
 import json
@@ -79,20 +79,29 @@ MODES_6DOF = (
 )
 
 
-def run_parity(bins, sea, hyd, fz_tare, my_tare, dof_mask=rsw.DOF_2DOF_HEAVE_PITCH, omega_moor=0.0):
+def run_parity(bins, sea, hyd, fz_tare, my_tare, dof_mask=rsw.DOF_2DOF_HEAVE_PITCH, omega_moor=0.0, mx_tare=0.0):
     n_cells = GRID["n_cells"]
     sf = 13 * n_cells
-    in_p = os.path.join(rsw.BUILD_DIR, "irr_parity_in.bin")
-    out_c = os.path.join(rsw.BUILD_DIR, "irr_parity_out_c.bin")
-    out_m = os.path.join(rsw.BUILD_DIR, "irr_parity_out_m.bin")
-    tr_c = os.path.join(rsw.BUILD_DIR, "irr_parity_c.csv")
-    tr_m = os.path.join(rsw.BUILD_DIR, "irr_parity_m.csv")
+    build_dir = rsw.get_build_dir()
+    in_p = os.path.join(build_dir, "irr_parity_in.bin")
+    out_c = os.path.join(build_dir, "irr_parity_out_c.bin")
+    out_m = os.path.join(build_dir, "irr_parity_out_m.bin")
+    tr_c = os.path.join(build_dir, "irr_parity_c.csv")
+    tr_m = os.path.join(build_dir, "irr_parity_m.csv")
     build_case(in_p, sea)
     steps = 10
     a = fsi_args(steps, dof_mask, hyd, 1.0, fz_tare, my_tare, free_step=0, omega_moor=omega_moor)
-    subprocess.run([bins["fsi_c"], in_p, out_c, *a, tr_c], check=True, capture_output=True, text=True)
-    res_m = subprocess.run([bins["fsi_metal"], bins["pipe_metal_shader"], in_p, out_m, *a, tr_m],
+    mx_arg = f"{mx_tare:.6f}"
+    res_c = subprocess.run([bins["fsi_c"], in_p, out_c, *a, tr_c, mx_arg], check=True, capture_output=True, text=True)
+    res_m = subprocess.run([bins["fsi_metal"], bins["pipe_metal_shader"], in_p, out_m, *a, tr_m, mx_arg],
                            check=True, capture_output=True, text=True)
+    if res_c.stderr.strip():
+        print(res_c.stderr.strip(), file=sys.stderr)
+    if res_m.stderr.strip():
+        print(res_m.stderr.strip(), file=sys.stderr)
+    rsw.parse_perf_line(res_c.stdout)
+    perf_m = rsw.parse_perf_line(res_m.stdout)
+    hits_m = rsw.extract_position_limit_hits(perf_m)
     raw_c = np.fromfile(out_c, dtype=np.float32)
     raw_m = np.fromfile(out_m, dtype=np.float32)
     ac = raw_c[:sf].reshape((n_cells, 13))
@@ -121,7 +130,8 @@ def run_parity(bins, sea, hyd, fz_tare, my_tare, dof_mask=rsw.DOF_2DOF_HEAVE_PIT
                                                     else abs(rc[col] - rm[col]) * 1e3)
            for name, col, _, ang in MODES_6DOF},
         "max_tail_phase_err_rad": ph_err,
-        "metal_perf": rsw.parse_perf_line(res_m.stdout),
+        "position_limit_hits": hits_m,
+        "metal_perf": perf_m,
     }
     print(f"  C99 vs Metal (10 steps, irregular sea, dof_mask = {dof_mask}): max|alpha,chi,u| = {d_kin:.3e}, "
           f"max|p_rgh| = {d_p:.3e} Pa, max tail phase err = {ph_err:.2e} rad")
@@ -134,15 +144,18 @@ def run_parity(bins, sea, hyd, fz_tare, my_tare, dof_mask=rsw.DOF_2DOF_HEAVE_PIT
 
 
 def run_metal_case(bins, tag, sea, steps, dof_mask, hyd, fz_tare, my_tare, hull_in_water,
-                   omega_moor=0.0, fx_tare=0.0, gamma_relax=0.45, u_inf=None):
-    in_p = os.path.join(rsw.BUILD_DIR, f"{tag}_in.bin")
-    out_p = os.path.join(rsw.BUILD_DIR, f"{tag}_out.bin")
-    tr_p = os.path.join(rsw.BUILD_DIR, f"{tag}_trace.csv")
+                   omega_moor=0.0, fx_tare=0.0, mx_tare=0.0, gamma_relax=0.45, u_inf=None):
+    build_dir = rsw.get_build_dir()
+    in_p = os.path.join(build_dir, f"{tag}_in.bin")
+    out_p = os.path.join(build_dir, f"{tag}_out.bin")
+    tr_p = os.path.join(build_dir, f"{tag}_trace.csv")
     build_case(in_p, sea, hull_in_water=hull_in_water, u_inf=u_inf)
     a = fsi_args(steps, dof_mask, hyd, 1.0, fz_tare, my_tare, free_step=25,
                  gamma_relax=gamma_relax, omega_moor=omega_moor, fx_tare=fx_tare)
-    res = subprocess.run([bins["fsi_metal"], bins["pipe_metal_shader"], in_p, out_p, *a, tr_p],
+    res = subprocess.run([bins["fsi_metal"], bins["pipe_metal_shader"], in_p, out_p, *a, tr_p, f"{mx_tare:.6f}"],
                          check=True, capture_output=True, text=True)
+    if res.stderr.strip():
+        print(res.stderr.strip(), file=sys.stderr)
     raw = np.fromfile(out_p, dtype=np.float32)[: 13 * GRID["n_cells"]]
     assert np.all(np.isfinite(raw)), f"NaN/Inf in {tag}"
     return rsw.parse_perf_line(res.stdout), rsw.read_trace_csv(tr_p)
@@ -200,7 +213,27 @@ def stf_component_table(sea):
     return tab
 
 
-def analyze_hull_run(rows, rows_wave, sea, settle_s):
+def _eval_clamp_validity(position_limit_hits, label=""):
+    hits = (
+        dict(position_limit_hits)
+        if position_limit_hits is not None
+        else {"x": 0, "y": 0, "z": 0, "roll": 0, "pitch": 0, "yaw": 0, "total": 0}
+    )
+    hits.setdefault("total", sum(int(hits.get(k, 0)) for k in ("x", "y", "z", "roll", "pitch", "yaw")))
+    rao_valid = int(hits["total"]) == 0
+    invalid_reason = None
+    if not rao_valid:
+        tag_str = f"[{label}] " if label else ""
+        invalid_reason = (
+            f"position/attitude limit clamp triggered {hits['total']} times "
+            f"(x={hits.get('x', 0)}, y={hits.get('y', 0)}, z={hits.get('z', 0)}, "
+            f"roll={hits.get('roll', 0)}, pitch={hits.get('pitch', 0)}, yaw={hits.get('yaw', 0)})"
+        )
+        print(f"WARNING {tag_str}Irregular-sea response/RAO INVALID: {invalid_reason}", file=sys.stderr)
+    return hits, rao_valid, invalid_reason
+
+
+def analyze_hull_run(rows, rows_wave, sea, settle_s, position_limit_hits=None, label=""):
     t = np.array([r["t"] for r in rows])
     m = t >= settle_s
     dt = float(t[1] - t[0])
@@ -258,6 +291,7 @@ def analyze_hull_run(rows, rows_wave, sea, settle_s):
                         "coherence": round(float(ci), 3)})
         tf[name] = pts
 
+    hits, rao_valid, invalid_reason = _eval_clamp_validity(position_limit_hits, label=label)
     out = {
         "sigma_heave_mm": round(sig_z * 1e3, 3),
         "sigma_pitch_deg": round(math.degrees(sig_th), 4),
@@ -268,9 +302,13 @@ def analyze_hull_run(rows, rows_wave, sea, settle_s):
         "sigma_heave_linear_stf_measured_sea_mm": round(math.sqrt(var_z_meas) * 1e3, 3),
         "sigma_pitch_linear_stf_measured_sea_deg": round(math.degrees(math.sqrt(var_th_meas)), 4),
         "incident_hs_ratio_measured_over_analytic": round(hs_inc_ratio, 4),
+        "position_limit_hits": hits,
+        "rao_valid": rao_valid,
         "transfer_functions_H1": tf,
         "component_stf_table": [{k: round(v, 5) for k, v in e.items()} for e in tab],
     }
+    if invalid_reason is not None:
+        out["rao_invalid_reason"] = invalid_reason
     print(f"  sigma_heave: CFD {out['sigma_heave_mm']:.2f} mm | linear STF x spectrum {out['sigma_heave_linear_stf_mm']:.2f} mm "
           f"| x measured midship sea (per-frequency) {out['sigma_heave_linear_stf_measured_sea_mm']:.2f} mm "
           f"(broadband x{hs_inc_ratio:.3f}: {out['sigma_heave_linear_stf_broadband_scaled_mm']:.2f} mm)")
@@ -293,14 +331,20 @@ def slow_drift_cutoff(sea, omega_moor):
     return 0.5 * (omega_moor + w_e_min)
 
 
-def analyze_6dof_irregular(rows, sea, settle_s, inc_ratio):
+def analyze_6dof_irregular(rows, sea, settle_s, inc_ratio, position_limit_hits=None, label=""):
     """Motion standard deviations (all 6 DOF) vs. linear 6-DOF strip theory summed over the discrete components,
     each evaluated at its own heading (so short-crested spreading enters the prediction exactly)."""
     t = np.array([r["t"] for r in rows])
     m = t >= settle_s
     w_cut = slow_drift_cutoff(sea, rsw.OMEGA_MOOR_6DOF)
+    hits, rao_valid, invalid_reason = _eval_clamp_validity(position_limit_hits, label=label)
     out = {"incident_hs_ratio_measured_over_analytic": round(inc_ratio, 4),
-           "slow_drift_cutoff_rad_s": round(w_cut, 3), "modes": {}}
+           "slow_drift_cutoff_rad_s": round(w_cut, 3),
+           "position_limit_hits": hits,
+           "rao_valid": rao_valid,
+           "modes": {}}
+    if invalid_reason is not None:
+        out["rao_invalid_reason"] = invalid_reason
     stf_tab = []
     for c, beta_i in zip(sea["comps"], sea["component_beta_deg"]):
         k = math.hypot(c[1], c[2])
@@ -341,8 +385,9 @@ def analyze_6dof_irregular(rows, sea, settle_s, inc_ratio):
 
 def run_basin_campaign(bins, args):
     hyd = rsw.exact_hull_hydrostatics(rsw.L_HULL, rsw.B_WIGLEY, rsw.T_DRAFT, 0.0)
-    fz_tare, my_tare = rsw.eval_calm_hydrostatic_tare(bins["sk6_bench_c"], rsw.B_WIGLEY, 0.0, u_inf=rsw.U_INF,
-                                                      grid=GRID, bc_mode=BC_MODE)
+    tares = rsw.eval_calm_hydrostatic_tare_6dof(bins["sk6_bench_c"], rsw.B_WIGLEY, 0.0, u_inf=rsw.U_INF,
+                                                grid=GRID, bc_mode=BC_MODE)
+    fz_tare, mx_tare, my_tare = tares["fz_tare_N"], tares["mx_tare_Nm"], tares["my_tare_Nm"]
     steps = int(round(args.duration / rsw.DT))
     mk = lambda beta, s_spread: isea.synthesize_jonswap(  # noqa: E731
         args.hs, args.tp, args.gamma, beta, rsw.WATER_DEPTH_H, rsw.U_INF, seed=args.seed, spread_s=s_spread)
@@ -358,12 +403,14 @@ def run_basin_campaign(bins, args):
 
     print("\n=== Basin C99 vs Metal parity (short-crested, full 6-DOF, mooring) ===")
     parity = run_parity(bins, seas["short_135"], hyd, fz_tare, my_tare, dof_mask=rsw.DOF_6DOF_ALL,
-                        omega_moor=rsw.OMEGA_MOOR_6DOF)
+                        omega_moor=rsw.OMEGA_MOOR_6DOF, mx_tare=mx_tare)
     if args.parity_only:
         return None
 
+    clamp_violations = []
     results = {"grid": GRID["tag"], "bc_mode": BC_MODE, "duration_s": args.duration, "settle_s": args.settle,
-               "spread_s": args.spread_s, "c99_vs_metal_parity": parity, "seas": {}, "wave_only": {}, "wigley4_6dof": {}}
+               "spread_s": args.spread_s, "equilibrium_accounting": rsw.resolve_gravity_tares(hyd, tares),
+               "c99_vs_metal_parity": parity, "seas": {}, "wave_only": {}, "wigley4_6dof": {}}
     for key, sea in seas.items():
         results["seas"][key] = {k: (v if k != "comps" else [[round(x, 6) for x in c] for c in v]) for k, v in sea.items()}
 
@@ -375,7 +422,7 @@ def run_basin_campaign(bins, args):
 
     print("\n=== Basin calm-water Fr = 0.20 tare (600 steps) ===")
     _, rows_calm = run_metal_case(bins, "irrb_calm", None, 600, rsw.DOF_2DOF_HEAVE_PITCH, hyd, fz_tare, my_tare,
-                                  hull_in_water=True, u_inf=rsw.U_INF)
+                                  hull_in_water=True, mx_tare=mx_tare, u_inf=rsw.U_INF)
     r_calm_fx = float(np.mean([r["fx"] for r in rows_calm[-180:]]))
     print(f"  R_calm_fx = {r_calm_fx:.3f} N")
     results["calm_fx_tare_N"] = round(r_calm_fx, 4)
@@ -387,15 +434,24 @@ def run_basin_campaign(bins, args):
         print(f"\n=== Basin Wigley IV full 6-DOF (soft mooring) in {key} ({steps} steps) ===")
         perf, rows = run_metal_case(bins, f"irrb_6dof_{key}", sea, steps, rsw.DOF_6DOF_ALL, hyd, fz_tare, my_tare,
                                     hull_in_water=True, omega_moor=rsw.OMEGA_MOOR_6DOF, fx_tare=r_calm_fx,
-                                    gamma_relax=0.38)
-        print(f"  {perf['gpu_ms']/1e3:.1f} s GPU, {perf['ms_per_step']:.2f} ms/step")
+                                    mx_tare=mx_tare, gamma_relax=0.38)
+        hits = rsw.extract_position_limit_hits(perf)
+        if hits["total"] > 0:
+            clamp_violations.append(f"irrb_6dof_{key}: position_limit_hits={hits}")
+        print(f"  {perf['gpu_ms']/1e3:.1f} s GPU, {perf['ms_per_step']:.2f} ms/step, clamp_hits={hits['total']}")
         mid = results["wave_only"][key]["probes"]["mid"]["hs_ratio"]
         up = results["wave_only"][key]["probes"]["up"]["hs_ratio"]
         inc = 0.5 * (mid + up)
-        results["wigley4_6dof"][key] = {"perf": perf, **analyze_6dof_irregular(rows, sea, args.settle, inc)}
+        results["wigley4_6dof"][key] = {
+            "perf": perf,
+            **analyze_6dof_irregular(rows, sea, args.settle, inc, position_limit_hits=hits, label=f"irrb_6dof_{key}"),
+        }
+    results["position_limit_gate"] = {"passed": len(clamp_violations) == 0, "violations": clamp_violations}
     with open(BASIN_RESULTS_PATH, "w", encoding="utf-8") as f:
         json.dump(results, f, separators=(",", ":"))
     print(f"\nWrote {BASIN_RESULTS_PATH}")
+    if clamp_violations:
+        raise RuntimeError("Position/attitude limit gate failed (clamped RAO invalid):\n  " + "\n  ".join(clamp_violations))
     return results
 
 
@@ -412,23 +468,28 @@ def main():
     ap.add_argument("--tank", choices=("head", "basin"), default="head",
                     help="head: 160x32x20 channel (long-crested head seas); basin: 128x64x20 4-wall relaxation basin")
     ap.add_argument("--spread-s", type=float, default=8.0, help="cos-2s spreading exponent for basin short-crested seas")
+    ap.add_argument("--write-metal-snapshot", action="store_true",
+                    help="Overwrite tracked lam_seakeeping/generated_seakeeping_pipeline.metal during compilation (off by default)")
     args = ap.parse_args()
 
     global GRID, BC_MODE
     if args.tank == "basin":
         GRID, BC_MODE = rsw.GRID_BASIN, "basin_stokes_4wall"
 
-    os.makedirs(rsw.BUILD_DIR, exist_ok=True)
-    gdir = os.path.join(rsw.BUILD_DIR, GRID["tag"])
+    build_dir = rsw.get_build_dir()
+    gdir = os.path.join(build_dir, GRID["tag"])
     bins = {
         "grid": GRID,
+        "gdir": gdir,
         "pipe_metal_shader": os.path.join(gdir, "pipe", "pipeline.metal"),
         "sk6_bench_c": os.path.join(gdir, "sk6", "bench_c"),
         "fsi_c": os.path.join(gdir, "seakeeping_fsi_c"),
         "fsi_metal": os.path.join(gdir, "seakeeping_fsi_metal"),
     }
-    if not (args.skip_compile and os.path.isfile(bins["fsi_metal"])):
-        bins = rsw.compile_fsi_binaries_for_grid(GRID, copy_shader=(args.tank == "head"))
+    if not (args.skip_compile and rsw.bins_match_digest({"active": bins})):
+        bins = rsw.compile_fsi_binaries_for_grid(
+            GRID, copy_shader=(args.write_metal_snapshot and args.tank == "head")
+        )
     if args.tank == "basin":
         run_basin_campaign(bins, args)
         return
@@ -440,8 +501,9 @@ def main():
           f"Fr = {rsw.FROUDE:.2f}, seed {args.seed} ===")
 
     hyd = rsw.exact_hull_hydrostatics(rsw.L_HULL, rsw.B_WIGLEY, rsw.T_DRAFT, 0.0)
-    fz_tare, my_tare = rsw.eval_calm_hydrostatic_tare(bins["sk6_bench_c"], rsw.B_WIGLEY, 0.0, u_inf=rsw.U_INF, grid=GRID)
-    parity = run_parity(bins, sea, hyd, fz_tare, my_tare)
+    tares = rsw.eval_calm_hydrostatic_tare_6dof(bins["sk6_bench_c"], rsw.B_WIGLEY, 0.0, u_inf=rsw.U_INF, grid=GRID)
+    fz_tare, mx_tare, my_tare = tares["fz_tare_N"], tares["mx_tare_Nm"], tares["my_tare_Nm"]
+    parity = run_parity(bins, sea, hyd, fz_tare, my_tare, mx_tare=mx_tare)
     if args.parity_only:
         return
 
@@ -453,9 +515,11 @@ def main():
 
     print(f"\n=== [2] Wigley IV free heave + pitch in the same sea ({steps} steps) ===")
     perf_h, rows_h = run_metal_case(bins, "irr_wigley4", sea, steps, rsw.DOF_2DOF_HEAVE_PITCH, hyd, fz_tare, my_tare,
-                                    hull_in_water=True)
-    print(f"  {perf_h['gpu_ms']/1e3:.1f} s GPU, {perf_h['ms_per_step']:.2f} ms/step")
-    hull = analyze_hull_run(rows_h, rows_w, sea, args.settle)
+                                    hull_in_water=True, mx_tare=mx_tare)
+    hits_h = rsw.extract_position_limit_hits(perf_h)
+    print(f"  {perf_h['gpu_ms']/1e3:.1f} s GPU, {perf_h['ms_per_step']:.2f} ms/step, clamp_hits={hits_h['total']}")
+    hull = analyze_hull_run(rows_h, rows_w, sea, args.settle, position_limit_hits=hits_h, label="irr_wigley4")
+    clamp_violations = [f"irr_wigley4: position_limit_hits={hits_h}"] if hits_h["total"] > 0 else []
 
     sub = slice(3, None, 4)  # 50 Hz samples at t = 0.020, 0.040, ... (same as run_seakeeping_waves.py)
     results = {
@@ -463,6 +527,7 @@ def main():
         "grid": GRID["tag"],
         "duration_s": args.duration,
         "settle_s": args.settle,
+        "equilibrium_accounting": rsw.resolve_gravity_tares(hyd, tares),
         "c99_vs_metal_parity": parity,
         "wave_only": {"perf": perf_w, "probes": wave_only},
         "wigley4_heave_pitch": {
@@ -475,10 +540,13 @@ def main():
                 "eta_mid_waveonly_mm": [round(r["eta_mid"] * 1e3, 2) for r in rows_w[sub]],
             },
         },
+        "position_limit_gate": {"passed": len(clamp_violations) == 0, "violations": clamp_violations},
     }
     with open(RESULTS_PATH, "w", encoding="utf-8") as f:
         json.dump(results, f, separators=(",", ":"))
     print(f"\nWrote {RESULTS_PATH}")
+    if clamp_violations:
+        raise RuntimeError("Position/attitude limit gate failed (clamped RAO invalid):\n  " + "\n  ".join(clamp_violations))
 
 
 if __name__ == "__main__":

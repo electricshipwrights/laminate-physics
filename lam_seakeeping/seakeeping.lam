@@ -6,6 +6,7 @@ import stdlib.core.*
 import stdlib.vec.*
 import stdlib.vof.*
 import stdlib.turbulence.*
+import stdlib.waves.*
 
 def isAtmOf(bc) = select(bc < -1.75, 1.0, 0.0)
 def isFluidDomOf(bc) = select(bc > -1.125, 1.0, 0.0)
@@ -109,20 +110,8 @@ def seaCompPsi(pos, c) = c._1._2.re * pos.x + c._1._2.im * pos.y - c._2.im
 
 def seaEtaLin(pos, comps) = comps.foldLeft(0.0) { (acc, c) => acc + c._1._1 * seaCompPsi(pos, c).cos }
 
-// Finite-depth vertical profile of a wave with wavenumber `k`, stretched by the total free-surface elevation
-// `eta` (vertical-shift stretching): returns ((e^{k(s-h)}, e^{-k(s+h)}), (1 - e^{-2kh}, 1 + e^{-2kh})), so that
-// cosh/sinh = (ep + em) / denomS, sinh/sinh = (ep - em) / denomS and cosh/cosh = (ep + em) / denomC.
-def waveVertProfile(pos, eta, k, wH) = {
-  val zw = (pos.z - eta).min(0.0)
-  val sz = (zw + wH).clamp(0.0, wH)
-  val khSafe = (k * wH).max(0.05)
-  val ep = (k * (sz - wH)).exp
-  val em = (-k * (sz + wH)).exp
-  val e0 = (-2.0 * khSafe).exp
-  (Complex(ep, em), Complex((1.0 - e0).max(1e-6), 1.0 + e0))
-}
-
-// Linear Airy orbital velocity of one irregular-sea component (velocity-only kernels: sk2, sk5).
+// Linear Airy orbital velocity of one irregular-sea component (velocity-only kernels: sk2, sk5),
+// delegating the finite-depth vertical profile to `stdlib.waves.waveHypVel`.
 def seaCompVel(pos, eta, c, wH) = {
   val amp = c._1._1
   val kx = c._1._2.re
@@ -131,26 +120,27 @@ def seaCompVel(pos, eta, c, wH) = {
   val k = (kx.sq + ky.sq).sqrt
   val kSafe = k.max(1e-6)
   val psi = seaCompPsi(pos, c)
-  val (epm, den) = waveVertProfile(pos, eta, k, wH)
-  val uOrb = amp * om0 * ((epm.re + epm.im) / den.re) * psi.cos
-  Vec3(uOrb * (kx / kSafe), uOrb * (ky / kSafe), amp * om0 * ((epm.re - epm.im) / den.re) * psi.sin)
+  val hyp = waveHypVel(pos.z, eta, k, wH)
+  val uOrb = amp * om0 * hyp.re * psi.cos
+  Vec3(uOrb * (kx / kSafe), uOrb * (ky / kSafe), amp * om0 * hyp.im * psi.sin)
 }
 
-// Linear dynamic-pressure elevation `eta_i * cosh ratio` of one component (pressure-only kernels: sk3, sk4).
+// Linear dynamic-pressure elevation `eta_i * cosh(k*(z+h)) / cosh(k*h)` of one component
+// (pressure-only kernels: sk3, sk4), delegating to `stdlib.waves.waveChPr` (exact as kh -> 0).
 def seaCompPe(pos, eta, c, wH) = {
   val amp = c._1._1
   val k = (c._1._2.re.sq + c._1._2.im.sq).sqrt
-  val (epm, den) = waveVertProfile(pos, eta, k, wH)
-  amp * seaCompPsi(pos, c).cos * ((epm.re + epm.im) / den.im)
+  amp * seaCompPsi(pos, c).cos * waveChPr(pos.z, eta, k, wH)
 }
 
 def seaVelSum(pos, eta, comps, wH) = comps.foldLeft(Vec3(0.0, 0.0, 0.0)) { (acc, c) => acc + seaCompVel(pos, eta, c, wH) }
 
 def seaPeSum(pos, eta, comps, wH) = comps.foldLeft(0.0) { (acc, c) => acc + seaCompPe(pos, eta, c, wH) }
 
-// Primary 2nd-order directional Stokes wave (`cfg` Wave6) + optional linearly superposed irregular sea
-// `sea = (enable, Arr[component, K])`. The K-component sums only run in wave-maker cells (`spIn > 0`):
-// `if` is a real branch, so interior cells and regular-wave runs (`enable = 0`) pay nothing extra.
+// Primary finite-depth 2nd-order directional Stokes wave (`cfg` Wave6, via `stdlib.waves.waveEtaFiniteDepth`)
+// + optional linearly superposed irregular sea `sea = (enable, Arr[component, K])`.
+// The K-component sums only run in wave-maker cells (`spIn > 0`): `if` is a real branch, so interior
+// cells and regular-wave runs (`enable = 0`) pay nothing extra.
 // Split by what each kernel consumes so no kernel evaluates sums it discards:
 //   stokesWaveAlpha (sk1b: surface only), stokesWaveVel (sk2/sk5: velocity), stokesWavePrgh (sk3/sk4: pressure).
 // All three share `stokesWaveSurf`, which returns the primary phase, its elevation and the total surface:
@@ -161,12 +151,12 @@ def stokesWaveSurf(pos, cfg, sea, spIn) = {
   val wKx = wave6._1._1._2.re
   val wKy = wave6._1._1._2.im
   val wPhase = wave6._1._2.im
+  val wH = wave6._2
   val wK = (wKx.sq + wKy.sq).sqrt
   val psi = wKx * pos.x + wKy * pos.y - wPhase
   val cp = psi.cos
   val sp = psi.sin
-  val c2p = 2.0 * cp.sq - 1.0
-  val etaP = wAmp * cp + 0.5 * wK * wAmp.sq * c2p
+  val etaP = waveEtaFiniteDepth(cp, wAmp, wK, wH)
   val useSea = sea._1 > 0.5 && spIn > 0.0
   val etaS = if (useSea) seaEtaLin(pos, sea._2) else 0.0
   ((Complex(cp, sp), Complex(etaP, etaP + etaS)), useSea)
@@ -196,12 +186,12 @@ def stokesWaveVel(pos, cfg, sea, spIn) = {
   val kSafe = wK.max(1e-6)
   val ((csp, eta2), useSea) = stokesWaveSurf(pos, cfg, sea, spIn)
   val eta = eta2.im
-  val (epm, den) = waveVertProfile(pos, eta, wK, wH)
-  val uOrb = wAmp * wOm0 * ((epm.re + epm.im) / den.re) * csp.re
+  val hyp = waveHypVel(pos.z, eta, wK, wH)
+  val uOrb = wAmp * wOm0 * hyp.re * csp.re
   val velP = Vec3(
     uInf + uOrb * (wKx / kSafe),
     uOrb * (wKy / kSafe),
-    wAmp * wOm0 * ((epm.re - epm.im) / den.re) * csp.im,
+    wAmp * wOm0 * hyp.im * csp.im,
   )
   val velS = if (useSea) seaVelSum(pos, eta, sea._2, wH) else Vec3(0.0, 0.0, 0.0)
   velP + velS
@@ -217,8 +207,7 @@ def stokesWavePrgh(pos, cfg, sea, spIn) = {
   val etaP = eta2.re
   val eta = eta2.im
   val aWave = waveAlphaOf(pos, eta, cfg)
-  val (epm, den) = waveVertProfile(pos, eta, wK, wH)
-  val prghP = 1000.0 * 9.81 * etaP * ((epm.re + epm.im) / den.im) * aWave
+  val prghP = 1000.0 * 9.81 * etaP * waveChPr(pos.z, eta, wK, wH) * aWave
   val pS = if (useSea) seaPeSum(pos, eta, sea._2, wH) else 0.0
   prghP + 1000.0 * 9.81 * pS * aWave
 }
@@ -254,6 +243,27 @@ def skGsqCell(c, nbr6) = {
   skGsqAxis(c, xm, xp) + skGsqAxis(c, ym, yp) + skGsqAxis(c, zm, zp)
 }
 
+// Aperture-weighted projected face Courant number `Complex(openVof, phiLam)` for cut-cell VOF:
+// passes binary domain openness `domOpen in {0, 1}` to `projectedFaceCourant` so the fractional
+// face aperture `openVof = (1 - 0.5*(chiL + chiR)).clamp(0, 1)` multiplies the flux exactly ONCE
+// (matching `sk3AxisDiv`'s linear `opP` weighting rather than squaring `openVof`).
+def skProjectedFaceCourant(cL, cR, ax, dt, dx) = {
+  val aL = cL._1._1.re
+  val aR = cR._1._1.re
+  val velL = axisComp(cL._2._2._1, ax)
+  val velR = axisComp(cR._2._2._1, ax)
+  val pL = cL._2._2._2.x
+  val pR = cR._2._2._2.x
+  val domOpen = isFluidDomOf(cL._1._2.im) * isFluidDomOf(cR._1._2.im)
+  val openVof = faceOpenVof(cL, cR)
+  val phiUnit = projectedFaceCourant(
+    aL, aR, velL, velR, pL, pR,
+    gzOf(cL._2._1.z), gzOf(cR._2._1.z),
+    domOpen, dt, 0.5 * dt, dx,
+  )
+  Complex(openVof, phiUnit * openVof)
+}
+
 def skCicsamEastFlux(cLL, gsqL, cL, cR, gsqR, cRR, ax, cfg) = {
   val sim6 = cfg._1._1
   val dt = sim6._1.re
@@ -262,46 +272,19 @@ def skCicsamEastFlux(cLL, gsqL, cL, cR, gsqR, cRR, ax, cfg) = {
 
   val aL = cL._1._1.re
   val aR = cR._1._1.re
-  val velL = axisComp(cL._2._2._1, ax)
-  val velR = axisComp(cR._2._2._1, ax)
-  val pL = cL._2._2._2.x
-  val pR = cR._2._2._2.x
-
   val aLLRef = lerp(aL, cLL._1._1.re, faceOpenVof(cLL, cL))
   val aRRRef = lerp(aR, cRR._1._1.re, faceOpenVof(cR, cRR))
-  val openVof = faceOpenVof(cL, cR)
-  cicsamProjectedFlux(
-    aLLRef, aL, aR, aRRRef, gsqL, gsqR,
-    velL, velR, pL, pR,
-    gzOf(cL._2._1.z), gzOf(cR._2._1.z),
-    openVof, dt, 0.5 * dt, dx, cAlpha,
-  )
+  val opPhi = skProjectedFaceCourant(cL, cR, ax, dt, dx)
+  cicsamFaceFlux(aLLRef, aL, aR, aRRRef, gsqL, gsqR, opPhi.im, cAlpha.clamp(0.0, 1.0))
 }
 
 // Open-face projected Courant flux for seakeeping VOF (`faceOpenVof` uses `isFluidDomOf`,
-// excluding the moving-hull piston flux `hap * 0.5 * (u_bL + u_bR)` that `sk3AxisDiv` adds
-// to `faceOpenP` with `notWallOf`). Water is advected through the open fluid aperture only:
-// away from a moving hull this agrees with the Poisson face flux where the masks match,
-// whereas in cut cells adjacent to a moving hull `div(phiLam) = -div(hap * u_body) != 0`
-// and `(aCur - divTot).clamp(0, 1)` + the cut-cell wet-extension blend absorb the mismatch
-// (see REVIEW.md P1-6).
+// linear in the cut-cell face aperture `1 - 0.5*(chiL + chiR)` to match `sk3AxisDiv`/`sk4AxisWeight`
+// away from a moving hull; `skAlphaSubstep` divides `divTot` by the cell fluid-volume fraction
+// `1 - chi` so `sum((1 - chi) * alpha)` is conserved in cut cells).
 def skEastOpenAndPhi(cL, cR, ax, cfg) = {
   val sim6 = cfg._1._1
-  val dt = sim6._1.re
-  val dx = sim6._1.im
-  val aL = cL._1._1.re
-  val aR = cR._1._1.re
-  val velL = axisComp(cL._2._2._1, ax)
-  val velR = axisComp(cR._2._2._1, ax)
-  val pL = cL._2._2._2.x
-  val pR = cR._2._2._2.x
-  val openVof = faceOpenVof(cL, cR)
-  val phiLam = projectedFaceCourant(
-    aL, aR, velL, velR, pL, pR,
-    gzOf(cL._2._1.z), gzOf(cR._2._1.z),
-    openVof, dt, 0.5 * dt, dx,
-  )
-  Complex(openVof, phiLam)
+  skProjectedFaceCourant(cL, cR, ax, sim6._1.re, sim6._1.im)
 }
 
 def sk1aUpdateCell(c, rLims) = {
@@ -314,15 +297,29 @@ def skAlphaWetPair(am, ap, cm, cp) = {
   Complex(wm + wp, wm * am + wp * ap)
 }
 
-// Shared VOF sub-step alpha update for both `sk1bUpdateCell` and `sk5_vof_vel_step`.
-// Note: in cut cells (`chi > 0`), `divTot` is not divided by `(1 - chi)` and the wet-extension
-// blend `lerp(aAdv, aWetExt, chi.sq)` is non-conservative (REVIEW.md P1-6).
+// Shared VOF sub-step alpha update for both `sk1bUpdateCell` and `sk5_vof_vel_step` (REVIEW.md P1-6).
+// Divides the aperture-weighted flux divergence `divTot` by the cell fluid-volume fraction
+// `volFrac = (1 - chi).max(0.05)`, restoring physical 1.0x advection speed and finite-volume
+// conservation of `sum((1 - chi) * alpha)` matching `sk6ForceCell` for fixed hulls (`chi_new == chi_old`).
+// The non-conservative wet-neighbor extension `aWetExt` is restricted to the sliver/solid-interior
+// transition `chi in (0.95, 1.0]` (`wExt = smoothstep(0.95, 1.0, chi)`) so active fluid/cut cells
+// (`chi <= 0.95`) suffer zero still-water smearing while solid cells inside a moving hull still
+// track neighbor `alpha` cleanly when uncovered.
+//
+// Remaining P1-6 follow-ups (deferred to avoid changing the 13-float `SkCell` ABI and `stdlib/vof.lay`):
+//   1. Moving-hull conservation: when `sk0` updates `chi` between steps (`chi_new != chi_old`),
+//      exact discrete conservation requires `alpha_new = ((1 - chi_old) * alpha - divTot) / (1 - chi_new)`,
+//      which needs `chi_old` carried across `sk0 -> sk5` (all 13 `SkCell` slots are live through `sk2..sk4`).
+//   2. Small-cell MULES limiting: dividing by `volFrac = (1 - chi).max(0.05)` scales the effective
+//      cut-cell Courant number by `aperture / volFrac` while `stdlib.vof`'s Zalesak-MULES limiters
+//      assume unit cell volume (`1.0`), so `.clamp(0.0, 1.0)` can still trim excess flux in small cut cells.
 def skAlphaSubstep(aCur, aNbr6, c, nbr6, divTot, cfg, sea) = {
   val chi = c._1._2.re
   val bc = c._1._2.im
   val pos = c._2._1
 
-  val aAdv = (aCur - divTot).clamp(0.0, 1.0)
+  val volFrac = (1.0 - chi).max(0.05)
+  val aAdv = (aCur - divTot / volFrac).clamp(0.0, 1.0)
   val w0 = isFluidDomOf(bc) * (1.0 - chi + 1e-4)
   val ((axm, axp), ((aym, ayp), (azm, azp))) = aNbr6
   val ((xm, xp), ((ym, yp), (zm, zp))) = nbr6
@@ -330,7 +327,9 @@ def skAlphaSubstep(aCur, aNbr6, c, nbr6, divTot, cfg, sea) = {
   val ws = w0 + 1e-6 + wetNb.re
   val wa = w0 * aCur + wetNb.im
   val aWetExt = wa / ws
-  val aExt = lerp(aAdv, aWetExt, chi.sq)
+  val sSolid = ((chi - 0.95) * 20.0).clamp(0.0, 1.0)
+  val wExt = sSolid.sq * (3.0 - 2.0 * sSolid)
+  val aExt = lerp(aAdv, aWetExt, wExt)
 
   val aWaveCalm = stokesWaveAlpha(pos, cfg, sea, spInOf(bc))
   val aSp1 = lerp(aExt, aWaveCalm.re, spInOf(bc))
@@ -409,11 +408,20 @@ def sk2MomSaCell(c, nbr6, cfg, sea) = {
   val s2 = strainS2(Mat3(g0, g1, g2))
   val sMag = (s2 + 1e-12).sqrt
   val fsDamp = egorovFsDamp(stSum.x, 0.5 * dx.sq)
+  // Simplified single-hop SA-style eddy-viscosity transport (omits wall distance d, fw, and cb2;
+  // grid-scale destruction uses l_d = 2*dx => nuDest = 0.25 * (nuT / (2*dx))^2 = 0.0625 * nuT^2 / dx^2;
+  // aligned with `cfd.interfoam.if2MomSaCell`, REVIEW.md P1-3/P1-4).
+  // Cap nu_eff = nuMol + nuT strictly within the 3D explicit diffusive CFL stability bound
+  // (12 * nu_eff * dt / dx^2 <= 0.96 < 1, accounting for up-to-2x Patankar harmonic face viscosity
+  // across 833:1 air-water jumps and 1.5x SA diffusion 6 * 1.5 * nu_eff * dt / dx^2 <= 0.72 < 1),
+  // in proper kinematic-viscosity units [m^2/s]:
+  //   nuCap = max(0, 0.08 * dx^2 / dt - nuMol).
   val nuMol = muOf(alpha) / rhoC
+  val nuCap = (0.08 * dx.sq / dt - nuMol).posPart
   val nuDest = 0.0625 * nuT.sq * invDx2
   val nuRaw = nuT + dt * (0.1355 * sMag * nuT * fsDamp + 1.5 * (nuMol + nuT) * stSum.y - stSum.z - nuDest)
-  val sgsFloor = ((0.16 * dx).sq * sMag * fsDamp).max(1e-6)
-  val nuNew = nuRaw.clamp(sgsFloor, 0.05 * dx) * fl
+  val sgsFloor = ((0.16 * dx).sq * sMag * fsDamp).max(1e-6).min(nuCap)
+  val nuNew = nuRaw.clamp(sgsFloor, nuCap) * fl
 
   val muC = muOf(alpha) + rhoC * nuNew
   val (adv0, vf0) = sk2AxisMom(c, xm, xp, velC.x, muC, invDx)
@@ -529,7 +537,12 @@ def sk5AxisVel(c, cm, cp, vsAx, flDom, dt, dx) = {
   val gpP = bp * (dpP / dx)
   val gpM = bm * (dpM / dx)
   val wt = (opP + opM).max(1.0)
-  ((vsAx - dt * (gpP + gpM) / wt) * flDom).clamp(-7.5, 7.5)
+  // CFL-derived velocity ceiling (CFL_axis <= 0.5) instead of hard-coded +/-7.5 m/s (REVIEW.md P1-2).
+  // Guard `dt` with `.max(1e-12)` against zero-dt division. Note: clamping any cell velocity silently
+  // breaks discrete divergence-free continuity in that cell, so `uCap` is a last-resort CFL guard
+  // rather than a substitute for proper timestep control.
+  val uCap = 0.5 * dx / dt.max(1e-12)
+  ((vsAx - dt * (gpP + gpM) / wt) * flDom).clamp(-uCap, uCap)
 }
 
 def sk5VelCorrectCell(c, nbr6, cfg, sea) = {

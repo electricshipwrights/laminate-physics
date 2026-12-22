@@ -48,16 +48,24 @@ kernel def les4_d3q19_les_step[N](
 
   fStreamed.zip(uNbr6).zip(bcGrid.view).map { (fu, bc) =>
     val (fStr, nbr6) = fu
-    val gradU = nbr6ToGradU(nbr6)
-    val (_, uLoc) = d3q19Moments(fStr)
-    val (omNu, fCol) = hrrCollide(fStr, gradU, colCfg)
-    val solidCell: LesStateCell = (bounceBack(fStr), (zeroV3, 0.0))
-    val spongeCell: LesStateCell = (
-      lerpC19(fCol, eqInf, spongeRate),
-      (uLoc.lerpTo(uInf, spongeRate), 0.0),
-    )
-    val fluidCell: LesStateCell = (fCol, (uLoc, omNu.im))
-    select(bc == 1, solidCell, select(bc == 2, spongeCell, fluidCell))
+    if (bc == 1) {
+      val solidCell: LesStateCell = (bounceBack(fStr), (zeroV3, 0.0))
+      solidCell
+    } else {
+      val gradU = nbr6ToGradU(nbr6)
+      val (rhoLoc, uLoc) = d3q19Moments(fStr)
+      val (omNu, fCol) = hrrCollideMoments(fStr, rhoLoc, uLoc, gradU, colCfg)
+      if (bc == 2) {
+        val spongeCell: LesStateCell = (
+          lerpC19(fCol, eqInf, spongeRate),
+          (uLoc.lerpTo(uInf, spongeRate), 0.0),
+        )
+        spongeCell
+      } else {
+        val fluidCell: LesStateCell = (fCol, (uLoc, omNu.im))
+        fluidCell
+      }
+    }
   }.toBuf
 }
 
@@ -71,11 +79,15 @@ kernel def les5_flow_diagnostics[N](
   val invNu0 = 1.0 / nu0.max(epsF)
   val zeroDiag: ((F32, Complex[F32]), Vec3[F32]) = ((0.0, Complex(0.0, 0.0)), Vec3(0.0, 0.0, 0.0))
   stateGrid.view.zip(bcGrid.view).map { (st, bc) =>
-    val (c19, (_, nuSgs)) = st
-    val (rho, u) = d3q19Moments(c19)
-    val ke = 0.5 * rho * u.normSq
-    val ratio = nuSgs.max(zeroF) * invNu0
-    select(bc == 1, zeroDiag, ((rho, Complex(ke, ratio)), u * rho))
+    if (bc == 1) {
+      zeroDiag
+    } else {
+      val (c19, (_, nuSgs)) = st
+      val (rho, u) = d3q19Moments(c19)
+      val ke = 0.5 * rho * u.normSq
+      val ratio = nuSgs.max(zeroF) * invNu0
+      ((rho, Complex(ke, ratio)), u * rho)
+    }
   }.fold(zeroDiag) { (a, b) =>
     val maxRat = select(a._1._2.im >= b._1._2.im, a._1._2.im, b._1._2.im)
     (

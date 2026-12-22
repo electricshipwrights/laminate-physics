@@ -111,6 +111,7 @@ def render_site_bar(_active_page: str = "cfd") -> str:
     <div class="site-switch" role="navigation" aria-label="Documentation sections">
       <a href="https://github.com/electricshipwrights/laminate">Laminate Language &amp; Compiler &nearr;</a>
       <a href="index.html" class="active">3D CFD &amp; Hydrodynamics Experiments</a>
+      <a href="solvers.html">Solver Feature Matrix</a>
     </div>
   </div>
 </div>"""

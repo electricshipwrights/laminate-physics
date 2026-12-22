@@ -39,21 +39,28 @@ import sys
 import numpy as np
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-if os.path.isfile(os.path.join(SCRIPT_DIR, "lam_cli.py")):
+if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
-    from lam_cli import find_lam_bin
-    from lam_sim import check_volume_drift, compile_kernel, compile_kernel_modules, eval_volume_drift, parse_fault_bits, parse_schedule
-    ROOT = os.path.dirname(SCRIPT_DIR)
-    SK_DIR = os.path.join(ROOT, "lam_seakeeping")
-else:
-    ROOT = SCRIPT_DIR
-    SK_DIR = SCRIPT_DIR
+from lam_cache import (
+    _ensure_private_dir,
+    compute_source_digest,
+    user_cache_root,
+    user_work_dir,
+    verify_work_digest,
+    write_work_digest,
+)
+from lam_cli import find_lam_bin
+from lam_sim import (
+    check_volume_drift,
+    compile_kernel,
+    compile_kernel_modules,
+    eval_volume_drift,
+    parse_fault_bits,
+    parse_schedule,
+)
 
-    def find_lam_bin(_root=None):
-        for cand in [os.environ.get("LAM_BIN", ""), "/Users/avi/goy/lam", "/Users/avi/laminate/lam"]:
-            if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
-                return cand
-        raise RuntimeError("Could not find `lam` binary")
+ROOT = os.path.dirname(SCRIPT_DIR)
+SK_DIR = os.path.join(ROOT, "lam_seakeeping")
 
 sys.path.insert(0, SK_DIR if os.path.isfile(os.path.join(SK_DIR, "gen_lam_seakeeping.py")) else SCRIPT_DIR)
 import gen_lam_seakeeping as oracle
@@ -61,7 +68,29 @@ import irregular_sea
 
 CORPUS = os.path.join(SK_DIR, "seakeeping.lay")
 PROBS = os.path.join(SK_DIR, "problems.json")
-BUILD_DIR = os.environ.get("LAM_SEAKEEPING_BUILD_DIR", "/tmp/lam_seakeeping_build")
+
+
+def get_build_dir():
+    """Lazily resolve and validate the private per-user build/work directory (never creates dirs at import time)."""
+    override = os.environ.get("LAM_SEAKEEPING_BUILD_DIR", "").strip()
+    if override:
+        return _ensure_private_dir(override)
+    return user_work_dir("lam_seakeeping_build")
+
+
+_default_build_dir = get_build_dir
+
+
+def __getattr__(name):
+    if name == "BUILD_DIR":
+        return get_build_dir()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+# 6-DOF host integrator defaults & safety bounds (recorded in every output JSON):
+DEFAULT_ACC_FILTER_GAMMA_2DOF = 0.45
+DEFAULT_ACC_FILTER_GAMMA_6DOF = 0.38
+POS_LIMITS_M = (0.35, 0.45, 0.14)
+ANG_LIMITS_RAD = (math.pi / 4.0, math.pi / 4.0, math.pi / 2.0)
 
 # 6-DOF Buffer ABI Constants (13 floats/cell + 34 tail floats (dims + cfg) + 161 irregular-sea floats
 # (`sea = (enable, Arr[SkWaveComp, 32])`) -> 8 reduced wrench scalars). Kernels without `sea` read the
@@ -179,6 +208,102 @@ def exact_hull_hydrostatics(L_h, B_h, T_h, chine):
         "I66_kgm2": i66,
         "omega_n_roll_est_rad_s": omega_n_roll,
         "period_n_roll_est_s": period_n_roll,
+    }
+
+
+def validate_acc_filter_gamma(gamma):
+    val = float(gamma)
+    if not math.isfinite(val) or val <= 0.0 or val > 1.0:
+        raise ValueError(f"acc_filter_gamma must be in (0, 1], got {gamma!r}")
+    return val
+
+
+def acc_filter_damping_bias(omega_n, dt, gamma):
+    """
+    First-order pure-restoring-force linear-oscillator estimate of the critical-damping
+    shift (Delta zeta = zeta_apparent - zeta_true) for the 6-DOF host integrator with
+    exponential acceleration low-pass filter
+    `a_eff[n] = gamma * a_raw[n] + (1 - gamma) * a_eff[n-1]` (gamma in (0, 1]):
+
+      - filter_delay_steps   = (1 - gamma) / gamma   (0 when gamma = 1.0)
+      - explicit_delay_steps = 0.5                   (explicit velocity + trapezoidal position)
+      - delta_zeta_filter    = -0.5 * omega_n * dt * (1 - gamma) / gamma
+      - delta_zeta_total     = -0.5 * omega_n * dt * (0.5 + (1 - gamma) / gamma)
+
+    Phase lag on a restoring force injects energy (negative damping bias, so
+    zeta_apparent < zeta_true and any ratio of two lightly-damped modes is inflated).
+    Note: this first-order estimate models a pure restoring force only and omits
+    added-mass acceleration coupling and fluid-response phase lag.
+    """
+    g = validate_acc_filter_gamma(gamma)
+    filter_delay_steps = (1.0 - g) / g
+    explicit_delay_steps = 0.5
+    total_delay_steps = explicit_delay_steps + filter_delay_steps
+    delta_zeta_filter = -0.5 * omega_n * dt * filter_delay_steps
+    delta_zeta_total = -0.5 * omega_n * dt * total_delay_steps
+    return {
+        "model": "first_order_pure_restoring_force_estimate",
+        "acc_filter_gamma": g,
+        "omega_n_rad_s": float(omega_n),
+        "dt_s": float(dt),
+        "filter_delay_steps": filter_delay_steps,
+        "explicit_delay_steps": explicit_delay_steps,
+        "total_delay_steps": total_delay_steps,
+        "delta_zeta_filter": delta_zeta_filter,
+        "delta_zeta_total": delta_zeta_total,
+    }
+
+
+def extract_position_limit_hits(perf):
+    """Extract per-DOF position/attitude clamp hit counters from a runner perf dict."""
+    if not perf:
+        return {"x": 0, "y": 0, "z": 0, "roll": 0, "pitch": 0, "yaw": 0, "total": 0}
+    hits = {
+        "x": int(perf.get("clamp_hits_x", 0)),
+        "y": int(perf.get("clamp_hits_y", 0)),
+        "z": int(perf.get("clamp_hits_z", 0)),
+        "roll": int(perf.get("clamp_hits_roll", 0)),
+        "pitch": int(perf.get("clamp_hits_pitch", 0)),
+        "yaw": int(perf.get("clamp_hits_yaw", 0)),
+    }
+    total = int(perf.get("clamp_hits_total", sum(hits.values())))
+    hits["total"] = max(total, sum(hits.values()))
+    return hits
+
+
+def resolve_gravity_tares(hyd, calm_tares, use_explicit_weight=False):
+    """
+    Resolve static vertical force and roll/pitch moment equilibrium accounting:
+      - `calm_water_tare` (default): subtracts calm-water cut-cell buoyancy `fz_tare`
+        (acting as `-m*g` plus the discrete cut-cell hydrostatic residual) and calm-water
+        roll/pitch moment tares `(mx_tare, my_tare)` so static equilibrium sits at zero offset.
+      - `explicit_weight`: applies `-m * g` directly (`fz_tare = hyd["weight_N"]`) with
+        zero moment tares (`mx_tare = my_tare = 0.0`).
+    """
+    fz_calm = float(calm_tares["fz_tare_N"])
+    mx_calm = float(calm_tares["mx_tare_Nm"])
+    my_calm = float(calm_tares["my_tare_Nm"])
+    weight_N = float(hyd["weight_N"])
+    if use_explicit_weight:
+        return {
+            "gravity_model": "explicit_weight",
+            "weight_N": round(weight_N, 4),
+            "fz_tare_N": weight_N,
+            "mx_tare_Nm": 0.0,
+            "my_tare_Nm": 0.0,
+            "calm_buoyancy_residual_N": round(fz_calm - weight_N, 4),
+            "calm_mx_residual_Nm": round(mx_calm, 5),
+            "calm_my_residual_Nm": round(my_calm, 5),
+        }
+    return {
+        "gravity_model": "calm_water_tare",
+        "weight_N": round(weight_N, 4),
+        "fz_tare_N": fz_calm,
+        "mx_tare_Nm": mx_calm,
+        "my_tare_Nm": my_calm,
+        "calm_buoyancy_residual_N": round(fz_calm - weight_N, 4),
+        "calm_mx_residual_Nm": round(mx_calm, 5),
+        "calm_my_residual_Nm": round(my_calm, 5),
     }
 
 
@@ -729,8 +854,9 @@ def benchmark_sdf_cutcell_vs_voxel(sk6_bench_c):
       4. Roll metacentric restoring stiffness C_44 & spurious lateral force F_y at 5.0 deg roll in still water.
     """
     exact = exact_hull_hydrostatics(L_HULL, B_WIGLEY, T_DRAFT, 0.0)
-    tmp_in = os.path.join(BUILD_DIR, "hydro_test_in.bin")
-    tmp_out = os.path.join(BUILD_DIR, "hydro_test_out.bin")
+    build_dir = get_build_dir()
+    tmp_in = os.path.join(build_dir, "hydro_test_in.bin")
+    tmp_out = os.path.join(build_dir, "hydro_test_out.bin")
 
     def eval_sk6(eps_val, z_cg=0.0, roll_deg=0.0, pitch_deg=0.0):
         build_initial_tank_buffer(
@@ -858,6 +984,17 @@ static inline void quat_to_euler_zyx(const double q[4], double* roll, double* pi
     *yaw = atan2(siny_cosp, cosy_cosp);
 }
 
+static inline void euler_zyx_to_quat(double roll, double pitch, double yaw, double q[4]) {
+    double cr = cos(0.5 * roll),  sr = sin(0.5 * roll);
+    double cp = cos(0.5 * pitch), sp = sin(0.5 * pitch);
+    double cy = cos(0.5 * yaw),   sy = sin(0.5 * yaw);
+    q[0] = cr * cp * cy + sr * sp * sy;
+    q[1] = sr * cp * cy - cr * sp * sy;
+    q[2] = cr * sp * cy + sr * cp * sy;
+    q[3] = cr * cp * sy - sr * sp * cy;
+    quat_normalize(q);
+}
+
 // Irregular-sea tail block (`sea = (enable, Arr[((amp, (kx, ky)), (omega0, phase)), SEA_K])` after the
 // 34-float dims + cfg prefix): the host owns each component's encounter phase phase_i = omega_e_i t + eps_i
 // with omega_e_i = omega0_i + kx_i * u_inf, and applies the same cosine amplitude ramp as the primary wave.
@@ -903,8 +1040,9 @@ typedef struct {
     double quat[4];        // Unit quaternion body-to-world (qw, qx, qy, qz)
     double vel[3];         // World CG linear velocity (vx_cg, vy_cg, vz_cg)
     double omega[3];       // World angular velocity (wx, wy, wz)
-    double acc_eff[3];     // Added-mass under-relaxed linear acceleration
-    double alpha_b_eff[3]; // Added-mass under-relaxed body-frame angular acceleration
+    double acc_eff[3];     // Exponentially filtered linear acceleration (gamma_relax = 1.0 disables filtering)
+    double alpha_b_eff[3]; // Exponentially filtered body-frame angular acceleration
+    int clamp_hits[6];     // Per-DOF position/attitude limit hit counters: [x, y, z, roll, pitch, yaw]
 } RigidState6DOF;
 
 static inline void advance_fsi_6dof(
@@ -922,6 +1060,7 @@ static inline void advance_fsi_6dof(
     double gamma_relax,
     double fx_tare,
     double fz_tare,
+    double mx_tare,
     double my_tare,
     const float sk6_out[8],
     float* tailA,
@@ -945,18 +1084,25 @@ static inline void advance_fsi_6dof(
         double k_psi = (omega_moor > 0.0) ? (1.25 * inertia_b[2] * omega_moor * omega_moor) : 0.0;
         double c_psi = (omega_moor > 0.0) ? (2.0 * 0.42 * sqrt(1.25 * inertia_b[2] * k_psi)) : 0.0;
 
+        // Equilibrium & gravity accounting:
+        //   - In "calm_water_tare" mode (default), fz_tare = Fz_calm(z=0) substitutes for
+        //     weight (-m*g) plus the discrete cut-cell buoyancy residual, and (mx_tare, my_tare)
+        //     remove any calm-water roll/pitch moment residual so static equilibrium sits at 0.
+        //   - In "explicit_weight" mode, the host passes fz_tare = m*g and mx_tare = my_tare = 0,
+        //     so Fz_net = Fz_fluid - m*g directly.
         double f_net[3] = {
             (double)sk6_out[2] - fx_tare - k_xy * st->pos[0] - c_xy * st->vel[0],
             (double)sk6_out[3]           - k_xy * st->pos[1] - c_xy * st->vel[1],
             (double)sk6_out[4] - fz_tare
         };
         double m_world[3] = {
-            (double)sk6_out[5],
+            (double)sk6_out[5] - mx_tare,
             (double)sk6_out[6] - my_tare,
             (double)sk6_out[7] - k_psi * yaw_cur - c_psi * st->omega[2]
         };
 
-        // 1. Translational Newton step with added-mass under-relaxation & safety limits:
+        // 1. Translational Newton step with optional acceleration low-pass filter (gamma_relax in (0, 1])
+        //    and instrumented safety position limits (never silently ignored: recorded in clamp_hits[0..2]):
         double pos_lim[3] = { 0.35, 0.45, 0.14 };
         for (int a = 0; a < 3; a++) {
             if (dof_mask & (1 << a)) {
@@ -965,8 +1111,16 @@ static inline void advance_fsi_6dof(
                 double v_new = st->vel[a] + dt * st->acc_eff[a];
                 st->pos[a] += 0.5 * dt * (st->vel[a] + v_new);
                 st->vel[a] = v_new;
-                if (st->pos[a] > pos_lim[a]) { st->pos[a] = pos_lim[a]; if (st->vel[a] > 0.0) st->vel[a] = 0.0; }
-                if (st->pos[a] < -pos_lim[a]) { st->pos[a] = -pos_lim[a]; if (st->vel[a] < 0.0) st->vel[a] = 0.0; }
+                if (st->pos[a] > pos_lim[a]) {
+                    st->pos[a] = pos_lim[a];
+                    if (st->vel[a] > 0.0) st->vel[a] = 0.0;
+                    st->clamp_hits[a] += 1;
+                }
+                if (st->pos[a] < -pos_lim[a]) {
+                    st->pos[a] = -pos_lim[a];
+                    if (st->vel[a] < 0.0) st->vel[a] = 0.0;
+                    st->clamp_hits[a] += 1;
+                }
             } else {
                 st->acc_eff[a] = 0.0;
                 st->vel[a] = 0.0;
@@ -1024,6 +1178,32 @@ static inline void advance_fsi_6dof(
         quat_mul(st->quat, dq_b, q_next);
         quat_normalize(q_next);
         memcpy(st->quat, q_next, 4 * sizeof(double));
+
+        // Instrumented rotational safety limits (45 deg roll/pitch, 90 deg yaw);
+        // untouched unless exceeded, and counted in clamp_hits[3..5]:
+        double ang_lim[3] = { 0.7853981633974483, 0.7853981633974483, 1.5707963267948966 };
+        double ang_new[3] = { 0.0, 0.0, 0.0 };
+        quat_to_euler_zyx(st->quat, &ang_new[0], &ang_new[1], &ang_new[2]);
+        int ang_clamped = 0;
+        for (int a = 0; a < 3; a++) {
+            if (dof_mask & (1 << (3 + a))) {
+                if (ang_new[a] > ang_lim[a]) {
+                    ang_new[a] = ang_lim[a];
+                    if (wb_new[a] > 0.0) wb_new[a] = 0.0;
+                    st->clamp_hits[3 + a] += 1;
+                    ang_clamped = 1;
+                }
+                if (ang_new[a] < -ang_lim[a]) {
+                    ang_new[a] = -ang_lim[a];
+                    if (wb_new[a] < 0.0) wb_new[a] = 0.0;
+                    st->clamp_hits[3 + a] += 1;
+                    ang_clamped = 1;
+                }
+            }
+        }
+        if (ang_clamped) {
+            euler_zyx_to_quat(ang_new[0], ang_new[1], ang_new[2], st->quat);
+        }
 
         double R_new[3][3];
         quat_to_rot_matrix(st->quat, R_new);
@@ -1095,7 +1275,7 @@ static const int kSchedule[{DISPATCHES_PER_STEP}] = {{
 
 int main(int argc, char** argv) {{
     if (argc < 18) {{
-        fprintf(stderr, "Usage: seakeeping_fsi_c in.bin out.bin steps dof_mask mass I44 I55 I66 omega_e omega_moor gamma fx_tare fz_tare my_tare ramp_steps free_step trace.csv\\n");
+        fprintf(stderr, "Usage: seakeeping_fsi_c in.bin out.bin steps dof_mask mass I44 I55 I66 omega_e omega_moor gamma fx_tare fz_tare my_tare ramp_steps free_step trace.csv [mx_tare]\\n");
         return 1;
     }}
     const char* in_path = argv[1];
@@ -1113,6 +1293,7 @@ int main(int argc, char** argv) {{
     int ramp_steps = atoi(argv[15]);
     int free_step = atoi(argv[16]);
     const char* trace_path = argv[17];
+    double mx_tare = (argc >= 19) ? atof(argv[18]) : 0.0;
 
     float* bA = (float*)malloc({in_floats} * sizeof(float));
     float* bB = (float*)malloc({in_floats} * sizeof(float));
@@ -1135,7 +1316,8 @@ int main(int argc, char** argv) {{
         .vel = {{ (double)tailA[28], (double)tailA[29], (double)tailA[30] }},
         .omega = {{ (double)tailA[31], (double)tailA[32], (double)tailA[33] }},
         .acc_eff = {{ 0.0, 0.0, 0.0 }},
-        .alpha_b_eff = {{ 0.0, 0.0, 0.0 }}
+        .alpha_b_eff = {{ 0.0, 0.0, 0.0 }},
+        .clamp_hits = {{ 0, 0, 0, 0, 0, 0 }}
     }};
     quat_normalize(st.quat);
     SeaState sea;
@@ -1167,7 +1349,7 @@ int main(int argc, char** argv) {{
         }}
         advance_fsi_6dof(
             &st, step, dof_mask, ramp_steps, free_step, dt, w_amp_target, omega_e, omega_moor,
-            mass_kg, inertia_b, gamma_relax, fx_tare, fz_tare, my_tare, sk6_out, tailA, tailB
+            mass_kg, inertia_b, gamma_relax, fx_tare, fz_tare, mx_tare, my_tare, sk6_out, tailA, tailB
         );
         sea_advance(&sea, step, ramp_steps, dt, tailA, tailB);
         double roll_e = 0.0, pitch_e = 0.0, yaw_e = 0.0;
@@ -1192,12 +1374,24 @@ int main(int argc, char** argv) {{
     fwrite(bA, sizeof(float), {in_floats}, fo);
     fclose(fo);
 
+    int clamp_hits_total = st.clamp_hits[0] + st.clamp_hits[1] + st.clamp_hits[2]
+                         + st.clamp_hits[3] + st.clamp_hits[4] + st.clamp_hits[5];
+    if (clamp_hits_total > 0) {{
+        fprintf(stderr,
+                "WARNING: seakeeping_fsi_c hit 6-DOF position/attitude limits "
+                "(x=%d y=%d z=%d roll=%d pitch=%d yaw=%d total=%d) -- RAO invalid!\\n",
+                st.clamp_hits[0], st.clamp_hits[1], st.clamp_hits[2],
+                st.clamp_hits[3], st.clamp_hits[4], st.clamp_hits[5], clamp_hits_total);
+    }}
+
     double wall_ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) * 1e-6;
     double ms_per_step = wall_ms / (steps > 0 ? steps : 1);
     double mcups = ((double){n_cells} * steps) / (wall_ms * 1e3);
     double mdups = ((double){n_cells} * steps * {DISPATCHES_PER_STEP}) / (wall_ms * 1e3);
-    printf("steps=%d dispatches_per_step=%d cells=%d wall_ms=%.3f ms_per_step=%.3f MCUPS=%.2f MDUPS=%.2f fault=0x%x\\n",
-           steps, {DISPATCHES_PER_STEP}, {n_cells}, wall_ms, ms_per_step, mcups, mdups, fault_bits);
+    printf("steps=%d dispatches_per_step=%d cells=%d wall_ms=%.3f ms_per_step=%.3f MCUPS=%.2f MDUPS=%.2f fault=0x%x clamp_hits_x=%d clamp_hits_y=%d clamp_hits_z=%d clamp_hits_roll=%d clamp_hits_pitch=%d clamp_hits_yaw=%d clamp_hits_total=%d\\n",
+           steps, {DISPATCHES_PER_STEP}, {n_cells}, wall_ms, ms_per_step, mcups, mdups, fault_bits,
+           st.clamp_hits[0], st.clamp_hits[1], st.clamp_hits[2],
+           st.clamp_hits[3], st.clamp_hits[4], st.clamp_hits[5], clamp_hits_total);
     free(bA);
     free(bB);
     return 0;
@@ -1253,7 +1447,7 @@ static const int kSchedule[{DISPATCHES_PER_STEP}] = {{
 int main(int argc, char** argv) {{
     @autoreleasepool {{
         if (argc < 19) {{
-            fprintf(stderr, "Usage: seakeeping_fsi_metal pipeline.metal in.bin out.bin steps dof_mask mass I44 I55 I66 omega_e omega_moor gamma fx_tare fz_tare my_tare ramp_steps free_step trace.csv\\n");
+            fprintf(stderr, "Usage: seakeeping_fsi_metal pipeline.metal in.bin out.bin steps dof_mask mass I44 I55 I66 omega_e omega_moor gamma fx_tare fz_tare my_tare ramp_steps free_step trace.csv [mx_tare]\\n");
             return 1;
         }}
         (void)argv[1];
@@ -1272,6 +1466,7 @@ int main(int argc, char** argv) {{
         int ramp_steps = atoi(argv[16]);
         int free_step = atoi(argv[17]);
         const char* trace_path = argv[18];
+        double mx_tare = (argc >= 20) ? atof(argv[19]) : 0.0;
 
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         if (!dev) {{ fprintf(stderr, "No Metal GPU device available\\n"); return 2; }}
@@ -1305,7 +1500,8 @@ int main(int argc, char** argv) {{
             .vel = {{ (double)tailA[28], (double)tailA[29], (double)tailA[30] }},
             .omega = {{ (double)tailA[31], (double)tailA[32], (double)tailA[33] }},
             .acc_eff = {{ 0.0, 0.0, 0.0 }},
-            .alpha_b_eff = {{ 0.0, 0.0, 0.0 }}
+            .alpha_b_eff = {{ 0.0, 0.0, 0.0 }},
+            .clamp_hits = {{ 0, 0, 0, 0, 0, 0 }}
         }};
         quat_normalize(st.quat);
         SeaState sea;
@@ -1347,7 +1543,7 @@ int main(int argc, char** argv) {{
             }}
             advance_fsi_6dof(
                 &st, step, dof_mask, ramp_steps, free_step, dt, w_amp_target, omega_e, omega_moor,
-                mass_kg, inertia_b, gamma_relax, fx_tare, fz_tare, my_tare, sk6_out, tailA, tailB
+                mass_kg, inertia_b, gamma_relax, fx_tare, fz_tare, mx_tare, my_tare, sk6_out, tailA, tailB
             );
             sea_advance(&sea, step, ramp_steps, dt, tailA, tailB);
             double roll_e = 0.0, pitch_e = 0.0, yaw_e = 0.0;
@@ -1372,12 +1568,24 @@ int main(int argc, char** argv) {{
         fwrite(bA, sizeof(float), {in_floats}, fo);
         fclose(fo);
 
+        int clamp_hits_total = st.clamp_hits[0] + st.clamp_hits[1] + st.clamp_hits[2]
+                             + st.clamp_hits[3] + st.clamp_hits[4] + st.clamp_hits[5];
+        if (clamp_hits_total > 0) {{
+            fprintf(stderr,
+                    "WARNING: seakeeping_fsi_metal hit 6-DOF position/attitude limits "
+                    "(x=%d y=%d z=%d roll=%d pitch=%d yaw=%d total=%d) -- RAO invalid!\\n",
+                    st.clamp_hits[0], st.clamp_hits[1], st.clamp_hits[2],
+                    st.clamp_hits[3], st.clamp_hits[4], st.clamp_hits[5], clamp_hits_total);
+        }}
+
         double wall_ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) * 1e-6;
         double ms_per_step = gpu_ms_total / (steps > 0 ? steps : 1);
         double mcups = ((double){n_cells} * steps) / (gpu_ms_total * 1e3);
         double mdups = ((double){n_cells} * steps * {DISPATCHES_PER_STEP}) / (gpu_ms_total * 1e3);
-        printf("steps=%d dispatches_per_step=%d cells=%d gpu_ms=%.3f wall_ms=%.3f ms_per_step=%.3f MCUPS=%.2f MDUPS=%.2f fault=0x%x\\n",
-               steps, {DISPATCHES_PER_STEP}, {n_cells}, gpu_ms_total, wall_ms, ms_per_step, mcups, mdups, fault_bits);
+        printf("steps=%d dispatches_per_step=%d cells=%d gpu_ms=%.3f wall_ms=%.3f ms_per_step=%.3f MCUPS=%.2f MDUPS=%.2f fault=0x%x clamp_hits_x=%d clamp_hits_y=%d clamp_hits_z=%d clamp_hits_roll=%d clamp_hits_pitch=%d clamp_hits_yaw=%d clamp_hits_total=%d\\n",
+               steps, {DISPATCHES_PER_STEP}, {n_cells}, gpu_ms_total, wall_ms, ms_per_step, mcups, mdups, fault_bits,
+               st.clamp_hits[0], st.clamp_hits[1], st.clamp_hits[2],
+               st.clamp_hits[3], st.clamp_hits[4], st.clamp_hits[5], clamp_hits_total);
         return 0;
     }}
 }}
@@ -1387,7 +1595,7 @@ int main(int argc, char** argv) {{
 def compile_fsi_binaries_for_grid(grid, copy_shader=False):
     tag = grid["tag"]
     n_cells = grid["n_cells"]
-    gdir = os.path.join(BUILD_DIR, tag)
+    gdir = os.path.join(get_build_dir(), tag)
     os.makedirs(gdir, exist_ok=True)
     pipe_dir = os.path.join(gdir, "pipe")
     sk6_dir = os.path.join(gdir, "sk6")
@@ -1427,6 +1635,8 @@ def compile_fsi_binaries_for_grid(grid, copy_shader=False):
             os.path.join(pipe_dir, "pipeline.metal"),
             os.path.join(SK_DIR, "generated_seakeeping_pipeline.metal"),
         )
+    digest = compute_source_digest(lam_bin, CORPUS, f"seakeeping_fsi:{tag}", extra_files=[os.path.abspath(__file__)])
+    write_work_digest(gdir, digest, context=f"seakeeping_fsi:{tag}")
     return {
         "grid": grid,
         "pipe_metal_shader": os.path.join(pipe_dir, "pipeline.metal"),
@@ -1436,10 +1646,10 @@ def compile_fsi_binaries_for_grid(grid, copy_shader=False):
     }
 
 
-def compile_all_fsi_binaries():
-    os.makedirs(BUILD_DIR, exist_ok=True)
+def compile_all_fsi_binaries(write_metal_snapshot=False):
+    get_build_dir()
     return {
-        "head": compile_fsi_binaries_for_grid(GRID_HEAD, copy_shader=True),
+        "head": compile_fsi_binaries_for_grid(GRID_HEAD, copy_shader=write_metal_snapshot),
         "basin": compile_fsi_binaries_for_grid(GRID_BASIN, copy_shader=False),
     }
 
@@ -1469,7 +1679,17 @@ def harmonic_fit(t_arr, y_arr, omega):
     return c0, amp, phase_deg
 
 
-def analyze_wave_run(rows, omega_e, k_wave, w_amp_nom, B_h, r_calm_fx):
+def analyze_wave_run(
+    rows,
+    omega_e,
+    k_wave,
+    w_amp_nom,
+    B_h,
+    r_calm_fx,
+    position_limit_hits=None,
+    acc_filter_gamma=None,
+    label="",
+):
     t = np.array([r["t"] for r in rows], dtype=np.float64)
     z3 = np.array([r["z_cg"] for r in rows], dtype=np.float64)
     th = np.array([r["pitch"] for r in rows], dtype=np.float64)
@@ -1497,8 +1717,25 @@ def analyze_wave_run(rows, omega_e, k_wave, w_amp_nom, B_h, r_calm_fx):
     sigma_aw = raw_N / denom_aw
     sigma_aw_nom = raw_N / (RHO_W * GRAV * (w_amp_nom ** 2) * (B_h ** 2) / L_HULL)
 
+    hits = (
+        dict(position_limit_hits)
+        if position_limit_hits is not None
+        else {"x": 0, "y": 0, "z": 0, "roll": 0, "pitch": 0, "yaw": 0, "total": 0}
+    )
+    hits.setdefault("total", sum(int(hits.get(k, 0)) for k in ("x", "y", "z", "roll", "pitch", "yaw")))
+    rao_valid = int(hits["total"]) == 0
+    invalid_reason = None
+    if not rao_valid:
+        tag_str = f"[{label}] " if label else ""
+        invalid_reason = (
+            f"position/attitude limit clamp triggered {hits['total']} times "
+            f"(x={hits.get('x', 0)}, y={hits.get('y', 0)}, z={hits.get('z', 0)}, "
+            f"roll={hits.get('roll', 0)}, pitch={hits.get('pitch', 0)}, yaw={hits.get('yaw', 0)})"
+        )
+        print(f"WARNING {tag_str}Linear RAO INVALID: {invalid_reason}", file=sys.stderr)
+
     sub = rows[3::4]
-    return {
+    out = {
         "fit_periods": n_per,
         "fit_window_s": [round(float(t_win_start), 3), round(t_end, 3)],
         "a_nominal_m": round(w_amp_nom, 4),
@@ -1520,6 +1757,8 @@ def analyze_wave_run(rows, omega_e, k_wave, w_amp_nom, B_h, r_calm_fx):
         "added_resistance_N": round(raw_N, 3),
         "sigma_aw": round(sigma_aw, 4),
         "sigma_aw_nominal": round(sigma_aw_nom, 4),
+        "position_limit_hits": hits,
+        "rao_valid": rao_valid,
         "trace_50hz": {
             "t": [round(r["t"], 3) for r in sub],
             "z_mm": [round(r["z_cg"] * 1000.0, 2) for r in sub],
@@ -1528,9 +1767,25 @@ def analyze_wave_run(rows, omega_e, k_wave, w_amp_nom, B_h, r_calm_fx):
             "fx_N": [round(r["fx"], 2) for r in sub],
         },
     }
+    if acc_filter_gamma is not None:
+        out["acc_filter_gamma"] = float(acc_filter_gamma)
+    if invalid_reason is not None:
+        out["rao_invalid_reason"] = invalid_reason
+    return out
 
 
-def analyze_6dof_wave_run(rows, omega_e, k_wave, w_amp_nom, B_h, r_calm_fx, r_calm_fy=0.0):
+def analyze_6dof_wave_run(
+    rows,
+    omega_e,
+    k_wave,
+    w_amp_nom,
+    B_h,
+    r_calm_fx,
+    r_calm_fy=0.0,
+    position_limit_hits=None,
+    acc_filter_gamma=None,
+    label="",
+):
     t = np.array([r["t"] for r in rows], dtype=np.float64)
     x1 = np.array([r["x_cg"] for r in rows], dtype=np.float64)
     y2 = np.array([r["y_cg"] for r in rows], dtype=np.float64)
@@ -1566,8 +1821,25 @@ def analyze_6dof_wave_run(rows, omega_e, k_wave, w_amp_nom, B_h, r_calm_fx, r_ca
     drift_fy_N = fy_mean - r_calm_fy
     denom_aw = RHO_W * GRAV * (a_ref ** 2) * (B_h ** 2) / L_HULL
 
+    hits = (
+        dict(position_limit_hits)
+        if position_limit_hits is not None
+        else {"x": 0, "y": 0, "z": 0, "roll": 0, "pitch": 0, "yaw": 0, "total": 0}
+    )
+    hits.setdefault("total", sum(int(hits.get(k, 0)) for k in ("x", "y", "z", "roll", "pitch", "yaw")))
+    rao_valid = int(hits["total"]) == 0
+    invalid_reason = None
+    if not rao_valid:
+        tag_str = f"[{label}] " if label else ""
+        invalid_reason = (
+            f"position/attitude limit clamp triggered {hits['total']} times "
+            f"(x={hits.get('x', 0)}, y={hits.get('y', 0)}, z={hits.get('z', 0)}, "
+            f"roll={hits.get('roll', 0)}, pitch={hits.get('pitch', 0)}, yaw={hits.get('yaw', 0)})"
+        )
+        print(f"WARNING {tag_str}6-DOF Linear RAO INVALID: {invalid_reason}", file=sys.stderr)
+
     sub = rows[3::4]
-    return {
+    out = {
         "fit_periods": n_per,
         "fit_window_s": [round(float(t_win_start), 3), round(t_end, 3)],
         "a_nominal_m": round(w_amp_nom, 4),
@@ -1596,6 +1868,8 @@ def analyze_6dof_wave_run(rows, omega_e, k_wave, w_amp_nom, B_h, r_calm_fx, r_ca
             round(math.degrees(th_mean), 3),
             round(math.degrees(psi_mean), 3),
         ],
+        "position_limit_hits": hits,
+        "rao_valid": rao_valid,
         "trace_50hz": {
             "t": [round(r["t"], 3) for r in sub],
             "x_mm": [round(r["x_cg"] * 1000.0, 2) for r in sub],
@@ -1609,9 +1883,14 @@ def analyze_6dof_wave_run(rows, omega_e, k_wave, w_amp_nom, B_h, r_calm_fx, r_ca
             "fy_N": [round(r["fy"], 2) for r in sub],
         },
     }
+    if acc_filter_gamma is not None:
+        out["acc_filter_gamma"] = float(acc_filter_gamma)
+    if invalid_reason is not None:
+        out["rao_invalid_reason"] = invalid_reason
+    return out
 
 
-def analyze_roll_decay(rows, free_step, hyd):
+def analyze_roll_decay(rows, free_step, hyd, position_limit_hits=None, acc_filter_gamma=None, label=""):
     t = np.array([r["t"] for r in rows], dtype=np.float64)
     phi_deg = np.array([math.degrees(r["roll"]) for r in rows], dtype=np.float64)
     wx = np.array([r["wx"] for r in rows], dtype=np.float64)
@@ -1646,8 +1925,22 @@ def analyze_roll_decay(rows, free_step, hyd):
         om_n = hyd["omega_n_roll_est_rad_s"]
         zeta = 0.0
 
+    hits = (
+        dict(position_limit_hits)
+        if position_limit_hits is not None
+        else {"x": 0, "y": 0, "z": 0, "roll": 0, "pitch": 0, "yaw": 0, "total": 0}
+    )
+    hits.setdefault("total", sum(int(hits.get(k, 0)) for k in ("x", "y", "z", "roll", "pitch", "yaw")))
+    decay_valid = int(hits["total"]) == 0
+    if not decay_valid:
+        tag_str = f"[{label}] " if label else ""
+        print(
+            f"WARNING {tag_str}Roll decay INVALID: position/attitude limit clamp triggered {hits['total']} times ({hits})",
+            file=sys.stderr,
+        )
+
     sub = rows[3::4]
-    return {
+    out = {
         "initial_roll_deg": round(float(phi_deg[rel_idx]), 3),
         "release_time_s": round(float(t[rel_idx]), 3),
         "extrema_t_s": [round(e[0], 3) for e in extrema],
@@ -1658,6 +1951,8 @@ def analyze_roll_decay(rows, free_step, hyd):
         "analytical_Tn_est_s": round(hyd["period_n_roll_est_s"], 4),
         "analytical_GM_T_m": round(hyd["GM_T_m"], 4),
         "damping_ratio_zeta": round(zeta, 4),
+        "position_limit_hits": hits,
+        "decay_valid": decay_valid,
         "trace_50hz": {
             "t": [round(r["t"], 3) for r in sub],
             "roll_deg": [round(math.degrees(r["roll"]), 3) for r in sub],
@@ -1666,6 +1961,18 @@ def analyze_roll_decay(rows, free_step, hyd):
             "eta_mid_mm": [round(r["eta_mid"] * 1000.0, 2) for r in sub],
         },
     }
+    if acc_filter_gamma is not None:
+        bias = acc_filter_damping_bias(om_n, DT, acc_filter_gamma)
+        out["acc_filter_gamma"] = float(acc_filter_gamma)
+        out["acc_filter_damping_bias"] = {
+            k: (round(v, 6) if isinstance(v, float) else v) for k, v in bias.items()
+        }
+        out["damping_ratio_zeta_first_order_lag_est"] = round(zeta - bias["delta_zeta_total"], 4)
+        out["damping_ratio_zeta_first_order_lag_note"] = (
+            "First-order pure-restoring-force phase-lag estimate only; "
+            "omits added-mass acceleration coupling and fluid-response lag."
+        )
+    return out
 
 
 def quat_to_euler_zyx_py(qw, qx, qy, qz):
@@ -1749,9 +2056,11 @@ def extract_2d_slices(bin_path, grid=GRID_HEAD, include_yz=False):
     return out
 
 
-def eval_calm_hydrostatic_tare(sk6_bench_c, B_h, chine, u_inf=U_INF, grid=GRID_HEAD, bc_mode="channel_head"):
-    tmp_in = os.path.join(BUILD_DIR, "tare_in.bin")
-    tmp_out = os.path.join(BUILD_DIR, "tare_out.bin")
+def eval_calm_hydrostatic_tare_6dof(sk6_bench_c, B_h, chine, u_inf=U_INF, grid=GRID_HEAD, bc_mode="channel_head"):
+    """Evaluate calm-water cut-cell hydrostatic forces & moments (including roll tare `mx_tare_Nm`)."""
+    build_dir = get_build_dir()
+    tmp_in = os.path.join(build_dir, "tare_in.bin")
+    tmp_out = os.path.join(build_dir, "tare_out.bin")
     build_initial_tank_buffer(
         tmp_in, w_amp=0.0, w_kx=2.0, w_ky=0.0, w_om0=4.4, u_inf=u_inf,
         B_h=B_h, chine=chine, eps_sdf=EPS_SDF,
@@ -1762,7 +2071,19 @@ def eval_calm_hydrostatic_tare(sk6_bench_c, B_h, chine, u_inf=U_INF, grid=GRID_H
     os.remove(tmp_in)
     os.remove(tmp_out)
     # vals = (water_vol, mix_ke, fx, fy, fz, mx, my, mz)
-    return float(vals[4]), float(vals[6])
+    return {
+        "fx_calm_N": float(vals[2]),
+        "fy_calm_N": float(vals[3]),
+        "fz_tare_N": float(vals[4]),
+        "mx_tare_Nm": float(vals[5]),
+        "my_tare_Nm": float(vals[6]),
+        "mz_calm_Nm": float(vals[7]),
+    }
+
+
+def eval_calm_hydrostatic_tare(sk6_bench_c, B_h, chine, u_inf=U_INF, grid=GRID_HEAD, bc_mode="channel_head"):
+    tares = eval_calm_hydrostatic_tare_6dof(sk6_bench_c, B_h, chine, u_inf=u_inf, grid=grid, bc_mode=bc_mode)
+    return tares["fz_tare_N"], tares["my_tare_Nm"]
 
 
 def parse_perf_line(stdout):
@@ -1779,7 +2100,13 @@ def parse_perf_line(stdout):
 # 5. Full 6-DOF C99 vs. Metal Parity & Complete 2-DOF + 6-DOF Seakeeping Campaign
 # =============================================================================
 
-def run_c_smoke_or_parity(basin_bins, run_metal=False, max_vol_drift=0.05):
+def run_c_smoke_or_parity(
+    basin_bins,
+    run_metal=False,
+    max_vol_drift=0.05,
+    acc_filter_gamma=None,
+    use_explicit_weight=False,
+):
     """
     Runs 10 steps (260 3D kernel dispatches) of fully unlocked 6-DOF (`dof_mask = 63`)
     bow-quartering oblique waves (beta = 135 deg, Fr = 0.20) on the 163,840-cell 6-DOF basin,
@@ -1788,15 +2115,22 @@ def run_c_smoke_or_parity(basin_bins, run_metal=False, max_vol_drift=0.05):
     grid = basin_bins["grid"]
     n_cells = grid["n_cells"]
     state_floats = 13 * n_cells
+    gamma_6dof = (
+        validate_acc_filter_gamma(acc_filter_gamma)
+        if acc_filter_gamma is not None
+        else DEFAULT_ACC_FILTER_GAMMA_6DOF
+    )
     hyd = exact_hull_hydrostatics(L_HULL, B_WIGLEY, T_DRAFT, 0.0)
-    fz_tare, my_tare = eval_calm_hydrostatic_tare(
+    calm_tares = eval_calm_hydrostatic_tare_6dof(
         basin_bins["sk6_bench_c"], B_WIGLEY, 0.0, u_inf=U_INF, grid=grid, bc_mode="basin_stokes_4wall"
     )
+    eq = resolve_gravity_tares(hyd, calm_tares, use_explicit_weight=use_explicit_weight)
     stf6 = stf_6dof_oblique_rao(1.25, beta_deg=135.0, B_h=B_WIGLEY, chine=0.0, u0=U_INF)
 
-    in_bin = os.path.join(BUILD_DIR, "parity6_in.bin")
-    out_c = os.path.join(BUILD_DIR, "parity6_out_c.bin")
-    tr_c = os.path.join(BUILD_DIR, "parity6_trace_c.csv")
+    build_dir = get_build_dir()
+    in_bin = os.path.join(build_dir, "parity6_in.bin")
+    out_c = os.path.join(build_dir, "parity6_out_c.bin")
+    tr_c = os.path.join(build_dir, "parity6_trace_c.csv")
     build_initial_tank_buffer(
         in_bin,
         w_amp=WAVE_AMP_6DOF,
@@ -1820,15 +2154,16 @@ def run_c_smoke_or_parity(basin_bins, run_metal=False, max_vol_drift=0.05):
         f"{hyd['I66_kgm2']:.6f}",
         f"{stf6['omega_e_rad_s']:.6f}",
         f"{OMEGA_MOOR_6DOF:.6f}",
-        "0.38",
+        f"{gamma_6dof:.6f}",
         "0.0",
-        f"{fz_tare:.6f}",
-        f"{my_tare:.6f}",
+        f"{eq['fz_tare_N']:.6f}",
+        f"{eq['my_tare_Nm']:.6f}",
         "0",
         "0",
     ]
+    mx_tare_arg = f"{eq['mx_tare_Nm']:.6f}"
     res_c = subprocess.run(
-        [basin_bins["fsi_c"], in_bin, out_c, *args_common, tr_c],
+        [basin_bins["fsi_c"], in_bin, out_c, *args_common, tr_c, mx_tare_arg],
         check=True, capture_output=True, text=True,
     )
     perf_c = parse_perf_line(res_c.stdout)
@@ -1845,12 +2180,17 @@ def run_c_smoke_or_parity(basin_bins, run_metal=False, max_vol_drift=0.05):
     )
 
     if not run_metal:
-        return {"c99_10step_6dof": perf_c}
+        return {
+            "c99_10step_6dof": perf_c,
+            "acc_filter_gamma": gamma_6dof,
+            "equilibrium_accounting": eq,
+            "position_limit_hits": extract_position_limit_hits(perf_c),
+        }
 
-    out_m = os.path.join(BUILD_DIR, "parity6_out_m.bin")
-    tr_m = os.path.join(BUILD_DIR, "parity6_trace_m.csv")
+    out_m = os.path.join(build_dir, "parity6_out_m.bin")
+    tr_m = os.path.join(build_dir, "parity6_trace_m.csv")
     res_m = subprocess.run(
-        [basin_bins["fsi_metal"], basin_bins["pipe_metal_shader"], in_bin, out_m, *args_common, tr_m],
+        [basin_bins["fsi_metal"], basin_bins["pipe_metal_shader"], in_bin, out_m, *args_common, tr_m, mx_tare_arg],
         check=True, capture_output=True, text=True,
     )
     perf_m = parse_perf_line(res_m.stdout)
@@ -1888,6 +2228,9 @@ def run_c_smoke_or_parity(basin_bins, run_metal=False, max_vol_drift=0.05):
         "beta_deg": 135.0,
         "steps": steps_p,
         "dispatches": steps_p * DISPATCHES_PER_STEP,
+        "acc_filter_gamma": gamma_6dof,
+        "equilibrium_accounting": eq,
+        "position_limit_hits": extract_position_limit_hits(perf_m),
         "max_abs_alpha_chi_vel": max_abs_kin,
         "mean_abs_alpha_chi_vel": mean_abs_kin,
         "max_abs_prgh_pa": max_abs_prgh_pa,
@@ -1904,13 +2247,36 @@ def run_c_smoke_or_parity(basin_bins, run_metal=False, max_vol_drift=0.05):
     }
 
 
-def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
+def run_full_gpu_campaign(
+    all_bins,
+    cutcell_bench,
+    max_vol_drift=0.05,
+    acc_filter_gamma=None,
+    use_explicit_weight=False,
+):
     head_bins = all_bins["head"]
     basin_bins = all_bins["basin"]
+    gamma_2dof = (
+        validate_acc_filter_gamma(acc_filter_gamma)
+        if acc_filter_gamma is not None
+        else DEFAULT_ACC_FILTER_GAMMA_2DOF
+    )
+    gamma_6dof = (
+        validate_acc_filter_gamma(acc_filter_gamma)
+        if acc_filter_gamma is not None
+        else DEFAULT_ACC_FILTER_GAMMA_6DOF
+    )
 
     print("\n=== Running 10-Step Full 6-DOF Oblique-Wave (beta = 135 deg) C99 vs. Apple Metal GPU Parity ===")
-    parity = run_c_smoke_or_parity(basin_bins, run_metal=True, max_vol_drift=max_vol_drift)
+    parity = run_c_smoke_or_parity(
+        basin_bins,
+        run_metal=True,
+        max_vol_drift=max_vol_drift,
+        acc_filter_gamma=gamma_6dof,
+        use_explicit_weight=use_explicit_weight,
+    )
     vol_violations = []
+    clamp_violations = []
 
     hyd_wig = exact_hull_hydrostatics(L_HULL, B_WIGLEY, T_DRAFT, 0.0)
     hyd_ch = exact_hull_hydrostatics(L_HULL, B_CHINE_EQ, T_DRAFT, 0.75)
@@ -1932,8 +2298,9 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
         fz_tare,
         my_tare,
         fx_tare=0.0,
+        mx_tare=0.0,
         omega_moor=0.0,
-        gamma_relax=0.45,
+        gamma_relax=gamma_2dof,
         roll_init_deg=0.0,
         ramp_steps=0,
         free_step=25,
@@ -1942,9 +2309,10 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
         grid = bins_obj["grid"]
         n_cells = grid["n_cells"]
         state_floats = 13 * n_cells
-        in_p = os.path.join(BUILD_DIR, f"{tag}_in.bin")
-        out_p = os.path.join(BUILD_DIR, f"{tag}_out.bin")
-        tr_p = os.path.join(BUILD_DIR, f"{tag}_trace.csv")
+        build_dir = get_build_dir()
+        in_p = os.path.join(build_dir, f"{tag}_in.bin")
+        out_p = os.path.join(build_dir, f"{tag}_out.bin")
+        tr_p = os.path.join(build_dir, f"{tag}_trace.csv")
         build_initial_tank_buffer(
             in_p,
             w_amp=w_amp,
@@ -1979,10 +2347,16 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
                 str(ramp_steps),
                 str(free_step),
                 tr_p,
+                f"{mx_tare:.6f}",
             ],
             check=True, capture_output=True, text=True,
         )
+        if res.stderr.strip():
+            print(res.stderr.strip(), file=sys.stderr)
         perf = parse_perf_line(res.stdout)
+        hits = extract_position_limit_hits(perf)
+        if hits["total"] > 0:
+            clamp_violations.append(f"seakeeping/{tag}: position_limit_hits={hits}")
         rows = read_trace_csv(tr_p)
         raw_in = np.fromfile(in_p, dtype=np.float32)[:state_floats].reshape((n_cells, 13))
         vol0 = float(np.sum((raw_in[:, 3] > -1.125) * (1.0 - raw_in[:, 2]) * raw_in[:, 0], dtype=np.float64) * (DX ** 3))
@@ -2000,11 +2374,17 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
     # =========================================================================
     # Part A. Locked-2-DOF (`dof_mask = 20`) Journee (1992) Head-Wave Campaign (`160 x 32 x 20`)
     # =========================================================================
-    fz_tare_wig, my_tare_wig = eval_calm_hydrostatic_tare(head_bins["sk6_bench_c"], B_WIGLEY, 0.0, u_inf=U_INF, grid=GRID_HEAD)
+    eq_head_wig = resolve_gravity_tares(
+        hyd_wig,
+        eval_calm_hydrostatic_tare_6dof(head_bins["sk6_bench_c"], B_WIGLEY, 0.0, u_inf=U_INF, grid=GRID_HEAD),
+        use_explicit_weight=use_explicit_weight,
+    )
     print("\n=== [Part A] Locked-2-DOF Calm-Water Free-Heave/Pitch Towing Tare (Fr = 0.20, 700 steps = 3.50 s) ===")
     perf_calm, rows_calm, _, _ = execute_gpu_case(
         head_bins, "calm_wigley4", 700, DOF_2DOF_HEAVE_PITCH,
-        0.0, 1.6755, 0.0, 4.02, 5.84, U_INF, B_WIGLEY, 0.0, hyd_wig, fz_tare_wig, my_tare_wig,
+        0.0, 1.6755, 0.0, 4.02, 5.84, U_INF, B_WIGLEY, 0.0, hyd_wig,
+        eq_head_wig["fz_tare_N"], eq_head_wig["my_tare_Nm"], mx_tare=eq_head_wig["mx_tare_Nm"],
+        gamma_relax=gamma_2dof,
     )
     tail_calm = rows_calm[-200:]
     r_calm_fx = float(np.mean([r["fx"] for r in tail_calm]))
@@ -2027,9 +2407,15 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
         perf, rows, out_p, ab = execute_gpu_case(
             head_bins, tag, steps, DOF_2DOF_HEAVE_PITCH,
             WAVE_AMP, stf["k_rad_per_m"], 0.0, stf["omega0_rad_s"], stf["omega_e_rad_s"],
-            U_INF, B_WIGLEY, 0.0, hyd_wig, fz_tare_wig, my_tare_wig,
+            U_INF, B_WIGLEY, 0.0, hyd_wig,
+            eq_head_wig["fz_tare_N"], eq_head_wig["my_tare_Nm"], mx_tare=eq_head_wig["mx_tare_Nm"],
+            gamma_relax=gamma_2dof,
         )
-        metrics = analyze_wave_run(rows, stf["omega_e_rad_s"], stf["k_rad_per_m"], WAVE_AMP, B_WIGLEY, r_calm_fx)
+        hits = extract_position_limit_hits(perf)
+        metrics = analyze_wave_run(
+            rows, stf["omega_e_rad_s"], stf["k_rad_per_m"], WAVE_AMP, B_WIGLEY, r_calm_fx,
+            position_limit_hits=hits, acc_filter_gamma=gamma_2dof, label=tag,
+        )
         head_gpu_ms += perf["gpu_ms"]
         head_steps += steps
 
@@ -2037,7 +2423,8 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
             f"  lam/L={r_lam:4.2f} ({steps} steps, {perf['gpu_ms']:6.1f} ms GPU, {perf['ms_per_step']:.2f} ms/step): "
             f"Heave RAO = {metrics['heave_rao_probe']:.3f} (STF {stf['heave_rao']:.3f}) | "
             f"Pitch RAO = {metrics['pitch_rao_probe']:.3f} (STF {stf['pitch_rao']:.3f}) | "
-            f"sigma_AW = {metrics['sigma_aw']:.3f} (STF {stf['sigma_aw']:.3f})"
+            f"sigma_AW = {metrics['sigma_aw']:.3f} (STF {stf['sigma_aw']:.3f}) | "
+            f"clamp_hits={hits['total']} rao_valid={metrics['rao_valid']}"
         )
         if r_lam in (1.00, 1.25, 1.50):
             featured_slices[f"wigley_{r_lam:.2f}"] = extract_2d_slices(out_p, grid=GRID_HEAD)
@@ -2046,17 +2433,26 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
             "lambda_over_L": r_lam,
             "steps": steps,
             "sim_time_s": round(steps * DT, 2),
+            "acc_filter_gamma": gamma_2dof,
+            "position_limit_hits": hits,
+            "rao_valid": metrics["rao_valid"],
             "perf": perf,
             "alpha_bounds": [round(ab[0], 6), round(ab[1], 6)],
             "strip_theory_ref": stf,
             "vof_cfd": metrics,
         })
 
-    fz_tare_ch, my_tare_ch = eval_calm_hydrostatic_tare(head_bins["sk6_bench_c"], B_CHINE_EQ, 0.75, u_inf=U_INF, grid=GRID_HEAD)
+    eq_head_ch = resolve_gravity_tares(
+        hyd_ch,
+        eval_calm_hydrostatic_tare_6dof(head_bins["sk6_bench_c"], B_CHINE_EQ, 0.75, u_inf=U_INF, grid=GRID_HEAD),
+        use_explicit_weight=use_explicit_weight,
+    )
     print(f"\n=== [Part A] Equal-Displacement Flared Hard-Chine V-Hull Head Waves (chine=0.75, B={B_CHINE_EQ:.4f} m) ===")
     perf_ch_calm, rows_ch_calm, _, _ = execute_gpu_case(
         head_bins, "calm_chine", 700, DOF_2DOF_HEAVE_PITCH,
-        0.0, 1.6755, 0.0, 4.02, 5.84, U_INF, B_CHINE_EQ, 0.75, hyd_ch, fz_tare_ch, my_tare_ch,
+        0.0, 1.6755, 0.0, 4.02, 5.84, U_INF, B_CHINE_EQ, 0.75, hyd_ch,
+        eq_head_ch["fz_tare_N"], eq_head_ch["my_tare_Nm"], mx_tare=eq_head_ch["mx_tare_Nm"],
+        gamma_relax=gamma_2dof,
     )
     r_calm_ch = float(np.mean([r["fx"] for r in rows_ch_calm[-200:]]))
     stf_ch = stf_strip_theory_rao(1.25, B_h=B_CHINE_EQ, chine=0.75)
@@ -2064,9 +2460,15 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
     perf_ch, rows_ch, out_ch, _ = execute_gpu_case(
         head_bins, "chine_lam_1p25", steps_ch, DOF_2DOF_HEAVE_PITCH,
         WAVE_AMP, stf_ch["k_rad_per_m"], 0.0, stf_ch["omega0_rad_s"], stf_ch["omega_e_rad_s"],
-        U_INF, B_CHINE_EQ, 0.75, hyd_ch, fz_tare_ch, my_tare_ch,
+        U_INF, B_CHINE_EQ, 0.75, hyd_ch,
+        eq_head_ch["fz_tare_N"], eq_head_ch["my_tare_Nm"], mx_tare=eq_head_ch["mx_tare_Nm"],
+        gamma_relax=gamma_2dof,
     )
-    metrics_ch = analyze_wave_run(rows_ch, stf_ch["omega_e_rad_s"], stf_ch["k_rad_per_m"], WAVE_AMP, B_CHINE_EQ, r_calm_ch)
+    hits_ch = extract_position_limit_hits(perf_ch)
+    metrics_ch = analyze_wave_run(
+        rows_ch, stf_ch["omega_e_rad_s"], stf_ch["k_rad_per_m"], WAVE_AMP, B_CHINE_EQ, r_calm_ch,
+        position_limit_hits=hits_ch, acc_filter_gamma=gamma_2dof, label="chine_lam_1p25",
+    )
     featured_slices["chine_1.25"] = extract_2d_slices(out_ch, grid=GRID_HEAD)
     head_gpu_ms += perf_ch_calm["gpu_ms"] + perf_ch["gpu_ms"]
     head_steps += 700 + steps_ch
@@ -2074,46 +2476,67 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
         f"  Flared V-Chine lam/L=1.25 ({perf_ch['gpu_ms']:.1f} ms GPU): "
         f"Heave RAO = {metrics_ch['heave_rao_probe']:.3f} (STF {stf_ch['heave_rao']:.3f}) | "
         f"Pitch RAO = {metrics_ch['pitch_rao_probe']:.3f} (STF {stf_ch['pitch_rao']:.3f}) | "
-        f"sigma_AW = {metrics_ch['sigma_aw']:.3f} (STF {stf_ch['sigma_aw']:.3f})"
+        f"sigma_AW = {metrics_ch['sigma_aw']:.3f} (STF {stf_ch['sigma_aw']:.3f}) | "
+        f"clamp_hits={hits_ch['total']} rao_valid={metrics_ch['rao_valid']}"
     )
 
     # =========================================================================
     # Part B. 6-DOF Calm-Water Free Roll Decay (`dof_mask = 28`, `128 x 64 x 20` Basin)
     # =========================================================================
     print("\n=== [Part B] 6-DOF Free Roll Decay (phi_0 = 10.0 deg, 4-Wall Beach, 700 steps = 3.50 s on 128x64x20 Basin) ===")
-    fz_b_wig0, my_b_wig0 = eval_calm_hydrostatic_tare(
-        basin_bins["sk6_bench_c"], B_WIGLEY, 0.0, u_inf=0.0, grid=GRID_BASIN, bc_mode="basin_calm_beach"
+    eq_b_wig0 = resolve_gravity_tares(
+        hyd_wig,
+        eval_calm_hydrostatic_tare_6dof(
+            basin_bins["sk6_bench_c"], B_WIGLEY, 0.0, u_inf=0.0, grid=GRID_BASIN, bc_mode="basin_calm_beach"
+        ),
+        use_explicit_weight=use_explicit_weight,
     )
-    fz_b_ch0, my_b_ch0 = eval_calm_hydrostatic_tare(
-        basin_bins["sk6_bench_c"], B_CHINE_EQ, 0.75, u_inf=0.0, grid=GRID_BASIN, bc_mode="basin_calm_beach"
+    eq_b_ch0 = resolve_gravity_tares(
+        hyd_ch,
+        eval_calm_hydrostatic_tare_6dof(
+            basin_bins["sk6_bench_c"], B_CHINE_EQ, 0.75, u_inf=0.0, grid=GRID_BASIN, bc_mode="basin_calm_beach"
+        ),
+        use_explicit_weight=use_explicit_weight,
     )
 
     roll_steps = 700
     roll_free_step = 15
     perf_rd_wig, rows_rd_wig, out_rd_wig, _ = execute_gpu_case(
         basin_bins, "roll_decay_wigley", roll_steps, DOF_ROLL_DECAY,
-        0.0, 1.6755, 0.0, 4.02, 4.02, 0.0, B_WIGLEY, 0.0, hyd_wig, fz_b_wig0, my_b_wig0,
-        gamma_relax=0.45, roll_init_deg=10.0, free_step=roll_free_step, bc_mode="basin_calm_beach",
+        0.0, 1.6755, 0.0, 4.02, 4.02, 0.0, B_WIGLEY, 0.0, hyd_wig,
+        eq_b_wig0["fz_tare_N"], eq_b_wig0["my_tare_Nm"], mx_tare=eq_b_wig0["mx_tare_Nm"],
+        gamma_relax=gamma_2dof, roll_init_deg=10.0, free_step=roll_free_step, bc_mode="basin_calm_beach",
     )
-    rd_wig = analyze_roll_decay(rows_rd_wig, roll_free_step, hyd_wig)
+    hits_rd_wig = extract_position_limit_hits(perf_rd_wig)
+    rd_wig = analyze_roll_decay(
+        rows_rd_wig, roll_free_step, hyd_wig,
+        position_limit_hits=hits_rd_wig, acc_filter_gamma=gamma_2dof, label="roll_decay_wigley",
+    )
     featured_slices["roll_decay_wigley"] = extract_2d_slices(out_rd_wig, grid=GRID_BASIN, include_yz=True)
     print(
         f"  Wigley IV (chine=0.00, GM_T={hyd_wig['GM_T_m']:.3f} m): "
         f"T_n = {rd_wig['natural_period_Tn_s']:.3f} s (est {hyd_wig['period_n_roll_est_s']:.3f} s), "
-        f"damping zeta = {rd_wig['damping_ratio_zeta']:.4f}, extrema = {rd_wig['extrema_roll_deg']} deg ({perf_rd_wig['gpu_ms']:.1f} ms GPU)"
+        f"damping zeta = {rd_wig['damping_ratio_zeta']:.4f} (gamma={gamma_2dof:.2f}, 1st-order lag est {rd_wig['damping_ratio_zeta_first_order_lag_est']:.4f}), "
+        f"extrema = {rd_wig['extrema_roll_deg']} deg ({perf_rd_wig['gpu_ms']:.1f} ms GPU)"
     )
 
     perf_rd_ch, rows_rd_ch, out_rd_ch, _ = execute_gpu_case(
         basin_bins, "roll_decay_chine", roll_steps, DOF_ROLL_DECAY,
-        0.0, 1.6755, 0.0, 4.02, 4.02, 0.0, B_CHINE_EQ, 0.75, hyd_ch, fz_b_ch0, my_b_ch0,
-        gamma_relax=0.45, roll_init_deg=10.0, free_step=roll_free_step, bc_mode="basin_calm_beach",
+        0.0, 1.6755, 0.0, 4.02, 4.02, 0.0, B_CHINE_EQ, 0.75, hyd_ch,
+        eq_b_ch0["fz_tare_N"], eq_b_ch0["my_tare_Nm"], mx_tare=eq_b_ch0["mx_tare_Nm"],
+        gamma_relax=gamma_2dof, roll_init_deg=10.0, free_step=roll_free_step, bc_mode="basin_calm_beach",
     )
-    rd_ch = analyze_roll_decay(rows_rd_ch, roll_free_step, hyd_ch)
+    hits_rd_ch = extract_position_limit_hits(perf_rd_ch)
+    rd_ch = analyze_roll_decay(
+        rows_rd_ch, roll_free_step, hyd_ch,
+        position_limit_hits=hits_rd_ch, acc_filter_gamma=gamma_2dof, label="roll_decay_chine",
+    )
     featured_slices["roll_decay_chine"] = extract_2d_slices(out_rd_ch, grid=GRID_BASIN, include_yz=True)
     print(
         f"  Flared Hard-Chine (chine=0.75, GM_T={hyd_ch['GM_T_m']:.3f} m): "
         f"T_n = {rd_ch['natural_period_Tn_s']:.3f} s (est {hyd_ch['period_n_roll_est_s']:.3f} s), "
-        f"damping zeta = {rd_ch['damping_ratio_zeta']:.4f}, extrema = {rd_ch['extrema_roll_deg']} deg ({perf_rd_ch['gpu_ms']:.1f} ms GPU)"
+        f"damping zeta = {rd_ch['damping_ratio_zeta']:.4f} (gamma={gamma_2dof:.2f}, 1st-order lag est {rd_ch['damping_ratio_zeta_first_order_lag_est']:.4f}), "
+        f"extrema = {rd_ch['extrema_roll_deg']} deg ({perf_rd_ch['gpu_ms']:.1f} ms GPU)"
     )
 
     basin_gpu_ms = perf_rd_wig["gpu_ms"] + perf_rd_ch["gpu_ms"]
@@ -2123,13 +2546,18 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
     # Part C. Full 6-DOF (`dof_mask = 63`) Directional Wave Heading Sweep (`128 x 64 x 20` Basin)
     # =========================================================================
     print("\n=== [Part C] Full 6-DOF Directional Oblique & Beam-Wave Basin Campaign (128x64x20 = 163,840 cells) ===")
-    fz_b_wig_u, my_b_wig_u = eval_calm_hydrostatic_tare(
-        basin_bins["sk6_bench_c"], B_WIGLEY, 0.0, u_inf=U_INF, grid=GRID_BASIN, bc_mode="basin_stokes_4wall"
+    eq_b_wig_u = resolve_gravity_tares(
+        hyd_wig,
+        eval_calm_hydrostatic_tare_6dof(
+            basin_bins["sk6_bench_c"], B_WIGLEY, 0.0, u_inf=U_INF, grid=GRID_BASIN, bc_mode="basin_stokes_4wall"
+        ),
+        use_explicit_weight=use_explicit_weight,
     )
     perf_b_calm, rows_b_calm, _, _ = execute_gpu_case(
         basin_bins, "basin_calm_wigley_fr020", 600, DOF_2DOF_HEAVE_PITCH,
-        0.0, 1.6755, 0.0, 4.02, 5.84, U_INF, B_WIGLEY, 0.0, hyd_wig, fz_b_wig_u, my_b_wig_u,
-        bc_mode="basin_stokes_4wall",
+        0.0, 1.6755, 0.0, 4.02, 5.84, U_INF, B_WIGLEY, 0.0, hyd_wig,
+        eq_b_wig_u["fz_tare_N"], eq_b_wig_u["my_tare_Nm"], mx_tare=eq_b_wig_u["mx_tare_Nm"],
+        gamma_relax=gamma_2dof, bc_mode="basin_stokes_4wall",
     )
     r_basin_calm_fx = float(np.mean([r["fx"] for r in rows_b_calm[-180:]]))
     r_basin_calm_fy = float(np.mean([r["fy"] for r in rows_b_calm[-180:]]))
@@ -2147,8 +2575,7 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
             "hyd": hyd_wig,
             "beta_deg": 180.0,
             "u0": U_INF,
-            "fz_tare": fz_b_wig_u,
-            "my_tare": my_b_wig_u,
+            "eq": eq_b_wig_u,
             "r_calm_fx": r_basin_calm_fx,
             "steps": 860,
         },
@@ -2161,8 +2588,7 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
             "hyd": hyd_wig,
             "beta_deg": 135.0,
             "u0": U_INF,
-            "fz_tare": fz_b_wig_u,
-            "my_tare": my_b_wig_u,
+            "eq": eq_b_wig_u,
             "r_calm_fx": r_basin_calm_fx,
             "steps": 920,
         },
@@ -2175,8 +2601,7 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
             "hyd": hyd_wig,
             "beta_deg": 90.0,
             "u0": 0.0,
-            "fz_tare": fz_b_wig0,
-            "my_tare": my_b_wig0,
+            "eq": eq_b_wig0,
             "r_calm_fx": 0.0,
             "steps": 920,
         },
@@ -2189,8 +2614,7 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
             "hyd": hyd_ch,
             "beta_deg": 90.0,
             "u0": 0.0,
-            "fz_tare": fz_b_ch0,
-            "my_tare": my_b_ch0,
+            "eq": eq_b_ch0,
             "r_calm_fx": 0.0,
             "steps": 920,
         },
@@ -2215,23 +2639,27 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
             sp["B_h"],
             sp["chine"],
             sp["hyd"],
-            sp["fz_tare"],
-            sp["my_tare"],
+            sp["eq"]["fz_tare_N"],
+            sp["eq"]["my_tare_Nm"],
             fx_tare=sp["r_calm_fx"],
+            mx_tare=sp["eq"]["mx_tare_Nm"],
             omega_moor=OMEGA_MOOR_6DOF,
-            gamma_relax=0.38,
+            gamma_relax=gamma_6dof,
             free_step=25,
             bc_mode="basin_stokes_4wall",
         )
+        hits6 = extract_position_limit_hits(perf6)
         m6 = analyze_6dof_wave_run(
-            rows6, stf6["omega_e_rad_s"], stf6["k_rad_per_m"], WAVE_AMP_6DOF, sp["B_h"], sp["r_calm_fx"]
+            rows6, stf6["omega_e_rad_s"], stf6["k_rad_per_m"], WAVE_AMP_6DOF, sp["B_h"], sp["r_calm_fx"],
+            position_limit_hits=hits6, acc_filter_gamma=gamma_6dof, label=f"6dof_{sp['key']}",
         )
         basin_gpu_ms += perf6["gpu_ms"]
         basin_steps += sp["steps"]
         featured_slices[f"6dof_{sp['key']}"] = extract_2d_slices(out6, grid=GRID_BASIN, include_yz=True)
 
         print(
-            f"  {sp['label']} ({perf6['gpu_ms']:.1f} ms GPU, {perf6['ms_per_step']:.2f} ms/step):\n"
+            f"  {sp['label']} ({perf6['gpu_ms']:.1f} ms GPU, {perf6['ms_per_step']:.2f} ms/step, "
+            f"clamp_hits={hits6['total']} rao_valid={m6['rao_valid']}):\n"
             f"    RAOs [VOF vs 6-DOF STF]: "
             f"Surge={m6['surge_rao']:.3f} ({stf6['surge_rao']:.3f}), "
             f"Sway={m6['sway_rao']:.3f} ({stf6['sway_rao']:.3f}), "
@@ -2252,6 +2680,10 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
             "lambda_over_L": 1.25,
             "steps": sp["steps"],
             "sim_time_s": round(sp["steps"] * DT, 2),
+            "acc_filter_gamma": gamma_6dof,
+            "position_limit_hits": hits6,
+            "rao_valid": m6["rao_valid"],
+            "equilibrium_accounting": sp["eq"],
             "perf": perf6,
             "alpha_bounds": [round(ab6[0], 6), round(ab6[1], 6)],
             "strip_theory_6dof_ref": stf6,
@@ -2277,6 +2709,37 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
 
     results = {
         "benchmark": "3D 6-DOF Two-Phase Free-Surface Seakeeping VOF + Analytic SE(3) SDF Smooth Cut-Cell + Implicit Brinkman Quaternion FSI",
+        "integrator_config": {
+            "acc_filter_gamma_override": acc_filter_gamma,
+            "acc_filter_gamma_2dof_3dof": gamma_2dof,
+            "acc_filter_gamma_6dof": gamma_6dof,
+            "gravity_model": "explicit_weight" if use_explicit_weight else "calm_water_tare",
+            "position_limits_m": {"x": POS_LIMITS_M[0], "y": POS_LIMITS_M[1], "z": POS_LIMITS_M[2]},
+            "attitude_limits_rad": {
+                "roll": round(ANG_LIMITS_RAD[0], 6),
+                "pitch": round(ANG_LIMITS_RAD[1], 6),
+                "yaw": round(ANG_LIMITS_RAD[2], 6),
+            },
+            "roll_damping_bias_wigley": {
+                k: (round(v, 6) if isinstance(v, float) else v)
+                for k, v in acc_filter_damping_bias(hyd_wig["omega_n_roll_est_rad_s"], DT, gamma_2dof).items()
+            },
+            "roll_damping_bias_chine": {
+                k: (round(v, 6) if isinstance(v, float) else v)
+                for k, v in acc_filter_damping_bias(hyd_ch["omega_n_roll_est_rad_s"], DT, gamma_2dof).items()
+            },
+            "roll_damping_bias_note": (
+                "First-order pure-restoring-force linear-oscillator estimate only; "
+                "omits added-mass acceleration coupling and fluid-response lag."
+            ),
+            "equilibrium_accounting": {
+                "head_wigley": eq_head_wig,
+                "head_chine": eq_head_ch,
+                "basin_wigley_u0": eq_b_wig0,
+                "basin_chine_u0": eq_b_ch0,
+                "basin_wigley_fr020": eq_b_wig_u,
+            },
+        },
         "vessel": {
             "name": "Journee (1992, DUT Report 0909) Wigley Hull IV & Morphable Flared Hard-Chine V-Hull",
             "L_m": L_HULL,
@@ -2323,6 +2786,9 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
             "R_calm_N": round(r_calm_fx, 3),
             "dynamic_sinkage_mm": round(sink_calm_mm, 3),
             "dynamic_trim_deg": round(trim_calm_deg, 4),
+            "acc_filter_gamma": gamma_2dof,
+            "position_limit_hits": extract_position_limit_hits(perf_calm),
+            "equilibrium_accounting": eq_head_wig,
             "perf": perf_calm,
         },
         "wigley_head_wave_sweep": wave_cases,
@@ -2332,6 +2798,9 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
             "mass_kg": round(hyd_ch["mass_kg"], 2),
             "R_calm_N": round(r_calm_ch, 3),
             "steps": steps_ch,
+            "acc_filter_gamma": gamma_2dof,
+            "position_limit_hits": hits_ch,
+            "rao_valid": metrics_ch["rao_valid"],
             "perf": perf_ch,
             "strip_theory_ref": stf_ch,
             "vof_cfd": metrics_ch,
@@ -2341,12 +2810,14 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
             "initial_heel_deg": 10.0,
             "steps": roll_steps,
             "sim_time_s": round(roll_steps * DT, 2),
+            "acc_filter_gamma": gamma_2dof,
             "wigley": {
                 "chine": 0.0,
                 "B_m": B_WIGLEY,
                 "GM_T_m": round(hyd_wig["GM_T_m"], 4),
                 "C44_Nm_per_rad": round(hyd_wig["C44_Nm_per_rad"], 2),
                 "I44_kgm2": round(hyd_wig["I44_kgm2"], 4),
+                "position_limit_hits": hits_rd_wig,
                 "perf": perf_rd_wig,
                 "decay": rd_wig,
             },
@@ -2356,6 +2827,7 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
                 "GM_T_m": round(hyd_ch["GM_T_m"], 4),
                 "C44_Nm_per_rad": round(hyd_ch["C44_Nm_per_rad"], 2),
                 "I44_kgm2": round(hyd_ch["I44_kgm2"], 4),
+                "position_limit_hits": hits_rd_ch,
                 "perf": perf_rd_ch,
                 "decay": rd_ch,
             },
@@ -2365,6 +2837,7 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
             "lambda_over_L": 1.25,
             "wave_amp_m": WAVE_AMP_6DOF,
             "omega_moor_rad_s": OMEGA_MOOR_6DOF,
+            "acc_filter_gamma": gamma_6dof,
             "basin_calm_R_N": round(r_basin_calm_fx, 3),
             "cases": directional_6dof_cases,
             "strip_theory_heading_curves": {
@@ -2412,6 +2885,10 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
             "passed": len(vol_violations) == 0,
             "violations": vol_violations,
         },
+        "position_limit_gate": {
+            "passed": len(clamp_violations) == 0,
+            "violations": clamp_violations,
+        },
     }
 
     out_json = os.path.join(SK_DIR, "seakeeping_results.json")
@@ -2425,14 +2902,18 @@ def run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=0.05):
     )
     if vol_violations:
         raise RuntimeError("Volume conservation gate failed:\n  " + "\n  ".join(vol_violations))
+    if clamp_violations:
+        raise RuntimeError("Position/attitude limit gate failed (clamped RAO invalid):\n  " + "\n  ".join(clamp_violations))
 
 
 def load_existing_bins():
+    build_dir = get_build_dir()
     out = {}
     for key, grid in [("head", GRID_HEAD), ("basin", GRID_BASIN)]:
-        gdir = os.path.join(BUILD_DIR, grid["tag"])
+        gdir = os.path.join(build_dir, grid["tag"])
         out[key] = {
             "grid": grid,
+            "gdir": gdir,
             "pipe_metal_shader": os.path.join(gdir, "pipe", "pipeline.metal"),
             "sk6_bench_c": os.path.join(gdir, "sk6", "bench_c"),
             "fsi_c": os.path.join(gdir, "seakeeping_fsi_c"),
@@ -2441,19 +2922,76 @@ def load_existing_bins():
     return out
 
 
-def main():
+def bins_match_digest(existing):
+    if not all(os.path.isfile(v["fsi_metal"]) and os.path.isfile(v["fsi_c"]) for v in existing.values()):
+        return False
+    try:
+        lam_bin = find_lam_bin(ROOT)
+        for v in existing.values():
+            tag = v["grid"]["tag"]
+            gdir = v.get("gdir") or os.path.dirname(v["fsi_c"])
+            digest = compute_source_digest(
+                lam_bin, CORPUS, f"seakeeping_fsi:{tag}", extra_files=[os.path.abspath(__file__)]
+            )
+            verify_work_digest(gdir, digest, context=f"seakeeping_fsi:{tag}")
+        return True
+    except Exception as exc:
+        msg = str(exc)
+        msg = msg.replace("Re-run --prep before continuing.", "Re-run without --skip-compile.")
+        msg = msg.replace(
+            "re-run --prep to regenerate outputs matching current sources",
+            "re-run without --skip-compile to regenerate binaries matching current sources",
+        )
+        print(f"Notice: --skip-compile cache invalidated ({msg}); recompiling.", file=sys.stderr)
+        return False
+
+
+_existing_bins_match_digest = bins_match_digest
+
+
+def build_arg_parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--compile-only", action="store_true", help="Compile binaries, run 6-DOF SDF vs Voxel benchmark & 10-step C99 smoke test")
     ap.add_argument("--run-gpu", action="store_true", help="Run 6-DOF C99 vs Metal parity + full 15-run Apple Metal GPU wave-tank & 6-DOF basin campaign")
-    ap.add_argument("--skip-compile", action="store_true", help="Reuse existing compiled binaries in /tmp/lam_seakeeping_build")
+    ap.add_argument("--skip-compile", action="store_true", help="Reuse existing digest-verified compiled binaries in the build directory")
     ap.add_argument("--max-vol-drift", type=float, default=0.05, help="Fail if |dV/V0| exceeds this relative threshold")
+    ap.add_argument(
+        "--acc-filter-gamma",
+        type=float,
+        default=None,
+        help=(
+            "Low-pass acceleration filter factor gamma in (0, 1] (1.0 disables artificial filtering; "
+            f"default uses mode-specific stability values {DEFAULT_ACC_FILTER_GAMMA_2DOF} for 2/3-DOF "
+            f"and {DEFAULT_ACC_FILTER_GAMMA_6DOF} for 6-DOF, recorded with analytical damping bias in JSON)"
+        ),
+    )
+    ap.add_argument(
+        "--use-explicit-weight",
+        action="store_true",
+        help="Apply analytical weight -m*g directly (fz_tare=m*g, mx_tare=my_tare=0) instead of calm-water hydrostatic tares",
+    )
+    ap.add_argument(
+        "--write-metal-snapshot",
+        action="store_true",
+        help="Overwrite tracked lam_seakeeping/generated_seakeeping_pipeline.metal during compilation (off by default)",
+    )
+    return ap
+
+
+def main():
+    ap = build_arg_parser()
     args = ap.parse_args()
+    if args.acc_filter_gamma is not None:
+        try:
+            validate_acc_filter_gamma(args.acc_filter_gamma)
+        except ValueError as exc:
+            ap.error(str(exc))
 
     existing = load_existing_bins()
-    if args.skip_compile and all(os.path.isfile(v["fsi_metal"]) for v in existing.values()):
+    if args.skip_compile and bins_match_digest(existing):
         all_bins = existing
     else:
-        all_bins = compile_all_fsi_binaries()
+        all_bins = compile_all_fsi_binaries(write_metal_snapshot=args.write_metal_snapshot)
 
     print("\n=== Benchmarking Analytic SE(3) SDF Smooth Cut-Cell vs. Binary Voxel 6-DOF Hydrostatics (102,400-Cell 3D Grid) ===")
     cutcell_bench = benchmark_sdf_cutcell_vs_voxel(all_bins["head"]["sk6_bench_c"])
@@ -2480,9 +3018,21 @@ def main():
 
     if args.compile_only and not args.run_gpu:
         print("\n=== Running 10-Step Coupled Full 6-DOF Oblique-Wave FSI C99 Smoke Test ===")
-        run_c_smoke_or_parity(all_bins["basin"], run_metal=False, max_vol_drift=args.max_vol_drift)
+        run_c_smoke_or_parity(
+            all_bins["basin"],
+            run_metal=False,
+            max_vol_drift=args.max_vol_drift,
+            acc_filter_gamma=args.acc_filter_gamma,
+            use_explicit_weight=args.use_explicit_weight,
+        )
     if args.run_gpu:
-        run_full_gpu_campaign(all_bins, cutcell_bench, max_vol_drift=args.max_vol_drift)
+        run_full_gpu_campaign(
+            all_bins,
+            cutcell_bench,
+            max_vol_drift=args.max_vol_drift,
+            acc_filter_gamma=args.acc_filter_gamma,
+            use_explicit_weight=args.use_explicit_weight,
+        )
 
 
 if __name__ == "__main__":

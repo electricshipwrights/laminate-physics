@@ -925,9 +925,11 @@ def compile_kernel_modules(
             check=True,
         )
         c_abi = parse_c_abi(kdir)
-        msl_file = os.path.join(kdir, "kernel.metal")
-        if os.path.isfile(msl_file):
-            msl_parts.append(f"// === Kernel: {entry} ===\n" + open(msl_file, encoding="utf-8").read())
+        m_abi = None
+        m_driver = None
+        if want_metal:
+            m_abi, m_driver = parse_metal_abi(kdir)
+            msl_parts.append(f"// === Kernel: {entry} ===\n" + open(os.path.join(kdir, "kernel.metal"), encoding="utf-8").read())
 
         st_leaves = count_leaves(c_abi.inputs[0].c_type, c_abi.structs)
         tl_leaves = sum(count_leaves(p.c_type, c_abi.structs) for p in c_abi.inputs[1:])
@@ -997,7 +999,7 @@ def compile_kernel_modules(
 
         # 2. Metal module object (isolated translation unit, zero typedef/PSO collisions!)
         if want_metal:
-            m_abi, m_driver = parse_metal_abi(kdir)
+            assert m_abi is not None and m_driver is not None
             patched = _patch_metal_driver_for_batching(m_driver, m_abi.fn_name)
             n_psos = max(1, len(m_abi.pso_names))
             m_mod = [
@@ -1091,8 +1093,11 @@ def compile_kernel_modules(
         metas.append({"entry": entry, "st_leaves": st_leaves, "tl_leaves": tl_leaves, "out_is_buf": out_is_buf, "out_leaves": out_leaves})
 
     pipe_metal_path = os.path.join(out_dir, "pipeline.metal")
-    with open(pipe_metal_path, "w", encoding="utf-8") as f:
-        f.write("\n\n".join(msl_parts) + "\n")
+    if want_metal:
+        with open(pipe_metal_path, "w", encoding="utf-8") as f:
+            f.write("\n\n".join(msl_parts) + "\n")
+    else:
+        pipe_metal_path = ""
 
     return {
         "c_objs": c_objs,
@@ -1111,10 +1116,11 @@ def compile_pipeline(
     n_cells: int,
     out_dir: str,
     build_metal: bool | None = None,
-) -> tuple[str, str | None]:
+) -> tuple[str, str]:
     """
     Replaces retired `lam pipeline -schedule ... -resize-arrays N -out out_dir`.
-    Builds `pipe_c`, combined `pipeline.metal`, and (on macOS unless `build_metal=False`) `pipe_metal` in `out_dir`.
+    Builds `pipe_c` (and, on macOS unless `build_metal=False`, `pipe_metal` and `pipeline.metal`) in `out_dir`.
+    Returns `(pipe_c_bin, pipe_m_bin)` where `pipe_m_bin` is `""` when Metal compilation is disabled.
     """
     want_metal = _resolve_build_metal(build_metal)
     unique, steps = parse_schedule(schedule)
@@ -1201,10 +1207,9 @@ int main(int argc, char** argv) {{
         _clang_cmd() + ["-O3", "-ffp-contract=off", "-o", pipe_c_bin, pipe_c_file] + mod_info["c_objs"] + ["-lm"],
         check=True,
     )
-
     # 2. pipe_metal main (macOS only)
     if not want_metal:
-        return pipe_c_bin, None
+        return pipe_c_bin, ""
 
     m_init_decls = [f"extern void lam_mod_m_init_{i}(id<MTLDevice>);" for i in range(len(unique))]
     m_enc_decls = [
@@ -1412,3 +1417,96 @@ def check_volume_drift(vol0: float, vol_cur: float, max_rel_drift: float, label:
     if err is not None:
         raise RuntimeError(err)
     return rel
+
+
+def check_cfl_limits(
+    state,
+    dx: float,
+    dt: float,
+    n_subcycles: int = 2,
+    vel_slice: tuple[int, int] = (4, 7),
+    bc_index: int | None = 3,
+    bc_fluid_min: float = -0.5,
+    label: str = "",
+    warn: bool = True,
+    raise_on_vel_cap: bool = False,
+) -> tuple[float, int, int]:
+    """
+    Inspects active fluid-cell velocity components against BOTH two-phase CFL ceilings
+    so silent clamping is made observable to hosts and tests (REVIEW.md P1-2):
+      1. VOF face-Courant ceiling (`stdlib/vof.lam` `projectedFaceCourant`):
+         `Co_vof = 0.165 * n_subcycles` (`0.33 * dx / dt` for `n_subcycles=2`).
+         Entering the band `Co_vof <= Co < 0.5` silently caps interface transport speed
+         and breaks discrete face-flux divergence even while cell velocities remain unclamped.
+      2. Velocity projection safety guard (`lam_interfoam/interfoam.lam` `if5VelCorrectCell`):
+         `Co_vel = 0.5` (`uCap = 0.5 * dx / max(dt, 1e-12)`).
+         Components at/above `0.99 * Co_vel` hit the safety guard and violate discrete `div(u) = 0`.
+
+    Accepts either a full cell-state tensor `(..., C)` (default `interFoam` 10-float layout with
+    `bc` at `bc_index=3` and `(u, v, w)` at `vel_slice=(4, 7)`) or a raw velocity array `(..., 3)`.
+
+    Returns `(max_co, n_vof_capped, n_vel_capped)` and emits a loud `WARNING` to `stderr`
+    whenever either band (`Co_vof <= Co < 0.5` or `Co >= 0.5`) is entered.
+    """
+    import numpy as np
+
+    arr = np.asarray(state, dtype=np.float64)
+    if arr.ndim == 0 or arr.size == 0:
+        return 0.0, 0, 0
+    if dx <= 0.0 or dt <= 0.0 or n_subcycles <= 0:
+        raise ValueError(f"dx, dt, and n_subcycles must be positive: dx={dx}, dt={dt}, n_subcycles={n_subcycles}")
+
+    if arr.shape[-1] == 3:
+        vel = arr
+    else:
+        v0, v1 = vel_slice
+        if bc_index is not None:
+            fl = arr[..., bc_index] > bc_fluid_min
+            vel = arr[..., v0:v1][fl]
+        else:
+            vel = arr[..., v0:v1]
+
+    if vel.size == 0:
+        return 0.0, 0, 0
+
+    co_vof_limit = 0.165 * float(n_subcycles)
+    co_vel_limit = 0.5
+    vel_abs = np.abs(vel)
+    co = vel_abs * (dt / dx)
+    max_co = float(np.max(co))
+    u_max = float(np.max(vel_abs))
+    u_vof_cap = co_vof_limit * dx / dt
+    u_vel_cap = co_vel_limit * dx / dt
+
+    n_vel_capped = int(np.sum(co >= 0.99 * co_vel_limit))
+    n_vof_capped = int(np.sum(co >= co_vof_limit))
+    n_vof_only = int(np.sum((co >= co_vof_limit) & (co < 0.99 * co_vel_limit)))
+
+    prefix = f"[{label}] " if label else ""
+    if warn and n_vel_capped > 0:
+        print(
+            f"WARNING {prefix}CFL velocity guard tripped (Co >= {co_vel_limit:.2f}): "
+            f"max_Co={max_co:.4f} (max|u_i|={u_max:.4f} m/s vs uCap={u_vel_cap:.4f} m/s), "
+            f"n_vel_capped={n_vel_capped}, n_vof_capped={n_vof_capped} "
+            f"(VOF limit Co={co_vof_limit:.3f}, u={u_vof_cap:.4f} m/s). "
+            f"Clamped cells violate discrete div(u)=0; reduce dt for Co < 0.30.",
+            file=sys.stderr,
+        )
+    elif warn and n_vof_capped > 0:
+        print(
+            f"WARNING {prefix}CFL VOF face-Courant ceiling exceeded "
+            f"({co_vof_limit:.3f} <= Co < {co_vel_limit:.2f}): "
+            f"max_Co={max_co:.4f} (max|u_i|={u_max:.4f} m/s vs VOF cap={u_vof_cap:.4f} m/s), "
+            f"n_vof_capped={n_vof_only}, n_vel_capped=0. "
+            f"Interface speed is capped and discrete flux divergence is broken; "
+            f"reduce dt or increase VOF subcycles (n_subcycles={n_subcycles}).",
+            file=sys.stderr,
+        )
+
+    if raise_on_vel_cap and n_vel_capped > 0:
+        raise RuntimeError(
+            f"{prefix}CFL velocity safety guard tripped on {n_vel_capped} component(s): "
+            f"max_Co={max_co:.4f} >= {co_vel_limit:.2f} (max|u_i|={u_max:.4f} vs uCap={u_vel_cap:.4f} m/s)"
+        )
+
+    return max_co, n_vof_capped, n_vel_capped
