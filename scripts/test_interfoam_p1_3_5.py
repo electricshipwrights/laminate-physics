@@ -188,7 +188,7 @@ def test_p1_3_dambreak_pipeline(lam_bin: str, work_dir: str) -> None:
         "if5_vel_correct:1"
     )
     pdir = os.path.join(work_dir, "sa_dambreak_pipe")
-    pipe_c, _ = compile_pipeline(lam_bin, CORPUS, sched, n_cells, pdir)
+    pipe_c, _ = compile_pipeline(lam_bin, CORPUS, sched, n_cells, pdir, build_metal=False)
 
     cells = np.zeros((nx, ny, nz, 10), dtype=np.float32)
     for ix in range(nx):
