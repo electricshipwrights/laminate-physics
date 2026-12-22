@@ -226,3 +226,35 @@ def quadSd(pt, geom, active) = {
   val wFar = select(active, ((rho - 4.5) * 0.5).smooth5, 0.0)
   near.lerpTo(far, wFar)
 }
+
+// Branching fast-path Katz-Plotkin quad influence: skips both triangle integrals when
+// `active && rho >= 6.5` (`wFar == 1`) and skips monopole/dipole blending when `!active || rho <= 4.5` (`wFar == 0`).
+def quadSdFast(pt, geom, active) = {
+  val (q, (cent, (norm, (area, diag)))) = geom
+  val diff = pt - cent
+  val rSq = diff.normSq
+  val rSafe = (rSq + 1e-24).sqrt
+  val diagSafe = diag.max(1e-12)
+  val rho = rSafe / diagSafe
+  if (active && (rho >= 6.5)) {
+    val bFar = (-Inv4Pi) * area / rSafe
+    val r3Safe = (rSafe * rSq).max(1e-12)
+    val cFar = (Inv4Pi * area) * diff.dot(norm) / r3Safe
+    Complex(bFar, cFar)
+  } else {
+    val sd1 = triSd(pt, q.p0, q.p1, q.p2, active)
+    val sd2 = triSd(pt, q.p0, q.p2, q.p3, active)
+    val bNear = sd1.re + sd2.re
+    val cNear = select(active, sd1.im + sd2.im, -0.5)
+    val near = Complex(bNear, cNear)
+    if (active && (rho > 4.5)) {
+      val bFar = (-Inv4Pi) * area / rSafe
+      val r3Safe = (rSafe * rSq).max(1e-12)
+      val cFar = (Inv4Pi * area) * diff.dot(norm) / r3Safe
+      val wFar = ((rho - 4.5) * 0.5).smooth5
+      near.lerpTo(Complex(bFar, cFar), wFar)
+    } else {
+      near
+    }
+  }
+}

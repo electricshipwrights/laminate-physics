@@ -12,6 +12,17 @@ def modePhaseCtx(nu, trWeight, hollowLen, sig) = {
   (Vec3(kxy.re, kxy.im, lamKap.im), Complex(trWeight * hTr.re, hTr.im))
 }
 
+def modeFullCtx(nu, sqrtNu, invSqrtNu, trWeight, hollowLen, sig) = {
+  val kappa = nu + sig.sq
+  val sqrtKap = kappa.sqrt
+  val kx = sqrtNu * sqrtKap
+  val ky = sig * sqrtKap
+  val lam = sqrtKap * invSqrtNu
+  val sTan = sig * invSqrtNu
+  val hTr = hollowTransfer(kx, hollowLen)
+  (Vec3(kx, ky, kappa), (Complex(trWeight * hTr.re, hTr.im), Complex(lam, sTan)))
+}
+
 def panelModeEval(coeffs, quad9, waveK, trHollow) = {
   val kx = waveK.x
   val ky = waveK.y
@@ -25,49 +36,67 @@ def panelModeEval(coeffs, quad9, waveK, trHollow) = {
   val cImY = coeffs.aMuNy * ky
 
   val zeroPair = ComplexPair(Complex(0.0, 0.0), Complex(0.0, 0.0))
-  val iSum = quad9.foldLeft(zeroPair) { (acc, q) =>
+  val terms = quad9.map { q =>
     val argZ = q.z * kappa
-    val active = argZ > -45.0
-    val wq = select(active, q.w * select(active, argZ, 0.0).exp, 0.0)
-    val px = q.x * kx - phaseShift
-    val py = q.y * ky
-    val pp = (-px - py).cis.scale(wq)
-    val pm = (-px + py).cis.scale(wq)
-    acc + ComplexPair(pp, pm)
+    if (argZ > -45.0) {
+      val wq = q.w * argZ.exp
+      val px = q.x * kx - phaseShift
+      val py = q.y * ky
+      ComplexPair((-px - py).cis.scale(wq), (-px + py).cis.scale(wq))
+    } else {
+      zeroPair
+    }
   }
+  val iSum = terms.foldLeft(zeroPair) { (acc, t) => acc + t }
 
   val cp = Complex(cRe, cImX + cImY) * iSum.p
   val cm = Complex(cRe, cImX - cImY) * iSum.m
   ComplexPair(cp, cm)
 }
 
-def wakeModeEval(pa, pb, gNyNz, nu, sig) = {
-  val (kxy, lamKap) = waveDisp(sig, nu)
-  val kx = kxy.re
-  val ky = kxy.im
-  val lam = lamKap.re
-  val kappa = lamKap.im
-  val sTan = sig / nu.sqrt
+def wakeModeEvalCtx(pa, pb, gNyNz, waveK, lamTan) = {
+  val kappa = waveK.z
   val maxZ = pa.z.max(pb.z)
-  val active = maxZ * kappa > -45.0
-  val epEm = segPhasePair(pa, pb, kx, ky, kappa)
-  val termZ = lam * gNyNz.im
-  val termYp = sTan * gNyNz.re
-  val wp = Complex(termYp, termZ) * epEm.p
-  val wm = Complex(-termYp, termZ) * epEm.m
-  select(active, ComplexPair(wp, wm), ComplexPair(Complex(0.0, 0.0), Complex(0.0, 0.0)))
+  if (maxZ * kappa > -45.0) {
+    val epEm = segPhasePair(pa, pb, waveK.x, waveK.y, kappa)
+    val termZ = lamTan.re * gNyNz.im
+    val termYp = lamTan.im * gNyNz.re
+    val wp = Complex(termYp, termZ) * epEm.p
+    val wm = Complex(-termYp, termZ) * epEm.m
+    ComplexPair(wp, wm)
+  } else {
+    ComplexPair(Complex(0.0, 0.0), Complex(0.0, 0.0))
+  }
 }
 
-def kelvinPrepMode(amp, sigW, nu, kCap, ySym) = {
+def wakeModeEval(pa, pb, gNyNz, nu, sig) = {
+  val sqrtNu = nu.sqrt
+  val invSqrtNu = 1.0 / sqrtNu
+  val kappa = nu + sig.sq
+  val sqrtKap = kappa.sqrt
+  wakeModeEvalCtx(
+    pa, pb, gNyNz,
+    Vec3(sqrtNu * sqrtKap, sig * sqrtKap, kappa),
+    Complex(sqrtKap * invSqrtNu, sig * invSqrtNu),
+  )
+}
+
+def kelvinPrepMode(amp, sigW, nu, sqrtNu, invSqrtNu, invKCap, pref, ySym) = {
   val sig = sigW.re
   val rawW = sigW.im
-  val (kxy, lamKap) = waveDisp(sig, nu)
-  val lam = lamKap.re
-  val kap = lamKap.im
-  val r2 = (kap / kCap).sq
-  val wEff = rawW * (-r2.sq).exp * lam
-  val folded = symFold(amp, ySym)
-  (kxy, (wEff, folded))
+  val kap = nu + sig.sq
+  val sqrtKap = kap.sqrt
+  val kxy = Complex(sqrtNu * sqrtKap, sig * sqrtKap)
+  val lam = sqrtKap * invSqrtNu
+  val r2 = (kap * invKCap).sq
+  val wEff = rawW * (-r2.sq).exp * lam * pref
+  val scaled = if (ySym) {
+    val s = (amp.p + amp.m).scale(2.0 * wEff)
+    ComplexPair(s, s)
+  } else {
+    amp.scale(wEff)
+  }
+  (kxy, scaled)
 }
 
 // Far-field Kelvin wake elevation mode contribution (Wehausen & Laitone 1960 eq. 13.36):
@@ -76,15 +105,19 @@ def kelvinPrepMode(amp, sigW, nu, kCap, ySym) = {
 //                = +(g / (pi * U^3 * sqrt(nu))) * int_0^inf (Re[Bp e^{i*p+}] + Re[Bm e^{i*p-}]) * lam dsig
 // Both +theta (Bp) and -theta (Bm) branches are summed directly with unit weight so the far-field
 // wave energy flux matches Havelock wave resistance k4 identically (E_flux / U == R_w).
-def kelvinPointModeContrib(xy, kMode) = {
-  val (kxy, (lw, amp)) = kMode
+// For y-symmetric hulls (`ySym == true`, `Bp == Bm`), `Re[s * (e^{i(px+py)} + e^{i(px-py)})] = 2 * cos(py) * Re[s * e^{i*px}]`,
+// cutting trig calls from 4 to 3 per `(mode, xy)` pair (`2.0 * wEff` pre-baked in `kelvinPrepMode`).
+def kelvinPointModeContrib(xy, kxy, amp, ySym) = {
   val px = xy.re * kxy.re
   val py = xy.im * kxy.im
-  val csP = (px + py).cis
-  val csM = (px - py).cis
-  val tp = amp.p.re * csP.re - amp.p.im * csP.im
-  val tm = amp.m.re * csM.re - amp.m.im * csM.im
-  (tp + tm) * lw
+  if (ySym) {
+    val csX = px.cis
+    (amp.p.re * csX.re - amp.p.im * csX.im) * py.cos
+  } else {
+    val csP = (px + py).cis
+    val csM = (px - py).cis
+    (amp.p.re * csP.re - amp.p.im * csP.im) + (amp.m.re * csM.re - amp.m.im * csM.im)
+  }
 }
 
 def kelvinEnvelope(x, xSrcMean) = {

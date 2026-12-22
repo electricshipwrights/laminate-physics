@@ -23,13 +23,32 @@ def waveDisp(sig, nu) = {
 def hollowTransfer(kx, hLen) = {
   val beta = 0.5 * kx * hLen
   val b2 = beta.sq
-  val small = b2 < 0.04
-  val mac = 1.0 + b2 * (-0.1 + b2 * (1.0 / 280.0 - b2 * (1.0 / 15120.0)))
-  val cs = beta.cis
-  val num = (cs.im - beta * cs.re) * 3.0
-  val b3 = beta * b2
-  val exact = num / select(small, 1.0, b3)
-  Complex(select(small, mac, exact), -beta)
+  val re = if (b2 < 0.04) {
+    1.0 + b2 * (-0.1 + b2 * (1.0 / 280.0 - b2 * (1.0 / 15120.0)))
+  } else {
+    val cs = beta.cis
+    (cs.im - beta * cs.re) * 3.0 / (beta * b2)
+  }
+  Complex(re, -beta)
+}
+
+def segPhaseExactFromExp(ea, eb, dRe, imA, imB, dIm, mag2) = {
+  val zA = imA.cis.scale(ea)
+  val zB = imB.cis.scale(eb)
+  val num = zB - zA
+  val inv = 1.0 / mag2
+  Complex(
+    (num.re * dRe + num.im * dIm) * inv,
+    (num.im * dRe - num.re * dIm) * inv,
+  )
+}
+
+def segPhaseTaylor(reMid, dRe, imA, imB, dIm) = {
+  val zMid = Complex(reMid, 0.5 * (imA + imB)).cexp
+  val d = Complex(dRe, dIm)
+  val d2 = d * d
+  val d4 = d2 * d2
+  zMid * (Complex(1.0, 0.0) + d2.scale(1.0 / 24.0) + d4.scale(1.0 / 1920.0))
 }
 
 def segPhaseSign(pa, pb, kx, ky, kappa, sign) = {
@@ -40,27 +59,54 @@ def segPhaseSign(pa, pb, kx, ky, kappa, sign) = {
   val dRe = reB - reA
   val dIm = imB - imA
   val mag2 = dRe.sq + dIm.sq
-  val small = mag2 < 1e-4
-  val zMid = Complex(0.5 * (reA + reB), 0.5 * (imA + imB)).cexp
-  val d = Complex(dRe, dIm)
-  val d2 = d * d
-  val d4 = d2 * d2
-  val taylor = zMid * (Complex(1.0, 0.0) + d2.scale(1.0 / 24.0) + d4.scale(1.0 / 1920.0))
-  val zA = Complex(reA, imA).cexp
-  val zB = Complex(reB, imB).cexp
-  val num = zB - zA
-  val den = select(small, 1.0, mag2)
-  val exact = Complex(
-    (num.re * dRe + num.im * dIm) / den,
-    (num.im * dRe - num.re * dIm) / den,
-  )
-  select(small, taylor, exact)
+  if (mag2 < 1e-4) {
+    segPhaseTaylor(0.5 * (reA + reB), dRe, imA, imB, dIm)
+  } else {
+    segPhaseExactFromExp(reA.exp, reB.exp, dRe, imA, imB, dIm, mag2)
+  }
 }
 
-def segPhasePair(pa, pb, kx, ky, kappa) = ComplexPair(
-  segPhaseSign(pa, pb, kx, ky, kappa, 1.0),
-  segPhaseSign(pa, pb, kx, ky, kappa, -1.0),
-)
+def segPhasePair(pa, pb, kx, ky, kappa) = {
+  val reA = pa.z * kappa
+  val reB = pb.z * kappa
+  val dRe = reB - reA
+  val dRe2 = dRe.sq
+  val pxA = -pa.x * kx
+  val pyA = -pa.y * ky
+  val pxB = -pb.x * kx
+  val pyB = -pb.y * ky
+  val imAp = pxA + pyA
+  val imBp = pxB + pyB
+  val dImp = imBp - imAp
+  val mag2p = dRe2 + dImp.sq
+  val imAm = pxA - pyA
+  val imBm = pxB - pyB
+  val dImm = imBm - imAm
+  val mag2m = dRe2 + dImm.sq
+  val smallP = mag2p < 1e-4
+  val smallM = mag2m < 1e-4
+  if (!smallP && !smallM) {
+    val ea = reA.exp
+    val eb = reB.exp
+    ComplexPair(
+      segPhaseExactFromExp(ea, eb, dRe, imAp, imBp, dImp, mag2p),
+      segPhaseExactFromExp(ea, eb, dRe, imAm, imBm, dImm, mag2m),
+    )
+  } else {
+    val reMid = 0.5 * (reA + reB)
+    val p = if (smallP) {
+      segPhaseTaylor(reMid, dRe, imAp, imBp, dImp)
+    } else {
+      segPhaseExactFromExp(reA.exp, reB.exp, dRe, imAp, imBp, dImp, mag2p)
+    }
+    val m = if (smallM) {
+      segPhaseTaylor(reMid, dRe, imAm, imBm, dImm)
+    } else {
+      segPhaseExactFromExp(reA.exp, reB.exp, dRe, imAm, imBm, dImm, mag2m)
+    }
+    ComplexPair(p, m)
+  }
+}
 
 def havelockMode(cp, lw, ySym) = {
   val f = symFold(cp, ySym)

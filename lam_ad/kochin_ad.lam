@@ -13,10 +13,3 @@ def prepOnePanel(quad, meta, glGrid, surfaceZ) = {
   val q9 = quadGauss9(quad, glGrid, surfaceZ)
   (coeffs, q9)
 }
-
-def zeroBodyPanelTuple = {
-  val zc = PanelCoeffs5(0.0, 0.0, 0.0, 0.0, 0.0)
-  val zs = QuadSample(0.0, 0.0, 0.0, 0.0)
-  val zq9 = Arr(zs, zs, zs, zs, zs, zs, zs, zs, zs)
-  (zc, zq9)
-}
