@@ -841,6 +841,10 @@ def run_kochin_suite(cache: KernelCache, backends: list[str], baselines: dict, g
         f"EFD_ratio_range=[{min(cw_by_fn[p['Fn']]/p['Cw_ref_e3'] for p in baselines['m1_baselines']['wigley_kajitani_kochin']['points']):.2f}, "
         f"{max(cw_by_fn[p['Fn']]/p['Cw_ref_e3'] for p in baselines['m1_baselines']['wigley_kajitani_kochin']['points']):.2f}], Metal_vs_C={k2_max_par:.3e}\n"
     )
+    k2_efd_gate = float(baselines["future_phase_gates"]["K2_kochin_efd"]["wigley_kajitani_cw_rel"])
+    k2_pts = baselines["m1_baselines"]["wigley_kajitani_kochin"]["points"]
+    k2_efd_met = sum(rel_err(cw_by_fn[p["Fn"]], p["Cw_ref_e3"]) <= k2_efd_gate for p in k2_pts)
+    print(f"  [TARGET, not enforced] K2 vs Kajitani EFD: {k2_efd_met}/{len(k2_pts)} speeds within {100*k2_efd_gate:.0f}%\n")
     if not ok_k2:
         failures.append(f"K2 Kajitani: hump_ok={hump_ok}, base_err={k2_max_base_err:.4f}, metal_par={k2_max_par:.3e}")
 

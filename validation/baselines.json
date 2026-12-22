@@ -89,6 +89,36 @@
     }
   },
   "future_phase_gates": {
+    "K2_kochin_efd": {
+      "wigley_kajitani_cw_rel": 0.15,
+      "_rationales": {
+        "wigley_kajitani_cw_rel": "Same 15% wave-drag class as M2_rankine_fs and W1_wave_ib, so all three wave solvers face one target. Reported by run_validation.py but not enforced: linear thin-ship theory is known to exaggerate humps and hollows."
+      }
+    },
+    "A1_vof_advection": {
+      "grid": "128^3",
+      "swirl_shape_error_rel": 0.05,
+      "swirl_interface_thickness_cells": 1.0,
+      "swirl_convergence_order_min": 1.0,
+      "volume_drift_rel": 0.001,
+      "_rationales": {
+        "swirl_shape_error_rel": "Same 5% class as V1_vof_stage3.grid_gci_max, applied to the L1 shape error after flow reversal (exact answer: the original sphere).",
+        "swirl_interface_thickness_cells": "A sharp-interface scheme should not spread the interface beyond one cell.",
+        "swirl_convergence_order_min": "A discontinuous interface limits L1 convergence to about first order, so at least first order is expected of a scheme that keeps it sharp.",
+        "volume_drift_rel": "Aligned with V1_vof_stage3.mass_conservation_rel."
+      }
+    },
+    "L1_les_tgv": {
+      "grid": "128^3",
+      "ek_rmse_over_e0": 0.02,
+      "peak_dissipation_rel": 0.10,
+      "sgs_over_no_model_ek_rmse_max": 1.0,
+      "_rationales": {
+        "ek_rmse_over_e0": "Judgement call: RMSE of kinetic energy vs DNS over t* = 0..16, as a fraction of initial energy. Applies to the LES models, not to SA, which is not designed for freely decaying turbulence.",
+        "peak_dissipation_rel": "Same 10% peak-value class as V1_vof_stage3.marin_p1_peak_rel.",
+        "sgs_over_no_model_ek_rmse_max": "A subgrid model should not make the answer worse than running the same grid without one."
+      }
+    },
     "M2_rankine_fs": {
       "requires": ["C1", "C2", "C3", "C4", "C8"],
       "wigley_kajitani_cw_rel": 0.15,
@@ -109,13 +139,30 @@
       "marin_h4_rmse_mm": 4.9,
       "marin_h2_rmse_mm": 12.2,
       "grid_gci_max": 0.05,
-      "adjoint_fd_rel": 0.05
+      "adjoint_fd_rel": 0.05,
+      "stokes_3period_amplitude_loss_rel": 0.05,
+      "_rationales": {
+        "stokes_3period_amplitude_loss_rel": "Half of S1_seakeeping.wigley_journee_rao_rel (10%), so waves lost on the way to the hull use at most half the motion error budget. Physical viscous loss over 3 periods is about 0.02%."
+      }
     },
     "S1_seakeeping": {
       "requires": ["C4", "C7", "C9"],
       "wigley_journee_rao_rel": 0.10,
       "wigley_journee_added_res_rel": 0.20,
-      "small_amplitude_linear_limit_rel": 0.05
+      "small_amplitude_linear_limit_rel": 0.05,
+      "buoyancy_rel": 0.01,
+      "restoring_stiffness_rel": 0.05,
+      "roll_period_rel": 0.05,
+      "strip_theory_rao_rel": 0.15,
+      "strip_theory_min_lambda_over_L": 1.0,
+      "irregular_hs_rel": 0.05,
+      "_rationales": {
+        "buoyancy_rel": "Judgement call: 1% of buoyancy is about 1.3 mm of sinkage on the 187.5 mm draught Wigley IV hull, under 1% of draught.",
+        "restoring_stiffness_rel": "Aligned with small_amplitude_linear_limit_rel; applies to roll (C44) and pitch (C55).",
+        "roll_period_rel": "Aligned with small_amplitude_linear_limit_rel. The reference is a hydrostatic estimate with assumed added inertia, not a measurement.",
+        "strip_theory_rao_rel": "Cross-check only, looser than the 10% experimental target because the in-repo strip theory is itself approximate. Applies for wavelength >= hull length; shorter waves have near-zero reference motion, so relative error is meaningless.",
+        "irregular_hs_rel": "Same wave-loss allowance as V1_vof_stage3.stokes_3period_amplitude_loss_rel, applied to significant wave height at midship."
+      }
     },
     "U1_urans_foil": {
       "requires": ["C1", "C4", "C5", "C9"],
