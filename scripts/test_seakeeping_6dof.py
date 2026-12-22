@@ -519,6 +519,10 @@ def test_wave_settling_convergence_and_invalidation():
     with contextlib.redirect_stderr(err_ok):
         m_ok = rsw.analyze_wave_run(rows_ok, omega_e, k_w, amp, rsw.B_WIGLEY, 10.0, label="settled", max_sim_time_s=25.0)
     assert m_ok["settled"] is True
+    assert m_ok["mean_forces_settled"] is False
+    assert m_ok["settling"]["checks_harmonic_motions_only"] is True
+    assert m_ok["settling"]["mean_forces_settled"] is False
+    assert len(m_ok["settling"]["mean_fx_per_period_N"]) == m_ok["settling"]["periods_completed"]
     assert m_ok["settling"]["hit_cap_unsettled"] is False
     assert m_ok["rao_valid"] is True
     assert m_ok["settling"]["max_recent_rel_change"] <= 0.02
@@ -648,6 +652,16 @@ def test_generated_c99_and_metal_host_templates_compile(work_dir: str):
     # Syntax/type-check generated Objective-C/Metal host (macOS only; Linux CI lacks Foundation/Metal headers):
     if sys.platform == "darwin":
         subprocess.run([*clang, "-O2", "-fobjc-arc", "-fsyntax-only", m_path], check=True)
+    # Also verify `craft=True` host templates (PR #51 `craft.bin` + trailing settling args) syntax-check cleanly:
+    c_craft_path = os.path.join(work_dir, "seakeeping_fsi_craft_c_gen.c")
+    with open(c_craft_path, "w", encoding="utf-8") as f:
+        f.write(rsw.make_fsi_host_c_src(tiny_grid, craft=True))
+    subprocess.run([*clang, "-O2", "-Wall", "-Wextra", "-Werror", "-fsyntax-only", c_craft_path], check=True)
+    if sys.platform == "darwin":
+        m_craft_path = os.path.join(work_dir, "seakeeping_fsi_craft_m_gen.m")
+        with open(m_craft_path, "w", encoding="utf-8") as f:
+            f.write(rsw.make_fsi_host_metal_src(tiny_grid, craft=True))
+        subprocess.run([*clang, "-O2", "-fobjc-arc", "-fsyntax-only", m_craft_path], check=True)
 
     # Prepare tiny binary input buffer:
     in_floats = 13 * tiny_grid["n_cells"] + rsw.TAIL_FLOATS
