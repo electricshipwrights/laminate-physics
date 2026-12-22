@@ -511,6 +511,57 @@ def bouzidi_force_cell_slip_py(idx: int, f_str, c_loc, geom_grid, dims: tuple[in
     ]
 
 
+def bouzidi_pair_force_slip_deltap_py(
+    f_str_pair, c_pair, phi_c: float, phi_m: float, phi_p: float, w_link: float, rho_w: float, c_dot_u: float
+) -> float:
+    out = 0.0
+    f_rest = 2.0 * w_link
+    if phi_c > 0.0 and phi_p <= 0.0:
+        f_neg = bouzidi_incoming_slip_py(
+            f_str_pair[1], c_pair[0], c_pair[1], f_str_pair[0], phi_c, phi_p, phi_m, w_link, rho_w, -c_dot_u
+        )
+        out += (c_pair[0] + f_neg) - f_rest
+    if phi_c > 0.0 and phi_m <= 0.0:
+        f_pos = bouzidi_incoming_slip_py(
+            f_str_pair[0], c_pair[1], c_pair[0], f_str_pair[1], phi_c, phi_m, phi_p, w_link, rho_w, c_dot_u
+        )
+        out -= (c_pair[1] + f_pos) - f_rest
+    return out
+
+
+def bouzidi_force_cell_slip_deltap_py(
+    idx: int, f_str, c_loc, geom_grid, dims: tuple[int, int, int], rho_w: float, u_wall
+):
+    nx, ny, nz = dims
+    yz = ny * nz
+    ix = idx // yz
+    rem = idx % yz
+    iy = rem // nz
+    iz = rem % nz
+    phi_c = geom_grid[idx][1]
+
+    def p_at(dx, dy, dz):
+        return geom_grid[wrap_idx(ix, iy, iz, dx, dy, dz, dims)][1]
+
+    w_ax = 1.0 / 18.0
+    w_ed = 1.0 / 36.0
+    ux, uy, uz = u_wall
+    fx_ax = bouzidi_pair_force_slip_deltap_py(f_str[1][0], c_loc[1][0], phi_c, p_at(-1, 0, 0), p_at(1, 0, 0), w_ax, rho_w, ux)
+    fy_ax = bouzidi_pair_force_slip_deltap_py(f_str[1][1], c_loc[1][1], phi_c, p_at(0, -1, 0), p_at(0, 1, 0), w_ax, rho_w, uy)
+    fz_ax = bouzidi_pair_force_slip_deltap_py(f_str[1][2], c_loc[1][2], phi_c, p_at(0, 0, -1), p_at(0, 0, 1), w_ax, rho_w, uz)
+    f_xyp = bouzidi_pair_force_slip_deltap_py(f_str[2][0][0], c_loc[2][0][0], phi_c, p_at(-1, -1, 0), p_at(1, 1, 0), w_ed, rho_w, ux + uy)
+    f_xym = bouzidi_pair_force_slip_deltap_py(f_str[2][0][1], c_loc[2][0][1], phi_c, p_at(-1, 1, 0), p_at(1, -1, 0), w_ed, rho_w, ux - uy)
+    f_xzp = bouzidi_pair_force_slip_deltap_py(f_str[2][1][0], c_loc[2][1][0], phi_c, p_at(-1, 0, -1), p_at(1, 0, 1), w_ed, rho_w, ux + uz)
+    f_xzm = bouzidi_pair_force_slip_deltap_py(f_str[2][1][1], c_loc[2][1][1], phi_c, p_at(-1, 0, 1), p_at(1, 0, -1), w_ed, rho_w, ux - uz)
+    f_yzp = bouzidi_pair_force_slip_deltap_py(f_str[2][2][0], c_loc[2][2][0], phi_c, p_at(0, -1, -1), p_at(0, 1, 1), w_ed, rho_w, uy + uz)
+    f_yzm = bouzidi_pair_force_slip_deltap_py(f_str[2][2][1], c_loc[2][2][1], phi_c, p_at(0, -1, 1), p_at(0, 1, -1), w_ed, rho_w, uy - uz)
+    return [
+        fx_ax + f_xyp + f_xym + f_xzp + f_xzm,
+        fy_ax + f_xyp - f_xym + f_yzp + f_yzm,
+        fz_ax + f_xzp - f_xzm + f_yzp - f_yzm,
+    ]
+
+
 def bouzidi_pair_force_deltap_py(f_str_pair, c_pair, phi_c: float, phi_m: float, phi_p: float, w_link: float) -> float:
     out = 0.0
     f_rest = 2.0 * w_link

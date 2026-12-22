@@ -258,7 +258,7 @@ def cicsam_rhie_chow_flux_py(
     gz_f = 0.5 * (gz_l + gz_r)
     dp_bf = (p_r - p_l) - gz_f * (rho_r - rho_l)
     phi_raw = (0.5 * (vel_l + vel_r) - (2.0 * lam) * beta_f * dp_bf) * open_vof
-    phi_lam = min(max(lam * phi_raw, -0.165), 0.165) * open_vof
+    phi_lam = min(max(lam * phi_raw, -0.165), 0.165)
     w_cic = min(max(c_alpha, 0.0), 1.0)
     return cicsam_face_flux_py(a_ll, a_l, a_r, a_rr, gsq_l, gsq_r, phi_lam, w_cic)
 

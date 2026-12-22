@@ -20,6 +20,7 @@ Runs three live Apple Silicon Metal GPU experiments comparing binary staircase b
 """
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -30,6 +31,7 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
+from lam_cache import user_work_dir
 from lam_cli import find_lam_bin
 from lam_sim import compile_kernel
 from lbm_sdf_py import build_sdf_geom_from_phi_py, euler_to_quat
@@ -38,7 +40,7 @@ from sdf_foil_py import Foil3D, lam_params
 
 LES_CORPUS = os.path.join(ROOT, "lam_les", "les.lay")
 URANS_CORPUS = os.path.join(ROOT, "lam_urans", "urans.lay")
-BUILD_ROOT = "/tmp/lam_lbm_sdf_val"
+BUILD_ROOT = user_work_dir("lbm_sdf_val")
 
 
 def eq19_grid(rho: np.ndarray, ux: np.ndarray, uy: np.ndarray, uz: np.ndarray) -> np.ndarray:
@@ -286,6 +288,7 @@ def main():
 
     print(f"{'R (cells)':>9} | {'Solid #':>7} | {'Voxel C_D':>10} | {'SDF-LES C_D':>11} | {'SDF-URANS C_D':>13} | {'Rest |F|':>9}")
     print("-" * 78)
+    sphere_metrics = {}
     for r_sph in (4.15, 4.50, 4.85):
         nu_sp = u_sp * (2.0 * r_sph) / 20.0
         phi_list = [
@@ -331,6 +334,7 @@ def main():
         cd_v = fx_v / q_a
         cd_sl = d_sl["force"][0] / q_a
         cd_su = d_su["force"][0] / q_a
+        sphere_metrics[f"{r_sph:.2f}"] = dict(cd_vox=cd_v, cd_les=cd_sl, cd_urans=cd_su, rest_f=rest_f)
         print(f"{r_sph:9.2f} | {n_sol:7d} | {cd_v:10.4f} | {cd_sl:11.4f} | {cd_su:13.4f} | {rest_f:9.2e}")
 
     # =========================================================================
@@ -474,7 +478,12 @@ def main():
             pzs.append(pz)
         ms = tot_gpu / tot_steps
         mlups = (tot_steps * n_f) / (tot_gpu * 1000.0)
-        return dict(ms_per_step=ms, mlups=mlups), float(np.mean(cls)), float(np.mean(cds)), float(np.mean(pzs))
+        # Check 1-step density stability at the end of the run
+        rho_prev = cur[..., :19].sum(axis=-1)
+        _, out_1 = run_lbm_sim(dirs[key], "sim_metal", cur, geom_in, dims_f, 1, nu_foil, u_foil, 0.12, is_urans)
+        rho_next = out_1.reshape(dims_f + (stride,))[..., :19].sum(axis=-1)
+        max_drho = float(np.max(np.abs(rho_next[~is_sol_f] - rho_prev[~is_sol_f])))
+        return dict(ms_per_step=ms, mlups=mlups, max_drho=max_drho), float(np.mean(cls)), float(np.mean(cds)), float(np.mean(pzs))
 
     inf_lv, cl_lv, cd_lv, pz_lv = run_foil_avg("les4_vox", st0_les_f, bc_vox_f, False, False)
     inf_ls, cl_ls, cd_ls, pz_ls = run_foil_avg("les4_sdf", st0_les_f, geom_foil, False, True)
@@ -487,10 +496,10 @@ def main():
         ("SA-URANS   (Voxel)", inf_uv, cl_uv, cd_uv, pz_uv),
         ("SA-URANS   (SDF Bouzidi)", inf_us, cl_us, cd_us, pz_us),
     ]
-    print(f"{'Model (avg t=850..1400)':<26} | {'ms/step':>8} | {'MLUPS':>8} | {'C_L':>8} | {'C_D':>8} | {'L/D':>6} | {'Wake P_z':>9}")
-    print("-" * 88)
+    print(f"{'Model (avg t=850..1400)':<26} | {'ms/step':>8} | {'MLUPS':>7} | {'C_L':>7} | {'C_D':>7} | {'L/D':>5} | {'max|dRho|':>9} | {'Wake P_z':>9}")
+    print("-" * 100)
     for name, inf, cl, cd, pz in rows:
-        print(f"{name:<26} | {inf['ms_per_step']:8.4f} | {inf['mlups']:8.1f} | {cl:8.4f} | {cd:8.4f} | {cl / max(abs(cd), 1e-9):6.2f} | {pz:+9.2f}")
+        print(f"{name:<26} | {inf['ms_per_step']:8.4f} | {inf['mlups']:7.1f} | {cl:7.4f} | {cd:7.4f} | {cl / max(abs(cd), 1e-9):5.2f} | {inf['max_drho']:9.2e} | {pz:+9.2f}")
 
     # =========================================================================
     # TEST 3: Real Baked Format-v2 Two-Level Hull SDFBrick (`wigley_kajitani`)
@@ -547,6 +556,7 @@ def main():
 
     # Time-averaged Wigley forces over steps 1,000..1,600 (12 samples x 50 steps)
     mass0_w = float(n_w - n_sol_w)
+    wig_metrics = {}
     for label, key, st0, is_u in [
         ("Wigley SDF-LES", "les4_sdf", st0_wl, False),
         ("Wigley SDF-URANS", "u4_sdf", st0_wu, True),
@@ -564,14 +574,56 @@ def main():
             cur = out.reshape(dims_w + (stride,))
             d_last = run_sdf_diag_metal(dirs["u5_sdf" if is_u else "les5_sdf"], out, geom_wig, dims_w, nu_w, is_u)
             f_hist.append(d_last["force"])
+        rho_prev = cur[..., :19].sum(axis=-1)
+        _, out_1 = run_lbm_sim(dirs[key], "sim_metal", cur, geom_wig, dims_w, 1, nu_w, u_w, 0.12, is_u)
+        rho_next = out_1.reshape(dims_w + (stride,))[..., :19].sum(axis=-1)
+        max_drho = float(np.max(np.abs(rho_next[~is_sol_w] - rho_prev[~is_sol_w])))
         fm = np.mean(f_hist, axis=0)
         dmass = abs(d_last["mass"] - mass0_w) / mass0_w
         ms = tot_gpu / tot_steps
         mlups = (tot_steps * n_w) / (tot_gpu * 1000.0)
+        wig_metrics[key] = dict(fx=float(fm[0]), fy=float(fm[1]), fz=float(fm[2]), dmass=dmass, max_drho=max_drho)
         print(
             f"{label:<18} | {ms:.4f} ms/step ({mlups:.1f} MLUPS) | "
-            f"F_mean = ({fm[0]:+.4f}, {fm[1]:+.2e}, {fm[2]:+.4f}) | dMass = {100.0 * dmass:.3f}% | max(nu_t/nu0) = {d_last['max_ratio']:.1f}x"
+            f"F_mean = ({fm[0]:+.4f}, {fm[1]:+.2e}, {fm[2]:+.4f}) | dMass = {100.0 * dmass:.3f}% | "
+            f"max|dRho| = {max_drho:.2e} | max(nu_t/nu0) = {d_last['max_ratio']:.1f}x"
         )
+
+    # Enforce regression bounds from validation/baselines.json
+    baselines = json.load(open(os.path.join(ROOT, "validation", "baselines.json"), encoding="utf-8"))
+    bounds = baselines.get("sdf_validation_bounds", {}).get("lbm_sdf")
+    if bounds:
+        violations = []
+        if par_les > bounds["parity_25step_max"] or par_u > bounds["parity_25step_max"]:
+            violations.append(f"25-step parity exceeded: LES={par_les:.3e}, URANS={par_u:.3e} > {bounds['parity_25step_max']:.3e}")
+        if w_rest_f > bounds["rest_force_max"]:
+            violations.append(f"Wigley rest |F|={w_rest_f:.3e} > {bounds['rest_force_max']:.3e}")
+        for r_key, sm in sphere_metrics.items():
+            if sm["rest_f"] > bounds["rest_force_max"]:
+                violations.append(f"Sphere R={r_key} rest |F|={sm['rest_f']:.3e} > {bounds['rest_force_max']:.3e}")
+            for mk in ("cd_les", "cd_urans"):
+                if not (bounds["sphere_cd_min"] <= sm[mk] <= bounds["sphere_cd_max"]):
+                    violations.append(f"Sphere R={r_key} {mk}={sm[mk]:.4f} outside [{bounds['sphere_cd_min']}, {bounds['sphere_cd_max']}]")
+        for mname, inf, cl, cd in [("SDF-LES", inf_ls, cl_ls, cd_ls), ("SDF-URANS", inf_us, cl_us, cd_us)]:
+            if inf["max_drho"] > bounds["max_drho_step_max"]:
+                violations.append(f"H105 {mname} max|dRho|={inf['max_drho']:.3e} > {bounds['max_drho_step_max']:.3e}")
+            if not (bounds["h105_cl_min"] <= cl <= bounds["h105_cl_max"]):
+                violations.append(f"H105 {mname} C_L={cl:.4f} outside [{bounds['h105_cl_min']}, {bounds['h105_cl_max']}]")
+            if not (bounds["h105_cd_min"] <= cd <= bounds["h105_cd_max"]):
+                violations.append(f"H105 {mname} C_D={cd:.4f} outside [{bounds['h105_cd_min']}, {bounds['h105_cd_max']}]")
+        for k, wm in wig_metrics.items():
+            if wm["max_drho"] > bounds["max_drho_step_max"]:
+                violations.append(f"Wigley {k} max|dRho|={wm['max_drho']:.3e} > {bounds['max_drho_step_max']:.3e}")
+            if wm["dmass"] > bounds["wigley_dmass_max"]:
+                violations.append(f"Wigley {k} dMass={wm['dmass']:.3e} > {bounds['wigley_dmass_max']:.3e}")
+            if abs(wm["fy"]) > bounds["wigley_fy_sym_max"]:
+                violations.append(f"Wigley {k} |Fy|={abs(wm['fy']):.3e} > {bounds['wigley_fy_sym_max']:.3e}")
+            if not (bounds["wigley_fx_min"] <= wm["fx"] <= bounds["wigley_fx_max"]):
+                violations.append(f"Wigley {k} Fx={wm['fx']:.4f} outside [{bounds['wigley_fx_min']}, {bounds['wigley_fx_max']}]")
+        if violations:
+            print("\nLBM SDF validation gate FAILED:\n  " + "\n  ".join(violations), file=sys.stderr)
+            raise SystemExit(2)
+        print("\nLBM SDF validation gate: PASS")
 
 
 if __name__ == "__main__":

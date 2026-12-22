@@ -63,6 +63,47 @@ def mulesLimitersFromEast[T: Float, N](
   mulesLimitersFromEw(alphas, exB.view, wx, eyB.view, wy, ezB.view, wz)
 }
 
+// Zalesak-MULES Pass 1 per-cell `(rPlus, rMinus)` limiters with cut-cell fluid volume fraction `volFracs`
+// (divides `divUpw`, `pIn`, `pOut` by `volFrac` so `alpha - divTot / volFrac` stays bounded in `[0, 1]`).
+def mulesLimitersFromEwVolFrac[T: Float, N](
+  alphas:   View[T, N],
+  volFracs: View[T, N],
+  ex:       View[Complex[T], N],
+  wx:       View[Complex[T], N],
+  ey:       View[Complex[T], N],
+  wy:       View[Complex[T], N],
+  ez:       View[Complex[T], N],
+  wz:       View[Complex[T], N],
+): View[Complex[T], N] = {
+  val sx = ex.zip(wx).map { (e, w) => zalesakEwStat(e, w) }
+  val sy = ey.zip(wy).map { (e, w) => zalesakEwStat(e, w) }
+  val sz = ez.zip(wz).map { (e, w) => zalesakEwStat(e, w) }
+  alphas.zip(volFracs).zip(sx).zip(sy).zip(sz).map { (avsxy, stZ) =>
+    val (((a, vf), stX), stY) = avsxy
+    val invVf = 1.0 / vf
+    val divUpw = (stX._1 + stY._1 + stZ._1) * invVf
+    val pInOut = stX._2 + stY._2 + stZ._2
+    zalesakRLims(a, divUpw, pInOut.re * invVf, pInOut.im * invVf)
+  }
+}
+
+def mulesLimitersFromEastVolFrac[T: Float, N](
+  alphas:   View[T, N],
+  volFracs: View[T, N],
+  ex:       View[Complex[T], N],
+  ey:       View[Complex[T], N],
+  ez:       View[Complex[T], N],
+  dims:     (I32, I32, I32),
+): View[Complex[T], N] = {
+  val exB = ex.toBuf
+  val eyB = ey.toBuf
+  val ezB = ez.toBuf
+  val wx = exB.view.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val wy = eyB.view.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val wz = ezB.view.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  mulesLimitersFromEwVolFrac(alphas, volFracs, exB.view, wx, eyB.view, wy, ezB.view, wz)
+}
+
 // Zalesak-MULES Pass 2 flux-limited divergence `divX + divY + divZ` from explicit east & west flux views.
 def mulesDivFromEw[T: Float, N](
   rView: View[Complex[T], N],
@@ -191,6 +232,33 @@ def cicsamMulesDivFrozen[T: Float, N](
   val wy = eyB.view.shift3d(dims, (0, -1, 0), Halo.Periodic)
   val wz = ezB.view.shift3d(dims, (0, 0, -1), Halo.Periodic)
   val rLims = mulesLimitersFromEw(alpha.view, exB.view, wx, eyB.view, wy, ezB.view, wz).toBuf
+
+  mulesDivFromEast(rLims.view, exB.view, eyB.view, ezB.view, dims)
+}
+
+// Cut-cell volume-fraction-aware frozen-flux Zalesak-MULES + 3D CICSAM divergence view.
+def cicsamMulesDivFrozenVolFrac[T: Float, N](
+  alpha:    Buf[T, N],
+  volFracs: View[T, N],
+  opPhiX:   Buf[Complex[T], N],
+  opPhiY:   Buf[Complex[T], N],
+  opPhiZ:   Buf[Complex[T], N],
+  dims:     (I32, I32, I32),
+  wCic:     T,
+): View[T, N] = {
+  val gx = cicsamGsqAxisFromOpen(alpha, opPhiX, dims, (1, 0, 0))
+  val gy = cicsamGsqAxisFromOpen(alpha, opPhiY, dims, (0, 1, 0))
+  val gz = cicsamGsqAxisFromOpen(alpha, opPhiZ, dims, (0, 0, 1))
+  val gsq = gx.zip(gy).zip(gz).map { (gxy, z) => gxy._1 + gxy._2 + z }.toBuf
+
+  val exB = cicsamEastFluxFromOpPhi(alpha, gsq, opPhiX, dims, (1, 0, 0), wCic)
+  val eyB = cicsamEastFluxFromOpPhi(alpha, gsq, opPhiY, dims, (0, 1, 0), wCic)
+  val ezB = cicsamEastFluxFromOpPhi(alpha, gsq, opPhiZ, dims, (0, 0, 1), wCic)
+
+  val wx = exB.view.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val wy = eyB.view.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val wz = ezB.view.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  val rLims = mulesLimitersFromEwVolFrac(alpha.view, volFracs, exB.view, wx, eyB.view, wy, ezB.view, wz).toBuf
 
   mulesDivFromEast(rLims.view, exB.view, eyB.view, ezB.view, dims)
 }

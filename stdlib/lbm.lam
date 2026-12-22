@@ -383,6 +383,42 @@ def bouzidiPairForceDeltaP(fStrPair, cPair, phiC, phiM, phiP, wLink) = {
   select(cutP, (cPair.re + fNeg) - fRest, 0.0) - select(cutM, (cPair.im + fPos) - fRest, 0.0)
 }
 
+// Exact background-subtracted (`f - w_i`) Navier-slip Bouzidi momentum-exchange force along +c
+// across opposite links (+c, -c). On any closed or periodic-spanning solid body, sum_{cut} 2*w_i*c_i == 0
+// identically, so summing `bouzidiForceCell19SlipDeltaP` over all fluid wall cells equals the exact
+// fluid momentum loss `-(P^{n+1} - P^n)` applied by `bouzidiCell19NavierSlip` without F32 rest cancellation.
+def bouzidiPairForceSlipDeltaP(fStrPair, cPair, phiC, phiM, phiP, wLink, rhoW, cDotU) = {
+  val cutP = phiC > 0.0 && phiP <= 0.0
+  val cutM = phiC > 0.0 && phiM <= 0.0
+  val fNeg = bouzidiIncomingSlip(fStrPair.im, cPair.re, cPair.im, fStrPair.re, phiC, phiP, phiM, wLink, rhoW, -cDotU)
+  val fPos = bouzidiIncomingSlip(fStrPair.re, cPair.im, cPair.re, fStrPair.im, phiC, phiM, phiP, wLink, rhoW, cDotU)
+  val fRest = 2.0 * wLink
+  select(cutP, (cPair.re + fNeg) - fRest, 0.0) - select(cutM, (cPair.im + fPos) - fRest, 0.0)
+}
+
+def bouzidiForceCell19SlipDeltaP(fStr, cLoc, phiC, phiAx, phiEd, rhoW, uWall) = {
+  val ((pXm, pXp), ((pYm, pYp), (pZm, pZp))) = phiAx
+  val (((pXypM, pXypP), (pXymM, pXymP)), (((pXzpM, pXzpP), (pXzmM, pXzmP)), ((pYzpM, pYzpP), (pYzmM, pYzmP)))) = phiEd
+  val (_, (sAx, sEd)) = fStr
+  val (_, (cAx, cEd)) = cLoc
+  val wAx = 1.0 / 18.0
+  val wEd = 1.0 / 36.0
+  val fxAx = bouzidiPairForceSlipDeltaP(sAx.x, cAx.x, phiC, pXm, pXp, wAx, rhoW, uWall.x)
+  val fyAx = bouzidiPairForceSlipDeltaP(sAx.y, cAx.y, phiC, pYm, pYp, wAx, rhoW, uWall.y)
+  val fzAx = bouzidiPairForceSlipDeltaP(sAx.z, cAx.z, phiC, pZm, pZp, wAx, rhoW, uWall.z)
+  val fXyp = bouzidiPairForceSlipDeltaP(sEd.x.p, cEd.x.p, phiC, pXypM, pXypP, wEd, rhoW, uWall.x + uWall.y)
+  val fXym = bouzidiPairForceSlipDeltaP(sEd.x.m, cEd.x.m, phiC, pXymM, pXymP, wEd, rhoW, uWall.x - uWall.y)
+  val fXzp = bouzidiPairForceSlipDeltaP(sEd.y.p, cEd.y.p, phiC, pXzpM, pXzpP, wEd, rhoW, uWall.x + uWall.z)
+  val fXzm = bouzidiPairForceSlipDeltaP(sEd.y.m, cEd.y.m, phiC, pXzmM, pXzmP, wEd, rhoW, uWall.x - uWall.z)
+  val fYzp = bouzidiPairForceSlipDeltaP(sEd.z.p, cEd.z.p, phiC, pYzpM, pYzpP, wEd, rhoW, uWall.y + uWall.z)
+  val fYzm = bouzidiPairForceSlipDeltaP(sEd.z.m, cEd.z.m, phiC, pYzmM, pYzmP, wEd, rhoW, uWall.y - uWall.z)
+  Vec3(
+    fxAx + fXyp + fXym + fXzp + fXzm,
+    fyAx + fXyp - fXym + fYzp + fYzm,
+    fzAx + fXzp - fXzm + fYzp - fYzm,
+  )
+}
+
 // Background-subtracted stationary Bouzidi momentum-exchange force `(F_x, F_y, F_z)` at fluid node x.
 def bouzidiForceCell19DeltaP(fStr, cLoc, phiC, phiAx, phiEd) = {
   val ((pXm, pXp), ((pYm, pYp), (pZm, pZp))) = phiAx

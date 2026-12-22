@@ -27,6 +27,7 @@ URANS_DIR = os.path.join(ROOT, "lam_urans")
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from lbm_sdf_py import (
     bouzidi_cell_navier_slip_py,
+    bouzidi_force_cell_slip_deltap_py,
     build_sdf_geom_from_phi_py,
     make_test_brick_and_craft,
     pack_foil3d,
@@ -36,12 +37,11 @@ from lbm_sdf_py import (
     phi_ax_at_py,
     sample_two_level_craft_geom_py,
     sample_two_level_geom_py,
-    sdf_cell_area_from_phi6_py,
+    sdf_grad_axis_slip_py,
     sdf_normal_from_phi6_py,
-    sdf_surface_stress_force_py,
+    sdf_outward_probe_from_nbr6_py,
     spalding_lbm_wall_state_py,
     spalding_navier_slip_vel_py,
-    urans_outward_idx_py,
     wall_tan_component_py,
 )
 
@@ -520,7 +520,8 @@ def u5_diagnostics_py(state_grid, geom_grid, nu0):
     return (mass, max_ratio), [mx, my, mz]
 
 
-def u2_sa_rlbm_collide_wm_py(c19, nu_tilde, nu0, nu_wall_floor):
+def hrr_sa_collide_wm_py(c19, grad_u, nu_tilde, nu0, nu_wall_floor, sigma_hrr=HRR_SIGMA):
+    """Wall-modelled HRR D3Q19 collision with SA eddy-viscosity floor `nu_wall_floor`."""
     (rho, u), eq19 = u1_moments_eq_py(c19)
     _, ax6, ed12 = c19
     _, eq_ax6, eq_ed12 = eq19
@@ -528,15 +529,24 @@ def u2_sa_rlbm_collide_wm_py(c19, nu_tilde, nu0, nu_wall_floor):
     ep = [(ed12[k][0][0] + ed12[k][0][1]) - (eq_ed12[k][0][0] + eq_ed12[k][0][1]) for k in range(3)]
     em = [(ed12[k][1][0] + ed12[k][1][1]) - (eq_ed12[k][1][0] + eq_ed12[k][1][1]) for k in range(3)]
     es_xy, es_xz, es_yz = ep[0] + em[0], ep[1] + em[1], ep[2] + em[2]
-    pxx, pyy, pzz = ex[0] + es_xy + es_xz, ex[1] + es_xy + es_yz, ex[2] + es_xz + es_yz
-    pxy, pxz, pyz = ep[0] - em[0], ep[1] - em[1], ep[2] - em[2]
+    pxx_lbm = ex[0] + es_xy + es_xz
+    pyy_lbm = ex[1] + es_xy + es_yz
+    pzz_lbm = ex[2] + es_xz + es_yz
+    pxy_lbm, pxz_lbm, pyz_lbm = ep[0] - em[0], ep[1] - em[1], ep[2] - em[2]
 
     nu_t_raw, _, _, _ = sa_nu_t_py(nu_tilde, nu0)
-    nu_t = max(nu_t_raw, nu_wall_floor)
-    omega = 1.0 / (0.5 + 3.0 * (nu0 + nu_t))
+    nu_tot = nu0 + max(nu_t_raw, nu_wall_floor)
+    omega = 1.0 / (0.5 + 3.0 * nu_tot)
 
-    pi_norm2 = pxx * pxx + pyy * pyy + pzz * pzz + 2.0 * (pxy * pxy + pxz * pxz + pyz * pyz)
-    strain = (1.5 * omega / max(rho, 1e-12)) * math.sqrt(2.0 * pi_norm2 + 1e-28)
+    fd_scale = -max(rho, 1e-12) * ((1.0 / 6.0) + nu_tot)
+    om_s = 1.0 - sigma_hrr
+    pxx = om_s * (fd_scale * 2.0 * grad_u[0][0]) + sigma_hrr * pxx_lbm
+    pyy = om_s * (fd_scale * 2.0 * grad_u[1][1]) + sigma_hrr * pyy_lbm
+    pzz = om_s * (fd_scale * 2.0 * grad_u[2][2]) + sigma_hrr * pzz_lbm
+    pxy = om_s * (fd_scale * (grad_u[0][1] + grad_u[1][0])) + sigma_hrr * pxy_lbm
+    pxz = om_s * (fd_scale * (grad_u[0][2] + grad_u[2][0])) + sigma_hrr * pxz_lbm
+    pyz = om_s * (fd_scale * (grad_u[1][2] + grad_u[2][1])) + sigma_hrr * pyz_lbm
+
     tr_third = (pxx + pyy + pzz) / 3.0
     gam = 1.0 - omega
     f0_col = eq19[0] + gam * (-1.5 * tr_third)
@@ -556,7 +566,7 @@ def u2_sa_rlbm_collide_wm_py(c19, nu_tilde, nu0, nu_wall_floor):
         [add_both(eq_ed12[1][0], 0.125 * (b_xz + 2.0 * pxz)), add_both(eq_ed12[1][1], 0.125 * (b_xz - 2.0 * pxz))],
         [add_both(eq_ed12[2][0], 0.125 * (b_yz + 2.0 * pyz)), add_both(eq_ed12[2][1], 0.125 * (b_yz - 2.0 * pyz))],
     ]
-    return ((omega, strain), u), (f0_col, col_ax6, col_ed12)
+    return u, (f0_col, col_ax6, col_ed12)
 
 
 def u4_sdf_urans_step_py(state_grid, geom_grid, dims, nu0, u_inf, sponge_rate):
@@ -579,12 +589,12 @@ def u4_sdf_urans_step_py(state_grid, geom_grid, dims, nu0, u_inf, sponge_rate):
     yz_p = stream_pair((0, 1, 1), lambda c: c[2][2][0])
     yz_m = stream_pair((0, 1, -1), lambda c: c[2][2][1])
 
-    nxm = shift3d_py(nu_grid, dims, (-1, 0, 0))
-    nxp = shift3d_py(nu_grid, dims, (+1, 0, 0))
-    nym = shift3d_py(nu_grid, dims, (0, -1, 0))
-    nyp = shift3d_py(nu_grid, dims, (0, +1, 0))
-    nzm = shift3d_py(nu_grid, dims, (0, 0, -1))
-    nzp = shift3d_py(nu_grid, dims, (0, 0, +1))
+    nu_nbrs = pull_nbr6_py(nu_grid, dims)
+    u_pre = [
+        [0.0, 0.0, 0.0] if geom_grid[i][0] == 1 else u1_moments_eq_py(c19_grid[i])[0][1]
+        for i in range(len(state_grid))
+    ]
+    u_nbrs = pull_nbr6_py(u_pre, dims)
 
     eq_inf = eq_cell19_py(1.0, u_inf)
     eq_zero = eq_cell19_py(1.0, [0.0, 0.0, 0.0])
@@ -599,31 +609,36 @@ def u4_sdf_urans_step_py(state_grid, geom_grid, dims, nu0, u_inf, sponge_rate):
             [ax_x[i], ax_y[i], ax_z[i]],
             [[xy_p[i], xy_m[i]], [xz_p[i], xz_m[i]], [yz_p[i], yz_m[i]]],
         )
-        nbr6 = ([nxm[i], nxp[i]], [nym[i], nyp[i]], [nzm[i], nzp[i]])
+        nbr6 = nu_nbrs[i]
+        u_n6 = u_nbrs[i]
         is_sponge = bc in (2, 4)
         sa_bc = 2 if is_sponge else 0
         if bc >= 3:
             (rho_self, u_self), _ = u1_moments_eq_py(c19_grid[i])
             p_ax = phi_ax_at_py(i, geom_grid, dims)
             n_hat = sdf_normal_from_phi6_py(p_ax)
-            out_idx = urans_outward_idx_py(i, n_hat, dims)
-            phi_out = geom_grid[out_idx][1]
-            has_out = phi_out > phi
-            (_, u_out_nbr), _ = u1_moments_eq_py(c19_grid[out_idx])
-            u_ref = u_out_nbr if has_out else u_self
-            y_ref = phi_out if has_out else max(phi, 0.25)
+            u_ref, y_ref = sdf_outward_probe_from_nbr6_py(u_n6, u_self, phi, p_ax, n_hat)
             _, u_tan_mag = wall_tan_component_py(u_ref, n_hat)
             u_tau, _, nu_wall_loc, wm_blend = spalding_lbm_wall_state_py(u_tan_mag, y_ref, phi, nu0)
             u_slip = spalding_navier_slip_vel_py(u_self, n_hat, u_tau, phi, nu0 + nu_wall_loc, wm_blend)
             f_b, _ = bouzidi_cell_navier_slip_py(i, f_str, c19_grid[i], geom_grid, dims, rho_self, u_slip)
-            ((_, strain), u_loc), f_col = u2_sa_rlbm_collide_wm_py(f_b, nu_grid[i], nu0, nu_wall_loc)
-            sa_cand = sa_cell_update_py(nu_grid[i], nbr6, u_loc, strain, sa_bc, phi, nu0)
+            (pxm, pxp), (pym, pyp), (pzm, pzp) = p_ax
+            grad_u = [
+                sdf_grad_axis_slip_py(u_n6[0][0], u_n6[0][1], phi, pxm, pxp, u_slip),
+                sdf_grad_axis_slip_py(u_n6[1][0], u_n6[1][1], phi, pym, pyp, u_slip),
+                sdf_grad_axis_slip_py(u_n6[2][0], u_n6[2][1], phi, pzm, pzp, u_slip),
+            ]
+            u_loc, f_col = hrr_sa_collide_wm_py(f_b, grad_u, nu_grid[i], nu0, nu_wall_loc)
+            vort_mag = vort_mag_from_grad_u_py(grad_u)
+            sa_cand = sa_cell_update_py(nu_grid[i], nbr6, u_loc, vort_mag, sa_bc, phi, nu0)
             nu_wall = sa_cand + (min(nu_wall_loc, 0.05) - sa_cand) * wm_blend
             nu_next = sa_cand if is_sponge else nu_wall
         else:
             (_, u_loc), _ = u1_moments_eq_py(f_str)
-            (_, strain), f_col = u2_sa_rlbm_collide_py(f_str, nu_grid[i], nu0)
-            nu_next = sa_cell_update_py(nu_grid[i], nbr6, u_loc, strain, sa_bc, phi, nu0)
+            grad_u = grad_u_from_nbr6_py(u_n6)
+            f_col = hrr_sa_collide_py(f_str, grad_u, nu_grid[i], nu0)
+            vort_mag = vort_mag_from_grad_u_py(grad_u)
+            nu_next = sa_cell_update_py(nu_grid[i], nbr6, u_loc, vort_mag, sa_bc, phi, nu0)
         f_next = blend_cell19_py(f_col, eq_inf, sponge_rate) if is_sponge else f_col
         next_grid.append((f_next, nu_next))
     return next_grid
@@ -631,6 +646,28 @@ def u4_sdf_urans_step_py(state_grid, geom_grid, dims, nu0, u_inf, sponge_rate):
 
 def u5_sdf_diagnostics_py(state_grid, geom_grid, dims, nu0):
     c19_grid = [s[0] for s in state_grid]
+
+    def stream_pair(d_plus, getter):
+        dx, dy, dz = d_plus
+        from_minus = shift3d_py(c19_grid, dims, (-dx, -dy, -dz))
+        from_plus = shift3d_py(c19_grid, dims, (+dx, +dy, +dz))
+        return [[getter(cm)[0], getter(cp)[1]] for cm, cp in zip(from_minus, from_plus)]
+
+    ax_x = stream_pair((1, 0, 0), lambda c: c[1][0])
+    ax_y = stream_pair((0, 1, 0), lambda c: c[1][1])
+    ax_z = stream_pair((0, 0, 1), lambda c: c[1][2])
+    xy_p = stream_pair((1, 1, 0), lambda c: c[2][0][0])
+    xy_m = stream_pair((1, -1, 0), lambda c: c[2][0][1])
+    xz_p = stream_pair((1, 0, 1), lambda c: c[2][1][0])
+    xz_m = stream_pair((1, 0, -1), lambda c: c[2][1][1])
+    yz_p = stream_pair((0, 1, 1), lambda c: c[2][2][0])
+    yz_m = stream_pair((0, 1, -1), lambda c: c[2][2][1])
+
+    u_pre = [
+        [0.0, 0.0, 0.0] if geom_grid[i][0] == 1 else u1_moments_eq_py(c19_grid[i])[0][1]
+        for i in range(len(state_grid))
+    ]
+    u_nbrs = pull_nbr6_py(u_pre, dims)
 
     mass = max_ratio = 0.0
     mx = my = mz = 0.0
@@ -648,20 +685,18 @@ def u5_sdf_diagnostics_py(state_grid, geom_grid, dims, nu0):
         my += rho * u[1]
         mz += rho * u[2]
         if bc >= 3:
+            f_str = (
+                c19[0],
+                [ax_x[i], ax_y[i], ax_z[i]],
+                [[xy_p[i], xy_m[i]], [xz_p[i], xz_m[i]], [yz_p[i], yz_m[i]]],
+            )
             p_ax = phi_ax_at_py(i, geom_grid, dims)
             n_hat = sdf_normal_from_phi6_py(p_ax)
-            d_area = sdf_cell_area_from_phi6_py(p_ax, n_hat)
-            out_idx = urans_outward_idx_py(i, n_hat, dims)
-            phi_out = geom_grid[out_idx][1]
-            has_out = phi_out > phi
-            (_, u_out_nbr), _ = u1_moments_eq_py(c19_grid[out_idx])
-            u_ref = u_out_nbr if has_out else u
-            y_ref = phi_out if has_out else max(phi, 0.25)
-            u_tan_vec, u_tan_mag = wall_tan_component_py(u_ref, n_hat)
-            inv_ut = (1.0 / max(u_tan_mag, 1e-12)) if u_tan_mag > 1e-12 else 0.0
-            t_hat = [inv_ut * c for c in u_tan_vec]
-            u_tau, _, _, _ = spalding_lbm_wall_state_py(u_tan_mag, y_ref, phi, nu0)
-            fw = sdf_surface_stress_force_py(rho, u_tau, d_area, t_hat, n_hat)
+            u_ref, y_ref = sdf_outward_probe_from_nbr6_py(u_nbrs[i], u, phi, p_ax, n_hat)
+            _, u_tan_mag = wall_tan_component_py(u_ref, n_hat)
+            u_tau, _, nu_wall_loc, wm_blend = spalding_lbm_wall_state_py(u_tan_mag, y_ref, phi, nu0)
+            u_slip = spalding_navier_slip_vel_py(u, n_hat, u_tau, phi, nu0 + nu_wall_loc, wm_blend)
+            fw = bouzidi_force_cell_slip_deltap_py(i, f_str, c19, geom_grid, dims, rho, u_slip)
             fx += fw[0]
             fy += fw[1]
             fz += fw[2]

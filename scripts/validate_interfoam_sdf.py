@@ -20,6 +20,7 @@ Spalart-Allmaras URANS and 2nd-order Favre TVD-LW Vreman LES:
 """
 from __future__ import annotations
 
+import json
 import math
 import os
 import struct
@@ -31,6 +32,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from gen_lam_interfoam import GRAV, pack_input_binary, pack_sdf_input_binary
+from lam_cache import user_work_dir
 from lam_cli import find_lam_bin
 from lam_sim import compile_kernel, compile_pipeline
 from lbm_sdf_py import euler_to_quat
@@ -39,28 +41,12 @@ from sdf_brick_py import build_two_level_brick_py, read_two_level_brick_laminate
 from sdf_foil_py import Foil3D, lam_params
 
 CORPUS = os.path.join(ROOT, "lam_interfoam", "interfoam.lay")
-BUILD_ROOT = "/tmp/lam_if_sdf_val"
+BUILD_ROOT = user_work_dir("if_sdf_val")
 
-SCHED_VOX_SA = (
-    "if1a_cicsam_limiters:1,if1b_cicsam_advance:1,"
-    "if1a_cicsam_limiters:1,if1b_cicsam_advance:1,"
-    "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:12,if5_vel_correct:1"
-)
-SCHED_VOX_LES = (
-    "if1a_cicsam_limiters:1,if1b_cicsam_advance:1,"
-    "if1a_cicsam_limiters:1,if1b_cicsam_advance:1,"
-    "if2_mom_les_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:12,if5_vel_correct:1"
-)
-SCHED_SDF_SA = (
-    "if1a_sdf_cicsam_limiters:1,if1b_sdf_cicsam_advance:1,"
-    "if1a_sdf_cicsam_limiters:1,if1b_sdf_cicsam_advance:1,"
-    "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:12,if5_sdf_vel_correct:1"
-)
-SCHED_SDF_LES = (
-    "if1a_sdf_cicsam_limiters:1,if1b_sdf_cicsam_advance:1,"
-    "if1a_sdf_cicsam_limiters:1,if1b_sdf_cicsam_advance:1,"
-    "if2_sdf_mom_les_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:12,if5_sdf_vel_correct:1"
-)
+SCHED_VOX_SA = "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:12,if5_vof_vel_step:1"
+SCHED_VOX_LES = "if2_mom_les_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:12,if5_vof_vel_step:1"
+SCHED_SDF_SA = "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:12,if5_sdf_vof_vel_step:1"
+SCHED_SDF_LES = "if2_sdf_mom_les_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:12,if5_sdf_vof_vel_step:1"
 
 
 def pack_two_level_dims_f32(bk: dict) -> list[float]:
@@ -240,6 +226,8 @@ def main():
 
     print(f"{'R (cells)':>9} | {'Exact Fz (N)':>12} | {'Voxel Fz (err)':>18} | {'SDF Fz (err)':>18} | {'SDF Rest Fx':>11}")
     print("-" * 84)
+    sphere_errs = []
+    sphere_rest_fxs = []
     for r_cells in (4.15, 4.50, 4.85):
         r_m = r_cells * dx_s
         exact_fz = 1000.0 * GRAV * (4.0 / 3.0) * math.pi * (r_m ** 3)
@@ -255,6 +243,8 @@ def main():
         ds = run_diag_metal(diag_sdf_dir, st_sdf, dims_s, cfg_s, is_sdf=True)
         ev = 100.0 * (dv["fz"] - exact_fz) / exact_fz
         es = 100.0 * (ds["fz"] - exact_fz) / exact_fz
+        sphere_errs.append(abs(es))
+        sphere_rest_fxs.append(abs(ds["fx"]))
         print(f"{r_cells:9.2f} | {exact_fz:12.4f} | {dv['fz']:8.4f} ({ev:+6.2f}%) | {ds['fz']:8.4f} ({es:+6.2f}%) | {ds['fx']:+11.2e}")
 
     # =========================================================================
@@ -367,7 +357,8 @@ def main():
     for _, pkey, sched, _, _, _ in pipe_specs_f:
         compile_pipeline(lam_bin, CORPUS, sched, n_f, os.path.join(BUILD_ROOT, pkey))
 
-    # 15-step (255 dispatches) C99 vs Metal parity on SDF+Spalding SA & LES
+    # 15-step (225 dispatches) C99 vs Metal parity on SDF+Spalding SA & LES
+    parity_diffs = {}
     for label, pkey in [("SDF-SA", "p_f_sdf_sa"), ("SDF-LES", "p_f_sdf_les")]:
         pdir = os.path.join(BUILD_ROOT, pkey)
         in_p = os.path.join(pdir, "in15.bin")
@@ -378,10 +369,13 @@ def main():
         subprocess.run([os.path.join(pdir, "pipe_metal"), in_p, out_m, "15"], capture_output=True, text=True, check=True)
         ac = np.fromfile(out_c, dtype=np.float32)
         am = np.fromfile(out_m, dtype=np.float32)
-        print(f"15-step (255 dispatches) C99 vs Metal parity ({label}, 221k cells): max|diff|={float(np.max(np.abs(ac - am))):.3e}")
+        pdiff = float(np.max(np.abs(ac - am)))
+        parity_diffs[label] = pdiff
+        print(f"15-step (225 dispatches) C99 vs Metal parity ({label}, 221k cells): max|diff|={pdiff:.3e}")
 
-    print(f"\n{'Model (320 steps = 5,440 dispatches)':<22} | {'ms/step':>7} | {'MCUPS':>6} | {'Fx (N)':>8} | {'Fz_dyn':>8} | {'L/D':>5} | {'dVol%':>6}")
+    print(f"\n{'Model (320 steps = 4,800 dispatches)':<22} | {'ms/step':>7} | {'MCUPS':>6} | {'Fx (N)':>8} | {'Fz_dyn':>8} | {'L/D':>5} | {'dVol%':>6}")
     print("-" * 84)
+    h105_metrics = {}
     for label, pkey, _, is_sdf, st0, fz0 in pipe_specs_f:
         pdir = os.path.join(BUILD_ROOT, pkey)
         in_p = os.path.join(pdir, "in320.bin")
@@ -409,6 +403,7 @@ def main():
         d_last = run_diag_metal(diag_sdf_dir if is_sdf else diag_vox_dir, st_cur, dims_f, cfg_f, is_sdf)
         fx_m, fz_m = float(np.mean(fxs)), float(np.mean(fzs))
         dvol = 100.0 * abs(d_last["water_vol"] - d0["water_vol"]) / max(d0["water_vol"], 1e-9)
+        h105_metrics[label] = dict(fx=fx_m, fz_dyn=fz_m, ld=fz_m / max(abs(fx_m), 1e-6), dvol_pct=dvol)
         print(f"{label:<22} | {met['ms_per_step']:7.3f} | {met['mcups']:6.1f} | {fx_m:8.2f} | {fz_m:8.2f} | {fz_m / max(abs(fx_m), 1e-6):5.2f} | {dvol:5.2f}%")
 
     # =========================================================================
@@ -482,6 +477,7 @@ def main():
 
     print(f"\n{'Model (320 steps, Fn=0.25, Ref Ct~0.0049)':<25} | {'ms/step':>7} | {'MCUPS':>6} | {'Rt (N)':>8} | {'Ct':>8} | {'dVol%':>6}")
     print("-" * 84)
+    wig_metrics = {}
     for label, pkey, _, is_sdf, st0 in pipe_specs_w:
         pdir = os.path.join(BUILD_ROOT, pkey)
         in_p = os.path.join(pdir, "in320.bin")
@@ -508,7 +504,42 @@ def main():
         rt = float(np.mean(fxs))
         ct = rt / q_s_w
         dvol = 100.0 * abs(d_last["water_vol"] - d0["water_vol"]) / max(d0["water_vol"], 1e-9)
+        wig_metrics[label] = dict(rt=rt, ct=ct, dvol_pct=dvol)
         print(f"{label:<25} | {met['ms_per_step']:7.3f} | {met['mcups']:6.1f} | {rt:8.2f} | {ct:8.5f} | {dvol:5.2f}%")
+
+    # Enforce regression bounds from validation/baselines.json
+    baselines = json.load(open(os.path.join(ROOT, "validation", "baselines.json"), encoding="utf-8"))
+    bounds = baselines.get("sdf_validation_bounds", {}).get("interfoam_sdf")
+    if bounds:
+        violations = []
+        if max(sphere_errs) > bounds["sphere_buoy_err_pct_max"]:
+            violations.append(f"Sphere SDF buoyancy max err {max(sphere_errs):.2f}% > {bounds['sphere_buoy_err_pct_max']:.2f}%")
+        if max(sphere_rest_fxs) > bounds["rest_fx_max"]:
+            violations.append(f"Sphere SDF rest |Fx|={max(sphere_rest_fxs):.3e} > {bounds['rest_fx_max']:.3e}")
+        if abs(rest_fx_sdf_f) > bounds["rest_fx_max"]:
+            violations.append(f"H105 SDF rest |Fx|={abs(rest_fx_sdf_f):.3e} > {bounds['rest_fx_max']:.3e}")
+        wig_buoy_err_pct = abs(100.0 * (d_rw_sdf["fz"] - exact_buoy_w) / exact_buoy_w)
+        if wig_buoy_err_pct > bounds["wigley_buoy_err_pct_max"]:
+            violations.append(f"Wigley SDF buoyancy err {wig_buoy_err_pct:.2f}% > {bounds['wigley_buoy_err_pct_max']:.2f}%")
+        for plabel, pdiff in parity_diffs.items():
+            if pdiff > bounds["parity_15step_max"]:
+                violations.append(f"H105 {plabel} 15-step C99/Metal parity {pdiff:.3e} > {bounds['parity_15step_max']:.3e}")
+        for mlabel in ("SDF+Spalding SA", "SDF+Spalding LES"):
+            hm = h105_metrics[mlabel]
+            if hm["dvol_pct"] > bounds["h105_dvol_pct_max"]:
+                violations.append(f"H105 {mlabel} dVol={hm['dvol_pct']:.2f}% > {bounds['h105_dvol_pct_max']:.2f}%")
+            if not (bounds["h105_ld_min"] <= hm["ld"] <= bounds["h105_ld_max"]):
+                violations.append(f"H105 {mlabel} L/D={hm['ld']:.2f} outside [{bounds['h105_ld_min']}, {bounds['h105_ld_max']}]")
+        for mlabel in ("Wigley SDF+Spalding SA", "Wigley SDF+Spalding LES"):
+            wm = wig_metrics[mlabel]
+            if wm["dvol_pct"] > bounds["wigley_dvol_pct_max"]:
+                violations.append(f"{mlabel} dVol={wm['dvol_pct']:.2f}% > {bounds['wigley_dvol_pct_max']:.2f}%")
+            if not (bounds["wigley_ct_min"] <= wm["ct"] <= bounds["wigley_ct_max"]):
+                violations.append(f"{mlabel} Ct={wm['ct']:.5f} outside [{bounds['wigley_ct_min']}, {bounds['wigley_ct_max']}]")
+        if violations:
+            print("\ninterFoam SDF validation gate FAILED:\n  " + "\n  ".join(violations), file=sys.stderr)
+            raise SystemExit(2)
+        print("\ninterFoam SDF validation gate: PASS")
 
 
 if __name__ == "__main__":

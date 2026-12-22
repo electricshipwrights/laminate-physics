@@ -26,6 +26,7 @@ LES_DIR = os.path.join(ROOT, "lam_les")
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from lbm_sdf_py import (
     bouzidi_cell_navier_slip_py,
+    bouzidi_force_cell_slip_deltap_py,
     build_sdf_geom_from_phi_py,
     make_test_brick_and_craft,
     pack_foil3d,
@@ -35,11 +36,9 @@ from lbm_sdf_py import (
     phi_ax_at_py,
     sample_two_level_craft_geom_py,
     sample_two_level_geom_py,
-    sdf_cell_area_from_phi6_py,
     sdf_grad_axis_slip_py,
     sdf_normal_from_phi6_py,
     sdf_outward_probe_from_nbr6_py,
-    sdf_surface_stress_force_py,
     spalding_lbm_wall_state_py,
     spalding_navier_slip_vel_py,
     wall_tan_component_py,
@@ -565,7 +564,25 @@ def les4_sdf_step_py(state_grid, geom_grid, dims, nu0, hrr_sgs_cfg, u_inf, spong
 
 
 def les5_sdf_diagnostics_py(state_grid, geom_grid, dims, nu0):
+    c19_grid = [s[0] for s in state_grid]
     u_grid = [s[1] for s in state_grid]
+
+    def stream_pair(d_plus, getter):
+        dx, dy, dz = d_plus
+        from_minus = shift3d_py(c19_grid, dims, (-dx, -dy, -dz))
+        from_plus = shift3d_py(c19_grid, dims, (+dx, +dy, +dz))
+        return [[getter(cm)[0], getter(cp)[1]] for cm, cp in zip(from_minus, from_plus)]
+
+    ax_x = stream_pair((1, 0, 0), lambda c: c[1][0])
+    ax_y = stream_pair((0, 1, 0), lambda c: c[1][1])
+    ax_z = stream_pair((0, 0, 1), lambda c: c[1][2])
+    xy_p = stream_pair((1, 1, 0), lambda c: c[2][0][0])
+    xy_m = stream_pair((1, -1, 0), lambda c: c[2][0][1])
+    xz_p = stream_pair((1, 0, 1), lambda c: c[2][1][0])
+    xz_m = stream_pair((1, 0, -1), lambda c: c[2][1][1])
+    yz_p = stream_pair((0, 1, 1), lambda c: c[2][2][0])
+    yz_m = stream_pair((0, 1, -1), lambda c: c[2][2][1])
+
     uxm = shift3d_py(u_grid, dims, (-1, 0, 0))
     uxp = shift3d_py(u_grid, dims, (+1, 0, 0))
     uym = shift3d_py(u_grid, dims, (0, -1, 0))
@@ -577,7 +594,7 @@ def les5_sdf_diagnostics_py(state_grid, geom_grid, dims, nu0):
     mx = my = mz = 0.0
     fx = fy = fz = 0.0
     inv_nu0 = 1.0 / max(nu0, 1e-12)
-    for i, ((c19, u_self, nu_sgs), (bc, phi)) in enumerate(zip(state_grid, geom_grid)):
+    for i, ((c19, _, nu_sgs), (bc, phi)) in enumerate(zip(state_grid, geom_grid)):
         if bc == 1:
             continue
         (rho, u), _ = les1_moments_eq_py(c19)
@@ -591,16 +608,19 @@ def les5_sdf_diagnostics_py(state_grid, geom_grid, dims, nu0):
         my += rho * u[1]
         mz += rho * u[2]
         if bc >= 3:
+            f_str = (
+                c19[0],
+                [ax_x[i], ax_y[i], ax_z[i]],
+                [[xy_p[i], xy_m[i]], [xz_p[i], xz_m[i]], [yz_p[i], yz_m[i]]],
+            )
             p_ax = phi_ax_at_py(i, geom_grid, dims)
             n_hat = sdf_normal_from_phi6_py(p_ax)
-            d_area = sdf_cell_area_from_phi6_py(p_ax, n_hat)
             nbr6_u = ((uxm[i], uxp[i]), (uym[i], uyp[i]), (uzm[i], uzp[i]))
-            u_ref, y_ref = sdf_outward_probe_from_nbr6_py(nbr6_u, u_self, phi, p_ax, n_hat)
-            u_tan_vec, u_tan_mag = wall_tan_component_py(u_ref, n_hat)
-            inv_ut = (1.0 / max(u_tan_mag, 1e-12)) if u_tan_mag > 1e-12 else 0.0
-            t_hat = [inv_ut * c for c in u_tan_vec]
-            u_tau, _, _, _ = spalding_lbm_wall_state_py(u_tan_mag, y_ref, phi, nu0)
-            fw = sdf_surface_stress_force_py(rho, u_tau, d_area, t_hat, n_hat)
+            u_ref, y_ref = sdf_outward_probe_from_nbr6_py(nbr6_u, u, phi, p_ax, n_hat)
+            _, u_tan_mag = wall_tan_component_py(u_ref, n_hat)
+            u_tau, _, nu_wall_floor, wm_blend = spalding_lbm_wall_state_py(u_tan_mag, y_ref, phi, nu0)
+            u_slip = spalding_navier_slip_vel_py(u, n_hat, u_tau, phi, nu0 + nu_wall_floor, wm_blend)
+            fw = bouzidi_force_cell_slip_deltap_py(i, f_str, c19, geom_grid, dims, rho, u_slip)
             fx += fw[0]
             fy += fw[1]
             fz += fw[2]

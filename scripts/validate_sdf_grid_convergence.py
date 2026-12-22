@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import json
 import math
 import os
 import struct
@@ -19,6 +20,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from gen_lam_interfoam import GRAV, pack_sdf_input_binary
+from lam_cache import user_work_dir
 from lam_cli import find_lam_bin
 from lam_sim import compile_kernel, compile_pipeline
 from lbm_sdf_py import euler_to_quat
@@ -45,16 +47,12 @@ from validate_interfoam_sdf import (
 LES_CORPUS = os.path.join(ROOT, "lam_les", "les.lay")
 URANS_CORPUS = os.path.join(ROOT, "lam_urans", "urans.lay")
 IF_CORPUS = os.path.join(ROOT, "lam_interfoam", "interfoam.lay")
-BUILD_ROOT = "/tmp/lam_grid_conv"
+BUILD_ROOT = user_work_dir("sdf_grid_conv")
 
 
 def make_if_sched(mode: str, n_poisson: int) -> str:
     mom = "if2_sdf_mom_sa_predict" if mode == "sa" else "if2_sdf_mom_les_predict"
-    return (
-        f"if1a_sdf_cicsam_limiters:1,if1b_sdf_cicsam_advance:1,"
-        f"if1a_sdf_cicsam_limiters:1,if1b_sdf_cicsam_advance:1,"
-        f"{mom}:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:{n_poisson},if5_sdf_vel_correct:1"
-    )
+    return f"{mom}:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:{n_poisson},if5_sdf_vof_vel_step:1"
 
 
 def lbm_wigley_wet_area(geom_f32: np.ndarray) -> float:
@@ -113,10 +111,11 @@ def main():
     print("=" * 94)
     print("STUDY A: LBM SDF+Spalding Double-Body Wigley Hull (Re = 5e5, Ref (1+k)*Cf ~ 0.00630)")
     print("=" * 94)
-    print(f"{'Grid (Scale)':<18} | {'B_cells':>7} | {'Model':<8} | {'MLUPS':>6} | {'C_T (surf)':>10} | {'C_T (CV)':>9} | {'dMass%':>6}")
+    print(f"{'Grid (Scale)':<18} | {'B_cells':>7} | {'Model':<8} | {'MLUPS':>6} | {'C_T (MEA)':>10} | {'C_T (CV)':>9} | {'dMass%':>6}")
     print("-" * 94)
     u_w = 0.08
     pose_w = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), 0.0)
+    conv_records = {"study_a": {}, "study_b": {}, "study_c": {}, "study_d": {}}
 
     for tag, scale, dims_w, dx_w, su_steps, avg_step in [
         ("1.0x", 1.0, (112, 32, 32), 0.040, 1000, 50),
@@ -174,6 +173,7 @@ def main():
             ct_cv = lbm_cv_drag(out, dims_w, stride) / q_s
             dmass = 100.0 * abs(d_last["mass"] - mass0) / mass0
             mlups = (tot_steps * n_w) / (tot_gpu * 1000.0)
+            conv_records["study_a"][f"{tag}_{mlabel}"] = dict(ct_mea=ct_surf, ct_cv=ct_cv, dmass_pct=dmass)
             print(f"{tag} ({wx}x{wy}x{wz}) | {b_cells:7.2f} | {mlabel:<8} | {mlups:6.1f} | {ct_surf:10.5f} | {ct_cv:9.5f} | {dmass:5.3f}%")
 
     # =========================================================================
@@ -263,6 +263,7 @@ def main():
                 cds.append(d["force"][0] / q_s)
             cl_m, cd_m = float(np.mean(cls)), float(np.mean(cds))
             mlups = (tot_steps * n_f) / (tot_gpu * 1000.0)
+            conv_records["study_b"][f"{tag}_{mlabel}"] = dict(cl=cl_m, cd=cd_m, ld=cl_m / max(abs(cd_m), 1e-9))
             print(f"{tag} ({nx}x{ny}x{nz}) | {c_cells:7.1f} | {mlabel:<8} | {mlups:6.1f} | {cl_m:8.4f} | {cd_m:8.4f} | {cl_m / max(abs(cd_m), 1e-9):6.2f}")
 
     # =========================================================================
@@ -328,6 +329,7 @@ def main():
             d_last = run_if_diag_metal(dirs["if6_sdf"], st_cur, dims_w, cfg_w, is_sdf=True)
             rt = float(np.mean(fxs))
             dvol = 100.0 * abs(d_last["water_vol"] - d0["water_vol"]) / max(d0["water_vol"], 1e-9)
+            conv_records["study_c"][f"{tag}_{mode}_{n_p}p"] = dict(buoy_err_pct=buoy_err, rt=rt, ct=rt / q_s_wig, dvol_pct=dvol)
             print(f"{tag} ({wx}x{wy}x{wz}) | {mode.upper()}/{n_p:2d}p   | {met['mcups']:6.1f} | {buoy_err:+7.2f}% | {rt:7.2f} | {rt / q_s_wig:8.5f} | {dvol:5.2f}%")
 
     # =========================================================================
@@ -410,7 +412,38 @@ def main():
             d_last = run_if_diag_metal(dirs["if6_sdf"], st_cur, dims_f, cfg_f, is_sdf=True)
             fx_m, fz_m = float(np.mean(fxs)), float(np.mean(fzs))
             dvol = 100.0 * abs(d_last["water_vol"] - d0["water_vol"]) / max(d0["water_vol"], 1e-9)
+            conv_records["study_d"][f"{tag}_{mode}_{n_p}p"] = dict(fx=fx_m, fz_dyn=fz_m, ld=fz_m / max(abs(fx_m), 1e-6), dvol_pct=dvol)
             print(f"{tag} ({nx}x{ny}x{nz}) | {mode.upper()}/{n_p:2d}p   | {met['mcups']:6.1f} | {fx_m:8.2f} | {fz_m:8.2f} | {fz_m / max(abs(fx_m), 1e-6):6.2f} | {dvol:5.2f}%")
+
+    # Enforce regression bounds from validation/baselines.json
+    baselines = json.load(open(os.path.join(ROOT, "validation", "baselines.json"), encoding="utf-8"))
+    bounds = baselines.get("sdf_validation_bounds", {}).get("grid_convergence")
+    if bounds:
+        violations = []
+        for k, v in conv_records["study_a"].items():
+            if v["dmass_pct"] > bounds["study_a_dmass_pct_max"]:
+                violations.append(f"Study A {k} dMass={v['dmass_pct']:.3f}% > {bounds['study_a_dmass_pct_max']:.3f}%")
+            if not (bounds["study_a_ct_min"] <= v["ct_mea"] <= bounds["study_a_ct_max"]):
+                violations.append(f"Study A {k} Ct_MEA={v['ct_mea']:.5f} outside [{bounds['study_a_ct_min']}, {bounds['study_a_ct_max']}]")
+        for k, v in conv_records["study_b"].items():
+            if not (bounds["study_b_cl_min"] <= v["cl"] <= bounds["study_b_cl_max"]):
+                violations.append(f"Study B {k} C_L={v['cl']:.4f} outside [{bounds['study_b_cl_min']}, {bounds['study_b_cl_max']}]")
+        for k, v in conv_records["study_c"].items():
+            if v["dvol_pct"] > bounds["study_c_dvol_pct_max"]:
+                violations.append(f"Study C {k} dVol={v['dvol_pct']:.2f}% > {bounds['study_c_dvol_pct_max']:.2f}%")
+            if abs(v["buoy_err_pct"]) > bounds["study_c_buoy_err_pct_max"]:
+                violations.append(f"Study C {k} |buoy_err|={abs(v['buoy_err_pct']):.2f}% > {bounds['study_c_buoy_err_pct_max']:.2f}%")
+            if not (bounds["study_c_ct_min"] <= v["ct"] <= bounds["study_c_ct_max"]):
+                violations.append(f"Study C {k} Ct={v['ct']:.5f} outside [{bounds['study_c_ct_min']}, {bounds['study_c_ct_max']}]")
+        for k, v in conv_records["study_d"].items():
+            if v["dvol_pct"] > bounds["study_d_dvol_pct_max"]:
+                violations.append(f"Study D {k} dVol={v['dvol_pct']:.2f}% > {bounds['study_d_dvol_pct_max']:.2f}%")
+            if not (bounds["study_d_ld_min"] <= v["ld"] <= bounds["study_d_ld_max"]):
+                violations.append(f"Study D {k} L/D={v['ld']:.2f} outside [{bounds['study_d_ld_min']}, {bounds['study_d_ld_max']}]")
+        if violations:
+            print("\nSDF grid-convergence gate FAILED:\n  " + "\n  ".join(violations), file=sys.stderr)
+            raise SystemExit(2)
+        print("\nSDF grid-convergence gate: PASS")
 
 
 if __name__ == "__main__":

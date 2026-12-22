@@ -218,7 +218,8 @@ kernel def les4_sdf_d3q19_les_step[N](
   }.toBuf
 }
 
-// Flow diagnostics + exact SDF surface pressure & Spalding wall-shear force `(F_x, F_y, F_z)` reduction.
+// Flow diagnostics + exact momentum-exchange Bouzidi Navier-slip force `(F_x, F_y, F_z)` reduction.
+// Matches `-(P^{n+1} - P^n)` applied by `les4_sdf_d3q19_les_step` to machine precision on closed bodies.
 kernel def les5_sdf_diagnostics[N](
   stateGrid: Buf[LesStateCell, N],
   geomGrid:  Buf[LbmSdfGeomCell, N],
@@ -235,16 +236,18 @@ kernel def les5_sdf_diagnostics[N](
     ((0.0, Complex(0.0, 0.0)), zeroV3),
     zeroV3,
   )
+  val c19View = stateGrid.view.map { s => s._1 }
   val uView = stateGrid.view.map { s => s._2._1 }
+  val fStreamed = streamC19Grid(c19View, dims)
   val uNbr6 = pullNbr6(uView, dims)
 
-  (0 until N).zip(stateGrid.view).zip(uNbr6).zip(geomGrid.view).map { (rest, gm) =>
-    val ((idx, st), nbr6) = rest
+  (0 until N).zip(stateGrid.view).zip(fStreamed).zip(uNbr6).zip(geomGrid.view).map { (rest, gm) =>
+    val (((idx, st), fStr), nbr6) = rest
     val (bc, phi) = gm
     if (bc == 1) {
       zeroDiag
     } else {
-      val (c19, (uSelf, nuSgs)) = st
+      val (c19, (_, nuSgs)) = st
       val (rho, u) = d3q19Moments(c19)
       val ke = 0.5 * rho * u.normSq
       val ratio = nuSgs.max(zeroF) * invNu0
@@ -260,13 +263,28 @@ kernel def les5_sdf_diagnostics[N](
             (geomGrid(lbmWrapIdx(ix, iy, iz, 0, 0, -1, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 0, 0, 1, nx, ny, nz))._2),
           ),
         )
+        val pEd = (
+          (
+            (geomGrid(lbmWrapIdx(ix, iy, iz, -1, -1, 0, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 1, 1, 0, nx, ny, nz))._2),
+            (geomGrid(lbmWrapIdx(ix, iy, iz, -1, 1, 0, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 1, -1, 0, nx, ny, nz))._2),
+          ),
+          (
+            (
+              (geomGrid(lbmWrapIdx(ix, iy, iz, -1, 0, -1, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 1, 0, 1, nx, ny, nz))._2),
+              (geomGrid(lbmWrapIdx(ix, iy, iz, -1, 0, 1, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 1, 0, -1, nx, ny, nz))._2),
+            ),
+            (
+              (geomGrid(lbmWrapIdx(ix, iy, iz, 0, -1, -1, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 0, 1, 1, nx, ny, nz))._2),
+              (geomGrid(lbmWrapIdx(ix, iy, iz, 0, -1, 1, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 0, 1, -1, nx, ny, nz))._2),
+            ),
+          ),
+        )
         val nHat = sdfNormalFromPhi6(pAx)
-        val dArea = sdfCellAreaFromPhi6(pAx, nHat)
-        val (uRef, yRef) = sdfOutwardProbeFromNbr6(nbr6, uSelf, phi, pAx, nHat)
-        val (uTanVec, uTanMag) = wallTanComponent(uRef, nHat)
-        val tHat = uTanVec * select(uTanMag > 1e-12, 1.0 / uTanMag.max(1e-12), 0.0)
-        val (utTgt, _) = spaldingLbmWallState(uTanMag, yRef, phi, nu0)
-        sdfSurfaceStressForce(rho, utTgt.re, dArea, tHat, nHat)
+        val (uRef, yRef) = sdfOutwardProbeFromNbr6(nbr6, u, phi, pAx, nHat)
+        val (_, uTanMag) = wallTanComponent(uRef, nHat)
+        val (utTgt, nuBm) = spaldingLbmWallState(uTanMag, yRef, phi, nu0)
+        val uSlip = spaldingNavierSlipVel(u, nHat, utTgt.re, phi, nu0 + nuBm.re, nuBm.im)
+        bouzidiForceCell19SlipDeltaP(fStr, c19, phi, pAx, pEd, rho, uSlip)
       } else {
         zeroV3
       }

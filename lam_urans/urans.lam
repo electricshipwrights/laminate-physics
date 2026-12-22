@@ -75,6 +75,22 @@ def hrrSaCollideMoments(c19, rho, u, dudx, dudy, dudz, nuTilde, nu0) = {
   reconstructCol19(feq, piDiag, piOff, omega)
 }
 
+// Momentum-conserving wall-modelled HRR-D3Q19 collision for `bc >= 3` cells.
+// Matches `hrrSaCollideMoments` (sigmaHrr = 0.98) while enforcing the Spalding stencil-consistent
+// eddy-viscosity floor `nuWallFloor` and preserving exact post-Bouzidi mass and momentum.
+def hrrSaCollideWallModel(c19, rho, u, dudx, dudy, dudz, nuTilde, nu0, nuWallFloor) = {
+  val feq = d3q19Eq(rho, u)
+  val (piLbmDiag, piLbmOff) = neqStressLbm(c19, feq)
+  val nuTot = nu0 + saEddyVisc(nuTilde, nu0).max(nuWallFloor)
+  val omega = omegaOf(nuTot)
+  val fdScale = -rho.max(1e-12) * ((1.0 / 6.0) + nuTot)
+  val fdDiag = Vec3(2.0 * dudx.x, 2.0 * dudy.y, 2.0 * dudz.z) * fdScale
+  val fdOff = Vec3(dudx.y + dudy.x, dudx.z + dudz.x, dudy.z + dudz.y) * fdScale
+  val piDiag = fdDiag.lerpTo(piLbmDiag, 0.98)
+  val piOff = fdOff.lerpTo(piLbmOff, 0.98)
+  reconstructCol19(feq, piDiag, piOff, omega)
+}
+
 // Exact Spalart-Allmaras (1992) destruction function:
 //   g = r + cw2 * (r^6 - r),  fw = g * ((1 + cw3^6) / (g^6 + cw3^6))^(1/6)
 // with cw2 = 0.3, cw3 = 2.0 (cw3^6 = 64.0) and r clamped to [0, 10].
@@ -100,6 +116,30 @@ def saFw(r) = {
 }
 
 // Spalart-Allmaras (1992, SA-noft2) eddy-viscosity transport update on unit LBM lattice (dx = dt = 1):
+//   d(nuTilde)/dt = -u.grad(nuTilde)
+//     + (1/sigma) * [(nu0 + nuTilde)*lap(nuTilde) + (1 + cb2)*|grad(nuTilde)|^2]
+//     + cb1 * S_tilde * nuTilde
+//     - cw1 * fw(r) * (nuTilde / d)^2
+// Standard SA constants: sigma = 2/3 (1/sigma = 1.5), cb1 = 0.1355, cb2 = 0.622 (1 + cb2 = 1.622),
+// kappa = 0.41 (kappa^2 = 0.1681), cw1 = cb1/kappa^2 + (1 + cb2)/sigma = 3.2390678168,
+// cw2 = 0.3, cw3 = 2.0, cv1 = 7.1 (cv1^3 = 357.911).
+// Documented LBM / explicit-scheme choices:
+//   - SA-noft2 variant (laminar-suppression ft2 term omitted; standard for fully turbulent URANS).
+//   - Expanded non-conservative diffusion (exact for constant molecular viscosity nu0).
+//   - 1st-order upwind advection and Patankar semi-implicit linearization of near-wall destruction.
+//   - Standard SA S_tilde = max(|Omega| + (nuTilde / (kappa*d)^2) * fv2, 0.3 * |Omega|) clip.
+//   - Near-wall distance floor d^2 >= 0.25 (d >= 0.5 lattice cells) and explicit lattice-unit
+//     diffusive/LBM stability ceiling `nuTilde <= 0.05` (at `dx = dt = 1`):
+//       1. Explicit 3D SA diffusion stability on the 6-point stencil (`1/sigma = 1.5`,
+//          `1 + cb2 = 1.622`): linear Laplacian stability requires `6*(nu0 + nuTilde)/sigma < 1`
+//          (`nu < 0.111`), and including the nonlinear cross-diffusion coefficient `(1 + cb2)/sigma`
+//          requires `6 * (1 + cb2) * (nu0 + nuTilde) / sigma ~ 14.6 * (nu0 + nuTilde) < 1`
+//          (`nu_max ~ 0.0685`). Capping `nuTilde <= 0.05` keeps `14.6 * 0.05 = 0.73 < 1`
+//          (and linear `9 * 0.05 = 0.45`), leaving forward-Euler positivity margin for 3D
+//          low-Mach upwind advection (`|u|_1 <= ~0.25`).
+//       2. LBM acoustic/relaxation conditioning: `tau = 3*(nu0 + nu_t) + 0.5 <= 0.65 + 3*nu0`
+//          (`omega = 1/tau >= ~1.54`), staying well inside the accurate low-Mach hydrodynamic
+//          regime without high-`tau` bounce-back slip artifacts.
 def saCellUpdate(nuC, nbr6, u, vortMag, bcCode, wallDist, nu0) = {
   val ((nxm, nxp), ((nym, nyp), (nzm, nzp))) = nbr6
   val nt = nuC.max(0.0)
