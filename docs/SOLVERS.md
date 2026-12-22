@@ -2,7 +2,7 @@
 
 **Legend:** `✓` validated / reliable · `≈` trends / uncalibrated · `◐` partial / restricted · `△` low absolute accuracy · `·` not supported
 
-Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, hybrid hull+H105 foil FSI, exact `SA-noft2` URANS, PR #67 `lam_hydro` hardening, and fixed `k5` Kelvin wake amplitude). All solver rows omit the `lam_` prefix (`hydro` = `lam_hydro`, etc.). Timings are on a 2020 base **Apple M1** (`68.25 GB/s`), **Apple M4 Max** (newer irregular-sea runs), or **1-core `clang -O3` C99**; some historical M1 JSON benchmarks predate v2.
+Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, PR #70 seakeeping GPU optimizations, hybrid hull+H105 foil FSI, exact `SA-noft2` URANS, PR #67 `lam_hydro` hardening, and fixed `k5` Kelvin wake amplitude). All solver rows omit the `lam_` prefix (`hydro` = `lam_hydro`, etc.); support libraries (`lam_sdf_brick`, `lam_sdf_foil`) and passive VOF advection testbeds (`lam_vof`) are omitted from the solver matrix. All runtimes were measured live on **`origin/main`** on an **Apple M4 Max** (Metal GPU or 1-core `clang -O3` C99).
 
 ---
 
@@ -18,8 +18,6 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, hy
 | `wave_ib` | · | · | · | · | ✓ | · |
 | `urans` | · | · | · | ✓ | · | · |
 | `les` | · | · | · | ✓ | · | · |
-| `vof` | · | · | · | · | · | · |
-| `vof_ad` | · | · | · | · | ✓ | · |
 | `interfoam` | · | · | · | ✓ | · | · |
 | `seakeep` | · | · | · | · | ✓ | ✓ |
 | `sk_ad` | · | · | · | · | ✓ | ✓ |
@@ -27,7 +25,7 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, hy
 - **Poly:** 2D station polygons (`8` verts/station; `9` fixed or runtime `[S]`).
 - **Quad / Wake:** 3D body quad panels (`rankine` also couples these to a 2D Dawson free-surface panel patch) and 3D lifting-wake strips.
 - **Vox:** Binary Cartesian solid mask (`urans` also requires wall distance `d_w`; `les` & `interfoam` do not).
-- **Brick / Foil:** C¹ B-spline SDF brick (single, 4-brick CSG atlas, or format-v2 two-level sparse-fine + coarse) and analytic 3D H105 hydrofoil/strut SDF (both `seakeep 6DOF` and `seakeep FSI` support hybrid two-level hull brick + up to 4 H105 foils). `vof (1/2)` runs on an empty periodic box.
+- **Brick / Foil:** C¹ B-spline SDF brick (single, 4-brick CSG atlas, or format-v2 two-level sparse-fine + coarse) and analytic 3D H105 hydrofoil/strut SDF (both `seakeep` and `sk_ad` support hybrid two-level hull brick + up to 4 H105 foils).
 
 ---
 
@@ -43,8 +41,6 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, hy
 | `wave_ib` | ✓ | · | ✓ | · | · | ✓ | ✓ |
 | `urans` | ✓ | · | · | · | · | · | · |
 | `les` | ✓ | · | · | · | · | · | · |
-| `vof` | ✓ | · | · | · | · | · | · |
-| `vof_ad` | ✓ | · | · | · | · | ✓ | ✓ |
 | `interfoam` | ✓ | · | · | · | · | · | · |
 | `seakeep` | ✓ | ✓ | ✓ | ✓ | ✓ | · | · |
 | `sk_ad` | ✓ | · | · | · | · | ✓ | ✓ |
@@ -66,15 +62,13 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, hy
 | `wave_ib` | · | ✓ | ◐ | · | ✓ | ◐ | · | · | · | · | · |
 | `urans` | · | ✓ | · | ✓ | · | ✓ | ✓ | · | · | · | ✓ |
 | `les` | · | ✓ | · | ✓ | · | ✓ | ✓ | · | · | · | ✓ |
-| `vof` | · | · | ◐ | · | · | · | · | ◐ | · | · | · |
-| `vof_ad` | · | · | ◐ | · | ✓ | · | · | ◐ | · | · | · |
 | `interfoam` | ✓ | ✓ | ✓ | ✓ | · | ✓ | · | ✓ | ✓ | · | ✓ |
 | `seakeep` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | · | ✓ | ✓ | ✓ | ◐ |
 | `sk_ad` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | · |
 
 - **V=0 / Calm:** Zero-speed static/sloshing/roll-decay vs. calm-water forward speed (`V > 0`).
-- **FS / Wake:** Free surface (`◐` = flat waterplane, linearized/Froude waves, or passive interface; `✓` = full nonlinear 2-phase VOF) and lifting wakes/circulation (`✓` = explicit trailing Kutta strips or viscous vorticity shedding; `rankine`/`wave_ib` have no lifting wakes).
-- **Cat / Foil / 1-Ph / 2-Ph:** Catamarans (`demihullOffset` or multi-block); hydrofoils (`rankine` & `wave_ib` `◐` = non-lifting only); single-phase viscous vs. two-phase VOF (`vof` `◐` = passive advection only).
+- **FS / Wake:** Free surface (`◐` = flat waterplane or linearized/Froude waves; `✓` = full nonlinear 2-phase VOF) and lifting wakes/circulation (`✓` = explicit trailing Kutta strips or viscous vorticity shedding; `rankine`/`wave_ib` have no lifting wakes).
+- **Cat / Foil / 1-Ph / 2-Ph:** Catamarans (`demihullOffset` or multi-block); hydrofoils (`rankine` & `wave_ib` `◐` = non-lifting only); single-phase viscous vs. two-phase VOF.
 - **RegW / IrrW / Turb:** Regular Stokes waves, JONSWAP irregular seas, and turbulence closure (`urans`: exact `SA-noft2`; `les`/`interfoam`: Vreman/WALE LES; `seakeep 6DOF`: `◐` Egorov-SA surrogate).
 - **Hard limits:** `wave_ib` requires `nx ≤ 512`; `interfoam` & `seakeep 6DOF` clamp velocity components to `±7.5 m/s`.
 
@@ -92,7 +86,6 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, hy
 | `wave_ib` | · | ≈ | ≈ | ◐ | ≈ | · | ≈ | · | · |
 | `urans` | · | · | · | △ | △ | · | · | · | · |
 | `les` | · | · | · | △ | △ | · | · | · | · |
-| `vof` / `vof_ad` | · | · | · | · | · | · | · | · | · |
 | `interfoam` | · | · | · | ≈ | ≈ | ✓ | ✓ | · | · |
 | `seakeep` | ✓ | ≈ | ≈ | · | ≈ | · | ≈ | ≈ | ≈ |
 | `sk_ad` | ✓ | · | · | · | ≈ | · | · | · | · |
@@ -110,20 +103,18 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, hy
 
 ---
 
-## 5. Typical Useful Run Time
+## 5. Typical Useful Run Time (Apple M4 Max, `origin/main`)
 
-| Solver | Wall Time | What That Run Is |
-|---|---:|---|
-| `hydro` | **`~5 ms`** | 4,096-angle 2-DOF `GZ` curve (M1 `df64` GPU; `~15 ms` `m2` F64) |
-| `kochin` | **`~2 ms`** | 256 panels + 32 wakes × 1,024 modes + Kelvin wake (M1 GPU*) |
-| `kochin_ad` | **`~5 s`** | 10-iter L-BFGS wave-drag shape opt (`10 ms`/grad, M1 GPU*) |
-| `froude` | **`~10 ms`** | Est. 1 BEM influence-matrix assembly in external `Chine` |
-| `rankine` | **`~0.3 s`** | 1 steady `r4` solve (`M=784`, C99); `~1 s` for 2-DOF `r5` eq. |
-| `wave_ib` | **`~2 s`** | Est. 1 stretched-grid SDF solve (`~100k` 3D); `~15 s` 2-DOF eq. |
-| `urans` | **`~1.5 s`** | 1,800 steps (`7 C` flow-through, `221k` cells, M1 GPU) |
-| `les` | **`~3 s`** | 2,600-step time-averaged tandem foil wake (`332k` cells, M1 GPU) |
-| `vof` | **`~34 s`** | Full `128³` (`2.1M`-cell) 3×-subcycled swirling-sphere cycle (M1 GPU) |
-| `vof_ad` | **`~0.5 s`** | Short Revolve `@grad` cut-cell advection rollout (C99) |
-| `interfoam` | **`~35 s`** | `1.1M` foil breaking (`480` st, M1 GPU; `~80 s` `573k` MARIN `2k` st) |
-| `seakeep` | **`~30 s`** | Full 60 s irregular sea (`12k` st, M4 Max; `~10–15 s` regular / `~2.5 min` 60 s on M1) |
-| `sk_ad` | **`~10 s`** | 8-iter `@grad` shape/trim optimization (`24×12×12`, 1c C99) |
+| Solver | Wall Time | Backend | What That Run Is |
+|---|---:|---|---|
+| `hydro` | **`~6 ms`** | Metal (`df64`) | 4,096-angle 2-DOF `GZ` curve (`5.18 ms` GPU / `5.79 ms` wall; `47.3 ms` C99) |
+| `kochin` | **`~5 ms`** | Metal (`df64`) | 256 panels + 32 wakes × 1,024 modes + 4,096-pt Kelvin wake (`4.5 ms` GPU / `5.3 ms` wall) |
+| `kochin_ad` | **`~14 ms`** | Metal (`df64`) | Full 3,072-vertex `@grad` pullback (`12.3 ms` GPU / `14.2 ms` wall; `~0.15 s` GPU for 10 iters) |
+| `froude` | **`~1.3 ms`** | Metal (`f32`) | `806×806` far + `19.5k` near + `806×19` wake (`0.39 ms` GPU / `1.28 ms` wall) |
+| `rankine` | **`~0.23 s`** | 1c C99 (`F64`) | 1 steady `r4` Wigley solve (`M=784`; `~0.9 s` for 2-DOF `r5` eq.) |
+| `wave_ib` | **`~1.5 s`** | Metal (`df64`) | 1 stretched-grid SDF solve (`62k–69k` cells, warm PSO: `1.21–1.74 s`) |
+| `urans` | **`~0.3 s`** | Metal (`f32`) | 1,800 steps (`7 C` flow-through, `221k` cells, `1,309 MLUPS`) |
+| `les` | **`~0.5 s`** | Metal (`f32`) | 2,600-step time-averaged tandem foil wake (`332k` cells, `1,906 MLUPS`) |
+| `interfoam` | **`~3.3 s`** | Metal (`f32`) | `1.11M` breaking hydrofoil (`480` st, `2,745 MDUPS`; `~6.4 s` `573k` MARIN `2k` st) |
+| `seakeep` | **`~12 s`** | Metal (`f32`) | Full 60 s irregular sea (`12k` st, `102k` tank `8.2 s` GPU / `164k` basin `12.1 s` GPU; `~1 s` regular) |
+| `sk_ad` | **`~17 s`** | 1c C99 (`F64`) | 8-iter `@grad` 3D shape opt (`24×12×12`, `181 ms` primal / `1.04 s` VJP; `24.4 s` 2-phase trim opt) |
