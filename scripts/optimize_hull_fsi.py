@@ -14,10 +14,17 @@ Demonstrates:
   3. Demo 2 (`--demo trim`): Constant-displacement two-phase 1000:1 water+air free-surface
      Wigley hull trim optimization (`g = 9.81`, open inlet/outlet/atmosphere, driven by `dPose`
      from `sk_evolve_two_level_fsi_f64.vjp` with implicit constant-displacement heave equilibrium).
+  4. Demo 3 (`--demo seakeeping`): Coupled 6-DOF wave seakeeping & H105 stabilizer foil optimization.
+  5. Demo 4 (`--demo foil`): Coarse-grid (`dx = 0.22 m`) 3D H105 hydrofoil `@grad dFoils`
+     gradient check & unconstrained (no lift constraint) box-bounded drag-minimization demo
+     (Wigley hull + submerged H105 T-foil & vertical strut in two-phase `1000:1` free-surface
+     towing; verifies 5-parameter VJP vs Central-FD parity `< 1e-4` and reports vertical force
+     `F_z` before and after).
 
 Outputs (saved to `--out-dir`):
   - `hull_shape_opt.png`:  3-panel iter-0 `dFx/dphi` adjoint sensitivity + `z=0` & `y=0` before/after slices.
   - `wigley_trim_opt.png`: 2-panel Wigley waterline profile before/after + `F_x(trim)` landscape & `@grad` path.
+  - `foil_shape_opt.png`:  4-panel coarse-grid Wigley+T-foil profile, H105 section, `F_x` trace, & parameter paths.
 """
 from __future__ import annotations
 
@@ -51,7 +58,7 @@ from gen_two_level_vof_seakeeping_fixtures import (  # noqa: E402
     sample_two_level_brick_py,
     smoothstep_chi,
 )
-from sdf_foil_py import Foil3D, lam_params  # noqa: E402
+from sdf_foil_py import Foil3D, H105, lam_params  # noqa: E402
 from irregular_sea import (  # noqa: E402
     eta_linear,
     load_buoy_spectrum,
@@ -934,7 +941,9 @@ class SeakeepingFsiEngine:
             "d_foils": [
                 {
                     "thickness": float(d_foils.el[i].section.thickness),
+                    "xThickness": float(d_foils.el[i].section.xThickness),
                     "camber": float(d_foils.el[i].section.camber),
+                    "xCamber": float(d_foils.el[i].section.xCamber),
                     "chordRoot": float(d_foils.el[i].planform.chordRoot),
                     "chordTip": float(d_foils.el[i].planform.chordTip),
                     "sweepTip": float(d_foils.el[i].planform.sweepTip),
@@ -948,6 +957,12 @@ class SeakeepingFsiEngine:
                         d_foils.el[i].mountOrigin.y,
                         d_foils.el[i].mountOrigin.z,
                     ], dtype=np.float64),
+                    "mountQuat": np.array([
+                        d_foils.el[i].mountQuat.wx.re,
+                        d_foils.el[i].mountQuat.wx.im,
+                        d_foils.el[i].mountQuat.yz.re,
+                        d_foils.el[i].mountQuat.yz.im,
+                    ], dtype=np.float64),
                     "smoothK": float(d_foils.el[i].smoothK),
                 }
                 for i in range(4)
@@ -959,7 +974,7 @@ class Seakeeping6DofEngine:
     """In-process C99 runner for coupled 6-DOF FSI (`sk_evolve_two_level_6dof_f64`)
     and its reverse-mode `@grad` VJP (`sk_evolve_two_level_6dof_f64.vjp`)."""
 
-    def __init__(self, lam_bin: str | None, cache_dir: str, rebuild: bool = False):
+    def __init__(self, lam_bin: str | None, cache_dir: str, rebuild: bool = False, load_vjp: bool = True):
         primal_so = ensure_dylib_dynamic(
             lam_bin,
             "sk_evolve_two_level_6dof_f64",
@@ -970,20 +985,23 @@ class Seakeeping6DofEngine:
             opt_flag="-O2",
             rebuild=rebuild,
         )
-        vjp_so = ensure_dylib_dynamic(
-            lam_bin,
-            "sk_evolve_two_level_6dof_f64.vjp",
-            "lam_cfd__seakeeping__sk_evolve_two_level_6dof_f64__vjp",
-            "wrap_vjp6",
-            cache_dir,
-            "sk6_vjp",
-            opt_flag="-O1",
-            rebuild=rebuild,
-        )
         self.lib_p = ctypes.CDLL(primal_so)
-        self.lib_v = ctypes.CDLL(vjp_so)
         self.fn_p = self.lib_p.wrap_primal6
-        self.fn_v = self.lib_v.wrap_vjp6
+        self.lib_v = None
+        self.fn_v = None
+        if load_vjp:
+            vjp_so = ensure_dylib_dynamic(
+                lam_bin,
+                "sk_evolve_two_level_6dof_f64.vjp",
+                "lam_cfd__seakeeping__sk_evolve_two_level_6dof_f64__vjp",
+                "wrap_vjp6",
+                cache_dir,
+                "sk6_vjp",
+                opt_flag="-O1",
+                rebuild=rebuild,
+            )
+            self.lib_v = ctypes.CDLL(vjp_so)
+            self.fn_v = self.lib_v.wrap_vjp6
 
         c_dbl_p = ctypes.POINTER(ctypes.c_double)
         c_i32_p = ctypes.POINTER(ctypes.c_int32)
@@ -1007,18 +1025,19 @@ class Seakeeping6DofEngine:
         self.fn_p.argtypes = common_in + [ctypes.POINTER(SkCut6DofOutC), c_u32_p]
         self.fn_p.restype = None
 
-        self.fn_v.argtypes = common_in + [
-            ctypes.POINTER(SkCut6DofOutCotC),  # in_dOut
-            c_v3_p, c_dbl_p, c_dbl_p, c_v3_p, c_dbl_p,
-            ctypes.POINTER(Rigid6StateCotC),
-            c_dbl_p, c_dbl_p, ctypes.POINTER(SkCutPhysCfgCotC),
-            ctypes.POINTER(SkCutWaveC), ctypes.POINTER(SkCutSeaCompC),
-            ctypes.POINTER(Rigid6CfgCotC),
-            c_dbl_p, c_dbl_p, ctypes.POINTER(SdfTwoLevelGeomC),
-            c_v3_p, c_dbl_p, ctypes.POINTER(FoilArr4CotC), c_dbl_p,
-            c_u32_p,
-        ]
-        self.fn_v.restype = None
+        if self.fn_v is not None:
+            self.fn_v.argtypes = common_in + [
+                ctypes.POINTER(SkCut6DofOutCotC),  # in_dOut
+                c_v3_p, c_dbl_p, c_dbl_p, c_v3_p, c_dbl_p,
+                ctypes.POINTER(Rigid6StateCotC),
+                c_dbl_p, c_dbl_p, ctypes.POINTER(SkCutPhysCfgCotC),
+                ctypes.POINTER(SkCutWaveC), ctypes.POINTER(SkCutSeaCompC),
+                ctypes.POINTER(Rigid6CfgCotC),
+                c_dbl_p, c_dbl_p, ctypes.POINTER(SdfTwoLevelGeomC),
+                c_v3_p, c_dbl_p, ctypes.POINTER(FoilArr4CotC), c_dbl_p,
+                c_u32_p,
+            ]
+            self.fn_v.restype = None
 
     @staticmethod
     def _make_rigid_structs(rigid0: dict, rigid_cfg: dict) -> tuple[Rigid6StateC, Rigid6CfgC]:
@@ -1152,6 +1171,8 @@ class Seakeeping6DofEngine:
         wave=None, sea_comps=None, sea_enable: int = 0, water_depth: float | None = None,
         foils: list[Foil3D] | None = None,
     ) -> dict:
+        if self.fn_v is None:
+            raise RuntimeError("Seakeeping6DofEngine was initialized with load_vjp=False")
         (
             pts_a, bc_a, sp_a, a0_a, v0_a, p0_a, pool_a, slots_a, coarse_a,
             r0_c, dims_c, phys_c, wave_c, sea_arr, K, rc_c, bdims_c, bgeom_c, piv_c, foils_c,
@@ -1571,6 +1592,7 @@ _FONT_5X7 = {
     "n": ["00000", "00000", "11110", "10001", "10001", "10001", "10001"],
     "o": ["00000", "00000", "01110", "10001", "10001", "10001", "01110"],
     "p": ["00000", "11110", "10001", "10001", "11110", "10000", "10000"],
+    "q": ["00000", "01111", "10001", "10001", "01111", "00001", "00001"],
     "r": ["00000", "00000", "10110", "11001", "10000", "10000", "10000"],
     "s": ["00000", "00000", "01111", "10000", "01110", "00001", "11110"],
     "t": ["01000", "01000", "11100", "01000", "01000", "01001", "00110"],
@@ -2788,6 +2810,616 @@ def render_seakeeping_6dof_png(res: dict, out_path: str) -> None:
     print(f"Saved Demo 3 6-DOF figure -> {out_path} ({W}x{H} px)")
 
 
+# ---------------------------------------------------------------------------
+# Demo 4: Coarse-Grid 3D H105 Hydrofoil @grad Check & Unconstrained Drag Demo
+# ---------------------------------------------------------------------------
+
+def run_foil_optimization(
+    engine: SeakeepingFsiEngine,
+    n_iters: int = 10,
+    force_engine: Seakeeping6DofEngine | None = None,
+) -> dict:
+    print("\n" + "=" * 78)
+    print("DEMO 4: 3D H105 Hydrofoil @grad dFoils Check & Unconstrained Drag Demo")
+    print("        (Coarse 24x12x14 grid, dx=0.22m, no lift constraint; gradient check)")
+    print("=" * 78)
+
+    nx, ny, nz = 24, 12, 14
+    dx = 0.22
+    xs = (np.arange(nx) + 0.5) * dx
+    ys = (np.arange(ny) + 0.5 - 0.5 * ny) * dx
+    zs = (np.arange(nz) + 0.5 - 0.5 * nz) * dx
+    X, Y, Z = np.meshgrid(xs, ys, zs, indexing="ij")
+    pts = np.stack([X, Y, Z], axis=-1).astype(np.float64)
+
+    bc_tag = np.full((nx, ny, nz), BC_FLUID, dtype=np.int32)
+    bc_tag[0, :, :] = BC_DIRICHLET_INLET
+    bc_tag[-1, :, :] = BC_OPEN_OUTLET
+    bc_tag[:, :, -1] = BC_ATMOSPHERE
+    sponge_w = np.zeros((nx, ny, nz), dtype=np.float64)
+
+    L, B, T = 2.0, 0.36, 0.34
+    xc = 2.10
+    eps_sdf = 0.85 * dx
+    hull_fn = lambda x, y, z: analytic_wigley_phi_body(x, y, z, L, B, T, 0.15 * L, 0.25 * T)
+    brick = build_two_level_brick_py(
+        exact_fn=hull_fn,
+        fine_dims=(24, 10, 12),
+        fine_origin=(-0.65 * L, 0.0, -1.3 * T),
+        fine_spacing=(1.30 * L / 23.0, 0.80 * B / 9.0, (1.3 * T + 0.3 * L) / 11.0),
+        coarse_dims=(10, 6, 7),
+        coarse_origin=(-1.0 * L, 0.0, -2.0 * T),
+        coarse_spacing=(2.0 * L / 9.0, 1.5 * B / 5.0, (2.0 * T + 0.6 * L) / 6.0),
+        block_size=2,
+        band=0.15 * L,
+        sym_axis=1,
+        sym_value=0.0,
+    )
+
+    U = 1.50
+    dt = 0.02
+    steps = 40
+    phys = dict(
+        rhoWater=1000.0, rhoAir=1.2, nu=1e-3, nuAlpha=1e-3,
+        gammaBrink=450.0, uInf=U, gravZ=9.81, zRef=0.0, pcgMaxIt=140,
+    )
+    alpha0 = (Z <= 0.0).astype(np.float64)
+    alpha0[:, :, -1] = 0.0
+    vel0 = np.zeros((nx, ny, nz, 3), dtype=np.float64)
+    vel0[..., 0] = U * (bc_tag != BC_ATMOSPHERE)
+    p0 = np.zeros((nx, ny, nz), dtype=np.float64)
+
+    cg = (xc, 0.0, 0.0)
+    pivot = (0.0, 0.0, 0.0)
+    quat = (1.0, 0.0, 0.0, 0.0)
+    q_strut = (math.cos(-0.25 * math.pi), math.sin(-0.25 * math.pi), 0.0, 0.0)
+    rigid0_fixed = dict(cg=cg, quat=quat)
+    rigid_cfg_fixed = dict(
+        mass=100.0, inertiaB=(10.0, 10.0, 10.0), gravity=9.81,
+        gammaRelax=1.0, omegaMoor=0.0, dofMask=0,
+    )
+    phys_calm = dict(phys, uInf=0.0)
+    vel0_calm = np.zeros_like(vel0)
+
+    def make_foils(pitch_deg: float, t_max: float, camber_max: float, c_root: float = 0.48, z_root: float = -0.78):
+        a = math.radians(pitch_deg)
+        wing = Foil3D(
+            section_kwargs=dict(thickness=t_max, camber=camber_max, xCamber=0.62),
+            span_min=0.0, span_max=0.68,
+            chord_root=c_root, chord_tip=0.32,
+            sweep_tip=0.10, dihedral_tip=0.05,
+            twist_root=a, twist_tip=a,
+            tip_radius=0.015, cap_min=False,
+            mount_origin=(-0.10, 0.0, z_root), mount_quat=(1.0, 0.0, 0.0, 0.0),
+            sym_axis=1, sym_value=0.0, demi_off=0.0,
+            csg_op=1, smooth_k=0.06, active=True,
+        )
+        strut = Foil3D(
+            section_kwargs=dict(thickness=0.14, camber=0.0, teThickness=0.005),
+            span_min=0.0, span_max=0.55,
+            chord_root=0.32, chord_tip=0.26,
+            tip_radius=0.01, cap_min=True,
+            mount_origin=(-0.05, 0.0, -0.24), mount_quat=q_strut,
+            sym_axis=-1, sym_value=0.0, demi_off=0.0,
+            csg_op=1, smooth_k=0.05, active=True,
+        )
+        return [wing, strut]
+
+    def eval_craft(foils):
+        return engine.eval_primal(
+            pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+            brick["pool_f64"], brick["slots"], brick["coarse_f64"], brick,
+            cg, pivot, quat, 0.0, eps_sdf, foils=foils,
+        )
+
+    def eval_craft_vjp(foils):
+        return engine.eval_vjp(
+            pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+            brick["pool_f64"], brick["slots"], brick["coarse_f64"], brick,
+            cg, pivot, quat, 0.0, eps_sdf, foils=foils,
+        )
+
+    def eval_craft_force_3d(foils, calm: bool = False) -> np.ndarray | None:
+        if force_engine is None:
+            return None
+        if calm:
+            out = force_engine.eval_primal(
+                pts, bc_tag, sponge_w, alpha0, vel0_calm, p0,
+                rigid0_fixed, (nx, ny, nz), dx, dt, 1, phys_calm, rigid_cfg_fixed,
+                brick["pool_f64"], brick["slots"], brick["coarse_f64"], brick,
+                pivot=pivot, demi_off=0.0, eps_sdf=eps_sdf, foils=foils,
+            )
+            return np.asarray(out["meanForce"], dtype=np.float64)
+        # `sk_evolve_two_level_fsi_f64` returns the final-step force (`step == steps`), whereas
+        # `sk_evolve_two_level_6dof_f64` returns the step-averaged `meanForce = sumForce / steps`.
+        # Differencing `steps * mean(steps) - (steps - 1) * mean(steps - 1)` recovers the exact
+        # final-step 3D force vector `(F_x, F_y, F_z)`.
+        out_n = force_engine.eval_primal(
+            pts, bc_tag, sponge_w, alpha0, vel0, p0,
+            rigid0_fixed, (nx, ny, nz), dx, dt, steps, phys, rigid_cfg_fixed,
+            brick["pool_f64"], brick["slots"], brick["coarse_f64"], brick,
+            pivot=pivot, demi_off=0.0, eps_sdf=eps_sdf, foils=foils,
+        )
+        out_nm1 = force_engine.eval_primal(
+            pts, bc_tag, sponge_w, alpha0, vel0, p0,
+            rigid0_fixed, (nx, ny, nz), dx, dt, steps - 1, phys, rigid_cfg_fixed,
+            brick["pool_f64"], brick["slots"], brick["coarse_f64"], brick,
+            pivot=pivot, demi_off=0.0, eps_sdf=eps_sdf, foils=foils,
+        )
+        return steps * np.asarray(out_n["meanForce"], dtype=np.float64) - (steps - 1) * np.asarray(out_nm1["meanForce"], dtype=np.float64)
+
+    fx_bare = eval_craft(None)
+    f3_bare = eval_craft_force_3d(None, calm=False)
+    f3_bare_calm = eval_craft_force_3d(None, calm=True)
+    fz_bare = float(f3_bare[2]) if f3_bare is not None else float("nan")
+    fz_bare_calm = float(f3_bare_calm[2]) if f3_bare_calm is not None else float("nan")
+
+    # Box bounds only (unconstrained drag minimization; no lift constraint):
+    # pitch in [-6, +8] deg, tMax in [0.09, 0.26], camberMax in [0.0, 0.06]
+    lo = np.array([-6.0, 0.09, 0.00], dtype=np.float64)
+    hi = np.array([8.0, 0.26, 0.06], dtype=np.float64)
+    scale = hi - lo
+    x = np.array([7.0, 0.24, 0.05], dtype=np.float64)
+
+    t0 = time.perf_counter()
+    fx0 = eval_craft(make_foils(*x))
+    tp = (time.perf_counter() - t0) * 1000.0
+    t1 = time.perf_counter()
+    vjp0 = eval_craft_vjp(make_foils(*x))
+    tv = (time.perf_counter() - t1) * 1000.0
+    df0 = vjp0["d_foils"][0]
+
+    f3_0 = eval_craft_force_3d(make_foils(*x), calm=False)
+    f3_0_calm = eval_craft_force_3d(make_foils(*x), calm=True)
+    if f3_0 is not None:
+        if abs(float(f3_0[0]) - fx0) > 1e-9 * max(1.0, abs(fx0)):
+            raise RuntimeError(f"Fixed-pose 6-DOF F_x mismatch: {f3_0[0]} vs {fx0}")
+        fz0 = float(f3_0[2])
+        fz0_calm = float(f3_0_calm[2])
+    else:
+        fz0 = fz0_calm = float("nan")
+
+    c_root_m = 0.48
+    t_cells_0 = x[1] * c_root_m / dx
+    print(
+        f"  Grid: {nx}x{ny}x{nz} (dx={dx}m, U={U:.2f} m/s, g=9.81; root foil thickness = {t_cells_0:.2f} cells — sub-cell coarse grid)"
+    )
+    print(
+        f"  Bare Wigley: F_x = {fx_bare:.3f} N, F_z = {fz_bare:.2f} N (calm F_z = {fz_bare_calm:.2f} N)"
+    )
+    print(
+        f"  Init Craft : F_x = {fx0:.3f} N (+{fx0 - fx_bare:.3f} N foil+strut), "
+        f"F_z = {fz0:.2f} N (dF_z foil+strut = {fz0 - fz_bare:+.2f} N; "
+        f"foil+strut F_z change vs calm water = {(fz0 - fz_bare) - (fz0_calm - fz_bare_calm):+.2f} N, not resolved lift)"
+    )
+    print(f"  Timing: primal = {tp:.0f} ms, full @grad VJP = {tv:.0f} ms (overhead = {tv / tp:.2f}x)")
+
+    # Automated VJP vs Central-FD verification across 5 active foil design parameters
+    print("  VJP vs Central-FD check on 5 active H105 T-foil design parameters (gate: rel_err < 1e-4):")
+    eps_fd = 1e-6
+    fd_specs = [
+        ("pitch_rad", df0["twistRoot"] + df0["twistTip"], lambda d: make_foils(x[0] + math.degrees(d), x[1], x[2])),
+        ("tMax", df0["thickness"], lambda d: make_foils(x[0], x[1] + d, x[2])),
+        ("camberMax", df0["camber"], lambda d: make_foils(x[0], x[1], x[2] + d)),
+        ("cRoot", df0["chordRoot"], lambda d: make_foils(x[0], x[1], x[2], c_root=0.48 + d)),
+        ("zRoot", float(df0["mountOrigin"][2]), lambda d: make_foils(x[0], x[1], x[2], z_root=-0.78 + d)),
+    ]
+    vjp_fd_checks = []
+    for name, ad, mk in fd_specs:
+        fp = eval_craft(mk(+eps_fd))
+        fm_v = eval_craft(mk(-eps_fd))
+        fd = (fp - fm_v) / (2.0 * eps_fd)
+        rel = abs(ad - fd) / max(abs(fd), 1e-12)
+        vjp_fd_checks.append(dict(name=name, vjp=float(ad), fd=float(fd), rel_err=float(rel)))
+        print(f"    {name:10s}: VJP = {ad:+12.6f}, FD = {fd:+12.6f}, rel_err = {rel:.2e}")
+        if rel >= 1e-4:
+            raise RuntimeError(f"Foil VJP/FD mismatch on {name}: rel_err={rel:.2e} >= 1e-4")
+
+    # Unconstrained (no lift constraint) box-bounded active-set projected gradient descent
+    fx = fx0
+    vjp = vjp0
+    history = []
+    step_size = 0.25
+    accepted_steps = 0
+    total_faulted_steps = 0
+    stopped_all_faulted = False
+
+    for it in range(n_iters + 1):
+        df = vjp["d_foils"][0]
+        g = np.array([
+            (df["twistRoot"] + df["twistTip"]) * (math.pi / 180.0),
+            df["thickness"],
+            df["camber"],
+        ], dtype=np.float64)
+        g_u = g * scale
+        # Active-set projection onto [lo, hi]: zero out blocked outward components
+        g_proj = g_u.copy()
+        for k in range(3):
+            if (x[k] <= lo[k] + 1e-12 and g_proj[k] > 0.0) or (x[k] >= hi[k] - 1e-12 and g_proj[k] < 0.0):
+                g_proj[k] = 0.0
+        gn = float(np.linalg.norm(g_proj))
+
+        foil_drag = fx - fx_bare
+        history.append(dict(
+            it=it,
+            aoa_deg=float(x[0]),
+            t_max=float(x[1]),
+            camber_max=float(x[2]),
+            fx=float(fx),
+            foil_drag=float(foil_drag),
+            grad_aoa_deg=float(g[0]),
+            grad_tmax=float(g[1]),
+            grad_camber=float(g[2]),
+            proj_gnorm=gn,
+        ))
+        print(
+            f"  iter {it:2d}: AoA = {x[0]:+6.2f} deg  tMax = {x[1]:.4f}  camber = {x[2]:.4f}  "
+            f"F_x = {fx:8.3f} N ({(fx / fx0 - 1.0) * 100.0:+6.1f}%)  "
+            f"dF_foil = {foil_drag:8.3f} N  ||g_proj|| = {gn:6.2f}"
+        )
+        if it == n_iters or gn < 1.0:
+            break
+
+        d_u = -g_proj / gn
+        accepted = False
+        cur_step = step_size
+        next_vjp = None
+        tried_steps = 0
+        faulted_steps = 0
+        for _ in range(7):
+            x_try = np.clip(x + cur_step * d_u * scale, lo, hi)
+            if float(np.linalg.norm((x_try - x) / scale)) < 1e-9:
+                break
+            tried_steps += 1
+            foils_try = make_foils(*x_try)
+            try:
+                fx_try = eval_craft(foils_try)
+            except RuntimeError as exc:
+                faulted_steps += 1
+                total_faulted_steps += 1
+                print(f"    line search step={cur_step:.3f} faulted ({exc}); rejecting & halving step.")
+                cur_step *= 0.5
+                continue
+            if not math.isfinite(fx_try):
+                faulted_steps += 1
+                total_faulted_steps += 1
+                cur_step *= 0.5
+                continue
+            if fx_try < fx - 1e-4:
+                try:
+                    vjp_try = eval_craft_vjp(foils_try)
+                except RuntimeError as exc:
+                    faulted_steps += 1
+                    total_faulted_steps += 1
+                    print(f"    line search step={cur_step:.3f} VJP faulted ({exc}); rejecting & halving step.")
+                    cur_step *= 0.5
+                    continue
+                df_try = vjp_try["d_foils"][0]
+                g_try = np.array([
+                    (df_try["twistRoot"] + df_try["twistTip"]) * (math.pi / 180.0),
+                    df_try["thickness"],
+                    df_try["camber"],
+                ], dtype=np.float64)
+                if not np.all(np.isfinite(g_try)):
+                    faulted_steps += 1
+                    total_faulted_steps += 1
+                    cur_step *= 0.5
+                    continue
+                x = x_try
+                fx = fx_try
+                next_vjp = vjp_try
+                step_size = min(cur_step * 1.25, 0.45)
+                accepted = True
+                accepted_steps += 1
+                break
+            cur_step *= 0.5
+
+        if not accepted:
+            if tried_steps > 0 and faulted_steps == tried_steps:
+                stopped_all_faulted = True
+                print(f"  Line search stopped: all {faulted_steps} steps faulted.")
+            else:
+                print("  Line search converged (no further feasible decrease).")
+            break
+
+        vjp = next_vjp
+
+    f3_1 = eval_craft_force_3d(make_foils(*x), calm=False)
+    f3_1_calm = eval_craft_force_3d(make_foils(*x), calm=True)
+    if f3_1 is not None:
+        if abs(float(f3_1[0]) - fx) > 1e-9 * max(1.0, abs(fx)):
+            raise RuntimeError(f"Fixed-pose 6-DOF final F_x mismatch: {f3_1[0]} vs {fx}")
+        fz1 = float(f3_1[2])
+        fz1_calm = float(f3_1_calm[2])
+    else:
+        fz1 = fz1_calm = float("nan")
+
+    foil_fz0 = fz0 - fz_bare
+    foil_fz1 = fz1 - fz_bare
+    foil_fz_vs_calm0 = foil_fz0 - (fz0_calm - fz_bare_calm)
+    foil_fz_vs_calm1 = foil_fz1 - (fz1_calm - fz_bare_calm)
+
+    red_craft = (1.0 - fx / fx0) * 100.0
+    red_foil = (1.0 - (fx - fx_bare) / (fx0 - fx_bare)) * 100.0
+    h0, h1 = history[0], history[-1]
+    t_cells_1 = h1["t_max"] * c_root_m / dx
+    max_rel = max(c["rel_err"] for c in vjp_fd_checks)
+    print(
+        f"  => RESULT (coarse dx={dx}m gradient check + unconstrained box-bounded drag descent, no lift constraint):\n"
+        f"     VJP/FD max rel_err = {max_rel:.2e} (< 1e-4) | root thickness = {t_cells_0:.2f} -> {t_cells_1:.2f} cells (grid-dependent)\n"
+        f"     Params : AoA {h0['aoa_deg']:+.2f} -> {h1['aoa_deg']:+.2f} deg, "
+        f"tMax {h0['t_max']:.3f} -> {h1['t_max']:.3f}, camber {h0['camber_max']:.3f} -> {h1['camber_max']:.3f}\n"
+        f"     Drag Fx: craft {fx0:.2f} -> {fx:.2f} N (foil+strut {fx0 - fx_bare:.2f} -> {fx - fx_bare:.2f} N)\n"
+        f"     Vert Fz: craft {fz0:.2f} -> {fz1:.2f} N (foil+strut dF_z {foil_fz0:+.2f} -> {foil_fz1:+.2f} N; "
+        f"foil+strut F_z change relative to calm water {foil_fz_vs_calm0:+.2f} -> {foil_fz_vs_calm1:+.2f} N, not resolved lift)"
+    )
+
+    return {
+        "history": history,
+        "vjp_fd_checks": vjp_fd_checks,
+        "fx_bare": float(fx_bare),
+        "fz_bare": float(fz_bare),
+        "fz0": float(fz0),
+        "fz1": float(fz1),
+        "foil_fz0": float(foil_fz0),
+        "foil_fz1": float(foil_fz1),
+        "foil_fz_vs_calm0": float(foil_fz_vs_calm0),
+        "foil_fz_vs_calm1": float(foil_fz_vs_calm1),
+        "accepted_steps": int(accepted_steps),
+        "faulted_steps": int(total_faulted_steps),
+        "stopped_all_faulted": bool(stopped_all_faulted),
+        "reduction_pct": float(red_craft),
+        "foil_reduction_pct": float(red_foil),
+        "hull_fn": hull_fn,
+        "make_foils": make_foils,
+        "bounds": {"lo": lo.tolist(), "hi": hi.tolist()},
+        "timing_ms": {"primal": float(tp), "vjp": float(tv)},
+    }
+
+
+def render_foil_png(foil_res: dict, out_path: str) -> None:
+    history = foil_res["history"]
+    hull_fn = foil_res["hull_fn"]
+    fx_bare = foil_res["fx_bare"]
+    h0, h1 = history[0], history[-1]
+
+    W_half, H_top = 520, 390
+    W_full = 2 * W_half + 10
+
+    # --- Top-Left Panel: Craft Side Profile (y = 0) at Waterline z = 0 ---
+    p_tl = np.full((H_top, W_half, 3), 245, dtype=np.uint8)
+    x_min, x_max = -1.35, 1.35
+    z_min, z_max = -1.18, 0.56
+    XX, ZZ = np.meshgrid(np.linspace(x_min, x_max, W_half), np.linspace(z_max, z_min, H_top), indexing="xy")
+    p_tl[ZZ > 0.0] = [244, 248, 253]
+    p_tl[ZZ <= 0.0] = [210, 234, 249]
+
+    for gx in np.arange(-1.0, 1.1, 0.5):
+        ix = int(round((gx - x_min) / (x_max - x_min) * (W_half - 1)))
+        p_tl[:, ix] = np.clip(p_tl[:, ix].astype(np.int32) - 10, 0, 255).astype(np.uint8)
+    for gz in np.arange(-1.0, 0.5, 0.25):
+        iz = int(round((z_max - gz) / (z_max - z_min) * (H_top - 1)))
+        p_tl[iz, :] = np.clip(p_tl[iz, :].astype(np.int32) - 10, 0, 255).astype(np.uint8)
+
+    # Evaluate Wigley hull on y = 0 (vectorized)
+    phi_hull = np.empty_like(XX)
+    for j in range(H_top):
+        for i in range(W_half):
+            phi_hull[j, i] = hull_fn(float(XX[j, i]), 0.0, float(ZZ[j, i]))
+    mh = phi_hull <= 0.0
+    p_tl[mh & (ZZ > 0.0)] = [120, 152, 182]
+    p_tl[mh & (ZZ <= 0.0)] = [78, 118, 156]
+    p_tl[np.abs(phi_hull) < 0.009] = [32, 58, 86]
+
+    # Draw vertical strut rectangle on y = 0 (x in [-0.05, 0.27], z in [-0.79, -0.24])
+    def xz_to_px(xv: float, zv: float):
+        return (xv - x_min) / (x_max - x_min) * (W_half - 1), (z_max - zv) / (z_max - z_min) * (H_top - 1)
+
+    sx0, sz0 = xz_to_px(-0.05, -0.24)
+    sx1, sz1 = xz_to_px(0.24, -0.78)
+    p_tl[int(sz0):int(sz1), int(sx0):int(sx1)] = [95, 115, 138]
+    draw_line(p_tl, sx0, sz0, sx0, sz1, (35, 50, 68), 2)
+    draw_line(p_tl, sx1, sz0, sx1, sz1, (35, 50, 68), 2)
+
+    # Draw initial & optimized T-foil root section on craft profile
+    def foil_world_contour(aoa_deg: float, t_max: float, camber_max: float, chord: float = 0.48, x0: float = -0.10, z0: float = -0.78):
+        sec = H105(thickness=t_max, camber=camber_max, xCamber=0.62)
+        c_pts = sec.contour(80)  # (N, 2) in unit chord [0, 1]
+        # Pivot at quarter-chord (0.25, 0.0), rotated by -aoa_deg in (x, z) so +AoA raises LE, lowers TE
+        a = math.radians(aoa_deg)
+        ca, sa = math.cos(a), math.sin(a)
+        dx_s = (c_pts[:, 0] - 0.25) * chord
+        dz_s = c_pts[:, 1] * chord
+        x_w = x0 + 0.25 * chord + dx_s * ca + dz_s * sa
+        z_w = z0 - dx_s * sa + dz_s * ca
+        return x_w, z_w
+
+    def fill_poly(img: np.ndarray, xs_px: np.ndarray, ys_px: np.ndarray, color):
+        h, w, _ = img.shape
+        y_lo = max(0, int(math.floor(np.min(ys_px))))
+        y_hi = min(h - 1, int(math.ceil(np.max(ys_px))))
+        n = len(xs_px)
+        for y_row in range(y_lo, y_hi + 1):
+            x_ints = []
+            for k in range(n - 1):
+                y1, y2 = ys_px[k], ys_px[k + 1]
+                if (y1 <= y_row < y2) or (y2 <= y_row < y1):
+                    t_r = (y_row - y1) / (y2 - y1)
+                    x_ints.append(xs_px[k] + t_r * (xs_px[k + 1] - xs_px[k]))
+            x_ints.sort()
+            for m in range(0, len(x_ints) - 1, 2):
+                xl = max(0, int(math.ceil(x_ints[m])))
+                xr = min(w - 1, int(math.floor(x_ints[m + 1])))
+                if xr >= xl:
+                    img[y_row, xl : xr + 1] = color
+
+    xw0, zw0 = foil_world_contour(h0["aoa_deg"], h0["t_max"], h0["camber_max"])
+    xw1, zw1 = foil_world_contour(h1["aoa_deg"], h1["t_max"], h1["camber_max"])
+    px0 = (xw0 - x_min) / (x_max - x_min) * (W_half - 1)
+    pz0 = (z_max - zw0) / (z_max - z_min) * (H_top - 1)
+    px1 = (xw1 - x_min) / (x_max - x_min) * (W_half - 1)
+    pz1 = (z_max - zw1) / (z_max - z_min) * (H_top - 1)
+    fill_poly(p_tl, px0, pz0, (195, 198, 205))
+    fill_poly(p_tl, px1, pz1, (28, 128, 178))
+    for k in range(len(px0) - 1):
+        if k % 2 == 0:
+            draw_line(p_tl, px0[k], pz0[k], px0[k + 1], pz0[k + 1], (105, 108, 118), 2)
+    for k in range(len(px1) - 1):
+        draw_line(p_tl, px1[k], pz1[k], px1[k + 1], pz1[k + 1], (10, 52, 92), 2)
+
+    iz0 = int(round((z_max - 0.0) / (z_max - z_min) * (H_top - 1)))
+    p_tl[iz0 - 1 : iz0 + 2, :] = [20, 115, 185]
+    draw_text(p_tl, 12, 10, "Wigley Hull + H105 T-Foil (y=0)", (18, 30, 50), scale=2)
+    draw_text(p_tl, 12, 30, "Coarse dx=0.22m, U=1.5 m/s (no lift constraint)", (65, 80, 100), scale=1)
+    draw_text(p_tl, 12, iz0 - 14, "z=0", (20, 100, 165), scale=1)
+    draw_text(p_tl, 12, H_top - 22, f"Craft Fx: {h0['fx']:.1f} -> {h1['fx']:.1f} N (coarse)", (12, 48, 86), scale=2)
+
+    # --- Top-Right Panel: Zoomed H105 Foil Cross-Section Comparison ---
+    p_tr = np.full((H_top, W_half, 3), 250, dtype=np.uint8)
+    cx_min, cx_max = -0.14, 1.14
+    cz_min, cz_max = -0.34, 0.34
+    for gx in np.arange(0.0, 1.05, 0.25):
+        ix = int(round((gx - cx_min) / (cx_max - cx_min) * (W_half - 1)))
+        p_tr[:, ix] = [232, 236, 242]
+    for gz in np.arange(-0.25, 0.26, 0.125):
+        iz = int(round((cz_max - gz) / (cz_max - cz_min) * (H_top - 1)))
+        p_tr[iz, :] = [232, 236, 242]
+    iz_mid = int(round((cz_max - 0.0) / (cz_max - cz_min) * (H_top - 1)))
+    p_tr[iz_mid, :] = [200, 210, 222]
+
+    def unit_foil_px(aoa_deg: float, t_max: float, camber_max: float):
+        sec = H105(thickness=t_max, camber=camber_max, xCamber=0.62)
+        c_pts = sec.contour(120)
+        a = math.radians(aoa_deg)
+        ca, sa = math.cos(a), math.sin(a)
+        dx_s = c_pts[:, 0] - 0.25
+        dz_s = c_pts[:, 1]
+        xr = 0.25 + dx_s * ca + dz_s * sa
+        zr = -dx_s * sa + dz_s * ca
+        px = (xr - cx_min) / (cx_max - cx_min) * (W_half - 1)
+        pz = (cz_max - zr) / (cz_max - cz_min) * (H_top - 1)
+        return px, pz
+
+    ux0, uz0 = unit_foil_px(h0["aoa_deg"], h0["t_max"], h0["camber_max"])
+    ux1, uz1 = unit_foil_px(h1["aoa_deg"], h1["t_max"], h1["camber_max"])
+    fill_poly(p_tr, ux0, uz0, (222, 225, 232))
+    fill_poly(p_tr, ux1, uz1, (48, 142, 192))
+    for k in range(len(ux0) - 1):
+        if k % 3 != 2:
+            draw_line(p_tr, ux0[k], uz0[k], ux0[k + 1], uz0[k + 1], (105, 110, 122), 2)
+    for k in range(len(ux1) - 1):
+        draw_line(p_tr, ux1[k], uz1[k], ux1[k + 1], uz1[k + 1], (10, 50, 90), 3)
+
+    draw_text(p_tr, 12, 10, "H105 Section: Coarse-Grid Descent", (18, 30, 50), scale=2)
+    draw_line(p_tr, 16, 44, 44, 44, (105, 110, 122), 3)
+    draw_text(
+        p_tr, 52, 38,
+        f"Init: AoA={h0['aoa_deg']:+.1f} deg, t={h0['t_max']:.2f}, c={h0['camber_max']:.3f}",
+        (80, 86, 98), scale=1,
+    )
+    draw_line(p_tr, 16, 62, 44, 62, (10, 50, 90), 4)
+    draw_text(
+        p_tr, 52, 56,
+        f"End:  AoA={h1['aoa_deg']:+.2f} deg, t={h1['t_max']:.2f}, c={h1['camber_max']:.3f}",
+        (10, 50, 90), scale=1,
+    )
+    t_c0 = h0["t_max"] * 0.48 / 0.22
+    t_c1 = h1["t_max"] * 0.48 / 0.22
+    draw_text(p_tr, 12, H_top - 22, f"Root t: {t_c0:.2f} -> {t_c1:.2f} cells (Flow ->)", (18, 86, 125), scale=2)
+
+    # --- Bottom-Left Panel: Drag Convergence Fx(iter) ---
+    H_bot = 360
+    p_bl = np.full((H_bot, W_half, 3), 252, dtype=np.uint8)
+    m_l, m_r, m_t, m_b = 72, 24, 48, 48
+    pw, ph = W_half - m_l - m_r, H_bot - m_t - m_b
+    it_max = max(1, h1["it"])
+    fxs = [h["fx"] for h in history]
+    y_lo = math.floor((min(fxs) - 80.0) / 100.0) * 100.0
+    y_hi = math.ceil((max(fxs) + 80.0) / 100.0) * 100.0
+    if y_hi <= y_lo + 100.0:
+        y_hi = y_lo + 200.0
+
+    def to_px_bl(it_v: float, fv: float):
+        return m_l + (it_v / it_max) * pw, m_t + (y_hi - fv) / (y_hi - y_lo) * ph
+
+    p_bl[m_t : m_t + ph, m_l : m_l + pw] = [247, 250, 253]
+    for tick_f in np.linspace(y_lo, y_hi, 5):
+        _, py = to_px_bl(0, tick_f)
+        draw_line(p_bl, m_l, py, m_l + pw, py, (226, 232, 240), 1)
+        draw_text(p_bl, 8, int(py) - 4, f"{tick_f:5.0f} N", (55, 65, 80), scale=1)
+    for it_t in range(0, it_max + 1, max(1, it_max // 5)):
+        px, _ = to_px_bl(it_t, y_lo)
+        draw_line(p_bl, px, m_t, px, m_t + ph, (226, 232, 240), 1)
+        draw_text(p_bl, int(px) - 4, m_t + ph + 10, f"{it_t}", (55, 65, 80), scale=2)
+    draw_line(p_bl, m_l, m_t, m_l, m_t + ph, (60, 70, 85), 2)
+    draw_line(p_bl, m_l, m_t + ph, m_l + pw, m_t + ph, (60, 70, 85), 2)
+
+    for k in range(len(history) - 1):
+        x0, y0 = to_px_bl(history[k]["it"], history[k]["fx"])
+        x1, y1 = to_px_bl(history[k + 1]["it"], history[k + 1]["fx"])
+        draw_line(p_bl, x0, y0, x1, y1, (220, 88, 26), 3)
+    for h in history:
+        px, py = to_px_bl(h["it"], h["fx"])
+        col = (28, 152, 82) if h["it"] == h1["it"] else (220, 88, 26)
+        rad = 6 if h["it"] in (0, h1["it"]) else 4
+        draw_circle(p_bl, px, py, rad, col, (40, 40, 45))
+
+    draw_text(p_bl, m_l, 12, "Unconstrained Fx (dx=0.22m)", (18, 30, 50), scale=2)
+    bx0, by0 = m_l + pw - 220, m_t + 10
+    p_bl[by0 - 4 : by0 + 36, bx0 - 6 : m_l + pw - 6] = [253, 254, 255]
+    draw_text(p_bl, bx0, by0, f"Bare Wigley Hull: {fx_bare:.1f} N", (70, 82, 98), scale=1)
+    draw_text(p_bl, bx0, by0 + 16, f"Init {h0['fx']:.1f} -> End {h1['fx']:.1f} N", (18, 105, 58), scale=1)
+    draw_text(p_bl, m_l + pw // 2 - 48, H_bot - 18, "Iteration", (40, 50, 65), scale=2)
+
+    # --- Bottom-Right Panel: Foil Parameter Trajectories (Normalized to Structural Bounds) ---
+    p_br = np.full((H_bot, W_half, 3), 252, dtype=np.uint8)
+    p_br[m_t : m_t + ph, m_l : m_l + pw] = [247, 250, 253]
+    for frac in (0.0, 0.25, 0.50, 0.75, 1.0):
+        py = m_t + (1.0 - frac) * ph
+        draw_line(p_br, m_l, py, m_l + pw, py, (226, 232, 240), 1)
+        draw_text(p_br, 14, int(py) - 4, f"{int(round(frac * 100)):3d}%", (55, 65, 80), scale=1)
+    for it_t in range(0, it_max + 1, max(1, it_max // 5)):
+        px = m_l + (it_t / it_max) * pw
+        draw_line(p_br, px, m_t, px, m_t + ph, (226, 232, 240), 1)
+        draw_text(p_br, int(px) - 4, m_t + ph + 10, f"{it_t}", (55, 65, 80), scale=2)
+    draw_line(p_br, m_l, m_t, m_l, m_t + ph, (60, 70, 85), 2)
+    draw_line(p_br, m_l, m_t + ph, m_l + pw, m_t + ph, (60, 70, 85), 2)
+
+    lo_b = foil_res["bounds"]["lo"]
+    hi_b = foil_res["bounds"]["hi"]
+    series = [
+        ("AoA", [h["aoa_deg"] for h in history], lo_b[0], hi_b[0], (34, 114, 184), f"AoA: {h0['aoa_deg']:+.1f}->{h1['aoa_deg']:+.2f} deg"),
+        ("tMax", [h["t_max"] for h in history], lo_b[1], hi_b[1], (216, 92, 32), f"tMax: {h0['t_max']:.2f}->{h1['t_max']:.2f}"),
+        ("camber", [h["camber_max"] for h in history], lo_b[2], hi_b[2], (34, 148, 86), f"camber: {h0['camber_max']:.3f}->{h1['camber_max']:.3f}"),
+    ]
+    lx0, ly0 = m_l + pw - 210, m_t + 10
+    p_br[ly0 - 4 : ly0 + 54, lx0 - 6 : m_l + pw - 6] = [253, 254, 255]
+    for s_idx, (_, vals, v_lo, v_hi, col, leg) in enumerate(series):
+        pts_xy = [
+            (m_l + (history[k]["it"] / it_max) * pw, m_t + (1.0 - (vals[k] - v_lo) / (v_hi - v_lo)) * ph)
+            for k in range(len(history))
+        ]
+        for k in range(len(pts_xy) - 1):
+            draw_line(p_br, pts_xy[k][0], pts_xy[k][1], pts_xy[k + 1][0], pts_xy[k + 1][1], col, 3)
+        for px, py in pts_xy:
+            draw_circle(p_br, px, py, 4, col, (30, 35, 45))
+        ly = ly0 + s_idx * 17
+        draw_line(p_br, lx0, ly + 3, lx0 + 18, ly + 3, col, 3)
+        draw_text(p_br, lx0 + 24, ly, leg, col, scale=1)
+
+    draw_text(p_br, m_l, 12, "Foil Parameters (% of Box)", (18, 30, 50), scale=2)
+    draw_text(p_br, m_l + pw // 2 - 48, H_bot - 18, "Iteration", (40, 50, 65), scale=2)
+
+    vsep_top = np.full((H_top, 10, 3), 38, dtype=np.uint8)
+    vsep_bot = np.full((H_bot, 10, 3), 38, dtype=np.uint8)
+    hsep = np.full((10, W_full, 3), 38, dtype=np.uint8)
+    top_row = np.concatenate([p_tl, vsep_top, p_tr], axis=1)
+    bot_row = np.concatenate([p_bl, vsep_bot, p_br], axis=1)
+    full = np.concatenate([top_row, hsep, bot_row], axis=0)
+    write_png_rgb(out_path, full)
+    print(f"Saved Demo 4 foil figure  -> {out_path} ({full.shape[1]}x{full.shape[0]} px)")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description="End-to-end differentiable 3D hull shape & pose optimization via @grad sk_evolve_two_level_fsi_f64.vjp."
@@ -2795,12 +3427,13 @@ def main() -> int:
     ap.add_argument(
         "--demo",
         default="all",
-        choices=["all", "shape", "trim", "seakeeping"],
-        help="Which demo(s) to run (default: all [shape+trim]; use 'seakeeping' for coupled 6-DOF wave FSI @grad opt)",
+        choices=["all", "shape", "trim", "foil", "seakeeping"],
+        help="Which demo(s) to run (default: all [shape+trim+foil]; use 'seakeeping' for coupled 6-DOF wave FSI @grad opt)",
     )
     ap.add_argument("--shape-iters", type=int, default=14, help="Max iterations for Demo 1 free-form SDFBrick shape opt")
     ap.add_argument("--trim-iters", type=int, default=8, help="Max iterations for Demo 2 two-phase Wigley trim opt")
     ap.add_argument("--seakeeping-iters", type=int, default=10, help="Max iterations for Demo 3 coupled 6-DOF wave FSI opt")
+    ap.add_argument("--foil-iters", type=int, default=10, help="Max iterations for Demo 4 3D H105 hydrofoil opt")
     ap.add_argument("--jonswap", action="store_true", help="Use irregular JONSWAP waves in --demo seakeeping")
     ap.add_argument("--buoy-spec", default=None, help="Configure --demo seakeeping JONSWAP/empirical sea from a buoy spectrum file (NDBC .data_spec/.swden, CSV, Spotter/CDIP JSON)")
     ap.add_argument("--swdir", default=None, help="Optional paired NDBC .swdir directional file for --buoy-spec")
@@ -2822,7 +3455,7 @@ def main() -> int:
     ap.add_argument(
         "--check",
         action="store_true",
-        help="Fail with non-zero exit if drag reductions fall below benchmark thresholds (25%% shape, 5%% trim, 10%% seakeeping)",
+        help="Fail with non-zero exit if benchmark checks fail (25%% shape, 5%% trim, 10%% seakeeping; foil gates on VJP/FD parity < 1e-4 & >=1 accepted descent step)",
     )
     ap.add_argument(
         "--cache-dir",
@@ -2897,7 +3530,26 @@ def main() -> int:
         if args.check and trim_res["reduction_pct"] <= 5.0:
             raise RuntimeError(f"Expected >5.0% trim drag reduction, got {trim_res['reduction_pct']:.1f}%")
 
-    print("\nALL DIFFERENTIABLE FSI HULL/POSE OPTIMIZATION DEMOS PASSED.")
+    if args.demo in ("all", "foil"):
+        force_engine = Seakeeping6DofEngine(lam_bin, args.cache_dir, rebuild=args.rebuild, load_vjp=False)
+        foil_res = run_foil_optimization(engine, n_iters=args.foil_iters, force_engine=force_engine)
+        render_foil_png(foil_res, os.path.join(args.out_dir, "foil_shape_opt.png"))
+        if args.check:
+            max_rel = max(c["rel_err"] for c in foil_res["vjp_fd_checks"])
+            if max_rel >= 1e-4:
+                raise RuntimeError(f"Expected foil VJP/FD rel_err < 1e-4, got {max_rel:.2e}")
+            h0, h1 = foil_res["history"][0], foil_res["history"][-1]
+            if not (math.isfinite(h1["fx"]) and math.isfinite(foil_res["fz1"])):
+                raise RuntimeError("Non-finite force in Demo 4 foil run")
+            if foil_res["stopped_all_faulted"] or foil_res["accepted_steps"] < 1:
+                raise RuntimeError(
+                    f"Expected at least 1 accepted descent step in Demo 4 "
+                    f"(accepted={foil_res['accepted_steps']}, stopped_all_faulted={foil_res['stopped_all_faulted']})"
+                )
+            if h1["fx"] >= h0["fx"]:
+                raise RuntimeError(f"Expected strict drag decrease in Demo 4, got {h0['fx']:.3f} -> {h1['fx']:.3f}")
+
+    print("\nALL DIFFERENTIABLE FSI HULL/POSE/FOIL OPTIMIZATION DEMOS PASSED.")
     return 0
 
 

@@ -51,13 +51,22 @@ from lam_cache import (
 )
 from lam_cli import find_lam_bin
 from lam_sim import (
+    _clang_cmd,
+    _patch_metal_driver_for_batching,
     check_volume_drift,
     compile_kernel,
     compile_kernel_modules,
+    count_leaves,
+    emit_read_val,
+    emit_write_val,
     eval_volume_drift,
+    parse_c_abi,
     parse_fault_bits,
+    parse_metal_abi,
     parse_schedule,
 )
+from sdf_brick_py import analytic_wigley_phi_body, build_two_level_brick_py
+from sdf_foil_py import Foil3D, lam_params
 
 ROOT = os.path.dirname(SCRIPT_DIR)
 SK_DIR = os.path.join(ROOT, "lam_seakeeping")
@@ -1236,7 +1245,9 @@ static inline void advance_fsi_6dof(
 """
 
 
-def make_fsi_host_c_src(grid):
+def make_fsi_host_c_src(grid, craft=False):
+    """C99 FSI host. With `craft=True`, stage 0 (`sk0_sdf_hull`) is replaced by `sk0_sdf_two_level_craft`,
+    and `argv` gains a trailing `craft.bin` after `mx_tare`."""
     n_cells = grid["n_cells"]
     state_floats = 13 * n_cells
     in_floats = state_floats + TAIL_FLOATS
@@ -1252,7 +1263,20 @@ def make_fsi_host_c_src(grid):
         f"extern void lam_mod_c_{i}(int32_t, const float*, const float*, float*, uint32_t*);"
         for i in range(n_stages + 1)
     )
-    c_stages = ", ".join(f"lam_mod_c_{i}" for i in range(n_stages))
+    c_stage_fns = [f"lam_mod_c_{i}" for i in range(n_stages)]
+    craft_load = ""
+    if craft:
+        assert unique_stages[0] == "sk0_sdf_hull", unique_stages
+        c_stage_fns[0] = "lam_mod_craft_c_0"
+        c_decls += (
+            "\nextern void lam_mod_craft_c_0_load(const char*);"
+            "\nextern void lam_mod_craft_c_0(int32_t, const float*, const float*, float*, uint32_t*);"
+        )
+        craft_load = (
+            'if (argc < 20) { fprintf(stderr, "missing craft.bin argument\\n"); return 1; }\n'
+            "    lam_mod_craft_c_0_load(argv[19]);"
+        )
+    c_stages = ", ".join(c_stage_fns)
     c_sched = ", ".join(str(x) for x in sched_flat)
     return f"""#include <math.h>
 #include <stdint.h>
@@ -1294,6 +1318,7 @@ int main(int argc, char** argv) {{
     int free_step = atoi(argv[16]);
     const char* trace_path = argv[17];
     double mx_tare = (argc >= 19) ? atof(argv[18]) : 0.0;
+    {craft_load}
 
     float* bA = (float*)malloc({in_floats} * sizeof(float));
     float* bB = (float*)malloc({in_floats} * sizeof(float));
@@ -1399,7 +1424,9 @@ int main(int argc, char** argv) {{
 """
 
 
-def make_fsi_host_metal_src(grid):
+def make_fsi_host_metal_src(grid, craft=False):
+    """Apple Metal FSI host. With `craft=True`, stage 0 (`sk0_sdf_hull`) is replaced by `sk0_sdf_two_level_craft`,
+    and `argv` gains a trailing `craft.bin` after `mx_tare`."""
     n_cells = grid["n_cells"]
     state_floats = 13 * n_cells
     in_floats = state_floats + TAIL_FLOATS
@@ -1417,7 +1444,19 @@ def make_fsi_host_metal_src(grid):
         for i in range(n_stages)
     )
     m_red_decl = f"extern void lam_mod_m_reduce_{sk6_idx}(id<MTLDevice>, id<MTLCommandQueue>, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, float*, uint32_t*);"
-    m_fns = ", ".join(f"lam_mod_m_encode_{i}" for i in range(n_stages))
+    m_stage_fns = [f"lam_mod_m_encode_{i}" for i in range(n_stages)]
+    craft_check = craft_init = ""
+    if craft:
+        assert unique_stages[0] == "sk0_sdf_hull", unique_stages
+        m_stage_fns[0] = "lam_mod_craft_m_encode_0"
+        m_enc_decls += (
+            "\nextern void lam_mod_craft_m_init_0(id<MTLDevice>);"
+            "\nextern void lam_mod_craft_m_0_load(id<MTLDevice>, const char*);"
+            "\nextern void lam_mod_craft_m_encode_0(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);"
+        )
+        craft_check = 'if (argc < 21) { fprintf(stderr, "missing craft.bin argument\\n"); return 1; }'
+        craft_init = "lam_mod_craft_m_init_0(dev);\n        lam_mod_craft_m_0_load(dev, argv[20]);"
+    m_fns = ", ".join(m_stage_fns)
     m_sched = ", ".join(str(x) for x in sched_flat)
     m_init_calls = "\n        ".join(f"lam_mod_m_init_{i}(dev);" for i in range(n_stages + 1))
     return f"""#import <Foundation/Foundation.h>
@@ -1467,10 +1506,12 @@ int main(int argc, char** argv) {{
         int free_step = atoi(argv[17]);
         const char* trace_path = argv[18];
         double mx_tare = (argc >= 20) ? atof(argv[19]) : 0.0;
+        {craft_check}
 
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         if (!dev) {{ fprintf(stderr, "No Metal GPU device available\\n"); return 2; }}
         {m_init_calls}
+        {craft_init}
         id<MTLCommandQueue> q = [dev newCommandQueue];
         id<MTLBuffer> fault_buf = [dev newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModeShared];
         *(uint32_t*)[fault_buf contents] = 0u;
@@ -2949,6 +2990,667 @@ def bins_match_digest(existing):
 _existing_bins_match_digest = bins_match_digest
 
 
+# =============================================================================
+# 6. Opt-In Hybrid Two-Level Craft (`sk0_sdf_two_level_craft` + H105 Foils)
+# =============================================================================
+
+def bake_wigley_two_level_brick(L_h=L_HULL, B_h=B_WIGLEY, T_h=T_DRAFT, F_h=F_DECK, chine=0.0):
+    """Bakes a high-resolution starboard two-level sparse-fine + coarse SDFBrick for Wigley IV."""
+    hull_fn = lambda x, y, z: analytic_wigley_phi_body(x, y, z, L_h, B_h, T_h, F_h, chine)
+    return build_two_level_brick_py(
+        exact_fn=hull_fn,
+        fine_dims=(64, 16, 16),
+        fine_origin=(-0.55 * L_h, 0.0, -T_h - 0.13),
+        fine_spacing=((1.10 * L_h) / 63.0, (0.5 * B_h + 0.15) / 15.0, (T_h + F_h + 0.27) / 15.0),
+        coarse_dims=(16, 8, 8),
+        coarse_origin=(-0.80 * L_h, 0.0, -0.80),
+        coarse_spacing=((1.60 * L_h) / 15.0, (1.20) / 7.0, (1.50) / 7.0),
+        block_size=4,
+        band=0.12,
+        sym_axis=1,
+        sym_value=0.0,
+    )
+
+
+def make_default_craft_foils(enable_foils=True):
+    """Returns 4-slot `Foil3D` array: inactive bare hull or Wigley IV + submerged H105 T-foil & vertical strut."""
+    if not enable_foils:
+        return [Foil3D(active=False) for _ in range(4)]
+    q_strut = (math.cos(-0.25 * math.pi), math.sin(-0.25 * math.pi), 0.0, 0.0)
+    wing = Foil3D(
+        section_kwargs=dict(thickness=0.16, camber=0.024, xCamber=0.62),
+        span_min=0.0,
+        span_max=0.45,
+        chord_root=0.28,
+        chord_tip=0.18,
+        sweep_tip=0.06,
+        dihedral_tip=0.02,
+        twist_root=math.radians(3.5),
+        twist_tip=math.radians(1.5),
+        tip_radius=0.01,
+        cap_min=False,
+        mount_origin=(-0.05, 0.0, -0.33),
+        mount_quat=(1.0, 0.0, 0.0, 0.0),
+        sym_axis=1,
+        sym_value=0.0,
+        demi_off=0.0,
+        csg_op=1,
+        smooth_k=0.025,
+        active=True,
+    )
+    strut = Foil3D(
+        section_kwargs=dict(thickness=0.14, camber=0.0, teThickness=0.004),
+        span_min=0.0,
+        span_max=0.17,
+        chord_root=0.24,
+        chord_tip=0.20,
+        tip_radius=0.01,
+        cap_min=True,
+        mount_origin=(-0.03, 0.0, -0.165),
+        mount_quat=q_strut,
+        sym_axis=-1,
+        sym_value=0.0,
+        demi_off=0.0,
+        csg_op=1,
+        smooth_k=0.025,
+        active=True,
+    )
+    return [wing, strut, Foil3D(active=False), Foil3D(active=False)]
+
+
+def _flatten_foil3d_f32(foil):
+    sec = [float(x) for x in lam_params(foil.section_kwargs)]
+    assert len(sec) == 13
+    return sec + [
+        float(foil.span_min),
+        float(foil.span_max),
+        float(foil.chord_root),
+        float(foil.chord_tip),
+        float(foil.sweep_tip),
+        float(foil.dihedral_tip),
+        float(foil.twist_root),
+        float(foil.twist_tip),
+        float(foil.d_thickness_tip),
+        float(foil.d_camber_tip),
+        float(foil.tip_radius),
+        1.0 if foil.cap_min else 0.0,
+        float(foil.mount_origin[0]),
+        float(foil.mount_origin[1]),
+        float(foil.mount_origin[2]),
+        float(foil.mount_quat[0]),
+        float(foil.mount_quat[1]),
+        float(foil.mount_quat[2]),
+        float(foil.mount_quat[3]),
+        float(int(foil.sym_axis)),
+        float(foil.sym_value),
+        float(foil.demi_off),
+        float(int(foil.csg_op)),
+        float(foil.smooth_k),
+        1.0 if foil.active else 0.0,
+    ]
+
+
+def write_craft_bin(path, brick, foils=None, demi_off=0.0):
+    """Writes static two-level craft binary: `<int32 P, S, C>` + f32 `(pool, slots, coarse, brickDims, brickGeom, foils[4], demiOff)`."""
+    if foils is None:
+        specs = [Foil3D(active=False) for _ in range(4)]
+    else:
+        if len(foils) > 4:
+            raise ValueError(f"Expected at most 4 foils, got {len(foils)}")
+        specs = list(foils) + [Foil3D(active=False) for _ in range(4 - len(foils))]
+
+    pool = np.asarray(brick["pool_f32"], dtype=np.float32).reshape(-1)
+    slots = np.asarray(brick["slots"], dtype=np.float32).reshape(-1)
+    coarse = np.asarray(brick["coarse_f32"], dtype=np.float32).reshape(-1)
+    fnx, fny, fnz = brick["fine_dims"]
+    bdx, bdy, bdz = brick["block_dims"]
+    cnx, cny, cnz = brick["coarse_dims"]
+
+    meta = [
+        float(fnx), float(fny), float(fnz),
+        float(brick["block_size"]),
+        float(bdx), float(bdy), float(bdz),
+        float(cnx), float(cny), float(cnz),
+        float(brick["sym_axis"]),
+    ]
+    meta.extend([float(x) for x in brick["fine_origin"]])
+    meta.extend([float(x) for x in brick["fine_spacing"]])
+    meta.extend([float(x) for x in brick["coarse_origin"]])
+    meta.extend([float(x) for x in brick["coarse_spacing"]])
+    meta.append(float(brick["sym_value"]))
+    for f in specs:
+        meta.extend(_flatten_foil3d_f32(f))
+    meta.append(float(demi_off))
+
+    meta_arr = np.asarray(meta, dtype=np.float32)
+    with open(path, "wb") as fh:
+        fh.write(struct.pack("<3i", int(pool.size), int(slots.size), int(coarse.size)))
+        pool.tofile(fh)
+        slots.tofile(fh)
+        coarse.tofile(fh)
+        meta_arr.tofile(fh)
+    return {"P": int(pool.size), "S": int(slots.size), "C": int(coarse.size), "meta_floats": int(meta_arr.size)}
+
+
+def compile_craft_sk0_module(lam_bin, n_cells, kdir):
+    """Compiles `sk0_sdf_two_level_craft` into C99/Metal module objects + standalone `sk0_craft_eval_c`."""
+    os.makedirs(kdir, exist_ok=True)
+    subprocess.run(
+        [
+            lam_bin, "compile",
+            "-corpus", CORPUS,
+            "-entry", "sk0_sdf_two_level_craft",
+            "-dims", f"N={n_cells},P=1024,S=64,C=420",
+            "-out", kdir,
+        ],
+        check=True,
+    )
+    c_abi = parse_c_abi(kdir)
+    m_abi, m_driver = parse_metal_abi(kdir)
+    # Parameter layout: [0] grid, [1] pool, [2] slots, [3] coarse, [4] brickDims, [5] brickGeom, [6] foils, [7] demiOff, [8] cfg
+    meta_leaves = sum(count_leaves(p.c_type, c_abi.structs) for p in c_abi.inputs[4:8])
+
+    # 1. C99 craft module object
+    c_mod = [
+        "#include <math.h>",
+        "#include <stdbool.h>",
+        "#include <stdint.h>",
+        "#include <stdio.h>",
+        "#include <stdlib.h>",
+        "#include <string.h>",
+        '#include "kernel.h"',
+        "",
+        "static int32_t _cr_P = 0, _cr_S = 0, _cr_C = 0;",
+        f"static {c_abi.inputs[1].c_type}* _cr_pool = NULL;",
+        f"static {c_abi.inputs[2].c_type}* _cr_slots = NULL;",
+        f"static {c_abi.inputs[3].c_type}* _cr_coarse = NULL;",
+        f"static {c_abi.inputs[4].c_type} _cr_bdims;",
+        f"static {c_abi.inputs[5].c_type} _cr_bgeom;",
+        f"static {c_abi.inputs[6].c_type} _cr_foils;",
+        f"static {c_abi.inputs[7].c_type} _cr_demi;",
+        "",
+        "void lam_mod_craft_c_0_load(const char* craft_path) {",
+        '    FILE* f = fopen(craft_path, "rb");',
+        '    if (!f) { fprintf(stderr, "cannot open craft.bin %s\\n", craft_path); exit(11); }',
+        "    int32_t hdr[3] = {0, 0, 0};",
+        "    if (fread(hdr, sizeof(int32_t), 3, f) != 3) { fprintf(stderr, \"short craft header\\n\"); exit(12); }",
+        "    _cr_P = hdr[0]; _cr_S = hdr[1]; _cr_C = hdr[2];",
+        f"    size_t body_n = (size_t)_cr_P + (size_t)_cr_S + (size_t)_cr_C + {meta_leaves}u;",
+        "    float* raw = (float*)malloc(body_n * sizeof(float));",
+        "    if (!raw || fread(raw, sizeof(float), body_n, f) != body_n) { fprintf(stderr, \"short craft body\\n\"); exit(13); }",
+        "    fclose(f);",
+        "    free(_cr_pool); free(_cr_slots); free(_cr_coarse);",
+        f"    _cr_pool = ({c_abi.inputs[1].c_type}*)malloc((size_t)(_cr_P > 0 ? _cr_P : 1) * sizeof({c_abi.inputs[1].c_type}));",
+        f"    _cr_slots = ({c_abi.inputs[2].c_type}*)malloc((size_t)(_cr_S > 0 ? _cr_S : 1) * sizeof({c_abi.inputs[2].c_type}));",
+        f"    _cr_coarse = ({c_abi.inputs[3].c_type}*)malloc((size_t)(_cr_C > 0 ? _cr_C : 1) * sizeof({c_abi.inputs[3].c_type}));",
+        "    const float* _rp = raw;",
+        "    for (int32_t i = 0; i < _cr_P; i++) {",
+        *emit_read_val(c_abi.inputs[1].c_type, "_cr_pool[i]", "_rp", c_abi.structs, "        "),
+        "    }",
+        "    for (int32_t i = 0; i < _cr_S; i++) {",
+        *emit_read_val(c_abi.inputs[2].c_type, "_cr_slots[i]", "_rp", c_abi.structs, "        "),
+        "    }",
+        "    for (int32_t i = 0; i < _cr_C; i++) {",
+        *emit_read_val(c_abi.inputs[3].c_type, "_cr_coarse[i]", "_rp", c_abi.structs, "        "),
+        "    }",
+        "    memset(&_cr_bdims, 0, sizeof(_cr_bdims));",
+        *emit_read_val(c_abi.inputs[4].c_type, "_cr_bdims", "_rp", c_abi.structs, "    "),
+        "    memset(&_cr_bgeom, 0, sizeof(_cr_bgeom));",
+        *emit_read_val(c_abi.inputs[5].c_type, "_cr_bgeom", "_rp", c_abi.structs, "    "),
+        "    memset(&_cr_foils, 0, sizeof(_cr_foils));",
+        *emit_read_val(c_abi.inputs[6].c_type, "_cr_foils", "_rp", c_abi.structs, "    "),
+        "    memset(&_cr_demi, 0, sizeof(_cr_demi));",
+        *emit_read_val(c_abi.inputs[7].c_type, "_cr_demi", "_rp", c_abi.structs, "    "),
+        "    free(raw);",
+        "}",
+        "",
+        "void lam_mod_craft_c_0(int32_t dim_N, const float* state_in, const float* tail_in, float* out_f32, uint32_t* fault_out) {",
+        f"    static {c_abi.inputs[0].c_type}* _in_buf = NULL;",
+        f"    static {c_abi.outputs[0].c_type}* _out_buf = NULL;",
+        "    static int32_t _cap = 0;",
+        "    if (_cap < dim_N) {",
+        f"        free(_in_buf); _in_buf = ({c_abi.inputs[0].c_type}*)malloc((size_t)dim_N * sizeof({c_abi.inputs[0].c_type}));",
+        f"        free(_out_buf); _out_buf = ({c_abi.outputs[0].c_type}*)malloc((size_t)dim_N * sizeof({c_abi.outputs[0].c_type}));",
+        "        _cap = dim_N;",
+        "    }",
+        "    const float* _rp = state_in;",
+        "    for (int32_t _k = 0; _k < dim_N; _k++) {",
+        *emit_read_val(c_abi.inputs[0].c_type, "_in_buf[_k]", "_rp", c_abi.structs, "        "),
+        "    }",
+        "    // Skip dims (3 floats) in tail_in to unpack live 31-float SkCfg:",
+        "    const float* _tp = tail_in + 3;",
+        f"    {c_abi.inputs[8].c_type} _cfg; memset(&_cfg, 0, sizeof(_cfg));",
+        *emit_read_val(c_abi.inputs[8].c_type, "_cfg", "_tp", c_abi.structs, "    "),
+        "    uint32_t _flt = 0u;",
+        f"    {c_abi.fn_name}(dim_N, _cr_P, _cr_S, _cr_C, _in_buf, _cr_pool, _cr_slots, _cr_coarse, _cr_bdims, _cr_bgeom, _cr_foils, _cr_demi, _cfg, _out_buf, &_flt);",
+        "    if (fault_out) *fault_out |= _flt;",
+        "    float* _wp = out_f32;",
+        "    for (int32_t _k = 0; _k < dim_N; _k++) {",
+        *emit_write_val(c_abi.outputs[0].c_type, "_out_buf[_k]", "_wp", c_abi.structs, "        "),
+        "    }",
+        "}",
+    ]
+    c_mod_src = os.path.join(kdir, "mod_craft_c.c")
+    c_mod_obj = os.path.join(kdir, "mod_craft_c.o")
+    k_obj = os.path.join(kdir, "kernel.o")
+    with open(c_mod_src, "w", encoding="utf-8") as f:
+        f.write("\n".join(c_mod) + "\n")
+    subprocess.run(_clang_cmd() + ["-O3", "-ffp-contract=off", "-c", "-o", k_obj, os.path.join(kdir, "kernel.c")], check=True)
+    subprocess.run(_clang_cmd() + ["-O3", "-ffp-contract=off", "-c", "-o", c_mod_obj, c_mod_src], check=True)
+
+    # 2. Standalone C99 initializer binary `sk0_craft_eval_c craft.bin in.bin out.bin`
+    state_floats = 13 * n_cells
+    in_floats = state_floats + TAIL_FLOATS
+    eval_src = f"""#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+extern void lam_mod_craft_c_0_load(const char*);
+extern void lam_mod_craft_c_0(int32_t, const float*, const float*, float*, uint32_t*);
+int main(int argc, char** argv) {{
+    if (argc < 4) return 1;
+    lam_mod_craft_c_0_load(argv[1]);
+    float* bIn = (float*)malloc({in_floats} * sizeof(float));
+    float* bOut = (float*)malloc({in_floats} * sizeof(float));
+    FILE* fi = fopen(argv[2], "rb");
+    if (!fi || fread(bIn, sizeof(float), {in_floats}, fi) != {in_floats}) return 2;
+    fclose(fi);
+    uint32_t flt = 0u;
+    lam_mod_craft_c_0({n_cells}, bIn, bIn + {state_floats}, bOut, &flt);
+    if (flt != 0u) {{ fprintf(stderr, "sk0_sdf_two_level_craft C99 fault=0x%x\\n", flt); return 70; }}
+    memcpy(bOut + {state_floats}, bIn + {state_floats}, {TAIL_FLOATS} * sizeof(float));
+    FILE* fo = fopen(argv[3], "wb");
+    if (!fo || fwrite(bOut, sizeof(float), {in_floats}, fo) != {in_floats}) return 3;
+    fclose(fo);
+    free(bIn); free(bOut);
+    return 0;
+}}
+"""
+    eval_c_path = os.path.join(kdir, "sk0_craft_eval.c")
+    eval_bin = os.path.join(kdir, "sk0_craft_eval_c")
+    with open(eval_c_path, "w", encoding="utf-8") as f:
+        f.write(eval_src)
+    subprocess.run(_clang_cmd() + ["-O3", "-ffp-contract=off", eval_c_path, k_obj, c_mod_obj, "-lm", "-o", eval_bin], check=True)
+
+    # 3. Metal craft module object
+    patched = _patch_metal_driver_for_batching(m_driver, m_abi.fn_name)
+    n_psos = max(1, len(m_abi.pso_names))
+    m_mod = [
+        patched,
+        f"static id<MTLComputePipelineState> _craft_psos[{n_psos}];",
+        "static int32_t _cr_m_P = 0, _cr_m_S = 0, _cr_m_C = 0;",
+        "static id<MTLBuffer> _cr_m_pool = nil;",
+        "static id<MTLBuffer> _cr_m_slots = nil;",
+        "static id<MTLBuffer> _cr_m_coarse = nil;",
+        f"static {m_abi.inputs[4].c_type} _cr_m_bdims;",
+        f"static {m_abi.inputs[5].c_type} _cr_m_bgeom;",
+        f"static {m_abi.inputs[6].c_type} _cr_m_foils;",
+        f"static {m_abi.inputs[7].c_type} _cr_m_demi;",
+        "",
+        "void lam_mod_craft_m_init_0(id<MTLDevice> dev) {",
+        "    NSError* err = nil;",
+        f'    NSString* mslSrc = [NSString stringWithContentsOfFile:@"{m_abi.metal_path}" encoding:NSUTF8StringEncoding error:&err];',
+        '    if (!mslSrc) { fprintf(stderr, "cannot read %s\\n", "' + m_abi.metal_path + '"); exit(4); }',
+        "    MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];",
+        "#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000",
+        "    if (@available(macOS 15.0, *)) {",
+        "        opts.mathMode = MTLMathModeSafe;",
+        "        opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;",
+        "    } else {",
+        "        #pragma clang diagnostic push",
+        '        #pragma clang diagnostic ignored "-Wdeprecated-declarations"',
+        "        opts.fastMathEnabled = NO;",
+        "        #pragma clang diagnostic pop",
+        "    }",
+        "#else",
+        "    opts.fastMathEnabled = NO;",
+        "#endif",
+        "    id<MTLLibrary> lib = [dev newLibraryWithSource:mslSrc options:opts error:&err];",
+        '    if (!lib) { fprintf(stderr, "Metal lib error: %s\\n", [[err localizedDescription] UTF8String]); exit(5); }',
+    ]
+    for pi, sn in enumerate(m_abi.pso_names):
+        m_mod.append(
+            f'    _craft_psos[{pi}] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"{sn}"] error:&err];'
+        )
+        m_mod.append(f"    if (!_craft_psos[{pi}]) exit(6);")
+    m_mod.extend([
+        "}",
+        "",
+        "void lam_mod_craft_m_0_load(id<MTLDevice> dev, const char* craft_path) {",
+        '    FILE* f = fopen(craft_path, "rb");',
+        '    if (!f) { fprintf(stderr, "cannot open craft.bin %s\\n", craft_path); exit(11); }',
+        "    int32_t hdr[3] = {0, 0, 0};",
+        "    if (fread(hdr, sizeof(int32_t), 3, f) != 3) { fprintf(stderr, \"short craft header\\n\"); exit(12); }",
+        "    _cr_m_P = hdr[0]; _cr_m_S = hdr[1]; _cr_m_C = hdr[2];",
+        f"    size_t body_n = (size_t)_cr_m_P + (size_t)_cr_m_S + (size_t)_cr_m_C + {meta_leaves}u;",
+        "    float* raw = (float*)malloc(body_n * sizeof(float));",
+        "    if (!raw || fread(raw, sizeof(float), body_n, f) != body_n) { fprintf(stderr, \"short craft body\\n\"); exit(13); }",
+        "    fclose(f);",
+        f"    _cr_m_pool = [dev newBufferWithLength:(NSUInteger)(_cr_m_P > 0 ? _cr_m_P : 1) * {m_abi.inputs[1].elem_bytes}u options:MTLResourceStorageModeShared];",
+        f"    _cr_m_slots = [dev newBufferWithLength:(NSUInteger)(_cr_m_S > 0 ? _cr_m_S : 1) * {m_abi.inputs[2].elem_bytes}u options:MTLResourceStorageModeShared];",
+        f"    _cr_m_coarse = [dev newBufferWithLength:(NSUInteger)(_cr_m_C > 0 ? _cr_m_C : 1) * {m_abi.inputs[3].elem_bytes}u options:MTLResourceStorageModeShared];",
+        "    const float* _rp = raw;",
+        f"    {m_abi.inputs[1].c_type}* _pp = ({m_abi.inputs[1].c_type}*)[_cr_m_pool contents];",
+        "    for (int32_t i = 0; i < _cr_m_P; i++) {",
+        *emit_read_val(m_abi.inputs[1].c_type, "_pp[i]", "_rp", m_abi.structs, "        "),
+        "    }",
+        f"    {m_abi.inputs[2].c_type}* _sp = ({m_abi.inputs[2].c_type}*)[_cr_m_slots contents];",
+        "    for (int32_t i = 0; i < _cr_m_S; i++) {",
+        *emit_read_val(m_abi.inputs[2].c_type, "_sp[i]", "_rp", m_abi.structs, "        "),
+        "    }",
+        f"    {m_abi.inputs[3].c_type}* _cp = ({m_abi.inputs[3].c_type}*)[_cr_m_coarse contents];",
+        "    for (int32_t i = 0; i < _cr_m_C; i++) {",
+        *emit_read_val(m_abi.inputs[3].c_type, "_cp[i]", "_rp", m_abi.structs, "        "),
+        "    }",
+        "    memset(&_cr_m_bdims, 0, sizeof(_cr_m_bdims));",
+        *emit_read_val(m_abi.inputs[4].c_type, "_cr_m_bdims", "_rp", m_abi.structs, "    "),
+        "    memset(&_cr_m_bgeom, 0, sizeof(_cr_m_bgeom));",
+        *emit_read_val(m_abi.inputs[5].c_type, "_cr_m_bgeom", "_rp", m_abi.structs, "    "),
+        "    memset(&_cr_m_foils, 0, sizeof(_cr_m_foils));",
+        *emit_read_val(m_abi.inputs[6].c_type, "_cr_m_foils", "_rp", m_abi.structs, "    "),
+        "    memset(&_cr_m_demi, 0, sizeof(_cr_m_demi));",
+        *emit_read_val(m_abi.inputs[7].c_type, "_cr_m_demi", "_rp", m_abi.structs, "    "),
+        "    free(raw);",
+        "}",
+        "",
+        "void lam_mod_craft_m_encode_0(id<MTLDevice> dev, id<MTLCommandQueue> queue, "
+        "id<MTLCommandBuffer>* cb, id<MTLComputeCommandEncoder>* enc, id<MTLBuffer> fault_buf, "
+        "int32_t dim_N, id<MTLBuffer> state_in, const float* tail_in, id<MTLBuffer> state_out, uint32_t* fault_out) {",
+        "    const float* _tp = tail_in + 3;",
+        f"    {m_abi.inputs[8].c_type} _cfg; memset(&_cfg, 0, sizeof(_cfg));",
+        *emit_read_val(m_abi.inputs[8].c_type, "_cfg", "_tp", m_abi.structs, "    "),
+        "    uint32_t _flt = 0u;",
+        f"    {m_abi.fn_name}_metal_encode(dev, queue, cb, enc, fault_buf, _craft_psos, dim_N, _cr_m_P, _cr_m_S, _cr_m_C, state_in, _cr_m_pool, _cr_m_slots, _cr_m_coarse, _cr_m_bdims, _cr_m_bgeom, _cr_m_foils, _cr_m_demi, _cfg, state_out, &_flt);",
+        "    if (fault_out) *fault_out |= _flt;",
+        "}",
+    ])
+    m_mod_src = os.path.join(kdir, "mod_craft_m.m")
+    m_mod_obj = os.path.join(kdir, "mod_craft_m.o")
+    with open(m_mod_src, "w", encoding="utf-8") as f:
+        f.write("\n".join(m_mod) + "\n")
+    subprocess.run(
+        _clang_cmd() + ["-O3", "-ffp-contract=off", "-fobjc-arc", "-c", "-o", m_mod_obj, m_mod_src],
+        check=True,
+    )
+    return {
+        "c_objs": [k_obj, c_mod_obj],
+        "m_objs": [m_mod_obj],
+        "eval_c": eval_bin,
+        "metal_path": m_abi.metal_path,
+    }
+
+
+def _craft_digest(lam_bin, tag):
+    extra = [os.path.abspath(__file__), os.path.join(SCRIPT_DIR, "lam_sim.py")]
+    return compute_source_digest(lam_bin, CORPUS, f"seakeeping_craft_fsi:{tag}", extra_files=extra)
+
+
+def compile_craft_fsi_binaries_for_grid(grid):
+    """Compiles opt-in hybrid two-level craft C99 & Metal runners: the standard `SCHEDULE` pipeline
+    with stage 0 swapped from `sk0_sdf_hull` to `sk0_sdf_two_level_craft`."""
+    tag = grid["tag"]
+    n_cells = grid["n_cells"]
+    gdir = os.path.join(get_build_dir(), f"{tag}_craft")
+    os.makedirs(gdir, exist_ok=True)
+    sk0_dir = os.path.join(gdir, "sk0_craft")
+    stages_dir = os.path.join(gdir, "stages")
+    sk6_dir = os.path.join(gdir, "sk6")
+    lam_bin = find_lam_bin(ROOT)
+
+    print(f"[1/4] Compiling @sk0_sdf_two_level_craft [{tag}: {grid['nx']}x{grid['ny']}x{grid['nz']} = {n_cells:,} cells]...")
+    sk0_info = compile_craft_sk0_module(lam_bin, n_cells, sk0_dir)
+    print(f"[2/4] Compiling pipeline stages [{tag}_craft]...")
+    unique_stages, _ = parse_schedule(SCHEDULE)
+    mod_info = compile_kernel_modules(lam_bin, CORPUS, unique_stages + ["sk6_forces_moments"], n_cells, stages_dir)
+    print(f"[3/4] Compiling @sk6_forces_moments reducer [{tag}_craft]...")
+    compile_kernel(lam_bin, CORPUS, "sk6_forces_moments", sk6_dir, dims=f"N={n_cells}")
+
+    c_host_path = os.path.join(gdir, "seakeeping_craft_fsi_c.c")
+    m_host_path = os.path.join(gdir, "seakeeping_craft_fsi_metal.m")
+    with open(c_host_path, "w", encoding="utf-8") as f:
+        f.write(make_fsi_host_c_src(grid, craft=True))
+    with open(m_host_path, "w", encoding="utf-8") as f:
+        f.write(make_fsi_host_metal_src(grid, craft=True))
+
+    bins = load_existing_craft_bins(grid)
+    print(f"[4/4] Linking C99 & Apple Metal hybrid two-level craft 6-DOF FSI runners [{tag}_craft]...")
+    clang_base = _clang_cmd()
+    subprocess.run(
+        [*clang_base, "-O3", "-ffp-contract=off", c_host_path, *sk0_info["c_objs"], *mod_info["c_objs"], "-lm", "-o", bins["fsi_c"]],
+        check=True,
+    )
+    subprocess.run(
+        [
+            *clang_base, "-O3", "-ffp-contract=off", "-fobjc-arc", m_host_path,
+            *sk0_info["m_objs"], *mod_info["m_objs"],
+            "-framework", "Foundation", "-framework", "Metal", "-framework", "QuartzCore",
+            "-lm", "-o", bins["fsi_metal"],
+        ],
+        check=True,
+    )
+    write_work_digest(gdir, _craft_digest(lam_bin, tag), context=f"seakeeping_craft_fsi:{tag}")
+    return bins
+
+
+def load_existing_craft_bins(grid=GRID_HEAD):
+    gdir = os.path.join(get_build_dir(), f"{grid['tag']}_craft")
+    return {
+        "grid": grid,
+        "gdir": gdir,
+        "pipe_metal_shader": os.path.join(gdir, "stages", "pipeline.metal"),
+        "sk0_eval_c": os.path.join(gdir, "sk0_craft", "sk0_craft_eval_c"),
+        "sk6_bench_c": os.path.join(gdir, "sk6", "bench_c"),
+        "fsi_c": os.path.join(gdir, "seakeeping_craft_fsi_c"),
+        "fsi_metal": os.path.join(gdir, "seakeeping_craft_fsi_metal"),
+    }
+
+
+def craft_bins_match_digest(craft_bins):
+    if not all(os.path.isfile(craft_bins[k]) for k in ("sk0_eval_c", "sk6_bench_c", "fsi_c", "fsi_metal")):
+        return False
+    tag = craft_bins["grid"]["tag"]
+    try:
+        verify_work_digest(
+            craft_bins["gdir"], _craft_digest(find_lam_bin(ROOT), tag), context=f"seakeeping_craft_fsi:{tag}"
+        )
+        return True
+    except Exception as exc:
+        print(f"Notice: --skip-compile craft cache invalidated ({exc}); recompiling.", file=sys.stderr)
+        return False
+
+
+def eval_craft_calm_tare(craft_bins, craft_bin_path, u_inf=U_INF, bc_mode="channel_head"):
+    """Computes exact calm hydrostatic tare `(fz_tare, my_tare)` using compiled `sk0_sdf_two_level_craft` + `sk6`."""
+    grid = craft_bins["grid"]
+    tmp_raw = os.path.join(get_build_dir(), "craft_tare_raw.bin")
+    tmp_chi = os.path.join(get_build_dir(), "craft_tare_chi.bin")
+    tmp_out = os.path.join(get_build_dir(), "craft_tare_out.bin")
+    build_initial_tank_buffer(
+        tmp_raw, w_amp=0.0, w_kx=2.0, w_ky=0.0, w_om0=4.4, u_inf=u_inf,
+        B_h=B_WIGLEY, chine=0.0, eps_sdf=EPS_SDF, grid=grid, bc_mode=bc_mode,
+    )
+    subprocess.run([craft_bins["sk0_eval_c"], craft_bin_path, tmp_raw, tmp_chi], check=True)
+    subprocess.run([craft_bins["sk6_bench_c"], tmp_chi, tmp_out, "1"], check=True, capture_output=True)
+    vals = struct.unpack("<8f", open(tmp_out, "rb").read())
+    for p in (tmp_raw, tmp_chi, tmp_out):
+        if os.path.exists(p):
+            os.remove(p)
+    return float(vals[4]), float(vals[6])
+
+
+def build_craft_initial_buffer(craft_bins, craft_bin_path, out_path, w_amp, w_kx, w_ky, w_om0, u_inf=U_INF, bc_mode="channel_head"):
+    """Initializes tank buffer with exact `chi` evaluated by compiled `sk0_sdf_two_level_craft`."""
+    grid = craft_bins["grid"]
+    tmp_raw = out_path + ".raw"
+    build_initial_tank_buffer(
+        tmp_raw, w_amp=w_amp, w_kx=w_kx, w_ky=w_ky, w_om0=w_om0, u_inf=u_inf,
+        B_h=B_WIGLEY, chine=0.0, eps_sdf=EPS_SDF, grid=grid, bc_mode=bc_mode,
+    )
+    subprocess.run([craft_bins["sk0_eval_c"], craft_bin_path, tmp_raw, out_path], check=True)
+    # Re-apply zero-velocity pore mask where craft chi == 1 (including foil + strut cells)
+    n_cells = grid["n_cells"]
+    state_floats = 13 * n_cells
+    buf = np.fromfile(out_path, dtype=np.float32)
+    cells = buf[:state_floats].reshape((grid["nx"], grid["ny"], grid["nz"], 13))
+    fl = (cells[..., 3] > -1.125).astype(np.float32)
+    pore = (1.0 - cells[..., 2]) * fl
+    cells[..., 7] *= np.where(cells[..., 3] < -1.75, 1.0, pore)
+    cells[..., 8] *= np.where(cells[..., 3] < -1.75, 1.0, pore)
+    cells[..., 9] *= np.where(cells[..., 3] < -1.75, 1.0, pore)
+    buf.tofile(out_path)
+    os.remove(tmp_raw)
+
+
+def run_two_level_craft_smoke(craft_bins, with_foils=True, steps=None, backend="both"):
+    """
+    Opt-in forward 6-DOF seakeeping verification for `sk0_sdf_two_level_craft`:
+      1. Exact calm hydrostatic tare for bare two-level Wigley IV vs Wigley IV + H105 T-foil & strut.
+      2. 10-step C99 vs Apple Metal GPU parity check (when `backend == 'both'`).
+      3. Forward calm-water 2-DOF (heave + pitch) A/B towing comparison of bare two-level Wigley IV
+         vs Wigley IV + submerged H105 T-foil & vertical strut, asserting zero faults/NaNs and physical
+         foil drag & pitch-heave response. Defaults to 1000 steps (5.0 s, 1.81 L_hull) on Metal and
+         80 steps (0.4 s smoke run) on C99.
+    """
+    use_metal = backend in ("metal", "both")
+    if steps is None:
+        steps = 1000 if use_metal else 80
+    grid = craft_bins["grid"]
+    n_cells = grid["n_cells"]
+    state_floats = 13 * n_cells
+    hyd = exact_hull_hydrostatics(L_HULL, B_WIGLEY, T_DRAFT, 0.0)
+    brick = bake_wigley_two_level_brick()
+
+    bare_craft = os.path.join(get_build_dir(), "craft_bare_wigley.bin")
+    foil_craft = os.path.join(get_build_dir(), "craft_wigley_tfoil.bin")
+    meta_b = write_craft_bin(bare_craft, brick, foils=make_default_craft_foils(False), demi_off=0.0)
+    write_craft_bin(foil_craft, brick, foils=make_default_craft_foils(True), demi_off=0.0)
+    print(
+        f"\n=== Hybrid Two-Level Craft (`sk0_sdf_two_level_craft`, {grid['nx']}x{grid['ny']}x{grid['nz']} = {n_cells:,} cells) ===\n"
+        f"  Two-Level Wigley Brick: P={meta_b['P']} fine pool, S={meta_b['S']} slots, C={meta_b['C']} coarse"
+    )
+
+    fz_bare, my_bare = eval_craft_calm_tare(craft_bins, bare_craft, u_inf=U_INF)
+    fz_foil, my_foil = eval_craft_calm_tare(craft_bins, foil_craft, u_inf=U_INF)
+    print(
+        f"  Calm Hydrostatic Buoyancy: exact Wigley = {hyd['weight_N']:.2f} N | "
+        f"bare two-level = {fz_bare:.2f} N (err {(fz_bare / hyd['weight_N'] - 1.0) * 100.0:+.2f}%) | "
+        f"with H105 T-foil+strut = {fz_foil:.2f} N (dFz = {fz_foil - fz_bare:+.2f} N)"
+    )
+    assert abs(fz_bare / hyd["weight_N"] - 1.0) < 0.05, f"Bare two-level Wigley buoyancy error too high: {fz_bare}"
+    if with_foils:
+        assert fz_foil > fz_bare + 5.0, f"Expected submerged T-foil + strut to displace water: {fz_foil} vs {fz_bare}"
+
+    # 10-step C99 vs Metal parity on the selected craft configuration (with_foils or bare)
+    target_craft = foil_craft if with_foils else bare_craft
+    stf = stf_strip_theory_rao(1.25, B_h=B_WIGLEY, chine=0.0)
+    if backend == "both":
+        print(f"  Running 10-step C99 vs Apple Metal GPU parity ({'Wigley + H105 T-foil & strut' if with_foils else 'bare two-level Wigley'})...")
+        in_p = os.path.join(get_build_dir(), "craft_parity_in.bin")
+        out_c = os.path.join(get_build_dir(), "craft_parity_out_c.bin")
+        out_m = os.path.join(get_build_dir(), "craft_parity_out_m.bin")
+        tr_c = os.path.join(get_build_dir(), "craft_parity_trace_c.csv")
+        tr_m = os.path.join(get_build_dir(), "craft_parity_trace_m.csv")
+        build_craft_initial_buffer(
+            craft_bins, target_craft, in_p,
+            w_amp=WAVE_AMP, w_kx=stf["k_rad_per_m"], w_ky=0.0, w_om0=stf["omega0_rad_s"], u_inf=U_INF,
+        )
+        fz_t, my_t = (fz_foil, my_foil) if with_foils else (fz_bare, my_bare)
+        args_p = [
+            "10", str(DOF_2DOF_HEAVE_PITCH),
+            f"{hyd['mass_kg']:.6f}", f"{hyd['I44_kgm2']:.6f}", f"{hyd['I55_kgm2']:.6f}", f"{hyd['I66_kgm2']:.6f}",
+            f"{stf['omega_e_rad_s']:.6f}", "0.0", f"{DEFAULT_ACC_FILTER_GAMMA_2DOF:.6f}",
+            "0.0", f"{fz_t:.6f}", f"{my_t:.6f}", "0", "0",
+        ]
+        res_c = subprocess.run([craft_bins["fsi_c"], in_p, out_c, *args_p, tr_c, "0.0", target_craft], check=True, capture_output=True, text=True)
+        res_m = subprocess.run(
+            [craft_bins["fsi_metal"], craft_bins["pipe_metal_shader"], in_p, out_m, *args_p, tr_m, "0.0", target_craft],
+            check=True, capture_output=True, text=True,
+        )
+        arr_c = np.fromfile(out_c, dtype=np.float32)[:state_floats].reshape((n_cells, 13))
+        arr_m = np.fromfile(out_m, dtype=np.float32)[:state_floats].reshape((n_cells, 13))
+        assert np.all(np.isfinite(arr_c)) and np.all(np.isfinite(arr_m)), "Non-finite state in craft parity run!"
+        max_kin = float(np.max(np.abs(arr_c[:, :10] - arr_m[:, :10])))
+        max_p = float(np.max(np.abs(arr_c[:, 10] - arr_m[:, 10])))
+        print(f"    C99  : {res_c.stdout.strip()}")
+        print(f"    Metal: {res_m.stdout.strip()}")
+        print(f"    Parity (10 steps = {10 * DISPATCHES_PER_STEP} dispatches): max|alpha,chi,u|={max_kin:.3e}, max|p_rgh|={max_p:.3e} Pa")
+        assert max_kin < 1e-4 and max_p < 0.15, f"Craft C99/Metal parity exceeded tolerance: {max_kin}, {max_p}"
+
+    # Forward calm-water towing A/B comparison (bare two-level Wigley vs Wigley + H105 T-foil & strut)
+    t_sim = steps * DT
+    travel_L = U_INF * t_sim / L_HULL
+
+    def run_case(label, craft_path, fz_t, my_t):
+        in_b = os.path.join(get_build_dir(), f"craft_smoke_{label}_in.bin")
+        out_b = os.path.join(get_build_dir(), f"craft_smoke_{label}_out.bin")
+        tr_b = os.path.join(get_build_dir(), f"craft_smoke_{label}_trace.csv")
+        build_craft_initial_buffer(
+            craft_bins, craft_path, in_b,
+            w_amp=0.0, w_kx=stf["k_rad_per_m"], w_ky=0.0, w_om0=stf["omega0_rad_s"], u_inf=U_INF,
+        )
+        common = [
+            str(steps), str(DOF_2DOF_HEAVE_PITCH),
+            f"{hyd['mass_kg']:.6f}", f"{hyd['I44_kgm2']:.6f}", f"{hyd['I55_kgm2']:.6f}", f"{hyd['I66_kgm2']:.6f}",
+            f"{stf['omega_e_rad_s']:.6f}", "0.0", f"{DEFAULT_ACC_FILTER_GAMMA_2DOF:.6f}",
+            "0.0", f"{fz_t:.6f}", f"{my_t:.6f}", "0", "10", tr_b, "0.0", craft_path,
+        ]
+        cmd = (
+            [craft_bins["fsi_metal"], craft_bins["pipe_metal_shader"], in_b, out_b, *common]
+            if use_metal else [craft_bins["fsi_c"], in_b, out_b, *common]
+        )
+        res = subprocess.run(cmd, check=True, capture_output=True, text=True)
+        raw = np.fromfile(out_b, dtype=np.float32)[:state_floats].reshape((n_cells, 13))
+        assert np.all(np.isfinite(raw)), f"Non-finite float in craft smoke run ({label})"
+        rows = read_trace_csv(tr_b)
+        tail = rows[max(0, len(rows) // 2) :]
+        fx_mean = float(np.mean([r["fx"] for r in tail]))
+        fz_mean = float(np.mean([r["fz"] - fz_t for r in tail]))
+        z_mean_mm = float(np.mean([r["z_cg"] * 1000.0 for r in tail]))
+        z_end_mm = float(rows[-1]["z_cg"] * 1000.0)
+        pitch_mean_deg = float(np.mean([math.degrees(r["pitch"]) for r in tail]))
+        pitch_end_deg = float(math.degrees(rows[-1]["pitch"]))
+        perf = parse_perf_line(res.stdout)
+        if perf["clamp_hits_total"] > 0:
+            raise RuntimeError(f"Craft smoke run ({label}) hit position/attitude limits: {res.stderr.strip()}")
+        return dict(
+            fx_mean=fx_mean,
+            fz_net_mean=fz_mean,
+            z_mean_mm=z_mean_mm,
+            z_end_mm=z_end_mm,
+            pitch_mean_deg=pitch_mean_deg,
+            pitch_end_deg=pitch_end_deg,
+            perf=perf,
+            stdout=res.stdout.strip(),
+        )
+
+    print(
+        f"\n  Running {steps}-step ({t_sim:.2f} s, {travel_L:.2f} L_hull) calm-water Fr=0.20 towing comparison "
+        f"({'Metal GPU' if use_metal else 'C99'}, free heave+pitch; means over last half)..."
+    )
+    if steps < 400:
+        print(f"    Note: {steps} steps ({t_sim:.2f} s) is a short start-up transient smoke run (use --craft-steps 1000 on Metal for steady comparison).")
+    res_bare = run_case("bare", bare_craft, fz_bare, my_bare)
+    print(
+        f"    Bare Two-Level Wigley IV     : F_x = {res_bare['fx_mean']:7.3f} N, "
+        f"heave = {res_bare['z_mean_mm']:+6.2f} mm (end {res_bare['z_end_mm']:+6.2f}), "
+        f"pitch = {res_bare['pitch_mean_deg']:+6.3f} deg (end {res_bare['pitch_end_deg']:+6.3f}) | {res_bare['stdout']}"
+    )
+    if with_foils:
+        res_foil = run_case("tfoil", foil_craft, fz_foil, my_foil)
+        print(
+            f"    Wigley + H105 T-Foil & Strut : F_x = {res_foil['fx_mean']:7.3f} N ({res_foil['fx_mean'] - res_bare['fx_mean']:+.3f} N), "
+            f"heave = {res_foil['z_mean_mm']:+6.2f} mm (end {res_foil['z_end_mm']:+6.2f}), "
+            f"pitch = {res_foil['pitch_mean_deg']:+6.3f} deg (end {res_foil['pitch_end_deg']:+6.3f}) | {res_foil['stdout']}"
+        )
+        assert res_foil["fx_mean"] > res_bare["fx_mean"] + 2.0, (
+            f"Expected H105 T-foil & strut to add measurable hydrodynamic drag: {res_foil['fx_mean']} vs {res_bare['fx_mean']}"
+        )
+        assert abs(res_foil["z_mean_mm"] - res_bare["z_mean_mm"]) > 0.1 or abs(res_foil["pitch_mean_deg"] - res_bare["pitch_mean_deg"]) > 0.01, (
+            "Expected T-foil lift/moment to alter dynamic heave/pitch response"
+        )
+    print("  PASS: Forward 6-DOF hybrid two-level craft (`sk0_sdf_two_level_craft`) comparison verified (0 faults, 0 NaNs)!")
+
+
 def build_arg_parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--compile-only", action="store_true", help="Compile binaries, run 6-DOF SDF vs Voxel benchmark & 10-step C99 smoke test")
@@ -2975,6 +3677,23 @@ def build_arg_parser():
         action="store_true",
         help="Overwrite tracked lam_seakeeping/generated_seakeeping_pipeline.metal during compilation (off by default)",
     )
+    ap.add_argument(
+        "--two-level-craft",
+        action="store_true",
+        help="Opt-in: compile & run forward 6-DOF seakeeping with `sk0_sdf_two_level_craft` (two-level SDFBrick Wigley hull; default OFF)",
+    )
+    ap.add_argument(
+        "--with-foils",
+        action="store_true",
+        help="Opt-in: attach submerged analytic 3D H105 T-foil & vertical strut to the two-level craft (implies --two-level-craft; default OFF)",
+    )
+    ap.add_argument(
+        "--craft-steps",
+        type=int,
+        default=None,
+        help="Number of towing steps for --two-level-craft / --with-foils comparison (default: 1000 [5.0 s, 1.81 L_hull] on Metal, 80 [0.4 s smoke] on C99)",
+    )
+    ap.add_argument("--craft-backend", default="both", choices=["c", "metal", "both"], help="Backend for two-level craft smoke test (default: both)")
     return ap
 
 
@@ -2986,6 +3705,21 @@ def main():
             validate_acc_filter_gamma(args.acc_filter_gamma)
         except ValueError as exc:
             ap.error(str(exc))
+
+    if args.two_level_craft or args.with_foils:
+        existing_craft = load_existing_craft_bins(GRID_HEAD)
+        if args.skip_compile and craft_bins_match_digest(existing_craft):
+            craft_bins = existing_craft
+        else:
+            craft_bins = compile_craft_fsi_binaries_for_grid(GRID_HEAD)
+        run_two_level_craft_smoke(
+            craft_bins,
+            with_foils=args.with_foils,
+            steps=args.craft_steps,
+            backend=args.craft_backend,
+        )
+        if not (args.compile_only or args.run_gpu):
+            return
 
     existing = load_existing_bins()
     if args.skip_compile and bins_match_digest(existing):
