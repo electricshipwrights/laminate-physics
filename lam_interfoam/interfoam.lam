@@ -390,7 +390,7 @@ def if4PrghPoissonCell(c, nbr6, cfg) = {
   (c._1, (c._2._1, Vec3(pNext, pRgh, rhs)))
 }
 
-def if5AxisVel(c, cm, cp, vsAx, targetAx, czmVelAx, dt, dx) = {
+def if5AxisVel(c, cm, cp, vsAx, targetAx, czmVelAx, dt, dx, uCap) = {
   val rhoC = rhoOf(c._1._1.re)
   val gz = c._1._2.re
   val bc = c._1._2.im
@@ -411,22 +411,30 @@ def if5AxisVel(c, cm, cp, vsAx, targetAx, czmVelAx, dt, dx) = {
   val gpP = bp * ((cp._2._2.x - pRgh) - gzfP * (rhoP - rhoC)) / dx
   val gpM = bm * ((pRgh - cm._2._2.x) - gzfM * (rhoC - rhoM)) / dx
   val wt = (opP + opM).max(1.0)
-  val vc = ((vsAx - dt * (gpP + gpM) / wt) * fl).clamp(-7.5, 7.5)
+  val vc = ((vsAx - dt * (gpP + gpM) / wt) * fl).clamp(-uCap, uCap)
   val vSp = (1.0 - sp) * vc + sp * targetAx * fl
   fl * vSp + atm * czmVelAx
 }
 
+// Balanced-force cell velocity projection from converged `p_rgh` with a CFL-derived
+// per-axis velocity safety guard `uCap = 0.5 * dx / max(dt, 1e-12)` (`Co_axis <= 0.5`,
+// i.e., `|u|*dt/dx <= 0.87` in 3D). Replaces the legacy hard-coded `+/-7.5 m/s` clamp so
+// high-speed flows (e.g., `U_inf > 7.5 m/s` at small CFL) are never silently truncated.
+// Note: any cell that actually hits `uCap` violates discrete `div(u) = 0`; callers should
+// choose `dt` for `Co < 0.3` (staying below both `uCap` and the VOF 2-subcycle face Courant
+// limit `0.33 * dx / dt`) and monitor `max|u| / (dx / dt)` rather than relying on the guard.
 def if5VelCorrectCell(c, nbr6, cfg) = {
   val dt = cfg._1.re
   val dx = cfg._1.im
   val uInf = cfg._2._1.re
+  val uCap = 0.5 * dx / dt.max(1e-12)
   val vs = c._2._1
   val ((xm, xp), ((ym, yp), (zm, zp))) = nbr6
   val czmVel = zm._2._1
   val vNew = Vec3(
-    if5AxisVel(c, xm, xp, vs.x, uInf, czmVel.x, dt, dx),
-    if5AxisVel(c, ym, yp, vs.y, 0.0, czmVel.y, dt, dx),
-    if5AxisVel(c, zm, zp, vs.z, 0.0, czmVel.z, dt, dx),
+    if5AxisVel(c, xm, xp, vs.x, uInf, czmVel.x, dt, dx, uCap),
+    if5AxisVel(c, ym, yp, vs.y, 0.0, czmVel.y, dt, dx, uCap),
+    if5AxisVel(c, zm, zp, vs.z, 0.0, czmVel.z, dt, dx, uCap),
   )
   (c._1, (vNew, c._2._2))
 }

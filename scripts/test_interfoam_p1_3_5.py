@@ -9,7 +9,7 @@ Focused Physics Verification Suite for REVIEW.md P1-3, P1-4, and P1-5 (`lam_inte
        boundedness, and nu_eff <= 0.08*dx^2/dt even under extreme initial nu_t=1.0 m^2/s.
      - Test 1b: Full 3D dam-break PIMPLE pipeline at dx=0.02, dt=1.5e-3 with nu_t(water)=1e-2
        over 150 steps (0.225 s). Verifies zero explicit air-diffusion blowup, 0 cells hitting
-       the +/-7.5 m/s velocity clamp, and tight water volume conservation.
+       the CFL-derived +/-0.5*dx/dt velocity safety guard, and tight water volume conservation.
 
   2. P1-5 (no-slip wall shear consistency between momentum predictors & force diagnostic):
      - Test 2a: Exact Newton's-3rd-law force balance on a 3D immersed craft block (bc=-1.25)
@@ -34,7 +34,7 @@ ROOT = os.path.dirname(SCRIPT_DIR)
 sys.path.insert(0, SCRIPT_DIR)
 
 from lam_cli import find_lam_bin
-from lam_sim import compile_kernel, compile_pipeline
+from lam_sim import check_cfl_limits, compile_kernel, compile_pipeline
 
 CORPUS = os.path.join(ROOT, "lam_interfoam", "interfoam.lay")
 RHO_A = 1.2
@@ -188,7 +188,7 @@ def test_p1_3_dambreak_pipeline(lam_bin: str, work_dir: str) -> None:
         "if5_vel_correct:1"
     )
     pdir = os.path.join(work_dir, "sa_dambreak_pipe")
-    pipe_c, _ = compile_pipeline(lam_bin, CORPUS, sched, n_cells, pdir)
+    pipe_c, _ = compile_pipeline(lam_bin, CORPUS, sched, n_cells, pdir, build_metal=False)
 
     cells = np.zeros((nx, ny, nz, 10), dtype=np.float32)
     for ix in range(nx):
@@ -223,7 +223,9 @@ def test_p1_3_dambreak_pipeline(lam_bin: str, work_dir: str) -> None:
     rel_vol_drift = (vol1 - vol0) / vol0
     vel_fl = st[..., 4:7][fl]
     max_comp = float(np.max(np.abs(vel_fl)))
-    clamp_hits = int(np.sum(np.abs(vel_fl) >= 7.49))
+    u_cap = 0.5 * dx / dt
+    max_co, vof_capped, clamp_hits = check_cfl_limits(st, dx, dt, label="dambreak_p1_3")
+    assert clamp_hits == int(np.sum(np.abs(vel_fl) >= 0.99 * u_cap))
     nu_eff_max = float(np.max((mu_of(st[..., 0]) / rho_of(st[..., 0]) + st[..., 1])[fl]))
     alpha_min = float(np.min(st[..., 0][fl]))
     alpha_max = float(np.max(st[..., 0][fl]))
@@ -231,11 +233,12 @@ def test_p1_3_dambreak_pipeline(lam_bin: str, work_dir: str) -> None:
     # Check that water actually collapsed forward (front moved well past initial column ix=8)
     col_depth_far = float(np.sum(st[12:-1, 1:-1, 1:-1, 0]) * (dx**3))
     print(f"  {out_str}")
-    print(f"  150 steps (t={150*dt:.3f}s): max|u_i|={max_comp:.4f} m/s, clamp_hits={clamp_hits}, "
+    print(f"  150 steps (t={150*dt:.3f}s): max|u_i|={max_comp:.4f} m/s (Co={max_co:.3f}, uCap={u_cap:.3f}), "
+          f"vof_capped={vof_capped}, clamp_hits={clamp_hits}, "
           f"rel_vol_drift={rel_vol_drift*100:+.4f}%, max(nu_eff)={nu_eff_max:.6f}")
     print(f"  water shifted past ix>=12: {col_depth_far*1e6:.2f} cm^3 (initial col vol={vol0*1e6:.2f} cm^3)")
 
-    assert clamp_hits == 0, f"Velocity hit +/-7.5 clamp on {clamp_hits} components (air-diffusion blowup!)"
+    assert clamp_hits == 0, f"Velocity hit +/-{u_cap:.3f} m/s CFL guard on {clamp_hits} components (air-diffusion blowup!)"
     assert max_comp < 4.0, f"Unphysically high velocity in dam break: max|u_i|={max_comp}"
     assert abs(rel_vol_drift) < 0.02, f"Excessive water volume drift: {rel_vol_drift*100:+.3f}%"
     assert 0.0 <= alpha_min and alpha_max <= 1.0, f"alpha out of [0,1]: [{alpha_min}, {alpha_max}]"
