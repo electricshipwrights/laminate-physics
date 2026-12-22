@@ -8,6 +8,7 @@ Generates and verifies fixture & benchmark JSON files for `lam_ad/kochin_ad.lay`
   - `lam_ad/bench_ad0_256.json`, `bench_ad1_1024.json`, `bench_ad2_256.json`,
     and `chine_ad_fixture.json` (unless `--skip-fixtures` is passed).
 """
+import cmath
 import json
 import math
 import os
@@ -113,9 +114,10 @@ def segment_phase_py(pa, pb, kx, ky, kappa, sign):
     d_im = im_b - im_a
     mag2 = d_re * d_re + d_im * d_im
     if mag2 < 1e-4:
-        em = math.exp(0.5 * (re_a + re_b))
-        im = 0.5 * (im_a + im_b)
-        return [em * math.cos(im), em * math.sin(im)]
+        # Same series as `segPhaseTaylor` in stdlib/waves.lam: e^mid * (1 + d^2/24 + d^4/1920)
+        d2 = complex(d_re, d_im) ** 2
+        z = cmath.exp(complex(0.5 * (re_a + re_b), 0.5 * (im_a + im_b))) * (1.0 + d2 / 24.0 + d2 * d2 / 1920.0)
+        return [z.real, z.imag]
     ea, eb = math.exp(re_a), math.exp(re_b)
     nr = eb * math.cos(im_b) - ea * math.cos(im_a)
     ni = eb * math.sin(im_b) - ea * math.sin(im_a)
