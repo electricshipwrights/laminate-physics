@@ -4,7 +4,7 @@ A corpus of **13** progressive 3D marine hydrodynamics, boundary-element, analyt
 
 - **Solver Feature Matrix (capabilities, validation status & run times):** **[`docs/SOLVERS.md`](docs/SOLVERS.md)**
 - **Literature & Analytic Hydrodynamic Validation Suite (M1):** **[`validation/README.md`](validation/README.md)** *(run via `python3 scripts/run_validation.py`)*
-- **Website:** **[electricshipwrights.github.io/laminate-physics](https://electricshipwrights.github.io/laminate-physics/)** — [solver feature matrix](https://electricshipwrights.github.io/laminate-physics/solvers.html) and an [interactive SDF brick explainer](https://electricshipwrights.github.io/laminate-physics/sdf-brick.html) (sources in [`docs/`](docs/))
+- **Website:** **[electricshipwrights.github.io/laminate-physics](https://electricshipwrights.github.io/laminate-physics/)** — [solver feature matrix](https://electricshipwrights.github.io/laminate-physics/solvers.html), [validation results](https://electricshipwrights.github.io/laminate-physics/validation.html) and an [interactive SDF brick explainer](https://electricshipwrights.github.io/laminate-physics/sdf-brick.html) (sources in [`docs/`](docs/))
 - **Language & Compiler Toolchain (`lam`):** **[`electricshipwrights/laminate`](https://github.com/electricshipwrights/laminate)**
 
 ---
