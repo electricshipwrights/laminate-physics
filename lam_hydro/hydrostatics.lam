@@ -15,11 +15,59 @@ def sectionEdgeContrib(a, b) = {
   Vec3(cr, (aC.re + bC.re) * cr, (aC.im + bC.im) * cr)
 }
 
-def sectionWaterplaneBreadthEdge(a, b) = {
+// Branchless fused edge contribution returning (Vec3(2*area, 6*my, 6*mz_shifted), deltaBreadth),
+// sharing the waterline intercept `xInt` across hydro moments and waterplane breadth (`m1`, `m2`).
+def sectionEdgeHydroAndBreadth(a, b) = {
   val xInt = a.cross(b) / (b.im - a.im).nonZero
-  val exits = (a.im <= 0.0) && (b.im > 0.0)
-  val enters = (a.im > 0.0) && (b.im <= 0.0)
-  select(exits, xInt, 0.0) - select(enters, xInt, 0.0)
+  val intercept = Complex(xInt, 0.0)
+  val aAbove = a.im > 0.0
+  val bAbove = b.im > 0.0
+  val aC = select(aAbove, intercept, a)
+  val bC = select(bAbove, intercept, b)
+  val cr = aC.cross(bC)
+  val exits = (!aAbove) && bAbove
+  val enters = aAbove && (!bAbove)
+  val db = select(exits, xInt, 0.0) - select(enters, xInt, 0.0)
+  (Vec3(cr, (aC.re + bC.re) * cr, (aC.im + bC.im) * cr), db)
+}
+
+// Branching fast-path edge area (2*area) for inner Pegasus sweeps (`g5`/`g6`):
+// skips F64 division on all fully-dry and fully-submerged edges (~75% of edges).
+def sectionEdgeAreaFast(a, b) = {
+  if ((a.im > 0.0) && (b.im > 0.0)) {
+    0.0
+  } else if ((a.im <= 0.0) && (b.im <= 0.0)) {
+    a.cross(b)
+  } else {
+    val xInt = a.cross(b) / (b.im - a.im).nonZero
+    select(a.im > 0.0, xInt * b.im, -a.im * xInt)
+  }
+}
+
+// Branching fast-path edge moments for 2-DOF outer sweeps (`g5`/`g6`).
+def sectionEdgeContribFast(a, b) = {
+  if ((a.im > 0.0) && (b.im > 0.0)) {
+    Vec3(0.0, 0.0, 0.0)
+  } else if ((a.im <= 0.0) && (b.im <= 0.0)) {
+    val cr = a.cross(b)
+    Vec3(cr, (a.re + b.re) * cr, (a.im + b.im) * cr)
+  } else {
+    val xInt = a.cross(b) / (b.im - a.im).nonZero
+    val intercept = Complex(xInt, 0.0)
+    val aC = select(a.im > 0.0, intercept, a)
+    val bC = select(b.im > 0.0, intercept, b)
+    val cr = aC.cross(bC)
+    Vec3(cr, (aC.re + bC.re) * cr, (aC.im + bC.im) * cr)
+  }
+}
+
+// Branchless area-only edge term for `@grad` `g3` IFT residual.
+def sectionEdgeAreaBranchless(a, b) = {
+  val xInt = a.cross(b) / (b.im - a.im).nonZero
+  val intercept = Complex(xInt, 0.0)
+  val aC = select(a.im > 0.0, intercept, a)
+  val bC = select(b.im > 0.0, intercept, b)
+  aC.cross(bC)
 }
 
 def finishSectionHydro(rawSum, zwl) = {
@@ -29,12 +77,17 @@ def finishSectionHydro(rawSum, zwl) = {
   select(area > 0.0, Vec3(area, my, mz), Vec3(0.0, 0.0, 0.0))
 }
 
-def sectionHydroPoly(poly, phi, zwl) = {
-  val cs = phi.cis
-  val shifted = poly.map { p =>
-    val r = p.rotateCwBy(cs)
-    Complex(r.re, r.im - zwl)
-  }
+def rotateStationByCs(st, csPhi) = {
+  val (x, poly) = st
+  (x, poly.map { p => p.rotateCwBy(csPhi) })
+}
+
+def rotateHullArr(hull, csPhi) = {
+  hull.map { st => rotateStationByCs(st, csPhi) }
+}
+
+def sectionHydroRotPoly(polyRot, zwl) = {
+  val shifted = polyRot.map { r => Complex(r.re, r.im - zwl) }
   val nextPts = shifted.rotate(1)
   val rawSum = shifted.zip(nextPts).map { (a, b) =>
     sectionEdgeContrib(a, b)
@@ -42,23 +95,64 @@ def sectionHydroPoly(poly, phi, zwl) = {
   finishSectionHydro(rawSum, zwl)
 }
 
-def sectionWaterplaneBreadthPoly(poly, phi, zwl) = {
-  val cs = phi.cis
-  val shifted = poly.map { p =>
-    val r = p.rotateCwBy(cs)
-    Complex(r.re, r.im - zwl)
-  }
+def sectionHydroRotPolyFast(polyRot, zwl) = {
+  val shifted = polyRot.map { r => Complex(r.re, r.im - zwl) }
   val nextPts = shifted.rotate(1)
-  shifted.zip(nextPts).map { (a, b) =>
-    sectionWaterplaneBreadthEdge(a, b)
-  }.foldLeft(0.0) { (acc, term) => acc + term }.max(0.0)
+  val rawSum = shifted.zip(nextPts).map { (a, b) =>
+    sectionEdgeContribFast(a, b)
+  }.foldLeft(Vec3(0.0, 0.0, 0.0)) { (acc, term) => acc + term }
+  finishSectionHydro(rawSum, zwl)
 }
 
-def pitchedStationMom(st, phi, csTheta, zwl) = {
-  val (x, poly) = st
-  val zwlLoc = (zwl - x * csTheta.im) / csTheta.re
-  val sec = sectionHydroPoly(poly, phi, zwlLoc)
+def sectionAreaRotPolyFast(polyRot, zwl) = {
+  val shifted = polyRot.map { r => Complex(r.re, r.im - zwl) }
+  val nextPts = shifted.rotate(1)
+  val rawArea2 = shifted.zip(nextPts).map { (a, b) =>
+    sectionEdgeAreaFast(a, b)
+  }.foldLeft(0.0) { (acc, term) => acc + term }
+  (0.5 * rawArea2).max(0.0)
+}
+
+def sectionAreaRotPolyBranchless(polyRot, zwl) = {
+  val shifted = polyRot.map { r => Complex(r.re, r.im - zwl) }
+  val nextPts = shifted.rotate(1)
+  val rawArea2 = shifted.zip(nextPts).map { (a, b) =>
+    sectionEdgeAreaBranchless(a, b)
+  }.foldLeft(0.0) { (acc, term) => acc + term }
+  (0.5 * rawArea2).max(0.0)
+}
+
+// Fused hydro moments + waterplane breadth on a heel-rotated station polygon (`m1`, `m2`).
+def sectionHydroAndBreadthRotPoly(polyRot, zwl) = {
+  val shifted = polyRot.map { r => Complex(r.re, r.im - zwl) }
+  val nextPts = shifted.rotate(1)
+  val (rawSum, rawB) = shifted.zip(nextPts).map { (a, b) =>
+    sectionEdgeHydroAndBreadth(a, b)
+  }.foldLeft((Vec3(0.0, 0.0, 0.0), 0.0)) { (acc, term) =>
+    (acc._1 + term._1, acc._2 + term._2)
+  }
+  (finishSectionHydro(rawSum, zwl), rawB.max(0.0))
+}
+
+def pitchedStationMomRot(stRot, csTheta, invCt, zwl) = {
+  val (x, polyRot) = stRot
+  val zwlLoc = (zwl - x * csTheta.im) * invCt
+  val sec = sectionHydroRotPoly(polyRot, zwlLoc)
   (x, (sec.x, Vec3(x * sec.x, sec.y, sec.z)))
+}
+
+def pitchedStationMomRotFast(stRot, csTheta, invCt, zwl) = {
+  val (x, polyRot) = stRot
+  val zwlLoc = (zwl - x * csTheta.im) * invCt
+  val sec = sectionHydroRotPolyFast(polyRot, zwlLoc)
+  (x, (sec.x, Vec3(x * sec.x, sec.y, sec.z)))
+}
+
+def pitchedStationMomAndBreadthRot(stRot, csTheta, invCt, zwl) = {
+  val (x, polyRot) = stRot
+  val zwlLoc = (zwl - x * csTheta.im) * invCt
+  val (sec, breadth) = sectionHydroAndBreadthRotPoly(polyRot, zwlLoc)
+  (x, ((sec.x, Vec3(x * sec.x, sec.y, sec.z)), breadth))
 }
 
 def trapzHullPair(cur, nxt) = {
@@ -90,6 +184,22 @@ def waterplaneIntervalMoments(x0, b0, x1, b1) = {
   Vec3(awp, mx, ixx0)
 }
 
+def trapzHullAndWpPair(cur, nxt) = {
+  val (x0, ((a0, m0), b0)) = cur
+  val (x1, ((a1, m1), b1)) = nxt
+  val hDx = 0.5 * (x1 - x0)
+  (((a0 + a1) * hDx, (m0 + m1) * hDx), waterplaneIntervalMoments(x0, b0, x1, b1))
+}
+
+// Discrete trapezoidal waterplane moments matching the exact Jacobian of `trapzHullPair` for any `S >= 2`.
+def trapzHullAndTrapzWpPair(cur, nxt) = {
+  val (x0, ((a0, m0), b0)) = cur
+  val (x1, ((a1, m1), b1)) = nxt
+  val hDx = 0.5 * (x1 - x0)
+  val wp = Vec3((b0 + b1) * hDx, (x0 * b0 + x1 * b1) * hDx, (x0.sq * b0 + x1.sq * b1) * hDx)
+  (((a0 + a1) * hDx, (m0 + m1) * hDx), wp)
+}
+
 def finishHullBml(vol, wpMoms) = {
   val awp = wpMoms.x
   val hasWp = (awp > 1e-12) && (vol > 1e-12)
@@ -98,10 +208,9 @@ def finishHullBml(vol, wpMoms) = {
   select(hasWp, iL / select(hasWp, vol, 1.0), 0.0)
 }
 
-// Fixed-size 9-station register hull evaluation for single-thread 1-DOF `solves` & 4096-thread 2-DOF GPU sweeps.
-def pitchedHullHydroArr(hull, phi, theta, zwl) = {
-  val csT = theta.cis
-  val moms = hull.map { st => pitchedStationMom(st, phi, csT, zwl) }
+// Fixed-size 9-station register hull evaluations on pre-rotated `hullRot` (0 redundant `phi.cis` / rotations!).
+def pitchedHullHydroRotArrFast(hullRot, csT, invCt, zwl) = {
+  val moms = hullRot.map { st => pitchedStationMomRotFast(st, csT, invCt, zwl) }
   val left = moms.slice(0, 1)
   val right = moms.slice(1, 0)
   val (vol, mom3) = left.zip(right).map { (c, n) =>
@@ -112,30 +221,77 @@ def pitchedHullHydroArr(hull, phi, theta, zwl) = {
   finishPitchedHullCb(vol, mom3, csT)
 }
 
-def hullZBoundsPitchedArr(hull, phi, theta) = {
-  val csPhi = phi.cis
-  val csT = theta.cis
-  val p00 = hull(0)._2(0).rotateCwBy(csPhi)
-  val zInit = hull(0)._1 * csT.im + p00.im * csT.re
-  hull.foldLeft((zInit, zInit)) { (accSt, st) =>
+// Volume-only 9-station hull evaluation for inner `solveZwl` Pegasus iterations (skips my/mz/worldCb).
+def pitchedHullVolRotArrFast(hullRot, csT, invCt, zwl) = {
+  val areas = hullRot.map { st =>
+    val (x, polyRot) = st
+    val zwlLoc = (zwl - x * csT.im) * invCt
+    (x, sectionAreaRotPolyFast(polyRot, zwlLoc))
+  }
+  val left = areas.slice(0, 1)
+  val right = areas.slice(1, 0)
+  left.zip(right).map { (c, n) =>
+    0.5 * (n._1 - c._1) * (c._2 + n._2)
+  }.foldLeft(0.0) { (acc, term) => acc + term }
+}
+
+// Branchless volume-only 9-station evaluation for `@grad` `g3` IFT residual (theta == 0).
+def hullVolRotArrBranchless(hullRot, zwl) = {
+  val areas = hullRot.map { st =>
+    val (x, polyRot) = st
+    (x, sectionAreaRotPolyBranchless(polyRot, zwl))
+  }
+  val left = areas.slice(0, 1)
+  val right = areas.slice(1, 0)
+  left.zip(right).map { (c, n) =>
+    0.5 * (n._1 - c._1) * (c._2 + n._2)
+  }.foldLeft(0.0) { (acc, term) => acc + term }
+}
+
+// Total enclosed volume of the 9-station hull (invariant under rigid-body (phi, theta) rotation).
+def totalHullVolArr(hull) = {
+  val areas = hull.map { st =>
     val (x, poly) = st
-    poly.foldLeft(accSt) { (bounds, pt) =>
-      val r = pt.rotateCwBy(csPhi)
-      val zWorld = x * csT.im + r.im * csT.re
+    val nextPts = poly.rotate(1)
+    val rawArea2 = poly.zip(nextPts).map { (a, b) => a.cross(b) }.foldLeft(0.0) { (acc, term) => acc + term }
+    (x, (0.5 * rawArea2).max(0.0))
+  }
+  val left = areas.slice(0, 1)
+  val right = areas.slice(1, 0)
+  left.zip(right).map { (c, n) =>
+    0.5 * (n._1 - c._1) * (c._2 + n._2)
+  }.foldLeft(0.0) { (acc, term) => acc + term }
+}
+
+def hullZBoundsPitchedRotArr(hullRot, csT) = {
+  val zInit = hullRot(0)._1 * csT.im + hullRot(0)._2(0).im * csT.re
+  hullRot.foldLeft((zInit, zInit)) { (accSt, st) =>
+    val (x, polyRot) = st
+    val xSt = x * csT.im
+    polyRot.foldLeft(accSt) { (bounds, r) =>
+      val zWorld = xSt + r.im * csT.re
       (bounds._1.min(zWorld), bounds._2.max(zWorld))
     }
   }
 }
 
-def solveZwlPitchedArr(hull, phi, theta, targetVol) = {
-  val (zMin, zMax) = hullZBoundsPitchedArr(hull, phi, theta)
-  val fa0 = pitchedHullHydroArr(hull, phi, theta, zMin)._1 - targetVol
-  val fb0 = pitchedHullHydroArr(hull, phi, theta, zMax)._1 - targetVol
+// Volume-only 12-step Pegasus with exact endpoint values (fa0 = -targetVol, fb0 = volTotal - targetVol)
+// and scale-invariant early-exit convergence checks once bracket width or volume residual hits 1e-13 relative.
+def solveZwlPitchedRotArr(hullRot, csT, invCt, targetVol, volTotal) = {
+  val (zMin, zMax) = hullZBoundsPitchedRotArr(hullRot, csT)
+  val fa0 = -targetVol
+  val fb0 = volTotal - targetVol
   val init = PegasusBracket(zMin, fa0, zMax, fb0, 12)
+  val zTol = (zMax - zMin).abs * 1e-13
+  val volTol = targetVol.abs * 1e-13
   val fin = (0 until 12).foldLeft(init) { (br, _) =>
-    val zNew = br.nextCandidate
-    val fNew = pitchedHullHydroArr(hull, phi, theta, zNew)._1 - targetVol
-    br.updateAt(zNew, fNew)
+    if (((br.b - br.a).abs <= zTol) || (br.fb.abs <= volTol)) {
+      br
+    } else {
+      val zNew = br.nextCandidate
+      val fNew = pitchedHullVolRotArrFast(hullRot, csT, invCt, zNew) - targetVol
+      br.updateAt(zNew, fNew)
+    }
   }
   fin.b
 }
@@ -143,76 +299,118 @@ def solveZwlPitchedArr(hull, phi, theta, targetVol) = {
 // 1-DOF equilibrium sinkage certified with `x.solves(resTol)` for O(1)-register IFT reverse-mode AD!
 // Tolerance scales with `targetVol` so tiny hulls still fault on unreachable targets while large ships avoid false faults.
 def equilibriumZwlIftArr(hull, phi, targetVol) = {
-  val root = solveZwlPitchedArr(hull, phi, 0.0, targetVol)
+  val csPhi = phi.cis
+  val hullRot = rotateHullArr(hull, csPhi)
+  val volTotal = totalHullVolArr(hull)
+  val csZero = Complex(1.0, 0.0)
+  val root = solveZwlPitchedRotArr(hullRot, csZero, 1.0, targetVol, volTotal)
   val resTol = targetVol.abs * 1e-5
   root.solves(resTol) { zwl =>
-    pitchedHullHydroArr(hull, phi, 0.0, zwl)._1 - targetVol
+    hullVolRotArrBranchless(hullRot, zwl) - targetVol
   }
 }
 
-def thetaTrimErrArr(hull, phi, targetVol, lcg, kgCosPhi, theta) = {
-  val zwl = solveZwlPitchedArr(hull, phi, theta, targetVol)
-  val (_, cb) = pitchedHullHydroArr(hull, phi, theta, zwl)
+def thetaTrimErrRotArr(hullRot, targetVol, volTotal, lcg, kgCosPhi, theta) = {
   val csT = theta.cis
+  val invCt = 1.0 / csT.re
+  val zwl = solveZwlPitchedRotArr(hullRot, csT, invCt, targetVol, volTotal)
+  val (_, cb) = pitchedHullHydroRotArrFast(hullRot, csT, invCt, zwl)
   val xG = lcg * csT.re - kgCosPhi * csT.im
   cb.x - xG
 }
 
 def equilibrium2DofArr(hull, phi, targetVol, lcg, kg) = {
   val csPhi = phi.cis
+  val hullRot = rotateHullArr(hull, csPhi)
+  val volTotal = totalHullVolArr(hull)
+  val x0 = hull(0)._1
+  val (xMin, xMax) = hull.foldLeft((x0, x0)) { (mm, st) => (mm._1.min(st._1), mm._2.max(st._1)) }
+  val fbTol = (xMax - xMin).abs * 1e-13
   val kgCosPhi = kg * csPhi.re
   val kgSinPhi = kg * csPhi.im
   val thLo = -0.6
   val thHi = 0.6
-  val fLo = thetaTrimErrArr(hull, phi, targetVol, lcg, kgCosPhi, thLo)
-  val fHi = thetaTrimErrArr(hull, phi, targetVol, lcg, kgCosPhi, thHi)
+  val fLo = thetaTrimErrRotArr(hullRot, targetVol, volTotal, lcg, kgCosPhi, thLo)
+  val fHi = thetaTrimErrRotArr(hullRot, targetVol, volTotal, lcg, kgCosPhi, thHi)
   val init = PegasusBracket(thLo, fLo, thHi, fHi, 12)
   val fin = (0 until 12).foldLeft(init) { (br, _) =>
-    val thNew = br.nextCandidate
-    val fNew = thetaTrimErrArr(hull, phi, targetVol, lcg, kgCosPhi, thNew)
-    br.updateAt(thNew, fNew)
+    if (((br.b - br.a).abs <= 1e-13) || (br.fb.abs <= fbTol)) {
+      br
+    } else {
+      val thNew = br.nextCandidate
+      val fNew = thetaTrimErrRotArr(hullRot, targetVol, volTotal, lcg, kgCosPhi, thNew)
+      br.updateAt(thNew, fNew)
+    }
   }
   val thetaEq = fin.b
-  val zwlEq = solveZwlPitchedArr(hull, phi, thetaEq, targetVol)
-  val (_, cb) = pitchedHullHydroArr(hull, phi, thetaEq, zwlEq)
+  val csEq = thetaEq.cis
+  val invCtEq = 1.0 / csEq.re
+  val zwlEq = solveZwlPitchedRotArr(hullRot, csEq, invCtEq, targetVol, volTotal)
+  val (_, cb) = pitchedHullHydroRotArrFast(hullRot, csEq, invCtEq, zwlEq)
   val gz = cb.y - kgSinPhi
   Vec3(zwlEq, thetaEq, gz)
 }
 
-// Phase 2 runtime-[S] 2-DOF (zwl, theta) fixed-point equilibrium step for `Solver.converge` + IFT `@grad`.
-// Returns Vec3(x, x, halfBeam) where halfBeam = 0.5 * (maxY - minY) is translation-invariant in y
-// (handling laterally offset catamaran demihulls cleanly).
-def stationSpanBox(st) = {
+// Phase 2 runtime-[S] 2-DOF (zwl, theta) exact-Jacobian Newton step for `Solver.converge` + IFT `@grad`.
+// Returns ((x, x), (halfBeam, depth)) in the heeled frame, where halfBeam and depth are translation-invariant
+// (handling laterally offset catamaran demihulls and large heel angles cleanly).
+def stationSpanBoxRot(st, csPhi) = {
   val (x, poly) = st
-  val y0 = poly(0).re
-  val (yMin, yMax) = poly.foldLeft((y0, y0)) { (mm, p) => (mm._1.min(p.re), mm._2.max(p.re)) }
-  Vec3(x, x, 0.5 * (yMax - yMin))
+  val r0 = poly(0).rotateCwBy(csPhi)
+  val ((yMin, yMax), (zMin, zMax)) = poly.foldLeft(((r0.re, r0.re), (r0.im, r0.im))) { (mm, p) =>
+    val r = p.rotateCwBy(csPhi)
+    ((mm._1._1.min(r.re), mm._1._2.max(r.re)), (mm._2._1.min(r.im), mm._2._2.max(r.im)))
+  }
+  ((x, x), (0.5 * (yMax - yMin), zMax - zMin))
 }
 
-def hydroEqFixedPointStep(
-  zwl, theta, vol, cb, xMin, xMax, halfBeam, targetVol, lcg, kgCosPhi, mYExtVol,
+// Per-iteration damped exact-Jacobian Newton step on discrete trapezoidal `(vol, cb, wpMoms)`.
+// Exact 2x2 Schur-complement pitch stiffness is K_th = I_L / cos^3(theta) + vol * (cb.z - zG),
+// with residual-proportional bounding-box regularization that prevents dry/submerged overshoot
+// far from equilibrium and vanishes smoothly as relRes -> 0 for quadratic convergence and exact IFT @grad.
+def hydroEqNewtonStep(
+  zwl, theta, vol, cb, wpMoms, xMin, xMax, halfBeam, hullDepth, targetVol, lcg, kgCosPhi, mYExtVol,
 ) = {
   val csT = theta.cis
+  val invCt = 1.0 / csT.re.max(1e-3)
+  val hullLen = (xMax - xMin).max(1e-24)
+  val depthEff = hullDepth.max(1e-15 * hullLen)
+  val xMid = 0.5 * (xMin + xMax)
+  val awpBox = (2.0 * halfBeam.max(1e-15 * hullLen) * hullLen).max(1e-24)
+  val iLBox = (awpBox * hullLen.sq * 0.14).max(1e-24)
+
   val xG = lcg * csT.re - kgCosPhi * csT.im
+  val zG = lcg * csT.im + kgCosPhi * csT.re
   val rVol = vol - targetVol
-  // Right-handed +y buoyancy moment about G is -rho*g*vol*(cb.x - xG), so M_y,buoy + M_y,ext = 0
-  // with mYExtVol = M_y,ext / (rho * g) gives vol * (cb.x - xG) - mYExtVol = 0.
   val rMom = vol * (cb.x - xG) - mYExtVol
 
-  val hullLen = (xMax - xMin).max(1e-6)
-  val xMid = 0.5 * (xMin + xMax)
-  // Scale-invariant upper-bound waterplane stiffness (A_wp <= 2*halfBeam*L, I_L <= 0.25*A_wp*L^2 on 2-station barges):
-  // with 0.5 relaxation, iLScale = 0.14*A_wp*L^2 contracts monotonically from 2-station barges (rho~0.11)
-  // down to fine multi-station towing-tank models (L=1.6m, B=0.125m) while canceling identically in IFT @grad.
-  val awpScale = (2.0 * halfBeam.max(1e-6) * hullLen).max(1e-9)
-  val iLScale = (awpScale * hullLen.sq * 0.14).max(1e-9)
-
-  val dth = (-rMom / iLScale).clamp(-0.15, 0.15)
-  val dz = ((rVol / awpScale) + xMid * dth).clamp(-0.4 * hullLen, 0.4 * hullLen)
-  val zNext = zwl - 0.5 * dz
-  val thNext = (theta - 0.5 * dth).clamp(-0.7, 0.7)
-
-  val vScale = targetVol.abs.max(1e-9)
+  val vScale = targetVol.abs.max(1e-24)
   val relRes = (rVol.abs / vScale).max(rMom.abs / (vScale * hullLen))
+
+  val awp = wpMoms.x
+  val hasWp = awp > 1e-5 * awpBox
+  val xCfLoc = select(hasWp, wpMoms.y / select(hasWp, awp, 1.0), xMid)
+  val iL = (wpMoms.z - awp * xCfLoc.sq).max(0.0)
+  val hasIl = hasWp && (iL > 1e-5 * iLBox)
+
+  val xCfWorld = (select(hasWp, xCfLoc, xMid) - zwl * csT.im) * invCt
+  val awpNewton = awp * invCt
+  val iLWorld = iL * invCt * invCt.sq
+  val vGmExtra = vol * (cb.z - zG)
+  val kThNewton = (iLWorld + vGmExtra).max((0.05 * iLWorld).max(1e-4 * iLBox))
+
+  val lm = (2.0 * relRes).min(1.0)
+  val kThBox = iLBox + vGmExtra.max(0.0)
+  val awpEff = select(hasWp, awpNewton.max(lm * awpBox), awpBox)
+  val kThEff = select(hasIl, kThNewton.max(lm * kThBox), kThBox)
+  val relax = select(hasIl, 1.0 - 0.5 * lm, 0.5)
+
+  val rMomEff = rMom - (xCfWorld - xG) * rVol
+  val dth = (-rMomEff / kThEff).clamp(-0.15, 0.15)
+  val dzVol = (rVol / awpEff).clamp(-0.35 * depthEff, 0.35 * depthEff)
+  val dz = (dzVol + xCfWorld * dth).clamp(-0.4 * hullLen, 0.4 * hullLen)
+  val zNext = zwl - relax * dz
+  val thNext = (theta - relax * dth).clamp(-0.7, 0.7)
+
   ((zNext, thNext), relRes)
 }
