@@ -1,24 +1,33 @@
 #!/usr/bin/env python3
 """
 Focused Verification Suite for REVIEW.md P1-2 (CFL-derived velocity safety guard
-in `lam_interfoam/interfoam.lam`, replacing the hard-coded +/-7.5 m/s clamp):
+in `lam_interfoam/interfoam.lam`, replacing the hard-coded +/-7.5 m/s clamp, plus
+observable CFL/clamp diagnostics via `scripts/lam_sim.py:check_cfl_limits`):
 
-  1. High-speed uniform & oblique flow (`U_inf = 12.0 m/s` at `dx = 0.1, dt = 2e-3`,
-     where `Co = 0.24`, `Co_sub = 0.12 < 0.165`, `uCap = 0.5 * dx / dt = 25.0 m/s`):
+  1. Safe regime (`Co < 0.33`): High-speed uniform & oblique flow (`U_inf = 12.0 m/s` at
+     `dx = 0.1, dt = 2e-3`, where `Co = 0.24`, `Co_sub = 0.12 < 0.165`, `uCap = 25.0 m/s`):
      - Single-step `if5_vof_vel_step` preserves `(12.0, 0, 0)` and oblique `(12.0, -9.5, 8.2)`
        with zero truncation (NOT clamped to 7.5 m/s!).
-     - 10-step coupled PIMPLE pipeline (`if2_mom_les_predict` + `if3_prgh_rhs_init` +
-       `if4_prgh_poisson:12` + `if5_vof_vel_step:1`) advects a water slab at the true
-       12.0 m/s speed (~2.4 cells in 20 ms, vs 1.5 cells under a 7.5 m/s clamp) with
-       exact velocity preservation and tight water volume conservation.
-  2. Extreme spike (`u = +/-100 m/s` at `dx = 0.02, dt = 1.5e-3`):
-     - Both `if5_vel_correct` and `if5_vof_vel_step` safely cap every component at
-       `+/-uCap = +/-0.5 * dx / dt = +/-6.6667 m/s` with zero NaNs and `fault=0x0`.
-  3. Linear CFL scaling of `uCap = 0.5 * dx / dt` across multiple `(dx, dt)` regimes:
-     - Verifies `100 m/s` spikes cap to `0.5 * dx / dt` and `0.8 * uCap` passes unclamped.
+     - 10-step coupled PIMPLE pipeline (`build_metal=False` for Linux CI) advects a water slab
+       at the true 12.0 m/s speed (`0.24 m` in 20 ms, vs `0.15 m` under a 7.5 m/s clamp) with
+       exact velocity preservation, tight volume conservation, and `check_cfl_limits` reporting
+       `(max_co=0.24, n_vof_capped=0, n_vel_capped=0)` with zero warnings.
+  2. Intermediate VOF-capped band (`0.33 < Co < 0.50`): `U = 20.0 m/s` at `dx = 0.1, dt = 2e-3`
+     (`Co = 0.40`, `Co_sub = 0.20 > 0.165`, `uCap = 25.0 m/s`):
+     - Cell velocity passes through `if5_vof_vel_step` UNCLAMPED at `20.0 m/s` (`Co < 0.50`),
+       while VOF slab transport IS capped at `0.33 * dx / dt = 16.5 m/s` (`0.033 m` vs `0.040 m`).
+     - `check_cfl_limits` catches this band loudly, returning `(max_co=0.40, n_vof_capped > 0,
+       n_vel_capped = 0)` and emitting a `WARNING` to `stderr`.
+  3. Velocity-guard trip (`Co >= 0.50`) & linear CFL scaling across `(dx, dt)` regimes:
+     - Extreme spikes (`+/-100 m/s`) safely cap at `+/-uCap = +/-0.5 * dx / dt` (`+/-6.6667 m/s`
+       at `dx = 0.02, dt = 1.5e-3`), while `0.8 * uCap` passes unclamped.
+     - `check_cfl_limits` reports `(max_co=0.50, n_vof_capped > 0, n_vel_capped > 0)`, warns
+       loudly on `stderr`, and raises `RuntimeError` when `raise_on_vel_cap=True`.
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import struct
 import subprocess
@@ -31,7 +40,7 @@ ROOT = os.path.dirname(SCRIPT_DIR)
 sys.path.insert(0, SCRIPT_DIR)
 
 from lam_cli import find_lam_bin
-from lam_sim import check_volume_drift, compile_kernel, compile_pipeline, parse_fault_bits
+from lam_sim import check_cfl_limits, check_volume_drift, compile_kernel, compile_pipeline, parse_fault_bits
 
 CORPUS = os.path.join(ROOT, "lam_interfoam", "interfoam.lay")
 
@@ -63,8 +72,8 @@ def run_bin(binary: str, in_path: str, out_path: str, steps: int = 1, label: str
     return res.stdout.strip()
 
 
-def test_high_speed_no_truncation(lam_bin: str, work_dir: str) -> None:
-    print("=== Test 1 (P1-2): High-speed 12.0 m/s flow (dx=0.1, dt=2e-3, Co=0.24, uCap=25.0 m/s) ===")
+def test_high_speed_and_intermediate_band(lam_bin: str, work_dir: str) -> None:
+    print("=== Test 1 (P1-2): Safe high-speed 12.0 m/s flow (dx=0.1, dt=2e-3, Co=0.24, uCap=25.0 m/s) ===")
     dims = (16, 4, 4)
     nx, ny, nz = dims
     n_cells = nx * ny * nz
@@ -98,7 +107,18 @@ def test_high_speed_no_truncation(lam_bin: str, work_dir: str) -> None:
     vol0 = float(np.sum(cells[..., 0], dtype=np.float64) * (dx ** 3))
     vol1 = float(np.sum(st1[..., 0], dtype=np.float64) * (dx ** 3))
     rel_dv1 = check_volume_drift(vol0, vol1, 1e-5, "if5_vof_vel_step_12ms")
-    print(f"  [1-step uniform] u in [{u_min:.6f}, {u_max:.6f}] m/s (expected 12.0, uCap={u_cap:.1f}), max|v,w|={v_max:.2e}, dV/V0={rel_dv1:+.2e}")
+
+    buf_safe = io.StringIO()
+    with contextlib.redirect_stderr(buf_safe):
+        max_co1, n_vof1, n_vel1 = check_cfl_limits(st1, dx, dt, n_subcycles=2, label="safe_12ms")
+    assert buf_safe.getvalue() == "", f"Unexpected warning in safe Co=0.24 regime: {buf_safe.getvalue()}"
+    assert abs(max_co1 - 0.24) < 1e-5 and n_vof1 == 0 and n_vel1 == 0, (
+        f"Expected (0.24, 0, 0), got ({max_co1}, {n_vof1}, {n_vel1})"
+    )
+    print(
+        f"  [1-step uniform] u in [{u_min:.6f}, {u_max:.6f}] m/s (expected 12.0, uCap={u_cap:.1f}), "
+        f"Co={max_co1:.3f} (vof_cap={n_vof1}, vel_cap={n_vel1}), dV/V0={rel_dv1:+.2e}"
+    )
     assert abs(u_min - 12.0) < 1e-5 and abs(u_max - 12.0) < 1e-5, f"12 m/s flow was truncated: [{u_min}, {u_max}]"
     assert v_max < 1e-6, f"Spurious transverse velocity: {v_max}"
 
@@ -118,10 +138,11 @@ def test_high_speed_no_truncation(lam_bin: str, work_dir: str) -> None:
     print(f"  [1-step oblique] (12.0, -9.5, 8.2) max errors = ({du_ob:.2e}, {dv_ob:.2e}, {dw_ob:.2e}) m/s")
     assert max(du_ob, dv_ob, dw_ob) < 1e-5, f"Oblique high-speed flow truncated: ({du_ob}, {dv_ob}, {dw_ob})"
 
-    # 1c. 10-step full PIMPLE pipeline on uniform 12.0 m/s slab advection (verifies physical travel distance)
+    # 1c. 10-step full PIMPLE pipeline on uniform 12.0 m/s slab advection (build_metal=False for Linux CI!)
     sched = "if2_mom_les_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:12,if5_vof_vel_step:1"
     pdir = os.path.join(work_dir, "pipe_12ms")
-    pipe_c, _ = compile_pipeline(lam_bin, CORPUS, sched, n_cells, pdir)
+    pipe_c, pipe_m = compile_pipeline(lam_bin, CORPUS, sched, n_cells, pdir, build_metal=False)
+    assert pipe_m == "", f"Expected empty metal path when build_metal=False, got {pipe_m!r}"
     out_10 = os.path.join(pdir, "out_10.bin")
     n_steps = 10
     run_bin(pipe_c, in_p, out_10, steps=n_steps, label="pimple_12ms_10steps")
@@ -132,6 +153,8 @@ def test_high_speed_no_truncation(lam_bin: str, work_dir: str) -> None:
     u10_max = float(np.max(st10[..., 4]))
     vol10 = float(np.sum(st10[..., 0], dtype=np.float64) * (dx ** 3))
     rel_dv10 = check_volume_drift(vol0, vol10, 1e-4, "pimple_12ms_10steps")
+    max_co10, n_vof10, n_vel10 = check_cfl_limits(st10, dx, dt, n_subcycles=2, label="pimple_12ms")
+    assert n_vof10 == 0 and n_vel10 == 0, f"Unexpected CFL clamp hits in 12 m/s PIMPLE: ({n_vof10}, {n_vel10})"
 
     ix = np.arange(nx, dtype=np.float64)[:, None, None]
     x_com0 = float(np.sum(ix * cells[..., 0]) / np.sum(cells[..., 0])) * dx
@@ -142,15 +165,60 @@ def test_high_speed_no_truncation(lam_bin: str, work_dir: str) -> None:
     print(
         f"  [10-step PIMPLE] u in [{u10_min:.5f}, {u10_max:.5f}] m/s, "
         f"slab COM shift={dx_com:.4f} m (expected {dx_expected:.4f} m, err={rel_shift*100:.2f}%), "
-        f"dV/V0={rel_dv10:+.2e}"
+        f"Co={max_co10:.3f}, dV/V0={rel_dv10:+.2e}"
     )
     assert abs(u10_min - 12.0) < 1e-3 and abs(u10_max - 12.0) < 1e-3, f"10-step u drifted: [{u10_min}, {u10_max}]"
     assert rel_shift < 0.02, f"Water slab advection speed mismatch: got {dx_com:.4f} m vs expected {dx_expected:.4f} m"
     print("  [PASS] Test 1\n")
 
+    # Test 2: Intermediate band (0.33 < Co < 0.50): U = 20.0 m/s at dx=0.1, dt=2e-3 -> Co = 0.40
+    # Velocity is NOT clamped (20.0 < uCap = 25.0), while VOF face flux IS capped at 0.33 * dx / dt = 16.5 m/s,
+    # and check_cfl_limits MUST detect & warn loudly about this band!
+    print("=== Test 2 (P1-2): Intermediate band 0.33 < Co < 0.50 (U=20.0 m/s, Co=0.40) & check_cfl_limits ===")
+    u_mid = 20.0
+    cells_mid = cells.copy()
+    cells_mid[..., 4] = u_mid
+    cfg_mid = (dt, dx, u_mid, 1.0, 0.78, 0.50)
+    in_mid = os.path.join(kdir, "in_20ms.bin")
+    out_mid = os.path.join(kdir, "out_20ms.bin")
+    write_state_and_tail(in_mid, cells_mid, dims, cfg_mid)
+    run_bin(step_bin, in_mid, out_mid, steps=1, label="if5_vof_vel_step_20ms")
+    st_mid = read_state(out_mid, dims)
+
+    u_mid_min = float(np.min(st_mid[..., 4]))
+    u_mid_max = float(np.max(st_mid[..., 4]))
+    x_com_mid = float(np.sum(ix * st_mid[..., 0]) / np.sum(st_mid[..., 0])) * dx
+    dx_mid = x_com_mid - x_com0
+    dx_vof_capped = 0.33 * dx           # 0.033 m (interface capped at 0.165 * 2 subcycles!)
+    dx_unclamped = u_mid * dt           # 0.040 m (true fluid velocity displacement)
+
+    buf_mid = io.StringIO()
+    with contextlib.redirect_stderr(buf_mid):
+        max_co_m, n_vof_m, n_vel_m = check_cfl_limits(st_mid, dx, dt, n_subcycles=2, label="mid_band_20ms")
+    warn_mid = buf_mid.getvalue()
+    print(
+        f"  [Co=0.40 band ] u in [{u_mid_min:.5f}, {u_mid_max:.5f}] m/s (unclamped < uCap=25.0), "
+        f"slab shift={dx_mid:.4f} m (VOF-capped 0.33*dx={dx_vof_capped:.4f} m vs u*dt={dx_unclamped:.4f} m)"
+    )
+    print(f"  [check_cfl    ] max_co={max_co_m:.4f}, n_vof_capped={n_vof_m}, n_vel_capped={n_vel_m}")
+    print(f"  [stderr warn  ] {warn_mid.strip()}")
+    assert abs(u_mid_min - u_mid) < 1e-5 and abs(u_mid_max - u_mid) < 1e-5, (
+        f"Co=0.40 velocity should remain unclamped at {u_mid}, got [{u_mid_min}, {u_mid_max}]"
+    )
+    assert abs(dx_mid - dx_vof_capped) < 1e-3, (
+        f"Expected VOF-capped slab shift {dx_vof_capped:.4f} m in 0.33<Co<0.50 band, got {dx_mid:.4f} m"
+    )
+    assert abs(max_co_m - 0.40) < 1e-5, f"Expected max_co=0.40, got {max_co_m}"
+    assert n_vof_m == n_cells, f"Expected all {n_cells} x-components in VOF-capped band, got {n_vof_m}"
+    assert n_vel_m == 0, f"Expected n_vel_capped=0 at Co=0.40, got {n_vel_m}"
+    assert "WARNING" in warn_mid and "VOF face-Courant ceiling exceeded" in warn_mid, (
+        f"Expected loud VOF-band warning on stderr, got: {warn_mid!r}"
+    )
+    print("  [PASS] Test 2\n")
+
 
 def test_extreme_spike_and_cfl_scaling(lam_bin: str, work_dir: str) -> None:
-    print("=== Test 2 & 3 (P1-2): Extreme spike capping & linear CFL scaling of uCap = 0.5 * dx / dt ===")
+    print("=== Test 3 (P1-2): Extreme spike capping, linear CFL scaling & check_cfl_limits velocity-guard trip ===")
     dims = (8, 4, 4)
     nx, ny, nz = dims
     n_cells = nx * ny * nz
@@ -161,7 +229,7 @@ def test_extreme_spike_and_cfl_scaling(lam_bin: str, work_dir: str) -> None:
         compile_kernel(lam_bin, CORPUS, entry, kdir, dims=f"N={n_cells}", build_sim=False, build_metal=False)
         bins[entry] = os.path.join(kdir, "bench_c")
 
-    # Test 2: Exact dambreak regime dx=0.02, dt=1.5e-3 -> uCap = 0.5 * 0.02 / 1.5e-3 = 6.666667 m/s
+    # Regimes spanning dambreak102k (6.67 m/s) up to high-speed hydrofoil (25-40 m/s)
     regimes = [
         (0.02, 1.5e-3),  # uCap =  6.6667 m/s (dambreak102k)
         (0.05, 2.5e-3),  # uCap = 10.0000 m/s
@@ -171,18 +239,18 @@ def test_extreme_spike_and_cfl_scaling(lam_bin: str, work_dir: str) -> None:
 
     for dx, dt in regimes:
         u_cap = 0.5 * dx / dt
-        u_pass = 0.8 * u_cap
+        u_pass = 0.8 * u_cap  # Co = 0.40 (in intermediate band: unclamped by uCap, flagged by check_cfl_limits!)
         cfg = (dt, dx, 0.0, 1.0, 0.78, 0.50)
 
         cells = np.zeros((nx, ny, nz, 10), dtype=np.float32)
         cells[..., 0] = 1.0   # uniform water, gz = 0, p_rgh = 0 -> zero pressure gradient
         cells[..., 1] = 1.0e-5
         cells[..., 3] = 0.0
-        # Cell (2, 1, 1): extreme positive/negative spikes
+        # Cell (2, 1, 1): extreme positive/negative spikes (3 components hit uCap!)
         cells[2, 1, 1, 4] = 100.0
         cells[2, 1, 1, 5] = -100.0
         cells[2, 1, 1, 6] = 150.0
-        # Cell (5, 2, 2): below-ceiling speed 0.8 * uCap (must NOT be clamped!)
+        # Cell (5, 2, 2): below-ceiling speed 0.8 * uCap (2 components at Co=0.40, 1 component at Co=0.20)
         cells[5, 2, 2, 4] = u_pass
         cells[5, 2, 2, 5] = -u_pass
         cells[5, 2, 2, 6] = 0.5 * u_pass
@@ -200,11 +268,6 @@ def test_extreme_spike_and_cfl_scaling(lam_bin: str, work_dir: str) -> None:
 
             sp_u, sp_v, sp_w = [float(x) for x in st[2, 1, 1, 4:7]]
             ok_u, ok_v, ok_w = [float(x) for x in st[5, 2, 2, 4:7]]
-            print(
-                f"  [{entry:16s} dx={dx:.2f} dt={dt:.4f}] uCap={u_cap:7.4f} | "
-                f"spike->({sp_u:+.4f}, {sp_v:+.4f}, {sp_w:+.4f}) | "
-                f"0.8*uCap->({ok_u:+.4f}, {ok_v:+.4f}, {ok_w:+.4f})"
-            )
             tol = max(1e-4, 1e-5 * u_cap)
             assert abs(sp_u - u_cap) < tol, f"Positive spike mismatch: {sp_u} vs {u_cap}"
             assert abs(sp_v - (-u_cap)) < tol, f"Negative spike mismatch: {sp_v} vs {-u_cap}"
@@ -213,7 +276,32 @@ def test_extreme_spike_and_cfl_scaling(lam_bin: str, work_dir: str) -> None:
             assert abs(ok_v - (-u_pass)) < tol, f"Below-ceiling -v truncated: {ok_v} vs {-u_pass}"
             assert abs(ok_w - 0.5 * u_pass) < tol, f"Below-ceiling w truncated: {ok_w} vs {0.5*u_pass}"
 
-    print("  [PASS] Test 2 & 3\n")
+            # Verify check_cfl_limits detects BOTH the 3 velocity-capped components AND 5 total VOF-capped components
+            buf_cap = io.StringIO()
+            with contextlib.redirect_stderr(buf_cap):
+                max_co, n_vof, n_vel = check_cfl_limits(st, dx, dt, n_subcycles=2, label=f"{entry}_{dx}")
+            warn_cap = buf_cap.getvalue()
+            assert abs(max_co - 0.50) < 1e-4, f"Expected max_co=0.50, got {max_co}"
+            assert n_vel == 3, f"Expected 3 vel-capped components on spiked cell, got {n_vel}"
+            assert n_vof == 5, f"Expected 5 VOF-capped components (3 spiked + 2 at 0.8*uCap), got {n_vof}"
+            assert "WARNING" in warn_cap and "CFL velocity guard tripped" in warn_cap, (
+                f"Expected velocity-guard warning on stderr, got: {warn_cap!r}"
+            )
+            print(
+                f"  [{entry:16s} dx={dx:.2f} dt={dt:.4f}] uCap={u_cap:7.4f} | "
+                f"spike->({sp_u:+.4f}, {sp_v:+.4f}, {sp_w:+.4f}) | "
+                f"check_cfl=(Co={max_co:.2f}, vof={n_vof}, vel={n_vel})"
+            )
+
+            # Verify raise_on_vel_cap=True raises RuntimeError when guard is tripped
+            raised = False
+            try:
+                check_cfl_limits(st, dx, dt, warn=False, raise_on_vel_cap=True, label=entry)
+            except RuntimeError:
+                raised = True
+            assert raised, "check_cfl_limits(raise_on_vel_cap=True) failed to raise RuntimeError"
+
+    print("  [PASS] Test 3\n")
 
 
 def main() -> int:
@@ -221,9 +309,9 @@ def main() -> int:
     print(f"Using lam CLI: {lam_bin}")
     print(f"Corpus:        {CORPUS}\n")
     with tempfile.TemporaryDirectory(prefix="test_interfoam_p1_2_cfl_") as work_dir:
-        test_high_speed_no_truncation(lam_bin, work_dir)
+        test_high_speed_and_intermediate_band(lam_bin, work_dir)
         test_extreme_spike_and_cfl_scaling(lam_bin, work_dir)
-    print("ALL P1-2 CFL VELOCITY SAFETY GUARD VERIFICATION TESTS PASSED!")
+    print("ALL P1-2 CFL VELOCITY SAFETY GUARD & OBSERVABILITY TESTS PASSED!")
     return 0
 
 
