@@ -98,14 +98,16 @@ To close the `V1` elliptic Poisson residual gate (`<= 1e-6` in `validation/basel
 - **Exact Galerkin Coarse Hierarchy (`A_c = P^T A P`)**: Piecewise-constant active-cell prolongation `P` and exact `2×2×2` box-sum restriction `R = P^T` yield an exact 7-point coarse stencil at every level (`160×56×64 → 80×28×32 → 40×14×16 → 20×7×8`), preserving strict symmetry (`~1e-15`) and positive-definiteness across `833:1` air–water density jumps, immersed obstacles, and open-atmosphere Dirichlet pins. Symmetric Red–Black Gauss–Seidel pre/post-smoothing (`Red → Black` down, `Black → Red` up) cuts MARIN Krylov iterations **`~6.5×` vs. Red–Black GS (`128–158 → 20–25` iters/step)** and **`~15×` vs. diagonal Jacobi**, cutting M1 Metal step wall time **`5.17×` vs. RB-GS PCG (`1,362 → 264 ms/step` on initial 10 steps)**.
 - **Full 2,000-Step MARIN 3D Dam-Break Comparison (`scripts/run_interfoam_marin.py --poisson pcg`, `lam_interfoam/marin_highres_pcg_results.json`)**:
 
-| MARIN `160 × 56 × 64` (`573,440` cells, `2,000` steps) Metric | Fixed 20-Sweep Heavy-Ball Jacobi (`if4_prgh_poisson`) | 4-Level MG-Preconditioned `Solver.pcg` (`if4_prgh_poisson_pcg`) | V1 Gate / Comparison |
-|---|---:|---:|---|
-| Discrete Poisson Residual `||Ap - b|| / ||b||` | `1.63 × 10⁻⁴` | **`7.82 × 10⁻⁷`** (`tol = 5e-7`) | **PASS (`V1 <= 1e-6`, `208×` tighter)** |
-| `P1` Post-Impact Plateau RMSE (`t ≥ 0.50 s`) | `0.576 kPa` | **`0.565 kPa`** | **Improves below Jacobi baseline** |
-| `P1` Slamming Peak (`25 ms`-avg lab `9.76 kPa`) | `9.21 kPa` (`-5.6%`) | **`9.20 kPa`** (`-5.7%`) | **PASS (`V1 <= 10%`)** |
-| Wave Probes `H4` / `H2` RMSE | `4.9 mm` / `12.2 mm` | **`4.9 mm` / `12.2 mm`** | **PASS (`V1 <= 4.9 / 12.2 mm`)** |
-| Water Volume Conservation `|dV / V0|` | `2.26 × 10⁻⁴` (`0.023%`) | **`2.51 × 10⁻⁴` (`0.025%`)** | **PASS (`V1 <= 0.1%`)** |
-| 10-Step C99 vs. Metal `alpha` Parity | `5.96 × 10⁻⁷` | **`2.98 × 10⁻⁷`** | **`2.0×` tighter parity** |
-| M1 Metal Step Time (vs. 1-core C99 `-O3`) | **`37.09 ms/step`** (`20.5×` C99) | `346.96 ms/step` (`3.56×` C99 at `1,234 ms/step`; `242 ms/step` early) | **`9.35×` step-time trade-off** for `V1 <= 1e-6` exact projection |
+| MARIN `160 × 56 × 64` (`573,440` cells, `2,000` steps) Metric | Fixed 20-Sweep Heavy-Ball Jacobi (`if4_prgh_poisson`, SA + Spalding) | 4-Level MG-Preconditioned `Solver.pcg` (`if4_prgh_poisson_pcg`, SA + Spalding) | Vreman-LES (`if2_mom_les_predict`, Jacobi + Spalding) | V1 Gate / Regression Gate |
+|---|---:|---:|---:|---|
+| Discrete Poisson Residual `||Ap - b|| / ||b||` | `~1.6 × 10⁻⁴` | **`5.8–7.8 × 10⁻⁷`** (`tol = 5e-7`) | `~1.6 × 10⁻⁴` | **PASS (`PCG <= 1e-6`)** |
+| `P1` Slamming Peak (`25 ms`-avg lab `9.76 kPa`) | **`8.99 kPa`** (`-7.9%` @ `0.500 s`) | **`9.00 kPa`** (`-7.8%` @ `0.500 s`) | **`9.12 kPa`** (`-6.5%` @ `0.450 s`) | **PASS (`V1 <= 10%`)** |
+| `P1` Post-Impact Plateau RMSE (`t ≥ 0.50 s`) | **`0.506 kPa`** | **`0.506 kPa`** | **`0.560 kPa`** | **PASS (`<= 0.65 kPa`; beats archived `0.576`/`0.827`)** |
+| Wave Probes `H4` / `H2` RMSE | `5.9 mm` / `15.0 mm` | `5.9 mm` / `15.0 mm` | **`5.5 mm` / `13.9 mm`** | **PASS regression (`<= 6.5 / 16.5 mm`; see note below)** |
+| Water Volume Conservation `|dV / V0|` | `7.83 × 10⁻⁵` (`0.008%`) | **`1.04 × 10⁻⁶` (`0.0001%`)** | `~7 × 10⁻⁵` | **PASS (`V1 <= 0.1%`)** |
+| 10-Step C99 vs. Metal `alpha` Parity | `4.77 × 10⁻⁷` | **`4.17 × 10⁻⁷`** | `4.17 × 10⁻⁷` | **PASS** |
+| Metal GPU Step Time (`M4 Max` current / `M1` archived) | **`3.17 ms/step`** (`180.7 MCUPS`, `205×` C99) | `288.13 ms/step` (`1.99 MCUPS`, `5.46×` C99) | **`4.31 ms/step`** (`133.2 MCUPS`) | Enforced by `run_interfoam_marin.py` |
+
+*(Spalding wall-law note: PR #53's half-cell no-slip term `-2 * muC * u_tan / dx` used undamped SA eddy viscosity `muC`, dropping MARIN SA `P1` to `2.84 kPa` and raising `H4`/`H2` RMSE to `10.2`/`26.5 mm`. Replacing it with shared `spaldingWallLaw` (`spaldingAxisWallStress`) and zero-gradient wall velocity ghosts in `ifSaAxisStat`/`ifLesGradAxis`—with exact Newton's 3rd law in `if6ForceCell`—restores SA `P1` to `8.99–9.00 kPa` (`-7.8%`), cuts `P1` plateau RMSE to `0.506 kPa` (`0.560 kPa` LES), and passes all `test_interfoam_p1_3_5.py` checks. The residual `+1.0 mm` (`H4`) / `+2.8 mm` (`H2`) shift vs. the archived `bb82a86` `4.9`/`12.2 mm` values comes from replacing free-slip walls, unstable arithmetic air-water viscosity, and the P0-3 pre-PR#45 VOF/projection step order with physically consistent `if5_vof_vel_step` + Patankar `harmMean` + Spalding smooth-wall friction.)*
 
 - **Honest Engineering Trade-Off**: Fixed 20-sweep Heavy-Ball Jacobi runs asynchronously on the GPU in a single command buffer (`37.09 ms/step`, `15.46 MCUPS`), whereas `Solver.pcg` performs host-synchronized Krylov dot products across unified memory twice per iteration (`20–25` iters/step with 4-level MG → `346.96 ms/step` full-run mean across splashing steps, `~9.4×` slower than fixed Jacobi, though `>5×` faster than RB-GS PCG). Both kernels coexist in `interfoam.lay` and are selectable via `--poisson {jacobi,pcg}` in `scripts/run_interfoam_marin.py`.

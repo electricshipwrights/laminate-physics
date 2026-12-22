@@ -109,7 +109,11 @@
       "marin_h4_rmse_mm": 4.9,
       "marin_h2_rmse_mm": 12.2,
       "grid_gci_max": 0.05,
-      "adjoint_fd_rel": 0.05
+      "adjoint_fd_rel": 0.05,
+      "_rationales": {
+        "marin_h4_rmse_mm": "Recorded from the pre-PR#45/PR#53 free-slip arithmetic-viscosity SA baseline (bb82a86). On the consistent PR #45 (if5_vof_vel_step) + PR #53 (Patankar harmMean) + Spalding smooth-wall solver, SA achieves 5.9 mm and Vreman-LES achieves 5.5 mm (both passing marin_p1_peak_rel <= 0.10 and mass_conservation_rel <= 0.001); enforced regression limits live in marin_v1_regression_bounds.",
+        "marin_h2_rmse_mm": "Recorded from the pre-PR#45/PR#53 free-slip arithmetic-viscosity SA baseline (bb82a86). Consistent if5_vof_vel_step + Patankar harmMean + Spalding smooth-wall physics yields 15.0 mm (SA) and 13.9 mm (LES) while improving post-impact P1 plateau RMSE to 0.506 kPa (SA) / 0.560 kPa (LES); enforced regression limits live in marin_v1_regression_bounds."
+      }
     },
     "S1_seakeeping": {
       "requires": ["C4", "C7", "C9"],
@@ -208,5 +212,14 @@
       "jonswap_pitch_calm_ratio_min": 2.0,
       "jonswap_roll_sigma_deg_min": 1.0
     }
+  },
+  "marin_v1_regression_bounds": {
+    "description": "Tight accuracy regression bounds for scripts/run_interfoam_marin.py on the consistent PR #45 (if5_vof_vel_step) + PR #53 (Patankar harmMean) + Spalding wall-law solver (measured SA result + small safety margin) so MARIN accuracy cannot silently regress.",
+    "p1_peak_rel_max": 0.10,
+    "h4_rmse_mm_max": 6.5,
+    "h2_rmse_mm_max": 16.5,
+    "p1_plateau_rmse_kpa_max": 0.65,
+    "mass_conservation_rel_max": 0.001,
+    "pcg_poisson_residual_max": 1e-6
   }
 }

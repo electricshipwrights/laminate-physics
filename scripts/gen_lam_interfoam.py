@@ -380,8 +380,8 @@ def oracle_if2_mom_sa_predict(grid, dims, cfg):
             vm_vec = (cm[ax][4], cm[ax][5], cm[ax][6])
             vp_vec = (cp[ax][4], cp[ax][5], cp[ax][6])
             g_vec = tuple(
-                ((vp_vec[c_i] if op_p[ax] > 0.5 else -vel_c[c_i]) -
-                 (vm_vec[c_i] if op_m[ax] > 0.5 else -vel_c[c_i])) * inv_2dx
+                ((vp_vec[c_i] if op_p[ax] > 0.5 else vel_c[c_i]) -
+                 (vm_vec[c_i] if op_m[ax] > 0.5 else vel_c[c_i])) * inv_2dx
                 for c_i in range(3)
             )
             du_d.append(g_vec)
@@ -410,10 +410,14 @@ def oracle_if2_mom_sa_predict(grid, dims, cfg):
         sgs_floor = min(max(1e-6, (0.16 * dx) ** 2 * s_mag * fs_damp), nu_cap)
         nu_new = clamp_py(nu_raw, sgs_floor, nu_cap) * fl
 
-        # Two-phase mixture viscous stress divergence (Patankar harmonic mean) + no-slip wall shear + upwind advection
+        # Two-phase mixture viscous stress divergence (Patankar harmonic mean) + Spalding wall shear + upwind advection
         mu_c = mu_of(alpha) + rho_c * nu_new
         mu_m = [(mu_of(cm[ax][0]) + rho_of(cm[ax][0]) * cm[ax][1]) for ax in range(3)]
         mu_p = [(mu_of(cp[ax][0]) + rho_of(cp[ax][0]) * cp[ax][1]) for ax in range(3)]
+        wall_tau = [
+            spalding_axis_wall_stress_py(vel_c, ax, rho_c, nu_mol, dx, wall_p[ax] + wall_m[ax])
+            for ax in range(3)
+        ]
 
         vel_out = []
         targets = (u_inf, 0.0, 0.0)
@@ -433,7 +437,7 @@ def oracle_if2_mom_sa_predict(grid, dims, cfg):
                 muf_m = ((2.0 * mu_c * mu_m[ax]) / (mu_c + mu_m[ax] + 1e-12)) * op_m[ax]
                 fp = muf_p * (cp[ax][4 + c_i] - qc) * inv_dx
                 fm = muf_m * (qc - cm[ax][4 + c_i]) * inv_dx
-                wall_f = (-2.0 * mu_c * inv_dx * (wall_p[ax] + wall_m[ax]) * qc) if c_i != ax else 0.0
+                wall_f = -wall_tau[ax][c_i]
                 visc_f += (fp - fm) + wall_f
             visc_acc = visc_f * inv_dx / rho_c
             q_pred = qc + dt * (-adv_q + visc_acc)
@@ -521,8 +525,8 @@ def oracle_if2_mom_les_predict(grid, dims, cfg):
             vm_vec = (cm1[ax][4], cm1[ax][5], cm1[ax][6])
             vp_vec = (cp1[ax][4], cp1[ax][5], cp1[ax][6])
             g_vec = tuple(
-                ((vp_vec[c_i] if op_p1[ax] > 0.5 else -vel_c[c_i]) -
-                 (vm_vec[c_i] if op_m1[ax] > 0.5 else -vel_c[c_i])) * inv_2dx
+                ((vp_vec[c_i] if op_p1[ax] > 0.5 else vel_c[c_i]) -
+                 (vm_vec[c_i] if op_m1[ax] > 0.5 else vel_c[c_i])) * inv_2dx
                 for c_i in range(3)
             )
             du_d.append(g_vec)
@@ -579,6 +583,11 @@ def oracle_if2_mom_les_predict(grid, dims, cfg):
             w_ef.append((1.0 - ce3) * op_p1[ax])
             muf_e.append(((2.0 * mu_c * mu_p[ax]) / (mu_c + mu_p[ax] + 1e-12)) * op_p1[ax])
 
+        wall_tau = [
+            spalding_axis_wall_stress_py(vel_c, ax, rho_c, nu_mol, dx, wall_p1[ax] + wall_m1[ax])
+            for ax in range(3)
+        ]
+
         vel_out = []
         targets = (u_inf, 0.0, 0.0)
         cz_m_vel = (cm1[2][4], cm1[2][5], cm1[2][6])
@@ -608,7 +617,7 @@ def oracle_if2_mom_les_predict(grid, dims, cfg):
 
                 fp = muf_e[ax] * (q_p1 - qc) * inv_dx
                 fm = muf_w[ax] * (qc - q_m1) * inv_dx
-                wall_f = (-2.0 * mu_c * inv_dx * (wall_p1[ax] + wall_m1[ax]) * qc) if c_i != ax else 0.0
+                wall_f = -wall_tau[ax][c_i]
                 visc_f += (fp - fm) + wall_f
 
             visc_acc = visc_f * inv_dx / rho_c
@@ -1019,7 +1028,7 @@ def oracle_if6_two_phase_forces(grid, dims, cfg):
         alpha, nu_t, gz, bc, u, v, w, p_rgh, _, _ = c
         fl = is_fluid_of(bc)
         rho_c = rho_of(alpha)
-        mu_c = mu_of(alpha) + rho_c * nu_t
+        nu_mol = mu_of(alpha) / rho_c
         p_tot = p_rgh - rho_c * gz
 
         water_vol += fl * alpha * dv
@@ -1028,7 +1037,7 @@ def oracle_if6_two_phase_forces(grid, dims, cfg):
         pz_mom    += fl * rho_c * w * dv
 
         # Check adjacent immersed craft/obstacle faces (`is_craft == 1`) along x (ax=0), y (ax=1), z (ax=2)
-        # Plus tangential viscous shear force `mu_c * u_tan / (0.5*dx) * area = 2 * dx * mu_c * u_tan` on craft wall faces!
+        # Plus Spalding (1961) tangential wall shear force (exact Newton's 3rd law counterpart to if2)!
         cr_xp = is_craft_of(nbr_p[0][idx][3])
         cr_xm = is_craft_of(nbr_m[0][idx][3])
         cr_yp = is_craft_of(nbr_p[1][idx][3])
@@ -1036,10 +1045,12 @@ def oracle_if6_two_phase_forces(grid, dims, cfg):
         cr_zp = is_craft_of(nbr_p[2][idx][3])
         cr_zm = is_craft_of(nbr_m[2][idx][3])
 
-        n_craft_tan_x = fl * (cr_yp + cr_ym + cr_zp + cr_zm)
-        n_craft_tan_z = fl * (cr_xp + cr_xm + cr_yp + cr_ym)
-        fx_craft += fl * (cr_xp - cr_xm) * p_tot * area + n_craft_tan_x * (2.0 * dx * mu_c * u)
-        fz_craft += fl * (cr_zp - cr_zm) * p_tot * area + n_craft_tan_z * (2.0 * dx * mu_c * w)
+        vel_c = (u, v, w)
+        tau_x = spalding_axis_wall_stress_py(vel_c, 0, rho_c, nu_mol, dx, fl * (cr_xp + cr_xm))
+        tau_y = spalding_axis_wall_stress_py(vel_c, 1, rho_c, nu_mol, dx, fl * (cr_yp + cr_ym))
+        tau_z = spalding_axis_wall_stress_py(vel_c, 2, rho_c, nu_mol, dx, fl * (cr_zp + cr_zm))
+        fx_craft += fl * (cr_xp - cr_xm) * p_tot * area + (tau_x[0] + tau_y[0] + tau_z[0]) * area
+        fz_craft += fl * (cr_zp - cr_zm) * p_tot * area + (tau_x[2] + tau_y[2] + tau_z[2]) * area
 
     return ((water_vol, mix_ke), ((px_mom, pz_mom), (fx_craft, fz_craft)))
 
@@ -1112,6 +1123,22 @@ def spalding_wall_law_py(u_tan, y_wall, nu_mol, kappa=0.41, inv_e=1.0 / 9.8):
     u_tau = (nu_safe * y_plus) / y_safe
     nu_t_wall = (nu_safe * (inv_e * exc) / max(u_plus, 1e-12)) if u_plus > 1e-12 else 0.0
     return u_tau, nu_t_wall
+
+
+def spalding_axis_wall_stress_py(vel_c, ax, rho_c, nu_mol, dx, n_wall_faces):
+    if n_wall_faces > 0.5:
+        u_tan = (
+            0.0 if ax == 0 else vel_c[0],
+            0.0 if ax == 1 else vel_c[1],
+            0.0 if ax == 2 else vel_c[2],
+        )
+        u_tan_sq = u_tan[0] * u_tan[0] + u_tan[1] * u_tan[1] + u_tan[2] * u_tan[2]
+        u_tan_mag = math.sqrt(u_tan_sq + 1e-24)
+        u_tau, _ = spalding_wall_law_py(u_tan_mag if u_tan_sq > 1e-24 else 0.0, 0.5 * dx, nu_mol)
+        tau_mag = rho_c * (u_tau * u_tau) * n_wall_faces
+        scale = (tau_mag / u_tan_mag) if u_tan_sq > 1e-24 else 0.0
+        return (u_tan[0] * scale, u_tan[1] * scale, u_tan[2] * scale)
+    return (0.0, 0.0, 0.0)
 
 
 def if_sdf_spalding_wall_py(c, xm, xp, ym, yp, zm, zp, dx, nu_mol):
@@ -1380,28 +1407,33 @@ def oracle_if2_sdf_mom_sa_predict(grid, dims, cfg):
         fs_damp = 1.0 / (1.0 + 0.5 * dx * dx * da_sq)
 
         u_tau, nu_t_wall, d_area, n_hat, _ = if_sdf_spalding_wall_py(c, cm[0], cp[0], cm[1], cp[1], cm[2], cp[2], dx, nu_mol)
+        nu_cap = max(0.0, 0.08 * (dx * dx) / dt - nu_mol)
         nu_dest = 0.0625 * nu_t * nu_t * inv_dx2
         nu_raw = nu_t + dt * (0.1355 * s_mag * nu_t * fs_damp + 1.5 * (nu_mol + nu_t) * lap_nu - adv_nu - nu_dest)
-        sgs_floor = max(max(((0.16 * dx) ** 2) * s_mag * fs_damp, 1e-6), nu_t_wall * fs_damp)
-        nu_new = clamp_py(nu_raw, sgs_floor, 0.5 * dx) * fl * pore
+        sgs_floor = min(max(max(((0.16 * dx) ** 2) * s_mag * fs_damp, 1e-6), nu_t_wall * fs_damp), nu_cap)
+        nu_new = clamp_py(nu_raw, sgs_floor, nu_cap) * fl * pore
 
         mu_c = mu_of(alpha) + rho_c * nu_new
+        ns_c = not_solid_of(bc) * (1.0 if chi < 0.5 else 0.0)
         adv_tot = [0.0, 0.0, 0.0]
         vf_tot = [0.0, 0.0, 0.0]
         for ax in range(3):
             op_m = sdf_face_open_p_py(cm[ax], c)
             op_p = sdf_face_open_p_py(c, cp[ax])
+            wall_m = ns_c * (1.0 - not_solid_of(cm[ax][3]))
+            wall_p = ns_c * (1.0 - not_solid_of(cp[ax][3]))
             q_m = [lerp_py(vel_c[j], cm[ax][6 + j], op_m) for j in range(3)]
             q_p = [lerp_py(vel_c[j], cp[ax][6 + j], op_p) for j in range(3)]
             va = vel_c[ax]
             mu_m = mu_of(cm[ax][0]) + rho_of(cm[ax][0]) * cm[ax][1]
             mu_p = mu_of(cp[ax][0]) + rho_of(cp[ax][0]) * cp[ax][1]
-            muf_p = 0.5 * (mu_c + mu_p) * op_p
-            muf_m = 0.5 * (mu_c + mu_m) * op_m
+            muf_p = ((2.0 * mu_c * mu_p) / (mu_c + mu_p + 1e-12)) * op_p
+            muf_m = ((2.0 * mu_c * mu_m) / (mu_c + mu_m + 1e-12)) * op_m
+            wall_tau = spalding_axis_wall_stress_py(vel_c, ax, rho_c, nu_mol, dx, wall_p + wall_m)
             for j in range(3):
                 dq_upw = (vel_c[j] - q_m[j]) if va >= 0.0 else (q_p[j] - vel_c[j])
                 adv_tot[j] += dq_upw * (va * inv_dx)
-                vf_tot[j] += ((cp[ax][6 + j] - vel_c[j]) * muf_p - (vel_c[j] - cm[ax][6 + j]) * muf_m) * inv_dx
+                vf_tot[j] += ((cp[ax][6 + j] - vel_c[j]) * muf_p - (vel_c[j] - cm[ax][6 + j]) * muf_m) * inv_dx - wall_tau[j]
 
         q_pred = [vel_c[j] + (vf_tot[j] * (inv_dx / rho_c) - adv_tot[j]) * dt for j in range(3)]
         vel_out = if_sdf_apply_wall_bc_py(q_pred, chi, bc, u_tau, d_area, n_hat, [cm[2][6], cm[2][7], cm[2][8]], u_inf, dt, dx)
@@ -1420,7 +1452,6 @@ def oracle_if2_sdf_mom_les_predict(grid, dims, cfg):
     inv_2dx = 0.5 / dx
     dx2 = dx * dx
     dt_over_dx = dt * inv_dx
-    nu_cap = 0.12 * dx2 / dt
 
     out = []
     for idx, c in enumerate(grid):
@@ -1429,6 +1460,7 @@ def oracle_if2_sdf_mom_les_predict(grid, dims, cfg):
         pore = clamp_py(1.0 - chi, 0.0, 1.0)
         rho_c = rho_of(alpha)
         nu_mol = mu_of(alpha) / rho_c
+        nu_cap = max(0.0, 0.08 * dx2 / dt - nu_mol)
         vel_c = [u, v, w]
 
         cm1 = [nbr_m1[ax][idx] for ax in range(3)]
@@ -1466,11 +1498,14 @@ def oracle_if2_sdf_mom_les_predict(grid, dims, cfg):
         nu_sgs = min(max(nu_vreman, nu_t_wall) * f_fs, nu_cap) * fl * pore
 
         mu_c = mu_of(alpha) + rho_c * nu_sgs
+        ns_c = not_solid_of(bc) * (1.0 if chi < 0.5 else 0.0)
         adv_tot = [0.0, 0.0, 0.0]
         vf_tot = [0.0, 0.0, 0.0]
         for ax in range(3):
             op_m1 = sdf_face_open_p_py(cm1[ax], c)
             op_p1 = sdf_face_open_p_py(c, cp1[ax])
+            wall_m1 = ns_c * (1.0 - not_solid_of(cm1[ax][3]))
+            wall_p1 = ns_c * (1.0 - not_solid_of(cp1[ax][3]))
             op_m2 = sdf_face_open_p_py(cm2[ax], cm1[ax])
             op_p2 = sdf_face_open_p_py(cp1[ax], cp2[ax])
             rho_m = rho_of(cm1[ax][0])
@@ -1487,13 +1522,14 @@ def oracle_if2_sdf_mom_les_predict(grid, dims, cfg):
             w_ef = (1.0 - ce3) * op_p1
             mu_p = mu_of(cp1[ax][0]) + rho_p * cp1[ax][1]
             muf_e = ((2.0 * mu_c * mu_p) / (mu_c + mu_p + 1e-12)) * op_p1
+            wall_tau = spalding_axis_wall_stress_py(vel_c, ax, rho_c, nu_mol, dx, wall_p1 + wall_m1)
 
             for j in range(3):
                 qm2, qm1, qc, qp1, qp2 = cm2[ax][6 + j], cm1[ax][6 + j], vel_c[j], cp1[ax][6 + j], cp2[ax][6 + j]
                 qw = tvd_lw_face_py(qm1, qc, (qm1 - qm2) * op_m2, (qc - qp1) * op_p1, u_wn, w_wf)
                 qe = tvd_lw_face_py(qc, qp1, (qc - qm1) * op_m1, (qp1 - qp2) * op_p2, u_en, w_ef)
                 adv_tot[j] += ((qe - qc) * u_en + (qc - qw) * u_wn) * inv_dx
-                vf_tot[j] += ((qp1 - qc) * muf_e - (qc - qm1) * muf_w) * inv_dx
+                vf_tot[j] += ((qp1 - qc) * muf_e - (qc - qm1) * muf_w) * inv_dx - wall_tau[j]
 
         q_pred = [vel_c[j] + (vf_tot[j] * (inv_dx / rho_c) - adv_tot[j]) * dt for j in range(3)]
         vel_out = if_sdf_apply_wall_bc_py(q_pred, chi, bc, u_tau, d_area, n_hat, [cm1[2][6], cm1[2][7], cm1[2][8]], u_inf, dt, dx)
@@ -1926,6 +1962,8 @@ def generate_problems():
             "title": "3D Consistent Coupled 2-Subcycle Frozen-Flux CICSAM/MULES VOF + Matched Velocity Projection",
             "effect": "( StateGrid Dims Cfg -- StateGrid )",
             "description": "Computes the solenoidal projected face Courant flux ONCE from post-Poisson (alpha^n, u*, p_rgh^n), runs 2 Zalesak-MULES + 3D CICSAM subcycles on alpha with that frozen flux, corrects velocity using alpha^n with CFL-derived +/-0.5*dx/dt guard, and shifts p_rgh continuously by (rho(alpha^{n+1}) - rho(alpha^n))*gz for exact z_ref shift invariance.",
+            "tol": 5e-6,
+            "g3_budget": "F32 hydrostatic warm-start shift p_old + (rho(a_new) - rho(a_old)) * gz amplifies 1-ULP F32 alpha quantization by ~245 Pa (~1.6e-6 rel vs 64-bit C99 oracle)",
             "tests": make_tc(oracle_if5_vof_vel_step, grids=if5_grids),
         },
     ]

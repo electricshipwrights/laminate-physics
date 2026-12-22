@@ -21,6 +21,23 @@ def axisTan(v, ax) = Vec3(
   select(ax == 2, 0.0, v.z),
 )
 
+// Unified Spalding (1961) smooth-wall tangential shear stress on Cartesian solid faces at
+// wall distance y_w = 0.5 * dx. Reduces identically to laminar no-slip 2 * mu_mol * u_tan / dx
+// in the viscous sublayer (y+ <= 5) and follows the smooth-wall log-law at high Re without
+// depending on undamped cell-centered eddy viscosity mu_t.
+def spaldingAxisWallStress(velC, ax, rhoC, nuMol, dx, nWallFaces) = {
+  if (nWallFaces > 0.5) {
+    val uTan = axisTan(velC, ax)
+    val uTanSq = uTan.normSq
+    val uTanMag = (uTanSq + 1e-24).sqrt
+    val (utNut, _) = spaldingWallLaw(select(uTanSq > 1e-24, uTanMag, 0.0), 0.5 * dx, nuMol)
+    val tauMag = rhoC * utNut.re.sq * nWallFaces
+    uTan * select(uTanSq > 1e-24, tauMag / uTanMag, 0.0)
+  } else {
+    Vec3(0.0, 0.0, 0.0)
+  }
+}
+
 def ifGsqAxis(aC, cm, cp) = {
   val am = lerp(aC, cm._1._1.re, isFluidOf(cm._1._2.im))
   val ap = lerp(aC, cp._1._1.re, isFluidOf(cp._1._2.im))
@@ -114,13 +131,16 @@ def ifSaAxisStat(c, cm, cp, va, invDx, inv2Dx, invDx2) = {
   val dnuUpw = select(va >= 0.0, nuT - nuM, nuP - nuT)
   val advNu = va * dnuUpw * invDx
 
-  val vM = select(opM > 0.5, cm._2._1, -velC)
-  val vP = select(opP > 0.5, cp._2._1, -velC)
+  // Wall-function boundary treatment: `spaldingAxisWallStress` models the subgrid wall-layer
+  // shear at y_w = 0.5*dx, so wall faces use zero-gradient velocity ghosts here instead of
+  // laminar `-velC` reflection (which would inject an unphysical u/dx strain spike into SA).
+  val vM = select(opM > 0.5, cm._2._1, velC)
+  val vP = select(opP > 0.5, cp._2._1, velC)
   val gVec = (vP - vM) * inv2Dx
   (Vec3(daSq, lapNu, advNu), gVec)
 }
 
-def ifSaAxisMom(c, cm, cp, va, ax, muC, invDx) = {
+def ifSaAxisMom(c, cm, cp, va, ax, rhoC, nuMol, muC, dx, invDx) = {
   val nsC = notSolidOf(c._1._2.im)
   val velC = c._2._1
   val opM = nsC * notSolidOf(cm._1._2.im)
@@ -139,13 +159,9 @@ def ifSaAxisMom(c, cm, cp, va, ax, muC, invDx) = {
   val mufM = harmMean(muC, muM) * opM
   val fp = (cp._2._1 - velC) * (mufP * invDx)
   val fm = (velC - cm._2._1) * (mufM * invDx)
-  // Consistent no-slip tangential wall shear tau_w = -mu_C * u_tan / (0.5 * dx) on solid faces
+  // Spalding (1961) wall-function tangential shear on solid faces at y_w = 0.5 * dx
   // (exact Newton's-3rd-law counterpart to `if6ForceCell`; normal viscous flux on walls is 0).
-  // Note: `muC = muOf(alpha) + rhoC * nuNew` includes eddy viscosity, and this simplified SA-style
-  // variant has no wall-distance damping (`d`/`fw`), so `nuT` does not vanish at solid walls; wall
-  // friction magnitude on the SA path is therefore governed by the eddy-viscosity floor/cap rather
-  // than a calibrated wall model (e.g. ~200x higher than Vreman-LES laminar wall friction in Test 2a).
-  val wallF = axisTan(velC, ax) * (-2.0 * muC * invDx * (wallP + wallM))
+  val wallF = spaldingAxisWallStress(velC, ax, rhoC, nuMol, dx, wallP + wallM) * (-1.0)
   (advQ, fp - fm + wallF)
 }
 
@@ -190,9 +206,9 @@ def if2MomSaCell(c, nbr6, cfg) = {
   val nuNew = nuRaw.clamp(sgsFloor, nuCap) * fl
 
   val muC = muOf(alpha) + rhoC * nuNew
-  val (adv0, vf0) = ifSaAxisMom(c, xm, xp, velC.x, 0, muC, invDx)
-  val (adv1, vf1) = ifSaAxisMom(c, ym, yp, velC.y, 1, muC, invDx)
-  val (adv2, vf2) = ifSaAxisMom(c, zm, zp, velC.z, 2, muC, invDx)
+  val (adv0, vf0) = ifSaAxisMom(c, xm, xp, velC.x, 0, rhoC, nuMol, muC, dx, invDx)
+  val (adv1, vf1) = ifSaAxisMom(c, ym, yp, velC.y, 1, rhoC, nuMol, muC, dx, invDx)
+  val (adv2, vf2) = ifSaAxisMom(c, zm, zp, velC.z, 2, rhoC, nuMol, muC, dx, invDx)
   val advTot = adv0 + adv1 + adv2
   val viscAcc = (vf0 + vf1 + vf2) * (invDx / rhoC)
   val qPred = velC + (viscAcc - advTot) * dt
@@ -228,14 +244,14 @@ def ifLesGradAxis(c, cm1, cp1, inv2Dx) = {
   val aM = select(opM1 > 0.5, cm1._1._1.re, alpha)
   val aP = select(opP1 > 0.5, cp1._1._1.re, alpha)
   val daSq = ((aP - aM) * inv2Dx).sq
-  val vM = select(opM1 > 0.5, cm1._2._1, -velC)
-  val vP = select(opP1 > 0.5, cp1._2._1, -velC)
+  // Wall-function boundary treatment: wall faces use zero-gradient velocity ghosts here while
+  // `spaldingAxisWallStress` applies the Spalding (1961) wall shear stress at y_w = 0.5*dx.
+  val vM = select(opM1 > 0.5, cm1._2._1, velC)
+  val vP = select(opP1 > 0.5, cp1._2._1, velC)
   (daSq, (vP - vM) * inv2Dx)
 }
 
-def ifLesMomAxis(c, cm2, cm1, cp1, cp2, ax, muC, dtOverDx, invDx) = {
-  val alpha = c._1._1.re
-  val rhoC = rhoOf(alpha)
+def ifLesMomAxis(c, cm2, cm1, cp1, cp2, ax, rhoC, nuMol, muC, dx, dtOverDx, invDx) = {
   val nsC = notSolidOf(c._1._2.im)
   val velC = c._2._1
 
@@ -274,9 +290,9 @@ def ifLesMomAxis(c, cm2, cm1, cp1, cp2, ax, muC, dtOverDx, invDx) = {
   val qw = tvdLwFaceVec3(qM1, velC, (qM1 - qM2) * opM2, (velC - qP1) * opP1, uWn, wWf)
   val qe = tvdLwFaceVec3(velC, qP1, (velC - qM1) * opM1, (qP1 - qP2) * opP2, uEn, wEf)
   val advQ = ((qe - velC) * uEn + (velC - qw) * uWn) * invDx
-  // Consistent no-slip tangential wall shear tau_w = -mu_C * u_tan / (0.5 * dx) on solid faces
+  // Spalding (1961) wall-function tangential shear on solid faces at y_w = 0.5 * dx
   // (exact Newton's-3rd-law counterpart to `if6ForceCell`; normal viscous flux on walls is 0).
-  val wallF = axisTan(velC, ax) * (-2.0 * muC * invDx * (wallP1 + wallM1))
+  val wallF = spaldingAxisWallStress(velC, ax, rhoC, nuMol, dx, wallP1 + wallM1) * (-1.0)
   val viscF = ((qP1 - velC) * mufE - (velC - qM1) * mufW) * invDx + wallF
   (advQ, viscF)
 }
@@ -315,9 +331,9 @@ def if2MomLesCell(c, nbr6_1, nbr6_2, cfg) = {
   val nuSgs = (nuVreman * fFs).min(nuCap) * fl
 
   val muC = muOf(alpha) + rhoC * nuSgs
-  val (adv0, vf0) = ifLesMomAxis(c, xm2, xm1, xp1, xp2, 0, muC, dtOverDx, invDx)
-  val (adv1, vf1) = ifLesMomAxis(c, ym2, ym1, yp1, yp2, 1, muC, dtOverDx, invDx)
-  val (adv2, vf2) = ifLesMomAxis(c, zm2, zm1, zp1, zp2, 2, muC, dtOverDx, invDx)
+  val (adv0, vf0) = ifLesMomAxis(c, xm2, xm1, xp1, xp2, 0, rhoC, nuMol, muC, dx, dtOverDx, invDx)
+  val (adv1, vf1) = ifLesMomAxis(c, ym2, ym1, yp1, yp2, 1, rhoC, nuMol, muC, dx, dtOverDx, invDx)
+  val (adv2, vf2) = ifLesMomAxis(c, zm2, zm1, zp1, zp2, 2, rhoC, nuMol, muC, dx, dtOverDx, invDx)
 
   val advTot = adv0 + adv1 + adv2
   val viscAcc = (vf0 + vf1 + vf2) * (invDx / rhoC)
@@ -469,7 +485,7 @@ def if6ForceCell(c, nbr6, cfg) = {
 
   val fl = isFluidOf(bc)
   val rhoC = rhoOf(alpha)
-  val muC = muOf(alpha) + rhoC * nuT
+  val nuMol = muOf(alpha) / rhoC
   val pTot = pRgh - rhoC * gz
 
   val waterVol = fl * alpha * dv
@@ -485,12 +501,14 @@ def if6ForceCell(c, nbr6, cfg) = {
   val crZp = isCraftOf(zp._1._2.im)
   val crZm = isCraftOf(zm._1._2.im)
 
-  // Tangential craft faces only: on +/-x faces u is normal (du/dx = 0 at a no-slip wall by div u = 0),
-  // so viscous x-shear acts on +/-y and +/-z faces; symmetrically viscous z-shear acts on +/-x and +/-y faces.
-  val nCraftTanX = fl * (crYp + crYm + crZp + crZm)
-  val nCraftTanZ = fl * (crXp + crXm + crYp + crYm)
-  val fxCraft = fl * (crXp - crXm) * pTot * area + nCraftTanX * (2.0 * dx * muC * vel.x)
-  val fzCraft = fl * (crZp - crZm) * pTot * area + nCraftTanZ * (2.0 * dx * muC * vel.z)
+  // Spalding (1961) tangential craft wall shear (exact Newton's-3rd-law counterpart to `ifSaAxisMom`
+  // and `ifLesMomAxis`; on +/-x faces u is normal so `tauX.x == 0`, on +/-z faces `tauZ.z == 0`).
+  val tauX = spaldingAxisWallStress(vel, 0, rhoC, nuMol, dx, fl * (crXp + crXm))
+  val tauY = spaldingAxisWallStress(vel, 1, rhoC, nuMol, dx, fl * (crYp + crYm))
+  val tauZ = spaldingAxisWallStress(vel, 2, rhoC, nuMol, dx, fl * (crZp + crZm))
+  val tauTot = tauX + tauY + tauZ
+  val fxCraft = fl * (crXp - crXm) * pTot * area + tauTot.x * area
+  val fzCraft = fl * (crZp - crZm) * pTot * area + tauTot.z * area
 
   (Complex(waterVol, mixKe), (Complex(pxMom, pzMom), Complex(fxCraft, fzCraft)))
 }
@@ -696,10 +714,13 @@ def ifSdfSaAxisStat(c, cm, cp, va, invDx, inv2Dx, invDx2) = {
   (Vec3(daSq, lapNu, advNu), gVec)
 }
 
-def ifSdfSaAxisMom(c, cm, cp, va, muC, invDx) = {
+def ifSdfSaAxisMom(c, cm, cp, va, ax, rhoC, nuMol, muC, dx, invDx) = {
   val velC = c._2._1
+  val nsC = notSolidOf(c._1._1._2.im) * select(c._1._2.im < 0.5, 1.0, 0.0)
   val opM = sdfFaceOpenP(cm, c)
   val opP = sdfFaceOpenP(c, cp)
+  val wallM = nsC * (1.0 - notSolidOf(cm._1._1._2.im))
+  val wallP = nsC * (1.0 - notSolidOf(cp._1._1._2.im))
 
   val qM = velC.lerpTo(cm._2._1, opM)
   val qP = velC.lerpTo(cp._2._1, opP)
@@ -708,11 +729,12 @@ def ifSdfSaAxisMom(c, cm, cp, va, muC, invDx) = {
 
   val muM = muOf(cm._1._1._1.re) + rhoOf(cm._1._1._1.re) * cm._1._1._1.im
   val muP = muOf(cp._1._1._1.re) + rhoOf(cp._1._1._1.re) * cp._1._1._1.im
-  val mufP = 0.5 * (muC + muP) * opP
-  val mufM = 0.5 * (muC + muM) * opM
+  val mufP = harmMean(muC, muP) * opP
+  val mufM = harmMean(muC, muM) * opM
   val fp = (cp._2._1 - velC) * (mufP * invDx)
   val fm = (velC - cm._2._1) * (mufM * invDx)
-  (advQ, fp - fm)
+  val wallF = spaldingAxisWallStress(velC, ax, rhoC, nuMol, dx, wallP + wallM) * (-1.0)
+  (advQ, fp - fm + wallF)
 }
 
 def if2SdfMomSaCell(c, nbr6, cfg) = {
@@ -732,6 +754,7 @@ def if2SdfMomSaCell(c, nbr6, cfg) = {
   val pore = (1.0 - chi).clamp(0.0, 1.0)
   val rhoC = rhoOf(alpha)
   val nuMol = muOf(alpha) / rhoC
+  val nuCap = (0.08 * dx.sq / dt - nuMol).posPart
 
   val ((xm, xp), ((ym, yp), (zm, zp))) = nbr6
   val (st0, g0) = ifSdfSaAxisStat(c, xm, xp, velC.x, invDx, inv2Dx, invDx2)
@@ -745,13 +768,13 @@ def if2SdfMomSaCell(c, nbr6, cfg) = {
   val (utNut, (dArea, (nHat, _))) = ifSdfSpaldingWall(c, nbr6, dx, nuMol)
   val nuDest = 0.0625 * nuT.sq * invDx2
   val nuRaw = nuT + dt * (0.1355 * sMag * nuT * fsDamp + 1.5 * (nuMol + nuT) * stSum.y - stSum.z - nuDest)
-  val sgsFloor = ((0.16 * dx).sq * sMag * fsDamp).max(1e-6).max(utNut.im * fsDamp)
-  val nuNew = nuRaw.clamp(sgsFloor, 0.5 * dx) * fl * pore
+  val sgsFloor = ((0.16 * dx).sq * sMag * fsDamp).max(1e-6).max(utNut.im * fsDamp).min(nuCap)
+  val nuNew = nuRaw.clamp(sgsFloor, nuCap) * fl * pore
 
   val muC = muOf(alpha) + rhoC * nuNew
-  val (adv0, vf0) = ifSdfSaAxisMom(c, xm, xp, velC.x, muC, invDx)
-  val (adv1, vf1) = ifSdfSaAxisMom(c, ym, yp, velC.y, muC, invDx)
-  val (adv2, vf2) = ifSdfSaAxisMom(c, zm, zp, velC.z, muC, invDx)
+  val (adv0, vf0) = ifSdfSaAxisMom(c, xm, xp, velC.x, 0, rhoC, nuMol, muC, dx, invDx)
+  val (adv1, vf1) = ifSdfSaAxisMom(c, ym, yp, velC.y, 1, rhoC, nuMol, muC, dx, invDx)
+  val (adv2, vf2) = ifSdfSaAxisMom(c, zm, zp, velC.z, 2, rhoC, nuMol, muC, dx, invDx)
   val advTot = adv0 + adv1 + adv2
   val viscAcc = (vf0 + vf1 + vf2) * (invDx / rhoC)
   val qPred = velC + (viscAcc - advTot) * dt
@@ -773,13 +796,14 @@ def ifSdfLesGradAxis(c, cm1, cp1, inv2Dx) = {
   (daSq, (vP - vM) * inv2Dx)
 }
 
-def ifSdfLesMomAxis(c, cm2, cm1, cp1, cp2, ax, muC, dtOverDx, invDx) = {
-  val alpha = c._1._1._1.re
-  val rhoC = rhoOf(alpha)
+def ifSdfLesMomAxis(c, cm2, cm1, cp1, cp2, ax, rhoC, nuMol, muC, dx, dtOverDx, invDx) = {
   val velC = c._2._1
+  val nsC = notSolidOf(c._1._1._2.im) * select(c._1._2.im < 0.5, 1.0, 0.0)
 
   val opM1 = sdfFaceOpenP(cm1, c)
   val opP1 = sdfFaceOpenP(c, cp1)
+  val wallM1 = nsC * (1.0 - notSolidOf(cm1._1._1._2.im))
+  val wallP1 = nsC * (1.0 - notSolidOf(cp1._1._1._2.im))
   val opM2 = sdfFaceOpenP(cm2, cm1)
   val opP2 = sdfFaceOpenP(cp1, cp2)
 
@@ -809,7 +833,8 @@ def ifSdfLesMomAxis(c, cm2, cm1, cp1, cp2, ax, muC, dtOverDx, invDx) = {
   val qw = tvdLwFaceVec3(qM1, velC, (qM1 - qM2) * opM2, (velC - qP1) * opP1, uWn, wWf)
   val qe = tvdLwFaceVec3(velC, qP1, (velC - qM1) * opM1, (qP1 - qP2) * opP2, uEn, wEf)
   val advQ = ((qe - velC) * uEn + (velC - qw) * uWn) * invDx
-  val viscF = ((qP1 - velC) * mufE - (velC - qM1) * mufW) * invDx
+  val wallF = spaldingAxisWallStress(velC, ax, rhoC, nuMol, dx, wallP1 + wallM1) * (-1.0)
+  val viscF = ((qP1 - velC) * mufE - (velC - qM1) * mufW) * invDx + wallF
   (advQ, viscF)
 }
 
@@ -821,7 +846,6 @@ def if2SdfMomLesCell(c, nbr6_1, nbr6_2, cfg) = {
   val inv2Dx = 0.5 / dx
   val dx2 = dx.sq
   val dtOverDx = dt * invDx
-  val nuCap = 0.12 * dx2 / dt
 
   val alpha = c._1._1._1.re
   val bc = c._1._1._2.im
@@ -831,6 +855,7 @@ def if2SdfMomLesCell(c, nbr6_1, nbr6_2, cfg) = {
   val pore = (1.0 - chi).clamp(0.0, 1.0)
   val rhoC = rhoOf(alpha)
   val nuMol = muOf(alpha) / rhoC
+  val nuCap = (0.08 * dx2 / dt - nuMol).posPart
 
   val ((xm1, xp1), ((ym1, yp1), (zm1, zp1))) = nbr6_1
   val ((xm2, xp2), ((ym2, yp2), (zm2, zp2))) = nbr6_2
@@ -846,9 +871,9 @@ def if2SdfMomLesCell(c, nbr6_1, nbr6_2, cfg) = {
   val nuSgs = (nuVreman.max(utNut.im) * fFs).min(nuCap) * fl * pore
 
   val muC = muOf(alpha) + rhoC * nuSgs
-  val (adv0, vf0) = ifSdfLesMomAxis(c, xm2, xm1, xp1, xp2, 0, muC, dtOverDx, invDx)
-  val (adv1, vf1) = ifSdfLesMomAxis(c, ym2, ym1, yp1, yp2, 1, muC, dtOverDx, invDx)
-  val (adv2, vf2) = ifSdfLesMomAxis(c, zm2, zm1, zp1, zp2, 2, muC, dtOverDx, invDx)
+  val (adv0, vf0) = ifSdfLesMomAxis(c, xm2, xm1, xp1, xp2, 0, rhoC, nuMol, muC, dx, dtOverDx, invDx)
+  val (adv1, vf1) = ifSdfLesMomAxis(c, ym2, ym1, yp1, yp2, 1, rhoC, nuMol, muC, dx, dtOverDx, invDx)
+  val (adv2, vf2) = ifSdfLesMomAxis(c, zm2, zm1, zp1, zp2, 2, rhoC, nuMol, muC, dx, dtOverDx, invDx)
 
   val advTot = adv0 + adv1 + adv2
   val viscAcc = (vf0 + vf1 + vf2) * (invDx / rhoC)
