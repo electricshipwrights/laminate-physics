@@ -23,8 +23,6 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, hy
 | `interfoam` | · | · | · | · | ✓ | · | · | · |
 | `seakeep 6DOF` | · | · | · | · | · | ✓ | ✓ | ✓ |
 | `seakeep FSI` | · | · | · | · | · | · | ✓ | ✓ |
-| `sdf_brick` | · | · | · | · | · | · | ✓ | · |
-| `sdf_foil` | · | · | · | · | · | · | ~ | ✓ |
 
 - **Poly:** 2D station polygons (`8` verts/station; `9` fixed or runtime `[S]`).
 - **Quad / Wake / FS:** 3D body quad panels, 3D lifting-wake strips, 2D curvilinear free-surface panels.
@@ -50,8 +48,6 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, hy
 | `interfoam` | ✓ | · | · | · | · | · | · |
 | `seakeep 6DOF` | ✓ | ✓ | ✓ | ✓ | ✓ | · | · |
 | `seakeep FSI` | ✓ | · | · | · | · | ✓ | ✓ |
-| `sdf_brick` | · | · | · | · | ~ | ✓ | ✓ |
-| `sdf_foil` | · | · | · | · | ~ | ✓ | ✓ |
 
 - **1DOF / 2DOF / Heel:** Sinkage (`g3`), coupled sinkage+trim (`g5/g6/m2`, `r5`, `wave_ib_equilibrium`), and parallel heel sweeps (`g5/g6`). `rankine` `r5` is `~` (reliable at low `Fn ≈ 0.28–0.30`; falls back to `m2` at higher `Fn`).
 - **6DOF:** `seakeep 6DOF` unlocks any subset via `dof_mask` + soft mooring. `sdf_brick` / `sdf_foil` are `~` (geometry query at any `SE(3)` pose, not a body integrator). `froude` is `~` (matrix assembly kernels only).
@@ -131,5 +127,3 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, hy
 | `interfoam` | `F32` | 102k / 573k / 1.1M | M1: `1.7–5` / `37–40` / `61–70 ms`/st (`14–31×` C99) |
 | `seakeep 6DOF` | `F32` | 102k / 164k cells | M1: `9.8` / `15.1 ms`/st; **M4 Max:** `2.0` / `3.6 ms`/st |
 | `seakeep FSI` | `F64` | `24×12×12` (3.5k) | C99: `168 ms` fwd / `984 ms` VJP (`5.9×` primal) |
-| `sdf_brick` | `F32/64` | 102k pts / 1 frame | M1: `< 1 ms` query / `~10–50 ms` render; `< 1 min` bake |
-| `sdf_foil` | `F32/64` | 102k pts (OBB) | Few ms culled (high ALU inside OBB only) |
