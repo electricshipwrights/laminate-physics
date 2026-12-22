@@ -48,6 +48,11 @@ python3 scripts/validate_rankine_m2.py --backend metal --only kelvin,wigley
 python3 scripts/validate_wave_ib.py
 python3 scripts/validate_wave_ib.py --only michell,kajitani,cat --skip-missing-bricks
 
+# Score recorded GPU results (VOF, LES, interfoam, seakeeping) against `future_phase_gates` in `validation/baselines.json`.
+# Runs no solver: re-run the benchmark scripts first, or it scores the checked-in result JSONs, some of which are archived.
+# Exit codes: 1 if any target is missed, 2 if results cannot be read, 0 if all targets are met
+python3 scripts/check_validation_targets.py
+
 # Regenerate the 4 fixed-grid validation meshes deterministically
 python3 scripts/gen_validation_meshes.py
 ```
