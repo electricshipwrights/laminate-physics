@@ -33,6 +33,8 @@ kernel def h105_sdf2_f32[N](
 
 // Smoothed near-surface area functional: `lam check -grad` verifies reverse mode with respect to every
 // section parameter (through `.solves` at the foot point) and the query points.
+// Stage `phis` with `.toBuf` before `.sum` (matching `h105_foil3d_volume_f64` / `h105_craft_volume_f64`)
+// so `.solves` reverse-mode codegen stays bounded instead of blowing up inside a fused map-reduce.
 @grad
 kernel def h105_band_area_f64[N](
   pts:    Buf[Complex[F64], N],
@@ -40,8 +42,11 @@ kernel def h105_band_area_f64[N](
   epsSdf: F64,
 ): F64 = {
   val c = h105Resolve(params)
-  pts.view.map { q =>
+  val phis = pts.view.map { q =>
     val (phi, _) = h105Sdf2(c, q)
+    phi
+  }.toBuf
+  phis.view.zip(pts.view).map { (phi, q) =>
     val t = (0.5 - phi / (2.0 * epsSdf)).clamp01
     t * t * (3.0 - 2.0 * t) * (1.0 + 0.3 * q.re)
   }.sum

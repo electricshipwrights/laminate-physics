@@ -49,10 +49,6 @@ case class Vec3(x, y, z) {
     x * other.y - y * other.x,
   )
   def lerpTo(other, t) = Vec3(lerp(x, other.x, t), lerp(y, other.y, t), lerp(z, other.z, t))
-  def brinkman(uTarget, pen) = {
-    val inv = 1.0 / (1.0 + pen)
-    Vec3((x + uTarget.x * pen) * inv, (y + uTarget.y * pen) * inv, (z + uTarget.z * pen) * inv)
-  }
   def clampEach(lo, hi) = Vec3(x.clamp(lo, hi), y.clamp(lo, hi), z.clamp(lo, hi))
 }
 

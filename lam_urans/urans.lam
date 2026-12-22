@@ -1,4 +1,4 @@
-// 3D D3Q19 Regularized Lattice-Boltzmann + Spalart-Allmaras URANS per-thread math (.lam).
+// 3D D3Q19 Regularized Lattice-Boltzmann + Spalart-Allmaras (1992) URANS per-thread math (.lam).
 package cfd.urans
 
 import stdlib.core.*
@@ -6,6 +6,10 @@ import stdlib.vec.*
 import stdlib.lbm.*
 import stdlib.turbulence.*
 
+// Single-cell 2nd-order Hermite Regularized D3Q19 collision with SA eddy viscosity.
+// Returns (Complex(omega, |S|), fCol), where |S| is the local strain-rate magnitude from Pi_neq
+// (exposed as a diagnostic by `u2_sa_eddy_and_rlbm_collide`; SA production in `saCellUpdate` uses
+// true 3D vorticity magnitude |Omega| = |curl(u)| from `vortMagNbr6`).
 def rlbmCollide(c19, nuTilde, nu0) = {
   val (rho, u) = d3q19Moments(c19)
   val feq = d3q19Eq(rho, u)
@@ -33,7 +37,70 @@ def rlbmCollideWallModel(c19, nuTilde, nu0, nuWallFloor) = {
   ((Complex(omega, strain), u), fCol)
 }
 
-def saCellUpdate(nuC, nbr6, u, strain, bcCode, wallDist, nu0) = {
+// 3D velocity-gradient rows (dudx, dudy, dudz) from 6-neighbor central differences (dx = 1).
+def velGradRowsNbr6(uNbr6) = {
+  val ((uxm, uxp), ((uym, uyp), (uzm, uzp))) = uNbr6
+  ((uxp - uxm) * 0.5, ((uyp - uym) * 0.5, (uzp - uzm) * 0.5))
+}
+
+// 3D vorticity magnitude |Omega| = sqrt(2 * W_ij * W_ij) = |curl(u)| from central-difference
+// velocity-gradient rows (dudx, dudy, dudz).
+def vortMagFromGradRows(dudx, dudy, dudz) = {
+  val wx = dudy.z - dudz.y
+  val wy = dudz.x - dudx.z
+  val wz = dudx.y - dudy.x
+  (wx.sq + wy.sq + wz.sq).sqrt
+}
+
+def vortMagNbr6(uNbr6) = {
+  val (dudx, (dudy, dudz)) = velGradRowsNbr6(uNbr6)
+  vortMagFromGradRows(dudx, dudy, dudz)
+}
+
+// Jacob-Malaspinas-Sagaut (2018) Hybrid Regularized (HRR) D3Q19 collision with SA eddy viscosity.
+// Reuses the central-difference velocity gradient already gathered for SA vorticity (0 extra loads),
+// blending LBM non-equilibrium stress Pi_neq^LBM with Chapman-Enskog strain stress Pi_neq^FD at
+// sigmaHrr = 0.98 to suppress high-Re (Re = 1e5..1e6) acoustic checkerboard modes without adding
+// artificial eddy viscosity to the SA closure.
+def hrrSaCollideMoments(c19, rho, u, dudx, dudy, dudz, nuTilde, nu0) = {
+  val feq = d3q19Eq(rho, u)
+  val (piLbmDiag, piLbmOff) = neqStressLbm(c19, feq)
+  val nuTot = nu0 + saEddyVisc(nuTilde, nu0)
+  val omega = omegaOf(nuTot)
+  val fdScale = -rho.max(1e-12) * ((1.0 / 6.0) + nuTot)
+  val fdDiag = Vec3(2.0 * dudx.x, 2.0 * dudy.y, 2.0 * dudz.z) * fdScale
+  val fdOff = Vec3(dudx.y + dudy.x, dudx.z + dudz.x, dudy.z + dudz.y) * fdScale
+  val piDiag = fdDiag.lerpTo(piLbmDiag, 0.98)
+  val piOff = fdOff.lerpTo(piLbmOff, 0.98)
+  reconstructCol19(feq, piDiag, piOff, omega)
+}
+
+// Exact Spalart-Allmaras (1992) destruction function:
+//   g = r + cw2 * (r^6 - r),  fw = g * ((1 + cw3^6) / (g^6 + cw3^6))^(1/6)
+// with cw2 = 0.3, cw3 = 2.0 (cw3^6 = 64.0) and r clamped to [0, 10].
+// Factored at g = 2 so all 6th powers stay in [0, 1] (zero F32 overflow up to r = 10);
+// evaluates a^(1/3) for a = sqrt(65 / (1 + q^6)) in [5.70, 8.06] via two Halley steps
+// (< 4.1e-7 max error in F32, < 1.8e-15 in F64, zero transcendentals).
+def saFw(r) = {
+  val rc = r.clamp(0.0, 10.0)
+  val r2 = rc.sq
+  val g = rc + 0.3 * (r2 * r2 * r2 - rc)
+  val gt2 = g > 2.0
+  val scale = select(gt2, 1.0, 0.5 * g)
+  val ratio = select(gt2, 2.0 / g.max(2.0), 0.5 * g)
+  val q2 = ratio.sq
+  val q6 = q2 * q2 * q2
+  val a = (65.0 / (1.0 + q6)).sqrt
+  val y0 = 1.25 + 0.094 * a
+  val y0c = y0 * y0.sq
+  val y1 = y0 * (y0c + 2.0 * a) / (2.0 * y0c + a)
+  val y1c = y1 * y1.sq
+  val y2 = y1 * (y1c + 2.0 * a) / (2.0 * y1c + a)
+  scale * y2
+}
+
+// Spalart-Allmaras (1992, SA-noft2) eddy-viscosity transport update on unit LBM lattice (dx = dt = 1):
+def saCellUpdate(nuC, nbr6, u, vortMag, bcCode, wallDist, nu0) = {
   val ((nxm, nxp), ((nym, nyp), (nzm, nzp))) = nbr6
   val nt = nuC.max(0.0)
 
@@ -50,12 +117,19 @@ def saCellUpdate(nuC, nbr6, u, strain, bcCode, wallDist, nu0) = {
   val fv2 = 1.0 - cf.re / (1.0 + cf.re * cf.im)
   val d2 = wallDist.sq.max(0.25)
   val k2d2 = 0.1681 * d2
-  val sTilde = (strain + (nt / k2d2) * fv2).max(1e-12)
+  val omegaMag = vortMag.max(0.0)
+  val sTilde = (omegaMag + (nt / k2d2) * fv2).max(0.3 * omegaMag)
   val prod = 0.1355 * sTilde * nt
 
-  val r = (nt / (sTilde * k2d2)).min(10.0)
-  val fw = (2.0 * r) / (3.0 + r.sq).sqrt
-  val denom = 1.0 + 3.2391 * fw * (nt / d2)
+  val rDenom = sTilde * k2d2
+  val rCapped = nt >= 10.0 * rDenom
+  val rSafeDenom = select(rCapped, 1.0, rDenom)
+  val r = select(nt <= 0.0, 0.0, select(rCapped, 10.0, nt / rSafeDenom))
+  val fw = saFw(r)
+  val cw1 = 3.2390678167757287
+  val denom = 1.0 + cw1 * fw * (nt / d2)
+  // Explicit 3D SA diffusive + LBM relaxation ceiling in lattice units (dx = dt = 1):
+  // 6*(1+cb2)*nu/sigma < 1 => nu_max ~ 0.0685; cap at 0.05 (tau = 3*(nu0+nu_t) + 0.5 <= 0.65 + 3*nu0).
   val cand = ((nt + adv + diff + prod).max(0.0) / denom).min(0.05)
 
   select(bcCode == 1, 0.0, select(bcCode == 2, 3.0 * nu0, cand))

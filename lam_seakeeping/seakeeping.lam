@@ -6,6 +6,7 @@ import stdlib.core.*
 import stdlib.vec.*
 import stdlib.vof.*
 import stdlib.turbulence.*
+import stdlib.waves.*
 
 def isAtmOf(bc) = select(bc < -1.75, 1.0, 0.0)
 def isFluidDomOf(bc) = select(bc > -1.125, 1.0, 0.0)
@@ -56,7 +57,7 @@ def quatRotTranspose(q1, q2) = {
   )
 }
 
-def hullSdfChi(pos, cfg) = {
+def hullSdfChiWithRot(pos, cfg, rotT) = {
   val hull19 = cfg._2
   val geom6 = hull19._1
   val lH = geom6._1._1.re
@@ -66,9 +67,7 @@ def hullSdfChi(pos, cfg) = {
   val chine = geom6._2.re
   val epsSdf = geom6._2.im
 
-  val pose7 = hull19._2._1
-  val cg = pose7._1
-  val rotT = quatRotTranspose(pose7._2._1, pose7._2._2)
+  val cg = hull19._2._1._1
   val pb = rotT.mulVec(pos - cg)
   val xb = pb.x
   val yb = pb.y
@@ -80,15 +79,17 @@ def hullSdfChi(pos, cfg) = {
   val dxBox = xb.abs - halfL
   val dzBox = (-tH - zb).max(zb - fH)
 
-  val xi = (2.0 * hx) / lH
+  val invL = 1.0 / lH
+  val invT = 1.0 / tH
+  val xi = (2.0 * hx) * invL
   val fx = (1.0 - xi.sq).max(0.0)
-  val dfxDx = -(4.0 / lH) * xi
+  val dfxDx = -(4.0 * invL) * xi
 
-  val s = (-hz / tH).max(0.0)
+  val s = (-hz * invT).max(0.0)
   val omc = 1.0 - chine
   val fz = omc * (1.0 - s.sq) + chine * (1.0 - s)
-  val wSub = (0.5 - zb / (0.5 * tH)).clamp(0.0, 1.0)
-  val dfzDz = wSub * ((omc * (2.0 * s) + chine) / tH)
+  val wSub = (0.5 - zb * (2.0 * invT)).clamp(0.0, 1.0)
+  val dfzDz = wSub * ((omc * (2.0 * s) + chine) * invT)
 
   val halfB = 0.5 * bH
   val yh = halfB * fx * fz
@@ -103,26 +104,19 @@ def hullSdfChi(pos, cfg) = {
   sig.sq * (3.0 - 2.0 * sig)
 }
 
+def hullSdfChi(pos, cfg) = {
+  val pose7 = cfg._2._2._1
+  hullSdfChiWithRot(pos, cfg, quatRotTranspose(pose7._2._1, pose7._2._2))
+}
+
 // Irregular-sea linear component `c = ((amp, (kx, ky)), (omega0, phase))`: psi = kx x + ky y - phase,
 // where the host advances `phase = omega_e t + eps` each step (omega_e = omega0 + kx * uInf).
 def seaCompPsi(pos, c) = c._1._2.re * pos.x + c._1._2.im * pos.y - c._2.im
 
 def seaEtaLin(pos, comps) = comps.foldLeft(0.0) { (acc, c) => acc + c._1._1 * seaCompPsi(pos, c).cos }
 
-// Finite-depth vertical profile of a wave with wavenumber `k`, stretched by the total free-surface elevation
-// `eta` (vertical-shift stretching): returns ((e^{k(s-h)}, e^{-k(s+h)}), (1 - e^{-2kh}, 1 + e^{-2kh})), so that
-// cosh/sinh = (ep + em) / denomS, sinh/sinh = (ep - em) / denomS and cosh/cosh = (ep + em) / denomC.
-def waveVertProfile(pos, eta, k, wH) = {
-  val zw = (pos.z - eta).min(0.0)
-  val sz = (zw + wH).clamp(0.0, wH)
-  val khSafe = (k * wH).max(0.05)
-  val ep = (k * (sz - wH)).exp
-  val em = (-k * (sz + wH)).exp
-  val e0 = (-2.0 * khSafe).exp
-  (Complex(ep, em), Complex((1.0 - e0).max(1e-6), 1.0 + e0))
-}
-
-// Linear Airy orbital velocity of one irregular-sea component (velocity-only kernels: sk2, sk5).
+// Linear Airy orbital velocity of one irregular-sea component (velocity-only kernels: sk2, sk5),
+// delegating the finite-depth vertical profile to `stdlib.waves.waveHypVel`.
 def seaCompVel(pos, eta, c, wH) = {
   val amp = c._1._1
   val kx = c._1._2.re
@@ -131,26 +125,27 @@ def seaCompVel(pos, eta, c, wH) = {
   val k = (kx.sq + ky.sq).sqrt
   val kSafe = k.max(1e-6)
   val psi = seaCompPsi(pos, c)
-  val (epm, den) = waveVertProfile(pos, eta, k, wH)
-  val uOrb = amp * om0 * ((epm.re + epm.im) / den.re) * psi.cos
-  Vec3(uOrb * (kx / kSafe), uOrb * (ky / kSafe), amp * om0 * ((epm.re - epm.im) / den.re) * psi.sin)
+  val hyp = waveHypVel(pos.z, eta, k, wH)
+  val uOrb = amp * om0 * hyp.re * psi.cos
+  Vec3(uOrb * (kx / kSafe), uOrb * (ky / kSafe), amp * om0 * hyp.im * psi.sin)
 }
 
-// Linear dynamic-pressure elevation `eta_i * cosh ratio` of one component (pressure-only kernels: sk3, sk4).
+// Linear dynamic-pressure elevation `eta_i * cosh(k*(z+h)) / cosh(k*h)` of one component
+// (pressure-only kernels: sk3, sk4), delegating to `stdlib.waves.waveChPr` (exact as kh -> 0).
 def seaCompPe(pos, eta, c, wH) = {
   val amp = c._1._1
   val k = (c._1._2.re.sq + c._1._2.im.sq).sqrt
-  val (epm, den) = waveVertProfile(pos, eta, k, wH)
-  amp * seaCompPsi(pos, c).cos * ((epm.re + epm.im) / den.im)
+  amp * seaCompPsi(pos, c).cos * waveChPr(pos.z, eta, k, wH)
 }
 
 def seaVelSum(pos, eta, comps, wH) = comps.foldLeft(Vec3(0.0, 0.0, 0.0)) { (acc, c) => acc + seaCompVel(pos, eta, c, wH) }
 
 def seaPeSum(pos, eta, comps, wH) = comps.foldLeft(0.0) { (acc, c) => acc + seaCompPe(pos, eta, c, wH) }
 
-// Primary 2nd-order directional Stokes wave (`cfg` Wave6) + optional linearly superposed irregular sea
-// `sea = (enable, Arr[component, K])`. The K-component sums only run in wave-maker cells (`spIn > 0`):
-// `if` is a real branch, so interior cells and regular-wave runs (`enable = 0`) pay nothing extra.
+// Primary finite-depth 2nd-order directional Stokes wave (`cfg` Wave6, via `stdlib.waves.waveEtaFiniteDepth`)
+// + optional linearly superposed irregular sea `sea = (enable, Arr[component, K])`.
+// The K-component sums only run in wave-maker cells (`spIn > 0`): `if` is a real branch, so interior
+// cells and regular-wave runs (`enable = 0`) pay nothing extra.
 // Split by what each kernel consumes so no kernel evaluates sums it discards:
 //   stokesWaveAlpha (sk1b: surface only), stokesWaveVel (sk2/sk5: velocity), stokesWavePrgh (sk3/sk4: pressure).
 // All three share `stokesWaveSurf`, which returns the primary phase, its elevation and the total surface:
@@ -161,12 +156,12 @@ def stokesWaveSurf(pos, cfg, sea, spIn) = {
   val wKx = wave6._1._1._2.re
   val wKy = wave6._1._1._2.im
   val wPhase = wave6._1._2.im
+  val wH = wave6._2
   val wK = (wKx.sq + wKy.sq).sqrt
   val psi = wKx * pos.x + wKy * pos.y - wPhase
   val cp = psi.cos
   val sp = psi.sin
-  val c2p = 2.0 * cp.sq - 1.0
-  val etaP = wAmp * cp + 0.5 * wK * wAmp.sq * c2p
+  val etaP = waveEtaFiniteDepth(cp, wAmp, wK, wH)
   val useSea = sea._1 > 0.5 && spIn > 0.0
   val etaS = if (useSea) seaEtaLin(pos, sea._2) else 0.0
   ((Complex(cp, sp), Complex(etaP, etaP + etaS)), useSea)
@@ -196,50 +191,75 @@ def stokesWaveVel(pos, cfg, sea, spIn) = {
   val kSafe = wK.max(1e-6)
   val ((csp, eta2), useSea) = stokesWaveSurf(pos, cfg, sea, spIn)
   val eta = eta2.im
-  val (epm, den) = waveVertProfile(pos, eta, wK, wH)
-  val uOrb = wAmp * wOm0 * ((epm.re + epm.im) / den.re) * csp.re
+  val hyp = waveHypVel(pos.z, eta, wK, wH)
+  val uOrb = wAmp * wOm0 * hyp.re * csp.re
   val velP = Vec3(
     uInf + uOrb * (wKx / kSafe),
     uOrb * (wKy / kSafe),
-    wAmp * wOm0 * ((epm.re - epm.im) / den.re) * csp.im,
+    wAmp * wOm0 * hyp.im * csp.im,
   )
   val velS = if (useSea) seaVelSum(pos, eta, sea._2, wH) else Vec3(0.0, 0.0, 0.0)
   velP + velS
 }
 
 def stokesWavePrgh(pos, cfg, sea, spIn) = {
-  val wave6 = cfg._1._2
-  val wKx = wave6._1._1._2.re
-  val wKy = wave6._1._1._2.im
-  val wH = wave6._2
-  val wK = (wKx.sq + wKy.sq).sqrt
-  val ((_, eta2), useSea) = stokesWaveSurf(pos, cfg, sea, spIn)
-  val etaP = eta2.re
-  val eta = eta2.im
-  val aWave = waveAlphaOf(pos, eta, cfg)
-  val (epm, den) = waveVertProfile(pos, eta, wK, wH)
-  val prghP = 1000.0 * 9.81 * etaP * ((epm.re + epm.im) / den.im) * aWave
-  val pS = if (useSea) seaPeSum(pos, eta, sea._2, wH) else 0.0
-  prghP + 1000.0 * 9.81 * pS * aWave
+  if (spIn > 0.0) {
+    val wave6 = cfg._1._2
+    val wKx = wave6._1._1._2.re
+    val wKy = wave6._1._1._2.im
+    val wH = wave6._2
+    val wK = (wKx.sq + wKy.sq).sqrt
+    val ((_, eta2), useSea) = stokesWaveSurf(pos, cfg, sea, spIn)
+    val etaP = eta2.re
+    val eta = eta2.im
+    val aWave = waveAlphaOf(pos, eta, cfg)
+    val prghP = 1000.0 * 9.81 * etaP * waveChPr(pos.z, eta, wK, wH) * aWave
+    val pS = if (useSea) seaPeSum(pos, eta, sea._2, wH) else 0.0
+    prghP + 1000.0 * 9.81 * pS * aWave
+  } else {
+    0.0
+  }
 }
 
 def applyVelBc(vel, chi, bc, pos, czmVel, cfg, sea) = {
-  val uInf = cfg._1._1._2._1.re
-  val ub = hullBodyVel(pos, cfg)
-  val velWave = stokesWaveVel(pos, cfg, sea, spInOf(bc))
-  val velCalm = Vec3(uInf, 0.0, 0.0)
-  val chiIn = (2.0 * chi - 1.0).posPart
-  val bWt = 25.0 * chiIn.sq
-  val v1 = (vel + ub * bWt) * (1.0 / (1.0 + bWt))
-  val v2 = v1.lerpTo(velWave, spInOf(bc))
-  val v3 = v2.lerpTo(velCalm, spOutOf(bc))
-  v3 * isFluidDomOf(bc) + czmVel * isAtmOf(bc)
+  if (bc < -1.75) {
+    czmVel
+  } else if (bc <= -1.125) {
+    Vec3(0.0, 0.0, 0.0)
+  } else {
+    val v1 = if (chi > 0.5) {
+      val ub = hullBodyVel(pos, cfg)
+      val chiIn = 2.0 * chi - 1.0
+      val bWt = 25.0 * chiIn.sq
+      (vel + ub * bWt) * (1.0 / (1.0 + bWt))
+    } else {
+      vel
+    }
+    val spIn = spInOf(bc)
+    val v2 = if (spIn > 0.0) {
+      v1.lerpTo(stokesWaveVel(pos, cfg, sea, spIn), spIn)
+    } else {
+      v1
+    }
+    val spOut = (-bc).clamp(0.0, 1.0)
+    if (spOut > 0.0) {
+      val uInf = cfg._1._1._2._1.re
+      v2.lerpTo(Vec3(uInf, 0.0, 0.0), spOut)
+    } else {
+      v2
+    }
+  }
+}
+
+def sk0SdfHullCellWithRot(c, cfg, rotT) = {
+  val bc = c._1._2.im
+  val chiNew = if (bc > -1.125) hullSdfChiWithRot(c._2._1, cfg, rotT) else 0.0
+  ((c._1._1, Complex(chiNew, bc)), c._2)
 }
 
 def sk0SdfHullCell(c, cfg) = {
-  val bc = c._1._2.im
-  val chiNew = hullSdfChi(c._2._1, cfg) * isFluidDomOf(bc)
-  ((c._1._1, Complex(chiNew, bc)), c._2)
+  val pose7 = cfg._2._2._1
+  sk0SdfHullCellWithRot(c, cfg, quatRotTranspose(pose7._2._1, pose7._2._2))
 }
 
 def skGsqAxis(c, cm, cp) = {
@@ -254,6 +274,27 @@ def skGsqCell(c, nbr6) = {
   skGsqAxis(c, xm, xp) + skGsqAxis(c, ym, yp) + skGsqAxis(c, zm, zp)
 }
 
+// Aperture-weighted projected face Courant number `Complex(openVof, phiLam)` for cut-cell VOF:
+// passes binary domain openness `domOpen in {0, 1}` to `projectedFaceCourant` so the fractional
+// face aperture `openVof = (1 - 0.5*(chiL + chiR)).clamp(0, 1)` multiplies the flux exactly ONCE
+// (matching `sk3AxisDiv`'s linear `opP` weighting rather than squaring `openVof`).
+def skProjectedFaceCourant(cL, cR, ax, dt, dx) = {
+  val aL = cL._1._1.re
+  val aR = cR._1._1.re
+  val velL = axisComp(cL._2._2._1, ax)
+  val velR = axisComp(cR._2._2._1, ax)
+  val pL = cL._2._2._2.x
+  val pR = cR._2._2._2.x
+  val domOpen = isFluidDomOf(cL._1._2.im) * isFluidDomOf(cR._1._2.im)
+  val openVof = faceOpenVof(cL, cR)
+  val phiUnit = projectedFaceCourant(
+    aL, aR, velL, velR, pL, pR,
+    gzOf(cL._2._1.z), gzOf(cR._2._1.z),
+    domOpen, dt, 0.5 * dt, dx,
+  )
+  Complex(openVof, phiUnit * openVof)
+}
+
 def skCicsamEastFlux(cLL, gsqL, cL, cR, gsqR, cRR, ax, cfg) = {
   val sim6 = cfg._1._1
   val dt = sim6._1.re
@@ -262,53 +303,94 @@ def skCicsamEastFlux(cLL, gsqL, cL, cR, gsqR, cRR, ax, cfg) = {
 
   val aL = cL._1._1.re
   val aR = cR._1._1.re
-  val velL = axisComp(cL._2._2._1, ax)
-  val velR = axisComp(cR._2._2._1, ax)
-  val pL = cL._2._2._2.x
-  val pR = cR._2._2._2.x
-
   val aLLRef = lerp(aL, cLL._1._1.re, faceOpenVof(cLL, cL))
   val aRRRef = lerp(aR, cRR._1._1.re, faceOpenVof(cR, cRR))
-  val openVof = faceOpenVof(cL, cR)
-  cicsamRhieChowFlux(
-    aLLRef, aL, aR, aRRRef, gsqL, gsqR,
-    velL, velR, pL, pR,
-    gzOf(cL._2._1.z), gzOf(cR._2._1.z),
-    openVof, dt, dx, cAlpha,
-  )
+  val opPhi = skProjectedFaceCourant(cL, cR, ax, dt, dx)
+  cicsamFaceFlux(aLLRef, aL, aR, aRRRef, gsqL, gsqR, opPhi.im, cAlpha.clamp(0.0, 1.0))
+}
+
+// Open-face projected Courant flux for seakeeping VOF (`faceOpenVof` uses `isFluidDomOf`,
+// linear in the cut-cell face aperture `1 - 0.5*(chiL + chiR)` to match `sk3AxisDiv`/`sk4AxisWeight`
+// away from a moving hull; `skAlphaSubstep` divides `divTot` by the cell fluid-volume fraction
+// `1 - chi` so `sum((1 - chi) * alpha)` is conserved in cut cells).
+def skEastOpenAndPhi(cL, cR, ax, cfg) = {
+  val sim6 = cfg._1._1
+  skProjectedFaceCourant(cL, cR, ax, sim6._1.re, sim6._1.im)
 }
 
 def sk1aUpdateCell(c, rLims) = {
   (c._1, (c._2._1, (c._2._2._1, Vec3(c._2._2._2.x, rLims.re, rLims.im))))
 }
 
-def sk1bWetPair(cm, cp) = {
+def skAlphaWetPair(am, ap, cm, cp) = {
   val wm = isFluidDomOf(cm._1._2.im) * (1.0 - cm._1._2.re + 1e-4)
   val wp = isFluidDomOf(cp._1._2.im) * (1.0 - cp._1._2.re + 1e-4)
-  Complex(wm + wp, wm * cm._1._1.re + wp * cp._1._1.re)
+  Complex(wm + wp, wm * am + wp * ap)
+}
+
+// Shared VOF sub-step alpha update for both `sk1bUpdateCell` and `sk5_vof_vel_step` (REVIEW.md P1-6).
+// Divides the aperture-weighted flux divergence `divTot` by the cell fluid-volume fraction
+// `volFrac = (1 - chi).max(0.05)`, restoring physical 1.0x advection speed and finite-volume
+// conservation of `sum((1 - chi) * alpha)` matching `sk6ForceCell` for fixed hulls (`chi_new == chi_old`).
+// The non-conservative wet-neighbor extension `aWetExt` is restricted to the sliver/solid-interior
+// transition `chi in (0.95, 1.0]` (`wExt = smoothstep(0.95, 1.0, chi)`) so active fluid/cut cells
+// (`chi <= 0.95`) suffer zero still-water smearing while solid cells inside a moving hull still
+// track neighbor `alpha` cleanly when uncovered.
+//
+// Remaining P1-6 follow-ups (deferred to avoid changing the 13-float `SkCell` ABI and `stdlib/vof.lay`):
+//   1. Moving-hull conservation: when `sk0` updates `chi` between steps (`chi_new != chi_old`),
+//      exact discrete conservation requires `alpha_new = ((1 - chi_old) * alpha - divTot) / (1 - chi_new)`,
+//      which needs `chi_old` carried across `sk0 -> sk5` (all 13 `SkCell` slots are live through `sk2..sk4`).
+//   2. Small-cell MULES limiting: dividing by `volFrac = (1 - chi).max(0.05)` scales the effective
+//      cut-cell Courant number by `aperture / volFrac` while `stdlib.vof`'s Zalesak-MULES limiters
+//      assume unit cell volume (`1.0`), so `.clamp(0.0, 1.0)` can still trim excess flux in small cut cells.
+def skAlphaSubstep(aCur, aNbr6, c, nbr6, divTot, cfg, sea) = {
+  val bc = c._1._2.im
+  if (bc <= -1.125) {
+    0.0
+  } else {
+    val chi = c._1._2.re
+    val pos = c._2._1
+    val volFrac = (1.0 - chi).max(0.05)
+    val aAdv = (aCur - divTot / volFrac).clamp(0.0, 1.0)
+    val aExt = if (chi > 0.95) {
+      val w0 = 1.0 - chi + 1e-4
+      val ((axm, axp), ((aym, ayp), (azm, azp))) = aNbr6
+      val ((xm, xp), ((ym, yp), (zm, zp))) = nbr6
+      val wetNb = skAlphaWetPair(axm, axp, xm, xp) + skAlphaWetPair(aym, ayp, ym, yp) + skAlphaWetPair(azm, azp, zm, zp)
+      val ws = w0 + 1e-6 + wetNb.re
+      val wa = w0 * aCur + wetNb.im
+      val aWetExt = wa / ws
+      val sSolid = ((chi - 0.95) * 20.0).clamp(0.0, 1.0)
+      val wExt = sSolid.sq * (3.0 - 2.0 * sSolid)
+      lerp(aAdv, aWetExt, wExt)
+    } else {
+      aAdv
+    }
+
+    val spIn = spInOf(bc)
+    val aSp1 = if (spIn > 0.0) {
+      val ((_, eta2), _) = stokesWaveSurf(pos, cfg, sea, spIn)
+      lerp(aExt, waveAlphaOf(pos, eta2.im, cfg), spIn)
+    } else {
+      aExt
+    }
+    val spOut = (-bc).clamp(0.0, 1.0)
+    val aSp2 = if (spOut > 0.0) {
+      val aCalm = (0.5 - pos.z / cfg._1._1._1.im).clamp(0.0, 1.0)
+      lerp(aSp1, aCalm, spOut)
+    } else {
+      aSp1
+    }
+    aSp2.clamp(0.0, 1.0)
+  }
 }
 
 def sk1bUpdateCell(c, nbr6, divTot, cfg, sea) = {
-  val alpha = c._1._1.re
-  val nuT = c._1._1.im
-  val chi = c._1._2.re
-  val bc = c._1._2.im
-  val pos = c._2._1
-
-  val aAdv = (alpha - divTot).clamp(0.0, 1.0)
-  val w0 = isFluidDomOf(bc) * (1.0 - chi + 1e-4)
   val ((xm, xp), ((ym, yp), (zm, zp))) = nbr6
-  val wetNb = sk1bWetPair(xm, xp) + sk1bWetPair(ym, yp) + sk1bWetPair(zm, zp)
-  val ws = w0 + 1e-6 + wetNb.re
-  val wa = w0 * alpha + wetNb.im
-  val aWetExt = wa / ws
-  val aExt = lerp(aAdv, aWetExt, chi.sq)
-
-  val aWaveCalm = stokesWaveAlpha(pos, cfg, sea, spInOf(bc))
-  val aSp1 = lerp(aExt, aWaveCalm.re, spInOf(bc))
-  val aSp2 = lerp(aSp1, aWaveCalm.im, spOutOf(bc))
-  val aNew = aSp2.clamp(0.0, 1.0) * isFluidDomOf(bc)
-  ((Complex(aNew, nuT), c._1._2), c._2)
+  val aNbr6 = ((xm._1._1.re, xp._1._1.re), ((ym._1._1.re, yp._1._1.re), (zm._1._1.re, zp._1._1.re)))
+  val aNew = skAlphaSubstep(c._1._1.re, aNbr6, c, nbr6, divTot, cfg, sea)
+  ((Complex(aNew, c._1._1.im), c._1._2), c._2)
 }
 
 def sk2SaAxisStat(c, cm, cp, va, invDx, inv2Dx, invDx2) = {
@@ -350,50 +432,61 @@ def sk2AxisMom(c, cm, cp, va, muC, invDx) = {
 }
 
 def sk2MomSaCell(c, nbr6, cfg, sea) = {
-  val sim6 = cfg._1._1
-  val dt = sim6._1.re
-  val dx = sim6._1.im
-  val invDx = 1.0 / dx
-  val inv2Dx = 0.5 / dx
-  val invDx2 = 1.0 / dx.sq
-
   val alpha = c._1._1.re
-  val nuT = c._1._1.im
-  val chi = c._1._2.re
   val bc = c._1._2.im
   val pos = c._2._1
-  val velC = c._2._2._1
-
-  val fl = isFluidDomOf(bc) * (1.0 - chi)
-  val rhoC = rhoOf(alpha)
-
   val ((xm, xp), ((ym, yp), (zm, zp))) = nbr6
-  val (st0, g0) = sk2SaAxisStat(c, xm, xp, velC.x, invDx, inv2Dx, invDx2)
-  val (st1, g1) = sk2SaAxisStat(c, ym, yp, velC.y, invDx, inv2Dx, invDx2)
-  val (st2, g2) = sk2SaAxisStat(c, zm, zp, velC.z, invDx, inv2Dx, invDx2)
-  val stSum = st0 + st1 + st2
-  val s2 = strainS2(Mat3(g0, g1, g2))
-  val sMag = (s2 + 1e-12).sqrt
-  val fsDamp = egorovFsDamp(stSum.x, 0.5 * dx.sq)
-  val nuMol = muOf(alpha) / rhoC
-  val nuDest = 0.0625 * nuT.sq * invDx2
-  val nuRaw = nuT + dt * (0.1355 * sMag * nuT * fsDamp + 1.5 * (nuMol + nuT) * stSum.y - stSum.z - nuDest)
-  val sgsFloor = ((0.16 * dx).sq * sMag * fsDamp).max(1e-6)
-  val nuNew = nuRaw.clamp(sgsFloor, 0.05 * dx) * fl
+  if (bc <= -1.125) {
+    val velOut = select(bc < -1.75, zm._2._2._1, Vec3(0.0, 0.0, 0.0))
+    ((Complex(alpha, 0.0), c._1._2), (pos, (velOut, c._2._2._2)))
+  } else {
+    val sim6 = cfg._1._1
+    val dt = sim6._1.re
+    val dx = sim6._1.im
+    val invDx = 1.0 / dx
+    val inv2Dx = 0.5 * invDx
+    val invDx2 = invDx.sq
 
-  val muC = muOf(alpha) + rhoC * nuNew
-  val (adv0, vf0) = sk2AxisMom(c, xm, xp, velC.x, muC, invDx)
-  val (adv1, vf1) = sk2AxisMom(c, ym, yp, velC.y, muC, invDx)
-  val (adv2, vf2) = sk2AxisMom(c, zm, zp, velC.z, muC, invDx)
-  val velPred = velC + ((vf0 + vf1 + vf2) * (invDx / rhoC) - (adv0 + adv1 + adv2)) * dt
-  val velOut = applyVelBc(velPred, chi, bc, pos, zm._2._2._1, cfg, sea)
+    val nuT = c._1._1.im
+    val chi = c._1._2.re
+    val velC = c._2._2._1
+    val fl = 1.0 - chi
+    val rhoC = rhoOf(alpha)
 
-  ((Complex(alpha, nuNew), c._1._2), (pos, (velOut, c._2._2._2)))
+    val (st0, g0) = sk2SaAxisStat(c, xm, xp, velC.x, invDx, inv2Dx, invDx2)
+    val (st1, g1) = sk2SaAxisStat(c, ym, yp, velC.y, invDx, inv2Dx, invDx2)
+    val (st2, g2) = sk2SaAxisStat(c, zm, zp, velC.z, invDx, inv2Dx, invDx2)
+    val stSum = st0 + st1 + st2
+    val s2 = strainS2(Mat3(g0, g1, g2))
+    val sMag = (s2 + 1e-12).sqrt
+    val fsDamp = egorovFsDamp(stSum.x, 0.5 * dx.sq)
+    // Simplified single-hop SA-style eddy-viscosity transport (omits wall distance d, fw, and cb2;
+    // grid-scale destruction uses l_d = 2*dx => nuDest = 0.25 * (nuT / (2*dx))^2 = 0.0625 * nuT^2 / dx^2;
+    // aligned with `cfd.interfoam.if2MomSaCell`, REVIEW.md P1-3/P1-4).
+    // Cap nu_eff = nuMol + nuT strictly within the 3D explicit diffusive CFL stability bound
+    // (12 * nu_eff * dt / dx^2 <= 0.96 < 1, accounting for up-to-2x Patankar harmonic face viscosity
+    // across 833:1 air-water jumps and 1.5x SA diffusion 6 * 1.5 * nu_eff * dt / dx^2 <= 0.72 < 1),
+    // in proper kinematic-viscosity units [m^2/s]:
+    //   nuCap = max(0, 0.08 * dx^2 / dt - nuMol).
+    val nuMol = muOf(alpha) / rhoC
+    val nuCap = (0.08 * dx.sq / dt - nuMol).posPart
+    val nuDest = 0.0625 * nuT.sq * invDx2
+    val nuRaw = nuT + dt * (0.1355 * sMag * nuT * fsDamp + 1.5 * (nuMol + nuT) * stSum.y - stSum.z - nuDest)
+    val sgsFloor = ((0.16 * dx).sq * sMag * fsDamp).max(1e-6).min(nuCap)
+    val nuNew = nuRaw.clamp(sgsFloor, nuCap) * fl
+
+    val muC = muOf(alpha) + rhoC * nuNew
+    val (adv0, vf0) = sk2AxisMom(c, xm, xp, velC.x, muC, invDx)
+    val (adv1, vf1) = sk2AxisMom(c, ym, yp, velC.y, muC, invDx)
+    val (adv2, vf2) = sk2AxisMom(c, zm, zp, velC.z, muC, invDx)
+    val velPred = velC + ((vf0 + vf1 + vf2) * (invDx / rhoC) - (adv0 + adv1 + adv2)) * dt
+    val velOut = applyVelBc(velPred, chi, bc, pos, zm._2._2._1, cfg, sea)
+
+    ((Complex(alpha, nuNew), c._1._2), (pos, (velOut, c._2._2._2)))
+  }
 }
 
-def sk3AxisDiv(c, cm, cp, ax, ubC, dtOverDx, cfg) = {
-  val rhoC = rhoOf(c._1._1.re)
-  val gzC = gzOf(c._2._1.z)
+def sk3AxisDiv(c, rhoC, gzC, cm, cp, ax, dtOverDx, cfg) = {
   val vc = axisComp(c._2._2._1, ax)
 
   val opP = faceOpenP(c, cp)
@@ -407,81 +500,94 @@ def sk3AxisDiv(c, cm, cp, ax, ubC, dtOverDx, cfg) = {
   val gzfP = 0.5 * (gzC + gzOf(cp._2._1.z))
   val gzfM = 0.5 * (gzOf(cm._2._1.z) + gzC)
 
-  val ubP = hullBodyVel(cp._2._1, cfg)
-  val ubM = hullBodyVel(cm._2._1, cfg)
-  val ubcAx = axisComp(ubC, ax)
+  val hullFluxP = if (hapP > 0.0) {
+    val ubcAx = axisComp(hullBodyVel(c._2._1, cfg), ax)
+    val ubpAx = axisComp(hullBodyVel(cp._2._1, cfg), ax)
+    hapP * 0.5 * (ubcAx + ubpAx)
+  } else {
+    0.0
+  }
+  val hullFluxM = if (hapM > 0.0) {
+    val ubmAx = axisComp(hullBodyVel(cm._2._1, cfg), ax)
+    val ubcAx = axisComp(hullBodyVel(c._2._1, cfg), ax)
+    hapM * 0.5 * (ubmAx + ubcAx)
+  } else {
+    0.0
+  }
 
-  val ufEast = 0.5 * (vc + axisComp(cp._2._2._1, ax)) * opP + dtOverDx * bp * gzfP * (rhoP - rhoC) + hapP * 0.5 * (ubcAx + axisComp(ubP, ax))
-  val ufWest = 0.5 * (axisComp(cm._2._2._1, ax) + vc) * opM + dtOverDx * bm * gzfM * (rhoC - rhoM) + hapM * 0.5 * (axisComp(ubM, ax) + ubcAx)
+  val ufEast = 0.5 * (vc + axisComp(cp._2._2._1, ax)) * opP + dtOverDx * bp * gzfP * (rhoP - rhoC) + hullFluxP
+  val ufWest = 0.5 * (axisComp(cm._2._2._1, ax) + vc) * opM + dtOverDx * bm * gzfM * (rhoC - rhoM) + hullFluxM
   ufEast - ufWest
 }
 
 def sk3PrghRhsCell(c, nbr6, cfg, sea) = {
-  val sim6 = cfg._1._1
-  val dt = sim6._1.re
-  val dx = sim6._1.im
-  val dtOverDx = dt / dx
-
-  val chi = c._1._2.re
   val bc = c._1._2.im
   val pos = c._2._1
-  val pRgh = c._2._2._2.x
-  val flDom = isFluidDomOf(bc)
-  val ubC = hullBodyVel(pos, cfg)
+  if (bc <= -1.125) {
+    (c._1, (pos, (c._2._2._1, Vec3(0.0, 0.0, 0.0))))
+  } else {
+    val sim6 = cfg._1._1
+    val dt = sim6._1.re
+    val dx = sim6._1.im
+    val dtOverDx = dt / dx
 
-  val ((xm, xp), ((ym, yp), (zm, zp))) = nbr6
-  val divUf = sk3AxisDiv(c, xm, xp, 0, ubC, dtOverDx, cfg) + sk3AxisDiv(c, ym, yp, 1, ubC, dtOverDx, cfg) + sk3AxisDiv(c, zm, zp, 2, ubC, dtOverDx, cfg)
-  val rhsNew = (dx / dt) * divUf * flDom
+    val chi = c._1._2.re
+    val pRgh = c._2._2._2.x
+    val rhoC = rhoOf(c._1._1.re)
+    val gzC = gzOf(pos.z)
 
-  val prghWave = stokesWavePrgh(pos, cfg, sea, spInOf(bc))
-  val pSp1 = lerp(pRgh, prghWave, spInOf(bc))
-  val pSp2 = lerp(pSp1, 0.0, spOutOf(bc))
-  val pClean = pSp2 * flDom * (1.0 - chi)
+    val ((xm, xp), ((ym, yp), (zm, zp))) = nbr6
+    val divUf = sk3AxisDiv(c, rhoC, gzC, xm, xp, 0, dtOverDx, cfg) + sk3AxisDiv(c, rhoC, gzC, ym, yp, 1, dtOverDx, cfg) + sk3AxisDiv(c, rhoC, gzC, zm, zp, 2, dtOverDx, cfg)
+    val rhsNew = (dx / dt) * divUf
 
-  (c._1, (pos, (c._2._2._1, Vec3(pClean, pClean, rhsNew))))
+    val spIn = spInOf(bc)
+    val pSp1 = if (spIn > 0.0) lerp(pRgh, stokesWavePrgh(pos, cfg, sea, spIn), spIn) else pRgh
+    val spOut = (-bc).clamp(0.0, 1.0)
+    val pSp2 = if (spOut > 0.0) pSp1 * (1.0 - spOut) else pSp1
+    val pClean = pSp2 * (1.0 - chi)
+
+    (c._1, (pos, (c._2._2._1, Vec3(pClean, pClean, rhsNew))))
+  }
 }
 
-def sk4AxisWeight(c, cm, cp) = {
-  val rhoC = rhoOf(c._1._1.re)
+def sk4AxisWeight(c, rhoC, cm, cp) = {
   val bp = invRhoAvg(rhoC, rhoOf(cp._1._1.re)) * faceOpenP(c, cp)
   val bm = invRhoAvg(rhoC, rhoOf(cm._1._1.re)) * faceOpenP(cm, c)
   Complex(bp + bm, bp * cp._2._2._2.x + bm * cm._2._2._2.x)
 }
 
 def sk4PrghPoissonCell(c, nbr6, cfg, sea) = {
-  val sim6 = cfg._1._1
-  val omegaJ = sim6._2._2.re
-  val betaHb = sim6._2._2.im
-
   val chi = c._1._2.re
   val bc = c._1._2.im
   val pos = c._2._1
   val pRgh = c._2._2._2.x
-  val pPrev = c._2._2._2.y
   val rhs = c._2._2._2.z
-  val flDom = isFluidDomOf(bc)
+  if (bc <= -1.125 || chi >= 0.999) {
+    (c._1, (pos, (c._2._2._1, Vec3(0.0, pRgh, rhs))))
+  } else {
+    val sim6 = cfg._1._1
+    val omegaJ = sim6._2._2.re
+    val betaHb = sim6._2._2.im
+    val pPrev = c._2._2._2.y
+    val rhoC = rhoOf(c._1._1.re)
 
-  val ((xm, xp), ((ym, yp), (zm, zp))) = nbr6
-  val wSum = sk4AxisWeight(c, xm, xp) + sk4AxisWeight(c, ym, yp) + sk4AxisWeight(c, zm, zp)
-  val bTot = 1e-9 + wSum.re
-  val pStar = (wSum.im - rhs) / bTot
-  val pJac = lerp(pRgh, pStar, omegaJ)
-  val pHb = pJac + betaHb * (pJac - pPrev)
+    val ((xm, xp), ((ym, yp), (zm, zp))) = nbr6
+    val wSum = sk4AxisWeight(c, rhoC, xm, xp) + sk4AxisWeight(c, rhoC, ym, yp) + sk4AxisWeight(c, rhoC, zm, zp)
+    val bTot = 1e-9 + wSum.re
+    val pStar = (wSum.im - rhs) / bTot
+    val pJac = lerp(pRgh, pStar, omegaJ)
+    val pHb = pJac + betaHb * (pJac - pPrev)
 
-  val prghWave = stokesWavePrgh(pos, cfg, sea, spInOf(bc))
-  val pSp1 = lerp(pHb, prghWave, 0.5 * spInOf(bc))
-  val pSp2 = lerp(pSp1, 0.0, 0.5 * spOutOf(bc))
-  val active = flDom * select(chi < 0.999, 1.0, 0.0)
-  val pNext = pSp2 * active
+    val spIn = spInOf(bc)
+    val pSp1 = if (spIn > 0.0) lerp(pHb, stokesWavePrgh(pos, cfg, sea, spIn), 0.5 * spIn) else pHb
+    val spOut = (-bc).clamp(0.0, 1.0)
+    val pNext = if (spOut > 0.0) pSp1 * (1.0 - 0.5 * spOut) else pSp1
 
-  (c._1, (pos, (c._2._2._1, Vec3(pNext, pRgh, rhs))))
+    (c._1, (pos, (c._2._2._1, Vec3(pNext, pRgh, rhs))))
+  }
 }
 
-def sk5AxisVel(c, cm, cp, vsAx, flDom, dt, dx) = {
-  val rhoC = rhoOf(c._1._1.re)
-  val gzC = gzOf(c._2._1.z)
-  val pRgh = c._2._2._2.x
-
+def sk5AxisVel(c, rhoC, gzC, pRgh, cm, cp, vsAx, dt, invDx, uCap) = {
   val opP = faceOpenP(c, cp)
   val opM = faceOpenP(cm, c)
   val rhoP = rhoOf(cp._1._1.re)
@@ -492,30 +598,56 @@ def sk5AxisVel(c, cm, cp, vsAx, flDom, dt, dx) = {
   val gzfM = 0.5 * (gzOf(cm._2._1.z) + gzC)
   val dpP = (cp._2._2._2.x - pRgh) - gzfP * (rhoP - rhoC)
   val dpM = (pRgh - cm._2._2._2.x) - gzfM * (rhoC - rhoM)
-  val gpP = bp * (dpP / dx)
-  val gpM = bm * (dpM / dx)
+  val gpP = bp * (dpP * invDx)
+  val gpM = bm * (dpM * invDx)
   val wt = (opP + opM).max(1.0)
-  ((vsAx - dt * (gpP + gpM) / wt) * flDom).clamp(-7.5, 7.5)
+  (vsAx - dt * (gpP + gpM) / wt).clamp(-uCap, uCap)
 }
 
 def sk5VelCorrectCell(c, nbr6, cfg, sea) = {
-  val sim6 = cfg._1._1
-  val dt = sim6._1.re
-  val dx = sim6._1.im
+  val bc = c._1._2.im
+  val pos = c._2._1
+  val ((xm, xp), ((ym, yp), (zm, zp))) = nbr6
+  if (bc <= -1.125) {
+    val velOut = select(bc < -1.75, zm._2._2._1, Vec3(0.0, 0.0, 0.0))
+    (c._1, (pos, (velOut, c._2._2._2)))
+  } else {
+    val sim6 = cfg._1._1
+    val dt = sim6._1.re
+    val dx = sim6._1.im
+    val invDx = 1.0 / dx
+    // CFL-derived velocity ceiling (CFL_axis <= 0.5) instead of hard-coded +/-7.5 m/s (REVIEW.md P1-2).
+    // Guard `dt` with `.max(1e-12)` against zero-dt division. Note: clamping any cell velocity silently
+    // breaks discrete divergence-free continuity in that cell, so `uCap` is a last-resort CFL guard
+    // rather than a substitute for proper timestep control.
+    val uCap = 0.5 * dx / dt.max(1e-12)
+    val chi = c._1._2.re
+    val vs = c._2._2._1
+    val rhoC = rhoOf(c._1._1.re)
+    val gzC = gzOf(pos.z)
+    val pRgh = c._2._2._2.x
+
+    val velCorr = Vec3(
+      sk5AxisVel(c, rhoC, gzC, pRgh, xm, xp, vs.x, dt, invDx, uCap),
+      sk5AxisVel(c, rhoC, gzC, pRgh, ym, yp, vs.y, dt, invDx, uCap),
+      sk5AxisVel(c, rhoC, gzC, pRgh, zm, zp, vs.z, dt, invDx, uCap),
+    )
+    val velOut = applyVelBc(velCorr, chi, bc, pos, zm._2._2._1, cfg, sea)
+    (c._1, (pos, (velOut, c._2._2._2)))
+  }
+}
+
+def sk5VofVelCombineCell(c, nbr6, aNew, cfg, sea) = {
+  val velCell = sk5VelCorrectCell(c, nbr6, cfg, sea)
+  val aOld = c._1._1.re
+  val nuT = c._1._1.im
   val chi = c._1._2.re
   val bc = c._1._2.im
   val pos = c._2._1
-  val vs = c._2._2._1
-  val flDom = isFluidDomOf(bc)
-
-  val ((xm, xp), ((ym, yp), (zm, zp))) = nbr6
-  val velCorr = Vec3(
-    sk5AxisVel(c, xm, xp, vs.x, flDom, dt, dx),
-    sk5AxisVel(c, ym, yp, vs.y, flDom, dt, dx),
-    sk5AxisVel(c, zm, zp, vs.z, flDom, dt, dx),
-  )
-  val velOut = applyVelBc(velCorr, chi, bc, pos, zm._2._2._1, cfg, sea)
-  (c._1, (pos, (velOut, c._2._2._2)))
+  val pOld = c._2._2._2.x
+  val active = isFluidDomOf(bc) * select(chi < 0.999, 1.0, 0.0)
+  val pWarm = (pOld + (rhoOf(aNew) - rhoOf(aOld)) * gzOf(pos.z)) * active
+  ((Complex(aNew, nuT), c._1._2), (pos, (velCell._2._2._1, Vec3(pWarm, pOld, c._2._2._2.z))))
 }
 
 def sk6WetAxis(cm, cp) = {
@@ -529,47 +661,59 @@ def sk6WetAxis(cm, cp) = {
 }
 
 def sk6ForceCell(c, nbr6, cfg) = {
-  val dx = cfg._1._1._1.im
-  val cg = cfg._2._2._1._1
-  val dv = dx * dx.sq
-  val halfArea = 0.5 * dx.sq
-
-  val alpha = c._1._1.re
-  val nuT = c._1._1.im
-  val chi = c._1._2.re
   val bc = c._1._2.im
-  val pos = c._2._1
-  val vel = c._2._2._1
-  val pRgh = c._2._2._2.x
+  val zeroV = Vec3(0.0, 0.0, 0.0)
+  if (bc <= -1.125) {
+    (Complex(0.0, 0.0), (zeroV, zeroV))
+  } else {
+    val dx = cfg._1._1._1.im
+    val dv = dx * dx.sq
+    val alpha = c._1._1.re
+    val chi = c._1._2.re
+    val vel = c._2._2._1
 
-  val fl = isFluidDomOf(bc)
-  val pore = 1.0 - chi
-  val rhoC = rhoOf(alpha)
-  val waterVol = fl * pore * alpha * dv
-  val mixKe = fl * pore * 0.5 * rhoC * vel.normSq * dv
+    val pore = 1.0 - chi
+    val rhoC = rhoOf(alpha)
+    val waterVol = pore * alpha * dv
+    val mixKe = pore * 0.5 * rhoC * vel.normSq * dv
 
-  val ((xm, xp), ((ym, yp), (zm, zp))) = nbr6
-  val (wx, (apx, vx)) = sk6WetAxis(xm, xp)
-  val (wy, (apy, vy)) = sk6WetAxis(ym, yp)
-  val (wz, (apz, vz)) = sk6WetAxis(zm, zp)
+    val ((xm, xp), ((ym, yp), (zm, zp))) = nbr6
+    val dsx = isFluidDomOf(xp._1._2.im) * xp._1._2.re - isFluidDomOf(xm._1._2.im) * xm._1._2.re
+    val dsy = isFluidDomOf(yp._1._2.im) * yp._1._2.re - isFluidDomOf(ym._1._2.im) * ym._1._2.re
+    val dsz = isFluidDomOf(zp._1._2.im) * zp._1._2.re - isFluidDomOf(zm._1._2.im) * zm._1._2.re
+    val ds = Vec3(dsx, dsy, dsz) * (0.5 * dx.sq)
+    val dsNorm2 = ds.normSq
 
-  val w0 = fl * pore
-  val invWSum = 1.0 / (w0 + 1e-6 + wx.re + wy.re + wz.re)
-  val apTot = Complex(w0 * alpha, w0 * pRgh) + apx + apy + apz
-  val velWet = (vel * w0 + vx + vy + vz) * invWSum
-  val aWet = apTot.re * invWSum
-  val pRghWet = apTot.im * invWSum
+    val (df, dm) = if (dsNorm2 > 0.0) {
+      val cg = cfg._2._2._1._1
+      val nuT = c._1._1.im
+      val pos = c._2._1
+      val pRgh = c._2._2._2.x
 
-  val rhoWet = rhoOf(aWet)
-  val muWet = muOf(aWet) + rhoWet * nuT
-  val pTot = pRghWet - rhoWet * 9.81 * pos.z
+      val (wx, (apx, vx)) = sk6WetAxis(xm, xp)
+      val (wy, (apy, vy)) = sk6WetAxis(ym, yp)
+      val (wz, (apz, vz)) = sk6WetAxis(zm, zp)
 
-  val ds = Vec3(wx.im, wy.im, wz.im) * (fl * halfArea)
-  val dsMag = ds.normSq.sqrt
-  val ub = hullBodyVel(pos, cfg)
-  val viscK = muWet * dsMag / dx
-  val df = ds * pTot + (velWet - ub) * viscK
-  val dm = (pos - cg).cross(df)
+      val invWSum = 1.0 / (pore + 1e-6 + wx.re + wy.re + wz.re)
+      val apTot = Complex(pore * alpha, pore * pRgh) + apx + apy + apz
+      val velWet = (vel * pore + vx + vy + vz) * invWSum
+      val aWet = apTot.re * invWSum
+      val pRghWet = apTot.im * invWSum
 
-  (Complex(waterVol, mixKe), (df, dm))
+      val rhoWet = rhoOf(aWet)
+      val muWet = muOf(aWet) + rhoWet * nuT
+      val pTot = pRghWet - rhoWet * 9.81 * pos.z
+
+      val dsMag = dsNorm2.sqrt
+      val ub = hullBodyVel(pos, cfg)
+      val viscK = muWet * dsMag / dx
+      val dfVal = ds * pTot + (velWet - ub) * viscK
+      val dmVal = (pos - cg).cross(dfVal)
+      (dfVal, dmVal)
+    } else {
+      (zeroV, zeroV)
+    }
+
+    (Complex(waterVol, mixKe), (df, dm))
+  }
 }

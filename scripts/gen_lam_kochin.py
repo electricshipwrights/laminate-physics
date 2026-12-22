@@ -9,6 +9,7 @@ Generates:
    32 lifting-foil wake segments, 1,024 wave-number modes, and 4,096 Kelvin free-surface field points)
    for head-to-head benchmarking between Chine (Swift Release + MLX Metal GPU + GCD) and Laminate (C99 + Metal).
 """
+import cmath
 import json
 import math
 import os
@@ -111,11 +112,11 @@ def segment_phase_transform(pa, pb, kx, ky, kappa, sign):
     im_b = -(xb * kx + sign * yb * ky)
     d_im = im_b - im_a
     mag2 = d_re * d_re + d_im * d_im
-    # Use 1e-4 threshold so both f64 and f32 avoid catastrophic cancellation with < 4e-6 Taylor error
+    # Same series as `segPhaseTaylor` in stdlib/waves.lam: e^mid * (1 + d^2/24 + d^4/1920)
     if mag2 < 1e-4:
-        exp_mid = math.exp(0.5 * (re_a + re_b))
-        im_mid = 0.5 * (im_a + im_b)
-        return [exp_mid * math.cos(im_mid), exp_mid * math.sin(im_mid)]
+        d2 = complex(d_re, d_im) ** 2
+        z = cmath.exp(complex(0.5 * (re_a + re_b), 0.5 * (im_a + im_b))) * (1.0 + d2 / 24.0 + d2 * d2 / 1920.0)
+        return [z.real, z.imag]
     exp_a = math.exp(re_a)
     exp_b = math.exp(re_b)
     num_re = exp_b * math.cos(im_b) - exp_a * math.cos(im_a)
@@ -220,7 +221,7 @@ def kelvin_wake_field(spectrum, sigma_weights, wake_params, xy_points):
     (vel, grav), (k_cap, x_src_mean, y_sym) = wake_params
     nu = grav / (vel * vel)
     sqrt_nu = math.sqrt(nu)
-    pref = -grav / (PI * vel * vel * vel * sqrt_nu)
+    pref = grav / (PI * vel * vel * vel * sqrt_nu)
 
     modes = []
     for m, (sig, raw_w) in enumerate(sigma_weights):
@@ -248,9 +249,9 @@ def kelvin_wake_field(spectrum, sigma_weights, wake_params, xy_points):
             py = y * ky
             pp = px + py
             pm = px - py
-            tp = -(bp_re * math.sin(pp) + bp_im * math.cos(pp))
-            tm = -(bm_re * math.sin(pm) + bm_im * math.cos(pm))
-            acc += 0.5 * (tp + tm) * lw
+            tp = bp_re * math.cos(pp) - bp_im * math.sin(pp)
+            tm = bm_re * math.cos(pm) - bm_im * math.sin(pm)
+            acc += (tp + tm) * lw
         out.append(env * pref * acc)
     return out
 
@@ -474,7 +475,8 @@ def main():
                 "2. Complex segment Fourier-Laplace transform for `sign = +1.0` (`ep`) and `sign = -1.0` (`em`): "
                 "`reA = za*kappa`, `reB = zb*kappa`, `dRe = reB - reA`, `imA = -(xa*kx + sign*ya*ky)`, "
                 "`imB = -(xb*kx + sign*yb*ky)`, `dIm = imB - imA`, `mag2 = dRe^2 + dIm^2`. "
-                "If `mag2 < 1e-4`, return `exp(0.5*(reA+reB)) * (cos(0.5*(imA+imB)), sin(0.5*(imA+imB)))`; "
+                "If `mag2 < 1e-4`, return `exp(0.5*(reA+reB)) * (cos(0.5*(imA+imB)), sin(0.5*(imA+imB))) * (1 + d^2/24 + d^4/1920)` "
+                "(complex product, `d = (dRe, dIm)`); "
                 "else with `num = exp(reB)*(cos(imB), sin(imB)) - exp(reA)*(cos(imA), sin(imA))`, return "
                 "`((numRe*dRe + numIm*dIm)/mag2, (numIm*dRe - numRe*dIm)/mag2)`."
             ),
@@ -594,12 +596,12 @@ def main():
                 "Given `spectrum = [ ((bp_re, bp_im), (bm_re, bm_im)), ... ]`, `sigma_weights = [ (sig_m, raw_w_m), ... ]`, "
                 "`wake_params = ((vel, grav), (k_cap, (x_src_mean, y_sym)))`, and `xy_points = [ (x_i, y_i), ... ]`: "
                 "map across `xy_points` at top level (1 GPU thread per field point!). "
-                "With `nu = grav / vel^2`, `pref = -grav / (3.14159265 * vel^3 * sqrt(nu))`, and causal envelope "
+                "With `nu = grav / vel^2`, `pref = grav / (3.141592653589793 * vel^3 * sqrt(nu))`, and causal envelope "
                 "`env = 0.5*(1 + tanh((x - x_src_mean)/0.5)) = 1.0 / (1.0 + exp(clamp(-4.0*(x - x_src_mean), -40.0, 40.0)))`, "
                 "for each mode `m`: `kap = nu + sig^2`, `lam = sqrt(kap/nu)`, `kx = sqrt(nu*kap)`, `ky = sig*sqrt(kap)`, "
                 "`r2 = (kap/k_cap)^2`, `w_eff = raw_w * exp(-r2^2)`. If `y_sym`, replace both `bp` and `bm` with `bp + bm`. "
                 "With `pp = x*kx + y*ky` and `pm = x*kx - y*ky`, accumulate "
-                "`-0.5 * ((bp_re*sin(pp) + bp_im*cos(pp)) + (bm_re*sin(pm) + bm_im*cos(pm))) * lam * w_eff`, "
+                "`((bp_re*cos(pp) - bp_im*sin(pp)) + (bm_re*cos(pm) - bm_im*sin(pm))) * lam * w_eff`, "
                 "and multiply by `env * pref`."
             ),
             "tests": [
@@ -699,7 +701,9 @@ def main():
     with open(os.path.join(out_dir, "bench_k5_4096.json"), "w") as f:
         json.dump(bench_k5, f)
 
-    # Also save raw binary fixture for Swift Chine head-to-head benchmark driver!
+    # Also save shared mesh + Python-oracle reference samples for external Chine comparison.
+    # Note: `ref_zeta_sample` uses the corrected 2x-amplitude / cosine-phase Kelvin wake formula (P0-5),
+    # whereas upstream Chine `computeFreeSurfaceElevation` originally carried the pre-fix 0.5x / 90-deg form.
     with open(os.path.join(out_dir, "chine_fixture.json"), "w") as f:
         json.dump({
             "velocity": vel,
@@ -717,6 +721,11 @@ def main():
             "xy_points": xy_4096,
             "ref_spectrum_sample": spec_1024[:5],
             "ref_zeta_sample": zeta_4096[:5],
+            "ref_zeta_note": (
+                "Generated by scripts/gen_lam_kochin.py using the corrected 2x amplitude and cosine phase "
+                "formula (P0-5, validated against k4 wave-cut energy flux); upstream Chine "
+                "computeFreeSurfaceElevation had the pre-fix 0.5x / 90-deg formula."
+            ),
         }, f)
 
     print(f"Generated 5 Kochin milestones in {probs_path} and full-scale Chine comparison fixtures!")

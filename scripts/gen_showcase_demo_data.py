@@ -274,11 +274,7 @@ def gen_les(lam_bin, work):
         "models": {},
     }
     for key, mom_word in [("sa_upwind", "if2_mom_sa_predict"), ("vreman_les", "if2_mom_les_predict")]:
-        sched = (
-            f"{mom_word}:1,if3_prgh_rhs_init:1,if4_prgh_poisson:16,"
-            "if1a_cicsam_limiters:1,if1b_cicsam_advance:1,"
-            "if1a_cicsam_limiters:1,if1b_cicsam_advance:1,if5_vel_correct:1"
-        )
+        sched = f"{mom_word}:1,if3_prgh_rhs_init:1,if4_prgh_poisson:16,if5_vof_vel_step:1"
         bdir = os.path.join(work, f"stokes_{key}")
         _, pipe_m = compile_pipeline(lam_bin, lv.CORPUS, sched, n_cells, bdir)
         cur, nxt = os.path.join(bdir, "cur.bin"), os.path.join(bdir, "nxt.bin")

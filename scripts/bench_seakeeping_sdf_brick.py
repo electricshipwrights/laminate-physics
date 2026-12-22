@@ -28,12 +28,13 @@ ROOT = os.path.dirname(SCRIPT_DIR)
 NS_ROOT = os.path.join(os.path.dirname(ROOT), "network-surface")
 sys.path.insert(0, SCRIPT_DIR)
 
+from lam_cache import user_work_dir
 from lam_cli import find_lam_bin
 from sdf_brick_py import bake_analytic_hull_brick
 import gen_lam_seakeeping as oracle
 
 CORPUS = os.path.join(ROOT, "lam_seakeeping", "seakeeping.lay")
-BUILD_DIR = "/tmp/lam_seakeeping_brick_bench"
+BUILD_DIR = user_work_dir("seakeeping_brick_bench")
 
 DX = 0.05
 NX, NY, NZ = 160, 32, 20

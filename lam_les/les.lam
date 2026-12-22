@@ -6,11 +6,10 @@ import stdlib.vec.*
 import stdlib.lbm.*
 import stdlib.turbulence.*
 
-def hrrCollide(c19, gradU, colCfg) = {
+def hrrCollideMoments(c19, rho, u, gradU, colCfg) = {
   val (nu0, (sigmaHrr, sgsWeights)) = colCfg
-  val (rho, u) = d3q19Moments(c19)
   val feq = d3q19Eq(rho, u)
-  val (_, nuSgs) = vremanWaleSgs(gradU, sgsWeights.re, sgsWeights.im)
+  val nuSgs = vremanWaleNuSgs(gradU, sgsWeights.re, sgsWeights.im)
   val (piLbmDiag, piLbmOff) = neqStressLbm(c19, feq)
 
   val nuTot = nu0 + nuSgs
@@ -30,6 +29,11 @@ def hrrCollide(c19, gradU, colCfg) = {
   (Complex(omega, nuSgs), fCol)
 }
 
+def hrrCollide(c19, gradU, colCfg) = {
+  val (rho, u) = d3q19Moments(c19)
+  hrrCollideMoments(c19, rho, u, gradU, colCfg)
+}
+
 // Momentum-conserving wall-modelled HRR-D3Q19 collision for `bc >= 3` cells.
 // Preserves exact mass and momentum of the post-Bouzidi Navier-slip state while enforcing the
 // Spalding stencil-consistent eddy-viscosity floor `nuWallFloor` (zero artificial velocity override).
@@ -37,7 +41,7 @@ def hrrCollideWallModel(c19, gradU, colCfg, nuWallFloor) = {
   val (nu0, (sigmaHrr, sgsWeights)) = colCfg
   val (rho, u) = d3q19Moments(c19)
   val feq = d3q19Eq(rho, u)
-  val (_, nuSgsRaw) = vremanWaleSgs(gradU, sgsWeights.re, sgsWeights.im)
+  val nuSgsRaw = vremanWaleNuSgs(gradU, sgsWeights.re, sgsWeights.im)
   val nuSgs = nuSgsRaw.max(nuWallFloor)
   val (piLbmDiag, piLbmOff) = neqStressLbm(c19, feq)
 

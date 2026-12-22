@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """
-High-Resolution 3D VOF Grid-Convergence & 5-Scheme Ablation Study on Apple M1 Metal GPU:
+High-Resolution 3D VOF Grid-Convergence & 6-Configuration Ablation Study on Apple M1 Metal GPU:
 LeVeque (1996) Time-Reversing 3D Swirling Deformation of a Sphere (64^3 -> 96^3 -> 128^3 = 2,097,152 Cells).
 
-Runs all 5 VOF schemes compiled from the single 43-SLOC `lam_vof/vof3d.lam` program:
+Runs all 6 VOF configurations compiled from `lam_vof/vof3d.lay` + `lam_vof/vof3d.lam`:
   1. 1st-Order Donor Upwind
   2. 2nd-Order Van Leer TVD + 2-Pass Zalesak MULES
   3. 1D-Axis Weller Compression + 2-Pass Zalesak MULES
   4. 3D Isotropic Unit-Normal Weller + 2-Pass Zalesak MULES
   5. 3D CICSAM (Ubbink & Issa 1999 Hyper-C / ULTIMATE-QUICKEST) + 2-Pass Zalesak MULES
+  6. 3D CICSAM + 2-Pass Zalesak MULES (3x Sub-Cycled, CFL=0.20)
 """
 import argparse
 import json
@@ -16,8 +17,8 @@ import math
 import os
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lam_cache import ensure_cached_pipeline, user_work_dir
 from lam_cli import find_lam_bin
-from lam_sim import compile_pipeline
 import re
 import struct
 import subprocess
@@ -152,18 +153,18 @@ def fit_convergence_order(ns, errs):
 
 def write_markdown_summary(out_md, summary):
     lines = [
-        "# High-Resolution 3D VOF Grid-Convergence & 5-Scheme Ablation (`lam_vof/vof3d.lam`)",
+        "# High-Resolution 3D VOF Grid-Convergence & 6-Configuration Ablation (`lam_vof/vof3d.lay`)",
         "",
         "## 1. Benchmark Configuration — 3D LeVeque (1996) Time-Reversing Swirling Sphere",
-        f"- **Laminate Source**: `lam_vof/vof3d.lam` (`43` SLOC, `1,051` total lexemes -> `7,988` expanded primitive lexemes = **`7.60x` MDL compression**)",
+        "- **Laminate Source**: `lam_vof/vof3d.lay` + `lam_vof/vof3d.lam` (Laminate v2)",
         "- **Unified 2-Pass GPU Pipeline**: `vof1_mules_limiters:1,vof2_mules_advance:1` (`2` Metal compute dispatches per step, `7` floats = `28` bytes/cell)",
         f"- **Domain & Initial Condition**: $[0, 1]^3$ with sphere radius $R = {SPHERE_R}$ at $(0.35, 0.35, 0.35)$, period $T = {PERIOD_T}$, fixed $\\Delta t / \\Delta x = 0.30$ ($\\text{{CFL}}_{{\\max}} = 0.60$)",
         f"- **64^3 20-Step (`40`-Dispatch) C99 `-O3` vs. Apple M1 Metal GPU Parity**: `max |diff(alpha)| = {summary['parity_64_20step']['max_alpha_diff']:.3e}`, single-core speedup **`{summary['parity_64_20step']['gpu_vs_cpu_speedup']:.2f}x`**",
         "",
         "## 2. Grid-Convergence Table ($64^3 = 262\\text{k} \\to 96^3 = 885\\text{k} \\to 128^3 = 2.10\\text{M}$ 3D Cells)",
         "",
-        "| VOF Advection Scheme | $E_1(64^3)$ | $E_1(96^3)$ | $E_1(128^3)$ | Rel. $E_1(128^3)$ | Order $p_{\\text{fit}}$ | $128^3$ Thickness (cells) | $128^3$ $\\Delta V / V_0$ | $128^3$ MDUPS |",
-        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+        "| VOF Advection Scheme | $E_1(64^3)$ | $E_1(96^3)$ | $E_1(128^3)$ | Rel. $E_1(128^3)$ | Order $p_{\\text{fit}}$ | $128^3$ Thickness (cells) | $128^3$ Diffuse Cells | $128^3$ $\\Delta V / V_0$ | $128^3$ MDUPS (`MCUPS`) |",
+        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
     for sc_key, sc_label, _, _ in SCHEMES:
         if sc_key not in summary["runs"].get("64", {}):
@@ -175,7 +176,7 @@ def write_markdown_summary(out_md, summary):
         lines.append(
             f"| **{sc_label}** | `{r64['l1_error']:.4e}` | `{r96['l1_error']:.4e}` | `{r128['l1_error']:.4e}` | "
             f"`{r128['rel_l1_pct']:.2f}%` | **`{conv['order_fit']:.2f}`** | `{r128['end_thickness_cells']:.2f}` | "
-            f"`{r128['rel_vol_drift']:+.2e}` | `{r128['mdups']:.1f}` |"
+            f"`{r128['end_diffuse_cells']:,}` | `{r128['rel_vol_drift']:+.2e}` | `{r128['mdups']:.1f}` (`{r128['mcups']:.1f}`) |"
         )
     lines.append("")
     with open(out_md, "w", encoding="utf-8") as f:
@@ -188,22 +189,33 @@ def main():
     ap.add_argument("--compile-only", action="store_true", help="Compile C99/Metal binaries and run C99 baseline only")
     ap.add_argument("--force-compile", action="store_true", help="Force re-running ./lam pipeline")
     ap.add_argument("--append-scheme", default="", help="Run only this scheme key and merge into existing convergence_results.json")
+    ap.add_argument(
+        "--write-results-md",
+        action="store_true",
+        help="Overwrite lam_vof/RESULTS.md with a freshly generated Markdown summary table (opt-in)",
+    )
     args = ap.parse_args()
 
     res_list = [int(x) for x in args.resolutions.split(",") if x.strip()]
 
-    # 1. Compile multi-stage C99 & Metal GPU pipelines for each grid resolution
+    # 1. Compile multi-stage C99 & Metal GPU pipelines into digest-keyed per-user cache dirs
+    lam_bin = find_lam_bin(ROOT)
     build_dirs = {}
+    work_dirs = {}
     for n in res_list:
         n_cells = n ** 3
-        bdir = f"/tmp/lam_vof_{n}"
+        print(f"[Compile] Ensuring 2-pass 3D VOF pipeline for {n}^3 = {n_cells:,} cells ...")
+        bdir, digest = ensure_cached_pipeline(
+            lam_bin,
+            CORPUS,
+            SCHEDULE,
+            n_cells,
+            prefix=f"lam_vof_{n}",
+            required_bins=("pipe_c", "pipe_metal"),
+            force=args.force_compile,
+        )
         build_dirs[n] = bdir
-        os.makedirs(bdir, exist_ok=True)
-        pipe_c = os.path.join(bdir, "pipe_c")
-        pipe_m = os.path.join(bdir, "pipe_metal")
-        if args.force_compile or not (os.path.exists(pipe_c) and os.path.exists(pipe_m)):
-            print(f"[Compile] Building 2-pass 3D VOF pipeline for {n}^3 = {n_cells:,} cells -> {bdir} ...")
-            compile_pipeline(find_lam_bin(ROOT), CORPUS, SCHEDULE, n_cells, bdir)
+        work_dirs[n] = user_work_dir(f"lam_vof_{n}_{digest}")
         if n == res_list[-1]:
             msl_src = os.path.join(bdir, "pipeline.metal")
             if os.path.exists(msl_src):
@@ -218,12 +230,13 @@ def main():
     parity_info = {}
     if 64 in build_dirs:
         b64 = build_dirs[64]
+        w64 = work_dirs[64]
         cells64, _, dx64, dth64, _ = build_leveque_3d_tensor(64, 320)
         dt_dx = (PERIOD_T / 320.0) / dx64
         tail_cic64 = pack_tail_bytes(64, dt_dx, dth64, (0.0, 0.0, 1.0, 1.0))
-        in_p64 = os.path.join(b64, "parity_in.bin")
-        out_c20 = os.path.join(b64, "out_c20.bin")
-        c20_txt = os.path.join(b64, "out_c20.txt")
+        in_p64 = os.path.join(w64, "parity_in.bin")
+        out_c20 = os.path.join(w64, "out_c20.bin")
+        c20_txt = os.path.join(w64, "out_c20.txt")
         if args.force_compile or not (os.path.exists(out_c20) and os.path.exists(c20_txt)):
             write_full_input(in_p64, cells64, tail_cic64)
             print("[Parity C99] Running 20-step (40-dispatch) C99 -O3 reference on 64^3 = 262,144 cells...")
@@ -239,10 +252,11 @@ def main():
     # Complete 64^3 Metal parity comparison
     if 64 in build_dirs:
         b64 = build_dirs[64]
-        in_p64 = os.path.join(b64, "parity_in.bin")
-        out_c20 = os.path.join(b64, "out_c20.bin")
-        out_m20 = os.path.join(b64, "out_m20.bin")
-        with open(os.path.join(b64, "out_c20.txt"), "r", encoding="utf-8") as f:
+        w64 = work_dirs[64]
+        in_p64 = os.path.join(w64, "parity_in.bin")
+        out_c20 = os.path.join(w64, "out_c20.bin")
+        out_m20 = os.path.join(w64, "out_m20.bin")
+        with open(os.path.join(w64, "out_c20.txt"), "r", encoding="utf-8") as f:
             c20_stdout = f.read()
         res_m = subprocess.run([os.path.join(b64, "pipe_metal"), in_p64, out_m20, "20"], capture_output=True, text=True, check=True)
         print("[Parity Metal]", res_m.stdout.strip())
@@ -313,9 +327,10 @@ def main():
             slices_128["equator_end_z035"]["initial"] = np.round(alpha0[:, :, iz_eq], 3).tolist()
 
         runs_by_res.setdefault(str(n), {})
-        in_bin = os.path.join(bdir, "run_in.bin")
-        mid_bin = os.path.join(bdir, "run_mid.bin")
-        end_bin = os.path.join(bdir, "run_end.bin")
+        wdir = work_dirs[n]
+        in_bin = os.path.join(wdir, "run_in.bin")
+        mid_bin = os.path.join(wdir, "run_mid.bin")
+        end_bin = os.path.join(wdir, "run_end.bin")
 
         for sc_key, sc_label, sc_tuple, sub_fac in SCHEMES:
             if args.append_scheme and sc_key != args.append_scheme:
@@ -396,7 +411,7 @@ def main():
                 slices_128["diag_mid_y_eq_z"][sc_key] = np.round(alpha_mid[:, idx_d, idx_d], 3).tolist()
                 slices_128["equator_end_z035"][sc_key] = np.round(alpha_end[:, :, iz_eq], 3).tolist()
 
-        # Clean up large temporary binary files in /tmp/lam_vof_<N>
+        # Clean up large temporary binary files in per-user work dir
         for tmpf in (in_bin, mid_bin, end_bin):
             if os.path.exists(tmpf):
                 os.remove(tmpf)
@@ -453,9 +468,10 @@ def main():
     out_json = os.path.join(VOF_DIR, "convergence_results.json")
     with open(out_json, "w", encoding="utf-8") as f:
         json.dump(summary, f)
-    out_md = os.path.join(VOF_DIR, "RESULTS.md")
-    if set(res_list) >= {64, 96, 128}:
+    if args.write_results_md and set(res_list) >= {64, 96, 128}:
+        out_md = os.path.join(VOF_DIR, "RESULTS.md")
         write_markdown_summary(out_md, summary)
+        print(f"Updated {out_md} (--write-results-md).")
     print(f"\nSaved {out_json} ({os.path.getsize(out_json):,} bytes)!")
 
 

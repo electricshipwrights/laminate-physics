@@ -18,9 +18,11 @@ from __future__ import annotations
 
 import glob
 import hashlib
+import math
 import os
 import re
 import subprocess
+import sys
 from dataclasses import dataclass
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -546,7 +548,11 @@ def _build_c_bench_or_sim(
             f"    long long n_cells = (long long)({cells_expr});",
             "    double ms_per_step = total_ms / (double)steps;",
             "    double mlups = ((double)n_cells * (double)steps) / (total_ms * 1e3);",
-            '    printf("steps=%d cells=%lld total_ms=%.3f ms_per_step=%.4f MLUPS=%.2f\\n", steps, n_cells, total_ms, ms_per_step, mlups);',
+            '    printf("steps=%d cells=%lld total_ms=%.3f ms_per_step=%.4f MLUPS=%.2f fault=0x%x\\n", steps, n_cells, total_ms, ms_per_step, mlups, _flt);',
+            "    if (_flt != 0u) {",
+            f'        fprintf(stderr, "FATAL: runtime fault detected in {abi.fn_name} sim_c (fault=0x%x)\\n", _flt);',
+            "        return 10;",
+            "    }",
         ])
     else:
         lines.append(
@@ -771,7 +777,11 @@ def _build_metal_bench_or_sim(
             f"        long long n_cells = (long long)({cells_expr});",
             "        double ms_per_step = gpu_ms / (double)steps;",
             "        double mlups = ((double)n_cells * (double)steps) / (gpu_ms * 1e3);",
-            '        printf("steps=%d cells=%lld gpu_ms=%.3f wall_ms=%.3f ms_per_step=%.4f MLUPS=%.2f\\n", steps, n_cells, gpu_ms, wall_ms, ms_per_step, mlups);',
+            '        printf("steps=%d cells=%lld gpu_ms=%.3f wall_ms=%.3f ms_per_step=%.4f MLUPS=%.2f fault=0x%x\\n", steps, n_cells, gpu_ms, wall_ms, ms_per_step, mlups, _flt);',
+            "        if (_flt != 0u) {",
+            f'            fprintf(stderr, "FATAL: runtime fault detected in {abi.fn_name} sim_metal (fault=0x%x)\\n", _flt);',
+            "            return 10;",
+            "        }",
         ])
     else:
         lines.append(
@@ -810,6 +820,16 @@ def _build_metal_bench_or_sim(
     return bin_path
 
 
+def _resolve_build_metal(build_metal: bool | None) -> bool:
+    want = (sys.platform == "darwin") if build_metal is None else bool(build_metal)
+    if want and sys.platform != "darwin":
+        raise RuntimeError(
+            "Metal host compilation (-fobjc-arc / Metal.framework) is only supported on macOS (darwin); "
+            "pass build_metal=False on non-macOS platforms."
+        )
+    return want
+
+
 def compile_kernel(
     lam_bin: str,
     corpus_lay: str,
@@ -819,12 +839,14 @@ def compile_kernel(
     build_sim: bool = False,
     io_dtype: str = "f32",
     allow_cli_dims: bool = False,
-    build_metal: bool = True,
+    build_metal: bool | None = None,
 ) -> str:
     """
     Compiles a `.lay` kernel via `lam compile` and builds packed-f32 (or f64) binary-I/O
-    `bench_c`, `bench_metal` (and `sim_c`, `sim_metal` when `build_sim=True`).
+    `bench_c`, and on macOS `bench_metal` (plus `sim_c` / `sim_metal` when `build_sim=True`).
+    When `build_metal` is `None`, Metal host compilation defaults to `sys.platform == "darwin"`.
     """
+    want_metal = _resolve_build_metal(build_metal)
     os.makedirs(out_dir, exist_ok=True)
     cmd = [lam_bin, "compile", "-corpus", corpus_lay, "-entry", entry, "-out", out_dir]
     if dims:
@@ -835,12 +857,12 @@ def compile_kernel(
     dims_map = _parse_dims_map(dims, c_abi.dims)
 
     _build_c_bench_or_sim(out_dir, c_abi, dims_map, mode="bench", io_dtype=io_dtype, allow_cli_dims=allow_cli_dims)
-    if build_metal:
+    if want_metal:
         m_abi, m_driver = parse_metal_abi(out_dir)
         _build_metal_bench_or_sim(out_dir, m_abi, m_driver, dims_map, mode="bench", io_dtype=io_dtype, allow_cli_dims=allow_cli_dims)
     if build_sim:
         _build_c_bench_or_sim(out_dir, c_abi, dims_map, mode="sim", io_dtype=io_dtype, allow_cli_dims=allow_cli_dims)
-        if build_metal:
+        if want_metal:
             m_abi, m_driver = parse_metal_abi(out_dir)
             _build_metal_bench_or_sim(out_dir, m_abi, m_driver, dims_map, mode="sim", io_dtype=io_dtype, allow_cli_dims=allow_cli_dims)
     return out_dir
@@ -874,15 +896,19 @@ def compile_kernel_modules(
     entries: list[str],
     n_cells: int,
     out_dir: str,
+    build_metal: bool | None = None,
 ) -> dict:
     """
-    Compiles each `.lay` kernel in `entries` into isolated C99 (`.o`) and Metal (`.o`)
+    Compiles each `.lay` kernel in `entries` into isolated C99 (`.o`) and optional Metal (`.o`)
     modules exposing uniform C entrypoints:
-      - C99:   `void lam_mod_c_<idx>(int32_t dim_N, const float* state_in, const float* tail_in, float* state_out)`
+      - C99:   `void lam_mod_c_<idx>(int32_t dim_N, const float* state_in, const float* tail_in, float* state_out, uint32_t* fault_out)`
       - Metal: `void lam_mod_m_init_<idx>(id<MTLDevice> dev)`
-               `void lam_mod_m_encode_<idx>(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLCommandBuffer>* cb, id<MTLComputeCommandEncoder>* enc, id<MTLBuffer> flt, int32_t dim_N, id<MTLBuffer> state_in, const float* tail_in, id<MTLBuffer> state_out)`
+               `void lam_mod_m_encode_<idx>(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLCommandBuffer>* cb, id<MTLComputeCommandEncoder>* enc, id<MTLBuffer> flt, int32_t dim_N, id<MTLBuffer> state_in, const float* tail_in, id<MTLBuffer> state_out, uint32_t* fault_out)`
+               `void lam_mod_m_reduce_<idx>(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLBuffer> flt, int32_t dim_N, id<MTLBuffer> state_in, const float* tail_in, float* out_f32, uint32_t* fault_out)`
     Assumes each kernel takes `(Buf[StateCell, N], scalar_tail...) -> Buf[StateCell, N]` or scalar reduction output.
+    When `build_metal` is `None`, Metal object compilation defaults to `sys.platform == "darwin"`.
     """
+    want_metal = _resolve_build_metal(build_metal)
     os.makedirs(out_dir, exist_ok=True)
     c_objs: list[str] = []
     m_objs: list[str] = []
@@ -899,8 +925,11 @@ def compile_kernel_modules(
             check=True,
         )
         c_abi = parse_c_abi(kdir)
-        m_abi, m_driver = parse_metal_abi(kdir)
-        msl_parts.append(f"// === Kernel: {entry} ===\n" + open(os.path.join(kdir, "kernel.metal"), encoding="utf-8").read())
+        m_abi = None
+        m_driver = None
+        if want_metal:
+            m_abi, m_driver = parse_metal_abi(kdir)
+            msl_parts.append(f"// === Kernel: {entry} ===\n" + open(os.path.join(kdir, "kernel.metal"), encoding="utf-8").read())
 
         st_leaves = count_leaves(c_abi.inputs[0].c_type, c_abi.structs)
         tl_leaves = sum(count_leaves(p.c_type, c_abi.structs) for p in c_abi.inputs[1:])
@@ -919,7 +948,7 @@ def compile_kernel_modules(
             "#include <string.h>",
             '#include "kernel.h"',
             "",
-            f"void lam_mod_c_{idx}(int32_t dim_N, const float* state_in, const float* tail_in, float* out_f32) {{",
+            f"void lam_mod_c_{idx}(int32_t dim_N, const float* state_in, const float* tail_in, float* out_f32, uint32_t* fault_out) {{",
             f"    static {c_abi.inputs[0].c_type}* _in_buf = NULL;",
             "    static int32_t _in_cap = 0;",
             f"    if (_in_cap < dim_N) {{ free(_in_buf); _in_buf = ({c_abi.inputs[0].c_type}*)malloc((size_t)dim_N * sizeof({c_abi.inputs[0].c_type})); _in_cap = dim_N; }}",
@@ -942,6 +971,7 @@ def compile_kernel_modules(
                 f"    if (_out_cap < dim_N) {{ free(_out_buf); _out_buf = ({c_abi.outputs[0].c_type}*)malloc((size_t)dim_N * sizeof({c_abi.outputs[0].c_type})); _out_cap = dim_N; }}",
                 "    uint32_t _flt = 0u;",
                 f"    {c_abi.fn_name}({', '.join(call_args)}, _out_buf, &_flt);",
+                "    if (fault_out) *fault_out |= _flt;",
                 "    float* _wp = out_f32;",
                 "    for (int32_t _k = 0; _k < dim_N; _k++) {",
             ])
@@ -952,6 +982,7 @@ def compile_kernel_modules(
                 f"    {c_abi.outputs[0].c_type} _out_s; memset(&_out_s, 0, sizeof(_out_s));",
                 "    uint32_t _flt = 0u;",
                 f"    {c_abi.fn_name}({', '.join(call_args)}, &_out_s, &_flt);",
+                "    if (fault_out) *fault_out |= _flt;",
                 "    float* _wp = out_f32;",
             ])
             c_mod.extend(emit_write_val(c_abi.outputs[0].c_type, "_out_s", "_wp", c_abi.structs, "    "))
@@ -967,98 +998,106 @@ def compile_kernel_modules(
         c_objs.extend([k_obj, c_mod_obj])
 
         # 2. Metal module object (isolated translation unit, zero typedef/PSO collisions!)
-        patched = _patch_metal_driver_for_batching(m_driver, m_abi.fn_name)
-        n_psos = max(1, len(m_abi.pso_names))
-        m_mod = [
-            patched,
-            f"static id<MTLComputePipelineState> _mod_psos_{idx}[{n_psos}];",
-            "",
-            f"void lam_mod_m_init_{idx}(id<MTLDevice> dev) {{",
-            "    NSError* err = nil;",
-            f'    NSString* mslSrc = [NSString stringWithContentsOfFile:@"{m_abi.metal_path}" encoding:NSUTF8StringEncoding error:&err];',
-            '    if (!mslSrc) { fprintf(stderr, "cannot read %s\\n", "' + m_abi.metal_path + '"); exit(4); }',
-            "    MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];",
-            "#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000",
-            "    if (@available(macOS 15.0, *)) {",
-            "        opts.mathMode = MTLMathModeSafe;",
-            "        opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;",
-            "    } else {",
-            "        #pragma clang diagnostic push",
-            '        #pragma clang diagnostic ignored "-Wdeprecated-declarations"',
-            "        opts.fastMathEnabled = NO;",
-            "        #pragma clang diagnostic pop",
-            "    }",
-            "#else",
-            "    opts.fastMathEnabled = NO;",
-            "#endif",
-            "    id<MTLLibrary> lib = [dev newLibraryWithSource:mslSrc options:opts error:&err];",
-            '    if (!lib) { fprintf(stderr, "Metal lib error: %s\\n", [[err localizedDescription] UTF8String]); exit(5); }',
-        ]
-        if not m_abi.pso_names:
-            m_mod.append(f"    _mod_psos_{idx}[0] = nil;")
-        else:
-            for pi, sn in enumerate(m_abi.pso_names):
-                m_mod.append(
-                    f'    _mod_psos_{idx}[{pi}] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"{sn}"] error:&err];'
-                )
-                m_mod.append(f"    if (!_mod_psos_{idx}[{pi}]) exit(6);")
-        m_mod.append("}")
-        m_mod.append("")
-
-        if out_is_buf:
-            m_mod.append(
-                f"void lam_mod_m_encode_{idx}(id<MTLDevice> dev, id<MTLCommandQueue> queue, "
-                "id<MTLCommandBuffer>* cb, id<MTLComputeCommandEncoder>* enc, id<MTLBuffer> fault_buf, "
-                "int32_t dim_N, id<MTLBuffer> state_in, const float* tail_in, id<MTLBuffer> state_out) {"
-            )
-            m_mod.append("    const float* _tp = tail_in;")
-            m_args = ["dev", "queue", "cb", "enc", "fault_buf", f"_mod_psos_{idx}", "dim_N", "state_in"]
-            for pi, inp in enumerate(m_abi.inputs[1:], start=1):
-                m_mod.append(f"    {inp.c_type} _in_{pi}; memset(&_in_{pi}, 0, sizeof(_in_{pi}));")
-                m_mod.extend(emit_read_val(inp.c_type, f"_in_{pi}", "_tp", m_abi.structs, "    "))
-                m_args.append(f"_in_{pi}")
-            m_mod.extend([
-                "    uint32_t _flt = 0u;",
-                f"    {m_abi.fn_name}_metal_encode({', '.join(m_args)}, state_out, &_flt);",
-                "}",
-            ])
-        else:
-            m_mod.append(
-                f"void lam_mod_m_reduce_{idx}(id<MTLDevice> dev, id<MTLCommandQueue> queue, "
-                "id<MTLBuffer> fault_buf, int32_t dim_N, id<MTLBuffer> state_in, const float* tail_in, float* out_f32) {"
-            )
-            m_mod.append("    const float* _tp = tail_in;")
-            m_args = ["dev", "queue", "&cb", "&enc", "fault_buf", f"_mod_psos_{idx}", "dim_N", "state_in"]
-            for pi, inp in enumerate(m_abi.inputs[1:], start=1):
-                m_mod.append(f"    {inp.c_type} _in_{pi}; memset(&_in_{pi}, 0, sizeof(_in_{pi}));")
-                m_mod.extend(emit_read_val(inp.c_type, f"_in_{pi}", "_tp", m_abi.structs, "    "))
-                m_args.append(f"_in_{pi}")
-            m_mod.extend([
-                "    id<MTLCommandBuffer> cb = nil;",
-                "    id<MTLComputeCommandEncoder> enc = nil;",
-                f"    {m_abi.outputs[0].c_type} _out_s; memset(&_out_s, 0, sizeof(_out_s));",
-                "    uint32_t _flt = 0u;",
-                f"    {m_abi.fn_name}_metal_encode({', '.join(m_args)}, &_out_s, &_flt);",
-                "    lam_flush_gpu(&cb, &enc);",
-                "    float* _wp = out_f32;",
-            ])
-            m_mod.extend(emit_write_val(m_abi.outputs[0].c_type, "_out_s", "_wp", m_abi.structs, "    "))
+        if want_metal:
+            assert m_abi is not None and m_driver is not None
+            patched = _patch_metal_driver_for_batching(m_driver, m_abi.fn_name)
+            n_psos = max(1, len(m_abi.pso_names))
+            m_mod = [
+                patched,
+                f"static id<MTLComputePipelineState> _mod_psos_{idx}[{n_psos}];",
+                "",
+                f"void lam_mod_m_init_{idx}(id<MTLDevice> dev) {{",
+                "    NSError* err = nil;",
+                f'    NSString* mslSrc = [NSString stringWithContentsOfFile:@"{m_abi.metal_path}" encoding:NSUTF8StringEncoding error:&err];',
+                '    if (!mslSrc) { fprintf(stderr, "cannot read %s\\n", "' + m_abi.metal_path + '"); exit(4); }',
+                "    MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];",
+                "#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000",
+                "    if (@available(macOS 15.0, *)) {",
+                "        opts.mathMode = MTLMathModeSafe;",
+                "        opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;",
+                "    } else {",
+                "        #pragma clang diagnostic push",
+                '        #pragma clang diagnostic ignored "-Wdeprecated-declarations"',
+                "        opts.fastMathEnabled = NO;",
+                "        #pragma clang diagnostic pop",
+                "    }",
+                "#else",
+                "    opts.fastMathEnabled = NO;",
+                "#endif",
+                "    id<MTLLibrary> lib = [dev newLibraryWithSource:mslSrc options:opts error:&err];",
+                '    if (!lib) { fprintf(stderr, "Metal lib error: %s\\n", [[err localizedDescription] UTF8String]); exit(5); }',
+            ]
+            if not m_abi.pso_names:
+                m_mod.append(f"    _mod_psos_{idx}[0] = nil;")
+            else:
+                for pi, sn in enumerate(m_abi.pso_names):
+                    m_mod.append(
+                        f'    _mod_psos_{idx}[{pi}] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"{sn}"] error:&err];'
+                    )
+                    m_mod.append(f"    if (!_mod_psos_{idx}[{pi}]) exit(6);")
             m_mod.append("}")
+            m_mod.append("")
 
-        m_mod_src = os.path.join(kdir, "mod_m.m")
-        m_mod_obj = os.path.join(kdir, "mod_m.o")
-        with open(m_mod_src, "w", encoding="utf-8") as f:
-            f.write("\n".join(m_mod) + "\n")
-        subprocess.run(
-            _clang_cmd() + ["-O3", "-ffp-contract=off", "-fobjc-arc", "-c", "-o", m_mod_obj, m_mod_src],
-            check=True,
-        )
-        m_objs.append(m_mod_obj)
+            if out_is_buf:
+                m_mod.append(
+                    f"void lam_mod_m_encode_{idx}(id<MTLDevice> dev, id<MTLCommandQueue> queue, "
+                    "id<MTLCommandBuffer>* cb, id<MTLComputeCommandEncoder>* enc, id<MTLBuffer> fault_buf, "
+                    "int32_t dim_N, id<MTLBuffer> state_in, const float* tail_in, id<MTLBuffer> state_out, uint32_t* fault_out) {"
+                )
+                m_mod.append("    const float* _tp = tail_in;")
+                m_args = ["dev", "queue", "cb", "enc", "fault_buf", f"_mod_psos_{idx}", "dim_N", "state_in"]
+                for pi, inp in enumerate(m_abi.inputs[1:], start=1):
+                    m_mod.append(f"    {inp.c_type} _in_{pi}; memset(&_in_{pi}, 0, sizeof(_in_{pi}));")
+                    m_mod.extend(emit_read_val(inp.c_type, f"_in_{pi}", "_tp", m_abi.structs, "    "))
+                    m_args.append(f"_in_{pi}")
+                m_mod.extend([
+                    "    uint32_t _flt = 0u;",
+                    f"    {m_abi.fn_name}_metal_encode({', '.join(m_args)}, state_out, &_flt);",
+                    "    if (fault_out) *fault_out |= _flt;",
+                    "}",
+                ])
+            else:
+                m_mod.append(
+                    f"void lam_mod_m_reduce_{idx}(id<MTLDevice> dev, id<MTLCommandQueue> queue, "
+                    "id<MTLBuffer> fault_buf, int32_t dim_N, id<MTLBuffer> state_in, const float* tail_in, float* out_f32, uint32_t* fault_out) {"
+                )
+                m_mod.append("    const float* _tp = tail_in;")
+                m_args = ["dev", "queue", "&cb", "&enc", "fault_buf", f"_mod_psos_{idx}", "dim_N", "state_in"]
+                for pi, inp in enumerate(m_abi.inputs[1:], start=1):
+                    m_mod.append(f"    {inp.c_type} _in_{pi}; memset(&_in_{pi}, 0, sizeof(_in_{pi}));")
+                    m_mod.extend(emit_read_val(inp.c_type, f"_in_{pi}", "_tp", m_abi.structs, "    "))
+                    m_args.append(f"_in_{pi}")
+                m_mod.extend([
+                    "    id<MTLCommandBuffer> cb = nil;",
+                    "    id<MTLComputeCommandEncoder> enc = nil;",
+                    f"    {m_abi.outputs[0].c_type} _out_s; memset(&_out_s, 0, sizeof(_out_s));",
+                    "    uint32_t _flt = 0u;",
+                    f"    {m_abi.fn_name}_metal_encode({', '.join(m_args)}, &_out_s, &_flt);",
+                    "    lam_flush_gpu(&cb, &enc);",
+                    "    _flt |= *(const uint32_t*)[fault_buf contents];",
+                    "    if (fault_out) *fault_out |= _flt;",
+                    "    float* _wp = out_f32;",
+                ])
+                m_mod.extend(emit_write_val(m_abi.outputs[0].c_type, "_out_s", "_wp", m_abi.structs, "    "))
+                m_mod.append("}")
+
+            m_mod_src = os.path.join(kdir, "mod_m.m")
+            m_mod_obj = os.path.join(kdir, "mod_m.o")
+            with open(m_mod_src, "w", encoding="utf-8") as f:
+                f.write("\n".join(m_mod) + "\n")
+            subprocess.run(
+                _clang_cmd() + ["-O3", "-ffp-contract=off", "-fobjc-arc", "-c", "-o", m_mod_obj, m_mod_src],
+                check=True,
+            )
+            m_objs.append(m_mod_obj)
         metas.append({"entry": entry, "st_leaves": st_leaves, "tl_leaves": tl_leaves, "out_is_buf": out_is_buf, "out_leaves": out_leaves})
 
     pipe_metal_path = os.path.join(out_dir, "pipeline.metal")
-    with open(pipe_metal_path, "w", encoding="utf-8") as f:
-        f.write("\n\n".join(msl_parts) + "\n")
+    if want_metal:
+        with open(pipe_metal_path, "w", encoding="utf-8") as f:
+            f.write("\n\n".join(msl_parts) + "\n")
+    else:
+        pipe_metal_path = ""
 
     return {
         "c_objs": c_objs,
@@ -1076,24 +1115,27 @@ def compile_pipeline(
     schedule: str,
     n_cells: int,
     out_dir: str,
+    build_metal: bool | None = None,
 ) -> tuple[str, str]:
     """
     Replaces retired `lam pipeline -schedule ... -resize-arrays N -out out_dir`.
-    Builds `pipe_c`, `pipe_metal`, and `pipeline.metal` in `out_dir`.
+    Builds `pipe_c` (and, on macOS unless `build_metal=False`, `pipe_metal` and `pipeline.metal`) in `out_dir`.
+    Returns `(pipe_c_bin, pipe_m_bin)` where `pipe_m_bin` is `""` when Metal compilation is disabled.
     """
+    want_metal = _resolve_build_metal(build_metal)
     unique, steps = parse_schedule(schedule)
     sched_flat: list[int] = []
     for uidx, rep in steps:
         sched_flat.extend([uidx] * rep)
     dispatches_per_step = len(sched_flat)
 
-    mod_info = compile_kernel_modules(lam_bin, corpus_lay, unique, n_cells, out_dir)
+    mod_info = compile_kernel_modules(lam_bin, corpus_lay, unique, n_cells, out_dir, build_metal=want_metal)
     st_f = mod_info["state_floats"]
     tl_f = mod_info["tail_floats"]
     sched_init = ", ".join(str(x) for x in sched_flat)
 
     # 1. pipe_c main
-    c_decls = [f"extern void lam_mod_c_{i}(int32_t, const float*, const float*, float*);" for i in range(len(unique))]
+    c_decls = [f"extern void lam_mod_c_{i}(int32_t, const float*, const float*, float*, uint32_t*);" for i in range(len(unique))]
     c_fn_arr = ", ".join(f"lam_mod_c_{i}" for i in range(len(unique)))
     pipe_c_src = f"""#include <stdint.h>
 #include <stdio.h>
@@ -1102,7 +1144,7 @@ def compile_pipeline(
 #include <time.h>
 
 {chr(10).join(c_decls)}
-typedef void (*lam_step_fn_t)(int32_t, const float*, const float*, float*);
+typedef void (*lam_step_fn_t)(int32_t, const float*, const float*, float*, uint32_t*);
 static lam_step_fn_t kFns[{len(unique)}] = {{ {c_fn_arr} }};
 static const int kSched[{dispatches_per_step}] = {{ {sched_init} }};
 
@@ -1128,9 +1170,15 @@ int main(int argc, char** argv) {{
     clock_gettime(CLOCK_MONOTONIC, &t0);
     float* cur_in = bufA;
     float* cur_out = bufB;
+    uint32_t fault_bits = 0u;
     for (int s = 0; s < steps; s++) {{
         for (int d = 0; d < {dispatches_per_step}; d++) {{
-            kFns[kSched[d]](n_cells, cur_in, tail, cur_out);
+            kFns[kSched[d]](n_cells, cur_in, tail, cur_out, &fault_bits);
+            if (fault_bits != 0u) {{
+                fprintf(stderr, "FATAL: pipeline C99 runtime fault at step %d dispatch %d (fault=0x%x)\\n", s + 1, d, fault_bits);
+                free(bufA); free(bufB); free(tail);
+                return 10;
+            }}
             float* tmp = cur_in; cur_in = cur_out; cur_out = tmp;
         }}
     }}
@@ -1146,8 +1194,8 @@ int main(int argc, char** argv) {{
     double ms_per_step = total_ms / (double)steps;
     double mcups = ((double)n_cells * (double)steps) / (total_ms * 1e3);
     double mdups = ((double)n_cells * (double)steps * {dispatches_per_step}.0) / (total_ms * 1e3);
-    printf("steps=%d dispatches_per_step=%d cells=%d total_ms=%.3f ms_per_step=%.4f MCUPS=%.2f MDUPS=%.2f\\n",
-           steps, {dispatches_per_step}, n_cells, total_ms, ms_per_step, mcups, mdups);
+    printf("steps=%d dispatches_per_step=%d cells=%d total_ms=%.3f ms_per_step=%.4f MCUPS=%.2f MDUPS=%.2f fault=0x%x\\n",
+           steps, {dispatches_per_step}, n_cells, total_ms, ms_per_step, mcups, mdups, fault_bits);
     return 0;
 }}
 """
@@ -1159,11 +1207,13 @@ int main(int argc, char** argv) {{
         _clang_cmd() + ["-O3", "-ffp-contract=off", "-o", pipe_c_bin, pipe_c_file] + mod_info["c_objs"] + ["-lm"],
         check=True,
     )
+    # 2. pipe_metal main (macOS only)
+    if not want_metal:
+        return pipe_c_bin, ""
 
-    # 2. pipe_metal main
     m_init_decls = [f"extern void lam_mod_m_init_{i}(id<MTLDevice>);" for i in range(len(unique))]
     m_enc_decls = [
-        f"extern void lam_mod_m_encode_{i}(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>);"
+        f"extern void lam_mod_m_encode_{i}(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);"
         for i in range(len(unique))
     ]
     m_init_calls = "\n        ".join(f"lam_mod_m_init_{i}(dev);" for i in range(len(unique)))
@@ -1180,7 +1230,7 @@ int main(int argc, char** argv) {{
 
 {chr(10).join(m_init_decls)}
 {chr(10).join(m_enc_decls)}
-typedef void (*lam_m_enc_fn_t)(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>);
+typedef void (*lam_m_enc_fn_t)(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
 static lam_m_enc_fn_t kMFns[{len(unique)}] = {{ {m_fn_arr} }};
 static const int kSched[{dispatches_per_step}] = {{ {sched_init} }};
 
@@ -1227,18 +1277,31 @@ int main(int argc, char** argv) {{
         id<MTLComputeCommandEncoder> enc = nil;
         id<MTLBuffer> cur_in = bufA;
         id<MTLBuffer> cur_out = bufB;
+        uint32_t fault_bits = 0u;
         double gpu_ms = 0.0;
         double t0 = CACurrentMediaTime();
         for (int s = 0; s < steps; s++) {{
             for (int d = 0; d < {dispatches_per_step}; d++) {{
-                kMFns[kSched[d]](dev, queue, &cb, &enc, fault_buf, n_cells, cur_in, tail, cur_out);
+                kMFns[kSched[d]](dev, queue, &cb, &enc, fault_buf, n_cells, cur_in, tail, cur_out, &fault_bits);
                 id<MTLBuffer> tmp = cur_in; cur_in = cur_out; cur_out = tmp;
             }}
             if (((s + 1) % {batch_flush}) == 0) {{
                 gpu_ms += flush_timed(&cb, &enc);
+                fault_bits |= *(const uint32_t*)[fault_buf contents];
+                if (fault_bits != 0u) {{
+                    fprintf(stderr, "FATAL: pipeline Metal runtime fault at step %d (fault=0x%x)\\n", s + 1, fault_bits);
+                    free(tail);
+                    return 10;
+                }}
             }}
         }}
         gpu_ms += flush_timed(&cb, &enc);
+        fault_bits |= *(const uint32_t*)[fault_buf contents];
+        if (fault_bits != 0u) {{
+            fprintf(stderr, "FATAL: pipeline Metal runtime fault at step %d (fault=0x%x)\\n", steps, fault_bits);
+            free(tail);
+            return 10;
+        }}
         double wall_ms = (CACurrentMediaTime() - t0) * 1e3;
 
         FILE* fo = fopen(out_path, "wb");
@@ -1250,8 +1313,8 @@ int main(int argc, char** argv) {{
         double ms_per_step = gpu_ms / (double)steps;
         double mcups = ((double)n_cells * (double)steps) / (gpu_ms * 1e3);
         double mdups = ((double)n_cells * (double)steps * {dispatches_per_step}.0) / (gpu_ms * 1e3);
-        printf("steps=%d dispatches_per_step=%d cells=%d gpu_ms=%.3f wall_ms=%.3f ms_per_step=%.4f MCUPS=%.2f MDUPS=%.2f\\n",
-               steps, {dispatches_per_step}, n_cells, gpu_ms, wall_ms, ms_per_step, mcups, mdups);
+        printf("steps=%d dispatches_per_step=%d cells=%d gpu_ms=%.3f wall_ms=%.3f ms_per_step=%.4f MCUPS=%.2f MDUPS=%.2f fault=0x%x\\n",
+               steps, {dispatches_per_step}, n_cells, gpu_ms, wall_ms, ms_per_step, mcups, mdups, fault_bits);
         return 0;
     }}
 }}
@@ -1308,3 +1371,142 @@ def compute_corpus_digest(lam_bin: str, corpus_lay: str, key: str) -> str:
                     break
                 h.update(chunk)
     return h.hexdigest()[:12]
+
+
+def parse_fault_bits(stdout: str, label: str = "") -> int:
+    """
+    Parses mandatory `fault=0x...` from a Laminate runner's stdout and raises
+    `RuntimeError` if missing or non-zero.
+    """
+    m = re.search(r"fault=0x([0-9a-fA-F]+)", stdout)
+    if not m:
+        prefix = f"[{label}] " if label else ""
+        raise RuntimeError(f"{prefix}Missing fault=0x... field in runner output:\n{stdout}")
+    flt = int(m.group(1), 16)
+    if flt != 0:
+        prefix = f"[{label}] " if label else ""
+        raise RuntimeError(f"{prefix}Non-zero runtime fault detected: fault=0x{flt:x}")
+    return flt
+
+
+def eval_volume_drift(vol0: float, vol_cur: float, max_rel_drift: float, label: str = "") -> tuple[float, str | None]:
+    """
+    Computes relative water-volume drift `(vol_cur - vol0) / vol0` and returns
+    `(rel_drift, violation_msg)` where `violation_msg` is `None` if within threshold.
+    Use this in multi-case campaign scripts to record all results to JSON before failing.
+    """
+    prefix = f"[{label}] " if label else ""
+    if not (math.isfinite(vol0) and math.isfinite(vol_cur)) or vol0 <= 0.0:
+        return float("nan"), f"{prefix}Invalid water volume: vol0={vol0}, vol_cur={vol_cur}"
+    rel = (vol_cur - vol0) / vol0
+    if abs(rel) > max_rel_drift:
+        msg = (
+            f"{prefix}Water volume conservation violated: rel_vol_drift={rel:+.4e} "
+            f"(vol0={vol0:.6f} -> vol={vol_cur:.6f}) exceeds max_rel_drift={max_rel_drift:.4e}"
+        )
+        return rel, msg
+    return rel, None
+
+
+def check_volume_drift(vol0: float, vol_cur: float, max_rel_drift: float, label: str = "") -> float:
+    """
+    Computes relative water-volume drift `(vol_cur - vol0) / vol0` and raises
+    `RuntimeError` (failing with non-zero exit) if non-finite or `|rel_drift| > max_rel_drift`.
+    """
+    rel, err = eval_volume_drift(vol0, vol_cur, max_rel_drift, label=label)
+    if err is not None:
+        raise RuntimeError(err)
+    return rel
+
+
+def check_cfl_limits(
+    state,
+    dx: float,
+    dt: float,
+    n_subcycles: int = 2,
+    vel_slice: tuple[int, int] = (4, 7),
+    bc_index: int | None = 3,
+    bc_fluid_min: float = -0.5,
+    label: str = "",
+    warn: bool = True,
+    raise_on_vel_cap: bool = False,
+) -> tuple[float, int, int]:
+    """
+    Inspects active fluid-cell velocity components against BOTH two-phase CFL ceilings
+    so silent clamping is made observable to hosts and tests (REVIEW.md P1-2):
+      1. VOF face-Courant ceiling (`stdlib/vof.lam` `projectedFaceCourant`):
+         `Co_vof = 0.165 * n_subcycles` (`0.33 * dx / dt` for `n_subcycles=2`).
+         Entering the band `Co_vof <= Co < 0.5` silently caps interface transport speed
+         and breaks discrete face-flux divergence even while cell velocities remain unclamped.
+      2. Velocity projection safety guard (`lam_interfoam/interfoam.lam` `if5VelCorrectCell`):
+         `Co_vel = 0.5` (`uCap = 0.5 * dx / max(dt, 1e-12)`).
+         Components at/above `0.99 * Co_vel` hit the safety guard and violate discrete `div(u) = 0`.
+
+    Accepts either a full cell-state tensor `(..., C)` (default `interFoam` 10-float layout with
+    `bc` at `bc_index=3` and `(u, v, w)` at `vel_slice=(4, 7)`) or a raw velocity array `(..., 3)`.
+
+    Returns `(max_co, n_vof_capped, n_vel_capped)` and emits a loud `WARNING` to `stderr`
+    whenever either band (`Co_vof <= Co < 0.5` or `Co >= 0.5`) is entered.
+    """
+    import numpy as np
+
+    arr = np.asarray(state, dtype=np.float64)
+    if arr.ndim == 0 or arr.size == 0:
+        return 0.0, 0, 0
+    if dx <= 0.0 or dt <= 0.0 or n_subcycles <= 0:
+        raise ValueError(f"dx, dt, and n_subcycles must be positive: dx={dx}, dt={dt}, n_subcycles={n_subcycles}")
+
+    if arr.shape[-1] == 3:
+        vel = arr
+    else:
+        v0, v1 = vel_slice
+        if bc_index is not None:
+            fl = arr[..., bc_index] > bc_fluid_min
+            vel = arr[..., v0:v1][fl]
+        else:
+            vel = arr[..., v0:v1]
+
+    if vel.size == 0:
+        return 0.0, 0, 0
+
+    co_vof_limit = 0.165 * float(n_subcycles)
+    co_vel_limit = 0.5
+    vel_abs = np.abs(vel)
+    co = vel_abs * (dt / dx)
+    max_co = float(np.max(co))
+    u_max = float(np.max(vel_abs))
+    u_vof_cap = co_vof_limit * dx / dt
+    u_vel_cap = co_vel_limit * dx / dt
+
+    n_vel_capped = int(np.sum(co >= 0.99 * co_vel_limit))
+    n_vof_capped = int(np.sum(co >= co_vof_limit))
+    n_vof_only = int(np.sum((co >= co_vof_limit) & (co < 0.99 * co_vel_limit)))
+
+    prefix = f"[{label}] " if label else ""
+    if warn and n_vel_capped > 0:
+        print(
+            f"WARNING {prefix}CFL velocity guard tripped (Co >= {co_vel_limit:.2f}): "
+            f"max_Co={max_co:.4f} (max|u_i|={u_max:.4f} m/s vs uCap={u_vel_cap:.4f} m/s), "
+            f"n_vel_capped={n_vel_capped}, n_vof_capped={n_vof_capped} "
+            f"(VOF limit Co={co_vof_limit:.3f}, u={u_vof_cap:.4f} m/s). "
+            f"Clamped cells violate discrete div(u)=0; reduce dt for Co < 0.30.",
+            file=sys.stderr,
+        )
+    elif warn and n_vof_capped > 0:
+        print(
+            f"WARNING {prefix}CFL VOF face-Courant ceiling exceeded "
+            f"({co_vof_limit:.3f} <= Co < {co_vel_limit:.2f}): "
+            f"max_Co={max_co:.4f} (max|u_i|={u_max:.4f} m/s vs VOF cap={u_vof_cap:.4f} m/s), "
+            f"n_vof_capped={n_vof_only}, n_vel_capped=0. "
+            f"Interface speed is capped and discrete flux divergence is broken; "
+            f"reduce dt or increase VOF subcycles (n_subcycles={n_subcycles}).",
+            file=sys.stderr,
+        )
+
+    if raise_on_vel_cap and n_vel_capped > 0:
+        raise RuntimeError(
+            f"{prefix}CFL velocity safety guard tripped on {n_vel_capped} component(s): "
+            f"max_Co={max_co:.4f} >= {co_vel_limit:.2f} (max|u_i|={u_max:.4f} vs uCap={u_vel_cap:.4f} m/s)"
+        )
+
+    return max_co, n_vof_capped, n_vel_capped

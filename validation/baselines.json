@@ -7,9 +7,17 @@
     "G4_grad_median_rel": 1e-5,
     "G4_grad_max_rel": 1e-4,
     "M1_michell_max_rel_err": 0.006,
+    "M1_kajitani_vs_chine_rel": 0.02,
     "M1_catamaran_tau_vs_baseline_rel": 0.005,
+    "M1_npl4b_tau_vs_chine_rel": 0.02,
+    "M1_npl4b_tau_vs_efd_rel": 0.15,
     "M1_hydro_wigley_rel": 0.002,
     "M1_hydro_scribanti_rel": 1e-4
+  },
+  "gate_rationales": {
+    "M1_kajitani_vs_chine_rel": "Port-regression bound vs Chine Kochin baseline (quadrature/mesh parity).",
+    "M1_npl4b_tau_vs_chine_rel": "Port-regression bound vs Chine Kochin baseline (bilinear vs cubic Z-spline on digitized NPL offsets).",
+    "M1_npl4b_tau_vs_efd_rel": "Linearized thin-ship Kochin (rigid-lid double-body, no dynamic sinkage/trim or nonlinear tunnel-wave coupling) vs Report 71 EFD; looser than Rankine M2's 10% target because Kochin omits free-surface/body coupling (measured max 10.31% at s0.4)."
   },
   "m1_baselines": {
     "wigley_thin_michell": {
@@ -88,7 +96,10 @@
       "series64_trim_deg": 0.05,
       "npl4b_catamaran_tau_rel": 0.10,
       "duncan_wave_amp_rel": 0.10,
-      "kelvin_wavelength_rel": 0.03
+      "kelvin_wavelength_rel": 0.03,
+      "_notes": {
+        "duncan_wave_amp_rel": "Roadmap target recorded against the 2D infinite-span Lamb (1932) integral; validate_rankine_m2.py runs a finite-span 3D foil (span_half=4c) whose centerline wave train spreads laterally and sits below the 2D limit (known geometric reference offset; meeting 10% requires a 3D reference or wider-span setup)."
+      }
     },
     "V1_vof_stage3": {
       "requires": ["C4", "C5", "C6", "C7", "C9"],
@@ -112,6 +123,90 @@
       "naca_cd_rel": 0.15,
       "helmbold_wing_cl_rel": 0.03,
       "parkin_perry_wu_lift_ratio_rel": 0.10
+    },
+    "W1_wave_ib": {
+      "michell_rp_rel": 0.15,
+      "michell_rw_rel": 0.15,
+      "wigley_kajitani_cw_rel": 0.15,
+      "npl4b_catamaran_tau_rel": 0.10,
+      "athena_cwp_rel": 0.15,
+      "athena_trim_deg": 0.10,
+      "series64_trim_deg": 0.05,
+      "_rationales": {
+        "michell_rp_rel": "Roadmap accuracy target for cut-cell near-field pressure drag R_p vs exact Michell (1898) integral (same 15% wave-drag class as M2_rankine_fs.wigley_kajitani_cw_rel).",
+        "michell_rw_rel": "Roadmap accuracy target for far-field transverse wave-cut drag R_W vs exact Michell integral (matched to michell_rp_rel; currently exceeded by 20-38% due to upwind Dawson damping).",
+        "wigley_kajitani_cw_rel": "Aligned with M2_rankine_fs.wigley_kajitani_cw_rel vs Kajitani (1983) EFD; enforced on both Cw_Rp and Cw_Rw (consistent with Benchmark 1).",
+        "npl4b_catamaran_tau_rel": "Aligned with M2_rankine_fs.npl4b_catamaran_tau_rel vs Molland et al. (1994) Report 71 EFD.",
+        "athena_cwp_rel": "Roadmap accuracy target for bare potential-flow Cw_Rp vs Jenkins (1984) fixed-attitude CWP_fixed EFD (same 15% wave-drag class as Wigley; Cw_Rw is printed as diagnostic).",
+        "athena_trim_deg": "Roadmap target for coupled 2-DOF dynamic trim on transom-stern Athena (2x Series 64's 0.05 deg target to allow for dry-transom attitude sensitivity).",
+        "series64_trim_deg": "Aligned with M2_rankine_fs.series64_trim_deg vs Wellicome et al. (1999) Report 106 EFD."
+      }
+    }
+  },
+  "m2_regression_bounds": {
+    "description": "Tight per-point C99 regression bounds recorded on current sources (measured error + small safety margin) so CI can separate new regressions from known gaps to future_phase_gates.M2_rankine_fs.",
+    "kelvin_wavelength_rel_max": {
+      "0.289": 0.030,
+      "0.354": 0.044
+    },
+    "wigley_cw_rel_max": {
+      "0.250": 0.340,
+      "0.267": 0.280,
+      "0.289": 0.290,
+      "0.316": 0.250,
+      "0.354": 0.150,
+      "0.408": 0.185
+    },
+    "duncan_max": {
+      "wavelength_rel": 0.030,
+      "amp_rel_vs_2d_lamb": 0.315
+    },
+    "npl4b_tau_rel_max": {
+      "s0.2": 0.145,
+      "s0.3": 0.100,
+      "s0.4": 0.100,
+      "s0.5": 0.195
+    },
+    "athena_ct_rel_max": {
+      "0.28": 0.365,
+      "0.48": 0.175,
+      "0.65": 0.165
+    },
+    "series64_trim_deg_max": {
+      "0.30": 0.59,
+      "0.45": 0.98,
+      "0.60": 0.81,
+      "0.80": 1.13
+    },
+    "series64_sink_pct_err_max": {
+      "0.30": 2.2,
+      "0.45": 8.5,
+      "0.60": 16.8,
+      "0.80": 15.0
+    }
+  },
+  "seakeeping_6dof_regression_bounds": {
+    "description": "Recorded regression & analytic tolerance bounds for scripts/validate_seakeeping_6dof.py (Journee 1992 Wigley IV roll decay + closed-tank moving-hull exterior water volume conservation, plus coarse-grid head/oblique/JONSWAP wave smoke tests on in-kernel 6-DOF cut-cell FSI).",
+    "roll_decay_wigley4": {
+      "citation": "Journee (1992) Wigley IV (L=3.0m, B=0.6m, T=0.1875m, phi0=10 deg, dx=0.08m, dt=0.008s, gammaRelax=0.85 semi-implicit Euler)",
+      "mx_10deg_analytic_Nm": -24.21,
+      "mx_10deg_rel_max": 0.20,
+      "period_analytic_s": 1.503,
+      "period_rel_max": 0.15,
+      "vol_drift_rel_max": 0.001,
+      "zeta_min": 0.015,
+      "zeta_max": 0.080
+    },
+    "waves_wigley4_coarse": {
+      "citation": "Coarse-grid 30x14x12 (dx=0.22m, dt=0.015s, gammaRelax=0.75) multi-period wave smoke test on Wigley IV hull (head 180 deg, oblique 135 deg, and directional JONSWAP vs calm control; in-repo linear STF values are printed as a fine-grid reference only, not a coarse-grid tolerance target)",
+      "head_heave_rao_min": 0.15,
+      "head_pitch_rao_min": 0.20,
+      "head_calm_ratio_min": 3.0,
+      "oblique_roll_amp_deg_min": 1.0,
+      "oblique_heave_rao_min": 0.04,
+      "jonswap_heave_calm_ratio_min": 1.8,
+      "jonswap_pitch_calm_ratio_min": 2.0,
+      "jonswap_roll_sigma_deg_min": 1.0
     }
   }
 }

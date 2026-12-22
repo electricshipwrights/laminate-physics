@@ -1113,7 +1113,7 @@
     "id": "k2_hollow_and_segment",
     "title": "Transom Hollow Transfer & 3D Wake-Segment Complex Phase Transform",
     "effect": "pa pb wave_k hollow_len -- ((h_amp, h_phase), ((ep_re, ep_im), (em_re, em_im)))",
-    "description": "Given 3D wake endpoints `pa = (xa, (ya, za))`, `pb = (xb, (yb, zb))`, wave vector `wave_k = (kx, (ky, kappa))`, and `hollow_len`:\n1. Transom hollow transfer: `beta = 0.5 * kx * hollow_len`. If `|beta| < 0.20`, `h_amp = 1.0 - b2*(0.1 - b2*((1.0/280.0) - b2*(1.0/15120.0)))` (`b2 = beta^2`), else `3.0*(sin(beta) - beta*cos(beta)) / beta^3`; `h_phase = -beta`.\n2. Complex segment Fourier-Laplace transform for `sign = +1.0` (`ep`) and `sign = -1.0` (`em`): `reA = za*kappa`, `reB = zb*kappa`, `dRe = reB - reA`, `imA = -(xa*kx + sign*ya*ky)`, `imB = -(xb*kx + sign*yb*ky)`, `dIm = imB - imA`, `mag2 = dRe^2 + dIm^2`. If `mag2 < 1e-4`, return `exp(0.5*(reA+reB)) * (cos(0.5*(imA+imB)), sin(0.5*(imA+imB)))`; else with `num = exp(reB)*(cos(imB), sin(imB)) - exp(reA)*(cos(imA), sin(imA))`, return `((numRe*dRe + numIm*dIm)/mag2, (numIm*dRe - numRe*dIm)/mag2)`.",
+    "description": "Given 3D wake endpoints `pa = (xa, (ya, za))`, `pb = (xb, (yb, zb))`, wave vector `wave_k = (kx, (ky, kappa))`, and `hollow_len`:\n1. Transom hollow transfer: `beta = 0.5 * kx * hollow_len`. If `|beta| < 0.20`, `h_amp = 1.0 - b2*(0.1 - b2*((1.0/280.0) - b2*(1.0/15120.0)))` (`b2 = beta^2`), else `3.0*(sin(beta) - beta*cos(beta)) / beta^3`; `h_phase = -beta`.\n2. Complex segment Fourier-Laplace transform for `sign = +1.0` (`ep`) and `sign = -1.0` (`em`): `reA = za*kappa`, `reB = zb*kappa`, `dRe = reB - reA`, `imA = -(xa*kx + sign*ya*ky)`, `imB = -(xb*kx + sign*yb*ky)`, `dIm = imB - imA`, `mag2 = dRe^2 + dIm^2`. If `mag2 < 1e-4`, return `exp(0.5*(reA+reB)) * (cos(0.5*(imA+imB)), sin(0.5*(imA+imB))) * (1 + d^2/24 + d^4/1920)` (complex product, `d = (dRe, dIm)`); else with `num = exp(reB)*(cos(imB), sin(imB)) - exp(reA)*(cos(imA), sin(imA))`, return `((numRe*dRe + numIm*dIm)/mag2, (numIm*dRe - numRe*dIm)/mag2)`.",
     "tests": [
       {
         "in": [
@@ -1204,14 +1204,14 @@
               "pair": [
                 {
                   "pair": [
-                    0.0059051729528043755,
-                    0.06969184401877859
+                    0.005905172719110603,
+                    0.06969184401518268
                   ]
                 },
                 {
                   "pair": [
-                    -0.06991992552226846,
-                    -0.0017401739282980008
+                    -0.06991992550474789,
+                    -0.0017401736952341906
                   ]
                 }
               ]
@@ -1926,14 +1926,14 @@
             "pair": [
               {
                 "pair": [
-                  0.04628263141474963,
-                  0.047009605095344124
+                  0.046282624679309825,
+                  0.0470096022197479
                 ]
               },
               {
                 "pair": [
-                  0.044851303513041466,
-                  0.048399439437337
+                  0.04485130135073209,
+                  0.04839943243260484
                 ]
               }
             ]
@@ -1942,14 +1942,14 @@
             "pair": [
               {
                 "pair": [
-                  0.05652546290126495,
-                  0.04388791754174893
+                  0.056525378485391374,
+                  0.043887868119645956
                 ]
               },
               {
                 "pair": [
-                  0.052205175508701365,
-                  0.04916955751131484
+                  0.0522051171985149,
+                  0.04916947847209304
                 ]
               }
             ]
@@ -2699,14 +2699,14 @@
             "pair": [
               {
                 "pair": [
-                  0.0489683863691304,
-                  0.002140483756115718
+                  0.048968376265763044,
+                  0.00214048959483945
                 ]
               },
               {
                 "pair": [
-                  0.04899591425821592,
-                  0.0037094241900003785
+                  0.0489959052076423,
+                  0.0037094167657588696
                 ]
               }
             ]
@@ -2715,14 +2715,14 @@
             "pair": [
               {
                 "pair": [
-                  0.04860736719645546,
-                  -0.004459214230162052
+                  0.04860725089410884,
+                  -0.004459180772163172
                 ]
               },
               {
                 "pair": [
-                  0.049275619443145,
-                  0.000505679341813654
+                  0.04927550040799383,
+                  0.0005056507295466981
                 ]
               }
             ]
@@ -3526,7 +3526,7 @@
             }
           ]
         ],
-        "out": 1.043597888450957
+        "out": 1.0435976070339845
       },
       {
         "in": [
@@ -4221,7 +4221,7 @@
             }
           ]
         ],
-        "out": 0.20734737238361506
+        "out": 0.20734723453546733
       }
     ]
   },
@@ -4229,7 +4229,7 @@
     "id": "k5_kelvin_wake",
     "title": "Parallel 2D Kelvin Ship-Wake Free-Surface Elevation (Metal GPU Kernel)",
     "effect": "spectrum sigma_weights wake_params xy_points -- [ zeta_0, ... ]",
-    "description": "Given `spectrum = [ ((bp_re, bp_im), (bm_re, bm_im)), ... ]`, `sigma_weights = [ (sig_m, raw_w_m), ... ]`, `wake_params = ((vel, grav), (k_cap, (x_src_mean, y_sym)))`, and `xy_points = [ (x_i, y_i), ... ]`: map across `xy_points` at top level (1 GPU thread per field point!). With `nu = grav / vel^2`, `pref = -grav / (3.14159265 * vel^3 * sqrt(nu))`, and causal envelope `env = 0.5*(1 + tanh((x - x_src_mean)/0.5)) = 1.0 / (1.0 + exp(clamp(-4.0*(x - x_src_mean), -40.0, 40.0)))`, for each mode `m`: `kap = nu + sig^2`, `lam = sqrt(kap/nu)`, `kx = sqrt(nu*kap)`, `ky = sig*sqrt(kap)`, `r2 = (kap/k_cap)^2`, `w_eff = raw_w * exp(-r2^2)`. If `y_sym`, replace both `bp` and `bm` with `bp + bm`. With `pp = x*kx + y*ky` and `pm = x*kx - y*ky`, accumulate `-0.5 * ((bp_re*sin(pp) + bp_im*cos(pp)) + (bm_re*sin(pm) + bm_im*cos(pm))) * lam * w_eff`, and multiply by `env * pref`.",
+    "description": "Given `spectrum = [ ((bp_re, bp_im), (bm_re, bm_im)), ... ]`, `sigma_weights = [ (sig_m, raw_w_m), ... ]`, `wake_params = ((vel, grav), (k_cap, (x_src_mean, y_sym)))`, and `xy_points = [ (x_i, y_i), ... ]`: map across `xy_points` at top level (1 GPU thread per field point!). With `nu = grav / vel^2`, `pref = grav / (3.141592653589793 * vel^3 * sqrt(nu))`, and causal envelope `env = 0.5*(1 + tanh((x - x_src_mean)/0.5)) = 1.0 / (1.0 + exp(clamp(-4.0*(x - x_src_mean), -40.0, 40.0)))`, for each mode `m`: `kap = nu + sig^2`, `lam = sqrt(kap/nu)`, `kx = sqrt(nu*kap)`, `ky = sig*sqrt(kap)`, `r2 = (kap/k_cap)^2`, `w_eff = raw_w * exp(-r2^2)`. If `y_sym`, replace both `bp` and `bm` with `bp + bm`. With `pp = x*kx + y*ky` and `pm = x*kx - y*ky`, accumulate `((bp_re*cos(pp) - bp_im*sin(pp)) + (bm_re*cos(pm) - bm_im*sin(pm))) * lam * w_eff`, and multiply by `env * pref`.",
     "tests": [
       {
         "in": [
@@ -4238,14 +4238,14 @@
               "pair": [
                 {
                   "pair": [
-                    0.04628263141474963,
-                    0.047009605095344124
+                    0.046282624679309825,
+                    0.0470096022197479
                   ]
                 },
                 {
                   "pair": [
-                    0.044851303513041466,
-                    0.048399439437337
+                    0.04485130135073209,
+                    0.04839943243260484
                   ]
                 }
               ]
@@ -4254,14 +4254,14 @@
               "pair": [
                 {
                   "pair": [
-                    0.05652546290126495,
-                    0.04388791754174893
+                    0.056525378485391374,
+                    0.043887868119645956
                   ]
                 },
                 {
                   "pair": [
-                    0.052205175508701365,
-                    0.04916955751131484
+                    0.0522051171985149,
+                    0.04916947847209304
                   ]
                 }
               ]
@@ -4506,18 +4506,18 @@
           ]
         ],
         "out": [
-          -2.676097044802963e-17,
-          -6.022070634264224e-15,
-          2.669607555501477e-12,
-          3.390048646571742e-10,
-          7.119176918680151e-07,
-          0.00016734255231050642,
-          0.0009972673249382057,
-          0.002813250918140951,
-          0.0018496137132150271,
-          0.0007923123924288688,
-          0.0023456848257542573,
-          -0.0007353397462728237
+          -6.750534235666868e-18,
+          2.179548619254361e-14,
+          5.415802057884384e-12,
+          6.691299849607467e-09,
+          1.2578632370405348e-06,
+          5.535807041535388e-05,
+          0.0017219740583485346,
+          -0.009005814529642999,
+          -0.006188131865051488,
+          -0.0069793581856761756,
+          -0.0018736175079286988,
+          -0.007714127363095795
         ]
       },
       {
@@ -4527,14 +4527,14 @@
               "pair": [
                 {
                   "pair": [
-                    0.0489683863691304,
-                    0.002140483756115718
+                    0.048968376265763044,
+                    0.00214048959483945
                   ]
                 },
                 {
                   "pair": [
-                    0.04899591425821592,
-                    0.0037094241900003785
+                    0.0489959052076423,
+                    0.0037094167657588696
                   ]
                 }
               ]
@@ -4543,14 +4543,14 @@
               "pair": [
                 {
                   "pair": [
-                    0.04860736719645546,
-                    -0.004459214230162052
+                    0.04860725089410884,
+                    -0.004459180772163172
                   ]
                 },
                 {
                   "pair": [
-                    0.049275619443145,
-                    0.000505679341813654
+                    0.04927550040799383,
+                    0.0005056507295466981
                   ]
                 }
               ]
@@ -4795,18 +4795,18 @@
           ]
         ],
         "out": [
-          -1.0101724172058933e-17,
-          -1.944702930207205e-14,
-          -2.0930192228425715e-13,
-          -2.311397067854725e-09,
-          8.961811650102393e-07,
-          0.0003124797785017605,
-          0.0016261546663562585,
-          4.5909340764711645e-05,
-          -0.0008955753298862995,
-          -0.0015790881863853442,
-          -0.00154547199249322,
-          -0.00016843816248607058
+          -6.760488676535663e-17,
+          -1.7039286940017233e-14,
+          6.289989597247994e-12,
+          9.338432644449759e-09,
+          2.2831011088920074e-06,
+          0.0003040679412029033,
+          -9.21075666916576e-05,
+          -0.0027601108978333637,
+          -0.002400651936503169,
+          0.000851913870182365,
+          -0.001390502339278929,
+          0.002282291291354109
         ]
       }
     ]

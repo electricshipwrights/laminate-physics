@@ -24,6 +24,7 @@ import os
 import random
 import struct
 import sys
+import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IF_DIR = os.path.join(ROOT, "lam_interfoam")
@@ -320,12 +321,15 @@ def eff_mu_cell_py(alpha, nu_t, s_mag_est_or_0=0.0):
 
 def oracle_if2_mom_sa_predict(grid, dims, cfg):
     """
-    Single-hop 6-neighbor Momentum + Free-Surface-Damped Spalart-Allmaras predictor:
-      - Updates `nu_t` via 3D SA production (with Egorov free-surface interface damping), diffusion,
-        upwind advection, and near-wall/grid scale destruction, plus subgrid Smagorinsky floor `(0.16*dx)^2 * |S| * fs_damp`.
-      - Updates `(u*, v*, w*)` via 3D upwind advection, two-phase face-averaged dynamic viscosity
-        `mu_f = 0.5*(mu_P + mu_N)` stress divergence `(1/rho_P) * div(mu_f grad u)`, wave-sponge relaxation,
-        and top-atmosphere zero-gradient venting from `cz_m` (`z - 1`).
+    Single-hop 6-neighbor Momentum + Simplified Free-Surface-Damped SA-Style Predictor:
+      - Updates `nu_t` via simplified wall-distance-free SA-style production (with Egorov free-surface
+        interface damping), diffusion, upwind advection, and grid-scale destruction `0.0625 * nu_t^2 / dx^2`,
+        plus subgrid Smagorinsky floor `(0.16*dx)^2 * |S| * fs_damp`, capped strictly within the 3D explicit
+        diffusive CFL limit `nuCap = max(0, 0.08 * dx^2 / dt - nu_mol)` [m^2/s].
+      - Updates `(u*, v*, w*)` via 3D upwind advection, Patankar harmonic-mean dynamic viscosity
+        `mu_f = 2*mu_P*mu_N/(mu_P + mu_N + 1e-12)` stress divergence, consistent no-slip tangential
+        wall shear `tau_w = -mu_P * u_tan / (0.5*dx)` on solid faces, wave-sponge relaxation, and
+        top-atmosphere zero-gradient venting from `cz_m` (`z - 1`).
     """
     dt, dx, u_inf, _, _, _ = cfg
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
@@ -349,11 +353,13 @@ def oracle_if2_mom_sa_predict(grid, dims, cfg):
         cm = [nbr_m[ax][idx] for ax in range(3)]
         cp = [nbr_p[ax][idx] for ax in range(3)]
 
-        # Open non-solid faces on (-x/+x, -y/+y, -z/+z)
+        # Open non-solid faces and solid wall faces on (-x/+x, -y/+y, -z/+z)
         op_m = [ns_c * not_solid_of(cm[ax][3]) for ax in range(3)]
         op_p = [ns_c * not_solid_of(cp[ax][3]) for ax in range(3)]
+        wall_m = [ns_c - op_m[ax] for ax in range(3)]
+        wall_p = [ns_c - op_p[ax] for ax in range(3)]
 
-        # Central velocity gradients (using center fallback across solid walls) for strain magnitude |S|
+        # Central velocity gradients (no-slip reflection -vel_c across solid walls) for strain magnitude |S|
         du_d = []  # du_d[ax] = (du/dx_ax, dv/dx_ax, dw/dx_ax)
         grad_a_sq = 0.0
         lap_nu = 0.0
@@ -374,8 +380,8 @@ def oracle_if2_mom_sa_predict(grid, dims, cfg):
             vm_vec = (cm[ax][4], cm[ax][5], cm[ax][6])
             vp_vec = (cp[ax][4], cp[ax][5], cp[ax][6])
             g_vec = tuple(
-                ((vp_vec[c_i] if op_p[ax] > 0.5 else vel_c[c_i]) -
-                 (vm_vec[c_i] if op_m[ax] > 0.5 else vel_c[c_i])) * inv_2dx
+                ((vp_vec[c_i] if op_p[ax] > 0.5 else -vel_c[c_i]) -
+                 (vm_vec[c_i] if op_m[ax] > 0.5 else -vel_c[c_i])) * inv_2dx
                 for c_i in range(3)
             )
             du_d.append(g_vec)
@@ -393,6 +399,7 @@ def oracle_if2_mom_sa_predict(grid, dims, cfg):
         fs_damp = 1.0 / (1.0 + 0.5 * (dx * dx) * grad_a_sq)
 
         nu_mol = mu_of(alpha) / rho_c
+        nu_cap = max(0.0, 0.08 * (dx * dx) / dt - nu_mol)
         nu_dest = 0.0625 * (nu_t * nu_t) * inv_dx2  # 0.25 * (nu_t / (2*dx))^2
         nu_raw = nu_t + dt * (
             0.1355 * s_mag * nu_t * fs_damp
@@ -400,10 +407,10 @@ def oracle_if2_mom_sa_predict(grid, dims, cfg):
             - adv_nu
             - nu_dest
         )
-        sgs_floor = max(1e-6, (0.16 * dx) ** 2 * s_mag * fs_damp)
-        nu_new = clamp_py(nu_raw, sgs_floor, 0.5 * dx) * fl
+        sgs_floor = min(max(1e-6, (0.16 * dx) ** 2 * s_mag * fs_damp), nu_cap)
+        nu_new = clamp_py(nu_raw, sgs_floor, nu_cap) * fl
 
-        # Two-phase mixture viscous stress divergence + upwind momentum advection for each component (u, v, w)
+        # Two-phase mixture viscous stress divergence (Patankar harmonic mean) + no-slip wall shear + upwind advection
         mu_c = mu_of(alpha) + rho_c * nu_new
         mu_m = [(mu_of(cm[ax][0]) + rho_of(cm[ax][0]) * cm[ax][1]) for ax in range(3)]
         mu_p = [(mu_of(cp[ax][0]) + rho_of(cp[ax][0]) * cp[ax][1]) for ax in range(3)]
@@ -422,11 +429,12 @@ def oracle_if2_mom_sa_predict(grid, dims, cfg):
                 dq_upw = (qc - qm) if va >= 0.0 else (qp - qc)
                 adv_q += va * dq_upw * inv_dx
 
-                muf_p = 0.5 * (mu_c + mu_p[ax]) * op_p[ax]
-                muf_m = 0.5 * (mu_c + mu_m[ax]) * op_m[ax]
-                fp = muf_p * (cm_or_cp := (cp[ax][4 + c_i] - qc)) * inv_dx
+                muf_p = ((2.0 * mu_c * mu_p[ax]) / (mu_c + mu_p[ax] + 1e-12)) * op_p[ax]
+                muf_m = ((2.0 * mu_c * mu_m[ax]) / (mu_c + mu_m[ax] + 1e-12)) * op_m[ax]
+                fp = muf_p * (cp[ax][4 + c_i] - qc) * inv_dx
                 fm = muf_m * (qc - cm[ax][4 + c_i]) * inv_dx
-                visc_f += (fp - fm)
+                wall_f = (-2.0 * mu_c * inv_dx * (wall_p[ax] + wall_m[ax]) * qc) if c_i != ax else 0.0
+                visc_f += (fp - fm) + wall_f
             visc_acc = visc_f * inv_dx / rho_c
             q_pred = qc + dt * (-adv_q + visc_acc)
             q_sp = (1.0 - sp) * q_pred + sp * targets[c_i]
@@ -457,10 +465,12 @@ def oracle_if2_mom_les_predict(grid, dims, cfg):
     2nd-Order Two-Phase LES Momentum + Interface-Consistent Vreman (2004) SGS Predictor:
       - Evaluates Vreman (2004) algebraic subgrid eddy viscosity `nu_vreman = 0.07225 * dx^2 * sqrt(B_beta / (A + 1e-12))`
         (vanishing identically in pure shear & at walls) multiplied by sharp free-surface interface damping
-        `f_fs = 1 / (1 + 4 * dx^2 * |grad alpha|^2)` and capped at explicit 3D viscous CFL ceiling `0.12 * dx^2 / dt`.
+        `f_fs = 1 / (1 + 4 * dx^2 * |grad alpha|^2)` and capped at explicit 3D diffusive CFL ceiling
+        `max(0, 0.08 * dx^2 / dt - nu_mol)` [m^2/s].
       - Advances `(u*, v*, w*)` via 2nd-order Favre mass-weighted, 3D-Courant-stabilized Van Leer TVD-LW
-        flux-difference convection (`|G| <= 1`, strict 3D discrete maximum principle across 833:1 air-water jumps)
-        and Patankar harmonic-mean dynamic viscosity `mu_f = 2 * mu_P * mu_N / (mu_P + mu_N + 1e-12)` stress divergence.
+        flux-difference convection (`|G| <= 1`, strict 3D discrete maximum principle across 833:1 air-water jumps),
+        Patankar harmonic-mean dynamic viscosity `mu_f = 2 * mu_P * mu_N / (mu_P + mu_N + 1e-12)` stress divergence,
+        and consistent no-slip tangential wall shear `tau_w = -mu_P * u_tan / (0.5*dx)` on solid faces.
     """
     dt, dx, u_inf, _, _, _ = cfg
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
@@ -473,7 +483,6 @@ def oracle_if2_mom_les_predict(grid, dims, cfg):
     inv_2dx = 0.5 / dx
     dx2 = dx * dx
     dt_over_dx = dt * inv_dx
-    nu_cap = 0.12 * dx2 / dt
 
     out = []
     for idx, c in enumerate(grid):
@@ -483,6 +492,8 @@ def oracle_if2_mom_les_predict(grid, dims, cfg):
         ns_c = not_solid_of(bc)
         sp = sponge_of(bc)
         rho_c = rho_of(alpha)
+        nu_mol = mu_of(alpha) / rho_c
+        nu_cap = max(0.0, 0.08 * dx2 / dt - nu_mol)
         vel_c = (u, v, w)
 
         cm1 = [nbr_m1[ax][idx] for ax in range(3)]
@@ -494,6 +505,8 @@ def oracle_if2_mom_les_predict(grid, dims, cfg):
         ns_p1 = [not_solid_of(cp1[ax][3]) for ax in range(3)]
         op_m1 = [ns_c * ns_m1[ax] for ax in range(3)]
         op_p1 = [ns_c * ns_p1[ax] for ax in range(3)]
+        wall_m1 = [ns_c - op_m1[ax] for ax in range(3)]
+        wall_p1 = [ns_c - op_p1[ax] for ax in range(3)]
         op_m2 = [ns_m1[ax] * not_solid_of(cm2[ax][3]) for ax in range(3)]
         op_p2 = [ns_p1[ax] * not_solid_of(cp2[ax][3]) for ax in range(3)]
 
@@ -508,8 +521,8 @@ def oracle_if2_mom_les_predict(grid, dims, cfg):
             vm_vec = (cm1[ax][4], cm1[ax][5], cm1[ax][6])
             vp_vec = (cp1[ax][4], cp1[ax][5], cp1[ax][6])
             g_vec = tuple(
-                ((vp_vec[c_i] if op_p1[ax] > 0.5 else vel_c[c_i]) -
-                 (vm_vec[c_i] if op_m1[ax] > 0.5 else vel_c[c_i])) * inv_2dx
+                ((vp_vec[c_i] if op_p1[ax] > 0.5 else -vel_c[c_i]) -
+                 (vm_vec[c_i] if op_m1[ax] > 0.5 else -vel_c[c_i])) * inv_2dx
                 for c_i in range(3)
             )
             du_d.append(g_vec)
@@ -595,7 +608,8 @@ def oracle_if2_mom_les_predict(grid, dims, cfg):
 
                 fp = muf_e[ax] * (q_p1 - qc) * inv_dx
                 fm = muf_w[ax] * (qc - q_m1) * inv_dx
-                visc_f += (fp - fm)
+                wall_f = (-2.0 * mu_c * inv_dx * (wall_p1[ax] + wall_m1[ax]) * qc) if c_i != ax else 0.0
+                visc_f += (fp - fm) + wall_f
 
             visc_acc = visc_f * inv_dx / rho_c
             q_pred = qc + dt * (-adv_q + visc_acc)
@@ -688,11 +702,103 @@ def oracle_if4_prgh_poisson(grid, dims, cfg):
     return out
 
 
+def oracle_if4_prgh_poisson_pcg(grid, dims, cfg):
+    """
+    Exact 64-bit direct solve of the SPD variable-density `p_rgh` elliptic system solved by
+    `if4_prgh_poisson_pcg`, including the exact Jacobi fixed-point sponge Robin penalty in the
+    operator and automatic reference-cell pinning on pure-Neumann closed tanks.
+    """
+    nx, ny, nz = dims
+    n = nx * ny * nz
+    omega_eff = max((1.0 + cfg[5]) * cfg[4], 0.1)
+    eps_reg = 1e-12
+    active = [is_fluid_of(c[3]) for c in grid]
+    nbr_offsets = ((-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1))
+
+    diag_extra = [0.0] * n
+    b_face_sum = [0.0] * n
+    total_ext = 0.0
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                idx = (ix * ny + iy) * nz + iz
+                ac = active[idx]
+                if ac < 0.5:
+                    continue
+                c = grid[idx]
+                rho_c = rho_of(c[0])
+                ns_c = not_solid_of(c[3])
+                b_sum = 0.0
+                ext_i = 0.0
+                for dx_i, dy_i, dz_i in nbr_offsets:
+                    jdx = (((ix + dx_i) % nx) * ny + ((iy + dy_i) % ny)) * nz + ((iz + dz_i) % nz)
+                    cn = grid[jdx]
+                    bf = (2.0 / (rho_c + rho_of(cn[0]))) * (ns_c * not_solid_of(cn[3]))
+                    b_sum += bf
+                    if active[jdx] < 0.5:
+                        ext_i += bf
+                b_face_sum[idx] = b_sum
+                w = 0.5 * sponge_of(c[3])
+                gamma = (w / ((1.0 - w) * omega_eff)) * (b_sum + eps_reg)
+                diag_extra[idx] = gamma
+                total_ext += ext_i + gamma
+
+    is_closed = total_ext <= 1e-12
+    pin_idx = n
+    if is_closed:
+        max_b = max((b_face_sum[idx] for idx in range(n) if active[idx] > 0.5), default=0.0)
+        thresh_b = 0.5 * max_b
+        for idx in range(n):
+            if active[idx] > 0.5 and b_face_sum[idx] >= thresh_b and b_face_sum[idx] > 0.0:
+                pin_idx = idx
+                break
+    active_eff = [0.0 if (is_closed and idx == pin_idx) else active[idx] for idx in range(n)]
+    n_act = max(sum(active), 1.0)
+    rhs_raw = [-grid[idx][9] * active[idx] for idx in range(n)]
+    rhs_mean = sum(rhs_raw) / n_act
+
+    A = np.zeros((n, n), dtype=np.float64)
+    b = np.zeros(n, dtype=np.float64)
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                idx = (ix * ny + iy) * nz + iz
+                ae = active_eff[idx]
+                if ae < 0.5:
+                    A[idx, idx] = 1.0
+                    b[idx] = 0.0
+                    continue
+                c = grid[idx]
+                rho_c = rho_of(c[0])
+                ns_c = not_solid_of(c[3])
+                b_sum = eps_reg + diag_extra[idx]
+                for dx_i, dy_i, dz_i in nbr_offsets:
+                    jdx = (((ix + dx_i) % nx) * ny + ((iy + dy_i) % ny)) * nz + ((iz + dz_i) % nz)
+                    cn = grid[jdx]
+                    bf = (2.0 / (rho_c + rho_of(cn[0]))) * (ns_c * not_solid_of(cn[3]))
+                    b_sum += bf
+                    if active_eff[jdx] > 0.5:
+                        A[idx, jdx] -= bf
+                A[idx, idx] += b_sum
+                b[idx] = (rhs_raw[idx] - (rhs_mean if is_closed else 0.0)) * ae
+    p_sol = np.linalg.solve(A, b)
+    rel = float(np.linalg.norm(b - A @ p_sol) / max(np.linalg.norm(b), 1.0))
+    assert rel < 1e-12, f"if4_prgh_poisson_pcg oracle residual {rel}"
+    out = []
+    for idx, c in enumerate(grid):
+        alpha, nu_t, gz, bc, us, vs, ws, p_rgh, p_prev, rhs = c
+        p_next = float(p_sol[idx]) * active_eff[idx]
+        out.append((alpha, nu_t, gz, bc, us, vs, ws, p_next, p_rgh, rhs))
+    return out
+
+
 def oracle_if5_vel_correct(grid, dims, cfg):
     """
-    Balanced-force cell velocity projection from converged `p_rgh` + sponge/atmosphere BCs.
+    Balanced-force cell velocity projection from converged `p_rgh` + sponge/atmosphere BCs,
+    with CFL-derived per-axis velocity safety guard `u_cap = 0.5 * dx / max(dt, 1e-12)` (`Co_axis <= 0.5`).
     """
     dt, dx, u_inf, _, _, _ = cfg
+    u_cap = 0.5 * dx / max(dt, 1e-12)
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
     nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
@@ -725,11 +831,161 @@ def oracle_if5_vel_correct(grid, dims, cfg):
             gp_p = bp * ((cp[7] - p_rgh) - gzf_p * (rho_p - rho_c)) / dx
             gp_m = bm * ((p_rgh - cm[7]) - gzf_m * (rho_c - rho_m)) / dx
             wt = max(1.0, op_p + op_m)
-            vc = clamp_py((vel_s[ax] - dt * (gp_p + gp_m) / wt) * fl, -7.5, 7.5)
+            vc = clamp_py((vel_s[ax] - dt * (gp_p + gp_m) / wt) * fl, -u_cap, u_cap)
             v_sp = (1.0 - sp) * vc + sp * targets[ax] * fl
             vel_new.append(fl * v_sp + atm * cz_m_vel[ax])
 
         out.append((alpha, nu_t, gz, bc, vel_new[0], vel_new[1], vel_new[2], p_rgh, p_prev, rhs))
+    return out
+
+
+def oracle_if5_vof_vel_step(grid, dims, cfg):
+    """
+    Consistent coupled VOF 2-subcycle advance + matched velocity correction from post-Poisson
+    state `(alpha^n, u*, p_rgh^n)`:
+      1. Computes frozen projected face Courant numbers `phi_lam = clamp((0.5*dt/dx)*u_f^proj, -0.165, 0.165)`
+         and east-face VOF openness masks ONCE from `(alpha^n, u*, p_rgh^n)`.
+      2. Runs 2 subcycles of 2-pass Zalesak-MULES + 3D CICSAM on `alpha` using that frozen flux.
+      3. Corrects velocity `u* -> u^{n+1}` with `oracle_if5_vel_correct` using the ORIGINAL `alpha^n`.
+      4. Shifts `p_rgh` continuously by `(rho(alpha^{n+1}) - rho(alpha^n)) * gz` on fluid cells to keep
+         `p_tot = p_rgh - rho*gz` continuous and preserve exact `z_ref` shift invariance across finite sweeps.
+    """
+    dt, dx, _, c_alpha, _, _ = cfg
+    w_cic = clamp_py(c_alpha, 0.0, 1.0)
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_p1 = [shift3d_grid(grid, dims, d) for d in axes]
+
+    # 1. Precompute frozen (open_vof, phi_lam) on east faces from (alpha^n, u*, p_rgh^n)
+    op_axes = []
+    phi_axes = []
+    for ax in range(3):
+        ops = []
+        phis = []
+        for idx, cL in enumerate(grid):
+            cR = nbr_p1[ax][idx]
+            aL, _, gzL, bcL, uL, vL, wL, pL, _, _ = cL
+            aR, _, gzR, bcR, uR, vR, wR, pR, _, _ = cR
+            velL = (uL, vL, wL)[ax]
+            velR = (uR, vR, wR)[ax]
+            open_vof = is_fluid_of(bcL) * is_fluid_of(bcR)
+            rhoL = rho_of(aL)
+            rhoR = rho_of(aR)
+            betaF = 2.0 / (rhoL + rhoR)
+            gzF = 0.5 * (gzL + gzR)
+            dpBf = (pR - pL) - gzF * (rhoR - rhoL)
+            phiRaw = (0.5 * (velL + velR) - (dt / dx) * betaF * dpBf) * open_vof
+            phiLam = clamp_py(((0.5 * dt) / dx) * phiRaw, -0.165, 0.165) * open_vof
+            ops.append(open_vof)
+            phis.append(phiLam)
+        op_axes.append(ops)
+        phi_axes.append(phis)
+
+    op_w_axes = [shift3d_grid(op_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
+    op_ee_axes = [shift3d_grid(op_axes[ax], dims, d) for ax, d in enumerate(axes)]
+
+    # 2. Two Zalesak-MULES + 3D CICSAM subcycles with frozen (op, phi)
+    a_cur = [c[0] for c in grid]
+    for _ in range(2):
+        am1 = [shift3d_grid(a_cur, dims, (-d[0], -d[1], -d[2])) for d in axes]
+        ap1 = [shift3d_grid(a_cur, dims, d) for d in axes]
+        ap2 = [shift3d_grid(a_cur, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
+
+        gsq = []
+        for idx, ac in enumerate(a_cur):
+            s = 0.0
+            for ax in range(3):
+                am_ref = lerp_py(ac, am1[ax][idx], op_w_axes[ax][idx])
+                ap_ref = lerp_py(ac, ap1[ax][idx], op_axes[ax][idx])
+                da = 0.5 * (ap_ref - am_ref)
+                s += da * da
+            gsq.append(s)
+        gsq_p1 = [shift3d_grid(gsq, dims, d) for d in axes]
+
+        # Compute east fluxes once
+        ex_axes = []
+        for ax in range(3):
+            ef = []
+            for idx, aL in enumerate(a_cur):
+                aLL = am1[ax][idx]
+                aR = ap1[ax][idx]
+                aRR = ap2[ax][idx]
+                aLL_ref = lerp_py(aL, aLL, op_w_axes[ax][idx])
+                aRR_ref = lerp_py(aR, aRR, op_ee_axes[ax][idx])
+                phiLam = phi_axes[ax][idx]
+                pos = phiLam >= 0.0
+                don = aL if pos else aR
+                acc = aR if pos else aL
+                upr = aLL_ref if pos else aRR_ref
+                f_upw = phiLam * don
+                c_cfl = min(abs(phiLam), 1.0)
+                omc = 1.0 - c_cfl
+                pc = c_cfl * omc
+                d_up = don - upr
+                d_dn = acc - don
+                da_sq = (aR - aL) ** 2
+                g3d = max(da_sq, 0.5 * (gsq[idx] + gsq_p1[ax][idx]))
+                gam = min(1.0, (1.5 * da_sq) / (g3d + 1e-8))
+                s_up = 1.0 if d_up >= 0.0 else -1.0
+                s_ph = 1.0 if pos else -1.0
+                uV = s_up * d_up
+                dV = max(0.0, s_up * d_dn)
+                mVl = (pc * uV * dV) / (uV + dV + 1e-6)
+                chiC = min(c_cfl * dV, omc * uV)
+                cuq = min(chiC, pc * (uV + 3.0 * dV) * 0.125)
+                mCic = lerp_py(cuq, chiC, gam)
+                a_anti = (s_ph * s_up) * lerp_py(mVl, mCic, w_cic)
+                ef.append((f_upw, a_anti))
+            ex_axes.append(ef)
+
+        wx_axes = [shift3d_grid(ex_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
+        r_lims = []
+        for idx, ac in enumerate(a_cur):
+            div_upw = 0.0
+            p_in = 0.0
+            p_out = 0.0
+            for ax in range(3):
+                ue, ae = ex_axes[ax][idx]
+                uw, aw = wx_axes[ax][idx]
+                div_upw += ue - uw
+                p_in += max(-ae, 0.0) + max(aw, 0.0)
+                p_out += max(ae, 0.0) + max(-aw, 0.0)
+            a_low = ac - div_upw
+            rP = min(1.0, max(0.0, 1.0 - a_low) / (p_in + 1e-12))
+            rM = min(1.0, max(0.0, a_low) / (p_out + 1e-12))
+            r_lims.append((rP, rM))
+
+        r_p1 = [shift3d_grid(r_lims, dims, d) for d in axes]
+        ftot_axes = []
+        for ax in range(3):
+            ft = []
+            for idx in range(len(a_cur)):
+                ue, ae = ex_axes[ax][idx]
+                rL = r_lims[idx]
+                rR = r_p1[ax][idx]
+                lim = min(rL[1], rR[0]) if ae >= 0.0 else min(rL[0], rR[1])
+                ft.append(ue + ae * lim)
+            ftot_axes.append(ft)
+        ftot_w = [shift3d_grid(ftot_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
+
+        a_next = []
+        for idx, (ac, c) in enumerate(zip(a_cur, grid)):
+            div_tot = sum(ftot_axes[ax][idx] - ftot_w[ax][idx] for ax in range(3))
+            gz, bc = c[2], c[3]
+            a_adv = clamp_py(ac - div_tot, 0.0, 1.0)
+            sp = sponge_of(bc)
+            a_inf = 1.0 if gz < 0.0 else 0.0
+            a_sp = lerp_py(a_adv, a_inf, sp)
+            a_next.append(clamp_py(a_sp, 0.0, 1.0) * is_fluid_of(bc))
+        a_cur = a_next
+
+    # 3. Velocity correction using ORIGINAL grid (alpha^n, u*, p_rgh^n) + continuous p_rgh shift
+    vel_cells = oracle_if5_vel_correct(grid, dims, cfg)
+    out = []
+    for c_old, c_vel, a_new in zip(grid, vel_cells, a_cur):
+        a_old, nu_t, gz, bc, _, _, _, p_old, _, rhs = c_old
+        _, _, _, _, u_n, v_n, w_n, _, _, _ = c_vel
+        p_warm = (p_old + (rho_of(a_new) - rho_of(a_old)) * gz) * is_fluid_of(bc)
+        out.append((a_new, nu_t, gz, bc, u_n, v_n, w_n, p_warm, p_old, rhs))
     return out
 
 
@@ -771,21 +1027,19 @@ def oracle_if6_two_phase_forces(grid, dims, cfg):
         px_mom    += fl * rho_c * u * dv
         pz_mom    += fl * rho_c * w * dv
 
-        # Check adjacent immersed craft/obstacle faces (`is_craft == 1`) along x (ax=0) and z (ax=2)
-        # Plus viscous shear force `mu_c * u / (0.5*dx) * area = 2 * dx * mu_c * u` on craft wall faces!
-        n_craft_faces = 0.0
-        for ax in range(3):
-            cr_p = is_craft_of(nbr_p[ax][idx][3])
-            cr_m = is_craft_of(nbr_m[ax][idx][3])
-            n_craft_faces += fl * (cr_p + cr_m)
-            if ax == 0:
-                # If craft is at +x of fluid cell, fluid pushes craft in +x with +p_tot * area
-                fx_craft += fl * (cr_p - cr_m) * p_tot * area
-            elif ax == 2:
-                fz_craft += fl * (cr_p - cr_m) * p_tot * area
+        # Check adjacent immersed craft/obstacle faces (`is_craft == 1`) along x (ax=0), y (ax=1), z (ax=2)
+        # Plus tangential viscous shear force `mu_c * u_tan / (0.5*dx) * area = 2 * dx * mu_c * u_tan` on craft wall faces!
+        cr_xp = is_craft_of(nbr_p[0][idx][3])
+        cr_xm = is_craft_of(nbr_m[0][idx][3])
+        cr_yp = is_craft_of(nbr_p[1][idx][3])
+        cr_ym = is_craft_of(nbr_m[1][idx][3])
+        cr_zp = is_craft_of(nbr_p[2][idx][3])
+        cr_zm = is_craft_of(nbr_m[2][idx][3])
 
-        fx_craft += n_craft_faces * (2.0 * dx * mu_c * u)
-        fz_craft += n_craft_faces * (2.0 * dx * mu_c * w)
+        n_craft_tan_x = fl * (cr_yp + cr_ym + cr_zp + cr_zm)
+        n_craft_tan_z = fl * (cr_xp + cr_xm + cr_yp + cr_ym)
+        fx_craft += fl * (cr_xp - cr_xm) * p_tot * area + n_craft_tan_x * (2.0 * dx * mu_c * u)
+        fz_craft += fl * (cr_zp - cr_zm) * p_tot * area + n_craft_tan_z * (2.0 * dx * mu_c * w)
 
     return ((water_vol, mix_ke), ((px_mom, pz_mom), (fx_craft, fz_craft)))
 
@@ -1526,13 +1780,59 @@ def generate_problems():
     # Test #1: Closed tank with pure 3D Isotropic CICSAM (c_alpha = 1.0) projected onto divergence-free manifold
     f1_raw, f1_dims, f1_cfg = make_fixture_grid(101, towing=False)
     f1_cfg = (0.025, f1_cfg[1], f1_cfg[2], 1.0, f1_cfg[4], f1_cfg[5])
-    f1_grid = oracle_if3_prgh_rhs_init(f1_raw, f1_dims, f1_cfg)
+    f1_rhs = oracle_if3_prgh_rhs_init(f1_raw, f1_dims, f1_cfg)
+    f1_grid = f1_rhs
     for _ in range(100):
         f1_grid = oracle_if4_prgh_poisson(f1_grid, f1_dims, f1_cfg)
 
     # Test #2: Towing tank with pure Van Leer / CICSAM blend (c_alpha = 0.65, active CFL) so all 3 branches + Zalesak limiters are tested!
     f2_grid, f2_dims, f2_cfg = make_fixture_grid(202, towing=True)
     f2_cfg = (0.015, f2_cfg[1], f2_cfg[2], 0.65, f2_cfg[4], f2_cfg[5])
+
+    # Dedicated `if5` fixtures so normal projection cases stay strictly unclamped (`Co < 0.30`)
+    # while a 3rd explicit fixture intentionally triggers both `+u_cap` and `-u_cap`!
+    f2_if5_cfg = (0.005, f2_cfg[1], f2_cfg[2], 0.65, f2_cfg[4], f2_cfg[5])  # u_cap = 5.0 m/s
+    f_clamp_grid = list(f2_grid)
+    interior_fl_idxs = [i for i, c in enumerate(f_clamp_grid) if c[3] == 0.0]
+    assert len(interior_fl_idxs) >= 2
+    for idx_sp, spike_vel in [(interior_fl_idxs[0], (25.0, -25.0, 25.0)), (interior_fl_idxs[-1], (-30.0, 30.0, -30.0))]:
+        a, nu_t, gz, bc, _, _, _, pr, pp, rh = f_clamp_grid[idx_sp]
+        f_clamp_grid[idx_sp] = (a, nu_t, gz, bc, spike_vel[0], spike_vel[1], spike_vel[2], pr, pp, rh)
+
+    for tag_if5, g_if5, d_if5, c_if5, expect_hits in [
+        ("f1_unclamped", f1_grid, f1_dims, f1_cfg, False),
+        ("f2_unclamped", f2_grid, f2_dims, f2_if5_cfg, False),
+        ("f3_clamp_guard", f_clamp_grid, f2_dims, f2_if5_cfg, True),
+    ]:
+        u_cap_chk = 0.5 * c_if5[1] / max(c_if5[0], 1e-12)
+        out_chk = oracle_if5_vel_correct(g_if5, d_if5, c_if5)
+        pos_hits = sum(1 for c in out_chk if c[3] > -0.5 for ax in range(3) if c[4 + ax] >= 0.999 * u_cap_chk)
+        neg_hits = sum(1 for c in out_chk if c[3] > -0.5 for ax in range(3) if c[4 + ax] <= -0.999 * u_cap_chk)
+        if expect_hits:
+            assert pos_hits > 0 and neg_hits > 0, f"{tag_if5} expected both +/-u_cap hits, got ({pos_hits}, {neg_hits})"
+        else:
+            assert pos_hits == 0 and neg_hits == 0, f"{tag_if5} unexpectedly hit u_cap={u_cap_chk}: ({pos_hits}, {neg_hits})"
+
+    if5_grids = [
+        (f1_grid, f1_dims, f1_cfg),
+        (f2_grid, f2_dims, f2_if5_cfg),
+        (f_clamp_grid, f2_dims, f2_if5_cfg),
+    ]
+
+    # Open-atmosphere + wave-sponge elliptic fixture for `if4_prgh_poisson_pcg`
+    f3_grid, f3_dims, f3_cfg = make_fixture_grid(303, towing=True)
+    f3_cfg = (0.012, f3_cfg[1], 0.0, 1.0, f3_cfg[4], f3_cfg[5])
+    f3_grid = oracle_if3_prgh_rhs_init(f3_grid, f3_dims, f3_cfg)
+
+    # Sanity check: converged Jacobi (`if4_prgh_poisson`) MUST match `if4_prgh_poisson_pcg` on ALL cells
+    # (interior AND active sponge cells `bc = 0.35`)!
+    f2_jac = f2_grid
+    for _ in range(1500):
+        f2_jac = oracle_if4_prgh_poisson(f2_jac, f2_dims, f2_cfg)
+    f2_pcg = oracle_if4_prgh_poisson_pcg(f2_grid, f2_dims, f2_cfg)
+    p_jac_max = max(abs(c[7]) for c in f2_pcg)
+    sp_diff = max(abs(a[7] - b[7]) for a, b in zip(f2_jac, f2_pcg)) / max(p_jac_max, 1.0)
+    assert sp_diff < 1e-8, f"if4 sponge Jacobi-vs-PCG fixed-point mismatch: {sp_diff:.3e}"
 
     # Sanity check: closed-tank Test #1 MUST conserve water mass sum(alpha) to machine precision across Pass 1 + Pass 2!
     f1_lim = oracle_if1a_cicsam_limiters(f1_grid, f1_dims, f1_cfg)
@@ -1599,11 +1899,20 @@ def generate_problems():
             "tests": make_tc(oracle_if4_prgh_poisson),
         },
         {
+            "id": "if4_prgh_poisson_pcg",
+            "title": "3D Variable-Density (833:1) MG-Preconditioned Solver.pcg p_rgh Pressure Projection",
+            "effect": "( StateGrid Dims Cfg -- StateGrid )",
+            "description": "Solves the strictly SPD variable-density p_rgh elliptic system (with exact fixed-point sponge penalty and automatic closed-tank reference pinning) to V1 residual <= 1e-6 via 4-level Exact-Galerkin geometric multigrid V-cycle preconditioned Solver.pcg.",
+            "tol": 2e-4,
+            "g3_budget": "F32 833:1 air-water MG-PCG iterative solve to 5e-7 relative residual vs 64-bit direct LU oracle across closed-tank, sponge, and open-atmosphere domains (kappa * 5e-7 solution error)",
+            "tests": make_tc(oracle_if4_prgh_poisson_pcg, grids=[(f1_rhs, f1_dims, f1_cfg), (f2_grid, f2_dims, f2_cfg), (f3_grid, f3_dims, f3_cfg)]),
+        },
+        {
             "id": "if5_vel_correct",
             "title": "3D Balanced-Force Two-Phase Velocity Reconstruction & Boundary Projection",
             "effect": "( StateGrid Dims Cfg -- StateGrid )",
-            "description": "Projects predicted (u*, v*, w*) onto a divergence-free two-phase velocity field using face-weighted (1/rho_f)*(grad p_rgh - gz_f grad rho).",
-            "tests": make_tc(oracle_if5_vel_correct),
+            "description": "Projects predicted (u*, v*, w*) onto a divergence-free two-phase velocity field using face-weighted (1/rho_f)*(grad p_rgh - gz_f grad rho) with a CFL-derived +/-0.5*dx/dt safety guard (2 unclamped projection fixtures + 1 explicit guard-trip fixture).",
+            "tests": make_tc(oracle_if5_vel_correct, grids=if5_grids),
         },
         {
             "id": "if6_two_phase_forces",
@@ -1611,6 +1920,13 @@ def generate_problems():
             "effect": "( StateGrid Dims Cfg -- Diag6 )",
             "description": "Reduces total water volume, two-phase mixture kinetic energy & momentum, and 3D craft pressure + mixture-viscous forces (Fx, Fz).",
             "tests": make_tc(oracle_if6_two_phase_forces, is_diag=True),
+        },
+        {
+            "id": "if5_vof_vel_step",
+            "title": "3D Consistent Coupled 2-Subcycle Frozen-Flux CICSAM/MULES VOF + Matched Velocity Projection",
+            "effect": "( StateGrid Dims Cfg -- StateGrid )",
+            "description": "Computes the solenoidal projected face Courant flux ONCE from post-Poisson (alpha^n, u*, p_rgh^n), runs 2 Zalesak-MULES + 3D CICSAM subcycles on alpha with that frozen flux, corrects velocity using alpha^n with CFL-derived +/-0.5*dx/dt guard, and shifts p_rgh continuously by (rho(alpha^{n+1}) - rho(alpha^n))*gz for exact z_ref shift invariance.",
+            "tests": make_tc(oracle_if5_vof_vel_step, grids=if5_grids),
         },
     ]
 

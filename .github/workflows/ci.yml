@@ -1,0 +1,198 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LAMINATE_REPO: https://github.com/electricshipwrights/laminate.git
+  # Pinned compiler commit (origin/main at PR #35, fix/lay-assoc-residual-folds).
+  # Keep in sync with the header comment in laminate.toml.
+  LAMINATE_COMMIT: c68f6de769343bd18ff70687993917be51d9fc03
+
+jobs:
+  check-primal:
+    name: Primal checks (VM + C99, 16 corpora)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-lam
+        with:
+          laminate-repo: ${{ env.LAMINATE_REPO }}
+          laminate-commit: ${{ env.LAMINATE_COMMIT }}
+
+      - name: Verify @grad CI matrix matches auto-detected @grad corpora
+        run: |
+          python3 - <<'PY'
+          import re, subprocess, sys
+          detected = subprocess.check_output(
+              [sys.executable, "scripts/check_all.py", "--list-grad-corpora"], text=True
+          ).splitlines()
+          ci_text = open(".github/workflows/ci.yml", encoding="utf-8").read()
+          m = re.search(r"corpus:\n((?:\s+-\s+\S+\n)+)", ci_text)
+          assert m, "Could not find grad matrix corpus list in .github/workflows/ci.yml"
+          matrix = [ln.strip().lstrip("- ").strip() for ln in m.group(1).splitlines() if ln.strip()]
+          # Too slow for CI: each kernel's generated gradient is tens of MB of C. Run locally with
+          #   python3 scripts/check_all.py --backend c --grad-only --only lam_seakeeping/seakeeping.lay
+          local_only = {"lam_seakeeping/seakeeping.lay"}
+          assert local_only <= set(detected), f"stale local_only entries: {local_only - set(detected)}"
+          detected = [c for c in detected if c not in local_only]
+          if sorted(detected) != sorted(matrix):
+              print("ERROR: ci.yml grad matrix is out of sync with @grad corpora!", file=sys.stderr)
+              print("  detected:", sorted(detected), file=sys.stderr)
+              print("  ci.yml:  ", sorted(matrix), file=sys.stderr)
+              sys.exit(1)
+          print(f"ci.yml grad matrix matches all {len(detected)} CI @grad corpora ({len(local_only)} local-only).")
+          PY
+
+      - name: Run primal checks across all 16 corpora (--backend both)
+        run: python3 scripts/check_all.py --backend both
+
+  swift:
+    name: Swift 6 bindings codegen (16 corpora)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-lam
+        with:
+          laminate-repo: ${{ env.LAMINATE_REPO }}
+          laminate-commit: ${{ env.LAMINATE_COMMIT }}
+
+      - name: Compile Swift 6 + Metal bindings for all 16 corpora
+        run: python3 scripts/check_all.py --swift-only
+
+  check-seakeeping-c-emu:
+    name: Seakeeping primal checks (emulated F32)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-lam
+        with:
+          laminate-repo: ${{ env.LAMINATE_REPO }}
+          laminate-commit: ${{ env.LAMINATE_COMMIT }}
+
+      # CI has no GPU; c-emu runs the same F32 arithmetic on the CPU and catches F32 tolerance failures.
+      - name: Run seakeeping primal checks in emulated F32 (--backend c-emu)
+        run: python3 scripts/check_all.py --backend c-emu --only lam_seakeeping/seakeeping.lay
+
+  grad:
+    name: "@grad (${{ matrix.corpus }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        corpus:
+          - stdlib/tests.lay
+          - lam_sdf_brick/sdf_brick_test.lay
+          - lam_sdf_foil/sdf_foil_test.lay
+          - lam_hydro/hydrostatics.lay
+          - lam_kochin/kochin.lay
+          - lam_ad/kochin_ad.lay
+          - lam_froude/froude.lay
+          - lam_rankine/rankine.lay
+          - lam_wave_ib/wave_ib.lay
+          - lam_vof/vof3d.lay
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-lam
+        with:
+          laminate-repo: ${{ env.LAMINATE_REPO }}
+          laminate-commit: ${{ env.LAMINATE_COMMIT }}
+
+      - name: Run exhaustive @grad FD + VJP parity check
+        run: python3 scripts/check_all.py --backend c --grad-only --only "${{ matrix.corpus }}"
+
+  fixtures:
+    name: Fixture generator reproducibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-lam
+        with:
+          laminate-repo: ${{ env.LAMINATE_REPO }}
+          laminate-commit: ${{ env.LAMINATE_COMMIT }}
+          install-python-deps: "true"
+
+      - name: Verify fixture generators match checked-in problems.json
+        run: python3 scripts/check_fixtures.py
+
+  validation:
+    name: Python SDF oracles, reference bricks & C99 validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-lam
+        with:
+          laminate-repo: ${{ env.LAMINATE_REPO }}
+          laminate-commit: ${{ env.LAMINATE_COMMIT }}
+          install-python-deps: "true"
+
+      - name: Check Python H105 SDF oracle, @grad/*Primal guard & C99 parity
+        run: python3 scripts/check_sdf_foil_py.py --check-laminate
+
+      - name: Bake and verify reference SDF bricks
+        run: |
+          python3 scripts/bake_reference_bricks.py --spacing-scale 2 --out "${{ runner.temp }}/ci_bricks"
+          python3 scripts/bake_reference_bricks.py --check-only --out "${{ runner.temp }}/ci_bricks"
+
+      - name: Run M1 hydrodynamic validation suite (C99)
+        run: python3 scripts/run_validation.py --backend c
+
+      - name: Run Stage-1 G7 Froude & Kochin F32 regression suite (C99)
+        run: python3 scripts/verify_stage1_g7.py --backend c
+
+  focused-tests:
+    name: Focused physics, tooling & M2 regression tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-lam
+        with:
+          laminate-repo: ${{ env.LAMINATE_REPO }}
+          laminate-commit: ${{ env.LAMINATE_COMMIT }}
+          install-python-deps: "true"
+
+      - name: Run all focused scripts/test_*.py suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          shopt -s nullglob
+          tests=(scripts/test_*.py)
+          if [ ${#tests[@]} -eq 0 ]; then
+            echo "ERROR: no scripts/test_*.py suites found" >&2
+            exit 1
+          fi
+          for t in "${tests[@]}"; do
+            echo "=== Running $t ==="
+            python3 "$t"
+          done
+
+      - name: Verify URANS D3Q19+SA physics invariants (--verify-only)
+        run: python3 scripts/gen_lam_urans.py --verify-only
+
+      - name: Run M2 Rankine free-surface regression suite (--mode regression)
+        run: python3 scripts/validate_rankine_m2.py --mode regression

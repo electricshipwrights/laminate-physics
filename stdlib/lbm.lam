@@ -109,7 +109,7 @@ def addBothPair(cp, dPair) = ComplexPair(
 def reconstructCol19(feq, piDiag, piOff, omega) = {
   val (feq0, (feqAx, feqEd)) = feq
   val scale = 1.0 - omega
-  val tr = piDiag.compSum / 3.0
+  val tr = piDiag.compSum * (1.0 / 3.0)
   val f1_0 = (-1.5 * tr) * scale
 
   val ax1 = (piDiag - Vec3(tr, tr, tr)) * (0.25 * scale)

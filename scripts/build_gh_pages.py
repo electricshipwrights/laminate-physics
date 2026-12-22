@@ -111,6 +111,7 @@ def render_site_bar(_active_page: str = "cfd") -> str:
     <div class="site-switch" role="navigation" aria-label="Documentation sections">
       <a href="https://github.com/electricshipwrights/laminate">Laminate Language &amp; Compiler &nearr;</a>
       <a href="index.html" class="active">3D CFD &amp; Hydrodynamics Experiments</a>
+      <a href="solvers.html">Solver Feature Matrix</a>
     </div>
   </div>
 </div>"""
@@ -142,8 +143,13 @@ with open(os.path.join(KOCHIN_DIR, "bench_k3_1024.json")) as f:
     b3 = json.load(f)
 with open(os.path.join(KOCHIN_DIR, "bench_k5_4096.json")) as f:
     b5 = json.load(f)
-with open(os.path.join(KOCHIN_DIR, "kochin.lam")) as f:
-    kochin_lam_src = f.read().strip()
+with open(os.path.join(KOCHIN_DIR, "kochin.lay")) as f:
+    _kochin_lay_src = f.read().strip()
+with open(os.path.join(KOCHIN_DIR, "kochin_core.lam")) as f:
+    _kochin_core_src = f.read().strip()
+with open(os.path.join(KOCHIN_DIR, "problems.json")) as f:
+    n_kochin_kernels = len(json.load(f))
+kochin_lam_src = f"{_kochin_lay_src}\n\n// --- lam_kochin/kochin_core.lam ---\n{_kochin_core_src}"
 with open(os.path.join(KOCHIN_DIR, "generated_k3_kochin.metal")) as f:
     k3_metal_lines = f.read().splitlines()
 with open(os.path.join(KOCHIN_DIR, "generated_k5_kelvin.metal")) as f:
@@ -185,6 +191,8 @@ with open(os.path.join(VOF_DIR, "generated_vof3d_pipeline.metal")) as f:
 
 with open(os.path.join(SK_DIR, "seakeeping.lam")) as f:
     sk_lam_src = f.read().strip()
+with open(os.path.join(SK_DIR, "problems.json")) as f:
+    n_sk_kernels = len(json.load(f))
 with open(os.path.join(SK_DIR, "seakeeping_results.json")) as f:
     sk_results_raw = json.load(f)
 with open(os.path.join(SK_DIR, "generated_seakeeping_pipeline.metal")) as f:
@@ -320,7 +328,54 @@ LAM_PRIMS = {
 NUM_RE = re.compile(r"^-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?f?$", re.IGNORECASE)
 
 
+LAM_V2_KW = {
+    "package", "import", "case", "class", "type", "kernel", "def", "val",
+    "true", "false", "until", "if", "else", "match",
+}
+LAM_V2_TYPES = {
+    "F64", "F32", "I32", "Bool", "Buf", "Buf2D", "Arr", "Vec3",
+    "Complex", "ComplexPair", "Quad", "Dual2", "Halo", "Solver",
+}
+
+
+def _hl_lam_v2(code: str) -> str:
+    token_re = re.compile(
+        r'(//[^\n]*|"(?:\\.|[^"\\])*"|@[A-Za-z_]\w*|\b[A-Za-z_]\w*\b|-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?f?)'
+    )
+    out = []
+    last = 0
+    for m in token_re.finditer(code):
+        if m.start() > last:
+            out.append(html.escape(code[last:m.start()]))
+        tok = m.group(0)
+        esc = html.escape(tok)
+        if tok.startswith("//"):
+            out.append(f'<span class="hl-cmt">{esc}</span>')
+        elif tok.startswith('"'):
+            out.append(f'<span class="hl-str">{esc}</span>')
+        elif tok.startswith("@"):
+            out.append(f'<span class="hl-entry">{esc}</span>')
+        elif tok in LAM_V2_KW:
+            out.append(f'<span class="hl-kw">{esc}</span>')
+        elif tok in LAM_V2_TYPES:
+            out.append(f'<span class="hl-prim">{esc}</span>')
+        elif NUM_RE.match(tok):
+            out.append(f'<span class="hl-num">{esc}</span>')
+        else:
+            out.append(esc)
+        last = m.end()
+    if last < len(code):
+        out.append(html.escape(code[last:]))
+    return "".join(out)
+
+
 def hl_lam(code: str) -> str:
+    if any(
+        ln.lstrip().startswith(("//", "package ", "def ", "kernel def ", "case class ", "type "))
+        for ln in code.splitlines()
+    ):
+        return _hl_lam_v2(code)
+
     out_lines = []
     for raw_line in code.splitlines():
         comment = ""
@@ -467,7 +522,8 @@ public func quadGauss3x3AD<T: ADScalar>(
     return (ptsOut, wOut)
 }"""
 
-EX5_LAM_AD = r"""# Zero hand-written derivatives! `./lam grad` differentiates .lam -> .lam via stack duality:
+EX5_LAM_AD = r"""# Archived Laminate v1 concatenative AD excerpt (superseded by Laminate v2 `@grad` in `lam_ad/kochin_ad.lay`)
+# `./lam grad` differentiated v1 .lam -> .lam via stack duality:
 #   (f g)† = g† f†,  ^† = +,  +† = ^,  _† = 0,  ~† = ~,  ,† = .,  ([Q] \)† = [Q†] \
 # Auto-synthesized primal + VJP rules run over unboxed SymVal register-tuple tapes (0 heap, 0 atomics):
 : mul_fwd_tape     , ^ . * ~ ;                              # Saves (a, b) on unboxed register tape
@@ -485,29 +541,46 @@ EX5_LAM_AD = r"""# Zero hand-written derivatives! `./lam grad` differentiates .l
 @ad1_mode_adjoints    ... ; # 1,024 wave modes -> R_W + dR_W/d(B+, B-) via auto-synthesized havelock_mode_vjp
 @ad2_mesh_vertex_grad ... ; # 256 curved 3D panels -> 3,072 exact 3D vertex partials (10.10 ms total GPU!)"""
 
-EX5_METAL_AD2 = "\n".join(
-    ad2_metal_lines[:68]
-    + ["    // ... streams 1,024 modes in accbuf_168[41] registers + runs panel_prep_vjp -> 12 vertex partials ..."]
-    + ad2_metal_lines[-20:]
+def _metal_kernel_excerpt(lines, match_substr, ellipsis, head=48, tail=18):
+    start = next(
+        (i for i, ln in enumerate(lines) if ln.startswith("kernel void ") and match_substr in ln),
+        next((i for i, ln in enumerate(lines) if ln.startswith("kernel void ")), 0),
+    )
+    end = next(
+        (i for i in range(start + 1, len(lines)) if lines[i].startswith("}")),
+        min(start + head + tail, len(lines) - 1),
+    )
+    body = lines[start:end + 1]
+    if len(body) <= head + tail + 2:
+        return "\n".join(body)
+    return "\n".join(body[:head] + [ellipsis] + body[-tail:])
+
+
+EX5_METAL_AD2 = _metal_kernel_excerpt(
+    ad2_metal_lines,
+    "ad2_mesh_vertex_grad",
+    "    // ... streams 1,024 modes in registers + runs panel_prep_vjp -> 12 vertex partials ...",
+    head=50,
+    tail=18,
 )
 
-EX6_METAL_U4 = "\n".join(
-    u4_metal_lines[:62]
-    + ["    // ... 19 zero-copy shift3d D3Q19 pulls + Hermite RLBM collision + 3D Spalart-Allmaras PDE ..."]
-    + u4_metal_lines[-24:]
+EX6_METAL_U4 = _metal_kernel_excerpt(
+    u4_metal_lines,
+    "u4_d3q19_sa_urans_step",
+    "    // ... 19 zero-copy shift3d D3Q19 pulls + Hermite RLBM collision + 3D Spalart-Allmaras PDE ...",
+    head=50,
+    tail=20,
 )
 
-_if4_idx = next((i for i, ln in enumerate(if_metal_lines) if "@if4_prgh_poisson" in ln), 0)
-_if4_end = next((i for i in range(_if4_idx + 1, len(if_metal_lines)) if if_metal_lines[i].startswith("}")), min(_if4_idx + 180, len(if_metal_lines) - 1))
-EX7_METAL_IF = "\n".join(
-    if_metal_lines[:24]
-    + ["", "// ... Stages 0..4 (@if2_mom_sa_predict, @if3_prgh_rhs_init, @if1a/@if1b 3D CICSAM-MULES) ..."]
-    + if_metal_lines[_if4_idx:_if4_idx + 52]
-    + ["    // ... 6-face 833:1 variable-density beta_f = 2/(rho_P + rho_N) + Heavy-Ball relaxation ..."]
-    + if_metal_lines[max(_if4_idx + 52, _if4_end - 22):_if4_end + 1]
+EX7_METAL_IF = _metal_kernel_excerpt(
+    if_metal_lines,
+    "if4_prgh_poisson",
+    "    // ... 6-face 833:1 variable-density beta_f = 2/(rho_P + rho_N) + Heavy-Ball relaxation ...",
+    head=52,
+    tail=22,
 )
 
-EX0_LAM_HYDRO = r"""# Cyclic polygon hydrostatic section via Green's theorem (hydrostatics.lam)
+EX0_LAM_HYDRO = r"""# Archived Laminate v1 concatenative excerpt (superseded by Laminate v2 `lam_hydro/hydrostatics.lam` below)
 : unit-vec   ^ cos ~ sin , ;
 : cross      \. . ~ \~ * mul-under - ;
 : clamp-pt   [ ^ .~_ pos? ] \ \~ ~ select ;
@@ -564,7 +637,7 @@ public func quadGauss3x3(_ vertices: [Quad]) -> (pts: [[Vec3]], weights: [[Doubl
     return (ptsOut, wOut)
 }"""
 
-EX1_LAM_K1 = r"""# Laminate: lam_kochin/kochin.lam (@k1_quad_gauss9 + 3D basis combinators)
+EX1_LAM_K1 = r"""# Archived Laminate v1 concatenative excerpt (superseded by Laminate v2 `lam_kochin/kochin.lay` below)
 : pair_map      \. ^ \~ i [ i ] ~2 ;
 : pair_with     ' pair_map ;
 : v3_add        ~1 c_add [ + ] ~2 ;
@@ -618,7 +691,7 @@ public func segmentPhaseTransform(
     return ((numRe * dRe + numIm * dIm) / mag2, (numIm * dRe - numRe * dIm) / mag2)
 }"""
 
-EX2_LAM_K2 = r"""# Laminate: lam_kochin/kochin.lam (point-free complex phasors & simultaneous ±sign pair_with)
+EX2_LAM_K2 = r"""# Archived Laminate v1 concatenative excerpt (superseded by Laminate v2 `lam_kochin/kochin.lay` below)
 : cis        ^ cos ~ sin , ;
 : c_exp      [ exp ] .\\ cis ~ c_scale ;
 : c_mul      ^2 ~1 * muld - ~\~ ~1 ~\~ * muld + , ;
@@ -680,7 +753,7 @@ if nw > 0 {
     }
 }"""
 
-EX3_LAM_K3 = r"""# Laminate: lam_kochin/kochin.lam (BOTH 2,304 GL body nodes & 32 wakes fused in one word)
+EX3_LAM_K3 = r"""# Archived Laminate v1 concatenative excerpt (superseded by Laminate v2 `lam_kochin/kochin.lay` below)
 : cp_add     [ c_add ] pair_zip ;
 : sum_cp     [ [ 0.0 ^ , ^ , ] \ ] \ ' reduce ;
 : wave_disp  ~^ sq ~^ + ~ sqrt \~~ , ~^ sqrt c_scale ^2 . _ / \~~ ;
@@ -709,16 +782,12 @@ EX3_LAM_K3 = r"""# Laminate: lam_kochin/kochin.lam (BOTH 2,304 GL body nodes & 3
 # Entire 1,024-thread GPU spectrum entrypoint = 1 line:
 @k3_kochin_spectrum  ,,\ ~ [ kochin_mode . _ ] curry_map ;"""
 
-EX3_METAL_K3 = "\n".join(
-    k3_metal_lines[15:35]
-    + ["    // ... [hollow_transfer SSA registers v_14 .. v_36] ..."]
-    + k3_metal_lines[57:92]
-    + ["            // ... [cis(-px-py) & cis(-px+py) accumulated into acc_57..acc_60] ..."]
-    + k3_metal_lines[114:120]
-    + ["        // ... [complex panel contribution folded into acc_37..acc_40] ..."]
-    + k3_metal_lines[135:157]
-    + ["        // ... [3D wake segment Fourier-Laplace transform folded into acc_106..acc_109] ..."]
-    + k3_metal_lines[268:282]
+EX3_METAL_K3 = _metal_kernel_excerpt(
+    k3_metal_lines,
+    "k3_kochin_spectrum",
+    "    // ... [3x3 Gauss-Legendre curved panels + 32 3D wake segments fused in registers] ...",
+    head=52,
+    tail=20,
 )
 
 EX4_CHINE_K5 = """// Chine: Sources/ChineKernels/Kochin.swift (computeFreeSurfaceElevation, CPU 8-core GCD)
@@ -742,7 +811,7 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf in
     }
 }"""
 
-EX4_LAM_K5 = r"""# Laminate: lam_kochin/kochin.lam (@k5_kelvin_wake: hoisted on C99, zero-spill pull-array on Metal)
+EX4_LAM_K5 = r"""# Archived Laminate v1 concatenative excerpt (superseded by Laminate v2 `lam_kochin/kochin.lay` below)
 : pmul_sum_diff  [ * ] pair_zip . ^2 + ~\~ - , ;
 : sym_fold       ~^ . c_add ^ , \~~ select ;
 
@@ -758,10 +827,12 @@ EX4_LAM_K5 = r"""# Laminate: lam_kochin/kochin.lam (@k5_kelvin_wake: hoisted on 
     [ 0.0 ~ [ \. pmul_sum_diff [ cis ] pair_map [ c_mul .~_ ] pair_zip . + + ] ' reduce ] \ *
   ] curry_map ;"""
 
-EX4_METAL_K5 = "\n".join(
-    k5_metal_lines[15:62]
-    + ["        // ... [super-Gaussian filter & complex phasor dot product in registers] ..."]
-    + k5_metal_lines[85:103]
+EX4_METAL_K5 = _metal_kernel_excerpt(
+    k5_metal_lines,
+    "k5_kelvin_wake",
+    "    // ... [super-Gaussian filter & complex phasor dot product in registers] ...",
+    head=48,
+    tail=18,
 )
 
 WORKED_DRAFT_LAM = """# Draft: Three 2D wave/geometry kernels written independently with routing sigils
@@ -1784,7 +1855,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
       </div>
       <div class="code-pane">
         <div class="code-head">
-          <span class="lang-tag">Laminate &middot; Concatenative SOACs (kochin.lam)</span>
+          <span class="lang-tag">Archived Laminate v1 &middot; Concatenative SOACs (see v2 source in &sect;6)</span>
           <span class="meta-tag emerald">2D Walsh&ndash;Hadamard basis &middot; 7.9 &mu;s C99 / 5.3 &mu;s Metal</span>
         </div>
         <pre class="code-body">{hl_lam(EX1_LAM_K1)}</pre>
@@ -1811,7 +1882,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
       </div>
       <div class="code-pane">
         <div class="code-head">
-          <span class="lang-tag">Laminate &middot; Point-Free Complex Pairs (kochin.lam)</span>
+          <span class="lang-tag">Archived Laminate v1 &middot; Point-Free Complex Pairs (see v2 source in &sect;6)</span>
           <span class="meta-tag emerald">Branchless tuple select &middot; Simultaneous &plusmn;sign</span>
         </div>
         <pre class="code-body">{hl_lam(EX2_LAM_K2)}</pre>
@@ -1825,12 +1896,12 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
       copying 4 output arrays back to Swift, and falling back to CPU <code class="inline">DispatchQueue.concurrentPerform</code>
       for the 32 lifting-foil wake segments (<strong>3.64 ms</strong>). In <code class="inline">Laminate</code>,
       <code class="inline">@k3_kochin_spectrum</code> compiles <em>both</em> the 2,304 body-panel GL nodes and all 32 lifting wakes
-      into a <strong>single zero-allocation 282-line Apple Metal compute kernel</strong> running in <strong>1.18 ms</strong>.
+      into a <strong>zero-allocation {len(k3_metal_lines):,}-line Apple Metal compute shader</strong> running in <strong>1.18 ms</strong>.
     </p>
 
     <div class="tab-bar" data-tab-group="k3">
-      <button class="tab-btn active" onclick="switchTab('k3', 'compare', this)">Side-by-Side: Chine MLX vs. Laminate</button>
-      <button class="tab-btn" onclick="switchTab('k3', 'metal', this)">Compiled Output: generated_k3_kochin.metal (282 lines)</button>
+      <button class="tab-btn active" onclick="switchTab('k3', 'compare', this)">Side-by-Side: Chine MLX vs. Laminate v1 (Archived)</button>
+      <button class="tab-btn" onclick="switchTab('k3', 'metal', this)">Compiled Metal Shader: generated_k3_kochin.metal ({len(k3_metal_lines):,} lines)</button>
     </div>
 
     <div class="tab-panel active" data-tab-panel="k3:compare">
@@ -1844,7 +1915,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
         </div>
         <div class="code-pane">
           <div class="code-head">
-            <span class="lang-tag">Laminate &middot; Unified Body + Wake Source (kochin.lam)</span>
+            <span class="lang-tag">Archived Laminate v1 &middot; Unified Body + Wake Source (see v2 in &sect;6)</span>
             <span class="meta-tag emerald">Single fused kernel &middot; 1.18 ms Metal GPU</span>
           </div>
           <pre class="code-body">{hl_lam(EX3_LAM_K3)}</pre>
@@ -1855,7 +1926,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
     <div class="tab-panel" data-tab-panel="k3:metal">
       <div class="code-pane" style="margin-bottom:1.75rem;">
         <div class="code-head">
-          <span class="lang-tag">Laminate Compiler Output &middot; lam_kochin/generated_k3_kochin.metal (Excerpt)</span>
+          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_kochin/generated_k3_kochin.metal ({len(k3_metal_lines):,} lines, Excerpt)</span>
           <span class="meta-tag">0 heap/stack arrays &middot; Pure SSA registers &middot; 1,024 GPU threads</span>
         </div>
         <pre class="code-body">{hl_c_like(EX3_METAL_K3, METAL_KW, METAL_FN)}</pre>
@@ -1875,9 +1946,9 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
     </p>
 
     <div class="tab-bar" data-tab-group="k5">
-      <button class="tab-btn active" onclick="switchTab('k5', 'compare', this)">Side-by-Side: Chine GCD vs. Laminate</button>
-      <button class="tab-btn" onclick="switchTab('k5', 'metal', this)">Compiled Output: generated_k5_kelvin.metal (103 lines)</button>
-      <button class="tab-btn" onclick="switchTab('k5', 'hydro', this)">Bonus: Zero-Copy Views in 2-DOF Hydrostatics (3.28M Solves/s)</button>
+      <button class="tab-btn active" onclick="switchTab('k5', 'compare', this)">Side-by-Side: Chine GCD vs. Laminate v1 (Archived)</button>
+      <button class="tab-btn" onclick="switchTab('k5', 'metal', this)">Compiled Metal Shader: generated_k5_kelvin.metal ({len(k5_metal_lines):,} lines)</button>
+      <button class="tab-btn" onclick="switchTab('k5', 'hydro', this)">Bonus: Zero-Copy Views in 2-DOF Hydrostatics (Archived v1)</button>
     </div>
 
     <div class="tab-panel active" data-tab-panel="k5:compare">
@@ -1891,7 +1962,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
         </div>
         <div class="code-pane">
           <div class="code-head">
-            <span class="lang-tag">Laminate &middot; Pull-Array GPU Kernel (kochin.lam)</span>
+            <span class="lang-tag">Archived Laminate v1 &middot; Pull-Array GPU Kernel (see v2 in &sect;6)</span>
             <span class="meta-tag emerald">0.61 ms Metal GPU &middot; 6.89B phasors/sec</span>
           </div>
           <pre class="code-body">{hl_lam(EX4_LAM_K5)}</pre>
@@ -1902,7 +1973,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
     <div class="tab-panel" data-tab-panel="k5:metal">
       <div class="code-pane" style="margin-bottom:1.75rem;">
         <div class="code-head">
-          <span class="lang-tag">Laminate Compiler Output &middot; lam_kochin/generated_k5_kelvin.metal (Excerpt)</span>
+          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_kochin/generated_k5_kelvin.metal ({len(k5_metal_lines):,} lines, Excerpt)</span>
           <span class="meta-tag">Zero per-thread array spills &middot; 5.6&times; faster than materialized local array</span>
         </div>
         <pre class="code-body">{hl_c_like(EX4_METAL_K5, METAL_KW, METAL_FN)}</pre>
@@ -1912,7 +1983,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
     <div class="tab-panel" data-tab-panel="k5:hydro">
       <div class="code-pane" style="margin-bottom:1.75rem;">
         <div class="code-head">
-          <span class="lang-tag">Laminate 2-DOF Hydrostatics &middot; lam_hydro/hydrostatics.lam (Green&rsquo;s Theorem via Cyclic Rotate)</span>
+          <span class="lang-tag">Archived Laminate v1 2-DOF Hydrostatics (see current Laminate v2 source in &sect;13)</span>
           <span class="meta-tag emerald">Zero-copy cyclic views &middot; 3.28M 2-DOF equilibrium solves/sec on Apple M1</span>
         </div>
         <pre class="code-body">{hl_lam(EX0_LAM_HYDRO)}</pre>
@@ -1921,23 +1992,21 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
   </section>
 
   <!-- ===================================================================== -->
-  <!-- SECTION 6: COMPLETE 51-LINE KOCHIN.LAM SOURCE                        -->
+  <!-- SECTION 6: COMPLETE KOCHIN SOURCE (LAMINATE V2)                       -->
   <!-- ===================================================================== -->
   <section id="full-source">
-    <h2>6. Complete 51-Line (<code class="inline">1,029</code>-Token) <code class="inline">kochin.lam</code> Hydrodynamics Engine</h2>
+    <h2>6. Complete <code class="inline">lam_kochin</code> Hydrodynamics Engine (Laminate v2)</h2>
     <p>
-      Below is the complete Laminate source file implementing all five 3D hydrodynamics kernels
-      (<code class="inline">@k1_quad_gauss9</code>, <code class="inline">@k2_hollow_and_segment</code>,
-      <code class="inline">@k3_kochin_spectrum</code>, <code class="inline">@k4_wave_resistance</code>, and
-      <code class="inline">@k5_kelvin_wake</code>). Because acyclic helper words carry zero runtime call overhead,
-      domain combinators for 3D vectors, complex phasors, and parallel tuple reductions factor into 46 zero-cost plies
-      (<code class="inline">1,029</code> syntactic tokens / <code class="inline">1,011</code> AST lexemes across 51 dense point-free lines,
-      inlining to 5,058 base primitives).
+      Below is the current Laminate v2 source (<code class="inline">lam_kochin/kochin.lay</code> +
+      <code class="inline">lam_kochin/kochin_core.lam</code>) implementing all five 3D hydrodynamics kernels
+      (<code class="inline">k1_quad_gauss9</code>, <code class="inline">k2_hollow_and_segment</code>,
+      <code class="inline">k3_kochin_spectrum</code>, <code class="inline">k4_wave_resistance</code>, and
+      <code class="inline">k5_kelvin_wake</code>).
     </p>
     <div class="code-pane">
       <div class="code-head">
-        <span class="lang-tag">lam_kochin/kochin.lam &mdash; Full Single-Source Hydrodynamics Specification (46 Words + 5 Entrypoints)</span>
-        <span class="meta-tag emerald">51 SLOC &middot; 1,029 Tokens &middot; Compiles to C99 &amp; Apple Metal</span>
+        <span class="lang-tag">lam_kochin/kochin.lay + kochin_core.lam &mdash; Current Laminate v2 Source ({n_kochin_kernels} Kernels)</span>
+        <span class="meta-tag emerald">{len(kochin_lam_src.splitlines())} Lines &middot; Compiles to C99 &amp; Apple Metal</span>
       </div>
       <pre class="code-body">{hl_lam(kochin_lam_src)}</pre>
     </div>
@@ -2060,9 +2129,9 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
     </div>
 
     <div class="tab-bar" data-tab-group="ad" style="margin-top:1.25rem;">
-      <button class="tab-btn active" onclick="switchTab('ad', 'compare', this)">Chine Forward Dual3 vs. Laminate Auto-Adjoint</button>
-      <button class="tab-btn" onclick="switchTab('ad', 'metal', this)">Compiled GPU Adjoint: generated_ad2_vertex_grad.metal (976 lines)</button>
-      <button class="tab-btn" onclick="switchTab('ad', 'full', this)">Full 155-SLOC (2,986-Token) kochin_ad.lam</button>
+      <button class="tab-btn active" onclick="switchTab('ad', 'compare', this)">Chine Forward Dual3 vs. Laminate v1 Auto-Adjoint (Archived)</button>
+      <button class="tab-btn" onclick="switchTab('ad', 'metal', this)">Compiled Metal Shader: generated_ad2_vertex_grad.metal ({len(ad2_metal_lines):,} lines)</button>
+      <button class="tab-btn" onclick="switchTab('ad', 'full', this)">Current kochin_ad.lam ({len(kochin_ad_src.splitlines())} Lines, Laminate v2)</button>
     </div>
 
     <div class="tab-panel active" data-tab-panel="ad:compare">
@@ -2076,7 +2145,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
         </div>
         <div class="code-pane">
           <div class="code-head">
-            <span class="lang-tag">Laminate &middot; Source-to-Source Reverse AD (./lam grad)</span>
+            <span class="lang-tag">Archived Laminate v1 &middot; Source-to-Source Reverse AD (./lam grad)</span>
             <span class="meta-tag emerald">0 manual AD lines &middot; 10.10 ms GPU for all 3,072 partials</span>
           </div>
           <pre class="code-body">{hl_lam(EX5_LAM_AD)}</pre>
@@ -2087,8 +2156,8 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
     <div class="tab-panel" data-tab-panel="ad:metal">
       <div class="code-pane" style="margin-bottom:1.5rem;">
         <div class="code-head">
-          <span class="lang-tag">Laminate Compiler Output &middot; lam_ad/generated_ad2_vertex_grad.metal (Excerpt)</span>
-          <span class="meta-tag">256 GPU threads &middot; Zero global atomics &middot; Register-resident 41-float cotangent accumulator</span>
+          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_ad/generated_ad2_vertex_grad.metal ({len(ad2_metal_lines):,} lines, Excerpt)</span>
+          <span class="meta-tag">256 GPU threads &middot; Zero global atomics &middot; Register-resident cotangent accumulator</span>
         </div>
         <pre class="code-body">{hl_c_like(EX5_METAL_AD2, METAL_KW, METAL_FN)}</pre>
       </div>
@@ -2197,15 +2266,15 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
     </div>
 
     <div class="tab-bar" data-tab-group="urans" style="margin-top:1.25rem;">
-      <button class="tab-btn active" onclick="switchTab('urans', 'lam', this)">Complete 63-SLOC (1,448-Token) urans.lam Solver</button>
-      <button class="tab-btn" onclick="switchTab('urans', 'metal', this)">Compiled GPU Shader: generated_u4_urans.metal (792 Lines, Zero Spills)</button>
+      <button class="tab-btn active" onclick="switchTab('urans', 'lam', this)">Current urans.lam ({len(urans_lam_src.splitlines())} Lines, Laminate v2)</button>
+      <button class="tab-btn" onclick="switchTab('urans', 'metal', this)">Compiled Metal Shader: generated_u4_urans.metal ({len(u4_metal_lines):,} lines)</button>
     </div>
 
     <div class="tab-panel active" data-tab-panel="urans:lam">
       <div class="code-pane">
         <div class="code-head">
-          <span class="lang-tag">lam_urans/urans.lam &mdash; Complete 3D D3Q19 Regularized LBM + Spalart&ndash;Allmaras URANS Solver</span>
-          <span class="meta-tag emerald">63 SLOC &middot; 1,448 Tokens &middot; 79.2% M1 DRAM Bandwidth</span>
+          <span class="lang-tag">lam_urans/urans.lam &mdash; Current Laminate v2 3D D3Q19 Regularized LBM + Spalart&ndash;Allmaras URANS</span>
+          <span class="meta-tag emerald">{len(urans_lam_src.splitlines())} Lines &middot; 79.2% M1 DRAM Bandwidth</span>
         </div>
         <pre class="code-body">{hl_lam(urans_lam_src)}</pre>
       </div>
@@ -2214,7 +2283,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
     <div class="tab-panel" data-tab-panel="urans:metal">
       <div class="code-pane">
         <div class="code-head">
-          <span class="lang-tag">Laminate Compiler Output &middot; lam_urans/generated_u4_urans.metal (Excerpt)</span>
+          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_urans/generated_u4_urans.metal ({len(u4_metal_lines):,} lines, Excerpt)</span>
           <span class="meta-tag">221,184 GPU threads &middot; Single-component immutable shift3d loads &middot; 321.71 MLUPS</span>
         </div>
         <pre class="code-body">{hl_c_like(EX6_METAL_U4, METAL_KW, METAL_FN)}</pre>
@@ -2328,15 +2397,15 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
     </div>
 
     <div class="tab-bar" data-tab-group="interfoam" style="margin-top:1.25rem;">
-      <button class="tab-btn active" onclick="switchTab('interfoam', 'lam', this)">Complete interfoam.lam (89-SLOC SA Core + 87-SLOC Switchable Vreman-LES)</button>
-      <button class="tab-btn" onclick="switchTab('interfoam', 'metal', this)">Compiled 6-Stage GPU Shader: generated_interfoam_pipeline.metal ({len(if_metal_lines):,} Lines)</button>
+      <button class="tab-btn active" onclick="switchTab('interfoam', 'lam', this)">Current interfoam.lam ({len(interfoam_lam_src.splitlines())} Lines, Laminate v2)</button>
+      <button class="tab-btn" onclick="switchTab('interfoam', 'metal', this)">Compiled Metal Shader: generated_interfoam_pipeline.metal ({len(if_metal_lines):,} lines)</button>
     </div>
 
     <div class="tab-panel active" data-tab-panel="interfoam:lam">
       <div class="code-pane">
         <div class="code-head">
-          <span class="lang-tag">lam_interfoam/interfoam.lam &mdash; Laminate 2-Pass Zalesak-MULES + 3D CICSAM + p_rgh + SA-URANS</span>
-          <span class="meta-tag emerald">SA core: 89 SLOC &middot; 2,501 Tokens &middot; L_static 789.30 &middot; W_dyn &minus;39.7% &middot; 60.4 MCUPS</span>
+          <span class="lang-tag">lam_interfoam/interfoam.lam &mdash; Current Laminate v2 2-Pass Zalesak-MULES + 3D CICSAM + p_rgh + SA/LES</span>
+          <span class="meta-tag emerald">{len(interfoam_lam_src.splitlines())} Lines &middot; 60.4 MCUPS</span>
         </div>
         <pre class="code-body" style="max-height:460px; overflow-y:auto;">{hl_lam(interfoam_lam_src)}</pre>
       </div>
@@ -2345,7 +2414,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
     <div class="tab-panel" data-tab-panel="interfoam:metal">
       <div class="code-pane">
         <div class="code-head">
-          <span class="lang-tag">Laminate Compiler Output &middot; lam_interfoam/generated_interfoam_pipeline.metal (Stage @if4_prgh_poisson Excerpt)</span>
+          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_interfoam/generated_interfoam_pipeline.metal ({len(if_metal_lines):,} lines, if4_prgh_poisson Excerpt)</span>
           <span class="meta-tag">Zero array spills &middot; Device-resident multi-kernel Metal pipeline</span>
         </div>
         <pre class="code-body">{hl_c_like(EX7_METAL_IF, METAL_KW, METAL_FN)}</pre>
@@ -2604,15 +2673,15 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
     </div>
 
     <div class="tab-bar" data-tab-group="vof3d" style="margin-top:1.25rem;">
-      <button class="tab-btn active" onclick="switchTab('vof3d', 'lam', this)">Complete 36-SLOC (1,122-Token) Laminate vof3d.lam</button>
-      <button class="tab-btn" onclick="switchTab('vof3d', 'metal', this)">Compiled 2-Pass Zalesak-MULES + 3D CICSAM Shader Excerpt ({len(vof_metal_lines):,} Lines)</button>
+      <button class="tab-btn active" onclick="switchTab('vof3d', 'lam', this)">Current vof3d.lam ({len(vof3d_lam_src.splitlines())} Lines, Laminate v2)</button>
+      <button class="tab-btn" onclick="switchTab('vof3d', 'metal', this)">Compiled Metal Shader: generated_vof3d_pipeline.metal ({len(vof_metal_lines):,} lines)</button>
     </div>
 
     <div class="tab-panel active" data-tab-panel="vof3d:lam">
       <div class="code-pane">
         <div class="code-head">
-          <span class="lang-tag">lam_vof/vof3d.lam &mdash; Laminate 2-Pass Zalesak-MULES + 3D Iso-Weller + 3D CICSAM</span>
-          <span class="meta-tag emerald">36 SLOC &middot; 1,122 Tokens &middot; L_static 336.10 &middot; 4.32% Rel. L1 on 128&sup3; (2.10M Cells)</span>
+          <span class="lang-tag">lam_vof/vof3d.lam &mdash; Current Laminate v2 2-Pass Zalesak-MULES + 3D Iso-Weller + 3D CICSAM</span>
+          <span class="meta-tag emerald">{len(vof3d_lam_src.splitlines())} Lines &middot; 4.32% Rel. L1 on 128&sup3; (2.10M Cells)</span>
         </div>
         <pre class="code-body" style="max-height:420px; overflow-y:auto;">{hl_lam(vof3d_lam_src)}</pre>
       </div>
@@ -2621,10 +2690,10 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
     <div class="tab-panel" data-tab-panel="vof3d:metal">
       <div class="code-pane">
         <div class="code-head">
-          <span class="lang-tag">Laminate Compiler Output &middot; lam_vof/generated_vof3d_pipeline.metal (Excerpt)</span>
+          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_vof/generated_vof3d_pipeline.metal ({len(vof_metal_lines):,} lines, Excerpt)</span>
           <span class="meta-tag">2,097,152 GPU threads at 128&sup3; &middot; Zero per-thread stack spills &middot; 34.6&times; 1-core C99</span>
         </div>
-        <pre class="code-body">{hl_c_like(chr(10).join(vof_metal_lines[:56] + ["    // ... [3D isotropic |grad alpha|, branchless NVD Hyper-C/UQ & symmetric Zalesak R+/R-] ..."] + vof_metal_lines[-22:]), METAL_KW, METAL_FN)}</pre>
+        <pre class="code-body">{hl_c_like(_metal_kernel_excerpt(vof_metal_lines, "vof1_mules_limiters", "    // ... [3D isotropic |grad alpha|, branchless NVD Hyper-C/UQ & symmetric Zalesak R+/R-] ...", head=52, tail=22), METAL_KW, METAL_FN)}</pre>
       </div>
     </div>
   </section>
@@ -2778,15 +2847,15 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
     </div>
 
     <div class="tab-bar" data-tab-group="seakeeping" style="margin-top:1.25rem;">
-      <button class="tab-btn active" onclick="switchTab('seakeeping', 'lam', this)">556-SLOC (6,529-Token) 6-DOF Laminate seakeeping.lam</button>
-      <button class="tab-btn" onclick="switchTab('seakeeping', 'metal', this)">Compiled 7-Kernel (26-Dispatch/Step) 6-DOF Metal Pipeline Excerpt ({len(sk_metal_lines):,} Lines)</button>
+      <button class="tab-btn active" onclick="switchTab('seakeeping', 'lam', this)">Current seakeeping.lam ({len(sk_lam_src.splitlines())} Lines, Laminate v2)</button>
+      <button class="tab-btn" onclick="switchTab('seakeeping', 'metal', this)">Compiled Metal Shader: generated_seakeeping_pipeline.metal ({len(sk_metal_lines):,} lines)</button>
     </div>
 
     <div class="tab-panel active" data-tab-panel="seakeeping:lam">
       <div class="code-pane">
         <div class="code-head">
-          <span class="lang-tag">lam_seakeeping/seakeeping.lam &mdash; Analytic SE(3) Quaternion Hull SDF Cut-Cells + 3D CICSAM VOF + 6-DOF Brinkman FSI + Oblique Stokes Waves</span>
-          <span class="meta-tag emerald">556 SLOC &middot; 439 Words &middot; L_static 2,530.95 &middot; W_dyn 2,907.44 &middot; 8/8 Entrypoints Pass VM + C99 + Metal</span>
+          <span class="lang-tag">lam_seakeeping/seakeeping.lam &mdash; Current Laminate v2 SE(3) Hull SDF Cut-Cells + 3D CICSAM VOF + 6-DOF Brinkman FSI</span>
+          <span class="meta-tag emerald">{len(sk_lam_src.splitlines())} Lines &middot; {n_sk_kernels}/{n_sk_kernels} Kernels Pass VM + C99</span>
         </div>
         <pre class="code-body" style="max-height:420px; overflow-y:auto;">{hl_lam(sk_lam_src)}</pre>
       </div>
@@ -2795,10 +2864,10 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
     <div class="tab-panel" data-tab-panel="seakeeping:metal">
       <div class="code-pane">
         <div class="code-head">
-          <span class="lang-tag">Laminate Compiler Output &middot; lam_seakeeping/generated_seakeeping_pipeline.metal (Excerpt)</span>
+          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_seakeeping/generated_seakeeping_pipeline.metal ({len(sk_metal_lines):,} lines, Excerpt)</span>
           <span class="meta-tag">102k&ndash;164k GPU threads &times; 26 dispatches/step &middot; 9.81&ndash;15.10 ms/step on Apple M1 GPU (277&ndash;282 MDUPS)</span>
         </div>
-        <pre class="code-body">{hl_c_like(chr(10).join(sk_metal_lines[:68] + ["    // ... [Hoisted SO(3) quaternion SDF smoothstep, 3D CICSAM-MULES, 18 Heavy-Ball p_rgh sweeps & 6-DOF Brinkman FSI] ..."] + sk_metal_lines[-26:]), METAL_KW, METAL_FN)}</pre>
+        <pre class="code-body">{hl_c_like(_metal_kernel_excerpt(sk_metal_lines, "sk0_sdf_hull", "    // ... [Hoisted SO(3) quaternion SDF smoothstep, 3D CICSAM-MULES, 18 Heavy-Ball p_rgh sweeps & 6-DOF Brinkman FSI] ...", head=56, tail=24), METAL_KW, METAL_FN)}</pre>
       </div>
     </div>
   </section>

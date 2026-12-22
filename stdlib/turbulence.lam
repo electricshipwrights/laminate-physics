@@ -36,7 +36,22 @@ def vremanBInv(m) = {
 def vremanRatio(gradU) = {
   val aa = gradU.normSq + 1e-12
   val bb = vremanBInv(gradU.transpose)
-  (bb / aa).sqrt * 0.07225
+  (bb / aa + 1e-24).sqrt * 0.07225
+}
+
+def vremanUnitFromNorm(a0, ht) = a0 * (vremanBInv(ht) + 1e-24).sqrt
+
+def waleUnitFromNorm(a0, h, ht) = {
+  val symH = h + ht
+  val s2 = (symH.normSq * 0.25).max(0.0)
+  val g2 = h * h
+  val symG2 = (g2 + g2.transpose).scale(0.5)
+  val sd = symG2 + mat3Diag(-symG2.trace * (1.0 / 3.0))
+  val d4 = sd.normSq.max(0.0)
+  val sqrtD4 = (d4 + 1e-24).sqrt
+  val numW = d4 * sqrtD4
+  val denW = s2 * s2 * (s2 + 1e-24).sqrt + d4 * sqrtD4.sqrt + 1e-12
+  a0 * (numW / denW)
 }
 
 def vremanWaleSgs(gradU, cVreman, cWale) = {
@@ -44,22 +59,24 @@ def vremanWaleSgs(gradU, cVreman, cWale) = {
   val invA0 = 1.0 / a0
   val h = gradU.scale(invA0)
   val ht = h.transpose
-
-  val nuVremanUnit = a0 * vremanBInv(ht).sqrt
-
-  val symH = h + ht
-  val s2 = (symH.normSq * 0.25).max(0.0)
-  val g2 = h * h
-  val symG2 = (g2 + g2.transpose).scale(0.5)
-  val sd = symG2 + mat3Diag(-symG2.trace / 3.0)
-  val d4 = sd.normSq.max(0.0)
-  val sqrtD4 = d4.sqrt
-  val numW = d4 * sqrtD4
-  val denW = s2 * s2 * s2.sqrt + d4 * sqrtD4.sqrt + 1e-12
-  val nuWaleUnit = a0 * (numW / denW)
-
+  val nuVremanUnit = vremanUnitFromNorm(a0, ht)
+  val nuWaleUnit = waleUnitFromNorm(a0, h, ht)
   val nuSgs = cVreman * nuVremanUnit + cWale * nuWaleUnit
   (Complex(nuVremanUnit, nuWaleUnit), nuSgs)
+}
+
+def vremanWaleNuSgs(gradU, cVreman, cWale) = {
+  if (cVreman > 0.0 || cWale > 0.0) {
+    val a0 = (gradU.normSq + 1e-24).sqrt
+    val invA0 = 1.0 / a0
+    val h = gradU.scale(invA0)
+    val ht = h.transpose
+    val nuV = if (cVreman > 0.0) cVreman * vremanUnitFromNorm(a0, ht) else 0.0
+    val nuW = if (cWale > 0.0) cWale * waleUnitFromNorm(a0, h, ht) else 0.0
+    nuV + nuW
+  } else {
+    0.0
+  }
 }
 
 // ============================================================================
@@ -168,7 +185,7 @@ def spaldingWallLaw(uTan, yWall, nuMol) = spaldingWallLawWith(uTan, yWall, nuMol
 // and molecular viscosity `nuMol`, solves Spalding's law of the wall at `(uTanRef, yRef)` for friction velocity
 // `uTau`, then evaluates at `y1`:
 //   - `uTan1Target = uTau * spaldingUPlus(y1+)` (strictly <= `uTanRef` when `y1 <= yRef`: contractive & stable)
-//   - `nuTWallLoc  = nuMol * (f'(u1+) - 1)` >= 0 (0 in sublayer, `kappa * uTau * y1` in log-law)
+//   - `nuTWallLoc  = nuMol * (dfMean - 1)` >= 0 (0 in sublayer, stencil-consistent log-mean in log-law)
 //   - `wmBlend     = 1 - 1 / f'(u1+)` in `[0, 1)` (0 in viscous sublayer -> pure Bouzidi; -> 1 in log-law)
 // Returns `(Complex(uTau, uTan1Target), Complex(nuTWallLoc, wmBlend))`.
 def spaldingLbmWallState(uTanRef, yRef, y1, nuMol) = {
@@ -183,10 +200,6 @@ def spaldingLbmWallState(uTanRef, yRef, y1, nuMol) = {
   val (_, de1) = spaldingYPlusDeriv(u1Plus, SpaldingKappa, SpaldingInvE)
   val df1 = de1.re.max(1.0)
   val uTan1Target = (uTau * u1Plus).min(uTanRef.posPart).min(0.25)
-  // Stencil-consistent wall eddy viscosity via exact Spalding secant slope
-  // `dfMean = (yRef+ - y1+) / (uRef+ - u1+) >= df1`: equals `1` in viscous sublayer (`nuT = 0`),
-  // equals `kappa * logmean(yRef+, y1+)` in log-law, and guarantees `(nu0 + nuT) * (du / dy) >= uTau^2`
-  // even as `y1 -> 0` (preventing `wallModelPiNeq`'s `1/(6*nuTot)` term from over-shooting `du/dy`).
   val dyPlus = (yRefPlus - y1Plus).posPart
   val duPlus = (uRefPlus - u1Plus).posPart
   val dfMean = select(dyPlus > 1e-3 && duPlus > 1e-3, (dyPlus / duPlus.max(1e-3)).max(df1), df1)
