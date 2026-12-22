@@ -576,7 +576,7 @@
   <div class="hero-inner">
     <div>
       <h1>Laminate Physics — Solver Feature Matrix</h1>
-      <p>Side-by-side capability matrix across all 11 solver pipelines on <code>main</code>: geometry inputs, allowed DOFs &amp; <code>@grad</code> AD, supported regimes, predicted forces, and Apple M4 Max runtimes.</p>
+      <p>Side-by-side capability matrix across all 11 solver pipelines on <code>main</code>: geometry inputs, allowed DOFs &amp; <code>@grad</code> AD, supported regimes, predicted forces, EFD/analytic validation status, and Apple M4 Max runtimes.</p>
     </div>
     <div class="legend" aria-label="Symbol legend">
       <span class="legend-item"><span class="pill pill-ok">✓</span> Validated / reliable</span>
@@ -676,6 +676,8 @@ const SOLVERS = [
       cat:      ["ok", "Supports laterally offset catamaran demihulls."],
       hydr:     ["ok", "Polygon-exact ∇, CB, BM_L, GZ (2.7e-16 vs. Scribanti barge)."],
       sqtr:     ["pt", "Exact static or externally prescribed lift/moment sinkage & trim (no internal hydrodynamics; light-draft m2 hardened in PR #67)."],
+      val_efd:  ["pt", "Static hull geometry tables only: Southampton NPL 10-model Report 71 (H3: Cb < 4%, slenderness < 1.5%) & R/V Athena 5365 (Cb_mid 0.463 vs 0.478)."],
+      val_ref:  ["ok", "Exact Scribanti (1904) box barge GZ(5–25°) & BM_L (2.7e-16), analytical Wigley (H1), and central-FD @grad parity."],
     },
   },
   {
@@ -704,6 +706,8 @@ const SOLVERS = [
       cfoil:    ["ok", "Submerged lifting hydrofoils with trailing wakes."],
       rw:       ["ok", "Matches exact Michell integral within 0.38% on thin Wigley (B/L=0.02); qualitative on fuller hulls."],
       zeta:     ["ok", "2D Kelvin free-surface ship wake ζ(x,y) (2× amplitude & 90° phase fixed in PR #48)."],
+      val_efd:  ["tr", "Tested vs. Kajitani (1983) ITTC Wigley (hump–hollow trends, 0.45–1.85× EFD) & Molland (1994) NPL 4b cat τ (≤15% EFD gate); inviscid thin-ship only."],
+      val_ref:  ["ok", "Exact Michell (1898) thin Wigley (≤0.38%), closed-form panel integral (A1), k5 energy flux & 2D Kelvin Green's fn, and Chine port-regression (≤2%)."],
     },
   },
   {
@@ -731,6 +735,7 @@ const SOLVERS = [
       cat:      ["ok", "Supports symmetric/asymmetric monohulls and catamarans."],
       cfoil:    ["ok", "Includes main/aft submerged hydrofoils for hull–foil wave cancellation."],
       rw:       ["ok", "Same primal R_W as lam_kochin + exact ∂R_W/∂x (2.5e-7 vs. FD64)."],
+      val_ref:  ["ok", "Primal parity vs. k4 & Chine (3.5e-7–6.4e-7) + reverse-mode @grad within 2.55e-7 of 64-bit central FD across hull & foil vertices (AD1)."],
     },
   },
   {
@@ -757,6 +762,7 @@ const SOLVERS = [
       liftwake: ["ok", "Exact & core-regularized 3D trailing doublet wake strips."],
       cat:      ["ok", "Centerplane ySym image support."],
       cfoil:    ["ok", "Lifting foils with regularized trailing-wake strips."],
+      val_ref:  ["ok", "Closed-form Katz–Plotkin / Hess–Smith square-panel potential (7.4e-14 C99), Wieselsberger duality (A2), and Dual2/@grad FD checks."],
     },
   },
   {
@@ -787,6 +793,8 @@ const SOLVERS = [
       sqtr:     ["pt", "In-kernel r5 matches Series 64 sinkage (+1.84% vs 1.80% T EFD) at Fn=0.30, but coupled m2 shows 0.6–1.1° trim error & wrong sinkage sign at Fn ≥ 0.45 (see lam_rankine/RESULTS.md)."],
       lift:     ["pt", "Dynamic vertical squat force F_z only (non-lifting potential flow, no foil circulation)."],
       zeta:     ["ok", "Kelvin & Lamb wave dispersion within 0.15–3.4%; bow crest & midship trough."],
+      val_efd:  ["tr", "Tested via validate_rankine_m2.py vs. Kajitani (1983) Wigley (0.67–0.86×), Molland (1994) NPL 4b cat τ (1.9–19%), Jenkins (1984) Athena, & Wellicome (1999) Series 64 (r5 sink 2.2% at Fn=0.30; 0.6–1.1° trim gap at Fn≥0.45)."],
+      val_ref:  ["ok", "Kelvin (1887) dispersion (2.4–3.4%), Lamb (1932) foil wavelength (0.15%), C99/Metal df64 parity (7.5e-14), and G4 central-FD @grad (≤2.6e-8)."],
     },
   },
   {
@@ -818,6 +826,8 @@ const SOLVERS = [
       lift:     ["pt", "Dynamic vertical force F_z only (inviscid non-lifting)."],
       drag:     ["tr", "Near-field cut-cell pressure wave drag R_p (inviscid)."],
       zeta:     ["tr", "Linearized Dawson free surface on stretched 3D grid."],
+      val_efd:  ["pt", "EFD benchmarks wired in validate_wave_ib.py (Kajitani Wigley, NPL 4b, Athena 5365, Series 64), but benches 4–7 need local bricks and W1 roadmap gates (15% Cw, 0.05–0.10° trim) are not yet all met."],
+      val_ref:  ["tr", "Checked vs. exact Michell (1898) thin Wigley (far-field R_W still 20–38% off from upwind Dawson damping) and transpose @grad adjoint checks."],
     },
   },
   {
@@ -844,6 +854,7 @@ const SOLVERS = [
       turb:     ["ok", "Exact Spalart–Allmaras (1992, SA-noft2) 3D vorticity production + HRR collision (PR #54)."],
       lift:     ["cv", "Qualitative momentum reaction P_z; coarse C=22 staircase walls yield C_L ≈ 0.30 at 8° (too low)."],
       drag:     ["cv", "Coarse staircase walls + RANS vortex-wake dissipation."],
+      val_ref:  ["pt", "Exact SA (1992) SA-noft2 properties verified (zero irrotational-strain production, exact f_w, 3.6e-7 C99/Metal parity); no tow-tank/wind-tunnel EFD or DNS force validation yet (U1 gates pending)."],
     },
   },
   {
@@ -870,6 +881,7 @@ const SOLVERS = [
       turb:     ["ok", "Scale-normalized Vreman (2004), WALE (1999), or implicit HRR LES (validated vs. 256³-eq TGV DNS)."],
       lift:     ["cv", "Captures relative tandem downwash (-29% to -33%), but coarse C=22 staircase C_L ≈ 0.10 is far too low for absolutes."],
       drag:     ["cv", "No spurious wake bloat (unlike SA), but coarse staircase walls limit absolute C_D."],
+      val_ref:  ["ok", "Validated vs. 256³-eq DNS 3D Taylor–Green Vortex (Re=1600, 0.0011–0.0017 KE RMSE) + SA/Chine tandem wake comparisons. No tow-tank/wind-tunnel foil EFD validation yet."],
     },
   },
   {
@@ -901,6 +913,8 @@ const SOLVERS = [
       drag:     ["tr", "Consistent no-slip wall shear (PR #53), but uniform binary voxels cannot resolve thin y+≈1 boundary layers."],
       slam:     ["ok", "MARIN P1 impact peak 9.74 kPa (LES) vs. 9.76 kPa 25 ms-avg (MG-PCG removes fixed-Jacobi plateau bias)."],
       zeta:     ["ok", "MARIN wave gauges H4 (4.9 mm) & H2 (12.2 mm RMSE) with coupled VOF/projection & volume-drift checks."],
+      val_efd:  ["ok", "Validated vs. official 1 kHz SPHERIC Test 2 / MARIN (Kleefsman 2005) 3D dam-break tank: H4 (4.9–5.3 mm RMSE), H2 (12.2–14.4 mm RMSE), P1 peak 9.74 vs 9.76 kPa (0.17%). Foil cases not yet EFD-validated."],
+      val_ref:  ["ok", "2nd-order Stokes wave energy retention (83.5% over 3T w/ LES), volume conservation (1.5e-4), and C99/Metal parity (4.8e-7 on α)."],
     },
   },
   {
@@ -942,6 +956,7 @@ const SOLVERS = [
       zeta:     ["tr", "Short waves damp along dx=5 cm tank (midship Hs 81–91% of target); normalize by probe."],
       raos:     ["tr", "Matches in-repo STF ~6–22% in response band & roll T_n (-1.8%); not yet EFD-validated."],
       drft:     ["tr", "Captures longitudinal & lateral 2nd-order drift + slow-drift mooring trends."],
+      val_ref:  ["tr", "Matches analytic Wigley hydrostatics (C_44 -4.8%, F_z +2%), free roll period (-1.8%), and JONSWAP wave superposition (0.95–0.99 corr.), while RAOs are checked only vs. in-repo STF (~6–22%; no Journée tow-tank EFD comparison yet)."],
     },
   },
   {
@@ -976,6 +991,7 @@ const SOLVERS = [
       irrw:     ["ok", "Multi-component irregular sea support via SkCutSeaComp (PR #37)."],
       hydr:     ["ok", "Exact hydrostatic rest (3.8e-4 N) & z_ref shift invariance."],
       drag:     ["tr", "Quadratic finite-Re pressure + Brinkman drag & exact ∂F_x/∂(SDF,foils), but laminar coarse/medium grids only."],
+      val_ref:  ["ok", "Verified vs. exact freestream (<1e-12 N), hydrostatic rest (3.8e-4 N), z_ref invariance, finite-Re U^1.94 drag scaling, and central-FD @grad parity (1.3e-11–2.5e-8). No tow-tank EFD yet."],
     },
   },
 ];
@@ -1032,6 +1048,13 @@ const CAP_GROUPS = [
       { key: "zeta",  label: "Wave Elevation (ζ)",          hint: "Free-surface wake / gauges" },
       { key: "raos",  label: "Motion RAOs",                 hint: "Wave-frequency response amps" },
       { key: "drft",  label: "2nd-Order Wave Drift",        hint: "Mean & slow-drift wave forces" },
+    ],
+  },
+  {
+    title: "Validation",
+    rows: [
+      { key: "val_efd", label: "Tow-Tank / Lab EFD Data",     hint: "MARIN, ITTC Wigley, NPL, Athena, S64" },
+      { key: "val_ref", label: "Analytic / DNS / Cross-Code", hint: "Michell, Scribanti, TGV DNS, STF, FD" },
     ],
   },
 ];

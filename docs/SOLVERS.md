@@ -103,7 +103,25 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, PR
 
 ---
 
-## 5. Typical Useful Run Time (Apple M4 Max, `origin/main`)
+## 5. Validation Status
+
+| Solver | Tow-Tank / Lab EFD | Analytic / DNS / Cross-Code | Key Benchmarks Checked |
+|---|:---:|:---:|---|
+| `hydro` | ◐ | ✓ | Static hull tables: Southampton NPL 10-model R71 (`Cb < 4%`) & Athena 5365; exact Scribanti (`2.7e-16`), Wigley, `@grad` FD |
+| `kochin` | ≈ | ✓ | Kajitani (1983) Wigley & Molland (1994) NPL 4b cat `τ` (`≤15%` EFD gate); exact Michell (`0.38%`), `k5` Kelvin Green's fn, `Chine` (`≤2%`) |
+| `kochin_ad` | · | ✓ | Primal parity vs. `k4` & `Chine` (`3.5e-7`); `@grad` within `2.55e-7` of 64-bit central FD (`AD1`) |
+| `froude` | · | ✓ | Exact Katz–Plotkin / Hess–Smith panel potential (`7.4e-14`), Wieselsberger duality (`A2`), `Dual2`/`@grad` FD |
+| `rankine` | ≈ | ✓ | Kajitani Wigley (`0.67–0.86×`), NPL 4b cat `τ` (`1.9–19%`), Athena, Series 64 (`r5` sink `2.2%` at `Fn=0.30`, `0.6–1.1°` trim gap `Fn≥0.45`); Kelvin/Lamb dispersion (`0.15–3.4%`) |
+| `wave_ib` | ◐ | ≈ | EFD gates wired (`validate_wave_ib.py`: Kajitani, NPL 4b, Athena, Series 64), benches 4–7 need local bricks & `W1` gates not yet all met; Michell (`R_W` `20–38%` upwind damping) |
+| `urans` | · | ◐ | Exact `SA-noft2` properties (zero irrotational-strain production, `f_w`, C99/Metal parity); no tow-tank/wind-tunnel EFD or DNS force validation yet (`U1` pending) |
+| `les` | · | ✓ | 256³-eq DNS 3D Taylor–Green Vortex (`Re=1600`, `0.0011–0.0017` KE RMSE) + SA/`Chine` tandem wake; no foil EFD yet |
+| `interfoam` | ✓ | ✓ | **SPHERIC Test 2 / MARIN (Kleefsman 2005)** 1 kHz tank: `H4` (`4.9–5.3 mm`), `H2` (`12.2–14.4 mm`), `P1` peak `9.74` vs. `9.76 kPa` (`0.17%`); Stokes wave energy (`83.5%` 3T) |
+| `seakeep` | · | ≈ | Analytic Wigley hydrostatics (`C_44 -4.8%`), free roll `T_n` (`-1.8%`), JONSWAP wave superposition, & in-repo STF RAOs (`~6–22%`); no Journée tow-tank EFD comparison yet (`S1` pending) |
+| `sk_ad` | · | ✓ | Exact freestream (`<1e-12 N`), hydrostatic rest (`3.8e-4 N`), `z_ref` invariance, `U^1.94` finite-Re drag scaling, `@grad` FD parity (`1.3e-11–2.5e-8`); no EFD yet |
+
+---
+
+## 6. Typical Useful Run Time (Apple M4 Max, `origin/main`)
 
 | Solver | Wall Time | Backend | What That Run Is |
 |---|---:|---|---|
