@@ -39,25 +39,42 @@ def vremanRatio(gradU) = {
   (bb / aa + 1e-24).sqrt * 0.07225
 }
 
+def vremanUnitFromNorm(a0, ht) = a0 * (vremanBInv(ht) + 1e-24).sqrt
+
+def waleUnitFromNorm(a0, h, ht) = {
+  val symH = h + ht
+  val s2 = (symH.normSq * 0.25).max(0.0)
+  val g2 = h * h
+  val symG2 = (g2 + g2.transpose).scale(0.5)
+  val sd = symG2 + mat3Diag(-symG2.trace * (1.0 / 3.0))
+  val d4 = sd.normSq.max(0.0)
+  val sqrtD4 = (d4 + 1e-24).sqrt
+  val numW = d4 * sqrtD4
+  val denW = s2 * s2 * (s2 + 1e-24).sqrt + d4 * sqrtD4.sqrt + 1e-12
+  a0 * (numW / denW)
+}
+
 def vremanWaleSgs(gradU, cVreman, cWale) = {
   val a0 = (gradU.normSq + 1e-24).sqrt
   val invA0 = 1.0 / a0
   val h = gradU.scale(invA0)
   val ht = h.transpose
-
-  val nuVremanUnit = a0 * (vremanBInv(ht) + 1e-24).sqrt
-
-  val symH = h + ht
-  val s2 = (symH.normSq * 0.25).max(0.0)
-  val g2 = h * h
-  val symG2 = (g2 + g2.transpose).scale(0.5)
-  val sd = symG2 + mat3Diag(-symG2.trace / 3.0)
-  val d4 = sd.normSq.max(0.0)
-  val sqrtD4 = (d4 + 1e-24).sqrt
-  val numW = d4 * sqrtD4
-  val denW = s2 * s2 * (s2 + 1e-24).sqrt + d4 * sqrtD4.sqrt + 1e-12
-  val nuWaleUnit = a0 * (numW / denW)
-
+  val nuVremanUnit = vremanUnitFromNorm(a0, ht)
+  val nuWaleUnit = waleUnitFromNorm(a0, h, ht)
   val nuSgs = cVreman * nuVremanUnit + cWale * nuWaleUnit
   (Complex(nuVremanUnit, nuWaleUnit), nuSgs)
+}
+
+def vremanWaleNuSgs(gradU, cVreman, cWale) = {
+  if (cVreman > 0.0 || cWale > 0.0) {
+    val a0 = (gradU.normSq + 1e-24).sqrt
+    val invA0 = 1.0 / a0
+    val h = gradU.scale(invA0)
+    val ht = h.transpose
+    val nuV = if (cVreman > 0.0) cVreman * vremanUnitFromNorm(a0, ht) else 0.0
+    val nuW = if (cWale > 0.0) cWale * waleUnitFromNorm(a0, h, ht) else 0.0
+    nuV + nuW
+  } else {
+    0.0
+  }
 }
