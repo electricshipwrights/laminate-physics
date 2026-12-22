@@ -235,8 +235,13 @@ kernel def sk0_sdf_two_level_craft[N, P, S, C](
 //     `pool`, `coarse`, `foils`, `pose`, and supports arbitrary `K` sea components without fixed-array SSA unrolling),
 //   - Matched face-mobility velocity correction for unconditional high-density-ratio & cut-cell stability,
 //   - Zero-dispatch fast path when all 4 foils have `active = false`.
-// Returns the physical craft x-drag force `F_x = ∫ (p_tot * d(chi)/dx + gammaBrink * chi * rho * u_x) dV`
-// differentiated back to `(pool, coarse, brickGeom, pose, foils, epsSdf)`, `(wave, seaComps, spongeW)`, and `(alpha0, vel0, p0, phys, dt)`.
+// Returns the physical craft x-drag force (momentum-consistent cut-cell + interior Brinkman traction):
+//   `F_x = ∫ fm * (p_tot * d(chi)/dx + mu * |grad(chi)| * u_x / dx + chiIn * rho * (gammaBrink * u_x + (u_x - uPrev_x) / dt)) dV`
+// where `chiIn = smooth5(2*chi - 1)` restricts Brinkman penalization strictly inside the hull surface
+// (`chi > 0.5`, matching `seakeeping.lam`), and the `chiIn * rho * du/dt` term (Angot / Coquerelle-Cottet)
+// removes fictitious interior-fluid inertia so the integral matches both the tank control-volume momentum
+// balance and `sk_step_two_level_6dof_f64` / `sk_evolve_two_level_6dof_f64` (`dofMask == 0`) bit-identically.
+// Differentiated back to `(pool, coarse, brickGeom, pose, foils, epsSdf)`, `(wave, seaComps, spongeW)`, and `(alpha0, vel0, p0, phys, dt)`.
 @grad
 kernel def sk_evolve_two_level_fsi_f64[N, K, P, S, C](
   pts:       Buf[Vec3[F64], N],
@@ -306,19 +311,25 @@ kernel def sk_evolve_two_level_fsi_f64[N, K, P, S, C](
     im * (1.0 - nwm) * (1.0 - ci) * phys.uInf
   }.toBuf
 
-  // Brinkman implicit denominator `1 + dt * gammaBrink * chi` and relative height `z - zRef` for `p_rgh` buoyancy.
-  val brinkDenom = chi.map { ci => 1.0 + dt * phys.gammaBrink * ci }
+  // Interior-only Brinkman denominator `1 + dt * gammaBrink * chiIn` (`chiIn = smooth5(2*chi - 1)`,
+  // zero outside `chi <= 0.5` like `seakeeping.lam`, C^2-smooth for `@grad`) and relative height `z - zRef`.
+  val brinkDenom = chi.map { ci => 1.0 + dt * phys.gammaBrink * (2.0 * ci - 1.0).smooth5 }
   val zBuf = pts.map { pt => pt.z - phys.zRef }
   val gzFace = cutFaceGz(zBuf, dims, phys.gravZ)
   // Calm still-water target VOF fraction for absorbing beach (`spongeW < 0`).
   val alphaCalm = zBuf.map { zRel => waveAlphaSmooth(zRel, 0.0, dx) }
 
-  // Fluid-domain masked d(chi)/dx for hull pressure form drag `+∫ p * d(chi)/dx dV` (zero boundary jump).
+  // Fluid-domain masked `grad(chi)` for unified surface + interior Brinkman drag integral (zero boundary jump).
   val gradChiX = cutGradAxisMasked(chi, fm, fmNbr._1, dims, (1, 0, 0), inv2Dx)
+  val gradChiY = cutGradAxisMasked(chi, fm, fmNbr._2, dims, (0, 1, 0), inv2Dx)
+  val gradChiZ = cutGradAxisMasked(chi, fm, fmNbr._3, dims, (0, 0, 1), inv2Dx)
+  val cellVol = dx * dx * dx
+  val invDt = 1.0 / dt
 
   val t0: F64 = 0.0
-  val (stFinal, _) = Solver.evolve((SkCutFluidState(alpha0, vel0, p0), t0), steps, 3) { stT =>
-    val (st, tCur) = stT
+  val fx0: F64 = 0.0
+  val (_, (_, fxFinal)) = Solver.evolve((SkCutFluidState(alpha0, vel0, p0), (t0, fx0)), steps, 3) { stT =>
+    val (st, (tCur, _)) = stT
     val tNext = tCur + dt
     val a = st.alpha
     val u = st.vel
@@ -493,23 +504,31 @@ kernel def sk_evolve_two_level_fsi_f64[N, K, P, S, C](
         )
       }.toBuf
 
-    (SkCutFluidState(alphaNext, velNext, pNext), tNext)
+    // 5. Unified momentum-consistent x-drag integral matching `skCutFsi6DofCoreStep` (`velBody == 0`):
+    //    `dF_x = fm * (p_tot * d(chi)/dx * dV + mu * |grad(chi)| * (dV / dx) * u_x
+    //                 + chiIn * rho * dV * (gammaBrink * u_x + (u_x - uPrev_x) / dt))`.
+    val fxStep = alphaNext.view.zip(velNext.view).zip(u.view).zip(pNext.view)
+      .zip(chi.view.zip(gradChiX.view.zip(gradChiY.view).zip(gradChiZ.view)))
+      .zip(fm.view.zip(zBuf.view))
+      .map { (rest, fz) =>
+        val (((((ai, ui), uPrev), pi), (ci, ((gcx, gcy), gcz)))) = rest
+        val (fi, zi) = fz
+        val rho = phys.rhoAir + (phys.rhoWater - phys.rhoAir) * ai.clamp(0.0, 1.0)
+        val pTot = pi - rho * phys.gravZ * zi
+        val gChi = Vec3(gcx, gcy, gcz)
+        val gSq = gChi.normSq
+        val dsMag = (gSq / (gSq + 1.0e-12).sqrt) * cellVol
+        val chiIn = (2.0 * ci - 1.0).smooth5
+        val pressX = pTot * gcx * cellVol
+        val viscX = ui.x * (phys.nu * rho * dsMag * invDx)
+        val brinkX = (phys.gammaBrink * ui.x + (ui.x - uPrev.x) * invDt) * (chiIn * rho * cellVol)
+        fi * (pressX + viscX + brinkX)
+      }.sum
+
+    (SkCutFluidState(alphaNext, velNext, pNext), (tNext, fxStep))
   }
 
-  // Physical hull x-drag force `F_x = ∫ (p_tot * d(chi)/dx + gammaBrink * chi * rho * u_x) dV`,
-  // where `p_tot = p_rgh - rho * g * (z - zRef)` recovers both dynamic & free-surface wave-elevation head drag.
-  val cellVol = dx * dx * dx
-  stFinal.alpha.view.zip(stFinal.vel.view).zip(stFinal.p.view)
-    .zip(chi.view.zip(gradChiX.view)).zip(fm.view.zip(zBuf.view))
-    .map { (avpcg, fz) =>
-      val ((((ai, ui), pi), (ci, gcx))) = avpcg
-      val (fi, zi) = fz
-      val rho = phys.rhoAir + (phys.rhoWater - phys.rhoAir) * ai.clamp(0.0, 1.0)
-      val pTot = pi - rho * phys.gravZ * zi
-      val pressDragX = pTot * gcx
-      val brinkDragX = phys.gammaBrink * ci * rho * ui.x
-      cellVol * fi * (pressDragX + brinkDragX)
-    }.sum
+  fxFinal
 }
 
 // Evaluates smooth incident wave targets `(alphaWave, (velWave, prghWave))` at `tNext` on `spWave > 0`.
@@ -691,7 +710,8 @@ def skCutFsi6DofCoreStep[N, K](
     .map { (rest, fmi) =>
       val ((((((ui, ubi), ((ax, ay), az)), ((lx, ly), lz)), (ci, den)), (wt, (sw, sc)))) = rest
       val (fi, im) = fmi
-      val pen = dt * phys.gammaBrink * ci
+      val chiIn = (2.0 * ci - 1.0).smooth5
+      val pen = dt * phys.gammaBrink * chiIn
       val vPred = Vec3(
         fi * (ui.x + dt * (-ax + phys.nu * lx) + pen * ubi.x) / den,
         fi * (ui.y + dt * (-ay + phys.nu * ly) + pen * ubi.y) / den,
@@ -752,28 +772,34 @@ def skCutFsi6DofCoreStep[N, K](
       )
     }.toBuf
 
-  // 5. Gauss-Green 6-DOF fluid-to-body wrench `(forceW, momentW)` around live `stRigid.cg`:
-  //    Uses one consistent surface-supported traction integral in both fixed-pose (`dofMask == 0`)
-  //    and free-motion (`dofMask != 0`) modes (matching `sk6ForceCell`):
-  //      dF = (p_tot * grad(chi) * dV + mu * |grad(chi)| * (dV / dx) * (u - u_b)) * fm
-  //    so stationary drag is identical regardless of `dofMask`, Brinkman volume drag never
-  //    double-counts pressure load already in `p * grad(chi)`, and moving bodies have zero
-  //    fictitious interior-water inertia.
+  // 5. Momentum-consistent Gauss-Green + interior Brinkman 6-DOF fluid-to-body wrench `(forceW, momentW)`
+  //    around live `stRigid.cg` — identical in fixed-pose (`dofMask == 0`), free-motion (`dofMask != 0`),
+  //    and `sk_evolve_two_level_fsi_f64`:
+  //      dF = fm * (p_tot * grad(chi) * dV + mu * |grad(chi)| * (dV / dx) * (u - u_b)
+  //                + chiIn * rho * dV * (gammaBrink * (u - u_b) + (u - uPrev) / dt))
+  //    where `chiIn = smooth5(2*chi - 1)` is zero in the exterior wet halo (`chi <= 0.5`, matching
+  //    `seakeeping.lam`) and the Angot / Coquerelle-Cottet interior-inertia term `chiIn * rho * du/dt`
+  //    identically cancels fictitious interior-fluid inertia inside `chi == 1` while matching the
+  //    tank control-volume momentum balance in both static and moving-body flows.
   val cellVol = dx * dx * dx
+  val invDt = 1.0 / dt
   val zeroW: (Vec3[F64], Vec3[F64]) = (Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 0.0))
-  val (forceW, momentW) = alphaNext.view.zip(velNext.view).zip(pNext.view)
-    .zip(gradChiX.view.zip(gradChiY.view).zip(gradChiZ.view))
+  val (forceW, momentW) = alphaNext.view.zip(velNext.view).zip(u.view).zip(pNext.view)
+    .zip(chi.view.zip(gradChiX.view.zip(gradChiY.view).zip(gradChiZ.view)))
     .zip(pts.view.zip(velBody.view))
     .zip(fm.view.zip(zBuf.view))
     .map { (rest, fz) =>
-      val (((((ai, ui), pi), ((gcx, gcy), gcz)), (pt, ubi))) = rest
+      val ((((((ai, ui), uPrev), pi), (ci, ((gcx, gcy), gcz))), (pt, ubi))) = rest
       val (fi, zi) = fz
       val rho = phys.rhoAir + (phys.rhoWater - phys.rhoAir) * ai.clamp(0.0, 1.0)
       val pTot = pi - rho * phys.gravZ * zi
       val gChi = Vec3(gcx, gcy, gcz)
-      val dsMag = (gChi.normSq + 1.0e-12).sqrt * cellVol
+      val gSq = gChi.normSq
+      val dsMag = (gSq / (gSq + 1.0e-12).sqrt) * cellVol
+      val chiIn = (2.0 * ci - 1.0).smooth5
       val fVisc = (ui - ubi) * (phys.nu * rho * dsMag * invDx)
-      val dF = (gChi * (pTot * cellVol) + fVisc) * fi
+      val fBrink = ((ui - ubi) * phys.gammaBrink + (ui - uPrev) * invDt) * (chiIn * rho * cellVol)
+      val dF = (gChi * (pTot * cellVol) + fVisc + fBrink) * fi
       val dM = (pt - stRigid.cg).cross(dF)
       (dF, dM)
     }.fold(zeroW) { (a, b) => (a._1 + b._1, a._2 + b._2) }
@@ -839,7 +865,7 @@ kernel def sk_step_two_level_6dof_f64[N, K, P, S, C](
     .view.zip(fm.view).map { (c, f) => c * f }.toBuf
   val ap = cutFaceApertures(chi, fm, dims)
   val apP = cutFaceApertures(chi, nw, dims)
-  val brinkDenom = chi.map { ci => 1.0 + dt * phys.gammaBrink * ci }
+  val brinkDenom = chi.map { ci => 1.0 + dt * phys.gammaBrink * (2.0 * ci - 1.0).smooth5 }
   val gradChi = (
     cutGradAxisMasked(chi, fm, fmNbr._1, dims, (1, 0, 0), inv2Dx),
     (
@@ -919,7 +945,7 @@ kernel def sk_evolve_two_level_6dof_f64[N, K, P, S, C](
       .view.zip(fm.view).map { (c, f) => c * f }.toBuf
     val ap = cutFaceApertures(chi, fm, dims)
     val apP = cutFaceApertures(chi, nw, dims)
-    val brinkDenom = chi.map { ci => 1.0 + dt * phys.gammaBrink * ci }
+    val brinkDenom = chi.map { ci => 1.0 + dt * phys.gammaBrink * (2.0 * ci - 1.0).smooth5 }
     val gradChi = (
       cutGradAxisMasked(chi, fm, fmNbr._1, dims, (1, 0, 0), inv2Dx),
       (

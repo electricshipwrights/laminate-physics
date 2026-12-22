@@ -730,9 +730,15 @@ def main() -> int:
         tag = compute_source_digest(lam_bin, corpus, key="sk_6dof_val_v2", extra_files=[__file__])
         cache_root = os.path.join(user_cache_root(), f"sk_6dof_val_{tag}")
         os.makedirs(cache_root, mode=0o700, exist_ok=True)
+        k_fsi = os.path.join(cache_root, "sk_evolve_two_level_fsi_f64")
         k_ev6 = os.path.join(cache_root, "sk_evolve_two_level_6dof_f64")
         k_st6 = os.path.join(cache_root, "sk_step_two_level_6dof_f64")
         bin_name = "bench_metal" if args.backend == "metal" else "bench_c"
+        if not os.path.exists(os.path.join(k_fsi, bin_name)):
+            compile_kernel(
+                lam_bin, corpus, "sk_evolve_two_level_fsi_f64", k_fsi,
+                dims="", io_dtype="f64", allow_cli_dims=True, build_metal=(args.backend == "metal"),
+            )
         if not os.path.exists(os.path.join(k_ev6, bin_name)):
             compile_kernel(
                 lam_bin, corpus, "sk_evolve_two_level_6dof_f64", k_ev6,
@@ -748,10 +754,10 @@ def main() -> int:
         wigley = build_wigley_brick()
 
         # =====================================================================
-        # Test 1: Unified Force Consistency (dofMask=0 vs 32), Offset-CG Clamp
-        #         & Zero-Mass/Inertia Locked-Axis Fault Guards
+        # Test 1: Cross-Kernel & Unified Force Parity (fsi vs 6dof dofMask=0/32),
+        #         Offset-CG Clamp & Zero-Mass/Inertia Locked-Axis Fault Guards
         # =====================================================================
-        print("\n=== Test 1: Unified Static Force, Offset-CG Clamp & Zero-Mass/Inertia Guards ===")
+        print("\n=== Test 1: Cross-Kernel Static Force Parity, Offset-CG Clamp & Zero-Mass/Inertia Guards ===")
         dims1 = (20, 10, 10)
         dx1 = 0.24
         pts1, bc1, sp1, a1, v1, p1 = make_basin_grid(dims1, dx1, z_bot=-1.0, u_inf=1.085, open_x=True)
@@ -770,6 +776,11 @@ def main() -> int:
             cgRef=(0.0, 0.0, 0.0), dofMask=0,
         )
         rcfg_yaw_only = dict(rcfg_static, dofMask=32)
+        in_fsi1, dm_fsi1 = pack_sk_evolve_input(
+            pts1, bc1, sp1, a1, v1, p1, dims1, dx1, 0.015, 10, phys1, wigley, eps_sdf=0.18,
+        )
+        out_fsi1, _ = run_compiled(k_fsi, args.backend, np.asarray(in_fsi1, dtype=np.float64), dm_fsi1, 1, work_dir)
+        fx_fsi = float(out_fsi1[0])
         tr_mask0, rig_m0, _ = run_step_trace(
             step_lib, pts1, bc1, sp1, a1, v1, p1, rig0_1, dims1, dx1, 0.015, 10, phys1, rcfg_static, wigley, eps_sdf=0.18,
         )
@@ -778,9 +789,14 @@ def main() -> int:
         )
         fx_m0 = float(tr_mask0[-1, 20])
         fx_m32 = float(tr_mask32[-1, 20])
+        fx_fsi_diff = abs(fx_fsi - fx_m0)
         fx_diff = abs(fx_m0 - fx_m32)
         pose_drift = max(abs(x) for x in rig_m0["cg"] + quat_to_euler_zyx(rig_m0["quat"]) + rig_m0["vel"] + rig_m0["omega"])
-        print(f"  [1A] Stationary drag: dofMask=0 F_x = {fx_m0:.6f} N, dofMask=32 F_x = {fx_m32:.6f} N | |diff| = {fx_diff:.3e} | pose_drift = {pose_drift:.3e}")
+        print(
+            f"  [1A] Stationary drag (10 steps): fsi F_x = {fx_fsi:.6f} N, 6dof(mask=0) F_x = {fx_m0:.6f} N, "
+            f"6dof(mask=32) F_x = {fx_m32:.6f} N | |fsi-m0| = {fx_fsi_diff:.3e}, |m0-m32| = {fx_diff:.3e} | pose_drift = {pose_drift:.3e}"
+        )
+        assert fx_fsi_diff < 1e-8, f"Cross-kernel drag mismatch between sk_evolve_two_level_fsi_f64 and 6dof: {fx_fsi_diff}"
         assert fx_diff < 1e-8, f"Force discontinuity between dofMask=0 and dofMask=32: {fx_diff}"
         assert pose_drift < 1e-14, f"Static dofMask=0 moved body: {pose_drift}"
 
@@ -890,7 +906,7 @@ def main() -> int:
         )
         phys_rd = dict(
             rhoWater=1000.0, rhoAir=1.0, nu=2.0e-3, nuAlpha=2.0e-5,
-            gammaBrink=60.0, uInf=0.0, gravZ=9.81, zRef=0.0, cAlphaSmooth=0.75, pcgMaxIt=120,
+            gammaBrink=400.0, uInf=0.0, gravZ=9.81, zRef=0.0, cAlphaSmooth=0.75, pcgMaxIt=120,
         )
         # Measure calm discrete hydrostatic buoyancy vs physical weight m*g = 150 * 9.81 = 1471.50 N
         rig_upright = dict(

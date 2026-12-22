@@ -214,7 +214,7 @@ def _spread_s_from_buoy(
         return None
     if r1 is not None:
         r1_a = np.asarray(r1, dtype=np.float64)
-        valid = np.isfinite(r1_a) & (r1_a > 0.0) & (r1_a < 1.0) & (w > 0.0)
+        valid = np.isfinite(r1_a) & (r1_a > 0.0) & (r1_a <= 1.0) & (w > 0.0)
         if np.any(valid):
             r1_eff = float(np.sum(w[valid] * r1_a[valid]) / np.sum(w[valid]))
             r1_eff = min(max(r1_eff, 0.05), 0.995)
@@ -239,35 +239,203 @@ def encounter_heading_from_buoy(mean_wave_dir_from_deg: float, vessel_heading_de
     return float((180.0 - rel_from_bow) % 360.0)
 
 
-def parse_ndbc_data_spec_text(text: str, row_index: int = 0) -> dict:
-    """Parse NOAA NDBC `.data_spec` raw spectral wave density text:
-    `#YY MM DD hh mm sep_freq  E1 (f1) E2 (f2) ...` (where E_i is m^2/Hz, f_i is Hz)."""
+def _ndbc_ts_key(toks: list[str]) -> tuple[int, int, int, int, int] | None:
+    """Parse leading 4- or 5-column NDBC integer timestamp `(YY/YYYY, MM, DD, hh[, mm])`."""
+    ints = []
+    for tok in toks[:5]:
+        if re.fullmatch(r"\d+", tok):
+            ints.append(int(tok))
+        else:
+            break
+    if len(ints) < 4:
+        return None
+    y, m, d, hh = ints[0], ints[1], ints[2], ints[3]
+    mm = ints[4] if len(ints) >= 5 else 0
+    if y < 100:
+        y = 1900 + y if y >= 70 else 2000 + y
+    return (y, m, d, hh, mm)
+
+
+def _normalize_ndbc_r1(vals: np.ndarray) -> np.ndarray:
+    """Normalize NDBC `.swr1` values to `(0, 1]`, handling archived 100x-scaled `[0, 100]` files
+    and `>= 999` missing-data markers."""
+    arr = np.asarray(vals, dtype=np.float64).copy()
+    arr[~np.isfinite(arr) | (arr < 0.0) | (arr >= 999.0)] = math.nan
+    fin = np.isfinite(arr)
+    if np.any(fin) and float(np.max(arr[fin])) > 1.0:
+        # Archived historical NDBC .swr1 files store R1 scaled by 100 (values in [0, 100]).
+        arr[fin & (arr > 100.0)] = math.nan
+        fin = np.isfinite(arr)
+        arr[fin] = arr[fin] / 100.0
+    arr[np.isfinite(arr) & ((arr <= 0.0) | (arr > 1.0))] = math.nan
+    return arr
+
+
+def _parse_ndbc_parenthesized_rows(text: str) -> list[tuple[str, tuple[int, int, int, int, int] | None, np.ndarray, np.ndarray]]:
+    """Parse NDBC parenthesized `val (freq)` rows (`.data_spec`, realtime `.swdir` / `.swr1`)."""
     rows = []
     for raw_line in text.splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
-        pairs = re.findall(r"([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*\(\s*([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*\)", line)
+        pairs = re.findall(
+            r"([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*\(\s*([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*\)",
+            line,
+        )
         if len(pairs) >= 3:
             toks = line.split()
-            ts = " ".join(toks[:5]) if len(toks) >= 5 else ""
-            s_f = np.array([float(p[0]) for p in pairs], dtype=np.float64)
+            ts_key = _ndbc_ts_key(toks)
+            n_ts = 5 if (len(toks) >= 5 and re.fullmatch(r"\d+", toks[4])) else (4 if len(toks) >= 4 else 0)
+            ts_str = " ".join(toks[:n_ts]) if n_ts else ""
+            vals = np.array([math.nan if float(p[0]) >= 999.0 else float(p[0]) for p in pairs], dtype=np.float64)
             f_hz = np.array([float(p[1]) for p in pairs], dtype=np.float64)
-            order = np.argsort(f_hz)
-            rows.append({
-                "timestamp": ts,
-                "freq_hz": f_hz[order],
-                "S_f": np.maximum(s_f[order], 0.0),
-                "dir_deg": None,
-                "spread_deg": None,
-                "r1": None,
-                "format": "ndbc_data_spec",
-            })
+            rows.append((ts_str, ts_key, f_hz, vals))
+    return rows
+
+
+def _parse_ndbc_tabular_rows(text: str) -> list[tuple[str, tuple[int, int, int, int, int] | None, np.ndarray, np.ndarray]]:
+    """Parse NDBC tabular `#YY MM DD hh [mm] f1 f2 ...` rows (`.swden`, `.swdir`, `.swr1`)."""
+    freqs = None
+    rows = []
+    time_cols = 5
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("#") or line.upper().startswith("YY"):
+            hdr = line.lstrip("#").split()
+            f_start = None
+            for idx, tok in enumerate(hdr):
+                try:
+                    float(tok)
+                    f_start = idx
+                    break
+                except ValueError:
+                    continue
+            if f_start is not None and len(hdr) - f_start >= 3:
+                time_cols = f_start
+                freqs = np.array([float(t) for t in hdr[f_start:]], dtype=np.float64)
+            continue
+        if freqs is None:
+            continue
+        toks = line.split()
+        if len(toks) < time_cols + len(freqs):
+            continue
+        ts_toks = toks[:time_cols]
+        ts_str = " ".join(ts_toks)
+        ts_key = _ndbc_ts_key(ts_toks)
+        vals = np.array(
+            [math.nan if float(t) >= 999.0 else float(t) for t in toks[time_cols : time_cols + len(freqs)]],
+            dtype=np.float64,
+        )
+        rows.append((ts_str, ts_key, freqs.copy(), vals))
+    return rows
+
+
+def _parse_ndbc_paired_rows(text: str, kind: str) -> list[tuple[str, tuple[int, int, int, int, int] | None, np.ndarray, np.ndarray]]:
+    """Parse a paired NDBC `.swdir` or `.swr1` file in either `val (freq)` or tabular layout."""
+    if re.search(r"\d\s*\(\s*0?\.\d+\s*\)", text):
+        rows = _parse_ndbc_parenthesized_rows(text)
+    else:
+        rows = _parse_ndbc_tabular_rows(text)
+    if not rows:
+        raise ValueError(f"Could not parse paired NDBC {kind} file (no valid rows found).")
+    return rows
+
+
+def _align_paired_ndbc(
+    target_ts_str: str,
+    target_ts_key: tuple[int, int, int, int, int] | None,
+    target_f_hz: np.ndarray,
+    paired_text: str,
+    kind: str,
+) -> np.ndarray:
+    """Match a paired NDBC `.swdir`/`.swr1` row strictly by timestamp and align onto `target_f_hz`."""
+    p_rows = _parse_ndbc_paired_rows(paired_text, kind)
+    matched = None
+    for p_ts_str, p_ts_key, p_f, p_v in p_rows:
+        if target_ts_key is not None and p_ts_key is not None:
+            if p_ts_key == target_ts_key:
+                matched = (p_f, p_v)
+                break
+        elif p_ts_str == target_ts_str:
+            matched = (p_f, p_v)
+            break
+    if matched is None:
+        raise ValueError(
+            f"Timestamp mismatch: no row matching {target_ts_str!r} found in paired NDBC {kind} file."
+        )
+    p_f, p_v = matched
+    aligned = np.full(len(target_f_hz), math.nan, dtype=np.float64)
+    if len(p_f) == len(target_f_hz) and np.allclose(p_f, target_f_hz, atol=1e-5, rtol=0.0):
+        aligned = p_v.copy()
+    else:
+        for idx, f_t in enumerate(target_f_hz):
+            diffs = np.abs(p_f - f_t)
+            j = int(np.argmin(diffs))
+            if diffs[j] <= 1e-4:
+                aligned[idx] = p_v[j]
+    if kind == "swdir":
+        aligned[~np.isfinite(aligned) | (aligned < 0.0) | (aligned > 360.0)] = math.nan
+        if not np.any(np.isfinite(aligned)):
+            raise ValueError(
+                f"Paired NDBC {kind} row for timestamp {target_ts_str!r} yielded no valid direction bins."
+            )
+    elif kind == "swr1":
+        aligned = _normalize_ndbc_r1(aligned)
+        if not np.any(np.isfinite(aligned)):
+            raise ValueError(
+                f"Paired NDBC {kind} row for timestamp {target_ts_str!r} yielded no valid r1 spread bins."
+            )
+    return aligned
+
+
+def parse_ndbc_data_spec_text(
+    text: str,
+    row_index: int = 0,
+    swdir_text: str | None = None,
+    swr1_text: str | None = None,
+) -> dict:
+    """Parse NOAA NDBC `.data_spec` raw spectral wave density text:
+    `#YY MM DD hh mm sep_freq  E1 (f1) E2 (f2) ...` (where E_i is m^2/Hz, f_i is Hz),
+    with optional paired `.swdir` / `.swr1` files (parenthesized or tabular, matched by timestamp)."""
+    rows = _parse_ndbc_parenthesized_rows(text)
     if not rows:
         raise ValueError("No valid NDBC .data_spec rows found (expected `E1 (f1) E2 (f2) ...`).")
     if row_index < -len(rows) or row_index >= len(rows):
         raise IndexError(f"row_index {row_index} out of range for {len(rows)} rows")
-    return rows[row_index]
+    ts_str, ts_key, f_hz, s_f = rows[row_index]
+    valid = np.isfinite(f_hz) & (f_hz > 0.0) & (f_hz < 999.0) & np.isfinite(s_f) & (s_f >= 0.0)
+    if int(np.count_nonzero(valid)) < 3:
+        raise ValueError(
+            f"NDBC .data_spec row {row_index} ({ts_str!r}) has fewer than 3 valid finite spectral bins "
+            f"(found {int(np.count_nonzero(valid))} after filtering >= 999 missing markers)."
+        )
+    f_hz = f_hz[valid]
+    s_f = s_f[valid]
+    order = np.argsort(f_hz)
+    f_hz = f_hz[order]
+    s_f = s_f[order]
+
+    dir_deg = (
+        _align_paired_ndbc(ts_str, ts_key, f_hz, swdir_text, "swdir")
+        if swdir_text is not None
+        else None
+    )
+    r1 = (
+        _align_paired_ndbc(ts_str, ts_key, f_hz, swr1_text, "swr1")
+        if swr1_text is not None
+        else None
+    )
+    return {
+        "timestamp": ts_str,
+        "freq_hz": f_hz,
+        "S_f": s_f,
+        "dir_deg": dir_deg,
+        "spread_deg": None,
+        "r1": r1,
+        "format": "ndbc_data_spec",
+    }
 
 
 def parse_ndbc_swden_text(
@@ -277,72 +445,49 @@ def parse_ndbc_swden_text(
     swr1_text: str | None = None,
 ) -> dict:
     """Parse NOAA NDBC tabular `.swden` spectral wave density (and optional paired `.swdir` / `.swr1`
-    directional files). Header row starts with `#YY MM DD hh [mm] f1 f2 ...`."""
-    def _parse_table(txt: str):
-        freqs = None
-        data_rows = []
-        time_cols = 5
-        for raw_line in txt.splitlines():
-            line = raw_line.strip()
-            if not line:
-                continue
-            if line.startswith("#") or line.upper().startswith("YY"):
-                hdr = line.lstrip("#").split()
-                # Find where numeric frequency columns begin
-                f_start = None
-                for idx, tok in enumerate(hdr):
-                    try:
-                        float(tok)
-                        f_start = idx
-                        break
-                    except ValueError:
-                        continue
-                if f_start is not None and len(hdr) - f_start >= 3:
-                    time_cols = f_start
-                    freqs = np.array([float(t) for t in hdr[f_start:]], dtype=np.float64)
-                continue
-            if freqs is None:
-                continue
-            toks = line.split()
-            if len(toks) < time_cols + len(freqs):
-                continue
-            ts = " ".join(toks[:time_cols])
-            vals = []
-            for t in toks[time_cols : time_cols + len(freqs)]:
-                v = float(t)
-                vals.append(math.nan if v >= 999.0 else v)
-            data_rows.append((ts, np.array(vals, dtype=np.float64)))
-        if freqs is None or not data_rows:
-            raise ValueError("Could not parse NDBC tabular spectral file.")
-        return freqs, data_rows
-
-    f_hz, rows = _parse_table(swden_text)
+    directional files, matched strictly by timestamp). Header row starts with `#YY MM DD hh [mm] f1 f2 ...`."""
+    rows = _parse_ndbc_tabular_rows(swden_text)
+    if not rows:
+        raise ValueError("Could not parse NDBC tabular spectral file.")
     if row_index < -len(rows) or row_index >= len(rows):
         raise IndexError(f"row_index {row_index} out of range for {len(rows)} rows")
-    ts, s_f = rows[row_index]
-    s_f = np.where(np.isfinite(s_f), np.maximum(s_f, 0.0), 0.0)
-
-    dir_deg = None
-    if swdir_text is not None:
-        f_d, d_rows = _parse_table(swdir_text)
-        if len(f_d) == len(f_hz) and row_index < len(d_rows):
-            dir_deg = d_rows[row_index][1]
-    r1 = None
-    if swr1_text is not None:
-        f_r, r_rows = _parse_table(swr1_text)
-        if len(f_r) == len(f_hz) and row_index < len(r_rows):
-            r1 = r_rows[row_index][1]
-
+    ts_str, ts_key, f_hz, s_f = rows[row_index]
+    valid = np.isfinite(f_hz) & (f_hz > 0.0) & np.isfinite(s_f) & (s_f >= 0.0)
+    if int(np.count_nonzero(valid)) < 3:
+        raise ValueError(
+            f"NDBC .swden row {row_index} ({ts_str!r}) has fewer than 3 valid finite spectral bins "
+            f"(found {int(np.count_nonzero(valid))} after filtering >= 999 missing markers)."
+        )
+    f_hz = f_hz[valid]
+    s_f = s_f[valid]
     order = np.argsort(f_hz)
+    f_hz = f_hz[order]
+    s_f = s_f[order]
+
+    dir_deg = (
+        _align_paired_ndbc(ts_str, ts_key, f_hz, swdir_text, "swdir")
+        if swdir_text is not None
+        else None
+    )
+    r1 = (
+        _align_paired_ndbc(ts_str, ts_key, f_hz, swr1_text, "swr1")
+        if swr1_text is not None
+        else None
+    )
+
     return {
-        "timestamp": ts,
-        "freq_hz": f_hz[order],
-        "S_f": s_f[order],
-        "dir_deg": None if dir_deg is None else dir_deg[order],
+        "timestamp": ts_str,
+        "freq_hz": f_hz,
+        "S_f": s_f,
+        "dir_deg": dir_deg,
         "spread_deg": None,
-        "r1": None if r1 is None else r1[order],
+        "r1": r1,
         "format": "ndbc_swden",
     }
+
+
+def _to_float_array(seq) -> np.ndarray:
+    return np.array([math.nan if v is None else float(v) for v in seq], dtype=np.float64)
 
 
 def load_buoy_spectrum(
@@ -355,8 +500,10 @@ def load_buoy_spectrum(
 
     Supported formats (auto-detected):
       1. JSON: flat `{"freq_hz": [...], "S_f": [...], ...}` (or `omega`/`S_omega`) or
-         Sofar Spotter / CDIP-style `{"frequencyData": [{"frequency", "varianceDensity", ...}]}`.
-      2. NOAA NDBC `.data_spec` / `.spec` raw spectral lines `E1 (f1) E2 (f2) ...`.
+         Sofar Spotter / CDIP-style `{"frequencyData": [...]}` (both per-frequency scalar entries
+         and Sofar API array-valued timestamped samples).
+      2. NOAA NDBC `.data_spec` / `.spec` raw spectral lines `E1 (f1) E2 (f2) ...`
+         (plus optional paired `swdir_path`, `swr1_path`).
       3. NOAA NDBC `.swden` tabular spectral density (plus optional `swdir_path`, `swr1_path`).
       4. CSV / TSV with header columns (`freq_hz`/`f`/`frequency`/`omega`, `S_f`/`ef`/`psd`/`density`/`S_omega`,
          optional `dir_deg`/`direction`/`mwd`, optional `spread_deg`/`spread`/`directionalSpread`, optional `r1`).
@@ -369,12 +516,46 @@ def load_buoy_spectrum(
 
     # 1. JSON (flat or Spotter/CDIP frequencyData)
     if ext == ".json" or text.lstrip().startswith("{") or text.lstrip().startswith("["):
+        if swdir_path is not None or swr1_path is not None:
+            raise ValueError("Paired swdir_path/swr1_path are only supported for NDBC .data_spec and .swden files.")
         obj = json.loads(text)
         if isinstance(obj, dict) and "data" in obj and isinstance(obj["data"], dict):
             obj = obj["data"]
         if isinstance(obj, dict) and "frequencyData" in obj:
             fd = obj["frequencyData"]
+            if isinstance(fd, dict):
+                fd = [fd]
             if isinstance(fd, list) and fd and isinstance(fd[0], dict):
+                first_f = fd[0].get("frequency", fd[0].get("freq_hz", fd[0].get("f")))
+                if isinstance(first_f, (list, tuple)):
+                    # Sofar Spotter API layout: list of timestamped samples with array-valued frequency/varianceDensity/...
+                    if row_index < -len(fd) or row_index >= len(fd):
+                        raise IndexError(f"row_index {row_index} out of range for {len(fd)} frequencyData samples")
+                    sample = fd[row_index]
+                    f_hz = _to_float_array(sample.get("frequency", sample.get("freq_hz", sample.get("f"))))
+                    s_f = _to_float_array(
+                        sample.get("varianceDensity", sample.get("S_f", sample.get("energy", sample.get("psd"))))
+                    )
+                    dir_raw = sample.get("direction", sample.get("dir_deg", sample.get("mwd")))
+                    sp_raw = sample.get("directionalSpread", sample.get("spread_deg", sample.get("spread")))
+                    r1_raw = sample.get("r1")
+                    if r1_raw is None and sp_raw is None and "a1" in sample and "b1" in sample:
+                        a1_a = _to_float_array(sample["a1"])
+                        b1_a = _to_float_array(sample["b1"])
+                        r1_raw = np.hypot(a1_a, b1_a)
+                    dir_deg = None if dir_raw is None else _to_float_array(dir_raw)
+                    spread_deg = None if sp_raw is None else _to_float_array(sp_raw)
+                    r1 = None if r1_raw is None else _to_float_array(r1_raw)
+                    order = np.argsort(f_hz)
+                    return {
+                        "timestamp": str(sample.get("timestamp", obj.get("timestamp", ""))),
+                        "freq_hz": f_hz[order],
+                        "S_f": np.maximum(s_f[order], 0.0),
+                        "dir_deg": None if dir_deg is None else dir_deg[order],
+                        "spread_deg": None if spread_deg is None else spread_deg[order],
+                        "r1": None if r1 is None else r1[order],
+                        "format": "json_frequency_data",
+                    }
                 f_hz = np.array([float(r.get("frequency", r.get("freq_hz", r.get("f")))) for r in fd], dtype=np.float64)
                 s_f = np.array([float(r.get("varianceDensity", r.get("S_f", r.get("energy", r.get("psd"))))) for r in fd], dtype=np.float64)
                 dir_deg = (
@@ -422,9 +603,13 @@ def load_buoy_spectrum(
                 "format": "json_flat",
             }
 
-    # 2. NDBC `.data_spec` parenthesized `E (f)` pairs
+    # 2. NDBC `.data_spec` parenthesized `E (f)` pairs (with optional paired `.swdir` / `.swr1`)
     if re.search(r"\d\s*\(\s*0?\.\d+\s*\)", text):
-        return parse_ndbc_data_spec_text(text, row_index=row_index)
+        swdir_txt = open(swdir_path, encoding="utf-8").read() if swdir_path else None
+        swr1_txt = open(swr1_path, encoding="utf-8").read() if swr1_path else None
+        return parse_ndbc_data_spec_text(
+            text, row_index=row_index, swdir_text=swdir_txt, swr1_text=swr1_txt
+        )
 
     # 3. NDBC `.swden` tabular format
     first_non_empty = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
@@ -432,6 +617,9 @@ def load_buoy_spectrum(
         swdir_txt = open(swdir_path, encoding="utf-8").read() if swdir_path else None
         swr1_txt = open(swr1_path, encoding="utf-8").read() if swr1_path else None
         return parse_ndbc_swden_text(text, row_index=row_index, swdir_text=swdir_txt, swr1_text=swr1_txt)
+
+    if swdir_path is not None or swr1_path is not None:
+        raise ValueError("Paired swdir_path/swr1_path are only supported for NDBC .data_spec and .swden files.")
 
     # 4. CSV / TSV
     lines = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
@@ -694,8 +882,14 @@ def synthesize_from_buoy_spectrum(
     if k_comp < 1:
         raise ValueError(f"k_comp must be >= 1 (got {k_comp})")
     rng = np.random.default_rng(seed)
-    f_arr = np.asarray(buoy["freq_hz"], dtype=np.float64)
-    sf_arr = np.maximum(np.asarray(buoy["S_f"], dtype=np.float64), 0.0)
+    f_raw = np.asarray(buoy["freq_hz"], dtype=np.float64)
+    sf_raw = np.maximum(np.asarray(buoy["S_f"], dtype=np.float64), 0.0)
+    f_mask = np.isfinite(f_raw) & np.isfinite(sf_raw) & (f_raw > 0.0)
+    f_arr = f_raw[f_mask]
+    sf_arr = sf_raw[f_mask]
+    order = np.argsort(f_arr)
+    f_arr = f_arr[order]
+    sf_arr = sf_arr[order]
     # Froude scaling to model scale: omega_m = omega * sqrt(L_s), S_m(omega_m) = S(omega) / L_s^(5/2)
     om_m = 2.0 * math.pi * f_arr * math.sqrt(float(froude_scale))
     s_om_m = (sf_arr / (2.0 * math.pi)) / (float(froude_scale) ** 2.5)
@@ -708,7 +902,16 @@ def synthesize_from_buoy_spectrum(
     w_lo, w_hi = float(om_m[i0]), float(om_m[i1])
     dw = (w_hi - w_lo) / k_comp
 
-    dir_arr = None if buoy.get("dir_deg") is None else np.asarray(buoy["dir_deg"], dtype=np.float64)
+    om_d = cos_d = sin_d = None
+    if buoy.get("dir_deg") is not None and beta_deg is None:
+        dir_arr = np.asarray(buoy["dir_deg"], dtype=np.float64)[f_mask][order]
+        valid_d = np.isfinite(dir_arr)
+        if np.any(valid_d):
+            om_d = om_m[valid_d]
+            rad_d = np.radians(dir_arr[valid_d])
+            cos_d = np.cos(rad_d)
+            sin_d = np.sin(rad_d)
+
     freq = []
     for i in range(k_comp):
         w = w_lo + (i + rng.uniform(0.15, 0.85)) * dw
@@ -734,13 +937,15 @@ def synthesize_from_buoy_spectrum(
     comps = []
     betas = []
     for i, (w, amp, k, eps) in enumerate(freq):
-        if dir_arr is not None and beta_deg is None:
-            # Interpolate per-frequency mean wave direction via unit vector (handles 0/360 wrap)
-            rad_d = np.radians(dir_arr)
-            cx = float(np.interp(w, om_m, np.cos(rad_d)))
-            sy = float(np.interp(w, om_m, np.sin(rad_d)))
-            d_i = math.degrees(math.atan2(sy, cx)) % 360.0
-            base_beta = encounter_heading_from_buoy(d_i, vessel_heading_deg=vessel_heading_deg)
+        if om_d is not None:
+            # Interpolate per-frequency mean wave direction over finite bins only (handles 0/360 wrap)
+            cx = float(np.interp(w, om_d, cos_d))
+            sy = float(np.interp(w, om_d, sin_d))
+            if math.hypot(cx, sy) >= 1e-12:
+                d_i = math.degrees(math.atan2(sy, cx)) % 360.0
+                base_beta = encounter_heading_from_buoy(d_i, vessel_heading_deg=vessel_heading_deg)
+            else:
+                base_beta = beta_use
         else:
             base_beta = beta_use
         beta_i = base_beta + math.degrees(float(thetas[i]))
@@ -892,30 +1097,127 @@ def _self_test() -> int:
     assert abs(fit["hs"] - fit["hs_full"] / 40.0) < 1e-12
     assert abs(fit["tp"] - fit["tp_full"] / math.sqrt(40.0)) < 1e-12
 
-    # 2. Round-trip all 4 file formats (NDBC .data_spec, NDBC .swden, CSV, Spotter/CDIP JSON)
+    # 2. Round-trip all 4 file formats + regression tests for NDBC pairing, missing markers,
+    #    archived 100x .swr1 scaling, timestamp matching, NaN-safe empirical synthesis & Spotter array API
     with tempfile.TemporaryDirectory() as td:
-        # 2a. NDBC .data_spec
+        # 2a. NDBC .data_spec (standalone + paired parenthesized & tabular .swdir/.swr1 + >=999 marker)
         p_dspec = os.path.join(td, "46026.data_spec")
+        p_dspec_dir_p = os.path.join(td, "46026_paren.swdir")
+        p_dspec_r1_p = os.path.join(td, "46026_paren.swr1")
         pairs = " ".join(f"{s:.5f} ({f:.4f})" for f, s in zip(f_hz, s_f_true))
+        dir_pairs = " ".join(f"{d:.1f} ({f:.4f})" for f, d in zip(f_hz, dir_true))
+        r1_pairs = " ".join(f"{r:.6f} ({f:.4f})" for f, r in zip(f_hz, r1_true))
         with open(p_dspec, "w", encoding="utf-8") as fh:
             fh.write("#YY  MM DD hh mm sep_freq  <spec_1> (freq_1) ...\n")
             fh.write(f"2026 12 21 18 00 0.145 {pairs}\n")
-        b_dspec = load_buoy_spectrum(p_dspec)
+        with open(p_dspec_dir_p, "w", encoding="utf-8") as fh:
+            fh.write("#YY  MM DD hh mm <dir_1> (freq_1) ...\n")
+            fh.write(f"2026 12 21 18 00 {dir_pairs}\n")
+        with open(p_dspec_r1_p, "w", encoding="utf-8") as fh:
+            fh.write("#YY  MM DD hh mm <r1_1> (freq_1) ...\n")
+            fh.write(f"2026 12 21 18 00 {r1_pairs}\n")
+        b_dspec = load_buoy_spectrum(p_dspec, swdir_path=p_dspec_dir_p, swr1_path=p_dspec_r1_p)
         assert b_dspec["format"] == "ndbc_data_spec" and len(b_dspec["freq_hz"]) == len(f_hz)
+        assert b_dspec["dir_deg"] is not None and b_dspec["r1"] is not None
+        fit_ds = fit_jonswap_from_buoy_spectrum(
+            b_dspec["freq_hz"], b_dspec["S_f"], dir_deg=b_dspec["dir_deg"], r1=b_dspec["r1"], vessel_heading_deg=270.0
+        )
+        assert abs(fit_ds["beta_deg"] - 135.0) < 1e-6 and abs(fit_ds["spread_s"] - s_true) < 1e-4
 
-        # 2b. NDBC .swden + .swdir + .swr1
+        # Nonexistent paired swdir_path with .data_spec must raise
+        try:
+            load_buoy_spectrum(p_dspec, swdir_path=os.path.join(td, "missing.swdir"))
+            raise AssertionError("Expected FileNotFoundError for missing swdir_path")
+        except FileNotFoundError:
+            pass
+
+        # .data_spec missing-data marker `999.000 (f)` must be filtered, not read as wave energy
+        s_f_miss = s_f_true.copy()
+        s_f_miss[10] = 999.0
+        p_dspec_miss = os.path.join(td, "46026_miss.data_spec")
+        pairs_miss = " ".join(f"{s:.3f} ({f:.4f})" for f, s in zip(f_hz, s_f_miss))
+        with open(p_dspec_miss, "w", encoding="utf-8") as fh:
+            fh.write("#YY  MM DD hh mm sep_freq  <spec_1> (freq_1) ...\n")
+            fh.write(f"2026 12 21 18 00 0.145 {pairs_miss}\n")
+        b_miss = load_buoy_spectrum(p_dspec_miss)
+        fit_miss = fit_jonswap_from_buoy_spectrum(b_miss["freq_hz"], b_miss["S_f"])
+        assert abs(fit_miss["hs_full"] - hs_true) / hs_true < 0.05, f"999 marker leaked into Hs: {fit_miss['hs_full']}"
+
+        # .data_spec row with too few valid bins (< 3) must raise ValueError
+        p_dspec_bad = os.path.join(td, "46026_bad.data_spec")
+        with open(p_dspec_bad, "w", encoding="utf-8") as fh:
+            fh.write("2026 12 21 18 00 0.145 999.0 (0.05) 999.0 (0.10) 1.0 (0.15) 999.0 (0.20)\n")
+        try:
+            load_buoy_spectrum(p_dspec_bad)
+            raise AssertionError("Expected ValueError for .data_spec row with < 3 valid bins")
+        except ValueError:
+            pass
+
+        # 2b. NDBC .swden + .swdir + .swr1 (modern [0,1] + archived 100x [0,100] + timestamp matching + 999 NaN-safe empirical)
         p_swden = os.path.join(td, "46026.swden")
         p_swdir = os.path.join(td, "46026.swdir")
         p_swr1 = os.path.join(td, "46026.swr1")
+        p_swr1_arch = os.path.join(td, "46026_arch.swr1")
+        p_swr1_empty = os.path.join(td, "46026_empty.swr1")
         hdr = "#YY  MM DD hh mm " + " ".join(f"{f:.4f}" for f in f_hz) + "\n"
         with open(p_swden, "w", encoding="utf-8") as fh:
             fh.write(hdr + "2026 12 21 18 00 " + " ".join(f"{s:.5f}" for s in s_f_true) + "\n")
+        dir_with_999 = dir_true.copy()
+        dir_with_999[0] = 999.0
+        dir_with_999[-3:] = 999.0
         with open(p_swdir, "w", encoding="utf-8") as fh:
-            fh.write(hdr + "2026 12 21 18 00 " + " ".join(f"{d:.1f}" for d in dir_true) + "\n")
+            fh.write(hdr + "2026 12 21 18 00 " + " ".join(f"{d:.1f}" for d in dir_with_999) + "\n")
         with open(p_swr1, "w", encoding="utf-8") as fh:
             fh.write(hdr + "2026 12 21 18 00 " + " ".join(f"{r:.4f}" for r in r1_true) + "\n")
+        with open(p_swr1_arch, "w", encoding="utf-8") as fh:
+            fh.write(hdr + "2026 12 21 18 00 " + " ".join(f"{r * 100.0:.2f}" for r in r1_true) + "\n")
+        with open(p_swr1_empty, "w", encoding="utf-8") as fh:
+            fh.write(hdr + "2026 12 21 18 00 " + " ".join("999.0" for _ in r1_true) + "\n")
+
         b_sw = load_buoy_spectrum(p_swden, swdir_path=p_swdir, swr1_path=p_swr1)
         assert b_sw["format"] == "ndbc_swden" and b_sw["dir_deg"] is not None and b_sw["r1"] is not None
+        # Empirical mode with 999 missing direction bins must produce zero NaNs
+        sea_emp_999 = synthesize_from_buoy_spectrum(
+            b_sw, h=1.25, u_inf=1.0, mode="empirical", k_comp=24, vessel_heading_deg=270.0, froude_scale=40.0
+        )
+        assert all(all(math.isfinite(x) for x in c) for c in sea_emp_999["comps"]), "NaN component in empirical mode!"
+
+        # Archived 100x-scaled .swr1 must recover identical spread_s
+        b_sw_arch = load_buoy_spectrum(p_swden, swdir_path=p_swdir, swr1_path=p_swr1_arch)
+        fit_arch = fit_jonswap_from_buoy_spectrum(
+            b_sw_arch["freq_hz"], b_sw_arch["S_f"], dir_deg=b_sw_arch["dir_deg"], r1=b_sw_arch["r1"], vessel_heading_deg=270.0
+        )
+        assert fit_arch["spread_s"] is not None and abs(fit_arch["spread_s"] - s_true) < 1e-2, f"Archived swr1 err: {fit_arch['spread_s']}"
+
+        # All-999 .swr1 must raise ValueError instead of silently dropping spread
+        try:
+            load_buoy_spectrum(p_swden, swr1_path=p_swr1_empty)
+            raise AssertionError("Expected ValueError for all-999 .swr1")
+        except ValueError:
+            pass
+
+        # Timestamp alignment: .swden has 01:00, 02:00, 03:00; .swdir missing 01:00 (02:00=90, 03:00=180)
+        p_swden_ts = os.path.join(td, "ts.swden")
+        p_swdir_ts = os.path.join(td, "ts.swdir")
+        s_row = " ".join(f"{s:.5f}" for s in s_f_true)
+        with open(p_swden_ts, "w", encoding="utf-8") as fh:
+            fh.write(hdr)
+            fh.write(f"2026 12 21 01 00 {s_row}\n")
+            fh.write(f"2026 12 21 02 00 {s_row}\n")
+            fh.write(f"2026 12 21 03 00 {s_row}\n")
+        with open(p_swdir_ts, "w", encoding="utf-8") as fh:
+            fh.write(hdr)
+            fh.write("2026 12 21 02 00 " + " ".join("90.0" for _ in f_hz) + "\n")
+            fh.write("2026 12 21 03 00 " + " ".join("180.0" for _ in f_hz) + "\n")
+        try:
+            load_buoy_spectrum(p_swden_ts, row_index=0, swdir_path=p_swdir_ts)
+            raise AssertionError("Expected ValueError for missing 01:00 timestamp in .swdir")
+        except ValueError:
+            pass
+        b_ts1 = load_buoy_spectrum(p_swden_ts, row_index=1, swdir_path=p_swdir_ts)
+        b_ts2 = load_buoy_spectrum(p_swden_ts, row_index=2, swdir_path=p_swdir_ts)
+        assert abs(float(np.nanmean(b_ts1["dir_deg"])) - 90.0) < 1e-6
+        assert abs(float(np.nanmean(b_ts2["dir_deg"])) - 180.0) < 1e-6
 
         # 2c. CSV
         p_csv = os.path.join(td, "buoy.csv")
@@ -929,7 +1231,7 @@ def _self_test() -> int:
         )
         assert abs(fit_csv["spread_s"] - s_true) < 1e-4, f"CSV spread_s err: {fit_csv['spread_s']}"
 
-        # 2d. Spotter/CDIP JSON
+        # 2d. Spotter/CDIP JSON (both per-frequency scalar layout AND Sofar API array-valued frequencyData layout)
         p_json = os.path.join(td, "spotter.json")
         with open(p_json, "w", encoding="utf-8") as fh:
             json.dump({
@@ -944,6 +1246,45 @@ def _self_test() -> int:
         sea_e = synthesize_from_buoy_spectrum(b_json, h=1.25, u_inf=1.0, mode="empirical", k_comp=24, vessel_heading_deg=270.0, froude_scale=40.0)
         assert len(sea_to_sk_cut_comps(sea_j)) == 24
         assert abs(sea_e["hs_discrete"] - sea_j["hs"]) / sea_j["hs"] < 1e-6
+
+        # Sofar Spotter API response shape: data.frequencyData[*].{timestamp, frequency: [...], varianceDensity: [...], direction: [...], directionalSpread: [...]}
+        p_spotter_api = os.path.join(td, "spotter_api.json")
+        with open(p_spotter_api, "w", encoding="utf-8") as fh:
+            json.dump({
+                "data": {
+                    "spotterId": "SPOT-0123",
+                    "frequencyData": [
+                        {
+                            "timestamp": "2020-07-07T00:00:00.000Z",
+                            "latitude": 37.75,
+                            "longitude": -122.83,
+                            "frequency": [float(f) for f in f_hz],
+                            "df": [0.009765625] * len(f_hz),
+                            "varianceDensity": [float(s * 0.5) for s in s_f_true],
+                            "direction": [225.0] * len(f_hz),
+                            "directionalSpread": [float(sp) for sp in spread_deg_true],
+                        },
+                        {
+                            "timestamp": "2020-07-07T01:00:00.000Z",
+                            "latitude": 37.75,
+                            "longitude": -122.83,
+                            "frequency": [float(f) for f in f_hz],
+                            "df": [0.009765625] * len(f_hz),
+                            "varianceDensity": [float(s) for s in s_f_true],
+                            "direction": [float(d) for d in dir_true],
+                            "directionalSpread": [float(sp) for sp in spread_deg_true],
+                        },
+                    ],
+                }
+            }, fh)
+        b_api = load_buoy_spectrum(p_spotter_api, row_index=1)
+        assert b_api["timestamp"] == "2020-07-07T01:00:00.000Z"
+        fit_api = fit_jonswap_from_buoy_spectrum(
+            b_api["freq_hz"], b_api["S_f"], dir_deg=b_api["dir_deg"], spread_deg=b_api["spread_deg"], vessel_heading_deg=270.0
+        )
+        assert abs(fit_api["hs_full"] - hs_true) / hs_true < 0.02
+        assert abs(fit_api["beta_deg"] - 135.0) < 1e-6
+        assert abs(fit_api["spread_s"] - s_true) < 1e-4
 
     # 3. Bimodal swell + wind-sea detection & empirical energy conservation
     s_bimodal = (
@@ -971,6 +1312,8 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="JONSWAP & ocean buoy spectrum synthesis utilities.")
     ap.add_argument("--self-test", action="store_true", help="Run built-in buoy parsing & JONSWAP fitting tests")
     ap.add_argument("--buoy-spec", default=None, help="Path to buoy spectrum file to inspect & fit JONSWAP")
+    ap.add_argument("--swdir", default=None, help="Optional paired NDBC .swdir directional file")
+    ap.add_argument("--swr1", default=None, help="Optional paired NDBC .swr1 directional spread file")
     ap.add_argument("--row-index", type=int, default=0, help="Row index for multi-row NDBC files (default: 0)")
     ap.add_argument("--vessel-heading", type=float, default=0.0, help="Vessel compass heading deg (default: 0)")
     ap.add_argument("--froude-scale", type=float, default=1.0, help="Froude length scale L_full/L_model (default: 1.0)")
@@ -978,7 +1321,7 @@ if __name__ == "__main__":
     if args.self_test:
         raise SystemExit(_self_test())
     if args.buoy_spec:
-        buoy = load_buoy_spectrum(args.buoy_spec, row_index=args.row_index)
+        buoy = load_buoy_spectrum(args.buoy_spec, row_index=args.row_index, swdir_path=args.swdir, swr1_path=args.swr1)
         fit = fit_jonswap_from_buoy_spectrum(
             buoy["freq_hz"], buoy["S_f"],
             dir_deg=buoy.get("dir_deg"), spread_deg=buoy.get("spread_deg"), r1=buoy.get("r1"),

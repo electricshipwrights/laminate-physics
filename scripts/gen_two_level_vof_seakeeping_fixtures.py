@@ -786,7 +786,8 @@ def build_sk_evolve_two_level_fsi_test():
     )
 
     in_flux_w = in_mask * (1.0 - nwxm) * (1.0 - chi) * u_inf
-    brink_denom = 1.0 + dt * gamma_brink * chi
+    chi_in = _smooth5(2.0 * chi - 1.0)
+    brink_denom = 1.0 + dt * gamma_brink * chi_in
     px_arr = np.array([pt[0] for pt in pts], dtype=np.float64).reshape(dims)
     py_arr = np.array([pt[1] for pt in pts], dtype=np.float64).reshape(dims)
     z_arr = np.array([pt[2] - z_ref for pt in pts], dtype=np.float64).reshape(dims)
@@ -798,7 +799,11 @@ def build_sk_evolve_two_level_fsi_test():
     gz_zm = 0.5 * grav_z * (z_arr + shift3d_zero(z_arr, 0, 0, -1))
     gz_zp = 0.5 * grav_z * (z_arr + shift3d_zero(z_arr, 0, 0, 1))
     dt_over_dx = dt * inv_dx
+    cym, cyp = shift3d_zero(chi, 0, -1, 0), shift3d_zero(chi, 0, 1, 0)
+    czm, czp = shift3d_zero(chi, 0, 0, -1), shift3d_zero(chi, 0, 0, 1)
     grad_chi_x = fm * inv_2dx * (fmxp * (cxp - chi) + fmxm * (chi - cxm))
+    grad_chi_y = fm * inv_2dx * (fmyp * (cyp - chi) + fmym * (chi - cym))
+    grad_chi_z = fm * inv_2dx * (fmzp * (czp - chi) + fmzm * (chi - czm))
 
     # Sanity check: uniform scalar stays identically constant under smooth-upwind advection across cut cells!
     a_uni = np.ones(dims, dtype=np.float64)
@@ -936,12 +941,16 @@ def build_sk_evolve_two_level_fsi_test():
         ux_next = in_mask * ux_in + (1.0 - in_mask) * ux_cs
         uy_next = (1.0 - in_mask) * uy_cs
         uz_next = (1.0 - in_mask) * uz_cs
+        cell_vol = dx ** 3
+        p_tot = p_next - rho_phys * grav_z * z_arr
+        g_sq = grad_chi_x ** 2 + grad_chi_y ** 2 + grad_chi_z ** 2
+        ds_mag = (g_sq / np.sqrt(g_sq + 1.0e-12)) * cell_vol
+        visc_x = ux_next * (nu * rho_phys * ds_mag * inv_dx)
+        brink_x = (gamma_brink * ux_next + (ux_next - u_x) * inv_dt) * (chi_in * rho_phys * cell_vol)
+        fx_step = float(np.sum(fm * (p_tot * grad_chi_x * cell_vol + visc_x + brink_x)))
         a, u_x, u_y, u_z, p, t_cur = a_next, ux_next, uy_next, uz_next, p_next, t_next
 
-    cell_vol = dx ** 3
-    rho_f = rho_air + (rho_water - rho_air) * np.clip(a, 0.0, 1.0)
-    p_tot = p - rho_f * grav_z * z_arr
-    out = float(np.sum(cell_vol * fm * (p_tot * grad_chi_x + gamma_brink * chi * rho_f * u_x)))
+    out = fx_step
 
     phys_enc = rtuple(
         rho_water, rho_air, nu, nu_alpha, gamma_brink, u_inf, grav_z, z_ref, c_alpha_smooth, jint(pcg_max_it)
@@ -1166,7 +1175,9 @@ def _run_6dof_step_py(
     czm, czp = shift3d_zero(chi, 0, 0, -1), shift3d_zero(chi, 0, 0, 1)
     ap_ps, _ = compute_face_apertures(chi, nw)
     apx_re, apx_im, apy_re, apy_im, apz_re, apz_im = ap_ps
-    brink_denom = 1.0 + dt * gamma_brink * chi
+    u_in = np.clip(2.0 * chi - 1.0, 0.0, 1.0)
+    chi_in = u_in * u_in * u_in * (u_in * (u_in * 6.0 - 15.0) + 10.0)
+    brink_denom = 1.0 + dt * gamma_brink * chi_in
     grad_chi_x = fm * inv_2dx * (fmxp * (cxp - chi) + fmxm * (chi - cxm))
     grad_chi_y = fm * inv_2dx * (fmyp * (cyp - chi) + fmym * (chi - cym))
     grad_chi_z = fm * inv_2dx * (fmzp * (czp - chi) + fmzm * (chi - czm))
@@ -1208,7 +1219,7 @@ def _run_6dof_step_py(
     lap_ux = cut_laplacian_from_ap(u_x, aps, inv_dx2)
     lap_uy = cut_laplacian_from_ap(u_y, aps, inv_dx2)
     lap_uz = cut_laplacian_from_ap(u_z, aps, inv_dx2)
-    pen = dt * gamma_brink * chi
+    pen = dt * gamma_brink * chi_in
     ux_pred = fm * (u_x + dt * (-adv_ux + nu * lap_ux) + pen * ub_x) / brink_denom
     uy_pred = fm * (u_y + dt * (-adv_uy + nu * lap_uy) + pen * ub_y) / brink_denom
     uz_pred = fm * (u_z + dt * (-adv_uz + nu * lap_uz) + pen * ub_z) / brink_denom
@@ -1298,14 +1309,16 @@ def _run_6dof_step_py(
     uy_next = (1.0 - in_mask) * uy_cs
     uz_next = (1.0 - in_mask) * uz_cs
 
-    # 5. Unified surface-supported Gauss-Green 6-wrench fluid-to-body force & moment around live cg
+    # 5. Unified momentum-consistent Gauss-Green + interior Brinkman 6-wrench around live cg
     cell_vol = dx ** 3
     p_tot = p_next - rho_phys * grav_z * z_arr
-    ds_mag = np.sqrt(grad_chi_x ** 2 + grad_chi_y ** 2 + grad_chi_z ** 2 + 1.0e-12) * cell_vol
+    g_sq = grad_chi_x ** 2 + grad_chi_y ** 2 + grad_chi_z ** 2
+    ds_mag = (g_sq / np.sqrt(g_sq + 1.0e-12)) * cell_vol
     visc_k = nu * rho_phys * ds_mag * inv_dx
-    df_x = fm * (p_tot * grad_chi_x * cell_vol + visc_k * (ux_next - ub_x))
-    df_y = fm * (p_tot * grad_chi_y * cell_vol + visc_k * (uy_next - ub_y))
-    df_z = fm * (p_tot * grad_chi_z * cell_vol + visc_k * (uz_next - ub_z))
+    brink_k = chi_in * rho_phys * cell_vol
+    df_x = fm * (p_tot * grad_chi_x * cell_vol + visc_k * (ux_next - ub_x) + brink_k * (gamma_brink * (ux_next - ub_x) + (ux_next - u_x) * inv_dt))
+    df_y = fm * (p_tot * grad_chi_y * cell_vol + visc_k * (uy_next - ub_y) + brink_k * (gamma_brink * (uy_next - ub_y) + (uy_next - u_y) * inv_dt))
+    df_z = fm * (p_tot * grad_chi_z * cell_vol + visc_k * (uz_next - ub_z) + brink_k * (gamma_brink * (uz_next - ub_z) + (uz_next - u_z) * inv_dt))
     force_w = (float(np.sum(df_x)), float(np.sum(df_y)), float(np.sum(df_z)))
     dm_x = ry * df_z - rz * df_y
     dm_y = rz * df_x - rx * df_z

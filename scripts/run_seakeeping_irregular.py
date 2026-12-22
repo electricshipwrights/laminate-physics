@@ -389,12 +389,16 @@ def run_basin_campaign(bins, args):
                                                 grid=GRID, bc_mode=BC_MODE)
     fz_tare, mx_tare, my_tare = tares["fz_tare_N"], tares["mx_tare_Nm"], tares["my_tare_Nm"]
     steps = int(round(args.duration / rsw.DT))
+    beta_oblique = float(args.beta_deg)
+    ob_tag = str(int(round(beta_oblique)))
+    k_long_ob = f"long_{ob_tag}"
+    k_short_ob = f"short_{ob_tag}"
     mk = lambda beta, s_spread: isea.synthesize_jonswap(  # noqa: E731
         args.hs, args.tp, args.gamma, beta, rsw.WATER_DEPTH_H, rsw.U_INF, seed=args.seed, spread_s=s_spread)
     seas = {
         "long_180": mk(180.0, None),
-        "long_135": mk(135.0, None),
-        "short_135": mk(135.0, args.spread_s),
+        k_long_ob: mk(beta_oblique, None),
+        k_short_ob: mk(beta_oblique, args.spread_s),
     }
     for key, sea in seas.items():
         bb = np.array(sea["component_beta_deg"])
@@ -402,19 +406,21 @@ def run_basin_campaign(bins, args):
               f"[{bb.min():.0f}, {bb.max():.0f}]")
 
     print("\n=== Basin C99 vs Metal parity (short-crested, full 6-DOF, mooring) ===")
-    parity = run_parity(bins, seas["short_135"], hyd, fz_tare, my_tare, dof_mask=rsw.DOF_6DOF_ALL,
+    parity = run_parity(bins, seas[k_short_ob], hyd, fz_tare, my_tare, dof_mask=rsw.DOF_6DOF_ALL,
                         omega_moor=rsw.OMEGA_MOOR_6DOF, mx_tare=mx_tare)
     if args.parity_only:
         return None
 
     clamp_violations = []
     results = {"grid": GRID["tag"], "bc_mode": BC_MODE, "duration_s": args.duration, "settle_s": args.settle,
-               "spread_s": args.spread_s, "equilibrium_accounting": rsw.resolve_gravity_tares(hyd, tares),
+               "beta_deg": beta_oblique, "spread_s": args.spread_s,
+               "equilibrium_accounting": rsw.resolve_gravity_tares(hyd, tares),
                "c99_vs_metal_parity": parity, "seas": {}, "wave_only": {}, "wigley4_6dof": {}}
     for key, sea in seas.items():
         results["seas"][key] = {k: (v if k != "comps" else [[round(x, 6) for x in c] for c in v]) for k, v in sea.items()}
 
-    for key in ("long_180", "long_135", "short_135"):
+    wave_keys = list(dict.fromkeys(("long_180", k_long_ob, k_short_ob)))
+    for key in wave_keys:
         print(f"\n=== Basin wave-only: {key} ({steps} steps) ===")
         perf, rows = run_metal_case(bins, f"irrb_wave_{key}", seas[key], steps, 0, hyd, 0.0, 0.0, hull_in_water=False)
         print(f"  {perf['gpu_ms']/1e3:.1f} s GPU, {perf['ms_per_step']:.2f} ms/step")
@@ -429,7 +435,7 @@ def run_basin_campaign(bins, args):
 
     # Incident-wave correction: mean Hs ratio (measured / analytic) of the two probes in each sea's own
     # wave-only run, applied to the linear prediction for that sea.
-    for key in ("long_135", "short_135"):
+    for key in (k_long_ob, k_short_ob):
         sea = seas[key]
         print(f"\n=== Basin Wigley IV full 6-DOF (soft mooring) in {key} ({steps} steps) ===")
         perf, rows = run_metal_case(bins, f"irrb_6dof_{key}", sea, steps, rsw.DOF_6DOF_ALL, hyd, fz_tare, my_tare,
@@ -468,7 +474,8 @@ def main():
     ap.add_argument("--tank", choices=("head", "basin"), default="head",
                     help="head: 160x32x20 channel (long-crested head seas); basin: 128x64x20 4-wall relaxation basin")
     ap.add_argument("--spread-s", type=float, default=8.0, help="cos-2s spreading exponent for basin short-crested seas")
-    ap.add_argument("--buoy-spec", default=None, help="Configure JONSWAP (Hs, Tp, gamma, spread-s) by fitting a buoy spectrum file (NDBC .data_spec/.swden, CSV, Spotter/CDIP JSON)")
+    ap.add_argument("--beta-deg", type=float, default=None, help="Encounter heading [deg] for basin campaign (default: fitted buoy heading or 135.0)")
+    ap.add_argument("--buoy-spec", default=None, help="Configure JONSWAP (Hs, Tp, gamma, beta_deg, spread-s) by fitting a buoy spectrum file (NDBC .data_spec/.swden, CSV, Spotter/CDIP JSON)")
     ap.add_argument("--swdir", default=None, help="Optional paired NDBC .swdir directional file for --buoy-spec")
     ap.add_argument("--swr1", default=None, help="Optional paired NDBC .swr1 directional spread file for --buoy-spec")
     ap.add_argument("--row-index", type=int, default=0, help="Row index in multi-row NDBC file (default: 0)")
@@ -492,11 +499,30 @@ def main():
         args.gamma = bfit["gamma"]
         if bfit["spread_s"] is not None:
             args.spread_s = bfit["spread_s"]
+        if args.beta_deg is None and bfit["beta_deg"] is not None:
+            args.beta_deg = bfit["beta_deg"]
+        heading_note = (
+            f" beta={bfit['beta_deg']:.1f}deg (wave_from={bfit['mean_wave_dir_deg']:.1f}deg, vessel={args.vessel_heading:.1f}deg)"
+            if bfit["beta_deg"] is not None
+            else " beta=unidirectional(default)"
+        )
         print(
             f"Fitted JONSWAP from buoy {args.buoy_spec} (scale 1:{args.froude_scale:.1f}, R2={bfit['r2']:.4f}): "
             f"full Hs={bfit['hs_full']:.2f}m Tp={bfit['tp_full']:.2f}s -> "
-            f"model Hs={args.hs*100:.2f}cm Tp={args.tp:.2f}s gamma={args.gamma:.2f} spread_s={args.spread_s:.2f}"
+            f"model Hs={args.hs*100:.2f}cm Tp={args.tp:.2f}s gamma={args.gamma:.2f} spread_s={args.spread_s:.2f}{heading_note}"
         )
+
+    if args.tank == "head":
+        if args.beta_deg is not None:
+            head_err = abs(((float(args.beta_deg) - 180.0 + 180.0) % 360.0) - 180.0)
+            if head_err > 5.0:
+                raise ValueError(
+                    f"Head tank only supports head seas (beta=180 deg), but got encounter heading "
+                    f"beta={float(args.beta_deg):.1f} deg. Use `--tank basin` for oblique/beam/following headings."
+                )
+    else:
+        if args.beta_deg is None:
+            args.beta_deg = 135.0
 
     global GRID, BC_MODE
     if args.tank == "basin":
