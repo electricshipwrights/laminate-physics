@@ -17,8 +17,8 @@ import math
 import os
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lam_cache import ensure_cached_pipeline, user_work_dir
 from lam_cli import find_lam_bin
-from lam_sim import compile_pipeline
 import re
 import struct
 import subprocess
@@ -198,18 +198,24 @@ def main():
 
     res_list = [int(x) for x in args.resolutions.split(",") if x.strip()]
 
-    # 1. Compile multi-stage C99 & Metal GPU pipelines for each grid resolution
+    # 1. Compile multi-stage C99 & Metal GPU pipelines into digest-keyed per-user cache dirs
+    lam_bin = find_lam_bin(ROOT)
     build_dirs = {}
+    work_dirs = {}
     for n in res_list:
         n_cells = n ** 3
-        bdir = f"/tmp/lam_vof_{n}"
+        print(f"[Compile] Ensuring 2-pass 3D VOF pipeline for {n}^3 = {n_cells:,} cells ...")
+        bdir, digest = ensure_cached_pipeline(
+            lam_bin,
+            CORPUS,
+            SCHEDULE,
+            n_cells,
+            prefix=f"lam_vof_{n}",
+            required_bins=("pipe_c", "pipe_metal"),
+            force=args.force_compile,
+        )
         build_dirs[n] = bdir
-        os.makedirs(bdir, exist_ok=True)
-        pipe_c = os.path.join(bdir, "pipe_c")
-        pipe_m = os.path.join(bdir, "pipe_metal")
-        if args.force_compile or not (os.path.exists(pipe_c) and os.path.exists(pipe_m)):
-            print(f"[Compile] Building 2-pass 3D VOF pipeline for {n}^3 = {n_cells:,} cells -> {bdir} ...")
-            compile_pipeline(find_lam_bin(ROOT), CORPUS, SCHEDULE, n_cells, bdir)
+        work_dirs[n] = user_work_dir(f"lam_vof_{n}_{digest}")
         if n == res_list[-1]:
             msl_src = os.path.join(bdir, "pipeline.metal")
             if os.path.exists(msl_src):
@@ -224,12 +230,13 @@ def main():
     parity_info = {}
     if 64 in build_dirs:
         b64 = build_dirs[64]
+        w64 = work_dirs[64]
         cells64, _, dx64, dth64, _ = build_leveque_3d_tensor(64, 320)
         dt_dx = (PERIOD_T / 320.0) / dx64
         tail_cic64 = pack_tail_bytes(64, dt_dx, dth64, (0.0, 0.0, 1.0, 1.0))
-        in_p64 = os.path.join(b64, "parity_in.bin")
-        out_c20 = os.path.join(b64, "out_c20.bin")
-        c20_txt = os.path.join(b64, "out_c20.txt")
+        in_p64 = os.path.join(w64, "parity_in.bin")
+        out_c20 = os.path.join(w64, "out_c20.bin")
+        c20_txt = os.path.join(w64, "out_c20.txt")
         if args.force_compile or not (os.path.exists(out_c20) and os.path.exists(c20_txt)):
             write_full_input(in_p64, cells64, tail_cic64)
             print("[Parity C99] Running 20-step (40-dispatch) C99 -O3 reference on 64^3 = 262,144 cells...")
@@ -245,10 +252,11 @@ def main():
     # Complete 64^3 Metal parity comparison
     if 64 in build_dirs:
         b64 = build_dirs[64]
-        in_p64 = os.path.join(b64, "parity_in.bin")
-        out_c20 = os.path.join(b64, "out_c20.bin")
-        out_m20 = os.path.join(b64, "out_m20.bin")
-        with open(os.path.join(b64, "out_c20.txt"), "r", encoding="utf-8") as f:
+        w64 = work_dirs[64]
+        in_p64 = os.path.join(w64, "parity_in.bin")
+        out_c20 = os.path.join(w64, "out_c20.bin")
+        out_m20 = os.path.join(w64, "out_m20.bin")
+        with open(os.path.join(w64, "out_c20.txt"), "r", encoding="utf-8") as f:
             c20_stdout = f.read()
         res_m = subprocess.run([os.path.join(b64, "pipe_metal"), in_p64, out_m20, "20"], capture_output=True, text=True, check=True)
         print("[Parity Metal]", res_m.stdout.strip())
@@ -319,9 +327,10 @@ def main():
             slices_128["equator_end_z035"]["initial"] = np.round(alpha0[:, :, iz_eq], 3).tolist()
 
         runs_by_res.setdefault(str(n), {})
-        in_bin = os.path.join(bdir, "run_in.bin")
-        mid_bin = os.path.join(bdir, "run_mid.bin")
-        end_bin = os.path.join(bdir, "run_end.bin")
+        wdir = work_dirs[n]
+        in_bin = os.path.join(wdir, "run_in.bin")
+        mid_bin = os.path.join(wdir, "run_mid.bin")
+        end_bin = os.path.join(wdir, "run_end.bin")
 
         for sc_key, sc_label, sc_tuple, sub_fac in SCHEMES:
             if args.append_scheme and sc_key != args.append_scheme:
@@ -402,7 +411,7 @@ def main():
                 slices_128["diag_mid_y_eq_z"][sc_key] = np.round(alpha_mid[:, idx_d, idx_d], 3).tolist()
                 slices_128["equator_end_z035"][sc_key] = np.round(alpha_end[:, :, iz_eq], 3).tolist()
 
-        # Clean up large temporary binary files in /tmp/lam_vof_<N>
+        # Clean up large temporary binary files in per-user work dir
         for tmpf in (in_bin, mid_bin, end_bin):
             if os.path.exists(tmpf):
                 os.remove(tmpf)

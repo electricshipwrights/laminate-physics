@@ -524,6 +524,8 @@ int main(int argc, char** argv) {
     FILE* fi = NULL;
     FILE* fm = NULL;
     FILE* fp = NULL;
+    int mesh_write_started = 0;
+    int ppm_write_started = 0;
 
     alpha = (float*)checked_malloc(n_tot, sizeof(float), "alpha");
     speed = (float*)checked_malloc(n_tot, sizeof(float), "speed");
@@ -629,8 +631,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    size_t init_quads = (n_verts > (SIZE_MAX - 1024) / 3) ? 1024 : (n_verts * 3 + 1024);
-    if (!mesh_buffers_reserve(&mb, init_quads)) {
+    if (!mesh_buffers_reserve(&mb, 1024)) {
         rc = 3;
         goto cleanup;
     }
@@ -783,6 +784,7 @@ int main(int argc, char** argv) {
         rc = 5;
         goto cleanup;
     }
+    mesh_write_started = 1;
     {
         uint32_t hdr[2] = {(uint32_t)n_verts, (uint32_t)mb.n_quads};
         if (!checked_fwrite(hdr, sizeof(uint32_t), 2, fm, mesh_path)) {
@@ -828,6 +830,7 @@ int main(int argc, char** argv) {
             goto cleanup;
         }
         fm = NULL;
+        mesh_write_started = 0;
     }
 
     // Optional high-resolution 2x2-SSAA 3D perspective PPM render!
@@ -986,6 +989,7 @@ int main(int argc, char** argv) {
             rc = 5;
             goto cleanup;
         }
+        ppm_write_started = 1;
         if (fprintf(fp, "P6\n%d %d\n255\n", outW, outH) < 0 ||
             !checked_fwrite(out_rgb, 1, (size_t)outW * (size_t)outH * 3, fp, ppm_path)) {
             rc = 5;
@@ -998,12 +1002,15 @@ int main(int argc, char** argv) {
             goto cleanup;
         }
         fp = NULL;
+        ppm_write_started = 0;
     }
 
 cleanup:
     if (fi) fclose(fi);
     if (fm) fclose(fm);
     if (fp) fclose(fp);
+    if (mesh_write_started) (void)remove(mesh_path);
+    if (ppm_write_started) (void)remove(ppm_path);
     free(out_rgb);
     free(v_col_w);
     free(v_col);

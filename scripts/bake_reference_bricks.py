@@ -145,7 +145,7 @@ HULLS = {
 
 # Quadratic B-spline interpolation rounds sharp 90-deg edges (transom, stem, keel) by ~0.35h-0.45h
 # locally while staying O(h^2)-accurate (p50 <= 0.01h) across smooth hull surfaces.
-GATE_IN_BAND_P50_OVER_H = 0.05
+GATE_IN_BAND_P50_OVER_H = 0.02
 GATE_IN_BAND_P99_OVER_H = 0.30
 GATE_IN_BAND_MAX_OVER_H = 0.50
 GATE_OUTSIDE_FAR_REL_MAX = 0.10

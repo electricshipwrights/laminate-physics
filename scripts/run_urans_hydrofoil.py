@@ -23,7 +23,13 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from lam_cache import ensure_cached_kernel, user_work_dir
+from lam_cache import (
+    compute_source_digest,
+    ensure_cached_kernel,
+    user_work_dir,
+    verify_work_digest,
+    write_work_digest,
+)
 from lam_cli import find_lam_bin
 URANS_DIR = os.path.join(ROOT, "lam_urans")
 CORPUS = os.path.join(URANS_DIR, "urans.lay")
@@ -182,6 +188,7 @@ def moments_from_flat20(buf, base):
 
 def ensure_compiled():
     lam_bin = find_lam_bin(ROOT)
+    source_digest = compute_source_digest(lam_bin, CORPUS, f"urans_hydrofoil:{N_CELLS}")
     u4_dir = ensure_cached_kernel(
         lam_bin, CORPUS, "u4_d3q19_sa_urans_step",
         prefix=f"lam_u4_{N_CELLS}",
@@ -196,11 +203,11 @@ def ensure_compiled():
         dims=f"N={N_CELLS}",
         build_sim=False,
     )
-    return u4_dir, u5_dir
+    return u4_dir, u5_dir, source_digest
 
 
 def prep():
-    u4_dir, _ = ensure_compiled()
+    u4_dir, _, source_digest = ensure_compiled()
     work_dir = get_work_dir()
     print(f"Building 3D NACA-4415 hydrofoil (alpha={ALPHA_DEG} deg) + NACA-0012 vertical strut on {NX}x{NY}x{NZ} = {N_CELLS:,} lattice...")
     state_floats = array.array("f")
@@ -268,6 +275,7 @@ def prep():
     print("  " + res.stdout.strip())
     with open(os.path.join(work_dir, "c_bench.txt"), "w") as f:
         f.write(res.stdout.strip() + "\n")
+    write_work_digest(work_dir, source_digest, context="run_urans_hydrofoil --prep")
 
 
 def run_u5_diag(state_bin_path, geom_bytes, u5_dir, work_dir):
@@ -286,8 +294,9 @@ def run_u5_diag(state_bin_path, geom_bytes, u5_dir, work_dir):
 
 
 def analyze():
-    _, u5_dir = ensure_compiled()
+    _, u5_dir, source_digest = ensure_compiled()
     work_dir = get_work_dir()
+    verify_work_digest(work_dir, source_digest, context="run_urans_hydrofoil --analyze")
     # 1. Verify 25-step C99 (-O3) vs Apple M1 Metal GPU parity across all 4,423,680 floats!
     c25 = array.array("f")
     m25 = array.array("f")

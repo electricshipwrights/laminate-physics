@@ -15,7 +15,7 @@ import json
 import os
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from lam_cache import user_work_dir
+from lam_cache import compute_source_digest, user_work_dir, verify_work_digest, write_work_digest
 from lam_cli import find_lam_bin
 from lam_sim import _clang_cmd, compile_pipeline
 import struct
@@ -58,12 +58,22 @@ SCHEDULE_ANIM = (
 )
 
 
+def _anim_source_digest() -> str:
+    return compute_source_digest(
+        find_lam_bin(ROOT),
+        CORPUS,
+        f"marin_3d_anim:{NX}x{NY}x{NZ}:{SCHEDULE_ANIM}",
+        extra_files=[os.path.join(ROOT, "scripts", "surface_nets_3d.c")],
+    )
+
+
 def do_prep():
     os.makedirs(WORK_DIR, exist_ok=True)
     os.makedirs(SNAP_DIR, exist_ok=True)
     os.makedirs(PPM_DIR, exist_ok=True)
 
     n_cells = NX * NY * NZ
+    source_digest = _anim_source_digest()
     print(f"1. Compiling 25-dispatch/step Laminate 3D interFoam pipeline for {NX}x{NY}x{NZ} = {n_cells:,} cells...")
     compile_pipeline(find_lam_bin(ROOT), CORPUS, SCHEDULE_ANIM, n_cells, os.path.join(WORK_DIR, "pipe"))
 
@@ -82,10 +92,12 @@ def do_prep():
     cfg = (DT, dx, 0.0, 1.0, 0.75, 0.45)
     tail = pack_tail_bytes((NX, NY, NZ), cfg)
     write_full_input(os.path.join(SNAP_DIR, "frame_000.bin"), cells_np, tail)
+    write_work_digest(WORK_DIR, source_digest, context="gen_dambreak_3d_anim --prep")
     print(f"Prepared initial 3D MARIN tank state ({n_cells:,} cells, dx={dx*100:.2f} cm) in {SNAP_DIR}/frame_000.bin")
 
 
 def do_run_gpu():
+    verify_work_digest(WORK_DIR, _anim_source_digest(), context="gen_dambreak_3d_anim --run-gpu")
     cells_np, dx, _, _, _, _ = build_marin_tank_state(NX, NY, NZ)
     cfg = (DT, dx, 0.0, 1.0, 0.75, 0.45)
     tail = pack_tail_bytes((NX, NY, NZ), cfg)
@@ -171,6 +183,7 @@ def pack_frame_soa_delta(raw_mesh):
 
 
 def do_post():
+    verify_work_digest(WORK_DIR, _anim_source_digest(), context="gen_dambreak_3d_anim --post")
     os.makedirs(PPM_DIR, exist_ok=True)
     _, dx, x_g, y_g, z_g, obs_mask = build_marin_tank_state(NX, NY, NZ)
     sn_bin = os.path.join(WORK_DIR, "surface_nets_3d")

@@ -47,7 +47,7 @@ Against the exact distance at 60k random points per brick (near the surface, thr
 and through the coarse box):
 
 1. every point within the band samples a stored fine block (contract 1);
-2. in-band absolute error is gated at `p50 ≤ 0.05h`, `p99 ≤ 0.30h`, and `max ≤ 0.50h` (the spline
+2. in-band absolute error is gated at `p50 ≤ 0.02h`, `p99 ≤ 0.30h`, and `max ≤ 0.50h` (the spline
    is O(h²) accurate across smooth hull surfaces with p50 < 0.01h, and rounds sharp 90° edges at
    the keel, stem, and transom by ~0.35h–0.45h);
 3. the sign is never wrong more than h from the surface (contract 4);
