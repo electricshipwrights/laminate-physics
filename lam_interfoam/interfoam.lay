@@ -5,6 +5,7 @@ import stdlib.core.*
 import stdlib.vec.*
 import stdlib.stencil3d.*
 import stdlib.vof.*
+import stdlib.cutcell.*
 
 type IfCell = ((Complex[F32], Complex[F32]), (Vec3[F32], Vec3[F32]))
 type IfCfg = (Complex[F32], (Complex[F32], Complex[F32]))
@@ -18,14 +19,8 @@ def ifEastFluxView[N](
   ax:     I32,
   cfg:    IfCfg,
 ): View[Complex[F32], N] = {
-  val neg1 = (-delta._1, -delta._2, -delta._3)
-  val pos2 = (2 * delta._1, 2 * delta._2, 2 * delta._3)
-  val cLL = grid.view.shift3d(dims, neg1, Halo.Periodic)
-  val cR = grid.view.shift3d(dims, delta, Halo.Periodic)
-  val cRR = grid.view.shift3d(dims, pos2, Halo.Periodic)
-  val gsqR = gsqBuf.view.shift3d(dims, delta, Halo.Periodic)
-  cLL.zip(gsqBuf.view).zip(grid.view).zip(cR).zip(gsqR).zip(cRR).map { (rest, crr) =>
-    val ((((cll, gl), cl), cr), gr) = rest
+  mulesEastStencil4(grid.view, gsqBuf.view, dims, delta).map { st =>
+    val ((cll, gl), ((cl, cr), (gr, crr))) = st
     ifCicsamEastFlux(cll, gl, cl, cr, gr, crr, ax, cfg)
   }
 }
@@ -37,23 +32,14 @@ kernel def if1a_cicsam_limiters[N](
 ): Buf[IfCell, N] = {
   val nbr6 = pullNbr6(grid.view, dims)
   val gsqBuf = grid.view.zip(nbr6).map { (c, n6) => ifGsqCell(c, n6) }.toBuf
+  val alphas = grid.view.map { c => c._1._1.re }
 
-  val ex = ifEastFluxView(grid, gsqBuf, dims, (1, 0, 0), 0, cfg).toBuf
-  val ey = ifEastFluxView(grid, gsqBuf, dims, (0, 1, 0), 1, cfg).toBuf
-  val ez = ifEastFluxView(grid, gsqBuf, dims, (0, 0, 1), 2, cfg).toBuf
+  val ex = ifEastFluxView(grid, gsqBuf, dims, (1, 0, 0), 0, cfg)
+  val ey = ifEastFluxView(grid, gsqBuf, dims, (0, 1, 0), 1, cfg)
+  val ez = ifEastFluxView(grid, gsqBuf, dims, (0, 0, 1), 2, cfg)
 
-  val wx = ex.view.shift3d(dims, (-1, 0, 0), Halo.Periodic)
-  val wy = ey.view.shift3d(dims, (0, -1, 0), Halo.Periodic)
-  val wz = ez.view.shift3d(dims, (0, 0, -1), Halo.Periodic)
-
-  val sx = ex.view.zip(wx).map { (e, w) => zalesakEwStat(e, w) }
-  val sy = ey.view.zip(wy).map { (e, w) => zalesakEwStat(e, w) }
-  val sz = ez.view.zip(wz).map { (e, w) => zalesakEwStat(e, w) }
-
-  grid.view.zip(sx).zip(sy).zip(sz).map { (csxy, stZ) =>
-    val ((c, stX), stY) = csxy
-    if1aUpdateCell(c, stX, stY, stZ)
-  }.toBuf
+  val rLims = mulesLimitersFromEast(alphas, ex, ey, ez, dims)
+  grid.view.zip(rLims).map { (c, rl) => if1aUpdateCell(c, rl) }.toBuf
 }
 
 kernel def if1b_cicsam_advance[N](
@@ -69,26 +55,8 @@ kernel def if1b_cicsam_advance[N](
   val ey = ifEastFluxView(grid, gsqBuf, dims, (0, 1, 0), 1, cfg)
   val ez = ifEastFluxView(grid, gsqBuf, dims, (0, 0, 1), 2, cfg)
 
-  val rXp = rView.shift3d(dims, (1, 0, 0), Halo.Periodic)
-  val rYp = rView.shift3d(dims, (0, 1, 0), Halo.Periodic)
-  val rZp = rView.shift3d(dims, (0, 0, 1), Halo.Periodic)
-
-  val fxTot = ex.zip(rView).zip(rXp).map { (er, rp) => zalesakFlux(er._1, er._2, rp) }.toBuf
-  val fyTot = ey.zip(rView).zip(rYp).map { (er, rp) => zalesakFlux(er._1, er._2, rp) }.toBuf
-  val fzTot = ez.zip(rView).zip(rZp).map { (er, rp) => zalesakFlux(er._1, er._2, rp) }.toBuf
-
-  val fxW = fxTot.view.shift3d(dims, (-1, 0, 0), Halo.Periodic)
-  val fyW = fyTot.view.shift3d(dims, (0, -1, 0), Halo.Periodic)
-  val fzW = fzTot.view.shift3d(dims, (0, 0, -1), Halo.Periodic)
-
-  val divX = fxTot.view.zip(fxW).map { (e, w) => e - w }
-  val divY = fyTot.view.zip(fyW).map { (e, w) => e - w }
-  val divZ = fzTot.view.zip(fzW).map { (e, w) => e - w }
-
-  grid.view.zip(divX).zip(divY).zip(divZ).map { (cdxy, dz) =>
-    val ((c, dx), dy) = cdxy
-    if1bUpdateCell(c, dx + dy + dz)
-  }.toBuf
+  val divTot = mulesDivFromEast(rView, ex, ey, ez, dims)
+  grid.view.zip(divTot).map { (c, dtot) => if1bUpdateCell(c, dtot) }.toBuf
 }
 
 kernel def if2_mom_sa_predict[N](
@@ -129,6 +97,82 @@ kernel def if4_prgh_poisson[N](
 ): Buf[IfCell, N] = {
   val nbr6 = pullNbr6(grid.view, dims)
   grid.view.zip(nbr6).map { (c, n6) => if4PrghPoissonCell(c, n6, cfg) }.toBuf
+}
+
+// Unified 4-level Exact-Galerkin MG-preconditioned `Solver.pcg` pressure projection for `lam_interfoam`.
+// Solves the exact same 833:1 variable-density `p_rgh` elliptic equation as `if4_prgh_poisson`
+// (folding the exact Jacobi fixed-point sponge Robin penalty into the SPD operator and automatically
+// pinning a reference fluid cell on pure-Neumann closed tanks) to V1 tolerance (`tol = 5e-7`, `maxIt = 150`).
+kernel def if4_prgh_poisson_pcg[N](
+  grid: Buf[IfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): Buf[IfCell, N] = {
+  val omegaEff: F32 = ((1.0 + cfg._2._2.im) * cfg._2._2.re).max(0.1)
+  val nbr6 = pullNbr6(grid.view, dims)
+  val active = grid.map { c => isFluidOf(c._1._2.im) }
+  val betaX = grid.view.zip(nbr6).map { (c, n6) =>
+    val ((xm, xp), _) = n6
+    val rhoC = rhoOf(c._1._1.re)
+    val nsC = notSolidOf(c._1._2.im)
+    Complex(
+      invRhoAvg(rhoC, rhoOf(xm._1._1.re)) * (nsC * notSolidOf(xm._1._2.im)),
+      invRhoAvg(rhoC, rhoOf(xp._1._1.re)) * (nsC * notSolidOf(xp._1._2.im)),
+    )
+  }.toBuf
+  val betaY = grid.view.zip(nbr6).map { (c, n6) =>
+    val (_, ((ym, yp), _)) = n6
+    val rhoC = rhoOf(c._1._1.re)
+    val nsC = notSolidOf(c._1._2.im)
+    Complex(
+      invRhoAvg(rhoC, rhoOf(ym._1._1.re)) * (nsC * notSolidOf(ym._1._2.im)),
+      invRhoAvg(rhoC, rhoOf(yp._1._1.re)) * (nsC * notSolidOf(yp._1._2.im)),
+    )
+  }.toBuf
+  val betaZ = grid.view.zip(nbr6).map { (c, n6) =>
+    val (_, (_, (zm, zp))) = n6
+    val rhoC = rhoOf(c._1._1.re)
+    val nsC = notSolidOf(c._1._2.im)
+    Complex(
+      invRhoAvg(rhoC, rhoOf(zm._1._1.re)) * (nsC * notSolidOf(zm._1._2.im)),
+      invRhoAvg(rhoC, rhoOf(zp._1._1.re)) * (nsC * notSolidOf(zp._1._2.im)),
+    )
+  }.toBuf
+  val beta: CutFace3[F32, N] = (betaX, betaY, betaZ)
+  val epsReg: F32 = 1.0e-12
+  val dPin: F32 = 1.0
+  // Exact fixed-point sponge Robin penalty: `(bTot + gamma)*p - sum(beta_f p_f) = -rhs`,
+  // where `w = 0.5 * sp in [0, 0.5]` and `gamma = (w / ((1 - w) * omegaEff)) * bTot >= 0`.
+  val diagExtra = grid.view.zip(active.view)
+    .zip(betaX.view.zip(betaY.view).zip(betaZ.view))
+    .map { (ca, b3) =>
+      val (c, ac) = ca
+      val ((bx, by), bz) = b3
+      val w = 0.5 * spongeOf(c._1._2.im)
+      val bTot = bx.re + bx.im + by.re + by.im + bz.re + bz.im + epsReg
+      ac * (w / ((1.0 - w) * omegaEff)) * bTot
+    }.toBuf
+  val (activeEff, (isClosed, pinIdx)) = cutPinClosedDomainPeriodic(active, beta, diagExtra, dims)
+  val mgL0 = cutMgBuildLevel0Periodic(activeEff, beta, diagExtra, dims, epsReg, dPin)
+  val mgL1 = cutMgCoarsen(mgL0)
+  val mgL2 = cutMgCoarsen(mgL1)
+  val mgL3 = cutMgCoarsen(mgL2)
+  val nAct = active.sum.max(1.0)
+  val rhsRaw = grid.view.zip(active.view).map { (c, ac) => -c._2._2.z * ac }.toBuf
+  val rhsMean = rhsRaw.sum / nAct
+  val rhsVec = rhsRaw.view.zip(activeEff.view).map { (r, ae) => (r - isClosed * rhsMean) * ae }.toBuf
+  val zeroF: F32 = 0.0
+  val pPin = (0 until N).map { i => select(i == pinIdx, grid(i)._2._2.x, zeroF) }.sum
+  val p0 = grid.view.zip(activeEff.view).map { (c, ae) => (c._2._2.x - isClosed * pPin) * ae }.toBuf
+  val pSolved = Solver.pcg(rhsVec, p0, 5.0e-7d, 150)(
+    operator = { v => cutPoissonApplyPeriodic(v, activeEff, beta, diagExtra, dims, epsReg, dPin) },
+    precond = { r => cutMgVcycle4(mgL0, mgL1, mgL2, mgL3, r, 1) },
+  )
+  grid.view.zip(pSolved.view).zip(activeEff.view).map { (cp, ae) =>
+    val (c, pSol) = cp
+    val pNext = pSol * ae
+    (c._1, (c._2._1, Vec3(pNext, c._2._2.x, c._2._2.z)))
+  }.toBuf
 }
 
 kernel def if5_vel_correct[N](

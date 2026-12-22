@@ -5,6 +5,7 @@ import stdlib.core.*
 import stdlib.vec.*
 import stdlib.stencil3d.*
 import stdlib.vof.*
+import stdlib.cutcell.*
 import stdlib.sdf_brick.*
 
 type VofCell = (Complex[F32], (Complex[F32], Vec3[F32]))
@@ -80,16 +81,9 @@ kernel def vof1_mules_limiters[N](
   val ez = computeAxisEastFlux(grid, gsqBuf, dims, (0, 0, 1), 2, dtDx, schemeA, schemeB)
   val wz = computeAxisWestFlux(grid, gsqBuf, dims, (0, 0, 1), 2, dtDx, schemeA, schemeB)
 
-  val sx = ex.zip(wx).map { (e, w) => zalesakEwStat(e, w) }
-  val sy = ey.zip(wy).map { (e, w) => zalesakEwStat(e, w) }
-  val sz = ez.zip(wz).map { (e, w) => zalesakEwStat(e, w) }
-
-  grid.view.zip(sx).zip(sy).zip(sz).map { (csxy, stZ) =>
-    val ((c, stX), stY) = csxy
-    val divUpw = stX._1 + stY._1 + stZ._1
-    val pInOut = stX._2 + stY._2 + stZ._2
-    val rLims = zalesakRLims(c._1.re, divUpw, pInOut.re, pInOut.im)
-    (c._1, (rLims, c._2._2))
+  val rLims = mulesLimitersFromEw(alphas, ex, wx, ey, wy, ez, wz)
+  grid.view.zip(rLims).map { (c, rl) =>
+    (c._1, (rl, c._2._2))
   }.toBuf
 }
 
@@ -113,41 +107,26 @@ kernel def vof2_mules_advance[N](
   val ez = computeAxisEastFlux(grid, gsqBuf, dims, (0, 0, 1), 2, dtDx, schemeA, schemeB)
   val wz = computeAxisWestFlux(grid, gsqBuf, dims, (0, 0, 1), 2, dtDx, schemeA, schemeB)
 
-  val rxNbr = pullNbrPair(rView, dims, (1, 0, 0))
-  val ryNbr = pullNbrPair(rView, dims, (0, 1, 0))
-  val rzNbr = pullNbrPair(rView, dims, (0, 0, 1))
-
-  val dxDiv = rView.zip(rxNbr).zip(ex).zip(wx).map { (rre, w) =>
-    val ((rc, (rm1, rp1)), e) = rre
-    zalesakFlux(e, rc, rp1) - zalesakFlux(w, rm1, rc)
-  }
-  val dyDiv = rView.zip(ryNbr).zip(ey).zip(wy).map { (rre, w) =>
-    val ((rc, (rm1, rp1)), e) = rre
-    zalesakFlux(e, rc, rp1) - zalesakFlux(w, rm1, rc)
-  }
-  val dzDiv = rView.zip(rzNbr).zip(ez).zip(wz).map { (rre, w) =>
-    val ((rc, (rm1, rp1)), e) = rre
-    zalesakFlux(e, rc, rp1) - zalesakFlux(w, rm1, rc)
-  }
+  val divTot = mulesDivFromEw(rView, ex, wx, ey, wy, ez, wz, dims)
 
   val zeroF: F32 = 0.0
   val oneF: F32 = 1.0
-  grid.view.zip(dxDiv).zip(dyDiv).zip(dzDiv).map { (cdxy, dz) =>
-    val ((c, dx), dy) = cdxy
-    val aNext = (c._1.re - (dx + dy + dz)).clamp(zeroF, oneF)
+  grid.view.zip(divTot).map { (c, dtot) =>
+    val aNext = (c._1.re - dtot).clamp(zeroF, oneF)
     (Complex(aNext, c._1.im + dTheta), c._2)
   }.toBuf
 }
 
 // Checkpointed `Solver.evolve` 3D cut-cell VOF transport driven by a two-level sparse-fine + coarse `SDFBrick`.
-// Uses non-periodic `Halo.Zero` + `bc` domain masking and uniform-fluid-preserving face-flux transport
+// Uses non-periodic `Halo.Zero` + discrete typed `bcTag: Buf[I32, N]` domain masking (`BcFluid`, `BcWall`,
+// `BcAtmosphere`, `BcOpenOutlet`, `BcDirichletInlet`) and uniform-fluid-preserving face-flux transport
 // `-(div(ap * u_f * alpha_f) - alpha * div(ap * u_f)) + diff * div(ap * grad(alpha))`.
 // Differentiates the evolved open-fluid water volume `∫ alpha * (1 - chi) dV` through offline Revolve
 // checkpoints and O(27*N) `scatterAdd` back to `(pool, coarse, geom, pose, epsSdf)` and `(alpha0, vel, dt, diff)`.
 @grad
 kernel def vof3_evolve_two_level_f64[N, P, S, C](
   pts:       Buf[Vec3[F64], N],
-  bc:        Buf[F64, N],
+  bcTag:     Buf[I32, N],
   alpha0:    Buf[F64, N],
   vel:       Buf[Vec3[F64], N],
   dims:      (I32, I32, I32),
@@ -163,94 +142,18 @@ kernel def vof3_evolve_two_level_f64[N, P, S, C](
   pose:      SdfPose[F64],
   epsSdf:    F64,
 ): F64 = {
-  val fm = bc.map { b => select(b > -1.125, 1.0, 0.0) }
+  val fm: Buf[F64, N] = bcTag.map { tag => cutIsFluidDom(tag) }
   val phis = sampleTwoLevelBrickPhi(pool, slots, coarse, pts, brickDims, brickGeom, pose)
   val chi = phis.view.zip(fm.view).map { (phi, f) => sdfSmoothstepChi(phi, epsSdf) * f }.toBuf
   val invDx = 1.0 / dx
   val inv2Dx = 0.5 * invDx
   val invDx2 = invDx * invDx
 
-  val cXm = chi.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val cXp = chi.view.shift3d(dims, (1, 0, 0), Halo.Zero)
-  val cYm = chi.view.shift3d(dims, (0, -1, 0), Halo.Zero)
-  val cYp = chi.view.shift3d(dims, (0, 1, 0), Halo.Zero)
-  val cZm = chi.view.shift3d(dims, (0, 0, -1), Halo.Zero)
-  val cZp = chi.view.shift3d(dims, (0, 0, 1), Halo.Zero)
-  val fmXm = fm.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val fmXp = fm.view.shift3d(dims, (1, 0, 0), Halo.Zero)
-  val fmYm = fm.view.shift3d(dims, (0, -1, 0), Halo.Zero)
-  val fmYp = fm.view.shift3d(dims, (0, 1, 0), Halo.Zero)
-  val fmZm = fm.view.shift3d(dims, (0, 0, -1), Halo.Zero)
-  val fmZp = fm.view.shift3d(dims, (0, 0, 1), Halo.Zero)
-
-  val apX = chi.view.zip(fm.view).zip(cXm.zip(fmXm)).zip(cXp.zip(fmXp)).map { (rest, xp) =>
-    val ((ci, fi), (cxm, fxm)) = rest
-    val (cxp, fxp) = xp
-    Complex(fi * fxm * (1.0 - 0.5 * (ci + cxm)), fi * fxp * (1.0 - 0.5 * (ci + cxp)))
-  }.toBuf
-  val apY = chi.view.zip(fm.view).zip(cYm.zip(fmYm)).zip(cYp.zip(fmYp)).map { (rest, yp) =>
-    val ((ci, fi), (cym, fym)) = rest
-    val (cyp, fyp) = yp
-    Complex(fi * fym * (1.0 - 0.5 * (ci + cym)), fi * fyp * (1.0 - 0.5 * (ci + cyp)))
-  }.toBuf
-  val apZ = chi.view.zip(fm.view).zip(cZm.zip(fmZm)).zip(cZp.zip(fmZp)).map { (rest, zp) =>
-    val ((ci, fi), (czm, fzm)) = rest
-    val (czp, fzp) = zp
-    Complex(fi * fzm * (1.0 - 0.5 * (ci + czm)), fi * fzp * (1.0 - 0.5 * (ci + czp)))
-  }.toBuf
-
-  val uXm = vel.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val uXp = vel.view.shift3d(dims, (1, 0, 0), Halo.Zero)
-  val uYm = vel.view.shift3d(dims, (0, -1, 0), Halo.Zero)
-  val uYp = vel.view.shift3d(dims, (0, 1, 0), Halo.Zero)
-  val uZm = vel.view.shift3d(dims, (0, 0, -1), Halo.Zero)
-  val uZp = vel.view.shift3d(dims, (0, 0, 1), Halo.Zero)
-  val faceU = vel.view
-    .zip(uXm.zip(uXp))
-    .zip(uYm.zip(uYp))
-    .zip(uZm.zip(uZp))
-    .map { (rest, zp) =>
-      val ((u, xp), yp) = rest
-      (
-        Complex(0.5 * (u.x + xp._1.x), 0.5 * (u.x + xp._2.x)),
-        (
-          Complex(0.5 * (u.y + yp._1.y), 0.5 * (u.y + yp._2.y)),
-          Complex(0.5 * (u.z + zp._1.z), 0.5 * (u.z + zp._2.z)),
-        ),
-      )
-    }.toBuf
+  val ap = cutFaceApertures(chi, fm, dims)
+  val faceU = cutFaceVel(vel, dims)
 
   val alphaFinal = Solver.evolve(alpha0, steps, 3) { a =>
-    val aXm = a.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
-    val aXp = a.view.shift3d(dims, (1, 0, 0), Halo.Zero)
-    val aYm = a.view.shift3d(dims, (0, -1, 0), Halo.Zero)
-    val aYp = a.view.shift3d(dims, (0, 1, 0), Halo.Zero)
-    val aZm = a.view.shift3d(dims, (0, 0, -1), Halo.Zero)
-    val aZp = a.view.shift3d(dims, (0, 0, 1), Halo.Zero)
-    a.view
-      .zip(fm.view)
-      .zip(apX.view.zip(apY.view).zip(apZ.view))
-      .zip(faceU.view)
-      .zip(aXm.zip(aXp).zip(aYm.zip(aYp)).zip(aZm.zip(aZp)))
-      .map { (rest, aNbr) =>
-        val (((ai, fi), aps), fu) = rest
-        val ((ax, ay), az) = aps
-        val (fux, (fuy, fuz)) = fu
-        val (((axm, axp), (aym, ayp)), (azm, azp)) = aNbr
-        // Non-conservative face-flux form `div(ap * u_f * alpha_f) - alpha * div(ap * u_f)`:
-        // preserves `alpha == const` identically even next to varying hull apertures.
-        val advTerm = inv2Dx * (
-          ax.im * fux.im * (axp - ai) + ax.re * fux.re * (ai - axm)
-            + ay.im * fuy.im * (ayp - ai) + ay.re * fuy.re * (ai - aym)
-            + az.im * fuz.im * (azp - ai) + az.re * fuz.re * (ai - azm)
-        )
-        val lap = invDx2 * (
-          ax.im * (axp - ai) - ax.re * (ai - axm)
-            + ay.im * (ayp - ai) - ay.re * (ai - aym)
-            + az.im * (azp - ai) - az.re * (ai - azm)
-        )
-        ai + dt * fi * (-advTerm + diff * lap)
-      }.toBuf
+    cutAdvectDiffCentralStep(a, fm, faceU, ap, dims, inv2Dx, invDx2, dt, diff)
   }
 
   // Physical open-fluid water volume integral `∫ alpha * (1 - chi) dV` [m^3].

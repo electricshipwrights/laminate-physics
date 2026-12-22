@@ -50,6 +50,7 @@ from gen_two_level_vof_seakeeping_fixtures import (  # noqa: E402
     sample_two_level_brick_py,
     smoothstep_chi,
 )
+from sdf_foil_py import Foil3D, lam_params  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -126,6 +127,26 @@ class ComplexF64(ctypes.Structure):
     _fields_ = [("re", ctypes.c_double), ("im", ctypes.c_double)]
 
 
+class SkCutWaveAmpKC(ctypes.Structure):
+    _fields_ = [("amp", ctypes.c_double), ("kxy", ComplexF64)]
+
+
+class SkCutWaveFreqC(ctypes.Structure):
+    _fields_ = [("omega0E", ComplexF64), ("phaseDepth", ComplexF64)]
+
+
+class SkCutWaveC(ctypes.Structure):
+    _fields_ = [("ampK", SkCutWaveAmpKC), ("freq", SkCutWaveFreqC)]
+
+
+class SkCutSeaCompFreqC(ctypes.Structure):
+    _fields_ = [("omega0", ctypes.c_double), ("omEPhase", ComplexF64)]
+
+
+class SkCutSeaCompC(ctypes.Structure):
+    _fields_ = [("ampK", SkCutWaveAmpKC), ("freq", SkCutSeaCompFreqC)]
+
+
 class Quat2x2C(ctypes.Structure):
     _fields_ = [("wx", ComplexF64), ("yz", ComplexF64)]
 
@@ -139,26 +160,131 @@ class SdfPoseC(ctypes.Structure):
     ]
 
 
+class H105ParamsC(ctypes.Structure):
+    _fields_ = [
+        ("thickness", ctypes.c_double),
+        ("xThickness", ctypes.c_double),
+        ("camber", ctypes.c_double),
+        ("xCamber", ctypes.c_double),
+        ("leRadius", ctypes.c_double),
+        ("teWedge", ctypes.c_double),
+        ("leCamberAngle", ctypes.c_double),
+        ("teCamberAngle", ctypes.c_double),
+        ("teThickness", ctypes.c_double),
+        ("hasLeRadius", ctypes.c_double),
+        ("hasTeWedge", ctypes.c_double),
+        ("hasLeCamberAngle", ctypes.c_double),
+        ("hasTeCamberAngle", ctypes.c_double),
+    ]
+
+
+class FoilPlanformC(ctypes.Structure):
+    _fields_ = [
+        ("spanMin", ctypes.c_double),
+        ("spanMax", ctypes.c_double),
+        ("chordRoot", ctypes.c_double),
+        ("chordTip", ctypes.c_double),
+        ("sweepTip", ctypes.c_double),
+        ("dihedralTip", ctypes.c_double),
+        ("twistRoot", ctypes.c_double),
+        ("twistTip", ctypes.c_double),
+        ("dThicknessTip", ctypes.c_double),
+        ("dCamberTip", ctypes.c_double),
+        ("tipRadius", ctypes.c_double),
+        ("capMin", ctypes.c_uint8),
+    ]
+
+
+class SdfFoil3DC(ctypes.Structure):
+    _fields_ = [
+        ("section", H105ParamsC),
+        ("planform", FoilPlanformC),
+        ("mountOrigin", Vec3F64),
+        ("mountQuat", Quat2x2C),
+        ("symAxis", ctypes.c_int32),
+        ("symValue", ctypes.c_double),
+        ("demiOff", ctypes.c_double),
+        ("csgOp", ctypes.c_int32),
+        ("smoothK", ctypes.c_double),
+        ("active", ctypes.c_uint8),
+    ]
+
+
+class FoilArr4C(ctypes.Structure):
+    _fields_ = [("el", SdfFoil3DC * 4)]
+
+
+class FoilPlanformCotC(ctypes.Structure):
+    _fields_ = [
+        ("spanMin", ctypes.c_double),
+        ("spanMax", ctypes.c_double),
+        ("chordRoot", ctypes.c_double),
+        ("chordTip", ctypes.c_double),
+        ("sweepTip", ctypes.c_double),
+        ("dihedralTip", ctypes.c_double),
+        ("twistRoot", ctypes.c_double),
+        ("twistTip", ctypes.c_double),
+        ("dThicknessTip", ctypes.c_double),
+        ("dCamberTip", ctypes.c_double),
+        ("tipRadius", ctypes.c_double),
+    ]
+
+
+class SdfFoil3DCotC(ctypes.Structure):
+    _fields_ = [
+        ("section", H105ParamsC),
+        ("planform", FoilPlanformCotC),
+        ("mountOrigin", Vec3F64),
+        ("mountQuat", Quat2x2C),
+        ("symValue", ctypes.c_double),
+        ("demiOff", ctypes.c_double),
+        ("smoothK", ctypes.c_double),
+    ]
+
+
+class FoilArr4CotC(ctypes.Structure):
+    _fields_ = [("el", SdfFoil3DCotC * 4)]
+
+
+assert ctypes.sizeof(H105ParamsC) == 104
+assert ctypes.sizeof(FoilPlanformC) == 96
+assert ctypes.sizeof(SdfFoil3DC) == 304
+assert ctypes.sizeof(FoilArr4C) == 1216
+assert ctypes.sizeof(FoilPlanformCotC) == 88
+assert ctypes.sizeof(SdfFoil3DCotC) == 272
+assert ctypes.sizeof(FoilArr4CotC) == 1088
+
+
+BC_FLUID = 0
+BC_WALL = 1
+BC_ATMOSPHERE = 2
+BC_OPEN_OUTLET = 3
+BC_DIRICHLET_INLET = 4
+
+
 _PRIMAL_WRAP_C = """
 #include "kernel.h"
 void wrap_primal(
-    int32_t dim_N, int32_t dim_P, int32_t dim_S, int32_t dim_C,
-    const lam_sh_Vec3_f64_1_t* in_pts, const double* in_bc, const double* in_alpha0,
-    const lam_sh_Vec3_f64_1_t* in_vel0, const double* in_p0,
+    int32_t dim_N, int32_t dim_K, int32_t dim_P, int32_t dim_S, int32_t dim_C,
+    const lam_sh_Vec3_f64_1_t* in_pts, const int32_t* in_bcTag, const double* in_spongeW,
+    const double* in_alpha0, const lam_sh_Vec3_f64_1_t* in_vel0, const double* in_p0,
     const lam_tup_2_t* in_dims, double in_dx, double in_dt, int32_t in_steps,
     const lam_sh_SkCutPhysCfg_f32_2_t* in_phys,
+    const lam_tup_5_t* in_wave, const lam_tup_6_t* in_seaComps, int32_t in_seaEnable,
     const double* in_pool, const int32_t* in_slots, const double* in_coarse,
-    const lam_sh_SdfTwoLevelDims_f32_3_t* in_brickDims,
-    const lam_sh_SdfTwoLevelGeom_lay_F64_f32_4_t* in_brickGeom,
+    const lam_sh_SdfTwoLevelDims_f32_4_t* in_brickDims,
+    const lam_sh_SdfTwoLevelGeom_lay_F64_f32_5_t* in_brickGeom,
     const lam_sh_SdfPose_lay_F64_f32_7_t* in_pose,
+    const lam_arr_1_t* in_foils,
     double in_epsSdf, double* out_0, uint32_t* fault_bits
 ) {
     lam_cfd__seakeeping__sk_evolve_two_level_fsi_f64(
-        dim_N, dim_P, dim_S, dim_C,
-        in_pts, in_bc, in_alpha0, in_vel0, in_p0,
+        dim_N, dim_K, dim_P, dim_S, dim_C,
+        in_pts, in_bcTag, in_spongeW, in_alpha0, in_vel0, in_p0,
         *in_dims, in_dx, in_dt, in_steps, *in_phys,
+        *in_wave, in_seaComps, in_seaEnable,
         in_pool, in_slots, in_coarse,
-        *in_brickDims, *in_brickGeom, *in_pose, in_epsSdf,
+        *in_brickDims, *in_brickGeom, *in_pose, *in_foils, in_epsSdf,
         out_0, fault_bits
     );
 }
@@ -167,30 +293,36 @@ void wrap_primal(
 _VJP_WRAP_C = """
 #include "kernel.h"
 void wrap_vjp(
-    int32_t dim_N, int32_t dim_P, int32_t dim_S, int32_t dim_C,
-    const lam_sh_Vec3_f64_1_t* in_pts, const double* in_bc, const double* in_alpha0,
-    const lam_sh_Vec3_f64_1_t* in_vel0, const double* in_p0,
+    int32_t dim_N, int32_t dim_K, int32_t dim_P, int32_t dim_S, int32_t dim_C,
+    const lam_sh_Vec3_f64_1_t* in_pts, const int32_t* in_bcTag, const double* in_spongeW,
+    const double* in_alpha0, const lam_sh_Vec3_f64_1_t* in_vel0, const double* in_p0,
     const lam_tup_2_t* in_dims, double in_dx, double in_dt, int32_t in_steps,
     const lam_sh_SkCutPhysCfg_f32_2_t* in_phys,
+    const lam_tup_5_t* in_wave, const lam_tup_6_t* in_seaComps, int32_t in_seaEnable,
     const double* in_pool, const int32_t* in_slots, const double* in_coarse,
-    const lam_sh_SdfTwoLevelDims_f32_3_t* in_brickDims,
-    const lam_sh_SdfTwoLevelGeom_lay_F64_f32_4_t* in_brickGeom,
+    const lam_sh_SdfTwoLevelDims_f32_4_t* in_brickDims,
+    const lam_sh_SdfTwoLevelGeom_lay_F64_f32_5_t* in_brickGeom,
     const lam_sh_SdfPose_lay_F64_f32_7_t* in_pose,
+    const lam_arr_1_t* in_foils,
     double in_epsSdf, double in_dOut,
     lam_sh_Vec3_f64_1_t* out_0, double* out_1, double* out_2,
     lam_sh_Vec3_f64_1_t* out_3, double* out_4, double* out_5, double* out_6,
-    lam_sh_SkCutPhysCfg__Cot_f32_8_t* out_7, double* out_8, double* out_9,
-    lam_sh_SdfTwoLevelGeom_lay_F64_f32_4_t* out_10,
-    lam_sh_SdfPose_lay_F64_f32_7_t* out_11, double* out_12, uint32_t* fault_bits
+    lam_sh_SkCutPhysCfg__Cot_f32_11_t* out_7,
+    lam_tup_5_t* out_8, lam_tup_6_t* out_9,
+    double* out_10, double* out_11,
+    lam_sh_SdfTwoLevelGeom_lay_F64_f32_5_t* out_12,
+    lam_sh_SdfPose_lay_F64_f32_7_t* out_13,
+    lam_arr_2_t* out_14, double* out_15, uint32_t* fault_bits
 ) {
     lam_cfd__seakeeping__sk_evolve_two_level_fsi_f64__vjp(
-        dim_N, dim_P, dim_S, dim_C,
-        in_pts, in_bc, in_alpha0, in_vel0, in_p0,
+        dim_N, dim_K, dim_P, dim_S, dim_C,
+        in_pts, in_bcTag, in_spongeW, in_alpha0, in_vel0, in_p0,
         *in_dims, in_dx, in_dt, in_steps, *in_phys,
+        *in_wave, in_seaComps, in_seaEnable,
         in_pool, in_slots, in_coarse,
-        *in_brickDims, *in_brickGeom, *in_pose, in_epsSdf, in_dOut,
+        *in_brickDims, *in_brickGeom, *in_pose, *in_foils, in_epsSdf, in_dOut,
         out_0, out_1, out_2, out_3, out_4, out_5, out_6,
-        out_7, out_8, out_9, out_10, out_11, out_12, fault_bits
+        out_7, out_8, out_9, out_10, out_11, out_12, out_13, out_14, out_15, fault_bits
     );
 }
 """
@@ -334,11 +466,14 @@ class SeakeepingFsiEngine:
         c_v3_p = ctypes.POINTER(Vec3F64)
 
         common_in = [
-            ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
-            c_v3_p, c_dbl_p, c_dbl_p, c_v3_p, c_dbl_p,
+            ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+            c_v3_p, c_i32_p, c_dbl_p, c_dbl_p, c_v3_p, c_dbl_p,
             ctypes.POINTER(Tup3I32), ctypes.c_double, ctypes.c_double, ctypes.c_int32,
-            ctypes.POINTER(SkCutPhysCfgC), c_dbl_p, c_i32_p, c_dbl_p,
+            ctypes.POINTER(SkCutPhysCfgC),
+            ctypes.POINTER(SkCutWaveC), ctypes.POINTER(SkCutSeaCompC), ctypes.c_int32,
+            c_dbl_p, c_i32_p, c_dbl_p,
             ctypes.POINTER(SdfTwoLevelDimsC), ctypes.POINTER(SdfTwoLevelGeomC), ctypes.POINTER(SdfPoseC),
+            ctypes.POINTER(FoilArr4C),
             ctypes.c_double,
         ]
         self.fn_p.argtypes = common_in + [c_dbl_p, c_u32_p]
@@ -348,18 +483,83 @@ class SeakeepingFsiEngine:
             ctypes.c_double,  # in_dOut
             c_v3_p, c_dbl_p, c_dbl_p, c_v3_p, c_dbl_p,
             c_dbl_p, c_dbl_p, ctypes.POINTER(SkCutPhysCfgCotC),
+            ctypes.POINTER(SkCutWaveC), ctypes.POINTER(SkCutSeaCompC),
             c_dbl_p, c_dbl_p, ctypes.POINTER(SdfTwoLevelGeomC),
-            ctypes.POINTER(SdfPoseC), c_dbl_p, c_u32_p,
+            ctypes.POINTER(SdfPoseC), ctypes.POINTER(FoilArr4CotC), c_dbl_p, c_u32_p,
         ]
         self.fn_v.restype = None
 
-    def _make_structs(self, dims, phys, brick, cg, pivot, quat, demi_off):
+    @staticmethod
+    def _validate_bc_and_sponge(bc_tag, sponge_w, dims):
+        bc_i32 = np.asarray(bc_tag, dtype=np.int32)
+        if bc_i32.shape != tuple(dims):
+            raise ValueError(f"Expected bc_tag shape {tuple(dims)}, got {bc_i32.shape}")
+        if np.any((bc_i32 < BC_FLUID) | (bc_i32 > BC_DIRICHLET_INLET)):
+            raise ValueError(f"Invalid bc_tag values outside [{BC_FLUID}..{BC_DIRICHLET_INLET}]")
+        if bc_i32.shape[0] > 1 and np.any(bc_i32[1:, :, :] == BC_DIRICHLET_INLET):
+            raise ValueError(
+                "BC_DIRICHLET_INLET is only supported on the outer x-min face (ix == 0); "
+                "found BC_DIRICHLET_INLET at ix > 0"
+            )
+        sp_f64 = np.asarray(sponge_w, dtype=np.float64)
+        if sp_f64.shape != tuple(dims):
+            raise ValueError(f"Expected sponge_w shape {tuple(dims)}, got {sp_f64.shape}")
+        return np.ascontiguousarray(bc_i32, dtype=np.int32), np.ascontiguousarray(sp_f64, dtype=np.float64)
+
+    @staticmethod
+    def _resolve_wave(wave, sea_comps, sea_enable: int, water_depth: float | None = None) -> dict:
+        default_wave = {"amp": 0.0, "kx": 1.0, "ky": 0.0, "omega0": 0.0, "omegaE": 0.0, "phase0": 0.0, "depth": 1.0}
+        sea_on = int(sea_enable) != 0
+        if wave is None:
+            if sea_on:
+                if water_depth is None:
+                    raise ValueError(
+                        "sea_enable requires an explicit basin water depth: pass `water_depth=<meters>` "
+                        "or a `wave` dict with `depth > 0`"
+                    )
+                d = float(water_depth)
+                if not (math.isfinite(d) and d > 0.0):
+                    raise ValueError(f"water_depth must be finite and > 0, got {water_depth}")
+                w = dict(default_wave, depth=d)
+            elif water_depth is not None:
+                d = float(water_depth)
+                if not (math.isfinite(d) and d > 0.0):
+                    raise ValueError(f"water_depth must be finite and > 0, got {water_depth}")
+                w = dict(default_wave, depth=d)
+            else:
+                w = default_wave
+        else:
+            if "depth" not in wave:
+                raise ValueError("wave dict must include an explicit positive 'depth'")
+            d = float(wave["depth"])
+            if not (math.isfinite(d) and d > 0.0):
+                raise ValueError(f"wave['depth'] must be finite and > 0, got {wave['depth']}")
+            if water_depth is not None and abs(float(water_depth) - d) > 1e-12:
+                raise ValueError(f"Conflicting water_depth ({water_depth}) and wave['depth'] ({d})")
+            w = dict(wave, depth=d)
+        if sea_on and sea_comps:
+            for idx, c in enumerate(sea_comps):
+                if "depth" in c and abs(float(c["depth"]) - w["depth"]) > 1e-12:
+                    raise ValueError(
+                        f"sea_comps[{idx}]['depth'] ({c['depth']}) does not match basin water depth ({w['depth']})"
+                    )
+        return w
+
+    def _make_structs(self, dims, phys, brick, cg, pivot, quat, demi_off, wave=None, sea_comps=None, sea_enable=0, water_depth=None):
         nx, ny, nz = dims
         dims_c = Tup3I32(nx, Tup2I32(ny, nz))
         phys_c = SkCutPhysCfgC(
             phys["rhoWater"], phys["rhoAir"], phys["nu"], phys["nuAlpha"],
             phys["gammaBrink"], phys["uInf"], phys["gravZ"], float(phys.get("zRef", 0.0)),
             int(phys["pcgMaxIt"]),
+        )
+        w = self._resolve_wave(wave, sea_comps, sea_enable, water_depth=water_depth)
+        wave_c = SkCutWaveC(
+            SkCutWaveAmpKC(float(w["amp"]), ComplexF64(float(w["kx"]), float(w["ky"]))),
+            SkCutWaveFreqC(
+                ComplexF64(float(w["omega0"]), float(w["omegaE"])),
+                ComplexF64(float(w["phase0"]), float(w["depth"])),
+            ),
         )
         fnx, fny, fnz = brick["fine_dims"]
         bdx, bdy, bdz = brick["block_dims"]
@@ -377,35 +577,88 @@ class SeakeepingFsiEngine:
             Quat2x2C(ComplexF64(quat[0], quat[1]), ComplexF64(quat[2], quat[3])),
             float(demi_off),
         )
-        return dims_c, phys_c, bdims_c, bgeom_c, pose_c
+        return dims_c, phys_c, wave_c, bdims_c, bgeom_c, pose_c
+
+    def _make_sea_array(self, sea_comps):
+        comps = sea_comps or [{"amp": 0.0, "kx": 1.0, "ky": 0.0, "omega0": 0.0, "omegaE": 0.0, "phase0": 0.0}]
+        arr = (SkCutSeaCompC * len(comps))()
+        for i, c in enumerate(comps):
+            arr[i] = SkCutSeaCompC(
+                SkCutWaveAmpKC(float(c["amp"]), ComplexF64(float(c["kx"]), float(c["ky"]))),
+                SkCutSeaCompFreqC(float(c["omega0"]), ComplexF64(float(c["omegaE"]), float(c["phase0"]))),
+            )
+        return arr, len(comps)
+
+    @staticmethod
+    def _make_foils_arr(foils: list[Foil3D] | None) -> FoilArr4C:
+        if foils is None:
+            specs = [Foil3D(active=False) for _ in range(4)]
+        else:
+            if len(foils) > 4:
+                raise ValueError(f"Expected at most 4 foils, got {len(foils)}")
+            specs = list(foils) + [Foil3D(active=False) for _ in range(4 - len(foils))]
+        arr = FoilArr4C()
+        for i, f in enumerate(specs):
+            sec = [float(x) for x in lam_params(f.section_kwargs)]
+            arr.el[i] = SdfFoil3DC(
+                section=H105ParamsC(*sec),
+                planform=FoilPlanformC(
+                    float(f.span_min), float(f.span_max), float(f.chord_root), float(f.chord_tip),
+                    float(f.sweep_tip), float(f.dihedral_tip), float(f.twist_root), float(f.twist_tip),
+                    float(f.d_thickness_tip), float(f.d_camber_tip), float(f.tip_radius),
+                    1 if f.cap_min else 0,
+                ),
+                mountOrigin=Vec3F64(*[float(v) for v in f.mount_origin]),
+                mountQuat=Quat2x2C(
+                    ComplexF64(float(f.mount_quat[0]), float(f.mount_quat[1])),
+                    ComplexF64(float(f.mount_quat[2]), float(f.mount_quat[3])),
+                ),
+                symAxis=int(f.sym_axis),
+                symValue=float(f.sym_value),
+                demiOff=float(f.demi_off),
+                csgOp=int(f.csg_op),
+                smoothK=float(f.smooth_k),
+                active=1 if f.active else 0,
+            )
+        return arr
 
     def eval_primal(
-        self, pts, bc, alpha0, vel0, p0, dims, dx, dt, steps, phys,
+        self, pts, bc_tag, sponge_w, alpha0, vel0, p0, dims, dx, dt, steps, phys,
         pool, slots, coarse, brick, cg, pivot, quat, demi_off, eps_sdf,
+        wave=None, sea_comps=None, sea_enable: int = 0, water_depth: float | None = None,
+        foils: list[Foil3D] | None = None,
     ) -> float:
         pts_a = np.ascontiguousarray(pts, dtype=np.float64)
-        bc_a = np.ascontiguousarray(bc, dtype=np.float64)
+        bc_a, sp_a = self._validate_bc_and_sponge(bc_tag, sponge_w, dims)
         a0_a = np.ascontiguousarray(alpha0, dtype=np.float64)
         v0_a = np.ascontiguousarray(vel0, dtype=np.float64)
         p0_a = np.ascontiguousarray(p0, dtype=np.float64)
         pool_a = np.ascontiguousarray(pool, dtype=np.float64)
         slots_a = np.ascontiguousarray(slots, dtype=np.int32)
         coarse_a = np.ascontiguousarray(coarse, dtype=np.float64)
-        dims_c, phys_c, bdims_c, bgeom_c, pose_c = self._make_structs(dims, phys, brick, cg, pivot, quat, demi_off)
+        dims_c, phys_c, wave_c, bdims_c, bgeom_c, pose_c = self._make_structs(
+            dims, phys, brick, cg, pivot, quat, demi_off,
+            wave=wave, sea_comps=sea_comps, sea_enable=sea_enable, water_depth=water_depth,
+        )
+        foils_c = self._make_foils_arr(foils)
+        sea_arr, K = self._make_sea_array(sea_comps)
         out_fx = ctypes.c_double(0.0)
         flt = ctypes.c_uint32(0)
         self.fn_p(
-            bc_a.size, pool_a.size, slots_a.size, coarse_a.size,
+            bc_a.size, K, pool_a.size, slots_a.size, coarse_a.size,
             pts_a.ctypes.data_as(ctypes.POINTER(Vec3F64)),
-            bc_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            bc_a.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            sp_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             a0_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             v0_a.ctypes.data_as(ctypes.POINTER(Vec3F64)),
             p0_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             ctypes.byref(dims_c), float(dx), float(dt), int(steps), ctypes.byref(phys_c),
+            ctypes.byref(wave_c), sea_arr, int(sea_enable),
             pool_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             slots_a.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
             coarse_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            ctypes.byref(bdims_c), ctypes.byref(bgeom_c), ctypes.byref(pose_c), float(eps_sdf),
+            ctypes.byref(bdims_c), ctypes.byref(bgeom_c), ctypes.byref(pose_c),
+            ctypes.byref(foils_c), float(eps_sdf),
             ctypes.byref(out_fx), ctypes.byref(flt),
         )
         if flt.value != 0:
@@ -413,57 +666,71 @@ class SeakeepingFsiEngine:
         return float(out_fx.value)
 
     def eval_vjp(
-        self, pts, bc, alpha0, vel0, p0, dims, dx, dt, steps, phys,
+        self, pts, bc_tag, sponge_w, alpha0, vel0, p0, dims, dx, dt, steps, phys,
         pool, slots, coarse, brick, cg, pivot, quat, demi_off, eps_sdf,
+        wave=None, sea_comps=None, sea_enable: int = 0, water_depth: float | None = None,
+        foils: list[Foil3D] | None = None,
     ) -> dict:
         pts_a = np.ascontiguousarray(pts, dtype=np.float64)
-        bc_a = np.ascontiguousarray(bc, dtype=np.float64)
+        bc_a, sp_a = self._validate_bc_and_sponge(bc_tag, sponge_w, dims)
         a0_a = np.ascontiguousarray(alpha0, dtype=np.float64)
         v0_a = np.ascontiguousarray(vel0, dtype=np.float64)
         p0_a = np.ascontiguousarray(p0, dtype=np.float64)
         pool_a = np.ascontiguousarray(pool, dtype=np.float64)
         slots_a = np.ascontiguousarray(slots, dtype=np.int32)
         coarse_a = np.ascontiguousarray(coarse, dtype=np.float64)
-        dims_c, phys_c, bdims_c, bgeom_c, pose_c = self._make_structs(dims, phys, brick, cg, pivot, quat, demi_off)
+        dims_c, phys_c, wave_c, bdims_c, bgeom_c, pose_c = self._make_structs(
+            dims, phys, brick, cg, pivot, quat, demi_off,
+            wave=wave, sea_comps=sea_comps, sea_enable=sea_enable, water_depth=water_depth,
+        )
+        foils_c = self._make_foils_arr(foils)
+        sea_arr, K = self._make_sea_array(sea_comps)
 
         N, P, S, C = bc_a.size, pool_a.size, slots_a.size, coarse_a.size
         d_pts = np.zeros((N, 3), dtype=np.float64)
-        d_bc = np.zeros(N, dtype=np.float64)
+        d_sp = np.zeros(N, dtype=np.float64)
         d_a0 = np.zeros(N, dtype=np.float64)
         d_v0 = np.zeros((N, 3), dtype=np.float64)
         d_p0 = np.zeros(N, dtype=np.float64)
         d_dx = ctypes.c_double(0.0)
         d_dt = ctypes.c_double(0.0)
         d_phys = SkCutPhysCfgCotC()
+        d_wave = SkCutWaveC()
+        d_sea = (SkCutSeaCompC * K)()
         d_pool = np.zeros(P, dtype=np.float64)
         d_coarse = np.zeros(C, dtype=np.float64)
         d_bgeom = SdfTwoLevelGeomC()
         d_pose = SdfPoseC()
+        d_foils = FoilArr4CotC()
         d_eps = ctypes.c_double(0.0)
         flt = ctypes.c_uint32(0)
 
         self.fn_v(
-            N, P, S, C,
+            N, K, P, S, C,
             pts_a.ctypes.data_as(ctypes.POINTER(Vec3F64)),
-            bc_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            bc_a.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            sp_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             a0_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             v0_a.ctypes.data_as(ctypes.POINTER(Vec3F64)),
             p0_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             ctypes.byref(dims_c), float(dx), float(dt), int(steps), ctypes.byref(phys_c),
+            ctypes.byref(wave_c), sea_arr, int(sea_enable),
             pool_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             slots_a.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
             coarse_a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            ctypes.byref(bdims_c), ctypes.byref(bgeom_c), ctypes.byref(pose_c), float(eps_sdf),
+            ctypes.byref(bdims_c), ctypes.byref(bgeom_c), ctypes.byref(pose_c),
+            ctypes.byref(foils_c), float(eps_sdf),
             1.0,  # dOut = 1.0
             d_pts.ctypes.data_as(ctypes.POINTER(Vec3F64)),
-            d_bc.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            d_sp.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             d_a0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             d_v0.ctypes.data_as(ctypes.POINTER(Vec3F64)),
             d_p0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             ctypes.byref(d_dx), ctypes.byref(d_dt), ctypes.byref(d_phys),
+            ctypes.byref(d_wave), d_sea,
             d_pool.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             d_coarse.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            ctypes.byref(d_bgeom), ctypes.byref(d_pose), ctypes.byref(d_eps),
+            ctypes.byref(d_bgeom), ctypes.byref(d_pose), ctypes.byref(d_foils), ctypes.byref(d_eps),
             ctypes.byref(flt),
         )
         if flt.value != 0:
@@ -471,10 +738,33 @@ class SeakeepingFsiEngine:
         return {
             "d_pool": d_pool,
             "d_coarse": d_coarse,
+            "d_sponge_w": d_sp,
+            "d_wave_amp": float(d_wave.ampK.amp),
             "d_cg": np.array([d_pose.cg.x, d_pose.cg.y, d_pose.cg.z], dtype=np.float64),
             "d_quat": np.array([d_pose.quat.wx.re, d_pose.quat.wx.im, d_pose.quat.yz.re, d_pose.quat.yz.im], dtype=np.float64),
             "d_demi": float(d_pose.demihullOffset),
             "d_uInf": float(d_phys.uInf),
+            "d_foils": [
+                {
+                    "thickness": float(d_foils.el[i].section.thickness),
+                    "camber": float(d_foils.el[i].section.camber),
+                    "chordRoot": float(d_foils.el[i].planform.chordRoot),
+                    "chordTip": float(d_foils.el[i].planform.chordTip),
+                    "sweepTip": float(d_foils.el[i].planform.sweepTip),
+                    "dihedralTip": float(d_foils.el[i].planform.dihedralTip),
+                    "twistRoot": float(d_foils.el[i].planform.twistRoot),
+                    "twistTip": float(d_foils.el[i].planform.twistTip),
+                    "dThicknessTip": float(d_foils.el[i].planform.dThicknessTip),
+                    "dCamberTip": float(d_foils.el[i].planform.dCamberTip),
+                    "mountOrigin": np.array([
+                        d_foils.el[i].mountOrigin.x,
+                        d_foils.el[i].mountOrigin.y,
+                        d_foils.el[i].mountOrigin.z,
+                    ], dtype=np.float64),
+                    "smoothK": float(d_foils.el[i].smoothK),
+                }
+                for i in range(4)
+            ],
         }
 
 
@@ -898,10 +1188,11 @@ def run_shape_optimization(engine: SeakeepingFsiEngine, n_iters: int = 14) -> di
     pts = np.stack([X, Y, Z], axis=-1).astype(np.float64)
     pts_flat = pts.reshape(-1, 3)
 
-    bc = np.zeros((nx, ny, nz), dtype=np.float64)
-    bc[0, :, :] = 1.0
-    bc[-1, :, :] = -1.0
-    fm_flat = (bc > -1.125).astype(np.float64).reshape(-1)
+    bc_tag = np.full((nx, ny, nz), BC_FLUID, dtype=np.int32)
+    bc_tag[0, :, :] = BC_DIRICHLET_INLET
+    bc_tag[-1, :, :] = BC_OPEN_OUTLET
+    sponge_w = np.zeros((nx, ny, nz), dtype=np.float64)
+    fm_flat = np.isin(bc_tag, (BC_FLUID, BC_OPEN_OUTLET, BC_DIRICHLET_INLET)).astype(np.float64).reshape(-1)
 
     R0 = 0.28
     cg = (9.0 * dx, 0.0, 0.0)
@@ -958,11 +1249,11 @@ def run_shape_optimization(engine: SeakeepingFsiEngine, n_iters: int = 14) -> di
 
     # Live VJP vs Central-FD gradient check on iteration 0
     t0 = time.perf_counter()
-    fx0 = engine.eval_primal(pts, bc, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+    fx0 = engine.eval_primal(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
                              pool, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
     tp = (time.perf_counter() - t0) * 1000.0
     t1 = time.perf_counter()
-    vjp0 = engine.eval_vjp(pts, bc, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+    vjp0 = engine.eval_vjp(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
                            pool, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
     tv = (time.perf_counter() - t1) * 1000.0
     g_dense0 = scatter_grad_to_dense(vjp0["d_pool"], brick)
@@ -975,9 +1266,9 @@ def run_shape_optimization(engine: SeakeepingFsiEngine, n_iters: int = 14) -> di
         idx_3d = tuple(int(c) for c in np.unravel_index(flat_order[rank * 5], g_dense0.shape))
         dp_plus = dense.copy(); dp_plus[idx_3d] += eps_fd
         dp_minus = dense.copy(); dp_minus[idx_3d] -= eps_fd
-        fp = engine.eval_primal(pts, bc, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+        fp = engine.eval_primal(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
                                 pack_dense_fine_grid(dp_plus, brick), brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
-        fm_v = engine.eval_primal(pts, bc, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+        fm_v = engine.eval_primal(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
                                   pack_dense_fine_grid(dp_minus, brick), brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
         fd = (fp - fm_v) / (2.0 * eps_fd)
         ad = float(g_dense0[idx_3d])
@@ -1050,7 +1341,7 @@ def run_shape_optimization(engine: SeakeepingFsiEngine, n_iters: int = 14) -> di
             dense_try, pool_try, _ = project_constant_volume(
                 dense, d_dir, cur_step, box_mask, brick, fmap, fm_flat, dx, eps_sdf, v0
             )
-            fx_try = engine.eval_primal(pts, bc, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+            fx_try = engine.eval_primal(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
                                         pool_try, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
             if fx_try < fx - 1e-4:
                 dense, pool, fx = dense_try, pool_try, fx_try
@@ -1063,7 +1354,7 @@ def run_shape_optimization(engine: SeakeepingFsiEngine, n_iters: int = 14) -> di
             print("  Line search converged (no further decrease).")
             break
 
-        vjp = engine.eval_vjp(pts, bc, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+        vjp = engine.eval_vjp(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
                               pool, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
 
     reduction = (1.0 - fx / fx0) * 100.0
@@ -1160,11 +1451,12 @@ def run_wigley_trim_optimization(
     pts = np.stack([X, Y, Z], axis=-1).astype(np.float64)
     pts_flat = pts.reshape(-1, 3)
 
-    bc = np.zeros((nx, ny, nz), dtype=np.float64)
-    bc[0, :, :] = 1.0
-    bc[-1, :, :] = -1.0
-    bc[:, :, -1] = -2.0
-    fm = (bc > -1.125).astype(np.float64)
+    bc_tag = np.full((nx, ny, nz), BC_FLUID, dtype=np.int32)
+    bc_tag[0, :, :] = BC_DIRICHLET_INLET
+    bc_tag[-1, :, :] = BC_OPEN_OUTLET
+    bc_tag[:, :, -1] = BC_ATMOSPHERE
+    sponge_w = np.zeros((nx, ny, nz), dtype=np.float64)
+    fm = np.isin(bc_tag, (BC_FLUID, BC_OPEN_OUTLET, BC_DIRICHLET_INLET)).astype(np.float64)
 
     L, B, T = 2.0, 0.40, 0.40
     xc = 2.25
@@ -1195,7 +1487,7 @@ def run_wigley_trim_optimization(
     alpha0 = (Z <= 0.0).astype(np.float64)
     alpha0[:, :, -1] = 0.0
     vel0 = np.zeros((nx, ny, nz, 3), dtype=np.float64)
-    vel0[..., 0] = U * (bc != -2.0)
+    vel0[..., 0] = U * (bc_tag != BC_ATMOSPHERE)
     p0 = np.zeros((nx, ny, nz), dtype=np.float64)
     water_mask = (alpha0 * fm).reshape(-1)
     cell_vol = dx ** 3
@@ -1227,7 +1519,7 @@ def run_wigley_trim_optimization(
         z_cg = solve_equilibrium_heave(theta_rad)
         q = (math.cos(0.5 * theta_rad), 0.0, math.sin(0.5 * theta_rad), 0.0)
         fx = engine.eval_primal(
-            pts, bc, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+            pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
             brick["pool_f64"], brick["slots"], brick["coarse_f64"], brick,
             (xc, 0.0, z_cg), (0.0, 0.0, 0.0), q, 0.0, eps_sdf,
         )
@@ -1237,7 +1529,7 @@ def run_wigley_trim_optimization(
         fx, z_cg = eval_primal_trim(theta_rad)
         q = (math.cos(0.5 * theta_rad), 0.0, math.sin(0.5 * theta_rad), 0.0)
         vjp = engine.eval_vjp(
-            pts, bc, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+            pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
             brick["pool_f64"], brick["slots"], brick["coarse_f64"], brick,
             (xc, 0.0, z_cg), (0.0, 0.0, 0.0), q, 0.0, eps_sdf,
         )

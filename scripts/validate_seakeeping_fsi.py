@@ -35,26 +35,18 @@ from gen_two_level_vof_seakeeping_fixtures import (  # noqa: E402
     analytic_wigley_phi_body,
     build_two_level_brick_py,
 )
+from sdf_foil_py import Foil3D, lam_params  # noqa: E402
 
 
-_CANONICAL_BC = (-2.0, -1.5, -1.0, 0.0, 1.0)
+# Discrete BC topology tags matching stdlib/cutcell.lay:
+BC_FLUID = 0
+BC_WALL = 1
+BC_ATMOSPHERE = 2
+BC_OPEN_OUTLET = 3
+BC_DIRICHLET_INLET = 4
 
-
-def validate_fsi_bc(bc: np.ndarray) -> None:
-    """Validates `sk_evolve_two_level_fsi_f64`'s discrete canonical `bc` contract (rejects continuous sponge
-    weights and non-outer-x-min inlets)."""
-    b = np.asarray(bc, dtype=np.float64)
-    if b.ndim != 3:
-        raise ValueError(f"Expected 3D bc array (nx, ny, nz), got shape {b.shape}")
-    dist = np.min(np.stack([np.abs(b - v) for v in _CANONICAL_BC], axis=0), axis=0)
-    if float(np.max(dist)) > 1e-6:
-        bad = b[dist > 1e-6][:5].tolist()
-        raise ValueError(
-            f"Non-canonical bc value(s) {bad}: sk_evolve_two_level_fsi_f64 expects discrete classes "
-            f"{_CANONICAL_BC} (not continuous seakeeping.lam sponge weights)."
-        )
-    if b.shape[0] > 1 and np.any(b[1:, :, :] > 0.5):
-        raise ValueError("Dirichlet inlet (bc = +1.0) is only supported on the outer x-min face (ix == 0).")
+DEFAULT_WAVE = dict(amp=0.0, kx=1.0, ky=0.0, omega0=0.0, omegaE=0.0, phase0=0.0, depth=1.0)
+DEFAULT_SEA_COMP = dict(amp=0.0, kx=1.0, ky=0.0, omega0=0.0, omegaE=0.0, phase0=0.0)
 
 
 def write_f64(path: str, vals) -> None:
@@ -65,9 +57,114 @@ def read_f64(path: str) -> np.ndarray:
     return np.fromfile(path, dtype=np.float64)
 
 
+def validate_bc_tag(bc_tag: np.ndarray, dims: tuple[int, int, int]) -> np.ndarray:
+    """Validates discrete `bc_tag` shape, enum range, and outer x-min inlet placement."""
+    bc_i32 = np.asarray(bc_tag, dtype=np.int32)
+    if bc_i32.shape != dims:
+        raise ValueError(f"Expected bc_tag shape {dims}, got {bc_i32.shape}")
+    if np.any((bc_i32 < BC_FLUID) | (bc_i32 > BC_DIRICHLET_INLET)):
+        raise ValueError(f"Invalid bc_tag values outside [{BC_FLUID}..{BC_DIRICHLET_INLET}]")
+    if bc_i32.shape[0] > 1 and np.any(bc_i32[1:, :, :] == BC_DIRICHLET_INLET):
+        raise ValueError(
+            "BC_DIRICHLET_INLET is only supported on the outer x-min face (ix == 0); "
+            "found BC_DIRICHLET_INLET at ix > 0"
+        )
+    return bc_i32
+
+
+def resolve_wave_and_depth(
+    wave: dict | None,
+    sea_comps: list[dict] | None,
+    sea_enable: int,
+    water_depth: float | None = None,
+) -> dict:
+    """Resolves `SkCutWave` and enforces explicit basin water depth when `sea_enable` is active."""
+    sea_on = int(sea_enable) != 0
+    if wave is None:
+        if sea_on:
+            if water_depth is None:
+                raise ValueError(
+                    "sea_enable requires an explicit basin water depth: pass `water_depth=<meters>` "
+                    "or a `wave` dict with `depth > 0`"
+                )
+            d = float(water_depth)
+            if not (math.isfinite(d) and d > 0.0):
+                raise ValueError(f"water_depth must be finite and > 0, got {water_depth}")
+            w = dict(DEFAULT_WAVE, depth=d)
+        elif water_depth is not None:
+            d = float(water_depth)
+            if not (math.isfinite(d) and d > 0.0):
+                raise ValueError(f"water_depth must be finite and > 0, got {water_depth}")
+            w = dict(DEFAULT_WAVE, depth=d)
+        else:
+            w = dict(DEFAULT_WAVE)
+    else:
+        if "depth" not in wave:
+            raise ValueError("wave dict must include an explicit positive 'depth'")
+        d = float(wave["depth"])
+        if not (math.isfinite(d) and d > 0.0):
+            raise ValueError(f"wave['depth'] must be finite and > 0, got {wave['depth']}")
+        if water_depth is not None and abs(float(water_depth) - d) > 1e-12:
+            raise ValueError(
+                f"Conflicting water_depth ({water_depth}) and wave['depth'] ({d})"
+            )
+        w = dict(wave, depth=d)
+
+    if sea_on and sea_comps:
+        for idx, c in enumerate(sea_comps):
+            if "depth" in c and abs(float(c["depth"]) - w["depth"]) > 1e-12:
+                raise ValueError(
+                    f"sea_comps[{idx}]['depth'] ({c['depth']}) does not match basin water depth ({w['depth']})"
+                )
+    return w
+
+
+def flatten_foil3d(foil: Foil3D) -> list[float]:
+    """Flattens one `Foil3D` into 38 f64 scalars matching `SdfFoil3D[F64]` field order."""
+    sec = [float(x) for x in lam_params(foil.section_kwargs)]
+    assert len(sec) == 13
+    return sec + [
+        float(foil.span_min),
+        float(foil.span_max),
+        float(foil.chord_root),
+        float(foil.chord_tip),
+        float(foil.sweep_tip),
+        float(foil.dihedral_tip),
+        float(foil.twist_root),
+        float(foil.twist_tip),
+        float(foil.d_thickness_tip),
+        float(foil.d_camber_tip),
+        float(foil.tip_radius),
+        1.0 if foil.cap_min else 0.0,
+        float(foil.mount_origin[0]),
+        float(foil.mount_origin[1]),
+        float(foil.mount_origin[2]),
+        float(foil.mount_quat[0]),
+        float(foil.mount_quat[1]),
+        float(foil.mount_quat[2]),
+        float(foil.mount_quat[3]),
+        float(int(foil.sym_axis)),
+        float(foil.sym_value),
+        float(foil.demi_off),
+        float(int(foil.csg_op)),
+        float(foil.smooth_k),
+        1.0 if foil.active else 0.0,
+    ]
+
+
+def normalize_foils4(foils: list[Foil3D] | None) -> list[Foil3D]:
+    """Normalizes an optional list of up to 4 `Foil3D` specs to a 4-element array (padding with inactive slots)."""
+    if foils is None:
+        return [Foil3D(active=False) for _ in range(4)]
+    if len(foils) > 4:
+        raise ValueError(f"Expected at most 4 foils, got {len(foils)}")
+    return list(foils) + [Foil3D(active=False) for _ in range(4 - len(foils))]
+
+
 def pack_sk_evolve_input(
     pts: np.ndarray,
-    bc: np.ndarray,
+    bc_tag: np.ndarray,
+    sponge_w: np.ndarray,
     alpha0: np.ndarray,
     vel0: np.ndarray,
     p0: np.ndarray,
@@ -77,6 +174,11 @@ def pack_sk_evolve_input(
     steps: int,
     phys: dict,
     brick: dict,
+    wave: dict | None = None,
+    sea_comps: list[dict] | None = None,
+    sea_enable: int = 0,
+    water_depth: float | None = None,
+    foils: list[Foil3D] | None = None,
     cg: tuple[float, float, float] = (0.0, 0.0, 0.0),
     pivot: tuple[float, float, float] = (0.0, 0.0, 0.0),
     quat: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0),
@@ -86,9 +188,16 @@ def pack_sk_evolve_input(
     """Packs binary f64 input vector matching `sk_evolve_two_level_fsi_f64` parameter order."""
     nx, ny, nz = dims
     n_cells = nx * ny * nz
+    bc_i32 = validate_bc_tag(bc_tag, dims)
+    sp_f64 = np.asarray(sponge_w, dtype=np.float64)
+    if sp_f64.shape != dims:
+        raise ValueError(f"Expected sponge_w shape {dims}, got {sp_f64.shape}")
+    w = resolve_wave_and_depth(wave, sea_comps, sea_enable, water_depth=water_depth)
+    comps = [DEFAULT_SEA_COMP] if not sea_comps else sea_comps
     vals = []
     vals.extend(pts.reshape(-1).tolist())
-    vals.extend(bc.reshape(-1).tolist())
+    vals.extend([float(int(t)) for t in bc_i32.reshape(-1)])
+    vals.extend(sp_f64.reshape(-1).tolist())
     vals.extend(alpha0.reshape(-1).tolist())
     vals.extend(vel0.reshape(-1).tolist())
     vals.extend(p0.reshape(-1).tolist())
@@ -108,6 +217,19 @@ def pack_sk_evolve_input(
         float(phys.get("zRef", 0.0)),
         float(phys["pcgMaxIt"]),
     ])
+    # SkCutWave: ((amp, (kx, ky)), ((omega0, omegaE), (phase0, depth)))
+    vals.extend([
+        float(w["amp"]), float(w["kx"]), float(w["ky"]),
+        float(w["omega0"]), float(w["omegaE"]),
+        float(w["phase0"]), float(w["depth"]),
+    ])
+    # seaComps: Buf[SkCutSeaComp, K] where SkCutSeaComp = ((amp, (kx, ky)), (omega0, (omegaE, phase0)))
+    for c in comps:
+        vals.extend([
+            float(c["amp"]), float(c["kx"]), float(c["ky"]),
+            float(c["omega0"]), float(c["omegaE"]), float(c["phase0"]),
+        ])
+    vals.append(float(int(sea_enable)))
     vals.extend(brick["pool_f64"].tolist())
     vals.extend([float(int(s)) for s in brick["slots"]])
     vals.extend(brick["coarse_f64"].tolist())
@@ -135,10 +257,14 @@ def pack_sk_evolve_input(
         float(quat[0]), float(quat[1]), float(quat[2]), float(quat[3]),
         float(demi_off),
     ])
+    # Arr[SdfFoil3D[F64], 4]: 4 x 38 scalars
+    for foil in normalize_foils4(foils):
+        vals.extend(flatten_foil3d(foil))
     vals.append(float(eps_sdf))
 
     dim_map = {
         "N": n_cells,
+        "K": len(comps),
         "P": len(brick["pool_f64"]),
         "S": len(brick["slots"]),
         "C": len(brick["coarse_f64"]),
@@ -229,10 +355,14 @@ def main() -> int:
         )
         bin_path = os.path.join(kdir, "bench_metal" if args.backend == "metal" else "bench_c")
 
-        def run_fsi(pts, bc, alpha0, vel0, p0, dims, dx, dt, steps, phys, brick, cg, eps_sdf):
-            validate_fsi_bc(bc)
+        def run_fsi(
+            pts, bc_tag, sponge_w, alpha0, vel0, p0, dims, dx, dt, steps, phys, brick, cg, eps_sdf,
+            wave=None, sea_comps=None, sea_enable=0, water_depth=None, foils=None,
+        ):
             vals, dim_map = pack_sk_evolve_input(
-                pts, bc, alpha0, vel0, p0, dims, dx, dt, steps, phys, brick, cg=cg, eps_sdf=eps_sdf
+                pts, bc_tag, sponge_w, alpha0, vel0, p0, dims, dx, dt, steps, phys, brick,
+                wave=wave, sea_comps=sea_comps, sea_enable=sea_enable, water_depth=water_depth,
+                foils=foils, cg=cg, eps_sdf=eps_sdf,
             )
             in_b = os.path.join(kdir, "in.bin")
             out_b = os.path.join(kdir, "out.bin")
@@ -255,9 +385,10 @@ def main() -> int:
         nx, ny, nz = 12, 6, 6
         dx = 0.25
         _, _, _, pts = make_grid_pts(nx, ny, nz, dx)
-        bc = np.zeros((nx, ny, nz), dtype=np.float64)
-        bc[0, :, :] = 1.0
-        bc[-1, :, :] = -1.0
+        bc_tag = np.full((nx, ny, nz), BC_FLUID, dtype=np.int32)
+        bc_tag[0, :, :] = BC_DIRICHLET_INLET
+        bc_tag[-1, :, :] = BC_OPEN_OUTLET
+        sponge_zero = np.zeros((nx, ny, nz), dtype=np.float64)
         empty_brick = bake_empty_brick()
         for U in (0.5, 1.5):
             alpha0 = np.ones((nx, ny, nz), dtype=np.float64)
@@ -268,7 +399,9 @@ def main() -> int:
                 rhoWater=1000.0, rhoAir=1.2, nu=1e-3, nuAlpha=1e-4,
                 gammaBrink=500.0, uInf=U, gravZ=0.0, pcgMaxIt=120,
             )
-            fx, ms = run_fsi(pts, bc, alpha0, vel0, p0, (nx, ny, nz), dx, 0.02, 30, phys, empty_brick, (0.0, 0.0, 0.0), 0.2)
+            fx, ms = run_fsi(
+                pts, bc_tag, sponge_zero, alpha0, vel0, p0, (nx, ny, nz), dx, 0.02, 30, phys, empty_brick, (0.0, 0.0, 0.0), 0.2
+            )
             print(f"  U={U:.2f} m/s: F_x = {fx:.3e} N ({ms:.1f} ms)")
             assert abs(fx) < 1e-12, f"Freestream preservation violated: |F_x|={abs(fx)}"
         print("  PASS: Exact freestream preservation (|F_x| < 1e-12 N)")
@@ -280,9 +413,10 @@ def main() -> int:
         nx, ny, nz = 28, 16, 16
         dx = 0.15
         X, Y, Z, pts = make_grid_pts(nx, ny, nz, dx)
-        bc = np.zeros((nx, ny, nz), dtype=np.float64)
-        bc[0, :, :] = 1.0
-        bc[-1, :, :] = -1.0
+        bc_tag = np.full((nx, ny, nz), BC_FLUID, dtype=np.int32)
+        bc_tag[0, :, :] = BC_DIRICHLET_INLET
+        bc_tag[-1, :, :] = BC_OPEN_OUTLET
+        sponge_zero = np.zeros((nx, ny, nz), dtype=np.float64)
         R = 0.30
         xc = 9.0 * dx
         eps_sdf = 1.0 * dx
@@ -309,7 +443,10 @@ def main() -> int:
                 rhoWater=rho_w, rhoAir=1.2, nu=nu, nuAlpha=1e-4,
                 gammaBrink=500.0, uInf=U, gravZ=0.0, pcgMaxIt=160,
             )
-            fx, ms = run_fsi(pts, bc, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys, sphere_brick, (xc, 0.0, 0.0), eps_sdf)
+            fx, ms = run_fsi(
+                pts, bc_tag, sponge_zero, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+                sphere_brick, (xc, 0.0, 0.0), eps_sdf,
+            )
             cd = fx / (0.5 * rho_w * U * U * a_ref)
             re_num = U * (2.0 * R) / nu
             fxs.append(fx)
@@ -326,38 +463,46 @@ def main() -> int:
         print("  PASS: Finite-Re quadratic drag scaling F_x ~ U^2 verified!")
 
         # ------------------------------------------------------------------
-        # 3. Two-Phase 1000:1 Water+Air Free-Surface Wigley Hull Towing
+        # 3. Two-Phase 1000:1 Water+Air Free-Surface Wigley Hull Towing & Incident Waves
         # ------------------------------------------------------------------
         print("\n=== Test 3: Two-Phase 1000:1 Water+Air Free-Surface Wigley Hull Towing (g = 9.81) ===")
         nx, ny, nz = 24, 12, 12
         dx = 0.25
         X, Y, Z, pts = make_grid_pts(nx, ny, nz, dx)
-        bc = np.zeros((nx, ny, nz), dtype=np.float64)
-        bc[0, :, :] = 1.0      # open-water inlet
-        bc[-1, :, :] = -1.0    # open-water p=0 convective outlet
-        bc[:, :, -1] = -2.0    # open p=0 atmosphere
+        bc_tag = np.full((nx, ny, nz), BC_FLUID, dtype=np.int32)
+        bc_tag[0, :, :] = BC_DIRICHLET_INLET
+        bc_tag[-1, :, :] = BC_OPEN_OUTLET
+        bc_tag[:, :, -1] = BC_ATMOSPHERE
+        sponge_zero = np.zeros((nx, ny, nz), dtype=np.float64)
         L, B, T = 2.0, 0.40, 0.40
         xc = 2.25
         eps_sdf = 1.0 * dx
         wigley_brick = bake_wigley_brick(L, B, T)
         grav_z = 9.81
 
-        def run_wigley(U: float, heave_z: float, steps: int = 80, nu_alpha: float = 1e-3, z_shift: float = 0.0):
+        def run_wigley(
+            U: float, heave_z: float, steps: int = 80, nu_alpha: float = 1e-3, z_shift: float = 0.0,
+            sponge_w=None, wave=None, sea_comps=None, sea_enable: int = 0, water_depth: float | None = None,
+            foils: list[Foil3D] | None = None,
+        ):
             pts_s = pts.copy()
             pts_s[..., 2] += z_shift
             alpha0 = (pts_s[..., 2] <= z_shift).astype(np.float64)
             alpha0[:, :, -1] = 0.0
             vel0 = np.zeros((nx, ny, nz, 3), dtype=np.float64)
-            vel0[..., 0] = U * (bc != -2.0)
+            vel0[..., 0] = U * (bc_tag != BC_ATMOSPHERE)
             # Piezometric p_rgh = p + rho * g * (z - zRef) starts identically at 0 in flat hydrostatic water!
             p0 = np.zeros((nx, ny, nz), dtype=np.float64)
             phys = dict(
                 rhoWater=rho_w, rhoAir=1.2, nu=1e-3, nuAlpha=nu_alpha,
                 gammaBrink=400.0, uInf=U, gravZ=grav_z, zRef=z_shift, pcgMaxIt=160,
             )
+            sp = sponge_zero if sponge_w is None else sponge_w
             return run_fsi(
-                pts_s, bc, alpha0, vel0, p0, (nx, ny, nz), dx, 0.02, steps, phys,
+                pts_s, bc_tag, sp, alpha0, vel0, p0, (nx, ny, nz), dx, 0.02, steps, phys,
                 wigley_brick, (xc, 0.0, heave_z + z_shift), eps_sdf,
+                wave=wave, sea_comps=sea_comps, sea_enable=sea_enable, water_depth=water_depth,
+                foils=foils,
             )
 
         # Also check exact hydrostatic rest (U = 0, nuAlpha = 0) with open inlet/outlet/atmosphere & g = 9.81!
@@ -382,6 +527,77 @@ def main() -> int:
         assert fx_u1 > 0.0 and fx_u15 > fx_u1 * 1.8, f"Expected superlinear Wigley towing drag, got ratio={ratio_u:.2f}"
         assert fx_heave < fx_u1, f"Expected raising hull (+heave) to reduce drag, got {fx_heave} vs {fx_u1}"
         print("  PASS: Two-phase 1000:1 free-surface Wigley hull hydrostatic rest, zRef shift invariance, towing & heave sensitivity verified!")
+
+        # ------------------------------------------------------------------
+        # 4. Decoupled Wave-Maker & Calm-Beach Sponge Relaxation (`spongeW != 0`)
+        # ------------------------------------------------------------------
+        print("\n=== Test 4: Decoupled (bcTag, spongeW) Incident Stokes Wave-Maker + Absorbing Beach ===")
+        sponge_wave = np.zeros((nx, ny, nz), dtype=np.float64)
+        for ix in range(1, 5):
+            sponge_wave[ix, :, :] = ((5.0 - ix) / 4.0) ** 2   # smooth inlet wave-maker ramp
+        for ix in range(nx - 4, nx - 1):
+            sponge_wave[ix, :, :] = -(((ix - (nx - 5.0)) / 3.0) ** 2)  # smooth calm absorbing beach
+        w_kx = 2.0 * math.pi / 3.0
+        w_om0 = math.sqrt(grav_z * w_kx * math.tanh(w_kx * 1.5))
+        wave_head = dict(
+            amp=0.08, kx=w_kx, ky=0.0,
+            omega0=w_om0, omegaE=w_om0 + w_kx * 1.0,
+            phase0=0.0, depth=1.5,
+        )
+        wave_zero = dict(wave_head, amp=0.0)
+        fx_calm_sp, ms_cs = run_wigley(1.0, heave_z=0.0, steps=60, sponge_w=sponge_wave, wave=wave_zero)
+        fx_wave_p0, ms_w0 = run_wigley(1.0, heave_z=0.0, steps=60, sponge_w=sponge_wave, wave=wave_head)
+        fx_wave_pi, ms_wpi = run_wigley(
+            1.0, heave_z=0.0, steps=60, sponge_w=sponge_wave, wave=dict(wave_head, phase0=math.pi)
+        )
+        print(f"  Calm sponge (amp=0.00 m):          F_x = {fx_calm_sp:9.3f} N ({ms_cs:.0f} ms)")
+        print(f"  Incident wave (amp=0.08, phi=0):   F_x = {fx_wave_p0:9.3f} N ({ms_w0:.0f} ms)")
+        print(f"  Incident wave (amp=0.08, phi=pi):  F_x = {fx_wave_pi:9.3f} N ({ms_wpi:.0f} ms)")
+        assert abs(fx_wave_p0 - fx_calm_sp) > 1.0, "Expected incident wave forcing to perturb hull F_x"
+        assert abs(fx_wave_p0 - fx_wave_pi) > 1.0, "Expected opposite wave phases (0 vs pi) to produce distinct F_x"
+        print("  PASS: Decoupled (bcTag, spongeW) wave-maker & beach relaxation verified!")
+
+        # ------------------------------------------------------------------
+        # 5. Hybrid Two-Level Wigley Hull + Analytic 3D H105 Hydrofoil & T-Strut
+        # ------------------------------------------------------------------
+        print("\n=== Test 5: Hybrid Two-Level Wigley Hull + Analytic 3D H105 T-Foil & Strut ===")
+        q_strut = (math.cos(-0.25 * math.pi), math.sin(-0.25 * math.pi), 0.0, 0.0)
+        def make_tfoil(thickness: float, twist_deg: float):
+            wing = Foil3D(
+                section_kwargs=dict(thickness=thickness, camber=0.024, xCamber=0.62),
+                span_min=0.0, span_max=0.95,
+                chord_root=0.45, chord_tip=0.30,
+                sweep_tip=0.12, dihedral_tip=0.06,
+                twist_root=math.radians(twist_deg), twist_tip=math.radians(twist_deg * 0.5),
+                tip_radius=0.01, cap_min=False,
+                mount_origin=(-0.10, 0.0, -0.70), mount_quat=(1.0, 0.0, 0.0, 0.0),
+                sym_axis=1, sym_value=0.0, demi_off=0.0,
+                csg_op=1, smooth_k=0.06, active=True,
+            )
+            strut = Foil3D(
+                section_kwargs=dict(thickness=0.14, camber=0.0, teThickness=0.005),
+                span_min=0.0, span_max=0.50,
+                chord_root=0.35, chord_tip=0.28,
+                tip_radius=0.01, cap_min=True,
+                mount_origin=(-0.05, 0.0, -0.22), mount_quat=q_strut,
+                sym_axis=-1, sym_value=0.0, demi_off=0.0,
+                csg_op=1, smooth_k=0.05, active=True,
+            )
+            return [wing, strut]
+
+        fx_foils_base, ms_fb = run_wigley(1.0, heave_z=0.0, steps=60, foils=make_tfoil(0.14, 2.0))
+        fx_foils_thick, ms_ft = run_wigley(1.0, heave_z=0.0, steps=60, foils=make_tfoil(0.24, 6.0))
+        fx_bare_60, ms_b60 = run_wigley(1.0, heave_z=0.0, steps=60, foils=None)
+        print(f"  Bare Wigley hull (60 steps):               F_x = {fx_bare_60:9.3f} N ({ms_b60:.0f} ms)")
+        print(f"  Hull + H105 T-foil (t=0.14, AoA=2 deg):    F_x = {fx_foils_base:9.3f} N ({ms_fb:.0f} ms)  [{(fx_foils_base - fx_bare_60):+.3f} N]")
+        print(f"  Hull + H105 T-foil (t=0.24, AoA=6 deg):    F_x = {fx_foils_thick:9.3f} N ({ms_ft:.0f} ms)  [{(fx_foils_thick - fx_foils_base):+.3f} N]")
+        assert fx_foils_base > fx_bare_60 + 2.0, (
+            f"Expected submerged H105 T-foil + strut to add drag: {fx_foils_base} vs bare {fx_bare_60}"
+        )
+        assert fx_foils_thick > fx_foils_base + 0.5, (
+            f"Expected thicker/higher-AoA foil to increase drag: {fx_foils_thick} vs {fx_foils_base}"
+        )
+        print("  PASS: Hybrid TwoLevelBrick hull + analytic 3D H105 T-foil/strut drag & sensitivity verified!")
 
     print("\nALL SEAKEEPING FINITE-RE FSI VALIDATION BENCHMARKS PASSED.")
     return 0

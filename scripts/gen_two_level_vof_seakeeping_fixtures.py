@@ -34,7 +34,10 @@ from gen_two_level_sdf_fixtures import (
     vec3,
 )
 
-SK_NEW_IDS = {"sk0_sdf_two_level_hull", "sk_evolve_two_level_fsi_f64"}
+from gen_sdf_foil_fixtures import pack_foil3d
+from sdf_foil_py import Foil3D, eval_two_level_craft_py
+
+SK_NEW_IDS = {"sk0_sdf_two_level_hull", "sk0_sdf_two_level_craft", "sk_evolve_two_level_fsi_f64"}
 VOF_NEW_IDS = {"vof3_evolve_two_level_f64"}
 
 
@@ -147,16 +150,18 @@ def classify_point_fine_or_coarse(brick, cg, piv, rot_t, demi, p):
 def build_uniform_smooth_grid_3x3x3(brick, cg, piv, rot_t, demi, eps_sdf):
     """3x3x3 strictly uniform lattice `origin + (ix, iy, iz) * dx` whose points stay away from
     fine/coarse/block/sym boundaries while covering BOTH active fine and coarse-fallback blocks
-    with `0.02 < chi < 0.98`, plus non-fluid `bc = -2.0` corner cells to verify `bc` masking."""
+    with `0.02 < chi < 0.98`, plus non-fluid `bcTag = BcAtmosphere (2)` corner cells to verify masking."""
     nx, ny, nz = 3, 3, 3
     dx = 0.22
     origin = (-0.65, -0.37, -0.25)
     pts = []
-    bc = np.zeros((nx, ny, nz), dtype=np.float64)
-    # Mark two corner cells as wall (`bc = -2.0`) so `isFluidDomOf(bc)` masking is exercised.
-    bc[0, 0, 0] = -2.0
-    bc[2, 2, 2] = -2.0
-    fm = (bc > -1.125).astype(np.float64)
+    # Discrete BC topology tags matching stdlib/cutcell.lay:
+    #   BcFluid=0, BcWall=1, BcAtmosphere=2, BcOpenOutlet=3, BcDirichletInlet=4
+    bc_tag = np.zeros((nx, ny, nz), dtype=np.int32)
+    # Mark two corner cells as atmosphere (`BcAtmosphere = 2`) so `cutIsFluidDom(bcTag)` masking is exercised.
+    bc_tag[0, 0, 0] = 2
+    bc_tag[2, 2, 2] = 2
+    fm = np.isin(bc_tag, (0, 3, 4)).astype(np.float64)
     chi = np.zeros((nx, ny, nz), dtype=np.float64)
     n_fine = 0
     n_coarse = 0
@@ -187,7 +192,7 @@ def build_uniform_smooth_grid_3x3x3(brick, cg, piv, rot_t, demi, eps_sdf):
                     else:
                         n_coarse += 1
     assert n_fine >= 4 and n_coarse >= 4, f"need both fine ({n_fine}) and coarse ({n_coarse}) fluid cells"
-    return (nx, ny, nz), dx, pts, bc, fm, chi, n_fine, n_coarse
+    return (nx, ny, nz), dx, pts, bc_tag, fm, chi, n_fine, n_coarse
 
 
 def build_sk0_two_level_tests(existing_sk_probs):
@@ -309,6 +314,104 @@ def build_sk0_two_level_tests(existing_sk_probs):
     return {"id": "sk0_sdf_two_level_hull", "tests": tests}
 
 
+def build_sk0_two_level_craft_tests(existing_sk_problems: list[dict]) -> dict:
+    """Golden fixture for `sk0_sdf_two_level_craft` (TwoLevelBrick hull + analytic 3D H105 hydrofoil/strut CSG)."""
+    ref_entry = next(p for p in existing_sk_problems if p["id"] == "sk0_sdf_brick_hull")
+    ref_t = ref_entry["tests"][0]
+    grid_in = copy.deepcopy(ref_t["in"][0])
+    cfg = copy.deepcopy(ref_t["in"][6])
+
+    hull19 = cfg["pair"][1]
+    eps_sdf = float(np.float32(hull19["pair"][0]["pair"][1]["pair"][1]))
+    pose7 = hull19["pair"][1]["pair"][0]
+    cg = tuple(float(np.float32(x)) for x in unpack_vec3(pose7["pair"][0]))
+    q1 = unpack_complex(pose7["pair"][1]["pair"][0])
+    q2 = unpack_complex(pose7["pair"][1]["pair"][1])
+    q32 = tuple(float(np.float32(x)) for x in (q1[0], q1[1], q2[0], q2[1]))
+    demi32 = float(np.float32(0.0))
+
+    brick = build_two_level_brick_py(
+        exact_fn=lambda x, y, z: analytic_wigley_phi_body(x, y, z, 0.36, 0.08, 0.05, 0.04, 0.0),
+        fine_dims=(8, 6, 6),
+        fine_origin=(-0.22, 0.0, -0.08),
+        fine_spacing=(0.44 / 7.0, 0.14 / 5.0, 0.18 / 5.0),
+        coarse_dims=(6, 4, 4),
+        coarse_origin=(-0.35, 0.0, -0.20),
+        coarse_spacing=(0.70 / 5.0, 0.24 / 3.0, 0.40 / 3.0),
+        block_size=4,
+        band=0.06,
+        sym_axis=1,
+        sym_value=0.0,
+    )
+    b32 = dict(brick)
+    b32["pool_f64"] = brick["pool_f32"].astype(np.float64)
+    b32["coarse_f64"] = brick["coarse_f32"].astype(np.float64)
+    b32["fine_origin"] = tuple(float(np.float32(x)) for x in brick["fine_origin"])
+    b32["fine_spacing"] = tuple(float(np.float32(x)) for x in brick["fine_spacing"])
+    b32["coarse_origin"] = tuple(float(np.float32(x)) for x in brick["coarse_origin"])
+    b32["coarse_spacing"] = tuple(float(np.float32(x)) for x in brick["coarse_spacing"])
+    b32["sym_value"] = float(np.float32(brick["sym_value"]))
+
+    q_strut = (math.cos(-0.25 * math.pi), math.sin(-0.25 * math.pi), 0.0, 0.0)
+    main_wing = Foil3D(
+        section_kwargs=dict(thickness=0.14, camber=0.025),
+        span_min=0.0, span_max=0.11,
+        chord_root=0.12, chord_tip=0.08,
+        sweep_tip=0.03, dihedral_tip=0.015,
+        twist_root=math.radians(3.0), twist_tip=math.radians(0.0),
+        tip_radius=0.002, cap_min=False,
+        mount_origin=(-0.05, 0.0, -0.10), mount_quat=(1.0, 0.0, 0.0, 0.0),
+        sym_axis=1, sym_value=0.0, demi_off=0.0,
+        csg_op=1, smooth_k=0.015, active=True,
+    )
+    t_strut = Foil3D(
+        section_kwargs=dict(thickness=0.12, camber=0.0, teThickness=0.004),
+        span_min=0.0, span_max=0.10,
+        chord_root=0.08, chord_tip=0.06,
+        tip_radius=0.002, cap_min=True,
+        mount_origin=(-0.02, 0.0, 0.0), mount_quat=q_strut,
+        sym_axis=-1, sym_value=0.0, demi_off=0.0,
+        csg_op=1, smooth_k=0.012, active=True,
+    )
+    foils4 = [main_wing, t_strut, Foil3D(active=False), Foil3D(active=False)]
+
+    grid_out = copy.deepcopy(grid_in)
+    n_foil_changed = 0
+    for cell in grid_out:
+        bc = float(cell["pair"][0]["pair"][1]["pair"][1])
+        pos = tuple(float(np.float32(x)) for x in unpack_vec3(cell["pair"][1]["pair"][0]))
+        phi_craft, _ = eval_two_level_craft_py(b32, cg, (0.0, 0.0, 0.0), q32, demi32, foils4, pos, use_obb_skip=True)
+        phi_hull, _ = sample_two_level_brick_py(b32, cg, (0.0, 0.0, 0.0), quat_to_rot_transpose(q32), demi32, pos)
+        is_fluid = 1.0 if bc > -1.125 else 0.0
+        chi_craft = smoothstep_chi(phi_craft, eps_sdf) * is_fluid
+        chi_hull = smoothstep_chi(phi_hull, eps_sdf) * is_fluid
+        if abs(chi_craft - chi_hull) > 1e-3:
+            n_foil_changed += 1
+        cell["pair"][0]["pair"][1]["pair"][0] = float(chi_craft)
+    assert n_foil_changed >= 2, f"sk0_sdf_two_level_craft: expected >=2 cells affected by foils, got {n_foil_changed}"
+    print(f"sk0_sdf_two_level_craft[0]: foil-affected cells={n_foil_changed}")
+
+    return {
+        "id": "sk0_sdf_two_level_craft",
+        "tol": 5e-5,
+        "g3_budget": "F32 hybrid TwoLevelBrick + 3D H105 foil/strut CSG smoothstep chi",
+        "tests": [{
+            "in": [
+                grid_in,
+                [float(x) for x in brick["pool_f32"]],
+                [jint(int(s)) for s in brick["slots"]],
+                [float(x) for x in brick["coarse_f32"]],
+                encode_two_level_dims(brick),
+                encode_two_level_geom(brick, as_f32=True),
+                [pack_foil3d(f) for f in foils4],
+                demi32,
+                cfg,
+            ],
+            "out": grid_out,
+        }],
+    }
+
+
 def _pos_smooth(v: np.ndarray, eps_u: float = 1e-6) -> np.ndarray:
     return 0.5 * (v + np.sqrt(v * v + eps_u * eps_u))
 
@@ -357,6 +460,100 @@ def _pcg_solve_f64(apply_a, diag_a, rhs, x0, tol, max_it):
     return x, max_it
 
 
+def _softplus_min(x: np.ndarray, floor: float, tau: float) -> np.ndarray:
+    u = (x - floor) / tau
+    uc = np.clip(u, -20.0, 20.0)
+    sp = np.log(np.exp(uc) + 1.0)
+    lo = np.where(u < -20.0, 0.0, sp)
+    su = np.where(u > 20.0, u, lo)
+    return floor + tau * su
+
+
+def _wave_vert_profile_smooth(z_rel: np.ndarray, eta: np.ndarray, k: float, depth: float):
+    d = z_rel - eta
+    tau = 1.0e-3 * max(depth, 1.0e-2)
+    zw = 0.5 * (d - np.sqrt(d * d + tau * tau))
+    s_lo = _softplus_min(zw + depth, 0.0, tau)
+    sz = depth - _softplus_min(depth - s_lo, 0.0, tau)
+    kh_safe = float(_softplus_min(np.array(k * depth), 0.05, 0.01))
+    ep = np.exp(k * (sz - depth))
+    em = np.exp(-k * (sz + depth))
+    e0 = math.exp(-2.0 * kh_safe)
+    return ep, em, max(1.0 - e0, 1.0e-6), 1.0 + e0
+
+
+def _wave_alpha_smooth(z_rel: np.ndarray, eta: np.ndarray, width: float) -> np.ndarray:
+    u = np.clip((2.0 * (z_rel - eta)) / max(width, 1.0e-6), -30.0, 30.0)
+    return 1.0 / (1.0 + np.exp(u))
+
+
+def _encode_wave(wave: dict):
+    return rtuple(
+        rtuple(float(wave["amp"]), rtuple(float(wave["kx"]), float(wave["ky"]))),
+        rtuple(
+            rtuple(float(wave["omega0"]), float(wave["omegaE"])),
+            rtuple(float(wave["phase0"]), float(wave["depth"])),
+        ),
+    )
+
+
+def _encode_sea_comp(c: dict):
+    return rtuple(
+        rtuple(float(c["amp"]), rtuple(float(c["kx"]), float(c["ky"]))),
+        rtuple(float(c["omega0"]), rtuple(float(c["omegaE"]), float(c["phase0"]))),
+    )
+
+
+def _eval_stokes_sea_target(px, py, z_rel, sp_wave, t_next, dx, u_inf, rho_water, grav_z, wave, sea_comps, sea_enable):
+    active = sp_wave > 0.0
+    w_amp = wave["amp"]
+    w_kx, w_ky = wave["kx"], wave["ky"]
+    w_om0, w_ome = wave["omega0"], wave["omegaE"]
+    w_ph0, w_depth = wave["phase0"], wave["depth"]
+    w_k = math.sqrt(w_kx * w_kx + w_ky * w_ky + 1.0e-12)
+    psi = w_kx * px + w_ky * py - (w_ph0 + w_ome * t_next)
+    cp = np.cos(psi)
+    sp = np.sin(psi)
+    eta_p = w_amp * cp + 0.5 * w_k * (w_amp ** 2) * (2.0 * cp * cp - 1.0)
+    eta_s = np.zeros_like(eta_p)
+    if sea_enable != 0:
+        for c in sea_comps:
+            psi_c = c["kx"] * px + c["ky"] * py - (c["phase0"] + c["omegaE"] * t_next)
+            eta_s = eta_s + np.where(active, c["amp"] * np.cos(psi_c), 0.0)
+    eta = np.where(active, eta_p + eta_s, 0.0)
+    a_w = _wave_alpha_smooth(z_rel, eta, dx)
+    ep, em, den_s, den_c = _wave_vert_profile_smooth(z_rel, eta, w_k, w_depth)
+    u_orb = w_amp * w_om0 * ((ep + em) / den_s) * cp
+    vx = u_inf + u_orb * (w_kx / w_k)
+    vy = u_orb * (w_ky / w_k)
+    vz = w_amp * w_om0 * ((ep - em) / den_s) * sp
+    prgh = rho_water * grav_z * eta_p * ((ep + em) / den_c) * a_w
+    if sea_enable != 0:
+        vx_s = np.zeros_like(vx)
+        vy_s = np.zeros_like(vy)
+        vz_s = np.zeros_like(vz)
+        p_s = np.zeros_like(prgh)
+        for c in sea_comps:
+            kc = math.sqrt(c["kx"] ** 2 + c["ky"] ** 2 + 1.0e-12)
+            psi_c = c["kx"] * px + c["ky"] * py - (c["phase0"] + c["omegaE"] * t_next)
+            ep_c, em_c, ds_c, dc_c = _wave_vert_profile_smooth(z_rel, eta, kc, w_depth)
+            uo_c = c["amp"] * c["omega0"] * ((ep_c + em_c) / ds_c) * np.cos(psi_c)
+            vx_s = vx_s + np.where(active, uo_c * (c["kx"] / kc), 0.0)
+            vy_s = vy_s + np.where(active, uo_c * (c["ky"] / kc), 0.0)
+            vz_s = vz_s + np.where(active, c["amp"] * c["omega0"] * ((ep_c - em_c) / ds_c) * np.sin(psi_c), 0.0)
+            p_s = p_s + np.where(active, c["amp"] * np.cos(psi_c) * ((ep_c + em_c) / dc_c), 0.0)
+        vx = vx + vx_s
+        vy = vy + vy_s
+        vz = vz + vz_s
+        prgh = prgh + rho_water * grav_z * p_s * a_w
+    a_w = np.where(active, a_w, 0.0)
+    vx = np.where(active, vx, 0.0)
+    vy = np.where(active, vy, 0.0)
+    vz = np.where(active, vz, 0.0)
+    prgh = np.where(active, prgh, 0.0)
+    return a_w, vx, vy, vz, prgh
+
+
 def build_sk_evolve_two_level_fsi_test():
     brick = make_compact_two_level_brick()
     cg = (0.03, -0.02, 0.01)
@@ -371,40 +568,91 @@ def build_sk_evolve_two_level_fsi_test():
     )
     nx, ny, nz = dims
 
-    # Exercise all 5 open-water BC classes with safe G4 FD margins from all thresholds
-    # (-1.75 atm, -1.125 wall, -0.5 outlet, +0.5 inlet):
-    #   inlet (1.0), interior (0.0), open outlet (-1.0), solid wall (-1.5), open atmosphere (-2.0).
-    bc = np.zeros(dims, dtype=np.float64)
-    bc[0, :, :] = 1.0
-    bc[2, :, :] = -1.0
-    bc[0, 0, 0] = -1.5
-    bc[1, 2, 2] = -2.0
+    # Exercise all 5 discrete BC topology tags (`BcFluid=0`, `BcWall=1`, `BcAtmosphere=2`,
+    # `BcOpenOutlet=3`, `BcDirichletInlet=4`) decoupled from continuous `spongeW in [-1, 1]`.
+    bc_tag = np.zeros(dims, dtype=np.int32)
+    bc_tag[0, :, :] = 4      # BcDirichletInlet (outer x-min)
+    bc_tag[2, :, :] = 3      # BcOpenOutlet
+    bc_tag[0, 0, 0] = 1      # BcWall
+    bc_tag[1, 2, 2] = 2      # BcAtmosphere
+
+    # Active wave-maker (`spongeW > 0`) and calm absorbing beach (`spongeW < 0`):
+    # `cutSpongeWaveWeight(w) = smooth5(w)`, `cutSpongeCalmWeight(w) = smooth5(-w)`
+    # so inactive `spongeW == 0` and saturated `spongeW == ±1` cells are C^2-smooth for G4 central-FD.
+    sponge_w = np.zeros(dims, dtype=np.float64)
+    sponge_w[1, 0, :] = 0.45    # active incident wave-maker relaxation
+    sponge_w[1, 1, 0] = 0.40    # active incident wave-maker relaxation
+    sponge_w[1, 1, 2] = -0.45   # active calm absorbing beach relaxation
+
+    def _smooth5(x: np.ndarray) -> np.ndarray:
+        u = np.clip(x, 0.0, 1.0)
+        return u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
 
     is_x_min = 1.0 - shift3d_zero(np.ones(dims, dtype=np.float64), -1, 0, 0)
-    fm = (bc > -1.125).astype(np.float64)
-    is_atm = (bc < -1.75).astype(np.float64)
-    nw = fm + is_atm
-    in_mask = is_x_min * (bc > 0.5).astype(np.float64)
-    out_mask = np.where(bc < -0.5, fm, 0.0)
+    fm = np.isin(bc_tag, (0, 3, 4)).astype(np.float64)
+    nw = (bc_tag != 1).astype(np.float64)
+    in_mask = is_x_min * (bc_tag == 4).astype(np.float64)
+    out_mask = (bc_tag == 3).astype(np.float64)
     p_free = fm * (1.0 - out_mask)
+    sp_wave = fm * _smooth5(sponge_w)
+    sp_calm = fm * _smooth5(-sponge_w)
+
+    # Active analytic 3D H105 main hydrofoil + vertical strut composed with the two-level hull via smooth-union CSG.
+    # Placed smoothly relative to the 3x3x3 test grid so active fluid cells stay inside 0.02 < chi < 0.98 and
+    # away from span-cap/OBB/symmetry boundaries for exact G4 central-FD vs .vjp parity.
+    q_strut = euler_to_quat(-0.5 * math.pi, 0.0, 0.0)
+    main_wing = Foil3D(
+        section_kwargs=dict(thickness=0.14, camber=0.025, xCamber=0.62),
+        span_min=0.0, span_max=0.55,
+        chord_root=0.28, chord_tip=0.18,
+        sweep_tip=0.10, dihedral_tip=0.04,
+        twist_root=math.radians(3.0), twist_tip=math.radians(0.5),
+        d_thickness_tip=-0.02, d_camber_tip=-0.005,
+        tip_radius=0.008, cap_min=False,
+        mount_origin=(-0.50, 0.0, -0.35), mount_quat=(1.0, 0.0, 0.0, 0.0),
+        sym_axis=1, sym_value=0.0, demi_off=0.0,
+        csg_op=1, smooth_k=0.18, active=True,
+    )
+    t_strut = Foil3D(
+        section_kwargs=dict(thickness=0.12, camber=0.0, teThickness=0.004),
+        span_min=0.0, span_max=0.38,
+        chord_root=0.20, chord_tip=0.15,
+        sweep_tip=0.02, dihedral_tip=0.0,
+        twist_root=0.0, twist_tip=0.0,
+        tip_radius=0.006, cap_min=True,
+        mount_origin=(-0.48, 0.0, 0.02), mount_quat=q_strut,
+        sym_axis=-1, sym_value=0.0, demi_off=0.0,
+        csg_op=1, smooth_k=0.14, active=True,
+    )
+    foils4 = [main_wing, t_strut, Foil3D(active=False), Foil3D(active=False)]
 
     chi = np.zeros(dims, dtype=np.float64)
     n_fine = 0
     n_coarse = 0
+    n_foil_affected = 0
     idx = 0
     for ix in range(nx):
         for iy in range(ny):
             for iz in range(nz):
-                phi, _ = sample_two_level_brick_py(brick, cg, piv, rot_t, demi, pts[idx])
-                chi[ix, iy, iz] = smoothstep_chi(phi, eps_sdf) * fm[ix, iy, iz]
+                phi_hull, _ = sample_two_level_brick_py(brick, cg, piv, rot_t, demi, pts[idx])
+                phi_craft, _ = eval_two_level_craft_py(brick, cg, piv, q, demi, foils4, pts[idx], use_obb_skip=True)
+                chi_hull = smoothstep_chi(phi_hull, eps_sdf) * fm[ix, iy, iz]
+                chi_craft = smoothstep_chi(phi_craft, eps_sdf) * fm[ix, iy, iz]
                 if fm[ix, iy, iz] > 0.5:
+                    assert 0.01 < chi_craft < 0.99, (
+                        f"sk_evolve pt {(ix, iy, iz)} left smooth chi band: phi_craft={phi_craft}, chi={chi_craft}"
+                    )
+                    if abs(chi_craft - chi_hull) > 1e-3:
+                        n_foil_affected += 1
                     is_fine, _ = classify_point_fine_or_coarse(brick, cg, piv, rot_t, demi, pts[idx])
                     if is_fine:
                         n_fine += 1
                     else:
                         n_coarse += 1
+                chi[ix, iy, iz] = chi_craft
                 idx += 1
     assert n_fine >= 4 and n_coarse >= 4, f"need both fine ({n_fine}) and coarse ({n_coarse}) fluid cells"
+    assert n_foil_affected >= 4, f"expected >=4 fluid cells modified by active foils, got {n_foil_affected}"
 
     dt = 0.012
     steps = 5
@@ -420,6 +668,18 @@ def build_sk_evolve_two_level_fsi_test():
     pcg_max_it = 80
     pcg_tol = 1.0e-10
 
+    # Primary directional Stokes wave + 2 irregular linear Airy components (small K=2 keeps G4 FD fast)
+    wave = dict(
+        amp=0.045, kx=1.40, ky=0.35,
+        omega0=1.25, omegaE=1.25 + 1.40 * u_inf,
+        phase0=0.40, depth=1.10,
+    )
+    sea_comps = [
+        dict(amp=0.018, kx=1.85, ky=-0.25, omega0=1.45, omegaE=1.45 + 1.85 * u_inf, phase0=0.90),
+        dict(amp=0.014, kx=1.15, ky=0.55, omega0=1.12, omegaE=1.12 + 1.15 * u_inf, phase0=-0.50),
+    ]
+    sea_enable = 1
+
     alpha = np.zeros(dims, dtype=np.float64)
     ux = np.zeros(dims, dtype=np.float64)
     uy = np.zeros(dims, dtype=np.float64)
@@ -434,7 +694,8 @@ def build_sk_evolve_two_level_fsi_test():
                 uz[ix, iy, iz] = -0.04 * math.cos(0.7 * ix + 0.9 * iy)
                 p_arr[ix, iy, iz] = 0.12 + 0.05 * (1 - iz) + 0.03 * math.sin(0.6 * ix + 0.8 * iy)
 
-    bc_flat = [float(x) for x in bc.reshape(-1)]
+    bc_tag_flat = [jint(int(x)) for x in bc_tag.reshape(-1)]
+    sponge_w_flat = [float(x) for x in sponge_w.reshape(-1)]
     alpha0_flat = [float(x) for x in alpha.reshape(-1)]
     vel0_flat = [vec3((ux.reshape(-1)[i], uy.reshape(-1)[i], uz.reshape(-1)[i])) for i in range(nx * ny * nz)]
     p0_flat = [float(x) for x in p_arr.reshape(-1)]
@@ -461,7 +722,10 @@ def build_sk_evolve_two_level_fsi_test():
 
     in_flux_w = in_mask * (1.0 - nwxm) * (1.0 - chi) * u_inf
     brink_denom = 1.0 + dt * gamma_brink * chi
+    px_arr = np.array([pt[0] for pt in pts], dtype=np.float64).reshape(dims)
+    py_arr = np.array([pt[1] for pt in pts], dtype=np.float64).reshape(dims)
     z_arr = np.array([pt[2] - z_ref for pt in pts], dtype=np.float64).reshape(dims)
+    alpha_calm = _wave_alpha_smooth(z_arr, np.zeros_like(z_arr), dx)
     gz_xm = 0.5 * grav_z * (z_arr + shift3d_zero(z_arr, -1, 0, 0))
     gz_xp = 0.5 * grav_z * (z_arr + shift3d_zero(z_arr, 1, 0, 0))
     gz_ym = 0.5 * grav_z * (z_arr + shift3d_zero(z_arr, 0, -1, 0))
@@ -485,8 +749,10 @@ def build_sk_evolve_two_level_fsi_test():
     a = alpha.copy()
     u_x, u_y, u_z = ux.copy(), uy.copy(), uz.copy()
     p = p_arr.copy()
+    t_cur = 0.0
     max_pcg_it = 0
     for _ in range(steps):
+        t_next = t_cur + dt
         fuxm = 0.5 * (u_x + shift3d_zero(u_x, -1, 0, 0))
         fuxp = 0.5 * (u_x + shift3d_zero(u_x, 1, 0, 0))
         fuym = 0.5 * (u_y + shift3d_zero(u_y, 0, -1, 0))
@@ -494,13 +760,20 @@ def build_sk_evolve_two_level_fsi_test():
         fuzm = 0.5 * (u_z + shift3d_zero(u_z, 0, 0, -1))
         fuzp = 0.5 * (u_z + shift3d_zero(u_z, 0, 0, 1))
 
-        # 1. Smooth-upwind VOF advection + diffusion (inlet pinned to alpha0)
+        a_w, vx_w, vy_w, vz_w, prgh_w = _eval_stokes_sea_target(
+            px_arr, py_arr, z_arr, sp_wave, t_next, dx, u_inf, rho_water, grav_z, wave, sea_comps, sea_enable
+        )
+
+        # 1. Smooth-upwind VOF advection + diffusion + wave/beach relaxation (inlet pinned to alpha0)
         adv_a = _advect_upwind(a, fuxm, fuxp, fuym, fuyp, fuzm, fuzp, aps, inv_dx)
         lap_a = cut_laplacian_from_ap(a, aps, inv_dx2)
-        a_next = in_mask * alpha + (1.0 - in_mask) * (a + dt * fm * (-adv_a + nu_alpha * lap_a))
+        a_step = a + dt * fm * (-adv_a + nu_alpha * lap_a)
+        a_sp1 = a_step + (a_w - a_step) * sp_wave
+        a_sp2 = a_sp1 + (alpha_calm - a_sp1) * sp_calm
+        a_next = in_mask * alpha + (1.0 - in_mask) * a_sp2
         assert np.all((a_next > 0.02) & (a_next < 0.98)), f"alpha left smooth clamp range: [{a_next.min()}, {a_next.max()}]"
 
-        # 2. Nonlinear momentum predictor (u*)
+        # 2. Nonlinear momentum predictor (u*) + wave/beach velocity relaxation
         adv_ux = _advect_upwind(u_x, fuxm, fuxp, fuym, fuyp, fuzm, fuzp, aps, inv_dx)
         adv_uy = _advect_upwind(u_y, fuxm, fuxp, fuym, fuyp, fuzm, fuzp, aps, inv_dx)
         adv_uz = _advect_upwind(u_z, fuxm, fuxp, fuym, fuyp, fuzm, fuzp, aps, inv_dx)
@@ -508,10 +781,19 @@ def build_sk_evolve_two_level_fsi_test():
         lap_uy = cut_laplacian_from_ap(u_y, aps, inv_dx2)
         lap_uz = cut_laplacian_from_ap(u_z, aps, inv_dx2)
 
+        ux_pred = fm * (u_x + dt * (-adv_ux + nu * lap_ux)) / brink_denom
+        uy_pred = fm * (u_y + dt * (-adv_uy + nu * lap_uy)) / brink_denom
+        uz_pred = fm * (u_z + dt * (-adv_uz + nu * lap_uz)) / brink_denom
+
         ux_in = (1.0 - chi) * u_inf
-        ux_s = in_mask * ux_in + (1.0 - in_mask) * (fm * (u_x + dt * (-adv_ux + nu * lap_ux)) / brink_denom)
-        uy_s = (1.0 - in_mask) * (fm * (u_y + dt * (-adv_uy + nu * lap_uy)) / brink_denom)
-        uz_s = (1.0 - in_mask) * (fm * (u_z + dt * (-adv_uz + nu * lap_uz)) / brink_denom)
+        ux_sp = (ux_pred + ((1.0 - chi) * vx_w - ux_pred) * sp_wave)
+        ux_sp = ux_sp + (ux_in - ux_sp) * sp_calm
+        uy_sp = (uy_pred + ((1.0 - chi) * vy_w - uy_pred) * sp_wave) * (1.0 - sp_calm)
+        uz_sp = (uz_pred + ((1.0 - chi) * vz_w - uz_pred) * sp_wave) * (1.0 - sp_calm)
+
+        ux_s = in_mask * ux_in + (1.0 - in_mask) * ux_sp
+        uy_s = (1.0 - in_mask) * uy_sp
+        uz_s = (1.0 - in_mask) * uz_sp
 
         # 3. SPD variable-density Brinkman-consistent p_rgh pressure-Poisson projection
         rho_phys = rho_air + (rho_water - rho_air) * np.clip(a_next, 0.0, 1.0)
@@ -563,9 +845,11 @@ def build_sk_evolve_two_level_fsi_test():
 
         p_solved, it_used = _pcg_solve_f64(apply_a, diag_a, rhs, p_free * p, pcg_tol, pcg_max_it)
         max_pcg_it = max(max_pcg_it, it_used)
-        p_next = p_free * p_solved
+        p_base = p_free * p_solved
+        p_sp = (p_base + (prgh_w - p_base) * sp_wave) * (1.0 - sp_calm)
+        p_next = p_free * p_sp
 
-        # 4. Matched face-mobility p_rgh velocity correction
+        # 4. Matched face-mobility p_rgh velocity correction + wave/beach relaxation
         pxm, pxp = shift3d_zero(p_next, -1, 0, 0), shift3d_zero(p_next, 1, 0, 0)
         pym, pyp = shift3d_zero(p_next, 0, -1, 0), shift3d_zero(p_next, 0, 1, 0)
         pzm, pzp = shift3d_zero(p_next, 0, 0, -1), shift3d_zero(p_next, 0, 0, 1)
@@ -574,10 +858,18 @@ def build_sk_evolve_two_level_fsi_test():
         gpy = inv_2dx * gy_scale * (by_im * ((pyp - p_next) - qy_im) + by_re * ((p_next - pym) - qy_re))
         gpz = inv_2dx * gz_scale * (bz_im * ((pzp - p_next) - qz_im) + bz_re * ((p_next - pzm) - qz_re))
 
-        ux_next = in_mask * ux_in + (1.0 - in_mask) * (fm * (ux_s - dt * gpx))
-        uy_next = (1.0 - in_mask) * (fm * (uy_s - dt * gpy))
-        uz_next = (1.0 - in_mask) * (fm * (uz_s - dt * gpz))
-        a, u_x, u_y, u_z, p = a_next, ux_next, uy_next, uz_next, p_next
+        ux_c = fm * (ux_s - dt * gpx)
+        uy_c = fm * (uy_s - dt * gpy)
+        uz_c = fm * (uz_s - dt * gpz)
+        ux_cs = ux_c + ((1.0 - chi) * vx_w - ux_c) * sp_wave
+        ux_cs = ux_cs + (ux_in - ux_cs) * sp_calm
+        uy_cs = (uy_c + ((1.0 - chi) * vy_w - uy_c) * sp_wave) * (1.0 - sp_calm)
+        uz_cs = (uz_c + ((1.0 - chi) * vz_w - uz_c) * sp_wave) * (1.0 - sp_calm)
+
+        ux_next = in_mask * ux_in + (1.0 - in_mask) * ux_cs
+        uy_next = (1.0 - in_mask) * uy_cs
+        uz_next = (1.0 - in_mask) * uz_cs
+        a, u_x, u_y, u_z, p, t_cur = a_next, ux_next, uy_next, uz_next, p_next, t_next
 
     cell_vol = dx ** 3
     rho_f = rho_air + (rho_water - rho_air) * np.clip(a, 0.0, 1.0)
@@ -587,7 +879,7 @@ def build_sk_evolve_two_level_fsi_test():
     phys_enc = rtuple(rho_water, rho_air, nu, nu_alpha, gamma_brink, u_inf, grav_z, z_ref, jint(pcg_max_it))
     print(
         f"sk_evolve_two_level_fsi_f64: dx={dx}, fine_cells={n_fine}, coarse_cells={n_coarse}, "
-        f"max_pcg_it={max_pcg_it}, out={out:.12f}"
+        f"foil_cells={n_foil_affected}, max_pcg_it={max_pcg_it}, out={out:.12f}"
     )
     return {
         "id": "sk_evolve_two_level_fsi_f64",
@@ -595,7 +887,8 @@ def build_sk_evolve_two_level_fsi_test():
         "tests": [{
             "in": [
                 [vec3(pt) for pt in pts],
-                bc_flat,
+                bc_tag_flat,
+                sponge_w_flat,
                 alpha0_flat,
                 vel0_flat,
                 p0_flat,
@@ -604,12 +897,16 @@ def build_sk_evolve_two_level_fsi_test():
                 dt,
                 jint(steps),
                 phys_enc,
+                _encode_wave(wave),
+                [_encode_sea_comp(c) for c in sea_comps],
+                jint(sea_enable),
                 [float(x) for x in brick["pool_f64"]],
                 [jint(int(s)) for s in brick["slots"]],
                 [float(x) for x in brick["coarse_f64"]],
                 encode_two_level_dims(brick),
                 encode_two_level_geom(brick, as_f32=False),
                 encode_pose(cg, piv, q, demi, as_f32=False),
+                [pack_foil3d(f) for f in foils4],
                 eps_sdf,
             ],
             "out": out,
@@ -626,7 +923,7 @@ def build_vof3_evolve_two_level_test():
     demi = 0.28
     eps_sdf = 1.15
 
-    dims, dx, pts, bc, fm, chi, n_fine, n_coarse = build_uniform_smooth_grid_3x3x3(
+    dims, dx, pts, bc_tag, fm, chi, n_fine, n_coarse = build_uniform_smooth_grid_3x3x3(
         brick, cg, piv, rot_t, demi, eps_sdf
     )
     nx, ny, nz = dims
@@ -646,7 +943,7 @@ def build_vof3_evolve_two_level_test():
                 uy[ix, iy, iz] = 0.05 * math.cos(0.7 * ix + 0.8 * iz)
                 uz[ix, iy, iz] = -0.04 * math.sin(0.6 * ix - 0.9 * iy)
 
-    bc_flat = [float(x) for x in bc.reshape(-1)]
+    bc_tag_flat = [jint(int(x)) for x in bc_tag.reshape(-1)]
     alpha0_flat = [float(x) for x in alpha.reshape(-1)]
     vel_flat = [vec3((ux.reshape(-1)[i], uy.reshape(-1)[i], uz.reshape(-1)[i])) for i in range(nx * ny * nz)]
 
@@ -692,7 +989,7 @@ def build_vof3_evolve_two_level_test():
         "tests": [{
             "in": [
                 [vec3(pt) for pt in pts],
-                bc_flat,
+                bc_tag_flat,
                 alpha0_flat,
                 vel_flat,
                 rtuple(jint(nx), jint(ny), jint(nz)),
@@ -718,7 +1015,11 @@ def main() -> int:
     with open(sk_path, "r", encoding="utf-8") as f:
         sk_probs = json.load(f)
     sk_kept = [p for p in sk_probs if p["id"] not in SK_NEW_IDS]
-    sk_new = [build_sk0_two_level_tests(sk_kept), build_sk_evolve_two_level_fsi_test()]
+    sk_new = [
+        build_sk0_two_level_tests(sk_kept),
+        build_sk0_two_level_craft_tests(sk_kept),
+        build_sk_evolve_two_level_fsi_test(),
+    ]
     with open(sk_path, "w", encoding="utf-8") as f:
         json.dump(sk_kept + sk_new, f)
     print(f"Wrote {len(sk_kept) + len(sk_new)} problems to {sk_path}")

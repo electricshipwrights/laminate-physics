@@ -1,4 +1,4 @@
-// Zero-DRAM 3D periodic neighbor-view combinators over `.lay` `View[T, N]` & `Buf[T, N]`.
+// Zero-DRAM 3D periodic & zero-halo neighbor-view combinators over `.lay` `View[T, N]` & `Buf[T, N]`.
 package stdlib.stencil3d
 
 def pullNbrPair[T: Val, N](
@@ -28,4 +28,25 @@ def pullNbr6[T: Val, N](
   dims: (I32, I32, I32),
 ): View[((T, T), ((T, T), (T, T))), N] = {
   pullNbr6K(grid, dims, 1)
+}
+
+def pullNbrPairZero[T: Val, N](
+  grid:  View[T, N],
+  dims:  (I32, I32, I32),
+  delta: (I32, I32, I32),
+): View[(T, T), N] = {
+  val negDelta = (-delta._1, -delta._2, -delta._3)
+  val xm = grid.shift3d(dims, negDelta, Halo.Zero)
+  val xp = grid.shift3d(dims, delta, Halo.Zero)
+  xm.zip(xp)
+}
+
+def pullNbr6Zero[T: Val, N](
+  grid: View[T, N],
+  dims: (I32, I32, I32),
+): View[((T, T), ((T, T), (T, T))), N] = {
+  val xPair = pullNbrPairZero(grid, dims, (1, 0, 0))
+  val yPair = pullNbrPairZero(grid, dims, (0, 1, 0))
+  val zPair = pullNbrPairZero(grid, dims, (0, 0, 1))
+  xPair.zip(yPair.zip(zPair))
 }

@@ -421,7 +421,14 @@ def sample_two_level_brick_py(brick: dict, cg, pivot, rot_t, demi_off: float, po
     B = brick["block_size"]
     bdx, bdy, bdz = brick["block_dims"]
     ux, uy, uz = (bx - ox) / hx, (by - oy) / hy, (bz - oz) / hz
-    in_fine = (0.0 <= ux <= nx - 1) and (0.0 <= uy <= ny - 1) and (0.0 <= uz <= nz - 1)
+    eps_x = (nx - 1) * 1e-6 + 1e-6
+    eps_y = (ny - 1) * 1e-6 + 1e-6
+    eps_z = (nz - 1) * 1e-6 + 1e-6
+    in_fine = (
+        (-eps_x <= ux <= (nx - 1) + eps_x)
+        and (-eps_y <= uy <= (ny - 1) + eps_y)
+        and (-eps_z <= uz <= (nz - 1) + eps_z)
+    )
     use_fine = False
     slot = -1
     if in_fine and len(brick["slots"]) > 0 and len(brick["pool_f64"]) > 0:
