@@ -8,12 +8,16 @@ Compiles both kernels via `lam compile` (C99 `-O3` or Apple Metal GPU) and verif
      and matches `sk_evolve_two_level_fsi_f64` drag `F_x` on a two-phase 1000:1 Wigley hull.
   2. Step-vs-Evolve equivalence (`dofMask == 63`): host-looped `sk_step_two_level_6dof_f64` x N
      matches in-kernel `Solver.evolve` `sk_evolve_two_level_6dof_f64(steps=N)` to `< 1e-12`.
-  3. Journee (1992) Wigley IV Calm-Water Free Roll Decay (`phi0 = 10 deg`, `dofMask = 12`):
-     restoring moment `M_x`, natural roll period `T_n` vs analytical (`1.503 s`) & host-stepped
-     `sk0..sk6` reference (`1.476 s`), and positive viscous/wave roll damping `zeta > 0`.
-  4. Journee (1992) Wigley IV Head-Sea (`180 deg`, heave+pitch) & Oblique-Sea (`135 deg`, full 6-DOF
-     with soft mooring) Wave Response: heave/pitch/roll motion amplitudes, positive added resistance
-     in waves, and bounded moored surge/sway/yaw.
+  3. Journee (1992) Wigley IV Calm-Water Free Roll Decay (`phi0 = 10 deg`, `dofMask = 12`) &
+     Moving-Hull Exterior Water Conservation (`sum(fm * (1 - chi(pose)) * alpha)` in closed tank
+     for both roll decay and a 1-cell forced vertical heave descent): restoring moment `M_x`,
+     natural roll period `T_n` vs analytical (`1.503 s`), positive viscous/wave roll damping `zeta`,
+     and `< 1e-3` exterior water volume drift.
+  4. Coarse-Grid 6-DOF Wave Response Smoke Test (Wigley IV hull, `30x14x12`, `dx = 0.22 m`):
+     multi-period head-sea (`180 deg`, heave+pitch) & oblique-sea (`135 deg`, 6-DOF moored)
+     response clearly above a calm-water control with zero `limitHits` (in-repo linear STF
+     strip-theory values are printed for fine-grid context, not as coarse-grid tolerances).
+  5. Irregular Directional JONSWAP / Buoy-Spectrum 6-DOF Wave Smoke Test (`seaEnable = 1`).
 """
 from __future__ import annotations
 
@@ -36,11 +40,16 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 from lam_cli import find_lam_bin  # noqa: E402
-from lam_cache import compute_source_digest  # noqa: E402
+from lam_cache import compute_source_digest, user_cache_root  # noqa: E402
 from lam_sim import compile_kernel  # noqa: E402
-from gen_two_level_vof_seakeeping_fixtures import (  # noqa: E402
+from gen_two_level_sdf_fixtures import (  # noqa: E402
+    quat_to_rot_transpose,
+    smoothstep_chi,
+)
+from sdf_brick_py import (  # noqa: E402
     analytic_wigley_phi_body,
     build_two_level_brick_py,
+    sample_two_level_brick_py,
 )
 from irregular_sea import (  # noqa: E402
     jonswap,
@@ -614,6 +623,47 @@ def build_wigley_brick():
     )
 
 
+def eval_brick_chi(
+    pts: np.ndarray,
+    fm: np.ndarray,
+    brick: dict,
+    cg: tuple[float, float, float],
+    quat: tuple[float, float, float, float],
+    eps_sdf: float,
+    pivot: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    demi_off: float = 0.0,
+) -> np.ndarray:
+    """Evaluate solid indicator `chi` on fluid cells from `brick` at pose `(cg, quat)`."""
+    rot_t = quat_to_rot_transpose(quat)
+    nx, ny, nz = fm.shape
+    chi = np.zeros((nx, ny, nz), dtype=np.float64)
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                if fm[ix, iy, iz] <= 0.5:
+                    continue
+                p = (float(pts[ix, iy, iz, 0]), float(pts[ix, iy, iz, 1]), float(pts[ix, iy, iz, 2]))
+                phi, _ = sample_two_level_brick_py(brick, cg, pivot, rot_t, demi_off, p)
+                chi[ix, iy, iz] = smoothstep_chi(phi, eps_sdf)
+    return chi
+
+
+def eval_exterior_water_vol(
+    pts: np.ndarray,
+    fm: np.ndarray,
+    alpha: np.ndarray,
+    brick: dict,
+    cg: tuple[float, float, float],
+    quat: tuple[float, float, float, float],
+    eps_sdf: float,
+    pivot: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    demi_off: float = 0.0,
+) -> float:
+    """Physical water volume outside the hull: `sum(fm * (1 - chi(pose)) * alpha)` (in cell units)."""
+    chi = eval_brick_chi(pts, fm, brick, cg, quat, eps_sdf, pivot=pivot, demi_off=demi_off)
+    return float(np.sum(fm * (1.0 - chi) * alpha))
+
+
 def make_basin_grid(dims, dx, z_bot=-0.75, u_inf=0.0, sponge_in=0, sponge_out=0, open_x=True):
     nx, ny, nz = dims
     xs = (np.arange(nx) - 0.5 * (nx - 1)) * dx
@@ -678,8 +728,8 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="sk_6dof_val_") as work_dir:
         tag = compute_source_digest(lam_bin, corpus, key="sk_6dof_val_v2", extra_files=[__file__])
-        cache_root = os.path.join(os.path.expanduser("~"), ".cache", "laminate-physics", f"sk_6dof_val_{tag}")
-        os.makedirs(cache_root, exist_ok=True)
+        cache_root = os.path.join(user_cache_root(), f"sk_6dof_val_{tag}")
+        os.makedirs(cache_root, mode=0o700, exist_ok=True)
         k_ev6 = os.path.join(cache_root, "sk_evolve_two_level_6dof_f64")
         k_st6 = os.path.join(cache_root, "sk_step_two_level_6dof_f64")
         bin_name = "bench_metal" if args.backend == "metal" else "bench_c"
@@ -865,28 +915,62 @@ def main() -> int:
             f"(grid discretization residual tare = {fz_res_rd:+.2f} N, My_res = {my_res_rd:+.3f} N·m)"
         )
 
-        # Release from phi0 = 10 deg with roll + heave active (dofMask = 4 | 8 = 12) for 3.6 s (450 steps @ dt=0.008 s)
-        # Symplectic Euler at gammaRelax = 1.0 gives exact zero integrator damping bias (zeta_bias = 0.0000)!
+        # Release from phi0 = 10 deg with roll + heave active (dofMask = 4 | 8 = 12) for 3.6 s (450 steps @ dt=0.008 s).
+        # Measure physical water volume OUTSIDE the hull: `sum(fm * (1 - chi(pose)) * alpha)`,
+        # with `chi` recomputed at the live/final pose (raw `sum(fm * alpha)` includes water inside
+        # the hull and shifts by the hull's swept volume under vertical heave).
         fm_rd = np.isin(bc_rd, (BC_FLUID, BC_OPEN_OUTLET, BC_DIRICHLET_INLET)).astype(np.float64)
-        v0_rd = float(np.sum(fm_rd * a_rd))
+        vol_tol = float(rd_b["vol_drift_rel_max"])
 
         rig_rd0 = dict(
             cg=(0.0, 0.0, 0.0), quat=euler_to_quat(math.radians(10.0), 0.0, 0.0),
             vel=(0.0, 0.0, 0.0), omega=(0.0, 0.0, 0.0),
             accEff=(0.0, 0.0, 0.0), alphaBEff=(0.0, 0.0, 0.0),
         )
+        v0_ext_rd = eval_exterior_water_vol(pts_rd, fm_rd, a_rd, wigley, rig_rd0["cg"], rig_rd0["quat"], eps_sdf=0.068)
         rcfg_rd_yaw = dict(rcfg_tare, fTare=(0.0, 0.0, fz_res_rd), mTare=(0.0, my_res_rd, 0.0), cgRef=(0.0, 0.0, 0.0), dofMask=32)
-        _, _, _, a_yaw_end = run_step_trace(
+        _, rig_yaw_end, _, a_yaw_end = run_step_trace(
             step_lib, pts_rd, bc_rd, sp_rd, a_rd, v_rd, p_rd, rig_rd0, dims_rd, dx_rd, 0.008, 200,
             phys_rd, rcfg_rd_yaw, wigley, eps_sdf=0.068, return_alpha=True,
         )
-        dv_yaw = abs(float(np.sum(fm_rd * a_yaw_end)) - v0_rd) / v0_rd
-        print(f"  Volume drift (200 steps, dofMask=32 held at 10 deg): |dV/V0| = {dv_yaw:.3e} (gate <= 1e-3)")
-        assert dv_yaw <= 1e-3, f"Water volume drift exceeded 1e-3 at dofMask=32: {dv_yaw:.3e}"
+        v1_ext_yaw = eval_exterior_water_vol(
+            pts_rd, fm_rd, a_yaw_end, wigley, rig_yaw_end["cg"], rig_yaw_end["quat"], eps_sdf=0.068
+        )
+        dv_yaw = abs(v1_ext_yaw - v0_ext_rd) / v0_ext_rd
+        print(f"  Exterior water drift (200 steps, dofMask=32 held at 10 deg): |dV_ext/V0| = {dv_yaw:.3e} (gate <= {vol_tol:.1e})")
+        assert dv_yaw <= vol_tol, f"Exterior water volume drift exceeded {vol_tol:.1e} at dofMask=32: {dv_yaw:.3e}"
+
+        # Forced vertical heave conservation check: move hull 1 full cell (-0.08 m = -0.10 m/s * 100 * 0.008 s)
+        # in the closed tank (`mass=1e12, gravity=0, dofMask=4`) and verify exterior water volume `sum(fm*(1-chi)*alpha)`.
+        v0_ext_up = eval_exterior_water_vol(
+            pts_rd, fm_rd, a_rd, wigley, rig_upright["cg"], rig_upright["quat"], eps_sdf=0.068
+        )
+        v0_raw_rd = float(np.sum(fm_rd * a_rd))
+        rig_fh0 = dict(rig_upright, vel=(0.0, 0.0, -0.10))
+        rcfg_fh = dict(
+            mass=1.0e12, inertiaB=(6.615, 84.375, 84.375), gravity=0.0, gammaRelax=1.0, omegaMoor=0.0,
+            fTare=(0.0, 0.0, 0.0), mTare=(0.0, 0.0, 0.0), posLim=(0.35, 0.45, 0.25),
+            cgRef=(0.0, 0.0, 0.0), dofMask=4,
+        )
+        _, rig_fh_end, _, a_fh_end = run_step_trace(
+            step_lib, pts_rd, bc_rd, sp_rd, a_rd, v_rd, p_rd, rig_fh0, dims_rd, dx_rd, 0.008, 100,
+            phys_rd, rcfg_fh, wigley, eps_sdf=0.068, return_alpha=True,
+        )
+        v1_ext_fh = eval_exterior_water_vol(
+            pts_rd, fm_rd, a_fh_end, wigley, rig_fh_end["cg"], rig_fh_end["quat"], eps_sdf=0.068
+        )
+        dv_ext_fh = abs(v1_ext_fh - v0_ext_up) / v0_ext_up
+        dv_raw_fh = abs(float(np.sum(fm_rd * a_fh_end)) - v0_raw_rd) / v0_raw_rd
+        print(
+            f"  Exterior water drift (100 steps forced heave z={rig_fh_end['cg'][2]:+.3f} m = 1 cell): "
+            f"|dV_ext/V0| = {dv_ext_fh:.3e} (gate <= {vol_tol:.1e}; raw sum(alpha) drift={dv_raw_fh:.3e})"
+        )
+        assert abs(rig_fh_end["cg"][2] + 0.08) < 1e-4, f"Forced heave did not move 1 cell: z={rig_fh_end['cg'][2]}"
+        assert dv_ext_fh <= vol_tol, f"Forced-heave exterior water volume drift exceeded {vol_tol:.1e}: {dv_ext_fh:.3e}"
 
         # For weak (non-sub-iterated) FSI coupling, heave added mass A33 ~ M requires
         # gammaRelax < 2 / (1 + A33/M) ~ 0.9 for heave stability (`dofMask = 12`).
-        # With symplectic Euler, gammaRelax = 0.85 reduces the integrator damping bias nearly 4x
+        # With semi-implicit Euler, gammaRelax = 0.85 reduces the integrator damping bias nearly 4x
         # (from -0.0113 to -0.0027 at T ~ 1.6 s, dt = 0.008 s), which we report explicitly below.
         gamma_rd = 0.85
         rcfg_rd = dict(
@@ -898,7 +982,10 @@ def main() -> int:
             step_lib, pts_rd, bc_rd, sp_rd, a_rd, v_rd, p_rd, rig_rd0, dims_rd, dx_rd, 0.008, 450,
             phys_rd, rcfg_rd, wigley, eps_sdf=0.068, return_alpha=True,
         )
-        dv_rd = abs(float(np.sum(fm_rd * a_rd_end)) - v0_rd) / v0_rd
+        v1_ext_rd = eval_exterior_water_vol(
+            pts_rd, fm_rd, a_rd_end, wigley, rig_rd_end["cg"], rig_rd_end["quat"], eps_sdf=0.068
+        )
+        dv_rd = abs(v1_ext_rd - v0_ext_rd) / v0_ext_rd
         max_heave_rd = float(np.max(np.abs(tr_rd[:, 3])))
         t_rd = tr_rd[:, 0]
         roll_deg = np.array([math.degrees(quat_to_euler_zyx(tuple(tr_rd[i, 4:8]))[0]) for i in range(len(tr_rd))])
@@ -912,15 +999,14 @@ def main() -> int:
                     extrema.append((float(t_rd[i]), float(roll_deg[i])))
         print(
             f"  450 steps (3.60 s, gammaRelax={gamma_rd:.2f}) in {ms_rd:.0f} ms ({ms_rd/450:.2f} ms/step) | "
-            f"|dV/V0| = {dv_rd:.3e} (gate <= 1e-3), max|heave|={max_heave_rd*100:.2f} cm, limitHits={rig_rd_end['limitHits']}"
+            f"|dV_ext/V0| = {dv_rd:.3e} (gate <= {vol_tol:.1e}), max|heave|={max_heave_rd*100:.2f} cm, limitHits={rig_rd_end['limitHits']}"
         )
         mx_ref = float(rd_b["mx_10deg_analytic_Nm"])
         mx_rel = abs(mx0 - mx_ref) / abs(mx_ref)
         mx_tol = float(rd_b["mx_10deg_rel_max"])
-        vol_tol = float(rd_b["vol_drift_rel_max"])
         print(f"  Initial restoring moment M_x(10 deg) = {mx0:.2f} N·m (analytic {mx_ref:.2f} N·m, rel={mx_rel*100:.1f}%, gate <= {mx_tol*100:.0f}%)")
         print(f"  Roll extrema (t, deg): {[(round(t, 3), round(r, 2)) for t, r in extrema[:4]]}")
-        assert dv_rd <= vol_tol, f"Water volume drift exceeded {vol_tol:.1e} in 450-step roll decay: {dv_rd:.3e}"
+        assert dv_rd <= vol_tol, f"Exterior water volume drift exceeded {vol_tol:.1e} in 450-step roll decay: {dv_rd:.3e}"
         assert rig_rd_end["limitHits"] == 0, f"Roll decay hit position limit: {rig_rd_end['limitHits']}"
         assert max_heave_rd < 0.8 * 0.14, f"Roll decay heave {max_heave_rd:.3f} m too close to posLim.z=0.14 m"
         assert mx_rel <= mx_tol, f"Roll restoring moment {mx0:.2f} N·m deviated >{mx_tol*100:.0f}% from analytic {mx_ref:.2f} N·m"
@@ -945,9 +1031,10 @@ def main() -> int:
         print(f"  PASS: Calm-water Wigley IV free roll decay (symplectic bias={zeta_bias_rd:+.4f}) & V1 volume conservation verified!")
 
         # =====================================================================
-        # Test 4: Wigley IV Head-Sea (heave+pitch) & Oblique-Sea (6-DOF) Waves
+        # Test 4: Coarse-Grid Wave Response Smoke Test (Wigley IV, dx=0.22 m)
         # =====================================================================
-        print("\n=== Test 4: Wigley IV Head-Sea (180 deg) & Oblique-Sea (135 deg, 6-DOF) Wave Response ===")
+        print("\n=== Test 4: Coarse-Grid 6-DOF Wave Response Smoke Test (Wigley IV, 30x14x12, dx=0.22 m) ===")
+        print("  (Smoke test vs calm control; in-repo linear STF fit printed as fine-grid context, not a coarse-grid tolerance)")
         from run_seakeeping_waves import stf_strip_theory_rao, stf_6dof_oblique_rao
         dims_w = (30, 14, 12)
         dx_w = 0.22
@@ -969,7 +1056,9 @@ def main() -> int:
         fz_res_w = fz_buoy_w - weight_wig
         my_res_w = float(tr_tare_w[0, 24])
         fm_w = np.isin(bc_w, (BC_FLUID, BC_OPEN_OUTLET, BC_DIRICHLET_INLET)).astype(np.float64)
-        v0_w = float(np.sum(fm_w * a_w))
+        v0_ext_w = eval_exterior_water_vol(
+            pts_w, fm_w, a_w, wigley, rig_upright["cg"], rig_upright["quat"], eps_sdf=0.16
+        )
 
         # Calm towing reference (heave + pitch, dofMask = 4 | 16 = 20)
         # Note: Weak (explicit, non-sub-iterated) FSI coupling uses `gammaRelax = 0.75` here for
@@ -1022,7 +1111,10 @@ def main() -> int:
             step_lib, pts_w, bc_w, sp_w, a_w, v_w, p_w, rig_upright, dims_w, dx_w, dt_w, n_w,
             phys_w, rcfg_hp, wigley, wave=wave_head, eps_sdf=0.16, return_alpha=True,
         )
-        dv_head = abs(float(np.sum(fm_w * a_head_end)) - v0_w) / v0_w
+        v1_ext_head = eval_exterior_water_vol(
+            pts_w, fm_w, a_head_end, wigley, rig_head_end["cg"], rig_head_end["quat"], eps_sdf=0.16
+        )
+        dv_head = abs(v1_ext_head - v0_ext_w) / v0_ext_w
         z_head = tr_head[sl, 3]
         pitch_head = np.array([quat_to_euler_zyx(tuple(tr_head[i, 4:8]))[1] for i in range(n_settle, n_w)])
         heave_amp_h = _harmonic_amp(t_sl, z_head, om_e_h)
@@ -1041,9 +1133,9 @@ def main() -> int:
         )
         print(
             f"  Head sea (lambda/L=1.25, A={amp_w} m, omega_e={om_e_h:.3f}, {ms_head:.0f} ms): "
-            f"heave_RAO={heave_rao:.3f} ({heave_rao/max(heave_rao_calm,1e-9):.1f}x calm; linear STF={stf_head['heave_rao']:.3f}), "
-            f"pitch_RAO={pitch_rao:.3f} ({pitch_rao/max(pitch_rao_calm,1e-9):.1f}x calm; linear STF={stf_head['pitch_rao']:.3f}), "
-            f"max|heave|={max_heave_h*100:.2f} cm, limitHits={rig_head_end['limitHits']}, open-tank |dV/V0|={dv_head:.3e}"
+            f"heave_RAO={heave_rao:.3f} ({heave_rao/max(heave_rao_calm,1e-9):.1f}x calm; in-repo STF fit={stf_head['heave_rao']:.3f}), "
+            f"pitch_RAO={pitch_rao:.3f} ({pitch_rao/max(pitch_rao_calm,1e-9):.1f}x calm; in-repo STF fit={stf_head['pitch_rao']:.3f}), "
+            f"max|heave|={max_heave_h*100:.2f} cm, limitHits={rig_head_end['limitHits']}, open-tank |dV_ext/V0|={dv_head:.3e}"
         )
         print(
             f"    [diagnostic coarse dx={dx_w}m drag: mean F_x={fx_head:.2f} N vs calm {fx_calm:.2f} N "
@@ -1072,14 +1164,15 @@ def main() -> int:
         z_ob = tr_ob[sl, 3]
         roll_amp_ob = _harmonic_amp(t_sl, roll_ob, om_e_ob)
         heave_amp_ob = _harmonic_amp(t_sl, z_ob, om_e_ob)
+        heave_rao_ob = heave_amp_ob / amp_w
         max_surge_ob = float(np.max(np.abs(tr_ob[:, 1])))
         max_sway_ob = float(np.max(np.abs(tr_ob[:, 2])))
         max_heave_ob = float(np.max(np.abs(tr_ob[:, 3])))
         stf_roll_deg = math.degrees(stf_ob["roll_rao"] * k_w * amp_w)
         print(
             f"  Oblique sea (135 deg, 6-DOF moored, omega_e={om_e_ob:.3f}, {ms_ob:.0f} ms): "
-            f"roll_amp={roll_amp_ob:.3f} deg (linear STF={stf_roll_deg:.2f} deg), "
-            f"heave_RAO={heave_amp_ob/amp_w:.3f} (STF={stf_ob['heave_rao']:.3f}), "
+            f"roll_amp={roll_amp_ob:.3f} deg (in-repo STF fit={stf_roll_deg:.2f} deg), "
+            f"heave_RAO={heave_rao_ob:.3f} (in-repo STF fit={stf_ob['heave_rao']:.3f}), "
             f"max|surge|={max_surge_ob:.3f} m, max|sway|={max_sway_ob:.3f} m, max|heave|={max_heave_ob:.3f} m, limitHits={rig_ob_end['limitHits']}"
         )
         assert rig_calm_end["limitHits"] == 0 and rig_head_end["limitHits"] == 0 and rig_ob_end["limitHits"] == 0, (
@@ -1092,10 +1185,13 @@ def main() -> int:
             f"Head-sea pitch RAO ({pitch_rao:.4f}) did not clearly exceed calm control ({pitch_rao_calm:.4f})"
         )
         assert roll_amp_ob > float(wv_b["oblique_roll_amp_deg_min"]), f"Expected strong roll excitation in 135 deg oblique sea, got {roll_amp_ob} deg"
+        assert heave_rao_ob > float(wv_b["oblique_heave_rao_min"]), (
+            f"Oblique-sea heave RAO ({heave_rao_ob:.4f}) below coarse smoke floor ({wv_b['oblique_heave_rao_min']})"
+        )
         assert max_surge_ob < 0.35 and max_sway_ob < 0.45 and max_heave_ob < 0.14 and max_heave_h < 0.14, (
             "Moored surge/sway/heave hit safety wall!"
         )
-        print("  PASS: Wigley IV multi-period head-sea & 6-DOF oblique-sea responses (zero limitHits) verified!")
+        print("  PASS: Coarse-grid head-sea & 6-DOF oblique-sea wave smoke test (zero limitHits) verified!")
 
         # =====================================================================
         # Test 5: Irregular JONSWAP / Buoy-Spectrum 6-DOF Wave Response (seaEnable=1)

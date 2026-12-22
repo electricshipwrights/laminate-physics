@@ -651,8 +651,11 @@ def skCutFsi6DofCoreStep[N, K](
 
   val waveTarget = skCutEvalWaveTarget(pts, zBuf, spWave, dx, tNext, phys, wave, seaComps, seaEnable)
 
-  // 1. Flux-form conservative VOF advection + C-infinity interface compression + diffusion
-  //    + wave/beach sponge relaxation (no non-conservative solid-cell blending).
+  // 1. Advective-form upwind VOF advection (`a_f * u * (q_i - q_nbr)`, no `(1 - chi)` factor)
+  //    + C-infinity interface compression + diffusion + wave/beach sponge relaxation
+  //    (no solid-cell `chi^2` blending; exterior water conservation is measured empirically,
+  //    staying within ~0.1% over a full cell of hull travel via the moving-hull piston flux,
+  //    rather than structurally exact by flux divergence).
   val advA = cutAdvectUpwind(a, faceU, ap, dims, invDx)
   val divC = cutVofCompressDiv(a, u, ap, gScaleFm, dims, invDx, phys.cAlphaSmooth)
   val lapA = cutLapFromAp(a, ap, dims, invDx2)

@@ -1,15 +1,17 @@
 // 6-DOF Principal-Axis Quaternion Newton-Euler Rigid-Body Dynamics & Soft Mooring (.lam).
 // Precision-polymorphic, `@grad`-differentiable Laminate v2 integrator with semi-implicit
-// (symplectic) Euler updates, explicit gravitational weight `-mass * gravity`, non-silent
-// position-limit hit accounting (`limitHits`), and C-infinity SO(3) exponential-map quaternion
-// updates (Taylor-exact at |dtheta| -> 0 so reverse-mode AD has zero 0/0 singularities).
+// Euler updates (symplectic for translation and single-axis rotation), explicit gravitational
+// weight `-mass * gravity`, non-silent position-limit hit accounting (`limitHits`), and
+// C-infinity SO(3) exponential-map quaternion updates (Taylor-exact at |dtheta| -> 0 so
+// reverse-mode AD has zero 0/0 singularities).
 //
 // Dynamics & weak-coupling notes:
-//   - At `gammaRelax = 1.0`, the semi-implicit (symplectic) Euler translational and rotational
-//     updates have zero first-order numerical damping on undamped harmonic oscillators (`zeta = 0`,
-//     eliminating the `-0.25 * omega * dt` growth of explicit trapezoidal updates under lagged FSI
-//     forces). Torque-free asymmetric-body rotation still has O(dt) energy/angular-momentum drift
-//     (halving with `dt`), while unit-quaternion norm is held to `1e-16`.
+//   - At `gammaRelax = 1.0`, the semi-implicit Euler translational and single-axis rotational
+//     updates are symplectic and have zero first-order numerical damping on undamped harmonic
+//     oscillators (`zeta = 0`, eliminating the `-0.25 * omega * dt` growth of explicit trapezoidal
+//     updates under lagged FSI forces). Torque-free 3-axis asymmetric-body rotation still has
+//     O(dt) secular energy/angular-momentum drift from the explicit gyroscopic term (halving with
+//     `dt`), while unit-quaternion norm is held to `1e-16`.
 //   - Under weak (explicit, non-sub-iterated) FSI coupling, bodies whose added mass approaches or
 //     exceeds their own mass can require `gammaRelax < 1.0` acceleration low-pass filtering for
 //     stability. Setting `gammaRelax < 1.0` introduces first-order negative damping bias
@@ -124,9 +126,11 @@ def rigid6TransAxis(pos, posRef, vel, accPrev, fNet, invMass, gammaRelax, lim, d
   (Vec3(pNew, vNew, accNew), hitAny)
 }
 
-// One principal-axis rotational Euler update using semi-implicit (symplectic) Euler
-// (`wbNew` advances the SO(3) quaternion directly, eliminating the `-0.25 * omega * dt`
-// negative damping bias of explicit midpoint updates under lagged FSI moments).
+// One principal-axis rotational Euler update using semi-implicit Euler (`wbNew` advances
+// the SO(3) quaternion directly; symplectic for single-axis rotation, eliminating the
+// `-0.25 * omega * dt` negative damping bias of explicit midpoint updates under lagged FSI
+// moments, while torque-free 3-axis asymmetric rotation retains O(dt) secular drift from
+// the explicit gyroscopic term as noted in the file header).
 def rigid6RotAxis(wb, alphaPrev, mb, gyro, invI, gammaRelax, dt, active) = {
   val aRaw = (mb - gyro) * invI
   val alphaNew = active * lerp(alphaPrev, aRaw, gammaRelax)
@@ -134,7 +138,7 @@ def rigid6RotAxis(wb, alphaPrev, mb, gyro, invI, gammaRelax, dt, active) = {
   Complex(wbNew, alphaNew)
 }
 
-// Core tuple-valued 6-DOF symplectic Newton-Euler + gravity + soft-mooring step.
+// Core tuple-valued 6-DOF semi-implicit Newton-Euler + gravity + soft-mooring step.
 // Wrapped into typed `Rigid6State[T]` in `stdlib/rigid6dof.lay`.
 def rigid6StepRaw(
   cg, quat, vel, omega, accEff, alphaBEff, limitHits,
