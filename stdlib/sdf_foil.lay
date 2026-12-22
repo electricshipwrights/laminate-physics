@@ -412,6 +412,64 @@ def sampleTwoLevelCraftChiViewPrimal[T: Float, P, S, C, N](
   }
 }
 
+// Loop-safe variant of `composeFoilCsgStage` (checks `!foil.active` per-point inside `.map` rather than
+// via a top-level `if`-on-`Buf`, avoiding Revolve `Solver.evolve` backward-tape SSA scoping bugs while
+// preserving O(1) shader reuse and exact OBB early-out for moving-craft 6-DOF FSI).
+@grad
+def composeFoilCsgStageInLoop[T: Float, N](
+  accPhi:        Buf[T, N],
+  pts:           Buf[Vec3[T], N],
+  foil:          SdfFoil3D[T],
+  pose:          SdfPose[T],
+  useChiBand:    Bool,
+  chiSkipThresh: T,
+): Buf[T, N] = {
+  val craftRotT = pose.quat.toRotTranspose
+  val mountRotT = foil.mountQuat.toRotTranspose
+  val boxSpec = foilBoxSpecOf(foil)
+  pts.view.zip(accPhi.view).map { (p, acc) =>
+    if (!foil.active) {
+      acc
+    } else {
+      val craftBodyPt = pose.pivot + craftRotT.mulVec(p - pose.cg)
+      val dBox = h105Foil3dBoxDist(boxSpec, foil.mountOrigin, mountRotT, foil.symAxis, foil.symValue, foil.demiOff, craftBodyPt)
+      val canSkip = if (useChiBand) {
+        sdfCsgCanSkipChi(foil.csgOp, acc, dBox, foil.smoothK, chiSkipThresh)
+      } else {
+        sdfCsgCanSkipPhi(foil.csgOp, acc, dBox, foil.smoothK)
+      }
+      if (canSkip) {
+        acc
+      } else {
+        val phiF = evalFoil3dPhiBody(foil, mountRotT, craftBodyPt)
+        sdfCsgOp(foil.csgOp, acc, phiF, foil.smoothK)
+      }
+    }
+  }.toBuf
+}
+
+// Loop-safe differentiable hybrid craft cut-cell solid fraction `chi(phi, epsSdf)` for `Solver.evolve`.
+def sampleTwoLevelCraftChiInLoop[T: Float, P, S, C, N](
+  pool:   Buf[T, P],
+  slots:  Buf[I32, S],
+  coarse: Buf[T, C],
+  pts:    Buf[Vec3[T], N],
+  dims:   SdfTwoLevelDims,
+  geom:   SdfTwoLevelGeom[T],
+  pose:   SdfPose[T],
+  foils:  Arr[SdfFoil3D[T], 4],
+  epsSdf: T,
+): Buf[T, N] = {
+  val k1u = select(foils(1).active && foils(1).csgOp == 1, foils(1).smoothK, 0.0)
+  val k2u = select(foils(2).active && foils(2).csgOp == 1, foils(2).smoothK, 0.0)
+  val k3u = select(foils(3).active && foils(3).csgOp == 1, foils(3).smoothK, 0.0)
+  val p0 = sampleTwoLevelBrickPhi(pool, slots, coarse, pts, dims, geom, pose)
+  val p1 = composeFoilCsgStageInLoop(p0, pts, foils(0), pose, true, epsSdf + k1u + k2u + k3u)
+  val p2 = composeFoilCsgStageInLoop(p1, pts, foils(1), pose, true, epsSdf + k2u + k3u)
+  val p3 = composeFoilCsgStageInLoop(p2, pts, foils(2), pose, true, epsSdf + k3u)
+  val p4 = composeFoilCsgStageInLoop(p3, pts, foils(3), pose, true, epsSdf)
+  p4.map { phi => sdfSmoothstepChi(phi, epsSdf) }
+}
 // Differentiable hybrid craft cut-cell solid fraction `chi(phi, epsSdf)` with staged exact OBB early-out.
 def sampleTwoLevelCraftChi[T: Float, P, S, C, N](
   pool:   Buf[T, P],

@@ -37,7 +37,13 @@ from gen_two_level_sdf_fixtures import (
 from gen_sdf_foil_fixtures import pack_foil3d
 from sdf_foil_py import Foil3D, eval_two_level_craft_py
 
-SK_NEW_IDS = {"sk0_sdf_two_level_hull", "sk0_sdf_two_level_craft", "sk_evolve_two_level_fsi_f64"}
+SK_NEW_IDS = {
+    "sk0_sdf_two_level_hull",
+    "sk0_sdf_two_level_craft",
+    "sk_evolve_two_level_fsi_f64",
+    "sk_step_two_level_6dof_f64",
+    "sk_evolve_two_level_6dof_f64",
+}
 VOF_NEW_IDS = {"vof3_evolve_two_level_f64"}
 
 
@@ -432,6 +438,58 @@ def _advect_upwind(q, fuxm, fuxp, fuym, fuyp, fuzm, fuzp, aps, inv_dx):
     )
 
 
+def _vof_compress_face_flux(a_l, a_r, ux_l, uy_l, uz_l, ux_r, uy_r, uz_r, n_l, n_r, c_alpha_smooth):
+    ufx = 0.5 * (ux_l + ux_r)
+    ufy = 0.5 * (uy_l + uy_r)
+    ufz = 0.5 * (uz_l + uz_r)
+    u_mag = np.sqrt(ufx * ufx + ufy * ufy + ufz * ufz + 1.0e-12)
+    vc = u_mag * 0.5 * (n_l + n_r)
+    vc_pos = _pos_smooth(vc)
+    vc_neg = _neg_smooth(vc)
+    f_pos = _pos_smooth(a_l) * _pos_smooth(1.0 - a_r)
+    f_neg = _pos_smooth(a_r) * _pos_smooth(1.0 - a_l)
+    return c_alpha_smooth * (vc_pos * f_pos + vc_neg * f_neg)
+
+
+def _vof_compress_div(a, ux, uy, uz, aps, gs_fm, inv_dx, c_alpha_smooth):
+    axm, axp, aym, ayp, azm, azp = aps
+    gsx, gsy, gsz = gs_fm
+    inv_2dx = 0.5 * inv_dx
+    eps_n2 = 1.0e-8 * inv_dx * inv_dx
+
+    ax_m, ax_p = shift3d_zero(a, -1, 0, 0), shift3d_zero(a, 1, 0, 0)
+    ay_m, ay_p = shift3d_zero(a, 0, -1, 0), shift3d_zero(a, 0, 1, 0)
+    az_m, az_p = shift3d_zero(a, 0, 0, -1), shift3d_zero(a, 0, 0, 1)
+
+    gx = inv_2dx * gsx * (axp * (ax_p - a) + axm * (a - ax_m))
+    gy = inv_2dx * gsy * (ayp * (ay_p - a) + aym * (a - ay_m))
+    gz = inv_2dx * gsz * (azp * (az_p - a) + azm * (a - az_m))
+    inv_mag = 1.0 / np.sqrt(gx * gx + gy * gy + gz * gz + eps_n2)
+    nx_h, ny_h, nz_h = gx * inv_mag, gy * inv_mag, gz * inv_mag
+
+    ux_xm, ux_xp = shift3d_zero(ux, -1, 0, 0), shift3d_zero(ux, 1, 0, 0)
+    uy_xm, uy_xp = shift3d_zero(uy, -1, 0, 0), shift3d_zero(uy, 1, 0, 0)
+    uz_xm, uz_xp = shift3d_zero(uz, -1, 0, 0), shift3d_zero(uz, 1, 0, 0)
+    ux_ym, ux_yp = shift3d_zero(ux, 0, -1, 0), shift3d_zero(ux, 0, 1, 0)
+    uy_ym, uy_yp = shift3d_zero(uy, 0, -1, 0), shift3d_zero(uy, 0, 1, 0)
+    uz_ym, uz_yp = shift3d_zero(uz, 0, -1, 0), shift3d_zero(uz, 0, 1, 0)
+    ux_zm, ux_zp = shift3d_zero(ux, 0, 0, -1), shift3d_zero(ux, 0, 0, 1)
+    uy_zm, uy_zp = shift3d_zero(uy, 0, 0, -1), shift3d_zero(uy, 0, 0, 1)
+    uz_zm, uz_zp = shift3d_zero(uz, 0, 0, -1), shift3d_zero(uz, 0, 0, 1)
+
+    nx_m, nx_p = shift3d_zero(nx_h, -1, 0, 0), shift3d_zero(nx_h, 1, 0, 0)
+    ny_m, ny_p = shift3d_zero(ny_h, 0, -1, 0), shift3d_zero(ny_h, 0, 1, 0)
+    nz_m, nz_p = shift3d_zero(nz_h, 0, 0, -1), shift3d_zero(nz_h, 0, 0, 1)
+
+    fx_p = axp * _vof_compress_face_flux(a, ax_p, ux, uy, uz, ux_xp, uy_xp, uz_xp, nx_h, nx_p, c_alpha_smooth)
+    fx_m = axm * _vof_compress_face_flux(ax_m, a, ux_xm, uy_xm, uz_xm, ux, uy, uz, nx_m, nx_h, c_alpha_smooth)
+    fy_p = ayp * _vof_compress_face_flux(a, ay_p, ux, uy, uz, ux_yp, uy_yp, uz_yp, ny_h, ny_p, c_alpha_smooth)
+    fy_m = aym * _vof_compress_face_flux(ay_m, a, ux_ym, uy_ym, uz_ym, ux, uy, uz, ny_m, ny_h, c_alpha_smooth)
+    fz_p = azp * _vof_compress_face_flux(a, az_p, ux, uy, uz, ux_zp, uy_zp, uz_zp, nz_h, nz_p, c_alpha_smooth)
+    fz_m = azm * _vof_compress_face_flux(az_m, a, ux_zm, uy_zm, uz_zm, ux, uy, uz, nz_m, nz_h, c_alpha_smooth)
+    return inv_dx * ((fx_p - fx_m) + (fy_p - fy_m) + (fz_p - fz_m))
+
+
 def _pcg_solve_f64(apply_a, diag_a, rhs, x0, tol, max_it):
     x = x0.copy()
     r = rhs - apply_a(x)
@@ -665,6 +723,7 @@ def build_sk_evolve_two_level_fsi_test():
     u_inf = 0.45
     grav_z = 0.15
     z_ref = 0.08
+    c_alpha_smooth = 0.75
     pcg_max_it = 80
     pcg_tol = 1.0e-10
 
@@ -720,8 +779,15 @@ def build_sk_evolve_two_level_fsi_test():
     gy_scale = 2.0 / np.maximum(nw * (nwym + nwyp), 1.0)
     gz_scale = 2.0 / np.maximum(nw * (nwzm + nwzp), 1.0)
 
+    gs_fm = (
+        2.0 / np.maximum(fm * (fmxm + fmxp), 1.0),
+        2.0 / np.maximum(fm * (fmym + fmyp), 1.0),
+        2.0 / np.maximum(fm * (fmzm + fmzp), 1.0),
+    )
+
     in_flux_w = in_mask * (1.0 - nwxm) * (1.0 - chi) * u_inf
-    brink_denom = 1.0 + dt * gamma_brink * chi
+    chi_in = _smooth5(2.0 * chi - 1.0)
+    brink_denom = 1.0 + dt * gamma_brink * chi_in
     px_arr = np.array([pt[0] for pt in pts], dtype=np.float64).reshape(dims)
     py_arr = np.array([pt[1] for pt in pts], dtype=np.float64).reshape(dims)
     z_arr = np.array([pt[2] - z_ref for pt in pts], dtype=np.float64).reshape(dims)
@@ -733,7 +799,11 @@ def build_sk_evolve_two_level_fsi_test():
     gz_zm = 0.5 * grav_z * (z_arr + shift3d_zero(z_arr, 0, 0, -1))
     gz_zp = 0.5 * grav_z * (z_arr + shift3d_zero(z_arr, 0, 0, 1))
     dt_over_dx = dt * inv_dx
+    cym, cyp = shift3d_zero(chi, 0, -1, 0), shift3d_zero(chi, 0, 1, 0)
+    czm, czp = shift3d_zero(chi, 0, 0, -1), shift3d_zero(chi, 0, 0, 1)
     grad_chi_x = fm * inv_2dx * (fmxp * (cxp - chi) + fmxm * (chi - cxm))
+    grad_chi_y = fm * inv_2dx * (fmyp * (cyp - chi) + fmym * (chi - cym))
+    grad_chi_z = fm * inv_2dx * (fmzp * (czp - chi) + fmzm * (chi - czm))
 
     # Sanity check: uniform scalar stays identically constant under smooth-upwind advection across cut cells!
     a_uni = np.ones(dims, dtype=np.float64)
@@ -764,10 +834,12 @@ def build_sk_evolve_two_level_fsi_test():
             px_arr, py_arr, z_arr, sp_wave, t_next, dx, u_inf, rho_water, grav_z, wave, sea_comps, sea_enable
         )
 
-        # 1. Smooth-upwind VOF advection + diffusion + wave/beach relaxation (inlet pinned to alpha0)
+        # 1. Smooth-upwind VOF advection + C-infinity conservative compression + diffusion + wave/beach relaxation
         adv_a = _advect_upwind(a, fuxm, fuxp, fuym, fuyp, fuzm, fuzp, aps, inv_dx)
+        div_c = _vof_compress_div(a, u_x, u_y, u_z, aps, gs_fm, inv_dx, c_alpha_smooth)
+        assert abs(float(np.sum(fm * div_c))) < 1e-13, f"compression flux non-conservative: {np.sum(fm * div_c)}"
         lap_a = cut_laplacian_from_ap(a, aps, inv_dx2)
-        a_step = a + dt * fm * (-adv_a + nu_alpha * lap_a)
+        a_step = a + dt * fm * (-adv_a - div_c + nu_alpha * lap_a)
         a_sp1 = a_step + (a_w - a_step) * sp_wave
         a_sp2 = a_sp1 + (alpha_calm - a_sp1) * sp_calm
         a_next = in_mask * alpha + (1.0 - in_mask) * a_sp2
@@ -869,14 +941,20 @@ def build_sk_evolve_two_level_fsi_test():
         ux_next = in_mask * ux_in + (1.0 - in_mask) * ux_cs
         uy_next = (1.0 - in_mask) * uy_cs
         uz_next = (1.0 - in_mask) * uz_cs
+        cell_vol = dx ** 3
+        p_tot = p_next - rho_phys * grav_z * z_arr
+        g_sq = grad_chi_x ** 2 + grad_chi_y ** 2 + grad_chi_z ** 2
+        ds_mag = (g_sq / np.sqrt(g_sq + 1.0e-12)) * cell_vol
+        visc_x = ux_next * (nu * rho_phys * ds_mag * inv_dx)
+        brink_x = (gamma_brink * ux_next + (ux_next - u_x) * inv_dt) * (chi_in * rho_phys * cell_vol)
+        fx_step = float(np.sum(fm * (p_tot * grad_chi_x * cell_vol + visc_x + brink_x)))
         a, u_x, u_y, u_z, p, t_cur = a_next, ux_next, uy_next, uz_next, p_next, t_next
 
-    cell_vol = dx ** 3
-    rho_f = rho_air + (rho_water - rho_air) * np.clip(a, 0.0, 1.0)
-    p_tot = p - rho_f * grav_z * z_arr
-    out = float(np.sum(cell_vol * fm * (p_tot * grad_chi_x + gamma_brink * chi * rho_f * u_x)))
+    out = fx_step
 
-    phys_enc = rtuple(rho_water, rho_air, nu, nu_alpha, gamma_brink, u_inf, grav_z, z_ref, jint(pcg_max_it))
+    phys_enc = rtuple(
+        rho_water, rho_air, nu, nu_alpha, gamma_brink, u_inf, grav_z, z_ref, c_alpha_smooth, jint(pcg_max_it)
+    )
     print(
         f"sk_evolve_two_level_fsi_f64: dx={dx}, fine_cells={n_fine}, coarse_cells={n_coarse}, "
         f"foil_cells={n_foil_affected}, max_pcg_it={max_pcg_it}, out={out:.12f}"
@@ -914,6 +992,581 @@ def build_sk_evolve_two_level_fsi_test():
     }
 
 
+def _quat_normalize_py(q):
+    qw, qx, qy, qz = q
+    inv = 1.0 / math.sqrt(qw * qw + qx * qx + qy * qy + qz * qz + 1.0e-24)
+    return (qw * inv, qx * inv, qy * inv, qz * inv)
+
+
+def _quat_mul_py(a, b):
+    aw, ax, ay, az = a
+    bw, bx, by, bz = b
+    return (
+        aw * bw - ax * bx - ay * by - az * bz,
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+    )
+
+
+def _quat_to_euler_zyx_py(q):
+    qw, qx, qy, qz = q
+    roll = math.atan2(2.0 * (qw * qx + qy * qz), 1.0 - 2.0 * (qx * qx + qy * qy))
+    sinp = max(-0.999999, min(0.999999, 2.0 * (qw * qy - qz * qx)))
+    pitch = math.atan2(sinp, math.sqrt(1.0 - sinp * sinp))
+    yaw = math.atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz))
+    return (roll, pitch, yaw)
+
+
+def _rigid6_step_py(st, force_w, moment_w, cfg, dt):
+    cg, quat, vel, omega, acc_eff, alpha_b_eff, limit_hits = st
+    mass, ib, gravity, gamma, omega_moor, f_tare, m_tare, pos_lim, cg_ref, dof_mask = cfg
+    act_t = [1.0 if ((dof_mask >> a) & 1) else 0.0 for a in range(3)]
+    act_r = [1.0 if ((dof_mask >> (3 + a)) & 1) else 0.0 for a in range(3)]
+    any_t = 1.0 if sum(act_t) > 0.5 else 0.0
+    inv_m = any_t / (mass if any_t > 0.5 else 1.0)
+    om = max(omega_moor, 0.0)
+    k_xy = 1.25 * mass * om * om
+    c_xy = 2.0 * 0.42 * 1.25 * mass * om
+    k_psi = 1.25 * ib[2] * om * om
+    c_psi = 2.0 * 0.42 * 1.25 * ib[2] * om
+    _, _, yaw_cur = _quat_to_euler_zyx_py(quat)
+
+    f_net = (
+        force_w[0] - f_tare[0] - k_xy * (cg[0] - cg_ref[0]) - c_xy * vel[0],
+        force_w[1] - f_tare[1] - k_xy * (cg[1] - cg_ref[1]) - c_xy * vel[1],
+        force_w[2] - mass * gravity - f_tare[2],
+    )
+    m_world = (
+        moment_w[0] - m_tare[0],
+        moment_w[1] - m_tare[1],
+        moment_w[2] - m_tare[2] - k_psi * yaw_cur - c_psi * omega[2],
+    )
+
+    cg_n, vel_n, acc_n = [], [], []
+    hits_n = int(limit_hits)
+    for a in range(3):
+        act = act_t[a]
+        a_new = act * ((1.0 - gamma) * acc_eff[a] + gamma * (f_net[a] * inv_m))
+        v_raw = act * (vel[a] + dt * a_new)
+        p_raw = cg[a] + act * (dt * v_raw)
+        d_raw = p_raw - cg_ref[a]
+        lim = pos_lim[a]
+        d_clamped = max(-lim, min(lim, d_raw))
+        p_new = (cg_ref[a] + d_clamped) if act > 0.5 else cg[a]
+        over_hi = act > 0.5 and d_raw > lim
+        over_lo = act > 0.5 and d_raw < -lim
+        if over_hi or over_lo:
+            hits_n += 1
+        v_new = 0.0 if ((over_hi and v_raw > 0.0) or (over_lo and v_raw < 0.0)) else v_raw
+        cg_n.append(p_new)
+        vel_n.append(v_new)
+        acc_n.append(a_new)
+
+    rot_t = quat_to_rot_transpose(quat)
+    wb_raw = [sum(rot_t[a][j] * omega[j] for j in range(3)) for a in range(3)]
+    mb = [sum(rot_t[a][j] * m_world[j] for j in range(3)) for a in range(3)]
+    wb = [act_r[a] * wb_raw[a] for a in range(3)]
+    gyro = [
+        (ib[2] - ib[1]) * wb[1] * wb[2],
+        (ib[0] - ib[2]) * wb[2] * wb[0],
+        (ib[1] - ib[0]) * wb[0] * wb[1],
+    ]
+    wb_new, ab_n = [], []
+    for a in range(3):
+        inv_i = act_r[a] / (ib[a] if act_r[a] > 0.5 else 1.0)
+        a_new = act_r[a] * ((1.0 - gamma) * alpha_b_eff[a] + gamma * ((mb[a] - gyro[a]) * inv_i))
+        wn = act_r[a] * (wb[a] + dt * a_new)
+        wb_new.append(wn)
+        ab_n.append(a_new)
+
+    dth = [wb_new[a] * dt for a in range(3)]
+    th2 = sum(x * x for x in dth)
+    if th2 > 1.0e-16:
+        th = math.sqrt(th2)
+        c = math.cos(0.5 * th)
+        s = math.sin(0.5 * th) / th
+    else:
+        c = 1.0 - 0.125 * th2
+        s = 0.5 - th2 / 48.0
+    dq = (c, s * dth[0], s * dth[1], s * dth[2])
+    q_n = _quat_normalize_py(_quat_mul_py(quat, dq))
+    rot_tn = quat_to_rot_transpose(q_n)
+    # R_n = rot_tn^T maps body -> world
+    omega_n = tuple(sum(rot_tn[j][i] * wb_new[j] for j in range(3)) for i in range(3))
+    return (tuple(cg_n), q_n, tuple(vel_n), omega_n, tuple(acc_n), tuple(ab_n), hits_n)
+
+
+def _encode_quat(q):
+    return rtuple(rtuple(float(q[0]), float(q[1])), rtuple(float(q[2]), float(q[3])))
+
+
+def _encode_rigid6_state(st):
+    cg, q, vel, omega, acc, ab, limit_hits = st
+    return rtuple(vec3(cg), _encode_quat(q), vec3(vel), vec3(omega), vec3(acc), vec3(ab), jint(limit_hits))
+
+
+def _encode_rigid6_cfg(cfg):
+    mass, ib, gravity, gamma, om, f_tare, m_tare, pos_lim, cg_ref, dof_mask = cfg
+    return rtuple(
+        float(mass), vec3(ib), float(gravity), float(gamma), float(om),
+        vec3(f_tare), vec3(m_tare), vec3(pos_lim), vec3(cg_ref), jint(dof_mask),
+    )
+
+
+def _encode_fluid_state(a, ux, uy, uz, p):
+    n = a.size
+    return rtuple(
+        [float(x) for x in a.reshape(-1)],
+        [vec3((ux.reshape(-1)[i], uy.reshape(-1)[i], uz.reshape(-1)[i])) for i in range(n)],
+        [float(x) for x in p.reshape(-1)],
+    )
+
+
+def _encode_6dof_out(cg, rpy, vel, omega, mean_f, mean_m, mean_mot_sq, limit_hits):
+    return rtuple(
+        vec3(cg), vec3(rpy), vec3(vel), vec3(omega),
+        vec3(mean_f), vec3(mean_m), vec3(mean_mot_sq), jint(limit_hits),
+    )
+
+
+def _run_6dof_step_py(
+    a, u_x, u_y, u_z, p, rig, t_cur,
+    pts, dims, dx, dt, alpha0,
+    fm, nw, in_mask, p_free, sp_wave, sp_calm,
+    fmxm, fmxp, fmym, fmyp, fmzm, fmzp,
+    nwxm, nwxp, nwym, nwyp, nwzm, nwzp,
+    gx_scale, gy_scale, gz_scale, gs_fm,
+    px_arr, py_arr, z_arr, alpha_calm,
+    gz_xm, gz_xp, gz_ym, gz_yp, gz_zm, gz_zp,
+    phys, wave, sea_comps, sea_enable, rig_cfg,
+    brick, piv, demi, foils4, eps_sdf,
+    move_scale,
+):
+    rho_water, rho_air, nu, nu_alpha, gamma_brink, u_inf, grav_z, z_ref, c_alpha_smooth, pcg_max_it = phys
+    nx, ny, nz = dims
+    inv_dx = 1.0 / dx
+    inv_2dx = 0.5 * inv_dx
+    inv_dx2 = inv_dx * inv_dx
+    inv_dt = 1.0 / dt
+    dt_over_dx = dt * inv_dx
+    sigma_reg = 1.0e-10 * inv_dx2 / rho_water
+    d_pin = inv_dx2 / rho_water
+    pcg_tol = 1.0e-10
+
+    cg, q, vel_cg, omega_cg, _, _, _ = rig
+    t_next = t_cur + dt
+
+    # Evaluate hybrid craft chi at live pose
+    chi = np.zeros(dims, dtype=np.float64)
+    idx = 0
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                phi_c, _ = eval_two_level_craft_py(brick, cg, piv, q, demi, foils4, pts[idx], use_obb_skip=True)
+                chi_c = smoothstep_chi(phi_c, eps_sdf) * fm[ix, iy, iz]
+                if fm[ix, iy, iz] > 0.5:
+                    assert 0.01 < chi_c < 0.99, f"6dof pt {(ix, iy, iz)} left smooth chi band: chi={chi_c}"
+                chi[ix, iy, iz] = chi_c
+                idx += 1
+
+    aps, (cxm, cxp, _, _) = compute_face_apertures(chi, fm)
+    cym, cyp = shift3d_zero(chi, 0, -1, 0), shift3d_zero(chi, 0, 1, 0)
+    czm, czp = shift3d_zero(chi, 0, 0, -1), shift3d_zero(chi, 0, 0, 1)
+    ap_ps, _ = compute_face_apertures(chi, nw)
+    apx_re, apx_im, apy_re, apy_im, apz_re, apz_im = ap_ps
+    u_in = np.clip(2.0 * chi - 1.0, 0.0, 1.0)
+    chi_in = u_in * u_in * u_in * (u_in * (u_in * 6.0 - 15.0) + 10.0)
+    brink_denom = 1.0 + dt * gamma_brink * chi_in
+    grad_chi_x = fm * inv_2dx * (fmxp * (cxp - chi) + fmxm * (chi - cxm))
+    grad_chi_y = fm * inv_2dx * (fmyp * (cyp - chi) + fmym * (chi - cym))
+    grad_chi_z = fm * inv_2dx * (fmzp * (czp - chi) + fmzm * (chi - czm))
+    in_flux_w = in_mask * (1.0 - nwxm) * (1.0 - chi) * u_inf
+
+    # Rigid-body velocity field ub = move_scale * (vel_cg + omega_cg x (pt - cg))
+    rx = px_arr - cg[0]
+    ry = py_arr - cg[1]
+    rz = (z_arr + z_ref) - cg[2]
+    ub_x = move_scale * (vel_cg[0] + omega_cg[1] * rz - omega_cg[2] * ry)
+    ub_y = move_scale * (vel_cg[1] + omega_cg[2] * rx - omega_cg[0] * rz)
+    ub_z = move_scale * (vel_cg[2] + omega_cg[0] * ry - omega_cg[1] * rx)
+
+    fuxm = 0.5 * (u_x + shift3d_zero(u_x, -1, 0, 0))
+    fuxp = 0.5 * (u_x + shift3d_zero(u_x, 1, 0, 0))
+    fuym = 0.5 * (u_y + shift3d_zero(u_y, 0, -1, 0))
+    fuyp = 0.5 * (u_y + shift3d_zero(u_y, 0, 1, 0))
+    fuzm = 0.5 * (u_z + shift3d_zero(u_z, 0, 0, -1))
+    fuzp = 0.5 * (u_z + shift3d_zero(u_z, 0, 0, 1))
+
+    a_w, vx_w, vy_w, vz_w, prgh_w = _eval_stokes_sea_target(
+        px_arr, py_arr, z_arr, sp_wave, t_next, dx, u_inf, rho_water, grav_z, wave, sea_comps, sea_enable
+    )
+
+    # 1. Flux-form conservative VOF advection + compression + diffusion + wave/beach sponge
+    adv_a = _advect_upwind(a, fuxm, fuxp, fuym, fuyp, fuzm, fuzp, aps, inv_dx)
+    div_c = _vof_compress_div(a, u_x, u_y, u_z, aps, gs_fm, inv_dx, c_alpha_smooth)
+    lap_a = cut_laplacian_from_ap(a, aps, inv_dx2)
+    a_adv = a + dt * fm * (-adv_a - div_c + nu_alpha * lap_a)
+    a_sp1 = a_adv + (a_w - a_adv) * sp_wave
+    a_sp2 = a_sp1 + (alpha_calm - a_sp1) * sp_calm
+    a_next = in_mask * alpha0 + (1.0 - in_mask) * a_sp2
+    assert np.all((a_next > 0.02) & (a_next < 0.98)), f"6dof alpha left smooth band: [{a_next.min()}, {a_next.max()}]"
+
+    # 2. Momentum predictor with moving-hull Brinkman penalization towards ub
+    adv_ux = _advect_upwind(u_x, fuxm, fuxp, fuym, fuyp, fuzm, fuzp, aps, inv_dx)
+    adv_uy = _advect_upwind(u_y, fuxm, fuxp, fuym, fuyp, fuzm, fuzp, aps, inv_dx)
+    adv_uz = _advect_upwind(u_z, fuxm, fuxp, fuym, fuyp, fuzm, fuzp, aps, inv_dx)
+    lap_ux = cut_laplacian_from_ap(u_x, aps, inv_dx2)
+    lap_uy = cut_laplacian_from_ap(u_y, aps, inv_dx2)
+    lap_uz = cut_laplacian_from_ap(u_z, aps, inv_dx2)
+    pen = dt * gamma_brink * chi_in
+    ux_pred = fm * (u_x + dt * (-adv_ux + nu * lap_ux) + pen * ub_x) / brink_denom
+    uy_pred = fm * (u_y + dt * (-adv_uy + nu * lap_uy) + pen * ub_y) / brink_denom
+    uz_pred = fm * (u_z + dt * (-adv_uz + nu * lap_uz) + pen * ub_z) / brink_denom
+
+    ux_in = (1.0 - chi) * u_inf
+    ux_sp = ux_pred + ((1.0 - chi) * vx_w - ux_pred) * sp_wave
+    ux_sp = ux_sp + (ux_in - ux_sp) * sp_calm
+    uy_sp = (uy_pred + ((1.0 - chi) * vy_w - uy_pred) * sp_wave) * (1.0 - sp_calm)
+    uz_sp = (uz_pred + ((1.0 - chi) * vz_w - uz_pred) * sp_wave) * (1.0 - sp_calm)
+    ux_s = in_mask * ux_in + (1.0 - in_mask) * ux_sp
+    uy_s = (1.0 - in_mask) * uy_sp
+    uz_s = (1.0 - in_mask) * uz_sp
+
+    # 3. Variable-density p_rgh Poisson projection with moving-hull piston face fluxes
+    rho_phys = rho_air + (rho_water - rho_air) * np.clip(a_next, 0.0, 1.0)
+    rho_eff = rho_phys * brink_denom
+    rxm, rxp = shift3d_zero(rho_eff, -1, 0, 0), shift3d_zero(rho_eff, 1, 0, 0)
+    rym, ryp = shift3d_zero(rho_eff, 0, -1, 0), shift3d_zero(rho_eff, 0, 1, 0)
+    rzm, rzp = shift3d_zero(rho_eff, 0, 0, -1), shift3d_zero(rho_eff, 0, 0, 1)
+    bx_re = apx_re * 2.0 / (rho_eff + fmxm * rxm + (1.0 - fmxm) * rho_eff)
+    bx_im = apx_im * 2.0 / (rho_eff + fmxp * rxp + (1.0 - fmxp) * rho_eff)
+    by_re = apy_re * 2.0 / (rho_eff + fmym * rym + (1.0 - fmym) * rho_eff)
+    by_im = apy_im * 2.0 / (rho_eff + fmyp * ryp + (1.0 - fmyp) * rho_eff)
+    bz_re = apz_re * 2.0 / (rho_eff + fmzm * rzm + (1.0 - fmzm) * rho_eff)
+    bz_im = apz_im * 2.0 / (rho_eff + fmzp * rzp + (1.0 - fmzp) * rho_eff)
+
+    rpxm, rpxp = shift3d_zero(rho_phys, -1, 0, 0), shift3d_zero(rho_phys, 1, 0, 0)
+    rpym, rpyp = shift3d_zero(rho_phys, 0, -1, 0), shift3d_zero(rho_phys, 0, 1, 0)
+    rpzm, rpzp = shift3d_zero(rho_phys, 0, 0, -1), shift3d_zero(rho_phys, 0, 0, 1)
+    qx_re, qx_im = gz_xm * fmxm * (rho_phys - rpxm), gz_xp * fmxp * (rpxp - rho_phys)
+    qy_re, qy_im = gz_ym * fmym * (rho_phys - rpym), gz_yp * fmyp * (rpyp - rho_phys)
+    qz_re, qz_im = gz_zm * fmzm * (rho_phys - rpzm), gz_zp * fmzp * (rpzp - rho_phys)
+
+    usxm, usxp = shift3d_zero(ux_s, -1, 0, 0), shift3d_zero(ux_s, 1, 0, 0)
+    usym, usyp = shift3d_zero(uy_s, 0, -1, 0), shift3d_zero(uy_s, 0, 1, 0)
+    uszm, uszp = shift3d_zero(uz_s, 0, 0, -1), shift3d_zero(uz_s, 0, 0, 1)
+    ubxm, ubxp = shift3d_zero(ub_x, -1, 0, 0), shift3d_zero(ub_x, 1, 0, 0)
+    ubym, ubyp = shift3d_zero(ub_y, 0, -1, 0), shift3d_zero(ub_y, 0, 1, 0)
+    ubzm, ubzp = shift3d_zero(ub_z, 0, 0, -1), shift3d_zero(ub_z, 0, 0, 1)
+
+    hx_e, hx_w = nw * nwxp - apx_im, nw * nwxm - apx_re
+    hy_n, hy_s = nw * nwyp - apy_im, nw * nwym - apy_re
+    hz_t, hz_b = nw * nwzp - apz_im, nw * nwzm - apz_re
+
+    flx_e = apx_im * (ux_s + 0.5 * fmxp * (usxp - ux_s)) + hx_e * (0.5 * (ub_x + ubxp)) + dt_over_dx * bx_im * qx_im
+    flx_w = apx_re * (ux_s + 0.5 * fmxm * (usxm - ux_s)) + hx_w * (0.5 * (ubxm + ub_x)) + dt_over_dx * bx_re * qx_re + in_flux_w
+    fly_n = apy_im * (uy_s + 0.5 * fmyp * (usyp - uy_s)) + hy_n * (0.5 * (ub_y + ubyp)) + dt_over_dx * by_im * qy_im
+    fly_s = apy_re * (uy_s + 0.5 * fmym * (usym - uy_s)) + hy_s * (0.5 * (ubym + ub_y)) + dt_over_dx * by_re * qy_re
+    flz_t = apz_im * (uz_s + 0.5 * fmzp * (uszp - uz_s)) + hz_t * (0.5 * (ub_z + ubzp)) + dt_over_dx * bz_im * qz_im
+    flz_b = apz_re * (uz_s + 0.5 * fmzm * (uszm - uz_s)) + hz_b * (0.5 * (ubzm + ub_z)) + dt_over_dx * bz_re * qz_re
+    div_us = inv_dx * ((flx_e - flx_w) + (fly_n - fly_s) + (flz_t - flz_b))
+    rhs = p_free * (-inv_dt * div_us)
+    diag_a = p_free * (inv_dx2 * (bx_re + bx_im + by_re + by_im + bz_re + bz_im) + sigma_reg) + (1.0 - p_free) * d_pin
+
+    def apply_a(v):
+        vm = p_free * v
+        vxm, vxp = shift3d_zero(vm, -1, 0, 0), shift3d_zero(vm, 1, 0, 0)
+        vym, vyp = shift3d_zero(vm, 0, -1, 0), shift3d_zero(vm, 0, 1, 0)
+        vzm, vzp = shift3d_zero(vm, 0, 0, -1), shift3d_zero(vm, 0, 0, 1)
+        av_free = inv_dx2 * (
+            bx_re * (vm - vxm) + bx_im * (vm - vxp)
+            + by_re * (vm - vym) + by_im * (vm - vyp)
+            + bz_re * (vm - vzm) + bz_im * (vm - vzp)
+        ) + sigma_reg * vm
+        return p_free * av_free + (1.0 - p_free) * (d_pin * v)
+
+    p_solved, it_used = _pcg_solve_f64(apply_a, diag_a, rhs, p_free * p, pcg_tol, pcg_max_it)
+    p_base = p_free * p_solved
+    p_sp = (p_base + (prgh_w - p_base) * sp_wave) * (1.0 - sp_calm)
+    p_next = p_free * p_sp
+
+    # 4. Matched face-mobility velocity correction
+    pxm, pxp = shift3d_zero(p_next, -1, 0, 0), shift3d_zero(p_next, 1, 0, 0)
+    pym, pyp = shift3d_zero(p_next, 0, -1, 0), shift3d_zero(p_next, 0, 1, 0)
+    pzm, pzp = shift3d_zero(p_next, 0, 0, -1), shift3d_zero(p_next, 0, 0, 1)
+    gpx = inv_2dx * gx_scale * (bx_im * ((pxp - p_next) - qx_im) + bx_re * ((p_next - pxm) - qx_re))
+    gpy = inv_2dx * gy_scale * (by_im * ((pyp - p_next) - qy_im) + by_re * ((p_next - pym) - qy_re))
+    gpz = inv_2dx * gz_scale * (bz_im * ((pzp - p_next) - qz_im) + bz_re * ((p_next - pzm) - qz_re))
+    ux_c = fm * (ux_s - dt * gpx)
+    uy_c = fm * (uy_s - dt * gpy)
+    uz_c = fm * (uz_s - dt * gpz)
+    ux_cs = ux_c + ((1.0 - chi) * vx_w - ux_c) * sp_wave
+    ux_cs = ux_cs + (ux_in - ux_cs) * sp_calm
+    uy_cs = (uy_c + ((1.0 - chi) * vy_w - uy_c) * sp_wave) * (1.0 - sp_calm)
+    uz_cs = (uz_c + ((1.0 - chi) * vz_w - uz_c) * sp_wave) * (1.0 - sp_calm)
+    ux_next = in_mask * ux_in + (1.0 - in_mask) * ux_cs
+    uy_next = (1.0 - in_mask) * uy_cs
+    uz_next = (1.0 - in_mask) * uz_cs
+
+    # 5. Unified momentum-consistent Gauss-Green + interior Brinkman 6-wrench around live cg
+    cell_vol = dx ** 3
+    p_tot = p_next - rho_phys * grav_z * z_arr
+    g_sq = grad_chi_x ** 2 + grad_chi_y ** 2 + grad_chi_z ** 2
+    ds_mag = (g_sq / np.sqrt(g_sq + 1.0e-12)) * cell_vol
+    visc_k = nu * rho_phys * ds_mag * inv_dx
+    brink_k = chi_in * rho_phys * cell_vol
+    df_x = fm * (p_tot * grad_chi_x * cell_vol + visc_k * (ux_next - ub_x) + brink_k * (gamma_brink * (ux_next - ub_x) + (ux_next - u_x) * inv_dt))
+    df_y = fm * (p_tot * grad_chi_y * cell_vol + visc_k * (uy_next - ub_y) + brink_k * (gamma_brink * (uy_next - ub_y) + (uy_next - u_y) * inv_dt))
+    df_z = fm * (p_tot * grad_chi_z * cell_vol + visc_k * (uz_next - ub_z) + brink_k * (gamma_brink * (uz_next - ub_z) + (uz_next - u_z) * inv_dt))
+    force_w = (float(np.sum(df_x)), float(np.sum(df_y)), float(np.sum(df_z)))
+    dm_x = ry * df_z - rz * df_y
+    dm_y = rz * df_x - rx * df_z
+    dm_z = rx * df_y - ry * df_x
+    moment_w = (float(np.sum(dm_x)), float(np.sum(dm_y)), float(np.sum(dm_z)))
+
+    # 6. 6-DOF principal-axis quaternion Newton-Euler + soft-mooring step
+    rig_next = _rigid6_step_py(rig, force_w, moment_w, rig_cfg, dt)
+    return a_next, ux_next, uy_next, uz_next, p_next, rig_next, t_next, force_w, moment_w, it_used
+
+
+def build_sk_6dof_two_level_tests():
+    """Golden fixtures for `sk_step_two_level_6dof_f64` and `@grad sk_evolve_two_level_6dof_f64`."""
+    brick = make_compact_two_level_brick()
+    cg0 = (0.03, -0.02, 0.01)
+    piv = (0.01, 0.01, -0.01)
+    q0 = euler_to_quat(0.05, -0.04, 0.06)
+    vel0_cg = (0.02, -0.015, 0.012)
+    omega0_cg = (0.04, -0.03, 0.025)
+    acc0_cg = (0.01, -0.008, 0.005)
+    ab0_cg = (0.02, -0.015, 0.01)
+    rig0 = (cg0, q0, vel0_cg, omega0_cg, acc0_cg, ab0_cg, 0)
+    demi = 0.28
+    eps_sdf = 1.15
+
+    rot_t0 = quat_to_rot_transpose(q0)
+    dims, dx, pts, _, _, _, _, _ = build_uniform_smooth_grid_3x3x3(
+        brick, cg0, piv, rot_t0, demi, eps_sdf
+    )
+    nx, ny, nz = dims
+    bc_tag = np.zeros(dims, dtype=np.int32)
+    bc_tag[0, :, :] = 4      # BcDirichletInlet (outer x-min)
+    bc_tag[2, :, :] = 3      # BcOpenOutlet
+    bc_tag[0, 0, 0] = 1      # BcWall
+    bc_tag[1, 2, 2] = 2      # BcAtmosphere
+
+    sponge_w = np.zeros(dims, dtype=np.float64)
+    sponge_w[1, 0, :] = 0.45    # active incident wave-maker relaxation
+    sponge_w[1, 1, 0] = 0.40    # active incident wave-maker relaxation
+    sponge_w[1, 1, 2] = -0.45   # active calm absorbing beach relaxation
+
+    def _smooth5(x: np.ndarray) -> np.ndarray:
+        u = np.clip(x, 0.0, 1.0)
+        return u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+
+    is_x_min = 1.0 - shift3d_zero(np.ones(dims, dtype=np.float64), -1, 0, 0)
+    fm = np.isin(bc_tag, (0, 3, 4)).astype(np.float64)
+    nw = (bc_tag != 1).astype(np.float64)
+    in_mask = is_x_min * (bc_tag == 4).astype(np.float64)
+    out_mask = (bc_tag == 3).astype(np.float64)
+    p_free = fm * (1.0 - out_mask)
+    sp_wave = fm * _smooth5(sponge_w)
+    sp_calm = fm * _smooth5(-sponge_w)
+
+    q_strut = euler_to_quat(-0.5 * math.pi, 0.0, 0.0)
+    main_wing = Foil3D(
+        section_kwargs=dict(thickness=0.14, camber=0.025, xCamber=0.62),
+        span_min=0.0, span_max=0.55,
+        chord_root=0.28, chord_tip=0.18,
+        sweep_tip=0.10, dihedral_tip=0.04,
+        twist_root=math.radians(3.0), twist_tip=math.radians(0.5),
+        d_thickness_tip=-0.02, d_camber_tip=-0.005,
+        tip_radius=0.008, cap_min=False,
+        mount_origin=(-0.50, 0.0, -0.35), mount_quat=(1.0, 0.0, 0.0, 0.0),
+        sym_axis=1, sym_value=0.0, demi_off=0.0,
+        csg_op=1, smooth_k=0.18, active=True,
+    )
+    t_strut = Foil3D(
+        section_kwargs=dict(thickness=0.12, camber=0.0, teThickness=0.004),
+        span_min=0.0, span_max=0.38,
+        chord_root=0.20, chord_tip=0.15,
+        sweep_tip=0.02, dihedral_tip=0.0,
+        twist_root=0.0, twist_tip=0.0,
+        tip_radius=0.006, cap_min=True,
+        mount_origin=(-0.48, 0.0, 0.02), mount_quat=q_strut,
+        sym_axis=-1, sym_value=0.0, demi_off=0.0,
+        csg_op=1, smooth_k=0.14, active=True,
+    )
+    foils4 = [main_wing, t_strut, Foil3D(active=False), Foil3D(active=False)]
+
+    dt = 0.012
+    steps = 3
+    phys = (1.0, 0.2, 0.03, 0.025, 10.0, 0.45, 0.15, 0.08, 0.75, 80)
+    rho_water, _, _, _, _, u_inf, grav_z, z_ref, _, _ = phys
+    wave = dict(
+        amp=0.045, kx=1.40, ky=0.35,
+        omega0=1.25, omegaE=1.25 + 1.40 * u_inf,
+        phase0=0.40, depth=1.10,
+    )
+    sea_comps = [
+        dict(amp=0.018, kx=1.85, ky=-0.25, omega0=1.45, omegaE=1.45 + 1.85 * u_inf, phase0=0.90),
+        dict(amp=0.014, kx=1.15, ky=0.55, omega0=1.12, omegaE=1.12 + 1.15 * u_inf, phase0=-0.50),
+    ]
+    sea_enable = 1
+    rig_cfg = (
+        12.0,                   # mass
+        (1.6, 3.2, 3.8),        # inertiaB
+        0.15,                   # gravity (matches phys.gravZ to test explicit -mass*gravity weight!)
+        0.55,                   # gammaRelax
+        0.75,                   # omegaMoor (active soft surge/sway/yaw mooring)
+        (0.05, -0.02, 0.10),    # fTare
+        (0.01, -0.015, 0.005),  # mTare
+        (0.50, 0.50, 0.50),     # posLim (displacement limit around cgRef)
+        (0.01, -0.01, 0.005),   # cgRef (non-zero reference CG to test mooring & displacement clamp!)
+        63,                     # dofMask: all 6 DOFs active!
+    )
+
+    alpha = np.zeros(dims, dtype=np.float64)
+    ux = np.zeros(dims, dtype=np.float64)
+    uy = np.zeros(dims, dtype=np.float64)
+    uz = np.zeros(dims, dtype=np.float64)
+    p_arr = np.zeros(dims, dtype=np.float64)
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                alpha[ix, iy, iz] = 0.55 - 0.16 * (iz - 1) + 0.05 * math.sin(0.9 * ix + 0.7 * iy)
+                ux[ix, iy, iz] = 0.40 + 0.06 * math.cos(0.8 * iy + 0.5 * iz)
+                uy[ix, iy, iz] = 0.05 * math.sin(1.1 * ix - 0.6 * iz)
+                uz[ix, iy, iz] = -0.04 * math.cos(0.7 * ix + 0.9 * iy)
+                p_arr[ix, iy, iz] = 0.12 + 0.05 * (1 - iz) + 0.03 * math.sin(0.6 * ix + 0.8 * iy)
+
+    fmxm, fmxp = shift3d_zero(fm, -1, 0, 0), shift3d_zero(fm, 1, 0, 0)
+    fmym, fmyp = shift3d_zero(fm, 0, -1, 0), shift3d_zero(fm, 0, 1, 0)
+    fmzm, fmzp = shift3d_zero(fm, 0, 0, -1), shift3d_zero(fm, 0, 0, 1)
+    nwxm, nwxp = shift3d_zero(nw, -1, 0, 0), shift3d_zero(nw, 1, 0, 0)
+    nwym, nwyp = shift3d_zero(nw, 0, -1, 0), shift3d_zero(nw, 0, 1, 0)
+    nwzm, nwzp = shift3d_zero(nw, 0, 0, -1), shift3d_zero(nw, 0, 0, 1)
+    gx_scale = 2.0 / np.maximum(nw * (nwxm + nwxp), 1.0)
+    gy_scale = 2.0 / np.maximum(nw * (nwym + nwyp), 1.0)
+    gz_scale = 2.0 / np.maximum(nw * (nwzm + nwzp), 1.0)
+    gs_fm = (
+        2.0 / np.maximum(fm * (fmxm + fmxp), 1.0),
+        2.0 / np.maximum(fm * (fmym + fmyp), 1.0),
+        2.0 / np.maximum(fm * (fmzm + fmzp), 1.0),
+    )
+    px_arr = np.array([pt[0] for pt in pts], dtype=np.float64).reshape(dims)
+    py_arr = np.array([pt[1] for pt in pts], dtype=np.float64).reshape(dims)
+    z_arr = np.array([pt[2] - z_ref for pt in pts], dtype=np.float64).reshape(dims)
+    alpha_calm = _wave_alpha_smooth(z_arr, np.zeros_like(z_arr), dx)
+    gz_xm = 0.5 * grav_z * (z_arr + shift3d_zero(z_arr, -1, 0, 0))
+    gz_xp = 0.5 * grav_z * (z_arr + shift3d_zero(z_arr, 1, 0, 0))
+    gz_ym = 0.5 * grav_z * (z_arr + shift3d_zero(z_arr, 0, -1, 0))
+    gz_yp = 0.5 * grav_z * (z_arr + shift3d_zero(z_arr, 0, 1, 0))
+    gz_zm = 0.5 * grav_z * (z_arr + shift3d_zero(z_arr, 0, 0, -1))
+    gz_zp = 0.5 * grav_z * (z_arr + shift3d_zero(z_arr, 0, 0, 1))
+
+    # Run 3 coupled steps; capture step-1 output for `sk_step_two_level_6dof_f64` and 3-step summary for `sk_evolve_two_level_6dof_f64`
+    a, u_x, u_y, u_z, p, rig, t_cur = alpha.copy(), ux.copy(), uy.copy(), uz.copy(), p_arr.copy(), rig0, 0.0
+    sum_f = [0.0, 0.0, 0.0]
+    sum_m = [0.0, 0.0, 0.0]
+    sum_mot = [0.0, 0.0, 0.0]
+    step1_out = None
+    max_it = 0
+    for k in range(steps):
+        a, u_x, u_y, u_z, p, rig, t_cur, fw, mw, it_used = _run_6dof_step_py(
+            a, u_x, u_y, u_z, p, rig, t_cur,
+            pts, dims, dx, dt, alpha,
+            fm, nw, in_mask, p_free, sp_wave, sp_calm,
+            fmxm, fmxp, fmym, fmyp, fmzm, fmzp,
+            nwxm, nwxp, nwym, nwyp, nwzm, nwzp,
+            gx_scale, gy_scale, gz_scale, gs_fm,
+            px_arr, py_arr, z_arr, alpha_calm,
+            gz_xm, gz_xp, gz_ym, gz_yp, gz_zm, gz_zp,
+            phys, wave, sea_comps, sea_enable, rig_cfg,
+            brick, piv, demi, foils4, eps_sdf,
+            1.0,
+        )
+        max_it = max(max_it, it_used)
+        if k == 0:
+            step1_out = rtuple(
+                _encode_fluid_state(a, u_x, u_y, u_z, p),
+                rtuple(_encode_rigid6_state(rig), rtuple(float(t_cur), rtuple(vec3(fw), vec3(mw)))),
+            )
+        rpy = _quat_to_euler_zyx_py(rig[1])
+        d_heave = rig[0][2] - cg0[2]
+        for j in range(3):
+            sum_f[j] += fw[j]
+            sum_m[j] += mw[j]
+        sum_mot[0] += d_heave * d_heave
+        sum_mot[1] += rpy[0] * rpy[0]
+        sum_mot[2] += rpy[1] * rpy[1]
+
+    inv_s = 1.0 / steps
+    ev_out = _encode_6dof_out(
+        rig[0], _quat_to_euler_zyx_py(rig[1]), rig[2], rig[3],
+        tuple(x * inv_s for x in sum_f),
+        tuple(x * inv_s for x in sum_m),
+        tuple(x * inv_s for x in sum_mot),
+        rig[6],
+    )
+
+    bc_tag_flat = [jint(int(x)) for x in bc_tag.reshape(-1)]
+    sponge_w_flat = [float(x) for x in sponge_w.reshape(-1)]
+    alpha0_flat = [float(x) for x in alpha.reshape(-1)]
+    vel0_flat = [vec3((ux.reshape(-1)[i], uy.reshape(-1)[i], uz.reshape(-1)[i])) for i in range(nx * ny * nz)]
+    p0_flat = [float(x) for x in p_arr.reshape(-1)]
+    phys_enc = rtuple(*phys[:9], jint(phys[9]))
+    pts_enc = [vec3(pt) for pt in pts]
+    pool_enc = [float(x) for x in brick["pool_f64"]]
+    slots_enc = [jint(int(s)) for s in brick["slots"]]
+    coarse_enc = [float(x) for x in brick["coarse_f64"]]
+    bdims_enc = encode_two_level_dims(brick)
+    bgeom_enc = encode_two_level_geom(brick, as_f32=False)
+    foils_enc = [pack_foil3d(f) for f in foils4]
+    wave_enc = _encode_wave(wave)
+    sea_enc = [_encode_sea_comp(c) for c in sea_comps]
+    rig0_enc = _encode_rigid6_state(rig0)
+    rig_cfg_enc = _encode_rigid6_cfg(rig_cfg)
+
+    print(
+        f"sk_evolve_two_level_6dof_f64: steps={steps}, dofMask=63, max_pcg_it={max_it}, "
+        f"cg_end={[round(x, 6) for x in rig[0]]}, meanF={[round(x * inv_s, 6) for x in sum_f]}"
+    )
+
+    step_prob = {
+        "id": "sk_step_two_level_6dof_f64",
+        "tol": 1e-10,
+        "tests": [{
+            "in": [
+                pts_enc, bc_tag_flat, sponge_w_flat, alpha0_flat,
+                _encode_fluid_state(alpha, ux, uy, uz, p_arr),
+                rig0_enc, 0.0,
+                rtuple(jint(nx), jint(ny), jint(nz)), dx, dt,
+                phys_enc, wave_enc, sea_enc, jint(sea_enable), rig_cfg_enc,
+                pool_enc, slots_enc, coarse_enc, bdims_enc, bgeom_enc,
+                vec3(piv), demi, foils_enc, eps_sdf,
+            ],
+            "out": step1_out,
+        }],
+    }
+    evolve_prob = {
+        "id": "sk_evolve_two_level_6dof_f64",
+        "tol": 1e-10,
+        "tests": [{
+            "in": [
+                pts_enc, bc_tag_flat, sponge_w_flat, alpha0_flat, vel0_flat, p0_flat,
+                rig0_enc,
+                rtuple(jint(nx), jint(ny), jint(nz)), dx, dt, jint(steps),
+                phys_enc, wave_enc, sea_enc, jint(sea_enable), rig_cfg_enc,
+                pool_enc, slots_enc, coarse_enc, bdims_enc, bgeom_enc,
+                vec3(piv), demi, foils_enc, eps_sdf,
+            ],
+            "out": ev_out,
+        }],
+    }
+    return step_prob, evolve_prob
+
+
 def build_vof3_evolve_two_level_test():
     brick = make_compact_two_level_brick()
     cg = (0.03, -0.02, 0.01)
@@ -929,6 +1582,7 @@ def build_vof3_evolve_two_level_test():
     nx, ny, nz = dims
     dt = 0.010
     diff = 0.03
+    c_alpha_smooth = 0.85
     steps = 6
 
     alpha = np.zeros(dims, dtype=np.float64)
@@ -947,8 +1601,14 @@ def build_vof3_evolve_two_level_test():
     alpha0_flat = [float(x) for x in alpha.reshape(-1)]
     vel_flat = [vec3((ux.reshape(-1)[i], uy.reshape(-1)[i], uz.reshape(-1)[i])) for i in range(nx * ny * nz)]
 
-    aps, _ = compute_face_apertures(chi, fm)
-    axm, axp, aym, ayp, azm, azp = aps
+    aps, (_, _, fmxm, fmxp) = compute_face_apertures(chi, fm)
+    fmym, fmyp = shift3d_zero(fm, 0, -1, 0), shift3d_zero(fm, 0, 1, 0)
+    fmzm, fmzp = shift3d_zero(fm, 0, 0, -1), shift3d_zero(fm, 0, 0, 1)
+    gs_fm = (
+        2.0 / np.maximum(fm * (fmxm + fmxp), 1.0),
+        2.0 / np.maximum(fm * (fmym + fmyp), 1.0),
+        2.0 / np.maximum(fm * (fmzm + fmzp), 1.0),
+    )
 
     fuxm = 0.5 * (ux + shift3d_zero(ux, -1, 0, 0))
     fuxp = 0.5 * (ux + shift3d_zero(ux, 1, 0, 0))
@@ -958,31 +1618,18 @@ def build_vof3_evolve_two_level_test():
     fuzp = 0.5 * (uz + shift3d_zero(uz, 0, 0, 1))
 
     inv_dx = 1.0 / dx
-    inv_2dx = 0.5 * inv_dx
     inv_dx2 = inv_dx * inv_dx
     a = alpha.copy()
     for _ in range(steps):
-        a_xm = shift3d_zero(a, -1, 0, 0)
-        a_xp = shift3d_zero(a, 1, 0, 0)
-        a_ym = shift3d_zero(a, 0, -1, 0)
-        a_yp = shift3d_zero(a, 0, 1, 0)
-        a_zm = shift3d_zero(a, 0, 0, -1)
-        a_zp = shift3d_zero(a, 0, 0, 1)
-        adv_term = inv_2dx * (
-            axp * fuxp * (a_xp - a) + axm * fuxm * (a - a_xm)
-            + ayp * fuyp * (a_yp - a) + aym * fuym * (a - a_ym)
-            + azp * fuzp * (a_zp - a) + azm * fuzm * (a - a_zm)
-        )
-        lap = inv_dx2 * (
-            axp * (a_xp - a) - axm * (a - a_xm)
-            + ayp * (a_yp - a) - aym * (a - a_ym)
-            + azp * (a_zp - a) - azm * (a - a_zm)
-        )
-        a = a + dt * fm * (-adv_term + diff * lap)
+        adv_a = _advect_upwind(a, fuxm, fuxp, fuym, fuyp, fuzm, fuzp, aps, inv_dx)
+        div_c = _vof_compress_div(a, ux, uy, uz, aps, gs_fm, inv_dx, c_alpha_smooth)
+        assert abs(float(np.sum(fm * div_c))) < 1e-13, f"vof3 compression flux non-conservative: {np.sum(fm * div_c)}"
+        lap = cut_laplacian_from_ap(a, aps, inv_dx2)
+        a = a + dt * fm * (-adv_a - div_c + diff * lap)
 
     out = float(np.sum((dx ** 3) * fm * a * (1.0 - chi)))
 
-    print(f"vof3_evolve_two_level_f64: dx={dx}, fine_cells={n_fine}, coarse_cells={n_coarse}, out={out:.12f}")
+    print(f"vof3_evolve_two_level_f64: dx={dx}, fine_cells={n_fine}, coarse_cells={n_coarse}, cAlphaSmooth={c_alpha_smooth}, out={out:.12f}")
     return {
         "id": "vof3_evolve_two_level_f64",
         "tol": 1e-11,
@@ -996,6 +1643,7 @@ def build_vof3_evolve_two_level_test():
                 dx,
                 dt,
                 diff,
+                c_alpha_smooth,
                 jint(steps),
                 [float(x) for x in brick["pool_f64"]],
                 [jint(int(s)) for s in brick["slots"]],
@@ -1015,10 +1663,13 @@ def main() -> int:
     with open(sk_path, "r", encoding="utf-8") as f:
         sk_probs = json.load(f)
     sk_kept = [p for p in sk_probs if p["id"] not in SK_NEW_IDS]
+    step_6dof_prob, evolve_6dof_prob = build_sk_6dof_two_level_tests()
     sk_new = [
         build_sk0_two_level_tests(sk_kept),
         build_sk0_two_level_craft_tests(sk_kept),
         build_sk_evolve_two_level_fsi_test(),
+        step_6dof_prob,
+        evolve_6dof_prob,
     ]
     with open(sk_path, "w", encoding="utf-8") as f:
         json.dump(sk_kept + sk_new, f)

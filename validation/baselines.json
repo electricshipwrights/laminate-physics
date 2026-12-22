@@ -184,5 +184,29 @@
       "0.60": 16.8,
       "0.80": 15.0
     }
+  },
+  "seakeeping_6dof_regression_bounds": {
+    "description": "Recorded regression & analytic tolerance bounds for scripts/validate_seakeeping_6dof.py (Journee 1992 Wigley IV roll decay + closed-tank moving-hull exterior water volume conservation, plus coarse-grid head/oblique/JONSWAP wave smoke tests on in-kernel 6-DOF cut-cell FSI).",
+    "roll_decay_wigley4": {
+      "citation": "Journee (1992) Wigley IV (L=3.0m, B=0.6m, T=0.1875m, phi0=10 deg, dx=0.08m, dt=0.008s, gammaRelax=0.85 semi-implicit Euler)",
+      "mx_10deg_analytic_Nm": -24.21,
+      "mx_10deg_rel_max": 0.20,
+      "period_analytic_s": 1.503,
+      "period_rel_max": 0.15,
+      "vol_drift_rel_max": 0.001,
+      "zeta_min": 0.015,
+      "zeta_max": 0.080
+    },
+    "waves_wigley4_coarse": {
+      "citation": "Coarse-grid 30x14x12 (dx=0.22m, dt=0.015s, gammaRelax=0.75) multi-period wave smoke test on Wigley IV hull (head 180 deg, oblique 135 deg, and directional JONSWAP vs calm control; in-repo linear STF values are printed as a fine-grid reference only, not a coarse-grid tolerance target)",
+      "head_heave_rao_min": 0.15,
+      "head_pitch_rao_min": 0.20,
+      "head_calm_ratio_min": 3.0,
+      "oblique_roll_amp_deg_min": 1.0,
+      "oblique_heave_rao_min": 0.04,
+      "jonswap_heave_calm_ratio_min": 1.8,
+      "jonswap_pitch_calm_ratio_min": 2.0,
+      "jonswap_roll_sigma_deg_min": 1.0
+    }
   }
 }

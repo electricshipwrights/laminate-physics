@@ -229,6 +229,102 @@ def cutAdvectUpwind[T: Float, N](
     }.toBuf
 }
 
+// Boundary-aware C-infinity smoothed cell-centered VOF interface normal:
+// `nHat = grad_ap(alpha) / sqrt(|grad_ap(alpha)|^2 + epsN^2)`, with `epsN = 1e-4 * invDx`.
+// Uses cut-cell face apertures `ap` and fluid-domain gradient normalization `gScaleFm = cutGradScale(fm, dims)`
+// so solid walls, atmosphere boundaries, and immersed hull cut cells do not create spurious normals.
+def cutVofNormal[T: Float, N](
+  alpha:    Buf[T, N],
+  ap:       CutFace3[T, N],
+  gScaleFm: Buf[Vec3[T], N],
+  dims:     (I32, I32, I32),
+  invDx:    T,
+): Buf[Vec3[T], N] = {
+  val inv2Dx = 0.5 * invDx
+  val epsN2 = 1.0e-8 * invDx * invDx
+  val nbr6 = pullNbr6Zero(alpha.view, dims)
+  alpha.view
+    .zip(gScaleFm.view)
+    .zip(ap._1.view.zip(ap._2.view).zip(ap._3.view))
+    .zip(nbr6)
+    .map { (rest, aNbr) =>
+      val ((ai, gs), ((ax, ay), az)) = rest
+      val ((axm, axp), ((aym, ayp), (azm, azp))) = aNbr
+      val gx = inv2Dx * gs.x * (ax.im * (axp - ai) + ax.re * (ai - axm))
+      val gy = inv2Dx * gs.y * (ay.im * (ayp - ai) + ay.re * (ai - aym))
+      val gz = inv2Dx * gs.z * (az.im * (azp - ai) + az.re * (ai - azm))
+      val invMag = 1.0 / (gx * gx + gy * gy + gz * gz + epsN2).sqrt
+      Vec3(gx * invMag, gy * invMag, gz * invMag)
+    }.toBuf
+}
+
+// Conservative C-infinity smooth donor-acceptor Weller / Olsson-Kreiss VOF compressive face flux
+// across face `(L -> R)`:
+// `F_c = cAlphaSmooth * (v_c^+ * p_+(aL) * p_+(1 - aR) + v_c^- * p_+(aR) * p_+(1 - aL))`,
+// where `v_c = |u_f|_smooth * 0.5 * (nL + nR)`, `u_f = 0.5 * (uL + uR)`, and `p_+ = cutPosSmooth`.
+// Strictly symmetric on `(L, R)` for exact discrete volume conservation, C-infinity everywhere
+// (no kinks at `alpha = 0, 1`, `u = 0`, or `cAlphaSmooth = 0`), vanishes on sharp 1-cell interfaces
+// and uniform fields, guarantees `[0, 1]` boundedness under CFL, and equals exact `0.0` when `cAlphaSmooth == 0.0`.
+def cutVofCompressFaceFlux[T: Float](
+  aL:           T,
+  aR:           T,
+  uL:           Vec3[T],
+  uR:           Vec3[T],
+  nL:           T,
+  nR:           T,
+  cAlphaSmooth: T,
+): T = {
+  val ufx = 0.5 * (uL.x + uR.x)
+  val ufy = 0.5 * (uL.y + uR.y)
+  val ufz = 0.5 * (uL.z + uR.z)
+  val uMag = (ufx * ufx + ufy * ufy + ufz * ufz + 1.0e-12).sqrt
+  val vc = uMag * 0.5 * (nL + nR)
+  val vcPos = cutPosSmooth(vc)
+  val vcNeg = cutNegSmooth(vc)
+  val fPos = cutPosSmooth(aL) * cutPosSmooth(1.0 - aR)
+  val fNeg = cutPosSmooth(aR) * cutPosSmooth(1.0 - aL)
+  cAlphaSmooth * (vcPos * fPos + vcNeg * fNeg)
+}
+
+// Conservative 3D cut-cell VOF interface compression divergence `div(ap * F_c)` across `(x, y, z)` faces.
+// Multiplies each face flux by its symmetric cut-cell face aperture `ap` (zero across walls, atmosphere,
+// solid hull faces, and `Halo.Zero` outer boundaries) so discrete volume telescopes to zero on interior
+// faces and `cAlphaSmooth == 0.0` recovers pure smooth-upwind with zero change.
+def cutVofCompressDiv[T: Float, N](
+  alpha:        Buf[T, N],
+  vel:          Buf[Vec3[T], N],
+  ap:           CutFace3[T, N],
+  gScaleFm:     Buf[Vec3[T], N],
+  dims:         (I32, I32, I32),
+  invDx:        T,
+  cAlphaSmooth: T,
+): Buf[T, N] = {
+  val nHat = cutVofNormal(alpha, ap, gScaleFm, dims, invDx)
+  val aNbr6 = pullNbr6Zero(alpha.view, dims)
+  val uNbr6 = pullNbr6Zero(vel.view, dims)
+  val nNbr6 = pullNbr6Zero(nHat.view, dims)
+  alpha.view
+    .zip(vel.view)
+    .zip(nHat.view)
+    .zip(ap._1.view.zip(ap._2.view).zip(ap._3.view))
+    .zip(aNbr6)
+    .zip(uNbr6)
+    .zip(nNbr6)
+    .map { (rest, nNbr) =>
+      val (((((ai, ui), ni), ((ax, ay), az)), aNbr), uNbr) = rest
+      val ((axm, axp), ((aym, ayp), (azm, azp))) = aNbr
+      val ((uxm, uxp), ((uym, uyp), (uzm, uzp))) = uNbr
+      val ((nxm, nxp), ((nym, nyp), (nzm, nzp))) = nNbr
+      val fxP = ax.im * cutVofCompressFaceFlux(ai, axp, ui, uxp, ni.x, nxp.x, cAlphaSmooth)
+      val fxM = ax.re * cutVofCompressFaceFlux(axm, ai, uxm, ui, nxm.x, ni.x, cAlphaSmooth)
+      val fyP = ay.im * cutVofCompressFaceFlux(ai, ayp, ui, uyp, ni.y, nyp.y, cAlphaSmooth)
+      val fyM = ay.re * cutVofCompressFaceFlux(aym, ai, uym, ui, nym.y, ni.y, cAlphaSmooth)
+      val fzP = az.im * cutVofCompressFaceFlux(ai, azp, ui, uzp, ni.z, nzp.z, cAlphaSmooth)
+      val fzM = az.re * cutVofCompressFaceFlux(azm, ai, uzm, ui, nzm.z, ni.z, cAlphaSmooth)
+      invDx * ((fxP - fxM) + (fyP - fyM) + (fzP - fzM))
+    }.toBuf
+}
+
 // Symmetric face mobilities along one axis: `beta_{ij} = apP_{ij} * 2 / (rhoEff_i + rhoEff_j)` with
 // fluid-side density on open fluid-atmosphere faces (`fm_j == 0 => use rhoEff_i`).
 def cutAxisMobility[T: Float, N](
@@ -313,6 +409,69 @@ def cutFaceBuoyancy[T: Float, N](
   cutAxisBuoyancy(rhoPhys, fmNbr._2, gzFace._2, dims, (0, 1, 0)),
   cutAxisBuoyancy(rhoPhys, fmNbr._3, gzFace._3, dims, (0, 0, 1)),
 )
+
+// Piezometric `p_rgh` pressure-Poisson RHS with moving-hull piston face fluxes:
+// `rhs = -pFree / dt * div(a_f * u*_f + a_hull_f * u_b,f + (dt / dx) * beta_f * buoy_f + inFluxW_x-)`,
+// where `a_hull_f = nw_i * nw_j - a_f` is the solid-body face fraction on non-wall faces (zero on fixed
+// tank walls and open fluid faces) and `u_b,f = 0.5 * (u_b,i + u_b,j)` is the rigid-body face velocity.
+// Reduces bit-identically to `cutPrghRhs` when `velBody == 0`.
+def cutPrghRhsMoving[T: Float, N](
+  velStar: Buf[Vec3[T], N],
+  velBody: Buf[Vec3[T], N],
+  pFree:   Buf[T, N],
+  nw:      Buf[T, N],
+  inFluxW: Buf[T, N],
+  apP:     CutFace3[T, N],
+  beta:    CutFace3[T, N],
+  buoy:    CutFace3[T, N],
+  fmNbr:   CutFace3[T, N],
+  dims:    (I32, I32, I32),
+  invDx:   T,
+  dt:      T,
+): Buf[T, N] = {
+  val invDt = 1.0 / dt
+  val dtOverDx = dt * invDx
+  val nwNbr = cutNbrPairs(nw, dims)
+  val usX = velStar.map { v => v.x }
+  val usY = velStar.map { v => v.y }
+  val usZ = velStar.map { v => v.z }
+  val usxNbr = pullNbrPairZero(usX.view, dims, (1, 0, 0))
+  val usyNbr = pullNbrPairZero(usY.view, dims, (0, 1, 0))
+  val uszNbr = pullNbrPairZero(usZ.view, dims, (0, 0, 1))
+  val ubX = velBody.map { v => v.x }
+  val ubY = velBody.map { v => v.y }
+  val ubZ = velBody.map { v => v.z }
+  val ubxNbr = pullNbrPairZero(ubX.view, dims, (1, 0, 0))
+  val ubyNbr = pullNbrPairZero(ubY.view, dims, (0, 1, 0))
+  val ubzNbr = pullNbrPairZero(ubZ.view, dims, (0, 0, 1))
+  velStar.view.zip(velBody.view).zip(pFree.view.zip(nw.view).zip(inFluxW.view))
+    .zip(apP._1.view.zip(apP._2.view).zip(apP._3.view))
+    .zip(beta._1.view.zip(beta._2.view).zip(beta._3.view))
+    .zip(buoy._1.view.zip(buoy._2.view).zip(buoy._3.view))
+    .zip(fmNbr._1.view.zip(fmNbr._2.view).zip(fmNbr._3.view))
+    .zip(nwNbr._1.view.zip(nwNbr._2.view).zip(nwNbr._3.view))
+    .zip(usxNbr.zip(usyNbr).zip(uszNbr))
+    .zip(ubxNbr.zip(ubyNbr).zip(ubzNbr))
+    .map { (rest, ubNbr) =>
+      val ((((((((ui, ubi), ((pf, nwi), ifw)), ((ax, ay), az)), ((bx, by), bz)), ((qx, qy), qz)), ((fmx, fmy), fmz)), ((nwx, nwy), nwz)), usNbr) = rest
+      val (((xm, xp), (ym, yp)), (zm, zp)) = usNbr
+      val (((bxm, bxp), (bym, byp)), (bzm, bzp)) = ubNbr
+      val hxE = nwi * nwx.im - ax.im
+      val hxW = nwi * nwx.re - ax.re
+      val hyN = nwi * nwy.im - ay.im
+      val hyS = nwi * nwy.re - ay.re
+      val hzT = nwi * nwz.im - az.im
+      val hzB = nwi * nwz.re - az.re
+      val flxE = ax.im * (ui.x + 0.5 * fmx.im * (xp - ui.x)) + hxE * (0.5 * (ubi.x + bxp)) + dtOverDx * bx.im * qx.im
+      val flxW = ax.re * (ui.x + 0.5 * fmx.re * (xm - ui.x)) + hxW * (0.5 * (bxm + ubi.x)) + dtOverDx * bx.re * qx.re + ifw
+      val flyN = ay.im * (ui.y + 0.5 * fmy.im * (yp - ui.y)) + hyN * (0.5 * (ubi.y + byp)) + dtOverDx * by.im * qy.im
+      val flyS = ay.re * (ui.y + 0.5 * fmy.re * (ym - ui.y)) + hyS * (0.5 * (bym + ubi.y)) + dtOverDx * by.re * qy.re
+      val flzT = az.im * (ui.z + 0.5 * fmz.im * (zp - ui.z)) + hzT * (0.5 * (ubi.z + bzp)) + dtOverDx * bz.im * qz.im
+      val flzB = az.re * (ui.z + 0.5 * fmz.re * (zm - ui.z)) + hzB * (0.5 * (bzm + ubi.z)) + dtOverDx * bz.re * qz.re
+      val divUs = invDx * ((flxE - flxW) + (flyN - flyS) + (flzT - flzB))
+      pf * (-invDt * divUs)
+    }.toBuf
+}
 
 // Piezometric `p_rgh` pressure-Poisson RHS:
 // `rhs = -pFree / dt * div(a_f * u*_f + (dt / dx) * beta_f * buoy_f + inFluxW_x-)`.
