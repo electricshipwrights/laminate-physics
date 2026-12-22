@@ -17,6 +17,7 @@ _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lam_cache import compute_source_digest, user_work_dir, verify_work_digest, write_work_digest
 from lam_cli import find_lam_bin
 from lam_sim import _clang_cmd, compile_pipeline
+import shutil
 import struct
 import subprocess
 import zlib
@@ -177,6 +178,9 @@ def pack_frame_soa_delta(raw_mesh):
 
 
 def do_post():
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raise SystemExit("ffmpeg not found on PATH; it is needed to encode docs/dambreak_3d.gif")
     verify_work_digest(WORK_DIR, _anim_source_digest(), context="gen_dambreak_3d_anim --post")
     os.makedirs(PPM_DIR, exist_ok=True)
     _, dx, x_g, y_g, z_g, obs_mask = build_marin_tank_state(NX, NY, NZ)
@@ -263,13 +267,13 @@ def do_post():
     pal_path = os.path.join(WORK_DIR, "palette.png")
     ppm_pattern = os.path.join(PPM_DIR, "frame_%03d.ppm")
     subprocess.run([
-        "/opt/homebrew/bin/ffmpeg", "-y", "-framerate", "20",
+        ffmpeg, "-y", "-framerate", "20",
         "-i", ppm_pattern,
         "-vf", "palettegen=stats_mode=diff:max_colors=256",
         pal_path,
     ], check=True, capture_output=True)
     subprocess.run([
-        "/opt/homebrew/bin/ffmpeg", "-y", "-framerate", "20",
+        ffmpeg, "-y", "-framerate", "20",
         "-i", ppm_pattern, "-i", pal_path,
         "-lavfi", "paletteuse=dither=bayer:bayer_scale=3",
         "-loop", "0",
@@ -279,7 +283,7 @@ def do_post():
     # Also save 3 PNG keyframes in /tmp so we can visually inspect them with read_file!
     for kf in [0, 18, 28, 42]:
         subprocess.run([
-            "/opt/homebrew/bin/ffmpeg", "-y",
+            ffmpeg, "-y",
             "-i", os.path.join(PPM_DIR, f"frame_{kf:03d}.ppm"),
             os.path.join(WORK_DIR, f"preview_{kf:03d}.png"),
         ], check=True, capture_output=True)
