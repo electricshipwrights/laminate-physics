@@ -25,27 +25,31 @@ type SkWrench8 = (Complex[F32], (Vec3[F32], Vec3[F32]))
 type SkWaveComp = ((F32, Complex[F32]), Complex[F32])
 type SkSea = (F32, Arr[SkWaveComp, 32])
 
-// Differentiable F64 wave-maker & irregular-sea descriptors for `sk_evolve_two_level_fsi_f64`.
+// Precision-polymorphic wave-maker & irregular-sea descriptors for differentiable cut-cell FSI.
 // Primary 2nd-order directional Stokes wave: `((amp, (kx, ky)), ((omega0, omegaE), (phase0, depth)))`.
-type SkCutWave = ((F64, Complex[F64]), (Complex[F64], Complex[F64]))
+type SkCutWaveT[T: Float] = ((T, Complex[T]), (Complex[T], Complex[T]))
 // Linear Airy irregular-sea component: `((amp, (kx, ky)), (omega0, (omegaE, phase0)))`.
-type SkCutSeaComp = ((F64, Complex[F64]), (F64, Complex[F64]))
+type SkCutSeaCompT[T: Float] = ((T, Complex[T]), (T, Complex[T]))
 
-// Checkpointed 3D cut-cell two-phase fluid state for `Solver.evolve` reverse-mode AD (V1/S1).
+// Differentiable F64 & F32 wave-maker & irregular-sea ABI aliases.
+type SkCutWave = SkCutWaveT[F64]
+type SkCutSeaComp = SkCutSeaCompT[F64]
+type SkCutWaveF32 = SkCutWaveT[F32]
+type SkCutSeaCompF32 = SkCutSeaCompT[F32]
+
+// Checkpointed 3D cut-cell two-phase fluid state (F64 ABI preserved; generic tuple alias shared internally).
 case class SkCutFluidState[N](
   alpha: Buf[F64, N],
   vel:   Buf[Vec3[F64], N],
   p:     Buf[F64, N],
 )
 
+type SkCutFluidStateT[T: Float, N] = (Buf[T, N], (Buf[Vec3[T], N], Buf[T, N]))
+
 // Checkpointed coupled fluid + 6-DOF rigid-body state + time-averaged diagnostics inside `Solver.evolve`.
-case class SkCut6DofState[N](
-  fluid:     SkCutFluidState[N],
-  rigid:     Rigid6State[F64],
-  t:         F64,
-  sumForce:  Vec3[F64],
-  sumMoment: Vec3[F64],
-  sumMotSq:  Vec3[F64],
+type SkCut6DofStateT[T: Float, N] = (
+  SkCutFluidStateT[T, N],
+  (Rigid6State[T], (T, (Vec3[T], (Vec3[T], Vec3[T])))),
 )
 
 // Differentiable 6-DOF seakeeping rollout summary returned by `@grad sk_evolve_two_level_6dof_f64`:
@@ -60,6 +64,19 @@ case class SkCut6DofOut(
   meanForce:  Vec3[F64],
   meanMoment: Vec3[F64],
   meanMotSq:  Vec3[F64],
+  limitHits:  I32,
+)
+
+// Native-F32 counterpart returned by `@grad sk_evolve_two_level_6dof_f32` (for fast Metal GPU optimization
+// prior to multi-threaded F64 polish).
+case class SkCut6DofOutF32(
+  cg:         Vec3[F32],
+  rpy:        Vec3[F32],
+  vel:        Vec3[F32],
+  omega:      Vec3[F32],
+  meanForce:  Vec3[F32],
+  meanMoment: Vec3[F32],
+  meanMotSq:  Vec3[F32],
   limitHits:  I32,
 )
 
@@ -78,6 +95,38 @@ case class SkCutPhysCfg(
   cAlphaSmooth: F64,
   pcgMaxIt:     I32,
 )
+
+case class SkCutPhysCfgF32(
+  rhoWater:     F32,
+  rhoAir:       F32,
+  nu:           F32,
+  nuAlpha:      F32,
+  gammaBrink:   F32,
+  uInf:         F32,
+  gravZ:        F32,
+  zRef:         F32,
+  cAlphaSmooth: F32,
+  pcgMaxIt:     I32,
+)
+
+case class SkCutPhysT[T: Float](
+  rhoWater:     T,
+  rhoAir:       T,
+  nu:           T,
+  nuAlpha:      T,
+  gammaBrink:   T,
+  uInf:         T,
+  gravZ:        T,
+  zRef:         T,
+  cAlphaSmooth: T,
+  pcgMaxIt:     I32,
+)
+
+def skCutPhysFromF64(p: SkCutPhysCfg): SkCutPhysT[F64] =
+  SkCutPhysT(p.rhoWater, p.rhoAir, p.nu, p.nuAlpha, p.gammaBrink, p.uInf, p.gravZ, p.zRef, p.cAlphaSmooth, p.pcgMaxIt)
+
+def skCutPhysFromF32(p: SkCutPhysCfgF32): SkCutPhysT[F32] =
+  SkCutPhysT(p.rhoWater, p.rhoAir, p.nu, p.nuAlpha, p.gammaBrink, p.uInf, p.gravZ, p.zRef, p.cAlphaSmooth, p.pcgMaxIt)
 
 def skEastFluxView[N](
   grid:   Buf[SkCell, N],
@@ -244,39 +293,30 @@ kernel def sk0_sdf_two_level_craft[N, P, S, C](
 // Differentiated back to `(pool, coarse, brickGeom, pose, foils, epsSdf)`, `(wave, seaComps, spongeW)`, and `(alpha0, vel0, p0, phys, dt)`.
 // Precomputed static topology, sponge, gradient-scale, and height masks for differentiable cut-cell FSI.
 // Built in 5 fused dispatches (down from 15+ individual masks + shifted `fmNbr`/`gzFace` buffers).
-case class SkCutStaticMasks[N](
-  fm:        Buf[F64, N],
-  nw:        Buf[F64, N],
-  inMask:    Buf[F64, N],
-  pFree:     Buf[F64, N],
-  spWave:    Buf[F64, N],
-  spCalm:    Buf[F64, N],
-  zBuf:      Buf[F64, N],
-  alphaCalm: Buf[F64, N],
-  gScale:    Buf[Vec3[F64], N],
-  gScaleFm:  Buf[Vec3[F64], N],
-  ptsSp:     Buf[(Vec3[F64], F64), N],
-)
+type SkCutTopoMasksT[T: Float, N] = (Buf[T, N], (Buf[T, N], (Buf[T, N], Buf[T, N])))
+type SkCutWaveMasksT[T: Float, N] = (Buf[T, N], (Buf[T, N], (Buf[T, N], Buf[T, N])))
+type SkCutGradMasksT[T: Float, N] = (Buf[Vec3[T], N], (Buf[Vec3[T], N], Buf[(Vec3[T], T), N]))
+type SkCutStaticMasksT[T: Float, N] = (SkCutTopoMasksT[T, N], (SkCutWaveMasksT[T, N], SkCutGradMasksT[T, N]))
 
-def skCutPrepareStaticMasks[N](
-  pts:     Buf[Vec3[F64], N],
+def skCutPrepareStaticMasks[T: Float, N](
+  pts:     Buf[Vec3[T], N],
   bcTag:   Buf[I32, N],
-  spongeW: Buf[F64, N],
+  spongeW: Buf[T, N],
   dims:    (I32, I32, I32),
-  dx:      F64,
-  zRef:    F64,
-): SkCutStaticMasks[N] = {
+  dx:      T,
+  zRef:    T,
+): SkCutStaticMasksT[T, N] = {
   val nyz = dims._2 * dims._3
-  val oneF: F64 = 1.0
-  val zeroF: F64 = 0.0
+  val oneT: T = 1.0
+  val zeroT: T = 0.0
   val (fm, nw, inMask, pFree) = (0 until N).map { idx =>
     val tag = bcTag(idx)
-    val f: F64 = cutIsFluidDom(tag)
-    val n: F64 = cutNotWall(tag)
-    val isIn: F64 = cutIsDirichletInlet(tag)
-    val isOut: F64 = cutIsOpenOutlet(tag)
-    val xm = select(idx < nyz, oneF, zeroF)
-    (f, n, xm * isIn, f * (1.0 - isOut))
+    val f: T = cutIsFluidDom(tag)
+    val n: T = cutNotWall(tag)
+    val isIn: T = cutIsDirichletInlet(tag)
+    val isOut: T = cutIsOpenOutlet(tag)
+    val xm = select(idx < nyz, oneT, zeroT)
+    (f, n, xm * isIn, f * (oneT - isOut))
   }.unzipToBuf
   val (spWave, spCalm, zBuf, alphaCalm) = spongeW.view.zip(fm.view).zip(pts.view).map { (wf, pt) =>
     val (w, fi) = wf
@@ -285,41 +325,46 @@ def skCutPrepareStaticMasks[N](
       fi * cutSpongeWaveWeight(w),
       fi * cutSpongeCalmWeight(w),
       zRel,
-      waveAlphaSmooth(zRel, 0.0, dx),
+      waveAlphaSmooth(zRel, zeroT, dx),
     )
   }.unzipToBuf
   val gScale = cutGradScale(nw, dims)
   val gScaleFm = cutGradScale(fm, dims)
   val ptsSp = pts.view.zip(spWave.view).toBuf
-  SkCutStaticMasks(fm, nw, inMask, pFree, spWave, spCalm, zBuf, alphaCalm, gScale, gScaleFm, ptsSp)
+  ((fm, (nw, (inMask, pFree))), ((spWave, (spCalm, (zBuf, alphaCalm))), (gScale, (gScaleFm, ptsSp))))
 }
 
 // Evaluates smooth 2nd-order directional Stokes incident wave targets `(alphaWave, (velWave, prghWave))`
 // at `tNext` on `spWave > 0` in 1 single dispatch (used when `seaEnable == 0`: regular waves & calm water).
-def skCutEvalWaveTargetStokes[N](
-  pts:    Buf[Vec3[F64], N],
-  zBuf:   Buf[F64, N],
-  spWave: Buf[F64, N],
-  dx:     F64,
-  tNext:  F64,
-  phys:   SkCutPhysCfg,
-  wave:   SkCutWave,
-): Buf[(F64, (Vec3[F64], F64)), N] = {
+def skCutEvalWaveTargetStokes[T: Float, N](
+  pts:    Buf[Vec3[T], N],
+  zBuf:   Buf[T, N],
+  spWave: Buf[T, N],
+  dx:     T,
+  tNext:  T,
+  phys:   SkCutPhysT[T],
+  wave:   SkCutWaveT[T],
+): Buf[(T, (Vec3[T], T)), N] = {
   val wDepth = wave._2._2.im
+  val zeroT: T = 0.0
+  val halfT: T = 0.5
+  val oneT: T = 1.0
+  val twoT: T = 2.0
+  val epsT: T = 1.0e-12
   pts.view.zip(zBuf.view).zip(spWave.view).map { (pz, sw) =>
     val (pt, zRel) = pz
-    if (sw > 0.0) {
+    if (sw > zeroT) {
       val wAmp = wave._1._1
       val wKx = wave._1._2.re
       val wKy = wave._1._2.im
       val wOm0 = wave._2._1.re
       val wOmE = wave._2._1.im
       val wPh0 = wave._2._2.re
-      val wK = (wKx.sq + wKy.sq + 1.0e-12).sqrt
+      val wK = (wKx.sq + wKy.sq + epsT).sqrt
       val psi = wKx * pt.x + wKy * pt.y - (wPh0 + wOmE * tNext)
       val cp = psi.cos
       val sp = psi.sin
-      val etaP = wAmp * cp + 0.5 * wK * wAmp.sq * (2.0 * cp.sq - 1.0)
+      val etaP = wAmp * cp + halfT * wK * wAmp.sq * (twoT * cp.sq - oneT)
       val aWave = waveAlphaSmooth(zRel, etaP, dx)
       val (epm, den) = waveVertProfileSmooth(zRel, etaP, wK, wDepth)
       val uOrb = wAmp * wOm0 * ((epm.re + epm.im) / den.re) * cp
@@ -331,7 +376,7 @@ def skCutEvalWaveTargetStokes[N](
       val prghP = phys.rhoWater * phys.gravZ * etaP * ((epm.re + epm.im) / den.im) * aWave
       (aWave, (velP, prghP))
     } else {
-      (0.0, (Vec3(0.0, 0.0, 0.0), 0.0))
+      (zeroT, (Vec3(zeroT, zeroT, zeroT), zeroT))
     }
   }.toBuf
 }
@@ -339,67 +384,72 @@ def skCutEvalWaveTargetStokes[N](
 // Evaluates smooth 2nd-order Stokes + optional irregular-sea Airy `reduce2d` wave targets at `tNext`
 // on `spWave > 0` in 4 dispatches (using pre-hoisted `ptsSp` and fusing `etaTot` directly into `pzesBuf`),
 // with zero `if`-on-`Buf` branches inside `Solver.evolve` so Revolve `@grad` stays compact and SSA-safe.
-def skCutEvalWaveTarget[N, K](
-  pts:       Buf[Vec3[F64], N],
-  ptsSp:     Buf[(Vec3[F64], F64), N],
-  zBuf:      Buf[F64, N],
-  spWave:    Buf[F64, N],
-  dx:        F64,
-  tNext:     F64,
-  phys:      SkCutPhysCfg,
-  wave:      SkCutWave,
-  seaComps:  Buf[SkCutSeaComp, K],
+def skCutEvalWaveTarget[T: Float, N, K](
+  pts:       Buf[Vec3[T], N],
+  ptsSp:     Buf[(Vec3[T], T), N],
+  zBuf:      Buf[T, N],
+  spWave:    Buf[T, N],
+  dx:        T,
+  tNext:     T,
+  phys:      SkCutPhysT[T],
+  wave:      SkCutWaveT[T],
+  seaComps:  Buf[SkCutSeaCompT[T], K],
   seaEnable: I32,
-): Buf[(F64, (Vec3[F64], F64)), N] = {
+): Buf[(T, (Vec3[T], T)), N] = {
   val wDepth = wave._2._2.im
-  val seaOn = select(seaEnable != 0, 1.0, 0.0)
-  val etaSea = ptsSp.reduce2d(seaComps, 0.0) { (ps, c) =>
-    if (seaOn > 0.5 && ps._2 > 0.0) smoothSeaCompEta(ps._1, c, tNext) else 0.0
+  val zeroT: T = 0.0
+  val halfT: T = 0.5
+  val oneT: T = 1.0
+  val twoT: T = 2.0
+  val epsT: T = 1.0e-12
+  val seaOn = select(seaEnable != 0, oneT, zeroT)
+  val etaSea = ptsSp.reduce2d(seaComps, zeroT) { (ps, c) =>
+    if (seaOn > halfT && ps._2 > zeroT) smoothSeaCompEta(ps._1, c, tNext) else zeroT
   }
   val pzesBuf = pts.view.zip(zBuf.view).zip(spWave.view).zip(etaSea.view).map { (rest, es) =>
     val ((pt, zRel), sw) = rest
-    val eta = if (sw > 0.0) {
+    val eta = if (sw > zeroT) {
       val wAmp = wave._1._1
       val wKx = wave._1._2.re
       val wKy = wave._1._2.im
       val wOmE = wave._2._1.im
       val wPh0 = wave._2._2.re
-      val wK = (wKx.sq + wKy.sq + 1.0e-12).sqrt
+      val wK = (wKx.sq + wKy.sq + epsT).sqrt
       val cp = (wKx * pt.x + wKy * pt.y - (wPh0 + wOmE * tNext)).cos
-      val etaP = wAmp * cp + 0.5 * wK * wAmp.sq * (2.0 * cp.sq - 1.0)
+      val etaP = wAmp * cp + halfT * wK * wAmp.sq * (twoT * cp.sq - oneT)
       etaP + seaOn * es
     } else {
-      0.0
+      zeroT
     }
     (((pt, zRel), eta), sw)
   }.toBuf
-  val zeroKin: (Vec3[F64], F64) = (Vec3(0.0, 0.0, 0.0), 0.0)
+  val zeroKin: (Vec3[T], T) = (Vec3(zeroT, zeroT, zeroT), zeroT)
   val seaKin = pzesBuf.reduce2d(seaComps, zeroKin) { (pzes, c) =>
     val (((pt, zRel), eta), sw) = pzes
-    if (seaOn > 0.5 && sw > 0.0) {
+    if (seaOn > halfT && sw > zeroT) {
       (
         smoothSeaCompVel(pt, zRel, eta, c, tNext, wDepth),
         smoothSeaCompPe(pt, zRel, eta, c, tNext, wDepth),
       )
     } else {
-      (Vec3(0.0, 0.0, 0.0), 0.0)
+      (Vec3(zeroT, zeroT, zeroT), zeroT)
     }
   }
   pzesBuf.view.zip(seaKin.view).map { (pzes, sk) =>
     val (((pt, zRel), eta), sw) = pzes
     val (vS, pS) = sk
-    if (sw > 0.0) {
+    if (sw > zeroT) {
       val wAmp = wave._1._1
       val wKx = wave._1._2.re
       val wKy = wave._1._2.im
       val wOm0 = wave._2._1.re
       val wOmE = wave._2._1.im
       val wPh0 = wave._2._2.re
-      val wK = (wKx.sq + wKy.sq + 1.0e-12).sqrt
+      val wK = (wKx.sq + wKy.sq + epsT).sqrt
       val psi = wKx * pt.x + wKy * pt.y - (wPh0 + wOmE * tNext)
       val cp = psi.cos
       val sp = psi.sin
-      val etaP = wAmp * cp + 0.5 * wK * wAmp.sq * (2.0 * cp.sq - 1.0)
+      val etaP = wAmp * cp + halfT * wK * wAmp.sq * (twoT * cp.sq - oneT)
       val aWave = waveAlphaSmooth(zRel, eta, dx)
       val (epm, den) = waveVertProfileSmooth(zRel, eta, wK, wDepth)
       val uOrb = wAmp * wOm0 * ((epm.re + epm.im) / den.re) * cp
@@ -411,172 +461,187 @@ def skCutEvalWaveTarget[N, K](
       val prghP = phys.rhoWater * phys.gravZ * etaP * ((epm.re + epm.im) / den.im) * aWave
       (aWave, (velP + vS * seaOn, prghP + phys.rhoWater * phys.gravZ * (seaOn * pS) * aWave))
     } else {
-      (0.0, (Vec3(0.0, 0.0, 0.0), 0.0))
+      (zeroT, (Vec3(zeroT, zeroT, zeroT), zeroT))
     }
   }.toBuf
 }
 
 // Fused 2-dispatch VOF step (interface normal + fused upwind/compression/diffusion/sponge/inlet)
-// shared by `sk_evolve_two_level_fsi_f64` and `skCutFsi6DofCoreStep`.
-def skCutVofAdvance[N](
-  a:          Buf[F64, N],
-  u:          Buf[Vec3[F64], N],
-  alpha0:     Buf[F64, N],
-  waveTarget: Buf[(F64, (Vec3[F64], F64)), N],
-  ap:         CutFace3[F64, N],
-  masks:      SkCutStaticMasks[N],
+// shared by static FSI and 6-DOF steps across both F64 and F32 precision tracks.
+def skCutVofAdvance[T: Float, N](
+  a:          Buf[T, N],
+  u:          Buf[Vec3[T], N],
+  alpha0:     Buf[T, N],
+  waveTarget: Buf[(T, (Vec3[T], T)), N],
+  ap:         CutFace3[T, N],
+  masks:      SkCutStaticMasksT[T, N],
   dims:       (I32, I32, I32),
-  invDx:      F64,
-  invDx2:     F64,
-  dt:         F64,
-  phys:       SkCutPhysCfg,
-): Buf[F64, N] = {
-  val nHat = cutVofNormal(a, ap, masks.gScaleFm, dims, invDx)
-  cutVofStepView(a, u, nHat, ap, masks.fm, dims, invDx, invDx2, dt, phys.nuAlpha, phys.cAlphaSmooth)
+  invDx:      T,
+  invDx2:     T,
+  dt:         T,
+  phys:       SkCutPhysT[T],
+): Buf[T, N] = {
+  val ((fm, (_, (inMask, _))), ((spWave, (spCalm, (_, alphaCalm))), (_, (gScaleFm, _)))) = masks
+  val oneT: T = 1.0
+  val nHat = cutVofNormal(a, ap, gScaleFm, dims, invDx)
+  cutVofStepView(a, u, nHat, ap, fm, dims, invDx, invDx2, dt, phys.nuAlpha, phys.cAlphaSmooth)
     .zip(alpha0.view)
-    .zip(waveTarget.view.zip(masks.alphaCalm.view))
-    .zip(masks.spWave.view.zip(masks.spCalm.view))
-    .zip(masks.inMask.view)
+    .zip(waveTarget.view.zip(alphaCalm.view))
+    .zip(spWave.view.zip(spCalm.view))
+    .zip(inMask.view)
     .map { (rest, im) =>
       val (((aStep, a0i), (wt, ac)), (sw, sc)) = rest
       val aSp1 = lerp(aStep, wt._1, sw)
       val aSp2 = lerp(aSp1, ac, sc)
-      im * a0i + (1.0 - im) * aSp2
+      im * a0i + (oneT - im) * aSp2
     }.toBuf
 }
 
-// Shared MG-PCG pressure solve + matched face-mobility velocity correction (used by both static FSI and 6-DOF).
-def skCutSolvePressureAndCorrect[N](
-  velStar:    Buf[Vec3[F64], N],
-  rhs:        Buf[F64, N],
-  pPrev:      Buf[F64, N],
-  chi:        Buf[F64, N],
-  beta:       CutFace3[F64, N],
-  buoy:       CutFace3[F64, N],
-  waveTarget: Buf[(F64, (Vec3[F64], F64)), N],
-  masks:      SkCutStaticMasks[N],
-  dims:       (I32, I32, I32),
-  inv2Dx:     F64,
-  invDx2:     F64,
-  dt:         F64,
-  phys:       SkCutPhysCfg,
-): (Buf[Vec3[F64], N], Buf[F64, N]) = {
-  val sigmaReg = 1.0e-10 * invDx2 / phys.rhoWater
+// Shared 4-level MG-PCG pressure solve + matched face-mobility velocity correction
+// (used by static FSI and 6-DOF across both F64 and F32 precision tracks).
+def skCutSolvePressureAndCorrect[T: Float, N](
+  velStar:     Buf[Vec3[T], N],
+  rhs:         Buf[T, N],
+  pPrev:       Buf[T, N],
+  chi:         Buf[T, N],
+  beta:        CutFace3[T, N],
+  buoy:        CutFace3[T, N],
+  waveTarget:  Buf[(T, (Vec3[T], T)), N],
+  masks:       SkCutStaticMasksT[T, N],
+  dims:        (I32, I32, I32),
+  inv2Dx:      T,
+  invDx2:      T,
+  dt:          T,
+  phys:        SkCutPhysT[T],
+  sigmaFactor: T,
+  pcgTol:      F64,
+): (Buf[Vec3[T], N], Buf[T, N]) = {
+  val ((fm, (_, (inMask, pFree))), ((spWave, (spCalm, _)), (gScale, _))) = masks
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+  val sigmaReg = sigmaFactor * invDx2 / phys.rhoWater
   val dPin = invDx2 / phys.rhoWater
-  val mgL0 = cutMgBuildLevel0Zero(masks.pFree, beta, dims, invDx2, sigmaReg, dPin)
+  val mgL0 = cutMgBuildLevel0Zero(pFree, beta, dims, invDx2, sigmaReg, dPin)
   val mgL1 = cutMgCoarsen(mgL0)
   val mgL2 = cutMgCoarsen(mgL1)
+  val mgL3 = cutMgCoarsen(mgL2)
 
-  val pGuess = pPrev.view.zip(masks.pFree.view).map { (pi, pf) => pi * pf }.toBuf
-  val pSolved = Solver.pcg(rhs, pGuess, 1.0e-10, phys.pcgMaxIt)(
-    operator = { v => cutPoissonApply(v, masks.pFree, beta, dims, invDx2, sigmaReg, dPin) },
-    precond = { r => cutMgVcycle3(mgL0, mgL1, mgL2, r, 0) },
+  val pGuess = pPrev.view.zip(pFree.view).map { (pi, pf) => pi * pf }.toBuf
+  val pSolved = Solver.pcg(rhs, pGuess, pcgTol, phys.pcgMaxIt)(
+    operator = { v => cutPoissonApply(v, pFree, beta, dims, invDx2, sigmaReg, dPin) },
+    precond = { r => cutMgVcycle4(mgL0, mgL1, mgL2, mgL3, r, 0) },
   )
-  val pNext = pSolved.view.zip(masks.pFree.view).zip(waveTarget.view).zip(masks.spWave.view.zip(masks.spCalm.view))
+  val pNext = pSolved.view.zip(pFree.view).zip(waveTarget.view).zip(spWave.view.zip(spCalm.view))
     .map { (pwt, swc) =>
       val ((pi, pf), wt) = pwt
       val (sw, sc) = swc
       val pBase = pi * pf
-      val pSp = lerp(lerp(pBase, wt._2._2, sw), 0.0, sc)
+      val pSp = lerp(lerp(pBase, wt._2._2, sw), zeroT, sc)
       pSp * pf
     }.toBuf
 
-  val velNext = cutPrghVelCorrectView(velStar, pNext, masks.gScale, beta, buoy, masks.fm, dims, inv2Dx, dt)
-    .zip(waveTarget.view.zip(masks.spWave.view.zip(masks.spCalm.view)))
-    .zip(chi.view.zip(masks.inMask.view))
+  val velNext = cutPrghVelCorrectView(velStar, pNext, gScale, beta, buoy, fm, dims, inv2Dx, dt)
+    .zip(waveTarget.view.zip(spWave.view.zip(spCalm.view)))
+    .zip(chi.view.zip(inMask.view))
     .map { (vcw, cim) =>
       val (vc, (wt, (sw, sc))) = vcw
       val (ci, im) = cim
-      val vWave = wt._2._1 * (1.0 - ci)
-      val vCalm = Vec3((1.0 - ci) * phys.uInf, 0.0, 0.0)
+      val vWave = wt._2._1 * (oneT - ci)
+      val vCalm = Vec3((oneT - ci) * phys.uInf, zeroT, zeroT)
       val vSp = vc.lerpTo(vWave, sw).lerpTo(vCalm, sc)
       Vec3(
-        im * vCalm.x + (1.0 - im) * vSp.x,
-        (1.0 - im) * vSp.y,
-        (1.0 - im) * vSp.z,
+        im * vCalm.x + (oneT - im) * vSp.x,
+        (oneT - im) * vSp.y,
+        (oneT - im) * vSp.z,
       )
     }.toBuf
 
   (velNext, pNext)
 }
 
-// Core static-pose FSI step given pre-evaluated `waveTarget` (shared by `seaEnable == 0` and `seaEnable != 0` loops).
-def skCutFsiStaticCoreStep[N](
-  st:         SkCutFluidState[N],
-  tCur:       F64,
-  alpha0:     Buf[F64, N],
-  waveTarget: Buf[(F64, (Vec3[F64], F64)), N],
-  masks:      SkCutStaticMasks[N],
-  chi:        Buf[F64, N],
-  ap:         CutFace3[F64, N],
-  apP:        CutFace3[F64, N],
-  gradChi:    Buf[Vec3[F64], N],
-  brinkDenom: Buf[F64, N],
-  inFluxW:    Buf[F64, N],
-  dims:       (I32, I32, I32),
-  dx:         F64,
-  dt:         F64,
-  phys:       SkCutPhysCfg,
-): (SkCutFluidState[N], (F64, F64)) = {
+// Core static-pose FSI step given pre-evaluated `waveTarget` (polymorphic over `T: Float`).
+def skCutFsiStaticCoreStep[T: Float, N](
+  st:          SkCutFluidStateT[T, N],
+  tCur:        T,
+  alpha0:      Buf[T, N],
+  waveTarget:  Buf[(T, (Vec3[T], T)), N],
+  masks:       SkCutStaticMasksT[T, N],
+  chi:         Buf[T, N],
+  ap:          CutFace3[T, N],
+  apP:         CutFace3[T, N],
+  gradChi:     Buf[Vec3[T], N],
+  brinkDenom:  Buf[T, N],
+  inFluxW:     Buf[T, N],
+  dims:        (I32, I32, I32),
+  dx:          T,
+  dt:          T,
+  phys:        SkCutPhysT[T],
+  sigmaFactor: T,
+  pcgTol:      F64,
+): (SkCutFluidStateT[T, N], (T, T)) = {
+  val ((fm, (_, (inMask, pFree))), ((spWave, (spCalm, (zBuf, _))), _)) = masks
+  val (a, (u, p)) = st
+  val zeroT: T = 0.0
+  val halfT: T = 0.5
+  val oneT: T = 1.0
+  val twoT: T = 2.0
+  val epsT: T = 1.0e-12
   val tNext = tCur + dt
-  val invDx = 1.0 / dx
-  val inv2Dx = 0.5 / dx
+  val invDx = oneT / dx
+  val inv2Dx = halfT / dx
   val invDx2 = invDx * invDx
   val cellVol = dx * dx * dx
-  val invDt = 1.0 / dt
-  val a = st.alpha
-  val u = st.vel
-  val p = st.p
+  val invDt = oneT / dt
 
   val alphaNext = skCutVofAdvance(a, u, alpha0, waveTarget, ap, masks, dims, invDx, invDx2, dt, phys)
 
   val velStar = cutMomPredictView(u, ap, dims, invDx, invDx2, dt, phys.nu)
     .zip(chi.view.zip(brinkDenom.view))
-    .zip(waveTarget.view.zip(masks.spWave.view.zip(masks.spCalm.view)))
-    .zip(masks.fm.view.zip(masks.inMask.view))
+    .zip(waveTarget.view.zip(spWave.view.zip(spCalm.view)))
+    .zip(fm.view.zip(inMask.view))
     .map { (rest, fmi) =>
       val (((vp, (ci, den)), (wt, (sw, sc)))) = rest
       val (fi, im) = fmi
       val vPred = Vec3(fi * vp.x / den, fi * vp.y / den, fi * vp.z / den)
-      val vWave = wt._2._1 * (1.0 - ci)
-      val vCalm = Vec3((1.0 - ci) * phys.uInf, 0.0, 0.0)
+      val vWave = wt._2._1 * (oneT - ci)
+      val vCalm = Vec3((oneT - ci) * phys.uInf, zeroT, zeroT)
       val vSp = vPred.lerpTo(vWave, sw).lerpTo(vCalm, sc)
       Vec3(
-        im * vCalm.x + (1.0 - im) * vSp.x,
-        (1.0 - im) * vSp.y,
-        (1.0 - im) * vSp.z,
+        im * vCalm.x + (oneT - im) * vSp.x,
+        (oneT - im) * vSp.y,
+        (oneT - im) * vSp.z,
       )
     }.toBuf
 
   val (rhoPhys, rhoEff) = alphaNext.view.zip(brinkDenom.view).map { (ai, den) =>
-    val r = phys.rhoAir + (phys.rhoWater - phys.rhoAir) * ai.clamp(0.0, 1.0)
+    val r = phys.rhoAir + (phys.rhoWater - phys.rhoAir) * ai.clamp(zeroT, oneT)
     (r, r * den)
   }.unzipToBuf
-  val beta = cutFaceMobility(rhoEff, apP, masks.fm, dims)
-  val buoy = cutFaceBuoyancy(rhoPhys, masks.fm, masks.zBuf, dims, phys.gravZ)
-  val rhs = cutPrghRhs(velStar, masks.pFree, inFluxW, apP, beta, buoy, masks.fm, dims, invDx, dt)
+  val beta = cutFaceMobility(rhoEff, apP, fm, dims)
+  val buoy = cutFaceBuoyancy(rhoPhys, fm, zBuf, dims, phys.gravZ)
+  val rhs = cutPrghRhs(velStar, pFree, inFluxW, apP, beta, buoy, fm, dims, invDx, dt)
   val (velNext, pNext) = skCutSolvePressureAndCorrect(
-    velStar, rhs, p, chi, beta, buoy, waveTarget, masks, dims, inv2Dx, invDx2, dt, phys,
+    velStar, rhs, p, chi, beta, buoy, waveTarget, masks, dims, inv2Dx, invDx2, dt, phys, sigmaFactor, pcgTol,
   )
 
   val fxStep = alphaNext.view.zip(velNext.view).zip(u.view).zip(pNext.view)
     .zip(chi.view.zip(gradChi.view))
-    .zip(masks.fm.view.zip(masks.zBuf.view))
+    .zip(fm.view.zip(zBuf.view))
     .map { (rest, fz) =>
       val (((((ai, ui), uPrev), pi), (ci, gChi))) = rest
       val (fi, zi) = fz
-      val rho = phys.rhoAir + (phys.rhoWater - phys.rhoAir) * ai.clamp(0.0, 1.0)
+      val rho = phys.rhoAir + (phys.rhoWater - phys.rhoAir) * ai.clamp(zeroT, oneT)
       val pTot = pi - rho * phys.gravZ * zi
       val gSq = gChi.normSq
-      val dsMag = (gSq / (gSq + 1.0e-12).sqrt) * cellVol
-      val chiIn = (2.0 * ci - 1.0).smooth5
+      val dsMag = (gSq / (gSq + epsT).sqrt) * cellVol
+      val chiIn = (twoT * ci - oneT).smooth5
       val pressX = pTot * gChi.x * cellVol
       val viscX = ui.x * (phys.nu * rho * dsMag * invDx)
       val brinkX = (phys.gammaBrink * ui.x + (ui.x - uPrev.x) * invDt) * (chiIn * rho * cellVol)
       fi * (pressX + viscX + brinkX)
     }.sum
 
-  (SkCutFluidState(alphaNext, velNext, pNext), (tNext, fxStep))
+  ((alphaNext, (velNext, pNext)), (tNext, fxStep))
 }
 
 @grad
@@ -604,56 +669,112 @@ kernel def sk_evolve_two_level_fsi_f64[N, K, P, S, C](
   foils:     Arr[SdfFoil3D[F64], 4],
   epsSdf:    F64,
 ): F64 = {
-  val masks = skCutPrepareStaticMasks(pts, bcTag, spongeW, dims, dx, phys.zRef)
+  val physT = skCutPhysFromF64(phys)
+  val masks = skCutPrepareStaticMasks(pts, bcTag, spongeW, dims, dx, physT.zRef)
+  val ((fm, (nw, (inMask, _))), ((spWave, (_, (zBuf, _))), (_, (_, ptsSp)))) = masks
   val chisRaw = sampleTwoLevelCraftChi(pool, slots, coarse, pts, brickDims, brickGeom, pose, foils, epsSdf)
-  val chi = chisRaw.view.zip(masks.fm.view).map { (c, f) => c * f }.toBuf
+  val chi = chisRaw.view.zip(fm.view).map { (c, f) => c * f }.toBuf
   val inv2Dx = 0.5 / dx
   val (ap, (apP, (gradChi, (brinkDenom, inFluxW)))) = cutGeomStepPrep(
-    chi, masks.fm, masks.nw, masks.inMask, dims, inv2Dx, dt, phys.gammaBrink, phys.uInf,
+    chi, fm, nw, inMask, dims, inv2Dx, dt, physT.gammaBrink, physT.uInf,
   )
 
   val t0: F64 = 0.0
   val fx0: F64 = 0.0
-  val (_, (_, fxFinal)) = Solver.evolve((SkCutFluidState(alpha0, vel0, p0), (t0, fx0)), steps, 3) { stT =>
+  val sigmaFactor: F64 = 1.0e-10
+  val (_, (_, fxFinal)) = Solver.evolve(((alpha0, (vel0, p0)), (t0, fx0)), steps, 12) { stT =>
     val (st, (tCur, _)) = stT
-    val wt = skCutEvalWaveTarget(pts, masks.ptsSp, masks.zBuf, masks.spWave, dx, tCur + dt, phys, wave, seaComps, seaEnable)
-    skCutFsiStaticCoreStep(st, tCur, alpha0, wt, masks, chi, ap, apP, gradChi, brinkDenom, inFluxW, dims, dx, dt, phys)
+    val wt = skCutEvalWaveTarget(pts, ptsSp, zBuf, spWave, dx, tCur + dt, physT, wave, seaComps, seaEnable)
+    skCutFsiStaticCoreStep(st, tCur, alpha0, wt, masks, chi, ap, apP, gradChi, brinkDenom, inFluxW, dims, dx, dt, physT, sigmaFactor, 1.0e-10d)
+  }
+  fxFinal
+}
+
+// Native-F32 `@grad` static-pose FSI evolution for fast Apple Metal GPU optimization prior to F64 polish.
+@grad
+kernel def sk_evolve_two_level_fsi_f32[N, K, P, S, C](
+  pts:       Buf[Vec3[F32], N],
+  bcTag:     Buf[I32, N],
+  spongeW:   Buf[F32, N],
+  alpha0:    Buf[F32, N],
+  vel0:      Buf[Vec3[F32], N],
+  p0:        Buf[F32, N],
+  dims:      (I32, I32, I32),
+  dx:        F32,
+  dt:        F32,
+  steps:     I32,
+  phys:      SkCutPhysCfgF32,
+  wave:      SkCutWaveF32,
+  seaComps:  Buf[SkCutSeaCompF32, K],
+  seaEnable: I32,
+  pool:      Buf[F32, P],
+  slots:     Buf[I32, S],
+  coarse:    Buf[F32, C],
+  brickDims: SdfTwoLevelDims,
+  brickGeom: SdfTwoLevelGeom[F32],
+  pose:      SdfPose[F32],
+  foils:     Arr[SdfFoil3D[F32], 4],
+  epsSdf:    F32,
+): F32 = {
+  val physT = skCutPhysFromF32(phys)
+  val masks = skCutPrepareStaticMasks(pts, bcTag, spongeW, dims, dx, physT.zRef)
+  val ((fm, (nw, (inMask, _))), ((spWave, (_, (zBuf, _))), (_, (_, ptsSp)))) = masks
+  val chisRaw = sampleTwoLevelCraftChi(pool, slots, coarse, pts, brickDims, brickGeom, pose, foils, epsSdf)
+  val chi = chisRaw.view.zip(fm.view).map { (c, f) => c * f }.toBuf
+  val inv2Dx: F32 = 0.5f / dx
+  val (ap, (apP, (gradChi, (brinkDenom, inFluxW)))) = cutGeomStepPrep(
+    chi, fm, nw, inMask, dims, inv2Dx, dt, physT.gammaBrink, physT.uInf,
+  )
+
+  val t0: F32 = 0.0f
+  val fx0: F32 = 0.0f
+  val sigmaFactor: F32 = 1.0e-6f
+  val (_, (_, fxFinal)) = Solver.evolve(((alpha0, (vel0, p0)), (t0, fx0)), steps, 12) { stT =>
+    val (st, (tCur, _)) = stT
+    val wt = skCutEvalWaveTarget(pts, ptsSp, zBuf, spWave, dx, tCur + dt, physT, wave, seaComps, seaEnable)
+    skCutFsiStaticCoreStep(st, tCur, alpha0, wt, masks, chi, ap, apP, gradChi, brinkDenom, inFluxW, dims, dx, dt, physT, sigmaFactor, 5.0e-7d)
   }
   fxFinal
 }
 
 // Core unified fluid + 6-DOF wrench + rigid-body step given pre-evaluated geometry buffers
-// `(chi, ap, apP, gradChi, brinkDenom, inFluxW)` and pre-evaluated `waveTarget`.
-def skCutFsi6DofCoreStep[N](
-  stFluid:    SkCutFluidState[N],
-  stRigid:    Rigid6State[F64],
-  tCur:       F64,
-  pts:        Buf[Vec3[F64], N],
-  alpha0:     Buf[F64, N],
-  waveTarget: Buf[(F64, (Vec3[F64], F64)), N],
-  masks:      SkCutStaticMasks[N],
-  chi:        Buf[F64, N],
-  ap:         CutFace3[F64, N],
-  apP:        CutFace3[F64, N],
-  gradChi:    Buf[Vec3[F64], N],
-  brinkDenom: Buf[F64, N],
-  inFluxW:    Buf[F64, N],
-  dims:       (I32, I32, I32),
-  dx:         F64,
-  dt:         F64,
-  phys:       SkCutPhysCfg,
-  rigidCfg:   Rigid6Cfg[F64],
-  moveScale:  F64,
-): (SkCutFluidState[N], (Rigid6State[F64], (F64, (Vec3[F64], Vec3[F64])))) = {
+// `(chi, ap, apP, gradChi, brinkDenom, inFluxW)` and pre-evaluated `waveTarget` (polymorphic over `T: Float`).
+def skCutFsi6DofCoreStep[T: Float, N](
+  stFluid:     SkCutFluidStateT[T, N],
+  stRigid:     Rigid6State[T],
+  tCur:        T,
+  pts:         Buf[Vec3[T], N],
+  alpha0:      Buf[T, N],
+  waveTarget:  Buf[(T, (Vec3[T], T)), N],
+  masks:       SkCutStaticMasksT[T, N],
+  chi:         Buf[T, N],
+  ap:          CutFace3[T, N],
+  apP:         CutFace3[T, N],
+  gradChi:     Buf[Vec3[T], N],
+  brinkDenom:  Buf[T, N],
+  inFluxW:     Buf[T, N],
+  dims:        (I32, I32, I32),
+  dx:          T,
+  dt:          T,
+  phys:        SkCutPhysT[T],
+  rigidCfg:    Rigid6Cfg[T],
+  moveScale:   T,
+  sigmaFactor: T,
+  pcgTol:      F64,
+): (SkCutFluidStateT[T, N], (Rigid6State[T], (T, (Vec3[T], Vec3[T])))) = {
+  val ((fm, (nw, (inMask, pFree))), ((spWave, (spCalm, (zBuf, _))), _)) = masks
+  val (a, (u, p)) = stFluid
+  val zeroT: T = 0.0
+  val halfT: T = 0.5
+  val oneT: T = 1.0
+  val twoT: T = 2.0
+  val epsT: T = 1.0e-12
   val tNext = tCur + dt
-  val invDx = 1.0 / dx
-  val inv2Dx = 0.5 / dx
+  val invDx = oneT / dx
+  val inv2Dx = halfT / dx
   val invDx2 = invDx * invDx
 
   val velBody = pts.map { pt => rigid6BodyVel(pt, stRigid.cg, stRigid.vel, stRigid.omega) * moveScale }
-  val a = stFluid.alpha
-  val u = stFluid.vel
-  val p = stFluid.p
 
   // 1. Fused VOF advection + C-infinity compression + diffusion + wave/beach sponge & inlet BC (2 dispatches).
   val alphaNext = skCutVofAdvance(a, u, alpha0, waveTarget, ap, masks, dims, invDx, invDx2, dt, phys)
@@ -662,56 +783,56 @@ def skCutFsi6DofCoreStep[N](
   val velStar = cutMomPredictView(u, ap, dims, invDx, invDx2, dt, phys.nu)
     .zip(velBody.view)
     .zip(chi.view.zip(brinkDenom.view))
-    .zip(waveTarget.view.zip(masks.spWave.view.zip(masks.spCalm.view)))
-    .zip(masks.fm.view.zip(masks.inMask.view))
+    .zip(waveTarget.view.zip(spWave.view.zip(spCalm.view)))
+    .zip(fm.view.zip(inMask.view))
     .map { (rest, fmi) =>
       val ((((vp, ubi), (ci, den)), (wt, (sw, sc)))) = rest
       val (fi, im) = fmi
-      val chiIn = (2.0 * ci - 1.0).smooth5
+      val chiIn = (twoT * ci - oneT).smooth5
       val pen = dt * phys.gammaBrink * chiIn
       val vPred = Vec3(
         fi * (vp.x + pen * ubi.x) / den,
         fi * (vp.y + pen * ubi.y) / den,
         fi * (vp.z + pen * ubi.z) / den,
       )
-      val vWave = wt._2._1 * (1.0 - ci)
-      val vCalm = Vec3((1.0 - ci) * phys.uInf, 0.0, 0.0)
+      val vWave = wt._2._1 * (oneT - ci)
+      val vCalm = Vec3((oneT - ci) * phys.uInf, zeroT, zeroT)
       val vSp = vPred.lerpTo(vWave, sw).lerpTo(vCalm, sc)
       Vec3(
-        im * vCalm.x + (1.0 - im) * vSp.x,
-        (1.0 - im) * vSp.y,
-        (1.0 - im) * vSp.z,
+        im * vCalm.x + (oneT - im) * vSp.x,
+        (oneT - im) * vSp.y,
+        (oneT - im) * vSp.z,
       )
     }.toBuf
 
-  // 3–4. Fused density, mobility, buoyancy, moving-hull RHS, MG-PCG pressure solve, and velocity correction.
+  // 3–4. Fused density, mobility, buoyancy, moving-hull RHS, 4-level MG-PCG pressure solve, and velocity correction.
   val (rhoPhys, rhoEff) = alphaNext.view.zip(brinkDenom.view).map { (ai, den) =>
-    val r = phys.rhoAir + (phys.rhoWater - phys.rhoAir) * ai.clamp(0.0, 1.0)
+    val r = phys.rhoAir + (phys.rhoWater - phys.rhoAir) * ai.clamp(zeroT, oneT)
     (r, r * den)
   }.unzipToBuf
-  val beta = cutFaceMobility(rhoEff, apP, masks.fm, dims)
-  val buoy = cutFaceBuoyancy(rhoPhys, masks.fm, masks.zBuf, dims, phys.gravZ)
-  val rhs = cutPrghRhsMoving(velStar, velBody, masks.pFree, masks.nw, inFluxW, apP, beta, buoy, masks.fm, dims, invDx, dt)
+  val beta = cutFaceMobility(rhoEff, apP, fm, dims)
+  val buoy = cutFaceBuoyancy(rhoPhys, fm, zBuf, dims, phys.gravZ)
+  val rhs = cutPrghRhsMoving(velStar, velBody, pFree, nw, inFluxW, apP, beta, buoy, fm, dims, invDx, dt)
   val (velNext, pNext) = skCutSolvePressureAndCorrect(
-    velStar, rhs, p, chi, beta, buoy, waveTarget, masks, dims, inv2Dx, invDx2, dt, phys,
+    velStar, rhs, p, chi, beta, buoy, waveTarget, masks, dims, inv2Dx, invDx2, dt, phys, sigmaFactor, pcgTol,
   )
 
   // 5. Momentum-consistent Gauss-Green + interior Brinkman 6-DOF fluid-to-body wrench `(forceW, momentW)`.
   val cellVol = dx * dx * dx
-  val invDt = 1.0 / dt
-  val zeroW: (Vec3[F64], Vec3[F64]) = (Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 0.0))
+  val invDt = oneT / dt
+  val zeroW: (Vec3[T], Vec3[T]) = (Vec3(zeroT, zeroT, zeroT), Vec3(zeroT, zeroT, zeroT))
   val (forceW, momentW) = alphaNext.view.zip(velNext.view).zip(u.view).zip(pNext.view)
     .zip(chi.view.zip(gradChi.view))
     .zip(pts.view.zip(velBody.view))
-    .zip(masks.fm.view.zip(masks.zBuf.view))
+    .zip(fm.view.zip(zBuf.view))
     .map { (rest, fz) =>
       val ((((((ai, ui), uPrev), pi), (ci, gChi)), (pt, ubi))) = rest
       val (fi, zi) = fz
-      val rho = phys.rhoAir + (phys.rhoWater - phys.rhoAir) * ai.clamp(0.0, 1.0)
+      val rho = phys.rhoAir + (phys.rhoWater - phys.rhoAir) * ai.clamp(zeroT, oneT)
       val pTot = pi - rho * phys.gravZ * zi
       val gSq = gChi.normSq
-      val dsMag = (gSq / (gSq + 1.0e-12).sqrt) * cellVol
-      val chiIn = (2.0 * ci - 1.0).smooth5
+      val dsMag = (gSq / (gSq + epsT).sqrt) * cellVol
+      val chiIn = (twoT * ci - oneT).smooth5
       val fVisc = (ui - ubi) * (phys.nu * rho * dsMag * invDx)
       val fBrink = ((ui - ubi) * phys.gammaBrink + (ui - uPrev) * invDt) * (chiIn * rho * cellVol)
       val dF = (gChi * (pTot * cellVol) + fVisc + fBrink) * fi
@@ -722,7 +843,7 @@ def skCutFsi6DofCoreStep[N](
   // 6. Coupled 6-DOF principal-axis quaternion Newton-Euler + soft-mooring update (identity when `dofMask == 0`).
   val stRigidNext = rigid6Step(stRigid, forceW, momentW, rigidCfg, dt)
 
-  (SkCutFluidState(alphaNext, velNext, pNext), (stRigidNext, (tNext, (forceW, momentW))))
+  ((alphaNext, (velNext, pNext)), (stRigidNext, (tNext, (forceW, momentW))))
 }
 
 // Forward host-streamable single-step 6-DOF coupled two-phase cut-cell FSI kernel (Issue #22 Phase 5).
@@ -754,27 +875,30 @@ kernel def sk_step_two_level_6dof_f64[N, K, P, S, C](
   foils:     Arr[SdfFoil3D[F64], 4],
   epsSdf:    F64,
 ): (SkCutFluidState[N], (Rigid6State[F64], (F64, (Vec3[F64], Vec3[F64])))) = {
-  val masks = skCutPrepareStaticMasks(pts, bcTag, spongeW, dims, dx, phys.zRef)
+  val physT = skCutPhysFromF64(phys)
+  val masks = skCutPrepareStaticMasks(pts, bcTag, spongeW, dims, dx, physT.zRef)
+  val ((fm, (nw, (inMask, _))), ((spWave, (_, (zBuf, _))), (_, (_, ptsSp)))) = masks
   val moveScale = select(rigidCfg.dofMask != 0, 1.0, 0.0)
   val inv2Dx = 0.5 / dx
   val poseCur = SdfPose(stRigid.cg, pivot, stRigid.quat, demiOff)
   val chi = sampleTwoLevelCraftChiInLoop(pool, slots, coarse, pts, brickDims, brickGeom, poseCur, foils, epsSdf)
-    .view.zip(masks.fm.view).map { (c, f) => c * f }.toBuf
+    .view.zip(fm.view).map { (c, f) => c * f }.toBuf
   val (ap, (apP, (gradChi, (brinkDenom, inFluxW)))) = cutGeomStepPrep(
-    chi, masks.fm, masks.nw, masks.inMask, dims, inv2Dx, dt, phys.gammaBrink, phys.uInf,
+    chi, fm, nw, inMask, dims, inv2Dx, dt, physT.gammaBrink, physT.uInf,
   )
   val wt = if (seaEnable != 0) {
-    skCutEvalWaveTarget(pts, masks.ptsSp, masks.zBuf, masks.spWave, dx, tCur + dt, phys, wave, seaComps, seaEnable)
+    skCutEvalWaveTarget(pts, ptsSp, zBuf, spWave, dx, tCur + dt, physT, wave, seaComps, seaEnable)
   } else {
-    skCutEvalWaveTargetStokes(pts, masks.zBuf, masks.spWave, dx, tCur + dt, phys, wave)
+    skCutEvalWaveTargetStokes(pts, zBuf, spWave, dx, tCur + dt, physT, wave)
   }
-
-  skCutFsi6DofCoreStep(
-    stFluid, stRigid, tCur,
+  val sigmaFactor: F64 = 1.0e-10
+  val ((aNext, (vNext, pNext)), rest) = skCutFsi6DofCoreStep(
+    (stFluid.alpha, (stFluid.vel, stFluid.p)), stRigid, tCur,
     pts, alpha0, wt, masks,
     chi, ap, apP, gradChi, brinkDenom, inFluxW,
-    dims, dx, dt, phys, rigidCfg, moveScale,
+    dims, dx, dt, physT, rigidCfg, moveScale, sigmaFactor, 1.0e-10d,
   )
+  (SkCutFluidState(aNext, vNext, pNext), rest)
 }
 
 // End-to-end differentiable coupled 6-DOF rigid-body + two-phase cut-cell FSI evolution inside
@@ -809,44 +933,118 @@ kernel def sk_evolve_two_level_6dof_f64[N, K, P, S, C](
   foils:     Arr[SdfFoil3D[F64], 4],
   epsSdf:    F64,
 ): SkCut6DofOut = {
-  val masks = skCutPrepareStaticMasks(pts, bcTag, spongeW, dims, dx, phys.zRef)
+  val physT = skCutPhysFromF64(phys)
+  val masks = skCutPrepareStaticMasks(pts, bcTag, spongeW, dims, dx, physT.zRef)
+  val ((fm, (nw, (inMask, _))), ((spWave, (_, (zBuf, _))), (_, (_, ptsSp)))) = masks
   val zeroV = Vec3(0.0, 0.0, 0.0)
-  val stInit = SkCut6DofState(SkCutFluidState(alpha0, vel0, p0), rigid0, 0.0, zeroV, zeroV, zeroV)
+  val stInit: SkCut6DofStateT[F64, N] = ((alpha0, (vel0, p0)), (rigid0, (0.0, (zeroV, (zeroV, zeroV)))))
   val moveScale = select(rigidCfg.dofMask != 0, 1.0, 0.0)
   val inv2Dx = 0.5 / dx
   val invSteps = 1.0 / (steps * 1.0).max(1.0)
+  val sigmaFactor: F64 = 1.0e-10
 
-  val stFinal = Solver.evolve(stInit, steps, 3) { st =>
-    val poseCur = SdfPose(st.rigid.cg, pivot, st.rigid.quat, demiOff)
+  val (_, (rigEnd, (_, (sumForce, (sumMoment, sumMotSq))))) = Solver.evolve(stInit, steps, 12) { st =>
+    val (stFl, (stRig, (tCur, (sF, (sM, sMot))))) = st
+    val poseCur = SdfPose(stRig.cg, pivot, stRig.quat, demiOff)
     val chi = sampleTwoLevelCraftChiInLoop(pool, slots, coarse, pts, brickDims, brickGeom, poseCur, foils, epsSdf)
-      .view.zip(masks.fm.view).map { (c, f) => c * f }.toBuf
+      .view.zip(fm.view).map { (c, f) => c * f }.toBuf
     val (ap, (apP, (gradChi, (brinkDenom, inFluxW)))) = cutGeomStepPrep(
-      chi, masks.fm, masks.nw, masks.inMask, dims, inv2Dx, dt, phys.gammaBrink, phys.uInf,
+      chi, fm, nw, inMask, dims, inv2Dx, dt, physT.gammaBrink, physT.uInf,
     )
-    val wt = skCutEvalWaveTarget(pts, masks.ptsSp, masks.zBuf, masks.spWave, dx, st.t + dt, phys, wave, seaComps, seaEnable)
+    val wt = skCutEvalWaveTarget(pts, ptsSp, zBuf, spWave, dx, tCur + dt, physT, wave, seaComps, seaEnable)
     val (flNext, (rigNext, (tNext, (forceW, momentW)))) = skCutFsi6DofCoreStep(
-      st.fluid, st.rigid, st.t,
+      stFl, stRig, tCur,
       pts, alpha0, wt, masks,
       chi, ap, apP, gradChi, brinkDenom, inFluxW,
-      dims, dx, dt, phys, rigidCfg, moveScale,
+      dims, dx, dt, physT, rigidCfg, moveScale, sigmaFactor, 1.0e-10d,
     )
     val rpyNext = quatToEulerZyx(rigNext.quat)
     val dHeave = rigNext.cg.z - rigid0.cg.z
     val motSq = Vec3(dHeave.sq, rpyNext.x.sq, rpyNext.y.sq)
-    SkCut6DofState(
-      flNext, rigNext, tNext,
-      st.sumForce + forceW, st.sumMoment + momentW, st.sumMotSq + motSq,
-    )
+    (flNext, (rigNext, (tNext, (sF + forceW, (sM + momentW, sMot + motSq)))))
   }
-  val rigEnd = stFinal.rigid
   SkCut6DofOut(
     rigEnd.cg,
     quatToEulerZyx(rigEnd.quat),
     rigEnd.vel,
     rigEnd.omega,
-    stFinal.sumForce * invSteps,
-    stFinal.sumMoment * invSteps,
-    stFinal.sumMotSq * invSteps,
+    sumForce * invSteps,
+    sumMoment * invSteps,
+    sumMotSq * invSteps,
+    rigEnd.limitHits,
+  )
+}
+
+// Native-F32 `@grad` coupled 6-DOF rigid-body + two-phase cut-cell FSI evolution for fast Apple Metal GPU
+// optimization prior to multi-threaded F64 polish.
+@grad
+kernel def sk_evolve_two_level_6dof_f32[N, K, P, S, C](
+  pts:       Buf[Vec3[F32], N],
+  bcTag:     Buf[I32, N],
+  spongeW:   Buf[F32, N],
+  alpha0:    Buf[F32, N],
+  vel0:      Buf[Vec3[F32], N],
+  p0:        Buf[F32, N],
+  rigid0:    Rigid6State[F32],
+  dims:      (I32, I32, I32),
+  dx:        F32,
+  dt:        F32,
+  steps:     I32,
+  phys:      SkCutPhysCfgF32,
+  wave:      SkCutWaveF32,
+  seaComps:  Buf[SkCutSeaCompF32, K],
+  seaEnable: I32,
+  rigidCfg:  Rigid6Cfg[F32],
+  pool:      Buf[F32, P],
+  slots:     Buf[I32, S],
+  coarse:    Buf[F32, C],
+  brickDims: SdfTwoLevelDims,
+  brickGeom: SdfTwoLevelGeom[F32],
+  pivot:     Vec3[F32],
+  demiOff:   F32,
+  foils:     Arr[SdfFoil3D[F32], 4],
+  epsSdf:    F32,
+): SkCut6DofOutF32 = {
+  val physT = skCutPhysFromF32(phys)
+  val masks = skCutPrepareStaticMasks(pts, bcTag, spongeW, dims, dx, physT.zRef)
+  val ((fm, (nw, (inMask, _))), ((spWave, (_, (zBuf, _))), (_, (_, ptsSp)))) = masks
+  val zeroF: F32 = 0.0f
+  val oneF: F32 = 1.0f
+  val zeroV = Vec3(zeroF, zeroF, zeroF)
+  val stInit: SkCut6DofStateT[F32, N] = ((alpha0, (vel0, p0)), (rigid0, (zeroF, (zeroV, (zeroV, zeroV)))))
+  val moveScale: F32 = select(rigidCfg.dofMask != 0, oneF, zeroF)
+  val inv2Dx: F32 = 0.5f / dx
+  val invSteps: F32 = oneF / (steps * oneF).max(oneF)
+  val sigmaFactor: F32 = 1.0e-6f
+
+  val (_, (rigEnd, (_, (sumForce, (sumMoment, sumMotSq))))) = Solver.evolve(stInit, steps, 12) { st =>
+    val (stFl, (stRig, (tCur, (sF, (sM, sMot))))) = st
+    val poseCur = SdfPose(stRig.cg, pivot, stRig.quat, demiOff)
+    val chi = sampleTwoLevelCraftChiInLoop(pool, slots, coarse, pts, brickDims, brickGeom, poseCur, foils, epsSdf)
+      .view.zip(fm.view).map { (c, f) => c * f }.toBuf
+    val (ap, (apP, (gradChi, (brinkDenom, inFluxW)))) = cutGeomStepPrep(
+      chi, fm, nw, inMask, dims, inv2Dx, dt, physT.gammaBrink, physT.uInf,
+    )
+    val wt = skCutEvalWaveTarget(pts, ptsSp, zBuf, spWave, dx, tCur + dt, physT, wave, seaComps, seaEnable)
+    val (flNext, (rigNext, (tNext, (forceW, momentW)))) = skCutFsi6DofCoreStep(
+      stFl, stRig, tCur,
+      pts, alpha0, wt, masks,
+      chi, ap, apP, gradChi, brinkDenom, inFluxW,
+      dims, dx, dt, physT, rigidCfg, moveScale, sigmaFactor, 5.0e-7d,
+    )
+    val rpyNext = quatToEulerZyx(rigNext.quat)
+    val dHeave = rigNext.cg.z - rigid0.cg.z
+    val motSq = Vec3(dHeave.sq, rpyNext.x.sq, rpyNext.y.sq)
+    (flNext, (rigNext, (tNext, (sF + forceW, (sM + momentW, sMot + motSq)))))
+  }
+  SkCut6DofOutF32(
+    rigEnd.cg,
+    quatToEulerZyx(rigEnd.quat),
+    rigEnd.vel,
+    rigEnd.omega,
+    sumForce * invSteps,
+    sumMoment * invSteps,
+    sumMotSq * invSteps,
     rigEnd.limitHits,
   )
 }

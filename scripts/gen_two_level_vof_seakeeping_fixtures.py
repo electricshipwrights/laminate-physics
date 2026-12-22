@@ -41,8 +41,10 @@ SK_NEW_IDS = {
     "sk0_sdf_two_level_hull",
     "sk0_sdf_two_level_craft",
     "sk_evolve_two_level_fsi_f64",
+    "sk_evolve_two_level_fsi_f32",
     "sk_step_two_level_6dof_f64",
     "sk_evolve_two_level_6dof_f64",
+    "sk_evolve_two_level_6dof_f32",
 }
 VOF_NEW_IDS = {"vof3_evolve_two_level_f64"}
 
@@ -612,7 +614,7 @@ def _eval_stokes_sea_target(px, py, z_rel, sp_wave, t_next, dx, u_inf, rho_water
     return a_w, vx, vy, vz, prgh
 
 
-def build_sk_evolve_two_level_fsi_test():
+def build_sk_evolve_two_level_fsi_test(as_f32: bool = False):
     brick = make_compact_two_level_brick()
     cg = (0.03, -0.02, 0.01)
     piv = (0.01, 0.01, -0.01)
@@ -725,7 +727,8 @@ def build_sk_evolve_two_level_fsi_test():
     z_ref = 0.08
     c_alpha_smooth = 0.75
     pcg_max_it = 80
-    pcg_tol = 1.0e-10
+    pcg_tol = 5.0e-7 if as_f32 else 1.0e-10
+    sigma_factor = 1.0e-6 if as_f32 else 1.0e-10
 
     # Primary directional Stokes wave + 2 irregular linear Airy components (small K=2 keeps G4 FD fast)
     wave = dict(
@@ -763,7 +766,7 @@ def build_sk_evolve_two_level_fsi_test():
     inv_2dx = 0.5 * inv_dx
     inv_dx2 = inv_dx * inv_dx
     inv_dt = 1.0 / dt
-    sigma_reg = 1.0e-10 * inv_dx2 / rho_water
+    sigma_reg = sigma_factor * inv_dx2 / rho_water
     d_pin = inv_dx2 / rho_water
 
     aps, (cxm, cxp, fmxm, fmxp) = compute_face_apertures(chi, fm)
@@ -955,13 +958,14 @@ def build_sk_evolve_two_level_fsi_test():
     phys_enc = rtuple(
         rho_water, rho_air, nu, nu_alpha, gamma_brink, u_inf, grav_z, z_ref, c_alpha_smooth, jint(pcg_max_it)
     )
+    prob_id = "sk_evolve_two_level_fsi_f32" if as_f32 else "sk_evolve_two_level_fsi_f64"
     print(
-        f"sk_evolve_two_level_fsi_f64: dx={dx}, fine_cells={n_fine}, coarse_cells={n_coarse}, "
+        f"{prob_id}: dx={dx}, fine_cells={n_fine}, coarse_cells={n_coarse}, "
         f"foil_cells={n_foil_affected}, max_pcg_it={max_pcg_it}, out={out:.12f}"
     )
-    return {
-        "id": "sk_evolve_two_level_fsi_f64",
-        "tol": 1e-10,
+    prob = {
+        "id": prob_id,
+        "tol": 5e-5 if as_f32 else 1e-10,
         "tests": [{
             "in": [
                 [vec3(pt) for pt in pts],
@@ -990,6 +994,12 @@ def build_sk_evolve_two_level_fsi_test():
             "out": out,
         }],
     }
+    if as_f32:
+        prob["g3_budget"] = (
+            "F32 5-step cut-cell two-phase VOF + Brinkman + 4-level MG-PCG (tol=5e-7) "
+            "vs 64-bit Python oracle (~1e-5 rel F32 accumulation across 5 coupled steps)"
+        )
+    return prob
 
 
 def _quat_normalize_py(q):
@@ -1142,6 +1152,8 @@ def _run_6dof_step_py(
     phys, wave, sea_comps, sea_enable, rig_cfg,
     brick, piv, demi, foils4, eps_sdf,
     move_scale,
+    sigma_factor: float = 1.0e-10,
+    pcg_tol: float = 1.0e-10,
 ):
     rho_water, rho_air, nu, nu_alpha, gamma_brink, u_inf, grav_z, z_ref, c_alpha_smooth, pcg_max_it = phys
     nx, ny, nz = dims
@@ -1150,9 +1162,8 @@ def _run_6dof_step_py(
     inv_dx2 = inv_dx * inv_dx
     inv_dt = 1.0 / dt
     dt_over_dx = dt * inv_dx
-    sigma_reg = 1.0e-10 * inv_dx2 / rho_water
+    sigma_reg = sigma_factor * inv_dx2 / rho_water
     d_pin = inv_dx2 / rho_water
-    pcg_tol = 1.0e-10
 
     cg, q, vel_cg, omega_cg, _, _, _ = rig
     t_next = t_cur + dt
@@ -1330,8 +1341,8 @@ def _run_6dof_step_py(
     return a_next, ux_next, uy_next, uz_next, p_next, rig_next, t_next, force_w, moment_w, it_used
 
 
-def build_sk_6dof_two_level_tests():
-    """Golden fixtures for `sk_step_two_level_6dof_f64` and `@grad sk_evolve_two_level_6dof_f64`."""
+def build_sk_6dof_two_level_tests(as_f32: bool = False):
+    """Golden fixtures for `sk_step_two_level_6dof_f64` and `@grad sk_evolve_two_level_6dof_{f64,f32}`."""
     brick = make_compact_two_level_brick()
     cg0 = (0.03, -0.02, 0.01)
     piv = (0.01, 0.01, -0.01)
@@ -1472,6 +1483,8 @@ def build_sk_6dof_two_level_tests():
     sum_mot = [0.0, 0.0, 0.0]
     step1_out = None
     max_it = 0
+    sigma_factor = 1.0e-6 if as_f32 else 1.0e-10
+    pcg_tol = 5.0e-7 if as_f32 else 1.0e-10
     for k in range(steps):
         a, u_x, u_y, u_z, p, rig, t_cur, fw, mw, it_used = _run_6dof_step_py(
             a, u_x, u_y, u_z, p, rig, t_cur,
@@ -1485,6 +1498,8 @@ def build_sk_6dof_two_level_tests():
             phys, wave, sea_comps, sea_enable, rig_cfg,
             brick, piv, demi, foils4, eps_sdf,
             1.0,
+            sigma_factor=sigma_factor,
+            pcg_tol=pcg_tol,
         )
         max_it = max(max_it, it_used)
         if k == 0:
@@ -1528,8 +1543,9 @@ def build_sk_6dof_two_level_tests():
     rig0_enc = _encode_rigid6_state(rig0)
     rig_cfg_enc = _encode_rigid6_cfg(rig_cfg)
 
+    ev_id = "sk_evolve_two_level_6dof_f32" if as_f32 else "sk_evolve_two_level_6dof_f64"
     print(
-        f"sk_evolve_two_level_6dof_f64: steps={steps}, dofMask=63, max_pcg_it={max_it}, "
+        f"{ev_id}: steps={steps}, dofMask=63, max_pcg_it={max_it}, "
         f"cg_end={[round(x, 6) for x in rig[0]]}, meanF={[round(x * inv_s, 6) for x in sum_f]}"
     )
 
@@ -1550,8 +1566,8 @@ def build_sk_6dof_two_level_tests():
         }],
     }
     evolve_prob = {
-        "id": "sk_evolve_two_level_6dof_f64",
-        "tol": 1e-10,
+        "id": ev_id,
+        "tol": 5e-5 if as_f32 else 1e-10,
         "tests": [{
             "in": [
                 pts_enc, bc_tag_flat, sponge_w_flat, alpha0_flat, vel0_flat, p0_flat,
@@ -1564,6 +1580,11 @@ def build_sk_6dof_two_level_tests():
             "out": ev_out,
         }],
     }
+    if as_f32:
+        evolve_prob["g3_budget"] = (
+            "F32 3-step coupled 6-DOF cut-cell VOF + Brinkman + 4-level MG-PCG (tol=5e-7) "
+            "vs 64-bit Python oracle (~1e-5 rel F32 accumulation across 3 coupled steps)"
+        )
     return step_prob, evolve_prob
 
 
@@ -1663,13 +1684,16 @@ def main() -> int:
     with open(sk_path, "r", encoding="utf-8") as f:
         sk_probs = json.load(f)
     sk_kept = [p for p in sk_probs if p["id"] not in SK_NEW_IDS]
-    step_6dof_prob, evolve_6dof_prob = build_sk_6dof_two_level_tests()
+    step_6dof_prob, evolve_6dof_prob = build_sk_6dof_two_level_tests(as_f32=False)
+    _, evolve_6dof_f32_prob = build_sk_6dof_two_level_tests(as_f32=True)
     sk_new = [
         build_sk0_two_level_tests(sk_kept),
         build_sk0_two_level_craft_tests(sk_kept),
-        build_sk_evolve_two_level_fsi_test(),
+        build_sk_evolve_two_level_fsi_test(as_f32=False),
+        build_sk_evolve_two_level_fsi_test(as_f32=True),
         step_6dof_prob,
         evolve_6dof_prob,
+        evolve_6dof_f32_prob,
     ]
     with open(sk_path, "w", encoding="utf-8") as f:
         json.dump(sk_kept + sk_new, f)
