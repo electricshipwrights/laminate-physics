@@ -419,7 +419,7 @@ def eval_kelvin_wake_grid(quads, fx, nx=64, ny=48):
         lw = lam * raw_w * math.exp(-r2 * r2)
         modes.append((kx, ky, lw, sr, si))
 
-    pref = -grav / (PI * (vel ** 3) * snu)
+    pref = grav / (PI * (vel ** 3) * snu)
     xs = [-3.0 + 24.0 * (i / (nx - 1)) for i in range(nx)]
     ys = [0.0 + 9.0 * (j / (ny - 1)) for j in range(ny)]
     grid = []
@@ -431,9 +431,9 @@ def eval_kelvin_wake_grid(quads, fx, nx=64, ny=48):
             for kx, ky, lw, sr, si in modes:
                 px, py = x * kx, y * ky
                 pp, pm = px + py, px - py
-                tp = -(sr * math.sin(pp) + si * math.cos(pp))
-                tm = -(sr * math.sin(pm) + si * math.cos(pm))
-                acc += 0.5 * (tp + tm) * lw
+                tp = sr * math.cos(pp) - si * math.sin(pp)
+                tm = sr * math.cos(pm) - si * math.sin(pm)
+                acc += (tp + tm) * lw
             row.append(round(env * pref * acc, 5))
         grid.append(row)
     return {"xs": [round(v, 3) for v in xs], "ys": [round(v, 3) for v in ys], "zeta": grid}

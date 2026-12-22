@@ -4229,7 +4229,7 @@
     "id": "k5_kelvin_wake",
     "title": "Parallel 2D Kelvin Ship-Wake Free-Surface Elevation (Metal GPU Kernel)",
     "effect": "spectrum sigma_weights wake_params xy_points -- [ zeta_0, ... ]",
-    "description": "Given `spectrum = [ ((bp_re, bp_im), (bm_re, bm_im)), ... ]`, `sigma_weights = [ (sig_m, raw_w_m), ... ]`, `wake_params = ((vel, grav), (k_cap, (x_src_mean, y_sym)))`, and `xy_points = [ (x_i, y_i), ... ]`: map across `xy_points` at top level (1 GPU thread per field point!). With `nu = grav / vel^2`, `pref = -grav / (3.14159265 * vel^3 * sqrt(nu))`, and causal envelope `env = 0.5*(1 + tanh((x - x_src_mean)/0.5)) = 1.0 / (1.0 + exp(clamp(-4.0*(x - x_src_mean), -40.0, 40.0)))`, for each mode `m`: `kap = nu + sig^2`, `lam = sqrt(kap/nu)`, `kx = sqrt(nu*kap)`, `ky = sig*sqrt(kap)`, `r2 = (kap/k_cap)^2`, `w_eff = raw_w * exp(-r2^2)`. If `y_sym`, replace both `bp` and `bm` with `bp + bm`. With `pp = x*kx + y*ky` and `pm = x*kx - y*ky`, accumulate `-0.5 * ((bp_re*sin(pp) + bp_im*cos(pp)) + (bm_re*sin(pm) + bm_im*cos(pm))) * lam * w_eff`, and multiply by `env * pref`.",
+    "description": "Given `spectrum = [ ((bp_re, bp_im), (bm_re, bm_im)), ... ]`, `sigma_weights = [ (sig_m, raw_w_m), ... ]`, `wake_params = ((vel, grav), (k_cap, (x_src_mean, y_sym)))`, and `xy_points = [ (x_i, y_i), ... ]`: map across `xy_points` at top level (1 GPU thread per field point!). With `nu = grav / vel^2`, `pref = grav / (3.141592653589793 * vel^3 * sqrt(nu))`, and causal envelope `env = 0.5*(1 + tanh((x - x_src_mean)/0.5)) = 1.0 / (1.0 + exp(clamp(-4.0*(x - x_src_mean), -40.0, 40.0)))`, for each mode `m`: `kap = nu + sig^2`, `lam = sqrt(kap/nu)`, `kx = sqrt(nu*kap)`, `ky = sig*sqrt(kap)`, `r2 = (kap/k_cap)^2`, `w_eff = raw_w * exp(-r2^2)`. If `y_sym`, replace both `bp` and `bm` with `bp + bm`. With `pp = x*kx + y*ky` and `pm = x*kx - y*ky`, accumulate `((bp_re*cos(pp) - bp_im*sin(pp)) + (bm_re*cos(pm) - bm_im*sin(pm))) * lam * w_eff`, and multiply by `env * pref`.",
     "tests": [
       {
         "in": [
@@ -4506,18 +4506,18 @@
           ]
         ],
         "out": [
-          -2.676097044802963e-17,
-          -6.022070634264224e-15,
-          2.669607555501477e-12,
-          3.390048646571742e-10,
-          7.119176918680151e-07,
-          0.00016734255231050642,
-          0.0009972673249382057,
-          0.002813250918140951,
-          0.0018496137132150271,
-          0.0007923123924288688,
-          0.0023456848257542573,
-          -0.0007353397462728237
+          -6.750521798021298e-18,
+          2.1795491073309664e-14,
+          5.415803782757164e-12,
+          6.6913003983929965e-09,
+          1.2578633745322107e-06,
+          5.535808569312498e-05,
+          0.0017219738116081183,
+          -0.009005815209403207,
+          -0.006188132898269589,
+          -0.006979359528554983,
+          -0.0018736189119890698,
+          -0.00771412846340426
         ]
       },
       {
@@ -4795,18 +4795,18 @@
           ]
         ],
         "out": [
-          -1.0101724172058933e-17,
-          -1.944702930207205e-14,
-          -2.0930192228425715e-13,
-          -2.311397067854725e-09,
-          8.961811650102393e-07,
-          0.0003124797785017605,
-          0.0016261546663562585,
-          4.5909340764711645e-05,
-          -0.0008955753298862995,
-          -0.0015790881863853442,
-          -0.00154547199249322,
-          -0.00016843816248607058
+          -6.760488742320429e-17,
+          -1.703927582778808e-14,
+          6.289997233365792e-12,
+          9.338435866509423e-09,
+          2.283102072450039e-06,
+          0.0003040680317039083,
+          -9.210821662512328e-05,
+          -0.0027601123553373415,
+          -0.0024006537399591174,
+          0.0008519125507105298,
+          -0.001390502395855138,
+          0.0022822928887957904
         ]
       }
     ]
