@@ -1,8 +1,8 @@
 # Laminate Physics — Solver Feature Matrix
 
-**Legend:** `✓` supported & reliable · `~` partial / caveated (see notes) · `·` not supported
+**Legend:** `✓` validated / reliable · `≈` trends / uncalibrated · `◐` partial / restricted · `△` low absolute accuracy · `·` not supported
 
-Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, hybrid hull+H105 foil FSI, exact `SA-noft2` URANS, and fixed `k5` Kelvin wake amplitude). All solver rows omit the `lam_` prefix (`hydro` = `lam_hydro`, etc.). Timings are on a 2020 base **Apple M1** (`68.25 GB/s`), **Apple M4 Max** (newer irregular-sea runs), or **1-core `clang -O3` C99**; some historical M1 JSON benchmarks predate v2.
+Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, hybrid hull+H105 foil FSI, exact `SA-noft2` URANS, PR #67 `lam_hydro` hardening, and fixed `k5` Kelvin wake amplitude). All solver rows omit the `lam_` prefix (`hydro` = `lam_hydro`, etc.). Timings are on a 2020 base **Apple M1** (`68.25 GB/s`), **Apple M4 Max** (newer irregular-sea runs), or **1-core `clang -O3` C99**; some historical M1 JSON benchmarks predate v2.
 
 ---
 
@@ -38,8 +38,8 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, hy
 | `hydro` | ✓ | ✓ | ✓ | ✓ | · | ✓ | ✓ |
 | `kochin` | ✓ | · | · | · | · | · | ✓ |
 | `ad` | ✓ | · | · | · | · | · | ✓ |
-| `froude` | ~ | · | · | · | · | · | ✓ |
-| `rankine` | ✓ | · | ~ | · | · | ✓ | ✓ |
+| `froude` | ◐ | · | · | · | · | · | ✓ |
+| `rankine` | ✓ | · | ◐ | · | · | ✓ | ✓ |
 | `wave_ib` | ✓ | · | ✓ | · | · | ✓ | ✓ |
 | `urans` | ✓ | · | · | · | · | · | · |
 | `les` | ✓ | · | · | · | · | · | · |
@@ -49,65 +49,64 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, hy
 | `seakeep 6DOF` | ✓ | ✓ | ✓ | ✓ | ✓ | · | · |
 | `seakeep FSI` | ✓ | · | · | · | · | ✓ | ✓ |
 
-- **1DOF / 2DOF / Heel:** Sinkage (`g3`), coupled sinkage+trim (`g5/g6/m2`, `r5`, `wave_ib_equilibrium`), and parallel heel sweeps (`g5/g6`). `rankine` `r5` is `~` (reliable at low `Fn ≈ 0.28–0.30`; falls back to `m2` at higher `Fn`).
-- **6DOF:** `seakeep 6DOF` unlocks any subset via `dof_mask` + soft mooring. `sdf_brick` / `sdf_foil` are `~` (geometry query at any `SE(3)` pose, not a body integrator). `froude` is `~` (matrix assembly kernels only).
-- **AD:Pos / AD:Shp:** Reverse-mode `@grad` (or `Dual2` in `froude`) wrt pose, vertices, SDF brick coeffs, and H105 foil parameters.
+- **1DOF / 2DOF / Heel:** Sinkage (`g3`), coupled sinkage+trim (`g5/g6/m2`, `r5`, `wave_ib_equilibrium`), and parallel heel sweeps (`g5/g6`). `rankine` `r5` is `◐` (converges most reliably at low-to-moderate `Fn ≈ 0.28–0.30`; falls back to `m2` at higher `Fn`).
+- **6DOF:** `seakeep 6DOF` unlocks any subset via `dof_mask` + soft mooring. `froude` is `◐` (matrix assembly kernels only).
 
 ---
 
 ## 3. Cases & Physical Regimes Allowed
 
-| Solver | Stat | Stdy | Cat | Foil | 1-Ph | 2-Ph | RegW | IrrW | Turb |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| `hydro` | ✓ | · | ✓ | · | · | · | · | · | · |
-| `kochin` | · | ✓ | ✓ | ✓ | · | · | · | · | · |
-| `ad` | · | ✓ | ✓ | ✓ | · | · | · | · | · |
-| `froude` | · | ✓ | ✓ | ✓ | · | · | · | · | · |
-| `rankine` | · | ✓ | ✓ | ~ | · | · | · | · | · |
-| `wave_ib` | · | ✓ | ✓ | ~ | · | · | · | · | · |
-| `urans` | · | ✓ | · | ✓ | ✓ | · | · | · | ✓ |
-| `les` | · | ✓ | · | ✓ | ✓ | · | · | · | ✓ |
-| `vof (1/2)` | · | · | · | · | · | ~ | · | · | · |
-| `vof (3)` | · | · | ✓ | · | · | ~ | · | · | · |
-| `interfoam` | · | ✓ | · | ✓ | · | ✓ | ✓ | · | ✓ |
-| `seakeep 6DOF` | ✓ | ✓ | ✓ | ✓ | · | ✓ | ✓ | ✓ | ~ |
-| `seakeep FSI` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | · |
+| Solver | V=0 | Calm | FS | Wake | Cat | Foil | 1-Ph | 2-Ph | RegW | IrrW | Turb |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| `hydro` | ✓ | · | ◐ | · | ✓ | · | · | · | · | · | · |
+| `kochin` | · | ✓ | ◐ | ✓ | ✓ | ✓ | · | · | · | · | · |
+| `ad` | · | ✓ | ◐ | ✓ | ✓ | ✓ | · | · | · | · | · |
+| `froude` | · | ✓ | ◐ | ✓ | ✓ | ✓ | · | · | · | · | · |
+| `rankine` | · | ✓ | ◐ | · | ✓ | ◐ | · | · | · | · | · |
+| `wave_ib` | · | ✓ | ◐ | · | ✓ | ◐ | · | · | · | · | · |
+| `urans` | · | ✓ | · | ✓ | · | ✓ | ✓ | · | · | · | ✓ |
+| `les` | · | ✓ | · | ✓ | · | ✓ | ✓ | · | · | · | ✓ |
+| `vof (1/2)` | · | · | ◐ | · | · | · | · | ◐ | · | · | · |
+| `vof (3)` | · | · | ◐ | · | ✓ | · | · | ◐ | · | · | · |
+| `interfoam` | ✓ | ✓ | ✓ | ✓ | · | ✓ | · | ✓ | ✓ | · | ✓ |
+| `seakeep 6DOF` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | · | ✓ | ✓ | ✓ | ◐ |
+| `seakeep FSI` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | · |
 
-- **Stat / Stdy / Cat / Foil:** Calm hydrostatics or roll decay; steady/towing forward speed; catamarans (`demihullOffset` or multi-block FS); hydrofoils (`rankine` & `wave_ib` are `~`: submerged non-lifting only, no Kutta wakes).
-- **1-Ph / 2-Ph:** Single-phase viscous flow vs. two-phase `833:1` / `1000:1` water–air VOF (`vof` is `~`: passive scalar advection only).
-- **RegW / IrrW:** Regular 2nd-order Stokes waves & JONSWAP irregular seas (`seakeep 6DOF` via 4-wall basin; `seakeep FSI` via decoupled `bcTag` + `spongeW` + `SkCutWave`/`SkCutSeaComp`).
-- **Turb:** `urans` runs exact `SA-noft2` (1992) vorticity-driven URANS + HRR; `les` & `interfoam` (`@if2_mom_les_predict`) run Vreman/WALE LES; `seakeep 6DOF` runs an Egorov-damped SA surrogate (`~`).
+- **V=0 / Calm:** Zero-speed static/sloshing/roll-decay vs. calm-water forward speed (`V > 0`).
+- **FS / Wake:** Free surface (`◐` = flat waterplane, linearized/Froude waves, or passive interface; `✓` = full nonlinear 2-phase VOF) and lifting wakes/circulation (`✓` = explicit trailing Kutta strips or viscous vorticity shedding; `rankine`/`wave_ib` have no lifting wakes).
+- **Cat / Foil / 1-Ph / 2-Ph:** Catamarans (`demihullOffset` or multi-block); hydrofoils (`rankine` & `wave_ib` `◐` = non-lifting only); single-phase viscous vs. two-phase VOF (`vof` `◐` = passive advection only).
+- **RegW / IrrW / Turb:** Regular Stokes waves, JONSWAP irregular seas, and turbulence closure (`urans`: exact `SA-noft2`; `les`/`interfoam`: Vreman/WALE LES; `seakeep 6DOF`: `◐` Egorov-SA surrogate).
 - **Hard limits:** `wave_ib` requires `nx ≤ 512`; `interfoam` & `seakeep 6DOF` clamp velocity components to `±7.5 m/s`.
 
 ---
 
-## 4. Forces & Quantities Reliably Predicted
+## 4. Predicted Forces & Outputs
 
 | Solver | Hydr | R_W | Sq/T | Lift | Drag | Slam | Wv ζ | RAOs | Drft |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| `hydro` | ✓ | · | ~ | · | · | · | · | · | · |
+| `hydro` | ✓ | · | ◐ | · | · | · | · | · | · |
 | `kochin` | · | ✓ | · | · | · | · | ✓ | · | · |
 | `ad` | · | ✓ | · | · | · | · | · | · | · |
 | `froude` | · | · | · | · | · | · | · | · | · |
-| `rankine` | · | ~ | ~ | ~ | · | · | ✓ | · | · |
-| `wave_ib` | · | ~ | ~ | ~ | ~ | · | ~ | · | · |
-| `urans` | · | · | · | ~ | ~ | · | · | · | · |
-| `les` | · | · | · | ~ | ~ | · | · | · | · |
+| `rankine` | · | ≈ | ✓ | ◐ | · | · | ✓ | · | · |
+| `wave_ib` | · | ≈ | ≈ | ◐ | ≈ | · | ≈ | · | · |
+| `urans` | · | · | · | △ | △ | · | · | · | · |
+| `les` | · | · | · | △ | △ | · | · | · | · |
 | `vof (1/2, 3)` | · | · | · | · | · | · | · | · | · |
-| `interfoam` | · | · | · | ~ | ~ | ✓ | ✓ | · | · |
-| `seakeep 6DOF` | ✓ | ~ | ~ | · | ~ | · | ~ | ~ | ~ |
-| `seakeep FSI` | ✓ | · | · | · | ~ | · | · | · | · |
+| `interfoam` | · | · | · | ≈ | ≈ | ✓ | ✓ | · | · |
+| `seakeep 6DOF` | ✓ | ≈ | ≈ | · | ≈ | · | ≈ | ≈ | ≈ |
+| `seakeep FSI` | ✓ | · | · | · | ≈ | · | · | · | · |
 
-### Caveats Behind `~` Entries
-- **`hydro`:** Polygon-exact (`2.7e-16` vs. Scribanti), but 8-vert sections lose ~2.8% on smooth hulls; static or prescribed-load equilibrium only (light-draft `m2` convergence & `g5`/`g6` bracket certification fixed in PR #67).
-- **`kochin` / `ad`:** `R_W` matches Michell to `0.38%` (thin hull) and captures cat `τ`, with `2.5e-7` AD accuracy; `k5` Kelvin wake amplitude & phase are fixed on `main`. Inviscid thin-ship theory only.
+### Notes Behind `≈`, `◐`, and `△` Entries
+- **`hydro`:** Polygon-exact (`2.7e-16` vs. Scribanti), 8-vert sections lose ~2.8% on smooth hulls; `Sq/T` is `◐` because it balances static or externally prescribed loads only (light-draft `m2` & `g5`/`g6` bracketing hardened in PR #67).
+- **`kochin` / `ad`:** `R_W` matches Michell to `0.38%` (thin hull) + cat `τ`, `2.5e-7` AD parity; `k5` Kelvin wake amplitude & phase fixed on `main`. Inviscid thin-ship theory only.
 - **`froude`:** Exact `(B, C)` influence matrices & Jacobians (`7.4e-14` near-field), not forces.
-- **`rankine`:** Dispersion matches Kelvin/Lamb (`0.15–3.4%`), but bare potential `C_w` is `0.67–0.86×` EFD on Wigley, NPL `τ` is `13–18%` off at `S/L = 0.2, 0.5`, and `r5` works best at low `Fn`.
-- **`wave_ib`:** Computes `R_W`, `R_p`, `F_z`, `M_y`, and 2-DOF trim with validation gates wired in PR #44; inviscid non-lifting potential flow (`nx ≤ 512`), less mature than `kochin`/`rankine` on general hulls.
-- **`urans` / `les`:** `urans` now uses exact `SA-noft2` + 3D vorticity + HRR; `les` nails 3D TGV energy decay (`0.0011–0.0017` RMSE vs. DNS) and tip-vortex roll-up / relative tandem downwash (`-29%` to `-33%`). **Both** under-predict foil `C_L` on coarse `C = 22`-cell staircase grids (`~0.10` LES / `~0.30` SA at `8°`).
-- **`interfoam`:** Matches MARIN gauges `H4`/`H2` (`4.9–14.4 mm` RMSE) and `P1` slamming peak (`9.74` LES vs. `9.76 kPa`). Now includes 4-level MG-PCG Poisson (`if4_prgh_poisson_pcg` to `≤ 1e-6`), coupled frozen-flux `if5_vof_vel_step`, and consistent no-slip wall shear; binary voxel walls and `±7.5 m/s` clamps remain limits for high-speed streamlined bodies.
-- **`seakeep 6DOF`:** Smooth cut-cells match hydrostatics (`C_44` `-4.8%`, `F_z` `+2%`) and roll period (`T_n` `-1.8%`), now with 4-level MG-PCG (`sk4_prgh_poisson_pcg`) and coupled `sk5_vof_vel_step`. **Caveats:** RAOs checked only against an in-repo STF fit (no EFD yet), `dx = 5 cm` damps short waves (`H_s` 81–91% at midship), cut-cell VOF omits `1/(1 - χ)`, host acceleration filter slightly biases roll damping upward.
-- **`seakeep FSI`:** Exact hydrostatic rest (`3.8e-4 N`), quadratic drag scaling (`U^1.94`), 3-level MG-PCG, hybrid hull+H105 foils & wave forcing, and exact `@grad` (`≤ 2.5e-8` vs. FD), but laminar only on coarse/medium optimization grids.
+- **`rankine`:** Dispersion matches Kelvin/Lamb (`0.15–3.4%`), and 2-DOF squat/trim matches Series 64 (`+1.84%` vs `1.80% T` EFD at `Fn=0.30`) & Athena bow-up transition (`✓`). Bare potential `C_w` is `0.67–0.86×` EFD (`≈`), and `F_z` is non-lifting dynamic squat only (`◐`).
+- **`wave_ib`:** Computes `R_W`, `R_p`, `F_z`, `M_y`, and 2-DOF trim with validation gates wired in PR #44 (`≈`, inviscid non-lifting, `nx ≤ 512`).
+- **`urans` / `les`:** `urans` uses exact `SA-noft2` + 3D vorticity + HRR; `les` nails 3D TGV energy decay (`0.0011–0.0017` RMSE vs. DNS) and tip-vortex roll-up / relative tandem downwash (`-29%` to `-33%`). **Both** are `△` on foil `Lift`/`Drag` because coarse `C = 22`-cell staircase bounce-back walls severely under-predict absolute `C_L` (`~0.10` LES / `~0.30` SA at `8°`).
+- **`interfoam`:** Matches MARIN gauges `H4`/`H2` (`4.9–14.4 mm` RMSE) and `P1` slamming peak (`9.74` LES vs. `9.76 kPa`) with 4-level MG-PCG (`if4_prgh_poisson_pcg`), coupled `if5_vof_vel_step`, and consistent no-slip wall shear (PR #53). Foil `Lift`/`Drag` are `≈` (binary voxel walls don't resolve `y+ ≈ 1` boundary layers; `±7.5 m/s` clamp).
+- **`seakeep 6DOF`:** Smooth cut-cells match hydrostatics (`C_44` `-4.8%`, `F_z` `+2%`) and free roll period (`T_n` `-1.8%`), with 4-level MG-PCG & coupled `sk5_vof_vel_step`. Wave outputs (`RAOs`, `R_W`, `Sq/T`, `Drag`, `Wv ζ`, `Drft`) are `≈`: checked against an in-repo STF fit (no EFD yet) on coarse `dx = 5 cm` grids (`H_s` 81–91% at midship).
+- **`seakeep FSI`:** Exact hydrostatic rest (`3.8e-4 N`), quadratic drag scaling (`U^1.94`), 3-level MG-PCG, hybrid hull+H105 foils & wave forcing, and exact `@grad` (`≤ 2.5e-8` vs. FD), but laminar only on coarse/medium grids (`≈`).
 
 ---
 
