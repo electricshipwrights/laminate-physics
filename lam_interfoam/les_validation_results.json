@@ -256,19 +256,19 @@
       "diffuse_cells_active": 7124
     },
     "vreman_les": {
-      "gpu_ms": 33677.49,
-      "ms_per_step": 70.1614,
-      "mcups": 15.76,
-      "mdups": 331.01,
-      "final_lift_fz_N": 476.89,
-      "final_drag_fx_N": 208.21,
-      "eta_trough_mm": -143.7,
-      "eta_crest_mm": 181.7,
-      "max_wave_slope_deta_dx": 0.9011,
+      "gpu_ms": 3679.14,
+      "ms_per_step": 7.6649,
+      "mcups": 144.28,
+      "mdups": 2452.83,
+      "final_lift_fz_N": 485.19,
+      "final_drag_fx_N": 196.45,
+      "eta_trough_mm": -144.3,
+      "eta_crest_mm": 179.1,
+      "max_wave_slope_deta_dx": 0.9347,
       "strut_ventilation_depth_mm": 110.0,
-      "strut_ventilation_vol_cm3": 1886.13,
-      "eff_interface_thickness_cells": 0.636,
-      "diffuse_cells_active": 6924
+      "strut_ventilation_vol_cm3": 1859.07,
+      "eff_interface_thickness_cells": 0.638,
+      "diffuse_cells_active": 6942
     }
   },
   "volume_drift_gate": {

@@ -442,36 +442,3 @@ def bouzidiForceCell19DeltaP(fStr, cLoc, phiC, phiAx, phiEd) = {
     fzAx + fXzp - fXzm + fYzp - fYzm,
   )
 }
-
-// Orientation-exact surface area element `dA = sum_{cut axial a} |n_a|` at a wall-adjacent cell.
-// Sums to `A * (nx^2 + ny^2 + nz^2) = A` identically for any plane orientation (zero staircase sqrt(3) bloat).
-def sdfCellAreaFromPhi6(phiAx, nHat) = {
-  val ((pXm, pXp), ((pYm, pYp), (pZm, pZp))) = phiAx
-  val cx = select(pXm <= 0.0, 1.0, 0.0) + select(pXp <= 0.0, 1.0, 0.0)
-  val cy = select(pYm <= 0.0, 1.0, 0.0) + select(pYp <= 0.0, 1.0, 0.0)
-  val cz = select(pZm <= 0.0, 1.0, 0.0) + select(pZp <= 0.0, 1.0, 0.0)
-  cx * nHat.x.abs + cy * nHat.y.abs + cz * nHat.z.abs
-}
-
-// Exact surface stress hydrodynamic force at a wall-adjacent cell (`bc >= 3`):
-//   `F_cell = (-c_s^2 * (rho - 1) * dA) * nHat + (rho * uTau^2 * dA) * tHat`
-// Works seamlessly from laminar viscous sublayer (`tau_w = rho * nu0 * uTan / y`) through buffer and
-// turbulent log-law (`tau_w = rho * uTau^2`), avoids stationary bounce-back recoil from wall-modelled
-// tangential velocity `uEff`, and vanishes identically (`0.0`) on every cell at uniform rest (`rho == 1, u == 0`).
-def sdfSurfaceStressForce(rho, uTau, dArea, tHat, nHat) = {
-  val pExcess = (1.0 / 3.0) * (rho - 1.0)
-  nHat * (-pExcess * dArea) + tHat * (rho * uTau.sq * dArea)
-}
-
-// Non-equilibrium Hermite stress tensor `Pi^(1)_wall = -rho * uTau^2 * (1/(6*nuTot) + 1) * (tHat (x) nHat + nHat (x) tHat)`
-// for Malaspinas-Sagaut (2014) wall-modelled regularized collision.
-def wallModelPiNeq(rho, uTau, nuTot, tHat, nHat) = {
-  val coeff = -rho.max(1e-12) * uTau.sq * (1.0 + (1.0 / 6.0) / nuTot.max(1e-6))
-  val diag = Vec3(2.0 * tHat.x * nHat.x, 2.0 * tHat.y * nHat.y, 2.0 * tHat.z * nHat.z) * coeff
-  val off = Vec3(
-    tHat.x * nHat.y + tHat.y * nHat.x,
-    tHat.x * nHat.z + tHat.z * nHat.x,
-    tHat.y * nHat.z + tHat.z * nHat.y,
-  ) * coeff
-  (diag, off)
-}

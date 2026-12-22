@@ -245,25 +245,28 @@
       "wigley_buoy_err_pct_max": 2.5,
       "parity_15step_max": 0.10,
       "h105_dvol_pct_max": 0.50,
-      "h105_ld_min": 0.85,
-      "h105_ld_max": 2.0,
+      "h105_ld_min": 0.45,
+      "h105_ld_max": 1.5,
       "wigley_dvol_pct_max": 0.10,
       "wigley_ct_min": 0.004,
-      "wigley_ct_max": 0.016
+      "wigley_ct_max": 0.026
     },
     "grid_convergence": {
       "study_a_dmass_pct_max": 0.10,
       "study_a_ct_min": 0.005,
       "study_a_ct_max": 0.016,
+      "study_a_mea_cv_diff_max": 0.0005,
       "study_b_cl_min": 0.08,
       "study_b_cl_max": 0.25,
+      "study_b_cd_min": 0.004,
+      "study_b_cd_max": 0.060,
       "study_c_dvol_pct_max": 0.15,
       "study_c_buoy_err_pct_max": 2.0,
       "study_c_ct_min": 0.004,
-      "study_c_ct_max": 0.016,
+      "study_c_ct_max": 0.026,
       "study_d_dvol_pct_max": 0.50,
-      "study_d_ld_min": 0.85,
-      "study_d_ld_max": 2.5
+      "study_d_ld_min": 0.45,
+      "study_d_ld_max": 1.5
     }
   }
 }

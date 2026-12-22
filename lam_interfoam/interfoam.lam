@@ -1001,9 +1001,10 @@ def if5SdfAxisVel(c, cm, cp, vsAx, targetAx, czmVelAx, dt, dx, uCap) = {
   val gzfM = 0.5 * (cm._1._1._2.re + gz)
   val gpP = bp * ((cp._2._2.x - pRgh) - gzfP * (rhoP - rhoC)) / dx
   val gpM = bm * ((pRgh - cm._2._2.x) - gzfM * (rhoC - rhoM)) / dx
-  val wt = (opP + opM).max(1.0)
   val flAct = fl * select(chi < 0.5, 1.0, 0.0)
-  val vc = ((vsAx - dt * (gpP + gpM) / wt) * flAct).clamp(-uCap, uCap)
+  // Conservative FVM half-sum (`wt = 2.0`): exact face-average cell velocity reconstruction and
+  // exact algebraic telescoping of pressure momentum `-dP_fluid / dt` across cut-cell faces.
+  val vc = ((vsAx - 0.5 * dt * (gpP + gpM)) * flAct).clamp(-uCap, uCap)
   val vSp = (1.0 - sp) * vc + sp * targetAx * flAct
   flAct * vSp + atm * czmVelAx
 }
@@ -1037,59 +1038,17 @@ def if5SdfVofVelCombineCell(c, nbr6, aNew, cfg) = {
   (((Complex(aNew, nuT), c._1._1._2), c._1._2), (velCell._2._1, Vec3(pWarm, pOld, c._2._2.z)))
 }
 
-def if6SdfWetAxisPair(cm, cp) = {
+def if6SdfWetAlphaAxis(cm, cp) = {
   val wm = isFluidOf(cm._1._1._2.im) * sdfFluidAp(cm._1._2.im)
   val wp = isFluidOf(cp._1._1._2.im) * sdfFluidAp(cp._1._2.im)
-  Vec3(wm + wp, wm * cm._1._1._1.re + wp * cp._1._1._1.re, wm * cm._2._2.x + wp * cp._2._2.x)
+  Complex(wm + wp, wm * cm._1._1._1.re + wp * cp._1._1._1.re)
 }
 
-// Pass 1 of `if6_sdf_two_phase_forces`: exact `(valid, alphaWet, pRghWet)` on every cell.
-// Active fluid cells (`chi < 0.5`) keep their exact `(alpha, p_rgh)` with zero cross-interface smearing;
-// solid shell cells (`chi >= 0.5`) extrapolate from active same-z horizontal neighbors first, then z neighbors.
-def if6SdfWetCell(c, nbr6) = {
-  val alpha = c._1._1._1.re
-  val bc = c._1._1._2.im
-  val chi = c._1._2.im
-  val pRgh = c._2._2.x
-  val fl = isFluidOf(bc)
-  if (fl > 0.5 && chi < 0.5) {
-    Vec3(1.0, alpha, pRgh)
-  } else if (fl > 0.5) {
-    val ((xm, xp), ((ym, yp), (zm, zp))) = nbr6
-    val accXY = if6SdfWetAxisPair(xm, xp) + if6SdfWetAxisPair(ym, yp)
-    val accZ = if6SdfWetAxisPair(zm, zp)
-    if (accXY.x > 1e-6) {
-      val invW = 1.0 / accXY.x
-      Vec3(1.0, accXY.y * invW, accXY.z * invW)
-    } else if (accZ.x > 1e-6) {
-      val invW = 1.0 / accZ.x
-      Vec3(1.0, accZ.y * invW, accZ.z * invW)
-    } else {
-      Vec3(0.0, 0.0, 0.0)
-    }
-  } else {
-    Vec3(0.0, 0.0, 0.0)
-  }
-}
-
-def if6SdfFacePressure(wL, gzL, flL, chiL, wR, gzR, flR, chiR, area) = {
-  val vL = wL.x
-  val vR = wR.x
-  val vSum = vL + vR
-  val hasF = vSum > 0.5
-  val invV = 1.0 / select(hasF, vSum, 1.0)
-  val gzF = 0.5 * (gzL + gzR)
-  val aInf = select(gzF < 0.0, 1.0, 0.0)
-  val aF = select(hasF, (vL * wL.y + vR * wR.y) * invV, aInf)
-  val pF = select(hasF, (vL * wL.z + vR * wR.z) * invV, 0.0)
-  val pTotF = pF - rhoOf(aF) * gzF
-  flL * flR * area * (chiR - chiL) * pTotF
-}
-
-// Pore-weighted fluid diagnostics + telescoping face-centered cut-cell pressure force `(chiR - chiL) * pTotF * dx^2`
-// (exact zero horizontal force in still water at any `z_ref` offset + exact Archimedes buoyancy) +
-// orientation-exact Spalding wall-shear friction force `(rho * uTau^2 * dArea) * tHat`.
-def if6SdfForceCell(c, nbr6, wetC, wetXp, wetZp, cfg) = {
+// Pore-weighted fluid diagnostics + solver-consistent cut-cell pressure force matching `if5SdfAxisVel`
+// (exact Newton's 3rd law `-dP_fluid / dt` for dynamic/wave pressure lift & drag on the craft `op`-boundary,
+// exact zero horizontal force in still water at any `z_ref`, and smooth-`chi` Archimedes buoyancy) +
+// exact Newton's 3rd law Spalding wall-shear friction `(rho * uTau^2 * dArea) * tHat`.
+def if6SdfForceCell(c, nbr6, cfg) = {
   val dx = cfg._1.im
   val area = dx.sq
   val dv = dx * area
@@ -1099,8 +1058,10 @@ def if6SdfForceCell(c, nbr6, wetC, wetXp, wetZp, cfg) = {
   val bc = c._1._1._2.im
   val chi = c._1._2.im
   val vel = c._2._1
+  val pRgh = c._2._2.x
 
   val fl = isFluidOf(bc)
+  val nsC = notSolidOf(bc)
   val flAct = fl * select(chi < 0.5, 1.0, 0.0)
   val volFrac = sdfCellVolFrac(chi)
   val rhoC = rhoOf(alpha)
@@ -1111,14 +1072,23 @@ def if6SdfForceCell(c, nbr6, wetC, wetXp, wetZp, cfg) = {
   val pxMom = flAct * rhoC * vel.x * dv
   val pzMom = flAct * rhoC * vel.z * dv
 
-  val ((_, xp), (_, (_, zp))) = nbr6
-  val fxPres = if6SdfFacePressure(wetC, gz, fl, chi, wetXp, xp._1._1._2.re, isFluidOf(xp._1._1._2.im), xp._1._2.im, area)
-  val fzPres = if6SdfFacePressure(wetC, gz, fl, chi, wetZp, zp._1._1._2.re, isFluidOf(zp._1._1._2.im), zp._1._2.im, area)
+  val ((xm, xp), ((ym, yp), (zm, zp))) = nbr6
+  val dOpCraftX = (sdfFaceOpenP(xm, c) - sdfFaceOpenP(c, xp)) - (notSolidOf(xm._1._1._2.im) - notSolidOf(xp._1._1._2.im)) * nsC
+  val dOpCraftZ = (sdfFaceOpenP(zm, c) - sdfFaceOpenP(c, zp)) - (notSolidOf(zm._1._1._2.im) - notSolidOf(zp._1._1._2.im)) * nsC
+
+  val fxPres = flAct * area * dOpCraftX * (pRgh - rhoC * gz)
+  val fzDyn = flAct * area * dOpCraftZ * pRgh
+
+  val gEff = fl * (zp._1._1._2.re - zm._1._1._2.re) / (2.0 * dx)
+  val accXY = if6SdfWetAlphaAxis(xm, xp) + if6SdfWetAlphaAxis(ym, yp)
+  val aSolid = select(accXY.re > 1e-6, accXY.im / accXY.re.max(1e-6), alpha)
+  val aBuoy = select(chi < 0.5, alpha, aSolid)
+  val fzBuoy = fl * rhoOf(aBuoy) * gEff * chi * dv
 
   val (utNut, (dArea, (_, tHat))) = ifSdfSpaldingWall(c, nbr6, dx, nuMol)
   val tauArea = rhoC * utNut.re.sq * dArea
   val fxCraft = fxPres + tHat.x * tauArea
-  val fzCraft = fzPres + tHat.z * tauArea
+  val fzCraft = fzDyn + fzBuoy + tHat.z * tauArea
 
   (Complex(waterVol, mixKe), (Complex(pxMom, pzMom), Complex(fxCraft, fzCraft)))
 }

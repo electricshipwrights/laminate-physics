@@ -43,6 +43,17 @@ URANS_CORPUS = os.path.join(ROOT, "lam_urans", "urans.lay")
 BUILD_ROOT = user_work_dir("lbm_sdf_val")
 
 
+def ensure_wigley_brick(repo_root: str = ROOT) -> str:
+    """Ensures the gitignored `validation/bricks/wigley_kajitani` brick exists, baking it automatically if missing."""
+    base = os.path.join(repo_root, "validation", "bricks", "wigley_kajitani")
+    needed = (f"{base}.json", f"{base}.pool.bin", f"{base}.blocks.bin", f"{base}.coarse.bin")
+    if not all(os.path.isfile(p) for p in needed):
+        bake_script = os.path.join(repo_root, "scripts", "bake_reference_bricks.py")
+        print(f"Baking missing reference brick via `{bake_script} --only wigley_kajitani`...")
+        subprocess.run([sys.executable, bake_script, "--only", "wigley_kajitani"], check=True)
+    return base
+
+
 def eq19_grid(rho: np.ndarray, ux: np.ndarray, uy: np.ndarray, uz: np.ndarray) -> np.ndarray:
     """Vectorized D3Q19 equilibrium matching `stdlib/lbm.lam` flat 19-float layout."""
     u2 = ux * ux + uy * uy + uz * uz
@@ -244,6 +255,7 @@ def run_lbm_sim(
 
 def main():
     os.makedirs(BUILD_ROOT, exist_ok=True)
+    wig_base = ensure_wigley_brick(ROOT)
     lam_bin = find_lam_bin(ROOT)
     print(f"Using lam CLI: {lam_bin}\n")
 
@@ -507,7 +519,7 @@ def main():
     print("\n" + "=" * 78)
     print("TEST 3: Real Baked Two-Level Hull SDFBrick (`validation/bricks/wigley_kajitani`)")
     print("=" * 78)
-    wig = read_two_level_brick_laminate(os.path.join(ROOT, "validation", "bricks", "wigley_kajitani"))
+    wig = read_two_level_brick_laminate(wig_base)
     dims_w = (112, 32, 32)
     wx, wy, wz = dims_w
     n_w = wx * wy * wz

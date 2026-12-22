@@ -465,13 +465,8 @@ kernel def if6_sdf_two_phase_forces[N](
   cfg:  IfCfg,
 ): IfDiag6 = {
   val nbr6 = pullNbr6(grid.view, dims)
-  val wetBuf = grid.view.zip(nbr6).map { (c, n6) => if6SdfWetCell(c, n6) }.toBuf
-  val wetXp = wetBuf.view.shift3d(dims, (1, 0, 0), Halo.Periodic)
-  val wetZp = wetBuf.view.shift3d(dims, (0, 0, 1), Halo.Periodic)
   val zero6: IfDiag6 = (Complex(0.0, 0.0), (Complex(0.0, 0.0), Complex(0.0, 0.0)))
-  grid.view.zip(nbr6).zip(wetBuf.view.zip(wetXp.zip(wetZp))).map { (cn, ws) =>
-    if6SdfForceCell(cn._1, cn._2, ws._1, ws._2._1, ws._2._2, cfg)
-  }.fold(zero6) { (a, b) =>
+  grid.view.zip(nbr6).map { (c, n6) => if6SdfForceCell(c, n6, cfg) }.fold(zero6) { (a, b) =>
     (a._1 + b._1, (a._2._1 + b._2._1, a._2._2 + b._2._2))
   }
 }

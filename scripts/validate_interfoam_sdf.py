@@ -39,6 +39,7 @@ from lbm_sdf_py import euler_to_quat
 from run_interfoam_dambreak import parse_pipe_metrics
 from sdf_brick_py import build_two_level_brick_py, read_two_level_brick_laminate
 from sdf_foil_py import Foil3D, lam_params
+from validate_lbm_sdf import ensure_wigley_brick
 
 CORPUS = os.path.join(ROOT, "lam_interfoam", "interfoam.lay")
 BUILD_ROOT = user_work_dir("if_sdf_val")
@@ -197,6 +198,7 @@ def apply_solid_vel_init(sdf_state: np.ndarray) -> np.ndarray:
 
 def main():
     os.makedirs(BUILD_ROOT, exist_ok=True)
+    wig_base = ensure_wigley_brick(ROOT)
     lam_bin = find_lam_bin(ROOT)
     print(f"Using lam CLI: {lam_bin}\n")
 
@@ -413,7 +415,7 @@ def main():
     print("\n" + "=" * 84)
     print("TEST 3: Real Baked Two-Level Wigley Hull SDFBrick (112x36x36, Fn = 0.25, Re = 3.1e6)")
     print("=" * 84)
-    wig = read_two_level_brick_laminate(os.path.join(ROOT, "validation", "bricks", "wigley_kajitani"))
+    wig = read_two_level_brick_laminate(wig_base)
     dims_w = (112, 36, 36)
     wx, wy, wz = dims_w
     n_w = wx * wy * wz

@@ -1630,8 +1630,7 @@ def oracle_if5_sdf_vel_correct(grid, dims, cfg):
             gzf_m = 0.5 * (cm[2] + gz)
             gp_p = bp * ((cp[9] - p_rgh) - gzf_p * (rho_p - rho_c)) / dx
             gp_m = bm * ((p_rgh - cm[9]) - gzf_m * (rho_c - rho_m)) / dx
-            wt = max(op_p + op_m, 1.0)
-            vc = clamp_py((c[6 + ax] - dt * (gp_p + gp_m) / wt) * fl_act, -u_cap, u_cap)
+            vc = clamp_py((c[6 + ax] - 0.5 * dt * (gp_p + gp_m)) * fl_act, -u_cap, u_cap)
             v_sp = (1.0 - sp) * vc + sp * targets[ax] * fl_act
             v_new.append(fl_act * v_sp + atm * czm[6 + ax])
         out.append((c[0], c[1], c[2], c[3], c[4], c[5], v_new[0], v_new[1], v_new[2], p_rgh, c[10], c[11]))
@@ -1790,54 +1789,11 @@ def oracle_if6_sdf_two_phase_forces(grid, dims, cfg):
     area = dx * dx
     dv = dx * area
 
-    wet = []
-    for idx, c in enumerate(grid):
-        alpha, _, _, bc, _, chi, _, _, _, p_rgh, _, _ = c
-        fl = is_fluid_of(bc)
-        if fl > 0.5 and chi < 0.5:
-            wet.append((1.0, alpha, p_rgh))
-        elif fl > 0.5:
-            w_xy = a_xy = p_xy = 0.0
-            for ax in (0, 1):
-                cm, cp = nbr_m[ax][idx], nbr_p[ax][idx]
-                wm = is_fluid_of(cm[3]) * sdf_fluid_ap_py(cm[5])
-                wp = is_fluid_of(cp[3]) * sdf_fluid_ap_py(cp[5])
-                w_xy += wm + wp
-                a_xy += wm * cm[0] + wp * cp[0]
-                p_xy += wm * cm[9] + wp * cp[9]
-            cmz, cpz = nbr_m[2][idx], nbr_p[2][idx]
-            wmz = is_fluid_of(cmz[3]) * sdf_fluid_ap_py(cmz[5])
-            wpz = is_fluid_of(cpz[3]) * sdf_fluid_ap_py(cpz[5])
-            w_z = wmz + wpz
-            a_z = wmz * cmz[0] + wpz * cpz[0]
-            p_z = wmz * cmz[9] + wpz * cpz[9]
-            if w_xy > 1e-6:
-                wet.append((1.0, a_xy / w_xy, p_xy / w_xy))
-            elif w_z > 1e-6:
-                wet.append((1.0, a_z / w_z, p_z / w_z))
-            else:
-                wet.append((0.0, 0.0, 0.0))
-        else:
-            wet.append((0.0, 0.0, 0.0))
-
-    wet_xp = shift3d_grid(wet, dims, (1, 0, 0))
-    wet_zp = shift3d_grid(wet, dims, (0, 0, 1))
-
-    def face_pres(wL, gzL, flL, chiL, wR, gzR, flR, chiR):
-        vsum = wL[0] + wR[0]
-        gz_f = 0.5 * (gzL + gzR)
-        if vsum > 0.5:
-            a_f = (wL[0] * wL[1] + wR[0] * wR[1]) / vsum
-            p_f = (wL[0] * wL[2] + wR[0] * wR[2]) / vsum
-        else:
-            a_f = 1.0 if gz_f < 0.0 else 0.0
-            p_f = 0.0
-        return flL * flR * area * (chiR - chiL) * (p_f - rho_of(a_f) * gz_f)
-
     water_vol = mix_ke = px_mom = pz_mom = fx_craft = fz_craft = 0.0
     for idx, c in enumerate(grid):
         alpha, _, gz, bc, phi, chi, u, v, w, p_rgh, _, _ = c
         fl = is_fluid_of(bc)
+        ns_c = not_solid_of(bc)
         fl_act = fl * (1.0 if chi < 0.5 else 0.0)
         vol_frac = sdf_cell_vol_frac_py(chi)
         rho_c = rho_of(alpha)
@@ -1850,13 +1806,27 @@ def oracle_if6_sdf_two_phase_forces(grid, dims, cfg):
 
         cm = [nbr_m[ax][idx] for ax in range(3)]
         cp = [nbr_p[ax][idx] for ax in range(3)]
-        fx_pres = face_pres(wet[idx], gz, fl, chi, wet_xp[idx], cp[0][2], is_fluid_of(cp[0][3]), cp[0][5])
-        fz_pres = face_pres(wet[idx], gz, fl, chi, wet_zp[idx], cp[2][2], is_fluid_of(cp[2][3]), cp[2][5])
+        dop_x = (sdf_face_open_p_py(cm[0], c) - sdf_face_open_p_py(c, cp[0])) - (not_solid_of(cm[0][3]) - not_solid_of(cp[0][3])) * ns_c
+        dop_z = (sdf_face_open_p_py(cm[2], c) - sdf_face_open_p_py(c, cp[2])) - (not_solid_of(cm[2][3]) - not_solid_of(cp[2][3])) * ns_c
+
+        fx_pres = fl_act * area * dop_x * (p_rgh - rho_c * gz)
+        fz_dyn = fl_act * area * dop_z * p_rgh
+
+        g_eff = fl * (cp[2][2] - cm[2][2]) / (2.0 * dx)
+        w_xy = a_xy = 0.0
+        for ax in (0, 1):
+            wm = is_fluid_of(cm[ax][3]) * sdf_fluid_ap_py(cm[ax][5])
+            wp = is_fluid_of(cp[ax][3]) * sdf_fluid_ap_py(cp[ax][5])
+            w_xy += wm + wp
+            a_xy += wm * cm[ax][0] + wp * cp[ax][0]
+        a_solid = (a_xy / max(w_xy, 1e-6)) if w_xy > 1e-6 else alpha
+        a_buoy = alpha if chi < 0.5 else a_solid
+        fz_buoy = fl * rho_of(a_buoy) * g_eff * chi * dv
 
         u_tau, _, d_area, _, t_hat = if_sdf_spalding_wall_py(c, cm[0], cp[0], cm[1], cp[1], cm[2], cp[2], dx, nu_mol)
         tau_area = rho_c * (u_tau * u_tau) * d_area
         fx_craft += fx_pres + t_hat[0] * tau_area
-        fz_craft += fz_pres + t_hat[2] * tau_area
+        fz_craft += fz_dyn + fz_buoy + t_hat[2] * tau_area
 
     return ((water_vol, mix_ke), ((px_mom, pz_mom), (fx_craft, fz_craft)))
 

@@ -16,9 +16,13 @@ on Ubuntu Linux runners as well as macOS:
      - Verifies SA production uses true 3D vorticity (`|Omega|`) rather than strain (`|S|`):
        pure 1D irrotational longitudinal strain (`|S| > 0, |Omega| = 0`) produces zero SA growth,
        while transverse shear (`|Omega| > 0`) produces strictly positive SA growth.
-  3. `interFoam` SDF Exact Newton's 3rd Law (`F_if6 == -dP_fluid / dt`):
-     Verifies exact wall-shear consistency between BOTH `if2_sdf_mom_sa_predict` and
-     `if2_sdf_mom_les_predict` vs `if6_sdf_two_phase_forces` on an immersed SDF sphere.
+  3. `interFoam` SDF Exact Newton's 3rd Law (Wall Friction + Full-Schedule Pressure Force):
+     - 3a (Wall friction): verifies exact consistency between BOTH `if2_sdf_mom_sa_predict` and
+       `if2_sdf_mom_les_predict` vs `if6_sdf_two_phase_forces` on an immersed SDF sphere (`p_rgh = 0`).
+     - 3b (Full-schedule pressure lift & drag): runs the full SA schedule past a 20 deg inclined
+       ellipse in a periodic water box (`gz = 0`) and verifies that `if6_sdf_two_phase_forces`
+       pressure lift & drag match the exact momentum change `-dP_fluid / dt` applied by
+       `if5_sdf_vel_correct` (`rel_err < 1e-4` for both Fz and Fx).
   4. `interFoam` SDF Coupled `if5_sdf_vof_vel_step` Cut-Cell Conservation & Still-Water Balance:
      - Sealed tank with tilted free surface sloshing around a half-submerged SDF sphere:
        verifies cut-cell volume-weighted water conservation (`|dV/V0| < 1e-3`) and `alpha in [0, 1]`.
@@ -322,11 +326,11 @@ def test_urans_sdf_stability_and_vorticity(dirs: dict) -> None:
 
 
 # =============================================================================
-# Test 3: interFoam SDF Exact Newton's 3rd Law (F_if6 == -dP_fluid / dt)
+# Test 3: interFoam SDF Exact Newton's 3rd Law (Wall Friction + Pressure Force)
 # =============================================================================
 
 def test_interfoam_sdf_newtons_third_law(lam_bin: str, work_dir: str) -> str:
-    print("=== Test 3: interFoam SDF Exact Newton's 3rd Law (SA & LES Predictors vs if6_sdf) ===")
+    print("=== Test 3a: interFoam SDF Wall-Friction Newton's 3rd Law (SA & LES Predictors vs if6_sdf) ===")
     dims = (16, 16, 16)
     nx, ny, nz = dims
     dx = 0.04
@@ -386,7 +390,91 @@ def test_interfoam_sdf_newtons_third_law(lam_bin: str, work_dir: str) -> str:
         assert abs(fx_mom) > 1e-2 and abs(fz_mom) > 1e-2, f"{label}: unexpected zero wall shear"
         assert err_x < 5e-4 and err_z < 5e-4, f"{label}: Newton's 3rd law violated (err_x={err_x:.3e}, err_z={err_z:.3e})"
 
-    print("  PASS: interFoam SDF exact Newton's 3rd law verified for both SA and LES!\n")
+    print("  PASS: interFoam SDF wall-friction Newton's 3rd law verified for both SA and LES!\n")
+
+    # 3b. Full-schedule pressure lift & drag consistency past a 20 deg inclined ellipse (gz = 0)
+    print("=== Test 3b: interFoam SDF Full-Schedule Pressure Force vs -dP_fluid/dt (20 deg Ellipse) ===")
+    edims = (36, 4, 24)
+    enx, eny, enz = edims
+    en_cells = enx * eny * enz
+    edx = 0.04
+    edt = 0.0025
+    eeps = 0.65 * edx
+    ecfg = (edt, edx, 0.0, 1.0, 0.78, 0.58)
+    edv = edx ** 3
+
+    eix, eiy, eiz = np.meshgrid(np.arange(enx), np.arange(eny), np.arange(enz), indexing="ij")
+    ex = (eix + 0.5) * edx
+    ez = (eiz + 0.5) * edx
+    ecx, ecz = 0.45 * enx * edx, 0.5 * enz * edx
+    a_semi, b_semi = 0.20, 0.055
+    ang = math.radians(20.0)
+    xr = (ex - ecx) * math.cos(ang) - (ez - ecz) * math.sin(ang)
+    zr = (ex - ecx) * math.sin(ang) + (ez - ecz) * math.cos(ang)
+    k0 = np.sqrt((xr / a_semi) ** 2 + (zr / b_semi) ** 2 + 1e-12)
+    k1 = np.sqrt((xr / (a_semi ** 2)) ** 2 + (zr / (b_semi ** 2)) ** 2 + 1e-12)
+    ephi = k0 * (k0 - 1.0) / k1
+    esig = np.clip(0.5 - ephi / (2.0 * eeps), 0.0, 1.0)
+    echi = (esig * esig * (3.0 - 2.0 * esig)).astype(np.float32)
+    efl_act = (echi < 0.5).astype(np.float32)
+
+    est = np.zeros(edims + (12,), dtype=np.float32)
+    est[..., 0] = 1.0
+    est[..., 1] = 1.0e-4 * efl_act
+    est[..., 4] = ephi.astype(np.float32)
+    est[..., 5] = echi
+    est[..., 6] = 1.5 * efl_act
+
+    p_pre = os.path.join(work_dir, "ell_pre")
+    p_post = os.path.join(work_dir, "ell_post")
+    compile_pipeline(
+        lam_bin, IF_CORPUS,
+        "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:40",
+        en_cells, p_pre, build_metal=False,
+    )
+    compile_pipeline(lam_bin, IF_CORPUS, "if5_sdf_vel_correct:1", en_cells, p_post, build_metal=False)
+
+    fx_reps, fx_apps, fz_reps, fz_apps = [], [], [], []
+    ecur = est
+    in_e = os.path.join(p_pre, "in.bin")
+    out_pre = os.path.join(p_pre, "out.bin")
+    out_post = os.path.join(p_post, "out.bin")
+    for step in range(25):
+        write_if_sdf_input(in_e, ecur, edims, ecfg)
+        subprocess.run([os.path.join(p_pre, "pipe_c"), in_e, out_pre, "1"], capture_output=True, text=True, check=True)
+        st_star = np.fromfile(out_pre, dtype=np.float32).reshape(edims + (12,))
+        st_pres = st_star.copy()
+        st_pres[..., 6:9] = 0.0
+        d_p = run_if_sdf_diag_c(diag_dir, st_pres, edims, ecfg)
+        write_if_sdf_input(in_e, st_star, edims, ecfg)
+        subprocess.run([os.path.join(p_post, "pipe_c"), in_e, out_post, "1"], capture_output=True, text=True, check=True)
+        st_new = np.fromfile(out_post, dtype=np.float32).reshape(edims + (12,))
+        dpx = -(
+            float(np.sum(efl_act.astype(np.float64) * rho_w * st_new[..., 6].astype(np.float64) * edv))
+            - float(np.sum(efl_act.astype(np.float64) * rho_w * st_star[..., 6].astype(np.float64) * edv))
+        ) / edt
+        dpz = -(
+            float(np.sum(efl_act.astype(np.float64) * rho_w * st_new[..., 8].astype(np.float64) * edv))
+            - float(np.sum(efl_act.astype(np.float64) * rho_w * st_star[..., 8].astype(np.float64) * edv))
+        ) / edt
+        if step >= 5:
+            fx_reps.append(d_p["fx"])
+            fx_apps.append(dpx)
+            fz_reps.append(d_p["fz"])
+            fz_apps.append(dpz)
+        ecur = st_new
+
+    fx_r, fx_a = float(np.mean(fx_reps)), float(np.mean(fx_apps))
+    fz_r, fz_a = float(np.mean(fz_reps)), float(np.mean(fz_apps))
+    ex_rel = abs(fx_r - fx_a) / max(abs(fx_a), 1e-6)
+    ez_rel = abs(fz_r - fz_a) / max(abs(fz_a), 1e-6)
+    print(
+        f"  [20 deg Ellipse avg steps 5..24] Lift Fz: if6={fz_r:+.4f} N vs -dPz/dt={fz_a:+.4f} N (rel={ez_rel:.2e}) | "
+        f"Drag Fx: if6={fx_r:+.4f} N vs -dPx/dt={fx_a:+.4f} N (rel={ex_rel:.2e})"
+    )
+    assert abs(fz_a) > 1.0 and abs(fx_a) > 1.0, f"Unexpected tiny ellipse pressure load: Fx={fx_a}, Fz={fz_a}"
+    assert ez_rel < 1e-4 and ex_rel < 1e-4, f"Pressure force mismatch vs -dP/dt: ez={ez_rel:.3e}, ex={ex_rel:.3e}"
+    print("  PASS: interFoam SDF full-schedule pressure lift & drag match -dP_fluid/dt!\n")
     return diag_dir
 
 

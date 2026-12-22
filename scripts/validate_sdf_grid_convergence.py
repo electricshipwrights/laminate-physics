@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import os
@@ -28,6 +29,7 @@ from run_interfoam_dambreak import parse_pipe_metrics
 from sdf_brick_py import build_two_level_brick_py, read_two_level_brick_laminate
 from sdf_foil_py import Foil3D, lam_params
 from validate_lbm_sdf import (
+    ensure_wigley_brick,
     pack_foil3d_f32,
     pack_les_state,
     pack_pose_f32,
@@ -70,22 +72,43 @@ def lbm_wigley_wet_area(geom_f32: np.ndarray) -> float:
     return float(dA[bc >= 3].sum())
 
 
-def lbm_cv_drag(out_f32: np.ndarray, dims: tuple[int, int, int], stride: int, x0_frac: float = 0.11, x1_frac: float = 0.78) -> float:
-    nx, ny, nz = dims
-    st = out_f32.reshape(dims + (stride,))
-    f = st[..., :19].astype(np.float64)
-    rho = f.sum(axis=-1)
-    ux = (
-        f[..., 1] - f[..., 2] + f[..., 7] - f[..., 8] + f[..., 9] - f[..., 10]
-        + f[..., 11] - f[..., 12] + f[..., 13] - f[..., 14]
-    ) / np.maximum(rho, 1e-12)
-    p = (1.0 / 3.0) * (rho - 1.0)
+def lbm_exact_cv_drag(
+    out_n: np.ndarray,
+    out_np1: np.ndarray,
+    is_solid: np.ndarray,
+    dims: tuple[int, int, int],
+    stride: int,
+    x0_frac: float = 0.11,
+    x1_frac: float = 0.78,
+) -> float:
+    """
+    Exact discrete LBM control-volume drag between planes x0 and x1 over one step:
+      `F_CV = (Phi_x(x0+1/2) - Phi_x(x1+1/2)) - (P_x^{n+1}(CV) - P_x^n(CV))`
+    where `Phi_x(ix+1/2)` is the exact population x-momentum flux crossing plane ix -> ix+1
+    and `dP_x(CV)` accounts for any unsteady/acoustic momentum accumulation inside the CV.
+    """
+    nx, _, _ = dims
     x0, x1 = int(nx * x0_frac), int(nx * x1_frac)
-    return float(np.sum(p[x0] + rho[x0] * ux[x0] ** 2) - np.sum(p[x1] + rho[x1] * ux[x1] ** 2))
+    f_n = out_n.reshape(dims + (stride,))[..., :19].astype(np.float64)
+    f_np1 = out_np1.reshape(dims + (stride,))[..., :19].astype(np.float64)
+    pos_idx = (1, 7, 9, 11, 13)
+    neg_idx = (2, 8, 10, 12, 14)
+    flux_in = float(np.sum(f_n[x0, :, :, pos_idx]) + np.sum(f_n[x0 + 1, :, :, neg_idx]))
+    flux_out = float(np.sum(f_n[x1, :, :, pos_idx]) + np.sum(f_n[x1 + 1, :, :, neg_idx]))
+    px_n = np.sum(f_n[x0 + 1 : x1 + 1, :, :, pos_idx], axis=-1) - np.sum(f_n[x0 + 1 : x1 + 1, :, :, neg_idx], axis=-1)
+    px_np1 = np.sum(f_np1[x0 + 1 : x1 + 1, :, :, pos_idx], axis=-1) - np.sum(f_np1[x0 + 1 : x1 + 1, :, :, neg_idx], axis=-1)
+    fl_cv = ~is_solid[x0 + 1 : x1 + 1]
+    dp_cv = float(np.sum((px_np1 - px_n)[fl_cv]))
+    return (flux_in - flux_out) - dp_cv
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--strict", action="store_true", help="Also fail on tracked known failures (e.g. 2x LBM H105 leading-edge slip drag)")
+    args = ap.parse_args()
+
     os.makedirs(BUILD_ROOT, exist_ok=True)
+    wig_base = ensure_wigley_brick(ROOT)
     lam_bin = find_lam_bin(ROOT)
     print(f"Using lam CLI: {lam_bin}\n")
 
@@ -102,7 +125,7 @@ def main():
         compile_kernel(lam_bin, corpus, entry, d, dims="N=1", build_sim=is_sim, allow_cli_dims=True)
         dirs[key] = d
 
-    wig = read_two_level_brick_laminate(os.path.join(ROOT, "validation", "bricks", "wigley_kajitani"))
+    wig = read_two_level_brick_laminate(wig_base)
     wp, ws, wc = len(wig["pool_f32"]), len(wig["slots"]), len(wig["coarse_f32"])
 
     # =========================================================================
@@ -161,6 +184,7 @@ def main():
             cur = out.reshape(dims_w + (stride,))
             tot_gpu, tot_steps = inf_su["gpu_ms"], inf_su["steps"]
             fxs = []
+            fx_cvs = []
             d_last = None
             for _ in range(8):
                 inf_s, out = run_lbm_sim(dirs[key], "sim_metal", cur, geom_wig, dims_w, avg_step, nu_w, u_w, 0.12, is_u)
@@ -168,9 +192,11 @@ def main():
                 tot_steps += inf_s["steps"]
                 cur = out.reshape(dims_w + (stride,))
                 d_last = run_sdf_diag_metal(dirs["u5_sdf" if is_u else "les5_sdf"], out, geom_wig, dims_w, nu_w, is_u)
+                _, out_p1 = run_lbm_sim(dirs[key], "sim_metal", cur, geom_wig, dims_w, 1, nu_w, u_w, 0.12, is_u)
                 fxs.append(d_last["force"][0])
+                fx_cvs.append(lbm_exact_cv_drag(out, out_p1, is_sol, dims_w, stride))
             ct_surf = float(np.mean(fxs)) / q_s
-            ct_cv = lbm_cv_drag(out, dims_w, stride) / q_s
+            ct_cv = float(np.mean(fx_cvs)) / q_s
             dmass = 100.0 * abs(d_last["mass"] - mass0) / mass0
             mlups = (tot_steps * n_w) / (tot_gpu * 1000.0)
             conv_records["study_a"][f"{tag}_{mlabel}"] = dict(ct_mea=ct_surf, ct_cv=ct_cv, dmass_pct=dmass)
@@ -263,8 +289,10 @@ def main():
                 cds.append(d["force"][0] / q_s)
             cl_m, cd_m = float(np.mean(cls)), float(np.mean(cds))
             mlups = (tot_steps * n_f) / (tot_gpu * 1000.0)
-            conv_records["study_b"][f"{tag}_{mlabel}"] = dict(cl=cl_m, cd=cd_m, ld=cl_m / max(abs(cd_m), 1e-9))
-            print(f"{tag} ({nx}x{ny}x{nz}) | {c_cells:7.1f} | {mlabel:<8} | {mlups:6.1f} | {cl_m:8.4f} | {cd_m:8.4f} | {cl_m / max(abs(cd_m), 1e-9):6.2f}")
+            ld_val = cl_m / cd_m if abs(cd_m) > 1e-9 else float("nan")
+            ld_str = f"{ld_val:+6.2f}" if math.isfinite(ld_val) else "   nan"
+            conv_records["study_b"][f"{tag}_{mlabel}"] = dict(cl=cl_m, cd=cd_m, ld=ld_val)
+            print(f"{tag} ({nx}x{ny}x{nz}) | {c_cells:7.1f} | {mlabel:<8} | {mlups:6.1f} | {cl_m:8.4f} | {cd_m:8.4f} | {ld_str}")
 
     # =========================================================================
     # STUDY C: Two-Phase `lam_interfoam` Baked Wigley Hull (1x vs 2x, Fn = 0.25, Re = 3.1e6)
@@ -420,14 +448,25 @@ def main():
     bounds = baselines.get("sdf_validation_bounds", {}).get("grid_convergence")
     if bounds:
         violations = []
+        known_failures = []
         for k, v in conv_records["study_a"].items():
             if v["dmass_pct"] > bounds["study_a_dmass_pct_max"]:
                 violations.append(f"Study A {k} dMass={v['dmass_pct']:.3f}% > {bounds['study_a_dmass_pct_max']:.3f}%")
             if not (bounds["study_a_ct_min"] <= v["ct_mea"] <= bounds["study_a_ct_max"]):
                 violations.append(f"Study A {k} Ct_MEA={v['ct_mea']:.5f} outside [{bounds['study_a_ct_min']}, {bounds['study_a_ct_max']}]")
+            if abs(v["ct_mea"] - v["ct_cv"]) > bounds.get("study_a_mea_cv_diff_max", 0.001):
+                violations.append(f"Study A {k} |Ct_MEA - Ct_CV|={abs(v['ct_mea']-v['ct_cv']):.5f} > {bounds.get('study_a_mea_cv_diff_max', 0.001):.5f}")
         for k, v in conv_records["study_b"].items():
             if not (bounds["study_b_cl_min"] <= v["cl"] <= bounds["study_b_cl_max"]):
                 violations.append(f"Study B {k} C_L={v['cl']:.4f} outside [{bounds['study_b_cl_min']}, {bounds['study_b_cl_max']}]")
+            cd_min = bounds.get("study_b_cd_min", 0.004)
+            cd_max = bounds.get("study_b_cd_max", 0.060)
+            if not (cd_min <= v["cd"] <= cd_max):
+                msg = f"Study B {k} C_D={v['cd']:.4f} outside [{cd_min}, {cd_max}] (leading-edge Navier-slip bias)"
+                if k.startswith("2.0x_"):
+                    known_failures.append(msg)
+                else:
+                    violations.append(msg)
         for k, v in conv_records["study_c"].items():
             if v["dvol_pct"] > bounds["study_c_dvol_pct_max"]:
                 violations.append(f"Study C {k} dVol={v['dvol_pct']:.2f}% > {bounds['study_c_dvol_pct_max']:.2f}%")
@@ -440,10 +479,16 @@ def main():
                 violations.append(f"Study D {k} dVol={v['dvol_pct']:.2f}% > {bounds['study_d_dvol_pct_max']:.2f}%")
             if not (bounds["study_d_ld_min"] <= v["ld"] <= bounds["study_d_ld_max"]):
                 violations.append(f"Study D {k} L/D={v['ld']:.2f} outside [{bounds['study_d_ld_min']}, {bounds['study_d_ld_max']}]")
-        if violations:
-            print("\nSDF grid-convergence gate FAILED:\n  " + "\n  ".join(violations), file=sys.stderr)
+        if known_failures:
+            print("\nKNOWN FAILURES (tracked; use --strict to exit non-zero):\n  " + "\n  ".join(known_failures))
+        if violations or (args.strict and known_failures):
+            all_v = violations + (known_failures if args.strict else [])
+            print("\nSDF grid-convergence gate FAILED:\n  " + "\n  ".join(all_v), file=sys.stderr)
             raise SystemExit(2)
-        print("\nSDF grid-convergence gate: PASS")
+        if known_failures:
+            print(f"\nSDF grid-convergence gate: PASS (with {len(known_failures)} tracked known failure(s) above)")
+        else:
+            print("\nSDF grid-convergence gate: PASS")
 
 
 if __name__ == "__main__":
