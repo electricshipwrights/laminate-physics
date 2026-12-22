@@ -1,0 +1,428 @@
+#!/usr/bin/env python3
+"""
+Automated physics & numerics verification for REVIEW.md fixes in `lam_seakeeping/seakeeping.lam`:
+  1. P1-6: Cut-cell VOF `(1 - chi)` fluid-volume factor & single-power aperture flux:
+     - Partially solid channel (`chi = 0.5`) advects a water slug at 1.0x physical speed (not 0.5x/0.25x)
+       and matches the pure-fluid (`chi = 0`) translation while conserving `sum((1 - chi) * alpha) * dx^3`.
+     - `sk6_forces_moments` reports the exact same conserved fluid volume `sum(fl * (1 - chi) * alpha * dx^3)`.
+     - Fixed-hull still water (`<= 1e-5`), fixed-hull active dam-break sloshing (`<= 1e-3`), and heaving-hull
+       (`vz = -0.25 m/s`, `<= 5e-4`) conserve cut-cell water volume with zero runtime faults.
+  2. P3: Wave kinematics delegated to `stdlib.waves` (`waveChPr`, `waveEtaFiniteDepth`, `waveHypVel`):
+     - Shallow-water `waveChPr` at `kh = 0.001` returns `1.0` (not `1.0499`).
+     - Intermediate-depth (`kh = 1.0`) 2nd-order Stokes harmonic matches finite-depth `c2 = 1.36948` (2.74x deep).
+     - Deep-water (`kh = 10.0`) smoothly approaches `c2 = 0.5`.
+  3. P1-3 / P1-4: `sk2_mom_sa_predict` explicit 3D diffusive-CFL cap `max(0, 0.08 * dx^2 / dt - nuMol)`
+     scales cleanly as `dx^2 / dt` (`[m^2/s]`) and remains stable across 833:1 air-water jumps.
+  4. P1-2: `sk5_vel_correct` CFL-derived velocity ceiling `uCap = 0.5 * dx / dt` preserves `U_inf = 12 m/s`
+     (no hard-coded `+/-7.5 m/s` truncation) while capping extreme velocity spikes at `uCap`.
+"""
+from __future__ import annotations
+
+import math
+import os
+import subprocess
+import sys
+import tempfile
+import numpy as np
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(SCRIPT_DIR)
+sys.path.insert(0, SCRIPT_DIR)
+
+from lam_cli import find_lam_bin
+from lam_sim import check_volume_drift, compile_kernel, compile_pipeline, parse_fault_bits
+
+SK_CORPUS = os.path.join(ROOT, "lam_seakeeping", "seakeeping.lay")
+GRAV = 9.81
+RHO_W = 1000.0
+RHO_A = 1.2
+DRHO = 998.8
+MU_W = 1.0e-3
+MU_A = 1.8e-5
+
+
+def make_cfg31(
+    dt=0.004,
+    dx=0.05,
+    u_inf=0.0,
+    c_alpha=1.0,
+    omega_j=0.78,
+    beta_hb=0.42,
+    w_amp=0.0,
+    w_kx=2.0,
+    w_ky=0.0,
+    w_om0=4.4,
+    w_phase=0.0,
+    w_h=0.40,
+    hull_z=20.0,
+    hull_vz=0.0,
+):
+    return [
+        dt, dx, u_inf, c_alpha, omega_j, beta_hb,
+        w_amp, w_kx, w_ky, w_om0, w_phase, w_h,
+        0.30, 0.12, 0.06, 0.05, 0.0, 0.85 * dx,
+        0.0, 0.0, hull_z, 1.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, hull_vz, 0.0, 0.0, 0.0,
+    ]
+
+
+def write_sk_input(path, cells, dims, cfg31, with_sea=True):
+    nx, ny, nz = dims
+    tail_list = [float(nx), float(ny), float(nz)] + [float(v) for v in cfg31]
+    if with_sea:
+        tail_list += [0.0] * 161
+    tail = np.array(tail_list, dtype=np.float32)
+    with open(path, "wb") as f:
+        cells.astype(np.float32).ravel().tofile(f)
+        tail.tofile(f)
+
+
+def read_sk_state(path, dims):
+    nx, ny, nz = dims
+    return np.fromfile(path, dtype=np.float32).reshape((nx, ny, nz, 13))
+
+
+def open_water_vol(st, dx):
+    return float(np.sum((st[..., 3] > -1.125) * (1.0 - st[..., 2]) * st[..., 0], dtype=np.float64) * (dx ** 3))
+
+
+def test_cutcell_advection_speed_and_sk6_vol(lam_bin, work_dir):
+    print("=== [Test 1] P1-6 Cut-cell advection speed (chi=0.5 vs chi=0.0) & sk6 waterVol ===")
+    nx, ny, nz = 32, 3, 3
+    dims = (nx, ny, nz)
+    n_cells = nx * ny * nz
+    dx, dt = 0.05, 0.004
+    u0 = 1.0
+    steps = 25  # physical displacement = 1.0 * 25 * 0.004 = 0.10 m = 2.0 * dx
+    expected_dx = u0 * steps * dt
+
+    ix, iy, iz = np.meshgrid(np.arange(nx), np.arange(ny), np.arange(nz), indexing="ij")
+    x = (ix + 0.5) * dx
+    y = (iy + 0.5) * dx
+    # Set z = 0 so gz = 0 identically: isolates pure VOF advection from hydrostatic gravity slump
+    z = np.zeros((nx, ny, nz), dtype=np.float32)
+
+    pdir = os.path.join(work_dir, "t1_advect")
+    pipe_c, _ = compile_pipeline(lam_bin, SK_CORPUS, "sk5_vof_vel_step:1", n_cells, pdir)
+    sk6_dir = os.path.join(work_dir, "t1_sk6")
+    compile_kernel(lam_bin, SK_CORPUS, "sk6_forces_moments", sk6_dir, dims=f"N={n_cells}", build_metal=False)
+    sk6_bin = os.path.join(sk6_dir, "bench_c")
+
+    cfg31 = make_cfg31(dt=dt, dx=dx, u_inf=u0, c_alpha=1.0, hull_z=50.0)
+
+    shifts = {}
+    for label, chi_val in [("fluid_chi0", 0.0), ("cut_chi05", 0.5)]:
+        alpha = np.where((ix >= 6) & (ix < 14), 1.0, 0.0).astype(np.float32)
+        nu_t = np.full((nx, ny, nz), 1e-5, dtype=np.float32)
+        chi = np.full((nx, ny, nz), chi_val, dtype=np.float32)
+        bc = np.zeros((nx, ny, nz), dtype=np.float32)
+        u = np.full((nx, ny, nz), u0, dtype=np.float32)
+        zeros = np.zeros((nx, ny, nz), dtype=np.float32)
+        cells = np.stack([alpha, nu_t, chi, bc, x, y, z, u, zeros, zeros, zeros, zeros, zeros], axis=-1)
+
+        in_bin = os.path.join(pdir, f"{label}_in.bin")
+        out_bin = os.path.join(pdir, f"{label}_out.bin")
+        write_sk_input(in_bin, cells, dims, cfg31, with_sea=True)
+        r = subprocess.run([pipe_c, in_bin, out_bin, str(steps)], capture_output=True, text=True, check=True)
+        parse_fault_bits(r.stdout, label)
+
+        st = read_sk_state(out_bin, dims)
+        w0 = (1.0 - cells[..., 2]) * cells[..., 0]
+        w1 = (1.0 - st[..., 2]) * st[..., 0]
+        xcm0 = float(np.sum(x * w0, dtype=np.float64) / np.sum(w0, dtype=np.float64))
+        xcm1 = float(np.sum(x * w1, dtype=np.float64) / np.sum(w1, dtype=np.float64))
+        dx_cm = xcm1 - xcm0
+        speed_ratio = dx_cm / expected_dx
+        vol0 = open_water_vol(cells, dx)
+        vol1 = open_water_vol(st, dx)
+        rel_vol = check_volume_drift(vol0, vol1, 1e-5, label)
+
+        # Verify sk6_forces_moments waterVol matches conserved sum((1 - chi) * alpha) * dx^3
+        sk6_in = os.path.join(sk6_dir, f"{label}_sk6_in.bin")
+        sk6_out = os.path.join(sk6_dir, f"{label}_sk6_out.bin")
+        write_sk_input(sk6_in, st, dims, cfg31, with_sea=False)
+        r6 = subprocess.run([sk6_bin, sk6_in, sk6_out, "1"], capture_output=True, text=True, check=True)
+        parse_fault_bits(r6.stdout, f"{label}/sk6")
+        wrench = np.fromfile(sk6_out, dtype=np.float32)
+        sk6_vol = float(wrench[0])
+        rel_sk6 = abs(sk6_vol - vol1) / vol1
+        if rel_sk6 > 1e-5:
+            raise RuntimeError(f"[{label}] sk6 waterVol={sk6_vol:.6e} != open_water_vol={vol1:.6e}")
+
+        print(
+            f"  [{label:10s}] dx_cm={dx_cm:.5f} m (expected {expected_dx:.5f} m, speed={speed_ratio:.4f}x) | "
+            f"dV/V0={rel_vol:+.3e} | sk6_vol_err={rel_sk6:.2e}"
+        )
+        if abs(speed_ratio - 1.0) > 0.02:
+            raise RuntimeError(f"[{label}] Cut-cell advection speed mismatch: {speed_ratio:.4f}x != 1.0x")
+        shifts[label] = dx_cm
+
+    parity = abs(shifts["cut_chi05"] - shifts["fluid_chi0"]) / expected_dx
+    if parity > 0.02:
+        raise RuntimeError(f"Cut-cell vs pure-fluid advection mismatch: {parity:.4e}")
+    print(f"  -> Cut-cell (chi=0.5) vs pure-fluid (chi=0.0) speed parity: {parity:.4e} (PASS)")
+
+
+def test_cutcell_hull_conservation(lam_bin, work_dir):
+    print("\n=== [Test 2] P1-6 Conserved cut-cell volume on fixed & heaving hull ===")
+    nx, ny, nz = 12, 6, 8
+    dims = (nx, ny, nz)
+    n_cells = nx * ny * nz
+    dx, dt = 0.05, 0.004
+    ix, iy, iz = np.meshgrid(np.arange(nx), np.arange(ny), np.arange(nz), indexing="ij")
+    x = (-0.5 * nx + ix + 0.5) * dx
+    y = (-0.5 * ny + iy + 0.5) * dx
+    z = (-0.5 * nz + iz + 0.5) * dx
+
+    sched = "sk0_sdf_hull:1,sk2_mom_sa_predict:1,sk3_prgh_rhs_init:1,sk4_prgh_poisson:14,sk5_vof_vel_step:1"
+    pdir = os.path.join(work_dir, "t2_hull")
+    pipe_c, _ = compile_pipeline(lam_bin, SK_CORPUS, sched, n_cells, pdir)
+
+    def run_case(tag, dam, hull_vz, steps, max_drift):
+        bc = np.zeros((nx, ny, nz), dtype=np.float32)
+        if dam:
+            bc[0, :, :] = -1.25
+            bc[-1, :, :] = -1.25
+            bc[:, 0, :] = -1.25
+            bc[:, -1, :] = -1.25
+        bc[:, :, 0] = -1.25
+        bc[:, :, -1] = -2.0
+        fl = (bc > -1.125).astype(np.float32)
+        if dam:
+            alpha = np.where((x <= 0.02) & (iz <= 4), 1.0, 0.0).astype(np.float32) * fl
+            prgh0 = (DRHO * alpha * GRAV * z * fl).astype(np.float32)
+        else:
+            alpha = np.where(iz <= 3, 1.0, 0.0).astype(np.float32) * fl
+            z_surf = 0.5 * (float(z[0, 0, 3]) + float(z[0, 0, 4]))
+            prgh0 = np.where(iz <= 3, DRHO * GRAV * z_surf, 0.0).astype(np.float32) * fl
+        zeros = np.zeros((nx, ny, nz), dtype=np.float32)
+        nu_t = (1e-5 * fl).astype(np.float32)
+        cells = np.stack([alpha, nu_t, zeros, bc, x, y, z, zeros, zeros, zeros, prgh0, prgh0, zeros], axis=-1)
+        cfg31 = make_cfg31(dt=dt, dx=dx, hull_z=0.0, hull_vz=hull_vz)
+        in_bin = os.path.join(pdir, f"{tag}_in.bin")
+        out1 = os.path.join(pdir, f"{tag}_out1.bin")
+        outn = os.path.join(pdir, f"{tag}_out{steps}.bin")
+        write_sk_input(in_bin, cells, dims, cfg31, with_sea=True)
+        r1 = subprocess.run([pipe_c, in_bin, out1, "1"], capture_output=True, text=True, check=True)
+        rn = subprocess.run([pipe_c, in_bin, outn, str(steps)], capture_output=True, text=True, check=True)
+        parse_fault_bits(r1.stdout, f"{tag}/step1")
+        parse_fault_bits(rn.stdout, f"{tag}/step{steps}")
+        s1 = read_sk_state(out1, dims)
+        sn = read_sk_state(outn, dims)
+        if not np.all(np.isfinite(sn)) or float(np.min(sn[..., 0])) < 0.0 or float(np.max(sn[..., 0])) > 1.0:
+            raise RuntimeError(f"[{tag}] Bounds/finiteness violated")
+        v1 = open_water_vol(s1, dx)
+        vn = open_water_vol(sn, dx)
+        rel = check_volume_drift(v1, vn, max_drift, tag)
+        umax = float(np.max(np.abs(sn[..., 7:10])))
+        n_cut = int(np.sum((sn[..., 2] > 0.01) & (sn[..., 2] < 0.99)))
+        print(f"  [{tag:16s}] {steps:2d} steps ({n_cut} cut cells): max|u|={umax:.3e} m/s, dV/V1={rel:+.3e} (gate <= {max_drift:.0e} PASS)")
+        return sn, umax
+
+    _, u_rest = run_case("fixed_hull_rest", dam=False, hull_vz=0.0, steps=15, max_drift=1e-5)
+    if u_rest > 1e-4:
+        raise RuntimeError(f"Fixed-hull still water disturbed: max|u|={u_rest:.3e}")
+    run_case("fixed_hull_dam", dam=True, hull_vz=0.0, steps=20, max_drift=1e-3)
+    run_case("heave_hull", dam=False, hull_vz=-0.25, steps=15, max_drift=5e-4)
+
+
+def test_wave_kinematics(lam_bin, work_dir):
+    print("\n=== [Test 3] P3 Wave kinematics via stdlib.waves (waveChPr & waveEtaFiniteDepth) ===")
+    nx, ny, nz = 4, 3, 4
+    dims = (nx, ny, nz)
+    n_cells = nx * ny * nz
+    dx, dt = 0.05, 0.004
+
+    sk3_dir = os.path.join(work_dir, "t3_sk3")
+    compile_kernel(lam_bin, SK_CORPUS, "sk3_prgh_rhs_init", sk3_dir, dims=f"N={n_cells}", build_metal=False)
+    sk3_bin = os.path.join(sk3_dir, "bench_c")
+
+    sk1b_dir = os.path.join(work_dir, "t3_sk1b")
+    compile_kernel(lam_bin, SK_CORPUS, "sk1b_cicsam_advance", sk1b_dir, dims=f"N={n_cells}", build_metal=False)
+    sk1b_bin = os.path.join(sk1b_dir, "bench_c")
+
+    def eval_wave_cell(tag, wk, depth, amp, psi, z_pt):
+        # Single wave-maker grid with spIn = 1.0 everywhere so sk3 outputs pClean = prghWave
+        # and sk1b outputs aNew = waveAlphaOf(z_pt, eta).
+        ix, iy, iz = np.meshgrid(np.arange(nx), np.arange(ny), np.arange(nz), indexing="ij")
+        x = np.zeros((nx, ny, nz), dtype=np.float32)
+        y = np.zeros((nx, ny, nz), dtype=np.float32)
+        z = np.full((nx, ny, nz), z_pt, dtype=np.float32)
+        bc = np.ones((nx, ny, nz), dtype=np.float32)  # spIn = 1.0
+        zeros = np.zeros((nx, ny, nz), dtype=np.float32)
+        cells = np.stack([zeros, zeros, zeros, bc, x, y, z, zeros, zeros, zeros, zeros, zeros, zeros], axis=-1)
+        # psi = w_kx * x + w_ky * y - w_phase; at x=y=0, w_phase = -psi
+        om0 = math.sqrt(GRAV * wk * math.tanh(wk * depth))
+        cfg31 = make_cfg31(dt=dt, dx=dx, w_amp=amp, w_kx=wk, w_ky=0.0, w_om0=om0, w_phase=-psi, w_h=depth)
+
+        in3 = os.path.join(sk3_dir, f"{tag}_in.bin")
+        out3 = os.path.join(sk3_dir, f"{tag}_out.bin")
+        write_sk_input(in3, cells, dims, cfg31, with_sea=True)
+        r3 = subprocess.run([sk3_bin, in3, out3, "1"], capture_output=True, text=True, check=True)
+        parse_fault_bits(r3.stdout, f"{tag}/sk3")
+        p_wave = float(read_sk_state(out3, dims)[1, 1, 1, 10])
+
+        in1b = os.path.join(sk1b_dir, f"{tag}_in.bin")
+        out1b = os.path.join(sk1b_dir, f"{tag}_out.bin")
+        write_sk_input(in1b, cells, dims, cfg31, with_sea=True)
+        r1b = subprocess.run([sk1b_bin, in1b, out1b, "1"], capture_output=True, text=True, check=True)
+        parse_fault_bits(r1b.stdout, f"{tag}/sk1b")
+        a_wave = float(read_sk_state(out1b, dims)[1, 1, 1, 0])
+        return p_wave, a_wave
+
+    # 3a. Shallow water: kh = 0.001 => cosh(k*(z+h))/cosh(kh) = 1.0000 (old max(kh,0.05) gave 1.0499)
+    h_sh = 0.40
+    k_sh = 0.001 / h_sh
+    amp_sh = 1.0e-5  # tiny amplitude so Stokes 2nd order is negligible and Ur << 1
+    p_sh, a_sh = eval_wave_cell("shallow_kh0001", k_sh, h_sh, amp_sh, psi=0.0, z_pt=-0.10)
+    assert abs(a_sh - 1.0) < 1e-6
+    kh = k_sh * h_sh
+    c2_sh = math.cosh(kh) * (2.0 + math.cosh(2.0 * kh)) / (4.0 * (math.sinh(kh) ** 3))
+    eta_sh_exact = amp_sh + c2_sh * k_sh * (amp_sh ** 2)
+    ch_pr_got = p_sh / (RHO_W * GRAV * eta_sh_exact)
+    ch_pr_exact = math.cosh(k_sh * (-0.10 - eta_sh_exact + h_sh)) / math.cosh(kh)
+    err_sh = abs(ch_pr_got - ch_pr_exact)
+    print(f"  [shallow kh=0.001] waveChPr={ch_pr_got:.6f} vs exact={ch_pr_exact:.6f} (err={err_sh:.2e}, old bug=1.0499)")
+    if err_sh > 1e-4:
+        raise RuntimeError(f"Shallow-water waveChPr failed: got {ch_pr_got:.6f} vs {ch_pr_exact:.6f}")
+
+    # 3b. Intermediate depth: kh = 1.0 => finite-depth c2 = 1.36948 (2.74x deep-water 0.5)
+    h_int = 0.40
+    k_int = 1.0 / h_int
+    amp_int = 0.03
+    c2_int_exact = math.cosh(1.0) * (2.0 + math.cosh(2.0)) / (4.0 * (math.sinh(1.0) ** 3))
+    eta_int_exact = amp_int + c2_int_exact * k_int * (amp_int ** 2)
+    eta_int_deep = amp_int + 0.5 * k_int * (amp_int ** 2)
+    # Probe free-surface cell near z_pt = eta_int_exact so a_wave in (0, 1) directly recovers eta!
+    _, a_int_fs = eval_wave_cell("interm_kh1_fs", k_int, h_int, amp_int, psi=0.0, z_pt=0.03)
+    eta_int_got = 0.03 + (a_int_fs - 0.5) * dx
+    err_int = abs(eta_int_got - eta_int_exact)
+    print(
+        f"  [interm  kh=1.0  ] eta_crest={eta_int_got:.6f} m vs finite-depth={eta_int_exact:.6f} m "
+        f"(deep-only={eta_int_deep:.6f} m, c2={c2_int_exact:.5f}, err={err_int:.2e})"
+    )
+    if err_int > 1e-5:
+        raise RuntimeError(f"Intermediate-depth Stokes 2nd-order mismatch: {eta_int_got:.6f} vs {eta_int_exact:.6f}")
+
+    # 3c. Deep water: kh = 10.0 => smoothly reduces to deep-water c2 = 0.5
+    h_dp = 0.40
+    k_dp = 10.0 / h_dp
+    amp_dp = 0.01
+    eta_dp_exact = amp_dp + 0.5 * k_dp * (amp_dp ** 2)
+    _, a_dp_fs = eval_wave_cell("deep_kh10_fs", k_dp, h_dp, amp_dp, psi=0.0, z_pt=0.01)
+    eta_dp_got = 0.01 + (a_dp_fs - 0.5) * dx
+    err_dp = abs(eta_dp_got - eta_dp_exact)
+    print(f"  [deep    kh=10.0 ] eta_crest={eta_dp_got:.6f} m vs deep-exact={eta_dp_exact:.6f} m (err={err_dp:.2e})")
+    if err_dp > 1e-5:
+        raise RuntimeError(f"Deep-water Stokes 2nd-order mismatch: {eta_dp_got:.6f} vs {eta_dp_exact:.6f}")
+
+
+def test_sa_diffusive_cfl_cap_and_stability(lam_bin, work_dir):
+    print("\n=== [Test 4] P1-3/P1-4 sk2_mom_sa_predict diffusive-CFL cap scaling & 833:1 stability ===")
+    nx, ny, nz = 6, 6, 6
+    dims = (nx, ny, nz)
+    n_cells = nx * ny * nz
+
+    pdir = os.path.join(work_dir, "t4_sk2")
+    pipe_c, _ = compile_pipeline(lam_bin, SK_CORPUS, "sk2_mom_sa_predict:1", n_cells, pdir)
+
+    ix, iy, iz = np.meshgrid(np.arange(nx), np.arange(ny), np.arange(nz), indexing="ij")
+    for tag, dx, dt in [("base_dx004_dt0002", 0.04, 0.002), ("4x_dt_dx004_dt0008", 0.04, 0.008), ("half_dx_dx002_dt0002", 0.02, 0.002)]:
+        x = (ix + 0.5) * dx
+        y = (iy + 0.5) * dx
+        z = (iz + 0.5) * dx
+        alpha = np.where(iz < 3, 1.0, 0.0).astype(np.float32)  # bottom half water, top half air
+        nu_t = np.full((nx, ny, nz), 1.0, dtype=np.float32)    # deliberately far above cap
+        chi = np.zeros((nx, ny, nz), dtype=np.float32)
+        bc = np.zeros((nx, ny, nz), dtype=np.float32)
+        u = np.where(iz < 3, 1.0, -1.0).astype(np.float32)     # sharp 833:1 air-water shear layer
+        zeros = np.zeros((nx, ny, nz), dtype=np.float32)
+        cells = np.stack([alpha, nu_t, chi, bc, x, y, z, u, zeros, zeros, zeros, zeros, zeros], axis=-1)
+        cfg31 = make_cfg31(dt=dt, dx=dx, hull_z=50.0)
+
+        in_bin = os.path.join(pdir, f"{tag}_in.bin")
+        out1 = os.path.join(pdir, f"{tag}_out1.bin")
+        write_sk_input(in_bin, cells, dims, cfg31, with_sea=True)
+        r = subprocess.run([pipe_c, in_bin, out1, "1"], capture_output=True, text=True, check=True)
+        parse_fault_bits(r.stdout, tag)
+        st = read_sk_state(out1, dims)
+
+        nu_w_got = float(st[3, 3, 1, 1])
+        nu_a_got = float(st[3, 3, 4, 1])
+        nu_w_cap = max(0.0, 0.08 * (dx ** 2) / dt - MU_W / RHO_W)
+        nu_a_cap = max(0.0, 0.08 * (dx ** 2) / dt - MU_A / RHO_A)
+        rel_w = abs(nu_w_got - nu_w_cap) / nu_w_cap
+        rel_a = abs(nu_a_got - nu_a_cap) / nu_a_cap
+        print(
+            f"  [{tag:20s}] nuT_water={nu_w_got:.6f} (cap={nu_w_cap:.6f}), "
+            f"nuT_air={nu_a_got:.6f} (cap={nu_a_cap:.6f})"
+        )
+        if rel_w > 1e-4 or rel_a > 1e-4:
+            raise RuntimeError(f"[{tag}] Diffusive-CFL cap mismatch: rel_w={rel_w:.3e}, rel_a={rel_a:.3e}")
+
+        # 30-step explicit stability test across the 833:1 air-water shear interface
+        out30 = os.path.join(pdir, f"{tag}_out30.bin")
+        r30 = subprocess.run([pipe_c, in_bin, out30, "30"], capture_output=True, text=True, check=True)
+        parse_fault_bits(r30.stdout, f"{tag}/30steps")
+        st30 = read_sk_state(out30, dims)
+        umax30 = float(np.max(np.abs(st30[..., 7:10])))
+        if not np.all(np.isfinite(st30)) or umax30 > 1.05:
+            raise RuntimeError(f"[{tag}] 30-step air-water viscous instability: max|u|={umax30:.3e}")
+        print(f"    -> 30-step 833:1 air-water shear stability OK: max|u|={umax30:.4f} m/s (bounded <= 1.0 m/s)")
+
+
+def test_sk5_cfl_velocity_cap(lam_bin, work_dir):
+    print("\n=== [Test 5] P1-2 sk5_vel_correct CFL-derived velocity ceiling (uCap = 0.5*dx/dt) ===")
+    nx, ny, nz = 6, 4, 4
+    dims = (nx, ny, nz)
+    n_cells = nx * ny * nz
+    dx, dt = 0.10, 0.002  # uCap = 0.5 * 0.10 / 0.002 = 25.0 m/s > 7.5 m/s
+    u_cap_expected = 0.5 * dx / dt
+
+    pdir = os.path.join(work_dir, "t5_sk5")
+    pipe_c, _ = compile_pipeline(lam_bin, SK_CORPUS, "sk5_vel_correct:1", n_cells, pdir)
+
+    ix, iy, iz = np.meshgrid(np.arange(nx), np.arange(ny), np.arange(nz), indexing="ij")
+    x = (ix + 0.5) * dx
+    y = (iy + 0.5) * dx
+    z = np.zeros((nx, ny, nz), dtype=np.float32)
+
+    for tag, u_in, u_expected in [
+        ("high_speed_12ms", 12.0, 12.0),
+        ("extreme_spike_100ms", 100.0, u_cap_expected),
+    ]:
+        alpha = np.ones((nx, ny, nz), dtype=np.float32)
+        nu_t = np.full((nx, ny, nz), 1e-5, dtype=np.float32)
+        chi = np.zeros((nx, ny, nz), dtype=np.float32)
+        bc = np.zeros((nx, ny, nz), dtype=np.float32)
+        u = np.full((nx, ny, nz), u_in, dtype=np.float32)
+        zeros = np.zeros((nx, ny, nz), dtype=np.float32)
+        cells = np.stack([alpha, nu_t, chi, bc, x, y, z, u, zeros, zeros, zeros, zeros, zeros], axis=-1)
+        cfg31 = make_cfg31(dt=dt, dx=dx, u_inf=12.0, hull_z=50.0)
+
+        in_bin = os.path.join(pdir, f"{tag}_in.bin")
+        out_bin = os.path.join(pdir, f"{tag}_out.bin")
+        write_sk_input(in_bin, cells, dims, cfg31, with_sea=True)
+        r = subprocess.run([pipe_c, in_bin, out_bin, "1"], capture_output=True, text=True, check=True)
+        parse_fault_bits(r.stdout, tag)
+        u_got = float(read_sk_state(out_bin, dims)[3, 2, 2, 7])
+        err = abs(u_got - u_expected)
+        print(f"  [{tag:20s}] u_in={u_in:6.1f} m/s -> u_out={u_got:6.3f} m/s (expected {u_expected:6.3f}, uCap={u_cap_expected:.1f})")
+        if err > 1e-4:
+            raise RuntimeError(f"[{tag}] Velocity ceiling mismatch: got {u_got:.6f}, expected {u_expected:.6f}")
+
+
+def main():
+    lam_bin = find_lam_bin(ROOT)
+    print(f"Using lam CLI: {lam_bin}\n")
+    with tempfile.TemporaryDirectory(prefix="lam_test_sk_p1_6_") as work_dir:
+        test_cutcell_advection_speed_and_sk6_vol(lam_bin, work_dir)
+        test_cutcell_hull_conservation(lam_bin, work_dir)
+        test_wave_kinematics(lam_bin, work_dir)
+        test_sa_diffusive_cfl_cap_and_stability(lam_bin, work_dir)
+        test_sk5_cfl_velocity_cap(lam_bin, work_dir)
+    print("\nALL SEAKEEPING P1-6 / P1-3 / P1-4 / P1-2 / P3 TESTS PASSED!")
+
+
+if __name__ == "__main__":
+    main()
