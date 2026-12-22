@@ -105,9 +105,12 @@ def wake1ImgEval(pt, strip) = {
   val cRef = select(strip.chord > 0.0, strip.chord, stripDs).max(0.01)
   val uDn = (dx / cRef - 0.8) / 1.8
 
-  if (uDn <= 0.0) {
+  val cExact = if (uDn < 1.0) {
     triC(pt, q.p0, q.p1, q.p2) + triC(pt, q.p0, q.p2, q.p3)
   } else {
+    0.0
+  }
+  val cReg = if (uDn > 0.0) {
     val dist = (dMid.normSq + 1e-24).sqrt
     val axFactor = (dx / dist + 1.0) * 0.5
 
@@ -120,16 +123,12 @@ def wake1ImgEval(pt, strip) = {
     val dotYZ = r1y * r2y + r1z * r2z + rCore.sq
     val nz = crossX.sq + dotYZ.sq > 1e-26
     val ang = select(nz, atan2Of(crossX, dotYZ), 0.0)
-    val cReg = sgn * Inv2Pi * ang * axFactor
-
-    if (uDn >= 1.0) {
-      cReg
-    } else {
-      val cExact = triC(pt, q.p0, q.p1, q.p2) + triC(pt, q.p0, q.p2, q.p3)
-      val wDn = uDn.smooth5
-      lerp(cExact, cReg, wDn)
-    }
+    sgn * Inv2Pi * ang * axFactor
+  } else {
+    0.0
   }
+  val wDn = uDn.smooth5
+  lerp(cExact, cReg, wDn)
 }
 
 def symWakeSum(pt, strip, ySym) = {
