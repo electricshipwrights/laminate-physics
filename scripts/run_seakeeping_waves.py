@@ -42,6 +42,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 from lam_cache import (
+    _ensure_private_dir,
     compute_source_digest,
     user_cache_root,
     user_work_dir,
@@ -69,14 +70,21 @@ CORPUS = os.path.join(SK_DIR, "seakeeping.lay")
 PROBS = os.path.join(SK_DIR, "problems.json")
 
 
-def _default_build_dir():
+def get_build_dir():
+    """Lazily resolve and validate the private per-user build/work directory (never creates dirs at import time)."""
     override = os.environ.get("LAM_SEAKEEPING_BUILD_DIR", "").strip()
     if override:
-        return os.path.abspath(override)
+        return _ensure_private_dir(override)
     return user_work_dir("lam_seakeeping_build")
 
 
-BUILD_DIR = _default_build_dir()
+_default_build_dir = get_build_dir
+
+
+def __getattr__(name):
+    if name == "BUILD_DIR":
+        return get_build_dir()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # 6-DOF host integrator defaults & safety bounds (recorded in every output JSON):
 DEFAULT_ACC_FILTER_GAMMA_2DOF = 0.45
@@ -212,8 +220,9 @@ def validate_acc_filter_gamma(gamma):
 
 def acc_filter_damping_bias(omega_n, dt, gamma):
     """
-    Analytical first-order critical-damping shift (Delta zeta = zeta_apparent - zeta_true)
-    for the 6-DOF host integrator with exponential acceleration low-pass filter
+    First-order pure-restoring-force linear-oscillator estimate of the critical-damping
+    shift (Delta zeta = zeta_apparent - zeta_true) for the 6-DOF host integrator with
+    exponential acceleration low-pass filter
     `a_eff[n] = gamma * a_raw[n] + (1 - gamma) * a_eff[n-1]` (gamma in (0, 1]):
 
       - filter_delay_steps   = (1 - gamma) / gamma   (0 when gamma = 1.0)
@@ -223,6 +232,8 @@ def acc_filter_damping_bias(omega_n, dt, gamma):
 
     Phase lag on a restoring force injects energy (negative damping bias, so
     zeta_apparent < zeta_true and any ratio of two lightly-damped modes is inflated).
+    Note: this first-order estimate models a pure restoring force only and omits
+    added-mass acceleration coupling and fluid-response phase lag.
     """
     g = validate_acc_filter_gamma(gamma)
     filter_delay_steps = (1.0 - g) / g
@@ -231,6 +242,7 @@ def acc_filter_damping_bias(omega_n, dt, gamma):
     delta_zeta_filter = -0.5 * omega_n * dt * filter_delay_steps
     delta_zeta_total = -0.5 * omega_n * dt * total_delay_steps
     return {
+        "model": "first_order_pure_restoring_force_estimate",
         "acc_filter_gamma": g,
         "omega_n_rad_s": float(omega_n),
         "dt_s": float(dt),
@@ -842,8 +854,9 @@ def benchmark_sdf_cutcell_vs_voxel(sk6_bench_c):
       4. Roll metacentric restoring stiffness C_44 & spurious lateral force F_y at 5.0 deg roll in still water.
     """
     exact = exact_hull_hydrostatics(L_HULL, B_WIGLEY, T_DRAFT, 0.0)
-    tmp_in = os.path.join(BUILD_DIR, "hydro_test_in.bin")
-    tmp_out = os.path.join(BUILD_DIR, "hydro_test_out.bin")
+    build_dir = get_build_dir()
+    tmp_in = os.path.join(build_dir, "hydro_test_in.bin")
+    tmp_out = os.path.join(build_dir, "hydro_test_out.bin")
 
     def eval_sk6(eps_val, z_cg=0.0, roll_deg=0.0, pitch_deg=0.0):
         build_initial_tank_buffer(
@@ -1582,7 +1595,7 @@ int main(int argc, char** argv) {{
 def compile_fsi_binaries_for_grid(grid, copy_shader=False):
     tag = grid["tag"]
     n_cells = grid["n_cells"]
-    gdir = os.path.join(BUILD_DIR, tag)
+    gdir = os.path.join(get_build_dir(), tag)
     os.makedirs(gdir, exist_ok=True)
     pipe_dir = os.path.join(gdir, "pipe")
     sk6_dir = os.path.join(gdir, "sk6")
@@ -1633,10 +1646,10 @@ def compile_fsi_binaries_for_grid(grid, copy_shader=False):
     }
 
 
-def compile_all_fsi_binaries():
-    os.makedirs(BUILD_DIR, exist_ok=True)
+def compile_all_fsi_binaries(write_metal_snapshot=False):
+    get_build_dir()
     return {
-        "head": compile_fsi_binaries_for_grid(GRID_HEAD, copy_shader=True),
+        "head": compile_fsi_binaries_for_grid(GRID_HEAD, copy_shader=write_metal_snapshot),
         "basin": compile_fsi_binaries_for_grid(GRID_BASIN, copy_shader=False),
     }
 
@@ -1951,8 +1964,14 @@ def analyze_roll_decay(rows, free_step, hyd, position_limit_hits=None, acc_filte
     if acc_filter_gamma is not None:
         bias = acc_filter_damping_bias(om_n, DT, acc_filter_gamma)
         out["acc_filter_gamma"] = float(acc_filter_gamma)
-        out["acc_filter_damping_bias"] = {k: round(v, 6) for k, v in bias.items()}
-        out["damping_ratio_zeta_lag_corrected"] = round(zeta - bias["delta_zeta_total"], 4)
+        out["acc_filter_damping_bias"] = {
+            k: (round(v, 6) if isinstance(v, float) else v) for k, v in bias.items()
+        }
+        out["damping_ratio_zeta_first_order_lag_est"] = round(zeta - bias["delta_zeta_total"], 4)
+        out["damping_ratio_zeta_first_order_lag_note"] = (
+            "First-order pure-restoring-force phase-lag estimate only; "
+            "omits added-mass acceleration coupling and fluid-response lag."
+        )
     return out
 
 
@@ -2039,8 +2058,9 @@ def extract_2d_slices(bin_path, grid=GRID_HEAD, include_yz=False):
 
 def eval_calm_hydrostatic_tare_6dof(sk6_bench_c, B_h, chine, u_inf=U_INF, grid=GRID_HEAD, bc_mode="channel_head"):
     """Evaluate calm-water cut-cell hydrostatic forces & moments (including roll tare `mx_tare_Nm`)."""
-    tmp_in = os.path.join(BUILD_DIR, "tare_in.bin")
-    tmp_out = os.path.join(BUILD_DIR, "tare_out.bin")
+    build_dir = get_build_dir()
+    tmp_in = os.path.join(build_dir, "tare_in.bin")
+    tmp_out = os.path.join(build_dir, "tare_out.bin")
     build_initial_tank_buffer(
         tmp_in, w_amp=0.0, w_kx=2.0, w_ky=0.0, w_om0=4.4, u_inf=u_inf,
         B_h=B_h, chine=chine, eps_sdf=EPS_SDF,
@@ -2107,9 +2127,10 @@ def run_c_smoke_or_parity(
     eq = resolve_gravity_tares(hyd, calm_tares, use_explicit_weight=use_explicit_weight)
     stf6 = stf_6dof_oblique_rao(1.25, beta_deg=135.0, B_h=B_WIGLEY, chine=0.0, u0=U_INF)
 
-    in_bin = os.path.join(BUILD_DIR, "parity6_in.bin")
-    out_c = os.path.join(BUILD_DIR, "parity6_out_c.bin")
-    tr_c = os.path.join(BUILD_DIR, "parity6_trace_c.csv")
+    build_dir = get_build_dir()
+    in_bin = os.path.join(build_dir, "parity6_in.bin")
+    out_c = os.path.join(build_dir, "parity6_out_c.bin")
+    tr_c = os.path.join(build_dir, "parity6_trace_c.csv")
     build_initial_tank_buffer(
         in_bin,
         w_amp=WAVE_AMP_6DOF,
@@ -2166,8 +2187,8 @@ def run_c_smoke_or_parity(
             "position_limit_hits": extract_position_limit_hits(perf_c),
         }
 
-    out_m = os.path.join(BUILD_DIR, "parity6_out_m.bin")
-    tr_m = os.path.join(BUILD_DIR, "parity6_trace_m.csv")
+    out_m = os.path.join(build_dir, "parity6_out_m.bin")
+    tr_m = os.path.join(build_dir, "parity6_trace_m.csv")
     res_m = subprocess.run(
         [basin_bins["fsi_metal"], basin_bins["pipe_metal_shader"], in_bin, out_m, *args_common, tr_m, mx_tare_arg],
         check=True, capture_output=True, text=True,
@@ -2288,9 +2309,10 @@ def run_full_gpu_campaign(
         grid = bins_obj["grid"]
         n_cells = grid["n_cells"]
         state_floats = 13 * n_cells
-        in_p = os.path.join(BUILD_DIR, f"{tag}_in.bin")
-        out_p = os.path.join(BUILD_DIR, f"{tag}_out.bin")
-        tr_p = os.path.join(BUILD_DIR, f"{tag}_trace.csv")
+        build_dir = get_build_dir()
+        in_p = os.path.join(build_dir, f"{tag}_in.bin")
+        out_p = os.path.join(build_dir, f"{tag}_out.bin")
+        tr_p = os.path.join(build_dir, f"{tag}_trace.csv")
         build_initial_tank_buffer(
             in_p,
             w_amp=w_amp,
@@ -2494,7 +2516,7 @@ def run_full_gpu_campaign(
     print(
         f"  Wigley IV (chine=0.00, GM_T={hyd_wig['GM_T_m']:.3f} m): "
         f"T_n = {rd_wig['natural_period_Tn_s']:.3f} s (est {hyd_wig['period_n_roll_est_s']:.3f} s), "
-        f"damping zeta = {rd_wig['damping_ratio_zeta']:.4f} (gamma={gamma_2dof:.2f}, lag-corr {rd_wig['damping_ratio_zeta_lag_corrected']:.4f}), "
+        f"damping zeta = {rd_wig['damping_ratio_zeta']:.4f} (gamma={gamma_2dof:.2f}, 1st-order lag est {rd_wig['damping_ratio_zeta_first_order_lag_est']:.4f}), "
         f"extrema = {rd_wig['extrema_roll_deg']} deg ({perf_rd_wig['gpu_ms']:.1f} ms GPU)"
     )
 
@@ -2513,7 +2535,7 @@ def run_full_gpu_campaign(
     print(
         f"  Flared Hard-Chine (chine=0.75, GM_T={hyd_ch['GM_T_m']:.3f} m): "
         f"T_n = {rd_ch['natural_period_Tn_s']:.3f} s (est {hyd_ch['period_n_roll_est_s']:.3f} s), "
-        f"damping zeta = {rd_ch['damping_ratio_zeta']:.4f} (gamma={gamma_2dof:.2f}, lag-corr {rd_ch['damping_ratio_zeta_lag_corrected']:.4f}), "
+        f"damping zeta = {rd_ch['damping_ratio_zeta']:.4f} (gamma={gamma_2dof:.2f}, 1st-order lag est {rd_ch['damping_ratio_zeta_first_order_lag_est']:.4f}), "
         f"extrema = {rd_ch['extrema_roll_deg']} deg ({perf_rd_ch['gpu_ms']:.1f} ms GPU)"
     )
 
@@ -2699,13 +2721,17 @@ def run_full_gpu_campaign(
                 "yaw": round(ANG_LIMITS_RAD[2], 6),
             },
             "roll_damping_bias_wigley": {
-                k: round(v, 6)
+                k: (round(v, 6) if isinstance(v, float) else v)
                 for k, v in acc_filter_damping_bias(hyd_wig["omega_n_roll_est_rad_s"], DT, gamma_2dof).items()
             },
             "roll_damping_bias_chine": {
-                k: round(v, 6)
+                k: (round(v, 6) if isinstance(v, float) else v)
                 for k, v in acc_filter_damping_bias(hyd_ch["omega_n_roll_est_rad_s"], DT, gamma_2dof).items()
             },
+            "roll_damping_bias_note": (
+                "First-order pure-restoring-force linear-oscillator estimate only; "
+                "omits added-mass acceleration coupling and fluid-response lag."
+            ),
             "equilibrium_accounting": {
                 "head_wigley": eq_head_wig,
                 "head_chine": eq_head_ch,
@@ -2881,9 +2907,10 @@ def run_full_gpu_campaign(
 
 
 def load_existing_bins():
+    build_dir = get_build_dir()
     out = {}
     for key, grid in [("head", GRID_HEAD), ("basin", GRID_BASIN)]:
-        gdir = os.path.join(BUILD_DIR, grid["tag"])
+        gdir = os.path.join(build_dir, grid["tag"])
         out[key] = {
             "grid": grid,
             "gdir": gdir,
@@ -2895,28 +2922,38 @@ def load_existing_bins():
     return out
 
 
-def _existing_bins_match_digest(existing):
+def bins_match_digest(existing):
     if not all(os.path.isfile(v["fsi_metal"]) and os.path.isfile(v["fsi_c"]) for v in existing.values()):
         return False
     try:
         lam_bin = find_lam_bin(ROOT)
         for v in existing.values():
             tag = v["grid"]["tag"]
+            gdir = v.get("gdir") or os.path.dirname(v["fsi_c"])
             digest = compute_source_digest(
                 lam_bin, CORPUS, f"seakeeping_fsi:{tag}", extra_files=[os.path.abspath(__file__)]
             )
-            verify_work_digest(v["gdir"], digest, context=f"seakeeping_fsi:{tag}")
+            verify_work_digest(gdir, digest, context=f"seakeeping_fsi:{tag}")
         return True
     except Exception as exc:
-        print(f"Notice: --skip-compile cache invalidated ({exc}); recompiling.", file=sys.stderr)
+        msg = str(exc)
+        msg = msg.replace("Re-run --prep before continuing.", "Re-run without --skip-compile.")
+        msg = msg.replace(
+            "re-run --prep to regenerate outputs matching current sources",
+            "re-run without --skip-compile to regenerate binaries matching current sources",
+        )
+        print(f"Notice: --skip-compile cache invalidated ({msg}); recompiling.", file=sys.stderr)
         return False
+
+
+_existing_bins_match_digest = bins_match_digest
 
 
 def build_arg_parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--compile-only", action="store_true", help="Compile binaries, run 6-DOF SDF vs Voxel benchmark & 10-step C99 smoke test")
     ap.add_argument("--run-gpu", action="store_true", help="Run 6-DOF C99 vs Metal parity + full 15-run Apple Metal GPU wave-tank & 6-DOF basin campaign")
-    ap.add_argument("--skip-compile", action="store_true", help="Reuse existing digest-verified compiled binaries in BUILD_DIR")
+    ap.add_argument("--skip-compile", action="store_true", help="Reuse existing digest-verified compiled binaries in the build directory")
     ap.add_argument("--max-vol-drift", type=float, default=0.05, help="Fail if |dV/V0| exceeds this relative threshold")
     ap.add_argument(
         "--acc-filter-gamma",
@@ -2933,6 +2970,11 @@ def build_arg_parser():
         action="store_true",
         help="Apply analytical weight -m*g directly (fz_tare=m*g, mx_tare=my_tare=0) instead of calm-water hydrostatic tares",
     )
+    ap.add_argument(
+        "--write-metal-snapshot",
+        action="store_true",
+        help="Overwrite tracked lam_seakeeping/generated_seakeeping_pipeline.metal during compilation (off by default)",
+    )
     return ap
 
 
@@ -2946,10 +2988,10 @@ def main():
             ap.error(str(exc))
 
     existing = load_existing_bins()
-    if args.skip_compile and _existing_bins_match_digest(existing):
+    if args.skip_compile and bins_match_digest(existing):
         all_bins = existing
     else:
-        all_bins = compile_all_fsi_binaries()
+        all_bins = compile_all_fsi_binaries(write_metal_snapshot=args.write_metal_snapshot)
 
     print("\n=== Benchmarking Analytic SE(3) SDF Smooth Cut-Cell vs. Binary Voxel 6-DOF Hydrostatics (102,400-Cell 3D Grid) ===")
     cutcell_bench = benchmark_sdf_cutcell_vs_voxel(all_bins["head"]["sk6_bench_c"])

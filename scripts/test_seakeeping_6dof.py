@@ -50,19 +50,30 @@ def _clang_base() -> list[str]:
 
 
 def test_p2_7_hygiene_and_cli():
-    src_path = os.path.join(SCRIPT_DIR, "run_seakeeping_waves.py")
-    with open(src_path, "r", encoding="utf-8") as f:
-        src = f.read()
+    for fname in ("run_seakeeping_waves.py", "run_seakeeping_irregular.py"):
+        src_path = os.path.join(SCRIPT_DIR, fname)
+        with open(src_path, "r", encoding="utf-8") as f:
+            src = f.read()
+        assert "/Users/avi" not in src, f"Found dead hard-coded /Users/avi path in {fname}"
+        assert '"/tmp/' not in src and "'/tmp/" not in src and "/tmp/lam_seakeeping_build" not in src, (
+            f"Found fixed /tmp/ default path in {fname}"
+        )
 
-    assert "/Users/avi" not in src, "Found dead hard-coded /Users/avi path in run_seakeeping_waves.py"
-    assert '"/tmp/' not in src and "'/tmp/" not in src and "/tmp/lam_seakeeping_build" not in src, (
-        "Found fixed /tmp/ default path in run_seakeeping_waves.py"
-    )
+    # Importing run_seakeeping_waves must NOT eagerly create a fresh LAM_SEAKEEPING_BUILD_DIR:
+    with tempfile.TemporaryDirectory() as td:
+        fresh = os.path.join(td, "lazy_build_dir_not_created_at_import")
+        env = os.environ.copy()
+        env["LAM_SEAKEEPING_BUILD_DIR"] = fresh
+        subprocess.run(
+            [sys.executable, "-c", f"import sys; sys.path.insert(0, {SCRIPT_DIR!r}); import run_seakeeping_waves"],
+            check=True, env=env,
+        )
+        assert not os.path.exists(fresh), "Importing run_seakeeping_waves eagerly created BUILD_DIR"
 
-    # Default BUILD_DIR must live inside private per-user lam_cache root when env var is unset:
+    # Default get_build_dir() must live inside private per-user lam_cache root when env var is unset:
     old_env = os.environ.pop("LAM_SEAKEEPING_BUILD_DIR", None)
     try:
-        default_dir = rsw._default_build_dir()
+        default_dir = rsw.get_build_dir()
         cache_root = lam_cache.user_cache_root()
         assert os.path.commonpath([default_dir, cache_root]) == cache_root, (
             f"Expected default build dir {default_dir!r} inside private cache root {cache_root!r}"
@@ -72,13 +83,15 @@ def test_p2_7_hygiene_and_cli():
         if old_env is not None:
             os.environ["LAM_SEAKEEPING_BUILD_DIR"] = old_env
 
-    # Env-var override must still be honored:
+    # Env-var override must still be honored and validated as private 0700 dir:
     with tempfile.TemporaryDirectory() as td:
         custom = os.path.join(td, "custom_seakeeping_build")
         old_env = os.environ.get("LAM_SEAKEEPING_BUILD_DIR")
         os.environ["LAM_SEAKEEPING_BUILD_DIR"] = custom
         try:
-            assert rsw._default_build_dir() == os.path.abspath(custom)
+            got = rsw.get_build_dir()
+            assert got == os.path.abspath(custom)
+            assert (os.stat(got).st_mode & 0o077) == 0, "Expected private 0700 permissions on override build dir"
         finally:
             if old_env is None:
                 os.environ.pop("LAM_SEAKEEPING_BUILD_DIR", None)
@@ -90,10 +103,12 @@ def test_p2_7_hygiene_and_cli():
     ns_default = ap.parse_args([])
     assert ns_default.acc_filter_gamma is None
     assert ns_default.use_explicit_weight is False
+    assert ns_default.write_metal_snapshot is False
 
-    ns_custom = ap.parse_args(["--acc-filter-gamma", "1.0", "--use-explicit-weight"])
+    ns_custom = ap.parse_args(["--acc-filter-gamma", "1.0", "--use-explicit-weight", "--write-metal-snapshot"])
     assert ns_custom.acc_filter_gamma == 1.0
     assert ns_custom.use_explicit_weight is True
+    assert ns_custom.write_metal_snapshot is True
 
     for bad in (0.0, -0.25, 1.01, float("nan"), float("inf")):
         try:
@@ -287,6 +302,7 @@ def test_harmonic_oscillator_damping_bias(harness_bin: str):
 
     zeta_1 = _measure_oscillator_zeta(harness_bin, omega_n, zeta_true, dt, 1.0)
     bias_1 = rsw.acc_filter_damping_bias(omega_n, dt, 1.0)
+    assert bias_1["model"] == "first_order_pure_restoring_force_estimate"
     assert abs(bias_1["delta_zeta_filter"]) < 1e-15
     assert abs((zeta_1 - zeta_true) - bias_1["delta_zeta_total"]) < 5e-4, (
         f"gamma=1.0 damping shift mismatch: empirical={zeta_1 - zeta_true:.6f}, "
@@ -407,6 +423,28 @@ def test_position_and_attitude_clamps_and_rao_invalidation(harness_bin: str):
     assert "rao_invalid_reason" not in m_ok
     assert err_clean.getvalue() == ""
 
+    # Verify run_seakeeping_irregular clamp validity helper flags clamped runs identically:
+    import run_seakeeping_irregular as rsi
+    err_irr = io.StringIO()
+    with contextlib.redirect_stderr(err_irr):
+        h_irr, ok_irr, reason_irr = rsi._eval_clamp_validity({"z": 3, "total": 3}, label="irr_test")
+    assert ok_irr is False and reason_irr is not None and h_irr["z"] == 3
+    assert "WARNING" in err_irr.getvalue() and "INVALID" in err_irr.getvalue()
+
+    # Verify bins_match_digest error message never tells users to run non-existent --prep:
+    with tempfile.TemporaryDirectory() as td:
+        fake_c = os.path.join(td, "seakeeping_fsi_c")
+        fake_m = os.path.join(td, "seakeeping_fsi_metal")
+        open(fake_c, "w").close()
+        open(fake_m, "w").close()
+        err_dig = io.StringIO()
+        with contextlib.redirect_stderr(err_dig):
+            matched = rsw.bins_match_digest({
+                "head": {"grid": rsw.GRID_HEAD, "gdir": td, "fsi_c": fake_c, "fsi_metal": fake_m}
+            })
+        assert matched is False
+        assert "--prep" not in err_dig.getvalue(), f"Stale --prep wording in digest notice: {err_dig.getvalue()!r}"
+
     print("[PASS] test_position_and_attitude_clamps_and_rao_invalidation")
 
 
@@ -513,8 +551,9 @@ def test_generated_c99_and_metal_host_templates_compile(work_dir: str):
     clang = _clang_base()
     # Compile + link generated C99 host:
     subprocess.run([*clang, "-O2", "-Wall", "-Wextra", "-Werror", c_path, stub_path, "-lm", "-o", bin_path], check=True)
-    # Syntax/type-check generated Objective-C/Metal host:
-    subprocess.run([*clang, "-O2", "-fobjc-arc", "-fsyntax-only", m_path], check=True)
+    # Syntax/type-check generated Objective-C/Metal host (macOS only; Linux CI lacks Foundation/Metal headers):
+    if sys.platform == "darwin":
+        subprocess.run([*clang, "-O2", "-fobjc-arc", "-fsyntax-only", m_path], check=True)
 
     # Prepare tiny binary input buffer:
     in_floats = 13 * tiny_grid["n_cells"] + rsw.TAIL_FLOATS
