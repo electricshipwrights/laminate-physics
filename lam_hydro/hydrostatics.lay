@@ -36,7 +36,7 @@ kernel def g1_section_hydro[V](
   finishSectionHydro(rawSum, zwl)
 }
 
-// Single-pass fused integration of `(vol, cb, trapzWpMoms)` using hoisted `csPhi` for exact discrete Newton (`m2`).
+// Single-pass fused integration of `(vol, cb, trapzWpMoms)` using hoisted `csPhi` for post-convergence Newton polish (`m2`).
 def integratePitchedHullWithWpCs[S](
   hull:  Buf[HullStationTuple, S],
   csPhi: Complex[F64],
@@ -214,19 +214,22 @@ kernel def m2_hull_equilibrium[S](
   val csPhi = phi.cis
   val kgCosPhi = kg * csPhi.re
   val kgSinPhi = kg * csPhi.im
-  val spanInit: ((F64, F64), (F64, F64)) = ((1e30, -1e30), (0.0, 0.0))
-  val ((xMin, xMax), (halfBeam, hullDepth)) = hull.view.map { hst => stationSpanBoxRot(hst, csPhi) }.fold(spanInit) { (a, b) =>
-    (
-      (select(a._1._1 <= b._1._1, a._1._1, b._1._1), select(a._1._2 >= b._1._2, a._1._2, b._1._2)),
-      (select(a._2._1 >= b._2._1, a._2._1, b._2._1), select(a._2._2 >= b._2._2, a._2._2, b._2._2))
-    )
+  val spanInit: Vec3[F64] = Vec3(1e30, -1e30, 0.0)
+  val span = hull.view.map { hst => stationSpanDepthRot(hst, csPhi) }.fold(spanInit) { (a, b) =>
+    Vec3(select(a.x <= b.x, a.x, b.x), select(a.y >= b.y, a.y, b.y), select(a.z >= b.z, a.z, b.z))
   }
-  // Exact per-iteration fused trapezoidal waterplane + hydrostatic Newton inside `Solver.converge`.
-  val (zwlEq, thetaEq) = Solver.converge((zwl0, theta0), 1e-13, 1000) { st =>
+  // Self-scaling local-waterplane fixed-point iteration inside `Solver.converge` to `1e-9` (keeps IFT `@grad`
+  // compact and avoids F64/df64 roundoff stalls), followed by one exact discrete 2x2 Newton polish step outside
+  // the loop to square residuals to ~1e-16 and eliminate initial-guess FD jitter.
+  val (zwlC, thetaC) = Solver.converge((zwl0, theta0), 1e-9, 1000) { st =>
     val (zwl, theta) = st
-    val ((vol, cb), wpMoms) = integratePitchedHullWithWpCs(hull, csPhi, theta, zwl)
-    hydroEqNewtonStep(zwl, theta, vol, cb, wpMoms, xMin, xMax, halfBeam, hullDepth, targetVol, lcg, kgCosPhi, mYExtVol)
+    val (vol, cb) = integratePitchedHullCs(hull, csPhi, theta, zwl)
+    hydroEqStep(zwl, theta, vol, cb, span.x, span.y, span.z, targetVol, lcg, kgCosPhi, mYExtVol)
   }
+  val ((volPol, cbPol), wpPol) = integratePitchedHullWithWpCs(hull, csPhi, thetaC, zwlC)
+  val (zwlEq, thetaEq) = hydroEqNewtonPolish(
+    zwlC, thetaC, volPol, cbPol, wpPol, span.x, span.y, span.z, targetVol, lcg, kgCosPhi, mYExtVol
+  )
   val (_, cbEq) = integratePitchedHullCs(hull, csPhi, thetaEq, zwlEq)
   Vec3(zwlEq, thetaEq, cbEq.y - kgSinPhi)
 }
