@@ -6,11 +6,10 @@ import stdlib.vec.*
 import stdlib.lbm.*
 import stdlib.turbulence.*
 
-def hrrCollide(c19, gradU, colCfg) = {
+def hrrCollideMoments(c19, rho, u, gradU, colCfg) = {
   val (nu0, (sigmaHrr, sgsWeights)) = colCfg
-  val (rho, u) = d3q19Moments(c19)
   val feq = d3q19Eq(rho, u)
-  val (_, nuSgs) = vremanWaleSgs(gradU, sgsWeights.re, sgsWeights.im)
+  val nuSgs = vremanWaleNuSgs(gradU, sgsWeights.re, sgsWeights.im)
   val (piLbmDiag, piLbmOff) = neqStressLbm(c19, feq)
 
   val nuTot = nu0 + nuSgs
@@ -28,6 +27,11 @@ def hrrCollide(c19, gradU, colCfg) = {
   val piOff = fdOff.lerpTo(piLbmOff, sigmaHrr)
   val fCol = reconstructCol19(feq, piDiag, piOff, omega)
   (Complex(omega, nuSgs), fCol)
+}
+
+def hrrCollide(c19, gradU, colCfg) = {
+  val (rho, u) = d3q19Moments(c19)
+  hrrCollideMoments(c19, rho, u, gradU, colCfg)
 }
 
 def nbr6ToGradU(nbr6U) = {
