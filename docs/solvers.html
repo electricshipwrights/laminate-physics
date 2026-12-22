@@ -1,0 +1,1272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laminate Physics — Solver Feature Matrix</title>
+<style>
+  :root {
+    --bg: #f8fafc;
+    --surface: #ffffff;
+    --surface-alt: #f8fafc;
+    --ink: #0f172a;
+    --ink-muted: #475569;
+    --ink-subtle: #64748b;
+    --border: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --accent: #0284c7;
+    --accent-dark: #0369a1;
+    --emerald: #059669;
+    --emerald-bg: #ecfdf5;
+    --emerald-bd: #a7f3d0;
+    --amber: #b45309;
+    --amber-bg: #fffbeb;
+    --amber-bd: #fde68a;
+    --muted-dot: #cbd5e1;
+    --g-geom: #0369a1;
+    --g-geom-bg: #f0f9ff;
+    --g-dof: #6d28d9;
+    --g-dof-bg: #f5f3ff;
+    --g-case: #0f766e;
+    --g-case-bg: #f0fdfa;
+    --g-force: #b45309;
+    --g-force-bg: #fffbeb;
+    --g-speed: #334155;
+    --g-speed-bg: #f1f5f9;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --font-mono: "JetBrains Mono", "SF Mono", "Fira Code", Menlo, Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Site Bar */
+  .site-bar {
+    background: #050b16;
+    border-bottom: 1px solid #1e293b;
+    padding: 0.55rem 1.5rem;
+    font-size: 0.84rem;
+  }
+  .site-bar-inner {
+    max-width: 1520px;
+    margin: 0 auto;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+  .site-brand {
+    font-family: var(--font-mono);
+    font-weight: 700;
+    color: #f8fafc;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .site-brand .tag {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: #7dd3fc;
+    background: rgba(56, 189, 248, 0.14);
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    padding: 0.1rem 0.48rem;
+    border-radius: 999px;
+  }
+  .site-switch {
+    display: inline-flex;
+    gap: 0.35rem;
+    background: rgba(30, 41, 59, 0.75);
+    padding: 0.24rem;
+    border-radius: 999px;
+    border: 1px solid rgba(148, 163, 184, 0.2);
+  }
+  .site-switch a {
+    text-decoration: none;
+    font-weight: 600;
+    font-size: 0.8rem;
+    padding: 0.28rem 0.85rem;
+    border-radius: 999px;
+    color: #cbd5e1;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+  .site-switch a:hover { color: #ffffff; }
+  .site-switch a.active {
+    background: var(--accent);
+    color: #ffffff;
+  }
+
+  /* Hero */
+  .hero {
+    background: linear-gradient(155deg, #07101f 0%, #0c2340 55%, #0a3652 100%);
+    color: #f8fafc;
+    padding: 2.2rem 1.5rem 2rem;
+    border-bottom: 1px solid #1e3a5f;
+  }
+  .hero-inner {
+    max-width: 1520px;
+    margin: 0 auto;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    flex-wrap: wrap;
+    gap: 1.25rem;
+  }
+  .hero h1 {
+    margin: 0 0 0.4rem;
+    font-size: clamp(1.6rem, 2.8vw, 2.2rem);
+    letter-spacing: -0.02em;
+    line-height: 1.2;
+  }
+  .hero p {
+    margin: 0;
+    color: #cbd5e1;
+    max-width: 760px;
+    font-size: 0.94rem;
+  }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+    align-items: center;
+    background: rgba(15, 23, 42, 0.55);
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    padding: 0.55rem 0.9rem;
+    border-radius: 10px;
+    font-size: 0.82rem;
+    color: #e2e8f0;
+  }
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+  .pill-ok, .pill-warn, .pill-no {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    font-weight: 800;
+    font-size: 0.85rem;
+    line-height: 1;
+  }
+  .pill-ok {
+    color: var(--emerald);
+    background: var(--emerald-bg);
+    border: 1px solid var(--emerald-bd);
+  }
+  .pill-warn {
+    color: var(--amber);
+    background: var(--amber-bg);
+    border: 1px solid var(--amber-bd);
+  }
+  .pill-no {
+    color: #94a3b8;
+    background: rgba(148, 163, 184, 0.14);
+    border: 1px solid rgba(148, 163, 184, 0.25);
+  }
+
+  /* Main wrapper */
+  .wrap {
+    max-width: 1520px;
+    margin: 0 auto;
+    padding: 1.5rem 1.5rem 3.5rem;
+  }
+
+  /* Filter Toolbar */
+  .toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+  }
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+  .filter-btn {
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--ink-muted);
+    font-family: var(--font-sans);
+    font-size: 0.8rem;
+    font-weight: 600;
+    padding: 0.35rem 0.78rem;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+  .filter-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent-dark);
+  }
+  .filter-btn.active {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: #ffffff;
+  }
+  .hint {
+    font-size: 0.8rem;
+    color: var(--ink-subtle);
+  }
+
+  /* Master Feature Matrix */
+  .matrix-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    box-shadow: 0 4px 18px rgba(15, 23, 42, 0.05);
+    overflow: hidden;
+  }
+  .table-scroll {
+    overflow-x: auto;
+    position: relative;
+  }
+  table.matrix {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 0.82rem;
+  }
+  table.matrix th, table.matrix td {
+    border-bottom: 1px solid var(--border);
+    border-right: 1px solid #f1f5f9;
+    padding: 0;
+    text-align: center;
+    vertical-align: middle;
+  }
+  table.matrix tr:last-child td { border-bottom: none; }
+
+  /* Sticky first column */
+  table.matrix th.col-solver,
+  table.matrix td.col-solver {
+    position: sticky;
+    left: 0;
+    z-index: 3;
+    text-align: left;
+    min-width: 175px;
+    max-width: 195px;
+    padding: 0.5rem 0.75rem;
+    border-right: 2px solid var(--border-strong);
+    background: var(--surface);
+  }
+  table.matrix thead tr.group-row th.col-solver {
+    z-index: 5;
+    background: #0f172a;
+    color: #f8fafc;
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    border-bottom: 1px solid #334155;
+  }
+  table.matrix thead tr.sub-row th.col-solver {
+    z-index: 5;
+    background: #f8fafc;
+    color: var(--ink-subtle);
+    font-size: 0.74rem;
+    font-weight: 600;
+    vertical-align: bottom;
+    padding-bottom: 0.55rem;
+  }
+
+  /* Group header row */
+  tr.group-row th {
+    padding: 0.52rem 0.5rem;
+    font-size: 0.73rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    border-bottom: 2px solid var(--border-strong);
+    white-space: nowrap;
+  }
+  th.g-geom { background: var(--g-geom-bg); color: var(--g-geom); border-right: 2px solid #bae6fd !important; }
+  th.g-dof  { background: var(--g-dof-bg);  color: var(--g-dof);  border-right: 2px solid #ddd6fe !important; }
+  th.g-case { background: var(--g-case-bg); color: var(--g-case); border-right: 2px solid #99f6e4 !important; }
+  th.g-force{ background: var(--g-force-bg);color: var(--g-force);border-right: 2px solid #fde68a !important; }
+  th.g-speed{ background: var(--g-speed-bg);color: var(--g-speed);border-right: none !important; }
+
+  /* Group right borders on body & subheader cells */
+  .sep-geom { border-right: 2px solid #bae6fd !important; }
+  .sep-dof  { border-right: 2px solid #ddd6fe !important; }
+  .sep-case { border-right: 2px solid #99f6e4 !important; }
+  .sep-force{ border-right: 2px solid #fde68a !important; }
+
+  /* Vertical rotated sub-headers for checkmark columns */
+  tr.sub-row th.vcol {
+    height: 108px;
+    width: 31px;
+    min-width: 31px;
+    max-width: 34px;
+    padding: 0.45rem 0.1rem;
+    vertical-align: bottom;
+    background: #ffffff;
+    border-bottom: 2px solid var(--border-strong);
+  }
+  tr.sub-row th.vcol span {
+    writing-mode: vertical-rl;
+    transform: rotate(180deg);
+    display: inline-block;
+    font-size: 0.73rem;
+    font-weight: 700;
+    color: var(--ink-muted);
+    white-space: nowrap;
+    letter-spacing: 0.01em;
+  }
+  tr.sub-row th.scol {
+    padding: 0.5rem 0.65rem;
+    vertical-align: bottom;
+    background: #f8fafc;
+    border-bottom: 2px solid var(--border-strong);
+    font-size: 0.73rem;
+    font-weight: 700;
+    color: var(--ink-muted);
+    text-align: left;
+    white-space: nowrap;
+  }
+
+  /* Solver cell styling */
+  tbody tr.solver-row {
+    cursor: pointer;
+    transition: background 0.1s ease;
+  }
+  tbody tr.solver-row:hover td { background: #f8fafc; }
+  tbody tr.solver-row:hover td.col-solver { background: #f1f5f9; }
+  tbody tr.solver-row.selected td { background: #eff6ff; }
+  tbody tr.solver-row.selected td.col-solver { background: #dbeafe; }
+  tbody tr.solver-row.hidden { display: none; }
+  tbody tr.section-divider td {
+    background: #f1f5f9;
+    color: var(--ink-subtle);
+    font-size: 0.7rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    text-align: left;
+    padding: 0.3rem 0.75rem;
+    border-top: 1px solid var(--border-strong);
+    border-bottom: 1px solid var(--border-strong);
+  }
+
+  .solver-name {
+    font-family: var(--font-mono);
+    font-weight: 700;
+    font-size: 0.8rem;
+    color: var(--ink);
+    display: block;
+    line-height: 1.25;
+  }
+  .solver-sub {
+    font-size: 0.7rem;
+    color: var(--ink-subtle);
+    display: block;
+    line-height: 1.25;
+  }
+
+  /* Checkmark cells */
+  td.c-cell {
+    width: 31px;
+    min-width: 31px;
+    height: 40px;
+    position: relative;
+  }
+  .mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    font-weight: 800;
+    font-size: 0.82rem;
+    line-height: 1;
+    user-select: none;
+  }
+  .mark-y {
+    color: var(--emerald);
+    background: var(--emerald-bg);
+    border: 1px solid var(--emerald-bd);
+  }
+  .mark-w {
+    color: var(--amber);
+    background: var(--amber-bg);
+    border: 1px solid var(--amber-bd);
+  }
+  .mark-n {
+    color: var(--muted-dot);
+    font-weight: 700;
+    font-size: 0.95rem;
+  }
+
+  /* Speed columns */
+  td.s-prec {
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: var(--ink-muted);
+    padding: 0.35rem 0.5rem;
+    white-space: nowrap;
+  }
+  td.s-scale {
+    text-align: left;
+    font-size: 0.74rem;
+    color: var(--ink-muted);
+    padding: 0.35rem 0.55rem;
+    white-space: nowrap;
+  }
+  td.s-speed {
+    text-align: left;
+    font-family: var(--font-mono);
+    font-size: 0.73rem;
+    color: var(--ink);
+    padding: 0.35rem 0.65rem;
+    white-space: nowrap;
+  }
+  .speed-muted {
+    color: var(--ink-subtle);
+    font-family: var(--font-sans);
+    font-size: 0.72rem;
+  }
+
+  /* Floating tooltip */
+  #tooltip {
+    position: fixed;
+    z-index: 9999;
+    pointer-events: none;
+    background: #0f172a;
+    color: #f8fafc;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 0.48rem 0.7rem;
+    font-size: 0.78rem;
+    line-height: 1.4;
+    max-width: 320px;
+    box-shadow: 0 10px 26px rgba(2, 6, 23, 0.35);
+    opacity: 0;
+    transform: translateY(4px);
+    transition: opacity 0.1s ease, transform 0.1s ease;
+  }
+  #tooltip.show {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  #tooltip strong { color: #7dd3fc; display: block; margin-bottom: 0.15rem; font-size: 0.76rem; }
+
+  /* Selected solver detail drawer */
+  .detail-panel {
+    margin-top: 1.25rem;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-left: 4px solid var(--accent);
+    border-radius: 12px;
+    padding: 1.15rem 1.35rem;
+    box-shadow: 0 2px 12px rgba(15, 23, 42, 0.04);
+  }
+  .detail-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-bottom: 0.65rem;
+  }
+  .detail-head h2 {
+    margin: 0;
+    font-size: 1.08rem;
+    font-family: var(--font-mono);
+    color: var(--ink);
+  }
+  .detail-files {
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    color: var(--accent-dark);
+  }
+  .detail-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 0.85rem 1.25rem;
+    font-size: 0.85rem;
+  }
+  .detail-box h4 {
+    margin: 0 0 0.25rem;
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: var(--ink-subtle);
+  }
+  .detail-box p {
+    margin: 0;
+    color: var(--ink-muted);
+  }
+  .detail-box.caveat p {
+    color: #92400e;
+  }
+
+  /* Lower cards: Decision Guide + Provenance */
+  .lower-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+    gap: 1.25rem;
+    margin-top: 1.5rem;
+  }
+  .info-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 1.2rem 1.35rem;
+  }
+  .info-card h3 {
+    margin: 0 0 0.75rem;
+    font-size: 0.96rem;
+    color: var(--ink);
+  }
+  .decision-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: grid;
+    gap: 0.48rem;
+    font-size: 0.84rem;
+  }
+  .decision-list li {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.75rem;
+    padding-bottom: 0.42rem;
+    border-bottom: 1px dashed var(--border);
+  }
+  .decision-list li:last-child { border-bottom: none; padding-bottom: 0; }
+  .decision-list code {
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    font-weight: 700;
+    color: var(--accent-dark);
+    background: #f0f9ff;
+    padding: 0.12rem 0.42rem;
+    border-radius: 5px;
+    white-space: nowrap;
+  }
+  .notes-list {
+    margin: 0;
+    padding-left: 1.15rem;
+    font-size: 0.83rem;
+    color: var(--ink-muted);
+    display: grid;
+    gap: 0.45rem;
+  }
+  .notes-list code {
+    font-family: var(--font-mono);
+    font-size: 0.77rem;
+    background: #f1f5f9;
+    padding: 0.08rem 0.32rem;
+    border-radius: 4px;
+    color: var(--ink);
+  }
+
+  @media (max-width: 720px) {
+    .wrap { padding: 1rem 0.75rem 2.5rem; }
+    .hero { padding: 1.5rem 0.9rem; }
+  }
+</style>
+</head>
+<body>
+
+<div class="site-bar">
+  <div class="site-bar-inner">
+    <div class="site-brand">Laminate Physics <span class="tag">Solver Feature Matrix</span></div>
+    <div class="site-switch" role="navigation" aria-label="Documentation sections">
+      <a href="https://github.com/electricshipwrights/laminate">Laminate Compiler &nearr;</a>
+      <a href="index.html">3D CFD Showcase</a>
+      <a href="solvers.html" class="active">Solver Feature Matrix</a>
+    </div>
+  </div>
+</div>
+
+<header class="hero">
+  <div class="hero-inner">
+    <div>
+      <h1>Laminate Physics — Solver Feature Matrix</h1>
+      <p>Side-by-side capability matrix across all 11 solver pipelines and 2 SDF geometry libraries on <code>main</code>: geometry representation, allowed DOFs &amp; <code>@grad</code> AD, supported cases, reliably predicted forces (with known caveats), and approximate speed.</p>
+    </div>
+    <div class="legend" aria-label="Symbol legend">
+      <span class="legend-item"><span class="pill-ok">✓</span> Supported &amp; reliable</span>
+      <span class="legend-item"><span class="pill-warn">~</span> Partial / caveated</span>
+      <span class="legend-item"><span class="pill-no">·</span> Not supported</span>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="toolbar">
+    <div class="filters" role="group" aria-label="Filter solvers">
+      <button class="filter-btn active" data-filter="all">All (15)</button>
+      <button class="filter-btn" data-filter="potential">Hydrostatics &amp; Potential</button>
+      <button class="filter-btn" data-filter="field">Viscous / VOF Field Solvers</button>
+      <button class="filter-btn" data-filter="sdf">SDF Brick / Foil</button>
+      <button class="filter-btn" data-filter="grad">Differentiable (@grad)</button>
+      <button class="filter-btn" data-filter="moving">Moving Body (1–6 DOF)</button>
+    </div>
+    <div class="hint">Hover any <strong>✓</strong> or <strong>~</strong> cell for details · Click any row to inspect caveats &amp; speed</div>
+  </div>
+
+  <div class="matrix-card">
+    <div class="table-scroll">
+      <table class="matrix" id="solverMatrix">
+        <thead>
+          <tr class="group-row">
+            <th class="col-solver">Solver / Code</th>
+            <th class="g-geom" colspan="8">Geometry Input</th>
+            <th class="g-dof" colspan="7">DOF &amp; AD</th>
+            <th class="g-case" colspan="9">Cases &amp; Physics Regimes</th>
+            <th class="g-force" colspan="9">Reliably Predicted Forces / Outputs</th>
+            <th class="g-speed" colspan="3">Precision &amp; Speed</th>
+          </tr>
+          <tr class="sub-row">
+            <th class="col-solver">Click row for notes</th>
+            <!-- Geometry (8) -->
+            <th class="vcol"><span>2D Polygons</span></th>
+            <th class="vcol"><span>3D Quads</span></th>
+            <th class="vcol"><span>Wake Strips</span></th>
+            <th class="vcol"><span>2D FS Mesh</span></th>
+            <th class="vcol"><span>Voxel Mask</span></th>
+            <th class="vcol"><span>Analytic SDF</span></th>
+            <th class="vcol"><span>SDF Brick</span></th>
+            <th class="vcol sep-geom"><span>H105 Foil SDF</span></th>
+            <!-- DOF & AD (7) -->
+            <th class="vcol"><span>0-DOF Fixed</span></th>
+            <th class="vcol"><span>1-DOF Sink</span></th>
+            <th class="vcol"><span>2-DOF Sink+Trim</span></th>
+            <th class="vcol"><span>Heel Sweeps</span></th>
+            <th class="vcol"><span>6-DOF Body</span></th>
+            <th class="vcol"><span>@grad Pose</span></th>
+            <th class="vcol sep-dof"><span>@grad Shape</span></th>
+            <!-- Cases (9) -->
+            <th class="vcol"><span>Calm / Static</span></th>
+            <th class="vcol"><span>Steady / Tow</span></th>
+            <th class="vcol"><span>Catamaran</span></th>
+            <th class="vcol"><span>Hydrofoil</span></th>
+            <th class="vcol"><span>Single-Phase</span></th>
+            <th class="vcol"><span>Two-Phase VOF</span></th>
+            <th class="vcol"><span>Regular Waves</span></th>
+            <th class="vcol"><span>Irregular Seas</span></th>
+            <th class="vcol sep-case"><span>Turbulence</span></th>
+            <!-- Forces (9) -->
+            <th class="vcol"><span>Hydrostatics</span></th>
+            <th class="vcol"><span>Wave Drag R_W</span></th>
+            <th class="vcol"><span>Squat &amp; Trim</span></th>
+            <th class="vcol"><span>Lift / F_z</span></th>
+            <th class="vcol"><span>Drag / F_x</span></th>
+            <th class="vcol"><span>Slamming P</span></th>
+            <th class="vcol"><span>Wave Elev. ζ</span></th>
+            <th class="vcol"><span>Motion RAOs</span></th>
+            <th class="vcol sep-force"><span>Wave Drift</span></th>
+            <!-- Speed (3) -->
+            <th class="scol">Prec</th>
+            <th class="scol">Typical Scale</th>
+            <th class="scol">Approx. Speed</th>
+          </tr>
+        </thead>
+        <tbody id="matrixBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <section class="detail-panel" id="detailPanel" aria-live="polite"></section>
+
+  <div class="lower-grid">
+    <div class="info-card">
+      <h3>Quick Decision Guide</h3>
+      <ul class="decision-list">
+        <li><span>Static flotation, BM<sub>L</sub>, or capsize GZ curves</span><code>lam_hydro</code></li>
+        <li><span>Fast slender-hull wave drag R<sub>W</sub> &amp; shape opt</span><code>lam_kochin + lam_ad</code></li>
+        <li><span>Steady potential wave profile &amp; 2-DOF trim (panels)</span><code>lam_rankine</code></li>
+        <li><span>Same directly from CAD/offset SDF brick + @grad</span><code>lam_wave_ib</code></li>
+        <li><span>GPU matrix assembly for external Morino BEM (Chine)</span><code>lam_froude</code></li>
+        <li><span>Single-phase 3D turbulence &amp; tip-vortex wakes</span><code>lam_les</code></li>
+        <li><span>Violent 3D dam-breaks, slamming, breaking, ventilation</span><code>lam_interfoam (LES)</code></li>
+        <li><span>Coupled 2-DOF / 6-DOF motions in regular or irregular waves</span><code>lam_seakeeping (6DOF)</code></li>
+        <li><span>Differentiable finite-Re drag opt over SDFBrick / trim</span><code>lam_seakeeping (FSI)</code></li>
+      </ul>
+    </div>
+    <div class="info-card">
+      <h3>Benchmark &amp; Audit Notes</h3>
+      <ul class="notes-list">
+        <li><strong>Hardware baselines:</strong> Historical GPU runs were timed on a fanless 2020 base <strong>Apple M1</strong> (8-core GPU, <code>68.25 GB/s</code> unified DRAM); newer irregular-sea seakeeping runs were timed on an <strong>Apple M4 Max</strong>; CPU baselines are 1-core <code>clang -O3</code> C99.</li>
+        <li><strong>v1 vs. v2 provenance:</strong> Historical M1 JSON benchmarks for <code>hydro</code>, <code>kochin</code>, <code>ad</code>, and early <code>interfoam</code> predate the v2 rewrite; newer v2 measurements (<code>urans</code>, <code>les</code>, irregular <code>seakeeping</code>) are noted directly.</li>
+        <li><strong>Recent <code>main</code> upgrades:</strong> 4-level Exact-Galerkin MG-PCG Poisson (<code>if4_prgh_poisson_pcg</code> / <code>sk4_prgh_poisson_pcg</code>), coupled frozen-flux VOF+projection (<code>if5/sk5_vof_vel_step</code>), hybrid hull+H105 foil &amp; wave support in <code>sk_evolve_two_level_fsi_f64</code>, exact <code>SA-noft2</code> in <code>lam_urans</code>, consistent no-slip wall shear in <code>lam_interfoam</code>, and fixed <code>k5_kelvin_wake</code> amplitude.</li>
+        <li><strong>Remaining hard bounds:</strong> <code>lam_wave_ib</code> requires <code>nx &le; 512</code>; <code>lam_interfoam</code> and <code>lam_seakeeping (6DOF)</code> clamp corrected velocity components to <code>&plusmn;7.5 m/s</code>.</li>
+        <li><strong>Markdown companion:</strong> The terminal-friendly version lives in <code>docs/SOLVERS.md</code>.</li>
+      </ul>
+    </div>
+  </div>
+</main>
+
+<div id="tooltip" role="tooltip"></div>
+
+<script>
+const COLS = [
+  // Geometry (0..7)
+  { key: "poly",  label: "2D Polygons",    sep: "" },
+  { key: "quad",  label: "3D Quads",       sep: "" },
+  { key: "wake",  label: "Wake Strips",    sep: "" },
+  { key: "fs",    label: "2D FS Mesh",     sep: "" },
+  { key: "vox",   label: "Voxel Mask",     sep: "" },
+  { key: "ansdf", label: "Analytic SDF",   sep: "" },
+  { key: "brick", label: "SDF Brick",      sep: "" },
+  { key: "foil",  label: "H105 Foil SDF",  sep: "sep-geom" },
+  // DOF & AD (8..14)
+  { key: "d0",    label: "0-DOF Fixed",    sep: "" },
+  { key: "d1",    label: "1-DOF Sink",     sep: "" },
+  { key: "d2",    label: "2-DOF Sink+Trim",sep: "" },
+  { key: "heel",  label: "Heel Sweeps",    sep: "" },
+  { key: "d6",    label: "6-DOF Body",     sep: "" },
+  { key: "adpos", label: "@grad Pose",     sep: "" },
+  { key: "adshp", label: "@grad Shape",    sep: "sep-dof" },
+  // Cases (15..23)
+  { key: "stat",  label: "Calm / Static",  sep: "" },
+  { key: "stdy",  label: "Steady / Tow",   sep: "" },
+  { key: "cat",   label: "Catamaran",      sep: "" },
+  { key: "cfoil", label: "Hydrofoil",      sep: "" },
+  { key: "ph1",   label: "Single-Phase",   sep: "" },
+  { key: "ph2",   label: "Two-Phase VOF",  sep: "" },
+  { key: "regw",  label: "Regular Waves",  sep: "" },
+  { key: "irrw",  label: "Irregular Seas", sep: "" },
+  { key: "turb",  label: "Turbulence",     sep: "sep-case" },
+  // Forces (24..32)
+  { key: "hydr",  label: "Hydrostatics",   sep: "" },
+  { key: "rw",    label: "Wave Drag R_W",  sep: "" },
+  { key: "sqtr",  label: "Squat & Trim",   sep: "" },
+  { key: "lift",  label: "Lift / F_z",     sep: "" },
+  { key: "drag",  label: "Drag / F_x",     sep: "" },
+  { key: "slam",  label: "Slamming P",     sep: "" },
+  { key: "zeta",  label: "Wave Elev. ζ",   sep: "" },
+  { key: "raos",  label: "Motion RAOs",    sep: "" },
+  { key: "drft",  label: "Wave Drift",     sep: "sep-force" },
+];
+
+const ROWS = [
+  { section: "Hydrostatics & Potential Flow" },
+  {
+    id: "hydro",
+    name: "lam_hydro",
+    sub: "3D section hydrostatics & 2-DOF eq",
+    files: "lam_hydro/hydrostatics.{lam,lay}",
+    tags: ["potential", "grad", "moving"],
+    prec: "F64",
+    scale: "4k heel / S=31 stns",
+    speed: "1.25 ms M1* · ~100 ms m2",
+    speedDetail: "4,096 2-DOF solves (g5): 1.25 ms M1 GPU (v1 f32) / 81 ms 1c C99; m2_hull_equilibrium (S=31, F64): ~100 ms (~191 dispatches).",
+    geomDetail: "Cross-section 2D polygons (8 vertices/station): runtime [S] stations for g2/g4/m1/m2; fixed 9 stations for g3/g5/g6 register root-finders.",
+    forceDetail: "Polygon-exact ∇, CB, BM_L, GZ(φ), AVS, and static/prescribed-load sinkage & trim (2.7e-16 vs. Scribanti box barge).",
+    caveat: "8-vertex polygons lose ~2.8% volume on smooth curved hulls (Wigley). m2 bounding-box relaxation slows or hits FAULT_NOCONVERGE at very light drafts (heavy foil lift). g5/g6 run 12 fixed Pegasus steps with no residual certificate.",
+    cells: {
+      poly: ["y", "2D station polygons (8 verts/stn; 9 fixed or runtime [S])."],
+      d0: ["y", "Fixed waterline / heel / pitch evaluation (g1, g2, g4, m1)."],
+      d1: ["y", "1-DOF sinkage equilibrium via x.solves IFT (g3)."],
+      d2: ["y", "2-DOF sinkage + trim equilibrium (g5, g6, m2_hull_equilibrium)."],
+      heel: ["y", "Parallel [H]-thread free-trim heel & GZ stability sweeps (g5, g6)."],
+      adpos: ["y", "@grad wrt heel, pitch, waterline, and equilibrium loads."],
+      adshp: ["y", "@grad wrt station polygon vertices."],
+      stat: ["y", "Calm-water flotation, trim, and large-angle capsize GZ."],
+      cat: ["y", "Supports laterally offset catamaran demihulls."],
+      hydr: ["y", "Polygon-exact ∇, CB, BM_L, GZ (2.7e-16 vs. Scribanti barge)."],
+      sqtr: ["w", "Static or externally prescribed lift/moment only; m2 can fail to converge at very light drafts."],
+    },
+  },
+  {
+    id: "kochin",
+    name: "lam_kochin",
+    sub: "Havelock wave drag & Kelvin wake",
+    files: "lam_kochin/kochin.{lam,lay}, kochin_core.{lam,lay}",
+    tags: ["potential", "grad"],
+    prec: "F64",
+    scale: "256p + 32w × 1024m",
+    speed: "1.2–1.8 ms M1* · 34–103 ms C99",
+    speedDetail: "256 curved panels (2,304 GL nodes) + 32 wakes × 1,024 modes: 1.18–1.35 ms (k3), 0.61–0.90 ms (k5), 1.80 ms pipelined M1 GPU (archived v1 f32); ~34–103 ms 1c C99.",
+    geomDetail: "Curved 3D quadrilateral body panels (3×3 Gauss–Legendre) + 3D trailing-edge lifting-wake segments; supports ySym and transom-stern hollow transfer.",
+    forceDetail: "Linearized inviscid Havelock wave resistance R_W (matches exact Michell integral to 0.38% on thin Wigley), catamaran interference τ, and 2D Kelvin free-surface wake elevation ζ (k5 amplitude & phase fixed on main).",
+    caveat: "Inviscid thin-ship / linearized free-surface theory only: no viscous/frictional drag, no form/separation drag, no dynamic squat/trim (F_z, M_y), and no wave breaking.",
+    cells: {
+      quad: ["y", "Curved 3D quad panels with 3×3 Gauss–Legendre quadrature."],
+      wake: ["y", "3D trailing-edge lifting-wake segments (Fourier–Laplace integral)."],
+      d0: ["y", "Fixed rigid attitude and forward speed."],
+      adshp: ["y", "All 5 kernels (k1..k5) are @grad differentiable."],
+      stdy: ["y", "Steady forward speed in calm water."],
+      cat: ["y", "Catamaran interference factor τ(S/L, Fn)."],
+      cfoil: ["y", "Submerged lifting hydrofoils with trailing wakes."],
+      rw: ["y", "Matches exact Michell integral within 0.38% on thin Wigley (B/L=0.02); qualitative on fuller hulls."],
+      zeta: ["y", "2D Kelvin free-surface ship wake ζ(x,y) (2× amplitude & 90° phase fixed in PR #48)."],
+    },
+  },
+  {
+    id: "ad",
+    name: "lam_ad",
+    sub: "Reverse-mode AD Kochin shape grads",
+    files: "lam_ad/kochin_ad.{lam,lay}",
+    tags: ["potential", "grad"],
+    prec: "F64/32",
+    scale: "3,072 vertex partials",
+    speed: "10.1 ms M1* · 105 ms C99",
+    speedDetail: "All 3,072 3D quad vertex partials × 1,024 modes in one reverse pass: 10.1 ms M1 GPU (v1 f32) / 105 ms 1c C99; 4.72 s for 10 L-BFGS optimization iterations. Also includes native F32 kochinCoeffsRwF32.",
+    geomDetail: "Same curved 3D quad panels + wakes as lam_kochin (F64 or native F32).",
+    forceDetail: "Exact reverse-mode gradients ∂R_W / ∂x_vertex (2.55e-7–5.07e-7 vs. 64-bit central FD) plus panel-coeff and wake-segment adjoints.",
+    caveat: "Same inviscid linearized-theory limits as lam_kochin; unconstrained wave-drag optimization can exploit potential-flow blind spots. Keep coords near origin when using kochinCoeffsRwF32.",
+    cells: {
+      quad: ["y", "Curved 3D quad panels (F64 or native F32)."],
+      wake: ["y", "3D trailing-edge lifting-wake segments."],
+      d0: ["y", "Fixed speed & attitude during gradient evaluation."],
+      adshp: ["y", "Single-pass reverse-mode @grad to all 12P vertex coords, coeffs, and wakes."],
+      stdy: ["y", "Steady calm-water wave-drag shape optimization."],
+      cat: ["y", "Supports symmetric/asymmetric monohulls and catamarans."],
+      cfoil: ["y", "Includes main/aft submerged hydrofoils for hull–foil wave cancellation."],
+      rw: ["y", "Same primal R_W as lam_kochin + exact ∂R_W/∂x (2.5e-7 vs. FD64)."],
+    },
+  },
+  {
+    id: "froude",
+    name: "lam_froude",
+    sub: "Katz–Plotkin / Morino BEM kernels",
+    files: "lam_froude/froude.{lam,lay}, froude_stage1.{lam,lay}",
+    tags: ["potential", "grad"],
+    prec: "F32",
+    scale: "M×N far + ~3% near",
+    speed: "Timed in Chine (10–15× far)",
+    speedDetail: "Compiled via lam compile -target swift for external Chine Stage 1; froude_stage1 splits dense far-field (W_dyn≈115) from compact ~3% near-field pairs (W_dyn≈1,557) to eliminate GPU divergence.",
+    geomDetail: "Planar 3D quadrilateral body panels and trailing wake strips with up to 4 mirror images (ySym + Froude-blended free-surface z-reflection).",
+    forceDetail: "Influence-matrix assembly library ONLY — outputs exact near-field (7.35e-14 C99 / 5.7e-7 Metal) and far-field (1.1e-3 blend) source/doublet (B, C) coefficients and Dual2 / @grad Jacobians.",
+    caveat: "Not a standalone flow solver: does not solve linear systems or integrate forces. (bodyDual3 self-influence fixed in PR #59; froude_stage1.lay remains preferred for production split far/near GPU assembly.)",
+    cells: {
+      quad: ["y", "Planar 3D body quads with 4-image Froude reflection."],
+      wake: ["y", "3D trailing lifting-wake strips."],
+      d0: ["w", "Matrix-assembly kernels only (no standalone flow or rigid-body solve)."],
+      adshp: ["y", "Forward-mode Dual2 tangents & @grad Jacobians (f5..f10)."],
+      stdy: ["y", "Building block for steady Froude-blended Morino BEM."],
+      cat: ["y", "Centerplane ySym image support."],
+      cfoil: ["y", "Lifting foils with regularized trailing-wake strips."],
+    },
+  },
+  {
+    id: "rankine",
+    name: "lam_rankine",
+    sub: "Coupled Free-Surface Rankine BEM",
+    files: "lam_rankine/rankine.{lam,lay}",
+    tags: ["potential", "grad", "moving"],
+    prec: "F64",
+    scale: "M ≈ 784–1,088 LU",
+    speed: "~secs (r5: ~tens of s)",
+    speedDetail: "Dense (NB+NF)×(NB+NF) F64/df64 Solver.luSolve (O(M³)); typical M = 784–1,088 takes seconds per solve, r5 ~15–20× longer (~600 dispatches; 5–10× optimization headroom noted in performance_audit.md).",
+    geomDetail: "Structured wetted 3D body quad panels (below z=0) + surface-gradient stencils + curvilinear 2D free-surface panel mesh (6-tap Dawson stencil) + waterline segments.",
+    forceDetail: "Kelvin wave elevation ζ & dispersion (0.15–3.4% error), rigid-lid tare-subtracted wave drag C_w + waterline lip drag, dynamic squat F_z & trim M_y, 2-DOF sinkage-trim equilibrium (r5).",
+    caveat: "Inviscid, non-lifting (no Kutta wakes). Bare potential Wigley C_w is 0.67–0.86× EFD; NPL cat τ is 13–18% off at S/L=0.2, 0.5; r5 converges reliably at lower Fn (~0.28–0.30) and falls back to m2 at higher Fn.",
+    cells: {
+      quad: ["y", "Structured 3D wetted hull quad panels + gradient stencils."],
+      fs: ["y", "Curvilinear 2D free-surface panel mesh with 6-tap upstream Dawson stencil."],
+      d0: ["y", "Fixed-attitude BEM solve & loads (r3, r4)."],
+      d2: ["w", "Coupled 2-DOF sinkage + trim (r5); converges reliably at lower Fn (~0.28–0.30)."],
+      adpos: ["y", "All r1..r5 are @grad differentiable (IFT through Solver.converge in r5)."],
+      adshp: ["y", "@grad wrt body/FS panel geometry (analytical grad overrides for ln/atan2)."],
+      stdy: ["y", "Steady forward speed (Fn ≈ 0.20–0.65)."],
+      cat: ["y", "Multi-block tunnel + outer FS mesh for twin-hull catamarans."],
+      cfoil: ["w", "Submerged non-lifting foils only (no Kutta trailing wakes)."],
+      rw: ["w", "Captures hump–hollow & cat τ trends, but bare potential C_w is 0.67–0.86× EFD on Wigley."],
+      sqtr: ["w", "Matches Series 64 sinkage (2.2%) at Fn=0.30; r5 less reliable at high Fn."],
+      lift: ["w", "Dynamic vertical squat force F_z (non-lifting potential flow)."],
+      zeta: ["y", "Kelvin & Lamb wave dispersion within 0.15–3.4%; bow crest & midship trough."],
+    },
+  },
+  {
+    id: "wave_ib",
+    name: "lam_wave_ib",
+    sub: "3D SDF cut-cell potential wave solver",
+    files: "lam_wave_ib/wave_ib.{lam,lay}",
+    tags: ["potential", "sdf", "grad", "moving"],
+    prec: "F64",
+    scale: "~50k–200k 3D grid",
+    speed: "~secs (eq: ~tens of s)",
+    speedDetail: "Matrix-free pre-scaled F64/df64 BiCGSTAB with 2D 9-level Kogge-Stone + 3D Red-Black precond (~1,900 dispatches/call; equilibrium ~10–20×). No checked-in timing table yet.",
+    geomDetail: "Two-level sparse-fine + coarse SDFBrick (format v2) immersed via C¹ smoothstep cut-cell apertures on a stretched 3D rectilinear grid. Eliminates surface panel meshing.",
+    forceDetail: "Far-field wave-cut R_W, near-field cut-cell pressure drag R_p, dynamic F_z, M_y, 2-DOF squat/trim equilibrium, and single-solve transpose @grad adjoint to SDFBrick.",
+    caveat: "Validation gates wired in PR #44 (validate_wave_ib.py), though still less battle-tested than kochin/rankine on diverse hulls. Hard nx ≤ 512 limit. Inviscid, non-lifting (no Kutta wakes).",
+    cells: {
+      brick: ["y", "Format-v2 two-level SDFBrick (offset tables, analytic, or CAD hulls like KCS/JBC/5415)."],
+      d0: ["y", "Fixed-attitude solve, forces, and @grad objective."],
+      d2: ["y", "Coupled 2-DOF sinkage + trim equilibrium (wave_ib_equilibrium_f64)."],
+      adpos: ["y", "Single-solve transpose adjoint to 6-DOF SdfPose."],
+      adshp: ["y", "O(27N) scatterAdd @grad pullback to all two-level SDFBrick pool & coarse coeffs."],
+      stdy: ["y", "Steady forward speed (hard limit nx ≤ 512)."],
+      cat: ["y", "Catamarans via pose.demihullOffset without re-baking brick."],
+      cfoil: ["w", "Non-lifting immersed shapes only (no Kutta circulation/wakes)."],
+      rw: ["w", "Computes Trefftz wave-cut R_W; validation gates not yet enforced."],
+      sqtr: ["w", "2-DOF equilibrium implemented; accuracy not yet formally gated."],
+      lift: ["w", "Dynamic vertical force F_z; uncalibrated."],
+      drag: ["w", "Near-field cut-cell pressure drag R_p; uncalibrated."],
+      zeta: ["w", "Linearized Dawson free surface; uncalibrated."],
+    },
+  },
+  { section: "Single-Phase Viscous 3D LBM" },
+  {
+    id: "urans",
+    name: "lam_urans",
+    sub: "3D HRR-D3Q19 LBM + SA-noft2 URANS",
+    files: "lam_urans/urans.{lam,lay}",
+    tags: ["field"],
+    prec: "F32",
+    scale: "221k / 128³ cells",
+    speed: "0.69–0.85 ms/st M1 (221k)",
+    speedDetail: "1 fused GPU dispatch/step (20 f32/cell): 0.69 ms (v1) / 0.85 ms (v2, 260 MLUPS) at 221k cells on M1 GPU (~1.2–1.5 s per 1,800 steps); 11.5 ms/st 1c C99; 12.4 ms/st at 128³ (2.1M cells).",
+    geomDetail: "Uniform Cartesian 3D lattice with binary solid voxel mask (bc == 1 bounce-back) plus static wall-distance field d_w.",
+    forceDetail: "Integral fluid momentum reactions (P_x, P_y, P_z) and Re=10⁶ unsteady stall / shedding visualization with exact Spalart–Allmaras (1992, SA-noft2) vorticity production & HRR collision (PR #54).",
+    caveat: "1-equation RANS still diffuses concentrated tip-vortex cores heavily compared to LES (prefer lam_les for wake roll-up & TGV), and coarse C=22 staircase bounce-back walls without wall functions under-predict absolute foil C_L (~0.30 at 8°).",
+    cells: {
+      vox: ["y", "Binary Cartesian bounce-back mask + wall distance d_w."],
+      d0: ["y", "Stationary immersed geometry only."],
+      stdy: ["y", "Unsteady single-phase flow in periodic/sponge box."],
+      cfoil: ["y", "Submerged 3D hydrofoils & struts (no free surface)."],
+      ph1: ["y", "Single-phase low-Mach incompressible flow (Ma ≲ 0.15)."],
+      turb: ["y", "Exact Spalart–Allmaras (1992, SA-noft2) 3D vorticity production + HRR collision (PR #54)."],
+      lift: ["w", "Qualitative momentum reaction P_z; coarse staircase C_L ≈ 0.30 too low."],
+      drag: ["w", "Coarse staircase walls + RANS wake dissipation."],
+    },
+  },
+  {
+    id: "les",
+    name: "lam_les",
+    sub: "3D HRR-D3Q19 LBM + Vreman/WALE LES",
+    files: "lam_les/les.{lam,lay}",
+    tags: ["field"],
+    prec: "F32",
+    scale: "221k / 128³ cells",
+    speed: "0.79–0.89 ms/st M1 (221k)",
+    speedDetail: "1 fused GPU dispatch/step (23 f32/cell): 0.79 ms (v1) / 0.89 ms (v2, 249 MLUPS, 60.6 GB/s = 89% M1 DRAM) at 221k cells; 14.5 ms/st 1c C99; 11.76 ms/st at 128³ (2.10M cells, ~48 s / 4,074 steps).",
+    geomDetail: "Uniform Cartesian 3D lattice with binary solid voxel mask (bc == 1 bounce-back). Requires NO wall-distance array d_w.",
+    forceDetail: "Accurate 3D Taylor–Green Vortex energy decay (0.0011–0.0017 RMSE vs. 256³-eq DNS), tight tip-vortex cores (75–88× less core ν_t than SA), Betz inward roll-up, and relative tandem stabilizer downwash (-29% to -33%).",
+    caveat: "No free surface. Without wall functions or curved-wall IB, binary staircase bounce-back at C=22 cells/chord severely under-predicts absolute foil lift (C_L ≈ 0.098 at 8°; REVIEW.md P1-10). Do not use for absolute foil lift/drag on coarse grids.",
+    cells: {
+      vox: ["y", "Binary Cartesian bounce-back mask (no wall distance d_w needed)."],
+      d0: ["y", "Stationary immersed geometry only."],
+      stdy: ["y", "Unsteady periodic turbulence (TGV) & submerged foil wakes."],
+      cfoil: ["y", "Single and tandem submerged 3D hydrofoils (no free surface)."],
+      ph1: ["y", "Single-phase low-Mach incompressible flow."],
+      turb: ["y", "Scale-normalized Vreman (2004), WALE (1999), or implicit HRR LES."],
+      lift: ["w", "Captures relative tandem downwash (-29% to -33%), but absolute coarse C_L ≈ 0.10 is too low."],
+      drag: ["w", "No spurious wake bloat (unlike SA), but coarse staircase walls limit absolute C_D."],
+    },
+  },
+  { section: "Two-Phase Free-Surface VOF & Coupled Seakeeping / FSI" },
+  {
+    id: "vof12",
+    name: "lam_vof (1/2)",
+    sub: "5-scheme 3D MULES/CICSAM advection",
+    files: "lam_vof/vof3d.{lam,lay}",
+    tags: ["field"],
+    prec: "F32",
+    scale: "128³ (2.1M cells)",
+    speed: "~17.8 ms/sub-st M1",
+    speedDetail: "2 GPU dispatches/sub-step (28 B/cell): 235 MDUPS / 118 MCUPS (~17.8 ms/sub-step, ~53 ms per 3×-subcycled step) at 128³ on M1 GPU (34.6× 1c C99).",
+    geomDetail: "Empty periodic 3D Cartesian box (no solid bodies).",
+    forceDetail: "Predicts NO forces (pure kinematic scalar VOF advection). Achieves 0.64-cell interface sharpness and 4.32% rel. L1 error on 128³ LeVeque swirling sphere (19.7× better than Upwind), ΔV/V₀ ≤ 2e-6.",
+    caveat: "Benchmark & interface-scheme testbed only — prescribed velocity field, no momentum or pressure solver.",
+    cells: {
+      d0: ["y", "Prescribed kinematic velocity field only."],
+      ph2: ["w", "Passive interface advection only (no momentum/pressure solver)."],
+    },
+  },
+  {
+    id: "vof3",
+    name: "lam_vof (3)",
+    sub: "Differentiable cut-cell VOF transport",
+    files: "lam_vof/vof3d.lay (vof3_evolve_two_level_f64)",
+    tags: ["field", "sdf", "grad"],
+    prec: "F64",
+    scale: "Checkpointed 3D grid",
+    speed: "Revolve @grad testbed",
+    speedDetail: "15 dispatches, 10 intermediates per step inside Solver.evolve (Revolve checkpoints); used for @grad cut-cell transport verification rather than large production runs.",
+    geomDetail: "Two-level sparse-fine + coarse SDFBrick cut-cells with non-periodic Halo.Zero + bc mask.",
+    forceDetail: "Predicts NO forces — returns evolved open-fluid water volume ∫ α(1 - χ) dV and exact @grad sensitivities wrt SDFBrick & pose.",
+    caveat: "Prescribed velocity field only; uses forward-Euler central advection-diffusion (stability limit not enforced).",
+    cells: {
+      brick: ["y", "Two-level SDFBrick cut-cell apertures."],
+      d0: ["y", "Fixed pose during rollout (prescribed velocity)."],
+      adpos: ["y", "Revolve-checkpointed @grad wrt SdfPose."],
+      adshp: ["y", "O(27N) scatterAdd @grad to two-level SDFBrick pool & coarse."],
+      cat: ["y", "Supports demihullOffset via SdfPose."],
+      ph2: ["w", "Passive scalar VOF transport only (no flow solve)."],
+    },
+  },
+  {
+    id: "interfoam",
+    name: "lam_interfoam",
+    sub: "3D 833:1 air–water Navier–Stokes VOF",
+    files: "lam_interfoam/interfoam.{lam,lay}",
+    tags: ["field"],
+    prec: "F32",
+    scale: "102k / 573k / 1.11M",
+    speed: "1.7–5 / 37–40 / 61–70 ms M1",
+    speedDetail: "Apple M1 GPU (17–27 disp/step): 1.7–5.1 ms/st (102k), 5.2 ms (221k, 84% DRAM), 37.1–40.5 ms (573k MARIN, 74–81 s / 2k st), 60.7–70.2 ms (1.11M, 29–34 s / 480 st). Vreman-LES adds +9–15%. 14–31× 1c C99.",
+    geomDetail: "Uniform Cartesian 3D grid (40 B/cell) with binary voxel solid masking (bc = -2 craft, -1 walls, 0 fluid, +1 inlet, +2 atm). No cut-cells or AMR.",
+    forceDetail: "Matches official 1 kHz SPHERIC/MARIN wave probes H4 (4.9–5.3 mm RMSE), H2 (12.2–14.4 mm RMSE), and P1 box slamming peak (9.74 kPa Vreman-LES vs. 9.76 kPa 25 ms-avg); captures breaking waves & strut ventilation trends.",
+    caveat: "Now features 4-level Exact-Galerkin MG-PCG Poisson (if4_prgh_poisson_pcg to ≤ 1e-6, PR #39), coupled frozen-flux VOF+projection (if5_vof_vel_step, PR #45), and stabilized SA + consistent no-slip wall shear (PR #53). Binary voxel walls (no body-fitted BL) and ±7.5 m/s velocity clamps remain limits for high-speed streamlined bodies.",
+    cells: {
+      vox: ["y", "Binary Cartesian voxel solid mask (bc = -2 obstacle, -1 wall)."],
+      d0: ["y", "Stationary obstacles, foils, and struts only."],
+      stdy: ["y", "Dam-breaks, slamming, towing tanks, breaking waves, ventilation."],
+      cfoil: ["y", "Fixed submerged & surface-piercing hydrofoils/struts (1.11M cells)."],
+      ph2: ["y", "833:1 air–water VOF (3D CICSAM-MULES + MG-PCG or Jacobi p_rgh + coupled if5_vof_vel_step)."],
+      regw: ["y", "Progressive 2nd-order Stokes waves (83.5% 3-period energy retention w/ LES)."],
+      turb: ["y", "Switchable Vreman (2004) LES + Favre TVD-LW or stabilized SA-style URANS."],
+      lift: ["w", "Captures shallow-submergence lift drop (-46%), though binary voxel walls limit absolute foil accuracy."],
+      drag: ["w", "Consistent no-slip wall shear fixed in PR #53, but uniform binary voxels cannot resolve thin y+≈1 boundary layers."],
+      slam: ["y", "MARIN P1 impact peak 9.74 kPa (LES) vs. 9.76 kPa 25 ms-avg (MG-PCG removes fixed-Jacobi plateau bias)."],
+      zeta: ["y", "MARIN wave gauges H4 (4.9 mm) & H2 (12.2 mm RMSE) with coupled VOF/projection & volume-drift checks."],
+    },
+  },
+  {
+    id: "seakeep6",
+    name: "lam_seakeeping (6DOF)",
+    sub: "6-DOF vessel-in-waves VOF + SDF cut-cells",
+    files: "lam_seakeeping/seakeeping.{lam,lay} (sk0..sk6)",
+    tags: ["field", "sdf", "moving"],
+    prec: "F32",
+    scale: "102k tank / 164k basin",
+    speed: "2.0–3.6 ms M4 Max · 9.8–15 ms M1",
+    speedDetail: "26 GPU dispatches/step (52 B/cell): Apple M4 Max runs 1.96 ms/st (102k, ~24 s / 60 s sea) & 3.6 ms/st (164k basin, ~43 s / 60 s sea). Apple M1 runs 9.81 ms/st (102k) & 15.10 ms/st (164k, 12.5× 1c C99).",
+    geomDetail: "C¹ smoothstep SDF cut-cell apertures with 5 drop-in sk0 front-ends: analytic Wigley/chine SDF, single B-spline brick, 4-brick CSG atlas, format-v2 two-level SDFBrick, or hybrid two-level hull + 4 analytic H105 foils.",
+    forceDetail: "Smooth cut-cells match Wigley hydrostatics (C_44 -4.8%, F_z +2%, eliminates 5.3× voxel stiffness spikes), free roll period (-1.8%), wave-frequency heave/pitch RAOs (~6–22% vs. STF), and hull-design comparisons (chine -61.6% beam roll, -44.3% added drag).",
+    caveat: "Now includes 4-level MG-PCG (sk4_prgh_poisson_pcg) and coupled sk5_vof_vel_step. Remaining limits: RAOs validated only against an in-repo STF fit (no EFD yet), coarse dx=5 cm damps short waves (81–91% midship Hs), cut-cell VOF omits 1/(1-χ), host accel filter slightly biases roll damping upward, ±7.5 m/s velocity clamp, ≤32 irregular wave components.",
+    cells: {
+      ansdf: ["y", "Analytic SE(3) quaternion Wigley ↔ flared hard-chine V-hull SDF (sk0_sdf_hull)."],
+      brick: ["y", "Single B-spline brick, 4-brick CSG atlas, or format-v2 two-level SDFBrick."],
+      foil: ["y", "Hybrid two-level hull brick + up to 4 analytic 3D H105 foils (sk0_sdf_two_level_craft)."],
+      d0: ["y", "Captive / fixed tests via dof_mask = 0."],
+      d1: ["y", "Any single DOF via dof_mask."],
+      d2: ["y", "Locked heave + pitch (dof_mask = 20)."],
+      heel: ["y", "Calm-water heel hydrostatics & free roll decay (dof_mask = 28)."],
+      d6: ["y", "Full unlocked 6-DOF quaternion Newton–Euler host loop + soft mooring (dof_mask = 63)."],
+      stat: ["y", "6-DOF hydrostatics & calm-water free roll decay (4-wall absorbing beach)."],
+      stdy: ["y", "Calm-water towing & forward-speed seakeeping."],
+      cat: ["y", "Catamarans via brick demiOff > 0 (monohull & bridgedeck CSG)."],
+      cfoil: ["y", "Hybrid hull + 4 analytic H105 hydrofoil/strut appendages."],
+      ph2: ["y", "833:1 air–water VOF + interior-only Brinkman 6-DOF FSI."],
+      regw: ["y", "Regular 2nd-order Stokes waves at any heading (180° head, 135° oblique, 90° beam)."],
+      irrw: ["y", "Long- & short-crested JONSWAP irregular seas (up to 32 linear Airy components)."],
+      turb: ["w", "Egorov-damped SA surrogate (no Vreman-LES option wired in seakeeping yet)."],
+      hydr: ["y", "Smooth cut-cell F_z (+2.0%) & roll C_44 (-4.8% vs. -22% binary voxels)."],
+      rw: ["w", "Captures relative added-drag hull trends (-44%), but σ_AW runs 20–35%+ above linear STF."],
+      sqtr: ["w", "Calm squat/trim & dynamic pitch; coarse draft T/Δx ≈ 3.75."],
+      drag: ["w", "Calm + added wave drag; coarse boundary layer & Egorov-SA surrogate."],
+      zeta: ["w", "Short waves damp along dx=5 cm tank (midship Hs 81–91% of target); reference to probes."],
+      raos: ["w", "Matches in-repo STF ~6–22% in response band & roll T_n (-1.8%), but no EFD validation yet."],
+      drft: ["w", "Captures longitudinal & lateral 2nd-order drift + slow-drift mooring response qualitatively."],
+    },
+  },
+  {
+    id: "seakeepfsi",
+    name: "lam_seakeeping (FSI)",
+    sub: "Differentiable finite-Re cut-cell FSI",
+    files: "lam_seakeeping/seakeeping.lay (sk_evolve_two_level_fsi_f64)",
+    tags: ["field", "sdf", "grad"],
+    prec: "F64",
+    scale: "24×12×12 (3.5k cells)",
+    speed: "168 ms fwd / 984 ms VJP C99",
+    speedDetail: "1-core C99 -O3 at 24×12×12 (12,288 fine brick coeffs): 168 ms primal, 984 ms full reverse-mode VJP (5.86× primal); 7–8 opt iterations in seconds. Heavy 441 dispatches/call (76 intermediates).",
+    geomDetail: "Two-level SDFBrick (format v2) hull + up to 4 analytic 3D H105 hydrofoils/struts (PR #40) on uniform 3D grid with decoupled discrete bcTag + continuous spongeW wave/relaxation fields (PR #37).",
+    forceDetail: "Exact hydrostatic rest (3.8e-4 N), z_ref invariance, finite-Re quadratic drag scaling (U^1.94 on sphere), 3-level Exact-Galerkin MG-PCG, regular/irregular wave forcing, and exact @grad drag sensitivity ∂F_x / ∂(SDFBrick, foils, pose) within 6.4e-10–2.5e-8 of central FD.",
+    caveat: "Designed for coarse/medium-grid gradient-based shape & trim optimization: laminar only (no turbulence model), 0-DOF during rollout, returns scalar F_x only.",
+    cells: {
+      brick: ["y", "Two-level SDFBrick cut-cell apertures + implicit Brinkman penalization."],
+      foil: ["y", "Up to 4 analytic 3D H105 hydrofoil/strut appendages composed via CSG (PR #40)."],
+      d0: ["y", "Fixed pose during time rollout (Revolve Solver.evolve + 3-level MG-PCG)."],
+      adpos: ["y", "Exact @grad wrt 6-DOF pose (used for Wigley trim optimization)."],
+      adshp: ["y", "Exact @grad to two-level SDFBrick coeffs & analytic H105 foil params."],
+      stat: ["y", "Exact flat-water hydrostatic rest verified (3.8e-4 N)."],
+      stdy: ["y", "Finite-Re open-water towing (consistent step ordering, 3-level MG-PCG)."],
+      cat: ["y", "Supports demihullOffset via SdfPose."],
+      cfoil: ["y", "Hybrid hull brick + analytic 3D H105 hydrofoils/struts (PR #40)."],
+      ph1: ["y", "Single-phase finite-Re towing (e.g. sphere Re=3k–12k)."],
+      ph2: ["y", "Two-phase 1000:1 water–air free-surface towing with z_ref-invariant p_rgh."],
+      regw: ["y", "Decoupled wave-maker relaxation via SkCutWave + spongeW (PR #37)."],
+      irrw: ["y", "Multi-component irregular sea support via SkCutSeaComp (PR #37)."],
+      hydr: ["y", "Exact hydrostatic rest (3.8e-4 N) & z_ref shift invariance."],
+      drag: ["w", "Quadratic finite-Re pressure + Brinkman drag & exact ∂F_x/∂(SDF,foils), but laminar coarse grids only."],
+    },
+  },
+  { section: "SDF Geometry & Visualization Support Libraries (Not Flow Solvers)" },
+  {
+    id: "sdf_brick",
+    name: "lam_sdf_brick",
+    sub: "B-spline SDF bricks & GPU raymarcher",
+    files: "stdlib/sdf_brick.{lam,lay}, lam_sdf_brick/sdf_raymarch.{lam,lay}",
+    tags: ["sdf", "grad"],
+    prec: "F32/64",
+    scale: "102k pts / 1 frame",
+    speed: "< 1 ms query · ~10–50 ms render",
+    speedDetail: "102k F32 cut-cell queries take < 1 ms on Metal GPU (45–55% faster once fine-box prep is deferred); 6-mode GPU raymarcher ~10–50 ms/frame; baking 6 reference offset hulls < 1 min (10 cores).",
+    geomDetail: "C¹ quadratic B-spline SDFs: dense brick, 4-brick CSG atlas (sharp or C² smooth), and format-v2 two-level sparse-fine (8³ blocks) + coarse bricks.",
+    forceDetail: "Geometry evaluation (φ, ∇φ, χ, weighted volumes) & 6-mode Metal GPU visualization (studio, DDA voxels, cutaway, zebra, brick diagnostics, @grad heatmap + wave overlay). No flow forces.",
+    caveat: "Baked brick displacement is ~0.04–0.34% smaller than source offset tables (spline rounding); exterior extension is an upper bound (up to 1.22×), safe at raymarcher's 0.80 step factor.",
+    cells: {
+      brick: ["y", "Dense, 4-brick CSG atlas, and format-v2 two-level sparse-fine + coarse bricks."],
+      d6: ["w", "Evaluates any rigid SE(3) pose + catamaran demihullOffset (query only)."],
+      adpos: ["y", "Exact @grad wrt SE(3) pose & demihullOffset."],
+      adshp: ["y", "O(27N) scatterAdd @grad to all pool & coarse B-spline coeffs."],
+    },
+  },
+  {
+    id: "sdf_foil",
+    name: "lam_sdf_foil",
+    sub: "Analytic H105 foil SDF & hybrid CSG",
+    files: "stdlib/sdf_foil.{lam,lay}, lam_sdf_foil/sdf_foil_test.lay",
+    tags: ["sdf", "grad"],
+    prec: "F32/64",
+    scale: "102k pts (OBB culled)",
+    speed: "Few ms culled (high in-OBB ALU)",
+    speedDetail: "Per-point foot-finder is ALU-heavy inside the OBB (W_dyn ≈ 58.7k F32 / 350.5k F64; recently optimized with Horner master curves), but conservative OBB early-out skips most domain points.",
+    geomDetail: "Analytic 2D H105 hydrofoil sections extruded into 3D finite-span planforms (span, chord, taper, sweep, dihedral, twist, spanwise morph, rounded tips) + smooth-union CSG with two-level SDFBrick hull.",
+    forceDetail: "Geometry evaluation (φ, ∇φ, χ) for sk0_sdf_two_level_craft and render_two_level_craft. No flow forces.",
+    caveat: "Mirrors synced and @grad / *Primal guards hardened in PR #56; keep F32 open-TE gradient tolerances in mind when differentiating in F32.",
+    cells: {
+      brick: ["w", "Composes up to 4 analytic foils with a two-level hull SDFBrick via CSG."],
+      foil: ["y", "Exact analytic 2D/3D H105 hydrofoil & strut SDF with OBB early-out."],
+      d6: ["w", "Evaluates craft SE(3) pose + per-foil mount (query only)."],
+      adpos: ["y", "@grad through .solves IFT wrt craft & foil mount pose."],
+      adshp: ["y", "@grad wrt all H105 section & 3D planform params (PR #56 guards)."],
+    },
+  },
+];
+
+const tbody = document.getElementById("matrixBody");
+const detailPanel = document.getElementById("detailPanel");
+const tooltip = document.getElementById("tooltip");
+let selectedId = "seakeep6";
+
+function renderTable() {
+  tbody.innerHTML = "";
+  for (const r of ROWS) {
+    if (r.section) {
+      const tr = document.createElement("tr");
+      tr.className = "section-divider";
+      tr.innerHTML = `<td colspan="${COLS.length + 4}">${r.section}</td>`;
+      tbody.appendChild(tr);
+      continue;
+    }
+    const tr = document.createElement("tr");
+    tr.className = "solver-row" + (r.id === selectedId ? " selected" : "");
+    tr.dataset.id = r.id;
+    tr.dataset.tags = r.tags.join(" ");
+
+    let html = `
+      <td class="col-solver">
+        <span class="solver-name">${r.name}</span>
+        <span class="solver-sub">${r.sub}</span>
+      </td>`;
+
+    for (const c of COLS) {
+      const val = r.cells[c.key];
+      const sepCls = c.sep ? " " + c.sep : "";
+      if (!val) {
+        html += `<td class="c-cell${sepCls}"><span class="mark mark-n">·</span></td>`;
+      } else {
+        const [kind, tip] = val;
+        const sym = kind === "y" ? "✓" : "~";
+        const cls = kind === "y" ? "mark-y" : "mark-w";
+        const escTip = tip.replace(/"/g, "&quot;");
+        html += `<td class="c-cell${sepCls}" data-title="${r.name} · ${c.label}" data-tip="${escTip}"><span class="mark ${cls}">${sym}</span></td>`;
+      }
+    }
+
+    html += `
+      <td class="s-prec">${r.prec}</td>
+      <td class="s-scale">${r.scale}</td>
+      <td class="s-speed">${r.speed}</td>`;
+
+    tr.innerHTML = html;
+    tr.addEventListener("click", () => {
+      selectedId = r.id;
+      document.querySelectorAll("tr.solver-row").forEach(el => el.classList.toggle("selected", el.dataset.id === selectedId));
+      renderDetail(r);
+    });
+    tbody.appendChild(tr);
+  }
+  const initial = ROWS.find(x => x.id === selectedId) || ROWS.find(x => x.id);
+  if (initial) renderDetail(initial);
+}
+
+function renderDetail(r) {
+  detailPanel.innerHTML = `
+    <div class="detail-head">
+      <h2>${r.name} <span style="font-family:var(--font-sans);font-weight:500;font-size:0.9rem;color:var(--ink-muted)">— ${r.sub}</span></h2>
+      <span class="detail-files">${r.files}</span>
+    </div>
+    <div class="detail-grid">
+      <div class="detail-box">
+        <h4>Geometry</h4>
+        <p>${r.geomDetail}</p>
+      </div>
+      <div class="detail-box">
+        <h4>Forces &amp; Outputs</h4>
+        <p>${r.forceDetail}</p>
+      </div>
+      <div class="detail-box caveat">
+        <h4>Known Caveats &amp; Limits</h4>
+        <p>${r.caveat}</p>
+      </div>
+      <div class="detail-box">
+        <h4>Measured / Approximate Speed</h4>
+        <p>${r.speedDetail}</p>
+      </div>
+    </div>`;
+}
+
+// Tooltips
+tbody.addEventListener("mousemove", (e) => {
+  const td = e.target.closest("td[data-tip]");
+  if (!td) {
+    tooltip.classList.remove("show");
+    return;
+  }
+  tooltip.innerHTML = `<strong>${td.dataset.title}</strong>${td.dataset.tip}`;
+  const pad = 14;
+  let x = e.clientX + pad;
+  let y = e.clientY + pad;
+  const rect = tooltip.getBoundingClientRect();
+  if (x + rect.width > window.innerWidth - 10) x = e.clientX - rect.width - pad;
+  if (y + rect.height > window.innerHeight - 10) y = e.clientY - rect.height - pad;
+  tooltip.style.left = x + "px";
+  tooltip.style.top = y + "px";
+  tooltip.classList.add("show");
+});
+tbody.addEventListener("mouseleave", () => tooltip.classList.remove("show"));
+
+// Filters
+document.querySelectorAll(".filter-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".filter-btn").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    const f = btn.dataset.filter;
+    document.querySelectorAll("tr.solver-row").forEach(tr => {
+      const show = f === "all" || tr.dataset.tags.split(" ").includes(f);
+      tr.classList.toggle("hidden", !show);
+    });
+    document.querySelectorAll("tr.section-divider").forEach(div => {
+      div.style.display = f === "all" ? "" : "none";
+    });
+  });
+});
+
+renderTable();
+</script>
+</body>
+</html>
