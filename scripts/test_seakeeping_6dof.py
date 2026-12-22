@@ -104,11 +104,24 @@ def test_p2_7_hygiene_and_cli():
     assert ns_default.acc_filter_gamma is None
     assert ns_default.use_explicit_weight is False
     assert ns_default.write_metal_snapshot is False
+    assert ns_default.settle_tol == rsw.DEFAULT_SETTLE_TOL
+    assert ns_default.max_sim_time_2dof == rsw.DEFAULT_MAX_SIM_TIME_2DOF_S
+    assert ns_default.max_sim_time_6dof == rsw.DEFAULT_MAX_SIM_TIME_6DOF_S
 
-    ns_custom = ap.parse_args(["--acc-filter-gamma", "1.0", "--use-explicit-weight", "--write-metal-snapshot"])
+    ns_custom = ap.parse_args([
+        "--acc-filter-gamma", "1.0",
+        "--use-explicit-weight",
+        "--write-metal-snapshot",
+        "--settle-tol", "0.015",
+        "--max-sim-time-2dof", "30.0",
+        "--max-sim-time-6dof", "60.0",
+    ])
     assert ns_custom.acc_filter_gamma == 1.0
     assert ns_custom.use_explicit_weight is True
     assert ns_custom.write_metal_snapshot is True
+    assert ns_custom.settle_tol == 0.015
+    assert ns_custom.max_sim_time_2dof == 30.0
+    assert ns_custom.max_sim_time_6dof == 60.0
 
     for bad in (0.0, -0.25, 1.01, float("nan"), float("inf")):
         try:
@@ -117,6 +130,14 @@ def test_p2_7_hygiene_and_cli():
             pass
         else:
             raise AssertionError(f"validate_acc_filter_gamma({bad}) should have raised ValueError")
+
+    for bad_tol in (0.0, -0.01, 1.0, 1.5, float("nan"), float("inf")):
+        try:
+            rsw.validate_settle_tol(bad_tol)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"validate_settle_tol({bad_tol}) should have raised ValueError")
 
     print("[PASS] test_p2_7_hygiene_and_cli")
 
@@ -358,12 +379,12 @@ def test_position_and_attitude_clamps_and_rao_invalidation(harness_bin: str):
         m_val = re.search(rf"{dof_name}=([0-9.eE+-]+)", line)
         assert abs(float(m_val.group(1)) - lim) < 1e-6, f"Expected {dof_name} clamped at {lim}, got {line}"
 
-        # Build a clean synthetic wave trace and verify RAO invalidation on clamp hit:
+        # Build a clean settled synthetic wave trace (6+ periods) and verify RAO invalidation on clamp hit:
         omega_e = 5.0
         k_w = 1.6755
         amp = 0.04
         rows = []
-        for s in range(1, 601):
+        for s in range(1, 1601):
             t = s * rsw.DT
             rows.append({
                 "step": float(s), "t": t,
@@ -446,6 +467,83 @@ def test_position_and_attitude_clamps_and_rao_invalidation(harness_bin: str):
         assert "--prep" not in err_dig.getvalue(), f"Stale --prep wording in digest notice: {err_dig.getvalue()!r}"
 
     print("[PASS] test_position_and_attitude_clamps_and_rao_invalidation")
+
+
+def test_wave_settling_convergence_and_invalidation():
+    """
+    Verify Issue #76 settling convergence check:
+      1. Steady multi-period response passes (`settled=True`, `rao_valid=True`).
+      2. Growing transient response (like the old 4.5 s run) fails (`settled=False`,
+         `hit_cap_unsettled=True`, `rao_valid=False`, loud stderr warning).
+      3. Beating roll response passing through a beat crest (single flat period pair)
+         must NOT falsely trigger convergence.
+      4. 6-DOF symmetry floor ignores unexcited near-zero DOFs while enforcing settling
+         on excited roll/heave/pitch modes.
+    """
+    omega_e = 6.283185307179586  # T_e = 1.0 s
+    k_w = 2.0944
+    amp = 0.04
+
+    def make_rows(n_steps, env_z, env_pitch, env_roll=lambda t: 0.0):
+        out = []
+        for s in range(1, n_steps + 1):
+            t = s * rsw.DT
+            out.append({
+                "step": float(s), "t": t,
+                "x_cg": 0.0, "y_cg": 0.0,
+                "z_cg": env_z(t) * math.cos(omega_e * t),
+                "roll": env_roll(t) * math.sin(omega_e * t),
+                "pitch": env_pitch(t) * math.sin(omega_e * t),
+                "yaw": 0.0,
+                "fx": 15.0, "fy": 0.0, "fz": 1471.5,
+                "mx": 0.0, "my": 0.0, "mz": 0.0,
+                "eta_up": amp * math.cos(omega_e * t),
+                "eta_mid": amp * math.cos(omega_e * t),
+            })
+        return out
+
+    # 1. Growing transient (4.5 s, growing exponentially like old benchmark):
+    rows_grow = make_rows(900, lambda t: 0.060 * (1.0 - math.exp(-t / 3.0)), lambda t: 0.08 * (1.0 - math.exp(-t / 2.5)))
+    err_grow = io.StringIO()
+    with contextlib.redirect_stderr(err_grow):
+        m_grow = rsw.analyze_wave_run(rows_grow, omega_e, k_w, amp, rsw.B_WIGLEY, 10.0, label="grow", max_sim_time_s=4.5)
+    assert m_grow["settled"] is False
+    assert m_grow["settling"]["hit_cap_unsettled"] is True
+    assert m_grow["rao_valid"] is False
+    assert "unsettled" in m_grow["rao_invalid_reason"]
+    assert "WARNING" in err_grow.getvalue() and "INVALID" in err_grow.getvalue()
+
+    # 2. Settled steady response (7 periods):
+    rows_ok = make_rows(1400, lambda t: 0.030 * (1.0 - math.exp(-t / 0.5)), lambda t: 0.06 * (1.0 - math.exp(-t / 0.5)))
+    err_ok = io.StringIO()
+    with contextlib.redirect_stderr(err_ok):
+        m_ok = rsw.analyze_wave_run(rows_ok, omega_e, k_w, amp, rsw.B_WIGLEY, 10.0, label="settled", max_sim_time_s=25.0)
+    assert m_ok["settled"] is True
+    assert m_ok["mean_forces_settled"] is False
+    assert m_ok["settling"]["checks_harmonic_motions_only"] is True
+    assert m_ok["settling"]["mean_forces_settled"] is False
+    assert len(m_ok["settling"]["mean_fx_per_period_N"]) == m_ok["settling"]["periods_completed"]
+    assert m_ok["settling"]["hit_cap_unsettled"] is False
+    assert m_ok["rao_valid"] is True
+    assert m_ok["settling"]["max_recent_rel_change"] <= 0.02
+    assert err_ok.getvalue() == ""
+
+    # 3. Beating roll mode stopped right after its first beat crest (periods 4->5 nearly flat,
+    #    preceded by steep growth): must NOT falsely settle!
+    def beat_roll(t):
+        return 0.15 * (1.0 - 0.8 * math.exp(-t / 8.0) * math.cos(0.70 * t))
+    rows_beat_crest = make_rows(1000, lambda t: 0.030, lambda t: 0.050, env_roll=beat_roll)
+    err_beat = io.StringIO()
+    with contextlib.redirect_stderr(err_beat):
+        m_beat = rsw.analyze_6dof_wave_run(rows_beat_crest, omega_e, k_w, amp, rsw.B_WIGLEY, 10.0, label="beat_crest")
+    assert m_beat["settled"] is False
+    assert m_beat["settling"]["per_dof"]["roll"]["settled"] is False
+    assert m_beat["settling"]["per_dof"]["heave"]["settled"] is True
+    assert m_beat["settling"]["per_dof"]["yaw"]["excited"] is False
+    assert m_beat["settling"]["per_dof"]["yaw"]["settled"] is True
+    assert m_beat["rao_valid"] is False
+
+    print("[PASS] test_wave_settling_convergence_and_invalidation")
 
 
 def test_roll_tare_symmetry_and_gravity_accounting(harness_bin: str):
@@ -554,6 +652,16 @@ def test_generated_c99_and_metal_host_templates_compile(work_dir: str):
     # Syntax/type-check generated Objective-C/Metal host (macOS only; Linux CI lacks Foundation/Metal headers):
     if sys.platform == "darwin":
         subprocess.run([*clang, "-O2", "-fobjc-arc", "-fsyntax-only", m_path], check=True)
+    # Also verify `craft=True` host templates (PR #51 `craft.bin` + trailing settling args) syntax-check cleanly:
+    c_craft_path = os.path.join(work_dir, "seakeeping_fsi_craft_c_gen.c")
+    with open(c_craft_path, "w", encoding="utf-8") as f:
+        f.write(rsw.make_fsi_host_c_src(tiny_grid, craft=True))
+    subprocess.run([*clang, "-O2", "-Wall", "-Wextra", "-Werror", "-fsyntax-only", c_craft_path], check=True)
+    if sys.platform == "darwin":
+        m_craft_path = os.path.join(work_dir, "seakeeping_fsi_craft_m_gen.m")
+        with open(m_craft_path, "w", encoding="utf-8") as f:
+            f.write(rsw.make_fsi_host_metal_src(tiny_grid, craft=True))
+        subprocess.run([*clang, "-O2", "-fobjc-arc", "-fsyntax-only", m_craft_path], check=True)
 
     # Prepare tiny binary input buffer:
     in_floats = 13 * tiny_grid["n_cells"] + rsw.TAIL_FLOATS
@@ -598,6 +706,20 @@ def test_generated_c99_and_metal_host_templates_compile(work_dir: str):
         f"Expected C99 host stderr clamp warning, got: {res_clamped.stderr!r}"
     )
 
+    # 3. Optional settling args (22-arg C99 invocation): steady/zero motion stops early before max_steps!
+    tail[9] = 0.04  # small w_amp_target (<= 0.5 => stub Fz = 0 => steady zero response)
+    buf.tofile(in_bin)
+    args_settle = [
+        bin_path, in_bin, out_bin, "4000", "20",
+        "10.0", "2.0", "2.0", "2.0", "6.2831853", "0.0", "1.0",
+        "0.0", "0.0", "0.0", "0", "0", tr_csv, "0.0",
+        "0.02", "2.0", "5", "3",
+    ]
+    res_st = subprocess.run(args_settle, check=True, capture_output=True, text=True)
+    perf_st = rsw.parse_perf_line(res_st.stdout)
+    assert perf_st["settled"] == 1 and perf_st["settled_periods"] == 5, f"Expected early settling at 5T, got {perf_st}"
+    assert perf_st["steps"] < 4000 and perf_st["max_steps"] == 4000, f"Expected early stop < 4000 steps, got {perf_st}"
+
     print("[PASS] test_generated_c99_and_metal_host_templates_compile")
 
 
@@ -607,6 +729,7 @@ def main():
         harness_bin = _build_oscillator_and_clamp_harness(td)
         test_harmonic_oscillator_damping_bias(harness_bin)
         test_position_and_attitude_clamps_and_rao_invalidation(harness_bin)
+        test_wave_settling_convergence_and_invalidation()
         test_roll_tare_symmetry_and_gravity_accounting(harness_bin)
         test_generated_c99_and_metal_host_templates_compile(td)
     print("\nAll seakeeping 6-DOF host integrator & P2-7 tests PASSED.")

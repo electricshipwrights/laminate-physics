@@ -98,7 +98,7 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, PR
 - **`wave_ib`:** Computes `R_W`, `R_p`, `F_z`, `M_y`, and 2-DOF trim with validation gates wired in PR #44 (`≈`, inviscid non-lifting, `nx ≤ 512`).
 - **`urans` / `les`:** `urans` uses exact `SA-noft2` + 3D vorticity + HRR; `les` nails 3D TGV energy decay (`0.0011–0.0017` RMSE vs. DNS) and tip-vortex roll-up / relative tandem downwash (`-29%` to `-33%`). **Both** are `△` on foil `Lift`/`Drag` because coarse `C = 22`-cell staircase bounce-back walls severely under-predict absolute `C_L` (`~0.10` LES / `~0.30` SA at `8°`).
 - **`interfoam`:** Matches MARIN gauges `H4`/`H2` (`4.9–14.4 mm` RMSE) and `P1` slamming peak (`9.74` LES vs. `9.76 kPa`) with 4-level MG-PCG (`if4_prgh_poisson_pcg`), coupled `if5_vof_vel_step`, and consistent no-slip wall shear (PR #53). Foil `Lift`/`Drag` are `≈` (binary voxel walls don't resolve `y+ ≈ 1` boundary layers; `±7.5 m/s` clamp).
-- **`seakeep 6DOF`:** Smooth cut-cells match hydrostatics (`C_44` `-4.8%`, `F_z` `+2%`) and free roll period (`T_n` `-1.8%`), with 4-level MG-PCG & coupled `sk5_vof_vel_step`. Wave outputs (`RAOs`, `R_W`, `Sq/T`, `Drag`, `Wv ζ`, `Drft`) are `≈`: checked against an in-repo STF fit (no EFD yet) on coarse `dx = 5 cm` grids (`H_s` 81–91% at midship).
+- **`seakeep 6DOF`:** Smooth cut-cells match hydrostatics (`C_44` `-4.8%`, `F_z` `+2%`) and free roll period (`T_n` `-4.5%`), with 4-level MG-PCG & coupled `sk5_vof_vel_step`. Wave outputs (`RAOs`, `R_W`, `Sq/T`, `Drag`, `Wv ζ`, `Drft`) are `≈`: checked against an in-repo STF fit (no EFD yet) on coarse `dx = 5 cm` grids (`H_s` 81–91% at midship).
 - **`seakeep FSI`:** Exact hydrostatic rest (`3.8e-4 N`), quadratic drag scaling (`U^1.94`), 3-level MG-PCG, hybrid hull+H105 foils & wave forcing, and exact `@grad` (`≤ 2.5e-8` vs. FD), but laminar only on coarse/medium grids (`≈`).
 
 ---
@@ -116,7 +116,7 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, PR
 | `urans` | · | ◐ | Exact `SA-noft2` properties (zero irrotational-strain production, `f_w`, C99/Metal parity); no tow-tank/wind-tunnel EFD or DNS force validation yet (`U1` pending) |
 | `les` | · | ✓ | 256³-eq DNS 3D Taylor–Green Vortex (`Re=1600`, `0.0011–0.0017` KE RMSE) + SA/`Chine` tandem wake; no foil EFD yet |
 | `interfoam` | ✓ | ✓ | **SPHERIC Test 2 / MARIN (Kleefsman 2005)** 1 kHz tank: `H4` (`4.9–5.3 mm`), `H2` (`12.2–14.4 mm`), `P1` peak `9.74` vs. `9.76 kPa` (`0.17%`); Stokes wave energy (`83.5%` 3T) |
-| `seakeep` | · | ≈ | Analytic Wigley hydrostatics (`C_44 -4.8%`), free roll `T_n` (`-1.8%`), JONSWAP wave superposition, & in-repo STF RAOs (`~6–22%`); no Journée tow-tank EFD comparison yet (`S1` pending) |
+| `seakeep` | · | ≈ | Analytic Wigley hydrostatics (`C_44 -4.8%`), free roll `T_n` (`-4.5%`), JONSWAP wave superposition, & in-repo STF RAOs (within `~15%` for `λ/L ≥ 1`); no Journée tow-tank EFD comparison yet (`S1` pending) |
 | `sk_ad` | · | ✓ | Exact freestream (`<1e-12 N`), hydrostatic rest (`3.8e-4 N`), `z_ref` invariance, `U^1.94` finite-Re drag scaling, `@grad` FD parity (`1.3e-11–2.5e-8`); no EFD yet |
 
 ---
