@@ -18,8 +18,8 @@ Demonstrates:
   5. Demo 4 (`--demo foil`): Coarse-grid (`dx = 0.22 m`) 3D H105 hydrofoil `@grad dFoils`
      gradient check & unconstrained (no lift constraint) box-bounded drag-minimization demo
      (Wigley hull + submerged H105 T-foil & vertical strut in two-phase `1000:1` free-surface
-     towing; verifies 5-parameter VJP vs Central-FD parity `< 1e-4` and reports vertical force /
-     lift `F_z` before and after).
+     towing; verifies 5-parameter VJP vs Central-FD parity `< 1e-4` and reports vertical force
+     `F_z` before and after).
 
 Outputs (saved to `--out-dir`):
   - `hull_shape_opt.png`:  3-panel iter-0 `dFx/dphi` adjoint sensitivity + `z=0` & `y=0` before/after slices.
@@ -2989,7 +2989,8 @@ def run_foil_optimization(
     )
     print(
         f"  Init Craft : F_x = {fx0:.3f} N (+{fx0 - fx_bare:.3f} N foil+strut), "
-        f"F_z = {fz0:.2f} N (dF_z foil+strut = {fz0 - fz_bare:+.2f} N, dynamic lift dL = {(fz0 - fz_bare) - (fz0_calm - fz_bare_calm):+.2f} N)"
+        f"F_z = {fz0:.2f} N (dF_z foil+strut = {fz0 - fz_bare:+.2f} N; "
+        f"foil+strut F_z change vs calm water = {(fz0 - fz_bare) - (fz0_calm - fz_bare_calm):+.2f} N, not resolved lift)"
     )
     print(f"  Timing: primal = {tp:.0f} ms, full @grad VJP = {tv:.0f} ms (overhead = {tv / tp:.2f}x)")
 
@@ -3019,6 +3020,9 @@ def run_foil_optimization(
     vjp = vjp0
     history = []
     step_size = 0.25
+    accepted_steps = 0
+    total_faulted_steps = 0
+    stopped_all_faulted = False
 
     for it in range(n_iters + 1):
         df = vjp["d_foils"][0]
@@ -3060,21 +3064,33 @@ def run_foil_optimization(
         accepted = False
         cur_step = step_size
         next_vjp = None
+        tried_steps = 0
+        faulted_steps = 0
         for _ in range(7):
             x_try = np.clip(x + cur_step * d_u * scale, lo, hi)
             if float(np.linalg.norm((x_try - x) / scale)) < 1e-9:
                 break
+            tried_steps += 1
             foils_try = make_foils(*x_try)
             try:
                 fx_try = eval_craft(foils_try)
             except RuntimeError as exc:
+                faulted_steps += 1
+                total_faulted_steps += 1
                 print(f"    line search step={cur_step:.3f} faulted ({exc}); rejecting & halving step.")
                 cur_step *= 0.5
                 continue
-            if math.isfinite(fx_try) and fx_try < fx - 1e-4:
+            if not math.isfinite(fx_try):
+                faulted_steps += 1
+                total_faulted_steps += 1
+                cur_step *= 0.5
+                continue
+            if fx_try < fx - 1e-4:
                 try:
                     vjp_try = eval_craft_vjp(foils_try)
                 except RuntimeError as exc:
+                    faulted_steps += 1
+                    total_faulted_steps += 1
                     print(f"    line search step={cur_step:.3f} VJP faulted ({exc}); rejecting & halving step.")
                     cur_step *= 0.5
                     continue
@@ -3085,6 +3101,8 @@ def run_foil_optimization(
                     df_try["camber"],
                 ], dtype=np.float64)
                 if not np.all(np.isfinite(g_try)):
+                    faulted_steps += 1
+                    total_faulted_steps += 1
                     cur_step *= 0.5
                     continue
                 x = x_try
@@ -3092,11 +3110,16 @@ def run_foil_optimization(
                 next_vjp = vjp_try
                 step_size = min(cur_step * 1.25, 0.45)
                 accepted = True
+                accepted_steps += 1
                 break
             cur_step *= 0.5
 
         if not accepted:
-            print("  Line search converged (no further feasible decrease).")
+            if tried_steps > 0 and faulted_steps == tried_steps:
+                stopped_all_faulted = True
+                print(f"  Line search stopped: all {faulted_steps} steps faulted.")
+            else:
+                print("  Line search converged (no further feasible decrease).")
             break
 
         vjp = next_vjp
@@ -3113,8 +3136,8 @@ def run_foil_optimization(
 
     foil_fz0 = fz0 - fz_bare
     foil_fz1 = fz1 - fz_bare
-    foil_dyn_lift0 = foil_fz0 - (fz0_calm - fz_bare_calm)
-    foil_dyn_lift1 = foil_fz1 - (fz1_calm - fz_bare_calm)
+    foil_fz_vs_calm0 = foil_fz0 - (fz0_calm - fz_bare_calm)
+    foil_fz_vs_calm1 = foil_fz1 - (fz1_calm - fz_bare_calm)
 
     red_craft = (1.0 - fx / fx0) * 100.0
     red_foil = (1.0 - (fx - fx_bare) / (fx0 - fx_bare)) * 100.0
@@ -3127,8 +3150,8 @@ def run_foil_optimization(
         f"     Params : AoA {h0['aoa_deg']:+.2f} -> {h1['aoa_deg']:+.2f} deg, "
         f"tMax {h0['t_max']:.3f} -> {h1['t_max']:.3f}, camber {h0['camber_max']:.3f} -> {h1['camber_max']:.3f}\n"
         f"     Drag Fx: craft {fx0:.2f} -> {fx:.2f} N (foil+strut {fx0 - fx_bare:.2f} -> {fx - fx_bare:.2f} N)\n"
-        f"     Lift Fz: craft {fz0:.2f} -> {fz1:.2f} N (foil+strut dF_z {foil_fz0:+.2f} -> {foil_fz1:+.2f} N; "
-        f"dynamic lift dL {foil_dyn_lift0:+.2f} -> {foil_dyn_lift1:+.2f} N)"
+        f"     Vert Fz: craft {fz0:.2f} -> {fz1:.2f} N (foil+strut dF_z {foil_fz0:+.2f} -> {foil_fz1:+.2f} N; "
+        f"foil+strut F_z change relative to calm water {foil_fz_vs_calm0:+.2f} -> {foil_fz_vs_calm1:+.2f} N, not resolved lift)"
     )
 
     return {
@@ -3140,8 +3163,11 @@ def run_foil_optimization(
         "fz1": float(fz1),
         "foil_fz0": float(foil_fz0),
         "foil_fz1": float(foil_fz1),
-        "foil_dyn_lift0": float(foil_dyn_lift0),
-        "foil_dyn_lift1": float(foil_dyn_lift1),
+        "foil_fz_vs_calm0": float(foil_fz_vs_calm0),
+        "foil_fz_vs_calm1": float(foil_fz_vs_calm1),
+        "accepted_steps": int(accepted_steps),
+        "faulted_steps": int(total_faulted_steps),
+        "stopped_all_faulted": bool(stopped_all_faulted),
         "reduction_pct": float(red_craft),
         "foil_reduction_pct": float(red_foil),
         "hull_fn": hull_fn,
@@ -3297,9 +3323,9 @@ def render_foil_png(foil_res: dict, out_path: str) -> None:
         f"End:  AoA={h1['aoa_deg']:+.2f} deg, t={h1['t_max']:.2f}, c={h1['camber_max']:.3f}",
         (10, 50, 90), scale=1,
     )
-    dL0 = foil_res.get("foil_dyn_lift0", float("nan"))
-    dL1 = foil_res.get("foil_dyn_lift1", float("nan"))
-    draw_text(p_tr, 12, H_top - 22, f"Foil dL: {dL0:+.1f} -> {dL1:+.1f} N (Flow ->)", (18, 86, 125), scale=2)
+    t_c0 = h0["t_max"] * 0.48 / 0.22
+    t_c1 = h1["t_max"] * 0.48 / 0.22
+    draw_text(p_tr, 12, H_top - 22, f"Root t: {t_c0:.2f} -> {t_c1:.2f} cells (Flow ->)", (18, 86, 125), scale=2)
 
     # --- Bottom-Left Panel: Drag Convergence Fx(iter) ---
     H_bot = 360
@@ -3429,7 +3455,7 @@ def main() -> int:
     ap.add_argument(
         "--check",
         action="store_true",
-        help="Fail with non-zero exit if benchmark checks fail (25%% shape, 5%% trim, 10%% seakeeping; foil gates on VJP/FD parity < 1e-4 & non-increasing objective)",
+        help="Fail with non-zero exit if benchmark checks fail (25%% shape, 5%% trim, 10%% seakeeping; foil gates on VJP/FD parity < 1e-4 & >=1 accepted descent step)",
     )
     ap.add_argument(
         "--cache-dir",
@@ -3515,8 +3541,13 @@ def main() -> int:
             h0, h1 = foil_res["history"][0], foil_res["history"][-1]
             if not (math.isfinite(h1["fx"]) and math.isfinite(foil_res["fz1"])):
                 raise RuntimeError("Non-finite force in Demo 4 foil run")
-            if h1["fx"] > h0["fx"] + 1e-9:
-                raise RuntimeError(f"Expected non-increasing objective in Demo 4, got {h0['fx']:.3f} -> {h1['fx']:.3f}")
+            if foil_res["stopped_all_faulted"] or foil_res["accepted_steps"] < 1:
+                raise RuntimeError(
+                    f"Expected at least 1 accepted descent step in Demo 4 "
+                    f"(accepted={foil_res['accepted_steps']}, stopped_all_faulted={foil_res['stopped_all_faulted']})"
+                )
+            if h1["fx"] >= h0["fx"]:
+                raise RuntimeError(f"Expected strict drag decrease in Demo 4, got {h0['fx']:.3f} -> {h1['fx']:.3f}")
 
     print("\nALL DIFFERENTIABLE FSI HULL/POSE/FOIL OPTIMIZATION DEMOS PASSED.")
     return 0
