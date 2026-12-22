@@ -779,9 +779,11 @@ def oracle_if4_prgh_poisson_pcg(grid, dims, cfg):
 
 def oracle_if5_vel_correct(grid, dims, cfg):
     """
-    Balanced-force cell velocity projection from converged `p_rgh` + sponge/atmosphere BCs.
+    Balanced-force cell velocity projection from converged `p_rgh` + sponge/atmosphere BCs,
+    with CFL-derived per-axis velocity safety guard `u_cap = 0.5 * dx / max(dt, 1e-12)` (`Co_axis <= 0.5`).
     """
     dt, dx, u_inf, _, _, _ = cfg
+    u_cap = 0.5 * dx / max(dt, 1e-12)
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
     nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
@@ -814,7 +816,7 @@ def oracle_if5_vel_correct(grid, dims, cfg):
             gp_p = bp * ((cp[7] - p_rgh) - gzf_p * (rho_p - rho_c)) / dx
             gp_m = bm * ((p_rgh - cm[7]) - gzf_m * (rho_c - rho_m)) / dx
             wt = max(1.0, op_p + op_m)
-            vc = clamp_py((vel_s[ax] - dt * (gp_p + gp_m) / wt) * fl, -7.5, 7.5)
+            vc = clamp_py((vel_s[ax] - dt * (gp_p + gp_m) / wt) * fl, -u_cap, u_cap)
             v_sp = (1.0 - sp) * vc + sp * targets[ax] * fl
             vel_new.append(fl * v_sp + atm * cz_m_vel[ax])
 

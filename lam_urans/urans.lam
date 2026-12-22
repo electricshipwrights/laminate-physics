@@ -98,7 +98,17 @@ def saFw(r) = {
 //   - 1st-order upwind advection and Patankar semi-implicit linearization of near-wall destruction.
 //   - Standard SA S_tilde = max(|Omega| + (nuTilde / (kappa*d)^2) * fv2, 0.3 * |Omega|) clip.
 //   - Near-wall distance floor d^2 >= 0.25 (d >= 0.5 lattice cells) and explicit lattice-unit
-//     stability cap nuTilde <= 0.05 (keeps LBM omega = 1/(0.5 + 3*(nu0 + nuT)) well-conditioned).
+//     diffusive/LBM stability ceiling `nuTilde <= 0.05` (at `dx = dt = 1`):
+//       1. Explicit 3D SA diffusion stability on the 6-point stencil (`1/sigma = 1.5`,
+//          `1 + cb2 = 1.622`): linear Laplacian stability requires `6*(nu0 + nuTilde)/sigma < 1`
+//          (`nu < 0.111`), and including the nonlinear cross-diffusion coefficient `(1 + cb2)/sigma`
+//          requires `6 * (1 + cb2) * (nu0 + nuTilde) / sigma ~ 14.6 * (nu0 + nuTilde) < 1`
+//          (`nu_max ~ 0.0685`). Capping `nuTilde <= 0.05` keeps `14.6 * 0.05 = 0.73 < 1`
+//          (and linear `9 * 0.05 = 0.45`), leaving forward-Euler positivity margin for 3D
+//          low-Mach upwind advection (`|u|_1 <= ~0.25`).
+//       2. LBM acoustic/relaxation conditioning: `tau = 3*(nu0 + nu_t) + 0.5 <= 0.65 + 3*nu0`
+//          (`omega = 1/tau >= ~1.54`), staying well inside the accurate low-Mach hydrodynamic
+//          regime without high-`tau` bounce-back slip artifacts.
 def saCellUpdate(nuC, nbr6, u, vortMag, bcCode, wallDist, nu0) = {
   val ((nxm, nxp), ((nym, nyp), (nzm, nzp))) = nbr6
   val nt = nuC.max(0.0)
@@ -127,6 +137,8 @@ def saCellUpdate(nuC, nbr6, u, vortMag, bcCode, wallDist, nu0) = {
   val fw = saFw(r)
   val cw1 = 3.2390678167757287
   val denom = 1.0 + cw1 * fw * (nt / d2)
+  // Explicit 3D SA diffusive + LBM relaxation ceiling in lattice units (dx = dt = 1):
+  // 6*(1+cb2)*nu/sigma < 1 => nu_max ~ 0.0685; cap at 0.05 (tau = 3*(nu0+nu_t) + 0.5 <= 0.65 + 3*nu0).
   val cand = ((nt + adv + diff + prod).max(0.0) / denom).min(0.05)
 
   select(bcCode == 1, 0.0, select(bcCode == 2, 3.0 * nu0, cand))
