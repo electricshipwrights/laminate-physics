@@ -200,25 +200,25 @@ kernel def std18_cutcell_ops[N](
   spongeW: Buf[F64, N],
   dims:    (I32, I32, I32),
 ): Buf[((F64, F64), ((F64, F64), (F64, F64))), N] = {
-  val fm = bcTag.map { t => cutIsFluidDom[F64](t) }
-  val nw = bcTag.map { t => cutNotWall[F64](t) }
-  val pFree = bcTag.map { t => select(t == BcFluid, 1.0, 0.0) }
-  val fmNbr = cutNbrPairs(fm, dims)
+  val (fm, nw, pFree) = bcTag.view.map { t =>
+    val f: F64 = cutIsFluidDom(t)
+    val n: F64 = cutNotWall(t)
+    val pf: F64 = select(t == BcFluid, 1.0, 0.0)
+    (f, n, pf)
+  }.unzipToBuf
   val ap = cutFaceApertures(chi, fm, dims)
   val apP = cutFaceApertures(chi, nw, dims)
   val gScale = cutGradScale(nw, dims)
-  val faceU = cutFaceVel(vel, dims)
   val invDx = 4.0
   val invDx2 = 16.0
   val dt = 0.02
   val lapA = cutLapFromAp(alpha, ap, dims, invDx2)
-  val advA = cutAdvectUpwind(alpha, faceU, ap, dims, invDx)
+  val advA = cutAdvectUpwind(alpha, vel, ap, dims, invDx)
   val rho = alpha.map { a => rhoOf(a) }
-  val beta = cutFaceMobility(rho, apP, fmNbr, dims)
-  val gzFace = cutFaceGz(zRel, dims, 9.81)
-  val buoy = cutFaceBuoyancy(rho, fmNbr, gzFace, dims)
+  val beta = cutFaceMobility(rho, apP, fm, dims)
+  val buoy = cutFaceBuoyancy(rho, fm, zRel, dims, 9.81)
   val zeroBuf = chi.map { _ => 0.0 }
-  val rhs = cutPrghRhs(vel, pFree, zeroBuf, apP, beta, buoy, fmNbr, dims, invDx, dt)
+  val rhs = cutPrghRhs(vel, pFree, zeroBuf, apP, beta, buoy, fm, dims, invDx, dt)
   val av = cutPoissonApply(p, pFree, beta, dims, invDx2, 1e-6, 1.0)
   val diag = cutPoissonDiag(pFree, beta, invDx2, 1e-6, 1.0)
   lapA.view.zip(advA.view)

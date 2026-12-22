@@ -110,48 +110,34 @@ kernel def if4_prgh_poisson_pcg[N](
 ): Buf[IfCell, N] = {
   val omegaEff: F32 = ((1.0 + cfg._2._2.im) * cfg._2._2.re).max(0.1)
   val nbr6 = pullNbr6(grid.view, dims)
-  val active = grid.map { c => isFluidOf(c._1._2.im) }
-  val betaX = grid.view.zip(nbr6).map { (c, n6) =>
-    val ((xm, xp), _) = n6
+  val epsReg: F32 = 1.0e-12
+  val dPin: F32 = 1.0
+  // Fused 5-tuple `.unzipToBuf` assembly of active mask, symmetric face mobilities `(betaX, betaY, betaZ)`,
+  // and exact fixed-point sponge Robin penalty `(bTot + gamma)*p - sum(beta_f p_f) = -rhs`,
+  // where `w = 0.5 * sp in [0, 0.5]` and `gamma = (w / ((1 - w) * omegaEff)) * bTot >= 0`.
+  val (active, betaX, betaY, betaZ, diagExtra) = grid.view.zip(nbr6).map { (c, n6) =>
+    val ((xm, xp), ((ym, yp), (zm, zp))) = n6
+    val ac = isFluidOf(c._1._2.im)
     val rhoC = rhoOf(c._1._1.re)
     val nsC = notSolidOf(c._1._2.im)
-    Complex(
+    val bx = Complex(
       invRhoAvg(rhoC, rhoOf(xm._1._1.re)) * (nsC * notSolidOf(xm._1._2.im)),
       invRhoAvg(rhoC, rhoOf(xp._1._1.re)) * (nsC * notSolidOf(xp._1._2.im)),
     )
-  }.toBuf
-  val betaY = grid.view.zip(nbr6).map { (c, n6) =>
-    val (_, ((ym, yp), _)) = n6
-    val rhoC = rhoOf(c._1._1.re)
-    val nsC = notSolidOf(c._1._2.im)
-    Complex(
+    val by = Complex(
       invRhoAvg(rhoC, rhoOf(ym._1._1.re)) * (nsC * notSolidOf(ym._1._2.im)),
       invRhoAvg(rhoC, rhoOf(yp._1._1.re)) * (nsC * notSolidOf(yp._1._2.im)),
     )
-  }.toBuf
-  val betaZ = grid.view.zip(nbr6).map { (c, n6) =>
-    val (_, (_, (zm, zp))) = n6
-    val rhoC = rhoOf(c._1._1.re)
-    val nsC = notSolidOf(c._1._2.im)
-    Complex(
+    val bz = Complex(
       invRhoAvg(rhoC, rhoOf(zm._1._1.re)) * (nsC * notSolidOf(zm._1._2.im)),
       invRhoAvg(rhoC, rhoOf(zp._1._1.re)) * (nsC * notSolidOf(zp._1._2.im)),
     )
-  }.toBuf
+    val w = 0.5 * spongeOf(c._1._2.im)
+    val bTot = bx.re + bx.im + by.re + by.im + bz.re + bz.im + epsReg
+    val dEx = ac * (w / ((1.0 - w) * omegaEff)) * bTot
+    (ac, bx, by, bz, dEx)
+  }.unzipToBuf
   val beta: CutFace3[F32, N] = (betaX, betaY, betaZ)
-  val epsReg: F32 = 1.0e-12
-  val dPin: F32 = 1.0
-  // Exact fixed-point sponge Robin penalty: `(bTot + gamma)*p - sum(beta_f p_f) = -rhs`,
-  // where `w = 0.5 * sp in [0, 0.5]` and `gamma = (w / ((1 - w) * omegaEff)) * bTot >= 0`.
-  val diagExtra = grid.view.zip(active.view)
-    .zip(betaX.view.zip(betaY.view).zip(betaZ.view))
-    .map { (ca, b3) =>
-      val (c, ac) = ca
-      val ((bx, by), bz) = b3
-      val w = 0.5 * spongeOf(c._1._2.im)
-      val bTot = bx.re + bx.im + by.re + by.im + bz.re + bz.im + epsReg
-      ac * (w / ((1.0 - w) * omegaEff)) * bTot
-    }.toBuf
   val (activeEff, (isClosed, pinIdx)) = cutPinClosedDomainPeriodic(active, beta, diagExtra, dims)
   val mgL0 = cutMgBuildLevel0Periodic(activeEff, beta, diagExtra, dims, epsReg, dPin)
   val mgL1 = cutMgCoarsen(mgL0)
@@ -160,10 +146,12 @@ kernel def if4_prgh_poisson_pcg[N](
   val nAct = active.sum.max(1.0)
   val rhsRaw = grid.view.zip(active.view).map { (c, ac) => -c._2._2.z * ac }.toBuf
   val rhsMean = rhsRaw.sum / nAct
-  val rhsVec = rhsRaw.view.zip(activeEff.view).map { (r, ae) => (r - isClosed * rhsMean) * ae }.toBuf
   val zeroF: F32 = 0.0
   val pPin = (0 until N).map { i => select(i == pinIdx, grid(i)._2._2.x, zeroF) }.sum
-  val p0 = grid.view.zip(activeEff.view).map { (c, ae) => (c._2._2.x - isClosed * pPin) * ae }.toBuf
+  val (rhsVec, p0) = rhsRaw.view.zip(grid.view).zip(activeEff.view).map { (rc, ae) =>
+    val (r, c) = rc
+    ((r - isClosed * rhsMean) * ae, (c._2._2.x - isClosed * pPin) * ae)
+  }.unzipToBuf
   val pSolved = Solver.pcg(rhsVec, p0, 5.0e-7d, 150)(
     operator = { v => cutPoissonApplyPeriodic(v, activeEff, beta, diagExtra, dims, epsReg, dPin) },
     precond = { r => cutMgVcycle4(mgL0, mgL1, mgL2, mgL3, r, 1) },

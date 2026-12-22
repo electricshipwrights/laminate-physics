@@ -152,17 +152,10 @@ kernel def vof3_evolve_two_level_f64[N, P, S, C](
 
   val ap = cutFaceApertures(chi, fm, dims)
   val gScaleFm = cutGradScale(fm, dims)
-  val faceU = cutFaceVel(vel, dims)
 
   val alphaFinal = Solver.evolve(alpha0, steps, 3) { a =>
-    val advA = cutAdvectUpwind(a, faceU, ap, dims, invDx)
-    val divC = cutVofCompressDiv(a, vel, ap, gScaleFm, dims, invDx, cAlphaSmooth)
-    val lapA = cutLapFromAp(a, ap, dims, invDx2)
-    a.view.zip(fm.view).zip(advA.view.zip(divC.view).zip(lapA.view)).map { (af, terms) =>
-      val (ai, fi) = af
-      val ((adva, dc), la) = terms
-      ai + dt * fi * (-adva - dc + diff * la)
-    }.toBuf
+    val nHat = cutVofNormal(a, ap, gScaleFm, dims, invDx)
+    cutVofStepView(a, vel, nHat, ap, fm, dims, invDx, invDx2, dt, diff, cAlphaSmooth).toBuf
   }
 
   // Physical open-fluid water volume integral `∫ alpha * (1 - chi) dV` [m^3].
