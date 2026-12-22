@@ -1,0 +1,42 @@
+// Typed `.lay` companion for `stdlib.rigid6dof` — precision-polymorphic 6-DOF rigid-body state,
+// configuration, and `@grad`-differentiable Newton-Euler + soft-mooring step.
+package stdlib.rigid6dof
+
+import stdlib.vec.*
+
+case class Rigid6State[T: Float](
+  cg:        Vec3[T],
+  quat:      Quat2x2[Complex[T]],
+  vel:       Vec3[T],
+  omega:     Vec3[T],
+  accEff:    Vec3[T],
+  alphaBEff: Vec3[T],
+)
+
+case class Rigid6Cfg[T: Float](
+  mass:       T,
+  inertiaB:   Vec3[T],
+  gammaRelax: T,
+  omegaMoor:  T,
+  fTare:      Vec3[T],
+  mTare:      Vec3[T],
+  posLim:     Vec3[T],
+  dofMask:    I32,
+)
+
+def rigid6Step[T: Float](
+  st:      Rigid6State[T],
+  forceW:  Vec3[T],
+  momentW: Vec3[T],
+  cfg:     Rigid6Cfg[T],
+  dt:      T,
+): Rigid6State[T] = {
+  val ((cgN, qN), ((vN, wN), (aN, abN))) = rigid6StepRaw(
+    st.cg, st.quat, st.vel, st.omega, st.accEff, st.alphaBEff,
+    forceW, momentW,
+    cfg.mass, cfg.inertiaB, cfg.gammaRelax, cfg.omegaMoor,
+    cfg.fTare, cfg.mTare, cfg.posLim, cfg.dofMask,
+    dt,
+  )
+  Rigid6State(cgN, qN, vN, wN, aN, abN)
+}

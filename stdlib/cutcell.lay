@@ -410,6 +410,69 @@ def cutFaceBuoyancy[T: Float, N](
   cutAxisBuoyancy(rhoPhys, fmNbr._3, gzFace._3, dims, (0, 0, 1)),
 )
 
+// Piezometric `p_rgh` pressure-Poisson RHS with moving-hull piston face fluxes:
+// `rhs = -pFree / dt * div(a_f * u*_f + a_hull_f * u_b,f + (dt / dx) * beta_f * buoy_f + inFluxW_x-)`,
+// where `a_hull_f = nw_i * nw_j - a_f` is the solid-body face fraction on non-wall faces (zero on fixed
+// tank walls and open fluid faces) and `u_b,f = 0.5 * (u_b,i + u_b,j)` is the rigid-body face velocity.
+// Reduces bit-identically to `cutPrghRhs` when `velBody == 0`.
+def cutPrghRhsMoving[T: Float, N](
+  velStar: Buf[Vec3[T], N],
+  velBody: Buf[Vec3[T], N],
+  pFree:   Buf[T, N],
+  nw:      Buf[T, N],
+  inFluxW: Buf[T, N],
+  apP:     CutFace3[T, N],
+  beta:    CutFace3[T, N],
+  buoy:    CutFace3[T, N],
+  fmNbr:   CutFace3[T, N],
+  dims:    (I32, I32, I32),
+  invDx:   T,
+  dt:      T,
+): Buf[T, N] = {
+  val invDt = 1.0 / dt
+  val dtOverDx = dt * invDx
+  val nwNbr = cutNbrPairs(nw, dims)
+  val usX = velStar.map { v => v.x }
+  val usY = velStar.map { v => v.y }
+  val usZ = velStar.map { v => v.z }
+  val usxNbr = pullNbrPairZero(usX.view, dims, (1, 0, 0))
+  val usyNbr = pullNbrPairZero(usY.view, dims, (0, 1, 0))
+  val uszNbr = pullNbrPairZero(usZ.view, dims, (0, 0, 1))
+  val ubX = velBody.map { v => v.x }
+  val ubY = velBody.map { v => v.y }
+  val ubZ = velBody.map { v => v.z }
+  val ubxNbr = pullNbrPairZero(ubX.view, dims, (1, 0, 0))
+  val ubyNbr = pullNbrPairZero(ubY.view, dims, (0, 1, 0))
+  val ubzNbr = pullNbrPairZero(ubZ.view, dims, (0, 0, 1))
+  velStar.view.zip(velBody.view).zip(pFree.view.zip(nw.view).zip(inFluxW.view))
+    .zip(apP._1.view.zip(apP._2.view).zip(apP._3.view))
+    .zip(beta._1.view.zip(beta._2.view).zip(beta._3.view))
+    .zip(buoy._1.view.zip(buoy._2.view).zip(buoy._3.view))
+    .zip(fmNbr._1.view.zip(fmNbr._2.view).zip(fmNbr._3.view))
+    .zip(nwNbr._1.view.zip(nwNbr._2.view).zip(nwNbr._3.view))
+    .zip(usxNbr.zip(usyNbr).zip(uszNbr))
+    .zip(ubxNbr.zip(ubyNbr).zip(ubzNbr))
+    .map { (rest, ubNbr) =>
+      val ((((((((ui, ubi), ((pf, nwi), ifw)), ((ax, ay), az)), ((bx, by), bz)), ((qx, qy), qz)), ((fmx, fmy), fmz)), ((nwx, nwy), nwz)), usNbr) = rest
+      val (((xm, xp), (ym, yp)), (zm, zp)) = usNbr
+      val (((bxm, bxp), (bym, byp)), (bzm, bzp)) = ubNbr
+      val hxE = nwi * nwx.im - ax.im
+      val hxW = nwi * nwx.re - ax.re
+      val hyN = nwi * nwy.im - ay.im
+      val hyS = nwi * nwy.re - ay.re
+      val hzT = nwi * nwz.im - az.im
+      val hzB = nwi * nwz.re - az.re
+      val flxE = ax.im * (ui.x + 0.5 * fmx.im * (xp - ui.x)) + hxE * (0.5 * (ubi.x + bxp)) + dtOverDx * bx.im * qx.im
+      val flxW = ax.re * (ui.x + 0.5 * fmx.re * (xm - ui.x)) + hxW * (0.5 * (bxm + ubi.x)) + dtOverDx * bx.re * qx.re + ifw
+      val flyN = ay.im * (ui.y + 0.5 * fmy.im * (yp - ui.y)) + hyN * (0.5 * (ubi.y + byp)) + dtOverDx * by.im * qy.im
+      val flyS = ay.re * (ui.y + 0.5 * fmy.re * (ym - ui.y)) + hyS * (0.5 * (bym + ubi.y)) + dtOverDx * by.re * qy.re
+      val flzT = az.im * (ui.z + 0.5 * fmz.im * (zp - ui.z)) + hzT * (0.5 * (ubi.z + bzp)) + dtOverDx * bz.im * qz.im
+      val flzB = az.re * (ui.z + 0.5 * fmz.re * (zm - ui.z)) + hzB * (0.5 * (bzm + ubi.z)) + dtOverDx * bz.re * qz.re
+      val divUs = invDx * ((flxE - flxW) + (flyN - flyS) + (flzT - flzB))
+      pf * (-invDt * divUs)
+    }.toBuf
+}
+
 // Piezometric `p_rgh` pressure-Poisson RHS:
 // `rhs = -pFree / dt * div(a_f * u*_f + (dt / dx) * beta_f * buoy_f + inFluxW_x-)`.
 def cutPrghRhs[T: Float, N](

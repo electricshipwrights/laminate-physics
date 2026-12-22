@@ -1,0 +1,180 @@
+// 6-DOF Principal-Axis Quaternion Newton-Euler Rigid-Body Dynamics & Soft Mooring (.lam).
+// Ports the coupled 6-DOF FSI integrator from `scripts/run_seakeeping_waves.py` into pure,
+// precision-polymorphic, `@grad`-differentiable Laminate v2 with C-infinity SO(3) exponential-map
+// quaternion updates (Taylor-exact at |dtheta| -> 0 so reverse-mode AD has zero 0/0 singularities).
+package stdlib.rigid6dof
+
+import stdlib.core.*
+import stdlib.vec.*
+
+def dofBit(mask, bitDiv) = select(((mask / bitDiv) % 2) != 0, 1.0, 0.0)
+
+def quatNormalize(q) = {
+  val qw = q.wx.re
+  val qx = q.wx.im
+  val qy = q.yz.re
+  val qz = q.yz.im
+  val n2 = qw.sq + qx.sq + qy.sq + qz.sq
+  val inv = 1.0 / (n2 + 1.0e-24).sqrt
+  Quat2x2(Complex(qw * inv, qx * inv), Complex(qy * inv, qz * inv))
+}
+
+def quatMul(a, b) = {
+  val aw = a.wx.re
+  val ax = a.wx.im
+  val ay = a.yz.re
+  val az = a.yz.im
+  val bw = b.wx.re
+  val bx = b.wx.im
+  val by = b.yz.re
+  val bz = b.yz.im
+  Quat2x2(
+    Complex(aw * bw - ax * bx - ay * by - az * bz, aw * bx + ax * bw + ay * bz - az * by),
+    Complex(aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw),
+  )
+}
+
+// Body-to-world rotation matrix `R` (transpose of `q.toRotTranspose`).
+def quatToRot(q) = q.toRotTranspose.transpose
+
+// Smooth ZYX Euler angles `Vec3(roll, pitch, yaw)` in radians from unit quaternion `q`.
+def quatToEulerZyx(q) = {
+  val qw = q.wx.re
+  val qx = q.wx.im
+  val qy = q.yz.re
+  val qz = q.yz.im
+  val sinrCosp = 2.0 * (qw * qx + qy * qz)
+  val cosrCosp = 1.0 - 2.0 * (qx.sq + qy.sq)
+  val roll = atan2Of(sinrCosp, cosrCosp)
+  val sinp = (2.0 * (qw * qy - qz * qx)).clamp(-0.999999, 0.999999)
+  // Smooth asin via `atan2(sinp, sqrt(1 - sinp^2))` for exact F64 accuracy & C-infinity @grad.
+  val pitch = atan2Of(sinp, (1.0 - sinp.sq).sqrt)
+  val sinyCosp = 2.0 * (qw * qz + qx * qy)
+  val cosyCosp = 1.0 - 2.0 * (qy.sq + qz.sq)
+  val yaw = atan2Of(sinyCosp, cosyCosp)
+  Vec3(roll, pitch, yaw)
+}
+
+// Smooth yaw angle only (for yaw mooring restoring torque).
+def quatYaw(q) = {
+  val qw = q.wx.re
+  val qx = q.wx.im
+  val qy = q.yz.re
+  val qz = q.yz.im
+  atan2Of(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy.sq + qz.sq))
+}
+
+// Exact C-infinity SO(3) exponential map `exp(0.5 * dthB)` returning incremental unit quaternion.
+// Uses exact 4th-order Taylor series in `th2 = |dthB|^2` when `th2 <= 1e-16` so `@grad` at `dthB == 0`
+// has exact derivatives (`dc/d(th2) = -1/8`, `ds/d(th2) = -1/48`) and zero `sqrt(0)` NaN.
+def quatExpBody(dthB) = {
+  val th2 = dthB.normSq
+  val c = if (th2 > 1.0e-16) {
+    (0.5 * th2.sqrt).cos
+  } else {
+    1.0 - 0.125 * th2
+  }
+  val s = if (th2 > 1.0e-16) {
+    val th = th2.sqrt
+    (0.5 * th).sin / th
+  } else {
+    0.5 - th2 / 48.0
+  }
+  Quat2x2(Complex(c, s * dthB.x), Complex(s * dthB.y, s * dthB.z))
+}
+
+// Rigid-body point velocity `v_cg + omega x (pos - cg)` in world coordinates.
+def rigid6BodyVel(pos, cg, vel, omega) = vel + omega.cross(pos - cg)
+
+// One translational axis update with added-mass under-relaxation `gammaRelax`, active-DOF gate,
+// and safety position clamping (`[-lim, +lim]` zeroing outward velocity on contact).
+def rigid6TransAxis(pos, vel, accPrev, fNet, invMass, gammaRelax, lim, dt, active) = {
+  val aRaw = fNet * invMass
+  val accNew = active * lerp(accPrev, aRaw, gammaRelax)
+  val vRaw = active * (vel + dt * accNew)
+  val pRaw = pos + active * (0.5 * dt * (vel + vRaw))
+  val pNew = pRaw.clamp(-lim, lim)
+  val hitHi = pRaw > lim && vRaw > 0.0
+  val hitLo = pRaw < -lim && vRaw < 0.0
+  val vNew = select(hitHi || hitLo, 0.0, vRaw)
+  Vec3(pNew, vNew, accNew)
+}
+
+// One principal-axis rotational Euler update with added-mass under-relaxation `gammaRelax`.
+def rigid6RotAxis(wb, alphaPrev, mb, gyro, invI, gammaRelax, dt, active) = {
+  val aRaw = (mb - gyro) * invI
+  val alphaNew = active * lerp(alphaPrev, aRaw, gammaRelax)
+  val wbNew = active * (wb + dt * alphaNew)
+  val wbMid = 0.5 * (wb + wbNew)
+  Vec3(wbNew, wbMid, alphaNew)
+}
+
+// Core tuple-valued 6-DOF Newton-Euler + soft-mooring step matching `advance_fsi_6dof` in
+// `scripts/run_seakeeping_waves.py`. Wrapped into typed `Rigid6State[T]` in `stdlib/rigid6dof.lay`.
+def rigid6StepRaw(
+  cg, quat, vel, omega, accEff, alphaBEff,
+  forceW, momentW,
+  mass, inertiaB, gammaRelax, omegaMoor, fTare, mTare, posLim, dofMask,
+  dt,
+) = {
+  val ax = dofBit(dofMask, 1)
+  val ay = dofBit(dofMask, 2)
+  val az = dofBit(dofMask, 4)
+  val arx = dofBit(dofMask, 8)
+  val ary = dofBit(dofMask, 16)
+  val arz = dofBit(dofMask, 32)
+
+  val invMass = 1.0 / mass
+  val omMoor = omegaMoor.max(0.0)
+
+  // Soft horizontal towing-carriage mooring springs & critical damping (0.42 zeta) on surge, sway, yaw.
+  // Exact algebra: `sqrt(1.25 * M * (1.25 * M * om^2)) = 1.25 * M * om` (smooth & sqrt-free at om = 0).
+  val kXY = 1.25 * mass * omMoor.sq
+  val cXY = 2.0 * 0.42 * 1.25 * mass * omMoor
+  val kPsi = 1.25 * inertiaB.z * omMoor.sq
+  val cPsi = 2.0 * 0.42 * 1.25 * inertiaB.z * omMoor
+  val yawCur = quatYaw(quat)
+
+  val fNet = Vec3(
+    forceW.x - fTare.x - kXY * cg.x - cXY * vel.x,
+    forceW.y - fTare.y - kXY * cg.y - cXY * vel.y,
+    forceW.z - fTare.z,
+  )
+  val mWorld = Vec3(
+    momentW.x - mTare.x,
+    momentW.y - mTare.y,
+    momentW.z - mTare.z - kPsi * yawCur - cPsi * omega.z,
+  )
+
+  // 1. Translational Newton step (trapezoidal position update with added-mass under-relaxation).
+  val tx = rigid6TransAxis(cg.x, vel.x, accEff.x, fNet.x, invMass, gammaRelax, posLim.x, dt, ax)
+  val ty = rigid6TransAxis(cg.y, vel.y, accEff.y, fNet.y, invMass, gammaRelax, posLim.y, dt, ay)
+  val tz = rigid6TransAxis(cg.z, vel.z, accEff.z, fNet.z, invMass, gammaRelax, posLim.z, dt, az)
+  val cgNext = Vec3(tx.x, ty.x, tz.x)
+  val velNext = Vec3(tx.y, ty.y, tz.y)
+  val accNext = Vec3(tx.z, ty.z, tz.z)
+
+  // 2. Principal body-frame 3D Euler equations + midpoint SO(3) exponential-map quaternion update.
+  val rotT = quat.toRotTranspose
+  val wbRaw = rotT.mulVec(omega)
+  val wb = Vec3(arx * wbRaw.x, ary * wbRaw.y, arz * wbRaw.z)
+  val mb = rotT.mulVec(mWorld)
+  val gyro = Vec3(
+    (inertiaB.z - inertiaB.y) * wb.y * wb.z,
+    (inertiaB.x - inertiaB.z) * wb.z * wb.x,
+    (inertiaB.y - inertiaB.x) * wb.x * wb.y,
+  )
+
+  val rx = rigid6RotAxis(wb.x, alphaBEff.x, mb.x, gyro.x, 1.0 / inertiaB.x, gammaRelax, dt, arx)
+  val ry = rigid6RotAxis(wb.y, alphaBEff.y, mb.y, gyro.y, 1.0 / inertiaB.y, gammaRelax, dt, ary)
+  val rz = rigid6RotAxis(wb.z, alphaBEff.z, mb.z, gyro.z, 1.0 / inertiaB.z, gammaRelax, dt, arz)
+  val wbNew = Vec3(rx.x, ry.x, rz.x)
+  val wbMid = Vec3(rx.y, ry.y, rz.y)
+  val alphaBNext = Vec3(rx.z, ry.z, rz.z)
+
+  val dqB = quatExpBody(wbMid * dt)
+  val qNext = quatNormalize(quatMul(quat, dqB))
+  val omegaNext = quatToRot(qNext).mulVec(wbNew)
+
+  ((cgNext, qNext), ((velNext, omegaNext), (accNext, alphaBNext)))
+}
