@@ -950,6 +950,203 @@ def main():
                 sp_net = smooth5_py(sponge_w_cc[i]) - smooth5_py(-sponge_w_cc[i])
                 cut_out.append(jpair(jpair(lap_a, adv_a), jpair(jpair(rhs_i, av_i), jpair(diag_i + gs_x, sp_net))))
 
+    # 19. std19_rigid6dof (@grad): 6-DOF symplectic Newton-Euler rigid-body dynamics
+    def _q_norm(q):
+        n = math.sqrt(sum(c * c for c in q) + 1.0e-24)
+        return tuple(c / n for c in q)
+
+    def _q_mul(a, b):
+        aw, ax, ay, az = a
+        bw, bx, by, bz = b
+        return (
+            aw * bw - ax * bx - ay * by - az * bz,
+            aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw,
+        )
+
+    def _q_rot_t(q):
+        qw, qx, qy, qz = q
+        return (
+            (1.0 - 2.0 * (qy * qy + qz * qz), 2.0 * (qx * qy + qw * qz), 2.0 * (qx * qz - qw * qy)),
+            (2.0 * (qx * qy - qw * qz), 1.0 - 2.0 * (qx * qx + qz * qz), 2.0 * (qy * qz + qw * qx)),
+            (2.0 * (qx * qz + qw * qy), 2.0 * (qy * qz - qw * qx), 1.0 - 2.0 * (qx * qx + qy * qy)),
+        )
+
+    def _q_euler_zyx(q):
+        qw, qx, qy, qz = q
+        roll = math.atan2(2.0 * (qw * qx + qy * qz), 1.0 - 2.0 * (qx * qx + qy * qy))
+        sinp = max(-0.999999, min(0.999999, 2.0 * (qw * qy - qz * qx)))
+        pitch = math.atan2(sinp, math.sqrt(1.0 - sinp * sinp))
+        yaw = math.atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz))
+        return (roll, pitch, yaw)
+
+    def _rigid6_step_std(st, force_w, moment_w, cfg, dt_s):
+        cg, quat, vel, omega, acc_eff, alpha_b_eff, limit_hits = st
+        mass, ib, gravity, gamma, omega_moor, f_tare, m_tare, pos_lim, cg_ref, dof_mask = cfg
+        act_t = [1.0 if ((dof_mask >> a) & 1) else 0.0 for a in range(3)]
+        act_r = [1.0 if ((dof_mask >> (3 + a)) & 1) else 0.0 for a in range(3)]
+        any_t = 1.0 if sum(act_t) > 0.5 else 0.0
+        inv_m = any_t / (mass if any_t > 0.5 else 1.0)
+        om = max(omega_moor, 0.0)
+        k_xy = 1.25 * mass * om * om
+        c_xy = 2.0 * 0.42 * 1.25 * mass * om
+        k_psi = 1.25 * ib[2] * om * om
+        c_psi = 2.0 * 0.42 * 1.25 * ib[2] * om
+        _, _, yaw_cur = _q_euler_zyx(quat)
+        f_net = (
+            force_w[0] - f_tare[0] - k_xy * (cg[0] - cg_ref[0]) - c_xy * vel[0],
+            force_w[1] - f_tare[1] - k_xy * (cg[1] - cg_ref[1]) - c_xy * vel[1],
+            force_w[2] - mass * gravity - f_tare[2],
+        )
+        m_world = (
+            moment_w[0] - m_tare[0],
+            moment_w[1] - m_tare[1],
+            moment_w[2] - m_tare[2] - k_psi * yaw_cur - c_psi * omega[2],
+        )
+        cg_n, vel_n, acc_n = [], [], []
+        hits_n = int(limit_hits)
+        for a in range(3):
+            act = act_t[a]
+            a_new = act * ((1.0 - gamma) * acc_eff[a] + gamma * (f_net[a] * inv_m))
+            v_raw = act * (vel[a] + dt_s * a_new)
+            p_raw = cg[a] + act * (dt_s * v_raw)
+            d_raw = p_raw - cg_ref[a]
+            lim = pos_lim[a]
+            d_clamped = max(-lim, min(lim, d_raw))
+            p_new = (cg_ref[a] + d_clamped) if act > 0.5 else cg[a]
+            over_hi = act > 0.5 and d_raw > lim
+            over_lo = act > 0.5 and d_raw < -lim
+            if over_hi or over_lo:
+                hits_n += 1
+            v_new = 0.0 if ((over_hi and v_raw > 0.0) or (over_lo and v_raw < 0.0)) else v_raw
+            cg_n.append(p_new)
+            vel_n.append(v_new)
+            acc_n.append(a_new)
+        rot_t = _q_rot_t(quat)
+        wb_raw = [sum(rot_t[a][j] * omega[j] for j in range(3)) for a in range(3)]
+        mb = [sum(rot_t[a][j] * m_world[j] for j in range(3)) for a in range(3)]
+        wb = [act_r[a] * wb_raw[a] for a in range(3)]
+        gyro = [
+            (ib[2] - ib[1]) * wb[1] * wb[2],
+            (ib[0] - ib[2]) * wb[2] * wb[0],
+            (ib[1] - ib[0]) * wb[0] * wb[1],
+        ]
+        wb_new, ab_n = [], []
+        for a in range(3):
+            inv_i = act_r[a] / (ib[a] if act_r[a] > 0.5 else 1.0)
+            a_new = act_r[a] * ((1.0 - gamma) * alpha_b_eff[a] + gamma * ((mb[a] - gyro[a]) * inv_i))
+            wb_new.append(act_r[a] * (wb[a] + dt_s * a_new))
+            ab_n.append(a_new)
+        dth = [wb_new[a] * dt_s for a in range(3)]
+        th2 = sum(x * x for x in dth)
+        if th2 > 1.0e-16:
+            th = math.sqrt(th2)
+            c, s = math.cos(0.5 * th), math.sin(0.5 * th) / th
+        else:
+            c, s = 1.0 - 0.125 * th2, 0.5 - th2 / 48.0
+        q_n = _q_norm(_q_mul(quat, (c, s * dth[0], s * dth[1], s * dth[2])))
+        rot_tn = _q_rot_t(q_n)
+        omega_n = tuple(sum(rot_tn[j][i] * wb_new[j] for j in range(3)) for i in range(3))
+        return (tuple(cg_n), q_n, tuple(vel_n), omega_n, tuple(acc_n), tuple(ab_n), hits_n)
+
+    def _run_std19(st0, cfg, fw, mw, kpos, krot, dt_s, n_steps):
+        st = st0
+        cg_ref = cfg[8]
+        for _ in range(n_steps):
+            disp = tuple(st[0][i] - cg_ref[i] for i in range(3))
+            rpy = _q_euler_zyx(st[1])
+            ftot = tuple(fw[i] - kpos[i] * disp[i] for i in range(3))
+            mtot = tuple(mw[i] - krot[i] * rpy[i] for i in range(3))
+            st = _rigid6_step_std(st, ftot, mtot, cfg, dt_s)
+        return st
+
+    def _j_r6_state(st):
+        cg, q, vel, omega, acc, ab, hits = st
+        jq = jpair(jpair(q[0], q[1]), jpair(q[2], q[3]))
+        return jpair(j_v3(cg), jpair(jq, jpair(j_v3(vel), jpair(j_v3(omega), jpair(j_v3(acc), jpair(j_v3(ab), jint(hits)))))))
+
+    def _j_r6_cfg(cfg):
+        mass, ib, grav, gamma, om, ft, mt, pl, cgr, mask = cfg
+        return jpair(
+            mass,
+            jpair(
+                j_v3(ib),
+                jpair(
+                    grav,
+                    jpair(
+                        gamma,
+                        jpair(
+                            om,
+                            jpair(j_v3(ft), jpair(j_v3(mt), jpair(j_v3(pl), jpair(j_v3(cgr), jint(mask))))),
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+    # Verify symplectic zero-damping conservation over 750 steps (6 s, T=1.5 s, dt=0.008, gammaRelax=1.0)
+    om_osc = 2.0 * math.pi / 1.5
+    st_osc = ((0.0, 0.0, 0.05), _q_norm((math.cos(0.08), math.sin(0.08), 0.0, 0.0)), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0)
+    cfg_osc = (10.0, (2.0, 4.0, 5.0), 0.0, 1.0, 0.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0), (0.0, 0.0, 0.0), 12)
+    kpos_osc = (0.0, 0.0, 10.0 * om_osc * om_osc)
+    krot_osc = (2.0 * om_osc * om_osc, 0.0, 0.0)
+    st_osc_6s = _run_std19(st_osc, cfg_osc, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), kpos_osc, krot_osc, 0.008, 750)
+    e0_z = 0.5 * kpos_osc[2] * 0.05 ** 2
+    e1_z = 0.5 * kpos_osc[2] * st_osc_6s[0][2] ** 2 + 0.5 * 10.0 * st_osc_6s[2][2] ** 2
+    assert abs(e1_z - e0_z) / e0_z < 0.02, f"Symplectic heave oscillator energy drift too large: {e1_z} vs {e0_z}"
+    assert st_osc_6s[6] == 0
+
+    std19_cases = [
+        # Case 1: Full 6-DOF asymmetric body with gravity, mooring, offset cgRef & springs (smooth for @grad)
+        (
+            ((0.12, -0.05, 0.03), _q_norm((0.996, 0.05, -0.04, 0.06)), (0.08, -0.04, 0.02), (0.12, -0.09, 0.07), (0.01, -0.02, 0.03), (-0.01, 0.02, -0.015), 0),
+            (15.0, (2.2, 4.5, 5.1), 9.81, 1.0, 0.85, (0.5, -0.2, 1.0), (0.05, -0.08, 0.03), (0.80, 0.80, 0.80), (0.10, -0.04, 0.01), 63),
+            (12.0, -5.0, 145.0),
+            (1.5, -2.1, 0.8),
+            (4.0, 3.0, 25.0),
+            (2.5, 4.0, 1.2),
+            0.01,
+            4,
+        ),
+        # Case 2: Undamped heave + roll harmonic oscillator (symplectic Euler, gammaRelax = 1.0, 12 steps)
+        (st_osc, cfg_osc, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), kpos_osc, krot_osc, 0.008, 12),
+        # Case 3: Runaway heave hitting posLim.z -> non-silent limitHits > 0
+        (
+            ((0.0, 0.0, -0.015), (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, -0.40), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0),
+            (10.0, (2.0, 4.0, 5.0), 9.81, 1.0, 0.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.50, 0.50, 0.02), (0.0, 0.0, 0.0), 4),
+            (0.0, 0.0, 0.0),
+            (0.0, 0.0, 0.0),
+            (0.0, 0.0, 0.0),
+            (0.0, 0.0, 0.0),
+            0.02,
+            4,
+        ),
+        # Case 4: Locked axes with zero mass & zero unused inertia -> fault-free (dofMask = 8, pure roll)
+        (
+            ((2.15, -1.50, 0.12), _q_norm((0.995, 0.10, 0.0, 0.0)), (0.0, 0.0, 0.0), (0.05, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0),
+            (0.0, (2.5, 0.0, 0.0), 9.81, 1.0, 0.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.10, 0.10, 0.10), (0.0, 0.0, 0.0), 8),
+            (100.0, -50.0, 300.0),
+            (-4.2, 12.0, -8.0),
+            (0.0, 0.0, 0.0),
+            (18.0, 0.0, 0.0),
+            0.01,
+            3,
+        ),
+    ]
+    std19_tests = []
+    for idx19, (st0_i, cfg_i, fw_i, mw_i, kp_i, kr_i, dt_i, n_i) in enumerate(std19_cases):
+        st_out = _run_std19(st0_i, cfg_i, fw_i, mw_i, kp_i, kr_i, dt_i, n_i)
+        if idx19 == 2:
+            assert st_out[6] >= 3, f"Expected limitHits >= 3 on runaway case, got {st_out[6]}"
+        if idx19 == 3:
+            assert st_out[0] == (2.15, -1.50, 0.12), f"Locked CG drifted: {st_out[0]}"
+            assert st_out[6] == 0
+        std19_tests.append({
+            "in": [_j_r6_state(st0_i), _j_r6_cfg(cfg_i), j_v3(fw_i), j_v3(mw_i), j_v3(kp_i), j_v3(kr_i), dt_i, jint(n_i)],
+            "out": _j_r6_state(st_out),
+        })
+
     problems = [
         {"id": "std1_math_transcend", "tests": std1_tests},
         {"id": "std2_vec_quat", "tests": std2_tests},
@@ -1002,6 +1199,7 @@ def main():
                 }
             ],
         },
+        {"id": "std19_rigid6dof", "tests": std19_tests},
     ]
 
     total_vecs = sum(len(p["tests"]) for p in problems)

@@ -7,13 +7,14 @@
 Analytic 3D SE(3) Quaternion Wigley/Chine Hull SDF Smooth Cut-Cell Apertures + Implicit Brinkman 6-DOF FSI +
 Directional Oblique 2nd-Order Stokes Wave-Maker / Absorbing Beach + 8-Scalar 6-Wrench Gauss-Green Reducer).
 
-All 15 Fixtures in `lam_seakeeping/problems.json`:
+All 17 Fixtures in `lam_seakeeping/problems.json`:
   - 12 base kernels generated directly in this script (`sk0_sdf_hull`, `sk0_sdf_brick_hull`,
     `sk0_sdf_brick_craft`, `sk1a_cicsam_limiters`, `sk1b_cicsam_advance`, `sk2_mom_sa_predict`,
     `sk3_prgh_rhs_init`, `sk4_prgh_poisson`, `sk4_prgh_poisson_pcg`, `sk5_vel_correct`,
     `sk5_vof_vel_step`, `sk6_forces_moments`).
-  - 3 two-level sparse-fine/coarse SDF + FSI kernels (`sk0_sdf_two_level_hull`,
-    `sk0_sdf_two_level_craft`, `sk_evolve_two_level_fsi_f64`) generated via shared builders from
+  - 5 two-level sparse-fine/coarse SDF + FSI / 6-DOF kernels (`sk0_sdf_two_level_hull`,
+    `sk0_sdf_two_level_craft`, `sk_evolve_two_level_fsi_f64`, `sk_step_two_level_6dof_f64`,
+    `sk_evolve_two_level_6dof_f64`) generated via shared builders from
     `scripts/gen_two_level_vof_seakeeping_fixtures.py` so running this script never drops them.
 
 Multi-Script Fixture Generation Workflow (SDF / VOF / Seakeeping):
@@ -1315,17 +1316,21 @@ if __name__ == "__main__":
         {"id": "sk6_forces_moments", "tests": wrap_tests(oracle_sk6_forces_moments, g_a, g_b, out_is_grid=False)},
     ]
 
-    # Include the 3 two-level SDF & FSI problems owned by `gen_two_level_vof_seakeeping_fixtures.py`
-    # so running `gen_lam_seakeeping.py` directly always produces the complete 15-problem suite.
+    # Include the 5 two-level SDF, FSI & 6-DOF problems owned by `gen_two_level_vof_seakeeping_fixtures.py`
+    # so running `gen_lam_seakeeping.py` directly always produces the complete 17-problem suite.
     from gen_two_level_vof_seakeeping_fixtures import (
         build_sk0_two_level_tests,
         build_sk0_two_level_craft_tests,
         build_sk_evolve_two_level_fsi_test,
+        build_sk_6dof_two_level_tests,
     )
+    step_6dof_prob, evolve_6dof_prob = build_sk_6dof_two_level_tests()
     problems.extend([
         build_sk0_two_level_tests(problems),
         build_sk0_two_level_craft_tests(problems),
         build_sk_evolve_two_level_fsi_test(),
+        step_6dof_prob,
+        evolve_6dof_prob,
     ])
 
     default_out = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lam_seakeeping", "problems.json")
