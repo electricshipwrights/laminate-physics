@@ -96,7 +96,8 @@ def projectedFaceCourant(aL, aR, velL, velR, pL, pR, gzL, gzR, openVof, dtProj, 
   val dpBf = (pR - pL) - gzF * (rhoR - rhoL)
   val phiRaw = (0.5 * (velL + velR) - (dtProj / dx) * betaF * dpBf) * openVof
   // 3D 6-face explicit upwind boundedness limit: 6 * 0.165 = 0.99 < 1 (exact limit 1/6 = 0.1667).
-  ((dtSub / dx) * phiRaw).clamp(-0.165, 0.165) * openVof
+  // `openVof` is already applied once in `phiRaw` (so fractional cut-cell apertures stay linear, not squared).
+  ((dtSub / dx) * phiRaw).clamp(-0.165, 0.165)
 }
 
 // 3D isotropic CICSAM / Van Leer TVD face flux `(fUpw, aAnti)` driven by `projectedFaceCourant`

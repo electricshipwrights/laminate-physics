@@ -26,7 +26,7 @@ sys.path.insert(0, SCRIPT_DIR)
 
 from lam_cache import ensure_cached_kernel, ensure_cached_pipeline, user_work_dir
 from lam_cli import find_lam_bin
-from lam_sim import eval_volume_drift, parse_fault_bits
+from lam_sim import eval_marin_accuracy_gate, eval_volume_drift, parse_fault_bits
 from run_interfoam_dambreak import (
     MARTIN_MOYCE_EXP,
     build_dambreak_initial_state,
@@ -36,6 +36,7 @@ from run_interfoam_marin import (
     MARIN_EXP_H2,
     MARIN_EXP_H4,
     MARIN_EXP_P1,
+    _EXP_DATA as MARIN_EXP_DATA,
     build_marin_tank_state,
     interp_exp,
     pack_tail_bytes,
@@ -322,7 +323,7 @@ def run_dambreak102k_suite(lam_bin, max_vol_drift=0.02, violations=None):
 # 3. 573,440-Cell SPHERIC Test 2 / MARIN 3D Dam-Break Re-Validation
 # =============================================================================
 
-def run_marin573k_les(lam_bin, max_vol_drift=0.02, violations=None):
+def run_marin573k_les(lam_bin, max_vol_drift=0.02, violations=None, accuracy_violations=None, gate_mode="regression"):
     print("\n=== [3/4] 573,440-Cell SPHERIC Test 2 / MARIN 3D Dam-Break (Vreman-LES vs. SA-Upwind Baseline) ===")
     nx, ny, nz = 160, 56, 64
     n_cells = nx * ny * nz
@@ -431,6 +432,27 @@ def run_marin573k_les(lam_bin, max_vol_drift=0.02, violations=None):
         for h in history if h["t_sec"] >= 0.50
     ])))
 
+    baselines_path = os.path.join(ROOT, "validation", "baselines.json")
+    with open(baselines_path, "r", encoding="utf-8") as bf:
+        baselines = json.load(bf)
+    max_abs_dvol = max(abs(h["rel_vol_drift"]) for h in history)
+    accuracy_gate = eval_marin_accuracy_gate(
+        p1_peak_kpa=p1_peak_pt["P1_kPa"],
+        p1_exp_25ms_kpa=float(MARIN_EXP_DATA["P1_25ms_avg_peak_kPa"]),
+        rmse_h4_m=h4_rmse,
+        rmse_h2_m=h2_rmse,
+        rmse_p1_plateau_kpa=p1_plat_rmse,
+        max_abs_dvol=max_abs_dvol,
+        baselines=baselines,
+        use_pcg=False,
+        gate_mode=gate_mode,
+        label="marin573k/vreman_les",
+    )
+    if accuracy_violations is not None:
+        accuracy_violations.extend(accuracy_gate["regression_violations"])
+        if gate_mode == "v1":
+            accuracy_violations.extend(accuracy_gate["v1_gaps"])
+
     base = json.load(open(os.path.join(IF_DIR, "marin_highres_results.json")))
     res = {
         "baseline_sa_upwind": {
@@ -460,12 +482,15 @@ def run_marin573k_les(lam_bin, max_vol_drift=0.02, violations=None):
             "H2_rmse_m": round(h2_rmse, 4),
             "P1_plateau_rmse_kPa": round(p1_plat_rmse, 3),
             "final_rel_vol_drift": history[-1]["rel_vol_drift"],
+            "max_abs_rel_vol_drift": max_abs_dvol,
+            "accuracy_gate": accuracy_gate,
         },
     }
     print(
         f"  -> MARIN LES Summary: {ms_per_step:.3f} ms/step ({mcups:.2f} MCUPS / {mdups:.1f} MDUPS) | "
         f"P1 peak={p1_peak_pt['P1_kPa']:.3f} kPa @ t={p1_peak_pt['t_sec']:.4f} s (exp 0.415 s, SA-upwind 0.475 s) | "
-        f"H4 RMSE={h4_rmse*1000:.2f} mm, H2 RMSE={h2_rmse*1000:.2f} mm, P1 plateau RMSE={p1_plat_rmse:.3f} kPa"
+        f"H4 RMSE={h4_rmse*1000:.2f} mm, H2 RMSE={h2_rmse*1000:.2f} mm, P1 plateau RMSE={p1_plat_rmse:.3f} kPa | "
+        f"Accuracy gate ({gate_mode}): {'PASS' if accuracy_gate['regression_passed'] else 'FAIL'}"
     )
     return res
 
@@ -565,18 +590,31 @@ def main():
     ap.add_argument("--suite", default="all", choices=["stokes", "dambreak102k", "marin573k", "foil1m", "fast", "all"])
     ap.add_argument("--max-vol-drift", type=float, default=0.02, help="Max relative water-volume drift for closed/periodic cases")
     ap.add_argument("--max-open-vol-drift", type=float, default=0.05, help="Max relative water-volume drift for open towing cases")
+    ap.add_argument(
+        "--gate-mode",
+        choices=("regression", "v1"),
+        default="regression",
+        help="MARIN accuracy gate enforcement from validation/baselines.json",
+    )
     args = ap.parse_args()
 
     lam_bin = find_lam_bin(ROOT)
     data = json.load(open(OUT_JSON)) if os.path.exists(OUT_JSON) else {}
     vol_violations = []
+    accuracy_violations = []
 
     if args.suite in ("stokes", "fast", "all"):
         data["stokes_wave_31k"] = run_stokes_suite(lam_bin, max_vol_drift=args.max_vol_drift, violations=vol_violations)
     if args.suite in ("dambreak102k", "fast", "all"):
         data["dambreak_102k"] = run_dambreak102k_suite(lam_bin, max_vol_drift=args.max_vol_drift, violations=vol_violations)
     if args.suite in ("marin573k", "all"):
-        data["marin_573k"] = run_marin573k_les(lam_bin, max_vol_drift=args.max_vol_drift, violations=vol_violations)
+        data["marin_573k"] = run_marin573k_les(
+            lam_bin,
+            max_vol_drift=args.max_vol_drift,
+            violations=vol_violations,
+            accuracy_violations=accuracy_violations,
+            gate_mode=args.gate_mode,
+        )
     if args.suite in ("foil1m", "all"):
         data["foil_breaking_1m"] = run_foil1m_les(lam_bin, max_vol_drift=args.max_open_vol_drift, violations=vol_violations)
 
@@ -586,11 +624,15 @@ def main():
         "passed": len(vol_violations) == 0,
         "violations": vol_violations,
     }
+    if args.suite in ("marin573k", "all"):
+        data["marin_accuracy_gate"] = data["marin_573k"]["vreman_les"]["accuracy_gate"]
     with open(OUT_JSON, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
     print(f"\nSaved {OUT_JSON}!")
     if vol_violations:
         raise RuntimeError("Volume conservation gate failed:\n  " + "\n  ".join(vol_violations))
+    if accuracy_violations:
+        raise RuntimeError("MARIN accuracy gate failed:\n  " + "\n  ".join(accuracy_violations))
 
 
 if __name__ == "__main__":

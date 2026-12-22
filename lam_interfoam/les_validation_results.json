@@ -184,32 +184,60 @@
   },
   "marin_573k": {
     "baseline_sa_upwind": {
-      "gpu_ms": 74178.9,
-      "ms_per_step": 37.0894,
-      "mcups": 15.46,
-      "mdups": 417.45,
-      "P1_peak_kPa": 9.209,
-      "P1_peak_t_s": 0.475,
-      "box_Fx_peak_N": 303.05,
-      "H4_rmse_m": 0.0049,
-      "H2_rmse_m": 0.0122,
-      "P1_plateau_rmse_kPa": 0.576
+      "gpu_ms": 6136.5,
+      "ms_per_step": 3.0682,
+      "mcups": 186.89,
+      "mdups": 4298.58,
+      "P1_peak_kPa": 8.994,
+      "P1_peak_t_s": 0.5,
+      "box_Fx_peak_N": 314.2,
+      "H4_rmse_m": 0.0059,
+      "H2_rmse_m": 0.015,
+      "P1_plateau_rmse_kPa": 0.506
     },
     "vreman_les": {
-      "cpu_c99_ms_per_step": 528.7293,
-      "gpu_ms": 80943.94,
-      "ms_per_step": 40.472,
-      "mcups": 14.17,
-      "mdups": 382.56,
-      "parity_10step_alpha": 4.76837158203125e-07,
-      "parity_10step_all": 1.0,
-      "P1_peak_kPa": 9.742,
-      "P1_peak_t_s": 0.475,
-      "box_Fx_peak_N": 291.7,
-      "H4_rmse_m": 0.0053,
-      "H2_rmse_m": 0.0144,
-      "P1_plateau_rmse_kPa": 0.827,
-      "final_rel_vol_drift": -0.00015414499407696646
+      "cpu_c99_ms_per_step": 652.6413,
+      "gpu_ms": 6890.46,
+      "ms_per_step": 3.4452,
+      "mcups": 166.44,
+      "mdups": 3828.23,
+      "parity_10step_alpha": 4.172325134277344e-07,
+      "parity_10step_all": 0.029296875,
+      "P1_peak_kPa": 9.121,
+      "P1_peak_t_s": 0.45,
+      "box_Fx_peak_N": 279.8,
+      "H4_rmse_m": 0.0055,
+      "H2_rmse_m": 0.0139,
+      "P1_plateau_rmse_kPa": 0.56,
+      "final_rel_vol_drift": -7.642437527196391e-05,
+      "max_abs_rel_vol_drift": 7.642437527196391e-05,
+      "accuracy_gate": {
+        "mode": "regression",
+        "p1_peak_rel_err": 0.0654,
+        "regression_bounds": {
+          "description": "Tight accuracy regression bounds for scripts/run_interfoam_marin.py on the consistent PR #45 (if5_vof_vel_step) + PR #53 (Patankar harmMean) + Spalding wall-law solver (measured SA result + small safety margin) so MARIN accuracy cannot silently regress.",
+          "p1_peak_rel_max": 0.1,
+          "h4_rmse_mm_max": 6.5,
+          "h2_rmse_mm_max": 16.5,
+          "p1_plateau_rmse_kpa_max": 0.65,
+          "mass_conservation_rel_max": 0.001,
+          "pcg_poisson_residual_max": 1e-06
+        },
+        "regression_passed": true,
+        "regression_violations": [],
+        "v1_targets": {
+          "marin_p1_peak_rel": 0.1,
+          "marin_h4_rmse_mm": 4.9,
+          "marin_h2_rmse_mm": 12.2,
+          "mass_conservation_rel": 0.001,
+          "poisson_residual_max": 1e-06
+        },
+        "v1_passed": false,
+        "v1_gaps": [
+          "[marin573k/vreman_les] H4 RMSE 5.50 mm > V1 4.9 mm",
+          "[marin573k/vreman_les] H2 RMSE 13.90 mm > V1 12.2 mm"
+        ]
+      }
     }
   },
   "foil_breaking_1m": {
@@ -228,19 +256,52 @@
       "diffuse_cells_active": 7124
     },
     "vreman_les": {
-      "gpu_ms": 33677.49,
-      "ms_per_step": 70.1614,
-      "mcups": 15.76,
-      "mdups": 331.01,
-      "final_lift_fz_N": 476.89,
-      "final_drag_fx_N": 208.21,
-      "eta_trough_mm": -143.7,
-      "eta_crest_mm": 181.7,
-      "max_wave_slope_deta_dx": 0.9011,
+      "gpu_ms": 3679.14,
+      "ms_per_step": 7.6649,
+      "mcups": 144.28,
+      "mdups": 2452.83,
+      "final_lift_fz_N": 485.19,
+      "final_drag_fx_N": 196.45,
+      "eta_trough_mm": -144.3,
+      "eta_crest_mm": 179.1,
+      "max_wave_slope_deta_dx": 0.9347,
       "strut_ventilation_depth_mm": 110.0,
-      "strut_ventilation_vol_cm3": 1886.13,
-      "eff_interface_thickness_cells": 0.636,
-      "diffuse_cells_active": 6924
+      "strut_ventilation_vol_cm3": 1859.07,
+      "eff_interface_thickness_cells": 0.638,
+      "diffuse_cells_active": 6942
     }
+  },
+  "volume_drift_gate": {
+    "max_rel_drift": 0.02,
+    "max_open_rel_drift": 0.05,
+    "passed": true,
+    "violations": []
+  },
+  "marin_accuracy_gate": {
+    "mode": "regression",
+    "p1_peak_rel_err": 0.0654,
+    "regression_bounds": {
+      "description": "Tight accuracy regression bounds for scripts/run_interfoam_marin.py on the consistent PR #45 (if5_vof_vel_step) + PR #53 (Patankar harmMean) + Spalding wall-law solver (measured SA result + small safety margin) so MARIN accuracy cannot silently regress.",
+      "p1_peak_rel_max": 0.1,
+      "h4_rmse_mm_max": 6.5,
+      "h2_rmse_mm_max": 16.5,
+      "p1_plateau_rmse_kpa_max": 0.65,
+      "mass_conservation_rel_max": 0.001,
+      "pcg_poisson_residual_max": 1e-06
+    },
+    "regression_passed": true,
+    "regression_violations": [],
+    "v1_targets": {
+      "marin_p1_peak_rel": 0.1,
+      "marin_h4_rmse_mm": 4.9,
+      "marin_h2_rmse_mm": 12.2,
+      "mass_conservation_rel": 0.001,
+      "poisson_residual_max": 1e-06
+    },
+    "v1_passed": false,
+    "v1_gaps": [
+      "[marin573k/vreman_les] H4 RMSE 5.50 mm > V1 4.9 mm",
+      "[marin573k/vreman_les] H2 RMSE 13.90 mm > V1 12.2 mm"
+    ]
   }
 }

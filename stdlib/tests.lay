@@ -255,3 +255,11 @@ kernel def std19_rigid6dof(
     rigid6Step(st, fTot, mTot, cfg, dt)
   }
 }
+
+// `@grad` shared Spalding (1961) law-of-the-wall equilibrium solver (`wallTanComponent`, `spaldingWallLaw`, `spaldingUPlus`).
+@grad
+kernel def std20_spalding_wall_law(
+  in20: ((Vec3[F64], Vec3[F64]), (F64, (F64, F64))),
+): ((Complex[F64], Complex[F64]), F64) = {
+  evalStd20Spalding(in20)
+}
