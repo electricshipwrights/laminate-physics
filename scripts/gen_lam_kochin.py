@@ -9,6 +9,7 @@ Generates:
    32 lifting-foil wake segments, 1,024 wave-number modes, and 4,096 Kelvin free-surface field points)
    for head-to-head benchmarking between Chine (Swift Release + MLX Metal GPU + GCD) and Laminate (C99 + Metal).
 """
+import cmath
 import json
 import math
 import os
@@ -111,11 +112,11 @@ def segment_phase_transform(pa, pb, kx, ky, kappa, sign):
     im_b = -(xb * kx + sign * yb * ky)
     d_im = im_b - im_a
     mag2 = d_re * d_re + d_im * d_im
-    # Use 1e-4 threshold so both f64 and f32 avoid catastrophic cancellation with < 4e-6 Taylor error
+    # Same series as `segPhaseTaylor` in stdlib/waves.lam: e^mid * (1 + d^2/24 + d^4/1920)
     if mag2 < 1e-4:
-        exp_mid = math.exp(0.5 * (re_a + re_b))
-        im_mid = 0.5 * (im_a + im_b)
-        return [exp_mid * math.cos(im_mid), exp_mid * math.sin(im_mid)]
+        d2 = complex(d_re, d_im) ** 2
+        z = cmath.exp(complex(0.5 * (re_a + re_b), 0.5 * (im_a + im_b))) * (1.0 + d2 / 24.0 + d2 * d2 / 1920.0)
+        return [z.real, z.imag]
     exp_a = math.exp(re_a)
     exp_b = math.exp(re_b)
     num_re = exp_b * math.cos(im_b) - exp_a * math.cos(im_a)
@@ -474,7 +475,8 @@ def main():
                 "2. Complex segment Fourier-Laplace transform for `sign = +1.0` (`ep`) and `sign = -1.0` (`em`): "
                 "`reA = za*kappa`, `reB = zb*kappa`, `dRe = reB - reA`, `imA = -(xa*kx + sign*ya*ky)`, "
                 "`imB = -(xb*kx + sign*yb*ky)`, `dIm = imB - imA`, `mag2 = dRe^2 + dIm^2`. "
-                "If `mag2 < 1e-4`, return `exp(0.5*(reA+reB)) * (cos(0.5*(imA+imB)), sin(0.5*(imA+imB)))`; "
+                "If `mag2 < 1e-4`, return `exp(0.5*(reA+reB)) * (cos(0.5*(imA+imB)), sin(0.5*(imA+imB))) * (1 + d^2/24 + d^4/1920)` "
+                "(complex product, `d = (dRe, dIm)`); "
                 "else with `num = exp(reB)*(cos(imB), sin(imB)) - exp(reA)*(cos(imA), sin(imA))`, return "
                 "`((numRe*dRe + numIm*dIm)/mag2, (numIm*dRe - numRe*dIm)/mag2)`."
             ),
