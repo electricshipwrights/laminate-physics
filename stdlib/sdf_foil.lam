@@ -345,7 +345,23 @@ def h105FootWithDist(c, q, u0) = {
   Complex(u, h105DistSq(c, q, u))
 }
 
-def h105Foot(c, q, u0) = h105FootWithDist(c, q, u0).re
+// Single guarded Newton polish step on the winning interior foot before `.solves`: squares any tail
+// residual from the 10-step search down to the F32 machine-epsilon floor (~1e-7..8e-7 vs FoilFootTol=1e-5).
+def h105FootPolish(c, q, u) = {
+  if (u.abs >= 1.0) {
+    u
+  } else {
+    val (x, z) = h105Point(c, jetVar(u))
+    val rx = x.v - q.re
+    val rz = z.v - q.im
+    val f = rx * x.d + rz * z.d
+    val speed2 = x.d.sq + z.d.sq
+    val fpN = speed2 + rx * x.dd + rz * z.dd
+    val convex = fpN > 1e-12 * speed2
+    val du = select(convex, (-f / select(convex, fpN, 1.0)).clamp(-0.05, 0.05), 0.0)
+    (u + du).clamp(-1.0, 1.0)
+  }
+}
 
 // Foot-point condition, normalised: the cosine between P - q and the tangent, times |P - q| below one chord,
 // so one tolerance serves the near field and the far field. Uses 1st-order `h105PointDual` (~3x cheaper than Jet).
@@ -407,8 +423,6 @@ def h105Classify(c, q, u, te) = {
 // Zero-eval tie-breaker over `Complex(u, distSq)` candidates.
 def nearerFootPair(a, b) = select(a.im <= b.im, a, b)
 
-def nearerFoot(c, q, a, b) = select(h105DistSq(c, q, a) <= h105DistSq(c, q, b), a, b)
-
 // Closed-form trailing-edge metadata at `u = +-1` (`xi = 1, eta = 1, yc = 0`), replacing 2 full `h105PointDual`
 // evaluations with ~25 scalar ops and keeping `@grad` SSA compact.
 def h105TeMeta(c) = {
@@ -437,17 +451,19 @@ def h105TeMeta(c) = {
   val zdL = -2.0 * dyc + baseZd - curvZ
   val lL = (xdL.sq + zdL.sq).sqrt
   val nL = Complex(-zdL / lL, xdL / lL)
-  val t = pL - pU
-  val tl = t.normSq.max(1e-24).sqrt
-  val nSeg = Complex(-t.im / tl, t.re / tl)
+  // Exact cancellation-free TE segment unit tangent (pU -> pL) and outward unit normal.
+  // Computing `pL - pU` in F32 cancels around `x = 1.0` and amplifies error by `1 / teThk`.
+  val tUnit = Complex(dyc * invH, -invH)
+  val tl = c.teThk.max(1e-12)
+  val nSeg = Complex(invH, dyc * invH)
   val te = (pU, pL, nU, nL, nSeg)
-  (te, (pU, (pL, (t, (tl, nSeg)))))
+  (te, (pU, (pL, (tUnit, (tl, nSeg)))))
 }
 
 // Shared core of `h105Sdf2WithFoot` and `h105Sdf2PrimalWithFoot`: finds candidate foot `uRaw` and TE metadata
 // with zero extra curve evaluations during tie-breaking and closed-form TE endpoints.
 def h105FindFootAndTe(c, q) = {
-  val (te, (pU, (pL, (t, (tl, nSeg))))) = h105TeMeta(c)
+  val (te, (pU, (pL, (tUnit, (tl, nSeg))))) = h105TeMeta(c)
   val (sU1, sU2) = h105Seeds(c, q, 1.0)
   val (sL1, sL2) = h105Seeds(c, q, -1.0)
   val fUpper = nearerFootPair(h105FootWithDist(c, q, sU1), h105FootWithDist(c, q, sU2))
@@ -457,13 +473,13 @@ def h105FindFootAndTe(c, q) = {
   val dSqL = (q - pL).normSq
   val fCorner = select(dSqU <= dSqL, Complex(1.0, dSqU), Complex(-1.0, dSqL))
   val uRaw = nearerFootPair(fSurf, fCorner).re
-  (uRaw, (te, (pU, (t, (tl, nSeg)))))
+  (uRaw, (te, (pU, (tUnit, (tl, nSeg)))))
 }
 
 def h105FinalizeFromFoot(c, q, uStar, tePack) = {
-  val (te, (pU, (t, (tl, nSeg)))) = tePack
+  val (te, (pU, (tUnit, (tl, nSeg)))) = tePack
   val (phiC, gC) = h105Classify(c, q, uStar, te)
-  val w = ((q - pU).dot(t) / (tl * tl)).clamp01
+  val w = ((q - pU).dot(tUnit) / tl).clamp01
   val phiSeg = (q - pU).dot(nSeg)
   val useSeg = c.teThk > 0.0 && phiSeg.abs < phiC.abs && w > 0.0 && w < 1.0
   val phi = select(useSeg, phiSeg, phiC)
@@ -475,7 +491,8 @@ def h105FinalizeFromFoot(c, q, uStar, tePack) = {
 // Returns ((phi, Complex(dphi/dx, dphi/dz)), (uStar, (useSeg, wSeg))).
 def h105Sdf2WithFoot(c, q) = {
   val (uRaw, tePack) = h105FindFootAndTe(c, q)
-  val uStar = uRaw.solves(FoilFootTol) { u => h105FootResidual(c, q, u) }
+  val uPol = h105FootPolish(c, q, uRaw)
+  val uStar = uPol.solves(FoilFootTol) { u => h105FootResidual(c, q, u) }
   h105FinalizeFromFoot(c, q, uStar, tePack)
 }
 
@@ -490,8 +507,6 @@ def h105Sdf2PrimalWithFoot(c, q) = {
 // Signed distance and gradient to the section, unit chord, in section coordinates (x aft, z up).
 // Returns (phi, Complex(dphi/dx, dphi/dz)).
 def h105Sdf2(c, q) = h105Sdf2WithFoot(c, q)._1
-
-def h105Sdf2Primal(c, q) = h105Sdf2PrimalWithFoot(c, q)._1
 
 // ---------------------------------------------------------------- Spanwise section-morph derivatives (dP/ds)
 
