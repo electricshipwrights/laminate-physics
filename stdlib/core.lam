@@ -48,8 +48,6 @@ extension (x: Float) {
   }
 }
 
-def boolFloat(b) = select(b, 1.0, 0.0)
-
 def lerp(a, b, t) = a + (b - a) * t
 
 def harmMean(a, b) = (2.0 * a * b) / (a + b + 1e-12)

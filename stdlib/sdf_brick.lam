@@ -205,7 +205,13 @@ def sdfInFineBox(fineDims, fineOrigin, fineSpacing, blockSize, bPt) = {
   sdfInFineBoxInv(fineDims, fineOrigin, invSp, blockSize, bPt)
 }
 
-// Value-only 27-point C1 quadratic B-spline evaluator + Euclidean exterior extension (skips gradient ALU).
+// Value-only 27-point C1 quadratic B-spline evaluator + additive AABB exterior extension (skips gradient ALU).
+// Exterior contract: outside `[origin, origin + (n - 1) * spacing]`, `phi = phi(p_clamped) + ||p - p_clamped||`
+// matches `network-surface/src/sdf.ts` ("Option A"). By the triangle inequality, this additive extension is an
+// UPPER bound on true Euclidean distance (satisfying `sqrt(phiIn^2 + ext^2) <= d(p, S) <= phiIn + ext` for
+// watertight bricks contained in the AABB, overestimating by up to `sqrt(2) ~= 1.414x` worst-case and `~1.22x`
+// on typical hulls). It is NOT a 1-Lipschitz conservative lower bound: sphere-tracing / raymarching callers must
+// apply a step safety factor `<= 0.80` (with overshoot backtracking) or `<= 1 / sqrt(2) ~= 0.707` unconditionally.
 def sdfEvalZLinePhiArr(wz, c27, base) = {
   wz.x * c27(base) + wz.y * c27(base + 1) + wz.z * c27(base + 2)
 }
@@ -381,7 +387,10 @@ def sdfEvalFromArr27(dims, geomT, prep, c27) = {
   val gbyIn = prep.bx.x * s0.y + prep.bx.y * s1.y + prep.bx.z * s2.y
   val gbzIn = prep.bx.x * s0.z + prep.bx.y * s1.z + prep.bx.z * s2.z
 
-  // Smooth Euclidean exterior extension outside [origin, origin + (n - 1) * spacing].
+  // Additive AABB exterior extension outside `[origin, origin + (n - 1) * spacing]` (`phi = phiIn + ext`).
+  // Matches `network-surface/src/sdf.ts` ("Option A"): by the triangle inequality, `phiIn + ext` is an UPPER
+  // bound on true Euclidean distance (up to `sqrt(2) ~= 1.414x` worst-case, `~1.22x` on typical hulls), not a
+  // conservative lower bound; sphere-tracing callers must use a step factor `<= 0.80` (with backtracking) or `<= 0.707`.
   val maxX = origin.x + (nx - 1) * spacing.x
   val maxY = origin.y + (ny - 1) * spacing.y
   val maxZ = origin.z + (nz - 1) * spacing.z
@@ -516,17 +525,6 @@ def sdfSmoothstepChi(phi, epsSdf) = {
   sig.sq * (3.0 - 2.0 * sig)
 }
 
-// Returns Complex(chi, dChi/dPhi).
-def sdfSmoothstepChiDeriv(phi, epsSdf) = {
-  val inv2Eps = 1.0 / (2.0 * epsSdf)
-  val raw = 0.5 - phi * inv2Eps
-  val sig = raw.clamp01
-  val chi = sig.sq * (3.0 - 2.0 * sig)
-  val inside = raw > 0.0 && raw < 1.0
-  val dChiDPhi = select(inside, -(6.0 * sig * (1.0 - sig)) * inv2Eps, 0.0)
-  Complex(chi, dChiDPhi)
-}
-
 // ============================================================================
 // CSG Combinators (Sharp & C2 Cubic Polynomial Smooth Union / Subtract / Intersect)
 // ============================================================================
@@ -646,7 +644,10 @@ def sdfCsgOpSample(op, sa, sb, k) = {
 // ============================================================================
 
 // Exact unsigned Euclidean distance from folded component-local point to the brick's physical AABB.
-// Returns 0.0 inside the brick; strictly > 0.0 outside (lower-bounds exterior `phi` on padded watertight bricks).
+// Returns 0.0 inside the brick; strictly > 0.0 outside. On padded watertight bricks with `phi >= 0` on all outer
+// faces, `aabbDist` lower-bounds the brick's evaluated exterior `phi = phi_clamped + aabbDist` (supporting exact
+// bit-preserving CSG skip in `sdfCsgCanSkipPhi`/`sdfCsgCanSkipChi`), whereas `phi_clamped + aabbDist` itself is
+// an upper bound on true Euclidean distance (up to `sqrt(2)x`).
 def sdfBrickAabbDistBody(dims, symAxis, geomT, localOffset, demiOff, craftBodyPt) = {
   val (origin, (spacing, symValue)) = geomT
   val bPt = sdfFoldBodyPointPhi(craftBodyPt - localOffset, symAxis, symValue, demiOff)

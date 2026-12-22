@@ -1895,12 +1895,12 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
       copying 4 output arrays back to Swift, and falling back to CPU <code class="inline">DispatchQueue.concurrentPerform</code>
       for the 32 lifting-foil wake segments (<strong>3.64 ms</strong>). In <code class="inline">Laminate</code>,
       <code class="inline">@k3_kochin_spectrum</code> compiles <em>both</em> the 2,304 body-panel GL nodes and all 32 lifting wakes
-      into a <strong>single zero-allocation 282-line Apple Metal compute kernel</strong> running in <strong>1.18 ms</strong>.
+      into a <strong>zero-allocation {len(k3_metal_lines):,}-line Apple Metal compute shader</strong> running in <strong>1.18 ms</strong>.
     </p>
 
     <div class="tab-bar" data-tab-group="k3">
       <button class="tab-btn active" onclick="switchTab('k3', 'compare', this)">Side-by-Side: Chine MLX vs. Laminate v1 (Archived)</button>
-      <button class="tab-btn" onclick="switchTab('k3', 'metal', this)">Archived Metal Snapshot: generated_k3_kochin.metal ({len(k3_metal_lines):,} lines)</button>
+      <button class="tab-btn" onclick="switchTab('k3', 'metal', this)">Compiled Metal Shader: generated_k3_kochin.metal ({len(k3_metal_lines):,} lines)</button>
     </div>
 
     <div class="tab-panel active" data-tab-panel="k3:compare">
@@ -1925,7 +1925,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
     <div class="tab-panel" data-tab-panel="k3:metal">
       <div class="code-pane" style="margin-bottom:1.75rem;">
         <div class="code-head">
-          <span class="lang-tag">Archived Checked-In Metal Snapshot &middot; lam_kochin/generated_k3_kochin.metal (Excerpt)</span>
+          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_kochin/generated_k3_kochin.metal ({len(k3_metal_lines):,} lines, Excerpt)</span>
           <span class="meta-tag">0 heap/stack arrays &middot; Pure SSA registers &middot; 1,024 GPU threads</span>
         </div>
         <pre class="code-body">{hl_c_like(EX3_METAL_K3, METAL_KW, METAL_FN)}</pre>
@@ -1946,7 +1946,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
 
     <div class="tab-bar" data-tab-group="k5">
       <button class="tab-btn active" onclick="switchTab('k5', 'compare', this)">Side-by-Side: Chine GCD vs. Laminate v1 (Archived)</button>
-      <button class="tab-btn" onclick="switchTab('k5', 'metal', this)">Archived Metal Snapshot: generated_k5_kelvin.metal ({len(k5_metal_lines):,} lines)</button>
+      <button class="tab-btn" onclick="switchTab('k5', 'metal', this)">Compiled Metal Shader: generated_k5_kelvin.metal ({len(k5_metal_lines):,} lines)</button>
       <button class="tab-btn" onclick="switchTab('k5', 'hydro', this)">Bonus: Zero-Copy Views in 2-DOF Hydrostatics (Archived v1)</button>
     </div>
 
@@ -1972,7 +1972,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
     <div class="tab-panel" data-tab-panel="k5:metal">
       <div class="code-pane" style="margin-bottom:1.75rem;">
         <div class="code-head">
-          <span class="lang-tag">Archived Checked-In Metal Snapshot &middot; lam_kochin/generated_k5_kelvin.metal (Excerpt)</span>
+          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_kochin/generated_k5_kelvin.metal ({len(k5_metal_lines):,} lines, Excerpt)</span>
           <span class="meta-tag">Zero per-thread array spills &middot; 5.6&times; faster than materialized local array</span>
         </div>
         <pre class="code-body">{hl_c_like(EX4_METAL_K5, METAL_KW, METAL_FN)}</pre>
@@ -2129,7 +2129,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
 
     <div class="tab-bar" data-tab-group="ad" style="margin-top:1.25rem;">
       <button class="tab-btn active" onclick="switchTab('ad', 'compare', this)">Chine Forward Dual3 vs. Laminate v1 Auto-Adjoint (Archived)</button>
-      <button class="tab-btn" onclick="switchTab('ad', 'metal', this)">Archived Metal Snapshot: generated_ad2_vertex_grad.metal ({len(ad2_metal_lines):,} lines)</button>
+      <button class="tab-btn" onclick="switchTab('ad', 'metal', this)">Compiled Metal Shader: generated_ad2_vertex_grad.metal ({len(ad2_metal_lines):,} lines)</button>
       <button class="tab-btn" onclick="switchTab('ad', 'full', this)">Current kochin_ad.lam ({len(kochin_ad_src.splitlines())} Lines, Laminate v2)</button>
     </div>
 
@@ -2155,7 +2155,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
     <div class="tab-panel" data-tab-panel="ad:metal">
       <div class="code-pane" style="margin-bottom:1.5rem;">
         <div class="code-head">
-          <span class="lang-tag">Archived Checked-In Metal Snapshot &middot; lam_ad/generated_ad2_vertex_grad.metal (Excerpt)</span>
+          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_ad/generated_ad2_vertex_grad.metal ({len(ad2_metal_lines):,} lines, Excerpt)</span>
           <span class="meta-tag">256 GPU threads &middot; Zero global atomics &middot; Register-resident cotangent accumulator</span>
         </div>
         <pre class="code-body">{hl_c_like(EX5_METAL_AD2, METAL_KW, METAL_FN)}</pre>
@@ -2266,7 +2266,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
 
     <div class="tab-bar" data-tab-group="urans" style="margin-top:1.25rem;">
       <button class="tab-btn active" onclick="switchTab('urans', 'lam', this)">Current urans.lam ({len(urans_lam_src.splitlines())} Lines, Laminate v2)</button>
-      <button class="tab-btn" onclick="switchTab('urans', 'metal', this)">Archived Metal Snapshot: generated_u4_urans.metal ({len(u4_metal_lines):,} Lines)</button>
+      <button class="tab-btn" onclick="switchTab('urans', 'metal', this)">Compiled Metal Shader: generated_u4_urans.metal ({len(u4_metal_lines):,} lines)</button>
     </div>
 
     <div class="tab-panel active" data-tab-panel="urans:lam">
@@ -2282,7 +2282,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
     <div class="tab-panel" data-tab-panel="urans:metal">
       <div class="code-pane">
         <div class="code-head">
-          <span class="lang-tag">Archived Checked-In Metal Snapshot &middot; lam_urans/generated_u4_urans.metal (Excerpt)</span>
+          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_urans/generated_u4_urans.metal ({len(u4_metal_lines):,} lines, Excerpt)</span>
           <span class="meta-tag">221,184 GPU threads &middot; Single-component immutable shift3d loads &middot; 321.71 MLUPS</span>
         </div>
         <pre class="code-body">{hl_c_like(EX6_METAL_U4, METAL_KW, METAL_FN)}</pre>
@@ -2397,7 +2397,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
 
     <div class="tab-bar" data-tab-group="interfoam" style="margin-top:1.25rem;">
       <button class="tab-btn active" onclick="switchTab('interfoam', 'lam', this)">Current interfoam.lam ({len(interfoam_lam_src.splitlines())} Lines, Laminate v2)</button>
-      <button class="tab-btn" onclick="switchTab('interfoam', 'metal', this)">Archived Metal Snapshot: generated_interfoam_pipeline.metal ({len(if_metal_lines):,} Lines)</button>
+      <button class="tab-btn" onclick="switchTab('interfoam', 'metal', this)">Compiled Metal Shader: generated_interfoam_pipeline.metal ({len(if_metal_lines):,} lines)</button>
     </div>
 
     <div class="tab-panel active" data-tab-panel="interfoam:lam">
@@ -2413,7 +2413,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
     <div class="tab-panel" data-tab-panel="interfoam:metal">
       <div class="code-pane">
         <div class="code-head">
-          <span class="lang-tag">Archived Checked-In Metal Snapshot &middot; lam_interfoam/generated_interfoam_pipeline.metal (if4_prgh_poisson Excerpt)</span>
+          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_interfoam/generated_interfoam_pipeline.metal ({len(if_metal_lines):,} lines, if4_prgh_poisson Excerpt)</span>
           <span class="meta-tag">Zero array spills &middot; Device-resident multi-kernel Metal pipeline</span>
         </div>
         <pre class="code-body">{hl_c_like(EX7_METAL_IF, METAL_KW, METAL_FN)}</pre>
@@ -2673,7 +2673,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
 
     <div class="tab-bar" data-tab-group="vof3d" style="margin-top:1.25rem;">
       <button class="tab-btn active" onclick="switchTab('vof3d', 'lam', this)">Current vof3d.lam ({len(vof3d_lam_src.splitlines())} Lines, Laminate v2)</button>
-      <button class="tab-btn" onclick="switchTab('vof3d', 'metal', this)">Archived Metal Snapshot: generated_vof3d_pipeline.metal ({len(vof_metal_lines):,} Lines)</button>
+      <button class="tab-btn" onclick="switchTab('vof3d', 'metal', this)">Compiled Metal Shader: generated_vof3d_pipeline.metal ({len(vof_metal_lines):,} lines)</button>
     </div>
 
     <div class="tab-panel active" data-tab-panel="vof3d:lam">
@@ -2689,7 +2689,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
     <div class="tab-panel" data-tab-panel="vof3d:metal">
       <div class="code-pane">
         <div class="code-head">
-          <span class="lang-tag">Archived Checked-In Metal Snapshot &middot; lam_vof/generated_vof3d_pipeline.metal (Excerpt)</span>
+          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_vof/generated_vof3d_pipeline.metal ({len(vof_metal_lines):,} lines, Excerpt)</span>
           <span class="meta-tag">2,097,152 GPU threads at 128&sup3; &middot; Zero per-thread stack spills &middot; 34.6&times; 1-core C99</span>
         </div>
         <pre class="code-body">{hl_c_like(_metal_kernel_excerpt(vof_metal_lines, "vof1_mules_limiters", "    // ... [3D isotropic |grad alpha|, branchless NVD Hyper-C/UQ & symmetric Zalesak R+/R-] ...", head=52, tail=22), METAL_KW, METAL_FN)}</pre>
@@ -2847,7 +2847,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
 
     <div class="tab-bar" data-tab-group="seakeeping" style="margin-top:1.25rem;">
       <button class="tab-btn active" onclick="switchTab('seakeeping', 'lam', this)">Current seakeeping.lam ({len(sk_lam_src.splitlines())} Lines, Laminate v2)</button>
-      <button class="tab-btn" onclick="switchTab('seakeeping', 'metal', this)">Archived Metal Snapshot: generated_seakeeping_pipeline.metal ({len(sk_metal_lines):,} Lines)</button>
+      <button class="tab-btn" onclick="switchTab('seakeeping', 'metal', this)">Compiled Metal Shader: generated_seakeeping_pipeline.metal ({len(sk_metal_lines):,} lines)</button>
     </div>
 
     <div class="tab-panel active" data-tab-panel="seakeeping:lam">
@@ -2863,7 +2863,7 @@ CFD_HTML_PAGE = f"""<!DOCTYPE html>
     <div class="tab-panel" data-tab-panel="seakeeping:metal">
       <div class="code-pane">
         <div class="code-head">
-          <span class="lang-tag">Archived Checked-In Metal Snapshot &middot; lam_seakeeping/generated_seakeeping_pipeline.metal (Excerpt)</span>
+          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_seakeeping/generated_seakeeping_pipeline.metal ({len(sk_metal_lines):,} lines, Excerpt)</span>
           <span class="meta-tag">102k&ndash;164k GPU threads &times; 26 dispatches/step &middot; 9.81&ndash;15.10 ms/step on Apple M1 GPU (277&ndash;282 MDUPS)</span>
         </div>
         <pre class="code-body">{hl_c_like(_metal_kernel_excerpt(sk_metal_lines, "sk0_sdf_hull", "    // ... [Hoisted SO(3) quaternion SDF smoothstep, 3D CICSAM-MULES, 18 Heavy-Ball p_rgh sweeps & 6-DOF Brinkman FSI] ...", head=56, tail=24), METAL_KW, METAL_FN)}</pre>
