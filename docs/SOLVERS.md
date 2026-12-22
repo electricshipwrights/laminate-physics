@@ -88,7 +88,7 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, hy
 | `kochin` | · | ✓ | · | · | · | · | ✓ | · | · |
 | `ad` | · | ✓ | · | · | · | · | · | · | · |
 | `froude` | · | · | · | · | · | · | · | · | · |
-| `rankine` | · | ≈ | ✓ | ◐ | · | · | ✓ | · | · |
+| `rankine` | · | ≈ | ◐ | ◐ | · | · | ✓ | · | · |
 | `wave_ib` | · | ≈ | ≈ | ◐ | ≈ | · | ≈ | · | · |
 | `urans` | · | · | · | △ | △ | · | · | · | · |
 | `les` | · | · | · | △ | △ | · | · | · | · |
@@ -101,7 +101,7 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, hy
 - **`hydro`:** Polygon-exact (`2.7e-16` vs. Scribanti), 8-vert sections lose ~2.8% on smooth hulls; `Sq/T` is `◐` because it balances static or externally prescribed loads only (light-draft `m2` & `g5`/`g6` bracketing hardened in PR #67).
 - **`kochin` / `ad`:** `R_W` matches Michell to `0.38%` (thin hull) + cat `τ`, `2.5e-7` AD parity; `k5` Kelvin wake amplitude & phase fixed on `main`. Inviscid thin-ship theory only.
 - **`froude`:** Exact `(B, C)` influence matrices & Jacobians (`7.4e-14` near-field), not forces.
-- **`rankine`:** Dispersion matches Kelvin/Lamb (`0.15–3.4%`), and 2-DOF squat/trim matches Series 64 (`+1.84%` vs `1.80% T` EFD at `Fn=0.30`) & Athena bow-up transition (`✓`). Bare potential `C_w` is `0.67–0.86×` EFD (`≈`), and `F_z` is non-lifting dynamic squat only (`◐`).
+- **`rankine`:** Dispersion matches Kelvin/Lamb (`0.15–3.4%`); in-kernel `r5` matches Series 64 sinkage (`+1.84%` vs `1.80% T` EFD) at `Fn=0.30`, but coupled `m2` shows `0.6–1.1°` trim error & wrong sinkage sign at `Fn ≥ 0.45` (`◐`). Bare potential `C_w` is `0.67–0.86×` EFD (`≈`), and `F_z` is non-lifting squat only (`◐`).
 - **`wave_ib`:** Computes `R_W`, `R_p`, `F_z`, `M_y`, and 2-DOF trim with validation gates wired in PR #44 (`≈`, inviscid non-lifting, `nx ≤ 512`).
 - **`urans` / `les`:** `urans` uses exact `SA-noft2` + 3D vorticity + HRR; `les` nails 3D TGV energy decay (`0.0011–0.0017` RMSE vs. DNS) and tip-vortex roll-up / relative tandem downwash (`-29%` to `-33%`). **Both** are `△` on foil `Lift`/`Drag` because coarse `C = 22`-cell staircase bounce-back walls severely under-predict absolute `C_L` (`~0.10` LES / `~0.30` SA at `8°`).
 - **`interfoam`:** Matches MARIN gauges `H4`/`H2` (`4.9–14.4 mm` RMSE) and `P1` slamming peak (`9.74` LES vs. `9.76 kPa`) with 4-level MG-PCG (`if4_prgh_poisson_pcg`), coupled `if5_vof_vel_step`, and consistent no-slip wall shear (PR #53). Foil `Lift`/`Drag` are `≈` (binary voxel walls don't resolve `y+ ≈ 1` boundary layers; `±7.5 m/s` clamp).
@@ -110,19 +110,20 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, hy
 
 ---
 
-## 5. Approximate Speed & Precision
+## 5. Typical Useful Run Time
 
-| Solver | Prec | Scale | Speed (M1 GPU / M4 Max / 1c C99) |
-|---|:---:|---|---|
-| `hydro` | `F64` | 4k 2-DOF / `S=31` | M1: `1.25 ms` *(v1)*; C99: `81 ms` (`g5`), `~100 ms` (`m2`) |
-| `kochin` | `F64` | 256p + 32w × 1024m | M1: `1.2–1.8 ms` *(v1)*; C99: `34–103 ms` |
-| `ad` | `F64/32` | 3,072 partials | M1: `10.1 ms` *(v1)*; C99: `105 ms`; `4.7 s` / 10 L-BFGS |
-| `froude` | `F32` | `M×N` + ~3% near | Timed in external `Chine` (`10–15×` cheaper far-field) |
-| `rankine` | `F64` | `M ≈ 784–1,088` | ~secs single solve (`O(M³)` LU); `r5`: ~tens of secs |
-| `wave_ib` | `F64` | ~50k–200k 3D | ~secs single solve (BiCGSTAB); `eq`: ~tens of secs |
-| `urans` | `F32` | 221k / `128³` cells | M1: `0.69–0.85` / `12.4 ms`/st; C99: `11.5 ms` @ 221k |
-| `les` | `F32` | 221k / `128³` cells | M1: `0.79–0.89` / `11.8 ms`/st; C99: `14.5 ms` @ 221k |
-| `vof (1/2)` | `F32` | `128³` (2.1M cells) | M1: `~17.8 ms`/sub-st (`235 MDUPS`, `34.6×` C99) |
-| `interfoam` | `F32` | 102k / 573k / 1.1M | M1: `1.7–5` / `37–40` / `61–70 ms`/st (`14–31×` C99) |
-| `seakeep 6DOF` | `F32` | 102k / 164k cells | M1: `9.8` / `15.1 ms`/st; **M4 Max:** `2.0` / `3.6 ms`/st |
-| `seakeep FSI` | `F64` | `24×12×12` (3.5k) | C99: `168 ms` fwd / `984 ms` VJP (`5.9×` primal) |
+| Solver | Wall Time | What That Run Is |
+|---|---:|---|
+| `hydro` | **`~5 ms`** | 4,096-angle 2-DOF `GZ` curve (M1 `df64` GPU; `~15 ms` `m2` F64) |
+| `kochin` | **`~2 ms`** | 256 panels + 32 wakes × 1,024 modes + Kelvin wake (M1 GPU*) |
+| `ad` | **`~5 s`** | 10-iter L-BFGS wave-drag shape opt (`10 ms`/grad, M1 GPU*) |
+| `froude` | **`~10 ms`** | Est. 1 BEM influence-matrix assembly in external `Chine` |
+| `rankine` | **`~0.3 s`** | 1 steady `r4` solve (`M=784`, C99); `~1 s` for 2-DOF `r5` eq. |
+| `wave_ib` | **`~2 s`** | Est. 1 stretched-grid SDF solve (`~100k` 3D); `~15 s` 2-DOF eq. |
+| `urans` | **`~1.5 s`** | 1,800 steps (`7 C` flow-through, `221k` cells, M1 GPU) |
+| `les` | **`~3 s`** | 2,600-step time-averaged tandem foil wake (`332k` cells, M1 GPU) |
+| `vof (1/2)` | **`~34 s`** | Full `128³` (`2.1M`-cell) 3×-subcycled swirling-sphere cycle (M1 GPU) |
+| `vof (3)` | **`~0.5 s`** | Short Revolve `@grad` cut-cell advection rollout (C99) |
+| `interfoam` | **`~35 s`** | `1.1M` foil breaking (`480` st, M1 GPU; `~80 s` `573k` MARIN `2k` st) |
+| `seakeep 6DOF` | **`~30 s`** | Full 60 s irregular sea (`12k` st, M4 Max; `~10–15 s` regular / `~2.5 min` 60 s on M1) |
+| `seakeep FSI` | **`~10 s`** | 8-iter `@grad` shape/trim optimization (`24×12×12`, 1c C99) |

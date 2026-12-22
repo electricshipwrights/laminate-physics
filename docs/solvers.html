@@ -413,24 +413,26 @@
   .mark-cv { color: var(--cv-fg); background: var(--cv-bg); border: 1px solid var(--cv-bd); font-size: 0.74rem; }
   .mark-no { color: var(--muted-dot); font-weight: 700; font-size: 1rem; }
 
-  /* Meta rows */
+  /* Run time row */
   td.m-cell {
-    padding: 0.42rem 0.35rem;
-    font-size: 0.71rem;
-    line-height: 1.3;
-    color: var(--ink-muted);
+    padding: 0.5rem 0.3rem;
+    line-height: 1.25;
     cursor: pointer;
   }
-  td.m-prec {
+  .rt-num {
     font-family: var(--font-mono);
-    font-weight: 700;
+    font-weight: 800;
+    font-size: 0.84rem;
     color: var(--ink);
-    font-size: 0.74rem;
+    display: block;
+    white-space: nowrap;
   }
-  td.m-speed {
-    font-family: var(--font-mono);
-    font-size: 0.69rem;
-    color: var(--ink);
+  .rt-sub {
+    font-size: 0.65rem;
+    color: var(--ink-subtle);
+    display: block;
+    margin-top: 0.14rem;
+    line-height: 1.2;
   }
   table.matrix tbody tr:last-child td.col-cap { border-bottom-left-radius: 11px; }
   table.matrix tbody tr:last-child td:last-child { border-bottom-right-radius: 11px; }
@@ -596,7 +598,7 @@
         <li><strong>Hardware baselines:</strong> Historical GPU runs were timed on a fanless 2020 base <strong>Apple M1</strong> (8-core GPU, <code>68.25 GB/s</code> unified DRAM); newer irregular-sea seakeeping runs were timed on an <strong>Apple M4 Max</strong>; CPU baselines are 1-core <code>clang -O3</code> C99.</li>
         <li><strong>Recent <code>main</code> upgrades:</strong> 4-level Exact-Galerkin MG-PCG Poisson (<code>if4_prgh_poisson_pcg</code> / <code>sk4_prgh_poisson_pcg</code>), coupled frozen-flux VOF+projection (<code>if5/sk5_vof_vel_step</code>), hybrid hull+H105 foil &amp; wave support in <code>sk_evolve_two_level_fsi_f64</code>, exact <code>SA-noft2</code> in <code>lam_urans</code>, consistent no-slip wall shear in <code>lam_interfoam</code>, light-draft <code>m2</code> &amp; <code>g5/g6</code> root-find hardening (PR #67), and fixed <code>k5_kelvin_wake</code> amplitude.</li>
         <li><strong>SDF geometry libraries:</strong> B-spline SDF brick &amp; analytic H105 foil evaluation/CSG live in <code>stdlib/sdf_brick</code>, <code>stdlib/sdf_foil</code>, <code>lam_sdf_brick</code> (including the 6-mode GPU raymarcher), and <code>lam_sdf_foil</code>, feeding <code>wave_ib</code>, <code>vof (3)</code>, and <code>seakeeping</code>.</li>
-        <li><strong>Hard bounds:</strong> <code>lam_wave_ib</code> requires <code>nx &le; 512</code>; <code>lam_interfoam</code> and <code>lam_seakeeping (6DOF)</code> clamp corrected velocity components to <code>&plusmn;7.5 m/s</code>.</li>
+        <li><strong>Hard bounds:</strong> <code>lam_wave_ib</code> requires <code>nx &le; 512</code>; <code>lam_interfoam</code> enforces a CFL-derived velocity guard (<code>&plusmn;0.5 &Delta;x/&Delta;t</code>); <code>lam_seakeeping (6DOF)</code> clamps velocity components to <code>&plusmn;7.5 m/s</code>.</li>
       </ul>
     </div>
   </div>
@@ -632,10 +634,9 @@ const SOLVERS = [
     name: "lam_hydro",
     sub: "3D section hydrostatics & 2-DOF equilibrium",
     files: "lam_hydro/hydrostatics.{lam,lay}",
-    prec: "F64",
-    scale: "4k heel / S=31",
-    speed: "1.25 ms M1*<br>~100 ms m2",
-    speedDetail: "4,096 2-DOF solves (g5): 1.25 ms M1 GPU (v1 f32) / 81 ms 1c C99; m2_hull_equilibrium (S=31, F64): ~100 ms (~191 dispatches).",
+    runTime: "~5 ms",
+    runWhat: "4k GZ curve (M1)",
+    speedDetail: "4,096-angle 2-DOF GZ curve (g5, Metal df64 GPU): 3.0 ms GPU / 5.7 ms wall (25.6 ms 1c C99, after #27 perf opt); single m2_hull_equilibrium (S=31, F64): ~15 ms.",
     geomDetail: "Cross-section 2D polygons (8 vertices/station): runtime [S] stations for g2/g4/m1/m2; fixed 9 stations for g3/g5/g6 register root-finders.",
     forceDetail: "Polygon-exact ∇, CB, BM_L, GZ(φ), AVS, and static/prescribed-load sinkage & trim (2.7e-16 vs. Scribanti box barge).",
     caveat: "8-vertex polygons lose ~2.8% volume on smooth curved hulls (Wigley). Light-draft m2 equilibrium convergence and g5/g6 bracket certification were hardened in PR #67.",
@@ -662,10 +663,9 @@ const SOLVERS = [
     name: "lam_kochin",
     sub: "Havelock wave drag & Kelvin wake",
     files: "lam_kochin/kochin.{lam,lay}, kochin_core.{lam,lay}",
-    prec: "F64",
-    scale: "256p × 1024m",
-    speed: "1.2–1.8 ms M1*<br>34–103 ms C99",
-    speedDetail: "256 curved panels (2,304 GL nodes) + 32 wakes × 1,024 modes: 1.18–1.35 ms (k3), 0.61–0.90 ms (k5), 1.80 ms pipelined M1 GPU (archived v1 f32); ~34–103 ms 1c C99.",
+    runTime: "~2 ms",
+    runWhat: "256p + wake (M1*)",
+    speedDetail: "Full craft (256 curved panels + 32 wakes × 1,024 modes + 4,096-pt Kelvin wake): 1.80 ms pipelined / 2.25 ms sync wall on M1 GPU (archived v1 f32); ~103 ms 1c C99.",
     geomDetail: "Curved 3D quadrilateral body panels (3×3 Gauss–Legendre) + 3D trailing-edge lifting-wake segments; supports ySym and transom-stern hollow transfer.",
     forceDetail: "Linearized inviscid Havelock wave resistance R_W (matches exact Michell integral to 0.38% on thin Wigley), catamaran interference τ, and 2D Kelvin free-surface wake elevation ζ (k5 amplitude & phase fixed on main).",
     caveat: "Inviscid thin-ship / linearized free-surface theory only: no viscous/frictional drag, no form/separation drag, no dynamic squat/trim (F_z, M_y), and no wave breaking.",
@@ -691,10 +691,9 @@ const SOLVERS = [
     name: "lam_ad",
     sub: "Reverse-mode AD Kochin shape gradients",
     files: "lam_ad/kochin_ad.{lam,lay}",
-    prec: "F64/32",
-    scale: "3,072 partials",
-    speed: "10.1 ms M1*<br>105 ms C99",
-    speedDetail: "All 3,072 3D quad vertex partials × 1,024 modes in one reverse pass: 10.1 ms M1 GPU (v1 f32) / 105 ms 1c C99; 4.72 s for 10 L-BFGS optimization iterations. Also includes native F32 kochinCoeffsRwF32.",
+    runTime: "~5 s",
+    runWhat: "10-iter opt (M1*)",
+    speedDetail: "Full 10-iteration L-BFGS constant-displacement hull shape optimization: 4.72 s wall time (~10.1 ms per 3,072-vertex gradient on M1 GPU, archived v1 f32; 105 ms/grad 1c C99).",
     geomDetail: "Same curved 3D quad panels + wakes as lam_kochin (F64 or native F32).",
     forceDetail: "Exact reverse-mode gradients ∂R_W / ∂x_vertex (2.55e-7–5.07e-7 vs. 64-bit central FD) plus panel-coeff and wake-segment adjoints.",
     caveat: "Same inviscid linearized-theory limits as lam_kochin; unconstrained wave-drag optimization can exploit potential-flow blind spots. Keep coords near origin when using kochinCoeffsRwF32.",
@@ -719,10 +718,9 @@ const SOLVERS = [
     name: "lam_froude",
     sub: "Katz–Plotkin / Morino Froude-blended kernels",
     files: "lam_froude/froude.{lam,lay}, froude_stage1.{lam,lay}",
-    prec: "F32",
-    scale: "M×N + 3% near",
-    speed: "Timed in Chine<br>(10–15× far)",
-    speedDetail: "Compiled via lam compile -target swift for external Chine Stage 1; froude_stage1 splits dense far-field (W_dyn≈115) from compact ~3% near-field pairs (W_dyn≈1,557) to eliminate GPU divergence.",
+    runTime: "~10 ms",
+    runWhat: "1 matrix (est.)",
+    speedDetail: "Estimated single F32 BEM influence-matrix assembly in external Chine Stage 1; froude_stage1 splits dense far-field (W_dyn≈115) from compact ~3% near-field pairs (W_dyn≈1,557).",
     geomDetail: "Planar 3D quadrilateral body panels and trailing wake strips with up to 4 mirror images (ySym + Froude-blended free-surface z-reflection).",
     forceDetail: "Influence-matrix assembly library ONLY — outputs exact near-field (7.35e-14 C99 / 5.7e-7 Metal) and far-field (1.1e-3 blend) source/doublet (B, C) coefficients and Dual2 / @grad Jacobians.",
     caveat: "Not a standalone flow solver: does not solve linear systems or integrate forces. (bodyDual3 self-influence fixed in PR #59; froude_stage1.lay remains preferred for production split far/near GPU assembly.)",
@@ -746,10 +744,9 @@ const SOLVERS = [
     name: "lam_rankine",
     sub: "Coupled Free-Surface Rankine Panel BEM",
     files: "lam_rankine/rankine.{lam,lay}",
-    prec: "F64",
-    scale: "M ≈ 784–1,088",
-    speed: "~secs solve<br>r5: ~tens of s",
-    speedDetail: "Dense (NB+NF)×(NB+NF) F64/df64 Solver.luSolve (O(M³)); typical M = 784–1,088 takes seconds per solve, r5 ~15–20× longer (far-field & hoisting optimizations landed in PR #43).",
+    runTime: "~0.3 s",
+    runWhat: "1 steady solve (C99)",
+    speedDetail: "Measured after #43 opt on 1c C99 (F64): 256–287 ms steady Wigley r4 (M=784), 96–252 ms NPL 4b mono/cat, 350–500 ms Kelvin r3 (M=1,088), and 0.95 s for coupled 2-DOF Series 64 r5 equilibrium.",
     geomDetail: "Structured wetted 3D body quad panels (below z=0) + surface-gradient stencils + waterline segments, coupled to a 2D curvilinear Dawson free-surface panel patch.",
     forceDetail: "Kelvin wave elevation ζ & dispersion (0.15–3.4% error), coupled 2-DOF sinkage/trim equilibrium (Series 64 sinkage within 2.2% of EFD at Fn=0.30, Athena bow-up trim transition), rigid-lid tare-subtracted wave drag C_w + waterline lip drag, and dynamic squat F_z.",
     caveat: "Inviscid, non-lifting (no Kutta wakes). Bare potential Wigley C_w is 0.67–0.86× EFD; NPL cat τ is 13–18% off at S/L=0.2, 0.5; in-kernel r5 converges best at low-to-moderate Fn (~0.28–0.30) and falls back to external m2 coupling at higher Fn.",
@@ -764,7 +761,7 @@ const SOLVERS = [
       cat:      ["ok", "Multi-block tunnel + outer FS patch for twin-hull catamarans."],
       cfoil:    ["pt", "Submerged non-lifting foil geometry only (no Kutta lifting wakes)."],
       rw:       ["tr", "Captures hump–hollow & cat τ trends; bare potential C_w is 0.67–0.86× EFD on Wigley."],
-      sqtr:     ["ok", "Coupled 2-DOF squat & trim validated on Series 64 (+1.84% vs 1.80% T EFD at Fn=0.30) and Athena bow-up transition (use m2 coupling at high Fn)."],
+      sqtr:     ["pt", "In-kernel r5 matches Series 64 sinkage (+1.84% vs 1.80% T EFD) at Fn=0.30, but coupled m2 shows 0.6–1.1° trim error & wrong sinkage sign at Fn ≥ 0.45 (see lam_rankine/RESULTS.md)."],
       lift:     ["pt", "Dynamic vertical squat force F_z only (non-lifting potential flow, no foil circulation)."],
       zeta:     ["ok", "Kelvin & Lamb wave dispersion within 0.15–3.4%; bow crest & midship trough."],
     },
@@ -777,10 +774,9 @@ const SOLVERS = [
     name: "lam_wave_ib",
     sub: "3D SDF cut-cell potential wave solver",
     files: "lam_wave_ib/wave_ib.{lam,lay}",
-    prec: "F64",
-    scale: "50k–200k 3D",
-    speed: "~secs solve<br>eq: ~tens of s",
-    speedDetail: "Matrix-free pre-scaled F64/df64 BiCGSTAB with tiered 2D Kogge-Stone + 3D Red-Black precond (assembly fused & static grid hoisted in PR #52). Equilibrium runs ~10–20× single solve.",
+    runTime: "~2 s",
+    runWhat: "1 SDF solve (est.)",
+    speedDetail: "Single F64/df64 BiCGSTAB solve (~50k–200k stretched 3D cells) with fused assembly & tiered 2D Kogge-Stone (PR #52); coupled 2-DOF equilibrium runs ~10–15× single solve.",
     geomDetail: "Two-level sparse-fine + coarse SDFBrick (format v2) immersed via C¹ smoothstep cut-cell apertures on a stretched 3D rectilinear grid. Eliminates surface panel meshing.",
     forceDetail: "Far-field wave-cut R_W, near-field cut-cell pressure drag R_p, dynamic F_z, M_y, 2-DOF squat/trim equilibrium, and single-solve transpose @grad adjoint to SDFBrick.",
     caveat: "Validation gates wired in PR #44 (validate_wave_ib.py), though still less battle-tested than kochin/rankine on diverse hulls. Hard nx ≤ 512 limit. Inviscid, non-lifting (no Kutta wakes).",
@@ -809,10 +805,9 @@ const SOLVERS = [
     name: "lam_urans",
     sub: "3D HRR-D3Q19 LBM + SA-noft2 URANS",
     files: "lam_urans/urans.{lam,lay}",
-    prec: "F32",
-    scale: "221k / 128³",
-    speed: "0.7–0.85 ms M1<br>(12.4 ms @ 128³)",
-    speedDetail: "1 fused GPU dispatch/step (20 f32/cell): 0.69 ms (v1) / 0.85 ms (v2, 260 MLUPS) at 221k cells on M1 GPU (~1.2–1.5 s per 1,800 steps); 11.5 ms/st 1c C99; 12.4 ms/st at 128³ (2.1M cells).",
+    runTime: "~1.5 s",
+    runWhat: "1.8k st, 221k (M1)",
+    speedDetail: "1,800 steps (~7 chord flow-throughs, 221k cells) on M1 GPU: 1.25 s (v1) / 1.53 s (v2); 2,600 steps @ 332k cells: 2.7 s; 4,074 steps @ 128³ (2.1M cells): ~50 s.",
     geomDetail: "Uniform Cartesian 3D lattice with binary solid voxel mask (bc == 1 bounce-back) plus static wall-distance field d_w.",
     forceDetail: "Integral fluid momentum reactions (P_x, P_y, P_z) and Re=10⁶ unsteady stall / shedding visualization with exact Spalart–Allmaras (1992, SA-noft2) vorticity production & HRR collision (PR #54).",
     caveat: "No free surface. 1-equation RANS still diffuses concentrated tip-vortex cores heavily compared to LES (prefer lam_les for wake roll-up & TGV), and coarse C=22 staircase bounce-back walls without wall functions under-predict absolute foil C_L (~0.30 at 8°).",
@@ -836,10 +831,9 @@ const SOLVERS = [
     name: "lam_les",
     sub: "3D HRR-D3Q19 LBM + Vreman/WALE LES",
     files: "lam_les/les.{lam,lay}",
-    prec: "F32",
-    scale: "221k / 128³",
-    speed: "0.8–0.89 ms M1<br>(11.8 ms @ 128³)",
-    speedDetail: "1 fused GPU dispatch/step (23 f32/cell): 0.79 ms (v1) / 0.89 ms (v2, 249 MLUPS, 60.6 GB/s = 89% M1 DRAM) at 221k cells; 14.5 ms/st 1c C99; 11.76 ms/st at 128³ (2.10M cells, ~48 s / 4,074 steps).",
+    runTime: "~3 s",
+    runWhat: "2.6k st, 332k (M1)",
+    speedDetail: "2,600-step time-averaged tandem hydrofoil wake (332k cells, M1 GPU): 3.1 s (1.4–1.6 s for 1,800 steps @ 221k; 48 s for 4,074-step 128³ TGV).",
     geomDetail: "Uniform Cartesian 3D lattice with binary solid voxel mask (bc == 1 bounce-back). Requires NO wall-distance array d_w.",
     forceDetail: "Accurate 3D Taylor–Green Vortex energy decay (0.0011–0.0017 RMSE vs. 256³-eq DNS), tight tip-vortex cores (75–88× less core ν_t than SA), Betz inward roll-up, and relative tandem stabilizer downwash (-29% to -33%).",
     caveat: "No free surface. Without wall functions or curved-wall IB, binary staircase bounce-back at C=22 cells/chord severely under-predicts absolute foil lift (C_L ≈ 0.098 at 8°). Do not use for absolute foil lift/drag on coarse grids.",
@@ -863,10 +857,9 @@ const SOLVERS = [
     name: "lam_vof (1/2)",
     sub: "5-scheme 3D MULES/CICSAM advection",
     files: "lam_vof/vof3d.{lam,lay}",
-    prec: "F32",
-    scale: "128³ (2.1M)",
-    speed: "~17.8 ms/sub<br>(235 MDUPS M1)",
-    speedDetail: "2 GPU dispatches/sub-step (28 B/cell): 235 MDUPS / 118 MCUPS (~17.8 ms/sub-step, ~53 ms per 3×-subcycled step) at 128³ on M1 GPU (34.6× 1c C99).",
+    runTime: "~34 s",
+    runWhat: "128³ sphere (M1)",
+    speedDetail: "Full 128³ (2.10M-cell) 3×-subcycled LeVeque swirling-sphere reversal (3,840 dispatches, 235 MDUPS): ~34 s on M1 GPU (~11 s without 3× sub-cycling).",
     geomDetail: "Empty periodic 3D Cartesian box (no solid bodies).",
     forceDetail: "Predicts NO forces (pure kinematic scalar VOF advection). Achieves 0.64-cell interface sharpness and 4.32% rel. L1 error on 128³ LeVeque swirling sphere (19.7× better than Upwind), ΔV/V₀ ≤ 2e-6.",
     caveat: "Benchmark & interface-scheme testbed only — prescribed velocity field, no momentum or pressure solver.",
@@ -884,10 +877,9 @@ const SOLVERS = [
     name: "lam_vof (3)",
     sub: "Differentiable cut-cell VOF transport",
     files: "lam_vof/vof3d.lay (vof3_evolve_two_level_f64)",
-    prec: "F64",
-    scale: "Checkpointed 3D",
-    speed: "Revolve @grad<br>testbed",
-    speedDetail: "15 dispatches, 10 intermediates per step inside Solver.evolve (Revolve checkpoints); used for @grad cut-cell transport verification rather than large production runs.",
+    runTime: "~0.5 s",
+    runWhat: "Revolve @grad (C99)",
+    speedDetail: "Short Revolve-checkpointed Solver.evolve @grad cut-cell advection verification rollout on small/medium grids (15 dispatches/step).",
     geomDetail: "Two-level sparse-fine + coarse SDFBrick cut-cells with non-periodic Halo.Zero + bc mask.",
     forceDetail: "Predicts NO forces — returns evolved open-fluid water volume ∫ α(1 - χ) dV and exact @grad sensitivities wrt SDFBrick & pose.",
     caveat: "Prescribed velocity field only; uses forward-Euler central advection-diffusion (stability limit not enforced).",
@@ -909,13 +901,12 @@ const SOLVERS = [
     name: "lam_interfoam",
     sub: "3D 833:1 air–water Navier–Stokes VOF",
     files: "lam_interfoam/interfoam.{lam,lay}",
-    prec: "F32",
-    scale: "102k–1.11M",
-    speed: "1.7–5 / 37–40 /<br>61–70 ms M1",
-    speedDetail: "Apple M1 GPU (17–27 disp/step): 1.7–5.1 ms/st (102k), 5.2 ms (221k, 84% DRAM), 37.1–40.5 ms (573k MARIN, 74–81 s / 2k st), 60.7–70.2 ms (1.11M, 29–34 s / 480 st). Vreman-LES adds +9–15%. 14–31× 1c C99.",
+    runTime: "~35 s",
+    runWhat: "1.1M foil, 480st (M1)",
+    speedDetail: "Apple M1 GPU (Vreman-LES): 2.4 s for 480-step 102k dam-break, 33.7 s for 480-step 1.11M-cell breaking hydrofoil & strut ventilation, 80.9 s for 2,000-step 573k MARIN SPHERIC Test 2 (1.25 s flow).",
     geomDetail: "Uniform Cartesian 3D grid (40 B/cell) with binary voxel solid masking (bc = -2 craft, -1 walls, 0 fluid, +1 inlet, +2 atm). No cut-cells or AMR.",
     forceDetail: "Matches official 1 kHz SPHERIC/MARIN wave probes H4 (4.9–5.3 mm RMSE), H2 (12.2–14.4 mm RMSE), and P1 box slamming peak (9.74 kPa Vreman-LES vs. 9.76 kPa 25 ms-avg); captures breaking waves & strut ventilation trends.",
-    caveat: "Now features 4-level Exact-Galerkin MG-PCG Poisson (if4_prgh_poisson_pcg to ≤ 1e-6, PR #39), coupled frozen-flux VOF+projection (if5_vof_vel_step, PR #45), and stabilized SA + consistent no-slip wall shear (PR #53). Binary voxel walls (no body-fitted BL) and ±7.5 m/s velocity clamps remain limits for high-speed streamlined bodies.",
+    caveat: "Now features 4-level Exact-Galerkin MG-PCG Poisson (if4_prgh_poisson_pcg to ≤ 1e-6, PR #39), coupled frozen-flux VOF+projection (if5_vof_vel_step, PR #45), CFL-derived ±0.5 Δx/Δt velocity guard, and consistent no-slip wall shear (PR #53). Uniform binary voxel walls still cannot resolve thin y+≈1 boundary layers.",
     cells: {
       vox:      ["ok", "Binary Cartesian voxel solid mask (bc = -2 obstacle, -1 wall)."],
       d0:       ["ok", "Stationary obstacles, foils, and struts only."],
@@ -941,10 +932,9 @@ const SOLVERS = [
     name: "lam_seakeeping (6DOF)",
     sub: "6-DOF vessel-in-waves VOF + SDF cut-cells",
     files: "lam_seakeeping/seakeeping.{lam,lay} (sk0..sk6)",
-    prec: "F32",
-    scale: "102k / 164k",
-    speed: "2.0–3.6 ms M4<br>9.8–15 ms M1",
-    speedDetail: "26 GPU dispatches/step (52 B/cell): Apple M4 Max runs 1.96 ms/st (102k, ~24 s / 60 s sea) & 3.6 ms/st (164k basin, ~43 s / 60 s sea). Apple M1 runs 9.81 ms/st (102k) & 15.10 ms/st (164k, 12.5× 1c C99).",
+    runTime: "~30 s",
+    runWhat: "60 s sea (M4 Max)",
+    speedDetail: "Full 60 s irregular sea (12,000 steps) on Apple M4 Max: 24 s (102k channel) / 43 s (164k 6-DOF 4-wall basin). Regular-wave run (~1,000 steps) on Apple M1: ~10–15 s (~2–3 min for 12,000 steps).",
     geomDetail: "C¹ smoothstep SDF cut-cell apertures driven by a single B-spline brick, 4-brick CSG atlas, format-v2 two-level SDFBrick, or hybrid two-level hull + up to 4 analytic H105 foils (plus a built-in parametric Wigley/chine test hull).",
     forceDetail: "Smooth cut-cells match Wigley hydrostatics (C_44 -4.8%, F_z +2%, eliminates 5.3× voxel stiffness spikes), free roll period (-1.8%), wave-frequency heave/pitch RAOs (~6–22% vs. STF), and hull-design comparisons (chine -61.6% beam roll, -44.3% added drag).",
     caveat: "Now includes 4-level MG-PCG (sk4_prgh_poisson_pcg) and coupled sk5_vof_vel_step. Remaining limits: RAOs validated only against an in-repo STF fit (no EFD yet), coarse dx=5 cm damps short waves (81–91% midship Hs), cut-cell VOF omits 1/(1-χ), host accel filter slightly biases roll damping upward, ±7.5 m/s velocity clamp, ≤32 irregular wave components.",
@@ -983,10 +973,9 @@ const SOLVERS = [
     name: "lam_seakeeping (FSI)",
     sub: "Differentiable finite-Re cut-cell FSI",
     files: "lam_seakeeping/seakeeping.lay (sk_evolve_two_level_fsi_f64)",
-    prec: "F64",
-    scale: "24×12×12",
-    speed: "168 ms fwd<br>984 ms VJP C99",
-    speedDetail: "1-core C99 -O3 at 24×12×12 (12,288 fine brick coeffs): 168 ms primal, 984 ms full reverse-mode VJP (5.86× primal); 7–8 opt iterations in seconds. Heavy 441 dispatches/call (76 intermediates).",
+    runTime: "~10 s",
+    runWhat: "8-iter opt (C99)",
+    speedDetail: "Full 7–8 iteration @grad shape or trim optimization at 24×12×12 (12,288 fine brick coeffs) on 1-core C99: ~8–10 s (~0.17 s primal, ~0.98 s full reverse-mode VJP per iteration).",
     geomDetail: "Two-level SDFBrick (format v2) hull + up to 4 analytic 3D H105 hydrofoils/struts (PR #40) on uniform 3D grid with decoupled discrete bcTag + continuous spongeW wave/relaxation fields (PR #37).",
     forceDetail: "Exact hydrostatic rest (3.8e-4 N), z_ref invariance, finite-Re quadratic drag scaling (U^1.94 on sphere), 3-level Exact-Galerkin MG-PCG, regular/irregular wave forcing, and exact @grad drag sensitivity ∂F_x / ∂(SDFBrick, foils, pose) within 6.4e-10–2.5e-8 of central FD.",
     caveat: "Designed for coarse/medium-grid gradient-based shape & trim optimization: laminar only (no turbulence model), 0-DOF during rollout, returns scalar F_x only.",
@@ -1127,22 +1116,15 @@ function renderMatrix() {
     }
   }
 
-  bodyHtml += `<tr class="cat-row"><td class="col-cap" colspan="${totalCols}">Precision &amp; Approximate Speed</td></tr>`;
-  const metaRows = [
-    { label: "Floating-Point Precision", hint: "Inner compute precision", cls: "m-prec",  fn: s => s.prec },
-    { label: "Typical Problem Scale",    hint: "Benchmarked mesh / size", cls: "",        fn: s => s.scale },
-    { label: "Approx. Speed",            hint: "* = archived v1 M1 run",  cls: "m-speed", fn: s => s.speed },
-  ];
-  for (const mr of metaRows) {
-    bodyHtml += `<tr class="cap-row"><td class="col-cap"><span class="cap-label">${mr.label}</span><span class="cap-hint">${mr.hint}</span></td>`;
-    SOLVERS.forEach((s, i) => {
-      const sep = solverSepClass(s, i);
-      const sel = s.id === selectedId ? " selected" : "";
-      const escTip = s.speedDetail.replace(/"/g, "&quot;");
-      bodyHtml += `<td class="m-cell ${mr.cls} ${sep}${sel}" data-solver="${s.id}" data-title="${s.name} · Speed" data-tip="${escTip}">${mr.fn(s)}</td>`;
-    });
-    bodyHtml += `</tr>`;
-  }
+  bodyHtml += `<tr class="cat-row"><td class="col-cap" colspan="${totalCols}">Runtime</td></tr>`;
+  bodyHtml += `<tr class="cap-row"><td class="col-cap"><span class="cap-label">Typical Useful Run</span><span class="cap-hint">Wall time for a real solve / campaign</span></td>`;
+  SOLVERS.forEach((s, i) => {
+    const sep = solverSepClass(s, i);
+    const sel = s.id === selectedId ? " selected" : "";
+    const escTip = s.speedDetail.replace(/"/g, "&quot;");
+    bodyHtml += `<td class="m-cell ${sep}${sel}" data-solver="${s.id}" data-title="${s.name} · Typical Run" data-tip="${escTip}"><span class="rt-num">${s.runTime}</span><span class="rt-sub">${s.runWhat}</span></td>`;
+  });
+  bodyHtml += `</tr>`;
 
   tbody.innerHTML = bodyHtml;
 
