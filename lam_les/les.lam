@@ -34,6 +34,34 @@ def hrrCollide(c19, gradU, colCfg) = {
   hrrCollideMoments(c19, rho, u, gradU, colCfg)
 }
 
+// Momentum-conserving wall-modelled HRR-D3Q19 collision for `bc >= 3` cells.
+// Preserves exact mass and momentum of the post-Bouzidi Navier-slip state while enforcing the
+// Spalding stencil-consistent eddy-viscosity floor `nuWallFloor` (zero artificial velocity override).
+def hrrCollideWallModel(c19, gradU, colCfg, nuWallFloor) = {
+  val (nu0, (sigmaHrr, sgsWeights)) = colCfg
+  val (rho, u) = d3q19Moments(c19)
+  val feq = d3q19Eq(rho, u)
+  val nuSgsRaw = vremanWaleNuSgs(gradU, sgsWeights.re, sgsWeights.im)
+  val nuSgs = nuSgsRaw.max(nuWallFloor)
+  val (piLbmDiag, piLbmOff) = neqStressLbm(c19, feq)
+
+  val nuTot = nu0 + nuSgs
+  val omega = omegaOf(nuTot)
+
+  val fdScale = -rho.max(1e-12) * ((1.0 / 6.0) + nuTot)
+  val fdDiag = Vec3(2.0 * gradU.r0.x, 2.0 * gradU.r1.y, 2.0 * gradU.r2.z) * fdScale
+  val fdOff = Vec3(
+    gradU.r0.y + gradU.r1.x,
+    gradU.r0.z + gradU.r2.x,
+    gradU.r1.z + gradU.r2.y,
+  ) * fdScale
+
+  val piDiag = fdDiag.lerpTo(piLbmDiag, sigmaHrr)
+  val piOff = fdOff.lerpTo(piLbmOff, sigmaHrr)
+  val fCol = reconstructCol19(feq, piDiag, piOff, omega)
+  ((Complex(omega, nuSgs), u), fCol)
+}
+
 def nbr6ToGradU(nbr6U) = {
   val ((uxm, uxp), ((uym, uyp), (uzm, uzp))) = nbr6U
   Mat3(

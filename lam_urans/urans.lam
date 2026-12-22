@@ -60,6 +60,22 @@ def hrrSaCollideMoments(c19, rho, u, dudx, dudy, dudz, nuTilde, nu0) = {
   reconstructCol19(feq, piDiag, piOff, omega)
 }
 
+// Momentum-conserving wall-modelled HRR-D3Q19 collision for `bc >= 3` cells.
+// Matches `hrrSaCollideMoments` (sigmaHrr = 0.98) while enforcing the Spalding stencil-consistent
+// eddy-viscosity floor `nuWallFloor` and preserving exact post-Bouzidi mass and momentum.
+def hrrSaCollideWallModel(c19, rho, u, dudx, dudy, dudz, nuTilde, nu0, nuWallFloor) = {
+  val feq = d3q19Eq(rho, u)
+  val (piLbmDiag, piLbmOff) = neqStressLbm(c19, feq)
+  val nuTot = nu0 + saEddyVisc(nuTilde, nu0).max(nuWallFloor)
+  val omega = omegaOf(nuTot)
+  val fdScale = -rho.max(1e-12) * ((1.0 / 6.0) + nuTot)
+  val fdDiag = Vec3(2.0 * dudx.x, 2.0 * dudy.y, 2.0 * dudz.z) * fdScale
+  val fdOff = Vec3(dudx.y + dudy.x, dudx.z + dudz.x, dudy.z + dudz.y) * fdScale
+  val piDiag = fdDiag.lerpTo(piLbmDiag, 0.98)
+  val piOff = fdOff.lerpTo(piLbmOff, 0.98)
+  reconstructCol19(feq, piDiag, piOff, omega)
+}
+
 // Exact Spalart-Allmaras (1992) destruction function:
 //   g = r + cw2 * (r^6 - r),  fw = g * ((1 + cw3^6) / (g^6 + cw3^6))^(1/6)
 // with cw2 = 0.3, cw3 = 2.0 (cw3^6 = 64.0) and r clamped to [0, 10].

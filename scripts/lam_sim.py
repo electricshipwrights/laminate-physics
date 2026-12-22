@@ -1510,3 +1510,111 @@ def check_cfl_limits(
         )
 
     return max_co, n_vof_capped, n_vel_capped
+
+
+def eval_marin_accuracy_gate(
+    p1_peak_kpa: float,
+    p1_exp_25ms_kpa: float,
+    rmse_h4_m: float,
+    rmse_h2_m: float,
+    rmse_p1_plateau_kpa: float,
+    max_abs_dvol: float,
+    baselines: dict,
+    use_pcg: bool = False,
+    max_pcg_res: float | None = None,
+    gate_mode: str = "regression",
+    label: str = "",
+) -> dict:
+    """
+    Shared MARIN / SPHERIC Test 2 accuracy gate used by both `run_interfoam_marin.py`
+    (SA) and `run_interfoam_les_validation.py` (Vreman-LES) so neither solver can
+    silently regress against `validation/baselines.json`.
+    """
+    v1_targets = baselines["future_phase_gates"]["V1_vof_stage3"]
+    reg_bounds = baselines["marin_v1_regression_bounds"]
+    prefix = f"[{label}] " if label else ""
+
+    if p1_exp_25ms_kpa <= 0.0 or not math.isfinite(p1_exp_25ms_kpa):
+        raise ValueError(f"Invalid MARIN reference peak pressure: {p1_exp_25ms_kpa}")
+
+    p1_peak_rel = (
+        abs(p1_peak_kpa - p1_exp_25ms_kpa) / p1_exp_25ms_kpa
+        if math.isfinite(p1_peak_kpa)
+        else float("inf")
+    )
+    rmse_h4_mm = rmse_h4_m * 1000.0 if math.isfinite(rmse_h4_m) else float("inf")
+    rmse_h2_mm = rmse_h2_m * 1000.0 if math.isfinite(rmse_h2_m) else float("inf")
+    rmse_p1_plat = rmse_p1_plateau_kpa if math.isfinite(rmse_p1_plateau_kpa) else float("inf")
+    dvol_abs = max_abs_dvol if math.isfinite(max_abs_dvol) else float("inf")
+
+    reg_violations: list[str] = []
+    if p1_peak_rel > float(reg_bounds["p1_peak_rel_max"]):
+        reg_violations.append(
+            f"{prefix}P1_peak rel error {p1_peak_rel*100:.2f}% "
+            f"({p1_peak_kpa:.2f} vs {p1_exp_25ms_kpa:.2f} kPa) > "
+            f"{float(reg_bounds['p1_peak_rel_max'])*100:.1f}%"
+        )
+    if rmse_h4_mm > float(reg_bounds["h4_rmse_mm_max"]):
+        reg_violations.append(
+            f"{prefix}H4 RMSE {rmse_h4_mm:.2f} mm > {float(reg_bounds['h4_rmse_mm_max']):.1f} mm"
+        )
+    if rmse_h2_mm > float(reg_bounds["h2_rmse_mm_max"]):
+        reg_violations.append(
+            f"{prefix}H2 RMSE {rmse_h2_mm:.2f} mm > {float(reg_bounds['h2_rmse_mm_max']):.1f} mm"
+        )
+    if rmse_p1_plat > float(reg_bounds["p1_plateau_rmse_kpa_max"]):
+        reg_violations.append(
+            f"{prefix}P1 plateau RMSE {rmse_p1_plat:.3f} kPa > "
+            f"{float(reg_bounds['p1_plateau_rmse_kpa_max']):.3f} kPa"
+        )
+    if dvol_abs > float(reg_bounds["mass_conservation_rel_max"]):
+        reg_violations.append(
+            f"{prefix}max |dV/V0| {dvol_abs:.3e} > {float(reg_bounds['mass_conservation_rel_max']):.3e}"
+        )
+    if use_pcg and max_pcg_res is not None:
+        if (not math.isfinite(max_pcg_res)) or max_pcg_res > float(reg_bounds["pcg_poisson_residual_max"]):
+            reg_violations.append(
+                f"{prefix}PCG max Poisson residual {max_pcg_res:.3e} > "
+                f"{float(reg_bounds['pcg_poisson_residual_max']):.3e}"
+            )
+
+    v1_gaps: list[str] = []
+    if p1_peak_rel > float(v1_targets["marin_p1_peak_rel"]):
+        v1_gaps.append(
+            f"{prefix}P1_peak rel error {p1_peak_rel*100:.2f}% > "
+            f"V1 {float(v1_targets['marin_p1_peak_rel'])*100:.1f}%"
+        )
+    if rmse_h4_mm > float(v1_targets["marin_h4_rmse_mm"]):
+        v1_gaps.append(
+            f"{prefix}H4 RMSE {rmse_h4_mm:.2f} mm > V1 {float(v1_targets['marin_h4_rmse_mm']):.1f} mm"
+        )
+    if rmse_h2_mm > float(v1_targets["marin_h2_rmse_mm"]):
+        v1_gaps.append(
+            f"{prefix}H2 RMSE {rmse_h2_mm:.2f} mm > V1 {float(v1_targets['marin_h2_rmse_mm']):.1f} mm"
+        )
+    if dvol_abs > float(v1_targets["mass_conservation_rel"]):
+        v1_gaps.append(
+            f"{prefix}max |dV/V0| {dvol_abs:.3e} > V1 {float(v1_targets['mass_conservation_rel']):.3e}"
+        )
+    if use_pcg and max_pcg_res is not None:
+        if (not math.isfinite(max_pcg_res)) or max_pcg_res > float(v1_targets["poisson_residual_max"]):
+            v1_gaps.append(
+                f"{prefix}PCG residual {max_pcg_res:.3e} > V1 {float(v1_targets['poisson_residual_max']):.3e}"
+            )
+
+    return {
+        "mode": gate_mode,
+        "p1_peak_rel_err": round(p1_peak_rel, 4) if math.isfinite(p1_peak_rel) else p1_peak_rel,
+        "regression_bounds": reg_bounds,
+        "regression_passed": len(reg_violations) == 0,
+        "regression_violations": reg_violations,
+        "v1_targets": {
+            "marin_p1_peak_rel": v1_targets["marin_p1_peak_rel"],
+            "marin_h4_rmse_mm": v1_targets["marin_h4_rmse_mm"],
+            "marin_h2_rmse_mm": v1_targets["marin_h2_rmse_mm"],
+            "mass_conservation_rel": v1_targets["mass_conservation_rel"],
+            "poisson_residual_max": v1_targets["poisson_residual_max"],
+        },
+        "v1_passed": len(v1_gaps) == 0,
+        "v1_gaps": v1_gaps,
+    }

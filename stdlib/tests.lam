@@ -133,3 +133,11 @@ def evalStd15LbmCollide(in15) = {
   val fBlend = lerpC19(fCol, fBb, tBlend)
   ((dOut, oOut), (d3q19Moments(fCol), (d3q19Moments(fBb), d3q19Moments(fBlend))))
 }
+
+def evalStd20Spalding(in20) = {
+  val ((vel, wallNormal), (yWall, (nuMol, yPlusProbe))) = in20
+  val (_, uTan) = wallTanComponent(vel, wallNormal)
+  val (utNut, ypUp) = spaldingWallLaw(uTan, yWall, nuMol)
+  val uPlusInv = spaldingUPlus(yPlusProbe)
+  ((utNut, ypUp), uPlusInv)
+}

@@ -30,7 +30,7 @@ from lam_cache import (
     write_work_digest,
 )
 from lam_cli import find_lam_bin
-from lam_sim import eval_volume_drift, parse_fault_bits
+from lam_sim import eval_marin_accuracy_gate, eval_volume_drift, parse_fault_bits
 import re
 import struct
 import subprocess
@@ -253,6 +253,12 @@ def main():
         "--write-metal-snapshot",
         action="store_true",
         help="Write generated Metal shader snapshot to lam_interfoam/generated_interfoam_pipeline.metal (Jacobi mode only)",
+    )
+    ap.add_argument(
+        "--gate-mode",
+        choices=("regression", "v1"),
+        default="regression",
+        help="Accuracy gate enforcement from validation/baselines.json: 'regression' enforces marin_v1_regression_bounds (including V1 P1 <= 10%%, mass <= 0.1%%, PCG residual <= 1e-6); 'v1' also fails on any gap to future_phase_gates.V1_vof_stage3 H4/H2 targets.",
     )
     args = ap.parse_args()
 
@@ -514,6 +520,33 @@ def main():
     rmse_h2 = float(np.sqrt(np.mean(np.square(h2_errs))))
     rmse_p1_plateau = float(np.sqrt(np.mean(np.square(p1_plateau_errs))))
 
+    baselines_path = os.path.join(ROOT, "validation", "baselines.json")
+    with open(baselines_path, "r", encoding="utf-8") as bf:
+        baselines = json.load(bf)
+
+    p1_exp_25ms = float(_EXP_DATA["P1_25ms_avg_peak_kPa"])
+    rmse_h4_mm = rmse_h4 * 1000.0
+    rmse_h2_mm = rmse_h2 * 1000.0
+    max_abs_dvol = max(abs(h["rel_vol_drift"]) for h in history)
+    max_pcg_res = max(poisson_residuals.values()) if poisson_residuals else None
+
+    accuracy_gate = eval_marin_accuracy_gate(
+        p1_peak_kpa=p1_peak,
+        p1_exp_25ms_kpa=p1_exp_25ms,
+        rmse_h4_m=rmse_h4,
+        rmse_h2_m=rmse_h2,
+        rmse_p1_plateau_kpa=rmse_p1_plateau,
+        max_abs_dvol=max_abs_dvol,
+        baselines=baselines,
+        use_pcg=use_pcg,
+        max_pcg_res=max_pcg_res,
+        gate_mode=args.gate_mode,
+        label="marin573k/sa_pcg" if use_pcg else "marin573k/sa",
+    )
+    p1_peak_rel = accuracy_gate["p1_peak_rel_err"]
+    reg_violations = accuracy_gate["regression_violations"]
+    v1_gaps = accuracy_gate["v1_gaps"]
+
     parity_key = f"parity_10step_{10 * dispatches_per_step}disp"
     summary = {
         "benchmark": "Kleefsman et al. (2005) / SPHERIC Test 2 MARIN 3D Dam-Break With Instrumented Box",
@@ -577,6 +610,7 @@ def main():
             "passed": len(vol_violations) == 0,
             "violations": vol_violations,
         },
+        "accuracy_gate": accuracy_gate,
     }
 
     for tmpf in (init_bin, cur_in, out_c10, out_m10, diag_out, probe_out):
@@ -589,11 +623,19 @@ def main():
     print(
         f"\nSaved {out_json} ({os.path.getsize(out_json):,} bytes)!\n"
         f"  M1 GPU = {ms_per_step:.2f} ms/step ({mcups:.2f} MCUPS, {speedup:.2f}x CPU)\n"
-        f"  P1_peak = {p1_peak:.2f} kPa @ {p1_peak_t:.3f}s (MARIN 1kHz: {_EXP_DATA['P1_raw_1000Hz_peak_kPa']:.2f} kPa, 25ms-avg: {_EXP_DATA['P1_25ms_avg_peak_kPa']:.2f} kPa @ {_EXP_DATA['P1_raw_1000Hz_peak_t_s']:.3f}s)\n"
-        f"  RMSE vs official MARIN: H4 = {rmse_h4*1000:.1f} mm, H2 = {rmse_h2*1000:.1f} mm, P1 plateau (t>=0.5s) = {rmse_p1_plateau:.3f} kPa | u_max = {umax_all:.2f} m/s"
+        f"  P1_peak = {p1_peak:.2f} kPa @ {p1_peak_t:.3f}s (rel={p1_peak_rel*100:.1f}%; MARIN 1kHz: {_EXP_DATA['P1_raw_1000Hz_peak_kPa']:.2f} kPa, 25ms-avg: {_EXP_DATA['P1_25ms_avg_peak_kPa']:.2f} kPa @ {_EXP_DATA['P1_raw_1000Hz_peak_t_s']:.3f}s)\n"
+        f"  RMSE vs official MARIN: H4 = {rmse_h4_mm:.1f} mm, H2 = {rmse_h2_mm:.1f} mm, P1 plateau (t>=0.5s) = {rmse_p1_plateau:.3f} kPa | u_max = {umax_all:.2f} m/s\n"
+        f"  Accuracy regression gate ({args.gate_mode}): {'PASS' if not reg_violations else 'FAIL'} | V1 targets: {'PASS' if not v1_gaps else 'GAPS (' + '; '.join(v1_gaps) + ')'}"
     )
     if vol_violations:
-        raise RuntimeError("Volume conservation gate failed:\n  " + "\n  ".join(vol_violations))
+        print("Volume conservation gate failed:\n  " + "\n  ".join(vol_violations), file=_sys.stderr)
+        raise SystemExit(2)
+    if reg_violations:
+        print("MARIN accuracy regression gate failed:\n  " + "\n  ".join(reg_violations), file=_sys.stderr)
+        raise SystemExit(2)
+    if args.gate_mode == "v1" and v1_gaps:
+        print("MARIN V1 roadmap targets not met:\n  " + "\n  ".join(v1_gaps), file=_sys.stderr)
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
