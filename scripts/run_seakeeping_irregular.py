@@ -468,9 +468,35 @@ def main():
     ap.add_argument("--tank", choices=("head", "basin"), default="head",
                     help="head: 160x32x20 channel (long-crested head seas); basin: 128x64x20 4-wall relaxation basin")
     ap.add_argument("--spread-s", type=float, default=8.0, help="cos-2s spreading exponent for basin short-crested seas")
+    ap.add_argument("--buoy-spec", default=None, help="Configure JONSWAP (Hs, Tp, gamma, spread-s) by fitting a buoy spectrum file (NDBC .data_spec/.swden, CSV, Spotter/CDIP JSON)")
+    ap.add_argument("--swdir", default=None, help="Optional paired NDBC .swdir directional file for --buoy-spec")
+    ap.add_argument("--swr1", default=None, help="Optional paired NDBC .swr1 directional spread file for --buoy-spec")
+    ap.add_argument("--row-index", type=int, default=0, help="Row index in multi-row NDBC file (default: 0)")
+    ap.add_argument("--froude-scale", type=float, default=1.0, help="Froude length scale L_full/L_model for --buoy-spec (default: 1.0)")
+    ap.add_argument("--vessel-heading", type=float, default=0.0, help="Vessel compass heading [deg] for directional --buoy-spec (default: 0.0)")
     ap.add_argument("--write-metal-snapshot", action="store_true",
                     help="Overwrite tracked lam_seakeeping/generated_seakeeping_pipeline.metal during compilation (off by default)")
     args = ap.parse_args()
+
+    if args.buoy_spec:
+        buoy = isea.load_buoy_spectrum(
+            args.buoy_spec, row_index=args.row_index, swdir_path=args.swdir, swr1_path=args.swr1
+        )
+        bfit = isea.fit_jonswap_from_buoy_spectrum(
+            buoy["freq_hz"], buoy["S_f"],
+            dir_deg=buoy.get("dir_deg"), spread_deg=buoy.get("spread_deg"), r1=buoy.get("r1"),
+            vessel_heading_deg=args.vessel_heading, froude_scale=args.froude_scale,
+        )
+        args.hs = bfit["hs"]
+        args.tp = bfit["tp"]
+        args.gamma = bfit["gamma"]
+        if bfit["spread_s"] is not None:
+            args.spread_s = bfit["spread_s"]
+        print(
+            f"Fitted JONSWAP from buoy {args.buoy_spec} (scale 1:{args.froude_scale:.1f}, R2={bfit['r2']:.4f}): "
+            f"full Hs={bfit['hs_full']:.2f}m Tp={bfit['tp_full']:.2f}s -> "
+            f"model Hs={args.hs*100:.2f}cm Tp={args.tp:.2f}s gamma={args.gamma:.2f} spread_s={args.spread_s:.2f}"
+        )
 
     global GRID, BC_MODE
     if args.tank == "basin":

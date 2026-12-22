@@ -40,6 +40,12 @@ from gen_two_level_vof_seakeeping_fixtures import (  # noqa: E402
     analytic_wigley_phi_body,
     build_two_level_brick_py,
 )
+from irregular_sea import (  # noqa: E402
+    jonswap,
+    load_buoy_spectrum,
+    sea_to_sk_cut_comps,
+    synthesize_from_buoy_spectrum,
+)
 from validate_seakeeping_fsi import (  # noqa: E402
     BC_ATMOSPHERE,
     BC_DIRICHLET_INLET,
@@ -634,6 +640,14 @@ def make_basin_grid(dims, dx, z_bot=-0.75, u_inf=0.0, sponge_in=0, sponge_out=0,
 def main() -> int:
     ap = argparse.ArgumentParser(description="Validate Issue #22 Phase 5 in-kernel 6-DOF FSI.")
     ap.add_argument("--backend", default="c", choices=["c", "metal"])
+    ap.add_argument("--buoy-spec", default=None, help="Optional buoy spectrum file (NDBC .data_spec/.swden, CSV, Spotter/CDIP JSON) for Test 5")
+    ap.add_argument("--swdir", default=None, help="Optional paired NDBC .swdir directional file for --buoy-spec")
+    ap.add_argument("--swr1", default=None, help="Optional paired NDBC .swr1 directional spread file for --buoy-spec")
+    ap.add_argument("--row-index", type=int, default=0, help="Row index in multi-row NDBC file (default: 0)")
+    ap.add_argument("--sea-mode", default="jonswap", choices=["jonswap", "empirical"], help="Buoy spectrum synthesis mode (default: jonswap)")
+    ap.add_argument("--froude-scale", type=float, default=30.0, help="Froude length scale L_full/L_model for buoy spectrum (default: 30.0)")
+    ap.add_argument("--vessel-heading", type=float, default=270.0, help="Vessel compass heading deg for directional buoy spectra (default: 270.0)")
+    ap.add_argument("--k-comp", type=int, default=32, help="Number of irregular Airy wave components K (default: 32)")
     args = ap.parse_args()
 
     lam_bin = find_lam_bin(ROOT)
@@ -914,6 +928,92 @@ def main() -> int:
         assert roll_amp_ob > 0.15, f"Expected nonzero roll excitation in 135 deg oblique sea, got {roll_amp_ob} deg"
         assert max_surge_ob < 0.35 and max_sway_ob < 0.45, "Moored surge/sway hit safety wall!"
         print("  PASS: Wigley IV head-sea & 6-DOF oblique-sea wave responses verified!")
+
+        # =====================================================================
+        # Test 5: Irregular JONSWAP / Buoy-Spectrum 6-DOF Wave Response (seaEnable=1)
+        # =====================================================================
+        print("\n=== Test 5: Irregular JONSWAP / Buoy-Spectrum 6-DOF Wave Response (seaEnable=1) ===")
+        if args.buoy_spec:
+            buoy_in = load_buoy_spectrum(
+                args.buoy_spec, row_index=args.row_index, swdir_path=args.swdir, swr1_path=args.swr1
+            )
+            buoy_label = os.path.basename(args.buoy_spec)
+        else:
+            # Representative NDBC-46026-style 46-bin directional ocean buoy spectrum
+            # (full-scale Hs=2.40 m, Tp=8.20 s, gamma=3.3, NW waves 315 deg, cos-2s s=8)
+            f_buoy = np.array([
+                0.0325, 0.0375, 0.0425, 0.0475, 0.0525, 0.0575, 0.0625, 0.0675, 0.0725, 0.0775,
+                0.0825, 0.0875, 0.0925, 0.1000, 0.1100, 0.1200, 0.1300, 0.1400, 0.1500, 0.1600,
+                0.1700, 0.1800, 0.1900, 0.2000, 0.2100, 0.2200, 0.2300, 0.2400, 0.2500, 0.2600,
+                0.2700, 0.2800, 0.2900, 0.3000, 0.3100, 0.3200, 0.3300, 0.3400, 0.3500, 0.3650,
+                0.3850, 0.4050, 0.4250, 0.4450, 0.4650, 0.4850,
+            ], dtype=np.float64)
+            s_f_buoy = jonswap(2.0 * math.pi * f_buoy, 2.40, 8.20, 3.30) * (2.0 * math.pi)
+            buoy_in = {
+                "freq_hz": f_buoy,
+                "S_f": s_f_buoy,
+                "dir_deg": np.full_like(f_buoy, 315.0),
+                "spread_deg": None,
+                "r1": np.full_like(f_buoy, 8.0 / 9.0),
+            }
+            buoy_label = "synthetic NDBC 46-bin directional buoy"
+
+        sea_buoy = synthesize_from_buoy_spectrum(
+            buoy_in,
+            h=depth_w,
+            u_inf=u0_w,
+            mode=args.sea_mode,
+            k_comp=args.k_comp,
+            vessel_heading_deg=args.vessel_heading,
+            froude_scale=args.froude_scale,
+            seed=7,
+        )
+        bfit = sea_buoy["buoy_fit"]
+        sea_comps_5 = sea_to_sk_cut_comps(sea_buoy)
+        wave_zero_5 = dict(amp=0.0, kx=1.0, ky=0.0, omega0=0.0, omegaE=0.0, phase0=0.0, depth=depth_w)
+        sp_str = "None" if sea_buoy["spread_s"] is None else f"{sea_buoy['spread_s']:.2f}"
+        print(
+            f"  Buoy ({buoy_label}, scale=1:{args.froude_scale:.0f}, mode={args.sea_mode}, K={len(sea_comps_5)}): "
+            f"full Hs={bfit['hs_full']:.2f}m Tp={bfit['tp_full']:.2f}s gamma={bfit['gamma']:.2f} (R2={bfit['r2']:.4f}) -> "
+            f"model Hs={sea_buoy['hs']*100:.2f}cm Tp={sea_buoy['tp']:.2f}s beta={sea_buoy['beta_deg']:.1f}deg "
+            f"spread_s={sp_str}"
+        )
+
+        # Verify 4-step evolve vs host-stepped parity with active K-component JONSWAP sea
+        v_ev5, dm_ev5 = pack_6dof_evolve_input(
+            pts_w, bc_w, sp_w, a_w, v_w, p_w, rig_upright, dims_w, dx_w, dt_w, 4,
+            phys_w, rcfg_ob, wigley, wave=wave_zero_5, sea_comps=sea_comps_5, sea_enable=1, eps_sdf=0.16,
+        )
+        out_ev5_raw, _ = run_compiled(k_ev6, args.backend, v_ev5, dm_ev5, 21, work_dir)
+        out_ev5 = unpack_6dof_out(out_ev5_raw)
+        tr_ev5, _, _ = run_step_trace(
+            step_lib, pts_w, bc_w, sp_w, a_w, v_w, p_w, rig_upright, dims_w, dx_w, dt_w, 4,
+            phys_w, rcfg_ob, wigley, wave=wave_zero_5, sea_comps=sea_comps_5, sea_enable=1, eps_sdf=0.16,
+        )
+        cg_diff_5 = max(abs(out_ev5["cg"][i] - float(tr_ev5[-1, 1 + i])) for i in range(3))
+        assert cg_diff_5 < 1e-12, f"JONSWAP evolve vs step mismatch: {cg_diff_5}"
+
+        # Run 140-step moored 6-DOF irregular JONSWAP sea rollout
+        tr_ir, _, ms_ir = run_step_trace(
+            step_lib, pts_w, bc_w, sp_w, a_w, v_w, p_w, rig_upright, dims_w, dx_w, dt_w, n_w,
+            phys_w, rcfg_ob, wigley, wave=wave_zero_5, sea_comps=sea_comps_5, sea_enable=1, eps_sdf=0.16,
+        )
+        z_ir = tr_ir[sl, 3]
+        roll_ir = np.array([math.degrees(quat_to_euler_zyx(tuple(tr_ir[i, 4:8]))[0]) for i in range(n_w // 2, n_w)])
+        pitch_ir = np.array([math.degrees(quat_to_euler_zyx(tuple(tr_ir[i, 4:8]))[1]) for i in range(n_w // 2, n_w)])
+        rms_heave_ir = float(np.std(z_ir))
+        rms_roll_ir = float(np.std(roll_ir))
+        rms_pitch_ir = float(np.std(pitch_ir))
+        max_surge_ir = float(np.max(np.abs(tr_ir[:, 1])))
+        max_sway_ir = float(np.max(np.abs(tr_ir[:, 2])))
+        print(
+            f"  Irregular 6-DOF moored rollout ({n_w} steps, {ms_ir:.0f} ms, step/evolve cg_diff={cg_diff_5:.2e}): "
+            f"sigma_heave={rms_heave_ir*100:.2f} cm, sigma_roll={rms_roll_ir:.2f} deg, "
+            f"sigma_pitch={rms_pitch_ir:.2f} deg, max|surge|={max_surge_ir:.3f} m, max|sway|={max_sway_ir:.3f} m"
+        )
+        assert rms_heave_ir > 1e-4 and rms_roll_ir > 0.05 and rms_pitch_ir > 0.05, "Expected active 6-DOF irregular sea excitation"
+        assert max_surge_ir < 0.35 and max_sway_ir < 0.45, "Irregular sea moored surge/sway hit safety wall!"
+        print("  PASS: Irregular JONSWAP / buoy-spectrum 6-DOF FSI rollout & step/evolve parity verified!")
 
     print("\nALL PHASE 5 IN-KERNEL 6-DOF FSI VALIDATION BENCHMARKS PASSED.")
     return 0
