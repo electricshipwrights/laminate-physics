@@ -151,30 +151,9 @@ def waveIbDoubleVec2DFinalX[NF](
   v.view.zip(m.view).zip(vPrev).map { (vm, vp) => vm._1.x + vm._2.r0.dot(vp) }.toBuf
 }
 
-// Branchless fixed-depth 2D Kogge-Stone completions returning only scalar `.x` (`Buf[F64, NF]`):
-// selected OUTSIDE `Solver.bicgstab` so Metal GPU executes zero host-sync branches inside Krylov iterations.
-def waveIbFinishKs3X[N, NF](
-  v1:     Buf[Vec3[F64], NF],
-  sys:    WaveCutCoeffs[N, NF],
-  dimsFs: (I32, I32, I32),
-): Buf[F64, NF] = {
-  val v2 = waveIbDoubleVec2D(v1, sys.m1, dimsFs, 2)
-  waveIbDoubleVec2DFinalX(v2, sys.m2, dimsFs, 4)
-}
-
-def waveIbFinishKs7X[N, NF](
-  v1:     Buf[Vec3[F64], NF],
-  sys:    WaveCutCoeffs[N, NF],
-  dimsFs: (I32, I32, I32),
-): Buf[F64, NF] = {
-  val v2 = waveIbDoubleVec2D(v1, sys.m1, dimsFs, 2)
-  val v3 = waveIbDoubleVec2D(v2, sys.m2, dimsFs, 4)
-  val v4 = waveIbDoubleVec2D(v3, sys.m3, dimsFs, 8)
-  val v5 = waveIbDoubleVec2D(v4, sys.m4, dimsFs, 16)
-  val v6 = waveIbDoubleVec2D(v5, sys.m5, dimsFs, 32)
-  waveIbDoubleVec2DFinalX(v6, sys.m6, dimsFs, 64)
-}
-
+// Branchless 9-level 2D Kogge-Stone completion returning only scalar `.x` (`Buf[F64, NF]`, `nx <= 512`):
+// single-branch `Solver.bicgstab` avoids 3x codegen/binary bloat on C99 and host-sync branches on Metal;
+// steps with `stride >= nx` read `Halo.Zero` (`0.0`), so guarded `m3..m8` in assembly stay mathematically exact.
 def waveIbFinishKs9X[N, NF](
   v1:     Buf[Vec3[F64], NF],
   sys:    WaveCutCoeffs[N, NF],
@@ -327,6 +306,7 @@ def waveIbApplyOpScaled[N, NF](
 ): Buf[F64, N] = {
   val dimsFs = (dims._1, dims._2, 1)
   val vFs = fsMap.map { idx => v(idx) }
+  val vZmFs = fsMap.map { idx => v(idx - 1) }
 
   val fXm = vFs.view.shift3d(dimsFs, (-1, 0, 0), Halo.Zero)
   val fXp = vFs.view.shift3d(dimsFs, (1, 0, 0), Halo.Zero)
@@ -337,13 +317,12 @@ def waveIbApplyOpScaled[N, NF](
 
   val fsRow = vFs.view
     .zip(fXm.zip(fXp).zip(fXm2.zip(fXm3)))
-    .zip(fYm.zip(fYp).zip(fsMap.view))
+    .zip(fYm.zip(fYp).zip(vZmFs.view))
     .zip(sys.fsW1p.view.zip(sys.fsW23.view))
     .zip(sys.fsGyS.view.zip(sys.fsGzReS.view).zip(sys.fsActive.view))
     .map { (rest, gza) =>
-      val (((vc, ((xm, xp), (xm2, xm3))), ((ym, yp), idx)), (w1p, w23)) = rest
+      val (((vc, ((xm, xp), (xm2, xm3))), ((ym, yp), zm)), (w1p, w23)) = rest
       val ((gys, gzre), act) = gza
-      val zm = v(idx - 1)
       val row = vc + w1p.re * xm + w1p.im * xp + w23.re * xm2 + w23.im * xm3 - gys.re * ym - gys.im * yp - gzre * zm
       select(act > 0.5, row, vc)
     }.toBuf
@@ -485,35 +464,7 @@ def waveIbRb4Sweeps[N, NF](
   waveIbRb2Sweeps(u4, r, sys, dims)
 }
 
-def waveIbPrecondScaledKs3[N, NF](
-  r: Buf[F64, N], sys: WaveCutCoeffs[N, NF], fsMap: Buf[I32, NF], dims: (I32, I32, I32), dimsFs: (I32, I32, I32),
-): Buf[F64, N] = {
-  val rFs = fsMap.map { idx => r(idx) }
-  val (fs1, uFs1) = waveIbFsZeroMerge(r, waveIbFinishKs3X(waveIbFsStep1FromScalar(rFs, sys, dimsFs), sys, dimsFs), sys)
-  val p1 = waveIbRb4Sweeps(fs1, r, sys, dims)
-  val (fs2, uFs2) = waveIbFsMerge(p1, r, waveIbFinishKs3X(waveIbFsStep1(p1, uFs1, rFs, sys, fsMap, dimsFs), sys, dimsFs), sys)
-  val p2 = waveIbRb4Sweeps(fs2, r, sys, dims)
-  val (fs3, uFs3) = waveIbFsMerge(p2, r, waveIbFinishKs3X(waveIbFsStep1(p2, uFs2, rFs, sys, fsMap, dimsFs), sys, dimsFs), sys)
-  val p3 = waveIbRb4Sweeps(fs3, r, sys, dims)
-  val (fs4, _) = waveIbFsMerge(p3, r, waveIbFinishKs3X(waveIbFsStep1(p3, uFs3, rFs, sys, fsMap, dimsFs), sys, dimsFs), sys)
-  waveIbRb4Sweeps(fs4, r, sys, dims)
-}
-
-def waveIbPrecondScaledKs7[N, NF](
-  r: Buf[F64, N], sys: WaveCutCoeffs[N, NF], fsMap: Buf[I32, NF], dims: (I32, I32, I32), dimsFs: (I32, I32, I32),
-): Buf[F64, N] = {
-  val rFs = fsMap.map { idx => r(idx) }
-  val (fs1, uFs1) = waveIbFsZeroMerge(r, waveIbFinishKs7X(waveIbFsStep1FromScalar(rFs, sys, dimsFs), sys, dimsFs), sys)
-  val p1 = waveIbRb4Sweeps(fs1, r, sys, dims)
-  val (fs2, uFs2) = waveIbFsMerge(p1, r, waveIbFinishKs7X(waveIbFsStep1(p1, uFs1, rFs, sys, fsMap, dimsFs), sys, dimsFs), sys)
-  val p2 = waveIbRb4Sweeps(fs2, r, sys, dims)
-  val (fs3, uFs3) = waveIbFsMerge(p2, r, waveIbFinishKs7X(waveIbFsStep1(p2, uFs2, rFs, sys, fsMap, dimsFs), sys, dimsFs), sys)
-  val p3 = waveIbRb4Sweeps(fs3, r, sys, dims)
-  val (fs4, _) = waveIbFsMerge(p3, r, waveIbFinishKs7X(waveIbFsStep1(p3, uFs3, rFs, sys, fsMap, dimsFs), sys, dimsFs), sys)
-  waveIbRb4Sweeps(fs4, r, sys, dims)
-}
-
-// Branchless 4x4 9-level preconditioner (`nx <= 512`), shared by primal `nx > 128` and `@grad` `wave_ib_objective_f64`.
+// Branchless 4x4 9-level preconditioner (`nx <= 512`), shared by primal and `@grad` solves.
 def waveIbPrecondScaledKs9[N, NF](
   r: Buf[F64, N], sys: WaveCutCoeffs[N, NF], fsMap: Buf[I32, NF], dims: (I32, I32, I32), dimsFs: (I32, I32, I32),
 ): Buf[F64, N] = {
@@ -543,42 +494,10 @@ def waveIbPrecondEq[N, NF](
 
 // Solves the left-diagonally row-scaled, unit-RHS-normalized 3D cut-cell Dawson system
 // `(D^-1 A) (phi / ||b_s||) = b_s / ||b_s||` via preconditioned BiCGSTAB.
-// Dispatches Kogge-Stone tier (`nx <= 8`, `nx <= 128`, `nx <= 512`) ONCE outside `Solver.bicgstab`
-// so Metal GPU encodes zero host-sync branches inside Krylov iterations.
+// Uses a single branchless `Solver.bicgstab` with `waveIbPrecondScaledKs9` (compact C99/Metal codegen,
+// zero host-sync branches inside Krylov iterations, and shared with `@grad` `wave_ib_objective_f64`).
 // Guards `dims._1 <= 512`: passing `nx > 512` triggers `FAULT_DOMAIN`.
 def waveIbSolveCore[N, NF](
-  sys:     WaveCutCoeffs[N, NF],
-  fsMap:   Buf[I32, NF],
-  dims:    (I32, I32, I32),
-  bicgTol: F64,
-  maxIt:   I32,
-): Buf[F64, N] = {
-  val bSafe = sys.rhsS.map { v => v * v }.sum.sqrt.max(1e-24)
-  val (rhsUnit, x0) = sys.rhsS.view.map { v => (v / bSafe, 0.0) }.unzipToBuf
-  val nx = dims._1
-  val dimsFs = (nx, dims._2, 1)
-  val tolChecked = select(nx <= 512, bicgTol, -1.0)
-  val phiUnit = if (nx <= 8) {
-    Solver.bicgstab(rhsUnit, x0, tolChecked, maxIt)(
-      operator = { v => waveIbApplyOpScaled(v, sys, fsMap, dims) },
-      precond = { rs => waveIbPrecondScaledKs3(rs, sys, fsMap, dims, dimsFs) },
-    )
-  } else if (nx <= 128) {
-    Solver.bicgstab(rhsUnit, x0, tolChecked, maxIt)(
-      operator = { v => waveIbApplyOpScaled(v, sys, fsMap, dims) },
-      precond = { rs => waveIbPrecondScaledKs7(rs, sys, fsMap, dims, dimsFs) },
-    )
-  } else {
-    Solver.bicgstab(rhsUnit, x0, tolChecked, maxIt)(
-      operator = { v => waveIbApplyOpScaled(v, sys, fsMap, dims) },
-      precond = { rs => waveIbPrecondScaledKs9(rs, sys, fsMap, dims, dimsFs) },
-    )
-  }
-  phiUnit.map { v => v * bSafe }
-}
-
-// Differentiable solver variant: single-branch `Solver.bicgstab` with branch-free transpose preconditioner.
-def waveIbSolveCoreGrad[N, NF](
   sys:     WaveCutCoeffs[N, NF],
   fsMap:   Buf[I32, NF],
   dims:    (I32, I32, I32),
@@ -725,7 +644,7 @@ kernel def wave_ib_objective_f64[N, NF, P, S, C](
 ): F64 = {
   val grid = waveIbPrepareStaticGrid(metrics, fsMap)
   val sys = waveIbAssembleCutSystem(metrics, grid, fsMap, dims, flow, pool, slots, coarse, brickDims, brickGeom, pose)
-  val phi = waveIbSolveCoreGrad(sys, fsMap, dims, bicgTol, flow.bicgMaxIt)
+  val phi = waveIbSolveCore(sys, fsMap, dims, bicgTol, flow.bicgMaxIt)
   val forces = waveIbExtractForces(phi, sys.chi, metrics, dims, flow, pose.cg)
   forces.rw + wRp * forces.rp + wFz * forces.fz + wMy * forces.my
 }

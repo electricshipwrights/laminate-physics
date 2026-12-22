@@ -100,7 +100,8 @@ def waveIbObjectiveCore[N, NF, P, S, C](
   wFz:       F64,
   wMy:       F64,
 ): F64 = {
-  val sys = waveIbAssembleCutSystem(metrics, fsMap, dims, flow, pool, slots, coarse, brickDims, brickGeom, pose)
+  val grid = waveIbPrepareStaticGrid(metrics, fsMap)
+  val sys = waveIbAssembleCutSystem(metrics, grid, fsMap, dims, flow, pool, slots, coarse, brickDims, brickGeom, pose)
   val phi = waveIbSolveCore(sys, fsMap, dims, bicgTol, flow.bicgMaxIt)
   val forces = waveIbExtractForces(phi, sys.chi, metrics, dims, flow, pose.cg)
   forces.rw + wRp * forces.rp + wFz * forces.fz + wMy * forces.my
@@ -129,7 +130,8 @@ kernel def wave_ib_export_fields_f64[N, NF, P, S, C](
   wFz:       F64,
   wMy:       F64,
 ): WaveIbFieldExport[NF, P, C] = {
-  val sys = waveIbAssembleCutSystem(metrics, fsMap, dims, flow, pool, slots, coarse, brickDims, brickGeom, pose)
+  val grid = waveIbPrepareStaticGrid(metrics, fsMap)
+  val sys = waveIbAssembleCutSystem(metrics, grid, fsMap, dims, flow, pool, slots, coarse, brickDims, brickGeom, pose)
   val phi = waveIbSolveCore(sys, fsMap, dims, bicgTol, flow.bicgMaxIt)
   val phiFs = fsMap.map { idx => phi(idx) }
   val (obj, tape) = waveIbObjectiveCore.fwd(metrics, fsMap, dims, flow, bicgTol, pool, slots, coarse, brickDims, brickGeom, pose, wRp, wFz, wMy)
@@ -205,10 +207,15 @@ def main() -> int:
     need_build = (not os.path.isfile(bench_c)) or (os.path.getmtime(bench_c) < os.path.getmtime(corpus))
     if need_build:
         wrapper_lay = os.path.join(ROOT, "lam_wave_ib", "_tmp_wave_ib_export.lay")
+        wrapper_lam = os.path.join(ROOT, "lam_wave_ib", "_tmp_wave_ib_export.lam")
+        src_lam = os.path.join(ROOT, "lam_wave_ib", "wave_ib.lam")
         extra = _EXTRA_FSMAP if has_fsmap else _EXTRA_MAIN
         try:
             with open(wrapper_lay, "w", encoding="utf-8") as wf:
                 wf.write(base_src + extra)
+            if os.path.isfile(src_lam):
+                with open(src_lam, "r", encoding="utf-8") as sf, open(wrapper_lam, "w", encoding="utf-8") as df:
+                    df.write(sf.read())
             lam_bin = find_lam_bin(ROOT)
             compile_kernel(
                 lam_bin,
@@ -221,8 +228,9 @@ def main() -> int:
                 build_metal=False,
             )
         finally:
-            if os.path.exists(wrapper_lay):
-                os.unlink(wrapper_lay)
+            for tmp_p in (wrapper_lay, wrapper_lam):
+                if os.path.exists(tmp_p):
+                    os.unlink(tmp_p)
 
     vals, dims = pack_wave_ib_forces_input(grid, flow, brick, demi_off=args.demi, pivot=pivot)
     if has_fsmap:
