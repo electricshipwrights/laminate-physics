@@ -120,6 +120,10 @@ def ifSaAxisMom(c, cm, cp, va, ax, muC, invDx) = {
   val fm = (velC - cm._2._1) * (mufM * invDx)
   // Consistent no-slip tangential wall shear tau_w = -mu_C * u_tan / (0.5 * dx) on solid faces
   // (exact Newton's-3rd-law counterpart to `if6ForceCell`; normal viscous flux on walls is 0).
+  // Note: `muC = muOf(alpha) + rhoC * nuNew` includes eddy viscosity, and this simplified SA-style
+  // variant has no wall-distance damping (`d`/`fw`), so `nuT` does not vanish at solid walls; wall
+  // friction magnitude on the SA path is therefore governed by the eddy-viscosity floor/cap rather
+  // than a calibrated wall model (e.g. ~200x higher than Vreman-LES laminar wall friction in Test 2a).
   val wallF = axisTan(velC, ax) * (-2.0 * muC * invDx * (wallP + wallM))
   (advQ, fp - fm + wallF)
 }
