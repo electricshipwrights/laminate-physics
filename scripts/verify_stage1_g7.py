@@ -877,6 +877,19 @@ def verify_kochin_f32_scale(lam_bin: str, backends: list[str], build_root: str, 
                 )
 
 
+def resolve_build_dir(build_dir_arg: str | None) -> str:
+    """
+    Resolve `--build-dir` to a per-user private subdirectory so passing a shared
+    or system directory (e.g. a 0775 team directory or `/tmp`) never mutates its
+    permissions or fails ownership/symlink checks in `lam_cache`.
+    """
+    if build_dir_arg is None:
+        return os.path.join(user_cache_root(), "verify_stage1_g7")
+    os.makedirs(build_dir_arg, exist_ok=True)
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    return os.path.join(os.path.realpath(build_dir_arg), f"verify_stage1_g7-{uid}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Verify Stage-1 Froude BEM derivatives, near-pair contract, and P=806 Kochin F32 accuracy.")
     ap.add_argument("--backend", default="all", choices=["c", "metal", "all"], help="Backends to verify (default: all)")
@@ -887,13 +900,13 @@ def main() -> int:
     ap.add_argument(
         "--build-dir",
         default=None,
-        help="Reusable cache root for compiled runners (default: per-user private cache under lam_cache.user_cache_root())",
+        help="Parent directory for private compiled runner cache subdir (default: per-user private cache under lam_cache.user_cache_root())",
     )
     args = ap.parse_args()
 
     lam_bin = find_lam_bin(ROOT)
     backends = ["c", "metal"] if args.backend == "all" else [args.backend]
-    build_dir = args.build_dir if args.build_dir is not None else os.path.join(user_cache_root(), "verify_stage1_g7")
+    build_dir = resolve_build_dir(args.build_dir)
 
     if not args.skip_froude:
         verify_froude_stage1(lam_bin, backends, build_dir, args.compile_only, args.rebuild)

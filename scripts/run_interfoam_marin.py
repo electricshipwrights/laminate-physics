@@ -24,6 +24,7 @@ from lam_cache import (
     compute_source_digest,
     ensure_cached_kernel,
     ensure_cached_pipeline,
+    invalidate_work_digest,
     user_work_dir,
     verify_work_digest,
     write_work_digest,
@@ -321,13 +322,14 @@ def main():
     out_c10 = os.path.join(work_dir, "out_c10.bin")
     c10_txt = os.path.join(work_dir, "out_c10.txt")
     c10_fresh = False
-    if not args.force_compile and os.path.exists(out_c10) and os.path.exists(c10_txt):
+    if not args.force_compile and os.path.exists(init_bin) and os.path.exists(out_c10) and os.path.exists(c10_txt):
         try:
             verify_work_digest(work_dir, work_digest, context="run_interfoam_marin c10")
             c10_fresh = True
         except RuntimeError:
             c10_fresh = False
     if not c10_fresh:
+        invalidate_work_digest(work_dir)
         write_full_input(init_bin, cells_np, tail_bytes)
         print(f"2. Running 10-step ({10 * dispatches_per_step}-stage) C99 -O3 reference on 573,440 cells...")
         res_c = subprocess.run([pipe_c, init_bin, out_c10, "10"], capture_output=True, text=True, check=True)

@@ -20,6 +20,7 @@ from lam_cache import (
     compute_source_digest,
     ensure_cached_kernel,
     ensure_cached_pipeline,
+    invalidate_work_digest,
     user_work_dir,
     verify_work_digest,
     write_work_digest,
@@ -310,13 +311,14 @@ def main():
     out_c5 = os.path.join(work_dir, "out_c5.bin")
     in_c5 = os.path.join(work_dir, "in_c5.bin")
     c5_fresh = False
-    if not args.force_compile and os.path.exists(c5_txt) and os.path.exists(out_c5):
+    if not args.force_compile and os.path.exists(in_c5) and os.path.exists(c5_txt) and os.path.exists(out_c5):
         try:
             verify_work_digest(work_dir, work_digest, context="run_interfoam_ventilation c5")
             c5_fresh = True
         except RuntimeError:
             c5_fresh = False
     if not c5_fresh:
+        invalidate_work_digest(work_dir)
         cells_sh, _, _, _, _, _, _, _ = build_1m_towing_state(nx, ny, nz, dx, u_inf, 0.28)
         tail_sh = pack_tail_bytes(dims, (dt, dx, u_inf, 1.0, 0.75, 0.45))
         write_full_input(in_c5, cells_sh, tail_sh)
