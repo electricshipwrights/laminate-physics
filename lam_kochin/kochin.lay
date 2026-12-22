@@ -63,15 +63,18 @@ kernel def k5_kelvin_wake[M, Q](
   val xSrcMean = kCfg.xSrcMean
   val ySym = kCfg.ySym
   val nu = grav / (vel * vel)
-  val pref = grav / (Pi * vel * vel * vel * nu.sqrt)
+  val sqrtNu = nu.sqrt
+  val invSqrtNu = 1.0 / sqrtNu
+  val invKCap = 1.0 / kCap
+  val pref = grav * invSqrtNu / (Pi * vel * vel * vel)
   val modes = spectrum.zip(sigmaWeights).map { (amp, sw) =>
-    val (kxy, (lw, fAmp)) = kelvinPrepMode(amp, sw, nu, kCap, ySym)
-    KelvinModeData(kxy, lw, fAmp)
+    val (kxy, scaled) = kelvinPrepMode(amp, sw, nu, sqrtNu, invSqrtNu, invKCap, pref, ySym)
+    KelvinModeData(kxy, scaled)
   }.toBuf
   val rawField = xyPoints.reduce2d(modes, 0.0) { (xy, md) =>
-    kelvinPointModeContrib(xy, (md.kxy, (md.lw, md.amps)))
+    kelvinPointModeContrib(xy, md.kxy, md.amps, ySym)
   }
   xyPoints.zip(rawField).map { (xy, acc) =>
-    kelvinEnvelope(xy.re, xSrcMean) * pref * acc
+    kelvinEnvelope(xy.re, xSrcMean) * acc
   }.toBuf
 }
