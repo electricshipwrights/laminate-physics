@@ -140,8 +140,17 @@ HULLS = {
 
 
 # =============================================================================
-# Checks
+# Checks & explicit quality gates (REVIEW P3: Baked brick accuracy)
 # =============================================================================
+
+# Quadratic B-spline interpolation rounds sharp 90-deg edges (transom, stem, keel) by ~0.35h-0.45h
+# locally while staying O(h^2)-accurate (p50 <= 0.01h) across smooth hull surfaces.
+GATE_IN_BAND_P50_OVER_H = 0.02
+GATE_IN_BAND_P99_OVER_H = 0.30
+GATE_IN_BAND_MAX_OVER_H = 0.50
+GATE_OUTSIDE_FAR_REL_MAX = 0.10
+GATE_VOLUME_REL_MAX = 0.02
+
 
 def _near_surface_points(hull, n, spread, rng):
     """Random points within `spread` of random boundary triangles (area-weighted)."""
@@ -155,7 +164,19 @@ def _near_surface_points(hull, n, spread, rng):
     return pts + rng.uniform(-spread, spread, size=(n, 3))
 
 
-def check_brick(name, hull, info, base, n_pts=20000, seed=0):
+def check_brick(
+    name,
+    hull,
+    info,
+    base,
+    n_pts=20000,
+    seed=0,
+    max_band_p50_over_h=GATE_IN_BAND_P50_OVER_H,
+    max_band_p99_over_h=GATE_IN_BAND_P99_OVER_H,
+    max_band_max_over_h=GATE_IN_BAND_MAX_OVER_H,
+    max_outside_far_rel=GATE_OUTSIDE_FAR_REL_MAX,
+    max_vol_rel=GATE_VOLUME_REL_MAX,
+):
     rng = np.random.default_rng(seed)
     br = read_two_level_brick_laminate(base)
     h = br["fine_spacing"][0]
@@ -165,7 +186,7 @@ def check_brick(name, hull, info, base, n_pts=20000, seed=0):
     c_lo = np.array(br["coarse_origin"])
     c_hi = c_lo + (np.array(br["coarse_dims"]) - 1) * np.array(br["coarse_spacing"])
     results = {}
-    ok = True
+    failures = []
 
     # Points: near the surface (in and just beyond the band), uniform in the fine box, and
     # uniform in the coarse box (which reaches beyond the fine box).
@@ -184,21 +205,45 @@ def check_brick(name, hull, info, base, n_pts=20000, seed=0):
     miss = int((in_band & (slot < 0)).sum())
     results["in_band_points"] = int(in_band.sum())
     results["in_band_not_in_stored_block"] = miss
-    ok &= miss == 0
+    if results["in_band_points"] == 0:
+        failures.append("in_band_points == 0")
+    if miss != 0:
+        failures.append(f"in_band_not_in_stored_block={miss} > 0")
     err_band = np.abs(phi_b - phi_x)[in_band]
-    results["in_band_abs_err_p50_over_h"] = float(np.percentile(err_band, 50) / h)
-    results["in_band_abs_err_p99_over_h"] = float(np.percentile(err_band, 99) / h)
-    results["in_band_abs_err_max_over_h"] = float(err_band.max() / h)
+    if err_band.size > 0:
+        results["in_band_abs_err_p50_over_h"] = float(np.percentile(err_band, 50) / h)
+        results["in_band_abs_err_p99_over_h"] = float(np.percentile(err_band, 99) / h)
+        results["in_band_abs_err_max_over_h"] = float(err_band.max() / h)
+    else:
+        results["in_band_abs_err_p50_over_h"] = float("inf")
+        results["in_band_abs_err_p99_over_h"] = float("inf")
+        results["in_band_abs_err_max_over_h"] = float("inf")
+    if results["in_band_abs_err_p50_over_h"] > max_band_p50_over_h:
+        failures.append(
+            f"in_band_abs_err_p50_over_h={results['in_band_abs_err_p50_over_h']:.4f} > {max_band_p50_over_h}"
+        )
+    if results["in_band_abs_err_p99_over_h"] > max_band_p99_over_h:
+        failures.append(
+            f"in_band_abs_err_p99_over_h={results['in_band_abs_err_p99_over_h']:.4f} > {max_band_p99_over_h}"
+        )
+    if results["in_band_abs_err_max_over_h"] > max_band_max_over_h:
+        failures.append(
+            f"in_band_abs_err_max_over_h={results['in_band_abs_err_max_over_h']:.4f} > {max_band_max_over_h}"
+        )
 
     far = a > h
     wrong_sign = int((far & (np.sign(phi_b) != np.sign(phi_x))).sum())
     results["sign_wrong_beyond_h"] = wrong_sign
-    ok &= wrong_sign == 0
+    if wrong_sign != 0:
+        failures.append(f"sign_wrong_beyond_h={wrong_sign} > 0")
 
     out_far = (phi_x > band)
     rel = np.abs(phi_b - phi_x)[out_far] / phi_x[out_far]
     results["outside_beyond_band_rel_err_max"] = float(rel.max()) if rel.size else 0.0
-    ok &= results["outside_beyond_band_rel_err_max"] <= 0.10
+    if results["outside_beyond_band_rel_err_max"] > max_outside_far_rel:
+        failures.append(
+            f"outside_beyond_band_rel_err_max={results['outside_beyond_band_rel_err_max']:.4f} > {max_outside_far_rel}"
+        )
     # Deep interior: not part of the format contract (which bounds the outside only); reported.
     in_far = (phi_x < -band)
     rel_in = np.abs(phi_b - phi_x)[in_far] / -phi_x[in_far]
@@ -228,8 +273,20 @@ def check_brick(name, hull, info, base, n_pts=20000, seed=0):
     results["volume_brick_vs_table_rel"] = vol / v_pl - 1.0
     if "volume_ref_m3" in info:
         results["volume_table_vs_ref_rel"] = v_pl / info["volume_ref_m3"] - 1.0
-    ok &= abs(results["volume_brick_vs_table_rel"]) <= 0.02
-    results["ok"] = bool(ok)
+    if abs(results["volume_brick_vs_table_rel"]) > max_vol_rel:
+        failures.append(
+            f"|volume_brick_vs_table_rel|={abs(results['volume_brick_vs_table_rel']):.4f} > {max_vol_rel}"
+        )
+
+    results["gates"] = {
+        "in_band_abs_err_p50_over_h_max": max_band_p50_over_h,
+        "in_band_abs_err_p99_over_h_max": max_band_p99_over_h,
+        "in_band_abs_err_max_over_h_max": max_band_max_over_h,
+        "outside_beyond_band_rel_err_max": max_outside_far_rel,
+        "volume_brick_vs_table_rel_max": max_vol_rel,
+    }
+    results["failures"] = failures
+    results["ok"] = len(failures) == 0
     return results
 
 
@@ -277,6 +334,8 @@ def main() -> int:
                   f"far rel max out {res['outside_beyond_band_rel_err_max'] * 100:.2f}% "
                   f"in {res['inside_beyond_band_rel_err_max'] * 100:.2f}%  "
                   f"vol brick vs table {res['volume_brick_vs_table_rel'] * 100:+.2f}%{vr}")
+            if res["failures"]:
+                print(f"[{name}]   GATE FAILURES: {', '.join(res['failures'])}")
     return 0 if all_ok else 1
 
 
