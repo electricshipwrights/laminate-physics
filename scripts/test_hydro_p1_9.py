@@ -54,6 +54,37 @@ def make_steep_flare(length: float = 10.0, n_stations: int = 5):
     return [(length * i / (n_stations - 1), poly) for i in range(n_stations)]
 
 
+def make_keel_box(length: float = 10.0, n_stations: int = 5):
+    # Fin keel (0.04 wide x 1.0 deep) under a 4.0-wide box (abrupt 100x waterplane widening at z=1.0)
+    poly = [
+        (-0.02, 0.0),
+        ( 0.02, 0.0),
+        ( 0.02, 1.0),
+        ( 2.00, 1.0),
+        ( 2.00, 2.0),
+        (-2.00, 2.0),
+        (-2.00, 1.0),
+        (-0.02, 1.0),
+    ]
+    return [(length * i / (n_stations - 1), poly) for i in range(n_stations)]
+
+
+def make_tumblehome(length: float = 10.0, n_stations: int = 5):
+    # Tumblehome trapezoid: 4.0 wide at keel (z=0), narrowing to 0.4 wide at deck (z=2)
+    poly = [(-2.0, 0.0), (2.0, 0.0), (0.2, 2.0), (-0.2, 2.0)]
+    return [(length * i / (n_stations - 1), poly) for i in range(n_stations)]
+
+
+def make_end_loaded(length: float = 10.0, n_stations: int = 9):
+    # End-loaded waterplane: 4.0 wide at bow & stern ends, 0.1 wide amidships (I_L near 0.25*A_wp*L^2)
+    sts = []
+    for i in range(n_stations):
+        x = length * i / (n_stations - 1)
+        hb = 2.0 if abs(2.0 * x / length - 1.0) >= 0.7 else 0.05
+        sts.append((x, [(-hb, 0.0), (hb, 0.0), (hb, 2.0), (-hb, 2.0)]))
+    return sts
+
+
 def flatten_hull(stations) -> list[float]:
     out: list[float] = []
     for x, poly in stations:
@@ -149,6 +180,98 @@ def test_m2_light_draft(cache: KernelCache) -> None:
         require(flt == 0, f"{label}: expected fault=0x0, got 0x{flt:x}")
         require(abs(r_vol) < 1e-9 and rel_vol < 1e-9, f"{label}: volume residual too large ({r_vol:.3e})")
         require(abs(r_mom) < 1e-9 and rel_mom < 1e-9, f"{label}: moment residual too large ({r_mom:.3e})")
+
+    # Keel+box (abrupt 100x widening at z=1.0), tumblehome trapezoid, and end-loaded waterplane
+    kb = make_keel_box(10.0, 5)
+    kb_flat = flatten_hull(kb)
+    kb_ref = [[x, [[p[0], p[1]] for p in poly]] for x, poly in kb]
+    for label, draft, lcg, zwl0, is_level in [
+        ("keel+box T=1.20 z0=1.5",  1.20,  5.00, 1.5, True),
+        ("keel+box T=1.05 z0=1.5",  1.05,  5.00, 1.5, True),
+        ("keel+box T=1.02 z0=1.5",  1.02,  5.00, 1.5, True),
+        ("keel+box T=1.005 z0=1.5", 1.005, 5.00, 1.5, True),
+        ("keel+box T=1.02 z0=0.9",  1.02,  5.00, 0.9, True),
+        ("keel+box T=1.005 z0=0.9", 1.005, 5.00, 0.9, True),
+        ("keel+box T=0.50 z0=1.5",  0.50,  5.00, 1.5, True),
+        ("keel+box T=0.05 z0=1.5",  0.05,  5.00, 1.5, True),
+        ("keel+box T=1.02 trim",    1.02,  4.95, 0.9, False),
+    ]:
+        tvol = ref.hull_volume_cb(kb_ref, 0.0, draft)[0]
+        out, flt = cache.run(
+            "lam_hydro/hydrostatics.lay",
+            "m2_hull_equilibrium",
+            kb_flat + [0.0, lcg, 0.8, tvol, 0.0, zwl0, 0.0],
+            dims={"S": len(kb)},
+            backend="c",
+        )
+        zwl, theta, _ = out
+        _, _, _, r_vol, r_mom = physical_residuals(kb, 0.0, lcg, 0.8, tvol, 0.0, zwl, theta)
+        rel_vol = abs(r_vol) / tvol
+        rel_mom = abs(r_mom) / (tvol * hull_len)
+        print(
+            f"  [PASS] {label:26s}: fault=0x{flt:x} zwl={zwl:.8f} th={theta:+.3e} "
+            f"| relV={rel_vol:.2e} relM={rel_mom:.2e}"
+        )
+        require(flt == 0, f"{label}: expected fault=0x0, got 0x{flt:x}")
+        require(rel_vol < 1e-12 and rel_mom < 1e-12, f"{label}: residual too large (relV={rel_vol:.3e}, relM={rel_mom:.3e})")
+        if is_level:
+            require(abs(zwl - draft) < 1e-11 and abs(theta) < 1e-11, f"{label}: expected ({draft}, 0), got ({zwl}, {theta})")
+
+    th_h = make_tumblehome(10.0, 5)
+    th_flat = flatten_hull(th_h)
+    th_ref = [[x, [[p[0], p[1]] for p in poly]] for x, poly in th_h]
+    for label, draft, lcg, zwl0, is_level in [
+        ("tumblehome T=0.50",       0.50, 5.00, 1.0, True),
+        ("tumblehome T=1.50",       1.50, 5.00, 0.5, True),
+        ("tumblehome T=1.90",       1.90, 5.00, 0.5, True),
+        ("tumblehome T=1.50 trim",  1.50, 4.85, 0.5, False),
+    ]:
+        tvol = ref.hull_volume_cb(th_ref, 0.0, draft)[0]
+        out, flt = cache.run(
+            "lam_hydro/hydrostatics.lay",
+            "m2_hull_equilibrium",
+            th_flat + [0.0, lcg, 0.8, tvol, 0.0, zwl0, 0.0],
+            dims={"S": len(th_h)},
+            backend="c",
+        )
+        zwl, theta, _ = out
+        _, _, _, r_vol, r_mom = physical_residuals(th_h, 0.0, lcg, 0.8, tvol, 0.0, zwl, theta)
+        rel_vol = abs(r_vol) / tvol
+        rel_mom = abs(r_mom) / (tvol * hull_len)
+        print(
+            f"  [PASS] {label:26s}: fault=0x{flt:x} zwl={zwl:.8f} th={theta:+.3e} "
+            f"| relV={rel_vol:.2e} relM={rel_mom:.2e}"
+        )
+        require(flt == 0, f"{label}: expected fault=0x0, got 0x{flt:x}")
+        require(rel_vol < 1e-12 and rel_mom < 1e-12, f"{label}: residual too large (relV={rel_vol:.3e}, relM={rel_mom:.3e})")
+        if is_level:
+            require(abs(zwl - draft) < 1e-11 and abs(theta) < 1e-11, f"{label}: expected ({draft}, 0), got ({zwl}, {theta})")
+
+    el = make_end_loaded(10.0, 9)
+    el_flat = flatten_hull(el)
+    el_ref = [[x, [[p[0], p[1]] for p in poly]] for x, poly in el]
+    for label, lcg, my_ext, th0 in [
+        ("end-loaded T=1.0 sym",    5.00, 0.0, 0.1),
+        ("end-loaded T=1.0 trim",   4.70, 0.5, 0.0),
+    ]:
+        tvol = ref.hull_volume_cb(el_ref, 0.0, 1.0)[0]
+        out, flt = cache.run(
+            "lam_hydro/hydrostatics.lay",
+            "m2_hull_equilibrium",
+            el_flat + [0.0, lcg, 0.8, tvol, my_ext, 0.5, th0],
+            dims={"S": len(el)},
+            backend="c",
+        )
+        zwl, theta, _ = out
+        _, _, _, r_vol, r_mom = physical_residuals(el, 0.0, lcg, 0.8, tvol, my_ext, zwl, theta)
+        rel_vol = abs(r_vol) / tvol
+        rel_mom = abs(r_mom) / (tvol * hull_len)
+        print(
+            f"  [PASS] {label:26s}: fault=0x{flt:x} zwl={zwl:.8f} th={theta:+.3e} "
+            f"| relV={rel_vol:.2e} relM={rel_mom:.2e}"
+        )
+        require(flt == 0, f"{label}: expected fault=0x0, got 0x{flt:x}")
+        require(rel_vol < 1e-12 and rel_mom < 1e-12, f"{label}: residual too large (relV={rel_vol:.3e}, relM={rel_mom:.3e})")
 
 
 def test_g5_g6_bracketing(cache: KernelCache) -> None:

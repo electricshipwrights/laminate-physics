@@ -27,6 +27,18 @@ def sectionEdgeHydroAndBreadth(a, b) = {
   (Vec3(cr, (aC.re + bC.re) * cr, (aC.im + bC.im) * cr), bC.re - aC.re)
 }
 
+// Branchless edge contribution returning Vec3(2*area, deltaBreadth, 6*mz_shifted) for `m2_hull_equilibrium`'s
+// inner `Solver.converge` loop: replaces the unused lateral `my` slot with exact telescoping waterplane breadth
+// `bC.re - aC.re` at strictly fewer ops and identical 4-scalar fold width as `integratePitchedHullCs`.
+def sectionEdgeAreaBreadthMz(a, b) = {
+  val xInt = a.cross(b) / (b.im - a.im).nonZero
+  val intercept = Complex(xInt, 0.0)
+  val aC = select(a.im > 0.0, intercept, a)
+  val bC = select(b.im > 0.0, intercept, b)
+  val cr = aC.cross(bC)
+  Vec3(cr, bC.re - aC.re, (aC.im + bC.im) * cr)
+}
+
 // Branching fast-path edge area (2*area) for inner Pegasus sweeps (`g5`/`g6`):
 // skips F64 division on all fully-dry and fully-submerged edges (~75% of edges).
 def sectionEdgeAreaFast(a, b) = {
@@ -71,6 +83,13 @@ def finishSectionHydro(rawSum, zwl) = {
   val my = rawSum.y / 6.0
   val mz = rawSum.z / 6.0 + area * zwl
   select(area > 0.0, Vec3(area, my, mz), Vec3(0.0, 0.0, 0.0))
+}
+
+def finishSectionAreaBreadthMz(rawSum, zwl) = {
+  val area = 0.5 * rawSum.x
+  val breadth = rawSum.y.max(0.0)
+  val mz = rawSum.z / 6.0 + area * zwl
+  select(area > 0.0, Vec3(area, breadth, mz), Vec3(0.0, breadth, 0.0))
 }
 
 def rotateStationByCs(st, csPhi) = {
@@ -130,6 +149,15 @@ def sectionHydroAndBreadthRotPoly(polyRot, zwl) = {
   (finishSectionHydro(rawSum, zwl), rawB.max(0.0))
 }
 
+def sectionAreaBreadthMzRotPoly(polyRot, zwl) = {
+  val shifted = polyRot.map { r => Complex(r.re, r.im - zwl) }
+  val nextPts = shifted.rotate(1)
+  val rawSum = shifted.zip(nextPts).map { (a, b) =>
+    sectionEdgeAreaBreadthMz(a, b)
+  }.foldLeft(Vec3(0.0, 0.0, 0.0)) { (acc, term) => acc + term }
+  finishSectionAreaBreadthMz(rawSum, zwl)
+}
+
 def pitchedStationMomRot(stRot, csTheta, invCt, zwl) = {
   val (x, polyRot) = stRot
   val zwlLoc = (zwl - x * csTheta.im) * invCt
@@ -151,6 +179,13 @@ def pitchedStationMomAndBreadthRot(stRot, csTheta, invCt, zwl) = {
   (x, ((sec.x, Vec3(x * sec.x, sec.y, sec.z)), breadth))
 }
 
+def pitchedStationMomAwpRot(stRot, csTheta, invCt, zwl) = {
+  val (x, polyRot) = stRot
+  val zwlLoc = (zwl - x * csTheta.im) * invCt
+  val sec = sectionAreaBreadthMzRotPoly(polyRot, zwlLoc)
+  (x, (sec.x, Vec3(x * sec.x, sec.y, sec.z)))
+}
+
 def trapzHullPair(cur, nxt) = {
   val (x0, (a0, m0)) = cur
   val (x1, (a1, m1)) = nxt
@@ -166,6 +201,18 @@ def finishPitchedHullCb(vol, mom3, csTheta) = {
   val st = csTheta.im
   val worldCb = Vec3(loc.x * ct - loc.z * st, loc.y, loc.x * st + loc.z * ct)
   select(pos, (vol, worldCb), (0.0, Vec3(0.0, 0.0, 0.0)))
+}
+
+def finishPitchedHullCbAwp(vol, mom3, csTheta) = {
+  val pos = vol > 0.0
+  val invVol = 1.0 / select(pos, vol, 1.0)
+  val locX = mom3.x * invVol
+  val locZ = mom3.z * invVol
+  val ct = csTheta.re
+  val st = csTheta.im
+  val awp = mom3.y
+  val worldCbAwp = Vec3(locX * ct - locZ * st, awp, locX * st + locZ * ct)
+  select(pos, (vol, worldCbAwp), (0.0, Vec3(0.0, awp, 0.0)))
 }
 
 // Exact piecewise-linear waterplane longitudinal moments (A_wp, M_x, I_xx0) across [x0, x1].
@@ -373,12 +420,13 @@ def stationSpanDepthRot(st, csPhi) = {
   Vec3(x, x, zMax - zMin)
 }
 
-// Self-scaling local-waterplane fixed-point step using only `(vol, cb)` (no extra waterplane breadth pass inside
-// `Solver.converge`, keeping IFT `@grad` compilation compact). For any hull section `b(z) ~ z^p (p >= 0)`,
-// `vol / (zwl - cb.z) = ((p+2)/(p+1)) * A_wp in (1, 2] * A_wp` at every draft T > 0, giving a draft-independent
-// contraction factor across box barges, light-draft V-wedges, and steep-flare hulls alike.
+// Exact-waterplane damped fixed-point step inside `Solver.converge` using `(vol, cb.x, awp, cb.z)` packed into
+// a 4-scalar fold (no extra `wpMoms` pass inside the IFT loop, keeping `m2_hull_equilibrium.vjp` compact on both
+// local `lam` 8fe313d and CI `c68f6de`). Uses exact measured `awp * invCt` with `0.7` relaxation (handling abrupt
+// keel->box waterplane jumps, tumblehome trapezoids, light-draft V-wedges, and steep-flare hulls alike) and
+// pitch stiffness `0.16 * awpN * L^2 + vol*(cb.z - zG)` (contracting even on end-loaded waterplanes up to 0.25*A_wp*L^2).
 def hydroEqStep(
-  zwl, theta, vol, cb, xMin, xMax, hullDepth, targetVol, lcg, kgCosPhi, mYExtVol,
+  zwl, theta, vol, cbAwp, xMin, xMax, hullDepth, targetVol, lcg, kgCosPhi, mYExtVol,
 ) = {
   val csT = theta.cis
   val invCt = 1.0 / csT.re.max(1e-3)
@@ -386,25 +434,31 @@ def hydroEqStep(
   val depthEff = hullDepth.max(1e-15 * hullLen)
   val xMid = 0.5 * (xMin + xMax)
 
+  val cbX = cbAwp.x
+  val awp = cbAwp.y
+  val cbZ = cbAwp.z
+
   val xG = lcg * csT.re - kgCosPhi * csT.im
   val zG = lcg * csT.im + kgCosPhi * csT.re
   val rVol = vol - targetVol
-  val rMom = vol * (cb.x - xG) - mYExtVol
+  val rMom = vol * (cbX - xG) - mYExtVol
 
   val vScale = targetVol.abs.max(1e-24)
   val relRes = (rVol.abs / vScale).max(rMom.abs / (vScale * hullLen))
 
+  val awpRef = vScale / depthEff
+  val hasWp = awp > 1e-12 * awpRef
   val hasVol = vol > 1e-12 * vScale
-  val dCb = (zwl - cb.z).max(1e-12 * depthEff)
-  val awpEst = select(hasVol, 1.15 * vol / dCb, vScale / depthEff)
-  val iLEst = 0.095 * awpEst * hullLen.sq * invCt.sq
-  val vGmExtra = vol * (cb.z - zG)
-  val kThEst = (iLEst + vGmExtra).max(0.25 * iLEst)
+  val awpN = awp * invCt
+  val awpEff = select(hasWp, awpN / 0.7, awpRef)
+  val iLEst = 0.16 * select(hasWp, awpN, awpRef) * hullLen.sq * invCt.sq
+  val kThEst = (iLEst + vol * (cbZ - zG)).max(0.25 * iLEst)
 
-  val xPivot = select(hasVol, cb.x, xMid)
+  val xPivot = select(hasVol, cbX, xMid)
   val rMomEff = rMom - (xPivot - xG) * rVol
-  val dth = select(hasVol, (-rMomEff / kThEst).clamp(-0.15, 0.15), 0.0)
-  val dzVol = (rVol / awpEst).clamp(-0.35 * depthEff, 0.35 * depthEff)
+  val dth = select(hasWp, (-rMomEff / kThEst).clamp(-0.15, 0.15), 0.0)
+  val dzDry = select(rVol < 0.0, -0.25 * depthEff, 0.25 * depthEff)
+  val dzVol = select(hasWp, (rVol / awpEff).clamp(-0.25 * depthEff, 0.25 * depthEff), dzDry)
   val dz = (dzVol + xPivot * dth).clamp(-0.4 * hullLen, 0.4 * hullLen)
   val zNext = zwl - dz
   val thNext = (theta - dth).clamp(-0.7, 0.7)

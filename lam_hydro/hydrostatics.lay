@@ -57,6 +57,27 @@ def integratePitchedHullWithWpCs[S](
   (finishPitchedHullCb(vol, mom3, csT), wpMoms)
 }
 
+// 4-scalar fold returning `(vol, Vec3(cb.x, awp, cb.z))` for `m2_hull_equilibrium`'s inner `Solver.converge` loop
+// (replaces the unused `my` slot with exact telescoping waterplane breadth, keeping IFT `@grad` compact on both
+// local `lam` 8fe313d and CI `c68f6de`).
+def integratePitchedHullAwpCs[S](
+  hull:  Buf[HullStationTuple, S],
+  csPhi: Complex[F64],
+  theta: F64,
+  zwl:   F64,
+): (F64, Vec3[F64]) = {
+  val n = hull.size
+  val csT = theta.cis
+  val invCt = 1.0 / csT.re
+  val moms = hull.map { st => pitchedStationMomAwpRot(rotateStationByCs(st, csPhi), csT, invCt, zwl) }
+  val nextMoms = moms.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
+  val zeroPair: (F64, Vec3[F64]) = (0.0, Vec3(0.0, 0.0, 0.0))
+  val (vol, mom3) = moms.zip(nextMoms).map { (cur, nxt) =>
+    select(nxt._1 > cur._1, trapzHullPair(cur, nxt), zeroPair)
+  }.fold(zeroPair) { (a, b) => (a._1 + b._1, a._2 + b._2) }
+  finishPitchedHullCbAwp(vol, mom3, csT)
+}
+
 def integratePitchedHullCs[S](
   hull:  Buf[HullStationTuple, S],
   csPhi: Complex[F64],
@@ -218,13 +239,15 @@ kernel def m2_hull_equilibrium[S](
   val span = hull.view.map { hst => stationSpanDepthRot(hst, csPhi) }.fold(spanInit) { (a, b) =>
     Vec3(select(a.x <= b.x, a.x, b.x), select(a.y >= b.y, a.y, b.y), select(a.z >= b.z, a.z, b.z))
   }
-  // Self-scaling local-waterplane fixed-point iteration inside `Solver.converge` to `1e-9` (keeps IFT `@grad`
-  // compact and avoids F64/df64 roundoff stalls), followed by one exact discrete 2x2 Newton polish step outside
-  // the loop to square residuals to ~1e-16 and eliminate initial-guess FD jitter.
+  // Exact-waterplane damped fixed-point iteration inside `Solver.converge` to `1e-9` (packs exact `awp` into the
+  // unused `my` slot of the 4-scalar fold so `m2_hull_equilibrium.vjp` compiles cleanly on both local `lam` 8fe313d
+  // — where putting full `wpMoms` inside `Solver.converge` hit the 65536-SSA-temporary limit — and CI `c68f6de`),
+  // followed by one exact discrete 2x2 Newton polish step outside the loop to square residuals to ~1e-16 and
+  // eliminate initial-guess FD jitter.
   val (zwlC, thetaC) = Solver.converge((zwl0, theta0), 1e-9, 1000) { st =>
     val (zwl, theta) = st
-    val (vol, cb) = integratePitchedHullCs(hull, csPhi, theta, zwl)
-    hydroEqStep(zwl, theta, vol, cb, span.x, span.y, span.z, targetVol, lcg, kgCosPhi, mYExtVol)
+    val (vol, cbAwp) = integratePitchedHullAwpCs(hull, csPhi, theta, zwl)
+    hydroEqStep(zwl, theta, vol, cbAwp, span.x, span.y, span.z, targetVol, lcg, kgCosPhi, mYExtVol)
   }
   val ((volPol, cbPol), wpPol) = integratePitchedHullWithWpCs(hull, csPhi, thetaC, zwlC)
   val (zwlEq, thetaEq) = hydroEqNewtonPolish(
