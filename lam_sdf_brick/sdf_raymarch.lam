@@ -696,7 +696,7 @@ def iqShadowStep(ts, sh, prevD, dEff, sceneScale, shMinStep, shMaxStep) = {
   val tEff = (ts - y).max(1e-5 * sceneScale)
   val penumbra = select(dEff <= 0.0, 0.20, (7.5 * dPerp / tEff).clamp(0.20, 1.0))
   val shNew = sh.min(penumbra)
-  val nextTs = ts + (dEff * 0.85).clamp(shMinStep, shMaxStep)
+  val nextTs = ts + (dEff * 0.80).clamp(shMinStep, shMaxStep)
   (nextTs, (shNew, dEff.max(1e-6 * sceneScale)))
 }
 
