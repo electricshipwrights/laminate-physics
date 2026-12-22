@@ -1,9 +1,13 @@
 // Typed `.lay` verification entrypoints for `stdlib/problems.json`.
 package stdlib.tests
 
+import stdlib.core.*
 import stdlib.vec.*
 import stdlib.panels.*
 import stdlib.stencil3d.*
+import stdlib.vof.*
+import stdlib.lbm.*
+import stdlib.cutcell.*
 
 @grad
 kernel def std1_math_transcend(
@@ -54,14 +58,175 @@ kernel def std6_panels_bem(
   evalStd6(in6)
 }
 
+@grad
 kernel def std7_turbulence_sgs(
   in7: ((F64, F64), (Mat3[Vec3[F64]], (Mat3[Vec3[F64]], (F64, F64)))),
 ): (F64, (F64, (Complex[F64], F64))) = {
   evalStd7(in7)
 }
 
+@grad
 kernel def std8_vof_lbm(
   in8: ((F64, (((F64, (F64, (F64, F64))), ((F64, F64), (F64, F64))), (F64, (F64, (F64, F64))))), (F64, Vec3[F64])),
 ): ((Complex[F64], (Complex[F64], Complex[F64])), (F64, Vec3[F64])) = {
   evalStd8(in8)
+}
+
+// Primal edge-case coverage for `lnPos` across `[1e-25, 1e30]` and `atan2Of` across all quadrants,
+// axes, branch cut `(0, -1)`, and origin `(0, 0)`.
+kernel def std9_math_edges(
+  in9: (F64, (F64, F64)),
+): (F64, F64) = {
+  evalStd9Edges(in9)
+}
+
+// Bracketed & unbracketed `PegasusBracket` / `isBracketed` step verification.
+kernel def std10_pegasus_bracket(
+  in10: ((F64, F64), ((F64, F64), (F64, F64))),
+): ((Bool, Bool), (F64, ((F64, F64), (F64, F64)))) = {
+  evalStd10Bracket(in10)
+}
+
+// Extended `@grad` wave kinematics: `segPhasePair` across `mag2 = 1e-4` threshold + tiny/zero `d`,
+// finite-depth `waveEtaFiniteDepth`, shallow/intermediate/deep `waveChPr`, `waveAlphaSmooth`, and `waveVertProfileSmooth`.
+@grad
+kernel def std11_waves_ext(
+  in11: (((Vec3[F64], Vec3[F64]), Vec3[F64]), ((F64, (F64, F64)), ((F64, F64), (F64, F64)))),
+): (ComplexPair[Complex[F64]], ((F64, F64), (F64, Complex[F64]))) = {
+  evalStd11WavesExt(in11)
+}
+
+// `@grad`-safe `vremanRatio` + `egorovFsDamp` across uniform, pure-shear, 2D, and 3D flows.
+@grad
+kernel def std12_turbulence_vreman_ratio(
+  in12: (Mat3[Vec3[F64]], (F64, F64)),
+): (F64, F64) = {
+  evalStd12VremanRatio(in12)
+}
+
+// `@grad` VOF flux helpers: `cicsamRhieChowFlux`, `zalesakEwStat`, `zalesakFlux`, `tvdLwFace`.
+@grad
+kernel def std13_vof_flux_helpers(
+  in13: (
+    (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), ((F64, F64), (F64, F64))))),
+    (((Complex[F64], Complex[F64]), (Complex[F64], Complex[F64])), ((F64, F64), ((F64, F64), F64))),
+  ),
+): (Complex[F64], (((F64, Complex[F64]), F64), F64)) = {
+  evalStd13VofFluxHelpers(in13)
+}
+
+// `@grad` 3D `stdlib/vof.lay` plumbing: `mulesEastStencil4`, `mulesLimitersFromEast`, `mulesDivFromEast`.
+@grad
+kernel def std14_vof_mules_grid[N](
+  alphas: Buf[F64, N],
+  vel:    Buf[Vec3[F64], N],
+  dims:   (I32, I32, I32),
+): (Buf[Complex[F64], N], Buf[F64, N]) = {
+  val nbr6 = pullNbr6(alphas.view, dims)
+  val gsq = nbr6.map { nbr =>
+    val ((xm, xp), ((ym, yp), (zm, zp))) = nbr
+    val gx = 0.5 * (xp - xm)
+    val gy = 0.5 * (yp - ym)
+    val gz = 0.5 * (zp - zm)
+    gx.sq + gy.sq + gz.sq
+  }.toBuf
+  val cells = alphas.view.zip(vel.view)
+  val stX = mulesEastStencil4(cells, gsq.view, dims, (1, 0, 0))
+  val stY = mulesEastStencil4(cells, gsq.view, dims, (0, 1, 0))
+  val stZ = mulesEastStencil4(cells, gsq.view, dims, (0, 0, 1))
+  val ex = stX.map { st =>
+    val ((cLL, gL), ((cL, cR), (gR, cRR))) = st
+    val phiLam = 0.1 * 0.5 * (cL._2.x + cR._2.x)
+    cicsamFaceFlux(cLL._1, cL._1, cR._1, cRR._1, gL, gR, phiLam, 1.0)
+  }.toBuf
+  val ey = stY.map { st =>
+    val ((cLL, gL), ((cL, cR), (gR, cRR))) = st
+    val phiLam = 0.1 * 0.5 * (cL._2.y + cR._2.y)
+    cicsamFaceFlux(cLL._1, cL._1, cR._1, cRR._1, gL, gR, phiLam, 1.0)
+  }.toBuf
+  val ez = stZ.map { st =>
+    val ((cLL, gL), ((cL, cR), (gR, cRR))) = st
+    val phiLam = 0.1 * 0.5 * (cL._2.z + cR._2.z)
+    cicsamFaceFlux(cLL._1, cL._1, cR._1, cRR._1, gL, gR, phiLam, 1.0)
+  }.toBuf
+  val rLims = mulesLimitersFromEast(alphas.view, ex.view, ey.view, ez.view, dims).toBuf
+  val div = mulesDivFromEast(rLims.view, ex.view, ey.view, ez.view, dims).toBuf
+  (rLims, div)
+}
+
+// `@grad` D3Q19 LBM non-equilibrium stress, regularized collision, bounce-back, and lerp.
+@grad
+kernel def std15_lbm_collide(
+  in15: ((F64, Vec3[F64]), ((Vec3[F64], Vec3[F64]), (F64, F64))),
+): ((Vec3[F64], Vec3[F64]), ((F64, Vec3[F64]), ((F64, Vec3[F64]), (F64, Vec3[F64])))) = {
+  evalStd15LbmCollide(in15)
+}
+
+// `@grad` 3D `stdlib/lbm.lay` D3Q19 pull-streaming (`streamC19Grid`) round-trip through moments.
+@grad
+kernel def std16_lbm_stream3d[N](
+  initMom: Buf[(F64, Vec3[F64]), N],
+  dims:    (I32, I32, I32),
+): Buf[(F64, Vec3[F64]), N] = {
+  val fGrid = initMom.view.map { m => d3q19Eq(m._1, m._2) }.toBuf
+  streamC19Grid(fGrid.view, dims).map { c => d3q19Moments(c) }.toBuf
+}
+
+// `@grad` 3D `stdlib/stencil3d.lay` `Halo.Zero` neighbor combinators (`pullNbr6Zero`, `pullNbrPairZero`).
+@grad
+kernel def std17_stencil_zero_halo[N](
+  grid: Buf[F64, N],
+  dims: (I32, I32, I32),
+): Buf[Complex[F64], N] = {
+  val nbr6 = pullNbr6Zero(grid.view, dims)
+  val xPair = pullNbrPairZero(grid.view, dims, (1, 0, 0))
+  grid.view.zip(nbr6).zip(xPair).map { (cn, xp) =>
+    val (cell, n6) = cn
+    Complex(lap7Cell(cell, n6), 0.5 * (xp._2 - xp._1))
+  }.toBuf
+}
+
+// `@grad` 3D `stdlib/cutcell.lay` operators: apertures, gradScale, Laplacian, smooth-upwind advection,
+// mobility, hydrostatic gz, buoyancy, `p_rgh` RHS, SPD Poisson apply/diag, and smooth sponge weights.
+@grad
+kernel def std18_cutcell_ops[N](
+  bcTag:   Buf[I32, N],
+  chi:     Buf[F64, N],
+  alpha:   Buf[F64, N],
+  vel:     Buf[Vec3[F64], N],
+  p:       Buf[F64, N],
+  zRel:    Buf[F64, N],
+  spongeW: Buf[F64, N],
+  dims:    (I32, I32, I32),
+): Buf[((F64, F64), ((F64, F64), (F64, F64))), N] = {
+  val fm = bcTag.map { t => cutIsFluidDom[F64](t) }
+  val nw = bcTag.map { t => cutNotWall[F64](t) }
+  val pFree = bcTag.map { t => select(t == BcFluid, 1.0, 0.0) }
+  val fmNbr = cutNbrPairs(fm, dims)
+  val ap = cutFaceApertures(chi, fm, dims)
+  val apP = cutFaceApertures(chi, nw, dims)
+  val gScale = cutGradScale(nw, dims)
+  val faceU = cutFaceVel(vel, dims)
+  val invDx = 4.0
+  val invDx2 = 16.0
+  val dt = 0.02
+  val lapA = cutLapFromAp(alpha, ap, dims, invDx2)
+  val advA = cutAdvectUpwind(alpha, faceU, ap, dims, invDx)
+  val rho = alpha.map { a => rhoOf(a) }
+  val beta = cutFaceMobility(rho, apP, fmNbr, dims)
+  val gzFace = cutFaceGz(zRel, dims, 9.81)
+  val buoy = cutFaceBuoyancy(rho, fmNbr, gzFace, dims)
+  val zeroBuf = chi.map { _ => 0.0 }
+  val rhs = cutPrghRhs(vel, pFree, zeroBuf, apP, beta, buoy, fmNbr, dims, invDx, dt)
+  val av = cutPoissonApply(p, pFree, beta, dims, invDx2, 1e-6, 1.0)
+  val diag = cutPoissonDiag(pFree, beta, invDx2, 1e-6, 1.0)
+  lapA.view.zip(advA.view)
+    .zip(rhs.view.zip(av.view))
+    .zip(diag.view.zip(gScale.view.zip(spongeW.view)))
+    .map { (rest, dgs) =>
+      val ((la, aa), (rh, a)) = rest
+      val (dg, (gs, sw)) = dgs
+      val spNet = cutSpongeWaveWeight(sw) - cutSpongeCalmWeight(sw)
+      ((la, aa), ((rh, a), (dg + gs.x, spNet)))
+    }.toBuf
 }

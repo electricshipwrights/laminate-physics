@@ -119,3 +119,78 @@ def mulesDivFromEast[T: Float, N](
 
   divX.zip(divY).zip(divZ).map { (dxy, dz) => dxy._1 + dxy._2 + dz }
 }
+
+// Per-axis `(0.5 * (aP_ref - aM_ref))^2` contribution using east-face VOF openness `opPhiE.re`.
+def cicsamGsqAxisFromOpen[T: Float, N](
+  alpha:  Buf[T, N],
+  opPhiE: Buf[Complex[T], N],
+  dims:   (I32, I32, I32),
+  delta:  (I32, I32, I32),
+): View[T, N] = {
+  val neg1 = (-delta._1, -delta._2, -delta._3)
+  val aM = alpha.view.shift3d(dims, neg1, Halo.Periodic)
+  val aP = alpha.view.shift3d(dims, delta, Halo.Periodic)
+  val opW = opPhiE.view.shift3d(dims, neg1, Halo.Periodic).map { x => x.re }
+  val opE = opPhiE.view.map { x => x.re }
+  alpha.view.zip(aM).zip(aP).zip(opW).zip(opE).map { (rest, oe) =>
+    val (((aC, am), ap), ow) = rest
+    val amRef = lerp(aC, am, ow)
+    val apRef = lerp(aC, ap, oe)
+    (0.5 * (apRef - amRef)).sq
+  }
+}
+
+// East-face 3D CICSAM `(fUpw, aAnti)` flux buffer driven by frozen `opPhiE = Complex(openVof, phiLam)`.
+def cicsamEastFluxFromOpPhi[T: Float, N](
+  alpha:  Buf[T, N],
+  gsq:    Buf[T, N],
+  opPhiE: Buf[Complex[T], N],
+  dims:   (I32, I32, I32),
+  delta:  (I32, I32, I32),
+  wCic:   T,
+): Buf[Complex[T], N] = {
+  val neg1 = (-delta._1, -delta._2, -delta._3)
+  val pos2 = (2 * delta._1, 2 * delta._2, 2 * delta._3)
+  val aLL = alpha.view.shift3d(dims, neg1, Halo.Periodic)
+  val aR = alpha.view.shift3d(dims, delta, Halo.Periodic)
+  val aRR = alpha.view.shift3d(dims, pos2, Halo.Periodic)
+  val gsqR = gsq.view.shift3d(dims, delta, Halo.Periodic)
+  val opW = opPhiE.view.shift3d(dims, neg1, Halo.Periodic).map { x => x.re }
+  val opEE = opPhiE.view.shift3d(dims, delta, Halo.Periodic).map { x => x.re }
+  val phiE = opPhiE.view.map { x => x.im }
+  alpha.view.zip(aLL).zip(aR).zip(aRR).zip(gsq.view).zip(gsqR).zip(opW).zip(opEE).zip(phiE).map { (rest, phiLam) =>
+    val (((((((aL, all), ar), arr), gl), gr), ow), oee) = rest
+    val aLLRef = lerp(aL, all, ow)
+    val aRRRef = lerp(ar, arr, oee)
+    cicsamFaceFlux(aLLRef, aL, ar, aRRRef, gl, gr, phiLam, wCic)
+  }.toBuf
+}
+
+// One 2-pass Zalesak-MULES + 3D isotropic CICSAM flux-limited divergence view driven by
+// precomputed, frozen east-face `Complex(openVof, phiLam)` buffers `(opPhiX, opPhiY, opPhiZ)`.
+// Reuses the materialized east-face fluxes across both MULES passes and keeps face fluxes
+// frozen across subcycles so multi-subcycle VOF stays strictly solenoidal and `z_ref`-invariant.
+def cicsamMulesDivFrozen[T: Float, N](
+  alpha:  Buf[T, N],
+  opPhiX: Buf[Complex[T], N],
+  opPhiY: Buf[Complex[T], N],
+  opPhiZ: Buf[Complex[T], N],
+  dims:   (I32, I32, I32),
+  wCic:   T,
+): View[T, N] = {
+  val gx = cicsamGsqAxisFromOpen(alpha, opPhiX, dims, (1, 0, 0))
+  val gy = cicsamGsqAxisFromOpen(alpha, opPhiY, dims, (0, 1, 0))
+  val gz = cicsamGsqAxisFromOpen(alpha, opPhiZ, dims, (0, 0, 1))
+  val gsq = gx.zip(gy).zip(gz).map { (gxy, z) => gxy._1 + gxy._2 + z }.toBuf
+
+  val exB = cicsamEastFluxFromOpPhi(alpha, gsq, opPhiX, dims, (1, 0, 0), wCic)
+  val eyB = cicsamEastFluxFromOpPhi(alpha, gsq, opPhiY, dims, (0, 1, 0), wCic)
+  val ezB = cicsamEastFluxFromOpPhi(alpha, gsq, opPhiZ, dims, (0, 0, 1), wCic)
+
+  val wx = exB.view.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val wy = eyB.view.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val wz = ezB.view.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  val rLims = mulesLimitersFromEw(alpha.view, exB.view, wx, eyB.view, wy, ezB.view, wz).toBuf
+
+  mulesDivFromEast(rLims.view, exB.view, eyB.view, ezB.view, dims)
+}

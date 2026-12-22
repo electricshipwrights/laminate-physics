@@ -3,8 +3,9 @@
 High-Resolution Coupled Two-Phase Benchmark:
 MARIN / Kleefsman et al. (J. Comput. Phys. 206, 2005) / SPHERIC Validation Test 2
 3D Dam-Break With Instrumented Box on Apple M1 Metal GPU (`160 x 56 x 64 = 573,440` 3D cells =
-`5,734,400` state floats, 27 GPU dispatches/step with Laminate 2-Pass Zalesak-MULES + 3D CICSAM
-and 20 Heavy-Ball variable-density `p_rgh` sweeps/step).
+`5,734,400` state floats, 23 pipeline stages/step with Laminate coupled frozen-flux `if5_vof_vel_step`
+2-Pass Zalesak-MULES + 3D CICSAM and 20 Heavy-Ball variable-density `p_rgh` sweeps/step, or 4 stages/step
+with `--poisson pcg` 4-level MG-PCG).
 
 Validates against official 1,000 Hz SPHERIC Test 2 / MARIN experimental dataset
 (`lam_interfoam/marin_spheric_test2_exp.json`, extracted from `test_case_2_exp_data.xls`):
@@ -20,7 +21,7 @@ import os
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lam_cli import find_lam_bin
-from lam_sim import compile_kernel, compile_pipeline
+from lam_sim import compile_kernel, compile_pipeline, eval_volume_drift, parse_fault_bits
 import re
 import struct
 import subprocess
@@ -33,19 +34,9 @@ PROBS = os.path.join(IF_DIR, "problems.json")
 EXP_JSON = os.path.join(IF_DIR, "marin_spheric_test2_exp.json")
 
 N_POISSON_SWEEPS = 20
-DISPATCHES_PER_STEP = 1 + 1 + N_POISSON_SWEEPS + 4 + 1  # 27 dispatches/step
-SCHEDULE_JACOBI = (
-    f"if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:{N_POISSON_SWEEPS},"
-    "if1a_cicsam_limiters:1,if1b_cicsam_advance:1,"
-    "if1a_cicsam_limiters:1,if1b_cicsam_advance:1,"
-    "if5_vel_correct:1"
-)
-SCHEDULE_PCG = (
-    "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson_pcg:1,"
-    "if1a_cicsam_limiters:1,if1b_cicsam_advance:1,"
-    "if1a_cicsam_limiters:1,if1b_cicsam_advance:1,"
-    "if5_vel_correct:1"
-)
+DISPATCHES_PER_STEP = 1 + 1 + N_POISSON_SWEEPS + 1  # 23 pipeline stages/step
+SCHEDULE_JACOBI = f"if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:{N_POISSON_SWEEPS},if5_vof_vel_step:1"
+SCHEDULE_PCG = "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson_pcg:1,if5_vof_vel_step:1"
 SCHEDULE = SCHEDULE_JACOBI
 
 GRAV = 9.81
@@ -70,6 +61,7 @@ def parse_pipe_metrics(stdout):
     )
     if not m:
         raise RuntimeError(f"Could not parse pipeline output:\n{stdout}")
+    flt = parse_fault_bits(stdout, "pipe")
     return {
         "steps": int(m.group(1)),
         "dispatches_per_step": int(m.group(2)),
@@ -79,6 +71,7 @@ def parse_pipe_metrics(stdout):
         "ms_per_step": float(m.group(7)),
         "mcups": float(m.group(8)),
         "mdups": float(m.group(9)),
+        "fault": flt,
     }
 
 
@@ -244,13 +237,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--compile-only", action="store_true")
     ap.add_argument("--force-compile", action="store_true")
+    ap.add_argument("--max-vol-drift", type=float, default=0.02, help="Fail if |dV/V0| exceeds this relative threshold")
     ap.add_argument("--poisson", choices=("jacobi", "pcg"), default="jacobi",
                     help="Pressure-Poisson solver: fixed 20-sweep Heavy-Ball Jacobi (default) or 4-level MG-preconditioned Solver.pcg (tol=1e-6)")
     args = ap.parse_args()
 
     use_pcg = args.poisson == "pcg"
     schedule = SCHEDULE_PCG if use_pcg else SCHEDULE_JACOBI
-    dispatches_per_step = 8 if use_pcg else DISPATCHES_PER_STEP
+    dispatches_per_step = 4 if use_pcg else DISPATCHES_PER_STEP
 
     nx, ny, nz = 160, 56, 64
     n_cells = nx * ny * nz
@@ -351,6 +345,7 @@ def main():
     diag_bin = os.path.join(diag_dir, "bench_metal")
 
     history = []
+    vol_violations = []
     slices_xz = {}
     poisson_residuals = {}
     snap_steps = {680: "impact_t042", 1040: "vertical_jet_t060", 1760: "overturning_t105"}
@@ -382,6 +377,9 @@ def main():
         z_splash = float(np.max(z_g[wet_pts])) if np.any(wet_pts) else 0.0
         spd_max = float(np.max(np.sqrt(st[..., 4]**2 + st[..., 5]**2 + st[..., 6]**2)))
 
+        rel_dvol, v_err = eval_volume_drift(vol0, wv, args.max_vol_drift, f"marin step={step_num}")
+        if v_err is not None:
+            vol_violations.append(v_err)
         history.append({
             "step": step_num,
             "t_sec": round(t_s, 4),
@@ -392,7 +390,7 @@ def main():
             "box_fz_N": round(fz, 2),
             "Z_splash_m": round(z_splash, 4),
             "water_vol_m3": round(wv, 6),
-            "rel_vol_drift": (wv - vol0) / vol0,
+            "rel_vol_drift": rel_dvol,
             "diffuse_cells": blur_cells,
             "u_max_mps": round(spd_max, 3),
             "alpha_min": float(np.min(a3)),
@@ -529,6 +527,11 @@ def main():
         },
         "history": history,
         "centerline_xz_slices": slices_xz,
+        "volume_drift_gate": {
+            "max_rel_drift": args.max_vol_drift,
+            "passed": len(vol_violations) == 0,
+            "violations": vol_violations,
+        },
     }
 
     for tmpf in (init_bin, cur_in, out_c10, out_m10, diag_out, probe_out):
@@ -544,6 +547,8 @@ def main():
         f"  P1_peak = {p1_peak:.2f} kPa @ {p1_peak_t:.3f}s (MARIN 1kHz: {_EXP_DATA['P1_raw_1000Hz_peak_kPa']:.2f} kPa, 25ms-avg: {_EXP_DATA['P1_25ms_avg_peak_kPa']:.2f} kPa @ {_EXP_DATA['P1_raw_1000Hz_peak_t_s']:.3f}s)\n"
         f"  RMSE vs official MARIN: H4 = {rmse_h4*1000:.1f} mm, H2 = {rmse_h2*1000:.1f} mm, P1 plateau (t>=0.5s) = {rmse_p1_plateau:.3f} kPa | u_max = {umax_all:.2f} m/s"
     )
+    if vol_violations:
+        raise RuntimeError("Volume conservation gate failed:\n  " + "\n  ".join(vol_violations))
 
 
 if __name__ == "__main__":

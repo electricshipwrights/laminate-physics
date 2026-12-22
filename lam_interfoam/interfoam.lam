@@ -15,6 +15,12 @@ def spongeOf(bc) = bc.max(0.0)
 
 def axisComp(v, ax) = select(ax == 0, v.x, select(ax == 1, v.y, v.z))
 
+def axisTan(v, ax) = Vec3(
+  select(ax == 0, 0.0, v.x),
+  select(ax == 1, 0.0, v.y),
+  select(ax == 2, 0.0, v.z),
+)
+
 def ifGsqAxis(aC, cm, cp) = {
   val am = lerp(aC, cm._1._1.re, isFluidOf(cm._1._2.im))
   val ap = lerp(aC, cp._1._1.re, isFluidOf(cp._1._2.im))
@@ -48,24 +54,45 @@ def ifCicsamEastFlux(cLL, gsqL, cL, cR, gsqR, cRR, ax, cfg) = {
   val aRRRef = lerp(aR, cRR._1._1.re, isFluidOf(cRR._1._2.im))
 
   val openVof = isFluidOf(bcL) * isFluidOf(bcR)
-  cicsamRhieChowFlux(aLLRef, aL, aR, aRRRef, gsqL, gsqR, velL, velR, pL, pR, gzL, gzR, openVof, dt, dx, cAlpha)
+  cicsamProjectedFlux(aLLRef, aL, aR, aRRRef, gsqL, gsqR, velL, velR, pL, pR, gzL, gzR, openVof, dt, 0.5 * dt, dx, cAlpha)
+}
+
+def ifEastOpenAndPhi(cL, cR, ax, cfg) = {
+  val dt = cfg._1.re
+  val dx = cfg._1.im
+  val aL = cL._1._1.re
+  val gzL = cL._1._2.re
+  val bcL = cL._1._2.im
+  val velL = axisComp(cL._2._1, ax)
+  val pL = cL._2._2.x
+  val aR = cR._1._1.re
+  val gzR = cR._1._2.re
+  val bcR = cR._1._2.im
+  val velR = axisComp(cR._2._1, ax)
+  val pR = cR._2._2.x
+  val openVof = isFluidOf(bcL) * isFluidOf(bcR)
+  val phiLam = projectedFaceCourant(aL, aR, velL, velR, pL, pR, gzL, gzR, openVof, dt, 0.5 * dt, dx)
+  Complex(openVof, phiLam)
 }
 
 def if1aUpdateCell(c, rLims) = {
   (c._1, (c._2._1, Vec3(c._2._2.x, rLims.re, rLims.im)))
 }
 
-def if1bUpdateCell(c, divTot) = {
-  val alpha = c._1._1.re
-  val nuT = c._1._1.im
-  val gz = c._1._2.re
-  val bc = c._1._2.im
-  val aAdv = (alpha - divTot).clamp(0.0, 1.0)
+// Single VOF sub-step alpha update with [0, 1] clamping and optional sponge relaxation.
+// Note: sponge relaxation (`bc > 0`) uses `gz < 0` to identify still-water depth, so
+// `z_ref` shift-invariance holds strictly in the absence of sponge cells (where `bc <= 0`).
+def ifAlphaSubstep(aCur, gz, bc, divTot) = {
+  val aAdv = (aCur - divTot).clamp(0.0, 1.0)
   val sp = spongeOf(bc)
   val aInf = select(gz < 0.0, 1.0, 0.0)
   val aSp = lerp(aAdv, aInf, sp)
-  val aNew = aSp.clamp(0.0, 1.0) * isFluidOf(bc)
-  ((Complex(aNew, nuT), c._1._2), c._2)
+  aSp.clamp(0.0, 1.0) * isFluidOf(bc)
+}
+
+def if1bUpdateCell(c, divTot) = {
+  val aNew = ifAlphaSubstep(c._1._1.re, c._1._2.re, c._1._2.im, divTot)
+  ((Complex(aNew, c._1._1.im), c._1._2), c._2)
 }
 
 def ifSaAxisStat(c, cm, cp, va, invDx, inv2Dx, invDx2) = {
@@ -87,17 +114,19 @@ def ifSaAxisStat(c, cm, cp, va, invDx, inv2Dx, invDx2) = {
   val dnuUpw = select(va >= 0.0, nuT - nuM, nuP - nuT)
   val advNu = va * dnuUpw * invDx
 
-  val vM = select(opM > 0.5, cm._2._1, velC)
-  val vP = select(opP > 0.5, cp._2._1, velC)
+  val vM = select(opM > 0.5, cm._2._1, -velC)
+  val vP = select(opP > 0.5, cp._2._1, -velC)
   val gVec = (vP - vM) * inv2Dx
   (Vec3(daSq, lapNu, advNu), gVec)
 }
 
-def ifSaAxisMom(c, cm, cp, va, muC, invDx) = {
+def ifSaAxisMom(c, cm, cp, va, ax, muC, invDx) = {
   val nsC = notSolidOf(c._1._2.im)
   val velC = c._2._1
   val opM = nsC * notSolidOf(cm._1._2.im)
   val opP = nsC * notSolidOf(cp._1._2.im)
+  val wallM = nsC - opM
+  val wallP = nsC - opP
 
   val qM = select(opM > 0.5, cm._2._1, velC)
   val qP = select(opP > 0.5, cp._2._1, velC)
@@ -106,11 +135,18 @@ def ifSaAxisMom(c, cm, cp, va, muC, invDx) = {
 
   val muM = muOf(cm._1._1.re) + rhoOf(cm._1._1.re) * cm._1._1.im
   val muP = muOf(cp._1._1.re) + rhoOf(cp._1._1.re) * cp._1._1.im
-  val mufP = 0.5 * (muC + muP) * opP
-  val mufM = 0.5 * (muC + muM) * opM
+  val mufP = harmMean(muC, muP) * opP
+  val mufM = harmMean(muC, muM) * opM
   val fp = (cp._2._1 - velC) * (mufP * invDx)
   val fm = (velC - cm._2._1) * (mufM * invDx)
-  (advQ, fp - fm)
+  // Consistent no-slip tangential wall shear tau_w = -mu_C * u_tan / (0.5 * dx) on solid faces
+  // (exact Newton's-3rd-law counterpart to `if6ForceCell`; normal viscous flux on walls is 0).
+  // Note: `muC = muOf(alpha) + rhoC * nuNew` includes eddy viscosity, and this simplified SA-style
+  // variant has no wall-distance damping (`d`/`fw`), so `nuT` does not vanish at solid walls; wall
+  // friction magnitude on the SA path is therefore governed by the eddy-viscosity floor/cap rather
+  // than a calibrated wall model (e.g. ~200x higher than Vreman-LES laminar wall friction in Test 2a).
+  val wallF = axisTan(velC, ax) * (-2.0 * muC * invDx * (wallP + wallM))
+  (advQ, fp - fm + wallF)
 }
 
 def if2MomSaCell(c, nbr6, cfg) = {
@@ -139,16 +175,24 @@ def if2MomSaCell(c, nbr6, cfg) = {
   val sMag = (s2 + 1e-12).sqrt
   val fsDamp = egorovFsDamp(stSum.x, 0.5 * dx.sq)
 
+  // Simplified single-hop SA-style eddy-viscosity transport (omits wall distance d, fw, and cb2;
+  // grid-scale destruction uses l_d = 2*dx => nuDest = 0.25 * (nuT / (2*dx))^2 = 0.0625 * nuT^2 / dx^2).
+  // Cap nu_eff = nuMol + nuT strictly within the 3D explicit diffusive CFL stability bound
+  // (12 * nu_eff * dt / dx^2 <= 0.96 < 1, accounting for up-to-2x Patankar harmonic face viscosity
+  // across 833:1 air-water jumps, half-cell no-slip wall shear 2*muC/dx, and 1.5x SA diffusion
+  // 6 * 1.5 * nu_eff * dt / dx^2 <= 0.72 < 1), in proper kinematic-viscosity units [m^2/s]:
+  //   nuCap = max(0, 0.08 * dx^2 / dt - nuMol).
   val nuMol = muOf(alpha) / rhoC
+  val nuCap = (0.08 * dx.sq / dt - nuMol).posPart
   val nuDest = 0.0625 * nuT.sq * invDx2
   val nuRaw = nuT + dt * (0.1355 * sMag * nuT * fsDamp + 1.5 * (nuMol + nuT) * stSum.y - stSum.z - nuDest)
-  val sgsFloor = ((0.16 * dx).sq * sMag * fsDamp).max(1e-6)
-  val nuNew = nuRaw.clamp(sgsFloor, 0.5 * dx) * fl
+  val sgsFloor = ((0.16 * dx).sq * sMag * fsDamp).max(1e-6).min(nuCap)
+  val nuNew = nuRaw.clamp(sgsFloor, nuCap) * fl
 
   val muC = muOf(alpha) + rhoC * nuNew
-  val (adv0, vf0) = ifSaAxisMom(c, xm, xp, velC.x, muC, invDx)
-  val (adv1, vf1) = ifSaAxisMom(c, ym, yp, velC.y, muC, invDx)
-  val (adv2, vf2) = ifSaAxisMom(c, zm, zp, velC.z, muC, invDx)
+  val (adv0, vf0) = ifSaAxisMom(c, xm, xp, velC.x, 0, muC, invDx)
+  val (adv1, vf1) = ifSaAxisMom(c, ym, yp, velC.y, 1, muC, invDx)
+  val (adv2, vf2) = ifSaAxisMom(c, zm, zp, velC.z, 2, muC, invDx)
   val advTot = adv0 + adv1 + adv2
   val viscAcc = (vf0 + vf1 + vf2) * (invDx / rhoC)
   val qPred = velC + (viscAcc - advTot) * dt
@@ -184,8 +228,8 @@ def ifLesGradAxis(c, cm1, cp1, inv2Dx) = {
   val aM = select(opM1 > 0.5, cm1._1._1.re, alpha)
   val aP = select(opP1 > 0.5, cp1._1._1.re, alpha)
   val daSq = ((aP - aM) * inv2Dx).sq
-  val vM = select(opM1 > 0.5, cm1._2._1, velC)
-  val vP = select(opP1 > 0.5, cp1._2._1, velC)
+  val vM = select(opM1 > 0.5, cm1._2._1, -velC)
+  val vP = select(opP1 > 0.5, cp1._2._1, -velC)
   (daSq, (vP - vM) * inv2Dx)
 }
 
@@ -199,6 +243,8 @@ def ifLesMomAxis(c, cm2, cm1, cp1, cp2, ax, muC, dtOverDx, invDx) = {
   val nsP1 = notSolidOf(cp1._1._2.im)
   val opM1 = nsC * nsM1
   val opP1 = nsC * nsP1
+  val wallM1 = nsC - opM1
+  val wallP1 = nsC - opP1
   val opM2 = nsM1 * notSolidOf(cm2._1._2.im)
   val opP2 = nsP1 * notSolidOf(cp2._1._2.im)
 
@@ -228,7 +274,10 @@ def ifLesMomAxis(c, cm2, cm1, cp1, cp2, ax, muC, dtOverDx, invDx) = {
   val qw = tvdLwFaceVec3(qM1, velC, (qM1 - qM2) * opM2, (velC - qP1) * opP1, uWn, wWf)
   val qe = tvdLwFaceVec3(velC, qP1, (velC - qM1) * opM1, (qP1 - qP2) * opP2, uEn, wEf)
   val advQ = ((qe - velC) * uEn + (velC - qw) * uWn) * invDx
-  val viscF = ((qP1 - velC) * mufE - (velC - qM1) * mufW) * invDx
+  // Consistent no-slip tangential wall shear tau_w = -mu_C * u_tan / (0.5 * dx) on solid faces
+  // (exact Newton's-3rd-law counterpart to `if6ForceCell`; normal viscous flux on walls is 0).
+  val wallF = axisTan(velC, ax) * (-2.0 * muC * invDx * (wallP1 + wallM1))
+  val viscF = ((qP1 - velC) * mufE - (velC - qM1) * mufW) * invDx + wallF
   (advQ, viscF)
 }
 
@@ -240,7 +289,6 @@ def if2MomLesCell(c, nbr6_1, nbr6_2, cfg) = {
   val inv2Dx = 0.5 / dx
   val dx2 = dx.sq
   val dtOverDx = dt * invDx
-  val nuCap = 0.12 * dx2 / dt
 
   val alpha = c._1._1.re
   val bc = c._1._2.im
@@ -249,6 +297,11 @@ def if2MomLesCell(c, nbr6_1, nbr6_2, cfg) = {
   val atm = isAtmOf(bc)
   val sp = spongeOf(bc)
   val rhoC = rhoOf(alpha)
+  val nuMol = muOf(alpha) / rhoC
+  // 3D explicit diffusive CFL ceiling for nu_eff = nuMol + nuSgs:
+  // with Patankar harmonic faces (<= 2*muC) and half-cell no-slip wall shear (2*muC/dx),
+  // 12 * nu_eff * dt / dx^2 <= 0.96 < 1 => nu_eff <= 0.08 * dx^2 / dt [m^2/s].
+  val nuCap = (0.08 * dx2 / dt - nuMol).posPart
 
   val ((xm1, xp1), ((ym1, yp1), (zm1, zp1))) = nbr6_1
   val ((xm2, xp2), ((ym2, yp2), (zm2, zp2))) = nbr6_2
@@ -378,6 +431,22 @@ def if5VelCorrectCell(c, nbr6, cfg) = {
   (c._1, (vNew, c._2._2))
 }
 
+def if5VofVelCombineCell(c, nbr6, aNew, cfg) = {
+  val velCell = if5VelCorrectCell(c, nbr6, cfg)
+  val aOld = c._1._1.re
+  val nuT = c._1._1.im
+  val gz = c._1._2.re
+  val bc = c._1._2.im
+  val fl = isFluidOf(bc)
+  val pOld = c._2._2.x
+  // Shift p_rgh across the VOF update so p_tot = p_rgh - rho(alpha)*gz remains continuous;
+  // eliminates the warm-start hydrostatic shock on crossed cells and preserves exact z_ref
+  // shift invariance across finite Jacobi Poisson sweeps in the absence of sponge cells
+  // (where bc > 0 defines gz = 0 as the still-water level).
+  val pWarm = (pOld + (rhoOf(aNew) - rhoOf(aOld)) * gz) * fl
+  ((Complex(aNew, nuT), c._1._2), (velCell._2._1, Vec3(pWarm, pOld, c._2._2.z)))
+}
+
 def if6ForceCell(c, nbr6, cfg) = {
   val dx = cfg._1.im
   val dv = dx * dx.sq
@@ -408,9 +477,12 @@ def if6ForceCell(c, nbr6, cfg) = {
   val crZp = isCraftOf(zp._1._2.im)
   val crZm = isCraftOf(zm._1._2.im)
 
-  val nCraftFaces = fl * (crXp + crXm + crYp + crYm + crZp + crZm)
-  val fxCraft = fl * (crXp - crXm) * pTot * area + nCraftFaces * (2.0 * dx * muC * vel.x)
-  val fzCraft = fl * (crZp - crZm) * pTot * area + nCraftFaces * (2.0 * dx * muC * vel.z)
+  // Tangential craft faces only: on +/-x faces u is normal (du/dx = 0 at a no-slip wall by div u = 0),
+  // so viscous x-shear acts on +/-y and +/-z faces; symmetrically viscous z-shear acts on +/-x and +/-y faces.
+  val nCraftTanX = fl * (crYp + crYm + crZp + crZm)
+  val nCraftTanZ = fl * (crXp + crXm + crYp + crYm)
+  val fxCraft = fl * (crXp - crXm) * pTot * area + nCraftTanX * (2.0 * dx * muC * vel.x)
+  val fzCraft = fl * (crZp - crZm) * pTot * area + nCraftTanZ * (2.0 * dx * muC * vel.z)
 
   (Complex(waterVol, mixKe), (Complex(pxMom, pzMom), Complex(fxCraft, fzCraft)))
 }

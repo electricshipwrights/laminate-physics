@@ -424,6 +424,36 @@ def build_problems():
     phi_b, forces_b, cov_b = solve_wave_ib_exact_py(dims_a, rows_a, flow_a, brick, cg_b, piv_b, rot_tb, demi_b)
     print(f"Test B (cat  {dims_a}): R_W={forces_b[0]:.6f} R_p={forces_b[1]:.6f} Fz={forces_b[2]:.6f} My={forces_b[3]:.6f} cov(fine,coarse,smooth)={cov_b}")
 
+    # --- Problem 2 Test C: Monohull nx=10 (10x2x3 = 60 cells; crosses `nx > 8` -> `m3..m6` + non-zero stride-8 from ix=1) ---
+    xc_10 = np.linspace(-1.20, 1.95, 10)
+    dx_10 = np.full(10, xc_10[1] - xc_10[0])
+    yc_2 = np.array([0.12, 0.56])
+    dy_2 = np.array([0.24, 0.64])
+    zc_2 = np.array([-0.34, -0.10])
+    dz_2 = np.array([0.28, 0.20])
+    dims_10, rows_10 = build_compact_stretched_metrics(xc_10, yc_2, zc_2, dx_10, dy_2, dz_2, flow_a["uInf"], flow_a["g"], cut_ix=8)
+    _, forces_10, cov_10 = solve_wave_ib_exact_py(dims_10, rows_10, flow_a, brick, cg_a, piv_a, rot_ta, demi_a)
+    assert cov_10[2] >= 6 and abs(forces_10[0]) > 1e-4, f"Test C (nx=10) trivial: forces={forces_10} cov={cov_10}"
+    print(f"Test C (ks>8  {dims_10}): R_W={forces_10[0]:.6f} R_p={forces_10[1]:.6f} Fz={forces_10[2]:.6f} My={forces_10[3]:.6f} cov={cov_10}")
+
+    # --- Problem 2 Test D: Monohull nx=130 (130x1x2 = 260 cells; crosses `nx > 128` -> `m7..m8` + non-zero stride-128 from ix=1) ---
+    # Lean 1D-span + 2-layer grid (`260` cells) with pure 4-pt upwind Dawson (`dawson_blend=0.0`) converges in
+    # a handful of BiCGSTAB iterations across all 4 backends (keeps VM `lam check` & CI fast) while directly
+    # exercising `m7..m8` assembly and non-zero `stride = 128` propagation from `ix = 1` to `ix = 129`.
+    xc_130 = np.linspace(-1.20, 14.28, 130)
+    dx_130 = np.full(130, xc_130[1] - xc_130[0])
+    yc_130 = np.array([0.12])
+    dy_130 = np.array([0.24])
+    zc_130 = np.array([-0.14])
+    dz_130 = np.array([0.28])
+    flow_130 = dict(flow_a, uInf=2.2, epsScale=3.0, bicgTol=1e-11, bicgMaxIt=200)
+    dims_130, rows_130 = build_compact_stretched_metrics(
+        xc_130, yc_130, zc_130, dx_130, dy_130, dz_130, flow_130["uInf"], flow_130["g"], cut_ix=12, dawson_blend=0.0,
+    )
+    _, forces_130, cov_130 = solve_wave_ib_exact_py(dims_130, rows_130, flow_130, brick, cg_a, piv_a, rot_ta, demi_a)
+    assert cov_130[2] >= 6 and abs(forces_130[0]) > 1e-4, f"Test D (nx=130) trivial: forces={forces_130} cov={cov_130}"
+    print(f"Test D (ks>128 {dims_130}): R_W={forces_130[0]:.6f} R_p={forces_130[1]:.6f} Fz={forces_130[2]:.6f} My={forces_130[3]:.6f} cov={cov_130}")
+
     def pack_base_in(dims, rows, flow, cg, piv, q, demi):
         nx, ny, nz = dims
         fs_map = [jint(f * nz + (nz - 1)) for f in range(nx * ny)]
@@ -495,6 +525,14 @@ def build_problems():
                 {
                     "in": pack_base_in(dims_a, rows_a, flow_a, cg_b, piv_b, q_b, demi_b),
                     "out": encode_wave_forces(*forces_b),
+                },
+                {
+                    "in": pack_base_in(dims_10, rows_10, flow_a, cg_a, piv_a, q_a, demi_a),
+                    "out": encode_wave_forces(*forces_10),
+                },
+                {
+                    "in": pack_base_in(dims_130, rows_130, flow_130, cg_a, piv_a, q_a, demi_a),
+                    "out": encode_wave_forces(*forces_130),
                 },
             ],
         },

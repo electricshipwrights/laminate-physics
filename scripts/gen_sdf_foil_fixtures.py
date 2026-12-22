@@ -110,6 +110,8 @@ SECTIONS = {
     "baseline": {},
     "thick18_camber4": dict(thickness=0.18, camber=0.04, xCamber=0.75),
     "te_thick_1pct": dict(thickness=0.12, teThickness=0.01),
+    # Thin open-TE cambered section: guards F32 cancellation-free TE segment normal (would err ~1.6e-4 if pL-pU canceled).
+    "te_thick_thin": dict(thickness=0.12, camber=0.025, teThickness=0.0002),
     "morphed_full": dict(thickness=0.11, xThickness=0.41, camber=0.022, xCamber=0.61, leRadius=0.0052,
                          teWedgeAngleDeg=11.0, leCamberAngleDeg=3.5, teCamberAngleDeg=-5.5),
     # Reflex camber: concave aft lower surface, several near-equal local feet far below it.
@@ -125,6 +127,14 @@ def query_points(sec, rng, n_near=24, n_far=12):
     for q in np.column_stack([rng.uniform(-0.2, 1.2, n_far), rng.uniform(-0.25, 0.25, n_far)]):
         pts.append((float(q[0]), float(q[1])))
     pts += [(-0.004, 0.0), (-0.002, 0.01), (0.002, -0.006), (1.01, 0.0), (1.005, 0.004), (0.995, -0.003)]
+    if sec.teThickness > 0.0:
+        # Directly behind the open TE segment (exercises `useSeg == true` even for thin TE thicknesses).
+        p_u, p_l, _, _, n_seg = sec.te_meta()
+        mid = (0.5 * (p_u[0] + p_l[0]), 0.5 * (p_u[1] + p_l[1]))
+        pts += [
+            (mid[0] + 0.0005 * n_seg[0], mid[1] + 0.0005 * n_seg[1]),
+            (mid[0] + 0.002 * n_seg[0], mid[1] + 0.002 * n_seg[1]),
+        ]
     pts += [(0.934, -1.356), (0.966, -1.049), (2.63, -23.73), (1.002, -2.022), (0.990, -1.988), (-3.0, 2.0),
             (12.0, 0.5), (1.2049, -4.8544), (0.8895, -2.0569), (0.8822, -1.9590), (1.7287, -18.7969)]
     for a, r in zip(rng.uniform(0, 2 * math.pi, 3), rng.uniform(2, 40, 3)):

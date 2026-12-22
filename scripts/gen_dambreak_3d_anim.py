@@ -15,8 +15,9 @@ import json
 import os
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lam_cache import compute_source_digest, user_work_dir, verify_work_digest, write_work_digest
 from lam_cli import find_lam_bin
-from lam_sim import compile_pipeline
+from lam_sim import _clang_cmd, compile_pipeline
 import struct
 import subprocess
 import zlib
@@ -41,7 +42,7 @@ from run_interfoam_marin import (
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IF_DIR = os.path.join(ROOT, "lam_interfoam")
 DOCS_DIR = os.path.join(ROOT, "docs")
-WORK_DIR = "/tmp/lam_marin_3d_anim"
+WORK_DIR = user_work_dir("marin_3d_anim")
 SNAP_DIR = os.path.join(WORK_DIR, "snaps")
 PPM_DIR = os.path.join(WORK_DIR, "ppms")
 
@@ -49,12 +50,16 @@ NX, NY, NZ = 112, 40, 46  # 206,080 3D cells (dx = 2.927 cm)
 DT = 0.0009               # 0.9 ms/step -> 1,600 steps = 1.440 s physical flow
 CHUNK_STEPS = 32          # 32 * 0.0009 = 0.0288 s per frame
 N_CHUNKS = 50             # 51 frames total: t = 0.000 .. 1.440 s!
-SCHEDULE_ANIM = (
-    "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:18,"
-    "if1a_cicsam_limiters:1,if1b_cicsam_advance:1,"
-    "if1a_cicsam_limiters:1,if1b_cicsam_advance:1,"
-    "if5_vel_correct:1"
-)
+SCHEDULE_ANIM = "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:18,if5_vof_vel_step:1"
+
+
+def _anim_source_digest() -> str:
+    return compute_source_digest(
+        find_lam_bin(ROOT),
+        CORPUS,
+        f"marin_3d_anim:{NX}x{NY}x{NZ}:{SCHEDULE_ANIM}",
+        extra_files=[os.path.join(ROOT, "scripts", "surface_nets_3d.c")],
+    )
 
 
 def do_prep():
@@ -63,27 +68,31 @@ def do_prep():
     os.makedirs(PPM_DIR, exist_ok=True)
 
     n_cells = NX * NY * NZ
+    source_digest = _anim_source_digest()
     print(f"1. Compiling 25-dispatch/step Laminate 3D interFoam pipeline for {NX}x{NY}x{NZ} = {n_cells:,} cells...")
     compile_pipeline(find_lam_bin(ROOT), CORPUS, SCHEDULE_ANIM, n_cells, os.path.join(WORK_DIR, "pipe"))
 
     print("2. Compiling C99 3D Surface-Nets extractor & 2x2-SSAA water renderer...")
-    subprocess.run([
-        "/Library/Developer/CommandLineTools/usr/bin/clang",
-        "-isysroot", "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
-        "-O3", "-ffast-math",
-        "-o", os.path.join(WORK_DIR, "surface_nets_3d"),
-        os.path.join(ROOT, "scripts", "surface_nets_3d.c"),
-        "-lm",
-    ], check=True)
+    subprocess.run(
+        _clang_cmd() + [
+            "-O3", "-ffast-math",
+            "-o", os.path.join(WORK_DIR, "surface_nets_3d"),
+            os.path.join(ROOT, "scripts", "surface_nets_3d.c"),
+            "-lm",
+        ],
+        check=True,
+    )
 
     cells_np, dx, _, _, _, _ = build_marin_tank_state(NX, NY, NZ)
     cfg = (DT, dx, 0.0, 1.0, 0.75, 0.45)
     tail = pack_tail_bytes((NX, NY, NZ), cfg)
     write_full_input(os.path.join(SNAP_DIR, "frame_000.bin"), cells_np, tail)
+    write_work_digest(WORK_DIR, source_digest, context="gen_dambreak_3d_anim --prep")
     print(f"Prepared initial 3D MARIN tank state ({n_cells:,} cells, dx={dx*100:.2f} cm) in {SNAP_DIR}/frame_000.bin")
 
 
 def do_run_gpu():
+    verify_work_digest(WORK_DIR, _anim_source_digest(), context="gen_dambreak_3d_anim --run-gpu")
     cells_np, dx, _, _, _, _ = build_marin_tank_state(NX, NY, NZ)
     cfg = (DT, dx, 0.0, 1.0, 0.75, 0.45)
     tail = pack_tail_bytes((NX, NY, NZ), cfg)
@@ -118,7 +127,16 @@ def do_run_gpu():
 
 
 def pack_frame_soa_delta(raw_mesh):
+    if len(raw_mesh) < 8:
+        raise ValueError(f"Truncated binary mesh header ({len(raw_mesh)} bytes)")
     nv, nq = struct.unpack("<2I", raw_mesh[:8])
+    if nv > 65535:
+        raise ValueError(f"Mesh vertex count {nv} exceeds uint16_t SOA format limit (65535)")
+    expected_bytes = 8 + nv * 8 + nq * 8 + nq
+    if len(raw_mesh) != expected_bytes:
+        raise ValueError(
+            f"Binary mesh byte length mismatch: got {len(raw_mesh)}, expected {expected_bytes} for nv={nv}, nq={nq}"
+        )
     v_off = 8
     v_bytes = nv * 8
     q_off = v_off + v_bytes
@@ -160,6 +178,7 @@ def pack_frame_soa_delta(raw_mesh):
 
 
 def do_post():
+    verify_work_digest(WORK_DIR, _anim_source_digest(), context="gen_dambreak_3d_anim --post")
     os.makedirs(PPM_DIR, exist_ok=True)
     _, dx, x_g, y_g, z_g, obs_mask = build_marin_tank_state(NX, NY, NZ)
     sn_bin = os.path.join(WORK_DIR, "surface_nets_3d")

@@ -1,8 +1,23 @@
 #!/usr/bin/env python3
 """
-64-bit Reference Oracle & Test/Fixture Generator for `lam_vof/vof3d.lam`:
+64-bit Reference Oracle & Fixture Generator for `lam_vof/vof3d.lay`
+(generates `lam_vof/problems.json` only; `.lam`/`.lay` sources are hand-written):
 Unified 5-Scheme 3D Volume-of-Fluid Engine with Exact 2-Pass Zalesak/OpenFOAM MULES FCT,
 3D Isotropic Unit-Normal Weller Compression, and 3D CICSAM (Ubbink & Issa Hyper-C / ULTIMATE-QUICKEST).
+
+All 3 Fixtures in `lam_vof/problems.json`:
+  - `vof1_mules_limiters` and `vof2_mules_advance` generated directly in this script.
+  - `vof3_evolve_two_level_f64` generated via the shared builder in
+    `scripts/gen_two_level_vof_seakeeping_fixtures.py` so running this script never drops it.
+
+Multi-Script Fixture Generation Workflow (SDF / VOF / Seakeeping):
+  - `lam_vof/problems.json`: run `python3 scripts/gen_lam_vof.py` (all 3 problems), or
+    `python3 scripts/gen_two_level_vof_seakeeping_fixtures.py` to refresh only the two-level
+    problems in `lam_vof/problems.json` and `lam_seakeeping/problems.json`.
+  - `lam_seakeeping/problems.json`: run `python3 scripts/gen_lam_seakeeping.py` (all 13 problems).
+  - `lam_sdf_brick/problems.json`: requires Node.js + a built sibling `../network-surface` checkout:
+      1. `node --import ../network-surface/scripts/ts-loader.mjs scripts/gen_sdf_brick_fixtures.mjs`
+      2. `python3 scripts/gen_two_level_sdf_fixtures.py`
 
 VofCell Layout (7 floats):
   VofCell = ( (alpha, t_phase), ( (r_plus, r_minus), (phi0_x, (phi0_y, phi0_z)) ) )
@@ -18,6 +33,10 @@ import math
 import os
 import random
 import struct
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VOF_DIR = os.path.join(ROOT, "lam_vof")
@@ -313,10 +332,29 @@ def generate_problems():
         },
     ]
 
+    # Include the two-level cut-cell VOF `@grad` problem owned by `gen_two_level_vof_seakeeping_fixtures.py`
+    # so running `gen_lam_vof.py` directly always produces the complete 3-problem suite.
+    from gen_two_level_vof_seakeeping_fixtures import build_vof3_evolve_two_level_test
+    problems.append(build_vof3_evolve_two_level_test())
+
     out_path = os.path.join(VOF_DIR, "problems.json")
-    with open(out_path, "w", encoding="utf-8") as f:
-        json.dump(problems, f, indent=2)
-    print(f"Wrote {out_path} ({os.path.getsize(out_path):,} bytes, verified 2-pass MULES dMass < 1e-14)!")
+    gen_ids = {p["id"] for p in problems}
+    if os.path.exists(out_path):
+        with open(out_path, "r", encoding="utf-8") as f:
+            existing = json.load(f)
+        problems.extend(p for p in existing if p["id"] not in gen_ids)
+
+    fd, tmp_path = tempfile.mkstemp(prefix=".problems.", suffix=".json", dir=VOF_DIR)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(problems, f, indent=2)
+            f.write("\n")
+        os.replace(tmp_path, out_path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+    print(f"Wrote {len(problems)} problems to {out_path} ({os.path.getsize(out_path):,} bytes, verified 2-pass MULES dMass < 1e-14)!")
 
 
 if __name__ == "__main__":

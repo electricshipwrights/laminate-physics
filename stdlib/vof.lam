@@ -60,17 +60,39 @@ def cicsamFaceFlux(aLL, aL, aR, aRR, gsqL, gsqR, phiLam, wCic) = {
   Complex(fUpw, aAnti)
 }
 
-def cicsamRhieChowFlux(aLLRef, aL, aR, aRRRef, gsqL, gsqR, velL, velR, pL, pR, gzL, gzR, openVof, dt, dx, cAlpha) = {
-  val lam = (0.5 * dt) / dx
+// Direct balanced-force projected face Courant number `phiLam = (dtSub / dx) * u_f^proj`
+// clamped to `[-0.165, 0.165]` (3D 6-face upwind boundedness limit):
+//   u_f^proj = (0.5 * (velL + velR) - (dtProj / dx) * beta_f * ((pR - pL) - gz_f * (rhoR - rhoL))) * openVof
+// Note: This is a direct face-pressure projection (NOT a Rhie-Chow interpolation with cell-gradient
+// add-back). For a solenoidal, `z_ref`-invariant face flux, `(velL, velR)` MUST be the uncorrected
+// momentum predictor `u*`, `(pL, pR)` MUST be the freshly solved `p_rgh`, and `(aL, aR)` MUST be
+// the same time-level `alpha^n` used to assemble the pressure-Poisson operator.
+// `dtProj` is the full momentum/pressure projection time step `dt`; `dtSub` is the VOF subcycle
+// time step (e.g., `0.5 * dt` for 2 MULES subcycles).
+def projectedFaceCourant(aL, aR, velL, velR, pL, pR, gzL, gzR, openVof, dtProj, dtSub, dx) = {
   val rhoL = rhoOf(aL)
   val rhoR = rhoOf(aR)
   val betaF = invRhoAvg(rhoL, rhoR)
   val gzF = 0.5 * (gzL + gzR)
   val dpBf = (pR - pL) - gzF * (rhoR - rhoL)
-  val phiRaw = (0.5 * (velL + velR) - (2.0 * lam) * betaF * dpBf) * openVof
-  val phiLam = (lam * phiRaw).clamp(-0.165, 0.165) * openVof
+  val phiRaw = (0.5 * (velL + velR) - (dtProj / dx) * betaF * dpBf) * openVof
+  ((dtSub / dx) * phiRaw).clamp(-0.165, 0.165) * openVof
+}
+
+// 3D isotropic CICSAM / Van Leer TVD face flux `(fUpw, aAnti)` driven by `projectedFaceCourant`
+// with explicit `dtProj` (full projection step) and `dtSub` (VOF subcycle step).
+def cicsamProjectedFlux(aLLRef, aL, aR, aRRRef, gsqL, gsqR, velL, velR, pL, pR, gzL, gzR, openVof, dtProj, dtSub, dx, cAlpha) = {
+  val phiLam = projectedFaceCourant(aL, aR, velL, velR, pL, pR, gzL, gzR, openVof, dtProj, dtSub, dx)
   val wCic = cAlpha.clamp(0.0, 1.0)
   cicsamFaceFlux(aLLRef, aL, aR, aRRRef, gsqL, gsqR, phiLam, wCic)
+}
+
+// Legacy alias retained for existing single-stage `if1a`/`if1b`/`sk1a`/`sk1b` fixtures.
+// Uses a hidden half-step `dtSub = 0.5 * dt` and direct face-pressure projection (not Rhie-Chow).
+// Prefer `projectedFaceCourant` + `cicsamMulesDivFrozen` (for multi-subcycle frozen solenoidal flux)
+// or `cicsamProjectedFlux` with explicit `dtProj` and `dtSub`.
+def cicsamRhieChowFlux(aLLRef, aL, aR, aRRRef, gsqL, gsqR, velL, velR, pL, pR, gzL, gzR, openVof, dt, dx, cAlpha) = {
+  cicsamProjectedFlux(aLLRef, aL, aR, aRRRef, gsqL, gsqR, velL, velR, pL, pR, gzL, gzR, openVof, dt, 0.5 * dt, dx, cAlpha)
 }
 
 def tvdLwFace(qL, qR, dqPos, dqNeg, phi) = {

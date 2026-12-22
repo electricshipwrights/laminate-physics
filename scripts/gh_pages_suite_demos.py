@@ -68,7 +68,7 @@ _HTML = """
       <div class="code-pane">
         <div class="code-head">
           <span class="lang-tag">lam_hydro/hydrostatics.lam &mdash; Green&rsquo;s-Theorem Section Clipping + Nested Pegasus 2-DOF Equilibrium</span>
-          <span class="meta-tag emerald">6 Entrypoints &middot; Metal vs. C99 parity &le; __HY_PARITY__ on this sweep</span>
+          <span class="meta-tag emerald">__HY_N_ENTRIES__ Entrypoints &middot; Metal vs. C99 parity &le; __HY_PARITY__ on this sweep</span>
         </div>
         <pre class="code-body" style="max-height:420px; overflow-y:auto;">__HY_SRC__</pre>
       </div>
@@ -84,7 +84,7 @@ _HTML = """
   </section>
 
   <section id="froude-kernels">
-    <h2>14. Froude-Blended 4-Image Panel Kernels (<code class="inline">froude.lam</code>, 10 Entrypoints + Auto-Synthesized Jacobians)</h2>
+    <h2>14. Froude-Blended 4-Image Panel Kernels (<code class="inline">froude.lay</code> / <code class="inline">froude.lam</code>, __FR_N_ENTRIES__ Entrypoints + Auto-Synthesized Jacobians)</h2>
     <p>
       <code class="inline">lam_froude/froude.lam</code> holds the influence kernels of a Morino boundary-element solver: exact two-triangle
       Katz&ndash;Plotkin constant <strong>source</strong> and <strong>doublet</strong> panel potentials and a vortex-core-regularized
@@ -130,8 +130,8 @@ _HTML = """
     </div>
 
     <div class="tab-bar" data-tab-group="froude14" style="margin-top:1.25rem;">
-      <button class="tab-btn active" onclick="switchTab('froude14', 'lam', this)">froude.lam (__FR_SLOC__ Lines, __FR_ELIDED__ Synthesized Adjoint Words Abbreviated)</button>
-      <button class="tab-btn" onclick="switchTab('froude14', 'entries', this)">The 10 Entrypoints</button>
+      <button class="tab-btn active" onclick="switchTab('froude14', 'lam', this)">__FR_TAB_LABEL__</button>
+      <button class="tab-btn" onclick="switchTab('froude14', 'entries', this)">The __FR_N_ENTRIES__ Entrypoints</button>
     </div>
     <div class="tab-panel active" data-tab-panel="froude14:lam">
       <div class="code-pane">
@@ -928,6 +928,7 @@ def build_suite_demos(hl_lam):
             fr_lines.append(line)
     fr_src = "\n".join(fr_lines)
     fr_probs = _load("lam_froude", "problems.json")
+    hy_probs = _load("lam_hydro", "problems.json")
 
     n_heel = len(hy["heel_rad"])
     mid = len(hy["hull_stations"]) // 2
@@ -946,10 +947,21 @@ def build_suite_demos(hl_lam):
         f'<td class="num">{c["summary"]["dyn_area_m_rad"]:.3f}</td></tr>'
         for c in hy["kg_cases"]
     )
+    _FROUDE_EFFECT_FALLBACK = {
+        "bodyDual3": "pts panels -- Buf2D[(Dual2[F32], Dual2[F32])]",
+        "wakeDual3": "pts wakes -- Buf2D[Dual2[F32]]",
+    }
     fr_rows = "".join(
-        f'<tr><td><code class="inline">@{p["id"]}</code></td><td>{_esc(p["title"])}</td>'
-        f'<td><code class="inline">{_esc(p["effect"])}</code></td></tr>'
+        f'<tr><td><code class="inline">@{_esc(p["id"])}</code></td>'
+        f'<td>{_esc(p.get("title", p["id"]))}</td>'
+        f'<td><code class="inline">{_esc(p.get("effect") or _FROUDE_EFFECT_FALLBACK.get(p["id"], "—"))}</code></td></tr>'
         for p in fr_probs
+    )
+    fr_sloc = len(fr_src.splitlines())
+    fr_tab_label = (
+        f"froude.lam ({fr_sloc} Lines, {fr_elided} Synthesized Adjoint Words Abbreviated)"
+        if fr_elided > 0
+        else f"froude.lam ({fr_sloc} Lines)"
     )
 
     html = _HTML
@@ -962,13 +974,14 @@ def build_suite_demos(hl_lam):
         "__HY_VOL__": f'{hy["target_vol_m3"]:.1f}',
         "__HY_LCG__": f'{hy["lcg_m"]:.1f}',
         "__HY_SLOC__": str(len(hy_src.splitlines())),
+        "__HY_N_ENTRIES__": str(len(hy_probs)),
         "__HY_PARITY__": _sci(max(c["metal_vs_c99_max_abs"] for c in hy["kg_cases"])),
         "__HY_SRC__": hl_lam(hy_src),
         "__HY_ROWS__": hy_rows,
         "__FR_LIN__": _sci(fr["affine_in_w_max_residual"]),
         "__FR_LHULL__": f'{fr["froude_map"]["l_hull_m"]:.1f}',
-        "__FR_SLOC__": str(len(fr_src.splitlines())),
-        "__FR_ELIDED__": str(fr_elided),
+        "__FR_TAB_LABEL__": fr_tab_label,
+        "__FR_N_ENTRIES__": str(len(fr_probs)),
         "__FR_SRC__": hl_lam(fr_src),
         "__FR_ROWS__": fr_rows,
         "__LS_PERIODS__": f'{ls["setup"]["steps"] * ls["setup"]["dt_s"] / ls["setup"]["T_s"]:.2f}',

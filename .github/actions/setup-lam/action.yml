@@ -1,0 +1,73 @@
+name: Setup Laminate compiler and Python toolchain
+description: Builds and caches the pinned `lam` CLI binary, sets `LAM_BIN`, and optionally installs Python dependencies.
+
+inputs:
+  laminate-repo:
+    description: Git URL of the Laminate compiler repository
+    required: false
+    default: https://github.com/electricshipwrights/laminate.git
+  laminate-commit:
+    description: Pinned commit SHA of the Laminate compiler to build
+    required: true
+  go-version:
+    description: Go version used to build `lam`
+    required: false
+    default: "1.23"
+  python-version:
+    description: Python version to install
+    required: false
+    default: "3.11"
+  install-python-deps:
+    description: Whether to install requirements.txt (set 'true' for jobs needing numpy)
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: ${{ inputs.go-version }}
+
+    - name: Restore cached lam compiler
+      id: lam-cache
+      uses: actions/cache@v4
+      with:
+        path: ~/.local/bin/lam
+        key: lam-${{ runner.os }}-${{ runner.arch }}-${{ inputs.laminate-commit }}
+
+    - name: Build pinned lam compiler
+      if: steps.lam-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p ~/.local/bin
+        src_dir="$(mktemp -d)"
+        trap 'rm -rf "$src_dir"' EXIT
+        git -C "$src_dir" init
+        git -C "$src_dir" remote add origin "${{ inputs.laminate-repo }}"
+        git -C "$src_dir" fetch --depth 1 origin "${{ inputs.laminate-commit }}"
+        git -C "$src_dir" checkout --detach FETCH_HEAD
+        (cd "$src_dir" && go build -o ~/.local/bin/lam ./cmd/lam)
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+        cache: pip
+        cache-dependency-path: requirements.txt
+
+    - name: Install Python dependencies
+      if: inputs.install-python-deps == 'true'
+      shell: bash
+      run: pip install -r requirements.txt
+
+    - name: Export LAM_BIN and verify toolchain
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "LAM_BIN=$HOME/.local/bin/lam" >> "$GITHUB_ENV"
+        clang --version | head -n 1
+        python3 --version
+        ls -lh ~/.local/bin/lam

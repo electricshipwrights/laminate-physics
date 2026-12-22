@@ -1,19 +1,30 @@
 #!/usr/bin/env python3
 """
-64-bit Reference Oracle & Deterministic 3D Test/Fixture Generator for `lam_seakeeping/seakeeping.lam`:
+64-bit Reference Oracle & Deterministic 3D Fixture Generator for `lam_seakeeping/seakeeping.lay`
+(generates `lam_seakeeping/problems.json` only; `.lam`/`.lay` sources are hand-written).
+
 3D 6-DOF Two-Phase Free-Surface Seakeeping Solver (2-Pass Zalesak-MULES + 3D CICSAM VOF +
 Analytic 3D SE(3) Quaternion Wigley/Chine Hull SDF Smooth Cut-Cell Apertures + Implicit Brinkman 6-DOF FSI +
 Directional Oblique 2nd-Order Stokes Wave-Maker / Absorbing Beach + 8-Scalar 6-Wrench Gauss-Green Reducer).
 
-8 Entrypoints:
-  0.  `@sk0_sdf_hull`         — Analytic 3D SE(3) quaternion-rotated Wigley/chine hull SDF -> smooth C1 cut-cell `chi`
-  1a. `@sk1a_cicsam_limiters` — Cut-cell aperture-weighted 3D CICSAM/TVD face fluxes & Zalesak (R+, R-) limiters
-  1b. `@sk1b_cicsam_advance`  — Symmetric Zalesak VOF update + directional oblique Stokes wave-maker / beach BCs
-  2.  `@sk2_mom_sa_predict`   — Cut-cell 3D momentum + Egorov-damped SA turbulence + implicit Brinkman 6-DOF hull BC
-  3.  `@sk3_prgh_rhs_init`    — 3D 6-DOF moving-hull piston + fluid divergence RHS (`a_f u_fluid + (1-a_f) u_body`)
-  4.  `@sk4_prgh_poisson`     — Aperture-weighted 833:1 variable-density Heavy-Ball elliptic Pressure-Poisson sweep
-  5.  `@sk5_vel_correct`      — Balanced-force cut-cell velocity projection + Brinkman & directional Stokes BCs
-  6.  `@sk6_forces_moments`   — Wet-reconstructed Gauss-Green 6-wrench integration -> ((vol, ke), ((Fx, Fy, Fz), (Mx, My, Mz)))
+All 15 Fixtures in `lam_seakeeping/problems.json`:
+  - 12 base kernels generated directly in this script (`sk0_sdf_hull`, `sk0_sdf_brick_hull`,
+    `sk0_sdf_brick_craft`, `sk1a_cicsam_limiters`, `sk1b_cicsam_advance`, `sk2_mom_sa_predict`,
+    `sk3_prgh_rhs_init`, `sk4_prgh_poisson`, `sk4_prgh_poisson_pcg`, `sk5_vel_correct`,
+    `sk5_vof_vel_step`, `sk6_forces_moments`).
+  - 3 two-level sparse-fine/coarse SDF + FSI kernels (`sk0_sdf_two_level_hull`,
+    `sk0_sdf_two_level_craft`, `sk_evolve_two_level_fsi_f64`) generated via shared builders from
+    `scripts/gen_two_level_vof_seakeeping_fixtures.py` so running this script never drops them.
+
+Multi-Script Fixture Generation Workflow (SDF / VOF / Seakeeping):
+  - `lam_seakeeping/problems.json`: run `python3 scripts/gen_lam_seakeeping.py` (generates all 15
+    problems), or `python3 scripts/gen_two_level_vof_seakeeping_fixtures.py` to refresh only the
+    two-level problems in both `lam_seakeeping/problems.json` and `lam_vof/problems.json`.
+  - `lam_vof/problems.json`: run `python3 scripts/gen_lam_vof.py` (generates all 3 problems,
+    including `vof3_evolve_two_level_f64` via `gen_two_level_vof_seakeeping_fixtures.py`).
+  - `lam_sdf_brick/problems.json`: requires Node.js + a built sibling `../network-surface` checkout:
+      1. `node --import ../network-surface/scripts/ts-loader.mjs scripts/gen_sdf_brick_fixtures.mjs`
+      2. `python3 scripts/gen_two_level_sdf_fixtures.py`
 
 Cell Layout (13 floats):
   Cell = ( ((alpha, nu_t), (chi, bc)), ( (x, (y, z)), ((u, (v, w)), (p_rgh, (p_prev, rhs))) ) )
@@ -34,6 +45,7 @@ import math
 import os
 import random
 import sys
+import tempfile
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -733,6 +745,155 @@ def oracle_sk5_vel_correct(grid, dims, cfg, sea=SEA_OFF):
     return out
 
 
+def oracle_sk5_vof_vel_step(grid, dims, cfg, sea=SEA_OFF):
+    """
+    64-bit reference oracle for `sk5_vof_vel_step`:
+      1. Computes frozen open-face projected Courant numbers (`face_open_vof`, `dtSub = 0.5*dt`)
+         ONCE from post-Poisson `(alpha^n, u*, p_rgh^n)`.
+      2. Runs 2 subcycles of 2-pass Zalesak-MULES + 3D CICSAM on `alpha` with that frozen flux,
+         applying cut-cell wet-extension and wave-maker/beach relaxation each subcycle.
+      3. Applies `oracle_sk5_vel_correct` using the ORIGINAL `alpha^n`, and shifts `p_rgh`
+         continuously by `(rho(alpha^{n+1}) - rho(alpha^n)) * gz` on active fluid cells.
+    """
+    dt, dx, _, c_alpha = cfg[0], cfg[1], cfg[2], cfg[3]
+    w_cic = clamp_py(c_alpha, 0.0, 1.0)
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_m1 = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    nbr_p1 = [shift3d_grid(grid, dims, d) for d in axes]
+
+    op_axes, phi_axes = [], []
+    for ax in range(3):
+        ops, phis = [], []
+        for idx, cL in enumerate(grid):
+            cR = nbr_p1[ax][idx]
+            aL, aR = cL[0], cR[0]
+            velL, velR = cL[7 + ax], cR[7 + ax]
+            pL, pR = cL[10], cR[10]
+            open_vof = face_open_vof(cL, cR)
+            rhoL, rhoR = rho_of(aL), rho_of(aR)
+            betaF = 2.0 / (rhoL + rhoR)
+            gzF = 0.5 * (gz_of(cL[6]) + gz_of(cR[6]))
+            dpBf = (pR - pL) - gzF * (rhoR - rhoL)
+            phiRaw = (0.5 * (velL + velR) - (dt / dx) * betaF * dpBf) * open_vof
+            phiLam = clamp_py(((0.5 * dt) / dx) * phiRaw, -0.165, 0.165) * open_vof
+            ops.append(open_vof)
+            phis.append(phiLam)
+        op_axes.append(ops)
+        phi_axes.append(phis)
+
+    op_w_axes = [shift3d_grid(op_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
+    op_ee_axes = [shift3d_grid(op_axes[ax], dims, d) for ax, d in enumerate(axes)]
+
+    a_cur = [c[0] for c in grid]
+    for _ in range(2):
+        am1 = [shift3d_grid(a_cur, dims, (-d[0], -d[1], -d[2])) for d in axes]
+        ap1 = [shift3d_grid(a_cur, dims, d) for d in axes]
+        ap2 = [shift3d_grid(a_cur, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
+
+        gsq = []
+        for idx, ac in enumerate(a_cur):
+            s = 0.0
+            for ax in range(3):
+                am_ref = lerp_py(ac, am1[ax][idx], op_w_axes[ax][idx])
+                ap_ref = lerp_py(ac, ap1[ax][idx], op_axes[ax][idx])
+                da = 0.5 * (ap_ref - am_ref)
+                s += da * da
+            gsq.append(s)
+        gsq_p1 = [shift3d_grid(gsq, dims, d) for d in axes]
+
+        ex_axes = []
+        for ax in range(3):
+            ef = []
+            for idx, aL in enumerate(a_cur):
+                aLL, aR, aRR = am1[ax][idx], ap1[ax][idx], ap2[ax][idx]
+                aLL_ref = lerp_py(aL, aLL, op_w_axes[ax][idx])
+                aRR_ref = lerp_py(aR, aRR, op_ee_axes[ax][idx])
+                phiLam = phi_axes[ax][idx]
+                pos = phiLam >= 0.0
+                don = aL if pos else aR
+                acc = aR if pos else aL
+                upr = aLL_ref if pos else aRR_ref
+                f_upw = phiLam * don
+                c_cfl = min(abs(phiLam), 1.0)
+                omc = 1.0 - c_cfl
+                pc = c_cfl * omc
+                d_up = don - upr
+                d_dn = acc - don
+                da_sq = (aR - aL) ** 2
+                g3d = max(da_sq, 0.5 * (gsq[idx] + gsq_p1[ax][idx]))
+                gam = min(1.0, (1.5 * da_sq) / (g3d + 1e-8))
+                s_up = 1.0 if d_up >= 0.0 else -1.0
+                s_ph = 1.0 if pos else -1.0
+                uV = s_up * d_up
+                dV = max(0.0, s_up * d_dn)
+                mVl = (pc * uV * dV) / (uV + dV + 1e-6)
+                chiC = min(c_cfl * dV, omc * uV)
+                cuq = min(chiC, pc * (uV + 3.0 * dV) * 0.125)
+                mCic = lerp_py(cuq, chiC, gam)
+                a_anti = (s_ph * s_up) * lerp_py(mVl, mCic, w_cic)
+                ef.append((f_upw, a_anti))
+            ex_axes.append(ef)
+
+        wx_axes = [shift3d_grid(ex_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
+        r_lims = []
+        for idx, ac in enumerate(a_cur):
+            div_upw = p_in = p_out = 0.0
+            for ax in range(3):
+                ue, ae = ex_axes[ax][idx]
+                uw, aw = wx_axes[ax][idx]
+                div_upw += ue - uw
+                p_in += max(-ae, 0.0) + max(aw, 0.0)
+                p_out += max(ae, 0.0) + max(-aw, 0.0)
+            a_low = ac - div_upw
+            rP = min(1.0, max(0.0, 1.0 - a_low) / (p_in + 1e-12))
+            rM = min(1.0, max(0.0, a_low) / (p_out + 1e-12))
+            r_lims.append((rP, rM))
+
+        r_p1 = [shift3d_grid(r_lims, dims, d) for d in axes]
+        ftot_axes = []
+        for ax in range(3):
+            ft = []
+            for idx in range(len(a_cur)):
+                ue, ae = ex_axes[ax][idx]
+                rL, rR = r_lims[idx], r_p1[ax][idx]
+                lim = min(rL[1], rR[0]) if ae >= 0.0 else min(rL[0], rR[1])
+                ft.append(ue + ae * lim)
+            ftot_axes.append(ft)
+        ftot_w = [shift3d_grid(ftot_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
+
+        a_next = []
+        for idx, (ac, c) in enumerate(zip(a_cur, grid)):
+            div_tot = sum(ftot_axes[ax][idx] - ftot_w[ax][idx] for ax in range(3))
+            _, _, chi, bc, x, y, z = c[:7]
+            a_adv = clamp_py(ac - div_tot, 0.0, 1.0)
+            w0 = is_fluid_dom_of(bc) * (1.0 - chi + 1e-4)
+            ws = w0 + 1e-6
+            wa = w0 * ac
+            for ax in range(3):
+                cm, cp = nbr_m1[ax][idx], nbr_p1[ax][idx]
+                wm = is_fluid_dom_of(cm[3]) * (1.0 - cm[2] + 1e-4)
+                wp = is_fluid_dom_of(cp[3]) * (1.0 - cp[2] + 1e-4)
+                ws += wm + wp
+                wa += wm * am1[ax][idx] + wp * ap1[ax][idx]
+            a_wet_ext = wa / ws
+            a_ext = lerp_py(a_adv, a_wet_ext, chi * chi)
+            a_wave, a_calm, _, _ = stokes_wave_py(x, y, z, cfg, sea, sp_in_of(bc))
+            a_sp1 = lerp_py(a_ext, a_wave, sp_in_of(bc))
+            a_sp2 = lerp_py(a_sp1, a_calm, sp_out_of(bc))
+            a_next.append(clamp_py(a_sp2, 0.0, 1.0) * is_fluid_dom_of(bc))
+        a_cur = a_next
+
+    vel_cells = oracle_sk5_vel_correct(grid, dims, cfg, sea)
+    out = []
+    for c_old, c_vel, a_new in zip(grid, vel_cells, a_cur):
+        a_old, nu_t, chi, bc, x, y, z, _, _, _, p_old, _, rhs = c_old
+        u_n, v_n, w_n = c_vel[7], c_vel[8], c_vel[9]
+        active = is_fluid_dom_of(bc) * (1.0 if chi < 0.999 else 0.0)
+        p_warm = (p_old + (rho_of(a_new) - rho_of(a_old)) * gz_of(z)) * active
+        out.append((a_new, nu_t, chi, bc, x, y, z, u_n, v_n, w_n, p_warm, p_old, rhs))
+    return out
+
+
 def oracle_sk6_forces_moments(grid, dims, cfg):
     dx = cfg[1]
     x_cg, y_cg, z_cg = cfg[18], cfg[19], cfg[20]
@@ -1122,10 +1283,40 @@ if __name__ == "__main__":
             ],
         },
         {"id": "sk5_vel_correct", "tests": wrap_tests(oracle_sk5_vel_correct, g_a_3, g_b_3, with_sea=True)},
+        {"id": "sk5_vof_vel_step", "tests": wrap_tests(oracle_sk5_vof_vel_step, g_a_3, g_b_3, with_sea=True)},
         {"id": "sk6_forces_moments", "tests": wrap_tests(oracle_sk6_forces_moments, g_a, g_b, out_is_grid=False)},
     ]
+
+    # Include the 3 two-level SDF & FSI problems owned by `gen_two_level_vof_seakeeping_fixtures.py`
+    # so running `gen_lam_seakeeping.py` directly always produces the complete 15-problem suite.
+    from gen_two_level_vof_seakeeping_fixtures import (
+        build_sk0_two_level_tests,
+        build_sk0_two_level_craft_tests,
+        build_sk_evolve_two_level_fsi_test,
+    )
+    problems.extend([
+        build_sk0_two_level_tests(problems),
+        build_sk0_two_level_craft_tests(problems),
+        build_sk_evolve_two_level_fsi_test(),
+    ])
+
     default_out = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lam_seakeeping", "problems.json")
     out_path = sys.argv[1] if len(sys.argv) > 1 else default_out
-    with open(out_path, "w", encoding="utf-8") as f:
-        json.dump(problems, f)
-    print(f"Generated 6-DOF oracle problems -> {out_path} ({os.path.getsize(out_path):,} bytes)")
+    gen_ids = {p["id"] for p in problems}
+    if os.path.exists(out_path):
+        with open(out_path, "r", encoding="utf-8") as f:
+            existing = json.load(f)
+        problems.extend(p for p in existing if p["id"] not in gen_ids)
+
+    out_dir = os.path.dirname(os.path.abspath(out_path))
+    os.makedirs(out_dir, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".problems.", suffix=".json", dir=out_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(problems, f)
+        os.replace(tmp_path, out_path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+    print(f"Generated {len(problems)} 6-DOF oracle problems -> {out_path} ({os.path.getsize(out_path):,} bytes)")
