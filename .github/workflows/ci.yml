@@ -59,10 +59,6 @@ jobs:
       - name: Run primal checks across all 16 corpora (--backend both)
         run: python3 scripts/check_all.py --backend both
 
-      # CI has no GPU; c-emu runs the same F32 arithmetic on the CPU and catches F32 tolerance failures.
-      - name: Run seakeeping primal checks in emulated F32 (--backend c-emu)
-        run: python3 scripts/check_all.py --backend c-emu --only lam_seakeeping/seakeeping.lay
-
   swift:
     name: Swift 6 bindings codegen (16 corpora)
     runs-on: ubuntu-latest
@@ -77,6 +73,22 @@ jobs:
 
       - name: Compile Swift 6 + Metal bindings for all 16 corpora
         run: python3 scripts/check_all.py --swift-only
+
+  check-seakeeping-c-emu:
+    name: Seakeeping primal checks (emulated F32)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-lam
+        with:
+          laminate-repo: ${{ env.LAMINATE_REPO }}
+          laminate-commit: ${{ env.LAMINATE_COMMIT }}
+
+      # CI has no GPU; c-emu runs the same F32 arithmetic on the CPU and catches F32 tolerance failures.
+      - name: Run seakeeping primal checks in emulated F32 (--backend c-emu)
+        run: python3 scripts/check_all.py --backend c-emu --only lam_seakeeping/seakeeping.lay
 
   grad:
     name: "@grad (${{ matrix.corpus }})"
