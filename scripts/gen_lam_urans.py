@@ -20,6 +20,26 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 URANS_DIR = os.path.join(ROOT, "lam_urans")
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+from lbm_sdf_py import (
+    bouzidi_cell_navier_slip_py,
+    build_sdf_geom_from_phi_py,
+    make_test_brick_and_craft,
+    pack_foil3d,
+    pack_pose,
+    pack_two_level_dims,
+    pack_two_level_geom,
+    phi_ax_at_py,
+    sample_two_level_craft_geom_py,
+    sample_two_level_geom_py,
+    sdf_cell_area_from_phi6_py,
+    sdf_normal_from_phi6_py,
+    sdf_surface_stress_force_py,
+    spalding_lbm_wall_state_py,
+    spalding_navier_slip_vel_py,
+    urans_outward_idx_py,
+    wall_tan_component_py,
+)
 
 
 def jint(n):
@@ -136,7 +156,7 @@ def sa_nu_t_py(nu_tilde, nu0):
     return nt * fv1, nt, chi, fv1
 
 
-def u2_sa_rlbm_collide_py(c19, nu_tilde, nu0):
+def u2_sa_rlbm_collide_py(c19, nu_tilde, nu0, nu_wall_floor=0.0):
     (rho, u), eq19 = u1_moments_eq_py(c19)
     _, ax6, ed12 = c19
     _, eq_ax6, eq_ed12 = eq19
@@ -161,7 +181,8 @@ def u2_sa_rlbm_collide_py(c19, nu_tilde, nu0):
     pxz = ep[1] - em[1]
     pyz = ep[2] - em[2]
 
-    nu_t, _, _, _ = sa_nu_t_py(nu_tilde, nu0)
+    nu_t_raw, _, _, _ = sa_nu_t_py(nu_tilde, nu0)
+    nu_t = max(nu_t_raw, nu_wall_floor)
     omega = 1.0 / (0.5 + 3.0 * (nu0 + nu_t))
 
     pi_norm2 = pxx * pxx + pyy * pyy + pzz * pzz + 2.0 * (pxy * pxy + pxz * pxz + pyz * pyz)
@@ -344,6 +365,154 @@ def u5_diagnostics_py(state_grid, geom_grid, nu0):
     return (mass, max_ratio), [mx, my, mz]
 
 
+def u2_sa_rlbm_collide_wm_py(c19, nu_tilde, nu0, nu_wall_floor):
+    (rho, u), eq19 = u1_moments_eq_py(c19)
+    _, ax6, ed12 = c19
+    _, eq_ax6, eq_ed12 = eq19
+    ex = [(ax6[i][0] + ax6[i][1]) - (eq_ax6[i][0] + eq_ax6[i][1]) for i in range(3)]
+    ep = [(ed12[k][0][0] + ed12[k][0][1]) - (eq_ed12[k][0][0] + eq_ed12[k][0][1]) for k in range(3)]
+    em = [(ed12[k][1][0] + ed12[k][1][1]) - (eq_ed12[k][1][0] + eq_ed12[k][1][1]) for k in range(3)]
+    es_xy, es_xz, es_yz = ep[0] + em[0], ep[1] + em[1], ep[2] + em[2]
+    pxx, pyy, pzz = ex[0] + es_xy + es_xz, ex[1] + es_xy + es_yz, ex[2] + es_xz + es_yz
+    pxy, pxz, pyz = ep[0] - em[0], ep[1] - em[1], ep[2] - em[2]
+
+    nu_t_raw, _, _, _ = sa_nu_t_py(nu_tilde, nu0)
+    nu_t = max(nu_t_raw, nu_wall_floor)
+    omega = 1.0 / (0.5 + 3.0 * (nu0 + nu_t))
+
+    pi_norm2 = pxx * pxx + pyy * pyy + pzz * pzz + 2.0 * (pxy * pxy + pxz * pxz + pyz * pyz)
+    strain = (1.5 * omega / max(rho, 1e-12)) * math.sqrt(2.0 * pi_norm2 + 1e-28)
+    tr_third = (pxx + pyy + pzz) / 3.0
+    gam = 1.0 - omega
+    f0_col = eq19[0] + gam * (-1.5 * tr_third)
+
+    def add_both(pair_eq, f1_val):
+        df = gam * f1_val
+        return [pair_eq[0] + df, pair_eq[1] + df]
+
+    col_ax6 = [
+        add_both(eq_ax6[0], 0.25 * (pxx - tr_third)),
+        add_both(eq_ax6[1], 0.25 * (pyy - tr_third)),
+        add_both(eq_ax6[2], 0.25 * (pzz - tr_third)),
+    ]
+    b_xy, b_xz, b_yz = pxx + pyy - tr_third, pxx + pzz - tr_third, pyy + pzz - tr_third
+    col_ed12 = [
+        [add_both(eq_ed12[0][0], 0.125 * (b_xy + 2.0 * pxy)), add_both(eq_ed12[0][1], 0.125 * (b_xy - 2.0 * pxy))],
+        [add_both(eq_ed12[1][0], 0.125 * (b_xz + 2.0 * pxz)), add_both(eq_ed12[1][1], 0.125 * (b_xz - 2.0 * pxz))],
+        [add_both(eq_ed12[2][0], 0.125 * (b_yz + 2.0 * pyz)), add_both(eq_ed12[2][1], 0.125 * (b_yz - 2.0 * pyz))],
+    ]
+    return ((omega, strain), u), (f0_col, col_ax6, col_ed12)
+
+
+def u4_sdf_urans_step_py(state_grid, geom_grid, dims, nu0, u_inf, sponge_rate):
+    c19_grid = [s[0] for s in state_grid]
+    nu_grid = [s[1] for s in state_grid]
+
+    def stream_pair(d_plus, getter):
+        dx, dy, dz = d_plus
+        from_minus = shift3d_py(c19_grid, dims, (-dx, -dy, -dz))
+        from_plus = shift3d_py(c19_grid, dims, (+dx, +dy, +dz))
+        return [[getter(cm)[0], getter(cp)[1]] for cm, cp in zip(from_minus, from_plus)]
+
+    ax_x = stream_pair((1, 0, 0), lambda c: c[1][0])
+    ax_y = stream_pair((0, 1, 0), lambda c: c[1][1])
+    ax_z = stream_pair((0, 0, 1), lambda c: c[1][2])
+    xy_p = stream_pair((1, 1, 0), lambda c: c[2][0][0])
+    xy_m = stream_pair((1, -1, 0), lambda c: c[2][0][1])
+    xz_p = stream_pair((1, 0, 1), lambda c: c[2][1][0])
+    xz_m = stream_pair((1, 0, -1), lambda c: c[2][1][1])
+    yz_p = stream_pair((0, 1, 1), lambda c: c[2][2][0])
+    yz_m = stream_pair((0, 1, -1), lambda c: c[2][2][1])
+
+    nxm = shift3d_py(nu_grid, dims, (-1, 0, 0))
+    nxp = shift3d_py(nu_grid, dims, (+1, 0, 0))
+    nym = shift3d_py(nu_grid, dims, (0, -1, 0))
+    nyp = shift3d_py(nu_grid, dims, (0, +1, 0))
+    nzm = shift3d_py(nu_grid, dims, (0, 0, -1))
+    nzp = shift3d_py(nu_grid, dims, (0, 0, +1))
+
+    eq_inf = eq_cell19_py(1.0, u_inf)
+    eq_zero = eq_cell19_py(1.0, [0.0, 0.0, 0.0])
+    next_grid = []
+    for i in range(len(state_grid)):
+        bc, phi = geom_grid[i]
+        if bc == 1:
+            next_grid.append((eq_zero, 0.0))
+            continue
+        f_str = (
+            c19_grid[i][0],
+            [ax_x[i], ax_y[i], ax_z[i]],
+            [[xy_p[i], xy_m[i]], [xz_p[i], xz_m[i]], [yz_p[i], yz_m[i]]],
+        )
+        nbr6 = ([nxm[i], nxp[i]], [nym[i], nyp[i]], [nzm[i], nzp[i]])
+        is_sponge = bc in (2, 4)
+        sa_bc = 2 if is_sponge else 0
+        if bc >= 3:
+            (rho_self, u_self), _ = u1_moments_eq_py(c19_grid[i])
+            p_ax = phi_ax_at_py(i, geom_grid, dims)
+            n_hat = sdf_normal_from_phi6_py(p_ax)
+            out_idx = urans_outward_idx_py(i, n_hat, dims)
+            phi_out = geom_grid[out_idx][1]
+            has_out = phi_out > phi
+            (_, u_out_nbr), _ = u1_moments_eq_py(c19_grid[out_idx])
+            u_ref = u_out_nbr if has_out else u_self
+            y_ref = phi_out if has_out else max(phi, 0.25)
+            _, u_tan_mag = wall_tan_component_py(u_ref, n_hat)
+            u_tau, _, nu_wall_loc, wm_blend = spalding_lbm_wall_state_py(u_tan_mag, y_ref, phi, nu0)
+            u_slip = spalding_navier_slip_vel_py(u_self, n_hat, u_tau, phi, nu0 + nu_wall_loc, wm_blend)
+            f_b, _ = bouzidi_cell_navier_slip_py(i, f_str, c19_grid[i], geom_grid, dims, rho_self, u_slip)
+            ((_, strain), u_loc), f_col = u2_sa_rlbm_collide_wm_py(f_b, nu_grid[i], nu0, nu_wall_loc)
+            sa_cand = sa_cell_update_py(nu_grid[i], nbr6, u_loc, strain, sa_bc, phi, nu0)
+            nu_wall = sa_cand + (min(nu_wall_loc, 0.05) - sa_cand) * wm_blend
+            nu_next = sa_cand if is_sponge else nu_wall
+        else:
+            (_, u_loc), _ = u1_moments_eq_py(f_str)
+            (_, strain), f_col = u2_sa_rlbm_collide_py(f_str, nu_grid[i], nu0)
+            nu_next = sa_cell_update_py(nu_grid[i], nbr6, u_loc, strain, sa_bc, phi, nu0)
+        f_next = blend_cell19_py(f_col, eq_inf, sponge_rate) if is_sponge else f_col
+        next_grid.append((f_next, nu_next))
+    return next_grid
+
+
+def u5_sdf_diagnostics_py(state_grid, geom_grid, dims, nu0):
+    c19_grid = [s[0] for s in state_grid]
+
+    mass = max_ratio = 0.0
+    mx = my = mz = 0.0
+    fx = fy = fz = 0.0
+    for i, ((c19, nu_t_var), (bc, phi)) in enumerate(zip(state_grid, geom_grid)):
+        if bc == 1:
+            continue
+        (rho, u), _ = u1_moments_eq_py(c19)
+        nu_t, _, _, _ = sa_nu_t_py(nu_t_var, nu0)
+        ratio = nu_t / max(nu0, 1e-12)
+        if ratio > max_ratio:
+            max_ratio = ratio
+        mass += rho
+        mx += rho * u[0]
+        my += rho * u[1]
+        mz += rho * u[2]
+        if bc >= 3:
+            p_ax = phi_ax_at_py(i, geom_grid, dims)
+            n_hat = sdf_normal_from_phi6_py(p_ax)
+            d_area = sdf_cell_area_from_phi6_py(p_ax, n_hat)
+            out_idx = urans_outward_idx_py(i, n_hat, dims)
+            phi_out = geom_grid[out_idx][1]
+            has_out = phi_out > phi
+            (_, u_out_nbr), _ = u1_moments_eq_py(c19_grid[out_idx])
+            u_ref = u_out_nbr if has_out else u
+            y_ref = phi_out if has_out else max(phi, 0.25)
+            u_tan_vec, u_tan_mag = wall_tan_component_py(u_ref, n_hat)
+            inv_ut = (1.0 / max(u_tan_mag, 1e-12)) if u_tan_mag > 1e-12 else 0.0
+            t_hat = [inv_ut * c for c in u_tan_vec]
+            u_tau, _, _, _ = spalding_lbm_wall_state_py(u_tan_mag, y_ref, phi, nu0)
+            fw = sdf_surface_stress_force_py(rho, u_tau, d_area, t_hat, n_hat)
+            fx += fw[0]
+            fy += fw[1]
+            fz += fw[2]
+    return ((mass, max_ratio), [mx, my, mz]), [fx, fy, fz]
+
+
 # =============================================================================
 # 2. Build `lam_urans/problems.json` Verification Test Suite
 # =============================================================================
@@ -399,6 +568,64 @@ def generate_problems():
     nu_next_36 = u3_sa_transport_py(nu_36, flow_36, dims, nu0)
     state_next_36 = u4_urans_step_py(state_36, geom_36, dims, nu0, u_inf, sponge_rate)
     (mass_36, max_rat_36), mom_36 = u5_diagnostics_py(state_next_36, geom_36, nu0)
+
+    # SDF-Brick & Hybrid Craft Curved-Wall Bouzidi test fixtures
+    bk, foils4, pose = make_test_brick_and_craft()
+    sdf_dims = (6, 4, 4)
+    sdf_origin = (-0.42, -0.28, -0.34)
+    sdf_dx = 0.14
+    sponge_96 = [2 if ix == 0 else 0 for ix in range(sdf_dims[0]) for _ in range(sdf_dims[1]) for _ in range(sdf_dims[2])]
+    geom_brick = sample_two_level_geom_py(bk, pose, sdf_dims, sdf_origin, sdf_dx, sponge_96)
+    geom_craft = sample_two_level_craft_geom_py(bk, pose, foils4, sdf_dims, sdf_origin, sdf_dx, sponge_96)
+    assert any(b == 1 for b, _ in geom_brick) and any(b == 3 for b, _ in geom_brick)
+    assert any(b == 1 for b, _ in geom_craft) and any(b == 3 for b, _ in geom_craft)
+
+    gap_dims = (5, 4, 4)
+    phi_gap = []
+    sponge_gap = []
+    for ix in range(gap_dims[0]):
+        for iy in range(gap_dims[1]):
+            for iz in range(gap_dims[2]):
+                d1 = math.sqrt((ix - 1.85) ** 2 + (iy - 1.35) ** 2 + (iz - 1.65) ** 2) - 0.92
+                d2 = math.sqrt((ix - 3.70) ** 2 + (iy - 1.35) ** 2 + (iz - 1.65) ** 2) - 0.55
+                phi_gap.append(min(d1, d2))
+                sponge_gap.append(2 if ix == 0 else 0)
+    geom_gap = build_sdf_geom_from_phi_py(phi_gap, sponge_gap, gap_dims)
+
+    eq_rest = eq_cell19_py(1.0, [0.0, 0.0, 0.0])
+    state_gap = []
+    for i, (bc, _) in enumerate(geom_gap):
+        ix = i // (gap_dims[1] * gap_dims[2])
+        iy = (i // gap_dims[2]) % gap_dims[1]
+        iz = i % gap_dims[2]
+        if bc == 1:
+            state_gap.append((eq_rest, 0.0))
+        else:
+            u_c = [0.065 + 0.01 * math.sin(ix + iy), 0.012 * math.cos(iz + ix), 0.018 * math.sin(iy - iz)]
+            c19 = make_perturbed_cell19(rng, 1.0 + 0.008 * math.cos(ix + iz), u_c, amp=0.003)
+            nt = 3.0 * nu0 if bc in (2, 4) else 0.0011 * (1.0 + 0.3 * math.sin(ix + iy + iz))
+            state_gap.append((c19, nt))
+
+    state_brick = []
+    state_rest = []
+    for i, (bc, _) in enumerate(geom_brick):
+        ix = i // (sdf_dims[1] * sdf_dims[2])
+        iy = (i // sdf_dims[2]) % sdf_dims[1]
+        iz = i % sdf_dims[2]
+        state_rest.append((eq_rest, 0.0))
+        if bc == 1:
+            state_brick.append((eq_rest, 0.0))
+        else:
+            u_c = [0.072 + 0.01 * math.cos(iy + iz), -0.011 * math.sin(ix), 0.015 * math.cos(ix - iz)]
+            c19 = make_perturbed_cell19(rng, 1.0 + 0.006 * math.sin(ix + iy), u_c, amp=0.0025)
+            nt = 3.0 * nu0 if bc in (2, 4) else 0.0010 * (1.0 + 0.25 * math.cos(ix - iz))
+            state_brick.append((c19, nt))
+
+    next_gap = u4_sdf_urans_step_py(state_gap, geom_gap, gap_dims, nu0, u_inf, sponge_rate)
+    next_brick = u4_sdf_urans_step_py(state_brick, geom_brick, sdf_dims, nu0, u_inf, sponge_rate)
+    diag_sdf_rest = u5_sdf_diagnostics_py(state_rest, geom_brick, sdf_dims, nu0)
+    diag_sdf_flow = u5_sdf_diagnostics_py(next_gap, geom_gap, gap_dims, nu0)
+    assert max(abs(x) for x in diag_sdf_rest[1]) < 1e-12, f"Expected exact zero force at rest, got {diag_sdf_rest[1]}"
 
     problems = [
         {
@@ -470,6 +697,113 @@ def generate_problems():
                     ],
                     "out": jpair(jpair(mass_36, max_rat_36), jtuple(mom_36)),
                 }
+            ],
+        },
+        {
+            "id": "u0_sdf_two_level_geom",
+            "title": "Two-Level SDFBrick Rasterization & Wall-Shell Tagging for Curved-Wall URANS",
+            "effect": "pool slots coarse brick_dims brick_geom pose dims grid_origin dx_phys sponge_mask -- geom_grid",
+            "description": "Samples a format-v2 two-level sparse-fine + coarse SDF brick into lattice-unit (bc, phiLat) cells supplying both curved-wall distance and SA wall distance d_w.",
+            "tests": [
+                {
+                    "in": [
+                        [float(x) for x in bk["pool_f64"]],
+                        [jint(int(s)) for s in bk["slots"]],
+                        [float(x) for x in bk["coarse_f64"]],
+                        pack_two_level_dims(bk),
+                        pack_two_level_geom(bk),
+                        pack_pose(*pose),
+                        jtuple([jint(d) for d in sdf_dims]),
+                        jtuple([float(x) for x in sdf_origin]),
+                        sdf_dx,
+                        [jint(s) for s in sponge_96],
+                    ],
+                    "out": [jpair(jint(b), float(p)) for b, p in geom_brick],
+                },
+            ],
+        },
+        {
+            "id": "u0_sdf_two_level_craft_geom",
+            "title": "Hybrid Two-Level SDFBrick + 4x Analytic H105 Foil Geometry Builder for URANS",
+            "effect": "pool slots coarse brick_dims brick_geom pose foils dims grid_origin dx_phys sponge_mask -- geom_grid",
+            "description": "Composes a two-level SDF brick hull with up to 4 analytic 3D H105 hydrofoils/struts via CSG into lattice-unit (bc, phiLat) cells.",
+            "tests": [
+                {
+                    "in": [
+                        [float(x) for x in bk["pool_f64"]],
+                        [jint(int(s)) for s in bk["slots"]],
+                        [float(x) for x in bk["coarse_f64"]],
+                        pack_two_level_dims(bk),
+                        pack_two_level_geom(bk),
+                        pack_pose(*pose),
+                        [pack_foil3d(f) for f in foils4],
+                        jtuple([jint(d) for d in sdf_dims]),
+                        jtuple([float(x) for x in sdf_origin]),
+                        sdf_dx,
+                        [jint(s) for s in sponge_96],
+                    ],
+                    "out": [jpair(jint(b), float(p)) for b, p in geom_craft],
+                },
+            ],
+        },
+        {
+            "id": "u4_sdf_d3q19_sa_urans_step",
+            "title": "Fused 3D GPU Curved-Wall Bouzidi D3Q19 + Spalart-Allmaras URANS Time-Stepper",
+            "effect": "state_grid static_ctx -- next_state_grid",
+            "description": "Streams D3Q19 populations with sub-cell Bouzidi (2001) interpolated bounce-back on bc >= 3 cells and advances SA eddy viscosity using exact SDF wall distance phiLat.",
+            "tests": [
+                {
+                    "in": [
+                        [jpair(j_cell19(*c19), nt) for c19, nt in state_gap],
+                        jpair(
+                            [jpair(jint(b), float(p)) for b, p in geom_gap],
+                            jpair(jtuple([jint(d) for d in gap_dims]), jpair(nu0, jpair(jtuple(u_inf), sponge_rate))),
+                        ),
+                    ],
+                    "out": [jpair(j_cell19(*c19), nt) for c19, nt in next_gap],
+                },
+                {
+                    "in": [
+                        [jpair(j_cell19(*c19), nt) for c19, nt in state_brick],
+                        jpair(
+                            [jpair(jint(b), float(p)) for b, p in geom_brick],
+                            jpair(jtuple([jint(d) for d in sdf_dims]), jpair(nu0, jpair(jtuple(u_inf), sponge_rate))),
+                        ),
+                    ],
+                    "out": [jpair(j_cell19(*c19), nt) for c19, nt in next_brick],
+                },
+            ],
+        },
+        {
+            "id": "u5_sdf_diagnostics",
+            "title": "3D SDF-URANS Conservation, Peak Eddy Ratio & Bouzidi Momentum-Exchange Force Reduction",
+            "effect": "state_grid geom_grid dims nu0 -- (((mass, max_ratio), mom), force)",
+            "description": "Reduces fluid conservation diagnostics and exact curved-wall Bouzidi momentum-exchange hydrodynamic force (Fx, Fy, Fz).",
+            "tests": [
+                {
+                    "in": [
+                        [jpair(j_cell19(*c19), nt) for c19, nt in state_rest],
+                        [jpair(jint(b), float(p)) for b, p in geom_brick],
+                        jtuple([jint(d) for d in sdf_dims]),
+                        nu0,
+                    ],
+                    "out": jpair(
+                        jpair(jpair(diag_sdf_rest[0][0][0], diag_sdf_rest[0][0][1]), jtuple(diag_sdf_rest[0][1])),
+                        jtuple(diag_sdf_rest[1]),
+                    ),
+                },
+                {
+                    "in": [
+                        [jpair(j_cell19(*c19), nt) for c19, nt in next_gap],
+                        [jpair(jint(b), float(p)) for b, p in geom_gap],
+                        jtuple([jint(d) for d in gap_dims]),
+                        nu0,
+                    ],
+                    "out": jpair(
+                        jpair(jpair(diag_sdf_flow[0][0][0], diag_sdf_flow[0][0][1]), jtuple(diag_sdf_flow[0][1])),
+                        jtuple(diag_sdf_flow[1]),
+                    ),
+                },
             ],
         },
     ]

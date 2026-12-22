@@ -1,4 +1,4 @@
-// Typed `.lay` half of `cfd.urans` (`u1`..`u5` D3Q19 + Spalart-Allmaras URANS).
+// Typed `.lay` half of `cfd.urans` (`u1`..`u5` + SDF-brick Bouzidi curved-wall `u0_sdf_*`/`u4_sdf_*`/`u5_sdf_*`).
 package cfd.urans
 
 import stdlib.core.*
@@ -6,6 +6,8 @@ import stdlib.vec.*
 import stdlib.stencil3d.*
 import stdlib.lbm.*
 import stdlib.turbulence.*
+import stdlib.sdf_brick.*
+import stdlib.sdf_foil.*
 
 type UransStateCell = (D3Q19[F32], F32)
 type UransGeomCell = (I32, F32)
@@ -84,5 +86,200 @@ kernel def u5_hydrofoil_diagnostics[N](
   }.fold(zeroDiag) { (a, b) =>
     val maxRat = select(a._1.im >= b._1.im, a._1.im, b._1.im)
     (Complex(a._1.re + b._1.re, maxRat), a._2 + b._2)
+  }
+}
+
+// ============================================================================
+// SDF-Brick & Hybrid Craft Curved-Wall Bouzidi (2001) D3Q19 + SA-URANS Kernels
+// ============================================================================
+
+// Samples a format-v2 two-level sparse-fine + coarse `SDFBrick` into `Buf[UransGeomCell, N]` (`(bc, phiLat)`).
+kernel def u0_sdf_two_level_geom[N, P, S, C](
+  pool:       Buf[F32, P],
+  slots:      Buf[I32, S],
+  coarse:     Buf[F32, C],
+  brickDims:  SdfTwoLevelDims,
+  brickGeom:  SdfTwoLevelGeom[F32],
+  pose:       SdfPose[F32],
+  dims:       (I32, I32, I32),
+  gridOrigin: Vec3[F32],
+  dxPhys:     F32,
+  spongeMask: Buf[I32, N],
+): Buf[UransGeomCell, N] = {
+  lbmSdfTwoLevelGeom(pool, slots, coarse, brickDims, brickGeom, pose, dims, gridOrigin, dxPhys, spongeMask)
+}
+
+// Samples a hybrid two-level `SDFBrick` hull + up to 4 analytic 3D H105 foils/struts into `Buf[UransGeomCell, N]`.
+kernel def u0_sdf_two_level_craft_geom[N, P, S, C](
+  pool:       Buf[F32, P],
+  slots:      Buf[I32, S],
+  coarse:     Buf[F32, C],
+  brickDims:  SdfTwoLevelDims,
+  brickGeom:  SdfTwoLevelGeom[F32],
+  pose:       SdfPose[F32],
+  foils:      Arr[SdfFoil3D[F32], 4],
+  dims:       (I32, I32, I32),
+  gridOrigin: Vec3[F32],
+  dxPhys:     F32,
+  spongeMask: Buf[I32, N],
+): Buf[UransGeomCell, N] = {
+  lbmSdfTwoLevelCraftGeom(pool, slots, coarse, brickDims, brickGeom, pose, foils, dims, gridOrigin, dxPhys, spongeMask)
+}
+
+// Fused 1-dispatch 3D GPU D3Q19 + Spalart-Allmaras URANS step with SDF-driven Bouzidi (2001) curved-wall
+// bounce-back and Spalding (1961) equilibrium wall model on wall-adjacent cells (`bc >= 3`).
+// Uses the identical `(bc, phiLat)` cell layout as `UransGeomCell` and skips wall work on interior cells (`bc < 3`).
+kernel def u4_sdf_d3q19_sa_urans_step[N](
+  stateGrid: Buf[UransStateCell, N],
+  staticCtx: (Buf[UransGeomCell, N], ((I32, I32, I32), (F32, (Vec3[F32], F32)))),
+): Buf[UransStateCell, N] = {
+  val (geomGrid, (dims, (nu0, (uInf, spongeRate)))) = staticCtx
+  val (nx, ny, nz) = dims
+  val yz = ny * nz
+  val c19View = stateGrid.view.map { s => s._1 }
+  val nuView = stateGrid.view.map { s => s._2 }
+  val fStreamed = streamC19Grid(c19View, dims)
+  val nuNbr6 = pullNbr6(nuView, dims)
+  val oneF: F32 = 1.0
+  val zeroV3: Vec3[F32] = Vec3(0.0, 0.0, 0.0)
+  val eqInf = d3q19Eq(oneF, uInf)
+  val eqZero = d3q19Eq(oneF, zeroV3)
+
+  (0 until N).zip(fStreamed).zip(nuView).zip(nuNbr6).zip(geomGrid.view).map { (rest, gm) =>
+    val (((idx, fStr), nuOld), nbr6) = rest
+    val (bc, phi) = gm
+    if (bc == 1) {
+      (eqZero, 0.0)
+    } else {
+      val isSponge = bc == 2 || bc == 4
+      val saBc = select(isSponge, 2, 0)
+      val (fCol, nuNext) = if (bc >= 3) {
+        val ix = idx / yz
+        val rem = idx % yz
+        val iy = rem / nz
+        val iz = rem % nz
+        val pAx = (
+          (geomGrid(lbmWrapIdx(ix, iy, iz, -1, 0, 0, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 1, 0, 0, nx, ny, nz))._2),
+          (
+            (geomGrid(lbmWrapIdx(ix, iy, iz, 0, -1, 0, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 0, 1, 0, nx, ny, nz))._2),
+            (geomGrid(lbmWrapIdx(ix, iy, iz, 0, 0, -1, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 0, 0, 1, nx, ny, nz))._2),
+          ),
+        )
+        val pEd = (
+          (
+            (geomGrid(lbmWrapIdx(ix, iy, iz, -1, -1, 0, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 1, 1, 0, nx, ny, nz))._2),
+            (geomGrid(lbmWrapIdx(ix, iy, iz, -1, 1, 0, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 1, -1, 0, nx, ny, nz))._2),
+          ),
+          (
+            (
+              (geomGrid(lbmWrapIdx(ix, iy, iz, -1, 0, -1, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 1, 0, 1, nx, ny, nz))._2),
+              (geomGrid(lbmWrapIdx(ix, iy, iz, -1, 0, 1, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 1, 0, -1, nx, ny, nz))._2),
+            ),
+            (
+              (geomGrid(lbmWrapIdx(ix, iy, iz, 0, -1, -1, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 0, 1, 1, nx, ny, nz))._2),
+              (geomGrid(lbmWrapIdx(ix, iy, iz, 0, -1, 1, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 0, 1, -1, nx, ny, nz))._2),
+            ),
+          ),
+        )
+        val cLoc = stateGrid(idx)._1
+        val (rhoSelf, uSelf) = d3q19Moments(cLoc)
+        val nHat = sdfNormalFromPhi6(pAx)
+        val ax = nHat.x.abs
+        val ay = nHat.y.abs
+        val az = nHat.z.abs
+        val useX = ax >= ay && ax >= az
+        val useY = !useX && ay >= az
+        val dxOut = select(useX, select(nHat.x >= 0.0, 1, -1), 0)
+        val dyOut = select(useY, select(nHat.y >= 0.0, 1, -1), 0)
+        val dzOut = select(!useX && !useY, select(nHat.z >= 0.0, 1, -1), 0)
+        val outIdx = lbmWrapIdx(ix, iy, iz, dxOut, dyOut, dzOut, nx, ny, nz)
+        val phiOut = geomGrid(outIdx)._2
+        val hasOut = phiOut > phi
+        val (_, uOutNbr) = d3q19Moments(stateGrid(outIdx)._1)
+        val uRef = v3Select(hasOut, uOutNbr, uSelf)
+        val yRef = select(hasOut, phiOut, phi.max(0.25))
+        val (_, uTanMag) = wallTanComponent(uRef, nHat)
+        val (utTgt, nuBm) = spaldingLbmWallState(uTanMag, yRef, phi, nu0)
+        val uSlip = spaldingNavierSlipVel(uSelf, nHat, utTgt.re, phi, nu0 + nuBm.re, nuBm.im)
+        val fB = bouzidiCell19NavierSlip(fStr, cLoc, phi, pAx, pEd, rhoSelf, uSlip)
+        val ((omSt, uLocWm), fColWm) = rlbmCollideWallModel(fB, nuOld, nu0, nuBm.re)
+        val saCand = saCellUpdate(nuOld, nbr6, uLocWm, omSt.im, saBc, phi, nu0)
+        val nuWall = lerp(saCand, nuBm.re.min(0.05), nuBm.im)
+        (fColWm, select(isSponge, saCand, nuWall))
+      } else {
+        val (_, uInt) = d3q19Moments(fStr)
+        val (omSt, fColInt) = rlbmCollide(fStr, nuOld, nu0)
+        val saCand = saCellUpdate(nuOld, nbr6, uInt, omSt.im, saBc, phi, nu0)
+        (fColInt, saCand)
+      }
+      val fNext = select(isSponge, lerpC19(fCol, eqInf, spongeRate), fCol)
+      (fNext, nuNext)
+    }
+  }.toBuf
+}
+
+// Flow diagnostics + exact SDF surface pressure & Spalding wall-shear force `(F_x, F_y, F_z)` reduction.
+kernel def u5_sdf_diagnostics[N](
+  stateGrid: Buf[UransStateCell, N],
+  geomGrid:  Buf[UransGeomCell, N],
+  dims:      (I32, I32, I32),
+  nu0:       F32,
+): ((Complex[F32], Vec3[F32]), Vec3[F32]) = {
+  val (nx, ny, nz) = dims
+  val yz = ny * nz
+  val epsF: F32 = 1e-12
+  val invNu0 = 1.0 / nu0.max(epsF)
+  val zeroV3: Vec3[F32] = Vec3(0.0, 0.0, 0.0)
+  val zeroDiag: ((Complex[F32], Vec3[F32]), Vec3[F32]) = ((Complex(0.0, 0.0), zeroV3), zeroV3)
+
+  (0 until N).zip(stateGrid.view).zip(geomGrid.view).map { (rest, gm) =>
+    val (idx, st) = rest
+    val (bc, phi) = gm
+    if (bc == 1) {
+      zeroDiag
+    } else {
+      val (c19, nuTVar) = st
+      val (rho, u) = d3q19Moments(c19)
+      val ratio = saEddyVisc(nuTVar, nu0) * invNu0
+      val fWall = if (bc >= 3) {
+        val ix = idx / yz
+        val rem = idx % yz
+        val iy = rem / nz
+        val iz = rem % nz
+        val pAx = (
+          (geomGrid(lbmWrapIdx(ix, iy, iz, -1, 0, 0, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 1, 0, 0, nx, ny, nz))._2),
+          (
+            (geomGrid(lbmWrapIdx(ix, iy, iz, 0, -1, 0, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 0, 1, 0, nx, ny, nz))._2),
+            (geomGrid(lbmWrapIdx(ix, iy, iz, 0, 0, -1, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 0, 0, 1, nx, ny, nz))._2),
+          ),
+        )
+        val nHat = sdfNormalFromPhi6(pAx)
+        val dArea = sdfCellAreaFromPhi6(pAx, nHat)
+        val ax = nHat.x.abs
+        val ay = nHat.y.abs
+        val az = nHat.z.abs
+        val useX = ax >= ay && ax >= az
+        val useY = !useX && ay >= az
+        val dxOut = select(useX, select(nHat.x >= 0.0, 1, -1), 0)
+        val dyOut = select(useY, select(nHat.y >= 0.0, 1, -1), 0)
+        val dzOut = select(!useX && !useY, select(nHat.z >= 0.0, 1, -1), 0)
+        val outIdx = lbmWrapIdx(ix, iy, iz, dxOut, dyOut, dzOut, nx, ny, nz)
+        val phiOut = geomGrid(outIdx)._2
+        val hasOut = phiOut > phi
+        val (_, uOutNbr) = d3q19Moments(stateGrid(outIdx)._1)
+        val uRef = v3Select(hasOut, uOutNbr, u)
+        val yRef = select(hasOut, phiOut, phi.max(0.25))
+        val (uTanVec, uTanMag) = wallTanComponent(uRef, nHat)
+        val tHat = uTanVec * select(uTanMag > 1e-12, 1.0 / uTanMag.max(1e-12), 0.0)
+        val (utTgt, _) = spaldingLbmWallState(uTanMag, yRef, phi, nu0)
+        sdfSurfaceStressForce(rho, utTgt.re, dArea, tHat, nHat)
+      } else {
+        zeroV3
+      }
+      ((Complex(rho, ratio), u * rho), fWall)
+    }
+  }.fold(zeroDiag) { (a, b) =>
+    val maxRat = select(a._1._1.im >= b._1._1.im, a._1._1.im, b._1._1.im)
+    ((Complex(a._1._1.re + b._1._1.re, maxRat), a._1._2 + b._1._2), a._2 + b._2)
   }
 }

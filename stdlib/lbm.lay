@@ -1,10 +1,23 @@
-// Zero-DRAM 3D D3Q19 pull-streaming view over `View[D3Q19[T], N]`.
+// Zero-DRAM 3D D3Q19 pull-streaming view, SDF-brick geometry classification,
+// and curved-wall Bouzidi (2001) interpolated bounce-back / momentum-exchange force helpers.
 package stdlib.lbm
 
+import stdlib.core.*
 import stdlib.vec.*
 import stdlib.stencil3d.*
+import stdlib.sdf_brick.*
+import stdlib.sdf_foil.*
 
 type D3Q19[T: Float] = (T, (LbmAxis3[Complex[T]], LbmAxis3[ComplexPair[Complex[T]]]))
+
+// Static per-cell SDF geometry for curved-wall D3Q19 LBM (`bc`, `phiLat`):
+//   bc == 0: interior fluid (phi > 0, all 18 D3Q19 neighbors fluid -> zero Bouzidi overhead)
+//   bc == 1: solid (phi <= 0)
+//   bc == 2: interior sponge fluid (phi > 0, all 18 D3Q19 neighbors fluid)
+//   bc == 3: wall-adjacent fluid (phi > 0, >=1 D3Q19 neighbor solid -> runs Bouzidi & SDF gradU)
+//   bc == 4: wall-adjacent sponge fluid (phi > 0, sponge and >=1 D3Q19 neighbor solid)
+//   phiLat:  signed distance to solid wall in lattice units (`phi_phys / dx_phys`; > 0 fluid, <= 0 solid)
+type LbmSdfGeomCell = (I32, F32)
 
 def streamPair[T: Float, N](
   pairView: View[Complex[T], N],
@@ -48,5 +61,191 @@ def streamC19Grid[T: Float, N](
   f0View.zip(axView).zip(edView).map { (f0Ax, ed) =>
     val (f0, ax) = f0Ax
     (f0, (ax, ed))
+  }
+}
+
+// Periodic wrapped 3D flat index for delta in {-1, 0, +1}^3.
+def lbmWrapIdx(
+  ix: I32, iy: I32, iz: I32,
+  dx: I32, dy: I32, dz: I32,
+  nx: I32, ny: I32, nz: I32,
+): I32 = {
+  val sx = (ix + dx + nx) % nx
+  val sy = (iy + dy + ny) % ny
+  val sz = (iz + dz + nz) % nz
+  (sx * ny + sy) * nz + sz
+}
+
+// Cell-center world coordinates `(gridOrigin + (ix + 0.5, iy + 0.5, iz + 0.5) * dxPhys)` as a zero-DRAM View.
+def lbmGridPtsView[N](
+  dims:       (I32, I32, I32),
+  gridOrigin: Vec3[F32],
+  dxPhys:     F32,
+): View[Vec3[F32], N] = {
+  val (_, ny, nz) = dims
+  val yz = ny * nz
+  (0 until N).map { idx =>
+    val ix = idx / yz
+    val rem = idx % yz
+    val iy = rem / nz
+    val iz = rem % nz
+    gridOrigin + Vec3(ix * 1.0 + 0.5, iy * 1.0 + 0.5, iz * 1.0 + 0.5) * dxPhys
+  }
+}
+
+// Classifies a lattice-unit SDF field `phiLat = phi_phys / dxPhys` + `spongeMask` (`2` = sponge, else `0`)
+// into `Buf[LbmSdfGeomCell, N]`, tagging only the thin surface shell (`bc == 3` or `4`) so 97%+ of fluid cells
+// skip Bouzidi neighbor-phi reads completely during time-stepping.
+def lbmBuildSdfGeomFromPhi[N](
+  phiLatBuf:  Buf[F32, N],
+  spongeMask: Buf[I32, N],
+  dims:       (I32, I32, I32),
+): Buf[LbmSdfGeomCell, N] = {
+  val (nx, ny, nz) = dims
+  val yz = ny * nz
+  (0 until N).map { idx =>
+    val phiC = phiLatBuf(idx)
+    if (phiC <= 0.0) {
+      (1, phiC)
+    } else {
+      val ix = idx / yz
+      val rem = idx % yz
+      val iy = rem / nz
+      val iz = rem % nz
+      val pXm = phiLatBuf(lbmWrapIdx(ix, iy, iz, -1, 0, 0, nx, ny, nz))
+      val pXp = phiLatBuf(lbmWrapIdx(ix, iy, iz, 1, 0, 0, nx, ny, nz))
+      val pYm = phiLatBuf(lbmWrapIdx(ix, iy, iz, 0, -1, 0, nx, ny, nz))
+      val pYp = phiLatBuf(lbmWrapIdx(ix, iy, iz, 0, 1, 0, nx, ny, nz))
+      val pZm = phiLatBuf(lbmWrapIdx(ix, iy, iz, 0, 0, -1, nx, ny, nz))
+      val pZp = phiLatBuf(lbmWrapIdx(ix, iy, iz, 0, 0, 1, nx, ny, nz))
+      val pXypM = phiLatBuf(lbmWrapIdx(ix, iy, iz, -1, -1, 0, nx, ny, nz))
+      val pXypP = phiLatBuf(lbmWrapIdx(ix, iy, iz, 1, 1, 0, nx, ny, nz))
+      val pXymM = phiLatBuf(lbmWrapIdx(ix, iy, iz, -1, 1, 0, nx, ny, nz))
+      val pXymP = phiLatBuf(lbmWrapIdx(ix, iy, iz, 1, -1, 0, nx, ny, nz))
+      val pXzpM = phiLatBuf(lbmWrapIdx(ix, iy, iz, -1, 0, -1, nx, ny, nz))
+      val pXzpP = phiLatBuf(lbmWrapIdx(ix, iy, iz, 1, 0, 1, nx, ny, nz))
+      val pXzmM = phiLatBuf(lbmWrapIdx(ix, iy, iz, -1, 0, 1, nx, ny, nz))
+      val pXzmP = phiLatBuf(lbmWrapIdx(ix, iy, iz, 1, 0, -1, nx, ny, nz))
+      val pYzpM = phiLatBuf(lbmWrapIdx(ix, iy, iz, 0, -1, -1, nx, ny, nz))
+      val pYzpP = phiLatBuf(lbmWrapIdx(ix, iy, iz, 0, 1, 1, nx, ny, nz))
+      val pYzmM = phiLatBuf(lbmWrapIdx(ix, iy, iz, 0, -1, 1, nx, ny, nz))
+      val pYzmP = phiLatBuf(lbmWrapIdx(ix, iy, iz, 0, 1, -1, nx, ny, nz))
+      val minAx = pXm.min(pXp).min(pYm.min(pYp)).min(pZm.min(pZp))
+      val minEd1 = pXypM.min(pXypP).min(pXymM.min(pXymP)).min(pXzpM.min(pXzpP))
+      val minEd2 = pXzmM.min(pXzmP).min(pYzpM.min(pYzpP)).min(pYzmM.min(pYzmP))
+      val hasSolidNbr = minAx.min(minEd1.min(minEd2)) <= 0.0
+      val isSponge = spongeMask(idx) == 2
+      val bc = select(hasSolidNbr, select(isSponge, 4, 3), select(isSponge, 2, 0))
+      (bc, phiC)
+    }
+  }.toBuf
+}
+
+// Samples a format-v2 two-level sparse-fine + coarse `SDFBrick` directly into `Buf[LbmSdfGeomCell, N]`.
+def lbmSdfTwoLevelGeom[N, P, S, C](
+  pool:       Buf[F32, P],
+  slots:      Buf[I32, S],
+  coarse:     Buf[F32, C],
+  brickDims:  SdfTwoLevelDims,
+  brickGeom:  SdfTwoLevelGeom[F32],
+  pose:       SdfPose[F32],
+  dims:       (I32, I32, I32),
+  gridOrigin: Vec3[F32],
+  dxPhys:     F32,
+  spongeMask: Buf[I32, N],
+): Buf[LbmSdfGeomCell, N] = {
+  val invDx = 1.0 / dxPhys
+  val pts = lbmGridPtsView[N](dims, gridOrigin, dxPhys)
+  val phiLatBuf = sampleTwoLevelPoints(pool, slots, coarse, pts, brickDims, brickGeom, pose)
+    .map { s => s.phi * invDx }
+    .toBuf
+  lbmBuildSdfGeomFromPhi(phiLatBuf, spongeMask, dims)
+}
+
+// Samples a hybrid two-level `SDFBrick` hull + up to 4 analytic 3D H105 foils/struts into `Buf[LbmSdfGeomCell, N]`.
+def lbmSdfTwoLevelCraftGeom[N, P, S, C](
+  pool:       Buf[F32, P],
+  slots:      Buf[I32, S],
+  coarse:     Buf[F32, C],
+  brickDims:  SdfTwoLevelDims,
+  brickGeom:  SdfTwoLevelGeom[F32],
+  pose:       SdfPose[F32],
+  foils:      Arr[SdfFoil3D[F32], 4],
+  dims:       (I32, I32, I32),
+  gridOrigin: Vec3[F32],
+  dxPhys:     F32,
+  spongeMask: Buf[I32, N],
+): Buf[LbmSdfGeomCell, N] = {
+  val invDx = 1.0 / dxPhys
+  val pts = lbmGridPtsView[N](dims, gridOrigin, dxPhys)
+  val phiLatBuf = sampleTwoLevelCraftPhiViewPrimal(pool, slots, coarse, pts, brickDims, brickGeom, pose, foils)
+    .map { phi => phi * invDx }
+    .toBuf
+  lbmBuildSdfGeomFromPhi(phiLatBuf, spongeMask, dims)
+}
+
+// Zero-DRAM View evaluating exact curved-wall Bouzidi momentum-exchange hydrodynamic force `(F_x, F_y, F_z)`
+// on wall-adjacent fluid cells (`bc >= 3`) and `Vec3(0, 0, 0)` everywhere else.
+def lbmBouzidiForceView[N](
+  fStreamed: View[D3Q19[F32], N],
+  cLocView:  View[D3Q19[F32], N],
+  geomGrid:  Buf[LbmSdfGeomCell, N],
+  dims:      (I32, I32, I32),
+): View[Vec3[F32], N] = {
+  val (nx, ny, nz) = dims
+  val yz = ny * nz
+  val zeroV3: Vec3[F32] = Vec3(0.0, 0.0, 0.0)
+
+  (0 until N).zip(fStreamed).zip(cLocView).zip(geomGrid.view).map { (rest, gm) =>
+    val ((idx, fStr), cLoc) = rest
+    val (bc, phiC) = gm
+    if (bc >= 3) {
+      val ix = idx / yz
+      val rem = idx % yz
+      val iy = rem / nz
+      val iz = rem % nz
+
+      val pXm = geomGrid(lbmWrapIdx(ix, iy, iz, -1, 0, 0, nx, ny, nz))._2
+      val pXp = geomGrid(lbmWrapIdx(ix, iy, iz, 1, 0, 0, nx, ny, nz))._2
+      val pYm = geomGrid(lbmWrapIdx(ix, iy, iz, 0, -1, 0, nx, ny, nz))._2
+      val pYp = geomGrid(lbmWrapIdx(ix, iy, iz, 0, 1, 0, nx, ny, nz))._2
+      val pZm = geomGrid(lbmWrapIdx(ix, iy, iz, 0, 0, -1, nx, ny, nz))._2
+      val pZp = geomGrid(lbmWrapIdx(ix, iy, iz, 0, 0, 1, nx, ny, nz))._2
+
+      val pXypM = geomGrid(lbmWrapIdx(ix, iy, iz, -1, -1, 0, nx, ny, nz))._2
+      val pXypP = geomGrid(lbmWrapIdx(ix, iy, iz, 1, 1, 0, nx, ny, nz))._2
+      val pXymM = geomGrid(lbmWrapIdx(ix, iy, iz, -1, 1, 0, nx, ny, nz))._2
+      val pXymP = geomGrid(lbmWrapIdx(ix, iy, iz, 1, -1, 0, nx, ny, nz))._2
+      val pXzpM = geomGrid(lbmWrapIdx(ix, iy, iz, -1, 0, -1, nx, ny, nz))._2
+      val pXzpP = geomGrid(lbmWrapIdx(ix, iy, iz, 1, 0, 1, nx, ny, nz))._2
+      val pXzmM = geomGrid(lbmWrapIdx(ix, iy, iz, -1, 0, 1, nx, ny, nz))._2
+      val pXzmP = geomGrid(lbmWrapIdx(ix, iy, iz, 1, 0, -1, nx, ny, nz))._2
+      val pYzpM = geomGrid(lbmWrapIdx(ix, iy, iz, 0, -1, -1, nx, ny, nz))._2
+      val pYzpP = geomGrid(lbmWrapIdx(ix, iy, iz, 0, 1, 1, nx, ny, nz))._2
+      val pYzmM = geomGrid(lbmWrapIdx(ix, iy, iz, 0, -1, 1, nx, ny, nz))._2
+      val pYzmP = geomGrid(lbmWrapIdx(ix, iy, iz, 0, 1, -1, nx, ny, nz))._2
+
+      val (_, (sAx, sEd)) = fStr
+      val (_, (cAx, cEd)) = cLoc
+
+      val fxAx = bouzidiPairForce(sAx.x, cAx.x, phiC, pXm, pXp)
+      val fyAx = bouzidiPairForce(sAx.y, cAx.y, phiC, pYm, pYp)
+      val fzAx = bouzidiPairForce(sAx.z, cAx.z, phiC, pZm, pZp)
+
+      val fXyp = bouzidiPairForce(sEd.x.p, cEd.x.p, phiC, pXypM, pXypP)
+      val fXym = bouzidiPairForce(sEd.x.m, cEd.x.m, phiC, pXymM, pXymP)
+      val fXzp = bouzidiPairForce(sEd.y.p, cEd.y.p, phiC, pXzpM, pXzpP)
+      val fXzm = bouzidiPairForce(sEd.y.m, cEd.y.m, phiC, pXzmM, pXzmP)
+      val fYzp = bouzidiPairForce(sEd.z.p, cEd.z.p, phiC, pYzpM, pYzpP)
+      val fYzm = bouzidiPairForce(sEd.z.m, cEd.z.m, phiC, pYzmM, pYzmP)
+
+      Vec3(
+        fxAx + fXyp + fXym + fXzp + fXzm,
+        fyAx + fXyp - fXym + fYzp + fYzm,
+        fzAx + fXzp - fXzm + fYzp - fYzm,
+      )
+    } else {
+      zeroV3
+    }
   }
 }

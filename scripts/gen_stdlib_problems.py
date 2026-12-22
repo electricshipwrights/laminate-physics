@@ -109,6 +109,57 @@ def vreman_wale_sgs_py(grad_u, sgs_weights):
     return (nu_vreman_unit, nu_wale_unit), nu_sgs
 
 
+def spalding_f_df_py(u_plus, kappa=0.41, inv_e=1.0 / 9.8):
+    up = max(0.0, u_plus)
+    ku = min(kappa * up, 25.0)
+    if ku < 0.1:
+        exc = (ku ** 4 / 24.0) * (1.0 + ku * (0.2 + ku / 30.0))
+        dexc = (ku ** 3 / 6.0) * (1.0 + ku * (0.25 + ku * 0.05))
+    else:
+        eku = math.exp(ku)
+        exc = max(0.0, eku - (1.0 + ku + 0.5 * ku * ku + (ku ** 3) / 6.0))
+        dexc = max(0.0, eku - (1.0 + ku + 0.5 * ku * ku))
+    return up + inv_e * exc, 1.0 + kappa * inv_e * dexc, exc
+
+
+def spalding_wall_law_py(vel, normal, y_wall, nu_mol, y_plus_probe, kappa=0.41, inv_e=1.0 / 9.8):
+    e_val = 1.0 / inv_e
+    inv_k = 1.0 / kappa
+    n_len = math.sqrt(sum(c * c for c in normal) + 1e-24)
+    nh = [c / n_len for c in normal]
+    vn = sum(v * n for v, n in zip(vel, nh))
+    ut_vec = [v - vn * n for v, n in zip(vel, nh)]
+    ut_sq = sum(c * c for c in ut_vec)
+    u_tan = math.sqrt(ut_sq + 1e-24) if ut_sq > 1e-24 else 0.0
+
+    y_safe = max(y_wall, 1e-12)
+    nu_safe = max(nu_mol, 1e-12)
+    rey = (u_tan * y_safe) / nu_safe
+    if rey <= 0.0:
+        u_plus = 0.0
+    else:
+        u_visc = math.sqrt(rey)
+        u_rough = max(1.0, inv_k * math.log(1.0 + e_val * rey * 0.05))
+        u_log = max(1.0, inv_k * math.log(1.0 + e_val * (rey / u_rough)))
+        u_plus = min(u_visc, u_log)
+        for _ in range(6):
+            yp, dyp, _ = spalding_f_df_py(u_plus, kappa, inv_e)
+            u_plus = max(0.0, min(60.0, u_plus - (u_plus * yp - rey) / max(yp + u_plus * dyp, 1e-12)))
+    y_plus, _, exc = spalding_f_df_py(u_plus, kappa, inv_e)
+    u_tau = (nu_safe * y_plus) / y_safe
+    nu_t_wall = nu_safe * (inv_e * exc) / max(u_plus, 1e-12) if u_plus > 1e-12 else 0.0
+
+    # Inverse u+(y+) at y_plus_probe
+    if y_plus_probe <= 0.0:
+        u_inv = 0.0
+    else:
+        u_inv = min(y_plus_probe, max(1.0, inv_k * math.log(1.0 + e_val * y_plus_probe)))
+        for _ in range(6):
+            yp_i, dyp_i, _ = spalding_f_df_py(u_inv, kappa, inv_e)
+            u_inv = max(0.0, min(60.0, u_inv - (yp_i - y_plus_probe) / max(dyp_i, 1e-12)))
+    return ((u_tau, nu_t_wall), (y_plus, u_plus)), u_inv
+
+
 def main():
     # 1. std1_math_transcend: ((x_ln, (y_at, x_at)), ((a_sp, b_sp, tau_sp), (t_sm, (h_a, h_b))))
     x_ln, y_at, x_at = 2.718281828, -0.75, -1.25
@@ -333,6 +384,31 @@ def main():
         jpair(rho_lbm, j_v3(u_lbm)),
     )
 
+    # 9. std9_spalding_wall_law: Spalding (1961) law-of-the-wall across viscous sublayer, buffer, and log-law regimes
+    #    (scaled with nu_mol >= 1e-4 so G4 central-FD step h = 1e-7 has (h/nu_mol)^2 <= 1e-6 truncation error)
+    wall_cases = [
+        # (vel, wall_normal, y_wall, nu_mol, y_plus_probe)
+        ((0.02, 0.005, 0.01), (0.0, 0.0, 1.0), 0.05, 1.0e-3, 1.2),                  # viscous sublayer (y+ ~ 1.0)
+        ((0.18, -0.04, 0.03), (0.1, -0.2, 0.97467943448), 0.12, 1.0e-4, 15.0),      # buffer layer (y+ ~ 15)
+        ((1.85, 0.25, -0.15), (-0.15, 0.05, 0.9874208829), 0.8, 1.0e-4, 250.0),     # log-law (y+ ~ 700)
+        ((0.82, -0.08, 0.06), (0.0, 0.0, 1.0), 15.0, 1.87e-4, 120.0),               # high-Re log-law (Re_y ~ 6.6e4)
+    ]
+    std9_tests = []
+    for vel, nrm, yw, nm, ypp in wall_cases:
+        ((ut, nut), (yp, up)), uinv = spalding_wall_law_py(vel, nrm, yw, nm, ypp)
+        # Verify exact momentum-balance identity (nu + nu_t) * (u_tan / y) == u_tau^2
+        n_len = math.sqrt(sum(c * c for c in nrm))
+        nh = [c / n_len for c in nrm]
+        vn = sum(v * n for v, n in zip(vel, nh))
+        u_tan = math.sqrt(sum((v - vn * n) ** 2 for v, n in zip(vel, nh)))
+        lhs = (nm + nut) * (u_tan / yw)
+        rhs = ut * ut
+        assert abs(lhs - rhs) / max(rhs, 1e-30) < 1e-13, f"Wall stress mismatch: {lhs} vs {rhs}"
+        std9_tests.append({
+            "in": [jpair(jpair(j_v3(vel), j_v3(nrm)), jpair(yw, jpair(nm, ypp)))],
+            "out": jpair(jpair(jpair(ut, nut), jpair(yp, up)), uinv),
+        })
+
     problems = [
         {"id": "std1_math_transcend", "tests": [{"in": [in1], "out": out1}]},
         {"id": "std2_vec_quat", "tests": [{"in": [in2], "out": out2}]},
@@ -348,6 +424,7 @@ def main():
             ],
         },
         {"id": "std8_vof_lbm", "tests": [{"in": [in8], "out": out8}]},
+        {"id": "std9_spalding_wall_law", "tests": std9_tests},
     ]
 
     out_path = os.path.join(ROOT, "stdlib", "problems.json")

@@ -81,3 +81,11 @@ def evalStd8(in8) = {
   val mom = d3q19Moments(c19)
   ((mr, (cic, rLims)), mom)
 }
+
+def evalStd9(in9) = {
+  val ((vel, wallNormal), (yWall, (nuMol, yPlusProbe))) = in9
+  val (_, uTan) = wallTanComponent(vel, wallNormal)
+  val (utNut, ypUp) = spaldingWallLaw(uTan, yWall, nuMol)
+  val uPlusInv = spaldingUPlus(yPlusProbe)
+  ((utNut, ypUp), uPlusInv)
+}

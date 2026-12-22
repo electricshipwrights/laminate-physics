@@ -65,3 +65,10 @@ kernel def std8_vof_lbm(
 ): ((Complex[F64], (Complex[F64], Complex[F64])), (F64, Vec3[F64])) = {
   evalStd8(in8)
 }
+
+@grad
+kernel def std9_spalding_wall_law(
+  in9: ((Vec3[F64], Vec3[F64]), (F64, (F64, F64))),
+): ((Complex[F64], Complex[F64]), F64) = {
+  evalStd9(in9)
+}

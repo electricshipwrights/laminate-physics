@@ -426,6 +426,54 @@ def sampleTwoLevelCraftChiViewPrimal[T: Float, P, S, C, N](
   }
 }
 
+// Forward-only non-`.solves` signed distance `phi` for a hybrid two-level `SDFBrick` hull plus up to
+// 4 analytic 3D H105 foils/struts, using exact bit-preserving OBB early-out (`sdfCsgCanSkipPhi`).
+// Fault-free in F32 for forward CFD/LBM initialization. DO NOT differentiate through this view.
+def sampleTwoLevelCraftPhiViewPrimal[T: Float, P, S, C, N](
+  pool:   Buf[T, P],
+  slots:  Buf[I32, S],
+  coarse: Buf[T, C],
+  pts:    View[Vec3[T], N],
+  dims:   SdfTwoLevelDims,
+  geom:   SdfTwoLevelGeom[T],
+  pose:   SdfPose[T],
+  foils:  Arr[SdfFoil3D[T], 4],
+): View[T, N] = {
+  val craftRotT = pose.quat.toRotTranspose
+  val mRots = Arr(
+    foils(0).mountQuat.toRotTranspose,
+    foils(1).mountQuat.toRotTranspose,
+    foils(2).mountQuat.toRotTranspose,
+    foils(3).mountQuat.toRotTranspose,
+  )
+  val boxes = Arr(
+    foilBoxSpecOf(foils(0)),
+    foilBoxSpecOf(foils(1)),
+    foilBoxSpecOf(foils(2)),
+    foilBoxSpecOf(foils(3)),
+  )
+  val hullPhis = sampleTwoLevelPoints(pool, slots, coarse, pts, dims, geom, pose).map { s => s.phi }
+
+  pts.zip(hullPhis).map { (p, phi0) =>
+    val craftBodyPt = pose.pivot + craftRotT.mulVec(p - pose.cg)
+    (0 until 4).foldLeft(phi0) { (acc, j) =>
+      val fj = foils(j)
+      if (!fj.active) {
+        acc
+      } else {
+        val mRot = mRots(j)
+        val dBox = h105Foil3dBoxDist(boxes(j), fj.mountOrigin, mRot, fj.symAxis, fj.symValue, fj.demiOff, craftBodyPt)
+        if (sdfCsgCanSkipPhi(fj.csgOp, acc, dBox, fj.smoothK)) {
+          acc
+        } else {
+          val phiF = evalFoil3dPhiBodyPrimal(fj, mRot, craftBodyPt)
+          sdfCsgOp(fj.csgOp, acc, phiF, fj.smoothK)
+        }
+      }
+    }
+  }
+}
+
 // Differentiable hybrid craft signed distance (`TwoLevelBrick` hull + up to 4 analytic H105 foils/struts).
 // Combines O(27 * N) `scatterAdd` reverse-mode pullback on `(pool, coarse)` with staged `.solves` IFT
 // reverse-mode AD on each active foil (`section`, `planform`, `mountOrigin`, `mountQuat`, `smoothK`) & `pose`.
