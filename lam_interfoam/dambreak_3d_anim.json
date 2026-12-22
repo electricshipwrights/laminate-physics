@@ -1,6 +1,5 @@
 {
   "format": "soa_quad_delta_zlib_v2",
-  "meshes_asset": "docs/dambreak_3d_meshes.js",
   "grid_full": [
     112,
     40,

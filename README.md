@@ -4,7 +4,7 @@ A corpus of **13** progressive 3D marine hydrodynamics, boundary-element, analyt
 
 - **Plain-English Guide, Speed & Physics-Quality Scorecard:** **[`docs/CFD.md`](docs/CFD.md)**
 - **Literature & Analytic Hydrodynamic Validation Suite (M1):** **[`validation/README.md`](validation/README.md)** *(run via `python3 scripts/run_validation.py`)*
-- **Interactive GPU Showcase (WebGL 3D MARIN Dam-Break + Wake/VOF/URANS Visualizations):** **[`docs/index.html`](docs/index.html)** *(rebuilt via `python3 scripts/build_gh_pages.py`)*
+- **Website:** **[electricshipwrights.github.io/laminate-physics](https://electricshipwrights.github.io/laminate-physics/)** — [solver feature matrix](https://electricshipwrights.github.io/laminate-physics/solvers.html) and an [interactive SDF brick explainer](https://electricshipwrights.github.io/laminate-physics/sdf-brick.html) (sources in [`docs/`](docs/))
 - **Language & Compiler Toolchain (`lam`):** **[`electricshipwrights/laminate`](https://github.com/electricshipwrights/laminate)**
 
 ---
@@ -96,9 +96,6 @@ lam compile -target swift lam_froude/froude.lay -out /tmp/froude_swift
 lam compile -target swift lam_kochin/kochin.lay -out /tmp/kochin_swift
 lam compile -target swift lam_hydro/hydrostatics.lay -out /tmp/hydro_swift
 lam compile -target swift lam_rankine/rankine.lay -out /tmp/rankine_swift
-
-# Rebuild the interactive HTML showcase (docs/index.html)
-python3 scripts/build_gh_pages.py
 ```
 
 ---

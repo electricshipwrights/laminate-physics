@@ -1,6 +1,6 @@
 # 3D Hydrodynamics & CFD Experiments in Laminate — A Plain-English Guide to Speed & Physics Quality
 
-> **Interactive Visualizations:** Open [`docs/index.html`](index.html) to explore archived Apple M1 GPU outputs—including an **interactive 3D orbitable WebGL MARIN dam-break player**, 2D Kelvin ship wakes, wave-cancelled hull optimization, 3D turbulent hydrofoil stall slices, `128³` (`2.10M`-cell) swirling-sphere interface recovery, `573k`-cell MARIN dam-break sensor traces, and `1.11M`-cell breaking waves & strut air-ventilation pockets.
+> **See also:** the [solver feature matrix](SOLVERS.md) for current capabilities, validation status and run times.
 > **Language & Compiler Guide:** For Laminate v2's typed functional `.lam` / `.lay` syntax, `Buf`/`View` stage fusion, split-precision `F32`/`F64` Metal `df64`, in-memory `@grad` reverse-mode AD + `.solves` IFT, non-trapping Metal GPU semantics, and `lam stats` (`W_dyn`) tooling, see **[`electricshipwrights/laminate`](https://github.com/electricshipwrights/laminate)**.
 > **Benchmark Provenance Note:** Unless noted otherwise, the simulation timings and validation metrics below come from **archived pre-v2 (`2026-12-12`–`2026-12-13`) Laminate v1 runs** checked into `*_results.json` (plus archived v1 timing tables in `lam_hydro`, `lam_kochin`, and `lam_ad` `RESULTS.md` that have no checked-in timing JSON; `bench_*.json` files are input fixtures only) prior to the v2 language rewrite (`2026-12-16`) and later solver updates (`2026-12-21`). Source line counts below reflect the **current Laminate v2** `.lam` + `.lay` modules (non-blank, non-comment SLOC).
 
@@ -114,7 +114,7 @@ All benchmarks below were measured on **one fanless 2020 base Apple M1 laptop** 
 
 ![3D MARIN Dam-Break Animation (interfoam.lam, archived v1 run on Apple M1 GPU)](dambreak_3d.gif)
 
-*Above: 51-frame volumetric 3D Surface-Nets ($\alpha = 0.50$) free-surface reconstruction from an archived v1 run of `lam_interfoam` simulating the **MARIN / Kleefsman et al. (2005)** `3.22 m × 1.00 m × 1.00 m` 3D dam-break tank (`112 × 40 × 46 = 206,080` 3D cells, `1,600` physical steps = `40,000` Metal GPU kernel dispatches covering `t = 0.00 .. 1.44 s` in **`19.34 s` pure Apple M1 GPU time**), showing gravity collapse past wave probes `H4` (cyan) and `H2` (green), 3D slamming impact on the golden instrumented box (`P1`), 3D horseshoe splash crown & dry wake cavity, far-wall runup, and overturning return wave. Open [`docs/index.html#dambreak-3d`](index.html#dambreak-3d) to orbit, zoom, and scrub this 3D mesh interactively in WebGL.*
+*Above: 51-frame volumetric 3D Surface-Nets ($\alpha = 0.50$) free-surface reconstruction from an archived v1 run of `lam_interfoam` simulating the **MARIN / Kleefsman et al. (2005)** `3.22 m × 1.00 m × 1.00 m` 3D dam-break tank (`112 × 40 × 46 = 206,080` 3D cells, `1,600` physical steps = `40,000` Metal GPU kernel dispatches covering `t = 0.00 .. 1.44 s` in **`19.34 s` pure Apple M1 GPU time**), showing gravity collapse past wave probes `H4` (cyan) and `H2` (green), 3D slamming impact on the golden instrumented box (`P1`), 3D horseshoe splash crown & dry wake cavity, far-wall runup, and overturning return wave.*
 
 ### Measured Apple M1 Throughput (Archived v1 Runs) & Published External OpenFOAM (`interFoam`) Reference Points
 
