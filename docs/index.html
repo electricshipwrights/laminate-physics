@@ -2271,15 +2271,15 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
     </div>
 
     <div class="tab-bar" data-tab-group="urans" style="margin-top:1.25rem;">
-      <button class="tab-btn active" onclick="switchTab('urans', 'lam', this)">Current urans.lam (133 Lines, Laminate v2)</button>
-      <button class="tab-btn" onclick="switchTab('urans', 'metal', this)">Compiled Metal Shader: generated_u4_urans.metal (2,161 lines)</button>
+      <button class="tab-btn active" onclick="switchTab('urans', 'lam', this)">Current urans.lam (145 Lines, Laminate v2)</button>
+      <button class="tab-btn" onclick="switchTab('urans', 'metal', this)">Compiled Metal Shader: generated_u4_urans.metal (2,634 lines)</button>
     </div>
 
     <div class="tab-panel active" data-tab-panel="urans:lam">
       <div class="code-pane">
         <div class="code-head">
           <span class="lang-tag">lam_urans/urans.lam &mdash; Current Laminate v2 3D D3Q19 Regularized LBM + Spalart&ndash;Allmaras URANS</span>
-          <span class="meta-tag emerald">133 Lines &middot; 79.2% M1 DRAM Bandwidth</span>
+          <span class="meta-tag emerald">145 Lines &middot; 79.2% M1 DRAM Bandwidth</span>
         </div>
         <pre class="code-body"><span class="hl-cmt">// 3D D3Q19 Regularized Lattice-Boltzmann + Spalart-Allmaras (1992) URANS per-thread math (.lam).</span>
 <span class="hl-kw">package</span> cfd.urans
@@ -2381,7 +2381,17 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
 <span class="hl-cmt">//   - 1st-order upwind advection and Patankar semi-implicit linearization of near-wall destruction.</span>
 <span class="hl-cmt">//   - Standard SA S_tilde = max(|Omega| + (nuTilde / (kappa*d)^2) * fv2, 0.3 * |Omega|) clip.</span>
 <span class="hl-cmt">//   - Near-wall distance floor d^2 &gt;= 0.25 (d &gt;= 0.5 lattice cells) and explicit lattice-unit</span>
-<span class="hl-cmt">//     stability cap nuTilde &lt;= 0.05 (keeps LBM omega = 1/(0.5 + 3*(nu0 + nuT)) well-conditioned).</span>
+<span class="hl-cmt">//     diffusive/LBM stability ceiling `nuTilde &lt;= 0.05` (at `dx = dt = 1`):</span>
+<span class="hl-cmt">//       1. Explicit 3D SA diffusion stability on the 6-point stencil (`1/sigma = 1.5`,</span>
+<span class="hl-cmt">//          `1 + cb2 = 1.622`): linear Laplacian stability requires `6*(nu0 + nuTilde)/sigma &lt; 1`</span>
+<span class="hl-cmt">//          (`nu &lt; 0.111`), and including the nonlinear cross-diffusion coefficient `(1 + cb2)/sigma`</span>
+<span class="hl-cmt">//          requires `6 * (1 + cb2) * (nu0 + nuTilde) / sigma ~ 14.6 * (nu0 + nuTilde) &lt; 1`</span>
+<span class="hl-cmt">//          (`nu_max ~ 0.0685`). Capping `nuTilde &lt;= 0.05` keeps `14.6 * 0.05 = 0.73 &lt; 1`</span>
+<span class="hl-cmt">//          (and linear `9 * 0.05 = 0.45`), leaving forward-Euler positivity margin for 3D</span>
+<span class="hl-cmt">//          low-Mach upwind advection (`|u|_1 &lt;= ~0.25`).</span>
+<span class="hl-cmt">//       2. LBM acoustic/relaxation conditioning: `tau = 3*(nu0 + nu_t) + 0.5 &lt;= 0.65 + 3*nu0`</span>
+<span class="hl-cmt">//          (`omega = 1/tau &gt;= ~1.54`), staying well inside the accurate low-Mach hydrodynamic</span>
+<span class="hl-cmt">//          regime without high-`tau` bounce-back slip artifacts.</span>
 <span class="hl-kw">def</span> saCellUpdate(nuC, nbr6, u, vortMag, bcCode, wallDist, nu0) = {
   <span class="hl-kw">val</span> ((nxm, nxp), ((nym, nyp), (nzm, nzp))) = nbr6
   <span class="hl-kw">val</span> nt = nuC.max(<span class="hl-num">0.0</span>)
@@ -2410,6 +2420,8 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
   <span class="hl-kw">val</span> fw = saFw(r)
   <span class="hl-kw">val</span> cw1 = <span class="hl-num">3.2390678167757287</span>
   <span class="hl-kw">val</span> denom = <span class="hl-num">1.0</span> + cw1 * fw * (nt / d2)
+  <span class="hl-cmt">// Explicit 3D SA diffusive + LBM relaxation ceiling in lattice units (dx = dt = 1):</span>
+  <span class="hl-cmt">// 6*(1+cb2)*nu/sigma &lt; 1 =&gt; nu_max ~ 0.0685; cap at 0.05 (tau = 3*(nu0+nu_t) + 0.5 &lt;= 0.65 + 3*nu0).</span>
   <span class="hl-kw">val</span> cand = ((nt + adv + diff + prod).max(<span class="hl-num">0.0</span>) / denom).min(<span class="hl-num">0.05</span>)
 
   select(bcCode == <span class="hl-num">1</span>, <span class="hl-num">0.0</span>, select(bcCode == <span class="hl-num">2</span>, <span class="hl-num">3.0</span> * nu0, cand))
@@ -2420,7 +2432,7 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
     <div class="tab-panel" data-tab-panel="urans:metal">
       <div class="code-pane">
         <div class="code-head">
-          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_urans/generated_u4_urans.metal (2,161 lines, Excerpt)</span>
+          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_urans/generated_u4_urans.metal (2,634 lines, Excerpt)</span>
           <span class="meta-tag">221,184 GPU threads &middot; Single-component immutable shift3d loads &middot; 321.71 MLUPS</span>
         </div>
         <pre class="code-body"><span class="hl-kw">kernel</span> <span class="hl-kw">void</span> lam_cfd__urans__u4_d3q19_sa_urans_step_s15(
@@ -2457,39 +2469,39 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
     <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_23 = (_args.h_15).f_x;
     <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_24 = (_args.h_15).f_y;
     <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_25 = (_args.h_15).f_z;
-    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_26_r = ((_args.h_15_eflt).f_x) | ((_args.h_15_eflt).top);
-    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_27_r = ((_args.h_15_eflt).f_y) | ((_args.h_15_eflt).top);
-    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_28_r = ((_args.h_15_eflt).f_z) | ((_args.h_15_eflt).top);
-    <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_29 = (v_8 - v_9);
-    <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_30 = (v_10 - v_11);
-    <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_31 = (v_12 - v_13);
-    <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_32 = (v_14 - v_15);
-    <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_33 = (v_16 - v_17);
-    <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_34 = (v_18 - v_19);
-    <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_35 = (v_18 + v_19);
-    <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_36 = (v_16 + v_17);
-    <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_37 = (v_36 + v_35);
-    <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_38 = (v_14 + v_15);
-    <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_39 = (v_12 + v_13);
-    <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_40 = (v_39 + v_38);
-    <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_41 = (v_10 + v_11);
+    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_26 = ((_args.h_15_eflt).f_x) | ((_args.h_15_eflt).top);
+    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_27 = ((_args.h_15_eflt).f_y) | ((_args.h_15_eflt).top);
+    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_28 = ((_args.h_15_eflt).f_z) | ((_args.h_15_eflt).top);
+    <span class="hl-kw">const</span> <span class="hl-kw">bool</span> v_29 = ((v_21) == (<span class="hl-num">1</span>));
+    <span class="hl-kw">float</span> phi_78;
+    <span class="hl-kw">uint</span> phif_79;
+    <span class="hl-kw">float</span> phi_80;
+    <span class="hl-kw">uint</span> phif_81;
+    <span class="hl-kw">float</span> phi_82;
+    <span class="hl-kw">uint</span> phif_83;
+    <span class="hl-kw">if</span> (v_29) {
+        phi_78 = v_23;
+        phif_79 = flt_26;
+        phi_80 = v_24;
+        phif_81 = flt_27;
+        phi_82 = v_25;
     <span class="hl-cmt">// ... 19 zero-copy shift3d D3Q19 pulls + Hermite RLBM collision + 3D Spalart-Allmaras PDE ...</span>
-    <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_72 = (v_33 - v_34);
-    <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_73 = (v_31 - v_32);
-    <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_74 = (v_73 + v_72);
-    <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_75 = (v_6 - v_7);
-    <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_76 = (v_75 + v_74);
-    <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_77 = (v_76 * v_57);
-    <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_78 = ((v_59) ? (v_23) : (v_65));
-    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_79_r = ((v_59) ? (flt_26_r) : (flt_58_r));
-    <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_80 = ((v_59) ? (v_24) : (v_71));
-    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_81_r = ((v_59) ? (flt_27_r) : (flt_58_r));
-    <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_82 = ((v_59) ? (v_25) : (v_77));
-    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_83_r = ((v_59) ? (flt_28_r) : (flt_58_r));
-    (out_buf[gid]).f_x = v_78;
-    (out_buf[gid]).f_y = v_80;
-    (out_buf[gid]).f_z = v_82;
-    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_84 = (flt_79_r) | (flt_81_r) | (flt_83_r) | ((lam_isfinite_f32(v_78) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | ((lam_isfinite_f32(v_80) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | ((lam_isfinite_f32(v_82) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE));
+        <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_73 = (v_32 - v_33);
+        <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_74 = (v_73 + v_72);
+        <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_75 = (v_6 - v_7);
+        <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_76 = (v_75 + v_74);
+        <span class="hl-kw">const</span> <span class="hl-kw">float</span> v_77 = (v_76 * v_58);
+        phi_78 = v_65;
+        phif_79 = flt_59;
+        phi_80 = v_71;
+        phif_81 = flt_59;
+        phi_82 = v_77;
+        phif_83 = flt_59;
+    }
+    (out_buf[gid]).f_x = phi_78;
+    (out_buf[gid]).f_y = phi_80;
+    (out_buf[gid]).f_z = phi_82;
+    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_84 = (phif_79) | ((lam_isfinite_f32(phi_78) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | (phif_81) | ((lam_isfinite_f32(phi_80) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | (phif_83) | ((lam_isfinite_f32(phi_82) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE));
     <span class="hl-kw">if</span> (flt_84 != <span class="hl-num">0</span>u) {
         atomic_fetch_or_explicit(fault_bits, flt_84, memory_order_relaxed);
     }
@@ -2659,15 +2671,15 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
     </div>
 
     <div class="tab-bar" data-tab-group="interfoam" style="margin-top:1.25rem;">
-      <button class="tab-btn active" onclick="switchTab('interfoam', 'lam', this)">Current interfoam.lam (488 Lines, Laminate v2)</button>
-      <button class="tab-btn" onclick="switchTab('interfoam', 'metal', this)">Compiled Metal Shader: generated_interfoam_pipeline.metal (9,116 lines)</button>
+      <button class="tab-btn active" onclick="switchTab('interfoam', 'lam', this)">Current interfoam.lam (496 Lines, Laminate v2)</button>
+      <button class="tab-btn" onclick="switchTab('interfoam', 'metal', this)">Compiled Metal Shader: generated_interfoam_pipeline.metal (9,125 lines)</button>
     </div>
 
     <div class="tab-panel active" data-tab-panel="interfoam:lam">
       <div class="code-pane">
         <div class="code-head">
           <span class="lang-tag">lam_interfoam/interfoam.lam &mdash; Current Laminate v2 2-Pass Zalesak-MULES + 3D CICSAM + p_rgh + SA/LES</span>
-          <span class="meta-tag emerald">488 Lines &middot; 60.4 MCUPS</span>
+          <span class="meta-tag emerald">496 Lines &middot; 60.4 MCUPS</span>
         </div>
         <pre class="code-body" style="max-height:460px; overflow-y:auto;"><span class="hl-cmt">// 3D Two-Phase Free-Surface Volume-of-Fluid (`interFoam` PIMPLE Pipeline: 2-Pass Zalesak-MULES +</span>
 <span class="hl-cmt">// 3D CICSAM + Balanced-Force 833:1 Variable-Density Pressure-Poisson + Free-Surface-Damped SA / Vreman LES) (.lam).</span>
@@ -3061,7 +3073,7 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
   (c._1, (c._2._1, <span class="hl-prim">Vec3</span>(pNext, pRgh, rhs)))
 }
 
-<span class="hl-kw">def</span> if5AxisVel(c, cm, cp, vsAx, targetAx, czmVelAx, dt, dx) = {
+<span class="hl-kw">def</span> if5AxisVel(c, cm, cp, vsAx, targetAx, czmVelAx, dt, dx, uCap) = {
   <span class="hl-kw">val</span> rhoC = rhoOf(c._1._1.re)
   <span class="hl-kw">val</span> gz = c._1._2.re
   <span class="hl-kw">val</span> bc = c._1._2.im
@@ -3082,22 +3094,30 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
   <span class="hl-kw">val</span> gpP = bp * ((cp._2._2.x - pRgh) - gzfP * (rhoP - rhoC)) / dx
   <span class="hl-kw">val</span> gpM = bm * ((pRgh - cm._2._2.x) - gzfM * (rhoC - rhoM)) / dx
   <span class="hl-kw">val</span> wt = (opP + opM).max(<span class="hl-num">1.0</span>)
-  <span class="hl-kw">val</span> vc = ((vsAx - dt * (gpP + gpM) / wt) * fl).clamp(<span class="hl-num">-7.5</span>, <span class="hl-num">7.5</span>)
+  <span class="hl-kw">val</span> vc = ((vsAx - dt * (gpP + gpM) / wt) * fl).clamp(-uCap, uCap)
   <span class="hl-kw">val</span> vSp = (<span class="hl-num">1.0</span> - sp) * vc + sp * targetAx * fl
   fl * vSp + atm * czmVelAx
 }
 
+<span class="hl-cmt">// Balanced-force cell velocity projection from converged `p_rgh` with a CFL-derived</span>
+<span class="hl-cmt">// per-axis velocity safety guard `uCap = 0.5 * dx / max(dt, 1e-12)` (`Co_axis &lt;= 0.5`,</span>
+<span class="hl-cmt">// i.e., `|u|*dt/dx &lt;= 0.87` in 3D). Replaces the legacy hard-coded `+/-7.5 m/s` clamp so</span>
+<span class="hl-cmt">// high-speed flows (e.g., `U_inf &gt; 7.5 m/s` at small CFL) are never silently truncated.</span>
+<span class="hl-cmt">// Note: any cell that actually hits `uCap` violates discrete `div(u) = 0`; callers should</span>
+<span class="hl-cmt">// choose `dt` for `Co &lt; 0.3` (staying below both `uCap` and the VOF 2-subcycle face Courant</span>
+<span class="hl-cmt">// limit `0.33 * dx / dt`) and monitor `max|u| / (dx / dt)` rather than relying on the guard.</span>
 <span class="hl-kw">def</span> if5VelCorrectCell(c, nbr6, cfg) = {
   <span class="hl-kw">val</span> dt = cfg._1.re
   <span class="hl-kw">val</span> dx = cfg._1.im
   <span class="hl-kw">val</span> uInf = cfg._2._1.re
+  <span class="hl-kw">val</span> uCap = <span class="hl-num">0.5</span> * dx / dt.max(<span class="hl-num">1e-12</span>)
   <span class="hl-kw">val</span> vs = c._2._1
   <span class="hl-kw">val</span> ((xm, xp), ((ym, yp), (zm, zp))) = nbr6
   <span class="hl-kw">val</span> czmVel = zm._2._1
   <span class="hl-kw">val</span> vNew = <span class="hl-prim">Vec3</span>(
-    if5AxisVel(c, xm, xp, vs.x, uInf, czmVel.x, dt, dx),
-    if5AxisVel(c, ym, yp, vs.y, <span class="hl-num">0.0</span>, czmVel.y, dt, dx),
-    if5AxisVel(c, zm, zp, vs.z, <span class="hl-num">0.0</span>, czmVel.z, dt, dx),
+    if5AxisVel(c, xm, xp, vs.x, uInf, czmVel.x, dt, dx, uCap),
+    if5AxisVel(c, ym, yp, vs.y, <span class="hl-num">0.0</span>, czmVel.y, dt, dx, uCap),
+    if5AxisVel(c, zm, zp, vs.z, <span class="hl-num">0.0</span>, czmVel.z, dt, dx, uCap),
   )
   (c._1, (vNew, c._2._2))
 }
@@ -3163,7 +3183,7 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
     <div class="tab-panel" data-tab-panel="interfoam:metal">
       <div class="code-pane">
         <div class="code-head">
-          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_interfoam/generated_interfoam_pipeline.metal (9,116 lines, if4_prgh_poisson Excerpt)</span>
+          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_interfoam/generated_interfoam_pipeline.metal (9,125 lines, if4_prgh_poisson Excerpt)</span>
           <span class="meta-tag">Zero array spills &middot; Device-resident multi-kernel Metal pipeline</span>
         </div>
         <pre class="code-body"><span class="hl-kw">kernel</span> <span class="hl-kw">void</span> lam_cfd__interfoam__if4_prgh_poisson_s25(
@@ -3956,15 +3976,15 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
     </div>
 
     <div class="tab-bar" data-tab-group="seakeeping" style="margin-top:1.25rem;">
-      <button class="tab-btn active" onclick="switchTab('seakeeping', 'lam', this)">Current seakeeping.lam (622 Lines, Laminate v2)</button>
-      <button class="tab-btn" onclick="switchTab('seakeeping', 'metal', this)">Compiled Metal Shader: generated_seakeeping_pipeline.metal (11,439 lines)</button>
+      <button class="tab-btn active" onclick="switchTab('seakeeping', 'lam', this)">Current seakeeping.lam (635 Lines, Laminate v2)</button>
+      <button class="tab-btn" onclick="switchTab('seakeeping', 'metal', this)">Compiled Metal Shader: generated_seakeeping_pipeline.metal (11,613 lines)</button>
     </div>
 
     <div class="tab-panel active" data-tab-panel="seakeeping:lam">
       <div class="code-pane">
         <div class="code-head">
           <span class="lang-tag">lam_seakeeping/seakeeping.lam &mdash; Current Laminate v2 SE(3) Hull SDF Cut-Cells + 3D CICSAM VOF + 6-DOF Brinkman FSI</span>
-          <span class="meta-tag emerald">622 Lines &middot; 15/15 Kernels Pass VM + C99</span>
+          <span class="meta-tag emerald">635 Lines &middot; 15/15 Kernels Pass VM + C99</span>
         </div>
         <pre class="code-body" style="max-height:420px; overflow-y:auto;"><span class="hl-cmt">// 3D 6-DOF Two-Phase Free-Surface Seakeeping Solver (SE(3) Quaternion Wigley/Chine Hull SDF Cut-Cell</span>
 <span class="hl-cmt">// Apertures + 2-Pass Zalesak-MULES 3D CICSAM + Implicit Brinkman 6-DOF FSI + Oblique Stokes Waves + 6-Wrench) (.lam).</span>
@@ -3974,6 +3994,7 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
 <span class="hl-kw">import</span> stdlib.vec.*
 <span class="hl-kw">import</span> stdlib.vof.*
 <span class="hl-kw">import</span> stdlib.turbulence.*
+<span class="hl-kw">import</span> stdlib.waves.*
 
 <span class="hl-kw">def</span> isAtmOf(bc) = select(bc &lt; <span class="hl-num">-1.75</span>, <span class="hl-num">1.0</span>, <span class="hl-num">0.0</span>)
 <span class="hl-kw">def</span> isFluidDomOf(bc) = select(bc &gt; <span class="hl-num">-1.125</span>, <span class="hl-num">1.0</span>, <span class="hl-num">0.0</span>)
@@ -4077,20 +4098,8 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
 
 <span class="hl-kw">def</span> seaEtaLin(pos, comps) = comps.foldLeft(<span class="hl-num">0.0</span>) { (acc, c) =&gt; acc + c._1._1 * seaCompPsi(pos, c).cos }
 
-<span class="hl-cmt">// Finite-depth vertical profile of a wave with wavenumber `k`, stretched by the total free-surface elevation</span>
-<span class="hl-cmt">// `eta` (vertical-shift stretching): returns ((e^{k(s-h)}, e^{-k(s+h)}), (1 - e^{-2kh}, 1 + e^{-2kh})), so that</span>
-<span class="hl-cmt">// cosh/sinh = (ep + em) / denomS, sinh/sinh = (ep - em) / denomS and cosh/cosh = (ep + em) / denomC.</span>
-<span class="hl-kw">def</span> waveVertProfile(pos, eta, k, wH) = {
-  <span class="hl-kw">val</span> zw = (pos.z - eta).min(<span class="hl-num">0.0</span>)
-  <span class="hl-kw">val</span> sz = (zw + wH).clamp(<span class="hl-num">0.0</span>, wH)
-  <span class="hl-kw">val</span> khSafe = (k * wH).max(<span class="hl-num">0.05</span>)
-  <span class="hl-kw">val</span> ep = (k * (sz - wH)).exp
-  <span class="hl-kw">val</span> em = (-k * (sz + wH)).exp
-  <span class="hl-kw">val</span> e0 = (<span class="hl-num">-2.0</span> * khSafe).exp
-  (<span class="hl-prim">Complex</span>(ep, em), <span class="hl-prim">Complex</span>((<span class="hl-num">1.0</span> - e0).max(<span class="hl-num">1e-6</span>), <span class="hl-num">1.0</span> + e0))
-}
-
-<span class="hl-cmt">// Linear Airy orbital velocity of one irregular-sea component (velocity-only kernels: sk2, sk5).</span>
+<span class="hl-cmt">// Linear Airy orbital velocity of one irregular-sea component (velocity-only kernels: sk2, sk5),</span>
+<span class="hl-cmt">// delegating the finite-depth vertical profile to `stdlib.waves.waveHypVel`.</span>
 <span class="hl-kw">def</span> seaCompVel(pos, eta, c, wH) = {
   <span class="hl-kw">val</span> amp = c._1._1
   <span class="hl-kw">val</span> kx = c._1._2.re
@@ -4099,26 +4108,27 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
   <span class="hl-kw">val</span> k = (kx.sq + ky.sq).sqrt
   <span class="hl-kw">val</span> kSafe = k.max(<span class="hl-num">1e-6</span>)
   <span class="hl-kw">val</span> psi = seaCompPsi(pos, c)
-  <span class="hl-kw">val</span> (epm, den) = waveVertProfile(pos, eta, k, wH)
-  <span class="hl-kw">val</span> uOrb = amp * om0 * ((epm.re + epm.im) / den.re) * psi.cos
-  <span class="hl-prim">Vec3</span>(uOrb * (kx / kSafe), uOrb * (ky / kSafe), amp * om0 * ((epm.re - epm.im) / den.re) * psi.sin)
+  <span class="hl-kw">val</span> hyp = waveHypVel(pos.z, eta, k, wH)
+  <span class="hl-kw">val</span> uOrb = amp * om0 * hyp.re * psi.cos
+  <span class="hl-prim">Vec3</span>(uOrb * (kx / kSafe), uOrb * (ky / kSafe), amp * om0 * hyp.im * psi.sin)
 }
 
-<span class="hl-cmt">// Linear dynamic-pressure elevation `eta_i * cosh ratio` of one component (pressure-only kernels: sk3, sk4).</span>
+<span class="hl-cmt">// Linear dynamic-pressure elevation `eta_i * cosh(k*(z+h)) / cosh(k*h)` of one component</span>
+<span class="hl-cmt">// (pressure-only kernels: sk3, sk4), delegating to `stdlib.waves.waveChPr` (exact as kh -&gt; 0).</span>
 <span class="hl-kw">def</span> seaCompPe(pos, eta, c, wH) = {
   <span class="hl-kw">val</span> amp = c._1._1
   <span class="hl-kw">val</span> k = (c._1._2.re.sq + c._1._2.im.sq).sqrt
-  <span class="hl-kw">val</span> (epm, den) = waveVertProfile(pos, eta, k, wH)
-  amp * seaCompPsi(pos, c).cos * ((epm.re + epm.im) / den.im)
+  amp * seaCompPsi(pos, c).cos * waveChPr(pos.z, eta, k, wH)
 }
 
 <span class="hl-kw">def</span> seaVelSum(pos, eta, comps, wH) = comps.foldLeft(<span class="hl-prim">Vec3</span>(<span class="hl-num">0.0</span>, <span class="hl-num">0.0</span>, <span class="hl-num">0.0</span>)) { (acc, c) =&gt; acc + seaCompVel(pos, eta, c, wH) }
 
 <span class="hl-kw">def</span> seaPeSum(pos, eta, comps, wH) = comps.foldLeft(<span class="hl-num">0.0</span>) { (acc, c) =&gt; acc + seaCompPe(pos, eta, c, wH) }
 
-<span class="hl-cmt">// Primary 2nd-order directional Stokes wave (`cfg` Wave6) + optional linearly superposed irregular sea</span>
-<span class="hl-cmt">// `sea = (enable, Arr[component, K])`. The K-component sums only run in wave-maker cells (`spIn &gt; 0`):</span>
-<span class="hl-cmt">// `if` is a real branch, so interior cells and regular-wave runs (`enable = 0`) pay nothing extra.</span>
+<span class="hl-cmt">// Primary finite-depth 2nd-order directional Stokes wave (`cfg` Wave6, via `stdlib.waves.waveEtaFiniteDepth`)</span>
+<span class="hl-cmt">// + optional linearly superposed irregular sea `sea = (enable, Arr[component, K])`.</span>
+<span class="hl-cmt">// The K-component sums only run in wave-maker cells (`spIn &gt; 0`): `if` is a real branch, so interior</span>
+<span class="hl-cmt">// cells and regular-wave runs (`enable = 0`) pay nothing extra.</span>
 <span class="hl-cmt">// Split by what each kernel consumes so no kernel evaluates sums it discards:</span>
 <span class="hl-cmt">//   stokesWaveAlpha (sk1b: surface only), stokesWaveVel (sk2/sk5: velocity), stokesWavePrgh (sk3/sk4: pressure).</span>
 <span class="hl-cmt">// All three share `stokesWaveSurf`, which returns the primary phase, its elevation and the total surface:</span>
@@ -4129,12 +4139,12 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
   <span class="hl-kw">val</span> wKx = wave6._1._1._2.re
   <span class="hl-kw">val</span> wKy = wave6._1._1._2.im
   <span class="hl-kw">val</span> wPhase = wave6._1._2.im
+  <span class="hl-kw">val</span> wH = wave6._2
   <span class="hl-kw">val</span> wK = (wKx.sq + wKy.sq).sqrt
   <span class="hl-kw">val</span> psi = wKx * pos.x + wKy * pos.y - wPhase
   <span class="hl-kw">val</span> cp = psi.cos
   <span class="hl-kw">val</span> sp = psi.sin
-  <span class="hl-kw">val</span> c2p = <span class="hl-num">2.0</span> * cp.sq - <span class="hl-num">1.0</span>
-  <span class="hl-kw">val</span> etaP = wAmp * cp + <span class="hl-num">0.5</span> * wK * wAmp.sq * c2p
+  <span class="hl-kw">val</span> etaP = waveEtaFiniteDepth(cp, wAmp, wK, wH)
   <span class="hl-kw">val</span> useSea = sea._1 &gt; <span class="hl-num">0.5</span> &amp;&amp; spIn &gt; <span class="hl-num">0.0</span>
   <span class="hl-kw">val</span> etaS = <span class="hl-kw">if</span> (useSea) seaEtaLin(pos, sea._2) <span class="hl-kw">else</span> <span class="hl-num">0.0</span>
   ((<span class="hl-prim">Complex</span>(cp, sp), <span class="hl-prim">Complex</span>(etaP, etaP + etaS)), useSea)
@@ -4164,12 +4174,12 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
   <span class="hl-kw">val</span> kSafe = wK.max(<span class="hl-num">1e-6</span>)
   <span class="hl-kw">val</span> ((csp, eta2), useSea) = stokesWaveSurf(pos, cfg, sea, spIn)
   <span class="hl-kw">val</span> eta = eta2.im
-  <span class="hl-kw">val</span> (epm, den) = waveVertProfile(pos, eta, wK, wH)
-  <span class="hl-kw">val</span> uOrb = wAmp * wOm0 * ((epm.re + epm.im) / den.re) * csp.re
+  <span class="hl-kw">val</span> hyp = waveHypVel(pos.z, eta, wK, wH)
+  <span class="hl-kw">val</span> uOrb = wAmp * wOm0 * hyp.re * csp.re
   <span class="hl-kw">val</span> velP = <span class="hl-prim">Vec3</span>(
     uInf + uOrb * (wKx / kSafe),
     uOrb * (wKy / kSafe),
-    wAmp * wOm0 * ((epm.re - epm.im) / den.re) * csp.im,
+    wAmp * wOm0 * hyp.im * csp.im,
   )
   <span class="hl-kw">val</span> velS = <span class="hl-kw">if</span> (useSea) seaVelSum(pos, eta, sea._2, wH) <span class="hl-kw">else</span> <span class="hl-prim">Vec3</span>(<span class="hl-num">0.0</span>, <span class="hl-num">0.0</span>, <span class="hl-num">0.0</span>)
   velP + velS
@@ -4185,8 +4195,7 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
   <span class="hl-kw">val</span> etaP = eta2.re
   <span class="hl-kw">val</span> eta = eta2.im
   <span class="hl-kw">val</span> aWave = waveAlphaOf(pos, eta, cfg)
-  <span class="hl-kw">val</span> (epm, den) = waveVertProfile(pos, eta, wK, wH)
-  <span class="hl-kw">val</span> prghP = <span class="hl-num">1000.0</span> * <span class="hl-num">9.81</span> * etaP * ((epm.re + epm.im) / den.im) * aWave
+  <span class="hl-kw">val</span> prghP = <span class="hl-num">1000.0</span> * <span class="hl-num">9.81</span> * etaP * waveChPr(pos.z, eta, wK, wH) * aWave
   <span class="hl-kw">val</span> pS = <span class="hl-kw">if</span> (useSea) seaPeSum(pos, eta, sea._2, wH) <span class="hl-kw">else</span> <span class="hl-num">0.0</span>
   prghP + <span class="hl-num">1000.0</span> * <span class="hl-num">9.81</span> * pS * aWave
 }
@@ -4222,6 +4231,27 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
   skGsqAxis(c, xm, xp) + skGsqAxis(c, ym, yp) + skGsqAxis(c, zm, zp)
 }
 
+<span class="hl-cmt">// Aperture-weighted projected face Courant number `Complex(openVof, phiLam)` for cut-cell VOF:</span>
+<span class="hl-cmt">// passes binary domain openness `domOpen in {0, 1}` to `projectedFaceCourant` so the fractional</span>
+<span class="hl-cmt">// face aperture `openVof = (1 - 0.5*(chiL + chiR)).clamp(0, 1)` multiplies the flux exactly ONCE</span>
+<span class="hl-cmt">// (matching `sk3AxisDiv`&#x27;s linear `opP` weighting rather than squaring `openVof`).</span>
+<span class="hl-kw">def</span> skProjectedFaceCourant(cL, cR, ax, dt, dx) = {
+  <span class="hl-kw">val</span> aL = cL._1._1.re
+  <span class="hl-kw">val</span> aR = cR._1._1.re
+  <span class="hl-kw">val</span> velL = axisComp(cL._2._2._1, ax)
+  <span class="hl-kw">val</span> velR = axisComp(cR._2._2._1, ax)
+  <span class="hl-kw">val</span> pL = cL._2._2._2.x
+  <span class="hl-kw">val</span> pR = cR._2._2._2.x
+  <span class="hl-kw">val</span> domOpen = isFluidDomOf(cL._1._2.im) * isFluidDomOf(cR._1._2.im)
+  <span class="hl-kw">val</span> openVof = faceOpenVof(cL, cR)
+  <span class="hl-kw">val</span> phiUnit = projectedFaceCourant(
+    aL, aR, velL, velR, pL, pR,
+    gzOf(cL._2._1.z), gzOf(cR._2._1.z),
+    domOpen, dt, <span class="hl-num">0.5</span> * dt, dx,
+  )
+  <span class="hl-prim">Complex</span>(openVof, phiUnit * openVof)
+}
+
 <span class="hl-kw">def</span> skCicsamEastFlux(cLL, gsqL, cL, cR, gsqR, cRR, ax, cfg) = {
   <span class="hl-kw">val</span> sim6 = cfg._1._1
   <span class="hl-kw">val</span> dt = sim6._1.re
@@ -4230,46 +4260,19 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
 
   <span class="hl-kw">val</span> aL = cL._1._1.re
   <span class="hl-kw">val</span> aR = cR._1._1.re
-  <span class="hl-kw">val</span> velL = axisComp(cL._2._2._1, ax)
-  <span class="hl-kw">val</span> velR = axisComp(cR._2._2._1, ax)
-  <span class="hl-kw">val</span> pL = cL._2._2._2.x
-  <span class="hl-kw">val</span> pR = cR._2._2._2.x
-
   <span class="hl-kw">val</span> aLLRef = lerp(aL, cLL._1._1.re, faceOpenVof(cLL, cL))
   <span class="hl-kw">val</span> aRRRef = lerp(aR, cRR._1._1.re, faceOpenVof(cR, cRR))
-  <span class="hl-kw">val</span> openVof = faceOpenVof(cL, cR)
-  cicsamProjectedFlux(
-    aLLRef, aL, aR, aRRRef, gsqL, gsqR,
-    velL, velR, pL, pR,
-    gzOf(cL._2._1.z), gzOf(cR._2._1.z),
-    openVof, dt, <span class="hl-num">0.5</span> * dt, dx, cAlpha,
-  )
+  <span class="hl-kw">val</span> opPhi = skProjectedFaceCourant(cL, cR, ax, dt, dx)
+  cicsamFaceFlux(aLLRef, aL, aR, aRRRef, gsqL, gsqR, opPhi.im, cAlpha.clamp(<span class="hl-num">0.0</span>, <span class="hl-num">1.0</span>))
 }
 
 <span class="hl-cmt">// Open-face projected Courant flux for seakeeping VOF (`faceOpenVof` uses `isFluidDomOf`,</span>
-<span class="hl-cmt">// excluding the moving-hull piston flux `hap * 0.5 * (u_bL + u_bR)` that `sk3AxisDiv` adds</span>
-<span class="hl-cmt">// to `faceOpenP` with `notWallOf`). Water is advected through the open fluid aperture only:</span>
-<span class="hl-cmt">// away from a moving hull this agrees with the Poisson face flux where the masks match,</span>
-<span class="hl-cmt">// whereas in cut cells adjacent to a moving hull `div(phiLam) = -div(hap * u_body) != 0`</span>
-<span class="hl-cmt">// and `(aCur - divTot).clamp(0, 1)` + the cut-cell wet-extension blend absorb the mismatch</span>
-<span class="hl-cmt">// (see REVIEW.md P1-6).</span>
+<span class="hl-cmt">// linear in the cut-cell face aperture `1 - 0.5*(chiL + chiR)` to match `sk3AxisDiv`/`sk4AxisWeight`</span>
+<span class="hl-cmt">// away from a moving hull; `skAlphaSubstep` divides `divTot` by the cell fluid-volume fraction</span>
+<span class="hl-cmt">// `1 - chi` so `sum((1 - chi) * alpha)` is conserved in cut cells).</span>
 <span class="hl-kw">def</span> skEastOpenAndPhi(cL, cR, ax, cfg) = {
   <span class="hl-kw">val</span> sim6 = cfg._1._1
-  <span class="hl-kw">val</span> dt = sim6._1.re
-  <span class="hl-kw">val</span> dx = sim6._1.im
-  <span class="hl-kw">val</span> aL = cL._1._1.re
-  <span class="hl-kw">val</span> aR = cR._1._1.re
-  <span class="hl-kw">val</span> velL = axisComp(cL._2._2._1, ax)
-  <span class="hl-kw">val</span> velR = axisComp(cR._2._2._1, ax)
-  <span class="hl-kw">val</span> pL = cL._2._2._2.x
-  <span class="hl-kw">val</span> pR = cR._2._2._2.x
-  <span class="hl-kw">val</span> openVof = faceOpenVof(cL, cR)
-  <span class="hl-kw">val</span> phiLam = projectedFaceCourant(
-    aL, aR, velL, velR, pL, pR,
-    gzOf(cL._2._1.z), gzOf(cR._2._1.z),
-    openVof, dt, <span class="hl-num">0.5</span> * dt, dx,
-  )
-  <span class="hl-prim">Complex</span>(openVof, phiLam)
+  skProjectedFaceCourant(cL, cR, ax, sim6._1.re, sim6._1.im)
 }
 
 <span class="hl-kw">def</span> sk1aUpdateCell(c, rLims) = {
@@ -4282,15 +4285,29 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
   <span class="hl-prim">Complex</span>(wm + wp, wm * am + wp * ap)
 }
 
-<span class="hl-cmt">// Shared VOF sub-step alpha update for both `sk1bUpdateCell` and `sk5_vof_vel_step`.</span>
-<span class="hl-cmt">// Note: in cut cells (`chi &gt; 0`), `divTot` is not divided by `(1 - chi)` and the wet-extension</span>
-<span class="hl-cmt">// blend `lerp(aAdv, aWetExt, chi.sq)` is non-conservative (REVIEW.md P1-6).</span>
+<span class="hl-cmt">// Shared VOF sub-step alpha update for both `sk1bUpdateCell` and `sk5_vof_vel_step` (REVIEW.md P1-6).</span>
+<span class="hl-cmt">// Divides the aperture-weighted flux divergence `divTot` by the cell fluid-volume fraction</span>
+<span class="hl-cmt">// `volFrac = (1 - chi).max(0.05)`, restoring physical 1.0x advection speed and finite-volume</span>
+<span class="hl-cmt">// conservation of `sum((1 - chi) * alpha)` matching `sk6ForceCell` for fixed hulls (`chi_new == chi_old`).</span>
+<span class="hl-cmt">// The non-conservative wet-neighbor extension `aWetExt` is restricted to the sliver/solid-interior</span>
+<span class="hl-cmt">// transition `chi in (0.95, 1.0]` (`wExt = smoothstep(0.95, 1.0, chi)`) so active fluid/cut cells</span>
+<span class="hl-cmt">// (`chi &lt;= 0.95`) suffer zero still-water smearing while solid cells inside a moving hull still</span>
+<span class="hl-cmt">// track neighbor `alpha` cleanly when uncovered.</span>
+<span class="hl-cmt">//</span>
+<span class="hl-cmt">// Remaining P1-6 follow-ups (deferred to avoid changing the 13-float `SkCell` ABI and `stdlib/vof.lay`):</span>
+<span class="hl-cmt">//   1. Moving-hull conservation: when `sk0` updates `chi` between steps (`chi_new != chi_old`),</span>
+<span class="hl-cmt">//      exact discrete conservation requires `alpha_new = ((1 - chi_old) * alpha - divTot) / (1 - chi_new)`,</span>
+<span class="hl-cmt">//      which needs `chi_old` carried across `sk0 -&gt; sk5` (all 13 `SkCell` slots are live through `sk2..sk4`).</span>
+<span class="hl-cmt">//   2. Small-cell MULES limiting: dividing by `volFrac = (1 - chi).max(0.05)` scales the effective</span>
+<span class="hl-cmt">//      cut-cell Courant number by `aperture / volFrac` while `stdlib.vof`&#x27;s Zalesak-MULES limiters</span>
+<span class="hl-cmt">//      assume unit cell volume (`1.0`), so `.clamp(0.0, 1.0)` can still trim excess flux in small cut cells.</span>
 <span class="hl-kw">def</span> skAlphaSubstep(aCur, aNbr6, c, nbr6, divTot, cfg, sea) = {
   <span class="hl-kw">val</span> chi = c._1._2.re
   <span class="hl-kw">val</span> bc = c._1._2.im
   <span class="hl-kw">val</span> pos = c._2._1
 
-  <span class="hl-kw">val</span> aAdv = (aCur - divTot).clamp(<span class="hl-num">0.0</span>, <span class="hl-num">1.0</span>)
+  <span class="hl-kw">val</span> volFrac = (<span class="hl-num">1.0</span> - chi).max(<span class="hl-num">0.05</span>)
+  <span class="hl-kw">val</span> aAdv = (aCur - divTot / volFrac).clamp(<span class="hl-num">0.0</span>, <span class="hl-num">1.0</span>)
   <span class="hl-kw">val</span> w0 = isFluidDomOf(bc) * (<span class="hl-num">1.0</span> - chi + <span class="hl-num">1e-4</span>)
   <span class="hl-kw">val</span> ((axm, axp), ((aym, ayp), (azm, azp))) = aNbr6
   <span class="hl-kw">val</span> ((xm, xp), ((ym, yp), (zm, zp))) = nbr6
@@ -4298,7 +4315,9 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
   <span class="hl-kw">val</span> ws = w0 + <span class="hl-num">1e-6</span> + wetNb.re
   <span class="hl-kw">val</span> wa = w0 * aCur + wetNb.im
   <span class="hl-kw">val</span> aWetExt = wa / ws
-  <span class="hl-kw">val</span> aExt = lerp(aAdv, aWetExt, chi.sq)
+  <span class="hl-kw">val</span> sSolid = ((chi - <span class="hl-num">0.95</span>) * <span class="hl-num">20.0</span>).clamp(<span class="hl-num">0.0</span>, <span class="hl-num">1.0</span>)
+  <span class="hl-kw">val</span> wExt = sSolid.sq * (<span class="hl-num">3.0</span> - <span class="hl-num">2.0</span> * sSolid)
+  <span class="hl-kw">val</span> aExt = lerp(aAdv, aWetExt, wExt)
 
   <span class="hl-kw">val</span> aWaveCalm = stokesWaveAlpha(pos, cfg, sea, spInOf(bc))
   <span class="hl-kw">val</span> aSp1 = lerp(aExt, aWaveCalm.re, spInOf(bc))
@@ -4377,11 +4396,20 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
   <span class="hl-kw">val</span> s2 = strainS2(Mat3(g0, g1, g2))
   <span class="hl-kw">val</span> sMag = (s2 + <span class="hl-num">1e-12</span>).sqrt
   <span class="hl-kw">val</span> fsDamp = egorovFsDamp(stSum.x, <span class="hl-num">0.5</span> * dx.sq)
+  <span class="hl-cmt">// Simplified single-hop SA-style eddy-viscosity transport (omits wall distance d, fw, and cb2;</span>
+  <span class="hl-cmt">// grid-scale destruction uses l_d = 2*dx =&gt; nuDest = 0.25 * (nuT / (2*dx))^2 = 0.0625 * nuT^2 / dx^2;</span>
+  <span class="hl-cmt">// aligned with `cfd.interfoam.if2MomSaCell`, REVIEW.md P1-3/P1-4).</span>
+  <span class="hl-cmt">// Cap nu_eff = nuMol + nuT strictly within the 3D explicit diffusive CFL stability bound</span>
+  <span class="hl-cmt">// (12 * nu_eff * dt / dx^2 &lt;= 0.96 &lt; 1, accounting for up-to-2x Patankar harmonic face viscosity</span>
+  <span class="hl-cmt">// across 833:1 air-water jumps and 1.5x SA diffusion 6 * 1.5 * nu_eff * dt / dx^2 &lt;= 0.72 &lt; 1),</span>
+  <span class="hl-cmt">// in proper kinematic-viscosity units [m^2/s]:</span>
+  <span class="hl-cmt">//   nuCap = max(0, 0.08 * dx^2 / dt - nuMol).</span>
   <span class="hl-kw">val</span> nuMol = muOf(alpha) / rhoC
+  <span class="hl-kw">val</span> nuCap = (<span class="hl-num">0.08</span> * dx.sq / dt - nuMol).posPart
   <span class="hl-kw">val</span> nuDest = <span class="hl-num">0.0625</span> * nuT.sq * invDx2
   <span class="hl-kw">val</span> nuRaw = nuT + dt * (<span class="hl-num">0.1355</span> * sMag * nuT * fsDamp + <span class="hl-num">1.5</span> * (nuMol + nuT) * stSum.y - stSum.z - nuDest)
-  <span class="hl-kw">val</span> sgsFloor = ((<span class="hl-num">0.16</span> * dx).sq * sMag * fsDamp).max(<span class="hl-num">1e-6</span>)
-  <span class="hl-kw">val</span> nuNew = nuRaw.clamp(sgsFloor, <span class="hl-num">0.05</span> * dx) * fl
+  <span class="hl-kw">val</span> sgsFloor = ((<span class="hl-num">0.16</span> * dx).sq * sMag * fsDamp).max(<span class="hl-num">1e-6</span>).min(nuCap)
+  <span class="hl-kw">val</span> nuNew = nuRaw.clamp(sgsFloor, nuCap) * fl
 
   <span class="hl-kw">val</span> muC = muOf(alpha) + rhoC * nuNew
   <span class="hl-kw">val</span> (adv0, vf0) = sk2AxisMom(c, xm, xp, velC.x, muC, invDx)
@@ -4497,7 +4525,12 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
   <span class="hl-kw">val</span> gpP = bp * (dpP / dx)
   <span class="hl-kw">val</span> gpM = bm * (dpM / dx)
   <span class="hl-kw">val</span> wt = (opP + opM).max(<span class="hl-num">1.0</span>)
-  ((vsAx - dt * (gpP + gpM) / wt) * flDom).clamp(<span class="hl-num">-7.5</span>, <span class="hl-num">7.5</span>)
+  <span class="hl-cmt">// CFL-derived velocity ceiling (CFL_axis &lt;= 0.5) instead of hard-coded +/-7.5 m/s (REVIEW.md P1-2).</span>
+  <span class="hl-cmt">// Guard `dt` with `.max(1e-12)` against zero-dt division. Note: clamping any cell velocity silently</span>
+  <span class="hl-cmt">// breaks discrete divergence-free continuity in that cell, so `uCap` is a last-resort CFL guard</span>
+  <span class="hl-cmt">// rather than a substitute for proper timestep control.</span>
+  <span class="hl-kw">val</span> uCap = <span class="hl-num">0.5</span> * dx / dt.max(<span class="hl-num">1e-12</span>)
+  ((vsAx - dt * (gpP + gpM) / wt) * flDom).clamp(-uCap, uCap)
 }
 
 <span class="hl-kw">def</span> sk5VelCorrectCell(c, nbr6, cfg, sea) = {
@@ -4594,7 +4627,7 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
     <div class="tab-panel" data-tab-panel="seakeeping:metal">
       <div class="code-pane">
         <div class="code-head">
-          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_seakeeping/generated_seakeeping_pipeline.metal (11,439 lines, Excerpt)</span>
+          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_seakeeping/generated_seakeeping_pipeline.metal (11,613 lines, Excerpt)</span>
           <span class="meta-tag">102k&ndash;164k GPU threads &times; 26 dispatches/step &middot; 9.81&ndash;15.10 ms/step on Apple M1 GPU (277&ndash;282 MDUPS)</span>
         </div>
         <pre class="code-body"><span class="hl-kw">kernel</span> <span class="hl-kw">void</span> lam_cfd__seakeeping__sk0_sdf_hull_s3(
