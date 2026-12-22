@@ -16,8 +16,15 @@ import math
 import os
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lam_cache import (
+    ensure_cached_kernel,
+    ensure_cached_pipeline,
+    user_work_dir,
+    verify_work_digest,
+    write_work_digest,
+)
 from lam_cli import find_lam_bin
-from lam_sim import compile_kernel, compile_pipeline, eval_volume_drift, parse_fault_bits
+from lam_sim import eval_volume_drift, parse_fault_bits
 import re
 import struct
 import subprocess
@@ -271,26 +278,38 @@ def main():
     u_inf = 1.85
     dims = (nx, ny, nz)
 
-    build_dir = "/tmp/lam_if_vent1m"
-    diag_dir = "/tmp/lam_if_vent1m_diag"
-    os.makedirs(build_dir, exist_ok=True)
-    os.makedirs(diag_dir, exist_ok=True)
+    lam_bin = find_lam_bin(ROOT)
+    print(f"1. Ensuring {DISP_PER_STEP}-dispatch/step Laminate interFoam pipeline for {nx}x{ny}x{nz} = {n_cells:,} cells ({n_cells*10:,} floats)...")
+    pipe_dir, pipe_digest = ensure_cached_pipeline(
+        lam_bin, CORPUS, SCHEDULE, n_cells, prefix="lam_if_vent1m", force=args.force_compile,
+    )
+    diag_dir = ensure_cached_kernel(
+        lam_bin,
+        CORPUS,
+        "if6_two_phase_forces",
+        prefix="lam_if_vent1m_diag",
+        required_bins=("bench_c", "bench_metal"),
+        dims=f"N={n_cells}",
+        force=args.force_compile,
+    )
+    work_dir = user_work_dir("if_vent1m")
 
-    pipe_c = os.path.join(build_dir, "pipe_c")
-    pipe_m = os.path.join(build_dir, "pipe_metal")
+    pipe_c = os.path.join(pipe_dir, "pipe_c")
+    pipe_m = os.path.join(pipe_dir, "pipe_metal")
     diag_m = os.path.join(diag_dir, "bench_metal")
 
-    if args.force_compile or not (os.path.exists(pipe_c) and os.path.exists(pipe_m) and os.path.exists(diag_m)):
-        print(f"1. Compiling {DISP_PER_STEP}-dispatch/step Laminate interFoam pipeline for {nx}x{ny}x{nz} = {n_cells:,} cells ({n_cells*10:,} floats)...")
-        lam_bin = find_lam_bin(ROOT)
-        compile_pipeline(lam_bin, CORPUS, SCHEDULE, n_cells, build_dir)
-        compile_kernel(lam_bin, CORPUS, "if6_two_phase_forces", diag_dir, dims=f"N={n_cells}")
-
     # 5-step C99 -O3 baseline on 1,105,920 cells inside sandbox
-    c5_txt = os.path.join(build_dir, "out_c5.txt")
-    out_c5 = os.path.join(build_dir, "out_c5.bin")
-    in_c5 = os.path.join(build_dir, "in_c5.bin")
-    if args.force_compile or not (os.path.exists(c5_txt) and os.path.exists(out_c5)):
+    c5_txt = os.path.join(work_dir, "out_c5.txt")
+    out_c5 = os.path.join(work_dir, "out_c5.bin")
+    in_c5 = os.path.join(work_dir, "in_c5.bin")
+    c5_fresh = False
+    if not args.force_compile and os.path.exists(c5_txt) and os.path.exists(out_c5):
+        try:
+            verify_work_digest(work_dir, pipe_digest, context="run_interfoam_ventilation c5")
+            c5_fresh = True
+        except RuntimeError:
+            c5_fresh = False
+    if not c5_fresh:
         cells_sh, _, _, _, _, _, _, _ = build_1m_towing_state(nx, ny, nz, dx, u_inf, 0.28)
         tail_sh = pack_tail_bytes(dims, (dt, dx, u_inf, 1.0, 0.75, 0.45))
         write_full_input(in_c5, cells_sh, tail_sh)
@@ -298,6 +317,7 @@ def main():
         res_c = subprocess.run([pipe_c, in_c5, out_c5, "5"], capture_output=True, text=True, check=True)
         with open(c5_txt, "w", encoding="utf-8") as f:
             f.write(res_c.stdout)
+        write_work_digest(work_dir, pipe_digest, context="run_interfoam_ventilation c5")
         print("  ", res_c.stdout.strip())
 
     if args.compile_only:
@@ -309,7 +329,7 @@ def main():
     if not os.path.exists(in_c5):
         cells_sh, _, _, _, _, _, _, _ = build_1m_towing_state(nx, ny, nz, dx, u_inf, 0.28)
         write_full_input(in_c5, cells_sh, pack_tail_bytes(dims, (dt, dx, u_inf, 1.0, 0.75, 0.45)))
-    out_m5 = os.path.join(build_dir, "out_m5.bin")
+    out_m5 = os.path.join(work_dir, "out_m5.bin")
     res_m5 = subprocess.run([pipe_m, in_c5, out_m5, "5"], capture_output=True, text=True, check=True)
     print("  ", res_m5.stdout.strip())
     arr_c5 = read_state_tensor(out_c5, nx, ny, nz)
@@ -330,9 +350,9 @@ def main():
 
     cases_out = {}
     vol_violations = []
-    cur_in = os.path.join(build_dir, "case_in.bin")
-    state_tmp = os.path.join(build_dir, "case_state.bin")
-    diag_out = os.path.join(build_dir, "case_diag.bin")
+    cur_in = os.path.join(work_dir, "case_in.bin")
+    state_tmp = os.path.join(work_dir, "case_state.bin")
+    diag_out = os.path.join(work_dir, "case_diag.bin")
 
     for c_key, c_label, h_oc, c_alpha in CASES:
         print(f"\n=== Running 1.11M-Cell Case `{c_key}`: {c_label} ({total_steps} steps = {total_steps * DISP_PER_STEP:,} dispatches) ===")

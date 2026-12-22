@@ -20,8 +20,15 @@ import math
 import os
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lam_cache import (
+    ensure_cached_kernel,
+    ensure_cached_pipeline,
+    user_work_dir,
+    verify_work_digest,
+    write_work_digest,
+)
 from lam_cli import find_lam_bin
-from lam_sim import compile_kernel, compile_pipeline, eval_volume_drift, parse_fault_bits
+from lam_sim import eval_volume_drift, parse_fault_bits
 import re
 import struct
 import subprocess
@@ -254,43 +261,69 @@ def main():
     cfg = (dt, dx, 0.0, 1.0, 0.75, 0.45)
     tail_bytes = pack_tail_bytes(dims, cfg)
 
-    build_dir = "/tmp/lam_if_marin573k_pcg" if use_pcg else "/tmp/lam_if_marin573k"
-    diag_dir = "/tmp/lam_if_marin573k_diag"
-    probe_dir = "/tmp/lam_if_marin573k_pcg_probe" if use_pcg else None
-    os.makedirs(build_dir, exist_ok=True)
-    os.makedirs(diag_dir, exist_ok=True)
-    if probe_dir:
-        os.makedirs(probe_dir, exist_ok=True)
+    lam_bin = find_lam_bin(ROOT)
+    mode_label = "MG4-PCG (tol=1e-6)" if use_pcg else f"{N_POISSON_SWEEPS}-sweep Heavy-Ball Jacobi"
+    print(f"1. Ensuring {dispatches_per_step}-stage/step Laminate 3D interFoam pipeline [{mode_label}] for {nx}x{ny}x{nz} = {n_cells:,} cells...")
+    pipe_dir, pipe_digest = ensure_cached_pipeline(
+        lam_bin,
+        CORPUS,
+        schedule,
+        n_cells,
+        prefix="lam_if_marin573k_pcg" if use_pcg else "lam_if_marin573k",
+        force=args.force_compile,
+    )
+    diag_dir = ensure_cached_kernel(
+        lam_bin,
+        CORPUS,
+        "if6_two_phase_forces",
+        prefix="lam_if_marin573k_diag",
+        required_bins=("bench_c", "bench_metal"),
+        dims=f"N={n_cells}",
+        force=args.force_compile,
+    )
+    probe_dir = None
+    if use_pcg:
+        probe_dir, _ = ensure_cached_pipeline(
+            lam_bin,
+            CORPUS,
+            "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson_pcg:1",
+            n_cells,
+            prefix="lam_if_marin573k_pcg_probe",
+            force=args.force_compile,
+        )
+    work_dir = user_work_dir("if_marin573k_pcg" if use_pcg else "if_marin573k")
 
-    pipe_c = os.path.join(build_dir, "pipe_c")
-    pipe_m = os.path.join(build_dir, "pipe_metal")
+    pipe_c = os.path.join(pipe_dir, "pipe_c")
+    pipe_m = os.path.join(pipe_dir, "pipe_metal")
     probe_m = os.path.join(probe_dir, "pipe_metal") if probe_dir else None
-    if args.force_compile or not (os.path.exists(pipe_c) and os.path.exists(pipe_m)) or (probe_m and not os.path.exists(probe_m)):
-        mode_label = "MG4-PCG (tol=1e-6)" if use_pcg else f"{N_POISSON_SWEEPS}-sweep Heavy-Ball Jacobi"
-        print(f"1. Compiling {dispatches_per_step}-stage/step Laminate 3D interFoam pipeline [{mode_label}] for {nx}x{ny}x{nz} = {n_cells:,} cells...")
-        lam_bin = find_lam_bin(ROOT)
-        compile_pipeline(lam_bin, CORPUS, schedule, n_cells, build_dir)
-        if not os.path.exists(os.path.join(diag_dir, "bench_metal")) or args.force_compile:
-            compile_kernel(lam_bin, CORPUS, "if6_two_phase_forces", diag_dir, dims=f"N={n_cells}")
-        if probe_dir:
-            compile_pipeline(lam_bin, CORPUS, "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson_pcg:1", n_cells, probe_dir)
-        if not use_pcg:
-            with open(os.path.join(build_dir, "pipeline.metal"), "r", encoding="utf-8") as fi:
-                msl = fi.read()
-            saved_msl = os.path.join(IF_DIR, "generated_interfoam_pipeline.metal")
+
+    if not use_pcg:
+        with open(os.path.join(pipe_dir, "pipeline.metal"), "r", encoding="utf-8") as fi:
+            msl = fi.read()
+        saved_msl = os.path.join(IF_DIR, "generated_interfoam_pipeline.metal")
+        existing_msl = open(saved_msl, "r", encoding="utf-8").read() if os.path.exists(saved_msl) else None
+        if args.force_compile or existing_msl != msl:
             with open(saved_msl, "w", encoding="utf-8") as fo:
                 fo.write(msl)
             print(f"   Saved {saved_msl} ({msl.count(chr(10)):,} lines of Apple Metal MSL)")
 
-    init_bin = os.path.join(build_dir, "init.bin")
-    out_c10 = os.path.join(build_dir, "out_c10.bin")
-    c10_txt = os.path.join(build_dir, "out_c10.txt")
-    if args.force_compile or not (os.path.exists(out_c10) and os.path.exists(c10_txt)):
+    init_bin = os.path.join(work_dir, "init.bin")
+    out_c10 = os.path.join(work_dir, "out_c10.bin")
+    c10_txt = os.path.join(work_dir, "out_c10.txt")
+    c10_fresh = False
+    if not args.force_compile and os.path.exists(out_c10) and os.path.exists(c10_txt):
+        try:
+            verify_work_digest(work_dir, pipe_digest, context="run_interfoam_marin c10")
+            c10_fresh = True
+        except RuntimeError:
+            c10_fresh = False
+    if not c10_fresh:
         write_full_input(init_bin, cells_np, tail_bytes)
         print(f"2. Running 10-step ({10 * dispatches_per_step}-stage) C99 -O3 reference on 573,440 cells...")
         res_c = subprocess.run([pipe_c, init_bin, out_c10, "10"], capture_output=True, text=True, check=True)
         with open(c10_txt, "w", encoding="utf-8") as f:
             f.write(res_c.stdout)
+        write_work_digest(work_dir, pipe_digest, context="run_interfoam_marin c10")
         print("  ", res_c.stdout.strip())
 
     if args.compile_only:
@@ -299,7 +332,7 @@ def main():
     if not os.path.exists(init_bin):
         write_full_input(init_bin, cells_np, tail_bytes)
 
-    out_m10 = os.path.join(build_dir, "out_m10.bin")
+    out_m10 = os.path.join(work_dir, "out_m10.bin")
     with open(c10_txt, "r", encoding="utf-8") as f:
         c10_stdout = f.read()
     res_m10 = subprocess.run([pipe_m, init_bin, out_m10, "10"], capture_output=True, text=True, check=True)
@@ -338,10 +371,10 @@ def main():
     n_chunks = total_steps // chunk_steps
 
     vol0 = float(np.sum(cells_np[..., 0], dtype=np.float64) * (dx ** 3))
-    cur_in = os.path.join(build_dir, "cur_in.bin")
+    cur_in = os.path.join(work_dir, "cur_in.bin")
     write_full_input(cur_in, cells_np, tail_bytes)
-    state_tmp = os.path.join(build_dir, "step_state.bin")
-    diag_out = os.path.join(build_dir, "diag_out.bin")
+    state_tmp = os.path.join(work_dir, "step_state.bin")
+    diag_out = os.path.join(work_dir, "diag_out.bin")
     diag_bin = os.path.join(diag_dir, "bench_metal")
 
     history = []
@@ -350,7 +383,7 @@ def main():
     poisson_residuals = {}
     snap_steps = {680: "impact_t042", 1040: "vertical_jet_t060", 1760: "overturning_t105"}
     probe_steps = {0, 680, 1040, 1760}
-    probe_out = os.path.join(build_dir, "probe_if4.bin")
+    probe_out = os.path.join(work_dir, "probe_if4.bin")
     tot_gpu_ms = 0.0
     tot_wall_ms = 0.0
 

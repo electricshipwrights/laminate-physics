@@ -128,13 +128,13 @@ jobs:
           laminate-commit: ${{ env.LAMINATE_COMMIT }}
           install-python-deps: "true"
 
-      - name: Check Python H105 SDF oracle
-        run: python3 scripts/check_sdf_foil_py.py
+      - name: Check Python H105 SDF oracle, @grad/*Primal guard & C99 parity
+        run: python3 scripts/check_sdf_foil_py.py --check-laminate
 
       - name: Bake and verify reference SDF bricks
         run: |
-          python3 scripts/bake_reference_bricks.py --spacing-scale 2 --out /tmp/ci_bricks
-          python3 scripts/bake_reference_bricks.py --check-only --out /tmp/ci_bricks
+          python3 scripts/bake_reference_bricks.py --spacing-scale 2 --out "${{ runner.temp }}/ci_bricks"
+          python3 scripts/bake_reference_bricks.py --check-only --out "${{ runner.temp }}/ci_bricks"
 
       - name: Run M1 hydrodynamic validation suite (C99)
         run: python3 scripts/run_validation.py --backend c
@@ -142,9 +142,33 @@ jobs:
       - name: Run Stage-1 G7 Froude & Kochin F32 regression suite (C99)
         run: python3 scripts/verify_stage1_g7.py --backend c
 
-      # Follow-up checks to enable once parallel review PRs merge:
-      # - gen_lam_ad.py, gen_lam_hydro.py, gen_lam_seakeeping.py, gen_lam_vof.py
-      #   in scripts/check_fixtures.py (after PR #42 makes them non-destructive)
-      # - scripts/test_interfoam_p0_3.py (after PR #45 merges)
-      # - scripts/validate_kelvin_wake.py (after PR #48 merges)
-      # - scripts/validate_rankine_m2.py regression mode (once known failures are separated from regressions)
+  focused-tests:
+    name: Focused physics, tooling & M2 regression tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-lam
+        with:
+          laminate-repo: ${{ env.LAMINATE_REPO }}
+          laminate-commit: ${{ env.LAMINATE_COMMIT }}
+          install-python-deps: "true"
+
+      - name: Run 3D Surface-Nets C99 safety & geometry tests
+        run: python3 scripts/test_surface_nets_3d.py
+
+      - name: Run P2-7 cache, Kelvin wake & brick gate unit tests
+        run: python3 scripts/test_p2_7_cache_and_wake.py
+
+      - name: Verify URANS D3Q19+SA physics invariants (--verify-only)
+        run: python3 scripts/gen_lam_urans.py --verify-only
+
+      - name: Run interFoam P0-3 step ordering, z_ref invariance & fault tests
+        run: python3 scripts/test_interfoam_p0_3.py
+
+      - name: Run interFoam P1-3/P1-4/P1-5 diffusion stability & wall shear tests
+        run: python3 scripts/test_interfoam_p1_3_5.py
+
+      - name: Run M2 Rankine free-surface regression suite (--mode regression)
+        run: python3 scripts/validate_rankine_m2.py --mode regression
