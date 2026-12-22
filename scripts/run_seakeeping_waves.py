@@ -87,10 +87,24 @@ def __getattr__(name):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # 6-DOF host integrator defaults & safety bounds (recorded in every output JSON):
-DEFAULT_ACC_FILTER_GAMMA_2DOF = 0.45
-DEFAULT_ACC_FILTER_GAMMA_6DOF = 0.38
+# Default gamma = 1.0 disables artificial acceleration low-pass filtering (which added
+# negative numerical damping proportional to (1 - gamma)/gamma in v1); v2 cut-cell FSI
+# runs stably at gamma = 1.0 across all 2-DOF, 3-DOF roll-decay, and 6-DOF basin cases.
+DEFAULT_ACC_FILTER_GAMMA_2DOF = 1.0
+DEFAULT_ACC_FILTER_GAMMA_6DOF = 1.0
 POS_LIMITS_M = (0.35, 0.45, 0.14)
 ANG_LIMITS_RAD = (math.pi / 4.0, math.pi / 4.0, math.pi / 2.0)
+
+# Regular-wave settling convergence defaults (Issue #76):
+# Require `DEFAULT_SETTLE_CONSEC_DIFFS` consecutive period-to-period amplitude changes AND
+# the trailing window peak-to-trough span to stay within `DEFAULT_SETTLE_TOL` (2%) across
+# all excited active DOFs (preventing false early stops at beat crests/troughs).
+DEFAULT_SETTLE_TOL = 0.02
+DEFAULT_SETTLE_MIN_PERIODS = 5
+DEFAULT_SETTLE_CONSEC_DIFFS = 3
+DEFAULT_MAX_SIM_TIME_2DOF_S = 25.0
+DEFAULT_MAX_SIM_TIME_6DOF_S = 50.0
+SETTLE_AMP_FLOOR_RAO = 0.05
 
 # 6-DOF Buffer ABI Constants (13 floats/cell + 34 tail floats (dims + cfg) + 161 irregular-sea floats
 # (`sea = (enable, Arr[SkWaveComp, 32])`) -> 8 reduced wrench scalars). Kernels without `sea` read the
@@ -215,6 +229,13 @@ def validate_acc_filter_gamma(gamma):
     val = float(gamma)
     if not math.isfinite(val) or val <= 0.0 or val > 1.0:
         raise ValueError(f"acc_filter_gamma must be in (0, 1], got {gamma!r}")
+    return val
+
+
+def validate_settle_tol(tol):
+    val = float(tol)
+    if not math.isfinite(val) or val <= 0.0 or val >= 1.0:
+        raise ValueError(f"settle_tol must be in (0, 1), got {tol!r}")
     return val
 
 
@@ -1233,6 +1254,158 @@ static inline void advance_fsi_6dof(
     memcpy(tailA, vals_update, 34 * sizeof(float));
     memcpy(tailB, vals_update, 34 * sizeof(float));
 }
+
+#define SETTLE_MAX_HIST 256
+typedef struct {
+    int enabled;
+    int dof_mask;
+    int min_periods;
+    int consec_diffs;
+    double omega_e;
+    double period_e;
+    double tol;
+    double floor_amp[6];
+    int cur_period;
+    int n_samples;
+    double s00, s01, s02, s11, s12, s22;
+    double b0[6], b1[6], b2[6];
+    int n_periods;
+    double hist[6][SETTLE_MAX_HIST];
+    int settled;
+    int settled_periods;
+} SettlingTracker;
+
+static inline void settling_reset_accum(SettlingTracker* tr) {
+    tr->n_samples = 0;
+    tr->s00 = tr->s01 = tr->s02 = tr->s11 = tr->s12 = tr->s22 = 0.0;
+    for (int d = 0; d < 6; d++) {
+        tr->b0[d] = tr->b1[d] = tr->b2[d] = 0.0;
+    }
+}
+
+static inline void settling_init(
+    SettlingTracker* tr,
+    double tol,
+    double omega_e,
+    double k_wave,
+    double w_amp,
+    int dof_mask,
+    int min_periods,
+    int consec_diffs
+) {
+    memset(tr, 0, sizeof(*tr));
+    if (tol > 0.0 && omega_e > 1e-9 && w_amp > 1e-9 && dof_mask != 0) {
+        tr->enabled = 1;
+        tr->dof_mask = dof_mask;
+        tr->min_periods = (min_periods > 1) ? min_periods : 2;
+        tr->consec_diffs = (consec_diffs > 0) ? consec_diffs : 1;
+        tr->omega_e = omega_e;
+        tr->period_e = 6.28318530717958647692 / omega_e;
+        tr->tol = tol;
+        double f_trans = 0.05 * w_amp;
+        double f_rot = 0.05 * ((k_wave > 1e-6) ? k_wave : 1.0) * w_amp;
+        tr->floor_amp[0] = f_trans;
+        tr->floor_amp[1] = f_trans;
+        tr->floor_amp[2] = f_trans;
+        tr->floor_amp[3] = f_rot;
+        tr->floor_amp[4] = f_rot;
+        tr->floor_amp[5] = f_rot;
+    }
+}
+
+static inline double settling_solve_amp(
+    double s00, double s01, double s02, double s11, double s12, double s22,
+    double b0, double b1, double b2
+) {
+    // Exact 3x3 symmetric normal-equations solve for y ~ c0 + a*cos + b*sin:
+    double c00 = s11 * s22 - s12 * s12;
+    double c01 = -(s01 * s22 - s12 * s02);
+    double c02 = s01 * s12 - s11 * s02;
+    double det = s00 * c00 + s01 * c01 + s02 * c02;
+    if (fabs(det) < 1e-18) return 0.0;
+    double c11 = s00 * s22 - s02 * s02;
+    double c12 = -(s00 * s12 - s01 * s02);
+    double c22 = s00 * s11 - s01 * s01;
+    double inv_det = 1.0 / det;
+    double a_cos = (c01 * b0 + c11 * b1 + c12 * b2) * inv_det;
+    double b_sin = (c02 * b0 + c12 * b1 + c22 * b2) * inv_det;
+    return hypot(a_cos, b_sin);
+}
+
+static inline int settling_step(SettlingTracker* tr, double t, const double vals[6]) {
+    if (!tr->enabled) return 0;
+    double t_boundary = (double)(tr->cur_period + 1) * tr->period_e;
+    if (t + 1e-9 >= t_boundary) {
+        if (tr->n_samples >= 20 && tr->n_periods < SETTLE_MAX_HIST) {
+            int p_idx = tr->n_periods;
+            for (int d = 0; d < 6; d++) {
+                if (tr->dof_mask & (1 << d)) {
+                    tr->hist[d][p_idx] = settling_solve_amp(
+                        tr->s00, tr->s01, tr->s02, tr->s11, tr->s12, tr->s22,
+                        tr->b0[d], tr->b1[d], tr->b2[d]
+                    );
+                } else {
+                    tr->hist[d][p_idx] = 0.0;
+                }
+            }
+            tr->n_periods += 1;
+            int req_periods = tr->min_periods;
+            if (tr->consec_diffs + 1 > req_periods) req_periods = tr->consec_diffs + 1;
+            if (tr->n_periods >= req_periods) {
+                int all_ok = 1;
+                for (int d = 0; d < 6 && all_ok; d++) {
+                    if (!(tr->dof_mask & (1 << d))) continue;
+                    double fl = tr->floor_amp[d];
+                    double vmin = tr->hist[d][tr->n_periods - tr->consec_diffs];
+                    double vmax = vmin;
+                    double vsum = 0.0;
+                    for (int k = tr->n_periods - tr->consec_diffs; k < tr->n_periods; k++) {
+                        double vcur = tr->hist[d][k];
+                        double vprv = tr->hist[d][k - 1];
+                        double denom = fmax(fmax(vcur, vprv), fl);
+                        double rel = fabs(vcur - vprv) / denom;
+                        if (rel > tr->tol) {
+                            all_ok = 0;
+                            break;
+                        }
+                        if (vcur < vmin) vmin = vcur;
+                        if (vcur > vmax) vmax = vcur;
+                        vsum += vcur;
+                    }
+                    if (all_ok) {
+                        double vmean = vsum / (double)tr->consec_diffs;
+                        double span_rel = (vmax - vmin) / fmax(vmean, fl);
+                        if (span_rel > tr->tol) all_ok = 0;
+                    }
+                }
+                if (all_ok) {
+                    tr->settled = 1;
+                    tr->settled_periods = tr->n_periods;
+                    return 1;
+                }
+            }
+        }
+        tr->cur_period += 1;
+        settling_reset_accum(tr);
+    }
+    double c = cos(tr->omega_e * t);
+    double s = sin(tr->omega_e * t);
+    tr->n_samples += 1;
+    tr->s00 += 1.0;
+    tr->s01 += c;
+    tr->s02 += s;
+    tr->s11 += c * c;
+    tr->s12 += c * s;
+    tr->s22 += s * s;
+    for (int d = 0; d < 6; d++) {
+        if (tr->dof_mask & (1 << d)) {
+            tr->b0[d] += vals[d];
+            tr->b1[d] += vals[d] * c;
+            tr->b2[d] += vals[d] * s;
+        }
+    }
+    return 0;
+}
 """
 
 
@@ -1294,6 +1467,10 @@ int main(int argc, char** argv) {{
     int free_step = atoi(argv[16]);
     const char* trace_path = argv[17];
     double mx_tare = (argc >= 19) ? atof(argv[18]) : 0.0;
+    double settle_tol = (argc >= 20) ? atof(argv[19]) : 0.0;
+    double settle_k = (argc >= 21) ? atof(argv[20]) : 1.0;
+    int settle_min_per = (argc >= 22) ? atoi(argv[21]) : {DEFAULT_SETTLE_MIN_PERIODS};
+    int settle_consec = (argc >= 23) ? atoi(argv[22]) : {DEFAULT_SETTLE_CONSEC_DIFFS};
 
     float* bA = (float*)malloc({in_floats} * sizeof(float));
     float* bB = (float*)malloc({in_floats} * sizeof(float));
@@ -1322,6 +1499,8 @@ int main(int argc, char** argv) {{
     quat_normalize(st.quat);
     SeaState sea;
     sea_init(&sea, tailA);
+    SettlingTracker settle;
+    settling_init(&settle, settle_tol, omega_e, settle_k, w_amp_target, dof_mask, settle_min_per, settle_consec);
 
     FILE* ft = fopen(trace_path, "w");
     if (!ft) return 4;
@@ -1332,6 +1511,7 @@ int main(int argc, char** argv) {{
 
     float sk6_out[{SK6_OUT_FLOATS}] = {{0}};
     uint32_t fault_bits = 0u;
+    int steps_run = 0;
     for (int step = 0; step < steps; step++) {{
         float* src = bA;
         float* dst = bB;
@@ -1365,6 +1545,11 @@ int main(int argc, char** argv) {{
             sk6_out[2], sk6_out[3], sk6_out[4], sk6_out[5], sk6_out[6], sk6_out[7],
             sk6_out[0], sk6_out[1], eta_up, eta_mid
         );
+        steps_run = step + 1;
+        double dof_vals[6] = {{ st.pos[0], st.pos[1], st.pos[2], roll_e, pitch_e, yaw_e }};
+        if (settling_step(&settle, (step + 1) * dt, dof_vals)) {{
+            break;
+        }}
     }}
     clock_gettime(CLOCK_MONOTONIC, &t1);
     fclose(ft);
@@ -1385,13 +1570,14 @@ int main(int argc, char** argv) {{
     }}
 
     double wall_ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) * 1e-6;
-    double ms_per_step = wall_ms / (steps > 0 ? steps : 1);
-    double mcups = ((double){n_cells} * steps) / (wall_ms * 1e3);
-    double mdups = ((double){n_cells} * steps * {DISPATCHES_PER_STEP}) / (wall_ms * 1e3);
-    printf("steps=%d dispatches_per_step=%d cells=%d wall_ms=%.3f ms_per_step=%.3f MCUPS=%.2f MDUPS=%.2f fault=0x%x clamp_hits_x=%d clamp_hits_y=%d clamp_hits_z=%d clamp_hits_roll=%d clamp_hits_pitch=%d clamp_hits_yaw=%d clamp_hits_total=%d\\n",
-           steps, {DISPATCHES_PER_STEP}, {n_cells}, wall_ms, ms_per_step, mcups, mdups, fault_bits,
+    double ms_per_step = wall_ms / (steps_run > 0 ? steps_run : 1);
+    double mcups = ((double){n_cells} * steps_run) / (wall_ms * 1e3);
+    double mdups = ((double){n_cells} * steps_run * {DISPATCHES_PER_STEP}) / (wall_ms * 1e3);
+    printf("steps=%d max_steps=%d dispatches_per_step=%d cells=%d wall_ms=%.3f ms_per_step=%.3f MCUPS=%.2f MDUPS=%.2f fault=0x%x clamp_hits_x=%d clamp_hits_y=%d clamp_hits_z=%d clamp_hits_roll=%d clamp_hits_pitch=%d clamp_hits_yaw=%d clamp_hits_total=%d settled=%d settled_periods=%d\\n",
+           steps_run, steps, {DISPATCHES_PER_STEP}, {n_cells}, wall_ms, ms_per_step, mcups, mdups, fault_bits,
            st.clamp_hits[0], st.clamp_hits[1], st.clamp_hits[2],
-           st.clamp_hits[3], st.clamp_hits[4], st.clamp_hits[5], clamp_hits_total);
+           st.clamp_hits[3], st.clamp_hits[4], st.clamp_hits[5], clamp_hits_total,
+           settle.settled, settle.settled_periods);
     free(bA);
     free(bB);
     return 0;
@@ -1467,6 +1653,10 @@ int main(int argc, char** argv) {{
         int free_step = atoi(argv[17]);
         const char* trace_path = argv[18];
         double mx_tare = (argc >= 20) ? atof(argv[19]) : 0.0;
+        double settle_tol = (argc >= 21) ? atof(argv[20]) : 0.0;
+        double settle_k = (argc >= 22) ? atof(argv[21]) : 1.0;
+        int settle_min_per = (argc >= 23) ? atoi(argv[22]) : {DEFAULT_SETTLE_MIN_PERIODS};
+        int settle_consec = (argc >= 24) ? atoi(argv[23]) : {DEFAULT_SETTLE_CONSEC_DIFFS};
 
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         if (!dev) {{ fprintf(stderr, "No Metal GPU device available\\n"); return 2; }}
@@ -1506,6 +1696,8 @@ int main(int argc, char** argv) {{
         quat_normalize(st.quat);
         SeaState sea;
         sea_init(&sea, tailA);
+        SettlingTracker settle;
+        settling_init(&settle, settle_tol, omega_e, settle_k, w_amp_target, dof_mask, settle_min_per, settle_consec);
 
         FILE* ft = fopen(trace_path, "w");
         if (!ft) return 9;
@@ -1516,6 +1708,7 @@ int main(int argc, char** argv) {{
         double gpu_ms_total = 0.0;
         float sk6_out[{SK6_OUT_FLOATS}] = {{0}};
         uint32_t fault_bits = 0u;
+        int steps_run = 0;
 
         for (int step = 0; step < steps; step++) {{
             id<MTLCommandBuffer> cmd = nil;
@@ -1559,6 +1752,11 @@ int main(int argc, char** argv) {{
                 sk6_out[2], sk6_out[3], sk6_out[4], sk6_out[5], sk6_out[6], sk6_out[7],
                 sk6_out[0], sk6_out[1], eta_up, eta_mid
             );
+            steps_run = step + 1;
+            double dof_vals[6] = {{ st.pos[0], st.pos[1], st.pos[2], roll_e, pitch_e, yaw_e }};
+            if (settling_step(&settle, (step + 1) * dt, dof_vals)) {{
+                break;
+            }}
         }}
         clock_gettime(CLOCK_MONOTONIC, &t1);
         fclose(ft);
@@ -1579,13 +1777,14 @@ int main(int argc, char** argv) {{
         }}
 
         double wall_ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) * 1e-6;
-        double ms_per_step = gpu_ms_total / (steps > 0 ? steps : 1);
-        double mcups = ((double){n_cells} * steps) / (gpu_ms_total * 1e3);
-        double mdups = ((double){n_cells} * steps * {DISPATCHES_PER_STEP}) / (gpu_ms_total * 1e3);
-        printf("steps=%d dispatches_per_step=%d cells=%d gpu_ms=%.3f wall_ms=%.3f ms_per_step=%.3f MCUPS=%.2f MDUPS=%.2f fault=0x%x clamp_hits_x=%d clamp_hits_y=%d clamp_hits_z=%d clamp_hits_roll=%d clamp_hits_pitch=%d clamp_hits_yaw=%d clamp_hits_total=%d\\n",
-               steps, {DISPATCHES_PER_STEP}, {n_cells}, gpu_ms_total, wall_ms, ms_per_step, mcups, mdups, fault_bits,
+        double ms_per_step = gpu_ms_total / (steps_run > 0 ? steps_run : 1);
+        double mcups = ((double){n_cells} * steps_run) / (gpu_ms_total * 1e3);
+        double mdups = ((double){n_cells} * steps_run * {DISPATCHES_PER_STEP}) / (gpu_ms_total * 1e3);
+        printf("steps=%d max_steps=%d dispatches_per_step=%d cells=%d gpu_ms=%.3f wall_ms=%.3f ms_per_step=%.3f MCUPS=%.2f MDUPS=%.2f fault=0x%x clamp_hits_x=%d clamp_hits_y=%d clamp_hits_z=%d clamp_hits_roll=%d clamp_hits_pitch=%d clamp_hits_yaw=%d clamp_hits_total=%d settled=%d settled_periods=%d\\n",
+               steps_run, steps, {DISPATCHES_PER_STEP}, {n_cells}, gpu_ms_total, wall_ms, ms_per_step, mcups, mdups, fault_bits,
                st.clamp_hits[0], st.clamp_hits[1], st.clamp_hits[2],
-               st.clamp_hits[3], st.clamp_hits[4], st.clamp_hits[5], clamp_hits_total);
+               st.clamp_hits[3], st.clamp_hits[4], st.clamp_hits[5], clamp_hits_total,
+               settle.settled, settle.settled_periods);
         return 0;
     }}
 }}
@@ -1679,6 +1878,127 @@ def harmonic_fit(t_arr, y_arr, omega):
     return c0, amp, phase_deg
 
 
+SETTLE_DOF_SPECS = (
+    (0, "surge", "x_cg", False),
+    (1, "sway", "y_cg", False),
+    (2, "heave", "z_cg", False),
+    (3, "roll", "roll", True),
+    (4, "pitch", "pitch", True),
+    (5, "yaw", "yaw", True),
+)
+
+
+def evaluate_wave_settling(
+    rows,
+    omega_e,
+    k_wave,
+    w_amp_nom,
+    dof_mask=DOF_2DOF_HEAVE_PITCH,
+    settle_tol=DEFAULT_SETTLE_TOL,
+    min_periods=DEFAULT_SETTLE_MIN_PERIODS,
+    consec_diffs=DEFAULT_SETTLE_CONSEC_DIFFS,
+    max_sim_time_s=None,
+):
+    """
+    Evaluate period-by-period harmonic amplitude settling for all active DOFs in `dof_mask`.
+    A DOF is settled when at least `max(min_periods, consec_diffs + 1)` complete encounter
+    periods have finished AND both:
+      1. The last `consec_diffs` consecutive period-to-period relative amplitude changes
+         `|A_k - A_{k-1}| / max(A_k, A_{k-1}, floor)` are <= `settle_tol`, AND
+      2. The trailing `consec_diffs`-period spread `(max - min) / max(mean, floor)` is <= `settle_tol`.
+    The amplitude floor (`SETTLE_AMP_FLOOR_RAO` * `w_amp_nom` for translation, `* k_wave` for rotation)
+    prevents near-zero symmetry modes from failing on numerical noise while checking all excited modes.
+    """
+    tol = validate_settle_tol(settle_tol)
+    t = np.array([r["t"] for r in rows], dtype=np.float64)
+    T_e = 2.0 * math.pi / omega_e
+    t_end = float(t[-1]) if len(t) > 0 else 0.0
+    n_tot = int((t_end + 1e-9) / T_e) if T_e > 0.0 else 0
+
+    req_periods = max(int(min_periods), int(consec_diffs) + 1)
+    floor_trans = SETTLE_AMP_FLOOR_RAO * float(w_amp_nom)
+    floor_rot = SETTLE_AMP_FLOOR_RAO * max(float(k_wave), 1e-6) * float(w_amp_nom)
+
+    per_dof = {}
+    checked_dofs = []
+    all_settled = True
+    max_rel_all = 0.0
+    max_span_all = 0.0
+    have_recent = False
+
+    period_masks = []
+    for p in range(n_tot):
+        m = (t >= p * T_e) & (t < (p + 1) * T_e)
+        if int(np.sum(m)) >= 20:
+            period_masks.append(m)
+    n_periods = len(period_masks)
+
+    for bit, name, col, is_rot in SETTLE_DOF_SPECS:
+        if not (int(dof_mask) & (1 << bit)):
+            continue
+        checked_dofs.append(name)
+        vals_full = np.array([r[col] for r in rows], dtype=np.float64)
+        fl = floor_rot if is_rot else floor_trans
+        amps = []
+        for m in period_masks:
+            _, amp, _ = harmonic_fit(t[m], vals_full[m], omega_e)
+            amps.append(float(amp))
+        rel_changes = [
+            abs(amps[i] - amps[i - 1]) / max(amps[i], amps[i - 1], fl)
+            for i in range(1, len(amps))
+        ]
+        excited = bool(amps and max(amps) >= fl)
+        if n_periods >= req_periods:
+            recent_diffs = rel_changes[-consec_diffs:]
+            max_recent_rel = max(recent_diffs)
+            tail_w = amps[-consec_diffs:]
+            mean_w = float(np.mean(tail_w))
+            recent_span = (max(tail_w) - min(tail_w)) / max(mean_w, fl)
+            dof_settled = (max_recent_rel <= tol) and (recent_span <= tol)
+            have_recent = True
+            max_rel_all = max(max_rel_all, max_recent_rel)
+            max_span_all = max(max_span_all, recent_span)
+        else:
+            max_recent_rel = max(rel_changes[-consec_diffs:]) if rel_changes else None
+            recent_span = None
+            dof_settled = False
+
+        if not dof_settled:
+            all_settled = False
+
+        scale = (180.0 / math.pi) if is_rot else 1000.0
+        unit = "deg" if is_rot else "mm"
+        per_dof[name] = {
+            "unit": unit,
+            "excited": excited,
+            "settled": dof_settled,
+            "period_amps": [round(a * scale, 3) for a in amps],
+            "period_rel_changes": [round(d, 5) for d in rel_changes],
+            "max_recent_rel_change": round(max_recent_rel, 5) if max_recent_rel is not None else None,
+            "recent_span_rel": round(recent_span, 5) if recent_span is not None else None,
+        }
+
+    if not checked_dofs:
+        all_settled = False
+
+    return {
+        "settled": all_settled,
+        "hit_cap_unsettled": not all_settled,
+        "tolerance": tol,
+        "min_periods_required": int(min_periods),
+        "consec_diffs_required": int(consec_diffs),
+        "amp_floor_rao": SETTLE_AMP_FLOOR_RAO,
+        "periods_completed": n_periods,
+        "period_e_s": round(T_e, 4),
+        "sim_time_s": round(t_end, 3),
+        "max_sim_time_s": round(float(max_sim_time_s), 3) if max_sim_time_s is not None else None,
+        "max_recent_rel_change": round(max_rel_all, 5) if have_recent else None,
+        "max_recent_span_rel": round(max_span_all, 5) if have_recent else None,
+        "checked_dofs": checked_dofs,
+        "per_dof": per_dof,
+    }
+
+
 def analyze_wave_run(
     rows,
     omega_e,
@@ -1689,6 +2009,10 @@ def analyze_wave_run(
     position_limit_hits=None,
     acc_filter_gamma=None,
     label="",
+    settle_tol=DEFAULT_SETTLE_TOL,
+    min_periods=DEFAULT_SETTLE_MIN_PERIODS,
+    consec_diffs=DEFAULT_SETTLE_CONSEC_DIFFS,
+    max_sim_time_s=None,
 ):
     t = np.array([r["t"] for r in rows], dtype=np.float64)
     z3 = np.array([r["z_cg"] for r in rows], dtype=np.float64)
@@ -1697,10 +2021,21 @@ def analyze_wave_run(
     eta_up = np.array([r["eta_up"] for r in rows], dtype=np.float64)
     eta_mid = np.array([r["eta_mid"] for r in rows], dtype=np.float64)
 
+    settling = evaluate_wave_settling(
+        rows,
+        omega_e,
+        k_wave,
+        w_amp_nom,
+        dof_mask=DOF_2DOF_HEAVE_PITCH,
+        settle_tol=settle_tol,
+        min_periods=min_periods,
+        consec_diffs=consec_diffs,
+        max_sim_time_s=max_sim_time_s,
+    )
+
     T_e = 2.0 * math.pi / omega_e
     t_end = float(t[-1])
-    n_per = max(1, int((t_end - 1.30) / T_e))
-    n_per = min(n_per, 3)
+    n_per = max(1, min(3, settling["periods_completed"]))
     t_win_start = t_end - n_per * T_e
     mask = t >= t_win_start
 
@@ -1723,15 +2058,23 @@ def analyze_wave_run(
         else {"x": 0, "y": 0, "z": 0, "roll": 0, "pitch": 0, "yaw": 0, "total": 0}
     )
     hits.setdefault("total", sum(int(hits.get(k, 0)) for k in ("x", "y", "z", "roll", "pitch", "yaw")))
-    rao_valid = int(hits["total"]) == 0
-    invalid_reason = None
-    if not rao_valid:
-        tag_str = f"[{label}] " if label else ""
-        invalid_reason = (
+    reasons = []
+    tag_str = f"[{label}] " if label else ""
+    if int(hits["total"]) > 0:
+        reasons.append(
             f"position/attitude limit clamp triggered {hits['total']} times "
             f"(x={hits.get('x', 0)}, y={hits.get('y', 0)}, z={hits.get('z', 0)}, "
             f"roll={hits.get('roll', 0)}, pitch={hits.get('pitch', 0)}, yaw={hits.get('yaw', 0)})"
         )
+    if not settling["settled"]:
+        reasons.append(
+            f"motion unsettled after {settling['periods_completed']} periods ({settling['sim_time_s']:.2f} s): "
+            f"max_rel_change={settling['max_recent_rel_change']}, "
+            f"max_span_rel={settling['max_recent_span_rel']} (tol={settling['tolerance']})"
+        )
+    rao_valid = len(reasons) == 0
+    invalid_reason = "; ".join(reasons) if reasons else None
+    if not rao_valid:
         print(f"WARNING {tag_str}Linear RAO INVALID: {invalid_reason}", file=sys.stderr)
 
     sub = rows[3::4]
@@ -1758,6 +2101,8 @@ def analyze_wave_run(
         "sigma_aw": round(sigma_aw, 4),
         "sigma_aw_nominal": round(sigma_aw_nom, 4),
         "position_limit_hits": hits,
+        "settled": settling["settled"],
+        "settling": settling,
         "rao_valid": rao_valid,
         "trace_50hz": {
             "t": [round(r["t"], 3) for r in sub],
@@ -1785,6 +2130,10 @@ def analyze_6dof_wave_run(
     position_limit_hits=None,
     acc_filter_gamma=None,
     label="",
+    settle_tol=DEFAULT_SETTLE_TOL,
+    min_periods=DEFAULT_SETTLE_MIN_PERIODS,
+    consec_diffs=DEFAULT_SETTLE_CONSEC_DIFFS,
+    max_sim_time_s=None,
 ):
     t = np.array([r["t"] for r in rows], dtype=np.float64)
     x1 = np.array([r["x_cg"] for r in rows], dtype=np.float64)
@@ -1798,10 +2147,21 @@ def analyze_6dof_wave_run(
     eta_up = np.array([r["eta_up"] for r in rows], dtype=np.float64)
     eta_mid = np.array([r["eta_mid"] for r in rows], dtype=np.float64)
 
+    settling = evaluate_wave_settling(
+        rows,
+        omega_e,
+        k_wave,
+        w_amp_nom,
+        dof_mask=DOF_6DOF_ALL,
+        settle_tol=settle_tol,
+        min_periods=min_periods,
+        consec_diffs=consec_diffs,
+        max_sim_time_s=max_sim_time_s,
+    )
+
     T_e = 2.0 * math.pi / omega_e
     t_end = float(t[-1])
-    n_per = max(1, int((t_end - 1.20) / T_e))
-    n_per = min(n_per, 3)
+    n_per = max(1, min(3, settling["periods_completed"]))
     t_win_start = t_end - n_per * T_e
     mask = t >= t_win_start
 
@@ -1827,15 +2187,23 @@ def analyze_6dof_wave_run(
         else {"x": 0, "y": 0, "z": 0, "roll": 0, "pitch": 0, "yaw": 0, "total": 0}
     )
     hits.setdefault("total", sum(int(hits.get(k, 0)) for k in ("x", "y", "z", "roll", "pitch", "yaw")))
-    rao_valid = int(hits["total"]) == 0
-    invalid_reason = None
-    if not rao_valid:
-        tag_str = f"[{label}] " if label else ""
-        invalid_reason = (
+    reasons = []
+    tag_str = f"[{label}] " if label else ""
+    if int(hits["total"]) > 0:
+        reasons.append(
             f"position/attitude limit clamp triggered {hits['total']} times "
             f"(x={hits.get('x', 0)}, y={hits.get('y', 0)}, z={hits.get('z', 0)}, "
             f"roll={hits.get('roll', 0)}, pitch={hits.get('pitch', 0)}, yaw={hits.get('yaw', 0)})"
         )
+    if not settling["settled"]:
+        reasons.append(
+            f"motion unsettled after {settling['periods_completed']} periods ({settling['sim_time_s']:.2f} s): "
+            f"max_rel_change={settling['max_recent_rel_change']}, "
+            f"max_span_rel={settling['max_recent_span_rel']} (tol={settling['tolerance']})"
+        )
+    rao_valid = len(reasons) == 0
+    invalid_reason = "; ".join(reasons) if reasons else None
+    if not rao_valid:
         print(f"WARNING {tag_str}6-DOF Linear RAO INVALID: {invalid_reason}", file=sys.stderr)
 
     sub = rows[3::4]
@@ -1869,6 +2237,8 @@ def analyze_6dof_wave_run(
             round(math.degrees(psi_mean), 3),
         ],
         "position_limit_hits": hits,
+        "settled": settling["settled"],
+        "settling": settling,
         "rao_valid": rao_valid,
         "trace_50hz": {
             "t": [round(r["t"], 3) for r in sub],
@@ -2253,8 +2623,10 @@ def run_full_gpu_campaign(
     max_vol_drift=0.05,
     acc_filter_gamma=None,
     use_explicit_weight=False,
+    settle_tol=DEFAULT_SETTLE_TOL,
+    max_sim_time_2dof=DEFAULT_MAX_SIM_TIME_2DOF_S,
+    max_sim_time_6dof=DEFAULT_MAX_SIM_TIME_6DOF_S,
 ):
-    head_bins = all_bins["head"]
     basin_bins = all_bins["basin"]
     gamma_2dof = (
         validate_acc_filter_gamma(acc_filter_gamma)
@@ -2266,6 +2638,7 @@ def run_full_gpu_campaign(
         if acc_filter_gamma is not None
         else DEFAULT_ACC_FILTER_GAMMA_6DOF
     )
+    settle_tol = validate_settle_tol(settle_tol)
 
     print("\n=== Running 10-Step Full 6-DOF Oblique-Wave (beta = 135 deg) C99 vs. Apple Metal GPU Parity ===")
     parity = run_c_smoke_or_parity(
@@ -2277,6 +2650,7 @@ def run_full_gpu_campaign(
     )
     vol_violations = []
     clamp_violations = []
+    settling_violations = []
 
     hyd_wig = exact_hull_hydrostatics(L_HULL, B_WIGLEY, T_DRAFT, 0.0)
     hyd_ch = exact_hull_hydrostatics(L_HULL, B_CHINE_EQ, T_DRAFT, 0.75)
@@ -2304,7 +2678,8 @@ def run_full_gpu_campaign(
         roll_init_deg=0.0,
         ramp_steps=0,
         free_step=25,
-        bc_mode="channel_head",
+        bc_mode="basin_stokes_4wall",
+        settle_cfg=None,
     ):
         grid = bins_obj["grid"]
         n_cells = grid["n_cells"]
@@ -2326,31 +2701,36 @@ def run_full_gpu_campaign(
             grid=grid,
             bc_mode=bc_mode,
         )
-        res = subprocess.run(
-            [
-                bins_obj["fsi_metal"],
-                bins_obj["pipe_metal_shader"],
-                in_p,
-                out_p,
-                str(steps),
-                str(dof_mask),
-                f"{hyd['mass_kg']:.6f}",
-                f"{hyd['I44_kgm2']:.6f}",
-                f"{hyd['I55_kgm2']:.6f}",
-                f"{hyd['I66_kgm2']:.6f}",
-                f"{ome:.6f}",
-                f"{omega_moor:.6f}",
-                f"{gamma_relax:.6f}",
-                f"{fx_tare:.6f}",
-                f"{fz_tare:.6f}",
-                f"{my_tare:.6f}",
-                str(ramp_steps),
-                str(free_step),
-                tr_p,
-                f"{mx_tare:.6f}",
-            ],
-            check=True, capture_output=True, text=True,
-        )
+        cmd = [
+            bins_obj["fsi_metal"],
+            bins_obj["pipe_metal_shader"],
+            in_p,
+            out_p,
+            str(steps),
+            str(dof_mask),
+            f"{hyd['mass_kg']:.6f}",
+            f"{hyd['I44_kgm2']:.6f}",
+            f"{hyd['I55_kgm2']:.6f}",
+            f"{hyd['I66_kgm2']:.6f}",
+            f"{ome:.6f}",
+            f"{omega_moor:.6f}",
+            f"{gamma_relax:.6f}",
+            f"{fx_tare:.6f}",
+            f"{fz_tare:.6f}",
+            f"{my_tare:.6f}",
+            str(ramp_steps),
+            str(free_step),
+            tr_p,
+            f"{mx_tare:.6f}",
+        ]
+        if settle_cfg is not None:
+            cmd.extend([
+                f"{settle_cfg['tol']:.6f}",
+                f"{settle_cfg['k_wave']:.6f}",
+                str(int(settle_cfg.get("min_periods", DEFAULT_SETTLE_MIN_PERIODS))),
+                str(int(settle_cfg.get("consec_diffs", DEFAULT_SETTLE_CONSEC_DIFFS))),
+            ])
+        res = subprocess.run(cmd, check=True, capture_output=True, text=True)
         if res.stderr.strip():
             print(res.stderr.strip(), file=sys.stderr)
         perf = parse_perf_line(res.stdout)
@@ -2372,69 +2752,104 @@ def run_full_gpu_campaign(
         return perf, rows, out_p, (alpha_min, alpha_max)
 
     # =========================================================================
-    # Part A. Locked-2-DOF (`dof_mask = 20`) Journee (1992) Head-Wave Campaign (`160 x 32 x 20`)
+    # Part A. Locked-2-DOF (`dof_mask = 20`) Head-Wave Campaign on Wide 4-Wall Basin (`128 x 64 x 20`)
+    # Uses the 3.20 m-wide 4-wall absorbing Stokes basin (`basin_stokes_4wall`) rather than the
+    # 1.60 m unabsorbed `head102k` channel, whose n=1 transverse sloshing mode (6.13 rad/s) sits
+    # right beside lambda/L = 1.0 (omega_e = 6.37 rad/s) and trapped radiated waves in resonance.
     # =========================================================================
-    eq_head_wig = resolve_gravity_tares(
+    eq_b_wig_u = resolve_gravity_tares(
         hyd_wig,
-        eval_calm_hydrostatic_tare_6dof(head_bins["sk6_bench_c"], B_WIGLEY, 0.0, u_inf=U_INF, grid=GRID_HEAD),
+        eval_calm_hydrostatic_tare_6dof(
+            basin_bins["sk6_bench_c"], B_WIGLEY, 0.0, u_inf=U_INF, grid=GRID_BASIN, bc_mode="basin_stokes_4wall"
+        ),
         use_explicit_weight=use_explicit_weight,
     )
-    print("\n=== [Part A] Locked-2-DOF Calm-Water Free-Heave/Pitch Towing Tare (Fr = 0.20, 700 steps = 3.50 s) ===")
+    print("\n=== [Part A] Locked-2-DOF Calm-Water Free-Heave/Pitch Towing Tare (Fr = 0.20, 700 steps = 3.50 s, 128x64x20 Basin) ===")
     perf_calm, rows_calm, _, _ = execute_gpu_case(
-        head_bins, "calm_wigley4", 700, DOF_2DOF_HEAVE_PITCH,
+        basin_bins, "calm_wigley4", 700, DOF_2DOF_HEAVE_PITCH,
         0.0, 1.6755, 0.0, 4.02, 5.84, U_INF, B_WIGLEY, 0.0, hyd_wig,
-        eq_head_wig["fz_tare_N"], eq_head_wig["my_tare_Nm"], mx_tare=eq_head_wig["mx_tare_Nm"],
-        gamma_relax=gamma_2dof,
+        eq_b_wig_u["fz_tare_N"], eq_b_wig_u["my_tare_Nm"], mx_tare=eq_b_wig_u["mx_tare_Nm"],
+        gamma_relax=gamma_2dof, bc_mode="basin_stokes_4wall",
     )
     tail_calm = rows_calm[-200:]
     r_calm_fx = float(np.mean([r["fx"] for r in tail_calm]))
+    r_calm_fy = float(np.mean([r["fy"] for r in tail_calm]))
     sink_calm_mm = float(np.mean([r["z_cg"] * 1000.0 for r in tail_calm]))
     trim_calm_deg = float(np.mean([math.degrees(r["pitch"]) for r in tail_calm]))
-    print(f"  Calm-water Fr=0.20: R_calm = {r_calm_fx:.3f} N, squat = {sink_calm_mm:.2f} mm, trim = {trim_calm_deg:.3f} deg ({perf_calm['gpu_ms']:.1f} ms GPU)")
+    print(
+        f"  Calm-water Fr=0.20 (basin164k): R_calm_fx = {r_calm_fx:.3f} N, R_calm_fy = {r_calm_fy:+.4f} N, "
+        f"squat = {sink_calm_mm:.2f} mm, trim = {trim_calm_deg:.3f} deg ({perf_calm['gpu_ms']:.1f} ms GPU)"
+    )
 
     wavelength_ratios = [0.75, 1.00, 1.25, 1.50, 2.00]
     wave_cases = []
     featured_slices = {}
     head_gpu_ms = perf_calm["gpu_ms"]
-    head_steps = 700
+    head_steps = int(perf_calm["steps"])
+    max_steps_2dof = int(round(max_sim_time_2dof / DT))
+    max_steps_6dof = int(round(max_sim_time_6dof / DT))
 
-    print("\n=== [Part A] Journee (1992) Wigley Hull IV Locked-2-DOF Head-Wave RAO Sweep (Fr = 0.20, A = 4.0 cm) ===")
+    print(
+        f"\n=== [Part A] Wigley Hull IV Locked-2-DOF Head-Wave RAO Sweep (Fr = 0.20, A = 4.0 cm, "
+        f"basin164k 4-wall, settle_tol = {settle_tol:.1%}, cap = {max_sim_time_2dof:.1f} s) ==="
+    )
     for r_lam in wavelength_ratios:
         stf = stf_strip_theory_rao(r_lam, B_h=B_WIGLEY, chine=0.0)
-        t_sim = max(4.50, 1.35 + 3.0 * stf["period_e_s"])
-        steps = int(round(t_sim / DT))
         tag = f"wigley4_lam_{str(r_lam).replace('.', 'p')}"
         perf, rows, out_p, ab = execute_gpu_case(
-            head_bins, tag, steps, DOF_2DOF_HEAVE_PITCH,
+            basin_bins, tag, max_steps_2dof, DOF_2DOF_HEAVE_PITCH,
             WAVE_AMP, stf["k_rad_per_m"], 0.0, stf["omega0_rad_s"], stf["omega_e_rad_s"],
             U_INF, B_WIGLEY, 0.0, hyd_wig,
-            eq_head_wig["fz_tare_N"], eq_head_wig["my_tare_Nm"], mx_tare=eq_head_wig["mx_tare_Nm"],
-            gamma_relax=gamma_2dof,
+            eq_b_wig_u["fz_tare_N"], eq_b_wig_u["my_tare_Nm"], mx_tare=eq_b_wig_u["mx_tare_Nm"],
+            gamma_relax=gamma_2dof, bc_mode="basin_stokes_4wall",
+            settle_cfg={
+                "tol": settle_tol,
+                "k_wave": stf["k_rad_per_m"],
+                "min_periods": DEFAULT_SETTLE_MIN_PERIODS,
+                "consec_diffs": DEFAULT_SETTLE_CONSEC_DIFFS,
+            },
         )
+        steps_run = int(perf["steps"])
         hits = extract_position_limit_hits(perf)
         metrics = analyze_wave_run(
             rows, stf["omega_e_rad_s"], stf["k_rad_per_m"], WAVE_AMP, B_WIGLEY, r_calm_fx,
             position_limit_hits=hits, acc_filter_gamma=gamma_2dof, label=tag,
+            settle_tol=settle_tol, min_periods=DEFAULT_SETTLE_MIN_PERIODS,
+            consec_diffs=DEFAULT_SETTLE_CONSEC_DIFFS, max_sim_time_s=max_sim_time_2dof,
         )
+        if not metrics["settled"]:
+            settling_violations.append(
+                f"seakeeping/{tag}: unsettled after {metrics['settling']['periods_completed']} periods "
+                f"({metrics['settling']['sim_time_s']:.2f} s, cap {max_sim_time_2dof:.1f} s, "
+                f"max_rel_change={metrics['settling']['max_recent_rel_change']}, "
+                f"max_span_rel={metrics['settling']['max_recent_span_rel']})"
+            )
         head_gpu_ms += perf["gpu_ms"]
-        head_steps += steps
+        head_steps += steps_run
 
         print(
-            f"  lam/L={r_lam:4.2f} ({steps} steps, {perf['gpu_ms']:6.1f} ms GPU, {perf['ms_per_step']:.2f} ms/step): "
+            f"  lam/L={r_lam:4.2f} ({steps_run} steps = {steps_run*DT:.2f}s, {metrics['settling']['periods_completed']}T, "
+            f"{perf['gpu_ms']:6.1f} ms GPU, {perf['ms_per_step']:.2f} ms/step): "
             f"Heave RAO = {metrics['heave_rao_probe']:.3f} (STF {stf['heave_rao']:.3f}) | "
             f"Pitch RAO = {metrics['pitch_rao_probe']:.3f} (STF {stf['pitch_rao']:.3f}) | "
             f"sigma_AW = {metrics['sigma_aw']:.3f} (STF {stf['sigma_aw']:.3f}) | "
+            f"settled={metrics['settled']} (d={metrics['settling']['max_recent_rel_change']}) "
             f"clamp_hits={hits['total']} rao_valid={metrics['rao_valid']}"
         )
         if r_lam in (1.00, 1.25, 1.50):
-            featured_slices[f"wigley_{r_lam:.2f}"] = extract_2d_slices(out_p, grid=GRID_HEAD)
+            featured_slices[f"wigley_{r_lam:.2f}"] = extract_2d_slices(out_p, grid=GRID_BASIN)
 
         wave_cases.append({
             "lambda_over_L": r_lam,
-            "steps": steps,
-            "sim_time_s": round(steps * DT, 2),
+            "grid_tag": GRID_BASIN["tag"],
+            "bc_mode": "basin_stokes_4wall",
+            "steps": steps_run,
+            "max_steps": max_steps_2dof,
+            "sim_time_s": round(steps_run * DT, 2),
             "acc_filter_gamma": gamma_2dof,
             "position_limit_hits": hits,
+            "settled": metrics["settled"],
+            "settling": metrics["settling"],
             "rao_valid": metrics["rao_valid"],
             "perf": perf,
             "alpha_bounds": [round(ab[0], 6), round(ab[1], 6)],
@@ -2442,42 +2857,58 @@ def run_full_gpu_campaign(
             "vof_cfd": metrics,
         })
 
-    eq_head_ch = resolve_gravity_tares(
+    eq_b_ch_u = resolve_gravity_tares(
         hyd_ch,
-        eval_calm_hydrostatic_tare_6dof(head_bins["sk6_bench_c"], B_CHINE_EQ, 0.75, u_inf=U_INF, grid=GRID_HEAD),
+        eval_calm_hydrostatic_tare_6dof(
+            basin_bins["sk6_bench_c"], B_CHINE_EQ, 0.75, u_inf=U_INF, grid=GRID_BASIN, bc_mode="basin_stokes_4wall"
+        ),
         use_explicit_weight=use_explicit_weight,
     )
-    print(f"\n=== [Part A] Equal-Displacement Flared Hard-Chine V-Hull Head Waves (chine=0.75, B={B_CHINE_EQ:.4f} m) ===")
+    print(f"\n=== [Part A] Equal-Displacement Flared Hard-Chine V-Hull Head Waves (chine=0.75, B={B_CHINE_EQ:.4f} m, basin164k) ===")
     perf_ch_calm, rows_ch_calm, _, _ = execute_gpu_case(
-        head_bins, "calm_chine", 700, DOF_2DOF_HEAVE_PITCH,
+        basin_bins, "calm_chine", 700, DOF_2DOF_HEAVE_PITCH,
         0.0, 1.6755, 0.0, 4.02, 5.84, U_INF, B_CHINE_EQ, 0.75, hyd_ch,
-        eq_head_ch["fz_tare_N"], eq_head_ch["my_tare_Nm"], mx_tare=eq_head_ch["mx_tare_Nm"],
-        gamma_relax=gamma_2dof,
+        eq_b_ch_u["fz_tare_N"], eq_b_ch_u["my_tare_Nm"], mx_tare=eq_b_ch_u["mx_tare_Nm"],
+        gamma_relax=gamma_2dof, bc_mode="basin_stokes_4wall",
     )
     r_calm_ch = float(np.mean([r["fx"] for r in rows_ch_calm[-200:]]))
     stf_ch = stf_strip_theory_rao(1.25, B_h=B_CHINE_EQ, chine=0.75)
-    steps_ch = 920
     perf_ch, rows_ch, out_ch, _ = execute_gpu_case(
-        head_bins, "chine_lam_1p25", steps_ch, DOF_2DOF_HEAVE_PITCH,
+        basin_bins, "chine_lam_1p25", max_steps_2dof, DOF_2DOF_HEAVE_PITCH,
         WAVE_AMP, stf_ch["k_rad_per_m"], 0.0, stf_ch["omega0_rad_s"], stf_ch["omega_e_rad_s"],
         U_INF, B_CHINE_EQ, 0.75, hyd_ch,
-        eq_head_ch["fz_tare_N"], eq_head_ch["my_tare_Nm"], mx_tare=eq_head_ch["mx_tare_Nm"],
-        gamma_relax=gamma_2dof,
+        eq_b_ch_u["fz_tare_N"], eq_b_ch_u["my_tare_Nm"], mx_tare=eq_b_ch_u["mx_tare_Nm"],
+        gamma_relax=gamma_2dof, bc_mode="basin_stokes_4wall",
+        settle_cfg={
+            "tol": settle_tol,
+            "k_wave": stf_ch["k_rad_per_m"],
+            "min_periods": DEFAULT_SETTLE_MIN_PERIODS,
+            "consec_diffs": DEFAULT_SETTLE_CONSEC_DIFFS,
+        },
     )
+    steps_ch = int(perf_ch["steps"])
     hits_ch = extract_position_limit_hits(perf_ch)
     metrics_ch = analyze_wave_run(
         rows_ch, stf_ch["omega_e_rad_s"], stf_ch["k_rad_per_m"], WAVE_AMP, B_CHINE_EQ, r_calm_ch,
         position_limit_hits=hits_ch, acc_filter_gamma=gamma_2dof, label="chine_lam_1p25",
+        settle_tol=settle_tol, min_periods=DEFAULT_SETTLE_MIN_PERIODS,
+        consec_diffs=DEFAULT_SETTLE_CONSEC_DIFFS, max_sim_time_s=max_sim_time_2dof,
     )
-    featured_slices["chine_1.25"] = extract_2d_slices(out_ch, grid=GRID_HEAD)
+    if not metrics_ch["settled"]:
+        settling_violations.append(
+            f"seakeeping/chine_lam_1p25: unsettled after {metrics_ch['settling']['periods_completed']} periods "
+            f"({metrics_ch['settling']['sim_time_s']:.2f} s, cap {max_sim_time_2dof:.1f} s)"
+        )
+    featured_slices["chine_1.25"] = extract_2d_slices(out_ch, grid=GRID_BASIN)
     head_gpu_ms += perf_ch_calm["gpu_ms"] + perf_ch["gpu_ms"]
-    head_steps += 700 + steps_ch
+    head_steps += int(perf_ch_calm["steps"]) + steps_ch
     print(
-        f"  Flared V-Chine lam/L=1.25 ({perf_ch['gpu_ms']:.1f} ms GPU): "
+        f"  Flared V-Chine lam/L=1.25 ({steps_ch} steps = {steps_ch*DT:.2f}s, {metrics_ch['settling']['periods_completed']}T, "
+        f"{perf_ch['gpu_ms']:.1f} ms GPU): "
         f"Heave RAO = {metrics_ch['heave_rao_probe']:.3f} (STF {stf_ch['heave_rao']:.3f}) | "
         f"Pitch RAO = {metrics_ch['pitch_rao_probe']:.3f} (STF {stf_ch['pitch_rao']:.3f}) | "
         f"sigma_AW = {metrics_ch['sigma_aw']:.3f} (STF {stf_ch['sigma_aw']:.3f}) | "
-        f"clamp_hits={hits_ch['total']} rao_valid={metrics_ch['rao_valid']}"
+        f"settled={metrics_ch['settled']} clamp_hits={hits_ch['total']} rao_valid={metrics_ch['rao_valid']}"
     )
 
     # =========================================================================
@@ -2540,30 +2971,18 @@ def run_full_gpu_campaign(
     )
 
     basin_gpu_ms = perf_rd_wig["gpu_ms"] + perf_rd_ch["gpu_ms"]
-    basin_steps = 2 * roll_steps
+    basin_steps = int(perf_rd_wig["steps"]) + int(perf_rd_ch["steps"])
 
     # =========================================================================
     # Part C. Full 6-DOF (`dof_mask = 63`) Directional Wave Heading Sweep (`128 x 64 x 20` Basin)
     # =========================================================================
-    print("\n=== [Part C] Full 6-DOF Directional Oblique & Beam-Wave Basin Campaign (128x64x20 = 163,840 cells) ===")
-    eq_b_wig_u = resolve_gravity_tares(
-        hyd_wig,
-        eval_calm_hydrostatic_tare_6dof(
-            basin_bins["sk6_bench_c"], B_WIGLEY, 0.0, u_inf=U_INF, grid=GRID_BASIN, bc_mode="basin_stokes_4wall"
-        ),
-        use_explicit_weight=use_explicit_weight,
+    print(
+        f"\n=== [Part C] Full 6-DOF Directional Oblique & Beam-Wave Basin Campaign "
+        f"(128x64x20 = 163,840 cells, settle_tol = {settle_tol:.1%}, cap = {max_sim_time_6dof:.1f} s) ==="
     )
-    perf_b_calm, rows_b_calm, _, _ = execute_gpu_case(
-        basin_bins, "basin_calm_wigley_fr020", 600, DOF_2DOF_HEAVE_PITCH,
-        0.0, 1.6755, 0.0, 4.02, 5.84, U_INF, B_WIGLEY, 0.0, hyd_wig,
-        eq_b_wig_u["fz_tare_N"], eq_b_wig_u["my_tare_Nm"], mx_tare=eq_b_wig_u["mx_tare_Nm"],
-        gamma_relax=gamma_2dof, bc_mode="basin_stokes_4wall",
-    )
-    r_basin_calm_fx = float(np.mean([r["fx"] for r in rows_b_calm[-180:]]))
-    r_basin_calm_fy = float(np.mean([r["fy"] for r in rows_b_calm[-180:]]))
-    basin_gpu_ms += perf_b_calm["gpu_ms"]
-    basin_steps += 600
-    print(f"  Basin calm tare (Fr=0.20): R_calm_fx = {r_basin_calm_fx:.3f} N, R_calm_fy = {r_basin_calm_fy:+.4f} N ({perf_b_calm['gpu_ms']:.1f} ms GPU)")
+    r_basin_calm_fx = r_calm_fx
+    r_basin_calm_fy = r_calm_fy
+    print(f"  Reusing basin calm tare (Fr=0.20): R_calm_fx = {r_basin_calm_fx:.3f} N, R_calm_fy = {r_basin_calm_fy:+.4f} N")
 
     directional_specs = [
         {
@@ -2577,7 +2996,6 @@ def run_full_gpu_campaign(
             "u0": U_INF,
             "eq": eq_b_wig_u,
             "r_calm_fx": r_basin_calm_fx,
-            "steps": 860,
         },
         {
             "key": "wigley_quartering_135",
@@ -2590,7 +3008,6 @@ def run_full_gpu_campaign(
             "u0": U_INF,
             "eq": eq_b_wig_u,
             "r_calm_fx": r_basin_calm_fx,
-            "steps": 920,
         },
         {
             "key": "wigley_beam_90",
@@ -2603,7 +3020,6 @@ def run_full_gpu_campaign(
             "u0": 0.0,
             "eq": eq_b_wig0,
             "r_calm_fx": 0.0,
-            "steps": 920,
         },
         {
             "key": "chine_beam_90",
@@ -2616,7 +3032,6 @@ def run_full_gpu_campaign(
             "u0": 0.0,
             "eq": eq_b_ch0,
             "r_calm_fx": 0.0,
-            "steps": 920,
         },
     ]
 
@@ -2628,7 +3043,7 @@ def run_full_gpu_campaign(
         perf6, rows6, out6, ab6 = execute_gpu_case(
             basin_bins,
             f"6dof_{sp['key']}",
-            sp["steps"],
+            max_steps_6dof,
             DOF_6DOF_ALL,
             WAVE_AMP_6DOF,
             stf6["kx_rad_per_m"],
@@ -2647,19 +3062,36 @@ def run_full_gpu_campaign(
             gamma_relax=gamma_6dof,
             free_step=25,
             bc_mode="basin_stokes_4wall",
+            settle_cfg={
+                "tol": settle_tol,
+                "k_wave": stf6["k_rad_per_m"],
+                "min_periods": DEFAULT_SETTLE_MIN_PERIODS,
+                "consec_diffs": DEFAULT_SETTLE_CONSEC_DIFFS,
+            },
         )
+        steps6 = int(perf6["steps"])
         hits6 = extract_position_limit_hits(perf6)
         m6 = analyze_6dof_wave_run(
             rows6, stf6["omega_e_rad_s"], stf6["k_rad_per_m"], WAVE_AMP_6DOF, sp["B_h"], sp["r_calm_fx"],
             position_limit_hits=hits6, acc_filter_gamma=gamma_6dof, label=f"6dof_{sp['key']}",
+            settle_tol=settle_tol, min_periods=DEFAULT_SETTLE_MIN_PERIODS,
+            consec_diffs=DEFAULT_SETTLE_CONSEC_DIFFS, max_sim_time_s=max_sim_time_6dof,
         )
+        if not m6["settled"]:
+            settling_violations.append(
+                f"seakeeping/6dof_{sp['key']}: unsettled after {m6['settling']['periods_completed']} periods "
+                f"({m6['settling']['sim_time_s']:.2f} s, cap {max_sim_time_6dof:.1f} s, "
+                f"max_rel_change={m6['settling']['max_recent_rel_change']}, "
+                f"max_span_rel={m6['settling']['max_recent_span_rel']})"
+            )
         basin_gpu_ms += perf6["gpu_ms"]
-        basin_steps += sp["steps"]
+        basin_steps += steps6
         featured_slices[f"6dof_{sp['key']}"] = extract_2d_slices(out6, grid=GRID_BASIN, include_yz=True)
 
         print(
-            f"  {sp['label']} ({perf6['gpu_ms']:.1f} ms GPU, {perf6['ms_per_step']:.2f} ms/step, "
-            f"clamp_hits={hits6['total']} rao_valid={m6['rao_valid']}):\n"
+            f"  {sp['label']} ({steps6} steps = {steps6*DT:.2f}s, {m6['settling']['periods_completed']}T, "
+            f"{perf6['gpu_ms']:.1f} ms GPU, {perf6['ms_per_step']:.2f} ms/step, "
+            f"settled={m6['settled']} clamp_hits={hits6['total']} rao_valid={m6['rao_valid']}):\n"
             f"    RAOs [VOF vs 6-DOF STF]: "
             f"Surge={m6['surge_rao']:.3f} ({stf6['surge_rao']:.3f}), "
             f"Sway={m6['sway_rao']:.3f} ({stf6['sway_rao']:.3f}), "
@@ -2678,10 +3110,13 @@ def run_full_gpu_campaign(
             "beta_deg": sp["beta_deg"],
             "froude_number": FROUDE if sp["u0"] > 0.0 else 0.0,
             "lambda_over_L": 1.25,
-            "steps": sp["steps"],
-            "sim_time_s": round(sp["steps"] * DT, 2),
+            "steps": steps6,
+            "max_steps": max_steps_6dof,
+            "sim_time_s": round(steps6 * DT, 2),
             "acc_filter_gamma": gamma_6dof,
             "position_limit_hits": hits6,
+            "settled": m6["settled"],
+            "settling": m6["settling"],
             "rao_valid": m6["rao_valid"],
             "equilibrium_accounting": sp["eq"],
             "perf": perf6,
@@ -2705,7 +3140,7 @@ def run_full_gpu_campaign(
 
     total_steps_all = head_steps + basin_steps
     total_gpu_ms_all = head_gpu_ms + basin_gpu_ms
-    total_cell_updates = GRID_HEAD["n_cells"] * head_steps + GRID_BASIN["n_cells"] * basin_steps
+    total_cell_updates = GRID_BASIN["n_cells"] * total_steps_all
 
     results = {
         "benchmark": "3D 6-DOF Two-Phase Free-Surface Seakeeping VOF + Analytic SE(3) SDF Smooth Cut-Cell + Implicit Brinkman Quaternion FSI",
@@ -2714,6 +3149,14 @@ def run_full_gpu_campaign(
             "acc_filter_gamma_2dof_3dof": gamma_2dof,
             "acc_filter_gamma_6dof": gamma_6dof,
             "gravity_model": "explicit_weight" if use_explicit_weight else "calm_water_tare",
+            "settling_config": {
+                "tolerance": settle_tol,
+                "min_periods": DEFAULT_SETTLE_MIN_PERIODS,
+                "consec_diffs": DEFAULT_SETTLE_CONSEC_DIFFS,
+                "amp_floor_rao": SETTLE_AMP_FLOOR_RAO,
+                "max_sim_time_2dof_s": max_sim_time_2dof,
+                "max_sim_time_6dof_s": max_sim_time_6dof,
+            },
             "position_limits_m": {"x": POS_LIMITS_M[0], "y": POS_LIMITS_M[1], "z": POS_LIMITS_M[2]},
             "attitude_limits_rad": {
                 "roll": round(ANG_LIMITS_RAD[0], 6),
@@ -2733,11 +3176,10 @@ def run_full_gpu_campaign(
                 "omits added-mass acceleration coupling and fluid-response lag."
             ),
             "equilibrium_accounting": {
-                "head_wigley": eq_head_wig,
-                "head_chine": eq_head_ch,
+                "basin_wigley_fr020": eq_b_wig_u,
+                "basin_chine_fr020": eq_b_ch_u,
                 "basin_wigley_u0": eq_b_wig0,
                 "basin_chine_u0": eq_b_ch0,
-                "basin_wigley_fr020": eq_b_wig_u,
             },
         },
         "vessel": {
@@ -2755,16 +3197,27 @@ def run_full_gpu_campaign(
             "hydrostatics_chine": {k: round(v, 4) for k, v in hyd_ch.items()},
         },
         "grid": {
-            "nx": GRID_HEAD["nx"],
-            "ny": GRID_HEAD["ny"],
-            "nz": GRID_HEAD["nz"],
-            "cells": GRID_HEAD["n_cells"],
-            "state_floats": 13 * GRID_HEAD["n_cells"],
+            "tag": GRID_BASIN["tag"],
+            "nx": GRID_BASIN["nx"],
+            "ny": GRID_BASIN["ny"],
+            "nz": GRID_BASIN["nz"],
+            "cells": GRID_BASIN["n_cells"],
+            "state_floats": 13 * GRID_BASIN["n_cells"],
+            "dimensions_m": [round(GRID_BASIN["nx"] * DX, 2), round(GRID_BASIN["ny"] * DX, 2), round(GRID_BASIN["nz"] * DX, 2)],
             "dx_m": DX,
             "dt_s": DT,
             "water_depth_m": WATER_DEPTH_H,
             "dispatches_per_step": DISPATCHES_PER_STEP,
             "poisson_sweeps": N_POISSON_SWEEPS,
+            "bc_mode": "basin_stokes_4wall",
+        },
+        "cutcell_benchmark_grid": {
+            "tag": GRID_HEAD["tag"],
+            "nx": GRID_HEAD["nx"],
+            "ny": GRID_HEAD["ny"],
+            "nz": GRID_HEAD["nz"],
+            "cells": GRID_HEAD["n_cells"],
+            "dx_m": DX,
         },
         "basin_grid_6dof": {
             "nx": GRID_BASIN["nx"],
@@ -2782,13 +3235,15 @@ def run_full_gpu_campaign(
         "cutcell_vs_voxel_benchmark": cutcell_bench,
         "c99_vs_metal_parity": parity,
         "calm_water_reference": {
-            "steps": 700,
+            "grid_tag": GRID_BASIN["tag"],
+            "bc_mode": "basin_stokes_4wall",
+            "steps": int(perf_calm["steps"]),
             "R_calm_N": round(r_calm_fx, 3),
             "dynamic_sinkage_mm": round(sink_calm_mm, 3),
             "dynamic_trim_deg": round(trim_calm_deg, 4),
             "acc_filter_gamma": gamma_2dof,
             "position_limit_hits": extract_position_limit_hits(perf_calm),
-            "equilibrium_accounting": eq_head_wig,
+            "equilibrium_accounting": eq_b_wig_u,
             "perf": perf_calm,
         },
         "wigley_head_wave_sweep": wave_cases,
@@ -2797,9 +3252,15 @@ def run_full_gpu_campaign(
             "B_m": round(B_CHINE_EQ, 4),
             "mass_kg": round(hyd_ch["mass_kg"], 2),
             "R_calm_N": round(r_calm_ch, 3),
+            "grid_tag": GRID_BASIN["tag"],
+            "bc_mode": "basin_stokes_4wall",
             "steps": steps_ch,
+            "max_steps": max_steps_2dof,
+            "sim_time_s": round(steps_ch * DT, 2),
             "acc_filter_gamma": gamma_2dof,
             "position_limit_hits": hits_ch,
+            "settled": metrics_ch["settled"],
+            "settling": metrics_ch["settling"],
             "rao_valid": metrics_ch["rao_valid"],
             "perf": perf_ch,
             "strip_theory_ref": stf_ch,
@@ -2864,10 +3325,10 @@ def run_full_gpu_campaign(
         },
         "featured_2d_slices": featured_slices,
         "campaign_totals": {
-            "total_runs": 15,
-            "head_tank_runs": 8,
-            "basin_6dof_runs": 7,
-            "head_tank_steps": head_steps,
+            "total_runs": 14,
+            "head_wave_runs": 8,
+            "basin_6dof_runs": 6,
+            "head_wave_steps": head_steps,
             "basin_6dof_steps": basin_steps,
             "total_fluid_steps": total_steps_all,
             "total_gpu_dispatches": total_steps_all * DISPATCHES_PER_STEP,
@@ -2889,6 +3350,13 @@ def run_full_gpu_campaign(
             "passed": len(clamp_violations) == 0,
             "violations": clamp_violations,
         },
+        "settling_gate": {
+            "tolerance": settle_tol,
+            "min_periods": DEFAULT_SETTLE_MIN_PERIODS,
+            "consec_diffs": DEFAULT_SETTLE_CONSEC_DIFFS,
+            "passed": len(settling_violations) == 0,
+            "violations": settling_violations,
+        },
     }
 
     out_json = os.path.join(SK_DIR, "seakeeping_results.json")
@@ -2897,13 +3365,15 @@ def run_full_gpu_campaign(
     print(f"\nSaved complete 3D 2-DOF + 6-DOF seakeeping campaign results ({os.path.getsize(out_json):,} bytes) -> {out_json}")
     print(
         f"Campaign GPU Summary: {total_steps_all:,} steps ({total_steps_all * DISPATCHES_PER_STEP:,} 3D GPU dispatches; "
-        f"head102k {head_gpu_ms/head_steps:.2f} ms/step, basin164k {basin_gpu_ms/basin_steps:.2f} ms/step) "
-        f"in {total_gpu_ms_all/1000.0:.2f} s pure Apple M1 GPU time ({results['campaign_totals']['mean_mdups']:.1f} MDUPS)!"
+        f"basin164k {total_gpu_ms_all/total_steps_all:.2f} ms/step) "
+        f"in {total_gpu_ms_all/1000.0:.2f} s pure Apple Metal GPU time ({results['campaign_totals']['mean_mdups']:.1f} MDUPS)!"
     )
     if vol_violations:
         raise RuntimeError("Volume conservation gate failed:\n  " + "\n  ".join(vol_violations))
     if clamp_violations:
         raise RuntimeError("Position/attitude limit gate failed (clamped RAO invalid):\n  " + "\n  ".join(clamp_violations))
+    if settling_violations:
+        raise RuntimeError("Settling convergence gate failed (unsettled RAO invalid):\n  " + "\n  ".join(settling_violations))
 
 
 def load_existing_bins():
@@ -2971,6 +3441,24 @@ def build_arg_parser():
         help="Apply analytical weight -m*g directly (fz_tare=m*g, mx_tare=my_tare=0) instead of calm-water hydrostatic tares",
     )
     ap.add_argument(
+        "--settle-tol",
+        type=float,
+        default=DEFAULT_SETTLE_TOL,
+        help=f"Relative period-to-period amplitude settling tolerance in (0, 1) (default {DEFAULT_SETTLE_TOL})",
+    )
+    ap.add_argument(
+        "--max-sim-time-2dof",
+        type=float,
+        default=DEFAULT_MAX_SIM_TIME_2DOF_S,
+        help=f"Maximum simulation time cap [s] for 2-DOF head-wave & flared-chine runs (default {DEFAULT_MAX_SIM_TIME_2DOF_S})",
+    )
+    ap.add_argument(
+        "--max-sim-time-6dof",
+        type=float,
+        default=DEFAULT_MAX_SIM_TIME_6DOF_S,
+        help=f"Maximum simulation time cap [s] for 6-DOF directional oblique/beam runs (default {DEFAULT_MAX_SIM_TIME_6DOF_S})",
+    )
+    ap.add_argument(
         "--write-metal-snapshot",
         action="store_true",
         help="Overwrite tracked lam_seakeeping/generated_seakeeping_pipeline.metal during compilation (off by default)",
@@ -2986,6 +3474,12 @@ def main():
             validate_acc_filter_gamma(args.acc_filter_gamma)
         except ValueError as exc:
             ap.error(str(exc))
+    try:
+        validate_settle_tol(args.settle_tol)
+    except ValueError as exc:
+        ap.error(str(exc))
+    if args.max_sim_time_2dof <= 0.0 or args.max_sim_time_6dof <= 0.0:
+        ap.error("--max-sim-time-2dof and --max-sim-time-6dof must be positive")
 
     existing = load_existing_bins()
     if args.skip_compile and bins_match_digest(existing):
@@ -3032,6 +3526,9 @@ def main():
             max_vol_drift=args.max_vol_drift,
             acc_filter_gamma=args.acc_filter_gamma,
             use_explicit_weight=args.use_explicit_weight,
+            settle_tol=args.settle_tol,
+            max_sim_time_2dof=args.max_sim_time_2dof,
+            max_sim_time_6dof=args.max_sim_time_6dof,
         )
 
 

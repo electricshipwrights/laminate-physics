@@ -1,6 +1,6 @@
 # Laminate `seakeeping` — 3D 6-DOF Two-Phase Vessel-in-Waves VOF + Analytic `SE(3)` Hull SDF Cut-Cell Apertures + Quaternion Brinkman FSI
 
-> **Provenance & freshness note:** Sections 2–6 (`seakeeping_results.json`) were recorded on **`2026-12-13` under the archived Laminate v1 compiler/sources**, prior to the v2 rewrite (`2026-12-16`) and subsequent updates (`2026-12-21`). Sections 7–8 (`irregular_results.json`, `irregular_basin_results.json`) were run on **`2026-12-20`** on Laminate v2, and Section 9 describes the current v2 differentiable FSI kernel (`sk_evolve_two_level_fsi_f64`).
+> **Provenance & freshness note:** Sections 2–6 (`seakeeping_results.json`) were regenerated on **`2026-12-22` on Laminate v2** (Apple M4 Max, `γ = 1.0` unfiltered acceleration, adaptive period-by-period settling gate $\le 2\%$ over 3 consecutive periods, wide `128 × 64 × 20` 4-wall absorbing basin for all regular-wave runs; replacing the archived `2026-12-13` v1 4.5 s transient runs, Issue #76). Sections 7–8 (`irregular_results.json`, `irregular_basin_results.json`) were run on **`2026-12-20`** on Laminate v2, and Section 9 describes the current v2 differentiable FSI kernel (`sk_evolve_two_level_fsi_f64`).
 
 ## 1. Current Laminate v2 Source & Archived v1 Cost Ledger (`lam_seakeeping/seakeeping.{lam,lay}`)
 
@@ -36,71 +36,73 @@ Evaluated directly via compiled `@sk6_forces_moments` on the `160 × 32 × 20` (
 
 ---
 
-## 3. Apple M1 Metal GPU Throughput & 10-Step Full 6-DOF Oblique-Wave C99/Metal Parity
+## 3. Apple Metal GPU Throughput & 10-Step Full 6-DOF Oblique-Wave C99/Metal Parity
 
-- **Campaign Scale Across Dual Warp-Aligned 3D Grids (`NY × NZ` divisible by 32-thread M1 SIMDgroup)**:
-  - **Narrow Head-Wave Tank (`160 × 32 × 20 = 102,400` cells)**: `8` locked-2-DOF (`dof_mask = 20`) runs (`7,579` steps) at **`9.81 ms/step`** sustained (`9.68 ms/step` peak).
-  - **Wide 6-DOF Directional Wave Basin (`128 × 64 × 20 = 163,840` cells = `2,129,954` `f32` buffer)**: `7` 6-DOF free-roll-decay & directional oblique/beam-wave runs (`5,620` steps) at **`15.10 ms/step`** sustained (**`10.85 MCUPS` / `282.1 MDUPS`**, **`12.54×` faster** than 1-core `-O3` C99 at `192.0 ms/step`).
-  - **15-Run Campaign Total**: **`13,199` physical 3D steps = `343,174` Metal GPU kernel dispatches (`44.13 Billion` cell-dispatches)** completed in **`159.21 seconds`** pure Apple M1 GPU time (**`277.1 MDUPS`** mean across all 15 back-to-back runs).
-- **10-Step (`260`-Dispatch) Full Unlocked 6-DOF (`dof_mask = 63`) Oblique-Wave ($\beta = 135^\circ$) C99 vs. Metal Parity (`163,840` cells = `2,129,920` state floats)**:
-  - Kinematic & VOF fields (`alpha, nu_t, chi, u, v, w`): **`max_abs = 4.545 × 10⁻⁶`**, `mean_abs = 2.660 × 10⁻⁸`.
-  - Dynamic pressure `p_rgh`: **`max_abs = 3.990 × 10⁻³ Pa`**.
+- **Campaign Scale (`128 × 64 × 20 = 163,840`-Cell 4-Wall Absorbing Basin, `2,129,920` State Floats, `22` Pipeline Stages/Step, Apple M4 Max)**:
+  - **2-DOF Head-Wave & Flared-Chine Sweep (`8` runs: `2` calm tares + `6` adaptively settled wave runs)**: `12,267` steps in **`13.84 s`** GPU (`1.13 ms/step`).
+  - **6-DOF Roll Decay & Directional Oblique/Beam-Wave Sweep (`6` runs: `2` roll decays + `4` adaptively settled 6-DOF runs)**: `20,695` steps in **`23.20 s`** GPU (`1.12 ms/step`).
+  - **14-Run Settled Campaign Total**: **`32,962` physical 3D steps = `725,164` Metal GPU pipeline stages** completed in **`37.04 seconds`** pure Apple M4 Max GPU time (**`145.8 MCUPS` / `3,207.2 MDUPS`**, **`387×` faster** than 1-core `-O3` C99 at `644.5 ms/step`).
+- **10-Step (`220`-Stage) Full Unlocked 6-DOF (`dof_mask = 63`) Oblique-Wave ($\beta = 135^\circ$) C99 vs. Metal Parity (`163,840` cells = `2,129,920` state floats, `γ = 1.0`)**:
+  - Kinematic & VOF fields (`alpha, nu_t, chi, u, v, w`): **`max_abs = 1.639 × 10⁻⁵`**, `mean_abs = 8.735 × 10⁻⁹`.
+  - Dynamic pressure `p_rgh`: **`max_abs = 2.121 × 10⁻³ Pa`**.
   - Coupled 6-DOF trajectory `(x_cg, y_cg, z_cg, roll, pitch, yaw)`: **`max |Δpos| = 0.0000 mm`**, **`max |Δatt| = 0.0000°`**.
 
 ---
 
-## 4. 6-DOF Calm-Water Free Roll Decay (`128 × 64 × 20` Basin, 4-Wall Absorbing Beach)
+## 4. 6-DOF Calm-Water Free Roll Decay (`128 × 64 × 20` Basin, 4-Wall Absorbing Beach, `γ = 1.0`)
 
-Released from an initial heel angle $\phi_0 = +10.0^\circ$ in still water ($A_0 = 0, U_0 = 0$, `dof_mask = 28`: free heave + roll + pitch, `700` steps = `3.50 s`, 4-wall calm absorbing beach eliminating side-wall reflections) at constant displacement $\nabla_0 = 0.150\text{ m}^3$ ($M = 150.0\text{ kg}$):
+Released from an initial heel angle $\phi_0 = +10.0^\circ$ in still water ($A_0 = 0, U_0 = 0$, `dof_mask = 28`: free heave + roll + pitch, `700` steps = `3.50 s`, 4-wall calm absorbing beach eliminating side-wall reflections, unfiltered acceleration $\gamma = 1.0$) at constant displacement $\nabla_0 = 0.150\text{ m}^3$ ($M = 150.0\text{ kg}$):
 
 | Hull Form (`M = 150.0 kg`) | Beam $B$ (m) | Analytical $GM_T$ (m) | Analytical $T_{n,\phi}$ Est. (s) | VOF Measured $T_{n,\phi}$ (s) | Log-Decrement Damping $\zeta_\phi$ | Roll Extrema Sequence Across `3.50 s` (deg) |
 |---|---:|---:|---:|---:|---:|---|
-| **Round-Bilge Wigley IV (`chine = 0.00`)** | `0.6000` | `+0.0943` | `1.503 s` | **`1.476 s` (`-1.8%`)** | **`0.0429`** (`4.29%`) | `+10.00° → -8.76° → +7.48° → -6.60° → +5.87°` |
-| **Flared Hard-Chine V-Hull (`chine = 0.75`)** | `0.7385` | `+0.2419` | `1.155 s` | **`1.230 s` (`+6.5%`)** | **`0.0818`** (**`1.91×` Wigley**) | `+10.00° → -7.94° → +5.71° → -4.38° → +3.52° → -2.83°` |
+| **Round-Bilge Wigley IV (`chine = 0.00`)** | `0.6000` | `+0.0943` | `1.503 s` | **`1.436 s` (`-4.5%`)** | **`0.0492`** (`4.92%`) | `+10.00° → -8.34° → +7.06° → -6.15° → +5.38°` |
+| **Flared Hard-Chine V-Hull (`chine = 0.75`)** | `0.7385` | `+0.2419` | `1.155 s` | **`1.165 s` (`+0.9%`)** | **`0.0872`** (**`1.77×` Wigley**) | `+10.00° → -7.23° → +5.17° → -4.02° → +3.17° → -2.52°` |
 
-> **Integrator bias & instrumentation caveat (`REVIEW.md` P1-8):** The archived `seakeeping_results.json` runs above predate the 6-DOF position/attitude clamp instrumentation (`clamp_hits_*` / `rao_valid`) and were executed with the acceleration low-pass filter at $\gamma = 0.45$. Because phase lag on a restoring force introduces negative artificial damping ($\Delta\zeta_{\text{total}} \approx -\tfrac{1}{2}\omega_n \Delta t\,(\tfrac{1}{2} + \tfrac{1-\gamma}{\gamma})$ in a first-order pure-restoring-force estimate, omitting added-mass acceleration coupling and fluid lag), the archived values (`0.0429` vs. `0.0818`, `1.91×`) include an estimated bias of $\approx -0.018$ (Wigley) / $-0.022$ (chine), corresponding to first-order adjusted values near `0.061` vs. `0.104` (ratio $\approx 1.70\times$). Re-runs now record `acc_filter_gamma`, `acc_filter_damping_bias`, and `position_limit_hits`, and support `--acc-filter-gamma 1.0`.
+> **Integrator bias & instrumentation (`REVIEW.md` P1-8):** Runs now default to $\gamma = 1.0$ (disabling the artificial acceleration low-pass filter, so $\Delta\zeta_{\text{filter}} = 0$) and record `acc_filter_gamma`, `acc_filter_damping_bias`, and `position_limit_hits` (`0` across all runs). Only the explicit trapezoidal half-step lag remains ($\Delta\zeta_{\text{total}} \approx -\tfrac{1}{4}\omega_n \Delta t \approx -0.0054$ for Wigley / $-0.0067$ for chine in a first-order pure-restoring-force estimate, giving lag-adjusted estimates `0.0546` vs. `0.0939`).
 
-- **Physical Insight**: The round-bilge Wigley hull matches its analytical metacentric roll period to **`1.8%`** (`1.476 s` vs. `1.503 s`) and exhibits light roll damping (`ζ_φ = 4.29%`). Morphing `.lam`'s hull SDF to the equal-displacement flared hard-chine V-hull (`chine = 0.75`) raises transverse metacentric height `2.57×` (`0.0943 → 0.2419 m`, shortening $T_{n,\phi}$ to `1.230 s`) while **nearly doubling total roll damping (`ζ_φ = 8.18%`, `1.91×`)** via bilge-chine vortex shedding and stronger beam-wave radiation—decaying initial $10^\circ$ roll down to `2.83°` in `3.50 s` vs. `5.87°` for Wigley IV.
+- **Physical Insight**: The round-bilge Wigley hull matches its analytical metacentric roll period to **`4.5%`** (`1.436 s` vs. `1.503 s`) and exhibits light roll damping (`ζ_φ = 4.92%`). Morphing `.lam`'s hull SDF to the equal-displacement flared hard-chine V-hull (`chine = 0.75`) raises transverse metacentric height `2.57×` (`0.0943 → 0.2419 m`, shortening $T_{n,\phi}$ to `1.165 s`, `+0.9%` vs. analytical estimate) while **raising total roll damping by `1.77×` (`ζ_φ = 8.72%`)** via bilge-chine vortex shedding and stronger beam-wave radiation—decaying initial $10^\circ$ roll down to `2.52°` in `3.50 s` vs. `5.38°` for Wigley IV.
 
 ---
 
-## 5. Full Unlocked 6-DOF Directional Wave Heading Sweep ($\beta = 180^\circ, 135^\circ, 90^\circ$ on `128 × 64 × 20` Basin, Archived v1)
+## 5. Full Unlocked 6-DOF Directional Wave Heading Sweep ($\beta = 180^\circ, 135^\circ, 90^\circ$ on `128 × 64 × 20` Basin, Settled)
 
-All 6 DOFs unlocked (`dof_mask = 63`, soft horizontal carriage mooring $\omega_{\text{moor}} = 1.15\text{ rad/s} \ll \omega_e$, 4-wall directional `waves2Foam` Stokes relaxation basin, $\lambda / L = 1.25$ [$\lambda = 3.75\text{ m}, k = 1.6755\text{ rad/m}$], nominal $A_0 = 3.5\text{ cm}$), compared against an **in-repo closed-form analytical strip-theory approximation** (`stf_6dof_oblique_rao` in `scripts/run_seakeeping_waves.py` — **not** an external validated strip-theory solver or experimental dataset; *translational RAOs = $|\xi_a|/A$, rotational RAOs = $|\alpha_a|/(k A)$, normalized by the upstream bow wave gauge while numerical damping attenuates amplitude along the hull*):
+All 6 DOFs unlocked (`dof_mask = 63`, $\gamma = 1.0$, soft horizontal carriage mooring $\omega_{\text{moor}} = 1.15\text{ rad/s} \ll \omega_e$, 4-wall directional `waves2Foam` Stokes relaxation basin, $\lambda / L = 1.25$ [$\lambda = 3.75\text{ m}, k = 1.6755\text{ rad/m}$], nominal $A_0 = 3.5\text{ cm}$), run until every excited DOF settles within `2%` over 3 consecutive wave periods (`11T–21T`, `13.1–38.2 s`), compared against the **in-repo closed-form analytical strip-theory approximation** (`stf_6dof_oblique_rao` in `scripts/run_seakeeping_waves.py` — **not** an external validated strip-theory solver or experimental dataset):
 
-| Hull, Heading $\beta$ & Froude Number | Surge RAO (VOF / STF) | Sway RAO (VOF / STF) | Heave RAO (VOF / STF) | Roll RAO (VOF / STF) | Pitch RAO (VOF / STF) | Yaw RAO (VOF / STF) | Mean Wave Drift $(\Delta\overline{F}_x,\; \Delta\overline{F}_y)$ |
+| Hull, Heading $\beta$ & Settled Duration | Surge RAO (VOF / STF) | Sway RAO (VOF / STF) | Heave RAO (VOF / STF) | Roll RAO (VOF / STF) | Pitch RAO (VOF / STF) | Yaw RAO (VOF / STF) | Mean Wave Drift $(\Delta\overline{F}_x,\; \Delta\overline{F}_y)$ |
 |---|---|---|---|---|---|---|---|
-| **Wigley IV · $\beta = 180^\circ$ Head** ($\text{Fr} = 0.20$) | **`0.175`** / `0.247` | **`0.000`** / `0.000` | **`0.679`** / `0.801` | **`0.000`** / `0.000` | **`1.036`** / `0.958` | **`0.000`** / `0.000` | **`(+3.18 N, -0.00 N)`** |
-| **Wigley IV · $\beta = 135^\circ$ Quartering** ($\text{Fr} = 0.20$) | **`0.280`** / `0.315` | **`0.286`** / `0.394` | **`0.796`** / `0.877` | **`3.469`** / `1.732` | **`0.702`** / `0.830` | **`0.391`** / `0.295` | **`(+2.11 N, +6.30 N)`** |
-| **Wigley IV · $\beta = 90^\circ$ Beam** ($\text{Fr} = 0.00$) | **`0.003`** / `0.000` | **`1.838`** / `1.328` | **`0.999`** / `0.988` | **`3.405`** / `4.714` | **`0.003`** / `0.000` | **`0.002`** / `0.000` | **`(-0.01 N, +7.04 N)`** |
-| **Flared V-Chine · $\beta = 90^\circ$ Beam** ($\text{Fr} = 0.00$) | **`0.004`** / `0.000` | **`1.581`** / `1.309` | **`0.968`** / `0.952` | **`1.306`** / `2.114` (**`-61.6%`**) | **`0.002`** / `0.000` | **`0.002`** / `0.000` | **`(-0.01 N, +6.33 N)`** |
+| **Wigley IV · $\beta = 180^\circ$ Head** ($\text{Fr} = 0.20$, `13.11 s / 11T`) | **`0.211`** / `0.247` | **`0.000`** / `0.000` | **`0.700`** / `0.801` | **`0.000`** / `0.000` | **`1.046`** / `0.958` | **`0.000`** / `0.000` | **`(+2.79 N, +0.00 N)`** |
+| **Wigley IV · $\beta = 135^\circ$ Quartering** ($\text{Fr} = 0.20$, `25.18 s / 19T`) | **`0.313`** / `0.315` | **`0.316`** / `0.394` | **`0.841`** / `0.877` | **`2.908`** / `1.732` | **`0.740`** / `0.830` | **`0.393`** / `0.295` | **`(+1.68 N, +2.22 N)`** |
+| **Wigley IV · $\beta = 90^\circ$ Beam** ($\text{Fr} = 0.00$, `38.19 s / 21T`) | **`0.004`** / `0.000` | **`1.601`** / `1.328` | **`1.049`** / `0.988` | **`2.452`** / `4.714` | **`0.004`** / `0.000` | **`0.002`** / `0.000` | **`(+0.01 N, +4.47 N)`** |
+| **Flared V-Chine · $\beta = 90^\circ$ Beam** ($\text{Fr} = 0.00$, `20.00 s / 11T`) | **`0.004`** / `0.000` | **`1.524`** / `1.309` | **`1.045`** / `0.952` | **`1.586`** / `2.114` (**`-35.3%`**) | **`0.004`** / `0.000` | **`0.002`** / `0.000` | **`(+0.01 N, +7.78 N)`** |
 
+- **Settling & Beat-Envelope Correction (Issue #76)**: In the old fixed `4.6 s` runs, oblique ($\beta = 135^\circ$) and beam ($\beta = 90^\circ$) Wigley roll stopped right on the first transient beat crest between $\omega_e$ and the lightly damped natural roll mode $\omega_{n,\phi}$ ($\zeta_\phi \approx 4.9\%$, decay $\tau \approx 4.7\text{ s}$), exaggerating Wigley beam roll to `3.405` (and the chine reduction to `-61.6%`). Run to settled steady state (`19T–21T`, `max_rel_change <= 2%`), Wigley beam-sea Roll RAO settles at **`2.452`** and the flared hard-chine V-hull cuts it by **`-35.3%` (`2.452 → 1.586`)**.
 - **Exact 6-DOF Symmetry Preservation & Simultaneous 6-Mode Excitation**:
-  - In unlocked 6-DOF head waves ($\beta = 180^\circ$), port–starboard mirror symmetry holds Sway, Roll, Yaw, and lateral drift $\Delta\overline{F}_y$ to **`0.000`** with zero artificial DOF locks; in pure beam waves ($\beta = 90^\circ, \text{Fr} = 0$), fore–aft symmetry holds Surge, Pitch, Yaw, and longitudinal drift $\Delta\overline{F}_x$ to **`≤ 0.004`** (`-0.01 N`) while beam-wave Heave RAO matches strip theory to **`1.1%–1.7%`** (`0.999 vs. 0.988`, `0.968 vs. 0.952`).
-  - In bow-quartering oblique waves ($\beta = 135^\circ, \text{Fr} = 0.20$), **all 6 rigid-body DOFs oscillate simultaneously**, generating both longitudinal added wave resistance ($\Delta\overline{F}_x = +2.11\text{ N}$) and strong lateral wave drift ($\Delta\overline{F}_y = +6.30\text{ N}$).
-  - **Beam-Sea Resonant Roll Suppression (`-61.6%`)**: At $\beta = 90^\circ$ ($\omega_0 = 3.84\text{ rad/s}$, right beside Wigley IV's natural roll frequency $\omega_{n,\phi} = 4.26\text{ rad/s}$), round-bilge Wigley IV experiences `3.41×` resonant wave-slope amplification ($\phi_a \approx 11.5^\circ$), whereas the equal-displacement flared hard-chine V-hull cuts beam-sea Roll RAO by **`-61.6%` (`3.405 → 1.306`, $\phi_a \approx 4.4^\circ$)** via combined metacentric detuning and chine vortex/radiation damping.
+  - In unlocked 6-DOF head waves ($\beta = 180^\circ$), port–starboard mirror symmetry holds Sway, Roll, Yaw, and lateral drift $\Delta\overline{F}_y$ to **`0.000`** with zero artificial DOF locks; in pure beam waves ($\beta = 90^\circ, \text{Fr} = 0$), fore–aft symmetry holds Surge, Pitch, Yaw, and longitudinal drift $\Delta\overline{F}_x$ to **`≤ 0.004`** (`+0.01 N`).
+  - In bow-quartering oblique waves ($\beta = 135^\circ, \text{Fr} = 0.20$), **all 6 rigid-body DOFs oscillate simultaneously**, with settled Surge/Heave within `0.6%`/`4.1%` of strip theory and Roll settling at `2.908` vs. `1.732` linear STF.
 
 ---
 
-## 6. Locked-2-DOF (`dof_mask = 20`) Head-Wave Wavelength Sweep — Wigley Hull IV Geometry (`160 × 32 × 20` Tank, Archived v1)
+## 6. Locked-2-DOF (`dof_mask = 20`) Head-Wave Wavelength Sweep — Wigley Hull IV Geometry (`128 × 64 × 20` 4-Wall Basin, Settled)
 
 > **Reference caveat:** This sweep uses the **Journée (1992) Wigley Hull IV geometry**, but **no Journée experimental towing-tank data is loaded or compared**. The "STF" column comes from `stf_strip_theory_rao` in `scripts/run_seakeeping_waves.py`, an in-repo closed-form analytical Lewis-form / Gerritsma–Beukelman approximation with empirical added-mass and wave-damping fits.
 
-Towed at $\text{Fr} = 0.20$ ($U_0 = 1.0850\text{ m/s}$, $M = 150.0\text{ kg}$, $I_{55} = 84.375\text{ kg}\cdot\text{m}^2$, $A_0 = 4.0\text{ cm}$, calm reference $R_{\text{calm}} = 18.321\text{ N}$, squat `-12.37 mm`, trim `+0.342°`):
+Towed at $\text{Fr} = 0.20$ ($U_0 = 1.0850\text{ m/s}$, $M = 150.0\text{ kg}$, $I_{55} = 84.375\text{ kg}\cdot\text{m}^2$, $A_0 = 4.0\text{ cm}$, $\gamma = 1.0$, calm reference $R_{\text{calm}} = 14.223\text{ N}$, squat `-7.18 mm`, trim `+0.173°`) in the `3.20 m`-wide 4-wall absorbing basin (`basin164k`, `basin_stokes_4wall`), run until heave and pitch settle within `2%` over 3 consecutive periods:
 
-| Hull & Wavelength Ratio $\lambda / L$ | Encounter $\omega_e$ (rad/s) | Upstream Gauge $A_{\text{up}}$ (mm) | Heave RAO $\vert z_{3a}\vert/A_{\text{up}}$ (VOF vs. in-repo STF) | Pitch RAO $\vert\theta_a\vert/(k A_{\text{up}})$ (VOF vs. in-repo STF) | Added Drag $\Delta R_{AW}$ (N) | $\sigma_{AW}$ (VOF vs. in-repo STF) |
-|---|---:|---:|---|---|---:|---|
-| **Wigley IV** · $\lambda/L = 0.75$ | `7.90` | `40.9` | `0.175` vs. `0.022` (**`8.0×`**) | `0.134` vs. `0.124` (`+8.1%`) | `+4.76 N` | `2.37` vs. `0.98` (**`2.42×`**) |
-| **Wigley IV** · $\lambda/L = 1.00$ *(Resonant $\sigma_{AW}$ peak)* | `6.14` | `38.6` | `0.798` vs. `0.729` (`+9.5%`) | `0.894` vs. `0.785` (**`+13.9%`**) | `+12.09 N` (`+66%`) | `6.89` vs. `5.16` (`1.34×`) |
-| **Wigley IV** · $\lambda/L = 1.25$ | `5.00` | `40.9` | `0.756` vs. `0.801` (`-5.6%`) | `0.882` vs. `0.958` (`-7.9%`) | `+6.10 N` | `3.10` vs. `2.11` (`1.47×`) |
-| **Wigley IV** · $\lambda/L = 1.50$ | `4.23` | `40.5` | `0.626` vs. `0.810` (**`-22.7%`**) | `1.006` vs. `1.016` (`-1.0%`) | `+2.99 N` | `1.55` vs. `0.90` (`1.72×`) |
-| **Wigley IV** · $\lambda/L = 2.00$ *(Long-wave contour)* | `3.26` | `39.1` | `0.822` vs. `0.844` (`-2.6%`) | `0.907` vs. `1.071` (**`-15.3%`**) | `+0.20 N` | `0.11` vs. `0.28` (**`0.39×`**) |
-| **Flared V-Chine (`chine=0.75`, $B=0.7385\text{ m}$)** · $\lambda/L = 1.25$ | `5.00` | `38.1` | `0.683` vs. `0.692` (`-1.3%`) | `0.796` vs. `0.815` (`-2.3%`) | `+3.40 N` (`-44.3%` vs. Wigley) | `1.31` vs. `1.38` (`-5.4%`) |
+| Hull & Wavelength Ratio $\lambda / L$ | Encounter $\omega_e$ (rad/s) | Settled Time / Periods | Upstream Gauge $A_{\text{up}}$ (mm) | Heave RAO $\vert z_{3a}\vert/A_{\text{up}}$ (VOF vs. in-repo STF) | Pitch RAO $\vert\theta_a\vert/(k A_{\text{up}})$ (VOF vs. in-repo STF) | Added Drag $\Delta R_{AW}$ (N) | $\sigma_{AW}$ (VOF vs. in-repo STF) |
+|---|---:|---:|---:|---|---|---:|---|
+| **Wigley IV** · $\lambda/L = 0.75$ | `8.03` | `7.83 s / 10T` | `39.9` | `0.244` vs. `0.022` (**`11.1×`**) | `0.184` vs. `0.124` (`+48.4%`) | `+3.27 N` | `1.75` vs. `0.98` (`1.79×`) |
+| **Wigley IV** · $\lambda/L = 1.00$ *(Resonant $\sigma_{AW}$ peak)* | `6.37` | `7.89 s / 8T` | `39.9` | **`0.738`** vs. `0.729` (**`+1.2%`**) | `0.905` vs. `0.785` (`+15.2%`) | `+10.39 N` (`+73%`) | `5.56` vs. `5.16` (`1.08×`) |
+| **Wigley IV** · $\lambda/L = 1.25$ | `5.27` | `9.54 s / 8T` | `40.3` | **`0.728`** vs. `0.801` (`-9.1%`) | **`1.047`** vs. `0.958` (`+9.3%`) | `+3.27 N` | `1.71` vs. `2.11` (`0.81×`) |
+| **Wigley IV** · $\lambda/L = 1.50$ | `4.49` | `9.80 s / 7T` | `40.5` | **`0.699`** vs. `0.810` (`-13.7%`) | **`1.023`** vs. `1.016` (`+0.7%`) | `+0.48 N` | `0.25` vs. `0.90` (`0.28×`) |
+| **Wigley IV** · $\lambda/L = 2.00$ *(Long-wave contour)* | `3.45` | `10.94 s / 6T` | `40.0` | **`0.822`** vs. `0.844` (`-2.7%`) | **`0.968`** vs. `1.071` (`-9.6%`) | `-0.80 N` | `-0.43` vs. `0.28` |
+| **Flared V-Chine (`chine=0.75`, $B=0.7385\text{ m}$)** · $\lambda/L = 1.25$ | `5.27` | `8.34 s / 7T` | `40.3` | **`0.658`** vs. `0.692` (`-4.9%`) | **`0.893`** vs. `0.815` (`+9.5%`) | `+2.11 N` (`-35.4%` vs. Wigley) | `0.73` vs. `1.38` (`0.53×`) |
 
-### Honest Engineering Trade-Offs
-- **Full Discrepancy Range vs. In-Repo Analytical Fit**: Across all 5 Wigley head-wave points (`λ/L = 0.75, 1.00, 1.25, 1.50, 2.00`), heave RAO differs from the in-repo STF fit by **`0.175` vs. `0.022`** at `0.75`, `+9.5%` at `1.00`, `-5.6%` at `1.25`, **`-22.7%`** at `1.50`, and `-2.6%` at `2.00`; pitch RAO spans **`-15.3%` to `+13.9%`**; and added resistance $\sigma_{AW}$ differs by up to **`2.42×`** (`2.37` vs. `0.98` at `0.75`) and **`0.39×`** (`0.11` vs. `0.28` at `2.00`).
-- **Wave Damping & Bow-Gauge Normalization**: Regular-wave RAOs above divide hull motion by the upstream bow gauge `A_up`, while numerical wave dissipation attenuates wave amplitude along the tank and hull (cf. `78.9%–81.1%` 3-period Stokes amplitude retention in `lam_interfoam` and `81%–91%` midship `Hs` ratio measured directly in §7–8 below).
-- **Coarse-Draft Resolution (`dx = 5.0 cm`, $T/\Delta x = 3.75$ cells), Fixed 18-Sweep Poisson & Narrow Channel**: Nonlinear bow reflection, coarse draft discretization, and narrow `1.60 m` slip side-wall reflections (especially near $\lambda/L = 1.50$) contribute to the deviations above; in oblique quartering waves ($\beta = 135^\circ$), VOF Roll RAO is `2.0×` the in-repo linear fit (`3.47` vs. `1.73`). Switching to the `3.20 m`-wide 4-wall relaxation basin (`128 × 64 × 20`) reduces side-wall reflections at `1.60×` per-step GPU cost (`15.10 ms/step` vs. `9.81 ms/step`).
+### Issue #76 Root-Cause Diagnosis & Honest Engineering Trade-Offs
+- **Why the Old Narrow-Channel (`head102k`, `W = 1.60 m`) Sweep Overshot `2.2×` at $\lambda/L = 1.00$**:
+  1. **Primary cause (~75% of excess): transverse tank-wall standing-wave resonance.** The old `160 × 32 × 20` channel had width $W = 1.60\text{ m}$ (`2.67 B`) with unabsorbed periodic/slip sides. Its first symmetric transverse sloshing mode ($k_y = 2\pi / W = 3.927\text{ rad/m}$) has natural frequency $\omega_{\text{tank},1} = \sqrt{g k_y \tanh(k_y h)} = 6.13\text{ rad/s}$, sitting right next to the $\lambda/L = 1.00$ encounter frequency $\omega_e = 6.37\text{ rad/s}$. Radiated waves returned in phase (`~33–40 mm` `cos(2πy/W)` standing wave), canceling radiation damping and driving settled heave RAO to `1.586` (`γ = 0.45`) / `1.373` (`γ = 1.0`). Doubling tank width to `3.20 m` alone (even without side sponges) detunes $\omega_{\text{tank},1}$ to `4.39 rad/s` and drops settled heave from `1.373 → 0.781`; adding 4-wall absorption (`basin_stokes_4wall`) brings it to `0.738` (`+1.2%` vs. strip theory `0.729`) and halves settling time (`~10T → ~8T`). The old archived `4.5 s` number (`0.798`) was an unsettled transient cut off while heave was still growing ~27% per period.
+  2. **Secondary cause (~25% of excess): acceleration low-pass filter (`γ = 0.45`).** Its restoring-force phase lag introduced negative damping ($\Delta\zeta_{\text{filter}} = -\tfrac{1}{2}\omega_n \Delta t (1-\gamma)/\gamma$), inflating settled heave from `1.373 → 1.586` in the narrow channel and `0.734 → 0.817` in the wide basin. Setting default `γ = 1.0` removes this bias cleanly with zero stability or clamp regressions.
+  3. **Ruled out:** Moving-hull cut-cell water volume drift (`chi_old` follow-up) contributed only `-0.4%` beyond the `-0.9%` fixed-hull drift over `18 s` in the wide basin and did not cause the resonance overshoot; halving `dt` (`5 ms → 2.5 ms` at `γ = 1.0`) shifted wide-basin RAOs by `-6%` to `-7%`; pressure convergence (`60` vs. `18` sweeps) shifted settled heave by `< 1%`; and halving wave amplitude (`40 mm → 20 mm`) was linear to `2.5%` in the wide basin (`0.734` vs. `0.753`).
+- **Remaining Discrepancies vs. In-Repo Analytical Fit (`λ/L ∈ [1.00, 2.00]`)**: Across the 4 scored wavelengths, `7/8` heave/pitch RAOs are within `15%` of strip theory (heave: `-13.7%` to `+1.2%`; pitch: `-9.6%` to `+15.2%`, with `λ/L = 1.00` pitch `0.905` vs. `0.785` at `+15.2%`). At short waves (`λ/L = 0.75`), coarse draft resolution ($T/\Delta x = 3.75$ cells) and bow diffraction still yield `0.244` vs. `0.022` heave. At long waves (`λ/L = 2.00`, $\lambda = 6.0\text{ m}$), the `4.8 m` unrelaxed basin length is shorter than one wavelength and the tiny `~0.2 N` added resistance sits inside the `~1 N` calm-drag baseline drift (`ΔR = -0.80 N`).
 
 ## 7. Long-Crested JONSWAP Irregular Head Seas (`160 × 32 × 20` Tank, Fr = 0.20)
 
@@ -136,8 +138,8 @@ Apple M4 Max: **1.74 ms/step** (wave-only) / **1.96 ms/step** (with hull), i.e. 
   0.87°, i.e. the CFD responds **+14% (heave) / +22% (pitch)** above strip theory, consistent with the regular-wave bias
   in §6. (A single broadband ×0.814 scaling would give 5.88 mm / 0.78° and overstate the bias at ~25–35%, because it
   applies the heavily damped tail's loss to the band the hull responds to.) H1 cross-spectral RAOs (coherence 0.83–0.99) from this one run track the regular-wave CFD sweep:
-  heave 0.84 at λ/L ≈ 1.02 (regular CFD 0.80 at 1.00), pitch 0.93 (regular 0.89); at λ/L ≈ 0.77 heave 0.30 vs. STF 0.06
-  (regular CFD at 0.75: 0.175 vs. STF 0.022).
+  heave 0.84 at λ/L ≈ 1.02 (settled wide-basin regular CFD 0.74 at 1.00; archived narrow-channel 4.5 s transient was 0.80), pitch 0.93 (settled regular CFD 0.90); at λ/L ≈ 0.77 heave 0.30 vs. STF 0.06
+  (settled regular CFD at 0.75: 0.244 vs. STF 0.022).
 
 ### Limitations
 - **Linear superposition only:** no 2nd-order bound sum/difference waves (set-down, bound long waves), so keep
