@@ -1789,6 +1789,22 @@ def oracle_if6_sdf_two_phase_forces(grid, dims, cfg):
     area = dx * dx
     dv = dx * area
 
+    a_eff = []
+    for idx, c in enumerate(grid):
+        alpha, chi = c[0], c[5]
+        if chi < 0.5:
+            a_eff.append(alpha)
+        else:
+            w_xy = a_xy = 0.0
+            for ax in (0, 1):
+                cm, cp = nbr_m[ax][idx], nbr_p[ax][idx]
+                wm = is_fluid_of(cm[3]) * sdf_fluid_ap_py(cm[5])
+                wp = is_fluid_of(cp[3]) * sdf_fluid_ap_py(cp[5])
+                w_xy += wm + wp
+                a_xy += wm * cm[0] + wp * cp[0]
+            a_eff.append((a_xy / max(w_xy, 1e-6)) if w_xy > 1e-6 else alpha)
+    a_eff_zp = shift3d_grid(a_eff, dims, (0, 0, 1))
+
     water_vol = mix_ke = px_mom = pz_mom = fx_craft = fz_craft = 0.0
     for idx, c in enumerate(grid):
         alpha, _, gz, bc, phi, chi, u, v, w, p_rgh, _, _ = c
@@ -1806,27 +1822,27 @@ def oracle_if6_sdf_two_phase_forces(grid, dims, cfg):
 
         cm = [nbr_m[ax][idx] for ax in range(3)]
         cp = [nbr_p[ax][idx] for ax in range(3)]
+        op_zp = sdf_face_open_p_py(c, cp[2])
+        op_tank_zp = ns_c * not_solid_of(cp[2][3])
+        op_block_zp = op_tank_zp - op_zp
         dop_x = (sdf_face_open_p_py(cm[0], c) - sdf_face_open_p_py(c, cp[0])) - (not_solid_of(cm[0][3]) - not_solid_of(cp[0][3])) * ns_c
-        dop_z = (sdf_face_open_p_py(cm[2], c) - sdf_face_open_p_py(c, cp[2])) - (not_solid_of(cm[2][3]) - not_solid_of(cp[2][3])) * ns_c
+        dop_z = (sdf_face_open_p_py(cm[2], c) - op_zp) - (not_solid_of(cm[2][3]) - not_solid_of(cp[2][3])) * ns_c
 
         fx_pres = fl_act * area * dop_x * (p_rgh - rho_c * gz)
         fz_dyn = fl_act * area * dop_z * p_rgh
 
+        rho_eff_c = rho_of(a_eff[idx])
+        rho_eff_zp = rho_of(a_eff_zp[idx])
+        gzf_zp = 0.5 * (gz + cp[2][2])
+        fz_iface = area * op_block_zp * gzf_zp * (rho_eff_zp - rho_eff_c)
+
         g_eff = fl * (cp[2][2] - cm[2][2]) / (2.0 * dx)
-        w_xy = a_xy = 0.0
-        for ax in (0, 1):
-            wm = is_fluid_of(cm[ax][3]) * sdf_fluid_ap_py(cm[ax][5])
-            wp = is_fluid_of(cp[ax][3]) * sdf_fluid_ap_py(cp[ax][5])
-            w_xy += wm + wp
-            a_xy += wm * cm[ax][0] + wp * cp[ax][0]
-        a_solid = (a_xy / max(w_xy, 1e-6)) if w_xy > 1e-6 else alpha
-        a_buoy = alpha if chi < 0.5 else a_solid
-        fz_buoy = fl * rho_of(a_buoy) * g_eff * chi * dv
+        fz_buoy = fl * rho_eff_c * g_eff * chi * dv
 
         u_tau, _, d_area, _, t_hat = if_sdf_spalding_wall_py(c, cm[0], cp[0], cm[1], cp[1], cm[2], cp[2], dx, nu_mol)
         tau_area = rho_c * (u_tau * u_tau) * d_area
         fx_craft += fx_pres + t_hat[0] * tau_area
-        fz_craft += fz_dyn + fz_buoy + t_hat[2] * tau_area
+        fz_craft += fz_dyn + fz_iface + fz_buoy + t_hat[2] * tau_area
 
     return ((water_vol, mix_ke), ((px_mom, pz_mom), (fx_craft, fz_craft)))
 

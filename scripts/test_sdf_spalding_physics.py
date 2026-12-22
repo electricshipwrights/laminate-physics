@@ -590,7 +590,59 @@ def test_interfoam_sdf_coupled_conservation_and_stillwater(lam_bin: str, work_di
     assert max_u < 1e-2, f"Spurious velocity in still-water cylinder with z_ref offset: {max_u:.3e} m/s"
     assert rel_vol_b < 1e-3, f"Still-water cylinder water volume drift: {rel_vol_b:.3e}"
     assert abs(d_b1["fx"]) < 0.05, f"Spurious horizontal drag on still cylinder: {d_b1['fx']:.3e} N"
-    print("  PASS: interFoam SDF coupled cut-cell conservation & still-water z_ref balance verified!\n")
+
+    # 4c. Half-submerged SDF sphere in still water with surface 2 cells below, level with, and 2 cells above z_ref
+    #     (starting from p_rgh = 0 and letting the coupled solver converge hydrostatic pressure).
+    z_fs_c = 8.0 * dx
+    r_hs = 3.6 * dx
+    exact_hs_fz = 1000.0 * GRAV * 0.5 * (4.0 / 3.0) * math.pi * (r_hs ** 3)
+    phi_c = np.sqrt((x - 8.13 * dx) ** 2 + (y - 7.87 * dx) ** 2 + (z - z_fs_c) ** 2) - r_hs
+    sig_c = np.clip(0.5 - phi_c / (2.0 * eps), 0.0, 1.0)
+    chi_c = (sig_c * sig_c * (3.0 - 2.0 * sig_c) * fl_b).astype(np.float32)
+    fl_act_c = fl_b * (chi_c < 0.5).astype(np.float32)
+    alpha_c = (z < z_fs_c).astype(np.float32) * fl_b
+
+    # Use a 24-sweep Poisson pipeline so p_rgh converges cleanly from cold-start p_rgh = 0
+    pdir_c = os.path.join(work_dir, "if_sdf_half_sphere")
+    compile_pipeline(
+        lam_bin, IF_CORPUS,
+        "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:24,if5_sdf_vof_vel_step:1",
+        n_cells, pdir_c, build_metal=False,
+    )
+    pipe_c_hs = os.path.join(pdir_c, "pipe_c")
+    fz_by_off = {}
+    for off_cells in (-2, 0, +2):
+        z_ref_c = z_fs_c - off_cells * dx
+        st_c = np.zeros(dims + (12,), dtype=np.float32)
+        st_c[..., 0] = alpha_c
+        st_c[..., 1] = 1.0e-4 * fl_act_c
+        st_c[..., 2] = (GRAV * (z - z_ref_c)).astype(np.float32)
+        st_c[..., 3] = bc_b
+        st_c[..., 4] = phi_c.astype(np.float32)
+        st_c[..., 5] = chi_c
+        # Deliberately start from p_rgh = 0 and solve hydrostatic pressure dynamically
+        in_c = os.path.join(pdir_c, f"in_{off_cells}.bin")
+        out_c = os.path.join(pdir_c, f"out_{off_cells}.bin")
+        write_if_sdf_input(in_c, st_c, dims, cfg)
+        subprocess.run([pipe_c_hs, in_c, out_c, "40"], capture_output=True, text=True, check=True)
+        st_c1 = np.fromfile(out_c, dtype=np.float32).reshape(dims + (12,))
+        assert np.all(np.isfinite(st_c1)), f"Half-sphere offset={off_cells} produced NaN/Inf"
+        d_c1 = run_if_sdf_diag_c(diag_dir, st_c1, dims, cfg)
+        spd_c = np.sqrt(st_c1[..., 6] ** 2 + st_c1[..., 7] ** 2 + st_c1[..., 8] ** 2)
+        max_uc = float(np.max(spd_c[fl_act_c > 0.5]))
+        fz_err = abs(d_c1["fz"] - exact_hs_fz) / exact_hs_fz
+        fz_by_off[off_cells] = d_c1["fz"]
+        print(
+            f"  [4c Half-Sphere z_fs-z_ref={off_cells:+d}dx] Fz={d_c1['fz']:.2f} N vs exact={exact_hs_fz:.2f} N "
+            f"({100*(d_c1['fz']-exact_hs_fz)/exact_hs_fz:+.2f}%), Fx={d_c1['fx']:+.2e} N, max|u|={max_uc:.2e} m/s"
+        )
+        assert fz_err < 0.05, f"Half-sphere Archimedes error at offset={off_cells}dx: {d_c1['fz']:.2f} vs {exact_hs_fz:.2f} N"
+        assert abs(d_c1["fx"]) < 0.05, f"Half-sphere spurious Fx at offset={off_cells}dx: {d_c1['fx']:.3e} N"
+        assert max_uc < 0.02, f"Half-sphere spurious velocity at offset={off_cells}dx: {max_uc:.3e} m/s"
+    zref_spread = abs(fz_by_off[+2] - fz_by_off[-2]) / exact_hs_fz
+    print(f"  [4c z_ref-invariance] |Fz(+2dx) - Fz(-2dx)| / Fz_exact = {zref_spread:.3e}")
+    assert zref_spread < 0.01, f"Fz depends on z_ref: Fz(-2dx)={fz_by_off[-2]:.2f}, Fz(+2dx)={fz_by_off[+2]:.2f}"
+    print("  PASS: interFoam SDF coupled cut-cell conservation & z_ref-invariant Archimedes balance verified!\n")
 
 
 # =============================================================================

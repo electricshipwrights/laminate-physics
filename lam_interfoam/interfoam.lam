@@ -1044,11 +1044,24 @@ def if6SdfWetAlphaAxis(cm, cp) = {
   Complex(wm + wp, wm * cm._1._1._1.re + wp * cp._1._1._1.re)
 }
 
+// Pass 1 of `if6_sdf_two_phase_forces`: smooth effective volume fraction `aEff` on every cell
+// (exact `alpha` on active fluid cells `chi < 0.5`; horizontal active-fluid average on solid shell
+// cells `chi >= 0.5`, falling back to `alpha` in the deep core where `fzIface + fzBuoy` cancels identically).
+def if6SdfAlphaEffCell(c, nbr6) = {
+  val alpha = c._1._1._1.re
+  val chi = c._1._2.im
+  val ((xm, xp), ((ym, yp), _)) = nbr6
+  val accXY = if6SdfWetAlphaAxis(xm, xp) + if6SdfWetAlphaAxis(ym, yp)
+  val aSolid = select(accXY.re > 1e-6, accXY.im / accXY.re.max(1e-6), alpha)
+  select(chi < 0.5, alpha, aSolid)
+}
+
 // Pore-weighted fluid diagnostics + solver-consistent cut-cell pressure force matching `if5SdfAxisVel`
-// (exact Newton's 3rd law `-dP_fluid / dt` for dynamic/wave pressure lift & drag on the craft `op`-boundary,
-// exact zero horizontal force in still water at any `z_ref`, and smooth-`chi` Archimedes buoyancy) +
+// (exact Newton's 3rd law `-dP_fluid / dt` for dynamic pressure lift & drag on the craft `op`-boundary,
+// exact `z_ref`-invariant waterplane interface correction `opBlockZ * gzf * (rhoZp - rhoC)` canceling
+// constant hydrostatic `p_rgh` offsets at any surface elevation, and smooth-`chi` Archimedes buoyancy) +
 // exact Newton's 3rd law Spalding wall-shear friction `(rho * uTau^2 * dArea) * tHat`.
-def if6SdfForceCell(c, nbr6, cfg) = {
+def if6SdfForceCell(c, nbr6, aEffC, aEffZp, cfg) = {
   val dx = cfg._1.im
   val area = dx.sq
   val dv = dx * area
@@ -1072,23 +1085,28 @@ def if6SdfForceCell(c, nbr6, cfg) = {
   val pxMom = flAct * rhoC * vel.x * dv
   val pzMom = flAct * rhoC * vel.z * dv
 
-  val ((xm, xp), ((ym, yp), (zm, zp))) = nbr6
+  val ((xm, xp), (_, (zm, zp))) = nbr6
+  val opZp = sdfFaceOpenP(c, zp)
+  val opTankZp = nsC * notSolidOf(zp._1._1._2.im)
+  val opBlockZp = opTankZp - opZp
   val dOpCraftX = (sdfFaceOpenP(xm, c) - sdfFaceOpenP(c, xp)) - (notSolidOf(xm._1._1._2.im) - notSolidOf(xp._1._1._2.im)) * nsC
-  val dOpCraftZ = (sdfFaceOpenP(zm, c) - sdfFaceOpenP(c, zp)) - (notSolidOf(zm._1._1._2.im) - notSolidOf(zp._1._1._2.im)) * nsC
+  val dOpCraftZ = (sdfFaceOpenP(zm, c) - opZp) - (notSolidOf(zm._1._1._2.im) - notSolidOf(zp._1._1._2.im)) * nsC
 
   val fxPres = flAct * area * dOpCraftX * (pRgh - rhoC * gz)
   val fzDyn = flAct * area * dOpCraftZ * pRgh
 
+  val rhoEffC = rhoOf(aEffC)
+  val rhoEffZp = rhoOf(aEffZp)
+  val gzfZp = 0.5 * (gz + zp._1._1._2.re)
+  val fzIface = area * opBlockZp * gzfZp * (rhoEffZp - rhoEffC)
+
   val gEff = fl * (zp._1._1._2.re - zm._1._1._2.re) / (2.0 * dx)
-  val accXY = if6SdfWetAlphaAxis(xm, xp) + if6SdfWetAlphaAxis(ym, yp)
-  val aSolid = select(accXY.re > 1e-6, accXY.im / accXY.re.max(1e-6), alpha)
-  val aBuoy = select(chi < 0.5, alpha, aSolid)
-  val fzBuoy = fl * rhoOf(aBuoy) * gEff * chi * dv
+  val fzBuoy = fl * rhoEffC * gEff * chi * dv
 
   val (utNut, (dArea, (_, tHat))) = ifSdfSpaldingWall(c, nbr6, dx, nuMol)
   val tauArea = rhoC * utNut.re.sq * dArea
   val fxCraft = fxPres + tHat.x * tauArea
-  val fzCraft = fzDyn + fzBuoy + tHat.z * tauArea
+  val fzCraft = fzDyn + fzIface + fzBuoy + tHat.z * tauArea
 
   (Complex(waterVol, mixKe), (Complex(pxMom, pzMom), Complex(fxCraft, fzCraft)))
 }
