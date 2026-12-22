@@ -3,8 +3,9 @@
 High-Resolution Coupled Two-Phase Benchmark:
 MARIN / Kleefsman et al. (J. Comput. Phys. 206, 2005) / SPHERIC Validation Test 2
 3D Dam-Break With Instrumented Box on Apple M1 Metal GPU (`160 x 56 x 64 = 573,440` 3D cells =
-`5,734,400` state floats, 27 GPU dispatches/step with Laminate 2-Pass Zalesak-MULES + 3D CICSAM
-and 20 Heavy-Ball variable-density `p_rgh` sweeps/step).
+`5,734,400` state floats, 23 pipeline stages/step with Laminate coupled frozen-flux `if5_vof_vel_step`
+2-Pass Zalesak-MULES + 3D CICSAM and 20 Heavy-Ball variable-density `p_rgh` sweeps/step, or 4 stages/step
+with `--poisson pcg` 4-level MG-PCG).
 
 Validates against official 1,000 Hz SPHERIC Test 2 / MARIN experimental dataset
 (`lam_interfoam/marin_spheric_test2_exp.json`, extracted from `test_case_2_exp_data.xls`):
@@ -20,7 +21,7 @@ import os
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lam_cli import find_lam_bin
-from lam_sim import compile_kernel, compile_pipeline
+from lam_sim import compile_kernel, compile_pipeline, eval_volume_drift, parse_fault_bits
 import re
 import struct
 import subprocess
@@ -33,13 +34,10 @@ PROBS = os.path.join(IF_DIR, "problems.json")
 EXP_JSON = os.path.join(IF_DIR, "marin_spheric_test2_exp.json")
 
 N_POISSON_SWEEPS = 20
-DISPATCHES_PER_STEP = 1 + 1 + N_POISSON_SWEEPS + 4 + 1  # 27 dispatches/step
-SCHEDULE = (
-    f"if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:{N_POISSON_SWEEPS},"
-    "if1a_cicsam_limiters:1,if1b_cicsam_advance:1,"
-    "if1a_cicsam_limiters:1,if1b_cicsam_advance:1,"
-    "if5_vel_correct:1"
-)
+DISPATCHES_PER_STEP = 1 + 1 + N_POISSON_SWEEPS + 1  # 23 pipeline stages/step
+SCHEDULE_JACOBI = f"if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:{N_POISSON_SWEEPS},if5_vof_vel_step:1"
+SCHEDULE_PCG = "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson_pcg:1,if5_vof_vel_step:1"
+SCHEDULE = SCHEDULE_JACOBI
 
 GRAV = 9.81
 RHO_A = 1.2
@@ -63,6 +61,7 @@ def parse_pipe_metrics(stdout):
     )
     if not m:
         raise RuntimeError(f"Could not parse pipeline output:\n{stdout}")
+    flt = parse_fault_bits(stdout, "pipe")
     return {
         "steps": int(m.group(1)),
         "dispatches_per_step": int(m.group(2)),
@@ -72,6 +71,7 @@ def parse_pipe_metrics(stdout):
         "ms_per_step": float(m.group(7)),
         "mcups": float(m.group(8)),
         "mdups": float(m.group(9)),
+        "fault": flt,
     }
 
 
@@ -206,11 +206,45 @@ def interp_exp(series, val_key, t_query):
     return float(np.interp(t_query, ts, vs))
 
 
+def compute_poisson_rel_residual(st_after_if4):
+    """Computes exact discrete L2 relative residual ||A p - (-rhs)|| / ||rhs|| for `if4_prgh_poisson*`."""
+    alpha = st_after_if4[..., 0].astype(np.float64)
+    bc = st_after_if4[..., 3].astype(np.float64)
+    p = st_after_if4[..., 7].astype(np.float64)
+    rhs = st_after_if4[..., 9].astype(np.float64)
+    fl = (bc > -0.5).astype(np.float64)
+    ns = fl + (bc < -1.75).astype(np.float64)
+    rho = RHO_A + DRHO * alpha
+    pm = p * fl
+    b_sum = np.full_like(rho, 1e-12)
+    off = np.zeros_like(rho)
+    for ax in (0, 1, 2):
+        for sh in (1, -1):
+            rn = np.roll(rho, sh, axis=ax)
+            nsn = np.roll(ns, sh, axis=ax)
+            bf = (2.0 / (rho + rn)) * ns * nsn
+            b_sum += bf
+            off += bf * np.roll(pm, sh, axis=ax)
+    ap = (b_sum * pm - off) * fl
+    bvec = (-rhs) * fl
+    bnorm = float(np.linalg.norm(bvec))
+    if bnorm <= 0.0:
+        return 0.0
+    return float(np.linalg.norm(bvec - ap) / bnorm)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--compile-only", action="store_true")
     ap.add_argument("--force-compile", action="store_true")
+    ap.add_argument("--max-vol-drift", type=float, default=0.02, help="Fail if |dV/V0| exceeds this relative threshold")
+    ap.add_argument("--poisson", choices=("jacobi", "pcg"), default="jacobi",
+                    help="Pressure-Poisson solver: fixed 20-sweep Heavy-Ball Jacobi (default) or 4-level MG-preconditioned Solver.pcg (tol=1e-6)")
     args = ap.parse_args()
+
+    use_pcg = args.poisson == "pcg"
+    schedule = SCHEDULE_PCG if use_pcg else SCHEDULE_JACOBI
+    dispatches_per_step = 4 if use_pcg else DISPATCHES_PER_STEP
 
     nx, ny, nz = 160, 56, 64
     n_cells = nx * ny * nz
@@ -220,31 +254,40 @@ def main():
     cfg = (dt, dx, 0.0, 1.0, 0.75, 0.45)
     tail_bytes = pack_tail_bytes(dims, cfg)
 
-    build_dir = "/tmp/lam_if_marin573k"
+    build_dir = "/tmp/lam_if_marin573k_pcg" if use_pcg else "/tmp/lam_if_marin573k"
     diag_dir = "/tmp/lam_if_marin573k_diag"
+    probe_dir = "/tmp/lam_if_marin573k_pcg_probe" if use_pcg else None
     os.makedirs(build_dir, exist_ok=True)
     os.makedirs(diag_dir, exist_ok=True)
+    if probe_dir:
+        os.makedirs(probe_dir, exist_ok=True)
 
     pipe_c = os.path.join(build_dir, "pipe_c")
     pipe_m = os.path.join(build_dir, "pipe_metal")
-    if args.force_compile or not (os.path.exists(pipe_c) and os.path.exists(pipe_m)):
-        print(f"1. Compiling {DISPATCHES_PER_STEP}-dispatch/step Laminate 3D interFoam pipeline for {nx}x{ny}x{nz} = {n_cells:,} cells...")
+    probe_m = os.path.join(probe_dir, "pipe_metal") if probe_dir else None
+    if args.force_compile or not (os.path.exists(pipe_c) and os.path.exists(pipe_m)) or (probe_m and not os.path.exists(probe_m)):
+        mode_label = "MG4-PCG (tol=1e-6)" if use_pcg else f"{N_POISSON_SWEEPS}-sweep Heavy-Ball Jacobi"
+        print(f"1. Compiling {dispatches_per_step}-stage/step Laminate 3D interFoam pipeline [{mode_label}] for {nx}x{ny}x{nz} = {n_cells:,} cells...")
         lam_bin = find_lam_bin(ROOT)
-        compile_pipeline(lam_bin, CORPUS, SCHEDULE, n_cells, build_dir)
-        compile_kernel(lam_bin, CORPUS, "if6_two_phase_forces", diag_dir, dims=f"N={n_cells}")
-        with open(os.path.join(build_dir, "pipeline.metal"), "r", encoding="utf-8") as fi:
-            msl = fi.read()
-        saved_msl = os.path.join(IF_DIR, "generated_interfoam_pipeline.metal")
-        with open(saved_msl, "w", encoding="utf-8") as fo:
-            fo.write(msl)
-        print(f"   Saved {saved_msl} ({msl.count(chr(10)):,} lines of Apple Metal MSL)")
+        compile_pipeline(lam_bin, CORPUS, schedule, n_cells, build_dir)
+        if not os.path.exists(os.path.join(diag_dir, "bench_metal")) or args.force_compile:
+            compile_kernel(lam_bin, CORPUS, "if6_two_phase_forces", diag_dir, dims=f"N={n_cells}")
+        if probe_dir:
+            compile_pipeline(lam_bin, CORPUS, "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson_pcg:1", n_cells, probe_dir)
+        if not use_pcg:
+            with open(os.path.join(build_dir, "pipeline.metal"), "r", encoding="utf-8") as fi:
+                msl = fi.read()
+            saved_msl = os.path.join(IF_DIR, "generated_interfoam_pipeline.metal")
+            with open(saved_msl, "w", encoding="utf-8") as fo:
+                fo.write(msl)
+            print(f"   Saved {saved_msl} ({msl.count(chr(10)):,} lines of Apple Metal MSL)")
 
     init_bin = os.path.join(build_dir, "init.bin")
     out_c10 = os.path.join(build_dir, "out_c10.bin")
     c10_txt = os.path.join(build_dir, "out_c10.txt")
     if args.force_compile or not (os.path.exists(out_c10) and os.path.exists(c10_txt)):
         write_full_input(init_bin, cells_np, tail_bytes)
-        print(f"2. Running 10-step ({10 * DISPATCHES_PER_STEP}-dispatch) C99 -O3 reference on 573,440 cells...")
+        print(f"2. Running 10-step ({10 * dispatches_per_step}-stage) C99 -O3 reference on 573,440 cells...")
         res_c = subprocess.run([pipe_c, init_bin, out_c10, "10"], capture_output=True, text=True, check=True)
         with open(c10_txt, "w", encoding="utf-8") as f:
             f.write(res_c.stdout)
@@ -266,7 +309,7 @@ def main():
     arr_m10 = read_state_tensor(out_m10, nx, ny, nz)
     max_a_diff = float(np.max(np.abs(arr_c10[..., 0] - arr_m10[..., 0])))
     max_all_diff = float(np.max(np.abs(arr_c10 - arr_m10)))
-    print(f"   10-step ({10 * DISPATCHES_PER_STEP}-dispatch) C99 vs Metal max |diff|: alpha={max_a_diff:.3e}, all={max_all_diff:.3e}")
+    print(f"   10-step ({10 * dispatches_per_step}-stage) C99 vs Metal max |diff|: alpha={max_a_diff:.3e}, all={max_all_diff:.3e}")
 
     # Sensor indices on the 160 x 56 x 64 mesh (SPHERIC Test 2 coordinates: H4@x=0.582m, H2@x=2.228m, P1@(2.3955, -0.0255, 0.021)m)
     mid_y = ny // 2
@@ -302,8 +345,12 @@ def main():
     diag_bin = os.path.join(diag_dir, "bench_metal")
 
     history = []
+    vol_violations = []
     slices_xz = {}
+    poisson_residuals = {}
     snap_steps = {680: "impact_t042", 1040: "vertical_jet_t060", 1760: "overturning_t105"}
+    probe_steps = {0, 680, 1040, 1760}
+    probe_out = os.path.join(build_dir, "probe_if4.bin")
     tot_gpu_ms = 0.0
     tot_wall_ms = 0.0
 
@@ -330,6 +377,9 @@ def main():
         z_splash = float(np.max(z_g[wet_pts])) if np.any(wet_pts) else 0.0
         spd_max = float(np.max(np.sqrt(st[..., 4]**2 + st[..., 5]**2 + st[..., 6]**2)))
 
+        rel_dvol, v_err = eval_volume_drift(vol0, wv, args.max_vol_drift, f"marin step={step_num}")
+        if v_err is not None:
+            vol_violations.append(v_err)
         history.append({
             "step": step_num,
             "t_sec": round(t_s, 4),
@@ -340,7 +390,7 @@ def main():
             "box_fz_N": round(fz, 2),
             "Z_splash_m": round(z_splash, 4),
             "water_vol_m3": round(wv, 6),
-            "rel_vol_drift": (wv - vol0) / vol0,
+            "rel_vol_drift": rel_dvol,
             "diffuse_cells": blur_cells,
             "u_max_mps": round(spd_max, 3),
             "alpha_min": float(np.min(a3)),
@@ -348,10 +398,14 @@ def main():
         })
 
     print(
-        f"3. Running {total_steps}-step ({total_steps * DISPATCHES_PER_STEP:,} GPU dispatches = "
-        f"{total_steps * DISPATCHES_PER_STEP * n_cells / 1e9:.2f}B cell-dispatches, t = 0..1.25 s) MARIN Dam-Break..."
+        f"3. Running {total_steps}-step ({total_steps * dispatches_per_step:,} pipeline stages, t = 0..1.25 s) MARIN Dam-Break..."
     )
     record_step(0, cur_in, cells_np)
+    if probe_m and 0 in probe_steps:
+        subprocess.run([probe_m, cur_in, probe_out, "1"], capture_output=True, check=True)
+        res0 = compute_poisson_rel_residual(read_state_tensor(probe_out, nx, ny, nz))
+        poisson_residuals["step_0"] = res0
+        print(f"   [V1 Poisson residual @ step    0]: ||Ap - b|| / ||b|| = {res0:.3e}")
 
     for c_idx in range(1, n_chunks + 1):
         step_num = c_idx * chunk_steps
@@ -366,6 +420,11 @@ def main():
         os.replace(state_tmp, cur_in)
 
         record_step(step_num, cur_in, st_arr)
+        if probe_m and step_num in probe_steps:
+            subprocess.run([probe_m, cur_in, probe_out, "1"], capture_output=True, check=True)
+            res_k = compute_poisson_rel_residual(read_state_tensor(probe_out, nx, ny, nz))
+            poisson_residuals[f"step_{step_num}"] = res_k
+            print(f"   [V1 Poisson residual @ step {step_num:4d}]: ||Ap - b|| / ||b|| = {res_k:.3e}")
         h = history[-1]
         if c_idx % 10 == 0 or step_num in snap_steps:
             print(
@@ -386,9 +445,10 @@ def main():
                 "solid": ((sl_bc < -0.5) & (sl_bc > -1.75)).astype(int).tolist(),
             }
 
-    ms_per_step = tot_gpu_ms / total_steps
-    mcups = (total_steps * n_cells) / (tot_gpu_ms * 1000.0)
-    mdups = mcups * float(DISPATCHES_PER_STEP)
+    eff_ms = tot_wall_ms if use_pcg else tot_gpu_ms
+    ms_per_step = eff_ms / total_steps
+    mcups = (total_steps * n_cells) / (eff_ms * 1000.0)
+    mdups = mcups * float(dispatches_per_step)
     speedup = mc10["ms_per_step"] / ms_per_step
     min_bw_gbs = (mdups * 1e6 * 80.0) / 1e9
 
@@ -409,10 +469,11 @@ def main():
     rmse_h2 = float(np.sqrt(np.mean(np.square(h2_errs))))
     rmse_p1_plateau = float(np.sqrt(np.mean(np.square(p1_plateau_errs))))
 
-    parity_key = f"parity_10step_{10 * DISPATCHES_PER_STEP}disp"
+    parity_key = f"parity_10step_{10 * dispatches_per_step}disp"
     summary = {
         "benchmark": "Kleefsman et al. (2005) / SPHERIC Test 2 MARIN 3D Dam-Break With Instrumented Box",
         "experiment_source": _EXP_DATA["source"],
+        "poisson_solver": "4-level Exact-Galerkin MG-preconditioned Solver.pcg (tol=1e-6)" if use_pcg else f"{N_POISSON_SWEEPS}-sweep Heavy-Ball Jacobi",
         "grid": {
             "nx": nx, "ny": ny, "nz": nz,
             "cells": n_cells,
@@ -420,16 +481,16 @@ def main():
             "dx_m": round(dx, 6),
             "dt_s": dt,
             "total_steps": total_steps,
-            "dispatches_per_step": DISPATCHES_PER_STEP,
-            "poisson_sweeps_per_step": N_POISSON_SWEEPS,
-            "total_dispatches": total_steps * DISPATCHES_PER_STEP,
-            "total_cell_dispatches": total_steps * DISPATCHES_PER_STEP * n_cells,
+            "dispatches_per_step": dispatches_per_step,
+            "poisson_sweeps_per_step": 0 if use_pcg else N_POISSON_SWEEPS,
+            "total_dispatches": total_steps * dispatches_per_step,
+            "total_cell_dispatches": total_steps * dispatches_per_step * n_cells,
         },
         "vof_scheme": "Laminate 2-Pass Zalesak-MULES + 3D Isotropic CICSAM (2x sub-cycled, 0 extra memory)",
         "cpu_c99_1core": mc10,
         "gpu_metal_m1": {
             "steps": total_steps,
-            "dispatches_per_step": DISPATCHES_PER_STEP,
+            "dispatches_per_step": dispatches_per_step,
             "cells": n_cells,
             "gpu_ms": round(tot_gpu_ms, 2),
             "wall_ms": round(tot_wall_ms, 2),
@@ -439,6 +500,7 @@ def main():
         },
         "gpu_vs_cpu_speedup": round(speedup, 2),
         "conservative_dram_bw_gbs": round(min_bw_gbs, 2),
+        "poisson_rel_residuals": poisson_residuals,
         parity_key: {
             "max_alpha_diff": max_a_diff,
             "max_all_fields_diff": max_all_diff,
@@ -465,21 +527,28 @@ def main():
         },
         "history": history,
         "centerline_xz_slices": slices_xz,
+        "volume_drift_gate": {
+            "max_rel_drift": args.max_vol_drift,
+            "passed": len(vol_violations) == 0,
+            "violations": vol_violations,
+        },
     }
 
-    for tmpf in (init_bin, cur_in, out_c10, out_m10, diag_out):
+    for tmpf in (init_bin, cur_in, out_c10, out_m10, diag_out, probe_out):
         if os.path.exists(tmpf):
             os.remove(tmpf)
 
-    out_json = os.path.join(IF_DIR, "marin_highres_results.json")
+    out_json = os.path.join(IF_DIR, "marin_highres_pcg_results.json" if use_pcg else "marin_highres_results.json")
     with open(out_json, "w", encoding="utf-8") as f:
         json.dump(summary, f)
     print(
         f"\nSaved {out_json} ({os.path.getsize(out_json):,} bytes)!\n"
-        f"  M1 GPU = {mcups:.2f} MCUPS / {mdups:.2f} MDUPS ({speedup:.2f}x CPU, {min_bw_gbs:.2f} GB/s)\n"
+        f"  M1 GPU = {ms_per_step:.2f} ms/step ({mcups:.2f} MCUPS, {speedup:.2f}x CPU)\n"
         f"  P1_peak = {p1_peak:.2f} kPa @ {p1_peak_t:.3f}s (MARIN 1kHz: {_EXP_DATA['P1_raw_1000Hz_peak_kPa']:.2f} kPa, 25ms-avg: {_EXP_DATA['P1_25ms_avg_peak_kPa']:.2f} kPa @ {_EXP_DATA['P1_raw_1000Hz_peak_t_s']:.3f}s)\n"
         f"  RMSE vs official MARIN: H4 = {rmse_h4*1000:.1f} mm, H2 = {rmse_h2*1000:.1f} mm, P1 plateau (t>=0.5s) = {rmse_p1_plateau:.3f} kPa | u_max = {umax_all:.2f} m/s"
     )
+    if vol_violations:
+        raise RuntimeError("Volume conservation gate failed:\n  " + "\n  ".join(vol_violations))
 
 
 if __name__ == "__main__":

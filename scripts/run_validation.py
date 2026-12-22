@@ -19,6 +19,8 @@ Metal `df64`/`f32` GPU) against:
     - K2. Standard Wigley (L=2.5m) vs Kajitani et al. (1983) / ITTC (VALIDATION #2)
     - K3. Wigley Catamaran wave interference tau(S/L, Fn) (Insel & Molland 1992, VALIDATION #3A)
     - K4. Exact Digitized Southampton NPL 4b Catamaran spacing sweep (Molland et al. 1994, VALIDATION #35)
+    - K5. Kelvin wake (`k5_kelvin_wake`) energy-flux vs `k4`, Wehausen & Laitone stationary phase,
+          and 2D Fourier Kelvin Green's function (via `scripts/validate_kelvin_wake.py`)
   [ad]
     - AD1. `lam_ad/kochin_ad.lay` `kochinMeshRw` parity vs `k4_wave_resistance` + central-FD vertex
            gradient check on Thin Wigley panel mesh
@@ -58,6 +60,22 @@ MESH_DIR = os.path.join(VAL_DIR, "meshes")
 def write_f64(path: str, vals: list[float]) -> None:
     with open(path, "wb") as f:
         f.write(struct.pack(f"<{len(vals)}d", *vals))
+
+
+def require(cond: bool, msg: str) -> None:
+    """Hard runtime check that cannot be stripped by `python -O`."""
+    if not cond:
+        raise RuntimeError(msg)
+
+
+def parse_fault(stdout: str, stderr: str, ctx: str) -> int:
+    m = re.search(r"fault=0x([0-9a-fA-F]+)", stdout)
+    if m is None:
+        raise RuntimeError(
+            f"Missing fault=0x... line in runner output for {ctx}.\n"
+            f"stdout:\n{stdout}\nstderr:\n{stderr}"
+        )
+    return int(m.group(1), 16)
 
 
 def read_f64(path: str) -> list[float]:
@@ -110,8 +128,7 @@ class KernelCache:
             for k, v in dims.items():
                 cmd.append(f"{k}={v}")
         res = subprocess.run(cmd, check=True, capture_output=True, text=True)
-        m = re.search(r"fault=0x([0-9a-fA-F]+)", res.stdout)
-        flt = int(m.group(1), 16) if m else 0
+        flt = parse_fault(res.stdout, res.stderr, f"{corpus_rel}:{entry} ({backend})")
         return read_f64(out_bin), flt
 
 
@@ -281,7 +298,7 @@ def eval_kochin_rw(
             dims={"P": P},
             backend="c",
         )
-        assert flt_k1 == 0, f"k1_quad_gauss9 C99 fault=0x{flt_k1:x}"
+        require(flt_k1 == 0, f"k1_quad_gauss9 C99 fault=0x{flt_k1:x}")
         if "metal" in backends:
             q9_m, flt_k1m = cache.run(
                 "lam_kochin/kochin.lay",
@@ -290,8 +307,8 @@ def eval_kochin_rw(
                 dims={"P": P},
                 backend="metal",
             )
-            assert flt_k1m == 0, f"k1_quad_gauss9 Metal fault=0x{flt_k1m:x}"
-            assert max_vec_rel_err(q9_m, q9_c, 1e-10) < 1e-6, "k1_quad_gauss9 Metal vs C99 parity failed"
+            require(flt_k1m == 0, f"k1_quad_gauss9 Metal fault=0x{flt_k1m:x}")
+            require(max_vec_rel_err(q9_m, q9_c, 1e-10) < 1e-6, "k1_quad_gauss9 Metal vs C99 parity failed")
         if quad9_cache is not None:
             quad9_cache[mesh_id] = q9_c
 
@@ -322,7 +339,7 @@ def eval_kochin_rw(
             dims={"P": P, "W": 1, "M": M},
             backend=bk,
         )
-        assert flt == 0, f"k4_wave_resistance ({bk}) fault=0x{flt:x}"
+        require(flt == 0, f"k4_wave_resistance ({bk}) fault=0x{flt:x}")
         out[bk] = res[0]
     return out
 
@@ -351,7 +368,7 @@ def run_analytic_suite(cache: KernelCache, backends: list[str], gates: dict) -> 
         dims={"P": 1},
         backend="c",
     )
-    assert flt == 0
+    require(flt == 0, f"A1 k1_quad_gauss9 C99 fault=0x{flt:x}")
     nu = 9.80665 / (5.0 * 5.0)
     sigmas = [0.05 + 0.18 * i for i in range(16)]
     M = len(sigmas)
@@ -398,13 +415,16 @@ def run_analytic_suite(cache: KernelCache, backends: list[str], gates: dict) -> 
     sq_diag = math.sqrt(2.0) * 2.0 * a
     geom_flat = [c for p in sq_quad for c in p] + [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, sq_area, sq_diag]
 
-    def exact_square_bc(h: float) -> tuple[float, float]:
+    def exact_square_bc_a(a_half: float, h: float) -> tuple[float, float]:
         if h == 0.0:
-            b_ex = -(1.0 / (4.0 * math.pi)) * (8.0 * a * math.asinh(1.0))
+            b_ex = -(1.0 / (4.0 * math.pi)) * (8.0 * a_half * math.asinh(1.0))
             return b_ex, -0.5
-        s = math.atan((a * a) / (h * math.sqrt(2.0 * a * a + h * h)))
-        i_src = 8.0 * a * math.asinh(a / math.sqrt(a * a + h * h)) - 4.0 * h * s
+        s = math.atan((a_half * a_half) / (h * math.sqrt(2.0 * a_half * a_half + h * h)))
+        i_src = 8.0 * a_half * math.asinh(a_half / math.sqrt(a_half * a_half + h * h)) - 4.0 * h * s
         return -i_src / (4.0 * math.pi), (4.0 * s) / (4.0 * math.pi)
+
+    def exact_square_bc(h: float) -> tuple[float, float]:
+        return exact_square_bc_a(a, h)
 
     max_near_c = 0.0
     max_far_c = 0.0
@@ -413,7 +433,7 @@ def run_analytic_suite(cache: KernelCache, backends: list[str], gates: dict) -> 
         b_ex, c_ex = exact_square_bc(h)
         vals = [0.0, 0.0, h] + geom_flat + [1.0]
         r_c, f_c = cache.run("lam_froude/froude.lay", "f7_quad_1img", vals, backend="c")
-        assert f_c == 0
+        require(f_c == 0, f"A2 f7_quad_1img C99 fault=0x{f_c:x}")
         e_b = rel_err(r_c[0], b_ex)
         e_c = rel_err(r_c[1], c_ex)
         if h <= 1.0:
@@ -422,7 +442,7 @@ def run_analytic_suite(cache: KernelCache, backends: list[str], gates: dict) -> 
             max_far_c = max(max_far_c, e_b, e_c)
         if "metal" in backends:
             r_m, f_m = cache.run("lam_froude/froude.lay", "f7_quad_1img", vals, backend="metal")
-            assert f_m == 0
+            require(f_m == 0, f"A2 f7_quad_1img Metal fault=0x{f_m:x}")
             max_par_a2 = max(max_par_a2, max_vec_rel_err(r_m, r_c, 1e-10))
 
     ok_c = (max_near_c < 1e-11) and (max_far_c < 2e-3)
@@ -435,21 +455,58 @@ def run_analytic_suite(cache: KernelCache, backends: list[str], gates: dict) -> 
         if not ok_m:
             failures.append(f"A2 square-panel Metal vs C99: {max_par_a2:.3e}")
 
-    # A3. VALIDATION #20 — Wieselsberger rigid-lid / zero-potential free-surface duality + f1_froude_weights
-    # With imgW=+1 (rigid lid) and imgW=-1 (zero potential), 0.5*(phi_gnd + phi_fs) == phi_inf identically!
-    pt_d = [0.6, 0.3, -0.4]
-    sub_quad = [[-0.2, -0.2, -0.8], [0.2, -0.2, -0.8], [0.2, 0.2, -0.8], [-0.2, 0.2, -0.8]]
-    sub_geom = [c for p in sub_quad for c in p] + [0.0, 0.0, -0.8, 0.0, 0.0, 1.0, 0.16, 0.4 * math.sqrt(2.0)]
+    # A3. VALIDATION #20 — Method-of-Images physical verification (Wieselsberger rigid lid,
+    # zero-potential free surface, exact analytic image superposition, and y-symmetry plane BC).
+    # Horizontal square [-0.2, 0.2]^2 at z = -0.8, normal +z; free surface at z = 0 (twoSurfZ = 0.0).
+    a_sub = 0.2
+    sub_quad = [[-a_sub, -a_sub, -0.8], [a_sub, -a_sub, -0.8], [a_sub, a_sub, -0.8], [-a_sub, a_sub, -0.8]]
+    sub_geom = [c for p in sub_quad for c in p] + [0.0, 0.0, -0.8, 0.0, 0.0, 1.0, 4.0 * a_sub * a_sub, 2.0 * a_sub * math.sqrt(2.0)]
+    # Exact on-axis analytic superposition at z_q = -0.4: real panel at h1 = 0.4, z-image at h2 = 1.2 (normal -z -> same C sign)
+    b1, c1 = exact_square_bc_a(a_sub, 0.4)
+    b2, c2 = exact_square_bc_a(a_sub, 1.2)
+    ex_gnd = [b1 + b2, c1 + c2]
+    ex_fs = [b1 - b2, c1 - c2]
+    # Off-axis panel shifted to y_c = 0.5 for y-symmetry plane verification at y = 0
+    y_quad = [[-a_sub, 0.5 - a_sub, -0.8], [a_sub, 0.5 - a_sub, -0.8], [a_sub, 0.5 + a_sub, -0.8], [-a_sub, 0.5 + a_sub, -0.8]]
+    y_geom = [c for p in y_quad for c in p] + [0.0, 0.5, -0.8, 0.0, 0.0, 1.0, 4.0 * a_sub * a_sub, 2.0 * a_sub * math.sqrt(2.0)]
+
     for bk in backends:
-        r_gnd, f1 = cache.run("lam_froude/froude.lay", "f2_katz_plotkin_4img", pt_d + sub_geom + [1.0, 1.0, 0.0, 1.0, 0.0], backend=bk)
-        r_fs, f2 = cache.run("lam_froude/froude.lay", "f2_katz_plotkin_4img", pt_d + sub_geom + [-1.0, 1.0, 0.0, 1.0, 0.0], backend=bk)
-        r_inf, f3 = cache.run("lam_froude/froude.lay", "f2_katz_plotkin_4img", pt_d + sub_geom + [0.0, 1.0, 0.0, 0.0, 0.0], backend=bk)
-        avg = [0.5 * (r_gnd[0] + r_fs[0]), 0.5 * (r_gnd[1] + r_fs[1])]
-        err_d = max_vec_rel_err(avg, r_inf, 1e-10)
-        ok_d = (f1 == 0 and f2 == 0 and f3 == 0 and err_d < 1e-6)
-        print(f"  [{'PASS' if ok_d else 'FAIL'}] A3 Wieselsberger free-surface duality ({bk:5s}): max_rel={err_d:.3e}")
-        if not ok_d:
-            failures.append(f"A3 duality ({bk}): err={err_d:.3e}")
+        tol_a3 = 1e-11 if bk == "c" else 5e-6
+        # (1) Exact on-axis analytic rigid-lid (+1) and zero-potential (-1) image superposition
+        r_gnd, f1 = cache.run("lam_froude/froude.lay", "f2_katz_plotkin_4img", [0.0, 0.0, -0.4] + sub_geom + [1.0, 1.0, 0.0, 1.0, 0.0], backend=bk)
+        r_fs, f2 = cache.run("lam_froude/froude.lay", "f2_katz_plotkin_4img", [0.0, 0.0, -0.4] + sub_geom + [-1.0, 1.0, 0.0, 1.0, 0.0], backend=bk)
+        err_gnd = max_vec_rel_err(r_gnd, ex_gnd, 1e-10)
+        err_fs = max_vec_rel_err(r_fs, ex_fs, 1e-10)
+        # (2) Off-axis free-surface boundary conditions on z = 0: phi_fs(z=0) == 0 and d(phi_gnd)/dz|_{z=0} == 0
+        r_fs_surf, f3 = cache.run("lam_froude/froude.lay", "f2_katz_plotkin_4img", [0.6, 0.3, 0.0] + sub_geom + [-1.0, 1.0, 0.0, 1.0, 0.0], backend=bk)
+        dz_bc = 1e-4 if bk == "c" else 2e-3
+        r_gp, f4 = cache.run("lam_froude/froude.lay", "f2_katz_plotkin_4img", [0.6, 0.3, +dz_bc] + sub_geom + [1.0, 1.0, 0.0, 1.0, 0.0], backend=bk)
+        r_gm, f5 = cache.run("lam_froude/froude.lay", "f2_katz_plotkin_4img", [0.6, 0.3, -dz_bc] + sub_geom + [1.0, 1.0, 0.0, 1.0, 0.0], backend=bk)
+        err_fs_bc = max(abs(r_fs_surf[0]), abs(r_fs_surf[1]))
+        err_gnd_neumann = max(abs(r_gp[0] - r_gm[0]), abs(r_gp[1] - r_gm[1])) / (2.0 * dz_bc)
+        # (3) y-symmetry plane check on y = 0: ySym=True doubles the contribution of an off-centerline panel
+        r_ys1, f6 = cache.run("lam_froude/froude.lay", "f2_katz_plotkin_4img", [0.6, 0.0, -0.4] + y_geom + [0.0, 1.0, 1.0, 0.0, 0.0], backend=bk)
+        r_ys0, f7 = cache.run("lam_froude/froude.lay", "f2_katz_plotkin_4img", [0.6, 0.0, -0.4] + y_geom + [0.0, 1.0, 0.0, 0.0, 0.0], backend=bk)
+        err_ysym = max_vec_rel_err(r_ys1, [2.0 * r_ys0[0], 2.0 * r_ys0[1]], 1e-10)
+        tol_neumann = 1e-8 if bk == "c" else 2e-4
+        ok_a3 = (
+            (f1 == 0 and f2 == 0 and f3 == 0 and f4 == 0 and f5 == 0 and f6 == 0 and f7 == 0)
+            and (err_gnd < tol_a3)
+            and (err_fs < tol_a3)
+            and (err_fs_bc < tol_a3)
+            and (err_gnd_neumann < tol_neumann)
+            and (err_ysym < tol_a3)
+        )
+        print(
+            f"  [{'PASS' if ok_a3 else 'FAIL'}] A3 Method-of-Images analytic BCs ({bk:5s}): "
+            f"gnd_rel={err_gnd:.2e}, fs_rel={err_fs:.2e}, fs_z0={err_fs_bc:.2e}, "
+            f"lid_dphi/dz={err_gnd_neumann:.2e}, ySym_rel={err_ysym:.2e}"
+        )
+        if not ok_a3:
+            failures.append(
+                f"A3 Method-of-Images ({bk}): gnd={err_gnd:.2e}, fs={err_fs:.2e}, "
+                f"fs_z0={err_fs_bc:.2e}, lid_neumann={err_gnd_neumann:.2e}, ySym={err_ysym:.2e}"
+            )
 
     # Extreme G2 geometry cases on f7_quad_1img (near-waterline z=-1e-4, thin AR=50 foil panel, transom corner)
     extreme_cases = [
@@ -481,7 +538,7 @@ def run_analytic_suite(cache: KernelCache, backends: list[str], gates: dict) -> 
 
 def pad_poly8(poly: list[tuple[float, float]]) -> list[float]:
     pts = list(poly)
-    assert 3 <= len(pts) <= 8
+    require(3 <= len(pts) <= 8, f"pad_poly8 expects 3..8 vertices, got {len(pts)}")
     while len(pts) < 8:
         pts.append(pts[-1])
     return [c for p in pts for c in p]
@@ -489,7 +546,7 @@ def pad_poly8(poly: list[tuple[float, float]]) -> list[float]:
 
 def pad_stations9(stations: list[tuple[float, list[tuple[float, float]]]]) -> list[float]:
     sts = list(stations)
-    assert 2 <= len(sts) <= 9
+    require(2 <= len(sts) <= 9, f"pad_stations9 expects 2..9 stations, got {len(sts)}")
     while len(sts) < 9:
         sts.append(sts[-1])
     out: list[float] = []
@@ -585,12 +642,14 @@ def run_hydro_suite(cache: KernelCache, backends: list[str], baselines: dict, ga
         res_h1[bk] = out
         vol, cbx, cby, cbz, bml = out
         ev = rel_err(vol, v_poly_exact)
+        ev_smooth = (vol - b_w["V_exact_m3"]) / b_w["V_exact_m3"]
         ez = rel_err(cbz, zcb_poly_exact)
         eb = rel_err(bml, bml_poly_exact)
         ok = (flt == 0) and (ev < 5e-4) and (ez < 5e-4) and (eb < 5e-4) and (abs(cbx) < 1e-12) and (abs(cby) < 1e-12)
         print(
-            f"  [{'PASS' if ok else 'FAIL'}] H1 Wigley M1 hydrostatics ({bk:5s}, S={S}): "
-            f"V={vol:.6f} (err={ev:.2e}), zCB={cbz:.6f} (err={ez:.2e}), BM_L={bml:.4f} (err={eb:.2e})"
+            f"  [{'PASS' if ok else 'FAIL'}] H1 Wigley M1 hydrostatics ({bk:5s}, S={S}, 7-vtx poly): "
+            f"V={vol:.6f} (vs 7-vtx exact {v_poly_exact:.6f}: {ev:.2e}; vs smooth analytic {b_w['V_exact_m3']:.4f}: {ev_smooth:+.2%}), "
+            f"zCB={cbz:.6f} (poly_err={ez:.2e}), BM_L={bml:.4f} (poly_err={eb:.2e})"
         )
         if not ok:
             failures.append(f"H1 Wigley M1 ({bk}): ev={ev:.2e}, ez={ez:.2e}, eb={eb:.2e}")
@@ -704,7 +763,7 @@ def run_hydro_suite(cache: KernelCache, backends: list[str], baselines: dict, ga
             st_flat.append(x)
             st_flat.extend(pad_poly8(poly))
         out, flt = cache.run("lam_hydro/hydrostatics.lay", "m1_hull_hydro_bml", st_flat + [0.0, 0.0], dims={"S": len(xs_n)}, backend="c")
-        assert flt == 0
+        require(flt == 0, f"H3 m1_hull_hydro_bml ({m_name}) fault=0x{flt:x}")
         vol = out[0]
         cb = vol / (L_npl * B_m * T_m)
         slend = L_npl / (vol ** (1.0 / 3.0))
@@ -751,15 +810,16 @@ def run_kochin_suite(cache: KernelCache, backends: list[str], baselines: dict, g
     if not ok_k1:
         failures.append(f"K1 Michell: max_err={100*k1_max_err:.3f}%, metal_par={k1_max_par:.3e}")
 
-    # K2. VALIDATION #2 — Standard Wigley (L=2.5m) vs Kajitani et al. (1983) / 17th ITTC
+    # K2. VALIDATION #2 — Standard Wigley (L=2.5m): port-regression vs Chine Kochin + Kajitani (1983) EFD trend
     kaj = json.load(open(os.path.join(MESH_DIR, "wigley_kajitani.json")))
     L2, rho2, g2, S2 = kaj["L_m"], kaj["density"], kaj["gravity"], kaj["wetted_surface_m2"]
-    print("  K2. Standard Wigley (L=2.5m) vs Kajitani et al. (1983) / ITTC:")
+    print("  K2. Standard Wigley (L=2.5m) [PORT-REGRESSION vs Chine + Kajitani 1983 EFD trend]:")
     print("      Fn     | Cw_EFD*1e3 | Lam C99*1e3 | Chine Ref*1e3 | Ratio vs EFD | Metal vs C99")
     cw_by_fn = {}
     k2_max_base_err = 0.0
     k2_max_par = 0.0
     k2_plaus_ok = True
+    k2_gate_chine = float(gates.get("M1_kajitani_vs_chine_rel", 0.02))
     for pt in baselines["m1_baselines"]["wigley_kajitani_kochin"]["points"]:
         fn = pt["Fn"]
         U = fn * math.sqrt(g2 * L2)
@@ -774,16 +834,21 @@ def run_kochin_suite(cache: KernelCache, backends: list[str], baselines: dict, g
         k2_max_par = max(k2_max_par, par)
         print(f"      {fn:.3f}  | {pt['Cw_ref_e3']:10.2f} | {cw_e3:11.4f} | {pt['Cw_chine_kochin_e3']:13.4f} | {ratio:12.4f} | {par:.3e}")
     hump_ok = (cw_by_fn[0.316] > cw_by_fn[0.250]) and (cw_by_fn[0.408] > cw_by_fn[0.316])
-    ok_k2 = k2_plaus_ok and hump_ok and (k2_max_base_err < 0.02) and (k2_max_par < gates["G2_backend_parity_rel"])
-    print(f"  [{'PASS' if ok_k2 else 'FAIL'}] K2 Kajitani Wigley: hump_ok={hump_ok}, max_vs_Chine={100*k2_max_base_err:.3f}%, Metal_vs_C={k2_max_par:.3e}\n")
+    ok_k2 = k2_plaus_ok and hump_ok and (k2_max_base_err < k2_gate_chine) and (k2_max_par < gates["G2_backend_parity_rel"])
+    print(
+        f"  [{'PASS' if ok_k2 else 'FAIL'}] K2 Kajitani Wigley [port-regression]: "
+        f"hump_ok={hump_ok}, max_vs_Chine={100*k2_max_base_err:.3f}% (gate <= {100*k2_gate_chine:.1f}%), "
+        f"EFD_ratio_range=[{min(cw_by_fn[p['Fn']]/p['Cw_ref_e3'] for p in baselines['m1_baselines']['wigley_kajitani_kochin']['points']):.2f}, "
+        f"{max(cw_by_fn[p['Fn']]/p['Cw_ref_e3'] for p in baselines['m1_baselines']['wigley_kajitani_kochin']['points']):.2f}], Metal_vs_C={k2_max_par:.3e}\n"
+    )
     if not ok_k2:
         failures.append(f"K2 Kajitani: hump_ok={hump_ok}, base_err={k2_max_base_err:.4f}, metal_par={k2_max_par:.3e}")
 
-    # K3. VALIDATION #3A — Wigley Catamaran Wave Interference (Insel & Molland 1992)
+    # K3. VALIDATION #3A — Wigley Catamaran Wave Interference: port-regression vs Chine Kochin
     wcat = json.load(open(os.path.join(MESH_DIR, "wigley_catamaran.json")))
     Lc, rhoc, gc = wcat["L_m"], wcat["density"], wcat["gravity"]
-    print("  K3. Wigley Catamaran Wave Interference tau = Cw_cat / Cw_mono (Insel & Molland 1992):")
-    print("      Fn   | tau(0.2) [ref]  | tau(0.3) [ref]  | tau(0.4) [ref]  | Metal vs C99")
+    print("  K3. Wigley Catamaran Wave Interference tau = Cw_cat / Cw_mono [PORT-REGRESSION vs Chine]:")
+    print("      Fn   | tau(0.2) [Chine] | tau(0.3) [Chine] | tau(0.4) [Chine] | Metal vs C99")
     k3_max_base_err = 0.0
     k3_max_par = 0.0
     peak_tau02 = 0.0
@@ -808,9 +873,9 @@ def run_kochin_suite(cache: KernelCache, backends: list[str], baselines: dict, g
         if abs(fn - 0.50) < 1e-6:
             tau_fn050 = taus
         print(
-            f"      {fn:.2f} | {taus['s0.2']:.3f} [{row['s0.2']:.3f}]   | "
-            f"{taus['s0.3']:.3f} [{row['s0.3']:.3f}]   | "
-            f"{taus['s0.4']:.3f} [{row['s0.4']:.3f}]   | {row_par:.3e}"
+            f"      {fn:.2f} | {taus['s0.2']:.3f} [{row['s0.2']:.3f}]    | "
+            f"{taus['s0.3']:.3f} [{row['s0.3']:.3f}]    | "
+            f"{taus['s0.4']:.3f} [{row['s0.4']:.3f}]    | {row_par:.3e}"
         )
     ok_k3 = (
         (peak_tau02 > 1.35)
@@ -819,22 +884,25 @@ def run_kochin_suite(cache: KernelCache, backends: list[str], baselines: dict, g
         and (k3_max_par < gates["G2_backend_parity_rel"])
     )
     print(
-        f"  [{'PASS' if ok_k3 else 'FAIL'}] K3 Wigley Catamaran interference: "
+        f"  [{'PASS' if ok_k3 else 'FAIL'}] K3 Wigley Catamaran interference [port-regression]: "
         f"max_vs_Chine={100*k3_max_base_err:.3f}% (gate <= {100*gates['M1_catamaran_tau_vs_baseline_rel']:.2f}%), Metal_vs_C={k3_max_par:.3e}\n"
     )
     if not ok_k3:
         failures.append(f"K3 Wigley catamaran: base_err={100*k3_max_base_err:.3f}%, metal_par={k3_max_par:.3e}")
 
-    # K4. VALIDATION #35 — Exact Digitized Southampton NPL 4b Catamaran Spacing Sweep (Report 71)
+    # K4. VALIDATION #35 — Digitized Southampton NPL 4b Catamaran Spacing Sweep: port-regression vs Chine + EFD gate (Report 71)
     npl_cat = json.load(open(os.path.join(MESH_DIR, "npl4b_catamaran.json")))
     Ln, rhon, gn = npl_cat["L_m"], npl_cat["density"], npl_cat["gravity"]
     tr_mode = npl_cat.get("transom_closure", "auto")
     s_one = npl_cat["ref_wetted_surface_one_hull_m2"]
     b_npl = baselines["m1_baselines"]["npl4b_catamaran_tau"]
-    print("  K4. Exact Digitized Southampton NPL 4b Catamaran Spacing Sweep (Report 71):")
-    print("      Fn   | Config | tau_Lam | tau_Chine | tau_EFD | Metal vs C99")
+    k4_gate_chine = float(gates.get("M1_npl4b_tau_vs_chine_rel", 0.02))
+    k4_gate_efd = float(gates.get("M1_npl4b_tau_vs_efd_rel", 0.15))
+    print("  K4. Digitized Southampton NPL 4b Catamaran Sweep [PORT-REGRESSION vs Chine + EFD vs Report 71]:")
+    print("      Fn   | Config | tau_Lam | tau_Chine | tau_EFD | Err vs EFD | Metal vs C99")
     k4_max_par = 0.0
     k4_max_base_err = 0.0
+    k4_max_efd_err = 0.0
     npl_tau_050 = {}
     for fn in (0.50, 0.80):
         U = fn * math.sqrt(gn * Ln)
@@ -853,20 +921,56 @@ def run_kochin_suite(cache: KernelCache, backends: list[str], baselines: dict, g
             ref_chine = b_npl[key_fn]["tau_kochin"][cfg]
             ref_efd = b_npl[key_fn]["tau_efd"][cfg]
             k4_max_base_err = max(k4_max_base_err, rel_err(tau, ref_chine))
+            efd_err = (tau - ref_efd) / ref_efd
+            k4_max_efd_err = max(k4_max_efd_err, abs(efd_err))
             par = rel_err(rw_c["metal"], rw_c["c"]) if "metal" in rw_c else 0.0
             k4_max_par = max(k4_max_par, par)
-            print(f"      {fn:.2f} | {cfg:6s} | {tau:7.3f} | {ref_chine:9.3f} | {ref_efd:7.3f} | {par:.3e}")
+            print(f"      {fn:.2f} | {cfg:6s} | {tau:7.3f} | {ref_chine:9.3f} | {ref_efd:7.3f} | {100*efd_err:+9.2f}% | {par:.3e}")
     mono_decay_ok = (
         npl_tau_050["s0.2"] > npl_tau_050["s0.3"] > npl_tau_050["s0.4"] > npl_tau_050["s0.5"] > 1.0
     )
-    # Note: slight interpolation difference (bilinear vs cubic Z-spline) on digitized NPL 4b offsets is <= 1%
-    ok_k4 = mono_decay_ok and (k4_max_base_err < 0.02) and (k4_max_par < gates["G2_backend_parity_rel"])
+    # Note: slight interpolation difference (bilinear vs cubic Z-spline) on digitized NPL 4b offsets is <= 2%
+    ok_k4 = (
+        mono_decay_ok
+        and (k4_max_base_err <= k4_gate_chine)
+        and (k4_max_efd_err <= k4_gate_efd)
+        and (k4_max_par < gates["G2_backend_parity_rel"])
+    )
     print(
         f"  [{'PASS' if ok_k4 else 'FAIL'}] K4 NPL 4b Catamaran: monotonic_decay={mono_decay_ok}, "
-        f"max_vs_Chine={100*k4_max_base_err:.3f}%, Metal_vs_C={k4_max_par:.3e}\n"
+        f"max_vs_Chine={100*k4_max_base_err:.3f}% (gate <= {100*k4_gate_chine:.1f}%), "
+        f"max_vs_EFD={100*k4_max_efd_err:.2f}% (gate <= {100*k4_gate_efd:.1f}%), Metal_vs_C={k4_max_par:.3e}\n"
     )
     if not ok_k4:
-        failures.append(f"K4 NPL 4b: monotonic={mono_decay_ok}, base_err={100*k4_max_base_err:.3f}%, metal_par={k4_max_par:.3e}")
+        failures.append(
+            f"K4 NPL 4b: monotonic={mono_decay_ok}, base_err={100*k4_max_base_err:.3f}%, "
+            f"efd_err={100*k4_max_efd_err:.2f}%, metal_par={k4_max_par:.3e}"
+        )
+
+    # K5. Independent Kelvin wake (`k5_kelvin_wake`) energy-flux, stationary-phase, and 2D Fourier Green's fn checks
+    from validate_kelvin_wake import run_kelvin_wake_validation
+
+    print("  K5. Kelvin Wake Free-Surface Elevation (`k5_kelvin_wake`) Physics & Energy-Flux Self-Consistency:")
+    primary_bk = "c" if "c" in backends else backends[0]
+
+    def _run_kochin(bk: str):
+        def _fn(entry: str, vals: list[float], dims: dict[str, int]) -> list[float]:
+            out, flt = cache.run("lam_kochin/kochin.lay", entry, vals, dims=dims, backend=bk)
+            require(flt == 0, f"K5 {entry} ({bk}) fault=0x{flt:x}")
+            return out
+        return _fn
+
+    metal_fn = _run_kochin("metal") if ("metal" in backends and primary_bk != "metal") else None
+    failures.extend(
+        run_kelvin_wake_validation(
+            _run_kochin(primary_bk),
+            backend_label=primary_bk,
+            metal_run_kernel=metal_fn,
+            metal_parity_gate=gates["G2_backend_parity_rel"],
+            indent="    ",
+        )
+    )
+    print()
 
     return failures
 
@@ -908,7 +1012,7 @@ def run_ad_suite(cache: KernelCache, backends: list[str], gates: dict) -> list[s
     rw_ad = {}
     for bk in backends:
         out, flt = cache.run("lam_ad/kochin_ad.lay", "kochinMeshRw", in_mesh_rw, dims={"P": P, "W": 1, "M": M}, backend=bk)
-        assert flt == 0
+        require(flt == 0, f"AD1a kochinMeshRw ({bk}) fault=0x{flt:x}")
         rw_ad[bk] = out[0]
     err_k4 = rel_err(rw_ad["c"], rw_k4["c"])
     par_ad = rel_err(rw_ad["metal"], rw_ad["c"]) if "metal" in rw_ad else 0.0
@@ -920,17 +1024,17 @@ def run_ad_suite(cache: KernelCache, backends: list[str], gates: dict) -> list[s
     # AD1b: Full reverse-mode vertex gradient via ad0 -> ad1 -> ad2 vs central FD on representative panels
     # (Exhaustive G4 across all coordinates is already enforced by `lam check -grad` on `kochin_ad.lay`!)
     ad0_out, f0 = cache.run("lam_ad/kochin_ad.lay", "ad0_prep_panels", qm_flat + gl_ctx, dims={"P": P}, backend="c")
-    assert f0 == 0
+    require(f0 == 0, f"AD1b ad0_prep_panels fault=0x{f0:x}")
     ad1_out, f1 = cache.run("lam_ad/kochin_ad.lay", "ad1_mode_adjoints", ad0_out + wake_dummy + wave_params + sw_flat, dims={"P": P, "W": 1, "M": M}, backend="c")
-    assert f1 == 0
+    require(f1 == 0, f"AD1b ad1_mode_adjoints fault=0x{f1:x}")
     # ad2 inputs: quadsWithMeta(P*16), glCtx(28), modeAdjoints(M*10)
     ad2_in = qm_flat + gl_ctx + ad1_out
     grad_c, f2 = cache.run("lam_ad/kochin_ad.lay", "ad2_mesh_vertex_grad", ad2_in, dims={"P": P, "M": M}, backend="c")
-    assert f2 == 0
+    require(f2 == 0, f"AD1b ad2_mesh_vertex_grad C99 fault=0x{f2:x}")
     par_grad = 0.0
     if "metal" in backends:
         grad_m, f2m = cache.run("lam_ad/kochin_ad.lay", "ad2_mesh_vertex_grad", ad2_in, dims={"P": P, "M": M}, backend="metal")
-        assert f2m == 0
+        require(f2m == 0, f"AD1b ad2_mesh_vertex_grad Metal fault=0x{f2m:x}")
         par_grad = max_vec_rel_err(grad_m, grad_c, floor=1e-6)
 
     # Central FD check on 18 vertex coordinates (bow, midship, stern; x, y, z) through full kochinMeshRw
@@ -944,8 +1048,9 @@ def run_ad_suite(cache: KernelCache, backends: list[str], gates: dict) -> list[s
                 grad_idx = p_idx * 12 + v_idx * 3 + ax
                 qmp = list(qm_flat); qmp[qm_idx] += h_fd
                 qmm = list(qm_flat); qmm[qm_idx] -= h_fd
-                rp, _ = cache.run("lam_ad/kochin_ad.lay", "kochinMeshRw", qmp + gl_ctx + wake_dummy + wave_params + sw_flat, dims={"P": P, "W": 1, "M": M}, backend="c")
-                rm, _ = cache.run("lam_ad/kochin_ad.lay", "kochinMeshRw", qmm + gl_ctx + wake_dummy + wave_params + sw_flat, dims={"P": P, "W": 1, "M": M}, backend="c")
+                rp, fp = cache.run("lam_ad/kochin_ad.lay", "kochinMeshRw", qmp + gl_ctx + wake_dummy + wave_params + sw_flat, dims={"P": P, "W": 1, "M": M}, backend="c")
+                rm, fm = cache.run("lam_ad/kochin_ad.lay", "kochinMeshRw", qmm + gl_ctx + wake_dummy + wave_params + sw_flat, dims={"P": P, "W": 1, "M": M}, backend="c")
+                require(fp == 0 and fm == 0, f"AD1b FD kochinMeshRw fault: fp=0x{fp:x}, fm=0x{fm:x}")
                 fd = (rp[0] - rm[0]) / (2.0 * h_fd)
                 ad_val = grad_c[grad_idx]
                 if abs(fd) > 1e-6:

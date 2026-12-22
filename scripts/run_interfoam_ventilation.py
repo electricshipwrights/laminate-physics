@@ -17,7 +17,7 @@ import os
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lam_cli import find_lam_bin
-from lam_sim import compile_kernel, compile_pipeline
+from lam_sim import compile_kernel, compile_pipeline, eval_volume_drift, parse_fault_bits
 import re
 import struct
 import subprocess
@@ -27,13 +27,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IF_DIR = os.path.join(ROOT, "lam_interfoam")
 CORPUS = os.path.join(IF_DIR, "interfoam.lay")
 PROBS = os.path.join(IF_DIR, "problems.json")
-SCHEDULE = (
-    "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:14,"
-    "if1a_cicsam_limiters:1,if1b_cicsam_advance:1,"
-    "if1a_cicsam_limiters:1,if1b_cicsam_advance:1,"
-    "if5_vel_correct:1"
-)
-DISP_PER_STEP = 21
+SCHEDULE = "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:14,if5_vof_vel_step:1"
+DISP_PER_STEP = 17
 
 GRAV = 9.81
 RHO_A = 1.2
@@ -49,6 +44,7 @@ def parse_pipe_metrics(stdout):
     )
     if not m:
         raise RuntimeError(f"Could not parse pipeline output:\n{stdout}")
+    flt = parse_fault_bits(stdout, "pipe")
     return {
         "steps": int(m.group(1)),
         "dispatches_per_step": int(m.group(2)),
@@ -58,6 +54,7 @@ def parse_pipe_metrics(stdout):
         "ms_per_step": float(m.group(7)),
         "mcups": float(m.group(8)),
         "mdups": float(m.group(9)),
+        "fault": flt,
     }
 
 
@@ -264,6 +261,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--compile-only", action="store_true")
     ap.add_argument("--force-compile", action="store_true")
+    ap.add_argument("--max-vol-drift", type=float, default=0.05, help="Fail if |dV/V0| exceeds this relative threshold")
     args = ap.parse_args()
 
     nx, ny, nz = 192, 72, 80
@@ -331,6 +329,7 @@ def main():
     n_chunks = total_steps // chunk_steps
 
     cases_out = {}
+    vol_violations = []
     cur_in = os.path.join(build_dir, "case_in.bin")
     state_tmp = os.path.join(build_dir, "case_state.bin")
     diag_out = os.path.join(build_dir, "case_diag.bin")
@@ -338,6 +337,7 @@ def main():
     for c_key, c_label, h_oc, c_alpha in CASES:
         print(f"\n=== Running 1.11M-Cell Case `{c_key}`: {c_label} ({total_steps} steps = {total_steps * DISP_PER_STEP:,} dispatches) ===")
         cells_np, in_foil, in_strut, z_ref, z_foil, x_g, y_g, z_g = build_1m_towing_state(nx, ny, nz, dx, u_inf, h_oc)
+        vol0 = float(np.sum(cells_np[..., 0], dtype=np.float64) * (dx ** 3))
         cfg = (dt, dx, u_inf, c_alpha, 0.75, 0.45)
         tail = pack_tail_bytes(dims, cfg)
         write_full_input(cur_in, cells_np, tail)
@@ -356,18 +356,23 @@ def main():
                 fa.write(tail)
             os.replace(state_tmp, cur_in)
 
-            subprocess.run([diag_m, cur_in, diag_out, "1"], capture_output=True, check=True)
+            r_dg = subprocess.run([diag_m, cur_in, diag_out, "1"], capture_output=True, text=True, check=True)
+            parse_fault_bits(r_dg.stdout, f"ventilation/{c_key} diag step={step_num}")
             with open(diag_out, "rb") as fd:
                 wv, ke, px, pz, fx, fz = struct.unpack("<6f", fd.read(24))
+            rel_dvol, v_err = eval_volume_drift(vol0, wv, args.max_vol_drift, f"ventilation/{c_key} step={step_num}")
+            if v_err is not None:
+                vol_violations.append(v_err)
             hist.append({
                 "step": step_num,
                 "t_sec": round(step_num * dt, 4),
                 "water_vol_m3": round(wv, 5),
+                "rel_vol_drift": rel_dvol,
                 "craft_drag_fx_N": round(fx, 2),
                 "craft_lift_fz_N": round(fz, 2),
                 "kinetic_energy_J": round(ke, 2),
             })
-            print(f"   step {step_num:3d} (t={step_num*dt:.3f}s): Drag Fx={fx:7.2f} N, Lift Fz={fz:7.2f} N, Vol={wv:.4f} m^3")
+            print(f"   step {step_num:3d} (t={step_num*dt:.3f}s): Drag Fx={fx:7.2f} N, Lift Fz={fz:7.2f} N, Vol={wv:.4f} m^3 (dV/V0={rel_dvol:+.2e})")
 
         st_final = read_state_tensor(cur_in, nx, ny, nz)
         analysis = analyze_final_state(st_final, in_foil, in_strut, dx, z_ref, u_inf, z_g, x_g, y_g)
@@ -438,12 +443,19 @@ def main():
             "max_all_fields_diff": max_all_diff5,
         },
         "cases": cases_out,
+        "volume_drift_gate": {
+            "max_rel_drift": args.max_vol_drift,
+            "passed": len(vol_violations) == 0,
+            "violations": vol_violations,
+        },
     }
 
     out_json = os.path.join(IF_DIR, "ventilation_1m_results.json")
     with open(out_json, "w", encoding="utf-8") as f:
         json.dump(summary, f)
     print(f"\nSaved {out_json} ({os.path.getsize(out_json):,} bytes)! Peak 1.11M-cell M1 GPU = {best_mdups:.2f} MDUPS ({speedup:.2f}x CPU)!")
+    if vol_violations:
+        raise RuntimeError("Volume conservation gate failed:\n  " + "\n  ".join(vol_violations))
 
 
 if __name__ == "__main__":

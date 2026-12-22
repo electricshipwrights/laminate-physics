@@ -159,7 +159,14 @@ def classify_point(brick: dict, b_raw, demi: float) -> str:
     ox, oy, oz = brick["fine_origin"]
     hx, hy, hz = brick["fine_spacing"]
     ux, uy, uz = (bx - ox) / hx, (by - oy) / hy, (bz - oz) / hz
-    if 0.0 <= ux <= nx - 1 and 0.0 <= uy <= ny - 1 and 0.0 <= uz <= nz - 1:
+    eps_x = (nx - 1) * 1e-6 + 1e-6
+    eps_y = (ny - 1) * 1e-6 + 1e-6
+    eps_z = (nz - 1) * 1e-6 + 1e-6
+    if (
+        -eps_x <= ux <= (nx - 1) + eps_x
+        and -eps_y <= uy <= (ny - 1) + eps_y
+        and -eps_z <= uz <= (nz - 1) + eps_z
+    ):
         B = brick["block_size"]
         bdx, bdy, bdz = brick["block_dims"]
         ix = max(0, min(nx - 1, int(math.floor(ux + 0.5))))
@@ -298,12 +305,83 @@ def build_fixtures():
     regimes3 = [classify_point(brick3, b, demi3) for b in b_targets3]
     assert regimes3[:2] == ["fine", "fine"] and "inactive_coarse" in regimes3 and "outer_coarse" in regimes3, regimes3
 
+    # --- Test 4: Exact upper-face rounding regression (PR #49 review) ---
+    # F64: nx=25, ny=4, nz=4, spacing=0.055, origin=0 -> both 24*0.055*(1/0.055) > 24 and 3*0.055*(1/0.055) > 3.
+    # Fine pool = 1.0, coarse = 5.0; exact upper-face points must stay on fine (1.0), exterior (+1 cell) on coarse (5.0).
+    nx4, ny4, nz4, b4 = 25, 4, 4, 4
+    bdx4, bdy4, bdz4 = (nx4 + b4 - 1) // b4, (ny4 + b4 - 1) // b4, (nz4 + b4 - 1) // b4
+    nslots4 = bdx4 * bdy4 * bdz4
+    e4 = b4 + 2
+    cnx4, cny4, cnz4 = 4, 4, 4
+    brick4_f64 = {
+        "fine_dims": (nx4, ny4, nz4),
+        "fine_origin": (0.0, 0.0, 0.0),
+        "fine_spacing": (0.055, 0.055, 0.055),
+        "block_size": b4,
+        "block_dims": (bdx4, bdy4, bdz4),
+        "coarse_dims": (cnx4, cny4, cnz4),
+        "coarse_origin": (-1.0, -1.0, -1.0),
+        "coarse_spacing": (2.0, 2.0, 2.0),
+        "sym_axis": -1,
+        "sym_value": 0.0,
+        "slots": np.arange(nslots4, dtype=np.int32),
+        "pool_f64": np.full(nslots4 * e4 * e4 * e4, 1.0, dtype=np.float64),
+        "coarse_f64": np.full((cnx4 + 2) * (cny4 + 2) * (cnz4 + 2), 5.0, dtype=np.float64),
+    }
+    cg4 = (0.0, 0.0, 0.0)
+    piv4 = (0.0, 0.0, 0.0)
+    q4 = (1.0, 0.0, 0.0, 0.0)
+    rot_t4 = quat_to_rot_transpose(q4)
+    demi4 = 0.0
+    pts4_f64 = [
+        (24.0 * 0.055, 0.055, 0.055),         # exact +x upper face (PR #49 reproducer)
+        (0.055, 3.0 * 0.055, 0.055),          # exact +y upper face
+        (0.055, 0.055, 3.0 * 0.055),          # exact +z upper face
+        (24.0 * 0.055, 3.0 * 0.055, 3.0 * 0.055),  # exact (+x,+y,+z) upper corner
+        (0.0, 0.0, 0.0),                      # exact lower corner
+        (25.0 * 0.055, 0.055, 0.055),         # 1 cell outside +x -> coarse (5.0)
+    ]
+    out4_f64 = [sample_two_level_brick_py(brick4_f64, cg4, piv4, rot_t4, demi4, p) for p in pts4_f64]
+    assert all(abs(phi - 1.0) < 1e-12 for phi, _ in out4_f64[:5]), out4_f64[:5]
+    assert abs(out4_f64[5][0] - 5.0) < 1e-12, out4_f64[5]
+
+    # F32: nx=ny=nz=8, spacing=0.03f, origin=0 -> float32(7*0.03f) * float32(1/0.03f) = 7.0000005f > 7.0f.
+    # Fine pool = 0.05 (chi > 0), coarse = 0.25 (chi == 0 for eps=0.18).
+    e4_32 = 10
+    h4_32 = float(np.float32(0.03))
+    face4_32 = float(np.float32(np.float32(7.0) * np.float32(0.03)))
+    ext4_32 = float(np.float32(np.float32(8.0) * np.float32(0.03)))
+    brick4_f32 = {
+        "fine_dims": (8, 8, 8),
+        "fine_origin": (0.0, 0.0, 0.0),
+        "fine_spacing": (h4_32, h4_32, h4_32),
+        "block_size": 8,
+        "block_dims": (1, 1, 1),
+        "coarse_dims": (4, 4, 4),
+        "coarse_origin": (-1.0, -1.0, -1.0),
+        "coarse_spacing": (2.0, 2.0, 2.0),
+        "sym_axis": -1,
+        "sym_value": 0.0,
+        "slots": np.array([0], dtype=np.int32),
+        "pool_f32": np.full(e4_32 * e4_32 * e4_32, np.float32(0.05), dtype=np.float32),
+        "coarse_f32": np.full(6 * 6 * 6, np.float32(0.25), dtype=np.float32),
+    }
+    pts4_f32 = [
+        (face4_32, h4_32, h4_32),        # exact +x upper face in F32
+        (h4_32, face4_32, h4_32),        # exact +y upper face in F32
+        (h4_32, h4_32, face4_32),        # exact +z upper face in F32
+        (face4_32, face4_32, face4_32),  # exact (+x,+y,+z) upper corner in F32
+        (0.0, 0.0, 0.0),                 # exact lower corner in F32
+        (ext4_32, h4_32, h4_32),         # 1 cell outside +x -> coarse (chi == 0)
+    ]
+
     # --- Problem 1: two_level_sample_f64 ---
     sample_tests = []
     for brick, cg, piv, q, rot_t, demi, pts in [
         (brick1, cg1, piv1, q1, rot_t1, demi1, pts1),
         (brick2, cg2, piv2, q2, rot_t2, demi2, pts2),
         (brick3, cg3, piv3, q3, rot_t3, demi3, pts3),
+        (brick4_f64, cg4, piv4, q4, rot_t4, demi4, pts4_f64),
     ]:
         out = [encode_sample(*sample_two_level_brick_py(brick, cg, piv, rot_t, demi, p)) for p in pts]
         sample_tests.append({
@@ -325,6 +403,7 @@ def build_fixtures():
     for brick, cg, piv, q, demi, pts in [
         (brick1, cg1, piv1, q1, demi1, pts1),
         (brick2, cg2, piv2, q2, demi2, pts2),
+        (brick4_f32, cg4, piv4, q4, demi4, pts4_f32),
     ]:
         # Evaluate oracle on the exact F32-quantized inputs so F32 backends match tightly.
         b32 = dict(brick)

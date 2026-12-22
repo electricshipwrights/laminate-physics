@@ -31,20 +31,12 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(SCRIPT_DIR)
 NS_ROOT = os.path.join(os.path.dirname(ROOT), "network-surface")
 sys.path.insert(0, SCRIPT_DIR)
+from lam_cache import compute_source_digest, user_work_dir
 from lam_cli import find_lam_bin
 from sdf_brick_py import read_two_level_brick_laminate
 
 CORPUS = os.path.join(ROOT, "lam_sdf_brick", "sdf_raymarch.lay")
-SHADER_DEPS = [
-    os.path.join(ROOT, "lam_sdf_brick", "sdf_raymarch.lay"),
-    os.path.join(ROOT, "lam_sdf_brick", "sdf_raymarch.lam"),
-    os.path.join(ROOT, "stdlib", "sdf_brick.lay"),
-    os.path.join(ROOT, "stdlib", "sdf_brick.lam"),
-    os.path.join(ROOT, "stdlib", "core.lam"),
-    os.path.join(ROOT, "stdlib", "vec.lam"),
-    os.path.abspath(__file__),
-]
-BUILD_DIR = "/tmp/lam_sdf_raymarch_runner"
+BUILD_DIR = user_work_dir("sdf_raymarch_runner")
 DEFAULT_OUT_DIR = os.path.join(ROOT, "lam_sdf_brick", "renders")
 
 
@@ -56,11 +48,18 @@ def _clang_cmd():
     return ["clang"]
 
 
-def _needs_rebuild(binary_path: str, force: bool = False) -> bool:
-    if force or not os.path.isfile(binary_path):
+def _runner_digest(lam_bin: str, key: str) -> str:
+    return compute_source_digest(lam_bin, CORPUS, key, extra_files=[os.path.abspath(__file__)])
+
+
+def _needs_rebuild(binary_path: str, digest: str, force: bool = False) -> bool:
+    stamp_path = binary_path + ".build_stamp"
+    if force or not (os.path.isfile(binary_path) and os.access(binary_path, os.X_OK)):
         return True
-    bin_mtime = os.path.getmtime(binary_path)
-    return any(os.path.isfile(p) and os.path.getmtime(p) > bin_mtime for p in SHADER_DEPS)
+    try:
+        return open(stamp_path, "r", encoding="utf-8").read().strip() != digest
+    except OSError:
+        return True
 
 
 def write_png_rgb(path: str, rgb_u8: np.ndarray):
@@ -142,12 +141,13 @@ static inline float _lam_aces1(float v) {
 # =============================================================================
 
 def compile_two_level_runner(force: bool = False) -> str:
-    os.makedirs(BUILD_DIR, exist_ok=True)
+    os.makedirs(BUILD_DIR, mode=0o700, exist_ok=True)
+    lam_bin = find_lam_bin(ROOT)
+    digest = _runner_digest(lam_bin, "render_two_level_sdf")
     runner_bin = os.path.join(BUILD_DIR, "render_two_level_runner")
-    if not _needs_rebuild(runner_bin, force=force):
+    if not _needs_rebuild(runner_bin, digest, force=force):
         return runner_bin
 
-    lam_bin = find_lam_bin(ROOT)
     out_dir = os.path.join(BUILD_DIR, "two_level")
     os.makedirs(out_dir, exist_ok=True)
     subprocess.run(
@@ -375,6 +375,8 @@ int main(int argc, char** argv) {{
                         "-framework", "Foundation", "-framework", "Metal", "-framework", "QuartzCore", "-lm", "-o", runner_bin],
         check=True,
     )
+    with open(runner_bin + ".build_stamp", "w", encoding="utf-8") as sf:
+        sf.write(digest + "\n")
     return runner_bin
 
 
@@ -877,12 +879,13 @@ console.log(JSON.stringify({{
 
 
 def compile_craft_runner(force: bool = False) -> str:
-    os.makedirs(BUILD_DIR, exist_ok=True)
+    os.makedirs(BUILD_DIR, mode=0o700, exist_ok=True)
+    lam_bin = find_lam_bin(ROOT)
+    digest = _runner_digest(lam_bin, "render_sdf_craft")
     runner_bin = os.path.join(BUILD_DIR, "render_runner")
-    if not _needs_rebuild(runner_bin, force=force):
+    if not _needs_rebuild(runner_bin, digest, force=force):
         return runner_bin
 
-    lam_bin = find_lam_bin(ROOT)
     out_dir = os.path.join(BUILD_DIR, "raymarch")
     os.makedirs(out_dir, exist_ok=True)
     subprocess.run(
@@ -1050,6 +1053,8 @@ int main(int argc, char** argv) {{
                         "-framework", "Foundation", "-framework", "Metal", "-framework", "QuartzCore", "-lm", "-o", runner_bin],
         check=True,
     )
+    with open(runner_bin + ".build_stamp", "w", encoding="utf-8") as sf:
+        sf.write(digest + "\n")
     return runner_bin
 
 

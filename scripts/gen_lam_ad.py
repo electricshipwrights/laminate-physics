@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
 """
-Builds and verifies `lam_ad/kochin_ad.lam`:
-1. Defines the 3D Mesh -> 3x3 Gauss-Legendre Surface Quadrature + Normal/Area Source/Doublet ->
-   1,024-Mode Kochin Spectrum -> Havelock Wave-Resistance primal words (reusing `kochin.lam`).
-2. Invokes `./lam grad` (our source-to-source concatenative Reverse-Mode AD engine) to automatically
-   synthesize pure `.lam` reverse-mode VJP words (`havelock_mode_vjp`, `panel_mode_vjp`, `panel_prep_vjp`)
-   with ZERO hand-written derivatives.
-3. Compresses the combined Primal + Adjoint `.lam` corpus under strict MDL (`NetSaved >= 1`) with
-   meaningful domain/adjoint word names.
-4. Verifies all 3,072 3D vertex partial derivatives against 64-bit central finite differences and
-   generates full-scale Apple M1 Metal GPU benchmark fixtures for head-to-head comparison against
-   Chine's `KochinAD.swift` (`computeKochinWaveResistanceAD<Dual3>`).
+Generates and verifies fixture & benchmark JSON files for `lam_ad/kochin_ad.lay`
+(the hand-written Laminate v2 source is not modified by this script):
+  - `lam_ad/problems.json`: all 6 kernels (`ad0_prep_panels`, `ad1_mode_adjoints`,
+    `ad2_mesh_vertex_grad`, `kochinMeshRw`, `kochinCoeffsRw`, `kochinCoeffsRwF32`),
+    validated against `lam check -all -backend c` before atomically replacing the file.
+  - `lam_ad/bench_ad0_256.json`, `bench_ad1_1024.json`, `bench_ad2_256.json`,
+    and `chine_ad_fixture.json` (unless `--skip-fixtures` is passed).
 """
 import json
 import math
@@ -20,9 +16,9 @@ _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lam_cli import find_lam_bin
 import random
 import subprocess
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LAM_BIN = find_lam_bin(ROOT)
 AD_DIR = os.path.join(ROOT, "lam_ad")
 PI = 3.141592653589793
 DEPTH_CUTOFF = -45.0
@@ -225,37 +221,8 @@ def fd_mesh_grad(quads, p_metas, wakes, wave_params, sig_weights, eps=1e-6):
 
 
 # =============================================================================
-# 2. Build Differentiable Primal Corpus & Synthesize VJPs via `./lam grad`
+# 2. JSON Encoders & Full-Scale Hydrofoil-Craft Fixture Builder
 # =============================================================================
-
-PRIMAL_SRC = r"""# === Laminate 3D Kochin Mesh-to-Wave-Drag Primal + Auto-Differentiated Adjoint Corpus ===
-import "../stdlib/waves.lam" ;
-import "../stdlib/panels.lam" ;
-
-# 1. Single 3D quad -> (coeffs5, quad9) where quad is active (12 floats) and (p_meta, (gl_grid, surface_z)) is ctx:
-: panel_prep
-  . [ ~^ ] \ [ [ quad_coeffs5 ] \ ] \ quad_gauss9 , ;
-
-# 2. Single (body_panel, mode_ctx) -> ((dp_re, dp_im), (dm_re, dm_im))
-: panel_c_and_qctx
-  [ .. . [ , ] \ . ] \
-  . [ ~ ] \ [ 0.5 > ] \ 1.0 0.0 , select .
-  [ ~ .. [ , ] \ ] \
-  , ^2 , [ ._ ] \
-  [ [ ~ ] \ [ [ ~ ] \ ] \ [ ~ ] \ * [ [ pmul_sum_diff ] \ ] \ [ ~ ] \ [ [ * ] \ ] \ [ ~ ] \ - [ ~, ] pair_with ] \ ;
-
-: quad9_mode_sum
-  [ zero_cp ] \ [
-    [ .. [ , ] \ , ] \ .\.
-    [ [ [ * ] pair_zip ] \ ] \
-    .\. [ [ * ^ -45.0 > ~ exp 0.0 select ] \ * ] \
-    ~ [ [ . ] \ ~ [ - ] \ ^2 + ~\~ - , -1.0 c_scale ] \
-    [ [ cis ] \ c_scale ] pair_with cp_add
-  ] ' reduce ;
-
-: panel_mode
-  [ . ] \ \~ panel_c_and_qctx [ ~ ] \ quad9_mode_sum [ c_mul ] pair_zip ;
-"""
 
 
 def jpair(a, b):
@@ -420,8 +387,21 @@ def main():
     bpanels_sub = [panel_prep_py(q, m, GL9, 0.0) for q, m in zip(quads_sub, metas_sub)]
     wp1 = ([vel, rho, grav], [tr_w, hollow_len, True])
     wp2 = ([5.8, rho, grav], [1.0, 0.35, False])
+    wp3_f32 = ([2.2, rho, grav], [0.72, 0.45, False])
     p1_t1, p2_t1 = ref_pass1_and_pass2(quads_sub, metas_sub, wakes_sub, wp1, sig_w_sub)
     p1_t2, p2_t2 = ref_pass1_and_pass2(quads_sub, metas_sub, wakes_sub, wp2, sig_w_sub)
+    rw_wp1 = total_rwave_from_mesh(quads_sub, metas_sub, wakes_sub, wp1, sig_w_sub)
+    rw_wp2 = total_rwave_from_mesh(quads_sub, metas_sub, wakes_sub, wp2, sig_w_sub)
+    rw_wp3_f32 = total_rwave_from_mesh(quads_sub, metas_sub, wakes_sub, wp3_f32, sig_w_sub)
+
+    quads_sub_j = [jquad(q) for q in quads_sub]
+    coeffs_sub_j = [jtuple(c) for c, _ in bpanels_sub]
+    gl_ctx_j = j_gl_ctx(GL9, 0.0)
+    wakes_sub_j = [j_wake(*w) for w in wakes_sub]
+    sig_w_sub_j = [jpair(s, w) for s, w in sig_w_sub]
+    wp1_j = jpair(jtuple([vel, rho, grav]), jtuple([tr_w, hollow_len, True]))
+    wp2_j = jpair(jtuple([5.8, rho, grav]), jtuple([1.0, 0.35, False]))
+    wp3_f32_j = jpair(jtuple([2.2, rho, grav]), jtuple([0.72, 0.45, False]))
 
     problems = [
         {
@@ -433,7 +413,7 @@ def main():
                 {
                     "in": [
                         [j_qmeta(q, m) for q, m in zip(quads_sub, metas_sub)],
-                        j_gl_ctx(GL9, 0.0),
+                        gl_ctx_j,
                     ],
                     "out": [j_bpanel(c, q9) for c, q9 in bpanels_sub],
                 }
@@ -448,18 +428,18 @@ def main():
                 {
                     "in": [
                         [j_bpanel(c, q9) for c, q9 in bpanels_sub],
-                        [j_wake(*w) for w in wakes_sub],
-                        jpair(jtuple([vel, rho, grav]), jtuple([tr_w, hollow_len, True])),
-                        [jpair(s, w) for s, w in sig_w_sub],
+                        wakes_sub_j,
+                        wp1_j,
+                        sig_w_sub_j,
                     ],
                     "out": p1_t1,
                 },
                 {
                     "in": [
-                        [j_bpanel(c, q9) for c, m_q9 in [bpanels_sub[0]] for c, q9 in bpanels_sub],
-                        [j_wake(*w) for w in wakes_sub],
-                        jpair(jtuple([5.8, rho, grav]), jtuple([1.0, 0.35, False])),
-                        [jpair(s, w) for s, w in sig_w_sub],
+                        [j_bpanel(c, q9) for c, q9 in bpanels_sub],
+                        wakes_sub_j,
+                        wp2_j,
+                        sig_w_sub_j,
                     ],
                     "out": p1_t2,
                 },
@@ -474,7 +454,7 @@ def main():
                 {
                     "in": [
                         [j_qmeta(q, m) for q, m in zip(quads_sub, metas_sub)],
-                        j_gl_ctx(GL9, 0.0),
+                        gl_ctx_j,
                         p1_t1,
                     ],
                     "out": p2_t1,
@@ -482,7 +462,7 @@ def main():
                 {
                     "in": [
                         [j_qmeta(q, m) for q, m in zip(quads_sub, metas_sub)],
-                        j_gl_ctx(GL9, 0.0),
+                        gl_ctx_j,
                         p1_t2,
                     ],
                     "out": p2_t2,
@@ -496,38 +476,106 @@ def main():
                 {
                     "in": [
                         [j_qmeta(q, m) for q, m in zip(quads_sub, metas_sub)],
-                        j_gl_ctx(GL9, 0.0),
-                        [j_wake(*w) for w in wakes_sub],
-                        jpair(jtuple([vel, rho, grav]), jtuple([tr_w, hollow_len, True])),
-                        [jpair(s, w) for s, w in sig_w_sub],
+                        gl_ctx_j,
+                        wakes_sub_j,
+                        wp1_j,
+                        sig_w_sub_j,
                     ],
-                    "out": total_rwave_from_mesh(quads_sub, metas_sub, wakes_sub, wp1, sig_w_sub),
+                    "out": rw_wp1,
                 },
                 {
                     "in": [
                         [j_qmeta(q, m) for q, m in zip(quads_sub, metas_sub)],
-                        j_gl_ctx(GL9, 0.0),
-                        [j_wake(*w) for w in wakes_sub],
-                        jpair(jtuple([5.8, rho, grav]), jtuple([1.0, 0.35, False])),
-                        [jpair(s, w) for s, w in sig_w_sub],
+                        gl_ctx_j,
+                        wakes_sub_j,
+                        wp2_j,
+                        sig_w_sub_j,
                     ],
-                    "out": total_rwave_from_mesh(quads_sub, metas_sub, wakes_sub, wp2, sig_w_sub),
+                    "out": rw_wp2,
                 },
             ],
         },
+        {
+            "id": "kochinCoeffsRw",
+            "title": "End-to-End @grad Curved-Quad + Explicit PanelCoeffs5 Wave Resistance",
+            "effect": "quads coeffs gl_ctx wake_segs wave_params sigma_weights -- rw",
+            "description": "Evaluates 3x3 Gauss-Legendre curved-quad wave drag from explicit PanelCoeffs5 and curved quad vertices with exact @grad reverse adjoint.",
+            "tests": [
+                {
+                    "in": [
+                        quads_sub_j,
+                        coeffs_sub_j,
+                        gl_ctx_j,
+                        wakes_sub_j,
+                        wp1_j,
+                        sig_w_sub_j,
+                    ],
+                    "out": rw_wp1,
+                }
+            ],
+        },
+        {
+            "id": "kochinCoeffsRwF32",
+            "title": "Curved-Quad + PanelCoeffs5 Wave Resistance & Reverse-Mode AD (Native F32 Metal)",
+            "effect": "quads coeffs gl_ctx wake_segs wave_params sigma_weights -- rw",
+            "description": "Evaluates 3x3 Gauss-Legendre curved-quad wave drag from explicit PanelCoeffs5 and curved quad vertices with exact @grad reverse adjoint.",
+            "tests": [
+                {
+                    "in": [
+                        quads_sub_j,
+                        coeffs_sub_j,
+                        gl_ctx_j,
+                        wakes_sub_j,
+                        wp1_j,
+                        sig_w_sub_j,
+                    ],
+                    "out": rw_wp1,
+                },
+                {
+                    "in": [
+                        quads_sub_j,
+                        coeffs_sub_j,
+                        gl_ctx_j,
+                        wakes_sub_j,
+                        wp3_f32_j,
+                        sig_w_sub_j,
+                    ],
+                    "out": rw_wp3_f32,
+                },
+            ],
+            "tol": 2e-05,
+            "g3_budget": "Native F32 curved-quad Kochin wave resistance & VJP vs 64-bit reference oracle (verified by scripts/verify_stage1_g7.py)",
+        },
     ]
-    probs_path = os.path.join(AD_DIR, "problems.json")
-    with open(probs_path, "w") as f:
-        json.dump(problems, f, indent=2)
 
-    print("Verifying auto-differentiated corpus on VM and C99 (-O3)...")
-    chk = subprocess.run(
-        [LAM_BIN, "check", "-corpus", corpus_path, "-problems", probs_path, "-all", "-backend", "c"],
-        cwd=ROOT, capture_output=True, text=True,
-    )
-    print(chk.stdout.strip())
-    if chk.returncode != 0:
-        raise RuntimeError(f"AD check failed:\n{chk.stdout}\n{chk.stderr}")
+    probs_path = os.path.join(AD_DIR, "problems.json")
+    gen_ids = {p["id"] for p in problems}
+    if os.path.exists(probs_path):
+        with open(probs_path, "r", encoding="utf-8") as f:
+            existing = json.load(f)
+        extra = [p for p in existing if p["id"] not in gen_ids]
+        problems.extend(extra)
+
+    lam_bin = find_lam_bin(ROOT)
+    fd, tmp_path = tempfile.mkstemp(prefix=".problems.", suffix=".json", dir=AD_DIR)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(problems, f, indent=2)
+            f.write("\n")
+
+        print("Verifying auto-differentiated corpus on C99 (-O3) before committing problems.json...")
+        chk = subprocess.run(
+            [lam_bin, "check", "-corpus", corpus_path, "-problems", tmp_path, "-all", "-backend", "c"],
+            cwd=ROOT, capture_output=True, text=True,
+        )
+        print(chk.stdout.strip())
+        if chk.returncode != 0:
+            raise RuntimeError(f"AD check failed (existing problems.json left untouched):\n{chk.stdout}\n{chk.stderr}")
+        os.replace(tmp_path, probs_path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
 
     if "--skip-fixtures" in os.sys.argv:
         return
