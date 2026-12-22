@@ -119,7 +119,7 @@ def test_interfoam_zref_and_volume(lam_bin, work_dir):
     fixed_pipe_c = None
     for name, sched, is_fixed in schedules:
         pdir = os.path.join(work_dir, f"pipe_{name}")
-        pipe_c, _ = compile_pipeline(lam_bin, IF_CORPUS, sched, n_cells, pdir)
+        pipe_c, _ = compile_pipeline(lam_bin, IF_CORPUS, sched, n_cells, pdir, build_metal=False)
         if name == "fixed_les":
             fixed_pipe_c = pipe_c
 
@@ -191,7 +191,7 @@ def test_seakeeping_pipeline(lam_bin, work_dir):
 
     sched = "sk0_sdf_hull:1,sk2_mom_sa_predict:1,sk3_prgh_rhs_init:1,sk4_prgh_poisson:14,sk5_vof_vel_step:1"
     pdir = os.path.join(work_dir, "pipe_sk")
-    pipe_c, _ = compile_pipeline(lam_bin, SK_CORPUS, sched, n_cells, pdir)
+    pipe_c, _ = compile_pipeline(lam_bin, SK_CORPUS, sched, n_cells, pdir, build_metal=False)
 
     def make_sk_case(tag, z_shift=0.0, hull_z=0.0, hull_vz=0.0, dam=False):
         z = z_base + z_shift

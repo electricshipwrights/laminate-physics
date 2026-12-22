@@ -211,7 +211,57 @@ def test_work_dir_digest_checks() -> None:
             raise AssertionError("Expected RuntimeError on digest mismatch")
         except RuntimeError as exc:
             assert "mismatch" in str(exc).lower()
-    print("  [PASS] write_work_digest / verify_work_digest guard against stale work-dir state")
+
+        # Interrupted refresh: invalidating before overwriting inputs prevents a later
+        # revert to the previous digest from treating partially overwritten files as fresh.
+        lam_cache.invalidate_work_digest(tmp)
+        lam_cache.invalidate_work_digest(tmp)  # idempotent when already missing
+        try:
+            lam_cache.verify_work_digest(tmp, "abc123", context="unit after interrupted refresh")
+            raise AssertionError("Expected RuntimeError after invalidate_work_digest")
+        except RuntimeError:
+            pass
+    print("  [PASS] write_work_digest / verify_work_digest / invalidate_work_digest guard against stale work-dir state")
+
+
+def test_verify_stage1_g7_build_dir_preserves_parent_perms() -> None:
+    orig_lam_bin = os.environ.get("LAM_BIN")
+    with tempfile.TemporaryDirectory(prefix="test_g7_build_dir_") as tmp:
+        if not orig_lam_bin:
+            stub_lam = os.path.join(tmp, "lam")
+            with open(stub_lam, "wb") as f:
+                f.write(b"#!/bin/sh\nexit 0\n")
+            os.chmod(stub_lam, 0o755)
+            os.environ["LAM_BIN"] = stub_lam
+        try:
+            import verify_stage1_g7
+
+            shared = os.path.join(tmp, "shared_build")
+            os.mkdir(shared, 0o775)
+            os.chmod(shared, 0o775)
+            sub = verify_stage1_g7.resolve_build_dir(shared)
+            lam_cache._ensure_private_dir(sub)
+
+            assert stat.S_IMODE(os.lstat(shared).st_mode) == 0o775, (
+                f"Expected parent dir mode 0775 preserved, got {oct(stat.S_IMODE(os.lstat(shared).st_mode))}"
+            )
+            assert (stat.S_IMODE(os.lstat(sub).st_mode) & 0o077) == 0, (
+                f"Expected private 0700 subdir, got {oct(stat.S_IMODE(os.lstat(sub).st_mode))}"
+            )
+
+            # Symlink parent directory (e.g. /tmp -> /private/tmp on macOS) must also work
+            sym_parent = os.path.join(tmp, "sym_build")
+            os.symlink(shared, sym_parent)
+            sub_via_sym = verify_stage1_g7.resolve_build_dir(sym_parent)
+            lam_cache._ensure_private_dir(sub_via_sym)
+            assert sub_via_sym == sub
+            assert stat.S_IMODE(os.lstat(shared).st_mode) == 0o775
+        finally:
+            if orig_lam_bin is None:
+                os.environ.pop("LAM_BIN", None)
+            else:
+                os.environ["LAM_BIN"] = orig_lam_bin
+    print("  [PASS] verify_stage1_g7.resolve_build_dir uses a private 0700 subdir and leaves --build-dir permissions untouched")
 
 
 def _eval_wake_with_stub_lam(quads, fx, nx, ny):
@@ -394,6 +444,7 @@ def main() -> int:
     test_source_digest_invalidation()
     test_ensure_cached_kernel_validation_and_concurrency()
     test_work_dir_digest_checks()
+    test_verify_stage1_g7_build_dir_preserves_parent_perms()
     test_kelvin_wake_amplitude_and_phase_p0_5()
     test_bake_reference_bricks_gates()
     print("ALL P2-7 / P0-5 / P3 UNIT CHECKS PASSED!")

@@ -24,8 +24,9 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(SCRIPT_DIR)
 sys.path.insert(0, SCRIPT_DIR)
 
+from lam_cache import ensure_cached_kernel, ensure_cached_pipeline, user_work_dir
 from lam_cli import find_lam_bin
-from lam_sim import compile_kernel, compile_pipeline, eval_volume_drift, parse_fault_bits
+from lam_sim import eval_volume_drift, parse_fault_bits
 from run_interfoam_dambreak import (
     MARTIN_MOYCE_EXP,
     build_dambreak_initial_state,
@@ -57,13 +58,21 @@ DRHO = 998.8
 NU_WATER = 1.0e-6
 
 
-def compile_if_pipeline(lam_bin, schedule, n_cells, out_dir):
-    return compile_pipeline(lam_bin, CORPUS, schedule, n_cells, out_dir)
+def compile_if_pipeline(lam_bin, schedule, n_cells, prefix):
+    pipe_dir, _ = ensure_cached_pipeline(lam_bin, CORPUS, schedule, n_cells, prefix=prefix)
+    return os.path.join(pipe_dir, "pipe_c"), os.path.join(pipe_dir, "pipe_metal")
 
 
-def compile_if_diag(lam_bin, n_cells, out_dir):
-    compile_kernel(lam_bin, CORPUS, "if6_two_phase_forces", out_dir, dims=f"N={n_cells}")
-    return os.path.join(out_dir, "bench_metal")
+def compile_if_diag(lam_bin, n_cells, prefix):
+    diag_dir = ensure_cached_kernel(
+        lam_bin,
+        CORPUS,
+        "if6_two_phase_forces",
+        prefix=prefix,
+        required_bins=("bench_c", "bench_metal"),
+        dims=f"N={n_cells}",
+    )
+    return os.path.join(diag_dir, "bench_metal")
 
 
 # =============================================================================
@@ -183,10 +192,10 @@ def run_stokes_suite(lam_bin, max_vol_drift=0.02, violations=None):
     results = {"setup": {**meta, "dt_s": dt, "steps": total_steps, "periods": round(total_steps * dt / meta["T_s"], 3)}, "initial": m0, "models": {}}
     for key, mom_word in [("sa_upwind", "if2_mom_sa_predict"), ("vreman_les", "if2_mom_les_predict")]:
         sched = f"{mom_word}:1,if3_prgh_rhs_init:1,if4_prgh_poisson:16,if5_vof_vel_step:1"
-        bdir = f"/tmp/lam_les_stokes_{key}"
-        _, pipe_m = compile_if_pipeline(lam_bin, sched, n_cells, bdir)
-        in_bin = os.path.join(bdir, "in.bin")
-        out_bin = os.path.join(bdir, "out.bin")
+        _, pipe_m = compile_if_pipeline(lam_bin, sched, n_cells, f"lam_les_stokes_{key}")
+        wdir = user_work_dir(f"les_stokes_{key}")
+        in_bin = os.path.join(wdir, "in.bin")
+        out_bin = os.path.join(wdir, "out.bin")
         write_full_input(in_bin, cells0, tail)
         r = subprocess.run([pipe_m, in_bin, out_bin, str(total_steps)], capture_output=True, text=True, check=True)
         mm = parse_pipe_metrics(r.stdout)
@@ -240,11 +249,11 @@ def run_dambreak102k_suite(lam_bin, max_vol_drift=0.02, violations=None):
     out = {"models": {}}
     for key, mom_word in [("sa_upwind", "if2_mom_sa_predict"), ("vreman_les", "if2_mom_les_predict")]:
         sched = f"{mom_word}:1,if3_prgh_rhs_init:1,if4_prgh_poisson:12,if5_vof_vel_step:1"
-        bdir = f"/tmp/lam_les_db102k_{key}"
-        pipe_c, pipe_m = compile_if_pipeline(lam_bin, sched, n_cells, bdir)
-        in_bin = os.path.join(bdir, "in.bin")
-        c20_bin = os.path.join(bdir, "c20.bin")
-        m20_bin = os.path.join(bdir, "m20.bin")
+        pipe_c, pipe_m = compile_if_pipeline(lam_bin, sched, n_cells, f"lam_les_db102k_{key}")
+        wdir = user_work_dir(f"les_db102k_{key}")
+        in_bin = os.path.join(wdir, "in.bin")
+        c20_bin = os.path.join(wdir, "c20.bin")
+        m20_bin = os.path.join(wdir, "m20.bin")
         write_full_input(in_bin, cells0, tail)
 
         rc = subprocess.run([pipe_c, in_bin, c20_bin, "20"], capture_output=True, text=True, check=True)
@@ -256,13 +265,13 @@ def run_dambreak102k_suite(lam_bin, max_vol_drift=0.02, violations=None):
         diff_all = float(np.max(np.abs(ac - am)))
 
         # Pure uninterrupted 480-step GPU timing pass
-        m480_bin = os.path.join(bdir, "m480.bin")
+        m480_bin = os.path.join(wdir, "m480.bin")
         r480 = subprocess.run([pipe_m, in_bin, m480_bin, "480"], capture_output=True, text=True, check=True)
         mm480 = parse_pipe_metrics(r480.stdout)
 
         # Sample surge front every 30 steps against Martin & Moyce (1952)
-        cur_in = os.path.join(bdir, "cur.bin")
-        tmp_out = os.path.join(bdir, "step.bin")
+        cur_in = os.path.join(wdir, "cur.bin")
+        tmp_out = os.path.join(wdir, "step.bin")
         write_full_input(cur_in, cells0, tail)
         sim_pts = [(0.0, 1.0)]
         for ch in range(1, 17):
@@ -324,14 +333,13 @@ def run_marin573k_les(lam_bin, max_vol_drift=0.02, violations=None):
     tail = pack_tail_bytes(dims, cfg)
 
     sched_les = "if2_mom_les_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:20,if5_vof_vel_step:1"
-    bdir = "/tmp/lam_les_marin573k"
-    ddir = "/tmp/lam_les_marin573k_diag"
-    pipe_c, pipe_m = compile_if_pipeline(lam_bin, sched_les, n_cells, bdir)
-    diag_bin = compile_if_diag(lam_bin, n_cells, ddir)
+    pipe_c, pipe_m = compile_if_pipeline(lam_bin, sched_les, n_cells, "lam_les_marin573k")
+    diag_bin = compile_if_diag(lam_bin, n_cells, "lam_les_marin573k_diag")
+    wdir = user_work_dir("les_marin573k")
 
-    init_bin = os.path.join(bdir, "init.bin")
-    c10_bin = os.path.join(bdir, "c10.bin")
-    m10_bin = os.path.join(bdir, "m10.bin")
+    init_bin = os.path.join(wdir, "init.bin")
+    c10_bin = os.path.join(wdir, "c10.bin")
+    m10_bin = os.path.join(wdir, "m10.bin")
     write_full_input(init_bin, cells_np, tail)
     rc10 = subprocess.run([pipe_c, init_bin, c10_bin, "10"], capture_output=True, text=True, check=True)
     rm10 = subprocess.run([pipe_m, init_bin, m10_bin, "10"], capture_output=True, text=True, check=True)
@@ -357,9 +365,9 @@ def run_marin573k_les(lam_bin, max_vol_drift=0.02, violations=None):
     total_steps = 2000
     chunk_steps = 20
     vol0 = float(np.sum(cells_np[..., 0], dtype=np.float64) * (dx ** 3))
-    cur_in = os.path.join(bdir, "cur.bin")
-    state_tmp = os.path.join(bdir, "step.bin")
-    diag_out = os.path.join(bdir, "diag.bin")
+    cur_in = os.path.join(wdir, "cur.bin")
+    state_tmp = os.path.join(wdir, "step.bin")
+    diag_out = os.path.join(wdir, "diag.bin")
     write_full_input(cur_in, cells_np, tail)
 
     history = []
@@ -478,14 +486,13 @@ def run_foil1m_les(lam_bin, max_vol_drift=0.05, violations=None):
     vol0 = float(np.sum(cells_np[..., 0], dtype=np.float64) * (dx ** 3))
 
     sched_les = "if2_mom_les_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:14,if5_vof_vel_step:1"
-    bdir = "/tmp/lam_les_foil1m"
-    ddir = "/tmp/lam_les_foil1m_diag"
-    _, pipe_m = compile_if_pipeline(lam_bin, sched_les, n_cells, bdir)
-    diag_m = compile_if_diag(lam_bin, n_cells, ddir)
+    _, pipe_m = compile_if_pipeline(lam_bin, sched_les, n_cells, "lam_les_foil1m")
+    diag_m = compile_if_diag(lam_bin, n_cells, "lam_les_foil1m_diag")
+    wdir = user_work_dir("les_foil1m")
 
-    cur_in = os.path.join(bdir, "in.bin")
-    state_tmp = os.path.join(bdir, "step.bin")
-    diag_out = os.path.join(bdir, "diag.bin")
+    cur_in = os.path.join(wdir, "in.bin")
+    state_tmp = os.path.join(wdir, "step.bin")
+    diag_out = os.path.join(wdir, "diag.bin")
     write_full_input(cur_in, cells_np, tail)
 
     tot_gpu_ms = 0.0

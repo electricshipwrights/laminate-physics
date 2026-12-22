@@ -17,7 +17,7 @@ Usage:
   python3 scripts/check_all.py --backend c --grad-only  # Exhaustive G4 central-FD gradient & VJP parity only
   python3 scripts/check_all.py --swift-only             # Compile Swift 6 Metal bindings for all 16 corpora only
   python3 scripts/check_all.py --only lam_rankine       # Restrict to one or more corpora (subdir or subdir/file.lay)
-  python3 scripts/check_all.py --validate               # Also run Python SDF oracle, reference bricks, M1 & G7 C99 validation
+  python3 scripts/check_all.py --validate               # Also run Python SDF oracle, reference bricks, M1/G7/M2 & focused physics tests
 """
 from __future__ import annotations
 
@@ -312,10 +312,14 @@ def run_validation_scripts(lam_bin: str) -> list[str]:
     env = os.environ.copy()
     env["LAM_BIN"] = lam_bin
 
-    print("=== validation: scripts/check_sdf_foil_py.py ===")
-    r_foil = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "check_sdf_foil_py.py")], cwd=ROOT, env=env)
+    print("=== validation: scripts/check_sdf_foil_py.py --check-laminate ===")
+    r_foil = subprocess.run(
+        [sys.executable, os.path.join(ROOT, "scripts", "check_sdf_foil_py.py"), "--check-laminate"],
+        cwd=ROOT,
+        env=env,
+    )
     if r_foil.returncode != 0:
-        failures.append(f"scripts/check_sdf_foil_py.py (exit {r_foil.returncode})")
+        failures.append(f"scripts/check_sdf_foil_py.py --check-laminate (exit {r_foil.returncode})")
     print()
 
     bricks_dir = os.path.join(ROOT, "validation", "bricks")
@@ -367,6 +371,29 @@ def run_validation_scripts(lam_bin: str) -> list[str]:
         failures.append(f"scripts/verify_stage1_g7.py --backend c (exit {r_g7.returncode})")
     print()
 
+    test_scripts = sorted(
+        os.path.relpath(p, ROOT).replace(os.sep, "/")
+        for p in glob.glob(os.path.join(ROOT, "scripts", "test_*.py"))
+    )
+    if not test_scripts:
+        failures.append("scripts/test_*.py (no focused test scripts discovered)")
+    focused_checks: list[tuple[str, list[str]]] = [
+        *[(s, []) for s in test_scripts],
+        ("scripts/gen_lam_urans.py", ["--verify-only"]),
+        ("scripts/validate_rankine_m2.py", ["--mode", "regression"]),
+    ]
+    for script_rel, script_args in focused_checks:
+        label = " ".join([script_rel, *script_args])
+        print(f"=== validation: {label} ===")
+        r_chk = subprocess.run(
+            [sys.executable, os.path.join(ROOT, script_rel), *script_args],
+            cwd=ROOT,
+            env=env,
+        )
+        if r_chk.returncode != 0:
+            failures.append(f"{label} (exit {r_chk.returncode})")
+        print()
+
     return failures
 
 
@@ -413,7 +440,7 @@ def main() -> int:
         "--full",
         dest="validate",
         action="store_true",
-        help="Also run check_sdf_foil_py.py, bake_reference_bricks.py, run_validation.py, and verify_stage1_g7.py",
+        help="Also run check_sdf_foil_py.py, bake_reference_bricks.py, run_validation.py, verify_stage1_g7.py, and focused physics/M2 regression tests",
     )
     args = ap.parse_args()
 

@@ -83,6 +83,15 @@ def write_work_digest(work_dir: str, digest: str, context: str = "") -> str:
     return stamp_path
 
 
+def invalidate_work_digest(work_dir: str) -> None:
+    """Remove `.source_digest` before overwriting work-dir files so an interrupted refresh cannot be treated as fresh."""
+    stamp_path = os.path.join(work_dir, ".source_digest")
+    try:
+        os.unlink(stamp_path)
+    except FileNotFoundError:
+        pass
+
+
 def verify_work_digest(work_dir: str, expected_digest: str, context: str = "") -> None:
     """Verify that work-dir outputs were produced for `expected_digest` (no stale-state mixing)."""
     stamp_path = os.path.join(work_dir, ".source_digest")

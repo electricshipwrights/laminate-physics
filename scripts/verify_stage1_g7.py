@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import array
+import cmath
 import math
 import os
 import random
@@ -53,8 +54,8 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
+from lam_cache import ensure_cached_kernel, user_cache_root
 from lam_cli import find_lam_bin
-import lam_sim
 from gen_froude_stage1_problems import (
     FAR_CUTOFF_SQ,
     body_4img_monolithic,
@@ -76,7 +77,7 @@ from gen_froude_stage1_problems import (
     validate_near_pairs,
     wake_4img,
 )
-from gen_lam_ad import DEPTH_CUTOFF, GL9, PI, mode_ctx_py, panel_mode_py, panel_prep_py, segment_phase_py
+from gen_lam_ad import DEPTH_CUTOFF, GL9, PI, mode_ctx_py, panel_mode_py, panel_prep_py
 
 
 def _check(cond: bool, msg: str) -> None:
@@ -84,86 +85,32 @@ def _check(cond: bool, msg: str) -> None:
         raise AssertionError(msg)
 
 
-def _collect_watch_paths(seed_paths: list[str], lam_bin: str) -> list[str]:
-    """Transitively collect `.lay`/`.lam` dependencies (including stdlib) plus compiler/driver mtimes."""
-    seen: set[str] = set()
-    queue: list[str] = []
-
-    def add_path(p: str) -> None:
-        ap = os.path.abspath(p)
-        if os.path.isfile(ap) and ap not in seen:
-            seen.add(ap)
-            queue.append(ap)
-
-    for p in seed_paths:
-        add_path(p)
-        base, ext = os.path.splitext(p)
-        if ext == ".lay":
-            add_path(base + ".lam")
-        elif ext == ".lam":
-            add_path(base + ".lay")
-
-    # Always watch core stdlib files, lam_sim.py, and the compiler binary itself
-    for rel in (
-        "stdlib/core.lam",
-        "stdlib/vec.lam",
-        "stdlib/panels.lam",
-        "stdlib/panels.lay",
-        "stdlib/waves.lam",
-        "scripts/lam_sim.py",
-    ):
-        add_path(os.path.join(ROOT, rel))
-    if os.path.isfile(lam_bin):
-        seen.add(os.path.abspath(lam_bin))
-
-    import_re = re.compile(r"^\s*import\s+([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)\.", re.M)
-    while queue:
-        cur = queue.pop()
-        if not cur.endswith((".lam", ".lay")):
-            continue
-        try:
-            text = open(cur, "r", encoding="utf-8").read()
-        except OSError:
-            continue
-        for pkg_dir, mod_name in import_re.findall(text):
-            for ext in (".lam", ".lay"):
-                add_path(os.path.join(ROOT, pkg_dir, mod_name + ext))
-
-    return sorted(seen)
-
-
-def _sources_mtime(paths: list[str]) -> float:
-    return max(os.path.getmtime(p) for p in paths if os.path.exists(p))
-
-
 def ensure_compiled(
     lam_bin: str,
     corpus_lay: str,
     entry: str,
-    out_dir: str,
+    build_root: str,
+    prefix: str,
     dims: str,
     build_metal: bool,
     watch_paths: list[str],
     rebuild: bool,
 ) -> str:
-    need_files = [os.path.join(out_dir, "bench_c")]
-    if build_metal:
-        need_files.append(os.path.join(out_dir, "bench_metal"))
-    full_watch = _collect_watch_paths([corpus_lay, *watch_paths], lam_bin)
-    src_mt = _sources_mtime(full_watch)
-    if (not rebuild) and all(os.path.isfile(f) and os.path.getmtime(f) >= src_mt for f in need_files):
-        return out_dir
-    lam_sim.compile_kernel(
+    required_bins = ("bench_c", "bench_metal") if build_metal else ("bench_c",)
+    return ensure_cached_kernel(
         lam_bin,
         corpus_lay,
         entry,
-        out_dir,
+        prefix=prefix,
+        required_bins=required_bins,
         dims=dims,
+        extra_files=watch_paths,
+        cache_root=build_root,
+        force=rebuild,
         io_dtype="f64",
         allow_cli_dims=True,
         build_metal=build_metal,
     )
-    return out_dir
 
 
 def run_bin(exe: str, vals: list[float], out_count: int, dim_args: list[str], tmp_dir: str, tag: str) -> array.array:
@@ -482,9 +429,8 @@ def verify_froude_stage1(lam_bin: str, backends: list[str], build_root: str, com
         ("f8_quad_1img_jac", ref_lay, "", [ref_lay, ref_lam, std_panels]),
         ("f9_wake_1img_jac", ref_lay, "", [ref_lay, ref_lam, std_panels]),
     ]:
-        d = os.path.join(build_root, name)
         need_m = want_metal and (lay == s1_lay)
-        dirs[name] = ensure_compiled(lam_bin, lay, name, d, dims, need_m, watch, rebuild)
+        dirs[name] = ensure_compiled(lam_bin, lay, name, build_root, f"g7_{name}", dims, need_m, watch, rebuild)
 
     if compile_only:
         print("  [OK] Compiled/cached all Stage-1 Froude & @grad reference runners.")
@@ -742,6 +688,22 @@ def make_sigma_weights(M: int = 128, sig_max: float = 8.0):
     return out
 
 
+def _segment_phase_f64(pa, pb, kx: float, ky: float, kappa: float, sign: float) -> tuple[float, float]:
+    """Independent 64-bit exact line-segment phase integral `exp(mid) * sinh(d/2)/(d/2)`."""
+    xa, ya, za = pa
+    xb, yb, zb = pb
+    za_c = complex(za * kappa, -(xa * kx + sign * ya * ky))
+    zb_c = complex(zb * kappa, -(xb * kx + sign * yb * ky))
+    mid = 0.5 * (za_c + zb_c)
+    half_d = 0.5 * (zb_c - za_c)
+    e_mid = cmath.exp(mid)
+    if abs(half_d) < 5e-7:
+        val = e_mid * (1.0 + (half_d * half_d) / 6.0)
+    else:
+        val = e_mid * (cmath.sinh(half_d) / half_d)
+    return val.real, val.imag
+
+
 def eval_kochin_py_f64(quads, coeffs, wakes, vel, rho, grav, tr_w, hollow_len, y_sym, sig_w) -> float:
     nu = grav / (vel * vel)
     snu = math.sqrt(nu)
@@ -760,8 +722,8 @@ def eval_kochin_py_f64(quads, coeffs, wakes, vel, rho, grav, tr_w, hollow_len, y
             if max(pa[2], pb[2]) <= zcut:
                 continue
             tz, typ = lam * gnz, stan * gny
-            epr, epi = segment_phase_py(pa, pb, kx, ky, kap, 1.0)
-            emr, emi = segment_phase_py(pa, pb, kx, ky, kap, -1.0)
+            epr, epi = _segment_phase_f64(pa, pb, kx, ky, kap, 1.0)
+            emr, emi = _segment_phase_f64(pa, pb, kx, ky, kap, -1.0)
             bpr += typ * epr - tz * epi
             bpi += typ * epi + tz * epr
             bmr += -typ * emr - tz * emi
@@ -808,8 +770,8 @@ def verify_kochin_f32_scale(lam_bin: str, backends: list[str], build_root: str, 
         os.path.join(ROOT, "stdlib", "waves.lam"),
     ]
     want_metal = "metal" in backends
-    p_dir = ensure_compiled(lam_bin, lay_path, "kochinCoeffsRwF32", os.path.join(build_root, "kochinCoeffsRwF32"), f"P={P},W={W},M={M}", want_metal, watch, rebuild)
-    v_dir = ensure_compiled(lam_bin, lay_path, "kochinCoeffsRwF32.vjp", os.path.join(build_root, "kochinCoeffsRwF32_vjp"), f"P={P},W={W},M={M}", want_metal, watch, rebuild)
+    p_dir = ensure_compiled(lam_bin, lay_path, "kochinCoeffsRwF32", build_root, "g7_kochinCoeffsRwF32", f"P={P},W={W},M={M}", want_metal, watch, rebuild)
+    v_dir = ensure_compiled(lam_bin, lay_path, "kochinCoeffsRwF32.vjp", build_root, "g7_kochinCoeffsRwF32_vjp", f"P={P},W={W},M={M}", want_metal, watch, rebuild)
 
     if compile_only:
         print("  [OK] Compiled/cached Kochin F32 primal & VJP runners.")
@@ -915,6 +877,19 @@ def verify_kochin_f32_scale(lam_bin: str, backends: list[str], build_root: str, 
                 )
 
 
+def resolve_build_dir(build_dir_arg: str | None) -> str:
+    """
+    Resolve `--build-dir` to a per-user private subdirectory so passing a shared
+    or system directory (e.g. a 0775 team directory or `/tmp`) never mutates its
+    permissions or fails ownership/symlink checks in `lam_cache`.
+    """
+    if build_dir_arg is None:
+        return os.path.join(user_cache_root(), "verify_stage1_g7")
+    os.makedirs(build_dir_arg, exist_ok=True)
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    return os.path.join(os.path.realpath(build_dir_arg), f"verify_stage1_g7-{uid}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Verify Stage-1 Froude BEM derivatives, near-pair contract, and P=806 Kochin F32 accuracy.")
     ap.add_argument("--backend", default="all", choices=["c", "metal", "all"], help="Backends to verify (default: all)")
@@ -922,17 +897,21 @@ def main() -> int:
     ap.add_argument("--skip-kochin", action="store_true")
     ap.add_argument("--compile-only", action="store_true", help="Compile/cache runners without executing tests")
     ap.add_argument("--rebuild", action="store_true", help="Force recompilation of cached runners")
-    ap.add_argument("--build-dir", default="/tmp/laminate_verify_stage1_g7", help="Reusable build directory for compiled runners")
+    ap.add_argument(
+        "--build-dir",
+        default=None,
+        help="Parent directory for private compiled runner cache subdir (default: per-user private cache under lam_cache.user_cache_root())",
+    )
     args = ap.parse_args()
 
     lam_bin = find_lam_bin(ROOT)
     backends = ["c", "metal"] if args.backend == "all" else [args.backend]
-    os.makedirs(args.build_dir, exist_ok=True)
+    build_dir = resolve_build_dir(args.build_dir)
 
     if not args.skip_froude:
-        verify_froude_stage1(lam_bin, backends, args.build_dir, args.compile_only, args.rebuild)
+        verify_froude_stage1(lam_bin, backends, build_dir, args.compile_only, args.rebuild)
     if not args.skip_kochin:
-        verify_kochin_f32_scale(lam_bin, backends, args.build_dir, args.compile_only, args.rebuild)
+        verify_kochin_f32_scale(lam_bin, backends, build_dir, args.compile_only, args.rebuild)
 
     print("\nAll Stage-1 G7 regression checks passed.")
     return 0

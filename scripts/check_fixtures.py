@@ -28,30 +28,30 @@ from lam_cli import find_lam_bin
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# (generator_script_rel, fixture_json_rel, float_tol)
-# Generators omitted until PR #42 makes them non-destructive:
-#   - scripts/gen_lam_ad.py (currently drops kochinCoeffsRw / kochinCoeffsRwF32)
-#   - scripts/gen_lam_hydro.py (currently drops m2_hull_equilibrium)
-#   - scripts/gen_lam_seakeeping.py + gen_two_level_vof_seakeeping_fixtures.py
-#   - scripts/gen_lam_vof.py + gen_two_level_vof_seakeeping_fixtures.py
+# (generator_script_rel, generator_args, fixture_json_rel, float_tol)
 # Omitted due to external toolchain requirement:
 #   - scripts/gen_sdf_brick_fixtures.mjs (requires Node.js + sibling ../network-surface)
-SAFE_GENERATORS: list[tuple[str, str, float]] = [
-    ("scripts/gen_stdlib_problems.py", "stdlib/problems.json", 1e-12),
-    ("scripts/gen_lam_kochin.py", "lam_kochin/problems.json", 1e-12),
+SAFE_GENERATORS: list[tuple[str, tuple[str, ...], str, float]] = [
+    ("scripts/gen_stdlib_problems.py", (), "stdlib/problems.json", 1e-12),
+    ("scripts/gen_lam_hydro.py", (), "lam_hydro/problems.json", 1e-12),
+    ("scripts/gen_lam_kochin.py", (), "lam_kochin/problems.json", 1e-12),
     # Finite-difference reference generators amplify 1-ULP cross-platform libm differences
     # (macOS arm64 vs Linux x86_64) by ~1 / (2 * eps_fd):
+    #   - gen_lam_ad.py (ad2_mesh_vertex_grad central-FD eps=1e-6 -> ~2.2e-10)
     #   - gen_froude_problems.py (eps=1e-6 -> ~1e-10)
     #   - gen_froude_stage1_problems.py (central-FD Dual2 -> ~3e-11)
     #   - gen_lam_rankine.py (quad_sd_dx_fd h=1e-7 -> ~1e-9)
-    ("scripts/gen_froude_problems.py", "lam_froude/problems.json", 1e-9),
-    ("scripts/gen_froude_stage1_problems.py", "lam_froude/problems_stage1.json", 1e-9),
-    ("scripts/gen_lam_rankine.py", "lam_rankine/problems.json", 1e-8),
-    ("scripts/gen_lam_wave_ib.py", "lam_wave_ib/problems.json", 1e-12),
-    ("scripts/gen_lam_urans.py", "lam_urans/problems.json", 1e-12),
-    ("scripts/gen_lam_les.py", "lam_les/problems.json", 1e-12),
-    ("scripts/gen_lam_interfoam.py", "lam_interfoam/problems.json", 1e-12),
-    ("scripts/gen_sdf_foil_fixtures.py", "lam_sdf_foil/problems.json", 1e-12),
+    ("scripts/gen_lam_ad.py", ("--skip-fixtures",), "lam_ad/problems.json", 1e-8),
+    ("scripts/gen_froude_problems.py", (), "lam_froude/problems.json", 1e-9),
+    ("scripts/gen_froude_stage1_problems.py", (), "lam_froude/problems_stage1.json", 1e-9),
+    ("scripts/gen_lam_rankine.py", (), "lam_rankine/problems.json", 1e-8),
+    ("scripts/gen_lam_wave_ib.py", (), "lam_wave_ib/problems.json", 1e-12),
+    ("scripts/gen_lam_urans.py", (), "lam_urans/problems.json", 1e-12),
+    ("scripts/gen_lam_les.py", (), "lam_les/problems.json", 1e-12),
+    ("scripts/gen_lam_vof.py", (), "lam_vof/problems.json", 1e-12),
+    ("scripts/gen_lam_interfoam.py", (), "lam_interfoam/problems.json", 1e-12),
+    ("scripts/gen_lam_seakeeping.py", (), "lam_seakeeping/problems.json", 1e-12),
+    ("scripts/gen_sdf_foil_fixtures.py", (), "lam_sdf_foil/problems.json", 1e-12),
 ]
 
 
@@ -121,14 +121,15 @@ def main() -> int:
     failures: list[str] = []
     with tempfile.TemporaryDirectory(prefix="lam_fixture_check_") as scratch:
         stage_scratch_repo(scratch)
-        for gen_rel, fix_rel, tol in SAFE_GENERATORS:
+        for gen_rel, gen_args, fix_rel, tol in SAFE_GENERATORS:
             orig_path = os.path.join(ROOT, fix_rel)
             regen_path = os.path.join(scratch, fix_rel)
             with open(orig_path, encoding="utf-8") as f:
                 orig_data = json.load(f)
 
+            label = " ".join([gen_rel, *gen_args])
             res = subprocess.run(
-                [sys.executable, os.path.join(scratch, gen_rel)],
+                [sys.executable, os.path.join(scratch, gen_rel), *gen_args],
                 cwd=scratch,
                 env=env,
                 stdout=subprocess.PIPE,
@@ -136,10 +137,10 @@ def main() -> int:
                 text=True,
             )
             if res.returncode != 0:
-                print(f"FAIL  {gen_rel} (exit {res.returncode})", file=sys.stderr)
+                print(f"FAIL  {label} (exit {res.returncode})", file=sys.stderr)
                 if res.stderr:
                     print(res.stderr[-1000:], file=sys.stderr)
-                failures.append(f"{gen_rel} (exit {res.returncode})")
+                failures.append(f"{label} (exit {res.returncode})")
                 continue
 
             with open(regen_path, encoding="utf-8") as f:
@@ -147,10 +148,10 @@ def main() -> int:
 
             err, max_rel = compare_json(orig_data, regen_data, tol=tol)
             if err:
-                print(f"FAIL  {gen_rel} -> {fix_rel}: {err}", file=sys.stderr)
-                failures.append(f"{gen_rel} -> {fix_rel}: {err}")
+                print(f"FAIL  {label} -> {fix_rel}: {err}", file=sys.stderr)
+                failures.append(f"{label} -> {fix_rel}: {err}")
             else:
-                print(f"PASS  {gen_rel:40s} -> {fix_rel:32s} (max_rel={max_rel:.2e}, tol={tol:.0e})")
+                print(f"PASS  {label:46s} -> {fix_rel:32s} (max_rel={max_rel:.2e}, tol={tol:.0e})")
 
     if failures:
         print(f"\nFAILED {len(failures)}/{len(SAFE_GENERATORS)} fixture generator checks:")

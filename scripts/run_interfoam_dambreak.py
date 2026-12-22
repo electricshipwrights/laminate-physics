@@ -17,8 +17,9 @@ import math
 import os
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lam_cache import ensure_cached_kernel, ensure_cached_pipeline, user_work_dir
 from lam_cli import find_lam_bin
-from lam_sim import compile_kernel, compile_pipeline, eval_volume_drift, parse_fault_bits
+from lam_sim import eval_volume_drift, parse_fault_bits
 import re
 import struct
 import subprocess
@@ -125,6 +126,11 @@ def append_static_tail(state_bin, full_in_bin, dims, cfg):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--max-vol-drift", type=float, default=0.02, help="Fail if |dV/V0| exceeds this relative threshold")
+    ap.add_argument(
+        "--write-metal-snapshot",
+        action="store_true",
+        help="Write generated Metal shader snapshot to lam_interfoam/generated_interfoam_pipeline.metal",
+    )
     args = ap.parse_args()
 
     nx, ny, nz = 80, 32, 40
@@ -135,33 +141,37 @@ def main():
     dims = (nx, ny, nz)
     cfg = (dt, dx, 0.0, 1.25, 0.78, 0.58)
 
-    build_dir = "/tmp/lam_if_dambreak"
-    diag_dir  = "/tmp/lam_if_dambreak_diag"
-    os.makedirs(build_dir, exist_ok=True)
-
-    print(f"1. Compiling 17-dispatch/step 3D interFoam pipeline for {nx}x{ny}x{nz} = {n_cells:,} cells...")
+    print(f"1. Ensuring 17-dispatch/step 3D interFoam pipeline for {nx}x{ny}x{nz} = {n_cells:,} cells...")
     lam_bin = find_lam_bin(ROOT)
-    compile_pipeline(lam_bin, CORPUS, SCHEDULE, n_cells, build_dir)
-    compile_kernel(lam_bin, CORPUS, "if6_two_phase_forces", diag_dir, dims=f"N={n_cells}")
+    pipe_dir, _ = ensure_cached_pipeline(lam_bin, CORPUS, SCHEDULE, n_cells, prefix="lam_if_dambreak")
+    diag_dir = ensure_cached_kernel(
+        lam_bin,
+        CORPUS,
+        "if6_two_phase_forces",
+        prefix="lam_if_dambreak_diag",
+        required_bins=("bench_c", "bench_metal"),
+        dims=f"N={n_cells}",
+    )
+    work_dir = user_work_dir("if_dambreak")
 
-    # Save generated multi-stage Metal shader into lam_interfoam/
-    with open(os.path.join(build_dir, "pipeline.metal"), "r", encoding="utf-8") as f:
-        msl = f.read()
-    saved_msl = os.path.join(IF_DIR, "generated_interfoam_pipeline.metal")
-    with open(saved_msl, "w", encoding="utf-8") as f:
-        f.write(msl)
-    print(f"   Saved {saved_msl} ({msl.count(chr(10)):,} lines of zero-spill Apple Metal MSL)")
+    if args.write_metal_snapshot:
+        with open(os.path.join(pipe_dir, "pipeline.metal"), "r", encoding="utf-8") as f:
+            msl = f.read()
+        saved_msl = os.path.join(IF_DIR, "generated_interfoam_pipeline.metal")
+        with open(saved_msl, "w", encoding="utf-8") as f:
+            f.write(msl)
+        print(f"   Saved {saved_msl} ({msl.count(chr(10)):,} lines of zero-spill Apple Metal MSL)")
 
     cells_flat, obs_mask, x_g, y_g, z_g = build_dambreak_initial_state(nx, ny, nz, dx)
-    init_bin = os.path.join(build_dir, "init.bin")
+    init_bin = os.path.join(work_dir, "init.bin")
     pack_input_binary(init_bin, cells_flat, dims, cfg)
 
     # 2. 20-step C99 -O3 vs Apple M1 Metal GPU parity & single-core speedup benchmark
-    out_c20 = os.path.join(build_dir, "out_c20.bin")
-    out_m20 = os.path.join(build_dir, "out_m20.bin")
+    out_c20 = os.path.join(work_dir, "out_c20.bin")
+    out_m20 = os.path.join(work_dir, "out_m20.bin")
     print("2. Running 20-step (340 dispatches) C99 -O3 vs. Apple M1 Metal GPU parity check...")
-    res_c = subprocess.run([os.path.join(build_dir, "pipe_c"), init_bin, out_c20, "20"], capture_output=True, text=True, check=True)
-    res_m = subprocess.run([os.path.join(build_dir, "pipe_metal"), init_bin, out_m20, "20"], capture_output=True, text=True, check=True)
+    res_c = subprocess.run([os.path.join(pipe_dir, "pipe_c"), init_bin, out_c20, "20"], capture_output=True, text=True, check=True)
+    res_m = subprocess.run([os.path.join(pipe_dir, "pipe_metal"), init_bin, out_m20, "20"], capture_output=True, text=True, check=True)
     print("  ", res_c.stdout.strip())
     print("  ", res_m.stdout.strip())
     mc_20 = parse_pipe_metrics(res_c.stdout)
@@ -176,15 +186,15 @@ def main():
     # 3. Full 480-step (t = 0..0.72 s, 8,160 GPU dispatches) chunked trajectory + @if6 force & conservation history
     print("3. Running 480-step (8,160 GPU dispatches, t = 0..0.72 s) 3D Dam-Break With Obstacle on Metal GPU...")
     # First run 480 steps in a single uninterrupted GPU benchmark pass for pure sustained throughput measurement!
-    out_bench480 = os.path.join(build_dir, "out_m480_bench.bin")
-    res_m480 = subprocess.run([os.path.join(build_dir, "pipe_metal"), init_bin, out_bench480, "480"], capture_output=True, text=True, check=True)
+    out_bench480 = os.path.join(work_dir, "out_m480_bench.bin")
+    res_m480 = subprocess.run([os.path.join(pipe_dir, "pipe_metal"), init_bin, out_bench480, "480"], capture_output=True, text=True, check=True)
     print("  ", res_m480.stdout.strip())
     mm_480 = parse_pipe_metrics(res_m480.stdout)
 
     # Now step in 16 intervals of 30 steps to record surge front X/a(T*), slamming force Fx(t), splash height, and 3 2D slices
     cur_in = init_bin
-    state_tmp = os.path.join(build_dir, "step_state.bin")
-    diag_out  = os.path.join(build_dir, "diag_out.bin")
+    state_tmp = os.path.join(work_dir, "step_state.bin")
+    diag_out  = os.path.join(work_dir, "diag_out.bin")
 
     arr0 = read_state_tensor(init_bin, nx, ny, nz)
     vol0 = float(np.sum(arr0[..., 0]) * (dx ** 3))
@@ -235,14 +245,14 @@ def main():
         })
 
     record_snapshot(0, init_bin, arr0)
-    cur_file = os.path.join(build_dir, "cur_full.bin")
+    cur_file = os.path.join(work_dir, "cur_full.bin")
     with open(init_bin, "rb") as fi, open(cur_file, "wb") as fo:
         fo.write(fi.read())
 
     snap_steps = {120: "pre_impact", 270: "slamming_jet", 450: "overturning_wave"}
     for s_idx in range(1, 17):
         step_num = s_idx * 30
-        r_ch = subprocess.run([os.path.join(build_dir, "pipe_metal"), cur_file, state_tmp, "30"], capture_output=True, text=True, check=True)
+        r_ch = subprocess.run([os.path.join(pipe_dir, "pipe_metal"), cur_file, state_tmp, "30"], capture_output=True, text=True, check=True)
         parse_fault_bits(r_ch.stdout, f"dambreak step={step_num}")
         append_static_tail(state_tmp, cur_file, dims, cfg)
         st_arr = read_state_tensor(state_tmp, nx, ny, nz)

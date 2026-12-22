@@ -106,7 +106,7 @@ def test_cutcell_advection_speed_and_sk6_vol(lam_bin, work_dir):
     z = np.zeros((nx, ny, nz), dtype=np.float32)
 
     pdir = os.path.join(work_dir, "t1_advect")
-    pipe_c, _ = compile_pipeline(lam_bin, SK_CORPUS, "sk5_vof_vel_step:1", n_cells, pdir)
+    pipe_c, _ = compile_pipeline(lam_bin, SK_CORPUS, "sk5_vof_vel_step:1", n_cells, pdir, build_metal=False)
     sk6_dir = os.path.join(work_dir, "t1_sk6")
     compile_kernel(lam_bin, SK_CORPUS, "sk6_forces_moments", sk6_dir, dims=f"N={n_cells}", build_metal=False)
     sk6_bin = os.path.join(sk6_dir, "bench_c")
@@ -179,7 +179,7 @@ def test_cutcell_hull_conservation(lam_bin, work_dir):
 
     sched = "sk0_sdf_hull:1,sk2_mom_sa_predict:1,sk3_prgh_rhs_init:1,sk4_prgh_poisson:14,sk5_vof_vel_step:1"
     pdir = os.path.join(work_dir, "t2_hull")
-    pipe_c, _ = compile_pipeline(lam_bin, SK_CORPUS, sched, n_cells, pdir)
+    pipe_c, _ = compile_pipeline(lam_bin, SK_CORPUS, sched, n_cells, pdir, build_metal=False)
 
     def run_case(tag, dam, hull_vz, steps, max_drift):
         bc = np.zeros((nx, ny, nz), dtype=np.float32)
@@ -371,7 +371,7 @@ def test_sa_diffusive_cfl_cap_and_stability(lam_bin, work_dir):
     n_cells = nx * ny * nz
 
     pdir = os.path.join(work_dir, "t4_sk2")
-    pipe_c, _ = compile_pipeline(lam_bin, SK_CORPUS, "sk2_mom_sa_predict:1", n_cells, pdir)
+    pipe_c, _ = compile_pipeline(lam_bin, SK_CORPUS, "sk2_mom_sa_predict:1", n_cells, pdir, build_metal=False)
 
     ix, iy, iz = np.meshgrid(np.arange(nx), np.arange(ny), np.arange(nz), indexing="ij")
     for tag, dx, dt in [("base_dx004_dt0002", 0.04, 0.002), ("4x_dt_dx004_dt0008", 0.04, 0.008), ("half_dx_dx002_dt0002", 0.02, 0.002)]:
@@ -427,7 +427,7 @@ def test_sk5_cfl_velocity_cap(lam_bin, work_dir):
     u_cap_expected = 0.5 * dx / dt
 
     pdir = os.path.join(work_dir, "t5_sk5")
-    pipe_c, _ = compile_pipeline(lam_bin, SK_CORPUS, "sk5_vel_correct:1", n_cells, pdir)
+    pipe_c, _ = compile_pipeline(lam_bin, SK_CORPUS, "sk5_vel_correct:1", n_cells, pdir, build_metal=False)
 
     ix, iy, iz = np.meshgrid(np.arange(nx), np.arange(ny), np.arange(nz), indexing="ij")
     x = (ix + 0.5) * dx

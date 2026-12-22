@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lam_cache import user_work_dir
 from lam_cli import find_lam_bin
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -21,7 +22,11 @@ LF_DIR = os.path.join(ROOT, "lam_froude")
 def main() -> int:
     ap = argparse.ArgumentParser(description="Verify lam_froude and compile Swift 6 Metal bindings.")
     ap.add_argument("--backend", default="both", choices=["vm", "c", "c-emu", "metal", "both", "all"])
-    ap.add_argument("--out", default="/tmp/lam_froude_swift", help="Output directory for FroudeKernels.swift + froude.metal")
+    ap.add_argument(
+        "--out",
+        default=None,
+        help="Output directory for FroudeKernels.swift + froude.metal (default: per-user private work dir)",
+    )
     ap.add_argument("--skip-compile", action="store_true")
     args = ap.parse_args()
 
@@ -37,8 +42,9 @@ def main() -> int:
         return res.returncode
 
     if not args.skip_compile:
+        out_dir = args.out if args.out is not None else user_work_dir("lam_froude_swift")
         sw = subprocess.run(
-            [lam_bin, "compile", "-target", "swift", lay_path, "-out", args.out],
+            [lam_bin, "compile", "-target", "swift", lay_path, "-out", out_dir],
             cwd=ROOT,
         )
         if sw.returncode != 0:

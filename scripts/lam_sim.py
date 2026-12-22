@@ -820,6 +820,16 @@ def _build_metal_bench_or_sim(
     return bin_path
 
 
+def _resolve_build_metal(build_metal: bool | None) -> bool:
+    want = (sys.platform == "darwin") if build_metal is None else bool(build_metal)
+    if want and sys.platform != "darwin":
+        raise RuntimeError(
+            "Metal host compilation (-fobjc-arc / Metal.framework) is only supported on macOS (darwin); "
+            "pass build_metal=False on non-macOS platforms."
+        )
+    return want
+
+
 def compile_kernel(
     lam_bin: str,
     corpus_lay: str,
@@ -829,12 +839,14 @@ def compile_kernel(
     build_sim: bool = False,
     io_dtype: str = "f32",
     allow_cli_dims: bool = False,
-    build_metal: bool = True,
+    build_metal: bool | None = None,
 ) -> str:
     """
     Compiles a `.lay` kernel via `lam compile` and builds packed-f32 (or f64) binary-I/O
-    `bench_c`, `bench_metal` (and `sim_c`, `sim_metal` when `build_sim=True`).
+    `bench_c`, and on macOS `bench_metal` (plus `sim_c` / `sim_metal` when `build_sim=True`).
+    When `build_metal` is `None`, Metal host compilation defaults to `sys.platform == "darwin"`.
     """
+    want_metal = _resolve_build_metal(build_metal)
     os.makedirs(out_dir, exist_ok=True)
     cmd = [lam_bin, "compile", "-corpus", corpus_lay, "-entry", entry, "-out", out_dir]
     if dims:
@@ -845,12 +857,12 @@ def compile_kernel(
     dims_map = _parse_dims_map(dims, c_abi.dims)
 
     _build_c_bench_or_sim(out_dir, c_abi, dims_map, mode="bench", io_dtype=io_dtype, allow_cli_dims=allow_cli_dims)
-    if build_metal:
+    if want_metal:
         m_abi, m_driver = parse_metal_abi(out_dir)
         _build_metal_bench_or_sim(out_dir, m_abi, m_driver, dims_map, mode="bench", io_dtype=io_dtype, allow_cli_dims=allow_cli_dims)
     if build_sim:
         _build_c_bench_or_sim(out_dir, c_abi, dims_map, mode="sim", io_dtype=io_dtype, allow_cli_dims=allow_cli_dims)
-        if build_metal:
+        if want_metal:
             m_abi, m_driver = parse_metal_abi(out_dir)
             _build_metal_bench_or_sim(out_dir, m_abi, m_driver, dims_map, mode="sim", io_dtype=io_dtype, allow_cli_dims=allow_cli_dims)
     return out_dir
@@ -884,17 +896,19 @@ def compile_kernel_modules(
     entries: list[str],
     n_cells: int,
     out_dir: str,
-    build_metal: bool = True,
+    build_metal: bool | None = None,
 ) -> dict:
     """
-    Compiles each `.lay` kernel in `entries` into isolated C99 (`.o`) and Metal (`.o`)
+    Compiles each `.lay` kernel in `entries` into isolated C99 (`.o`) and optional Metal (`.o`)
     modules exposing uniform C entrypoints:
       - C99:   `void lam_mod_c_<idx>(int32_t dim_N, const float* state_in, const float* tail_in, float* state_out, uint32_t* fault_out)`
       - Metal: `void lam_mod_m_init_<idx>(id<MTLDevice> dev)`
                `void lam_mod_m_encode_<idx>(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLCommandBuffer>* cb, id<MTLComputeCommandEncoder>* enc, id<MTLBuffer> flt, int32_t dim_N, id<MTLBuffer> state_in, const float* tail_in, id<MTLBuffer> state_out, uint32_t* fault_out)`
                `void lam_mod_m_reduce_<idx>(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLBuffer> flt, int32_t dim_N, id<MTLBuffer> state_in, const float* tail_in, float* out_f32, uint32_t* fault_out)`
     Assumes each kernel takes `(Buf[StateCell, N], scalar_tail...) -> Buf[StateCell, N]` or scalar reduction output.
+    When `build_metal` is `None`, Metal object compilation defaults to `sys.platform == "darwin"`.
     """
+    want_metal = _resolve_build_metal(build_metal)
     os.makedirs(out_dir, exist_ok=True)
     c_objs: list[str] = []
     m_objs: list[str] = []
@@ -913,7 +927,7 @@ def compile_kernel_modules(
         c_abi = parse_c_abi(kdir)
         m_abi = None
         m_driver = None
-        if build_metal:
+        if want_metal:
             m_abi, m_driver = parse_metal_abi(kdir)
             msl_parts.append(f"// === Kernel: {entry} ===\n" + open(os.path.join(kdir, "kernel.metal"), encoding="utf-8").read())
 
@@ -984,7 +998,8 @@ def compile_kernel_modules(
         c_objs.extend([k_obj, c_mod_obj])
 
         # 2. Metal module object (isolated translation unit, zero typedef/PSO collisions!)
-        if build_metal:
+        if want_metal:
+            assert m_abi is not None and m_driver is not None
             patched = _patch_metal_driver_for_batching(m_driver, m_abi.fn_name)
             n_psos = max(1, len(m_abi.pso_names))
             m_mod = [
@@ -1078,7 +1093,7 @@ def compile_kernel_modules(
         metas.append({"entry": entry, "st_leaves": st_leaves, "tl_leaves": tl_leaves, "out_is_buf": out_is_buf, "out_leaves": out_leaves})
 
     pipe_metal_path = os.path.join(out_dir, "pipeline.metal")
-    if build_metal:
+    if want_metal:
         with open(pipe_metal_path, "w", encoding="utf-8") as f:
             f.write("\n\n".join(msl_parts) + "\n")
     else:
@@ -1100,19 +1115,21 @@ def compile_pipeline(
     schedule: str,
     n_cells: int,
     out_dir: str,
-    build_metal: bool = True,
+    build_metal: bool | None = None,
 ) -> tuple[str, str]:
     """
     Replaces retired `lam pipeline -schedule ... -resize-arrays N -out out_dir`.
-    Builds `pipe_c` (and, when `build_metal=True`, `pipe_metal` and `pipeline.metal`) in `out_dir`.
+    Builds `pipe_c` (and, on macOS unless `build_metal=False`, `pipe_metal` and `pipeline.metal`) in `out_dir`.
+    Returns `(pipe_c_bin, pipe_m_bin)` where `pipe_m_bin` is `""` when Metal compilation is disabled.
     """
+    want_metal = _resolve_build_metal(build_metal)
     unique, steps = parse_schedule(schedule)
     sched_flat: list[int] = []
     for uidx, rep in steps:
         sched_flat.extend([uidx] * rep)
     dispatches_per_step = len(sched_flat)
 
-    mod_info = compile_kernel_modules(lam_bin, corpus_lay, unique, n_cells, out_dir, build_metal=build_metal)
+    mod_info = compile_kernel_modules(lam_bin, corpus_lay, unique, n_cells, out_dir, build_metal=want_metal)
     st_f = mod_info["state_floats"]
     tl_f = mod_info["tail_floats"]
     sched_init = ", ".join(str(x) for x in sched_flat)
@@ -1190,10 +1207,10 @@ int main(int argc, char** argv) {{
         _clang_cmd() + ["-O3", "-ffp-contract=off", "-o", pipe_c_bin, pipe_c_file] + mod_info["c_objs"] + ["-lm"],
         check=True,
     )
-    if not build_metal:
+    # 2. pipe_metal main (macOS only)
+    if not want_metal:
         return pipe_c_bin, ""
 
-    # 2. pipe_metal main
     m_init_decls = [f"extern void lam_mod_m_init_{i}(id<MTLDevice>);" for i in range(len(unique))]
     m_enc_decls = [
         f"extern void lam_mod_m_encode_{i}(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);"
