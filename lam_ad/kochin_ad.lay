@@ -81,18 +81,21 @@ kernel def ad1_mode_adjoints[P, W, M](
   val grav = vrg.z
   val v2 = vel * vel
   val nu = grav / v2
-  val pref = rho * (grav * grav) / (Pi * (v2 * v2) * nu.sqrt)
-  val sigmas = sigmaWeights.map { sw => sw.re }
-  val spec = computeSpectrum(bodyPanels, wakeSegs, nu, symCfg.trWeight, symCfg.hollowLen, sigmas)
+  val sqrtNu = nu.sqrt
+  val invSqrtNu = 1.0 / sqrtNu
+  val pref = rho * (grav * grav) * invSqrtNu / (Pi * (v2 * v2))
+  val modeCtxs = sigmaWeights.map { sw =>
+    val (wk, (trh, lt)) = modeFullCtx(nu, sqrtNu, invSqrtNu, symCfg.trWeight, symCfg.hollowLen, sw.re)
+    KochinModeCtx(wk, trh, lt)
+  }
+  val (bodyAmps, wakeAmps) = computeSpectrumPartsFromCtx(bodyPanels, wakeSegs, modeCtxs)
 
-  sigmaWeights.zip(spec).map { (sw, amps) =>
-    val sig = sw.re
-    val w = sw.im
-    val (wk, trh) = modePhaseCtx(nu, symCfg.trWeight, symCfg.hollowLen, sig)
-    val mCtx = ModePhaseCtx(wk, trh)
-    val lam = ((nu + sig * sig) / nu).sqrt
-    val plw = pref * lam * w
-    val (rwMode, tape) = havelockWeighted.fwd(amps, plw, symCfg.ySym)
+  sigmaWeights.zip(modeCtxs).zip(bodyAmps.zip(wakeAmps)).map { (sm, bw) =>
+    val (sw, ctx) = sm
+    val (ba, wa) = bw
+    val mCtx = ModePhaseCtx(ctx.waveK, ctx.trHollow)
+    val plw = pref * ctx.lamTan.re * sw.im
+    val (rwMode, tape) = havelockWeighted.fwd(ba + wa, plw, symCfg.ySym)
     val one: F64 = 1.0
     val g = havelockWeighted.bwd(tape, one)
     KochinModeAdjoint(rwMode, ModeAdjPayload(mCtx, g.amps))

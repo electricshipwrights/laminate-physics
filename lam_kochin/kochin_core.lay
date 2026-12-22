@@ -31,9 +31,29 @@ case class KelvinSymCfg(
 
 case class KelvinModeData(
   kxy:  Complex[F64],
-  lw:   F64,
   amps: ComplexPair[Complex[F64]],
 )
+
+case class KochinModeCtx[T: Float](
+  waveK:    Vec3[T],
+  trHollow: Complex[T],
+  lamTan:   Complex[T],
+)
+
+def computeSpectrumPartsFromCtx[P, W, M](
+  bodyPanels: Buf[KochinBodyPanel, P],
+  wakeSegs:   Buf[KochinWakeSeg, W],
+  modeCtxs:   Buf[KochinModeCtx[F64], M],
+): (Buf[ComplexPair[Complex[F64]], M], Buf[ComplexPair[Complex[F64]], M]) = {
+  val zeroPair = ComplexPair(Complex(0.0, 0.0), Complex(0.0, 0.0))
+  val bodyAmps = modeCtxs.reduce2d(bodyPanels, zeroPair) { (mCtx, bp) =>
+    panelModeEval(bp.coeffs, bp.quad9, mCtx.waveK, mCtx.trHollow)
+  }
+  val wakeAmps = modeCtxs.reduce2d(wakeSegs, zeroPair) { (mCtx, ws) =>
+    wakeModeEvalCtx(ws.pa, ws.pb, ws.gNyNz, mCtx.waveK, mCtx.lamTan)
+  }
+  (bodyAmps, wakeAmps)
+}
 
 def computeSpectrum[P, W, M](
   bodyPanels: Buf[KochinBodyPanel, P],
@@ -43,14 +63,13 @@ def computeSpectrum[P, W, M](
   hollowLen:  F64,
   sigmaNodes: Buf[F64, M],
 ): Buf[ComplexPair[Complex[F64]], M] = {
-  val zeroPair = ComplexPair(Complex(0.0, 0.0), Complex(0.0, 0.0))
-  val modeCtxs = sigmaNodes.map { sig => modePhaseCtx(nu, trWeight, hollowLen, sig) }
-  val bodyAmps = modeCtxs.reduce2d(bodyPanels, zeroPair) { (mCtx, bp) =>
-    panelModeEval(bp.coeffs, bp.quad9, mCtx._1, mCtx._2)
+  val sqrtNu = nu.sqrt
+  val invSqrtNu = 1.0 / sqrtNu
+  val modeCtxs = sigmaNodes.map { sig =>
+    val (wk, (trh, lt)) = modeFullCtx(nu, sqrtNu, invSqrtNu, trWeight, hollowLen, sig)
+    KochinModeCtx(wk, trh, lt)
   }
-  val wakeAmps = sigmaNodes.reduce2d(wakeSegs, zeroPair) { (sig, ws) =>
-    wakeModeEval(ws.pa, ws.pb, ws.gNyNz, nu, sig)
-  }
+  val (bodyAmps, wakeAmps) = computeSpectrumPartsFromCtx(bodyPanels, wakeSegs, modeCtxs)
   bodyAmps.zip(wakeAmps).map { (ba, wa) => ba + wa }.toBuf
 }
 
@@ -69,12 +88,18 @@ def computeWaveResistance[P, W, M](
   val ySym = symCfg.ySym
   val v2 = vel * vel
   val nu = grav / v2
-  val sigmas = sigmaWeights.map { sw => sw.re }
-  val spec = computeSpectrum(bodyPanels, wakeSegs, nu, trWeight, hollowLen, sigmas)
-  val pref = rho * (grav * grav) / (Pi * (v2 * v2) * nu.sqrt)
-  val integral = sigmaWeights.zip(spec).map { (sw, amp) =>
-    val lam = ((nu + sw.re * sw.re) / nu).sqrt
-    havelockMode(amp, lam * sw.im, ySym)
+  val sqrtNu = nu.sqrt
+  val invSqrtNu = 1.0 / sqrtNu
+  val modeCtxs = sigmaWeights.map { sw =>
+    val (wk, (trh, lt)) = modeFullCtx(nu, sqrtNu, invSqrtNu, trWeight, hollowLen, sw.re)
+    KochinModeCtx(wk, trh, lt)
+  }
+  val (bodyAmps, wakeAmps) = computeSpectrumPartsFromCtx(bodyPanels, wakeSegs, modeCtxs)
+  val pref = rho * (grav * grav) * invSqrtNu / (Pi * (v2 * v2))
+  val integral = sigmaWeights.zip(modeCtxs).zip(bodyAmps.zip(wakeAmps)).map { (sm, bw) =>
+    val (sw, mCtx) = sm
+    val (ba, wa) = bw
+    havelockMode(ba + wa, mCtx.lamTan.re * sw.im, ySym)
   }.sum
   pref * integral
 }
@@ -96,6 +121,21 @@ case class WaveSymCfgF32(
   ySym:      Bool,
 )
 
+def computeSpectrumPartsFromCtxF32[P, W, M](
+  bodyPanels: Buf[KochinBodyPanelF32, P],
+  wakeSegs:   Buf[KochinWakeSegF32, W],
+  modeCtxs:   Buf[KochinModeCtx[F32], M],
+): (Buf[ComplexPair[Complex[F32]], M], Buf[ComplexPair[Complex[F32]], M]) = {
+  val zeroPair = ComplexPair(Complex(0.0, 0.0), Complex(0.0, 0.0))
+  val bodyAmps = modeCtxs.reduce2d(bodyPanels, zeroPair) { (mCtx, bp) =>
+    panelModeEval(bp.coeffs, bp.quad9, mCtx.waveK, mCtx.trHollow)
+  }
+  val wakeAmps = modeCtxs.reduce2d(wakeSegs, zeroPair) { (mCtx, ws) =>
+    wakeModeEvalCtx(ws.pa, ws.pb, ws.gNyNz, mCtx.waveK, mCtx.lamTan)
+  }
+  (bodyAmps, wakeAmps)
+}
+
 def computeSpectrumF32[P, W, M](
   bodyPanels: Buf[KochinBodyPanelF32, P],
   wakeSegs:   Buf[KochinWakeSegF32, W],
@@ -104,14 +144,13 @@ def computeSpectrumF32[P, W, M](
   hollowLen:  F32,
   sigmaNodes: Buf[F32, M],
 ): Buf[ComplexPair[Complex[F32]], M] = {
-  val zeroPair = ComplexPair(Complex(0.0, 0.0), Complex(0.0, 0.0))
-  val modeCtxs = sigmaNodes.map { sig => modePhaseCtx(nu, trWeight, hollowLen, sig) }
-  val bodyAmps = modeCtxs.reduce2d(bodyPanels, zeroPair) { (mCtx, bp) =>
-    panelModeEval(bp.coeffs, bp.quad9, mCtx._1, mCtx._2)
+  val sqrtNu = nu.sqrt
+  val invSqrtNu = 1.0 / sqrtNu
+  val modeCtxs = sigmaNodes.map { sig =>
+    val (wk, (trh, lt)) = modeFullCtx(nu, sqrtNu, invSqrtNu, trWeight, hollowLen, sig)
+    KochinModeCtx(wk, trh, lt)
   }
-  val wakeAmps = sigmaNodes.reduce2d(wakeSegs, zeroPair) { (sig, ws) =>
-    wakeModeEval(ws.pa, ws.pb, ws.gNyNz, nu, sig)
-  }
+  val (bodyAmps, wakeAmps) = computeSpectrumPartsFromCtxF32(bodyPanels, wakeSegs, modeCtxs)
   bodyAmps.zip(wakeAmps).map { (ba, wa) => ba + wa }.toBuf
 }
 
@@ -130,12 +169,18 @@ def computeWaveResistanceF32[P, W, M](
   val ySym = symCfg.ySym
   val v2 = vel * vel
   val nu = grav / v2
-  val sigmas = sigmaWeights.map { sw => sw.re }
-  val spec = computeSpectrumF32(bodyPanels, wakeSegs, nu, trWeight, hollowLen, sigmas)
-  val pref = rho * (grav * grav) / (Pi * (v2 * v2) * nu.sqrt)
-  val integral = sigmaWeights.zip(spec).map { (sw, amp) =>
-    val lam = ((nu + sw.re * sw.re) / nu).sqrt
-    havelockMode(amp, lam * sw.im, ySym)
+  val sqrtNu = nu.sqrt
+  val invSqrtNu = 1.0 / sqrtNu
+  val modeCtxs = sigmaWeights.map { sw =>
+    val (wk, (trh, lt)) = modeFullCtx(nu, sqrtNu, invSqrtNu, trWeight, hollowLen, sw.re)
+    KochinModeCtx(wk, trh, lt)
+  }
+  val (bodyAmps, wakeAmps) = computeSpectrumPartsFromCtxF32(bodyPanels, wakeSegs, modeCtxs)
+  val pref = rho * (grav * grav) * invSqrtNu / (Pi * (v2 * v2))
+  val integral = sigmaWeights.zip(modeCtxs).zip(bodyAmps.zip(wakeAmps)).map { (sm, bw) =>
+    val (sw, mCtx) = sm
+    val (ba, wa) = bw
+    havelockMode(ba + wa, mCtx.lamTan.re * sw.im, ySym)
   }.sum
   pref * integral
 }
