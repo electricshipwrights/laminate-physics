@@ -1010,9 +1010,12 @@ def _quat_to_euler_zyx_py(q):
 
 
 def _rigid6_step_py(st, force_w, moment_w, cfg, dt):
-    cg, quat, vel, omega, acc_eff, alpha_b_eff = st
-    mass, ib, gamma, omega_moor, f_tare, m_tare, pos_lim, dof_mask = cfg
-    inv_m = 1.0 / mass
+    cg, quat, vel, omega, acc_eff, alpha_b_eff, limit_hits = st
+    mass, ib, gravity, gamma, omega_moor, f_tare, m_tare, pos_lim, cg_ref, dof_mask = cfg
+    act_t = [1.0 if ((dof_mask >> a) & 1) else 0.0 for a in range(3)]
+    act_r = [1.0 if ((dof_mask >> (3 + a)) & 1) else 0.0 for a in range(3)]
+    any_t = 1.0 if sum(act_t) > 0.5 else 0.0
+    inv_m = any_t / (mass if any_t > 0.5 else 1.0)
     om = max(omega_moor, 0.0)
     k_xy = 1.25 * mass * om * om
     c_xy = 2.0 * 0.42 * 1.25 * mass * om
@@ -1021,9 +1024,9 @@ def _rigid6_step_py(st, force_w, moment_w, cfg, dt):
     _, _, yaw_cur = _quat_to_euler_zyx_py(quat)
 
     f_net = (
-        force_w[0] - f_tare[0] - k_xy * cg[0] - c_xy * vel[0],
-        force_w[1] - f_tare[1] - k_xy * cg[1] - c_xy * vel[1],
-        force_w[2] - f_tare[2],
+        force_w[0] - f_tare[0] - k_xy * (cg[0] - cg_ref[0]) - c_xy * vel[0],
+        force_w[1] - f_tare[1] - k_xy * (cg[1] - cg_ref[1]) - c_xy * vel[1],
+        force_w[2] - mass * gravity - f_tare[2],
     )
     m_world = (
         moment_w[0] - m_tare[0],
@@ -1032,14 +1035,21 @@ def _rigid6_step_py(st, force_w, moment_w, cfg, dt):
     )
 
     cg_n, vel_n, acc_n = [], [], []
+    hits_n = int(limit_hits)
     for a in range(3):
-        act = 1.0 if ((dof_mask >> a) & 1) else 0.0
+        act = act_t[a]
         a_new = act * ((1.0 - gamma) * acc_eff[a] + gamma * (f_net[a] * inv_m))
         v_raw = act * (vel[a] + dt * a_new)
-        p_raw = cg[a] + act * (0.5 * dt * (vel[a] + v_raw))
+        p_raw = cg[a] + act * (dt * v_raw)
+        d_raw = p_raw - cg_ref[a]
         lim = pos_lim[a]
-        p_new = max(-lim, min(lim, p_raw))
-        v_new = 0.0 if ((p_raw > lim and v_raw > 0.0) or (p_raw < -lim and v_raw < 0.0)) else v_raw
+        d_clamped = max(-lim, min(lim, d_raw))
+        p_new = (cg_ref[a] + d_clamped) if act > 0.5 else cg[a]
+        over_hi = act > 0.5 and d_raw > lim
+        over_lo = act > 0.5 and d_raw < -lim
+        if over_hi or over_lo:
+            hits_n += 1
+        v_new = 0.0 if ((over_hi and v_raw > 0.0) or (over_lo and v_raw < 0.0)) else v_raw
         cg_n.append(p_new)
         vel_n.append(v_new)
         acc_n.append(a_new)
@@ -1047,22 +1057,21 @@ def _rigid6_step_py(st, force_w, moment_w, cfg, dt):
     rot_t = quat_to_rot_transpose(quat)
     wb_raw = [sum(rot_t[a][j] * omega[j] for j in range(3)) for a in range(3)]
     mb = [sum(rot_t[a][j] * m_world[j] for j in range(3)) for a in range(3)]
-    act_r = [1.0 if ((dof_mask >> (3 + a)) & 1) else 0.0 for a in range(3)]
     wb = [act_r[a] * wb_raw[a] for a in range(3)]
     gyro = [
         (ib[2] - ib[1]) * wb[1] * wb[2],
         (ib[0] - ib[2]) * wb[2] * wb[0],
         (ib[1] - ib[0]) * wb[0] * wb[1],
     ]
-    wb_new, wb_mid, ab_n = [], [], []
+    wb_new, ab_n = [], []
     for a in range(3):
-        a_new = act_r[a] * ((1.0 - gamma) * alpha_b_eff[a] + gamma * ((mb[a] - gyro[a]) / ib[a]))
+        inv_i = act_r[a] / (ib[a] if act_r[a] > 0.5 else 1.0)
+        a_new = act_r[a] * ((1.0 - gamma) * alpha_b_eff[a] + gamma * ((mb[a] - gyro[a]) * inv_i))
         wn = act_r[a] * (wb[a] + dt * a_new)
         wb_new.append(wn)
-        wb_mid.append(0.5 * (wb[a] + wn))
         ab_n.append(a_new)
 
-    dth = [wb_mid[a] * dt for a in range(3)]
+    dth = [wb_new[a] * dt for a in range(3)]
     th2 = sum(x * x for x in dth)
     if th2 > 1.0e-16:
         th = math.sqrt(th2)
@@ -1076,7 +1085,7 @@ def _rigid6_step_py(st, force_w, moment_w, cfg, dt):
     rot_tn = quat_to_rot_transpose(q_n)
     # R_n = rot_tn^T maps body -> world
     omega_n = tuple(sum(rot_tn[j][i] * wb_new[j] for j in range(3)) for i in range(3))
-    return (tuple(cg_n), q_n, tuple(vel_n), omega_n, tuple(acc_n), tuple(ab_n))
+    return (tuple(cg_n), q_n, tuple(vel_n), omega_n, tuple(acc_n), tuple(ab_n), hits_n)
 
 
 def _encode_quat(q):
@@ -1084,15 +1093,15 @@ def _encode_quat(q):
 
 
 def _encode_rigid6_state(st):
-    cg, q, vel, omega, acc, ab = st
-    return rtuple(vec3(cg), _encode_quat(q), vec3(vel), vec3(omega), vec3(acc), vec3(ab))
+    cg, q, vel, omega, acc, ab, limit_hits = st
+    return rtuple(vec3(cg), _encode_quat(q), vec3(vel), vec3(omega), vec3(acc), vec3(ab), jint(limit_hits))
 
 
 def _encode_rigid6_cfg(cfg):
-    mass, ib, gamma, om, f_tare, m_tare, pos_lim, dof_mask = cfg
+    mass, ib, gravity, gamma, om, f_tare, m_tare, pos_lim, cg_ref, dof_mask = cfg
     return rtuple(
-        float(mass), vec3(ib), float(gamma), float(om),
-        vec3(f_tare), vec3(m_tare), vec3(pos_lim), jint(dof_mask),
+        float(mass), vec3(ib), float(gravity), float(gamma), float(om),
+        vec3(f_tare), vec3(m_tare), vec3(pos_lim), vec3(cg_ref), jint(dof_mask),
     )
 
 
@@ -1105,10 +1114,10 @@ def _encode_fluid_state(a, ux, uy, uz, p):
     )
 
 
-def _encode_6dof_out(cg, rpy, vel, omega, mean_f, mean_m, mean_mot_sq):
+def _encode_6dof_out(cg, rpy, vel, omega, mean_f, mean_m, mean_mot_sq, limit_hits):
     return rtuple(
         vec3(cg), vec3(rpy), vec3(vel), vec3(omega),
-        vec3(mean_f), vec3(mean_m), vec3(mean_mot_sq),
+        vec3(mean_f), vec3(mean_m), vec3(mean_mot_sq), jint(limit_hits),
     )
 
 
@@ -1136,7 +1145,7 @@ def _run_6dof_step_py(
     d_pin = inv_dx2 / rho_water
     pcg_tol = 1.0e-10
 
-    cg, q, vel_cg, omega_cg, _, _ = rig
+    cg, q, vel_cg, omega_cg, _, _, _ = rig
     t_next = t_cur + dt
 
     # Evaluate hybrid craft chi at live pose
@@ -1182,27 +1191,12 @@ def _run_6dof_step_py(
         px_arr, py_arr, z_arr, sp_wave, t_next, dx, u_inf, rho_water, grav_z, wave, sea_comps, sea_enable
     )
 
-    # 1. VOF advection + compression + diffusion + wet-neighbor extrapolation + wave/beach sponge
+    # 1. Flux-form conservative VOF advection + compression + diffusion + wave/beach sponge
     adv_a = _advect_upwind(a, fuxm, fuxp, fuym, fuyp, fuzm, fuzp, aps, inv_dx)
     div_c = _vof_compress_div(a, u_x, u_y, u_z, aps, gs_fm, inv_dx, c_alpha_smooth)
     lap_a = cut_laplacian_from_ap(a, aps, inv_dx2)
     a_adv = a + dt * fm * (-adv_a - div_c + nu_alpha * lap_a)
-    w_wet = fm * (1.0 - chi + 1.0e-4)
-    wa_wet = w_wet * a_adv
-    w_sum = (
-        w_wet + 1.0e-6
-        + shift3d_zero(w_wet, -1, 0, 0) + shift3d_zero(w_wet, 1, 0, 0)
-        + shift3d_zero(w_wet, 0, -1, 0) + shift3d_zero(w_wet, 0, 1, 0)
-        + shift3d_zero(w_wet, 0, 0, -1) + shift3d_zero(w_wet, 0, 0, 1)
-    )
-    wa_sum = (
-        wa_wet
-        + shift3d_zero(wa_wet, -1, 0, 0) + shift3d_zero(wa_wet, 1, 0, 0)
-        + shift3d_zero(wa_wet, 0, -1, 0) + shift3d_zero(wa_wet, 0, 1, 0)
-        + shift3d_zero(wa_wet, 0, 0, -1) + shift3d_zero(wa_wet, 0, 0, 1)
-    )
-    a_moved = a_adv + (wa_sum / w_sum - a_adv) * (move_scale * chi * chi)
-    a_sp1 = a_moved + (a_w - a_moved) * sp_wave
+    a_sp1 = a_adv + (a_w - a_adv) * sp_wave
     a_sp2 = a_sp1 + (alpha_calm - a_sp1) * sp_calm
     a_next = in_mask * alpha0 + (1.0 - in_mask) * a_sp2
     assert np.all((a_next > 0.02) & (a_next < 0.98)), f"6dof alpha left smooth band: [{a_next.min()}, {a_next.max()}]"
@@ -1304,15 +1298,14 @@ def _run_6dof_step_py(
     uy_next = (1.0 - in_mask) * uy_cs
     uz_next = (1.0 - in_mask) * uz_cs
 
-    # 5. Gauss-Green 6-wrench fluid-to-body force & moment around live cg
+    # 5. Unified surface-supported Gauss-Green 6-wrench fluid-to-body force & moment around live cg
     cell_vol = dx ** 3
     p_tot = p_next - rho_phys * grav_z * z_arr
     ds_mag = np.sqrt(grad_chi_x ** 2 + grad_chi_y ** 2 + grad_chi_z ** 2 + 1.0e-12) * cell_vol
-    visc_k = nu * rho_phys * ds_mag * inv_dx * move_scale
-    brink_k = gamma_brink * chi * rho_phys * cell_vol * (1.0 - move_scale)
-    df_x = fm * (p_tot * grad_chi_x * cell_vol + visc_k * (ux_next - ub_x) + brink_k * ux_next)
-    df_y = fm * (p_tot * grad_chi_y * cell_vol + visc_k * (uy_next - ub_y) + brink_k * uy_next)
-    df_z = fm * (p_tot * grad_chi_z * cell_vol + visc_k * (uz_next - ub_z) + brink_k * uz_next)
+    visc_k = nu * rho_phys * ds_mag * inv_dx
+    df_x = fm * (p_tot * grad_chi_x * cell_vol + visc_k * (ux_next - ub_x))
+    df_y = fm * (p_tot * grad_chi_y * cell_vol + visc_k * (uy_next - ub_y))
+    df_z = fm * (p_tot * grad_chi_z * cell_vol + visc_k * (uz_next - ub_z))
     force_w = (float(np.sum(df_x)), float(np.sum(df_y)), float(np.sum(df_z)))
     dm_x = ry * df_z - rz * df_y
     dm_y = rz * df_x - rx * df_z
@@ -1334,7 +1327,7 @@ def build_sk_6dof_two_level_tests():
     omega0_cg = (0.04, -0.03, 0.025)
     acc0_cg = (0.01, -0.008, 0.005)
     ab0_cg = (0.02, -0.015, 0.01)
-    rig0 = (cg0, q0, vel0_cg, omega0_cg, acc0_cg, ab0_cg)
+    rig0 = (cg0, q0, vel0_cg, omega0_cg, acc0_cg, ab0_cg, 0)
     demi = 0.28
     eps_sdf = 1.15
 
@@ -1410,11 +1403,13 @@ def build_sk_6dof_two_level_tests():
     rig_cfg = (
         12.0,                   # mass
         (1.6, 3.2, 3.8),        # inertiaB
+        0.15,                   # gravity (matches phys.gravZ to test explicit -mass*gravity weight!)
         0.55,                   # gammaRelax
         0.75,                   # omegaMoor (active soft surge/sway/yaw mooring)
         (0.05, -0.02, 0.10),    # fTare
         (0.01, -0.015, 0.005),  # mTare
-        (0.50, 0.50, 0.50),     # posLim (well above motion amplitude for smooth @grad)
+        (0.50, 0.50, 0.50),     # posLim (displacement limit around cgRef)
+        (0.01, -0.01, 0.005),   # cgRef (non-zero reference CG to test mooring & displacement clamp!)
         63,                     # dofMask: all 6 DOFs active!
     )
 
@@ -1499,6 +1494,7 @@ def build_sk_6dof_two_level_tests():
         tuple(x * inv_s for x in sum_f),
         tuple(x * inv_s for x in sum_m),
         tuple(x * inv_s for x in sum_mot),
+        rig[6],
     )
 
     bc_tag_flat = [jint(int(x)) for x in bc_tag.reshape(-1)]

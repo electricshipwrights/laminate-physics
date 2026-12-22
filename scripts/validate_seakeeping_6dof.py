@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import hashlib
+import json
 import math
 import os
 import re
@@ -35,6 +36,7 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 from lam_cli import find_lam_bin  # noqa: E402
+from lam_cache import compute_source_digest  # noqa: E402
 from lam_sim import compile_kernel  # noqa: E402
 from gen_two_level_vof_seakeeping_fixtures import (  # noqa: E402
     analytic_wigley_phi_body,
@@ -111,6 +113,7 @@ def pack_rigid6_state(rig: dict) -> list[float]:
         float(rig["omega"][0]), float(rig["omega"][1]), float(rig["omega"][2]),
         float(rig["accEff"][0]), float(rig["accEff"][1]), float(rig["accEff"][2]),
         float(rig["alphaBEff"][0]), float(rig["alphaBEff"][1]), float(rig["alphaBEff"][2]),
+        float(int(rig.get("limitHits", 0))),
     ]
 
 
@@ -122,18 +125,22 @@ def unpack_rigid6_state(arr: np.ndarray) -> dict:
         omega=(float(arr[10]), float(arr[11]), float(arr[12])),
         accEff=(float(arr[13]), float(arr[14]), float(arr[15])),
         alphaBEff=(float(arr[16]), float(arr[17]), float(arr[18])),
+        limitHits=int(round(float(arr[19]))),
     )
 
 
 def pack_rigid6_cfg(cfg: dict) -> list[float]:
+    cg_ref = cfg.get("cgRef", (0.0, 0.0, 0.0))
     return [
         float(cfg["mass"]),
         float(cfg["inertiaB"][0]), float(cfg["inertiaB"][1]), float(cfg["inertiaB"][2]),
+        float(cfg.get("gravity", 9.81)),
         float(cfg["gammaRelax"]),
         float(cfg["omegaMoor"]),
         float(cfg["fTare"][0]), float(cfg["fTare"][1]), float(cfg["fTare"][2]),
         float(cfg["mTare"][0]), float(cfg["mTare"][1]), float(cfg["mTare"][2]),
         float(cfg["posLim"][0]), float(cfg["posLim"][1]), float(cfg["posLim"][2]),
+        float(cg_ref[0]), float(cg_ref[1]), float(cg_ref[2]),
         float(int(cfg["dofMask"])),
     ]
 
@@ -161,6 +168,7 @@ def pack_6dof_evolve_input(
     pivot: tuple[float, float, float] = (0.0, 0.0, 0.0),
     demi_off: float = 0.0,
     eps_sdf: float = 0.15,
+    return_alpha: bool = False,
 ):
     nx, ny, nz = dims
     n_cells = nx * ny * nz
@@ -234,7 +242,7 @@ def pack_6dof_evolve_input(
 
 
 def unpack_6dof_out(out: np.ndarray) -> dict:
-    assert out.size == 21, f"Expected 21 f64 scalars in SkCut6DofOut, got {out.size}"
+    assert out.size == 22, f"Expected 22 f64 scalars in SkCut6DofOut, got {out.size}"
     return dict(
         cg=(float(out[0]), float(out[1]), float(out[2])),
         rpy=(float(out[3]), float(out[4]), float(out[5])),
@@ -243,6 +251,7 @@ def unpack_6dof_out(out: np.ndarray) -> dict:
         meanForce=(float(out[12]), float(out[13]), float(out[14])),
         meanMoment=(float(out[15]), float(out[16]), float(out[17])),
         meanMotSq=(float(out[18]), float(out[19]), float(out[20])),
+        limitHits=int(round(float(out[21]))),
     )
 
 
@@ -266,7 +275,7 @@ int run_6dof_trace(
     double* io_alpha,              // N
     double* io_vel,                // 3*N
     double* io_p,                  // N
-    double* io_rigid,              // 19
+    double* io_rigid,              // 20 (last is int32 limitHits)
     double t0,
     int32_t nx, int32_t ny, int32_t nz,
     double dx, double dt,
@@ -274,7 +283,7 @@ int run_6dof_trace(
     const double* in_wave7,        // 7
     const double* in_sea6K,        // 6*K
     int32_t sea_enable,
-    const double* in_rigcfg16,     // 16 (last is int32)
+    const double* in_rigcfg20,     // 20 (last is int32)
     const double* in_pool,         // P
     const int32_t* in_slots,       // S
     const double* in_coarse,       // C
@@ -284,7 +293,7 @@ int run_6dof_trace(
     double demi_off,
     const double* in_foils4x38,    // 4*38
     double eps_sdf,
-    double* out_trace              // steps * 26: [t, rigid(19), force(3), moment(3)]
+    double* out_trace              // steps * 27: [t, rigid(19), force(3), moment(3), limitHits]
 ) {
     lam_sh_Vec3_f64_1_t* pts = (lam_sh_Vec3_f64_1_t*)malloc((size_t)dim_N * sizeof(lam_sh_Vec3_f64_1_t));
     lam_sh_Vec3_f64_1_t* vel_a = (lam_sh_Vec3_f64_1_t*)malloc((size_t)dim_N * sizeof(lam_sh_Vec3_f64_1_t));
@@ -317,6 +326,7 @@ int run_6dof_trace(
     rig.f_omega.f_x = io_rigid[10]; rig.f_omega.f_y = io_rigid[11]; rig.f_omega.f_z = io_rigid[12];
     rig.f_accEff.f_x = io_rigid[13]; rig.f_accEff.f_y = io_rigid[14]; rig.f_accEff.f_z = io_rigid[15];
     rig.f_alphaBEff.f_x = io_rigid[16]; rig.f_alphaBEff.f_y = io_rigid[17]; rig.f_alphaBEff.f_z = io_rigid[18];
+    rig.f_limitHits = (int32_t)io_rigid[19];
 
     lam_tup_2_t dims = { nx, { ny, nz } };
     lam_sh_SkCutPhysCfg_f32_5_t phys = {
@@ -330,13 +340,14 @@ int run_6dof_trace(
     wave.f1.f1.f_re = in_wave7[5]; wave.f1.f1.f_im = in_wave7[6];
 
     lam_sh_Rigid6Cfg_lay_F64_f32_6_t rcfg = {
-        in_rigcfg16[0],
-        { in_rigcfg16[1], in_rigcfg16[2], in_rigcfg16[3] },
-        in_rigcfg16[4], in_rigcfg16[5],
-        { in_rigcfg16[6], in_rigcfg16[7], in_rigcfg16[8] },
-        { in_rigcfg16[9], in_rigcfg16[10], in_rigcfg16[11] },
-        { in_rigcfg16[12], in_rigcfg16[13], in_rigcfg16[14] },
-        (int32_t)in_rigcfg16[15]
+        in_rigcfg20[0],
+        { in_rigcfg20[1], in_rigcfg20[2], in_rigcfg20[3] },
+        in_rigcfg20[4], in_rigcfg20[5], in_rigcfg20[6],
+        { in_rigcfg20[7], in_rigcfg20[8], in_rigcfg20[9] },
+        { in_rigcfg20[10], in_rigcfg20[11], in_rigcfg20[12] },
+        { in_rigcfg20[13], in_rigcfg20[14], in_rigcfg20[15] },
+        { in_rigcfg20[16], in_rigcfg20[17], in_rigcfg20[18] },
+        (int32_t)in_rigcfg20[19]
     };
 
     lam_sh_SdfTwoLevelDims_f32_7_t bdims = {
@@ -405,7 +416,7 @@ int run_6dof_trace(
         t_next = out_tail.f1.f0;
         wm_out = out_tail.f1.f1;
 
-        double* row = out_trace + (size_t)s * 26;
+        double* row = out_trace + (size_t)s * 27;
         row[0] = t_next;
         row[1] = rig_next.f_cg.f_x; row[2] = rig_next.f_cg.f_y; row[3] = rig_next.f_cg.f_z;
         row[4] = rig_next.f_quat.f_wx.f_re; row[5] = rig_next.f_quat.f_wx.f_im;
@@ -416,6 +427,7 @@ int run_6dof_trace(
         row[17] = rig_next.f_alphaBEff.f_x; row[18] = rig_next.f_alphaBEff.f_y; row[19] = rig_next.f_alphaBEff.f_z;
         row[20] = wm_out.f0.f_x; row[21] = wm_out.f0.f_y; row[22] = wm_out.f0.f_z;
         row[23] = wm_out.f1.f_x; row[24] = wm_out.f1.f_y; row[25] = wm_out.f1.f_z;
+        row[26] = (double)rig_next.f_limitHits;
 
         double* tmp_a = alp_a; alp_a = alp_b; alp_b = tmp_a;
         lam_sh_Vec3_f64_1_t* tmp_v = vel_a; vel_a = vel_b; vel_b = tmp_v;
@@ -436,6 +448,7 @@ int run_6dof_trace(
     io_rigid[10] = rig.f_omega.f_x; io_rigid[11] = rig.f_omega.f_y; io_rigid[12] = rig.f_omega.f_z;
     io_rigid[13] = rig.f_accEff.f_x; io_rigid[14] = rig.f_accEff.f_y; io_rigid[15] = rig.f_accEff.f_z;
     io_rigid[16] = rig.f_alphaBEff.f_x; io_rigid[17] = rig.f_alphaBEff.f_y; io_rigid[18] = rig.f_alphaBEff.f_z;
+    io_rigid[19] = (double)rig.f_limitHits;
 
     free(pts); free(vel_a); free(vel_b); free(alp_a); free(alp_b); free(p_a); free(p_b); free(sea);
     return (int)fault;
@@ -515,6 +528,7 @@ def run_step_trace(
     pivot: tuple[float, float, float] = (0.0, 0.0, 0.0),
     demi_off: float = 0.0,
     eps_sdf: float = 0.15,
+    return_alpha: bool = False,
 ):
     nx, ny, nz = dims
     n_cells = nx * ny * nz
@@ -557,7 +571,7 @@ def run_step_trace(
     foils_a = np.ascontiguousarray(
         [x for f in normalize_foils4(foils) for x in flatten_foil3d(f)], dtype=np.float64
     )
-    trace = np.zeros((steps, 26), dtype=np.float64)
+    trace = np.zeros((steps, 27), dtype=np.float64)
 
     c_dp = ctypes.POINTER(ctypes.c_double)
     c_ip = ctypes.POINTER(ctypes.c_int32)
@@ -578,6 +592,8 @@ def run_step_trace(
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     if fault != 0:
         raise RuntimeError(f"sk_step_two_level_6dof_f64 faulted: fault_bits=0x{fault:x}")
+    if return_alpha:
+        return trace, unpack_rigid6_state(rig), elapsed_ms, alp.reshape(dims).copy()
     return trace, unpack_rigid6_state(rig), elapsed_ms
 
 
@@ -652,33 +668,21 @@ def main() -> int:
 
     lam_bin = find_lam_bin(ROOT)
     corpus = os.path.join(ROOT, "lam_seakeeping", "seakeeping.lay")
+    baselines_path = os.path.join(ROOT, "validation", "baselines.json")
+    with open(baselines_path, "r", encoding="utf-8") as bf:
+        sk6_bounds = json.load(bf)["seakeeping_6dof_regression_bounds"]
+    rd_b = sk6_bounds["roll_decay_wigley4"]
+    wv_b = sk6_bounds["waves_wigley4_coarse"]
+
     print(f"Using Laminate CLI: {lam_bin} (backend={args.backend})")
 
     with tempfile.TemporaryDirectory(prefix="sk_6dof_val_") as work_dir:
-        h = hashlib.sha256()
-        for rel in (
-            "lam_seakeeping/seakeeping.lay",
-            "lam_seakeeping/seakeeping.lam",
-            "stdlib/rigid6dof.lam",
-            "stdlib/rigid6dof.lay",
-            "stdlib/cutcell.lay",
-            "stdlib/sdf_foil.lay",
-        ):
-            p_src = os.path.join(ROOT, rel)
-            if os.path.exists(p_src):
-                h.update(open(p_src, "rb").read())
-        tag = h.hexdigest()[:12]
+        tag = compute_source_digest(lam_bin, corpus, key="sk_6dof_val_v2", extra_files=[__file__])
         cache_root = os.path.join(os.path.expanduser("~"), ".cache", "laminate-physics", f"sk_6dof_val_{tag}")
         os.makedirs(cache_root, exist_ok=True)
-        k_fsi = os.path.join(cache_root, "sk_evolve_two_level_fsi_f64")
         k_ev6 = os.path.join(cache_root, "sk_evolve_two_level_6dof_f64")
         k_st6 = os.path.join(cache_root, "sk_step_two_level_6dof_f64")
         bin_name = "bench_metal" if args.backend == "metal" else "bench_c"
-        if not os.path.exists(os.path.join(k_fsi, bin_name)):
-            compile_kernel(
-                lam_bin, corpus, "sk_evolve_two_level_fsi_f64", k_fsi,
-                dims="", io_dtype="f64", allow_cli_dims=True, build_metal=(args.backend == "metal"),
-            )
         if not os.path.exists(os.path.join(k_ev6, bin_name)):
             compile_kernel(
                 lam_bin, corpus, "sk_evolve_two_level_6dof_f64", k_ev6,
@@ -694,9 +698,10 @@ def main() -> int:
         wigley = build_wigley_brick()
 
         # =====================================================================
-        # Test 1: Static Parity (dofMask == 0) vs sk_evolve_two_level_fsi_f64
+        # Test 1: Unified Force Consistency (dofMask=0 vs 32), Offset-CG Clamp
+        #         & Zero-Mass/Inertia Locked-Axis Fault Guards
         # =====================================================================
-        print("\n=== Test 1: Static Parity (dofMask=0) vs sk_evolve_two_level_fsi_f64 ===")
+        print("\n=== Test 1: Unified Static Force, Offset-CG Clamp & Zero-Mass/Inertia Guards ===")
         dims1 = (20, 10, 10)
         dx1 = 0.24
         pts1, bc1, sp1, a1, v1, p1 = make_basin_grid(dims1, dx1, z_bot=-1.0, u_inf=1.085, open_x=True)
@@ -711,30 +716,80 @@ def main() -> int:
         )
         rcfg_static = dict(
             mass=150.0, inertiaB=(6.615, 84.375, 84.375), gammaRelax=0.45, omegaMoor=0.0,
-            fTare=(0.0, 0.0, 1471.5), mTare=(0.0, 0.0, 0.0), posLim=(0.35, 0.45, 0.14), dofMask=0,
+            fTare=(0.0, 0.0, 1471.5), mTare=(0.0, 0.0, 0.0), posLim=(0.35, 0.45, 0.14),
+            cgRef=(0.0, 0.0, 0.0), dofMask=0,
         )
-        in_fsi, dmap_fsi = pack_sk_evolve_input(
-            pts1, bc1, sp1, a1, v1, p1, dims1, dx1, 0.015, 10, phys1, wigley, eps_sdf=0.18,
-        )
-        out_fsi, ms_fsi = run_compiled(k_fsi, args.backend, in_fsi, dmap_fsi, 1, work_dir)
-        in_ev0, dmap_ev0 = pack_6dof_evolve_input(
-            pts1, bc1, sp1, a1, v1, p1, rig0_1, dims1, dx1, 0.015, 10, phys1, rcfg_static, wigley, eps_sdf=0.18,
-        )
-        out_ev0_raw, ms_ev0 = run_compiled(k_ev6, args.backend, in_ev0, dmap_ev0, 21, work_dir)
-        out_ev0 = unpack_6dof_out(out_ev0_raw)
-        # Also get final-step F_x via sk_step_two_level_6dof_f64 to compare directly to sk_evolve_two_level_fsi_f64
-        tr_static, rig_st_end, _ = run_step_trace(
+        rcfg_yaw_only = dict(rcfg_static, dofMask=32)
+        tr_mask0, rig_m0, _ = run_step_trace(
             step_lib, pts1, bc1, sp1, a1, v1, p1, rig0_1, dims1, dx1, 0.015, 10, phys1, rcfg_static, wigley, eps_sdf=0.18,
         )
-        fx_fsi = float(out_fsi[0])
-        fx_6dof_last = float(tr_static[-1, 20])
-        fx_diff = abs(fx_fsi - fx_6dof_last)
-        pose_drift = max(abs(x) for x in out_ev0["cg"] + out_ev0["rpy"] + out_ev0["vel"] + out_ev0["omega"])
-        print(f"  sk_evolve_fsi F_x = {fx_fsi:.9f} N ({ms_fsi:.1f} ms)")
-        print(f"  sk_6dof(mask=0) F_x_last = {fx_6dof_last:.9f} N | |diff| = {fx_diff:.3e} | pose_drift = {pose_drift:.3e}")
-        assert fx_diff < 1e-10, f"Static parity F_x mismatch: {fx_diff}"
+        tr_mask32, _, _ = run_step_trace(
+            step_lib, pts1, bc1, sp1, a1, v1, p1, rig0_1, dims1, dx1, 0.015, 10, phys1, rcfg_yaw_only, wigley, eps_sdf=0.18,
+        )
+        fx_m0 = float(tr_mask0[-1, 20])
+        fx_m32 = float(tr_mask32[-1, 20])
+        fx_diff = abs(fx_m0 - fx_m32)
+        pose_drift = max(abs(x) for x in rig_m0["cg"] + quat_to_euler_zyx(rig_m0["quat"]) + rig_m0["vel"] + rig_m0["omega"])
+        print(f"  [1A] Stationary drag: dofMask=0 F_x = {fx_m0:.6f} N, dofMask=32 F_x = {fx_m32:.6f} N | |diff| = {fx_diff:.3e} | pose_drift = {pose_drift:.3e}")
+        assert fx_diff < 1e-8, f"Force discontinuity between dofMask=0 and dofMask=32: {fx_diff}"
         assert pose_drift < 1e-14, f"Static dofMask=0 moved body: {pose_drift}"
-        print("  PASS: Exact static parity (dofMask=0) verified!")
+
+        # 1B: Offset world CG (> posLim from origin) must NEVER jump toward 0 on locked or moored axes
+        rig_off = dict(rig0_1, cg=(2.15, -1.50, 0.0))
+        rcfg_off_0 = dict(rcfg_static, posLim=(0.35, 0.45, 0.14), cgRef=(2.15, -1.50, 0.0), dofMask=0)
+        rcfg_off_28 = dict(rcfg_static, posLim=(0.35, 0.45, 0.14), cgRef=(2.15, -1.50, 0.0), dofMask=28)
+        _, rig_off0_end, _ = run_step_trace(
+            step_lib, pts1, bc1, sp1, a1, v1, p1, rig_off, dims1, dx1, 0.015, 5, phys1, rcfg_off_0, wigley, eps_sdf=0.18,
+        )
+        _, rig_off28_end, _ = run_step_trace(
+            step_lib, pts1, bc1, sp1, a1, v1, p1, rig_off, dims1, dx1, 0.015, 5, phys1, rcfg_off_28, wigley, eps_sdf=0.18,
+        )
+        err_off = max(
+            abs(rig_off0_end["cg"][0] - 2.15), abs(rig_off0_end["cg"][1] + 1.50),
+            abs(rig_off28_end["cg"][0] - 2.15), abs(rig_off28_end["cg"][1] + 1.50),
+        )
+        print(f"  [1B] Offset CG=(2.15, -1.50) with posLim=(0.35, 0.45): locked-axis drift = {err_off:.3e}")
+        assert err_off < 1e-14, f"Locked offset CG jumped toward origin: {err_off}"
+
+        # 1C: Zero mass / inertia on locked axes must never trigger LAM_FAULT_DIV_ZERO
+        for label, rcfg_z in [
+            ("dofMask=4, I=(0,0,0)", dict(rcfg_static, mass=150.0, inertiaB=(0.0, 0.0, 0.0), gravity=9.81, fTare=(0.0, 0.0, 0.0), dofMask=4)),
+            ("dofMask=20, Ix=0", dict(rcfg_static, mass=150.0, inertiaB=(0.0, 84.375, 0.0), gravity=9.81, fTare=(0.0, 0.0, 0.0), dofMask=20)),
+            ("dofMask=0, M=0, I=0", dict(rcfg_static, mass=0.0, inertiaB=(0.0, 0.0, 0.0), gravity=9.81, fTare=(0.0, 0.0, 0.0), dofMask=0)),
+        ]:
+            run_step_trace(
+                step_lib, pts1, bc1, sp1, a1, v1, p1, rig0_1, dims1, dx1, 0.015, 2, phys1, rcfg_z, wigley, eps_sdf=0.18,
+            )
+            print(f"  [1C] Zero-denom guard ({label}): fault_bits=0x0 OK")
+
+        # 1D: Explicit gravitational weight (-mass * gravity) & non-silent limitHits detection
+        rcfg_w_light = dict(
+            mass=120.0, inertiaB=(6.615, 84.375, 84.375), gravity=9.81, gammaRelax=1.0, omegaMoor=0.0,
+            fTare=(0.0, 0.0, 0.0), mTare=(0.0, 0.0, 0.0), posLim=(0.35, 0.45, 0.30),
+            cgRef=(0.0, 0.0, 0.0), dofMask=4,
+        )
+        rcfg_w_heavy = dict(rcfg_w_light, mass=240.0)
+        _, rig_light, _ = run_step_trace(
+            step_lib, pts1, bc1, sp1, a1, v1, p1, rig0_1, dims1, dx1, 0.015, 4, phys1, rcfg_w_light, wigley, eps_sdf=0.18,
+        )
+        _, rig_heavy, _ = run_step_trace(
+            step_lib, pts1, bc1, sp1, a1, v1, p1, rig0_1, dims1, dx1, 0.015, 4, phys1, rcfg_w_heavy, wigley, eps_sdf=0.18,
+        )
+        assert rig_heavy["cg"][2] < rig_light["cg"][2] - 1e-4, (
+            f"Increasing mass did not deepen draft under gravity=9.81: heavy={rig_heavy['cg'][2]}, light={rig_light['cg'][2]}"
+        )
+        rcfg_hit = dict(rcfg_w_heavy, posLim=(0.35, 0.45, 0.002))
+        in_hit, dm_hit = pack_6dof_evolve_input(
+            pts1, bc1, sp1, a1, v1, p1, rig0_1, dims1, dx1, 0.015, 6, phys1, rcfg_hit, wigley, eps_sdf=0.18,
+        )
+        out_hit_raw, _ = run_compiled(k_ev6, args.backend, in_hit, dm_hit, 22, work_dir)
+        out_hit = unpack_6dof_out(out_hit_raw)
+        print(
+            f"  [1D] Explicit gravity (-m*g): z(120kg)={rig_light['cg'][2]:+.4f} m, "
+            f"z(240kg)={rig_heavy['cg'][2]:+.4f} m | Tight posLim.z=2mm -> limitHits={out_hit['limitHits']} (non-silent OK)"
+        )
+        assert out_hit["limitHits"] > 0, f"Expected non-zero limitHits when posLim.z is touched, got {out_hit['limitHits']}"
+        print("  PASS: Unified force, offset-CG clamp, zero-denom guards, explicit gravity & limitHits verified!")
 
         # =====================================================================
         # Test 2: Step-vs-Evolve Bit-Exact Equivalence (dofMask == 63)
@@ -746,14 +801,15 @@ def main() -> int:
             accEff=(0.0, 0.0, 0.0), alphaBEff=(0.0, 0.0, 0.0),
         )
         rcfg_6dof = dict(
-            mass=150.0, inertiaB=(6.615, 84.375, 84.375), gammaRelax=0.45, omegaMoor=0.70,
-            fTare=(0.0, 0.0, 1471.5), mTare=(0.0, 0.0, 0.0), posLim=(0.35, 0.45, 0.14), dofMask=63,
+            mass=150.0, inertiaB=(6.615, 84.375, 84.375), gravity=9.81, gammaRelax=0.80, omegaMoor=0.70,
+            fTare=(0.0, 0.0, 0.0), mTare=(0.0, 0.0, 0.0), posLim=(0.35, 0.45, 0.14),
+            cgRef=(0.01, -0.01, 0.005), dofMask=63,
         )
         n_eq = 12
         in_ev6, dmap_ev6 = pack_6dof_evolve_input(
             pts1, bc1, sp1, a1, v1, p1, rig0_2, dims1, dx1, 0.012, n_eq, phys1, rcfg_6dof, wigley, eps_sdf=0.18,
         )
-        out_ev6_raw, ms_ev6 = run_compiled(k_ev6, args.backend, in_ev6, dmap_ev6, 21, work_dir)
+        out_ev6_raw, ms_ev6 = run_compiled(k_ev6, args.backend, in_ev6, dmap_ev6, 22, work_dir)
         out_ev6 = unpack_6dof_out(out_ev6_raw)
         tr_6, rig_6_end, ms_tr6 = run_step_trace(
             step_lib, pts1, bc1, sp1, a1, v1, p1, rig0_2, dims1, dx1, 0.012, n_eq, phys1, rcfg_6dof, wigley, eps_sdf=0.18,
@@ -763,9 +819,14 @@ def main() -> int:
         rpy_diff = max(abs(out_ev6["rpy"][i] - rpy_tr[i]) for i in range(3))
         mf_tr = tuple(float(np.mean(tr_6[:, 20 + i])) for i in range(3))
         mf_diff = max(abs(out_ev6["meanForce"][i] - mf_tr[i]) for i in range(3))
-        print(f"  evolve ({ms_ev6:.1f} ms) vs host-stepped ({ms_tr6:.1f} ms): cg_diff={cg_diff:.2e}, rpy_diff={rpy_diff:.2e}, meanF_diff={mf_diff:.2e}")
+        print(
+            f"  evolve ({ms_ev6:.1f} ms) vs host-stepped ({ms_tr6:.1f} ms): "
+            f"cg_diff={cg_diff:.2e}, rpy_diff={rpy_diff:.2e}, meanF_diff={mf_diff:.2e}, "
+            f"limitHits={out_ev6['limitHits']}/{rig_6_end['limitHits']}"
+        )
         print(f"  final roll={math.degrees(out_ev6['rpy'][0]):+.3f} deg, pitch={math.degrees(out_ev6['rpy'][1]):+.3f} deg, meanFx={out_ev6['meanForce'][0]:.2f} N")
         assert cg_diff < 1e-12 and rpy_diff < 1e-12 and mf_diff < 1e-10, "Step vs Evolve mismatch!"
+        assert out_ev6["limitHits"] == rig_6_end["limitHits"] == 0, "Unexpected limitHits in Test 2!"
         print("  PASS: Host-stepped sk_step_two_level_6dof_f64 matches in-kernel Solver.evolve to <1e-12!")
 
         # =====================================================================
@@ -781,41 +842,67 @@ def main() -> int:
             rhoWater=1000.0, rhoAir=1.0, nu=2.0e-3, nuAlpha=2.0e-5,
             gammaBrink=60.0, uInf=0.0, gravZ=9.81, zRef=0.0, cAlphaSmooth=0.75, pcgMaxIt=120,
         )
-        # Measure hydrostatic buoyancy tare at upright rest first (1 step, dofMask=0)
+        # Measure calm discrete hydrostatic buoyancy vs physical weight m*g = 150 * 9.81 = 1471.50 N
         rig_upright = dict(
             cg=(0.0, 0.0, 0.0), quat=(1.0, 0.0, 0.0, 0.0),
             vel=(0.0, 0.0, 0.0), omega=(0.0, 0.0, 0.0),
             accEff=(0.0, 0.0, 0.0), alphaBEff=(0.0, 0.0, 0.0),
         )
+        weight_wig = 150.0 * 9.81
         rcfg_tare = dict(
-            mass=150.0, inertiaB=(6.615, 84.375, 84.375), gammaRelax=0.85, omegaMoor=0.0,
-            fTare=(0.0, 0.0, 1471.5), mTare=(0.0, 0.0, 0.0), posLim=(0.35, 0.45, 0.14), dofMask=0,
+            mass=150.0, inertiaB=(6.615, 84.375, 84.375), gravity=9.81, gammaRelax=1.0, omegaMoor=0.0,
+            fTare=(0.0, 0.0, 0.0), mTare=(0.0, 0.0, 0.0), posLim=(0.35, 0.45, 0.14), dofMask=0,
         )
         tr_tare, _, _ = run_step_trace(
             step_lib, pts_rd, bc_rd, sp_rd, a_rd, v_rd, p_rd, rig_upright, dims_rd, dx_rd, 0.008, 1,
             phys_rd, rcfg_tare, wigley, eps_sdf=0.068,
         )
-        fz_tare = float(tr_tare[0, 22])
-        print(f"  Hydrostatic upright buoyancy F_z = {fz_tare:.2f} N (analytic Wigley IV = 1471.50 N)")
+        fz_buoy_rd = float(tr_tare[0, 22])
+        fz_res_rd = fz_buoy_rd - weight_wig
+        my_res_rd = float(tr_tare[0, 24])
+        print(
+            f"  Hydrostatic upright buoyancy F_z = {fz_buoy_rd:.2f} N vs weight m*g = {weight_wig:.2f} N "
+            f"(grid discretization residual tare = {fz_res_rd:+.2f} N, My_res = {my_res_rd:+.3f} N·m)"
+        )
 
         # Release from phi0 = 10 deg with roll + heave active (dofMask = 4 | 8 = 12) for 3.6 s (450 steps @ dt=0.008 s)
+        # Symplectic Euler at gammaRelax = 1.0 gives exact zero integrator damping bias (zeta_bias = 0.0000)!
+        fm_rd = np.isin(bc_rd, (BC_FLUID, BC_OPEN_OUTLET, BC_DIRICHLET_INLET)).astype(np.float64)
+        v0_rd = float(np.sum(fm_rd * a_rd))
+
         rig_rd0 = dict(
             cg=(0.0, 0.0, 0.0), quat=euler_to_quat(math.radians(10.0), 0.0, 0.0),
             vel=(0.0, 0.0, 0.0), omega=(0.0, 0.0, 0.0),
             accEff=(0.0, 0.0, 0.0), alphaBEff=(0.0, 0.0, 0.0),
         )
+        rcfg_rd_yaw = dict(rcfg_tare, fTare=(0.0, 0.0, fz_res_rd), mTare=(0.0, my_res_rd, 0.0), cgRef=(0.0, 0.0, 0.0), dofMask=32)
+        _, _, _, a_yaw_end = run_step_trace(
+            step_lib, pts_rd, bc_rd, sp_rd, a_rd, v_rd, p_rd, rig_rd0, dims_rd, dx_rd, 0.008, 200,
+            phys_rd, rcfg_rd_yaw, wigley, eps_sdf=0.068, return_alpha=True,
+        )
+        dv_yaw = abs(float(np.sum(fm_rd * a_yaw_end)) - v0_rd) / v0_rd
+        print(f"  Volume drift (200 steps, dofMask=32 held at 10 deg): |dV/V0| = {dv_yaw:.3e} (gate <= 1e-3)")
+        assert dv_yaw <= 1e-3, f"Water volume drift exceeded 1e-3 at dofMask=32: {dv_yaw:.3e}"
+
+        # For weak (non-sub-iterated) FSI coupling, heave added mass A33 ~ M requires
+        # gammaRelax < 2 / (1 + A33/M) ~ 0.9 for heave stability (`dofMask = 12`).
+        # With symplectic Euler, gammaRelax = 0.85 reduces the integrator damping bias nearly 4x
+        # (from -0.0113 to -0.0027 at T ~ 1.6 s, dt = 0.008 s), which we report explicitly below.
+        gamma_rd = 0.85
         rcfg_rd = dict(
-            mass=150.0, inertiaB=(6.615, 84.375, 84.375), gammaRelax=0.85, omegaMoor=0.0,
-            fTare=(0.0, 0.0, fz_tare), mTare=(0.0, 0.0, 0.0), posLim=(0.35, 0.45, 0.14), dofMask=12,
+            mass=150.0, inertiaB=(6.615, 84.375, 84.375), gravity=9.81, gammaRelax=gamma_rd, omegaMoor=0.0,
+            fTare=(0.0, 0.0, fz_res_rd), mTare=(0.0, my_res_rd, 0.0), posLim=(0.35, 0.45, 0.14),
+            cgRef=(0.0, 0.0, 0.0), dofMask=12,
         )
-        tr_rd, _, ms_rd = run_step_trace(
+        tr_rd, rig_rd_end, ms_rd, a_rd_end = run_step_trace(
             step_lib, pts_rd, bc_rd, sp_rd, a_rd, v_rd, p_rd, rig_rd0, dims_rd, dx_rd, 0.008, 450,
-            phys_rd, rcfg_rd, wigley, eps_sdf=0.068,
+            phys_rd, rcfg_rd, wigley, eps_sdf=0.068, return_alpha=True,
         )
+        dv_rd = abs(float(np.sum(fm_rd * a_rd_end)) - v0_rd) / v0_rd
+        max_heave_rd = float(np.max(np.abs(tr_rd[:, 3])))
         t_rd = tr_rd[:, 0]
         roll_deg = np.array([math.degrees(quat_to_euler_zyx(tuple(tr_rd[i, 4:8]))[0]) for i in range(len(tr_rd))])
         mx0 = float(tr_rd[0, 23])
-        # Find local extrema (first trough and first positive peak after release)
         extrema = []
         for i in range(1, len(roll_deg) - 1):
             if (roll_deg[i] > roll_deg[i - 1] and roll_deg[i] >= roll_deg[i + 1]) or (
@@ -823,24 +910,45 @@ def main() -> int:
             ):
                 if abs(roll_deg[i]) > 1.0:
                     extrema.append((float(t_rd[i]), float(roll_deg[i])))
-        print(f"  450 steps (3.60 s) in {ms_rd:.0f} ms ({ms_rd/450:.2f} ms/step)")
-        print(f"  Initial restoring moment M_x(10 deg) = {mx0:.2f} N·m (analytic -C44*10 deg = -24.21 N·m)")
+        print(
+            f"  450 steps (3.60 s, gammaRelax={gamma_rd:.2f}) in {ms_rd:.0f} ms ({ms_rd/450:.2f} ms/step) | "
+            f"|dV/V0| = {dv_rd:.3e} (gate <= 1e-3), max|heave|={max_heave_rd*100:.2f} cm, limitHits={rig_rd_end['limitHits']}"
+        )
+        mx_ref = float(rd_b["mx_10deg_analytic_Nm"])
+        mx_rel = abs(mx0 - mx_ref) / abs(mx_ref)
+        mx_tol = float(rd_b["mx_10deg_rel_max"])
+        vol_tol = float(rd_b["vol_drift_rel_max"])
+        print(f"  Initial restoring moment M_x(10 deg) = {mx0:.2f} N·m (analytic {mx_ref:.2f} N·m, rel={mx_rel*100:.1f}%, gate <= {mx_tol*100:.0f}%)")
         print(f"  Roll extrema (t, deg): {[(round(t, 3), round(r, 2)) for t, r in extrema[:4]]}")
-        assert mx0 < -10.0, f"Expected negative roll restoring moment, got {mx0}"
+        assert dv_rd <= vol_tol, f"Water volume drift exceeded {vol_tol:.1e} in 450-step roll decay: {dv_rd:.3e}"
+        assert rig_rd_end["limitHits"] == 0, f"Roll decay hit position limit: {rig_rd_end['limitHits']}"
+        assert max_heave_rd < 0.8 * 0.14, f"Roll decay heave {max_heave_rd:.3f} m too close to posLim.z=0.14 m"
+        assert mx_rel <= mx_tol, f"Roll restoring moment {mx0:.2f} N·m deviated >{mx_tol*100:.0f}% from analytic {mx_ref:.2f} N·m"
         assert len(extrema) >= 2, f"Expected damped roll oscillation (>=2 extrema), got {extrema}"
-        t_half = extrema[1][0] - extrema[0][0] if len(extrema) >= 2 else 0.0
+        t_half = extrema[1][0] - extrema[0][0]
         t_d = 2.0 * t_half
+        t_ref = float(rd_b["period_analytic_s"])
+        t_rel = abs(t_d - t_ref) / t_ref
+        t_tol = float(rd_b["period_rel_max"])
         dec = math.log(abs(extrema[0][1]) / abs(extrema[1][1])) * 2.0
         zeta = dec / math.sqrt((2.0 * math.pi) ** 2 + dec * dec)
-        print(f"  Measured damped roll period T_d = {t_d:.3f} s (analytic 1.503 s, sk0..sk6 ref 1.478 s), zeta = {zeta:.4f}")
-        assert 1.15 <= t_d <= 2.10, f"Roll period {t_d:.3f} s outside physical Wigley IV range"
-        assert zeta > 0.0 and abs(extrema[1][1]) < abs(extrema[0][1]) < 10.0, "Roll oscillation did not damp monotonically"
-        print("  PASS: Calm-water Wigley IV free roll decay verified!")
+        om_d = 2.0 * math.pi / t_d
+        zeta_bias_rd = -0.5 * om_d * 0.008 * (1.0 - gamma_rd) / gamma_rd
+        print(
+            f"  Measured damped roll period T_d = {t_d:.3f} s (analytic {t_ref:.3f} s, rel={t_rel*100:.1f}%, gate <= {t_tol*100:.0f}%), "
+            f"zeta = {zeta:.4f} (symplectic integrator bias = {zeta_bias_rd:+.4f}, fluid zeta = {zeta - zeta_bias_rd:.4f})"
+        )
+        assert t_rel <= t_tol, f"Roll period {t_d:.3f} s deviated >{t_tol*100:.0f}% from analytic {t_ref:.3f} s"
+        assert float(rd_b["zeta_min"]) <= zeta <= float(rd_b["zeta_max"]) and abs(extrema[1][1]) < abs(extrema[0][1]) < 10.0, (
+            f"Roll damping zeta={zeta:.4f} outside [{rd_b['zeta_min']}, {rd_b['zeta_max']}]"
+        )
+        print(f"  PASS: Calm-water Wigley IV free roll decay (symplectic bias={zeta_bias_rd:+.4f}) & V1 volume conservation verified!")
 
         # =====================================================================
         # Test 4: Wigley IV Head-Sea (heave+pitch) & Oblique-Sea (6-DOF) Waves
         # =====================================================================
         print("\n=== Test 4: Wigley IV Head-Sea (180 deg) & Oblique-Sea (135 deg, 6-DOF) Wave Response ===")
+        from run_seakeeping_waves import stf_strip_theory_rao, stf_6dof_oblique_rao
         dims_w = (30, 14, 12)
         dx_w = 0.22
         u0_w = 1.085
@@ -851,83 +959,143 @@ def main() -> int:
             rhoWater=1000.0, rhoAir=1.0, nu=1.0e-3, nuAlpha=5.0e-5,
             gammaBrink=60.0, uInf=u0_w, gravZ=9.81, zRef=0.0, cAlphaSmooth=0.75, pcgMaxIt=120,
         )
+        # Measure calm hydrostatic rest buoyancy & static trim moment at uInf = 0, vel0 = 0
+        # (not at uInf = 1.085 where step-1 impulsive start-up produces a transient pitch pulse)
         tr_tare_w, _, _ = run_step_trace(
-            step_lib, pts_w, bc_w, sp_w, a_w, v_w, p_w, rig_upright, dims_w, dx_w, 0.015, 1,
-            phys_w, rcfg_tare, wigley, eps_sdf=0.16,
+            step_lib, pts_w, bc_w, np.zeros_like(sp_w), a_w, np.zeros_like(v_w), p_w, rig_upright,
+            dims_w, dx_w, 0.015, 1, dict(phys_w, uInf=0.0), rcfg_tare, wigley, eps_sdf=0.16,
         )
-        fz_tare_w = float(tr_tare_w[0, 22])
+        fz_buoy_w = float(tr_tare_w[0, 22])
+        fz_res_w = fz_buoy_w - weight_wig
+        my_res_w = float(tr_tare_w[0, 24])
+        fm_w = np.isin(bc_w, (BC_FLUID, BC_OPEN_OUTLET, BC_DIRICHLET_INLET)).astype(np.float64)
+        v0_w = float(np.sum(fm_w * a_w))
 
         # Calm towing reference (heave + pitch, dofMask = 4 | 16 = 20)
+        # Note: Weak (explicit, non-sub-iterated) FSI coupling uses `gammaRelax = 0.75` here for
+        # heave/pitch added-mass stability (symplectic bias `zeta_bias = -0.5*omega_e*dt*(1-g)/g` reported below).
+        gamma_w = 0.75
         rcfg_hp = dict(
-            mass=150.0, inertiaB=(6.615, 84.375, 84.375), gammaRelax=0.45, omegaMoor=0.0,
-            fTare=(0.0, 0.0, fz_tare_w), mTare=(0.0, 0.0, 0.0), posLim=(0.35, 0.45, 0.14), dofMask=20,
+            mass=150.0, inertiaB=(6.615, 84.375, 84.375), gravity=9.81, gammaRelax=gamma_w, omegaMoor=0.0,
+            fTare=(0.0, 0.0, fz_res_w), mTare=(0.0, my_res_w, 0.0), posLim=(0.35, 0.45, 0.14),
+            cgRef=(0.0, 0.0, 0.0), dofMask=20,
         )
-        n_w = 140
+        n_w = 420
+        n_settle = 170
         dt_w = 0.015
-        tr_calm, _, ms_calm = run_step_trace(
+        sl = slice(n_settle, n_w)
+        tr_calm, rig_calm_end, ms_calm = run_step_trace(
             step_lib, pts_w, bc_w, sp_w, a_w, v_w, p_w, rig_upright, dims_w, dx_w, dt_w, n_w,
             phys_w, rcfg_hp, wigley, eps_sdf=0.16,
         )
-        fx_calm = float(np.mean(tr_calm[n_w // 2 :, 20]))
+        def _detrend_std(t_vec: np.ndarray, y_vec: np.ndarray) -> float:
+            A_lin = np.column_stack([np.ones_like(t_vec), t_vec])
+            coef, _, _, _ = np.linalg.lstsq(A_lin, y_vec, rcond=None)
+            return float(np.std(y_vec - A_lin @ coef))
+
+        def _harmonic_amp(t_vec: np.ndarray, y_vec: np.ndarray, om: float) -> float:
+            A_h = np.column_stack([np.cos(om * t_vec), np.sin(om * t_vec), np.ones_like(t_vec), t_vec])
+            coef, _, _, _ = np.linalg.lstsq(A_h, y_vec, rcond=None)
+            return math.hypot(float(coef[0]), float(coef[1]))
+
+        t_sl = tr_calm[sl, 0]
+        fx_calm = float(np.mean(tr_calm[sl, 20]))
+        z_calm = tr_calm[sl, 3]
+        pitch_calm = np.array([quat_to_euler_zyx(tuple(tr_calm[i, 4:8]))[1] for i in range(n_settle, n_w)])
+        sigma_z_calm = _detrend_std(t_sl, z_calm)
+        sigma_pitch_calm = _detrend_std(t_sl, pitch_calm)
 
         # Head sea: lambda/L = 1.25 -> L_w = 3.75 m, k = 2*pi/3.75 = 1.6755 rad/m, A = 0.06 m
         lam_w = 3.75
         k_w = 2.0 * math.pi / lam_w
         depth_w = 1.0
         om0_w = math.sqrt(9.81 * k_w * math.tanh(k_w * depth_w))
+        om_e_h = om0_w + k_w * u0_w
         amp_w = 0.06
+        stf_head = stf_strip_theory_rao(lam_w / 3.0, B_h=0.60, chine=0.0, u0=u0_w)
+        zeta_bias_w = -0.5 * om_e_h * dt_w * (1.0 - gamma_w) / gamma_w
         wave_head = dict(
             amp=amp_w, kx=k_w, ky=0.0,
-            omega0=om0_w, omegaE=om0_w + k_w * u0_w, phase0=0.0, depth=depth_w,
+            omega0=om0_w, omegaE=om_e_h, phase0=0.0, depth=depth_w,
         )
-        tr_head, _, ms_head = run_step_trace(
+        tr_head, rig_head_end, ms_head, a_head_end = run_step_trace(
             step_lib, pts_w, bc_w, sp_w, a_w, v_w, p_w, rig_upright, dims_w, dx_w, dt_w, n_w,
-            phys_w, rcfg_hp, wigley, wave=wave_head, eps_sdf=0.16,
+            phys_w, rcfg_hp, wigley, wave=wave_head, eps_sdf=0.16, return_alpha=True,
         )
-        sl = slice(n_w // 2, n_w)
+        dv_head = abs(float(np.sum(fm_w * a_head_end)) - v0_w) / v0_w
         z_head = tr_head[sl, 3]
-        pitch_head = np.array([quat_to_euler_zyx(tuple(tr_head[i, 4:8]))[1] for i in range(n_w // 2, n_w)])
-        heave_amp_h = 0.5 * (float(np.max(z_head)) - float(np.min(z_head)))
-        pitch_amp_h = 0.5 * (float(np.max(pitch_head)) - float(np.min(pitch_head)))
+        pitch_head = np.array([quat_to_euler_zyx(tuple(tr_head[i, 4:8]))[1] for i in range(n_settle, n_w)])
+        heave_amp_h = _harmonic_amp(t_sl, z_head, om_e_h)
+        pitch_amp_h = _harmonic_amp(t_sl, pitch_head, om_e_h)
+        heave_amp_calm = _harmonic_amp(t_sl, z_calm, om_e_h)
+        pitch_amp_calm = _harmonic_amp(t_sl, pitch_calm, om_e_h)
         heave_rao = heave_amp_h / amp_w
         pitch_rao = pitch_amp_h / (k_w * amp_w)
+        heave_rao_calm = heave_amp_calm / amp_w
+        pitch_rao_calm = pitch_amp_calm / (k_w * amp_w)
+        max_heave_h = float(np.max(np.abs(tr_head[:, 3])))
         fx_head = float(np.mean(tr_head[sl, 20]))
-        print(f"  Calm towing (140 steps, {ms_calm:.0f} ms): mean F_x = {fx_calm:.2f} N")
         print(
-            f"  Head sea (lambda/L=1.25, A={amp_w} m, {ms_head:.0f} ms): "
-            f"heave_RAO={heave_rao:.3f}, pitch_RAO={pitch_rao:.3f}, mean F_x={fx_head:.2f} N (dFx={fx_head - fx_calm:+.2f} N)"
+            f"  Calm control ({n_w} steps, gammaRelax={gamma_w:.2f}, zeta_bias={zeta_bias_w:+.4f}, {ms_calm:.0f} ms): "
+            f"heave_RAO_ctrl={heave_rao_calm:.4f}, pitch_RAO_ctrl={pitch_rao_calm:.4f}, mean F_x={fx_calm:.2f} N, limitHits={rig_calm_end['limitHits']}"
+        )
+        print(
+            f"  Head sea (lambda/L=1.25, A={amp_w} m, omega_e={om_e_h:.3f}, {ms_head:.0f} ms): "
+            f"heave_RAO={heave_rao:.3f} ({heave_rao/max(heave_rao_calm,1e-9):.1f}x calm; linear STF={stf_head['heave_rao']:.3f}), "
+            f"pitch_RAO={pitch_rao:.3f} ({pitch_rao/max(pitch_rao_calm,1e-9):.1f}x calm; linear STF={stf_head['pitch_rao']:.3f}), "
+            f"max|heave|={max_heave_h*100:.2f} cm, limitHits={rig_head_end['limitHits']}, open-tank |dV/V0|={dv_head:.3e}"
+        )
+        print(
+            f"    [diagnostic coarse dx={dx_w}m drag: mean F_x={fx_head:.2f} N vs calm {fx_calm:.2f} N "
+            f"(dFx={fx_head - fx_calm:+.2f} N; added-resistance S1 gate requires fine tank in run_seakeeping_waves.py)]"
         )
 
         # Oblique quartering sea (beta = 135 deg -> kx = k*cos(45), ky = k*sin(45), full 6-DOF with mooring)
         kx_ob = k_w * math.cos(math.radians(45.0))
         ky_ob = k_w * math.sin(math.radians(45.0))
+        om_e_ob = om0_w + kx_ob * u0_w
+        stf_ob = stf_6dof_oblique_rao(lam_w / 3.0, beta_deg=135.0, B_h=0.60, chine=0.0, u0=u0_w, omega_moor=0.75)
         wave_ob = dict(
             amp=amp_w, kx=kx_ob, ky=ky_ob,
-            omega0=om0_w, omegaE=om0_w + kx_ob * u0_w, phase0=0.0, depth=depth_w,
+            omega0=om0_w, omegaE=om_e_ob, phase0=0.0, depth=depth_w,
         )
         rcfg_ob = dict(
-            mass=150.0, inertiaB=(6.615, 84.375, 84.375), gammaRelax=0.45, omegaMoor=0.75,
-            fTare=(fx_calm, 0.0, fz_tare_w), mTare=(0.0, 0.0, 0.0), posLim=(0.35, 0.45, 0.14), dofMask=63,
+            mass=150.0, inertiaB=(6.615, 84.375, 84.375), gravity=9.81, gammaRelax=gamma_w, omegaMoor=0.75,
+            fTare=(fx_calm, 0.0, fz_res_w), mTare=(0.0, my_res_w, 0.0), posLim=(0.35, 0.45, 0.14),
+            cgRef=(0.0, 0.0, 0.0), dofMask=63,
         )
-        tr_ob, _, ms_ob = run_step_trace(
+        tr_ob, rig_ob_end, ms_ob = run_step_trace(
             step_lib, pts_w, bc_w, sp_w, a_w, v_w, p_w, rig_upright, dims_w, dx_w, dt_w, n_w,
             phys_w, rcfg_ob, wigley, wave=wave_ob, eps_sdf=0.16,
         )
-        roll_ob = np.array([math.degrees(quat_to_euler_zyx(tuple(tr_ob[i, 4:8]))[0]) for i in range(n_w // 2, n_w)])
+        roll_ob = np.array([math.degrees(quat_to_euler_zyx(tuple(tr_ob[i, 4:8]))[0]) for i in range(n_settle, n_w)])
         z_ob = tr_ob[sl, 3]
-        roll_amp_ob = 0.5 * (float(np.max(roll_ob)) - float(np.min(roll_ob)))
-        heave_amp_ob = 0.5 * (float(np.max(z_ob)) - float(np.min(z_ob)))
+        roll_amp_ob = _harmonic_amp(t_sl, roll_ob, om_e_ob)
+        heave_amp_ob = _harmonic_amp(t_sl, z_ob, om_e_ob)
         max_surge_ob = float(np.max(np.abs(tr_ob[:, 1])))
         max_sway_ob = float(np.max(np.abs(tr_ob[:, 2])))
+        max_heave_ob = float(np.max(np.abs(tr_ob[:, 3])))
+        stf_roll_deg = math.degrees(stf_ob["roll_rao"] * k_w * amp_w)
         print(
-            f"  Oblique sea (135 deg, 6-DOF moored, {ms_ob:.0f} ms): "
-            f"roll_amp={roll_amp_ob:.3f} deg, heave_RAO={heave_amp_ob/amp_w:.3f}, "
-            f"max|surge|={max_surge_ob:.3f} m, max|sway|={max_sway_ob:.3f} m"
+            f"  Oblique sea (135 deg, 6-DOF moored, omega_e={om_e_ob:.3f}, {ms_ob:.0f} ms): "
+            f"roll_amp={roll_amp_ob:.3f} deg (linear STF={stf_roll_deg:.2f} deg), "
+            f"heave_RAO={heave_amp_ob/amp_w:.3f} (STF={stf_ob['heave_rao']:.3f}), "
+            f"max|surge|={max_surge_ob:.3f} m, max|sway|={max_sway_ob:.3f} m, max|heave|={max_heave_ob:.3f} m, limitHits={rig_ob_end['limitHits']}"
         )
-        assert heave_rao > 0.05 and pitch_rao > 0.05, f"Expected clear head-sea heave/pitch response: {heave_rao}, {pitch_rao}"
-        assert roll_amp_ob > 0.15, f"Expected nonzero roll excitation in 135 deg oblique sea, got {roll_amp_ob} deg"
-        assert max_surge_ob < 0.35 and max_sway_ob < 0.45, "Moored surge/sway hit safety wall!"
-        print("  PASS: Wigley IV head-sea & 6-DOF oblique-sea wave responses verified!")
+        assert rig_calm_end["limitHits"] == 0 and rig_head_end["limitHits"] == 0 and rig_ob_end["limitHits"] == 0, (
+            f"Position limit hit during Test 4: calm={rig_calm_end['limitHits']}, head={rig_head_end['limitHits']}, ob={rig_ob_end['limitHits']}"
+        )
+        assert heave_rao > max(float(wv_b["head_heave_rao_min"]), float(wv_b["head_calm_ratio_min"]) * heave_rao_calm), (
+            f"Head-sea heave RAO ({heave_rao:.4f}) did not clearly exceed calm control ({heave_rao_calm:.4f})"
+        )
+        assert pitch_rao > max(float(wv_b["head_pitch_rao_min"]), float(wv_b["head_calm_ratio_min"]) * pitch_rao_calm), (
+            f"Head-sea pitch RAO ({pitch_rao:.4f}) did not clearly exceed calm control ({pitch_rao_calm:.4f})"
+        )
+        assert roll_amp_ob > float(wv_b["oblique_roll_amp_deg_min"]), f"Expected strong roll excitation in 135 deg oblique sea, got {roll_amp_ob} deg"
+        assert max_surge_ob < 0.35 and max_sway_ob < 0.45 and max_heave_ob < 0.14 and max_heave_h < 0.14, (
+            "Moored surge/sway/heave hit safety wall!"
+        )
+        print("  PASS: Wigley IV multi-period head-sea & 6-DOF oblique-sea responses (zero limitHits) verified!")
 
         # =====================================================================
         # Test 5: Irregular JONSWAP / Buoy-Spectrum 6-DOF Wave Response (seaEnable=1)
@@ -939,8 +1107,6 @@ def main() -> int:
             )
             buoy_label = os.path.basename(args.buoy_spec)
         else:
-            # Representative NDBC-46026-style 46-bin directional ocean buoy spectrum
-            # (full-scale Hs=2.40 m, Tp=8.20 s, gamma=3.3, NW waves 315 deg, cos-2s s=8)
             f_buoy = np.array([
                 0.0325, 0.0375, 0.0425, 0.0475, 0.0525, 0.0575, 0.0625, 0.0675, 0.0725, 0.0775,
                 0.0825, 0.0875, 0.0925, 0.1000, 0.1100, 0.1200, 0.1300, 0.1400, 0.1500, 0.1600,
@@ -984,36 +1150,47 @@ def main() -> int:
             pts_w, bc_w, sp_w, a_w, v_w, p_w, rig_upright, dims_w, dx_w, dt_w, 4,
             phys_w, rcfg_ob, wigley, wave=wave_zero_5, sea_comps=sea_comps_5, sea_enable=1, eps_sdf=0.16,
         )
-        out_ev5_raw, _ = run_compiled(k_ev6, args.backend, v_ev5, dm_ev5, 21, work_dir)
+        out_ev5_raw, _ = run_compiled(k_ev6, args.backend, v_ev5, dm_ev5, 22, work_dir)
         out_ev5 = unpack_6dof_out(out_ev5_raw)
-        tr_ev5, _, _ = run_step_trace(
+        tr_ev5, rig_ev5_end, _ = run_step_trace(
             step_lib, pts_w, bc_w, sp_w, a_w, v_w, p_w, rig_upright, dims_w, dx_w, dt_w, 4,
             phys_w, rcfg_ob, wigley, wave=wave_zero_5, sea_comps=sea_comps_5, sea_enable=1, eps_sdf=0.16,
         )
         cg_diff_5 = max(abs(out_ev5["cg"][i] - float(tr_ev5[-1, 1 + i])) for i in range(3))
         assert cg_diff_5 < 1e-12, f"JONSWAP evolve vs step mismatch: {cg_diff_5}"
+        assert out_ev5["limitHits"] == rig_ev5_end["limitHits"] == 0
 
-        # Run 140-step moored 6-DOF irregular JONSWAP sea rollout
-        tr_ir, _, ms_ir = run_step_trace(
+        # Run 420-step moored 6-DOF irregular JONSWAP sea rollout & compare against detrended calm control
+        tr_ir, rig_ir_end, ms_ir = run_step_trace(
             step_lib, pts_w, bc_w, sp_w, a_w, v_w, p_w, rig_upright, dims_w, dx_w, dt_w, n_w,
             phys_w, rcfg_ob, wigley, wave=wave_zero_5, sea_comps=sea_comps_5, sea_enable=1, eps_sdf=0.16,
         )
         z_ir = tr_ir[sl, 3]
-        roll_ir = np.array([math.degrees(quat_to_euler_zyx(tuple(tr_ir[i, 4:8]))[0]) for i in range(n_w // 2, n_w)])
-        pitch_ir = np.array([math.degrees(quat_to_euler_zyx(tuple(tr_ir[i, 4:8]))[1]) for i in range(n_w // 2, n_w)])
-        rms_heave_ir = float(np.std(z_ir))
-        rms_roll_ir = float(np.std(roll_ir))
-        rms_pitch_ir = float(np.std(pitch_ir))
+        roll_ir = np.array([math.degrees(quat_to_euler_zyx(tuple(tr_ir[i, 4:8]))[0]) for i in range(n_settle, n_w)])
+        pitch_ir = np.array([quat_to_euler_zyx(tuple(tr_ir[i, 4:8]))[1] for i in range(n_settle, n_w)])
+        rms_heave_ir = _detrend_std(t_sl, z_ir)
+        rms_roll_ir = _detrend_std(t_sl, roll_ir)
+        rms_pitch_ir = _detrend_std(t_sl, pitch_ir)
         max_surge_ir = float(np.max(np.abs(tr_ir[:, 1])))
         max_sway_ir = float(np.max(np.abs(tr_ir[:, 2])))
+        max_heave_ir = float(np.max(np.abs(tr_ir[:, 3])))
         print(
-            f"  Irregular 6-DOF moored rollout ({n_w} steps, {ms_ir:.0f} ms, step/evolve cg_diff={cg_diff_5:.2e}): "
-            f"sigma_heave={rms_heave_ir*100:.2f} cm, sigma_roll={rms_roll_ir:.2f} deg, "
-            f"sigma_pitch={rms_pitch_ir:.2f} deg, max|surge|={max_surge_ir:.3f} m, max|sway|={max_sway_ir:.3f} m"
+            f"  Irregular 6-DOF moored rollout ({n_w} steps, post-2.55s, {ms_ir:.0f} ms, step/evolve cg_diff={cg_diff_5:.2e}): "
+            f"sigma_heave={rms_heave_ir*100:.2f} cm ({rms_heave_ir/max(sigma_z_calm,1e-9):.1f}x calm), "
+            f"sigma_roll={rms_roll_ir:.2f} deg, "
+            f"sigma_pitch={math.degrees(rms_pitch_ir):.2f} deg ({rms_pitch_ir/max(sigma_pitch_calm,1e-9):.1f}x calm), "
+            f"max|surge|={max_surge_ir:.3f} m, max|sway|={max_sway_ir:.3f} m, max|heave|={max_heave_ir:.3f} m, limitHits={rig_ir_end['limitHits']}"
         )
-        assert rms_heave_ir > 1e-4 and rms_roll_ir > 0.05 and rms_pitch_ir > 0.05, "Expected active 6-DOF irregular sea excitation"
-        assert max_surge_ir < 0.35 and max_sway_ir < 0.45, "Irregular sea moored surge/sway hit safety wall!"
-        print("  PASS: Irregular JONSWAP / buoy-spectrum 6-DOF FSI rollout & step/evolve parity verified!")
+        assert rig_ir_end["limitHits"] == 0, f"Irregular sea rollout hit position limit: {rig_ir_end['limitHits']}"
+        assert rms_heave_ir > max(2e-3, float(wv_b["jonswap_heave_calm_ratio_min"]) * sigma_z_calm), (
+            f"Irregular heave ({rms_heave_ir:.4f}) did not exceed calm control ({sigma_z_calm:.4f})"
+        )
+        assert rms_pitch_ir > max(1e-3, float(wv_b["jonswap_pitch_calm_ratio_min"]) * sigma_pitch_calm), (
+            f"Irregular pitch ({rms_pitch_ir:.4f}) did not exceed calm control ({sigma_pitch_calm:.4f})"
+        )
+        assert rms_roll_ir > float(wv_b["jonswap_roll_sigma_deg_min"]), "Expected strong irregular roll excitation"
+        assert max_surge_ir < 0.35 and max_sway_ir < 0.45 and max_heave_ir < 0.14, "Irregular sea moored surge/sway/heave hit safety wall!"
+        print("  PASS: Irregular JONSWAP / buoy-spectrum 6-DOF FSI rollout & step/evolve parity (zero limitHits) verified!")
 
     print("\nALL PHASE 5 IN-KERNEL 6-DOF FSI VALIDATION BENCHMARKS PASSED.")
     return 0

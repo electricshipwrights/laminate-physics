@@ -53,7 +53,9 @@ from gen_two_level_vof_seakeeping_fixtures import (  # noqa: E402
 )
 from sdf_foil_py import Foil3D, lam_params  # noqa: E402
 from irregular_sea import (  # noqa: E402
+    eta_linear,
     load_buoy_spectrum,
+    sea_grid_fields,
     sea_to_sk_cut_comps,
     synthesize_from_buoy_spectrum,
     synthesize_jonswap,
@@ -272,6 +274,18 @@ class Rigid6StateC(ctypes.Structure):
         ("omega", Vec3F64),
         ("accEff", Vec3F64),
         ("alphaBEff", Vec3F64),
+        ("limitHits", ctypes.c_int32),
+    ]
+
+
+class Rigid6StateCotC(ctypes.Structure):
+    _fields_ = [
+        ("cg", Vec3F64),
+        ("quat", Quat2x2C),
+        ("vel", Vec3F64),
+        ("omega", Vec3F64),
+        ("accEff", Vec3F64),
+        ("alphaBEff", Vec3F64),
     ]
 
 
@@ -279,11 +293,13 @@ class Rigid6CfgC(ctypes.Structure):
     _fields_ = [
         ("mass", ctypes.c_double),
         ("inertiaB", Vec3F64),
+        ("gravity", ctypes.c_double),
         ("gammaRelax", ctypes.c_double),
         ("omegaMoor", ctypes.c_double),
         ("fTare", Vec3F64),
         ("mTare", Vec3F64),
         ("posLim", Vec3F64),
+        ("cgRef", Vec3F64),
         ("dofMask", ctypes.c_int32),
     ]
 
@@ -292,11 +308,13 @@ class Rigid6CfgCotC(ctypes.Structure):
     _fields_ = [
         ("mass", ctypes.c_double),
         ("inertiaB", Vec3F64),
+        ("gravity", ctypes.c_double),
         ("gammaRelax", ctypes.c_double),
         ("omegaMoor", ctypes.c_double),
         ("fTare", Vec3F64),
         ("mTare", Vec3F64),
         ("posLim", Vec3F64),
+        ("cgRef", Vec3F64),
     ]
 
 
@@ -309,13 +327,28 @@ class SkCut6DofOutC(ctypes.Structure):
         ("meanForce", Vec3F64),
         ("meanMoment", Vec3F64),
         ("meanMotSq", Vec3F64),
+        ("limitHits", ctypes.c_int32),
     ]
 
 
-assert ctypes.sizeof(Rigid6StateC) == 152
-assert ctypes.sizeof(Rigid6CfgC) == 128
-assert ctypes.sizeof(Rigid6CfgCotC) == 120
-assert ctypes.sizeof(SkCut6DofOutC) == 168
+class SkCut6DofOutCotC(ctypes.Structure):
+    _fields_ = [
+        ("cg", Vec3F64),
+        ("rpy", Vec3F64),
+        ("vel", Vec3F64),
+        ("omega", Vec3F64),
+        ("meanForce", Vec3F64),
+        ("meanMoment", Vec3F64),
+        ("meanMotSq", Vec3F64),
+    ]
+
+
+assert ctypes.sizeof(Rigid6StateC) == 160
+assert ctypes.sizeof(Rigid6StateCotC) == 152
+assert ctypes.sizeof(Rigid6CfgC) == 160
+assert ctypes.sizeof(Rigid6CfgCotC) == 152
+assert ctypes.sizeof(SkCut6DofOutC) == 176
+assert ctypes.sizeof(SkCut6DofOutCotC) == 168
 
 
 BC_FLUID = 0
@@ -975,9 +1008,9 @@ class Seakeeping6DofEngine:
         self.fn_p.restype = None
 
         self.fn_v.argtypes = common_in + [
-            ctypes.POINTER(SkCut6DofOutC),  # in_dOut
+            ctypes.POINTER(SkCut6DofOutCotC),  # in_dOut
             c_v3_p, c_dbl_p, c_dbl_p, c_v3_p, c_dbl_p,
-            ctypes.POINTER(Rigid6StateC),
+            ctypes.POINTER(Rigid6StateCotC),
             c_dbl_p, c_dbl_p, ctypes.POINTER(SkCutPhysCfgCotC),
             ctypes.POINTER(SkCutWaveC), ctypes.POINTER(SkCutSeaCompC),
             ctypes.POINTER(Rigid6CfgCotC),
@@ -997,15 +1030,18 @@ class Seakeeping6DofEngine:
             omega=Vec3F64(*[float(v) for v in rigid0.get("omega", (0.0, 0.0, 0.0))]),
             accEff=Vec3F64(*[float(v) for v in rigid0.get("accEff", (0.0, 0.0, 0.0))]),
             alphaBEff=Vec3F64(*[float(v) for v in rigid0.get("alphaBEff", (0.0, 0.0, 0.0))]),
+            limitHits=int(rigid0.get("limitHits", 0)),
         )
         rc = Rigid6CfgC(
             mass=float(rigid_cfg["mass"]),
             inertiaB=Vec3F64(*[float(v) for v in rigid_cfg["inertiaB"]]),
+            gravity=float(rigid_cfg.get("gravity", 9.81)),
             gammaRelax=float(rigid_cfg["gammaRelax"]),
             omegaMoor=float(rigid_cfg["omegaMoor"]),
             fTare=Vec3F64(*[float(v) for v in rigid_cfg.get("fTare", (0.0, 0.0, 0.0))]),
             mTare=Vec3F64(*[float(v) for v in rigid_cfg.get("mTare", (0.0, 0.0, 0.0))]),
             posLim=Vec3F64(*[float(v) for v in rigid_cfg.get("posLim", (1.0, 1.0, 0.5))]),
+            cgRef=Vec3F64(*[float(v) for v in rigid_cfg.get("cgRef", rigid0["cg"])]),
             dofMask=int(rigid_cfg["dofMask"]),
         )
         return r0, rc
@@ -1107,6 +1143,7 @@ class Seakeeping6DofEngine:
             "meanForce": np.array([out_c.meanForce.x, out_c.meanForce.y, out_c.meanForce.z], dtype=np.float64),
             "meanMoment": np.array([out_c.meanMoment.x, out_c.meanMoment.y, out_c.meanMoment.z], dtype=np.float64),
             "meanMotSq": np.array([out_c.meanMotSq.x, out_c.meanMotSq.y, out_c.meanMotSq.z], dtype=np.float64),
+            "limitHits": int(out_c.limitHits),
         }
 
     def eval_vjp(
@@ -1122,7 +1159,7 @@ class Seakeeping6DofEngine:
             pts, bc_tag, sponge_w, alpha0, vel0, p0, rigid0, dims, phys,
             rigid_cfg, pool, slots, coarse, brick, pivot, wave, sea_comps, sea_enable, water_depth, foils,
         )
-        d_out_c = SkCut6DofOutC(
+        d_out_c = SkCut6DofOutCotC(
             cg=Vec3F64(*[float(v) for v in d_out.get("cg", (0.0, 0.0, 0.0))]),
             rpy=Vec3F64(*[float(v) for v in d_out.get("rpy", (0.0, 0.0, 0.0))]),
             vel=Vec3F64(*[float(v) for v in d_out.get("vel", (0.0, 0.0, 0.0))]),
@@ -1137,7 +1174,7 @@ class Seakeeping6DofEngine:
         d_a0 = np.zeros(N, dtype=np.float64)
         d_v0 = np.zeros((N, 3), dtype=np.float64)
         d_p0 = np.zeros(N, dtype=np.float64)
-        d_r0 = Rigid6StateC()
+        d_r0 = Rigid6StateCotC()
         d_dx = ctypes.c_double(0.0)
         d_dt = ctypes.c_double(0.0)
         d_phys = SkCutPhysCfgCotC()
@@ -2218,24 +2255,26 @@ def run_seakeeping_6dof_optimization(
     bc_tag[-1, :, :] = BC_OPEN_OUTLET
     bc_tag[:, :, -1] = BC_ATMOSPHERE
     sponge_w = np.zeros((nx, ny, nz), dtype=np.float64)
-    # Wave-maker inlet strip (x < 0.75 m) & outlet damping beach (x > 4.25 m)
-    sponge_w = np.where(X < 0.75, 0.35 * (1.0 - X / 0.75) ** 2, sponge_w)
+    # 4-wall directional wave-maker perimeter (inlet + side walls) & outlet damping beach
+    sponge_w = np.where(X < 0.75, 0.45 * (1.0 - X / 0.75) ** 2, sponge_w)
     sponge_w = np.where(X > 4.25, -0.35 * ((X - 4.25) / 0.75) ** 2, sponge_w)
-    if use_irreg:
-        # 4-wall directional wave relaxation perimeter for short-crested / oblique irregular seas
-        y_half = 0.5 * ny * dx
-        wy_side = np.where(np.abs(Y) > y_half - 0.50, 0.30 * ((np.abs(Y) - (y_half - 0.50)) / 0.50) ** 2, 0.0)
-        sponge_w = np.where(sponge_w >= 0.0, np.maximum(sponge_w, wy_side), sponge_w)
+    y_half = 0.5 * ny * dx
+    wy_side = np.where(np.abs(Y) > y_half - 0.50, 0.35 * ((np.abs(Y) - (y_half - 0.50)) / 0.50) ** 2, 0.0)
+    sponge_w = np.where(sponge_w >= 0.0, np.maximum(sponge_w, wy_side), sponge_w)
 
-    L, B, T = 2.0, 0.40, 0.28
+    # Hydrostatically stable Wigley hull with lowered CG (`pivot = (0, 0, -0.32)` -> positive righting
+    # moment Mx(5 deg) < -25 N*m on the dx=0.25 m grid, verified to right itself in calm water below).
+    L, B, T = 2.0, 0.72, 0.20
     xc = 2.15
-    eps_sdf = 1.0 * dx
-    hull_fn = lambda x, y, z: analytic_wigley_phi_body(x, y, z, L, B, T, 0.15 * L, 0.25 * T)
+    piv_z = -0.32
+    pivot = (0.0, 0.0, piv_z)
+    eps_sdf = 0.20
+    hull_fn = lambda x, y, z: analytic_wigley_phi_body(x, y, z, L, B, T, 0.16 * L, 0.20 * T)
     brick = build_two_level_brick_py(
         exact_fn=hull_fn,
         fine_dims=(20, 8, 10),
         fine_origin=(-0.65 * L, 0.0, -1.35 * T),
-        fine_spacing=(1.30 * L / 19.0, 0.85 * B / 7.0, (1.35 * T + 0.28 * L) / 9.0),
+        fine_spacing=(1.30 * L / 19.0, 0.80 * B / 7.0, (1.35 * T + 0.28 * L) / 9.0),
         coarse_dims=(9, 6, 7),
         coarse_origin=(-1.0 * L, 0.0, -2.0 * T),
         coarse_spacing=(2.0 * L / 8.0, 1.5 * B / 5.0, (2.0 * T + 0.5 * L) / 6.0),
@@ -2248,8 +2287,47 @@ def run_seakeeping_6dof_optimization(
     U = 1.20
     grav_z = 9.81
     depth_basin = 1.25
-    sea_realizations: list[tuple[dict, list[dict] | None, int]] = []
-    sea_summary = "Regular oblique wave (135 deg, A=4.5cm)"
+    # Each realization stores (wave_dict, sea_comps_or_None, sea_enable, alpha0_wave, vel0_wave)
+    sea_realizations: list[tuple[dict, list[dict] | None, int, np.ndarray, np.ndarray]] = []
+
+    def _init_wave_fields(w_d: dict, sea_obj=None) -> tuple[np.ndarray, np.ndarray]:
+        a_init = np.zeros((nx, ny, nz), dtype=np.float64)
+        v_init = np.zeros((nx, ny, nz, 3), dtype=np.float64)
+        v_init[..., 0] = U
+        eta_xy = np.zeros((nx, ny), dtype=np.float64)
+        if w_d["amp"] > 0.0:
+            k_m = math.hypot(w_d["kx"], w_d["ky"])
+            psi = w_d["kx"] * X[:, :, 0] + w_d["ky"] * Y[:, :, 0] - w_d["phase0"]
+            cp = np.cos(psi)
+            eta_xy += w_d["amp"] * cp + 0.5 * k_m * (w_d["amp"] ** 2) * (2.0 * cp * cp - 1.0)
+        if sea_obj is not None:
+            eta_xy += eta_linear(sea_obj, X[:, :, 0], Y[:, :, 0], 0.0)
+        eta_3d = eta_xy[:, :, None]
+        a_init = np.clip(0.5 - (Z - eta_3d) / dx, 0.0, 1.0)
+        a_init[:, :, -1] = 0.0
+        if w_d["amp"] > 0.0:
+            k_m = max(math.hypot(w_d["kx"], w_d["ky"]), 1e-6)
+            psi3 = w_d["kx"] * X + w_d["ky"] * Y - w_d["phase0"]
+            cp3, sp3 = np.cos(psi3), np.sin(psi3)
+            zw = np.minimum(Z - eta_3d, 0.0)
+            sz = np.clip(zw + depth_basin, 0.0, depth_basin)
+            ep = np.exp(k_m * (sz - depth_basin))
+            em = np.exp(-k_m * (sz + depth_basin))
+            ds = max(1.0 - math.exp(-2.0 * max(k_m * depth_basin, 0.05)), 1e-6)
+            u_orb = w_d["amp"] * w_d["omega0"] * ((ep + em) / ds) * cp3
+            w_orb = w_d["amp"] * w_d["omega0"] * ((ep - em) / ds) * sp3
+            v_init[..., 0] += u_orb * (w_d["kx"] / k_m)
+            v_init[..., 1] += u_orb * (w_d["ky"] / k_m)
+            v_init[..., 2] += w_orb
+        if sea_obj is not None:
+            us, vs, ws, _ = sea_grid_fields(sea_obj, X, Y, Z, eta_3d, depth_basin)
+            v_init[..., 0] += us
+            v_init[..., 1] += vs
+            v_init[..., 2] += ws
+        v_init[bc_tag == BC_ATMOSPHERE] = 0.0
+        return a_init, v_init
+
+    sea_summary = "Regular oblique wave (beta=135 deg, A=7.0cm, lambda=3.0m)"
     if use_irreg:
         n_seeds = max(1, int(sea_cfg.get("n_seeds", 2)))
         base_seed = int(sea_cfg.get("seed", 1))
@@ -2275,7 +2353,8 @@ def run_seakeeping_6dof_optimization(
                     froude_scale=float(sea_cfg.get("froude_scale", 1.0)),
                     seed=base_seed + s_i,
                 )
-                sea_realizations.append((wave_zero, sea_to_sk_cut_comps(sea_i), 1))
+                a_w0, v_w0 = _init_wave_fields(wave_zero, sea_i)
+                sea_realizations.append((wave_zero, sea_to_sk_cut_comps(sea_i), 1, a_w0, v_w0))
             bf = sea_i["buoy_fit"]
             sp_str = "None" if sea_i["spread_s"] is None else f"{sea_i['spread_s']:.2f}"
             sea_summary = (
@@ -2287,7 +2366,7 @@ def run_seakeeping_6dof_optimization(
         else:
             for s_i in range(n_seeds):
                 sea_i = synthesize_jonswap(
-                    hs=float(sea_cfg.get("hs", 0.06)),
+                    hs=float(sea_cfg.get("hs", 0.12)),
                     tp=float(sea_cfg.get("tp", 1.45)),
                     gamma=float(sea_cfg.get("gamma", 3.3)),
                     beta_deg=float(sea_cfg.get("beta_deg", 135.0)),
@@ -2297,45 +2376,51 @@ def run_seakeeping_6dof_optimization(
                     seed=base_seed + s_i,
                     spread_s=sea_cfg.get("spread_s", 8.0),
                 )
-                sea_realizations.append((wave_zero, sea_to_sk_cut_comps(sea_i), 1))
+                a_w0, v_w0 = _init_wave_fields(wave_zero, sea_i)
+                sea_realizations.append((wave_zero, sea_to_sk_cut_comps(sea_i), 1, a_w0, v_w0))
             sp_str = "None" if sea_i["spread_s"] is None else f"{sea_i['spread_s']:.2f}"
             sea_summary = (
                 f"JONSWAP Hs={sea_i['hs']*100:.1f}cm Tp={sea_i['tp']:.2f}s g={sea_i['gamma']:.2f} "
                 f"beta={sea_i['beta_deg']:.0f}deg s={sp_str} K={k_comp} x {n_seeds} seeds"
             )
     else:
-        lam_w = 3.2
+        # Kernel & irregular_sea convention: beta = 135 deg bow-quartering -> alpha_w = 180 - 135 = 45 deg,
+        # kx = +k*cos(45 deg) > 0 (waves propagate +x from inlet onto bow), omegaE = omega0 + kx*U.
+        lam_w = 3.0
         k_w = 2.0 * math.pi / lam_w
-        beta_rad = math.radians(135.0)
-        kx = k_w * math.cos(beta_rad)
-        ky = k_w * math.sin(beta_rad)
-        omega0 = math.sqrt(grav_z * k_w)
-        omega_e = omega0 - U * kx
-        wave = dict(amp=0.045, kx=kx, ky=ky, omega0=omega0, omegaE=omega_e, phase0=0.0, depth=depth_basin)
-        sea_realizations.append((wave, None, 0))
+        alpha_w = math.radians(180.0 - 135.0)
+        kx = k_w * math.cos(alpha_w)
+        ky = k_w * math.sin(alpha_w)
+        omega0 = math.sqrt(grav_z * k_w * math.tanh(k_w * depth_basin))
+        omega_e = omega0 + U * kx
+        wave = dict(amp=0.070, kx=kx, ky=ky, omega0=omega0, omegaE=omega_e, phase0=0.0, depth=depth_basin)
+        a_w0, v_w0 = _init_wave_fields(wave, None)
+        sea_realizations.append((wave, None, 0, a_w0, v_w0))
 
     dt = 0.02
-    steps = int(sea_cfg.get("steps", 25)) if sea_cfg else 25
+    steps = int(sea_cfg.get("steps", 55)) if sea_cfg else 55
     phys = dict(
         rhoWater=1000.0, rhoAir=1.2, nu=1.5e-3, nuAlpha=1e-3,
         gammaBrink=350.0, uInf=U, gravZ=grav_z, zRef=0.0, cAlphaSmooth=0.5, pcgMaxIt=120,
     )
-    alpha0 = np.clip(0.5 - Z / dx, 0.0, 1.0)
-    alpha0[:, :, -1] = 0.0
-    vel0 = np.zeros((nx, ny, nz, 3), dtype=np.float64)
-    vel0[..., 0] = U * (bc_tag != BC_ATMOSPHERE)
+    alpha0_calm = np.clip(0.5 - Z / dx, 0.0, 1.0)
+    alpha0_calm[:, :, -1] = 0.0
+    vel0_calm = np.zeros((nx, ny, nz, 3), dtype=np.float64)
+    vel0_calm[..., 0] = U * (bc_tag != BC_ATMOSPHERE)
     p0 = np.zeros((nx, ny, nz), dtype=np.float64)
 
-    # Calibrate calm hydrostatic vertical tare so craft floats near z = 0
-    mass = 95.0
+    # Calibrate calm hydrostatic vertical tare for the positively-stable B=0.72 m Wigley hull
+    mass = 130.0
+    inertia_b = (8.0, 28.0, 28.0)
     tare_rigid0 = dict(
-        cg=(xc, 0.0, 0.0), quat=(1.0, 0.0, 0.0, 0.0),
+        cg=(xc, 0.0, piv_z), quat=(1.0, 0.0, 0.0, 0.0),
         vel=(0.0, 0.0, 0.0), omega=(0.0, 0.0, 0.0),
         accEff=(0.0, 0.0, 0.0), alphaBEff=(0.0, 0.0, 0.0),
     )
     tare_cfg = dict(
-        mass=mass, inertiaB=(3.5, 22.0, 22.0), gammaRelax=0.80, omegaMoor=0.0,
-        fTare=(0.0, 0.0, 0.0), mTare=(0.0, 0.0, 0.0), posLim=(0.8, 0.8, 0.4), dofMask=0,
+        mass=mass, inertiaB=inertia_b, gammaRelax=0.80, omegaMoor=0.0,
+        fTare=(0.0, 0.0, 0.0), mTare=(0.0, 0.0, 0.0), posLim=(0.8, 0.8, 0.4),
+        cgRef=(xc, 0.0, piv_z), dofMask=0,
     )
 
     def make_foil(twist_deg: float, chord: float, camber: float, mount_x: float) -> list[Foil3D]:
@@ -2343,8 +2428,8 @@ def run_seakeeping_6dof_optimization(
         return [
             Foil3D(
                 section_kwargs=dict(thickness=0.14, x_thickness=0.30, camber=camber, x_camber=0.40),
-                span_min=0.12,
-                span_max=0.62,
+                span_min=0.28,
+                span_max=0.84,
                 chord_root=chord,
                 chord_tip=chord,
                 sweep_tip=0.04,
@@ -2355,7 +2440,7 @@ def run_seakeeping_6dof_optimization(
                 d_camber_tip=0.0,
                 tip_radius=0.015,
                 cap_min=False,
-                mount_origin=(mount_x, 0.0, -0.20),
+                mount_origin=(mount_x, 0.0, -0.18),
                 mount_quat=(1.0, 0.0, 0.0, 0.0),
                 sym_axis=1,
                 sym_value=0.0,
@@ -2366,39 +2451,62 @@ def run_seakeeping_6dof_optimization(
             )
         ]
 
-    # Static calm tare (1 step) to get exact buoyancy offset for this grid
-    calm_wave = dict(amp=0.0, kx=1.0, ky=0.0, omega0=0.0, omegaE=0.0, phase0=0.0, depth=1.25)
+    # Static calm buoyancy check (1 step) to separate physical weight m*g from grid residual tare
+    calm_wave = dict(amp=0.0, kx=1.0, ky=0.0, omega0=0.0, omegaE=0.0, phase0=0.0, depth=depth_basin)
     tare_out = engine6.eval_primal(
-        pts, bc_tag, np.zeros_like(sponge_w), alpha0, np.zeros_like(vel0), p0, tare_rigid0,
-        (nx, ny, nz), dx, dt, 1, dict(phys, uInf=0.0), tare_cfg,
+        pts, bc_tag, np.zeros_like(sponge_w), alpha0_calm, np.zeros_like(vel0_calm), p0, tare_rigid0,
+        (nx, ny, nz), dx, dt, 1, dict(phys, uInf=0.0), dict(tare_cfg, gravity=9.81),
         brick["pool_f64"], brick["slots"], brick["coarse_f64"], brick,
-        eps_sdf=eps_sdf, wave=calm_wave, foils=make_foil(0.0, 0.16, 0.0, 0.0),
+        pivot=pivot, eps_sdf=eps_sdf, wave=calm_wave, foils=make_foil(0.0, 0.14, 0.0, 0.0),
     )
-    fz_tare = float(tare_out["meanForce"][2])
+    fz_buoy = float(tare_out["meanForce"][2])
+    fz_res_tare = fz_buoy - mass * 9.81
     my_tare = float(tare_out["meanMoment"][1])
 
-    # Free heave + roll + pitch (dofMask = 4 | 8 | 16 = 28)
+    # Free heave + roll + pitch (dofMask = 4 | 8 | 16 = 28), explicit gravity=9.81, symplectic Euler
     rigid_cfg = dict(
         mass=mass,
-        inertiaB=(3.8, 22.0, 22.0),
-        gammaRelax=0.80,
+        inertiaB=inertia_b,
+        gravity=9.81,
+        gammaRelax=0.85,
         omegaMoor=0.0,
-        fTare=(0.0, 0.0, fz_tare),
+        fTare=(0.0, 0.0, fz_res_tare),
         mTare=(0.0, my_tare, 0.0),
         posLim=(0.8, 0.8, 0.35),
+        cgRef=(xc, 0.0, piv_z),
         dofMask=28,
     )
-    roll0_rad = math.radians(5.0)
+
+    # Verify positive hydrostatic stability in calm water before wave optimization (5 deg heel must right itself!)
+    stab_rig0 = dict(
+        cg=(xc, 0.0, piv_z), quat=_euler_zyx_to_quat(math.radians(5.0), 0.0, 0.0),
+        vel=(0.0, 0.0, 0.0), omega=(0.0, 0.0, 0.0),
+        accEff=(0.0, 0.0, 0.0), alphaBEff=(0.0, 0.0, 0.0),
+    )
+    stab_out = engine6.eval_primal(
+        pts, bc_tag, np.zeros_like(sponge_w), alpha0_calm, np.zeros_like(vel0_calm), p0, stab_rig0,
+        (nx, ny, nz), dx, dt, 25, dict(phys, uInf=0.0), rigid_cfg,
+        brick["pool_f64"], brick["slots"], brick["coarse_f64"], brick,
+        pivot=pivot, eps_sdf=eps_sdf, wave=calm_wave, foils=make_foil(0.0, 0.14, 0.0, 0.0),
+    )
+    stab_roll_end = math.degrees(float(stab_out["rpy"][0]))
+    assert abs(stab_roll_end) < 5.0 and abs(float(stab_out["cg"][0]) - xc) < 1e-12 and stab_out["limitHits"] == 0, (
+        f"Demo hull failed calm-water stability check: roll(0.5s)={stab_roll_end:.2f} deg, "
+        f"cg.x={stab_out['cg'][0]:.4f}, limitHits={stab_out['limitHits']}"
+    )
+
+    # Start from level upright rest (roll0 = 0 deg) so ALL roll motion is genuinely wave-driven!
+    roll0_rad = 0.0
 
     # Objective J = w_h * mean(dz^2) + w_phi * mean(roll^2) + w_theta * mean(pitch^2) + w_fx * mean(Fx)
-    w_h, w_phi, w_theta, w_fx = 4000.0, 3000.0, 3000.0, 0.05
+    w_h, w_phi, w_theta, w_fx = 8000.0, 6000.0, 4000.0, 0.02
     d_out_seed = {"meanMotSq": (w_h, w_phi, w_theta), "meanForce": (w_fx, 0.0, 0.0)}
 
     def eval_obj_and_out(params: np.ndarray, pool_override=None):
         twist_deg, chord, camber, mount_x, trim_deg = [float(v) for v in params]
         q0 = _euler_zyx_to_quat(roll0_rad, math.radians(trim_deg), 0.0)
         rig0 = dict(
-            cg=(xc, 0.0, 0.0), quat=q0,
+            cg=(xc, 0.0, piv_z), quat=q0,
             vel=(0.0, 0.0, 0.0), omega=(0.0, 0.0, 0.0),
             accEff=(0.0, 0.0, 0.0), alphaBEff=(0.0, 0.0, 0.0),
         )
@@ -2409,20 +2517,22 @@ def run_seakeeping_6dof_optimization(
         mot_acc = np.zeros(3, dtype=np.float64)
         frc_acc = np.zeros(3, dtype=np.float64)
         last_out = None
-        for w_r, sc_r, se_r in sea_realizations:
+        total_hits = 0
+        for w_r, sc_r, se_r, a_r, v_r in sea_realizations:
             out_r = engine6.eval_primal(
-                pts, bc_tag, sponge_w, alpha0, vel0, p0, rig0,
+                pts, bc_tag, sponge_w, a_r, v_r, p0, rig0,
                 (nx, ny, nz), dx, dt, steps, phys, rigid_cfg,
                 pool_use, brick["slots"], brick["coarse_f64"], brick,
-                eps_sdf=eps_sdf, wave=w_r, sea_comps=sc_r, sea_enable=se_r, foils=foils,
+                pivot=pivot, eps_sdf=eps_sdf, wave=w_r, sea_comps=sc_r, sea_enable=se_r, foils=foils,
             )
             m = out_r["meanMotSq"]
             fx = float(out_r["meanForce"][0])
             obj_acc += w_h * float(m[0]) + w_phi * float(m[1]) + w_theta * float(m[2]) + w_fx * fx
             mot_acc += m
             frc_acc += out_r["meanForce"]
+            total_hits += int(out_r["limitHits"])
             last_out = out_r
-        out_avg = dict(last_out, meanMotSq=mot_acc / n_r, meanForce=frc_acc / n_r)
+        out_avg = dict(last_out, meanMotSq=mot_acc / n_r, meanForce=frc_acc / n_r, limitHits=total_hits)
         return obj_acc / n_r, out_avg, rig0, foils
 
     def eval_grad(params: np.ndarray):
@@ -2433,12 +2543,12 @@ def run_seakeeping_6dof_optimization(
         d_pool_acc = np.zeros_like(brick["pool_f64"])
         trim_rad = math.radians(float(params[4]))
         dq_dpitch = _dquat_dpitch(roll0_rad, trim_rad, 0.0)
-        for w_r, sc_r, se_r in sea_realizations:
+        for w_r, sc_r, se_r, a_r, v_r in sea_realizations:
             vjp = engine6.eval_vjp(
-                pts, bc_tag, sponge_w, alpha0, vel0, p0, rig0,
+                pts, bc_tag, sponge_w, a_r, v_r, p0, rig0,
                 (nx, ny, nz), dx, dt, steps, phys, rigid_cfg,
                 brick["pool_f64"], brick["slots"], brick["coarse_f64"], brick,
-                d_out_seed, eps_sdf=eps_sdf, wave=w_r, sea_comps=sc_r, sea_enable=se_r, foils=foils,
+                d_out_seed, pivot=pivot, eps_sdf=eps_sdf, wave=w_r, sea_comps=sc_r, sea_enable=se_r, foils=foils,
             )
             df = vjp["d_foils"][0]
             g_acc += inv_r * np.array([
@@ -2451,12 +2561,28 @@ def run_seakeeping_6dof_optimization(
             d_pool_acc += inv_r * vjp["d_pool"]
         return obj, out, g_acc, {"d_pool": d_pool_acc}
 
-    # Starting point: off-trim craft with high-incidence stabilizer foil
-    params = np.array([8.0, 0.14, 0.03, 0.25, -4.5], dtype=np.float64)
-    lo_b = np.array([-14.0, 0.08, -0.06, -0.55, -8.0], dtype=np.float64)
-    hi_b = np.array([14.0, 0.30, 0.06, 0.55, 8.0], dtype=np.float64)
-    scales = np.array([4.0, 0.05, 0.025, 0.20, 2.5], dtype=np.float64)
+    # Starting point: level upright hull with small, sub-optimally trimmed H105 roll-stabilizer foils
+    params = np.array([6.0, 0.12, 0.02, 0.25, -2.5], dtype=np.float64)
+    lo_b = np.array([-14.0, 0.08, -0.06, -0.55, -6.0], dtype=np.float64)
+    hi_b = np.array([14.0, 0.34, 0.06, 0.55, 6.0], dtype=np.float64)
+    scales = np.array([4.0, 0.06, 0.025, 0.20, 2.0], dtype=np.float64)
     names = ["twist_deg", "chord_m", "camber", "mount_x", "trim_deg"]
+
+    # Zero-wave calm control at the same starting configuration to prove motion is genuinely wave-driven!
+    q0_ctrl = _euler_zyx_to_quat(roll0_rad, math.radians(float(params[4])), 0.0)
+    rig0_ctrl = dict(
+        cg=(xc, 0.0, piv_z), quat=q0_ctrl,
+        vel=(0.0, 0.0, 0.0), omega=(0.0, 0.0, 0.0),
+        accEff=(0.0, 0.0, 0.0), alphaBEff=(0.0, 0.0, 0.0),
+    )
+    calm_ctrl = engine6.eval_primal(
+        pts, bc_tag, sponge_w, alpha0_calm, vel0_calm, p0, rig0_ctrl,
+        (nx, ny, nz), dx, dt, steps, phys, rigid_cfg,
+        brick["pool_f64"], brick["slots"], brick["coarse_f64"], brick,
+        pivot=pivot, eps_sdf=eps_sdf, wave=calm_wave, foils=make_foil(*params[:4]),
+    )
+    ctrl_rms_roll = math.degrees(math.sqrt(max(float(calm_ctrl["meanMotSq"][1]), 0.0)))
+    ctrl_rms_h = math.sqrt(max(float(calm_ctrl["meanMotSq"][0]), 0.0))
 
     # Step 1: Live VJP vs Central-FD Parity Check (5 design params + top SDFBrick pool coeff)
     t0 = time.perf_counter()
@@ -2465,8 +2591,18 @@ def run_seakeeping_6dof_optimization(
     t1 = time.perf_counter()
     _, _, g0, vjp0 = eval_grad(params)
     tv = (time.perf_counter() - t1) * 1000.0
+    wave_rms_roll0 = math.degrees(math.sqrt(max(float(out0["meanMotSq"][1]), 0.0)))
+    wave_rms_h0 = math.sqrt(max(float(out0["meanMotSq"][0]), 0.0))
     print(f"  Sea:  {sea_summary}")
-    print(f"  Grid: {nx}x{ny}x{nz} (dx={dx}m, steps={steps}, dt={dt}s) | Calm tare Fz={fz_tare:.1f} N")
+    print(f"  Grid: {nx}x{ny}x{nz} (dx={dx}m, steps={steps}, dt={dt}s, T={steps*dt:.2f}s) | Weight={mass*9.81:.1f} N, Buoy={fz_buoy:.1f} N (res tare={fz_res_tare:+.1f} N)")
+    print(f"  Stability check: calm 5.0 deg release -> roll(0.5s) = {stab_roll_end:+.2f} deg (righting OK, cg.x={stab_out['cg'][0]:.2f} m, limitHits={stab_out['limitHits']})")
+    print(f"  Wave vs calm control: RMS roll = {wave_rms_roll0:.2f} deg (calm {ctrl_rms_roll:.3f} deg), RMS heave = {wave_rms_h0*100:.2f} cm (calm {ctrl_rms_h*100:.2f} cm), limitHits={out0['limitHits']}")
+    assert calm_ctrl["limitHits"] == 0 and out0["limitHits"] == 0, (
+        f"Position limit hit in Demo 3 initial/calm evaluation: calm={calm_ctrl['limitHits']}, wave={out0['limitHits']}"
+    )
+    assert wave_rms_roll0 > max(0.3, 5.0 * ctrl_rms_roll), (
+        f"Demo roll motion ({wave_rms_roll0:.3f} deg) did not clearly exceed zero-wave calm control ({ctrl_rms_roll:.3f} deg)"
+    )
     print(f"  Timing: primal = {tp:.0f} ms, full 6-DOF @grad VJP = {tv:.0f} ms (overhead = {tv/tp:.2f}x)")
     print("  VJP vs Central-FD parity check through coupled 6-DOF FSI + TwoLevelBrick + H105 Foil:")
     fd_eps = [1e-5, 1e-6, 1e-6, 1e-6, 1e-5]
@@ -2502,6 +2638,7 @@ def run_seakeeping_6dof_optimization(
     step_alpha = 0.65
 
     for it in range(n_iters + 1):
+        assert out["limitHits"] == 0, f"Demo 3 iter {it} touched position limit: limitHits={out['limitHits']}"
         m = out["meanMotSq"]
         rms_h = math.sqrt(max(float(m[0]), 0.0))
         rms_roll = math.degrees(math.sqrt(max(float(m[1]), 0.0)))
@@ -2636,7 +2773,7 @@ def main() -> int:
     ap.add_argument("--swr1", default=None, help="Optional paired NDBC .swr1 directional spread file for --buoy-spec")
     ap.add_argument("--row-index", type=int, default=0, help="Row index in multi-row NDBC buoy file (default: 0)")
     ap.add_argument("--sea-mode", default="jonswap", choices=["jonswap", "empirical"], help="Buoy spectrum synthesis mode (default: jonswap)")
-    ap.add_argument("--hs", type=float, default=0.06, help="JONSWAP significant wave height Hs [m] (default: 0.06)")
+    ap.add_argument("--hs", type=float, default=0.12, help="JONSWAP significant wave height Hs [m] (default: 0.12)")
     ap.add_argument("--tp", type=float, default=1.45, help="JONSWAP peak period Tp [s] (default: 1.45)")
     ap.add_argument("--gamma", type=float, default=3.3, help="JONSWAP peak enhancement factor gamma (default: 3.3)")
     ap.add_argument("--beta", type=float, default=None, help="Encounter heading beta [deg] (180=head, 135=bow-quartering, 90=beam; overrides buoy direction if set)")
@@ -2645,7 +2782,7 @@ def main() -> int:
     ap.add_argument("--vessel-heading", type=float, default=0.0, help="Vessel compass heading [deg] for directional --buoy-spec (default: 0.0)")
     ap.add_argument("--k-comp", type=int, default=24, help="Number of irregular Airy wave components K (default: 24)")
     ap.add_argument("--jonswap-seeds", type=int, default=2, help="Number of random-phase wave realizations averaged per @grad step (default: 2)")
-    ap.add_argument("--seakeeping-steps", type=int, default=25, help="Timesteps per 6-DOF rollout in --demo seakeeping (default: 25)")
+    ap.add_argument("--seakeeping-steps", type=int, default=55, help="Timesteps per 6-DOF rollout in --demo seakeeping (default: 55)")
     ap.add_argument("--skip-landscape", action="store_true", help="Skip 33-point F_x(trim) sweep in Demo 2 plot")
     ap.add_argument("--rebuild", action="store_true", help="Force recompilation of cached primal & VJP shared libraries")
     ap.add_argument(
@@ -2700,7 +2837,7 @@ def main() -> int:
                 n_seeds=args.jonswap_seeds,
                 steps=args.seakeeping_steps,
             )
-        elif args.seakeeping_steps != 25:
+        elif args.seakeeping_steps != 55:
             sea_cfg = dict(kind="regular", steps=args.seakeeping_steps)
         engine6 = Seakeeping6DofEngine(lam_bin, args.cache_dir, rebuild=args.rebuild)
         sk_res = run_seakeeping_6dof_optimization(engine6, n_iters=args.seakeeping_iters, sea_cfg=sea_cfg)

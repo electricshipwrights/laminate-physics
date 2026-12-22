@@ -8,6 +8,7 @@ import stdlib.stencil3d.*
 import stdlib.vof.*
 import stdlib.lbm.*
 import stdlib.cutcell.*
+import stdlib.rigid6dof.*
 
 @grad
 kernel def std1_math_transcend(
@@ -229,4 +230,28 @@ kernel def std18_cutcell_ops[N](
       val spNet = cutSpongeWaveWeight(sw) - cutSpongeCalmWeight(sw)
       ((la, aa), ((rh, a), (dg + gs.x, spNet)))
     }.toBuf
+}
+
+// `@grad` 6-DOF symplectic Newton-Euler rigid-body dynamics (`stdlib/rigid6dof.{lam,lay}`):
+// integrates `steps` coupled steps under linear restoring springs `-kPos * (cg - cgRef)` and
+// `-kRot * rpy`, external wrench `(forceW, momentW)`, gravitational weight `-mass * gravity`,
+// soft mooring, locked-axis zero-mass/inertia guards, and non-silent `limitHits` reporting.
+@grad
+kernel def std19_rigid6dof(
+  st0:     Rigid6State[F64],
+  cfg:     Rigid6Cfg[F64],
+  forceW:  Vec3[F64],
+  momentW: Vec3[F64],
+  kPos:    Vec3[F64],
+  kRot:    Vec3[F64],
+  dt:      F64,
+  steps:   I32,
+): Rigid6State[F64] = {
+  Solver.evolve(st0, steps, 4) { st =>
+    val disp = st.cg - cfg.cgRef
+    val rpy = quatToEulerZyx(st.quat)
+    val fTot = forceW - Vec3(kPos.x * disp.x, kPos.y * disp.y, kPos.z * disp.z)
+    val mTot = momentW - Vec3(kRot.x * rpy.x, kRot.y * rpy.y, kRot.z * rpy.z)
+    rigid6Step(st, fTot, mTot, cfg, dt)
+  }
 }
