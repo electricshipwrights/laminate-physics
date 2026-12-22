@@ -176,6 +176,17 @@ def main():
     assert abs(m2_t3[2] - 1.5) < 1e-14, m2_t3
     m2_t3 = [m2_t3[0], m2_t3[1], 1.5]  # Exact gz=1.5 for wall-sided demihull centered at y=1.5 with phi=0
 
+    # P1-9 light-draft V-wedge regressions (L=10, half_beam=2, depth=2, S=5):
+    # T=0.05 symmetric (V=0.025) from deep guess zwl0=1.0, and T=0.02 trimmed + external moment (V=0.004)
+    vwedge_5 = make_vwedge_hull(10.0, 2.0, 2.0, 5)
+    m2_vw_005_num = hull_equilibrium_m2_oracle(vwedge_5, 0.0, 5.0, 0.8, 10.0 * 0.05**2, 0.0, 1.0, 0.0)
+    assert max(abs(a - b) for a, b in zip(m2_vw_005_num, [0.05, 0.0, 0.0])) < 1e-13, m2_vw_005_num
+    m2_vw_005 = [0.05, 0.0, 0.0]
+
+    m2_vw_002_trim = hull_equilibrium_m2_oracle(vwedge_5, 0.0, 4.95, 0.8, 10.0 * 0.02**2, 0.0005, 0.5, 0.0)
+    assert abs(m2_vw_002_trim[2]) < 1e-14, m2_vw_002_trim
+    m2_vw_002_trim = [m2_vw_002_trim[0], m2_vw_002_trim[1], 0.0]
+
     problems = [
         {
             "id": "g1_section_hydro",
@@ -356,6 +367,9 @@ def main():
                 {"in": [jhull(make_box_hull(10.0, 4.0, 2.0, 9)), 0.0, 5.0, 0.8, 40.0, 0.0, 1.0, 0.3], "out": jtuple([1.0, 0.0, 0.0])},
                 {"in": [jhull(make_box_hull(3.0, 4.0, 2.0, 9)), 0.0, 1.55, -1.0, 12.0, 0.0, 1.0, 0.0], "out": jtuple(ref.equilibrium_2dof(make_box_hull(3.0, 4.0, 2.0, 9), 0.0, 12.0, 1.55, -1.0))},
                 {"in": [jhull(make_box_hull(5.0, 4.0, 2.0, 9)), 0.0, 2.55, -3.0, 20.0, 0.0, 0.8, 0.0], "out": jtuple(ref.equilibrium_2dof(make_box_hull(5.0, 4.0, 2.0, 9), 0.0, 20.0, 2.55, -3.0))},
+                # P1-9 light-draft V-wedge regressions (symmetric T=0.05 from zwl0=1.0, and T=0.02 trimmed + mYExtVol)
+                {"in": [jhull(vwedge_5), 0.0, 5.0, 0.8, 10.0 * 0.05**2, 0.0, 1.0, 0.0], "out": jtuple(m2_vw_005)},
+                {"in": [jhull(vwedge_5), 0.0, 4.95, 0.8, 10.0 * 0.02**2, 0.0005, 0.5, 0.0], "out": jtuple(m2_vw_002_trim)},
             ],
         },
     ]
