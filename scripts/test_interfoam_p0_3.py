@@ -274,13 +274,14 @@ def test_seakeeping_pipeline(lam_bin, work_dir):
     rel_h = check_volume_drift(open_water_vol(st_h1), open_water_vol(st_h15), 1e-5, "seakeeping/fixed_hull_rest")
     print(f"  [sk fixed hull ] 15 steps: fault=0x0, dV/V1={rel_h:+.3e} (gate <= 1e-5 PASS)")
 
-    # 3d. Moving (heaving) hull: exercises sk3 `hap * u_body` piston flux vs skEastOpenAndPhi open-face flux
-    in_mov, _ = make_sk_case("heaving_hull", z_shift=0.0, hull_z=0.0, hull_vz=-0.25, dam=False)
-    st_m1 = run_sk("heaving_hull", in_mov, 1)
-    st_m15 = run_sk("heaving_hull", in_mov, 15)
-    rel_m = check_volume_drift(open_water_vol(st_m1), open_water_vol(st_m15), 5e-4, "seakeeping/heaving_hull")
+    # 3d. Frozen-geometry piston velocity: constant cfg keeps hull_z/chi fixed while exercising sk3's
+    #     `hap * u_body` piston flux vs skEastOpenAndPhi open-face flux (not true moving-SDF geometry).
+    in_mov, _ = make_sk_case("frozen_geom_piston", z_shift=0.0, hull_z=0.0, hull_vz=-0.25, dam=False)
+    st_m1 = run_sk("frozen_geom_piston", in_mov, 1)
+    st_m15 = run_sk("frozen_geom_piston", in_mov, 15)
+    rel_m = check_volume_drift(open_water_vol(st_m1), open_water_vol(st_m15), 5e-4, "seakeeping/frozen_geom_piston")
     u_m_max = float(np.max(np.abs(st_m15[..., 7:10])))
-    print(f"  [sk heave hull ] 15 steps (vz=-0.25 m/s): fault=0x0, max|u|={u_m_max:.3f} m/s, dV/V1={rel_m:+.3e} (gate <= 5e-4 PASS)")
+    print(f"  [sk piston vel ] 15 steps (frozen geom, vz=-0.25 m/s): fault=0x0, max|u|={u_m_max:.3f} m/s, dV/V1={rel_m:+.3e} (gate <= 5e-4 PASS)")
 
 
 def test_fault_propagation(pipe_c, dims, cfg, work_dir):

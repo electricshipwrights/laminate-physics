@@ -756,7 +756,7 @@ def oracle_sk5_vel_correct(grid, dims, cfg, sea=SEA_OFF):
             gp_p = bp * (dp_p / dx)
             gp_m = bm * (dp_m / dx)
             wt = max(1.0, op_p + op_m)
-            u_cap = 0.5 * dx / dt
+            u_cap = 0.5 * dx / max(dt, 1e-12)
             vel_corr.append(clamp_py((vel_s[ax] - dt * (gp_p + gp_m) / wt) * fl_dom, -u_cap, u_cap))
         u_out, v_out, w_out = apply_vel_bc_py(vel_corr, chi, bc, x, y, z, cz_m_vel, cfg, sea)
         out.append((alpha, nu_t, chi, bc, x, y, z, u_out, v_out, w_out, p_rgh, p_prev, rhs))

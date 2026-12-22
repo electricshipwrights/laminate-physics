@@ -5,8 +5,11 @@ Automated physics & numerics verification for REVIEW.md fixes in `lam_seakeeping
      - Partially solid channel (`chi = 0.5`) advects a water slug at 1.0x physical speed (not 0.5x/0.25x)
        and matches the pure-fluid (`chi = 0`) translation while conserving `sum((1 - chi) * alpha) * dx^3`.
      - `sk6_forces_moments` reports the exact same conserved fluid volume `sum(fl * (1 - chi) * alpha * dx^3)`.
-     - Fixed-hull still water (`<= 1e-5`), fixed-hull active dam-break sloshing (`<= 1e-3`), and heaving-hull
-       (`vz = -0.25 m/s`, `<= 5e-4`) conserve cut-cell water volume with zero runtime faults.
+     - Fixed-hull still water (`<= 1e-5`), fixed-hull active dam-break sloshing (`<= 1e-3`), and
+       frozen-geometry piston velocity (`vz = -0.25 m/s`, constant `hull_z`, `<= 5e-4`) conserve
+       cut-cell water volume with zero runtime faults.
+     - True moving-pose heaving hull (advancing `hull_z += vz * dt` every step so `chi` changes) is
+       measured and reported explicitly as a diagnostic for the remaining `chi_old` P1-6 follow-up.
   2. P3: Wave kinematics delegated to `stdlib.waves` (`waveChPr`, `waveEtaFiniteDepth`, `waveHypVel`):
      - Shallow-water `waveChPr` at `kh = 0.001` returns `1.0` (not `1.0499`).
      - Intermediate-depth (`kh = 1.0`) 2nd-order Stokes harmonic matches finite-depth `c2 = 1.36948` (2.74x deep).
@@ -164,7 +167,7 @@ def test_cutcell_advection_speed_and_sk6_vol(lam_bin, work_dir):
 
 
 def test_cutcell_hull_conservation(lam_bin, work_dir):
-    print("\n=== [Test 2] P1-6 Conserved cut-cell volume on fixed & heaving hull ===")
+    print("\n=== [Test 2] P1-6 Cut-cell volume conservation (fixed hull, frozen-geom piston, moving-pose diagnostic) ===")
     nx, ny, nz = 12, 6, 8
     dims = (nx, ny, nz)
     n_cells = nx * ny * nz
@@ -223,7 +226,51 @@ def test_cutcell_hull_conservation(lam_bin, work_dir):
     if u_rest > 1e-4:
         raise RuntimeError(f"Fixed-hull still water disturbed: max|u|={u_rest:.3e}")
     run_case("fixed_hull_dam", dam=True, hull_vz=0.0, steps=20, max_drift=1e-3)
-    run_case("heave_hull", dam=False, hull_vz=-0.25, steps=15, max_drift=5e-4)
+    # Frozen-geometry piston velocity: pipe_c holds cfg (and hull_z/chi) constant while sk3 injects `hap * u_body`
+    run_case("frozen_piston", dam=False, hull_vz=-0.25, steps=15, max_drift=5e-4)
+
+    # True moving-pose heaving hull diagnostic: advance `hull_z += hull_vz * dt` each step so `sk0_sdf_hull`
+    # actually moves `chi` across cells. Verifies stability, bounds, fault=0x0, and measures the remaining
+    # moving-boundary `((1 - chi_old)*alpha - div) / (1 - chi_new)` follow-up drift transparently.
+    bc = np.zeros((nx, ny, nz), dtype=np.float32)
+    bc[:, :, 0] = -1.25
+    bc[:, :, -1] = -2.0
+    fl = (bc > -1.125).astype(np.float32)
+    alpha = np.where(iz <= 3, 1.0, 0.0).astype(np.float32) * fl
+    z_surf = 0.5 * (float(z[0, 0, 3]) + float(z[0, 0, 4]))
+    prgh0 = np.where(iz <= 3, DRHO * GRAV * z_surf, 0.0).astype(np.float32) * fl
+    zeros = np.zeros((nx, ny, nz), dtype=np.float32)
+    nu_t = (1e-5 * fl).astype(np.float32)
+    cur_cells = np.stack([alpha, nu_t, zeros, bc, x, y, z, zeros, zeros, zeros, prgh0, prgh0, zeros], axis=-1)
+    hull_vz = -0.25
+    hull_z = 0.0
+    moving_steps = 20
+    in_step = os.path.join(pdir, "moving_pose_in.bin")
+    out_step = os.path.join(pdir, "moving_pose_out.bin")
+    v_start = None
+    chi_start = None
+    for s in range(moving_steps):
+        cfg_s = make_cfg31(dt=dt, dx=dx, hull_z=hull_z, hull_vz=hull_vz)
+        write_sk_input(in_step, cur_cells, dims, cfg_s, with_sea=True)
+        rs = subprocess.run([pipe_c, in_step, out_step, "1"], capture_output=True, text=True, check=True)
+        parse_fault_bits(rs.stdout, f"moving_pose/step{s + 1}")
+        cur_cells = read_sk_state(out_step, dims)
+        if not np.all(np.isfinite(cur_cells)) or float(np.min(cur_cells[..., 0])) < 0.0 or float(np.max(cur_cells[..., 0])) > 1.0:
+            raise RuntimeError(f"[moving_pose] Bounds/finiteness violated at step {s + 1}")
+        if s == 0:
+            v_start = open_water_vol(cur_cells, dx)
+            chi_start = cur_cells[..., 2].copy()
+        hull_z += hull_vz * dt
+    v_end = open_water_vol(cur_cells, dx)
+    rel_mov = (v_end - v_start) / v_start
+    dchi_max = float(np.max(np.abs(cur_cells[..., 2] - chi_start)))
+    umax_mov = float(np.max(np.abs(cur_cells[..., 7:10])))
+    if dchi_max < 0.05:
+        raise RuntimeError(f"[moving_pose] Expected geometry to move significantly, max|d_chi|={dchi_max:.3e}")
+    print(
+        f"  [moving_pose_diag] {moving_steps:2d} steps (dz={hull_vz * moving_steps * dt:+.3f}m, max|d_chi|={dchi_max:.3f}): "
+        f"fault=0x0, max|u|={umax_mov:.3e} m/s, dV/V1={rel_mov:+.3e} (open P1-6 chi_old follow-up)"
+    )
 
 
 def test_wave_kinematics(lam_bin, work_dir):

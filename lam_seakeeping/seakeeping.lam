@@ -299,12 +299,20 @@ def skAlphaWetPair(am, ap, cm, cp) = {
 
 // Shared VOF sub-step alpha update for both `sk1bUpdateCell` and `sk5_vof_vel_step` (REVIEW.md P1-6).
 // Divides the aperture-weighted flux divergence `divTot` by the cell fluid-volume fraction
-// `volFrac = (1 - chi)` (floored at `0.05` in sliver cells `chi > 0.95` to prevent CFL blowup),
-// restoring physical 1.0x advection speed and finite-volume conservation of `sum((1 - chi) * alpha)`
-// matching `sk6ForceCell`. The non-conservative wet-neighbor extension `aWetExt` is restricted to
-// the sliver/solid-interior transition `chi in (0.95, 1.0]` (`wExt = smoothstep(0.95, 1.0, chi)`)
-// so active fluid/cut cells (`chi <= 0.95`) suffer zero still-water smearing while solid cells
-// inside a moving hull still track neighbor `alpha` cleanly when uncovered.
+// `volFrac = (1 - chi).max(0.05)`, restoring physical 1.0x advection speed and finite-volume
+// conservation of `sum((1 - chi) * alpha)` matching `sk6ForceCell` for fixed hulls (`chi_new == chi_old`).
+// The non-conservative wet-neighbor extension `aWetExt` is restricted to the sliver/solid-interior
+// transition `chi in (0.95, 1.0]` (`wExt = smoothstep(0.95, 1.0, chi)`) so active fluid/cut cells
+// (`chi <= 0.95`) suffer zero still-water smearing while solid cells inside a moving hull still
+// track neighbor `alpha` cleanly when uncovered.
+//
+// Remaining P1-6 follow-ups (deferred to avoid changing the 13-float `SkCell` ABI and `stdlib/vof.lay`):
+//   1. Moving-hull conservation: when `sk0` updates `chi` between steps (`chi_new != chi_old`),
+//      exact discrete conservation requires `alpha_new = ((1 - chi_old) * alpha - divTot) / (1 - chi_new)`,
+//      which needs `chi_old` carried across `sk0 -> sk5` (all 13 `SkCell` slots are live through `sk2..sk4`).
+//   2. Small-cell MULES limiting: dividing by `volFrac = (1 - chi).max(0.05)` scales the effective
+//      cut-cell Courant number by `aperture / volFrac` while `stdlib.vof`'s Zalesak-MULES limiters
+//      assume unit cell volume (`1.0`), so `.clamp(0.0, 1.0)` can still trim excess flux in small cut cells.
 def skAlphaSubstep(aCur, aNbr6, c, nbr6, divTot, cfg, sea) = {
   val chi = c._1._2.re
   val bc = c._1._2.im
@@ -530,7 +538,10 @@ def sk5AxisVel(c, cm, cp, vsAx, flDom, dt, dx) = {
   val gpM = bm * (dpM / dx)
   val wt = (opP + opM).max(1.0)
   // CFL-derived velocity ceiling (CFL_axis <= 0.5) instead of hard-coded +/-7.5 m/s (REVIEW.md P1-2).
-  val uCap = 0.5 * dx / dt
+  // Guard `dt` with `.max(1e-12)` against zero-dt division. Note: clamping any cell velocity silently
+  // breaks discrete divergence-free continuity in that cell, so `uCap` is a last-resort CFL guard
+  // rather than a substitute for proper timestep control.
+  val uCap = 0.5 * dx / dt.max(1e-12)
   ((vsAx - dt * (gpP + gpM) / wt) * flDom).clamp(-uCap, uCap)
 }
 
