@@ -21,6 +21,7 @@ import os
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lam_cache import (
+    compute_source_digest,
     ensure_cached_kernel,
     ensure_cached_pipeline,
     user_work_dir,
@@ -247,6 +248,11 @@ def main():
     ap.add_argument("--max-vol-drift", type=float, default=0.02, help="Fail if |dV/V0| exceeds this relative threshold")
     ap.add_argument("--poisson", choices=("jacobi", "pcg"), default="jacobi",
                     help="Pressure-Poisson solver: fixed 20-sweep Heavy-Ball Jacobi (default) or 4-level MG-preconditioned Solver.pcg (tol=1e-6)")
+    ap.add_argument(
+        "--write-metal-snapshot",
+        action="store_true",
+        help="Write generated Metal shader snapshot to lam_interfoam/generated_interfoam_pipeline.metal (Jacobi mode only)",
+    )
     args = ap.parse_args()
 
     use_pcg = args.poisson == "pcg"
@@ -264,7 +270,7 @@ def main():
     lam_bin = find_lam_bin(ROOT)
     mode_label = "MG4-PCG (tol=1e-6)" if use_pcg else f"{N_POISSON_SWEEPS}-sweep Heavy-Ball Jacobi"
     print(f"1. Ensuring {dispatches_per_step}-stage/step Laminate 3D interFoam pipeline [{mode_label}] for {nx}x{ny}x{nz} = {n_cells:,} cells...")
-    pipe_dir, pipe_digest = ensure_cached_pipeline(
+    pipe_dir, _ = ensure_cached_pipeline(
         lam_bin,
         CORPUS,
         schedule,
@@ -297,23 +303,27 @@ def main():
     pipe_m = os.path.join(pipe_dir, "pipe_metal")
     probe_m = os.path.join(probe_dir, "pipe_metal") if probe_dir else None
 
-    if not use_pcg:
+    if args.write_metal_snapshot and not use_pcg:
         with open(os.path.join(pipe_dir, "pipeline.metal"), "r", encoding="utf-8") as fi:
             msl = fi.read()
         saved_msl = os.path.join(IF_DIR, "generated_interfoam_pipeline.metal")
-        existing_msl = open(saved_msl, "r", encoding="utf-8").read() if os.path.exists(saved_msl) else None
-        if args.force_compile or existing_msl != msl:
-            with open(saved_msl, "w", encoding="utf-8") as fo:
-                fo.write(msl)
-            print(f"   Saved {saved_msl} ({msl.count(chr(10)):,} lines of Apple Metal MSL)")
+        with open(saved_msl, "w", encoding="utf-8") as fo:
+            fo.write(msl)
+        print(f"   Saved {saved_msl} ({msl.count(chr(10)):,} lines of Apple Metal MSL)")
 
+    work_digest = compute_source_digest(
+        lam_bin,
+        CORPUS,
+        f"marin_work:{schedule}:N={n_cells}",
+        extra_files=[os.path.abspath(__file__)],
+    )
     init_bin = os.path.join(work_dir, "init.bin")
     out_c10 = os.path.join(work_dir, "out_c10.bin")
     c10_txt = os.path.join(work_dir, "out_c10.txt")
     c10_fresh = False
     if not args.force_compile and os.path.exists(out_c10) and os.path.exists(c10_txt):
         try:
-            verify_work_digest(work_dir, pipe_digest, context="run_interfoam_marin c10")
+            verify_work_digest(work_dir, work_digest, context="run_interfoam_marin c10")
             c10_fresh = True
         except RuntimeError:
             c10_fresh = False
@@ -323,7 +333,7 @@ def main():
         res_c = subprocess.run([pipe_c, init_bin, out_c10, "10"], capture_output=True, text=True, check=True)
         with open(c10_txt, "w", encoding="utf-8") as f:
             f.write(res_c.stdout)
-        write_work_digest(work_dir, pipe_digest, context="run_interfoam_marin c10")
+        write_work_digest(work_dir, work_digest, context="run_interfoam_marin c10")
         print("  ", res_c.stdout.strip())
 
     if args.compile_only:

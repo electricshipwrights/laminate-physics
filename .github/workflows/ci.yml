@@ -155,20 +155,24 @@ jobs:
           laminate-commit: ${{ env.LAMINATE_COMMIT }}
           install-python-deps: "true"
 
-      - name: Run 3D Surface-Nets C99 safety & geometry tests
-        run: python3 scripts/test_surface_nets_3d.py
-
-      - name: Run P2-7 cache, Kelvin wake & brick gate unit tests
-        run: python3 scripts/test_p2_7_cache_and_wake.py
+      - name: Run all focused scripts/test_*.py suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          shopt -s nullglob
+          tests=(scripts/test_*.py)
+          if [ ${#tests[@]} -eq 0 ]; then
+            echo "ERROR: no scripts/test_*.py suites found" >&2
+            exit 1
+          fi
+          for t in "${tests[@]}"; do
+            echo "=== Running $t ==="
+            python3 "$t"
+          done
 
       - name: Verify URANS D3Q19+SA physics invariants (--verify-only)
         run: python3 scripts/gen_lam_urans.py --verify-only
-
-      - name: Run interFoam P0-3 step ordering, z_ref invariance & fault tests
-        run: python3 scripts/test_interfoam_p0_3.py
-
-      - name: Run interFoam P1-3/P1-4/P1-5 diffusion stability & wall shear tests
-        run: python3 scripts/test_interfoam_p1_3_5.py
 
       - name: Run M2 Rankine free-surface regression suite (--mode regression)
         run: python3 scripts/validate_rankine_m2.py --mode regression

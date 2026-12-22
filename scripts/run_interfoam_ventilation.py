@@ -17,6 +17,7 @@ import os
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lam_cache import (
+    compute_source_digest,
     ensure_cached_kernel,
     ensure_cached_pipeline,
     user_work_dir,
@@ -280,7 +281,7 @@ def main():
 
     lam_bin = find_lam_bin(ROOT)
     print(f"1. Ensuring {DISP_PER_STEP}-dispatch/step Laminate interFoam pipeline for {nx}x{ny}x{nz} = {n_cells:,} cells ({n_cells*10:,} floats)...")
-    pipe_dir, pipe_digest = ensure_cached_pipeline(
+    pipe_dir, _ = ensure_cached_pipeline(
         lam_bin, CORPUS, SCHEDULE, n_cells, prefix="lam_if_vent1m", force=args.force_compile,
     )
     diag_dir = ensure_cached_kernel(
@@ -299,13 +300,19 @@ def main():
     diag_m = os.path.join(diag_dir, "bench_metal")
 
     # 5-step C99 -O3 baseline on 1,105,920 cells inside sandbox
+    work_digest = compute_source_digest(
+        lam_bin,
+        CORPUS,
+        f"vent_work:{SCHEDULE}:N={n_cells}",
+        extra_files=[os.path.abspath(__file__)],
+    )
     c5_txt = os.path.join(work_dir, "out_c5.txt")
     out_c5 = os.path.join(work_dir, "out_c5.bin")
     in_c5 = os.path.join(work_dir, "in_c5.bin")
     c5_fresh = False
     if not args.force_compile and os.path.exists(c5_txt) and os.path.exists(out_c5):
         try:
-            verify_work_digest(work_dir, pipe_digest, context="run_interfoam_ventilation c5")
+            verify_work_digest(work_dir, work_digest, context="run_interfoam_ventilation c5")
             c5_fresh = True
         except RuntimeError:
             c5_fresh = False
@@ -317,7 +324,7 @@ def main():
         res_c = subprocess.run([pipe_c, in_c5, out_c5, "5"], capture_output=True, text=True, check=True)
         with open(c5_txt, "w", encoding="utf-8") as f:
             f.write(res_c.stdout)
-        write_work_digest(work_dir, pipe_digest, context="run_interfoam_ventilation c5")
+        write_work_digest(work_dir, work_digest, context="run_interfoam_ventilation c5")
         print("  ", res_c.stdout.strip())
 
     if args.compile_only:

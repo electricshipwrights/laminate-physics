@@ -126,6 +126,11 @@ def append_static_tail(state_bin, full_in_bin, dims, cfg):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--max-vol-drift", type=float, default=0.02, help="Fail if |dV/V0| exceeds this relative threshold")
+    ap.add_argument(
+        "--write-metal-snapshot",
+        action="store_true",
+        help="Write generated Metal shader snapshot to lam_interfoam/generated_interfoam_pipeline.metal",
+    )
     args = ap.parse_args()
 
     nx, ny, nz = 80, 32, 40
@@ -149,13 +154,13 @@ def main():
     )
     work_dir = user_work_dir("if_dambreak")
 
-    # Save generated multi-stage Metal shader into lam_interfoam/
-    with open(os.path.join(pipe_dir, "pipeline.metal"), "r", encoding="utf-8") as f:
-        msl = f.read()
-    saved_msl = os.path.join(IF_DIR, "generated_interfoam_pipeline.metal")
-    with open(saved_msl, "w", encoding="utf-8") as f:
-        f.write(msl)
-    print(f"   Saved {saved_msl} ({msl.count(chr(10)):,} lines of zero-spill Apple Metal MSL)")
+    if args.write_metal_snapshot:
+        with open(os.path.join(pipe_dir, "pipeline.metal"), "r", encoding="utf-8") as f:
+            msl = f.read()
+        saved_msl = os.path.join(IF_DIR, "generated_interfoam_pipeline.metal")
+        with open(saved_msl, "w", encoding="utf-8") as f:
+            f.write(msl)
+        print(f"   Saved {saved_msl} ({msl.count(chr(10)):,} lines of zero-spill Apple Metal MSL)")
 
     cells_flat, obs_mask, x_g, y_g, z_g = build_dambreak_initial_state(nx, ny, nz, dx)
     init_bin = os.path.join(work_dir, "init.bin")

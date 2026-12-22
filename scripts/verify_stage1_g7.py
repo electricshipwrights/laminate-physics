@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import array
+import cmath
 import math
 import os
 import random
@@ -688,24 +689,18 @@ def make_sigma_weights(M: int = 128, sig_max: float = 8.0):
 
 
 def _segment_phase_f64(pa, pb, kx: float, ky: float, kappa: float, sign: float) -> tuple[float, float]:
-    """Exact 64-bit line-segment phase integral matching stdlib/waves.lam `segPhaseSign`."""
+    """Independent 64-bit exact line-segment phase integral `exp(mid) * sinh(d/2)/(d/2)`."""
     xa, ya, za = pa
     xb, yb, zb = pb
-    re_a, re_b = za * kappa, zb * kappa
-    im_a = -(xa * kx + sign * ya * ky)
-    im_b = -(xb * kx + sign * yb * ky)
-    d = complex(re_b - re_a, im_b - im_a)
-    mag2 = d.real * d.real + d.imag * d.imag
-    if mag2 < 1e-4:
-        z_mid = math.exp(0.5 * (re_a + re_b)) * complex(
-            math.cos(0.5 * (im_a + im_b)), math.sin(0.5 * (im_a + im_b))
-        )
-        d2 = d * d
-        val = z_mid * (1.0 + d2 / 24.0 + (d2 * d2) / 1920.0)
-        return val.real, val.imag
-    ea, eb = math.exp(re_a), math.exp(re_b)
-    num = complex(eb * math.cos(im_b) - ea * math.cos(im_a), eb * math.sin(im_b) - ea * math.sin(im_a))
-    val = num / d
+    za_c = complex(za * kappa, -(xa * kx + sign * ya * ky))
+    zb_c = complex(zb * kappa, -(xb * kx + sign * yb * ky))
+    mid = 0.5 * (za_c + zb_c)
+    half_d = 0.5 * (zb_c - za_c)
+    e_mid = cmath.exp(mid)
+    if abs(half_d) < 5e-7:
+        val = e_mid * (1.0 + (half_d * half_d) / 6.0)
+    else:
+        val = e_mid * (cmath.sinh(half_d) / half_d)
     return val.real, val.imag
 
 

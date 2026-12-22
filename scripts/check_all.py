@@ -371,12 +371,15 @@ def run_validation_scripts(lam_bin: str) -> list[str]:
         failures.append(f"scripts/verify_stage1_g7.py --backend c (exit {r_g7.returncode})")
     print()
 
+    test_scripts = sorted(
+        os.path.relpath(p, ROOT).replace(os.sep, "/")
+        for p in glob.glob(os.path.join(ROOT, "scripts", "test_*.py"))
+    )
+    if not test_scripts:
+        failures.append("scripts/test_*.py (no focused test scripts discovered)")
     focused_checks: list[tuple[str, list[str]]] = [
-        ("scripts/test_surface_nets_3d.py", []),
-        ("scripts/test_p2_7_cache_and_wake.py", []),
+        *[(s, []) for s in test_scripts],
         ("scripts/gen_lam_urans.py", ["--verify-only"]),
-        ("scripts/test_interfoam_p0_3.py", []),
-        ("scripts/test_interfoam_p1_3_5.py", []),
         ("scripts/validate_rankine_m2.py", ["--mode", "regression"]),
     ]
     for script_rel, script_args in focused_checks:
