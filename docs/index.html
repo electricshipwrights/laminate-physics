@@ -1320,12 +1320,12 @@
       copying 4 output arrays back to Swift, and falling back to CPU <code class="inline">DispatchQueue.concurrentPerform</code>
       for the 32 lifting-foil wake segments (<strong>3.64 ms</strong>). In <code class="inline">Laminate</code>,
       <code class="inline">@k3_kochin_spectrum</code> compiles <em>both</em> the 2,304 body-panel GL nodes and all 32 lifting wakes
-      into a <strong>zero-allocation 1,643-line Apple Metal compute shader</strong> running in <strong>1.18 ms</strong>.
+      into a <strong>zero-allocation 1,699-line Apple Metal compute shader</strong> running in <strong>1.18 ms</strong>.
     </p>
 
     <div class="tab-bar" data-tab-group="k3">
       <button class="tab-btn active" onclick="switchTab('k3', 'compare', this)">Side-by-Side: Chine MLX vs. Laminate v1 (Archived)</button>
-      <button class="tab-btn" onclick="switchTab('k3', 'metal', this)">Compiled Metal Shader: generated_k3_kochin.metal (1,643 lines)</button>
+      <button class="tab-btn" onclick="switchTab('k3', 'metal', this)">Compiled Metal Shader: generated_k3_kochin.metal (1,699 lines)</button>
     </div>
 
     <div class="tab-panel active" data-tab-panel="k3:compare">
@@ -1414,65 +1414,80 @@
     <div class="tab-panel" data-tab-panel="k3:metal">
       <div class="code-pane" style="margin-bottom:1.75rem;">
         <div class="code-head">
-          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_kochin/generated_k3_kochin.metal (1,643 lines, Excerpt)</span>
+          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_kochin/generated_k3_kochin.metal (1,699 lines, Excerpt)</span>
           <span class="meta-tag">0 heap/stack arrays &middot; Pure SSA registers &middot; 1,024 GPU threads</span>
         </div>
-        <pre class="code-body"><span class="hl-kw">kernel</span> <span class="hl-kw">void</span> lam_hydro__kochin__k3_kochin_spectrum_s16(
+        <pre class="code-body"><span class="hl-kw">kernel</span> <span class="hl-kw">void</span> lam_hydro__kochin__k3_kochin_spectrum_s9(
     <span class="hl-kw">device</span> <span class="hl-kw">const</span> ulong* in_sigmaNodes [[<span class="hl-prim">buffer</span>(<span class="hl-num">0</span>)]],
-    <span class="hl-kw">device</span> lam_tup_1_t* out_buf [[<span class="hl-prim">buffer</span>(<span class="hl-num">1</span>)]],
-    constant lam_hydro__kochin__k3_kochin_spectrum_s16_args_t&amp; _args [[<span class="hl-prim">buffer</span>(<span class="hl-num">2</span>)]],
+    <span class="hl-kw">device</span> lam_sh_KochinModeCtx_lay_F64_f32_8_t* out_buf [[<span class="hl-prim">buffer</span>(<span class="hl-num">1</span>)]],
+    constant lam_hydro__kochin__k3_kochin_spectrum_s9_args_t&amp; _args [[<span class="hl-prim">buffer</span>(<span class="hl-num">2</span>)]],
     <span class="hl-kw">device</span> atomic_uint* fault_bits [[<span class="hl-prim">buffer</span>(<span class="hl-num">3</span>)]],
     <span class="hl-kw">uint</span> gid [[<span class="hl-prim">thread_position_in_grid</span>]]
 ) {
     <span class="hl-kw">if</span> (gid &gt;= (<span class="hl-kw">uint</span>)_args._stage_n) <span class="hl-kw">return</span>;
     <span class="hl-kw">const</span> df64 v_1 = df64_unpack_ieee64(in_sigmaNodes[((<span class="hl-kw">int</span>)gid)]);
     <span class="hl-kw">const</span> df64 v_2 = df64_unpack_ieee64(_args.h_5);
-    <span class="hl-kw">const</span> df64 v_3 = df64_unpack_ieee64(_args.h_6);
-    <span class="hl-kw">const</span> df64 v_4 = df64_unpack_ieee64(_args.h_7);
-    <span class="hl-kw">const</span> df64 v_5 = df64_mul(v_1, v_1);
-    <span class="hl-kw">const</span> df64 v_6 = df64_add(v_2, v_5);
-    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_7 = lam_df64_sqrt_fault(v_2);
-    <span class="hl-kw">const</span> df64 v_8 = df64_sqrt_safe(v_2);
-    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_10 = lam_df64_sqrt_fault(v_6);
-    <span class="hl-kw">const</span> df64 v_11 = df64_sqrt_safe(v_6);
-    <span class="hl-kw">const</span> df64 v_14 = df64_mul(v_8, v_11);
-    <span class="hl-kw">const</span> df64 v_15 = df64_mul(v_1, v_11);
-    <span class="hl-kw">const</span> df64 v_16 = df64_mul(df64_make(<span class="hl-num">0.5f</span>, <span class="hl-num">0.0f</span>), v_14);
-    <span class="hl-kw">const</span> df64 v_18 = df64_mul(v_16, v_4);
-    <span class="hl-kw">const</span> df64 v_19 = df64_mul(v_18, v_18);
-    <span class="hl-kw">const</span> df64 v_20 = df64_make(<span class="hl-num">0.0399999991f</span>, <span class="hl-num">8.94069652e-10f</span>);
-    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_21 = (!df64_isfinite(v_19) ? LAM_FAULT_NONFINITE : <span class="hl-num">0</span>u);
-    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_22 = (!df64_isfinite(v_20) ? LAM_FAULT_NONFINITE : <span class="hl-num">0</span>u);
-    <span class="hl-kw">const</span> <span class="hl-kw">bool</span> v_24 = df64_lt(v_19, v_20);
-    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_25 = (lam_isfinite32((v_18).hi) ? (df64_trig_in_domain(v_18) ? <span class="hl-num">0</span>u : LAM_FAULT_DOMAIN) : LAM_FAULT_NONFINITE);
-    <span class="hl-kw">const</span> df64 v_26 = df64_cos(v_18);
-    <span class="hl-kw">const</span> df64 v_29 = df64_sin(v_18);
-    <span class="hl-kw">const</span> df64 v_31 = df64_mul(v_19, df64_make(<span class="hl-num">6.6137567e-05f</span>, <span class="hl-num">-9.08532256e-13f</span>));
-    <span class="hl-kw">const</span> df64 v_32 = df64_sub(df64_make(<span class="hl-num">0.00357142859f</span>, <span class="hl-num">-1.99569129e-11f</span>), v_31);
-    <span class="hl-kw">const</span> df64 v_33 = df64_mul(v_19, v_32);
-    <span class="hl-kw">const</span> df64 v_34 = df64_add(df64_make(<span class="hl-num">-0.100000001f</span>, <span class="hl-num">1.49011614e-09f</span>), v_33);
-    <span class="hl-kw">const</span> df64 v_35 = df64_mul(v_19, v_34);
-    <span class="hl-kw">const</span> df64 v_36 = df64_add(df64_make(<span class="hl-num">1.0f</span>, <span class="hl-num">0.0f</span>), v_35);
-    <span class="hl-kw">const</span> df64 v_37 = df64_mul(v_18, v_19);
-    <span class="hl-kw">const</span> df64 v_38 = ((v_24) ? (df64_make(<span class="hl-num">1.0f</span>, <span class="hl-num">0.0f</span>)) : (v_37));
-    <span class="hl-kw">const</span> df64 v_42 = df64_mul(v_18, v_26);
-    <span class="hl-kw">const</span> df64 v_44 = df64_sub(v_29, v_42);
-    <span class="hl-kw">const</span> df64 v_45 = df64_mul(v_44, df64_make(<span class="hl-num">3.0f</span>, <span class="hl-num">0.0f</span>));
-    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_47 = (((v_38).hi == <span class="hl-num">0.0f</span> &amp;&amp; (v_38).lo == <span class="hl-num">0.0f</span>) ? LAM_FAULT_DIV_ZERO : <span class="hl-num">0</span>u);
-    <span class="hl-kw">const</span> df64 v_48 = df64_div_safe(v_45, v_38);
-    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_49_r = (flt_25) | (flt_47);
-    <span class="hl-kw">const</span> df64 v_50 = ((v_24) ? (v_36) : (v_48));
-    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_51_r = ((v_24) ? (<span class="hl-num">0</span>u) : (flt_49_r));
-    <span class="hl-kw">const</span> df64 v_53 = df64_neg(v_18);
-    <span class="hl-kw">const</span> df64 v_55 = df64_mul(v_3, v_50);
-    ((out_buf[gid]).f0).f_x = df64_pack_ieee64(v_14);
-    ((out_buf[gid]).f0).f_y = df64_pack_ieee64(v_15);
-    ((out_buf[gid]).f0).f_z = df64_pack_ieee64(v_6);
-    ((out_buf[gid]).f1).f_re = df64_pack_ieee64(v_55);
-    ((out_buf[gid]).f1).f_im = df64_pack_ieee64(v_53);
-    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_56 = (flt_7) | (_args.h_5_flt) | (flt_10) | (_args.h_7_flt) | (flt_21) | (flt_22) | (flt_51_r) | (_args.h_6_flt) | ((df64_isfinite(v_14) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | ((df64_isfinite(v_15) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | ((df64_isfinite(v_6) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | ((df64_isfinite(v_55) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | ((df64_isfinite(v_53) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE));
-    <span class="hl-kw">if</span> (flt_56 != <span class="hl-num">0</span>u) {
-        atomic_fetch_or_explicit(fault_bits, flt_56, memory_order_relaxed);
+    <span class="hl-kw">const</span> df64 v_3 = df64_unpack_ieee64(_args.h_8);
+    <span class="hl-kw">const</span> df64 v_4 = df64_unpack_ieee64(_args.h_11);
+    <span class="hl-kw">const</span> df64 v_5 = df64_unpack_ieee64(_args.h_6);
+    <span class="hl-kw">const</span> df64 v_6 = df64_unpack_ieee64(_args.h_7);
+    <span class="hl-kw">const</span> df64 v_7 = df64_mul(v_1, v_1);
+    <span class="hl-kw">const</span> df64 v_8 = df64_add(v_2, v_7);
+    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_9 = lam_df64_sqrt_fault(v_8);
+    <span class="hl-kw">const</span> df64 v_10 = df64_sqrt_safe(v_8);
+    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_11 = (_args.h_5_flt) | (flt_9);
+    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_12 = (_args.h_8_flt) | (flt_11);
+    <span class="hl-kw">const</span> df64 v_13 = df64_mul(v_3, v_10);
+    <span class="hl-kw">const</span> df64 v_14 = df64_mul(df64_make(<span class="hl-num">0.5f</span>, <span class="hl-num">0.0f</span>), v_13);
+    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_15 = (flt_12) | (_args.h_7_flt);
+    <span class="hl-kw">const</span> df64 v_16 = df64_mul(v_14, v_6);
+    <span class="hl-kw">const</span> df64 v_17 = df64_mul(v_16, v_16);
+    <span class="hl-kw">const</span> df64 v_18 = df64_make(<span class="hl-num">0.0399999991f</span>, <span class="hl-num">8.94069652e-10f</span>);
+    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_19 = (!df64_isfinite(v_17) ? LAM_FAULT_NONFINITE : <span class="hl-num">0</span>u);
+    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_20 = (!df64_isfinite(v_18) ? LAM_FAULT_NONFINITE : <span class="hl-num">0</span>u);
+    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_21 = (flt_15) | (flt_19) | (flt_20);
+    <span class="hl-kw">const</span> <span class="hl-kw">bool</span> v_22 = df64_lt(v_17, v_18);
+    df64 phi_45;
+    <span class="hl-kw">uint</span> phif_46;
+    <span class="hl-kw">if</span> (v_22) {
+        <span class="hl-kw">const</span> df64 v_23 = df64_mul(v_17, df64_make(<span class="hl-num">6.6137567e-05f</span>, <span class="hl-num">-9.08532256e-13f</span>));
+        <span class="hl-kw">const</span> df64 v_24 = df64_sub(df64_make(<span class="hl-num">0.00357142859f</span>, <span class="hl-num">-1.99569129e-11f</span>), v_23);
+        <span class="hl-kw">const</span> df64 v_25 = df64_mul(v_17, v_24);
+        <span class="hl-kw">const</span> df64 v_26 = df64_add(df64_make(<span class="hl-num">-0.100000001f</span>, <span class="hl-num">1.49011614e-09f</span>), v_25);
+        <span class="hl-kw">const</span> df64 v_27 = df64_mul(v_17, v_26);
+        <span class="hl-kw">const</span> df64 v_28 = df64_add(df64_make(<span class="hl-num">1.0f</span>, <span class="hl-num">0.0f</span>), v_27);
+        phi_45 = v_28;
+        phif_46 = ((flt_21) | (flt_15));
+    } <span class="hl-kw">else</span> {
+        <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_29 = (lam_isfinite32((v_16).hi) ? (df64_trig_in_domain(v_16) ? <span class="hl-num">0</span>u : LAM_FAULT_DOMAIN) : LAM_FAULT_NONFINITE);
+        <span class="hl-kw">const</span> df64 v_30 = df64_cos(v_16);
+        <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_31 = (flt_15) | (flt_29);
+        <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_32 = (lam_isfinite32((v_16).hi) ? (df64_trig_in_domain(v_16) ? <span class="hl-num">0</span>u : LAM_FAULT_DOMAIN) : LAM_FAULT_NONFINITE);
+        <span class="hl-kw">const</span> df64 v_33 = df64_sin(v_16);
+        <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_34 = (flt_15) | (flt_32);
+        <span class="hl-kw">const</span> df64 v_35 = df64_mul(v_16, v_17);
+        <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_36 = (flt_15) | (flt_31);
+        <span class="hl-kw">const</span> df64 v_37 = df64_mul(v_16, v_30);
+        <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_38 = (flt_34) | (flt_36);
+    <span class="hl-cmt">// ... [3x3 Gauss-Legendre curved panels + 32 3D wake segments fused in registers] ...</span>
+        phi_45 = v_43;
+        phif_46 = ((flt_21) | (flt_44));
+    }
+    <span class="hl-kw">const</span> df64 v_47 = df64_neg(v_16);
+    <span class="hl-kw">const</span> df64 v_48 = df64_mul(v_1, v_10);
+    <span class="hl-kw">const</span> df64 v_50 = df64_mul(v_5, phi_45);
+    <span class="hl-kw">const</span> df64 v_52 = df64_mul(v_10, v_4);
+    <span class="hl-kw">const</span> df64 v_53 = df64_mul(v_1, v_4);
+    ((out_buf[gid]).f_waveK).f_x = df64_pack_ieee64(v_13);
+    ((out_buf[gid]).f_waveK).f_y = df64_pack_ieee64(v_48);
+    ((out_buf[gid]).f_waveK).f_z = df64_pack_ieee64(v_8);
+    ((out_buf[gid]).f_trHollow).f_re = df64_pack_ieee64(v_50);
+    ((out_buf[gid]).f_trHollow).f_im = df64_pack_ieee64(v_47);
+    ((out_buf[gid]).f_lamTan).f_re = df64_pack_ieee64(v_52);
+    ((out_buf[gid]).f_lamTan).f_im = df64_pack_ieee64(v_53);
+    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_54 = (flt_9) | (_args.h_5_flt) | (_args.h_8_flt) | (_args.h_7_flt) | (_args.h_6_flt) | (phif_46) | (_args.h_11_flt) | ((df64_isfinite(v_13) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | ((df64_isfinite(v_48) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | ((df64_isfinite(v_8) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | ((df64_isfinite(v_50) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | ((df64_isfinite(v_47) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | ((df64_isfinite(v_52) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | ((df64_isfinite(v_53) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE));
+    <span class="hl-kw">if</span> (flt_54 != <span class="hl-num">0</span>u) {
+        atomic_fetch_or_explicit(fault_bits, flt_54, memory_order_relaxed);
     }
 }</pre>
       </div>
@@ -1492,7 +1507,7 @@
 
     <div class="tab-bar" data-tab-group="k5">
       <button class="tab-btn active" onclick="switchTab('k5', 'compare', this)">Side-by-Side: Chine GCD vs. Laminate v1 (Archived)</button>
-      <button class="tab-btn" onclick="switchTab('k5', 'metal', this)">Compiled Metal Shader: generated_k5_kelvin.metal (1,031 lines)</button>
+      <button class="tab-btn" onclick="switchTab('k5', 'metal', this)">Compiled Metal Shader: generated_k5_kelvin.metal (1,088 lines)</button>
       <button class="tab-btn" onclick="switchTab('k5', 'hydro', this)">Bonus: Zero-Copy Views in 2-DOF Hydrostatics (Archived v1)</button>
     </div>
 
@@ -1551,14 +1566,14 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
     <div class="tab-panel" data-tab-panel="k5:metal">
       <div class="code-pane" style="margin-bottom:1.75rem;">
         <div class="code-head">
-          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_kochin/generated_k5_kelvin.metal (1,031 lines, Excerpt)</span>
+          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_kochin/generated_k5_kelvin.metal (1,088 lines, Excerpt)</span>
           <span class="meta-tag">Zero per-thread array spills &middot; 5.6&times; faster than materialized local array</span>
         </div>
-        <pre class="code-body"><span class="hl-kw">kernel</span> <span class="hl-kw">void</span> lam_hydro__kochin__k5_kelvin_wake_s18(
+        <pre class="code-body"><span class="hl-kw">kernel</span> <span class="hl-kw">void</span> lam_hydro__kochin__k5_kelvin_wake_s24(
     <span class="hl-kw">device</span> <span class="hl-kw">const</span> lam_sh_ComplexPair_f64_2_t* in_spectrum [[<span class="hl-prim">buffer</span>(<span class="hl-num">0</span>)]],
     <span class="hl-kw">device</span> <span class="hl-kw">const</span> lam_sh_Complex_f64_1_t* in_sigmaWeights [[<span class="hl-prim">buffer</span>(<span class="hl-num">1</span>)]],
     <span class="hl-kw">device</span> lam_sh_KelvinModeData_f32_4_t* out_buf [[<span class="hl-prim">buffer</span>(<span class="hl-num">2</span>)]],
-    constant lam_hydro__kochin__k5_kelvin_wake_s18_args_t&amp; _args [[<span class="hl-prim">buffer</span>(<span class="hl-num">3</span>)]],
+    constant lam_hydro__kochin__k5_kelvin_wake_s24_args_t&amp; _args [[<span class="hl-prim">buffer</span>(<span class="hl-num">3</span>)]],
     <span class="hl-kw">device</span> atomic_uint* fault_bits [[<span class="hl-prim">buffer</span>(<span class="hl-num">4</span>)]],
     <span class="hl-kw">uint</span> gid [[<span class="hl-prim">thread_position_in_grid</span>]]
 ) {
@@ -1570,42 +1585,55 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
     <span class="hl-kw">const</span> df64 v_5 = df64_unpack_ieee64((in_sigmaWeights[((<span class="hl-kw">int</span>)gid)]).f_re);
     <span class="hl-kw">const</span> df64 v_6 = df64_unpack_ieee64((in_sigmaWeights[((<span class="hl-kw">int</span>)gid)]).f_im);
     <span class="hl-kw">const</span> df64 v_7 = df64_unpack_ieee64(_args.h_12);
-    <span class="hl-kw">const</span> df64 v_8 = df64_unpack_ieee64(_args.h_8);
-    <span class="hl-kw">const</span> <span class="hl-kw">bool</span> v_9 = ((_args.h_10) != <span class="hl-num">0</span>);
-    <span class="hl-kw">const</span> df64 v_10 = df64_mul(v_5, v_5);
-    <span class="hl-kw">const</span> df64 v_11 = df64_add(v_7, v_10);
-    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_12 = lam_df64_sqrt_fault(v_7);
-    <span class="hl-kw">const</span> df64 v_13 = df64_sqrt_safe(v_7);
-    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_15 = lam_df64_sqrt_fault(v_11);
-    <span class="hl-kw">const</span> df64 v_16 = df64_sqrt_safe(v_11);
-    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_19 = (((v_8).hi == <span class="hl-num">0.0f</span> &amp;&amp; (v_8).lo == <span class="hl-num">0.0f</span>) ? LAM_FAULT_DIV_ZERO : <span class="hl-num">0</span>u);
-    <span class="hl-kw">const</span> df64 v_20 = df64_div_safe(v_11, v_8);
-    <span class="hl-kw">const</span> df64 v_22 = df64_mul(v_20, v_20);
-    <span class="hl-kw">const</span> df64 v_23 = df64_add(v_1, v_3);
-    <span class="hl-kw">const</span> df64 v_24 = df64_add(v_2, v_4);
-    <span class="hl-kw">const</span> df64 v_25 = ((v_9) ? (v_23) : (v_1));
-    <span class="hl-kw">const</span> df64 v_26 = ((v_9) ? (v_24) : (v_2));
-    <span class="hl-kw">const</span> df64 v_27 = ((v_9) ? (v_23) : (v_3));
-    <span class="hl-kw">const</span> df64 v_28 = ((v_9) ? (v_24) : (v_4));
-    <span class="hl-kw">const</span> df64 v_30 = df64_mul(v_13, v_16);
-    <span class="hl-kw">const</span> df64 v_31 = df64_mul(v_5, v_16);
-    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_33 = (((v_13).hi == <span class="hl-num">0.0f</span> &amp;&amp; (v_13).lo == <span class="hl-num">0.0f</span>) ? LAM_FAULT_DIV_ZERO : <span class="hl-num">0</span>u);
-    <span class="hl-kw">const</span> df64 v_34 = df64_div_safe(v_16, v_13);
-    <span class="hl-kw">const</span> df64 v_36 = df64_mul(v_22, v_22);
-    <span class="hl-kw">const</span> df64 v_37 = df64_neg(v_36);
-    <span class="hl-kw">const</span> df64 v_38 = df64_exp(v_37);
-    <span class="hl-kw">const</span> df64 v_39 = df64_mul(v_6, v_38);
-    <span class="hl-kw">const</span> df64 v_41 = df64_mul(v_39, v_34);
-    ((out_buf[gid]).f_kxy).f_re = df64_pack_ieee64(v_30);
-    ((out_buf[gid]).f_kxy).f_im = df64_pack_ieee64(v_31);
-    (out_buf[gid]).f_lw = df64_pack_ieee64(v_41);
-    (((out_buf[gid]).f_amps).f_p).f_re = df64_pack_ieee64(v_25);
-    (((out_buf[gid]).f_amps).f_p).f_im = df64_pack_ieee64(v_26);
-    (((out_buf[gid]).f_amps).f_m).f_re = df64_pack_ieee64(v_27);
-    (((out_buf[gid]).f_amps).f_m).f_im = df64_pack_ieee64(v_28);
-    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_42 = (flt_12) | (_args.h_12_flt) | (flt_15) | (_args.h_8_flt) | (flt_19) | (flt_33) | ((df64_isfinite(v_30) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | ((df64_isfinite(v_31) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | ((df64_isfinite(v_41) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | (_args.h_10_flt) | ((df64_isfinite(v_25) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | ((df64_isfinite(v_26) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | ((df64_isfinite(v_27) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | ((df64_isfinite(v_28) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE));
-    <span class="hl-kw">if</span> (flt_42 != <span class="hl-num">0</span>u) {
-        atomic_fetch_or_explicit(fault_bits, flt_42, memory_order_relaxed);
+    <span class="hl-kw">const</span> df64 v_8 = df64_unpack_ieee64(_args.h_13);
+    <span class="hl-kw">const</span> df64 v_9 = df64_unpack_ieee64(_args.h_16);
+    <span class="hl-kw">const</span> df64 v_10 = df64_unpack_ieee64(_args.h_19);
+    <span class="hl-kw">const</span> df64 v_11 = df64_unpack_ieee64(_args.h_25);
+    <span class="hl-kw">const</span> <span class="hl-kw">bool</span> v_12 = ((_args.h_10) != <span class="hl-num">0</span>);
+    <span class="hl-kw">const</span> df64 v_13 = df64_mul(v_5, v_5);
+    <span class="hl-kw">const</span> df64 v_14 = df64_add(v_7, v_13);
+    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_15 = lam_df64_sqrt_fault(v_14);
+    <span class="hl-kw">const</span> df64 v_16 = df64_sqrt_safe(v_14);
+    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_17 = (_args.h_12_flt) | (flt_15);
+    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_18 = (_args.h_12_flt) | (_args.h_19_flt);
+    <span class="hl-kw">const</span> df64 v_19 = df64_mul(v_14, v_10);
+    <span class="hl-kw">const</span> df64 v_20 = df64_mul(v_19, v_19);
+    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_21 = (flt_17) | (_args.h_16_flt);
+    <span class="hl-kw">const</span> df64 v_22 = df64_mul(v_16, v_9);
+    <span class="hl-kw">const</span> df64 v_23 = df64_mul(v_20, v_20);
+    <span class="hl-kw">const</span> df64 v_24 = df64_neg(v_23);
+    <span class="hl-kw">const</span> df64 v_25 = df64_exp(v_24);
+    <span class="hl-kw">const</span> df64 v_26 = df64_mul(v_6, v_25);
+    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_27 = (flt_18) | (flt_21);
+    <span class="hl-kw">const</span> df64 v_28 = df64_mul(v_26, v_22);
+    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_29 = (flt_27) | (_args.h_25_flt);
+    <span class="hl-kw">const</span> df64 v_30 = df64_mul(v_28, v_11);
+    df64 phi_40;
+    <span class="hl-kw">uint</span> phif_41;
+    df64 phi_42;
+    <span class="hl-kw">uint</span> phif_43;
+    df64 phi_44;
+    <span class="hl-kw">uint</span> phif_45;
+    df64 phi_46;
+    <span class="hl-kw">uint</span> phif_47;
+    <span class="hl-kw">if</span> (v_12) {
+    <span class="hl-cmt">// ... [super-Gaussian filter &amp; complex phasor dot product in registers] ...</span>
+        phi_44 = v_38;
+        phif_45 = ((_args.h_10_flt) | (flt_29));
+        phi_46 = v_39;
+        phif_47 = ((_args.h_10_flt) | (flt_29));
+    }
+    <span class="hl-kw">const</span> df64 v_49 = df64_mul(v_8, v_16);
+    <span class="hl-kw">const</span> df64 v_50 = df64_mul(v_5, v_16);
+    ((out_buf[gid]).f_kxy).f_re = df64_pack_ieee64(v_49);
+    ((out_buf[gid]).f_kxy).f_im = df64_pack_ieee64(v_50);
+    (((out_buf[gid]).f_amps).f_p).f_re = df64_pack_ieee64(phi_40);
+    (((out_buf[gid]).f_amps).f_p).f_im = df64_pack_ieee64(phi_42);
+    (((out_buf[gid]).f_amps).f_m).f_re = df64_pack_ieee64(phi_44);
+    (((out_buf[gid]).f_amps).f_m).f_im = df64_pack_ieee64(phi_46);
+    <span class="hl-kw">const</span> <span class="hl-kw">uint</span> flt_51 = (flt_15) | (_args.h_12_flt) | (_args.h_13_flt) | ((df64_isfinite(v_49) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | ((df64_isfinite(v_50) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | (phif_41) | ((df64_isfinite(phi_40) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | (phif_43) | ((df64_isfinite(phi_42) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | (phif_45) | ((df64_isfinite(phi_44) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE)) | (phif_47) | ((df64_isfinite(phi_46) ? <span class="hl-num">0</span>u : LAM_FAULT_NONFINITE));
+    <span class="hl-kw">if</span> (flt_51 != <span class="hl-num">0</span>u) {
+        atomic_fetch_or_explicit(fault_bits, flt_51, memory_order_relaxed);
     }
 }</pre>
       </div>
@@ -1652,7 +1680,7 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
     <div class="code-pane">
       <div class="code-head">
         <span class="lang-tag">lam_kochin/kochin.lay + kochin_core.lam &mdash; Current Laminate v2 Source (5 Kernels)</span>
-        <span class="meta-tag emerald">172 Lines &middot; Compiles to C99 &amp; Apple Metal</span>
+        <span class="meta-tag emerald">208 Lines &middot; Compiles to C99 &amp; Apple Metal</span>
       </div>
       <pre class="code-body"><span class="hl-cmt">// Typed `.lay` entrypoints for `hydro.kochin` (`lam_kochin/problems.json`).</span>
 <span class="hl-kw">package</span> hydro.kochin
@@ -1719,16 +1747,19 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
   <span class="hl-kw">val</span> xSrcMean = kCfg.xSrcMean
   <span class="hl-kw">val</span> ySym = kCfg.ySym
   <span class="hl-kw">val</span> nu = grav / (vel * vel)
-  <span class="hl-kw">val</span> pref = grav / (Pi * vel * vel * vel * nu.sqrt)
+  <span class="hl-kw">val</span> sqrtNu = nu.sqrt
+  <span class="hl-kw">val</span> invSqrtNu = <span class="hl-num">1.0</span> / sqrtNu
+  <span class="hl-kw">val</span> invKCap = <span class="hl-num">1.0</span> / kCap
+  <span class="hl-kw">val</span> pref = grav * invSqrtNu / (Pi * vel * vel * vel)
   <span class="hl-kw">val</span> modes = spectrum.zip(sigmaWeights).map { (amp, sw) =&gt;
-    <span class="hl-kw">val</span> (kxy, (lw, fAmp)) = kelvinPrepMode(amp, sw, nu, kCap, ySym)
-    KelvinModeData(kxy, lw, fAmp)
+    <span class="hl-kw">val</span> (kxy, scaled) = kelvinPrepMode(amp, sw, nu, sqrtNu, invSqrtNu, invKCap, pref, ySym)
+    KelvinModeData(kxy, scaled)
   }.toBuf
   <span class="hl-kw">val</span> rawField = xyPoints.reduce2d(modes, <span class="hl-num">0.0</span>) { (xy, md) =&gt;
-    kelvinPointModeContrib(xy, (md.kxy, (md.lw, md.amps)))
+    kelvinPointModeContrib(xy, md.kxy, md.amps, ySym)
   }
   xyPoints.zip(rawField).map { (xy, acc) =&gt;
-    kelvinEnvelope(xy.re, xSrcMean) * pref * acc
+    kelvinEnvelope(xy.re, xSrcMean) * acc
   }.toBuf
 }
 
@@ -1747,6 +1778,17 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
   (<span class="hl-prim">Vec3</span>(kxy.re, kxy.im, lamKap.im), <span class="hl-prim">Complex</span>(trWeight * hTr.re, hTr.im))
 }
 
+<span class="hl-kw">def</span> modeFullCtx(nu, sqrtNu, invSqrtNu, trWeight, hollowLen, sig) = {
+  <span class="hl-kw">val</span> kappa = nu + sig.sq
+  <span class="hl-kw">val</span> sqrtKap = kappa.sqrt
+  <span class="hl-kw">val</span> kx = sqrtNu * sqrtKap
+  <span class="hl-kw">val</span> ky = sig * sqrtKap
+  <span class="hl-kw">val</span> lam = sqrtKap * invSqrtNu
+  <span class="hl-kw">val</span> sTan = sig * invSqrtNu
+  <span class="hl-kw">val</span> hTr = hollowTransfer(kx, hollowLen)
+  (<span class="hl-prim">Vec3</span>(kx, ky, kappa), (<span class="hl-prim">Complex</span>(trWeight * hTr.re, hTr.im), <span class="hl-prim">Complex</span>(lam, sTan)))
+}
+
 <span class="hl-kw">def</span> panelModeEval(coeffs, quad9, waveK, trHollow) = {
   <span class="hl-kw">val</span> kx = waveK.x
   <span class="hl-kw">val</span> ky = waveK.y
@@ -1760,49 +1802,67 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
   <span class="hl-kw">val</span> cImY = coeffs.aMuNy * ky
 
   <span class="hl-kw">val</span> zeroPair = <span class="hl-prim">ComplexPair</span>(<span class="hl-prim">Complex</span>(<span class="hl-num">0.0</span>, <span class="hl-num">0.0</span>), <span class="hl-prim">Complex</span>(<span class="hl-num">0.0</span>, <span class="hl-num">0.0</span>))
-  <span class="hl-kw">val</span> iSum = quad9.foldLeft(zeroPair) { (acc, q) =&gt;
+  <span class="hl-kw">val</span> terms = quad9.map { q =&gt;
     <span class="hl-kw">val</span> argZ = q.z * kappa
-    <span class="hl-kw">val</span> active = argZ &gt; <span class="hl-num">-45.0</span>
-    <span class="hl-kw">val</span> wq = select(active, q.w * select(active, argZ, <span class="hl-num">0.0</span>).exp, <span class="hl-num">0.0</span>)
-    <span class="hl-kw">val</span> px = q.x * kx - phaseShift
-    <span class="hl-kw">val</span> py = q.y * ky
-    <span class="hl-kw">val</span> pp = (-px - py).cis.scale(wq)
-    <span class="hl-kw">val</span> pm = (-px + py).cis.scale(wq)
-    acc + <span class="hl-prim">ComplexPair</span>(pp, pm)
+    <span class="hl-kw">if</span> (argZ &gt; <span class="hl-num">-45.0</span>) {
+      <span class="hl-kw">val</span> wq = q.w * argZ.exp
+      <span class="hl-kw">val</span> px = q.x * kx - phaseShift
+      <span class="hl-kw">val</span> py = q.y * ky
+      <span class="hl-prim">ComplexPair</span>((-px - py).cis.scale(wq), (-px + py).cis.scale(wq))
+    } <span class="hl-kw">else</span> {
+      zeroPair
+    }
   }
+  <span class="hl-kw">val</span> iSum = terms.foldLeft(zeroPair) { (acc, t) =&gt; acc + t }
 
   <span class="hl-kw">val</span> cp = <span class="hl-prim">Complex</span>(cRe, cImX + cImY) * iSum.p
   <span class="hl-kw">val</span> cm = <span class="hl-prim">Complex</span>(cRe, cImX - cImY) * iSum.m
   <span class="hl-prim">ComplexPair</span>(cp, cm)
 }
 
-<span class="hl-kw">def</span> wakeModeEval(pa, pb, gNyNz, nu, sig) = {
-  <span class="hl-kw">val</span> (kxy, lamKap) = waveDisp(sig, nu)
-  <span class="hl-kw">val</span> kx = kxy.re
-  <span class="hl-kw">val</span> ky = kxy.im
-  <span class="hl-kw">val</span> lam = lamKap.re
-  <span class="hl-kw">val</span> kappa = lamKap.im
-  <span class="hl-kw">val</span> sTan = sig / nu.sqrt
+<span class="hl-kw">def</span> wakeModeEvalCtx(pa, pb, gNyNz, waveK, lamTan) = {
+  <span class="hl-kw">val</span> kappa = waveK.z
   <span class="hl-kw">val</span> maxZ = pa.z.max(pb.z)
-  <span class="hl-kw">val</span> active = maxZ * kappa &gt; <span class="hl-num">-45.0</span>
-  <span class="hl-kw">val</span> epEm = segPhasePair(pa, pb, kx, ky, kappa)
-  <span class="hl-kw">val</span> termZ = lam * gNyNz.im
-  <span class="hl-kw">val</span> termYp = sTan * gNyNz.re
-  <span class="hl-kw">val</span> wp = <span class="hl-prim">Complex</span>(termYp, termZ) * epEm.p
-  <span class="hl-kw">val</span> wm = <span class="hl-prim">Complex</span>(-termYp, termZ) * epEm.m
-  select(active, <span class="hl-prim">ComplexPair</span>(wp, wm), <span class="hl-prim">ComplexPair</span>(<span class="hl-prim">Complex</span>(<span class="hl-num">0.0</span>, <span class="hl-num">0.0</span>), <span class="hl-prim">Complex</span>(<span class="hl-num">0.0</span>, <span class="hl-num">0.0</span>)))
+  <span class="hl-kw">if</span> (maxZ * kappa &gt; <span class="hl-num">-45.0</span>) {
+    <span class="hl-kw">val</span> epEm = segPhasePair(pa, pb, waveK.x, waveK.y, kappa)
+    <span class="hl-kw">val</span> termZ = lamTan.re * gNyNz.im
+    <span class="hl-kw">val</span> termYp = lamTan.im * gNyNz.re
+    <span class="hl-kw">val</span> wp = <span class="hl-prim">Complex</span>(termYp, termZ) * epEm.p
+    <span class="hl-kw">val</span> wm = <span class="hl-prim">Complex</span>(-termYp, termZ) * epEm.m
+    <span class="hl-prim">ComplexPair</span>(wp, wm)
+  } <span class="hl-kw">else</span> {
+    <span class="hl-prim">ComplexPair</span>(<span class="hl-prim">Complex</span>(<span class="hl-num">0.0</span>, <span class="hl-num">0.0</span>), <span class="hl-prim">Complex</span>(<span class="hl-num">0.0</span>, <span class="hl-num">0.0</span>))
+  }
 }
 
-<span class="hl-kw">def</span> kelvinPrepMode(amp, sigW, nu, kCap, ySym) = {
+<span class="hl-kw">def</span> wakeModeEval(pa, pb, gNyNz, nu, sig) = {
+  <span class="hl-kw">val</span> sqrtNu = nu.sqrt
+  <span class="hl-kw">val</span> invSqrtNu = <span class="hl-num">1.0</span> / sqrtNu
+  <span class="hl-kw">val</span> kappa = nu + sig.sq
+  <span class="hl-kw">val</span> sqrtKap = kappa.sqrt
+  wakeModeEvalCtx(
+    pa, pb, gNyNz,
+    <span class="hl-prim">Vec3</span>(sqrtNu * sqrtKap, sig * sqrtKap, kappa),
+    <span class="hl-prim">Complex</span>(sqrtKap * invSqrtNu, sig * invSqrtNu),
+  )
+}
+
+<span class="hl-kw">def</span> kelvinPrepMode(amp, sigW, nu, sqrtNu, invSqrtNu, invKCap, pref, ySym) = {
   <span class="hl-kw">val</span> sig = sigW.re
   <span class="hl-kw">val</span> rawW = sigW.im
-  <span class="hl-kw">val</span> (kxy, lamKap) = waveDisp(sig, nu)
-  <span class="hl-kw">val</span> lam = lamKap.re
-  <span class="hl-kw">val</span> kap = lamKap.im
-  <span class="hl-kw">val</span> r2 = (kap / kCap).sq
-  <span class="hl-kw">val</span> wEff = rawW * (-r2.sq).exp * lam
-  <span class="hl-kw">val</span> folded = symFold(amp, ySym)
-  (kxy, (wEff, folded))
+  <span class="hl-kw">val</span> kap = nu + sig.sq
+  <span class="hl-kw">val</span> sqrtKap = kap.sqrt
+  <span class="hl-kw">val</span> kxy = <span class="hl-prim">Complex</span>(sqrtNu * sqrtKap, sig * sqrtKap)
+  <span class="hl-kw">val</span> lam = sqrtKap * invSqrtNu
+  <span class="hl-kw">val</span> r2 = (kap * invKCap).sq
+  <span class="hl-kw">val</span> wEff = rawW * (-r2.sq).exp * lam * pref
+  <span class="hl-kw">val</span> scaled = <span class="hl-kw">if</span> (ySym) {
+    <span class="hl-kw">val</span> s = (amp.p + amp.m).scale(<span class="hl-num">2.0</span> * wEff)
+    <span class="hl-prim">ComplexPair</span>(s, s)
+  } <span class="hl-kw">else</span> {
+    amp.scale(wEff)
+  }
+  (kxy, scaled)
 }
 
 <span class="hl-cmt">// Far-field Kelvin wake elevation mode contribution (Wehausen &amp; Laitone 1960 eq. 13.36):</span>
@@ -1811,15 +1871,19 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
 <span class="hl-cmt">//                = +(g / (pi * U^3 * sqrt(nu))) * int_0^inf (Re[Bp e^{i*p+}] + Re[Bm e^{i*p-}]) * lam dsig</span>
 <span class="hl-cmt">// Both +theta (Bp) and -theta (Bm) branches are summed directly with unit weight so the far-field</span>
 <span class="hl-cmt">// wave energy flux matches Havelock wave resistance k4 identically (E_flux / U == R_w).</span>
-<span class="hl-kw">def</span> kelvinPointModeContrib(xy, kMode) = {
-  <span class="hl-kw">val</span> (kxy, (lw, amp)) = kMode
+<span class="hl-cmt">// For y-symmetric hulls (`ySym == true`, `Bp == Bm`), `Re[s * (e^{i(px+py)} + e^{i(px-py)})] = 2 * cos(py) * Re[s * e^{i*px}]`,</span>
+<span class="hl-cmt">// cutting trig calls from 4 to 3 per `(mode, xy)` pair (`2.0 * wEff` pre-baked in `kelvinPrepMode`).</span>
+<span class="hl-kw">def</span> kelvinPointModeContrib(xy, kxy, amp, ySym) = {
   <span class="hl-kw">val</span> px = xy.re * kxy.re
   <span class="hl-kw">val</span> py = xy.im * kxy.im
-  <span class="hl-kw">val</span> csP = (px + py).cis
-  <span class="hl-kw">val</span> csM = (px - py).cis
-  <span class="hl-kw">val</span> tp = amp.p.re * csP.re - amp.p.im * csP.im
-  <span class="hl-kw">val</span> tm = amp.m.re * csM.re - amp.m.im * csM.im
-  (tp + tm) * lw
+  <span class="hl-kw">if</span> (ySym) {
+    <span class="hl-kw">val</span> csX = px.cis
+    (amp.p.re * csX.re - amp.p.im * csX.im) * py.cos
+  } <span class="hl-kw">else</span> {
+    <span class="hl-kw">val</span> csP = (px + py).cis
+    <span class="hl-kw">val</span> csM = (px - py).cis
+    (amp.p.re * csP.re - amp.p.im * csP.im) + (amp.m.re * csM.re - amp.m.im * csM.im)
+  }
 }
 
 <span class="hl-kw">def</span> kelvinEnvelope(x, xSrcMean) = {
@@ -1947,8 +2011,8 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
 
     <div class="tab-bar" data-tab-group="ad" style="margin-top:1.25rem;">
       <button class="tab-btn active" onclick="switchTab('ad', 'compare', this)">Chine Forward Dual3 vs. Laminate v1 Auto-Adjoint (Archived)</button>
-      <button class="tab-btn" onclick="switchTab('ad', 'metal', this)">Compiled Metal Shader: generated_ad2_vertex_grad.metal (4,538 lines)</button>
-      <button class="tab-btn" onclick="switchTab('ad', 'full', this)">Current kochin_ad.lam (22 Lines, Laminate v2)</button>
+      <button class="tab-btn" onclick="switchTab('ad', 'metal', this)">Compiled Metal Shader: generated_ad2_vertex_grad.metal (5,007 lines)</button>
+      <button class="tab-btn" onclick="switchTab('ad', 'full', this)">Current kochin_ad.lam (15 Lines, Laminate v2)</button>
     </div>
 
     <div class="tab-panel active" data-tab-panel="ad:compare">
@@ -2014,7 +2078,7 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
     <div class="tab-panel" data-tab-panel="ad:metal">
       <div class="code-pane" style="margin-bottom:1.5rem;">
         <div class="code-head">
-          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_ad/generated_ad2_vertex_grad.metal (4,538 lines, Excerpt)</span>
+          <span class="lang-tag">Compiled Apple Metal Shader (Current Source) &middot; lam_ad/generated_ad2_vertex_grad.metal (5,007 lines, Excerpt)</span>
           <span class="meta-tag">256 GPU threads &middot; Zero global atomics &middot; Register-resident cotangent accumulator</span>
         </div>
         <pre class="code-body"><span class="hl-kw">kernel</span> <span class="hl-kw">void</span> lam_hydro__kochin_ad__ad2_mesh_vertex_grad_s2(
@@ -2109,13 +2173,6 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
   <span class="hl-kw">val</span> coeffs = quadCoeffs5(quad, meta.p.re, meta.p.im, meta.m.re, meta.m.im)
   <span class="hl-kw">val</span> q9 = quadGauss9(quad, glGrid, surfaceZ)
   (coeffs, q9)
-}
-
-<span class="hl-kw">def</span> zeroBodyPanelTuple = {
-  <span class="hl-kw">val</span> zc = PanelCoeffs5(<span class="hl-num">0.0</span>, <span class="hl-num">0.0</span>, <span class="hl-num">0.0</span>, <span class="hl-num">0.0</span>, <span class="hl-num">0.0</span>)
-  <span class="hl-kw">val</span> zs = QuadSample(<span class="hl-num">0.0</span>, <span class="hl-num">0.0</span>, <span class="hl-num">0.0</span>, <span class="hl-num">0.0</span>)
-  <span class="hl-kw">val</span> zq9 = <span class="hl-prim">Arr</span>(zs, zs, zs, zs, zs, zs, zs, zs, zs)
-  (zc, zq9)
 }</pre>
       </div>
     </div>
@@ -5153,7 +5210,7 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
     </div>
 
     <div class="tab-bar" data-tab-group="froude14" style="margin-top:1.25rem;">
-      <button class="tab-btn active" onclick="switchTab('froude14', 'lam', this)">froude.lam (144 Lines)</button>
+      <button class="tab-btn active" onclick="switchTab('froude14', 'lam', this)">froude.lam (156 Lines)</button>
       <button class="tab-btn" onclick="switchTab('froude14', 'entries', this)">The 12 Entrypoints</button>
     </div>
     <div class="tab-panel active" data-tab-panel="froude14:lam">
@@ -5232,28 +5289,28 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
   WakeStrip(<span class="hl-prim">Quad</span>(z3, z3, z3, z3), <span class="hl-num">0.0</span>)
 }
 
-<span class="hl-kw">def</span> quadSdGeom(pt, geom, active) = quadSd(pt, geom.toTuple, active)
+<span class="hl-kw">def</span> quadSdGeom(pt, geom, active) = quadSdFast(pt, geom.toTuple, active)
 
 <span class="hl-kw">def</span> symQuadSum(pt, geom, actPrimary, ySym) = {
   <span class="hl-kw">val</span> primary = quadSdGeom(pt, geom, actPrimary)
-  <span class="hl-kw">val</span> yMirror = select(ySym, quadSdGeom(pt, geom.reflectY, <span class="hl-kw">true</span>), <span class="hl-prim">Complex</span>(<span class="hl-num">0.0</span>, <span class="hl-num">0.0</span>))
-  primary + yMirror
+  <span class="hl-kw">if</span> (ySym) {
+    primary + quadSdGeom(pt, geom.reflectY, <span class="hl-kw">true</span>)
+  } <span class="hl-kw">else</span> {
+    primary
+  }
 }
 
 <span class="hl-kw">def</span> body4ImgEval(pt, geom, imgW, actPrimary, ySym, hasZ, twoSurfZ) = {
   <span class="hl-kw">val</span> realHalf = symQuadSum(pt, geom, actPrimary, ySym)
-  <span class="hl-kw">val</span> zHalf = select(
-    hasZ,
-    symQuadSum(pt, geom.reflectZ(twoSurfZ), <span class="hl-kw">true</span>, ySym).scale(imgW),
-    <span class="hl-prim">Complex</span>(<span class="hl-num">0.0</span>, <span class="hl-num">0.0</span>),
-  )
-  realHalf + zHalf
+  <span class="hl-kw">if</span> (hasZ) {
+    realHalf + symQuadSum(pt, geom.reflectZ(twoSurfZ), <span class="hl-kw">true</span>, ySym).scale(imgW)
+  } <span class="hl-kw">else</span> {
+    realHalf
+  }
 }
 
 <span class="hl-kw">def</span> wake1ImgEval(pt, strip) = {
   <span class="hl-kw">val</span> q = strip.quad
-  <span class="hl-kw">val</span> cExact = triC(pt, q.p0, q.p1, q.p2) + triC(pt, q.p0, q.p2, q.p3)
-
   <span class="hl-kw">val</span> isRef = (q.p1.x - q.p0.x).abs &lt; (q.p3.x - q.p0.x).abs
   <span class="hl-kw">val</span> teA = q.p0
   <span class="hl-kw">val</span> teB = select(isRef, q.p1, q.p3)
@@ -5261,44 +5318,56 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
 
   <span class="hl-kw">val</span> teMid = (teA + teB) * <span class="hl-num">0.5</span>
   <span class="hl-kw">val</span> dMid = pt - teMid
-  <span class="hl-kw">val</span> dist = (dMid.normSq + <span class="hl-num">1e-24</span>).sqrt
   <span class="hl-kw">val</span> dx = dMid.x
-  <span class="hl-kw">val</span> axFactor = (dx / dist + <span class="hl-num">1.0</span>) * <span class="hl-num">0.5</span>
 
   <span class="hl-kw">val</span> teDy = teB.y - teA.y
   <span class="hl-kw">val</span> teDz = teB.z - teA.z
   <span class="hl-kw">val</span> stripDs = (teDy.sq + teDz.sq + <span class="hl-num">1e-24</span>).sqrt
   <span class="hl-kw">val</span> cRef = select(strip.chord &gt; <span class="hl-num">0.0</span>, strip.chord, stripDs).max(<span class="hl-num">0.01</span>)
+  <span class="hl-kw">val</span> uDn = (dx / cRef - <span class="hl-num">0.8</span>) / <span class="hl-num">1.8</span>
 
-  <span class="hl-kw">val</span> r1y = pt.y - teA.y
-  <span class="hl-kw">val</span> r1z = pt.z - teA.z
-  <span class="hl-kw">val</span> r2y = pt.y - teB.y
-  <span class="hl-kw">val</span> r2z = pt.z - teB.z
-  <span class="hl-kw">val</span> crossX = r1y * r2z - r1z * r2y
-  <span class="hl-kw">val</span> rCore = cRef * <span class="hl-num">0.10</span>
-  <span class="hl-kw">val</span> dotYZ = r1y * r2y + r1z * r2z + rCore.sq
-  <span class="hl-kw">val</span> nz = crossX.sq + dotYZ.sq &gt; <span class="hl-num">1e-26</span>
-  <span class="hl-kw">val</span> ang = select(nz, atan2Of(crossX, dotYZ), <span class="hl-num">0.0</span>)
-  <span class="hl-kw">val</span> cReg = sgn * Inv2Pi * ang * axFactor
+  <span class="hl-kw">val</span> cExact = <span class="hl-kw">if</span> (uDn &lt; <span class="hl-num">1.0</span>) {
+    triC(pt, q.p0, q.p1, q.p2) + triC(pt, q.p0, q.p2, q.p3)
+  } <span class="hl-kw">else</span> {
+    <span class="hl-num">0.0</span>
+  }
+  <span class="hl-kw">val</span> cReg = <span class="hl-kw">if</span> (uDn &gt; <span class="hl-num">0.0</span>) {
+    <span class="hl-kw">val</span> dist = (dMid.normSq + <span class="hl-num">1e-24</span>).sqrt
+    <span class="hl-kw">val</span> axFactor = (dx / dist + <span class="hl-num">1.0</span>) * <span class="hl-num">0.5</span>
 
-  <span class="hl-kw">val</span> wDn = ((dx / cRef - <span class="hl-num">0.8</span>) / <span class="hl-num">1.8</span>).smooth5
+    <span class="hl-kw">val</span> r1y = pt.y - teA.y
+    <span class="hl-kw">val</span> r1z = pt.z - teA.z
+    <span class="hl-kw">val</span> r2y = pt.y - teB.y
+    <span class="hl-kw">val</span> r2z = pt.z - teB.z
+    <span class="hl-kw">val</span> crossX = r1y * r2z - r1z * r2y
+    <span class="hl-kw">val</span> rCore = cRef * <span class="hl-num">0.10</span>
+    <span class="hl-kw">val</span> dotYZ = r1y * r2y + r1z * r2z + rCore.sq
+    <span class="hl-kw">val</span> nz = crossX.sq + dotYZ.sq &gt; <span class="hl-num">1e-26</span>
+    <span class="hl-kw">val</span> ang = select(nz, atan2Of(crossX, dotYZ), <span class="hl-num">0.0</span>)
+    sgn * Inv2Pi * ang * axFactor
+  } <span class="hl-kw">else</span> {
+    <span class="hl-num">0.0</span>
+  }
+  <span class="hl-kw">val</span> wDn = uDn.smooth5
   lerp(cExact, cReg, wDn)
 }
 
 <span class="hl-kw">def</span> symWakeSum(pt, strip, ySym) = {
   <span class="hl-kw">val</span> primary = wake1ImgEval(pt, strip)
-  <span class="hl-kw">val</span> yMirror = select(ySym, wake1ImgEval(pt, strip.reflectY), <span class="hl-num">0.0</span>)
-  primary + yMirror
+  <span class="hl-kw">if</span> (ySym) {
+    primary + wake1ImgEval(pt, strip.reflectY)
+  } <span class="hl-kw">else</span> {
+    primary
+  }
 }
 
 <span class="hl-kw">def</span> wake4ImgEval(pt, strip, imgW, ySym, hasZ, twoSurfZ) = {
   <span class="hl-kw">val</span> realHalf = symWakeSum(pt, strip, ySym)
-  <span class="hl-kw">val</span> zHalf = select(
-    hasZ,
-    symWakeSum(pt, strip.reflectZ(twoSurfZ), ySym) * imgW,
-    <span class="hl-num">0.0</span>,
-  )
-  realHalf + zHalf
+  <span class="hl-kw">if</span> (hasZ) {
+    realHalf + symWakeSum(pt, strip.reflectZ(twoSurfZ), ySym) * imgW
+  } <span class="hl-kw">else</span> {
+    realHalf
+  }
 }
 
 <span class="hl-kw">def</span> hullFroudeWeight(vel, grav, lHullRaw) = {
@@ -5312,7 +5381,7 @@ zetaOut.withUnsafeMutableBufferPointer { zBuf <span class="hl-kw">in</span>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Entrypoint</th><th>Kernel</th><th>Stack effect</th></tr></thead>
-          <tbody><tr><td><code class="inline">@f1_froude_weights</code></td><td>Froude-Blended Hull &amp; Submerged Component Image Weights</td><td><code class="inline">((vel, gravity), (l_hull, surface_z)) comp_areas -- (w_hull, w_comps)</code></td></tr><tr><td><code class="inline">@f2_katz_plotkin_4img</code></td><td>4-Image Froude-Blended Katz-Plotkin Quad Source &amp; Doublet Kernel</td><td><code class="inline">field_pt (panel_geom, img_w) (active_primary, (y_sym, (has_z, two_surf_z))) -- (b4, c4)</code></td></tr><tr><td><code class="inline">@f3_wake_doublet_4img</code></td><td>4-Image Froude-Blended Wake Doublet &amp; Vortex-Core Desingularized Kernel</td><td><code class="inline">field_pt ((wake_quad, chord), img_w) (y_sym, (has_z, two_surf_z)) -- cw4</code></td></tr><tr><td><code class="inline">@f4_morino_row_pot</code></td><td>Batched Froude-Blended Morino Body + Wake Row Potential</td><td><code class="inline">(field_pt, self_id) body_panels wake_strips (y_sym, (has_z, two_surf_z)) -- phi_row</code></td></tr><tr><td><code class="inline">@f5_katz_plotkin_4img_jac</code></td><td>Single-Tape Reverse-Mode 2x24 Jacobian of 4-Image Katz-Plotkin Kernel</td><td><code class="inline">field_pt (panel_geom, img_w) flags -- ((b4, c4), (grad_b4, grad_c4))</code></td></tr><tr><td><code class="inline">@f6_wake_doublet_4img_jac</code></td><td>Reverse-Mode 17-Scalar Gradient of 4-Image Wake Doublet Kernel</td><td><code class="inline">field_pt ((wake_quad, chord), img_w) flags -- (cw4, grad_cw4)</code></td></tr><tr><td><code class="inline">@f7_quad_1img</code></td><td>Single-Image Katz-Plotkin Quad Source &amp; Doublet Kernel</td><td><code class="inline">field_pt panel_geom active_bool -- (b, c)</code></td></tr><tr><td><code class="inline">@f8_quad_1img_jac</code></td><td>Single-Tape Reverse-Mode 2x23 Jacobian of Single-Image Katz-Plotkin Kernel</td><td><code class="inline">field_pt panel_geom active_bool -- ((b, c), (grad_b, grad_c))</code></td></tr><tr><td><code class="inline">@f9_wake_1img_jac</code></td><td>Reverse-Mode 16-Scalar Gradient of Single-Image Wake Doublet Kernel</td><td><code class="inline">field_pt (wake_quad, chord) -- (cw, grad_cw)</code></td></tr><tr><td><code class="inline">@f10_wake_1img</code></td><td>Single-Image Wake Doublet &amp; Vortex-Core Desingularized Kernel</td><td><code class="inline">field_pt (wake_quad, chord) -- cw</code></td></tr><tr><td><code class="inline">@bodyDual3</code></td><td>Shared-Tape Dual2 2D Body Influence Matrix Assembly</td><td><code class="inline">pts panels -- Buf2D[(Dual2[F32], Dual2[F32])]</code></td></tr><tr><td><code class="inline">@wakeDual3</code></td><td>Shared-Tape Dual2 2D Wake Influence Matrix Assembly</td><td><code class="inline">pts wakes -- Buf2D[Dual2[F32]]</code></td></tr></tbody>
+          <tbody><tr><td><code class="inline">@f1_froude_weights</code></td><td>Froude-Blended Hull &amp; Submerged Component Image Weights</td><td><code class="inline">((vel, gravity), (l_hull, surface_z)) comp_areas -- (w_hull, w_comps)</code></td></tr><tr><td><code class="inline">@f2_katz_plotkin_4img</code></td><td>4-Image Froude-Blended Katz-Plotkin Quad Source &amp; Doublet Kernel</td><td><code class="inline">field_pt (panel_geom, img_w) (active_primary, (y_sym, (has_z, two_surf_z))) -- (b4, c4)</code></td></tr><tr><td><code class="inline">@f3_wake_doublet_4img</code></td><td>4-Image Froude-Blended Wake Doublet &amp; Vortex-Core Desingularized Kernel</td><td><code class="inline">field_pt ((wake_quad, chord), img_w) (y_sym, (has_z, two_surf_z)) -- cw4</code></td></tr><tr><td><code class="inline">@f4_morino_row_pot</code></td><td>Batched Froude-Blended Morino Body + Wake Row Potential</td><td><code class="inline">(field_pt, self_id) body_panels wake_strips (y_sym, (has_z, two_surf_z)) -- phi_row</code></td></tr><tr><td><code class="inline">@f5_katz_plotkin_4img_jac</code></td><td>Single-Tape Reverse-Mode 2x24 Jacobian of 4-Image Katz-Plotkin Kernel</td><td><code class="inline">field_pt (panel_geom, img_w) flags -- ((b4, c4), (grad_b4, grad_c4))</code></td></tr><tr><td><code class="inline">@f6_wake_doublet_4img_jac</code></td><td>Reverse-Mode 17-Scalar Gradient of 4-Image Wake Doublet Kernel</td><td><code class="inline">field_pt ((wake_quad, chord), img_w) flags -- (cw4, grad_cw4)</code></td></tr><tr><td><code class="inline">@f7_quad_1img</code></td><td>Single-Image Katz-Plotkin Quad Source &amp; Doublet Kernel</td><td><code class="inline">field_pt panel_geom active_bool -- (b, c)</code></td></tr><tr><td><code class="inline">@f8_quad_1img_jac</code></td><td>Single-Tape Reverse-Mode 2x23 Jacobian of Single-Image Katz-Plotkin Kernel</td><td><code class="inline">field_pt panel_geom active_bool -- ((b, c), (grad_b, grad_c))</code></td></tr><tr><td><code class="inline">@f9_wake_1img_jac</code></td><td>Reverse-Mode 16-Scalar Gradient of Single-Image Wake Doublet Kernel</td><td><code class="inline">field_pt (wake_quad, chord) -- (cw, grad_cw)</code></td></tr><tr><td><code class="inline">@f10_wake_1img</code></td><td>Single-Image Wake Doublet &amp; Vortex-Core Desingularized Kernel</td><td><code class="inline">field_pt (wake_quad, chord) -- cw</code></td></tr><tr><td><code class="inline">@bodyDual3</code></td><td>Shared-Tape Dual2 2D Body Influence Matrix Assembly</td><td><code class="inline">pts panels -- Buf2D[(Dual2[F32], Dual2[F32]), M, N]</code></td></tr><tr><td><code class="inline">@wakeDual3</code></td><td>Shared-Tape Dual2 2D Wake Influence Matrix Assembly</td><td><code class="inline">pts wakes -- Buf2D[Dual2[F32], M, W]</code></td></tr></tbody>
         </table>
       </div>
     </div>

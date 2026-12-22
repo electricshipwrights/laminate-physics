@@ -200,7 +200,7 @@ kernel def render_two_level_sdf[P, S, C, DP, DC, W, N](
             }
             sdfEvalPhiFromArr27(coarseDims, geom.coarseOrigin, geom.coarseSpacing, bPt, cwx, cwy, cwz, c27)
           }
-          val safeR = phi * 0.82
+          val safeR = phi * 0.80
           val overshot = prevStep > 0.0 && (prevSafeR + safeR.posPart) < prevStep
           if (overshot) {
             val tBack = (t - prevStep) + prevSafeR
@@ -775,7 +775,7 @@ kernel def render_two_level_sdf[P, S, C, DP, DC, W, N](
               if (phiR < 0.0025 * sceneScale) {
                 (tr, true)
               } else {
-                (tr + (phiR * 0.85).max(0.002 * sceneScale), false)
+                (tr + (phiR * 0.80).max(0.002 * sceneScale), false)
               }
             }
           }
@@ -931,7 +931,7 @@ kernel def render_sdf_craft[B, N](
               }
             }
           }
-          val safeR = phi * 0.85
+          val safeR = phi * 0.80
           val overshot = prevStep > 0.0 && (prevSafeR + safeR.posPart) < prevStep
           if (overshot) {
             val tBack = (t - prevStep) + prevSafeR
