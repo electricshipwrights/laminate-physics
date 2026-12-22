@@ -119,9 +119,9 @@ kernel def vof2_mules_advance[N](
 
 // Checkpointed `Solver.evolve` 3D cut-cell VOF transport driven by a two-level sparse-fine + coarse `SDFBrick`.
 // Uses non-periodic `Halo.Zero` + discrete typed `bcTag: Buf[I32, N]` domain masking (`BcFluid`, `BcWall`,
-// `BcAtmosphere`, `BcOpenOutlet`, `BcDirichletInlet`), smooth-upwind advection (`cutAdvectUpwind`),
-// toggleable C-infinity conservative algebraic VOF interface compression (`cutVofCompressDiv`, exact zero
-// when `cAlphaSmooth == 0.0`), and cut-cell diffusion `diff * div(ap * grad(alpha))`.
+// `BcAtmosphere`, `BcOpenOutlet`, `BcDirichletInlet`), fused smooth-upwind advection + toggleable
+// C-infinity conservative algebraic VOF interface compression (`cutVofAdvectCompressStep`, exact zero
+// compression when `cAlphaSmooth == 0.0`), and cut-cell diffusion `diff * div(ap * grad(alpha))`.
 // Differentiates the evolved open-fluid water volume `∫ alpha * (1 - chi) dV` through offline Revolve
 // checkpoints and O(27*N) `scatterAdd` back to `(pool, coarse, geom, pose, epsSdf)` and `(alpha0, vel, dt, diff, cAlphaSmooth)`.
 @grad

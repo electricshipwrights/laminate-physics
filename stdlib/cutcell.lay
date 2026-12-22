@@ -512,9 +512,8 @@ def cutPrghRhs[T: Float, N](
 }
 
 // Strictly symmetric positive-definite (SPD) variable-density cut-cell pressure-Poisson operator
-// `A(v)` for `Solver.pcg` (1 dispatch, zero intermediate buffers). Free cells (`pFree == 1`) enforce
-// `-div(beta * grad(v)) + sigmaReg * v`; pinned cells (`pFree == 0`: outlet, atmosphere, walls) pin
-// `dPin * v` with zero off-diagonal coupling.
+// `A(v)` for `Solver.pcg`. Free cells (`pFree == 1`) enforce `-div(beta * grad(v)) + sigmaReg * v`;
+// pinned cells (`pFree == 0`: outlet, atmosphere, walls) pin `dPin * v` with zero off-diagonal coupling.
 def cutPoissonApply[T: Float, N](
   v:        Buf[T, N],
   pFree:    Buf[T, N],
@@ -524,21 +523,18 @@ def cutPoissonApply[T: Float, N](
   sigmaReg: T,
   dPin:     T,
 ): Buf[T, N] = {
-  val vNbr6 = pullNbr6Zero(v.view, dims)
-  val pNbr6 = pullNbr6Zero(pFree.view, dims)
-  v.view.zip(pFree.view)
+  val vm = v.view.zip(pFree.view).map { (vi, pf) => vi * pf }.toBuf
+  val nbr6 = pullNbr6Zero(vm.view, dims)
+  v.view.zip(vm.view).zip(pFree.view)
     .zip(beta._1.view.zip(beta._2.view).zip(beta._3.view))
-    .zip(vNbr6)
-    .zip(pNbr6)
-    .map { (rest, pNbr) =>
-      val (((vi, pf), ((bx, by), bz)), vNbr) = rest
-      val ((vxm0, vxp0), ((vym0, vyp0), (vzm0, vzp0))) = vNbr
-      val ((pxm, pxp), ((pym, pyp), (pzm, pzp))) = pNbr
-      val vmi = vi * pf
+    .zip(nbr6)
+    .map { (rest, vNbr) =>
+      val ((((vi, vmi), pf), ((bx, by), bz))) = rest
+      val ((vxm, vxp), ((vym, vyp), (vzm, vzp))) = vNbr
       val avFree = invDx2 * (
-        bx.re * (vmi - vxm0 * pxm) + bx.im * (vmi - vxp0 * pxp)
-          + by.re * (vmi - vym0 * pym) + by.im * (vmi - vyp0 * pyp)
-          + bz.re * (vmi - vzm0 * pzm) + bz.im * (vmi - vzp0 * pzp)
+        bx.re * (vmi - vxm) + bx.im * (vmi - vxp)
+          + by.re * (vmi - vym) + by.im * (vmi - vyp)
+          + bz.re * (vmi - vzm) + bz.im * (vmi - vzp)
       ) + sigmaReg * vmi
       pf * avFree + (1.0 - pf) * (dPin * vi)
     }.toBuf
@@ -559,9 +555,8 @@ def cutPoissonDiag[T: Float, N](
   }.toBuf
 }
 
-// Periodic-halo SPD variable-density Poisson operator `A(v)` for packed forward solvers (`interFoam` / `seakeeping`)
-// in 1 dispatch (zero intermediate buffers). Matches `if4_prgh_poisson` / `sk4_prgh_poisson`
-// (`(bTot + diagExtra) * p - sum(beta_f * p_nbr) = -rhs + rhsSp` on active fluid cells).
+// Periodic-halo SPD variable-density Poisson operator `A(v)` for packed forward solvers (`interFoam` / `seakeeping`).
+// Matches `if4_prgh_poisson` / `sk4_prgh_poisson` (`(bTot + diagExtra) * p - sum(beta_f * p_nbr) = -rhs + rhsSp` on active fluid cells).
 def cutPoissonApplyPeriodic[T: Float, N](
   v:         Buf[T, N],
   active:    Buf[T, N],
@@ -571,23 +566,16 @@ def cutPoissonApplyPeriodic[T: Float, N](
   epsReg:    T,
   dPin:      T,
 ): Buf[T, N] = {
-  val vNbr6 = pullNbr6(v.view, dims)
-  val aNbr6 = pullNbr6(active.view, dims)
-  v.view.zip(active.view).zip(diagExtra.view)
+  val vm = v.view.zip(active.view).map { (vi, ac) => vi * ac }.toBuf
+  val nbr6 = pullNbr6(vm.view, dims)
+  v.view.zip(vm.view).zip(active.view).zip(diagExtra.view)
     .zip(beta._1.view.zip(beta._2.view).zip(beta._3.view))
-    .zip(vNbr6)
-    .zip(aNbr6)
-    .map { (rest, aNbr) =>
-      val ((((vi, ac), dEx), ((bx, by), bz)), vNbr) = rest
-      val ((vxm0, vxp0), ((vym0, vyp0), (vzm0, vzp0))) = vNbr
-      val ((axm, axp), ((aym, ayp), (azm, azp))) = aNbr
-      val vmi = vi * ac
+    .zip(nbr6)
+    .map { (rest, vNbr) =>
+      val (((((vi, vmi), ac), dEx), ((bx, by), bz))) = rest
+      val ((vxm, vxp), ((vym, vyp), (vzm, vzp))) = vNbr
       val bSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im + epsReg + dEx
-      val avAct = bSum * vmi - (
-        bx.re * (vxm0 * axm) + bx.im * (vxp0 * axp)
-          + by.re * (vym0 * aym) + by.im * (vyp0 * ayp)
-          + bz.re * (vzm0 * azm) + bz.im * (vzp0 * azp)
-      )
+      val avAct = bSum * vmi - (bx.re * vxm + bx.im * vxp + by.re * vym + by.im * vyp + bz.re * vzm + bz.im * vzp)
       ac * avAct + (1.0 - ac) * (dPin * vi)
     }.toBuf
 }
