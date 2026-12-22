@@ -43,20 +43,21 @@ jobs:
           m = re.search(r"corpus:\n((?:\s+-\s+\S+\n)+)", ci_text)
           assert m, "Could not find grad matrix corpus list in .github/workflows/ci.yml"
           matrix = [ln.strip().lstrip("- ").strip() for ln in m.group(1).splitlines() if ln.strip()]
+          # Too slow for CI: each kernel's generated gradient is tens of MB of C. Run locally with
+          #   python3 scripts/check_all.py --backend c --grad-only --only lam_seakeeping/seakeeping.lay
+          local_only = {"lam_seakeeping/seakeeping.lay"}
+          assert local_only <= set(detected), f"stale local_only entries: {local_only - set(detected)}"
+          detected = [c for c in detected if c not in local_only]
           if sorted(detected) != sorted(matrix):
               print("ERROR: ci.yml grad matrix is out of sync with @grad corpora!", file=sys.stderr)
               print("  detected:", sorted(detected), file=sys.stderr)
               print("  ci.yml:  ", sorted(matrix), file=sys.stderr)
               sys.exit(1)
-          print(f"ci.yml grad matrix matches all {len(detected)} @grad corpora.")
+          print(f"ci.yml grad matrix matches all {len(detected)} CI @grad corpora ({len(local_only)} local-only).")
           PY
 
       - name: Run primal checks across all 16 corpora (--backend both)
         run: python3 scripts/check_all.py --backend both
-
-      # CI has no GPU; c-emu runs the same F32 arithmetic on the CPU and catches F32 tolerance failures.
-      - name: Run seakeeping primal checks in emulated F32 (--backend c-emu)
-        run: python3 scripts/check_all.py --backend c-emu --only lam_seakeeping/seakeeping.lay
 
   swift:
     name: Swift 6 bindings codegen (16 corpora)
@@ -72,6 +73,22 @@ jobs:
 
       - name: Compile Swift 6 + Metal bindings for all 16 corpora
         run: python3 scripts/check_all.py --swift-only
+
+  check-seakeeping-c-emu:
+    name: Seakeeping primal checks (emulated F32)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-lam
+        with:
+          laminate-repo: ${{ env.LAMINATE_REPO }}
+          laminate-commit: ${{ env.LAMINATE_COMMIT }}
+
+      # CI has no GPU; c-emu runs the same F32 arithmetic on the CPU and catches F32 tolerance failures.
+      - name: Run seakeeping primal checks in emulated F32 (--backend c-emu)
+        run: python3 scripts/check_all.py --backend c-emu --only lam_seakeeping/seakeeping.lay
 
   grad:
     name: "@grad (${{ matrix.corpus }})"
@@ -91,7 +108,6 @@ jobs:
           - lam_rankine/rankine.lay
           - lam_wave_ib/wave_ib.lay
           - lam_vof/vof3d.lay
-          - lam_seakeeping/seakeeping.lay
     steps:
       - uses: actions/checkout@v4
 
