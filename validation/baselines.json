@@ -291,12 +291,12 @@
       "parity_15step_max": 0.10,
       "h105_dvol_pct_max": 0.50,
       "h105_ld_min": 0.85,
-      "h105_ld_regression_min": 0.45,
+      "h105_ld_regression_min": 0.85,
       "h105_ld_max": 2.0,
       "wigley_dvol_pct_max": 0.10,
       "wigley_ct_min": 0.004,
       "wigley_ct_max": 0.016,
-      "wigley_ct_regression_max": 0.026
+      "wigley_ct_regression_max": 0.016
     },
     "grid_convergence": {
       "study_a_dmass_pct_max": 0.10,
@@ -311,10 +311,10 @@
       "study_c_buoy_err_pct_max": 2.0,
       "study_c_ct_min": 0.004,
       "study_c_ct_max": 0.016,
-      "study_c_ct_regression_max": 0.026,
+      "study_c_ct_regression_max": 0.016,
       "study_d_dvol_pct_max": 0.50,
       "study_d_ld_min": 0.85,
-      "study_d_ld_regression_min": 0.45,
+      "study_d_ld_regression_min": 0.85,
       "study_d_ld_max": 2.5
     }
   }
