@@ -27,5 +27,18 @@ test:fixtures --test_tag_filters=fixtures
 test:ci --test_tag_filters=-metal,-local_only
 test:ci-fast --test_tag_filters=-metal,-slow,-local_only
 
+# Optional BuildBuddy remote cache & Build Event Service (BES).
+# In CI, enabled automatically when the `BUILDBUDDY_API_KEY` repo secret is set.
+# Locally, add to `.bazelrc.user` (untracked):
+#   build --config=buildbuddy
+#   build:buildbuddy --remote_header=x-buildbuddy-api-key=<YOUR_API_KEY>
+build:buildbuddy --bes_results_url=https://app.buildbuddy.io/invocation/
+build:buildbuddy --bes_backend=grpcs://remote.buildbuddy.io
+build:buildbuddy --remote_cache=grpcs://remote.buildbuddy.io
+build:buildbuddy --remote_timeout=3600
+build:buildbuddy --remote_upload_local_results=true
+build:buildbuddy --remote_local_fallback=true
+build:buildbuddy --remote_cache_compression
+
 # Optional untracked per-developer overrides
 try-import %workspace%/.bazelrc.user

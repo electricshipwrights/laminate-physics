@@ -95,11 +95,18 @@ bazel test --repo_env=LAM_BIN=/path/to/laminate/lam //lam_kochin/...
 
 Because Bazel hashes the `lam` binary content as an action input, cache entries stay strictly segregated between the pinned compiler and your local build.
 
-## Customizing Local Settings
+## Customizing Local Settings & BuildBuddy Remote Cache
 
-Create an untracked `.bazelrc.user` in the workspace root (automatically loaded via `try-import`) to customize cache paths, job concurrency, or default `LAM_BIN`, e.g.:
+Create an untracked `.bazelrc.user` in the workspace root (automatically loaded via `try-import`) to customize cache paths, job concurrency, or enable [BuildBuddy](https://www.buildbuddy.io/) remote caching and Build Event Service (BES) alongside your local disk cache:
 
 ```ini
-common --disk_cache=/Volumes/FastSSD/bazel-cache
-build --jobs=12
+# Optional: enable BuildBuddy remote cache & BES UI
+build --config=buildbuddy
+build:buildbuddy --remote_header=x-buildbuddy-api-key=<YOUR_BUILDBUDDY_API_KEY>
+
+# Optional: custom local disk cache or concurrency
+# common --disk_cache=/Volumes/FastSSD/bazel-cache
+# build --jobs=12
 ```
+
+In GitHub Actions CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)), setting the `BUILDBUDDY_API_KEY` repository secret automatically enables `--config=buildbuddy` across all CI jobs (sharing build and test artifacts across parallel jobs and PRs) while falling back to `actions/cache` + `--disk_cache` on forks or when the secret is unset.

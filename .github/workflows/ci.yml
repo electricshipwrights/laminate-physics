@@ -23,6 +23,7 @@ jobs:
 
       - uses: ./.github/actions/setup-bazel
         with:
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
           cache-scope: primal
 
       - name: Verify Bazel build-graph sync & @grad CI matrix
@@ -61,6 +62,7 @@ jobs:
 
       - uses: ./.github/actions/setup-bazel
         with:
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
           cache-scope: swift
 
       - name: Compile Swift 6 + Metal bindings for all 16 corpora
@@ -75,6 +77,7 @@ jobs:
 
       - uses: ./.github/actions/setup-bazel
         with:
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
           cache-scope: seakeeping-c-emu
 
       # CI has no GPU; c-emu runs the same F32 arithmetic on the CPU and catches F32 tolerance failures.
@@ -114,6 +117,7 @@ jobs:
 
       - uses: ./.github/actions/setup-bazel
         with:
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
           cache-scope: grad-${{ matrix.name }}
 
       - name: Run exhaustive @grad FD + VJP parity check
@@ -128,6 +132,7 @@ jobs:
 
       - uses: ./.github/actions/setup-bazel
         with:
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
           cache-scope: fixtures
           install-python-deps: "true"
 
@@ -143,6 +148,7 @@ jobs:
 
       - uses: ./.github/actions/setup-bazel
         with:
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
           cache-scope: validation
           install-python-deps: "true"
 
@@ -158,6 +164,7 @@ jobs:
 
       - uses: ./.github/actions/setup-bazel
         with:
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
           cache-scope: focused
           install-python-deps: "true"
 
@@ -173,6 +180,7 @@ jobs:
 
       - uses: ./.github/actions/setup-bazel
         with:
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
           cache-scope: seakeeping-revolve-grad
           install-python-deps: "true"
 
