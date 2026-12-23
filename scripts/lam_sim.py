@@ -543,10 +543,11 @@ def _patch_metal_driver_for_batching(driver_src: str, fn_name: str) -> str:
         body,
     )
 
-    # Route lam_ensure_gpu / [enc ...] / lam_bind_args(enc, ...) through *_cb_ptr / *_enc_ptr
+    # Route lam_ensure_gpu / [enc ...] / lam_bind_args(enc, ...) / lam_k_*(enc, ...) through *_cb_ptr / *_enc_ptr
     body = body.replace("lam_ensure_gpu(queue, &cb, &enc);", "lam_ensure_gpu(queue, _cb_ptr, _enc_ptr);")
     body = body.replace("[enc ", "[(*_enc_ptr) ")
     body = body.replace("lam_bind_args(enc,", "lam_bind_args((*_enc_ptr),")
+    body = re.sub(r"\b(lam_k_\w+)\(enc,", r"\1((*_enc_ptr),", body)
 
     # Replace ONLY the final lam_flush_gpu(&cb, &enc) + fault readback at function end
     # (keep any mid-function flushes if a kernel reads back a host reduction!)

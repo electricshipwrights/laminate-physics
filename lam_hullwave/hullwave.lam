@@ -1,0 +1,77 @@
+// 3D sigma-transformed potential-flow Laplace solver helpers (.lam half of `hydro.hullwave`).
+// Supports two SDF-brick wall treatments:
+//   1. Conservative GCL-exact geometric cut-cells (strictly SPD, solved with PCG + 5-level Trilinear GMG)
+//   2. Fixed-size ghost rows (15-pt sigma-Laplacian + fixed-K ghost gather, solved with BiCGSTAB + Staircase GMG + band smoothing)
+package hydro.hullwave
+
+import stdlib.core.*
+import stdlib.vec.*
+
+// Exact fraction of a triangle where linear interpolant of vertex SDFs (a, b, c) is > 0.
+def hwTriPosFrac(a, b, c) = {
+  val s0 = a.min(b.min(c))
+  val s2 = a.max(b.max(c))
+  val s1 = a + b + c - s0 - s2
+  val allPos = s0 >= 0.0
+  val oneNeg = s0 < 0.0 && s1 >= 0.0
+  val onePos = s1 < 0.0 && s2 > 0.0
+  val d1 = ((s1 - s0) * (s2 - s0)).max(1.0e-24)
+  val d2 = ((s2 - s0) * (s2 - s1)).max(1.0e-24)
+  val f1 = 1.0 - (s0 * s0) / d1
+  val f2 = (s2 * s2) / d2
+  select(allPos, 1.0, select(oneNeg, f1, select(onePos, f2, 0.0)))
+}
+
+// Rotationally symmetric open area fraction of a face quad given its 4 corner SDF values (f00, f10, f11, f01).
+// Averages both diagonal triangulations so the aperture is invariant to 90-degree face rotations.
+def hwQuadOpenFrac(f00, f10, f11, f01) = {
+  val t1 = 0.5 * (hwTriPosFrac(f00, f10, f11) + hwTriPosFrac(f00, f11, f01))
+  val t2 = 0.5 * (hwTriPosFrac(f00, f10, f01) + hwTriPosFrac(f10, f11, f01))
+  0.5 * (t1 + t2)
+}
+
+// C1 cubic smoothstep on [0, 1].
+def hwSmoothstep(t) = {
+  val u = t.clamp(0.0, 1.0)
+  u * u * (3.0 - 2.0 * u)
+}
+
+// Exact 1D series conductance (a * b) / (a + b) for trilinear GMG coarse face conductances.
+// On a uniform grid (a == b == T), returns 0.5 * T, matching exact 1D P^T A P Galerkin coarsening.
+def hwSeriesAvg(a, b) = {
+  val s = a + b
+  select(s > 1.0e-24, (a * b) / s.max(1.0e-24), 0.0)
+}
+
+// Guarded Newton projection step onto the zero level set phi_sdf = 0:
+//   x_next = x - (phi / max(|grad|^2, 0.25)) * grad
+def hwNewtonStep(pt, phi, grad) = {
+  val g2 = (grad.x * grad.x + grad.y * grad.y + grad.z * grad.z).max(0.25)
+  val step = phi / g2
+  Vec3(pt.x - step * grad.x, pt.y - step * grad.y, pt.z - step * grad.z)
+}
+
+// Issue #87 thin-hull centreplane guard: if an interior point has a weak SDF gradient (|grad| < 0.5),
+// step 1.5 fine brick cells away from the symmetry plane before running Newton projection.
+def hwSidewaysStep(pt, phi, grad, cg, symAxis, symValue, fineSpacing) = {
+  val g2 = grad.x * grad.x + grad.y * grad.y + grad.z * grad.z
+  val weak = phi <= 0.0 && g2 < 0.25
+  if (weak && symAxis == 1) {
+    val side = select(pt.y >= cg.y + symValue, 1.0, -1.0)
+    Vec3(pt.x, pt.y + side * 1.5 * fineSpacing.y, pt.z)
+  } else if (weak && symAxis == 0) {
+    val side = select(pt.x >= cg.x + symValue, 1.0, -1.0)
+    Vec3(pt.x + side * 1.5 * fineSpacing.x, pt.y, pt.z)
+  } else if (weak && symAxis == 2) {
+    val side = select(pt.z >= cg.z + symValue, 1.0, -1.0)
+    Vec3(pt.x, pt.y, pt.z + side * 1.5 * fineSpacing.z)
+  } else {
+    pt
+  }
+}
+
+// Normalizes a 3D SDF gradient to a unit outward normal (falling back to (0, 0, 1) if degenerate).
+def hwUnitNormal(grad) = {
+  val mag = (grad.x * grad.x + grad.y * grad.y + grad.z * grad.z).sqrt
+  select(mag > 1.0e-12, Vec3(grad.x / mag.max(1.0e-12), grad.y / mag.max(1.0e-12), grad.z / mag.max(1.0e-12)), Vec3(0.0, 0.0, 1.0))
+}

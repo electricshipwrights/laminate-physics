@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Verifies all 16 Laminate v2 physics, geometry & 3D CFD corpora using the `lam` CLI:
-  - 15 fixture-verified `.lay` corpora (106 kernels) via `lam check`
+Verifies all 17 Laminate v2 physics, geometry & 3D CFD corpora using the `lam` CLI:
+  - 16 fixture-verified `.lay` corpora (120 kernels) via `lam check`
   - 1 compile-verified raymarcher corpus (`lam_sdf_brick/sdf_raymarch.lay` + `sdf_raymarch.lam`, 3 kernels)
 
 Also verifies that every `.lay` file with `kernel def` under `stdlib/` and `lam_*/` is
@@ -54,6 +54,7 @@ CORPORA: list[tuple[str, str, str]] = [
     ("lam_vof", "vof3d.lay", "problems.json"),
     ("lam_interfoam", "interfoam.lay", "problems.json"),
     ("lam_seakeeping", "seakeeping.lay", "problems.json"),
+    ("lam_hullwave", "hullwave.lay", "problems.json"),
 ]
 
 # Corpora with `kernel def`s that have no `problems.json` fixtures (verified via `lam stats`,
