@@ -32,6 +32,13 @@ on Ubuntu Linux runners as well as macOS:
   5. Shared MARIN Accuracy Gate (`lam_sim.eval_marin_accuracy_gate`):
      Verifies the shared gate passes on healthy SA/LES metrics and catches PR #53 regressions,
      mass drift violations, and PCG residual violations.
+  6. `interFoam` SDF Thin-Plate Impermeability & Shifted-Hull Consistency:
+     - 6a: Exhaustive 180-case 1D f32 thin-slab sweep (`t in [0.2..3.0] dx` x 20 sub-cell shifts)
+       verifying `sdf_geom_face_ap4_py` seals every crossing (`min_op = 0.0`).
+     - 6b: Live 3D flow past a 6x6-cell thin plate (`t = 0.6, 0.8, 1.0 dx` at cell/quarter/face
+       alignments vs `2.5 dx` reference) verifying zero leak-through and tight shift consistency.
+     - 6c: Shifted slender 3D hull (`dy = 0.00, 0.25, 0.50 dx`) verifying consistent drag across
+       sub-cell shifts.
 """
 from __future__ import annotations
 
@@ -48,6 +55,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(SCRIPT_DIR)
 sys.path.insert(0, SCRIPT_DIR)
 
+from gen_lam_interfoam import sdf_geom_face_ap4_py
 from lam_cli import find_lam_bin
 from lam_sim import compile_kernel, compile_pipeline, eval_marin_accuracy_gate
 from lbm_sdf_py import build_sdf_geom_from_phi_py
@@ -690,6 +698,172 @@ def test_shared_marin_accuracy_gate() -> None:
     print("  PASS: Shared MARIN accuracy gate catches PR #53, mass drift, and PCG regressions!\n")
 
 
+# =============================================================================
+# Test 6: interFoam SDF Thin-Plate Impermeability & Sub-Cell Shift Consistency
+# =============================================================================
+
+def test_interfoam_sdf_thin_plate_and_shift(lam_bin: str, work_dir: str, diag_dir: str) -> None:
+    print("=== Test 6: interFoam SDF Thin-Plate Impermeability & Sub-Cell Shift Consistency ===")
+
+    # 6a. Exhaustive 1D thin-slab sealing sweep (240 f32-rounded cases: t in [0.2..3.0] dx x 20 shifts)
+    dx_1d = 0.05
+    xs_1d = (np.arange(30, dtype=np.float64) + 0.5) * dx_1d
+    for thick_dx in (0.2, 0.4, 0.6, 0.8, 0.9, 1.0, 1.5, 2.0, 3.0):
+        for s_idx in range(20):
+            xc = (15.0 + s_idx / 20.0) * dx_1d
+            phi_1d = (np.abs(xs_1d - xc) - 0.5 * thick_dx * dx_1d).astype(np.float32).astype(np.float64)
+            act_1d = (phi_1d > -0.45 * dx_1d).astype(np.float64)
+            ops = [
+                act_1d[i] * act_1d[i + 1] * sdf_geom_face_ap4_py(phi_1d[i - 1], phi_1d[i], phi_1d[i + 1], phi_1d[i + 2], dx_1d)
+                for i in range(1, len(phi_1d) - 2)
+            ]
+            assert min(ops) < 1e-6, f"1D thin slab leaked at t={thick_dx}dx, shift={s_idx/20.0:.2f}: min_op={min(ops):.4f}"
+    print("  [6a 1D Thin-Slab Sweep] ALL 180 (thickness x sub-cell shift) f32 cases 100% sealed (min_op = 0.0)!")
+
+    # 6b. Live 3D flow past a 6x6-cell thin plate facing 1 m/s water flow at cell / quarter / face shifts
+    dims_p = (24, 12, 12)
+    nx, ny, nz = dims_p
+    n_cells = nx * ny * nz
+    dx, dt, u_inf = 0.05, 0.008, 1.0
+    cfg = (dt, dx, u_inf, 0.65, 0.78, 0.58)
+    sched_24 = "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:24,if5_sdf_vof_vel_step:1"
+    pdir = os.path.join(work_dir, "if_sdf_thin_plate")
+    compile_pipeline(lam_bin, IF_CORPUS, sched_24, n_cells, pdir, build_metal=False)
+    pipe_c = os.path.join(pdir, "pipe_c")
+
+    xs = (np.arange(nx, dtype=np.float64) + 0.5) * dx
+    ys = (np.arange(ny, dtype=np.float64) + 0.5) * dx
+    zs = (np.arange(nz, dtype=np.float64) + 0.5) * dx
+    X, Y, Z = np.meshgrid(xs, ys, zs, indexing="ij")
+    yc, zc, half_h = 0.5 * ny * dx, 0.5 * nz * dx, 3.0 * dx
+    area_plate = (6.0 * dx) ** 2
+    q_plate = 0.5 * (RHO_A + DRHO) * (u_inf ** 2) * area_plate
+
+    bc = np.zeros(dims_p, dtype=np.float32)
+    for i in range(nx):
+        sp = ((4 - i) / 4.0) ** 2 * 0.65 if i < 4 else (((i - (nx - 5) + 1) / 5.0) ** 2 * 0.65 if i >= nx - 5 else 0.0)
+        if sp > 0.0:
+            bc[i, :, :] = sp
+    bc[:, 0, :] = -1.0
+    bc[:, -1, :] = -1.0
+    bc[:, :, 0] = -1.0
+    bc[:, :, -1] = -1.0
+    fl = bc > -0.5
+
+    cds = {}
+    for thick_dx, tag, xc in [
+        (0.6, "cell", 10.5 * dx),
+        (0.6, "qtr", 10.25 * dx),
+        (0.6, "face", 10.0 * dx),
+        (0.8, "cell", 10.5 * dx),
+        (0.8, "face", 10.0 * dx),
+        (1.0, "face", 10.0 * dx),
+        (2.5, "cell", 10.5 * dx),
+    ]:
+        hx = 0.5 * thick_dx * dx
+        dx_b = np.abs(X - xc) - hx
+        dy_b = np.abs(Y - yc) - half_h
+        dz_b = np.abs(Z - zc) - half_h
+        phi = (
+            np.sqrt(np.maximum(dx_b, 0.0) ** 2 + np.maximum(dy_b, 0.0) ** 2 + np.maximum(dz_b, 0.0) ** 2)
+            + np.minimum(np.maximum(dx_b, np.maximum(dy_b, dz_b)), 0.0)
+        )
+        sig = np.clip(0.5 - phi / (2.0 * 0.65 * dx), 0.0, 1.0)
+        chi = sig * sig * (3.0 - 2.0 * sig)
+        act = fl & (phi > -0.45 * dx)
+        st = np.zeros(dims_p + (12,), dtype=np.float32)
+        st[..., 0] = fl.astype(np.float32)
+        st[..., 1] = np.where(act, 1e-4, 0.0).astype(np.float32)
+        st[..., 2] = (GRAV * (Z - (nz + 10) * dx)).astype(np.float32)
+        st[..., 3] = bc
+        st[..., 4] = phi.astype(np.float32)
+        st[..., 5] = (chi * fl).astype(np.float32)
+        st[..., 6] = np.where(act, u_inf, 0.0).astype(np.float32)
+        in_p = os.path.join(pdir, f"in_{thick_dx}_{tag}.bin")
+        out_p = os.path.join(pdir, f"out_{thick_dx}_{tag}.bin")
+        write_if_sdf_input(in_p, st, dims_p, cfg)
+        subprocess.run([pipe_c, in_p, out_p, "80"], capture_output=True, text=True, check=True)
+        st1 = np.fromfile(out_p, dtype=np.float32).reshape(dims_p + (12,))
+        assert np.all(np.isfinite(st1)), f"Thin plate t={thick_dx}dx ({tag}) produced NaN/Inf"
+        d = run_if_sdf_diag_c(diag_dir, st1, dims_p, cfg)
+        cd = d["fx"] / q_plate
+        cds[(thick_dx, tag)] = cd
+        print(f"  [6b Thin Plate t={thick_dx:.1f}dx {tag:4s}] Cd={cd:.3f}")
+    cd_ref = cds[(2.5, "cell")]
+    assert cd_ref > 1.2, f"Reference thick plate Cd unexpectedly low: {cd_ref:.3f}"
+    for key, cd in cds.items():
+        assert cd >= 0.75 * cd_ref, f"Thin plate {key} leaked: Cd={cd:.3f} < 0.75 * ref ({cd_ref:.3f})"
+    cd_06 = [cds[(0.6, t)] for t in ("cell", "qtr", "face")]
+    spread_06 = (max(cd_06) - min(cd_06)) / min(cd_06)
+    print(f"  [6b 0.6dx Shift Spread] cell/qtr/face Cd={[round(x, 3) for x in cd_06]}, spread={100*spread_06:.1f}%")
+    assert spread_06 < 0.25, f"0.6dx plate sub-cell shift spread too large: {100*spread_06:.1f}%"
+
+    # 6c. Shifted slender parabolic hull (Wigley-like cross-section, dy = 0.00, 0.25, 0.50 dx)
+    hdims = (32, 16, 12)
+    hnx, hny, hnz = hdims
+    hdx, hdt, hu_inf = 0.04, 0.003, 1.2
+    heps = 0.65 * hdx
+    hcfg = (hdt, hdx, hu_inf, 0.65, 0.78, 0.58)
+    pdir_h = os.path.join(work_dir, "if_sdf_shifted_hull")
+    compile_pipeline(
+        lam_bin, IF_CORPUS,
+        "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:24,if5_sdf_vel_correct:1",
+        hnx * hny * hnz, pdir_h, build_metal=False,
+    )
+    pipe_h = os.path.join(pdir_h, "pipe_c")
+    hix, hiy, hiz = np.meshgrid(np.arange(hnx), np.arange(hny), np.arange(hnz), indexing="ij")
+    hx = (hix + 0.5) * hdx
+    hy = (hiy + 0.5) * hdx
+    hz = (hiz + 0.5) * hdx
+    hbc = np.zeros(hdims, dtype=np.float32)
+    for i in range(hnx):
+        sp = ((4 - i) / 4.0) ** 2 * 0.65 if i < 4 else (((i - (hnx - 5) + 1) / 5.0) ** 2 * 0.65 if i >= hnx - 5 else 0.0)
+        if sp > 0.0:
+            hbc[i, :, :] = sp
+    hbc[:, 0, :] = -1.0
+    hbc[:, -1, :] = -1.0
+    hbc[:, :, 0] = -1.0
+    hbc[:, :, -1] = -1.0
+    hfl = hbc > -0.5
+
+    hcx, hcz = 0.48 * hnx * hdx, 0.5 * hnz * hdx
+    a_h, b_h, c_h = 8.0 * hdx, 2.2 * hdx, 2.5 * hdx
+    fxs_sh = []
+    for dy_frac in (0.0, 0.25, 0.50):
+        hcy = (0.5 * hny + dy_frac) * hdx
+        xr = (hx - hcx) / a_h
+        yr = (hy - hcy) / b_h
+        zr = (hz - hcz) / c_h
+        k0 = np.sqrt(xr ** 2 + yr ** 2 + zr ** 2 + 1e-12)
+        k1 = np.sqrt((xr / a_h) ** 2 + (yr / b_h) ** 2 + (zr / c_h) ** 2 + 1e-12)
+        hphi = k0 * (k0 - 1.0) / k1
+        hsig = np.clip(0.5 - hphi / (2.0 * heps), 0.0, 1.0)
+        hchi = (hsig * hsig * (3.0 - 2.0 * hsig) * hfl).astype(np.float32)
+        hfl_act = hfl & (hphi > -0.45 * hdx)
+        hst = np.zeros(hdims + (12,), dtype=np.float32)
+        hst[..., 0] = hfl.astype(np.float32)
+        hst[..., 1] = np.where(hfl_act, 1.0e-4, 0.0).astype(np.float32)
+        hst[..., 2] = (GRAV * (hz - (hnz + 10) * hdx)).astype(np.float32)
+        hst[..., 3] = hbc
+        hst[..., 4] = hphi.astype(np.float32)
+        hst[..., 5] = hchi
+        hst[..., 6] = np.where(hfl_act, hu_inf, 0.0).astype(np.float32)
+        in_h = os.path.join(pdir_h, f"in_{dy_frac:.2f}.bin")
+        out_h = os.path.join(pdir_h, f"out_{dy_frac:.2f}.bin")
+        write_if_sdf_input(in_h, hst, hdims, hcfg)
+        subprocess.run([pipe_h, in_h, out_h, "60"], capture_output=True, text=True, check=True)
+        st_h = np.fromfile(out_h, dtype=np.float32).reshape(hdims + (12,))
+        assert np.all(np.isfinite(st_h)), f"Shifted hull dy={dy_frac}dx produced NaN/Inf"
+        d_h = run_if_sdf_diag_c(diag_dir, st_h, hdims, hcfg)
+        fxs_sh.append(d_h["fx"])
+        print(f"  [6c Shifted Slender Hull dy={dy_frac:.2f}dx] Fx={d_h['fx']:+.3f} N")
+    fx_spread = (max(fxs_sh) - min(fxs_sh)) / max(min(fxs_sh), 1e-6)
+    print(f"  [6c Shifted Hull Spread] Fx={[round(x, 3) for x in fxs_sh]}, spread={100*fx_spread:.1f}%")
+    assert min(fxs_sh) > 0.5, f"Unexpected tiny hull drag: Fx={fxs_sh}"
+    assert fx_spread < 0.20, f"Shifted slender hull sub-cell drag spread too large: {100*fx_spread:.1f}%"
+    print("  PASS: interFoam SDF thin-plate impermeability & shifted-hull consistency verified!\n")
+
+
 def main() -> None:
     lam_bin = find_lam_bin(ROOT)
     print(f"Using lam CLI: {lam_bin}\n")
@@ -699,6 +873,7 @@ def main() -> None:
         if_diag_dir = test_interfoam_sdf_newtons_third_law(lam_bin, work_dir)
         test_interfoam_sdf_coupled_conservation_and_stillwater(lam_bin, work_dir, if_diag_dir)
         test_shared_marin_accuracy_gate()
+        test_interfoam_sdf_thin_plate_and_shift(lam_bin, work_dir, if_diag_dir)
     print("ALL SDF + SPALDING PHYSICS TESTS PASSED!")
 
 

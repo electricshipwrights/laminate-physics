@@ -292,7 +292,7 @@
       "h105_dvol_pct_max": 0.50,
       "h105_ld_min": 0.85,
       "h105_ld_regression_min": 0.85,
-      "h105_ld_max": 2.5,
+      "h105_ld_max": 2.0,
       "wigley_dvol_pct_max": 0.10,
       "wigley_ct_min": 0.004,
       "wigley_ct_max": 0.016,

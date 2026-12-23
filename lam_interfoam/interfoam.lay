@@ -320,7 +320,8 @@ kernel def if1a_sdf_cicsam_limiters[N](
   cfg:  IfCfg,
 ): Buf[IfSdfCell, N] = {
   val nbr6 = pullNbr6(grid.view, dims)
-  val gsqBuf = grid.view.zip(nbr6).map { (c, n6) => ifSdfGsqCell(c, n6, cfg._1.im) }.toBuf
+  val phiNbr6_2 = pullNbr6K(grid.view.map { c => c._1._2.re }, dims, 2)
+  val gsqBuf = grid.view.zip(nbr6).zip(phiNbr6_2).map { (cn, p2) => ifSdfGsqCell(cn._1, cn._2, p2, cfg._1.im) }.toBuf
   val alphas = grid.view.map { c => c._1._1._1.re }
   val volFracs = grid.view.map { c => sdfCellVolFrac(c._1._2.im) }
 
@@ -338,7 +339,8 @@ kernel def if1b_sdf_cicsam_advance[N](
   cfg:  IfCfg,
 ): Buf[IfSdfCell, N] = {
   val nbr6 = pullNbr6(grid.view, dims)
-  val gsqBuf = grid.view.zip(nbr6).map { (c, n6) => ifSdfGsqCell(c, n6, cfg._1.im) }.toBuf
+  val phiNbr6_2 = pullNbr6K(grid.view.map { c => c._1._2.re }, dims, 2)
+  val gsqBuf = grid.view.zip(nbr6).zip(phiNbr6_2).map { (cn, p2) => ifSdfGsqCell(cn._1, cn._2, p2, cfg._1.im) }.toBuf
   val rView = grid.view.map { c => Complex(c._2._2.y, c._2._2.z) }
 
   val ex = ifSdfEastFluxView(grid, gsqBuf, dims, (1, 0, 0), 0, cfg)
@@ -355,7 +357,8 @@ kernel def if2_sdf_mom_sa_predict[N](
   cfg:  IfCfg,
 ): Buf[IfSdfCell, N] = {
   val nbr6 = pullNbr6(grid.view, dims)
-  grid.view.zip(nbr6).map { (c, n6) => if2SdfMomSaCell(c, n6, cfg) }.toBuf
+  val phiNbr6_2 = pullNbr6K(grid.view.map { c => c._1._2.re }, dims, 2)
+  grid.view.zip(nbr6).zip(phiNbr6_2).map { (cn, p2) => if2SdfMomSaCell(cn._1, cn._2, p2, cfg) }.toBuf
 }
 
 kernel def if2_sdf_mom_les_predict[N](
@@ -377,7 +380,8 @@ kernel def if3_sdf_prgh_rhs_init[N](
   cfg:  IfCfg,
 ): Buf[IfSdfCell, N] = {
   val nbr6 = pullNbr6(grid.view, dims)
-  grid.view.zip(nbr6).map { (c, n6) => if3SdfPrghRhsCell(c, n6, cfg) }.toBuf
+  val phiNbr6_2 = pullNbr6K(grid.view.map { c => c._1._2.re }, dims, 2)
+  grid.view.zip(nbr6).zip(phiNbr6_2).map { (cn, p2) => if3SdfPrghRhsCell(cn._1, cn._2, p2, cfg) }.toBuf
 }
 
 kernel def if4_sdf_prgh_poisson[N](
@@ -386,7 +390,8 @@ kernel def if4_sdf_prgh_poisson[N](
   cfg:  IfCfg,
 ): Buf[IfSdfCell, N] = {
   val nbr6 = pullNbr6(grid.view, dims)
-  grid.view.zip(nbr6).map { (c, n6) => if4SdfPrghPoissonCell(c, n6, cfg) }.toBuf
+  val phiNbr6_2 = pullNbr6K(grid.view.map { c => c._1._2.re }, dims, 2)
+  grid.view.zip(nbr6).zip(phiNbr6_2).map { (cn, p2) => if4SdfPrghPoissonCell(cn._1, cn._2, p2, cfg) }.toBuf
 }
 
 kernel def if5_sdf_vel_correct[N](
@@ -395,7 +400,8 @@ kernel def if5_sdf_vel_correct[N](
   cfg:  IfCfg,
 ): Buf[IfSdfCell, N] = {
   val nbr6 = pullNbr6(grid.view, dims)
-  grid.view.zip(nbr6).map { (c, n6) => if5SdfVelCorrectCell(c, n6, cfg) }.toBuf
+  val phiNbr6_2 = pullNbr6K(grid.view.map { c => c._1._2.re }, dims, 2)
+  grid.view.zip(nbr6).zip(phiNbr6_2).map { (cn, p2) => if5SdfVelCorrectCell(cn._1, cn._2, p2, cfg) }.toBuf
 }
 
 def ifSdfEastOpPhiBuf[N](
@@ -405,13 +411,18 @@ def ifSdfEastOpPhiBuf[N](
   ax:    I32,
   cfg:   IfCfg,
 ): Buf[Complex[F32], N] = {
+  val (dx, dy, dz) = delta
+  val phiLL = grid.view.map { c => c._1._2.re }.shift3d(dims, (-dx, -dy, -dz), Halo.Periodic)
   val cR = grid.view.shift3d(dims, delta, Halo.Periodic)
-  grid.view.zip(cR).map { (cl, cr) => ifSdfEastOpenAndPhi(cl, cr, ax, cfg) }.toBuf
+  val phiRR = grid.view.map { c => c._1._2.re }.shift3d(dims, (2 * dx, 2 * dy, 2 * dz), Halo.Periodic)
+  phiLL.zip(grid.view).zip(cR.zip(phiRR)).map { (pl, rp) =>
+    ifSdfEastOpenAndPhi(pl._1, pl._2, rp._1, rp._2, ax, cfg)
+  }.toBuf
 }
 
 // Consistent coupled SDF cut-cell VOF 2-subcycle advance + matched velocity correction from
 // post-Poisson state `(alpha^n, u*, p_rgh^n)`: freezes the solenoidal projected face Courant
-// flux ONCE with geometric cut-cell aperture `sdfFaceOpenVof`, divides flux divergence by cell fluid
+// flux ONCE with 4-point geometric cut-cell aperture `sdfFaceOpenVof4`, divides flux divergence by cell fluid
 // volume fraction `sdfCellVolFrac(chi) = max(1 - chi, 0.10)`, corrects velocity using `alpha^n`
 // with CFL-derived `uCap = 0.5 * dx / max(dt, 1e-12)`, and shifts `p_rgh` continuously across
 // the density change.
@@ -443,8 +454,9 @@ kernel def if5_sdf_vof_vel_step[N](
     if1bSdfAlphaSubstep(aCur, aN6, c, n6, dtot, dx)
   }.toBuf
 
-  grid.view.zip(nbr6).zip(a2.view).map { (cn, aNew) =>
-    if5SdfVofVelCombineCell(cn._1, cn._2, aNew, cfg)
+  val phiNbr6_2 = pullNbr6K(grid.view.map { c => c._1._2.re }, dims, 2)
+  grid.view.zip(nbr6).zip(phiNbr6_2.zip(a2.view)).map { (cn, pa) =>
+    if5SdfVofVelCombineCell(cn._1, cn._2, pa._1, pa._2, cfg)
   }.toBuf
 }
 
@@ -454,11 +466,13 @@ kernel def if6_sdf_two_phase_forces[N](
   cfg:  IfCfg,
 ): IfDiag6 = {
   val nbr6 = pullNbr6(grid.view, dims)
+  val phiNbr6_2 = pullNbr6K(grid.view.map { c => c._1._2.re }, dims, 2)
   val aEffBuf = grid.view.zip(nbr6).map { (c, n6) => if6SdfAlphaEffCell(c, n6, cfg._1.im) }.toBuf
   val aEffZp = aEffBuf.view.shift3d(dims, (0, 0, 1), Halo.Periodic)
   val zero6: IfDiag6 = (Complex(0.0, 0.0), (Complex(0.0, 0.0), Complex(0.0, 0.0)))
-  grid.view.zip(nbr6).zip(aEffBuf.view.zip(aEffZp)).map { (cn, ae) =>
-    if6SdfForceCell(cn._1, cn._2, ae._1, ae._2, cfg)
+  grid.view.zip(nbr6).zip(phiNbr6_2).zip(aEffBuf.view.zip(aEffZp)).map { (cnp, ae) =>
+    val ((c, n6), p2) = cnp
+    if6SdfForceCell(c, n6, p2, ae._1, ae._2, cfg)
   }.fold(zero6) { (a, b) =>
     (a._1 + b._1, (a._2._1 + b._2._1, a._2._2 + b._2._2))
   }
