@@ -910,7 +910,7 @@ const SOLVERS = [
       turb:     ["ok", "Switchable Vreman (2004) LES + Favre TVD-LW or stabilized SA-style URANS."],
       lift:     ["tr", "Captures shallow-submergence lift drop (-46%), though binary voxel walls limit absolute foil accuracy."],
       drag:     ["tr", "Spalding (1961) smooth-wall shear (exact Newton's 3rd law in if6_two_phase_forces) plus SDF cut-cell + Spalding pipeline (if0_sdf–if6_sdf) with 4-point geometric cut-face apertures and thin-body sealing (Wigley settled C_T ≈ 0.0053–0.0061 vs. an estimated 0.0049, sensitive to hull position on the grid; H105+strut settled L/D ≈ 0.97–1.25; neither shown to converge)."],
-      slam:     ["ok", "MARIN P1 impact peak, 25 ms averages: 8.93 kPa (LES, -8.5%) / 8.44 kPa (SA, -13.6%) vs. 9.76 kPa (plateau 0.51–0.56 kPa) with Spalding wall-law shear and MG-PCG."],
+      slam:     ["tr", "MARIN P1 impact peak, 25 ms averages: 8.93 kPa (LES, -8.5%) / 8.44 kPa (default SA, -13.6%, misses the 10% target) vs. 9.76 kPa (plateau 0.51–0.56 kPa) with Spalding wall-law shear and MG-PCG."],
       zeta:     ["ok", "MARIN wave gauges H4 (5.5–5.9 mm) & H2 (13.9–15.0 mm RMSE) with coupled VOF/projection, Spalding wall law & volume-drift checks."],
       val_efd:  ["ok", "Validated vs. official 1 kHz SPHERIC Test 2 / MARIN (Kleefsman 2005) 3D dam-break tank: H4 (5.5–5.9 mm RMSE), H2 (13.9–15.0 mm RMSE), 25 ms-average P1 peak 8.93 LES / 8.44 SA vs 9.76 kPa (-8.5% / -13.6%). Foil cases not yet EFD-validated."],
       val_ref:  ["ok", "2nd-order Stokes wave energy retention (97.7% over 3T w/ LES), volume conservation (1.5e-4), and C99/Metal parity (4.8e-7 on α)."],
