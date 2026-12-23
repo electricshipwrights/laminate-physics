@@ -1,0 +1,710 @@
+"""Starlark build & test rules for Laminate v2 solvers, kernels, pipelines, and Python tests."""
+
+LamLibraryInfo = provider(
+    doc = "Transitive Laminate `.lam`/`.lay` source files.",
+    fields = {
+        "srcs": "Direct `.lam`/`.lay` source files.",
+        "transitive_srcs": "Depset of all transitive `.lam`/`.lay` source files.",
+    },
+)
+
+LamPrebuiltInfo = provider(
+    doc = "Prebuilt relocatable Laminate kernel and pipeline runner directories.",
+    fields = {
+        "kernels": "Depset of structs describing prebuilt `lam_kernel` artifacts.",
+        "pipelines": "Depset of structs describing prebuilt `lam_pipeline` artifacts.",
+        "dirs": "Depset of output directory TreeArtifacts.",
+    },
+)
+
+def _shell_quote(s):
+    return "'" + s.replace("'", "'\"'\"'") + "'"
+
+def _write_runfiles_launcher(ctx, out_file, body_lines):
+    ws = ctx.workspace_name
+    script = "\n".join([
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'if [ -n "${TEST_SRCDIR:-}" ]; then',
+        '  RF="${TEST_SRCDIR}"',
+        'elif [ -n "${RUNFILES_DIR:-}" ]; then',
+        '  RF="${RUNFILES_DIR}"',
+        'elif [ -d "$0.runfiles" ]; then',
+        '  RF="$0.runfiles"',
+        "else",
+        '  echo "ERROR: could not locate Bazel runfiles directory" >&2',
+        "  exit 1",
+        "fi",
+        'WS="$RF/{ws}"'.format(ws = ws),
+        'cd "$WS"',
+        'export TMPDIR="${TEST_TMPDIR:-${TMPDIR:-/tmp}}"',
+    ] + body_lines) + "\n"
+    ctx.actions.write(output = out_file, content = script, is_executable = True)
+
+def _collect_lam_srcs(deps, direct = []):
+    return depset(
+        direct = direct,
+        transitive = [d[LamLibraryInfo].transitive_srcs for d in deps],
+    )
+
+# ---------------------------------------------------------------------------
+# 1. lam_library
+# ---------------------------------------------------------------------------
+
+def _lam_library_impl(ctx):
+    transitive = _collect_lam_srcs(ctx.attr.deps, direct = ctx.files.srcs)
+    return [
+        DefaultInfo(files = transitive),
+        LamLibraryInfo(srcs = ctx.files.srcs, transitive_srcs = transitive),
+    ]
+
+lam_library = rule(
+    implementation = _lam_library_impl,
+    attrs = {
+        "srcs": attr.label_list(allow_files = [".lam", ".lay"], mandatory = True),
+        "deps": attr.label_list(providers = [LamLibraryInfo]),
+    },
+)
+
+# ---------------------------------------------------------------------------
+# 2. lam_swift_compile (build action -> cached TreeArtifact)
+# ---------------------------------------------------------------------------
+
+def _lam_swift_compile_impl(ctx):
+    out_dir = ctx.actions.declare_directory(ctx.label.name + "_out")
+    lam_bin = ctx.executable._lam
+    corpus = ctx.file.corpus
+    inputs = depset(
+        direct = [ctx.file._laminate_toml, corpus],
+        transitive = [_collect_lam_srcs(ctx.attr.deps)],
+    )
+    ctx.actions.run(
+        executable = lam_bin,
+        arguments = ["compile", "-target", "swift", corpus.path, "-out", out_dir.path],
+        inputs = inputs,
+        outputs = [out_dir],
+        mnemonic = "LamSwiftCompile",
+        progress_message = "Compiling Swift 6 Metal bindings for %s" % corpus.short_path,
+    )
+    return [DefaultInfo(files = depset([out_dir]))]
+
+lam_swift_compile = rule(
+    implementation = _lam_swift_compile_impl,
+    attrs = {
+        "corpus": attr.label(allow_single_file = [".lay"], mandatory = True),
+        "deps": attr.label_list(providers = [LamLibraryInfo]),
+        "_lam": attr.label(
+            default = Label("@lam_compiler//:lam"),
+            allow_single_file = True,
+            executable = True,
+            cfg = "exec",
+        ),
+        "_laminate_toml": attr.label(
+            default = Label("//:laminate.toml"),
+            allow_single_file = True,
+        ),
+    },
+)
+
+# ---------------------------------------------------------------------------
+# 3. lam_kernel & lam_pipeline (build actions -> relocatable cached binaries)
+# ---------------------------------------------------------------------------
+
+def _lam_kernel_impl(ctx):
+    out_dir = ctx.actions.declare_directory(ctx.label.name + "_out")
+    lam_bin = ctx.executable._lam
+    corpus = ctx.file.corpus
+    tool = ctx.file._build_tool
+    lam_sim_py = ctx.file._lam_sim
+
+    inputs = depset(
+        direct = [ctx.file._laminate_toml, lam_bin, corpus, tool, lam_sim_py],
+        transitive = [_collect_lam_srcs(ctx.attr.deps)],
+    )
+    args = ctx.actions.args()
+    args.add(tool.path)
+    args.add("kernel")
+    args.add("--lam", lam_bin.path)
+    args.add("--corpus", corpus.path)
+    args.add("--entry", ctx.attr.entry)
+    args.add("--out", out_dir.path)
+    args.add("--io-dtype", ctx.attr.io_dtype)
+    if ctx.attr.dims:
+        args.add("--dims", ctx.attr.dims)
+    if ctx.attr.allow_cli_dims:
+        args.add("--allow-cli-dims")
+    if ctx.attr.build_sim:
+        args.add("--build-sim")
+    if ctx.attr.build_metal:
+        args.add("--build-metal")
+
+    ctx.actions.run(
+        executable = "python3",
+        arguments = [args],
+        inputs = inputs,
+        outputs = [out_dir],
+        mnemonic = "LamKernelCompile",
+        progress_message = "Compiling Laminate kernel %s:%s (%s)" % (
+            corpus.short_path,
+            ctx.attr.entry,
+            ctx.attr.io_dtype,
+        ),
+    )
+
+    meta = struct(
+        corpus = corpus.short_path,
+        entry = ctx.attr.entry,
+        dims = ctx.attr.dims,
+        io_dtype = ctx.attr.io_dtype,
+        allow_cli_dims = ctx.attr.allow_cli_dims,
+        build_sim = ctx.attr.build_sim,
+        has_metal = ctx.attr.build_metal,
+        dir_short_path = out_dir.short_path,
+    )
+    return [
+        DefaultInfo(files = depset([out_dir])),
+        LamPrebuiltInfo(
+            kernels = depset([meta]),
+            pipelines = depset([]),
+            dirs = depset([out_dir]),
+        ),
+    ]
+
+lam_kernel = rule(
+    implementation = _lam_kernel_impl,
+    attrs = {
+        "corpus": attr.label(allow_single_file = [".lay"], mandatory = True),
+        "deps": attr.label_list(providers = [LamLibraryInfo]),
+        "entry": attr.string(mandatory = True),
+        "dims": attr.string(default = ""),
+        "io_dtype": attr.string(default = "f32", values = ["f32", "f64"]),
+        "allow_cli_dims": attr.bool(default = False),
+        "build_sim": attr.bool(default = False),
+        "build_metal": attr.bool(default = False),
+        "_lam": attr.label(
+            default = Label("@lam_compiler//:lam"),
+            allow_single_file = True,
+            executable = True,
+            cfg = "exec",
+        ),
+        "_laminate_toml": attr.label(
+            default = Label("//:laminate.toml"),
+            allow_single_file = True,
+        ),
+        "_build_tool": attr.label(
+            default = Label("//bazel:lam_build_tool.py"),
+            allow_single_file = True,
+        ),
+        "_lam_sim": attr.label(
+            default = Label("//scripts:lam_sim.py"),
+            allow_single_file = True,
+        ),
+    },
+)
+
+def _lam_pipeline_impl(ctx):
+    out_dir = ctx.actions.declare_directory(ctx.label.name + "_out")
+    lam_bin = ctx.executable._lam
+    corpus = ctx.file.corpus
+    tool = ctx.file._build_tool
+    lam_sim_py = ctx.file._lam_sim
+
+    inputs = depset(
+        direct = [ctx.file._laminate_toml, lam_bin, corpus, tool, lam_sim_py],
+        transitive = [_collect_lam_srcs(ctx.attr.deps)],
+    )
+    args = ctx.actions.args()
+    args.add(tool.path)
+    args.add("pipeline")
+    args.add("--lam", lam_bin.path)
+    args.add("--corpus", corpus.path)
+    args.add("--schedule", ctx.attr.schedule)
+    args.add("--n-cells", str(ctx.attr.n_cells))
+    args.add("--out", out_dir.path)
+    if ctx.attr.build_metal:
+        args.add("--build-metal")
+
+    ctx.actions.run(
+        executable = "python3",
+        arguments = [args],
+        inputs = inputs,
+        outputs = [out_dir],
+        mnemonic = "LamPipelineCompile",
+        progress_message = "Compiling Laminate pipeline %s (N=%d)" % (
+            corpus.short_path,
+            ctx.attr.n_cells,
+        ),
+    )
+
+    meta = struct(
+        corpus = corpus.short_path,
+        schedule = ctx.attr.schedule,
+        n_cells = ctx.attr.n_cells,
+        has_metal = ctx.attr.build_metal,
+        dir_short_path = out_dir.short_path,
+    )
+    return [
+        DefaultInfo(files = depset([out_dir])),
+        LamPrebuiltInfo(
+            kernels = depset([]),
+            pipelines = depset([meta]),
+            dirs = depset([out_dir]),
+        ),
+    ]
+
+lam_pipeline = rule(
+    implementation = _lam_pipeline_impl,
+    attrs = {
+        "corpus": attr.label(allow_single_file = [".lay"], mandatory = True),
+        "deps": attr.label_list(providers = [LamLibraryInfo]),
+        "schedule": attr.string(mandatory = True),
+        "n_cells": attr.int(mandatory = True),
+        "build_metal": attr.bool(default = False),
+        "_lam": attr.label(
+            default = Label("@lam_compiler//:lam"),
+            allow_single_file = True,
+            executable = True,
+            cfg = "exec",
+        ),
+        "_laminate_toml": attr.label(
+            default = Label("//:laminate.toml"),
+            allow_single_file = True,
+        ),
+        "_build_tool": attr.label(
+            default = Label("//bazel:lam_build_tool.py"),
+            allow_single_file = True,
+        ),
+        "_lam_sim": attr.label(
+            default = Label("//scripts:lam_sim.py"),
+            allow_single_file = True,
+        ),
+    },
+)
+
+# ---------------------------------------------------------------------------
+# 4. Corpus verification test rules
+# ---------------------------------------------------------------------------
+
+def _lam_corpus_test_impl(ctx):
+    exe = ctx.actions.declare_file(ctx.label.name + "_run.sh")
+    lam_bin = ctx.executable._lam
+    runner = ctx.file._runner
+    corpus = ctx.file.corpus
+    problems = ctx.file.problems
+
+    _write_runfiles_launcher(ctx, exe, [
+        "exec python3 {runner} check --lam {lam} --corpus {corpus} --problems {problems} --backend {backend}".format(
+            runner = _shell_quote(runner.short_path),
+            lam = _shell_quote(lam_bin.short_path),
+            corpus = _shell_quote(corpus.short_path),
+            problems = _shell_quote(problems.short_path),
+            backend = _shell_quote(ctx.attr.backend),
+        ),
+    ])
+
+    runfiles_depset = depset(
+        direct = [ctx.file._laminate_toml, lam_bin, runner, corpus, problems],
+        transitive = [_collect_lam_srcs(ctx.attr.deps)],
+    )
+    return [DefaultInfo(
+        executable = exe,
+        runfiles = ctx.runfiles(transitive_files = runfiles_depset),
+    )]
+
+lam_corpus_test = rule(
+    implementation = _lam_corpus_test_impl,
+    test = True,
+    attrs = {
+        "corpus": attr.label(allow_single_file = [".lay"], mandatory = True),
+        "problems": attr.label(allow_single_file = [".json"], mandatory = True),
+        "deps": attr.label_list(providers = [LamLibraryInfo]),
+        "backend": attr.string(
+            default = "vm",
+            values = ["vm", "c", "c-emu", "metal", "both", "all"],
+        ),
+        "_lam": attr.label(
+            default = Label("@lam_compiler//:lam"),
+            allow_single_file = True,
+            executable = True,
+            cfg = "exec",
+        ),
+        "_laminate_toml": attr.label(
+            default = Label("//:laminate.toml"),
+            allow_single_file = True,
+        ),
+        "_runner": attr.label(
+            default = Label("//bazel:lam_test_runner.py"),
+            allow_single_file = True,
+        ),
+    },
+)
+
+def _lam_grad_test_impl(ctx):
+    exe = ctx.actions.declare_file(ctx.label.name + "_run.sh")
+    lam_bin = ctx.executable._lam
+    runner = ctx.file._runner
+    corpus = ctx.file.corpus
+    problems = ctx.file.problems
+
+    _write_runfiles_launcher(ctx, exe, [
+        "exec python3 {runner} grad --lam {lam} --corpus {corpus} --problems {problems} --backend {backend}".format(
+            runner = _shell_quote(runner.short_path),
+            lam = _shell_quote(lam_bin.short_path),
+            corpus = _shell_quote(corpus.short_path),
+            problems = _shell_quote(problems.short_path),
+            backend = _shell_quote(ctx.attr.backend),
+        ),
+    ])
+
+    runfiles_depset = depset(
+        direct = [ctx.file._laminate_toml, lam_bin, runner, corpus, problems],
+        transitive = [_collect_lam_srcs(ctx.attr.deps)],
+    )
+    return [DefaultInfo(
+        executable = exe,
+        runfiles = ctx.runfiles(transitive_files = runfiles_depset),
+    )]
+
+lam_grad_test = rule(
+    implementation = _lam_grad_test_impl,
+    test = True,
+    attrs = {
+        "corpus": attr.label(allow_single_file = [".lay"], mandatory = True),
+        "problems": attr.label(allow_single_file = [".json"], mandatory = True),
+        "deps": attr.label_list(providers = [LamLibraryInfo]),
+        "backend": attr.string(default = "c", values = ["vm", "c", "c-emu", "metal"]),
+        "_lam": attr.label(
+            default = Label("@lam_compiler//:lam"),
+            allow_single_file = True,
+            executable = True,
+            cfg = "exec",
+        ),
+        "_laminate_toml": attr.label(
+            default = Label("//:laminate.toml"),
+            allow_single_file = True,
+        ),
+        "_runner": attr.label(
+            default = Label("//bazel:lam_test_runner.py"),
+            allow_single_file = True,
+        ),
+    },
+)
+
+def _lam_compile_only_test_impl(ctx):
+    exe = ctx.actions.declare_file(ctx.label.name + "_run.sh")
+    lam_bin = ctx.executable._lam
+    runner = ctx.file._runner
+    corpus = ctx.file.corpus
+
+    _write_runfiles_launcher(ctx, exe, [
+        "exec python3 {runner} compile_only --lam {lam} --corpus {corpus} --backend {backend}".format(
+            runner = _shell_quote(runner.short_path),
+            lam = _shell_quote(lam_bin.short_path),
+            corpus = _shell_quote(corpus.short_path),
+            backend = _shell_quote(ctx.attr.backend),
+        ),
+    ])
+
+    runfiles_depset = depset(
+        direct = [ctx.file._laminate_toml, lam_bin, runner, corpus],
+        transitive = [_collect_lam_srcs(ctx.attr.deps)],
+    )
+    return [DefaultInfo(
+        executable = exe,
+        runfiles = ctx.runfiles(transitive_files = runfiles_depset),
+    )]
+
+lam_compile_only_test = rule(
+    implementation = _lam_compile_only_test_impl,
+    test = True,
+    attrs = {
+        "corpus": attr.label(allow_single_file = [".lay"], mandatory = True),
+        "deps": attr.label_list(providers = [LamLibraryInfo]),
+        "backend": attr.string(default = "vm", values = ["vm", "c"]),
+        "_lam": attr.label(
+            default = Label("@lam_compiler//:lam"),
+            allow_single_file = True,
+            executable = True,
+            cfg = "exec",
+        ),
+        "_laminate_toml": attr.label(
+            default = Label("//:laminate.toml"),
+            allow_single_file = True,
+        ),
+        "_runner": attr.label(
+            default = Label("//bazel:lam_test_runner.py"),
+            allow_single_file = True,
+        ),
+    },
+)
+
+def _lam_swift_test_impl(ctx):
+    exe = ctx.actions.declare_file(ctx.label.name + "_run.sh")
+    runner = ctx.file._runner
+    corpus = ctx.file.corpus
+    swift_files = ctx.files.swift_dir
+    if len(swift_files) != 1:
+        fail("swift_dir must produce exactly one output directory")
+    swift_dir = swift_files[0]
+
+    _write_runfiles_launcher(ctx, exe, [
+        "exec python3 {runner} swift_verify --swift-dir {sdir} --corpus {corpus}".format(
+            runner = _shell_quote(runner.short_path),
+            sdir = _shell_quote(swift_dir.short_path),
+            corpus = _shell_quote(corpus.short_path),
+        ),
+    ])
+
+    runfiles_depset = depset(direct = [runner, corpus, swift_dir])
+    return [DefaultInfo(
+        executable = exe,
+        runfiles = ctx.runfiles(transitive_files = runfiles_depset),
+    )]
+
+lam_swift_test = rule(
+    implementation = _lam_swift_test_impl,
+    test = True,
+    attrs = {
+        "corpus": attr.label(allow_single_file = [".lay"], mandatory = True),
+        "swift_dir": attr.label(mandatory = True),
+        "_runner": attr.label(
+            default = Label("//bazel:lam_test_runner.py"),
+            allow_single_file = True,
+        ),
+    },
+)
+
+# ---------------------------------------------------------------------------
+# 5. lam_py_test & lam_py_binary (with automatic LAM_BIN & LAM_PREBUILT_MANIFEST)
+# ---------------------------------------------------------------------------
+
+def _lam_py_common_impl(ctx):
+    exe = ctx.actions.declare_file(ctx.label.name + "_run.sh")
+    script = ctx.file.script
+
+    kernels_list = []
+    pipelines_list = []
+    prebuilt_dirs = []
+    for p in ctx.attr.prebuilt:
+        info = p[LamPrebuiltInfo]
+        prebuilt_dirs.append(info.dirs)
+        for k in info.kernels.to_list():
+            kernels_list.append({
+                "corpus": k.corpus,
+                "entry": k.entry,
+                "dims": k.dims,
+                "io_dtype": k.io_dtype,
+                "allow_cli_dims": k.allow_cli_dims,
+                "build_sim": k.build_sim,
+                "has_metal": k.has_metal,
+                "dir": k.dir_short_path,
+            })
+        for pl in info.pipelines.to_list():
+            pipelines_list.append({
+                "corpus": pl.corpus,
+                "schedule": pl.schedule,
+                "n_cells": pl.n_cells,
+                "has_metal": pl.has_metal,
+                "dir": pl.dir_short_path,
+            })
+
+    direct_files = [ctx.file._laminate_toml, script] + ctx.files.data
+    body = []
+
+    if ctx.attr.needs_lam:
+        lam_bin = ctx.executable._lam
+        direct_files.append(lam_bin)
+        body.append('export LAM_BIN="$WS/{lam}"'.format(lam = lam_bin.short_path))
+
+    if kernels_list or pipelines_list:
+        manifest = ctx.actions.declare_file(ctx.label.name + "_prebuilt_manifest.json")
+        ctx.actions.write(
+            output = manifest,
+            content = json.encode_indent({
+                "kernels": kernels_list,
+                "pipelines": pipelines_list,
+            }) + "\n",
+        )
+        direct_files.append(manifest)
+        body.append('export LAM_PREBUILT_MANIFEST="$WS/{m}"'.format(m = manifest.short_path))
+
+    body.append('export LAMINATE_CACHE_DIR="${TEST_TMPDIR:-${TMPDIR:-/tmp}}/lam_cache"')
+    body.append('export PYTHONDONTWRITEBYTECODE=1')
+
+    for k, v in sorted(ctx.attr.env.items()):
+        body.append("export {k}={v}".format(k = k, v = _shell_quote(v)))
+
+    extra_args = " ".join([
+        _shell_quote(a).replace("{TEST_TMPDIR}", "'\"${TEST_TMPDIR:-${TMPDIR:-/tmp}}\"'")
+        for a in ctx.attr.script_args
+    ])
+    cmd = 'exec python3 "$WS/{script}"'.format(script = script.short_path)
+    if extra_args:
+        cmd += " " + extra_args
+    cmd += ' "$@"'
+    body.append(cmd)
+
+    _write_runfiles_launcher(ctx, exe, body)
+
+    runfiles_depset = depset(
+        direct = direct_files,
+        transitive = [_collect_lam_srcs(ctx.attr.lam_deps)] + prebuilt_dirs,
+    )
+    return [DefaultInfo(
+        executable = exe,
+        runfiles = ctx.runfiles(transitive_files = runfiles_depset),
+    )]
+
+_LAM_PY_ATTRS = {
+    "script": attr.label(allow_single_file = [".py"], mandatory = True),
+    "script_args": attr.string_list(default = []),
+    "data": attr.label_list(allow_files = True),
+    "lam_deps": attr.label_list(providers = [LamLibraryInfo]),
+    "prebuilt": attr.label_list(providers = [LamPrebuiltInfo]),
+    "env": attr.string_dict(default = {}),
+    "needs_lam": attr.bool(default = True),
+    "_lam": attr.label(
+        default = Label("@lam_compiler//:lam"),
+        allow_single_file = True,
+        executable = True,
+        cfg = "exec",
+    ),
+    "_laminate_toml": attr.label(
+        default = Label("//:laminate.toml"),
+        allow_single_file = True,
+    ),
+}
+
+lam_py_test = rule(
+    implementation = _lam_py_common_impl,
+    test = True,
+    attrs = _LAM_PY_ATTRS,
+)
+
+lam_py_binary = rule(
+    implementation = _lam_py_common_impl,
+    executable = True,
+    attrs = _LAM_PY_ATTRS,
+)
+
+# ---------------------------------------------------------------------------
+# 6. High-level macro: lam_corpus
+# ---------------------------------------------------------------------------
+
+def lam_corpus(
+        name,
+        lay,
+        lam = None,
+        problems = None,
+        deps = [],
+        has_grad = False,
+        grad_slow = False,
+        has_c_emu = False,
+        compile_only = False,
+        vm_size = "small",
+        c_size = "medium",
+        metal_size = "medium",
+        grad_size = "large",
+        c_timeout = "moderate",
+        grad_timeout = "long",
+        extra_tags = []):
+    """Declares a Laminate corpus library and its VM, C99, Metal, @grad, and Swift targets."""
+    srcs = [lay] + ([lam] if lam else [])
+    lib_name = name + "_lib"
+
+    lam_library(
+        name = lib_name,
+        srcs = srcs,
+        deps = deps,
+        visibility = ["//visibility:public"],
+    )
+
+    if compile_only:
+        lam_compile_only_test(
+            name = name + "_vm_test",
+            corpus = lay,
+            deps = [":" + lib_name],
+            backend = "vm",
+            tags = ["fast", "primal", "vm"] + extra_tags,
+            size = "small",
+        )
+        lam_compile_only_test(
+            name = name + "_c_test",
+            corpus = lay,
+            deps = [":" + lib_name],
+            backend = "c",
+            tags = ["primal", "c99"] + extra_tags,
+            size = "medium",
+        )
+    else:
+        if problems == None:
+            fail("lam_corpus(%s) requires `problems` unless `compile_only = True`" % name)
+
+        lam_corpus_test(
+            name = name + "_vm_test",
+            corpus = lay,
+            problems = problems,
+            deps = [":" + lib_name],
+            backend = "vm",
+            tags = ["fast", "primal", "vm"] + extra_tags,
+            size = vm_size,
+        )
+        lam_corpus_test(
+            name = name + "_c_test",
+            corpus = lay,
+            problems = problems,
+            deps = [":" + lib_name],
+            backend = "both",
+            tags = ["primal", "c99"] + extra_tags,
+            size = c_size,
+            timeout = c_timeout,
+        )
+        lam_corpus_test(
+            name = name + "_metal_test",
+            corpus = lay,
+            problems = problems,
+            deps = [":" + lib_name],
+            backend = "metal",
+            tags = ["metal", "no-sandbox", "exclusive-if-local"] + extra_tags,
+            size = metal_size,
+            target_compatible_with = ["@platforms//os:macos"],
+        )
+
+        if has_c_emu:
+            lam_corpus_test(
+                name = name + "_c_emu_test",
+                corpus = lay,
+                problems = problems,
+                deps = [":" + lib_name],
+                backend = "c-emu",
+                tags = ["c-emu", "c99"] + extra_tags,
+                size = "large",
+                timeout = "long",
+            )
+
+        if has_grad:
+            grad_tags = ["grad"] + (["slow"] if grad_slow else []) + extra_tags
+            lam_grad_test(
+                name = name + "_grad_test",
+                corpus = lay,
+                problems = problems,
+                deps = [":" + lib_name],
+                backend = "c",
+                tags = grad_tags,
+                size = grad_size,
+                timeout = grad_timeout,
+            )
+
+    lam_swift_compile(
+        name = name + "_swift",
+        corpus = lay,
+        deps = [":" + lib_name],
+        visibility = ["//visibility:public"],
+    )
+    lam_swift_test(
+        name = name + "_swift_test",
+        corpus = lay,
+        swift_dir = ":" + name + "_swift",
+        tags = ["swift"] + extra_tags,
+        size = "small",
+    )

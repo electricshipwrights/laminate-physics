@@ -1,0 +1,78 @@
+load("//bazel:lam.bzl", "lam_corpus", "lam_kernel")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "build_sync_srcs",
+    srcs = glob(["*.lam", "*.lay", "BUILD.bazel"]),
+    visibility = ["//bazel:__pkg__"],
+)
+
+lam_corpus(
+    name = "froude",
+    lay = "froude.lay",
+    lam = "froude.lam",
+    problems = "problems.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:panels",
+        "//stdlib:vec",
+    ],
+    has_grad = True,
+)
+
+lam_corpus(
+    name = "froude_stage1",
+    lay = "froude_stage1.lay",
+    lam = "froude_stage1.lam",
+    problems = "problems_stage1.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:panels",
+        "//stdlib:vec",
+    ],
+    has_grad = False,
+)
+
+# Prebuilt C99 f64 kernel runners for M1 analytic validation & Stage-1 G7
+[
+    lam_kernel(
+        name = entry + "_f64",
+        corpus = "froude.lay",
+        deps = [":froude_lib"],
+        entry = entry,
+        io_dtype = "f64",
+        allow_cli_dims = True,
+    )
+    for entry in [
+        "f2_katz_plotkin_4img",
+        "f7_quad_1img",
+        "f8_quad_1img_jac",
+        "f9_wake_1img_jac",
+    ]
+]
+
+[
+    lam_kernel(
+        name = name + "_g7",
+        corpus = "froude_stage1.lay",
+        deps = [":froude_stage1_lib"],
+        entry = entry,
+        dims = dims,
+        io_dtype = "f64",
+        allow_cli_dims = True,
+    )
+    for name, entry, dims in [
+        ("body_primal_far_4img", "bodyPrimalFar4Img", "M=48,N=6"),
+        ("body_primal_near_pairs", "bodyPrimalNearPairs", "M=48,N=6,K=64"),
+        ("body_dual3_far_4img", "bodyDual3Far4Img", "M=48,N=6"),
+        ("body_dual3_near_pairs", "bodyDual3NearPairs", "M=48,N=6,K=64"),
+        ("wake_primal_4img", "wakePrimal4Img", "M=24,W=6"),
+        ("wake_dual3_4img", "wakeDual3_4Img", "M=24,W=6"),
+    ]
+]
+
+exports_files([
+    "problems.json",
+    "problems_stage1.json",
+])

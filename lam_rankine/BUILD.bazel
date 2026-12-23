@@ -1,0 +1,42 @@
+load("//bazel:lam.bzl", "lam_corpus", "lam_kernel")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "build_sync_srcs",
+    srcs = glob(["*.lam", "*.lay", "BUILD.bazel"]),
+    visibility = ["//bazel:__pkg__"],
+)
+
+lam_corpus(
+    name = "rankine",
+    lay = "rankine.lay",
+    lam = "rankine.lam",
+    problems = "problems.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:panels",
+        "//stdlib:vec",
+    ],
+    has_grad = True,
+)
+
+# Prebuilt C99 f64 kernel runners for M2 Rankine regression suite
+[
+    lam_kernel(
+        name = entry + "_f64",
+        corpus = "rankine.lay",
+        deps = [":rankine_lib"],
+        entry = entry,
+        io_dtype = "f64",
+        allow_cli_dims = True,
+    )
+    for entry in [
+        "r2_build_dawson_block",
+        "r3_rankine_fs_solve",
+        "r4_rankine_fs_loads",
+        "r5_rankine_equilibrium",
+    ]
+]
+
+exports_files(["problems.json"])

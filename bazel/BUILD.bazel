@@ -1,0 +1,33 @@
+load("//bazel:lam.bzl", "lam_py_test")
+
+exports_files([
+    "lam.bzl",
+    "lam_repo.bzl",
+    "lam_build_tool.py",
+    "lam_test_runner.py",
+    "check_build_sync.py",
+])
+
+lam_py_test(
+    name = "build_graph_sync_test",
+    script = "check_build_sync.py",
+    needs_lam = False,
+    size = "small",
+    tags = ["fast"],
+    data = [
+        "//stdlib:build_sync_srcs",
+        "//lam_ad:build_sync_srcs",
+        "//lam_froude:build_sync_srcs",
+        "//lam_hydro:build_sync_srcs",
+        "//lam_interfoam:build_sync_srcs",
+        "//lam_kochin:build_sync_srcs",
+        "//lam_les:build_sync_srcs",
+        "//lam_rankine:build_sync_srcs",
+        "//lam_sdf_brick:build_sync_srcs",
+        "//lam_sdf_foil:build_sync_srcs",
+        "//lam_seakeeping:build_sync_srcs",
+        "//lam_urans:build_sync_srcs",
+        "//lam_vof:build_sync_srcs",
+        "//lam_wave_ib:build_sync_srcs",
+    ],
+)

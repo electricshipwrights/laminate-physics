@@ -1,0 +1,108 @@
+load("//bazel:lam.bzl", "lam_corpus", "lam_library")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "build_sync_srcs",
+    srcs = glob(["*.lam", "*.lay", "BUILD.bazel"]),
+    visibility = ["//bazel:__pkg__"],
+)
+
+lam_library(
+    name = "core",
+    srcs = ["core.lam"],
+)
+
+lam_library(
+    name = "stencil3d",
+    srcs = ["stencil3d.lay"],
+)
+
+lam_library(
+    name = "vec",
+    srcs = ["vec.lam"],
+    deps = [":core"],
+)
+
+lam_library(
+    name = "rootfind",
+    srcs = ["rootfind.lam"],
+    deps = [":core"],
+)
+
+lam_library(
+    name = "waves",
+    srcs = ["waves.lam"],
+    deps = [":core", ":vec"],
+)
+
+lam_library(
+    name = "panels",
+    srcs = ["panels.lam", "panels.lay"],
+    deps = [":core", ":vec"],
+)
+
+lam_library(
+    name = "turbulence",
+    srcs = ["turbulence.lam"],
+    deps = [":core", ":vec"],
+)
+
+lam_library(
+    name = "rigid6dof",
+    srcs = ["rigid6dof.lam", "rigid6dof.lay"],
+    deps = [":core", ":vec"],
+)
+
+lam_library(
+    name = "vof",
+    srcs = ["vof.lam", "vof.lay"],
+    deps = [":core", ":stencil3d", ":vec"],
+)
+
+lam_library(
+    name = "cutcell",
+    srcs = ["cutcell.lay"],
+    deps = [":core", ":stencil3d", ":vec"],
+)
+
+lam_library(
+    name = "sdf_brick",
+    srcs = ["sdf_brick.lam", "sdf_brick.lay"],
+    deps = [":core", ":vec"],
+)
+
+lam_library(
+    name = "sdf_foil",
+    srcs = ["sdf_foil.lam", "sdf_foil.lay"],
+    deps = [":core", ":sdf_brick", ":vec"],
+)
+
+lam_library(
+    name = "lbm",
+    srcs = ["lbm.lam", "lbm.lay"],
+    deps = [":core", ":sdf_brick", ":sdf_foil", ":stencil3d", ":vec"],
+)
+
+lam_corpus(
+    name = "tests",
+    lay = "tests.lay",
+    lam = "tests.lam",
+    problems = "problems.json",
+    deps = [
+        ":core",
+        ":cutcell",
+        ":lbm",
+        ":panels",
+        ":rigid6dof",
+        ":rootfind",
+        ":stencil3d",
+        ":turbulence",
+        ":vec",
+        ":vof",
+        ":waves",
+    ],
+    has_grad = True,
+)
+
+exports_files(["problems.json"])

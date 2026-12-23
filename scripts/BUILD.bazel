@@ -1,0 +1,370 @@
+load("//bazel:lam.bzl", "lam_py_binary", "lam_py_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "lam_sim.py",
+    "lam_cli.py",
+    "lam_cache.py",
+    "surface_nets_3d.c",
+])
+
+filegroup(
+    name = "all_scripts",
+    srcs = glob(["*.py", "*.c"]),
+)
+
+_ALL_CORPORA_LIBS = [
+    "//stdlib:tests_lib",
+    "//lam_ad:kochin_ad_lib",
+    "//lam_froude:froude_lib",
+    "//lam_froude:froude_stage1_lib",
+    "//lam_hydro:hydrostatics_lib",
+    "//lam_interfoam:interfoam_lib",
+    "//lam_kochin:kochin_lib",
+    "//lam_les:les_lib",
+    "//lam_rankine:rankine_lib",
+    "//lam_sdf_brick:sdf_brick_test_lib",
+    "//lam_sdf_brick:sdf_raymarch_lib",
+    "//lam_sdf_foil:sdf_foil_test_lib",
+    "//lam_seakeeping:seakeeping_lib",
+    "//lam_urans:urans_lib",
+    "//lam_vof:vof3d_lib",
+    "//lam_wave_ib:wave_ib_lib",
+]
+
+_ALL_PROBLEMS = [
+    "//stdlib:problems.json",
+    "//lam_ad:problems.json",
+    "//lam_froude:problems.json",
+    "//lam_froude:problems_stage1.json",
+    "//lam_hydro:problems.json",
+    "//lam_interfoam:problems.json",
+    "//lam_kochin:problems.json",
+    "//lam_les:problems.json",
+    "//lam_rankine:problems.json",
+    "//lam_sdf_brick:problems.json",
+    "//lam_sdf_foil:problems.json",
+    "//lam_seakeeping:problems.json",
+    "//lam_urans:problems.json",
+    "//lam_vof:problems.json",
+    "//lam_wave_ib:problems.json",
+]
+
+# ---------------------------------------------------------------------------
+# Focused Python tests (`scripts/test_*.py`)
+# ---------------------------------------------------------------------------
+
+lam_py_test(
+    name = "test_hydro_p1_9",
+    script = "test_hydro_p1_9.py",
+    data = [":all_scripts"],
+    lam_deps = ["//lam_hydro:hydrostatics_lib"],
+    prebuilt = [
+        "//lam_hydro:m2_hull_equilibrium_f64",
+        "//lam_hydro:g5_batch_2dof_eq_f64",
+        "//lam_hydro:g6_free_trim_stability_f64",
+    ],
+    size = "medium",
+    tags = ["focused", "c99"],
+)
+
+lam_py_test(
+    name = "test_interfoam_p0_3",
+    script = "test_interfoam_p0_3.py",
+    data = [":all_scripts"],
+    lam_deps = [
+        "//lam_interfoam:interfoam_lib",
+        "//lam_seakeeping:seakeeping_lib",
+    ],
+    prebuilt = [
+        "//lam_interfoam:pipe_p0_3_legacy_old_sa",
+        "//lam_interfoam:pipe_p0_3_legacy_new_sa",
+        "//lam_interfoam:pipe_p0_3_fixed_sa",
+        "//lam_interfoam:pipe_p0_3_fixed_les",
+        "//lam_seakeeping:pipe_p0_3_sk_n576",
+    ],
+    size = "large",
+    timeout = "long",
+    tags = ["focused", "c99"],
+)
+
+lam_py_test(
+    name = "test_interfoam_p1_2_cfl",
+    script = "test_interfoam_p1_2_cfl.py",
+    data = [":all_scripts"],
+    lam_deps = ["//lam_interfoam:interfoam_lib"],
+    prebuilt = [
+        "//lam_interfoam:if5_vof_vel_step_n256",
+        "//lam_interfoam:pipe_p1_2_n256",
+        "//lam_interfoam:if5_vel_correct_n128",
+        "//lam_interfoam:if5_vof_vel_step_n128",
+    ],
+    size = "medium",
+    tags = ["focused", "c99"],
+)
+
+lam_py_test(
+    name = "test_interfoam_p1_3_5",
+    script = "test_interfoam_p1_3_5.py",
+    data = [":all_scripts"],
+    lam_deps = ["//lam_interfoam:interfoam_lib"],
+    size = "large",
+    timeout = "long",
+    tags = ["focused", "c99"],
+)
+
+lam_py_test(
+    name = "test_p2_7_cache_and_wake",
+    script = "test_p2_7_cache_and_wake.py",
+    data = [
+        ":all_scripts",
+        "//validation:all_data",
+    ],
+    lam_deps = [
+        "//lam_ad:kochin_ad_lib",
+        "//stdlib:tests_lib",
+    ],
+    size = "small",
+    tags = ["fast", "focused"],
+)
+
+lam_py_test(
+    name = "test_sdf_spalding_physics",
+    script = "test_sdf_spalding_physics.py",
+    data = [":all_scripts"],
+    lam_deps = [
+        "//lam_interfoam:interfoam_lib",
+        "//lam_les:les_lib",
+        "//lam_urans:urans_lib",
+    ],
+    size = "large",
+    timeout = "long",
+    tags = ["focused", "c99"],
+)
+
+lam_py_test(
+    name = "test_seakeeping_6dof",
+    script = "test_seakeeping_6dof.py",
+    data = [":all_scripts"],
+    needs_lam = False,
+    size = "small",
+    tags = ["fast", "focused"],
+)
+
+lam_py_test(
+    name = "test_seakeeping_p1_6",
+    script = "test_seakeeping_p1_6.py",
+    data = [":all_scripts"],
+    lam_deps = ["//lam_seakeeping:seakeeping_lib"],
+    size = "large",
+    timeout = "long",
+    tags = ["focused", "c99"],
+)
+
+lam_py_test(
+    name = "test_surface_nets_3d",
+    script = "test_surface_nets_3d.py",
+    data = [
+        ":all_scripts",
+        "//lam_interfoam:marin_spheric_test2_exp.json",
+    ],
+    needs_lam = False,
+    size = "small",
+    tags = ["fast", "focused"],
+)
+
+lam_py_test(
+    name = "test_seakeeping_revolve_f32",
+    script = "test_seakeeping_revolve_f32.py",
+    data = [":all_scripts"],
+    lam_deps = ["//lam_seakeeping:seakeeping_lib"],
+    size = "enormous",
+    timeout = "eternal",
+    tags = ["focused", "grad", "slow"],
+)
+
+# ---------------------------------------------------------------------------
+# Fixture reproducibility & Validation suites
+# ---------------------------------------------------------------------------
+
+lam_py_test(
+    name = "check_fixtures_test",
+    script = "check_fixtures.py",
+    data = [
+        ":all_scripts",
+        "//validation:all_data",
+        "//lam_sdf_foil:h105_section_ref.json",
+    ] + _ALL_PROBLEMS,
+    lam_deps = _ALL_CORPORA_LIBS,
+    size = "large",
+    timeout = "long",
+    tags = ["fixtures"],
+)
+
+lam_py_test(
+    name = "check_sdf_foil_py_test",
+    script = "check_sdf_foil_py.py",
+    script_args = ["--check-laminate"],
+    data = [
+        ":all_scripts",
+        "//lam_sdf_foil:h105_section_ref.json",
+    ],
+    lam_deps = [
+        "//lam_sdf_foil:sdf_foil_test_lib",
+        "//lam_interfoam:interfoam_lib",
+        "//lam_les:les_lib",
+        "//lam_seakeeping:seakeeping_lib",
+        "//lam_urans:urans_lib",
+    ],
+    prebuilt = ["//lam_sdf_foil:h105_sdf2_f64"],
+    size = "large",
+    timeout = "long",
+    tags = ["validation", "c99"],
+)
+
+lam_py_test(
+    name = "bake_reference_bricks_test",
+    script = "bake_reference_bricks.py",
+    script_args = [
+        "--spacing-scale",
+        "2",
+        "--out",
+        "{TEST_TMPDIR}/bricks",
+    ],
+    data = [
+        ":all_scripts",
+        "//validation:all_data",
+    ],
+    needs_lam = False,
+    size = "medium",
+    tags = ["validation"],
+)
+
+lam_py_test(
+    name = "run_validation_test",
+    script = "run_validation.py",
+    script_args = ["--backend", "c"],
+    data = [
+        ":all_scripts",
+        "//validation:all_data",
+    ],
+    lam_deps = [
+        "//lam_ad:kochin_ad_lib",
+        "//lam_froude:froude_lib",
+        "//lam_hydro:hydrostatics_lib",
+        "//lam_kochin:kochin_lib",
+    ],
+    prebuilt = [
+        "//lam_ad:ad0_prep_panels_f64",
+        "//lam_ad:ad1_mode_adjoints_f64",
+        "//lam_ad:ad2_mesh_vertex_grad_f64",
+        "//lam_ad:kochinMeshRw_f64",
+        "//lam_froude:f2_katz_plotkin_4img_f64",
+        "//lam_froude:f7_quad_1img_f64",
+        "//lam_hydro:g5_batch_2dof_eq_f64",
+        "//lam_hydro:m1_hull_hydro_bml_f64",
+        "//lam_kochin:k1_quad_gauss9_f64",
+        "//lam_kochin:k3_kochin_spectrum_f64",
+        "//lam_kochin:k4_wave_resistance_f64",
+        "//lam_kochin:k5_kelvin_wake_f64",
+    ],
+    size = "large",
+    timeout = "long",
+    tags = ["validation", "c99"],
+)
+
+lam_py_test(
+    name = "verify_stage1_g7_test",
+    script = "verify_stage1_g7.py",
+    script_args = ["--backend", "c"],
+    data = [":all_scripts"],
+    lam_deps = [
+        "//lam_ad:kochin_ad_lib",
+        "//lam_froude:froude_lib",
+        "//lam_froude:froude_stage1_lib",
+    ],
+    prebuilt = [
+        "//lam_froude:body_primal_far_4img_g7",
+        "//lam_froude:body_primal_near_pairs_g7",
+        "//lam_froude:body_dual3_far_4img_g7",
+        "//lam_froude:body_dual3_near_pairs_g7",
+        "//lam_froude:wake_primal_4img_g7",
+        "//lam_froude:wake_dual3_4img_g7",
+        "//lam_froude:f8_quad_1img_jac_f64",
+        "//lam_froude:f9_wake_1img_jac_f64",
+        "//lam_ad:kochin_coeffs_rw_f32_g7",
+        "//lam_ad:kochin_coeffs_rw_f32_vjp_g7",
+    ],
+    size = "large",
+    timeout = "long",
+    tags = ["validation", "c99"],
+)
+
+lam_py_test(
+    name = "gen_lam_urans_verify_test",
+    script = "gen_lam_urans.py",
+    script_args = ["--verify-only"],
+    data = [":all_scripts"],
+    lam_deps = ["//lam_urans:urans_lib"],
+    size = "medium",
+    tags = ["fast", "focused"],
+)
+
+lam_py_test(
+    name = "validate_rankine_m2_test",
+    script = "validate_rankine_m2.py",
+    script_args = ["--mode", "regression"],
+    data = [
+        ":all_scripts",
+        "//validation:all_data",
+    ],
+    lam_deps = [
+        "//lam_hydro:hydrostatics_lib",
+        "//lam_rankine:rankine_lib",
+    ],
+    prebuilt = [
+        "//lam_hydro:m1_hull_hydro_bml_f64",
+        "//lam_hydro:m2_hull_equilibrium_f64",
+        "//lam_rankine:r2_build_dawson_block_f64",
+        "//lam_rankine:r3_rankine_fs_solve_f64",
+        "//lam_rankine:r4_rankine_fs_loads_f64",
+        "//lam_rankine:r5_rankine_equilibrium_f64",
+    ],
+    size = "large",
+    timeout = "long",
+    tags = ["focused", "validation", "c99"],
+)
+
+# ---------------------------------------------------------------------------
+# Interactive runnable entrypoints (`bazel run //scripts:...`)
+# ---------------------------------------------------------------------------
+
+lam_py_binary(
+    name = "run_validation",
+    script = "run_validation.py",
+    data = [
+        ":all_scripts",
+        "//validation:all_data",
+    ],
+    lam_deps = [
+        "//lam_ad:kochin_ad_lib",
+        "//lam_froude:froude_lib",
+        "//lam_hydro:hydrostatics_lib",
+        "//lam_kochin:kochin_lib",
+    ],
+    prebuilt = [
+        "//lam_ad:ad0_prep_panels_f64",
+        "//lam_ad:ad1_mode_adjoints_f64",
+        "//lam_ad:ad2_mesh_vertex_grad_f64",
+        "//lam_ad:kochinMeshRw_f64",
+        "//lam_froude:f2_katz_plotkin_4img_f64",
+        "//lam_froude:f7_quad_1img_f64",
+        "//lam_hydro:g5_batch_2dof_eq_f64",
+        "//lam_hydro:m1_hull_hydro_bml_f64",
+        "//lam_kochin:k1_quad_gauss9_f64",
+        "//lam_kochin:k3_kochin_spectrum_f64",
+        "//lam_kochin:k4_wave_resistance_f64",
+        "//lam_kochin:k5_kelvin_wake_f64",
+    ],
+)

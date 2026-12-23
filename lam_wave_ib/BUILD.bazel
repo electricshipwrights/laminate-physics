@@ -1,0 +1,25 @@
+load("//bazel:lam.bzl", "lam_corpus")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "build_sync_srcs",
+    srcs = glob(["*.lam", "*.lay", "BUILD.bazel"]),
+    visibility = ["//bazel:__pkg__"],
+)
+
+lam_corpus(
+    name = "wave_ib",
+    lay = "wave_ib.lay",
+    lam = "wave_ib.lam",
+    problems = "problems.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:sdf_brick",
+        "//stdlib:vec",
+    ],
+    has_grad = True,
+    vm_size = "medium",
+)
+
+exports_files(["problems.json"])

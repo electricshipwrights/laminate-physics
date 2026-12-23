@@ -1,0 +1,98 @@
+# Building and Testing with Bazel
+
+Laminate Physics includes a Bazel 8 (Bzlmod) build and test graph designed to eliminate redundant recompilation and share build and test artifacts across multiple `git worktree` checkouts.
+
+## Prerequisites
+
+- **Bazelisk** (`brew install bazelisk` on macOS) — automatically fetches the pinned Bazel version in [`.bazelversion`](../.bazelversion).
+- **Go 1.23+** — only needed once per pinned Laminate compiler commit in [`laminate.toml`](../laminate.toml) (unless overriding with `--repo_env=LAM_BIN=...`).
+- **Clang** and **Python 3** with `numpy` (`pip install -r requirements.txt`).
+- **Apple Xcode / Command Line Tools** (macOS only) for live Metal GPU tests (`--config=metal`).
+
+## How Cross-Worktree Caching Works
+
+[`.bazelrc`](../.bazelrc) configures three shared caches under `~/.cache/laminate-physics-bazel/`:
+
+1. **`--disk_cache=~/.cache/laminate-physics-bazel/disk-cache`** — content-addressed cache of all build outputs (`lam_swift_compile`, prebuilt `lam_kernel` / `lam_pipeline` binaries) and test verdicts (`vm`, `c99`, `metal`, `grad`, `swift`, focused tests, validations).
+2. **`--repository_cache=~/.cache/laminate-physics-bazel/repo-cache`** — shared download cache for external repositories and the pinned Laminate compiler source tarball.
+3. **`lam-bin/`** — compiled pinned `lam` CLI binary keyed by `<os>-<arch>-<commit>` so new worktrees skip `go build`.
+
+Each git worktree keeps its own Bazel output base (so concurrent worktrees never contend on Bazel server locks), while hitting the shared disk cache for every unmodified package.
+
+### Fine-Grained Dependency Graph
+
+Every module in `stdlib/` and `lam_*/` is declared as a `lam_library` mirroring its exact `import` statements. Editing e.g. `stdlib/vof.lam` only invalidates `lam_vof`, `lam_interfoam`, `lam_seakeeping`, and `stdlib/tests` — leaving `lam_hydro`, `lam_kochin`, `lam_ad`, `lam_froude`, `lam_rankine`, `lam_wave_ib`, `lam_les`, `lam_urans`, `lam_sdf_brick`, and `lam_sdf_foil` cached.
+
+`//bazel:build_graph_sync_test` verifies that `BUILD.bazel` dependencies, `lam_corpus` registrations, and `has_grad` flags never drift out of sync with `.lam`/`.lay` sources.
+
+## Common Commands
+
+```bash
+# Fast sanity gate (VM checks + fast focused tests + build-graph sync)
+bazel test --config=fast //...
+
+# All 16 corpora: VM checks
+bazel test --config=vm //...
+
+# All 16 corpora: VM + C99 parity + C99 focused/validation suites
+bazel test --config=c99 //...
+
+# All 16 corpora: Swift 6 Metal bindings codegen
+bazel test --config=swift //...
+
+# Exhaustive @grad central-FD + VJP parity (excludes slow seakeeping grad)
+bazel test --config=grad //...
+
+# Live Apple Silicon Metal GPU checks (macOS only)
+bazel test --config=metal //...
+
+# Focused Python tests (`scripts/test_*.py`, M2 regression, URANS verify)
+bazel test --config=focused //...
+
+# Validation suites (M1, Stage-1 G7, H105 SDF oracle, reference bricks, M2)
+bazel test --config=validation //...
+
+# Fixture generator reproducibility (`scripts/check_fixtures.py`)
+bazel test --config=fixtures //...
+
+# Everything CI runs (excludes macOS-only Metal & slow seakeeping @grad)
+bazel test --config=ci //...
+
+# Single package (only tests affected targets in that solver)
+bazel test //lam_kochin/...
+bazel test //lam_hydro:hydrostatics_c_test //scripts:test_hydro_p1_9
+```
+
+## Prebuilt Kernels, Pipelines, and Interactive Runs
+
+Kernels and multi-stage pipelines declared with `lam_kernel` / `lam_pipeline` compile in parallel as Bazel build actions and are cached across worktrees. Metal binaries embed their MSL source directly (no hardcoded build paths), making them fully relocatable across the disk cache.
+
+Python tests and runnable targets declared with `lam_py_test` / `lam_py_binary` automatically receive `LAM_PREBUILT_MANIFEST`, which [`scripts/lam_sim.py`](../scripts/lam_sim.py) uses to stage prebuilt binaries instead of invoking `lam compile` + `clang` at runtime:
+
+```bash
+# Build prebuilt kernels or Swift 6 bindings directly
+bazel build //lam_kochin:kochin_swift
+bazel build //lam_hydro:m2_hull_equilibrium_f64
+
+# Run M1 validation interactively using cached prebuilt kernels
+bazel run //scripts:run_validation -- --backend c --only hydro
+```
+
+## Developing Against a Local `lam` Compiler
+
+To test against an uncommitted local build of `electricshipwrights/laminate`, pass `--repo_env=LAM_BIN`:
+
+```bash
+bazel test --repo_env=LAM_BIN=/path/to/laminate/lam //lam_kochin/...
+```
+
+Because Bazel hashes the `lam` binary content as an action input, cache entries stay strictly segregated between the pinned compiler and your local build.
+
+## Customizing Local Settings
+
+Create an untracked `.bazelrc.user` in the workspace root (automatically loaded via `try-import`) to customize cache paths, job concurrency, or default `LAM_BIN`, e.g.:
+
+```ini
+common --disk_cache=/Volumes/FastSSD/bazel-cache
+build --jobs=12
+```

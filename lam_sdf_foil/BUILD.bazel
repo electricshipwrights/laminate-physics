@@ -1,0 +1,37 @@
+load("//bazel:lam.bzl", "lam_corpus", "lam_kernel")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "build_sync_srcs",
+    srcs = glob(["*.lam", "*.lay", "BUILD.bazel"], allow_empty = True),
+    visibility = ["//bazel:__pkg__"],
+)
+
+lam_corpus(
+    name = "sdf_foil_test",
+    lay = "sdf_foil_test.lay",
+    problems = "problems.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:sdf_brick",
+        "//stdlib:sdf_foil",
+        "//stdlib:vec",
+    ],
+    has_grad = True,
+)
+
+lam_kernel(
+    name = "h105_sdf2_f64",
+    corpus = "sdf_foil_test.lay",
+    deps = [":sdf_foil_test_lib"],
+    entry = "h105_sdf2_f64",
+    dims = "N=64",
+    io_dtype = "f64",
+    allow_cli_dims = True,
+)
+
+exports_files([
+    "problems.json",
+    "h105_section_ref.json",
+])

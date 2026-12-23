@@ -1,0 +1,82 @@
+load("//bazel:lam.bzl", "lam_corpus", "lam_kernel", "lam_pipeline")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "build_sync_srcs",
+    srcs = glob(["*.lam", "*.lay", "BUILD.bazel"]),
+    visibility = ["//bazel:__pkg__"],
+)
+
+lam_corpus(
+    name = "interfoam",
+    lay = "interfoam.lay",
+    lam = "interfoam.lam",
+    problems = "problems.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:cutcell",
+        "//stdlib:sdf_brick",
+        "//stdlib:sdf_foil",
+        "//stdlib:stencil3d",
+        "//stdlib:turbulence",
+        "//stdlib:vec",
+        "//stdlib:vof",
+    ],
+    has_grad = False,
+    vm_size = "medium",
+    c_size = "large",
+    c_timeout = "long",
+)
+
+# Prebuilt C99 pipelines & kernels for focused interFoam tests
+[
+    lam_pipeline(
+        name = "pipe_p0_3_" + name,
+        corpus = "interfoam.lay",
+        deps = [":interfoam_lib"],
+        schedule = sched,
+        n_cells = 768,
+    )
+    for name, sched in [
+        ("legacy_old_sa", "if1a_cicsam_limiters:1,if1b_cicsam_advance:1,if1a_cicsam_limiters:1,if1b_cicsam_advance:1,if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:16,if5_vel_correct:1"),
+        ("legacy_new_sa", "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:16,if1a_cicsam_limiters:1,if1b_cicsam_advance:1,if1a_cicsam_limiters:1,if1b_cicsam_advance:1,if5_vel_correct:1"),
+        ("fixed_sa", "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:16,if5_vof_vel_step:1"),
+        ("fixed_les", "if2_mom_les_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:16,if5_vof_vel_step:1"),
+    ]
+]
+
+lam_kernel(
+    name = "if5_vof_vel_step_n256",
+    corpus = "interfoam.lay",
+    deps = [":interfoam_lib"],
+    entry = "if5_vof_vel_step",
+    dims = "N=256",
+)
+
+lam_pipeline(
+    name = "pipe_p1_2_n256",
+    corpus = "interfoam.lay",
+    deps = [":interfoam_lib"],
+    schedule = "if2_mom_les_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:12,if5_vof_vel_step:1",
+    n_cells = 256,
+)
+
+[
+    lam_kernel(
+        name = entry + "_n128",
+        corpus = "interfoam.lay",
+        deps = [":interfoam_lib"],
+        entry = entry,
+        dims = "N=128",
+    )
+    for entry in [
+        "if5_vel_correct",
+        "if5_vof_vel_step",
+    ]
+]
+
+exports_files([
+    "problems.json",
+    "marin_spheric_test2_exp.json",
+])

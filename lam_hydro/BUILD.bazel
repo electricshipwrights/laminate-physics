@@ -1,0 +1,42 @@
+load("//bazel:lam.bzl", "lam_corpus", "lam_kernel")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "build_sync_srcs",
+    srcs = glob(["*.lam", "*.lay", "BUILD.bazel"]),
+    visibility = ["//bazel:__pkg__"],
+)
+
+lam_corpus(
+    name = "hydrostatics",
+    lay = "hydrostatics.lay",
+    lam = "hydrostatics.lam",
+    problems = "problems.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:rootfind",
+        "//stdlib:vec",
+    ],
+    has_grad = True,
+)
+
+# Prebuilt C99 f64 kernel runners shared across M1 validation, P1-9 hydro tests, and M2 Rankine
+[
+    lam_kernel(
+        name = entry + "_f64",
+        corpus = "hydrostatics.lay",
+        deps = [":hydrostatics_lib"],
+        entry = entry,
+        io_dtype = "f64",
+        allow_cli_dims = True,
+    )
+    for entry in [
+        "m1_hull_hydro_bml",
+        "m2_hull_equilibrium",
+        "g5_batch_2dof_eq",
+        "g6_free_trim_stability",
+    ]
+]
+
+exports_files(["problems.json"])

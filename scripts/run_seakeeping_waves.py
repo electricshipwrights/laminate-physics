@@ -56,6 +56,7 @@ from lam_sim import (
     check_volume_drift,
     compile_kernel,
     compile_kernel_modules,
+    emit_embedded_msl_source,
     count_leaves,
     emit_read_val,
     emit_write_val,
@@ -3779,6 +3780,7 @@ int main(int argc, char** argv) {{
     n_psos = max(1, len(m_abi.pso_names))
     m_mod = [
         patched,
+        *emit_embedded_msl_source(m_abi.metal_path, var_prefix="_lam_msl_craft"),
         f"static id<MTLComputePipelineState> _craft_psos[{n_psos}];",
         "static int32_t _cr_m_P = 0, _cr_m_S = 0, _cr_m_C = 0;",
         "static id<MTLBuffer> _cr_m_pool = nil;",
@@ -3791,8 +3793,8 @@ int main(int argc, char** argv) {{
         "",
         "void lam_mod_craft_m_init_0(id<MTLDevice> dev) {",
         "    NSError* err = nil;",
-        f'    NSString* mslSrc = [NSString stringWithContentsOfFile:@"{m_abi.metal_path}" encoding:NSUTF8StringEncoding error:&err];',
-        '    if (!mslSrc) { fprintf(stderr, "cannot read %s\\n", "' + m_abi.metal_path + '"); exit(4); }',
+        "    NSString* mslSrc = _lam_msl_craft_source();",
+        '    if (!mslSrc) { fprintf(stderr, "cannot load embedded craft MSL\\n"); exit(4); }',
         "    MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];",
         "#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000",
         "    if (@available(macOS 15.0, *)) {",

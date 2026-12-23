@@ -1,0 +1,27 @@
+load("//bazel:lam.bzl", "lam_corpus")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "build_sync_srcs",
+    srcs = glob(["*.lam", "*.lay", "BUILD.bazel"]),
+    visibility = ["//bazel:__pkg__"],
+)
+
+lam_corpus(
+    name = "vof3d",
+    lay = "vof3d.lay",
+    lam = "vof3d.lam",
+    problems = "problems.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:cutcell",
+        "//stdlib:sdf_brick",
+        "//stdlib:stencil3d",
+        "//stdlib:vec",
+        "//stdlib:vof",
+    ],
+    has_grad = True,
+)
+
+exports_files(["problems.json"])

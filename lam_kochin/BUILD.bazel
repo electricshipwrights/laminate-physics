@@ -1,0 +1,58 @@
+load("//bazel:lam.bzl", "lam_corpus", "lam_kernel", "lam_library")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "build_sync_srcs",
+    srcs = glob(["*.lam", "*.lay", "BUILD.bazel"]),
+    visibility = ["//bazel:__pkg__"],
+)
+
+lam_library(
+    name = "kochin_core",
+    srcs = [
+        "kochin_core.lam",
+        "kochin_core.lay",
+    ],
+    deps = [
+        "//stdlib:core",
+        "//stdlib:panels",
+        "//stdlib:vec",
+        "//stdlib:waves",
+    ],
+)
+
+lam_corpus(
+    name = "kochin",
+    lay = "kochin.lay",
+    lam = "kochin.lam",
+    problems = "problems.json",
+    deps = [
+        ":kochin_core",
+        "//stdlib:core",
+        "//stdlib:panels",
+        "//stdlib:vec",
+        "//stdlib:waves",
+    ],
+    has_grad = True,
+)
+
+# Prebuilt C99 f64 kernel runners for M1 validation & Kelvin wake verification
+[
+    lam_kernel(
+        name = entry + "_f64",
+        corpus = "kochin.lay",
+        deps = [":kochin_lib"],
+        entry = entry,
+        io_dtype = "f64",
+        allow_cli_dims = True,
+    )
+    for entry in [
+        "k1_quad_gauss9",
+        "k3_kochin_spectrum",
+        "k4_wave_resistance",
+        "k5_kelvin_wake",
+    ]
+]
+
+exports_files(["problems.json"])

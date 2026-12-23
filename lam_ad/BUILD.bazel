@@ -1,0 +1,65 @@
+load("//bazel:lam.bzl", "lam_corpus", "lam_kernel")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "build_sync_srcs",
+    srcs = glob(["*.lam", "*.lay", "BUILD.bazel"]),
+    visibility = ["//bazel:__pkg__"],
+)
+
+lam_corpus(
+    name = "kochin_ad",
+    lay = "kochin_ad.lay",
+    lam = "kochin_ad.lam",
+    problems = "problems.json",
+    deps = [
+        "//lam_kochin:kochin_core",
+        "//stdlib:core",
+        "//stdlib:panels",
+        "//stdlib:vec",
+        "//stdlib:waves",
+    ],
+    has_grad = True,
+)
+
+# Prebuilt C99 f64 kernel runners for M1 AD validation
+[
+    lam_kernel(
+        name = entry + "_f64",
+        corpus = "kochin_ad.lay",
+        deps = [":kochin_ad_lib"],
+        entry = entry,
+        io_dtype = "f64",
+        allow_cli_dims = True,
+    )
+    for entry in [
+        "ad0_prep_panels",
+        "ad1_mode_adjoints",
+        "ad2_mesh_vertex_grad",
+        "kochinMeshRw",
+    ]
+]
+
+# Prebuilt C99 f64 Stage-1 G7 Kochin F32 scale runners (P=806, W=19, M=128)
+lam_kernel(
+    name = "kochin_coeffs_rw_f32_g7",
+    corpus = "kochin_ad.lay",
+    deps = [":kochin_ad_lib"],
+    entry = "kochinCoeffsRwF32",
+    dims = "P=806,W=19,M=128",
+    io_dtype = "f64",
+    allow_cli_dims = True,
+)
+
+lam_kernel(
+    name = "kochin_coeffs_rw_f32_vjp_g7",
+    corpus = "kochin_ad.lay",
+    deps = [":kochin_ad_lib"],
+    entry = "kochinCoeffsRwF32.vjp",
+    dims = "P=806,W=19,M=128",
+    io_dtype = "f64",
+    allow_cli_dims = True,
+)
+
+exports_files(["problems.json"])

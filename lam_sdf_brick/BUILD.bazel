@@ -1,0 +1,36 @@
+load("//bazel:lam.bzl", "lam_corpus")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "build_sync_srcs",
+    srcs = glob(["*.lam", "*.lay", "BUILD.bazel"]),
+    visibility = ["//bazel:__pkg__"],
+)
+
+lam_corpus(
+    name = "sdf_brick_test",
+    lay = "sdf_brick_test.lay",
+    problems = "problems.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:sdf_brick",
+        "//stdlib:vec",
+    ],
+    has_grad = True,
+)
+
+lam_corpus(
+    name = "sdf_raymarch",
+    lay = "sdf_raymarch.lay",
+    lam = "sdf_raymarch.lam",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:sdf_brick",
+        "//stdlib:sdf_foil",
+        "//stdlib:vec",
+    ],
+    compile_only = True,
+)
+
+exports_files(["problems.json"])
