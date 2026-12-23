@@ -143,8 +143,8 @@ _lam_compiler_repo = repository_rule(
     ],
 )
 
-def _run_cmd_line(rctx, argv):
-    res = rctx.execute(argv, quiet = True)
+def _run_cmd_line(rctx, argv, environment = None):
+    res = rctx.execute(argv, environment = environment or {}, quiet = True)
     if res.return_code != 0:
         return "unavailable"
     return " ".join(res.stdout.strip().splitlines())
@@ -189,10 +189,26 @@ def _lam_host_toolchain_repo_impl(rctx):
         lines.append("clang=missing")
 
     py_exe = "/usr/bin/python3"
-    py_bin = rctx.which("python3")
-    if py_bin:
-        py_exe = str(py_bin)
+    env_py = rctx.os.environ.get("PYTHON_BIN", "").strip()
+    py_loc = rctx.os.environ.get("pythonLocation", "").strip()
+    if env_py and rctx.path(env_py).exists:
+        py_exe = env_py
+    elif py_loc and rctx.path(py_loc + "/bin/python3").exists:
+        py_exe = py_loc + "/bin/python3"
+    else:
+        py_bin = rctx.which("python3")
+        if py_bin:
+            py_exe = str(py_bin)
+
+    py_lib_dir = ""
+    if py_exe.endswith("/bin/python3"):
+        cand_lib = py_exe[:-len("/bin/python3")] + "/lib"
+        if cand_lib not in ("/usr/lib", "/usr/local/lib") and rctx.path(cand_lib).exists:
+            py_lib_dir = cand_lib
+
+    if rctx.path(py_exe).exists:
         _watch_if_exists(rctx, py_exe)
+        py_env = {"LD_LIBRARY_PATH": py_lib_dir} if (py_lib_dir and not is_macos) else {}
         py_info = _run_cmd_line(
             rctx,
             [
@@ -202,11 +218,13 @@ def _lam_host_toolchain_repo_impl(rctx):
                 "print('py=' + sys.version.replace('\\n', ' ') + ' exe=' + sys.executable); " +
                 "exec('try:\\n import numpy\\n print(\"numpy=\" + numpy.__version__ + \" file=\" + numpy.__file__)\\nexcept Exception:\\n print(\"numpy=none\")')",
             ],
+            environment = py_env,
         )
         lines.append(py_info)
         # Watch numpy's __init__.py when installed so wheel upgrades invalidate the repo automatically.
         np_path_res = rctx.execute(
             [py_exe, "-c", "import numpy; print(numpy.__file__)"],
+            environment = py_env,
             quiet = True,
         )
         if np_path_res.return_code == 0:
@@ -215,9 +233,13 @@ def _lam_host_toolchain_repo_impl(rctx):
         lines.append("python3=missing")
 
     rctx.file("fingerprint.txt", content = "\n".join(lines) + "\n", executable = False)
+    shim_lines = ["#!/usr/bin/env bash"]
+    if py_lib_dir and not is_macos:
+        shim_lines.append('export LD_LIBRARY_PATH="{}:${{LD_LIBRARY_PATH:-}}"'.format(py_lib_dir))
+    shim_lines.append('exec "{}" "$@"'.format(py_exe))
     rctx.file(
         "python3.sh",
-        content = '#!/usr/bin/env bash\nexec "{}" "$@"\n'.format(py_exe),
+        content = "\n".join(shim_lines) + "\n",
         executable = True,
     )
     rctx.file(
@@ -236,6 +258,8 @@ _lam_host_toolchain_repo = repository_rule(
     local = True,
     environ = [
         "PATH",
+        "PYTHON_BIN",
+        "pythonLocation",
         "DEVELOPER_DIR",
         "SDKROOT",
     ],

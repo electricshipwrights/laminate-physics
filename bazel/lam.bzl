@@ -83,6 +83,7 @@ def _lam_swift_compile_impl(ctx):
         arguments = ["compile", "-target", "swift", corpus.path, "-out", out_dir.path],
         inputs = inputs,
         outputs = [out_dir],
+        use_default_shell_env = True,
         mnemonic = "LamSwiftCompile",
         progress_message = "Compiling Swift 6 Metal bindings for %s" % corpus.short_path,
     )
@@ -153,6 +154,7 @@ def _lam_kernel_impl(ctx):
         arguments = [args],
         inputs = inputs,
         outputs = [out_dir],
+        use_default_shell_env = True,
         mnemonic = "LamKernelCompile",
         progress_message = "Compiling Laminate kernel %s:%s (%s)" % (
             corpus.short_path,
@@ -249,6 +251,7 @@ def _lam_pipeline_impl(ctx):
         arguments = [args],
         inputs = inputs,
         outputs = [out_dir],
+        use_default_shell_env = True,
         mnemonic = "LamPipelineCompile",
         progress_message = "Compiling Laminate pipeline %s (N=%d)" % (
             corpus.short_path,

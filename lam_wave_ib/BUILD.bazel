@@ -20,6 +20,8 @@ lam_corpus(
     ],
     has_grad = True,
     vm_size = "medium",
+    c_size = "large",
+    c_timeout = "long",
 )
 
 exports_files(["problems.json"])

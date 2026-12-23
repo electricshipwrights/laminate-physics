@@ -50,6 +50,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
+        echo "PYTHON_BIN=$(command -v python3)" >> "$GITHUB_ENV"
         bazel --version
         clang --version | head -n 1
         python3 --version
