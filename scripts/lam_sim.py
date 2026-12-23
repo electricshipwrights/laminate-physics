@@ -16,6 +16,7 @@ shared `MTLCommandBuffer`s with cached scratch `MTLBuffer`s and report hardware
 """
 from __future__ import annotations
 
+import bisect
 import glob
 import hashlib
 import math
@@ -1510,6 +1511,30 @@ def check_cfl_limits(
         )
 
     return max_co, n_vof_capped, n_vel_capped
+
+
+def moving_average_25ms(samples: list[tuple[float, float]], half_s: float = 0.0125) -> list[tuple[float, float]]:
+    """Centred 25 ms trapezoidal average of `(t, value)` samples, for comparison with 25 ms-averaged P1 data.
+
+    Skips times whose window runs past either end of the record.
+    """
+    ts = [t for t, _ in samples]
+    vs = [v for _, v in samples]
+
+    def _interp(x: float) -> float:
+        k = min(max(bisect.bisect_right(ts, x) - 1, 0), len(ts) - 2)
+        return vs[k] + (vs[k + 1] - vs[k]) * (x - ts[k]) / (ts[k + 1] - ts[k])
+
+    out = []
+    for t in ts:
+        a, b = t - half_s, t + half_s
+        if a < ts[0] - 1e-9 or b > ts[-1] + 1e-9:
+            continue
+        xs = [a] + [x for x in ts if a < x < b] + [b]
+        ys = [_interp(x) for x in xs]
+        area = sum(0.5 * (ys[k] + ys[k + 1]) * (xs[k + 1] - xs[k]) for k in range(len(xs) - 1))
+        out.append((t, area / (b - a)))
+    return out
 
 
 def eval_marin_accuracy_gate(
