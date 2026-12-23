@@ -273,6 +273,193 @@ assert ctypes.sizeof(SdfFoil3DCotC) == 272
 assert ctypes.sizeof(FoilArr4CotC) == 1088
 
 
+# Native F32 ABI structs for Apple Metal GPU `@grad sk_evolve_two_level_fsi_f32` (fast coarse stage
+# prior to multi-threaded F64 polish).
+class Vec3F32(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_float), ("y", ctypes.c_float), ("z", ctypes.c_float)]
+
+
+class ComplexF32(ctypes.Structure):
+    _fields_ = [("re", ctypes.c_float), ("im", ctypes.c_float)]
+
+
+class SkCutPhysCfgF32C(ctypes.Structure):
+    _fields_ = [
+        ("rhoWater", ctypes.c_float),
+        ("rhoAir", ctypes.c_float),
+        ("nu", ctypes.c_float),
+        ("nuAlpha", ctypes.c_float),
+        ("gammaBrink", ctypes.c_float),
+        ("uInf", ctypes.c_float),
+        ("gravZ", ctypes.c_float),
+        ("zRef", ctypes.c_float),
+        ("cAlphaSmooth", ctypes.c_float),
+        ("pcgMaxIt", ctypes.c_int32),
+    ]
+
+
+class SkCutPhysCfgF32CotC(ctypes.Structure):
+    _fields_ = [
+        ("rhoWater", ctypes.c_float),
+        ("rhoAir", ctypes.c_float),
+        ("nu", ctypes.c_float),
+        ("nuAlpha", ctypes.c_float),
+        ("gammaBrink", ctypes.c_float),
+        ("uInf", ctypes.c_float),
+        ("gravZ", ctypes.c_float),
+        ("zRef", ctypes.c_float),
+        ("cAlphaSmooth", ctypes.c_float),
+    ]
+
+
+class SdfTwoLevelGeomF32C(ctypes.Structure):
+    _fields_ = [
+        ("fineOrigin", Vec3F32),
+        ("fineSpacing", Vec3F32),
+        ("coarseOrigin", Vec3F32),
+        ("coarseSpacing", Vec3F32),
+        ("symValue", ctypes.c_float),
+    ]
+
+
+class SkCutWaveAmpKF32C(ctypes.Structure):
+    _fields_ = [("amp", ctypes.c_float), ("kxy", ComplexF32)]
+
+
+class SkCutWaveFreqF32C(ctypes.Structure):
+    _fields_ = [("omega0E", ComplexF32), ("phaseDepth", ComplexF32)]
+
+
+class SkCutWaveF32C(ctypes.Structure):
+    _fields_ = [("ampK", SkCutWaveAmpKF32C), ("freq", SkCutWaveFreqF32C)]
+
+
+class SkCutSeaCompFreqF32C(ctypes.Structure):
+    _fields_ = [("omega0", ctypes.c_float), ("omEPhase", ComplexF32)]
+
+
+class SkCutSeaCompF32C(ctypes.Structure):
+    _fields_ = [("ampK", SkCutWaveAmpKF32C), ("freq", SkCutSeaCompFreqF32C)]
+
+
+class Quat2x2F32C(ctypes.Structure):
+    _fields_ = [("wx", ComplexF32), ("yz", ComplexF32)]
+
+
+class SdfPoseF32C(ctypes.Structure):
+    _fields_ = [
+        ("cg", Vec3F32),
+        ("pivot", Vec3F32),
+        ("quat", Quat2x2F32C),
+        ("demihullOffset", ctypes.c_float),
+    ]
+
+
+class H105ParamsF32C(ctypes.Structure):
+    _fields_ = [
+        ("thickness", ctypes.c_float),
+        ("xThickness", ctypes.c_float),
+        ("camber", ctypes.c_float),
+        ("xCamber", ctypes.c_float),
+        ("leRadius", ctypes.c_float),
+        ("teWedge", ctypes.c_float),
+        ("leCamberAngle", ctypes.c_float),
+        ("teCamberAngle", ctypes.c_float),
+        ("teThickness", ctypes.c_float),
+        ("hasLeRadius", ctypes.c_float),
+        ("hasTeWedge", ctypes.c_float),
+        ("hasLeCamberAngle", ctypes.c_float),
+        ("hasTeCamberAngle", ctypes.c_float),
+    ]
+
+
+class FoilPlanformF32C(ctypes.Structure):
+    _fields_ = [
+        ("spanMin", ctypes.c_float),
+        ("spanMax", ctypes.c_float),
+        ("chordRoot", ctypes.c_float),
+        ("chordTip", ctypes.c_float),
+        ("sweepTip", ctypes.c_float),
+        ("dihedralTip", ctypes.c_float),
+        ("twistRoot", ctypes.c_float),
+        ("twistTip", ctypes.c_float),
+        ("dThicknessTip", ctypes.c_float),
+        ("dCamberTip", ctypes.c_float),
+        ("tipRadius", ctypes.c_float),
+        ("capMin", ctypes.c_uint8),
+    ]
+
+
+class SdfFoil3DF32C(ctypes.Structure):
+    _fields_ = [
+        ("section", H105ParamsF32C),
+        ("planform", FoilPlanformF32C),
+        ("mountOrigin", Vec3F32),
+        ("mountQuat", Quat2x2F32C),
+        ("symAxis", ctypes.c_int32),
+        ("symValue", ctypes.c_float),
+        ("demiOff", ctypes.c_float),
+        ("csgOp", ctypes.c_int32),
+        ("smoothK", ctypes.c_float),
+        ("active", ctypes.c_uint8),
+    ]
+
+
+class FoilArr4F32C(ctypes.Structure):
+    _fields_ = [("el", SdfFoil3DF32C * 4)]
+
+
+class FoilPlanformF32CotC(ctypes.Structure):
+    _fields_ = [
+        ("spanMin", ctypes.c_float),
+        ("spanMax", ctypes.c_float),
+        ("chordRoot", ctypes.c_float),
+        ("chordTip", ctypes.c_float),
+        ("sweepTip", ctypes.c_float),
+        ("dihedralTip", ctypes.c_float),
+        ("twistRoot", ctypes.c_float),
+        ("twistTip", ctypes.c_float),
+        ("dThicknessTip", ctypes.c_float),
+        ("dCamberTip", ctypes.c_float),
+        ("tipRadius", ctypes.c_float),
+    ]
+
+
+class SdfFoil3DF32CotC(ctypes.Structure):
+    _fields_ = [
+        ("section", H105ParamsF32C),
+        ("planform", FoilPlanformF32CotC),
+        ("mountOrigin", Vec3F32),
+        ("mountQuat", Quat2x2F32C),
+        ("symValue", ctypes.c_float),
+        ("demiOff", ctypes.c_float),
+        ("smoothK", ctypes.c_float),
+    ]
+
+
+class FoilArr4F32CotC(ctypes.Structure):
+    _fields_ = [("el", SdfFoil3DF32CotC * 4)]
+
+
+assert ctypes.sizeof(Vec3F32) == 12
+assert ctypes.sizeof(ComplexF32) == 8
+assert ctypes.sizeof(SkCutPhysCfgF32C) == 40
+assert ctypes.sizeof(SkCutPhysCfgF32CotC) == 36
+assert ctypes.sizeof(SdfTwoLevelGeomF32C) == 52
+assert ctypes.sizeof(SkCutWaveF32C) == 28
+assert ctypes.sizeof(SkCutSeaCompF32C) == 24
+assert ctypes.sizeof(Quat2x2F32C) == 16
+assert ctypes.sizeof(SdfPoseF32C) == 44
+assert ctypes.sizeof(H105ParamsF32C) == 52
+assert ctypes.sizeof(FoilPlanformF32C) == 48
+assert ctypes.sizeof(SdfFoil3DF32C) == 152
+assert ctypes.sizeof(FoilArr4F32C) == 608
+assert ctypes.sizeof(FoilPlanformCotC) == 88
+assert ctypes.sizeof(FoilPlanformF32CotC) == 44
+assert ctypes.sizeof(SdfFoil3DF32CotC) == 136
+assert ctypes.sizeof(FoilArr4F32CotC) == 544
+
+
 class Rigid6StateC(ctypes.Structure):
     _fields_ = [
         ("cg", Vec3F64),
@@ -501,6 +688,7 @@ def ensure_dylib(
     subdir: str,
     wrap_src: str,
     rebuild: bool = False,
+    opt_flag: str = "-O3",
 ) -> str:
     _ensure_private_dir(cache_dir)
     key = _compute_cache_key(lam_bin, wrap_src)
@@ -508,7 +696,8 @@ def ensure_dylib(
     _ensure_private_dir(out_dir)
 
     ext = ".dylib" if sys.platform == "darwin" else ".so"
-    dylib = os.path.join(out_dir, f"libkernel_wrap{ext}")
+    opt_suffix = "" if opt_flag == "-O3" else f"_{opt_flag.lstrip('-')}"
+    dylib = os.path.join(out_dir, f"libkernel_wrap{opt_suffix}{ext}")
     c_src = os.path.join(out_dir, "kernel.c")
     w_src = os.path.join(out_dir, "wrap.c")
     lay_src = os.path.join(ROOT, "lam_seakeeping", "seakeeping.lay")
@@ -538,8 +727,11 @@ def ensure_dylib(
         or (not os.path.isfile(dylib))
         or os.path.getmtime(dylib) < max(os.path.getmtime(c_src), os.path.getmtime(w_src))
     ):
-        cmd = _clang_cmd() + ["-O3", "-shared", "-fPIC", "-I", out_dir, c_src, w_src, "-lm", "-o", dylib]
-        print(f"Building shared library {dylib} ...")
+        # Enables pthread C99 worker pool on Linux when compiled with a multi-threaded `lam`
+        # build (laminate PR #45+); harmless no-op on the pinned single-threaded compiler.
+        mt_flags = ["-pthread", "-DLAM_USE_PTHREADS"] if sys.platform.startswith("linux") else []
+        cmd = _clang_cmd() + [opt_flag] + mt_flags + ["-shared", "-fPIC", "-I", out_dir, c_src, w_src, "-lm", "-o", dylib]
+        print(f"Building shared library {dylib} ({opt_flag}) ...")
         subprocess.run(cmd, check=True)
     _assert_safe_cache_path(out_dir, is_dir=True)
     _assert_safe_cache_path(dylib, is_dir=False)
@@ -628,8 +820,207 @@ def ensure_dylib_dynamic(
         or (not os.path.isfile(dylib))
         or os.path.getmtime(dylib) < max(os.path.getmtime(c_src), os.path.getmtime(w_src))
     ):
-        cmd = _clang_cmd() + [opt_flag, "-shared", "-fPIC", "-I", out_dir, c_src, w_src, "-lm", "-o", dylib]
+        # Enables pthread C99 worker pool on Linux when compiled with a multi-threaded `lam`
+        # build (laminate PR #45+); harmless no-op on the pinned single-threaded compiler.
+        mt_flags = ["-pthread", "-DLAM_USE_PTHREADS"] if sys.platform.startswith("linux") else []
+        cmd = _clang_cmd() + [opt_flag] + mt_flags + ["-shared", "-fPIC", "-I", out_dir, c_src, w_src, "-lm", "-o", dylib]
         print(f"Building shared library {dylib} ({opt_flag}) ...")
+        subprocess.run(cmd, check=True)
+    _assert_safe_cache_path(out_dir, is_dir=True)
+    _assert_safe_cache_path(dylib, is_dir=False)
+    return dylib
+
+
+def _generate_metal_wrapper_m(bench_metal_m_path: str, metal_path: str, metal_symbol: str, wrap_name: str) -> str:
+    """Wrap `lam compile`'s `bench_metal.m` into a persistent in-process Objective-C Metal dylib
+    that compiles `kernel.metal` and caches `MTLDevice`/`MTLCommandQueue`/`MTLComputePipelineState` once."""
+    src = open(bench_metal_m_path, encoding="utf-8").read()
+    main_marker = "\nint main(int argc, char** argv) {"
+    idx = src.find(main_marker)
+    if idx < 0:
+        raise RuntimeError(f"Could not locate main() in {bench_metal_m_path}")
+    prefix = src[:idx]
+    main_body = src[idx:]
+
+    m_sig = re.search(rf"static\s+void\s+{re.escape(metal_symbol)}\s*\(([^)]+)\)", prefix)
+    if not m_sig:
+        raise RuntimeError(f"Could not find {metal_symbol} in {bench_metal_m_path}")
+    all_params = [p.strip() for p in m_sig.group(1).split(",") if p.strip()]
+    # Skip leading (dev, queue, psos)
+    params = all_params[3:]
+
+    # Extract PSO count & names from main_body
+    pso_entries = re.findall(r'psos\[(\d+)\]\s*=\s*\[dev newComputePipelineStateWithFunction:\[lib newFunctionWithName:@"([^"]+)"\]', main_body)
+    if not pso_entries:
+        raise RuntimeError(f"Could not extract PSO entries from {bench_metal_m_path}")
+    num_psos = max(int(k) for k, _ in pso_entries) + 1
+
+    # Map buffer local names (`_in_0`, `_out_0`, ...) to their byte-length expressions from main_body
+    buf_len_by_var = {}
+    for var, expr in re.findall(r"id<MTLBuffer>\s+(\w+)\s*=\s*\[dev newBufferWithLength:([^;]+?)\s+options:", main_body):
+        buf_len_by_var[var] = expr.strip()
+
+    # Map metal_run call argument names to parameter indices
+    m_call = re.search(rf"{re.escape(metal_symbol)}\s*\(([^;]+)\);", main_body)
+    if not m_call:
+        raise RuntimeError(f"Could not find call to {metal_symbol} in {bench_metal_m_path}")
+    call_args = [a.strip().lstrip("&") for a in m_call.group(1).split(",")[3:]]
+    if len(call_args) != len(params):
+        raise RuntimeError(f"Metal param/call count mismatch: {len(params)} vs {len(call_args)}")
+
+    sig_parts = []
+    prep_lines = []
+    call_parts = ["_g_dev", "_g_queue", "_g_psos"]
+    copyout_lines = []
+    for p, arg_var in zip(params, call_args):
+        toks = p.split()
+        name = toks[-1]
+        ty = " ".join(toks[:-1])
+        if ty == "id<MTLBuffer>":
+            len_expr = buf_len_by_var.get(arg_var)
+            if not len_expr:
+                raise RuntimeError(f"Missing buffer length expression for {name} ({arg_var})")
+            is_out = name.startswith("out_")
+            sig_parts.append(f"{'void*' if is_out else 'const void*'} {name}")
+            prep_lines.append(f"        NSUInteger _sz_{name} = ({len_expr}); if (_sz_{name} == 0u) _sz_{name} = 4u;")
+            prep_lines.append(f"        id<MTLBuffer> _mb_{name} = [_g_dev newBufferWithLength:_sz_{name} options:MTLResourceStorageModeShared];")
+            if not is_out:
+                prep_lines.append(f"        if ({name} && ({len_expr}) > 0u) memcpy([_mb_{name} contents], {name}, ({len_expr}));")
+            else:
+                copyout_lines.append(f"        if ({name} && ({len_expr}) > 0u) memcpy({name}, [_mb_{name} contents], ({len_expr}));")
+            call_parts.append(f"_mb_{name}")
+        elif ("*" not in ty) and ("lam_" in ty):
+            sig_parts.append(f"const {ty}* {name}")
+            call_parts.append(f"*{name}")
+        else:
+            sig_parts.append(f"{ty} {name}")
+            call_parts.append(name)
+
+    pso_init_lines = []
+    for k, fn_name in pso_entries:
+        pso_init_lines.append(
+            f'            _g_psos[{k}] = [_g_dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"{fn_name}"] error:&err];\n'
+            f'            if (!_g_psos[{k}]) {{ fprintf(stderr, "Metal PSO {fn_name} failed: %s\\n", [[err localizedDescription] UTF8String]); return 6; }}'
+        )
+
+    metal_path_esc = metal_path.replace("\\", "\\\\").replace('"', '\\"')
+    pso_init_str = "\n".join(pso_init_lines)
+    sig_str = ",\n    ".join(sig_parts)
+    prep_str = "\n".join(prep_lines)
+    call_str = ",\n            ".join(call_parts)
+    copyout_str = "\n".join(copyout_lines)
+    wrapper = f"""
+static id<MTLDevice> _g_dev = nil;
+static id<MTLCommandQueue> _g_queue = nil;
+static id<MTLComputePipelineState> __strong _g_psos[{num_psos}];
+static int _g_metal_inited = 0;
+
+static int _lam_ensure_metal_init(void) {{
+    if (_g_metal_inited) return 0;
+    @autoreleasepool {{
+        _g_dev = MTLCreateSystemDefaultDevice();
+        if (!_g_dev) return 2;
+        NSError* err = nil;
+        NSString* msl = [NSString stringWithContentsOfFile:@"{metal_path_esc}" encoding:NSUTF8StringEncoding error:&err];
+        if (!msl) return 3;
+        MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
+#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+        if (@available(macOS 15.0, *)) {{
+            opts.mathMode = MTLMathModeSafe;
+            opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+        }} else {{
+            #pragma clang diagnostic push
+            #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            opts.fastMathEnabled = NO;
+            #pragma clang diagnostic pop
+        }}
+#else
+        opts.fastMathEnabled = NO;
+#endif
+        id<MTLLibrary> lib = [_g_dev newLibraryWithSource:msl options:opts error:&err];
+        if (!lib) {{ fprintf(stderr, "Metal compile failed: %s\\n", [[err localizedDescription] UTF8String]); return 4; }}
+{pso_init_str}
+        _g_queue = [_g_dev newCommandQueue];
+        if (!_g_queue) return 5;
+        _g_metal_inited = 1;
+    }}
+    return 0;
+}}
+
+void {wrap_name}(
+    {sig_str}
+) {{
+    @autoreleasepool {{
+        if (_lam_ensure_metal_init() != 0) {{
+            if (fault_bits) *fault_bits |= LAM_FAULT_OOB;
+            return;
+        }}
+{prep_str}
+        {metal_symbol}(
+            {call_str}
+        );
+{copyout_str}
+    }}
+}}
+"""
+    return prefix + "\n" + wrapper
+
+
+def ensure_metal_dylib_dynamic(
+    lam_bin: str | None,
+    entry: str,
+    metal_symbol: str,
+    wrap_name: str,
+    cache_dir: str,
+    subdir: str,
+    opt_flag: str = "-O2",
+    rebuild: bool = False,
+) -> str:
+    if sys.platform != "darwin":
+        raise RuntimeError("Metal F32 GPU runner requires macOS (Apple Metal)")
+    _ensure_private_dir(cache_dir)
+    key = _compute_cache_key(lam_bin, f"metal|{entry}|{metal_symbol}|{wrap_name}|{opt_flag}")
+    out_dir = os.path.join(cache_dir, f"{subdir}_{key}")
+    _ensure_private_dir(out_dir)
+
+    dylib = os.path.join(out_dir, "libkernel_metal.dylib")
+    bm_src = os.path.join(out_dir, "bench_metal.m")
+    metal_src = os.path.join(out_dir, "kernel.metal")
+    w_src = os.path.join(out_dir, "wrap_metal.m")
+    lay_src = os.path.join(ROOT, "lam_seakeeping", "seakeeping.lay")
+
+    watch_paths = _corpus_source_paths()
+    if lam_bin is not None:
+        watch_paths.append(os.path.realpath(lam_bin))
+    src_mtime = max(os.path.getmtime(p) for p in watch_paths if os.path.exists(p))
+
+    need_compile = rebuild or (not os.path.isfile(bm_src)) or (not os.path.isfile(metal_src)) or (
+        lam_bin is not None and os.path.getmtime(bm_src) < src_mtime
+    )
+    if need_compile:
+        if lam_bin is None:
+            raise RuntimeError(f"Missing compiled {bm_src} and could not locate `lam` CLI.")
+        print(f"Compiling Metal {entry} via {lam_bin} -> {out_dir} ...")
+        subprocess.run(
+            [lam_bin, "compile", "-corpus", lay_src, "-entry", entry, "-out", out_dir],
+            check=True,
+        )
+    wrap_src = _generate_metal_wrapper_m(bm_src, metal_src, metal_symbol, wrap_name)
+    if rebuild or (not os.path.isfile(w_src)) or open(w_src, encoding="utf-8").read() != wrap_src:
+        with open(w_src, "w", encoding="utf-8") as f:
+            f.write(wrap_src)
+    if (
+        rebuild
+        or need_compile
+        or (not os.path.isfile(dylib))
+        or os.path.getmtime(dylib) < max(os.path.getmtime(bm_src), os.path.getmtime(w_src))
+    ):
+        cmd = _clang_cmd() + [
+            "-x", "objective-c", "-fobjc-arc", opt_flag, "-shared", "-fPIC",
+            "-framework", "Foundation", "-framework", "Metal",
+            w_src, "-lm", "-o", dylib,
+        ]
+        print(f"Building Metal shared library {dylib} ({opt_flag}) ...")
         subprocess.run(cmd, check=True)
     _assert_safe_cache_path(out_dir, is_dir=True)
     _assert_safe_cache_path(dylib, is_dir=False)
@@ -640,12 +1031,14 @@ class SeakeepingFsiEngine:
     """Zero-overhead in-process C99 `-O3` runner for both primal `sk_evolve_two_level_fsi_f64`
     and reverse-mode `@grad` `sk_evolve_two_level_fsi_f64.vjp`."""
 
-    def __init__(self, lam_bin: str | None, cache_dir: str, rebuild: bool = False):
+    def __init__(self, lam_bin: str | None, cache_dir: str, rebuild: bool = False, opt_flag: str = "-O3"):
         primal_so = ensure_dylib(
-            lam_bin, "sk_evolve_two_level_fsi_f64", cache_dir, "sk_primal", _PRIMAL_WRAP_C, rebuild=rebuild
+            lam_bin, "sk_evolve_two_level_fsi_f64", cache_dir, "sk_primal", _PRIMAL_WRAP_C,
+            rebuild=rebuild, opt_flag=opt_flag,
         )
         vjp_so = ensure_dylib(
-            lam_bin, "sk_evolve_two_level_fsi_f64.vjp", cache_dir, "sk_vjp", _VJP_WRAP_C, rebuild=rebuild
+            lam_bin, "sk_evolve_two_level_fsi_f64.vjp", cache_dir, "sk_vjp", _VJP_WRAP_C,
+            rebuild=rebuild, opt_flag=opt_flag,
         )
         self.lib_p = ctypes.CDLL(primal_so)
         self.lib_v = ctypes.CDLL(vjp_so)
@@ -967,6 +1360,255 @@ class SeakeepingFsiEngine:
                 }
                 for i in range(4)
             ],
+        }
+
+
+class SeakeepingFsiMetalF32Engine:
+    """In-process Apple Metal GPU native-F32 runner for `sk_evolve_two_level_fsi_f32`
+    and its reverse-mode `@grad` `sk_evolve_two_level_fsi_f32.vjp` (fast coarse optimization
+    stage prior to multi-threaded F64 polish)."""
+
+    is_f32 = True
+
+    def __init__(self, lam_bin: str | None, cache_dir: str, rebuild: bool = False):
+        primal_so = ensure_metal_dylib_dynamic(
+            lam_bin,
+            "sk_evolve_two_level_fsi_f32",
+            "lam_cfd__seakeeping__sk_evolve_two_level_fsi_f32_metal_run",
+            "wrap_primal_f32_metal",
+            cache_dir,
+            "sk_primal_f32_metal",
+            opt_flag="-O2",
+            rebuild=rebuild,
+        )
+        vjp_so = ensure_metal_dylib_dynamic(
+            lam_bin,
+            "sk_evolve_two_level_fsi_f32.vjp",
+            "lam_cfd__seakeeping__sk_evolve_two_level_fsi_f32__vjp_metal_run",
+            "wrap_vjp_f32_metal",
+            cache_dir,
+            "sk_vjp_f32_metal",
+            opt_flag="-O2",
+            rebuild=rebuild,
+        )
+        self.lib_p = ctypes.CDLL(primal_so)
+        self.lib_v = ctypes.CDLL(vjp_so)
+        self.fn_p = self.lib_p.wrap_primal_f32_metal
+        self.fn_v = self.lib_v.wrap_vjp_f32_metal
+
+        c_void_p = ctypes.c_void_p
+        c_flt_p = ctypes.POINTER(ctypes.c_float)
+        c_u32_p = ctypes.POINTER(ctypes.c_uint32)
+
+        common_in = [
+            ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+            c_void_p, c_void_p, c_void_p, c_void_p, c_void_p, c_void_p,
+            ctypes.POINTER(Tup3I32), ctypes.c_float, ctypes.c_float, ctypes.c_int32,
+            ctypes.POINTER(SkCutPhysCfgF32C),
+            ctypes.POINTER(SkCutWaveF32C), c_void_p, ctypes.c_int32,
+            c_void_p, c_void_p, c_void_p,
+            ctypes.POINTER(SdfTwoLevelDimsC), ctypes.POINTER(SdfTwoLevelGeomF32C), ctypes.POINTER(SdfPoseF32C),
+            ctypes.POINTER(FoilArr4F32C),
+            ctypes.c_float,
+        ]
+        self.fn_p.argtypes = common_in + [c_flt_p, c_u32_p]
+        self.fn_p.restype = None
+
+        self.fn_v.argtypes = common_in + [
+            ctypes.c_float,  # in_dOut
+            c_void_p, c_void_p, c_void_p, c_void_p, c_void_p,
+            c_flt_p, c_flt_p, ctypes.POINTER(SkCutPhysCfgF32CotC),
+            ctypes.POINTER(SkCutWaveF32C), c_void_p,
+            c_void_p, c_void_p, ctypes.POINTER(SdfTwoLevelGeomF32C),
+            ctypes.POINTER(SdfPoseF32C), ctypes.POINTER(FoilArr4F32CotC), c_flt_p, c_u32_p,
+        ]
+        self.fn_v.restype = None
+
+    def _make_structs(self, dims, phys, brick, cg, pivot, quat, demi_off, wave=None, sea_comps=None, sea_enable=0, water_depth=None):
+        nx, ny, nz = dims
+        dims_c = Tup3I32(nx, Tup2I32(ny, nz))
+        phys_c = SkCutPhysCfgF32C(
+            float(phys["rhoWater"]), float(phys["rhoAir"]), float(phys["nu"]), float(phys["nuAlpha"]),
+            float(phys["gammaBrink"]), float(phys["uInf"]), float(phys["gravZ"]), float(phys.get("zRef", 0.0)),
+            float(phys.get("cAlphaSmooth", 0.0)), int(phys["pcgMaxIt"]),
+        )
+        w = SeakeepingFsiEngine._resolve_wave(wave, sea_comps, sea_enable, water_depth=water_depth)
+        wave_c = SkCutWaveF32C(
+            SkCutWaveAmpKF32C(float(w["amp"]), ComplexF32(float(w["kx"]), float(w["ky"]))),
+            SkCutWaveFreqF32C(
+                ComplexF32(float(w["omega0"]), float(w["omegaE"])),
+                ComplexF32(float(w["phase0"]), float(w["depth"])),
+            ),
+        )
+        fnx, fny, fnz = brick["fine_dims"]
+        bdx, bdy, bdz = brick["block_dims"]
+        cnx, cny, cnz = brick["coarse_dims"]
+        bdims_c = SdfTwoLevelDimsC(
+            fnx, fny, fnz, int(brick["block_size"]), bdx, bdy, bdz, cnx, cny, cnz, int(brick["sym_axis"])
+        )
+        bgeom_c = SdfTwoLevelGeomF32C(
+            Vec3F32(*brick["fine_origin"]), Vec3F32(*brick["fine_spacing"]),
+            Vec3F32(*brick["coarse_origin"]), Vec3F32(*brick["coarse_spacing"]),
+            float(brick["sym_value"]),
+        )
+        pose_c = SdfPoseF32C(
+            Vec3F32(*cg), Vec3F32(*pivot),
+            Quat2x2F32C(ComplexF32(quat[0], quat[1]), ComplexF32(quat[2], quat[3])),
+            float(demi_off),
+        )
+        return dims_c, phys_c, wave_c, bdims_c, bgeom_c, pose_c
+
+    def _make_sea_array(self, sea_comps):
+        comps = sea_comps or [{"amp": 0.0, "kx": 1.0, "ky": 0.0, "omega0": 0.0, "omegaE": 0.0, "phase0": 0.0}]
+        arr = (SkCutSeaCompF32C * len(comps))()
+        for i, c in enumerate(comps):
+            arr[i] = SkCutSeaCompF32C(
+                SkCutWaveAmpKF32C(float(c["amp"]), ComplexF32(float(c["kx"]), float(c["ky"]))),
+                SkCutSeaCompFreqF32C(float(c["omega0"]), ComplexF32(float(c["omegaE"]), float(c["phase0"]))),
+            )
+        return arr, len(comps)
+
+    @staticmethod
+    def _make_foils_arr(foils: list[Foil3D] | None) -> FoilArr4F32C:
+        if foils is None:
+            foils = []
+        padded = list(foils[:4]) + [Foil3D(active=False) for _ in range(max(0, 4 - len(foils)))]
+        arr = FoilArr4F32C()
+        for i, f in enumerate(padded):
+            sec = [float(x) for x in lam_params(f.section_kwargs)]
+            arr.el[i] = SdfFoil3DF32C(
+                section=H105ParamsF32C(*sec),
+                planform=FoilPlanformF32C(
+                    float(f.span_min), float(f.span_max),
+                    float(f.chord_root), float(f.chord_tip),
+                    float(f.sweep_tip), float(f.dihedral_tip),
+                    float(f.twist_root), float(f.twist_tip),
+                    float(f.d_thickness_tip), float(f.d_camber_tip),
+                    float(f.tip_radius), 1 if f.cap_min else 0,
+                ),
+                mountOrigin=Vec3F32(*f.mount_origin),
+                mountQuat=Quat2x2F32C(
+                    ComplexF32(float(f.mount_quat[0]), float(f.mount_quat[1])),
+                    ComplexF32(float(f.mount_quat[2]), float(f.mount_quat[3])),
+                ),
+                symAxis=int(f.sym_axis),
+                symValue=float(f.sym_value),
+                demiOff=float(f.demi_off),
+                csgOp=int(f.csg_op),
+                smoothK=float(f.smooth_k),
+                active=1 if f.active else 0,
+            )
+        return arr
+
+    def eval_primal(
+        self, pts, bc_tag, sponge_w, alpha0, vel0, p0, dims, dx, dt, steps, phys,
+        pool, slots, coarse, brick, cg, pivot, quat, demi_off, eps_sdf,
+        wave=None, sea_comps=None, sea_enable: int = 0, water_depth: float | None = None,
+        foils: list[Foil3D] | None = None,
+    ) -> float:
+        pts_a = np.ascontiguousarray(pts, dtype=np.float32)
+        bc_a, sp_f64 = SeakeepingFsiEngine._validate_bc_and_sponge(bc_tag, sponge_w, dims)
+        sp_a = np.ascontiguousarray(sp_f64, dtype=np.float32)
+        a0_a = np.ascontiguousarray(alpha0, dtype=np.float32)
+        v0_a = np.ascontiguousarray(vel0, dtype=np.float32)
+        p0_a = np.ascontiguousarray(p0, dtype=np.float32)
+        pool_a = np.ascontiguousarray(pool, dtype=np.float32)
+        slots_a = np.ascontiguousarray(slots, dtype=np.int32)
+        coarse_a = np.ascontiguousarray(coarse, dtype=np.float32)
+        dims_c, phys_c, wave_c, bdims_c, bgeom_c, pose_c = self._make_structs(
+            dims, phys, brick, cg, pivot, quat, demi_off,
+            wave=wave, sea_comps=sea_comps, sea_enable=sea_enable, water_depth=water_depth,
+        )
+        foils_c = self._make_foils_arr(foils)
+        sea_arr, K = self._make_sea_array(sea_comps)
+        out_fx = ctypes.c_float(0.0)
+        flt = ctypes.c_uint32(0)
+        self.fn_p(
+            bc_a.size, K, pool_a.size, slots_a.size, coarse_a.size,
+            pts_a.ctypes.data, bc_a.ctypes.data, sp_a.ctypes.data,
+            a0_a.ctypes.data, v0_a.ctypes.data, p0_a.ctypes.data,
+            ctypes.byref(dims_c), float(dx), float(dt), int(steps), ctypes.byref(phys_c),
+            ctypes.byref(wave_c), ctypes.addressof(sea_arr), int(sea_enable),
+            pool_a.ctypes.data, slots_a.ctypes.data, coarse_a.ctypes.data,
+            ctypes.byref(bdims_c), ctypes.byref(bgeom_c), ctypes.byref(pose_c),
+            ctypes.byref(foils_c), float(eps_sdf),
+            ctypes.byref(out_fx), ctypes.byref(flt),
+        )
+        if flt.value != 0:
+            raise RuntimeError(f"Metal F32 primal fault=0x{flt.value:x}")
+        return float(out_fx.value)
+
+    def eval_vjp(
+        self, pts, bc_tag, sponge_w, alpha0, vel0, p0, dims, dx, dt, steps, phys,
+        pool, slots, coarse, brick, cg, pivot, quat, demi_off, eps_sdf,
+        wave=None, sea_comps=None, sea_enable: int = 0, water_depth: float | None = None,
+        foils: list[Foil3D] | None = None,
+    ) -> dict:
+        pts_a = np.ascontiguousarray(pts, dtype=np.float32)
+        bc_a, sp_f64 = SeakeepingFsiEngine._validate_bc_and_sponge(bc_tag, sponge_w, dims)
+        sp_a = np.ascontiguousarray(sp_f64, dtype=np.float32)
+        a0_a = np.ascontiguousarray(alpha0, dtype=np.float32)
+        v0_a = np.ascontiguousarray(vel0, dtype=np.float32)
+        p0_a = np.ascontiguousarray(p0, dtype=np.float32)
+        pool_a = np.ascontiguousarray(pool, dtype=np.float32)
+        slots_a = np.ascontiguousarray(slots, dtype=np.int32)
+        coarse_a = np.ascontiguousarray(coarse, dtype=np.float32)
+        dims_c, phys_c, wave_c, bdims_c, bgeom_c, pose_c = self._make_structs(
+            dims, phys, brick, cg, pivot, quat, demi_off,
+            wave=wave, sea_comps=sea_comps, sea_enable=sea_enable, water_depth=water_depth,
+        )
+        foils_c = self._make_foils_arr(foils)
+        sea_arr, K = self._make_sea_array(sea_comps)
+
+        N, P, S, C = bc_a.size, pool_a.size, slots_a.size, coarse_a.size
+        d_pts = np.zeros((N, 3), dtype=np.float32)
+        d_sp = np.zeros(N, dtype=np.float32)
+        d_a0 = np.zeros(N, dtype=np.float32)
+        d_v0 = np.zeros((N, 3), dtype=np.float32)
+        d_p0 = np.zeros(N, dtype=np.float32)
+        d_dx = ctypes.c_float(0.0)
+        d_dt = ctypes.c_float(0.0)
+        d_phys = SkCutPhysCfgF32CotC()
+        d_wave = SkCutWaveF32C()
+        d_sea = (SkCutSeaCompF32C * K)()
+        d_pool = np.zeros(P, dtype=np.float32)
+        d_coarse = np.zeros(C, dtype=np.float32)
+        d_bgeom = SdfTwoLevelGeomF32C()
+        d_pose = SdfPoseF32C()
+        d_foils = FoilArr4F32CotC()
+        d_eps = ctypes.c_float(0.0)
+        flt = ctypes.c_uint32(0)
+
+        self.fn_v(
+            N, K, P, S, C,
+            pts_a.ctypes.data, bc_a.ctypes.data, sp_a.ctypes.data,
+            a0_a.ctypes.data, v0_a.ctypes.data, p0_a.ctypes.data,
+            ctypes.byref(dims_c), float(dx), float(dt), int(steps), ctypes.byref(phys_c),
+            ctypes.byref(wave_c), ctypes.addressof(sea_arr), int(sea_enable),
+            pool_a.ctypes.data, slots_a.ctypes.data, coarse_a.ctypes.data,
+            ctypes.byref(bdims_c), ctypes.byref(bgeom_c), ctypes.byref(pose_c),
+            ctypes.byref(foils_c), float(eps_sdf),
+            1.0,  # dOut = 1.0
+            d_pts.ctypes.data, d_sp.ctypes.data, d_a0.ctypes.data,
+            d_v0.ctypes.data, d_p0.ctypes.data,
+            ctypes.byref(d_dx), ctypes.byref(d_dt), ctypes.byref(d_phys),
+            ctypes.byref(d_wave), ctypes.addressof(d_sea),
+            d_pool.ctypes.data, d_coarse.ctypes.data,
+            ctypes.byref(d_bgeom), ctypes.byref(d_pose), ctypes.byref(d_foils), ctypes.byref(d_eps),
+            ctypes.byref(flt),
+        )
+        if flt.value != 0:
+            raise RuntimeError(f"Metal F32 VJP fault=0x{flt.value:x}")
+        return {
+            "d_pool": d_pool.astype(np.float64),
+            "d_coarse": d_coarse.astype(np.float64),
+            "d_sponge_w": d_sp.astype(np.float64),
+            "d_wave_amp": float(d_wave.ampK.amp),
+            "d_cg": np.array([d_pose.cg.x, d_pose.cg.y, d_pose.cg.z], dtype=np.float64),
+            "d_quat": np.array([d_pose.quat.wx.re, d_pose.quat.wx.im, d_pose.quat.yz.re, d_pose.quat.yz.im], dtype=np.float64),
+            "d_demi": float(d_pose.demihullOffset),
+            "d_uInf": float(d_phys.uInf),
+            "d_cAlphaSmooth": float(d_phys.cAlphaSmooth),
         }
 
 
@@ -1499,8 +2141,11 @@ def project_constant_volume(
     dx: float,
     eps_sdf: float,
     v_target: float,
+    redist_steps: int = 0,
 ):
-    trial0 = redistance_sdf_3d(dense_base + step * box_mask * direction, brick["fine_spacing"], n_steps=16)
+    trial0 = dense_base + step * box_mask * direction
+    if redist_steps > 0:
+        trial0 = redistance_sdf_3d(trial0, brick["fine_spacing"], n_steps=redist_steps)
     outer_floor = np.where(box_mask < 0.01, np.maximum(trial0, 0.25), trial0)
     lo, hi = -0.5, 0.5
     for _ in range(42):
@@ -1687,14 +2332,26 @@ def _eval_dense_bspline_slice(dense: np.ndarray, brick: dict, XX: np.ndarray, YY
 # Demo 1: Constant-Volume 3D Free-Form SDFBrick Shape Optimization
 # ---------------------------------------------------------------------------
 
-def run_shape_optimization(engine: SeakeepingFsiEngine, n_iters: int = 14) -> dict:
+def run_shape_optimization(
+    engine: SeakeepingFsiEngine | SeakeepingFsiMetalF32Engine,
+    n_iters: int = 14,
+    grid_dims: tuple[int, int, int] = (24, 12, 12),
+    polish_engine: SeakeepingFsiEngine | None = None,
+    polish_iters: int = 0,
+) -> dict:
+    is_f32_stage = getattr(engine, "is_f32", False)
+    mode_tag = (
+        f"Metal F32 ({max(n_iters - polish_iters, 0)} iters) -> F64 C99 polish ({polish_iters} iters)"
+        if (is_f32_stage and polish_engine is not None and polish_iters > 0)
+        else ("Metal F32 @grad" if is_f32_stage else "F64 C99 @grad")
+    )
     print("\n" + "=" * 78)
     print("DEMO 1: Constant-Displacement 3D Free-Form SDFBrick Shape Optimization")
-    print("        (Bluff 3D Sphere -> Streamlined Low-Drag Hull via @grad VJP)")
+    print(f"        (Bluff 3D Sphere -> Streamlined Low-Drag Hull via {mode_tag})")
     print("=" * 78)
 
-    nx, ny, nz = 24, 12, 12
-    dx = 0.15
+    nx, ny, nz = grid_dims
+    dx = 0.15 * (24.0 / nx)
     xs = (np.arange(nx) + 0.5) * dx
     ys = (np.arange(ny) + 0.5 - 0.5 * ny) * dx
     zs = (np.arange(nz) + 0.5 - 0.5 * nz) * dx
@@ -1709,7 +2366,7 @@ def run_shape_optimization(engine: SeakeepingFsiEngine, n_iters: int = 14) -> di
     fm_flat = np.isin(bc_tag, (BC_FLUID, BC_OPEN_OUTLET, BC_DIRICHLET_INLET)).astype(np.float64).reshape(-1)
 
     R0 = 0.28
-    cg = (9.0 * dx, 0.0, 0.0)
+    cg = (9.0 * 0.15, 0.0, 0.0)
     pivot = (0.0, 0.0, 0.0)
     quat = (1.0, 0.0, 0.0, 0.0)
     demi_off = 0.0
@@ -1732,7 +2389,7 @@ def run_shape_optimization(engine: SeakeepingFsiEngine, n_iters: int = 14) -> di
         sym_axis=1,
         sym_value=0.0,
     )
-    print(f"  Grid: {nx}x{ny}x{nz} (dx={dx}m) | Fine SDFBrick: {brick['fine_dims']} "
+    print(f"  Grid: {nx}x{ny}x{nz} ({nx*ny*nz:,} cells, dx={dx:.4f}m) | Fine SDFBrick: {brick['fine_dims']} "
           f"(active blocks={int(np.sum(brick['slots']>=0))}/{len(brick['slots'])}, pool={len(brick['pool_f64'])})")
 
     GX, GY, GZ = np.meshgrid(np.arange(fnx + 2), np.arange(fny + 2), np.arange(fnz + 2), indexing="ij")
@@ -1742,8 +2399,8 @@ def run_shape_optimization(engine: SeakeepingFsiEngine, n_iters: int = 14) -> di
     box_mask = (mx * my * mz) ** 2
 
     U = 1.5
-    dt = 0.025
-    steps = 35
+    dt = 0.025 * (24.0 / nx)
+    steps = max(int(round(35 * (nx / 24.0))), 10)
     phys = dict(
         rhoWater=1000.0, rhoAir=1.2, nu=5e-4, nuAlpha=1e-4,
         gammaBrink=500.0, uInf=U, gravZ=0.0, pcgMaxIt=140,
@@ -1761,47 +2418,64 @@ def run_shape_optimization(engine: SeakeepingFsiEngine, n_iters: int = 14) -> di
     v0, _, _ = eval_vol_and_grad_from_pool(pool, fmap, fm_flat, dx, eps_sdf)
     print(f"  Initial sphere volume V_0 = {v0:.6f} m^3 (analytic 4/3 pi R^3 = {4/3*math.pi*R0**3:.6f} m^3)")
 
+    active_engine = engine
     # Live VJP vs Central-FD gradient check on iteration 0
     t0 = time.perf_counter()
-    fx0 = engine.eval_primal(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
-                             pool, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
+    fx0 = active_engine.eval_primal(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+                                    pool, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
     tp = (time.perf_counter() - t0) * 1000.0
     t1 = time.perf_counter()
-    vjp0 = engine.eval_vjp(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
-                           pool, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
+    vjp0 = active_engine.eval_vjp(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+                                  pool, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
     tv = (time.perf_counter() - t1) * 1000.0
     g_dense0 = scatter_grad_to_dense(vjp0["d_pool"], brick)
 
     flat_order = np.argsort(np.abs(g_dense0).reshape(-1))[::-1]
     print(f"  Timing: primal = {tp:.0f} ms, full @grad VJP = {tv:.0f} ms (overhead = {tv/tp:.2f}x)")
-    print("  VJP vs Central-FD check on top-3 active 3D SDFBrick coefficients:")
-    eps_fd = 1e-6
-    for rank in range(3):
-        idx_3d = tuple(int(c) for c in np.unravel_index(flat_order[rank * 5], g_dense0.shape))
-        dp_plus = dense.copy(); dp_plus[idx_3d] += eps_fd
-        dp_minus = dense.copy(); dp_minus[idx_3d] -= eps_fd
-        fp = engine.eval_primal(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
-                                pack_dense_fine_grid(dp_plus, brick), brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
-        fm_v = engine.eval_primal(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
-                                  pack_dense_fine_grid(dp_minus, brick), brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
-        fd = (fp - fm_v) / (2.0 * eps_fd)
-        ad = float(g_dense0[idx_3d])
-        rel = abs(ad - fd) / max(abs(fd), 1e-12)
-        print(f"    coeff {idx_3d}: VJP = {ad:+12.6f}, FD = {fd:+12.6f}, rel_err = {rel:.2e}")
-        if rel >= 1e-5:
-            raise RuntimeError(f"VJP/FD mismatch on coeff {idx_3d}: rel_err={rel:.2e}")
+    if not is_f32_stage:
+        print("  VJP vs Central-FD check on top-3 active 3D SDFBrick coefficients:")
+        eps_fd = 1e-6
+        for rank in range(3):
+            idx_3d = tuple(int(c) for c in np.unravel_index(flat_order[rank * 5], g_dense0.shape))
+            dp_plus = dense.copy(); dp_plus[idx_3d] += eps_fd
+            dp_minus = dense.copy(); dp_minus[idx_3d] -= eps_fd
+            fp = active_engine.eval_primal(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+                                           pack_dense_fine_grid(dp_plus, brick), brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
+            fm_v = active_engine.eval_primal(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+                                             pack_dense_fine_grid(dp_minus, brick), brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
+            fd = (fp - fm_v) / (2.0 * eps_fd)
+            ad = float(g_dense0[idx_3d])
+            rel = abs(ad - fd) / max(abs(fd), 1e-12)
+            print(f"    coeff {idx_3d}: VJP = {ad:+12.6f}, FD = {fd:+12.6f}, rel_err = {rel:.2e}")
+            if rel >= 1e-5:
+                raise RuntimeError(f"VJP/FD mismatch on coeff {idx_3d}: rel_err={rel:.2e}")
 
-    # Projected Sobolev Gradient Descent + Eikonal Re-Distancing on Exact Constant-Volume Manifold
+    # Projected Sobolev Gradient Descent + Conditional Eikonal Re-Distancing on Exact Constant-Volume Manifold
     dense_init = dense.copy()
     history = []
     step_size = 0.08
+    accepted_steps = 0
     fx = fx0
     vjp = vjp0
     xs_f = f_ox + np.arange(fnx) * f_hx
     ys_f = f_oy + np.arange(fny) * f_hy
     zs_f = f_oz + np.arange(fnz) * f_hz
+    switch_iter = max(n_iters - polish_iters, 0) if (polish_engine is not None and polish_iters > 0) else n_iters + 1
 
     for it in range(n_iters + 1):
+        if it == switch_iter and active_engine is not polish_engine:
+            print(f"  --- Switching from F32 Metal GPU to F64 C99 polish at iter {it} ---")
+            active_engine = polish_engine
+            t_p0 = time.perf_counter()
+            fx = active_engine.eval_primal(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+                                           pool, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
+            t_v0 = time.perf_counter()
+            vjp = active_engine.eval_vjp(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+                                         pool, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
+            t_v1 = time.perf_counter()
+            print(f"  F64 polish handoff: primal = {(t_v0 - t_p0)*1e3:.0f} ms, VJP = {(t_v1 - t_v0)*1e3:.0f} ms, F_x(F64) = {fx:.3f} N")
+            step_size = min(step_size, 0.05)
+
         vol, g_vol_pool, _ = eval_vol_and_grad_from_pool(pool, fmap, fm_flat, dx, eps_sdf)
         interior = dense[1 : fnx + 1, 1 : fny + 1, 1 : fnz + 1]
         phi_min = float(np.min(interior))
@@ -1820,9 +2494,10 @@ def run_shape_optimization(engine: SeakeepingFsiEngine, n_iters: int = 14) -> di
         else:
             L_body = B_body = H_body = 0.0
 
-        history.append(dict(it=it, fx=fx, vol=vol, L=L_body, B=B_body, H=H_body, phi_min=phi_min, mean_g=mean_g))
+        stage_lbl = "F32" if getattr(active_engine, "is_f32", False) else "F64"
+        history.append(dict(it=it, fx=fx, vol=vol, L=L_body, B=B_body, H=H_body, phi_min=phi_min, mean_g=mean_g, stage=stage_lbl))
         print(
-            f"  iter {it:2d}: F_x = {fx:8.3f} N ({(fx/fx0 - 1)*100:+6.1f}%)  "
+            f"  iter {it:2d} [{stage_lbl}]: F_x = {fx:8.3f} N ({(fx/fx0 - 1)*100:+6.1f}%)  "
             f"V/V0 = {vol/v0:.8f}  L={L_body:.2f}m B={B_body:.2f}m H={H_body:.2f}m  "
             f"min_phi={phi_min:+.3f} |grad_phi|={mean_g:.2f}"
         )
@@ -1851,36 +2526,100 @@ def run_shape_optimization(engine: SeakeepingFsiEngine, n_iters: int = 14) -> di
 
         accepted = False
         cur_step = step_size
-        for _ in range(7):
+        dense_base = dense
+        fx_best = fx
+        dense_best = dense
+        pool_best = pool
+        step_best = cur_step
+        first_try_ok = False
+        # Only re-distance during large steps when |grad phi| has drifted away from 1.0, and fall
+        # back to pure constant-volume projection (redist_steps=0) on backtracking trials so an O(h)
+        # upwind re-distancing perturbation cannot mask true gradient descent as step -> 0.
+        want_redist = 8 if abs(mean_g - 1.0) > 0.06 else 0
+        for bt in range(8):
+            r_steps = want_redist if (bt == 0 and cur_step >= 0.02) else 0
             dense_try, pool_try, _ = project_constant_volume(
-                dense, d_dir, cur_step, box_mask, brick, fmap, fm_flat, dx, eps_sdf, v0
+                dense_base, d_dir, cur_step, box_mask, brick, fmap, fm_flat, dx, eps_sdf, v0,
+                redist_steps=r_steps,
             )
-            fx_try = engine.eval_primal(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
-                                        pool_try, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
-            if fx_try < fx - 1e-4:
-                dense, pool, fx = dense_try, pool_try, fx_try
-                step_size = min(cur_step * 1.15, 0.12)
+            fx_try = active_engine.eval_primal(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+                                               pool_try, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
+            if fx_try < fx_best - 1e-4:
+                dense_best, pool_best, fx_best, step_best = dense_try, pool_try, fx_try, cur_step
                 accepted = True
+                first_try_ok = (bt == 0)
                 break
+            if r_steps > 0:
+                # Retry the same step size without upwind re-distancing before halving.
+                dense_try2, pool_try2, _ = project_constant_volume(
+                    dense_base, d_dir, cur_step, box_mask, brick, fmap, fm_flat, dx, eps_sdf, v0,
+                    redist_steps=0,
+                )
+                fx_try2 = active_engine.eval_primal(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+                                                    pool_try2, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
+                if fx_try2 < fx_best - 1e-4:
+                    dense_best, pool_best, fx_best, step_best = dense_try2, pool_try2, fx_try2, cur_step
+                    accepted = True
+                    first_try_ok = (bt == 0)
+                    break
             cur_step *= 0.5
 
-        if not accepted:
-            print("  Line search converged (no further decrease).")
-            break
+        if accepted and first_try_ok:
+            # Expand step size while primal drag keeps strictly decreasing so a single curved-ridge
+            # backtrack cannot trap subsequent iterations at a tiny step size.
+            grow_step = min(step_best * 1.6, 0.12)
+            for _ in range(4):
+                if grow_step <= step_best * 1.05:
+                    break
+                r_grow = want_redist if grow_step >= 0.02 else 0
+                d_g, p_g, _ = project_constant_volume(
+                    dense_base, d_dir, grow_step, box_mask, brick, fmap, fm_flat, dx, eps_sdf, v0,
+                    redist_steps=r_grow,
+                )
+                fx_g = active_engine.eval_primal(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+                                                 p_g, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
+                if fx_g >= fx_best - 1e-4 and r_grow > 0:
+                    d_g, p_g, _ = project_constant_volume(
+                        dense_base, d_dir, grow_step, box_mask, brick, fmap, fm_flat, dx, eps_sdf, v0,
+                        redist_steps=0,
+                    )
+                    fx_g = active_engine.eval_primal(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+                                                     p_g, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
+                if fx_g < fx_best - 1e-4:
+                    dense_best, pool_best, fx_best, step_best = d_g, p_g, fx_g, grow_step
+                    grow_step = min(step_best * 1.6, 0.12)
+                else:
+                    break
 
-        vjp = engine.eval_vjp(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
-                              pool, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
+        if accepted:
+            dense, pool, fx = dense_best, pool_best, fx_best
+            step_size = min(step_best * 1.25, 0.12)
+            accepted_steps += 1
+        else:
+            if active_engine is not polish_engine and polish_engine is not None and polish_iters > 0:
+                switch_iter = it + 1
+                print("  F32 line search converged; advancing early to F64 polish.")
+            else:
+                print("  Line search converged (no further decrease).")
+                break
+
+        if (it + 1) != switch_iter:
+            vjp = active_engine.eval_vjp(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+                                         pool, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
 
     reduction = (1.0 - fx / fx0) * 100.0
     print(f"  => RESULT: Drag reduced from {fx0:.2f} N -> {fx:.2f} N (-{reduction:.1f}%) "
           f"at exact constant volume V/V0 = {history[-1]['vol']/v0:.8f}!")
     if abs(history[-1]["vol"] / v0 - 1.0) >= 1e-7:
         raise RuntimeError(f"Constant-volume constraint violated: V/V0={history[-1]['vol']/v0:.8f}")
+    if n_iters > 0 and (accepted_steps == 0 or reduction <= 0.0):
+        raise RuntimeError(f"Shape optimizer made no progress (accepted_steps={accepted_steps}, reduction={reduction:.2f}%)")
     if reduction <= 25.0:
         print(f"  WARNING: Shape drag reduction ({reduction:.1f}%) did not exceed 25.0% threshold.")
     return {
         "history": history,
         "reduction_pct": reduction,
+        "accepted_steps": accepted_steps,
         "dense_init": dense_init,
         "dense_opt": dense,
         "g_dense0": g_dense0,
@@ -3431,6 +4170,14 @@ def main() -> int:
         help="Which demo(s) to run (default: all [shape+trim+foil]; use 'seakeeping' for coupled 6-DOF wave FSI @grad opt)",
     )
     ap.add_argument("--shape-iters", type=int, default=14, help="Max iterations for Demo 1 free-form SDFBrick shape opt")
+    ap.add_argument(
+        "--precision",
+        default="f64",
+        choices=["f64", "f32", "f32-polish"],
+        help="Precision track for Demo 1 shape opt: f64 (C99; multi-threaded when built with laminate PR #45+), f32 (Metal GPU), or f32-polish (Metal F32 -> F64 C99 polish)",
+    )
+    ap.add_argument("--polish-iters", type=int, default=4, help="Final F64 polish iterations when --precision f32-polish")
+    ap.add_argument("--grid", default="24x12x12", help="Fluid mesh dimensions NxMxK for Demo 1 (default: 24x12x12)")
     ap.add_argument("--trim-iters", type=int, default=8, help="Max iterations for Demo 2 two-phase Wigley trim opt")
     ap.add_argument("--seakeeping-iters", type=int, default=10, help="Max iterations for Demo 3 coupled 6-DOF wave FSI opt")
     ap.add_argument("--foil-iters", type=int, default=10, help="Max iterations for Demo 4 3D H105 hydrofoil opt")
@@ -3475,6 +4222,8 @@ def main() -> int:
         lam_bin = None
 
     if args.demo == "seakeeping":
+        if args.precision != "f64":
+            print(f"Note: --precision {args.precision} applies to Demo 1 (--demo shape/all); Demo 3 (--demo seakeeping) uses F64 6-DOF.")
         sea_cfg = None
         if args.buoy_spec:
             sea_cfg = dict(
@@ -3514,17 +4263,33 @@ def main() -> int:
         print("\nCOUPLED 6-DOF SEAKEEPING @GRAD OPTIMIZATION DEMO PASSED.")
         return 0
 
-    engine = SeakeepingFsiEngine(lam_bin, args.cache_dir, rebuild=args.rebuild)
+    grid_parts = [int(x) for x in args.grid.lower().split("x")]
+    if len(grid_parts) != 3 or any(x <= 0 for x in grid_parts):
+        raise ValueError(f"Invalid --grid {args.grid!r}; expected NxMxK (e.g. 48x24x24)")
+    grid_dims = (grid_parts[0], grid_parts[1], grid_parts[2])
+
+    engine_f64 = None
+    engine_f32 = None
+    if args.precision in ("f32", "f32-polish"):
+        engine_f32 = SeakeepingFsiMetalF32Engine(lam_bin, args.cache_dir, rebuild=args.rebuild)
+    if args.precision in ("f64", "f32-polish") or args.demo in ("all", "trim"):
+        engine_f64 = SeakeepingFsiEngine(lam_bin, args.cache_dir, rebuild=args.rebuild)
 
     if args.demo in ("all", "shape"):
-        shape_res = run_shape_optimization(engine, n_iters=args.shape_iters)
+        shape_engine = engine_f32 if engine_f32 is not None else engine_f64
+        polish_eng = engine_f64 if args.precision == "f32-polish" else None
+        polish_n = args.polish_iters if args.precision == "f32-polish" else 0
+        shape_res = run_shape_optimization(
+            shape_engine, n_iters=args.shape_iters, grid_dims=grid_dims,
+            polish_engine=polish_eng, polish_iters=polish_n,
+        )
         render_shape_png(shape_res, os.path.join(args.out_dir, "hull_shape_opt.png"))
         if args.check and shape_res["reduction_pct"] <= 25.0:
             raise RuntimeError(f"Expected >25.0% shape drag reduction, got {shape_res['reduction_pct']:.1f}%")
 
     if args.demo in ("all", "trim"):
         trim_res = run_wigley_trim_optimization(
-            engine, n_iters=args.trim_iters, sweep_landscape=(not args.skip_landscape)
+            engine_f64, n_iters=args.trim_iters, sweep_landscape=(not args.skip_landscape)
         )
         render_trim_png(trim_res, os.path.join(args.out_dir, "wigley_trim_opt.png"))
         if args.check and trim_res["reduction_pct"] <= 5.0:
