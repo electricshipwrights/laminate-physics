@@ -32,7 +32,7 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
-from gen_lam_interfoam import GRAV, pack_input_binary, pack_sdf_input_binary
+from gen_lam_interfoam import GRAV, pack_input_binary, pack_sdf_input_binary, sdf_face_openings
 from lam_cache import user_work_dir
 from lam_cli import find_lam_bin
 from lam_sim import compile_kernel, compile_pipeline
@@ -165,13 +165,14 @@ def build_base_tank_sdf(
     nu_t = np.full(dims, 1.0e-4, dtype=np.float32) * fl
     u_vel = np.full(dims, u_inf, dtype=np.float32) * (fl + atm)
     zeros = np.zeros(dims, dtype=np.float32)
+    ones = np.ones(dims, dtype=np.float32)
     phi_init = np.full(dims, 10.0, dtype=np.float32)
-    # 12 floats: alpha, nu_t, gz, bc, phi, chi, u, v, w, p_rgh, p_prev, rhs
-    return np.stack([alpha, nu_t, gz, bc, phi_init, zeros, u_vel, zeros, zeros, zeros, zeros, zeros], axis=-1).astype(np.float32)
+    # 15 floats: alpha, nu_t, gz, bc, phi, chi, u, v, w, p_rgh, p_prev, rhs, open_x, open_y, open_z
+    return np.stack([alpha, nu_t, gz, bc, phi_init, zeros, u_vel, zeros, zeros, zeros, zeros, zeros, ones, ones, ones], axis=-1).astype(np.float32)
 
 
 def sdf_to_voxel_state(sdf_state: np.ndarray, u_inf: float) -> tuple[np.ndarray, np.ndarray]:
-    """Converts a 12-float SDF state to a 10-float binary-voxel state using the exact `phi <= 0` craft mask."""
+    """Converts a 15-float SDF state to a 10-float binary-voxel state using the exact `phi <= 0` craft mask."""
     bc_sdf = sdf_state[..., 3]
     phi = sdf_state[..., 4]
     craft_mask = (bc_sdf > -0.5) & (phi <= 0.0)
@@ -198,6 +199,47 @@ def apply_solid_vel_init(sdf_state: np.ndarray, dx: float | None = None) -> np.n
     st[..., 7] *= act
     st[..., 8] *= act
     return st
+
+
+INACTIVE_FOIL = Foil3D(
+    section_kwargs=dict(),
+    span_min=0.0, span_max=0.1, chord_root=0.1, chord_tip=0.1,
+    sweep_tip=0.0, dihedral_tip=0.0, twist_root=0.0, twist_tip=0.0,
+    d_thickness_tip=0.0, d_camber_tip=0.0, tip_radius=0.01, cap_min=True,
+    mount_origin=(0.0, 0.0, 0.0), mount_quat=(1.0, 0.0, 0.0, 0.0),
+    sym_axis=-1, sym_value=0.0, demi_off=0.0, csg_op=0, smooth_k=0.0, active=False,
+)
+
+
+def far_away_hull() -> dict:
+    """A tiny hull brick well outside the tank, for appendage-only craft."""
+    return build_two_level_brick_py(
+        exact_fn=lambda x, y, z: math.sqrt((x - 20.0) ** 2 + y ** 2 + z ** 2) - 0.1,
+        fine_dims=(4, 4, 4), fine_origin=(19.8, 0.0, -0.2), fine_spacing=(0.15, 0.15, 0.15),
+        coarse_dims=(4, 4, 4), coarse_origin=(19.5, 0.0, -0.5), coarse_spacing=(0.35, 0.35, 0.35),
+        block_size=2, band=0.1, sym_axis=1, sym_value=0.0,
+    )
+
+
+def h105_strut_foils() -> list[Foil3D]:
+    """H105 foil with a surface-piercing T-strut, padded to the four appendage slots."""
+    h105_w = Foil3D(
+        section_kwargs=dict(thickness=0.16, camber=0.04, xCamber=0.45),
+        span_min=0.0, span_max=0.48, chord_root=0.64, chord_tip=0.64,
+        sweep_tip=0.0, dihedral_tip=0.0, twist_root=math.radians(10.0), twist_tip=math.radians(10.0),
+        d_thickness_tip=0.0, d_camber_tip=0.0, tip_radius=0.02, cap_min=False,
+        mount_origin=(1.24, 0.0, 0.78), mount_quat=(1.0, 0.0, 0.0, 0.0),
+        sym_axis=1, sym_value=0.0, demi_off=0.0, csg_op=0, smooth_k=0.0, active=True,
+    )
+    t_strut = Foil3D(
+        section_kwargs=dict(thickness=0.15, camber=0.0),
+        span_min=0.0, span_max=0.76, chord_root=0.48, chord_tip=0.48,
+        sweep_tip=0.0, dihedral_tip=0.0, twist_root=0.0, twist_tip=0.0,
+        d_thickness_tip=0.0, d_camber_tip=0.0, tip_radius=0.015, cap_min=True,
+        mount_origin=(1.24, 0.0, 0.78), mount_quat=euler_to_quat(0.5 * math.pi, 0.0, 0.0),
+        sym_axis=-1, sym_value=0.0, demi_off=0.0, csg_op=1, smooth_k=0.04, active=True,
+    )
+    return [h105_w, t_strut, INACTIVE_FOIL, INACTIVE_FOIL]
 
 
 def main():
@@ -242,11 +284,15 @@ def main():
         r_m = r_cells * dx_s
         exact_fz = 1000.0 * GRAV * (4.0 / 3.0) * math.pi * (r_m ** 3)
         st_sdf = build_base_tank_sdf(dims_s, (0.0, 0.0, 0.0), dx_s, z_ref_s, 0.0, sponge_in=0, sponge_out=0)
-        phi = np.sqrt((xs - cx) ** 2 + (ys - cy) ** 2 + (zs - cz) ** 2) - r_m
+        def phi_at(off):
+            return np.sqrt((xs + off[0] * dx_s - cx) ** 2 + (ys + off[1] * dx_s - cy) ** 2 + (zs + off[2] * dx_s - cz) ** 2) - r_m
+
+        phi = phi_at((0.0, 0.0, 0.0))
         sig = np.clip(0.5 - phi / (2.0 * eps_s), 0.0, 1.0)
         chi = (sig * sig * (3.0 - 2.0 * sig)) * (st_sdf[..., 3] > -0.5)
         st_sdf[..., 4] = phi.astype(np.float32)
         st_sdf[..., 5] = chi.astype(np.float32)
+        st_sdf[..., 12:15] = sdf_face_openings(phi_at, dx_s)
         st_vox, _ = sdf_to_voxel_state(st_sdf, 0.0)
 
         dv = run_diag_metal(diag_vox_dir, st_vox, dims_s, cfg_s, is_sdf=False)
@@ -276,47 +322,8 @@ def main():
     cfg_f = (dt_f, dx_f, u_f, 1.0, 0.78, 0.58)
 
     # Far-away dummy hull brick so the H105 wing + vertical T-strut alone define the craft
-    far_hull = build_two_level_brick_py(
-        exact_fn=lambda x, y, z: math.sqrt((x - 20.0) ** 2 + y ** 2 + z ** 2) - 0.1,
-        fine_dims=(4, 4, 4), fine_origin=(19.8, 0.0, -0.2), fine_spacing=(0.15, 0.15, 0.15),
-        coarse_dims=(4, 4, 4), coarse_origin=(19.5, 0.0, -0.5), coarse_spacing=(0.35, 0.35, 0.35),
-        block_size=2, band=0.1, sym_axis=1, sym_value=0.0,
-    )
-    h105_wing = Foil3D(
-        section_kwargs=dict(thickness=0.16, camber=0.04, xCamber=0.45),
-        span_min=0.0, span_max=0.48,
-        chord_root=0.64, chord_tip=0.64,
-        sweep_tip=0.0, dihedral_tip=0.0,
-        twist_root=math.radians(10.0), twist_tip=math.radians(10.0),
-        d_thickness_tip=0.0, d_camber_tip=0.0,
-        tip_radius=0.02, cap_min=False,
-        mount_origin=(1.24, 0.0, 0.78),
-        mount_quat=(1.0, 0.0, 0.0, 0.0),
-        sym_axis=1, sym_value=0.0, demi_off=0.0,
-        csg_op=0, smooth_k=0.0, active=True,
-    )
-    t_strut = Foil3D(
-        section_kwargs=dict(thickness=0.15, camber=0.0),
-        span_min=0.0, span_max=0.76,
-        chord_root=0.48, chord_tip=0.48,
-        sweep_tip=0.0, dihedral_tip=0.0,
-        twist_root=0.0, twist_tip=0.0,
-        d_thickness_tip=0.0, d_camber_tip=0.0,
-        tip_radius=0.015, cap_min=True,
-        mount_origin=(1.24, 0.0, 0.78),
-        mount_quat=euler_to_quat(0.5 * math.pi, 0.0, 0.0),
-        sym_axis=-1, sym_value=0.0, demi_off=0.0,
-        csg_op=1, smooth_k=0.04, active=True,
-    )
-    inactive = Foil3D(
-        section_kwargs=dict(),
-        span_min=0.0, span_max=0.1, chord_root=0.1, chord_tip=0.1,
-        sweep_tip=0.0, dihedral_tip=0.0, twist_root=0.0, twist_tip=0.0,
-        d_thickness_tip=0.0, d_camber_tip=0.0, tip_radius=0.01, cap_min=True,
-        mount_origin=(0.0, 0.0, 0.0), mount_quat=(1.0, 0.0, 0.0, 0.0),
-        sym_axis=-1, sym_value=0.0, demi_off=0.0, csg_op=0, smooth_k=0.0, active=False,
-    )
-    foils_f = [h105_wing, t_strut, inactive, inactive]
+    far_hull = far_away_hull()
+    foils_f = h105_strut_foils()
     pose_f = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), 0.0)
 
     # Compile & run `if0_sdf_two_level_craft_geom` directly on Metal GPU!
@@ -343,7 +350,7 @@ def main():
     craft_in.tofile(c_in_bin)
     rc = subprocess.run([os.path.join(if0_craft_dir, "bench_metal"), c_in_bin, c_out_bin, "1"], capture_output=True, text=True, check=True)
     print(f"GPU H105+Strut rasterization: {rc.stdout.strip()}")
-    st0_sdf_f = apply_solid_vel_init(np.fromfile(c_out_bin, dtype=np.float32).reshape(dims_f + (12,)), dx_f)
+    st0_sdf_f = apply_solid_vel_init(np.fromfile(c_out_bin, dtype=np.float32).reshape(dims_f + (15,)), dx_f)
     st0_vox_f, craft_mask_f = sdf_to_voxel_state(st0_sdf_f, u_f)
     n_sol_f = int(np.sum(craft_mask_f))
     n_cut_f = int(np.sum((st0_sdf_f[..., 5] > 0.01) & (st0_sdf_f[..., 5] < 0.99)))
@@ -458,7 +465,7 @@ def main():
     wig_in.tofile(w_in_bin)
     rw = subprocess.run([os.path.join(if0_wig_dir, "bench_metal"), w_in_bin, w_out_bin, "1"], capture_output=True, text=True, check=True)
     print(f"GPU Wigley brick rasterization: {rw.stdout.strip()}")
-    st0_sdf_w = apply_solid_vel_init(np.fromfile(w_out_bin, dtype=np.float32).reshape(dims_w + (12,)), dx_w)
+    st0_sdf_w = apply_solid_vel_init(np.fromfile(w_out_bin, dtype=np.float32).reshape(dims_w + (15,)), dx_w)
     st0_vox_w, craft_mask_w = sdf_to_voxel_state(st0_sdf_w, u_w)
 
     # Analytic Wigley displacement at z <= 0: V = (4/9)*L*B*T = (4/9)*2.5*0.25*0.15625 = 0.04340 m^3 -> Buoyancy = 425.8 N!
