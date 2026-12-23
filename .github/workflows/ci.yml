@@ -187,6 +187,10 @@ jobs:
             exit 1
           fi
           for t in "${tests[@]}"; do
+            # Runs in dedicated `seakeeping-revolve-grad` job (compiles ~667k-line F64 VJP).
+            if [ "$t" = "scripts/test_seakeeping_revolve_f32.py" ]; then
+              continue
+            fi
             echo "=== Running $t ==="
             python3 "$t"
           done
@@ -196,3 +200,19 @@ jobs:
 
       - name: Run M2 Rankine free-surface regression suite (--mode regression)
         run: python3 scripts/validate_rankine_m2.py --mode regression
+
+  seakeeping-revolve-grad:
+    name: Seakeeping Revolve (>12-step) @grad test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-lam
+        with:
+          laminate-repo: ${{ env.LAMINATE_REPO }}
+          laminate-commit: ${{ env.LAMINATE_COMMIT }}
+          install-python-deps: "true"
+
+      - name: Run >12-step Revolve checkpoint recomputation @grad check
+        run: python3 scripts/test_seakeeping_revolve_f32.py

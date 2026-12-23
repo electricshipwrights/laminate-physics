@@ -688,6 +688,7 @@ def ensure_dylib(
     subdir: str,
     wrap_src: str,
     rebuild: bool = False,
+    opt_flag: str = "-O3",
 ) -> str:
     _ensure_private_dir(cache_dir)
     key = _compute_cache_key(lam_bin, wrap_src)
@@ -695,7 +696,8 @@ def ensure_dylib(
     _ensure_private_dir(out_dir)
 
     ext = ".dylib" if sys.platform == "darwin" else ".so"
-    dylib = os.path.join(out_dir, f"libkernel_wrap{ext}")
+    opt_suffix = "" if opt_flag == "-O3" else f"_{opt_flag.lstrip('-')}"
+    dylib = os.path.join(out_dir, f"libkernel_wrap{opt_suffix}{ext}")
     c_src = os.path.join(out_dir, "kernel.c")
     w_src = os.path.join(out_dir, "wrap.c")
     lay_src = os.path.join(ROOT, "lam_seakeeping", "seakeeping.lay")
@@ -728,8 +730,8 @@ def ensure_dylib(
         # Enables pthread C99 worker pool on Linux when compiled with a multi-threaded `lam`
         # build (laminate PR #45+); harmless no-op on the pinned single-threaded compiler.
         mt_flags = ["-pthread", "-DLAM_USE_PTHREADS"] if sys.platform.startswith("linux") else []
-        cmd = _clang_cmd() + ["-O3"] + mt_flags + ["-shared", "-fPIC", "-I", out_dir, c_src, w_src, "-lm", "-o", dylib]
-        print(f"Building shared library {dylib} ...")
+        cmd = _clang_cmd() + [opt_flag] + mt_flags + ["-shared", "-fPIC", "-I", out_dir, c_src, w_src, "-lm", "-o", dylib]
+        print(f"Building shared library {dylib} ({opt_flag}) ...")
         subprocess.run(cmd, check=True)
     _assert_safe_cache_path(out_dir, is_dir=True)
     _assert_safe_cache_path(dylib, is_dir=False)
@@ -1029,12 +1031,14 @@ class SeakeepingFsiEngine:
     """Zero-overhead in-process C99 `-O3` runner for both primal `sk_evolve_two_level_fsi_f64`
     and reverse-mode `@grad` `sk_evolve_two_level_fsi_f64.vjp`."""
 
-    def __init__(self, lam_bin: str | None, cache_dir: str, rebuild: bool = False):
+    def __init__(self, lam_bin: str | None, cache_dir: str, rebuild: bool = False, opt_flag: str = "-O3"):
         primal_so = ensure_dylib(
-            lam_bin, "sk_evolve_two_level_fsi_f64", cache_dir, "sk_primal", _PRIMAL_WRAP_C, rebuild=rebuild
+            lam_bin, "sk_evolve_two_level_fsi_f64", cache_dir, "sk_primal", _PRIMAL_WRAP_C,
+            rebuild=rebuild, opt_flag=opt_flag,
         )
         vjp_so = ensure_dylib(
-            lam_bin, "sk_evolve_two_level_fsi_f64.vjp", cache_dir, "sk_vjp", _VJP_WRAP_C, rebuild=rebuild
+            lam_bin, "sk_evolve_two_level_fsi_f64.vjp", cache_dir, "sk_vjp", _VJP_WRAP_C,
+            rebuild=rebuild, opt_flag=opt_flag,
         )
         self.lib_p = ctypes.CDLL(primal_so)
         self.lib_v = ctypes.CDLL(vjp_so)
@@ -2522,6 +2526,12 @@ def run_shape_optimization(
 
         accepted = False
         cur_step = step_size
+        dense_base = dense
+        fx_best = fx
+        dense_best = dense
+        pool_best = pool
+        step_best = cur_step
+        first_try_ok = False
         # Only re-distance during large steps when |grad phi| has drifted away from 1.0, and fall
         # back to pure constant-volume projection (redist_steps=0) on backtracking trials so an O(h)
         # upwind re-distancing perturbation cannot mask true gradient descent as step -> 0.
@@ -2529,34 +2539,63 @@ def run_shape_optimization(
         for bt in range(8):
             r_steps = want_redist if (bt == 0 and cur_step >= 0.02) else 0
             dense_try, pool_try, _ = project_constant_volume(
-                dense, d_dir, cur_step, box_mask, brick, fmap, fm_flat, dx, eps_sdf, v0,
+                dense_base, d_dir, cur_step, box_mask, brick, fmap, fm_flat, dx, eps_sdf, v0,
                 redist_steps=r_steps,
             )
             fx_try = active_engine.eval_primal(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
                                                pool_try, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
-            if fx_try < fx - 1e-4:
-                dense, pool, fx = dense_try, pool_try, fx_try
-                step_size = min(cur_step * 1.15, 0.12)
+            if fx_try < fx_best - 1e-4:
+                dense_best, pool_best, fx_best, step_best = dense_try, pool_try, fx_try, cur_step
                 accepted = True
-                accepted_steps += 1
+                first_try_ok = (bt == 0)
                 break
             if r_steps > 0:
                 # Retry the same step size without upwind re-distancing before halving.
                 dense_try2, pool_try2, _ = project_constant_volume(
-                    dense, d_dir, cur_step, box_mask, brick, fmap, fm_flat, dx, eps_sdf, v0,
+                    dense_base, d_dir, cur_step, box_mask, brick, fmap, fm_flat, dx, eps_sdf, v0,
                     redist_steps=0,
                 )
                 fx_try2 = active_engine.eval_primal(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
                                                     pool_try2, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
-                if fx_try2 < fx - 1e-4:
-                    dense, pool, fx = dense_try2, pool_try2, fx_try2
-                    step_size = min(cur_step * 1.15, 0.12)
+                if fx_try2 < fx_best - 1e-4:
+                    dense_best, pool_best, fx_best, step_best = dense_try2, pool_try2, fx_try2, cur_step
                     accepted = True
-                    accepted_steps += 1
+                    first_try_ok = (bt == 0)
                     break
             cur_step *= 0.5
 
-        if not accepted:
+        if accepted and first_try_ok:
+            # Expand step size while primal drag keeps strictly decreasing so a single curved-ridge
+            # backtrack cannot trap subsequent iterations at a tiny step size.
+            grow_step = min(step_best * 1.6, 0.12)
+            for _ in range(4):
+                if grow_step <= step_best * 1.05:
+                    break
+                r_grow = want_redist if grow_step >= 0.02 else 0
+                d_g, p_g, _ = project_constant_volume(
+                    dense_base, d_dir, grow_step, box_mask, brick, fmap, fm_flat, dx, eps_sdf, v0,
+                    redist_steps=r_grow,
+                )
+                fx_g = active_engine.eval_primal(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+                                                 p_g, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
+                if fx_g >= fx_best - 1e-4 and r_grow > 0:
+                    d_g, p_g, _ = project_constant_volume(
+                        dense_base, d_dir, grow_step, box_mask, brick, fmap, fm_flat, dx, eps_sdf, v0,
+                        redist_steps=0,
+                    )
+                    fx_g = active_engine.eval_primal(pts, bc_tag, sponge_w, alpha0, vel0, p0, (nx, ny, nz), dx, dt, steps, phys,
+                                                     p_g, brick["slots"], coarse, brick, cg, pivot, quat, demi_off, eps_sdf)
+                if fx_g < fx_best - 1e-4:
+                    dense_best, pool_best, fx_best, step_best = d_g, p_g, fx_g, grow_step
+                    grow_step = min(step_best * 1.6, 0.12)
+                else:
+                    break
+
+        if accepted:
+            dense, pool, fx = dense_best, pool_best, fx_best
+            step_size = min(step_best * 1.25, 0.12)
+            accepted_steps += 1
+        else:
             if active_engine is not polish_engine and polish_engine is not None and polish_iters > 0:
                 switch_iter = it + 1
                 print("  F32 line search converged; advancing early to F64 polish.")

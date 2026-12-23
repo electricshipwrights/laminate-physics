@@ -86,7 +86,8 @@ def main() -> int:
     cache_dir = opt._default_cache_dir()
     prob = _build_small_problem()
 
-    eng_f64 = opt.SeakeepingFsiEngine(lam_bin, cache_dir, rebuild=False)
+    # Small 8x4x4 grid runs in <1s even at -O0; avoids a multi-minute -O3 clang pass on 667k-line VJP C in CI.
+    eng_f64 = opt.SeakeepingFsiEngine(lam_bin, cache_dir, rebuild=False, opt_flag="-O0")
     fx_f64 = eng_f64.eval_primal(
         prob["pts"], prob["bc_tag"], prob["sponge_w"], prob["alpha0"], prob["vel0"], prob["p0"],
         prob["dims"], prob["dx"], prob["dt"], prob["steps"], prob["phys"],
