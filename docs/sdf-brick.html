@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laminate Physics — How an SDF Brick Stores a Hull</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1217);--ink:light-dark(#10131a,#e7e9ee);--mut:light-dark(#525866,#a3a9b6);--line:light-dark(#dde1e8,#2a2f3a);--pale:light-dark(#f3f5f8,#171b23);--in:#1d4fa6;--out:#b3261e;--strip:light-dark(#10131a,#05070b)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Inter,system-ui,sans-serif;font-weight:600;line-height:1.08;margin:0}
+h1{font-size:clamp(32px,4.6vw,50px)}
+h2{font-size:clamp(24px,3vw,34px);margin-bottom:12px}
+h3{font-size:19px;margin:0 0 6px}
+p{margin:0 0 12px;max-width:68ch}
+code{font:14px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
+td code{white-space:nowrap;overflow-wrap:normal}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+header.band{background:var(--strip);color:#f2f4f7;padding-block:clamp(22px,3vw,36px)}
+header p{color:#c3c8d2;margin-top:10px}
+.links{display:flex;gap:18px;flex-wrap:wrap;margin-top:16px}
+.links a{color:#f2f4f7;text-decoration:none;border-bottom:1px solid #5c6577;padding-block:6px;font-size:15px}
+.links a:hover{border-color:#f2f4f7}
+.alt{background:var(--pale)}
+.hero{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:clamp(16px,3vw,36px);align-items:start}
+@media(max-width:900px){.hero{grid-template-columns:minmax(0,1fr)}}
+canvas{display:block;width:100%;touch-action:none;border-radius:6px}
+#field{cursor:crosshair}
+.ctl{display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin:12px 0 6px;font-size:15px}
+.ctl label{display:flex;align-items:center;gap:10px}
+input[type=range]{width:180px;accent-color:var(--ink);height:44px}
+button{font:500 15px Inter,sans-serif;min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+button:hover{border-color:var(--ink)}
+button:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid #3b82f6;outline-offset:2px}
+.note{font-size:14px;color:var(--mut)}
+.read{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0}
+.read div{background:var(--pale);border-radius:8px;padding:8px 10px}
+.read b{display:block;font:600 20px Inter,system-ui,sans-serif}
+.read span{font-size:13px;color:var(--mut)}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600}
+.mt td{text-align:center;font:14px ui-monospace,Menlo,monospace;padding:6px 4px}
+.mt th{text-align:center;font-weight:500;color:var(--mut);font-size:13px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(16px,3vw,40px);align-items:start}
+@media(max-width:800px){.two{grid-template-columns:minmax(0,1fr)}}
+svg{display:block;width:100%}
+.row{display:grid;grid-template-columns:9.5em minmax(0,1fr) 5.5em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bar{height:22px;border-radius:4px}
+.row em{font-style:normal;text-align:right;font-variant-numeric:tabular-nums}
+pre{background:var(--pale);border-radius:8px;padding:14px 16px;font:13.5px/1.5 ui-monospace,Menlo,monospace;margin:0}
+.copy{float:right;margin:0 0 8px 8px}
+.scroll{overflow-x:auto}
+.key{display:flex;gap:16px;flex-wrap:wrap;font-size:14px;color:var(--mut);margin-top:8px}
+.key i{display:inline-block;width:14px;height:14px;border-radius:3px;vertical-align:-2px;margin-right:6px}
+.band:not(header) a{color:light-dark(#0369a1,#7dd3fc)}
+.big{font:600 clamp(30px,4vw,44px)/1 Inter,system-ui,sans-serif}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:18px;margin:18px 0}
+.figs span{display:block;color:var(--mut);font-size:14px;margin-top:4px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:600}.stack td:empty{display:none}.row{grid-template-columns:7em minmax(0,1fr) 4.5em}}
+.site-bar{background:#050b16;border-bottom:1px solid #1e293b;padding:.5rem max(5vw,16px);font-size:.84rem}
+.site-bar-inner{max-width:1240px;margin:0 auto;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem}
+.site-brand{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:700;color:#f8fafc;text-decoration:none}
+.site-switch{display:flex;flex-wrap:wrap;gap:.35rem}
+.site-switch a{text-decoration:none;font-weight:600;font-size:.8rem;padding:.26rem .82rem;border-radius:999px;color:#cbd5e1}
+.site-switch a:hover{color:#fff}.site-switch a.active{background:#0284c7;color:#fff}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<div class="site-bar">
+  <div class="site-bar-inner">
+    <a class="site-brand" href="index.html">Laminate Physics</a>
+    <nav class="site-switch" aria-label="Site">
+      <a href="index.html">Home</a>
+      <a href="solvers.html">Solver Feature Matrix</a>
+      <a href="validation.html">Validation</a>
+      <a href="sdf-brick.html" class="active" aria-current="page">SDF Bricks</a>
+      <a href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
+    </nav>
+  </div>
+</div>
+
+<header class="band">
+  <div class="wrap">
+    <h1>How an SDF brick stores a hull</h1>
+    <p>A brick holds the signed distance φ to the hull (negative inside) as coefficients on a regular grid. Any point is read from the nine (in 3D, 27) coefficients around its nearest node, blended by quadratic B-spline weights, so φ and its gradient are continuous everywhere. Pick a point below to see one cell built.</p>
+    <nav class="links scroll" aria-label="Sections">
+      <a href="#cell">One cell</a><a href="#layout">Grid and padding</a><a href="#levels">Two levels</a><a href="#contract">Contract</a><a href="#files">Files</a><a href="#sample">Sampling code</a><a href="#solvers">In the solvers</a>
+    </nav>
+  </div>
+</header>
+
+<section class="band" id="cell">
+  <div class="wrap hero">
+    <div>
+      <canvas id="field" aria-label="Signed distance field of a hull station section. Click or drag to pick a sample point."></canvas>
+      <div class="ctl">
+        <label for="h">Grid spacing <input id="h" type="range" min="0.05" max="0.30" step="0.01" value="0.16"> <span id="hv"></span></label>
+        <label for="exact"><input id="exact" type="checkbox" checked style="width:20px;height:20px"> True outline</label>
+      </div>
+      <p class="note">A 2D station section (sample shape, not a real hull). Blue inside, red outside, contours every 10 cm, black line where the brick's φ = 0. The dashed line is the true hull outline: at coarse spacing the spline rounds the chines and the keel.</p>
+      <div style="margin-top:22px">
+      <h2 style="font-size:clamp(22px,2.4vw,28px)">Inside a cell, φ is a quadratic blend</h2>
+      <p>Each axis has its own coordinate in node units, <code>u = (p − origin) / h</code>. The nearest node is <code>i = floor(u + ½)</code>, and the offset from it is <code>s = u − i</code>, between −½ and ½. So a cell is centred on a node, reaching half a spacing either side, not the box between nodes.</p>
+      <p>The three weights for nodes i−1, i, i+1 are <code>½(½−s)²</code>, <code>¾−s²</code>, <code>½(½+s)²</code>. They always sum to 1, and at a cell edge they hand over smoothly: the value and slope match the next cell's. In 3D the weight of each of the 27 coefficients is the product of its three axis weights.</p>
+      <p>The coefficients are the nodal distances themselves (no prefilter), so φ is a smoothed copy of the true distance. On flat walls the two agree; at a sharp 90° corner the spline rounds the edge off, moving φ = 0 inwards by roughly 0.3–0.5h.</p>
+      </div>
+    </div>
+    <div>
+      <h2>The nine coefficients of one cell</h2>
+      <canvas id="close" aria-label="Close-up of the selected cell and its 3 by 3 coefficient stencil"></canvas>
+      <div class="read">
+        <div><b id="rphi">–</b><span>φ from the brick</span></div>
+        <div><b id="rex">–</b><span>exact φ*</span></div>
+        <div><b id="rerr">–</b><span>difference</span></div>
+      </div>
+      <div class="scroll"><table class="mt" id="mt" aria-label="Weights times coefficients"></table></div>
+      <p class="note" style="margin-top:8px">Circle size is each coefficient's weight at the sample point. Drag inside the close-up to move it; crossing the dashed cell edge hands over to the next node's stencil without a jump.</p>
+    </div>
+  </div>
+</section>
+
+<section class="band alt">
+  <div class="wrap two">
+    <div>
+      <h3>The three weights across one cell</h3>
+      <svg id="wplot" height="210" aria-label="Quadratic B-spline weight curves"></svg>
+    </div>
+    <div>
+      <h3>φ along the horizontal line through the sample</h3>
+      <svg id="lplot" height="210" aria-label="Brick phi and exact phi along a line"></svg>
+      <div class="key"><span><i style="background:var(--ink)"></i>brick φ, alternate cells shaded</span><span><i style="background:#b3261e"></i>exact φ*</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="layout">
+  <div class="wrap two">
+    <div>
+      <h2>Grid and padding</h2>
+      <p>A brick has n<sub>x</sub> × n<sub>y</sub> × n<sub>z</sub> nodes at <code>origin + (i, j, k) · spacing</code>. A stencil at the first or last node reaches one past it, so the coefficient array is padded by one on every side: <code>(n+2)</code> per axis, node i at padded index i+1.</p>
+      <p>The extra ghost coefficients extrapolate linearly, <code>2·v₀ − v₁</code>, so the distance keeps its slope past the faces. A half brick stores only the starboard side of a symmetry plane, with node 0 on the plane; there the low ghost mirrors node 1 instead, which makes φ even across the plane. Points outside the brick take φ at the nearest point of the box and add their distance to it.</p>
+      <p>Padded index: <code>(ix · (ny+2) + iy) · (nz+2) + iz</code>, z fastest.</p>
+    </div>
+    <div>
+      <svg id="pad" height="230" aria-label="One row of nodes with ghost coefficients"></svg>
+    </div>
+  </div>
+</section>
+
+<section class="band alt" id="levels">
+  <div class="wrap">
+    <h2>Two levels: sharp near the hull, cheap far away</h2>
+    <div class="two">
+      <div>
+        <canvas id="lv" aria-label="Fine blocks and coarse level around a half hull section"></canvas>
+        <div class="key"><span><i style="background:var(--mut);opacity:.5"></i>stored fine block</span><span><i style="border:2px solid var(--ink)"></i>its one-node apron</span><span><i style="background:var(--ink);border-radius:50%;width:8px;height:8px"></i>coarse node (4h here)</span></div>
+        <p class="note" id="lvr" style="margin-top:8px">Hover or tap the right half to see which level answers.</p>
+      </div>
+      <div>
+        <p>Close to the hull, cut cells, normals and forces need millimetres. Far away, wall distance and ray-march steps need only a few percent. So a two-level brick keeps two grids:</p>
+        <p><b>Fine level, sparse.</b> Fine nodes are grouped in 8×8×8 blocks. A block is stored only if one of its nodes may lie within band + h of the surface; the test is exact φ at the block centre minus its half-diagonal, which can't miss, because distance changes by at most 1 m per m. Each stored block keeps 10×10×10 coefficients: its own nodes plus a one-node apron, so every stencil starting in the block reads only its own block.</p>
+        <p><b>Coarse level, dense.</b> Spacing 2h (the reference hulls here) or 4h over the fine box plus two coarse cells (or a whole CFD domain), exact signed distance at every node.</p>
+        <p><b>Choosing.</b> Fold the point onto the stored side, find its fine node i. If it is in the fine box and block i / 8 is stored, sample the fine pool; otherwise the coarse grid. Points within the band always land in a stored block.</p>
+        <p><b>What it saves.</b> The band thins with h, so the stored share falls as the grid gets finer. For the 5.7 m R/V Athena model:</p>
+        <div class="scroll"><table>
+          <thead><tr><th>h</th><th>Blocks stored</th><th>Sparse pool</th><th>Dense fine grid</th></tr></thead>
+          <tbody>
+            <tr><td>10 mm</td><td>65% (1,655 of 2,555)</td><td>6.6 MB</td><td>4.6 MB</td></tr>
+            <tr><td>5 mm</td><td>50% (7,758 of 15,552)</td><td>31 MB</td><td>29 MB</td></tr>
+            <tr><td>2.5 mm</td><td>27% (26,156 of 98,670)</td><td>105 MB</td><td>201 MB</td></tr>
+          </tbody>
+        </table></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="contract">
+  <div class="wrap">
+    <h2>The contract</h2>
+    <p>With h the fine spacing, band = ε + 1.5h (ε = 1.7h, the cut-cell half-width), and φ* the exact signed distance to the hull below the sheer cut:</p>
+    <div class="scroll">
+    <table class="stack">
+      <thead><tr><th>Where</th><th>Promise</th><th>Measured on the six reference hulls</th></tr></thead>
+      <tbody id="ct"></tbody>
+    </table>
+    </div>
+    <p class="note" style="margin-top:10px">Measured by <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/bake_reference_bricks.py"><code>scripts/bake_reference_bricks.py</code></a> on every bake, against the exact distance at 60,000 random points per hull: near the surface, through the fine box and through the coarse box. The hulls are Athena, Series 64, NPL 4b and three Wigley forms, with h from 4 to 10 mm and coarse spacing 2h.</p>
+  </div>
+</section>
+
+<section class="band alt" id="files">
+  <div class="wrap two">
+    <div>
+      <h2>Files</h2>
+      <p>All little-endian. <code>base.json</code> carries dims, origin, spacing, symmetry, band, block layout and the coarse level's own dims, origin and spacing (<code>formatVersion: 2</code>).</p>
+      <p>The brick is geometry in its own body frame; <code>frame</code> says what its axes mean. Where the boat sits (CG, sinkage, trim, heel, demihull spacing) is supplied by the solver each run, so it can be swept or optimized without re-baking.</p>
+      <div class="scroll">
+      <table class="stack">
+        <thead><tr><th>File</th><th>Contents</th></tr></thead>
+        <tbody id="ft"></tbody>
+      </table>
+      </div>
+    </div>
+    <div>
+      <h3>R/V Athena model at 1 cm on disk</h3>
+      <div id="sz"></div>
+      <p class="note">At this spacing the hull is only a few blocks wide, so the aprons cost more than the skipped blocks save. By 2.5 mm the sparse pool is half the dense size. The coarse level carries the far field in either case.</p>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="sample">
+  <div class="wrap">
+    <h2>Sampling code</h2>
+    <p>The whole read path for one point already folded onto the stored side, in pseudocode. The real one is <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/stdlib/sdf_brick.lam"><code>stdlib/sdf_brick.lam</code></a>, which also returns the gradient and allows a tiny rounding tolerance on the box faces.</p>
+    <button class="copy" id="cp" type="button">Copy</button>
+    <pre id="code">float phi(float3 p) {
+  float3 u = (p - origin) / h;                 // fine node units
+  if (all(u &gt;= 0) &amp;&amp; all(u &lt;= n - 1)) {
+    int3 i = clamp(int3(floor(u + 0.5)), 0, n - 1);
+    float3 s = u - float3(i);                  // in [-1/2, 1/2]
+    int3 b = i / B;                            // block, B = 8
+    int slot = slots[(b.x * bd.y + b.y) * bd.z + b.z];
+    if (slot &gt;= 0) {
+      int E = B + 2;                           // block edge with apron
+      int3 L = i - b * B;                      // first stencil coefficient
+      int base = slot * E*E*E + (L.x * E + L.y) * E + L.z;
+      return sum over a,b,c in 0..2 of
+             w(s.x)[a] * w(s.y)[b] * w(s.z)[c] * pool[base + a*E*E + b*E + c];
+    }
+  }
+  // Coarse level: same stencil over (N+2)^3 padded coefficients,
+  // plus the distance to the coarse box outside it.
+  return coarsePhi(p);
+}
+// w(s) = { (1/2 - s)^2 / 2,  3/4 - s^2,  (1/2 + s)^2 / 2 }</pre>
+  </div>
+</section>
+
+<section class="band alt" id="solvers">
+  <div class="wrap two">
+    <div>
+      <h2>In the solvers</h2>
+      <p><b>Pose.</b> The solver maps each world point into the body frame, <code>x_b = pivot + Rᵀ(x_w − x_cg)</code>, then folds it onto the stored side. A catamaran is one demihull brick with a second fold at the demihull offset, so spacing can change without re-baking.</p>
+      <p><b>Cut cells.</b> φ becomes a solid fraction through a smooth step of half-width ε: with <code>σ = clamp(½ − φ/2ε, 0, 1)</code>, <code>χ = σ²(3 − 2σ)</code>. χ is 1 inside, 0 outside and ½ on the hull. <code>lam_urans</code> and <code>lam_les</code> skip this step and use φ itself to find where the flow meets the wall.</p>
+      <p><b>Gradients.</b> φ is linear in the coefficients and has a continuous slope in position, so <code>@grad</code> gives derivatives with respect to both the hull's shape and its pose.</p>
+    </div>
+    <div>
+      <h3>Where to look</h3>
+      <div class="scroll"><table>
+        <tbody>
+          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/stdlib/sdf_brick.lam">stdlib/sdf_brick</a></td><td>sampler, pose and folds, χ, CSG, pullbacks</td></tr>
+          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_seakeeping/seakeeping.lay">lam_seakeeping</a></td><td>two-phase seakeeping around a brick hull</td></tr>
+          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_wave_ib/wave_ib.lay">lam_wave_ib</a></td><td>immersed-boundary potential flow around a brick hull</td></tr>
+          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_interfoam/interfoam.lay">lam_interfoam</a></td><td>two-phase flow around a fixed brick hull and foils</td></tr>
+          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_urans/urans.lay">lam_urans</a></td><td>single-phase turbulent flow (Spalart–Allmaras) around a brick hull and foils</td></tr>
+          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_les/les.lay">lam_les</a></td><td>the same, with large-eddy turbulence models</td></tr>
+          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_sdf_brick/sdf_raymarch.lay">sdf_raymarch</a></td><td>GPU sphere-tracing renderers</td></tr>
+          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/bricks/README.md">validation/bricks</a></td><td>bake the reference hulls yourself</td></tr>
+        </tbody>
+      </table></div>
+      <p class="note" style="margin-top:10px">Which solvers accept bricks is listed in the <a href="solvers.html">solver feature matrix</a>.</p>
+    </div>
+  </div>
+</section>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+// Sample station section (y across, z up), metres. Not a real hull.
+const HULL = [[-1.40,0.90],[1.40,0.90],[1.25,-0.05],[0.12,-0.38],[0.08,-0.80],[-0.08,-0.80],[-0.12,-0.38],[-1.25,-0.05]];
+const Y0 = -2.1, Y1 = 2.1, Z0 = -1.25, Z1 = 1.35;
+
+function exactPhi(y, z) {
+  let d2 = Infinity, inside = false;
+  for (let k = 0; k < HULL.length; k++) {
+    const [ay, az] = HULL[k], [by, bz] = HULL[(k + 1) % HULL.length];
+    const ey = by - ay, ez = bz - az, l2 = ey * ey + ez * ez;
+    const t = Math.max(0, Math.min(1, ((y - ay) * ey + (z - az) * ez) / l2));
+    const dy = y - ay - t * ey, dz = z - az - t * ez;
+    d2 = Math.min(d2, dy * dy + dz * dz);
+    if ((az > z) !== (bz > z) && y < ay + (z - az) * ey / ez) inside = !inside;
+  }
+  return inside ? -Math.sqrt(d2) : Math.sqrt(d2);
+}
+
+// The brick: nodes over the view plus a margin, coefficients = nodal values.
+let G;
+function build(h) {
+  const oy = Y0 - 2 * h, oz = Z0 - 2 * h;
+  const ny = Math.ceil((Y1 - Y0) / h) + 5, nz = Math.ceil((Z1 - Z0) / h) + 5;
+  const v = new Float64Array(ny * nz);
+  for (let i = 0; i < ny; i++) for (let j = 0; j < nz; j++) v[i * nz + j] = exactPhi(oy + i * h, oz + j * h);
+  G = { h, oy, oz, ny, nz, v };
+}
+const W = s => [0.5 * (0.5 - s) ** 2, 0.75 - s * s, 0.5 * (0.5 + s) ** 2];
+function nodeOf(u, n) {
+  const uc = Math.min(n - 1, Math.max(0, u));
+  const i = Math.min(n - 1, Math.max(0, Math.floor(uc + 0.5)));
+  return [i, uc - i];
+}
+function coef(i, j) {   // linear ghosts past the grid
+  const { ny, nz, v } = G;
+  if (i < 0) return 2 * coef(0, j) - coef(1, j);
+  if (i > ny - 1) return 2 * coef(ny - 1, j) - coef(ny - 2, j);
+  if (j < 0) return 2 * coef(i, 0) - coef(i, 1);
+  if (j > nz - 1) return 2 * coef(i, nz - 1) - coef(i, nz - 2);
+  return v[i * nz + j];
+}
+function brickPhi(y, z) {
+  const [i, sy] = nodeOf((y - G.oy) / G.h, G.ny), [j, sz] = nodeOf((z - G.oz) / G.h, G.nz);
+  const wy = W(sy), wz = W(sz);
+  let p = 0;
+  for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) p += wy[a] * wz[b] * coef(i - 1 + a, j - 1 + b);
+  return p;
+}
+
+const mix = (a, b, t) => a.map((x, k) => x + (b[k] - x) * t);
+const INL = [189, 217, 247], IND = [26, 71, 158], OUL = [252, 219, 189], OUD = [179, 41, 26];
+function colour(phi, mpp, contour) {
+  const t = Math.min(1, Math.abs(phi) / 0.5);
+  let c = phi < 0 ? mix(INL, IND, t) : mix(OUL, OUD, t);
+  const f = phi / contour, dist = Math.abs(f - Math.round(f)) * contour / mpp;
+  if (dist < 0.8) c = c.map(x => x * 0.62);
+  if (Math.abs(phi) / mpp < 1.4) c = [12, 12, 14];
+  return c;
+}
+
+let S = { y: 1.31, z: 0.47 };   // sample point
+let closeView = null;            // close-up centre node, frozen while dragging
+
+function fitCanvas(cv, aspect) {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = cv.clientWidth, h = Math.round(w * aspect);
+  cv.style.height = h + 'px';
+  if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+  return { w, h, dpr, ctx: cv.getContext('2d') };
+}
+
+// Big field view.
+const FA = (Z1 - Z0) / (Y1 - Y0);
+function drawField() {
+  const cv = $('field'), { w, h, dpr, ctx } = fitCanvas(cv, FA);
+  const W2 = cv.width, H2 = cv.height, img = ctx.createImageData(W2, H2);
+  const mpp = (Y1 - Y0) / W2;
+  for (let py = 0; py < H2; py++) {
+    const z = Z1 - (py + 0.5) * mpp;
+    for (let px = 0; px < W2; px++) {
+      const c = colour(brickPhi(Y0 + (px + 0.5) * mpp, z), mpp, 0.1), o = (py * W2 + px) * 4;
+      img.data[o] = c[0]; img.data[o + 1] = c[1]; img.data[o + 2] = c[2]; img.data[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  ctx.save(); ctx.scale(dpr, dpr);
+  const X = y => (y - Y0) / (Y1 - Y0) * w, Yp = z => (Z1 - z) / (Z1 - Z0) * h;
+  // Node grid.
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let i = 0; i < G.ny; i++) { const x = X(G.oy + i * G.h); ctx.moveTo(x, 0); ctx.lineTo(x, h); }
+  for (let j = 0; j < G.nz; j++) { const y = Yp(G.oz + j * G.h); ctx.moveTo(0, y); ctx.lineTo(w, y); }
+  ctx.stroke();
+  if ($('exact').checked) {
+    ctx.setLineDash([5, 4]); ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); HULL.forEach(([y, z], k) => k ? ctx.lineTo(X(y), Yp(z)) : ctx.moveTo(X(y), Yp(z))); ctx.closePath(); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  // Selected cell and its stencil.
+  const [i] = nodeOf((S.y - G.oy) / G.h, G.ny), [j] = nodeOf((S.z - G.oz) / G.h, G.nz);
+  const cy = G.oy + i * G.h, cz = G.oz + j * G.h;
+  ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3;
+  ctx.strokeRect(X(cy - 0.5 * G.h), Yp(cz + 0.5 * G.h), X(cy + 0.5 * G.h) - X(cy - 0.5 * G.h), Yp(cz - 0.5 * G.h) - Yp(cz + 0.5 * G.h));
+  ctx.strokeStyle = '#10131a'; ctx.lineWidth = 1.5;
+  ctx.strokeRect(X(cy - 0.5 * G.h), Yp(cz + 0.5 * G.h), X(cy + 0.5 * G.h) - X(cy - 0.5 * G.h), Yp(cz - 0.5 * G.h) - Yp(cz + 0.5 * G.h));
+  for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+    ctx.beginPath(); ctx.arc(X(cy + a * G.h), Yp(cz + b * G.h), 3.5, 0, 7);
+    ctx.fillStyle = '#ffffff'; ctx.fill(); ctx.strokeStyle = '#10131a'; ctx.lineWidth = 1.2; ctx.stroke();
+  }
+  ctx.beginPath(); ctx.arc(X(S.y), Yp(S.z), 6, 0, 7); ctx.fillStyle = '#ffd400'; ctx.fill(); ctx.strokeStyle = '#10131a'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.font = '600 13px Inter, sans-serif'; ctx.fillStyle = '#10131a';
+  ctx.fillText('outside: φ > 0', 10, 20);
+  ctx.fillStyle = '#ffffff'; ctx.fillText('inside: φ < 0', X(-0.55), Yp(0.55));
+  ctx.restore();
+}
+
+// Close-up of the 3x3 stencil around the sample's node.
+function drawClose() {
+  const cv = $('close'), { w, h, dpr, ctx } = fitCanvas(cv, 1);
+  const [i, sy] = nodeOf((S.y - G.oy) / G.h, G.ny), [j, sz] = nodeOf((S.z - G.oz) / G.h, G.nz);
+  const view = closeView || [i, j];
+  const vy = G.oy + view[0] * G.h, vz = G.oz + view[1] * G.h;   // view centre
+  const half = 1.75 * G.h;
+  const W2 = cv.width, H2 = cv.height, img = ctx.createImageData(W2, H2), mpp = 2 * half / W2;
+  const cy = G.oy + i * G.h, cz = G.oz + j * G.h;
+  for (let py = 0; py < H2; py++) {
+    const z = vz + half - (py + 0.5) * mpp;
+    for (let px = 0; px < W2; px++) {
+      const y = vy - half + (px + 0.5) * mpp;
+      let c = colour(brickPhi(y, z), mpp, 0.02);
+      const inCell = Math.abs(y - cy) <= 0.5 * G.h && Math.abs(z - cz) <= 0.5 * G.h;
+      if (!inCell) c = mix(c, [235, 237, 241], 0.55);
+      const o = (py * W2 + px) * 4;
+      img.data[o] = c[0]; img.data[o + 1] = c[1]; img.data[o + 2] = c[2]; img.data[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  ctx.save(); ctx.scale(dpr, dpr);
+  const X = y => (y - (vy - half)) / (2 * half) * w, Yp = z => ((vz + half) - z) / (2 * half) * h;
+  ctx.setLineDash([6, 4]); ctx.strokeStyle = '#10131a'; ctx.lineWidth = 1;
+  for (let k = -3; k <= 3; k += 2) {
+    ctx.beginPath(); ctx.moveTo(X(vy + k * 0.5 * G.h), 0); ctx.lineTo(X(vy + k * 0.5 * G.h), h); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, Yp(vz + k * 0.5 * G.h)); ctx.lineTo(w, Yp(vz + k * 0.5 * G.h)); ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  ctx.strokeStyle = '#10131a'; ctx.lineWidth = 2.5;
+  ctx.strokeRect(X(cy - 0.5 * G.h), Yp(cz + 0.5 * G.h), X(cy + 0.5 * G.h) - X(cy - 0.5 * G.h), Yp(cz - 0.5 * G.h) - Yp(cz + 0.5 * G.h));
+  const wy = W(sy), wz = W(sz), R = w * 0.11;
+  ctx.font = '600 12px Inter, sans-serif'; ctx.textAlign = 'center';
+  for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) {
+    const x = X(cy + (a - 1) * G.h), y = Yp(cz + (b - 1) * G.h), wt = wy[a] * wz[b];
+    ctx.beginPath(); ctx.arc(x, y, 4 + R * Math.sqrt(wt), 0, 7);
+    ctx.fillStyle = 'rgba(255,255,255,0.82)'; ctx.fill(); ctx.strokeStyle = '#10131a'; ctx.lineWidth = 1.5; ctx.stroke();
+    const rr = 4 + R * Math.sqrt(wt), lab = coef(i - 1 + a, j - 1 + b).toFixed(3);
+    const inside = ctx.measureText(lab).width < 2 * rr - 6;
+    if (!inside) { ctx.fillStyle = 'rgba(255,255,255,0.85)'; const tw = ctx.measureText(lab).width; ctx.fillRect(x - tw / 2 - 3, y + rr + 3, tw + 6, 16); }
+    ctx.fillStyle = '#10131a';
+    ctx.fillText(lab, x, inside ? y + 4 : y + rr + 15);
+  }
+  ctx.beginPath(); ctx.arc(X(S.y), Yp(S.z), 6, 0, 7); ctx.fillStyle = '#ffd400'; ctx.fill(); ctx.strokeStyle = '#10131a'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.restore();
+  closeMap = { vy, vz, half, w, h };
+
+  // Readout and weight table.
+  const phi = brickPhi(S.y, S.z), ex = exactPhi(S.y, S.z);
+  $('rphi').textContent = (phi * 100).toFixed(1) + ' cm';
+  $('rex').textContent = (ex * 100).toFixed(1) + ' cm';
+  $('rerr').textContent = ((phi - ex) * 1000).toFixed(1) + ' mm';
+  let rows = `<tr><th></th>${[0, 1, 2].map(a => `<th>y: w=${wy[a].toFixed(3)}</th>`).join('')}</tr>`;
+  for (let b = 2; b >= 0; b--) {
+    rows += `<tr><th>z: w=${wz[b].toFixed(3)}</th>${[0, 1, 2].map(a => `<td>${(wy[a] * wz[b]).toFixed(3)} × ${coef(i - 1 + a, j - 1 + b).toFixed(3)}</td>`).join('')}</tr>`;
+  }
+  rows += `<tr><th>sum</th><td colspan="3">φ = ${phi.toFixed(4)} m · s = (${sy.toFixed(2)}, ${sz.toFixed(2)})</td></tr>`;
+  $('mt').innerHTML = rows;
+}
+let closeMap = null;
+
+// Weight curves.
+function drawWeights() {
+  const svg = $('wplot'), w = svg.clientWidth, h = 210, l = 34, r = 12, t = 12, bt = 34;
+  const [, sy] = nodeOf((S.y - G.oy) / G.h, G.ny), [, sz] = nodeOf((S.z - G.oz) / G.h, G.nz);
+  const X = s => l + (s + 0.5) * (w - l - r), Y = v => t + (1 - v) * (h - t - bt);
+  const cols = ['#1d4fa6', 'currentColor', '#b3261e'], names = ['node i−1', 'node i', 'node i+1'];
+  let out = `<line x1="${l}" y1="${Y(0)}" x2="${w - r}" y2="${Y(0)}" stroke="var(--line)"/><line x1="${l}" y1="${Y(1)}" x2="${w - r}" y2="${Y(1)}" stroke="var(--line)"/>`;
+  for (let k = 0; k < 3; k++) {
+    let d = '';
+    for (let q = 0; q <= 60; q++) { const s = -0.5 + q / 60; d += (q ? 'L' : 'M') + X(s).toFixed(1) + ' ' + Y(W(s)[k]).toFixed(1); }
+    out += `<path d="${d}" fill="none" stroke="${cols[k]}" stroke-width="2.5"/>`;
+    const s0 = [-0.3, 0, 0.3][k], dy = k === 1 ? -8 : 18;
+    out += `<text x="${X(s0)}" y="${Y(W(s0)[k]) + dy}" text-anchor="middle" font-size="13" fill="${cols[k]}">${names[k]}</text>`;
+  }
+  for (const [s, lab] of [[sy, 'y'], [sz, 'z']]) {
+    out += `<line x1="${X(s)}" y1="${Y(1)}" x2="${X(s)}" y2="${Y(0)}" stroke="#d4a800" stroke-width="2"/><text x="${X(s)}" y="${h - 18}" text-anchor="middle" font-size="13" fill="currentColor">s(${lab})</text>`;
+  }
+  out += `<text x="${l}" y="${h - 2}" font-size="13" fill="currentColor">s = −½ (cell edge)</text><text x="${w - r}" y="${h - 2}" text-anchor="end" font-size="13" fill="currentColor">s = +½</text><text x="${l - 6}" y="${Y(1) + 4}" text-anchor="end" font-size="12" fill="currentColor">1</text><text x="${l - 6}" y="${Y(0) + 4}" text-anchor="end" font-size="12" fill="currentColor">0</text>`;
+  svg.innerHTML = out;
+}
+
+// phi along the line z = S.z.
+function drawLine() {
+  const svg = $('lplot'), w = svg.clientWidth, h = 210, l = 40, r = 10, t = 10, bt = 26;
+  const N = 400, ys = [], ps = [], es = [];
+  for (let q = 0; q <= N; q++) { const y = Y0 + (Y1 - Y0) * q / N; ys.push(y); ps.push(brickPhi(y, S.z)); es.push(exactPhi(y, S.z)); }
+  const lo = Math.min(...ps, ...es), hi = Math.max(...ps, ...es);
+  const X = y => l + (y - Y0) / (Y1 - Y0) * (w - l - r), Y = v => t + (hi - v) / (hi - lo) * (h - t - bt);
+  let out = '';
+  for (let i = 0; i < G.ny; i++) {
+    const c = G.oy + i * G.h, a = Math.max(Y0, c - 0.5 * G.h), b = Math.min(Y1, c + 0.5 * G.h);
+    if (b > a && i % 2) out += `<rect x="${X(a)}" y="${t}" width="${X(b) - X(a)}" height="${h - t - bt}" fill="var(--line)" opacity="0.6"/>`;
+  }
+  out += `<line x1="${l}" y1="${Y(0)}" x2="${w - r}" y2="${Y(0)}" stroke="currentColor" stroke-dasharray="2 3"/>`;
+  const path = arr => arr.map((v, q) => (q ? 'L' : 'M') + X(ys[q]).toFixed(1) + ' ' + Y(v).toFixed(1)).join('');
+  out += `<path d="${path(es)}" fill="none" stroke="#b3261e" stroke-width="1.8" stroke-dasharray="5 4"/><path d="${path(ps)}" fill="none" stroke="currentColor" stroke-width="2.2"/>`;
+  out += `<line x1="${X(S.y)}" y1="${t}" x2="${X(S.y)}" y2="${h - bt}" stroke="#d4a800" stroke-width="2"/>`;
+  out += `<text x="${l - 6}" y="${Y(0) + 4}" text-anchor="end" font-size="12" fill="currentColor">0</text><text x="${l - 6}" y="${Y(hi) + 10}" text-anchor="end" font-size="12" fill="currentColor">${hi.toFixed(1)}</text><text x="${l}" y="${h - 6}" font-size="13" fill="currentColor">y = ${Y0} m</text><text x="${w - r}" y="${h - 6}" text-anchor="end" font-size="13" fill="currentColor">y = ${Y1} m · line at z = ${S.z.toFixed(2)} m</text>`;
+  svg.innerHTML = out;
+}
+
+// Padding diagram.
+function drawPad() {
+  const svg = $('pad'), w = svg.clientWidth, n = 6, cells = n + 2, bw = Math.min(64, (w - 20) / cells), x0 = (w - bw * cells) / 2;
+  let out = '';
+  const vals = [0.30, 0.18, 0.07, -0.04, -0.12, -0.17];
+  const rowAt = (y, sym) => {
+    let s = '';
+    for (let k = 0; k < cells; k++) {
+      const ghost = k === 0 || k === cells - 1, x = x0 + k * bw;
+      let v = ghost ? (k === 0 ? (sym ? vals[1] : 2 * vals[0] - vals[1]) : 2 * vals[n - 1] - vals[n - 2]) : vals[k - 1];
+      s += `<rect x="${x + 2}" y="${y}" width="${bw - 4}" height="46" rx="6" fill="${ghost ? 'none' : (v < 0 ? '#1d4fa6' : '#b3261e')}" stroke="${ghost ? 'currentColor' : 'none'}" stroke-dasharray="${ghost ? '4 3' : ''}" stroke-width="1.5"/>`;
+      s += `<text x="${x + bw / 2}" y="${y + 29}" text-anchor="middle" font-size="13" font-weight="600" fill="${ghost ? 'currentColor' : '#fff'}">${v.toFixed(2)}</text>`;
+      s += `<text x="${x + bw / 2}" y="${y + 64}" text-anchor="middle" font-size="12" fill="currentColor">${ghost ? 'ghost' : 'node ' + (k - 1)}</text>`;
+    }
+    return s;
+  };
+  out += `<text x="${x0}" y="18" font-size="14" font-weight="600" fill="currentColor">Full brick: ghosts extrapolate, 2·v₀ − v₁</text>`;
+  const xp = x0 + bw * 1.5;
+  out += `<line x1="${xp}" y1="136" x2="${xp}" y2="198" stroke="#d4a800" stroke-width="3"/>`;
+  out += rowAt(28, false);
+  out += `<text x="${x0}" y="132" font-size="14" font-weight="600" fill="currentColor">Half brick, node 0 on the symmetry plane: low ghost = v₁</text>`;
+  out += rowAt(142, true);
+  svg.innerHTML = out;
+}
+
+// Two-level map over the stored (starboard) half.
+const LH = 0.05, LB = 8, LBAND = 3.2 * LH, LY0 = -1.0, LY1 = 2.3, LZ0 = -1.25, LZ1 = 1.35;
+let LV;
+function buildLevels() {
+  const ny = Math.round(2.2 / LH) + 1, nz = Math.round((LZ1 - LZ0) / LH) + 1;
+  const bdy = Math.ceil(ny / LB), bdz = Math.ceil(nz / LB), act = [];
+  for (let by = 0; by < bdy; by++) for (let bz = 0; bz < bdz; bz++) {
+    const cy = (by * LB + 0.5 * (Math.min(LB, ny - by * LB) - 1)) * LH, cz = LZ0 + (bz * LB + 0.5 * (Math.min(LB, nz - bz * LB) - 1)) * LH;
+    const r = 0.5 * Math.hypot((Math.min(LB, ny - by * LB) - 1) * LH, (Math.min(LB, nz - bz * LB) - 1) * LH);
+    act.push(Math.abs(exactPhi(cy, cz)) - r < LBAND + LH);
+  }
+  LV = { ny, nz, bdy, bdz, act };
+}
+let lvHover = null;
+function drawLevels() {
+  const cv = $('lv'), aspect = (LZ1 - LZ0) / (LY1 - LY0), { w, h, dpr, ctx } = fitCanvas(cv, aspect);
+  const W2 = cv.width, H2 = cv.height, img = ctx.createImageData(W2, H2), mpp = (LY1 - LY0) / W2;
+  for (let py = 0; py < H2; py++) {
+    const z = LZ1 - (py + 0.5) * mpp;
+    for (let px = 0; px < W2; px++) {
+      const y = LY0 + (px + 0.5) * mpp;
+      let c = colour(exactPhi(Math.abs(y), z), mpp, 0.1);
+      if (y < 0) c = mix(c, [236, 238, 242], 0.6);
+      const o = (py * W2 + px) * 4;
+      img.data[o] = c[0]; img.data[o + 1] = c[1]; img.data[o + 2] = c[2]; img.data[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  ctx.save(); ctx.scale(dpr, dpr);
+  const X = y => (y - LY0) / (LY1 - LY0) * w, Yp = z => (LZ1 - z) / (LZ1 - LZ0) * h;
+  const { ny, nz, bdy, bdz, act } = LV, BS = LB * LH;
+  for (let by = 0; by < bdy; by++) for (let bz = 0; bz < bdz; bz++) {
+    const ya = (by * LB - 0.5) * LH, yb = Math.min(ny - 0.5, by * LB + LB - 0.5) * LH;
+    const za = LZ0 + (bz * LB - 0.5) * LH, zb = LZ0 + Math.min(nz - 0.5, bz * LB + LB - 0.5) * LH;
+    const on = act[by * bdz + bz];
+    if (on) { ctx.fillStyle = 'rgba(255,255,255,0.32)'; ctx.fillRect(X(ya), Yp(zb), X(yb) - X(ya), Yp(za) - Yp(zb)); }
+    ctx.strokeStyle = on ? '#10131a' : 'rgba(16,19,26,0.25)'; ctx.lineWidth = on ? 1.3 : 0.8;
+    ctx.strokeRect(X(ya), Yp(zb), X(yb) - X(ya), Yp(za) - Yp(zb));
+  }
+  // Coarse nodes where no fine block is stored.
+  ctx.fillStyle = '#10131a';
+  for (let y = 0; y <= LY1 + 1e-9; y += 4 * LH) for (let z = LZ0; z <= LZ1 + 1e-9; z += 4 * LH) {
+    const by = Math.floor(Math.round(y / LH) / LB), bz = Math.floor(Math.round((z - LZ0) / LH) / LB);
+    if (by < bdy && bz < bdz && act[by * bdz + bz]) continue;
+    ctx.beginPath(); ctx.arc(X(y), Yp(z), 2, 0, 7); ctx.fill();
+  }
+  // Symmetry plane.
+  ctx.strokeStyle = '#d4a800'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(X(0), 0); ctx.lineTo(X(0), h); ctx.stroke();
+  ctx.font = '600 13px Inter, sans-serif'; ctx.fillStyle = '#10131a';
+  ctx.fillText('mirrored', 8, 18); ctx.fillText('stored side', X(0) + 8, 18);
+  if (lvHover) {
+    const [y, z, blk] = lvHover;
+    if (blk) {
+      const [by, bz] = blk, ya = (by * LB - 1.5) * LH, yb = (by * LB + LB + 0.5) * LH, za = LZ0 + (bz * LB - 1.5) * LH, zb = LZ0 + (bz * LB + LB + 0.5) * LH;
+      ctx.strokeStyle = '#10131a'; ctx.lineWidth = 2.5; ctx.setLineDash([5, 3]);
+      ctx.strokeRect(X(ya), Yp(zb), X(yb) - X(ya), Yp(za) - Yp(zb)); ctx.setLineDash([]);
+    }
+    ctx.beginPath(); ctx.arc(X(y), Yp(z), 6, 0, 7); ctx.fillStyle = '#ffd400'; ctx.fill(); ctx.strokeStyle = '#10131a'; ctx.lineWidth = 2; ctx.stroke();
+  }
+  ctx.restore();
+}
+function hoverLevels(ev) {
+  const cv = $('lv'), rect = cv.getBoundingClientRect();
+  let y = LY0 + (ev.clientX - rect.left) / rect.width * (LY1 - LY0), z = LZ1 - (ev.clientY - rect.top) / rect.height * (LZ1 - LZ0);
+  const fy = Math.abs(y), i = Math.round(fy / LH), j = Math.round((z - LZ0) / LH);
+  let blk = null, msg;
+  const phi = exactPhi(fy, z);
+  if (i >= 0 && i < LV.ny && j >= 0 && j < LV.nz) {
+    const by = Math.floor(i / LB), bz = Math.floor(j / LB);
+    if (LV.act[by * LV.bdz + bz]) blk = [by, bz];
+  }
+  msg = (y < 0 ? 'Folded to the stored side. ' : '') + (blk
+    ? `Fine level: block (${blk[0]}, ${blk[1]}), its 10×10 coefficients (dashed, with apron). φ ≈ ${(phi * 100).toFixed(1)} cm.`
+    : `Coarse level: this fine block isn't stored. φ ≈ ${(phi * 100).toFixed(1)} cm.`);
+  $('lvr').textContent = msg;
+  lvHover = [y, z, y >= 0 ? blk : null];
+  drawLevels();
+}
+
+// Static tables and bars.
+const CONTRACT = [
+  ['Within the band, |φ*| < band', 'always read from a stored fine block, whose nodes are exact; error is spline smoothing only', 'no misses; |φ − φ*| median ≤ 0.003h, 99th percentile ≤ 0.18h, max 0.44h (at sharp edges)'],
+  ['Outside, beyond the band', '|φ − φ*| ≤ 10% of φ*', 'at most 3.4–4.7%, depending on the hull'],
+  ['Inside, beyond the band', 'sign is right; magnitude approximate (the coarse grid rounds the centre ridge)', 'at most 8.1–9.7%'],
+  ['More than h from the surface', 'never the wrong sign', '0 sign errors'],
+  ['Outside the coarse box', 'φ at the nearest box point plus distance to the box: an upper bound on the true distance (up to √2 times it), so ray marchers must shorten their steps', '–'],
+];
+$('ct').innerHTML = CONTRACT.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('');
+const FILES = [
+  ['base.json', 'metadata: dims, origin, spacing, symAxis/symValue, band, blockSize, blockEdge, blockDims, activeBlockCount, coarse {dims, origin, spacing}, frame {forward: \'-x\', starboard: \'+y\', up: \'+z\', units: \'m\'}: what the axes mean, never a pose'],
+  ['base.blocks.bin', 'Int32 pool slot per fine block, −1 if not stored; index (bx·bdy + by)·bdz + bz'],
+  ['base.pool.bin', 'Float32, 10×10×10 padded coefficients per stored block in slot order; local (Lx·10 + Ly)·10 + Lz holds node block·8 + L − 1'],
+  ['base.coarse.bin', 'Float32 coarse padded coefficients, (N+2)³ layout like a single-level brick'],
+  ['base.bin', 'optional dense fine level, (n+2)³, for readers that only know the single-level format'],
+];
+$('ft').innerHTML = FILES.map(r => `<tr><td><code>${r[0]}</code></td><td>${r[1]}</td></tr>`).join('');
+const SIZES = [['dense fine', 4.62, '#8a909c'], ['pool', 6.62, '#1d4fa6'], ['coarse', 0.86, '#b3261e'], ['block index', 0.01, 'currentColor']];
+$('sz').innerHTML = SIZES.map(([n, v, c]) => `<div class="row"><span>${n}</span><div class="bar" style="width:${Math.max(0.6, v / 6.62 * 100)}%;background:${c}"></div><em>${v} MB</em></div>`).join('');
+
+$('cp').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText($('code').textContent); $('cp').textContent = 'Copied'; }
+  catch (e) { $('cp').textContent = 'Copy failed'; }
+  setTimeout(() => { $('cp').textContent = 'Copy'; }, 1500);
+});
+
+// Interaction.
+function drawAll() { drawField(); drawClose(); drawWeights(); drawLine(); }
+function setFromField(ev) {
+  const r = $('field').getBoundingClientRect();
+  S = { y: Y0 + (ev.clientX - r.left) / r.width * (Y1 - Y0), z: Z1 - (ev.clientY - r.top) / r.height * (Z1 - Z0) };
+  closeView = null; drawAll();
+}
+let dragF = false, dragC = false;
+$('field').addEventListener('pointerdown', e => { dragF = true; $('field').setPointerCapture(e.pointerId); setFromField(e); });
+$('field').addEventListener('pointermove', e => { if (dragF) setFromField(e); });
+$('field').addEventListener('pointerup', () => { dragF = false; });
+function setFromClose(ev) {
+  const r = $('close').getBoundingClientRect(), m = closeMap;
+  S = { y: m.vy - m.half + (ev.clientX - r.left) / r.width * 2 * m.half, z: m.vz + m.half - (ev.clientY - r.top) / r.height * 2 * m.half };
+  drawAll();
+}
+$('close').addEventListener('pointerdown', e => {
+  dragC = true; $('close').setPointerCapture(e.pointerId);
+  closeView = [nodeOf((S.y - G.oy) / G.h, G.ny)[0], nodeOf((S.z - G.oz) / G.h, G.nz)[0]];
+  setFromClose(e);
+});
+$('close').addEventListener('pointermove', e => { if (dragC) setFromClose(e); });
+$('close').addEventListener('pointerup', () => { dragC = false; closeView = null; drawAll(); });
+$('h').addEventListener('input', () => { build(+$('h').value); $('hv').textContent = Math.round(+$('h').value * 100) + ' cm'; closeView = null; drawAll(); });
+$('exact').addEventListener('change', drawField);
+$('lv').addEventListener('pointermove', hoverLevels);
+$('lv').addEventListener('pointerdown', hoverLevels);
+
+build(+$('h').value);
+$('hv').textContent = Math.round(+$('h').value * 100) + ' cm';
+buildLevels();
+drawAll(); drawPad(); drawLevels();
+let raf = 0;
+const ro = new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => { drawAll(); drawPad(); drawLevels(); }); });
+ro.observe(document.body);
+}
+</script>
+</body>
+</html>

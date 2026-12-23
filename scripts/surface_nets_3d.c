@@ -979,7 +979,7 @@ int main(int argc, char** argv) {
         if (hud_str[0] != '\0') {
             darken_rect(out_rgb, outW, outH, 10, 8, 750, 50, 0.42f);
             darken_rect(out_rgb, outW, outH, 10, outH - 28, 490, 20, 0.45f);
-            draw_hud_text(out_rgb, outW, outH, 18, 14, "LAMINATE 3D MARIN DAM-BREAK (INTERFOAM.LAM 89 SLOC | M1 GPU)", 2, 125, 211, 252);
+            draw_hud_text(out_rgb, outW, outH, 18, 14, "LAMINATE 3D MARIN DAM-BREAK", 2, 125, 211, 252);
             draw_hud_text(out_rgb, outW, outH, 18, 36, hud_str, 2, 241, 245, 249);
             draw_hud_text(out_rgb, outW, outH, 18, outH - 22, "CYAN: PROBE H4 (0.58m) | GREEN: PROBE H2 (2.23m) | GOLD: MARIN BOX SENSOR P1", 1, 148, 163, 184);
         }

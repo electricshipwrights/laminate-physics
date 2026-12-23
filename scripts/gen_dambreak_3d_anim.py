@@ -6,11 +6,10 @@ Modes (split cleanly so only `--run-gpu` touches Metal hardware):
   1. `--prep`:    Compiles `interfoam.lam` pipeline (`112 x 40 x 46 = 206,080` 3D cells) via `./lam pipeline`
                   and compiles `scripts/surface_nets_3d.c` (`clang -O3`).
   2. `--run-gpu`: Steps 1,600 physical steps (`t = 0.00 .. 1.44 s`, 49 3D snapshots every 0.030 s) on Apple M1 Metal GPU.
-  3. `--post`:    Extracts 49 watertight 3D Surface-Nets meshes (`lam_interfoam/dambreak_3d_anim.json` for WebGL),
+  3. `--post`:    Extracts 49 watertight 3D Surface-Nets meshes (metadata in `lam_interfoam/dambreak_3d_anim.json`),
                   renders 49 2x2-SSAA 3D perspective frames with synchronized HUD, and encodes `docs/dambreak_3d.gif` via ffmpeg.
 """
 import argparse
-import base64
 import json
 import os
 import sys as _sys
@@ -18,6 +17,7 @@ _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lam_cache import compute_source_digest, user_work_dir, verify_work_digest, write_work_digest
 from lam_cli import find_lam_bin
 from lam_sim import _clang_cmd, compile_pipeline
+import shutil
 import struct
 import subprocess
 import zlib
@@ -178,6 +178,9 @@ def pack_frame_soa_delta(raw_mesh):
 
 
 def do_post():
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raise SystemExit("ffmpeg not found on PATH; it is needed to encode docs/dambreak_3d.gif")
     verify_work_digest(WORK_DIR, _anim_source_digest(), context="gen_dambreak_3d_anim --post")
     os.makedirs(PPM_DIR, exist_ok=True)
     _, dx, x_g, y_g, z_g, obs_mask = build_marin_tank_state(NX, NY, NZ)
@@ -190,7 +193,7 @@ def do_post():
     ix_p1 = obs_ix_min - 1
     iz_p1 = 2
 
-    # Full interior fluid block [1..NX-2, 3..NY-4, 1..NZ-2] -> 100% 1:1 full resolution for BOTH GIF and WebGL!
+    # Full interior fluid block [1..NX-2, 3..NY-4, 1..NZ-2] at 1:1 full resolution.
     ix0, ix1 = 1, NX - 1   # 110 interior cells along x (0 .. 3.22 m)
     iy0, iy1 = 3, NY - 3   # 34 interior cells along y (-0.50 .. +0.50 m)
     iz0, iz1 = 1, NZ - 1   # 44 interior cells along z (0 .. 1.29 m)
@@ -218,7 +221,7 @@ def do_post():
         p_ref_atm = -RHO_A * GRAV * (0.030 - 0.275)
         p1_kpa = max(0.0, (p_tot_p1 - p_ref_atm) / 1000.0)
 
-        # Full-resolution padded field for BOTH 2x2-SSAA 3D GIF AND full-resolution WebGL 3D orbit meshes!
+        # Full-resolution padded field for the 2x2-SSAA 3D GIF.
         sub_a = alpha_full[ix0:ix1, iy0:iy1, iz0:iz1]
         sub_s = spd_full[ix0:ix1, iy0:iy1, iz0:iz1]
         pad_a = np.pad(sub_a, 1, mode="constant", constant_values=0.0).astype(np.float32)
@@ -264,13 +267,13 @@ def do_post():
     pal_path = os.path.join(WORK_DIR, "palette.png")
     ppm_pattern = os.path.join(PPM_DIR, "frame_%03d.ppm")
     subprocess.run([
-        "/opt/homebrew/bin/ffmpeg", "-y", "-framerate", "20",
+        ffmpeg, "-y", "-framerate", "20",
         "-i", ppm_pattern,
         "-vf", "palettegen=stats_mode=diff:max_colors=256",
         pal_path,
     ], check=True, capture_output=True)
     subprocess.run([
-        "/opt/homebrew/bin/ffmpeg", "-y", "-framerate", "20",
+        ffmpeg, "-y", "-framerate", "20",
         "-i", ppm_pattern, "-i", pal_path,
         "-lavfi", "paletteuse=dither=bayer:bayer_scale=3",
         "-loop", "0",
@@ -280,7 +283,7 @@ def do_post():
     # Also save 3 PNG keyframes in /tmp so we can visually inspect them with read_file!
     for kf in [0, 18, 28, 42]:
         subprocess.run([
-            "/opt/homebrew/bin/ffmpeg", "-y",
+            ffmpeg, "-y",
             "-i", os.path.join(PPM_DIR, f"frame_{kf:03d}.ppm"),
             os.path.join(WORK_DIR, f"preview_{kf:03d}.png"),
         ], check=True, capture_output=True)
@@ -292,28 +295,10 @@ def do_post():
 
     raw_stream = b"".join(stream_chunks)
     comp_stream = zlib.compress(raw_stream, level=9)
-    comp_b64 = base64.b64encode(comp_stream).decode("ascii")
-
-    meshes_js_path = os.path.join(DOCS_DIR, "dambreak_3d_meshes.js")
-    web_payload = {
-        "format": "soa_quad_delta_zlib_v2",
-        "grid_full": [NX, NY, NZ],
-        "tank_m": [3.22, 1.01, 1.00],
-        "box_m": [2.3955, 2.5565, -0.2015, 0.2015, 0.0, 0.161],
-        "quant_bounds": {"x_max": 3.22, "y_min": -0.51, "y_span": 1.02, "z_max": 1.25, "spd_max": 6.0},
-        "gpu_meta": gpu_meta,
-        "frames": frames_meta,
-        "zlib_b64": comp_b64,
-    }
-    with open(meshes_js_path, "w") as f:
-        f.write("window.DB3D_ANIM = ")
-        json.dump(web_payload, f, separators=(",", ":"))
-        f.write(";\n")
 
     anim_json_path = os.path.join(IF_DIR, "dambreak_3d_anim.json")
     meta_only = {
         "format": "soa_quad_delta_zlib_v2",
-        "meshes_asset": "docs/dambreak_3d_meshes.js",
         "grid_full": [NX, NY, NZ],
         "tank_m": [3.22, 1.01, 1.00],
         "box_m": [2.3955, 2.5565, -0.2015, 0.2015, 0.0, 0.161],
@@ -327,7 +312,7 @@ def do_post():
         json.dump(meta_only, f, indent=2)
 
     print(f"Wrote {gif_path} ({os.path.getsize(gif_path):,} bytes)")
-    print(f"Wrote {meshes_js_path} ({os.path.getsize(meshes_js_path):,} bytes; raw SOA={tot_raw_bytes:,} B -> zlib={len(comp_stream):,} B across {len(frames_meta)} FULL-RES 3D frames)")
+    print(f"Meshes: raw SOA={tot_raw_bytes:,} B -> zlib={len(comp_stream):,} B across {len(frames_meta)} frames (stats only)")
     print(f"Wrote {anim_json_path} ({os.path.getsize(anim_json_path):,} bytes metadata)")
 
 

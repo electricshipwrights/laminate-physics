@@ -4,6 +4,9 @@ Two-level signed-distance bricks (format v2, [`Chine/docs/sdf-brick-format.md`](
 of the reference vessels that have validation data in [`../literature`](../literature) and
 [`../meshes`](../meshes), for the SDF-based solvers (`stdlib/sdf_brick`, `lam_seakeeping`, `lam_vof`).
 
+The format is explained interactively at
+[laminate-physics/sdf-brick.html](https://electricshipwrights.github.io/laminate-physics/sdf-brick.html).
+
 Baked by [`scripts/bake_reference_bricks.py`](../../scripts/bake_reference_bricks.py) (exact
 triangle distance in [`scripts/hull_sdf_baker.py`](../../scripts/hull_sdf_baker.py)) and fully
 reproducible from the files in `../literature`. The brick files themselves (~37 MB) are not

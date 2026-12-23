@@ -2,9 +2,9 @@
 
 A corpus of **13** progressive 3D marine hydrodynamics, boundary-element, analytic & B-spline SDF geometry, immersed-boundary potential-flow, reverse-mode AD shape-optimization, Lattice–Boltzmann URANS & Large-Eddy Simulation (LES), two-phase Volume-of-Fluid (`interFoam`), and coupled 6-DOF vessel-in-waves seakeeping corpora (plus a shared [`stdlib/`](stdlib/)) written in **[Laminate v2 (`electricshipwrights/laminate`)](https://github.com/electricshipwrights/laminate)** — a typed functional GPU array & stencil language (`.lam` per-thread algebra + `.lay` multi-dispatch buffer/view stages, split-precision `F32`/`F64` Metal `df64`, in-memory `@grad` reverse-mode AD + `.solves` IFT, and `lam compile -target swift` Swift 6 bindings).
 
-- **Plain-English Guide, Speed & Physics-Quality Scorecard:** **[`docs/CFD.md`](docs/CFD.md)**
+- **Solver Feature Matrix (capabilities, validation status & run times):** **[`docs/SOLVERS.md`](docs/SOLVERS.md)**
 - **Literature & Analytic Hydrodynamic Validation Suite (M1):** **[`validation/README.md`](validation/README.md)** *(run via `python3 scripts/run_validation.py`)*
-- **Interactive GPU Showcase (WebGL 3D MARIN Dam-Break + Wake/VOF/URANS Visualizations):** **[`docs/index.html`](docs/index.html)** *(rebuilt via `python3 scripts/build_gh_pages.py`)*
+- **Website:** **[electricshipwrights.github.io/laminate-physics](https://electricshipwrights.github.io/laminate-physics/)** — [solver feature matrix](https://electricshipwrights.github.io/laminate-physics/solvers.html), [validation results](https://electricshipwrights.github.io/laminate-physics/validation.html) and an [interactive SDF brick explainer](https://electricshipwrights.github.io/laminate-physics/sdf-brick.html) (sources in [`docs/`](docs/))
 - **Language & Compiler Toolchain (`lam`):** **[`electricshipwrights/laminate`](https://github.com/electricshipwrights/laminate)**
 
 ---
@@ -97,14 +97,11 @@ lam compile -target swift lam_froude/froude.lay -out /tmp/froude_swift
 lam compile -target swift lam_kochin/kochin.lay -out /tmp/kochin_swift
 lam compile -target swift lam_hydro/hydrostatics.lay -out /tmp/hydro_swift
 lam compile -target swift lam_rankine/rankine.lay -out /tmp/rankine_swift
-
-# Rebuild the interactive HTML showcase (docs/index.html)
-python3 scripts/build_gh_pages.py
 ```
 
 ---
 
-## Headline Results Summary ([Full Scorecard & Analysis → `docs/CFD.md`](docs/CFD.md))
+## Headline Results Summary
 
 > **Provenance & freshness note:** Except where explicitly labeled as Laminate v2 (the `lam_les` v2 `96×48×48` timings below and the `2026-12-20` irregular-sea runs in `lam_seakeeping/RESULTS.md` §7–8), the checked-in `*_results.json` files and archived headline timings below come from **`2026-12-12`–`2026-12-13` under the archived Laminate v1 compiler/sources** on a fanless 2020 base Apple M1 laptop (`68.25 GB/s` unified DRAM bandwidth), before the v2 rewrite (`2026-12-16`) and subsequent `interfoam`/`seakeeping`/`vof` updates (`2026-12-21`). They have not yet been re-run end-to-end on the current v2 sources.
 
