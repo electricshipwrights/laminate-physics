@@ -12,15 +12,17 @@ Because `electricshipwrights/laminate-physics` is a **public** repository, only 
 | [`literature/athena_5365.json`](literature/athena_5365.json) | Jenkins (1984), DTNSRDC-84/024, R/V Athena Model 5365 | Factual published data with citation |
 | [`literature/series64_5s.json`](literature/series64_5s.json) | Wellicome, Molland, Cic & Taunton (1999), Ship Science Report 106, Series 64 Model 5s | Factual published data with citation |
 | [`literature/southampton_npl_r71.json`](literature/southampton_npl_r71.json) | Molland, Wellicome & Couser (1994), Ship Science Report 71, 10-model Southampton NPL Catamaran Series (`3b`–`6c`) | Factual published data with citation |
+| [`literature/hummingbird_openfoam.json`](literature/hummingbird_openfoam.json) | Electric Shipwrights (2026), Hummingbird (NACRA F18) OpenFOAM v2512 catamaran benchmark (`electricshipwrights/CFD: hummingbird_wave_study`): 121×85 demihull offset table, calm-water fixed/free 2-DOF runs, meshed-foil calm & Ventus cross-checks, regular head-wave seakeeping ($H=0.36\text{ m}, T=2.4\text{ s}$), parametric foil/inertia/speed matrix, and isolated T-foil+strut `simpleFoam` RANS polar | Open-publication Electric Shipwrights CFD benchmark ([web](https://electricshipwrights.github.io/laminate-physics/hummingbird.html)) |
 | [`meshes/wigley_thin_michell.json`](meshes/wigley_thin_michell.json) | Analytical Wigley parabolic hull ($L=10\text{ m}, B/L=0.02, T=0.625\text{ m}$, `48×14` cosine grid, 672 panels) | Generated via [`scripts/gen_validation_meshes.py`](../scripts/gen_validation_meshes.py) |
 | [`meshes/wigley_kajitani.json`](meshes/wigley_kajitani.json) | Analytical Standard Wigley hull ($L=2.5\text{ m}, L/B=10, B/T=1.6$, `36×12`, 432 panels) | Generated via [`scripts/gen_validation_meshes.py`](../scripts/gen_validation_meshes.py) |
 | [`meshes/wigley_catamaran.json`](meshes/wigley_catamaran.json) | Analytical Wigley Catamaran ($L=1.8\text{ m}$, `mono` + $S/L \in \{0.2, 0.3, 0.4\}$, `28×8`) | Generated via [`scripts/gen_validation_meshes.py`](../scripts/gen_validation_meshes.py) |
 | [`meshes/npl4b_catamaran.json`](meshes/npl4b_catamaran.json) | Digitized Southampton NPL Model 4b ($L=1.6\text{ m}$, `mono` + $S/L \in \{0.2, 0.3, 0.4, 0.5\}$, `28×9` + transom cap) | Generated from `southampton_npl_r71.json` |
-| [`baselines.json`](baselines.json) | Recorded static solver baselines & roadmap gate thresholds (**G2, G4, M1**, plus **M2/V1/S1/U1** targets) | Static reference constants |
+| [`meshes/hummingbird_catamaran.json`](meshes/hummingbird_catamaran.json) | Hummingbird (NACRA F18) Catamaran ($L=5.488\text{ m}, S=2.211\text{ m}$, `mono` + `cat`, `36×10` + transom cap) | Generated from `hummingbird_openfoam.json` |
+| [`baselines.json`](baselines.json) | Recorded static solver baselines & roadmap gate thresholds (**G2, G4, M1**, plus **M2/V1/S1/U1/HB** targets) | Static reference constants |
 
 **Explicitly excluded from this public repository:**
 - Third-party CAD/EFD downloads whose redistribution terms are unconfirmed (DTMB 5415/5512, KCS, JBC, DTC STEP models, Eppler E817 coordinates, IIHR/Stern Lab EFD archives). SDF bricks of the KCS, JBC and DTMB 5415 hulls can be baked locally from the workshops' own downloads with [`scripts/bake_cad_bricks.py`](../scripts/bake_cad_bricks.py) (see [`bricks/README.md`](bricks/README.md)); nothing downloaded is committed.
-- Private craft design geometries and proprietary OpenFOAM CFD cases.
+- Private craft design geometries and proprietary OpenFOAM CFD cases (only the open-publication Hummingbird NACRA F18 benchmark is included).
 
 ---
 
@@ -53,7 +55,12 @@ python3 scripts/validate_wave_ib.py --only michell,kajitani,cat --skip-missing-b
 # Exit codes: 1 if any target is missed, 2 if results cannot be read, 0 if all targets are met
 python3 scripts/check_validation_targets.py
 
-# Regenerate the 4 fixed-grid validation meshes deterministically
+# Hummingbird (NACRA F18) OpenFOAM v2512 cross-code benchmark (`HB-1`..`HB-5`)
+# Requires baked brick `validation/bricks/hummingbird` (`python3 scripts/bake_reference_bricks.py --only hummingbird`) for HB-4/HB-5
+python3 scripts/validate_hummingbird.py
+python3 scripts/validate_hummingbird.py --all --backend metal
+
+# Regenerate the 5 fixed-grid validation meshes deterministically
 python3 scripts/gen_validation_meshes.py
 ```
 
@@ -92,3 +99,17 @@ Measured with Laminate v2 (`lam` C99 64-bit oracle + Apple Silicon Metal `df64`/
 | **M2-4** | Southampton NPL 4b Catamaran multi-block interference $\tau(S/L)$ at $F_n=0.50$ (Report 71) | $\tau$ vs EFD `<= 10.0%` / pt | `s0.2`: `1.359` vs `1.563` (`13.04%`, `GAP`); `s0.3`: `1.396` vs `1.423` (`1.91%`, `PASS`); `s0.4`: `1.163` vs `1.285` (`9.49%`, `PASS`); `s0.5`: `1.001` vs `1.221` (`18.05%`, `GAP`) | **FAIL** (2/4) |
 | **M2-5** | R/V Athena Model 5365 (Jenkins 1984) hydrostatics & Rankine resistance/trim | $C_T$ vs EFD `<= 2.0%` / pt | Hydrostatics `PASS` ($C_{b,\text{mid}}=0.4632$ vs $0.4775$, `2.99%`; `m2` equilibrium state `(zwl=9.6e-14, theta=2.6e-14, GZ=-2.1e-18)`); $C_T$ err `34.95%` ($F_n=0.28$), `15.81%` ($0.48$), `14.70%` ($0.65$); trim `-0.061° -> +1.139°` vs EFD `+0.069° -> +2.017°` | **FAIL** (3/3 $C_T$) |
 | **M2-6** | Series 64 Model 5s (Wellicome et al. 1999, Report 106) coupled sinkage–trim equilibrium | Trim vs EFD `<= 0.05°` / pt | Coupled `m2` sinkage: `+3.61%`, `-1.14%`, `-9.31%`, `-8.35% T` vs EFD `+1.80%`, `+6.76%`, `+6.86%`, `+6.03% T` (wrong sign at 3/4 speeds; no recorded sinkage gate, regression-bounded); `m2` trim `-0.068°`, `+0.300°`, `+0.681°`, `+0.583°` vs EFD `+0.499°`, `+1.254°`, `+1.468°`, `+1.684°` (`|dTrim| = 0.567°–1.101°`); `r5` at $F_n=0.30$: sink `+1.84% T`, trim `-0.054°` | **FAIL** (4/4 trim) |
+
+---
+
+## Hummingbird (NACRA F18) OpenFOAM v2512 Cross-Code Benchmark (`scripts/validate_hummingbird.py`, [web](https://electricshipwrights.github.io/laminate-physics/hummingbird.html))
+
+Cross-code CFD benchmark extracted from Electric Shipwrights' open Hummingbird (NACRA F18) catamaran study (`validation/literature/hummingbird_openfoam.json`: $L=5.488\text{ m}$, $B_{\text{demi}}=0.370\text{ m}$, $T=0.241\text{ m}$, spacing $S=2.211\text{ m}$, mass $520.2\text{ kg}$ at $\rho=1025\text{ kg/m}^3$, $U=6.0\text{ m/s}$, $F_n=0.818$). Primary calm-water bare-hull reference: OpenFOAM v2512 `interFoam` (`kOmegaSST`, 2.83M cells, 3 inflation layers, $y^+\approx 26$), `w6_m2` fixed attitude (`Fx = 374.79 N` = `145.51 N` pressure + `229.28 N` viscous, `Fz_dyn = -565.2 N`), plus free 2-DOF calm trim (`w6_free`, `w6_lcg2589`, `w6_fwd_T400`), meshed foil+strut calm (`wv_aft_z12_T630`), regular head-wave seakeeping ($H=0.36\text{ m}, T=2.4\text{ s}$, bare `wv_fwd_waves` + foil-stabilized + Ventus meshed cross-check + parametric foil/inertia/speed matrix), and isolated T-foil+strut `simpleFoam` RANS polars.
+
+| ID | Solver / Benchmark | OpenFOAM v2512 Reference (`w6_m2`) | Laminate Measured Result | Status |
+|---|---|---|---|---|
+| **HB-1** | `lam_hydro` (`m1_hull_hydro_bml`, 121 st × 8-vtx) | $V_{\text{demi}}=0.2536\text{ m}^3$ (`520.2 kg`), $\text{LCB}=2.8091\text{ m}$, $BM_L=11.78\text{ m}$ | $V_{\text{demi}}=0.2443\text{ m}^3$ (`-3.65%`), $\text{LCB}=2.8087\text{ m}$ (`0.02%`), $BM_L=12.22\text{ m}$ (`3.77%`) | **PASS** |
+| **HB-2** | `lam_kochin` (`k1` + `k4`, `730` cat panels, $6\text{ m/s}$) | $F_{x,p}=145.51\text{ N}$, $F_x=374.79\text{ N}$ | $R_{w,\text{cat}}=116.47\text{ N}$ ($\tau=1.254$, `-20.0%` vs $F_{x,p}$); $R_w+R_{f,\text{ITTC57}}=390.26\text{ N}$ (`+4.1%` vs $F_x$) | **PASS** |
+| **HB-3** | `lam_rankine` (`r4`, `M=960` cat BEM, $6\text{ m/s}$) | $F_{x,p}=145.51\text{ N}$, $F_x=374.79\text{ N}$, $F_{z,\text{dyn}}=-565.2\text{ N}$ | $R_{w,\text{cat}}=54.81\text{ N}$ ($\tau=0.615$, `-62.3%` vs $F_{x,p}$); $R_w+R_f=328.61\text{ N}$ (`-12.3%`); $F_{z,\text{dyn}}=-890.5\text{ N}$ | **PASS** |
+| **HB-4** | `lam_wave_ib` (`wave_ib_forces_f64`, Metal `df64`, `138×33×26`) | $F_{x,p}=145.51\text{ N}$, $F_x=374.79\text{ N}$, $F_{z,\text{dyn}}=-565.2\text{ N}$ | $R_p=78.59\text{ N}$ ($\tau_p=1.010$), $R_W=51.92\text{ N}$ ($\tau_W=1.042$); $R_p+R_f=352.38\text{ N}$ (`-6.0%`); $F_{z,\text{dyn}}=-625.4\text{ N}$ (`+10.7%`) | **PASS** |
+| **HB-5** | `lam_interfoam` (`if0_sdf`..`if6_sdf`, Metal GPU, `140×36×30`, `dx=8 cm`, 360 st, single demihull ×2) | Buoyancy `2487.8 N` ($\rho=1000$); $F_x=374.79\text{ N}$ (`CT=3.399e-3`) | Rest buoyancy `2501.0 N` (`+0.53%`, $F_x=-1.4\text{e-}6\text{ N}$); **SA**: `356.8 N` (`-4.8%`, `dVol=0.93%`); **LES**: `346.0 N` (`-7.7%`, `dVol=0.91%`) | **PASS** |

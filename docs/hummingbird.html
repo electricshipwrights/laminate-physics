@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laminate Physics — Hummingbird (NACRA F18) OpenFOAM Benchmark</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0f1217);--ink:light-dark(#10131a,#e7e9ee);--mut:light-dark(#525866,#a3a9b6);--line:light-dark(#dde1e8,#2a2f3a);--pale:light-dark(#f3f5f8,#171b23);--link:light-dark(#0369a1,#7dd3fc);--s0:var(--ink);--s1:light-dark(#0284c7,#38bdf8);--s2:light-dark(#ea580c,#fb923c);--s3:light-dark(#059669,#34d399);--s4:light-dark(#7c3aed,#a78bfa)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.site-bar{background:#050b16;border-bottom:1px solid #1e293b;padding:.5rem max(5vw,16px);font-size:.84rem}
+.site-bar-inner{max-width:1240px;margin:0 auto;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem}
+.site-brand{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:700;color:#f8fafc;text-decoration:none}
+.site-switch{display:flex;flex-wrap:wrap;gap:.35rem}
+.site-switch a{text-decoration:none;font-weight:600;font-size:.8rem;padding:.26rem .82rem;border-radius:999px;color:#cbd5e1}
+.site-switch a:hover{color:#fff}.site-switch a.active{background:#0284c7;color:#fff}
+main{max-width:1240px;margin:0 auto;padding:clamp(28px,5vw,56px) 16px}
+h1{font-size:clamp(30px,4.4vw,48px);line-height:1.08;margin:0 0 14px}
+h2{font-size:clamp(23px,3vw,32px);line-height:1.12;margin:0 0 10px}
+h3{font-size:19px;margin:22px 0 6px}
+h4{font-size:16.5px;margin:0 0 8px}
+p{margin:0 0 12px;max-width:74ch}
+a{color:var(--link)}.site-bar a{color:#cbd5e1}.site-bar .site-brand{color:#f8fafc}
+code{font:13.5px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--pale);padding:1px 5px;border-radius:4px}
+pre{background:var(--pale);border-radius:8px;padding:14px 16px;font:13.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-x:auto;margin:12px 0}
+pre code{background:none;padding:0}
+section{border-top:1px solid var(--line);padding:38px 0 14px;margin-top:28px;scroll-margin-top:10px}
+.q{font-size:18.5px;font-weight:600;color:var(--ink)}
+.jump{display:flex;flex-wrap:wrap;gap:8px 20px;margin:18px 0 0;padding:0;list-style:none}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:22px 0 8px}
+.fig{background:var(--pale);border-radius:8px;padding:12px 14px}
+.fig b{display:block;font-size:22px;line-height:1.15;font-variant-numeric:tabular-nums}
+.fig span{display:block;font-size:13px;color:var(--mut);margin-top:3px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14.5px;margin:12px 0}
+th,td{text-align:left;vertical-align:top;padding:8px 12px 8px 0;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+th{font-weight:600}
+.s{white-space:nowrap;font-weight:600}
+.pass{color:light-dark(#05704f,#4ade80)}
+.part{color:light-dark(#8a5300,#fbbf24)}
+.info{color:var(--mut)}
+.note{background:var(--pale);border-radius:8px;padding:12px 16px;margin:14px 0;max-width:none;font-size:14.5px}
+figure{margin:24px 0;max-width:960px}
+figcaption,summary{font-size:14px;color:var(--mut);margin-top:6px}
+summary{cursor:pointer}
+.plot{position:relative}
+svg{display:block;width:100%}
+.key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13.5px;color:var(--mut);margin:0 0 8px}
+.key i{display:inline-block;width:16px;height:4px;border-radius:2px;vertical-align:3px;margin-right:6px}
+.key i.sq{width:12px;height:12px;vertical-align:-1px}
+.tip{position:absolute;top:8px;pointer-events:none;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:7px 10px;font-size:13px;white-space:nowrap;box-shadow:0 4px 14px rgba(0,0,0,.14);z-index:5}
+.two{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:24px;align-items:start}
+.two-eq{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px;align-items:start}
+@media(max-width:860px){.two,.two-eq{grid-template-columns:minmax(0,1fr)}}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0 14px}
+.ctl label{display:flex;align-items:center;gap:10px;font-size:14.5px}
+input[type=range]{width:240px;accent-color:var(--s1)}
+.btn{font:600 13.5px Inter,system-ui,sans-serif;padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+.btn:hover{border-color:var(--s1)}
+.btn.active{background:var(--s1);border-color:var(--s1);color:#fff}
+.read{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-top:10px}
+.read div{background:var(--pale);border-radius:6px;padding:7px 10px}
+.read b{display:block;font-size:16px;font-variant-numeric:tabular-nums}
+.read span{font-size:12px;color:var(--mut)}
+</style>
+</head>
+<body>
+<div class="site-bar">
+  <div class="site-bar-inner">
+    <a class="site-brand" href="index.html">Laminate Physics</a>
+    <nav class="site-switch" aria-label="Site">
+      <a href="index.html">Home</a>
+      <a href="solvers.html">Solver Feature Matrix</a>
+      <a href="validation.html">Validation</a>
+      <a href="hummingbird.html" class="active" aria-current="page">Hummingbird CFD</a>
+      <a href="sdf-brick.html">SDF Bricks</a>
+      <a href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
+    </nav>
+  </div>
+</div>
+
+<main>
+<h1>Hummingbird (NACRA F18) OpenFOAM Benchmark</h1>
+<p>Cross-code validation dataset extracted from Electric Shipwrights’ open-publication <strong>Hummingbird</strong> catamaran CFD campaign (OpenFOAM v2512 <code>interFoam</code> &amp; <code>simpleFoam</code>, plus a Ventus meshed-foil cross-check). It benchmarks five Laminate Physics solvers — hydrostatics, thin-ship Kochin, Rankine BEM, cut-cell SDF potential flow, and Metal GPU two-phase VOF + Spalding — on a real slender transom-stern catamaran at <i>F</i><sub>n</sub> = 0.818, alongside 2-DOF calm-water trim, head-wave seakeeping, and T-foil polar data.</p>
+
+<ul class="jump">
+  <li><a href="#hull">1. Hull geometry</a></li>
+  <li><a href="#calm">2. Calm water vs Laminate</a></li>
+  <li><a href="#trim">3. 2-DOF trim &amp; meshed foil</a></li>
+  <li><a href="#waves">4. Head-wave seakeeping</a></li>
+  <li><a href="#foil">5. Isolated foil + strut polar</a></li>
+  <li><a href="#repro">6. Reproduce &amp; caveats</a></li>
+</ul>
+
+<div class="figs">
+  <div class="fig"><b>5.488 m</b><span>Hull length LOA (LWL 5.484 m)</span></div>
+  <div class="fig"><b>2.211 m</b><span>Catamaran spacing S (S/L = 0.403)</span></div>
+  <div class="fig"><b>0.241 m</b><span>Design draft T (demihull B<sub>wl</sub> 0.370 m)</span></div>
+  <div class="fig"><b>520.2 kg</b><span>Full-boat mass (ρ = 1,025 kg/m³)</span></div>
+  <div class="fig"><b>Fn 0.818</b><span>Design speed 6.0 m/s (Re = 3.13×10<sup>7</sup>)</span></div>
+  <div class="fig"><b>374.8 N</b><span>OpenFOAM w6_m2 calm drag (2.83M)</span></div>
+</div>
+
+<section id="hull">
+<h2>1. Hull geometry &amp; SDF brick</h2>
+<p class="q">A high-slenderness NACRA F18 demihull (<i>L/B</i> = 14.8, <i>L</i>/∇<sup>1/3</sup> = 8.66) with a shallow immersed transom (45 mm deep) and 0.446 m freeboard.</p>
+<p>The public dataset stores a <code>121 × 85</code> symmetric demihull half-breadth table sampled from the CAD STEP geometry with zero holes filled (<code>p99 = 0.25h</code> CAD fidelity at <code>h = 8 mm</code>; volume <code>519.9 kg</code> vs OpenFOAM’s <code>520.2 kg</code>). From this table, <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/gen_validation_meshes.py"><code>gen_validation_meshes.py</code></a> builds fixed <code>36 × 10</code> panel meshes and <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/bake_reference_bricks.py"><code>bake_reference_bricks.py</code></a> bakes a format-v2 two-level <a href="sdf-brick.html">SDF brick</a> (<code>0</code> band misses, <code>p50 = 0.001h</code>, volume <code>−0.05%</code> vs table).</p>
+
+<div class="ctl">
+  <label>Station along hull: <input id="stSlider" type="range" min="0" max="24" value="12"> <strong id="stLabel">x = 2.74 m</strong></label>
+</div>
+
+<div class="two">
+  <div>
+    <h4>Demihull profile &amp; catamaran waterplane</h4>
+    <svg id="hullProfile" viewBox="0 0 640 280" role="img" aria-label="Hummingbird demihull side profile and catamaran top-down waterplane"></svg>
+  </div>
+  <div>
+    <h4>Cross-section at selected station</h4>
+    <svg id="hullSection" viewBox="0 0 360 280" role="img" aria-label="Cross-section of Hummingbird demihull at selected station"></svg>
+    <div class="read" id="stRead"></div>
+  </div>
+</div>
+</section>
+
+<section id="calm">
+<h2>2. Calm-water resistance: Laminate Physics vs OpenFOAM v2512</h2>
+<p class="q">How closely do Laminate’s five solvers reproduce OpenFOAM’s 2.83M-cell fine-mesh calm-water run (<code>w6_m2</code>) at 6.0 m/s?</p>
+<p>The primary fixed-attitude reference is OpenFOAM v2512 <code>interFoam</code> (<code>kOmegaSST</code>, 2.83M cells, 3 inflation layers, <i>y</i><sup>+</sup> ≈ 26, settled <i>t</i> = 12–15 s): full-boat drag <strong>374.79 N</strong> (<code>145.51 N</code> pressure + <code>229.28 N</code> viscous, <i>C</i><sub>T</sub> = 3.399×10<sup>−3</sup>) and dynamic squat force <i>F</i><sub>z,dyn</sub> = −565.2 N. For potential-flow solvers (<code>kochin</code>, <code>rankine</code>, <code>wave_ib</code>), total resistance is estimated by adding the ITTC-57 friction line (<i>R</i><sub>f</sub> = 273.8 N at Re = 3.13×10<sup>7</sup>).</p>
+
+<figure>
+  <h4>Full-boat calm-water drag at 6.0 m/s (Fn = 0.818): Laminate solvers sit within −12% to +4% of fine-mesh OpenFOAM</h4>
+  <div class="key">
+    <span><i class="sq" style="background:var(--s0)"></i>Pressure / wave drag</span>
+    <span><i class="sq" style="background:var(--s1)"></i>Viscous / ITTC-57 friction</span>
+    <span><i class="sq" style="background:var(--s3)"></i>Two-phase VOF SDF total (SA / LES)</span>
+  </div>
+  <div class="plot">
+    <svg id="calmChart" role="img" aria-label="Horizontal bar chart comparing full-boat calm-water drag across OpenFOAM and Laminate solvers"></svg>
+    <div class="tip" hidden></div>
+  </div>
+  <figcaption>Dashed vertical line marks OpenFOAM <code>w6_m2</code> (374.8 N). <code>lam_interfoam</code> runs a single symmetric demihull on a <code>140×36×30</code> (<code>dx = 8 cm</code>) Metal GPU grid (×2 × 1.025 for full catamaran in seawater) in under 0.7 s per 360 steps. Note that OpenFOAM’s own 0.83M coarse mesh without inflation layers sits 18.5% below the 2.83M fine mesh.</figcaption>
+  <details><summary>Data table</summary><div class="scroll" id="calmTable"></div></details>
+</figure>
+
+<h3>Cross-code scorecard (<code>scripts/validate_hummingbird.py --all --backend metal</code>)</h3>
+<div class="scroll">
+<table class="t">
+  <thead><tr><th>ID</th><th>Solver</th><th>OpenFOAM v2512 Reference (<code>w6_m2</code>)</th><th>Laminate Measured Result</th><th>Status</th></tr></thead>
+  <tbody>
+    <tr><td><b>HB-1</b></td><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_hydro/hydrostatics.lay"><code>lam_hydro</code></a></td><td><i>V</i><sub>demi</sub> = 0.2536 m³ (520.2 kg), LCB 2.809 m, <i>BM</i><sub>L</sub> 11.78 m</td><td><i>V</i><sub>demi</sub> = 0.2443 m³ (−3.65% from 8-vtx polygons), LCB 2.809 m (<b>0.02%</b>), <i>BM</i><sub>L</sub> 12.22 m (+3.77%)</td><td><span class="s pass">✓ PASS</span></td></tr>
+    <tr><td><b>HB-2</b></td><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_kochin/kochin.lay"><code>lam_kochin</code></a></td><td><i>F</i><sub>x,p</sub> = 145.5 N, <i>F</i><sub>x</sub> = 374.8 N</td><td><i>R</i><sub>w,cat</sub> = 116.5 N (τ = 1.254, −20.0% vs <i>F</i><sub>x,p</sub>); <i>R</i><sub>w</sub> + <i>R</i><sub>f,ITTC57</sub> = 390.3 N (<b>+4.1%</b> vs <i>F</i><sub>x</sub>)</td><td><span class="s pass">✓ PASS</span></td></tr>
+    <tr><td><b>HB-3</b></td><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_rankine/rankine.lay"><code>lam_rankine</code></a></td><td><i>F</i><sub>x,p</sub> = 145.5 N, <i>F</i><sub>x</sub> = 374.8 N, <i>F</i><sub>z,dyn</sub> = −565 N</td><td><i>R</i><sub>w,cat</sub> = 54.8 N (<i>M</i> = 960), <i>R</i><sub>w</sub> + <i>R</i><sub>f</sub> = 328.6 N (−12.3%); <i>F</i><sub>z,dyn</sub> = −890.5 N, <i>M</i><sub>y</sub> = +1,287 Nm</td><td><span class="s pass">✓ PASS</span></td></tr>
+    <tr><td><b>HB-4</b></td><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_wave_ib/wave_ib.lay"><code>lam_wave_ib</code></a></td><td><i>F</i><sub>x,p</sub> = 145.5 N, <i>F</i><sub>x</sub> = 374.8 N, <i>F</i><sub>z,dyn</sub> = −565 N</td><td><i>R</i><sub>p</sub> = 78.6 N (τ<sub>p</sub> = 1.010), <i>R</i><sub>W</sub> = 51.9 N (τ<sub>W</sub> = 1.042); <i>R</i><sub>p</sub> + <i>R</i><sub>f</sub> = 352.4 N (<b>−6.0%</b>); <i>F</i><sub>z,dyn</sub> = −625.4 N (+10.7%), <i>M</i><sub>y</sub> = +966 Nm</td><td><span class="s pass">✓ PASS</span></td></tr>
+    <tr><td><b>HB-5</b></td><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_interfoam/interfoam.lay"><code>lam_interfoam</code></a></td><td>Buoyancy 2,487.8 N (ρ = 1,000); <i>F</i><sub>x</sub> = 374.8 N (<i>C</i><sub>T</sub> = 3.399×10<sup>−3</sup>)</td><td>Rest buoyancy 2,501.0 N (<b>+0.53%</b>, <i>F</i><sub>x</sub> = −1.4×10<sup>−6</sup> N); <b>SA</b>: 356.8 N (<b>−4.8%</b>, 96 MCUPS, dVol 0.93%); <b>LES</b>: 346.0 N (<b>−7.7%</b>, 85 MCUPS, dVol 0.91%)</td><td><span class="s pass">✓ PASS</span></td></tr>
+  </tbody>
+</table>
+</div>
+</section>
+
+<section id="trim">
+<h2>3. Calm-water 2-DOF trim &amp; meshed-foil reference</h2>
+<p class="q">How does Hummingbird trim when free to heave and pitch, and how much drag does a real meshed foil + surface-piercing strut add?</p>
+<p>Releasing heave and pitch at 6 m/s reveals two key physical targets for 2-DOF and hybrid hull+foil solvers: (1) with the LCG at the static LCB (<code>2.805 m</code>), the bare hull trims <strong>+1.36° bow-up</strong> — matching the positive bow-up pitching moment predicted by <code>lam_rankine</code> (+1,287 Nm) and <code>lam_wave_ib</code> (+966 Nm); shifting the LCG 22 cm forward trims it level (+0.17°). (2) With an aft LCG and meshed T-foil + surface-piercing strut (<code>wv_aft_z12_T630</code>), the foil carries <strong>864 N</strong> (17% of boat weight), lifts the hull <strong>+23.7 mm</strong>, cuts hull drag from <code>410 → 341 N</code>, and adds <code>144.2 N</code> of meshed foil + strut drag (vs <code>108 N</code> from the laminar point-force table).</p>
+
+<figure>
+  <h4>Calm-water settled trim vs LCG: linear 2.70°/m slope for the ×1.25 foil</h4>
+  <div class="key">
+    <span><i style="background:var(--s1)"></i>×1.25 foil LCG sweep (coarse 0.83M, 2.70°/m)</span>
+    <span><i style="background:var(--s3)"></i>Fine 2.83M foil runs (×1.25 point-force &amp; ×1.00 meshed)</span>
+    <span><i style="background:var(--s2)"></i>Bare hull, no foil (fine 2.83M)</span>
+  </div>
+  <div class="plot">
+    <svg id="trimChart" role="img" aria-label="Scatter and line plot of calm-water settled pitch against LCG"></svg>
+    <div class="tip" hidden></div>
+  </div>
+  <figcaption>Positive pitch is bow-up. Moving LCG aft raises bow-up trim on both bare-hull and foiling runs; the ×1.25 foil fine-mesh check (<code>calm_f_l2977_T225</code>, LCG 2.977 m) lands right on the coarse-mesh trend at +0.181°.</figcaption>
+</figure>
+
+<div class="scroll">
+<table>
+  <thead><tr><th>OpenFOAM Case</th><th>Configuration</th><th>LCG</th><th>Thrust</th><th>Heave</th><th>Pitch</th><th>Full-boat drag / foil load</th></tr></thead>
+  <tbody>
+    <tr><td><code>w6_free</code></td><td>Bare hull, free 2-DOF</td><td>2.8053 m</td><td>0 N</td><td>-9.8 mm</td><td>+1.360°</td><td>395.5 N (149.9p + 245.6v)</td></tr><tr><td><code>w6_lcg2589</code></td><td>Bare hull, free 2-DOF</td><td>2.5863 m</td><td>0 N</td><td>-18.9 mm</td><td>+0.171°</td><td>412.1 N (166.3p + 245.8v)</td></tr><tr><td><code>w6_fwd_T400</code></td><td>Bare hull, free 2-DOF</td><td>2.5483 m</td><td>400 N</td><td>-17.6 mm</td><td>+0.187°</td><td>410.2 N (164.9p + 245.3v)</td></tr><tr><td><code>wv_aft_z12_T630</code></td><td>Hull + meshed foil &amp; strut</td><td>2.8723 m</td><td>630 N</td><td>+23.7 mm</td><td>+0.005°</td><td><b>500.2 N</b> (hull 341.0 + foil 79.2 + strut 65.0 + 15 rudder)</td></tr><tr><td><code>calm_c_l295</code></td><td>×1.25 point-force (coarse 0.83M, 6 m/s)</td><td>2.950 m</td><td>505 N net</td><td>+24.6 mm</td><td>+0.125°</td><td>Foil lift 1014 N, foil table drag 105.5 N</td></tr><tr><td><code>calm_c_l300</code></td><td>×1.25 point-force (coarse 0.83M, 6 m/s)</td><td>3.000 m</td><td>505 N net</td><td>+27.4 mm</td><td>+0.259°</td><td>Foil lift 1090 N, foil table drag 106.7 N</td></tr><tr><td><code>calm_c_l305</code></td><td>×1.25 point-force (coarse 0.83M, 6 m/s)</td><td>3.050 m</td><td>505 N net</td><td>+30.0 mm</td><td>+0.393°</td><td>Foil lift 1166 N, foil table drag 108.4 N</td></tr><tr><td><code>calm_f_l2977_T225</code></td><td>×1.25 point-force (fine 2.83M, 6 m/s)</td><td>2.977 m</td><td>450 N net</td><td>+27.3 mm</td><td>+0.181°</td><td>Foil lift 1043 N, foil table drag 105.9 N</td></tr><tr><td><code>calm_foil_x100_U10</code></td><td>×1.00 point-force (coarse 0.83M, 10 m/s)</td><td>2.872 m</td><td>758 N net</td><td>+0.2 mm</td><td>-1.144°</td><td>Foil lift 745 N, foil table drag 231.4 N</td></tr><tr><td><code>calm_foil_x100_U10_l05</code></td><td>×1.00 point-force (coarse 0.83M, 10 m/s)</td><td>3.372 m</td><td>758 N net</td><td>+45.0 mm</td><td>-0.135°</td><td>Foil lift 2005 N, foil table drag 231.1 N</td></tr>
+  </tbody>
+</table>
+</div>
+</section>
+
+<section id="waves">
+<h2>4. Regular head-wave seakeeping (<i>H</i> = 0.36 m, <i>T</i> = 2.4 s, λ = 9.0 m)</h2>
+<p class="q">What happens when Hummingbird hits 0.36 m head seas at 6 m/s (encounter period 0.923 s) — and how much does an aft T-foil calm the ride?</p>
+<p>Without a foil (<code>wv_fwd_waves</code>, fine 2.83M mesh), the catamaran pitches <strong>11.8° peak-to-peak</strong>, leaves the water 10% of the time, slams to <strong>10.0 kN</strong> (2× displacement), and sees <strong>0.63 g RMS</strong> vertical acceleration. Adding an aft T-foil cuts pitch peak-to-peak by <strong>3.6×</strong> (to 3.3°), drops peak hull vertical force to <strong>7.1 kN</strong>, lowers CoM vertical acceleration by 24%, and cuts total head-wave drag from 741 N to 678 N (624 N with Ventus’s 5.36M meshed foil+strut).</p>
+
+<div class="scroll">
+<table>
+  <thead><tr><th>Case</th><th>Setup</th><th>Pitch mean / p2p</th><th>Heave p2p</th><th>Peak hull F<sub>z</sub></th><th>Hull dry</th><th>Total wave drag</th></tr></thead>
+  <tbody>
+    <tr><td><code>wv_fwd_waves</code></td><td>Forward LCG, no foil (fine 2.83M)</td><td>-2.19° / <b>11.81°</b></td><td>406 mm</td><td>10.02 kN</td><td>9.8%</td><td><b>741 N</b> (hull 726 + 15)</td></tr><tr><td><code>wv_foil_waves</code></td><td>Aft LCG + point-force foil (fine 2.83M)</td><td>-0.26° / <b>3.28°</b></td><td>316 mm</td><td>7.06 kN</td><td>11.4%</td><td><b>678 N</b> (hull 555 + foil 108 + 15)</td></tr><tr><td><code>cases_new_mesh</code></td><td>Aft LCG + point-force foil (coarse 0.83M, Co 1)</td><td>-0.33° / <b>3.27°</b></td><td>315 mm</td><td>7.39 kN</td><td>—</td><td><b>588 N</b> (hull 468 + foil 105 + 15)</td></tr><tr><td><code>vt_aft_z12_waves</code></td><td>Ventus 0.1.1 meshed foil &amp; strut (5.36M cells)</td><td>-0.05° / <b>3.12°</b></td><td>289 mm</td><td>7.09 kN</td><td>6.4%</td><td><b>613 N</b> (hull 513 + foil/strut 85 + 15)</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h3>Parametric head-wave study (foil size, pitch inertia, foil lever arm, and 10 m/s)</h3>
+<p>Select a response metric below to compare all nine head-wave runs in <code>hummingbird_openfoam.json</code> (including fixed passenger stations at <code>3.67 m</code> and <code>4.37 m</code> aft of the stem, where pitch angular acceleration is in antiphase with CoM heave and lowers vertical acceleration).</p>
+
+<div class="ctl" id="waveBtns">
+  <button class="btn active" data-m="rms">Vert. accel RMS (g)</button>
+  <button class="btn" data-m="peak">Peak vert. accel (g)</button>
+  <button class="btn" data-m="pitch">Pitch p2p (deg)</button>
+  <button class="btn" data-m="heave">Heave p2p (mm)</button>
+  <button class="btn" data-m="dry">Hull out of water (%)</button>
+</div>
+
+<figure>
+  <h4 id="waveTitle">Vertical acceleration RMS (g) across head-wave configurations</h4>
+  <div class="key" id="waveKey"></div>
+  <div class="plot">
+    <svg id="waveChart" role="img" aria-label="Interactive bar chart of head-wave seakeeping responses across OpenFOAM and Ventus runs"></svg>
+    <div class="tip" hidden></div>
+  </div>
+  <figcaption>Window A (t = 8.40–12.09 s, 4 encounter periods at 6 m/s; 7 periods at 10 m/s). Reducing pitch gyradius from 1.372 m to 0.86 m worsens every metric; moving the foil aft does not improve comfort; at 10 m/s (trimmed LCG 3.522 m), pitch and heave halve while passenger accelerations stay near 6 m/s levels due to the shorter 0.654 s encounter period.</figcaption>
+  <details><summary>Full parametric data table</summary><div class="scroll" id="waveDataTable"></div></details>
+</figure>
+</section>
+
+<section id="foil">
+<h2>5. Isolated T-foil + strut <code>simpleFoam</code> RANS polar</h2>
+<p class="q">Steady single-phase RANS lift and drag of the Hummingbird T-foil (span 1.70 m, root chord 0.274 m, tip 0.127 m) and strut at 6.0 m/s.</p>
+<p>Five rotations (−5° to +5° from CAD orientation, plus wall-resolved <code>foil_ap05_wr</code> and tripped turbulent <code>foil_ap05_wt</code> checks at +0.705°) provide a direct reference for <code>lam_urans</code>, <code>lam_les</code>, and hybrid hull+foil solvers. Notice the transition sensitivity at +0.705°: wall-resolved <code>foil_ap05_wr</code> has 42.9 N foil drag (10.6 N viscous), whereas tripped turbulent <code>foil_ap05_wt</code> rises to 49.2 N foil / 68.4 N total (+15% foil drag, viscous drag 14.3 N).</p>
+
+<div class="two-eq">
+  <figure style="margin:12px 0">
+    <h4>Full-boat T-foil lift vs foil rotation</h4>
+    <div class="key">
+      <span><i style="background:var(--s1)"></i><code>simpleFoam</code> RANS (5 angles)</span>
+      <span><i style="background:var(--s0)"></i>Adjusted <code>pitchTableForce</code> curve</span>
+      <span><i class="sq" style="background:var(--s2)"></i>Tripped turbulent (<code>foil_ap05_wt</code>)</span>
+    </div>
+    <div class="plot">
+      <svg id="foilLift" role="img" aria-label="Full-boat T-foil lift against rotation angle"></svg>
+      <div class="tip" hidden></div>
+    </div>
+  </figure>
+  <figure style="margin:12px 0">
+    <h4>Full-boat foil + strut drag vs foil rotation</h4>
+    <div class="key">
+      <span><i style="background:var(--s1)"></i>Foil + strut total (RANS)</span>
+      <span><i style="background:var(--s3)"></i>Foil only (RANS)</span>
+      <span><i style="background:var(--s0)"></i>Adjusted table</span>
+    </div>
+    <div class="plot">
+      <svg id="foilDrag" role="img" aria-label="Full-boat foil and strut drag against rotation angle"></svg>
+      <div class="tip" hidden></div>
+    </div>
+  </figure>
+</div>
+<details><summary>Isolated foil RANS polar data table</summary><div class="scroll" id="foilTable"></div></details>
+</section>
+
+<section id="repro">
+<h2>6. Reproduce &amp; caveats</h2>
+<pre><code># 1. Bake the two-level SDF brick from validation/literature/hummingbird_openfoam.json
+python3 scripts/bake_reference_bricks.py --only hummingbird
+
+# 2. Run HB-1..HB-4 on 64-bit C99
+python3 scripts/validate_hummingbird.py
+
+# 3. Run HB-1..HB-5 (including GPU two-phase VOF SDF+Spalding) on Apple Metal
+python3 scripts/validate_hummingbird.py --all --backend metal</code></pre>
+
+<div class="note">
+  <b>Caveats &amp; provenance:</b>
+  All reference values come from <code>electricshipwrights/CFD</code> (<code>hummingbird_wave_study/</code>) and are stored in <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/literature/hummingbird_openfoam.json"><code>validation/literature/hummingbird_openfoam.json</code></a> with regression bounds in <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/baselines.json"><code>validation/baselines.json</code></a>.
+  These are <b>cross-code CFD benchmarks</b> (OpenFOAM v2512 <code>kOmegaSST</code> VOF RANS &amp; Ventus 0.1.1), not towing-tank measurements. The coarse 0.83M AR-4 mesh agrees within ~2% on head-wave motions but under-predicts calm/wave hull drag by 15–21%; the point-force foil table omits strut spray and foil–hull interaction (<code>108 N</code> vs <code>144 N</code> meshed in calm water); surge speed is held fixed in all OpenFOAM runs; and pitch gyradius <i>k</i><sub>yy</sub> = 0.25 <i>L</i> is assumed in baseline cases.
+</div>
+<p>See also the <a href="validation.html">full validation suite</a>, <a href="solvers.html">solver feature matrix</a>, and <a href="sdf-brick.html">SDF brick explainer</a>.</p>
+</section>
+</main>
+
+<script>
+const D = {"profile":[[-0.0027,0.3968,0.3968,0.0,0.0001],[0.0058,-0.1258,0.434,0.0038,0.0045],[0.0311,-0.1308,0.434,0.0076,0.0094],[0.0732,-0.1358,0.434,0.0135,0.0172],[0.1316,-0.1409,0.434,0.0216,0.0276],[0.2062,-0.1459,0.434,0.0318,0.04],[0.2964,-0.1509,0.434,0.0436,0.0538],[0.4017,-0.161,0.434,0.0567,0.0683],[0.5214,-0.1711,0.4216,0.0707,0.0832],[0.6547,-0.1761,0.4216,0.085,0.098],[0.801,-0.1861,0.4216,0.0992,0.1123],[0.9592,-0.1962,0.4092,0.1129,0.1258],[1.1284,-0.2063,0.4092,0.1258,0.1384],[1.3075,-0.2113,0.4092,0.1376,0.1498],[1.4955,-0.2214,0.3968,0.1482,0.16],[1.6911,-0.2264,0.3844,0.1575,0.1688],[1.8933,-0.2314,0.3844,0.1654,0.1763],[2.1006,-0.2365,0.372,0.1719,0.1824],[2.3119,-0.2365,0.372,0.1771,0.1872],[2.5259,-0.2365,0.3596,0.1809,0.1908],[2.7412,-0.2365,0.3472,0.1834,0.1931],[2.9564,-0.2365,0.3472,0.1847,0.1944],[3.1704,-0.2314,0.3348,0.185,0.1946],[3.3817,-0.2214,0.3224,0.1841,0.194],[3.5891,-0.2163,0.3224,0.1824,0.1925],[3.7912,-0.2063,0.31,0.1798,0.1903],[3.9868,-0.1962,0.2976,0.1764,0.1876],[4.1748,-0.1811,0.2976,0.1725,0.1845],[4.354,-0.166,0.2852,0.1679,0.181],[4.5231,-0.156,0.2728,0.163,0.1773],[4.6814,-0.1409,0.2728,0.1575,0.1736],[4.8276,-0.1258,0.2604,0.1516,0.1698],[4.961,-0.1107,0.2604,0.1455,0.1662],[5.0807,-0.0956,0.248,0.1391,0.1627],[5.1859,-0.0855,0.248,0.1327,0.1595],[5.2761,-0.0704,0.248,0.1264,0.1568],[5.3507,-0.0604,0.2356,0.1205,0.1543],[5.4092,-0.0553,0.2356,0.1153,0.1525],[5.4512,-0.0503,0.2356,0.1111,0.1511],[5.4765,-0.0453,0.2356,0.1084,0.1503],[5.485,-0.0453,0.2356,0.1075,0.15]],"sections":[{"x":-0.003,"ywl":0.0,"ymax":0.0001,"zk":0.3968,"zd":0.3968,"aw":0.0,"pts":[[0.0,0.3844],[0.0001,0.3968],[0.0,0.4092]]},{"x":0.021,"ywl":0.0062,"ymax":0.0074,"zk":-0.1308,"zd":0.434,"aw":0.0013,"pts":[[0.0,-0.1358],[0.0023,-0.1258],[0.0035,-0.1107],[0.004,-0.1006],[0.0045,-0.0855],[0.0048,-0.0755],[0.0052,-0.0604],[0.0054,-0.0503],[0.0056,-0.0402],[0.0058,-0.0252],[0.0059,-0.0151],[0.0062,0.0],[0.0064,0.0248],[0.0066,0.0496],[0.0069,0.0868],[0.007,0.1116],[0.0072,0.1488],[0.0072,0.1736],[0.0073,0.2108],[0.0073,0.2356],[0.0074,0.2604],[0.0074,0.2976],[0.0074,0.3224],[0.0073,0.3596],[0.0068,0.3844],[0.0049,0.4216],[0.0,0.4464]]},{"x":0.091,"ywl":0.016,"ymax":0.0205,"zk":-0.1358,"zd":0.434,"aw":0.0033,"pts":[[0.0,-0.1409],[0.0056,-0.1308],[0.0083,-0.1157],[0.0095,-0.1056],[0.0109,-0.0906],[0.0117,-0.0805],[0.0127,-0.0654],[0.0133,-0.0553],[0.0141,-0.0402],[0.0147,-0.0302],[0.0153,-0.0151],[0.0158,-0.005],[0.016,0.0],[0.0169,0.0248],[0.0176,0.0496],[0.0182,0.0744],[0.0191,0.1116],[0.0194,0.1364],[0.0199,0.1736],[0.0201,0.1984],[0.0203,0.2356],[0.0205,0.2604],[0.0205,0.2976],[0.0204,0.3224],[0.02,0.3596],[0.0188,0.3844],[0.0143,0.4216],[0.0,0.4464]]},{"x":0.206,"ywl":0.0318,"ymax":0.04,"zk":-0.1459,"zd":0.434,"aw":0.0069,"pts":[[0.0,-0.1509],[0.0129,-0.1358],[0.0161,-0.1258],[0.0194,-0.1107],[0.0211,-0.1006],[0.0234,-0.0855],[0.0246,-0.0755],[0.0264,-0.0604],[0.0275,-0.0503],[0.0288,-0.0352],[0.0298,-0.0252],[0.031,-0.0101],[0.0318,0.0],[0.0341,0.0372],[0.036,0.0744],[0.037,0.0992],[0.0382,0.1364],[0.0388,0.1612],[0.0395,0.1984],[0.0398,0.2232],[0.04,0.2604],[0.0398,0.2852],[0.0398,0.3224],[0.0396,0.3472],[0.0366,0.3844],[0.032,0.4092],[0.0,0.4464]]},{"x":0.365,"ywl":0.0522,"ymax":0.0634,"zk":-0.156,"zd":0.434,"aw":0.0125,"pts":[[0.0,-0.161],[0.0229,-0.1459],[0.0275,-0.1358],[0.0325,-0.1207],[0.0352,-0.1107],[0.0386,-0.0956],[0.0415,-0.0805],[0.0432,-0.0704],[0.0456,-0.0553],[0.0477,-0.0402],[0.049,-0.0302],[0.0507,-0.0151],[0.0518,-0.005],[0.0522,0.0],[0.0545,0.0248],[0.0573,0.062],[0.0588,0.0868],[0.0606,0.124],[0.0615,0.1488],[0.0625,0.186],[0.0631,0.2232],[0.0633,0.248],[0.0634,0.2852],[0.0632,0.3224],[0.0627,0.3472],[0.0577,0.3844],[0.0499,0.4092],[0.0,0.4464]]},{"x":0.564,"ywl":0.0755,"ymax":0.0882,"zk":-0.1711,"zd":0.4216,"aw":0.0201,"pts":[[0.0,-0.1761],[0.0334,-0.161],[0.04,-0.1509],[0.0471,-0.1358],[0.0525,-0.1207],[0.0554,-0.1107],[0.0594,-0.0956],[0.0628,-0.0805],[0.0658,-0.0654],[0.0677,-0.0553],[0.0701,-0.0402],[0.0723,-0.0252],[0.0737,-0.0151],[0.0755,0.0],[0.0793,0.0372],[0.0813,0.062],[0.0838,0.0992],[0.0856,0.1364],[0.0865,0.1612],[0.0874,0.1984],[0.088,0.2356],[0.0882,0.2728],[0.0881,0.2976],[0.0878,0.3348],[0.083,0.372],[0.0747,0.3968],[0.0,0.434]]},{"x":0.801,"ywl":0.0992,"ymax":0.1123,"zk":-0.1861,"zd":0.4216,"aw":0.0294,"pts":[[0.0,-0.1912],[0.0454,-0.1761],[0.0573,-0.161],[0.0629,-0.1509],[0.0695,-0.1358],[0.075,-0.1207],[0.0794,-0.1056],[0.0834,-0.0906],[0.0858,-0.0805],[0.089,-0.0654],[0.0918,-0.0503],[0.0943,-0.0352],[0.0965,-0.0201],[0.098,-0.0101],[0.0992,0.0],[0.1007,0.0124],[0.1044,0.0496],[0.1072,0.0868],[0.1092,0.124],[0.1107,0.1612],[0.1114,0.186],[0.112,0.2232],[0.1123,0.2604],[0.1121,0.2976],[0.1117,0.3348],[0.1081,0.3596],[0.0917,0.3968],[0.0,0.434]]},{"x":1.071,"ywl":0.1216,"ymax":0.1343,"zk":-0.2012,"zd":0.4092,"aw":0.0396,"pts":[[0.0,-0.2063],[0.0571,-0.1912],[0.0714,-0.1761],[0.0809,-0.161],[0.0882,-0.1459],[0.0922,-0.1358],[0.0973,-0.1207],[0.1019,-0.1056],[0.1059,-0.0906],[0.1093,-0.0755],[0.1123,-0.0604],[0.1151,-0.0453],[0.1175,-0.0302],[0.119,-0.0201],[0.121,-0.005],[0.1216,0.0],[0.1244,0.0248],[0.1277,0.062],[0.1302,0.0992],[0.132,0.1364],[0.1332,0.1736],[0.134,0.2108],[0.1343,0.248],[0.1343,0.2728],[0.1339,0.31],[0.1313,0.3472],[0.1148,0.3844],[0.0,0.4216]]},{"x":1.369,"ywl":0.1413,"ymax":0.1533,"zk":-0.2163,"zd":0.3968,"aw":0.0498,"pts":[[0.0,-0.2214],[0.0653,-0.2063],[0.0828,-0.1912],[0.0939,-0.1761],[0.1022,-0.161],[0.1089,-0.1459],[0.1145,-0.1308],[0.1193,-0.1157],[0.1234,-0.1006],[0.1271,-0.0855],[0.1303,-0.0704],[0.1332,-0.0553],[0.1358,-0.0402],[0.1372,-0.0302],[0.1394,-0.0151],[0.1413,0.0],[0.1451,0.0372],[0.148,0.0744],[0.1502,0.1116],[0.1517,0.1488],[0.1527,0.186],[0.1532,0.2232],[0.1533,0.2604],[0.1531,0.2976],[0.1512,0.3348],[0.1348,0.372],[0.0,0.4092]]},{"x":1.691,"ywl":0.1575,"ymax":0.1688,"zk":-0.2264,"zd":0.3844,"aw":0.0588,"pts":[[0.0,-0.2314],[0.0753,-0.2163],[0.094,-0.2012],[0.106,-0.1861],[0.1149,-0.1711],[0.1221,-0.156],[0.1281,-0.1409],[0.1332,-0.1258],[0.1376,-0.1107],[0.1415,-0.0956],[0.1448,-0.0805],[0.1478,-0.0654],[0.1505,-0.0503],[0.1528,-0.0352],[0.155,-0.0201],[0.1569,-0.005],[0.1575,0.0],[0.1601,0.0248],[0.1631,0.062],[0.1654,0.0992],[0.167,0.1364],[0.168,0.1736],[0.1686,0.2108],[0.1688,0.248],[0.1687,0.2852],[0.1673,0.3224],[0.1508,0.3596],[0.0,0.3968]]},{"x":2.031,"ywl":0.1699,"ymax":0.1805,"zk":-0.2365,"zd":0.372,"aw":0.0661,"pts":[[0.0,-0.2415],[0.0764,-0.2264],[0.099,-0.2113],[0.1127,-0.1962],[0.1228,-0.1811],[0.1308,-0.166],[0.1374,-0.1509],[0.1428,-0.1358],[0.1477,-0.1207],[0.1518,-0.1056],[0.1554,-0.0906],[0.1586,-0.0755],[0.1614,-0.0604],[0.1647,-0.0402],[0.1669,-0.0252],[0.1687,-0.0101],[0.1699,0.0],[0.1712,0.0124],[0.1744,0.0496],[0.1768,0.0868],[0.1785,0.124],[0.1796,0.1612],[0.1803,0.1984],[0.1805,0.2356],[0.1803,0.2728],[0.1794,0.31],[0.1626,0.3472],[0.0,0.3844]]},{"x":2.383,"ywl":0.1785,"ymax":0.1886,"zk":-0.2365,"zd":0.3596,"aw":0.0704,"pts":[[0.0,-0.2415],[0.0867,-0.2264],[0.1075,-0.2113],[0.1211,-0.1962],[0.1312,-0.1811],[0.1393,-0.166],[0.1459,-0.1509],[0.1515,-0.1358],[0.1563,-0.1207],[0.1604,-0.1056],[0.1641,-0.0906],[0.1672,-0.0755],[0.1701,-0.0604],[0.1726,-0.0453],[0.1748,-0.0302],[0.1767,-0.0151],[0.1785,0.0],[0.182,0.0372],[0.1845,0.0744],[0.1863,0.1116],[0.1875,0.1488],[0.1882,0.186],[0.1885,0.2232],[0.1885,0.2604],[0.1877,0.2976],[0.1699,0.3348],[0.0,0.372]]},{"x":2.741,"ywl":0.1834,"ymax":0.1931,"zk":-0.2365,"zd":0.3472,"aw":0.072,"pts":[[0.0,-0.2415],[0.0856,-0.2264],[0.1085,-0.2113],[0.1232,-0.1962],[0.1341,-0.1811],[0.1427,-0.166],[0.1497,-0.1509],[0.1555,-0.1358],[0.1605,-0.1207],[0.1648,-0.1056],[0.1687,-0.0906],[0.172,-0.0755],[0.1748,-0.0604],[0.1766,-0.0503],[0.1789,-0.0352],[0.181,-0.0201],[0.1828,-0.005],[0.1834,0.0],[0.1858,0.0248],[0.1886,0.062],[0.1906,0.0992],[0.1919,0.1364],[0.1927,0.1736],[0.1931,0.2108],[0.193,0.248],[0.1923,0.2852],[0.1731,0.3224],[0.0,0.3596]]},{"x":3.099,"ywl":0.185,"ymax":0.1947,"zk":-0.2314,"zd":0.3348,"aw":0.0707,"pts":[[0.0,-0.2365],[0.0828,-0.2214],[0.1074,-0.2063],[0.123,-0.1912],[0.1346,-0.1761],[0.1408,-0.166],[0.1487,-0.1509],[0.1552,-0.1358],[0.1607,-0.1207],[0.1654,-0.1056],[0.1694,-0.0906],[0.173,-0.0755],[0.1761,-0.0604],[0.1779,-0.0503],[0.1804,-0.0352],[0.1825,-0.0201],[0.1844,-0.005],[0.185,0.0],[0.1875,0.0248],[0.1903,0.062],[0.1923,0.0992],[0.1936,0.1364],[0.1943,0.1736],[0.1946,0.1984],[0.1947,0.2356],[0.1938,0.2728],[0.1727,0.31],[0.0,0.3472]]},{"x":3.451,"ywl":0.1837,"ymax":0.1936,"zk":-0.2214,"zd":0.3224,"aw":0.0665,"pts":[[0.0,-0.2264],[0.0789,-0.2113],[0.1049,-0.1962],[0.1164,-0.1861],[0.1297,-0.1711],[0.1398,-0.156],[0.1479,-0.1409],[0.1525,-0.1308],[0.1585,-0.1157],[0.1636,-0.1006],[0.1679,-0.0855],[0.1705,-0.0755],[0.1739,-0.0604],[0.1768,-0.0453],[0.1795,-0.0302],[0.1817,-0.0151],[0.183,-0.005],[0.1837,0.0],[0.1863,0.0248],[0.1893,0.062],[0.1913,0.0992],[0.1922,0.124],[0.1931,0.1612],[0.1935,0.1984],[0.1935,0.2356],[0.1926,0.2604],[0.1693,0.2976],[0.0,0.3348]]},{"x":3.791,"ywl":0.1798,"ymax":0.1903,"zk":-0.2063,"zd":0.31,"aw":0.0601,"pts":[[0.0,-0.2113],[0.0753,-0.1962],[0.0947,-0.1861],[0.1137,-0.1711],[0.1232,-0.161],[0.1345,-0.1459],[0.1434,-0.1308],[0.1483,-0.1207],[0.1548,-0.1056],[0.1603,-0.0906],[0.1634,-0.0805],[0.1675,-0.0654],[0.17,-0.0553],[0.1732,-0.0402],[0.176,-0.0252],[0.1776,-0.0151],[0.1798,0.0],[0.1827,0.0248],[0.186,0.062],[0.1881,0.0992],[0.1891,0.124],[0.19,0.1612],[0.1903,0.1984],[0.1903,0.2232],[0.1854,0.2604],[0.1639,0.2852],[0.0,0.3224]]},{"x":4.113,"ywl":0.1739,"ymax":0.1856,"zk":-0.1861,"zd":0.2976,"aw":0.0521,"pts":[[0.0,-0.1912],[0.0607,-0.1811],[0.0929,-0.166],[0.1062,-0.156],[0.1211,-0.1409],[0.1288,-0.1308],[0.1384,-0.1157],[0.1435,-0.1056],[0.1483,-0.0956],[0.1543,-0.0805],[0.1578,-0.0704],[0.1623,-0.0553],[0.1649,-0.0453],[0.1684,-0.0302],[0.1704,-0.0201],[0.1722,-0.0101],[0.1739,0.0],[0.1757,0.0124],[0.1787,0.0372],[0.1819,0.0744],[0.1833,0.0992],[0.1843,0.124],[0.1852,0.1612],[0.1855,0.186],[0.1855,0.2232],[0.1802,0.248],[0.1314,0.2852],[0.0,0.31]]},{"x":4.412,"ywl":0.1664,"ymax":0.1798,"zk":-0.166,"zd":0.2852,"aw":0.0433,"pts":[[0.0,-0.1711],[0.0506,-0.161],[0.0777,-0.1509],[0.1008,-0.1358],[0.1116,-0.1258],[0.1204,-0.1157],[0.1277,-0.1056],[0.1368,-0.0906],[0.1419,-0.0805],[0.1463,-0.0704],[0.1503,-0.0604],[0.1553,-0.0453],[0.1583,-0.0352],[0.1609,-0.0252],[0.1633,-0.0151],[0.1654,-0.005],[0.1664,0.0],[0.1705,0.0248],[0.1735,0.0496],[0.1758,0.0744],[0.1774,0.0992],[0.179,0.1364],[0.1795,0.1612],[0.1798,0.186],[0.1798,0.2108],[0.1659,0.248],[0.1249,0.2728],[0.0,0.2976]]},{"x":4.681,"ywl":0.1575,"ymax":0.1736,"zk":-0.1409,"zd":0.2728,"aw":0.0346,"pts":[[0.0,-0.1459],[0.0529,-0.1358],[0.0777,-0.1258],[0.0933,-0.1157],[0.105,-0.1056],[0.1144,-0.0956],[0.1221,-0.0855],[0.1286,-0.0755],[0.1343,-0.0654],[0.1391,-0.0553],[0.1435,-0.0453],[0.1472,-0.0352],[0.1506,-0.0252],[0.1536,-0.0151],[0.1562,-0.005],[0.1575,0.0],[0.1602,0.0124],[0.1645,0.0372],[0.1677,0.062],[0.17,0.0868],[0.1717,0.1116],[0.1727,0.1364],[0.1733,0.1612],[0.1736,0.186],[0.1724,0.2108],[0.1603,0.2356],[0.1209,0.2604],[0.0,0.2852]]},{"x":4.918,"ywl":0.1475,"ymax":0.1673,"zk":-0.1157,"zd":0.2604,"aw":0.0266,"pts":[[0.0,-0.1207],[0.0549,-0.1107],[0.0777,-0.1006],[0.0857,-0.0956],[0.0985,-0.0855],[0.1085,-0.0755],[0.1166,-0.0654],[0.1202,-0.0604],[0.1264,-0.0503],[0.1319,-0.0402],[0.1365,-0.0302],[0.1386,-0.0252],[0.1426,-0.0151],[0.146,-0.005],[0.1475,0.0],[0.151,0.0124],[0.1564,0.0372],[0.1586,0.0496],[0.162,0.0744],[0.1644,0.0992],[0.1659,0.124],[0.1665,0.1364],[0.1672,0.1612],[0.1672,0.186],[0.163,0.2108],[0.1557,0.2232],[0.1203,0.248],[0.0,0.2728]]},{"x":5.117,"ywl":0.1369,"ymax":0.1617,"zk":-0.0906,"zd":0.248,"aw":0.0196,"pts":[[0.0,-0.0956],[0.0608,-0.0855],[0.0718,-0.0805],[0.0877,-0.0704],[0.0939,-0.0654],[0.1042,-0.0553],[0.1086,-0.0503],[0.1162,-0.0402],[0.1195,-0.0352],[0.1254,-0.0252],[0.1281,-0.0201],[0.1328,-0.0101],[0.135,-0.005],[0.1369,0.0],[0.1414,0.0124],[0.1483,0.0372],[0.151,0.0496],[0.1553,0.0744],[0.1568,0.0868],[0.1593,0.1116],[0.1601,0.124],[0.1612,0.1488],[0.1615,0.1612],[0.1613,0.186],[0.1586,0.1984],[0.1416,0.2232],[0.1228,0.2356],[0.0,0.2604]]},{"x":5.276,"ywl":0.1264,"ymax":0.1568,"zk":-0.0704,"zd":0.248,"aw":0.0141,"pts":[[0.0,-0.0755],[0.0464,-0.0704],[0.0719,-0.0604],[0.0803,-0.0553],[0.0933,-0.0453],[0.0986,-0.0402],[0.1033,-0.0352],[0.1114,-0.0252],[0.1149,-0.0201],[0.1181,-0.0151],[0.1239,-0.005],[0.1264,0.0],[0.1367,0.0248],[0.1406,0.0372],[0.1439,0.0496],[0.1492,0.0744],[0.1511,0.0868],[0.154,0.1116],[0.1551,0.124],[0.1558,0.1364],[0.1567,0.1612],[0.1568,0.1736],[0.1552,0.186],[0.1421,0.2108],[0.1274,0.2232],[0.0199,0.248],[0.0,0.2604]]},{"x":5.392,"ywl":0.1167,"ymax":0.153,"zk":-0.0553,"zd":0.2356,"aw":0.0103,"pts":[[0.0,-0.0604],[0.046,-0.0553],[0.061,-0.0503],[0.0796,-0.0402],[0.0865,-0.0352],[0.0925,-0.0302],[0.0977,-0.0252],[0.1065,-0.0151],[0.1103,-0.0101],[0.1136,-0.005],[0.1167,0.0],[0.1293,0.0248],[0.134,0.0372],[0.1381,0.0496],[0.1414,0.062],[0.1441,0.0744],[0.1484,0.0992],[0.15,0.1116],[0.1512,0.124],[0.152,0.1364],[0.153,0.1612],[0.1527,0.1736],[0.1499,0.186],[0.1439,0.1984],[0.1148,0.2232],[0.079,0.2356],[0.0,0.248]]},{"x":5.462,"ywl":0.11,"ymax":0.1508,"zk":-0.0453,"zd":0.2356,"aw":0.0081,"pts":[[0.0,-0.0503],[0.0478,-0.0453],[0.0619,-0.0402],[0.072,-0.0352],[0.0868,-0.0252],[0.0926,-0.0201],[0.0977,-0.0151],[0.1022,-0.0101],[0.1063,-0.005],[0.11,0.0],[0.1242,0.0248],[0.1296,0.0372],[0.1341,0.0496],[0.1378,0.062],[0.1409,0.0744],[0.1434,0.0868],[0.1456,0.0992],[0.1487,0.124],[0.1497,0.1364],[0.1504,0.1488],[0.1508,0.1612],[0.1499,0.1736],[0.1464,0.186],[0.1271,0.2108],[0.1059,0.2232],[0.0602,0.2356],[0.0,0.248]]},{"x":5.485,"ywl":0.1075,"ymax":0.15,"zk":-0.0453,"zd":0.2356,"aw":0.0075,"pts":[[0.0,-0.0503],[0.0318,-0.0453],[0.0535,-0.0402],[0.0658,-0.0352],[0.0825,-0.0252],[0.0888,-0.0201],[0.0943,-0.0151],[0.0992,-0.0101],[0.1036,-0.005],[0.1075,0.0],[0.1225,0.0248],[0.128,0.0372],[0.1327,0.0496],[0.1365,0.062],[0.1398,0.0744],[0.1425,0.0868],[0.1447,0.0992],[0.1479,0.124],[0.1489,0.1364],[0.1496,0.1488],[0.15,0.1612],[0.1489,0.1736],[0.1452,0.186],[0.125,0.2108],[0.1027,0.2232],[0.0526,0.2356],[0.0,0.248]]}],"spacing":2.2111,"L":5.4877,"T":0.2415,"calm_bars":[{"label":"OpenFOAM w6_m2 (2.83M fine, ref)","p":145.5,"v":229.3,"tot":374.8,"kind":"ref","note":"kOmegaSST, 3 layers, y+ ~ 26, t = 12\u201315 s"},{"label":"OpenFOAM wv_base (2.83M fine, 5 s)","p":150.6,"v":235.1,"tot":385.7,"kind":"of","note":"Wave-tank start state, t = 4\u20135 s"},{"label":"OpenFOAM coarse AR-4 (0.83M)","p":129.5,"v":175.9,"tot":305.4,"kind":"of","note":"No inflation layers, y+ ~ 340 (-18.5% vs fine)"},{"label":"lam_kochin + ITTC-57","p":116.5,"v":273.8,"tot":390.3,"kind":"pot","note":"Thin-ship Kochin Rw (tau=1.254) + ITTC-57 (+4.1%)"},{"label":"lam_rankine + ITTC-57","p":54.8,"v":273.8,"tot":328.6,"kind":"pot","note":"Free-surface Rankine BEM (M=960) + ITTC-57 (-12.3%)"},{"label":"lam_wave_ib (Rp) + ITTC-57","p":78.6,"v":273.8,"tot":352.4,"kind":"pot","note":"3D cut-cell SDF wave solver (138\u00d733\u00d726, tau=1.01) + ITTC-57 (-6.0%)"},{"label":"lam_interfoam SDF + Spalding SA","p":0.0,"v":0.0,"tot":356.8,"kind":"vof","note":"Metal GPU, 140\u00d736\u00d730 (dx=8 cm), 96 MCUPS (-4.8%)"},{"label":"lam_interfoam SDF + Spalding LES","p":0.0,"v":0.0,"tot":346.0,"kind":"vof","note":"Metal GPU, 140\u00d736\u00d730 (dx=8 cm), 85 MCUPS (-7.7%)"}],"calm_lcg":{"x125_coarse":[[2.95,0.125,"calm_c_l295 (coarse, \u00d71.25 foil)"],[3.0,0.259,"calm_c_l300 (coarse, \u00d71.25 foil)"],[3.05,0.393,"calm_c_l305 (coarse, \u00d71.25 foil)"]],"x125_fine":[[2.977,0.181,"calm_f_l2977_T225 (fine 2.83M, \u00d71.25 foil, 450 N thrust)"]],"x100_meshed":[[2.8723,0.005,"wv_aft_z12_T630 (fine 2.83M, meshed foil+strut, 630 N thrust)"]],"bare_hull":[[2.5483,0.187,"w6_fwd_T400 (fine 2.83M, bare hull, 400 N thrust)"],[2.5863,0.171,"w6_lcg2589 (fine 2.83M, bare hull, no thrust)"],[2.8053,1.36,"w6_free (fine 2.83M, bare hull at LCB, no thrust)"]]},"wave_cases":[{"id":"no_foil","label":"No foil (fwd LCG, 2.83M)","short":"No foil","U":6,"lcg":2.548,"foil_x":null,"k_yy":1.372,"com_rms_g":0.632,"com_peak_g":1.027,"fwd_rms_g":null,"fwd_peak_g":null,"aft_rms_g":null,"aft_peak_g":null,"pitch_p2p":11.81,"pitch_range":14.0,"pitch_mean":-2.19,"heave_p2p":406.1,"dry_pct":9.75,"drag_N":741.4,"note":"Fine 2.83M mesh, LCG 2.548 m, no foil (window t=8.4\u201313 s; rms/peak from 3-period window C)"},{"id":"ventus","label":"Ventus meshed foil+strut (5.36M)","short":"Ventus mesh","U":6,"lcg":2.872,"foil_x":4.797,"k_yy":1.372,"com_rms_g":0.507,"com_peak_g":0.834,"fwd_rms_g":null,"fwd_peak_g":null,"aft_rms_g":null,"aft_peak_g":null,"pitch_p2p":3.12,"pitch_range":3.62,"pitch_mean":-0.05,"heave_p2p":289.0,"dry_pct":6.4,"drag_N":624.2,"note":"Ventus 0.1.1 VOF kOmegaSST, foil+strut fully meshed (5.36M cells); total drag 624 N in window C (613 N over 5 periods incl. 15 N rudder)"},{"id":"wv_foil_x075_t13","label":"\u00d70.75 foil: foil at x = 4.797 m, LCG at x = 2.872 m aft of stem","short":"\u00d70.75 foil","U":6.0,"lcg":2.872,"foil_x":4.797,"k_yy":1.372,"com_rms_g":0.51,"com_peak_g":0.86,"fwd_rms_g":0.46,"fwd_peak_g":0.8,"aft_rms_g":0.42,"aft_peak_g":0.75,"pitch_p2p":3.29,"pitch_range":4.57,"pitch_mean":-0.06,"heave_p2p":386.0,"dry_pct":0.0,"drag_N":null,"note":"\u00d70.75 foil: foil at x = 4.797 m, LCG at x = 2.872 m aft of stem"},{"id":"wv_foil_x100_t13","label":"\u00d71.00 foil: foil at x = 4.797 m, LCG at x = 2.872 m aft of stem","short":"\u00d71.00 base","U":6.0,"lcg":2.872,"foil_x":4.797,"k_yy":1.372,"com_rms_g":0.48,"com_peak_g":0.83,"fwd_rms_g":0.41,"fwd_peak_g":0.73,"aft_rms_g":0.36,"aft_peak_g":0.65,"pitch_p2p":3.59,"pitch_range":4.99,"pitch_mean":-0.34,"heave_p2p":371.0,"dry_pct":0.66,"drag_N":null,"note":"\u00d71.00 foil: foil at x = 4.797 m, LCG at x = 2.872 m aft of stem"},{"id":"wv_foil_x125_t13","label":"\u00d71.25 foil: foil at x = 4.797 m, LCG at x = 2.982 m aft of stem","short":"\u00d71.25 +LCG","U":6.0,"lcg":2.982,"foil_x":4.797,"k_yy":1.372,"com_rms_g":0.47,"com_peak_g":0.8,"fwd_rms_g":0.4,"fwd_peak_g":0.7,"aft_rms_g":0.33,"aft_peak_g":0.6,"pitch_p2p":4.44,"pitch_range":6.1,"pitch_mean":-0.14,"heave_p2p":377.0,"dry_pct":4.42,"drag_N":null,"note":"\u00d71.25 foil: foil at x = 4.797 m, LCG at x = 2.982 m aft of stem"},{"id":"wv_foil_x100_k086","label":"\u00d71.00 foil: foil at x = 4.797 m, LCG at x = 2.872 m aft of stem, pitch gyradius 0.86 m","short":"k = 0.86 m","U":6.0,"lcg":2.872,"foil_x":4.797,"k_yy":0.86,"com_rms_g":0.54,"com_peak_g":0.89,"fwd_rms_g":0.46,"fwd_peak_g":0.76,"aft_rms_g":0.41,"aft_peak_g":0.67,"pitch_p2p":4.21,"pitch_range":5.6,"pitch_mean":-0.24,"heave_p2p":417.0,"dry_pct":2.1,"drag_N":null,"note":"\u00d71.00 foil: foil at x = 4.797 m, LCG at x = 2.872 m aft of stem, pitch gyradius 0.86 m"},{"id":"wv_foil_x100_fa30","label":"\u00d71.00 foil: foil at x = 5.097 m, LCG at x = 2.932 m aft of stem","short":"Foil +0.30 m","U":6.0,"lcg":2.932,"foil_x":5.097,"k_yy":1.372,"com_rms_g":0.48,"com_peak_g":0.82,"fwd_rms_g":0.42,"fwd_peak_g":0.73,"aft_rms_g":0.36,"aft_peak_g":0.65,"pitch_p2p":3.62,"pitch_range":5.12,"pitch_mean":-0.22,"heave_p2p":392.0,"dry_pct":0.99,"drag_N":null,"note":"\u00d71.00 foil: foil at x = 5.097 m, LCG at x = 2.932 m aft of stem"},{"id":"wv_foil_x100_fa60","label":"\u00d71.00 foil: foil at x = 5.397 m, LCG at x = 2.992 m aft of stem","short":"Foil +0.60 m","U":6.0,"lcg":2.992,"foil_x":5.397,"k_yy":1.372,"com_rms_g":0.49,"com_peak_g":0.83,"fwd_rms_g":0.42,"fwd_peak_g":0.73,"aft_rms_g":0.36,"aft_peak_g":0.65,"pitch_p2p":3.62,"pitch_range":5.18,"pitch_mean":-0.13,"heave_p2p":411.0,"dry_pct":1.88,"drag_N":null,"note":"\u00d71.00 foil: foil at x = 5.397 m, LCG at x = 2.992 m aft of stem"},{"id":"wv_foil_x100_U10","label":"\u00d71.00 foil (table x2.78): foil at x = 4.797 m, LCG at x = 2.872 m aft of stem, 10 m/s","short":"10 m/s orig","U":10.0,"lcg":2.872,"foil_x":4.797,"k_yy":1.372,"com_rms_g":0.28,"com_peak_g":0.41,"fwd_rms_g":0.3,"fwd_peak_g":0.46,"aft_rms_g":0.34,"aft_peak_g":0.59,"pitch_p2p":1.58,"pitch_range":1.74,"pitch_mean":-1.17,"heave_p2p":95.0,"dry_pct":0.0,"drag_N":null,"note":"\u00d71.00 foil (table x2.78): foil at x = 4.797 m, LCG at x = 2.872 m aft of stem, 10 m/s"},{"id":"wv_foil_x100_U10_l065","label":"\u00d71.00 foil (table x2.78): foil at x = 4.797 m, LCG at x = 3.522 m aft of stem, 10 m/s","short":"10 m/s trim","U":10.0,"lcg":3.522,"foil_x":4.797,"k_yy":1.372,"com_rms_g":0.37,"com_peak_g":0.77,"fwd_rms_g":0.37,"fwd_peak_g":0.77,"aft_rms_g":0.37,"aft_peak_g":0.79,"pitch_p2p":2.23,"pitch_range":3.13,"pitch_mean":0.01,"heave_p2p":158.0,"dry_pct":0.0,"drag_N":null,"note":"\u00d71.00 foil (table x2.78): foil at x = 4.797 m, LCG at x = 3.522 m aft of stem, 10 m/s"}],"foil_polar":[[-5.0,-1962.9,187.6,30.3,217.9],[-1.0,-48.4,49.6,24.3,73.9],[0.705,648.6,48.4,21.2,69.5],[3.0,1890.1,82.5,17.8,100.4],[5.0,2880.1,161.9,14.9,176.8]],"foil_wr":[0.705,652.8,42.9,61.5],"foil_wt":[0.705,632.4,49.2,68.4],"foil_tbl":[[-1.058,-73.2,74.2],[-0.808,31.4,73.5],[-0.558,133.4,72.2],[-0.308,234.3,70.8],[-0.058,334.5,69.7],[0.192,435.1,69.0],[0.442,537.0,69.0],[0.692,642.9,69.5],[0.942,753.3,70.5],[1.192,865.4,72.3],[1.442,980.9,74.8],[1.692,1102.6,77.8],[1.942,1233.4,81.3],[2.192,1375.4,85.1],[2.442,1528.8,89.2],[2.692,1690.0,93.8],[2.942,1852.8,99.0],[3.192,2011.3,105.1],[3.442,2160.2,111.8],[3.692,2296.4,119.3],[3.942,2421.2,127.8],[4.192,2537.2,137.3],[4.442,2646.9,148.0]]};
+
+// 1. Interactive Hull Profile + Waterplane + Cross-Section Viewer
+(function initHull() {
+  const slider = document.getElementById("stSlider");
+  const label = document.getElementById("stLabel");
+  const profSvg = document.getElementById("hullProfile");
+  const secSvg = document.getElementById("hullSection");
+  const readEl = document.getElementById("stRead");
+  const L = D.L, S2 = D.spacing / 2;
+
+  function render(idx) {
+    const sec = D.sections[idx];
+    label.textContent = `x = ${sec.x.toFixed(3)} m (${(sec.x / L * 100).toFixed(0)}% L)`;
+    readEl.innerHTML = [
+      ["Station x", sec.x.toFixed(3) + " m"],
+      ["WL half-breadth", (sec.ywl * 1000).toFixed(1) + " mm"],
+      ["Max half-breadth", (sec.ymax * 1000).toFixed(1) + " mm"],
+      ["Keel depth", (sec.zk * 1000).toFixed(1) + " mm"],
+      ["Deck height", (sec.zd * 1000).toFixed(1) + " mm"],
+      ["Wetted area", (sec.aw * 1e4).toFixed(1) + " cm²"],
+    ].map(([k, v]) => `<div><b>${v}</b><span>${k}</span></div>`).join("");
+
+    // Profile (top half y=15..120) + Catamaran Waterplane (bottom half y=148..262)
+    const x0 = 42, x1 = 622;
+    const X = x => x0 + (x / L) * (x1 - x0);
+    const Zp = z => 82 - z * 130; // z in [-0.25, +0.46] -> [114.5, 22.2]
+    const Yp = y => 205 - y * 36; // y in [-1.45, +1.45] -> [257, 153]
+
+    const deckPath = D.profile.map((p, i) => (i ? "L" : "M") + X(p[0]).toFixed(1) + " " + Zp(p[2]).toFixed(1)).join("");
+    const keelPath = D.profile.map((p, i) => (i ? "L" : "M") + X(p[0]).toFixed(1) + " " + Zp(p[1]).toFixed(1)).join("");
+    const hullPoly = deckPath + D.profile.slice().reverse().map(p => "L" + X(p[0]).toFixed(1) + " " + Zp(p[1]).toFixed(1)).join("") + "Z";
+
+    function demiPlan(yc) {
+      const top = D.profile.map((p, i) => (i ? "L" : "M") + X(p[0]).toFixed(1) + " " + Yp(yc + p[3]).toFixed(1)).join("");
+      const bot = D.profile.slice().reverse().map(p => "L" + X(p[0]).toFixed(1) + " " + Yp(yc - p[3]).toFixed(1)).join("");
+      return top + bot + "Z";
+    }
+
+    const sx = X(sec.x).toFixed(1);
+    profSvg.innerHTML = `
+      <rect x="${x0}" y="${Zp(0).toFixed(1)}" width="${x1-x0}" height="${(122-Zp(0)).toFixed(1)}" fill="var(--s1)" opacity="0.10"/>
+      <line x1="${x0}" x2="${x1}" y1="${Zp(0).toFixed(1)}" y2="${Zp(0).toFixed(1)}" stroke="var(--s1)" stroke-dasharray="4 3"/>
+      <path d="${hullPoly}" fill="var(--pale)" stroke="var(--ink)" stroke-width="1.6"/>
+      <text x="${x0}" y="14" font-size="11.5" fill="var(--mut)">Side profile (z = 0 design waterline, keel to sheer)</text>
+      <text x="${x0-5}" y="${(Zp(0)+4).toFixed(1)}" text-anchor="end" font-size="11" fill="var(--s1)">WL</text>
+      <line x1="${sx}" x2="${sx}" y1="18" y2="122" stroke="var(--s2)" stroke-width="2"/>
+
+      <line x1="${x0}" x2="${x1}" y1="${Yp(0).toFixed(1)}" y2="${Yp(0).toFixed(1)}" stroke="var(--line)" stroke-dasharray="5 4"/>
+      <path d="${demiPlan(S2)}" fill="var(--s1)" fill-opacity="0.22" stroke="var(--ink)" stroke-width="1.4"/>
+      <path d="${demiPlan(-S2)}" fill="var(--s1)" fill-opacity="0.22" stroke="var(--ink)" stroke-width="1.4"/>
+      <text x="${x0}" y="142" font-size="11.5" fill="var(--mut)">Catamaran waterplane (S = ${D.spacing.toFixed(3)} m, y = ±${S2.toFixed(3)} m)</text>
+      <line x1="${sx}" x2="${sx}" y1="150" y2="262" stroke="var(--s2)" stroke-width="2"/>
+      <text x="${x0}" y="276" font-size="11" fill="var(--mut)">Stem (0 m)</text>
+      <text x="${x1}" y="276" text-anchor="end" font-size="11" fill="var(--mut)">Transom (5.485 m)</text>
+    `;
+
+    // Cross-section body plan: y in [-0.26, +0.26], z in [-0.28, +0.48]
+    const cx = 180, sc = 310, z0y = 178;
+    const SX = y => cx + y * sc;
+    const SY = z => z0y - z * sc;
+    let ghosts = "";
+    [3, 8, 12, 18, 24].forEach(gi => {
+      const g = D.sections[gi];
+      if (!g.pts.length) return;
+      const r = g.pts.map((p, i) => (i ? "L" : "M") + SX(p[0]).toFixed(1) + " " + SY(p[1]).toFixed(1)).join("");
+      const l = g.pts.slice().reverse().map(p => "L" + SX(-p[0]).toFixed(1) + " " + SY(p[1]).toFixed(1)).join("");
+      ghosts += `<path d="${r}${l}Z" fill="none" stroke="var(--line)" stroke-width="1"/>`;
+    });
+    let cur = "";
+    if (sec.pts.length) {
+      const r = sec.pts.map((p, i) => (i ? "L" : "M") + SX(p[0]).toFixed(1) + " " + SY(p[1]).toFixed(1)).join("");
+      const l = sec.pts.slice().reverse().map(p => "L" + SX(-p[0]).toFixed(1) + " " + SY(p[1]).toFixed(1)).join("");
+      cur = `<path d="${r}${l}Z" fill="var(--s2)" fill-opacity="0.22" stroke="var(--s2)" stroke-width="2.2"/>`;
+    }
+    secSvg.innerHTML = `
+      <rect x="20" y="${SY(0).toFixed(1)}" width="320" height="${(266-SY(0)).toFixed(1)}" fill="var(--s1)" opacity="0.10"/>
+      <line x1="20" x2="340" y1="${SY(0).toFixed(1)}" y2="${SY(0).toFixed(1)}" stroke="var(--s1)" stroke-dasharray="4 3"/>
+      <line x1="${cx}" x2="${cx}" y1="16" y2="266" stroke="var(--line)" stroke-dasharray="3 3"/>
+      ${ghosts}${cur}
+      <text x="24" y="${(SY(0)-5).toFixed(1)}" font-size="11" fill="var(--s1)">z = 0 (WL)</text>
+      <text x="336" y="25" text-anchor="end" font-size="11.5" fill="var(--mut)">1:1 aspect (m)</text>
+      <text x="${SX(0.2).toFixed(1)}" y="276" text-anchor="middle" font-size="11" fill="var(--mut)">+0.20 m</text>
+      <text x="${SX(-0.2).toFixed(1)}" y="276" text-anchor="middle" font-size="11" fill="var(--mut)">−0.20 m</text>
+    `;
+  }
+  slider.addEventListener("input", () => render(+slider.value));
+  render(+slider.value);
+})();
+
+// 2. Calm-water horizontal stacked bar chart
+(function initCalm() {
+  const svg = document.getElementById("calmChart"), tip = svg.nextElementSibling;
+  const rows = D.calm_bars, maxV = 440, refV = 374.8;
+  document.getElementById("calmTable").innerHTML = `<table><thead><tr><th>Solver / Case</th><th>Pressure / Wave (N)</th><th>Viscous / ITTC-57 (N)</th><th>Total F<sub>x</sub> (N)</th><th>vs w6_m2</th></tr></thead><tbody>` +
+    rows.map(r => `<tr><td>${r.label}</td><td>${r.p ? r.p.toFixed(1) : "—"}</td><td>${r.v ? r.v.toFixed(1) : "—"}</td><td><b>${r.tot.toFixed(1)}</b></td><td>${((r.tot - refV) / refV * 100).toFixed(1)}%</td></tr>`).join("") + `</tbody></table>`;
+  function draw() {
+    const W = svg.clientWidth || 800, l = Math.min(265, W * 0.42), r = 68, rh = 34, top = 16, H = top + rows.length * rh + 34;
+    svg.setAttribute("height", H); svg.style.height = H + "px";
+    const X = v => l + (v / maxV) * (W - l - r);
+    let o = "";
+    for (let v = 0; v <= 400; v += 100) {
+      o += `<line x1="${X(v)}" x2="${X(v)}" y1="${top}" y2="${H-28}" stroke="var(--line)"/>` +
+           `<text x="${X(v)}" y="${H-10}" text-anchor="middle" font-size="12" fill="var(--mut)">${v} N</text>`;
+    }
+    rows.forEach((d, i) => {
+      const y = top + i * rh + 6, bh = 20;
+      o += `<text x="${l-10}" y="${y+14}" text-anchor="end" font-size="12.5" fill="var(--ink)">${d.label}</text>`;
+      if (d.kind === "vof") {
+        o += `<rect data-i="${i}" x="${X(0)}" y="${y}" width="${X(d.tot)-X(0)}" height="${bh}" rx="3" fill="var(--s3)"/>`;
+      } else {
+        o += `<rect data-i="${i}" x="${X(0)}" y="${y}" width="${X(d.p)-X(0)}" height="${bh}" rx="2" fill="var(--s0)" opacity="${d.kind==='ref'?1:0.78}"/>` +
+             `<rect data-i="${i}" x="${X(d.p)}" y="${y}" width="${X(d.tot)-X(d.p)}" height="${bh}" rx="2" fill="var(--s1)" opacity="${d.kind==='ref'?0.95:0.78}"/>`;
+      }
+      const pct = ((d.tot - refV) / refV * 100);
+      const tag = i === 0 ? "ref" : (pct >= 0 ? "+" : "") + pct.toFixed(1) + "%";
+      o += `<text x="${X(d.tot)+6}" y="${y+14}" font-size="12" font-weight="600" fill="var(--ink)">${d.tot.toFixed(1)} N (${tag})</text>`;
+    });
+    o += `<line x1="${X(refV)}" x2="${X(refV)}" y1="${top-4}" y2="${H-26}" stroke="var(--s2)" stroke-width="1.8" stroke-dasharray="5 3"/>`;
+    svg.innerHTML = o;
+  }
+  draw(); new ResizeObserver(draw).observe(svg);
+  svg.addEventListener("pointermove", e => {
+    const el = e.target.closest("[data-i]");
+    if (!el) { tip.hidden = true; return; }
+    const d = rows[+el.dataset.i];
+    tip.hidden = false;
+    tip.innerHTML = `<b>${d.label}</b><br>Total: <b>${d.tot.toFixed(1)} N</b>${d.p ? ` (p ${d.p.toFixed(1)} + v ${d.v.toFixed(1)} N)` : ""}<br>${d.note}`;
+    const rect = svg.getBoundingClientRect();
+    tip.style.left = Math.min(rect.width - tip.offsetWidth - 6, Math.max(6, e.clientX - rect.left + 12)) + "px";
+    tip.style.top = Math.max(6, e.clientY - rect.top - 52) + "px";
+  });
+  svg.addEventListener("pointerleave", () => tip.hidden = true);
+})();
+
+// 3. Calm-water settled pitch vs LCG
+(function initTrim() {
+  const svg = document.getElementById("trimChart"), tip = svg.nextElementSibling;
+  const allPts = [
+    ...D.calm_lcg.x125_coarse.map(p => ({x:p[0], y:p[1], lbl:p[2], col:"var(--s1)"})),
+    ...D.calm_lcg.x125_fine.map(p => ({x:p[0], y:p[1], lbl:p[2], col:"var(--s3)"})),
+    ...D.calm_lcg.x100_meshed.map(p => ({x:p[0], y:p[1], lbl:p[2], col:"var(--s3)"})),
+    ...D.calm_lcg.bare_hull.map(p => ({x:p[0], y:p[1], lbl:p[2], col:"var(--s2)"})),
+  ];
+  function draw() {
+    const W = svg.clientWidth || 760, H = 250, l = 48, r = 18, t = 14, b = 40;
+    svg.setAttribute("height", H); svg.style.height = H + "px";
+    const x0 = 2.50, x1 = 3.10, y0 = -0.1, y1 = 1.5;
+    const X = v => l + (v - x0) / (x1 - x0) * (W - l - r);
+    const Y = v => H - b - (v - y0) / (y1 - y0) * (H - t - b);
+    let o = "";
+    for (let v = 0; v <= 1.5; v += 0.5) o += `<line x1="${l}" x2="${W-r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${l-8}" y="${Y(v)+4}" text-anchor="end" font-size="12" fill="var(--mut)">${v.toFixed(1)}°</text>`;
+    for (let v = 2.5; v <= 3.101; v += 0.1) o += `<text x="${X(v)}" y="${H-20}" text-anchor="middle" font-size="12" fill="var(--mut)">${v.toFixed(1)}</text>`;
+    o += `<text x="${(l+W-r)/2}" y="${H-4}" text-anchor="middle" font-size="12.5" fill="var(--mut)">LCG aft of stem (m)</text>`;
+    // Line connecting x1.25 coarse sweep
+    const sw = D.calm_lcg.x125_coarse;
+    o += `<path d="${sw.map((p,i)=>(i?"L":"M")+X(p[0]).toFixed(1)+" "+Y(p[1]).toFixed(1)).join("")}" fill="none" stroke="var(--s1)" stroke-width="2.2"/>`;
+    // Dashed line connecting bare hull
+    const bh = D.calm_lcg.bare_hull;
+    o += `<path d="${bh.map((p,i)=>(i?"L":"M")+X(p[0]).toFixed(1)+" "+Y(p[1]).toFixed(1)).join("")}" fill="none" stroke="var(--s2)" stroke-width="1.8" stroke-dasharray="4 3"/>`;
+    allPts.forEach((p, i) => {
+      o += `<circle data-i="${i}" cx="${X(p.x).toFixed(1)}" cy="${Y(p.y).toFixed(1)}" r="5.5" fill="${p.col}" stroke="var(--bg)" stroke-width="2" style="cursor:pointer"/>`;
+    });
+    svg.innerHTML = o;
+  }
+  draw(); new ResizeObserver(draw).observe(svg);
+  svg.addEventListener("pointermove", e => {
+    const el = e.target.closest("[data-i]");
+    if (!el) { tip.hidden = true; return; }
+    const p = allPts[+el.dataset.i];
+    tip.hidden = false;
+    tip.innerHTML = `<b>${p.lbl}</b><br>LCG: ${p.x.toFixed(4)} m · Pitch: <b>${p.y >= 0 ? "+" : ""}${p.y.toFixed(3)}°</b>`;
+    const rect = svg.getBoundingClientRect();
+    tip.style.left = Math.min(rect.width - tip.offsetWidth - 6, Math.max(6, e.clientX - rect.left + 12)) + "px";
+    tip.style.top = Math.max(6, e.clientY - rect.top - 48) + "px";
+  });
+  svg.addEventListener("pointerleave", () => tip.hidden = true);
+})();
+
+// 4. Interactive Head-Wave Parametric Explorer
+(function initWaves() {
+  const svg = document.getElementById("waveChart"), tip = svg.nextElementSibling;
+  const titleEl = document.getElementById("waveTitle"), keyEl = document.getElementById("waveKey");
+  const btns = [...document.querySelectorAll("#waveBtns .btn")];
+  const cs = D.wave_cases;
+
+  document.getElementById("waveDataTable").innerHTML = `<table><thead><tr><th>Run</th><th>Speed</th><th>LCG (m)</th><th>k<sub>yy</sub> (m)</th><th>CoM RMS / Peak (g)</th><th>Fwd / Aft Pax RMS (g)</th><th>Pitch p2p</th><th>Heave p2p</th><th>Dry %</th></tr></thead><tbody>` +
+    cs.map(c => `<tr><td><b>${c.short}</b></td><td>${c.U} m/s</td><td>${c.lcg.toFixed(3)}</td><td>${c.k_yy.toFixed(3)}</td><td>${c.com_rms_g.toFixed(2)} / ${c.com_peak_g.toFixed(2)}</td><td>${c.fwd_rms_g != null ? c.fwd_rms_g.toFixed(2) + " / " + c.aft_rms_g.toFixed(2) : "—"}</td><td>${c.pitch_p2p.toFixed(2)}°</td><td>${c.heave_p2p.toFixed(0)} mm</td><td>${c.dry_pct.toFixed(1)}%</td></tr>`).join("") + `</tbody></table>`;
+
+  const MODES = {
+    rms:   {title: "Vertical acceleration RMS (g) — CoM vs passenger stations", max: 0.72, step: 0.2, unit: "g", multi: [["CoM (own LCG)", "com_rms_g", "var(--s0)"], ["Fwd pax (3.67 m)", "fwd_rms_g", "var(--s1)"], ["Aft pax (4.37 m)", "aft_rms_g", "var(--s3)"]]},
+    peak:  {title: "Peak vertical acceleration (g) — CoM vs passenger stations", max: 1.15, step: 0.25, unit: "g", multi: [["CoM peak", "com_peak_g", "var(--s0)"], ["Fwd pax peak", "fwd_peak_g", "var(--s1)"], ["Aft pax peak", "aft_peak_g", "var(--s3)"]]},
+    pitch: {title: "Pitch peak-to-peak per encounter period (deg)", max: 13.0, step: 3.0, unit: "°", multi: [["Pitch p2p / period", "pitch_p2p", "var(--s2)"]]},
+    heave: {title: "Heave peak-to-peak (mm)", max: 450, step: 100, unit: "mm", multi: [["Heave p2p", "heave_p2p", "var(--s1)"]]},
+    dry:   {title: "Hull completely out of the water (% of cycle)", max: 11.0, step: 2.5, unit: "%", multi: [["Hull dry fraction", "dry_pct", "var(--s4)"]]},
+  };
+  let mode = "rms";
+
+  function draw() {
+    const m = MODES[mode];
+    titleEl.textContent = m.title;
+    keyEl.innerHTML = m.multi.map(s => `<span><i class="sq" style="background:${s[2]}"></i>${s[0]}</span>`).join("");
+    const W = svg.clientWidth || 860, H = 290, l = 46, r = 14, t = 14, b = 64;
+    svg.setAttribute("height", H); svg.style.height = H + "px";
+    const Y = v => H - b - (v / m.max) * (H - t - b);
+    const gw = (W - l - r) / cs.length;
+    let o = "";
+    for (let v = 0; v <= m.max + 1e-6; v += m.step) {
+      o += `<line x1="${l}" x2="${W-r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/>` +
+           `<text x="${l-6}" y="${Y(v)+4}" text-anchor="end" font-size="11.5" fill="var(--mut)">${m.step < 1 ? v.toFixed(2) : v.toFixed(0)}</text>`;
+    }
+    cs.forEach((c, ci) => {
+      const gx = l + ci * gw;
+      const present = m.multi.filter(s => c[s[1]] != null);
+      const bw = Math.min(22, (gw - 10) / Math.max(1, present.length));
+      const startX = gx + (gw - bw * present.length) / 2;
+      present.forEach((s, si) => {
+        const val = c[s[1]];
+        const y = Y(val);
+        o += `<rect data-ci="${ci}" x="${(startX + si * bw).toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(4, bw - 2).toFixed(1)}" height="${Math.max(1, H - b - y).toFixed(1)}" rx="2" fill="${s[2]}"/>`;
+      });
+      o += `<text x="${(gx + gw / 2).toFixed(1)}" y="${H - b + 16}" text-anchor="middle" font-size="11" fill="var(--mut)" transform="rotate(-24 ${(gx + gw / 2).toFixed(1)} ${H - b + 16})">${c.short}</text>`;
+    });
+    svg.innerHTML = o;
+  }
+  btns.forEach(b => b.addEventListener("click", () => {
+    btns.forEach(x => x.classList.remove("active"));
+    b.classList.add("active");
+    mode = b.dataset.m;
+    draw();
+  }));
+  draw(); new ResizeObserver(draw).observe(svg);
+  svg.addEventListener("pointermove", e => {
+    const el = e.target.closest("[data-ci]");
+    if (!el) { tip.hidden = true; return; }
+    const c = cs[+el.dataset.ci], m = MODES[mode];
+    const lines = m.multi.filter(s => c[s[1]] != null).map(s => `${s[0]}: <b>${c[s[1]]} ${m.unit}</b>`);
+    tip.hidden = false;
+    tip.innerHTML = `<b>${c.short}</b> (${c.U} m/s, LCG ${c.lcg} m)<br>` + lines.join("<br>");
+    const rect = svg.getBoundingClientRect();
+    tip.style.left = Math.min(rect.width - tip.offsetWidth - 6, Math.max(6, e.clientX - rect.left + 12)) + "px";
+    tip.style.top = Math.max(6, e.clientY - rect.top - 58) + "px";
+  });
+  svg.addEventListener("pointerleave", () => tip.hidden = true);
+})();
+
+// 5. Isolated Foil + Strut RANS Polar Charts
+(function initFoil() {
+  document.getElementById("foilTable").innerHTML = `<table><thead><tr><th>Rotation (deg)</th><th>Foil Lift (N)</th><th>Foil Drag (N)</th><th>Strut Drag (N)</th><th>Total Drag (N)</th><th>Notes</th></tr></thead><tbody>` +
+    D.foil_polar.map(r => `<tr><td>${r[0] >= 0 ? "+" : ""}${r[0].toFixed(3)}°</td><td>${r[1].toFixed(1)}</td><td>${r[2].toFixed(1)}</td><td>${r[3].toFixed(1)}</td><td><b>${r[4].toFixed(1)}</b></td><td>Steady simpleFoam (laminar-like)</td></tr>`).join("") +
+    `<tr><td>+${D.foil_wr[0].toFixed(3)}°</td><td>${D.foil_wr[1].toFixed(1)}</td><td>${D.foil_wr[2].toFixed(1)}</td><td>${(D.foil_wr[3]-D.foil_wr[2]).toFixed(1)}</td><td><b>${D.foil_wr[3].toFixed(1)}</b></td><td>Wall-resolved check (<code>foil_ap05_wr</code>)</td></tr>` +
+    `<tr><td>+${D.foil_wt[0].toFixed(3)}°</td><td>${D.foil_wt[1].toFixed(1)}</td><td>${D.foil_wt[2].toFixed(1)}</td><td>${(D.foil_wt[3]-D.foil_wt[2]).toFixed(1)}</td><td><b>${D.foil_wt[3].toFixed(1)}</b></td><td>Tripped turbulent check (<code>foil_ap05_wt</code>)</td></tr>` +
+    `</tbody></table>`;
+
+  function plotPolar(svgId, yMin, yMax, yStep, series, extraPt) {
+    const svg = document.getElementById(svgId), tip = svg.nextElementSibling;
+    const x0 = -5.5, x1 = 5.5;
+    function draw() {
+      const W = svg.clientWidth || 440, H = 250, l = 48, r = 14, t = 12, b = 38;
+      svg.setAttribute("height", H); svg.style.height = H + "px";
+      const X = v => l + (v - x0) / (x1 - x0) * (W - l - r);
+      const Y = v => H - b - (v - yMin) / (yMax - yMin) * (H - t - b);
+      let o = "";
+      for (let v = yMin; v <= yMax + 1e-6; v += yStep) {
+        o += `<line x1="${l}" x2="${W-r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)" stroke-width="${v===0?1.4:1}"/>` +
+             `<text x="${l-6}" y="${Y(v)+4}" text-anchor="end" font-size="11.5" fill="var(--mut)">${v}</text>`;
+      }
+      for (let v = -5; v <= 5; v += 2.5) o += `<text x="${X(v)}" y="${H-18}" text-anchor="middle" font-size="11.5" fill="var(--mut)">${v > 0 ? "+" : ""}${v}°</text>`;
+      o += `<text x="${(l+W-r)/2}" y="${H-3}" text-anchor="middle" font-size="12" fill="var(--mut)">Foil rotation from CAD (deg)</text>`;
+      series.forEach(s => {
+        o += `<path d="${s.pts.map((p,i)=>(i?"L":"M")+X(p[0]).toFixed(1)+" "+Y(p[1]).toFixed(1)).join("")}" fill="none" stroke="${s.col}" stroke-width="2"${s.dash?' stroke-dasharray="4 3"':""}/>`;
+        if (s.dot) s.pts.forEach(p => o += `<circle cx="${X(p[0]).toFixed(1)}" cy="${Y(p[1]).toFixed(1)}" r="4" fill="${s.col}" stroke="var(--bg)" stroke-width="1.6"/>`);
+      });
+      if (extraPt) {
+        o += `<rect x="${(X(extraPt[0])-4.5).toFixed(1)}" y="${(Y(extraPt[1])-4.5).toFixed(1)}" width="9" height="9" fill="var(--s2)" stroke="var(--bg)" stroke-width="1.5"/>`;
+      }
+      svg.innerHTML = o + `<line class="c" y1="${t}" y2="${H-b}" stroke="var(--mut)" visibility="hidden"/>`;
+    }
+    draw(); new ResizeObserver(draw).observe(svg);
+    svg.addEventListener("pointermove", e => {
+      const rect = svg.getBoundingClientRect(), l = 48, r = 14;
+      const x = x0 + (e.clientX - rect.left - l) / (rect.width - l - r) * (x1 - x0);
+      const near = (pts) => pts.reduce((a, b) => Math.abs(b[0] - x) < Math.abs(a[0] - x) ? b : a);
+      const p0 = near(series[0].pts);
+      const c = svg.querySelector(".c");
+      const X = v => l + (v - x0) / (x1 - x0) * (rect.width - l - r);
+      c.setAttribute("x1", X(p0[0])); c.setAttribute("x2", X(p0[0])); c.setAttribute("visibility", "visible");
+      tip.hidden = false;
+      tip.innerHTML = `Rot: <b>${p0[0] >= 0 ? "+" : ""}${p0[0].toFixed(2)}°</b>` + series.map(s => { const p = near(s.pts); return `<br>${s.name}: <b>${p[1].toFixed(1)} N</b>`; }).join("");
+      tip.style.left = Math.min(rect.width - tip.offsetWidth - 4, Math.max(4, X(p0[0]) + 10)) + "px";
+    });
+    svg.addEventListener("pointerleave", () => { tip.hidden = true; svg.querySelector(".c").setAttribute("visibility", "hidden"); });
+  }
+
+  plotPolar("foilLift", -2000, 3000, 1000, [
+    {name: "RANS foil lift", col: "var(--s1)", dot: true, pts: D.foil_polar.map(r => [r[0], r[1]])},
+    {name: "Adjusted table", col: "var(--s0)", dash: true, pts: D.foil_tbl.map(r => [r[0], r[1]])},
+  ], [D.foil_wt[0], D.foil_wt[1]]);
+
+  plotPolar("foilDrag", 0, 240, 60, [
+    {name: "RANS foil+strut drag", col: "var(--s1)", dot: true, pts: D.foil_polar.map(r => [r[0], r[4]])},
+    {name: "RANS foil only", col: "var(--s3)", dot: true, pts: D.foil_polar.map(r => [r[0], r[2]])},
+    {name: "Adjusted table", col: "var(--s0)", dash: true, pts: D.foil_tbl.map(r => [r[0], r[2]])},
+  ], [D.foil_wt[0], D.foil_wt[3]]);
+})();
+</script>
+</body>
+</html>

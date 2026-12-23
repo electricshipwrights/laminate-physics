@@ -6,6 +6,7 @@ Each solver is written as paired `.lam` / `.lay` modules that compile via `lam` 
 
 - **[Solver feature matrix](docs/SOLVERS.md)** ([web](https://electricshipwrights.github.io/laminate-physics/solvers.html)) — geometry inputs, degrees of freedom, differentiability, validation status, and run times
 - **[Validation suite](validation/README.md)** ([web](https://electricshipwrights.github.io/laminate-physics/validation.html)) — analytic, DNS, and towing-tank reference benchmarks
+- **[Hummingbird OpenFOAM benchmark](https://electricshipwrights.github.io/laminate-physics/hummingbird.html)** ([data](validation/literature/hummingbird_openfoam.json), [runner](scripts/validate_hummingbird.py)) — open NACRA F18 catamaran calm-water, 2-DOF trim, head-wave seakeeping, and T-foil RANS cross-code dataset
 - **[SDF brick explainer](https://electricshipwrights.github.io/laminate-physics/sdf-brick.html)** — interactive overview of the signed-distance hull format used by the 3D grid solvers
 
 ## Solvers
