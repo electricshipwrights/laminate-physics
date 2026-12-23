@@ -34,7 +34,7 @@ on Ubuntu Linux runners as well as macOS:
      mass drift violations, and PCG residual violations.
   6. `interFoam` SDF Thin-Plate Impermeability & Shifted-Hull Consistency:
      - 6a: Exhaustive 180-case 1D f32 thin-slab sweep (`t in [0.2..3.0] dx` x 20 sub-cell shifts)
-       verifying `sdf_geom_face_ap4_py` seals every crossing (`min_op = 0.0`).
+       verifying `sdf_face_openings` seals every crossing (`min_op = 0.0`).
      - 6b: Live 3D flow past a 6x6-cell thin plate (`t = 0.6, 0.8, 1.0 dx` at cell/quarter/face
        alignments vs `2.5 dx` reference) verifying zero leak-through and tight shift consistency.
      - 6c: Shifted slender 3D hull (`dy = 0.00, 0.25, 0.50 dx`) verifying consistent drag across
@@ -55,7 +55,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(SCRIPT_DIR)
 sys.path.insert(0, SCRIPT_DIR)
 
-from gen_lam_interfoam import sdf_geom_face_ap4_py
+from gen_lam_interfoam import sdf_face_openings
 from lam_cli import find_lam_bin
 from lam_sim import compile_kernel, compile_pipeline, eval_marin_accuracy_gate
 from lbm_sdf_py import build_sdf_geom_from_phi_py
@@ -353,17 +353,21 @@ def test_interfoam_sdf_newtons_third_law(lam_bin: str, work_dir: str) -> str:
     z = (iz + 0.5) * dx
     cx, cy, cz = 8.13 * dx, 7.87 * dx, 8.21 * dx
     r_m = 3.6 * dx
-    phi = np.sqrt((x - cx) ** 2 + (y - cy) ** 2 + (z - cz) ** 2) - r_m
+    def phi_at(off):
+        return np.sqrt((x + off[0] * dx - cx) ** 2 + (y + off[1] * dx - cy) ** 2 + (z + off[2] * dx - cz) ** 2) - r_m
+
+    phi = phi_at((0.0, 0.0, 0.0))
     sig = np.clip(0.5 - phi / (2.0 * eps), 0.0, 1.0)
     chi = (sig * sig * (3.0 - 2.0 * sig)).astype(np.float32)
 
     # Pure uniform water flow past immersed SDF sphere, p_rgh = 0, gz = 0, bc = 0 (periodic)
     fl_act = (phi > -0.45 * dx).astype(np.float32)
-    cells = np.zeros(dims + (12,), dtype=np.float32)
+    cells = np.zeros(dims + (15,), dtype=np.float32)
     cells[..., 0] = 1.0
     cells[..., 1] = 1.0e-4 * fl_act
     cells[..., 4] = phi.astype(np.float32)
     cells[..., 5] = chi
+    cells[..., 12:15] = sdf_face_openings(phi_at, dx)
     cells[..., 6] = 1.8 * fl_act
     cells[..., 7] = 0.35 * fl_act
     cells[..., 8] = -0.55 * fl_act
@@ -384,7 +388,7 @@ def test_interfoam_sdf_newtons_third_law(lam_bin: str, work_dir: str) -> str:
         out_b = os.path.join(kdir, "out.bin")
         write_if_sdf_input(in_b, cells, dims, cfg)
         subprocess.run([os.path.join(kdir, "sim_c"), in_b, out_b, "1"], capture_output=True, text=True, check=True)
-        st1 = np.fromfile(out_b, dtype=np.float32).reshape(dims + (12,))
+        st1 = np.fromfile(out_b, dtype=np.float32).reshape(dims + (15,))
         p1_x = float(np.sum(fl_act.astype(np.float64) * rho_w * st1[..., 6].astype(np.float64) * dv))
         p1_z = float(np.sum(fl_act.astype(np.float64) * rho_w * st1[..., 8].astype(np.float64) * dv))
         fx_mom = -(p1_x - p0_x) / dt
@@ -417,20 +421,25 @@ def test_interfoam_sdf_newtons_third_law(lam_bin: str, work_dir: str) -> str:
     ecx, ecz = 0.45 * enx * edx, 0.5 * enz * edx
     a_semi, b_semi = 0.20, 0.055
     ang = math.radians(20.0)
-    xr = (ex - ecx) * math.cos(ang) - (ez - ecz) * math.sin(ang)
-    zr = (ex - ecx) * math.sin(ang) + (ez - ecz) * math.cos(ang)
-    k0 = np.sqrt((xr / a_semi) ** 2 + (zr / b_semi) ** 2 + 1e-12)
-    k1 = np.sqrt((xr / (a_semi ** 2)) ** 2 + (zr / (b_semi ** 2)) ** 2 + 1e-12)
-    ephi = k0 * (k0 - 1.0) / k1
+    def ephi_at(off):
+        ex_o, ez_o = ex + off[0] * edx, ez + off[2] * edx
+        xr = (ex_o - ecx) * math.cos(ang) - (ez_o - ecz) * math.sin(ang)
+        zr = (ex_o - ecx) * math.sin(ang) + (ez_o - ecz) * math.cos(ang)
+        k0 = np.sqrt((xr / a_semi) ** 2 + (zr / b_semi) ** 2 + 1e-12)
+        k1 = np.sqrt((xr / (a_semi ** 2)) ** 2 + (zr / (b_semi ** 2)) ** 2 + 1e-12)
+        return k0 * (k0 - 1.0) / k1
+
+    ephi = ephi_at((0.0, 0.0, 0.0))
     esig = np.clip(0.5 - ephi / (2.0 * eeps), 0.0, 1.0)
     echi = (esig * esig * (3.0 - 2.0 * esig)).astype(np.float32)
     efl_act = (ephi > -0.45 * edx).astype(np.float32)
 
-    est = np.zeros(edims + (12,), dtype=np.float32)
+    est = np.zeros(edims + (15,), dtype=np.float32)
     est[..., 0] = 1.0
     est[..., 1] = 1.0e-4 * efl_act
     est[..., 4] = ephi.astype(np.float32)
     est[..., 5] = echi
+    est[..., 12:15] = sdf_face_openings(ephi_at, edx)
     est[..., 6] = 1.5 * efl_act
 
     p_pre = os.path.join(work_dir, "ell_pre")
@@ -450,13 +459,13 @@ def test_interfoam_sdf_newtons_third_law(lam_bin: str, work_dir: str) -> str:
     for step in range(25):
         write_if_sdf_input(in_e, ecur, edims, ecfg)
         subprocess.run([os.path.join(p_pre, "pipe_c"), in_e, out_pre, "1"], capture_output=True, text=True, check=True)
-        st_star = np.fromfile(out_pre, dtype=np.float32).reshape(edims + (12,))
+        st_star = np.fromfile(out_pre, dtype=np.float32).reshape(edims + (15,))
         st_pres = st_star.copy()
         st_pres[..., 6:9] = 0.0
         d_p = run_if_sdf_diag_c(diag_dir, st_pres, edims, ecfg)
         write_if_sdf_input(in_e, st_star, edims, ecfg)
         subprocess.run([os.path.join(p_post, "pipe_c"), in_e, out_post, "1"], capture_output=True, text=True, check=True)
-        st_new = np.fromfile(out_post, dtype=np.float32).reshape(edims + (12,))
+        st_new = np.fromfile(out_post, dtype=np.float32).reshape(edims + (15,))
         dpx = -(
             float(np.sum(efl_act.astype(np.float64) * rho_w * st_new[..., 6].astype(np.float64) * edv))
             - float(np.sum(efl_act.astype(np.float64) * rho_w * st_star[..., 6].astype(np.float64) * edv))
@@ -523,26 +532,30 @@ def test_interfoam_sdf_coupled_conservation_and_stillwater(lam_bin: str, work_di
 
     cx, cy, cz = 8.11 * dx, 7.89 * dx, 7.6 * dx
     r_sph = 3.1 * dx
-    phi_a = np.sqrt((x - cx) ** 2 + (y - cy) ** 2 + (z - cz) ** 2) - r_sph
+    def phi_a_at(off):
+        return np.sqrt((x + off[0] * dx - cx) ** 2 + (y + off[1] * dx - cy) ** 2 + (z + off[2] * dx - cz) ** 2) - r_sph
+
+    phi_a = phi_a_at((0.0, 0.0, 0.0))
     sig_a = np.clip(0.5 - phi_a / (2.0 * eps), 0.0, 1.0)
     chi_a = (sig_a * sig_a * (3.0 - 2.0 * sig_a) * fl_a).astype(np.float32)
     fl_act_a = fl_a * (phi_a > -0.45 * dx).astype(np.float32)
 
     z_surf_a = z_ref_a + 1.5 * dx * np.sin(math.pi * (x - 0.5 * nx * dx) / ((nx - 2) * dx))
     alpha_a = (z < z_surf_a).astype(np.float32) * fl_a
-    st_a = np.zeros(dims + (12,), dtype=np.float32)
+    st_a = np.zeros(dims + (15,), dtype=np.float32)
     st_a[..., 0] = alpha_a
     st_a[..., 1] = 1.0e-4 * fl_act_a
     st_a[..., 2] = (GRAV * (z - z_ref_a)).astype(np.float32)
     st_a[..., 3] = bc_a
     st_a[..., 4] = phi_a.astype(np.float32)
     st_a[..., 5] = chi_a
+    st_a[..., 12:15] = sdf_face_openings(phi_a_at, dx)
 
     d_a0 = run_if_sdf_diag_c(diag_dir, st_a, dims, cfg)
     in_a, out_a = os.path.join(pdir, "in_a.bin"), os.path.join(pdir, "out_a.bin")
     write_if_sdf_input(in_a, st_a, dims, cfg)
     subprocess.run([pipe_c, in_a, out_a, "60"], capture_output=True, text=True, check=True)
-    st_a1 = np.fromfile(out_a, dtype=np.float32).reshape(dims + (12,))
+    st_a1 = np.fromfile(out_a, dtype=np.float32).reshape(dims + (15,))
     assert np.all(np.isfinite(st_a1)), "Sealed-tank SDF slosh produced NaN/Inf"
     d_a1 = run_if_sdf_diag_c(diag_dir, st_a1, dims, cfg)
     rel_vol_a = abs(d_a1["water_vol"] - d_a0["water_vol"]) / d_a0["water_vol"]
@@ -564,20 +577,24 @@ def test_interfoam_sdf_coupled_conservation_and_stillwater(lam_bin: str, work_di
     fl_b = (bc_b > -0.5).astype(np.float32)
 
     r_cyl = 2.6 * dx
-    phi_b = np.sqrt((x - 8.13 * dx) ** 2 + (y - 7.87 * dx) ** 2) - r_cyl
+    def phi_b_at(off):
+        return np.sqrt((x + off[0] * dx - 8.13 * dx) ** 2 + (y + off[1] * dx - 7.87 * dx) ** 2) - r_cyl
+
+    phi_b = phi_b_at((0.0, 0.0, 0.0))
     sig_b = np.clip(0.5 - phi_b / (2.0 * eps), 0.0, 1.0)
     chi_b = (sig_b * sig_b * (3.0 - 2.0 * sig_b) * fl_b).astype(np.float32)
     fl_act_b = fl_b * (phi_b > -0.45 * dx).astype(np.float32)
 
     alpha_b = (z < z_fs).astype(np.float32) * fl_b
     prgh_eq = (DRHO * GRAV * (z_fs - z_ref_b)) * alpha_b * fl_act_b
-    st_b = np.zeros(dims + (12,), dtype=np.float32)
+    st_b = np.zeros(dims + (15,), dtype=np.float32)
     st_b[..., 0] = alpha_b
     st_b[..., 1] = 1.0e-4 * fl_act_b
     st_b[..., 2] = (GRAV * (z - z_ref_b)).astype(np.float32)
     st_b[..., 3] = bc_b
     st_b[..., 4] = phi_b.astype(np.float32)
     st_b[..., 5] = chi_b
+    st_b[..., 12:15] = sdf_face_openings(phi_b_at, dx)
     st_b[..., 9] = prgh_eq.astype(np.float32)
     st_b[..., 10] = prgh_eq.astype(np.float32)
 
@@ -585,7 +602,7 @@ def test_interfoam_sdf_coupled_conservation_and_stillwater(lam_bin: str, work_di
     in_b, out_b = os.path.join(pdir, "in_b.bin"), os.path.join(pdir, "out_b.bin")
     write_if_sdf_input(in_b, st_b, dims, cfg)
     subprocess.run([pipe_c, in_b, out_b, "60"], capture_output=True, text=True, check=True)
-    st_b1 = np.fromfile(out_b, dtype=np.float32).reshape(dims + (12,))
+    st_b1 = np.fromfile(out_b, dtype=np.float32).reshape(dims + (15,))
     assert np.all(np.isfinite(st_b1)), "Still-water SDF cylinder produced NaN/Inf"
     d_b1 = run_if_sdf_diag_c(diag_dir, st_b1, dims, cfg)
     spd = np.sqrt(st_b1[..., 6] ** 2 + st_b1[..., 7] ** 2 + st_b1[..., 8] ** 2)
@@ -604,7 +621,10 @@ def test_interfoam_sdf_coupled_conservation_and_stillwater(lam_bin: str, work_di
     z_fs_c = 8.0 * dx
     r_hs = 3.6 * dx
     exact_hs_fz = 1000.0 * GRAV * 0.5 * (4.0 / 3.0) * math.pi * (r_hs ** 3)
-    phi_c = np.sqrt((x - 8.13 * dx) ** 2 + (y - 7.87 * dx) ** 2 + (z - z_fs_c) ** 2) - r_hs
+    def phi_c_at(off):
+        return np.sqrt((x + off[0] * dx - 8.13 * dx) ** 2 + (y + off[1] * dx - 7.87 * dx) ** 2 + (z + off[2] * dx - z_fs_c) ** 2) - r_hs
+
+    phi_c = phi_c_at((0.0, 0.0, 0.0))
     sig_c = np.clip(0.5 - phi_c / (2.0 * eps), 0.0, 1.0)
     chi_c = (sig_c * sig_c * (3.0 - 2.0 * sig_c) * fl_b).astype(np.float32)
     fl_act_c = fl_b * (phi_c > -0.45 * dx).astype(np.float32)
@@ -619,21 +639,23 @@ def test_interfoam_sdf_coupled_conservation_and_stillwater(lam_bin: str, work_di
     )
     pipe_c_hs = os.path.join(pdir_c, "pipe_c")
     fz_by_off = {}
+    open_c = sdf_face_openings(phi_c_at, dx)
     for off_cells in (-2, 0, +2):
         z_ref_c = z_fs_c - off_cells * dx
-        st_c = np.zeros(dims + (12,), dtype=np.float32)
+        st_c = np.zeros(dims + (15,), dtype=np.float32)
         st_c[..., 0] = alpha_c
         st_c[..., 1] = 1.0e-4 * fl_act_c
         st_c[..., 2] = (GRAV * (z - z_ref_c)).astype(np.float32)
         st_c[..., 3] = bc_b
         st_c[..., 4] = phi_c.astype(np.float32)
         st_c[..., 5] = chi_c
+        st_c[..., 12:15] = open_c
         # Deliberately start from p_rgh = 0 and solve hydrostatic pressure dynamically
         in_c = os.path.join(pdir_c, f"in_{off_cells}.bin")
         out_c = os.path.join(pdir_c, f"out_{off_cells}.bin")
         write_if_sdf_input(in_c, st_c, dims, cfg)
         subprocess.run([pipe_c_hs, in_c, out_c, "40"], capture_output=True, text=True, check=True)
-        st_c1 = np.fromfile(out_c, dtype=np.float32).reshape(dims + (12,))
+        st_c1 = np.fromfile(out_c, dtype=np.float32).reshape(dims + (15,))
         assert np.all(np.isfinite(st_c1)), f"Half-sphere offset={off_cells} produced NaN/Inf"
         d_c1 = run_if_sdf_diag_c(diag_dir, st_c1, dims, cfg)
         spd_c = np.sqrt(st_c1[..., 6] ** 2 + st_c1[..., 7] ** 2 + st_c1[..., 8] ** 2)
@@ -711,12 +733,12 @@ def test_interfoam_sdf_thin_plate_and_shift(lam_bin: str, work_dir: str, diag_di
     for thick_dx in (0.2, 0.4, 0.6, 0.8, 0.9, 1.0, 1.5, 2.0, 3.0):
         for s_idx in range(20):
             xc = (15.0 + s_idx / 20.0) * dx_1d
-            phi_1d = (np.abs(xs_1d - xc) - 0.5 * thick_dx * dx_1d).astype(np.float32).astype(np.float64)
-            act_1d = (phi_1d > -0.45 * dx_1d).astype(np.float64)
-            ops = [
-                act_1d[i] * act_1d[i + 1] * sdf_geom_face_ap4_py(phi_1d[i - 1], phi_1d[i], phi_1d[i + 1], phi_1d[i + 2], dx_1d)
-                for i in range(1, len(phi_1d) - 2)
-            ]
+            def phi_at(off):
+                slab = np.abs(xs_1d + off[0] * dx_1d - xc) - 0.5 * thick_dx * dx_1d
+                return np.broadcast_to(slab.astype(np.float32).astype(np.float64)[:, None, None], (30, 3, 3))
+
+            act_1d = (phi_at((0.0, 0.0, 0.0))[:, 1, 1] > -0.45 * dx_1d).astype(np.float64)
+            ops = (act_1d[1:-2] * act_1d[2:-1] * sdf_face_openings(phi_at, dx_1d)[1:-2, 1, 1, 0]).tolist()
             assert min(ops) < 1e-6, f"1D thin slab leaked at t={thick_dx}dx, shift={s_idx/20.0:.2f}: min_op={min(ops):.4f}"
     print("  [6a 1D Thin-Slab Sweep] ALL 180 (thickness x sub-cell shift) f32 cases 100% sealed (min_op = 0.0)!")
 
@@ -761,29 +783,33 @@ def test_interfoam_sdf_thin_plate_and_shift(lam_bin: str, work_dir: str, diag_di
         (2.5, "cell", 10.5 * dx),
     ]:
         hx = 0.5 * thick_dx * dx
-        dx_b = np.abs(X - xc) - hx
-        dy_b = np.abs(Y - yc) - half_h
-        dz_b = np.abs(Z - zc) - half_h
-        phi = (
-            np.sqrt(np.maximum(dx_b, 0.0) ** 2 + np.maximum(dy_b, 0.0) ** 2 + np.maximum(dz_b, 0.0) ** 2)
-            + np.minimum(np.maximum(dx_b, np.maximum(dy_b, dz_b)), 0.0)
-        )
+        def phi_at(off):
+            dx_b = np.abs(X + off[0] * dx - xc) - hx
+            dy_b = np.abs(Y + off[1] * dx - yc) - half_h
+            dz_b = np.abs(Z + off[2] * dx - zc) - half_h
+            return (
+                np.sqrt(np.maximum(dx_b, 0.0) ** 2 + np.maximum(dy_b, 0.0) ** 2 + np.maximum(dz_b, 0.0) ** 2)
+                + np.minimum(np.maximum(dx_b, np.maximum(dy_b, dz_b)), 0.0)
+            )
+
+        phi = phi_at((0.0, 0.0, 0.0))
         sig = np.clip(0.5 - phi / (2.0 * 0.65 * dx), 0.0, 1.0)
         chi = sig * sig * (3.0 - 2.0 * sig)
         act = fl & (phi > -0.45 * dx)
-        st = np.zeros(dims_p + (12,), dtype=np.float32)
+        st = np.zeros(dims_p + (15,), dtype=np.float32)
         st[..., 0] = fl.astype(np.float32)
         st[..., 1] = np.where(act, 1e-4, 0.0).astype(np.float32)
         st[..., 2] = (GRAV * (Z - (nz + 10) * dx)).astype(np.float32)
         st[..., 3] = bc
         st[..., 4] = phi.astype(np.float32)
         st[..., 5] = (chi * fl).astype(np.float32)
+        st[..., 12:15] = sdf_face_openings(phi_at, dx)
         st[..., 6] = np.where(act, u_inf, 0.0).astype(np.float32)
         in_p = os.path.join(pdir, f"in_{thick_dx}_{tag}.bin")
         out_p = os.path.join(pdir, f"out_{thick_dx}_{tag}.bin")
         write_if_sdf_input(in_p, st, dims_p, cfg)
         subprocess.run([pipe_c, in_p, out_p, "80"], capture_output=True, text=True, check=True)
-        st1 = np.fromfile(out_p, dtype=np.float32).reshape(dims_p + (12,))
+        st1 = np.fromfile(out_p, dtype=np.float32).reshape(dims_p + (15,))
         assert np.all(np.isfinite(st1)), f"Thin plate t={thick_dx}dx ({tag}) produced NaN/Inf"
         d = run_if_sdf_diag_c(diag_dir, st1, dims_p, cfg)
         cd = d["fx"] / q_plate
@@ -831,28 +857,32 @@ def test_interfoam_sdf_thin_plate_and_shift(lam_bin: str, work_dir: str, diag_di
     fxs_sh = []
     for dy_frac in (0.0, 0.25, 0.50):
         hcy = (0.5 * hny + dy_frac) * hdx
-        xr = (hx - hcx) / a_h
-        yr = (hy - hcy) / b_h
-        zr = (hz - hcz) / c_h
-        k0 = np.sqrt(xr ** 2 + yr ** 2 + zr ** 2 + 1e-12)
-        k1 = np.sqrt((xr / a_h) ** 2 + (yr / b_h) ** 2 + (zr / c_h) ** 2 + 1e-12)
-        hphi = k0 * (k0 - 1.0) / k1
+        def hphi_at(off):
+            xr = (hx + off[0] * hdx - hcx) / a_h
+            yr = (hy + off[1] * hdx - hcy) / b_h
+            zr = (hz + off[2] * hdx - hcz) / c_h
+            k0 = np.sqrt(xr ** 2 + yr ** 2 + zr ** 2 + 1e-12)
+            k1 = np.sqrt((xr / a_h) ** 2 + (yr / b_h) ** 2 + (zr / c_h) ** 2 + 1e-12)
+            return k0 * (k0 - 1.0) / k1
+
+        hphi = hphi_at((0.0, 0.0, 0.0))
         hsig = np.clip(0.5 - hphi / (2.0 * heps), 0.0, 1.0)
         hchi = (hsig * hsig * (3.0 - 2.0 * hsig) * hfl).astype(np.float32)
         hfl_act = hfl & (hphi > -0.45 * hdx)
-        hst = np.zeros(hdims + (12,), dtype=np.float32)
+        hst = np.zeros(hdims + (15,), dtype=np.float32)
         hst[..., 0] = hfl.astype(np.float32)
         hst[..., 1] = np.where(hfl_act, 1.0e-4, 0.0).astype(np.float32)
         hst[..., 2] = (GRAV * (hz - (hnz + 10) * hdx)).astype(np.float32)
         hst[..., 3] = hbc
         hst[..., 4] = hphi.astype(np.float32)
         hst[..., 5] = hchi
+        hst[..., 12:15] = sdf_face_openings(hphi_at, hdx)
         hst[..., 6] = np.where(hfl_act, hu_inf, 0.0).astype(np.float32)
         in_h = os.path.join(pdir_h, f"in_{dy_frac:.2f}.bin")
         out_h = os.path.join(pdir_h, f"out_{dy_frac:.2f}.bin")
         write_if_sdf_input(in_h, hst, hdims, hcfg)
         subprocess.run([pipe_h, in_h, out_h, "60"], capture_output=True, text=True, check=True)
-        st_h = np.fromfile(out_h, dtype=np.float32).reshape(hdims + (12,))
+        st_h = np.fromfile(out_h, dtype=np.float32).reshape(hdims + (15,))
         assert np.all(np.isfinite(st_h)), f"Shifted hull dy={dy_frac}dx produced NaN/Inf"
         d_h = run_if_sdf_diag_c(diag_dir, st_h, hdims, hcfg)
         fxs_sh.append(d_h["fx"])

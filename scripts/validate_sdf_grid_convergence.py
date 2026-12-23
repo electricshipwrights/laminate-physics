@@ -102,6 +102,47 @@ def lbm_exact_cv_drag(
     return (flux_in - flux_out) - dp_cv
 
 
+INACTIVE_FOIL = Foil3D(
+    section_kwargs=dict(),
+    span_min=0.0, span_max=0.1, chord_root=0.1, chord_tip=0.1,
+    sweep_tip=0.0, dihedral_tip=0.0, twist_root=0.0, twist_tip=0.0,
+    d_thickness_tip=0.0, d_camber_tip=0.0, tip_radius=0.01, cap_min=True,
+    mount_origin=(0.0, 0.0, 0.0), mount_quat=(1.0, 0.0, 0.0, 0.0),
+    sym_axis=-1, sym_value=0.0, demi_off=0.0, csg_op=0, smooth_k=0.0, active=False,
+)
+
+
+def far_away_hull() -> dict:
+    """A tiny hull brick well outside the tank, for appendage-only craft."""
+    return build_two_level_brick_py(
+        exact_fn=lambda x, y, z: math.sqrt((x - 20.0) ** 2 + y ** 2 + z ** 2) - 0.1,
+        fine_dims=(4, 4, 4), fine_origin=(19.8, 0.0, -0.2), fine_spacing=(0.15, 0.15, 0.15),
+        coarse_dims=(4, 4, 4), coarse_origin=(19.5, 0.0, -0.5), coarse_spacing=(0.35, 0.35, 0.35),
+        block_size=2, band=0.1, sym_axis=1, sym_value=0.0,
+    )
+
+
+def h105_strut_foils() -> list[Foil3D]:
+    """H105 foil with a surface-piercing T-strut, padded to the four appendage slots."""
+    h105_w = Foil3D(
+        section_kwargs=dict(thickness=0.16, camber=0.04, xCamber=0.45),
+        span_min=0.0, span_max=0.48, chord_root=0.64, chord_tip=0.64,
+        sweep_tip=0.0, dihedral_tip=0.0, twist_root=math.radians(10.0), twist_tip=math.radians(10.0),
+        d_thickness_tip=0.0, d_camber_tip=0.0, tip_radius=0.02, cap_min=False,
+        mount_origin=(1.24, 0.0, 0.78), mount_quat=(1.0, 0.0, 0.0, 0.0),
+        sym_axis=1, sym_value=0.0, demi_off=0.0, csg_op=0, smooth_k=0.0, active=True,
+    )
+    t_strut = Foil3D(
+        section_kwargs=dict(thickness=0.15, camber=0.0),
+        span_min=0.0, span_max=0.76, chord_root=0.48, chord_tip=0.48,
+        sweep_tip=0.0, dihedral_tip=0.0, twist_root=0.0, twist_tip=0.0,
+        d_thickness_tip=0.0, d_camber_tip=0.0, tip_radius=0.015, cap_min=True,
+        mount_origin=(1.24, 0.0, 0.78), mount_quat=euler_to_quat(0.5 * math.pi, 0.0, 0.0),
+        sym_axis=-1, sym_value=0.0, demi_off=0.0, csg_op=1, smooth_k=0.04, active=True,
+    )
+    return [h105_w, t_strut, INACTIVE_FOIL, INACTIVE_FOIL]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--strict", action="store_true", help="Also fail on tracked known failures (e.g. 2x LBM H105 leading-edge slip drag)")
@@ -211,12 +252,7 @@ def main():
     print(f"{'Grid (Scale)':<18} | {'C_cells':>7} | {'Model':<8} | {'MLUPS':>6} | {'C_L':>8} | {'C_D':>8} | {'L/D':>6}")
     print("-" * 94)
 
-    far_hull = build_two_level_brick_py(
-        exact_fn=lambda x, y, z: math.sqrt((x - 20.0) ** 2 + y ** 2 + z ** 2) - 0.1,
-        fine_dims=(4, 4, 4), fine_origin=(19.8, 0.0, -0.2), fine_spacing=(0.15, 0.15, 0.15),
-        coarse_dims=(4, 4, 4), coarse_origin=(19.5, 0.0, -0.5), coarse_spacing=(0.35, 0.35, 0.35),
-        block_size=2, band=0.1, sym_axis=1, sym_value=0.0,
-    )
+    far_hull = far_away_hull()
     fp, fs, fc = len(far_hull["pool_f32"]), len(far_hull["slots"]), len(far_hull["coarse_f32"])
     h105_foil = Foil3D(
         section_kwargs=dict(thickness=0.14, camber=0.035, xCamber=0.45),
@@ -229,15 +265,7 @@ def main():
         mount_origin=(0.0, 0.0, 0.0), mount_quat=(1.0, 0.0, 0.0, 0.0),
         sym_axis=1, sym_value=0.0, demi_off=0.0, csg_op=0, smooth_k=0.0, active=True,
     )
-    inactive_f = Foil3D(
-        section_kwargs=dict(),
-        span_min=0.0, span_max=0.1, chord_root=0.1, chord_tip=0.1,
-        sweep_tip=0.0, dihedral_tip=0.0, twist_root=0.0, twist_tip=0.0,
-        d_thickness_tip=0.0, d_camber_tip=0.0, tip_radius=0.01, cap_min=True,
-        mount_origin=(0.0, 0.0, 0.0), mount_quat=(1.0, 0.0, 0.0, 0.0),
-        sym_axis=-1, sym_value=0.0, demi_off=0.0, csg_op=0, smooth_k=0.0, active=False,
-    )
-    foils_b = [h105_foil, inactive_f, inactive_f, inactive_f]
+    foils_b = [h105_foil, INACTIVE_FOIL, INACTIVE_FOIL, INACTIVE_FOIL]
     u_foil = 0.085
 
     for tag, scale, dims_f, dx_f, su_steps, avg_step in [
@@ -331,7 +359,7 @@ def main():
         in_b, out_b = os.path.join(gdir, "in.bin"), os.path.join(gdir, "out.bin")
         wig_in.tofile(in_b)
         subprocess.run([os.path.join(gdir, "bench_metal"), in_b, out_b, "1"], capture_output=True, text=True, check=True)
-        st0_w = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims_w + (12,)), dx_w)
+        st0_w = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims_w + (15,)), dx_w)
         st_rest = st0_w.copy(); st_rest[..., 6:9] = 0.0
         d_rest = run_if_diag_metal(dirs["if6_sdf"], st_rest, dims_w, cfg_w, is_sdf=True)
         buoy_err = 100.0 * (d_rest["fz"] - exact_buoy_w) / exact_buoy_w
@@ -369,23 +397,7 @@ def main():
     print(f"{'Grid (Scale)':<18} | {'Mode/P':<10} | {'MCUPS':>6} | {'Fx (N)':>8} | {'Fz_dyn':>8} | {'L/D':>6} | {'dVol%':>6}")
     print("-" * 94)
 
-    h105_w = Foil3D(
-        section_kwargs=dict(thickness=0.16, camber=0.04, xCamber=0.45),
-        span_min=0.0, span_max=0.48, chord_root=0.64, chord_tip=0.64,
-        sweep_tip=0.0, dihedral_tip=0.0, twist_root=math.radians(10.0), twist_tip=math.radians(10.0),
-        d_thickness_tip=0.0, d_camber_tip=0.0, tip_radius=0.02, cap_min=False,
-        mount_origin=(1.24, 0.0, 0.78), mount_quat=(1.0, 0.0, 0.0, 0.0),
-        sym_axis=1, sym_value=0.0, demi_off=0.0, csg_op=0, smooth_k=0.0, active=True,
-    )
-    t_strut = Foil3D(
-        section_kwargs=dict(thickness=0.15, camber=0.0),
-        span_min=0.0, span_max=0.76, chord_root=0.48, chord_tip=0.48,
-        sweep_tip=0.0, dihedral_tip=0.0, twist_root=0.0, twist_tip=0.0,
-        d_thickness_tip=0.0, d_camber_tip=0.0, tip_radius=0.015, cap_min=True,
-        mount_origin=(1.24, 0.0, 0.78), mount_quat=euler_to_quat(0.5 * math.pi, 0.0, 0.0),
-        sym_axis=-1, sym_value=0.0, demi_off=0.0, csg_op=1, smooth_k=0.04, active=True,
-    )
-    foils_d = [h105_w, t_strut, inactive_f, inactive_f]
+    foils_d = h105_strut_foils()
 
     for tag, scale, dims_f, dx_f, dt_f, n_steps, modes in [
         ("1.0x", 1.0, (96, 48, 48), 0.040, 0.0030, 320, [("sa", 12), ("sa", 24)]),
@@ -413,7 +425,7 @@ def main():
         in_b, out_b = os.path.join(gdir, "in.bin"), os.path.join(gdir, "out.bin")
         craft_in.tofile(in_b)
         subprocess.run([os.path.join(gdir, "bench_metal"), in_b, out_b, "1"], capture_output=True, text=True, check=True)
-        st0_f = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims_f + (12,)), dx_f)
+        st0_f = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims_f + (15,)), dx_f)
         st_rest = st0_f.copy(); st_rest[..., 6:9] = 0.0
         fz0 = run_if_diag_metal(dirs["if6_sdf"], st_rest, dims_f, cfg_f, is_sdf=True)["fz"]
         d0 = run_if_diag_metal(dirs["if6_sdf"], st0_f, dims_f, cfg_f, is_sdf=True)
