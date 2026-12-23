@@ -26,7 +26,7 @@ sys.path.insert(0, SCRIPT_DIR)
 
 from lam_cache import ensure_cached_kernel, ensure_cached_pipeline, user_work_dir
 from lam_cli import find_lam_bin
-from lam_sim import eval_marin_accuracy_gate, eval_volume_drift, parse_fault_bits
+from lam_sim import eval_marin_accuracy_gate, eval_volume_drift, moving_average_25ms, parse_fault_bits
 from run_interfoam_dambreak import (
     MARTIN_MOYCE_EXP,
     build_dambreak_initial_state,
@@ -374,6 +374,18 @@ def run_marin573k_les(lam_bin, max_vol_drift=0.02, violations=None, accuracy_vio
     history = []
     tot_gpu_ms = 0.0
 
+    def p1_kpa_of(st):
+        # Total static + dynamic gauge pressure p_tot = p_rgh - rho(alpha) * gz interpolated to P1 (z = 0.021 m)
+        a_patch = st[ix_p1, p1_y_slice, 1:3, 0]
+        gz_patch = st[ix_p1, p1_y_slice, 1:3, 2]
+        pr_patch = st[ix_p1, p1_y_slice, 1:3, 7]
+        rho_patch = RHO_A + DRHO * a_patch
+        ptot_patch = (pr_patch - rho_patch * gz_patch) * a_patch
+        ptot_p1_pa = float(np.mean(wz1 * ptot_patch[:, 0] + wz2 * ptot_patch[:, 1]))
+        return max(0.0, ptot_p1_pa / 1000.0)
+
+    p1_samples = []
+
     def sample(step_num, in_path, st):
         subprocess.run([diag_bin, in_path, diag_out, "1"], capture_output=True, check=True)
         with open(diag_out, "rb") as fd:
@@ -381,13 +393,7 @@ def run_marin573k_les(lam_bin, max_vol_drift=0.02, violations=None, accuracy_vio
         a3 = st[..., 0]
         h4_m = float(np.sum(a3[ix_h4, mid_y - 1:mid_y + 2, 1:-1]) / 3.0 * dx)
         h2_m = float(np.sum(a3[ix_h2, mid_y - 1:mid_y + 2, 1:-1]) / 3.0 * dx)
-        a_patch = st[ix_p1, p1_y_slice, 1:3, 0]
-        gz_patch = st[ix_p1, p1_y_slice, 1:3, 2]
-        pr_patch = st[ix_p1, p1_y_slice, 1:3, 7]
-        rho_patch = RHO_A + DRHO * a_patch
-        ptot_patch = (pr_patch - rho_patch * gz_patch) * a_patch
-        ptot_p1_pa = float(np.mean(wz1 * ptot_patch[:, 0] + wz2 * ptot_patch[:, 1]))
-        p1_kpa = max(0.0, ptot_p1_pa / 1000.0)
+        p1_kpa = p1_kpa_of(st)
         spd_max = float(np.max(np.sqrt(st[..., 4]**2 + st[..., 5]**2 + st[..., 6]**2)))
         rel_dvol, v_err = eval_volume_drift(vol0, wv, max_vol_drift, f"marin573k/vreman_les step={step_num}")
         if v_err is not None and violations is not None:
@@ -406,15 +412,21 @@ def run_marin573k_les(lam_bin, max_vol_drift=0.02, violations=None, accuracy_vio
         })
 
     sample(0, cur_in, cells_np)
+    p1_samples.append((0.0, p1_kpa_of(cells_np)))
     for c_idx in range(1, (total_steps // chunk_steps) + 1):
         step_num = c_idx * chunk_steps
-        r = subprocess.run([pipe_m, cur_in, state_tmp, str(chunk_steps)], capture_output=True, text=True, check=True)
-        mm = parse_pipe_metrics(r.stdout)
-        tot_gpu_ms += mm["total_or_gpu_ms"]
-        st_arr = read_state_tensor(state_tmp, nx, ny, nz)
-        with open(state_tmp, "ab") as fa:
-            fa.write(tail)
-        os.replace(state_tmp, cur_in)
+        # Through the impact, sample P1 every 2.5 ms so it can be averaged over 25 ms like the experiment.
+        n_sub = 5 if 0.35 < step_num * dt <= 0.65 else 1
+        for sub in range(1, n_sub + 1):
+            r = subprocess.run([pipe_m, cur_in, state_tmp, str(chunk_steps // n_sub)], capture_output=True, text=True, check=True)
+            mm = parse_pipe_metrics(r.stdout)
+            tot_gpu_ms += mm["total_or_gpu_ms"]
+            st_arr = read_state_tensor(state_tmp, nx, ny, nz)
+            with open(state_tmp, "ab") as fa:
+                fa.write(tail)
+            os.replace(state_tmp, cur_in)
+            t_sub = (step_num - chunk_steps + sub * (chunk_steps // n_sub)) * dt
+            p1_samples.append((t_sub, p1_kpa_of(st_arr)))
         sample(step_num, cur_in, st_arr)
         if c_idx % 20 == 0 or step_num in (660, 680, 700, 720, 740, 760):
             h = history[-1]
@@ -425,6 +437,8 @@ def run_marin573k_les(lam_bin, max_vol_drift=0.02, violations=None, accuracy_vio
     mdups = mcups * 23.0
 
     p1_peak_pt = max(history, key=lambda h: h["P1_kPa"])
+    p1_avg = moving_average_25ms(p1_samples)
+    p1_avg_peak_t, p1_avg_peak = max(p1_avg, key=lambda q: q[1])
     h4_rmse = float(np.sqrt(np.mean([(h["H4_m"] - interp_exp(MARIN_EXP_H4, "h_m", h["t_sec"])) ** 2 for h in history])))
     h2_rmse = float(np.sqrt(np.mean([(h["H2_m"] - interp_exp(MARIN_EXP_H2, "h_m", h["t_sec"])) ** 2 for h in history])))
     p1_plat_rmse = float(np.sqrt(np.mean([
@@ -462,6 +476,8 @@ def run_marin573k_les(lam_bin, max_vol_drift=0.02, violations=None, accuracy_vio
             "mdups": base["gpu_metal_m1"]["mdups"],
             "P1_peak_kPa": base["peaks"]["P1_peak_kPa"],
             "P1_peak_t_s": base["peaks"]["P1_peak_t_s"],
+            "P1_25ms_avg_peak_kPa": base["peaks"]["P1_25ms_avg_peak_kPa"],
+            "P1_25ms_avg_peak_t_s": base["peaks"]["P1_25ms_avg_peak_t_s"],
             "box_Fx_peak_N": base["peaks"]["box_Fx_peak_N"],
             "H4_rmse_m": base["accuracy_vs_marin_spheric_test2"]["H4_rmse_m"],
             "H2_rmse_m": base["accuracy_vs_marin_spheric_test2"]["H2_rmse_m"],
@@ -477,6 +493,9 @@ def run_marin573k_les(lam_bin, max_vol_drift=0.02, violations=None, accuracy_vio
             "parity_10step_all": max_all_diff,
             "P1_peak_kPa": p1_peak_pt["P1_kPa"],
             "P1_peak_t_s": p1_peak_pt["t_sec"],
+            "P1_25ms_avg_peak_kPa": round(p1_avg_peak, 3),
+            "P1_25ms_avg_peak_t_s": round(p1_avg_peak_t, 4),
+            "P1_25ms_avg": [{"t_sec": round(t, 4), "P1_kPa": round(v, 3)} for t, v in p1_avg],
             "box_Fx_peak_N": max(h["box_fx_N"] for h in history),
             "H4_rmse_m": round(h4_rmse, 4),
             "H2_rmse_m": round(h2_rmse, 4),

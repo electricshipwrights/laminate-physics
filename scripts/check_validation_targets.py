@@ -52,12 +52,12 @@ def les(root, gates):
 def interfoam(root, gates):
     g = gates["V1_vof_stage3"]
     d = load(root, "lam_interfoam/les_validation_results.json")
-    p1_ref = max(p["p_25ms_avg_kpa"] for p in load(REPO, "lam_interfoam/marin_highres_results.json")["marin_experiment"]["P1"])
+    p1_ref = load(REPO, "lam_interfoam/marin_spheric_test2_exp.json")["P1_25ms_avg_peak_kPa"]
     for name, stokes, marin in (("SA", "sa_upwind", "baseline_sa_upwind"), ("LES", "vreman_les", "vreman_les")):
         w = d["stokes_wave_31k"]["models"][stokes]
         m = d["marin_573k"][marin]
         yield f"{name}: Stokes amplitude loss", 1 - w["amplitude_retention"], "<=", g["stokes_3period_amplitude_loss_rel"]
-        yield f"{name}: MARIN P1 peak error", rel(m["P1_peak_kPa"], p1_ref), "<=", g["marin_p1_peak_rel"]
+        yield f"{name}: MARIN P1 peak error (25 ms average)", rel(m["P1_25ms_avg_peak_kPa"], p1_ref), "<=", g["marin_p1_peak_rel"]
         yield f"{name}: MARIN H4 RMSE (mm)", 1e3 * m["H4_rmse_m"], "<=", g["marin_h4_rmse_mm"]
         yield f"{name}: MARIN H2 RMSE (mm)", 1e3 * m["H2_rmse_m"], "<=", g["marin_h2_rmse_mm"]
 

@@ -30,7 +30,7 @@ from lam_cache import (
     write_work_digest,
 )
 from lam_cli import find_lam_bin
-from lam_sim import eval_marin_accuracy_gate, eval_volume_drift, parse_fault_bits
+from lam_sim import eval_marin_accuracy_gate, eval_volume_drift, moving_average_25ms, parse_fault_bits
 import re
 import struct
 import subprocess
@@ -405,6 +405,18 @@ def main():
     tot_gpu_ms = 0.0
     tot_wall_ms = 0.0
 
+    def p1_kpa_of(st):
+        # Total static + dynamic gauge pressure p_tot = p_rgh - rho(alpha) * gz interpolated to P1 (z = 0.021 m)
+        a_patch = st[ix_p1, p1_y_slice, 1:3, 0]
+        gz_patch = st[ix_p1, p1_y_slice, 1:3, 2]
+        pr_patch = st[ix_p1, p1_y_slice, 1:3, 7]
+        rho_patch = RHO_A + DRHO * a_patch
+        ptot_patch = (pr_patch - rho_patch * gz_patch) * a_patch
+        ptot_p1_pa = float(np.mean(wz1 * ptot_patch[:, 0] + wz2 * ptot_patch[:, 1]))
+        return max(0.0, ptot_p1_pa / 1000.0)
+
+    p1_samples = []
+
     def record_step(step_num, in_file, st):
         subprocess.run([diag_bin, in_file, diag_out, "1"], capture_output=True, check=True)
         with open(diag_out, "rb") as fd:
@@ -414,14 +426,7 @@ def main():
         h4_m = float(np.sum(a3[ix_h4, mid_y - 1:mid_y + 2, 1:-1]) / 3.0 * dx)
         h2_m = float(np.sum(a3[ix_h2, mid_y - 1:mid_y + 2, 1:-1]) / 3.0 * dx)
 
-        # Total static + dynamic gauge pressure p_tot = p_rgh - rho(alpha) * gz interpolated to P1 (z = 0.021 m)
-        a_patch = st[ix_p1, p1_y_slice, 1:3, 0]
-        gz_patch = st[ix_p1, p1_y_slice, 1:3, 2]
-        pr_patch = st[ix_p1, p1_y_slice, 1:3, 7]
-        rho_patch = RHO_A + DRHO * a_patch
-        ptot_patch = (pr_patch - rho_patch * gz_patch) * a_patch
-        ptot_p1_pa = float(np.mean(wz1 * ptot_patch[:, 0] + wz2 * ptot_patch[:, 1]))
-        p1_kpa = max(0.0, ptot_p1_pa / 1000.0)
+        p1_kpa = p1_kpa_of(st)
 
         blur_cells = int(np.sum((a3 > 0.1) & (a3 < 0.9)))
         wet_pts = a3 > 0.20
@@ -452,6 +457,7 @@ def main():
         f"3. Running {total_steps}-step ({total_steps * dispatches_per_step:,} pipeline stages, t = 0..1.25 s) MARIN Dam-Break..."
     )
     record_step(0, cur_in, cells_np)
+    p1_samples.append((0.0, p1_kpa_of(cells_np)))
     if probe_m and 0 in probe_steps:
         subprocess.run([probe_m, cur_in, probe_out, "1"], capture_output=True, check=True)
         res0 = compute_poisson_rel_residual(read_state_tensor(probe_out, nx, ny, nz))
@@ -460,15 +466,19 @@ def main():
 
     for c_idx in range(1, n_chunks + 1):
         step_num = c_idx * chunk_steps
-        r = subprocess.run([pipe_m, cur_in, state_tmp, str(chunk_steps)], capture_output=True, text=True, check=True)
-        mm = parse_pipe_metrics(r.stdout)
-        tot_gpu_ms += mm["total_or_gpu_ms"]
-        tot_wall_ms += mm["wall_ms"]
-
-        st_arr = read_state_tensor(state_tmp, nx, ny, nz)
-        with open(state_tmp, "ab") as fa:
-            fa.write(tail_bytes)
-        os.replace(state_tmp, cur_in)
+        # Through the impact, sample P1 every 2.5 ms so it can be averaged over 25 ms like the experiment.
+        n_sub = 5 if 0.35 < step_num * dt <= 0.65 else 1
+        for sub in range(1, n_sub + 1):
+            r = subprocess.run([pipe_m, cur_in, state_tmp, str(chunk_steps // n_sub)], capture_output=True, text=True, check=True)
+            mm = parse_pipe_metrics(r.stdout)
+            tot_gpu_ms += mm["total_or_gpu_ms"]
+            tot_wall_ms += mm["wall_ms"]
+            st_arr = read_state_tensor(state_tmp, nx, ny, nz)
+            with open(state_tmp, "ab") as fa:
+                fa.write(tail_bytes)
+            os.replace(state_tmp, cur_in)
+            t_sub = (step_num - chunk_steps + sub * (chunk_steps // n_sub)) * dt
+            p1_samples.append((t_sub, p1_kpa_of(st_arr)))
 
         record_step(step_num, cur_in, st_arr)
         if probe_m and step_num in probe_steps:
@@ -506,6 +516,8 @@ def main():
     p1_peak_item = max(history, key=lambda h: h["P1_kPa"])
     p1_peak = p1_peak_item["P1_kPa"]
     p1_peak_t = p1_peak_item["t_sec"]
+    p1_avg = moving_average_25ms(p1_samples)
+    p1_avg_peak_t, p1_avg_peak = max(p1_avg, key=lambda q: q[1])
     fx_peak = max(h["box_fx_N"] for h in history)
     h2_peak = max(h["H2_m"] for h in history)
     umax_all = max(h["u_max_mps"] for h in history)
@@ -586,6 +598,8 @@ def main():
         "peaks": {
             "P1_peak_kPa": round(p1_peak, 3),
             "P1_peak_t_s": round(p1_peak_t, 4),
+            "P1_25ms_avg_peak_kPa": round(p1_avg_peak, 3),
+            "P1_25ms_avg_peak_t_s": round(p1_avg_peak_t, 4),
             "P1_exp_raw_1000Hz_peak_kPa": _EXP_DATA["P1_raw_1000Hz_peak_kPa"],
             "P1_exp_25ms_avg_peak_kPa": _EXP_DATA["P1_25ms_avg_peak_kPa"],
             "P1_exp_peak_t_s": _EXP_DATA["P1_raw_1000Hz_peak_t_s"],
@@ -603,6 +617,7 @@ def main():
             "H2": MARIN_EXP_H2,
             "P1": MARIN_EXP_P1,
         },
+        "P1_25ms_avg": [{"t_sec": round(t, 4), "P1_kPa": round(v, 3)} for t, v in p1_avg],
         "history": history,
         "centerline_xz_slices": slices_xz,
         "volume_drift_gate": {
@@ -624,6 +639,7 @@ def main():
         f"\nSaved {out_json} ({os.path.getsize(out_json):,} bytes)!\n"
         f"  M1 GPU = {ms_per_step:.2f} ms/step ({mcups:.2f} MCUPS, {speedup:.2f}x CPU)\n"
         f"  P1_peak = {p1_peak:.2f} kPa @ {p1_peak_t:.3f}s (rel={p1_peak_rel*100:.1f}%; MARIN 1kHz: {_EXP_DATA['P1_raw_1000Hz_peak_kPa']:.2f} kPa, 25ms-avg: {_EXP_DATA['P1_25ms_avg_peak_kPa']:.2f} kPa @ {_EXP_DATA['P1_raw_1000Hz_peak_t_s']:.3f}s)\n"
+        f"  P1 averaged over 25 ms = {p1_avg_peak:.2f} kPa @ {p1_avg_peak_t:.3f}s (rel={abs(p1_avg_peak / p1_exp_25ms - 1)*100:.1f}%)\n"
         f"  RMSE vs official MARIN: H4 = {rmse_h4_mm:.1f} mm, H2 = {rmse_h2_mm:.1f} mm, P1 plateau (t>=0.5s) = {rmse_p1_plateau:.3f} kPa | u_max = {umax_all:.2f} m/s\n"
         f"  Accuracy regression gate ({args.gate_mode}): {'PASS' if not reg_violations else 'FAIL'} | V1 targets: {'PASS' if not v1_gaps else 'GAPS (' + '; '.join(v1_gaps) + ')'}"
     )

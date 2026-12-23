@@ -45,7 +45,7 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, PR
 | `sk_ad` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
 - **1DOF / 2DOF / Heel:** Sinkage (`g3`), coupled sinkage+trim (`g5/g6/m2`, `r5`, `wave_ib_equilibrium`), and parallel heel sweeps (`g5/g6`). `rankine` `r5` is `◐` (converges most reliably at low-to-moderate `Fn ≈ 0.28–0.30`; falls back to `m2` at higher `Fn`).
-- **6DOF:** `seakeep 6DOF` unlocks any subset via `dof_mask` + soft mooring; `sk_ad` does the same inside the differentiable rollout (`sk_evolve_two_level_6dof_f64`, PR #66). `froude` is `◐` (matrix assembly kernels only).
+- **6DOF:** `seakeep 6DOF` unlocks any subset via `dof_mask` + soft mooring; `sk_ad` does the same inside the differentiable rollout (`sk_evolve_two_level_6dof_{f64,f32}`, PRs #66 and #80). `froude` is `◐` (matrix assembly kernels only).
 
 ---
 
@@ -85,7 +85,7 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, PR
 | `wave_ib` | · | ≈ | ≈ | ◐ | ≈ | · | ≈ | · | · |
 | `urans` | · | · | · | △ | △ | · | · | · | · |
 | `les` | · | · | · | △ | △ | · | · | · | · |
-| `interfoam` | · | · | · | ≈ | ≈ | ✓ | ✓ | · | · |
+| `interfoam` | · | · | · | ≈ | ≈ | ≈ | ✓ | · | · |
 | `seakeep` | ✓ | ≈ | ≈ | · | ≈ | · | ≈ | ≈ | ≈ |
 | `sk_ad` | ≈ | · | · | · | ≈ | · | · | △ | · |
 
@@ -96,9 +96,9 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, PR
 - **`rankine`:** Dispersion matches Kelvin/Lamb (`0.15–3.4%`); in-kernel `r5` matches Series 64 sinkage (`+1.84%` vs `1.80% T` EFD) at `Fn=0.30`, but coupled `m2` shows `0.6–1.1°` trim error & wrong sinkage sign at `Fn ≥ 0.45` (`◐`). Bare potential `C_w` is `0.67–0.86×` EFD (`≈`), and `F_z` is non-lifting squat only (`◐`).
 - **`wave_ib`:** Computes `R_W`, `R_p`, `F_z`, `M_y`, and 2-DOF trim with validation gates wired in PR #44 (`≈`, inviscid non-lifting, `nx ≤ 512`).
 - **`urans` / `les`:** `urans` uses exact `SA-noft2` + 3D vorticity + HRR; `les` nails 3D TGV energy decay (`0.0011–0.0017` RMSE vs. DNS) and tip-vortex roll-up / relative tandem downwash (`-29%` to `-33%`). **Both** are `△` on foil `Lift`/`Drag` because coarse `C = 22`-cell staircase bounce-back walls severely under-predict absolute `C_L` (`~0.10` LES / `~0.30` SA at `8°`). The newer SDF kernels use curved walls + a Spalding wall model, but drag is not calibrated yet (`urans` submerged Wigley `40–91%` above the friction line).
-- **`interfoam`:** Matches MARIN gauges `H4`/`H2` (`5.5–5.9 mm` / `13.9–15.0 mm` RMSE) and `P1` slamming peak (`9.12` LES / `8.99–9.00` SA vs. `9.76 kPa`, plateau `0.51–0.56 kPa`) with 4-level MG-PCG (`if4_prgh_poisson_pcg`), coupled `if5_vof_vel_step`, and Spalding (1961) wall-law shear (exact Newton's 3rd law in `if6_two_phase_forces`). Also includes an SDF cut-cell + Spalding pipeline (`if0_sdf`–`if6_sdf`) with 4-point geometric cut-face apertures and thin-body sealing (Wigley settled `C_T ≈ 0.0053–0.0060` vs. `0.0049` Kajitani reference; H105+strut `L/D ≈ 1.60–1.69`, settled `~1.03–1.06`).
+- **`interfoam`:** Matches MARIN gauges `H4`/`H2` (`5.5–5.9 mm` / `13.9–15.0 mm` RMSE) and 25 ms-average `P1` slamming peak (`8.93` LES / `8.44` SA vs. `9.76 kPa`, i.e. `-8.5%` / `-13.6%`, so `Slam` is `≈` because the default SA model misses the 10% target; plateau `0.51–0.56 kPa`) with 4-level MG-PCG (`if4_prgh_poisson_pcg`), coupled `if5_vof_vel_step`, and Spalding (1961) wall-law shear (exact Newton's 3rd law in `if6_two_phase_forces`). Also includes an SDF cut-cell + Spalding pipeline (`if0_sdf`–`if6_sdf`) with 4-point geometric cut-face apertures and thin-body sealing (Wigley settled `C_T ≈ 0.0053–0.0061` vs. an estimated `0.0049`, not shown to converge and `+47%` / `+12%` at 1x / 2x for a half-cell sideways hull shift with SA; H105+strut settled `L/D ≈ 0.97–1.25`, also not converged; MARIN `P1` `10.2` SA / `11.1` LES kPa, dependent on box position).
 - **`seakeep 6DOF`:** Smooth cut-cells match hydrostatics (`C_44` `-4.8%`, `F_z` `+2%`) and free roll period (`T_n` `-4.5%`), with 4-level MG-PCG & coupled `sk5_vof_vel_step`. Wave outputs (`RAOs`, `R_W`, `Sq/T`, `Drag`, `Wv ζ`, `Drft`) are `≈`: checked against an in-repo STF fit (no EFD yet) on coarse `dx = 5 cm` grids (`H_s` 81–91% at midship).
-- **`sk_ad`:** Still water stays at rest (`<4e-4 N`), quadratic drag scaling (`U^1.98`), 3-level MG-PCG, hybrid hull+H105 foils & wave forcing, and exact `@grad` (`≤ 2.5e-8` vs. FD), but laminar only on coarse/medium grids (`≈`). With 6-DOF motion (PR #66), upright Wigley buoyancy is `7.1%` high and roll period `8.6%` long at `dx = 8 cm`; head-wave heave/pitch are `52%`/`56%` below in-repo STF at `dx = 22 cm` (`△`, smoke test only).
+- **`sk_ad`:** Still water stays at rest (`<4e-4 N`), quadratic drag scaling (`U^1.98`), 4-level MG-PCG, hybrid hull+H105 foils & wave forcing, and exact `@grad` (`≤ 2.5e-8` vs. FD; native `f32` `@grad` kernels for Metal since PR #80, gradient cosine `0.9999999` vs. `F64`), but laminar only on coarse/medium grids (`≈`). With 6-DOF motion (PR #66), upright Wigley buoyancy is `7.1%` high and roll period `8.6%` long at `dx = 8 cm`; head-wave heave/pitch are `52%`/`56%` below in-repo STF at `dx = 22 cm` (`△`, smoke test only).
 
 ---
 
@@ -114,7 +114,7 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, PR
 | `wave_ib` | ◐ | ≈ | EFD gates wired (`validate_wave_ib.py`: Kajitani, NPL 4b, Athena, Series 64), benches 4–7 need local bricks & `W1` gates not yet all met; Michell (`R_W` `20–38%` upwind damping) |
 | `urans` | · | ◐ | Exact `SA-noft2` properties (zero irrotational-strain production, `f_w`, C99/Metal parity); no tow-tank/wind-tunnel EFD or DNS force validation yet (`U1` pending) |
 | `les` | · | ✓ | 256³-eq DNS 3D Taylor–Green Vortex (`Re=1600`, `0.0011–0.0017` KE RMSE) + SA/`Chine` tandem wake; no foil EFD yet |
-| `interfoam` | ✓ | ✓ | **SPHERIC Test 2 / MARIN (Kleefsman 2005)** 1 kHz tank: `H4` (`5.5–5.9 mm`), `H2` (`13.9–15.0 mm`), `P1` peak `9.12` LES / `9.00` SA vs. `9.76 kPa` (`-6.5%` / `-7.8%`), plateau `0.51–0.56 kPa`; Stokes wave energy (`83.5%` 3T) |
+| `interfoam` | ✓ | ✓ | **SPHERIC Test 2 / MARIN (Kleefsman 2005)** 1 kHz tank: `H4` (`5.5–5.9 mm`), `H2` (`13.9–15.0 mm`), 25 ms-average `P1` peak `8.93` LES / `8.44` SA vs. `9.76 kPa` (`-8.5%` / `-13.6%`), plateau `0.51–0.56 kPa`; Stokes wave energy (`97.7%` 3T w/ LES), amplitude `86.9%` |
 | `seakeep` | · | ≈ | Analytic Wigley hydrostatics (`C_44 -4.8%`), free roll `T_n` (`-4.5%`), JONSWAP wave superposition, & in-repo STF RAOs (within `~15%` for `λ/L ≥ 1`); no Journée tow-tank EFD comparison yet (`S1` pending) |
 | `sk_ad` | · | ✓ | Exact freestream (`<1e-12 N`), still-water rest (`<4e-4 N`), `z_ref` invariance, `U^1.98` finite-Re drag scaling, `@grad` FD parity (fixed hull `1.3e-11–2.5e-8`, 6-DOF `≤1.75e-7`), free roll `T_n` (`+8.6%`); buoyancy `+7.1%` and coarse head-wave RAOs `52–56%` low; no EFD yet |
 
@@ -134,4 +134,4 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, PR
 | `les` | **`~0.5 s`** | Metal (`f32`) | 2,600-step time-averaged tandem foil wake (`332k` cells, `1,906 MLUPS`) |
 | `interfoam` | **`~3.3 s`** | Metal (`f32`) | `1.11M` breaking hydrofoil (`480` st, `2,745 MDUPS`; `~6.4 s` `573k` MARIN `2k` st) |
 | `seakeep` | **`~12 s`** | Metal (`f32`) | Full 60 s irregular sea (`12k` st, `102k` tank `8.2 s` GPU / `164k` basin `12.1 s` GPU; `~1 s` regular) |
-| `sk_ad` | **`~17 s`** | 1c C99 (`F64`) | 8-iter `@grad` 3D shape opt (`24×12×12`, `181 ms` primal / `1.04 s` VJP; `24.4 s` 2-phase trim opt) |
+| `sk_ad` | **`~15 s`** | 1c C99 (`F64`) | 8-iter `@grad` 3D shape opt (`24×12×12`, `194 ms` primal / `0.78 s` VJP; `12.4 s` multi-threaded); 2-phase trim opt `24.2 s` (`21.3 s` multi-threaded) |
