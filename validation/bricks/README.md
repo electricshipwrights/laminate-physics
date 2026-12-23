@@ -27,6 +27,7 @@ python3 scripts/bake_reference_bricks.py --check-only     # re-check existing fi
 | `wigley_kajitani` | Wigley, L = 2.5 m, L/B = 10, B/T = 1.6 (Kajitani et al. 1983) | amidships |
 | `wigley_thin_michell` | Wigley, L = 10 m, B/L = 0.02, T = 0.625 m (Michell 1898) | amidships |
 | `wigley_catamaran` | Wigley demihull, L = 1.8 m (Insel & Molland 1992, model C2) | amidships |
+| `hummingbird` | Hummingbird (NACRA F18) catamaran demihull, L = 5.488 m, T = 0.241 m, S = 2.211 m (Electric Shipwrights OpenFOAM v2512 benchmark) | stem (x = 0) |
 
 ## Conventions
 

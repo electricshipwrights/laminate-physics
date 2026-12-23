@@ -273,6 +273,45 @@ def npl4b_grids(npl_data: dict, n_u: int = 28, n_v: int = 9):
     return L, B, T, m4b["area_m2"], x_grid, y_grid, z_grid
 
 
+def hummingbird_grids(hb_data: dict, n_u: int = 36, n_v: int = 10):
+    xs_dim = hb_data["stations_m"]
+    zs_dim = hb_data["levels_m"]
+    hb_dim = hb_data["half_breadths_m"]
+    L = hb_data["L_m"]
+    B = hb_data["B_demihull_wl_m"]
+    T = hb_data["T_m"]
+    x0, x1 = xs_dim[0], xs_dim[-1]
+
+    z_keel_st = []
+    for row in hb_dim:
+        zk = 0.0
+        for z_val, y_val in zip(zs_dim, row):
+            if y_val > 1e-5 * (0.5 * B):
+                zk = min(z_val, 0.0)
+                break
+        z_keel_st.append(zk)
+    if z_keel_st[0] >= -1e-4:
+        z_keel_st[0] = z_keel_st[1]
+
+    xi_u = cosine_space(n_u)
+    eta_v = cosine_space(n_v)
+    x_grid, y_grid, z_grid = [], [], []
+    for u in xi_u:
+        x = x0 + u * (x1 - x0)
+        zk = min(interp1d(xs_dim, z_keel_st, x), -1e-4)
+        xr, yr, zr = [], [], []
+        for v in eta_v:
+            z = zk + v * (0.0 - zk)
+            y = max(0.0, bilinear_interp(xs_dim, zs_dim, hb_dim, x, z))
+            xr.append(x)
+            yr.append(y)
+            zr.append(z)
+        x_grid.append(xr)
+        y_grid.append(yr)
+        z_grid.append(zr)
+    return L, B, T, hb_data["spacing_m"], hb_data["S_demihull_m2"], x_grid, y_grid, z_grid
+
+
 def main():
     os.makedirs(MESH_DIR, exist_ok=True)
 
@@ -362,6 +401,41 @@ def main():
     with open(os.path.join(MESH_DIR, "npl4b_catamaran.json"), "w") as f:
         json.dump(npl4b_cat, f, separators=(",", ":"))
     print(f"Wrote npl4b_catamaran.json (5 configs, mono={npl_configs['mono']['n_panels']} / cat={npl_configs['s0.2']['n_panels']} panels, tr_depth={npl_configs['mono']['transom_depth_m']:.4f} m)")
+
+    # 5. Hummingbird (NACRA F18) Catamaran — OpenFOAM v2512 Benchmark Hull
+    hb_path = os.path.join(LIT_DIR, "hummingbird_openfoam.json")
+    if os.path.exists(hb_path):
+        with open(hb_path) as f:
+            hb_lit = json.load(f)
+        Lh, Bh, Th, sp_hb, s_demi, xg, yg, zg = hummingbird_grids(hb_lit, n_u=36, n_v=10)
+        hb_configs = {
+            "mono": build_mesh_payload(xg, yg, zg, L=Lh, B=Bh, spacing=None, include_transom=True),
+            "cat": build_mesh_payload(xg, yg, zg, L=Lh, B=Bh, spacing=sp_hb, include_transom=True),
+        }
+        hb_cat = {
+            "name": "hummingbird_catamaran",
+            "citation": hb_lit["citation"],
+            "L_m": Lh,
+            "Lwl_m": hb_lit["Lwl_m"],
+            "B_m": Bh,
+            "T_m": Th,
+            "spacing_m": sp_hb,
+            "ref_wetted_surface_one_hull_m2": s_demi,
+            "nU": 36,
+            "nV": 10,
+            "density": 1025.0,
+            "kinematic_viscosity": 1.05e-6,
+            "gravity": 9.81,
+            "transom_closure": "auto",
+            "configs": hb_configs,
+        }
+        with open(os.path.join(MESH_DIR, "hummingbird_catamaran.json"), "w") as f:
+            json.dump(hb_cat, f, separators=(",", ":"))
+        print(
+            f"Wrote hummingbird_catamaran.json (mono={hb_configs['mono']['n_panels']} / "
+            f"cat={hb_configs['cat']['n_panels']} panels, S_cat={hb_configs['cat']['wetted_surface_m2']:.4f} m^2, "
+            f"tr_depth={hb_configs['mono']['transom_depth_m']:.4f} m)"
+        )
 
 
 if __name__ == "__main__":

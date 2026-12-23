@@ -13,6 +13,9 @@ Hulls (body frame: -X bow, +Y starboard, +Z up, z = 0 at the design waterline, m
   wigley_thin_michell  Thin Wigley, L = 10 m, B/L = 0.02, T = 0.625 m (Michell 1898 benchmark).
   wigley_catamaran     Wigley demihull, L = 1.8 m (Insel & Molland 1992, model C2). One symmetric
                        demihull: set the catamaran spacing with the pose's `demihullOffset` (S/2).
+  hummingbird          Hummingbird (NACRA F18) catamaran demihull, L = 5.488 m, T = 0.241 m
+                       (Electric Shipwrights OpenFOAM v2512 benchmark); x = 0 at stem, spacing
+                       S = 2.211 m via `demihullOffset` (S/2 = 1.1056 m).
 
 The offset-table hulls include their tabulated freeboard. The Wigley formula only defines the hull
 below the waterline, so above it the waterline section is extended wall-sided to a freeboard of
@@ -128,6 +131,22 @@ def hull_wigley_catamaran():
     return hull, info
 
 
+def hull_hummingbird():
+    d = _load("hummingbird_openfoam.json")
+    hull = OffsetHull(d["stations_m"], d["levels_m"], d["half_breadths_m"])
+    p = d["particulars"]
+    return hull, {
+        "citation": d["citation"],
+        "L_m": d["L_m"],
+        "B_m": d["B_demihull_wl_m"],
+        "T_m": d["T_m"],
+        "spacing_m": d["spacing_m"],
+        "volume_ref_m3": p["volume_demihull_m3"],
+        "volume_ref_source": "STEP CAD demihull displacement (0.5072 m^3 full boat = 519.9 kg at rho=1025)",
+        "origin": "stem (x = 0, bow), demihull centreplane, design waterline; catamaran spacing via demihullOffset = S/2 = 1.105568 m",
+    }
+
+
 # name -> (builder, default fine spacing h in metres)
 HULLS = {
     "athena_5365": (hull_athena, 0.010),
@@ -136,6 +155,7 @@ HULLS = {
     "wigley_kajitani": (hull_wigley_kajitani, 0.008),
     "wigley_thin_michell": (hull_wigley_thin, 0.010),
     "wigley_catamaran": (hull_wigley_catamaran, 0.005),
+    "hummingbird": (hull_hummingbird, 0.008),
 }
 
 

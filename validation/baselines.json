@@ -317,5 +317,32 @@
       "study_d_ld_regression_min": 0.85,
       "study_d_ld_max": 2.5
     }
+  },
+  "hummingbird_openfoam_bounds": {
+    "description": "Cross-code regression bounds for scripts/validate_hummingbird.py against Electric Shipwrights' open Hummingbird (NACRA F18) OpenFOAM v2512 benchmark (validation/literature/hummingbird_openfoam.json, w6_m2 fine 2.83M calm-water fixed baseline: Fx=374.79 N, Fxp=145.51 N, Fxv=229.28 N, Fz_dyn=-565.2 N at U=6.0 m/s, Fn=0.818).",
+    "hydro": {
+      "vol_rel_max": 0.05,
+      "lcb_rel_max": 0.01,
+      "bml_rel_max": 0.05
+    },
+    "kochin": {
+      "rw_cat_min_N": 90.0,
+      "rw_cat_max_N": 145.0,
+      "tau_min": 1.05,
+      "tau_max": 1.45
+    },
+    "rankine": {
+      "rw_cat_min_N": 35.0,
+      "rw_cat_max_N": 120.0
+    },
+    "wave_ib": {
+      "rp_cat_min_N": 55.0,
+      "rp_cat_max_N": 120.0
+    },
+    "interfoam": {
+      "rest_buoy_err_pct_max": 2.5,
+      "fx_boat_min_N": 250.0,
+      "fx_boat_max_N": 480.0
+    }
   }
 }
