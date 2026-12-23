@@ -15,9 +15,9 @@ concurrency:
 
 env:
   LAMINATE_REPO: https://github.com/electricshipwrights/laminate.git
-  # Pinned compiler commit (origin/main at PR #35, fix/lay-assoc-residual-folds).
+  # Pinned compiler commit (origin/main at PR #47, perf/metal-gpu-krylov).
   # Keep in sync with the header comment in laminate.toml.
-  LAMINATE_COMMIT: c68f6de769343bd18ff70687993917be51d9fc03
+  LAMINATE_COMMIT: 7913a2793de2d994dc6d113373614a995f181425
 
 jobs:
   check-primal:
