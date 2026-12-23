@@ -127,8 +127,9 @@ pre{background:var(--pale);border-radius:8px;padding:14px 16px;font:13.5px/1.5 u
 <section class="band alt">
   <div class="wrap two">
     <div>
-      <h3>The three weights across one cell</h3>
-      <svg id="wplot" height="210" aria-label="Quadratic B-spline weight curves"></svg>
+      <h3>Node weights across three cells</h3>
+      <svg id="wplot" height="210" aria-label="Quadratic B-spline weight of each node across three neighbouring cells"></svg>
+      <p class="note" style="margin-top:8px">Every node has the same bump, 1.5h to either side. The shaded cell holds the sample point; dashed lines are cell edges. The yellow lines are the point's offset on each axis, and the dots where they cross the bumps are its three weights, which sum to 1. At a cell edge one node fades out at zero just as the next fades in.</p>
     </div>
     <div>
       <h3>φ along the horizontal line through the sample</h3>
@@ -449,24 +450,28 @@ function drawClose() {
 }
 let closeMap = null;
 
-// Weight curves.
+// Weight curves: each node's bump over the sample's cell and its two neighbours.
 function drawWeights() {
-  const svg = $('wplot'), w = svg.clientWidth, h = 210, l = 34, r = 12, t = 12, bt = 34;
+  const svg = $('wplot'), w = svg.clientWidth, h = 210, l = 34, r = 12, t = 20, bt = 38;
   const [, sy] = nodeOf((S.y - G.oy) / G.h, G.ny), [, sz] = nodeOf((S.z - G.oz) / G.h, G.nz);
-  const X = s => l + (s + 0.5) * (w - l - r), Y = v => t + (1 - v) * (h - t - bt);
-  const cols = ['#1d4fa6', 'currentColor', '#b3261e'], names = ['node i−1', 'node i', 'node i+1'];
-  let out = `<line x1="${l}" y1="${Y(0)}" x2="${w - r}" y2="${Y(0)}" stroke="var(--line)"/><line x1="${l}" y1="${Y(1)}" x2="${w - r}" y2="${Y(1)}" stroke="var(--line)"/>`;
-  for (let k = 0; k < 3; k++) {
+  const X = u => l + (u + 1.5) / 3 * (w - l - r), Y = v => t + (1 - v) * (h - t - bt);
+  const bump = d => { d = Math.abs(d); return d < 0.5 ? 0.75 - d * d : d < 1.5 ? 0.5 * (1.5 - d) ** 2 : 0; };
+  const cols = ['var(--mut)', '#1d4fa6', 'currentColor', '#b3261e', 'var(--mut)'], names = ['', 'node i−1', 'node i', 'node i+1', ''];
+  let out = `<rect x="${X(-0.5)}" y="${Y(1)}" width="${X(0.5) - X(-0.5)}" height="${Y(0) - Y(1)}" fill="var(--line)" opacity="0.6"/>`;
+  for (const v of [0, 1]) out += `<line x1="${l}" y1="${Y(v)}" x2="${w - r}" y2="${Y(v)}" stroke="var(--line)"/><text x="${l - 6}" y="${Y(v) + 4}" text-anchor="end" font-size="12" fill="currentColor">${v}</text>`;
+  for (const u of [-0.5, 0.5]) out += `<line x1="${X(u)}" y1="${Y(1)}" x2="${X(u)}" y2="${Y(0)}" stroke="var(--mut)" stroke-dasharray="4 4"/>`;
+  for (let k = 0; k < 5; k++) {
+    const n = k - 2, a = Math.max(-1.5, n - 1.5), b = Math.min(1.5, n + 1.5);
     let d = '';
-    for (let q = 0; q <= 60; q++) { const s = -0.5 + q / 60; d += (q ? 'L' : 'M') + X(s).toFixed(1) + ' ' + Y(W(s)[k]).toFixed(1); }
-    out += `<path d="${d}" fill="none" stroke="${cols[k]}" stroke-width="2.5"/>`;
-    const s0 = [-0.3, 0, 0.3][k], dy = k === 1 ? -8 : 18;
-    out += `<text x="${X(s0)}" y="${Y(W(s0)[k]) + dy}" text-anchor="middle" font-size="13" fill="${cols[k]}">${names[k]}</text>`;
+    for (let q = 0; q <= 90; q++) { const u = a + (b - a) * q / 90; d += (q ? 'L' : 'M') + X(u).toFixed(1) + ' ' + Y(bump(u - n)).toFixed(1); }
+    out += `<path d="${d}" fill="none" stroke="${cols[k]}" stroke-width="${names[k] ? 2.5 : 1.5}"${names[k] ? '' : ' opacity="0.6"'}/>`;
+    if (names[k]) out += `<text x="${X(n)}" y="${Y(0.75) - 8}" text-anchor="middle" font-size="13" fill="${cols[k]}">${names[k]}</text><circle cx="${X(n)}" cy="${Y(0)}" r="3.5" fill="${cols[k]}"/>`;
   }
-  for (const [s, lab] of [[sy, 'y'], [sz, 'z']]) {
-    out += `<line x1="${X(s)}" y1="${Y(1)}" x2="${X(s)}" y2="${Y(0)}" stroke="#d4a800" stroke-width="2"/><text x="${X(s)}" y="${h - 18}" text-anchor="middle" font-size="13" fill="currentColor">s(${lab})</text>`;
+  for (const [s, lab, ly] of [[sy, 'y', t - 6], [sz, 'z', Y(0) + 16]]) {
+    out += `<line x1="${X(s)}" y1="${Y(1)}" x2="${X(s)}" y2="${Y(0)}" stroke="#d4a800" stroke-width="2"/><text x="${X(s)}" y="${ly}" text-anchor="middle" font-size="13" fill="currentColor">s(${lab})</text>`;
+    for (const n of [-1, 0, 1]) out += `<circle cx="${X(s)}" cy="${Y(bump(s - n))}" r="4" fill="#d4a800"/>`;
   }
-  out += `<text x="${l}" y="${h - 2}" font-size="13" fill="currentColor">s = −½ (cell edge)</text><text x="${w - r}" y="${h - 2}" text-anchor="end" font-size="13" fill="currentColor">s = +½</text><text x="${l - 6}" y="${Y(1) + 4}" text-anchor="end" font-size="12" fill="currentColor">1</text><text x="${l - 6}" y="${Y(0) + 4}" text-anchor="end" font-size="12" fill="currentColor">0</text>`;
+  for (const [n, lab] of [[-1, 'cell i−1'], [0, 'cell i'], [1, 'cell i+1']]) out += `<text x="${X(n)}" y="${h - 4}" text-anchor="middle" font-size="13" fill="currentColor">${lab}</text>`;
   svg.innerHTML = out;
 }
 
