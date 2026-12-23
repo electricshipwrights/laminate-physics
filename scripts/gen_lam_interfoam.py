@@ -1115,6 +1115,11 @@ def sdf_face_openings(phi_at, dx):
     def nbr(a, k, ax):
         return np.roll(a, -k, ax)
 
+    def nbr0(a, k, ax):
+        """Neighbor with fluid (zero solid) outside the grid."""
+        pad = np.pad(a, [(3, 3) if i == ax else (0, 0) for i in range(3)])
+        return np.take(pad, np.arange(a.shape[ax]) + 3 + k, axis=ax)
+
     phi = np.asarray(phi_at((0.0, 0.0, 0.0)), dtype=float)
     steps = [0.2 * i - 0.4 for i in range(5)]
     solid = sum(
@@ -1129,23 +1134,20 @@ def sdf_face_openings(phi_at, dx):
                 off = [u, v]
                 off.insert(ax, 0.5)
                 area += np.clip(0.5 + np.asarray(phi_at(tuple(off)), dtype=float) * 5.0 / dx, 0.0, 1.0)
-        thick = sum(nbr(solid, k, ax) for k in range(-3, 4))
-        thick = np.maximum(thick, np.maximum(nbr(thick, 1, ax), nbr(thick, -1, ax)))
+        thick = sum(nbr0(solid, k, ax) for k in range(-3, 4))
+        thick = np.maximum(thick, np.maximum(nbr0(thick, 1, ax), nbr0(thick, -1, ax)))
         change = np.zeros_like(phi)
         for b in range(3):
             if b != ax:
-                step = np.minimum(np.abs(nbr(thick, 1, b) - thick), np.abs(nbr(thick, -1, b) - thick))
+                step = np.minimum(np.abs(nbr0(thick, 1, b) - thick), np.abs(nbr0(thick, -1, b) - thick))
                 change = np.maximum(change, step / np.maximum(thick, 1e-3))
         phi_l, phi_r, phi_ll, phi_rr = phi, nbr(phi, 1, ax), nbr(phi, -1, ax), nbr(phi, 2, ax)
         phi_f = 0.5 * (phi_l + phi_r)
-        dn = np.minimum(np.abs(phi_r - phi_l) / dx, 1.0)
-        n_perp = np.sqrt(np.maximum(0.0, 1.0 - dn * dn))
         g_conv = np.minimum(np.maximum((phi_ll - phi_l) / dx, 0.0), np.maximum((phi_rr - phi_r) / dx, 0.0))
         far_l = (phi_l < 0.0) & (phi_r > 0.0) & (phi_ll > 0.0) & (phi_r >= phi_ll)
         far_r = (phi_r < 0.0) & (phi_l > 0.0) & (phi_rr > 0.0) & (phi_l > phi_rr)
         thin = (
-            (0.5 + phi_f / (np.maximum(n_perp, 1e-4) * dx) > 0.0)
-            & (g_conv > 0.50) & (phi_f - 0.5 * g_conv * dx < -0.08 * dx) & ~far_l & ~far_r
+            (g_conv > 0.50) & (phi_f - 0.5 * g_conv * dx < -0.08 * dx) & ~far_l & ~far_r
         )
         uniform = np.where(phi_l < phi_r, change, nbr(change, 1, ax)) < 0.2
         out.append(np.where(thin & uniform, 0.0, area / 25.0))

@@ -515,7 +515,7 @@ def if6ForceCell(c, nbr6, cfg) = {
 
 // ============================================================================
 // SDF Cut-Cell + Shared Spalding (1961) Wall-Modelled Two-Phase interFoam (.lam)
-// Cell Layout (12 floats):
+// Cell Layout (15 floats):
 //   IfSdfCell = (((Complex(alpha, nuT), Complex(gz, bc)), Complex(phi, chi)), (vel, (Vec3(pRgh, pPrev, rhs), open)))
 //   - `phi`: signed distance to craft surface in meters (> 0 fluid, <= 0 solid)
 //   - `open`: open-area fractions of the cell's east faces in x, y and z, set once by the `if0_sdf*` geometry kernels
@@ -579,15 +579,13 @@ def ifSdfThicknessChange(tm, t, tp) = (tm - t).abs.min((tp - t).abs) / t.max(1e-
 // alone would leave leaking. Where one cell straddles the body only the nearer face qualifies.
 def ifSdfThinCrossing(phiLL, phiL, phiR, phiRR, dx) = {
   val phiF = 0.5 * (phiL + phiR)
-  val dn = ((phiR - phiL).abs / dx).min(1.0)
-  val nPerp = (1.0 - dn.sq).posPart.sqrt
   val gL = (phiLL - phiL) / dx
   val gR = (phiRR - phiR) / dx
   val gConv = gL.posPart.min(gR.posPart)
   val phiMid = phiF - 0.5 * gConv * dx
   val notFarL = !((phiL < 0.0) && (phiR > 0.0) && (phiLL > 0.0) && (phiR >= phiLL))
   val notFarR = !((phiR < 0.0) && (phiL > 0.0) && (phiRR > 0.0) && (phiL > phiRR))
-  (0.5 + phiF / (nPerp.max(1e-4) * dx) > 0.0) && (gConv > 0.50) && (phiMid < -0.08 * dx) && notFarL && notFarR
+  (gConv > 0.50) && (phiMid < -0.08 * dx) && notFarL && notFarR
 }
 
 // Closes a thin crossing only where the body is a sheet of near-uniform thickness. Sealing a tapering bow or

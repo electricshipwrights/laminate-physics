@@ -201,6 +201,47 @@ def apply_solid_vel_init(sdf_state: np.ndarray, dx: float | None = None) -> np.n
     return st
 
 
+INACTIVE_FOIL = Foil3D(
+    section_kwargs=dict(),
+    span_min=0.0, span_max=0.1, chord_root=0.1, chord_tip=0.1,
+    sweep_tip=0.0, dihedral_tip=0.0, twist_root=0.0, twist_tip=0.0,
+    d_thickness_tip=0.0, d_camber_tip=0.0, tip_radius=0.01, cap_min=True,
+    mount_origin=(0.0, 0.0, 0.0), mount_quat=(1.0, 0.0, 0.0, 0.0),
+    sym_axis=-1, sym_value=0.0, demi_off=0.0, csg_op=0, smooth_k=0.0, active=False,
+)
+
+
+def far_away_hull() -> dict:
+    """A tiny hull brick well outside the tank, for appendage-only craft."""
+    return build_two_level_brick_py(
+        exact_fn=lambda x, y, z: math.sqrt((x - 20.0) ** 2 + y ** 2 + z ** 2) - 0.1,
+        fine_dims=(4, 4, 4), fine_origin=(19.8, 0.0, -0.2), fine_spacing=(0.15, 0.15, 0.15),
+        coarse_dims=(4, 4, 4), coarse_origin=(19.5, 0.0, -0.5), coarse_spacing=(0.35, 0.35, 0.35),
+        block_size=2, band=0.1, sym_axis=1, sym_value=0.0,
+    )
+
+
+def h105_strut_foils() -> list[Foil3D]:
+    """H105 foil with a surface-piercing T-strut, padded to the four appendage slots."""
+    h105_w = Foil3D(
+        section_kwargs=dict(thickness=0.16, camber=0.04, xCamber=0.45),
+        span_min=0.0, span_max=0.48, chord_root=0.64, chord_tip=0.64,
+        sweep_tip=0.0, dihedral_tip=0.0, twist_root=math.radians(10.0), twist_tip=math.radians(10.0),
+        d_thickness_tip=0.0, d_camber_tip=0.0, tip_radius=0.02, cap_min=False,
+        mount_origin=(1.24, 0.0, 0.78), mount_quat=(1.0, 0.0, 0.0, 0.0),
+        sym_axis=1, sym_value=0.0, demi_off=0.0, csg_op=0, smooth_k=0.0, active=True,
+    )
+    t_strut = Foil3D(
+        section_kwargs=dict(thickness=0.15, camber=0.0),
+        span_min=0.0, span_max=0.76, chord_root=0.48, chord_tip=0.48,
+        sweep_tip=0.0, dihedral_tip=0.0, twist_root=0.0, twist_tip=0.0,
+        d_thickness_tip=0.0, d_camber_tip=0.0, tip_radius=0.015, cap_min=True,
+        mount_origin=(1.24, 0.0, 0.78), mount_quat=euler_to_quat(0.5 * math.pi, 0.0, 0.0),
+        sym_axis=-1, sym_value=0.0, demi_off=0.0, csg_op=1, smooth_k=0.04, active=True,
+    )
+    return [h105_w, t_strut, INACTIVE_FOIL, INACTIVE_FOIL]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--strict", action="store_true", help="Also fail on tracked known target failures (e.g. Wigley excess drag / H105 L/D)")
@@ -281,47 +322,8 @@ def main():
     cfg_f = (dt_f, dx_f, u_f, 1.0, 0.78, 0.58)
 
     # Far-away dummy hull brick so the H105 wing + vertical T-strut alone define the craft
-    far_hull = build_two_level_brick_py(
-        exact_fn=lambda x, y, z: math.sqrt((x - 20.0) ** 2 + y ** 2 + z ** 2) - 0.1,
-        fine_dims=(4, 4, 4), fine_origin=(19.8, 0.0, -0.2), fine_spacing=(0.15, 0.15, 0.15),
-        coarse_dims=(4, 4, 4), coarse_origin=(19.5, 0.0, -0.5), coarse_spacing=(0.35, 0.35, 0.35),
-        block_size=2, band=0.1, sym_axis=1, sym_value=0.0,
-    )
-    h105_wing = Foil3D(
-        section_kwargs=dict(thickness=0.16, camber=0.04, xCamber=0.45),
-        span_min=0.0, span_max=0.48,
-        chord_root=0.64, chord_tip=0.64,
-        sweep_tip=0.0, dihedral_tip=0.0,
-        twist_root=math.radians(10.0), twist_tip=math.radians(10.0),
-        d_thickness_tip=0.0, d_camber_tip=0.0,
-        tip_radius=0.02, cap_min=False,
-        mount_origin=(1.24, 0.0, 0.78),
-        mount_quat=(1.0, 0.0, 0.0, 0.0),
-        sym_axis=1, sym_value=0.0, demi_off=0.0,
-        csg_op=0, smooth_k=0.0, active=True,
-    )
-    t_strut = Foil3D(
-        section_kwargs=dict(thickness=0.15, camber=0.0),
-        span_min=0.0, span_max=0.76,
-        chord_root=0.48, chord_tip=0.48,
-        sweep_tip=0.0, dihedral_tip=0.0,
-        twist_root=0.0, twist_tip=0.0,
-        d_thickness_tip=0.0, d_camber_tip=0.0,
-        tip_radius=0.015, cap_min=True,
-        mount_origin=(1.24, 0.0, 0.78),
-        mount_quat=euler_to_quat(0.5 * math.pi, 0.0, 0.0),
-        sym_axis=-1, sym_value=0.0, demi_off=0.0,
-        csg_op=1, smooth_k=0.04, active=True,
-    )
-    inactive = Foil3D(
-        section_kwargs=dict(),
-        span_min=0.0, span_max=0.1, chord_root=0.1, chord_tip=0.1,
-        sweep_tip=0.0, dihedral_tip=0.0, twist_root=0.0, twist_tip=0.0,
-        d_thickness_tip=0.0, d_camber_tip=0.0, tip_radius=0.01, cap_min=True,
-        mount_origin=(0.0, 0.0, 0.0), mount_quat=(1.0, 0.0, 0.0, 0.0),
-        sym_axis=-1, sym_value=0.0, demi_off=0.0, csg_op=0, smooth_k=0.0, active=False,
-    )
-    foils_f = [h105_wing, t_strut, inactive, inactive]
+    far_hull = far_away_hull()
+    foils_f = h105_strut_foils()
     pose_f = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), 0.0)
 
     # Compile & run `if0_sdf_two_level_craft_geom` directly on Metal GPU!

@@ -28,6 +28,8 @@ from validate_interfoam_sdf import (
     append_tail,
     apply_solid_vel_init,
     build_base_tank_sdf,
+    far_away_hull,
+    h105_strut_foils,
     pack_foil3d_f32,
     pack_pose_f32,
     pack_two_level_dims_f32,
@@ -38,8 +40,6 @@ from validate_sdf_grid_convergence import (
     BUILD_ROOT,
     IF_CORPUS,
     ROOT,
-    far_away_hull,
-    h105_strut_foils,
     make_if_sched,
     read_two_level_brick_laminate,
 )
@@ -138,8 +138,9 @@ def main() -> None:
         print(line, flush=True)
 
     drags, lifts = np.array(results).T
-    print(f"drag spread {100 * (drags.max() / drags.min() - 1):.1f}%" + (
-        f", lift spread {100 * (lifts.max() / lifts.min() - 1):.1f}%" if foils else ""))
+    for name, vals in [("drag", drags)] + ([("lift", lifts)] if foils else []):
+        lo, hi = vals.min(), vals.max()
+        print(f"{name} range {lo:.2f} to {hi:.2f} N" + (f", spread {100 * (hi / lo - 1):.1f}%" if lo > 0.0 else ""))
 
 
 if __name__ == "__main__":

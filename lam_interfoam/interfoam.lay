@@ -254,26 +254,28 @@ def ifGridPtsView[N](
 }
 
 // Solid thickness along `delta` in cells, averaged over the cell footprint, following a tilted sheet by one cell.
+// Outside the grid counts as fluid, so a body on one tank wall never adds thickness at the opposite wall.
 def ifSdfThicknessBuf[N](solid: Buf[F32, N], dims: (I32, I32, I32), delta: (I32, I32, I32)): Buf[F32, N] = {
   val (dx, dy, dz) = delta
-  val m1 = solid.view.shift3d(dims, (-dx, -dy, -dz), Halo.Periodic)
-  val p1 = solid.view.shift3d(dims, (dx, dy, dz), Halo.Periodic)
-  val m2 = solid.view.shift3d(dims, (-2 * dx, -2 * dy, -2 * dz), Halo.Periodic)
-  val p2 = solid.view.shift3d(dims, (2 * dx, 2 * dy, 2 * dz), Halo.Periodic)
-  val m3 = solid.view.shift3d(dims, (-3 * dx, -3 * dy, -3 * dz), Halo.Periodic)
-  val p3 = solid.view.shift3d(dims, (3 * dx, 3 * dy, 3 * dz), Halo.Periodic)
+  val m1 = solid.view.shift3d(dims, (-dx, -dy, -dz), Halo.Zero)
+  val p1 = solid.view.shift3d(dims, (dx, dy, dz), Halo.Zero)
+  val m2 = solid.view.shift3d(dims, (-2 * dx, -2 * dy, -2 * dz), Halo.Zero)
+  val p2 = solid.view.shift3d(dims, (2 * dx, 2 * dy, 2 * dz), Halo.Zero)
+  val m3 = solid.view.shift3d(dims, (-3 * dx, -3 * dy, -3 * dz), Halo.Zero)
+  val p3 = solid.view.shift3d(dims, (3 * dx, 3 * dy, 3 * dz), Halo.Zero)
   val t = solid.view.zip(m1.zip(p1)).zip(m2.zip(p2).zip(m3.zip(p3))).map { (a, b) =>
     val (c, n1) = a
     val (n2, n3) = b
     c + n1._1 + n1._2 + n2._1 + n2._2 + n3._1 + n3._2
   }.toBuf
-  t.view.zip(pullNbrPair(t.view, dims, delta)).map { (c, n) => c.max(n._1).max(n._2) }.toBuf
+  t.view.zip(pullNbrPairZero(t.view, dims, delta)).map { (c, n) => c.max(n._1).max(n._2) }.toBuf
 }
 
 // East-face opening along `ax`, with thin uniform sheets sealed. `inA`/`inB` are the two in-plane directions.
 def ifSdfSealAxisBuf[N](
   phi:   Buf[F32, N],
   acc:   Buf[(Vec3[F32], F32), N],
+  solid: Buf[F32, N],
   dims:  (I32, I32, I32),
   delta: (I32, I32, I32),
   inA:   (I32, I32, I32),
@@ -282,9 +284,8 @@ def ifSdfSealAxisBuf[N](
   dxPhys: F32,
 ): Buf[F32, N] = {
   val (dx, dy, dz) = delta
-  val solid = acc.view.map { a => a._2 }.toBuf
   val t = ifSdfThicknessBuf(solid, dims, delta)
-  val change = t.view.zip(pullNbrPair(t.view, dims, inA)).zip(pullNbrPair(t.view, dims, inB)).map { (ta, b) =>
+  val change = t.view.zip(pullNbrPairZero(t.view, dims, inA)).zip(pullNbrPairZero(t.view, dims, inB)).map { (ta, b) =>
     val (c, a) = ta
     ifSdfThicknessChange(a._1, c, a._2).max(ifSdfThicknessChange(b._1, c, b._2))
   }.toBuf
@@ -307,9 +308,10 @@ def ifSdfGeomCells[N](
   dxPhys: F32,
   epsSdf: F32,
 ): Buf[IfSdfCell, N] = {
-  val ox = ifSdfSealAxisBuf(phi, acc, dims, (1, 0, 0), (0, 1, 0), (0, 0, 1), 0, dxPhys)
-  val oy = ifSdfSealAxisBuf(phi, acc, dims, (0, 1, 0), (1, 0, 0), (0, 0, 1), 1, dxPhys)
-  val oz = ifSdfSealAxisBuf(phi, acc, dims, (0, 0, 1), (1, 0, 0), (0, 1, 0), 2, dxPhys)
+  val solid = acc.view.map { a => a._2 }.toBuf
+  val ox = ifSdfSealAxisBuf(phi, acc, solid, dims, (1, 0, 0), (0, 1, 0), (0, 0, 1), 0, dxPhys)
+  val oy = ifSdfSealAxisBuf(phi, acc, solid, dims, (0, 1, 0), (1, 0, 0), (0, 0, 1), 1, dxPhys)
+  val oz = ifSdfSealAxisBuf(phi, acc, solid, dims, (0, 0, 1), (1, 0, 0), (0, 1, 0), 2, dxPhys)
   grid.view.zip(phi.view).zip(ox.view.zip(oy.view).zip(oz.view)).map { (cp, o) =>
     val (c, ph) = cp
     val ((a, b), d) = o
@@ -318,6 +320,7 @@ def ifSdfGeomCells[N](
   }.toBuf
 }
 
+// Evaluates the shape 84 times per cell, so for a body moving every step skip cells far from the surface first.
 // Samples a format-v2 two-level sparse-fine + coarse `SDFBrick` directly into `IfSdfCell` `(phi, chi, open)`.
 kernel def if0_sdf_two_level_geom[N, P, S, C](
   grid:       Buf[IfSdfCell, N],

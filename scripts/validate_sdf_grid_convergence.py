@@ -24,9 +24,8 @@ from gen_lam_interfoam import GRAV, pack_sdf_input_binary
 from lam_cache import user_work_dir
 from lam_cli import find_lam_bin
 from lam_sim import compile_kernel, compile_pipeline
-from lbm_sdf_py import euler_to_quat
 from run_interfoam_dambreak import parse_pipe_metrics
-from sdf_brick_py import build_two_level_brick_py, read_two_level_brick_laminate
+from sdf_brick_py import read_two_level_brick_laminate
 from sdf_foil_py import Foil3D, lam_params
 from validate_lbm_sdf import (
     ensure_wigley_brick,
@@ -40,9 +39,12 @@ from validate_lbm_sdf import (
     run_sdf_diag_metal,
 )
 from validate_interfoam_sdf import (
+    INACTIVE_FOIL,
     append_tail,
     apply_solid_vel_init,
     build_base_tank_sdf,
+    far_away_hull,
+    h105_strut_foils,
     run_diag_metal as run_if_diag_metal,
 )
 
@@ -100,47 +102,6 @@ def lbm_exact_cv_drag(
     fl_cv = ~is_solid[x0 + 1 : x1 + 1]
     dp_cv = float(np.sum((px_np1 - px_n)[fl_cv]))
     return (flux_in - flux_out) - dp_cv
-
-
-INACTIVE_FOIL = Foil3D(
-    section_kwargs=dict(),
-    span_min=0.0, span_max=0.1, chord_root=0.1, chord_tip=0.1,
-    sweep_tip=0.0, dihedral_tip=0.0, twist_root=0.0, twist_tip=0.0,
-    d_thickness_tip=0.0, d_camber_tip=0.0, tip_radius=0.01, cap_min=True,
-    mount_origin=(0.0, 0.0, 0.0), mount_quat=(1.0, 0.0, 0.0, 0.0),
-    sym_axis=-1, sym_value=0.0, demi_off=0.0, csg_op=0, smooth_k=0.0, active=False,
-)
-
-
-def far_away_hull() -> dict:
-    """A tiny hull brick well outside the tank, for appendage-only craft."""
-    return build_two_level_brick_py(
-        exact_fn=lambda x, y, z: math.sqrt((x - 20.0) ** 2 + y ** 2 + z ** 2) - 0.1,
-        fine_dims=(4, 4, 4), fine_origin=(19.8, 0.0, -0.2), fine_spacing=(0.15, 0.15, 0.15),
-        coarse_dims=(4, 4, 4), coarse_origin=(19.5, 0.0, -0.5), coarse_spacing=(0.35, 0.35, 0.35),
-        block_size=2, band=0.1, sym_axis=1, sym_value=0.0,
-    )
-
-
-def h105_strut_foils() -> list[Foil3D]:
-    """H105 foil with a surface-piercing T-strut, padded to the four appendage slots."""
-    h105_w = Foil3D(
-        section_kwargs=dict(thickness=0.16, camber=0.04, xCamber=0.45),
-        span_min=0.0, span_max=0.48, chord_root=0.64, chord_tip=0.64,
-        sweep_tip=0.0, dihedral_tip=0.0, twist_root=math.radians(10.0), twist_tip=math.radians(10.0),
-        d_thickness_tip=0.0, d_camber_tip=0.0, tip_radius=0.02, cap_min=False,
-        mount_origin=(1.24, 0.0, 0.78), mount_quat=(1.0, 0.0, 0.0, 0.0),
-        sym_axis=1, sym_value=0.0, demi_off=0.0, csg_op=0, smooth_k=0.0, active=True,
-    )
-    t_strut = Foil3D(
-        section_kwargs=dict(thickness=0.15, camber=0.0),
-        span_min=0.0, span_max=0.76, chord_root=0.48, chord_tip=0.48,
-        sweep_tip=0.0, dihedral_tip=0.0, twist_root=0.0, twist_tip=0.0,
-        d_thickness_tip=0.0, d_camber_tip=0.0, tip_radius=0.015, cap_min=True,
-        mount_origin=(1.24, 0.0, 0.78), mount_quat=euler_to_quat(0.5 * math.pi, 0.0, 0.0),
-        sym_axis=-1, sym_value=0.0, demi_off=0.0, csg_op=1, smooth_k=0.04, active=True,
-    )
-    return [h105_w, t_strut, INACTIVE_FOIL, INACTIVE_FOIL]
 
 
 def main():
