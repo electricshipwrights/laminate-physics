@@ -186,10 +186,13 @@ def sdf_to_voxel_state(sdf_state: np.ndarray, u_inf: float) -> tuple[np.ndarray,
     return vox, craft_mask
 
 
-def apply_solid_vel_init(sdf_state: np.ndarray) -> np.ndarray:
-    """Zeros initial velocity and nu_t inside solid cells (chi >= 0.5)."""
+def apply_solid_vel_init(sdf_state: np.ndarray, dx: float | None = None) -> np.ndarray:
+    """Zeros initial velocity and nu_t inside inactive solid cells (`phi <= -0.45 * dx`)."""
     st = sdf_state.copy()
-    act = (st[..., 5] < 0.5).astype(np.float32)
+    if dx is not None:
+        act = (st[..., 4] > -0.45 * dx).astype(np.float32)
+    else:
+        act = (st[..., 5] < 0.5).astype(np.float32)
     st[..., 1] *= act
     st[..., 6] *= act
     st[..., 7] *= act
@@ -340,7 +343,7 @@ def main():
     craft_in.tofile(c_in_bin)
     rc = subprocess.run([os.path.join(if0_craft_dir, "bench_metal"), c_in_bin, c_out_bin, "1"], capture_output=True, text=True, check=True)
     print(f"GPU H105+Strut rasterization: {rc.stdout.strip()}")
-    st0_sdf_f = apply_solid_vel_init(np.fromfile(c_out_bin, dtype=np.float32).reshape(dims_f + (12,)))
+    st0_sdf_f = apply_solid_vel_init(np.fromfile(c_out_bin, dtype=np.float32).reshape(dims_f + (12,)), dx_f)
     st0_vox_f, craft_mask_f = sdf_to_voxel_state(st0_sdf_f, u_f)
     n_sol_f = int(np.sum(craft_mask_f))
     n_cut_f = int(np.sum((st0_sdf_f[..., 5] > 0.01) & (st0_sdf_f[..., 5] < 0.99)))
@@ -455,7 +458,7 @@ def main():
     wig_in.tofile(w_in_bin)
     rw = subprocess.run([os.path.join(if0_wig_dir, "bench_metal"), w_in_bin, w_out_bin, "1"], capture_output=True, text=True, check=True)
     print(f"GPU Wigley brick rasterization: {rw.stdout.strip()}")
-    st0_sdf_w = apply_solid_vel_init(np.fromfile(w_out_bin, dtype=np.float32).reshape(dims_w + (12,)))
+    st0_sdf_w = apply_solid_vel_init(np.fromfile(w_out_bin, dtype=np.float32).reshape(dims_w + (12,)), dx_w)
     st0_vox_w, craft_mask_w = sdf_to_voxel_state(st0_sdf_w, u_w)
 
     # Analytic Wigley displacement at z <= 0: V = (4/9)*L*B*T = (4/9)*2.5*0.25*0.15625 = 0.04340 m^3 -> Buoyancy = 425.8 N!

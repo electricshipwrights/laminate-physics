@@ -331,7 +331,7 @@ def main():
         in_b, out_b = os.path.join(gdir, "in.bin"), os.path.join(gdir, "out.bin")
         wig_in.tofile(in_b)
         subprocess.run([os.path.join(gdir, "bench_metal"), in_b, out_b, "1"], capture_output=True, text=True, check=True)
-        st0_w = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims_w + (12,)))
+        st0_w = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims_w + (12,)), dx_w)
         st_rest = st0_w.copy(); st_rest[..., 6:9] = 0.0
         d_rest = run_if_diag_metal(dirs["if6_sdf"], st_rest, dims_w, cfg_w, is_sdf=True)
         buoy_err = 100.0 * (d_rest["fz"] - exact_buoy_w) / exact_buoy_w
@@ -413,7 +413,7 @@ def main():
         in_b, out_b = os.path.join(gdir, "in.bin"), os.path.join(gdir, "out.bin")
         craft_in.tofile(in_b)
         subprocess.run([os.path.join(gdir, "bench_metal"), in_b, out_b, "1"], capture_output=True, text=True, check=True)
-        st0_f = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims_f + (12,)))
+        st0_f = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims_f + (12,)), dx_f)
         st_rest = st0_f.copy(); st_rest[..., 6:9] = 0.0
         fz0 = run_if_diag_metal(dirs["if6_sdf"], st_rest, dims_f, cfg_f, is_sdf=True)["fz"]
         d0 = run_if_diag_metal(dirs["if6_sdf"], st0_f, dims_f, cfg_f, is_sdf=True)

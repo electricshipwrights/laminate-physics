@@ -350,7 +350,7 @@ def test_interfoam_sdf_newtons_third_law(lam_bin: str, work_dir: str) -> str:
     chi = (sig * sig * (3.0 - 2.0 * sig)).astype(np.float32)
 
     # Pure uniform water flow past immersed SDF sphere, p_rgh = 0, gz = 0, bc = 0 (periodic)
-    fl_act = (chi < 0.5).astype(np.float32)
+    fl_act = (phi > -0.45 * dx).astype(np.float32)
     cells = np.zeros(dims + (12,), dtype=np.float32)
     cells[..., 0] = 1.0
     cells[..., 1] = 1.0e-4 * fl_act
@@ -416,7 +416,7 @@ def test_interfoam_sdf_newtons_third_law(lam_bin: str, work_dir: str) -> str:
     ephi = k0 * (k0 - 1.0) / k1
     esig = np.clip(0.5 - ephi / (2.0 * eeps), 0.0, 1.0)
     echi = (esig * esig * (3.0 - 2.0 * esig)).astype(np.float32)
-    efl_act = (echi < 0.5).astype(np.float32)
+    efl_act = (ephi > -0.45 * edx).astype(np.float32)
 
     est = np.zeros(edims + (12,), dtype=np.float32)
     est[..., 0] = 1.0
@@ -518,7 +518,7 @@ def test_interfoam_sdf_coupled_conservation_and_stillwater(lam_bin: str, work_di
     phi_a = np.sqrt((x - cx) ** 2 + (y - cy) ** 2 + (z - cz) ** 2) - r_sph
     sig_a = np.clip(0.5 - phi_a / (2.0 * eps), 0.0, 1.0)
     chi_a = (sig_a * sig_a * (3.0 - 2.0 * sig_a) * fl_a).astype(np.float32)
-    fl_act_a = fl_a * (chi_a < 0.5).astype(np.float32)
+    fl_act_a = fl_a * (phi_a > -0.45 * dx).astype(np.float32)
 
     z_surf_a = z_ref_a + 1.5 * dx * np.sin(math.pi * (x - 0.5 * nx * dx) / ((nx - 2) * dx))
     alpha_a = (z < z_surf_a).astype(np.float32) * fl_a
@@ -559,7 +559,7 @@ def test_interfoam_sdf_coupled_conservation_and_stillwater(lam_bin: str, work_di
     phi_b = np.sqrt((x - 8.13 * dx) ** 2 + (y - 7.87 * dx) ** 2) - r_cyl
     sig_b = np.clip(0.5 - phi_b / (2.0 * eps), 0.0, 1.0)
     chi_b = (sig_b * sig_b * (3.0 - 2.0 * sig_b) * fl_b).astype(np.float32)
-    fl_act_b = fl_b * (chi_b < 0.5).astype(np.float32)
+    fl_act_b = fl_b * (phi_b > -0.45 * dx).astype(np.float32)
 
     alpha_b = (z < z_fs).astype(np.float32) * fl_b
     prgh_eq = (DRHO * GRAV * (z_fs - z_ref_b)) * alpha_b * fl_act_b
@@ -599,7 +599,7 @@ def test_interfoam_sdf_coupled_conservation_and_stillwater(lam_bin: str, work_di
     phi_c = np.sqrt((x - 8.13 * dx) ** 2 + (y - 7.87 * dx) ** 2 + (z - z_fs_c) ** 2) - r_hs
     sig_c = np.clip(0.5 - phi_c / (2.0 * eps), 0.0, 1.0)
     chi_c = (sig_c * sig_c * (3.0 - 2.0 * sig_c) * fl_b).astype(np.float32)
-    fl_act_c = fl_b * (chi_c < 0.5).astype(np.float32)
+    fl_act_c = fl_b * (phi_c > -0.45 * dx).astype(np.float32)
     alpha_c = (z < z_fs_c).astype(np.float32) * fl_b
 
     # Use a 24-sweep Poisson pipeline so p_rgh converges cleanly from cold-start p_rgh = 0
