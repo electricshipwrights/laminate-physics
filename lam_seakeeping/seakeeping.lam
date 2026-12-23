@@ -221,6 +221,77 @@ def stokesWavePrgh(pos, cfg, sea, spIn) = {
   }
 }
 
+// Branchless polynomial inversion of cubic smoothstep `chi = 3*s^2 - 2*s^3` (`s = clamp(0.5 - phi / (2*epsSdf), 0, 1)`)
+// back to local signed distance `phi in [-epsSdf, +epsSdf]` (zero branches/sqrt/div, exact at 0 and +/-epsSdf).
+def phiApprox(chi, epsSdf) = {
+  val u = (1.0 - 2.0 * chi).clamp(-1.0, 1.0)
+  val u2 = u.sq
+  epsSdf.max(1e-6) * u * (0.6666667 + u2 * (0.1481481 + 0.1851852 * u2))
+}
+
+// Clean fluid velocity & wall-distance probe `(uRef, yRef)` 1 cell outward along `nHat` from `nbr6`
+// (matches `ifSdfOutwardProbe`, zero extra DRAM loads). When an outward neighbor lies outside the
+// `epsSdf` smoothstep band (`chi <= 0`), continues wall distance linearly as `max(epsSdf, phi + dx * |nHat_ax|)`.
+def skOutwardProbe(c, nbr6, phi, nHat, dx, epsSdf) = {
+  val velC = c._2._2._1
+  val ((xm, xp), ((ym, yp), (zm, zp))) = nbr6
+
+  val chxOut = select(nHat.x >= 0.0, xp._1._2.re, xm._1._2.re)
+  val bcxOut = select(nHat.x >= 0.0, xp._1._2.im, xm._1._2.im)
+  val pxOut = select(chxOut <= 0.0, (phi + dx * nHat.x.abs).max(epsSdf), phiApprox(chxOut, epsSdf))
+  val uxOut = v3Select(nHat.x >= 0.0, xp._2._2._1, xm._2._2._1)
+  val wx = select(isFluidDomOf(bcxOut) > 0.5 && pxOut > phi && chxOut < 0.25, nHat.x.sq, 0.0)
+
+  val chyOut = select(nHat.y >= 0.0, yp._1._2.re, ym._1._2.re)
+  val bcyOut = select(nHat.y >= 0.0, yp._1._2.im, ym._1._2.im)
+  val pyOut = select(chyOut <= 0.0, (phi + dx * nHat.y.abs).max(epsSdf), phiApprox(chyOut, epsSdf))
+  val uyOut = v3Select(nHat.y >= 0.0, yp._2._2._1, ym._2._2._1)
+  val wy = select(isFluidDomOf(bcyOut) > 0.5 && pyOut > phi && chyOut < 0.25, nHat.y.sq, 0.0)
+
+  val chzOut = select(nHat.z >= 0.0, zp._1._2.re, zm._1._2.re)
+  val bczOut = select(nHat.z >= 0.0, zp._1._2.im, zm._1._2.im)
+  val pzOut = select(chzOut <= 0.0, (phi + dx * nHat.z.abs).max(epsSdf), phiApprox(chzOut, epsSdf))
+  val uzOut = v3Select(nHat.z >= 0.0, zp._2._2._1, zm._2._2._1)
+  val wz = select(isFluidDomOf(bczOut) > 0.5 && pzOut > phi && chzOut < 0.25, nHat.z.sq, 0.0)
+
+  val wSum = wx + wy + wz
+  val hasOut = wSum > 1e-6
+  val invW = 1.0 / select(hasOut, wSum, 1.0)
+  val uOut = (uxOut * wx + uyOut * wy + uzOut * wz) * invW
+  val yOut = (pxOut * wx + pyOut * wy + pzOut * wz) * invW
+  (v3Select(hasOut, uOut, velC), select(hasOut, yOut, phi.max(0.5 * dx)))
+}
+
+// Shared Spalding (1961) wall law on wall-adjacent fluid cells (`isFluidDom && chi < 0.5` adjacent
+// to at least one `chi >= 0.5` solid cell) using the moving 6-DOF hull relative velocity `uRel = uRef - uBody`.
+// Uses `-grad(chi)` for the outward unit normal and fast-paths >99% of cells outside the hull skin.
+// Returns `((uTau, nuTWall), (dArea, (nHat, tHat)))`.
+def skSpaldingWall(c, nbr6, cfg, nuMol) = {
+  val bc = c._1._2.im
+  val chi = c._1._2.re
+  val ((xm, xp), ((ym, yp), (zm, zp))) = nbr6
+  val cx = select(xm._1._2.re >= 0.5, 1.0, 0.0) + select(xp._1._2.re >= 0.5, 1.0, 0.0)
+  val cy = select(ym._1._2.re >= 0.5, 1.0, 0.0) + select(yp._1._2.re >= 0.5, 1.0, 0.0)
+  val cz = select(zm._1._2.re >= 0.5, 1.0, 0.0) + select(zp._1._2.re >= 0.5, 1.0, 0.0)
+  val zeroV3 = Vec3(0.0, 0.0, 0.0)
+  if (isFluidDomOf(bc) > 0.5 && chi < 0.5 && (cx + cy + cz) > 0.5) {
+    val dx = cfg._1._1._1.im
+    val epsSdf = cfg._2._1._2.im
+    val phi = phiApprox(chi, epsSdf)
+    val g = Vec3(xm._1._2.re - xp._1._2.re, ym._1._2.re - yp._1._2.re, zm._1._2.re - zp._1._2.re)
+    val nHat = g * (1.0 / (g.normSq + 1e-12).sqrt)
+    val dArea = (cx * nHat.x.abs + cy * nHat.y.abs + cz * nHat.z.abs) * dx.sq
+    val (uRef, yRef) = skOutwardProbe(c, nbr6, phi, nHat, dx, epsSdf)
+    val uRel = uRef - hullBodyVel(c._2._1, cfg)
+    val (uTanVec, uTanMag) = wallTanComponent(uRel, nHat)
+    val tHat = uTanVec * select(uTanMag > 1e-12, 1.0 / uTanMag.max(1e-12), 0.0)
+    val (utNut, _) = spaldingWallLaw(uTanMag, yRef, nuMol)
+    (utNut, (dArea, (nHat, tHat)))
+  } else {
+    (Complex(0.0, 0.0), (0.0, (zeroV3, zeroV3)))
+  }
+}
+
 def applyVelBc(vel, chi, bc, pos, czmVel, cfg, sea) = {
   if (bc < -1.75) {
     czmVel
@@ -396,8 +467,9 @@ def sk1bUpdateCell(c, nbr6, divTot, cfg, sea) = {
 def sk2SaAxisStat(c, cm, cp, va, invDx, inv2Dx, invDx2) = {
   val nuT = c._1._1.im
   val velC = c._2._2._1
-  val opM = faceOpenP(cm, c)
-  val opP = faceOpenP(c, cp)
+  val cFluid = select(c._1._2.re < 0.5, 1.0, 0.0)
+  val opM = faceOpenP(cm, c) * cFluid * select(cm._1._2.re < 0.5, 1.0, 0.0)
+  val opP = faceOpenP(c, cp) * cFluid * select(cp._1._2.re < 0.5, 1.0, 0.0)
 
   val daSq = ((cp._1._1.re - cm._1._1.re) * inv2Dx).sq
   val nmNu = lerp(nuT, cm._1._1.im, opM)
@@ -414,8 +486,9 @@ def sk2SaAxisStat(c, cm, cp, va, invDx, inv2Dx, invDx2) = {
 
 def sk2AxisMom(c, cm, cp, va, muC, invDx) = {
   val velC = c._2._2._1
-  val opM = faceOpenP(cm, c)
-  val opP = faceOpenP(c, cp)
+  val cFluid = select(c._1._2.re < 0.5, 1.0, 0.0)
+  val opM = faceOpenP(cm, c) * cFluid * select(cm._1._2.re < 0.5, 1.0, 0.0)
+  val opP = faceOpenP(c, cp) * cFluid * select(cp._1._2.re < 0.5, 1.0, 0.0)
 
   val qm = velC.lerpTo(cm._2._2._1, opM)
   val qp = velC.lerpTo(cp._2._2._1, opP)
@@ -446,11 +519,12 @@ def sk2MomSaCell(c, nbr6, cfg, sea) = {
     val invDx = 1.0 / dx
     val inv2Dx = 0.5 * invDx
     val invDx2 = invDx.sq
+    val dv = dx * dx.sq
 
     val nuT = c._1._1.im
     val chi = c._1._2.re
     val velC = c._2._2._1
-    val fl = 1.0 - chi
+    val fl = (1.0 - chi) * select(chi < 0.5, 1.0, 0.0)
     val rhoC = rhoOf(alpha)
 
     val (st0, g0) = sk2SaAxisStat(c, xm, xp, velC.x, invDx, inv2Dx, invDx2)
@@ -460,19 +534,19 @@ def sk2MomSaCell(c, nbr6, cfg, sea) = {
     val s2 = strainS2(Mat3(g0, g1, g2))
     val sMag = (s2 + 1e-12).sqrt
     val fsDamp = egorovFsDamp(stSum.x, 0.5 * dx.sq)
-    // Simplified single-hop SA-style eddy-viscosity transport (omits wall distance d, fw, and cb2;
-    // grid-scale destruction uses l_d = 2*dx => nuDest = 0.25 * (nuT / (2*dx))^2 = 0.0625 * nuT^2 / dx^2;
-    // aligned with `cfd.interfoam.if2MomSaCell`, REVIEW.md P1-3/P1-4).
+    // Simplified single-hop SA-style eddy-viscosity transport with Spalding (1961) wall-law
+    // closure on wall-adjacent fluid cells (`chi < 0.5` next to `chi >= 0.5`).
     // Cap nu_eff = nuMol + nuT strictly within the 3D explicit diffusive CFL stability bound
-    // (12 * nu_eff * dt / dx^2 <= 0.96 < 1, accounting for up-to-2x Patankar harmonic face viscosity
-    // across 833:1 air-water jumps and 1.5x SA diffusion 6 * 1.5 * nu_eff * dt / dx^2 <= 0.72 < 1),
-    // in proper kinematic-viscosity units [m^2/s]:
-    //   nuCap = max(0, 0.08 * dx^2 / dt - nuMol).
+    // (nuCap = max(0, 0.08 * dx^2 / dt - nuMol)).
     val nuMol = muOf(alpha) / rhoC
     val nuCap = (0.08 * dx.sq / dt - nuMol).posPart
+    val (utNut, (dArea, (_, tHat))) = skSpaldingWall(c, nbr6, cfg, nuMol)
     val nuDest = 0.0625 * nuT.sq * invDx2
     val nuRaw = nuT + dt * (0.1355 * sMag * nuT * fsDamp + 1.5 * (nuMol + nuT) * stSum.y - stSum.z - nuDest)
-    val sgsFloor = ((0.16 * dx).sq * sMag * fsDamp).max(1e-6).min(nuCap)
+    // Pure SA transport seeded by the physical Spalding wall-law eddy viscosity `utNut.im` at the
+    // hull skin (omits the artificial Smagorinsky `(0.16*dx)^2*sMag` floor that otherwise inflates
+    // `nuT` to 200x-980x water viscosity in irrotational potential flow around the hull).
+    val sgsFloor = (1e-6).max(utNut.im * fsDamp).min(nuCap)
     val nuNew = nuRaw.clamp(sgsFloor, nuCap) * fl
 
     val muC = muOf(alpha) + rhoC * nuNew
@@ -480,7 +554,8 @@ def sk2MomSaCell(c, nbr6, cfg, sea) = {
     val (adv1, vf1) = sk2AxisMom(c, ym, yp, velC.y, muC, invDx)
     val (adv2, vf2) = sk2AxisMom(c, zm, zp, velC.z, muC, invDx)
     val velPred = velC + ((vf0 + vf1 + vf2) * (invDx / rhoC) - (adv0 + adv1 + adv2)) * dt
-    val velOut = applyVelBc(velPred, chi, bc, pos, zm._2._2._1, cfg, sea)
+    val velWall = velPred + tHat * (-utNut.re.sq * dArea * dt / dv)
+    val velOut = applyVelBc(velWall, chi, bc, pos, zm._2._2._1, cfg, sea)
 
     ((Complex(alpha, nuNew), c._1._2), (pos, (velOut, c._2._2._2)))
   }
@@ -684,36 +759,34 @@ def sk6ForceCell(c, nbr6, cfg) = {
     val ds = Vec3(dsx, dsy, dsz) * (0.5 * dx.sq)
     val dsNorm2 = ds.normSq
 
-    val (df, dm) = if (dsNorm2 > 0.0) {
-      val cg = cfg._2._2._1._1
-      val nuT = c._1._1.im
-      val pos = c._2._1
+    val cg = cfg._2._2._1._1
+    val pos = c._2._1
+    val dfPress = if (dsNorm2 > 0.0) {
       val pRgh = c._2._2._2.x
 
-      val (wx, (apx, vx)) = sk6WetAxis(xm, xp)
-      val (wy, (apy, vy)) = sk6WetAxis(ym, yp)
-      val (wz, (apz, vz)) = sk6WetAxis(zm, zp)
+      val (wx, (apx, _)) = sk6WetAxis(xm, xp)
+      val (wy, (apy, _)) = sk6WetAxis(ym, yp)
+      val (wz, (apz, _)) = sk6WetAxis(zm, zp)
 
       val invWSum = 1.0 / (pore + 1e-6 + wx.re + wy.re + wz.re)
       val apTot = Complex(pore * alpha, pore * pRgh) + apx + apy + apz
-      val velWet = (vel * pore + vx + vy + vz) * invWSum
       val aWet = apTot.re * invWSum
       val pRghWet = apTot.im * invWSum
 
       val rhoWet = rhoOf(aWet)
-      val muWet = muOf(aWet) + rhoWet * nuT
       val pTot = pRghWet - rhoWet * 9.81 * pos.z
-
-      val dsMag = dsNorm2.sqrt
-      val ub = hullBodyVel(pos, cfg)
-      val viscK = muWet * dsMag / dx
-      val dfVal = ds * pTot + (velWet - ub) * viscK
-      val dmVal = (pos - cg).cross(dfVal)
-      (dfVal, dmVal)
+      ds * pTot
     } else {
-      (zeroV, zeroV)
+      zeroV
     }
 
-    (Complex(waterVol, mixKe), (df, dm))
+    // Exact Newton's 3rd law Spalding (1961) wall-law shear friction matching `sk2MomSaCell`:
+    val nuMol = muOf(alpha) / rhoC
+    val (utNut, (dArea, (_, tHat))) = skSpaldingWall(c, nbr6, cfg, nuMol)
+    val dfShear = tHat * (rhoC * utNut.re.sq * dArea)
+
+    val dfVal = dfPress + dfShear
+    val dmVal = (pos - cg).cross(dfVal)
+    (Complex(waterVol, mixKe), (dfVal, dmVal))
   }
 }

@@ -501,22 +501,127 @@ def oracle_sk1b_cicsam_advance(grid, dims, cfg, sea=SEA_OFF):
     return out
 
 
+def phi_approx_py(chi, eps_sdf):
+    u = clamp_py(1.0 - 2.0 * chi, -1.0, 1.0)
+    u2 = u * u
+    return max(eps_sdf, 1e-6) * u * (0.6666667 + u2 * (0.1481481 + 0.1851852 * u2))
+
+
+def spalding_yplus_deriv_py(u_plus, kappa=0.41, inv_e=1.0 / 9.8):
+    up = max(u_plus, 0.0)
+    ku = min(kappa * up, 25.0)
+    ku2 = ku * ku
+    ku3 = ku * ku2
+    ku4 = ku2 * ku2
+    if ku < 0.1:
+        exc = (ku4 / 24.0) * (1.0 + ku * (0.2 + ku / 30.0))
+        dexc = (ku3 / 6.0) * (1.0 + ku * (0.25 + ku * 0.05))
+    else:
+        eku = math.exp(ku)
+        exc = max(0.0, eku - (1.0 + ku + 0.5 * ku2 + ku3 / 6.0))
+        dexc = max(0.0, eku - (1.0 + ku + 0.5 * ku2))
+    return up + inv_e * exc, 1.0 + (kappa * inv_e) * dexc, exc
+
+
+def spalding_wall_law_py(u_tan, y_wall, nu_mol, kappa=0.41, inv_e=1.0 / 9.8):
+    e_val = 1.0 / inv_e
+    inv_k = 1.0 / kappa
+    nu_safe = max(nu_mol, 1e-12)
+    y_safe = max(y_wall, 1e-12)
+    u_pos = max(u_tan, 0.0)
+    rey = (u_pos * y_safe) / nu_safe
+    if rey <= 0.0:
+        u_plus = 0.0
+    else:
+        u_visc = math.sqrt(rey)
+        u_rough = max(1.0, inv_k * math.log(1.0 + e_val * rey * 0.05))
+        u_log = max(1.0, inv_k * math.log(1.0 + e_val * (rey / u_rough)))
+        u_plus = min(u_visc, u_log)
+        for _ in range(6):
+            yp, dyp, _ = spalding_yplus_deriv_py(u_plus, kappa, inv_e)
+            u_plus = clamp_py(u_plus - (u_plus * yp - rey) / max(yp + u_plus * dyp, 1e-12), 0.0, 60.0)
+    y_plus, _, exc = spalding_yplus_deriv_py(u_plus, kappa, inv_e)
+    u_tau = (nu_safe * y_plus) / y_safe
+    nu_t_wall = (nu_safe * (inv_e * exc) / max(u_plus, 1e-12)) if u_plus > 1e-12 else 0.0
+    return u_tau, nu_t_wall
+
+
+def sk_spalding_wall_py(c, cm, cp, cfg, nu_mol):
+    bc = c[3]
+    chi = c[2]
+    cx = (1.0 if cm[0][2] >= 0.5 else 0.0) + (1.0 if cp[0][2] >= 0.5 else 0.0)
+    cy = (1.0 if cm[1][2] >= 0.5 else 0.0) + (1.0 if cp[1][2] >= 0.5 else 0.0)
+    cz = (1.0 if cm[2][2] >= 0.5 else 0.0) + (1.0 if cp[2][2] >= 0.5 else 0.0)
+    if is_fluid_dom_of(bc) > 0.5 and chi < 0.5 and (cx + cy + cz) > 0.5:
+        dx = cfg[1]
+        eps_sdf = cfg[17]
+        phi = phi_approx_py(chi, eps_sdf)
+        gx = cm[0][2] - cp[0][2]
+        gy = cm[1][2] - cp[1][2]
+        gz = cm[2][2] - cp[2][2]
+        inv_g = 1.0 / math.sqrt(gx * gx + gy * gy + gz * gz + 1e-12)
+        n_hat = (gx * inv_g, gy * inv_g, gz * inv_g)
+        d_area = (cx * abs(n_hat[0]) + cy * abs(n_hat[1]) + cz * abs(n_hat[2])) * (dx * dx)
+
+        w_sum = 0.0
+        u_out = [0.0, 0.0, 0.0]
+        y_out = 0.0
+        for ax in range(3):
+            cn = cp[ax] if n_hat[ax] >= 0.0 else cm[ax]
+            ch_out = cn[2]
+            bc_out = cn[3]
+            p_out = max(phi + dx * abs(n_hat[ax]), eps_sdf) if ch_out <= 0.0 else phi_approx_py(ch_out, eps_sdf)
+            if is_fluid_dom_of(bc_out) > 0.5 and p_out > phi and ch_out < 0.25:
+                w = n_hat[ax] * n_hat[ax]
+                w_sum += w
+                u_out[0] += cn[7] * w
+                u_out[1] += cn[8] * w
+                u_out[2] += cn[9] * w
+                y_out += p_out * w
+        if w_sum > 1e-6:
+            u_ref = (u_out[0] / w_sum, u_out[1] / w_sum, u_out[2] / w_sum)
+            y_ref = y_out / w_sum
+        else:
+            u_ref = (c[7], c[8], c[9])
+            y_ref = max(phi, 0.5 * dx)
+
+        ub = hull_body_vel_py(c[4], c[5], c[6], cfg)
+        u_rel = (u_ref[0] - ub[0], u_ref[1] - ub[1], u_ref[2] - ub[2])
+        n_len = math.sqrt(n_hat[0] ** 2 + n_hat[1] ** 2 + n_hat[2] ** 2 + 1e-24)
+        nh = (n_hat[0] / n_len, n_hat[1] / n_len, n_hat[2] / n_len)
+        vn = u_rel[0] * nh[0] + u_rel[1] * nh[1] + u_rel[2] * nh[2]
+        u_tan_vec = (u_rel[0] - nh[0] * vn, u_rel[1] - nh[1] * vn, u_rel[2] - nh[2] * vn)
+        u_tan_sq = u_tan_vec[0] ** 2 + u_tan_vec[1] ** 2 + u_tan_vec[2] ** 2
+        u_tan_mag = math.sqrt(u_tan_sq + 1e-24) if u_tan_sq > 1e-24 else 0.0
+        inv_ut = (1.0 / max(u_tan_mag, 1e-12)) if u_tan_mag > 1e-12 else 0.0
+        t_hat = (u_tan_vec[0] * inv_ut, u_tan_vec[1] * inv_ut, u_tan_vec[2] * inv_ut)
+        u_tau, nu_t_wall = spalding_wall_law_py(u_tan_mag, y_ref, nu_mol)
+        return u_tau, nu_t_wall, d_area, n_hat, t_hat
+    return 0.0, 0.0, 0.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+
+
 def oracle_sk2_mom_sa_predict(grid, dims, cfg, sea=SEA_OFF):
     dt, dx = cfg[0], cfg[1]
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
     nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
     inv_dx, inv_2dx, inv_dx2 = 1.0 / dx, 0.5 / dx, 1.0 / (dx * dx)
+    dv = dx * dx * dx
     out = []
     for idx, c in enumerate(grid):
         alpha, nu_t, chi, bc, x, y, z, u, v, w, p_rgh, p_prev, rhs = c
-        fl = is_fluid_dom_of(bc) * (1.0 - chi)
-        rho_c = rho_of(alpha)
-        vel_c = (u, v, w)
         cm = [nbr_m[ax][idx] for ax in range(3)]
         cp = [nbr_p[ax][idx] for ax in range(3)]
-        op_m = [face_open_p(cm[ax], c) for ax in range(3)]
-        op_p = [face_open_p(c, cp[ax]) for ax in range(3)]
+        if bc <= -1.125:
+            vel_out = (cm[2][7], cm[2][8], cm[2][9]) if bc < -1.75 else (0.0, 0.0, 0.0)
+            out.append((alpha, 0.0, chi, bc, x, y, z, vel_out[0], vel_out[1], vel_out[2], p_rgh, p_prev, rhs))
+            continue
+        c_fluid = 1.0 if chi < 0.5 else 0.0
+        fl = (1.0 - chi) * c_fluid
+        rho_c = rho_of(alpha)
+        vel_c = (u, v, w)
+        op_m = [face_open_p(cm[ax], c) * c_fluid * (1.0 if cm[ax][2] < 0.5 else 0.0) for ax in range(3)]
+        op_p = [face_open_p(c, cp[ax]) * c_fluid * (1.0 if cp[ax][2] < 0.5 else 0.0) for ax in range(3)]
         grad_a_sq = lap_nu = adv_nu = 0.0
         du_d = []
         for ax in range(3):
@@ -541,9 +646,10 @@ def oracle_sk2_mom_sa_predict(grid, dims, cfg, sea=SEA_OFF):
         fs_damp = 1.0 / (1.0 + 0.5 * (dx * dx) * grad_a_sq)
         nu_mol = mu_of(alpha) / rho_c
         nu_cap = max(0.0, 0.08 * (dx * dx) / dt - nu_mol)
+        u_tau, nu_t_wall, d_area, _, t_hat = sk_spalding_wall_py(c, cm, cp, cfg, nu_mol)
         nu_dest = 0.0625 * (nu_t * nu_t) * inv_dx2
         nu_raw = nu_t + dt * (0.1355 * s_mag * nu_t * fs_damp + 1.5 * (nu_mol + nu_t) * lap_nu - adv_nu - nu_dest)
-        sgs_floor = min(max(1e-6, (0.16 * dx) ** 2 * s_mag * fs_damp), nu_cap)
+        sgs_floor = min(max(1e-6, nu_t_wall * fs_damp), nu_cap)
         nu_new = clamp_py(nu_raw, sgs_floor, nu_cap) * fl
         mu_c = mu_of(alpha) + rho_c * nu_new
         mu_m = [(mu_of(cm[ax][0]) + rho_of(cm[ax][0]) * cm[ax][1]) for ax in range(3)]
@@ -563,7 +669,7 @@ def oracle_sk2_mom_sa_predict(grid, dims, cfg, sea=SEA_OFF):
                 fp = muf_p * (cp[ax][7 + ci] - qc) * inv_dx
                 fm = muf_m * (qc - cm[ax][7 + ci]) * inv_dx
                 visc_f += (fp - fm)
-            vel_pred.append(qc + dt * (-adv_q + (visc_f * inv_dx / rho_c)))
+            vel_pred.append(qc + dt * (-adv_q + (visc_f * inv_dx / rho_c)) + t_hat[ci] * (-(u_tau * u_tau) * d_area * dt / dv))
         cz_m_vel = (cm[2][7], cm[2][8], cm[2][9])
         u_out, v_out, w_out = apply_vel_bc_py(vel_pred, chi, bc, x, y, z, cz_m_vel, cfg, sea)
         out.append((alpha, nu_new, chi, bc, x, y, z, u_out, v_out, w_out, p_rgh, p_prev, rhs))
@@ -928,41 +1034,39 @@ def oracle_sk6_forces_moments(grid, dims, cfg):
     water_vol = mix_ke = fx_tot = fy_tot = fz_tot = mx_tot = my_tot = mz_tot = 0.0
     for idx, c in enumerate(grid):
         alpha, nu_t, chi, bc, x, y, z, u, v, w, p_rgh, _, _ = c
-        fl = is_fluid_dom_of(bc)
+        if bc <= -1.125:
+            continue
         pore = 1.0 - chi
         rho_c = rho_of(alpha)
-        water_vol += fl * pore * alpha * dv
-        mix_ke += fl * pore * 0.5 * rho_c * (u * u + v * v + w * w) * dv
+        water_vol += pore * alpha * dv
+        mix_ke += pore * 0.5 * rho_c * (u * u + v * v + w * w) * dv
         cm = [nbr_m[ax][idx] for ax in range(3)]
         cp = [nbr_p[ax][idx] for ax in range(3)]
-        w0 = fl * pore
-        w_sum = w0 + 1e-6
-        a_num, p_num = w0 * alpha, w0 * p_rgh
-        u_num, v_num, w_vel_num = w0 * u, w0 * v, w0 * w
-        for ax in range(3):
-            wm = is_fluid_dom_of(cm[ax][3]) * (1.0 - cm[ax][2])
-            wp = is_fluid_dom_of(cp[ax][3]) * (1.0 - cp[ax][2])
-            w_sum += wm + wp
-            a_num += wm * cm[ax][0] + wp * cp[ax][0]
-            p_num += wm * cm[ax][10] + wp * cp[ax][10]
-            u_num += wm * cm[ax][7] + wp * cp[ax][7]
-            v_num += wm * cm[ax][8] + wp * cp[ax][8]
-            w_vel_num += wm * cm[ax][9] + wp * cp[ax][9]
-        a_wet, p_rgh_wet = a_num / w_sum, p_num / w_sum
-        u_wet, v_wet, w_wet = u_num / w_sum, v_num / w_sum, w_vel_num / w_sum
-        rho_wet = rho_of(a_wet)
-        mu_wet = mu_of(a_wet) + rho_wet * nu_t
-        p_hydro = -rho_wet * GRAV * z
-        p_tot = p_rgh_wet + p_hydro
-        ds_x = fl * (is_fluid_dom_of(cp[0][3]) * cp[0][2] - is_fluid_dom_of(cm[0][3]) * cm[0][2]) * half_area
-        ds_y = fl * (is_fluid_dom_of(cp[1][3]) * cp[1][2] - is_fluid_dom_of(cm[1][3]) * cm[1][2]) * half_area
-        ds_z = fl * (is_fluid_dom_of(cp[2][3]) * cp[2][2] - is_fluid_dom_of(cm[2][3]) * cm[2][2]) * half_area
-        ds_mag = math.sqrt(ds_x * ds_x + ds_y * ds_y + ds_z * ds_z)
-        ub = hull_body_vel_py(x, y, z, cfg)
-        visc_k = mu_wet * ds_mag / dx
-        dfx = p_tot * ds_x + visc_k * (u_wet - ub[0])
-        dfy = p_tot * ds_y + visc_k * (v_wet - ub[1])
-        dfz = p_tot * ds_z + visc_k * (w_wet - ub[2])
+        ds_x = (is_fluid_dom_of(cp[0][3]) * cp[0][2] - is_fluid_dom_of(cm[0][3]) * cm[0][2]) * half_area
+        ds_y = (is_fluid_dom_of(cp[1][3]) * cp[1][2] - is_fluid_dom_of(cm[1][3]) * cm[1][2]) * half_area
+        ds_z = (is_fluid_dom_of(cp[2][3]) * cp[2][2] - is_fluid_dom_of(cm[2][3]) * cm[2][2]) * half_area
+        if ds_x * ds_x + ds_y * ds_y + ds_z * ds_z > 0.0:
+            w_sum = pore + 1e-6
+            a_num, p_num = pore * alpha, pore * p_rgh
+            for ax in range(3):
+                wm = is_fluid_dom_of(cm[ax][3]) * (1.0 - cm[ax][2])
+                wp = is_fluid_dom_of(cp[ax][3]) * (1.0 - cp[ax][2])
+                w_sum += wm + wp
+                a_num += wm * cm[ax][0] + wp * cp[ax][0]
+                p_num += wm * cm[ax][10] + wp * cp[ax][10]
+            a_wet, p_rgh_wet = a_num / w_sum, p_num / w_sum
+            rho_wet = rho_of(a_wet)
+            p_tot = p_rgh_wet - rho_wet * GRAV * z
+            dfp_x, dfp_y, dfp_z = p_tot * ds_x, p_tot * ds_y, p_tot * ds_z
+        else:
+            dfp_x = dfp_y = dfp_z = 0.0
+
+        nu_mol = mu_of(alpha) / rho_c
+        u_tau, _, d_area, _, t_hat = sk_spalding_wall_py(c, cm, cp, cfg, nu_mol)
+        shear_mag = rho_c * (u_tau * u_tau) * d_area
+        dfx = dfp_x + t_hat[0] * shear_mag
+        dfy = dfp_y + t_hat[1] * shear_mag
+        dfz = dfp_z + t_hat[2] * shear_mag
         rx, ry, rz = x - x_cg, y - y_cg, z - z_cg
         dmx = ry * dfz - rz * dfy
         dmy = rz * dfx - rx * dfz
