@@ -103,6 +103,16 @@ lam_swift_compile = rule(
             default = Label("//:laminate.toml"),
             allow_single_file = True,
         ),
+        "_host_fingerprint": attr.label(
+            default = Label("@lam_host_toolchain//:fingerprint.txt"),
+            allow_single_file = True,
+        ),
+        "_python3": attr.label(
+            default = Label("@lam_host_toolchain//:python3.sh"),
+            allow_single_file = True,
+            executable = True,
+            cfg = "exec",
+        ),
     },
 )
 
@@ -118,7 +128,7 @@ def _lam_kernel_impl(ctx):
     lam_sim_py = ctx.file._lam_sim
 
     inputs = depset(
-        direct = [ctx.file._laminate_toml, lam_bin, corpus, tool, lam_sim_py],
+        direct = [ctx.file._laminate_toml, ctx.file._host_fingerprint, lam_bin, corpus, tool, lam_sim_py],
         transitive = [_collect_lam_srcs(ctx.attr.deps)],
     )
     args = ctx.actions.args()
@@ -139,7 +149,7 @@ def _lam_kernel_impl(ctx):
         args.add("--build-metal")
 
     ctx.actions.run(
-        executable = "python3",
+        executable = ctx.executable._python3,
         arguments = [args],
         inputs = inputs,
         outputs = [out_dir],
@@ -191,6 +201,16 @@ lam_kernel = rule(
             default = Label("//:laminate.toml"),
             allow_single_file = True,
         ),
+        "_host_fingerprint": attr.label(
+            default = Label("@lam_host_toolchain//:fingerprint.txt"),
+            allow_single_file = True,
+        ),
+        "_python3": attr.label(
+            default = Label("@lam_host_toolchain//:python3.sh"),
+            allow_single_file = True,
+            executable = True,
+            cfg = "exec",
+        ),
         "_build_tool": attr.label(
             default = Label("//bazel:lam_build_tool.py"),
             allow_single_file = True,
@@ -210,7 +230,7 @@ def _lam_pipeline_impl(ctx):
     lam_sim_py = ctx.file._lam_sim
 
     inputs = depset(
-        direct = [ctx.file._laminate_toml, lam_bin, corpus, tool, lam_sim_py],
+        direct = [ctx.file._laminate_toml, ctx.file._host_fingerprint, lam_bin, corpus, tool, lam_sim_py],
         transitive = [_collect_lam_srcs(ctx.attr.deps)],
     )
     args = ctx.actions.args()
@@ -225,7 +245,7 @@ def _lam_pipeline_impl(ctx):
         args.add("--build-metal")
 
     ctx.actions.run(
-        executable = "python3",
+        executable = ctx.executable._python3,
         arguments = [args],
         inputs = inputs,
         outputs = [out_dir],
@@ -270,6 +290,16 @@ lam_pipeline = rule(
             default = Label("//:laminate.toml"),
             allow_single_file = True,
         ),
+        "_host_fingerprint": attr.label(
+            default = Label("@lam_host_toolchain//:fingerprint.txt"),
+            allow_single_file = True,
+        ),
+        "_python3": attr.label(
+            default = Label("@lam_host_toolchain//:python3.sh"),
+            allow_single_file = True,
+            executable = True,
+            cfg = "exec",
+        ),
         "_build_tool": attr.label(
             default = Label("//bazel:lam_build_tool.py"),
             allow_single_file = True,
@@ -293,7 +323,8 @@ def _lam_corpus_test_impl(ctx):
     problems = ctx.file.problems
 
     _write_runfiles_launcher(ctx, exe, [
-        "exec python3 {runner} check --lam {lam} --corpus {corpus} --problems {problems} --backend {backend}".format(
+        'exec "$WS/{py}" {runner} check --lam {lam} --corpus {corpus} --problems {problems} --backend {backend}'.format(
+            py = ctx.executable._python3.short_path,
             runner = _shell_quote(runner.short_path),
             lam = _shell_quote(lam_bin.short_path),
             corpus = _shell_quote(corpus.short_path),
@@ -303,7 +334,7 @@ def _lam_corpus_test_impl(ctx):
     ])
 
     runfiles_depset = depset(
-        direct = [ctx.file._laminate_toml, lam_bin, runner, corpus, problems],
+        direct = [ctx.file._laminate_toml, ctx.file._host_fingerprint, ctx.executable._python3, lam_bin, runner, corpus, problems],
         transitive = [_collect_lam_srcs(ctx.attr.deps)],
     )
     return [DefaultInfo(
@@ -332,6 +363,16 @@ lam_corpus_test = rule(
             default = Label("//:laminate.toml"),
             allow_single_file = True,
         ),
+        "_host_fingerprint": attr.label(
+            default = Label("@lam_host_toolchain//:fingerprint.txt"),
+            allow_single_file = True,
+        ),
+        "_python3": attr.label(
+            default = Label("@lam_host_toolchain//:python3.sh"),
+            allow_single_file = True,
+            executable = True,
+            cfg = "exec",
+        ),
         "_runner": attr.label(
             default = Label("//bazel:lam_test_runner.py"),
             allow_single_file = True,
@@ -347,7 +388,8 @@ def _lam_grad_test_impl(ctx):
     problems = ctx.file.problems
 
     _write_runfiles_launcher(ctx, exe, [
-        "exec python3 {runner} grad --lam {lam} --corpus {corpus} --problems {problems} --backend {backend}".format(
+        'exec "$WS/{py}" {runner} grad --lam {lam} --corpus {corpus} --problems {problems} --backend {backend}'.format(
+            py = ctx.executable._python3.short_path,
             runner = _shell_quote(runner.short_path),
             lam = _shell_quote(lam_bin.short_path),
             corpus = _shell_quote(corpus.short_path),
@@ -357,7 +399,7 @@ def _lam_grad_test_impl(ctx):
     ])
 
     runfiles_depset = depset(
-        direct = [ctx.file._laminate_toml, lam_bin, runner, corpus, problems],
+        direct = [ctx.file._laminate_toml, ctx.file._host_fingerprint, ctx.executable._python3, lam_bin, runner, corpus, problems],
         transitive = [_collect_lam_srcs(ctx.attr.deps)],
     )
     return [DefaultInfo(
@@ -383,6 +425,16 @@ lam_grad_test = rule(
             default = Label("//:laminate.toml"),
             allow_single_file = True,
         ),
+        "_host_fingerprint": attr.label(
+            default = Label("@lam_host_toolchain//:fingerprint.txt"),
+            allow_single_file = True,
+        ),
+        "_python3": attr.label(
+            default = Label("@lam_host_toolchain//:python3.sh"),
+            allow_single_file = True,
+            executable = True,
+            cfg = "exec",
+        ),
         "_runner": attr.label(
             default = Label("//bazel:lam_test_runner.py"),
             allow_single_file = True,
@@ -397,7 +449,8 @@ def _lam_compile_only_test_impl(ctx):
     corpus = ctx.file.corpus
 
     _write_runfiles_launcher(ctx, exe, [
-        "exec python3 {runner} compile_only --lam {lam} --corpus {corpus} --backend {backend}".format(
+        'exec "$WS/{py}" {runner} compile_only --lam {lam} --corpus {corpus} --backend {backend}'.format(
+            py = ctx.executable._python3.short_path,
             runner = _shell_quote(runner.short_path),
             lam = _shell_quote(lam_bin.short_path),
             corpus = _shell_quote(corpus.short_path),
@@ -406,7 +459,7 @@ def _lam_compile_only_test_impl(ctx):
     ])
 
     runfiles_depset = depset(
-        direct = [ctx.file._laminate_toml, lam_bin, runner, corpus],
+        direct = [ctx.file._laminate_toml, ctx.file._host_fingerprint, ctx.executable._python3, lam_bin, runner, corpus],
         transitive = [_collect_lam_srcs(ctx.attr.deps)],
     )
     return [DefaultInfo(
@@ -431,6 +484,16 @@ lam_compile_only_test = rule(
             default = Label("//:laminate.toml"),
             allow_single_file = True,
         ),
+        "_host_fingerprint": attr.label(
+            default = Label("@lam_host_toolchain//:fingerprint.txt"),
+            allow_single_file = True,
+        ),
+        "_python3": attr.label(
+            default = Label("@lam_host_toolchain//:python3.sh"),
+            allow_single_file = True,
+            executable = True,
+            cfg = "exec",
+        ),
         "_runner": attr.label(
             default = Label("//bazel:lam_test_runner.py"),
             allow_single_file = True,
@@ -448,14 +511,15 @@ def _lam_swift_test_impl(ctx):
     swift_dir = swift_files[0]
 
     _write_runfiles_launcher(ctx, exe, [
-        "exec python3 {runner} swift_verify --swift-dir {sdir} --corpus {corpus}".format(
+        'exec "$WS/{py}" {runner} swift_verify --swift-dir {sdir} --corpus {corpus}'.format(
+            py = ctx.executable._python3.short_path,
             runner = _shell_quote(runner.short_path),
             sdir = _shell_quote(swift_dir.short_path),
             corpus = _shell_quote(corpus.short_path),
         ),
     ])
 
-    runfiles_depset = depset(direct = [runner, corpus, swift_dir])
+    runfiles_depset = depset(direct = [ctx.file._host_fingerprint, ctx.executable._python3, runner, corpus, swift_dir])
     return [DefaultInfo(
         executable = exe,
         runfiles = ctx.runfiles(transitive_files = runfiles_depset),
@@ -470,6 +534,16 @@ lam_swift_test = rule(
         "_runner": attr.label(
             default = Label("//bazel:lam_test_runner.py"),
             allow_single_file = True,
+        ),
+        "_host_fingerprint": attr.label(
+            default = Label("@lam_host_toolchain//:fingerprint.txt"),
+            allow_single_file = True,
+        ),
+        "_python3": attr.label(
+            default = Label("@lam_host_toolchain//:python3.sh"),
+            allow_single_file = True,
+            executable = True,
+            cfg = "exec",
         ),
     },
 )
@@ -508,7 +582,7 @@ def _lam_py_common_impl(ctx):
                 "dir": pl.dir_short_path,
             })
 
-    direct_files = [ctx.file._laminate_toml, script] + ctx.files.data
+    direct_files = [ctx.file._laminate_toml, ctx.file._host_fingerprint, ctx.executable._python3, script] + ctx.files.data
     body = []
 
     if ctx.attr.needs_lam:
@@ -538,7 +612,10 @@ def _lam_py_common_impl(ctx):
         _shell_quote(a).replace("{TEST_TMPDIR}", "'\"${TEST_TMPDIR:-${TMPDIR:-/tmp}}\"'")
         for a in ctx.attr.script_args
     ])
-    cmd = 'exec python3 "$WS/{script}"'.format(script = script.short_path)
+    cmd = 'exec "$WS/{py}" "$WS/{script}"'.format(
+        py = ctx.executable._python3.short_path,
+        script = script.short_path,
+    )
     if extra_args:
         cmd += " " + extra_args
     cmd += ' "$@"'
@@ -573,6 +650,16 @@ _LAM_PY_ATTRS = {
         default = Label("//:laminate.toml"),
         allow_single_file = True,
     ),
+    "_host_fingerprint": attr.label(
+        default = Label("@lam_host_toolchain//:fingerprint.txt"),
+        allow_single_file = True,
+    ),
+    "_python3": attr.label(
+        default = Label("@lam_host_toolchain//:python3.sh"),
+        allow_single_file = True,
+        executable = True,
+        cfg = "exec",
+    ),
 }
 
 lam_py_test = rule(
@@ -599,6 +686,7 @@ def lam_corpus(
         deps = [],
         has_grad = False,
         grad_slow = False,
+        grad_local_only = False,
         has_c_emu = False,
         compile_only = False,
         vm_size = "small",
@@ -683,7 +771,12 @@ def lam_corpus(
             )
 
         if has_grad:
-            grad_tags = ["grad"] + (["slow"] if grad_slow else []) + extra_tags
+            grad_tags = (
+                ["grad"] +
+                (["slow"] if grad_slow else []) +
+                (["local_only"] if grad_local_only else []) +
+                extra_tags
+            )
             lam_grad_test(
                 name = name + "_grad_test",
                 corpus = lay,

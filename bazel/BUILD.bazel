@@ -29,5 +29,6 @@ lam_py_test(
         "//lam_urans:build_sync_srcs",
         "//lam_vof:build_sync_srcs",
         "//lam_wave_ib:build_sync_srcs",
+        "//scripts:build_sync_srcs",
     ],
 )

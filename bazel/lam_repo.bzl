@@ -1,15 +1,36 @@
-"""Bzlmod repository rule & module extension for the pinned `lam` compiler CLI."""
+"""Bzlmod repository rules & module extension for the pinned `lam` CLI and host toolchain fingerprint."""
 
 _DEFAULT_REPO = "https://github.com/electricshipwrights/laminate"
+
+def _is_hex(s, expected_len):
+    if len(s) != expected_len:
+        return False
+    for i in range(len(s)):
+        if s[i] not in "0123456789abcdefABCDEF":
+            return False
+    return True
 
 def _parse_pinned_commit(toml_text):
     for line in toml_text.splitlines():
         s = line.strip()
         if "Pinned compiler:" in s and "@" in s:
             sha = s.rsplit("@", 1)[1].strip()
-            if len(sha) == 40:
+            if _is_hex(sha, 40):
                 return sha
     fail("Could not parse 40-char pinned Laminate compiler commit from laminate.toml")
+
+def _parse_pinned_tarball_sha256(toml_text):
+    for line in toml_text.splitlines():
+        s = line.strip()
+        if "Pinned compiler tarball sha256:" in s:
+            digest = s.rsplit(":", 1)[1].strip().lower()
+            if _is_hex(digest, 64):
+                return digest
+            fail("Invalid 64-char sha256 in laminate.toml: '{}'".format(digest))
+    fail(
+        "Missing `# Pinned compiler tarball sha256: <64-hex>` in laminate.toml. " +
+        "Pinning the tarball sha256 is required for integrity verification and --repository_cache reuse.",
+    )
 
 def _find_go(rctx):
     go_bin = rctx.which("go")
@@ -41,6 +62,7 @@ filegroup(
 def _lam_compiler_repo_impl(rctx):
     toml_text = rctx.read(rctx.attr.laminate_toml)
     commit = _parse_pinned_commit(toml_text)
+    tarball_sha256 = _parse_pinned_tarball_sha256(toml_text)
 
     # 1. Explicit local override for compiler development:
     #    bazel test --repo_env=LAM_BIN=/path/to/lam //...
@@ -68,7 +90,7 @@ def _lam_compiler_repo_impl(rctx):
         _write_build_file(rctx, commit, "cached pinned binary")
         return
 
-    # 3. Download pinned commit tarball (cached via Bazel --repository_cache) and build via Go.
+    # 3. Download pinned commit tarball (verified & cached via Bazel --repository_cache) and build via Go.
     tarball_url = "{repo}/archive/{commit}.tar.gz".format(
         repo = rctx.attr.laminate_repo.rstrip("/"),
         commit = commit,
@@ -76,6 +98,7 @@ def _lam_compiler_repo_impl(rctx):
     rctx.report_progress("Downloading Laminate compiler source @ " + commit[:12])
     rctx.download_and_extract(
         url = tarball_url,
+        sha256 = tarball_sha256,
         stripPrefix = "laminate-" + commit,
         output = "src",
     )
@@ -120,6 +143,104 @@ _lam_compiler_repo = repository_rule(
     ],
 )
 
+def _run_cmd_line(rctx, argv):
+    res = rctx.execute(argv, quiet = True)
+    if res.return_code != 0:
+        return "unavailable"
+    return " ".join(res.stdout.strip().splitlines())
+
+def _watch_if_exists(rctx, path_str):
+    if not path_str:
+        return
+    p = rctx.path(path_str)
+    if p.exists:
+        rctx.watch(p)
+
+def _lam_host_toolchain_repo_impl(rctx):
+    """Captures host clang, SDK/OS, python3, and numpy versions into a cache-key input file."""
+    os_name = rctx.os.name
+    arch = rctx.os.arch
+    is_macos = "mac" in os_name.lower()
+
+    lines = [
+        "os=" + os_name,
+        "arch=" + arch,
+    ]
+
+    if is_macos:
+        _watch_if_exists(rctx, "/System/Library/CoreServices/SystemVersion.plist")
+        _watch_if_exists(rctx, "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/SDKSettings.plist")
+        lines.append("sw_vers=" + _run_cmd_line(rctx, ["sw_vers"]))
+        lines.append("sdk_version=" + _run_cmd_line(rctx, ["xcrun", "--show-sdk-version"]))
+        lines.append("sdk_build=" + _run_cmd_line(rctx, ["xcrun", "--show-sdk-build-version"]))
+    else:
+        lines.append("uname=" + _run_cmd_line(rctx, ["uname", "-srm"]))
+
+    clt_clang = "/Library/Developer/CommandLineTools/usr/bin/clang"
+    if rctx.path(clt_clang).exists:
+        _watch_if_exists(rctx, clt_clang)
+        lines.append("clt_clang=" + _run_cmd_line(rctx, [clt_clang, "--version"]))
+
+    path_clang = rctx.which("clang")
+    if path_clang:
+        _watch_if_exists(rctx, str(path_clang))
+        lines.append("clang=" + _run_cmd_line(rctx, [str(path_clang), "--version"]))
+    else:
+        lines.append("clang=missing")
+
+    py_exe = "/usr/bin/python3"
+    py_bin = rctx.which("python3")
+    if py_bin:
+        py_exe = str(py_bin)
+        _watch_if_exists(rctx, py_exe)
+        py_info = _run_cmd_line(
+            rctx,
+            [
+                py_exe,
+                "-c",
+                "import sys; " +
+                "print('py=' + sys.version.replace('\\n', ' ') + ' exe=' + sys.executable); " +
+                "exec('try:\\n import numpy\\n print(\"numpy=\" + numpy.__version__ + \" file=\" + numpy.__file__)\\nexcept Exception:\\n print(\"numpy=none\")')",
+            ],
+        )
+        lines.append(py_info)
+        # Watch numpy's __init__.py when installed so wheel upgrades invalidate the repo automatically.
+        np_path_res = rctx.execute(
+            [py_exe, "-c", "import numpy; print(numpy.__file__)"],
+            quiet = True,
+        )
+        if np_path_res.return_code == 0:
+            _watch_if_exists(rctx, np_path_res.stdout.strip())
+    else:
+        lines.append("python3=missing")
+
+    rctx.file("fingerprint.txt", content = "\n".join(lines) + "\n", executable = False)
+    rctx.file(
+        "python3.sh",
+        content = '#!/usr/bin/env bash\nexec "{}" "$@"\n'.format(py_exe),
+        executable = True,
+    )
+    rctx.file(
+        "BUILD.bazel",
+        content = """# Auto-generated host toolchain fingerprint & Python shim for Bazel cache keys.
+exports_files([
+    "fingerprint.txt",
+    "python3.sh",
+])
+""",
+        executable = False,
+    )
+
+_lam_host_toolchain_repo = repository_rule(
+    implementation = _lam_host_toolchain_repo_impl,
+    local = True,
+    environ = [
+        "PATH",
+        "DEVELOPER_DIR",
+        "SDKROOT",
+    ],
+)
+
 _configure_tag = tag_class(
     attrs = {
         "laminate_toml": attr.label(mandatory = True, allow_single_file = True),
@@ -140,6 +261,9 @@ def _lam_toolchain_impl(mctx):
         name = "lam_compiler",
         laminate_toml = toml_label,
         laminate_repo = repo_url,
+    )
+    _lam_host_toolchain_repo(
+        name = "lam_host_toolchain",
     )
 
 lam_toolchain = module_extension(

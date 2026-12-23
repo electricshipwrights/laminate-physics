@@ -14,6 +14,12 @@ filegroup(
     srcs = glob(["*.py", "*.c"]),
 )
 
+filegroup(
+    name = "build_sync_srcs",
+    srcs = glob(["test_*.py", "BUILD.bazel"]),
+    visibility = ["//bazel:__pkg__"],
+)
+
 _ALL_CORPORA_LIBS = [
     "//stdlib:tests_lib",
     "//lam_ad:kochin_ad_lib",
@@ -132,7 +138,10 @@ lam_py_test(
 lam_py_test(
     name = "test_sdf_spalding_physics",
     script = "test_sdf_spalding_physics.py",
-    data = [":all_scripts"],
+    data = [
+        ":all_scripts",
+        "//validation:all_data",
+    ],
     lam_deps = [
         "//lam_interfoam:interfoam_lib",
         "//lam_les:les_lib",

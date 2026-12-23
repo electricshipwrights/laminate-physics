@@ -24,7 +24,8 @@ test:swift --test_tag_filters=swift
 test:focused --test_tag_filters=focused,-slow
 test:validation --test_tag_filters=validation,-slow
 test:fixtures --test_tag_filters=fixtures
-test:ci --test_tag_filters=-metal,-slow
+test:ci --test_tag_filters=-metal,-local_only
+test:ci-fast --test_tag_filters=-metal,-slow,-local_only
 
 # Optional untracked per-developer overrides
 try-import %workspace%/.bazelrc.user

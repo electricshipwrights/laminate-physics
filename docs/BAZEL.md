@@ -14,16 +14,20 @@ Laminate Physics includes a Bazel 8 (Bzlmod) build and test graph designed to el
 [`.bazelrc`](../.bazelrc) configures three shared caches under `~/.cache/laminate-physics-bazel/`:
 
 1. **`--disk_cache=~/.cache/laminate-physics-bazel/disk-cache`** — content-addressed cache of all build outputs (`lam_swift_compile`, prebuilt `lam_kernel` / `lam_pipeline` binaries) and test verdicts (`vm`, `c99`, `metal`, `grad`, `swift`, focused tests, validations).
-2. **`--repository_cache=~/.cache/laminate-physics-bazel/repo-cache`** — shared download cache for external repositories and the pinned Laminate compiler source tarball.
+2. **`--repository_cache=~/.cache/laminate-physics-bazel/repo-cache`** — shared download cache for external repositories and the SHA-256–pinned Laminate compiler source tarball (pinned in [`laminate.toml`](../laminate.toml)).
 3. **`lam-bin/`** — compiled pinned `lam` CLI binary keyed by `<os>-<arch>-<commit>` so new worktrees skip `go build`.
 
 Each git worktree keeps its own Bazel output base (so concurrent worktrees never contend on Bazel server locks), while hitting the shared disk cache for every unmodified package.
+
+### Host Toolchain Fingerprinting
+
+`@lam_host_toolchain//:fingerprint.txt` records the host OS / macOS SDK version, `clang --version`, `python3` version, and `numpy` version (watching the system version plist, SDK plist, `clang`, `python3`, and `numpy` files) and is wired as an input to every C99, Metal, and Python build/test action. Upgrading Xcode, macOS, `clang`, `python3`, or `numpy` automatically invalidates affected disk-cache entries without requiring a manual cache wipe.
 
 ### Fine-Grained Dependency Graph
 
 Every module in `stdlib/` and `lam_*/` is declared as a `lam_library` mirroring its exact `import` statements. Editing e.g. `stdlib/vof.lam` only invalidates `lam_vof`, `lam_interfoam`, `lam_seakeeping`, and `stdlib/tests` — leaving `lam_hydro`, `lam_kochin`, `lam_ad`, `lam_froude`, `lam_rankine`, `lam_wave_ib`, `lam_les`, `lam_urans`, `lam_sdf_brick`, and `lam_sdf_foil` cached.
 
-`//bazel:build_graph_sync_test` verifies that `BUILD.bazel` dependencies, `lam_corpus` registrations, and `has_grad` flags never drift out of sync with `.lam`/`.lay` sources.
+`//bazel:build_graph_sync_test` verifies that `BUILD.bazel` dependencies, `lam_corpus` registrations, `has_grad` flags, and `scripts/test_*.py` targets never drift out of sync with the repository.
 
 ## Common Commands
 
@@ -40,13 +44,13 @@ bazel test --config=c99 //...
 # All 16 corpora: Swift 6 Metal bindings codegen
 bazel test --config=swift //...
 
-# Exhaustive @grad central-FD + VJP parity (excludes slow seakeeping grad)
+# Exhaustive @grad central-FD + VJP parity (excludes slow seakeeping grad & revolve)
 bazel test --config=grad //...
 
 # Live Apple Silicon Metal GPU checks (macOS only)
 bazel test --config=metal //...
 
-# Focused Python tests (`scripts/test_*.py`, M2 regression, URANS verify)
+# Focused Python tests (`scripts/test_*.py`, M2 regression, URANS verify; excludes slow revolve)
 bazel test --config=focused //...
 
 # Validation suites (M1, Stage-1 G7, H105 SDF oracle, reference bricks, M2)
@@ -55,8 +59,11 @@ bazel test --config=validation //...
 # Fixture generator reproducibility (`scripts/check_fixtures.py`)
 bazel test --config=fixtures //...
 
-# Everything CI runs (excludes macOS-only Metal & slow seakeeping @grad)
+# Everything GitHub Actions CI runs (excludes macOS-only Metal & local-only seakeeping_grad_test; includes test_seakeeping_revolve_f32)
 bazel test --config=ci //...
+
+# Fast CI subset (also excludes slow test_seakeeping_revolve_f32)
+bazel test --config=ci-fast //...
 
 # Single package (only tests affected targets in that solver)
 bazel test //lam_kochin/...

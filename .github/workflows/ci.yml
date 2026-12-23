@@ -13,12 +13,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  LAMINATE_REPO: https://github.com/electricshipwrights/laminate.git
-  # Pinned compiler commit (origin/main at PR #47, perf/metal-gpu-krylov).
-  # Keep in sync with the header comment in laminate.toml.
-  LAMINATE_COMMIT: 7913a2793de2d994dc6d113373614a995f181425
-
 jobs:
   check-primal:
     name: Primal checks (VM + C99, 16 corpora)
@@ -27,37 +21,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: ./.github/actions/setup-lam
+      - uses: ./.github/actions/setup-bazel
         with:
-          laminate-repo: ${{ env.LAMINATE_REPO }}
-          laminate-commit: ${{ env.LAMINATE_COMMIT }}
+          cache-scope: primal
 
-      - name: Verify @grad CI matrix matches auto-detected @grad corpora
+      - name: Verify Bazel build-graph sync & @grad CI matrix
         run: |
+          bazel test //bazel:build_graph_sync_test
           python3 - <<'PY'
           import re, subprocess, sys
-          detected = subprocess.check_output(
-              [sys.executable, "scripts/check_all.py", "--list-grad-corpora"], text=True
-          ).splitlines()
+          detected = sorted(
+              ln.strip()
+              for ln in subprocess.check_output(
+                  ["bazel", "query", 'kind("lam_grad_test", //...) except attr(tags, "local_only", //...)'],
+                  text=True,
+              ).splitlines()
+              if ln.strip()
+          )
           ci_text = open(".github/workflows/ci.yml", encoding="utf-8").read()
-          m = re.search(r"corpus:\n((?:\s+-\s+\S+\n)+)", ci_text)
-          assert m, "Could not find grad matrix corpus list in .github/workflows/ci.yml"
-          matrix = [ln.strip().lstrip("- ").strip() for ln in m.group(1).splitlines() if ln.strip()]
-          # Too slow for CI: each kernel's generated gradient is tens of MB of C. Run locally with
-          #   python3 scripts/check_all.py --backend c --grad-only --only lam_seakeeping/seakeeping.lay
-          local_only = {"lam_seakeeping/seakeeping.lay"}
-          assert local_only <= set(detected), f"stale local_only entries: {local_only - set(detected)}"
-          detected = [c for c in detected if c not in local_only]
-          if sorted(detected) != sorted(matrix):
-              print("ERROR: ci.yml grad matrix is out of sync with @grad corpora!", file=sys.stderr)
-              print("  detected:", sorted(detected), file=sys.stderr)
-              print("  ci.yml:  ", sorted(matrix), file=sys.stderr)
+          matrix = sorted(re.findall(r"^\s+target:\s*(//\S+)\s*$", ci_text, re.M))
+          assert matrix, "Could not find grad matrix targets in .github/workflows/ci.yml"
+          if detected != matrix:
+              print("ERROR: ci.yml grad matrix is out of sync with Bazel lam_grad_test targets!", file=sys.stderr)
+              print("  detected:", detected, file=sys.stderr)
+              print("  ci.yml:  ", matrix, file=sys.stderr)
               sys.exit(1)
-          print(f"ci.yml grad matrix matches all {len(detected)} CI @grad corpora ({len(local_only)} local-only).")
+          print(f"ci.yml grad matrix matches all {len(detected)} CI Bazel @grad targets.")
           PY
 
-      - name: Run primal checks across all 16 corpora (--backend both)
-        run: python3 scripts/check_all.py --backend both
+      - name: Run primal VM + C99 checks across all 16 corpora
+        run: bazel test --test_tag_filters=c99,-focused,-validation,-c-emu,-metal //...
 
   swift:
     name: Swift 6 bindings codegen (16 corpora)
@@ -66,13 +59,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: ./.github/actions/setup-lam
+      - uses: ./.github/actions/setup-bazel
         with:
-          laminate-repo: ${{ env.LAMINATE_REPO }}
-          laminate-commit: ${{ env.LAMINATE_COMMIT }}
+          cache-scope: swift
 
       - name: Compile Swift 6 + Metal bindings for all 16 corpora
-        run: python3 scripts/check_all.py --swift-only
+        run: bazel test --config=swift //...
 
   check-seakeeping-c-emu:
     name: Seakeeping primal checks (emulated F32)
@@ -81,43 +73,51 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: ./.github/actions/setup-lam
+      - uses: ./.github/actions/setup-bazel
         with:
-          laminate-repo: ${{ env.LAMINATE_REPO }}
-          laminate-commit: ${{ env.LAMINATE_COMMIT }}
+          cache-scope: seakeeping-c-emu
 
       # CI has no GPU; c-emu runs the same F32 arithmetic on the CPU and catches F32 tolerance failures.
-      - name: Run seakeeping primal checks in emulated F32 (--backend c-emu)
-        run: python3 scripts/check_all.py --backend c-emu --only lam_seakeeping/seakeeping.lay
+      - name: Run seakeeping primal checks in emulated F32 (c-emu)
+        run: bazel test //lam_seakeeping:seakeeping_c_emu_test
 
   grad:
-    name: "@grad (${{ matrix.corpus }})"
+    name: "@grad (${{ matrix.name }})"
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        corpus:
-          - stdlib/tests.lay
-          - lam_sdf_brick/sdf_brick_test.lay
-          - lam_sdf_foil/sdf_foil_test.lay
-          - lam_hydro/hydrostatics.lay
-          - lam_kochin/kochin.lay
-          - lam_ad/kochin_ad.lay
-          - lam_froude/froude.lay
-          - lam_rankine/rankine.lay
-          - lam_wave_ib/wave_ib.lay
-          - lam_vof/vof3d.lay
+        include:
+          - name: stdlib-tests
+            target: //stdlib:tests_grad_test
+          - name: lam_sdf_brick
+            target: //lam_sdf_brick:sdf_brick_test_grad_test
+          - name: lam_sdf_foil
+            target: //lam_sdf_foil:sdf_foil_test_grad_test
+          - name: lam_hydro
+            target: //lam_hydro:hydrostatics_grad_test
+          - name: lam_kochin
+            target: //lam_kochin:kochin_grad_test
+          - name: lam_ad
+            target: //lam_ad:kochin_ad_grad_test
+          - name: lam_froude
+            target: //lam_froude:froude_grad_test
+          - name: lam_rankine
+            target: //lam_rankine:rankine_grad_test
+          - name: lam_wave_ib
+            target: //lam_wave_ib:wave_ib_grad_test
+          - name: lam_vof
+            target: //lam_vof:vof3d_grad_test
     steps:
       - uses: actions/checkout@v4
 
-      - uses: ./.github/actions/setup-lam
+      - uses: ./.github/actions/setup-bazel
         with:
-          laminate-repo: ${{ env.LAMINATE_REPO }}
-          laminate-commit: ${{ env.LAMINATE_COMMIT }}
+          cache-scope: grad-${{ matrix.name }}
 
       - name: Run exhaustive @grad FD + VJP parity check
-        run: python3 scripts/check_all.py --backend c --grad-only --only "${{ matrix.corpus }}"
+        run: bazel test "${{ matrix.target }}"
 
   fixtures:
     name: Fixture generator reproducibility
@@ -126,14 +126,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: ./.github/actions/setup-lam
+      - uses: ./.github/actions/setup-bazel
         with:
-          laminate-repo: ${{ env.LAMINATE_REPO }}
-          laminate-commit: ${{ env.LAMINATE_COMMIT }}
+          cache-scope: fixtures
           install-python-deps: "true"
 
       - name: Verify fixture generators match checked-in problems.json
-        run: python3 scripts/check_fixtures.py
+        run: bazel test --config=fixtures //...
 
   validation:
     name: Python SDF oracles, reference bricks & C99 validation
@@ -142,25 +141,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: ./.github/actions/setup-lam
+      - uses: ./.github/actions/setup-bazel
         with:
-          laminate-repo: ${{ env.LAMINATE_REPO }}
-          laminate-commit: ${{ env.LAMINATE_COMMIT }}
+          cache-scope: validation
           install-python-deps: "true"
 
-      - name: Check Python H105 SDF oracle, @grad/*Primal guard & C99 parity
-        run: python3 scripts/check_sdf_foil_py.py --check-laminate
-
-      - name: Bake and verify reference SDF bricks
-        run: |
-          python3 scripts/bake_reference_bricks.py --spacing-scale 2 --out "${{ runner.temp }}/ci_bricks"
-          python3 scripts/bake_reference_bricks.py --check-only --out "${{ runner.temp }}/ci_bricks"
-
-      - name: Run M1 hydrodynamic validation suite (C99)
-        run: python3 scripts/run_validation.py --backend c
-
-      - name: Run Stage-1 G7 Froude & Kochin F32 regression suite (C99)
-        run: python3 scripts/verify_stage1_g7.py --backend c
+      - name: Run H105 SDF oracle, reference bricks, M1, Stage-1 G7 & M2 validation suites
+        run: bazel test --config=validation //...
 
   focused-tests:
     name: Focused physics, tooling & M2 regression tests
@@ -169,37 +156,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: ./.github/actions/setup-lam
+      - uses: ./.github/actions/setup-bazel
         with:
-          laminate-repo: ${{ env.LAMINATE_REPO }}
-          laminate-commit: ${{ env.LAMINATE_COMMIT }}
+          cache-scope: focused
           install-python-deps: "true"
 
-      - name: Run all focused scripts/test_*.py suites
-        shell: bash
-        run: |
-          set -euo pipefail
-          export LC_ALL=C
-          shopt -s nullglob
-          tests=(scripts/test_*.py)
-          if [ ${#tests[@]} -eq 0 ]; then
-            echo "ERROR: no scripts/test_*.py suites found" >&2
-            exit 1
-          fi
-          for t in "${tests[@]}"; do
-            # Runs in dedicated `seakeeping-revolve-grad` job (compiles ~667k-line F64 VJP).
-            if [ "$t" = "scripts/test_seakeeping_revolve_f32.py" ]; then
-              continue
-            fi
-            echo "=== Running $t ==="
-            python3 "$t"
-          done
-
-      - name: Verify URANS D3Q19+SA physics invariants (--verify-only)
-        run: python3 scripts/gen_lam_urans.py --verify-only
-
-      - name: Run M2 Rankine free-surface regression suite (--mode regression)
-        run: python3 scripts/validate_rankine_m2.py --mode regression
+      - name: Run all focused scripts/test_*.py, URANS verify & M2 regression suites
+        run: bazel test --config=focused //...
 
   seakeeping-revolve-grad:
     name: Seakeeping Revolve (>12-step) @grad test
@@ -208,11 +171,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: ./.github/actions/setup-lam
+      - uses: ./.github/actions/setup-bazel
         with:
-          laminate-repo: ${{ env.LAMINATE_REPO }}
-          laminate-commit: ${{ env.LAMINATE_COMMIT }}
+          cache-scope: seakeeping-revolve-grad
           install-python-deps: "true"
 
       - name: Run >12-step Revolve checkpoint recomputation @grad check
-        run: python3 scripts/test_seakeeping_revolve_f32.py
+        run: bazel test //scripts:test_seakeeping_revolve_f32

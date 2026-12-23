@@ -24,6 +24,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -50,7 +51,7 @@ def _escape_c_string_chunk(text: str) -> str:
             out.append(ch)
         else:
             for b in ch.encode("utf-8"):
-                out.append(f"\\x{b:02x}")
+                out.append(f"\\{b:03o}")
     return "".join(out)
 
 
@@ -131,9 +132,14 @@ def _stage_prebuilt_files(src_dir: str, out_dir: str, filenames: list[str]) -> N
         if not os.path.isfile(src):
             continue
         dst = os.path.join(out_dir, name)
-        if os.path.exists(dst) and os.path.realpath(src) == os.path.realpath(dst):
-            continue
+        if os.path.lexists(dst):
+            if os.path.realpath(src) == os.path.realpath(dst):
+                continue
+            os.unlink(dst)
         shutil.copy2(src, dst)
+        mode = stat.S_IMODE(os.lstat(dst).st_mode)
+        if not (mode & stat.S_IWUSR):
+            os.chmod(dst, mode | stat.S_IWUSR)
 
 
 def _try_stage_prebuilt_kernel(

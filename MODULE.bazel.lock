@@ -138,7 +138,7 @@
   "moduleExtensions": {
     "//bazel:lam_repo.bzl%lam_toolchain": {
       "general": {
-        "bzlTransitiveDigest": "wcGLGUdtic58VvYkPlPej2wnO43w3KcmGjWdSqwojIw=",
+        "bzlTransitiveDigest": "KU8kQwmu4B0jMzPUQipcXG6Or2PY3Rq3Qavg8jDrtPM=",
         "usagesDigest": "KlrfqLMw3S8Kpgh84e23U/9rXFEHEXz9LyBj01IvACo=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -150,6 +150,10 @@
               "laminate_toml": "@@//:laminate.toml",
               "laminate_repo": "https://github.com/electricshipwrights/laminate"
             }
+          },
+          "lam_host_toolchain": {
+            "repoRuleId": "@@//bazel:lam_repo.bzl%_lam_host_toolchain_repo",
+            "attributes": {}
           }
         },
         "recordedRepoMappingEntries": []

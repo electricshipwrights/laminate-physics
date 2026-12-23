@@ -1,0 +1,55 @@
+name: Setup Bazel and host toolchains
+description: Sets up Go, Python (+ optional requirements.txt), and restores/saves the shared Bazel disk & repository cache.
+
+inputs:
+  cache-scope:
+    description: Scope prefix for the GitHub Actions Bazel cache key
+    required: true
+  go-version:
+    description: Go version used to build the pinned `lam` CLI on cache miss
+    required: false
+    default: "1.23"
+  python-version:
+    description: Python version to install
+    required: false
+    default: "3.11"
+  install-python-deps:
+    description: Whether to install requirements.txt (set 'true' for jobs needing numpy)
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: ${{ inputs.go-version }}
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+        cache: pip
+        cache-dependency-path: requirements.txt
+
+    - name: Install Python dependencies
+      if: inputs.install-python-deps == 'true'
+      shell: bash
+      run: pip install -r requirements.txt
+
+    - name: Restore Bazel disk, repository, and lam-bin caches
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/laminate-physics-bazel
+        key: bazel-${{ inputs.cache-scope }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('laminate.toml', '.bazelversion', 'MODULE.bazel.lock') }}-${{ github.sha }}
+        restore-keys: |
+          bazel-${{ inputs.cache-scope }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('laminate.toml', '.bazelversion', 'MODULE.bazel.lock') }}-
+
+    - name: Verify toolchain
+      shell: bash
+      run: |
+        set -euo pipefail
+        bazel --version
+        clang --version | head -n 1
+        python3 --version

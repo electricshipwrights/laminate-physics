@@ -7,6 +7,8 @@ sources:
   2. `has_grad = True` matches the presence of `@grad ... kernel def` in each corpus.
   3. Every `import pkg.mod.*` statement in every `.lam`/`.lay` file has a corresponding
      dependency declared in its `lam_library(...)` or `lam_corpus(...)` target.
+  4. Every `scripts/test_*.py` file has a corresponding `lam_py_test(script = ...)` target
+     in `scripts/BUILD.bazel`.
 """
 from __future__ import annotations
 
@@ -144,6 +146,37 @@ def main() -> int:
                             f"{rel}: has_grad={declared_grad} in {pkg}/BUILD.bazel, but source has {len(grad_kernels)} @grad kernel(s)"
                         )
 
+    # Check that every scripts/test_*.py file is registered as a lam_py_test in scripts/BUILD.bazel.
+    scripts_dir = os.path.join(ROOT, "scripts")
+    scripts_build = os.path.join(scripts_dir, "BUILD.bazel")
+    checked_py_tests = 0
+    if not os.path.isfile(scripts_build):
+        failures.append("scripts/BUILD.bazel is missing")
+    else:
+        tree = ast.parse(open(scripts_build, encoding="utf-8").read(), filename=scripts_build)
+        registered_scripts: set[str] = set()
+        for node in tree.body:
+            if not isinstance(node, ast.Expr) or not isinstance(node.value, ast.Call):
+                continue
+            fn = node.value.func
+            if not isinstance(fn, ast.Name) or fn.id != "lam_py_test":
+                continue
+            for k in node.value.keywords:
+                if k.arg == "script":
+                    try:
+                        val = ast.literal_eval(k.value)
+                        if isinstance(val, str):
+                            registered_scripts.add(val)
+                    except Exception:
+                        pass
+        for test_path in sorted(glob.glob(os.path.join(scripts_dir, "test_*.py"))):
+            fname = os.path.basename(test_path)
+            checked_py_tests += 1
+            if fname not in registered_scripts:
+                failures.append(
+                    f"scripts/{fname}: missing lam_py_test(script = {fname!r}, ...) target in scripts/BUILD.bazel"
+                )
+
     if failures:
         print(f"FAILED Bazel build-graph sync check ({len(failures)} issue(s)):", file=sys.stderr)
         for f in failures:
@@ -151,8 +184,8 @@ def main() -> int:
         return 1
 
     print(
-        f"PASS: Bazel build graph is in sync across {checked_modules} Laminate source file(s) "
-        f"and {checked_corpora} kernel corpora."
+        f"PASS: Bazel build graph is in sync across {checked_modules} Laminate source file(s), "
+        f"{checked_corpora} kernel corpora, and {checked_py_tests} scripts/test_*.py suite(s)."
     )
     return 0
 

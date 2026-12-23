@@ -27,6 +27,7 @@ lam_corpus(
     ],
     has_grad = True,
     grad_slow = True,
+    grad_local_only = True,
     has_c_emu = True,
     vm_size = "medium",
     c_size = "large",
