@@ -51,23 +51,23 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, PR
 
 ## 3. Cases & Physical Regimes Allowed
 
-| Solver | V=0 | Calm | FS | Wake | Cat | Foil | 1-Ph | 2-Ph | RegW | IrrW | Turb |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| `hydro` | ✓ | · | ◐ | · | ✓ | · | · | · | · | · | · |
-| `kochin` | · | ✓ | ◐ | ✓ | ✓ | ✓ | · | · | · | · | · |
-| `kochin_ad` | · | ✓ | ◐ | ✓ | ✓ | ✓ | · | · | · | · | · |
-| `froude` | · | ✓ | ◐ | ✓ | ✓ | ✓ | · | · | · | · | · |
-| `rankine` | · | ✓ | ◐ | · | ✓ | ◐ | · | · | · | · | · |
-| `wave_ib` | · | ✓ | ◐ | · | ✓ | ◐ | · | · | · | · | · |
-| `urans` | · | ✓ | · | ✓ | · | ✓ | ✓ | · | · | · | ✓ |
-| `les` | · | ✓ | · | ✓ | · | ✓ | ✓ | · | · | · | ✓ |
-| `interfoam` | ✓ | ✓ | ✓ | ✓ | · | ✓ | · | ✓ | ✓ | · | ✓ |
-| `seakeep` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | · | ✓ | ✓ | ✓ | ◐ |
-| `sk_ad` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | · |
+| Solver | V=0 | Calm | FS | Wake | Foil | 1-Ph | 2-Ph | RegW | IrrW | Turb |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| `hydro` | ✓ | · | ◐ | · | · | · | · | · | · | · |
+| `kochin` | · | ✓ | ◐ | ✓ | ✓ | · | · | · | · | · |
+| `kochin_ad` | · | ✓ | ◐ | ✓ | ✓ | · | · | · | · | · |
+| `froude` | · | ✓ | ◐ | ✓ | ✓ | · | · | · | · | · |
+| `rankine` | · | ✓ | ◐ | · | ◐ | · | · | · | · | · |
+| `wave_ib` | · | ✓ | ◐ | · | ◐ | · | · | · | · | · |
+| `urans` | · | ✓ | · | ✓ | ✓ | ✓ | · | · | · | ✓ |
+| `les` | · | ✓ | · | ✓ | ✓ | ✓ | · | · | · | ✓ |
+| `interfoam` | ✓ | ✓ | ✓ | ✓ | ✓ | · | ✓ | ✓ | · | ✓ |
+| `seakeep` | ✓ | ✓ | ✓ | ✓ | ✓ | · | ✓ | ✓ | ✓ | ◐ |
+| `sk_ad` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | · |
 
 - **V=0 / Calm:** Zero-speed static/sloshing/roll-decay vs. calm-water forward speed (`V > 0`).
 - **FS / Wake:** Free surface (`◐` = flat waterplane or linearized/Froude waves; `✓` = full nonlinear 2-phase VOF) and lifting wakes/circulation (`✓` = explicit trailing Kutta strips or viscous vorticity shedding; `rankine`/`wave_ib` have no lifting wakes).
-- **Cat / Foil / 1-Ph / 2-Ph:** Catamarans (`demihullOffset` or multi-block); hydrofoils (`rankine` & `wave_ib` `◐` = non-lifting only); single-phase viscous vs. two-phase VOF.
+- **Foil / 1-Ph / 2-Ph:** Hydrofoils (`rankine` & `wave_ib` `◐` = non-lifting only); single-phase viscous vs. two-phase VOF.
 - **RegW / IrrW / Turb:** Regular Stokes waves, JONSWAP irregular seas, and turbulence closure (`urans`: exact `SA-noft2`; `les`/`interfoam`: Vreman/WALE LES; `seakeep 6DOF`: `◐` Egorov-SA surrogate).
 - **Hard limits:** `wave_ib` requires `nx ≤ 512`; `interfoam` & `seakeep 6DOF` clamp velocity components to `±7.5 m/s`.
 
