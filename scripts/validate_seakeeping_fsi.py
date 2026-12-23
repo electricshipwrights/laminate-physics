@@ -381,17 +381,28 @@ kernel def vof_diag_two_phase_alpha[N](
   phys:     VofDiagPhys,
   wave:     VofDiagWave,
 ): Buf[F64, N] = {
-  val isXMin = spongeW.map { _ => 1.0 }.view.shift3d(dims, (-1, 0, 0), Halo.Zero).map { w => 1.0 - w }.toBuf
-  val fm: Buf[F64, N] = bcTag.map { tag => cutIsFluidDom(tag) }
-  val nw: Buf[F64, N] = bcTag.map { tag => cutNotWall(tag) }
-  val inMask = bcTag.view.zip(isXMin.view).map { (tag, xm) =>
+  val nyz = dims._2 * dims._3
+  val oneF: F64 = 1.0
+  val zeroF: F64 = 0.0
+  val (fm, nw, inMask, pFree) = (0 until N).map { idx =>
+    val tag = bcTag(idx)
+    val f: F64 = cutIsFluidDom(tag)
+    val n: F64 = cutNotWall(tag)
     val isIn: F64 = cutIsDirichletInlet(tag)
-    xm * isIn
-  }.toBuf
-  val outMask: Buf[F64, N] = bcTag.map { tag => cutIsOpenOutlet(tag) }
-  val pFree = fm.view.zip(outMask.view).map { (f, om) => f * (1.0 - om) }.toBuf
-  val spWave = spongeW.view.zip(fm.view).map { (w, fi) => fi * cutSpongeWaveWeight(w) }.toBuf
-  val spCalm = spongeW.view.zip(fm.view).map { (w, fi) => fi * cutSpongeCalmWeight(w) }.toBuf
+    val isOut: F64 = cutIsOpenOutlet(tag)
+    val xm = select(idx < nyz, oneF, zeroF)
+    (f, n, xm * isIn, f * (1.0 - isOut))
+  }.unzipToBuf
+  val (spWave, spCalm, zBuf, alphaCalm) = spongeW.view.zip(fm.view).zip(pts.view).map { (wf, pt) =>
+    val (w, fi) = wf
+    val zRel = pt.z - phys.zRef
+    (
+      fi * cutSpongeWaveWeight(w),
+      fi * cutSpongeCalmWeight(w),
+      zRel,
+      waveAlphaSmooth(zRel, 0.0, dx),
+    )
+  }.unzipToBuf
   val chi = chiIn.view.zip(fm.view).map { (c, f) => c * f }.toBuf
 
   val invDx = 1.0 / dx
@@ -400,22 +411,16 @@ kernel def vof_diag_two_phase_alpha[N](
   val sigmaReg = 1.0e-10 * invDx2 / phys.rhoWater
   val dPin = invDx2 / phys.rhoWater
 
-  val fmNbr = cutNbrPairs(fm, dims)
   val ap = cutFaceApertures(chi, fm, dims)
   val apP = cutFaceApertures(chi, nw, dims)
   val gScale = cutGradScale(nw, dims)
   val gScaleFm = cutGradScale(fm, dims)
 
   val nwXm = nw.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val inFluxW = inMask.view.zip(nwXm).zip(chi.view).map { (imn, ci) =>
+  val (brinkDenom, inFluxW) = inMask.view.zip(nwXm).zip(chi.view).map { (imn, ci) =>
     val (im, nwm) = imn
-    im * (1.0 - nwm) * (1.0 - ci) * phys.uInf
-  }.toBuf
-
-  val brinkDenom = chi.map { ci => 1.0 + dt * phys.gammaBrink * ci }
-  val zBuf = pts.map { pt => pt.z - phys.zRef }
-  val gzFace = cutFaceGz(zBuf, dims, phys.gravZ)
-  val alphaCalm = zBuf.map { zRel => waveAlphaSmooth(zRel, 0.0, dx) }
+    (1.0 + dt * phys.gammaBrink * ci, im * (1.0 - nwm) * (1.0 - ci) * phys.uInf)
+  }.unzipToBuf
 
   val t0: F64 = 0.0
   val (stFinal, _) = Solver.evolve((VofDiagState(alpha0, vel0, p0), t0), steps, 3) { stT =>
@@ -424,11 +429,6 @@ kernel def vof_diag_two_phase_alpha[N](
     val a = st.alpha
     val u = st.vel
     val p = st.p
-
-    val uxBuf = u.map { v => v.x }
-    val uyBuf = u.map { v => v.y }
-    val uzBuf = u.map { v => v.z }
-    val faceU = cutFaceVelComps(uxBuf, uyBuf, uzBuf, dims)
 
     val wDepth = wave._2._2.im
     val waveTarget = pts.view.zip(zBuf.view).zip(spWave.view).map { (pz, sw) =>
@@ -460,43 +460,27 @@ kernel def vof_diag_two_phase_alpha[N](
       }
     }.toBuf
 
-    val advA = cutAdvectUpwind(a, faceU, ap, dims, invDx)
-    val divC = cutVofCompressDiv(a, u, ap, gScaleFm, dims, invDx, phys.cAlphaSmooth)
-    val lapA = cutLapFromAp(a, ap, dims, invDx2)
-    val alphaNext = a.view.zip(alpha0.view).zip(advA.view.zip(divC.view).zip(lapA.view))
+    val nHat = cutVofNormal(a, ap, gScaleFm, dims, invDx)
+    val alphaNext = cutVofStepView(a, u, nHat, ap, fm, dims, invDx, invDx2, dt, phys.nuAlpha, phys.cAlphaSmooth)
+      .zip(alpha0.view)
       .zip(waveTarget.view.zip(alphaCalm.view))
       .zip(spWave.view.zip(spCalm.view))
-      .zip(fm.view.zip(inMask.view))
-      .map { (rest, fmi) =>
-        val ((((ai, a0i), ((adva, dc), la)), (wt, ac)), (sw, sc)) = rest
-        val (fi, im) = fmi
-        val aStep = ai + dt * fi * (-adva - dc + phys.nuAlpha * la)
+      .zip(inMask.view)
+      .map { (rest, im) =>
+        val (((aStep, a0i), (wt, ac)), (sw, sc)) = rest
         val aSp1 = lerp(aStep, wt._1, sw)
         val aSp2 = lerp(aSp1, ac, sc)
         im * a0i + (1.0 - im) * aSp2
       }.toBuf
 
-    val advUx = cutAdvectUpwind(uxBuf, faceU, ap, dims, invDx)
-    val advUy = cutAdvectUpwind(uyBuf, faceU, ap, dims, invDx)
-    val advUz = cutAdvectUpwind(uzBuf, faceU, ap, dims, invDx)
-    val lapUx = cutLapFromAp(uxBuf, ap, dims, invDx2)
-    val lapUy = cutLapFromAp(uyBuf, ap, dims, invDx2)
-    val lapUz = cutLapFromAp(uzBuf, ap, dims, invDx2)
-
-    val velStar = u.view
-      .zip(advUx.view.zip(advUy.view).zip(advUz.view))
-      .zip(lapUx.view.zip(lapUy.view).zip(lapUz.view))
+    val velStar = cutMomPredictView(u, ap, dims, invDx, invDx2, dt, phys.nu)
       .zip(chi.view.zip(brinkDenom.view))
       .zip(waveTarget.view.zip(spWave.view.zip(spCalm.view)))
       .zip(fm.view.zip(inMask.view))
       .map { (rest, fmi) =>
-        val (((((ui, ((ax, ay), az)), ((lx, ly), lz)), (ci, den)), (wt, (sw, sc)))) = rest
+        val (((vp, (ci, den)), (wt, (sw, sc)))) = rest
         val (fi, im) = fmi
-        val vPred = Vec3(
-          fi * (ui.x + dt * (-ax + phys.nu * lx)) / den,
-          fi * (ui.y + dt * (-ay + phys.nu * ly)) / den,
-          fi * (ui.z + dt * (-az + phys.nu * lz)) / den,
-        )
+        val vPred = Vec3(fi * vp.x / den, fi * vp.y / den, fi * vp.z / den)
         val vWave = wt._2._1 * (1.0 - ci)
         val vCalm = Vec3((1.0 - ci) * phys.uInf, 0.0, 0.0)
         val vSp = vPred.lerpTo(vWave, sw).lerpTo(vCalm, sc)
@@ -507,14 +491,14 @@ kernel def vof_diag_two_phase_alpha[N](
         )
       }.toBuf
 
-    val rhoPhys = alphaNext.map { ai =>
-      phys.rhoAir + (phys.rhoWater - phys.rhoAir) * ai.clamp(0.0, 1.0)
-    }
-    val rhoEff = rhoPhys.view.zip(brinkDenom.view).map { (r, den) => r * den }.toBuf
+    val (rhoPhys, rhoEff) = alphaNext.view.zip(brinkDenom.view).map { (ai, den) =>
+      val r = phys.rhoAir + (phys.rhoWater - phys.rhoAir) * ai.clamp(0.0, 1.0)
+      (r, r * den)
+    }.unzipToBuf
 
-    val beta = cutFaceMobility(rhoEff, apP, fmNbr, dims)
-    val buoy = cutFaceBuoyancy(rhoPhys, fmNbr, gzFace, dims)
-    val rhs = cutPrghRhs(velStar, pFree, inFluxW, apP, beta, buoy, fmNbr, dims, invDx, dt)
+    val beta = cutFaceMobility(rhoEff, apP, fm, dims)
+    val buoy = cutFaceBuoyancy(rhoPhys, fm, zBuf, dims, phys.gravZ)
+    val rhs = cutPrghRhs(velStar, pFree, inFluxW, apP, beta, buoy, fm, dims, invDx, dt)
     val mgL0 = cutMgBuildLevel0Zero(pFree, beta, dims, invDx2, sigmaReg, dPin)
     val mgL1 = cutMgCoarsen(mgL0)
     val mgL2 = cutMgCoarsen(mgL1)

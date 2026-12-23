@@ -119,9 +119,9 @@ kernel def vof2_mules_advance[N](
 
 // Checkpointed `Solver.evolve` 3D cut-cell VOF transport driven by a two-level sparse-fine + coarse `SDFBrick`.
 // Uses non-periodic `Halo.Zero` + discrete typed `bcTag: Buf[I32, N]` domain masking (`BcFluid`, `BcWall`,
-// `BcAtmosphere`, `BcOpenOutlet`, `BcDirichletInlet`), smooth-upwind advection (`cutAdvectUpwind`),
-// toggleable C-infinity conservative algebraic VOF interface compression (`cutVofCompressDiv`, exact zero
-// when `cAlphaSmooth == 0.0`), and cut-cell diffusion `diff * div(ap * grad(alpha))`.
+// `BcAtmosphere`, `BcOpenOutlet`, `BcDirichletInlet`), fused smooth-upwind advection + toggleable
+// C-infinity conservative algebraic VOF interface compression (`cutVofAdvectCompressStep`, exact zero
+// compression when `cAlphaSmooth == 0.0`), and cut-cell diffusion `diff * div(ap * grad(alpha))`.
 // Differentiates the evolved open-fluid water volume `∫ alpha * (1 - chi) dV` through offline Revolve
 // checkpoints and O(27*N) `scatterAdd` back to `(pool, coarse, geom, pose, epsSdf)` and `(alpha0, vel, dt, diff, cAlphaSmooth)`.
 @grad
@@ -152,17 +152,10 @@ kernel def vof3_evolve_two_level_f64[N, P, S, C](
 
   val ap = cutFaceApertures(chi, fm, dims)
   val gScaleFm = cutGradScale(fm, dims)
-  val faceU = cutFaceVel(vel, dims)
 
   val alphaFinal = Solver.evolve(alpha0, steps, 3) { a =>
-    val advA = cutAdvectUpwind(a, faceU, ap, dims, invDx)
-    val divC = cutVofCompressDiv(a, vel, ap, gScaleFm, dims, invDx, cAlphaSmooth)
-    val lapA = cutLapFromAp(a, ap, dims, invDx2)
-    a.view.zip(fm.view).zip(advA.view.zip(divC.view).zip(lapA.view)).map { (af, terms) =>
-      val (ai, fi) = af
-      val ((adva, dc), la) = terms
-      ai + dt * fi * (-adva - dc + diff * la)
-    }.toBuf
+    val nHat = cutVofNormal(a, ap, gScaleFm, dims, invDx)
+    cutVofStepView(a, vel, nHat, ap, fm, dims, invDx, invDx2, dt, diff, cAlphaSmooth).toBuf
   }
 
   // Physical open-fluid water volume integral `∫ alpha * (1 - chi) dV` [m^3].
