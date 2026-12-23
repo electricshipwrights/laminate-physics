@@ -8,24 +8,23 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, PR
 
 ## 1. Geometry Input
 
-| Solver | Poly | Quad | Wake | Vox | Brick | Foil |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|
-| `hydro` | ✓ | · | · | · | · | · |
-| `kochin` | · | ✓ | ✓ | · | · | · |
-| `kochin_ad` | · | ✓ | ✓ | · | · | · |
-| `froude` | · | ✓ | ✓ | · | · | · |
-| `rankine` | · | ✓ | · | · | · | · |
-| `wave_ib` | · | · | · | · | ✓ | · |
-| `urans` | · | · | · | ✓ | · | · |
-| `les` | · | · | · | ✓ | · | · |
-| `interfoam` | · | · | · | ✓ | · | · |
-| `seakeep` | · | · | · | · | ✓ | ✓ |
-| `sk_ad` | · | · | · | · | ✓ | ✓ |
+| Solver | Poly | Quad | Wake | Brick | Foil |
+|---|:---:|:---:|:---:|:---:|:---:|
+| `hydro` | ✓ | · | · | · | · |
+| `kochin` | · | ✓ | ✓ | · | · |
+| `kochin_ad` | · | ✓ | ✓ | · | · |
+| `froude` | · | ✓ | ✓ | · | · |
+| `rankine` | · | ✓ | · | · | · |
+| `wave_ib` | · | · | · | ✓ | · |
+| `urans` | · | · | · | ✓ | ✓ |
+| `les` | · | · | · | ✓ | ✓ |
+| `interfoam` | · | · | · | ✓ | ✓ |
+| `seakeep` | · | · | · | ✓ | ✓ |
+| `sk_ad` | · | · | · | ✓ | ✓ |
 
 - **Poly:** 2D station polygons (`8` verts/station; `9` fixed or runtime `[S]`).
 - **Quad / Wake:** 3D body quad panels (`rankine` also couples these to a 2D Dawson free-surface panel patch) and 3D lifting-wake strips.
-- **Vox:** Binary Cartesian solid mask (`urans` also requires wall distance `d_w`; `les` & `interfoam` do not).
-- **Brick / Foil:** C¹ B-spline SDF brick (single, 4-brick CSG atlas, or format-v2 two-level sparse-fine + coarse) and analytic 3D H105 hydrofoil/strut SDF (both `seakeep` and `sk_ad` support hybrid two-level hull brick + up to 4 H105 foils).
+- **Brick / Foil:** C¹ B-spline SDF brick (single, 4-brick CSG atlas, or format-v2 two-level sparse-fine + coarse) and analytic 3D H105 hydrofoil/strut SDF (`urans`, `les`, `interfoam`, `seakeep` and `sk_ad` all take a two-level hull brick + up to 4 H105 foils). `urans`, `les` and `interfoam` read them through their `*_sdf` kernels (PR #77); their original kernels take a whole-cell solid mask instead, and most of their results below come from those.
 
 ---
 
@@ -96,7 +95,7 @@ Reflects **`main`** (including MG-PCG Poisson, coupled VOF/velocity stepping, PR
 - **`froude`:** Exact `(B, C)` influence matrices & Jacobians (`7.4e-14` near-field), not forces.
 - **`rankine`:** Dispersion matches Kelvin/Lamb (`0.15–3.4%`); in-kernel `r5` matches Series 64 sinkage (`+1.84%` vs `1.80% T` EFD) at `Fn=0.30`, but coupled `m2` shows `0.6–1.1°` trim error & wrong sinkage sign at `Fn ≥ 0.45` (`◐`). Bare potential `C_w` is `0.67–0.86×` EFD (`≈`), and `F_z` is non-lifting squat only (`◐`).
 - **`wave_ib`:** Computes `R_W`, `R_p`, `F_z`, `M_y`, and 2-DOF trim with validation gates wired in PR #44 (`≈`, inviscid non-lifting, `nx ≤ 512`).
-- **`urans` / `les`:** `urans` uses exact `SA-noft2` + 3D vorticity + HRR; `les` nails 3D TGV energy decay (`0.0011–0.0017` RMSE vs. DNS) and tip-vortex roll-up / relative tandem downwash (`-29%` to `-33%`). **Both** are `△` on foil `Lift`/`Drag` because coarse `C = 22`-cell staircase bounce-back walls severely under-predict absolute `C_L` (`~0.10` LES / `~0.30` SA at `8°`).
+- **`urans` / `les`:** `urans` uses exact `SA-noft2` + 3D vorticity + HRR; `les` nails 3D TGV energy decay (`0.0011–0.0017` RMSE vs. DNS) and tip-vortex roll-up / relative tandem downwash (`-29%` to `-33%`). **Both** are `△` on foil `Lift`/`Drag` because coarse `C = 22`-cell staircase bounce-back walls severely under-predict absolute `C_L` (`~0.10` LES / `~0.30` SA at `8°`). The newer SDF kernels use curved walls + a Spalding wall model, but drag is not calibrated yet (`urans` submerged Wigley `40–91%` above the friction line).
 - **`interfoam`:** Matches MARIN gauges `H4`/`H2` (`5.5–5.9 mm` / `13.9–15.0 mm` RMSE) and `P1` slamming peak (`9.12` LES / `8.99–9.00` SA vs. `9.76 kPa`, plateau `0.51–0.56 kPa`) with 4-level MG-PCG (`if4_prgh_poisson_pcg`), coupled `if5_vof_vel_step`, and Spalding (1961) wall-law shear (exact Newton's 3rd law in `if6_two_phase_forces`). Also includes an SDF cut-cell + Spalding pipeline (`if0_sdf`–`if6_sdf`), whose pressure drag is still far too high (Wigley `C_T` `3–4.6×` reference, #81).
 - **`seakeep 6DOF`:** Smooth cut-cells match hydrostatics (`C_44` `-4.8%`, `F_z` `+2%`) and free roll period (`T_n` `-4.5%`), with 4-level MG-PCG & coupled `sk5_vof_vel_step`. Wave outputs (`RAOs`, `R_W`, `Sq/T`, `Drag`, `Wv ζ`, `Drft`) are `≈`: checked against an in-repo STF fit (no EFD yet) on coarse `dx = 5 cm` grids (`H_s` 81–91% at midship).
 - **`sk_ad`:** Still water stays at rest (`<4e-4 N`), quadratic drag scaling (`U^1.98`), 3-level MG-PCG, hybrid hull+H105 foils & wave forcing, and exact `@grad` (`≤ 2.5e-8` vs. FD), but laminar only on coarse/medium grids (`≈`). With 6-DOF motion (PR #66), upright Wigley buoyancy is `7.1%` high and roll period `8.6%` long at `dx = 8 cm`; head-wave heave/pitch are `52%`/`56%` below in-repo STF at `dx = 22 cm` (`△`, smoke test only).
