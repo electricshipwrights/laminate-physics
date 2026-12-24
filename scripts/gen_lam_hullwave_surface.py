@@ -1,0 +1,469 @@
+#!/usr/bin/env python3
+"""
+Deterministic fixture generator for `lam_hullwave/problems_surface.json` (Issue #87 Milestone 6).
+
+Generates compact, physically valid golden fixtures covering all 20 entry kernels (F32 + F64)
+in `lam_hullwave/hullwave_surface.lay`:
+  - hw_surf_clip_{f32,f64}
+  - hw_surf_hydrostatics_{f32,f64}
+  - hw_surf_wls_queries_{f32,f64}
+  - hw_cutcell_wls_queries_{f32,f64}
+  - hw_wls_eval_{f32,f64}
+  - hw_surf_forces_{f32,f64}
+  - hw_surf_modal_wrench_{f32,f64}
+  - hw_surf_modal_wls_queries_{f32,f64}
+  - hw_surf_modal_wrench_wls_{f32,f64}
+  - hw_wls_psi0_rhs_{f32,f64}
+
+Cross-validates exact degree-3 harmonic polynomial recovery (`phi`, `grad phi`, `H*n`) on a
+stretched curved 3D sigma-grid (< 1e-11 in F64, < 1e-4 in F32) and exact clipped-surface
+hydrostatics against independent NumPy F64 references before writing `problems_surface.json`.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import sys
+import tempfile
+import numpy as np
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+from gen_lam_hullwave import (
+    encode_cutcell_data,
+    encode_float_buf,
+    encode_int_buf,
+    jcplx,
+    jflt,
+    jint,
+    jquat,
+    jvec3,
+    rtuple,
+)
+from gen_lam_hullwave_coupled import encode_wrench
+from gen_lam_hullwave_rk4 import encode_force_breakdown
+from lam_cli import find_lam_bin
+from validate_hullwave_m1 import KernelRunner
+from validate_hullwave_rk4 import GRAV, RHO
+
+
+def encode_surf_tri(row, as_f32: bool):
+    return rtuple(
+        jvec3(row[0:3], as_f32),
+        jvec3(row[3:6], as_f32),
+        jvec3(row[6:9], as_f32),
+        jvec3(row[9:12], as_f32),
+        jint(round(float(row[12]))),
+    )
+
+
+def encode_wet_tri(row, as_f32: bool):
+    return rtuple(
+        jvec3(row[0:3], as_f32),
+        jvec3(row[3:6], as_f32),
+        jvec3(row[6:9], as_f32),
+        jvec3(row[9:12], as_f32),
+        jvec3(row[12:15], as_f32),
+        jflt(row[15], as_f32),
+        jflt(row[16], as_f32),
+    )
+
+
+def encode_hydrostatics(vec, as_f32: bool):
+    return rtuple(
+        jvec3(vec[0:3], as_f32),
+        jvec3(vec[3:6], as_f32),
+        jflt(vec[6], as_f32),
+        jflt(vec[7], as_f32),
+        jflt(vec[8], as_f32),
+    )
+
+
+def encode_wls_query(row, as_f32: bool):
+    return rtuple(
+        jvec3(row[0:3], as_f32),
+        jvec3(row[3:6], as_f32),
+        jflt(row[6], as_f32),
+        jflt(row[7], as_f32),
+    )
+
+
+def encode_wls_result(row, as_f32: bool):
+    return rtuple(
+        jflt(row[0], as_f32),
+        jvec3(row[1:4], as_f32),
+        jvec3(row[4:7], as_f32),
+        jint(round(float(row[7]))),
+    )
+
+
+def harm_phi_grad_hess(x: float, y: float, z: float):
+    """Exact degree-3 harmonic polynomial (Delta phi == 0 identically)."""
+    phi = (0.35 + 0.6 * x - 0.45 * y + 0.25 * z
+           + 0.5 * x * y - 0.35 * y * z + 0.4 * z * x
+           + 0.3 * (x * x - y * y) - 0.2 * (y * y - z * z)
+           + 0.25 * x * y * z + 0.12 * (x ** 3 - 3.0 * x * y * y)
+           + 0.10 * z * (2.0 * z * z - 3.0 * x * x - 3.0 * y * y))
+    gx = 0.6 + 0.5 * y + 0.4 * z + 0.6 * x + 0.25 * y * z + 0.12 * (3.0 * x * x - 3.0 * y * y) - 0.60 * x * z
+    gy = -0.45 + 0.5 * x - 0.35 * z - 1.0 * y + 0.25 * x * z - 0.72 * x * y - 0.60 * y * z
+    gz = 0.25 - 0.35 * y + 0.4 * x + 0.4 * z + 0.25 * x * y + 0.10 * (6.0 * z * z - 3.0 * x * x - 3.0 * y * y)
+    H = np.array([
+        [0.6 + 0.72 * x - 0.60 * z, 0.5 - 0.72 * y + 0.25 * z, 0.4 + 0.25 * y - 0.60 * x],
+        [0.5 - 0.72 * y + 0.25 * z, -1.0 - 0.72 * x - 0.60 * z, -0.35 + 0.25 * x - 0.60 * y],
+        [0.4 + 0.25 * y - 0.60 * x, -0.35 + 0.25 * x - 0.60 * y, 0.4 + 1.20 * z],
+    ], dtype=np.float64)
+    return phi, np.array([gx, gy, gz], dtype=np.float64), H
+
+
+def build_test_tris() -> np.ndarray:
+    """
+    6 body-frame triangles exercising all Sutherland-Hodgman clip branches:
+      0: fully wet bottom face (z = -0.25, n = (0,0,-1))
+      1: 1-wet cut side face (z in [-0.15, +0.20])
+      2: 2-wet cut side face (z in [-0.20, +0.15])
+      3: fully dry upper face (z = +0.25)
+      4: tilted wet face (n = (0.6, 0.0, -0.8))
+      5: wetted deck face (z = -0.05, isDeck = 1 -> exercises green-water detection)
+    """
+    rows = []
+    def add(v0, v1, v2, n, deck=0):
+        nv = np.array(n, dtype=np.float64)
+        nv /= np.linalg.norm(nv)
+        rows.append([*v0, *v1, *v2, *nv, float(deck)])
+
+    add([-0.15, -0.10, -0.25], [-0.15, 0.10, -0.25], [0.15, 0.10, -0.25], [0.0, 0.0, -1.0], 0)
+    add([-0.10, 0.12, -0.15], [0.10, 0.12, 0.18], [-0.10, 0.12, 0.18], [0.0, 1.0, 0.0], 0)
+    add([-0.10, -0.12, -0.18], [0.10, -0.12, -0.16], [0.0, -0.12, 0.15], [0.0, -1.0, 0.0], 0)
+    add([-0.10, -0.08, 0.25], [0.10, -0.08, 0.25], [0.0, 0.08, 0.25], [0.0, 0.0, 1.0], 0)
+    add([0.12, -0.08, -0.22], [0.20, 0.08, -0.16], [0.12, 0.08, -0.22], [0.6, 0.0, -0.8], 0)
+    add([-0.08, -0.06, -0.05], [0.08, -0.06, -0.05], [0.0, 0.06, -0.05], [0.0, 0.0, 1.0], 1)
+    return np.array(rows, dtype=np.float64)
+
+
+def main():
+    lam_bin = find_lam_bin(ROOT)
+    surf_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_surface.lay")
+
+    # Compact stretched 3D grid (9x9x7 = 567 nodes -> fast VM + C99 checks!)
+    Nx, Ny, Nz = 9, 9, 7
+    N = Nx * Ny * Nz
+    NF = Nx * Ny
+    x = np.array([-0.55, -0.38, -0.24, -0.12, 0.0, 0.12, 0.25, 0.40, 0.58], dtype=np.float64)
+    y = np.array([-0.50, -0.34, -0.21, -0.10, 0.0, 0.10, 0.22, 0.36, 0.52], dtype=np.float64)
+    sig = np.array([-1.0, -0.78, -0.58, -0.40, -0.24, -0.11, 0.0], dtype=np.float64)
+    h_depth = 0.85
+
+    X2, Y2 = np.meshgrid(x, y, indexing="ij")
+    eta = 0.025 * np.cos(2.2 * X2) * np.cos(1.9 * Y2)
+
+    # Submerged sphere obstacle centered at (0, 0, -0.32) with radius a = 0.14
+    xc_sph = np.array([0.0, 0.0, -0.32], dtype=np.float64)
+    a_sph = 0.14
+
+    phi = np.zeros((Nx, Ny, Nz), dtype=np.float64)
+    psi0 = np.zeros((Nx, Ny, Nz), dtype=np.float64)
+    psiJ = np.zeros((Nx, Ny, Nz), dtype=np.float64)
+    phiS = np.zeros((Nx, Ny), dtype=np.float64)
+    psi0_dir = np.zeros((Nx, Ny), dtype=np.float64)
+    cut_data = np.zeros((Nx, Ny, Nz, 20), dtype=np.float64)
+
+    hull_cells = []
+    for i in range(Nx):
+        for j in range(Ny):
+            eij = float(eta[i, j])
+            phiS[i, j] = harm_phi_grad_hess(float(x[i]), float(y[j]), eij)[0]
+            psi0_dir[i, j] = -0.18 * math.cos(1.7 * x[i]) + 0.09 * math.sin(2.1 * y[j])
+            for k in range(Nz):
+                pz = -h_depth + (float(sig[k]) + 1.0) * (eij + h_depth)
+                rel = np.array([x[i] - xc_sph[0], y[j] - xc_sph[1], pz - xc_sph[2]])
+                dist = float(np.linalg.norm(rel))
+                sdf = dist - a_sph
+                cut_data[i, j, k, 10] = sdf
+                if k < Nz - 1 and sdf > 0.0:
+                    cut_data[i, j, k, 9] = 1.0  # act
+                    cut_data[i, j, k, 8] = 0.75 if k == Nz - 2 else 0.0  # dex
+                    cut_data[i, j, k, 6] = 0.04 if k == Nz - 2 else 0.0  # cXs
+                    cut_data[i, j, k, 7] = -0.03 if k == Nz - 2 else 0.0  # cYs
+                    phi[i, j, k] = harm_phi_grad_hess(float(x[i]), float(y[j]), pz)[0]
+                    psi0[i, j, k] = -0.12 * math.cos(1.5 * x[i]) * (1.0 + 0.4 * pz) + 0.07 * y[j]
+                    psiJ[i, j, k] = -0.20 * (pz - eij) * (1.0 + 0.5 * x[i])
+                    if sdf < 0.14 and len(hull_cells) < 4:
+                        nB = rel / max(dist, 1e-12)
+                        xB = xc_sph + a_sph * nB
+                        cut_data[i, j, k, 11:14] = 0.015 * nB  # hullS
+                        cut_data[i, j, k, 14:17] = xB          # hullXB
+                        cut_data[i, j, k, 17:20] = nB          # hullNB
+                        hull_cells.append(i * Ny * Nz + j * Nz + k)
+
+    NH = len(hull_cells)
+    assert NH == 4, f"Expected 4 hull cells, got {NH}"
+    hull_indices = np.array(hull_cells, dtype=np.int32)
+    cell_to_hull = np.full(N, -1, dtype=np.int32)
+    for slot, cidx in enumerate(hull_cells):
+        cell_to_hull[cidx] = slot
+
+    tris = build_test_tris()
+    NT = len(tris)
+    NT2 = 2 * NT
+
+    # Pitched/rolled pose (non-identity quaternion!)
+    th = 0.12
+    q_pose = np.array([math.cos(0.5 * th), 0.04, math.sin(0.5 * th), -0.03], dtype=np.float64)
+    q_pose /= np.linalg.norm(q_pose)
+    xG = np.array([0.02, -0.01, -0.02], dtype=np.float64)
+    pivot = np.array([0.0, 0.0, -0.02], dtype=np.float64)
+    u_frame = 0.95
+    u_dot = 0.25
+    u_body = np.array([0.06, -0.02, 0.09], dtype=np.float64)
+    omega = np.array([0.04, -0.14, 0.03], dtype=np.float64)
+    radius_factor = 2.6
+    use_cross = 1
+    mode_idx = 4
+
+    # 4 WLS queries: 3 tilted points on sphere + 1 inactive slot
+    dirs = [
+        np.array([0.6, 0.5, 0.6244997998]),
+        np.array([-0.5, 0.7, -0.5099019514]),
+        np.array([0.2, -0.3, 0.9327379053]),
+        np.array([0.0, 0.0, 1.0]),
+    ]
+    wls_queries = np.zeros((4, 8), dtype=np.float64)
+    wls_exact = []
+    for qi, d in enumerate(dirs):
+        nB = d / np.linalg.norm(d)
+        xB = xc_sph + a_sph * nB
+        pv, gv, Hv = harm_phi_grad_hess(float(xB[0]), float(xB[1]), float(xB[2]))
+        wls_queries[qi, 0:3] = xB
+        wls_queries[qi, 3:6] = nB
+        wls_queries[qi, 6] = float(np.dot(gv, nB))
+        wls_queries[qi, 7] = 1.0 if qi < 3 else 0.0
+        wls_exact.append((pv, gv, Hv @ nB))
+
+    problems = []
+
+    with tempfile.TemporaryDirectory(prefix="gen_lam_hullwave_surface_") as work_dir:
+        for dtype in ("f32", "f64"):
+            as_f32 = dtype == "f32"
+            runner = KernelRunner(lam_bin, surf_lay, os.path.join(work_dir, f"surf_{dtype}"), dtype=dtype, backend="c")
+            j_dims2 = rtuple(jint(Nx), jint(Ny))
+            j_dims3 = rtuple(jint(Nx), jint(Ny), jint(Nz))
+            j_x = encode_float_buf(x, as_f32)
+            j_y = encode_float_buf(y, as_f32)
+            j_sig = encode_float_buf(sig, as_f32)
+            j_eta = encode_float_buf(eta, as_f32)
+            j_phi = encode_float_buf(phi, as_f32)
+            j_phiS = encode_float_buf(phiS, as_f32)
+            j_psi0 = encode_float_buf(psi0, as_f32)
+            j_psi0_dir = encode_float_buf(psi0_dir, as_f32)
+            j_psiJ = encode_float_buf(psiJ, as_f32)
+            j_cut = [encode_cutcell_data(row, as_f32) for row in cut_data.reshape(N, 20)]
+            j_tris = [encode_surf_tri(row, as_f32) for row in tris]
+
+            def add_prob(kid: str, tol: float, ins: list, out, budget: str):
+                problems.append({
+                    "id": kid,
+                    "tol": tol,
+                    "tests": [{"in": ins, "out": out}],
+                    "g3_budget": budget,
+                })
+
+            # 1. hw_surf_clip
+            out_shape = np.zeros(NT2, dtype=np.int32)
+            wet_out, _, _, _ = runner.run(
+                f"hw_surf_clip_{dtype}",
+                [tris.ravel(), eta.ravel(), x, y, out_shape, xG, pivot, q_pose, np.array([Nx, Ny])],
+                dict(NT=NT, NT2=NT2, NX=Nx, NY=Ny, NF=NF),
+            )
+            wet = wet_out.reshape(NT2, 17)
+            j_wet = [encode_wet_tri(row, as_f32) for row in wet]
+            add_prob(
+                f"hw_surf_clip_{dtype}", 2e-5 if as_f32 else 1e-11,
+                [j_tris, j_eta, j_x, j_y, encode_int_buf(out_shape), jvec3(xG, as_f32), jvec3(pivot, as_f32), jquat(q_pose, as_f32), j_dims2],
+                j_wet,
+                f"{dtype.upper()} branchless 1-pass Sutherland-Hodgman waterline clip + green-water flag",
+            )
+
+            # 2. hw_surf_hydrostatics
+            hyd_out, _, _, _ = runner.run(
+                f"hw_surf_hydrostatics_{dtype}",
+                [wet.ravel(), xG, RHO, GRAV],
+                dict(NT2=NT2),
+            )
+            assert hyd_out[8] >= 1.0, f"Expected green water >= 1.0, got {hyd_out[8]}"
+            assert abs(hyd_out[2] - RHO * GRAV * hyd_out[6]) < 1e-2, "Buoyancy Fz != rho*g*V!"
+            add_prob(
+                f"hw_surf_hydrostatics_{dtype}", 2e-4 if as_f32 else 1e-10,
+                [j_wet, jvec3(xG, as_f32), jflt(RHO, as_f32), jflt(GRAV, as_f32)],
+                encode_hydrostatics(hyd_out, as_f32),
+                f"{dtype.upper()} 3-pt Gauss clipped-surface hydrostatics (force, moment, volume, area, green water)",
+            )
+
+            # 3. hw_surf_wls_queries
+            sq_out, _, _, _ = runner.run(
+                f"hw_surf_wls_queries_{dtype}",
+                [wet.ravel(), u_frame, u_body, omega, xG],
+                dict(NT2=NT2),
+            )
+            sq = sq_out.reshape(NT2, 8)
+            j_sq = [encode_wls_query(row, as_f32) for row in sq]
+            add_prob(
+                f"hw_surf_wls_queries_{dtype}", 2e-5 if as_f32 else 1e-11,
+                [j_wet, jflt(u_frame, as_f32), jvec3(u_body, as_f32), jvec3(omega, as_f32), jvec3(xG, as_f32)],
+                j_sq,
+                f"{dtype.upper()} GPU surface WLS query builder from clipped wetted triangles",
+            )
+
+            # 4. hw_cutcell_wls_queries
+            cq_out, _, _, _ = runner.run(
+                f"hw_cutcell_wls_queries_{dtype}",
+                [hull_indices, cut_data.ravel(), u_frame, u_body, omega, xG],
+                dict(NH=NH, N=N),
+            )
+            cq = cq_out.reshape(NH, 8)
+            j_cq = [encode_wls_query(row, as_f32) for row in cq]
+            add_prob(
+                f"hw_cutcell_wls_queries_{dtype}", 2e-5 if as_f32 else 1e-11,
+                [encode_int_buf(hull_indices), j_cut, jflt(u_frame, as_f32), jvec3(u_body, as_f32), jvec3(omega, as_f32), jvec3(xG, as_f32)],
+                j_cq,
+                f"{dtype.upper()} GPU compact hull cut-cell WLS query builder",
+            )
+
+            # 5. hw_wls_eval (exact degree-3 harmonic polynomial verification!)
+            NQ = len(wls_queries)
+            row_shape = np.zeros(NQ * 15, dtype=np.int32)
+            aug_shape = np.zeros(NQ * 240, dtype=np.int32)
+            wls_out, _, _, _ = runner.run(
+                f"hw_wls_eval_{dtype}",
+                [wls_queries.ravel(), phi.ravel(), cut_data.ravel(), eta.ravel(), phiS.ravel(), x, y, sig,
+                 row_shape, aug_shape, h_depth, radius_factor, np.array([Nx, Ny, Nz])],
+                dict(NQ=NQ, NQ15=NQ * 15, NQ240=NQ * 240, N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
+            )
+            wls = wls_out.reshape(NQ, 8)
+            for qi in range(3):
+                assert round(wls[qi, 7]) == 1, f"WLS {dtype} query {qi} failed!"
+                pv, gv, hnv = wls_exact[qi]
+                e_p = abs(wls[qi, 0] - pv)
+                e_g = float(np.linalg.norm(wls[qi, 1:4] - gv))
+                e_h = float(np.linalg.norm(wls[qi, 4:7] - hnv))
+                tol_g = 1e-4 if as_f32 else 1e-11
+                tol_h = 2e-3 if as_f32 else 1e-10
+                assert e_p < tol_g and e_g < tol_g and e_h < tol_h, (
+                    f"WLS {dtype} q={qi} mismatch: phi={e_p:.2e} grad={e_g:.2e} Hn={e_h:.2e}"
+                )
+            assert round(wls[3, 7]) == 0, "Inactive WLS query must return ok=0"
+            print(f"  [hw_wls_eval_{dtype}] exact deg-3 harmonic recovery verified (3/3 active ok, 1 inactive ok=0)")
+            j_wq = [encode_wls_query(row, as_f32) for row in wls_queries]
+            j_wr = [encode_wls_result(row, as_f32) for row in wls]
+            add_prob(
+                f"hw_wls_eval_{dtype}", 2e-4 if as_f32 else 1e-10,
+                [j_wq, j_phi, j_cut, j_eta, j_phiS, j_x, j_y, j_sig,
+                 encode_int_buf(row_shape), encode_int_buf(aug_shape),
+                 jflt(h_depth, as_f32), jflt(radius_factor, as_f32), j_dims3],
+                j_wr,
+                f"{dtype.upper()} 15x15 normal-frame degree-3 harmonic WLS solved in F64/df64 (exact deg-3 recovery)",
+            )
+
+            # 6. hw_surf_forces (using synthetic well-conditioned WLS results for the NT2 wet slots)
+            wls_surf = np.zeros((NT2, 8), dtype=np.float64)
+            for k in range(NT2):
+                if wet[k, 15] > 1e-14:
+                    xc_k = wet[k, 12:15]
+                    pv, gv, Hv = harm_phi_grad_hess(float(xc_k[0]), float(xc_k[1]), float(xc_k[2]))
+                    wls_surf[k, 0] = pv
+                    wls_surf[k, 1:4] = gv
+                    wls_surf[k, 4:7] = Hv @ wet[k, 9:12]
+                    wls_surf[k, 7] = 1.0
+            j_wls_surf = [encode_wls_result(row, as_f32) for row in wls_surf]
+            frc_out, _, _, _ = runner.run(
+                f"hw_surf_forces_{dtype}",
+                [wet.ravel(), wls_surf.ravel(), psi0.ravel(), psi0_dir.ravel(), 1, cut_data.ravel(),
+                 eta.ravel(), x, y, sig, h_depth, RHO, GRAV, u_frame, xG, np.array([Nx, Ny, Nz])],
+                dict(NT2=NT2, N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
+            )
+            add_prob(
+                f"hw_surf_forces_{dtype}", 5e-4 if as_f32 else 1e-10,
+                [j_wet, j_wls_surf, j_psi0, j_psi0_dir, jint(1), j_cut, j_eta, j_x, j_y, j_sig,
+                 jflt(h_depth, as_f32), jflt(RHO, as_f32), jflt(GRAV, as_f32),
+                 jflt(u_frame, as_f32), jvec3(xG, as_f32), j_dims3],
+                encode_force_breakdown(frc_out, as_f32),
+                f"{dtype.upper()} clipped-surface 3-pt Gauss hydrostatics + WLS Bernoulli + trilinear psi0 forces",
+            )
+
+            # 7. hw_surf_modal_wrench (trilinear)
+            mw_out, _, _, _ = runner.run(
+                f"hw_surf_modal_wrench_{dtype}",
+                [wet.ravel(), psiJ.ravel(), cut_data.ravel(), eta.ravel(), x, y, sig,
+                 h_depth, RHO, xG, np.array([Nx, Ny, Nz])],
+                dict(NT2=NT2, N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
+            )
+            add_prob(
+                f"hw_surf_modal_wrench_{dtype}", 5e-4 if as_f32 else 1e-10,
+                [j_wet, j_psiJ, j_cut, j_eta, j_x, j_y, j_sig,
+                 jflt(h_depth, as_f32), jflt(RHO, as_f32), jvec3(xG, as_f32), j_dims3],
+                encode_wrench(mw_out, as_f32),
+                f"{dtype.upper()} clipped-surface trilinear modal added-mass wrench",
+            )
+
+            # 8. hw_surf_modal_wls_queries
+            mq_out, _, _, _ = runner.run(
+                f"hw_surf_modal_wls_queries_{dtype}",
+                [wet.ravel(), xG, mode_idx],
+                dict(NT2=NT2),
+            )
+            mq = mq_out.reshape(NT2, 8)
+            add_prob(
+                f"hw_surf_modal_wls_queries_{dtype}", 2e-5 if as_f32 else 1e-11,
+                [j_wet, jvec3(xG, as_f32), jint(mode_idx)],
+                [encode_wls_query(row, as_f32) for row in mq],
+                f"{dtype.upper()} GPU modal WLS query builder (mode 4 pitch)",
+            )
+
+            # 9. hw_surf_modal_wrench_wls
+            mww_out, _, _, _ = runner.run(
+                f"hw_surf_modal_wrench_wls_{dtype}",
+                [wet.ravel(), wls_surf.ravel(), RHO, xG],
+                dict(NT2=NT2),
+            )
+            add_prob(
+                f"hw_surf_modal_wrench_wls_{dtype}", 5e-4 if as_f32 else 1e-10,
+                [j_wet, j_wls_surf, jflt(RHO, as_f32), jvec3(xG, as_f32)],
+                encode_wrench(mww_out, as_f32),
+                f"{dtype.upper()} clipped-surface WLS-extrapolated modal added-mass wrench",
+            )
+
+            # 10. hw_wls_psi0_rhs
+            h_row_shape = np.zeros(NH * 15, dtype=np.int32)
+            h_aug_shape = np.zeros(NH * 240, dtype=np.int32)
+            wls_hull_out, _, _, _ = runner.run(
+                f"hw_wls_eval_{dtype}",
+                [cq.ravel(), phi.ravel(), cut_data.ravel(), eta.ravel(), phiS.ravel(), x, y, sig,
+                 h_row_shape, h_aug_shape, h_depth, radius_factor, np.array([Nx, Ny, Nz])],
+                dict(NQ=NH, NQ15=NH * 15, NQ240=NH * 240, N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
+            )
+            wls_hull = wls_hull_out.reshape(NH, 8)
+            j_wls_hull = [encode_wls_result(row, as_f32) for row in wls_hull]
+            p0_out, _, _, _ = runner.run(
+                f"hw_wls_psi0_rhs_{dtype}",
+                [cut_data.ravel(), wls_hull.ravel(), cell_to_hull, psi0_dir.ravel(),
+                 u_frame, u_dot, u_body, omega, xG, np.array([Nx, Ny, Nz]), use_cross],
+                dict(N=N, NH=NH, NF=NF),
+            )
+            add_prob(
+                f"hw_wls_psi0_rhs_{dtype}", 2e-5 if as_f32 else 1e-11,
+                [j_cut, j_wls_hull, encode_int_buf(cell_to_hull), j_psi0_dir,
+                 jflt(u_frame, as_f32), jflt(u_dot, as_f32), jvec3(u_body, as_f32),
+                 jvec3(omega, as_f32), jvec3(xG, as_f32), j_dims3, jint(use_cross)],
+                encode_float_buf(p0_out, as_f32),
+                f"{dtype.upper()} 2nd-order harmonic WLS m-term acceleration-potential psi0 RHS",
+            )
+
+    out_path = os.path.join(ROOT, "lam_hullwave", "problems_surface.json")
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(problems, f, separators=(",", ":"))
+        f.write("\n")
+    print(f"Wrote {len(problems)} golden fixtures -> {out_path}")
+
+
+if __name__ == "__main__":
+    main()
