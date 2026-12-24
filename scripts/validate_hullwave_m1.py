@@ -806,11 +806,18 @@ def run_sphere_suite(runner: KernelRunner, brick: dict, rtol: float, dtype: str)
             fluid_c[:, :, -1] = False
             phi_max_c = float(np.max(np.abs(phi_ex[fluid_c])))
             err_c = np.abs(phi_c3[fluid_c] - phi_ex[fluid_c])
+            max_err_c_pct = float(np.max(err_c) / phi_max_c * 100.0)
             print(
-                f"  [Cut-Cell a/dx={a_per_dx:2d}] max_err={np.max(err_c)/phi_max_c*100:6.3f}%  "
+                f"  [Cut-Cell a/dx={a_per_dx:2d}] max_err={max_err_c_pct:6.3f}%  "
                 f"rms={np.sqrt(np.mean(err_c**2))/phi_max_c*100:6.4f}%  pcg_iters={it_c:2d}  "
                 f"res={res_c:.2e}  sym={sym_err:.2e}  asm={asm_w:.1f}ms  flt=0x{flt_c:x}"
             )
+            sym_lim = 1e-6 if dtype == "f32" else 1e-13
+            cc_lim = {4: 2.50, 8: 0.85, 16: 0.25}[a_per_dx] if eta_amp == 0.0 else {4: 3.80, 8: 1.25, 16: 0.70}[a_per_dx]
+            assert flt_c == 0, f"Cut-Cell PCG fault 0x{flt_c:x} at a/dx={a_per_dx}, eta_amp={eta_amp}"
+            assert sym_err <= sym_lim, f"Cut-Cell symmetry {sym_err:.2e} > {sym_lim:.2e}"
+            assert it_c <= (10 if eta_amp == 0.0 else 15), f"Cut-Cell pcg_iters={it_c} exceeded bound"
+            assert max_err_c_pct <= cc_lim, f"Cut-Cell max_err={max_err_c_pct:.3f}% > {cc_lim:.2f}% at a/dx={a_per_dx}"
 
             # ---- Wall Treatment 2: Fixed-Size Ghost Rows ----
             g_geom, g_asm_w, g_asm_g, _ = runner.run(
@@ -851,11 +858,16 @@ def run_sphere_suite(runner: KernelRunner, brick: dict, rtol: float, dtype: str)
             fluid_g = (cls == 1)
             phi_max_g = float(np.max(np.abs(phi_ex[fluid_g])))
             err_g = np.abs(phi_g3[fluid_g] - phi_ex[fluid_g])
+            max_err_g_pct = float(np.max(err_g) / phi_max_g * 100.0)
             print(
-                f"  [Ghost-48 a/dx={a_per_dx:2d}] max_err={np.max(err_g)/phi_max_g*100:6.3f}%  "
+                f"  [Ghost-48 a/dx={a_per_dx:2d}] max_err={max_err_g_pct:6.3f}%  "
                 f"rms={np.sqrt(np.mean(err_g**2))/phi_max_g*100:6.4f}%  bicg_iters={it_g:2d}  "
                 f"res={res_g:.2e}  cls_proj={g_asm_w:.1f}ms  flt=0x{flt_g:x}  (NG={ng})"
             )
+            gh_lim = {4: 2.00, 8: 0.80, 16: 0.45}[a_per_dx] if eta_amp == 0.0 else {4: 3.20, 8: 1.30, 16: 0.70}[a_per_dx]
+            assert flt_g == 0, f"Ghost-48 BiCGSTAB fault 0x{flt_g:x} at a/dx={a_per_dx}, eta_amp={eta_amp}"
+            assert it_g <= (15 if eta_amp == 0.0 else 20), f"Ghost-48 bicg_iters={it_g} exceeded bound"
+            assert max_err_g_pct <= gh_lim, f"Ghost-48 max_err={max_err_g_pct:.3f}% > {gh_lim:.2f}% at a/dx={a_per_dx}"
 
 
 def run_575k_benchmark(runner: KernelRunner, sphere_brick: dict, rtol: float = 2e-7, reps: int = 5):
@@ -924,6 +936,7 @@ def run_575k_benchmark(runner: KernelRunner, sphere_brick: dict, rtol: float = 2
             return o, fl
         it_c, res_c, _, _ = find_min_iters(solve_c, apply_c, rhs_c, rtol=rtol, hi_max=30)
         print(f"  [{label}] Cut-Cell PCG:  solve={wall_c:6.2f} ms  iters={it_c:2d}  res={res_c:.2e}  flt=0x{flt_c:x}  (mg={mg_c_ms:.1f} ms, asm={asm_w:.1f} ms)")
+        assert flt_c == 0, f"{label} Cut-Cell PCG fault 0x{flt_c:x}"
 
         # Fixed-size Ghost Rows benchmark
         g_geom, g_asm_w, g_asm_g, _ = runner.run(
@@ -968,6 +981,7 @@ def run_575k_benchmark(runner: KernelRunner, sphere_brick: dict, rtol: float = 2
             return o, fl
         it_g, res_g, _, _ = find_min_iters(solve_g, apply_g, rhs_g, rtol=rtol, hi_max=30)
         print(f"  [{label}] Ghost-48 BiCG: solve={wall_g:6.2f} ms  iters={it_g:2d}  res={res_g:.2e}  flt=0x{flt_g:x}  (mg={mg_g_ms:.1f} ms, cls_proj={g_asm_w:.1f} ms, NG={ng})")
+        assert flt_g == 0, f"{label} Ghost-48 BiCG fault 0x{flt_g:x}"
 
     # Benchmark B: HullWave's stretched 25 mm Wigley grid (~578k nodes!) with a real Wigley two-level SDF brick!
     print("\n  Baking Wigley two-level SDF brick (L=2m, B=0.2m, T=0.125m, h_fine=10mm) for 578k stretched grid...")
