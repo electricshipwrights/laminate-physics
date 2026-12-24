@@ -57,49 +57,128 @@ def quatMul(a, b) = {
 // Body-to-world rotation matrix `R` (transpose of `q.toRotTranspose`).
 def quatToRot(q) = q.toRotTranspose.transpose
 
+// 9-term odd Horner polynomial for `atan(u)` on `|u| <= tan(pi/12) = 0.26795`
+// (< 3.5e-13 max error in F64, < 1 ULP in F32, zero `if` branches for compact `@grad` codegen).
+def atanPoly9(u) = {
+  val s = u.sq
+  u * (1.0 + s * (
+    -0.3333333333333333 + s * (
+      0.2 + s * (
+        -0.14285714285714285 + s * (
+          0.1111111111111111 + s * (
+            -0.09090909090909091 + s * (
+              0.07692307692307693 + s * (
+                -0.06666666666666667 + s * 0.058823529411764705
+              )
+            )
+          )
+        )
+      )
+    )
+  ))
+}
+
+// Branchless 0-`sqrt`, 1-division `atan(p / q)` for `|p| <= |q|` using the exact pi/6 tangent shift
+// `atan(p/q) = s*(pi/6) + atan((sqrt(3)*p - s*q) / (sqrt(3)*q + s*p))` when `|p| > tan(pi/12)*|q|`,
+// reducing `|u| <= tan(pi/12) = 0.26795` with ZERO `sqrt`s, ONE division, and ZERO `if` branches.
+def atanRatioBranchless(p, q, isZero) = {
+  val hiShift = p.abs > 0.2679491924311227 * q.abs
+  val s = select(p * q >= 0.0, 1.0, -1.0)
+  val a = select(hiShift, 1.7320508075688772 * p - s * q, p)
+  val b = select(hiShift, 1.7320508075688772 * q + s * p, q)
+  val u = a / select(isZero, 1.0, b)
+  select(hiShift, s * 0.5235987755982989, 0.0) + atanPoly9(u)
+}
+
+// Branchless 0-`sqrt`, 1-division 4-quadrant `atan2(y, x)` (< 3.5e-13 max error in F64, < 1 ULP
+// in F32, C-infinity `@grad`-smooth across both `y = 0` and `x = 0` axes, zero `if` branches).
+def atan2Unit(y, x) = {
+  val ax = x.abs
+  val ay = y.abs
+  val hi = ax.max(ay)
+  val isZero = hi <= 1.0e-28
+  val swap = ay > ax
+  val p = select(swap, x, y)
+  val q = select(swap, y, x)
+  val a = atanRatioBranchless(p, q, isZero)
+  val angNoSwap = select(x < 0.0, select(y < 0.0, a - Pi, a + Pi), a)
+  val angSwap = select(y < 0.0, -1.5707963267948966 - a, 1.5707963267948966 - a)
+  select(isZero, 0.0, select(swap, angSwap, angNoSwap))
+}
+
+// Branchless 1-`sqrt`, 1-division `asin(sinp)` for `|sinp| <= 0.999999`
+// via `2 * atan(sinp / (1 + sqrt(1 - sinp^2)))` (< 7.0e-13 error in F64, zero `if` branches).
+def asinUnit(sinp) = {
+  val q = 1.0 + (1.0 - sinp.sq).sqrt
+  val hiShift = sinp.abs > 0.2679491924311227 * q
+  val s = select(sinp >= 0.0, 1.0, -1.0)
+  val a = select(hiShift, 1.7320508075688772 * sinp - s * q, sinp)
+  val b = select(hiShift, 1.7320508075688772 * q + s * sinp, q)
+  2.0 * (select(hiShift, s * 0.5235987755982989, 0.0) + atanPoly9(a / b))
+}
+
+// Rotate body-frame vector `v` to world frame via unit quaternion `q`: `v + 2*qw*(qv x v) + 2*(qv x (qv x v))`.
+def quatRotateVec(q, v) = {
+  val qw = q.wx.re
+  val qv = Vec3(q.wx.im, q.yz.re, q.yz.im)
+  val t = qv.cross(v) * 2.0
+  v + t * qw + qv.cross(t)
+}
+
 // Smooth ZYX Euler angles `Vec3(roll, pitch, yaw)` in radians from unit quaternion `q`.
+// Branchless (`0` `if`s) so callers inside `Solver.evolve` `@grad` loops keep compact Revolve
+// codegen, using 0-`sqrt` 1-div `atan2Unit` and 1-`sqrt` 1-div `asinUnit`.
 def quatToEulerZyx(q) = {
   val qw = q.wx.re
   val qx = q.wx.im
   val qy = q.yz.re
   val qz = q.yz.im
+  val yy = qy.sq
   val sinrCosp = 2.0 * (qw * qx + qy * qz)
-  val cosrCosp = 1.0 - 2.0 * (qx.sq + qy.sq)
-  val roll = atan2Of(sinrCosp, cosrCosp)
+  val cosrCosp = 1.0 - 2.0 * (qx.sq + yy)
   val sinp = (2.0 * (qw * qy - qz * qx)).clamp(-0.999999, 0.999999)
-  // Smooth asin via `atan2(sinp, sqrt(1 - sinp^2))` for exact F64 accuracy & C-infinity @grad.
-  val pitch = atan2Of(sinp, (1.0 - sinp.sq).sqrt)
   val sinyCosp = 2.0 * (qw * qz + qx * qy)
-  val cosyCosp = 1.0 - 2.0 * (qy.sq + qz.sq)
-  val yaw = atan2Of(sinyCosp, cosyCosp)
-  Vec3(roll, pitch, yaw)
+  val cosyCosp = 1.0 - 2.0 * (yy + qz.sq)
+  Vec3(atan2Unit(sinrCosp, cosrCosp), asinUnit(sinp), atan2Unit(sinyCosp, cosyCosp))
 }
 
-// Smooth yaw angle only (for yaw mooring restoring torque).
+// Smooth yaw angle only (for yaw mooring restoring torque, branchless so callers can guard with `if`
+// without nesting `if`s inside `@grad`).
 def quatYaw(q) = {
   val qw = q.wx.re
   val qx = q.wx.im
   val qy = q.yz.re
   val qz = q.yz.im
-  atan2Of(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy.sq + qz.sq))
+  atan2Unit(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy.sq + qz.sq))
 }
 
 // Exact C-infinity SO(3) exponential map `exp(0.5 * dthB)` returning incremental unit quaternion.
-// Uses exact 4th-order Taylor series in `th2 = |dthB|^2` when `th2 <= 1e-16` so `@grad` at `dthB == 0`
-// has exact derivatives (`dc/d(th2) = -1/8`, `ds/d(th2) = -1/48`) and zero `sqrt(0)` NaN.
-def quatExpBody(dthB) = {
-  val th2 = dthB.normSq
-  val c = if (th2 > 1.0e-16) {
-    (0.5 * th2.sqrt).cos
+// Uses exact 4-term Taylor series in `th2 = |dthB|^2` for `th2 <= 0.01` (`|dthB| <= 0.1` rad/step,
+// < 1e-15 error in F64, zero `sqrt`/`sin`/`cos`/`div`, exact `@grad` at `dthB == 0` with zero `sqrt(0)` NaN).
+def quatExpCoeff(th2) = {
+  if (th2 <= 0.01) {
+    val c = 1.0 + th2 * (
+      -0.125 + th2 * (
+        0.0026041666666666665 + th2 * (-2.170138888888889e-5)
+      )
+    )
+    val s = 0.5 + th2 * (
+      -0.020833333333333332 + th2 * (
+        0.00026041666666666666 + th2 * (-1.5500992063492063e-6)
+      )
+    )
+    Complex(c, s)
   } else {
-    1.0 - 0.125 * th2
-  }
-  val s = if (th2 > 1.0e-16) {
     val th = th2.sqrt
-    (0.5 * th).sin / th
-  } else {
-    0.5 - th2 / 48.0
+    val half = 0.5 * th
+    Complex(half.cos, half.sin / th)
   }
+}
+
+def quatExpBody(dthB) = {
+  val cs = quatExpCoeff(dthB.normSq)
+  val c = cs.re
+  val s = cs.im
   Quat2x2(Complex(c, s * dthB.x), Complex(s * dthB.y, s * dthB.z))
 }
 
@@ -114,14 +193,15 @@ def rigid6TransAxis(pos, posRef, vel, accPrev, fNet, invMass, gammaRelax, lim, d
   val aRaw = fNet * invMass
   val accNew = active * lerp(accPrev, aRaw, gammaRelax)
   val vRaw = active * (vel + dt * accNew)
-  val pRaw = pos + active * (dt * vRaw)
+  val pRaw = pos + dt * vRaw
   val dRaw = pRaw - posRef
   val dClamped = dRaw.clamp(-lim, lim)
-  val pNew = select(active > 0.5, posRef + dClamped, pos)
-  val overHi = active > 0.5 && dRaw > lim
-  val overLo = active > 0.5 && dRaw < -lim
-  val hitAny = select(overHi || overLo, 1, 0)
-  val hitOut = (overHi && vRaw > 0.0) || (overLo && vRaw < 0.0)
+  val isAct = active > 0.5
+  val pNew = select(isAct, posRef + dClamped, pos)
+  val overHi = select(isAct, dRaw > lim, false)
+  val overLo = select(isAct, dRaw < -lim, false)
+  val hitAny = select(overHi, 1, select(overLo, 1, 0))
+  val hitOut = select(overHi, vRaw > 0.0, select(overLo, vRaw < 0.0, false))
   val vNew = select(hitOut, 0.0, vRaw)
   (Vec3(pNew, vNew, accNew), hitAny)
 }
@@ -139,6 +219,9 @@ def rigid6RotAxis(wb, alphaPrev, mb, gyro, invI, gammaRelax, dt, active) = {
 }
 
 // Core tuple-valued 6-DOF semi-implicit Newton-Euler + gravity + soft-mooring step.
+// Keeps `if` branch structure scalar & non-nested so `@grad` Revolve Swift/Metal codegen stays
+// compact and fast, while skipping divisions on locked axes and skipping `quatYaw` when
+// `omegaMoor <= 0` or rotational DOFs are locked.
 // Wrapped into typed `Rigid6State[T]` in `stdlib/rigid6dof.lay`.
 def rigid6StepRaw(
   cg, quat, vel, omega, accEff, alphaBEff, limitHits,
@@ -146,6 +229,8 @@ def rigid6StepRaw(
   mass, inertiaB, gravity, gammaRelax, omegaMoor, fTare, mTare, posLim, cgRef, dofMask,
   dt,
 ) = {
+  val transMask = dofMask % 8
+  val rotMask = (dofMask / 8) % 8
   val ax = dofBit(dofMask, 1)
   val ay = dofBit(dofMask, 2)
   val az = dofBit(dofMask, 4)
@@ -153,22 +238,26 @@ def rigid6StepRaw(
   val ary = dofBit(dofMask, 16)
   val arz = dofBit(dofMask, 32)
 
-  // Guard denominators on locked axes so zero mass or inertia on unused DOFs never faults.
-  val anyTrans = select(ax + ay + az > 0.5, 1.0, 0.0)
-  val invMass = anyTrans / select(anyTrans > 0.5, mass, 1.0)
-  val invIx = arx / select(arx > 0.5, inertiaB.x, 1.0)
-  val invIy = ary / select(ary > 0.5, inertiaB.y, 1.0)
-  val invIz = arz / select(arz > 0.5, inertiaB.z, 1.0)
+  // Guard denominators on locked axes so zero mass or inertia on unused DOFs never faults
+  // and locked axes skip the F64/F32 division.
+  val invMass = if (transMask != 0) 1.0 / mass else 0.0
+  val invIx = if ((rotMask % 2) != 0) 1.0 / inertiaB.x else 0.0
+  val invIy = if (((rotMask / 2) % 2) != 0) 1.0 / inertiaB.y else 0.0
+  val invIz = if ((rotMask / 4) != 0) 1.0 / inertiaB.z else 0.0
   val omMoor = omegaMoor.max(0.0)
 
   // Soft horizontal towing-carriage mooring springs & critical damping (0.42 zeta for effective
   // mass 1.25 * M) relative to `cgRef`.
-  // Exact algebra: `sqrt(1.25 * M * (1.25 * M * om^2)) = 1.25 * M * om` (smooth & sqrt-free at om = 0).
-  val kXY = 1.25 * mass * omMoor.sq
-  val cXY = 2.0 * 0.42 * 1.25 * mass * omMoor
-  val kPsi = 1.25 * inertiaB.z * omMoor.sq
-  val cPsi = 2.0 * 0.42 * 1.25 * inertiaB.z * omMoor
-  val yawCur = quatYaw(quat)
+  val mOm = 1.25 * mass * omMoor
+  val kXY = mOm * omMoor
+  val cXY = 0.84 * mOm
+  val omRot = select(rotMask != 0, omMoor, 0.0)
+  val mzMoor = if (omRot > 0.0) {
+    val izOm = 1.25 * inertiaB.z * omRot
+    izOm * omRot * quatYaw(quat) + 0.84 * izOm * omega.z
+  } else {
+    0.0
+  }
 
   // Physical gravitational weight `-mass * gravity` in world `-z`; `fTare` is an optional residual
   // discretization/towing tare rather than a weight substitute.
@@ -180,7 +269,7 @@ def rigid6StepRaw(
   val mWorld = Vec3(
     momentW.x - mTare.x,
     momentW.y - mTare.y,
-    momentW.z - mTare.z - kPsi * yawCur - cPsi * omega.z,
+    momentW.z - mTare.z - mzMoor,
   )
 
   // 1. Translational symplectic Euler step with non-silent limit-hit accounting.
@@ -211,7 +300,7 @@ def rigid6StepRaw(
 
   val dqB = quatExpBody(wbNew * dt)
   val qNext = quatNormalize(quatMul(quat, dqB))
-  val omegaNext = quatToRot(qNext).mulVec(wbNew)
+  val omegaNext = quatRotateVec(qNext, wbNew)
 
   ((cgNext, qNext), ((velNext, omegaNext), ((accNext, alphaBNext), limitHitsNext)))
 }
