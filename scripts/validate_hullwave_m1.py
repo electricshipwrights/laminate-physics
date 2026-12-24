@@ -292,7 +292,8 @@ def build_wls_row_qr(pts, cls, xB, nB, xG, i0, j0, k0, dx, dy, dz, radius_factor
             Rv *= 1.5
             continue
         if len(idxs) > max_k:
-            order = np.argsort(r2_v)[:max_k]
+            flat_key = (idxs[:, 0] * Ny + idxs[:, 1]) * Nz + idxs[:, 2]
+            order = np.lexsort((flat_key, np.round(r2_v, 7)))[:max_k]
             idxs = idxs[order]
             r2_v = r2_v[order]
             dvec_v = dvec_v[order]
@@ -549,7 +550,7 @@ def assemble_ghost_system_from_geom(
                     else:
                         lin = ci * nyz + cj * Nz + ck
                         row_dict[lin] = row_dict.get(lin, 0.0) - bl * row_scale * bw
-        items = list(row_dict.items())[:k_max]
+        items = sorted(row_dict.items())[:k_max]
         for m_i, (lin, val) in enumerate(items):
             g_idx[r_idx, m_i] = lin
             g_val[r_idx, m_i] = val
