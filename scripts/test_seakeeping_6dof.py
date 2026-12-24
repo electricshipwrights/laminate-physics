@@ -633,7 +633,7 @@ def test_generated_c99_and_metal_host_templates_compile(work_dir: str):
     for i in range(n_stages):
         stub_lines.append(
             f"void lam_mod_c_{i}(int32_t n, const float* src, const float* tail, float* dst, uint32_t* flt) "
-            f"{{ (void)tail; (void)flt; memcpy(dst, src, (size_t)n * 13 * sizeof(float)); }}"
+            f"{{ (void)tail; (void)flt; memcpy(dst, src, (size_t)n * 17 * sizeof(float)); }}"
         )
     stub_lines.append(
         f"void lam_mod_c_{n_stages}(int32_t n, const float* src, const float* tail, float* out, uint32_t* flt) {{"
@@ -664,9 +664,9 @@ def test_generated_c99_and_metal_host_templates_compile(work_dir: str):
         subprocess.run([*clang, "-O2", "-fobjc-arc", "-fsyntax-only", m_craft_path], check=True)
 
     # Prepare tiny binary input buffer:
-    in_floats = 13 * tiny_grid["n_cells"] + rsw.TAIL_FLOATS
+    in_floats = rsw.CELL_FLOATS * tiny_grid["n_cells"] + rsw.TAIL_FLOATS
     buf = np.zeros(in_floats, dtype=np.float32)
-    tail = buf[13 * tiny_grid["n_cells"]:]
+    tail = buf[rsw.CELL_FLOATS * tiny_grid["n_cells"]:]
     tail[0], tail[1], tail[2] = 4.0, 4.0, 4.0
     tail[3] = 0.005  # dt
     tail[4] = 0.05   # dx

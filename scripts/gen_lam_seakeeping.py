@@ -3,43 +3,19 @@
 64-bit Reference Oracle & Deterministic 3D Fixture Generator for `lam_seakeeping/seakeeping.lay`
 (generates `lam_seakeeping/problems.json` only; `.lam`/`.lay` sources are hand-written).
 
-3D 6-DOF Two-Phase Free-Surface Seakeeping Solver (2-Pass Zalesak-MULES + 3D CICSAM VOF +
-Analytic 3D SE(3) Quaternion Wigley/Chine Hull SDF Smooth Cut-Cell Apertures + Implicit Brinkman 6-DOF FSI +
-Directional Oblique 2nd-Order Stokes Wave-Maker / Absorbing Beach + 8-Scalar 6-Wrench Gauss-Green Reducer).
+3D 6-DOF Two-Phase Free-Surface Seakeeping Solver (2-Pass Volume-Fraction-Aware Zalesak-MULES +
+3D CICSAM VOF + Analytic 3D SE(3) Quaternion Wigley/Chine Hull SDF 5x5 Sampled Cut-Cell Face
+Openings + 2nd-Order TVD Lax-Wendroff Momentum + Vreman/Spalding Wall Law + Directional Oblique
+2nd-Order Stokes Wave-Maker / Absorbing Beach + Exact FVM-Telescoping 6-Wrench Reducer).
 
-All 17 Fixtures in `lam_seakeeping/problems.json`:
-  - 12 base kernels generated directly in this script (`sk0_sdf_hull`, `sk0_sdf_brick_hull`,
-    `sk0_sdf_brick_craft`, `sk1a_cicsam_limiters`, `sk1b_cicsam_advance`, `sk2_mom_sa_predict`,
-    `sk3_prgh_rhs_init`, `sk4_prgh_poisson`, `sk4_prgh_poisson_pcg`, `sk5_vel_correct`,
-    `sk5_vof_vel_step`, `sk6_forces_moments`).
-  - 5 two-level sparse-fine/coarse SDF + FSI / 6-DOF kernels (`sk0_sdf_two_level_hull`,
-    `sk0_sdf_two_level_craft`, `sk_evolve_two_level_fsi_f64`, `sk_step_two_level_6dof_f64`,
-    `sk_evolve_two_level_6dof_f64`) generated via shared builders from
-    `scripts/gen_two_level_vof_seakeeping_fixtures.py` so running this script never drops them.
-
-Multi-Script Fixture Generation Workflow (SDF / VOF / Seakeeping):
-  - `lam_seakeeping/problems.json`: run `python3 scripts/gen_lam_seakeeping.py` (generates all 15
-    problems), or `python3 scripts/gen_two_level_vof_seakeeping_fixtures.py` to refresh only the
-    two-level problems in both `lam_seakeeping/problems.json` and `lam_vof/problems.json`.
-  - `lam_vof/problems.json`: run `python3 scripts/gen_lam_vof.py` (generates all 3 problems,
-    including `vof3_evolve_two_level_f64` via `gen_two_level_vof_seakeeping_fixtures.py`).
-  - `lam_sdf_brick/problems.json`: requires Node.js + a built sibling `../network-surface` checkout:
-      1. `node --import ../network-surface/scripts/ts-loader.mjs scripts/gen_sdf_brick_fixtures.mjs`
-      2. `python3 scripts/gen_two_level_sdf_fixtures.py`
-
-Cell Layout (13 floats):
-  Cell = ( ((alpha, nu_t), (chi, bc)), ( (x, (y, z)), ((u, (v, w)), (p_rgh, (p_prev, rhs))) ) )
-
-Irregular Sea (`sea` argument of sk1b..sk5, appended after `cfg`; 161 floats):
-  Sea = ( enable, Arr[ ((amp, (kx, ky)), (omega0, phase)), 32 ] )   -- linear Airy components summed in wave-maker cells
-
-Cfg Layout (31 floats):
-  Cfg = ( (Sim6, Wave6), Hull19 )
-    Sim6   = ( (dt, dx), ( (u_inf, c_alpha), (omega_j, beta_hb) ) )
-    Wave6  = ( ( (wave_amp, (wave_kx, wave_ky)), (wave_omega0, wave_phase) ), water_depth_h )
-    Hull19 = ( ( ((L_hull, B_hull), (T_draft, F_deck)), (chine_blend, eps_sdf) ),
-               ( ((x_cg, (y_cg, z_cg)), ((qw, qx), (qy, qz))),
-                 ((vx_cg, (vy_cg, vz_cg)), (wx, (wy, wz))) ) )
+Cell Layout (17 floats):
+  Cell = (((Complex(alpha, nu_t), bc), Complex(phi, chi)), (pos, (vel, (Vec3(p_rgh, p_prev, rhs), open))))
+  Tuple indices:
+    0: alpha, 1: nu_t, 2: bc, 3: phi, 4: chi,
+    5: x, 6: y, 7: z,
+    8: u, 9: v, 10: w,
+    11: p_rgh, 12: p_prev, 13: rhs,
+    14: open_x, 15: open_y, 16: open_z
 """
 import json
 import math
@@ -122,11 +98,14 @@ def j_cfg(cfg):
 
 
 def j_cell(c):
-    alpha, nu_t, chi, bc, x, y, z, u, v, w, p_rgh, p_prev, rhs = [float(val) for val in c]
-    meta4 = jpair(jpair(alpha, nu_t), jpair(chi, bc))
+    alpha, nu_t, bc, phi, chi, x, y, z, u, v, w, p_rgh, p_prev, rhs, ox, oy, oz = [float(val) for val in c]
+    meta3 = jpair(jpair(alpha, nu_t), bc)
+    left = jpair(meta3, jpair(phi, chi))
     pos3 = jpair(x, jpair(y, z))
-    dyn6 = jpair(jpair(u, jpair(v, w)), jpair(p_rgh, jpair(p_prev, rhs)))
-    return jpair(meta4, jpair(pos3, dyn6))
+    vel3 = jpair(u, jpair(v, w))
+    p3 = jpair(p_rgh, jpair(p_prev, rhs))
+    open3 = jpair(ox, jpair(oy, oz))
+    return jpair(left, jpair(pos3, jpair(vel3, jpair(p3, open3))))
 
 
 def clamp_py(x, lo, hi):
@@ -169,16 +148,44 @@ def sp_out_of(bc):
     return is_fluid_dom_of(bc) * clamp_py(-bc, 0.0, 1.0)
 
 
-def face_open_vof(c_l, c_r):
-    return is_fluid_dom_of(c_l[3]) * is_fluid_dom_of(c_r[3]) * clamp_py(1.0 - 0.5 * (c_l[2] + c_r[2]), 0.0, 1.0)
+def sk_is_act_phi(phi, bc, dx):
+    if is_fluid_dom_of(bc) > 0.5:
+        return 1.0 if phi > -0.45 * dx else 0.0
+    return not_wall_of(bc)
 
 
-def face_open_p(c_l, c_r):
-    return not_wall_of(c_l[3]) * not_wall_of(c_r[3]) * clamp_py(1.0 - 0.5 * (c_l[2] + c_r[2]), 0.0, 1.0)
+def sk_is_act(c, dx):
+    return sk_is_act_phi(c[3], c[2], dx)
 
 
-def face_hull_ap(c_l, c_r):
-    return not_wall_of(c_l[3]) * not_wall_of(c_r[3]) * (1.0 - clamp_py(1.0 - 0.5 * (c_l[2] + c_r[2]), 0.0, 1.0))
+def sk_cell_vol_frac(chi):
+    return max(1.0 - chi, 0.10)
+
+
+def sk_open(c_l, ax):
+    return c_l[14 + ax]
+
+
+def sk_face_open_vof(c_l, c_r, dx, ax):
+    a_l = is_fluid_dom_of(c_l[2]) * sk_is_act(c_l, dx)
+    a_r = is_fluid_dom_of(c_r[2]) * sk_is_act(c_r, dx)
+    return a_l * a_r * sk_open(c_l, ax)
+
+
+def sk_face_open_p(c_l, c_r, dx, ax):
+    a_l = not_wall_of(c_l[2]) * sk_is_act(c_l, dx)
+    a_r = not_wall_of(c_r[2]) * sk_is_act(c_r, dx)
+    return a_l * a_r * sk_open(c_l, ax)
+
+
+def sk_face_hull_ap(c_l, c_r, dx, ax):
+    op_tank = not_wall_of(c_l[2]) * not_wall_of(c_r[2])
+    return op_tank - sk_face_open_p(c_l, c_r, dx, ax)
+
+
+def sk_smoothstep_chi(phi, eps_sdf):
+    sig = clamp_py(0.5 - phi / (2.0 * eps_sdf), 0.0, 1.0)
+    return sig * sig * (3.0 - 2.0 * sig)
 
 
 def shift3d_grid(grid, dims, delta):
@@ -208,16 +215,8 @@ def hull_body_vel_py(x, y, z, cfg):
     )
 
 
-def hull_sdf_chi_py(x, y, z, cfg):
-    L_h, B_h, T_h, F_h, chine, eps_sdf = cfg[12:18]
-    x_cg, y_cg, z_cg = cfg[18], cfg[19], cfg[20]
-    qw, qx, qy, qz = cfg[21:25]
-    r1, r2, r3 = quat_to_rot_transpose(qw, qx, qy, qz)
-    dx_r, dy_r, dz_r = x - x_cg, y - y_cg, z - z_cg
-    xb = r1[0] * dx_r + r1[1] * dy_r + r1[2] * dz_r
-    yb = r2[0] * dx_r + r2[1] * dy_r + r2[2] * dz_r
-    zb = r3[0] * dx_r + r3[1] * dy_r + r3[2] * dz_r
-
+def hull_sdf_phi_body_py(xb, yb, zb, cfg):
+    L_h, B_h, T_h, F_h, chine = cfg[12:17]
     half_L = 0.5 * L_h
     hx = clamp_py(xb, -half_L, half_L)
     hz = clamp_py(zb, -T_h, F_h)
@@ -238,9 +237,67 @@ def hull_sdf_chi_py(x, y, z, cfg):
     d_skin = (abs(yb) - yh) / math.sqrt(1.0 + hy_x * hy_x + hy_z * hy_z)
     out_sq = max(d_skin, 0.0) ** 2 + max(dx_box, 0.0) ** 2 + max(dz_box, 0.0) ** 2
     in_neg = min(max(d_skin, max(dx_box, dz_box)), 0.0)
-    phi = math.sqrt(out_sq) + in_neg
-    sig = clamp_py(0.5 - phi / (2.0 * eps_sdf), 0.0, 1.0)
-    return sig * sig * (3.0 - 2.0 * sig)
+    return math.sqrt(out_sq) + in_neg
+
+
+def hull_sdf_phi_py(x, y, z, cfg):
+    x_cg, y_cg, z_cg = cfg[18], cfg[19], cfg[20]
+    qw, qx, qy, qz = cfg[21:25]
+    r1, r2, r3 = quat_to_rot_transpose(qw, qx, qy, qz)
+    dx_r, dy_r, dz_r = x - x_cg, y - y_cg, z - z_cg
+    xb = r1[0] * dx_r + r1[1] * dy_r + r1[2] * dz_r
+    yb = r2[0] * dx_r + r2[1] * dy_r + r2[2] * dz_r
+    zb = r3[0] * dx_r + r3[1] * dy_r + r3[2] * dz_r
+    return hull_sdf_phi_body_py(xb, yb, zb, cfg)
+
+
+def hull_sdf_chi_py(x, y, z, cfg):
+    return sk_smoothstep_chi(hull_sdf_phi_py(x, y, z, cfg), cfg[17])
+
+
+def sample_hull_open_py(x, y, z, y_next, bc, phi, cfg):
+    dx = cfg[1]
+    fl_dom = is_fluid_dom_of(bc)
+    if fl_dom <= 0.5 or phi >= 1.25 * dx:
+        return (1.0, 1.0, 1.0)
+    if phi <= -1.25 * dx:
+        return (0.0, 0.0, 0.0)
+    y_face = 0.5 * (y + y_next) if y_next > y else y + 0.5 * dx
+    acc = [0.0, 0.0, 0.0]
+    d_in_table = (0.0, -0.2, 0.2, -0.4, 0.4)
+    for n in range(75):
+        ax = n // 25
+        r = n % 25
+        u_out = ((r // 5) - 2) * 0.2 * dx
+        d_in = d_in_table[r % 5] * dx
+        if ax == 0:
+            px, py, pz = x + 0.5 * dx, y + d_in, z + u_out
+        elif ax == 1:
+            px, py, pz = x + u_out, y_face, z + d_in
+        else:
+            px, py, pz = x + u_out, y + d_in, z + 0.5 * dx
+        ph = hull_sdf_phi_py(px, py, pz, cfg)
+        acc[ax] += clamp_py(0.5 + ph * (5.0 / dx), 0.0, 1.0)
+    return (acc[0] * 0.04, acc[1] * 0.04, acc[2] * 0.04)
+
+
+def sample_fn_open_py(pos, bc, phi, dx, phi_fn):
+    fl_dom = is_fluid_dom_of(bc)
+    if fl_dom <= 0.5 or phi >= 1.05 * dx:
+        return (1.0, 1.0, 1.0)
+    if phi <= -1.05 * dx:
+        return (0.0, 0.0, 0.0)
+    acc = [0.0, 0.0, 0.0]
+    for n in range(75):
+        ax = n // 25
+        r = n % 25
+        u = ((r // 5) - 2) * 0.2
+        v = ((r % 5) - 2) * 0.2
+        off = (0.5, u, v) if ax == 0 else ((u, 0.5, v) if ax == 1 else (u, v, 0.5))
+        pt = (pos[0] + off[0] * dx, pos[1] + off[1] * dx, pos[2] + off[2] * dx)
+        ph = phi_fn(pt)
+        acc[ax] += clamp_py(0.5 + ph * (5.0 / dx), 0.0, 1.0)
+    return (acc[0] * 0.04, acc[1] * 0.04, acc[2] * 0.04)
 
 
 SEA_K = 32  # Must match `type SkSea = (F32, Arr[SkWaveComp, 32])` in seakeeping.lay
@@ -330,27 +387,27 @@ def stokes_wave_py(x, y, z, cfg, sea=SEA_OFF, sp_in=1.0):
     return a_wave, a_calm, (u_wave, v_wave, w_wave), prgh_wave
 
 
-def apply_vel_bc_py(vel, chi, bc, x, y, z, cz_m_vel, cfg, sea=SEA_OFF):
-    u_inf = cfg[2]
-    ub = hull_body_vel_py(x, y, z, cfg)
-    _, _, vel_wave, _ = stokes_wave_py(x, y, z, cfg, sea, sp_in_of(bc))
-    vel_calm = (u_inf, 0.0, 0.0)
-    chi_in = max(0.0, 2.0 * chi - 1.0)
-    b_wt = 25.0 * chi_in * chi_in
+def apply_vel_bc_py(vel, phi, bc, x, y, z, cz_m_vel, cfg, sea=SEA_OFF):
+    if bc < -1.75:
+        return cz_m_vel
+    if bc <= -1.125:
+        return (0.0, 0.0, 0.0)
+    dx, u_inf = cfg[1], cfg[2]
+    v1 = hull_body_vel_py(x, y, z, cfg) if phi <= -0.45 * dx else vel
     w_in = sp_in_of(bc)
+    if w_in > 0.0:
+        _, _, vel_wave, _ = stokes_wave_py(x, y, z, cfg, sea, w_in)
+        v2 = tuple(lerp_py(v1[k], vel_wave[k], w_in) for k in range(3))
+    else:
+        v2 = v1
     w_out = sp_out_of(bc)
-    fl = is_fluid_dom_of(bc)
-    atm = is_atm_of(bc)
-    res = []
-    for k in range(3):
-        v1 = (vel[k] + b_wt * ub[k]) / (1.0 + b_wt)
-        v2 = lerp_py(v1, vel_wave[k], w_in)
-        v3 = lerp_py(v2, vel_calm[k], w_out)
-        res.append(v3 * fl + cz_m_vel[k] * atm)
-    return res[0], res[1], res[2]
+    if w_out > 0.0:
+        vel_calm = (u_inf, 0.0, 0.0)
+        return tuple(lerp_py(v2[k], vel_calm[k], w_out) for k in range(3))
+    return v2
 
 
-def compute_sk_gsq_grid(grid, dims):
+def compute_sk_gsq_grid(grid, dims, dx):
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nm = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
     np_ = [shift3d_grid(grid, dims, d) for d in axes]
@@ -360,8 +417,8 @@ def compute_sk_gsq_grid(grid, dims):
         s = 0.0
         for ax in range(3):
             cm, cp = nm[ax][i], np_[ax][i]
-            am = lerp_py(a_c, cm[0], face_open_vof(cm, c))
-            ap = lerp_py(a_c, cp[0], face_open_vof(c, cp))
+            am = lerp_py(a_c, cm[0], sk_face_open_vof(cm, c, dx, ax))
+            ap = lerp_py(a_c, cp[0], sk_face_open_vof(c, cp, dx, ax))
             da = 0.5 * (ap - am)
             s += da * da
         gsq.append(s)
@@ -369,22 +426,19 @@ def compute_sk_gsq_grid(grid, dims):
 
 
 def sk_cicsam_east_fluxes_py(c_ll, gsq_l, c_l, c_r, gsq_r, c_rr, axis_idx, dt, dx, c_alpha):
-    a_l, _, _, _, _, _, z_l, u_l, v_l, w_l, p_l, _, _ = c_l
-    a_r, _, _, _, _, _, z_r, u_r, v_r, w_r, p_r, _, _ = c_r
-    vel_l = (u_l, v_l, w_l)[axis_idx]
-    vel_r = (u_r, v_r, w_r)[axis_idx]
-    a_ll = lerp_py(a_l, c_ll[0], face_open_vof(c_ll, c_l))
-    a_rr = lerp_py(a_r, c_rr[0], face_open_vof(c_r, c_rr))
-    open_vof = face_open_vof(c_l, c_r)
-    dom_open = is_fluid_dom_of(c_l[3]) * is_fluid_dom_of(c_r[3])
-    lam = (0.5 * dt) / dx
+    a_l, z_l, p_l = c_l[0], c_l[7], c_l[11]
+    a_r, z_r, p_r = c_r[0], c_r[7], c_r[11]
+    vel_l = c_l[8 + axis_idx]
+    vel_r = c_r[8 + axis_idx]
+    a_ll = lerp_py(a_l, c_ll[0], sk_face_open_vof(c_ll, c_l, dx, axis_idx))
+    a_rr = lerp_py(a_r, c_rr[0], sk_face_open_vof(c_r, c_rr, dx, axis_idx))
+    open_vof = sk_face_open_vof(c_l, c_r, dx, axis_idx)
     rho_l, rho_r = rho_of(a_l), rho_of(a_r)
     beta_f = 2.0 / (rho_l + rho_r)
     gz_f = 0.5 * (gz_of(z_l) + gz_of(z_r))
     dp_bf = (p_r - p_l) - gz_f * (rho_r - rho_l)
-    phi_raw = (0.5 * (vel_l + vel_r) - (2.0 * lam) * beta_f * dp_bf) * dom_open
-    phi_unit = clamp_py(lam * phi_raw, -0.165, 0.165) * dom_open
-    phi_lam = phi_unit * open_vof
+    phi_raw = (0.5 * (vel_l + vel_r) - (dt / dx) * beta_f * dp_bf) * open_vof
+    phi_lam = clamp_py(((0.5 * dt) / dx) * phi_raw, -0.165, 0.165)
     pos = phi_lam >= 0.0
     donor = a_l if pos else a_r
     accep = a_r if pos else a_l
@@ -414,11 +468,14 @@ def sk_cicsam_east_fluxes_py(c_ll, gsq_l, c_l, c_r, gsq_r, c_rr, axis_idx, dt, d
 
 
 def oracle_sk0_sdf_hull(grid, dims, cfg):
+    yp_grid = shift3d_grid(grid, dims, (0, 1, 0))
     out = []
-    for c in grid:
-        alpha, nu_t, _, bc, x, y, z, u, v, w, p_rgh, p_prev, rhs = c
-        chi_new = hull_sdf_chi_py(x, y, z, cfg) * is_fluid_dom_of(bc)
-        out.append((alpha, nu_t, chi_new, bc, x, y, z, u, v, w, p_rgh, p_prev, rhs))
+    for c, c_yp in zip(grid, yp_grid):
+        alpha, nu_t, bc, _, _, x, y, z, u, v, w, p_rgh, p_prev, rhs, _, _, _ = c
+        phi = hull_sdf_phi_py(x, y, z, cfg)
+        chi_new = sk_smoothstep_chi(phi, cfg[17]) * is_fluid_dom_of(bc)
+        ox, oy, oz = sample_hull_open_py(x, y, z, c_yp[6], bc, phi, cfg)
+        out.append((alpha, nu_t, bc, phi, chi_new, x, y, z, u, v, w, p_rgh, p_prev, rhs, ox, oy, oz))
     return out
 
 
@@ -429,12 +486,12 @@ def oracle_sk1a_cicsam_limiters(grid, dims, cfg):
     nbr_p1 = [shift3d_grid(grid, dims, d) for d in axes]
     nbr_m2 = [shift3d_grid(grid, dims, (-2 * d[0], -2 * d[1], -2 * d[2])) for d in axes]
     nbr_p2 = [shift3d_grid(grid, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
-    gsq = compute_sk_gsq_grid(grid, dims)
+    gsq = compute_sk_gsq_grid(grid, dims, dx)
     gsq_m1 = [shift3d_grid(gsq, dims, (-d[0], -d[1], -d[2])) for d in axes]
     gsq_p1 = [shift3d_grid(gsq, dims, d) for d in axes]
     out = []
     for idx, c in enumerate(grid):
-        alpha, nu_t, chi, bc, x, y, z, u, v, w, p_rgh, _, _ = c
+        alpha, nu_t, bc, phi, chi, x, y, z, u, v, w, p_rgh, _, _, ox, oy, oz = c
         div_upw = p_in = p_out = 0.0
         for ax in range(3):
             fe_u, fe_a = sk_cicsam_east_fluxes_py(
@@ -446,11 +503,42 @@ def oracle_sk1a_cicsam_limiters(grid, dims, cfg):
             div_upw += (fe_u - fw_u)
             p_in += max(0.0, -fe_a) + max(0.0, fw_a)
             p_out += max(0.0, fe_a) + max(0.0, -fw_a)
-        a_upw = alpha - div_upw
-        r_pos = min(1.0, max(0.0, 1.0 - a_upw) / (p_in + 1e-12))
-        r_neg = min(1.0, max(0.0, a_upw) / (p_out + 1e-12))
-        out.append((alpha, nu_t, chi, bc, x, y, z, u, v, w, p_rgh, r_pos, r_neg))
+        vf = sk_cell_vol_frac(chi)
+        a_upw = alpha - div_upw / vf
+        r_pos = min(1.0, max(0.0, 1.0 - a_upw) * vf / (p_in + 1e-12))
+        r_neg = min(1.0, max(0.0, a_upw) * vf / (p_out + 1e-12))
+        out.append((alpha, nu_t, bc, phi, chi, x, y, z, u, v, w, p_rgh, r_pos, r_neg, ox, oy, oz))
     return out
+
+
+def sk_alpha_substep_py(a_cur, a_nbr_m, a_nbr_p, c, cm, cp, div_tot, div_phi, cfg, sea):
+    bc = c[2]
+    if bc <= -1.125:
+        return 0.0
+    dx = cfg[1]
+    phi, chi, x, y, z = c[3], c[4], c[5], c[6], c[7]
+    vol_frac = sk_cell_vol_frac(chi)
+    a_adv = clamp_py(a_cur - (div_tot - a_cur * div_phi) / vol_frac, 0.0, 1.0)
+    a_calm = clamp_py(0.5 - z / dx, 0.0, 1.0)
+    if phi <= -0.45 * dx:
+        ws = wa = 0.0
+        for ax in range(3):
+            wm = is_fluid_dom_of(cm[ax][2]) * sk_is_act(cm[ax], dx) * clamp_py(1.0 - cm[ax][4], 0.0, 1.0)
+            wp = is_fluid_dom_of(cp[ax][2]) * sk_is_act(cp[ax], dx) * clamp_py(1.0 - cp[ax][4], 0.0, 1.0)
+            ws += wm + wp
+            wa += wm * a_nbr_m[ax] + wp * a_nbr_p[ax]
+        a_ext = (wa / max(ws, 1e-5)) if ws > 1e-5 else a_calm
+    else:
+        a_ext = a_adv
+    sp_in = sp_in_of(bc)
+    if sp_in > 0.0:
+        a_wave, _, _, _ = stokes_wave_py(x, y, z, cfg, sea, sp_in)
+        a_sp1 = lerp_py(a_ext, a_wave, sp_in)
+    else:
+        a_sp1 = a_ext
+    sp_out = sp_out_of(bc)
+    a_sp2 = lerp_py(a_sp1, a_calm, sp_out) if sp_out > 0.0 else a_sp1
+    return clamp_py(a_sp2, 0.0, 1.0)
 
 
 def oracle_sk1b_cicsam_advance(grid, dims, cfg, sea=SEA_OFF):
@@ -460,113 +548,249 @@ def oracle_sk1b_cicsam_advance(grid, dims, cfg, sea=SEA_OFF):
     nbr_p1 = [shift3d_grid(grid, dims, d) for d in axes]
     nbr_m2 = [shift3d_grid(grid, dims, (-2 * d[0], -2 * d[1], -2 * d[2])) for d in axes]
     nbr_p2 = [shift3d_grid(grid, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
-    gsq = compute_sk_gsq_grid(grid, dims)
+    gsq = compute_sk_gsq_grid(grid, dims, dx)
     gsq_m1 = [shift3d_grid(gsq, dims, (-d[0], -d[1], -d[2])) for d in axes]
     gsq_p1 = [shift3d_grid(gsq, dims, d) for d in axes]
     out = []
     for idx, c in enumerate(grid):
-        alpha, nu_t, chi, bc, x, y, z, u, v, w, p_rgh, r_pos, r_neg = c
+        alpha, nu_t, bc, phi, chi, x, y, z, u, v, w, p_rgh, r_pos, r_neg, ox, oy, oz = c
         div_tot = 0.0
         for ax in range(3):
-            cp, cm = nbr_p1[ax][idx], nbr_m1[ax][idx]
+            cp_c, cm_c = nbr_p1[ax][idx], nbr_m1[ax][idx]
             fe_u, fe_a = sk_cicsam_east_fluxes_py(
-                cm, gsq[idx], c, cp, gsq_p1[ax][idx], nbr_p2[ax][idx], ax, dt, dx, c_alpha
+                cm_c, gsq[idx], c, cp_c, gsq_p1[ax][idx], nbr_p2[ax][idx], ax, dt, dx, c_alpha
             )
-            lam_e = min(r_neg, cp[11]) if fe_a >= 0.0 else min(cp[12], r_pos)
+            lam_e = min(r_neg, cp_c[12]) if fe_a >= 0.0 else min(cp_c[13], r_pos)
             fw_u, fw_a = sk_cicsam_east_fluxes_py(
-                nbr_m2[ax][idx], gsq_m1[ax][idx], cm, c, gsq[idx], cp, ax, dt, dx, c_alpha
+                nbr_m2[ax][idx], gsq_m1[ax][idx], cm_c, c, gsq[idx], cp_c, ax, dt, dx, c_alpha
             )
-            lam_w = min(cm[12], r_pos) if fw_a >= 0.0 else min(r_neg, cm[11])
+            lam_w = min(cm_c[13], r_pos) if fw_a >= 0.0 else min(r_neg, cm_c[12])
             div_tot += (fe_u + lam_e * fe_a) - (fw_u + lam_w * fw_a)
-        vol_frac = max(1.0 - chi, 0.05)
-        a_adv = clamp_py(alpha - div_tot / vol_frac, 0.0, 1.0)
-        w0 = is_fluid_dom_of(bc) * (1.0 - chi + 1e-4)
-        ws = w0 + 1e-6
-        wa = w0 * alpha
-        for ax in range(3):
-            cm, cp = nbr_m1[ax][idx], nbr_p1[ax][idx]
-            wm = is_fluid_dom_of(cm[3]) * (1.0 - cm[2] + 1e-4)
-            wp = is_fluid_dom_of(cp[3]) * (1.0 - cp[2] + 1e-4)
-            ws += wm + wp
-            wa += wm * cm[0] + wp * cp[0]
-        a_wet_ext = wa / ws
-        s_solid = clamp_py((chi - 0.95) * 20.0, 0.0, 1.0)
-        w_ext = s_solid * s_solid * (3.0 - 2.0 * s_solid)
-        a_ext = lerp_py(a_adv, a_wet_ext, w_ext)
-        a_wave, a_calm, _, _ = stokes_wave_py(x, y, z, cfg, sea, sp_in_of(bc))
-        a_sp1 = lerp_py(a_ext, a_wave, sp_in_of(bc))
-        a_sp2 = lerp_py(a_sp1, a_calm, sp_out_of(bc))
-        a_new = clamp_py(a_sp2, 0.0, 1.0) * is_fluid_dom_of(bc)
-        out.append((a_new, nu_t, chi, bc, x, y, z, u, v, w, p_rgh, r_pos, r_neg))
+        cm = [nbr_m1[ax][idx] for ax in range(3)]
+        cp = [nbr_p1[ax][idx] for ax in range(3)]
+        a_new = sk_alpha_substep_py(alpha, [m[0] for m in cm], [p[0] for p in cp], c, cm, cp, div_tot, 0.0, cfg, sea)
+        out.append((a_new, nu_t, bc, phi, chi, x, y, z, u, v, w, p_rgh, r_pos, r_neg, ox, oy, oz))
     return out
+
+
+def spalding_yplus_deriv_py(u_plus, kappa=0.41, inv_e=1.0 / 9.8):
+    up = max(u_plus, 0.0)
+    ku = min(kappa * up, 25.0)
+    ku2 = ku * ku
+    ku3 = ku * ku2
+    ku4 = ku2 * ku2
+    if ku < 0.1:
+        exc = (ku4 / 24.0) * (1.0 + ku * (0.2 + ku / 30.0))
+        dexc = (ku3 / 6.0) * (1.0 + ku * (0.25 + ku * 0.05))
+    else:
+        eku = math.exp(ku)
+        exc = max(0.0, eku - (1.0 + ku + 0.5 * ku2 + ku3 / 6.0))
+        dexc = max(0.0, eku - (1.0 + ku + 0.5 * ku2))
+    return up + inv_e * exc, 1.0 + (kappa * inv_e) * dexc, exc
+
+
+def spalding_wall_law_py(u_tan, y_wall, nu_mol, kappa=0.41, inv_e=1.0 / 9.8):
+    e_val = 1.0 / inv_e
+    inv_k = 1.0 / kappa
+    nu_safe = max(nu_mol, 1e-12)
+    y_safe = max(y_wall, 1e-12)
+    u_pos = max(u_tan, 0.0)
+    rey = (u_pos * y_safe) / nu_safe
+    if rey <= 0.0:
+        u_plus = 0.0
+    else:
+        u_visc = math.sqrt(rey)
+        u_rough = max(1.0, inv_k * math.log(1.0 + e_val * rey * 0.05))
+        u_log = max(1.0, inv_k * math.log(1.0 + e_val * (rey / u_rough)))
+        u_plus = min(u_visc, u_log)
+        for _ in range(6):
+            yp, dyp, _ = spalding_yplus_deriv_py(u_plus, kappa, inv_e)
+            u_plus = clamp_py(u_plus - (u_plus * yp - rey) / max(yp + u_plus * dyp, 1e-12), 0.0, 60.0)
+    y_plus, _, exc = spalding_yplus_deriv_py(u_plus, kappa, inv_e)
+    u_tau = (nu_safe * y_plus) / y_safe
+    nu_t_wall = (nu_safe * (inv_e * exc) / max(u_plus, 1e-12)) if u_plus > 1e-12 else 0.0
+    return u_tau, nu_t_wall
+
+
+def sk_spalding_wall_py(c, cm, cp, cfg, nu_mol):
+    dx = cfg[1]
+    bc = c[2]
+    phi = c[3]
+    gx = cp[0][3] - cm[0][3]
+    gy = cp[1][3] - cm[1][3]
+    gz = cp[2][3] - cm[2][3]
+    inv_g = 1.0 / math.sqrt(gx * gx + gy * gy + gz * gz + 1e-12)
+    n_hat = (gx * inv_g, gy * inv_g, gz * inv_g)
+    cx = (1.0 if (cm[0][3] <= 0.0 or sk_open(cm[0], 0) < 0.5) else 0.0) + (1.0 if (cp[0][3] <= 0.0 or sk_open(c, 0) < 0.5) else 0.0)
+    cy = (1.0 if (cm[1][3] <= 0.0 or sk_open(cm[1], 1) < 0.5) else 0.0) + (1.0 if (cp[1][3] <= 0.0 or sk_open(c, 1) < 0.5) else 0.0)
+    cz = (1.0 if (cm[2][3] <= 0.0 or sk_open(cm[2], 2) < 0.5) else 0.0) + (1.0 if (cp[2][3] <= 0.0 or sk_open(c, 2) < 0.5) else 0.0)
+    d_area = (cx * abs(n_hat[0]) + cy * abs(n_hat[1]) + cz * abs(n_hat[2])) * (dx * dx) if phi > 0.0 else 0.0
+
+    if is_fluid_dom_of(bc) > 0.5 and phi > -0.45 * dx and d_area > 0.0:
+        w_sum = 0.0
+        u_out = [0.0, 0.0, 0.0]
+        y_out = 0.0
+        for ax in range(3):
+            cn = cp[ax] if n_hat[ax] >= 0.0 else cm[ax]
+            p_out = cn[3]
+            bc_out = cn[2]
+            if is_fluid_dom_of(bc_out) > 0.5 and p_out > phi and p_out > 0.25 * dx:
+                w = n_hat[ax] * n_hat[ax]
+                w_sum += w
+                u_out[0] += cn[8] * w
+                u_out[1] += cn[9] * w
+                u_out[2] += cn[10] * w
+                y_out += p_out * w
+        if w_sum > 1e-6:
+            u_ref = (u_out[0] / w_sum, u_out[1] / w_sum, u_out[2] / w_sum)
+            y_ref = y_out / w_sum
+        else:
+            u_ref = (c[8], c[9], c[10])
+            y_ref = max(phi, 0.5 * dx)
+
+        ub = hull_body_vel_py(c[5], c[6], c[7], cfg)
+        u_rel = (u_ref[0] - ub[0], u_ref[1] - ub[1], u_ref[2] - ub[2])
+        n_len = math.sqrt(n_hat[0] ** 2 + n_hat[1] ** 2 + n_hat[2] ** 2 + 1e-24)
+        nh = (n_hat[0] / n_len, n_hat[1] / n_len, n_hat[2] / n_len)
+        vn = u_rel[0] * nh[0] + u_rel[1] * nh[1] + u_rel[2] * nh[2]
+        u_tan_vec = (u_rel[0] - nh[0] * vn, u_rel[1] - nh[1] * vn, u_rel[2] - nh[2] * vn)
+        u_tan_sq = u_tan_vec[0] ** 2 + u_tan_vec[1] ** 2 + u_tan_vec[2] ** 2
+        u_tan_mag = math.sqrt(u_tan_sq + 1e-24) if u_tan_sq > 1e-24 else 0.0
+        inv_ut = (1.0 / max(u_tan_mag, 1e-12)) if u_tan_mag > 1e-12 else 0.0
+        t_hat = (u_tan_vec[0] * inv_ut, u_tan_vec[1] * inv_ut, u_tan_vec[2] * inv_ut)
+        u_tau, nu_t_wall = spalding_wall_law_py(u_tan_mag, y_ref, nu_mol)
+        return u_tau, nu_t_wall, d_area, n_hat, t_hat
+    return 0.0, 0.0, 0.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+
+
+def vreman_ratio_py(du_d):
+    # du_d[ax][ci] = d(u_ci)/d(x_ax), matching Mat3(g0, g1, g2) where rows are g0, g1, g2
+    # gradU.transpose has rows r0 = (du/dx, du/dy, du/dz), r1 = (dv/dx, ...), r2 = (dw/dx, ...)
+    aa = sum(du_d[ax][ci] ** 2 for ax in range(3) for ci in range(3)) + 1e-12
+    # B_beta for gradU^T: b_ij = sum_k gradU^T[k,i] * gradU^T[k,j] = sum_ci du_d[i][ci] * du_d[j][ci]
+    # Wait: check stdlib/turbulence.lam vremanBInv(gradU.transpose)!
+    # In stdlib/turbulence.lam: vremanBInv(g) takes rows (g.r0, g.r1, g.r2):
+    # b00 = g.r0.normSq, b11 = g.r1.normSq, b22 = g.r2.normSq, b01 = g.r0.dot(g.r1), ...
+    # For g = Mat3(g0, g1, g2).transpose: g.r_ci = (du_d[0][ci], du_d[1][ci], du_d[2][ci])
+    r = [[du_d[0][ci], du_d[1][ci], du_d[2][ci]] for ci in range(3)]
+    b00 = sum(x * x for x in r[0])
+    b11 = sum(x * x for x in r[1])
+    b22 = sum(x * x for x in r[2])
+    b01 = sum(r[0][k] * r[1][k] for k in range(3))
+    b02 = sum(r[0][k] * r[2][k] for k in range(3))
+    b12 = sum(r[1][k] * r[2][k] for k in range(3))
+    bb = max(0.0, b00 * b11 - b01 * b01 + b00 * b22 - b02 * b02 + b11 * b22 - b12 * b12)
+    return math.sqrt(bb / aa + 1e-24) * 0.07225
+
+
+def tvd_lw_face_scalar_py(q_l, q_r, dup_pos, dup_neg, u_fn, w_f):
+    pos = u_fn >= 0.0
+    q_d = q_l if pos else q_r
+    d_dn = (q_r - q_l) if pos else (q_l - q_r)
+    d_up = dup_pos if pos else dup_neg
+    s = 1.0 if d_up >= 0.0 else -1.0
+    a = s * d_up
+    b = max(0.0, s * d_dn)
+    return q_d + w_f * s * ((a * b) / (a + b + 1e-8))
 
 
 def oracle_sk2_mom_sa_predict(grid, dims, cfg, sea=SEA_OFF):
     dt, dx = cfg[0], cfg[1]
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
-    nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
-    nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
+    nbr_m1 = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    nbr_p1 = [shift3d_grid(grid, dims, d) for d in axes]
+    nbr_m2 = [shift3d_grid(grid, dims, (-2 * d[0], -2 * d[1], -2 * d[2])) for d in axes]
+    nbr_p2 = [shift3d_grid(grid, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
     inv_dx, inv_2dx, inv_dx2 = 1.0 / dx, 0.5 / dx, 1.0 / (dx * dx)
+    dt_over_dx = dt * inv_dx
+    dv = dx * dx * dx
     out = []
     for idx, c in enumerate(grid):
-        alpha, nu_t, chi, bc, x, y, z, u, v, w, p_rgh, p_prev, rhs = c
-        fl = is_fluid_dom_of(bc) * (1.0 - chi)
+        alpha, nu_t, bc, phi, chi, x, y, z, u, v, w, p_rgh, p_prev, rhs, ox, oy, oz = c
+        cm1 = [nbr_m1[ax][idx] for ax in range(3)]
+        cp1 = [nbr_p1[ax][idx] for ax in range(3)]
+        cm2 = [nbr_m2[ax][idx] for ax in range(3)]
+        cp2 = [nbr_p2[ax][idx] for ax in range(3)]
+        if bc <= -1.125:
+            vel_out = (cm1[2][8], cm1[2][9], cm1[2][10]) if bc < -1.75 else (0.0, 0.0, 0.0)
+            out.append((alpha, 0.0, bc, phi, chi, x, y, z, vel_out[0], vel_out[1], vel_out[2], p_rgh, p_prev, rhs, ox, oy, oz))
+            continue
+        fl_act = 1.0 if phi > -0.45 * dx else 0.0
+        pore = clamp_py(1.0 - chi, 0.0, 1.0)
         rho_c = rho_of(alpha)
         vel_c = (u, v, w)
-        cm = [nbr_m[ax][idx] for ax in range(3)]
-        cp = [nbr_p[ax][idx] for ax in range(3)]
-        op_m = [face_open_p(cm[ax], c) for ax in range(3)]
-        op_p = [face_open_p(c, cp[ax]) for ax in range(3)]
+        op_m1 = [sk_face_open_p(cm1[ax], c, dx, ax) for ax in range(3)]
+        op_p1 = [sk_face_open_p(c, cp1[ax], dx, ax) for ax in range(3)]
+        op_m2 = [sk_face_open_p(cm2[ax], cm1[ax], dx, ax) for ax in range(3)]
+        op_p2 = [sk_face_open_p(cp1[ax], cp2[ax], dx, ax) for ax in range(3)]
+
         grad_a_sq = lap_nu = adv_nu = 0.0
         du_d = []
         for ax in range(3):
-            da = (cp[ax][0] - cm[ax][0]) * inv_2dx
+            a_m = lerp_py(alpha, cm1[ax][0], op_m1[ax])
+            a_p = lerp_py(alpha, cp1[ax][0], op_p1[ax])
+            da = (a_p - a_m) * inv_2dx
             grad_a_sq += da * da
-            nm_nu = lerp_py(nu_t, cm[ax][1], op_m[ax])
-            np_nu = lerp_py(nu_t, cp[ax][1], op_p[ax])
+            nm_nu = lerp_py(nu_t, cm1[ax][1], op_m1[ax])
+            np_nu = lerp_py(nu_t, cp1[ax][1], op_p1[ax])
             lap_nu += (np_nu + nm_nu - 2.0 * nu_t) * inv_dx2
             va = vel_c[ax]
             dnu_upw = (nu_t - nm_nu) if va >= 0.0 else (np_nu - nu_t)
             adv_nu += va * dnu_upw * inv_dx
-            vm_vec = (cm[ax][7], cm[ax][8], cm[ax][9])
-            vp_vec = (cp[ax][7], cp[ax][8], cp[ax][9])
+            vm_vec = (cm1[ax][8], cm1[ax][9], cm1[ax][10])
+            vp_vec = (cp1[ax][8], cp1[ax][9], cp1[ax][10])
             du_d.append(
-                tuple((lerp_py(vel_c[ci], vp_vec[ci], op_p[ax]) - lerp_py(vel_c[ci], vm_vec[ci], op_m[ax])) * inv_2dx for ci in range(3))
+                tuple((lerp_py(vel_c[ci], vp_vec[ci], op_p1[ax]) - lerp_py(vel_c[ci], vm_vec[ci], op_m1[ax])) * inv_2dx for ci in range(3))
             )
         dudx, dvdx, dwdx = du_d[0]
         dudy, dvdy, dwdy = du_d[1]
         dudz, dvdz, dwdz = du_d[2]
         s2 = 2.0 * (dudx * dudx + dvdy * dvdy + dwdz * dwdz) + (dudy + dvdx) ** 2 + (dudz + dwdx) ** 2 + (dvdz + dwdy) ** 2
         s_mag = math.sqrt(s2 + 1e-12)
+        nu_vreman = (dx * dx) * vreman_ratio_py(du_d)
         fs_damp = 1.0 / (1.0 + 0.5 * (dx * dx) * grad_a_sq)
         nu_mol = mu_of(alpha) / rho_c
         nu_cap = max(0.0, 0.08 * (dx * dx) / dt - nu_mol)
+        u_tau, nu_t_wall, d_area, _, t_hat = sk_spalding_wall_py(c, cm1, cp1, cfg, nu_mol)
         nu_dest = 0.0625 * (nu_t * nu_t) * inv_dx2
         nu_raw = nu_t + dt * (0.1355 * s_mag * nu_t * fs_damp + 1.5 * (nu_mol + nu_t) * lap_nu - adv_nu - nu_dest)
-        sgs_floor = min(max(1e-6, (0.16 * dx) ** 2 * s_mag * fs_damp), nu_cap)
-        nu_new = clamp_py(nu_raw, sgs_floor, nu_cap) * fl
+        sgs_floor = min(max(1e-6, max(nu_vreman, nu_t_wall) * fs_damp), nu_cap)
+        nu_new = clamp_py(nu_raw, sgs_floor, nu_cap) * fl_act * pore
         mu_c = mu_of(alpha) + rho_c * nu_new
-        mu_m = [(mu_of(cm[ax][0]) + rho_of(cm[ax][0]) * cm[ax][1]) for ax in range(3)]
-        mu_p = [(mu_of(cp[ax][0]) + rho_of(cp[ax][0]) * cp[ax][1]) for ax in range(3)]
-        vel_pred = []
-        for ci in range(3):
-            qc = vel_c[ci]
-            adv_q = visc_f = 0.0
-            for ax in range(3):
-                qm = lerp_py(qc, cm[ax][7 + ci], op_m[ax])
-                qp = lerp_py(qc, cp[ax][7 + ci], op_p[ax])
-                va = vel_c[ax]
-                dq_upw = (qc - qm) if va >= 0.0 else (qp - qc)
-                adv_q += va * dq_upw * inv_dx
-                muf_p = ((2.0 * mu_c * mu_p[ax]) / (mu_c + mu_p[ax] + 1e-12)) * op_p[ax]
-                muf_m = ((2.0 * mu_c * mu_m[ax]) / (mu_c + mu_m[ax] + 1e-12)) * op_m[ax]
-                fp = muf_p * (cp[ax][7 + ci] - qc) * inv_dx
-                fm = muf_m * (qc - cm[ax][7 + ci]) * inv_dx
-                visc_f += (fp - fm)
-            vel_pred.append(qc + dt * (-adv_q + (visc_f * inv_dx / rho_c)))
-        cz_m_vel = (cm[2][7], cm[2][8], cm[2][9])
-        u_out, v_out, w_out = apply_vel_bc_py(vel_pred, chi, bc, x, y, z, cz_m_vel, cfg, sea)
-        out.append((alpha, nu_new, chi, bc, x, y, z, u_out, v_out, w_out, p_rgh, p_prev, rhs))
+
+        adv_tot = [0.0, 0.0, 0.0]
+        visc_tot = [0.0, 0.0, 0.0]
+        for ax in range(3):
+            rho_m, rho_p = rho_of(cm1[ax][0]), rho_of(cp1[ax][0])
+            qm2 = (cm2[ax][8], cm2[ax][9], cm2[ax][10])
+            qm1 = (cm1[ax][8], cm1[ax][9], cm1[ax][10])
+            qp1 = (cp1[ax][8], cp1[ax][9], cp1[ax][10])
+            qp2 = (cp2[ax][8], cp2[ax][9], cp2[ax][10])
+            ufw = tuple((qm1[ci] * rho_m + vel_c[ci] * rho_c) / (rho_m + rho_c) for ci in range(3))
+            ufe = tuple((vel_c[ci] * rho_c + qp1[ci] * rho_p) / (rho_c + rho_p) for ci in range(3))
+            cw3 = min(1.0, (abs(ufw[0]) + abs(ufw[1]) + abs(ufw[2])) * dt_over_dx)
+            ce3 = min(1.0, (abs(ufe[0]) + abs(ufe[1]) + abs(ufe[2])) * dt_over_dx)
+            u_wn = ufw[ax] * op_m1[ax]
+            w_wf = (1.0 - cw3) * op_m1[ax]
+            u_en = ufe[ax] * op_p1[ax]
+            w_ef = (1.0 - ce3) * op_p1[ax]
+            mu_m = mu_of(cm1[ax][0]) + rho_m * cm1[ax][1]
+            mu_p = mu_of(cp1[ax][0]) + rho_p * cp1[ax][1]
+            muf_p = ((2.0 * mu_c * mu_p) / (mu_c + mu_p + 1e-12)) * op_p1[ax]
+            muf_m = ((2.0 * mu_c * mu_m) / (mu_c + mu_m + 1e-12)) * op_m1[ax]
+            for ci in range(3):
+                qw = tvd_lw_face_scalar_py(qm1[ci], vel_c[ci], (qm1[ci] - qm2[ci]) * op_m2[ax], (vel_c[ci] - qp1[ci]) * op_p1[ax], u_wn, w_wf)
+                qe = tvd_lw_face_scalar_py(vel_c[ci], qp1[ci], (vel_c[ci] - qm1[ci]) * op_m1[ax], (qp1[ci] - qp2[ci]) * op_p2[ax], u_en, w_ef)
+                adv_tot[ci] += ((qe - vel_c[ci]) * u_en + (vel_c[ci] - qw) * u_wn) * inv_dx
+                visc_tot[ci] += ((qp1[ci] - vel_c[ci]) * muf_p - (vel_c[ci] - qm1[ci]) * muf_m) * inv_dx
+
+        vel_pred = [
+            vel_c[ci] + dt * (visc_tot[ci] * inv_dx / rho_c - adv_tot[ci]) + t_hat[ci] * (-(u_tau * u_tau) * d_area * dt / dv)
+            for ci in range(3)
+        ]
+        cz_m_vel = (cm1[2][8], cm1[2][9], cm1[2][10])
+        u_out, v_out, w_out = apply_vel_bc_py(vel_pred, phi, bc, x, y, z, cz_m_vel, cfg, sea)
+        out.append((alpha, nu_new, bc, phi, chi, x, y, z, u_out, v_out, w_out, p_rgh, p_prev, rhs, ox, oy, oz))
     return out
 
 
@@ -577,76 +801,89 @@ def oracle_sk3_prgh_rhs_init(grid, dims, cfg, sea=SEA_OFF):
     nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
     out = []
     for idx, c in enumerate(grid):
-        alpha, nu_t, chi, bc, x, y, z, us, vs, ws, p_rgh, _, _ = c
-        fl_dom = is_fluid_dom_of(bc)
+        alpha, nu_t, bc, phi, chi, x, y, z, us, vs, ws, p_rgh, _, _, ox, oy, oz = c
+        if bc <= -1.125:
+            out.append((alpha, nu_t, bc, phi, chi, x, y, z, us, vs, ws, 0.0, 0.0, 0.0, ox, oy, oz))
+            continue
+        fl_act = 1.0 if phi > -0.45 * dx else 0.0
         rho_c, gz_c = rho_of(alpha), gz_of(z)
         vel_c = (us, vs, ws)
         ub_c = hull_body_vel_py(x, y, z, cfg)
         div_uf = 0.0
         for ax in range(3):
             cm, cp = nbr_m[ax][idx], nbr_p[ax][idx]
-            op_p, op_m = face_open_p(c, cp), face_open_p(cm, c)
-            hap_p, hap_m = face_hull_ap(c, cp), face_hull_ap(cm, c)
+            op_p, op_m = sk_face_open_p(c, cp, dx, ax), sk_face_open_p(cm, c, dx, ax)
+            hap_p, hap_m = sk_face_hull_ap(c, cp, dx, ax), sk_face_hull_ap(cm, c, dx, ax)
             rho_p, rho_m = rho_of(cp[0]), rho_of(cm[0])
             bp, bm = (2.0 / (rho_c + rho_p)) * op_p, (2.0 / (rho_c + rho_m)) * op_m
-            gzf_p, gzf_m = 0.5 * (gz_c + gz_of(cp[6])), 0.5 * (gz_of(cm[6]) + gz_c)
-            ub_p = hull_body_vel_py(cp[4], cp[5], cp[6], cfg)
-            ub_m = hull_body_vel_py(cm[4], cm[5], cm[6], cfg)
-            uf_east = 0.5 * (vel_c[ax] + cp[7 + ax]) * op_p + dt * bp * gzf_p * (rho_p - rho_c) / dx + hap_p * 0.5 * (ub_c[ax] + ub_p[ax])
-            uf_west = 0.5 * (cm[7 + ax] + vel_c[ax]) * op_m + dt * bm * gzf_m * (rho_c - rho_m) / dx + hap_m * 0.5 * (ub_m[ax] + ub_c[ax])
+            gzf_p, gzf_m = 0.5 * (gz_c + gz_of(cp[7])), 0.5 * (gz_of(cm[7]) + gz_c)
+            ub_p = hull_body_vel_py(cp[5], cp[6], cp[7], cfg)
+            ub_m = hull_body_vel_py(cm[5], cm[6], cm[7], cfg)
+            uf_east = 0.5 * (vel_c[ax] + cp[8 + ax]) * op_p + dt * bp * gzf_p * (rho_p - rho_c) / dx + hap_p * 0.5 * (ub_c[ax] + ub_p[ax])
+            uf_west = 0.5 * (cm[8 + ax] + vel_c[ax]) * op_m + dt * bm * gzf_m * (rho_c - rho_m) / dx + hap_m * 0.5 * (ub_m[ax] + ub_c[ax])
             div_uf += (uf_east - uf_west)
-        rhs_new = (dx / dt) * div_uf * fl_dom
-        _, _, _, prgh_wave = stokes_wave_py(x, y, z, cfg, sea, sp_in_of(bc))
-        p_sp1 = lerp_py(p_rgh, prgh_wave, sp_in_of(bc))
-        p_sp2 = lerp_py(p_sp1, 0.0, sp_out_of(bc))
-        p_clean = p_sp2 * fl_dom * (1.0 - chi)
-        out.append((alpha, nu_t, chi, bc, x, y, z, us, vs, ws, p_clean, p_clean, rhs_new))
+        rhs_new = (dx / dt) * div_uf * fl_act
+        sp_in = sp_in_of(bc)
+        if sp_in > 0.0:
+            _, _, _, prgh_wave = stokes_wave_py(x, y, z, cfg, sea, sp_in)
+            p_sp1 = lerp_py(p_rgh, prgh_wave, sp_in)
+        else:
+            p_sp1 = p_rgh
+        sp_out = sp_out_of(bc)
+        p_sp2 = p_sp1 * (1.0 - sp_out) if sp_out > 0.0 else p_sp1
+        p_clean = p_sp2 * fl_act
+        out.append((alpha, nu_t, bc, phi, chi, x, y, z, us, vs, ws, p_clean, p_clean, rhs_new, ox, oy, oz))
     return out
 
 
 def oracle_sk4_prgh_poisson(grid, dims, cfg, sea=SEA_OFF):
-    omega_j, beta_hb = cfg[4], cfg[5]
+    dx, omega_j, beta_hb = cfg[1], cfg[4], cfg[5]
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
     nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
     out = []
     for idx, c in enumerate(grid):
-        alpha, nu_t, chi, bc, x, y, z, us, vs, ws, p_rgh, p_prev, rhs = c
-        fl_dom = is_fluid_dom_of(bc)
+        alpha, nu_t, bc, phi, chi, x, y, z, us, vs, ws, p_rgh, p_prev, rhs, ox, oy, oz = c
+        if bc <= -1.125 or phi <= -0.45 * dx:
+            out.append((alpha, nu_t, bc, phi, chi, x, y, z, us, vs, ws, 0.0, p_rgh, rhs, ox, oy, oz))
+            continue
         rho_c = rho_of(alpha)
         b_tot = 1e-9
         p_weighted = 0.0
         for ax in range(3):
             cm, cp = nbr_m[ax][idx], nbr_p[ax][idx]
-            bp = (2.0 / (rho_c + rho_of(cp[0]))) * face_open_p(c, cp)
-            bm = (2.0 / (rho_c + rho_of(cm[0]))) * face_open_p(cm, c)
+            bp = (2.0 / (rho_c + rho_of(cp[0]))) * sk_face_open_p(c, cp, dx, ax)
+            bm = (2.0 / (rho_c + rho_of(cm[0]))) * sk_face_open_p(cm, c, dx, ax)
             b_tot += (bp + bm)
-            p_weighted += bp * cp[10] + bm * cm[10]
+            p_weighted += bp * cp[11] + bm * cm[11]
         p_star = (p_weighted - rhs) / b_tot
         p_jac = lerp_py(p_rgh, p_star, omega_j)
         p_hb = p_jac + beta_hb * (p_jac - p_prev)
-        _, _, _, prgh_wave = stokes_wave_py(x, y, z, cfg, sea, sp_in_of(bc))
-        p_sp1 = lerp_py(p_hb, prgh_wave, 0.5 * sp_in_of(bc))
-        p_sp2 = lerp_py(p_sp1, 0.0, 0.5 * sp_out_of(bc))
-        active = fl_dom * (1.0 if chi < 0.999 else 0.0)
-        p_next = p_sp2 * active
-        out.append((alpha, nu_t, chi, bc, x, y, z, us, vs, ws, p_next, p_rgh, rhs))
+        sp_in = sp_in_of(bc)
+        if sp_in > 0.0:
+            _, _, _, prgh_wave = stokes_wave_py(x, y, z, cfg, sea, sp_in)
+            p_sp1 = lerp_py(p_hb, prgh_wave, 0.5 * sp_in)
+        else:
+            p_sp1 = p_hb
+        sp_out = sp_out_of(bc)
+        p_next = p_sp1 * (1.0 - 0.5 * sp_out) if sp_out > 0.0 else p_sp1
+        out.append((alpha, nu_t, bc, phi, chi, x, y, z, us, vs, ws, p_next, p_rgh, rhs, ox, oy, oz))
     return out
 
 
 def oracle_sk4_prgh_poisson_pcg(grid, dims, cfg, sea=SEA_OFF):
-    """
-    Exact 64-bit direct solve of the SPD cut-cell variable-density `p_rgh` elliptic system solved by
-    `sk4_prgh_poisson_pcg`, including exact Jacobi fixed-point wave-maker (`spIn -> prghWave`) and
-    beach (`spOut -> 0`) Robin penalties in the operator/RHS and automatic reference-cell pinning
-    on pure-Neumann closed tanks.
-    """
     nx, ny, nz = dims
     n = nx * ny * nz
+    dx = cfg[1]
     omega_eff = max((1.0 + cfg[5]) * cfg[4], 0.1)
     eps_reg = 1e-9
-    active = [is_fluid_dom_of(c[3]) * (1.0 if c[2] < 0.999 else 0.0) for c in grid]
-    nbr_offsets = ((-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1))
+    active = [is_fluid_dom_of(c[2]) * (1.0 if c[3] > -0.45 * dx else 0.0) for c in grid]
+    # (dx_i, dy_i, dz_i, ax, is_plus)
+    nbr_specs = (
+        (-1, 0, 0, 0, False), (1, 0, 0, 0, True),
+        (0, -1, 0, 1, False), (0, 1, 0, 1, True),
+        (0, 0, -1, 2, False), (0, 0, 1, 2, True),
+    )
 
     diag_extra = [0.0] * n
     rhs_sp = [0.0] * n
@@ -663,21 +900,22 @@ def oracle_sk4_prgh_poisson_pcg(grid, dims, cfg, sea=SEA_OFF):
                 rho_c = rho_of(c[0])
                 b_sum = 0.0
                 ext_i = 0.0
-                for dx_i, dy_i, dz_i in nbr_offsets:
+                for dx_i, dy_i, dz_i, ax, is_plus in nbr_specs:
                     jdx = (((ix + dx_i) % nx) * ny + ((iy + dy_i) % ny)) * nz + ((iz + dz_i) % nz)
                     cn = grid[jdx]
-                    bf = (2.0 / (rho_c + rho_of(cn[0]))) * face_open_p(c, cn)
+                    op_f = sk_face_open_p(c, cn, dx, ax) if is_plus else sk_face_open_p(cn, c, dx, ax)
+                    bf = (2.0 / (rho_c + rho_of(cn[0]))) * op_f
                     b_sum += bf
                     if active[jdx] < 0.5:
                         ext_i += bf
                 b_face_sum[idx] = b_sum
-                sp_in = sp_in_of(c[3])
+                sp_in = sp_in_of(c[2])
                 w_in = 0.5 * sp_in
-                w_out = 0.5 * sp_out_of(c[3])
+                w_out = 0.5 * sp_out_of(c[2])
                 c_k = (1.0 - w_out) * (1.0 - w_in)
                 b_tot = b_sum + eps_reg
                 gamma = ((1.0 - c_k) / (c_k * omega_eff)) * b_tot
-                _, _, _, prgh_wave = stokes_wave_py(c[4], c[5], c[6], cfg, sea, sp_in)
+                _, _, _, prgh_wave = stokes_wave_py(c[5], c[6], c[7], cfg, sea, sp_in)
                 diag_extra[idx] = gamma
                 rhs_sp[idx] = (w_in / ((1.0 - w_in) * omega_eff)) * b_tot * prgh_wave
                 total_ext += ext_i + gamma
@@ -693,7 +931,7 @@ def oracle_sk4_prgh_poisson_pcg(grid, dims, cfg, sea=SEA_OFF):
                 break
     active_eff = [0.0 if (is_closed and idx == pin_idx) else active[idx] for idx in range(n)]
     n_act = max(sum(active), 1.0)
-    rhs_raw = [(-grid[idx][12] + rhs_sp[idx]) * active[idx] for idx in range(n)]
+    rhs_raw = [(-grid[idx][13] + rhs_sp[idx]) * active[idx] for idx in range(n)]
     rhs_mean = sum(rhs_raw) / n_act
 
     A = np.zeros((n, n), dtype=np.float64)
@@ -710,11 +948,11 @@ def oracle_sk4_prgh_poisson_pcg(grid, dims, cfg, sea=SEA_OFF):
                 c = grid[idx]
                 rho_c = rho_of(c[0])
                 b_sum = eps_reg + diag_extra[idx]
-                for dx_i, dy_i, dz_i in nbr_offsets:
+                for dx_i, dy_i, dz_i, ax, is_plus in nbr_specs:
                     jdx = (((ix + dx_i) % nx) * ny + ((iy + dy_i) % ny)) * nz + ((iz + dz_i) % nz)
                     cn = grid[jdx]
-                    # face_open_p is symmetric in its two cell arguments
-                    bf = (2.0 / (rho_c + rho_of(cn[0]))) * face_open_p(c, cn)
+                    op_f = sk_face_open_p(c, cn, dx, ax) if is_plus else sk_face_open_p(cn, c, dx, ax)
+                    bf = (2.0 / (rho_c + rho_of(cn[0]))) * op_f
                     b_sum += bf
                     if active_eff[jdx] > 0.5:
                         A[idx, jdx] -= bf
@@ -725,55 +963,49 @@ def oracle_sk4_prgh_poisson_pcg(grid, dims, cfg, sea=SEA_OFF):
     assert rel < 1e-12, f"sk4_prgh_poisson_pcg oracle residual {rel}"
     out = []
     for idx, c in enumerate(grid):
-        alpha, nu_t, chi, bc, x, y, z, us, vs, ws, p_rgh, p_prev, rhs = c
+        alpha, nu_t, bc, phi, chi, x, y, z, us, vs, ws, p_rgh, p_prev, rhs, ox, oy, oz = c
         p_next = float(p_sol[idx]) * active_eff[idx]
-        out.append((alpha, nu_t, chi, bc, x, y, z, us, vs, ws, p_next, p_rgh, rhs))
+        out.append((alpha, nu_t, bc, phi, chi, x, y, z, us, vs, ws, p_next, p_rgh, rhs, ox, oy, oz))
     return out
 
 
 def oracle_sk5_vel_correct(grid, dims, cfg, sea=SEA_OFF):
     dt, dx = cfg[0], cfg[1]
+    u_cap = 0.5 * dx / max(dt, 1e-12)
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
     nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
     out = []
     for idx, c in enumerate(grid):
-        alpha, nu_t, chi, bc, x, y, z, us, vs, ws, p_rgh, p_prev, rhs = c
-        fl_dom = is_fluid_dom_of(bc)
-        rho_c, gz_c = rho_of(alpha), gz_of(z)
-        vel_s = (us, vs, ws)
+        alpha, nu_t, bc, phi, chi, x, y, z, us, vs, ws, p_rgh, p_prev, rhs, ox, oy, oz = c
         cm = [nbr_m[ax][idx] for ax in range(3)]
         cp = [nbr_p[ax][idx] for ax in range(3)]
-        cz_m_vel = (cm[2][7], cm[2][8], cm[2][9])
+        cz_m_vel = (cm[2][8], cm[2][9], cm[2][10])
+        if bc <= -1.125:
+            vel_out = cz_m_vel if bc < -1.75 else (0.0, 0.0, 0.0)
+            out.append((alpha, nu_t, bc, phi, chi, x, y, z, vel_out[0], vel_out[1], vel_out[2], p_rgh, p_prev, rhs, ox, oy, oz))
+            continue
+        rho_c, gz_c = rho_of(alpha), gz_of(z)
+        vel_s = (us, vs, ws)
         vel_corr = []
         for ax in range(3):
-            op_p, op_m = face_open_p(c, cp[ax]), face_open_p(cm[ax], c)
+            op_p, op_m = sk_face_open_p(c, cp[ax], dx, ax), sk_face_open_p(cm[ax], c, dx, ax)
             bp = (2.0 / (rho_c + rho_of(cp[ax][0]))) * op_p
             bm = (2.0 / (rho_c + rho_of(cm[ax][0]))) * op_m
-            gzf_p = 0.5 * (gz_c + gz_of(cp[ax][6]))
-            gzf_m = 0.5 * (gz_of(cm[ax][6]) + gz_c)
-            dp_p = (cp[ax][10] - p_rgh) - gzf_p * (rho_of(cp[ax][0]) - rho_c)
-            dp_m = (p_rgh - cm[ax][10]) - gzf_m * (rho_c - rho_of(cm[ax][0]))
+            gzf_p = 0.5 * (gz_c + gz_of(cp[ax][7]))
+            gzf_m = 0.5 * (gz_of(cm[ax][7]) + gz_c)
+            dp_p = (cp[ax][11] - p_rgh) - gzf_p * (rho_of(cp[ax][0]) - rho_c)
+            dp_m = (p_rgh - cm[ax][11]) - gzf_m * (rho_c - rho_of(cm[ax][0]))
             gp_p = bp * (dp_p / dx)
             gp_m = bm * (dp_m / dx)
-            wt = max(1.0, op_p + op_m)
-            u_cap = 0.5 * dx / max(dt, 1e-12)
-            vel_corr.append(clamp_py((vel_s[ax] - dt * (gp_p + gp_m) / wt) * fl_dom, -u_cap, u_cap))
-        u_out, v_out, w_out = apply_vel_bc_py(vel_corr, chi, bc, x, y, z, cz_m_vel, cfg, sea)
-        out.append((alpha, nu_t, chi, bc, x, y, z, u_out, v_out, w_out, p_rgh, p_prev, rhs))
+            wt = max(op_p + op_m, 1.0)
+            vel_corr.append(clamp_py(vel_s[ax] - dt * (gp_p + gp_m) / wt, -u_cap, u_cap))
+        u_out, v_out, w_out = apply_vel_bc_py(vel_corr, phi, bc, x, y, z, cz_m_vel, cfg, sea)
+        out.append((alpha, nu_t, bc, phi, chi, x, y, z, u_out, v_out, w_out, p_rgh, p_prev, rhs, ox, oy, oz))
     return out
 
 
 def oracle_sk5_vof_vel_step(grid, dims, cfg, sea=SEA_OFF):
-    """
-    64-bit reference oracle for `sk5_vof_vel_step`:
-      1. Computes frozen open-face projected Courant numbers (`face_open_vof`, `dtSub = 0.5*dt`)
-         ONCE from post-Poisson `(alpha^n, u*, p_rgh^n)`.
-      2. Runs 2 subcycles of 2-pass Zalesak-MULES + 3D CICSAM on `alpha` with that frozen flux,
-         applying cut-cell wet-extension and wave-maker/beach relaxation each subcycle.
-      3. Applies `oracle_sk5_vel_correct` using the ORIGINAL `alpha^n`, and shifts `p_rgh`
-         continuously by `(rho(alpha^{n+1}) - rho(alpha^n)) * gz` on active fluid cells.
-    """
     dt, dx, _, c_alpha = cfg[0], cfg[1], cfg[2], cfg[3]
     w_cic = clamp_py(c_alpha, 0.0, 1.0)
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
@@ -783,27 +1015,31 @@ def oracle_sk5_vof_vel_step(grid, dims, cfg, sea=SEA_OFF):
     op_axes, phi_axes = [], []
     for ax in range(3):
         ops, phis = [], []
-        for idx, cL in enumerate(grid):
-            cR = nbr_p1[ax][idx]
-            aL, aR = cL[0], cR[0]
-            velL, velR = cL[7 + ax], cR[7 + ax]
-            pL, pR = cL[10], cR[10]
-            open_vof = face_open_vof(cL, cR)
-            dom_open = is_fluid_dom_of(cL[3]) * is_fluid_dom_of(cR[3])
-            rhoL, rhoR = rho_of(aL), rho_of(aR)
-            betaF = 2.0 / (rhoL + rhoR)
-            gzF = 0.5 * (gz_of(cL[6]) + gz_of(cR[6]))
-            dpBf = (pR - pL) - gzF * (rhoR - rhoL)
-            phiRaw = (0.5 * (velL + velR) - (dt / dx) * betaF * dpBf) * dom_open
-            phiUnit = clamp_py(((0.5 * dt) / dx) * phiRaw, -0.165, 0.165) * dom_open
-            phiLam = phiUnit * open_vof
+        for idx, c_l in enumerate(grid):
+            c_r = nbr_p1[ax][idx]
+            a_l, a_r = c_l[0], c_r[0]
+            vel_l, vel_r = c_l[8 + ax], c_r[8 + ax]
+            p_l, p_r = c_l[11], c_r[11]
+            open_vof = sk_face_open_vof(c_l, c_r, dx, ax)
+            rho_l, rho_r = rho_of(a_l), rho_of(a_r)
+            beta_f = 2.0 / (rho_l + rho_r)
+            gz_f = 0.5 * (gz_of(c_l[7]) + gz_of(c_r[7]))
+            dp_bf = (p_r - p_l) - gz_f * (rho_r - rho_l)
+            phi_raw = (0.5 * (vel_l + vel_r) - (dt / dx) * beta_f * dp_bf) * open_vof
+            phi_lam = clamp_py(((0.5 * dt) / dx) * phi_raw, -0.165, 0.165)
             ops.append(open_vof)
-            phis.append(phiLam)
+            phis.append(phi_lam)
         op_axes.append(ops)
         phi_axes.append(phis)
 
     op_w_axes = [shift3d_grid(op_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
     op_ee_axes = [shift3d_grid(op_axes[ax], dims, d) for ax, d in enumerate(axes)]
+    phi_w_axes = [shift3d_grid(phi_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
+    div_phi_grid = [
+        sum(phi_axes[ax][idx] - phi_w_axes[ax][idx] for ax in range(3))
+        for idx in range(len(grid))
+    ]
+    vol_fracs = [sk_cell_vol_frac(c[4]) for c in grid]
 
     a_cur = [c[0] for c in grid]
     for _ in range(2):
@@ -825,33 +1061,33 @@ def oracle_sk5_vof_vel_step(grid, dims, cfg, sea=SEA_OFF):
         ex_axes = []
         for ax in range(3):
             ef = []
-            for idx, aL in enumerate(a_cur):
-                aLL, aR, aRR = am1[ax][idx], ap1[ax][idx], ap2[ax][idx]
-                aLL_ref = lerp_py(aL, aLL, op_w_axes[ax][idx])
-                aRR_ref = lerp_py(aR, aRR, op_ee_axes[ax][idx])
-                phiLam = phi_axes[ax][idx]
-                pos = phiLam >= 0.0
-                don = aL if pos else aR
-                acc = aR if pos else aL
-                upr = aLL_ref if pos else aRR_ref
-                f_upw = phiLam * don
-                c_cfl = min(abs(phiLam), 1.0)
+            for idx, a_l in enumerate(a_cur):
+                a_ll, a_r, a_rr = am1[ax][idx], ap1[ax][idx], ap2[ax][idx]
+                a_ll_ref = lerp_py(a_l, a_ll, op_w_axes[ax][idx])
+                a_rr_ref = lerp_py(a_r, a_rr, op_ee_axes[ax][idx])
+                phi_lam = phi_axes[ax][idx]
+                pos = phi_lam >= 0.0
+                don = a_l if pos else a_r
+                acc = a_r if pos else a_l
+                upr = a_ll_ref if pos else a_rr_ref
+                f_upw = phi_lam * don
+                c_cfl = min(abs(phi_lam), 1.0)
                 omc = 1.0 - c_cfl
                 pc = c_cfl * omc
                 d_up = don - upr
                 d_dn = acc - don
-                da_sq = (aR - aL) ** 2
+                da_sq = (a_r - a_l) ** 2
                 g3d = max(da_sq, 0.5 * (gsq[idx] + gsq_p1[ax][idx]))
                 gam = min(1.0, (1.5 * da_sq) / (g3d + 1e-8))
                 s_up = 1.0 if d_up >= 0.0 else -1.0
                 s_ph = 1.0 if pos else -1.0
-                uV = s_up * d_up
-                dV = max(0.0, s_up * d_dn)
-                mVl = (pc * uV * dV) / (uV + dV + 1e-6)
-                chiC = min(c_cfl * dV, omc * uV)
-                cuq = min(chiC, pc * (uV + 3.0 * dV) * 0.125)
-                mCic = lerp_py(cuq, chiC, gam)
-                a_anti = (s_ph * s_up) * lerp_py(mVl, mCic, w_cic)
+                u_v = s_up * d_up
+                d_v = max(0.0, s_up * d_dn)
+                m_vl = (pc * u_v * d_v) / (u_v + d_v + 1e-6)
+                chi_c = min(c_cfl * d_v, omc * u_v)
+                cuq = min(chi_c, pc * (u_v + 3.0 * d_v) * 0.125)
+                m_cic = lerp_py(cuq, chi_c, gam)
+                a_anti = (s_ph * s_up) * lerp_py(m_vl, m_cic, w_cic)
                 ef.append((f_upw, a_anti))
             ex_axes.append(ef)
 
@@ -865,10 +1101,11 @@ def oracle_sk5_vof_vel_step(grid, dims, cfg, sea=SEA_OFF):
                 div_upw += ue - uw
                 p_in += max(-ae, 0.0) + max(aw, 0.0)
                 p_out += max(ae, 0.0) + max(-aw, 0.0)
-            a_low = ac - div_upw
-            rP = min(1.0, max(0.0, 1.0 - a_low) / (p_in + 1e-12))
-            rM = min(1.0, max(0.0, a_low) / (p_out + 1e-12))
-            r_lims.append((rP, rM))
+            vf = vol_fracs[idx]
+            a_low = ac - div_upw / vf
+            r_p = min(1.0, max(0.0, 1.0 - a_low) * vf / (p_in + 1e-12))
+            r_m = min(1.0, max(0.0, a_low) * vf / (p_out + 1e-12))
+            r_lims.append((r_p, r_m))
 
         r_p1 = [shift3d_grid(r_lims, dims, d) for d in axes]
         ftot_axes = []
@@ -876,8 +1113,8 @@ def oracle_sk5_vof_vel_step(grid, dims, cfg, sea=SEA_OFF):
             ft = []
             for idx in range(len(a_cur)):
                 ue, ae = ex_axes[ax][idx]
-                rL, rR = r_lims[idx], r_p1[ax][idx]
-                lim = min(rL[1], rR[0]) if ae >= 0.0 else min(rL[0], rR[1])
+                r_l, r_r = r_lims[idx], r_p1[ax][idx]
+                lim = min(r_l[1], r_r[0]) if ae >= 0.0 else min(r_l[0], r_r[1])
                 ft.append(ue + ae * lim)
             ftot_axes.append(ft)
         ftot_w = [shift3d_grid(ftot_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
@@ -885,94 +1122,97 @@ def oracle_sk5_vof_vel_step(grid, dims, cfg, sea=SEA_OFF):
         a_next = []
         for idx, (ac, c) in enumerate(zip(a_cur, grid)):
             div_tot = sum(ftot_axes[ax][idx] - ftot_w[ax][idx] for ax in range(3))
-            _, _, chi, bc, x, y, z = c[:7]
-            vol_frac = max(1.0 - chi, 0.05)
-            a_adv = clamp_py(ac - div_tot / vol_frac, 0.0, 1.0)
-            w0 = is_fluid_dom_of(bc) * (1.0 - chi + 1e-4)
-            ws = w0 + 1e-6
-            wa = w0 * ac
-            for ax in range(3):
-                cm, cp = nbr_m1[ax][idx], nbr_p1[ax][idx]
-                wm = is_fluid_dom_of(cm[3]) * (1.0 - cm[2] + 1e-4)
-                wp = is_fluid_dom_of(cp[3]) * (1.0 - cp[2] + 1e-4)
-                ws += wm + wp
-                wa += wm * am1[ax][idx] + wp * ap1[ax][idx]
-            a_wet_ext = wa / ws
-            s_solid = clamp_py((chi - 0.95) * 20.0, 0.0, 1.0)
-            w_ext = s_solid * s_solid * (3.0 - 2.0 * s_solid)
-            a_ext = lerp_py(a_adv, a_wet_ext, w_ext)
-            a_wave, a_calm, _, _ = stokes_wave_py(x, y, z, cfg, sea, sp_in_of(bc))
-            a_sp1 = lerp_py(a_ext, a_wave, sp_in_of(bc))
-            a_sp2 = lerp_py(a_sp1, a_calm, sp_out_of(bc))
-            a_next.append(clamp_py(a_sp2, 0.0, 1.0) * is_fluid_dom_of(bc))
+            cm = [nbr_m1[ax][idx] for ax in range(3)]
+            cp = [nbr_p1[ax][idx] for ax in range(3)]
+            a_next.append(sk_alpha_substep_py(
+                ac, [am1[ax][idx] for ax in range(3)], [ap1[ax][idx] for ax in range(3)],
+                c, cm, cp, div_tot, div_phi_grid[idx], cfg, sea,
+            ))
         a_cur = a_next
 
     vel_cells = oracle_sk5_vel_correct(grid, dims, cfg, sea)
     out = []
     for c_old, c_vel, a_new in zip(grid, vel_cells, a_cur):
-        a_old, nu_t, chi, bc, x, y, z, _, _, _, p_old, _, rhs = c_old
-        u_n, v_n, w_n = c_vel[7], c_vel[8], c_vel[9]
-        active = is_fluid_dom_of(bc) * (1.0 if chi < 0.999 else 0.0)
+        a_old, nu_t, bc, phi, chi, x, y, z, _, _, _, p_old, _, rhs, ox, oy, oz = c_old
+        u_n, v_n, w_n = c_vel[8], c_vel[9], c_vel[10]
+        active = is_fluid_dom_of(bc) * (1.0 if phi > -0.45 * dx else 0.0)
         p_warm = (p_old + (rho_of(a_new) - rho_of(a_old)) * gz_of(z)) * active
-        out.append((a_new, nu_t, chi, bc, x, y, z, u_n, v_n, w_n, p_warm, p_old, rhs))
+        out.append((a_new, nu_t, bc, phi, chi, x, y, z, u_n, v_n, w_n, p_warm, p_old, rhs, ox, oy, oz))
     return out
 
 
 def oracle_sk6_forces_moments(grid, dims, cfg):
     dx = cfg[1]
+    area = dx * dx
+    dv = dx * area
     x_cg, y_cg, z_cg = cfg[18], cfg[19], cfg[20]
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
     nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
-    dv, half_area = dx * dx * dx, 0.5 * dx * dx
+
+    a_eff = []
+    for idx, c in enumerate(grid):
+        alpha, phi = c[0], c[3]
+        if phi > -0.45 * dx:
+            a_eff.append(alpha)
+        else:
+            ws = wa = 0.0
+            for ax in range(2):
+                cm, cp = nbr_m[ax][idx], nbr_p[ax][idx]
+                wm = is_fluid_dom_of(cm[2]) * sk_is_act(cm, dx) * clamp_py(1.0 - cm[4], 0.0, 1.0)
+                wp = is_fluid_dom_of(cp[2]) * sk_is_act(cp, dx) * clamp_py(1.0 - cp[4], 0.0, 1.0)
+                ws += wm + wp
+                wa += wm * cm[0] + wp * cp[0]
+            a_eff.append((wa / max(ws, 1e-6)) if ws > 1e-6 else alpha)
+    a_eff_zp = shift3d_grid(a_eff, dims, (0, 0, 1))
+
     water_vol = mix_ke = fx_tot = fy_tot = fz_tot = mx_tot = my_tot = mz_tot = 0.0
     for idx, c in enumerate(grid):
-        alpha, nu_t, chi, bc, x, y, z, u, v, w, p_rgh, _, _ = c
-        fl = is_fluid_dom_of(bc)
-        pore = 1.0 - chi
+        alpha, _, bc, phi, chi, x, y, z, u, v, w, p_rgh, _, _, _, _, _ = c
+        if bc <= -1.125:
+            continue
+        ns_c = not_wall_of(bc)
+        fl_act = 1.0 if phi > -0.45 * dx else 0.0
+        vol_frac = sk_cell_vol_frac(chi)
         rho_c = rho_of(alpha)
-        water_vol += fl * pore * alpha * dv
-        mix_ke += fl * pore * 0.5 * rho_c * (u * u + v * v + w * w) * dv
+        gz = gz_of(z)
+
+        water_vol += fl_act * vol_frac * alpha * dv
+        mix_ke += fl_act * 0.5 * rho_c * (u * u + v * v + w * w) * dv
+
         cm = [nbr_m[ax][idx] for ax in range(3)]
         cp = [nbr_p[ax][idx] for ax in range(3)]
-        w0 = fl * pore
-        w_sum = w0 + 1e-6
-        a_num, p_num = w0 * alpha, w0 * p_rgh
-        u_num, v_num, w_vel_num = w0 * u, w0 * v, w0 * w
-        for ax in range(3):
-            wm = is_fluid_dom_of(cm[ax][3]) * (1.0 - cm[ax][2])
-            wp = is_fluid_dom_of(cp[ax][3]) * (1.0 - cp[ax][2])
-            w_sum += wm + wp
-            a_num += wm * cm[ax][0] + wp * cp[ax][0]
-            p_num += wm * cm[ax][10] + wp * cp[ax][10]
-            u_num += wm * cm[ax][7] + wp * cp[ax][7]
-            v_num += wm * cm[ax][8] + wp * cp[ax][8]
-            w_vel_num += wm * cm[ax][9] + wp * cp[ax][9]
-        a_wet, p_rgh_wet = a_num / w_sum, p_num / w_sum
-        u_wet, v_wet, w_wet = u_num / w_sum, v_num / w_sum, w_vel_num / w_sum
-        rho_wet = rho_of(a_wet)
-        mu_wet = mu_of(a_wet) + rho_wet * nu_t
-        p_hydro = -rho_wet * GRAV * z
-        p_tot = p_rgh_wet + p_hydro
-        ds_x = fl * (is_fluid_dom_of(cp[0][3]) * cp[0][2] - is_fluid_dom_of(cm[0][3]) * cm[0][2]) * half_area
-        ds_y = fl * (is_fluid_dom_of(cp[1][3]) * cp[1][2] - is_fluid_dom_of(cm[1][3]) * cm[1][2]) * half_area
-        ds_z = fl * (is_fluid_dom_of(cp[2][3]) * cp[2][2] - is_fluid_dom_of(cm[2][3]) * cm[2][2]) * half_area
-        ds_mag = math.sqrt(ds_x * ds_x + ds_y * ds_y + ds_z * ds_z)
-        ub = hull_body_vel_py(x, y, z, cfg)
-        visc_k = mu_wet * ds_mag / dx
-        dfx = p_tot * ds_x + visc_k * (u_wet - ub[0])
-        dfy = p_tot * ds_y + visc_k * (v_wet - ub[1])
-        dfz = p_tot * ds_z + visc_k * (w_wet - ub[2])
+        op_zp = sk_face_open_p(c, cp[2], dx, 2)
+        op_tank_zp = ns_c * not_wall_of(cp[2][2])
+        op_block_zp = op_tank_zp - op_zp
+        d_op_x = (sk_face_open_p(cm[0], c, dx, 0) - sk_face_open_p(c, cp[0], dx, 0)) - (not_wall_of(cm[0][2]) - not_wall_of(cp[0][2])) * ns_c
+        d_op_y = (sk_face_open_p(cm[1], c, dx, 1) - sk_face_open_p(c, cp[1], dx, 1)) - (not_wall_of(cm[1][2]) - not_wall_of(cp[1][2])) * ns_c
+        d_op_z = (sk_face_open_p(cm[2], c, dx, 2) - op_zp) - (not_wall_of(cm[2][2]) - not_wall_of(cp[2][2])) * ns_c
+
+        fx_pres = fl_act * area * d_op_x * (p_rgh - rho_c * gz)
+        fy_pres = fl_act * area * d_op_y * (p_rgh - rho_c * gz)
+        fz_dyn = fl_act * area * d_op_z * p_rgh
+
+        rho_eff_c = rho_of(a_eff[idx])
+        rho_eff_zp = rho_of(a_eff_zp[idx])
+        gzf_zp = 0.5 * (gz + gz_of(cp[2][7]))
+        fz_iface = area * op_block_zp * gzf_zp * (rho_eff_zp - rho_eff_c)
+        fz_buoy = rho_eff_c * GRAV * chi * dv
+
+        nu_mol = mu_of(alpha) / rho_c
+        u_tau, _, d_area, _, t_hat = sk_spalding_wall_py(c, cm, cp, cfg, nu_mol)
+        shear_mag = rho_c * (u_tau * u_tau) * d_area
+        dfx = fx_pres + t_hat[0] * shear_mag
+        dfy = fy_pres + t_hat[1] * shear_mag
+        dfz = fz_dyn + fz_iface + fz_buoy + t_hat[2] * shear_mag
+
         rx, ry, rz = x - x_cg, y - y_cg, z - z_cg
-        dmx = ry * dfz - rz * dfy
-        dmy = rz * dfx - rx * dfz
-        dmz = rx * dfy - ry * dfx
         fx_tot += dfx
         fy_tot += dfy
         fz_tot += dfz
-        mx_tot += dmx
-        my_tot += dmy
-        mz_tot += dmz
+        mx_tot += ry * dfz - rz * dfy
+        my_tot += rz * dfx - rx * dfz
+        mz_tot += rx * dfy - ry * dfx
     return jpair(
         jpair(water_vol, mix_ke),
         jpair(
@@ -1017,26 +1257,23 @@ if __name__ == "__main__":
                     fl = is_fluid_dom_of(bc)
                     a0 = clamp_py(0.5 - z / dx + 0.12 * r.uniform(-1, 1), 0.0, 1.0) * fl
                     nut0 = (1e-4 + 3e-4 * r.random()) * fl
-                    chi0 = hull_sdf_chi_py(x, y, z, cfg) * fl
                     u0 = (cfg[2] + 0.15 * r.uniform(-1, 1)) * fl
                     v0 = 0.10 * r.uniform(-1, 1) * fl
                     w0 = 0.08 * r.uniform(-1, 1) * fl
                     pr0 = 150.0 * r.uniform(-1, 1) * fl
                     pp0 = (pr0 + 12.0 * r.uniform(-1, 1)) * fl
                     rhs0 = 25.0 * r.uniform(-1, 1) * fl
-                    g.append((a0, nut0, chi0, bc, x, y, z, u0, v0, w0, pr0, pp0, rhs0))
-        return g
+                    g.append((a0, nut0, bc, 10.0 * dx, 0.0, x, y, z, u0, v0, w0, pr0, pp0, rhs0, 1.0, 1.0, 1.0))
+        return oracle_sk0_sdf_hull(g, dims, cfg)
 
     g_a, g_b = make_grid(1, cfg_a), make_grid(2, cfg_b)
-    g_a_nochi = [(c[0], c[1], 0.0, *c[3:]) for c in g_a]
-    g_b_nochi = [(c[0], c[1], 0.0, *c[3:]) for c in g_b]
+    g_a_nochi = [(c[0], c[1], c[2], 10.0 * dx, 0.0, *c[5:14], 1.0, 1.0, 1.0) for c in g_a]
+    g_b_nochi = [(c[0], c[1], c[2], 10.0 * dx, 0.0, *c[5:14], 1.0, 1.0, 1.0) for c in g_b]
     g_a_1a = oracle_sk1a_cicsam_limiters(g_a, dims, cfg_a)
     g_b_1a = oracle_sk1a_cicsam_limiters(g_b, dims, cfg_b)
     g_a_3 = oracle_sk3_prgh_rhs_init(g_a, dims, cfg_a)
     g_b_3 = oracle_sk3_prgh_rhs_init(g_b, dims, cfg_b)
 
-    # Test A drives a random 32-component directional irregular sea through the wave-maker cells on top of the
-    # primary Stokes wave; test B keeps `SEA_OFF` (regular-wave regression of the pre-irregular kernels).
     def make_sea(seed, w_h):
         r = random.Random(seed)
         comps = []
@@ -1049,17 +1286,15 @@ if __name__ == "__main__":
 
     sea_a = make_sea(777, cfg_a[11])
 
-    # Sanity check: converged Jacobi (`sk4_prgh_poisson`) MUST match `sk4_prgh_poisson_pcg` on ALL cells
-    # (interior, cut-cell hull, Stokes+irregular wave-maker `spIn=0.65`, AND beach sponge `spOut=0.55`)!
+    # Verify converged Jacobi (`sk4_prgh_poisson`) matches `sk4_prgh_poisson_pcg` on ALL cells
     g_a_jac = g_a_3
     for _ in range(1500):
         g_a_jac = oracle_sk4_prgh_poisson(g_a_jac, dims, cfg_a, sea_a)
     g_a_pcg = oracle_sk4_prgh_poisson_pcg(g_a_3, dims, cfg_a, sea_a)
-    p_sk_max = max(abs(c[10]) for c in g_a_pcg)
-    sk_sp_diff = max(abs(a[10] - b[10]) for a, b in zip(g_a_jac, g_a_pcg)) / max(p_sk_max, 1.0)
+    p_sk_max = max(abs(c[11]) for c in g_a_pcg)
+    sk_sp_diff = max(abs(a[11] - b[11]) for a, b in zip(g_a_jac, g_a_pcg)) / max(p_sk_max, 1.0)
     assert sk_sp_diff < 1e-8, f"sk4 wave-maker/beach Jacobi-vs-PCG fixed-point mismatch: {sk_sp_diff:.3e}"
 
-    # Pure-Neumann closed-tank cut-cell grid (all walls -1.25, no atmosphere/sponge) for closed-domain pin test
     def make_closed_grid(seed_offset, cfg):
         r = random.Random(300 + seed_offset)
         g = []
@@ -1074,15 +1309,14 @@ if __name__ == "__main__":
                     fl = is_fluid_dom_of(bc)
                     a0 = clamp_py(0.5 - z / dx + 0.12 * r.uniform(-1, 1), 0.0, 1.0) * fl
                     nut0 = (1e-4 + 3e-4 * r.random()) * fl
-                    chi0 = hull_sdf_chi_py(x, y, z, cfg) * fl
                     u0 = 0.15 * r.uniform(-1, 1) * fl
                     v0 = 0.10 * r.uniform(-1, 1) * fl
                     w0 = 0.08 * r.uniform(-1, 1) * fl
                     pr0 = 80.0 * r.uniform(-1, 1) * fl
                     pp0 = (pr0 + 6.0 * r.uniform(-1, 1)) * fl
                     rhs0 = 15.0 * r.uniform(-1, 1) * fl
-                    g.append((a0, nut0, chi0, bc, x, y, z, u0, v0, w0, pr0, pp0, rhs0))
-        return g
+                    g.append((a0, nut0, bc, 10.0 * dx, 0.0, x, y, z, u0, v0, w0, pr0, pp0, rhs0, 1.0, 1.0, 1.0))
+        return oracle_sk0_sdf_hull(g, dims, cfg)
 
     g_c_3 = oracle_sk3_prgh_rhs_init(make_closed_grid(3, cfg_b), dims, cfg_b)
     out_pcg_c = oracle_sk4_prgh_poisson_pcg(g_c_3, dims, cfg_b, SEA_OFF)
@@ -1112,20 +1346,26 @@ if __name__ == "__main__":
         return jpair(j_vec3(b["origin"]), jpair(j_vec3(b["spacing"]), float(b["sym_value"])))
 
     def oracle_sk0_sdf_brick_hull(g_in, brick, demi_off, cfg):
+        dx_c = cfg[1]
         eps_sdf = cfg[17]
         cg = (cfg[18], cfg[19], cfg[20])
         rot_t = quat_to_rot_transpose(cfg[21], cfg[22], cfg[23], cfg[24])
         coeffs = brick["coeffs_f32"].astype(float).tolist()
+
+        def phi_fn(pt):
+            return sample_brick_phi_py(
+                coeffs, brick["dims"], brick["sym_axis"], brick["origin"], brick["spacing"],
+                brick["sym_value"], cg, rot_t, demi_off, pt,
+            )
+
         out = []
         for c in g_in:
-            bc = c[3]
-            phi = sample_brick_phi_py(
-                coeffs, brick["dims"], brick["sym_axis"], brick["origin"], brick["spacing"],
-                brick["sym_value"], cg, rot_t, demi_off, (c[4], c[5], c[6]),
-            )
-            sig = clamp_py(0.5 - phi / (2.0 * eps_sdf), 0.0, 1.0)
-            chi_new = (sig * sig * (3.0 - 2.0 * sig)) * is_fluid_dom_of(bc)
-            out.append((c[0], c[1], chi_new, *c[3:]))
+            bc = c[2]
+            pos = (c[5], c[6], c[7])
+            phi = phi_fn(pos)
+            chi_new = sk_smoothstep_chi(phi, eps_sdf) * is_fluid_dom_of(bc)
+            ox, oy, oz = sample_fn_open_py(pos, bc, phi, dx_c, phi_fn)
+            out.append((c[0], c[1], bc, phi, chi_new, *c[5:14], ox, oy, oz))
         return out
 
     brick_a = bake_analytic_hull_brick(*cfg_a[12:17], spacing=0.05, padding=0.10)
@@ -1206,14 +1446,14 @@ if __name__ == "__main__":
         return max(a, b) + (k / 6.0) * (h ** 3)
 
     def oracle_sk0_sdf_brick_craft(g_in, comp_specs, cfg):
+        dx_c = cfg[1]
         eps_sdf = cfg[17]
         cg = (cfg[18], cfg[19], cfg[20])
         rot_t = quat_to_rot_transpose(cfg[21], cfg[22], cfg[23], cfg[24])
         r1, r2, r3 = rot_t
-        out = []
-        for c in g_in:
-            bc = c[3]
-            dx_r, dy_r, dz_r = c[4] - cg[0], c[5] - cg[1], c[6] - cg[2]
+
+        def phi_fn(pt):
+            dx_r, dy_r, dz_r = pt[0] - cg[0], pt[1] - cg[1], pt[2] - cg[2]
             cbx = r1[0] * dx_r + r1[1] * dy_r + r1[2] * dz_r
             cby = r2[0] * dx_r + r2[1] * dy_r + r2[2] * dz_r
             cbz = r3[0] * dx_r + r3[1] * dy_r + r3[2] * dz_r
@@ -1223,19 +1463,24 @@ if __name__ == "__main__":
                     continue
                 b = sp["brick"]
                 lo = sp["local_off"]
-                # Evaluate directly in body frame via identity rotation + cg=0 on shifted body point
                 phi_m = sample_brick_phi_py(
                     sp["coeffs"], b["dims"], b["sym_axis"], b["origin"], b["spacing"],
                     b["sym_value"], lo, ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
                     sp["demi_off"], (cbx, cby, cbz),
                 )
                 phi_acc = phi_m if idx_c == 0 else csg_op_py(sp["csg_op"], phi_acc, phi_m, sp["smooth_k"])
-            sig = clamp_py(0.5 - phi_acc / (2.0 * eps_sdf), 0.0, 1.0)
-            chi_new = (sig * sig * (3.0 - 2.0 * sig)) * is_fluid_dom_of(bc)
-            out.append((c[0], c[1], chi_new, *c[3:]))
+            return phi_acc
+
+        out = []
+        for c in g_in:
+            bc = c[2]
+            pos = (c[5], c[6], c[7])
+            phi = phi_fn(pos)
+            chi_new = sk_smoothstep_chi(phi, eps_sdf) * is_fluid_dom_of(bc)
+            ox, oy, oz = sample_fn_open_py(pos, bc, phi, dx_c, phi_fn)
+            out.append((c[0], c[1], bc, phi, chi_new, *c[5:14], ox, oy, oz))
         return out
 
-    # Compact bridgedeck/appendage second brick for multi-brick CSG test (smooth union + smooth subtract)
     deck_brick = bake_analytic_hull_brick(0.24, 0.22, 0.04, 0.04, 0.5, spacing=0.05, padding=0.08)
     atlas_a = [float(v) for v in brick_a["coeffs_f32"]] + [float(v) for v in deck_brick["coeffs_f32"]]
     atlas_b = [float(v) for v in brick_b["coeffs_f32"]] + [float(v) for v in deck_brick["coeffs_f32"]]
@@ -1316,8 +1561,6 @@ if __name__ == "__main__":
         {"id": "sk6_forces_moments", "tests": wrap_tests(oracle_sk6_forces_moments, g_a, g_b, out_is_grid=False)},
     ]
 
-    # Include the 5 two-level SDF, FSI & 6-DOF problems owned by `gen_two_level_vof_seakeeping_fixtures.py`
-    # so running `gen_lam_seakeeping.py` directly always produces the complete 17-problem suite.
     from gen_two_level_vof_seakeeping_fixtures import (
         build_sk0_two_level_tests,
         build_sk0_two_level_craft_tests,

@@ -337,20 +337,24 @@ static void fill_calm_tank(float* cells, int nx, int ny, int nz, float dx, float
                 else if (iy == 0 || iy == ny - 1) bc = -1.25f;
                 float fl = (bc > -1.125f) ? 1.0f : 0.0f;
                 float alpha = fminf(1.0f, fmaxf(0.0f, 0.5f - z / dx)) * fl;
-                size_t base = (size_t)((ix * ny + iy) * nz + iz) * 13u;
+                size_t base = (size_t)((ix * ny + iy) * nz + iz) * 17u;
                 cells[base + 0] = alpha;
                 cells[base + 1] = 1e-6f * fl;
-                cells[base + 2] = 0.0f;
-                cells[base + 3] = bc;
-                cells[base + 4] = x;
-                cells[base + 5] = y;
-                cells[base + 6] = z;
-                cells[base + 7] = 0.0f;
+                cells[base + 2] = bc;
+                cells[base + 3] = 10.0f * dx;
+                cells[base + 4] = 0.0f;
+                cells[base + 5] = x;
+                cells[base + 6] = y;
+                cells[base + 7] = z;
                 cells[base + 8] = 0.0f;
                 cells[base + 9] = 0.0f;
                 cells[base + 10] = 0.0f;
                 cells[base + 11] = 0.0f;
                 cells[base + 12] = 0.0f;
+                cells[base + 13] = 0.0f;
+                cells[base + 14] = 1.0f;
+                cells[base + 15] = 1.0f;
+                cells[base + 16] = 1.0f;
             }
         }
     }
@@ -382,8 +386,8 @@ int main(int argc, char** argv) {
 
         const int nx = 160, ny = 32, nz = 20, N = nx * ny * nz;
         const float dx = 0.05f, eps = 0.85f * dx;
-        id<MTLBuffer> gridIn  = [dev newBufferWithLength:(NSUInteger)N * 52u options:MTLResourceStorageModeShared];
-        id<MTLBuffer> gridOut = [dev newBufferWithLength:(NSUInteger)N * 52u options:MTLResourceStorageModeShared];
+        id<MTLBuffer> gridIn  = [dev newBufferWithLength:(NSUInteger)N * 68u options:MTLResourceStorageModeShared];
+        id<MTLBuffer> gridOut = [dev newBufferWithLength:(NSUInteger)N * 68u options:MTLResourceStorageModeShared];
         fill_calm_tank((float*)[gridIn contents], nx, ny, nz, dx, -3.475f, -0.775f, -0.575f);
 
         // Load Wigley brick

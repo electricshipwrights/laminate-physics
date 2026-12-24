@@ -252,7 +252,8 @@ def build_sk0_two_level_tests(existing_sk_probs):
         grid_in = copy.deepcopy(ref_t["in"][0])
         cfg = copy.deepcopy(ref_t["in"][6])
 
-        # Extract epsSdf, cg, quat from SkCfg = ((sim6, wave6), (geom6, (pose7, vel6)))
+        # Extract dx, epsSdf, cg, quat from SkCfg = ((sim6, wave6), (geom6, (pose7, vel6)))
+        dx = float(np.float32(cfg["pair"][0]["pair"][0]["pair"][0]["pair"][1]))
         hull19 = cfg["pair"][1]
         eps_sdf = float(np.float32(hull19["pair"][0]["pair"][1]["pair"][1]))
         pose7 = hull19["pair"][1]["pair"][0]
@@ -278,12 +279,30 @@ def build_sk0_two_level_tests(existing_sk_probs):
         n_fine = 0
         max_demi_delta = 0.0
         for cell in grid_out:
-            bc = float(cell["pair"][0]["pair"][1]["pair"][1])
+            bc = float(cell["pair"][0]["pair"][0]["pair"][1])
             pos = tuple(float(np.float32(x)) for x in unpack_vec3(cell["pair"][1]["pair"][0]))
             phi, _ = sample_two_level_brick_py(b32, cg, (0.0, 0.0, 0.0), rot_t32, demi32, pos)
             is_fluid = 1.0 if bc > -1.125 else 0.0
             chi_new = smoothstep_chi(phi, eps_sdf) * is_fluid
-            cell["pair"][0]["pair"][1]["pair"][0] = float(chi_new)
+            if is_fluid <= 0.5 or phi >= 1.05 * dx:
+                op = (1.0, 1.0, 1.0)
+            elif phi <= -1.05 * dx:
+                op = (0.0, 0.0, 0.0)
+            else:
+                acc = [0.0, 0.0, 0.0]
+                for n_s in range(75):
+                    ax = n_s // 25
+                    r_s = n_s % 25
+                    u_s = ((r_s // 5) - 2) * 0.2
+                    v_s = ((r_s % 5) - 2) * 0.2
+                    off = (0.5, u_s, v_s) if ax == 0 else ((u_s, 0.5, v_s) if ax == 1 else (u_s, v_s, 0.5))
+                    pt = (pos[0] + off[0] * dx, pos[1] + off[1] * dx, pos[2] + off[2] * dx)
+                    ph_s, _ = sample_two_level_brick_py(b32, cg, (0.0, 0.0, 0.0), rot_t32, demi32, pt)
+                    acc[ax] += min(max(0.5 + ph_s * (5.0 / dx), 0.0), 1.0)
+                op = (acc[0] * 0.04, acc[1] * 0.04, acc[2] * 0.04)
+            cell["pair"][0]["pair"][1]["pair"][0] = float(phi)
+            cell["pair"][0]["pair"][1]["pair"][1] = float(chi_new)
+            cell["pair"][1]["pair"][1]["pair"][1]["pair"][1] = vec3(op)
             if is_fluid > 0.5:
                 if 0.0 < chi_new < 1.0:
                     n_partial += 1
@@ -329,6 +348,7 @@ def build_sk0_two_level_craft_tests(existing_sk_problems: list[dict]) -> dict:
     grid_in = copy.deepcopy(ref_t["in"][0])
     cfg = copy.deepcopy(ref_t["in"][6])
 
+    dx = float(np.float32(cfg["pair"][0]["pair"][0]["pair"][0]["pair"][1]))
     hull19 = cfg["pair"][1]
     eps_sdf = float(np.float32(hull19["pair"][0]["pair"][1]["pair"][1]))
     pose7 = hull19["pair"][1]["pair"][0]
@@ -386,7 +406,7 @@ def build_sk0_two_level_craft_tests(existing_sk_problems: list[dict]) -> dict:
     grid_out = copy.deepcopy(grid_in)
     n_foil_changed = 0
     for cell in grid_out:
-        bc = float(cell["pair"][0]["pair"][1]["pair"][1])
+        bc = float(cell["pair"][0]["pair"][0]["pair"][1])
         pos = tuple(float(np.float32(x)) for x in unpack_vec3(cell["pair"][1]["pair"][0]))
         phi_craft, _ = eval_two_level_craft_py(b32, cg, (0.0, 0.0, 0.0), q32, demi32, foils4, pos, use_obb_skip=True)
         phi_hull, _ = sample_two_level_brick_py(b32, cg, (0.0, 0.0, 0.0), quat_to_rot_transpose(q32), demi32, pos)
@@ -395,7 +415,25 @@ def build_sk0_two_level_craft_tests(existing_sk_problems: list[dict]) -> dict:
         chi_hull = smoothstep_chi(phi_hull, eps_sdf) * is_fluid
         if abs(chi_craft - chi_hull) > 1e-3:
             n_foil_changed += 1
-        cell["pair"][0]["pair"][1]["pair"][0] = float(chi_craft)
+        if is_fluid <= 0.5 or phi_craft >= 1.05 * dx:
+            op = (1.0, 1.0, 1.0)
+        elif phi_craft <= -1.05 * dx:
+            op = (0.0, 0.0, 0.0)
+        else:
+            acc = [0.0, 0.0, 0.0]
+            for n_s in range(75):
+                ax = n_s // 25
+                r_s = n_s % 25
+                u_s = ((r_s // 5) - 2) * 0.2
+                v_s = ((r_s % 5) - 2) * 0.2
+                off = (0.5, u_s, v_s) if ax == 0 else ((u_s, 0.5, v_s) if ax == 1 else (u_s, v_s, 0.5))
+                pt = (pos[0] + off[0] * dx, pos[1] + off[1] * dx, pos[2] + off[2] * dx)
+                ph_s, _ = eval_two_level_craft_py(b32, cg, (0.0, 0.0, 0.0), q32, demi32, foils4, pt, use_obb_skip=True)
+                acc[ax] += min(max(0.5 + ph_s * (5.0 / dx), 0.0), 1.0)
+            op = (acc[0] * 0.04, acc[1] * 0.04, acc[2] * 0.04)
+        cell["pair"][0]["pair"][1]["pair"][0] = float(phi_craft)
+        cell["pair"][0]["pair"][1]["pair"][1] = float(chi_craft)
+        cell["pair"][1]["pair"][1]["pair"][1]["pair"][1] = vec3(op)
     assert n_foil_changed >= 2, f"sk0_sdf_two_level_craft: expected >=2 cells affected by foils, got {n_foil_changed}"
     print(f"sk0_sdf_two_level_craft[0]: foil-affected cells={n_foil_changed}")
 

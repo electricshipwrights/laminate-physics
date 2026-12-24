@@ -215,7 +215,11 @@ def test_seakeeping_pipeline(lam_bin, work_dir):
         chi = np.zeros((nx, ny, nz), dtype=np.float32)
         nu_t = (1e-5 * fl).astype(np.float32)
         zeros = np.zeros((nx, ny, nz), dtype=np.float32)
-        cells = np.stack([alpha, nu_t, chi, bc, x, y, z, zeros, zeros, zeros, prgh0, prgh0, zeros], axis=-1).astype(np.float32)
+        ones = np.ones((nx, ny, nz), dtype=np.float32)
+        cells = np.stack(
+            [alpha, nu_t, bc, ones, chi, x, y, z, zeros, zeros, zeros, prgh0, prgh0, zeros, ones, ones, ones],
+            axis=-1,
+        ).astype(np.float32)
         cfg31 = [
             dt, dx, 0.0, 1.0, 0.78, 0.42,
             0.0, 2.0, 0.0, 4.4, 0.0, 0.20,
@@ -234,7 +238,7 @@ def test_seakeeping_pipeline(lam_bin, work_dir):
         out_bin = os.path.join(pdir, f"sk_{tag}_out{steps}.bin")
         r = subprocess.run([pipe_c, in_bin, out_bin, str(steps)], capture_output=True, text=True, check=True)
         parse_fault_bits(r.stdout, f"seakeeping/{tag}")
-        st = np.fromfile(out_bin, dtype=np.float32).reshape((nx, ny, nz, 13))
+        st = np.fromfile(out_bin, dtype=np.float32).reshape((nx, ny, nz, 17))
         if not np.all(np.isfinite(st)):
             raise RuntimeError(f"Non-finite value in seakeeping/{tag}")
         a = st[..., 0]
@@ -243,7 +247,8 @@ def test_seakeeping_pipeline(lam_bin, work_dir):
         return st
 
     def open_water_vol(st):
-        return float(np.sum((st[..., 3] > -1.125) * (1.0 - st[..., 2]) * st[..., 0], dtype=np.float64) * (dx ** 3))
+        fl_act = ((st[..., 2] > -1.125) & (st[..., 3] > -0.45 * dx)).astype(np.float64)
+        return float(np.sum(fl_act * np.maximum(1.0 - st[..., 4], 0.10) * st[..., 0], dtype=np.float64) * (dx ** 3))
 
     # 3a. Hull-absent still water (chi == 0 everywhere): isolates step ordering from P1-6 cut-cell drift
     in_nohull, c_nohull = make_sk_case("nohull_rest", z_shift=0.0, hull_z=20.0, hull_vz=0.0, dam=False)
@@ -251,7 +256,7 @@ def test_seakeeping_pipeline(lam_bin, work_dir):
     vol0_nh = open_water_vol(c_nohull)
     vol15_nh = open_water_vol(st_nohull)
     rel_nh = check_volume_drift(vol0_nh, vol15_nh, 1e-5, "seakeeping/nohull_rest")
-    u_nh_max = float(np.max(np.abs(st_nohull[..., 7:10])))
+    u_nh_max = float(np.max(np.abs(st_nohull[..., 8:11])))
     if u_nh_max > 1e-4:
         raise RuntimeError(f"seakeeping/nohull_rest disturbed: max|u|={u_nh_max:.3e}")
     print(f"  [sk nohull rest] 15 steps: fault=0x0, max|u|={u_nh_max:.3e} m/s, dV/V0={rel_nh:+.3e} (gate <= 1e-5 PASS)")
@@ -262,7 +267,7 @@ def test_seakeeping_pipeline(lam_bin, work_dir):
     st_z0 = run_sk("nohull_dam_z0", in_z0, 20)
     st_z10 = run_sk("nohull_dam_z10", in_z10, 20)
     sk_da = float(np.max(np.abs(st_z0[..., 0] - st_z10[..., 0])))
-    sk_du = float(np.max(np.abs(st_z0[..., 7:10] - st_z10[..., 7:10])))
+    sk_du = float(np.max(np.abs(st_z0[..., 8:11] - st_z10[..., 8:11])))
     if not (sk_da < 1e-4 and sk_du < 1e-4):
         raise RuntimeError(f"seakeeping z-shift invariance failed: da={sk_da:.3e}, du={sk_du:.3e}")
     print(f"  [sk z-shift+10m] 20 steps (no hull/sponge): max|d_alpha|={sk_da:.3e}, max|d_u|={sk_du:.3e} m/s (PASS)")
@@ -274,14 +279,27 @@ def test_seakeeping_pipeline(lam_bin, work_dir):
     rel_h = check_volume_drift(open_water_vol(st_h1), open_water_vol(st_h15), 1e-5, "seakeeping/fixed_hull_rest")
     print(f"  [sk fixed hull ] 15 steps: fault=0x0, dV/V1={rel_h:+.3e} (gate <= 1e-5 PASS)")
 
-    # 3d. Frozen-geometry piston velocity: constant cfg keeps hull_z/chi fixed while exercising sk3's
-    #     `hap * u_body` piston flux vs skEastOpenAndPhi open-face flux (not true moving-SDF geometry).
+    # 3d. Frozen-geometry piston velocity: constant cfg keeps hull_z/chi fixed while sk3 injects `hap * u_body`
+    #     and sk5's Reynolds-transport `-aCur * divPhi` raises water volume by the exact pumped displacement
+    #     A_wp * |vz| * (steps - 1) * dt.
     in_mov, _ = make_sk_case("frozen_geom_piston", z_shift=0.0, hull_z=0.0, hull_vz=-0.25, dam=False)
     st_m1 = run_sk("frozen_geom_piston", in_mov, 1)
     st_m15 = run_sk("frozen_geom_piston", in_mov, 15)
-    rel_m = check_volume_drift(open_water_vol(st_m1), open_water_vol(st_m15), 5e-4, "seakeeping/frozen_geom_piston")
-    u_m_max = float(np.max(np.abs(st_m15[..., 7:10])))
-    print(f"  [sk piston vel ] 15 steps (frozen geom, vz=-0.25 m/s): fault=0x0, max|u|={u_m_max:.3f} m/s, dV/V1={rel_m:+.3e} (gate <= 5e-4 PASS)")
+    v_m1 = open_water_vol(st_m1)
+    v_m15 = open_water_vol(st_m15)
+    rel_m = (v_m15 - v_m1) / v_m1
+    a_wp_mini = (2.0 / 3.0) * 0.30 * 0.12
+    exp_m = (a_wp_mini * 0.25 * 14 * dt) / v_m1
+    if abs(rel_m - exp_m) > 1e-3:
+        raise RuntimeError(
+            f"seakeeping/frozen_geom_piston pumped volume mismatch: rel={rel_m:+.4e}, "
+            f"expected={exp_m:+.4e} (|diff|={abs(rel_m - exp_m):.3e} > 1e-3)"
+        )
+    u_m_max = float(np.max(np.abs(st_m15[..., 8:11])))
+    print(
+        f"  [sk piston vel ] 15 steps (frozen geom, vz=-0.25 m/s): fault=0x0, max|u|={u_m_max:.3f} m/s, "
+        f"dV/V1={rel_m:+.3e} vs expected={exp_m:+.3e} (|err|={abs(rel_m - exp_m):.2e} <= 1e-3 PASS)"
+    )
 
 
 def test_fault_propagation(pipe_c, dims, cfg, work_dir):
