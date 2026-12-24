@@ -36,18 +36,17 @@ def panelModeEval(coeffs, quad9, waveK, trHollow) = {
   val cImY = coeffs.aMuNy * ky
 
   val zeroPair = ComplexPair(Complex(0.0, 0.0), Complex(0.0, 0.0))
-  val terms = quad9.map { q =>
+  val iSum = quad9.foldLeft(zeroPair) { (acc, q) =>
     val argZ = q.z * kappa
     if (argZ > -45.0) {
       val wq = q.w * argZ.exp
-      val px = q.x * kx - phaseShift
+      val negPx = phaseShift - q.x * kx
       val py = q.y * ky
-      ComplexPair((-px - py).cis.scale(wq), (-px + py).cis.scale(wq))
+      acc + ComplexPair((negPx - py).cis.scale(wq), (negPx + py).cis.scale(wq))
     } else {
-      zeroPair
+      acc
     }
   }
-  val iSum = terms.foldLeft(zeroPair) { (acc, t) => acc + t }
 
   val cp = Complex(cRe, cImX + cImY) * iSum.p
   val cm = Complex(cRe, cImX - cImY) * iSum.m

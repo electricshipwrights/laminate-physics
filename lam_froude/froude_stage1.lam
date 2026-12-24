@@ -21,6 +21,11 @@ case class Dual2(v, d0, d1) {
     val q = v * inv
     Dual2(q, (d0 - q * o.d0) * inv, (d1 - q * o.d1) * inv)
   }
+  def inv = {
+    val r = 1.0 / v
+    val nr2 = -(r * r)
+    Dual2(r, d0 * nr2, d1 * nr2)
+  }
   def sq = Dual2(v * v, 2.0 * v * d0, 2.0 * v * d1)
   def sqrt = {
     val r = v.sqrt
@@ -182,20 +187,17 @@ def farfield1ImgDual2(d, norm, area) = {
 
 def quadSdGeom(pt, geom, active) = quadSdFast(pt, geom.toTuple, active)
 
-// Forward-mode Dual2 cancellation-free triangle edge source integral
-def triEdgeContribDual2(pt, pM, pP, rM, rP, nTri) = {
-  val edge = pP - pM
+// Forward-mode Dual2 cancellation-free triangle edge source integral from precomputed edge & offsets.
+def triEdgeContribUDual2(edge, uM, uP, rM, rP, nEff) = {
   val lSq = edge.normSq
   val validEdge = lSq.v > 1e-24
   val lE = d2Select(validEdge, lSq, d2Const(1.0)).sqrt
-  val lHat = edge / lE
-  val mE = lHat.cross(nTri)
-  val dE = (pM - pt).dot(mE)
+  val lHat = edge * lE.inv
+  val mE = lHat.cross(nEff)
+  val dE = (-uM).dot(mE)
   val sumR = rP + rM
-  val u1 = pt - pM
-  val u2 = pt - pP
-  val crossNorm = u1.cross(u2).normSq
-  val dotU = u1.dot(u2)
+  val crossNorm = uM.cross(uP).normSq
+  val dotU = uM.dot(uP)
   val prodR = rP * rM
   val edgeRp = d2Select(
     dotU.v < 0.0,
@@ -203,21 +205,17 @@ def triEdgeContribDual2(pt, pM, pP, rM, rP, nTri) = {
     prodR + dotU,
   )
   val logNum = (sumR + lE).maxConst(1e-14)
-  val logDen = ((edgeRp.scale(2.0)) / logNum).maxConst(1e-14)
+  val logDen = (edgeRp.scale(2.0) * logNum.inv).maxConst(1e-14)
   val term = dE * (logNum / logDen).lnPos
   d2Select(validEdge, term, d2Const(0.0))
 }
 
-// Forward-mode Dual2 cancellation-free unit-sphere Van Oosterom-Strackee solid angle
-def triSolidAngleDual2(ua, ub, uc, ra, rb, rc, active) = {
+// Forward-mode Dual2 cancellation-free unit-sphere Van Oosterom-Strackee solid angle from unit vectors.
+def triSolidAngleUnitDual2(ha, hb, hc, dCA, active) = {
   if (active) {
-    val ha = ua / ra
-    val hb = ub / rb
-    val hc = uc / rc
     val det = ha.dot(hb.cross(hc))
     val dAB = ha.dot(hb)
     val dBC = hb.dot(hc)
-    val dCA = hc.dot(ha)
     val pickAB = dAB.v < dBC.v
     val p1 = d2Vec3Select(pickAB, ha, hb)
     val q1 = d2Vec3Select(pickAB, hb, hc)
@@ -237,65 +235,115 @@ def triSolidAngleDual2(ua, ub, uc, ra, rb, rc, active) = {
   }
 }
 
-def triSdDual2(pt, a, b, c, active) = {
-  val nRaw = (b - a).cross(c - a)
-  val area2Sq = nRaw.normSq
-  val validTri = area2Sq.v > 1e-26
-  val nTri = nRaw / d2Select(validTri, area2Sq, d2Const(1.0)).sqrt
-
-  val ua = pt - a
-  val ub = pt - b
-  val uc = pt - c
-  val ra = ua.normSq.addConst(1e-24).sqrt
-  val rb = ub.normSq.addConst(1e-24).sqrt
-  val rc = uc.normSq.addConst(1e-24).sqrt
-
-  val omega = triSolidAngleDual2(ua, ub, uc, ra, rb, rc, active)
-  val z = d2Select(active, ua.dot(nTri), d2Const(0.0))
-
-  val edgeSum = (
-    triEdgeContribDual2(pt, a, b, ra, rb, nTri)
-    + triEdgeContribDual2(pt, b, c, rb, rc, nTri)
-    + triEdgeContribDual2(pt, c, a, rc, ra, nTri)
-  )
-  val iSrc = edgeSum - z * omega
-  val bTri = d2Select(validTri, iSrc.scale(-Inv4Pi), d2Const(0.0))
-  val cTri = d2Select(validTri && active, omega.scale(Inv4Pi), d2Const(0.0))
-  (bTri, cTri)
+// Shared-vertex 2-triangle Dual2 quad doublet potential (shares u0, u2, r0, r2, h0, h2, h0.h2).
+def quadCDual2(pt, p0, p1, p2, p3) = {
+  val e01 = p1 - p0
+  val e02 = p2 - p0
+  val e03 = p3 - p0
+  val valid1 = e01.cross(e02).normSq.v > 1e-26
+  val valid2 = e02.cross(e03).normSq.v > 1e-26
+  val u0 = pt - p0
+  val u1 = pt - p1
+  val u2 = pt - p2
+  val u3 = pt - p3
+  val h0 = u0 * u0.normSq.addConst(1e-24).sqrt.inv
+  val h1 = u1 * u1.normSq.addConst(1e-24).sqrt.inv
+  val h2 = u2 * u2.normSq.addConst(1e-24).sqrt.inv
+  val h3 = u3 * u3.normSq.addConst(1e-24).sqrt.inv
+  val d02 = h0.dot(h2)
+  val om1 = triSolidAngleUnitDual2(h0, h1, h2, d02, valid1)
+  val om2 = triSolidAngleUnitDual2(h0, h2, h3, d02, valid2)
+  (om1 + om2).scale(Inv4Pi)
 }
 
-def triCDual2(pt, a, b, c) = {
-  val nRaw = (b - a).cross(c - a)
-  val validTri = nRaw.normSq.v > 1e-26
-  val ua = pt - a
-  val ub = pt - b
-  val uc = pt - c
-  val ra = ua.normSq.addConst(1e-24).sqrt
-  val rb = ub.normSq.addConst(1e-24).sqrt
-  val rc = uc.normSq.addConst(1e-24).sqrt
-  val omega = triSolidAngleDual2(ua, ub, uc, ra, rb, rc, validTri)
-  d2Select(validTri, omega.scale(Inv4Pi), d2Const(0.0))
-}
-
+// Shared-vertex 5-edge Dual2 Katz-Plotkin quad influence with far-field fast-path (`rho >= 6.5`)
+// and planar-tangent diagonal skip (`|n2Eff - n1Eff| == 0` in value and both tangents).
 def quadSdDual2(pt, q, norm, area, diag, active) = {
-  val (b1, c1) = triSdDual2(pt, q.p0, q.p1, q.p2, active)
-  val (b2, c2) = triSdDual2(pt, q.p0, q.p2, q.p3, active)
-  val bNear = b1 + b2
-  val cNear = d2Select(active, c1 + c2, d2Const(-0.5))
-
-  val rSq = pt.normSq
-  val rSafe = rSq.addConst(1e-24).sqrt
-  val diagSafe = diag.maxConst(1e-12)
-  val rho = rSafe / diagSafe
-  if (active && (rho.v > 4.5)) {
-    val a4pi = area.scale(Inv4Pi)
-    val bFar = (-a4pi) / rSafe
-    val r3Safe = (rSafe * rSq).maxConst(1e-12)
-    val cFar = (a4pi * pt.dot(norm)) / r3Safe
-    val wFar = rho.addConst(-4.5).scale(0.5).smooth5
-    Dual2Pair(d2Lerp(bNear, bFar, wFar), d2Lerp(cNear, cFar, wFar))
+  val r2V = pt.x.v.sq + pt.y.v.sq + pt.z.v.sq
+  val diagV = diag.v.max(1e-12)
+  val diagV2 = diagV * diagV
+  if (active && (r2V >= 42.25 * diagV2)) {
+    farfield1ImgDual2(pt, norm, area)
   } else {
-    Dual2Pair(bNear, cNear)
+    val p0 = q.p0
+    val p1 = q.p1
+    val p2 = q.p2
+    val p3 = q.p3
+    val e01 = p1 - p0
+    val e02 = p2 - p0
+    val e03 = p3 - p0
+    val z0 = d2Const(0.0)
+    val z3 = Vec3(z0, z0, z0)
+
+    val n1Raw = e01.cross(e02)
+    val a1Sq = n1Raw.normSq
+    val valid1 = a1Sq.v > 1e-26
+    val n1 = n1Raw * d2Select(valid1, a1Sq, d2Const(1.0)).sqrt.inv
+    val n1Eff = d2Vec3Select(valid1, n1, z3)
+
+    val n2Raw = e02.cross(e03)
+    val a2Sq = n2Raw.normSq
+    val valid2 = a2Sq.v > 1e-26
+    val n2 = n2Raw * d2Select(valid2, a2Sq, d2Const(1.0)).sqrt.inv
+    val n2Eff = d2Vec3Select(valid2, n2, z3)
+
+    val u0 = pt - p0
+    val u1 = pt - p1
+    val u2 = pt - p2
+    val u3 = pt - p3
+    val r0 = u0.normSq.addConst(1e-24).sqrt
+    val r1 = u1.normSq.addConst(1e-24).sqrt
+    val r2 = u2.normSq.addConst(1e-24).sqrt
+    val r3 = u3.normSq.addConst(1e-24).sqrt
+
+    val (zOm, omSum) = if (active) {
+      val h0 = u0 * r0.inv
+      val h1 = u1 * r1.inv
+      val h2 = u2 * r2.inv
+      val h3 = u3 * r3.inv
+      val d02 = h0.dot(h2)
+      val om1 = triSolidAngleUnitDual2(h0, h1, h2, d02, valid1)
+      val om2 = triSolidAngleUnitDual2(h0, h2, h3, d02, valid2)
+      (u0.dot(n1Eff) * om1 + u0.dot(n2Eff) * om2, om1 + om2)
+    } else {
+      (z0, z0)
+    }
+
+    val nDiag = n2Eff - n1Eff
+    val diagNonZero = (
+      nDiag.x.v.sq + nDiag.y.v.sq + nDiag.z.v.sq
+      + nDiag.x.d0.sq + nDiag.y.d0.sq + nDiag.z.d0.sq
+      + nDiag.x.d1.sq + nDiag.y.d1.sq + nDiag.z.d1.sq
+    ) > 1e-26
+    val eDiag = if (diagNonZero) {
+      triEdgeContribUDual2(e02, u0, u2, r0, r2, nDiag)
+    } else {
+      z0
+    }
+    val edgeSum = (
+      triEdgeContribUDual2(e01, u0, u1, r0, r1, n1Eff)
+      + triEdgeContribUDual2(p2 - p1, u1, u2, r1, r2, n1Eff)
+      + triEdgeContribUDual2(p3 - p2, u2, u3, r2, r3, n2Eff)
+      + triEdgeContribUDual2(-e03, u3, u0, r3, r0, n2Eff)
+      + eDiag
+    )
+    val bNear = (edgeSum - zOm).scale(-Inv4Pi)
+    val cNear = d2Select(active, omSum.scale(Inv4Pi), d2Const(-0.5))
+
+    if (active && (r2V > 20.25 * diagV2)) {
+      val rSq = pt.normSq
+      val rSafe = rSq.addConst(1e-24).sqrt
+      val diagSafe = diag.maxConst(1e-12)
+      val rho = rSafe / diagSafe
+      val a4pi = area.scale(Inv4Pi)
+      val bFar = (-a4pi) / rSafe
+      val r3Safe = (rSafe * rSq).maxConst(1e-12)
+      val cFar = (a4pi * pt.dot(norm)) / r3Safe
+      val wFar = rho.addConst(-4.5).scale(0.5).smooth5
+      Dual2Pair(d2Lerp(bNear, bFar, wFar), d2Lerp(cNear, cFar, wFar))
+    } else {
+      Dual2Pair(bNear, cNear)
+    }
   }
 }
 
@@ -317,7 +365,7 @@ def wake1ImgEval(pt, strip) = {
   val uDn = (dx / cRef - 0.8) / 1.8
 
   val cExact = if (uDn < 1.0) {
-    triC(pt, q.p0, q.p1, q.p2) + triC(pt, q.p0, q.p2, q.p3)
+    quadC(pt, q.p0, q.p1, q.p2, q.p3)
   } else {
     0.0
   }
@@ -359,7 +407,7 @@ def wake1ImgDual2(pt, q, chord) = {
   val uDn = (dx / cRef).addConst(-0.8).scale(1.0 / 1.8)
 
   val cExact = if (uDn.v < 1.0) {
-    triCDual2(pt, q.p0, q.p1, q.p2) + triCDual2(pt, q.p0, q.p2, q.p3)
+    quadCDual2(pt, q.p0, q.p1, q.p2, q.p3)
   } else {
     d2Const(0.0)
   }
