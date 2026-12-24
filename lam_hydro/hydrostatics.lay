@@ -36,46 +36,40 @@ kernel def g1_section_hydro[V](
   finishSectionHydro(rawSum, zwl)
 }
 
-// Single-pass fused integration of `(vol, cb, trapzWpMoms)` using hoisted `csPhi` for post-convergence Newton polish (`m2`).
-def integratePitchedHullWithWpCs[S](
-  hull:  Buf[HullStationTuple, S],
-  csPhi: Complex[F64],
-  theta: F64,
-  zwl:   F64,
-): ((F64, Vec3[F64]), Vec3[F64]) = {
-  val n = hull.size
+// 6-scalar fold returning `(Vec3(vol, cb.x, cb.z), Vec3(A_wp, M_x, I_xx0))` on already heel-rotated `hullRot`
+// for `m2_hull_equilibrium`'s exact 2x2 Newton `Solver.converge` loop.
+def integratePitchedHullWp6Rot[S](
+  hullRot: Buf[HullStationTuple, S],
+  theta:   F64,
+  zwl:     F64,
+): (Vec3[F64], Vec3[F64]) = {
+  val n = hullRot.size
   val csT = theta.cis
   val invCt = 1.0 / csT.re
-  val moms = hull.map { st => pitchedStationMomAndBreadthRot(rotateStationByCs(st, csPhi), csT, invCt, zwl) }
+  val moms = hullRot.map { st => pitchedStationMomAwpRot(st, csT, invCt, zwl) }
   val nextMoms = moms.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
-  val zeroAll: ((F64, Vec3[F64]), Vec3[F64]) = ((0.0, Vec3(0.0, 0.0, 0.0)), Vec3(0.0, 0.0, 0.0))
-  val ((vol, mom3), wpMoms) = moms.zip(nextMoms).map { (cur, nxt) =>
-    select(nxt._1 > cur._1, trapzHullAndTrapzWpPair(cur, nxt), zeroAll)
-  }.fold(zeroAll) { (a, b) =>
-    ((a._1._1 + b._1._1, a._1._2 + b._1._2), a._2 + b._2)
-  }
-  (finishPitchedHullCb(vol, mom3, csT), wpMoms)
+  val zeroPair: (Vec3[F64], Vec3[F64]) = (Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 0.0))
+  val (volMxMz, wpMoms) = moms.zip(nextMoms).map { (cur, nxt) =>
+    select(nxt._1 > cur._1, trapzHullAndTrapzWp6Pair(cur, nxt), zeroPair)
+  }.fold(zeroPair) { (a, b) => (a._1 + b._1, a._2 + b._2) }
+  (finishPitchedHullXz(volMxMz, csT), wpMoms)
 }
 
-// 4-scalar fold returning `(vol, Vec3(cb.x, awp, cb.z))` for `m2_hull_equilibrium`'s inner `Solver.converge` loop
-// (replaces the unused `my` slot with exact telescoping waterplane breadth, keeping IFT `@grad` compact on both
-// local `lam` 8fe313d and CI `c68f6de`).
-def integratePitchedHullAwpCs[S](
-  hull:  Buf[HullStationTuple, S],
-  csPhi: Complex[F64],
-  theta: F64,
-  zwl:   F64,
+def integratePitchedHullRot[S](
+  hullRot: Buf[HullStationTuple, S],
+  theta:   F64,
+  zwl:     F64,
 ): (F64, Vec3[F64]) = {
-  val n = hull.size
+  val n = hullRot.size
   val csT = theta.cis
   val invCt = 1.0 / csT.re
-  val moms = hull.map { st => pitchedStationMomAwpRot(rotateStationByCs(st, csPhi), csT, invCt, zwl) }
+  val moms = hullRot.map { st => pitchedStationMomRot(st, csT, invCt, zwl) }
   val nextMoms = moms.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
   val zeroPair: (F64, Vec3[F64]) = (0.0, Vec3(0.0, 0.0, 0.0))
   val (vol, mom3) = moms.zip(nextMoms).map { (cur, nxt) =>
     select(nxt._1 > cur._1, trapzHullPair(cur, nxt), zeroPair)
   }.fold(zeroPair) { (a, b) => (a._1 + b._1, a._2 + b._2) }
-  finishPitchedHullCbAwp(vol, mom3, csT)
+  finishPitchedHullCb(vol, mom3, csT)
 }
 
 def integratePitchedHullCs[S](
@@ -142,7 +136,10 @@ kernel def g5_batch_2dof_eq[H](
   targetVol: F64,
   heels:     Buf[F64, H],
 ): Buf[Vec3[F64], H] = {
-  heels.map { phi => equilibrium2DofArr(hull, phi, targetVol, lcg, kg) }
+  val weights = hullWeightsArr(hull)
+  val volTotal = totalHullVolWArr(hull, weights)
+  val xBounds = hullXBoundsWArr(hull, weights)
+  heels.map { phi => equilibrium2DofWArr(hull, weights, volTotal, xBounds, phi, targetVol, lcg, kg) }
 }
 
 kernel def g6_free_trim_stability[H](
@@ -154,39 +151,44 @@ kernel def g6_free_trim_stability[H](
 ): (F64, F64, F64, F64) = {
   val n = heels.size
   val idx = 0 until n
-  val eqPts = heels.map { phi => equilibrium2DofArr(hull, phi, targetVol, lcg, kg) }
+  val weights = hullWeightsArr(hull)
+  val volTotal = totalHullVolWArr(hull, weights)
+  val xBounds = hullXBoundsWArr(hull, weights)
+  val eqPts = heels.map { phi => equilibrium2DofWArr(hull, weights, volTotal, xBounds, phi, targetVol, lcg, kg) }
 
-  // Fuse trim0, maxGz, and maxHeel into one reduction pass.
-  val summaryInit: Vec3[F64] = Vec3(0.0, -1e30, -1e30)
-  val summary = idx.zip(heels).zip(eqPts).map { (ip, pt) =>
-    val (i, phi) = ip
-    Vec3(select(i == 0, pt.y, 0.0), pt.z, phi)
+  val nextHeels = heels.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
+  val nextEqPts = eqPts.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
+
+  // Fuse trim0, maxGz, maxHeel, and AVS crossing into one reduction pass directly over `heels` and `eqPts`
+  // (drops both `curve.toBuf` and a separate AVS reduction pass).
+  val summaryInit: (Vec3[F64], F64) = (Vec3(0.0, -1e30, -1e30), 1e30)
+  val (summary, minCrossPhi) = idx.zip(heels).zip(nextHeels).zip(eqPts).zip(nextEqPts).map { (ihe0, pt1) =>
+    val (((i, phi0), phi1), pt0) = ihe0
+    val gz0 = pt0.z
+    val gz1 = pt1.z
+    val valid = (i > 0) && (i + 1 < n) && (gz0 > 0.0) && (gz1 <= 0.0)
+    val crossPhi = phi0 + (phi1 - phi0) * (gz0 / (gz0 - gz1).nonZero)
+    (Vec3(select(i == 0, pt0.y, 0.0), gz0, phi0), select(valid, crossPhi, 1e30))
   }.fold(summaryInit) { (a, b) =>
-    Vec3(a.x + b.x, select(a.y >= b.y, a.y, b.y), select(a.z >= b.z, a.z, b.z))
+    (
+      Vec3(a._1.x + b._1.x, select(a._1.y >= b._1.y, a._1.y, b._1.y), select(a._1.z >= b._1.z, a._1.z, b._1.z)),
+      select(a._2 <= b._2, a._2, b._2),
+    )
   }
   val trim0 = summary.x
   val maxGz = summary.y
   val maxHeel = summary.z
+  val avs = select(minCrossPhi <= maxHeel, minCrossPhi, maxHeel)
 
-  val curve = heels.zip(eqPts).map { (phi, pt) => Complex(phi, pt.z) }.toBuf
-  val nextCurve = curve.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
-
-  val avs = idx.zip(curve).zip(nextCurve).map { (ic, c1) =>
-    val (i, c0) = ic
-    val valid = (i > 0) && (i + 1 < n) && (c0.im > 0.0) && (c1.im <= 0.0)
-    val crossPhi = c0.re + (c1.re - c0.re) * (c0.im / (c0.im - c1.im).nonZero)
-    select(valid, crossPhi, maxHeel)
-  }.fold(1e30) { (a, b) =>
-    select(a <= b, a, b)
-  }
-
-  val dynArea = idx.zip(curve).zip(nextCurve).map { (ic, c1) =>
-    val (i, c0) = ic
+  val dynArea = idx.zip(heels).zip(nextHeels).zip(eqPts).zip(nextEqPts).map { (ihe0, pt1) =>
+    val (((i, phi0), phi1), pt0) = ihe0
+    val gz0 = pt0.z
+    val gz1 = pt1.z
     val inBounds = i + 1 < n
-    val beforeAvs = c1.re <= avs
-    val crossesAvs = (c0.re < avs) && (c1.re > avs)
-    val fullArea = 0.5 * (c0.im + c1.im) * (c1.re - c0.re)
-    val crossArea = 0.5 * c0.im * (avs - c0.re)
+    val beforeAvs = phi1 <= avs
+    val crossesAvs = (phi0 < avs) && (phi1 > avs)
+    val fullArea = 0.5 * (gz0 + gz1) * (phi1 - phi0)
+    val crossArea = 0.5 * gz0 * (avs - phi0)
     select(inBounds, select(beforeAvs, fullArea, select(crossesAvs, crossArea, 0.0)), 0.0)
   }.sum
 
@@ -235,24 +237,19 @@ kernel def m2_hull_equilibrium[S](
   val csPhi = phi.cis
   val kgCosPhi = kg * csPhi.re
   val kgSinPhi = kg * csPhi.im
+  val hullRot = hull.map { st => rotateStationByCs(st, csPhi) }
   val spanInit: Vec3[F64] = Vec3(1e30, -1e30, 0.0)
-  val span = hull.view.map { hst => stationSpanDepthRot(hst, csPhi) }.fold(spanInit) { (a, b) =>
+  val span = hullRot.view.map { hst => stationSpanDepthAlreadyRot(hst) }.fold(spanInit) { (a, b) =>
     Vec3(select(a.x <= b.x, a.x, b.x), select(a.y >= b.y, a.y, b.y), select(a.z >= b.z, a.z, b.z))
   }
-  // Exact-waterplane damped fixed-point iteration inside `Solver.converge` to `1e-9` (packs exact `awp` into the
-  // unused `my` slot of the 4-scalar fold so `m2_hull_equilibrium.vjp` compiles cleanly on both local `lam` 8fe313d
-  // — where putting full `wpMoms` inside `Solver.converge` hit the 65536-SSA-temporary limit — and CI `c68f6de`),
-  // followed by one exact discrete 2x2 Newton polish step outside the loop to square residuals to ~1e-16 and
-  // eliminate initial-guess FD jitter.
-  val (zwlC, thetaC) = Solver.converge((zwl0, theta0), 1e-9, 1000) { st =>
+  // Exact discrete trapezoidal 2x2 Newton inside `Solver.converge` on hoisted `hullRot`.
+  // When `relRes <= 1e-9`, the final step applies one exact Newton update, squaring the residual to ~1e-16
+  // without needing a separate post-convergence polish pass.
+  val (zwlEq, thetaEq) = Solver.converge((zwl0, theta0), 1e-9, 1000) { st =>
     val (zwl, theta) = st
-    val (vol, cbAwp) = integratePitchedHullAwpCs(hull, csPhi, theta, zwl)
-    hydroEqStep(zwl, theta, vol, cbAwp, span.x, span.y, span.z, targetVol, lcg, kgCosPhi, mYExtVol)
+    val (volCbXz, wpMoms) = integratePitchedHullWp6Rot(hullRot, theta, zwl)
+    hydroEqNewtonStep(zwl, theta, volCbXz, wpMoms, span.x, span.y, span.z, targetVol, lcg, kgCosPhi, mYExtVol)
   }
-  val ((volPol, cbPol), wpPol) = integratePitchedHullWithWpCs(hull, csPhi, thetaC, zwlC)
-  val (zwlEq, thetaEq) = hydroEqNewtonPolish(
-    zwlC, thetaC, volPol, cbPol, wpPol, span.x, span.y, span.z, targetVol, lcg, kgCosPhi, mYExtVol
-  )
-  val (_, cbEq) = integratePitchedHullCs(hull, csPhi, thetaEq, zwlEq)
+  val (_, cbEq) = integratePitchedHullRot(hullRot, thetaEq, zwlEq)
   Vec3(zwlEq, thetaEq, cbEq.y - kgSinPhi)
 }
