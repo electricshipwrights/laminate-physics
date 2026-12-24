@@ -1045,7 +1045,63 @@ def benchmark_sdf_cutcell_vs_voxel(sk6_bench_c):
 # 3. Coupled Quaternion Newton-Euler 6-DOF FSI C99 & Apple Metal Host Templates
 # =============================================================================
 
-FSI_COMMON_STEP_C = r"""
+WALL_CONTACT_C = r"""
+// Steps on which the hull touched each tank wall, or came within half a cell of it.
+typedef struct {
+    int steps;          // steps touching any wall
+    int hits[6];        // steps touching, per side: -x, +x, -y, +y, floor, lid
+    int first_step[6];  // 1-based
+    float min_gap[6];   // smallest hull-to-wall distance in cells, negative when the hull passes through the wall
+} WallContact;
+
+static inline void wall_contact_init(WallContact* w) {
+    w->steps = 0;
+    for (int s = 0; s < 6; s++) { w->hits[s] = 0; w->first_step[s] = 0; w->min_gap[s] = 1e9f; }
+}
+
+// Each wall cell stores the distance from its center to the hull (float 3). The wall face is half a cell nearer.
+static inline void wall_contact_step(WallContact* w, const float* cells, int nx, int ny, int nz, float dx, int step) {
+    const int n[3] = { nx, ny, nz };
+    const int stride[3] = { ny * nz, nz, 1 };
+    int touching = 0;
+    for (int s = 0; s < 6; s++) {
+        const int ax = s / 2, a = (ax + 1) % 3, b = (ax + 2) % 3;
+        const int base = (s % 2) ? (n[ax] - 1) * stride[ax] : 0;
+        const int inward = (s % 2) ? -stride[ax] : stride[ax];
+        float gap = 1e9f;
+        for (int i = 0; i < n[a]; i++) {
+            for (int j = 0; j < n[b]; j++) {
+                const int idx = base + i * stride[a] + j * stride[b];
+                const float bc = cells[17 * idx + 2];
+                if (bc <= -1.75f || bc > -1.125f || cells[17 * (idx + inward) + 2] <= -1.125f) continue;
+                const float g = cells[17 * idx + 3] / dx - 0.5f;
+                if (g < gap) gap = g;
+            }
+        }
+        if (gap < w->min_gap[s]) w->min_gap[s] = gap;
+        if (gap < 0.5f) {
+            touching = 1;
+            if (w->hits[s]++ == 0) w->first_step[s] = step + 1;
+        }
+    }
+    w->steps += touching;
+}
+
+// Warns once per wall touched. Returns the number of steps touching any wall.
+static inline int wall_contact_report(const WallContact* w, double dt) {
+    static const char* const names[6] = { "-x wall", "+x wall", "-y wall", "+y wall", "floor", "lid" };
+    for (int s = 0; s < 6; s++) {
+        if (w->hits[s] > 0) {
+            fprintf(stderr, "WARNING: the hull touched the tank %s on %d steps, first at t=%.3f s (smallest gap %.2f cells); use a larger tank\n",
+                    names[s], w->hits[s], w->first_step[s] * dt, w->min_gap[s]);
+        }
+    }
+    return w->steps;
+}
+"""
+
+
+FSI_COMMON_STEP_C = WALL_CONTACT_C + r"""
 static inline float probe_eta(const float* buf, int ix, int iy, int ny, int nz, float dx, float w_h) {
     float col = 0.0f;
     int base_xy = (ix * ny + iy) * nz;
@@ -1158,53 +1214,6 @@ typedef struct {
     int clamp_hits[6];     // Per-DOF position/attitude limit hit counters: [x, y, z, roll, pitch, yaw]
     double k_munk_nm_per_rad; // Optional per-hull forward-speed Munk yaw-moment compensation (N*m/rad, default 0)
 } RigidState6DOF;
-
-// Steps on which the hull touched each tank wall, or came within half a cell of it.
-typedef struct {
-    int hits[6];        // steps touching, per side: -x, +x, -y, +y, floor, lid
-    int first_step[6];  // 1-based
-    float min_gap[6];   // smallest hull-to-wall distance in cells, negative when the hull passes through the wall
-} WallContact;
-
-static inline void wall_contact_init(WallContact* w) {
-    for (int s = 0; s < 6; s++) { w->hits[s] = 0; w->first_step[s] = 0; w->min_gap[s] = 1e9f; }
-}
-
-// Each wall cell stores the distance from its center to the hull (float 3). The wall face is half a cell nearer.
-static inline void wall_contact_step(WallContact* w, const float* cells, int nx, int ny, int nz, float dx, int step) {
-    const int n[3] = { nx, ny, nz };
-    const int stride[3] = { ny * nz, nz, 1 };
-    for (int s = 0; s < 6; s++) {
-        const int ax = s / 2, a = (ax + 1) % 3, b = (ax + 2) % 3;
-        const int base = (s % 2) ? (n[ax] - 1) * stride[ax] : 0;
-        const int inward = (s % 2) ? -stride[ax] : stride[ax];
-        float gap = 1e9f;
-        for (int i = 0; i < n[a]; i++) {
-            for (int j = 0; j < n[b]; j++) {
-                const int idx = base + i * stride[a] + j * stride[b];
-                const float bc = cells[17 * idx + 2];
-                if (bc <= -1.75f || bc > -1.125f || cells[17 * (idx + inward) + 2] <= -1.125f) continue;
-                const float g = cells[17 * idx + 3] / dx - 0.5f;
-                if (g < gap) gap = g;
-            }
-        }
-        if (gap < w->min_gap[s]) w->min_gap[s] = gap;
-        if (gap < 0.5f && w->hits[s]++ == 0) w->first_step[s] = step + 1;
-    }
-}
-
-static inline int wall_contact_report(const WallContact* w, double dt) {
-    static const char* const names[6] = { "-x wall", "+x wall", "-y wall", "+y wall", "floor", "lid" };
-    int total = 0;
-    for (int s = 0; s < 6; s++) {
-        total += w->hits[s];
-        if (w->hits[s] > 0) {
-            fprintf(stderr, "WARNING: the hull touched the tank %s on %d steps, first at t=%.3f s (smallest gap %.2f cells); use a larger tank\n",
-                    names[s], w->hits[s], w->first_step[s] * dt, w->min_gap[s]);
-        }
-    }
-    return total;
-}
 
 static inline void advance_fsi_6dof(
     RigidState6DOF* st,

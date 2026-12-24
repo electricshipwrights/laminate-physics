@@ -930,7 +930,7 @@ def _shifted_brick(brick: dict, lcg_m: float, vcg_m: float) -> dict:
 def _make_hb_seakeeping_metal_src(
     nx: int, ny: int, nz: int, dx: float, water_depth: float, rho_scale: float, foil_tbl: list[dict],
 ) -> str:
-    from run_seakeeping_waves import CELL_FLOATS, SK6_OUT_FLOATS, TAIL_FLOATS
+    from run_seakeeping_waves import CELL_FLOATS, SK6_OUT_FLOATS, TAIL_FLOATS, WALL_CONTACT_C
 
     n_cells = nx * ny * nz
     state_floats = CELL_FLOATS * n_cells
@@ -1002,6 +1002,7 @@ static void interp_foil(double pitch_deg, double* lift_full, double* drag_full) 
     *lift_full = 0.0; *drag_full = 0.0;
 }}
 
+{WALL_CONTACT_C}
 static float probe_eta(const float* buf, int ix, int iy) {{
     float col = 0.0f;
     int base = (ix * {ny} + iy) * {nz};
@@ -1058,6 +1059,8 @@ int main(int argc, char** argv) {{
         double z_cg0 = z_cg;
         double pitch = 0.0, vz = 0.0, wy = 0.0, az_eff = 0.0, ay_eff = 0.0;
         int clamp_hits = 0;
+        WallContact walls;
+        wall_contact_init(&walls);
 
         FILE* ft = fopen(trace_path, "w");
         if (!ft) return 4;
@@ -1094,6 +1097,7 @@ int main(int argc, char** argv) {{
             float sk6[{SK6_OUT_FLOATS}] = {{0}};
             lam_mod_m_reduce_{sk6_idx}(dev, q, fault_buf, {n_cells}, bufA, tailA, sk6, &flt);
             if (flt != 0u) {{ fprintf(stderr, "FAULT step=%d flt=0x%x\\n", step + 1, flt); fclose(ft); return 10; }}
+            wall_contact_step(&walls, bA, {nx}, {ny}, {nz}, (float){dx}, step);
 
             double t_next = (double)(step + 1) * dt;
             double ramp = 1.0;
@@ -1201,8 +1205,9 @@ int main(int argc, char** argv) {{
         clock_gettime(CLOCK_MONOTONIC, &t1);
         fclose(ft);
         double wall_ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) * 1e-6;
-        printf("steps=%d wall_ms=%.1f gpu_ms=%.1f ms_per_step=%.2f MCUPS=%.1f clamp_hits=%d fault=0x%x\\n",
-            steps, wall_ms, gpu_ms, wall_ms / steps, ((double){n_cells} * steps) / (wall_ms * 1e3), clamp_hits, flt);
+        int wall_hits = wall_contact_report(&walls, dt);
+        printf("steps=%d wall_ms=%.1f gpu_ms=%.1f ms_per_step=%.2f MCUPS=%.1f clamp_hits=%d wall_hits=%d fault=0x%x\\n",
+            steps, wall_ms, gpu_ms, wall_ms / steps, ((double){n_cells} * steps) / (wall_ms * 1e3), clamp_hits, wall_hits, flt);
         return 0;
     }}
 }}
@@ -1381,6 +1386,8 @@ def _build_hb_seakeeping_ctx(lam_bin: str, work_dir: str, hb: dict) -> dict:
             if "=" in tok:
                 k0, v0 = tok.split("=", 1)
                 kv[k0] = v0
+        if int(kv["wall_hits"]) > 0:
+            raise RuntimeError(f"{os.path.basename(tr_csv)}: hull touched the tank\n{res.stderr.strip()}")
         rows = list(csv.DictReader(open(tr_csv, encoding="utf-8")))
         return rows, kv
 
