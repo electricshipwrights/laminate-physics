@@ -683,17 +683,24 @@ def h105FootStepKnown(c, q, k1, k2, stepTol, st) = {
     val duAct = uNext - u
     val bNext = select(du * duPrev < 0.0, 0.5 * b, b)
     val conv = duAct.abs < stepTol
-    val hitKnown = !conv && ((uNext - k1).abs < 0.02 || (uNext - k2).abs < 0.02)
+    val hitKnown = !conv && (h105SameSideNear(uNext, k1) || h105SameSideNear(uNext, k2))
     val dSqNew = select(conv, (rx + duAct * x.d).sq + (rz + duAct * z.d).sq, dSq)
     (uNext, (bNext, (du, (dSqNew, (conv || hitKnown, (hitKnown, conv))))))
   }
+}
+
+// Same-side basin-merge guard: never merges upper/lower feet across `u = 0` at radius `0.02`
+// (inside the LE evolute, distinct upper/lower local minima can sit < 0.02 apart across `u = 0`).
+def h105SameSideNear(u, k) = {
+  val d = (u - k).abs
+  (d < 1e-4) || ((d < 0.02) && (u * k > 0.0))
 }
 
 // Runs trust-region Newton from `u0`, stopping early if it merges into an already-converged foot `k1` or `k2`.
 // Returns `(Complex(uBest, distSq), convergedUnique)` — skips `h105DistSq` on both converged and merged seeds.
 def h105FootWithDistKnown(c, q, u0, k1, k2) = {
   val stepTol = select(1.0 + 1e-9 == 1.0, 1e-6, 1e-8)
-  val initMerged = (u0 - k1).abs < 0.02 || (u0 - k2).abs < 0.02
+  val initMerged = h105SameSideNear(u0, k1) || h105SameSideNear(u0, k2)
   val initSt = (u0, (HInvFoilSeeds, (0.0, (1e30, (initMerged, (initMerged, false))))))
   val (u, (_, (_, (dSqLoop, (done, (merged, hasDist)))))) = (0 until FoilNewtonSteps).foldLeft(initSt) { (st, _) =>
     h105FootStepKnown(c, q, k1, k2, stepTol, st)
@@ -1082,12 +1089,12 @@ def h105FindFootPrecomp(c, te, seeds, q) = {
     val skip = if (j == 0) {
       false
     } else if (j == 1) {
-      h105OtherCellMinDistSq(dA0, dA1, dA2, dA3, a1OnA, kA1) > dB || (sA2 - kA1).abs < 0.02
+      h105OtherCellMinDistSq(dA0, dA1, dA2, dA3, a1OnA, kA1) > dB || h105SameSideNear(sA2, kA1)
     } else if (j == 2) {
-      oppPrune || (sB1 - kA1).abs < 0.02
+      oppPrune || h105SameSideNear(sB1, kA1)
     } else {
       oppSkipped || h105OtherCellMinDistSq(dB0, dB1, dB2, dB3, b1OnB, kB1) > dB ||
-        (sB2 - kA1).abs < 0.02 || (sB2 - kB1).abs < 0.02
+        h105SameSideNear(sB2, kA1) || h105SameSideNear(sB2, kB1)
     }
     val oppSkippedNext = oppSkipped || oppPrune
     if (skip) {
@@ -1095,7 +1102,7 @@ def h105FindFootPrecomp(c, te, seeds, q) = {
     } else {
       val uStart = if (j == 0 || j == 2) {
         val uP = h105ProjSeedForCell(q, seeds, te, u0)
-        select(j == 2 && (uP - kA1).abs < 0.02, u0, uP)
+        select(j == 2 && h105SameSideNear(uP, kA1), u0, uP)
       } else {
         u0
       }
