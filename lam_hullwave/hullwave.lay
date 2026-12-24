@@ -1078,7 +1078,8 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
     val isDir = (iz + 1 == nz) && (phiSdf(idx) > zeroT || tzM > zeroT)
     val faceSum = txM + txP + tyM + tyP + tzM + tzP
     val isAct = (!isDir) && (faceSum > 1.0e-14)
-    val isCut = isAct && (
+    val isTopCut = (iz + 1 == nz) && (faceSum > 1.0e-14)
+    val isCut = (isAct || isTopCut) && (
       axm < oneT - 1.0e-6 || axp < oneT - 1.0e-6 ||
       aym < oneT - 1.0e-6 || ayp < oneT - 1.0e-6 ||
       azm < oneT - 1.0e-6 || azp < oneT - 1.0e-6
@@ -1118,7 +1119,23 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
   val cutMask = crossAndFlags.view.map { cf => cf._2.z }.toBuf
 
   // Project cut-cell centers onto phi_sdf = 0 via sideways-step + 2 Newton steps.
-  val (hullXB, hullNB) = hwProjectPointsToBrick(pts, cutMask, pool, slots, coarse, brickDims, brickGeom, pose)
+  // For top-plane waterline half-cells (iz == nz-1), seed at the half-cell vertical midpoint
+  // (sigma_mid = 0.5*(sig(nz-2)+sig(nz-1)) / 2 below sigma=0 -> z ~ eta - dz/4) so Bernoulli
+  // force integration covers the full wetted hull up to z = eta with midpoint quadrature.
+  val projPts = (0 until N).map { idx =>
+    val iz = idx % nz
+    if (iz + 1 == nz && nz >= 2 && cutMask(idx) > 0.5) {
+      val p = pts(idx)
+      val ix = idx / nyz
+      val iy = (idx - ix * nyz) / nz
+      val d2 = eta(ix * ny + iy) + h
+      val sMid = 0.25 * sig(nz - 2) + 0.75 * sig(nz - 1)
+      Vec3(p.x, p.y, -h + (sMid + oneT) * d2)
+    } else {
+      pts(idx)
+    }
+  }.toBuf
+  val (hullXB, hullNB) = hwProjectPointsToBrick(projPts, cutMask, pool, slots, coarse, brickDims, brickGeom, pose)
 
   // Mask off-diagonal couplings to active-active pairs and fold Dirichlet couplings into `dex`.
   val actNbr = pullNbr6Zero(actBuf.view, dims)
