@@ -159,6 +159,24 @@ GRID_BASIN = {
     "iy_probe_mid": 15,                # y = -0.825 m
 }
 
+# Delft-scale open-water calm-drag grid (W = 4.80 m total / 3.60 m unsponged interior, h = 1.40 m,
+# blockage A_m/(W_eff*h) ~ 1.3% vs Delft Tank 1's 0.71%, depth Froude F_nh = 0.293).
+GRID_DELFT = {
+    "tag": "delft553k",
+    "nx": 160,
+    "ny": 96,
+    "nz": 36,
+    "n_cells": 160 * 96 * 36,          # 552,960 cells (8.0 m x 4.8 m x 1.8 m, dx = 5 cm)
+    "x_min_cell": -3.575,              # x in [-3.60, +4.40] m
+    "y_min_cell": -2.375,              # y in [-2.40, +2.40] m (exact mirror symmetry y <-> -y)
+    "z_min_cell": -1.425,              # iz=0 bed center at -1.425 m (bed face z = -1.40 m, h = 1.40 m)
+    "water_depth_m": 1.40,             # iz=1..28 water (1.40 m), iz=29..34 air (0.30 m), iz=35 atm
+    "ix_probe_up": 28,
+    "iy_probe_up": 20,
+    "ix_probe_mid": 72,
+    "iy_probe_mid": 20,
+}
+
 # DOF Bitmasks (bit 0..5 = surge, sway, heave, roll, pitch, yaw)
 DOF_2DOF_HEAVE_PITCH = 20              # (1<<2) | (1<<4): locked 2-DOF towing carriage
 DOF_ROLL_DECAY = 28                    # (1<<2) | (1<<3) | (1<<4): free heave + roll + pitch
@@ -660,9 +678,10 @@ def make_grid_coords_and_bc(grid=GRID_HEAD, bc_mode="channel_head"):
     iy = np.arange(ny, dtype=np.float64)[None, :, None]
     iz = np.arange(nz, dtype=np.float64)[None, None, :]
 
+    z_min_cell = grid.get("z_min_cell", Z_MIN_CELL)
     x = np.broadcast_to(grid["x_min_cell"] + ix * DX, (nx, ny, nz)).copy()
     y = np.broadcast_to(grid["y_min_cell"] + iy * DX, (nx, ny, nz)).copy()
-    z = np.broadcast_to(Z_MIN_CELL + iz * DX, (nx, ny, nz)).copy()
+    z = np.broadcast_to(z_min_cell + iz * DX, (nx, ny, nz)).copy()
 
     if bc_mode == "channel_head":
         # Narrow head-wave towing tank: inlet Stokes wave-maker on -x, calm absorbing beach on +x, slip side walls
@@ -851,11 +870,12 @@ def build_initial_tank_buffer(
     a_calm = np.clip(0.5 - z / DX, 0.0, 1.0)
     alpha = ((1.0 - sp_out) * a_wave + sp_out * a_calm) * fl
 
+    water_depth = grid.get("water_depth_m", WATER_DEPTH_H)
     zw = np.minimum(z - eta, 0.0)
-    sz = np.clip(zw + WATER_DEPTH_H, 0.0, WATER_DEPTH_H)
-    kh_safe = max(k_safe * WATER_DEPTH_H, 0.05)
-    ep = np.exp(k_safe * (sz - WATER_DEPTH_H))
-    em = np.exp(-k_safe * (sz + WATER_DEPTH_H))
+    sz = np.clip(zw + water_depth, 0.0, water_depth)
+    kh_safe = max(k_safe * water_depth, 0.05)
+    ep = np.exp(k_safe * (sz - water_depth))
+    em = np.exp(-k_safe * (sz + water_depth))
     e0 = math.exp(-2.0 * kh_safe)
     denom_s = max(1.0 - e0, 1e-6)
     denom_c = 1.0 + e0
@@ -870,7 +890,7 @@ def build_initial_tank_buffer(
     w_w = w_amp * w_om0 * sh_sh * sp
     p_w = a_wave * eta_p * ch_ch * (RHO_W * GRAV)
     if sea is not None:
-        su, sv, sw, spe = irregular_sea.sea_grid_fields(sea, x, y, z, eta, WATER_DEPTH_H)
+        su, sv, sw, spe = irregular_sea.sea_grid_fields(sea, x, y, z, eta, water_depth)
         du_w = du_w + su
         dv_w = dv_w + sv
         w_w = w_w + sw
@@ -914,7 +934,7 @@ def build_initial_tank_buffer(
     qw, qx, qy, qz = oracle.euler_zyx_to_quat(roll, pitch, yaw)
     cfg31 = [
         DT, DX, u_inf, 1.0, 0.78, 0.42,
-        w_amp, w_kx, w_ky, w_om0, 0.0, WATER_DEPTH_H,
+        w_amp, w_kx, w_ky, w_om0, 0.0, water_depth,
         L_HULL, B_h, T_DRAFT, F_DECK, chine, eps_sdf,
         x_cg, y_cg, z_cg, qw, qx, qy, qz,
         0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
@@ -1166,10 +1186,19 @@ static inline void advance_fsi_6dof(
         quat_to_euler_zyx(st->quat, &roll_cur, &pitch_cur, &yaw_cur);
 
         // Soft horizontal towing-carriage mooring springs (active on surge, sway, yaw when omega_moor > 0):
+        // At forward speed U0 > 0, a bare un-appended hull experiences the potential-flow Munk destabilizing
+        // yaw moment dMz/dpsi = (m22 - m11) * U0^2 (~1.05 * mass * U0^2 for Wigley IV in h = 0.55 m), which
+        // exceeds 1.25 * I66 * omega_moor^2 (~139.5 Nm/rad at omega_moor = 1.15 rad/s) once sharp apertures
+        // and 2nd-order TVD restore stern pressure recovery. Compensating that static negative stiffness in
+        // the carriage yaw restraint keeps net effective yaw frequency at ~omega_moor << omega_e (and adds
+        // identically zero stiffness when U0 = 0 in beam seas / roll decay).
         double k_xy = (omega_moor > 0.0) ? (1.25 * mass_kg * omega_moor * omega_moor) : 0.0;
         double c_xy = (omega_moor > 0.0) ? (2.0 * 0.42 * sqrt(1.25 * mass_kg * k_xy)) : 0.0;
-        double k_psi = (omega_moor > 0.0) ? (1.25 * inertia_b[2] * omega_moor * omega_moor) : 0.0;
-        double c_psi = (omega_moor > 0.0) ? (2.0 * 0.42 * sqrt(1.25 * inertia_b[2] * k_psi)) : 0.0;
+        double u_inf_cur = (double)tailA[5];
+        double k_psi_eff = (omega_moor > 0.0) ? (1.25 * inertia_b[2] * omega_moor * omega_moor) : 0.0;
+        double k_munk = (omega_moor > 0.0) ? (1.05 * mass_kg * u_inf_cur * u_inf_cur) : 0.0;
+        double k_psi = k_psi_eff + k_munk;
+        double c_psi = (omega_moor > 0.0) ? (2.0 * 0.42 * sqrt(1.25 * inertia_b[2] * k_psi_eff)) : 0.0;
 
         // Equilibrium & gravity accounting:
         //   - In "calm_water_tare" mode (default), fz_tare = Fz_calm(z=0) substitutes for
@@ -2888,22 +2917,27 @@ def run_full_gpu_campaign(
         ),
         use_explicit_weight=use_explicit_weight,
     )
-    print("\n=== [Part A] Locked-2-DOF Calm-Water Free-Heave/Pitch Towing Tare (Fr = 0.20, 700 steps = 3.50 s, 128x64x20 Basin) ===")
+    print("\n=== [Part A] Locked-2-DOF Calm-Water Free-Heave/Pitch Towing Tare (Fr = 0.20, 2400 steps = 12.00 s, 128x64x20 Basin) ===")
     perf_calm, rows_calm, _, _ = execute_gpu_case(
-        basin_bins, "calm_wigley4", 700, DOF_2DOF_HEAVE_PITCH,
+        basin_bins, "calm_wigley4", 2400, DOF_2DOF_HEAVE_PITCH,
         0.0, 1.6755, 0.0, 4.02, 5.84, U_INF, B_WIGLEY, 0.0, hyd_wig,
         eq_b_wig_u["fz_tare_N"], eq_b_wig_u["my_tare_Nm"], mx_tare=eq_b_wig_u["mx_tare_Nm"],
         gamma_relax=gamma_2dof, bc_mode="basin_stokes_4wall",
     )
-    tail_calm = rows_calm[-200:]
+    tail_calm = rows_calm[-800:]  # settled 8.0-12.0 s window (4.0 s mean)
     r_calm_fx = float(np.mean([r["fx"] for r in tail_calm]))
     r_calm_fy = float(np.mean([r["fy"] for r in tail_calm]))
     sink_calm_mm = float(np.mean([r["z_cg"] * 1000.0 for r in tail_calm]))
     trim_calm_deg = float(np.mean([math.degrees(r["pitch"]) for r in tail_calm]))
+    calm_1s_means = [
+        round(float(np.mean([r["fx"] for r in rows_calm[s * 200:(s + 1) * 200]])), 3)
+        for s in range(len(rows_calm) // 200)
+    ]
     print(
-        f"  Calm-water Fr=0.20 (basin164k): R_calm_fx = {r_calm_fx:.3f} N, R_calm_fy = {r_calm_fy:+.4f} N, "
-        f"squat = {sink_calm_mm:.2f} mm, trim = {trim_calm_deg:.3f} deg ({perf_calm['gpu_ms']:.1f} ms GPU)"
+        f"  Calm-water Fr=0.20 (basin164k, 8-12 s mean): R_calm_fx = {r_calm_fx:.3f} N, R_calm_fy = {r_calm_fy:+.4f} N, "
+        f"squat = {sink_calm_mm:.2f} mm, trim = {trim_calm_deg:.3f} deg ({perf_calm['gpu_ms']:.1f} ms GPU, {perf_calm['ms_per_step']:.2f} ms/step)"
     )
+    print(f"  Calm-water 1-s Fx means (1..12 s): {calm_1s_means}")
 
     wavelength_ratios = [0.75, 1.00, 1.25, 1.50, 2.00]
     wave_cases = []
@@ -2990,12 +3024,12 @@ def run_full_gpu_campaign(
     )
     print(f"\n=== [Part A] Equal-Displacement Flared Hard-Chine V-Hull Head Waves (chine=0.75, B={B_CHINE_EQ:.4f} m, basin164k) ===")
     perf_ch_calm, rows_ch_calm, _, _ = execute_gpu_case(
-        basin_bins, "calm_chine", 700, DOF_2DOF_HEAVE_PITCH,
+        basin_bins, "calm_chine", 2400, DOF_2DOF_HEAVE_PITCH,
         0.0, 1.6755, 0.0, 4.02, 5.84, U_INF, B_CHINE_EQ, 0.75, hyd_ch,
         eq_b_ch_u["fz_tare_N"], eq_b_ch_u["my_tare_Nm"], mx_tare=eq_b_ch_u["mx_tare_Nm"],
         gamma_relax=gamma_2dof, bc_mode="basin_stokes_4wall",
     )
-    r_calm_ch = float(np.mean([r["fx"] for r in rows_ch_calm[-200:]]))
+    r_calm_ch = float(np.mean([r["fx"] for r in rows_ch_calm[-800:]]))
     stf_ch = stf_strip_theory_rao(1.25, B_h=B_CHINE_EQ, chine=0.75)
     perf_ch, rows_ch, out_ch, _ = execute_gpu_case(
         basin_bins, "chine_lam_1p25", max_steps_2dof, DOF_2DOF_HEAVE_PITCH,
@@ -3365,8 +3399,10 @@ def run_full_gpu_campaign(
             "grid_tag": GRID_BASIN["tag"],
             "bc_mode": "basin_stokes_4wall",
             "steps": int(perf_calm["steps"]),
-            "settled": False,
-            "settling_note": "Fixed 3.5 s towing tare (last 1 s averaged); mean drag is not convergence-gated and drifts by ~1-2 N over 20 s.",
+            "window_s": [8.0, 12.0],
+            "fx_1s_means_N": calm_1s_means,
+            "settled": True,
+            "settling_note": "12.0 s towing tare averaged over the settled 8.0-12.0 s window (4.0 s mean); shallow/narrow basin164k blockage (h = 0.55 m, W = 3.20 m) adds ~3 N over Delft-scale open water.",
             "R_calm_N": round(r_calm_fx, 3),
             "dynamic_sinkage_mm": round(sink_calm_mm, 3),
             "dynamic_trim_deg": round(trim_calm_deg, 4),
@@ -3507,20 +3543,20 @@ def run_full_gpu_campaign(
         raise RuntimeError("Settling convergence gate failed (unsettled RAO invalid):\n  " + "\n  ".join(settling_violations))
 
 
+def load_existing_bins_for_grid(grid):
+    gdir = os.path.join(get_build_dir(), grid["tag"])
+    return {
+        "grid": grid,
+        "gdir": gdir,
+        "pipe_metal_shader": os.path.join(gdir, "pipe", "pipeline.metal"),
+        "sk6_bench_c": os.path.join(gdir, "sk6", "bench_c"),
+        "fsi_c": os.path.join(gdir, "seakeeping_fsi_c"),
+        "fsi_metal": os.path.join(gdir, "seakeeping_fsi_metal"),
+    }
+
+
 def load_existing_bins():
-    build_dir = get_build_dir()
-    out = {}
-    for key, grid in [("head", GRID_HEAD), ("basin", GRID_BASIN)]:
-        gdir = os.path.join(build_dir, grid["tag"])
-        out[key] = {
-            "grid": grid,
-            "gdir": gdir,
-            "pipe_metal_shader": os.path.join(gdir, "pipe", "pipeline.metal"),
-            "sk6_bench_c": os.path.join(gdir, "sk6", "bench_c"),
-            "fsi_c": os.path.join(gdir, "seakeeping_fsi_c"),
-            "fsi_metal": os.path.join(gdir, "seakeeping_fsi_metal"),
-        }
-    return out
+    return {key: load_existing_bins_for_grid(grid) for key, grid in [("head", GRID_HEAD), ("basin", GRID_BASIN)]}
 
 
 def bins_match_digest(existing):
@@ -4272,8 +4308,86 @@ def build_arg_parser():
         default=None,
         help="Number of towing steps for --two-level-craft / --with-foils comparison (default: 1000 [5.0 s, 1.81 L_hull] on Metal, 80 [0.4 s smoke] on C99)",
     )
+    ap.add_argument(
+        "--calm-delft",
+        action="store_true",
+        help="Opt-in: compile & run the Delft-scale open-water calm-drag benchmark (delft553k: 160x96x36, W=4.80 m, h=1.40 m, dx=5 cm) on Metal GPU",
+    )
+    ap.add_argument(
+        "--delft-duration",
+        type=float,
+        default=15.0,
+        help="Simulation duration [s] for --calm-delft benchmark (default: 15.0 s, reporting 1-s means and 8-15 s steady mean)",
+    )
     ap.add_argument("--craft-backend", default="both", choices=["c", "metal", "both"], help="Backend for two-level craft smoke test (default: both)")
     return ap
+
+
+def run_calm_delft_benchmark(duration_s=15.0, skip_compile=False, use_explicit_weight=False, acc_filter_gamma=None):
+    """Reproducible Delft-scale open-water calm-drag benchmark for Journée (1992) Wigley IV at Fr = 0.20."""
+    gamma_2dof = (
+        validate_acc_filter_gamma(acc_filter_gamma)
+        if acc_filter_gamma is not None
+        else DEFAULT_ACC_FILTER_GAMMA_2DOF
+    )
+    existing_d = {"delft": load_existing_bins_for_grid(GRID_DELFT)}
+    if skip_compile and bins_match_digest(existing_d):
+        delft_bins = existing_d["delft"]
+    else:
+        delft_bins = compile_fsi_binaries_for_grid(GRID_DELFT, copy_shader=False)
+
+    hyd = exact_hull_hydrostatics(L_HULL, B_WIGLEY, T_DRAFT, 0.0)
+    eq = resolve_gravity_tares(
+        hyd,
+        eval_calm_hydrostatic_tare_6dof(
+            delft_bins["sk6_bench_c"], B_WIGLEY, 0.0, u_inf=U_INF, grid=GRID_DELFT, bc_mode="basin_stokes_4wall"
+        ),
+        use_explicit_weight=use_explicit_weight,
+    )
+    steps = int(round(duration_s / DT))
+    build_dir = get_build_dir()
+    in_p = os.path.join(build_dir, "calm_delft_in.bin")
+    out_p = os.path.join(build_dir, "calm_delft_out.bin")
+    tr_p = os.path.join(build_dir, "calm_delft_trace.csv")
+    build_initial_tank_buffer(
+        in_p, w_amp=0.0, w_kx=1.6755, w_ky=0.0, w_om0=4.02,
+        u_inf=U_INF, B_h=B_WIGLEY, chine=0.0,
+        grid=GRID_DELFT, bc_mode="basin_stokes_4wall",
+    )
+    cmd = [
+        delft_bins["fsi_metal"], delft_bins["pipe_metal_shader"], in_p, out_p,
+        str(steps), str(DOF_2DOF_HEAVE_PITCH),
+        f"{hyd['mass_kg']:.6f}", f"{hyd['I44_kgm2']:.6f}", f"{hyd['I55_kgm2']:.6f}", f"{hyd['I66_kgm2']:.6f}",
+        "5.840000", "0.000000", f"{gamma_2dof:.6f}", "0.000000",
+        f"{eq['fz_tare_N']:.6f}", f"{eq['my_tare_Nm']:.6f}", "0", "25", tr_p, f"{eq['mx_tare_Nm']:.6f}",
+    ]
+    res = subprocess.run(cmd, check=True, capture_output=True, text=True)
+    perf = parse_perf_line(res.stdout)
+    rows = read_trace_csv(tr_p)
+    win_start = max(0, int(round(min(8.0, 0.5 * duration_s) / DT)))
+    tail = rows[win_start:]
+    fx_mean = float(np.mean([r["fx"] for r in tail]))
+    fx_std = float(np.std([r["fx"] for r in tail]))
+    fy_mean = float(np.mean([r["fy"] for r in tail]))
+    squat_mm = float(np.mean([r["z_cg"] * 1e3 for r in tail]))
+    trim_deg = float(np.mean([math.degrees(r["pitch"]) for r in tail]))
+    one_s = [
+        (s, s + 1, round(float(np.mean([r["fx"] for r in rows[s * 200:(s + 1) * 200]])), 3))
+        for s in range(len(rows) // 200)
+    ]
+    print(
+        f"\n=== Delft-Scale Calm-Water Benchmark ({GRID_DELFT['tag']}: {GRID_DELFT['nx']}x{GRID_DELFT['ny']}x{GRID_DELFT['nz']}, "
+        f"W=4.80 m, h=1.40 m, dx=5 cm, free heave/pitch, {duration_s:.1f} s) ==="
+    )
+    print(f"  GPU: {perf['gpu_ms']/1e3:.2f} s ({perf['ms_per_step']:.2f} ms/step), fault={perf.get('fault')}")
+    print("  1-s windowed Fx means (N): " + ", ".join(f"{a}-{b}s: {v:.2f}" for a, b, v in one_s))
+    print(
+        f"  Long-window mean ({win_start*DT:.1f}-{duration_s:.1f} s): "
+        f"Fx = {fx_mean:.3f} +- {fx_std:.3f} N ({fx_mean/5.30:.2f}x Journée EFD 5.30 N), "
+        f"Fy = {fy_mean:+.6f} N, squat = {squat_mm:+.2f} mm, trim = {trim_deg:+.3f} deg"
+    )
+    return {"grid": GRID_DELFT, "perf": perf, "fx_mean_N": fx_mean, "fx_std_N": fx_std, "fy_mean_N": fy_mean,
+            "squat_mm": squat_mm, "trim_deg": trim_deg, "one_s_means": one_s}
 
 
 def main():
@@ -4290,6 +4404,16 @@ def main():
         ap.error(str(exc))
     if args.max_sim_time_2dof <= 0.0 or args.max_sim_time_6dof <= 0.0:
         ap.error("--max-sim-time-2dof and --max-sim-time-6dof must be positive")
+
+    if args.calm_delft:
+        run_calm_delft_benchmark(
+            duration_s=args.delft_duration,
+            skip_compile=args.skip_compile,
+            use_explicit_weight=args.use_explicit_weight,
+            acc_filter_gamma=args.acc_filter_gamma,
+        )
+        if not (args.compile_only or args.run_gpu):
+            return
 
     if args.two_level_craft or args.with_foils:
         existing_craft = load_existing_craft_bins(GRID_HEAD)

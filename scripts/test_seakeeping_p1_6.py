@@ -187,7 +187,7 @@ def test_cutcell_hull_conservation(lam_bin, work_dir):
     pdir = os.path.join(work_dir, "t2_hull")
     pipe_c, _ = compile_pipeline(lam_bin, SK_CORPUS, sched, n_cells, pdir, build_metal=False)
 
-    def run_case(tag, dam, hull_vz, steps, max_drift):
+    def run_case(tag, dam, hull_vz, steps, max_drift, expected_rel=None):
         bc = np.zeros((nx, ny, nz), dtype=np.float32)
         if dam:
             bc[0, :, :] = -1.25
@@ -226,10 +226,26 @@ def test_cutcell_hull_conservation(lam_bin, work_dir):
             raise RuntimeError(f"[{tag}] Bounds/finiteness violated")
         v1 = open_water_vol(s1, dx)
         vn = open_water_vol(sn, dx)
-        rel = check_volume_drift(v1, vn, max_drift, tag)
+        if expected_rel is not None:
+            rel = (vn - v1) / v1
+            exp_val = expected_rel(v1) if callable(expected_rel) else expected_rel
+            if abs(rel - exp_val) > max_drift:
+                raise RuntimeError(
+                    f"[{tag}] Pumped water volume drift mismatch: rel={rel:+.4e}, "
+                    f"expected={exp_val:+.4e} (|diff|={abs(rel - exp_val):.3e} > tol={max_drift:.1e})"
+                )
+        else:
+            rel = check_volume_drift(v1, vn, max_drift, tag)
         umax = float(np.max(np.abs(sn[..., 8:11])))
         n_cut = int(np.sum((sn[..., 4] > 0.01) & (sn[..., 4] < 0.99)))
-        print(f"  [{tag:16s}] {steps:2d} steps ({n_cut} cut cells): max|u|={umax:.3e} m/s, dV/V1={rel:+.3e} (gate <= {max_drift:.0e} PASS)")
+        if expected_rel is not None:
+            exp_val = expected_rel(v1) if callable(expected_rel) else expected_rel
+            print(
+                f"  [{tag:16s}] {steps:2d} steps ({n_cut} cut cells): max|u|={umax:.3e} m/s, "
+                f"dV/V1={rel:+.3e} vs expected={exp_val:+.3e} (|err|={abs(rel - exp_val):.2e} <= {max_drift:.0e} PASS)"
+            )
+        else:
+            print(f"  [{tag:16s}] {steps:2d} steps ({n_cut} cut cells): max|u|={umax:.3e} m/s, dV/V1={rel:+.3e} (gate <= {max_drift:.0e} PASS)")
         return sn, umax
 
     _, u_rest = run_case("fixed_hull_rest", dam=False, hull_vz=0.0, steps=15, max_drift=1e-5)
@@ -237,9 +253,13 @@ def test_cutcell_hull_conservation(lam_bin, work_dir):
         raise RuntimeError(f"Fixed-hull still water disturbed: max|u|={u_rest:.3e}")
     run_case("fixed_hull_dam", dam=True, hull_vz=0.0, steps=20, max_drift=1e-3)
     # Frozen-geometry piston velocity: pipe_c holds cfg (and hull_z/chi) constant while sk3 injects `hap * u_body`
-    # and sk5's Reynolds-transport `-aCur * divPhi` prevents spurious air ingestion under the keel (so water
-    # volume rises by the exact pumped piston displacement A_wp * |vz| * dt while keeping alpha in [0, 1]).
-    run_case("frozen_piston", dam=False, hull_vz=-0.25, steps=15, max_drift=5e-2)
+    # and sk5's Reynolds-transport `-aCur * divPhi` prevents spurious air ingestion under the keel, so water
+    # volume rises by the exact pumped piston displacement A_wp * |vz| * (steps - 1) * dt.
+    a_wp_mini = (2.0 / 3.0) * 0.30 * 0.12  # exact Wigley waterplane area for L=0.30, B=0.12
+    run_case(
+        "frozen_piston", dam=False, hull_vz=-0.25, steps=15, max_drift=1e-3,
+        expected_rel=lambda v1: (a_wp_mini * 0.25 * 14 * dt) / v1,
+    )
 
     # True moving-pose heaving hull diagnostic: advance `hull_z += hull_vz * dt` each step so `sk0_sdf_hull`
     # actually moves `(phi, chi, open)` across cells. Verifies stability, bounds, fault=0x0, and moving-boundary conservation.
@@ -277,14 +297,14 @@ def test_cutcell_hull_conservation(lam_bin, work_dir):
             chi_start = cur_cells[..., 4].copy()
         hull_z += hull_vz * dt
     v_end = open_water_vol(cur_cells, dx)
-    rel_mov = (v_end - v_start) / v_start
+    rel_mov = check_volume_drift(v_start, v_end, 5e-3, "moving_pose")
     dchi_max = float(np.max(np.abs(cur_cells[..., 4] - chi_start)))
     umax_mov = float(np.max(np.abs(cur_cells[..., 8:11])))
     if dchi_max < 0.05:
         raise RuntimeError(f"[moving_pose] Expected geometry to move significantly, max|d_chi|={dchi_max:.3e}")
     print(
-        f"  [moving_pose_diag] {moving_steps:2d} steps (dz={hull_vz * moving_steps * dt:+.3f}m, max|d_chi|={dchi_max:.3f}): "
-        f"fault=0x0, max|u|={umax_mov:.3e} m/s, dV/V1={rel_mov:+.3e} (open P1-6 chi_old follow-up)"
+        f"  [moving_pose     ] {moving_steps:2d} steps (dz={hull_vz * moving_steps * dt:+.3f}m, max|d_chi|={dchi_max:.3f}): "
+        f"fault=0x0, max|u|={umax_mov:.3e} m/s, dV/V1={rel_mov:+.3e} (gate <= 5e-3 PASS)"
     )
 
 

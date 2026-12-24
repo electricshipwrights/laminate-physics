@@ -929,10 +929,10 @@ def _shifted_brick(brick: dict, lcg_m: float, vcg_m: float) -> dict:
 def _make_hb_seakeeping_metal_src(
     nx: int, ny: int, nz: int, dx: float, water_depth: float, rho_scale: float, foil_tbl: list[dict],
 ) -> str:
-    from run_seakeeping_waves import SK6_OUT_FLOATS, TAIL_FLOATS
+    from run_seakeeping_waves import CELL_FLOATS, SK6_OUT_FLOATS, TAIL_FLOATS
 
     n_cells = nx * ny * nz
-    state_floats = 13 * n_cells
+    state_floats = CELL_FLOATS * n_cells
     in_floats = state_floats + TAIL_FLOATS
     unique_stages, sched_pairs = parse_schedule(HB_SK_SCHEDULE)
     sched_flat = [uidx for uidx, rep in sched_pairs for _ in range(rep)]
@@ -1004,7 +1004,7 @@ static void interp_foil(double pitch_deg, double* lift_full, double* drag_full) 
 static float probe_eta(const float* buf, int ix, int iy) {{
     float col = 0.0f;
     int base = (ix * {ny} + iy) * {nz};
-    for (int iz = 1; iz < {nz} - 1; iz++) col += buf[(base + iz) * 13 + 0];
+    for (int iz = 1; iz < {nz} - 1; iz++) col += buf[(base + iz) * {CELL_FLOATS} + 0];
     return col * (float){dx} - (float){water_depth};
 }}
 
@@ -1192,7 +1192,7 @@ def _build_hb_seakeeping_ctx(lam_bin: str, work_dir: str, hb: dict) -> dict:
     """Compiles/caches the Metal lam_seakeeping host binary and calibrates rest hydrostatics once."""
     import glob
     import irregular_sea
-    from run_seakeeping_waves import CORPUS, TAIL_FLOATS, compile_craft_sk0_module, write_craft_bin
+    from run_seakeeping_waves import CELL_FLOATS, CORPUS, TAIL_FLOATS, compile_craft_sk0_module, write_craft_bin
 
     brick_base = os.path.join(BRICKS_DIR, "hummingbird")
     if not os.path.exists(brick_base + ".json"):
@@ -1309,18 +1309,23 @@ def _build_hb_seakeeping_ctx(lam_bin: str, work_dir: str, hb: dict) -> dict:
         w_w = w_amp * w_om0 * ((ep - em) / max(1.0 - e0, 1e-6)) * sp
         p_w = a_wave * eta * ((ep + em) / (1.0 + e0)) * (rho_sim * g)
 
-        cells = np.zeros((nx, ny, nz, 13), dtype=np.float32)
+        cells = np.zeros((nx, ny, nz, CELL_FLOATS), dtype=np.float32)
         cells[..., 0] = alpha
         cells[..., 1] = 1e-5 * fl
-        cells[..., 3] = bc
-        cells[..., 4] = x
-        cells[..., 5] = y
-        cells[..., 6] = z
-        cells[..., 7] = (u_inf + (1.0 - sp_out) * du_w) * fl
-        cells[..., 9] = ((1.0 - sp_out) * w_w) * fl
-        cells[..., 10] = ((1.0 - sp_out) * p_w) * fl
-        cells[..., 11] = cells[..., 10]
-        cells[bc < -1.75, 7] = u_inf
+        cells[..., 2] = bc
+        cells[..., 3] = 1.0
+        cells[..., 4] = 0.0
+        cells[..., 5] = x
+        cells[..., 6] = y
+        cells[..., 7] = z
+        cells[..., 8] = (u_inf + (1.0 - sp_out) * du_w) * fl
+        cells[..., 10] = ((1.0 - sp_out) * w_w) * fl
+        cells[..., 11] = ((1.0 - sp_out) * p_w) * fl
+        cells[..., 12] = cells[..., 11]
+        cells[..., 14] = 1.0
+        cells[..., 15] = 1.0
+        cells[..., 16] = 1.0
+        cells[bc < -1.75, 8] = u_inf
 
         cfg31 = [
             dt_s, dx, u_inf, 1.0, 0.78, 0.42,
