@@ -197,9 +197,10 @@ WAVE_AMP = 0.040                           # A = 4.0 cm for head-wave sweep
 WAVE_AMP_6DOF = 0.035                      # A = 3.5 cm for directional 6-DOF oblique/beam basin sweep
 OMEGA_MOOR_6DOF = 1.15                     # Soft horizontal carriage mooring natural freq (rad/s, << omega_e)
 # Static-yaw calm-water Munk destabilizing slope dMz/dpsi for bare Wigley IV at Fr=0.20 in basin164k (h=0.55 m),
-# measured at +157.9 N*m/rad at yaw=-2 deg. Passed per-hull only for Wigley IV forward-speed 6-DOF cases so net
-# yaw stiffness stays at 1.25 * I66 * OMEGA_MOOR_6DOF^2 (~139.5 N*m/rad -> ~1.15 rad/s).
-WIGLEY_BASIN_MUNK_NM_PER_RAD = 158.0
+# measured at about 135 N*m/rad at both yaw=-2 and -4 deg (8-12 s mean, heave/pitch free). Remeasure it if the
+# pressure or momentum scheme changes. Passed per-hull only for Wigley IV forward-speed 6-DOF cases so net yaw
+# stiffness stays at 1.25 * I66 * OMEGA_MOOR_6DOF^2 (~139.5 N*m/rad -> ~1.15 rad/s).
+WIGLEY_BASIN_MUNK_NM_PER_RAD = 135.0
 
 N_POISSON_SWEEPS = 18
 DISPATCHES_PER_STEP = 1 + 1 + 1 + N_POISSON_SWEEPS + 1  # 22 pipeline stages/step (even!)
