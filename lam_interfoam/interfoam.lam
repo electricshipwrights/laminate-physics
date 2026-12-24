@@ -550,10 +550,12 @@ def sdfFaceOpenP(cL, cR, dx, ax) = {
 
 // ---- Face openings, computed once per geometry update by the `if0_sdf*` kernels ----
 // Sample positions in cell units from the cell center: steps 0-74 are a 5x5 pattern on each east face
-// (x, y, z in turn), steps 75-82 a 2x2x2 pattern inside the cell.
+// (x, y, z in turn, evaluating face center `(0, 0)` first at `n = 0, 25, 50` for fast narrow-band face
+// early-out), steps 75-82 a 2x2x2 pattern inside the cell.
 def ifSdfSampleOffset(n) = {
   val ax = n / 25
-  val r = n % 25
+  val rRaw = n % 25
+  val r = select(rRaw == 0, 12, select(rRaw <= 12, rRaw - 1, rRaw))
   val u = (r / 5) * 0.2 - 0.4
   val v = (r % 5) * 0.2 - 0.4
   val m = n - 75
@@ -562,13 +564,18 @@ def ifSdfSampleOffset(n) = {
   v3Select(n < 75, onFace, inCell)
 }
 
-// Adds one sample: open area to the face it lies on (25 samples when fully open), or solid volume to the cell.
-def ifSdfSampleAdd(acc, phi, n, dx) = {
-  val a = (0.5 + phi * (5.0 / dx)).clamp(0.0, 1.0)
-  val f = (0.5 - phi * (2.0 / dx)).clamp(0.0, 1.0) * 0.125
-  val ax = n / 25
-  val dOpen = Vec3(select(ax == 0, a, 0.0), select(ax == 1, a, 0.0), select(ax == 2, a, 0.0))
-  (acc._1 + dOpen, acc._2 + select(n < 75, 0.0, f))
+// Adds one sample using precomputed `invDx = 1 / dx`: open area to the face it lies on (25 samples when
+// fully open), or solid volume to the cell.
+def ifSdfSampleAdd(openAcc, solAcc, phi, n, invDx) = {
+  if (n < 75) {
+    val a = (0.5 + phi * (5.0 * invDx)).clamp(0.0, 1.0)
+    val ax = n / 25
+    val dOpen = Vec3(select(ax == 0, a, 0.0), select(ax == 1, a, 0.0), select(ax == 2, a, 0.0))
+    (openAcc + dOpen, solAcc)
+  } else {
+    val f = (0.5 - phi * (2.0 * invDx)).clamp(0.0, 1.0) * 0.125
+    (openAcc, solAcc + f)
+  }
 }
 
 // Smaller of the two one-sided relative changes in solid thickness per cell. Zero along a uniform sheet, right up
