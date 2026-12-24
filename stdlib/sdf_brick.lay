@@ -211,7 +211,7 @@ def sdfCraftCompMeta[T: Float](c: SdfCraftComp[T]): (Vec3[T], Vec3[T], (I32, I32
 }
 
 // Internal value-only brick `phi` view (hoists `rotT`, `invSpacing`, `maxIdx`/`maxF`, and `maxBox`,
-// skips gradient weights & transforms, and contracts the 3x3x3 stencil directly without integer div/mod unpacking).
+// skips gradient weights & transforms, and contracts the 3x3x3 stencil directly without extra VM call frames).
 def evalBrickPhiAtOffsetView[T: Float, B, N](
   atlas:       Buf[T, B],
   atlasOffset: I32,
@@ -222,8 +222,12 @@ def evalBrickPhiAtOffsetView[T: Float, B, N](
   pose:        SdfPose[T],
 ): View[T, N] = {
   val (nx, ny, nz) = dims
-  val maxIdx = (nx - 1, ny - 1, nz - 1)
-  val maxF: Vec3[T] = Vec3(maxIdx._1 * 1.0, maxIdx._2 * 1.0, maxIdx._3 * 1.0)
+  val mx = nx - 1
+  val my = ny - 1
+  val mz = nz - 1
+  val mfX: T = mx * 1.0
+  val mfY: T = my * 1.0
+  val mfZ: T = mz * 1.0
   val py = ny + 2
   val pz = nz + 2
   val pz2 = 2 * pz
@@ -235,28 +239,21 @@ def evalBrickPhiAtOffsetView[T: Float, B, N](
   pts.map { p =>
     val bRaw = pose.pivot + rotT.mulVec(p - pose.cg)
     val bPt = sdfFoldBodyPointPhi(bRaw, symAxis, geom.symValue, pose.demihullOffset)
-    val ((nix, niy, niz), (wx, wy, wz)) = sdfBrickPhiBasis3D(dims, maxIdx, maxF, geom.origin, invSp, bPt)
+    val (nix, wx) = quadBasis1DPhiMaxF((bPt.x - geom.origin.x) * invSp.x, nx, mx, mfX)
+    val (niy, wy) = quadBasis1DPhiMaxF((bPt.y - geom.origin.y) * invSp.y, ny, my, mfY)
+    val (niz, wz) = quadBasis1DPhiMaxF((bPt.z - geom.origin.z) * invSp.z, nz, mz, mfZ)
     val b0 = atlasOffset + nix * sx + niy * pz + niz
     val b1 = b0 + sx
     val b2 = b0 + sx2
-    val s0 = sdfEvalPhiSlice9(
-      wy, wz,
-      atlas(b0), atlas(b0 + 1), atlas(b0 + 2),
-      atlas(b0 + pz), atlas(b0 + pz + 1), atlas(b0 + pz + 2),
-      atlas(b0 + pz2), atlas(b0 + pz2 + 1), atlas(b0 + pz2 + 2),
-    )
-    val s1 = sdfEvalPhiSlice9(
-      wy, wz,
-      atlas(b1), atlas(b1 + 1), atlas(b1 + 2),
-      atlas(b1 + pz), atlas(b1 + pz + 1), atlas(b1 + pz + 2),
-      atlas(b1 + pz2), atlas(b1 + pz2 + 1), atlas(b1 + pz2 + 2),
-    )
-    val s2 = sdfEvalPhiSlice9(
-      wy, wz,
-      atlas(b2), atlas(b2 + 1), atlas(b2 + 2),
-      atlas(b2 + pz), atlas(b2 + pz + 1), atlas(b2 + pz + 2),
-      atlas(b2 + pz2), atlas(b2 + pz2 + 1), atlas(b2 + pz2 + 2),
-    )
+    val s0 = wy.x * (wz.x * atlas(b0) + wz.y * atlas(b0 + 1) + wz.z * atlas(b0 + 2))
+      + wy.y * (wz.x * atlas(b0 + pz) + wz.y * atlas(b0 + pz + 1) + wz.z * atlas(b0 + pz + 2))
+      + wy.z * (wz.x * atlas(b0 + pz2) + wz.y * atlas(b0 + pz2 + 1) + wz.z * atlas(b0 + pz2 + 2))
+    val s1 = wy.x * (wz.x * atlas(b1) + wz.y * atlas(b1 + 1) + wz.z * atlas(b1 + 2))
+      + wy.y * (wz.x * atlas(b1 + pz) + wz.y * atlas(b1 + pz + 1) + wz.z * atlas(b1 + pz + 2))
+      + wy.z * (wz.x * atlas(b1 + pz2) + wz.y * atlas(b1 + pz2 + 1) + wz.z * atlas(b1 + pz2 + 2))
+    val s2 = wy.x * (wz.x * atlas(b2) + wz.y * atlas(b2 + 1) + wz.z * atlas(b2 + 2))
+      + wy.y * (wz.x * atlas(b2 + pz) + wz.y * atlas(b2 + pz + 1) + wz.z * atlas(b2 + pz + 2))
+      + wy.z * (wz.x * atlas(b2 + pz2) + wz.y * atlas(b2 + pz2 + 1) + wz.z * atlas(b2 + pz2 + 2))
     wx.x * s0 + wx.y * s1 + wx.z * s2 + sdfAabbDistBox(geom.origin, maxBox, bPt)
   }
 }
@@ -604,29 +601,21 @@ extension [T: Float, B](coeffs: Buf[T, B]) {
       val phi0 = if (aabb0 > 0.0 && aabb0 >= skip0Thresh) {
         aabb0 + 1.0
       } else {
-        val ((nix0, niy0, niz0), (wx0, wy0, wz0)) =
-          sdfBrickPhiBasis3D((c0.nx, c0.ny, c0.nz), maxIdx0, maxF0, c0.geom.origin, invSp0, bPt0)
+        val (nix0, wx0) = quadBasis1DPhiMaxF((bPt0.x - c0.geom.origin.x) * invSp0.x, c0.nx, maxIdx0._1, maxF0.x)
+        val (niy0, wy0) = quadBasis1DPhiMaxF((bPt0.y - c0.geom.origin.y) * invSp0.y, c0.ny, maxIdx0._2, maxF0.y)
+        val (niz0, wz0) = quadBasis1DPhiMaxF((bPt0.z - c0.geom.origin.z) * invSp0.z, c0.nz, maxIdx0._3, maxF0.z)
         val b0 = c0.atlasOffset + nix0 * sx0 + niy0 * pz0 + niz0
         val b1 = b0 + sx0
         val b2 = b0 + sx02
-        val s0 = sdfEvalPhiSlice9(
-          wy0, wz0,
-          coeffs(b0), coeffs(b0 + 1), coeffs(b0 + 2),
-          coeffs(b0 + pz0), coeffs(b0 + pz0 + 1), coeffs(b0 + pz0 + 2),
-          coeffs(b0 + pz02), coeffs(b0 + pz02 + 1), coeffs(b0 + pz02 + 2),
-        )
-        val s1 = sdfEvalPhiSlice9(
-          wy0, wz0,
-          coeffs(b1), coeffs(b1 + 1), coeffs(b1 + 2),
-          coeffs(b1 + pz0), coeffs(b1 + pz0 + 1), coeffs(b1 + pz0 + 2),
-          coeffs(b1 + pz02), coeffs(b1 + pz02 + 1), coeffs(b1 + pz02 + 2),
-        )
-        val s2 = sdfEvalPhiSlice9(
-          wy0, wz0,
-          coeffs(b2), coeffs(b2 + 1), coeffs(b2 + 2),
-          coeffs(b2 + pz0), coeffs(b2 + pz0 + 1), coeffs(b2 + pz0 + 2),
-          coeffs(b2 + pz02), coeffs(b2 + pz02 + 1), coeffs(b2 + pz02 + 2),
-        )
+        val s0 = wy0.x * (wz0.x * coeffs(b0) + wz0.y * coeffs(b0 + 1) + wz0.z * coeffs(b0 + 2))
+          + wy0.y * (wz0.x * coeffs(b0 + pz0) + wz0.y * coeffs(b0 + pz0 + 1) + wz0.z * coeffs(b0 + pz0 + 2))
+          + wy0.z * (wz0.x * coeffs(b0 + pz02) + wz0.y * coeffs(b0 + pz02 + 1) + wz0.z * coeffs(b0 + pz02 + 2))
+        val s1 = wy0.x * (wz0.x * coeffs(b1) + wz0.y * coeffs(b1 + 1) + wz0.z * coeffs(b1 + 2))
+          + wy0.y * (wz0.x * coeffs(b1 + pz0) + wz0.y * coeffs(b1 + pz0 + 1) + wz0.z * coeffs(b1 + pz0 + 2))
+          + wy0.z * (wz0.x * coeffs(b1 + pz02) + wz0.y * coeffs(b1 + pz02 + 1) + wz0.z * coeffs(b1 + pz02 + 2))
+        val s2 = wy0.x * (wz0.x * coeffs(b2) + wz0.y * coeffs(b2 + 1) + wz0.z * coeffs(b2 + 2))
+          + wy0.y * (wz0.x * coeffs(b2 + pz0) + wz0.y * coeffs(b2 + pz0 + 1) + wz0.z * coeffs(b2 + pz0 + 2))
+          + wy0.z * (wz0.x * coeffs(b2 + pz02) + wz0.y * coeffs(b2 + pz02 + 1) + wz0.z * coeffs(b2 + pz02 + 2))
         wx0.x * s0 + wx0.y * s1 + wx0.z * s2 + aabb0
       }
       val phiFinal = (0 until 3).foldLeft(phi0) { (acc, j) =>
@@ -640,29 +629,21 @@ extension [T: Float, B](coeffs: Buf[T, B]) {
           if (sdfCsgCanSkipChi(cj.csgOp, acc, aabbD, cj.smoothK, skipThresh(j))) {
             acc
           } else {
-            val ((nixj, niyj, nizj), (wxj, wyj, wzj)) =
-              sdfBrickPhiBasis3D((cj.nx, cj.ny, cj.nz), maxIdxj, maxFj, cj.geom.origin, invSpj, bPtj)
+            val (nixj, wxj) = quadBasis1DPhiMaxF((bPtj.x - cj.geom.origin.x) * invSpj.x, cj.nx, maxIdxj._1, maxFj.x)
+            val (niyj, wyj) = quadBasis1DPhiMaxF((bPtj.y - cj.geom.origin.y) * invSpj.y, cj.ny, maxIdxj._2, maxFj.y)
+            val (nizj, wzj) = quadBasis1DPhiMaxF((bPtj.z - cj.geom.origin.z) * invSpj.z, cj.nz, maxIdxj._3, maxFj.z)
             val bj0 = cj.atlasOffset + nixj * sxj + niyj * pzj + nizj
             val bj1 = bj0 + sxj
             val bj2 = bj0 + sxj2
-            val sj0 = sdfEvalPhiSlice9(
-              wyj, wzj,
-              coeffs(bj0), coeffs(bj0 + 1), coeffs(bj0 + 2),
-              coeffs(bj0 + pzj), coeffs(bj0 + pzj + 1), coeffs(bj0 + pzj + 2),
-              coeffs(bj0 + pzj2), coeffs(bj0 + pzj2 + 1), coeffs(bj0 + pzj2 + 2),
-            )
-            val sj1 = sdfEvalPhiSlice9(
-              wyj, wzj,
-              coeffs(bj1), coeffs(bj1 + 1), coeffs(bj1 + 2),
-              coeffs(bj1 + pzj), coeffs(bj1 + pzj + 1), coeffs(bj1 + pzj + 2),
-              coeffs(bj1 + pzj2), coeffs(bj1 + pzj2 + 1), coeffs(bj1 + pzj2 + 2),
-            )
-            val sj2 = sdfEvalPhiSlice9(
-              wyj, wzj,
-              coeffs(bj2), coeffs(bj2 + 1), coeffs(bj2 + 2),
-              coeffs(bj2 + pzj), coeffs(bj2 + pzj + 1), coeffs(bj2 + pzj + 2),
-              coeffs(bj2 + pzj2), coeffs(bj2 + pzj2 + 1), coeffs(bj2 + pzj2 + 2),
-            )
+            val sj0 = wyj.x * (wzj.x * coeffs(bj0) + wzj.y * coeffs(bj0 + 1) + wzj.z * coeffs(bj0 + 2))
+              + wyj.y * (wzj.x * coeffs(bj0 + pzj) + wzj.y * coeffs(bj0 + pzj + 1) + wzj.z * coeffs(bj0 + pzj + 2))
+              + wyj.z * (wzj.x * coeffs(bj0 + pzj2) + wzj.y * coeffs(bj0 + pzj2 + 1) + wzj.z * coeffs(bj0 + pzj2 + 2))
+            val sj1 = wyj.x * (wzj.x * coeffs(bj1) + wzj.y * coeffs(bj1 + 1) + wzj.z * coeffs(bj1 + 2))
+              + wyj.y * (wzj.x * coeffs(bj1 + pzj) + wzj.y * coeffs(bj1 + pzj + 1) + wzj.z * coeffs(bj1 + pzj + 2))
+              + wyj.z * (wzj.x * coeffs(bj1 + pzj2) + wzj.y * coeffs(bj1 + pzj2 + 1) + wzj.z * coeffs(bj1 + pzj2 + 2))
+            val sj2 = wyj.x * (wzj.x * coeffs(bj2) + wzj.y * coeffs(bj2 + 1) + wzj.z * coeffs(bj2 + 2))
+              + wyj.y * (wzj.x * coeffs(bj2 + pzj) + wzj.y * coeffs(bj2 + pzj + 1) + wzj.z * coeffs(bj2 + pzj + 2))
+              + wyj.z * (wzj.x * coeffs(bj2 + pzj2) + wzj.y * coeffs(bj2 + pzj2 + 1) + wzj.z * coeffs(bj2 + pzj2 + 2))
             val phij = wxj.x * sj0 + wxj.y * sj1 + wxj.z * sj2 + aabbD
             sdfCsgOp(cj.csgOp, acc, phij, cj.smoothK)
           }
@@ -692,8 +673,12 @@ def sampleTwoLevelPoints[T: Float, P, S, C, N](
 ): View[SdfSample[T], N] = {
   val fineDims = (dims.nx, dims.ny, dims.nz)
   val coarseDims = (dims.cnx, dims.cny, dims.cnz)
-  val fMaxIdx = (dims.nx - 1, dims.ny - 1, dims.nz - 1)
-  val fMaxF: Vec3[T] = Vec3(fMaxIdx._1 * 1.0, fMaxIdx._2 * 1.0, fMaxIdx._3 * 1.0)
+  val fmx = dims.nx - 1
+  val fmy = dims.ny - 1
+  val fmz = dims.nz - 1
+  val fmfX: T = fmx * 1.0
+  val fmfY: T = fmy * 1.0
+  val fmfZ: T = fmz * 1.0
   val cMaxIdx = (dims.cnx - 1, dims.cny - 1, dims.cnz - 1)
   val cMaxF: Vec3[T] = Vec3(cMaxIdx._1 * 1.0, cMaxIdx._2 * 1.0, cMaxIdx._3 * 1.0)
   val invFineSp = Vec3(1.0 / geom.fineSpacing.x, 1.0 / geom.fineSpacing.y, 1.0 / geom.fineSpacing.z)
@@ -723,13 +708,24 @@ def sampleTwoLevelPoints[T: Float, P, S, C, N](
     val flipNeg = negOuter != negInner
     val (inFineBox, uFine) = sdfInFineBoxInvBounds(fineBounds, geom.fineOrigin, invFineSp, bPt)
     val (useFine, (fBase, ((nix, uxC), ((niy, uyC), (niz, uzC))))) = if (inFineBox) {
-      val (slotIdx, ((bxi, byi, bzi), nodes)) =
-        sdfFineBlockLookup(uFine, fineDims, fMaxIdx, fMaxF, safeB, dims.bdy, dims.bdz)
+      val (ix0, uxc0) = sdfNodeIdxClampedMaxF(uFine.x, dims.nx, fmx, fmfX)
+      val (iy0, uyc0) = sdfNodeIdxClampedMaxF(uFine.y, dims.ny, fmy, fmfY)
+      val (iz0, uzc0) = sdfNodeIdxClampedMaxF(uFine.z, dims.nz, fmz, fmfZ)
+      val bxi = ix0 / safeB
+      val byi = iy0 / safeB
+      val bzi = iz0 / safeB
+      val slotIdx = (bxi * dims.bdy + byi) * dims.bdz + bzi
       val rs = if (slotIdx >= 0 && slotIdx < S) { slots(slotIdx) } else { -1 }
       val hit = rs >= 0 && rs < maxSlots
-      val ((ix0, _), ((iy0, _), (iz0, _))) = nodes
-      val base = if (hit) { sdfFinePoolBase(rs, blkStride, bSz, edge, ix0, iy0, iz0, bxi, byi, bzi) } else { 0 }
-      (hit, (base, nodes))
+      val base = if (hit) {
+        val lx = ix0 - bxi * bSz
+        val ly = iy0 - byi * bSz
+        val lz = iz0 - bzi * bSz
+        rs * blkStride + (lx * edge + ly) * edge + lz
+      } else {
+        0
+      }
+      (hit, (base, ((ix0, uxc0), ((iy0, uyc0), (iz0, uzc0)))))
     } else {
       (false, (0, ((0, 0.0), ((0, 0.0), (0, 0.0)))))
     }
@@ -808,10 +804,18 @@ def sampleTwoLevelPhiView[T: Float, P, S, C, N](
 ): View[T, N] = {
   val fineDims = (dims.nx, dims.ny, dims.nz)
   val coarseDims = (dims.cnx, dims.cny, dims.cnz)
-  val fMaxIdx = (dims.nx - 1, dims.ny - 1, dims.nz - 1)
-  val fMaxF: Vec3[T] = Vec3(fMaxIdx._1 * 1.0, fMaxIdx._2 * 1.0, fMaxIdx._3 * 1.0)
-  val cMaxIdx = (dims.cnx - 1, dims.cny - 1, dims.cnz - 1)
-  val cMaxF: Vec3[T] = Vec3(cMaxIdx._1 * 1.0, cMaxIdx._2 * 1.0, cMaxIdx._3 * 1.0)
+  val fmx = dims.nx - 1
+  val fmy = dims.ny - 1
+  val fmz = dims.nz - 1
+  val fmfX: T = fmx * 1.0
+  val fmfY: T = fmy * 1.0
+  val fmfZ: T = fmz * 1.0
+  val cmx = dims.cnx - 1
+  val cmy = dims.cny - 1
+  val cmz = dims.cnz - 1
+  val cmfX: T = cmx * 1.0
+  val cmfY: T = cmy * 1.0
+  val cmfZ: T = cmz * 1.0
   val invFineSp = Vec3(1.0 / geom.fineSpacing.x, 1.0 / geom.fineSpacing.y, 1.0 / geom.fineSpacing.z)
   val invCoarseSp = Vec3(1.0 / geom.coarseSpacing.x, 1.0 / geom.coarseSpacing.y, 1.0 / geom.coarseSpacing.z)
   val coarseMaxBox = sdfBrickMaxBox(coarseDims, geom.coarseOrigin, geom.coarseSpacing)
@@ -836,67 +840,70 @@ def sampleTwoLevelPhiView[T: Float, P, S, C, N](
     val bPt = sdfFoldBodyPointPhi(bRaw, dims.symAxis, geom.symValue, pose.demihullOffset)
     val (inFineBox, uFine) = sdfInFineBoxInvBounds(fineBounds, geom.fineOrigin, invFineSp, bPt)
     val (useFine, (fBase, ((nix, uxC), ((niy, uyC), (niz, uzC))))) = if (inFineBox) {
-      val (slotIdx, ((bxi, byi, bzi), nodes)) =
-        sdfFineBlockLookup(uFine, fineDims, fMaxIdx, fMaxF, safeB, dims.bdy, dims.bdz)
+      val (ix0, uxc0) = sdfNodeIdxClampedMaxF(uFine.x, dims.nx, fmx, fmfX)
+      val (iy0, uyc0) = sdfNodeIdxClampedMaxF(uFine.y, dims.ny, fmy, fmfY)
+      val (iz0, uzc0) = sdfNodeIdxClampedMaxF(uFine.z, dims.nz, fmz, fmfZ)
+      val bxi = ix0 / safeB
+      val byi = iy0 / safeB
+      val bzi = iz0 / safeB
+      val slotIdx = (bxi * dims.bdy + byi) * dims.bdz + bzi
       val rs = if (slotIdx >= 0 && slotIdx < S) { slots(slotIdx) } else { -1 }
       val hit = rs >= 0 && rs < maxSlots
-      val ((ix0, _), ((iy0, _), (iz0, _))) = nodes
-      val base = if (hit) { sdfFinePoolBase(rs, blkStride, bSz, edge, ix0, iy0, iz0, bxi, byi, bzi) } else { 0 }
-      (hit, (base, nodes))
+      val base = if (hit) {
+        val lx = ix0 - bxi * bSz
+        val ly = iy0 - byi * bSz
+        val lz = iz0 - bzi * bSz
+        rs * blkStride + (lx * edge + ly) * edge + lz
+      } else {
+        0
+      }
+      (hit, (base, ((ix0, uxc0), ((iy0, uyc0), (iz0, uzc0)))))
     } else {
       (false, (0, ((0, 0.0), ((0, 0.0), (0, 0.0)))))
     }
     if (useFine) {
-      val wx = quadBasis1DPhiFromNode(uxC, nix)
-      val wy = quadBasis1DPhiFromNode(uyC, niy)
-      val wz = quadBasis1DPhiFromNode(uzC, niz)
+      val sxF = uxC - nix
+      val axF = 0.5 - sxF
+      val bxF = 0.5 + sxF
+      val wx = Vec3(0.5 * (axF * axF), 0.75 - sxF * sxF, 0.5 * (bxF * bxF))
+      val syF = uyC - niy
+      val ayF = 0.5 - syF
+      val byF = 0.5 + syF
+      val wy = Vec3(0.5 * (ayF * ayF), 0.75 - syF * syF, 0.5 * (byF * byF))
+      val szF = uzC - niz
+      val azF = 0.5 - szF
+      val bzF = 0.5 + szF
+      val wz = Vec3(0.5 * (azF * azF), 0.75 - szF * szF, 0.5 * (bzF * bzF))
       val b0 = fBase
       val b1 = fBase + edge2
       val b2 = fBase + edge2x2
-      val s0 = sdfEvalPhiSlice9(
-        wy, wz,
-        pool(b0), pool(b0 + 1), pool(b0 + 2),
-        pool(b0 + edge), pool(b0 + edge + 1), pool(b0 + edge + 2),
-        pool(b0 + edge2x), pool(b0 + edge2x + 1), pool(b0 + edge2x + 2),
-      )
-      val s1 = sdfEvalPhiSlice9(
-        wy, wz,
-        pool(b1), pool(b1 + 1), pool(b1 + 2),
-        pool(b1 + edge), pool(b1 + edge + 1), pool(b1 + edge + 2),
-        pool(b1 + edge2x), pool(b1 + edge2x + 1), pool(b1 + edge2x + 2),
-      )
-      val s2 = sdfEvalPhiSlice9(
-        wy, wz,
-        pool(b2), pool(b2 + 1), pool(b2 + 2),
-        pool(b2 + edge), pool(b2 + edge + 1), pool(b2 + edge + 2),
-        pool(b2 + edge2x), pool(b2 + edge2x + 1), pool(b2 + edge2x + 2),
-      )
+      val s0 = wy.x * (wz.x * pool(b0) + wz.y * pool(b0 + 1) + wz.z * pool(b0 + 2))
+        + wy.y * (wz.x * pool(b0 + edge) + wz.y * pool(b0 + edge + 1) + wz.z * pool(b0 + edge + 2))
+        + wy.z * (wz.x * pool(b0 + edge2x) + wz.y * pool(b0 + edge2x + 1) + wz.z * pool(b0 + edge2x + 2))
+      val s1 = wy.x * (wz.x * pool(b1) + wz.y * pool(b1 + 1) + wz.z * pool(b1 + 2))
+        + wy.y * (wz.x * pool(b1 + edge) + wz.y * pool(b1 + edge + 1) + wz.z * pool(b1 + edge + 2))
+        + wy.z * (wz.x * pool(b1 + edge2x) + wz.y * pool(b1 + edge2x + 1) + wz.z * pool(b1 + edge2x + 2))
+      val s2 = wy.x * (wz.x * pool(b2) + wz.y * pool(b2 + 1) + wz.z * pool(b2 + 2))
+        + wy.y * (wz.x * pool(b2 + edge) + wz.y * pool(b2 + edge + 1) + wz.z * pool(b2 + edge + 2))
+        + wy.z * (wz.x * pool(b2 + edge2x) + wz.y * pool(b2 + edge2x + 1) + wz.z * pool(b2 + edge2x + 2))
       // Inside `inFineBox`, `bPt` is inside the fine AABB (within `<= 1e-6` relative face-rounding tolerance) so exterior overshoot is 0.
       wx.x * s0 + wx.y * s1 + wx.z * s2
     } else {
-      val ((cix, ciy, ciz), (cwx, cwy, cwz)) =
-        sdfBrickPhiBasis3D(coarseDims, cMaxIdx, cMaxF, geom.coarseOrigin, invCoarseSp, bPt)
+      val (cix, cwx) = quadBasis1DPhiMaxF((bPt.x - geom.coarseOrigin.x) * invCoarseSp.x, dims.cnx, cmx, cmfX)
+      val (ciy, cwy) = quadBasis1DPhiMaxF((bPt.y - geom.coarseOrigin.y) * invCoarseSp.y, dims.cny, cmy, cmfY)
+      val (ciz, cwz) = quadBasis1DPhiMaxF((bPt.z - geom.coarseOrigin.z) * invCoarseSp.z, dims.cnz, cmz, cmfZ)
       val c0 = cix * csx + ciy * cpz + ciz
       val c1 = c0 + csx
       val c2 = c0 + csx2
-      val s0 = sdfEvalPhiSlice9(
-        cwy, cwz,
-        coarse(c0), coarse(c0 + 1), coarse(c0 + 2),
-        coarse(c0 + cpz), coarse(c0 + cpz + 1), coarse(c0 + cpz + 2),
-        coarse(c0 + cpz2), coarse(c0 + cpz2 + 1), coarse(c0 + cpz2 + 2),
-      )
-      val s1 = sdfEvalPhiSlice9(
-        cwy, cwz,
-        coarse(c1), coarse(c1 + 1), coarse(c1 + 2),
-        coarse(c1 + cpz), coarse(c1 + cpz + 1), coarse(c1 + cpz + 2),
-        coarse(c1 + cpz2), coarse(c1 + cpz2 + 1), coarse(c1 + cpz2 + 2),
-      )
-      val s2 = sdfEvalPhiSlice9(
-        cwy, cwz,
-        coarse(c2), coarse(c2 + 1), coarse(c2 + 2),
-        coarse(c2 + cpz), coarse(c2 + cpz + 1), coarse(c2 + cpz + 2),
-        coarse(c2 + cpz2), coarse(c2 + cpz2 + 1), coarse(c2 + cpz2 + 2),
-      )
+      val s0 = cwy.x * (cwz.x * coarse(c0) + cwz.y * coarse(c0 + 1) + cwz.z * coarse(c0 + 2))
+        + cwy.y * (cwz.x * coarse(c0 + cpz) + cwz.y * coarse(c0 + cpz + 1) + cwz.z * coarse(c0 + cpz + 2))
+        + cwy.z * (cwz.x * coarse(c0 + cpz2) + cwz.y * coarse(c0 + cpz2 + 1) + cwz.z * coarse(c0 + cpz2 + 2))
+      val s1 = cwy.x * (cwz.x * coarse(c1) + cwz.y * coarse(c1 + 1) + cwz.z * coarse(c1 + 2))
+        + cwy.y * (cwz.x * coarse(c1 + cpz) + cwz.y * coarse(c1 + cpz + 1) + cwz.z * coarse(c1 + cpz + 2))
+        + cwy.z * (cwz.x * coarse(c1 + cpz2) + cwz.y * coarse(c1 + cpz2 + 1) + cwz.z * coarse(c1 + cpz2 + 2))
+      val s2 = cwy.x * (cwz.x * coarse(c2) + cwz.y * coarse(c2 + 1) + cwz.z * coarse(c2 + 2))
+        + cwy.y * (cwz.x * coarse(c2 + cpz) + cwz.y * coarse(c2 + cpz + 1) + cwz.z * coarse(c2 + cpz + 2))
+        + cwy.z * (cwz.x * coarse(c2 + cpz2) + cwz.y * coarse(c2 + cpz2 + 1) + cwz.z * coarse(c2 + cpz2 + 2))
       cwx.x * s0 + cwx.y * s1 + cwx.z * s2 + sdfAabbDistBox(geom.coarseOrigin, coarseMaxBox, bPt)
     }
   }
@@ -962,8 +969,12 @@ grad sampleTwoLevelBrickPhi[T: Float, P, S, C, N] {
     val (pool, slots, coarse, pts, dims, geom, pose) = tape
     val fineDims = (dims.nx, dims.ny, dims.nz)
     val coarseDims = (dims.cnx, dims.cny, dims.cnz)
-    val fMaxIdx = (dims.nx - 1, dims.ny - 1, dims.nz - 1)
-    val fMaxF: Vec3[T] = Vec3(fMaxIdx._1 * 1.0, fMaxIdx._2 * 1.0, fMaxIdx._3 * 1.0)
+    val fmx = dims.nx - 1
+    val fmy = dims.ny - 1
+    val fmz = dims.nz - 1
+    val fmfX: T = fmx * 1.0
+    val fmfY: T = fmy * 1.0
+    val fmfZ: T = fmz * 1.0
     val cMaxIdx = (dims.cnx - 1, dims.cny - 1, dims.cnz - 1)
     val cMaxF: Vec3[T] = Vec3(cMaxIdx._1 * 1.0, cMaxIdx._2 * 1.0, cMaxIdx._3 * 1.0)
     val invFineSp = Vec3(1.0 / geom.fineSpacing.x, 1.0 / geom.fineSpacing.y, 1.0 / geom.fineSpacing.z)
@@ -996,13 +1007,24 @@ grad sampleTwoLevelBrickPhi[T: Float, P, S, C, N] {
       val (bPt, (negOuter, negInner)) = sdfFoldBodyPointBools(bRaw, dims.symAxis, geom.symValue, pose.demihullOffset)
       val (inFineBox, uFine) = sdfInFineBoxInvBounds(fineBounds, geom.fineOrigin, invFineSp, bPt)
       val (useFine, (fBase, ((nix, uxC), ((niy, uyC), (niz, uzC))))) = if (inFineBox) {
-        val (slotIdx, ((bxi, byi, bzi), nodes)) =
-          sdfFineBlockLookup(uFine, fineDims, fMaxIdx, fMaxF, safeB, dims.bdy, dims.bdz)
+        val (ix0, uxc0) = sdfNodeIdxClampedMaxF(uFine.x, dims.nx, fmx, fmfX)
+        val (iy0, uyc0) = sdfNodeIdxClampedMaxF(uFine.y, dims.ny, fmy, fmfY)
+        val (iz0, uzc0) = sdfNodeIdxClampedMaxF(uFine.z, dims.nz, fmz, fmfZ)
+        val bxi = ix0 / safeB
+        val byi = iy0 / safeB
+        val bzi = iz0 / safeB
+        val slotIdx = (bxi * dims.bdy + byi) * dims.bdz + bzi
         val rs = if (slotIdx >= 0 && slotIdx < S) { slots(slotIdx) } else { -1 }
         val hit = rs >= 0 && rs < maxSlots
-        val ((ix0, _), ((iy0, _), (iz0, _))) = nodes
-        val base = if (hit) { sdfFinePoolBase(rs, blkStride, bSz, edge, ix0, iy0, iz0, bxi, byi, bzi) } else { 0 }
-        (hit, (base, nodes))
+        val base = if (hit) {
+          val lx = ix0 - bxi * bSz
+          val ly = iy0 - byi * bSz
+          val lz = iz0 - bzi * bSz
+          rs * blkStride + (lx * edge + ly) * edge + lz
+        } else {
+          0
+        }
+        (hit, (base, ((ix0, uxc0), ((iy0, uyc0), (iz0, uzc0)))))
       } else {
         (false, (0, ((0, 0.0), ((0, 0.0), (0, 0.0)))))
       }
