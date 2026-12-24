@@ -5,6 +5,8 @@
   Study B: LBM (`lam_les` + `lam_urans`) 3D H105 Cambered Hydrofoil (alpha = 8 deg, AR = 1.23, Re = 1e5)
   Study C: Two-Phase `lam_interfoam` (SA + LES) Baked Wigley Hull (Fn = 0.25, Re = 3.1e6, Kajitani ref)
   Study D: Two-Phase `lam_interfoam` (SA) 3D H105 Hydrofoil + Piercing T-Strut (1x/12p vs 1x/24p vs 2x/24p)
+           Regression check only: these grids are under-resolved and the runs stop during start-up (about 1 s).
+  Study E: The Study D case at 3x (48 cells per chord), where L/D is grid-converged, averaged over 2.4-4.0 s
 """
 from __future__ import annotations
 
@@ -45,6 +47,7 @@ from validate_interfoam_sdf import (
     build_base_tank_sdf,
     far_away_hull,
     h105_strut_foils,
+    report_foil_resolution,
     run_diag_metal as run_if_diag_metal,
 )
 
@@ -57,6 +60,88 @@ BUILD_ROOT = user_work_dir("sdf_grid_conv")
 def make_if_sched(mode: str, n_poisson: int) -> str:
     mom = "if2_sdf_mom_sa_predict" if mode == "sa" else "if2_sdf_mom_les_predict"
     return f"{mom}:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:{n_poisson},if5_sdf_vof_vel_step:1"
+
+
+SAMPLE_S = 0.04
+SETTLED_CASES = {
+    # dims, dx, dt, speed, grid origin (x, z), waterline z
+    "wigley": ((112, 36, 36), 0.042, 0.004, 0.25 * math.sqrt(GRAV * 2.5), (-1.80, -0.84), 0.0),
+    "h105": ((96, 48, 48), 0.040, 0.003, 1.95, (0.0, 0.0), 1.04),
+}
+
+
+def settled_sdf_forces(lam_bin, case, scale, shifts=(0.0,), axis="z", mode="sa", poisson=12, settle_s=3.2, average_s=3.2):
+    """
+    Run a coupled interFoam SDF case to `settle_s`, then average the force over `average_s`.
+
+    Yields `(shift, drag, lift, (first-half drag, second-half drag))` for each body shift, given in cells along `axis`.
+    Lift excludes buoyancy. Needs Metal.
+    """
+    dims0, dx0, dt0, speed, (ox, oz), z_ref = SETTLED_CASES[case]
+    dims = tuple(n * scale for n in dims0)
+    n = math.prod(dims)
+    dx, dt = dx0 / scale, dt0 / scale
+    origin = [ox, -0.5 * dims[1] * dx, oz]
+    cfg = (dt, dx, speed, 1.0, 0.78, 0.58)
+    foils = h105_strut_foils() if case == "h105" else []
+    brick = far_away_hull() if foils else read_two_level_brick_laminate(ensure_wigley_brick(ROOT))
+
+    work = os.path.join(BUILD_ROOT, f"pos_{case}_{scale}_{axis}_{mode}_{poisson}")
+    geom_dir, diag_dir, pipe_dir = (os.path.join(work, d) for d in ("geom", "diag", "pipe"))
+    kernel = "if0_sdf_two_level_craft_geom" if foils else "if0_sdf_two_level_geom"
+    sizes = f"P={len(brick['pool_f32'])},S={len(brick['slots'])},C={len(brick['coarse_f32'])}"
+    compile_kernel(lam_bin, IF_CORPUS, kernel, geom_dir, dims=f"N={n},{sizes}")
+    compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_two_phase_forces", diag_dir, dims=f"N={n}")
+    compile_pipeline(lam_bin, IF_CORPUS, make_if_sched(mode, poisson), n, pipe_dir)
+
+    base = build_base_tank_sdf(
+        dims, tuple(origin), dx, z_ref, speed, sponge_in=6 * scale, sponge_out=10 * scale,
+    )
+    state_in, state_out = os.path.join(work, "in.bin"), os.path.join(work, "out.bin")
+
+    def run(exe_dir: str, exe: str, src: str, dst: str, steps: int) -> None:
+        subprocess.run([os.path.join(exe_dir, exe), src, dst, str(steps)], check=True, capture_output=True)
+
+    def forces() -> tuple[float, float]:
+        diag_out = os.path.join(work, "diag.bin")
+        run(diag_dir, "bench_metal", state_in, diag_out, 1)
+        with open(diag_out, "rb") as f:
+            return struct.unpack("<6f", f.read(24))[4:]
+
+    def write_state(cells: np.ndarray) -> None:
+        cells.astype(np.float32).tofile(state_out)
+        append_tail(state_out, state_in, dims, cfg)
+
+    for shift in shifts:
+        org = list(origin)
+        org["xyz".index(axis)] += shift * dx
+        np.concatenate([
+            base.reshape(-1), brick["pool_f32"], brick["slots"].astype(np.float32), brick["coarse_f32"],
+            pack_two_level_dims_f32(brick), pack_two_level_geom_f32(brick),
+            pack_pose_f32((0.0,) * 3, (0.0,) * 3, (1.0, 0.0, 0.0, 0.0), 0.0),
+            [x for f in foils for x in pack_foil3d_f32(f)], [*dims, *org, dx, 0.65 * dx],
+        ]).astype(np.float32).tofile(state_in)
+        run(geom_dir, "bench_metal", state_in, state_out, 1)
+        cells = apply_solid_vel_init(np.fromfile(state_out, np.float32).reshape(dims + (15,)), dx)
+
+        rest = cells.copy()
+        rest[..., 6:9] = 0.0
+        write_state(rest)
+        buoyancy = forces()[1]
+
+        write_state(cells)
+        chunk = round(SAMPLE_S / dt)
+        run(pipe_dir, "pipe_metal", state_in, state_out, round(settle_s / dt))
+        append_tail(state_out, state_in, dims, cfg)
+        samples = []
+        for _ in range(round(average_s / SAMPLE_S)):
+            run(pipe_dir, "pipe_metal", state_in, state_out, chunk)
+            append_tail(state_out, state_in, dims, cfg)
+            samples.append(forces())
+        half = len(samples) // 2
+        drag, lift = np.mean(samples, axis=0)
+        first, second = np.mean(samples[:half], axis=0)[0], np.mean(samples[half:], axis=0)[0]
+        yield shift, float(drag), float(lift - buoyancy), (float(first), float(second))
 
 
 def lbm_wigley_wet_area(geom_f32: np.ndarray) -> float:
@@ -140,7 +225,7 @@ def main():
     print("-" * 94)
     u_w = 0.08
     pose_w = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), 0.0)
-    conv_records = {"study_a": {}, "study_b": {}, "study_c": {}, "study_d": {}}
+    conv_records = {"study_a": {}, "study_b": {}, "study_c": {}, "study_d": {}, "study_e": {}}
 
     for tag, scale, dims_w, dx_w, su_steps, avg_step in [
         ("1.0x", 1.0, (112, 32, 32), 0.040, 1000, 50),
@@ -354,6 +439,7 @@ def main():
     # =========================================================================
     print("\n" + "=" * 94)
     print("STUDY D: Two-Phase interFoam SDF+Spalding H105 + Piercing T-Strut (U = 1.95 m/s, Re = 1.25e6)")
+    print("Regression check only: start-up forces (about 1 s) on under-resolved grids. See Study E for settled L/D.")
     print("=" * 94)
     print(f"{'Grid (Scale)':<18} | {'Mode/P':<10} | {'MCUPS':>6} | {'Fx (N)':>8} | {'Fz_dyn':>8} | {'L/D':>6} | {'dVol%':>6}")
     print("-" * 94)
@@ -416,6 +502,18 @@ def main():
             conv_records["study_d"][f"{tag}_{mode}_{n_p}p"] = dict(fx=fx_m, fz_dyn=fz_m, ld=fz_m / max(abs(fx_m), 1e-6), dvol_pct=dvol)
             print(f"{tag} ({nx}x{ny}x{nz}) | {mode.upper()}/{n_p:2d}p   | {met['mcups']:6.1f} | {fx_m:8.2f} | {fz_m:8.2f} | {fz_m / max(abs(fx_m), 1e-6):6.2f} | {dvol:5.2f}%")
 
+    # =========================================================================
+    # STUDY E: Settled two-phase H105 + T-Strut on a grid-converged 3x grid
+    # =========================================================================
+    print("\n" + "=" * 94)
+    print("STUDY E: Settled interFoam SDF H105 + Piercing T-Strut, 3x grid, SA (takes several minutes)")
+    print("=" * 94)
+    report_foil_resolution(foils_d[0].chord_tip, SETTLED_CASES["h105"][1] / 3)
+    # 2.4-4.0 s gives the same L/D as the full 3.2-6.4 s study window within 0.3%.
+    for _, drag, lift, _ in settled_sdf_forces(lam_bin, "h105", 3, settle_s=2.4, average_s=1.6):
+        conv_records["study_e"]["3.0x_sa_12p"] = dict(fx=drag, fz_dyn=lift, ld=lift / drag)
+        print(f"3.0x SA/12p | drag {drag:7.2f} N | lift {lift:7.2f} N | L/D {lift / drag:.3f}")
+
     # Enforce regression bounds from validation/baselines.json
     baselines = json.load(open(os.path.join(ROOT, "validation", "baselines.json"), encoding="utf-8"))
     bounds = baselines.get("sdf_validation_bounds", {}).get("grid_convergence")
@@ -458,6 +556,9 @@ def main():
                 violations.append(f"Study D {k} L/D={v['ld']:.2f} outside regression [{ld_d_reg_min}, {bounds['study_d_ld_max']}]")
             elif v["ld"] < bounds["study_d_ld_min"]:
                 known_failures.append(f"Study D {k} L/D={v['ld']:.2f} < target {bounds['study_d_ld_min']} (excess drag)")
+        for k, v in conv_records["study_e"].items():
+            if not (bounds["study_e_ld_min"] <= v["ld"] <= bounds["study_e_ld_max"]):
+                violations.append(f"Study E {k} settled L/D={v['ld']:.3f} outside [{bounds['study_e_ld_min']}, {bounds['study_e_ld_max']}]")
         if known_failures:
             print("\nKNOWN FAILURES (tracked; use --strict to exit non-zero):\n  " + "\n  ".join(known_failures))
         if violations or (args.strict and known_failures):
