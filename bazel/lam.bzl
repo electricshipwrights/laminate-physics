@@ -756,7 +756,8 @@ def lam_corpus(
             problems = problems,
             deps = [":" + lib_name],
             backend = "metal",
-            tags = ["metal", "no-sandbox", "exclusive-if-local"] + extra_tags,
+            # The host fingerprint doesn't identify the GPU, so never share Metal verdicts between machines.
+            tags = ["metal", "no-sandbox", "exclusive-if-local", "no-remote-cache"] + extra_tags,
             size = metal_size,
             target_compatible_with = ["@platforms//os:macos"],
         )

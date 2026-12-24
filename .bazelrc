@@ -36,7 +36,8 @@ build:buildbuddy --bes_results_url=https://app.buildbuddy.io/invocation/
 build:buildbuddy --bes_backend=grpcs://remote.buildbuddy.io
 build:buildbuddy --remote_cache=grpcs://remote.buildbuddy.io
 build:buildbuddy --remote_timeout=3600
-build:buildbuddy --remote_upload_local_results=true
+# Read-only by default. CI turns uploads on for `main` only (see .github/actions/setup-bazel).
+build:buildbuddy --remote_upload_local_results=false
 build:buildbuddy --remote_local_fallback=true
 build:buildbuddy --remote_cache_compression
 

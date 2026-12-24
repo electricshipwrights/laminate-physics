@@ -23,6 +23,14 @@ Each git worktree keeps its own Bazel output base (so concurrent worktrees never
 
 `@lam_host_toolchain//:fingerprint.txt` records the host OS / macOS SDK version, `clang --version`, `python3` version, and `numpy` version (watching the system version plist, SDK plist, `clang`, `python3`, and `numpy` files) and is wired as an input to every C99, Metal, and Python build/test action. Upgrading Xcode, macOS, `clang`, `python3`, or `numpy` automatically invalidates affected disk-cache entries without requiring a manual cache wipe.
 
+`.bazelrc` pins `PATH`, so an activated venv or conda environment is ignored. To choose the interpreter, set `PYTHON_BIN` (it needs `numpy` installed):
+
+```bash
+PYTHON_BIN="$(command -v python3)" bazel test --config=fast //...
+```
+
+Keep it set for every command in that shell; changing it reruns the affected actions.
+
 ### Fine-Grained Dependency Graph
 
 Every module in `stdlib/` and `lam_*/` is declared as a `lam_library` mirroring its exact `import` statements. Editing e.g. `stdlib/vof.lam` only invalidates `lam_vof`, `lam_interfoam`, `lam_seakeeping`, and `stdlib/tests` — leaving `lam_hydro`, `lam_kochin`, `lam_ad`, `lam_froude`, `lam_rankine`, `lam_wave_ib`, `lam_les`, `lam_urans`, `lam_sdf_brick`, and `lam_sdf_foil` cached.
@@ -109,4 +117,6 @@ build:buildbuddy --remote_header=x-buildbuddy-api-key=<YOUR_BUILDBUDDY_API_KEY>
 # build --jobs=12
 ```
 
-In GitHub Actions CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)), setting the `BUILDBUDDY_API_KEY` repository secret automatically enables `--config=buildbuddy` across all CI jobs (sharing build and test artifacts across parallel jobs and PRs) while falling back to `actions/cache` + `--disk_cache` on forks or when the secret is unset.
+In GitHub Actions CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)), setting the `BUILDBUDDY_API_KEY` repository secret automatically enables `--config=buildbuddy` across all CI jobs while falling back to `actions/cache` + `--disk_cache` on forks or when the secret is unset.
+
+Only CI runs on `main` upload results; PR runs and local builds read from the remote cache without writing to it. This is a default, not access control: a branch in this repository can edit the workflow. To enforce it, use a read-only BuildBuddy key for PRs. Metal test results are never shared remotely, because the cache key doesn't identify the GPU.
