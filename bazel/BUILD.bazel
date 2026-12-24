@@ -18,6 +18,7 @@ lam_py_test(
         "//stdlib:build_sync_srcs",
         "//lam_ad:build_sync_srcs",
         "//lam_froude:build_sync_srcs",
+        "//lam_hullwave:build_sync_srcs",
         "//lam_hydro:build_sync_srcs",
         "//lam_interfoam:build_sync_srcs",
         "//lam_kochin:build_sync_srcs",

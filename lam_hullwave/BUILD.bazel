@@ -1,0 +1,28 @@
+load("//bazel:lam.bzl", "lam_corpus")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "build_sync_srcs",
+    srcs = glob(["*.lam", "*.lay", "BUILD.bazel"]),
+    visibility = ["//bazel:__pkg__"],
+)
+
+lam_corpus(
+    name = "hullwave",
+    lay = "hullwave.lay",
+    lam = "hullwave.lam",
+    problems = "problems.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:sdf_brick",
+        "//stdlib:stencil3d",
+        "//stdlib:vec",
+    ],
+    has_grad = False,
+    vm_size = "medium",
+    c_size = "large",
+    c_timeout = "long",
+)
+
+exports_files(["problems.json"])

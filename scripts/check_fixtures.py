@@ -52,6 +52,7 @@ SAFE_GENERATORS: list[tuple[str, tuple[str, ...], str, float]] = [
     ("scripts/gen_lam_interfoam.py", (), "lam_interfoam/problems.json", 1e-12),
     ("scripts/gen_lam_seakeeping.py", (), "lam_seakeeping/problems.json", 1e-12),
     ("scripts/gen_sdf_foil_fixtures.py", (), "lam_sdf_foil/problems.json", 1e-12),
+    ("scripts/gen_lam_hullwave.py", (), "lam_hullwave/problems.json", 1e-5),
 ]
 
 
