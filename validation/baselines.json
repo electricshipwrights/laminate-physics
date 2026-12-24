@@ -320,7 +320,10 @@
       "study_e_drag_max": 210.0,
       "study_e_dvol_pct_max": 0.50,
       "study_e_ld_min": 1.55,
-      "study_e_ld_max": 1.90
+      "study_e_ld_max": 1.90,
+      "study_f_dvol_pct_max": 0.50,
+      "study_f_ct_min": 0.0047,
+      "study_f_ct_max": 0.0056
     }
   },
   "hummingbird_openfoam_bounds": {
