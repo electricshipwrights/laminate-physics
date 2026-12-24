@@ -103,7 +103,7 @@ def waveIbObjectiveCore[N, NF, P, S, C](
 ): F64 = {
   val grid = waveIbPrepareStaticGrid(metrics, fsMap)
   val sys = waveIbAssembleCutSystem(metrics, grid, fsMap, dims, flow, pool, slots, coarse, brickDims, brickGeom, pose)
-  val phi = waveIbSolveCore(sys, fsMap, dims, bicgTol, flow.bicgMaxIt)
+  val phi = waveIbSolveCoreGrad(sys, fsMap, dims, bicgTol, flow.bicgMaxIt)
   val forces = waveIbExtractForces(phi, sys.chi, metrics, dims, flow, pose.cg)
   forces.rw + wRp * forces.rp + wFz * forces.fz + wMy * forces.my
 }
@@ -133,7 +133,7 @@ kernel def wave_ib_export_fields_f64[N, NF, P, S, C](
 ): WaveIbFieldExport[NF, P, C] = {
   val grid = waveIbPrepareStaticGrid(metrics, fsMap)
   val sys = waveIbAssembleCutSystem(metrics, grid, fsMap, dims, flow, pool, slots, coarse, brickDims, brickGeom, pose)
-  val phi = waveIbSolveCore(sys, fsMap, dims, bicgTol, flow.bicgMaxIt)
+  val phi = waveIbSolveCoreGrad(sys, fsMap, dims, bicgTol, flow.bicgMaxIt)
   val phiFs = fsMap.map { idx => phi(idx) }
   val (obj, tape) = waveIbObjectiveCore.fwd(metrics, fsMap, dims, flow, bicgTol, pool, slots, coarse, brickDims, brickGeom, pose, wRp, wFz, wMy)
   val one: F64 = 1.0

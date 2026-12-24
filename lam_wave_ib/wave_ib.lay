@@ -286,7 +286,7 @@ def waveIbAssembleCutSystem[N, NF, P, S, C](
       val sx = m.dxyz.y * m.dxyz.z
       val rFluid = flow.uInf * sx * (axp - axm) * id
       val rhs = select(isInlet || isFs, 0.0, rFluid)
-      // On active FS cells (`iz == nz - 1`), `gzi.im` is unused by the 3D interior stencil (`role > 0.5`, `rbInt == 0`),
+      // On active FS cells (`iz == nz - 1`), `gzi.im` is unused by the 3D interior stencil (`cellKind == 2`),
       // so stash `k` (`invDiag` on active FS, `0` on inlet) in `gzS.im` for the 2D FS slice pass below.
       (Complex(gxi.re * k, gxi.im * k), Complex(gyi.re * k, gyi.im * k), Complex(gzi.re * k, select(isFs, k, gzi.im * k)), rhs)
     }.unzipToBuf

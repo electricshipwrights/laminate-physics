@@ -41,22 +41,6 @@ def waveIbMat3Mul(a, b) = {
   )
 }
 
-// Companion transition matrix M_i for 2D free-surface 1D lower-triangular Dawson recurrence on z = 0
-// (already row-scaled by D^-1 so diagonal == 1.0):
-//   u_i = a1*u_{i-1} + a2*u_{i-2} + a3*u_{i-3} + f_i
-def waveIbDawsonTransMatScaled(fsActive, w1Re, w23) = {
-  val active = fsActive > 0.5
-  val a1 = select(active, -w1Re, 0.0)
-  val a2 = select(active, -w23.re, 0.0)
-  val a3 = select(active, -w23.im, 0.0)
-  val one = select(active, 1.0, 0.0)
-  Mat3(
-    Vec3(a1, a2, a3),
-    Vec3(one, 0.0, 0.0),
-    Vec3(0.0, one, 0.0),
-  )
-}
-
 // Transverse wave-cut / Trefftz-plane momentum-flux contribution of one cell (half-domain y >= 0,
 // multiplied by symFactor = 2.0 for port+starboard symmetry or 1.0 for full domain):
 //   dR_W = symFactor * [ 0.5 * rho * (phi_y^2 + phi_z^2 - phi_x^2) * dy * dz
