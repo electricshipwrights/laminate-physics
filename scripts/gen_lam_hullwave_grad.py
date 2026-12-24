@@ -73,6 +73,40 @@ def bake_submerged_sphere_brick(radius: float = 0.24):
     )
 
 
+def bake_surface_piercing_hull_brick(a: float = 0.42, b: float = 0.31, c: float = 0.34):
+    """Compact two-level SDF brick for a surface-piercing half-ellipsoid hull (dry waterplane + solid interior)."""
+    h_fine = 0.28
+    h_coarse = 0.56
+    x0, x1 = -a - 0.14, a + 0.14
+    y0, y1 = 0.0, b + 0.14
+    z0, z1 = -c - 0.14, 0.22
+    nx = int(math.ceil((x1 - x0) / h_fine)) + 1
+    ny = int(math.ceil((y1 - y0) / h_fine)) + 1
+    nz = int(math.ceil((z1 - z0) / h_fine)) + 1
+    cnx = max(4, int(math.ceil((x1 - x0) / h_coarse)) + 1)
+    cny = max(4, int(math.ceil((y1 - y0) / h_coarse)) + 1)
+    cnz = max(4, int(math.ceil((z1 - z0) / h_coarse)) + 1)
+
+    def exact_sp_hull(x, y, z):
+        ze = np.minimum(z, 0.0)
+        q = np.sqrt((x / a) ** 2 + (y / b) ** 2 + (ze / c) ** 2 + 1.0e-12)
+        return np.maximum((q - 1.0) * min(a, b, c), z - 0.22)
+
+    return build_two_level_brick_py(
+        exact_fn=exact_sp_hull,
+        fine_dims=(nx, ny, nz),
+        fine_origin=(x0, y0, z0),
+        fine_spacing=(h_fine, h_fine, h_fine),
+        coarse_dims=(cnx, cny, cnz),
+        coarse_origin=(x0, y0, z0),
+        coarse_spacing=(h_coarse, h_coarse, h_coarse),
+        block_size=4,
+        band=0.22,
+        sym_axis=1,
+        sym_value=0.0,
+    )
+
+
 def build_shift3d_stencil_1d(a: np.ndarray):
     """Builds 5-point D1 and D4 weights strictly within offsets {-2, -1, 0, +1, +2} for `.shift3d`."""
     N = len(a)
@@ -214,53 +248,33 @@ def main():
     lam_bin = find_lam_bin(ROOT)
     grad_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_grad.lay")
 
-    radius = 0.16
-    cg = (0.017, 0.0, -0.393)
-    h_depth = 0.80
-    u_frame = 1.05
-    upwind = 1.0
-    beta_mix = 0.65
-    w_fz = 0.15
-    w_my = 0.25
-    brick = bake_submerged_sphere_brick(radius=radius)
-    print(f"Submerged sphere brick: pool={brick['pool_f64'].size}, slots={brick['slots'].size}, coarse={brick['coarse_f64'].size}")
+    def build_case(
+        label, brick, cg, x, y, sig, h_depth, u_frame, upwind, beta_mix,
+        eps_scale, eta_amp, phi_amp, pcg_tol, pcg_max_it, conv_tol, conv_max_it,
+        w_fz, w_my, runner,
+    ):
+        Nx, Ny, Nz = len(x), len(y), len(sig)
+        N = Nx * Ny * Nz
+        NF = Nx * Ny
+        nu = relaxation_coeff(x, y, nu_max=4.0, xmin=0.55, xmax=0.45, ymin=0.0, ymax=0.0)
+        wx1, wx4, wy1, wy4, wsig, A, k_inv, Vy, Vyinv, nu_m, sW = build_kelvin_for_shift3d(
+            x, y, sig, h_depth, nu, u_frame, upwind=upwind, grav=GRAV,
+        )
+        grid_cells = pack_hwg_grid_cells(x, y, sig, h_depth, eps_scale=eps_scale)
+        fs_cells = pack_hwg_fs_cells(x, y, sW, nu, wx1, wx4, wy1, wy4)
 
-    # Compact 7x6x6 tank (N=252, NF=42, Ny even so no node sits on symmetry plane y=0)
-    # with x-sponges: exercises full 5-pt D1/D4 & 5-pt wSig while keeping G4 FD fast (~25s).
-    Nx, Ny, Nz = 7, 6, 6
-    N = Nx * Ny * Nz
-    NF = Nx * Ny
-    x = np.linspace(-1.2, 1.0, Nx)
-    y = np.linspace(-0.65, 0.65, Ny)
-    sig = np.linspace(-1.0, 0.0, Nz)
-    nu = relaxation_coeff(x, y, nu_max=4.0, xmin=0.55, xmax=0.45, ymin=0.0, ymax=0.0)
+        X2, Y2 = np.meshgrid(x, y, indexing="ij")
+        eta2_k1 = eta_amp * np.cos(2.0 * X2) * np.cos(1.5 * Y2)
+        phiS2_k1 = phi_amp * np.sin(2.0 * X2) * np.cos(1.5 * Y2)
+        eta3_k1 = np.repeat(eta2_k1.ravel(), Nz)
+        phiS3_k1 = np.repeat(phiS2_k1.ravel(), Nz)
 
-    wx1, wx4, wy1, wy4, wsig, A, k_inv, Vy, Vyinv, nu_m, sW = build_kelvin_for_shift3d(
-        x, y, sig, h_depth, nu, u_frame, upwind=upwind, grav=GRAV,
-    )
-    grid_cells = pack_hwg_grid_cells(x, y, sig, h_depth, eps_scale=0.65)
-    fs_cells = pack_hwg_fs_cells(x, y, sW, nu, wx1, wx4, wy1, wy4)
+        u0_k2 = np.zeros((NF, 2), dtype=np.float64)
+        b_pool = brick["pool_f64"]
+        b_slots = brick["slots"]
+        b_coarse = brick["coarse_f64"]
+        b_meta = pack_brick_meta(brick, cg)
 
-    X2, Y2 = np.meshgrid(x, y, indexing="ij")
-    eta2_k1 = 0.015 * np.cos(2.0 * X2) * np.cos(1.5 * Y2)
-    phiS2_k1 = 0.03 * np.sin(2.0 * X2) * np.cos(1.5 * Y2)
-    eta3_k1 = np.repeat(eta2_k1.ravel(), Nz)
-    phiS3_k1 = np.repeat(phiS2_k1.ravel(), Nz)
-
-    u0_k2 = np.zeros((NF, 2), dtype=np.float64)
-    b_pool = brick["pool_f64"]
-    b_slots = brick["slots"]
-    b_coarse = brick["coarse_f64"]
-    b_meta = pack_brick_meta(brick, cg)
-    pcg_tol = 1e-13
-    pcg_max_it = 250
-    conv_tol = 1e-12
-    conv_max_it = 80
-
-    with tempfile.TemporaryDirectory(prefix="gen_lam_hullwave_grad_") as work_dir:
-        runner = KernelRunner(lam_bin, grad_lay, os.path.join(work_dir, "grad_c"), dtype="f64", backend="c")
-
-        # 1. hw_grad_laplace_drag_f64
         j1_out, _, _, _ = runner.run(
             "hw_grad_laplace_drag_f64",
             [
@@ -274,9 +288,8 @@ def main():
         )
         j1 = float(j1_out[0])
         assert math.isfinite(j1), f"non-finite j1={j1}"
-        print(f"  [f64] hw_grad_laplace_drag_f64     J = {j1:.12e}")
+        print(f"  [{label}] hw_grad_laplace_drag_f64     J = {j1:.12e}")
 
-        # 2. hw_grad_steady_wave_drag_f64
         j2_out, _, _, _ = runner.run(
             "hw_grad_steady_wave_drag_f64",
             [
@@ -297,17 +310,109 @@ def main():
         )
         j2 = float(j2_out[0])
         assert math.isfinite(j2), f"non-finite j2={j2}"
-        print(f"  [f64] hw_grad_steady_wave_drag_f64 J = {j2:.12e}")
+        print(f"  [{label}] hw_grad_steady_wave_drag_f64 J = {j2:.12e}")
 
-    j_grid = [encode_hwg_grid_cell(grid_cells[i]) for i in range(N)]
-    j_fs = [encode_hwg_fs_cell(fs_cells[i]) for i in range(NF)]
-    j_dims3 = rtuple(jint(Nx), jint(Ny), jint(Nz))
-    j_bdims = encode_two_level_dims(brick)
-    j_bgeom = encode_two_level_geom(brick, False)
-    j_pose = encode_pose(cg, False)
-    j_pool = encode_float_buf(b_pool, False)
-    j_slots = encode_int_buf(b_slots)
-    j_coarse = encode_float_buf(b_coarse, False)
+        j_grid = [encode_hwg_grid_cell(grid_cells[i]) for i in range(N)]
+        j_fs = [encode_hwg_fs_cell(fs_cells[i]) for i in range(NF)]
+        j_dims3 = rtuple(jint(Nx), jint(Ny), jint(Nz))
+        j_bdims = encode_two_level_dims(brick)
+        j_bgeom = encode_two_level_geom(brick, False)
+        j_pose = encode_pose(cg, False)
+        j_pool = encode_float_buf(b_pool, False)
+        j_slots = encode_int_buf(b_slots)
+        j_coarse = encode_float_buf(b_coarse, False)
+
+        t1 = {
+            "in": [
+                j_grid,
+                encode_float_buf(eta3_k1, False),
+                encode_float_buf(phiS3_k1, False),
+                jflt(h_depth, False),
+                jflt(RHO, False),
+                jflt(GRAV, False),
+                jflt(u_frame, False),
+                j_dims3,
+                jflt(pcg_tol, False),
+                jint(pcg_max_it),
+                jflt(w_fz, False),
+                jflt(w_my, False),
+                j_pool,
+                j_slots,
+                j_coarse,
+                j_bdims,
+                j_bgeom,
+                j_pose,
+            ],
+            "out": jflt(j1, False),
+        }
+        t2 = {
+            "in": [
+                j_grid,
+                j_fs,
+                [jcplx(0.0, 0.0, False) for _ in range(NF)],
+                encode_float_buf(x, False),
+                rtuple(*[jflt(v, False) for v in wsig]),
+                encode_float_buf(A.ravel(), False),
+                encode_float_buf(k_inv.ravel(), False),
+                encode_float_buf(Vy.ravel(), False),
+                encode_float_buf(Vyinv.ravel(), False),
+                encode_float_buf(nu_m, False),
+                jflt(h_depth, False),
+                jflt(RHO, False),
+                jflt(GRAV, False),
+                jflt(u_frame, False),
+                jflt(upwind, False),
+                jflt(beta_mix, False),
+                j_dims3,
+                jflt(pcg_tol, False),
+                jint(pcg_max_it),
+                jflt(conv_tol, False),
+                jint(conv_max_it),
+                jflt(w_fz, False),
+                jflt(w_my, False),
+                j_pool,
+                j_slots,
+                j_coarse,
+                j_bdims,
+                j_bgeom,
+                j_pose,
+            ],
+            "out": jflt(j2, False),
+        }
+        return t1, t2
+
+    brick_sub = bake_submerged_sphere_brick(radius=0.16)
+    print(f"Submerged sphere brick: pool={brick_sub['pool_f64'].size}, slots={brick_sub['slots'].size}, coarse={brick_sub['coarse_f64'].size}")
+    brick_sp = bake_surface_piercing_hull_brick(a=0.42, b=0.31, c=0.34)
+    print(f"Surface-piercing hull brick: pool={brick_sp['pool_f64'].size}, slots={brick_sp['slots'].size}, coarse={brick_sp['coarse_f64'].size}")
+
+    with tempfile.TemporaryDirectory(prefix="gen_lam_hullwave_grad_") as work_dir:
+        runner = KernelRunner(lam_bin, grad_lay, os.path.join(work_dir, "grad_c"), dtype="f64", backend="c")
+
+        # Case 0: Submerged sphere (7x6x6, N=252, NF=42)
+        t1_sub, t2_sub = build_case(
+            "submerged-sphere", brick_sub, (0.017, 0.0, -0.393),
+            np.linspace(-1.2, 1.0, 7), np.linspace(-0.65, 0.65, 6), np.linspace(-1.0, 0.0, 6),
+            h_depth=0.80, u_frame=1.05, upwind=1.0, beta_mix=0.65,
+            eps_scale=0.65, eta_amp=0.015, phi_amp=0.030,
+            pcg_tol=1e-13, pcg_max_it=250, conv_tol=1e-12, conv_max_it=80,
+            w_fz=0.15, w_my=0.25, runner=runner,
+        )
+
+        # Case 1: Surface-piercing hull on stretched 7x6x6 tank (N=252, NF=42):
+        # exercises 6 dry waterplane nodes (sMask == 0), 2 interior solid nodes (act == 0),
+        # off-S harmonic fill + Kelvin recombination, active-neighbor one-sided FD, and GCL stretched grid!
+        x_sp = np.array([-1.35, -0.80, -0.22, 0.0, 0.22, 0.75, 1.25], dtype=np.float64)
+        y_sp = np.array([-0.85, -0.35, -0.08, 0.08, 0.35, 0.85], dtype=np.float64)
+        sig_sp = np.array([-1.0, -0.68, -0.42, -0.22, -0.09, 0.0], dtype=np.float64)
+        t1_sp, t2_sp = build_case(
+            "surface-piercing-hull", brick_sp, (0.017, 0.0, -0.013),
+            x_sp, y_sp, sig_sp,
+            h_depth=0.80, u_frame=0.65, upwind=1.0, beta_mix=0.50,
+            eps_scale=0.35, eta_amp=0.012, phi_amp=0.025,
+            pcg_tol=1e-11, pcg_max_it=300, conv_tol=1e-10, conv_max_it=150,
+            w_fz=0.15, w_my=0.25, runner=runner,
+        )
 
     problems = [
         {
@@ -320,35 +425,15 @@ def main():
                 False, False, True, True,
                 True, False, True, False, True, True,
             ],
-            "tests": [{
-                "in": [
-                    j_grid,
-                    encode_float_buf(eta3_k1, False),
-                    encode_float_buf(phiS3_k1, False),
-                    jflt(h_depth, False),
-                    jflt(RHO, False),
-                    jflt(GRAV, False),
-                    jflt(u_frame, False),
-                    j_dims3,
-                    jflt(pcg_tol, False),
-                    jint(pcg_max_it),
-                    jflt(w_fz, False),
-                    jflt(w_my, False),
-                    j_pool,
-                    j_slots,
-                    j_coarse,
-                    j_bdims,
-                    j_bgeom,
-                    j_pose,
-                ],
-                "out": jflt(j1, False),
-            }],
+            "tests": [t1_sub, t1_sp],
         },
         {
             "id": "hw_grad_steady_wave_drag_f64",
             "tol": 1.0e-8,
             # Differentiate wrt ALL physical & SDF brick inputs (h, rho, grav, uFrame, upwind,
             # wFz, wMy, pool, coarse, brickGeom, pose); exclude static mesh/preconditioner tables & tolerances.
+            # Test the surface-piercing hull directly (strict superset of submerged: exercises dry waterplane
+            # nodes, interior solid nodes, harmonic fill, off-S Kelvin recombination, and cross terms).
             "grad_active": [
                 False, False, False, False, False, False, False, False, False, False,
                 True, True, True, True, True, False, False,
@@ -356,40 +441,7 @@ def main():
                 True, True,
                 True, False, True, False, True, True,
             ],
-            "tests": [{
-                "in": [
-                    j_grid,
-                    j_fs,
-                    [jcplx(0.0, 0.0, False) for _ in range(NF)],
-                    encode_float_buf(x, False),
-                    rtuple(*[jflt(v, False) for v in wsig]),
-                    encode_float_buf(A.ravel(), False),
-                    encode_float_buf(k_inv.ravel(), False),
-                    encode_float_buf(Vy.ravel(), False),
-                    encode_float_buf(Vyinv.ravel(), False),
-                    encode_float_buf(nu_m, False),
-                    jflt(h_depth, False),
-                    jflt(RHO, False),
-                    jflt(GRAV, False),
-                    jflt(u_frame, False),
-                    jflt(upwind, False),
-                    jflt(beta_mix, False),
-                    j_dims3,
-                    jflt(pcg_tol, False),
-                    jint(pcg_max_it),
-                    jflt(conv_tol, False),
-                    jint(conv_max_it),
-                    jflt(w_fz, False),
-                    jflt(w_my, False),
-                    j_pool,
-                    j_slots,
-                    j_coarse,
-                    j_bdims,
-                    j_bgeom,
-                    j_pose,
-                ],
-                "out": jflt(j2, False),
-            }],
+            "tests": [t2_sp],
         },
     ]
 

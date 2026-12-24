@@ -83,7 +83,7 @@ lam_corpus(
     c_size = "large",
     c_timeout = "long",
     grad_size = "large",
-    grad_timeout = "long",
+    grad_timeout = "eternal",
 )
 
 exports_files([
