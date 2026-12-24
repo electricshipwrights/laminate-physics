@@ -1,0 +1,12 @@
+module(
+    name = "laminate_physics",
+    version = "0.1.0",
+)
+
+bazel_dep(name = "platforms", version = "0.0.11")
+
+lam_ext = use_extension("//bazel:lam_repo.bzl", "lam_toolchain")
+lam_ext.configure(
+    laminate_toml = "//:laminate.toml",
+)
+use_repo(lam_ext, "lam_compiler", "lam_host_toolchain")

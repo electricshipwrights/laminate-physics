@@ -1,0 +1,89 @@
+name: Setup Bazel and host toolchains
+description: Sets up Go, Python (+ optional requirements.txt), and restores/saves the shared Bazel disk & repository cache.
+
+inputs:
+  cache-scope:
+    description: Scope prefix for the GitHub Actions Bazel cache key
+    required: true
+  buildbuddy-api-key:
+    description: Optional BuildBuddy API key (from secrets.BUILDBUDDY_API_KEY)
+    required: false
+    default: ""
+  go-version:
+    description: Go version used to build the pinned `lam` CLI on cache miss
+    required: false
+    default: "1.23"
+  python-version:
+    description: Python version to install
+    required: false
+    default: "3.11"
+  install-python-deps:
+    description: Whether to install requirements.txt (set 'true' for jobs needing numpy)
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: ${{ inputs.go-version }}
+        cache: false
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+        cache: pip
+        cache-dependency-path: requirements.txt
+
+    - name: Install Python dependencies
+      if: inputs.install-python-deps == 'true'
+      shell: bash
+      run: pip install -r requirements.txt
+
+    - name: Configure BuildBuddy remote cache (when secret is present)
+      if: inputs.buildbuddy-api-key != ''
+      shell: bash
+      env:
+        BUILDBUDDY_API_KEY: ${{ inputs.buildbuddy-api-key }}
+      run: |
+        set -euo pipefail
+        umask 077
+        cat > .bazelrc.user <<EOF
+        build --config=buildbuddy
+        build:buildbuddy --remote_header=x-buildbuddy-api-key=${BUILDBUDDY_API_KEY}
+        build:buildbuddy --disk_cache=
+        build:buildbuddy --build_metadata=REPO_URL=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}
+        build:buildbuddy --build_metadata=COMMIT_SHA=${GITHUB_SHA}
+        build:buildbuddy --build_metadata=ROLE=CI
+        EOF
+        echo "Enabled BuildBuddy remote cache & BES (disabled local CI disk_cache)."
+
+    - name: Restore Bazel repo & lam-bin caches (BuildBuddy mode)
+      if: inputs.buildbuddy-api-key != ''
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cache/laminate-physics-bazel/repo-cache
+          ~/.cache/laminate-physics-bazel/lam-bin
+        key: bazel-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('laminate.toml', '.bazelversion', 'MODULE.bazel.lock') }}
+
+    - name: Restore Bazel disk, repository, and lam-bin caches (fallback mode)
+      if: inputs.buildbuddy-api-key == ''
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/laminate-physics-bazel
+        key: bazel-${{ inputs.cache-scope }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('laminate.toml', '.bazelversion', 'MODULE.bazel.lock') }}-${{ github.sha }}
+        restore-keys: |
+          bazel-${{ inputs.cache-scope }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('laminate.toml', '.bazelversion', 'MODULE.bazel.lock') }}-
+
+    - name: Verify toolchain
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "PYTHON_BIN=$(command -v python3)" >> "$GITHUB_ENV"
+        bazel --version
+        clang --version | head -n 1
+        python3 --version

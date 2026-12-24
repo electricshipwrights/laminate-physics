@@ -1,0 +1,28 @@
+load("//bazel:lam.bzl", "lam_corpus")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "build_sync_srcs",
+    srcs = glob(["*.lam", "*.lay", "BUILD.bazel"]),
+    visibility = ["//bazel:__pkg__"],
+)
+
+lam_corpus(
+    name = "urans",
+    lay = "urans.lay",
+    lam = "urans.lam",
+    problems = "problems.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:lbm",
+        "//stdlib:sdf_brick",
+        "//stdlib:sdf_foil",
+        "//stdlib:stencil3d",
+        "//stdlib:turbulence",
+        "//stdlib:vec",
+    ],
+    has_grad = False,
+)
+
+exports_files(["problems.json"])

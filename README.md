@@ -81,7 +81,18 @@ go install github.com/electricshipwrights/laminate/cmd/lam@latest
 
 ### 2. Run kernel checks
 
-`scripts/check_all.py` checks `stdlib/tests.lay`, all 14 `lam_*` fixture suites, and compile-only verification for `lam_sdf_brick/sdf_raymarch.lay`:
+You can run checks either through Bazel (recommended for parallel execution and cross-worktree artifact/test caching; see [`docs/BAZEL.md`](docs/BAZEL.md)) or directly via `scripts/check_all.py`:
+
+```bash
+# Bazel (install Bazelisk via `brew install bazelisk`; auto-builds pinned `lam`)
+bazel test --config=fast //...        # Fast VM checks + build-graph sync + fast tests
+bazel test --config=c99 //...         # VM + C99 parity + C99 focused & validation suites
+bazel test --config=metal //...       # Live Apple Silicon Metal GPU checks (macOS)
+bazel test --config=grad //...        # Exhaustive @grad FD + VJP parity
+bazel test --config=swift //...       # Swift 6 Metal bindings codegen (all 16 corpora)
+```
+
+Or run `scripts/check_all.py` directly (checks `stdlib/tests.lay`, all 14 `lam_*` fixture suites, and compile-only verification for `lam_sdf_brick/sdf_raymarch.lay`):
 
 ```bash
 # Fast VM verification across all 16 suites

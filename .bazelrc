@@ -1,0 +1,44 @@
+# Shared content-addressed caches across all git worktrees.
+# Each worktree keeps an isolated Bazel output base (no server lock contention)
+# while sharing compiled kernels, Swift bindings, and test results via disk cache.
+common --disk_cache=~/.cache/laminate-physics-bazel/disk-cache
+common --repository_cache=~/.cache/laminate-physics-bazel/repo-cache
+
+# Keep action environment clean & deterministic across worktrees.
+common --incompatible_strict_action_env
+build --action_env=PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+test --test_output=errors
+test --build_tests_only
+
+# Optional local compiler override:
+#   bazel test --repo_env=LAM_BIN=/path/to/lam //...
+
+# Tag-based test presets
+test:fast --test_tag_filters=fast,-slow,-metal
+test:vm --test_tag_filters=vm
+test:primal --test_tag_filters=primal,-metal
+test:c99 --test_tag_filters=c99
+test:metal --test_tag_filters=metal
+test:grad --test_tag_filters=grad,-slow
+test:swift --test_tag_filters=swift
+test:focused --test_tag_filters=focused,-slow
+test:validation --test_tag_filters=validation,-slow
+test:fixtures --test_tag_filters=fixtures
+test:ci --test_tag_filters=-metal,-local_only
+test:ci-fast --test_tag_filters=-metal,-slow,-local_only
+
+# Optional BuildBuddy remote cache & Build Event Service (BES).
+# In CI, enabled automatically when the `BUILDBUDDY_API_KEY` repo secret is set.
+# Locally, add to `.bazelrc.user` (untracked):
+#   build --config=buildbuddy
+#   build:buildbuddy --remote_header=x-buildbuddy-api-key=<YOUR_API_KEY>
+build:buildbuddy --bes_results_url=https://app.buildbuddy.io/invocation/
+build:buildbuddy --bes_backend=grpcs://remote.buildbuddy.io
+build:buildbuddy --remote_cache=grpcs://remote.buildbuddy.io
+build:buildbuddy --remote_timeout=3600
+build:buildbuddy --remote_upload_local_results=true
+build:buildbuddy --remote_local_fallback=true
+build:buildbuddy --remote_cache_compression
+
+# Optional untracked per-developer overrides
+try-import %workspace%/.bazelrc.user

@@ -50,7 +50,7 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 from lam_cli import find_lam_bin  # noqa: E402
-from lam_sim import _clang_cmd  # noqa: E402
+from lam_sim import _clang_cmd, emit_embedded_msl_source  # noqa: E402
 from gen_two_level_vof_seakeeping_fixtures import (  # noqa: E402
     analytic_wigley_phi_body,
     build_two_level_brick_py,
@@ -903,13 +903,14 @@ def _generate_metal_wrapper_m(bench_metal_m_path: str, metal_path: str, metal_sy
             f'            if (!_g_psos[{k}]) {{ fprintf(stderr, "Metal PSO {fn_name} failed: %s\\n", [[err localizedDescription] UTF8String]); return 6; }}'
         )
 
-    metal_path_esc = metal_path.replace("\\", "\\\\").replace('"', '\\"')
+    msl_embed_str = "\n".join(emit_embedded_msl_source(metal_path, var_prefix="_lam_msl_wrap"))
     pso_init_str = "\n".join(pso_init_lines)
     sig_str = ",\n    ".join(sig_parts)
     prep_str = "\n".join(prep_lines)
     call_str = ",\n            ".join(call_parts)
     copyout_str = "\n".join(copyout_lines)
     wrapper = f"""
+{msl_embed_str}
 static id<MTLDevice> _g_dev = nil;
 static id<MTLCommandQueue> _g_queue = nil;
 static id<MTLComputePipelineState> __strong _g_psos[{num_psos}];
@@ -921,7 +922,7 @@ static int _lam_ensure_metal_init(void) {{
         _g_dev = MTLCreateSystemDefaultDevice();
         if (!_g_dev) return 2;
         NSError* err = nil;
-        NSString* msl = [NSString stringWithContentsOfFile:@"{metal_path_esc}" encoding:NSUTF8StringEncoding error:&err];
+        NSString* msl = _lam_msl_wrap_source();
         if (!msl) return 3;
         MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
 #if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000

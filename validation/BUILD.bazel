@@ -1,0 +1,32 @@
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "literature",
+    srcs = glob(["literature/**"]),
+)
+
+filegroup(
+    name = "meshes",
+    srcs = glob(["meshes/**"]),
+)
+
+filegroup(
+    name = "bricks",
+    srcs = glob(
+        ["bricks/**"],
+        allow_empty = True,
+    ),
+)
+
+filegroup(
+    name = "all_data",
+    srcs = glob(
+        [
+            "baselines.json",
+            "literature/**",
+            "meshes/**",
+            "bricks/**",
+        ],
+        allow_empty = True,
+    ),
+)

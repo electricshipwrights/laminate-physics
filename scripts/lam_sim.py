@@ -19,15 +19,207 @@ from __future__ import annotations
 import bisect
 import glob
 import hashlib
+import json
 import math
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STDLIB_DIR = os.path.join(ROOT, "stdlib")
+
+
+def _escape_c_string_chunk(text: str) -> str:
+    out: list[str] = []
+    for ch in text:
+        code = ord(ch)
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif 32 <= code <= 126:
+            out.append(ch)
+        else:
+            for b in ch.encode("utf-8"):
+                out.append(f"\\{b:03o}")
+    return "".join(out)
+
+
+def emit_embedded_msl_source(metal_path: str, var_prefix: str = "_lam_msl") -> list[str]:
+    """
+    Embeds a `.metal` shader file into generated Objective-C source as chunked C string
+    literals so compiled Metal runners (`bench_metal`, `sim_metal`, `pipe_metal`, `mod_m.o`)
+    contain zero absolute build paths and are 100% relocatable across Bazel disk caches
+    and git worktrees.
+    """
+    with open(metal_path, "r", encoding="utf-8") as f:
+        text = f.read()
+    chunk_size = 2048
+    chunks = [text[i : i + chunk_size] for i in range(0, len(text), chunk_size)] or [""]
+    lines = [f"static const char* const {var_prefix}_chunks[] = {{"]
+    for chunk in chunks:
+        lines.append(f'    "{_escape_c_string_chunk(chunk)}",')
+    lines.append("};")
+    lines.append(f"static NSString* {var_prefix}_source(void) {{")
+    lines.append(f"    NSMutableString* s = [NSMutableString stringWithCapacity:{len(text) + 1}u];")
+    lines.append(f"    for (size_t i = 0; i < {len(chunks)}u; i++) {{")
+    lines.append(f"        [s appendString:[NSString stringWithUTF8String:{var_prefix}_chunks[i]]];")
+    lines.append("    }")
+    lines.append("    return s;")
+    lines.append("}")
+    return lines
+
+
+def _normalize_corpus_rel(corpus_lay: str) -> str:
+    ap = os.path.abspath(corpus_lay)
+    try:
+        rel = os.path.relpath(ap, ROOT).replace(os.sep, "/")
+        if not rel.startswith(".."):
+            return rel
+    except ValueError:
+        pass
+    parts = ap.replace(os.sep, "/").split("/")
+    if len(parts) >= 2:
+        return "/".join(parts[-2:])
+    return os.path.basename(ap)
+
+
+def _canonical_schedule(schedule: str) -> str:
+    unique, steps = parse_schedule(schedule)
+    return ",".join(f"{unique[uidx]}:{rep}" for uidx, rep in steps)
+
+
+def _load_prebuilt_manifests() -> list[tuple[str, dict]]:
+    raw = os.environ.get("LAM_PREBUILT_MANIFEST", "").strip()
+    if not raw:
+        return []
+    manifests: list[tuple[str, dict]] = []
+    for path in raw.split(os.pathsep):
+        path = path.strip()
+        if not path or not os.path.isfile(path):
+            continue
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            manifests.append((os.path.dirname(os.path.abspath(path)), data))
+    return manifests
+
+
+def _resolve_prebuilt_dir(manifest_dir: str, entry_dir: str) -> str:
+    if os.path.isabs(entry_dir):
+        return entry_dir
+    for base in (os.getcwd(), manifest_dir, ROOT):
+        cand = os.path.abspath(os.path.join(base, entry_dir))
+        if os.path.isdir(cand):
+            return cand
+    return os.path.abspath(os.path.join(manifest_dir, entry_dir))
+
+
+def _stage_prebuilt_files(src_dir: str, out_dir: str, filenames: list[str]) -> None:
+    os.makedirs(out_dir, exist_ok=True)
+    for name in filenames:
+        src = os.path.join(src_dir, name)
+        if not os.path.isfile(src):
+            continue
+        dst = os.path.join(out_dir, name)
+        if os.path.lexists(dst):
+            if os.path.realpath(src) == os.path.realpath(dst):
+                continue
+            os.unlink(dst)
+        shutil.copy2(src, dst)
+        mode = stat.S_IMODE(os.lstat(dst).st_mode)
+        if not (mode & stat.S_IWUSR):
+            os.chmod(dst, mode | stat.S_IWUSR)
+
+
+def _try_stage_prebuilt_kernel(
+    corpus_lay: str,
+    entry: str,
+    out_dir: str,
+    dims: str,
+    build_sim: bool,
+    io_dtype: str,
+    allow_cli_dims: bool,
+    want_metal: bool,
+) -> bool:
+    manifests = _load_prebuilt_manifests()
+    if not manifests:
+        return False
+    corpus_rel = _normalize_corpus_rel(corpus_lay)
+    req_bins = ["bench_c"]
+    if want_metal:
+        req_bins.append("bench_metal")
+    if build_sim:
+        req_bins.append("sim_c")
+        if want_metal:
+            req_bins.append("sim_metal")
+    optional_files = ["kernel.h", "kernel.c", "kernel.metal", "bench_c", "bench_metal", "sim_c", "sim_metal"]
+
+    for manifest_dir, data in manifests:
+        for item in data.get("kernels", ()):
+            if item.get("corpus") != corpus_rel or item.get("entry") != entry:
+                continue
+            if item.get("io_dtype", "f32") != io_dtype:
+                continue
+            if bool(item.get("allow_cli_dims", False)) != bool(allow_cli_dims):
+                continue
+            if item.get("dims", "") != dims:
+                continue
+            if build_sim and not bool(item.get("build_sim", False)):
+                continue
+            if want_metal and not bool(item.get("has_metal", False)):
+                continue
+            src_dir = _resolve_prebuilt_dir(manifest_dir, item.get("dir", ""))
+            if not all(os.path.isfile(os.path.join(src_dir, b)) for b in req_bins):
+                continue
+            _stage_prebuilt_files(src_dir, out_dir, optional_files)
+            return True
+    return False
+
+
+def _try_stage_prebuilt_pipeline(
+    corpus_lay: str,
+    schedule: str,
+    n_cells: int,
+    out_dir: str,
+    want_metal: bool,
+) -> tuple[str, str] | None:
+    manifests = _load_prebuilt_manifests()
+    if not manifests:
+        return None
+    corpus_rel = _normalize_corpus_rel(corpus_lay)
+    canon_sched = _canonical_schedule(schedule)
+    req_bins = ["pipe_c"] + (["pipe_metal"] if want_metal else [])
+    optional_files = ["pipe_c", "pipe_metal", "pipeline.metal"]
+
+    for manifest_dir, data in manifests:
+        for item in data.get("pipelines", ()):
+            if item.get("corpus") != corpus_rel:
+                continue
+            if int(item.get("n_cells", -1)) != int(n_cells):
+                continue
+            if _canonical_schedule(item.get("schedule", "")) != canon_sched:
+                continue
+            if want_metal and not bool(item.get("has_metal", False)):
+                continue
+            src_dir = _resolve_prebuilt_dir(manifest_dir, item.get("dir", ""))
+            if not all(os.path.isfile(os.path.join(src_dir, b)) for b in req_bins):
+                continue
+            _stage_prebuilt_files(src_dir, out_dir, optional_files)
+            pipe_c_bin = os.path.join(out_dir, "pipe_c")
+            pipe_m_bin = os.path.join(out_dir, "pipe_metal") if want_metal else ""
+            return pipe_c_bin, pipe_m_bin
+    return None
 
 
 def _clang_cmd() -> list[str]:
@@ -588,6 +780,7 @@ def _build_metal_bench_or_sim(
     patched = _patch_metal_driver_for_batching(driver_src, abi.fn_name)
     lines = [
         patched,
+        *emit_embedded_msl_source(abi.metal_path, var_prefix="_lam_msl"),
         "static double lam_flush_timed(id<MTLCommandBuffer>* cb, id<MTLComputeCommandEncoder>* enc) {",
         "    if (*enc != nil) { [*enc endEncoding]; *enc = nil; }",
         "    double gpu_ms = 0.0;",
@@ -624,7 +817,7 @@ def _build_metal_bench_or_sim(
         "        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();",
         "        if (!dev) return 3;",
         "        NSError* err = nil;",
-        f'        NSString* mslSrc = [NSString stringWithContentsOfFile:@"{abi.metal_path}" encoding:NSUTF8StringEncoding error:&err];',
+        "        NSString* mslSrc = _lam_msl_source();",
         "        if (!mslSrc) return 4;",
         "        MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];",
         "#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000",
@@ -848,6 +1041,17 @@ def compile_kernel(
     When `build_metal` is `None`, Metal host compilation defaults to `sys.platform == "darwin"`.
     """
     want_metal = _resolve_build_metal(build_metal)
+    if _try_stage_prebuilt_kernel(
+        corpus_lay=corpus_lay,
+        entry=entry,
+        out_dir=out_dir,
+        dims=dims,
+        build_sim=build_sim,
+        io_dtype=io_dtype,
+        allow_cli_dims=allow_cli_dims,
+        want_metal=want_metal,
+    ):
+        return out_dir
     os.makedirs(out_dir, exist_ok=True)
     cmd = [lam_bin, "compile", "-corpus", corpus_lay, "-entry", entry, "-out", out_dir]
     if dims:
@@ -1005,12 +1209,13 @@ def compile_kernel_modules(
             n_psos = max(1, len(m_abi.pso_names))
             m_mod = [
                 patched,
+                *emit_embedded_msl_source(m_abi.metal_path, var_prefix=f"_lam_msl_mod_{idx}"),
                 f"static id<MTLComputePipelineState> _mod_psos_{idx}[{n_psos}];",
                 "",
                 f"void lam_mod_m_init_{idx}(id<MTLDevice> dev) {{",
                 "    NSError* err = nil;",
-                f'    NSString* mslSrc = [NSString stringWithContentsOfFile:@"{m_abi.metal_path}" encoding:NSUTF8StringEncoding error:&err];',
-                '    if (!mslSrc) { fprintf(stderr, "cannot read %s\\n", "' + m_abi.metal_path + '"); exit(4); }',
+                f"    NSString* mslSrc = _lam_msl_mod_{idx}_source();",
+                '    if (!mslSrc) { fprintf(stderr, "cannot load embedded MSL for mod %d\\n", ' + str(idx) + '); exit(4); }',
                 "    MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];",
                 "#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000",
                 "    if (@available(macOS 15.0, *)) {",
@@ -1124,6 +1329,15 @@ def compile_pipeline(
     Returns `(pipe_c_bin, pipe_m_bin)` where `pipe_m_bin` is `""` when Metal compilation is disabled.
     """
     want_metal = _resolve_build_metal(build_metal)
+    staged = _try_stage_prebuilt_pipeline(
+        corpus_lay=corpus_lay,
+        schedule=schedule,
+        n_cells=n_cells,
+        out_dir=out_dir,
+        want_metal=want_metal,
+    )
+    if staged is not None:
+        return staged
     unique, steps = parse_schedule(schedule)
     sched_flat: list[int] = []
     for uidx, rep in steps:
