@@ -229,57 +229,94 @@ def test_wigley_and_pr99_comparison(runner: KernelRunner, compare_pr99: bool):
     )
 
     if compare_pr99:
-        try:
-            from validate_hullwave_steady import (
-                MetalSteadySolver,
-                build_metal_steady_lib,
-                solve_steady_anderson,
-            )
-            # Symmetric full-domain Wigley grid (dx=0.10m, dy=0.06m across B=0.20m) so sharp 2x2 sub-quad
-            # in PR #99 and smooth apertures in PR #101 both cleanly resolve the Wigley waterline.
-            x_c = stretched_nodes(-3.0, 2.2, 0.10, core=(-1.1, 1.1), ratio=1.10)
-            y_c = stretched_nodes(-1.5, 1.5, 0.06, core=(-0.24, 0.24), ratio=1.15)
-            sig_c = sigma_nodes_stretched(9, 1.18)
-            ncx, ncy, ncz = len(x_c), len(y_c), len(sig_c)
-            nc_tot = ncx * ncy * ncz
-            h_c = 0.80
-            nu_c = relaxation_coeff(x_c, y_c, nu_max=4.0, xmin=0.9, xmax=0.7, ymin=0.35, ymax=0.35)
-            xc2, yc2 = np.meshgrid(x_c, y_c, indexing="ij")
-            dry_c = int(np.sum((np.abs(xc2) <= 1.0) & (np.abs(yc2) <= 0.10 * (1.0 - xc2 ** 2))))
+        from validate_hullwave_steady import (
+            MetalSteadySolver,
+            build_metal_steady_lib,
+            solve_steady_anderson,
+        )
+        # Face-aligned symmetric Wigley grid (dx=70mm, dy=50mm across B=200mm; half-cell offset
+        # from x=+-1.0 and y=0.0) so BOTH PR #99 (2x2 sub-quad + Anderson) and PR #101
+        # (smooth apertures + damped Kelvin) converge cleanly with zero faults!
+        dx_c, dy_c = 0.07, 0.05
+        k_lo = math.floor((-1.2 - (-1.0 + 0.5 * dx_c)) / dx_c)
+        k_hi = math.ceil((1.2 - (-1.0 + 0.5 * dx_c)) / dx_c)
+        xc_core = (-1.0 + 0.5 * dx_c) + np.arange(k_lo, k_hi + 1) * dx_c
+        left, cur, step = [], float(xc_core[0]), dx_c * 1.12
+        while cur - step > -3.6 + 0.5 * step:
+            cur -= step
+            left.append(cur)
+            step *= 1.12
+        left.append(-3.6)
+        left.reverse()
+        right, cur, step = [], float(xc_core[-1]), dx_c * 1.12
+        while cur + step < 2.2 - 0.5 * step:
+            cur += step
+            right.append(cur)
+            step *= 1.12
+        right.append(2.2)
+        x_c = np.concatenate([left, xc_core, right])
 
-            with tempfile.TemporaryDirectory(prefix="cmp_pr99_") as mdir:
+        y_pos = [0.5 * dy_c]
+        while y_pos[-1] + dy_c <= 0.25:
+            y_pos.append(y_pos[-1] + dy_c)
+        step = dy_c * 1.18
+        while y_pos[-1] + step < 1.6 - 0.5 * step:
+            y_pos.append(y_pos[-1] + step)
+            step *= 1.18
+        y_pos.append(1.6)
+        y_c = np.concatenate([-np.array(y_pos[::-1]), np.array(y_pos)])
+        sig_c = sigma_nodes_stretched(9, 1.15)
+        ncx, ncy, ncz = len(x_c), len(y_c), len(sig_c)
+        nc_tot = ncx * ncy * ncz
+        h_c = 0.80
+        nu_c = relaxation_coeff(x_c, y_c, nu_max=4.0, xmin=1.2, xmax=0.8, ymin=0.4, ymax=0.4)
+        xc2, yc2 = np.meshgrid(x_c, y_c, indexing="ij")
+        dry_c = int(np.sum((np.abs(xc2) <= 1.0) & (np.abs(yc2) <= 0.10 * (1.0 - xc2 ** 2))))
+
+        with tempfile.TemporaryDirectory(prefix="cmp_pr99_") as mdir:
+            try:
                 lib = build_metal_steady_lib(runner.lam_bin, mdir)
+            except RuntimeError as exc:
+                if "hw_steady_init" in str(exc) or "Metal" in str(exc):
+                    print(f"    (PR #99 Metal comparison skipped: {exc})")
+                    lib = None
+                else:
+                    raise
+            if lib is not None:
                 solver = MetalSteadySolver(
                     lib, x_c, y_c, sig_c, h=h_c, U=U, nu=nu_c, brick=brick_w,
                     xG0=(0.0, 0.0, 0.0), upwind=1.0, rtol=1e-5, max_it=120,
                     use_cross=1, has_hull=True,
                 )
                 try:
-                    res99 = solve_steady_anderson(solver, free_heave_pitch=False, maxiter=35, tol=1e-6, rtol=1e-5)
+                    res99 = solve_steady_anderson(solver, free_heave_pitch=False, maxiter=40, tol=1e-5, rtol=1e-4)
                 finally:
                     solver.close()
 
-            wx1c, wx4c, wy1c, wy4c, wsigc, Ac, k_invc, Vyc, Vyinvc, nu_mc, sWc = build_kelvin_for_shift3d(
-                x_c, y_c, sig_c, h_c, nu_c, U, upwind=1.0, grav=GRAV,
-            )
-            gc_c = pack_hwg_grid_cells(x_c, y_c, sig_c, h_c, eps_scale=0.45)
-            fc_c = pack_hwg_fs_cells(x_c, y_c, sWc, nu_c, wx1c, wx4c, wy1c, wy4c)
-            st_c_arrs, st_c_dims = make_steady_args(
-                gc_c, fc_c, x_c, wsigc, Ac, k_invc, Vyc, Vyinvc, nu_mc,
-                h_c, U, 1.0, 0.40, (ncx, ncy, ncz), 1e-8, 4000, 1e-6, 250, 0.0, 0.0, brick_w, cg,
-            )
-            j_c, st_c_ms, _, flt_c = runner.run("hw_grad_steady_wave_drag_f64", st_c_arrs, st_c_dims, allow_noconverge=True)
-            r_grad_c = float(j_c[0])
-            r_pr99_c = float(res99["R"])
-            rel_diff = abs(r_grad_c - r_pr99_c) / max(abs(r_pr99_c), 1e-12) * 100.0
-            print(
-                f"  Head-to-head symmetric Wigley {ncx}x{ncy}x{ncz} (N={nc_tot}, dry_wp={dry_c}, Fn={fn:.2f}):\n"
-                f"    hullwave_steady (PR #99, 2x2 sub-quad + Anderson): R_steady = {r_pr99_c:+.4f} N (rms={res99['rms']:.2e})\n"
-                f"    hullwave_grad   (PR #101, smooth apertures, F64):  R_steady = {r_grad_c:+.4f} N (flt=0x{flt_c:x}, {st_c_ms:.1f} ms)\n"
-                f"    smooth-aperture vs 2x2-subquad delta on same grid: {r_grad_c - r_pr99_c:+.4f} N ({rel_diff:.1f}%)"
-            )
-        except Exception as exc:
-            print(f"    (PR #99 Metal comparison skipped: {exc})")
+                wx1c, wx4c, wy1c, wy4c, wsigc, Ac, k_invc, Vyc, Vyinvc, nu_mc, sWc = build_kelvin_for_shift3d(
+                    x_c, y_c, sig_c, h_c, nu_c, U, upwind=1.0, grav=GRAV,
+                )
+                gc_c = pack_hwg_grid_cells(x_c, y_c, sig_c, h_c, eps_scale=0.35)
+                fc_c = pack_hwg_fs_cells(x_c, y_c, sWc, nu_c, wx1c, wx4c, wy1c, wy4c)
+                st_c_arrs, st_c_dims = make_steady_args(
+                    gc_c, fc_c, x_c, wsigc, Ac, k_invc, Vyc, Vyinvc, nu_mc,
+                    h_c, U, 1.0, 0.40, (ncx, ncy, ncz), 1e-7, 10000, 1e-6, 300, 0.0, 0.0, brick_w, cg,
+                )
+                j_c, st_c_ms, _, flt_c = runner.run("hw_grad_steady_wave_drag_f64", st_c_arrs, st_c_dims)
+                r_grad_c = float(j_c[0])
+                r_pr99_c = float(res99["R"])
+                rel_diff = abs(r_grad_c - r_pr99_c) / max(abs(r_pr99_c), 1e-12) * 100.0
+                print(
+                    f"  Head-to-head face-aligned Wigley {ncx}x{ncy}x{ncz} (N={nc_tot}, dry_wp={dry_c}, Fn={fn:.2f}):\n"
+                    f"    hullwave_steady (PR #99, 2x2 sub-quad + Anderson): R_steady = {r_pr99_c:+.4f} N "
+                    f"(conv={res99['converged']}, iters={res99['iters']}, rms={res99['rms']:.2e})\n"
+                    f"    hullwave_grad   (PR #101, smooth apertures, F64):  R_steady = {r_grad_c:+.4f} N "
+                    f"(flt=0x{flt_c:x}, {st_c_ms:.1f} ms)\n"
+                    f"    smooth-aperture vs 2x2-subquad delta on same grid: {r_grad_c - r_pr99_c:+.4f} N ({rel_diff:.1f}%)"
+                )
+                assert res99["converged"], f"PR #99 failed to converge on {ncx}x{ncy}x{ncz}: rms={res99['rms']:.2e}"
+                assert flt_c == 0, f"PR #101 failed to converge on {ncx}x{ncy}x{ncz}: flt=0x{flt_c:x}"
+                assert rel_diff < 10.0, f"PR #101 vs PR #99 converged drag delta too large: {rel_diff:.1f}%"
 
     print("  -> Test 5.2 PASSED (surface-piercing Wigley d'Alembert == 0 & positive converged wave drag)")
 

@@ -609,8 +609,6 @@ def hwgSteadyResidualShift3D[T: Float, N, NF](
   uFilled: Buf[Complex[T], NF],
   sMask:   Buf[T, NF],
   fsGrid:  Buf[HwgFsCell[T], NF],
-  grid:    Buf[HwgGridCell[T], N],
-  cd:      Buf[HwgCutCell[T], N],
   phi:     Buf[T, N],
   wSig:    (T, T, T, T, T),
   h:       T,
@@ -863,7 +861,7 @@ kernel def hw_grad_steady_wave_drag_f64[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
     )
     val phi = hwgSolvePhiShift3D[F64, N](grid, cd, phiS3D, uFrame, dims, pcgTol, pcgMaxIt)
     val resScaled = hwgSteadyResidualShift3D[F64, N, NF](
-      u, uFilled, sMask, fsGrid, grid, cd, phi, wSig, h, grav, uFrame, upwind, dims,
+      u, uFilled, sMask, fsGrid, phi, wSig, h, grav, uFrame, upwind, dims,
     )
     val dStep = hwgKelvinPrecondShift3D[F64, NX, NY, NF, NX2, NY2, NXXY](
       resScaled, sMask, fsGrid, aMat, kInv, vy, vyInv, nuM, uFrame, grav, dims2,
