@@ -428,7 +428,7 @@ typedef struct {
     float *eta0, *phiS0, *k_eta[4], *k_phiS[4];
     double last_forces[10];
     double t_asm_ms, t_mg_ms, t_sol_ms, t_fs_ms, t_frc_ms;
-    int32_t n_stages;
+    int32_t n_stages, n_noconverge;
 } HwSimCtx;
 
 void* hw_sim_create(
@@ -569,6 +569,7 @@ void hw_sim_get_state(void* ptr, float* eta, float* phiS, float* wSurf, float* p
         timers_out[3] = c->t_fs_ms;
         timers_out[4] = c->t_frc_ms;
         timers_out[5] = (double)c->n_stages;
+        timers_out[6] = (double)c->n_noconverge;
     }
 }
 
@@ -675,6 +676,7 @@ int hw_sim_eval_stage(
     };
     double ss[6] = { (double)c->Nx, (double)c->Ny, (double)c->Nz, (double)c->use_cross, c->rtol, (double)c->max_it };
     flt = k_sol_run(dp, qp, sd, sb, ss, NULL);
+    if (flt & 0x10) c->n_noconverge += 1;
     if (flt & ~0x10) return 5000 + flt;
     // Swap solved phi from bdphidt -> bphi (and compute BDF dPhiDt if requested, including top plane phiS!)
     if (compute_forces && dt_bdf > 0.0) {
@@ -1011,7 +1013,7 @@ class MetalRK4Sim:
         w = np.zeros(self.NF, dtype=np.float32)
         phi3 = np.zeros(self.N, dtype=np.float32) if want_phi3d else None
         frc = np.zeros(10, dtype=np.float64)
-        tm = np.zeros(6, dtype=np.float64)
+        tm = np.zeros(7, dtype=np.float64)
         self.lib.hw_sim_get_state(
             self.ctx,
             eta.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
@@ -1350,11 +1352,23 @@ def run_wigley_forward(
     Cw_mean = R_mean / (0.5 * RHO * U * U * S_wet)
     Cw_std = R_std / (0.5 * RHO * U * U * S_wet)
     n_st = max(1.0, tm[5])
-    print(f"\n  >> SETTLED (last {t_end - t_avg0:.2f}s = 1 tau=1/4 period): R = {R_mean:.4f} ± {R_std:.4f} N  |  C_w = {Cw_mean*1e3:.3f} ± {Cw_std*1e3:.3f} e-3")
+    n_nc = int(tm[6])
+    mid_h = len(hist_R) // 2
+    if mid_h >= 2:
+        r_prev = float(np.mean(hist_R[:mid_h]))
+        r_last = float(np.mean(hist_R[mid_h:]))
+        win_drift = abs(r_last - r_prev) / max(abs(r_last), 1e-6)
+    else:
+        win_drift = float("inf")
+    rel_std = R_std / max(abs(R_mean), 1e-6)
+    is_settled = (win_drift <= 0.05) and (rel_std <= 0.25)
+    status_tag = "SETTLED" if is_settled else f"NOT SETTLED (win_drift={win_drift*100:.1f}%, rel_std={rel_std*100:.1f}%)"
+    print(f"\n  >> {status_tag} (last {t_end - t_avg0:.2f}s = 1 tau=1/4 period): R = {R_mean:.4f} ± {R_std:.4f} N  |  C_w = {Cw_mean*1e3:.3f} ± {Cw_std*1e3:.3f} e-3")
     print(
         f"  >> WALL TIME: {wall_tot:.2f}s for {nsteps} RK4 steps = {wall_tot*1e3/nsteps:.1f} ms/step "
-        f"(per stage: asm={tm[0]/n_st:.2f}ms, mg={tm[1]/n_st:.2f}ms, sol={tm[2]/n_st:.2f}ms, fs={tm[3]/n_st:.2f}ms, frc={tm[4]/n_st:.2f}ms)"
+        f"(per stage: asm={tm[0]/n_st:.2f}ms, mg={tm[1]/n_st:.2f}ms, sol={tm[2]/n_st:.2f}ms, fs={tm[3]/n_st:.2f}ms, frc={tm[4]/n_st:.2f}ms, unconv_pcg={n_nc}/{int(tm[5])})"
     )
+    assert math.isfinite(Cw_mean) and Cw_mean > 0.0, f"Invalid wave drag C_w={Cw_mean}"
     # Print bow/stern wave crest heights along centreline (y ~ 0)
     j0 = int(np.argmin(np.abs(yw)))
     bow_idx = (xw >= 0.7) & (xw <= 1.2)
@@ -1375,7 +1389,7 @@ def main():
     ap.add_argument("--wigley-25mm", action="store_true")
     ap.add_argument("--kajitani-sweep", action="store_true")
     ap.add_argument("--fn", type=float, default=0.30)
-    ap.add_argument("--t-end", type=float, default=4.0)
+    ap.add_argument("--t-end", type=float, default=9.0)
     ap.add_argument("--brick-h", type=float, default=0.0025)
     ap.add_argument("--use-cross", type=int, default=1)
     ap.add_argument("--build-dir", default="/tmp/hw_rk4_metal_lib")
@@ -1399,26 +1413,29 @@ def main():
         wb = bake_wigley_brick(fine_spacing=args.brick_h)
         print(f"\nBaked shared Wigley brick (h_fine={args.brick_h*1e3:.2f}mm) in {time.perf_counter() - t_b0:.2f}s")
         refs = [
-            (0.250, 1.03, 0.91),
-            (0.289, 1.47, 1.39),
-            (0.316, 1.75, 1.94),
-            (0.354, 1.72, 1.63),
+            (0.250, 1.03, 0.91, 0.15),
+            (0.267, 1.12, 0.85, 0.25),
+            (0.289, 1.47, 1.39, 0.15),
+            (0.316, 1.75, 1.94, 0.15),
+            (0.354, 1.72, 1.63, 0.15),
+            (0.408, 2.69, 2.56, 0.25),
         ]
         rows = []
-        for fn_v, tank_cw, hw_cw in refs:
-            # 1 tau=1/4 period T_c = 8*pi*U/g -> run to T_end = max(9.0, 2.5*T_c)
+        for fn_v, tank_cw, hw_cw, rel_lim in refs:
+            # 1 tau=1/4 period T_c = 8*pi*U/g -> run to T_end = max(args.t_end, 2.2*T_c)
             U_v = fn_v * math.sqrt(GRAV * 2.0)
             tc = 8.0 * math.pi * U_v / GRAV
             t_run = max(args.t_end, 2.2 * tc)
             Rm, Cwm, ms_st = run_wigley_forward(lib, delta=0.04, fn=fn_v, t_end=t_run, use_cross=args.use_cross, fine_spacing=args.brick_h, w_brick=wb)
-            rows.append((fn_v, tank_cw, hw_cw, Cwm * 1e3, ms_st))
+            rows.append((fn_v, tank_cw, hw_cw, Cwm * 1e3, ms_st, rel_lim))
         print("\n================ KAJITANI (1983) CAPTIVE WIGLEY SWEEP (40mm, Cut-Cell RK4) ================")
         print(f"  {'Fn':>6s} | {'Tank Cw':>8s} | {'HullWave 40mm':>13s} | {'CutCell RK4':>11s} | {'vs Tank':>8s} | {'vs HW':>8s} | {'ms/step':>7s}")
-        for fn_v, tank_cw, hw_cw, our_cw, ms_st in rows:
+        for fn_v, tank_cw, hw_cw, our_cw, ms_st, rel_lim in rows:
             print(
                 f"  {fn_v:6.3f} | {tank_cw:8.2f} | {hw_cw:13.2f} | {our_cw:11.2f} | "
                 f"{(our_cw/tank_cw-1)*100:+7.1f}% | {(our_cw/hw_cw-1)*100:+7.1f}% | {ms_st:7.1f}"
             )
+            assert abs(our_cw / tank_cw - 1.0) <= rel_lim, f"Fn={fn_v:.3f} Cw={our_cw:.2f} vs Tank {tank_cw:.2f} exceeded ±{rel_lim*100:.0f}%"
 
 
 if __name__ == "__main__":

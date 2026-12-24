@@ -275,7 +275,7 @@ typedef struct {
 
     // Timing accumulators
     double t_asm_ms, t_mg_ms, t_sol_ms, t_fs_ms, t_frc_ms;
-    int32_t n_stages;
+    int32_t n_stages, n_noconverge, n_solves;
 } HwCoupledCtx;
 
 static void update_airy_target(HwCoupledCtx* c, double t, double s_frame) {
@@ -447,6 +447,8 @@ static int run_pcg_solve(HwCoupledCtx* c, id<MTLBuffer> b_rhs, id<MTLBuffer> b_s
         (__bridge void*)b_rhs, (__bridge void*)b_sol, (__bridge void*)c->bsol_tmp
     };
     int rc = k_sol_run(dp, qp, d_sol, b_sol_arr, sc_sol, NULL);
+    c->n_solves += 1;
+    if (rc & 0x10) c->n_noconverge += 1;
     memcpy([b_sol contents], [c->bsol_tmp contents], (size_t)c->N * 4u);
     return rc & ~0x10;
 }
@@ -645,6 +647,7 @@ void hw_csim_get_report(
         timing_out[0] = c->t_asm_ms; timing_out[1] = c->t_mg_ms;
         timing_out[2] = c->t_sol_ms; timing_out[3] = c->t_fs_ms;
         timing_out[4] = c->t_frc_ms; timing_out[5] = (double)c->n_stages;
+        timing_out[6] = (double)c->n_noconverge; timing_out[7] = (double)c->n_solves;
     }
 }
 
@@ -1245,7 +1248,7 @@ class MetalCoupledSim:
         acc = np.empty(6, dtype=np.float64)
         Q = np.empty(6, dtype=np.float64)
         brk = np.empty(10, dtype=np.float64)
-        tm = np.empty(6, dtype=np.float64)
+        tm = np.empty(8, dtype=np.float64)
         self.lib.hw_csim_get_report(
             self.ptr,
             eta.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
@@ -1630,12 +1633,14 @@ def run_wigley_free_trim(lib: ctypes.CDLL, delta: float = 0.04, fn: float = 0.30
     thm = float(np.mean(hist_th))
     tm = rep_f["tm"]
     ns = max(1.0, tm[5])
-    print(f"\n  >> FREE-TRIM SETTLED: R = {Rm:.4f} N  |  C_w = {Cwm*1e3:.3f}e-3 (HullWave free-trim ref: 2.03-2.13e-3)")
+    print(f"\n  >> FREE-TRIM: R = {Rm:.4f} N  |  C_w = {Cwm*1e3:.3f}e-3 (HullWave free-trim ref: 2.03-2.13e-3)")
     print(f"  >> SINKAGE = {zm:+.2f} mm  |  TRIM = {thm:+.3f} deg (positive bow-down)")
     print(
         f"  >> WALL TIME: {wall:.2f}s ({wall*1e3/nsteps:.1f} ms/RK4-step; "
-        f"per stage: asm={tm[0]/ns:.2f}, mg={tm[1]/ns:.2f}, sol={tm[2]/ns:.2f}, fs={tm[3]/ns:.2f}, frc={tm[4]/ns:.2f} ms)"
+        f"per stage: asm={tm[0]/ns:.2f}, mg={tm[1]/ns:.2f}, sol={tm[2]/ns:.2f}, fs={tm[3]/ns:.2f}, frc={tm[4]/ns:.2f} ms, unconv_pcg={int(tm[6])}/{int(tm[7])})"
     )
+    assert math.isfinite(Cwm) and 1.4e-3 <= Cwm <= 2.4e-3, f"Free-trim C_w={Cwm*1e3:.3f}e-3 out of range"
+    assert -8.0 <= zm <= -2.0, f"Free-trim sinkage={zm:.2f} mm out of range"
     return Cwm, zm, thm, wall * 1e3 / nsteps
 
 
@@ -1785,6 +1790,7 @@ def run_wigley4_seakeeping(
                 ths.append(quat_pitch_rad(rep["q"]))
                 Rs.append(-rep["Ftot"][0])
         wall_w = time.perf_counter() - t0_w
+        tm_w = sim.get_report()["tm"]
         sim.close()
 
         ts_a = np.array(ts)
@@ -1799,21 +1805,24 @@ def run_wigley4_seakeeping(
         dR_aw = R_mean - R_calm
         sigma_aw = dR_aw / (RHO * GRAV * (amp_w ** 2) * (B ** 2) / L)
         ms_st = wall_w * 1e3 / nsteps
-        rows.append((lam_L, we, heave_rao, pitch_rao, sigma_aw, wall_w, ms_st))
+        rows.append((lam_L, we, heave_rao, pitch_rao, sigma_aw, wall_w, ms_st, int(tm_w[6]), int(tm_w[7])))
         ref_s = ""
         if lam_L in refs:
             hh, hp, hs, sh, sp, ss = refs[lam_L]
             ref_s = f" | HW=({hh:.2f}, {hp:.2f}, {hs:.1f}) SK=({sh:.2f}, {sp:.2f}, {ss:.1f})"
+            assert abs(heave_rao / hh - 1.0) <= 0.20, f"lam/L={lam_L} heave RAO {heave_rao:.3f} vs HW {hh:.2f}"
+            assert abs(pitch_rao / hp - 1.0) <= 0.20, f"lam/L={lam_L} pitch RAO {pitch_rao:.3f} vs HW {hp:.2f}"
+            assert math.isfinite(sigma_aw) and sigma_aw > 0.0, f"lam/L={lam_L} invalid sigma_aw={sigma_aw}"
         print(
-            f"  [lam/L={lam_L:.2f}, Te={Te:.3f}s, {nsteps} steps in {wall_w:.1f}s ({ms_st:.1f} ms/step)] "
+            f"  [lam/L={lam_L:.2f}, Te={Te:.3f}s, {nsteps} steps in {wall_w:.1f}s ({ms_st:.1f} ms/step), unconv_pcg={int(tm_w[6])}/{int(tm_w[7])}] "
             f"heave={heave_rao:.3f}  pitch={pitch_rao:.3f}  sigma_aw={sigma_aw:+.2f} (dR={dR_aw:+.2f}N){ref_s}"
         )
 
     print("\n================ WIGLEY IV HEAD-WAVE RAO COMPARISON ================")
-    print(f"  {'lam/L':>5s} | {'Metric':>10s} | {'CutCell RK4':>11s} | {'HullWave':>9s} | {'Seakeeping':>10s} | {'Wall':>7s}")
-    for lam_L, _, hr, pr, saw, wall_w, _ in rows:
+    print(f"  {'lam/L':>5s} | {'Metric':>10s} | {'CutCell RK4':>11s} | {'HullWave':>9s} | {'Seakeeping':>10s} | {'Wall':>7s} | {'UnconvPCG':>10s}")
+    for lam_L, _, hr, pr, saw, wall_w, _, n_nc, n_sl in rows:
         hh, hp, hs, sh, sp, ss = refs.get(lam_L, (float("nan"),) * 6)
-        print(f"  {lam_L:5.2f} | {'heave RAO':>10s} | {hr:11.3f} | {hh:9.2f} | {sh:10.2f} | {wall_w:6.1f}s")
+        print(f"  {lam_L:5.2f} | {'heave RAO':>10s} | {hr:11.3f} | {hh:9.2f} | {sh:10.2f} | {wall_w:6.1f}s | {n_nc:4d}/{n_sl:<5d}")
         print(f"  {'':>5s} | {'pitch RAO':>10s} | {pr:11.3f} | {hp:9.2f} | {sp:10.2f} |")
         print(f"  {'':>5s} | {'sigma_aw':>10s} | {saw:11.2f} | {hs:9.1f} | {ss:10.1f} |")
 
