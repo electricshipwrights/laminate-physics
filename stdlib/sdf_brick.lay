@@ -196,7 +196,8 @@ def scatterTwoLevelStencil27[T: Float, M, N](
 
 // Helper to build loop-invariant per-component brick metadata once outside `pts.map`.
 def sdfCraftCompMeta[T: Float](c: SdfCraftComp[T]): (Vec3[T], Vec3[T], (I32, I32, I32), Vec3[T], (I32, I32, I32, I32)) = {
-  val invSp: Vec3[T] = if (c.active) {
+  val validSp = (c.geom.spacing.x > 0.0) && (c.geom.spacing.y > 0.0) && (c.geom.spacing.z > 0.0)
+  val invSp: Vec3[T] = if (c.active || validSp) {
     Vec3(1.0 / c.geom.spacing.x, 1.0 / c.geom.spacing.y, 1.0 / c.geom.spacing.z)
   } else {
     Vec3(0.0, 0.0, 0.0)

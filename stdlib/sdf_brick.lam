@@ -9,18 +9,6 @@ import stdlib.vec.*
 // Internal `.lam`-only preparation bundle (zero runtime overhead via SymVal SROA).
 case class BrickPrep(ix, iy, iz, bx, by, bz, dbx, dby, dbz, rotT, dw, bPt, uClamped, symFlips, flip1, flip2)
 
-// Exact branchless floor(u) -> I32 for 0 <= u < 16 (4 steps, covers small coarse & test axes <= 16).
-// Uses compile-time power-of-2 constants (zero integer divisions) so indices stay bit-identical across VM, C99, and Metal.
-def floorNonNeg4(u) = {
-  val a0 = select(u >= 8, 8, 0)
-  val c1 = a0 + 4
-  val a1 = select(u >= c1, c1, a0)
-  val c2 = a1 + 2
-  val a2 = select(u >= c2, c2, a1)
-  val c3 = a2 + 1
-  select(u >= c3, c3, a2)
-}
-
 // Exact branchless floor(u) -> I32 for 0 <= u < 64 (6 steps, covers small coarse bricks <= 64^3).
 def floorNonNeg6(u) = {
   val a0 = select(u >= 32, 32, 0)
@@ -307,14 +295,6 @@ def quadBasis1DPouFromNode(uClamped, iNode) = {
   (Vec3(0.5 * (a * a), 0.75 - s * s, 0.5 * (b * b)), Complex(-a, b))
 }
 
-// Value-only 1D B-spline weights directly from an already-floored `(iNode, uClamped)`.
-def quadBasis1DPhiFromNode(uClamped, iNode) = {
-  val s = uClamped - iNode
-  val a = 0.5 - s
-  val b = 0.5 + s
-  Vec3(0.5 * (a * a), 0.75 - s * s, 0.5 * (b * b))
-}
-
 // Fast 1D node lookup with hoisted `(maxIdx = nAxis - 1, maxF = maxIdx * 1.0)` (0 per-point float muls, flat).
 def sdfNodeIdxClampedMaxF(uCoord, nAxis, maxIdx, maxF) = {
   val uClamped = select(uCoord < 0.0, 0.0, select(uCoord > maxF, maxF, uCoord))
@@ -472,18 +452,6 @@ def sdfEvalPhiFromArr27(dims, origin, spacing, bPt, wx, wy, wz, c27) = {
   sdfEvalPhiCoreFromArr27(wx, wy, wz, c27) + sdfAabbDistFolded(dims, origin, spacing, bPt)
 }
 
-// Single-axis mirror & catamaran demihull fold returning `(coordOut, (negOuter, negInner))` with 0 float sign muls.
-def sdfFoldAxisBools(coord, symVal, demi) = {
-  val dOuter = coord - symVal
-  val negOuter = dOuter < 0.0
-  val coord1 = select(negOuter, symVal - dOuter, coord)
-  val coord2 = coord1 - demi
-  val delta = coord2 - symVal
-  val negInner = delta < 0.0
-  val coordOut = select(negInner, symVal - delta, coord2)
-  (coordOut, (negOuter, negInner))
-}
-
 // Body-point symmetry fold returning `(bPtFolded, (negOuter, negInner))` (flat, 0 float sign multiplies).
 def sdfFoldBodyPointBools(bPt, symAxis, symValue, demihullOffset) = {
   if (symAxis == 1) {
@@ -512,19 +480,6 @@ def sdfFoldBodyPointBools(bPt, symAxis, symValue, demihullOffset) = {
     (Vec3(bPt.x, bPt.y, select(negInner, symValue - delta, c2)), (negOuter, negInner))
   } else {
     (bPt, (false, false))
-  }
-}
-
-// Applies single-axis boolean sign flip to folded gradient `gFold` (0 float multiplies vs 3 for Vec3 scaling).
-def sdfApplySymFlip(gFold, symAxis, flipNeg) = {
-  if (symAxis == 1) {
-    Vec3(gFold.x, select(flipNeg, -gFold.y, gFold.y), gFold.z)
-  } else if (symAxis == 0) {
-    Vec3(select(flipNeg, -gFold.x, gFold.x), gFold.y, gFold.z)
-  } else if (symAxis == 2) {
-    Vec3(gFold.x, gFold.y, select(flipNeg, -gFold.z, gFold.z))
-  } else {
-    gFold
   }
 }
 
@@ -631,28 +586,6 @@ def sdfBrickPrep(dims, symAxis, geomT, poseT, worldPt) = {
   val bRaw = pivot + rotT.mulVec(dw)
   val (bPt, (symFlips, activeFlip12)) = sdfFoldBodyPointFull(bRaw, symAxis, symValue, demihullOffset)
   sdfBrickPrepFolded(dims, origin, spacing, rotT, dw, bPt, symFlips, activeFlip12)
-}
-
-// Partition-of-unity 1D z-pencil and 2D yz-slice contraction (`w.x+w.y+w.z == 1`, `dw.x+dw.y+dw.z == 0`):
-// shares `d0 = c0 - c1` and `d2 = c2 - c1` between value and derivative (4 muls vs 6 muls per pencil,
-// improved numerical conditioning far from surface, and avoids building `Arr[T, 27]`).
-def sdfEvalZLinePou(wz, dwzXZ, c0, c1, c2) = {
-  val d0 = c0 - c1
-  val d2 = c2 - c1
-  Complex(
-    c1 + wz.x * d0 + wz.z * d2,
-    dwzXZ.re * d0 + dwzXZ.im * d2,
-  )
-}
-
-def sdfEvalYZSlicePou(wy, dwyXZ, z0, z1, z2) = {
-  val r0 = z0.re - z1.re
-  val r2 = z2.re - z1.re
-  Vec3(
-    z1.re + wy.x * r0 + wy.z * r2,
-    dwyXZ.re * r0 + dwyXZ.im * r2,
-    wy.x * z0.im + wy.y * z1.im + wy.z * z2.im,
-  )
 }
 
 // Partition-of-unity 2D yz-slice contraction directly from 9 stencil values (flat: 0 nested calls, zero `Arr[T, 27]`).
