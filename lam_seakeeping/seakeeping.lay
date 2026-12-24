@@ -509,7 +509,7 @@ kernel def sk0_sdf_brick_craft[N, B](
                           + wyj.z * (wzj.x * atlas(bj2 + pzj2) + wzj.y * atlas(bj2 + pzj2 + 1) + wzj.z * atlas(bj2 + pzj2 + 2))
                         val phij = wxj.x * sj0 + wxj.y * sj1 + wxj.z * sj2 + aabbD
                         val nextP = sdfCsgOp(cj.csgOp, accP, phij, cj.smoothK)
-                        val lbEval = select(cj.csgOp <= 1, lbAcc.min(nextP), nextP)
+                        val lbEval = if (lbAcc < accP) sdfCsgOp(cj.csgOp, lbAcc, phij, cj.smoothK) else nextP
                         (nextP, (lbEval, (ibAcc && (aabbD == 0.0), phij)))
                       }
                     }
@@ -1248,7 +1248,7 @@ kernel def sk0_sdf_two_level_craft[N, P, S, C](
                         (accP, (lbSkip, resF))
                       } else {
                         val nextP = sdfCsgOp(fj.csgOp, accP, resF, fj.smoothK)
-                        val lbEval = select(fj.csgOp <= 1, lbAcc.min(nextP), nextP)
+                        val lbEval = if (lbAcc < accP) sdfCsgOp(fj.csgOp, lbAcc, resF, fj.smoothK) else nextP
                         (nextP, (lbEval, resF))
                       }
                     }
@@ -1672,8 +1672,9 @@ def skCsgCanSkipSample(op: I32, acc: F32, lowerBound: F32, k: F32, epsPlusRemK: 
 //   - `rRaw == 1..24`: 4 rotationally symmetric 6-point blades (`b = 0..3`, `m = 0..5`), each starting at its
 //     outer-mid anchor `(0.4, 0.2)` (rotated by `90*b deg`, `dFc = 0.4472*dx`) followed by 3 children at
 //     distance `0.20*dx` (`(0.4, 0.4)`, `(0.4, 0.0)`, `(0.2, 0.2)`) and 2 children at `0.2828*dx` (`(0.2, 0.4)`, `(0.2, 0.0)`).
-// Only 4 anchors cover all 24 off-center points (down from 8), and every inner point has `dFc <= dFc(anchor)`,
-// so `fcSat` never drops an anchor while leaving unpruned outer children. Zero integer division/mod and zero `sqrt`.
+// Only 4 anchors cover all 24 off-center points (down from 8). When `fcSat` skips an anchor, callers
+// clear `nextQValid = false` so the outer corner child `m = 1` (`dFc = 0.5657`) is still evaluated safely.
+// Zero integer division/mod and zero `sqrt`.
 def skFaceQuadStep(rRaw: I32): ((F32, F32), ((F32, F32), Bool)) = {
   if (rRaw == 0) {
     ((0.0, 0.0), ((0.0, 0.0), false))
