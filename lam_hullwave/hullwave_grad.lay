@@ -1,0 +1,755 @@
+// Typed `.lay` Milestone 5 (Issue #87) — End-to-End `@grad` Differentiable Cut-Cell Wave Drag
+// (Zero-Atomic `.shift3d` Stencils + Two-Level `SDFBrick` O(27*N) `scatterAdd` AD +
+//  Single-Solve SPD `Solver.pcg` IFT + Kelvin-Preconditioned `Solver.converge` IFT).
+package hydro.hullwave_grad
+
+import stdlib.core.*
+import stdlib.vec.*
+import stdlib.sdf_brick.*
+
+// Smooth C1 cubic open-fraction aperture: 0 for phi <= -eps, 1 for phi >= +eps.
+def hwgSmoothOpen[T: Float](phi: T, eps: T): T = {
+  val halfT: T = 0.5
+  val oneT: T = 1.0
+  val t = (phi / (2.0 * eps.max(1.0e-12)) + halfT).clamp(0.0, 1.0)
+  t * t * (3.0 - 2.0 * t)
+}
+
+def hwgSmoothAbs[T: Float](v: T): T = {
+  (v * v + 1.0e-6).sqrt
+}
+
+// Precomputed per-cell static 1D grid spacings packed on `[N]` so assembly & forces use 0 dynamic reads.
+case class HwgGridCell[T: Float](
+  pos:   Vec3[T],      // (x_i, y_j, sig_k)
+  wCell: Vec3[T],      // (wx_i, wy_j, ws_k) dual cell widths
+  dFace: Vec3[T],      // (dx_minus, dy_minus, dsig_minus)
+  dPlus: Vec3[T],      // (dx_plus, dy_plus, dsig_plus)
+  dSpan: Vec3[T],      // (x_{i+1}-x_{i-1}, y_{j+1}-y_{j-1}, sig_{k+1}-sig_{k-1})
+  sMid:  Complex[T],   // (sm_k, sp_k) cell sigma face coordinates
+  bMask: Vec3[T],      // (isTop = (iz==nz-1), isSubTop = (iz==nz-2), isIntX)
+  eMask: Vec3[T],      // (hasXm, hasXp, hasYm)
+  fMask: Vec3[T],      // (hasYp, hasZm, hasZp)
+  epsF:  Vec3[T],      // (epsX, epsY, epsZ) smooth cut-cell face aperture band widths
+)
+
+// Lean differentiable cut-cell operator + GCL hull geometry on `[N]` (zero dynamic reads in apply/forces).
+case class HwgCutCell[T: Float](
+  cx:     Complex[T],
+  cy:     Complex[T],
+  cz:     Complex[T],
+  cXs:    T,
+  cYs:    T,
+  dex:    T,
+  act:    T,
+  hullS:  Vec3[T],
+  hullXB: Vec3[T],
+  hullNB: Vec3[T],
+)
+
+// ============================================================================
+// 1. Zero-Atomic `.shift3d` Cut-Cell FV Assembly (`1` `sampleTwoLevelBrickPhi` call!)
+// ============================================================================
+
+def hwgAssembleShift3D[T: Float, N, P, S, C](
+  grid:      Buf[HwgGridCell[T], N],
+  eta3D:     Buf[T, N],
+  h:         T,
+  dims:      (I32, I32, I32),
+  pool:      Buf[T, P],
+  slots:     Buf[I32, S],
+  coarse:    Buf[T, C],
+  brickDims: SdfTwoLevelDims,
+  brickGeom: SdfTwoLevelGeom[T],
+  pose:      SdfPose[T],
+): Buf[HwgCutCell[T], N] = {
+  val zeroT: T = 0.0
+  val halfT: T = 0.5
+  val oneT: T = 1.0
+
+  // 1a. Physical wavy sigma-grid vertex coordinates on `[N]`
+  val pts = grid.view.zip(eta3D.view).map { (g, eC) =>
+    val z = -h + (g.pos.z + oneT) * (eC + h)
+    Vec3(g.pos.x, g.pos.y, z)
+  }.toBuf
+
+  // 1b. Single O(27*N) scatterAdd-differentiable two-level SDF brick query!
+  val phiC = sampleTwoLevelBrickPhi(pool, slots, coarse, pts, brickDims, brickGeom, pose)
+
+  // 1c. Pull 6-neighbor SDF and 4-neighbor eta via zero-atomic `.shift3d`!
+  val pXm = phiC.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val pXp = phiC.view.shift3d(dims, (1, 0, 0), Halo.Zero)
+  val pYm = phiC.view.shift3d(dims, (0, -1, 0), Halo.Zero)
+  val pYp = phiC.view.shift3d(dims, (0, 1, 0), Halo.Zero)
+  val pZm = phiC.view.shift3d(dims, (0, 0, -1), Halo.Zero)
+  val pZp = phiC.view.shift3d(dims, (0, 0, 1), Halo.Zero)
+
+  val eXm = eta3D.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val eXp = eta3D.view.shift3d(dims, (1, 0, 0), Halo.Zero)
+  val eYm = eta3D.view.shift3d(dims, (0, -1, 0), Halo.Zero)
+  val eYp = eta3D.view.shift3d(dims, (0, 1, 0), Halo.Zero)
+
+  val (rawCx, rawCy, rawCz, exBuf, hullBuf) = grid.view
+    .zip(phiC.view.zip(eta3D.view))
+    .zip(pXm.zip(pXp).zip(pYm.zip(pYp)).zip(pZm.zip(pZp)))
+    .zip(eXm.zip(eXp).zip(eYm.zip(eYp)))
+    .map { (left, eNbr) =>
+      val ((g, (pc, ec)), (((pxm0, pxp0), (pym0, pyp0)), (pzm0, pzp0))) = left
+      val ((exm0, exp0), (eym0, eyp0)) = eNbr
+
+      val hasXm = g.eMask.x
+      val hasXp = g.eMask.y
+      val hasYm = g.eMask.z
+      val hasYp = g.fMask.x
+      val hasZm = g.fMask.y
+      val hasZp = g.fMask.z
+
+      val pxm = hasXm * pxm0 + (oneT - hasXm) * pc
+      val pxp = hasXp * pxp0 + (oneT - hasXp) * pc
+      val pym = hasYm * pym0 + (oneT - hasYm) * pc
+      val pyp = hasYp * pyp0 + (oneT - hasYp) * pc
+      val pzm = hasZm * pzm0 + (oneT - hasZm) * pc
+      val pzp = hasZp * pzp0 + (oneT - hasZp) * pc
+      val exm = hasXm * exm0 + (oneT - hasXm) * ec
+      val exp = hasXp * exp0 + (oneT - hasXp) * ec
+      val eym = hasYm * eym0 + (oneT - hasYm) * ec
+      val eyp = hasYp * eyp0 + (oneT - hasYp) * ec
+
+      // Exact bitwise-symmetric C1 smooth face open fractions (`axp(i) == axm(i+1)`!)
+      val axm = hwgSmoothOpen(halfT * (pxm + pc), g.epsF.x)
+      val axp = hwgSmoothOpen(halfT * (pc + pxp), g.epsF.x)
+      val aym = hwgSmoothOpen(halfT * (pym + pc), g.epsF.y)
+      val ayp = hwgSmoothOpen(halfT * (pc + pyp), g.epsF.y)
+      val azm = hwgSmoothOpen(halfT * (pzm + pc), g.epsF.z)
+      val azp = hwgSmoothOpen(halfT * (pc + pzp), g.epsF.z)
+
+      val wx = g.wCell.x
+      val wy = g.wCell.y
+      val ws = g.wCell.z
+      val dC = ec + h
+      val dFxM = halfT * (exm + ec) + h
+      val dFxP = halfT * (ec + exp) + h
+      val dFyM = halfT * (eym + ec) + h
+      val dFyP = halfT * (ec + eyp) + h
+
+      val isTop = g.bMask.x > halfT
+
+      val etaXv = hasXm * hasXp * (exp - exm) / g.dSpan.x.max(1.0e-12)
+      val etaYv = hasYm * hasYp * (eyp - eym) / g.dSpan.y.max(1.0e-12)
+
+      val txM = hasXm * axm * (wy * ws * dFxM) / g.dFace.x.max(1.0e-12)
+      val txP = hasXp * axp * (wy * ws * dFxP) / g.dPlus.x.max(1.0e-12)
+      val tyM = hasYm * aym * (wx * ws * dFyM) / g.dFace.y.max(1.0e-12)
+      val tyP = hasYp * ayp * (wx * ws * dFyP) / g.dPlus.y.max(1.0e-12)
+
+      val invD = oneT / dC
+      val sxm = -(g.sMid.re + oneT) * etaXv * invD
+      val sym = -(g.sMid.re + oneT) * etaYv * invD
+      val gssM = dC * (sxm * sxm + sym * sym + invD * invD)
+      val tzM = hasZm * azm * (wx * wy * gssM) / g.dFace.z.max(1.0e-12)
+
+      val sxp = -(g.sMid.im + oneT) * etaXv * invD
+      val syp = -(g.sMid.im + oneT) * etaYv * invD
+      val gssP = dC * (sxp * sxp + syp * syp + invD * invD)
+      val tzP = hasZp * azp * (wx * wy * gssP) / g.dPlus.z.max(1.0e-12)
+
+      val etaXfx = hasXp * (exp - ec) / g.dPlus.x.max(1.0e-12)
+      val cXs = hasXp * hasZp * 0.25 * wy * dFxP * (-(g.sMid.im + oneT) * etaXfx / dFxP) * (axp * azp)
+      val etaYfy = hasYp * (eyp - ec) / g.dPlus.y.max(1.0e-12)
+      val cYs = hasYp * hasZp * 0.25 * wx * dFyP * (-(g.sMid.im + oneT) * etaYfy / dFyP) * (ayp * azp)
+
+      val isDir = isTop && (pc > zeroT || tzM > zeroT)
+      val faceSum = txM + txP + tyM + tyP + tzM + tzP
+      val isAct = (!isDir) && (faceSum > 1.0e-14)
+      val isInt = hasXm * hasXp * hasYm * hasYp
+
+      // GCL-exact physical hull area vector S_i (smoothly vanishes on all-fluid / all-solid interior cells!)
+      val axAreaM = axm * wy * ws * dFxM
+      val axAreaP = axp * wy * ws * dFxP
+      val ayAreaM = aym * wx * ws * dFyM
+      val ayAreaP = ayp * wx * ws * dFyP
+      val azAreaM = azm * wx * wy
+      val azAreaP = azp * wx * wy
+      val dsxM = -(g.sMid.re + oneT) * etaXv
+      val dsxP = -(g.sMid.im + oneT) * etaXv
+      val dsyM = -(g.sMid.re + oneT) * etaYv
+      val dsyP = -(g.sMid.im + oneT) * etaYv
+      val sVec = Vec3(
+        isInt * ((axAreaP - axAreaM) + (dsxP * azAreaP - dsxM * azAreaM)),
+        isInt * ((ayAreaP - ayAreaM) + (dsyP * azAreaP - dsyM * azAreaM)),
+        isInt * (azAreaP - azAreaM),
+      )
+
+      val sNorm = (sVec.x * sVec.x + sVec.y * sVec.y + sVec.z * sVec.z + 1.0e-24).sqrt
+      val nB = Vec3(sVec.x / sNorm, sVec.y / sNorm, sVec.z / sNorm)
+      val zCell = select(isTop, -h + (halfT * (g.sMid.re + g.sMid.im) + oneT) * dC, -h + (g.pos.z + oneT) * dC)
+      val xB = Vec3(g.pos.x - pc * nB.x, g.pos.y - pc * nB.y, zCell - pc * nB.z)
+
+      val actV = select(isAct, oneT, zeroT)
+      val dirV = select(isDir, oneT, zeroT)
+      (Complex(txM, txP), Complex(tyM, tyP), Complex(tzM, tzP), (Complex(cXs, cYs), Complex(actV, dirV)), (sVec, (xB, nB)))
+    }.unzipToBuf
+
+  val actBuf = exBuf.view.map { e => e._2.re }.toBuf
+  val dirBuf = exBuf.view.map { e => e._2.im }.toBuf
+  val actXm = actBuf.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val actXp = actBuf.view.shift3d(dims, (1, 0, 0), Halo.Zero)
+  val actYm = actBuf.view.shift3d(dims, (0, -1, 0), Halo.Zero)
+  val actYp = actBuf.view.shift3d(dims, (0, 1, 0), Halo.Zero)
+  val actZm = actBuf.view.shift3d(dims, (0, 0, -1), Halo.Zero)
+  val actZp = actBuf.view.shift3d(dims, (0, 0, 1), Halo.Zero)
+  val dirZp = dirBuf.view.shift3d(dims, (0, 0, 1), Halo.Zero)
+  val tzPShift = rawCz.view.map { c => c.im }.shift3d(dims, (0, 0, -1), Halo.Zero)
+  val tzMShift = rawCz.view.map { c => c.re }.shift3d(dims, (0, 0, 1), Halo.Zero)
+
+  rawCx.view.zip(rawCy.view).zip(rawCz.view.zip(exBuf.view))
+    .zip(hullBuf.view)
+    .zip(actXm.zip(actXp).zip(actYm.zip(actYp)))
+    .zip(actZm.zip(actZp).zip(dirZp.zip(tzPShift.zip(tzMShift))))
+    .map { (left, zNbr) =>
+      val (((((tx, ty), (tz, ex)), (sVec, (xB, nB))), ((axmN, axpN), (aymN, aypN)))) = left
+      val ((azmN, azpN), (dzpN, (tzpPrev, tzmNext))) = zNbr
+      val ac = ex._2.re
+      val cxm = tx.re * ac * axmN
+      val cxp = tx.im * ac * axpN
+      val cym = ty.re * ac * aymN
+      val cyp = ty.im * ac * aypN
+      val czm = halfT * (tz.re + tzpPrev) * ac * azmN
+      val czp = halfT * (tz.im + tzmNext) * ac * azpN
+      val dex = tz.im * ac * dzpN
+      HwgCutCell(
+        Complex(cxm, cxp), Complex(cym, cyp), Complex(czm, czp),
+        ex._1.re, ex._1.im, dex, ac, sVec, xB, nB,
+      )
+    }.toBuf
+}
+
+// ============================================================================
+// 2. Zero-Atomic `.shift3d` Symmetric Operator, Jacobi PCG Solve & RHS
+// ============================================================================
+
+def hwgCutCellApplyShift3D[T: Float, N](
+  u:    Buf[T, N],
+  cd:   Buf[HwgCutCell[T], N],
+  dims: (I32, I32, I32),
+): Buf[T, N] = {
+  val uXm = u.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val uXp = u.view.shift3d(dims, (1, 0, 0), Halo.Zero)
+  val uYm = u.view.shift3d(dims, (0, -1, 0), Halo.Zero)
+  val uYp = u.view.shift3d(dims, (0, 1, 0), Halo.Zero)
+  val uZm = u.view.shift3d(dims, (0, 0, -1), Halo.Zero)
+  val uZp = u.view.shift3d(dims, (0, 0, 1), Halo.Zero)
+
+  u.view.zip(cd.view)
+    .zip(uXm.zip(uXp).zip(uYm.zip(uYp)).zip(uZm.zip(uZp)))
+    .map { (uc, n6) =>
+      val (ui, c) = uc
+      val (((uxm, uxp), (uym, uyp)), (uzm, uzp)) = n6
+      val ac = c.act
+      val diag = c.cx.re + c.cx.im + c.cy.re + c.cy.im + c.cz.re + c.cz.im + c.dex
+      val sum7 = diag * ui - c.cx.re * uxm - c.cx.im * uxp - c.cy.re * uym - c.cy.im * uyp - c.cz.re * uzm - c.cz.im * uzp
+      ac * sum7 + (1.0 - ac) * ui
+    }.toBuf
+}
+
+def hwgPrecondJacobi[T: Float, N](
+  r:  Buf[T, N],
+  cd: Buf[HwgCutCell[T], N],
+): Buf[T, N] = {
+  r.view.zip(cd.view).map { (ri, c) =>
+    val diag = (c.cx.re + c.cx.im + c.cy.re + c.cy.im + c.cz.re + c.cz.im + c.dex).max(1.0e-24)
+    c.act * (ri / diag) + (1.0 - c.act) * ri
+  }.toBuf
+}
+
+def hwgCutCellRhsShift3D[T: Float, N](
+  grid:   Buf[HwgGridCell[T], N],
+  cd:     Buf[HwgCutCell[T], N],
+  phiS3D: Buf[T, N],
+  uFrame: T,
+): Buf[T, N] = {
+  grid.view.zip(cd.view).zip(phiS3D.view).map { (gc, pS) =>
+    val (g, c) = gc
+    val bDir = g.bMask.y * c.dex * pS
+    val bHull = -(uFrame * c.hullS.x)
+    c.act * (bDir + bHull)
+  }.toBuf
+}
+
+def hwgSolvePhiShift3D[T: Float, N](
+  grid:     Buf[HwgGridCell[T], N],
+  cd:       Buf[HwgCutCell[T], N],
+  phiS3D:   Buf[T, N],
+  uFrame:   T,
+  dims:     (I32, I32, I32),
+  pcgTol:   F64,
+  pcgMaxIt: I32,
+): Buf[T, N] = {
+  val rhs = hwgCutCellRhsShift3D(grid, cd, phiS3D, uFrame)
+  val zeroT: T = 0.0
+  val x0 = rhs.view.map { _ => zeroT }.toBuf
+  Solver.pcg(rhs, x0, pcgTol, pcgMaxIt)(
+    { p => hwgCutCellApplyShift3D(p, cd, dims) },
+    { r => hwgPrecondJacobi(r, cd) },
+  )
+}
+
+// ============================================================================
+// 3. Zero-Atomic `.shift3d` Steady Bernoulli Wave Drag & Attitude Loads Objective
+// ============================================================================
+
+def hwgForcesShift3D[T: Float, N](
+  grid:   Buf[HwgGridCell[T], N],
+  phi:    Buf[T, N],
+  cd:     Buf[HwgCutCell[T], N],
+  phiS3D: Buf[T, N],
+  eta3D:  Buf[T, N],
+  h:      T,
+  rho:    T,
+  grav:   T,
+  uFrame: T,
+  xG:     Vec3[T],
+  dims:   (I32, I32, I32),
+  wFz:    T,
+  wMy:    T,
+): T = {
+  val zeroT: T = 0.0
+  val halfT: T = 0.5
+  val oneT: T = 1.0
+
+  // Combine interior `phi` with Dirichlet top `phiS3D` into one 3D field so all derivatives are pure `.shift3d`!
+  val phiFull = grid.view.zip(phi.view).zip(phiS3D.view).map { (gp, pS) =>
+    val (g, p) = gp
+    g.bMask.x * pS + (oneT - g.bMask.x) * p
+  }.toBuf
+
+  val pXm = phiFull.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val pXp = phiFull.view.shift3d(dims, (1, 0, 0), Halo.Zero)
+  val pYm = phiFull.view.shift3d(dims, (0, -1, 0), Halo.Zero)
+  val pYp = phiFull.view.shift3d(dims, (0, 1, 0), Halo.Zero)
+  val pZm = phiFull.view.shift3d(dims, (0, 0, -1), Halo.Zero)
+  val pZp = phiFull.view.shift3d(dims, (0, 0, 1), Halo.Zero)
+
+  val eXm = eta3D.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val eXp = eta3D.view.shift3d(dims, (1, 0, 0), Halo.Zero)
+  val eYm = eta3D.view.shift3d(dims, (0, -1, 0), Halo.Zero)
+  val eYp = eta3D.view.shift3d(dims, (0, 1, 0), Halo.Zero)
+
+  grid.view.zip(cd.view)
+    .zip(phiFull.view.zip(eta3D.view))
+    .zip(pXm.zip(pXp).zip(pYm.zip(pYp)).zip(pZm.zip(pZp)))
+    .zip(eXm.zip(eXp).zip(eYm.zip(eYp)))
+    .map { (left, eNbr) =>
+      val (((g, c), (pc, ec)), (((pxm0, pxp0), (pym0, pyp0)), (pzm0, pzp0))) = left
+      val ((exm0, exp0), (eym0, eyp0)) = eNbr
+
+      val pxm = g.eMask.x * pxm0 + (oneT - g.eMask.x) * pc
+      val pxp = g.eMask.y * pxp0 + (oneT - g.eMask.y) * pc
+      val pym = g.eMask.z * pym0 + (oneT - g.eMask.z) * pc
+      val pyp = g.fMask.x * pyp0 + (oneT - g.fMask.x) * pc
+      val pzm = g.fMask.y * pzm0 + (oneT - g.fMask.y) * pc
+      val pzp = g.fMask.z * pzp0 + (oneT - g.fMask.z) * pc
+      val exm = g.eMask.x * exm0 + (oneT - g.eMask.x) * ec
+      val exp = g.eMask.y * exp0 + (oneT - g.eMask.y) * ec
+      val eym = g.eMask.z * eym0 + (oneT - g.eMask.z) * ec
+      val eyp = g.fMask.x * eyp0 + (oneT - g.fMask.x) * ec
+
+      val dPhiDxC = (pxp - pxm) / g.dSpan.x.max(1.0e-12)
+      val dPhiDyC = (pyp - pym) / g.dSpan.y.max(1.0e-12)
+      val dPhiDsig = select(
+        g.bMask.x > halfT,
+        (pc - pzm) / g.dFace.z.max(1.0e-12),
+        (pzp - pzm) / g.dSpan.z.max(1.0e-12),
+      )
+
+      val dCol = (ec + h).max(1.0e-6)
+      val etaX = (exp - exm) / g.dSpan.x.max(1.0e-12)
+      val etaY = (eyp - eym) / g.dSpan.y.max(1.0e-12)
+
+      val sp1 = g.pos.z + oneT
+      val gx0 = dPhiDxC - (sp1 * etaX / dCol) * dPhiDsig
+      val gy0 = dPhiDyC - (sp1 * etaY / dCol) * dPhiDsig
+      val gz0 = dPhiDsig / dCol
+
+      val nB = c.hullNB
+      val gB = uFrame * nB.x
+      val dNorm = gB - (gx0 * nB.x + gy0 * nB.y + gz0 * nB.z)
+      val gx = gx0 + dNorm * nB.x
+      val gy = gy0 + dNorm * nB.y
+      val gz = gz0 + dNorm * nB.z
+
+      val pTot = -rho * (grav * c.hullXB.z - uFrame * gx + halfT * (gx * gx + gy * gy + gz * gz))
+      val fx = -pTot * c.hullS.x
+      val fz = -pTot * c.hullS.z
+      val rx = c.hullXB.x - xG.x
+      val rz = c.hullXB.z - xG.z
+      val my = rz * fx - rx * fz
+
+      val wActive = (c.act + g.bMask.x).min(oneT)
+      wActive * ((-fx) + wFz * fz + wMy * my)
+    }.sum
+}
+
+// Precomputed 2D waterplane 5-point horizontal Fornberg stencils + sponge/area weights on `[NF]`
+// (allows 100% zero-atomic `.shift3d(dimsFs, ...)` derivatives in `@grad` steady residual!).
+case class HwgFsCell[T: Float](
+  pos:   Complex[T],   // (x_i, y_j)
+  sW:    T,            // sqrt(Wx_i * Wy_j) area weight
+  nu:    T,            // sponge relaxation coefficient
+  d1Xm2: T,            // 5-pt D1_x weights at offsets (-2, -1, 0, +1, +2)
+  d1Xm1: T,
+  d1X0:  T,
+  d1Xp1: T,
+  d1Xp2: T,
+  d4Xm2: T,            // 5-pt D4_x weights at offsets (-2, -1, 0, +1, +2)
+  d4Xm1: T,
+  d4X0:  T,
+  d4Xp1: T,
+  d4Xp2: T,
+  d1Ym2: T,            // 5-pt D1_y weights at offsets (-2, -1, 0, +1, +2)
+  d1Ym1: T,
+  d1Y0:  T,
+  d1Yp1: T,
+  d1Yp2: T,
+  d4Ym2: T,            // 5-pt D4_y weights at offsets (-2, -1, 0, +1, +2)
+  d4Ym1: T,
+  d4Y0:  T,
+  d4Yp1: T,
+  d4Yp2: T,
+)
+
+// ============================================================================
+// 4. Zero-Atomic `.shift3d` Steady Residual + Kelvin Preconditioner Step
+// ============================================================================
+
+def hwgExtendWpOnceShift3D[T: Float, NF](
+  uBuf:   Buf[Complex[T], NF],
+  sMask:  Buf[T, NF],
+  dimsFs: (I32, I32, I32),
+): (Buf[Complex[T], NF], Buf[T, NF]) = {
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+  val uXm = uBuf.view.shift3d(dimsFs, (-1, 0, 0), Halo.Zero)
+  val uXp = uBuf.view.shift3d(dimsFs, (1, 0, 0), Halo.Zero)
+  val uYm = uBuf.view.shift3d(dimsFs, (0, -1, 0), Halo.Zero)
+  val uYp = uBuf.view.shift3d(dimsFs, (0, 1, 0), Halo.Zero)
+  val mXm = sMask.view.shift3d(dimsFs, (-1, 0, 0), Halo.Zero)
+  val mXp = sMask.view.shift3d(dimsFs, (1, 0, 0), Halo.Zero)
+  val mYm = sMask.view.shift3d(dimsFs, (0, -1, 0), Halo.Zero)
+  val mYp = sMask.view.shift3d(dimsFs, (0, 1, 0), Halo.Zero)
+
+  uBuf.view.zip(sMask.view)
+    .zip(uXm.zip(uXp).zip(uYm.zip(uYp)))
+    .zip(mXm.zip(mXp).zip(mYm.zip(mYp)))
+    .map { (left, mNbr) =>
+      val ((uc, mc), ((uxm, uxp), (uym, uyp))) = left
+      val ((mxm, mxp), (mym, myp)) = mNbr
+      val wSum = mxm + mxp + mym + myp
+      val hasNbr = (mc < 0.5) && (wSum > 0.5)
+      val invW = oneT / wSum.max(oneT)
+      val avgRe = (mxm * uxm.re + mxp * uxp.re + mym * uym.re + myp * uyp.re) * invW
+      val avgIm = (mxm * uxm.im + mxp * uxp.im + mym * uym.im + myp * uyp.im) * invW
+      val uOut = if (hasNbr) { Complex(avgRe, avgIm) } else { uc }
+      val mOut = select(mc > 0.5 || hasNbr, oneT, zeroT)
+      (uOut, mOut)
+    }.unzipToBuf
+}
+
+def hwgWaterplaneFillFromPhi3D[T: Float, N, NF](
+  uIn:    Buf[Complex[T], NF],
+  phi3D:  Buf[T, N],
+  nz:     I32,
+  dimsFs: (I32, I32, I32),
+): (Buf[Complex[T], NF], Buf[T, NF]) = {
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+  val sMask0 = (0 until NF).map { ij =>
+    select(phi3D(ij * nz + nz - 1) > zeroT, oneT, zeroT)
+  }.toBuf
+  val (u1, m1) = hwgExtendWpOnceShift3D(uIn, sMask0, dimsFs)
+  val (u2, m2) = hwgExtendWpOnceShift3D(u1, m1, dimsFs)
+  val (u3, _) = hwgExtendWpOnceShift3D(u2, m2, dimsFs)
+  (u3, sMask0)
+}
+
+def hwgSteadyResidualShift3D[T: Float, N, NF](
+  uRaw:    Buf[Complex[T], NF],
+  uFilled: Buf[Complex[T], NF],
+  sMask:   Buf[T, NF],
+  fsGrid:  Buf[HwgFsCell[T], NF],
+  phi:     Buf[T, N],
+  wSig:    (T, T, T, T, T),
+  h:       T,
+  grav:    T,
+  uFrame:  T,
+  upwind:  T,
+  dims:    (I32, I32, I32),
+): Buf[Complex[T], NF] = {
+  val (nx, ny, nz) = dims
+  val dimsFs = (nx, ny, 1)
+  val oneT: T = 1.0
+  val halfT: T = 0.5
+  val invG: T = oneT / grav.max(1.0e-12)
+  val ug: T = uFrame * invG
+  val (wSig0, wSig1, wSig2, wSig3, wSig4) = wSig
+
+  // Extract top 4 interior sigma slices from `phi` (`N -> NF`) in 1 clean map
+  val dPhiTop = (0 until NF).map { ij =>
+    val col = ij * nz
+    val phiS = uFilled(ij).im * uFrame
+    wSig0 * phiS +
+      wSig1 * phi(col + nz - 2) +
+      wSig2 * phi(col + nz - 3) +
+      wSig3 * phi(col + nz - 4) +
+      wSig4 * phi(col + nz - 5)
+  }.toBuf
+
+  // Zero-atomic 5-point horizontal `.shift3d` stencils along x and y
+  val uXm2 = uFilled.view.shift3d(dimsFs, (-2, 0, 0), Halo.Zero)
+  val uXm1 = uFilled.view.shift3d(dimsFs, (-1, 0, 0), Halo.Zero)
+  val uXp1 = uFilled.view.shift3d(dimsFs, (1, 0, 0), Halo.Zero)
+  val uXp2 = uFilled.view.shift3d(dimsFs, (2, 0, 0), Halo.Zero)
+  val uYm2 = uFilled.view.shift3d(dimsFs, (0, -2, 0), Halo.Zero)
+  val uYm1 = uFilled.view.shift3d(dimsFs, (0, -1, 0), Halo.Zero)
+  val uYp1 = uFilled.view.shift3d(dimsFs, (0, 1, 0), Halo.Zero)
+  val uYp2 = uFilled.view.shift3d(dimsFs, (0, 2, 0), Halo.Zero)
+
+  uRaw.view.zip(uFilled.view).zip(sMask.view.zip(fsGrid.view)).zip(dPhiTop.view)
+    .zip(uXm2.zip(uXm1).zip(uXp1.zip(uXp2)))
+    .zip(uYm2.zip(uYm1).zip(uYp1.zip(uYp2)))
+    .map { (left, yNbr) =>
+      val ((((ur, uf), (sm, fg)), dPhiDsig), ((xm2, xm1), (xp1, xp2))) = left
+      val ((ym2, ym1), (yp1, yp2)) = yNbr
+
+      val eta = uf.re
+      val phiS = uf.im * uFrame
+      val w = dPhiDsig / (eta + h).max(1.0e-6)
+
+      val etaX = fg.d1Xm2 * xm2.re + fg.d1Xm1 * xm1.re + fg.d1X0 * eta + fg.d1Xp1 * xp1.re + fg.d1Xp2 * xp2.re
+      val phiX = (fg.d1Xm2 * xm2.im + fg.d1Xm1 * xm1.im + fg.d1X0 * uf.im + fg.d1Xp1 * xp1.im + fg.d1Xp2 * xp2.im) * uFrame
+      val d4EtaX = fg.d4Xm2 * xm2.re + fg.d4Xm1 * xm1.re + fg.d4X0 * eta + fg.d4Xp1 * xp1.re + fg.d4Xp2 * xp2.re
+      val d4PhiX = (fg.d4Xm2 * xm2.im + fg.d4Xm1 * xm1.im + fg.d4X0 * uf.im + fg.d4Xp1 * xp1.im + fg.d4Xp2 * xp2.im) * uFrame
+
+      val etaY = fg.d1Ym2 * ym2.re + fg.d1Ym1 * ym1.re + fg.d1Y0 * eta + fg.d1Yp1 * yp1.re + fg.d1Yp2 * yp2.re
+      val phiY = (fg.d1Ym2 * ym2.im + fg.d1Ym1 * ym1.im + fg.d1Y0 * uf.im + fg.d1Yp1 * yp1.im + fg.d1Yp2 * yp2.im) * uFrame
+      val d4EtaY = fg.d4Ym2 * ym2.re + fg.d4Ym1 * ym1.re + fg.d4Y0 * eta + fg.d4Yp1 * yp1.re + fg.d4Yp2 * yp2.re
+      val d4PhiY = (fg.d4Ym2 * ym2.im + fg.d4Ym1 * ym1.im + fg.d4Y0 * uf.im + fg.d4Yp1 * yp1.im + fg.d4Yp2 * yp2.im) * uFrame
+
+      val gEta2 = oneT + etaX * etaX + etaY * etaY
+      val ax = hwgSmoothAbs(phiX - w * etaX - uFrame)
+      val ay = hwgSmoothAbs(phiY - w * etaY)
+
+      val de = uFrame * etaX - (etaX * phiX + etaY * phiY) + w * gEta2 -
+        fg.nu * eta - upwind * (ax * d4EtaX + ay * d4EtaY)
+      val dp = uFrame * phiX - grav * eta - halfT * (phiX * phiX + phiY * phiY) +
+        halfT * w * w * gEta2 - fg.nu * phiS - upwind * (ax * d4PhiX + ay * d4PhiY)
+
+      val rSRe = fg.sW * de * ug
+      val rSIm = fg.sW * dp * invG
+      val rOffRe = fg.sW * (ur.re - uf.re)
+      val rOffIm = fg.sW * (ur.im - uf.im)
+      Complex(sm * rSRe + (oneT - sm) * rOffRe, sm * rSIm + (oneT - sm) * rOffIm)
+    }.toBuf
+}
+
+def hwgKelvinPrecondShift3D[T: Float, NX, NY, NF, NX2, NY2, NXXY](
+  resScaled: Buf[Complex[T], NF],
+  sMask:     Buf[T, NF],
+  fsGrid:    Buf[HwgFsCell[T], NF],
+  aMat:      Buf[T, NX2],
+  kInv:      Buf[T, NXXY],
+  vy:        Buf[T, NY2],
+  vyInv:     Buf[T, NY2],
+  nuM:       Buf[T, NY],
+  uFrame:    T,
+  grav:      T,
+  dims2:     (I32, I32),
+): Buf[Complex[T], NF] = {
+  val (nx, ny) = dims2
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+  val invG: T = oneT / grav.max(1.0e-12)
+  val invU: T = oneT / uFrame.max(1.0e-12)
+  val gu: T = grav * invU
+
+  val rPhys = resScaled.view.zip(sMask.view).zip(fsGrid.view).map { (rs, fg) =>
+    val (r, sm) = rs
+    val invW = oneT / fg.sW.max(1.0e-24)
+    Complex(sm * r.re * invW * gu, sm * r.im * invW * grav)
+  }.toBuf
+
+  val nfRange = 0 until NF
+  val nxRange = 0 until NX
+  val nyRange = 0 until NY
+  val rHatEta = nfRange.reduce2d(nyRange, zeroT) { (idx, iy) =>
+    val ix = idx / ny
+    val m = idx - ix * ny
+    rPhys(ix * ny + iy).re * vyInv(m * ny + iy)
+  }
+  val rHatPhi = nfRange.reduce2d(nyRange, zeroT) { (idx, iy) =>
+    val ix = idx / ny
+    val m = idx - ix * ny
+    rPhys(ix * ny + iy).im * vyInv(m * ny + iy)
+  }
+  val aRPhi = nfRange.reduce2d(nxRange, zeroT) { (idx, jx) =>
+    val ix = idx / ny
+    val m = idx - ix * ny
+    aMat(ix * nx + jx) * rHatPhi(jx * ny + m)
+  }
+  val rhsHat = nfRange.map { idx =>
+    val m = idx - (idx / ny) * ny
+    rHatEta(idx) + (aRPhi(idx) - nuM(m) * rHatPhi(idx)) * invG
+  }.toBuf
+  val phiHat = nfRange.reduce2d(nxRange, zeroT) { (idx, jx) =>
+    val ix = idx / ny
+    val m = idx - ix * ny
+    kInv((m * nx + ix) * nx + jx) * rhsHat(jx * ny + m)
+  }
+  val aPhi = nfRange.reduce2d(nxRange, zeroT) { (idx, jx) =>
+    val ix = idx / ny
+    val m = idx - ix * ny
+    aMat(ix * nx + jx) * phiHat(jx * ny + m)
+  }
+  val etaHat = nfRange.map { idx =>
+    val m = idx - (idx / ny) * ny
+    (aPhi(idx) - nuM(m) * phiHat(idx) - rHatPhi(idx)) * invG
+  }.toBuf
+  val dEta = nfRange.reduce2d(nyRange, zeroT) { (idx, m) =>
+    val ix = idx / ny
+    val iy = idx - ix * ny
+    etaHat(ix * ny + m) * vy(iy * ny + m)
+  }
+  val dPhi = nfRange.reduce2d(nyRange, zeroT) { (idx, m) =>
+    val ix = idx / ny
+    val iy = idx - ix * ny
+    phiHat(ix * ny + m) * vy(iy * ny + m)
+  }
+
+  dEta.view.zip(dPhi.view).zip(resScaled.view).zip(sMask.view.zip(fsGrid.view)).map { (left, mf) =>
+    val ((de, dp), rs) = left
+    val (sm, fg) = mf
+    val invW = oneT / fg.sW.max(1.0e-24)
+    Complex(
+      sm * de + (oneT - sm) * (rs.re * invW),
+      sm * (dp * invU) + (oneT - sm) * (rs.im * invW),
+    )
+  }.toBuf
+}
+
+// ============================================================================
+// Public `@grad` Entry Kernels
+// ============================================================================
+
+@grad
+kernel def hw_grad_laplace_drag_f64[N, P, S, C](
+  grid:      Buf[HwgGridCell[F64], N],
+  eta3D:     Buf[F64, N],
+  phiS3D:    Buf[F64, N],
+  h:         F64,
+  rho:       F64,
+  grav:      F64,
+  uFrame:    F64,
+  dims:      (I32, I32, I32),
+  pcgTol:    F64,
+  pcgMaxIt:  I32,
+  wFz:       F64,
+  wMy:       F64,
+  pool:      Buf[F64, P],
+  slots:     Buf[I32, S],
+  coarse:    Buf[F64, C],
+  brickDims: SdfTwoLevelDims,
+  brickGeom: SdfTwoLevelGeom[F64],
+  pose:      SdfPose[F64],
+): F64 = {
+  val cd = hwgAssembleShift3D[F64, N, P, S, C](
+    grid, eta3D, h, dims, pool, slots, coarse, brickDims, brickGeom, pose,
+  )
+  val phi = hwgSolvePhiShift3D[F64, N](grid, cd, phiS3D, uFrame, dims, pcgTol, pcgMaxIt)
+  hwgForcesShift3D[F64, N](grid, phi, cd, phiS3D, eta3D, h, rho, grav, uFrame, pose.cg, dims, wFz, wMy)
+}
+
+// End-to-End `@grad` Differentiable Nonlinear Steady Free-Surface Wave Drag Objective:
+// `Solver.converge` (Kelvin-preconditioned fixed point) + `Solver.pcg` + Two-Level `SDFBrick`!
+@grad
+kernel def hw_grad_steady_wave_drag_f64[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
+  grid:      Buf[HwgGridCell[F64], N],
+  fsGrid:    Buf[HwgFsCell[F64], NF],
+  u0:        Buf[Complex[F64], NF],
+  xShape:    Buf[F64, NX],
+  wSig:      (F64, F64, F64, F64, F64),
+  aMat:      Buf[F64, NX2],
+  kInv:      Buf[F64, NXXY],
+  vy:        Buf[F64, NY2],
+  vyInv:     Buf[F64, NY2],
+  nuM:       Buf[F64, NY],
+  h:         F64,
+  rho:       F64,
+  grav:      F64,
+  uFrame:    F64,
+  upwind:    F64,
+  betaMix:   F64,
+  dims:      (I32, I32, I32),
+  pcgTol:    F64,
+  pcgMaxIt:  I32,
+  convTol:   F64,
+  convMaxIt: I32,
+  wFz:       F64,
+  wMy:       F64,
+  pool:      Buf[F64, P],
+  slots:     Buf[I32, S],
+  coarse:    Buf[F64, C],
+  brickDims: SdfTwoLevelDims,
+  brickGeom: SdfTwoLevelGeom[F64],
+  pose:      SdfPose[F64],
+): F64 = {
+  val (nx, ny, nz) = dims
+  val dims2 = (nx, ny)
+  val dimsFs = (nx, ny, 1)
+  val area = fsGrid.view.map { fg => fg.sW * fg.sW }.sum.max(1.0e-12)
+  val invSqrtArea = 1.0 / area.sqrt
+
+  val uStar = Solver.converge(u0, convTol, convMaxIt) { u =>
+    val etaRaw3D = (0 until N).map { idx => u(idx / nz).re }.toBuf
+    val ptsRaw = grid.view.zip(etaRaw3D.view).map { (g, eC) =>
+      Vec3(g.pos.x, g.pos.y, -h + (g.pos.z + 1.0) * (eC + h))
+    }.toBuf
+    val phiRaw3D = sampleTwoLevelBrickPhi(pool, slots, coarse, ptsRaw, brickDims, brickGeom, pose)
+    val (uFilled, sMask) = hwgWaterplaneFillFromPhi3D[F64, N, NF](u, phiRaw3D, nz, dimsFs)
+    val (eta3D, phiS3D) = (0 until N).map { idx =>
+      val uf = uFilled(idx / nz)
+      (uf.re, uf.im * uFrame)
+    }.unzipToBuf
+    val cd = hwgAssembleShift3D[F64, N, P, S, C](
+      grid, eta3D, h, dims, pool, slots, coarse, brickDims, brickGeom, pose,
+    )
+    val phi = hwgSolvePhiShift3D[F64, N](grid, cd, phiS3D, uFrame, dims, pcgTol, pcgMaxIt)
+    val resScaled = hwgSteadyResidualShift3D[F64, N, NF](
+      u, uFilled, sMask, fsGrid, phi, wSig, h, grav, uFrame, upwind, dims,
+    )
+    val dStep = hwgKelvinPrecondShift3D[F64, NX, NY, NF, NX2, NY2, NXXY](
+      resScaled, sMask, fsGrid, aMat, kInv, vy, vyInv, nuM, uFrame, grav, dims2,
+    )
+    val uNext = u.view.zip(dStep.view).map { (uc, ds) =>
+      Complex(uc.re - betaMix * ds.re, uc.im - betaMix * ds.im)
+    }.toBuf
+    val rNorm2 = resScaled.view.map { r => r.re * r.re + r.im * r.im }.sum
+    val rms = rNorm2.sqrt * invSqrtArea
+    (uNext, rms)
+  }
+
+  val etaF0 = (0 until N).map { idx => uStar(idx / nz).re }.toBuf
+  val ptsF0 = grid.view.zip(etaF0.view).map { (g, eC) =>
+    Vec3(g.pos.x, g.pos.y, -h + (g.pos.z + 1.0) * (eC + h))
+  }.toBuf
+  val phiF0 = sampleTwoLevelBrickPhi(pool, slots, coarse, ptsF0, brickDims, brickGeom, pose)
+  val (uFinal, _) = hwgWaterplaneFillFromPhi3D[F64, N, NF](uStar, phiF0, nz, dimsFs)
+  val (etaFinal, phiSFinal) = (0 until N).map { idx =>
+    val uf = uFinal(idx / nz)
+    (uf.re, uf.im * uFrame)
+  }.unzipToBuf
+  val cdFinal = hwgAssembleShift3D[F64, N, P, S, C](
+    grid, etaFinal, h, dims, pool, slots, coarse, brickDims, brickGeom, pose,
+  )
+  val phiFinal = hwgSolvePhiShift3D[F64, N](grid, cdFinal, phiSFinal, uFrame, dims, pcgTol, pcgMaxIt)
+  hwgForcesShift3D[F64, N](grid, phiFinal, cdFinal, phiSFinal, etaFinal, h, rho, grav, uFrame, pose.cg, dims, wFz, wMy)
+}
