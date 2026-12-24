@@ -58,7 +58,7 @@ def quatMul(a, b) = {
 def quatToRot(q) = q.toRotTranspose.transpose
 
 // 9-term odd Horner polynomial for `atan(u)` on `|u| <= tan(pi/12) = 0.26795`
-// (< 3.5e-13 max error in F64, < 1 ULP in F32, zero `if` branches for compact `@grad` codegen).
+// (< 7e-13 max error in F64, <= 2 ULP in F32, zero `if` branches for compact `@grad` codegen).
 def atanPoly9(u) = {
   val s = u.sq
   u * (1.0 + s * (
@@ -83,14 +83,14 @@ def atanPoly9(u) = {
 // reducing `|u| <= tan(pi/12) = 0.26795` with ZERO `sqrt`s, ONE division, and ZERO `if` branches.
 def atanRatioBranchless(p, q, isZero) = {
   val hiShift = p.abs > 0.2679491924311227 * q.abs
-  val s = select(p * q >= 0.0, 1.0, -1.0)
+  val s = select(p >= 0.0, select(q >= 0.0, 1.0, -1.0), select(q < 0.0, 1.0, -1.0))
   val a = select(hiShift, 1.7320508075688772 * p - s * q, p)
   val b = select(hiShift, 1.7320508075688772 * q + s * p, q)
   val u = a / select(isZero, 1.0, b)
   select(hiShift, s * 0.5235987755982989, 0.0) + atanPoly9(u)
 }
 
-// Branchless 0-`sqrt`, 1-division 4-quadrant `atan2(y, x)` (< 3.5e-13 max error in F64, < 1 ULP
+// Branchless 0-`sqrt`, 1-division 4-quadrant `atan2(y, x)` (< 7e-13 max error in F64, <= 2 ULP
 // in F32, C-infinity `@grad`-smooth across both `y = 0` and `x = 0` axes, zero `if` branches).
 def atan2Unit(y, x) = {
   val ax = x.abs
@@ -107,7 +107,7 @@ def atan2Unit(y, x) = {
 }
 
 // Branchless 1-`sqrt`, 1-division `asin(sinp)` for `|sinp| <= 0.999999`
-// via `2 * atan(sinp / (1 + sqrt(1 - sinp^2)))` (< 7.0e-13 error in F64, zero `if` branches).
+// via `2 * atan(sinp / (1 + sqrt(1 - sinp^2)))` (< 1.4e-12 error in F64, zero `if` branches).
 def asinUnit(sinp) = {
   val q = 1.0 + (1.0 - sinp.sq).sqrt
   val hiShift = sinp.abs > 0.2679491924311227 * q

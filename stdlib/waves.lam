@@ -172,7 +172,8 @@ def waveHypVel(zPt, eta, wk, depth) = {
 // (so `@grad` VJP lowering stays compact) and 1 `sqrt` instead of 6 `sqrt`s + 7 divisions.
 def waveSoftplusUBranchless(u) = {
   val uc = u.clamp(-20.0, 20.0)
-  val e = (-uc.abs).exp
+  val isPos = uc > 0.0
+  val e = select(isPos, -uc, uc).exp
   val r = (1.0 + e).sqrt
   val v = (r - 1.0) / (r + 1.0)
   val s = v.sq
@@ -191,7 +192,7 @@ def waveSoftplusUBranchless(u) = {
       )
     )
   )
-  val sp = uc.posPart + 4.0 * v * poly
+  val sp = select(isPos, uc, 0.0) + 4.0 * v * poly
   val lo = select(u < -20.0, 0.0, sp)
   select(u > 20.0, u, lo)
 }
