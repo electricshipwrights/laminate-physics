@@ -311,9 +311,9 @@ def acc_filter_damping_bias(omega_n, dt, gamma):
 
 
 def extract_position_limit_hits(perf):
-    """Extract per-DOF position/attitude clamp hit counters from a runner perf dict."""
+    """Per-DOF position/attitude clamp hits, plus steps touching a tank wall (`wall`). Any hit invalidates the run."""
     if not perf:
-        return {"x": 0, "y": 0, "z": 0, "roll": 0, "pitch": 0, "yaw": 0, "total": 0}
+        return {"x": 0, "y": 0, "z": 0, "roll": 0, "pitch": 0, "yaw": 0, "wall": 0, "total": 0}
     hits = {
         "x": int(perf.get("clamp_hits_x", 0)),
         "y": int(perf.get("clamp_hits_y", 0)),
@@ -321,6 +321,7 @@ def extract_position_limit_hits(perf):
         "roll": int(perf.get("clamp_hits_roll", 0)),
         "pitch": int(perf.get("clamp_hits_pitch", 0)),
         "yaw": int(perf.get("clamp_hits_yaw", 0)),
+        "wall": int(perf.get("wall_hits", 0)),
     }
     total = int(perf.get("clamp_hits_total", sum(hits.values())))
     hits["total"] = max(total, sum(hits.values()))
@@ -1158,6 +1159,53 @@ typedef struct {
     double k_munk_nm_per_rad; // Optional per-hull forward-speed Munk yaw-moment compensation (N*m/rad, default 0)
 } RigidState6DOF;
 
+// Steps on which the hull touched each tank wall, or came within half a cell of it.
+typedef struct {
+    int hits[6];        // steps touching, per side: -x, +x, -y, +y, floor, lid
+    int first_step[6];  // 1-based
+    float min_gap[6];   // smallest hull-to-wall distance in cells, negative when the hull passes through the wall
+} WallContact;
+
+static inline void wall_contact_init(WallContact* w) {
+    for (int s = 0; s < 6; s++) { w->hits[s] = 0; w->first_step[s] = 0; w->min_gap[s] = 1e9f; }
+}
+
+// Each wall cell stores the distance from its center to the hull (float 3). The wall face is half a cell nearer.
+static inline void wall_contact_step(WallContact* w, const float* cells, int nx, int ny, int nz, float dx, int step) {
+    const int n[3] = { nx, ny, nz };
+    const int stride[3] = { ny * nz, nz, 1 };
+    for (int s = 0; s < 6; s++) {
+        const int ax = s / 2, a = (ax + 1) % 3, b = (ax + 2) % 3;
+        const int base = (s % 2) ? (n[ax] - 1) * stride[ax] : 0;
+        const int inward = (s % 2) ? -stride[ax] : stride[ax];
+        float gap = 1e9f;
+        for (int i = 0; i < n[a]; i++) {
+            for (int j = 0; j < n[b]; j++) {
+                const int idx = base + i * stride[a] + j * stride[b];
+                const float bc = cells[17 * idx + 2];
+                if (bc <= -1.75f || bc > -1.125f || cells[17 * (idx + inward) + 2] <= -1.125f) continue;
+                const float g = cells[17 * idx + 3] / dx - 0.5f;
+                if (g < gap) gap = g;
+            }
+        }
+        if (gap < w->min_gap[s]) w->min_gap[s] = gap;
+        if (gap < 0.5f && w->hits[s]++ == 0) w->first_step[s] = step + 1;
+    }
+}
+
+static inline int wall_contact_report(const WallContact* w, double dt) {
+    static const char* const names[6] = { "-x wall", "+x wall", "-y wall", "+y wall", "floor", "lid" };
+    int total = 0;
+    for (int s = 0; s < 6; s++) {
+        total += w->hits[s];
+        if (w->hits[s] > 0) {
+            fprintf(stderr, "WARNING: the hull touched the tank %s on %d steps, first at t=%.3f s (smallest gap %.2f cells); use a larger tank\n",
+                    names[s], w->hits[s], w->first_step[s] * dt, w->min_gap[s]);
+        }
+    }
+    return total;
+}
+
 static inline void advance_fsi_6dof(
     RigidState6DOF* st,
     int step_idx,
@@ -1612,6 +1660,8 @@ int main(int argc, char** argv) {{
         .k_munk_nm_per_rad = k_munk_arg
     }};
     quat_normalize(st.quat);
+    WallContact walls;
+    wall_contact_init(&walls);
     SeaState sea;
     sea_init(&sea, tailA);
     SettlingTracker settle;
@@ -1642,6 +1692,7 @@ int main(int argc, char** argv) {{
             free(bB);
             return 10;
         }}
+        wall_contact_step(&walls, bA, {grid['nx']}, {grid['ny']}, {grid['nz']}, dx, step);
         advance_fsi_6dof(
             &st, step, dof_mask, ramp_steps, free_step, dt, w_amp_target, omega_e, omega_moor,
             mass_kg, inertia_b, gamma_relax, fx_tare, fz_tare, mx_tare, my_tare, sk6_out, tailA, tailB
@@ -1684,15 +1735,16 @@ int main(int argc, char** argv) {{
                 st.clamp_hits[3], st.clamp_hits[4], st.clamp_hits[5], clamp_hits_total);
     }}
 
+    int wall_hits = wall_contact_report(&walls, dt);
     double wall_ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) * 1e-6;
     double ms_per_step = wall_ms / (steps_run > 0 ? steps_run : 1);
     double mcups = ((double){n_cells} * steps_run) / (wall_ms * 1e3);
     double mdups = ((double){n_cells} * steps_run * {DISPATCHES_PER_STEP}) / (wall_ms * 1e3);
-    printf("steps=%d max_steps=%d dispatches_per_step=%d cells=%d wall_ms=%.3f ms_per_step=%.3f MCUPS=%.2f MDUPS=%.2f fault=0x%x clamp_hits_x=%d clamp_hits_y=%d clamp_hits_z=%d clamp_hits_roll=%d clamp_hits_pitch=%d clamp_hits_yaw=%d clamp_hits_total=%d settled=%d settled_periods=%d\\n",
+    printf("steps=%d max_steps=%d dispatches_per_step=%d cells=%d wall_ms=%.3f ms_per_step=%.3f MCUPS=%.2f MDUPS=%.2f fault=0x%x clamp_hits_x=%d clamp_hits_y=%d clamp_hits_z=%d clamp_hits_roll=%d clamp_hits_pitch=%d clamp_hits_yaw=%d clamp_hits_total=%d settled=%d settled_periods=%d wall_hits=%d\\n",
            steps_run, steps, {DISPATCHES_PER_STEP}, {n_cells}, wall_ms, ms_per_step, mcups, mdups, fault_bits,
            st.clamp_hits[0], st.clamp_hits[1], st.clamp_hits[2],
            st.clamp_hits[3], st.clamp_hits[4], st.clamp_hits[5], clamp_hits_total,
-           settle.settled, settle.settled_periods);
+           settle.settled, settle.settled_periods, wall_hits);
     free(bA);
     free(bB);
     return 0;
@@ -1828,6 +1880,8 @@ int main(int argc, char** argv) {{
             .k_munk_nm_per_rad = k_munk_arg
         }};
         quat_normalize(st.quat);
+        WallContact walls;
+        wall_contact_init(&walls);
         SeaState sea;
         sea_init(&sea, tailA);
         SettlingTracker settle;
@@ -1868,6 +1922,7 @@ int main(int argc, char** argv) {{
                 fclose(ft);
                 return 10;
             }}
+            wall_contact_step(&walls, bA, {grid['nx']}, {grid['ny']}, {grid['nz']}, dx, step);
             advance_fsi_6dof(
                 &st, step, dof_mask, ramp_steps, free_step, dt, w_amp_target, omega_e, omega_moor,
                 mass_kg, inertia_b, gamma_relax, fx_tare, fz_tare, mx_tare, my_tare, sk6_out, tailA, tailB
@@ -1910,15 +1965,16 @@ int main(int argc, char** argv) {{
                     st.clamp_hits[3], st.clamp_hits[4], st.clamp_hits[5], clamp_hits_total);
         }}
 
+        int wall_hits = wall_contact_report(&walls, dt);
         double wall_ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) * 1e-6;
         double ms_per_step = gpu_ms_total / (steps_run > 0 ? steps_run : 1);
         double mcups = ((double){n_cells} * steps_run) / (gpu_ms_total * 1e3);
         double mdups = ((double){n_cells} * steps_run * {DISPATCHES_PER_STEP}) / (gpu_ms_total * 1e3);
-        printf("steps=%d max_steps=%d dispatches_per_step=%d cells=%d gpu_ms=%.3f wall_ms=%.3f ms_per_step=%.3f MCUPS=%.2f MDUPS=%.2f fault=0x%x clamp_hits_x=%d clamp_hits_y=%d clamp_hits_z=%d clamp_hits_roll=%d clamp_hits_pitch=%d clamp_hits_yaw=%d clamp_hits_total=%d settled=%d settled_periods=%d\\n",
+        printf("steps=%d max_steps=%d dispatches_per_step=%d cells=%d gpu_ms=%.3f wall_ms=%.3f ms_per_step=%.3f MCUPS=%.2f MDUPS=%.2f fault=0x%x clamp_hits_x=%d clamp_hits_y=%d clamp_hits_z=%d clamp_hits_roll=%d clamp_hits_pitch=%d clamp_hits_yaw=%d clamp_hits_total=%d settled=%d settled_periods=%d wall_hits=%d\\n",
                steps_run, steps, {DISPATCHES_PER_STEP}, {n_cells}, gpu_ms_total, wall_ms, ms_per_step, mcups, mdups, fault_bits,
                st.clamp_hits[0], st.clamp_hits[1], st.clamp_hits[2],
                st.clamp_hits[3], st.clamp_hits[4], st.clamp_hits[5], clamp_hits_total,
-               settle.settled, settle.settled_periods);
+               settle.settled, settle.settled_periods, wall_hits);
         return 0;
     }}
 }}
@@ -2203,16 +2259,16 @@ def analyze_wave_run(
     hits = (
         dict(position_limit_hits)
         if position_limit_hits is not None
-        else {"x": 0, "y": 0, "z": 0, "roll": 0, "pitch": 0, "yaw": 0, "total": 0}
+        else {"x": 0, "y": 0, "z": 0, "roll": 0, "pitch": 0, "yaw": 0, "wall": 0, "total": 0}
     )
-    hits.setdefault("total", sum(int(hits.get(k, 0)) for k in ("x", "y", "z", "roll", "pitch", "yaw")))
+    hits.setdefault("total", sum(int(hits.get(k, 0)) for k in ("x", "y", "z", "roll", "pitch", "yaw", "wall")))
     reasons = []
     tag_str = f"[{label}] " if label else ""
     if int(hits["total"]) > 0:
         reasons.append(
-            f"position/attitude limit clamp triggered {hits['total']} times "
+            f"position/attitude limit or tank wall hit {hits['total']} times "
             f"(x={hits.get('x', 0)}, y={hits.get('y', 0)}, z={hits.get('z', 0)}, "
-            f"roll={hits.get('roll', 0)}, pitch={hits.get('pitch', 0)}, yaw={hits.get('yaw', 0)})"
+            f"roll={hits.get('roll', 0)}, pitch={hits.get('pitch', 0)}, yaw={hits.get('yaw', 0)}, wall={hits.get('wall', 0)})"
         )
     if not settling["settled"]:
         reasons.append(
@@ -2333,16 +2389,16 @@ def analyze_6dof_wave_run(
     hits = (
         dict(position_limit_hits)
         if position_limit_hits is not None
-        else {"x": 0, "y": 0, "z": 0, "roll": 0, "pitch": 0, "yaw": 0, "total": 0}
+        else {"x": 0, "y": 0, "z": 0, "roll": 0, "pitch": 0, "yaw": 0, "wall": 0, "total": 0}
     )
-    hits.setdefault("total", sum(int(hits.get(k, 0)) for k in ("x", "y", "z", "roll", "pitch", "yaw")))
+    hits.setdefault("total", sum(int(hits.get(k, 0)) for k in ("x", "y", "z", "roll", "pitch", "yaw", "wall")))
     reasons = []
     tag_str = f"[{label}] " if label else ""
     if int(hits["total"]) > 0:
         reasons.append(
-            f"position/attitude limit clamp triggered {hits['total']} times "
+            f"position/attitude limit or tank wall hit {hits['total']} times "
             f"(x={hits.get('x', 0)}, y={hits.get('y', 0)}, z={hits.get('z', 0)}, "
-            f"roll={hits.get('roll', 0)}, pitch={hits.get('pitch', 0)}, yaw={hits.get('yaw', 0)})"
+            f"roll={hits.get('roll', 0)}, pitch={hits.get('pitch', 0)}, yaw={hits.get('yaw', 0)}, wall={hits.get('wall', 0)})"
         )
     if not settling["settled"]:
         reasons.append(
@@ -2448,14 +2504,14 @@ def analyze_roll_decay(rows, free_step, hyd, position_limit_hits=None, acc_filte
     hits = (
         dict(position_limit_hits)
         if position_limit_hits is not None
-        else {"x": 0, "y": 0, "z": 0, "roll": 0, "pitch": 0, "yaw": 0, "total": 0}
+        else {"x": 0, "y": 0, "z": 0, "roll": 0, "pitch": 0, "yaw": 0, "wall": 0, "total": 0}
     )
-    hits.setdefault("total", sum(int(hits.get(k, 0)) for k in ("x", "y", "z", "roll", "pitch", "yaw")))
+    hits.setdefault("total", sum(int(hits.get(k, 0)) for k in ("x", "y", "z", "roll", "pitch", "yaw", "wall")))
     decay_valid = int(hits["total"]) == 0
     if not decay_valid:
         tag_str = f"[{label}] " if label else ""
         print(
-            f"WARNING {tag_str}Roll decay INVALID: position/attitude limit clamp triggered {hits['total']} times ({hits})",
+            f"WARNING {tag_str}Roll decay INVALID: position/attitude limit or tank wall hit {hits['total']} times ({hits})",
             file=sys.stderr,
         )
 
@@ -4238,6 +4294,8 @@ def run_two_level_craft_smoke(craft_bins, with_foils=True, steps=None, backend="
         perf = parse_perf_line(res.stdout)
         if perf["clamp_hits_total"] > 0:
             raise RuntimeError(f"Craft smoke run ({label}) hit position/attitude limits: {res.stderr.strip()}")
+        if perf["wall_hits"] > 0:
+            raise RuntimeError(f"Craft smoke run ({label}) touched a tank wall: {res.stderr.strip()}")
         return dict(
             fx_mean=fx_mean,
             fz_net_mean=fz_mean,

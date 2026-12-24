@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from gen_lam_interfoam import GRAV, pack_sdf_input_binary
 from lam_cache import user_work_dir
 from lam_cli import find_lam_bin
-from lam_sim import compile_kernel, compile_pipeline
+from lam_sim import check_wall_clearance, compile_kernel, compile_pipeline
 from run_interfoam_dambreak import parse_pipe_metrics
 from sdf_brick_py import read_two_level_brick_laminate
 from sdf_foil_py import Foil3D, lam_params
@@ -139,6 +139,7 @@ def settled_sdf_forces(lam_bin, case, scale, shifts=(0.0,), axis="z", mode="sa",
         ], dtype=np.float32, casting="same_kind").tofile(state_in)
         run(geom_dir, "bench_metal", state_in, state_out, 1)
         cells = apply_solid_vel_init(np.fromfile(state_out, np.float32).reshape(dims + (15,)), dx)
+        check_wall_clearance(cells, dx, label=f"{case}, shift {shift:g}")
 
         rest = cells.copy()
         rest[..., 6:9] = 0.0
@@ -425,6 +426,7 @@ def main():
         wig_in.tofile(in_b)
         subprocess.run([os.path.join(gdir, "bench_metal"), in_b, out_b, "1"], capture_output=True, text=True, check=True)
         st0_w = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims_w + (15,)), dx_w)
+        check_wall_clearance(st0_w, dx_w, label="Wigley")
         st_rest = st0_w.copy(); st_rest[..., 6:9] = 0.0
         d_rest = run_if_diag_metal(dirs["if6_sdf"], st_rest, dims_w, cfg_w, is_sdf=True)
         buoy_err = 100.0 * (d_rest["fz"] - exact_buoy_w) / exact_buoy_w
@@ -494,6 +496,7 @@ def main():
         craft_in.tofile(in_b)
         subprocess.run([os.path.join(gdir, "bench_metal"), in_b, out_b, "1"], capture_output=True, text=True, check=True)
         st0_f = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims_f + (15,)), dx_f)
+        check_wall_clearance(st0_f, dx_f, label="H105 foil")
         st_rest = st0_f.copy(); st_rest[..., 6:9] = 0.0
         fz0 = run_if_diag_metal(dirs["if6_sdf"], st_rest, dims_f, cfg_f, is_sdf=True)["fz"]
         d0 = run_if_diag_metal(dirs["if6_sdf"], st0_f, dims_f, cfg_f, is_sdf=True)

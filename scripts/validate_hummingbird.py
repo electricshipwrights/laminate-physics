@@ -65,7 +65,7 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from lam_cache import compute_source_digest, user_work_dir, verify_work_digest, write_work_digest
 from lam_cli import find_lam_bin
-from lam_sim import _clang_cmd, compile_kernel, compile_kernel_modules, parse_schedule
+from lam_sim import _clang_cmd, check_wall_clearance, compile_kernel, compile_kernel_modules, parse_schedule
 from run_validation import KernelCache, eval_kochin_rw, pad_poly8, rel_err, require
 from sdf_brick_py import read_two_level_brick_laminate
 from validate_rankine_m2 import (
@@ -570,6 +570,7 @@ def run_interfoam(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple[
     hb_in.tofile(in_b)
     subprocess.run([os.path.join(if0_dir, "bench_metal"), in_b, out_b, "1"], capture_output=True, text=True, check=True)
     st0 = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims + (15,)), dx)
+    check_wall_clearance(st0, dx, label="hummingbird foils")
 
     # Rest buoyancy check (Note: lam_interfoam uses rho_w = 1000.0 kg/m^3, g = 9.81 m/s^2)
     st_rest = st0.copy()
@@ -1951,7 +1952,9 @@ def run_foil_polar(lam_bin: str, hb: dict, bounds: dict, foil_res: str = "8mm", 
             np.array([x for fo in foils for x in pack_foil3d_f32(fo)], np.float32).tofile(f)
             np.array([nx, ny, nz, *origin_if, dx_if, eps_if], np.float32).tofile(f)
         subprocess.run([os.path.join(gdir, "bench_metal"), in_b, out_b, "1"], capture_output=True, check=True)
-        return apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims_if + (15,)), dx_if)
+        st = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims_if + (15,)), dx_if)
+        check_wall_clearance(st, dx_if, label="hummingbird foils, strut")
+        return st
 
     if_results: dict[str, list[dict]] = {}
     for mode, pdir in (("les", pdir_les), ("sa", pdir_sa)):

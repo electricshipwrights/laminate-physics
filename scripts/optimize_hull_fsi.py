@@ -522,6 +522,7 @@ class SkCut6DofOutC(ctypes.Structure):
         ("meanMoment", Vec3F64),
         ("meanMotSq", Vec3F64),
         ("limitHits", ctypes.c_int32),
+        ("wallHits", ctypes.c_int32),
     ]
 
 
@@ -1806,6 +1807,7 @@ class Seakeeping6DofEngine:
             "meanMoment": np.array([out_c.meanMoment.x, out_c.meanMoment.y, out_c.meanMoment.z], dtype=np.float64),
             "meanMotSq": np.array([out_c.meanMotSq.x, out_c.meanMotSq.y, out_c.meanMotSq.z], dtype=np.float64),
             "limitHits": int(out_c.limitHits),
+            "wallHits": int(out_c.wallHits),
         }
 
     def eval_vjp(
@@ -3290,7 +3292,7 @@ def run_seakeeping_6dof_optimization(
         mot_acc = np.zeros(3, dtype=np.float64)
         frc_acc = np.zeros(3, dtype=np.float64)
         last_out = None
-        total_hits = 0
+        total_hits = total_wall = 0
         for w_r, sc_r, se_r, a_r, v_r in sea_realizations:
             out_r = engine6.eval_primal(
                 pts, bc_tag, sponge_w, a_r, v_r, p0, rig0,
@@ -3304,8 +3306,9 @@ def run_seakeeping_6dof_optimization(
             mot_acc += m
             frc_acc += out_r["meanForce"]
             total_hits += int(out_r["limitHits"])
+            total_wall += int(out_r["wallHits"])
             last_out = out_r
-        out_avg = dict(last_out, meanMotSq=mot_acc / n_r, meanForce=frc_acc / n_r, limitHits=total_hits)
+        out_avg = dict(last_out, meanMotSq=mot_acc / n_r, meanForce=frc_acc / n_r, limitHits=total_hits, wallHits=total_wall)
         return obj_acc / n_r, out_avg, rig0, foils
 
     def eval_grad(params: np.ndarray):
@@ -3373,6 +3376,9 @@ def run_seakeeping_6dof_optimization(
     assert calm_ctrl["limitHits"] == 0 and out0["limitHits"] == 0, (
         f"Position limit hit in Demo 3 initial/calm evaluation: calm={calm_ctrl['limitHits']}, wave={out0['limitHits']}"
     )
+    assert calm_ctrl["wallHits"] == 0 and out0["wallHits"] == 0, (
+        f"Hull touched a tank wall in Demo 3 initial/calm evaluation: calm={calm_ctrl['wallHits']}, wave={out0['wallHits']} steps"
+    )
     assert wave_rms_roll0 > max(0.3, 5.0 * ctrl_rms_roll), (
         f"Demo roll motion ({wave_rms_roll0:.3f} deg) did not clearly exceed zero-wave calm control ({ctrl_rms_roll:.3f} deg)"
     )
@@ -3412,6 +3418,7 @@ def run_seakeeping_6dof_optimization(
 
     for it in range(n_iters + 1):
         assert out["limitHits"] == 0, f"Demo 3 iter {it} touched position limit: limitHits={out['limitHits']}"
+        assert out["wallHits"] == 0, f"Demo 3 iter {it} touched a tank wall on {out['wallHits']} steps"
         m = out["meanMotSq"]
         rms_h = math.sqrt(max(float(m[0]), 0.0))
         rms_roll = math.degrees(math.sqrt(max(float(m[1]), 0.0)))
@@ -3452,10 +3459,10 @@ def run_seakeeping_6dof_optimization(
                 print(f"    line search alpha={cur_a:.3f} faulted ({exc}); rejecting & halving step.")
                 cur_a *= 0.5
                 continue
-            if int(out_try.get("limitHits", 0)) > 0:
+            if int(out_try.get("limitHits", 0)) > 0 or int(out_try.get("wallHits", 0)) > 0:
                 print(
-                    f"    line search alpha={cur_a:.3f} hit position limit "
-                    f"(limitHits={out_try['limitHits']}); rejecting & halving step."
+                    f"    line search alpha={cur_a:.3f} hit position limit or tank wall "
+                    f"(limitHits={out_try['limitHits']}, wallHits={out_try['wallHits']}); rejecting & halving step."
                 )
                 cur_a *= 0.5
                 continue
@@ -3466,7 +3473,7 @@ def run_seakeeping_6dof_optimization(
                     print(f"    line search alpha={cur_a:.3f} VJP faulted ({exc}); rejecting & halving step.")
                     cur_a *= 0.5
                     continue
-                if int(out_g.get("limitHits", 0)) > 0 or not (math.isfinite(obj_g) and np.all(np.isfinite(g_g))):
+                if int(out_g.get("limitHits", 0)) + int(out_g.get("wallHits", 0)) > 0 or not (math.isfinite(obj_g) and np.all(np.isfinite(g_g))):
                     cur_a *= 0.5
                     continue
                 params = p_try

@@ -49,13 +49,14 @@ type SkCutFluidStateT[T: Float, N] = (Buf[T, N], (Buf[Vec3[T], N], Buf[T, N]))
 // Checkpointed coupled fluid + 6-DOF rigid-body state + time-averaged diagnostics inside `Solver.evolve`.
 type SkCut6DofStateT[T: Float, N] = (
   SkCutFluidStateT[T, N],
-  (Rigid6State[T], (T, (Vec3[T], (Vec3[T], Vec3[T])))),
+  (Rigid6State[T], (T, (Vec3[T], (Vec3[T], (Vec3[T], I32))))),
 )
 
 // Differentiable 6-DOF seakeeping rollout summary returned by `@grad sk_evolve_two_level_6dof_f64`:
 // final world CG & ZYX Euler `(roll, pitch, yaw)`, final `(vel, omega)`, time-averaged 6-wrench
 // `(meanForce, meanMoment)`, mean-square seakeeping response `(meanHeaveSq, meanRollSq, meanPitchSq)`,
-// and total translational position-limit clamp hit count `limitHits` (`0` means no limit touched).
+// total translational position-limit clamp hit count `limitHits` (`0` means no limit touched), and `wallHits`, the
+// number of steps where the hull touched a tank wall or came within half a cell of one (see `skCutTouchesWall`).
 case class SkCut6DofOut(
   cg:         Vec3[F64],
   rpy:        Vec3[F64],
@@ -65,6 +66,7 @@ case class SkCut6DofOut(
   meanMoment: Vec3[F64],
   meanMotSq:  Vec3[F64],
   limitHits:  I32,
+  wallHits:   I32,
 )
 
 // Native-F32 counterpart returned by `@grad sk_evolve_two_level_6dof_f32` (for fast Metal GPU optimization
@@ -78,6 +80,7 @@ case class SkCut6DofOutF32(
   meanMoment: Vec3[F32],
   meanMotSq:  Vec3[F32],
   limitHits:  I32,
+  wallHits:   I32,
 )
 
 // Physical parameters for differentiable finite-Re two-phase cut-cell FSI evolution.
@@ -1163,9 +1166,32 @@ def skCutFsi6DofCoreStep[T: Float, N](
   ((alphaNext, (velNext, pNext)), (stRigidNext, (tNext, (forceW, momentW))))
 }
 
+// `1` in water cells next to a tank wall, `0` elsewhere. `nw` is `0` in wall cells.
+def skCutNextToWallBuf[T: Float, N](fm: Buf[T, N], nw: Buf[T, N], dims: (I32, I32, I32)): Buf[T, N] = {
+  val oneT: T = 1.0
+  val wall = nw.view.map { n => oneT - n }.toBuf
+  val nx = pullNbrPairZero(wall.view, dims, (1, 0, 0))
+  val ny = pullNbrPairZero(wall.view, dims, (0, 1, 0))
+  val nz = pullNbrPairZero(wall.view, dims, (0, 0, 1))
+  fm.view.zip(nx).zip(ny.zip(nz)).map { (fx, yz) =>
+    val (f, x) = fx
+    val (y, z) = yz
+    f * x._1.max(x._2).max(y._1.max(y._2)).max(z._1.max(z._2))
+  }.toBuf
+}
+
+// `1` when the hull covers the center of a water cell next to a tank wall: touching, or within half a cell of it.
+def skCutTouchesWall[T: Float, N](chi: Buf[T, N], nextToWall: Buf[T, N]): I32 = {
+  val halfT: T = 0.5
+  val zeroT: T = 0.0
+  val covered = chi.view.zip(nextToWall.view).map { (c, w) => c * w }.fold(zeroT) { (a, b) => a.max(b) }
+  select(covered > halfT, 1, 0)
+}
+
 // Forward host-streamable single-step 6-DOF coupled two-phase cut-cell FSI kernel (Issue #22 Phase 5).
 // Executes the exact same `skCutFsi6DofCoreStep` physics as `@grad sk_evolve_two_level_6dof_f64` for
 // long-horizon time-series rollouts (calm-water free roll decay, Wigley IV head/oblique wave RAOs).
+// The last output is `1` when the hull touched a tank wall this step.
 kernel def sk_step_two_level_6dof_f64[N, K, P, S, C](
   pts:       Buf[Vec3[F64], N],
   bcTag:     Buf[I32, N],
@@ -1191,7 +1217,7 @@ kernel def sk_step_two_level_6dof_f64[N, K, P, S, C](
   demiOff:   F64,
   foils:     Arr[SdfFoil3D[F64], 4],
   epsSdf:    F64,
-): (SkCutFluidState[N], (Rigid6State[F64], (F64, (Vec3[F64], Vec3[F64])))) = {
+): (SkCutFluidState[N], (Rigid6State[F64], (F64, (Vec3[F64], (Vec3[F64], I32))))) = {
   val physT = skCutPhysFromF64(phys)
   val masks = skCutPrepareStaticMasks(pts, bcTag, spongeW, dims, dx, physT.zRef)
   val ((fm, (nw, (inMask, _))), ((spWave, (_, (zBuf, _))), (_, (_, ptsSp)))) = masks
@@ -1209,13 +1235,14 @@ kernel def sk_step_two_level_6dof_f64[N, K, P, S, C](
     skCutEvalWaveTargetStokes(pts, zBuf, spWave, dx, tCur + dt, physT, wave)
   }
   val sigmaFactor: F64 = 1.0e-10
-  val ((aNext, (vNext, pNext)), rest) = skCutFsi6DofCoreStep(
+  val ((aNext, (vNext, pNext)), (rigNext, (tNext, (forceW, momentW)))) = skCutFsi6DofCoreStep(
     (stFluid.alpha, (stFluid.vel, stFluid.p)), stRigid, tCur,
     pts, alpha0, wt, masks,
     chi, ap, apP, gradChi, brinkDenom, inFluxW,
     dims, dx, dt, physT, rigidCfg, moveScale, sigmaFactor, 1.0e-10d,
   )
-  (SkCutFluidState(aNext, vNext, pNext), rest)
+  val touch = skCutTouchesWall(chi, skCutNextToWallBuf(fm, nw, dims))
+  (SkCutFluidState(aNext, vNext, pNext), (rigNext, (tNext, (forceW, (momentW, touch)))))
 }
 
 // End-to-end differentiable coupled 6-DOF rigid-body + two-phase cut-cell FSI evolution inside
@@ -1254,14 +1281,15 @@ kernel def sk_evolve_two_level_6dof_f64[N, K, P, S, C](
   val masks = skCutPrepareStaticMasks(pts, bcTag, spongeW, dims, dx, physT.zRef)
   val ((fm, (nw, (inMask, _))), ((spWave, (_, (zBuf, _))), (_, (_, ptsSp)))) = masks
   val zeroV = Vec3(0.0, 0.0, 0.0)
-  val stInit: SkCut6DofStateT[F64, N] = ((alpha0, (vel0, p0)), (rigid0, (0.0, (zeroV, (zeroV, zeroV)))))
+  val stInit: SkCut6DofStateT[F64, N] = ((alpha0, (vel0, p0)), (rigid0, (0.0, (zeroV, (zeroV, (zeroV, 0))))))
+  val nextToWall = skCutNextToWallBuf(fm, nw, dims)
   val moveScale = select(rigidCfg.dofMask != 0, 1.0, 0.0)
   val inv2Dx = 0.5 / dx
   val invSteps = 1.0 / (steps * 1.0).max(1.0)
   val sigmaFactor: F64 = 1.0e-10
 
-  val (_, (rigEnd, (_, (sumForce, (sumMoment, sumMotSq))))) = Solver.evolve(stInit, steps, 12) { st =>
-    val (stFl, (stRig, (tCur, (sF, (sM, sMot))))) = st
+  val (_, (rigEnd, (_, (sumForce, (sumMoment, (sumMotSq, wallHits)))))) = Solver.evolve(stInit, steps, 12) { st =>
+    val (stFl, (stRig, (tCur, (sF, (sM, (sMot, nWall)))))) = st
     val poseCur = SdfPose(stRig.cg, pivot, stRig.quat, demiOff)
     val chi = sampleTwoLevelCraftChiInLoop(pool, slots, coarse, pts, brickDims, brickGeom, poseCur, foils, epsSdf)
       .view.zip(fm.view).map { (c, f) => c * f }.toBuf
@@ -1278,7 +1306,7 @@ kernel def sk_evolve_two_level_6dof_f64[N, K, P, S, C](
     val rpyNext = quatToEulerZyx(rigNext.quat)
     val dHeave = rigNext.cg.z - rigid0.cg.z
     val motSq = Vec3(dHeave.sq, rpyNext.x.sq, rpyNext.y.sq)
-    (flNext, (rigNext, (tNext, (sF + forceW, (sM + momentW, sMot + motSq)))))
+    (flNext, (rigNext, (tNext, (sF + forceW, (sM + momentW, (sMot + motSq, nWall + skCutTouchesWall(chi, nextToWall)))))))
   }
   SkCut6DofOut(
     rigEnd.cg,
@@ -1289,6 +1317,7 @@ kernel def sk_evolve_two_level_6dof_f64[N, K, P, S, C](
     sumMoment * invSteps,
     sumMotSq * invSteps,
     rigEnd.limitHits,
+    wallHits,
   )
 }
 
@@ -1328,14 +1357,15 @@ kernel def sk_evolve_two_level_6dof_f32[N, K, P, S, C](
   val zeroF: F32 = 0.0f
   val oneF: F32 = 1.0f
   val zeroV = Vec3(zeroF, zeroF, zeroF)
-  val stInit: SkCut6DofStateT[F32, N] = ((alpha0, (vel0, p0)), (rigid0, (zeroF, (zeroV, (zeroV, zeroV)))))
+  val stInit: SkCut6DofStateT[F32, N] = ((alpha0, (vel0, p0)), (rigid0, (zeroF, (zeroV, (zeroV, (zeroV, 0))))))
+  val nextToWall = skCutNextToWallBuf(fm, nw, dims)
   val moveScale: F32 = select(rigidCfg.dofMask != 0, oneF, zeroF)
   val inv2Dx: F32 = 0.5f / dx
   val invSteps: F32 = oneF / (steps * oneF).max(oneF)
   val sigmaFactor: F32 = 1.0e-6f
 
-  val (_, (rigEnd, (_, (sumForce, (sumMoment, sumMotSq))))) = Solver.evolve(stInit, steps, 12) { st =>
-    val (stFl, (stRig, (tCur, (sF, (sM, sMot))))) = st
+  val (_, (rigEnd, (_, (sumForce, (sumMoment, (sumMotSq, wallHits)))))) = Solver.evolve(stInit, steps, 12) { st =>
+    val (stFl, (stRig, (tCur, (sF, (sM, (sMot, nWall)))))) = st
     val poseCur = SdfPose(stRig.cg, pivot, stRig.quat, demiOff)
     val chi = sampleTwoLevelCraftChiInLoop(pool, slots, coarse, pts, brickDims, brickGeom, poseCur, foils, epsSdf)
       .view.zip(fm.view).map { (c, f) => c * f }.toBuf
@@ -1352,7 +1382,7 @@ kernel def sk_evolve_two_level_6dof_f32[N, K, P, S, C](
     val rpyNext = quatToEulerZyx(rigNext.quat)
     val dHeave = rigNext.cg.z - rigid0.cg.z
     val motSq = Vec3(dHeave.sq, rpyNext.x.sq, rpyNext.y.sq)
-    (flNext, (rigNext, (tNext, (sF + forceW, (sM + momentW, sMot + motSq)))))
+    (flNext, (rigNext, (tNext, (sF + forceW, (sM + momentW, (sMot + motSq, nWall + skCutTouchesWall(chi, nextToWall)))))))
   }
   SkCut6DofOutF32(
     rigEnd.cg,
@@ -1363,6 +1393,7 @@ kernel def sk_evolve_two_level_6dof_f32[N, K, P, S, C](
     sumMoment * invSteps,
     sumMotSq * invSteps,
     rigEnd.limitHits,
+    wallHits,
   )
 }
 

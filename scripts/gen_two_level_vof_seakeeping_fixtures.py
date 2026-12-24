@@ -1171,10 +1171,10 @@ def _encode_fluid_state(a, ux, uy, uz, p):
     )
 
 
-def _encode_6dof_out(cg, rpy, vel, omega, mean_f, mean_m, mean_mot_sq, limit_hits):
+def _encode_6dof_out(cg, rpy, vel, omega, mean_f, mean_m, mean_mot_sq, limit_hits, wall_hits):
     return rtuple(
         vec3(cg), vec3(rpy), vec3(vel), vec3(omega),
-        vec3(mean_f), vec3(mean_m), vec3(mean_mot_sq), jint(limit_hits),
+        vec3(mean_f), vec3(mean_m), vec3(mean_mot_sq), jint(limit_hits), jint(wall_hits),
     )
 
 
@@ -1218,6 +1218,13 @@ def _run_6dof_step_py(
                     assert 0.01 < chi_c < 0.99, f"6dof pt {(ix, iy, iz)} left smooth chi band: chi={chi_c}"
                 chi[ix, iy, iz] = chi_c
                 idx += 1
+
+    # 1 when the hull covers the center of a water cell next to a tank wall
+    wall = 1.0 - nw
+    next_to_wall = fm * np.maximum.reduce([
+        shift3d_zero(wall, *(s * (ax == j) for j in range(3))) for ax in range(3) for s in (-1, 1)
+    ])
+    touch = int(np.any(chi * next_to_wall > 0.5))
 
     aps, (cxm, cxp, _, _) = compute_face_apertures(chi, fm)
     cym, cyp = shift3d_zero(chi, 0, -1, 0), shift3d_zero(chi, 0, 1, 0)
@@ -1376,7 +1383,7 @@ def _run_6dof_step_py(
 
     # 6. 6-DOF principal-axis quaternion Newton-Euler + soft-mooring step
     rig_next = _rigid6_step_py(rig, force_w, moment_w, rig_cfg, dt)
-    return a_next, ux_next, uy_next, uz_next, p_next, rig_next, t_next, force_w, moment_w, it_used
+    return a_next, ux_next, uy_next, uz_next, p_next, rig_next, t_next, force_w, moment_w, it_used, touch
 
 
 def build_sk_6dof_two_level_tests(as_f32: bool = False):
@@ -1520,11 +1527,12 @@ def build_sk_6dof_two_level_tests(as_f32: bool = False):
     sum_m = [0.0, 0.0, 0.0]
     sum_mot = [0.0, 0.0, 0.0]
     step1_out = None
+    wall_hits = 0
     max_it = 0
     sigma_factor = 1.0e-6 if as_f32 else 1.0e-10
     pcg_tol = 5.0e-7 if as_f32 else 1.0e-10
     for k in range(steps):
-        a, u_x, u_y, u_z, p, rig, t_cur, fw, mw, it_used = _run_6dof_step_py(
+        a, u_x, u_y, u_z, p, rig, t_cur, fw, mw, it_used, touch = _run_6dof_step_py(
             a, u_x, u_y, u_z, p, rig, t_cur,
             pts, dims, dx, dt, alpha,
             fm, nw, in_mask, p_free, sp_wave, sp_calm,
@@ -1540,10 +1548,11 @@ def build_sk_6dof_two_level_tests(as_f32: bool = False):
             pcg_tol=pcg_tol,
         )
         max_it = max(max_it, it_used)
+        wall_hits += touch
         if k == 0:
             step1_out = rtuple(
                 _encode_fluid_state(a, u_x, u_y, u_z, p),
-                rtuple(_encode_rigid6_state(rig), rtuple(float(t_cur), rtuple(vec3(fw), vec3(mw)))),
+                rtuple(_encode_rigid6_state(rig), rtuple(float(t_cur), rtuple(vec3(fw), rtuple(vec3(mw), jint(touch))))),
             )
         rpy = _quat_to_euler_zyx_py(rig[1])
         d_heave = rig[0][2] - cg0[2]
@@ -1561,6 +1570,7 @@ def build_sk_6dof_two_level_tests(as_f32: bool = False):
         tuple(x * inv_s for x in sum_m),
         tuple(x * inv_s for x in sum_mot),
         rig[6],
+        wall_hits,
     )
 
     bc_tag_flat = [jint(int(x)) for x in bc_tag.reshape(-1)]
@@ -1583,7 +1593,7 @@ def build_sk_6dof_two_level_tests(as_f32: bool = False):
 
     ev_id = "sk_evolve_two_level_6dof_f32" if as_f32 else "sk_evolve_two_level_6dof_f64"
     print(
-        f"{ev_id}: steps={steps}, dofMask=63, max_pcg_it={max_it}, "
+        f"{ev_id}: steps={steps}, dofMask=63, max_pcg_it={max_it}, wall_hits={wall_hits}, "
         f"cg_end={[round(x, 6) for x in rig[0]]}, meanF={[round(x * inv_s, 6) for x in sum_f]}"
     )
 
