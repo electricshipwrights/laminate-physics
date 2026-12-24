@@ -174,7 +174,21 @@ def _lam_host_toolchain_repo_impl(rctx):
         lines.append("sdk_version=" + _run_cmd_line(rctx, ["xcrun", "--show-sdk-version"]))
         lines.append("sdk_build=" + _run_cmd_line(rctx, ["xcrun", "--show-sdk-build-version"]))
     else:
-        lines.append("uname=" + _run_cmd_line(rctx, ["uname", "-srm"]))
+        # Omit the Linux kernel release (`uname -r`) so identical runner images with
+        # different cloud kernel patch numbers share cache hits, while distro/glibc
+        # upgrades still invalidate via /etc/os-release and ldd --version.
+        lines.append("uname=" + _run_cmd_line(rctx, ["uname", "-sm"]))
+        os_rel_path = rctx.path("/etc/os-release")
+        if os_rel_path.exists:
+            rctx.watch(os_rel_path)
+            os_rel_kv = []
+            for ln in rctx.read(os_rel_path).splitlines():
+                if ln.startswith("ID=") or ln.startswith("VERSION_ID="):
+                    os_rel_kv.append(ln.strip())
+            lines.append("os_release=" + " ".join(sorted(os_rel_kv)))
+        ldd_res = rctx.execute(["ldd", "--version"], quiet = True)
+        if ldd_res.return_code == 0 and ldd_res.stdout:
+            lines.append("glibc=" + ldd_res.stdout.splitlines()[0].strip())
 
     clt_clang = "/Library/Developer/CommandLineTools/usr/bin/clang"
     if rctx.path(clt_clang).exists:
