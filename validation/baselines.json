@@ -343,6 +343,20 @@
       "rest_buoy_err_pct_max": 2.5,
       "fx_boat_min_N": 250.0,
       "fx_boat_max_N": 480.0
+    },
+    "trim2dof": {
+      "rankine_pitch_err_deg_max": 0.50,
+      "wave_ib_pitch_err_deg_max": 0.50
+    },
+    "seakeeping": {
+      "calm_w6_free_pitch_err_deg_max": 0.60,
+      "bare_heave_rao_rel_max": 0.15,
+      "bare_pitch_rao_rel_max": 0.15,
+      "bare_com_az_rms_rel_max": 0.15,
+      "bare_added_res_rel_max": 0.25,
+      "foil_pitch_reduction_min": 0.50,
+      "foil_pitch_mean_err_deg_max": 0.40,
+      "foil_com_az_rms_rel_max": 0.20
     }
   }
 }

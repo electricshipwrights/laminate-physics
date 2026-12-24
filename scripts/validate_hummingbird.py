@@ -15,19 +15,28 @@ benchmark dataset (`validation/literature/hummingbird_openfoam.json`):
   [wave_ib]   HB-4. `lam_wave_ib` (`wave_ib_forces_f64`): 3D stretched-grid cut-cell SDF
                     brick wave solver (`validation/bricks/hummingbird`) at U = 6.0 m/s
                     vs OpenFOAM `w6_m2`.
-  [interfoam] HB-5. (Opt-in, Metal GPU) `lam_interfoam` (`if0_sdf`..`if6_sdf`): two-phase
-                    VOF + Spalding wall-law rest buoyancy & U = 6.0 m/s calm resistance
-                    vs OpenFOAM `w6_m2` (374.8 N, CT = 3.399e-3).
+  [interfoam]  HB-5. (Opt-in, Metal GPU) `lam_interfoam` (`if0_sdf`..`if6_sdf`): two-phase
+                     VOF + Spalding wall-law rest buoyancy & U = 6.0 m/s calm resistance
+                     vs OpenFOAM `w6_m2` (374.8 N, CT = 3.399e-3).
+  [trim2dof]   HB-6. Coupled calm-water 2-DOF free heave & pitch equilibrium
+                     (`lam_rankine` + `lam_hydro` and `lam_wave_ib` <-> `lam_hydro`)
+                     across LCG shift & pod thrust (`w6_free`, `w6_lcg2589`, `w6_fwd_T400`)
+                     vs OpenFOAM v2512 2-DOF runs (+1.36 deg -> +0.17 deg).
+  [seakeeping] HB-7. (Opt-in, Metal GPU) `lam_seakeeping` (`sk0_sdf_two_level_craft`..`sk6`):
+                     3D two-phase VOF 2-DOF calm trim (`w6_free`, `w6_fwd_T400`) & regular
+                     head-wave seakeeping (H=0.36 m, T=2.4 s, U=6 m/s) for both bare hull
+                     (`wv_fwd_waves`) and foil-stabilized (`wv_foil_waves`) vs OpenFOAM 2.83M.
 
 Usage:
-  python3 scripts/validate_hummingbird.py                       # hydro,kochin,rankine,wave_ib (C99)
-  python3 scripts/validate_hummingbird.py --only hydro,kochin
-  python3 scripts/validate_hummingbird.py --all --backend metal # includes GPU interfoam
+  python3 scripts/validate_hummingbird.py                        # HB-1..4,6 (C99)
+  python3 scripts/validate_hummingbird.py --only hydro,trim2dof
+  python3 scripts/validate_hummingbird.py --all --backend metal  # HB-1..7 (incl. GPU interfoam & seakeeping)
   python3 scripts/validate_hummingbird.py --json-out /tmp/hb.json
 """
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import math
 import os
@@ -41,8 +50,9 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
+from lam_cache import compute_source_digest, user_work_dir, verify_work_digest, write_work_digest
 from lam_cli import find_lam_bin
-from lam_sim import compile_kernel
+from lam_sim import _clang_cmd, compile_kernel, compile_kernel_modules, parse_schedule
 from run_validation import KernelCache, eval_kochin_rw, pad_poly8, rel_err, require
 from sdf_brick_py import read_two_level_brick_laminate
 from validate_rankine_m2 import (
@@ -546,7 +556,7 @@ def run_interfoam(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple[
     out_b = os.path.join(if0_dir, "out.bin")
     hb_in.tofile(in_b)
     subprocess.run([os.path.join(if0_dir, "bench_metal"), in_b, out_b, "1"], capture_output=True, text=True, check=True)
-    st0 = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims + (12,)), dx)
+    st0 = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims + (15,)), dx)
 
     # Rest buoyancy check (Note: lam_interfoam uses rho_w = 1000.0 kg/m^3, g = 9.81 m/s^2)
     st_rest = st0.copy()
@@ -586,7 +596,9 @@ def run_interfoam(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple[
         out_p = os.path.join(pdir, "out.bin")
         pack_sdf_input_binary(in_p, st0.reshape(-1).tolist(), dims, cfg)
         d0 = run_diag_metal(diag_dir, st0, dims, cfg, is_sdf=True)
+        t0_if = time.perf_counter()
         res = subprocess.run([os.path.join(pdir, "pipe_metal"), in_p, out_p, "360"], capture_output=True, text=True, check=True)
+        wall_360_s = time.perf_counter() - t0_if
         met = parse_pipe_metrics(res.stdout)
         cur_in = os.path.join(pdir, "cur.bin")
         cur_out = os.path.join(pdir, "cur_out.bin")
@@ -607,6 +619,7 @@ def run_interfoam(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple[
         results["models"][label] = {
             "ms_per_step": met["ms_per_step"],
             "mcups": met["mcups"],
+            "wall_360_s": wall_360_s,
             "Fx_boat_1025_N": fx_boat_1025,
             "CT_e3": ct_e3,
             "dvol_pct": dvol_pct,
@@ -623,19 +636,884 @@ def run_interfoam(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple[
     return results, failures
 
 
+# =============================================================================
+# HB-6: Calm-Water 2-DOF Free Heave & Pitch Trim (`lam_rankine` & `lam_wave_ib` <-> `lam_hydro`)
+# =============================================================================
+
+def _pack_hummingbird_freeboard_stations(hb: dict, n_st: int = 41) -> tuple[list[float], int]:
+    """Packs 41 symmetric 7-vertex CCW demihull sections closed up to the deck for 2-DOF free-trim."""
+    st = hb["stations_m"]
+    lv = hb["levels_m"]
+    grid = hb["half_breadths_m"]
+    z_wl_idx = next(j for j, z in enumerate(lv) if abs(z) < 1e-9)
+    j_deck = len(lv) - 1
+    z_dk = float(lv[j_deck])
+    x_idx = [round(i * (len(st) - 1) / (n_st - 1)) for i in range(n_st)]
+    hull_flat: list[float] = []
+    for ix in x_idx:
+        x = float(st[ix])
+        row = grid[ix]
+        wet_j = [j for j in range(z_wl_idx + 1) if row[j] > 1e-6]
+        if not wet_j:
+            poly = [(0.0, 0.01), (1e-4, 0.05), (0.0, 0.09), (-1e-4, 0.05)]
+        else:
+            j0 = wet_j[0]
+            j1 = wet_j[len(wet_j) // 2]
+            z0 = float(lv[j0])
+            y1, z1 = float(row[j1]), float(lv[j1])
+            y_wl = max(float(row[z_wl_idx]), 1e-5)
+            y_dk = max(float(row[j_deck]), 1e-5)
+            poly = [
+                (0.0, z0),
+                (y1, z1),
+                (y_wl, 0.0),
+                (y_dk, z_dk),
+                (-y_dk, z_dk),
+                (-y_wl, 0.0),
+                (-y1, z1),
+            ]
+        hull_flat.append(x)
+        hull_flat.extend(pad_poly8(poly))
+    return hull_flat, n_st
+
+
+def run_trim2dof(
+    hcache: KernelCache,
+    rcache: RankineKernelCache,
+    lam_bin: str,
+    work_dir: str,
+    hb: dict,
+    bounds: dict,
+    backend: str,
+) -> tuple[dict, list[str]]:
+    print("\n=== HB-6: Hummingbird Calm-Water 2-DOF Free Heave & Pitch Trim (U = 6.0 m/s) ===")
+    st = hb["stations_m"]
+    lv = hb["levels_m"]
+    grid = hb["half_breadths_m"]
+    L = float(hb["L_m"])
+    B = float(hb["B_demihull_wl_m"])
+    T = float(hb["T_m"])
+    spacing = float(hb["spacing_m"])
+    demi_off = 0.5 * spacing
+    rho = float(hb["provenance"]["fluid"]["water_rho_kg_m3"])
+    g = float(hb["provenance"]["fluid"]["gravity_m_s2"])
+    U = 6.0
+    p = hb["particulars"]
+    lcb_ref = float(p["LCB_m"])
+    vcg = float(p["VCG_m"])
+    cases = hb["calm_water_openfoam"]["bare_hull_free_2dof"]
+
+    hull_flat, n_st = _pack_hummingbird_freeboard_stations(hb, n_st=41)
+    out_h, flt_h = hcache.run("lam_hydro/hydrostatics.lay", "m1_hull_hydro_bml", hull_flat + [0.0, 0.0], dims={"S": n_st}, backend=backend)
+    require(flt_h == 0, f"HB-6 static hydrostatics fault=0x{flt_h:x}")
+    vol_demi_h, xcb_h = float(out_h[0]), float(out_h[1])
+
+    def _thrust_moment_full(c: dict) -> float:
+        # OpenFOAM dynamicMeshDict: thrust at pod z = -0.40 m, rudder drag at z = -0.15 m
+        return float(c["thrust_full_N"]) * (vcg - (-0.40)) - float(c["rudder_drag_full_N"]) * (vcg - (-0.15))
+
+    def _solve_hydro_2dof(lcg: float, fz_dyn_full: float, my_dyn_full: float, m_ext_full: float) -> tuple[float, float]:
+        target_vol_demi = vol_demi_h - (0.5 * fz_dyn_full) / (rho * g)
+        lcg_h = lcg + (xcb_h - lcb_ref)
+        my_ext_vol = 0.5 * (my_dyn_full + m_ext_full) / (rho * g)
+        eq_h, flt_eq = hcache.run(
+            "lam_hydro/hydrostatics.lay",
+            "m2_hull_equilibrium",
+            hull_flat + [0.0, lcg_h, vcg, target_vol_demi, my_ext_vol, 0.0, 0.0],
+            dims={"S": n_st},
+            backend=backend,
+        )
+        require(flt_eq == 0, f"HB-6 m2_hull_equilibrium fault=0x{flt_eq:x}")
+        zwl, theta = float(eq_h[0]), float(eq_h[1])
+        sink_lcg = (zwl - lcg_h * math.sin(theta)) / math.cos(theta)
+        return sink_lcg, -theta  # (sink +down [m], trim +bow-up [rad])
+
+    b = bounds.get("trim2dof", {})
+    rk_tol = float(b.get("rankine_pitch_err_deg_max", 0.50))
+    wib_tol = float(b.get("wave_ib_pitch_err_deg_max", 0.50))
+    failures: list[str] = []
+
+    # 6a. lam_rankine + lam_hydro coupled 2-DOF across all 3 bare-hull free cases
+    nu, nv, nx, ny = 24, 8, 48, 8
+    body_c, gs_c, wlx_c, wlyo_c, wlyi_c = build_offset_hull_panels(st, lv, grid, nu, nv, y_offset=demi_off, full_demihull=True)
+    fs_c, blk_c = build_catamaran_fs_grid(wlx_c, wlyi_c, wlyo_c, L, 0.5 * B, spacing, nx, ny)
+    wl_c = build_waterline_segs(body_c, fs_c, nu, nv, y_sym=True, full_demihull=True)
+    daw_c = build_dawson_rows_via_kernel(rcache, blk_c, U, g, backend="c")
+    nb_c, nf_c, nw_c = len(body_c), len(fs_c), len(wl_c)
+    rk_prefix = (
+        [x for pp in body_c for x in pack_rankine_panel(pp)]
+        + [x for g0 in gs_c for x in pack_grad_st(g0)]
+        + [x for f in fs_c for x in pack_fs_panel(f)]
+        + [x for d in daw_c for x in pack_dawson(d)]
+        + [x for s in wl_c for x in pack_wl_seg(s)]
+        + [float(i) for i in range(nb_c + nf_c)]
+    )
+
+    rk_results = {}
+    print("  [HB-6a] lam_rankine + lam_hydro coupled 2-DOF:")
+    t0_rk = time.perf_counter()
+    for c in cases:
+        lcg = float(c["lcg_m"])
+        m_ext = _thrust_moment_full(c)
+        t_c = time.perf_counter()
+        out_r, flt_r, _ = rcache.run(
+            "lam_rankine/rankine.lay",
+            "r4_rankine_fs_loads",
+            rk_prefix + [U, rho, g, 0.0, lcg, 1.0],
+            {"NB": nb_c, "NF": nf_c, "M": nb_c + nf_c, "NW": nw_c},
+            backend=backend,
+        )
+        require(flt_r == 0, f"HB-6a Rankine {c['case']} fault=0x{flt_r:x}")
+        fz_dyn, my_dyn = float(out_r[1]), float(out_r[2])
+        sink_m, trim_rad = _solve_hydro_2dof(lcg, fz_dyn, my_dyn, m_ext)
+        solve_s_c = time.perf_counter() - t_c
+        heave_mm = -sink_m * 1000.0
+        pitch_deg = math.degrees(trim_rad)
+        p_err = pitch_deg - float(c["pitch_deg"])
+        ok = abs(p_err) <= rk_tol
+        if not ok:
+            failures.append(f"HB-6a rankine {c['case']}: pitch={pitch_deg:+.2f} deg vs OF {c['pitch_deg']:+.2f} deg (err={p_err:+.2f} > {rk_tol:.2f})")
+        rk_results[c["case"]] = {
+            "lcg_m": lcg,
+            "heave_mm": heave_mm,
+            "pitch_deg": pitch_deg,
+            "of_heave_mm": float(c["heave_mm"]),
+            "of_pitch_deg": float(c["pitch_deg"]),
+            "pitch_err_deg": p_err,
+            "solve_s": solve_s_c,
+        }
+        print(
+            f"    [{'PASS' if ok else 'FAIL'}] {c['case']:12s} (LCG={lcg:.4f} m, {solve_s_c*1e3:5.0f} ms): "
+            f"pitch={pitch_deg:+5.2f} deg (OF {c['pitch_deg']:+5.2f}, err={p_err:+.2f} deg) | "
+            f"heave={heave_mm:+6.2f} mm (OF {c['heave_mm']:+6.2f} mm)"
+        )
+    rk_total_s = time.perf_counter() - t0_rk
+
+    # 6b. lam_wave_ib <-> lam_hydro iterative coupled 2-DOF on w6_free & w6_lcg2589 (reusing level solve)
+    brick_base = os.path.join(BRICKS_DIR, "hummingbird")
+    if not os.path.exists(brick_base + ".json"):
+        raise RuntimeError(f"Missing baked brick {brick_base}.json")
+    brick = read_two_level_brick_laminate(brick_base)
+
+    kdir = os.path.join(work_dir, "wave_ib_forces_f64")
+    bin_path = os.path.join(kdir, "bench_metal" if backend == "metal" else "bench_c")
+    if not os.path.isfile(bin_path):
+        compile_kernel(
+            lam_bin,
+            os.path.join(ROOT, "lam_wave_ib", "wave_ib.lay"),
+            "wave_ib_forces_f64",
+            kdir,
+            dims="",
+            io_dtype="f64",
+            allow_cli_dims=True,
+            build_metal=(backend == "metal"),
+        )
+    grid_w = build_wave_ib_grid(
+        L, B, T, U, g=g, demi_off=demi_off,
+        dx_core=0.060 * L, dy_core=0.022 * L, dz_core=0.016 * L,
+        dawson_blend=0.0,
+    )
+    flow_w = dict(uInf=U, g=g, rho=rho, symFactor=2.0, epsScale=0.55, aMin=1e-5, diagReg=0.0, bicgTol=1e-5, bicgMaxIt=1500)
+
+    def _eval_wib(lcg: float, sink_m: float, trim_rad: float) -> tuple[float, float, float, float]:
+        vals_f, dims_f = pack_wave_ib_forces_input(
+            grid_w, flow_w, brick, demi_off=demi_off,
+            pivot=(lcg, 0.0, 0.0), cg=(lcg - 0.5 * L, 0.0, -sink_m), trim_rad=trim_rad,
+        )
+        in_f, out_f = os.path.join(kdir, "in_eq.bin"), os.path.join(kdir, "out_eq.bin")
+        write_f64(in_f, vals_f)
+        res_f = subprocess.run([bin_path, in_f, out_f, "1"] + [f"{k}={v}" for k, v in dims_f.items()], check=True, capture_output=True, text=True)
+        flt_f = parse_fault(res_f.stdout, res_f.stderr, "wave_ib_forces_f64")
+        require(flt_f == 0, f"HB-6b wave_ib fault=0x{flt_f:x}")
+        rw, rp, fz_w, my_w = read_f64(out_f)
+        return rw, rp, fz_w, my_w
+
+    # One shared level-attitude solve at x0 = LCB_ref, then shift My to any LCG for iteration 1
+    t0_wib = time.perf_counter()
+    _, rp0, fz0, my0_lcb = _eval_wib(lcb_ref, 0.0, 0.0)
+    wib_results = {}
+    print("  [HB-6b] lam_wave_ib <-> lam_hydro nonlinear coupled 2-DOF (attitude-updated SDF brick):")
+    for c, n_iters in ((cases[0], 3), (cases[1], 2), (cases[2], 2)):
+        lcg = float(c["lcg_m"])
+        m_ext = _thrust_moment_full(c)
+        t_c = time.perf_counter()
+        # Iteration 1 from shared level solve: M_y(lcg) = M_y(lcb_ref) + F_z * (lcg - lcb_ref)
+        my_w = my0_lcb + fz0 * (lcg - lcb_ref)
+        fz_w, rp_w = fz0, rp0
+        sink_cur, trim_cur = _solve_hydro_2dof(lcg, fz_w, my_w, m_ext)
+        for _ in range(1, n_iters):
+            # Apply 0.75 relaxation for stability on final attitude
+            _, rp_w, fz_w, my_w = _eval_wib(lcg, sink_cur, trim_cur)
+            sink_new, trim_new = _solve_hydro_2dof(lcg, fz_w, my_w, m_ext)
+            sink_cur = 0.75 * sink_new + 0.25 * sink_cur
+            trim_cur = 0.75 * trim_new + 0.25 * trim_cur
+        solve_s_c = time.perf_counter() - t_c
+        heave_mm = -sink_cur * 1000.0
+        pitch_deg = math.degrees(trim_cur)
+        p_err = pitch_deg - float(c["pitch_deg"])
+        ok = abs(p_err) <= wib_tol
+        if not ok:
+            failures.append(f"HB-6b wave_ib {c['case']}: pitch={pitch_deg:+.2f} deg vs OF {c['pitch_deg']:+.2f} deg (err={p_err:+.2f} > {wib_tol:.2f})")
+        wib_results[c["case"]] = {
+            "lcg_m": lcg,
+            "n_iters": n_iters,
+            "Rp_N": rp_w,
+            "Fz_dyn_N": fz_w,
+            "My_dyn_Nm": my_w,
+            "heave_mm": heave_mm,
+            "pitch_deg": pitch_deg,
+            "of_heave_mm": float(c["heave_mm"]),
+            "of_pitch_deg": float(c["pitch_deg"]),
+            "pitch_err_deg": p_err,
+            "solve_s": solve_s_c,
+        }
+        print(
+            f"    [{'PASS' if ok else 'FAIL'}] {c['case']:12s} ({n_iters} it, {solve_s_c:4.1f} s, Rp={rp_w:4.1f} N): "
+            f"pitch={pitch_deg:+5.2f} deg (OF {c['pitch_deg']:+5.2f}, err={p_err:+.2f} deg) | "
+            f"heave={heave_mm:+6.2f} mm (OF {c['heave_mm']:+6.2f} mm)"
+        )
+    wib_total_s = time.perf_counter() - t0_wib
+
+    dp_rk = rk_results["w6_free"]["pitch_deg"] - rk_results["w6_lcg2589"]["pitch_deg"]
+    dp_wib = wib_results["w6_free"]["pitch_deg"] - wib_results["w6_lcg2589"]["pitch_deg"]
+    dp_of = float(cases[0]["pitch_deg"]) - float(cases[1]["pitch_deg"])
+    sens_ok = (dp_rk > 0.6) and (dp_wib > 0.6)
+    if not sens_ok:
+        failures.append(f"HB-6 LCG trim sensitivity too weak: rankine={dp_rk:+.2f}, wave_ib={dp_wib:+.2f} vs OF {dp_of:+.2f} deg")
+    print(f"  [{'PASS' if sens_ok else 'FAIL'}] LCG trim shift (w6_free -> w6_lcg2589): rankine {dp_rk:+.2f} deg, wave_ib {dp_wib:+.2f} deg vs OF {dp_of:+.2f} deg")
+
+    return {
+        "rankine": rk_results,
+        "wave_ib": wib_results,
+        "rankine_total_s": rk_total_s,
+        "wave_ib_total_s": wib_total_s,
+        "lcg_shift_deg": {"rankine": dp_rk, "wave_ib": dp_wib, "openfoam": dp_of},
+    }, failures
+
+
+# =============================================================================
+# HB-7: 3D Two-Phase VOF 2-DOF Seakeeping (`lam_seakeeping`, Apple Metal GPU)
+# =============================================================================
+
+HB_SK_SCHEDULE = "sk0_sdf_hull:1,sk2_mom_sa_predict:1,sk3_prgh_rhs_init:1,sk4_prgh_poisson:18,sk5_vof_vel_step:1"
+
+
+def _shifted_brick(brick: dict, lcg_m: float, vcg_m: float) -> dict:
+    b = dict(brick)
+    b["fine_origin"] = (
+        float(brick["fine_origin"][0]) - lcg_m,
+        float(brick["fine_origin"][1]),
+        float(brick["fine_origin"][2]) - vcg_m,
+    )
+    b["coarse_origin"] = (
+        float(brick["coarse_origin"][0]) - lcg_m,
+        float(brick["coarse_origin"][1]),
+        float(brick["coarse_origin"][2]) - vcg_m,
+    )
+    return b
+
+
+def _make_hb_seakeeping_metal_src(
+    nx: int, ny: int, nz: int, dx: float, water_depth: float, rho_scale: float, foil_tbl: list[dict],
+) -> str:
+    from run_seakeeping_waves import SK6_OUT_FLOATS, TAIL_FLOATS
+
+    n_cells = nx * ny * nz
+    state_floats = 13 * n_cells
+    in_floats = state_floats + TAIL_FLOATS
+    unique_stages, sched_pairs = parse_schedule(HB_SK_SCHEDULE)
+    sched_flat = [uidx for uidx, rep in sched_pairs for _ in range(rep)]
+    n_stages = len(unique_stages)
+    sk6_idx = n_stages
+    n_disp = len(sched_flat)
+
+    m_init_decls = "\n".join(f"extern void lam_mod_m_init_{i}(id<MTLDevice>);" for i in range(n_stages + 1))
+    m_enc_decls = "\n".join(
+        f"extern void lam_mod_m_encode_{i}(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);"
+        for i in range(n_stages)
+    )
+    m_red_decl = f"extern void lam_mod_m_reduce_{sk6_idx}(id<MTLDevice>, id<MTLCommandQueue>, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, float*, uint32_t*);"
+    m_stage_fns = ["lam_mod_craft_m_encode_0"] + [f"lam_mod_m_encode_{i}" for i in range(1, n_stages)]
+    m_init_calls = "\n        ".join(f"lam_mod_m_init_{i}(dev);" for i in range(n_stages + 1))
+
+    n_ft = len(foil_tbl)
+    ft_p = ", ".join(f"{r['hull_pitch_deg']:.4f}" for r in foil_tbl)
+    ft_l = ", ".join(f"{r['lift_N']:.4f}" for r in foil_tbl)
+    ft_d = ", ".join(f"{r['drag_foil_plus_strut_N']:.4f}" for r in foil_tbl)
+
+    return f"""#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+{m_init_decls}
+{m_enc_decls}
+extern void lam_mod_craft_m_init_0(id<MTLDevice>);
+extern void lam_mod_craft_m_0_load(id<MTLDevice>, const char*);
+extern void lam_mod_craft_m_encode_0(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
+{m_red_decl}
+
+typedef void (*lam_m_enc_fn_t)(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
+static lam_m_enc_fn_t kMFns[{n_stages}] = {{ {", ".join(m_stage_fns)} }};
+static const int kSchedule[{n_disp}] = {{ {", ".join(str(x) for x in sched_flat)} }};
+
+static const int kFoilN = {n_ft};
+static const double kFoilPitch[{n_ft}] = {{ {ft_p} }};
+static const double kFoilLift[{n_ft}]  = {{ {ft_l} }};
+static const double kFoilDrag[{n_ft}]  = {{ {ft_d} }};
+
+static void interp_foil(double pitch_deg, double* lift_full, double* drag_full) {{
+    if (pitch_deg <= kFoilPitch[0]) {{
+        double s = (pitch_deg - kFoilPitch[0]) / (kFoilPitch[1] - kFoilPitch[0]);
+        *lift_full = kFoilLift[0] + s * (kFoilLift[1] - kFoilLift[0]);
+        *drag_full = kFoilDrag[0] + s * (kFoilDrag[1] - kFoilDrag[0]);
+        return;
+    }}
+    if (pitch_deg >= kFoilPitch[kFoilN - 1]) {{
+        int n = kFoilN;
+        double s = (pitch_deg - kFoilPitch[n - 2]) / (kFoilPitch[n - 1] - kFoilPitch[n - 2]);
+        *lift_full = kFoilLift[n - 2] + s * (kFoilLift[n - 1] - kFoilLift[n - 2]);
+        *drag_full = kFoilDrag[n - 2] + s * (kFoilDrag[n - 1] - kFoilDrag[n - 2]);
+        return;
+    }}
+    for (int i = 0; i < kFoilN - 1; i++) {{
+        if (pitch_deg >= kFoilPitch[i] && pitch_deg <= kFoilPitch[i + 1]) {{
+            double s = (pitch_deg - kFoilPitch[i]) / (kFoilPitch[i + 1] - kFoilPitch[i]);
+            *lift_full = kFoilLift[i] + s * (kFoilLift[i + 1] - kFoilLift[i]);
+            *drag_full = kFoilDrag[i] + s * (kFoilDrag[i + 1] - kFoilDrag[i]);
+            return;
+        }}
+    }}
+    *lift_full = 0.0; *drag_full = 0.0;
+}}
+
+static float probe_eta(const float* buf, int ix, int iy) {{
+    float col = 0.0f;
+    int base = (ix * {ny} + iy) * {nz};
+    for (int iz = 1; iz < {nz} - 1; iz++) col += buf[(base + iz) * 13 + 0];
+    return col * (float){dx} - (float){water_depth};
+}}
+
+int main(int argc, char** argv) {{
+    @autoreleasepool {{
+        if (argc < 17) {{ fprintf(stderr, "args\\n"); return 1; }}
+        const char* in_path = argv[1];
+        const char* craft_path = argv[2];
+        int steps = atoi(argv[3]);
+        int dof_mask = atoi(argv[4]);
+        double mass_half = atof(argv[5]);
+        double I55_half = atof(argv[6]);
+        double omega_e = atof(argv[7]);
+        double gamma_r = atof(argv[8]);
+        double fz_tare = atof(argv[9]);
+        double my_ext_half = atof(argv[10]);
+        int ramp_steps = atoi(argv[11]);
+        int free_step = atoi(argv[12]);
+        double foil_scale = atof(argv[13]);
+        double foil_x_rel = atof(argv[14]);
+        double foil_z_rel = atof(argv[15]);
+        const char* trace_path = argv[16];
+
+        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        if (!dev) return 2;
+        {m_init_calls}
+        lam_mod_craft_m_init_0(dev);
+        lam_mod_craft_m_0_load(dev, craft_path);
+        id<MTLCommandQueue> q = [dev newCommandQueue];
+        id<MTLBuffer> fault_buf = [dev newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModeShared];
+        *(uint32_t*)[fault_buf contents] = 0u;
+
+        size_t bufBytes = (size_t){in_floats} * sizeof(float);
+        id<MTLBuffer> bufA = [dev newBufferWithLength:bufBytes options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufB = [dev newBufferWithLength:bufBytes options:MTLResourceStorageModeShared];
+        float* bA = (float*)[bufA contents];
+        float* bB = (float*)[bufB contents];
+        FILE* fi = fopen(in_path, "rb");
+        if (!fi || fread(bA, sizeof(float), {in_floats}, fi) != {in_floats}) return 3;
+        fclose(fi);
+        memcpy(bB + {state_floats}, bA + {state_floats}, {TAIL_FLOATS} * sizeof(float));
+
+        float* tailA = bA + {state_floats};
+        float* tailB = bB + {state_floats};
+        double dt = (double)tailA[3];
+        double u_inf = (double)tailA[5];
+        double w_amp_target = (double)tailA[9];
+        double z_cg = (double)tailA[23];
+        double z_cg0 = z_cg;
+        double pitch = 0.0, vz = 0.0, wy = 0.0, az_eff = 0.0, ay_eff = 0.0;
+        int clamp_hits = 0;
+
+        FILE* ft = fopen(trace_path, "w");
+        if (!ft) return 4;
+        fprintf(ft, "step,t,heave_m,pitch_deg,vz,wy,az,ay_deg,fx_half,fz_half,my_half,foil_L_full,foil_D_full,eta_up\\n");
+
+        struct timespec t0, t1;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        double gpu_ms = 0.0;
+        uint32_t flt = 0u;
+        int lag_init = 0;
+        double a_prev = 0.0, x1 = 0.0, x2 = 0.0;
+
+        for (int step = 0; step < steps; step++) {{
+            id<MTLCommandBuffer> cmd = nil;
+            id<MTLComputeCommandEncoder> enc = nil;
+            id<MTLBuffer> src = bufA;
+            id<MTLBuffer> dst = bufB;
+            for (int d = 0; d < {n_disp}; d++) {{
+                kMFns[kSchedule[d]](dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &flt);
+                id<MTLBuffer> tmp = src; src = dst; dst = tmp;
+            }}
+            if (enc != nil) {{ [enc endEncoding]; enc = nil; }}
+            if (cmd != nil) {{
+                [cmd commit];
+                [cmd waitUntilCompleted];
+                gpu_ms += (cmd.GPUEndTime - cmd.GPUStartTime) * 1e3;
+            }}
+            flt |= *(const uint32_t*)[fault_buf contents];
+            if (src != bufA) {{
+                id<MTLBuffer> tmp = bufA; bufA = bufB; bufB = tmp;
+                bA = (float*)[bufA contents]; bB = (float*)[bufB contents];
+                tailA = bA + {state_floats}; tailB = bB + {state_floats};
+            }}
+            float sk6[{SK6_OUT_FLOATS}] = {{0}};
+            lam_mod_m_reduce_{sk6_idx}(dev, q, fault_buf, {n_cells}, bufA, tailA, sk6, &flt);
+            if (flt != 0u) {{ fprintf(stderr, "FAULT step=%d flt=0x%x\\n", step + 1, flt); fclose(ft); return 10; }}
+
+            double t_next = (double)(step + 1) * dt;
+            double ramp = 1.0;
+            if (ramp_steps > 0 && (step + 1) < ramp_steps) {{
+                ramp = 0.5 * (1.0 - cos(3.14159265358979323846 * (double)(step + 1) / (double)ramp_steps));
+            }}
+            double foil_L_full = 0.0, foil_D_full = 0.0;
+            double fz_foil_half = 0.0, my_foil_half = 0.0;
+            if (foil_scale > 0.0 && free_step >= 0 && step >= free_step) {{
+                double vz_foil = vz - wy * foil_x_rel;
+                double w_k = (double)tailA[10];
+                double w_om0 = (double)tailA[12];
+                double w_z = foil_z_rel + z_cg0;
+                double vz_wave = (w_amp_target > 0.0)
+                    ? (ramp * w_amp_target * w_om0 * exp(w_k * fmin(w_z, 0.0)) * sin(w_k * foil_x_rel - omega_e * t_next))
+                    : 0.0;
+                double d_alpha = (vz_wave - vz_foil) / fmax(u_inf, 0.5);
+                double pitch_qs = pitch * 57.29577951308232 + d_alpha * 57.29577951308232;
+                if (!lag_init) {{ lag_init = 1; a_prev = pitch_qs; x1 = 0.0; x2 = 0.0; }}
+                double beta = 2.0 * u_inf / 0.20;
+                double da = pitch_qs - a_prev;
+                x1 = x1 * exp(-0.0455 * beta * dt) + 0.165 * da * exp(-0.02275 * beta * dt);
+                x2 = x2 * exp(-0.30 * beta * dt) + 0.335 * da * exp(-0.15 * beta * dt);
+                a_prev = pitch_qs;
+                double pitch_eff = pitch_qs - x1 - x2;
+                interp_foil(pitch_eff, &foil_L_full, &foil_D_full);
+                foil_L_full *= foil_scale;
+                foil_D_full *= foil_scale;
+                double rs = (double){rho_scale};
+                double a_foil = az_eff - foil_x_rel * ay_eff;
+                double wave_eta = (w_amp_target > 0.0)
+                    ? (ramp * w_amp_target * cos(w_k * foil_x_rel - omega_e * t_next))
+                    : 0.0;
+                double a_fluid = -(w_om0 * w_om0) * exp(w_k * fmin(w_z, 0.0)) * wave_eta;
+                double f_added_half = 28.7 * foil_scale * rs * (a_fluid - a_foil);
+                fz_foil_half = 0.5 * foil_L_full * rs + f_added_half;
+                double fx_foil_half = 0.5 * foil_D_full * rs;
+                my_foil_half = foil_z_rel * fx_foil_half - foil_x_rel * fz_foil_half;
+            }}
+
+            if (free_step >= 0 && step >= free_step) {{
+                if (dof_mask & 4) {{
+                    double fz_net = (double)sk6[4] + fz_foil_half - fz_tare;
+                    double a_raw = fz_net / mass_half;
+                    az_eff = gamma_r * a_raw + (1.0 - gamma_r) * az_eff;
+                    double vz_new = vz + dt * az_eff;
+                    z_cg += 0.5 * dt * (vz + vz_new);
+                    vz = vz_new;
+                    if (z_cg - z_cg0 > 0.65) {{ z_cg = z_cg0 + 0.65; if (vz > 0) vz = 0; clamp_hits++; }}
+                    if (z_cg - z_cg0 < -0.65) {{ z_cg = z_cg0 - 0.65; if (vz < 0) vz = 0; clamp_hits++; }}
+                }}
+                if (dof_mask & 16) {{
+                    double my_net = (double)sk6[6] + my_foil_half + my_ext_half;
+                    double al_raw = my_net / I55_half;
+                    ay_eff = gamma_r * al_raw + (1.0 - gamma_r) * ay_eff;
+                    double wy_new = wy + dt * ay_eff;
+                    pitch += 0.5 * dt * (wy + wy_new);
+                    wy = wy_new;
+                    if (pitch > 0.785) {{ pitch = 0.785; if (wy > 0) wy = 0; clamp_hits++; }}
+                    if (pitch < -0.785) {{ pitch = -0.785; if (wy < 0) wy = 0; clamp_hits++; }}
+                }}
+            }}
+
+            float vals[34];
+            memcpy(vals, tailA, 34 * sizeof(float));
+            vals[9]  = (float)(w_amp_target * ramp);
+            vals[13] = (float)(omega_e * t_next);
+            vals[23] = (float)z_cg;
+            vals[24] = (float)cos(0.5 * pitch);
+            vals[25] = 0.0f;
+            vals[26] = (float)sin(0.5 * pitch);
+            vals[27] = 0.0f;
+            vals[30] = (float)vz;
+            vals[32] = (float)wy;
+            memcpy(tailA, vals, 34 * sizeof(float));
+            memcpy(tailB, vals, 34 * sizeof(float));
+
+            float eta_up = probe_eta(bA, 38, 12);
+            fprintf(ft, "%d,%.5f,%.6f,%.5f,%.5f,%.5f,%.5f,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.5f\\n",
+                step + 1, t_next, z_cg - z_cg0, pitch * 57.29577951308232, vz, wy,
+                az_eff, ay_eff * 57.29577951308232, sk6[2], sk6[4], sk6[6],
+                foil_L_full, foil_D_full, eta_up);
+        }}
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        fclose(ft);
+        double wall_ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) * 1e-6;
+        printf("steps=%d wall_ms=%.1f gpu_ms=%.1f ms_per_step=%.2f MCUPS=%.1f clamp_hits=%d fault=0x%x\\n",
+            steps, wall_ms, gpu_ms, wall_ms / steps, ((double){n_cells} * steps) / (wall_ms * 1e3), clamp_hits, flt);
+        return 0;
+    }}
+}}
+"""
+
+
+def run_seakeeping(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple[dict, list[str]]:
+    print("\n=== HB-7: Hummingbird 2-DOF Calm Trim & Regular Head-Wave Seakeeping (`lam_seakeeping`, Metal GPU) ===")
+    import irregular_sea
+    from run_seakeeping_waves import CORPUS, TAIL_FLOATS, compile_craft_sk0_module, write_craft_bin
+
+    brick_base = os.path.join(BRICKS_DIR, "hummingbird")
+    if not os.path.exists(brick_base + ".json"):
+        raise RuntimeError(f"Missing baked brick {brick_base}.json")
+    brick_raw = read_two_level_brick_laminate(brick_base)
+    foil_tbl = hb["isolated_foil_rans"]["cfd_adjusted_table_full_boat"]
+
+    dx, dt = 0.10, 0.005
+    nx, ny, nz = 176, 32, 36
+    n_cells = nx * ny * nz
+    water_depth = 24 * dx
+    x_min, y_min, z_min = -6.55, -0.05, -water_depth - 0.5 * dx
+    eps_sdf = 0.85 * dx
+
+    rho_sim = 1000.0
+    rho_of = float(hb["provenance"]["fluid"]["water_rho_kg_m3"])
+    rho_scale = rho_sim / rho_of
+    g = float(hb["provenance"]["fluid"]["gravity_m_s2"])
+    L = float(hb["L_m"])
+    B = float(hb["B_demihull_wl_m"])
+    T = float(hb["T_m"])
+    F = float(hb["freeboard_m"])
+    demi_off = 0.5 * float(hb["spacing_m"])
+    p = hb["particulars"]
+    vcg = float(p["VCG_m"])
+    lcb_ref = float(p["LCB_m"])
+    mass_half = 0.5 * float(p["mass_openfoam_kg"]) * rho_scale
+    i55_half = 0.5 * float(p["Iyy_assumed_kg_m2"]) * rho_scale
+    weight_half = mass_half * g
+
+    # Cache compiled Metal binary across runs with source-digest verification
+    bdir = user_work_dir("lam_hb_seakeeping_176x32x36")
+    host_bin = os.path.join(bdir, "hb_sk_metal")
+    digest = compute_source_digest(
+        lam_bin, CORPUS, f"hb_seakeeping:{nx}x{ny}x{nz}:{HB_SK_SCHEDULE}",
+        extra_files=[os.path.abspath(__file__), os.path.join(ROOT, "scripts", "run_seakeeping_waves.py")],
+    )
+    need_build = True
+    if os.path.isfile(host_bin):
+        try:
+            verify_work_digest(bdir, digest, context="hb_seakeeping")
+            need_build = False
+        except Exception:
+            need_build = True
+    if need_build:
+        sk0_dir = os.path.join(bdir, "sk0")
+        st_dir = os.path.join(bdir, "stages")
+        sk0_info = compile_craft_sk0_module(lam_bin, n_cells, sk0_dir)
+        unique_stages, _ = parse_schedule(HB_SK_SCHEDULE)
+        mod_info = compile_kernel_modules(lam_bin, CORPUS, unique_stages + ["sk6_forces_moments"], n_cells, st_dir)
+        host_m = os.path.join(bdir, "hb_sk_metal.m")
+        with open(host_m, "w", encoding="utf-8") as f:
+            f.write(_make_hb_seakeeping_metal_src(nx, ny, nz, dx, water_depth, rho_scale, foil_tbl))
+        subprocess.run(
+            [*_clang_cmd(), "-O3", "-ffp-contract=off", "-fobjc-arc", host_m,
+             *sk0_info["m_objs"], *mod_info["m_objs"],
+             "-framework", "Foundation", "-framework", "Metal", "-framework", "QuartzCore",
+             "-lm", "-o", host_bin],
+            check=True,
+        )
+        write_work_digest(bdir, digest, context="hb_seakeeping")
+
+    def _build_tank(path: str, w_amp: float, w_kx: float, w_om0: float, u_inf: float):
+        ix = np.arange(nx, dtype=np.float64)[:, None, None]
+        iy = np.arange(ny, dtype=np.float64)[None, :, None]
+        iz = np.arange(nz, dtype=np.float64)[None, None, :]
+        x = np.broadcast_to(x_min + ix * dx, (nx, ny, nz)).copy()
+        y = np.broadcast_to(y_min + iy * dx, (nx, ny, nz)).copy()
+        z = np.broadcast_to(z_min + iz * dx, (nx, ny, nz)).copy()
+        bc_x = np.zeros(nx, dtype=np.float64)
+        for i in range(nx):
+            if i <= 3:
+                bc_x[i] = 1.0
+            elif i <= 35:
+                bc_x[i] = ((36.0 - i) / 32.0) ** 2
+            elif i >= nx - 4:
+                bc_x[i] = -1.0
+            elif i >= nx - 40:
+                bc_x[i] = -(((i - (nx - 41.0)) / 37.0) ** 2)
+        bc = np.broadcast_to(bc_x[:, None, None], (nx, ny, nz)).copy()
+        bc[:, 0, :] = -1.25
+        bc[:, ny - 1, :] = -1.25
+        bc[:, :, 0] = -1.25
+        bc[:, :, nz - 1] = -2.00
+
+        fl = (bc > -1.125).astype(np.float64)
+        sp_out = fl * np.clip(-bc, 0.0, 1.0)
+        k_safe = max(abs(w_kx), 1e-4)
+        psi = w_kx * x
+        cp, sp = np.cos(psi), np.sin(psi)
+        eta = w_amp * cp + 0.5 * k_safe * (w_amp * w_amp) * (2.0 * cp * cp - 1.0)
+        a_wave = np.clip(0.5 + (eta - z) / dx, 0.0, 1.0)
+        a_calm = np.clip(0.5 - z / dx, 0.0, 1.0)
+        alpha = ((1.0 - sp_out) * a_wave + sp_out * a_calm) * fl
+
+        zw = np.minimum(z - eta, 0.0)
+        sz = np.clip(zw + water_depth, 0.0, water_depth)
+        kh_safe = max(k_safe * water_depth, 0.05)
+        ep = np.exp(k_safe * (sz - water_depth))
+        em = np.exp(-k_safe * (sz + water_depth))
+        e0 = math.exp(-2.0 * kh_safe)
+        du_w = w_amp * w_om0 * ((ep + em) / max(1.0 - e0, 1e-6)) * cp
+        w_w = w_amp * w_om0 * ((ep - em) / max(1.0 - e0, 1e-6)) * sp
+        p_w = a_wave * eta * ((ep + em) / (1.0 + e0)) * (rho_sim * g)
+
+        cells = np.zeros((nx, ny, nz, 13), dtype=np.float32)
+        cells[..., 0] = alpha
+        cells[..., 1] = 1e-5 * fl
+        cells[..., 3] = bc
+        cells[..., 4] = x
+        cells[..., 5] = y
+        cells[..., 6] = z
+        cells[..., 7] = (u_inf + (1.0 - sp_out) * du_w) * fl
+        cells[..., 9] = ((1.0 - sp_out) * w_w) * fl
+        cells[..., 10] = ((1.0 - sp_out) * p_w) * fl
+        cells[..., 11] = cells[..., 10]
+        cells[bc < -1.75, 7] = u_inf
+
+        cfg31 = [
+            dt, dx, u_inf, 1.0, 0.78, 0.42,
+            w_amp, w_kx, 0.0, w_om0, 0.0, water_depth,
+            L, B, T, F, 0.0, eps_sdf,
+            0.0, 0.0, vcg, 1.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ]
+        tail = np.array(
+            [float(nx), float(ny), float(nz)] + [float(v0) for v0 in cfg31] + irregular_sea.sea_tail_floats(None),
+            dtype=np.float32,
+        )
+        assert tail.shape[0] == TAIL_FLOATS
+        with open(path, "wb") as fh:
+            cells.ravel().tofile(fh)
+            tail.tofile(fh)
+
+    def _run_case(in_bin, cr_bin, steps, dof_mask, omega_e, fz_tare, my_ext_half, ramp, free_step, foil_scale, fx_rel, fz_rel, tr_csv):
+        res = subprocess.run(
+            [host_bin, in_bin, cr_bin, str(steps), str(dof_mask), str(mass_half), str(i55_half),
+             str(omega_e), "0.85", str(fz_tare), str(my_ext_half), str(ramp), str(free_step),
+             str(foil_scale), str(fx_rel), str(fz_rel), tr_csv],
+            check=True, capture_output=True, text=True,
+        )
+        kv = {}
+        for tok in res.stdout.strip().split():
+            if "=" in tok:
+                k0, v0 = tok.split("=", 1)
+                kv[k0] = v0
+        rows = list(csv.DictReader(open(tr_csv, encoding="utf-8")))
+        return rows, kv
+
+    # 7.0 Rest hydrostatics calibration at LCG = LCB
+    in_rest = os.path.join(work_dir, "sk_rest.bin")
+    cr_lcb = os.path.join(work_dir, "sk_craft_lcb.bin")
+    write_craft_bin(cr_lcb, _shifted_brick(brick_raw, lcb_ref, vcg), foils=None, demi_off=demi_off)
+    _build_tank(in_rest, w_amp=0.0, w_kx=0.7, w_om0=2.6, u_inf=0.0)
+    r_rest, _ = _run_case(in_rest, cr_lcb, 2, 0, 0.0, weight_half, 0.0, 0, 999, 0.0, 0.0, 0.0, os.path.join(work_dir, "sk_rest.csv"))
+    fz_rest = float(r_rest[0]["fz_half"])
+    my_rest = float(r_rest[0]["my_half"])
+
+    U = 6.0
+    in_calm = os.path.join(work_dir, "sk_calm.bin")
+    _build_tank(in_calm, w_amp=0.0, w_kx=0.7, w_om0=2.6, u_inf=U)
+
+    # 7a. Calm 2-DOF (w6_free and w6_fwd_T400)
+    of_free = hb["calm_water_openfoam"]["bare_hull_free_2dof"][0]
+    of_fwd = hb["calm_water_openfoam"]["bare_hull_free_2dof"][2]
+    r_cfree, kv_cf = _run_case(in_calm, cr_lcb, 800, 20, 0.0, fz_rest, -my_rest, 0, 20, 0.0, 0.0, 0.0, os.path.join(work_dir, "sk_cfree.csv"))
+    p_cfree = float(np.mean([float(r["pitch_deg"]) for r in r_cfree[-200:]]))
+    h_cfree = float(np.mean([float(r["heave_m"]) for r in r_cfree[-200:]])) * 1000.0
+
+    lcg_fwd = float(of_fwd["lcg_m"])
+    cr_fwd = os.path.join(work_dir, "sk_craft_fwd.bin")
+    write_craft_bin(cr_fwd, _shifted_brick(brick_raw, lcg_fwd, vcg), foils=None, demi_off=demi_off)
+    my_t400_half = 0.5 * (400.0 * (vcg - (-0.40)) - 15.0 * (vcg - (-0.15))) * rho_scale
+    r_cfwd, kv_cfwd = _run_case(in_calm, cr_fwd, 800, 20, 0.0, fz_rest, my_t400_half - my_rest, 0, 20, 0.0, 0.0, 0.0, os.path.join(work_dir, "sk_cfwd.csv"))
+    p_cfwd = float(np.mean([float(r["pitch_deg"]) for r in r_cfwd[-200:]]))
+    h_cfwd = float(np.mean([float(r["heave_m"]) for r in r_cfwd[-200:]])) * 1000.0
+    fx_calm_full = float(np.mean([float(r["fx_half"]) for r in r_cfwd[-200:]])) * 2.0 / rho_scale
+
+    # 7b & 7c. Regular head waves (H = 0.36 m, T = 2.4 s, lambda = 8.993 m, U = 6.0 m/s)
+    wc = hb["head_waves_openfoam"]["wave_condition"]
+    w_amp = float(wc["amplitude_A_m"])
+    w_k = 2.0 * math.pi / float(wc["wavelength_m"])
+    w_om0 = math.sqrt(g * w_k * math.tanh(w_k * water_depth))
+    w_ome = w_om0 + w_k * U
+    T_e = 2.0 * math.pi / w_ome
+    in_wv = os.path.join(work_dir, "sk_wv.bin")
+    _build_tank(in_wv, w_amp=w_amp, w_kx=w_k, w_om0=w_om0, u_inf=U)
+
+    def _wave_stats(rows: list[dict], kv: dict) -> dict:
+        t = np.array([float(r["t"]) for r in rows])
+        z_mm = np.array([float(r["heave_m"]) * 1000.0 for r in rows])
+        p_deg = np.array([float(r["pitch_deg"]) for r in rows])
+        az_g = np.array([float(r["az"]) / g for r in rows])
+        fx_full = np.array([float(r["fx_half"]) * 2.0 / rho_scale for r in rows])
+        t_end = float(t[-1])
+        t_start = t_end - 4.0 * T_e
+        m = t >= t_start
+        h_p2ps, p_p2ps = [], []
+        for k in range(4):
+            mk = (t >= t_start + k * T_e) & (t < t_start + (k + 1) * T_e)
+            h_p2ps.append(float(np.max(z_mm[mk]) - np.min(z_mm[mk])))
+            p_p2ps.append(float(np.max(p_deg[mk]) - np.min(p_deg[mk])))
+        h_p2p = float(np.mean(h_p2ps))
+        p_p2p = float(np.mean(p_p2ps))
+        return {
+            "heave_p2p_mm": h_p2p,
+            "heave_rao": h_p2p / (2000.0 * w_amp),
+            "pitch_p2p_deg": p_p2p,
+            "pitch_rao_slope": math.radians(0.5 * p_p2p) / (w_k * w_amp),
+            "pitch_mean_deg": float(np.mean(p_deg[m])),
+            "com_az_rms_g": float(np.sqrt(np.mean(az_g[m] ** 2))),
+            "com_az_peak_g": float(np.max(np.abs(az_g[m]))),
+            "Fx_hull_mean_N": float(np.mean(fx_full[m])),
+            "added_res_N": float(np.mean(fx_full[m])) - fx_calm_full,
+            "clamp_hits": int(kv.get("clamp_hits", "0")),
+            "ms_per_step": float(kv.get("ms_per_step", "0")),
+            "mcups": float(kv.get("MCUPS", "0")),
+            "wall_s": float(kv.get("wall_ms", "0")) / 1000.0,
+        }
+
+    r_wbare, kv_wb = _run_case(in_wv, cr_fwd, 1600, 20, w_ome, fz_rest, my_t400_half - my_rest, 200, 10, 0.0, 0.0, 0.0, os.path.join(work_dir, "sk_wbare.csv"))
+    st_bare = _wave_stats(r_wbare, kv_wb)
+
+    of_foil = hb["head_waves_openfoam"]["foil_stabilized_fine_2dof"]
+    lcg_foil = float(of_foil["lcg_m"])
+    cr_foil = os.path.join(work_dir, "sk_craft_foil.bin")
+    write_craft_bin(cr_foil, _shifted_brick(brick_raw, lcg_foil, vcg), foils=None, demi_off=demi_off)
+    r_wfoil, kv_wf = _run_case(
+        in_wv, cr_foil, 1600, 20, w_ome, fz_rest, my_t400_half - my_rest, 200, 10,
+        1.0, 4.797 - lcg_foil, -0.79 - vcg, os.path.join(work_dir, "sk_wfoil.csv"),
+    )
+    st_foil = _wave_stats(r_wfoil, kv_wf)
+
+    of_bare = hb["head_waves_openfoam"]["bare_hull_2dof"]
+    of_bare_az = float(of_bare["window_C_3cycles_8.40_11.17s"]["com_az_rms_g"])
+    of_foil_az = 0.48  # wv_foil_x100_t13 coarse reference (Ventus 5.36M = 0.507 g)
+
+    b = bounds.get("seakeeping", {})
+    failures: list[str] = []
+
+    err_cfree = p_cfree - float(of_free["pitch_deg"])
+    rel_h_bare = (st_bare["heave_rao"] - float(of_bare["heave_rao"])) / float(of_bare["heave_rao"])
+    rel_p_bare = (st_bare["pitch_rao_slope"] - float(of_bare["pitch_rao_slope"])) / float(of_bare["pitch_rao_slope"])
+    rel_az_bare = (st_bare["com_az_rms_g"] - of_bare_az) / of_bare_az
+    rel_aw_bare = (st_bare["added_res_N"] - float(of_bare["added_resistance_hull_N"])) / float(of_bare["added_resistance_hull_N"])
+    pitch_red = 1.0 - st_foil["pitch_p2p_deg"] / max(st_bare["pitch_p2p_deg"], 1e-6)
+    err_pm_foil = st_foil["pitch_mean_deg"] - float(of_foil["pitch_mean_deg"])
+    rel_az_foil = (st_foil["com_az_rms_g"] - of_foil_az) / of_foil_az
+
+    ok_calm = abs(err_cfree) <= float(b.get("calm_w6_free_pitch_err_deg_max", 0.60)) and int(kv_cf.get("clamp_hits", "0")) == 0
+    ok_bare = (
+        st_bare["clamp_hits"] == 0
+        and abs(rel_h_bare) <= float(b.get("bare_heave_rao_rel_max", 0.15))
+        and abs(rel_p_bare) <= float(b.get("bare_pitch_rao_rel_max", 0.15))
+        and abs(rel_az_bare) <= float(b.get("bare_com_az_rms_rel_max", 0.15))
+        and abs(rel_aw_bare) <= float(b.get("bare_added_res_rel_max", 0.25))
+    )
+    ok_foil = (
+        st_foil["clamp_hits"] == 0
+        and pitch_red >= float(b.get("foil_pitch_reduction_min", 0.50))
+        and abs(err_pm_foil) <= float(b.get("foil_pitch_mean_err_deg_max", 0.40))
+        and abs(rel_az_foil) <= float(b.get("foil_com_az_rms_rel_max", 0.20))
+    )
+    if not ok_calm:
+        failures.append(f"HB-7a calm 2-DOF w6_free: pitch={p_cfree:+.2f} deg vs OF {of_free['pitch_deg']:+.2f} deg")
+    if not ok_bare:
+        failures.append(
+            f"HB-7b bare head waves: heave_rao={st_bare['heave_rao']:.3f} ({rel_h_bare:+.1%}), "
+            f"pitch_rao={st_bare['pitch_rao_slope']:.3f} ({rel_p_bare:+.1%}), "
+            f"az_rms={st_bare['com_az_rms_g']:.3f}g ({rel_az_bare:+.1%}), dFx={st_bare['added_res_N']:+.1f}N ({rel_aw_bare:+.1%}), "
+            f"clamp={st_bare['clamp_hits']}"
+        )
+    if not ok_foil:
+        failures.append(
+            f"HB-7c foil head waves: pitch_red={pitch_red:.1%}, pitch_mean={st_foil['pitch_mean_deg']:+.2f} deg, "
+            f"az_rms={st_foil['com_az_rms_g']:.3f}g ({rel_az_foil:+.1%}), clamp={st_foil['clamp_hits']}"
+        )
+
+    print(
+        f"  [{'PASS' if ok_calm else 'FAIL'}] HB-7a Calm 2-DOF ({nx}x{ny}x{nz}, dx={dx}m): "
+        f"w6_free pitch={p_cfree:+.2f} deg (OF {of_free['pitch_deg']:+.2f}) | "
+        f"w6_fwd_T400 pitch={p_cfwd:+.2f} deg (OF {of_fwd['pitch_deg']:+.2f})"
+    )
+    print(
+        f"  [{'PASS' if ok_bare else 'FAIL'}] HB-7b Bare hull head waves ({st_bare['wall_s']:.2f}s, {st_bare['mcups']:.0f} MCUPS, clamp={st_bare['clamp_hits']}): "
+        f"heave={st_bare['heave_p2p_mm']:.1f} mm (RAO {st_bare['heave_rao']:.3f}, {rel_h_bare:+.1%} vs OF {of_bare['heave_rao']:.3f}) | "
+        f"pitch={st_bare['pitch_p2p_deg']:.2f} deg (RAO {st_bare['pitch_rao_slope']:.3f}, {rel_p_bare:+.1%} vs OF {of_bare['pitch_rao_slope']:.3f})"
+    )
+    print(
+        f"         CoM az_rms={st_bare['com_az_rms_g']:.3f} g ({rel_az_bare:+.1%} vs OF {of_bare_az:.3f} g), "
+        f"peak={st_bare['com_az_peak_g']:.2f} g | added_res={st_bare['added_res_N']:+.1f} N ({rel_aw_bare:+.1%} vs OF +{of_bare['added_resistance_hull_N']:.1f} N)"
+    )
+    print(
+        f"  [{'PASS' if ok_foil else 'FAIL'}] HB-7c Foil-stabilized head waves ({st_foil['wall_s']:.2f}s, {st_foil['mcups']:.0f} MCUPS, clamp={st_foil['clamp_hits']}): "
+        f"heave={st_foil['heave_p2p_mm']:.1f} mm (OF {of_foil['heave_p2p_mm']:.1f}) | "
+        f"pitch={st_foil['pitch_p2p_deg']:.2f} deg (-{pitch_red*100:.0f}%, OF {of_foil['pitch_p2p_deg']:.2f} deg) | "
+        f"mean={st_foil['pitch_mean_deg']:+.2f} deg (OF {of_foil['pitch_mean_deg']:+.2f}) | "
+        f"CoM az_rms={st_foil['com_az_rms_g']:.3f} g (OF {of_foil_az:.2f} g)"
+    )
+    return {
+        "dims": [nx, ny, nz],
+        "dx_m": dx,
+        "dt_s": dt,
+        "T_e_s": T_e,
+        "calm_2dof": {
+            "w6_free_pitch_deg": p_cfree,
+            "w6_free_heave_mm": h_cfree,
+            "w6_fwd_T400_pitch_deg": p_cfwd,
+            "w6_fwd_T400_heave_mm": h_cfwd,
+            "w6_fwd_T400_Fx_full_N": fx_calm_full,
+        },
+        "bare_hull_waves": st_bare,
+        "foil_waves": st_foil,
+        "pitch_reduction_frac": pitch_red,
+    }, failures
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--backend", choices=["c", "metal"], default="c", help="Backend for HB-1..4 (default: c)")
+    ap.add_argument("--backend", choices=["c", "metal"], default="c", help="Backend for HB-1..4,6 (default: c)")
     ap.add_argument(
         "--only",
-        default="hydro,kochin,rankine,wave_ib",
-        help="Comma-separated suites to run: hydro,kochin,rankine,wave_ib,interfoam",
+        default="hydro,kochin,rankine,wave_ib,trim2dof",
+        help="Comma-separated suites to run: hydro,kochin,rankine,wave_ib,interfoam,trim2dof,seakeeping",
     )
-    ap.add_argument("--all", action="store_true", help="Run all suites including GPU interfoam (HB-5)")
+    ap.add_argument("--all", action="store_true", help="Run all suites HB-1..7 including GPU interfoam & seakeeping")
     ap.add_argument("--json-out", default="", help="Optional path to write structured JSON results")
     args = ap.parse_args()
 
-    only = {"hydro", "kochin", "rankine", "wave_ib", "interfoam"} if args.all else {s.strip() for s in args.only.split(",") if s.strip()}
+    only = (
+        {"hydro", "kochin", "rankine", "wave_ib", "interfoam", "trim2dof", "seakeeping"}
+        if args.all
+        else {s.strip() for s in args.only.split(",") if s.strip()}
+    )
     hb = load_hummingbird_data()
     bounds = load_hb_bounds()
     lam_bin = find_lam_bin(ROOT)
@@ -668,6 +1546,14 @@ def main() -> int:
         if "interfoam" in only:
             res, fl = run_interfoam(lam_bin, work_dir, hb, bounds)
             summary["suites"]["interfoam"] = res
+            all_failures.extend(fl)
+        if "trim2dof" in only:
+            res, fl = run_trim2dof(cache, rcache, lam_bin, work_dir, hb, bounds, args.backend)
+            summary["suites"]["trim2dof"] = res
+            all_failures.extend(fl)
+        if "seakeeping" in only:
+            res, fl = run_seakeeping(lam_bin, work_dir, hb, bounds)
+            summary["suites"]["seakeeping"] = res
             all_failures.extend(fl)
 
     if args.json_out:
