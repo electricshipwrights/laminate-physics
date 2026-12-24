@@ -6,7 +6,8 @@
 //   SkCell = (((Complex(alpha, nuT), bc), Complex(phi, chi)), (pos, (vel, (Vec3(pRgh, pPrev, rhs), open))))
 //   - `phi`:  signed distance to craft surface in meters (> 0 fluid, <= 0 solid)
 //   - `chi`:  smooth cut-cell solid volume fraction in [0, 1] (`sdfSmoothstepChi(phi, epsSdf) * isFluidDomOf(bc)`)
-//   - `open`: 5x5 sampled open-area fractions of the cell's east faces in x, y and z (set each step by `sk0*`)
+//   - `open`: 5x5 sampled open-area fractions of the cell's east faces in x, y and z (set each step by `sk0*`).
+//     Tank-wall cells store them too, so `sk6` knows which part of a wall face the craft covers.
 package cfd.seakeeping
 
 import stdlib.core.*
@@ -388,7 +389,7 @@ def sk0SdfHullCellWithRot(c, yNext, cfg, rotT) = {
   val phi = hullSdfPhiBody(rotT.mulVec(pos - cg), cfg)
   val flDom = isFluidDomOf(bc)
   val chiNew = skSmoothstepChi(phi, epsSdf) * flDom
-  val openNew = if (flDom <= 0.5 || phi >= 1.25 * dx) {
+  val openNew = if (isAtmOf(bc) > 0.5 || phi >= 1.25 * dx) {
     Vec3(1.0, 1.0, 1.0)
   } else if (phi <= -1.25 * dx) {
     Vec3(0.0, 0.0, 0.0)
@@ -877,11 +878,17 @@ def sk6AlphaEffCell(c, nbr6, dx) = {
   select(phi > -0.45 * dx, alpha, aSolid)
 }
 
+// Water-side opening of the face between cells `cL` and `cR`. A tank-wall face (`nb` is the wall neighbor) keeps the
+// part the craft leaves uncovered, so that wall pressure is not mistaken for a force on the craft.
+def sk6WetFace(cL, cR, nb, dx, ax) =
+  skFaceOpenP(cL, cR, dx, ax) + (1.0 - notWallOf(nb._1._1._2)) * skOpen(cL, ax)
+
 // Solver-consistent 6-DOF cut-cell hydrodynamic wrench matching `if6SdfForceCell` and `sk5AxisVel`:
 //   - exact Newton's 3rd law FVM-telescoping pressure force (`dOpCraftX/Y * (pRgh - rho * gz)` and `dOpCraftZ * pRgh`),
 //   - exact `z_ref`-invariant waterplane interface jump (`opBlockZp * gzf * (rhoEffZp - rhoEffC)`),
 //   - smooth-`chi` Archimedes buoyancy (`rhoEffC * g * chi * dv`),
 //   - exact Newton's 3rd law Spalding wall-shear friction (`rho * uTau^2 * dArea * tHat`).
+// Only wetted surface counts: where the craft touches a tank wall, no water pushes on the contact area.
 def sk6ForceCell(c, nbr6, aEffC, aEffZp, cfg) = {
   val bc = c._1._1._2
   val zeroV = Vec3(0.0, 0.0, 0.0)
@@ -911,9 +918,9 @@ def sk6ForceCell(c, nbr6, aEffC, aEffZp, cfg) = {
     val opZp = skFaceOpenP(c, zp, dx, 2)
     val opTankZp = nsC * notWallOf(zp._1._1._2)
     val opBlockZp = opTankZp - opZp
-    val dOpCraftX = (skFaceOpenP(xm, c, dx, 0) - skFaceOpenP(c, xp, dx, 0)) - (notWallOf(xm._1._1._2) - notWallOf(xp._1._1._2)) * nsC
-    val dOpCraftY = (skFaceOpenP(ym, c, dx, 1) - skFaceOpenP(c, yp, dx, 1)) - (notWallOf(ym._1._1._2) - notWallOf(yp._1._1._2)) * nsC
-    val dOpCraftZ = (skFaceOpenP(zm, c, dx, 2) - opZp) - (notWallOf(zm._1._1._2) - notWallOf(zp._1._1._2)) * nsC
+    val dOpCraftX = sk6WetFace(xm, c, xm, dx, 0) - sk6WetFace(c, xp, xp, dx, 0)
+    val dOpCraftY = sk6WetFace(ym, c, ym, dx, 1) - sk6WetFace(c, yp, yp, dx, 1)
+    val dOpCraftZ = sk6WetFace(zm, c, zm, dx, 2) - sk6WetFace(c, zp, zp, dx, 2)
 
     val fxPres = flAct * area * dOpCraftX * (pRgh - rhoC * gz)
     val fyPres = flAct * area * dOpCraftY * (pRgh - rhoC * gz)
@@ -924,12 +931,18 @@ def sk6ForceCell(c, nbr6, aEffC, aEffZp, cfg) = {
     val gzfZp = 0.5 * (gz + gzOf(zp._2._1.z))
     val fzIface = area * opBlockZp * gzfZp * (rhoEffZp - rhoEffC)
     val fzBuoy = rhoEffC * 9.81 * chi * dv
+    // `fzBuoy` assumes water all around the craft, so remove the hydrostatic push on faces against the tank floor or lid.
+    // An inactive cell counts as fully covering the wall, as in `fzDyn`.
+    val coverZm = (1.0 - notWallOf(zm._1._1._2)) * (1.0 - flAct * skOpen(zm, 2))
+    val coverZp = (1.0 - notWallOf(zp._1._1._2)) * (1.0 - flAct * skOpen(c, 2))
+    val gzFloor = 0.5 * (gz + gzOf(zm._2._1.z))
+    val fzContact = area * rhoEffC * (coverZm * gzFloor - coverZp * gzfZp)
 
     val nuMol = muOf(alpha) / rhoC
     val (utNut, (dArea, (_, tHat))) = skSpaldingWall(c, nbr6, cfg, nuMol)
     val dfShear = tHat * (rhoC * utNut.re.sq * dArea)
 
-    val dfVal = Vec3(fxPres, fyPres, fzDyn + fzIface + fzBuoy) + dfShear
+    val dfVal = Vec3(fxPres, fyPres, fzDyn + fzIface + fzBuoy + fzContact) + dfShear
     val cg = cfg._2._2._1._1
     val dmVal = (pos - cg).cross(dfVal)
     (Complex(waterVol, mixKe), (dfVal, dmVal))

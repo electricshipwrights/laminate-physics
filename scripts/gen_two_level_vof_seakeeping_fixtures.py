@@ -284,7 +284,7 @@ def build_sk0_two_level_tests(existing_sk_probs):
             phi, _ = sample_two_level_brick_py(b32, cg, (0.0, 0.0, 0.0), rot_t32, demi32, pos)
             is_fluid = 1.0 if bc > -1.125 else 0.0
             chi_new = smoothstep_chi(phi, eps_sdf) * is_fluid
-            if is_fluid <= 0.5 or phi >= 1.05 * dx:
+            if bc < -1.75 or phi >= 1.05 * dx:
                 op = (1.0, 1.0, 1.0)
             elif phi <= -1.05 * dx:
                 op = (0.0, 0.0, 0.0)
@@ -415,7 +415,7 @@ def build_sk0_two_level_craft_tests(existing_sk_problems: list[dict]) -> dict:
         chi_hull = smoothstep_chi(phi_hull, eps_sdf) * is_fluid
         if abs(chi_craft - chi_hull) > 1e-3:
             n_foil_changed += 1
-        if is_fluid <= 0.5 or phi_craft >= 1.05 * dx:
+        if bc < -1.75 or phi_craft >= 1.05 * dx:
             op = (1.0, 1.0, 1.0)
         elif phi_craft <= -1.05 * dx:
             op = (0.0, 0.0, 0.0)

@@ -257,8 +257,7 @@ def hull_sdf_chi_py(x, y, z, cfg):
 
 def sample_hull_open_py(x, y, z, y_next, bc, phi, cfg):
     dx = cfg[1]
-    fl_dom = is_fluid_dom_of(bc)
-    if fl_dom <= 0.5 or phi >= 1.25 * dx:
+    if is_atm_of(bc) > 0.5 or phi >= 1.25 * dx:
         return (1.0, 1.0, 1.0)
     if phi <= -1.25 * dx:
         return (0.0, 0.0, 0.0)
@@ -282,8 +281,7 @@ def sample_hull_open_py(x, y, z, y_next, bc, phi, cfg):
 
 
 def sample_fn_open_py(pos, bc, phi, dx, phi_fn):
-    fl_dom = is_fluid_dom_of(bc)
-    if fl_dom <= 0.5 or phi >= 1.05 * dx:
+    if is_atm_of(bc) > 0.5 or phi >= 1.05 * dx:
         return (1.0, 1.0, 1.0)
     if phi <= -1.05 * dx:
         return (0.0, 0.0, 0.0)
@@ -1185,9 +1183,14 @@ def oracle_sk6_forces_moments(grid, dims, cfg):
         op_zp = sk_face_open_p(c, cp[2], dx, 2)
         op_tank_zp = ns_c * not_wall_of(cp[2][2])
         op_block_zp = op_tank_zp - op_zp
-        d_op_x = (sk_face_open_p(cm[0], c, dx, 0) - sk_face_open_p(c, cp[0], dx, 0)) - (not_wall_of(cm[0][2]) - not_wall_of(cp[0][2])) * ns_c
-        d_op_y = (sk_face_open_p(cm[1], c, dx, 1) - sk_face_open_p(c, cp[1], dx, 1)) - (not_wall_of(cm[1][2]) - not_wall_of(cp[1][2])) * ns_c
-        d_op_z = (sk_face_open_p(cm[2], c, dx, 2) - op_zp) - (not_wall_of(cm[2][2]) - not_wall_of(cp[2][2])) * ns_c
+        # Tank-wall faces keep the part the craft leaves uncovered, so wall pressure is not counted as craft force.
+        wall_m = [1.0 - not_wall_of(n[2]) for n in cm]
+        wall_p = [1.0 - not_wall_of(n[2]) for n in cp]
+        d_op_x, d_op_y, d_op_z = (
+            (sk_face_open_p(cm[ax], c, dx, ax) + wall_m[ax] * sk_open(cm[ax], ax))
+            - (sk_face_open_p(c, cp[ax], dx, ax) + wall_p[ax] * sk_open(c, ax))
+            for ax in range(3)
+        )
 
         fx_pres = fl_act * area * d_op_x * (p_rgh - rho_c * gz)
         fy_pres = fl_act * area * d_op_y * (p_rgh - rho_c * gz)
@@ -1198,13 +1201,18 @@ def oracle_sk6_forces_moments(grid, dims, cfg):
         gzf_zp = 0.5 * (gz + gz_of(cp[2][7]))
         fz_iface = area * op_block_zp * gzf_zp * (rho_eff_zp - rho_eff_c)
         fz_buoy = rho_eff_c * GRAV * chi * dv
+        # No water pushes on craft area resting on the tank floor or lid, but fz_buoy assumes water all around.
+        # An inactive cell counts as fully covering the wall, as in fz_dyn.
+        cover_zm = wall_m[2] * (1.0 - fl_act * sk_open(cm[2], 2))
+        cover_zp = wall_p[2] * (1.0 - fl_act * sk_open(c, 2))
+        fz_contact = area * rho_eff_c * (cover_zm * 0.5 * (gz + gz_of(cm[2][7])) - cover_zp * gzf_zp)
 
         nu_mol = mu_of(alpha) / rho_c
         u_tau, _, d_area, _, t_hat = sk_spalding_wall_py(c, cm, cp, cfg, nu_mol)
         shear_mag = rho_c * (u_tau * u_tau) * d_area
         dfx = fx_pres + t_hat[0] * shear_mag
         dfy = fy_pres + t_hat[1] * shear_mag
-        dfz = fz_dyn + fz_iface + fz_buoy + t_hat[2] * shear_mag
+        dfz = fz_dyn + fz_iface + fz_buoy + fz_contact + t_hat[2] * shear_mag
 
         rx, ry, rz = x - x_cg, y - y_cg, z - z_cg
         fx_tot += dfx
