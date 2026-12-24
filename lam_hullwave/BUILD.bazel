@@ -55,8 +55,23 @@ lam_corpus(
     c_timeout = "long",
 )
 
+lam_corpus(
+    name = "hullwave_steady",
+    lay = "hullwave_steady.lay",
+    problems = "problems_steady.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:vec",
+    ],
+    has_grad = False,
+    vm_size = "medium",
+    c_size = "large",
+    c_timeout = "long",
+)
+
 exports_files([
     "problems.json",
     "problems_rk4.json",
     "problems_coupled.json",
+    "problems_steady.json",
 ])

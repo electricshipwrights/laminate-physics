@@ -156,7 +156,7 @@ typedef struct {
     id<MTLBuffer> baMat, bkInv, bvy, bvyInv, bnuM;
     double last_forces[10];
     double t_asm_ms, t_mg_ms, t_sol_ms, t_fs_ms, t_frc_ms, t_kelv_ms;
-    int32_t n_evals;
+    int32_t n_evals, n_noconverge;
 } HwSteadyCtx;
 
 void* hw_ssim_create(
@@ -381,6 +381,7 @@ int hw_ssim_eval_and_precond(
         (__bridge void*)c->brhs, (__bridge void*)c->bphi, (__bridge void*)c->bsol_tmp
     };
     rc = k_sol_run(dp, qp, d_sol, b_sol, sc_sol, NULL);
+    if (rc & 0x10) c->n_noconverge += 1;
     if (rc & ~0x10) return 4100 + rc;
     memcpy([c->bphi contents], [c->bsol_tmp contents], (size_t)c->N * 4u);
     {
@@ -486,11 +487,11 @@ int hw_ssim_eval_and_precond(
     return 0;
 }
 
-void hw_ssim_get_timing(void* ptr, double* out7) {
+void hw_ssim_get_timing(void* ptr, double* out8) {
     HwSteadyCtx* c = (HwSteadyCtx*)ptr;
-    out7[0] = c->t_asm_ms; out7[1] = c->t_mg_ms; out7[2] = c->t_sol_ms;
-    out7[3] = c->t_fs_ms;  out7[4] = c->t_frc_ms; out7[5] = c->t_kelv_ms;
-    out7[6] = (double)c->n_evals;
+    out8[0] = c->t_asm_ms; out8[1] = c->t_mg_ms; out8[2] = c->t_sol_ms;
+    out8[3] = c->t_fs_ms;  out8[4] = c->t_frc_ms; out8[5] = c->t_kelv_ms;
+    out8[6] = (double)c->n_evals; out8[7] = (double)c->n_noconverge;
 }
 """
 
@@ -809,7 +810,7 @@ class MetalSteadySolver:
         )
 
     def get_timing(self):
-        tm = np.empty(7, dtype=np.float64)
+        tm = np.empty(8, dtype=np.float64)
         self.lib.hw_ssim_get_timing(self.ptr, tm.ctypes.data_as(ctypes.POINTER(ctypes.c_double)))
         return tm
 
@@ -1031,9 +1032,12 @@ def run_wigley_free_steady(lib: ctypes.CDLL, brick_h: float = 0.0025):
         f"(rms {res['rms0']:.2e} -> {res['rms']:.2e} m)"
     )
     print(
-        f"  >> Per eval ({ne:.0f} evals): asm={tm[0]/ne:.2f}ms mg={tm[1]/ne:.2f}ms sol={tm[2]/ne:.2f}ms "
+        f"  >> Per eval ({ne:.0f} evals, unconv_pcg={int(tm[7])}/{int(tm[6])}): asm={tm[0]/ne:.2f}ms mg={tm[1]/ne:.2f}ms sol={tm[2]/ne:.2f}ms "
         f"fs={tm[3]/ne:.2f}ms frc={tm[4]/ne:.2f}ms kelv={tm[5]/ne:.2f}ms"
     )
+    assert res["converged"], f"Free-trim Fn=0.30 did not converge (rms={res['rms']:.2e})"
+    assert 1.5e-3 <= Cw <= 2.3e-3, f"Free-trim C_w={Cw*1e3:.3f}e-3 out of expected range"
+    assert -7.0 <= res["z"] * 1e3 <= -3.0, f"Free-trim sinkage={res['z']*1e3:+.2f} mm out of expected range"
     return res
 
 
@@ -1092,18 +1096,32 @@ def run_kajitani_steady_sweep(lib: ctypes.CDLL, delta: float = 0.04, brick_h: fl
         Cw = res["R"] / (0.5 * RHO * U * U * S_wet)
         eta_max = float(np.max(np.abs(res["eta"]))) * 1e3
         ne = max(1.0, tm[6])
-        rows.append((fn, tank_cw, hw40, hw25, Cw * 1e3, res["iters"], res["wall_s"], sim.t_kelvin_build, res["z"] * 1e3, math.degrees(res["pitch"])))
+        n_nc = int(tm[7])
+        rows.append((
+            fn, tank_cw, hw40, hw25, Cw * 1e3, res["iters"], res["converged"],
+            res["wall_s"], sim.t_kelvin_build, res["rms"], n_nc, int(tm[6]),
+        ))
         trim_s = f" z={res['z']*1e3:+5.2f}mm pitch={math.degrees(res['pitch']):+5.2f}deg" if free_heave_pitch else ""
+        conv_s = "conv" if res["converged"] else "STALLED"
         print(
             f"  Fn={fn:.3f}: R={res['R']:.4f} N  C_w={Cw*1e3:5.2f}e-3 (Tank {tank_cw:4.2f}, {(Cw*1e3/tank_cw-1)*100:+5.1f}%)  "
-            f"|eta|={eta_max:4.1f}mm{trim_s}  iters={res['iters']:2d}  rms={res['rms0']:.1e}->{res['rms']:.1e}  "
-            f"solve={res['wall_s']:.2f}s (kelv_b={sim.t_kelvin_build:.2f}s, sol={tm[2]/ne:.1f}ms, kv={tm[5]/ne:.1f}ms)"
+            f"|eta|={eta_max:4.1f}mm{trim_s}  iters={res['iters']:2d} [{conv_s}]  rms={res['rms0']:.1e}->{res['rms']:.1e}  "
+            f"solve={res['wall_s']:.2f}s (kelv_b={sim.t_kelvin_build:.2f}s, sol={tm[2]/ne:.1f}ms, kv={tm[5]/ne:.1f}ms, unconv_pcg={n_nc}/{int(tm[6])})"
         )
 
-    print(f"\n  {'Fn':>6s} | {'Tank':>6s} | {'HW 40mm':>7s} | {'HW 25mm':>7s} | {'Steady CC':>9s} | {'vs Tank':>7s} | {'Iters':>5s} | {'Solve s':>7s}")
-    for fn, tank_cw, hw40, hw25, our_cw, iters, wall_s, _, _, _ in rows:
+    print(f"\n  {'Fn':>6s} | {'Tank':>6s} | {'HW 40mm':>7s} | {'HW 25mm':>7s} | {'Steady CC':>9s} | {'vs Tank':>7s} | {'Conv':>4s} | {'Iters':>5s} | {'Solve s':>7s} | {'UnconvPCG':>9s}")
+    for fn, tank_cw, hw40, hw25, our_cw, iters, conv, wall_s, _, rms, n_nc, n_ev in rows:
         h25s = f"{hw25:7.2f}" if not math.isnan(hw25) else "    n/a"
-        print(f"  {fn:6.3f} | {tank_cw:6.2f} | {hw40:7.2f} | {h25s} | {our_cw:9.2f} | {(our_cw/tank_cw-1)*100:+6.1f}% | {iters:5d} | {wall_s:7.2f}")
+        cs = "yes" if conv else "NO"
+        print(f"  {fn:6.3f} | {tank_cw:6.2f} | {hw40:7.2f} | {h25s} | {our_cw:9.2f} | {(our_cw/tank_cw-1)*100:+6.1f}% | {cs:>4s} | {iters:5d} | {wall_s:7.2f} | {n_nc:3d}/{n_ev:<5d}")
+        assert math.isfinite(our_cw) and our_cw > 0.0, f"Fn={fn:.3f} invalid C_w={our_cw}"
+        if delta >= 0.035:
+            assert conv, f"40mm Fn={fn:.3f} did not converge (rms={rms:.2e})"
+            rel_lim = 0.15 if free_heave_pitch else (0.10 if fn in (0.250, 0.289, 0.316, 0.354) else 0.22)
+        else:
+            assert conv or rms < 5e-4, f"25mm Fn={fn:.3f} diverged (rms={rms:.2e})"
+            rel_lim = 0.25
+        assert abs(our_cw / tank_cw - 1.0) <= rel_lim, f"Fn={fn:.3f} C_w={our_cw:.2f} vs Tank {tank_cw:.2f} exceeded ±{rel_lim*100:.0f}%"
 
 
 def main():
