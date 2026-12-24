@@ -747,3 +747,187 @@ def voxelBoxFaceNormal(vp, cOrg, dx) = {
     ),
   )
 }
+
+// ============================================================================
+// Shared Unrolled 3x3x3 B-Spline Lookup, Sphere-Trace, Cutaway & 3D-DDA Helpers
+// ============================================================================
+
+// Unrolled 3x3 YZ-slice quadratic B-spline contraction (zero div/mod, zero Arr[27] allocation).
+def rmVec3At(v, idx) = {
+  select(idx == 0, v.x, select(idx == 1, v.y, v.z))
+}
+
+def rmDot3(w, a0, a1, a2) = {
+  w.x * a0 + w.y * a1 + w.z * a2
+}
+
+// Combined sphere-trace + 4-step bisection state transition (shares one SDF eval body in Stage 1).
+def rmTraceOrBisectStep(st, tEval, phi, hScale, tanHalfFov, height, sceneScale, omegaHi) = {
+  val (t, (tPrev, (prevSafeR, (prevStep, (_, (hit, bisectRem)))))) = st
+  if (hit) {
+    val newLo = select(phi > 0.0, tEval, tPrev)
+    val newHi = select(phi > 0.0, t, tEval)
+    val nextRem = bisectRem - 1
+    val tOut = select(nextRem == 0, 0.5 * (newLo + newHi), newHi)
+    (tOut, (newLo, (prevSafeR, (prevStep, (phi, (true, nextRem))))))
+  } else {
+    val (nt, (ntPrev, (nSafeR, (nStep, (nPhi, nHit))))) = rmSphereTraceStep(
+      t, tPrev, prevSafeR, prevStep, phi, hScale, tanHalfFov, height, sceneScale, omegaHi,
+    )
+    val nBisect = select(nHit && nPhi < 0.0 && nt > ntPrev + 1e-6 * sceneScale, 4, 0)
+    (nt, (ntPrev, (nSafeR, (nStep, (nPhi, (nHit, nBisect))))))
+  }
+}
+
+// Value-only two-level fine-box index & B-spline weight preparation using hoisted `fineBounds` & `invFineSp`.
+// Returns `(inFineBox, (slotIdx, (localOff, (wx, (wy, wz)))))`.
+def rmTwoLevelFinePrepPhi(fineBounds, fineOrigin, invFineSp, fineDims, bSz, safeB, bdy, bdz, edge, bPt, useCoarseOnly) = {
+  val (nx, ny, nz) = fineDims
+  val (inFineBox, uFine) = if (useCoarseOnly) {
+    (false, Vec3(0.0, 0.0, 0.0))
+  } else {
+    sdfInFineBoxInvBounds(fineBounds, fineOrigin, invFineSp, bPt)
+  }
+  if (inFineBox) {
+    val (ix, wx) = quadBasis1DPhi(uFine.x, nx)
+    val (iy, wy) = quadBasis1DPhi(uFine.y, ny)
+    val (iz, wz) = quadBasis1DPhi(uFine.z, nz)
+    val nix = ix - 1
+    val niy = iy - 1
+    val niz = iz - 1
+    val bx = nix / safeB
+    val by = niy / safeB
+    val bz = niz / safeB
+    val slotIdx = (bx * bdy + by) * bdz + bz
+    val lx = nix - bx * bSz
+    val ly = niy - by * bSz
+    val lz = niz - bz * bSz
+    val localOff = (lx * edge + ly) * edge + lz
+    (true, (slotIdx, (localOff, (wx, (wy, wz)))))
+  } else {
+    val zV = Vec3(0.0, 0.0, 0.0)
+    (false, (-1, (0, (zV, (zV, zV)))))
+  }
+}
+
+// Value-only dense/coarse brick stencil base & B-spline weights using hoisted `invSp` (0 divisions).
+// Returns `(base, (wx, (wy, wz)))`.
+def rmDensePhiPrep(dims, origin, invSp, atlasOffset, sx, pz, bPt) = {
+  val (nx, ny, nz) = dims
+  val (ix, wx) = quadBasis1DPhi((bPt.x - origin.x) * invSp.x, nx)
+  val (iy, wy) = quadBasis1DPhi((bPt.y - origin.y) * invSp.y, ny)
+  val (iz, wz) = quadBasis1DPhi((bPt.z - origin.z) * invSp.z, nz)
+  val base = atlasOffset + (ix - 1) * sx + (iy - 1) * pz + (iz - 1)
+  (base, (wx, (wy, wz)))
+}
+
+// Deferred fine-level node lookup for Stage 2 gradient & block-boundary diagnostics (skips basis prep outside fine box).
+// Returns `(inFineBox, (slotIdx, (localOff, (blockDist, ((nix, uxC), ((niy, uyC), (niz, uzC)))))))`.
+def rmTwoLevelFineGradNodes(fineBounds, fineOrigin, invFineSp, fineSpacing, fineDims, bSz, safeB, bdy, bdz, edge, bPt) = {
+  val (nx, ny, nz) = fineDims
+  val (inFineBox, uFine) = sdfInFineBoxInvBounds(fineBounds, fineOrigin, invFineSp, bPt)
+  if (inFineBox) {
+    val (nix, uxC) = sdfNodeIdxClampedFast(uFine.x, nx)
+    val (niy, uyC) = sdfNodeIdxClampedFast(uFine.y, ny)
+    val (niz, uzC) = sdfNodeIdxClampedFast(uFine.z, nz)
+    val bx = nix / safeB
+    val by = niy / safeB
+    val bz = niz / safeB
+    val slotIdx = (bx * bdy + by) * bdz + bz
+    val lx = nix - bx * bSz
+    val ly = niy - by * bSz
+    val lz = niz - bz * bSz
+    val localOff = (lx * edge + ly) * edge + lz
+    val bF = bSz * 1.0
+    val fx = (uFine.x + 0.5) - bx * bF
+    val fy = (uFine.y + 0.5) - by * bF
+    val fz = (uFine.z + 0.5) - bz * bF
+    val dBx = fx.abs.min((bF - fx).abs) * fineSpacing.x
+    val dBy = fy.abs.min((bF - fy).abs) * fineSpacing.y
+    val dBz = fz.abs.min((bF - fz).abs) * fineSpacing.z
+    (true, (slotIdx, (localOff, (dBx.min(dBy).min(dBz), ((nix, uxC), ((niy, uyC), (niz, uzC)))))))
+  } else {
+    (false, (-1, (0, (-1.0, ((0, 0.0), ((0, 0.0), (0, 0.0)))))))
+  }
+}
+
+// Over-relaxed sphere-tracing step with conservative backtracking & cone-angle pixel hit tolerance.
+def rmSphereTraceStep(t, tPrev, prevSafeR, prevStep, phi, hScale, tanHalfFov, height, sceneScale, omegaHi) = {
+  val safeR = phi * 0.80
+  val overshot = prevStep > 0.0 && (prevSafeR + safeR.posPart) < prevStep
+  if (overshot) {
+    val tBack = (t - prevStep) + prevSafeR
+    (tBack, (tPrev, (0.0, (0.0, (0.0, false)))))
+  } else {
+    val pixTol = (0.35 * t * tanHalfFov / (height * 1.0)).clamp(1e-5 * sceneScale, 0.002 * sceneScale)
+    if (phi < pixTol) {
+      (t, (tPrev, (prevSafeR, (prevStep, (phi, true)))))
+    } else {
+      val omega = select(safeR > 2.5 * hScale, omegaHi, 1.0)
+      val step = (safeR * omega).max(0.5 * pixTol)
+      (t + step, (t, (safeR, (step, (phi, false)))))
+    }
+  }
+}
+
+// Checks whether a camera ray hits the exterior translucent cutaway slice plane before `tHit`.
+// Returns `(inSliceBox, (tSl, pxWorld))`.
+def rmSliceRayCheck(ro, rd, sliceN, sliceOffset, boxMin, boxMax, sceneScale, tanHalfFov, height, hasHit, tHit) = {
+  val margin = 0.015 * sceneScale
+  val denom = rd.dot(sliceN)
+  val tSl = (sliceOffset - ro.dot(sliceN)) / select(denom.abs > 1e-5, denom, 1.0)
+  val span = rayBoxHit(ro, rd, boxMin, boxMax)
+  val sp = ro + rd * tSl
+  val pxWorld = pixelWorldSize(tSl.max(1e-3), tanHalfFov, height)
+  val cutTol = (2.2 * pxWorld).max(0.002 * sceneScale)
+  val inSliceBox = denom.abs > 1e-5 && tSl > span.re && tSl < span.im
+    && (!hasHit || tSl < tHit - cutTol)
+    && sp.x >= boxMin.x + margin && sp.x <= boxMax.x - margin
+    && sp.y >= boxMin.y + margin && sp.y <= boxMax.y - margin
+    && sp.z >= boxMin.z + margin && sp.z <= boxMax.z - margin
+  (inSliceBox, (tSl, pxWorld))
+}
+
+// Initializes Amanatides-Woo 3D DDA step signs, reciprocals, deltas, and starting voxel state.
+def rmDdaInitParams(ro, rd, tStart, boxMin, dx) = {
+  val stepX = select(rd.x >= 0.0, 1, -1)
+  val stepY = select(rd.y >= 0.0, 1, -1)
+  val stepZ = select(rd.z >= 0.0, 1, -1)
+  val invX = 1.0 / select(rd.x.abs > 1e-9, rd.x, 1e-9)
+  val invY = 1.0 / select(rd.y.abs > 1e-9, rd.y, 1e-9)
+  val invZ = 1.0 / select(rd.z.abs > 1e-9, rd.z, 1e-9)
+  val tDeltaX = select(rd.x.abs > 1e-9, dx * invX.abs, 1e9)
+  val tDeltaY = select(rd.y.abs > 1e-9, dx * invY.abs, 1e9)
+  val tDeltaZ = select(rd.z.abs > 1e-9, dx * invZ.abs, 1e9)
+  val (ijk0, tMax0) = ddaResetAt(ro, rd, tStart, boxMin, dx, invX, invY, invZ)
+  (((stepX, (stepY, stepZ)), ((invX, (invY, invZ)), (tDeltaX, (tDeltaY, tDeltaZ)))), (ijk0, tMax0))
+}
+
+// Evaluates cut-cell voxel hit or advances/jumps the 3D DDA state by one step.
+def rmDdaAdvance(vs, ro, rd, boxMin, dx, epsSdf, sliceN, sliceOffset, cCtr, phiC, stepX, stepY, stepZ, invX, invY, invZ, tDeltaX, tDeltaY, tDeltaZ) = {
+  val ((ix, (iy, iz)), ((tCurr, (tmx, (tmy, tmz))), (_, (_, (fromDda, fN))))) = vs
+  val chiC = sdfSmoothstepChi(phiC, epsSdf)
+  val onKeptSide = cCtr.dot(sliceN) >= sliceOffset - 0.5 * dx
+  if (onKeptSide && chiC > 0.06 && chiC < 0.94) {
+    ((ix, (iy, iz)), ((tCurr, (tmx, (tmy, tmz))), (true, (chiC, (fromDda, fN)))))
+  } else {
+    val tNext = tmx.min(tmy).min(tmz)
+    val tJump = tCurr + (phiC - epsSdf - 1.15 * dx).posPart * 0.80
+    if (phiC > epsSdf + 1.85 * dx && tJump > tNext + 0.5 * dx) {
+      val (jIjk, jTmax) = ddaResetAt(ro, rd, tJump, boxMin, dx, invX, invY, invZ)
+      (jIjk, ((tJump, jTmax), (false, (0.0, (false, Vec3(0.0, 0.0, 1.0))))))
+    } else {
+      val (nIjk, (nTstate, nfN)) = ddaStepOne(ix, iy, iz, tmx, tmy, tmz, stepX, stepY, stepZ, tDeltaX, tDeltaY, tDeltaZ)
+      (nIjk, (nTstate, (false, (0.0, (true, nfN)))))
+    }
+  }
+}
+
+// Safe reciprocal spacing for optional craft component bricks (returns 0 for inactive components).
+def rmSafeInvSpacing(active, sp) = {
+  Vec3(
+    select(active, 1.0 / select(active, sp.x, 1.0), 0.0),
+    select(active, 1.0 / select(active, sp.y, 1.0), 0.0),
+    select(active, 1.0 / select(active, sp.z, 1.0), 0.0),
+  )
+}

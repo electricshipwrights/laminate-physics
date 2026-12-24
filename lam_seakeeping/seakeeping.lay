@@ -170,21 +170,20 @@ kernel def sk0_sdf_brick_hull[N, B](
   val pose7 = hull19._2._1
   val cg = pose7._1
   val quat = Quat2x2(pose7._2._1, pose7._2._2)
-  val py = brickDims._2 + 2
-  val pz = brickDims._3 + 2
-  val geomT = (brickGeom.origin, (brickGeom.spacing, brickGeom.symValue))
-  val poseT = ((cg, Vec3(0.0, 0.0, 0.0)), (quat, demiOff))
-  grid.map { c =>
+  val pose = SdfPose(cg, Vec3(0.0, 0.0, 0.0), quat, demiOff)
+  val pts = grid.view.map { c => c._2._1 }
+  val phis = evalBrickPhiAtOffsetView(brick, 0, pts, brickDims, symAxis, brickGeom, pose)
+  val (nx, ny, nz) = brickDims
+  val py = ny + 2
+  val pz = nz + 2
+  val pz2 = 2 * pz
+  val sx = py * pz
+  val sx2 = 2 * sx
+  val rotT = quat.toRotTranspose
+  val invSp = Vec3(1.0 / brickGeom.spacing.x, 1.0 / brickGeom.spacing.y, 1.0 / brickGeom.spacing.z)
+  grid.view.zip(phis).map { (c, phi) =>
     val bc = c._1._1._2
     val pos = c._2._1
-    val prep = sdfBrickPrep(brickDims, symAxis, geomT, poseT, pos)
-    val c27 = (0 until 27).map { m =>
-      val da = m / 9
-      val db = (m / 3) % 3
-      val dc = m % 3
-      brick(((prep.ix - 1 + da) * py + (prep.iy - 1 + db)) * pz + (prep.iz - 1 + dc))
-    }
-    val (phi, _) = sdfEvalFromArr27(brickDims, geomT, prep, c27)
     val flDom = isFluidDomOf(bc)
     val chiNew = sdfSmoothstepChi(phi, epsSdf) * flDom
     val openNew = if (isAtmOf(bc) > 0.5 || phi >= 1.05 * dx) {
@@ -194,20 +193,30 @@ kernel def sk0_sdf_brick_hull[N, B](
     } else {
       val sumOpen = (0 until 75).foldLeft(Vec3(0.0, 0.0, 0.0)) { (acc, n) =>
         val pt = pos + skSampleOffset(n) * dx
-        val pp = sdfBrickPrep(brickDims, symAxis, geomT, poseT, pt)
-        val p27 = (0 until 27).map { m =>
-          val da = m / 9
-          val db = (m / 3) % 3
-          val dc = m % 3
-          brick(((pp.ix - 1 + da) * py + (pp.iy - 1 + db)) * pz + (pp.iz - 1 + dc))
-        }
-        val (ph, _) = sdfEvalFromArr27(brickDims, geomT, pp, p27)
+        val bRaw = rotT.mulVec(pt - cg)
+        val bPt = sdfFoldBodyPointPhi(bRaw, symAxis, brickGeom.symValue, demiOff)
+        val (ix, wx) = quadBasis1DPhi((bPt.x - brickGeom.origin.x) * invSp.x, nx)
+        val (iy, wy) = quadBasis1DPhi((bPt.y - brickGeom.origin.y) * invSp.y, ny)
+        val (iz, wz) = quadBasis1DPhi((bPt.z - brickGeom.origin.z) * invSp.z, nz)
+        val b0 = (ix - 1) * sx + (iy - 1) * pz + (iz - 1)
+        val b1 = b0 + sx
+        val b2 = b0 + sx2
+        val s0 = wy.x * (wz.x * brick(b0) + wz.y * brick(b0 + 1) + wz.z * brick(b0 + 2))
+          + wy.y * (wz.x * brick(b0 + pz) + wz.y * brick(b0 + pz + 1) + wz.z * brick(b0 + pz + 2))
+          + wy.z * (wz.x * brick(b0 + pz2) + wz.y * brick(b0 + pz2 + 1) + wz.z * brick(b0 + pz2 + 2))
+        val s1 = wy.x * (wz.x * brick(b1) + wz.y * brick(b1 + 1) + wz.z * brick(b1 + 2))
+          + wy.y * (wz.x * brick(b1 + pz) + wz.y * brick(b1 + pz + 1) + wz.z * brick(b1 + pz + 2))
+          + wy.z * (wz.x * brick(b1 + pz2) + wz.y * brick(b1 + pz2 + 1) + wz.z * brick(b1 + pz2 + 2))
+        val s2 = wy.x * (wz.x * brick(b2) + wz.y * brick(b2 + 1) + wz.z * brick(b2 + 2))
+          + wy.y * (wz.x * brick(b2 + pz) + wz.y * brick(b2 + pz + 1) + wz.z * brick(b2 + pz + 2))
+          + wy.z * (wz.x * brick(b2 + pz2) + wz.y * brick(b2 + pz2 + 1) + wz.z * brick(b2 + pz2 + 2))
+        val ph = wx.x * s0 + wx.y * s1 + wx.z * s2 + sdfAabbDistFolded(brickDims, brickGeom.origin, brickGeom.spacing, bPt)
         skSampleAdd(acc, ph, n, dx)
       }
       sumOpen * 0.04
     }
     ((c._1._1, Complex(phi, chiNew)), (pos, (c._2._2._1, (c._2._2._2._1, openNew))))
-  }
+  }.toBuf
 }
 
 // Multi-brick CSG craft cut-cell stage (up to 4 packed component bricks with sharp or C2 cubic smooth
