@@ -357,6 +357,13 @@
       "foil_pitch_reduction_min": 0.50,
       "foil_pitch_mean_err_deg_max": 0.40,
       "foil_com_az_rms_rel_max": 0.20
+    },
+    "parametric": {
+      "calm_x125_pitch_err_deg_max": 0.15,
+      "calm_x125_slope_rel_max": 0.20,
+      "wave_pax_az_rms_abs_max_g": 0.10,
+      "wave_foil_up_peak_rel_max": 0.20,
+      "u10_reduces_heave_frac_min": 0.50
     }
   }
 }

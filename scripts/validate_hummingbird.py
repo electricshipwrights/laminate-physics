@@ -26,11 +26,17 @@ benchmark dataset (`validation/literature/hummingbird_openfoam.json`):
                      3D two-phase VOF 2-DOF calm trim (`w6_free`, `w6_fwd_T400`) & regular
                      head-wave seakeeping (H=0.36 m, T=2.4 s, U=6 m/s) for both bare hull
                      (`wv_fwd_waves`) and foil-stabilized (`wv_foil_waves`) vs OpenFOAM 2.83M.
+  [parametric] HB-8. (Opt-in, Metal GPU) `lam_seakeeping` full parametric design sweep:
+                     6 calm-water foil LCG trim cases (2.68 deg/m slope) + all 8 OpenFOAM
+                     parametric head-wave runs (foil scale x0.75/x1.00/x1.25, pitch inertia
+                     k_yy=0.86 m, foil lever +0.30/+0.60 m, and U=10 m/s untrimmed/trimmed),
+                     checking passenger-station accelerations & peak foil loads.
 
 Usage:
   python3 scripts/validate_hummingbird.py                        # HB-1..4,6 (C99)
   python3 scripts/validate_hummingbird.py --only hydro,trim2dof
-  python3 scripts/validate_hummingbird.py --all --backend metal  # HB-1..7 (incl. GPU interfoam & seakeeping)
+  python3 scripts/validate_hummingbird.py --all --backend metal  # HB-1..8 (incl. GPU interfoam, seakeeping & parametric)
+  python3 scripts/validate_hummingbird.py --only parametric --backend metal
   python3 scripts/validate_hummingbird.py --json-out /tmp/hb.json
 """
 from __future__ import annotations
@@ -968,16 +974,13 @@ static const double kFoilDrag[{n_ft}]  = {{ {ft_d} }};
 
 static void interp_foil(double pitch_deg, double* lift_full, double* drag_full) {{
     if (pitch_deg <= kFoilPitch[0]) {{
-        double s = (pitch_deg - kFoilPitch[0]) / (kFoilPitch[1] - kFoilPitch[0]);
-        *lift_full = kFoilLift[0] + s * (kFoilLift[1] - kFoilLift[0]);
-        *drag_full = kFoilDrag[0] + s * (kFoilDrag[1] - kFoilDrag[0]);
+        *lift_full = kFoilLift[0];
+        *drag_full = kFoilDrag[0];
         return;
     }}
     if (pitch_deg >= kFoilPitch[kFoilN - 1]) {{
-        int n = kFoilN;
-        double s = (pitch_deg - kFoilPitch[n - 2]) / (kFoilPitch[n - 1] - kFoilPitch[n - 2]);
-        *lift_full = kFoilLift[n - 2] + s * (kFoilLift[n - 1] - kFoilLift[n - 2]);
-        *drag_full = kFoilDrag[n - 2] + s * (kFoilDrag[n - 1] - kFoilDrag[n - 2]);
+        *lift_full = kFoilLift[kFoilN - 1];
+        *drag_full = kFoilDrag[kFoilN - 1];
         return;
     }}
     for (int i = 0; i < kFoilN - 1; i++) {{
@@ -1000,7 +1003,7 @@ static float probe_eta(const float* buf, int ix, int iy) {{
 
 int main(int argc, char** argv) {{
     @autoreleasepool {{
-        if (argc < 17) {{ fprintf(stderr, "args\\n"); return 1; }}
+        if (argc < 18) {{ fprintf(stderr, "args\\n"); return 1; }}
         const char* in_path = argv[1];
         const char* craft_path = argv[2];
         int steps = atoi(argv[3]);
@@ -1016,7 +1019,8 @@ int main(int argc, char** argv) {{
         double foil_scale = atof(argv[13]);
         double foil_x_rel = atof(argv[14]);
         double foil_z_rel = atof(argv[15]);
-        const char* trace_path = argv[16];
+        double foil_am_half = atof(argv[16]);
+        const char* trace_path = argv[17];
 
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         if (!dev) return 2;
@@ -1049,7 +1053,7 @@ int main(int argc, char** argv) {{
 
         FILE* ft = fopen(trace_path, "w");
         if (!ft) return 4;
-        fprintf(ft, "step,t,heave_m,pitch_deg,vz,wy,az,ay_deg,fx_half,fz_half,my_half,foil_L_full,foil_D_full,eta_up\\n");
+        fprintf(ft, "step,t,heave_m,pitch_deg,vz,wy,az,ay_deg,fx_half,fz_half,my_half,foil_Fz_full,foil_D_full,eta_up\\n");
 
         struct timespec t0, t1;
         clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -1088,7 +1092,7 @@ int main(int argc, char** argv) {{
             if (ramp_steps > 0 && (step + 1) < ramp_steps) {{
                 ramp = 0.5 * (1.0 - cos(3.14159265358979323846 * (double)(step + 1) / (double)ramp_steps));
             }}
-            double foil_L_full = 0.0, foil_D_full = 0.0;
+            double foil_L_full = 0.0, foil_D_full = 0.0, foil_Fz_full = 0.0;
             double fz_foil_half = 0.0, my_foil_half = 0.0;
             if (foil_scale > 0.0 && free_step >= 0 && step >= free_step) {{
                 double vz_foil = vz - wy * foil_x_rel;
@@ -1116,8 +1120,9 @@ int main(int argc, char** argv) {{
                     ? (ramp * w_amp_target * cos(w_k * foil_x_rel - omega_e * t_next))
                     : 0.0;
                 double a_fluid = -(w_om0 * w_om0) * exp(w_k * fmin(w_z, 0.0)) * wave_eta;
-                double f_added_half = 28.7 * foil_scale * rs * (a_fluid - a_foil);
+                double f_added_half = foil_am_half * rs * (a_fluid - a_foil);
                 fz_foil_half = 0.5 * foil_L_full * rs + f_added_half;
+                foil_Fz_full = 2.0 * fz_foil_half / rs;
                 double fx_foil_half = 0.5 * foil_D_full * rs;
                 my_foil_half = foil_z_rel * fx_foil_half - foil_x_rel * fz_foil_half;
             }}
@@ -1163,7 +1168,7 @@ int main(int argc, char** argv) {{
             fprintf(ft, "%d,%.5f,%.6f,%.5f,%.5f,%.5f,%.5f,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.5f\\n",
                 step + 1, t_next, z_cg - z_cg0, pitch * 57.29577951308232, vz, wy,
                 az_eff, ay_eff * 57.29577951308232, sk6[2], sk6[4], sk6[6],
-                foil_L_full, foil_D_full, eta_up);
+                foil_Fz_full, foil_D_full, eta_up);
         }}
         clock_gettime(CLOCK_MONOTONIC, &t1);
         fclose(ft);
@@ -1176,8 +1181,9 @@ int main(int argc, char** argv) {{
 """
 
 
-def run_seakeeping(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple[dict, list[str]]:
-    print("\n=== HB-7: Hummingbird 2-DOF Calm Trim & Regular Head-Wave Seakeeping (`lam_seakeeping`, Metal GPU) ===")
+def _build_hb_seakeeping_ctx(lam_bin: str, work_dir: str, hb: dict) -> dict:
+    """Compiles/caches the Metal lam_seakeeping host binary and calibrates rest hydrostatics once."""
+    import glob
     import irregular_sea
     from run_seakeeping_waves import CORPUS, TAIL_FLOATS, compile_craft_sk0_module, write_craft_bin
 
@@ -1185,7 +1191,10 @@ def run_seakeeping(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple
     if not os.path.exists(brick_base + ".json"):
         raise RuntimeError(f"Missing baked brick {brick_base}.json")
     brick_raw = read_two_level_brick_laminate(brick_base)
-    foil_tbl = hb["isolated_foil_rans"]["cfd_adjusted_table_full_boat"]
+    foil_tbl = hb["isolated_foil_rans"].get(
+        "cfd_adjusted_table_ext10_full_boat",
+        hb["isolated_foil_rans"]["cfd_adjusted_table_full_boat"],
+    )
 
     dx, dt = 0.10, 0.005
     nx, ny, nz = 176, 32, 36
@@ -1210,39 +1219,47 @@ def run_seakeeping(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple
     i55_half = 0.5 * float(p["Iyy_assumed_kg_m2"]) * rho_scale
     weight_half = mass_half * g
 
-    # Cache compiled Metal binary across runs with source-digest verification
+    # Cache compiled .lay Metal objects separately from the thin Objective-C host driver
     bdir = user_work_dir("lam_hb_seakeeping_176x32x36")
+    sk0_dir = os.path.join(bdir, "sk0")
+    st_dir = os.path.join(bdir, "stages")
+    host_m = os.path.join(bdir, "hb_sk_metal.m")
     host_bin = os.path.join(bdir, "hb_sk_metal")
-    digest = compute_source_digest(
-        lam_bin, CORPUS, f"hb_seakeeping:{nx}x{ny}x{nz}:{HB_SK_SCHEDULE}",
-        extra_files=[os.path.abspath(__file__), os.path.join(ROOT, "scripts", "run_seakeeping_waves.py")],
+    k_digest = compute_source_digest(
+        lam_bin, CORPUS, f"hb_seakeeping_k:{nx}x{ny}x{nz}:{HB_SK_SCHEDULE}",
+        extra_files=[os.path.join(ROOT, "scripts", "run_seakeeping_waves.py")],
     )
-    need_build = True
-    if os.path.isfile(host_bin):
+    need_kernels = True
+    if os.path.isdir(sk0_dir) and os.path.isdir(st_dir):
         try:
-            verify_work_digest(bdir, digest, context="hb_seakeeping")
-            need_build = False
+            verify_work_digest(bdir, k_digest, context="hb_seakeeping_k")
+            need_kernels = False
         except Exception:
-            need_build = True
-    if need_build:
-        sk0_dir = os.path.join(bdir, "sk0")
-        st_dir = os.path.join(bdir, "stages")
+            need_kernels = True
+    if need_kernels:
         sk0_info = compile_craft_sk0_module(lam_bin, n_cells, sk0_dir)
         unique_stages, _ = parse_schedule(HB_SK_SCHEDULE)
         mod_info = compile_kernel_modules(lam_bin, CORPUS, unique_stages + ["sk6_forces_moments"], n_cells, st_dir)
-        host_m = os.path.join(bdir, "hb_sk_metal.m")
+        sk0_objs, st_objs = sk0_info["m_objs"], mod_info["m_objs"]
+        write_work_digest(bdir, k_digest, context="hb_seakeeping_k")
+    else:
+        sk0_objs = sorted(o for o in glob.glob(os.path.join(sk0_dir, "**", "*.o"), recursive=True) if not o.endswith("_c.o"))
+        st_objs = sorted(o for o in glob.glob(os.path.join(st_dir, "**", "*.o"), recursive=True) if not o.endswith("_c.o"))
+
+    host_src = _make_hb_seakeeping_metal_src(nx, ny, nz, dx, water_depth, rho_scale, foil_tbl)
+    need_host = need_kernels or (not os.path.isfile(host_bin)) or (not os.path.isfile(host_m)) or (open(host_m, encoding="utf-8").read() != host_src)
+    if need_host:
         with open(host_m, "w", encoding="utf-8") as f:
-            f.write(_make_hb_seakeeping_metal_src(nx, ny, nz, dx, water_depth, rho_scale, foil_tbl))
+            f.write(host_src)
         subprocess.run(
             [*_clang_cmd(), "-O3", "-ffp-contract=off", "-fobjc-arc", host_m,
-             *sk0_info["m_objs"], *mod_info["m_objs"],
+             *sk0_objs, *st_objs,
              "-framework", "Foundation", "-framework", "Metal", "-framework", "QuartzCore",
              "-lm", "-o", host_bin],
             check=True,
         )
-        write_work_digest(bdir, digest, context="hb_seakeeping")
 
-    def _build_tank(path: str, w_amp: float, w_kx: float, w_om0: float, u_inf: float):
+    def build_tank(path: str, w_amp: float, w_kx: float, w_om0: float, u_inf: float, dt_s: float = dt):
         ix = np.arange(nx, dtype=np.float64)[:, None, None]
         iy = np.arange(ny, dtype=np.float64)[None, :, None]
         iz = np.arange(nz, dtype=np.float64)[None, None, :]
@@ -1299,7 +1316,7 @@ def run_seakeeping(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple
         cells[bc < -1.75, 7] = u_inf
 
         cfg31 = [
-            dt, dx, u_inf, 1.0, 0.78, 0.42,
+            dt_s, dx, u_inf, 1.0, 0.78, 0.42,
             w_amp, w_kx, 0.0, w_om0, 0.0, water_depth,
             L, B, T, F, 0.0, eps_sdf,
             0.0, 0.0, vcg, 1.0, 0.0, 0.0, 0.0,
@@ -1314,11 +1331,11 @@ def run_seakeeping(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple
             cells.ravel().tofile(fh)
             tail.tofile(fh)
 
-    def _run_case(in_bin, cr_bin, steps, dof_mask, omega_e, fz_tare, my_ext_half, ramp, free_step, foil_scale, fx_rel, fz_rel, tr_csv):
+    def run_case(in_bin, cr_bin, steps, dof_mask, omega_e, fz_tare, my_ext_half, ramp, free_step, foil_scale, fx_rel, fz_rel, tr_csv, i55_h=i55_half, foil_am_h=28.7):
         res = subprocess.run(
-            [host_bin, in_bin, cr_bin, str(steps), str(dof_mask), str(mass_half), str(i55_half),
+            [host_bin, in_bin, cr_bin, str(steps), str(dof_mask), str(mass_half), str(i55_h),
              str(omega_e), "0.85", str(fz_tare), str(my_ext_half), str(ramp), str(free_step),
-             str(foil_scale), str(fx_rel), str(fz_rel), tr_csv],
+             str(foil_scale), str(fx_rel), str(fz_rel), str(foil_am_h), tr_csv],
             check=True, capture_output=True, text=True,
         )
         kv = {}
@@ -1329,14 +1346,29 @@ def run_seakeeping(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple
         rows = list(csv.DictReader(open(tr_csv, encoding="utf-8")))
         return rows, kv
 
-    # 7.0 Rest hydrostatics calibration at LCG = LCB
+    # Rest hydrostatics calibration at LCG = LCB
     in_rest = os.path.join(work_dir, "sk_rest.bin")
     cr_lcb = os.path.join(work_dir, "sk_craft_lcb.bin")
     write_craft_bin(cr_lcb, _shifted_brick(brick_raw, lcb_ref, vcg), foils=None, demi_off=demi_off)
-    _build_tank(in_rest, w_amp=0.0, w_kx=0.7, w_om0=2.6, u_inf=0.0)
-    r_rest, _ = _run_case(in_rest, cr_lcb, 2, 0, 0.0, weight_half, 0.0, 0, 999, 0.0, 0.0, 0.0, os.path.join(work_dir, "sk_rest.csv"))
-    fz_rest = float(r_rest[0]["fz_half"])
-    my_rest = float(r_rest[0]["my_half"])
+    build_tank(in_rest, w_amp=0.0, w_kx=0.7, w_om0=2.6, u_inf=0.0)
+    r_rest, _ = run_case(in_rest, cr_lcb, 2, 0, 0.0, weight_half, 0.0, 0, 999, 0.0, 0.0, 0.0, os.path.join(work_dir, "sk_rest.csv"), foil_am_h=0.0)
+    return {
+        "nx": nx, "ny": ny, "nz": nz, "dx": dx, "dt": dt, "water_depth": water_depth,
+        "rho_scale": rho_scale, "g": g, "demi_off": demi_off, "vcg": vcg, "lcb_ref": lcb_ref,
+        "mass_half": mass_half, "i55_half": i55_half, "brick_raw": brick_raw,
+        "cr_lcb": cr_lcb, "fz_rest": float(r_rest[0]["fz_half"]), "my_rest": float(r_rest[0]["my_half"]),
+        "build_tank": build_tank, "run_case": run_case, "write_craft_bin": write_craft_bin,
+    }
+
+
+def run_seakeeping(lam_bin: str, work_dir: str, hb: dict, bounds: dict, sk_ctx: dict | None = None) -> tuple[dict, list[str]]:
+    print("\n=== HB-7: Hummingbird 2-DOF Calm Trim & Regular Head-Wave Seakeeping (`lam_seakeeping`, Metal GPU) ===")
+    ctx = sk_ctx if sk_ctx is not None else _build_hb_seakeeping_ctx(lam_bin, work_dir, hb)
+    nx, ny, nz, dx, dt = ctx["nx"], ctx["ny"], ctx["nz"], ctx["dx"], ctx["dt"]
+    water_depth, rho_scale, g = ctx["water_depth"], ctx["rho_scale"], ctx["g"]
+    demi_off, vcg, brick_raw = ctx["demi_off"], ctx["vcg"], ctx["brick_raw"]
+    cr_lcb, fz_rest, my_rest = ctx["cr_lcb"], ctx["fz_rest"], ctx["my_rest"]
+    _build_tank, _run_case, write_craft_bin = ctx["build_tank"], ctx["run_case"], ctx["write_craft_bin"]
 
     U = 6.0
     in_calm = os.path.join(work_dir, "sk_calm.bin")
@@ -1497,20 +1529,201 @@ def run_seakeeping(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple
     }, failures
 
 
+# =============================================================================
+# HB-8 (Opt-in): Full Parametric Calm-Foil & Head-Wave Design Sweep (`lam_seakeeping`, Metal GPU)
+# =============================================================================
+
+def run_parametric(lam_bin: str, work_dir: str, hb: dict, bounds: dict, sk_ctx: dict | None = None) -> tuple[dict, list[str]]:
+    print("\n=== HB-8: Hummingbird Parametric Calm-Foil & Head-Wave Design Sweep (`lam_seakeeping`, Metal GPU) ===")
+    ctx = sk_ctx if sk_ctx is not None else _build_hb_seakeeping_ctx(lam_bin, work_dir, hb)
+    water_depth, rho_scale, g = ctx["water_depth"], ctx["rho_scale"], ctx["g"]
+    demi_off, vcg, brick_raw = ctx["demi_off"], ctx["vcg"], ctx["brick_raw"]
+    mass_half, i55_base_half = ctx["mass_half"], ctx["i55_half"]
+    fz_rest, my_rest = ctx["fz_rest"], ctx["my_rest"]
+    build_tank, run_case, write_craft_bin = ctx["build_tank"], ctx["run_case"], ctx["write_craft_bin"]
+
+    b = bounds.get("parametric", {})
+    calm_pitch_lim = float(b.get("calm_x125_pitch_err_deg_max", 0.15))
+    slope_rel_lim = float(b.get("calm_x125_slope_rel_max", 0.20))
+    pax_rms_lim = float(b.get("wave_pax_az_rms_abs_max_g", 0.10))
+    foil_up_lim = float(b.get("wave_foil_up_peak_rel_max", 0.20))
+    u10_heave_min = float(b.get("u10_reduces_heave_frac_min", 0.50))
+    failures: list[str] = []
+
+    # 8a. Calm-water foil LCG sweep (x1.25 @ 6 m/s + x1.00 @ 10 m/s)
+    in_c6 = os.path.join(work_dir, "p8_calm6.bin")
+    in_c10 = os.path.join(work_dir, "p8_calm10.bin")
+    build_tank(in_c6, 0.0, 0.7, 2.6, 6.0, 0.005)
+    build_tank(in_c10, 0.0, 0.7, 2.6, 10.0, 0.0035)
+
+    calm_targets = ("calm_c_l295", "calm_c_l300", "calm_c_l305", "calm_f_l2977_T225", "calm_foil_x100_U10", "calm_foil_x100_U10_l05")
+    calm_cases = [c for c in hb["calm_water_openfoam"]["hull_plus_point_force_foil_2dof"] if c["case"] in calm_targets]
+    calm_res: dict = {}
+    calm_wall_s = 0.0
+    print("  [HB-8a] Calm-water foil LCG trim sweep (6 cases):")
+    for c in calm_cases:
+        u_c = float(c["U_m_s"])
+        lcg_c = float(c["lcg_m"])
+        fscale = float(c["foil_scale"]) * ((u_c / 6.0) ** 2)
+        fx_rel = float(c["foil_qc_x_m"]) - lcg_c
+        fz_rel = -1.20 - vcg
+        my_ext = 0.5 * float(c["thrust_net_full_N"]) * 0.4774 * rho_scale - my_rest
+        cr = os.path.join(work_dir, f"p8_cr_{c['case']}.bin")
+        write_craft_bin(cr, _shifted_brick(brick_raw, lcg_c, vcg), foils=None, demi_off=demi_off)
+        in_b = in_c6 if u_c < 8.0 else in_c10
+        steps_c = 800 if u_c < 8.0 else 1000
+        rows, kv = run_case(in_b, cr, steps_c, 20, 0.0, fz_rest, my_ext, 0, 20, fscale, fx_rel, fz_rel, os.path.join(work_dir, f"p8_{c['case']}.csv"), i55_h=i55_base_half, foil_am_h=28.7)
+        p_m = float(np.mean([float(r["pitch_deg"]) for r in rows[-200:]]))
+        h_m = float(np.mean([float(r["heave_m"]) for r in rows[-200:]])) * 1000.0
+        fl_m = float(np.mean([float(r["foil_Fz_full"]) for r in rows[-200:]]))
+        ws = float(kv["wall_ms"]) / 1000.0
+        calm_wall_s += ws
+        p_err = p_m - float(c["pitch_deg"])
+        ok = int(kv.get("clamp_hits", "0")) == 0 and (abs(p_err) <= calm_pitch_lim if u_c < 8.0 else abs(p_err) <= 0.60)
+        if not ok:
+            failures.append(f"HB-8a calm {c['case']}: pitch={p_m:+.3f} vs OF {c['pitch_deg']:+.3f} deg (err={p_err:+.3f})")
+        calm_res[c["case"]] = {
+            "U_m_s": u_c, "lcg_m": lcg_c, "pitch_deg": p_m, "of_pitch_deg": float(c["pitch_deg"]),
+            "pitch_err_deg": p_err, "heave_mm": h_m, "of_heave_mm": float(c["heave_mm"]),
+            "foil_lift_N": fl_m, "of_foil_lift_N": float(c["foil_lift_N"]),
+            "wall_s": ws, "mcups": float(kv["MCUPS"]), "clamp_hits": int(kv["clamp_hits"]),
+        }
+        print(
+            f"    [{'PASS' if ok else 'FAIL'}] {c['case']:22s} ({ws:4.2f}s): "
+            f"pitch={p_m:+6.3f} deg (OF {c['pitch_deg']:+6.3f}, err={p_err:+.3f}) | "
+            f"foil_L={fl_m:5.0f} N (OF {c['foil_lift_N']:5.0f} N)"
+        )
+    slope_lam = (calm_res["calm_c_l305"]["pitch_deg"] - calm_res["calm_c_l295"]["pitch_deg"]) / 0.10
+    slope_of = (calm_res["calm_c_l305"]["of_pitch_deg"] - calm_res["calm_c_l295"]["of_pitch_deg"]) / 0.10
+    slope_rel = (slope_lam - slope_of) / slope_of
+    slope_ok = abs(slope_rel) <= slope_rel_lim
+    if not slope_ok:
+        failures.append(f"HB-8a x1.25 trim slope={slope_lam:.2f} deg/m vs OF {slope_of:.2f} ({slope_rel:+.1%})")
+    print(f"    [{'PASS' if slope_ok else 'FAIL'}] x1.25 foil LCG trim slope: {slope_lam:.2f} deg/m vs OF {slope_of:.2f} deg/m ({slope_rel:+.1%}) | total {calm_wall_s:.2f} s")
+
+    # 8b. All 8 parametric head-wave runs
+    wc = hb["head_waves_openfoam"]["wave_condition"]
+    w_amp = float(wc["amplitude_A_m"])
+    w_k = 2.0 * math.pi / float(wc["wavelength_m"])
+    w_om0 = math.sqrt(g * w_k * math.tanh(w_k * water_depth))
+    in_w6 = os.path.join(work_dir, "p8_wv6.bin")
+    in_w10 = os.path.join(work_dir, "p8_wv10.bin")
+    build_tank(in_w6, w_amp, w_k, w_om0, 6.0, 0.005)
+    build_tank(in_w10, w_amp, w_k, w_om0, 10.0, 0.0035)
+
+    wave_res: dict = {}
+    wave_wall_s = 0.0
+    print("  [HB-8b] Parametric regular head-wave sweep (8 OpenFOAM cases):")
+    for c in hb["head_waves_openfoam"]["parametric_design_matrix_coarse"]:
+        u_c = float(c["U_m_s"])
+        lcg_c = float(c["lcg_m"])
+        kyy_c = float(c["pitch_gyradius_m"])
+        i55_h = mass_half * (kyy_c ** 2)
+        fscale_base = 0.75 if "x075" in c["case"] else (1.25 if "x125" in c["case"] else 1.0)
+        fscale = fscale_base * ((u_c / 6.0) ** 2)
+        fx_rel = float(c["foil_qc_x_m"]) - lcg_c
+        fz_rel = -1.20 - vcg
+        my_ext = 0.5 * float(c["thrust_net_full_N"]) * 0.4774 * rho_scale - my_rest
+        w_ome = w_om0 + w_k * u_c
+        T_e = 2.0 * math.pi / w_ome
+        cr = os.path.join(work_dir, f"p8_cr_{c['case']}.bin")
+        write_craft_bin(cr, _shifted_brick(brick_raw, lcg_c, vcg), foils=None, demi_off=demi_off)
+        in_b = in_w6 if u_c < 8.0 else in_w10
+        steps_w = 1600 if u_c < 8.0 else 2000
+        ramp_w = 200 if u_c < 8.0 else 280
+        rows, kv = run_case(in_b, cr, steps_w, 20, w_ome, fz_rest, my_ext, ramp_w, 10, fscale, fx_rel, fz_rel, os.path.join(work_dir, f"p8_{c['case']}.csv"), i55_h=i55_h, foil_am_h=28.7)
+
+        t = np.array([float(r["t"]) for r in rows])
+        z_mm = np.array([float(r["heave_m"]) * 1000.0 for r in rows])
+        p_deg = np.array([float(r["pitch_deg"]) for r in rows])
+        az = np.array([float(r["az"]) for r in rows])
+        ay_rad = np.radians(np.array([float(r["ay_deg"]) for r in rows]))
+        foil_fz = np.array([float(r["foil_Fz_full"]) for r in rows])
+        foil_d = np.array([float(r["foil_D_full"]) for r in rows])
+        n_cyc = 4 if u_c < 8.0 else 7
+        t_start = float(t[-1]) - n_cyc * T_e
+        m = t >= t_start
+        h_p2p = float(np.mean([np.max(z_mm[(t >= t_start + k * T_e) & (t < t_start + (k + 1) * T_e)]) - np.min(z_mm[(t >= t_start + k * T_e) & (t < t_start + (k + 1) * T_e)]) for k in range(n_cyc)]))
+        p_p2p = float(np.mean([np.max(p_deg[(t >= t_start + k * T_e) & (t < t_start + (k + 1) * T_e)]) - np.min(p_deg[(t >= t_start + k * T_e) & (t < t_start + (k + 1) * T_e)]) for k in range(n_cyc)]))
+        p_mean = float(np.mean(p_deg[m]))
+        com_rms = float(np.sqrt(np.mean((az[m] / g) ** 2)))
+        com_pk = float(np.max(np.abs(az[m] / g)))
+        az_fwd = (az[m] - (3.67 - lcg_c) * ay_rad[m]) / g
+        az_aft = (az[m] - (4.37 - lcg_c) * ay_rad[m]) / g
+        fwd_rms, aft_rms = float(np.sqrt(np.mean(az_fwd ** 2))), float(np.sqrt(np.mean(az_aft ** 2)))
+        fwd_pk, aft_pk = float(np.max(np.abs(az_fwd))), float(np.max(np.abs(az_aft)))
+        f_up, f_dn, f_dm = float(np.max(foil_fz[m])), float(np.min(foil_fz[m])), float(np.max(foil_d[m]))
+        ws = float(kv["wall_ms"]) / 1000.0
+        wave_wall_s += ws
+
+        of_com, of_fwd, of_aft = float(c["com_az_rms_g"]), float(c["passenger_fwd_3.67m_az_rms_g"]), float(c["passenger_aft_4.37m_az_rms_g"])
+        of_fup = float(c["peak_foil_strut_loads"]["max_up_force_N"])
+        max_az_err = max(abs(com_rms - of_com), abs(fwd_rms - of_fwd), abs(aft_rms - of_aft))
+        rel_fup = (f_up - of_fup) / of_fup
+        cl = int(kv.get("clamp_hits", "0"))
+        ok = (cl == 0) and (max_az_err <= pax_rms_lim) and (abs(rel_fup) <= foil_up_lim)
+        if not ok:
+            failures.append(f"HB-8b {c['case']}: max_az_err={max_az_err:.3f}g (lim {pax_rms_lim}), foil_up={f_up:.0f}N vs {of_fup:.0f}N ({rel_fup:+.1%}), cl={cl}")
+
+        wave_res[c["case"]] = {
+            "U_m_s": u_c, "lcg_m": lcg_c, "foil_qc_x_m": float(c["foil_qc_x_m"]), "k_yy_m": kyy_c,
+            "pitch_p2p_deg": p_p2p, "of_pitch_p2p_deg": float(c["pitch_p2p_deg"]),
+            "pitch_mean_deg": p_mean, "of_pitch_mean_deg": float(c["pitch_mean_deg"]),
+            "heave_p2p_mm": h_p2p, "of_heave_p2p_mm": float(c["heave_p2p_mm"]),
+            "com_rms_g": com_rms, "com_peak_g": com_pk,
+            "fwd_rms_g": fwd_rms, "fwd_peak_g": fwd_pk,
+            "aft_rms_g": aft_rms, "aft_peak_g": aft_pk,
+            "of_com_rms_g": of_com, "of_fwd_rms_g": of_fwd, "of_aft_rms_g": of_aft,
+            "foil_up_max_N": f_up, "foil_down_min_N": f_dn, "foil_drag_max_N": f_dm,
+            "of_foil_up_max_N": of_fup, "of_foil_down_min_N": float(c["peak_foil_strut_loads"]["max_down_force_N"]),
+            "wall_s": ws, "mcups": float(kv["MCUPS"]), "clamp_hits": cl,
+        }
+        print(
+            f"    [{'PASS' if ok else 'FAIL'}] {c['case']:22s} ({ws:4.2f}s, {float(kv['MCUPS']):4.0f} MCUPS): "
+            f"p2p={p_p2p:4.2f} (OF {c['pitch_p2p_deg']:4.2f}) | "
+            f"az={com_rms:.2f}/{fwd_rms:.2f}/{aft_rms:.2f}g (OF {of_com:.2f}/{of_fwd:.2f}/{of_aft:.2f}g) | "
+            f"foil_up={f_up:4.0f}N (OF {of_fup:4.0f}N, {rel_fup:+.1%})"
+        )
+
+    # Trend assertions matching OpenFOAM's core design conclusions
+    k086_worse = (wave_res["wv_foil_x100_k086"]["aft_rms_g"] > wave_res["wv_foil_x100_t13"]["aft_rms_g"]) and (
+        wave_res["wv_foil_x100_k086"]["pitch_p2p_deg"] > wave_res["wv_foil_x100_t13"]["pitch_p2p_deg"]
+    )
+    u10_heave_red = 1.0 - wave_res["wv_foil_x100_U10"]["heave_p2p_mm"] / wave_res["wv_foil_x100_t13"]["heave_p2p_mm"]
+    u10_ok = u10_heave_red >= u10_heave_min
+    if not k086_worse:
+        failures.append("HB-8b trend: k_yy=0.86 m did not worsen aft passenger comfort and pitch vs baseline")
+    if not u10_ok:
+        failures.append(f"HB-8b trend: 10 m/s heave reduction {u10_heave_red:.1%} < {u10_heave_min:.0%}")
+    print(
+        f"    [{'PASS' if (k086_worse and u10_ok) else 'FAIL'}] Design trends: "
+        f"k_yy=0.86 worsens aft pax ({wave_res['wv_foil_x100_t13']['aft_rms_g']:.2f}->{wave_res['wv_foil_x100_k086']['aft_rms_g']:.2f}g) | "
+        f"10 m/s heave -{u10_heave_red*100:.0f}% | total 8-case wave GPU time {wave_wall_s:.2f} s"
+    )
+    return {
+        "calm_foil_sweep": calm_res,
+        "x125_trim_slope_deg_per_m": slope_lam,
+        "of_x125_trim_slope_deg_per_m": slope_of,
+        "calm_total_wall_s": calm_wall_s,
+        "wave_parametric": wave_res,
+        "wave_total_wall_s": wave_wall_s,
+    }, failures
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--backend", choices=["c", "metal"], default="c", help="Backend for HB-1..4,6 (default: c)")
     ap.add_argument(
         "--only",
         default="hydro,kochin,rankine,wave_ib,trim2dof",
-        help="Comma-separated suites to run: hydro,kochin,rankine,wave_ib,interfoam,trim2dof,seakeeping",
+        help="Comma-separated suites to run: hydro,kochin,rankine,wave_ib,interfoam,trim2dof,seakeeping,parametric",
     )
-    ap.add_argument("--all", action="store_true", help="Run all suites HB-1..7 including GPU interfoam & seakeeping")
+    ap.add_argument("--all", action="store_true", help="Run all suites HB-1..8 including GPU interfoam, seakeeping & parametric sweep")
     ap.add_argument("--json-out", default="", help="Optional path to write structured JSON results")
     args = ap.parse_args()
 
     only = (
-        {"hydro", "kochin", "rankine", "wave_ib", "interfoam", "trim2dof", "seakeeping"}
+        {"hydro", "kochin", "rankine", "wave_ib", "interfoam", "trim2dof", "seakeeping", "parametric"}
         if args.all
         else {s.strip() for s in args.only.split(",") if s.strip()}
     )
@@ -1551,9 +1764,16 @@ def main() -> int:
             res, fl = run_trim2dof(cache, rcache, lam_bin, work_dir, hb, bounds, args.backend)
             summary["suites"]["trim2dof"] = res
             all_failures.extend(fl)
+        sk_ctx = None
+        if "seakeeping" in only or "parametric" in only:
+            sk_ctx = _build_hb_seakeeping_ctx(lam_bin, work_dir, hb)
         if "seakeeping" in only:
-            res, fl = run_seakeeping(lam_bin, work_dir, hb, bounds)
+            res, fl = run_seakeeping(lam_bin, work_dir, hb, bounds, sk_ctx=sk_ctx)
             summary["suites"]["seakeeping"] = res
+            all_failures.extend(fl)
+        if "parametric" in only:
+            res, fl = run_parametric(lam_bin, work_dir, hb, bounds, sk_ctx=sk_ctx)
+            summary["suites"]["parametric"] = res
             all_failures.extend(fl)
 
     if args.json_out:
