@@ -337,7 +337,7 @@ lam_py_test(
     lam_deps = ["//lam_hullwave:hullwave_grad_lib"],
     size = "large",
     timeout = "long",
-    tags = ["focused", "validation", "c99"],
+    tags = ["validation", "c99"],
 )
 
 lam_py_test(
