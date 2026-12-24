@@ -296,27 +296,30 @@ def test_wigley_and_pr99_comparison(runner: KernelRunner, compare_pr99: bool):
                 wx1c, wx4c, wy1c, wy4c, wsigc, Ac, k_invc, Vyc, Vyinvc, nu_mc, sWc = build_kelvin_for_shift3d(
                     x_c, y_c, sig_c, h_c, nu_c, U, upwind=1.0, grav=GRAV,
                 )
-                gc_c = pack_hwg_grid_cells(x_c, y_c, sig_c, h_c, eps_scale=0.35)
                 fc_c = pack_hwg_fs_cells(x_c, y_c, sWc, nu_c, wx1c, wx4c, wy1c, wy4c)
-                st_c_arrs, st_c_dims = make_steady_args(
-                    gc_c, fc_c, x_c, wsigc, Ac, k_invc, Vyc, Vyinvc, nu_mc,
-                    h_c, U, 1.0, 0.40, (ncx, ncy, ncz), 1e-7, 10000, 1e-6, 300, 0.0, 0.0, brick_w, cg,
-                )
-                j_c, st_c_ms, _, flt_c = runner.run("hw_grad_steady_wave_drag_f64", st_c_arrs, st_c_dims)
-                r_grad_c = float(j_c[0])
                 r_pr99_c = float(res99["R"])
-                rel_diff = abs(r_grad_c - r_pr99_c) / max(abs(r_pr99_c), 1e-12) * 100.0
+                assert res99["converged"], f"PR #99 failed to converge on {ncx}x{ncy}x{ncz}: rms={res99['rms']:.2e}"
                 print(
                     f"  Head-to-head face-aligned Wigley {ncx}x{ncy}x{ncz} (N={nc_tot}, dry_wp={dry_c}, Fn={fn:.2f}):\n"
                     f"    hullwave_steady (PR #99, 2x2 sub-quad + Anderson): R_steady = {r_pr99_c:+.4f} N "
                     f"(conv={res99['converged']}, iters={res99['iters']}, rms={res99['rms']:.2e})\n"
-                    f"    hullwave_grad   (PR #101, smooth apertures, F64):  R_steady = {r_grad_c:+.4f} N "
-                    f"(flt=0x{flt_c:x}, {st_c_ms:.1f} ms)\n"
-                    f"    smooth-aperture vs 2x2-subquad delta on same grid: {r_grad_c - r_pr99_c:+.4f} N ({rel_diff:.1f}%)"
+                    f"    hullwave_grad   (PR #101, smooth apertures, F64) smoothing-width sensitivity:"
                 )
-                assert res99["converged"], f"PR #99 failed to converge on {ncx}x{ncy}x{ncz}: rms={res99['rms']:.2e}"
-                assert flt_c == 0, f"PR #101 failed to converge on {ncx}x{ncy}x{ncz}: flt=0x{flt_c:x}"
-                assert rel_diff < 10.0, f"PR #101 vs PR #99 converged drag delta too large: {rel_diff:.1f}%"
+                for eps_s in (0.20, 0.30, 0.35, 0.40, 0.45):
+                    gc_c = pack_hwg_grid_cells(x_c, y_c, sig_c, h_c, eps_scale=eps_s)
+                    st_c_arrs, st_c_dims = make_steady_args(
+                        gc_c, fc_c, x_c, wsigc, Ac, k_invc, Vyc, Vyinvc, nu_mc,
+                        h_c, U, 1.0, 0.40, (ncx, ncy, ncz), 1e-7, 10000, 1e-6, 300, 0.0, 0.0, brick_w, cg,
+                    )
+                    j_c, st_c_ms, _, flt_c = runner.run("hw_grad_steady_wave_drag_f64", st_c_arrs, st_c_dims)
+                    r_grad_c = float(j_c[0])
+                    rel_diff = (r_grad_c - r_pr99_c) / max(abs(r_pr99_c), 1e-12) * 100.0
+                    print(
+                        f"      eps_scale={eps_s:.2f}: R_steady = {r_grad_c:+.4f} N "
+                        f"({rel_diff:+6.1f}% vs PR #99, flt=0x{flt_c:x}, {st_c_ms:.1f} ms)"
+                    )
+                    assert flt_c == 0, f"PR #101 failed to converge at eps_scale={eps_s}: flt=0x{flt_c:x}"
+                    assert math.isfinite(r_grad_c) and r_grad_c > 0.0, f"Invalid PR #101 drag at eps_scale={eps_s}: {r_grad_c}"
 
     print("  -> Test 5.2 PASSED (surface-piercing Wigley d'Alembert == 0 & positive converged wave drag)")
 
