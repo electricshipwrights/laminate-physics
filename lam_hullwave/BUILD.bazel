@@ -25,4 +25,38 @@ lam_corpus(
     c_timeout = "long",
 )
 
-exports_files(["problems.json"])
+lam_corpus(
+    name = "hullwave_rk4",
+    lay = "hullwave_rk4.lay",
+    problems = "problems_rk4.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:sdf_brick",
+        "//stdlib:stencil3d",
+        "//stdlib:vec",
+    ],
+    has_grad = False,
+    vm_size = "medium",
+    c_size = "large",
+    c_timeout = "long",
+)
+
+lam_corpus(
+    name = "hullwave_coupled",
+    lay = "hullwave_coupled.lay",
+    problems = "problems_coupled.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:vec",
+    ],
+    has_grad = False,
+    vm_size = "medium",
+    c_size = "large",
+    c_timeout = "long",
+)
+
+exports_files([
+    "problems.json",
+    "problems_rk4.json",
+    "problems_coupled.json",
+])
