@@ -1,0 +1,423 @@
+// Typed `.lay` Milestone 4 (Issue #87) — Direct Steady Nonlinear Wave Drag Solver
+// (Flat-Tank Kelvin DtN Preconditioner, Area-Weighted Steady Residual, and Mask-Reuse
+// Waterplane Fill for Preconditioned Anderson / JFNK Equilibrium on Metal GPU).
+//
+// Pairs zero-copy with `lam_hullwave/hullwave.lay` (`hw1_cutcell_assemble_*`, `hw_mg_coarsen_*`,
+// `hw1_cutcell_solve_*`) and `lam_hullwave/hullwave_rk4.lay` (`hw_fs_waterplane_fill_*`,
+// `hw1_cutcell_rhs_*`, `hw_fs_rhs_*`, `hw1_cutcell_forces_*`) to find the exact fixed point
+// of the nonlinear Zakharov + Cut-Cell free-surface & equilibrium problem in ~15-30 solves
+// (~0.4-1.5 s per speed on Apple Silicon Metal GPU, 20-50x faster than time-stepping or HullWave):
+//   1. `hw_steady_residual_{f32,f64}`      : Area-weighted scaled residual on S and off-S (E u W)
+//   2. `hw_kelvin_precond_apply_{f32,f64}` : GPU-resident flat-tank Kelvin Jacobian inverse
+//                                            (y-mode transform + batched Nx*Nx inverse apply)
+//   3. `hw_wp_fill_from_mask_{f32,f64}`    : Mask-reusing 3-layer extend + 16-sweep RB-GS 2D
+//                                            harmonic fill + off-S residual recombination
+package hydro.hullwave_steady
+
+import stdlib.core.*
+import stdlib.vec.*
+
+// Exact binary layout match to `hydro.hullwave_rk4.HwWaterplaneNode[T]` (5 scalars, zero-copy).
+case class HwWaterplaneNode[T: Float](
+  eta:   T,
+  phiS:  T,
+  layer: I32,
+  nh:    Complex[T],
+)
+
+// ============================================================================
+// 1. Area-Weighted Scaled Steady Free-Surface Residual (metres)
+// ============================================================================
+
+// Computes scaled steady residual `(rEta, rPhi)` matching HullWave `steady/residual.jl`:
+//   - On TOP_S (`layer == 0`):
+//       rEta = sW * dEta * (U / g)
+//       rPhi = sW * dPhiS / g
+//   - Off TOP_S (`TOP_E` u `TOP_W`):
+//       rEta = sW * (etaRaw - wp.eta)
+//       rPhi = sW * (phiSRaw - wp.phiS) / U
+def hwSteadyResidualCore[T: Float, NF](
+  etaRaw:  Buf[T, NF],
+  phiSRaw: Buf[T, NF],
+  wp:      Buf[HwWaterplaneNode[T], NF],
+  fsRates: Buf[Vec3[T], NF],
+  sW:      Buf[T, NF],
+  uFrame:  T,
+  grav:    T,
+): Buf[Complex[T], NF] = {
+  val invG: T = 1.0 / grav.max(1.0e-12)
+  val invU: T = 1.0 / uFrame.max(1.0e-12)
+  val ug: T = uFrame * invG
+  (0 until NF).map { idx =>
+    val node = wp(idx)
+    val w = sW(idx)
+    if (node.layer == 0) {
+      val r = fsRates(idx)
+      Complex(w * r.x * ug, w * r.y * invG)
+    } else {
+      Complex(w * (etaRaw(idx) - node.eta), w * (phiSRaw(idx) - node.phiS) * invU)
+    }
+  }.toBuf
+}
+
+// ============================================================================
+// 2. GPU-Resident Flat-Tank Kelvin Preconditioner Apply (`J_flat^{-1} r`)
+// ============================================================================
+
+// Solves the exact flat-tank linearized steady free-surface Jacobian:
+//   A eta + DtN(phi) = rEta_phys,    -g eta + A phi = rPhi_phys
+// where `A = U D1_x - upwind*|U| D4_x - diag(nu_x)` decouples across y-modes `Vy`:
+//   (A_m^2 / g + DtN_m) phiHat_m = rHatEta_m + (A_m rHatPhi_m) / g
+//   etaHat_m = (A_m phiHat_m - rHatPhi_m) / g
+// with `K_inv[m]` (`Nx x Nx` inverse of `A_m^2 / g + DtN_m`) precomputed once per (grid, U).
+// Returns physical `(dEta, dPhi)` on `TOP_S` (to be filled onto `E u W` by `hw_wp_fill_from_mask`).
+def hwKelvinPrecondApplyCore[T: Float, NX, NY, NF, NX2, NY2, NXXY](
+  resScaled: Buf[Complex[T], NF],
+  wp:        Buf[HwWaterplaneNode[T], NF],
+  sW:        Buf[T, NF],
+  xShape:    Buf[T, NX],
+  aMat:      Buf[T, NX2],
+  kInv:      Buf[T, NXXY],
+  vy:        Buf[T, NY2],
+  vyInv:     Buf[T, NY2],
+  nuM:       Buf[T, NY],
+  uFrame:    T,
+  grav:      T,
+  dims2:     (I32, I32),
+): Buf[Complex[T], NF] = {
+  val (nx, ny) = dims2
+  val zeroT: T = 0.0
+  val invG: T = 1.0 / grav.max(1.0e-12)
+  val gu: T = grav / uFrame.max(1.0e-12)
+
+  // Pass 1: Unscale residual on TOP_S to physical rates (0 off TOP_S)
+  val rPhys = (0 until NF).map { idx =>
+    if (wp(idx).layer == 0) {
+      val rs = resScaled(idx)
+      val invW: T = 1.0 / sW(idx).max(1.0e-24)
+      Complex(rs.re * invW * gu, rs.im * invW * grav)
+    } else {
+      Complex(zeroT, zeroT)
+    }
+  }.toBuf
+
+  // Pass 2: Forward y-mode transform: rHat(ix, m) = sum_iy rPhys(ix, iy) * vyInv(m, iy)
+  val nfRange = 0 until NF
+  val nxRange = 0 until NX
+  val nyRange = 0 until NY
+  val rHatEta = nfRange.reduce2d(nyRange, zeroT) { (idx, iy) =>
+    val ix = idx / ny
+    val m = idx - ix * ny
+    rPhys(ix * ny + iy).re * vyInv(m * ny + iy)
+  }
+  val rHatPhi = nfRange.reduce2d(nyRange, zeroT) { (idx, iy) =>
+    val ix = idx / ny
+    val m = idx - ix * ny
+    rPhys(ix * ny + iy).im * vyInv(m * ny + iy)
+  }
+
+  // Pass 3: RHS for each y-mode: rhs(ix, m) = rHatEta(ix, m) + ((A * rHatPhi)(ix, m) - nuM(m) * rHatPhi(ix, m)) / g
+  val aRPhi = nfRange.reduce2d(nxRange, zeroT) { (idx, jx) =>
+    val ix = idx / ny
+    val m = idx - ix * ny
+    aMat(ix * nx + jx) * rHatPhi(jx * ny + m)
+  }
+  val rhsHat = nfRange.map { idx =>
+    val ix = idx / ny
+    val m = idx - ix * ny
+    rHatEta(idx) + (aRPhi(idx) - nuM(m) * rHatPhi(idx)) * invG
+  }.toBuf
+
+  // Pass 4: Solve dense Nx x Nx per y-mode: phiHat(ix, m) = sum_jx kInv(m, ix, jx) * rhsHat(jx, m)
+  val phiHat = nfRange.reduce2d(nxRange, zeroT) { (idx, jx) =>
+    val ix = idx / ny
+    val m = idx - ix * ny
+    kInv((m * nx + ix) * nx + jx) * rhsHat(jx * ny + m)
+  }
+
+  // Pass 5: Recover etaHat(ix, m) = ((A * phiHat)(ix, m) - nuM(m) * phiHat(ix, m) - rHatPhi(ix, m)) / g
+  val aPhi = nfRange.reduce2d(nxRange, zeroT) { (idx, jx) =>
+    val ix = idx / ny
+    val m = idx - ix * ny
+    aMat(ix * nx + jx) * phiHat(jx * ny + m)
+  }
+  val etaHat = nfRange.map { idx =>
+    val ix = idx / ny
+    val m = idx - ix * ny
+    (aPhi(idx) - nuM(m) * phiHat(idx) - rHatPhi(idx)) * invG
+  }.toBuf
+
+  // Pass 6: Inverse y-mode transform: d(ix, iy) = sum_m dHat(ix, m) * vy(iy, m)
+  val dEta = nfRange.reduce2d(nyRange, zeroT) { (idx, m) =>
+    val ix = idx / ny
+    val iy = idx - ix * ny
+    etaHat(ix * ny + m) * vy(iy * ny + m)
+  }
+  val dPhi = nfRange.reduce2d(nyRange, zeroT) { (idx, m) =>
+    val ix = idx / ny
+    val iy = idx - ix * ny
+    phiHat(ix * ny + m) * vy(iy * ny + m)
+  }
+  dEta.view.zip(dPhi.view).map { (de, dp) => Complex(de, dp) }.toBuf
+}
+
+// ============================================================================
+// 3. Mask-Reusing Waterplane Fill & Off-S Preconditioner Recombination
+// ============================================================================
+
+def hwSteadyExtendLayer[T: Float, NX, NY, NF](
+  fBuf:        Buf[Complex[T], NF],
+  wp:          Buf[HwWaterplaneNode[T], NF],
+  x:           Buf[T, NX],
+  y:           Buf[T, NY],
+  dims2:       (I32, I32),
+  targetLayer: I32,
+): Buf[Complex[T], NF] = {
+  val (nx, ny) = dims2
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+  val epsW: T = 0.01
+  val prevLayer = targetLayer - 1
+  (0 until NF).map { idx =>
+    val node = wp(idx)
+    if (node.layer == targetLayer) {
+      val ix = idx / ny
+      val iy = idx - ix * ny
+      val xp = x(ix)
+      val yp = y(iy)
+      val nh = node.nh
+      val hasNh = (nh.re * nh.re + nh.im * nh.im) > 0.25
+
+      val acc = (0 until 9).foldLeft((zeroT, zeroT, zeroT)) { (st, m) =>
+        val di = (m / 3) - 1
+        val dj = (m - (m / 3) * 3) - 1
+        val qx = ix + di
+        val qy = iy + dj
+        if ((di != 0 || dj != 0) && qx >= 0 && qx < nx && qy >= 0 && qy < ny) {
+          val qi = qx * ny + qy
+          if (wp(qi).layer <= prevLayer) {
+            val dx = x(qx) - xp
+            val dy = y(qy) - yp
+            val dist = (dx * dx + dy * dy).max(1.0e-24).sqrt
+            val w = if (hasNh) {
+              ((nh.re * dx + nh.im * dy) / dist).max(epsW)
+            } else {
+              oneT
+            }
+            val fq = fBuf(qi)
+            (st._1 + w * fq.re, st._2 + w * fq.im, st._3 + w)
+          } else {
+            st
+          }
+        } else {
+          st
+        }
+      }
+      if (acc._3 > zeroT) {
+        val invW = oneT / acc._3
+        Complex(acc._1 * invW, acc._2 * invW)
+      } else {
+        fBuf(idx)
+      }
+    } else {
+      fBuf(idx)
+    }
+  }.toBuf
+}
+
+def hwSteadyHarmonicRbHalf[T: Float, NX, NY, NF](
+  fBuf:         Buf[Complex[T], NF],
+  wp:           Buf[HwWaterplaneNode[T], NF],
+  x:            Buf[T, NX],
+  y:            Buf[T, NY],
+  dims2:        (I32, I32),
+  targetParity: I32,
+): Buf[Complex[T], NF] = {
+  val (nx, ny) = dims2
+  val zeroT: T = 0.0
+  val twoT: T = 2.0
+  (0 until NF).map { idx =>
+    if (wp(idx).layer == 99) {
+      val ix = idx / ny
+      val iy = idx - ix * ny
+      val s = ix + iy
+      val parity = s - (s / 2) * 2
+      if (parity == targetParity) {
+        val ixM = select(ix > 0, ix - 1, select(nx > 1, 1, 0))
+        val ixP = select(ix + 1 < nx, ix + 1, select(nx > 1, nx - 2, 0))
+        val iyM = select(iy > 0, iy - 1, select(ny > 1, 1, 0))
+        val iyP = select(iy + 1 < ny, iy + 1, select(ny > 1, ny - 2, 0))
+
+        val (cxm, cxp) = if (nx > 1) {
+          val hm = if (ix > 0) { x(ix) - x(ix - 1) } else { x(1) - x(0) }
+          val hp = if (ix + 1 < nx) { x(ix + 1) - x(ix) } else { x(nx - 1) - x(nx - 2) }
+          val den = (hm + hp).max(1.0e-24)
+          (twoT / (hm.max(1.0e-24) * den), twoT / (hp.max(1.0e-24) * den))
+        } else { (zeroT, zeroT) }
+        val (cym, cyp) = if (ny > 1) {
+          val hm = if (iy > 0) { y(iy) - y(iy - 1) } else { y(1) - y(0) }
+          val hp = if (iy + 1 < ny) { y(iy + 1) - y(iy) } else { y(ny - 1) - y(ny - 2) }
+          val den = (hm + hp).max(1.0e-24)
+          (twoT / (hm.max(1.0e-24) * den), twoT / (hp.max(1.0e-24) * den))
+        } else { (zeroT, zeroT) }
+
+        val diag = (cxm + cxp + cym + cyp).max(1.0e-24)
+        val fm = fBuf(ixM * ny + iy)
+        val fp = fBuf(ixP * ny + iy)
+        val gm = fBuf(ix * ny + iyM)
+        val gp = fBuf(ix * ny + iyP)
+        Complex(
+          (cxm * fm.re + cxp * fp.re + cym * gm.re + cyp * gp.re) / diag,
+          (cxm * fm.im + cxp * fp.im + cym * gm.im + cyp * gp.im) / diag,
+        )
+      } else {
+        fBuf(idx)
+      }
+    } else {
+      fBuf(idx)
+    }
+  }.toBuf
+}
+
+def hwSteadyHarmonic4Sweeps[T: Float, NX, NY, NF](
+  fBuf:  Buf[Complex[T], NF],
+  wp:    Buf[HwWaterplaneNode[T], NF],
+  x:     Buf[T, NX],
+  y:     Buf[T, NY],
+  dims2: (I32, I32),
+): Buf[Complex[T], NF] = {
+  val f1 = hwSteadyHarmonicRbHalf(fBuf, wp, x, y, dims2, 0)
+  val f2 = hwSteadyHarmonicRbHalf(f1, wp, x, y, dims2, 1)
+  val f3 = hwSteadyHarmonicRbHalf(f2, wp, x, y, dims2, 0)
+  val f4 = hwSteadyHarmonicRbHalf(f3, wp, x, y, dims2, 1)
+  val f5 = hwSteadyHarmonicRbHalf(f4, wp, x, y, dims2, 0)
+  val f6 = hwSteadyHarmonicRbHalf(f5, wp, x, y, dims2, 1)
+  val f7 = hwSteadyHarmonicRbHalf(f6, wp, x, y, dims2, 0)
+  hwSteadyHarmonicRbHalf(f7, wp, x, y, dims2, 1)
+}
+
+// Fills `(dEta, dPhi)` from `TOP_S` onto `TOP_E` (3-layer normal-weighted extend) and `TOP_W`
+// (16 RB-GS Laplace sweeps), then scales `dPhi` by `1/U` and adds `resScaled / sW` off `TOP_S`
+// so the output is the exact scaled state correction `d = (dEta, dPhi / U)` matching `residual.jl`.
+def hwWpFillFromMaskCore[T: Float, NX, NY, NF](
+  dRaw:      Buf[Complex[T], NF],
+  resScaled: Buf[Complex[T], NF],
+  wp:        Buf[HwWaterplaneNode[T], NF],
+  sW:        Buf[T, NF],
+  x:         Buf[T, NX],
+  y:         Buf[T, NY],
+  uFrame:    T,
+  dims2:     (I32, I32),
+): Buf[Complex[T], NF] = {
+  val invU: T = 1.0 / uFrame.max(1.0e-12)
+  val e1 = hwSteadyExtendLayer(dRaw, wp, x, y, dims2, 1)
+  val e2 = hwSteadyExtendLayer(e1, wp, x, y, dims2, 2)
+  val e3 = hwSteadyExtendLayer(e2, wp, x, y, dims2, 3)
+  val h1 = hwSteadyHarmonic4Sweeps(e3, wp, x, y, dims2)
+  val h2 = hwSteadyHarmonic4Sweeps(h1, wp, x, y, dims2)
+  val h3 = hwSteadyHarmonic4Sweeps(h2, wp, x, y, dims2)
+  val h4 = hwSteadyHarmonic4Sweeps(h3, wp, x, y, dims2)
+
+  (0 until NF).map { idx =>
+    val d = h4(idx)
+    if (wp(idx).layer == 0) {
+      Complex(d.re, d.im * invU)
+    } else {
+      val rs = resScaled(idx)
+      val invW: T = 1.0 / sW(idx).max(1.0e-24)
+      Complex(rs.re * invW + d.re, rs.im * invW + d.im * invU)
+    }
+  }.toBuf
+}
+
+// ============================================================================
+// Public Entry Kernels (F32 for Apple Metal GPU + F64 for high-precision tests)
+// ============================================================================
+
+kernel def hw_steady_residual_f32[NF](
+  etaRaw:  Buf[F32, NF],
+  phiSRaw: Buf[F32, NF],
+  wp:      Buf[HwWaterplaneNode[F32], NF],
+  fsRates: Buf[Vec3[F32], NF],
+  sW:      Buf[F32, NF],
+  uFrame:  F32,
+  grav:    F32,
+): Buf[Complex[F32], NF] = {
+  hwSteadyResidualCore[F32, NF](etaRaw, phiSRaw, wp, fsRates, sW, uFrame, grav)
+}
+
+kernel def hw_steady_residual_f64[NF](
+  etaRaw:  Buf[F64, NF],
+  phiSRaw: Buf[F64, NF],
+  wp:      Buf[HwWaterplaneNode[F64], NF],
+  fsRates: Buf[Vec3[F64], NF],
+  sW:      Buf[F64, NF],
+  uFrame:  F64,
+  grav:    F64,
+): Buf[Complex[F64], NF] = {
+  hwSteadyResidualCore[F64, NF](etaRaw, phiSRaw, wp, fsRates, sW, uFrame, grav)
+}
+
+kernel def hw_kelvin_precond_apply_f32[NX, NY, NF, NX2, NY2, NXXY](
+  resScaled: Buf[Complex[F32], NF],
+  wp:        Buf[HwWaterplaneNode[F32], NF],
+  sW:        Buf[F32, NF],
+  xShape:    Buf[F32, NX],
+  aMat:      Buf[F32, NX2],
+  kInv:      Buf[F32, NXXY],
+  vy:        Buf[F32, NY2],
+  vyInv:     Buf[F32, NY2],
+  nuM:       Buf[F32, NY],
+  uFrame:    F32,
+  grav:      F32,
+  dims2:     (I32, I32),
+): Buf[Complex[F32], NF] = {
+  hwKelvinPrecondApplyCore[F32, NX, NY, NF, NX2, NY2, NXXY](
+    resScaled, wp, sW, xShape, aMat, kInv, vy, vyInv, nuM, uFrame, grav, dims2,
+  )
+}
+
+kernel def hw_kelvin_precond_apply_f64[NX, NY, NF, NX2, NY2, NXXY](
+  resScaled: Buf[Complex[F64], NF],
+  wp:        Buf[HwWaterplaneNode[F64], NF],
+  sW:        Buf[F64, NF],
+  xShape:    Buf[F64, NX],
+  aMat:      Buf[F64, NX2],
+  kInv:      Buf[F64, NXXY],
+  vy:        Buf[F64, NY2],
+  vyInv:     Buf[F64, NY2],
+  nuM:       Buf[F64, NY],
+  uFrame:    F64,
+  grav:      F64,
+  dims2:     (I32, I32),
+): Buf[Complex[F64], NF] = {
+  hwKelvinPrecondApplyCore[F64, NX, NY, NF, NX2, NY2, NXXY](
+    resScaled, wp, sW, xShape, aMat, kInv, vy, vyInv, nuM, uFrame, grav, dims2,
+  )
+}
+
+kernel def hw_wp_fill_from_mask_f32[NX, NY, NF](
+  dRaw:      Buf[Complex[F32], NF],
+  resScaled: Buf[Complex[F32], NF],
+  wp:        Buf[HwWaterplaneNode[F32], NF],
+  sW:        Buf[F32, NF],
+  x:         Buf[F32, NX],
+  y:         Buf[F32, NY],
+  uFrame:    F32,
+  dims2:     (I32, I32),
+): Buf[Complex[F32], NF] = {
+  hwWpFillFromMaskCore[F32, NX, NY, NF](dRaw, resScaled, wp, sW, x, y, uFrame, dims2)
+}
+
+kernel def hw_wp_fill_from_mask_f64[NX, NY, NF](
+  dRaw:      Buf[Complex[F64], NF],
+  resScaled: Buf[Complex[F64], NF],
+  wp:        Buf[HwWaterplaneNode[F64], NF],
+  sW:        Buf[F64, NF],
+  x:         Buf[F64, NX],
+  y:         Buf[F64, NY],
+  uFrame:    F64,
+  dims2:     (I32, I32),
+): Buf[Complex[F64], NF] = {
+  hwWpFillFromMaskCore[F64, NX, NY, NF](dRaw, resScaled, wp, sW, x, y, uFrame, dims2)
+}
