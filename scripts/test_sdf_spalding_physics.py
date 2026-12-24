@@ -39,6 +39,11 @@ on Ubuntu Linux runners as well as macOS:
        alignments vs `2.5 dx` reference) verifying zero leak-through and tight shift consistency.
      - 6c: Shifted slender 3D hull (`dy = 0.00, 0.25, 0.50 dx`) verifying consistent drag across
        sub-cell shifts.
+  7. `interFoam` SDF Bodies Touching Tank Walls:
+     - 7a: still-water force on a box against each wall, the floor and the lid equals the pressure on its wetted sides
+       (an unwetted bottom gives no lift) and does not depend on `z_ref`.
+     - 7b: pressure drag on a body standing on the floor or a side wall equals the momentum the water loses.
+     - 7c: a bulkhead across the tank holds water on one side without leaking.
 """
 from __future__ import annotations
 
@@ -894,6 +899,139 @@ def test_interfoam_sdf_thin_plate_and_shift(lam_bin: str, work_dir: str, diag_di
     print("  PASS: interFoam SDF thin-plate impermeability & shifted-hull consistency verified!\n")
 
 
+# =============================================================================
+# Test 7: interFoam SDF Bodies Touching Tank Walls
+# =============================================================================
+def sdf_box_tank(dims, dx, lo, hi, waterline, z_ref, u0=0.0, wall_axes="xyz", grav=GRAV) -> tuple[np.ndarray, np.ndarray]:
+    """Tank of still or uniformly moving water around a box from `lo` to `hi`, all in cells, plus the mask of open cells."""
+    pts = np.meshgrid(*[(np.arange(n) + 0.5) * dx for n in dims], indexing="ij")
+    bc = np.zeros(dims, dtype=np.float32)
+    for ax in wall_axes:
+        np.moveaxis(bc, "xyz".index(ax), 0)[[0, -1]] = -1.0
+    fl = bc > -0.5
+
+    def phi_at(off):
+        q = np.stack([np.maximum(l * dx - (x + o * dx), x + o * dx - h * dx) for x, o, l, h in zip(pts, off, lo, hi)])
+        return np.sqrt((np.maximum(q, 0.0) ** 2).sum(0)) + np.minimum(q.max(0), 0.0)
+
+    phi = phi_at((0.0, 0.0, 0.0))
+    sig = np.clip(0.5 - phi / (2.0 * 0.65 * dx), 0.0, 1.0)
+    act = fl & (phi > -0.45 * dx)
+    st = np.zeros(dims + (15,), dtype=np.float32)
+    st[..., 0] = np.clip(waterline - pts[2] / dx + 0.5, 0.0, 1.0) * fl
+    st[..., 1] = 1.0e-4 * act
+    st[..., 2] = grav * (pts[2] - z_ref)
+    st[..., 3] = bc
+    st[..., 4] = phi
+    st[..., 5] = sig * sig * (3.0 - 2.0 * sig) * fl
+    st[..., 6] = u0 * act
+    st[..., 9] = st[..., 10] = act * (RHO_A + DRHO) * grav * (waterline * dx - z_ref)
+    st[..., 12:15] = sdf_face_openings(phi_at, dx)
+    return st, act
+
+
+def test_interfoam_sdf_wall_contact(lam_bin: str, work_dir: str, diag_dir: str) -> None:
+    print("=== Test 7: interFoam SDF Bodies Touching Tank Walls ===")
+    rho_w = RHO_A + DRHO
+    dx = 0.05
+
+    # 7a. Still water: the force is exactly the pressure on the wetted sides, and does not depend on z_ref.
+    dims = (24, 20, 24)
+    inside = [(1.0, n - 1.0) for n in dims]
+    far = 99.0
+    cases = {
+        "free": ((8, 6, 6), (16, 14, 14), 20),
+        "side wall": ((8, -far, 6), (16, 9, 14), 20),
+        "end wall -x": ((-far, 6, 6), (9, 14, 14), 20),
+        "end wall +x": ((15, 6, 6), (far, 14, 14), 20),
+        "floor": ((8, 6, -far), (16, 14, 9), 20),
+        "floor, piercing": ((8, 6, -far), (16, 14, far), 20),
+        "floor + side": ((8, -far, -far), (16, 9, 9), 20),
+        "lid, flooded": ((8, 6, 15), (16, 14, far), 30),
+    }
+    for shift in (0.0, 0.3):
+        for name, (lo, hi, wl) in cases.items():
+            lo = [v if abs(v) == far else v + shift for v in lo]
+            hi = [v if abs(v) == far else v + shift for v in hi]
+            (x0, y0, z0), (x1, y1, z1) = zip(*[(max(a, w0), min(b, w1)) for a, b, (w0, w1) in zip(lo, hi, inside)])
+            push = lambda z: rho_w * GRAV * max(wl - z, 0.0) * (x1 - x0) * (y1 - y0) * dx ** 3
+            fz_exact = (0.0 if lo[2] == -far else push(z0)) - (0.0 if hi[2] == far else push(z1))
+            side = 0.5 * rho_w * GRAV * (max(wl - z0, 0.0) ** 2 - max(wl - z1, 0.0) ** 2) * (y1 - y0) * dx ** 3
+            fx_exact = (side if hi[0] == far else 0.0) - (side if lo[0] == -far else 0.0)
+            got = []
+            for z_ref in (wl * dx, wl * dx + 3.0, -2.0):
+                st, _ = sdf_box_tank(dims, dx, lo, hi, wl, z_ref)
+                d = run_if_sdf_diag_c(diag_dir, st, dims, (0.002, dx, 0.0, 1.0, 0.78, 0.58))
+                got.append((d["fx"], d["fz"]))
+            fx, fz = got[0]
+            print(f"  [7a {name:15s} shift={shift:.1f}dx] Fx={fx:+8.1f} (exact {fx_exact:+8.1f}) N | Fz={fz:+8.1f} (exact {fz_exact:+8.1f}) N")
+            tol = 0.03 * rho_w * GRAV * (8 * dx) ** 3  # 3% of the free box's displacement
+            assert abs(fx - fx_exact) < tol and abs(fz - fz_exact) < tol, f"{name}: wrong still-water force"
+            assert np.ptp(got, axis=0).max() < 0.1, f"{name}: force depends on z_ref: {got}"
+
+    # 7b. Moving water: drag on a body standing on the floor or a side wall equals the momentum the water loses.
+    fdims = (32, 12, 12)
+    cfg = (0.0025, dx, 0.0, 1.0, 0.78, 0.58)
+    n_cells = math.prod(fdims)
+    pre, post = os.path.join(work_dir, "wall_pre"), os.path.join(work_dir, "wall_post")
+    compile_pipeline(
+        lam_bin, IF_CORPUS, "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:40",
+        n_cells, pre, build_metal=False,
+    )
+    compile_pipeline(lam_bin, IF_CORPUS, "if5_sdf_vel_correct:1", n_cells, post, build_metal=False)
+
+    def step(pdir, st, dims, cfg, steps=1):
+        in_p, out_p = os.path.join(pdir, "in.bin"), os.path.join(pdir, "out.bin")
+        write_if_sdf_input(in_p, st, dims, cfg)
+        subprocess.run([os.path.join(pdir, "pipe_c"), in_p, out_p, str(steps)], capture_output=True, text=True, check=True)
+        return np.fromfile(out_p, dtype=np.float32).reshape(dims + (15,))
+
+    for name, lo, hi in [
+        ("floor", (10.3, 4.3, -far), (15.3, 8.3, 5.3)),
+        ("side wall", (10.3, -far, 4.3), (15.3, 5.3, 8.3)),
+        ("floor to lid", (10.3, 4.3, -far), (15.3, 8.3, far)),
+    ]:
+        # No end walls, so the body is the only thing that can change the water's x-momentum in the pressure step.
+        cur, act = sdf_box_tank(fdims, dx, lo, hi, 40, 0.0, u0=1.0, wall_axes="yz", grav=0.0)
+        fx_rep, fx_app = [], []
+        for i in range(15):
+            star = step(pre, cur, fdims, cfg)
+            still = star.copy()
+            still[..., 6:9] = 0.0
+            new = step(post, star, fdims, cfg)
+            if i >= 5:
+                fx_rep.append(run_if_sdf_diag_c(diag_dir, still, fdims, cfg)["fx"])
+                fx_app.append(-rho_w * dx ** 3 / cfg[0] * float(np.sum((new[..., 6].astype(float) - star[..., 6]) * act)))
+            cur = new
+        rep, app = float(np.mean(fx_rep)), float(np.mean(fx_app))
+        print(f"  [7b {name:12s}] pressure drag: reported {rep:+.3f} N vs momentum lost {app:+.3f} N")
+        assert abs(app) > 1.0 and abs(rep - app) < 1e-3 * abs(app), f"{name}: drag does not match the momentum lost"
+
+    # 7c. A bulkhead across the whole tank holds back water on one side.
+    bdims = (24, 8, 16)
+    bcfg = (0.001, dx, 0.0, 1.0, 0.78, 0.58)
+    bdir = os.path.join(work_dir, "wall_bulkhead")
+    compile_pipeline(
+        lam_bin, IF_CORPUS,
+        "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:40,if5_sdf_vof_vel_step:1",
+        math.prod(bdims), bdir, build_metal=False,
+    )
+    wl = 10
+    load = 0.5 * rho_w * GRAV * (wl - 1) ** 2 * (bdims[1] - 2) * dx ** 3
+    for thick, x0 in ((0.6, 12.0), (0.6, 11.7), (2.0, 11.3)):
+        st, act = sdf_box_tank(bdims, dx, (x0, -far, -far), (x0 + thick, far, far), wl, wl * dx)
+        st[12:, :, :, 0] = 0.0  # all three bulkheads seal the face between cells 11 and 12
+        vol0 = run_if_sdf_diag_c(diag_dir, st, bdims, bcfg)["water_vol"]
+        out = step(bdir, st, bdims, bcfg, 200)
+        d = run_if_sdf_diag_c(diag_dir, out, bdims, bcfg)
+        dry = float((out[..., 0] * act)[12:].max())  # solid cells only copy their neighbors' alpha
+        print(f"  [7c bulkhead t={thick}dx x={x0}] load {d['fx']:.1f} N (exact {load:.1f}) | dry side alpha {dry:.1e} | dVol {100 * abs(d['water_vol'] / vol0 - 1):.3f}%")
+        assert dry < 1e-6, f"bulkhead t={thick}dx leaked: alpha={dry:.2e}"
+        assert abs(d["fx"] / load - 1.0) < 0.05, f"bulkhead load {d['fx']:.1f} N, expected {load:.1f} N"
+        assert abs(d["water_vol"] / vol0 - 1.0) < 1e-3, "bulkhead run lost water"
+    print("  PASS: interFoam SDF wall-contact forces and sealing verified!\n")
+
+
 def main() -> None:
     lam_bin = find_lam_bin(ROOT)
     print(f"Using lam CLI: {lam_bin}\n")
@@ -904,6 +1042,7 @@ def main() -> None:
         test_interfoam_sdf_coupled_conservation_and_stillwater(lam_bin, work_dir, if_diag_dir)
         test_shared_marin_accuracy_gate()
         test_interfoam_sdf_thin_plate_and_shift(lam_bin, work_dir, if_diag_dir)
+        test_interfoam_sdf_wall_contact(lam_bin, work_dir, if_diag_dir)
     print("ALL SDF + SPALDING PHYSICS TESTS PASSED!")
 
 

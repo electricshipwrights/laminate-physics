@@ -1132,11 +1132,17 @@ def if6SdfAlphaEffCell(c, nbr6, dx) = {
   select(phi > -0.45 * dx, alpha, aSolid)
 }
 
+// Water-side opening of the face between cells `cL` and `cR`. A tank-wall face (`nb` is the solid neighbor) keeps the
+// part the craft leaves uncovered, so that wall pressure is not mistaken for a force on the craft.
+def if6SdfWetFace(cL, cR, nb, dx, ax) =
+  sdfFaceOpenP(cL, cR, dx, ax) + (1.0 - notSolidOf(nb._1._1._2.im)) * sdfOpen(cL, ax)
+
 // Pore-weighted fluid diagnostics + solver-consistent cut-cell pressure force matching `if5SdfAxisVel`
 // (exact Newton's 3rd law `-dP_fluid / dt` for dynamic pressure lift & drag on the craft `op`-boundary,
 // exact `z_ref`-invariant waterplane interface correction `opBlockZ * gzf * (rhoZp - rhoC)` canceling
 // constant hydrostatic `p_rgh` offsets at any surface elevation, and smooth-`chi` Archimedes buoyancy) +
 // exact Newton's 3rd law Spalding wall-shear friction `(rho * uTau^2 * dArea) * tHat`.
+// Only wetted surface counts: where the craft touches a tank wall, no water pushes on the contact area.
 def if6SdfForceCell(c, nbr6, aEffC, aEffZp, cfg) = {
   val dx = cfg._1.im
   val area = dx.sq
@@ -1166,8 +1172,10 @@ def if6SdfForceCell(c, nbr6, aEffC, aEffZp, cfg) = {
   val opZp = sdfFaceOpenP(c, zp, dx, 2)
   val opTankZp = nsC * notSolidOf(zp._1._1._2.im)
   val opBlockZp = opTankZp - opZp
-  val dOpCraftX = (sdfFaceOpenP(xm, c, dx, 0) - sdfFaceOpenP(c, xp, dx, 0)) - (notSolidOf(xm._1._1._2.im) - notSolidOf(xp._1._1._2.im)) * nsC
-  val dOpCraftZ = (sdfFaceOpenP(zm, c, dx, 2) - opZp) - (notSolidOf(zm._1._1._2.im) - notSolidOf(zp._1._1._2.im)) * nsC
+  val wallZm = 1.0 - notSolidOf(zm._1._1._2.im)
+  val wallZp = 1.0 - notSolidOf(zp._1._1._2.im)
+  val dOpCraftX = if6SdfWetFace(xm, c, xm, dx, 0) - if6SdfWetFace(c, xp, xp, dx, 0)
+  val dOpCraftZ = if6SdfWetFace(zm, c, zm, dx, 2) - if6SdfWetFace(c, zp, zp, dx, 2)
 
   val fxPres = flAct * area * dOpCraftX * (pRgh - rhoC * gz)
   val fzDyn = flAct * area * dOpCraftZ * pRgh
@@ -1178,12 +1186,15 @@ def if6SdfForceCell(c, nbr6, aEffC, aEffZp, cfg) = {
   val fzIface = area * opBlockZp * gzfZp * (rhoEffZp - rhoEffC)
 
   val gEff = fl * (zp._1._1._2.re - zm._1._1._2.re) / (2.0 * dx)
+  // `fzBuoy` assumes water all around the craft, so remove the hydrostatic push on faces against the tank floor or lid.
+  val gzFloor = 0.5 * (gz + zm._1._1._2.re)
+  val fzContact = fl * area * rhoEffC * (wallZm * (1.0 - sdfOpen(zm, 2)) * gzFloor - wallZp * (1.0 - sdfOpen(c, 2)) * gzfZp)
   val fzBuoy = fl * rhoEffC * gEff * chi * dv
 
   val (utNut, (dArea, (_, tHat))) = ifSdfSpaldingWall(c, nbr6, dx, nuMol)
   val tauArea = rhoC * utNut.re.sq * dArea
   val fxCraft = fxPres + tHat.x * tauArea
-  val fzCraft = fzDyn + fzIface + fzBuoy + tHat.z * tauArea
+  val fzCraft = fzDyn + fzIface + fzBuoy + fzContact + tHat.z * tauArea
 
   (Complex(waterVol, mixKe), (Complex(pxMom, pzMom), Complex(fxCraft, fzCraft)))
 }

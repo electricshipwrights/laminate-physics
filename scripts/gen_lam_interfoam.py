@@ -1906,14 +1906,14 @@ def oracle_if6_sdf_two_phase_forces(grid, dims, cfg):
         op_zp = sdf_face_open_p_py(c, cp[2], dx, 2)
         op_tank_zp = ns_c * not_solid_of(cp[2][3])
         op_block_zp = op_tank_zp - op_zp
-        dop_x = (
-            sdf_face_open_p_py(cm[0], c, dx, 0)
-            - sdf_face_open_p_py(c, cp[0], dx, 0)
-        ) - (not_solid_of(cm[0][3]) - not_solid_of(cp[0][3])) * ns_c
-        dop_z = (
-            sdf_face_open_p_py(cm[2], c, dx, 2)
-            - op_zp
-        ) - (not_solid_of(cm[2][3]) - not_solid_of(cp[2][3])) * ns_c
+        # Tank-wall faces keep the part the craft leaves uncovered, so wall pressure is not counted as craft force.
+        wall_m = [1.0 - not_solid_of(n[3]) for n in cm]
+        wall_p = [1.0 - not_solid_of(n[3]) for n in cp]
+        dop_x, _, dop_z = (
+            (sdf_face_open_p_py(cm[ax], c, dx, ax) + wall_m[ax] * cm[ax][12 + ax])
+            - (sdf_face_open_p_py(c, cp[ax], dx, ax) + wall_p[ax] * c[12 + ax])
+            for ax in range(3)
+        )
 
         fx_pres = fl_act * area * dop_x * (p_rgh - rho_c * gz)
         fz_dyn = fl_act * area * dop_z * p_rgh
@@ -1925,6 +1925,11 @@ def oracle_if6_sdf_two_phase_forces(grid, dims, cfg):
 
         g_eff = fl * (cp[2][2] - cm[2][2]) / (2.0 * dx)
         fz_buoy = fl * rho_eff_c * g_eff * chi * dv
+        # No water pushes on craft area resting on the tank floor or lid, but fz_buoy assumes water all around.
+        gzf_zm = 0.5 * (gz + cm[2][2])
+        fz_contact = fl * area * rho_eff_c * (
+            wall_m[2] * (1.0 - cm[2][14]) * gzf_zm - wall_p[2] * (1.0 - c[14]) * gzf_zp
+        )
 
         u_tau, _, d_area, _, t_hat = if_sdf_spalding_wall_py(
             c, cm[0], cp[0], cm[1], cp[1], cm[2], cp[2],
@@ -1932,7 +1937,7 @@ def oracle_if6_sdf_two_phase_forces(grid, dims, cfg):
         )
         tau_area = rho_c * (u_tau * u_tau) * d_area
         fx_craft += fx_pres + t_hat[0] * tau_area
-        fz_craft += fz_dyn + fz_iface + fz_buoy + t_hat[2] * tau_area
+        fz_craft += fz_dyn + fz_iface + fz_buoy + fz_contact + t_hat[2] * tau_area
 
     return ((water_vol, mix_ke), ((px_mom, pz_mom), (fx_craft, fz_craft)))
 
