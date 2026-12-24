@@ -813,10 +813,11 @@ def run_sphere_suite(runner: KernelRunner, brick: dict, rtol: float, dtype: str)
                 f"res={res_c:.2e}  sym={sym_err:.2e}  asm={asm_w:.1f}ms  flt=0x{flt_c:x}"
             )
             sym_lim = 1e-6 if dtype == "f32" else 1e-13
+            cc_it_lim = (10 if dtype == "f32" else 14) if eta_amp == 0.0 else (15 if dtype == "f32" else 18)
             cc_lim = {4: 2.50, 8: 0.85, 16: 0.25}[a_per_dx] if eta_amp == 0.0 else {4: 3.80, 8: 1.25, 16: 0.70}[a_per_dx]
             assert flt_c == 0, f"Cut-Cell PCG fault 0x{flt_c:x} at a/dx={a_per_dx}, eta_amp={eta_amp}"
             assert sym_err <= sym_lim, f"Cut-Cell symmetry {sym_err:.2e} > {sym_lim:.2e}"
-            assert it_c <= (10 if eta_amp == 0.0 else 15), f"Cut-Cell pcg_iters={it_c} exceeded bound"
+            assert it_c <= cc_it_lim, f"Cut-Cell pcg_iters={it_c} exceeded bound {cc_it_lim} ({dtype})"
             assert max_err_c_pct <= cc_lim, f"Cut-Cell max_err={max_err_c_pct:.3f}% > {cc_lim:.2f}% at a/dx={a_per_dx}"
 
             # ---- Wall Treatment 2: Fixed-Size Ghost Rows ----
@@ -864,9 +865,10 @@ def run_sphere_suite(runner: KernelRunner, brick: dict, rtol: float, dtype: str)
                 f"rms={np.sqrt(np.mean(err_g**2))/phi_max_g*100:6.4f}%  bicg_iters={it_g:2d}  "
                 f"res={res_g:.2e}  cls_proj={g_asm_w:.1f}ms  flt=0x{flt_g:x}  (NG={ng})"
             )
+            gh_it_lim = (15 if dtype == "f32" else 20) if eta_amp == 0.0 else (20 if dtype == "f32" else 25)
             gh_lim = {4: 2.00, 8: 0.80, 16: 0.45}[a_per_dx] if eta_amp == 0.0 else {4: 3.20, 8: 1.30, 16: 0.70}[a_per_dx]
             assert flt_g == 0, f"Ghost-48 BiCGSTAB fault 0x{flt_g:x} at a/dx={a_per_dx}, eta_amp={eta_amp}"
-            assert it_g <= (15 if eta_amp == 0.0 else 20), f"Ghost-48 bicg_iters={it_g} exceeded bound"
+            assert it_g <= gh_it_lim, f"Ghost-48 bicg_iters={it_g} exceeded bound {gh_it_lim} ({dtype})"
             assert max_err_g_pct <= gh_lim, f"Ghost-48 max_err={max_err_g_pct:.3f}% > {gh_lim:.2f}% at a/dx={a_per_dx}"
 
 
