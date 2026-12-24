@@ -89,15 +89,21 @@ val SpaldingKappa = 0.41
 val SpaldingE = 9.8
 val SpaldingInvE = 1.0 / 9.8
 
-// Projects out the wall-normal velocity component using unit outward normal `wallNormal` (e.g. grad(phi)/|grad(phi)|).
+// Projects out the wall-normal velocity component given a unit outward normal `nHat`.
+// Returns `(uTanVec, uTanMag)`.
+def wallTanComponentUnit(vel, nHat) = {
+  val uTanVec = vel - nHat * vel.dot(nHat)
+  val uTanSq = uTanVec.normSq
+  val uTanMag = if (uTanSq > 1e-24) (uTanSq + 1e-24).sqrt else 0.0
+  (uTanVec, uTanMag)
+}
+
+// Projects out the wall-normal velocity component using outward normal `wallNormal` (e.g. grad(phi)/|grad(phi)|).
 // Returns `(uTanVec, uTanMag)`.
 def wallTanComponent(vel, wallNormal) = {
   val nLen = (wallNormal.normSq + 1e-24).sqrt
   val nHat = wallNormal * (1.0 / nLen)
-  val uTanVec = vel - nHat * vel.dot(nHat)
-  val uTanMag = (uTanVec.normSq + 1e-24).sqrt
-  val hasVel = uTanVec.normSq > 1e-24
-  (uTanVec, select(hasVel, uTanMag, 0.0))
+  wallTanComponentUnit(vel, nHat)
 }
 
 // Evaluates Spalding's y+(u+) = u+ + (1/E) * (exp(k*u+) - 1 - k*u+ - (k*u+)^2/2 - (k*u+)^3/6),
@@ -109,52 +115,114 @@ def spaldingYPlusDeriv(uPlus, kappa, invE) = {
   val ku = (kappa * up).min(25.0)
   val ku2 = ku.sq
   val ku3 = ku * ku2
-  val ku4 = ku2.sq
-  val small = ku < 0.1
-  val eku = ku.exp
-  val excTaylor = (ku4 * (1.0 / 24.0)) * (1.0 + ku * (0.2 + ku * (1.0 / 30.0)))
-  val dExcTaylor = (ku3 * (1.0 / 6.0)) * (1.0 + ku * (0.25 + ku * 0.05))
-  val excExp = (eku - (1.0 + ku + 0.5 * ku2 + (1.0 / 6.0) * ku3)).posPart
-  val dExcExp = (eku - (1.0 + ku + 0.5 * ku2)).posPart
-  val excess = select(small, excTaylor, excExp)
-  val dExcess = select(small, dExcTaylor, dExcExp)
+  val (excess, dExcess) = if (ku < 0.1) {
+    val ku4 = ku2.sq
+    val excTaylor = (ku4 * (1.0 / 24.0)) * (1.0 + ku * (0.2 + ku * (1.0 / 30.0)))
+    val dExcTaylor = (ku3 * (1.0 / 6.0)) * (1.0 + ku * (0.25 + ku * 0.05))
+    (excTaylor, dExcTaylor)
+  } else {
+    val eku = ku.exp
+    val poly2 = 1.0 + ku + 0.5 * ku2
+    val excExp = (eku - (poly2 + (1.0 / 6.0) * ku3)).posPart
+    val dExcExp = (eku - poly2).posPart
+    (excExp, dExcExp)
+  }
   val yPlus = up + invE * excess
   val dYPlusDu = 1.0 + (kappa * invE) * dExcess
   (yPlus, Complex(dYPlusDu, excess))
 }
 
-// Solves Spalding's implicit equation `u+ * y+(u+) = Re_y` for dimensionless tangential speed `u+`
-// via 6 globally-convergent convex Newton iterations (reaches ~2e-15 across Re_y in [0, 1e9]).
-def spaldingSolveUPlusFromRey(reyIn, kappa, invE) = {
+// Solves Spalding's implicit equation `u+ * y+(u+) = Re_y` via convex Newton iterations with
+// convergence early-exit, returning `(u+, (y+, (1/E)*excess))` directly to avoid a post-solve
+// `spaldingYPlusDeriv` call (reaches ~1e-13..2e-15 in F64 across Re_y in [0, 1e9]).
+def spaldingSolveStateFromRey(reyIn, kappa, invE) = {
   val rey = reyIn.posPart
-  val eVal = 1.0 / invE.max(1e-12)
-  val invK = 1.0 / kappa.max(1e-12)
-  val uVisc = rey.sqrt
-  val uRough = (invK * (1.0 + eVal * rey * 0.05).lnPos).max(1.0)
-  val uLog = (invK * (1.0 + eVal * (rey / uRough)).lnPos).max(1.0)
-  val u0 = uVisc.min(uLog)
-  val uSol = (0 until 6).foldLeft(u0) { (u, _) =>
-    val (yp, de) = spaldingYPlusDeriv(u, kappa, invE)
-    val g = u * yp - rey
-    val dg = yp + u * de.re
-    (u - g / dg.max(1e-12)).clamp(0.0, 60.0)
+  if (rey <= 0.0) {
+    (0.0, (0.0, 0.0))
+  } else {
+    val eVal = 1.0 / invE.max(1e-12)
+    val invK = 1.0 / kappa.max(1e-12)
+    val uVisc = rey.sqrt
+    val u0 = if (uVisc <= 1.0 || (kappa * uVisc <= 4.0 && eVal >= 8.0)) {
+      uVisc
+    } else {
+      val lnERey = (1.0 + eVal * rey).lnPos
+      val uRough = ((lnERey - 3.0) * invK).max(1.0)
+      val lnURough = 2.995732273553991 + 2.0 * (uRough - 20.0) / (uRough + 20.0)
+      val uLog = ((lnERey - lnURough) * invK).max(1.0)
+      val uLo = uVisc.min(uLog)
+      val uHi = uVisc.max(uLog)
+      val r2 = (uLo / uHi).sq
+      uLo * (1.0 - 0.14 * r2.sq)
+    }
+    val init = (u0, ((0.0, 0.0), false))
+    val fin = (0 until 6).foldLeft(init) { (st, _) =>
+      val (u, (_, done)) = st
+      if (done) {
+        st
+      } else {
+        val (yp0, de0) = spaldingYPlusDeriv(u, kappa, invE)
+        val g = u * yp0 - rey
+        val dg = yp0 + u * de0.re
+        val du = g / dg.max(1e-12)
+        val uNew = (u - du).clamp(0.0, 60.0)
+        val step = u - uNew
+        val ypNew = yp0 - de0.re * step
+        val ieExcNew = (invE * de0.im - (de0.re - 1.0) * step).posPart
+        val nowDone = du.abs <= 1e-6 * uNew.max(1.0)
+        (uNew, ((ypNew, ieExcNew), nowDone))
+      }
+    }
+    (fin._1, fin._2._1)
   }
-  select(rey > 0.0, uSol, 0.0)
 }
 
-// Solves Spalding's `y+(u+) = yPlus` for dimensionless tangential speed `u+(y+)` via 6 convex Newton
+// Solves Spalding's implicit equation `u+ * y+(u+) = Re_y` for dimensionless tangential speed `u+`
+// via globally-convergent convex Newton iterations (reaches ~1e-13..2e-15 across Re_y in [0, 1e9]).
+def spaldingSolveUPlusFromRey(reyIn, kappa, invE) = {
+  spaldingSolveStateFromRey(reyIn, kappa, invE)._1
+}
+
+// Solves Spalding's `y+(u+) = yPlus` via convex Newton with early-exit, returning `Complex(u+, dy+/du+)`
+// directly to avoid a redundant post-solve `spaldingYPlusDeriv` call.
+def spaldingUPlusDerivWith(yPlusIn, kappa, invE) = {
+  val ypTarget = yPlusIn.posPart
+  if (ypTarget <= 0.0) {
+    Complex(0.0, 1.0)
+  } else {
+    val eVal = 1.0 / invE.max(1e-12)
+    val invK = 1.0 / kappa.max(1e-12)
+    val u0 = if (ypTarget <= 1.0 || (kappa * ypTarget <= 4.0 && eVal >= 8.0)) {
+      ypTarget
+    } else {
+      val uLog = (invK * (1.0 + eVal * ypTarget).lnPos).max(1.0)
+      val uLo = ypTarget.min(uLog)
+      val uHi = ypTarget.max(uLog)
+      val r2 = (uLo / uHi).sq
+      uLo * (1.0 - 0.18 * r2.sq)
+    }
+    val init = (Complex(u0, 1.0), false)
+    val fin = (0 until 6).foldLeft(init) { (st, _) =>
+      val (ud, done) = st
+      if (done) {
+        st
+      } else {
+        val u = ud.re
+        val (yp, de) = spaldingYPlusDeriv(u, kappa, invE)
+        val du = (yp - ypTarget) / de.re.max(1e-12)
+        val uNew = (u - du).clamp(0.0, 60.0)
+        val nowDone = du.abs <= 1e-6 * uNew.max(1.0)
+        (Complex(uNew, de.re), nowDone)
+      }
+    }
+    fin._1
+  }
+}
+
+// Solves Spalding's `y+(u+) = yPlus` for dimensionless tangential speed `u+(y+)` via convex Newton
 // iterations (used by LBM wall models to compute target tangential speed `U_t = uTau * u+(y+)`).
 def spaldingUPlusWith(yPlusIn, kappa, invE) = {
-  val ypTarget = yPlusIn.posPart
-  val eVal = 1.0 / invE.max(1e-12)
-  val invK = 1.0 / kappa.max(1e-12)
-  val uLog = (invK * (1.0 + eVal * ypTarget).lnPos).max(1.0)
-  val u0 = ypTarget.min(uLog)
-  val uSol = (0 until 6).foldLeft(u0) { (u, _) =>
-    val (yp, de) = spaldingYPlusDeriv(u, kappa, invE)
-    (u - (yp - ypTarget) / de.re.max(1e-12)).clamp(0.0, 60.0)
-  }
-  select(ypTarget > 0.0, uSol, 0.0)
+  spaldingUPlusDerivWith(yPlusIn, kappa, invE).re
 }
 
 def spaldingUPlus(yPlus) = spaldingUPlusWith(yPlus, SpaldingKappa, SpaldingInvE)
@@ -167,15 +235,18 @@ def spaldingUPlus(yPlus) = spaldingUPlusWith(yPlus, SpaldingKappa, SpaldingInvE)
 //   - `yPlus`   = dimensionless wall distance `yWall * uTau / nuMol`
 //   - `uPlus`   = dimensionless tangential speed `uTan / uTau`
 def spaldingWallLawWith(uTan, yWall, nuMol, kappa, invE) = {
-  val ySafe = yWall.max(1e-12)
-  val nuSafe = nuMol.max(1e-12)
   val uPos = uTan.posPart
-  val rey = (uPos * ySafe) / nuSafe
-  val uPlus = spaldingSolveUPlusFromRey(rey, kappa, invE)
-  val (yPlus, de) = spaldingYPlusDeriv(uPlus, kappa, invE)
-  val uTau = (nuSafe * yPlus) / ySafe
-  val nuTWall = select(uPlus > 1e-12, nuSafe * (invE * de.im) / uPlus.max(1e-12), 0.0)
-  (Complex(uTau, nuTWall), Complex(yPlus, uPlus))
+  if (uPos <= 0.0) {
+    (Complex(0.0, 0.0), Complex(0.0, 0.0))
+  } else {
+    val ySafe = yWall.max(1e-12)
+    val nuSafe = nuMol.max(1e-12)
+    val rey = (uPos * ySafe) / nuSafe
+    val (uPlus, (yPlus, ieExc)) = spaldingSolveStateFromRey(rey, kappa, invE)
+    val uTau = (nuSafe * yPlus) / ySafe
+    val nuTWall = select(uPlus > 1e-12, (nuSafe * ieExc) / uPlus.max(1e-12), 0.0)
+    (Complex(uTau, nuTWall), Complex(yPlus, uPlus))
+  }
 }
 
 def spaldingWallLaw(uTan, yWall, nuMol) = spaldingWallLawWith(uTan, yWall, nuMol, SpaldingKappa, SpaldingInvE)
@@ -189,31 +260,39 @@ def spaldingWallLaw(uTan, yWall, nuMol) = spaldingWallLawWith(uTan, yWall, nuMol
 //   - `wmBlend     = 1 - 1 / f'(u1+)` in `[0, 1)` (0 in viscous sublayer -> pure Bouzidi; -> 1 in log-law)
 // Returns `(Complex(uTau, uTan1Target), Complex(nuTWallLoc, wmBlend))`.
 def spaldingLbmWallState(uTanRef, yRef, y1, nuMol) = {
-  val nuSafe = nuMol.max(1e-12)
-  val (utNut, ypUp) = spaldingWallLaw(uTanRef, yRef, nuSafe)
-  val uTau = utNut.re
-  val yRefPlus = ypUp.re
-  val uRefPlus = ypUp.im
-  val y1Pos = y1.max(1e-6)
-  val y1Plus = (y1Pos * uTau) / nuSafe
-  val u1Plus = spaldingUPlus(y1Plus)
-  val (_, de1) = spaldingYPlusDeriv(u1Plus, SpaldingKappa, SpaldingInvE)
-  val df1 = de1.re.max(1.0)
-  val uTan1Target = (uTau * u1Plus).min(uTanRef.posPart).min(0.25)
-  val dyPlus = (yRefPlus - y1Plus).posPart
-  val duPlus = (uRefPlus - u1Plus).posPart
-  val dfMean = select(dyPlus > 1e-3 && duPlus > 1e-3, (dyPlus / duPlus.max(1e-3)).max(df1), df1)
-  val nuTWallLoc = (nuSafe * (dfMean - 1.0).posPart).min(0.12)
-  val wmBlend = (1.0 - 1.0 / df1).clamp01
-  (Complex(uTau, uTan1Target), Complex(nuTWallLoc, wmBlend))
+  if (uTanRef <= 0.0) {
+    (Complex(0.0, 0.0), Complex(0.0, 0.0))
+  } else {
+    val nuSafe = nuMol.max(1e-12)
+    val (utNut, ypUp) = spaldingWallLaw(uTanRef, yRef, nuSafe)
+    val uTau = utNut.re
+    val yRefPlus = ypUp.re
+    val uRefPlus = ypUp.im
+    val y1Pos = y1.max(1e-6)
+    val y1Plus = (y1Pos * uTau) / nuSafe
+    val ud1 = spaldingUPlusDerivWith(y1Plus, SpaldingKappa, SpaldingInvE)
+    val u1Plus = ud1.re
+    val df1 = ud1.im.max(1.0)
+    val uTan1Target = (uTau * u1Plus).min(uTanRef).min(0.25)
+    val dyPlus = (yRefPlus - y1Plus).posPart
+    val duPlus = (uRefPlus - u1Plus).posPart
+    val dfMean = select(dyPlus > 1e-3 && duPlus > 1e-3, (dyPlus / duPlus.max(1e-3)).max(df1), df1)
+    val nuTWallLoc = (nuSafe * (dfMean - 1.0).posPart).min(0.12)
+    val wmBlend = (1.0 - 1.0 / df1).clamp01
+    (Complex(uTau, uTan1Target), Complex(nuTWallLoc, wmBlend))
+  }
 }
 
 // Passive Spalding Navier-slip wall velocity `uSlip` (strictly tangential & contractive: `0 <= |uSlip| <= 0.95 |uTanSelf|`).
 // Enforces `nuTotWall * (uTanSelf - uSlip) / phi = uTau^2` in turbulent flow while vanishing identically
 // (`uSlip = 0`) in the laminar viscous sublayer (`wmBlend -> 0` or `uTanSelf <= uTau^2 * phi / nu0`).
 def spaldingNavierSlipVel(uSelf, nHat, uTau, phi, nuTotWall, wmBlend) = {
-  val (uTanVec, uTanMag) = wallTanComponent(uSelf, nHat)
-  val duWall = (uTau.sq * phi.max(1e-4)) / nuTotWall.max(1e-12)
-  val uSlipMag = (wmBlend * (uTanMag - duWall).posPart).min(0.95 * uTanMag).min(0.25)
-  uTanVec * select(uTanMag > 1e-12, uSlipMag / uTanMag.max(1e-12), 0.0)
+  if (wmBlend <= 0.0) {
+    Vec3(0.0, 0.0, 0.0)
+  } else {
+    val (uTanVec, uTanMag) = wallTanComponentUnit(uSelf, nHat)
+    val duWall = (uTau.sq * phi.max(1e-4)) / nuTotWall.max(1e-12)
+    val uSlipMag = (wmBlend * (uTanMag - duWall).posPart).min(0.95 * uTanMag).min(0.25)
+    uTanVec * select(uTanMag > 1e-12, uSlipMag / uTanMag.max(1e-12), 0.0)
+  }
 }
