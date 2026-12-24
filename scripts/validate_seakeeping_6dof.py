@@ -251,7 +251,7 @@ def pack_6dof_evolve_input(
 
 
 def unpack_6dof_out(out: np.ndarray) -> dict:
-    assert out.size == 22, f"Expected 22 f64 scalars in SkCut6DofOut, got {out.size}"
+    assert out.size == 23, f"Expected 23 f64 scalars in SkCut6DofOut, got {out.size}"
     return dict(
         cg=(float(out[0]), float(out[1]), float(out[2])),
         rpy=(float(out[3]), float(out[4]), float(out[5])),
@@ -261,6 +261,7 @@ def unpack_6dof_out(out: np.ndarray) -> dict:
         meanMoment=(float(out[15]), float(out[16]), float(out[17])),
         meanMotSq=(float(out[18]), float(out[19]), float(out[20])),
         limitHits=int(round(float(out[21]))),
+        wallHits=int(round(float(out[22]))),
     )
 
 
@@ -302,7 +303,7 @@ int run_6dof_trace(
     double demi_off,
     const double* in_foils4x38,    // 4*38
     double eps_sdf,
-    double* out_trace              // steps * 27: [t, rigid(19), force(3), moment(3), limitHits]
+    double* out_trace              // steps * 28: [t, rigid(19), force(3), moment(3), limitHits, touchesWall]
 ) {
     lam_sh_Vec3_f64_1_t* pts = (lam_sh_Vec3_f64_1_t*)malloc((size_t)dim_N * sizeof(lam_sh_Vec3_f64_1_t));
     lam_sh_Vec3_f64_1_t* vel_a = (lam_sh_Vec3_f64_1_t*)malloc((size_t)dim_N * sizeof(lam_sh_Vec3_f64_1_t));
@@ -425,7 +426,7 @@ int run_6dof_trace(
         t_next = out_tail.f1.f0;
         wm_out = out_tail.f1.f1;
 
-        double* row = out_trace + (size_t)s * 27;
+        double* row = out_trace + (size_t)s * 28;
         row[0] = t_next;
         row[1] = rig_next.f_cg.f_x; row[2] = rig_next.f_cg.f_y; row[3] = rig_next.f_cg.f_z;
         row[4] = rig_next.f_quat.f_wx.f_re; row[5] = rig_next.f_quat.f_wx.f_im;
@@ -435,8 +436,9 @@ int run_6dof_trace(
         row[14] = rig_next.f_accEff.f_x; row[15] = rig_next.f_accEff.f_y; row[16] = rig_next.f_accEff.f_z;
         row[17] = rig_next.f_alphaBEff.f_x; row[18] = rig_next.f_alphaBEff.f_y; row[19] = rig_next.f_alphaBEff.f_z;
         row[20] = wm_out.f0.f_x; row[21] = wm_out.f0.f_y; row[22] = wm_out.f0.f_z;
-        row[23] = wm_out.f1.f_x; row[24] = wm_out.f1.f_y; row[25] = wm_out.f1.f_z;
+        row[23] = wm_out.f1.f0.f_x; row[24] = wm_out.f1.f0.f_y; row[25] = wm_out.f1.f0.f_z;
         row[26] = (double)rig_next.f_limitHits;
+        row[27] = (double)wm_out.f1.f1;
 
         double* tmp_a = alp_a; alp_a = alp_b; alp_b = tmp_a;
         lam_sh_Vec3_f64_1_t* tmp_v = vel_a; vel_a = vel_b; vel_b = tmp_v;
@@ -472,7 +474,7 @@ int run_6dof_trace(
     )
     assert m_sig, "Could not find sk_step_two_level_6dof_f64 signature in kernel.h"
     params = [p.strip() for p in m_sig.group(1).split(",")]
-    # Last output before fault_bits is out_3 (the tuple (Rigid6State, (F64, (Vec3, Vec3))))
+    # Last output before fault_bits is out_3 (the tuple (Rigid6State, (F64, (Vec3, (Vec3, I32)))))
     out_tail_ty = params[-2].split("*")[0].strip()
     m_tail_def = re.search(rf"typedef struct \{{([^}}]*)\}} {re.escape(out_tail_ty)};", hdr)
     assert m_tail_def
@@ -580,7 +582,7 @@ def run_step_trace(
     foils_a = np.ascontiguousarray(
         [x for f in normalize_foils4(foils) for x in flatten_foil3d(f)], dtype=np.float64
     )
-    trace = np.zeros((steps, 27), dtype=np.float64)
+    trace = np.zeros((steps, 28), dtype=np.float64)
 
     c_dp = ctypes.POINTER(ctypes.c_double)
     c_ip = ctypes.POINTER(ctypes.c_int32)
@@ -601,6 +603,13 @@ def run_step_trace(
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     if fault != 0:
         raise RuntimeError(f"sk_step_two_level_6dof_f64 faulted: fault_bits=0x{fault:x}")
+    touching = np.flatnonzero(trace[:, 27])
+    if touching.size:
+        print(
+            f"WARNING: the hull touched a tank wall on {touching.size} of {steps} steps, "
+            f"first at t={trace[touching[0], 0]:.3f} s; use a larger tank",
+            file=sys.stderr,
+        )
     if return_alpha:
         return trace, unpack_rigid6_state(rig), elapsed_ms, alp.reshape(dims).copy()
     return trace, unpack_rigid6_state(rig), elapsed_ms
@@ -848,7 +857,7 @@ def main() -> int:
         in_hit, dm_hit = pack_6dof_evolve_input(
             pts1, bc1, sp1, a1, v1, p1, rig0_1, dims1, dx1, 0.015, 6, phys1, rcfg_hit, wigley, eps_sdf=0.18,
         )
-        out_hit_raw, _ = run_compiled(k_ev6, args.backend, in_hit, dm_hit, 22, work_dir)
+        out_hit_raw, _ = run_compiled(k_ev6, args.backend, in_hit, dm_hit, 23, work_dir)
         out_hit = unpack_6dof_out(out_hit_raw)
         print(
             f"  [1D] Explicit gravity (-m*g): z(120kg)={rig_light['cg'][2]:+.4f} m, "
@@ -875,7 +884,7 @@ def main() -> int:
         in_ev6, dmap_ev6 = pack_6dof_evolve_input(
             pts1, bc1, sp1, a1, v1, p1, rig0_2, dims1, dx1, 0.012, n_eq, phys1, rcfg_6dof, wigley, eps_sdf=0.18,
         )
-        out_ev6_raw, ms_ev6 = run_compiled(k_ev6, args.backend, in_ev6, dmap_ev6, 22, work_dir)
+        out_ev6_raw, ms_ev6 = run_compiled(k_ev6, args.backend, in_ev6, dmap_ev6, 23, work_dir)
         out_ev6 = unpack_6dof_out(out_ev6_raw)
         tr_6, rig_6_end, ms_tr6 = run_step_trace(
             step_lib, pts1, bc1, sp1, a1, v1, p1, rig0_2, dims1, dx1, 0.012, n_eq, phys1, rcfg_6dof, wigley, eps_sdf=0.18,
@@ -893,6 +902,7 @@ def main() -> int:
         print(f"  final roll={math.degrees(out_ev6['rpy'][0]):+.3f} deg, pitch={math.degrees(out_ev6['rpy'][1]):+.3f} deg, meanFx={out_ev6['meanForce'][0]:.2f} N")
         assert cg_diff < 1e-12 and rpy_diff < 1e-12 and mf_diff < 1e-10, "Step vs Evolve mismatch!"
         assert out_ev6["limitHits"] == rig_6_end["limitHits"] == 0, "Unexpected limitHits in Test 2!"
+        assert out_ev6["wallHits"] == np.count_nonzero(tr_6[:, 27]) == 0, "Hull touched a tank wall in Test 2!"
         print("  PASS: Host-stepped sk_step_two_level_6dof_f64 matches in-kernel Solver.evolve to <1e-12!")
 
         # =====================================================================
@@ -1262,7 +1272,7 @@ def main() -> int:
             pts_w, bc_w, sp_w, a_w, v_w, p_w, rig_upright, dims_w, dx_w, dt_w, 4,
             phys_w, rcfg_ob, wigley, wave=wave_zero_5, sea_comps=sea_comps_5, sea_enable=1, eps_sdf=0.16,
         )
-        out_ev5_raw, _ = run_compiled(k_ev6, args.backend, v_ev5, dm_ev5, 22, work_dir)
+        out_ev5_raw, _ = run_compiled(k_ev6, args.backend, v_ev5, dm_ev5, 23, work_dir)
         out_ev5 = unpack_6dof_out(out_ev5_raw)
         tr_ev5, rig_ev5_end, _ = run_step_trace(
             step_lib, pts_w, bc_w, sp_w, a_w, v_w, p_w, rig_upright, dims_w, dx_w, dt_w, 4,
@@ -1271,6 +1281,7 @@ def main() -> int:
         cg_diff_5 = max(abs(out_ev5["cg"][i] - float(tr_ev5[-1, 1 + i])) for i in range(3))
         assert cg_diff_5 < 1e-12, f"JONSWAP evolve vs step mismatch: {cg_diff_5}"
         assert out_ev5["limitHits"] == rig_ev5_end["limitHits"] == 0
+        assert out_ev5["wallHits"] == np.count_nonzero(tr_ev5[:, 27]) == 0
 
         # Run 420-step moored 6-DOF irregular JONSWAP sea rollout & compare against detrended calm control
         tr_ir, rig_ir_end, ms_ir = run_step_trace(
