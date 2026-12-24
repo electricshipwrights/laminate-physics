@@ -86,9 +86,9 @@ def lbmGridPtsView[N](
   val yz = ny * nz
   (0 until N).map { idx =>
     val ix = idx / yz
-    val rem = idx % yz
+    val rem = idx - ix * yz
     val iy = rem / nz
-    val iz = rem % nz
+    val iz = rem - iy * nz
     gridOrigin + Vec3(ix * 1.0 + 0.5, iy * 1.0 + 0.5, iz * 1.0 + 0.5) * dxPhys
   }
 }
@@ -96,6 +96,9 @@ def lbmGridPtsView[N](
 // Classifies a lattice-unit SDF field `phiLat = phi_phys / dxPhys` + `spongeMask` (`2` = sponge, else `0`)
 // into `Buf[LbmSdfGeomCell, N]`, tagging only the thin surface shell (`bc == 3` or `4`) so 97%+ of fluid cells
 // skip Bouzidi neighbor-phi reads completely during time-stepping.
+// Uses precomputed 1D periodic axis offsets (zero modulo ops) and skips 18-neighbor gathers on interior cells
+// strictly outside the D3Q19 neighbor reach (`phiLat > 2.2`, safe for both unit-Lipschitz SDFs and additive
+// AABB exterior extensions with factor <= sqrt(2) across edge distance sqrt(2)).
 def lbmBuildSdfGeomFromPhi[N](
   phiLatBuf:  Buf[F32, N],
   spongeMask: Buf[I32, N],
@@ -103,40 +106,60 @@ def lbmBuildSdfGeomFromPhi[N](
 ): Buf[LbmSdfGeomCell, N] = {
   val (nx, ny, nz) = dims
   val yz = ny * nz
+  val nxM1 = nx - 1
+  val nyM1 = ny - 1
+  val nzM1 = nz - 1
   (0 until N).map { idx =>
     val phiC = phiLatBuf(idx)
     if (phiC <= 0.0) {
       (1, phiC)
     } else {
       val ix = idx / yz
-      val rem = idx % yz
+      val rem = idx - ix * yz
       val iy = rem / nz
-      val iz = rem % nz
-      val pXm = phiLatBuf(lbmWrapIdx(ix, iy, iz, -1, 0, 0, nx, ny, nz))
-      val pXp = phiLatBuf(lbmWrapIdx(ix, iy, iz, 1, 0, 0, nx, ny, nz))
-      val pYm = phiLatBuf(lbmWrapIdx(ix, iy, iz, 0, -1, 0, nx, ny, nz))
-      val pYp = phiLatBuf(lbmWrapIdx(ix, iy, iz, 0, 1, 0, nx, ny, nz))
-      val pZm = phiLatBuf(lbmWrapIdx(ix, iy, iz, 0, 0, -1, nx, ny, nz))
-      val pZp = phiLatBuf(lbmWrapIdx(ix, iy, iz, 0, 0, 1, nx, ny, nz))
-      val pXypM = phiLatBuf(lbmWrapIdx(ix, iy, iz, -1, -1, 0, nx, ny, nz))
-      val pXypP = phiLatBuf(lbmWrapIdx(ix, iy, iz, 1, 1, 0, nx, ny, nz))
-      val pXymM = phiLatBuf(lbmWrapIdx(ix, iy, iz, -1, 1, 0, nx, ny, nz))
-      val pXymP = phiLatBuf(lbmWrapIdx(ix, iy, iz, 1, -1, 0, nx, ny, nz))
-      val pXzpM = phiLatBuf(lbmWrapIdx(ix, iy, iz, -1, 0, -1, nx, ny, nz))
-      val pXzpP = phiLatBuf(lbmWrapIdx(ix, iy, iz, 1, 0, 1, nx, ny, nz))
-      val pXzmM = phiLatBuf(lbmWrapIdx(ix, iy, iz, -1, 0, 1, nx, ny, nz))
-      val pXzmP = phiLatBuf(lbmWrapIdx(ix, iy, iz, 1, 0, -1, nx, ny, nz))
-      val pYzpM = phiLatBuf(lbmWrapIdx(ix, iy, iz, 0, -1, -1, nx, ny, nz))
-      val pYzpP = phiLatBuf(lbmWrapIdx(ix, iy, iz, 0, 1, 1, nx, ny, nz))
-      val pYzmM = phiLatBuf(lbmWrapIdx(ix, iy, iz, 0, -1, 1, nx, ny, nz))
-      val pYzmP = phiLatBuf(lbmWrapIdx(ix, iy, iz, 0, 1, -1, nx, ny, nz))
-      val minAx = pXm.min(pXp).min(pYm.min(pYp)).min(pZm.min(pZp))
-      val minEd1 = pXypM.min(pXypP).min(pXymM.min(pXymP)).min(pXzpM.min(pXzpP))
-      val minEd2 = pXzmM.min(pXzmP).min(pYzpM.min(pYzpP)).min(pYzmM.min(pYzmP))
-      val hasSolidNbr = minAx.min(minEd1.min(minEd2)) <= 0.0
+      val iz = rem - iy * nz
+      val interior = ix > 0 && ix < nxM1 && iy > 0 && iy < nyM1 && iz > 0 && iz < nzM1
       val isSponge = spongeMask(idx) == 2
-      val bc = select(hasSolidNbr, select(isSponge, 4, 3), select(isSponge, 2, 0))
-      (bc, phiC)
+      if (interior && phiC > 2.2) {
+        (select(isSponge, 2, 0), phiC)
+      } else {
+        val xm = select(ix > 0, ix - 1, nxM1) * yz
+        val x0 = ix * yz
+        val xp = select(ix < nxM1, ix + 1, 0) * yz
+        val ym = select(iy > 0, iy - 1, nyM1) * nz
+        val y0 = iy * nz
+        val yp = select(iy < nyM1, iy + 1, 0) * nz
+        val zm = select(iz > 0, iz - 1, nzM1)
+        val zp = select(iz < nzM1, iz + 1, 0)
+        val pXm = phiLatBuf(xm + y0 + iz)
+        val pXp = phiLatBuf(xp + y0 + iz)
+        val pYm = phiLatBuf(x0 + ym + iz)
+        val pYp = phiLatBuf(x0 + yp + iz)
+        val pZm = phiLatBuf(x0 + y0 + zm)
+        val pZp = phiLatBuf(x0 + y0 + zp)
+        val minAx = pXm.min(pXp).min(pYm.min(pYp)).min(pZm.min(pZp))
+        val hasSolidNbr = if (minAx <= 0.0) {
+          true
+        } else {
+          val pXypM = phiLatBuf(xm + ym + iz)
+          val pXypP = phiLatBuf(xp + yp + iz)
+          val pXymM = phiLatBuf(xm + yp + iz)
+          val pXymP = phiLatBuf(xp + ym + iz)
+          val pXzpM = phiLatBuf(xm + y0 + zm)
+          val pXzpP = phiLatBuf(xp + y0 + zp)
+          val pXzmM = phiLatBuf(xm + y0 + zp)
+          val pXzmP = phiLatBuf(xp + y0 + zm)
+          val pYzpM = phiLatBuf(x0 + ym + zm)
+          val pYzpP = phiLatBuf(x0 + yp + zp)
+          val pYzmM = phiLatBuf(x0 + ym + zp)
+          val pYzmP = phiLatBuf(x0 + yp + zm)
+          val minEd1 = pXypM.min(pXypP).min(pXymM.min(pXymP)).min(pXzpM.min(pXzpP))
+          val minEd2 = pXzmM.min(pXzmP).min(pYzpM.min(pYzpP)).min(pYzmM.min(pYzmP))
+          minEd1.min(minEd2) <= 0.0
+        }
+        val bc = select(hasSolidNbr, select(isSponge, 4, 3), select(isSponge, 2, 0))
+        (bc, phiC)
+      }
     }
   }.toBuf
 }
@@ -156,8 +179,8 @@ def lbmSdfTwoLevelGeom[N, P, S, C](
 ): Buf[LbmSdfGeomCell, N] = {
   val invDx = 1.0 / dxPhys
   val pts = lbmGridPtsView[N](dims, gridOrigin, dxPhys)
-  val phiLatBuf = sampleTwoLevelPoints(pool, slots, coarse, pts, brickDims, brickGeom, pose)
-    .map { s => s.phi * invDx }
+  val phiLatBuf = sampleTwoLevelPhiView(pool, slots, coarse, pts, brickDims, brickGeom, pose)
+    .map { phi => phi * invDx }
     .toBuf
   lbmBuildSdfGeomFromPhi(phiLatBuf, spongeMask, dims)
 }
