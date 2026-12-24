@@ -403,11 +403,11 @@ def main():
         y_sp = np.array([-0.85, -0.35, -0.08, 0.08, 0.35, 0.85], dtype=np.float64)
         sig_sp = np.array([-1.0, -0.68, -0.42, -0.22, -0.09, 0.0], dtype=np.float64)
         t1_sp, t2_sp = build_case(
-            "surface-piercing-hull", brick_sp, (0.017, 0.0, -0.013),
+            "surface-piercing-hull", brick_sp, (0.017, 0.013, -0.013),
             x_sp, y_sp, sig_sp,
             h_depth=0.80, u_frame=0.65, upwind=1.0, beta_mix=0.50,
             eps_scale=0.35, eta_amp=0.012, phi_amp=0.025,
-            pcg_tol=1e-11, pcg_max_it=300, conv_tol=1e-10, conv_max_it=150,
+            pcg_tol=1e-12, pcg_max_it=350, conv_tol=1e-11, conv_max_it=180,
             w_fz=0.15, w_my=0.25, runner=runner,
         )
 

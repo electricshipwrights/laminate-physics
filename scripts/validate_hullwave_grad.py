@@ -14,7 +14,10 @@ Reproduces all Issue #87 Milestone 5 claims end-to-end:
   - Test 5.3: Reproducible primal vs full reverse-mode `.vjp` timing benchmark (reporting
               implicit-adjoint cost ratio on the 252-cell hull and 20.8k-cell Wigley grid)
               + central FD gradient spot-check wrt `pose.cg` on both the 252-cell hull
-              and the 62.5x50 mm (20.8k-cell) Wigley hull.
+  - Test 5.4: Waterline cell-flip continuity & Fundamental-Theorem-of-Calculus gradient
+              consistency sweep across `cg.x` (including the 22.14619 -> 22.14624 mm
+              waterline boundary and 0 -> 31.25 mm half-cell sweep) and `cg.y` (0 -> 25 mm
+              including 16 mm) on the 62.5x50 mm (20.8k-cell) Wigley hull.
 """
 from __future__ import annotations
 
@@ -447,6 +450,85 @@ def test_vjp_benchmark_and_fd_spotcheck(runner: KernelRunner):
     print("  -> Test 5.3 PASSED (SP 7x6x6 & Wigley 65x32x10 pose FD spot-checks passed)")
 
 
+def test_waterline_cell_flip_sweep(runner: KernelRunner):
+    print("\n================ TEST 5.4: WATERLINE CELL-FLIP CONTINUITY & FTC GRADIENT SWEEP ================")
+    brick_w = bake_wigley_brick()
+    x_w, y_w, sig_w = _make_face_aligned_wigley_grid(0.0625, 0.050, 9)
+    nwx, nwy, nwz = len(x_w), len(y_w), len(sig_w)
+    h_w = 0.80
+    u_w = 0.30 * math.sqrt(GRAV * 2.0)
+    nu_w = relaxation_coeff(x_w, y_w, nu_max=4.0, xmin=1.2, xmax=1.2, ymin=0.6, ymax=0.6)
+    wx1w, wx4w, wy1w, wy4w, wsigw, Aw, k_invw, Vyw, Vyinvw, nu_mw, sWw = build_kelvin_for_shift3d(
+        x_w, y_w, sig_w, h_w, nu_w, u_w, upwind=1.0, grav=GRAV,
+    )
+    gc_w = pack_hwg_grid_cells(x_w, y_w, sig_w, h_w, eps_scale=0.25)
+    fc_w = pack_hwg_fs_cells(x_w, y_w, sWw, nu_w, wx1w, wx4w, wy1w, wy4w)
+
+    def eval_drag_and_grad(cg):
+        arrs, dims = make_steady_args(
+            gc_w, fc_w, x_w, wsigw, Aw, k_invw, Vyw, Vyinvw, nu_mw,
+            h_w, u_w, 1.0, 0.70, (nwx, nwy, nwz), 1e-10, 20000, 1e-9, 80, 0.0, 0.0, brick_w, cg,
+        )
+        j_out, _, _, fp = runner.run("hw_grad_steady_wave_drag_f64", arrs, dims)
+        v_out, _, _, fv = runner.run("hw_grad_steady_wave_drag_f64.vjp", arrs + [np.array([1.0])], dims)
+        assert fp == 0 and fv == 0, f"Cell-flip sweep faulted at cg={cg}: primal=0x{fp:x}, vjp=0x{fv:x}"
+        return float(j_out[0]), v_out[-11:]
+
+    # 1. Exact 0.05 um bracket across the hard-mask flip boundary (22.14619 mm -> 22.14624 mm)
+    r_lo, g_lo = eval_drag_and_grad((0.02214619, 0.0, 0.0))
+    r_hi, g_hi = eval_drag_and_grad((0.02214624, 0.0, 0.0))
+    dr_micro = r_hi - r_lo
+    pred_micro = 0.5 * (float(g_lo[0]) + float(g_hi[0])) * (0.02214624 - 0.02214619)
+    print(
+        f"  Micro-bracket cg.x = 22.14619 -> 22.14624 mm (0.05 um): "
+        f"R = {r_lo:.6f} -> {r_hi:.6f} N (dR={dr_micro:+.3e} N, vjp_pred={pred_micro:+.3e} N)"
+    )
+    assert abs(dr_micro) < 1e-4, f"Discontinuous drag jump across waterline boundary: dR={dr_micro:+.3e} N"
+
+    trapz_fn = getattr(np, "trapezoid", np.trapz)
+
+    # 2. Half-cell cg.x sweep (0 -> 31.25 mm) with Fundamental Theorem of Calculus check: integral(dJ/dx) == dJ
+    xs_mm = np.linspace(0.0, 31.25, 7)
+    rx_vals, gx_vals = [], []
+    for xmm in xs_mm:
+        rv, gv = eval_drag_and_grad((float(xmm) * 1e-3, 0.0, 0.0))
+        rx_vals.append(rv)
+        gx_vals.append(float(gv[0]))
+    rx_arr = np.array(rx_vals)
+    gx_arr = np.array(gx_vals)
+    xs_m = xs_mm * 1e-3
+    int_gx = float(trapz_fn(gx_arr, xs_m))
+    dj_x = float(rx_arr[-1] - rx_arr[0])
+    ftc_err_x = abs(int_gx - dj_x)
+    print(
+        f"  cg.x sweep [0..31.25 mm] ({len(xs_mm)} pts, all flt=0x0): "
+        f"R in [{rx_arr.min():.4f}, {rx_arr.max():.4f}] N, "
+        f"dJ={dj_x:+.5f} N, int(dJ/dx)={int_gx:+.5f} N, |err|={ftc_err_x:.2e} N"
+    )
+    assert ftc_err_x < 5e-3, f"cg.x FTC gradient inconsistency (hidden jump?): |err|={ftc_err_x:.2e} N"
+
+    # 3. Half-cell cg.y sweep (0 -> 25 mm, explicitly hitting 16 mm) with FTC check: integral(dJ/dy) == dJ
+    ys_mm = np.array([0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.5, 25.0], dtype=np.float64)
+    ry_vals, gy_vals = [], []
+    for ymm in ys_mm:
+        rv, gv = eval_drag_and_grad((0.0, float(ymm) * 1e-3, 0.0))
+        ry_vals.append(rv)
+        gy_vals.append(float(gv[1]))
+    ry_arr = np.array(ry_vals)
+    gy_arr = np.array(gy_vals)
+    ys_m = ys_mm * 1e-3
+    int_gy = float(trapz_fn(gy_arr, ys_m))
+    dj_y = float(ry_arr[-1] - ry_arr[0])
+    ftc_err_y = abs(int_gy - dj_y)
+    print(
+        f"  cg.y sweep [0..25.00 mm] ({len(ys_mm)} pts incl. 16mm, all flt=0x0): "
+        f"R in [{ry_arr.min():.4f}, {ry_arr.max():.4f}] N, "
+        f"dJ={dj_y:+.5f} N, int(dJ/dy)={int_gy:+.5f} N, |err|={ftc_err_y:.2e} N"
+    )
+    assert ftc_err_y < 2.5e-2, f"cg.y FTC gradient inconsistency (hidden jump?): |err|={ftc_err_y:.2e} N"
+    print("  -> Test 5.4 PASSED (zero cell-flip jump & FTC integrated gradient consistency verified)")
+
+
 def main():
     ap = argparse.ArgumentParser(description="Validate Milestone 5 differentiable wave drag kernels.")
     ap.add_argument("--compare-pr99", action="store_true", help="Also run PR #99 Metal steady solver on the same Wigley grid.")
@@ -460,6 +542,7 @@ def main():
         test_surface_piercing_suite(runner)
         test_wigley_and_pr99_comparison(runner, compare_pr99=args.compare_pr99)
         test_vjp_benchmark_and_fd_spotcheck(runner)
+        test_waterline_cell_flip_sweep(runner)
 
     print("\nALL MILESTONE 5 VALIDATION TESTS PASSED!")
 
