@@ -75,6 +75,39 @@ val HPt5 = -1.220780
 // Second derivative of camber base curve at eta = 1: 8 * HBc3 - 10 * HBc4.
 val HD2c1 = -1.285570
 
+// Precomputed reciprocals & shifts for branchless Mobius warp and polynomial derivatives
+// (avoids runtime scalar divisions inside hot Newton steps).
+val HInvEtaC0     = -1.5481418711965766   // -1.0 / HEtaC0
+val HInvOmEtaC0   = 2.824345215257924     //  1.0 / (1.0 - HEtaC0)
+val HShiftEtaC0   = -1.8243452152579243   // -HEtaC0 / (1.0 - HEtaC0)
+val HInvEtaT0     = -2.635475869246516    // -1.0 / HEtaT0
+val HInvOmEtaT0   = 1.6114428337366498    //  1.0 / (1.0 - HEtaT0)
+val HShiftEtaT0   = -0.6114428337366495   // -HEtaT0 / (1.0 - HEtaT0)
+val H6InvOmEtaC0  = 16.946071291547547    //  6.0 / (1.0 - HEtaC0)
+val HInvHF0       = 59.42598806379499     //  1.0 / HF0
+val HInvHT0       = 7.950339128795883     //  1.0 / HT0
+val HInvFoilSeeds = 0.25                  //  1.0 / FoilSeeds
+
+// Exact derivative polynomial coefficients of ds_c(eta) and s_t(eta) for scalar chain-rule evaluation.
+val HDcD1_0 = -0.833314
+val HDcD1_1 = 8.9955
+val HDcD1_2 = -32.022456
+val HDcD1_3 = 45.19236
+val HDcD1_4 = -22.61766
+val HDcD2_0 = 8.9955
+val HDcD2_1 = -64.044912
+val HDcD2_2 = 135.57708
+val HDcD2_3 = -90.47064
+val HPtD1_0 = 0.02765
+val HPtD1_1 = 2.01506
+val HPtD1_2 = -8.20617
+val HPtD1_3 = 11.723
+val HPtD1_4 = -6.1039
+val HPtD2_0 = 2.01506
+val HPtD2_1 = -16.41234
+val HPtD2_2 = 35.169
+val HPtD2_3 = -24.4156
+
 // Foot-point search budget (convergence study: `scripts/check_sdf_foil_py.py`): per side, the nearest 2 of
 // FoilSeeds samples each start FoilNewtonSteps trust-region steps.
 val FoilSeeds = 4
@@ -103,6 +136,10 @@ case class Dual1(v, d) {
     val s = v.sqrt
     Dual1(s, d / (2.0 * s))
   }
+  def rsqrtD = {
+    val r = 1.0 / v.sqrt
+    Dual1(r, -0.5 * d * r * r * r)
+  }
 }
 
 def dual1Var(u) = Dual1(u, 1.0)
@@ -122,7 +159,16 @@ case class Jet(v, d, dd) {
   def /(o) = Jet(v, d, dd) * o.recip
   def sqrtJ = {
     val s = v.sqrt
-    Jet(s, d / (2.0 * s), dd / (2.0 * s) - d * d / (4.0 * s * s * s))
+    val invS = 1.0 / s
+    val inv2s = 0.5 * invS
+    val d2s = d * inv2s
+    Jet(s, d2s, dd * inv2s - d2s * d2s * invS)
+  }
+  def rsqrtJ = {
+    val r = 1.0 / v.sqrt
+    val r2 = r * r
+    val r3 = r * r2
+    Jet(r, -0.5 * d * r3, (0.75 * d * d * r2 - 0.5 * dd) * r3)
   }
 }
 
@@ -146,25 +192,28 @@ case class H105Params(
   )
 }
 
-// Resolved per-section coefficients (`H105Section.camberCoeffs` + `thicknessCoeffs`).
-case class H105Coeffs(gT, sT, daLE, dsTE, gC, sC, dmLE, dmTE, teThk)
+// Resolved per-section coefficients (`H105Section.camberCoeffs` + `thicknessCoeffs`), caching `sqrt(gT)`.
+case class H105Coeffs(gT, sqrtGT, sT, daLE, dsTE, gC, sC, dmLE, dmTE, teThk)
 
 def tanOf(a) = a.sin / a.cos
 
 def h105Resolve(p) = {
   val gC = (HEtaC0 * (1.0 - p.xCamber)) / (p.xCamber * (1.0 - HEtaC0))
-  val sC = p.camber / HF0
-  val tLE = select(p.hasLeCamberAngle > 0.5, tanOf(p.leCamberAngle), gC * sC * HBc0)
-  val tTE = select(p.hasTeCamberAngle > 0.5, tanOf(p.teCamberAngle), -(sC * HBc4) / gC)
-  val dmLE = tLE / gC - sC * HBc0
-  val dmTE = -(gC * tTE) - sC * HBc4
+  val sC = p.camber * HInvHF0
+  val hasLeA = p.hasLeCamberAngle > 0.5
+  val hasTeA = p.hasTeCamberAngle > 0.5
+  val tLE = select(hasLeA, tanOf(p.leCamberAngle), gC * sC * HBc0)
+  val tTE = select(hasTeA, tanOf(p.teCamberAngle), -(sC * HBc4) / gC)
+  val dmLE = select(hasLeA, tLE / gC - sC * HBc0, 0.0)
+  val dmTE = select(hasTeA, -(gC * tTE) - sC * HBc4, 0.0)
   val gT = (HEtaT0 * (1.0 - p.xThickness)) / (p.xThickness * (1.0 - HEtaT0))
-  val sT = p.thickness / HT0
+  val sqrtGT = gT.sqrt
+  val sT = p.thickness * HInvHT0
   val cosLE = 1.0 / (1.0 + tLE.sq).sqrt
   val b0 = (2.0 * p.leRadius.max(1e-12) / cosLE).sqrt
-  val daLE = select(p.hasLeRadius > 0.5, b0 / gT.sqrt - sT * HBt0, 0.0)
+  val daLE = select(p.hasLeRadius > 0.5, b0 / sqrtGT - sT * HBt0, 0.0)
   val dsTE = select(p.hasTeWedge > 0.5, gT * (tanOf(0.5 * p.teWedge) + 0.5 * p.teThickness) - sT * HBt5, 0.0)
-  H105Coeffs(gT, sT, daLE, dsTE, gC, sC, dmLE, dmTE, p.teThickness)
+  H105Coeffs(gT, sqrtGT, sT, daLE, dsTE, gC, sC, dmLE, dmTE, p.teThickness)
 }
 
 // ---------------------------------------------------------------- scalar-only curves P(u)
@@ -180,7 +229,7 @@ def h105CamberVal(c, xi) = {
   val s = (((HPc4 * eta + HPc3) * eta + HPc2) * eta + HPc1) * eta + HPc0
   val ds = ((((HDc5 * eta + HDc4) * eta + HDc3) * eta + HDc2) * eta + HDc1) * eta + HDc0
   val isL = eta <= HEtaC0
-  val w = eta * select(isL, -1.0 / HEtaC0, 1.0 / (1.0 - HEtaC0)) + select(isL, 1.0, -HEtaC0 / (1.0 - HEtaC0))
+  val w = eta * select(isL, HInvEtaC0, HInvOmEtaC0) + select(isL, 1.0, HShiftEtaC0)
   val w2 = w * w
   val yc = (eta * om * s) * c.sC + select(isL, eta * c.dmLE, om * c.dmTE) * (w2 * w)
   val dyc = (ds * c.sC + (w2 * (4.0 * w - 3.0)) * select(isL, c.dmLE, -c.dmTE)) * deta
@@ -200,7 +249,7 @@ def h105SignedHalfThicknessVal(c, u) = {
   val s = ((((HPt5 * eta + HPt4) * eta + HPt3) * eta + HPt2) * eta + HPt1) * eta + HPt0
   val y = (sse * om * s + (eta * om3 * om3) * (sgn * HBnose)) * c.sT + xi * (sgn * 0.5 * c.teThk)
   val isL = eta <= HEtaT0
-  val w = eta * select(isL, -1.0 / HEtaT0, 1.0 / (1.0 - HEtaT0)) + select(isL, 1.0, -HEtaT0 / (1.0 - HEtaT0))
+  val w = eta * select(isL, HInvEtaT0, HInvOmEtaT0) + select(isL, 1.0, HShiftEtaT0)
   y + select(isL, sse * c.daLE, om * (sgn * c.dsTE)) * (w * w * w)
 }
 
@@ -210,105 +259,224 @@ def h105PointVal(c, u) = {
   val cam = h105CamberVal(c, xi)
   val yS = h105SignedHalfThicknessVal(c, u)
   val invH = 1.0 / (1.0 + cam.im.sq).sqrt
-  Complex(xi - yS * cam.im * invH, cam.re + yS * invH)
+  val ySInvH = yS * invH
+  Complex(xi - ySInvH * cam.im, cam.re + ySInvH)
 }
 
 // ---------------------------------------------------------------- 1st-order dual curves (P, P')
 
 // Mean camber line at chord station `xi` (a Dual1): returns (yc, dyc/dxi) as Dual1s.
-// `yc.v` is computed in scalar and `yc.d = dyc.v * xi.d` by the chain rule, avoiding Dual1 ops for `s` and `yc`.
+// Uses scalar chain rule in `eta` for `ds`, `w`, and `yc`, eliminating Dual1 polynomial multiplies.
 def h105CamberDual(c, xi) = {
-  val den = xi.scale(c.gC - 1.0).addC(1.0)
-  val invDen = den.recip
-  val eta = xi.scale(c.gC) * invDen
-  val deta = (invDen * invDen).scale(c.gC)
-  val ev = eta.v
+  val gCm1 = c.gC - 1.0
+  val denV = 1.0 + gCm1 * xi.v
+  val denD = gCm1 * xi.d
+  val r = 1.0 / denV
+  val detaV = c.gC * (r * r)
+  val detaD = -2.0 * detaV * (denD * r)
+  val ev = (c.gC * xi.v) * r
+  val etaD = detaV * xi.d
   val omV = 1.0 - ev
   val sV = (((HPc4 * ev + HPc3) * ev + HPc2) * ev + HPc1) * ev + HPc0
-  val ds = ((((eta.scale(HDc5).addC(HDc4) * eta).addC(HDc3) * eta).addC(HDc2) * eta).addC(HDc1) * eta).addC(HDc0)
+  val ds0 = ((((HDc5 * ev + HDc4) * ev + HDc3) * ev + HDc2) * ev + HDc1) * ev + HDc0
+  val ds1 = (((HDcD1_4 * ev + HDcD1_3) * ev + HDcD1_2) * ev + HDcD1_1) * ev + HDcD1_0
   val isL = ev <= HEtaC0
-  val w = eta.scale(select(isL, -1.0 / HEtaC0, 1.0 / (1.0 - HEtaC0))).addC(select(isL, 1.0, -HEtaC0 / (1.0 - HEtaC0)))
+  val aC = select(isL, HInvEtaC0, HInvOmEtaC0)
+  val bC = select(isL, 1.0, HShiftEtaC0)
+  val w = ev * aC + bC
   val w2 = w * w
-  val ycV = (ev * omV * sV) * c.sC + select(isL, ev * c.dmLE, omV * c.dmTE) * (w2.v * w.v)
-  val dyc = (ds.scale(c.sC) + (w2 * w.scale(4.0).addC(-3.0)).scale(select(isL, c.dmLE, -c.dmTE))) * deta
+  val dm = select(isL, c.dmLE, -c.dmTE)
+  val ycV = (ev * omV * sV) * c.sC + select(isL, ev * c.dmLE, omV * c.dmTE) * (w2 * w)
+  val f0 = ds0 * c.sC + (w2 * (4.0 * w - 3.0)) * dm
+  val f1 = ds1 * c.sC + (6.0 * w * (2.0 * w - 1.0)) * (aC * dm)
+  val dyc = Dual1(f0, f1 * etaD) * Dual1(detaV, detaD)
   (Dual1(ycV, dyc.v * xi.d), dyc)
 }
 
-// Signed half-thickness at `u` (a Dual1), smooth through `u = 0`.
-def h105SignedHalfThicknessDual(c, u) = {
-  val xi = u * u
-  val den = xi.scale(c.gT - 1.0).addC(1.0)
-  val invDen = den.recip
-  val eta = xi.scale(c.gT) * invDen
-  val om = (-eta).addC(1.0)
+// Signed half-thickness at `u` (a Dual1) with precomputed `xi = u * u`, smooth through `u = 0`.
+def h105SignedHalfThicknessDualXi(c, u, xi) = {
+  val gTm1 = c.gT - 1.0
+  val den = xi.scale(gTm1).addC(1.0)
+  val rsqDen = den.rsqrtD
+  val r = rsqDen.v * rsqDen.v
+  val ev = (c.gT * xi.v) * r
+  val etaD = (c.gT * (r * r)) * xi.d
+  val om = 1.0 - ev
   val sgn = select(u.v >= 0.0, 1.0, -1.0)
-  val sse = u * invDen.scale(c.gT).sqrtD
-  val om3 = (om * om) * om
-  val s = ((((eta.scale(HPt5).addC(HPt4) * eta).addC(HPt3) * eta).addC(HPt2) * eta).addC(HPt1) * eta).addC(HPt0)
-  val y = (sse * om * s + (eta * om3 * om3).scale(sgn * HBnose)).scale(c.sT) + xi.scale(sgn * 0.5 * c.teThk)
-  val isL = eta.v <= HEtaT0
-  val w = eta.scale(select(isL, -1.0 / HEtaT0, 1.0 / (1.0 - HEtaT0))).addC(select(isL, 1.0, -HEtaT0 / (1.0 - HEtaT0)))
-  val w3 = (w * w) * w
-  val mBase = Dual1(select(isL, sse.v, om.v), select(isL, sse.d, om.d))
-  y + (mBase * w3).scale(select(isL, c.daLE, sgn * c.dsTE))
+  val sse = (u * rsqDen).scale(c.sqrtGT)
+  val s0 = ((((HPt5 * ev + HPt4) * ev + HPt3) * ev + HPt2) * ev + HPt1) * ev + HPt0
+  val s1 = (((HPtD1_4 * ev + HPtD1_3) * ev + HPtD1_2) * ev + HPtD1_1) * ev + HPtD1_0
+  val isL = ev <= HEtaT0
+  val aT = select(isL, HInvEtaT0, HInvOmEtaT0)
+  val bT = select(isL, 1.0, HShiftEtaT0)
+  val w = ev * aT + bT
+  val w2 = w * w
+  val w3 = w2 * w
+  val dw3 = (3.0 * aT) * w2
+  val kL = select(isL, c.daLE, 0.0)
+  val a0 = c.sT * (om * s0) + kL * w3
+  val a1 = c.sT * (om * s1 - s0) + kL * dw3
+  val om2 = om * om
+  val om4 = om2 * om2
+  val om5 = om4 * om
+  val kN = c.sT * (sgn * HBnose)
+  val kR = select(isL, 0.0, sgn * c.dsTE)
+  val b0 = kN * (ev * om5 * om) + kR * (om * w3)
+  val b1 = kN * (om5 * (1.0 - 7.0 * ev)) + kR * (om * dw3 - w3)
+  sse * Dual1(a0, a1 * etaD) + Dual1(b0, b1 * etaD) + xi.scale(sgn * 0.5 * c.teThk)
 }
+
+def h105SignedHalfThicknessDual(c, u) = h105SignedHalfThicknessDualXi(c, u, u * u)
 
 // 1st-order surface point (P(u), P'(u)) as Dual1s in u (for residual, normal).
 def h105PointDual(c, u) = {
   val xi = u * u
   val (yc, dyc) = h105CamberDual(c, xi)
-  val yS = h105SignedHalfThicknessDual(c, u)
-  val invH = (dyc * dyc).addC(1.0).sqrtD.recip
-  (xi - yS * dyc * invH, yc + yS * invH)
+  val yS = h105SignedHalfThicknessDualXi(c, u, xi)
+  val invH = (dyc * dyc).addC(1.0).rsqrtD
+  val ySInvH = yS * invH
+  (xi - ySInvH * dyc, yc + ySInvH)
 }
 
 // ---------------------------------------------------------------- 2nd-order jet curves (P, P', P'')
 
 // Mean camber line at chord station `xi` (a Jet): returns (yc, dyc/dxi), both Jets in xi's parameter.
-// `yc.v` is scalar and `(yc.d, yc.dd)` follow by chain rule from `dyc`: eliminates all Jet ops for `s` and `yc`.
+// Uses scalar chain rule in `eta` for `ds`, `w`, and `yc`, eliminating Jet polynomial multiplies.
 def h105Camber(c, xi) = {
-  val den = xi.scale(c.gC - 1.0).addC(1.0)
-  val invDen = den.recip
-  val eta = xi.scale(c.gC) * invDen
-  val deta = (invDen * invDen).scale(c.gC)
-  val ev = eta.v
+  val gCm1 = c.gC - 1.0
+  val denV = 1.0 + gCm1 * xi.v
+  val denD = gCm1 * xi.d
+  val denDD = gCm1 * xi.dd
+  val r = 1.0 / denV
+  val detaV = c.gC * (r * r)
+  val denDR = denD * r
+  val detaD = -2.0 * detaV * denDR
+  val detaDD = detaV * (6.0 * denDR * denDR - 2.0 * denDD * r)
+  val ev = (c.gC * xi.v) * r
+  val etaD = detaV * xi.d
+  val etaDD = detaD * xi.d + detaV * xi.dd
   val omV = 1.0 - ev
   val sV = (((HPc4 * ev + HPc3) * ev + HPc2) * ev + HPc1) * ev + HPc0
-  val ds = ((((eta.scale(HDc5).addC(HDc4) * eta).addC(HDc3) * eta).addC(HDc2) * eta).addC(HDc1) * eta).addC(HDc0)
+  val ds0 = ((((HDc5 * ev + HDc4) * ev + HDc3) * ev + HDc2) * ev + HDc1) * ev + HDc0
+  val ds1 = (((HDcD1_4 * ev + HDcD1_3) * ev + HDcD1_2) * ev + HDcD1_1) * ev + HDcD1_0
+  val ds2 = ((HDcD2_3 * ev + HDcD2_2) * ev + HDcD2_1) * ev + HDcD2_0
   val isL = ev <= HEtaC0
-  val w = eta.scale(select(isL, -1.0 / HEtaC0, 1.0 / (1.0 - HEtaC0))).addC(select(isL, 1.0, -HEtaC0 / (1.0 - HEtaC0)))
+  val aC = select(isL, HInvEtaC0, HInvOmEtaC0)
+  val bC = select(isL, 1.0, HShiftEtaC0)
+  val w = ev * aC + bC
   val w2 = w * w
-  val ycV = (ev * omV * sV) * c.sC + select(isL, ev * c.dmLE, omV * c.dmTE) * (w2.v * w.v)
-  val dyc = (ds.scale(c.sC) + (w2 * w.scale(4.0).addC(-3.0)).scale(select(isL, c.dmLE, -c.dmTE))) * deta
+  val dm = select(isL, c.dmLE, -c.dmTE)
+  val ycV = (ev * omV * sV) * c.sC + select(isL, ev * c.dmLE, omV * c.dmTE) * (w2 * w)
+  val f0 = ds0 * c.sC + (w2 * (4.0 * w - 3.0)) * dm
+  val aDm = aC * dm
+  val f1 = ds1 * c.sC + (6.0 * w * (2.0 * w - 1.0)) * aDm
+  val f2 = ds2 * c.sC + (6.0 * (4.0 * w - 1.0)) * (aC * aDm)
+  val dyc = Jet(f0, f1 * etaD, f2 * (etaD * etaD) + f1 * etaDD) * Jet(detaV, detaD, detaDD)
   (Jet(ycV, dyc.v * xi.d, dyc.d * xi.d + dyc.v * xi.dd), dyc)
 }
 
-// sign(u) * half thickness at xi = u^2 (a Jet in u), smooth through the leading edge u = 0.
-def h105SignedHalfThickness(c, u) = {
-  val xi = u * u
-  val den = xi.scale(c.gT - 1.0).addC(1.0)
-  val invDen = den.recip
-  val eta = xi.scale(c.gT) * invDen
-  val om = (-eta).addC(1.0)
+// sign(u) * half thickness at xi = u^2 (a Jet in u) with precomputed `xi`, smooth through `u = 0`.
+// Uses `den.rsqrtJ` (1 sqrt + 1 div) and scalar chain rule in `eta`, reducing 17 Jet muls + 4 divs -> 2 Jet muls + 1 div.
+def h105SignedHalfThicknessXi(c, u, xi) = {
+  val gTm1 = c.gT - 1.0
+  val den = xi.scale(gTm1).addC(1.0)
+  val rsqDen = den.rsqrtJ
+  val r = rsqDen.v * rsqDen.v
+  val ev = (c.gT * xi.v) * r
+  val detaV = c.gT * (r * r)
+  val etaD = detaV * xi.d
+  val detaD = -2.0 * detaV * ((gTm1 * xi.d) * r)
+  val etaDD = detaD * xi.d + detaV * xi.dd
+  val om = 1.0 - ev
   val sgn = select(u.v >= 0.0, 1.0, -1.0)
-  val sse = u * invDen.scale(c.gT).sqrtJ
-  val om3 = (om * om) * om
-  val s = ((((eta.scale(HPt5).addC(HPt4) * eta).addC(HPt3) * eta).addC(HPt2) * eta).addC(HPt1) * eta).addC(HPt0)
-  val y = (sse * om * s + (eta * om3 * om3).scale(sgn * HBnose)).scale(c.sT) + xi.scale(sgn * 0.5 * c.teThk)
-  val isL = eta.v <= HEtaT0
-  val w = eta.scale(select(isL, -1.0 / HEtaT0, 1.0 / (1.0 - HEtaT0))).addC(select(isL, 1.0, -HEtaT0 / (1.0 - HEtaT0)))
-  val w3 = (w * w) * w
-  val mBase = Jet(select(isL, sse.v, om.v), select(isL, sse.d, om.d), select(isL, sse.dd, om.dd))
-  y + (mBase * w3).scale(select(isL, c.daLE, sgn * c.dsTE))
+  val sse = (u * rsqDen).scale(c.sqrtGT)
+  val s0 = ((((HPt5 * ev + HPt4) * ev + HPt3) * ev + HPt2) * ev + HPt1) * ev + HPt0
+  val s1 = (((HPtD1_4 * ev + HPtD1_3) * ev + HPtD1_2) * ev + HPtD1_1) * ev + HPtD1_0
+  val s2 = ((HPtD2_3 * ev + HPtD2_2) * ev + HPtD2_1) * ev + HPtD2_0
+  val isL = ev <= HEtaT0
+  val aT = select(isL, HInvEtaT0, HInvOmEtaT0)
+  val bT = select(isL, 1.0, HShiftEtaT0)
+  val w = ev * aT + bT
+  val w2 = w * w
+  val w3 = w2 * w
+  val dw3 = (3.0 * aT) * w2
+  val d2w3 = (6.0 * aT * aT) * w
+  val kL = select(isL, c.daLE, 0.0)
+  val a0 = c.sT * (om * s0) + kL * w3
+  val a1 = c.sT * (om * s1 - s0) + kL * dw3
+  val a2 = c.sT * (om * s2 - 2.0 * s1) + kL * d2w3
+  val om2 = om * om
+  val om4 = om2 * om2
+  val om5 = om4 * om
+  val kN = c.sT * (sgn * HBnose)
+  val kR = select(isL, 0.0, sgn * c.dsTE)
+  val b0 = kN * (ev * om5 * om) + kR * (om * w3)
+  val b1 = kN * (om5 * (1.0 - 7.0 * ev)) + kR * (om * dw3 - w3)
+  val b2 = kN * (om4 * (42.0 * ev - 12.0)) + kR * (om * d2w3 - 2.0 * dw3)
+  val etaD2 = etaD * etaD
+  val aJ = Jet(a0, a1 * etaD, a2 * etaD2 + a1 * etaDD)
+  val bJ = Jet(b0, b1 * etaD, b2 * etaD2 + b1 * etaDD)
+  sse * aJ + bJ + xi.scale(sgn * 0.5 * c.teThk)
+}
+
+def h105SignedHalfThickness(c, u) = h105SignedHalfThicknessXi(c, u, u * u)
+
+// Surface point P(u) = (x, z) as Jets in u at scalar parameter `uVal` (avoids generic `Jet.*` for `u*u` and `u*rsqDen`).
+def h105PointAt(c, uVal) = {
+  val xi = Jet(uVal * uVal, 2.0 * uVal, 2.0)
+  val (yc, dyc) = h105Camber(c, xi)
+  val gTm1 = c.gT - 1.0
+  val den = xi.scale(gTm1).addC(1.0)
+  val rsqDen = den.rsqrtJ
+  val r = rsqDen.v * rsqDen.v
+  val ev = (c.gT * xi.v) * r
+  val detaV = c.gT * (r * r)
+  val etaD = detaV * xi.d
+  val detaD = -2.0 * detaV * ((gTm1 * xi.d) * r)
+  val etaDD = detaD * xi.d + detaV * xi.dd
+  val om = 1.0 - ev
+  val sgn = select(uVal >= 0.0, 1.0, -1.0)
+  val sse = Jet(uVal * rsqDen.v, rsqDen.v + uVal * rsqDen.d, 2.0 * rsqDen.d + uVal * rsqDen.dd).scale(c.sqrtGT)
+  val s0 = ((((HPt5 * ev + HPt4) * ev + HPt3) * ev + HPt2) * ev + HPt1) * ev + HPt0
+  val s1 = (((HPtD1_4 * ev + HPtD1_3) * ev + HPtD1_2) * ev + HPtD1_1) * ev + HPtD1_0
+  val s2 = ((HPtD2_3 * ev + HPtD2_2) * ev + HPtD2_1) * ev + HPtD2_0
+  val isL = ev <= HEtaT0
+  val aT = select(isL, HInvEtaT0, HInvOmEtaT0)
+  val bT = select(isL, 1.0, HShiftEtaT0)
+  val w = ev * aT + bT
+  val w2 = w * w
+  val w3 = w2 * w
+  val dw3 = (3.0 * aT) * w2
+  val d2w3 = (6.0 * aT * aT) * w
+  val kL = select(isL, c.daLE, 0.0)
+  val a0 = c.sT * (om * s0) + kL * w3
+  val a1 = c.sT * (om * s1 - s0) + kL * dw3
+  val a2 = c.sT * (om * s2 - 2.0 * s1) + kL * d2w3
+  val om2 = om * om
+  val om4 = om2 * om2
+  val om5 = om4 * om
+  val kN = c.sT * (sgn * HBnose)
+  val kR = select(isL, 0.0, sgn * c.dsTE)
+  val b0 = kN * (ev * om5 * om) + kR * (om * w3)
+  val b1 = kN * (om5 * (1.0 - 7.0 * ev)) + kR * (om * dw3 - w3)
+  val b2 = kN * (om4 * (42.0 * ev - 12.0)) + kR * (om * d2w3 - 2.0 * dw3)
+  val etaD2 = etaD * etaD
+  val aJ = Jet(a0, a1 * etaD, a2 * etaD2 + a1 * etaDD)
+  val bJ = Jet(b0, b1 * etaD, b2 * etaD2 + b1 * etaDD)
+  val yS = sse * aJ + bJ + xi.scale(sgn * 0.5 * c.teThk)
+  val invH = (dyc * dyc).addC(1.0).rsqrtJ
+  val ySInvH = yS * invH
+  (xi - ySInvH * dyc, yc + ySInvH)
 }
 
 // Surface point P(u) = (x, z) as Jets in u.
 def h105Point(c, u) = {
   val xi = u * u
   val (yc, dyc) = h105Camber(c, xi)
-  val yS = h105SignedHalfThickness(c, u)
-  val invH = (dyc * dyc).addC(1.0).sqrtJ.recip
-  (xi - yS * dyc * invH, yc + yS * invH)
+  val yS = h105SignedHalfThicknessXi(c, u, xi)
+  val invH = (dyc * dyc).addC(1.0).rsqrtJ
+  val ySInvH = yS * invH
+  (xi - ySInvH * dyc, yc + ySInvH)
 }
 
 // ---------------------------------------------------------------- distance
@@ -316,12 +484,13 @@ def h105Point(c, u) = {
 // One trust-region Newton step on f(u) = (P(u) - q) . P'(u) toward the foot point of `q` (a Complex: re = x,
 // im = z). Only a single scalar `du` crosses `if (done)` (zero tuple-`if` scalarization duplication), and
 // `sign(du) == -sign(f)` always so `du * duPrev < 0` halves the trust-region identically to `f * fPrev < 0`.
-def h105FootStep(c, q, st) = {
-  val (u, (b, (duPrev, done))) = st
+// Also exits early when a later seed enters the basin (`|uNext - k| < 0.02`) of an already-converged foot.
+def h105FootStepKnown(c, q, k1, k2, st) = {
+  val (u, (b, (duPrev, (done, merged)))) = st
   val du = if (done) {
     0.0
   } else {
-    val (x, z) = h105Point(c, jetVar(u))
+    val (x, z) = h105PointAt(c, u)
     val rx = x.v - q.re
     val rz = z.v - q.im
     val f = rx * x.d + rz * z.d
@@ -333,17 +502,27 @@ def h105FootStep(c, q, st) = {
   }
   val uNext = (u + du).clamp(-1.0, 1.0)
   val bNext = select(du * duPrev < 0.0, 0.5 * b, b)
-  val nowDone = done || (uNext - u).abs < 1e-12
-  (uNext, (bNext, (du, nowDone)))
+  // Precision-aware early-exit threshold: F32 ULP at 0.5 is 6e-8 (`1.0 + 1e-9 == 1.0` in F32),
+  // so 1e-6 (F32) / 1e-8 (F64, quadratic residual O(1e-16)) exits cleanly without extra Jet steps.
+  val stepTol = select(1.0 + 1e-9 == 1.0, 1e-6, 1e-8)
+  val hitKnown = !done && ((uNext - k1).abs < 0.02 || (uNext - k2).abs < 0.02)
+  val nowMerged = merged || hitKnown
+  val nowDone = done || (uNext - u).abs < stepTol || hitKnown
+  (uNext, (bNext, (du, (nowDone, nowMerged))))
 }
 
-// Runs trust-region Newton from `u0` and returns `Complex(uBest, distSq(uBest))` (1 scalar `h105DistSq` at end).
-def h105FootWithDist(c, q, u0) = {
-  val (u, _) = (0 until FoilNewtonSteps).foldLeft((u0, (1.0 / FoilSeeds, (0.0, false)))) { (st, _) =>
-    h105FootStep(c, q, st)
+// Runs trust-region Newton from `u0`, stopping early if it merges into an already-converged foot `k1` or `k2`.
+// Returns `(Complex(uBest, distSq), convergedUnique)` — skips `h105DistSq` when merged into a prior foot.
+def h105FootWithDistKnown(c, q, u0, k1, k2) = {
+  val initMerged = (u0 - k1).abs < 0.02 || (u0 - k2).abs < 0.02
+  val (u, (_, (_, (done, merged)))) = (0 until FoilNewtonSteps).foldLeft((u0, (HInvFoilSeeds, (0.0, (initMerged, initMerged))))) { (st, _) =>
+    h105FootStepKnown(c, q, k1, k2, st)
   }
-  Complex(u, h105DistSq(c, q, u))
+  val dSq = if (merged) { 1e30 } else { h105DistSq(c, q, u) }
+  (Complex(u, dSq), done && !merged)
 }
+
+def h105FootWithDist(c, q, u0) = h105FootWithDistKnown(c, q, u0, 99.0, 99.0)._1
 
 // Single guarded Newton polish step on the winning interior foot before `.solves`: squares any tail
 // residual from the 10-step search down to the F32 machine-epsilon floor (~1e-7..8e-7 vs FoilFootTol=1e-5).
@@ -351,7 +530,7 @@ def h105FootPolish(c, q, u) = {
   if (u.abs >= 1.0) {
     u
   } else {
-    val (x, z) = h105Point(c, jetVar(u))
+    val (x, z) = h105PointAt(c, u)
     val rx = x.v - q.re
     val rz = z.v - q.im
     val f = rx * x.d + rz * z.d
@@ -369,7 +548,7 @@ def h105FootResidual(c, q, u) = {
   val (x, z) = h105PointDual(c, dual1Var(u))
   val rx = x.v - q.re
   val rz = z.v - q.im
-  val f = (rx * x.d + rz * z.d) / ((x.d.sq + z.d.sq).sqrt * (rx.sq + rz.sq).max(1.0).sqrt)
+  val f = (rx * x.d + rz * z.d) / ((x.d.sq + z.d.sq) * (rx.sq + rz.sq).max(1.0)).sqrt
   select(u.abs < 1.0, f, u - select(u > 0.0, 1.0, -1.0))
 }
 
@@ -378,10 +557,70 @@ def h105DistSq(c, q, u) = {
   (q.re - p.re).sq + (q.im - p.im).sq
 }
 
+// Precomputed trailing-edge metadata (all 6 fields are `Complex[T]`).
+case class H105Te(pU, pL, nU, nL, tUnit, nSeg)
+
+// Precomputed surface points at the 8 fixed seed stations `u = +-(0.125, 0.375, 0.625, 0.875)`.
+case class H105Seeds8(u0, u1, u2, u3, l0, l1, l2, l3)
+
+def h105EvalSeeds8(c) = H105Seeds8(
+  h105PointVal(c, 0.125),
+  h105PointVal(c, 0.375),
+  h105PointVal(c, 0.625),
+  h105PointVal(c, 0.875),
+  h105PointVal(c, -0.125),
+  h105PointVal(c, -0.375),
+  h105PointVal(c, -0.625),
+  h105PointVal(c, -0.875),
+)
+
+// Selects the nearest 2 of 4 precomputed seed points on one side (`side = +-1.0`), bit-identical to `h105Seeds`.
+def h105Pick2FromDistSq(d0, d1, d2, d3, side) = {
+  val u0 = side * 0.125
+  val u1 = side * 0.375
+  val u2 = side * 0.625
+  val u3 = side * 0.875
+  val lt1 = d1 < d0
+  val b1u = select(lt1, u1, u0)
+  val b1d = select(lt1, d1, d0)
+  val b2u = select(lt1, u0, u1)
+  val b2d = select(lt1, d0, d1)
+  val f2 = d2 < b1d
+  val s2 = d2 < b2d
+  val c1u = select(f2, u2, b1u)
+  val c1d = select(f2, d2, b1d)
+  val c2u = select(f2, b1u, select(s2, u2, b2u))
+  val c2d = select(f2, b1d, select(s2, d2, b2d))
+  val f3 = d3 < c1d
+  val s3 = d3 < c2d
+  (select(f3, u3, c1u), select(f3, c1u, select(s3, u3, c2u)))
+}
+
+def h105Pick2Seeds(q, p0, p1, p2, p3, side) = {
+  h105Pick2FromDistSq((q - p0).normSq, (q - p1).normSq, (q - p2).normSq, (q - p3).normSq, side)
+}
+
+// Single-scalar branch (`usePre`) selecting hoisted seed distance vs live `h105DistSq` (zero tuple-`if` blowup).
+def h105SeedDistSq(c, q, usePre, pPre, u) = {
+  if (usePre) {
+    (q - pPre).normSq
+  } else {
+    h105DistSq(c, q, u)
+  }
+}
+
+def h105Pick2SeedsMaybe(c, q, usePre, p0, p1, p2, p3, side) = {
+  val d0 = h105SeedDistSq(c, q, usePre, p0, side * 0.125)
+  val d1 = h105SeedDistSq(c, q, usePre, p1, side * 0.375)
+  val d2 = h105SeedDistSq(c, q, usePre, p2, side * 0.625)
+  val d3 = h105SeedDistSq(c, q, usePre, p3, side * 0.875)
+  h105Pick2FromDistSq(d0, d1, d2, d3, side)
+}
+
 // Newton starts on one side (side = +-1): the nearest two of the cell centres u = side * (k + 1/2) / FoilSeeds.
 // Uses scalar-only `h105DistSq` (~6x cheaper than 2nd-order Jet).
 def h105Seeds(c, q, side) = {
-  val h = side / FoilSeeds
+  val h = side * HInvFoilSeeds
   val (_, u1, _, u2, _) = (0 until FoilSeeds).foldLeft((-0.5 * h, 0.5 * h, 1e30, 0.5 * h, 1e30)) { (st, _) =>
     val (uPrev, uB1, dB1, uB2, dB2) = st
     val u = uPrev + h
@@ -395,29 +634,29 @@ def h105Seeds(c, q, side) = {
 }
 
 def unitNormal(x, z) = {
-  val l = (x.d.sq + z.d.sq).sqrt
-  Complex(-z.d / l, x.d / l)
+  val invL = 1.0 / (x.d.sq + z.d.sq).sqrt
+  Complex(-z.d * invL, x.d * invL)
 }
 
 // Signed distance and spatial gradient from foot point `u` using 1st-order `h105PointDual`.
-// `te` = (upper TE point, lower TE point, their curve normals, the TE segment's unit normal).
+// `te` = `H105Te(pU, pL, nU, nL, tUnit, nSeg)`.
 def h105Classify(c, q, u, te) = {
-  val (_, _, nU, nL, nSeg) = te
   val (x, z) = h105PointDual(c, dual1Var(u))
   val dx = q.re - x.v
   val dz = q.im - z.v
   val n1 = unitNormal(x, z)
   val proj = dx * n1.re + dz * n1.im
-  val nOther = select(u > 0.0, nL.re, nU.re)
-  val nOtherZ = select(u > 0.0, nL.im, nU.im)
+  val nOther = select(u > 0.0, te.nL.re, te.nU.re)
+  val nOtherZ = select(u > 0.0, te.nL.im, te.nU.im)
   val open = c.teThk > 0.0
-  val n2 = Complex(select(open, nSeg.re, nOther), select(open, nSeg.im, nOtherZ))
+  val n2 = Complex(select(open, te.nSeg.re, nOther), select(open, te.nSeg.im, nOtherZ))
   val in2 = dx * n2.re + dz * n2.im < 0.0
   val s = select(proj < 0.0 && in2, -1.0, 1.0)
   // Floor `1e-24` is strictly sub-picometer in F64 and strictly above F32 underflow (`1.18e-38`).
   val d = (dx.sq + dz.sq).max(1e-24).sqrt
+  val sInvD = s / d
   val interior = u.abs < 1.0
-  (select(interior, proj, s * d), Complex(select(interior, n1.re, s * dx / d), select(interior, n1.im, s * dz / d)))
+  (select(interior, proj, s * d), Complex(select(interior, n1.re, sInvD * dx), select(interior, n1.im, sInvD * dz)))
 }
 
 // Zero-eval tie-breaker over `Complex(u, distSq)` candidates.
@@ -426,9 +665,10 @@ def nearerFootPair(a, b) = select(a.im <= b.im, a, b)
 // Closed-form trailing-edge metadata at `u = +-1` (`xi = 1, eta = 1, yc = 0`), replacing 2 full `h105PointDual`
 // evaluations with ~25 scalar ops and keeping `@grad` SSA compact.
 def h105TeMeta(c) = {
-  val dyc = -(c.sC * HBc4 + c.dmTE) / c.gC
-  val d2s = c.sC * HD2c1 - (6.0 / (1.0 - HEtaC0)) * c.dmTE
-  val dDycXi = d2s / (c.gC * c.gC) - 2.0 * dyc * (c.gC - 1.0) / c.gC
+  val invGC = 1.0 / c.gC
+  val dyc = -(c.sC * HBc4 + c.dmTE) * invGC
+  val d2s = c.sC * HD2c1 - H6InvOmEtaC0 * c.dmTE
+  val dDycXi = d2s * (invGC * invGC) - 2.0 * dyc * (c.gC - 1.0) * invGC
   val dySdu = -2.0 * (c.sT * HBt5 + c.dsTE) / c.gT + c.teThk
   val h2 = 1.0 + dyc.sq
   val invH = 1.0 / h2.sqrt
@@ -445,87 +685,131 @@ def h105TeMeta(c) = {
   val curvZ = curvX * dyc
   val xdU = 2.0 - (baseXd + curvX)
   val zdU = 2.0 * dyc + baseZd - curvZ
-  val lU = (xdU.sq + zdU.sq).sqrt
-  val nU = Complex(-zdU / lU, xdU / lU)
+  val invLU = 1.0 / (xdU.sq + zdU.sq).sqrt
+  val nU = Complex(-zdU * invLU, xdU * invLU)
   val xdL = -2.0 - (baseXd + curvX)
   val zdL = -2.0 * dyc + baseZd - curvZ
-  val lL = (xdL.sq + zdL.sq).sqrt
-  val nL = Complex(-zdL / lL, xdL / lL)
+  val invLL = 1.0 / (xdL.sq + zdL.sq).sqrt
+  val nL = Complex(-zdL * invLL, xdL * invLL)
   // Exact cancellation-free TE segment unit tangent (pU -> pL) and outward unit normal.
   // Computing `pL - pU` in F32 cancels around `x = 1.0` and amplifies error by `1 / teThk`.
   val tUnit = Complex(dyc * invH, -invH)
-  val tl = c.teThk.max(1e-12)
   val nSeg = Complex(invH, dyc * invH)
-  val te = (pU, pL, nU, nL, nSeg)
-  (te, (pU, (pL, (tUnit, (tl, nSeg)))))
+  H105Te(pU, pL, nU, nL, tUnit, nSeg)
+}
+
+def h105FindFootFromSeeds(c, te, q, sU1, sU2, sL1, sL2) = {
+  val (fU1, okU1) = h105FootWithDistKnown(c, q, sU1, 99.0, 99.0)
+  val kU1 = select(okU1, fU1.re, 99.0)
+  val (fU2, _) = h105FootWithDistKnown(c, q, sU2, kU1, 99.0)
+  val (fL1, okL1) = h105FootWithDistKnown(c, q, sL1, kU1, 99.0)
+  val kL1 = select(okL1, fL1.re, 99.0)
+  val (fL2, _) = h105FootWithDistKnown(c, q, sL2, kU1, kL1)
+  val fUpper = nearerFootPair(fU1, fU2)
+  val fLower = nearerFootPair(fL1, fL2)
+  val fSurf = nearerFootPair(fUpper, fLower)
+  val dSqU = (q - te.pU).normSq
+  val dSqL = (q - te.pL).normSq
+  val fCorner = select(dSqU <= dSqL, Complex(1.0, dSqU), Complex(-1.0, dSqL))
+  nearerFootPair(fSurf, fCorner).re
 }
 
 // Shared core of `h105Sdf2WithFoot` and `h105Sdf2PrimalWithFoot`: finds candidate foot `uRaw` and TE metadata
 // with zero extra curve evaluations during tie-breaking and closed-form TE endpoints.
 def h105FindFootAndTe(c, q) = {
-  val (te, (pU, (pL, (tUnit, (tl, nSeg))))) = h105TeMeta(c)
+  val te = h105TeMeta(c)
   val (sU1, sU2) = h105Seeds(c, q, 1.0)
   val (sL1, sL2) = h105Seeds(c, q, -1.0)
-  val fUpper = nearerFootPair(h105FootWithDist(c, q, sU1), h105FootWithDist(c, q, sU2))
-  val fLower = nearerFootPair(h105FootWithDist(c, q, sL1), h105FootWithDist(c, q, sL2))
-  val fSurf = nearerFootPair(fUpper, fLower)
-  val dSqU = (q - pU).normSq
-  val dSqL = (q - pL).normSq
-  val fCorner = select(dSqU <= dSqL, Complex(1.0, dSqU), Complex(-1.0, dSqL))
-  val uRaw = nearerFootPair(fSurf, fCorner).re
-  (uRaw, (te, (pU, (tUnit, (tl, nSeg)))))
+  (h105FindFootFromSeeds(c, te, q, sU1, sU2, sL1, sL2), te)
 }
 
-def h105FinalizeFromFoot(c, q, uStar, tePack) = {
-  val (te, (pU, (tUnit, (tl, nSeg)))) = tePack
+def h105FindFootPrecomp(c, te, seeds, q) = {
+  val (sU1, sU2) = h105Pick2Seeds(q, seeds.u0, seeds.u1, seeds.u2, seeds.u3, 1.0)
+  val (sL1, sL2) = h105Pick2Seeds(q, seeds.l0, seeds.l1, seeds.l2, seeds.l3, -1.0)
+  h105FindFootFromSeeds(c, te, q, sU1, sU2, sL1, sL2)
+}
+
+def h105FindFootMaybeSeeds(c, te, usePreSeeds, seeds0, q) = {
+  val (sU1, sU2) = h105Pick2SeedsMaybe(c, q, usePreSeeds, seeds0.u0, seeds0.u1, seeds0.u2, seeds0.u3, 1.0)
+  val (sL1, sL2) = h105Pick2SeedsMaybe(c, q, usePreSeeds, seeds0.l0, seeds0.l1, seeds0.l2, seeds0.l3, -1.0)
+  h105FindFootFromSeeds(c, te, q, sU1, sU2, sL1, sL2)
+}
+
+def h105FinalizeFromFoot(c, q, uStar, te) = {
   val (phiC, gC) = h105Classify(c, q, uStar, te)
-  val w = ((q - pU).dot(tUnit) / tl).clamp01
-  val phiSeg = (q - pU).dot(nSeg)
+  val tl = c.teThk.max(1e-12)
+  val w = ((q - te.pU).dot(te.tUnit) / tl).clamp01
+  val phiSeg = (q - te.pU).dot(te.nSeg)
   val useSeg = c.teThk > 0.0 && phiSeg.abs < phiC.abs && w > 0.0 && w < 1.0
   val phi = select(useSeg, phiSeg, phiC)
-  val g = Complex(select(useSeg, nSeg.re, gC.re), select(useSeg, nSeg.im, gC.im))
+  val g = Complex(select(useSeg, te.nSeg.re, gC.re), select(useSeg, te.nSeg.im, gC.im))
   ((phi, g), (uStar, (useSeg, w)))
 }
 
 // Differentiable signed distance, spatial gradient, and foot metadata (runs `.solves` for IFT reverse-mode AD).
 // Returns ((phi, Complex(dphi/dx, dphi/dz)), (uStar, (useSeg, wSeg))).
 def h105Sdf2WithFoot(c, q) = {
-  val (uRaw, tePack) = h105FindFootAndTe(c, q)
+  val (uRaw, te) = h105FindFootAndTe(c, q)
   val uPol = h105FootPolish(c, q, uRaw)
   val uStar = uPol.solves(FoilFootTol) { u => h105FootResidual(c, q, u) }
-  h105FinalizeFromFoot(c, q, uStar, tePack)
+  h105FinalizeFromFoot(c, q, uStar, te)
+}
+
+// Differentiable signed distance with hoisted `(te, seeds)` for batch 2D callers where `c` is loop-invariant.
+def h105Sdf2WithFootPrecomp(c, te, seeds, q) = {
+  val uRaw = h105FindFootPrecomp(c, te, seeds, q)
+  val uPol = h105FootPolish(c, q, uRaw)
+  val uStar = uPol.solves(FoilFootTol) { u => h105FootResidual(c, q, u) }
+  h105FinalizeFromFoot(c, q, uStar, te)
+}
+
+// Differentiable signed distance with optional hoisted `seeds0` (only feeds initial guess before `.solves`,
+// so `@grad` derivatives wrt `c` — including spanwise morph at `dThickTip == 0 && dCambTip == 0` — are exact).
+def h105Sdf2WithFootMaybeSeeds(c, usePreSeeds, seeds0, q) = {
+  val te = h105TeMeta(c)
+  val uRaw = h105FindFootMaybeSeeds(c, te, usePreSeeds, seeds0, q)
+  val uPol = h105FootPolish(c, q, uRaw)
+  val uStar = uPol.solves(FoilFootTol) { u => h105FootResidual(c, q, u) }
+  h105FinalizeFromFoot(c, q, uStar, te)
 }
 
 // Primal non-`.solves` signed distance, gradient, and foot metadata for non-differentiated F32 forward &
 // raymarcher pipelines: avoids `FAULT_NOCONVERGE` on grazing/far F32 pixels and skips the extra residual check.
 // DO NOT differentiate through `*Primal*` helpers (`@grad` callers must use `h105Sdf2WithFoot` / `h105Sdf2`).
 def h105Sdf2PrimalWithFoot(c, q) = {
-  val (uRaw, tePack) = h105FindFootAndTe(c, q)
-  h105FinalizeFromFoot(c, q, uRaw, tePack)
+  val (uRaw, te) = h105FindFootAndTe(c, q)
+  h105FinalizeFromFoot(c, q, uRaw, te)
+}
+
+// Primal non-`.solves` signed distance with hoisted `(te, seeds)` for uniform-section 3D/2D forward pipelines.
+def h105Sdf2PrimalWithFootPrecomp(c, te, seeds, q) = {
+  val uRaw = h105FindFootPrecomp(c, te, seeds, q)
+  h105FinalizeFromFoot(c, q, uRaw, te)
 }
 
 // Signed distance and gradient to the section, unit chord, in section coordinates (x aft, z up).
 // Returns (phi, Complex(dphi/dx, dphi/dz)).
 def h105Sdf2(c, q) = h105Sdf2WithFoot(c, q)._1
+def h105Sdf2Precomp(c, te, seeds, q) = h105Sdf2WithFootPrecomp(c, te, seeds, q)._1
 
 // ---------------------------------------------------------------- Spanwise section-morph derivatives (dP/ds)
 
 // Exact derivative of `H105Coeffs` wrt span fraction `s` when thickness(s) = t0 + s*dThickTip, camber(s) = c0 + s*dCambTip.
 // Returns ((dsT, (ddaLE, ddsTE)), (dsC, (ddmLE, ddmTE))).
 def h105ResolveDerivS(p, c, dThickTip, dCambTip) = {
-  val dsC = dCambTip / HF0
-  val dsT = dThickTip / HT0
+  val dsC = dCambTip * HInvHF0
+  val dsT = dThickTip * HInvHT0
   val hasLeA = p.hasLeCamberAngle > 0.5
   val hasTeA = p.hasTeCamberAngle > 0.5
-  val tLE = select(hasLeA, tanOf(p.leCamberAngle), c.gC * c.sC * HBc0)
+  val ddmLE = select(hasLeA, -dsC * HBc0, 0.0)
+  val ddmTE = select(hasTeA, -dsC * HBc4, 0.0)
+  val tLE = c.gC * (c.sC * HBc0 + c.dmLE)
   val dtLE = select(hasLeA, 0.0, c.gC * dsC * HBc0)
-  val dtTE = select(hasTeA, 0.0, -(dsC * HBc4) / c.gC)
-  val ddmLE = dtLE / c.gC - dsC * HBc0
-  val ddmTE = -(c.gC * dtTE) - dsC * HBc4
-  val cosLE = 1.0 / (1.0 + tLE.sq).sqrt
+  val h2LE = 1.0 + tLE.sq
+  val cosLE = 1.0 / h2LE.sqrt
   val b0 = (2.0 * p.leRadius.max(1e-12) / cosLE).sqrt
-  val db0 = b0 * (0.5 * tLE * dtLE / (1.0 + tLE.sq))
-  val ddaLE = select(p.hasLeRadius > 0.5, db0 / c.gT.sqrt - dsT * HBt0, 0.0)
+  val db0 = b0 * (0.5 * tLE * dtLE / h2LE)
+  val ddaLE = select(p.hasLeRadius > 0.5, db0 / c.sqrtGT - dsT * HBt0, 0.0)
   val ddsTE = select(p.hasTeWedge > 0.5, -dsT * HBt5, 0.0)
   ((dsT, (ddaLE, ddsTE)), (dsC, (ddmLE, ddmTE)))
 }
@@ -552,7 +836,7 @@ def h105PointDerivS(c, dc, u) = {
   val sCBase = (((HPc4 * etaC + HPc3) * etaC + HPc2) * etaC + HPc1) * etaC + HPc0
   val dsCBase = ((((HDc5 * etaC + HDc4) * etaC + HDc3) * etaC + HDc2) * etaC + HDc1) * etaC + HDc0
   val isLC = etaC <= HEtaC0
-  val wC = etaC * select(isLC, -1.0 / HEtaC0, 1.0 / (1.0 - HEtaC0)) + select(isLC, 1.0, -HEtaC0 / (1.0 - HEtaC0))
+  val wC = etaC * select(isLC, HInvEtaC0, HInvOmEtaC0) + select(isLC, 1.0, HShiftEtaC0)
   val wC2 = wC * wC
   val mYc = select(isLC, etaC, omC) * (wC2 * wC)
   val mDyc = wC2 * select(isLC, 4.0 * wC - 3.0, 3.0 - 4.0 * wC)
@@ -570,7 +854,7 @@ def h105PointDerivS(c, dc, u) = {
   val sTBase = ((((HPt5 * etaT + HPt4) * etaT + HPt3) * etaT + HPt2) * etaT + HPt1) * etaT + HPt0
   val yTBase = sse * omT * sTBase + (etaT * omT3 * omT3) * (sgn * HBnose)
   val isLT = etaT <= HEtaT0
-  val wT = etaT * select(isLT, -1.0 / HEtaT0, 1.0 / (1.0 - HEtaT0)) + select(isLT, 1.0, -HEtaT0 / (1.0 - HEtaT0))
+  val wT = etaT * select(isLT, HInvEtaT0, HInvOmEtaT0) + select(isLT, 1.0, HShiftEtaT0)
   val mYt = select(isLT, sse, omT * sgn) * (wT * wT * wT)
   val yS = yTBase * c.sT + xi * (sgn * 0.5 * c.teThk) + mYt * select(isLT, c.daLE, c.dsTE)
   val dYsDs = yTBase * dsT + mYt * select(isLT, ddaLE, ddsTE)
@@ -843,6 +1127,87 @@ def h105Foil3dPhiBody(
     spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, tipRadius, capMin,
     pFoil, spanLen, c, ca, sa, q,
   )
+}
+
+// Differentiable 3D finite-span H105 `(phi, gradWorld)` with optional hoisted `seeds0` (`@grad`-safe:
+// `seeds0` only picks Newton starting points before `.solves`, while `coeffs`/`te`/`dP/ds` still depend on `secS`).
+def h105Foil3dEvalBodySeeds(
+  section,
+  spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, dThickTip, dCambTip, tipRadius, capMin,
+  mountOrigin, mountRotT, symAxis, symValue, demiOff,
+  usePreSeeds, seeds0,
+  craftRotT, craftBodyPt,
+) = {
+  val (bFold, (symFlips, _)) = sdfFoldBodyPointFull(craftBodyPt, symAxis, symValue, demiOff)
+  val pFoil = mountRotT.mulVec(bFold - mountOrigin)
+  val (spanLen, (inSpan, (s, (c, (ca, (sa, q)))))) = h105Foil3dSectionQuery(
+    pFoil, spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip,
+  )
+  val (secS, coeffs) = h105SpanSection(section, s, dThickTip, dCambTip)
+  val sdf2Res = h105Sdf2WithFootMaybeSeeds(coeffs, usePreSeeds, seeds0, q)
+  val gDotDPDs = h105FootDerivDotS(secS, coeffs, dThickTip, dCambTip, sdf2Res._2, sdf2Res._1._2)
+  h105Foil3dFinishEval(
+    sdf2Res, gDotDPDs,
+    spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, tipRadius, capMin,
+    mountRotT, symFlips, craftRotT, pFoil, spanLen, inSpan, c, ca, sa, q,
+  )
+}
+
+// Differentiable value-only 3D finite-span H105 `phi` with optional hoisted `seeds0` (`@grad`-safe).
+def h105Foil3dPhiBodySeeds(
+  section,
+  spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, dThickTip, dCambTip, tipRadius, capMin,
+  mountOrigin, mountRotT, symAxis, symValue, demiOff,
+  usePreSeeds, seeds0,
+  craftBodyPt,
+) = {
+  val bFold = sdfFoldBodyPointPhi(craftBodyPt, symAxis, symValue, demiOff)
+  val pFoil = mountRotT.mulVec(bFold - mountOrigin)
+  val (spanLen, (_, (s, (c, (ca, (sa, q)))))) = h105Foil3dSectionQuery(
+    pFoil, spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip,
+  )
+  val (secS, coeffs) = h105SpanSection(section, s, dThickTip, dCambTip)
+  val sdf2Res = h105Sdf2WithFootMaybeSeeds(coeffs, usePreSeeds, seeds0, q)
+  val gDotDPDs = h105FootDerivDotS(secS, coeffs, dThickTip, dCambTip, sdf2Res._2, sdf2Res._1._2)
+  h105Foil3dFinishPhi(
+    sdf2Res, gDotDPDs,
+    spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, tipRadius, capMin,
+    pFoil, spanLen, c, ca, sa, q,
+  )
+}
+
+// Primal non-`.solves` value-only 3D finite-span H105 `phi` with hoisted `(coeffs0, te0, seeds0)` for
+// uniform-section foils (`isUniform == true` skips `h105Resolve`, `h105TeMeta`, `h105Seeds`, and `dP/ds`).
+// DO NOT use inside `@grad` kernels.
+def h105Foil3dPhiBodyPrimalPrecomp(
+  section,
+  spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, dThickTip, dCambTip, tipRadius, capMin,
+  mountOrigin, mountRotT, symAxis, symValue, demiOff,
+  isUniform, coeffs0, te0, seeds0,
+  craftBodyPt,
+) = {
+  val bFold = sdfFoldBodyPointPhi(craftBodyPt, symAxis, symValue, demiOff)
+  val pFoil = mountRotT.mulVec(bFold - mountOrigin)
+  val (spanLen, (_, (s, (c, (ca, (sa, q)))))) = h105Foil3dSectionQuery(
+    pFoil, spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip,
+  )
+  if (isUniform) {
+    val sdf2Res = h105Sdf2PrimalWithFootPrecomp(coeffs0, te0, seeds0, q)
+    h105Foil3dFinishPhi(
+      sdf2Res, 0.0,
+      spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, tipRadius, capMin,
+      pFoil, spanLen, c, ca, sa, q,
+    )
+  } else {
+    val (secS, coeffs) = h105SpanSection(section, s, dThickTip, dCambTip)
+    val sdf2Res = h105Sdf2PrimalWithFoot(coeffs, q)
+    val gDotDPDs = h105FootDerivDotSPrimal(secS, coeffs, dThickTip, dCambTip, sdf2Res._2, sdf2Res._1._2)
+    h105Foil3dFinishPhi(
+      sdf2Res, gDotDPDs,
+      spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, tipRadius, capMin,
+      pFoil, spanLen, c, ca, sa, q,
+    )
+  }
 }
 
 // Primal non-`.solves` value-only 3D finite-span H105 `phi` for F32 forward/raymarcher pipelines (zero `FAULT_NOCONVERGE`).
