@@ -611,6 +611,10 @@ def _second_diff_modes_fv(x: np.ndarray):
     sw = np.sqrt(W)
     B = (S / sw[:, None]) / sw[None, :]
     evals, Q = np.linalg.eigh(B)
+    # Canonicalize eigenvector signs across LAPACK backends (macOS Accelerate vs Linux OpenBLAS).
+    first = np.argmax(np.abs(Q) > 1e-8, axis=0)
+    signs = np.where(Q[first, np.arange(Q.shape[1])] < 0.0, -1.0, 1.0)
+    Q = Q * signs[None, :]
     V = Q / sw[:, None]
     Vinv = Q.T * sw[None, :]
     return evals, V, Vinv, W
