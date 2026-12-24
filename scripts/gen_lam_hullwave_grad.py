@@ -38,7 +38,7 @@ from gen_lam_hullwave import (
 from lam_cli import find_lam_bin
 from sdf_brick_py import build_two_level_brick_py
 from validate_hullwave_m1 import KernelRunner, pack_brick_meta
-from validate_hullwave_rk4 import GRAV, RHO, build_wsig, fornberg_weights, relaxation_coeff
+from validate_hullwave_rk4 import GRAV, RHO, build_hstencil, build_wsig, relaxation_coeff
 from validate_hullwave_steady import _column_dtn_fv, _second_diff_modes_fv
 
 
@@ -108,29 +108,26 @@ def bake_surface_piercing_hull_brick(a: float = 0.42, b: float = 0.31, c: float 
 
 
 def build_shift3d_stencil_1d(a: np.ndarray):
-    """Builds 5-point D1 and D4 weights strictly within offsets {-2, -1, 0, +1, +2} for `.shift3d`."""
+    """Folds PR #99's exact mirror-wall 5-point `build_hstencil` (Neumann-compatible D1 + positive-definite D4)
+    into `.shift3d` offsets `{-2, -1, 0, +1, +2}` (all reflected boundary indices already lie inside `+-2`)."""
     N = len(a)
+    sx_i, sx_d1, sx_d4 = build_hstencil(a)
+    sx_i2 = sx_i.reshape(N, 5)
+    sx_d12 = sx_d1.reshape(N, 5)
+    sx_d42 = sx_d4.reshape(N, 5)
     D1 = np.zeros((N, N), dtype=np.float64)
     D4 = np.zeros((N, N), dtype=np.float64)
     w1 = np.zeros((N, 5), dtype=np.float64)
     w4 = np.zeros((N, 5), dtype=np.float64)
     for i in range(N):
-        lo = max(0, i - 2)
-        hi = min(N - 1, i + 2)
-        idx = list(range(lo, hi + 1))
-        xs = a[idx]
-        c1 = fornberg_weights(float(a[i]), xs, 1)[:, 1]
-        for k, j in enumerate(idx):
+        for m in range(5):
+            j = int(sx_i2[i, m])
             off = j - i + 2
-            w1[i, off] = c1[k]
-            D1[i, j] = c1[k]
-        if len(idx) == 5:
-            h_loc = 0.25 * (xs[-1] - xs[0])
-            c4 = fornberg_weights(float(a[i]), xs, 4)[:, 4] * (h_loc ** 3) / 16.0
-            for k, j in enumerate(idx):
-                off = j - i + 2
-                w4[i, off] = c4[k]
-                D4[i, j] = c4[k]
+            assert 0 <= off <= 4, f"Mirror stencil index j={j} outside +-2 range for i={i}"
+            w1[i, off] += sx_d12[i, m]
+            w4[i, off] += sx_d42[i, m]
+            D1[i, j] += sx_d12[i, m]
+            D4[i, j] += sx_d42[i, m]
     return w1, w4, D1, D4
 
 
