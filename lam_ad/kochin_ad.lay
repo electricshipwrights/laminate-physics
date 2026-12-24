@@ -687,7 +687,7 @@ kernel def kochinCoeffsRwF32[P, W, M](
   waveParams:   (Vec3[F32], WaveSymCfgF32),
   sigmaWeights: Buf[Complex[F32], M],
 ): F32 = {
-  val symGrid = isSymGlGrid(glCtx.grid, 1.0e-18)
+  val symGrid = isSymGlGrid(glCtx.grid, 1.0e-28)
   val prepped = quads.zip(coeffs).map { (q, c) =>
     packQuad9BilinPanelF32(KochinBodyPanelF32(c, quadGauss9(q, glCtx.grid, glCtx.surfaceZ)), symGrid)
   }.toBuf
