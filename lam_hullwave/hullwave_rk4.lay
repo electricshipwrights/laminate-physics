@@ -473,7 +473,6 @@ def hwFsRhsCore[T: Float, N, NX, NY, NZ, NF, NX5, NY5](
   dims:    (I32, I32, I32),
 ): Buf[Vec3[T], NF] = {
   val (nx, ny, nz) = dims
-  val nyz = ny * nz
   val zeroT: T = 0.0
   val halfT: T = 0.5
   val oneT: T = 1.0

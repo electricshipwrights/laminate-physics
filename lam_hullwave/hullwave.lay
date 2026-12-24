@@ -603,11 +603,11 @@ def hwMgCoarseSolve12[T: Float, N](
   lvl: HwMgLevel[T, N],
   r:   Buf[T, N],
 ): Buf[T, N] = {
-  val (dims, (_, (invD, _, _))) = lvl
+  val (dims, (_, (invD, _, actSign))) = lvl
   val nc = dims._1 * dims._2 * dims._3
   if (nc <= 1) {
     val zeroT: T = 0.0
-    (0 until N).map { idx => if (idx < nc) { r(idx) * invD(idx) } else { zeroT } }.toBuf
+    (0 until N).map { idx => if (idx < nc && actSign(idx) != zeroT) { r(idx) * invD(idx) } else { zeroT } }.toBuf
   } else {
     val z0 = hwMgRbInitRedBlack(lvl, r)
     val z1 = hwMgRbHalfSweep(lvl, hwMgRbHalfSweep(lvl, z0, r, 0), r, 1)
@@ -649,9 +649,9 @@ def hwMgVcycle5[T: Float, N0, N1, N2, N3, N4](
   // If L3 is already a 1x1x1 trivial grid, exact diagonal solve has zero residual (skip L4 descent/ascent).
   val nc3 = l3._1._1 * l3._1._2 * l3._1._3
   val e3 = if (nc3 <= 1) {
-    val (_, (_, (invD3, _, _))) = l3
+    val (_, (_, (invD3, _, actSign3))) = l3
     val zeroT: T = 0.0
-    (0 until N3).map { idx => if (idx < nc3) { r3(idx) * invD3(idx) } else { zeroT } }.toBuf
+    (0 until N3).map { idx => if (idx < nc3 && actSign3(idx) != zeroT) { r3(idx) * invD3(idx) } else { zeroT } }.toBuf
   } else {
     val z3a = hwMgRbInitRedBlack(l3, r3)
     val r4 = hwMgRestrictTrilinearT[T, N3, N4](hwMgResidualAfterRB(l3, r3, z3a), l3._1, l4._1)
@@ -716,7 +716,6 @@ def hwProjectPointsTaggedView[T: Float, N, P, S, C](
   val csx = (brickDims.cny + 2) * cpz
   val rotT = pose.quat.toRotTranspose
   val rot = rotT.transpose
-  val bBase = pose.pivot - rotT.mulVec(pose.cg)
   val hasSymAxis = brickDims.symAxis == 0 || brickDims.symAxis == 1 || brickDims.symAxis == 2
   val defNorm = Vec3(zeroT, zeroT, oneT)
 
@@ -729,7 +728,7 @@ def hwProjectPointsTaggedView[T: Float, N, P, S, C](
           st
         } else {
           val p = st._1
-          val bRaw = bBase + rotT.mulVec(p)
+          val bRaw = pose.pivot + rotT.mulVec(p - pose.cg)
           val (bPt, (symFlips, _)) = sdfFoldBodyPointFull(bRaw, brickDims.symAxis, brickGeom.symValue, pose.demihullOffset)
           val (inFineBox, uFine) = sdfInFineBoxInvBounds(fineBounds, brickGeom.fineOrigin, invFineSp, bPt)
           val (useFine, (fBase, ((nix, uxC), ((niy, uyC), (niz, uzC))))) = if (inFineBox) {
@@ -891,7 +890,6 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
   val cpz2 = 2 * cpz
   val csx = (brickDims.cny + 2) * cpz
   val rotT = pose.quat.toRotTranspose
-  val bBase = pose.pivot - rotT.mulVec(pose.cg)
 
   val (axM, ayM, azM, axMax, ayMax, azMax) = (0 until N).map { idx =>
     val ix = idx / nyz
@@ -941,7 +939,7 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
       val dRR = 0.25 * (e00 + eR0 + e0R + eRR) + h
 
       // Exact tight Lipschitz bound using actual dual-cell half-diagonal `rDiag` from cell center:
-      // outside AABB `|grad phi| <= sqrt(2) < 1.5` (`2.25 * rDiag2`); inside hull `|grad phi| <= 1.0` (`1.21 * rDiag2`).
+      // outside AABB `|grad phi| <= sqrt(2) < 1.5` (`2.25 * rDiag2`); inside hull `|grad phi| <= 1.2` (`1.44 * rDiag2`).
       val xC = x(ix)
       val yC = y(iy)
       val zC = -h + (sig(iz) + oneT) * dC
@@ -960,7 +958,7 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
           select(needYMax, oneT, zeroT),
           select(needZMax, oneT, zeroT),
         )
-      } else if (phiC < zeroT && phiC2 > 1.21 * rDiag2) {
+      } else if (phiC < zeroT && phiC2 > 1.44 * rDiag2) {
         (zeroT, zeroT, zeroT, zeroT, zeroT, zeroT)
       } else {
         val xMid = halfT * (xm + xp)
@@ -968,7 +966,7 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
         val sMid = halfT * (sm + sp)
 
         // Precompute cell-center fine-grid floor hints + cached sparse fine block slot ONCE for all 19-26 points.
-        val bRawC = bBase + rotT.mulVec(Vec3(xC, yC, zC))
+        val bRawC = pose.pivot + rotT.mulVec(Vec3(xC, yC, zC) - pose.cg)
         val bPtC = sdfFoldBodyPointPhi(bRawC, brickDims.symAxis, brickGeom.symValue, pose.demihullOffset)
         val (inFineC, uFineC) = sdfInFineBoxInvBounds(fineBounds, brickGeom.fineOrigin, invFineSp, bPtC)
         val (iHintX, iHintY, iHintZ, xLo, xHi, yLo, yHi, zLo, zHi, hit0, slotBase0) = if (inFineC) {
@@ -1008,7 +1006,7 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
             val dAB = if (b == 0) { dAL } else if (b == 2) { dAR } else { halfT * (dAL + dAR) }
             val p = Vec3(xa, yb, -h + (sc + oneT) * dAB)
 
-            val bRaw = bBase + rotT.mulVec(p)
+            val bRaw = pose.pivot + rotT.mulVec(p - pose.cg)
             val bPt = sdfFoldBodyPointPhi(bRaw, brickDims.symAxis, brickGeom.symValue, pose.demihullOffset)
             val (inFineBox, uFine) = sdfInFineBoxInvBounds(fineBounds, brickGeom.fineOrigin, invFineSp, bPt)
             val (useFine, (fBase, (wx, (wy, wz)))) = if (inFineBox) {
@@ -1821,7 +1819,7 @@ def hwGhostSolveCore[T: Float, N, N1, N2, N3, N4, NG, NGK](
     val id = select(d > zeroT, oneT / d.max(1.0e-24), zeroT)
     (bx, by, bz, o.mgDex, id, fs)
   }.unzipToBuf
-  val gInvDiag = gDiag.view.map { d => oneT / d }.toBuf
+  val gInvDiag = gDiag.view.map { d => if (d != zeroT) { oneT / d } else { zeroT } }.toBuf
 
   val d1 = ((nx + 1) / 2, (ny + 1) / 2, (nz + 1) / 2)
   val d2 = ((d1._1 + 1) / 2, (d1._2 + 1) / 2, (d1._3 + 1) / 2)

@@ -216,36 +216,24 @@ def hwCutCellPsi0RhsCore[T: Float, N, NX, NY, NZ, NF](
 
         val s2 = cd.hullS.x * cd.hullS.x + cd.hullS.y * cd.hullS.y + cd.hullS.z * cd.hullS.z
         val (hasXm, sXm) = if (ix > 0) {
-          if (isTop) {
-            (true, false)
-          } else {
-            val n = cutData(idx - nyz)
-            (n.act > 0.5, n.hullS.x != zeroT || n.hullS.y != zeroT || n.hullS.z != zeroT)
-          }
+          val n = cutData(idx - nyz)
+          val nHasS = n.hullS.x != zeroT || n.hullS.y != zeroT || n.hullS.z != zeroT
+          if (isTop) { (true, n.act > 0.5 && nHasS) } else { (n.act > 0.5, nHasS) }
         } else { (false, false) }
         val (hasXp, sXp) = if (ix + 1 < nx) {
-          if (isTop) {
-            (true, false)
-          } else {
-            val n = cutData(idx + nyz)
-            (n.act > 0.5, n.hullS.x != zeroT || n.hullS.y != zeroT || n.hullS.z != zeroT)
-          }
+          val n = cutData(idx + nyz)
+          val nHasS = n.hullS.x != zeroT || n.hullS.y != zeroT || n.hullS.z != zeroT
+          if (isTop) { (true, n.act > 0.5 && nHasS) } else { (n.act > 0.5, nHasS) }
         } else { (false, false) }
         val (hasYm, sYm) = if (iy > 0) {
-          if (isTop) {
-            (true, false)
-          } else {
-            val n = cutData(idx - nz)
-            (n.act > 0.5, n.hullS.x != zeroT || n.hullS.y != zeroT || n.hullS.z != zeroT)
-          }
+          val n = cutData(idx - nz)
+          val nHasS = n.hullS.x != zeroT || n.hullS.y != zeroT || n.hullS.z != zeroT
+          if (isTop) { (true, n.act > 0.5 && nHasS) } else { (n.act > 0.5, nHasS) }
         } else { (false, false) }
         val (hasYp, sYp) = if (iy + 1 < ny) {
-          if (isTop) {
-            (true, false)
-          } else {
-            val n = cutData(idx + nz)
-            (n.act > 0.5, n.hullS.x != zeroT || n.hullS.y != zeroT || n.hullS.z != zeroT)
-          }
+          val n = cutData(idx + nz)
+          val nHasS = n.hullS.x != zeroT || n.hullS.y != zeroT || n.hullS.z != zeroT
+          if (isTop) { (true, n.act > 0.5 && nHasS) } else { (n.act > 0.5, nHasS) }
         } else { (false, false) }
         val (hasZm, sZm) = if (iz > 0) {
           val n = cutData(idx - 1)
@@ -558,8 +546,7 @@ def hwCutCellModalWrenchCore[T: Float, N](
   xG:      Vec3[T],
   dims:    (I32, I32, I32),
 ): HwWrench[T] = {
-  val (_, ny, nz) = dims
-  val nyz = ny * nz
+  val (_, _, nz) = dims
   val zeroT: T = 0.0
   val qtrT: T = 0.25
   val zeroV = Vec3(zeroT, zeroT, zeroT)
