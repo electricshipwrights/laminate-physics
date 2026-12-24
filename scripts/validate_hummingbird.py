@@ -1100,7 +1100,9 @@ int main(int argc, char** argv) {{
                 ramp = 0.5 * (1.0 - cos(3.14159265358979323846 * (double)(step + 1) / (double)ramp_steps));
             }}
             double foil_L_full = 0.0, foil_D_full = 0.0, foil_Fz_full = 0.0;
-            double fz_foil_half = 0.0, my_foil_half = 0.0;
+            double fz_foil_rhs = 0.0, my_foil_rhs = 0.0;
+            double ma_foil = 0.0, a_fluid_foil = 0.0;
+            double rs = (double){rho_scale};
             if (foil_scale > 0.0 && free_step >= 0 && step >= free_step) {{
                 double vz_foil = vz - wy * foil_x_rel;
                 double w_k = (double)tailA[10];
@@ -1121,23 +1123,38 @@ int main(int argc, char** argv) {{
                 interp_foil(pitch_eff, &foil_L_full, &foil_D_full);
                 foil_L_full *= foil_scale;
                 foil_D_full *= foil_scale;
-                double rs = (double){rho_scale};
-                double a_foil = az_eff - foil_x_rel * ay_eff;
                 double wave_eta = (w_amp_target > 0.0)
                     ? (ramp * w_amp_target * cos(w_k * foil_x_rel - omega_e * t_next))
                     : 0.0;
-                double a_fluid = -(w_om0 * w_om0) * exp(w_k * fmin(w_z, 0.0)) * wave_eta;
-                double f_added_half = foil_am_half * rs * (a_fluid - a_foil);
-                fz_foil_half = 0.5 * foil_L_full * rs + f_added_half;
-                foil_Fz_full = 2.0 * fz_foil_half / rs;
+                a_fluid_foil = -(w_om0 * w_om0) * exp(w_k * fmin(w_z, 0.0)) * wave_eta;
+                ma_foil = foil_am_half * rs;
+                fz_foil_rhs = 0.5 * foil_L_full * rs + ma_foil * a_fluid_foil;
                 double fx_foil_half = 0.5 * foil_D_full * rs;
-                my_foil_half = foil_z_rel * fx_foil_half - foil_x_rel * fz_foil_half;
+                my_foil_rhs = foil_z_rel * fx_foil_half - foil_x_rel * fz_foil_rhs;
             }}
 
             if (free_step >= 0 && step >= free_step) {{
-                if (dof_mask & 4) {{
-                    double fz_net = (double)sk6[4] + fz_foil_half - fz_tare;
-                    double a_raw = fz_net / mass_half;
+                // Move the analytical foil added-mass tensor to the implicit 2x2 mass-matrix LHS
+                // so small-inertia cases (e.g. k_yy = 0.86 m) stay unconditionally stable without
+                // artificial relaxation lag on the known foil added inertia.
+                int free_z = (dof_mask & 4) != 0;
+                int free_p = (dof_mask & 16) != 0;
+                double rhs_z = (double)sk6[4] + fz_foil_rhs - fz_tare;
+                double rhs_p = (double)sk6[6] + my_foil_rhs + my_ext_half;
+                double m11 = mass_half + (free_z ? ma_foil : 0.0);
+                double m22 = I55_half + (free_p ? ma_foil * foil_x_rel * foil_x_rel : 0.0);
+                double m12 = (free_z && free_p) ? (-ma_foil * foil_x_rel) : 0.0;
+                double a_raw = 0.0, al_raw = 0.0;
+                if (free_z && free_p) {{
+                    double det = m11 * m22 - m12 * m12;
+                    a_raw  = ( m22 * rhs_z - m12 * rhs_p) / det;
+                    al_raw = (-m12 * rhs_z + m11 * rhs_p) / det;
+                }} else if (free_z) {{
+                    a_raw = rhs_z / m11;
+                }} else if (free_p) {{
+                    al_raw = rhs_p / m22;
+                }}
+                if (free_z) {{
                     az_eff = gamma_r * a_raw + (1.0 - gamma_r) * az_eff;
                     double vz_new = vz + dt * az_eff;
                     z_cg += 0.5 * dt * (vz + vz_new);
@@ -1145,15 +1162,18 @@ int main(int argc, char** argv) {{
                     if (z_cg - z_cg0 > 0.65) {{ z_cg = z_cg0 + 0.65; if (vz > 0) vz = 0; clamp_hits++; }}
                     if (z_cg - z_cg0 < -0.65) {{ z_cg = z_cg0 - 0.65; if (vz < 0) vz = 0; clamp_hits++; }}
                 }}
-                if (dof_mask & 16) {{
-                    double my_net = (double)sk6[6] + my_foil_half + my_ext_half;
-                    double al_raw = my_net / I55_half;
+                if (free_p) {{
                     ay_eff = gamma_r * al_raw + (1.0 - gamma_r) * ay_eff;
                     double wy_new = wy + dt * ay_eff;
                     pitch += 0.5 * dt * (wy + wy_new);
                     wy = wy_new;
                     if (pitch > 0.785) {{ pitch = 0.785; if (wy > 0) wy = 0; clamp_hits++; }}
                     if (pitch < -0.785) {{ pitch = -0.785; if (wy < 0) wy = 0; clamp_hits++; }}
+                }}
+                if (foil_scale > 0.0) {{
+                    double a_foil = az_eff - foil_x_rel * ay_eff;
+                    double fz_foil_tot = 0.5 * foil_L_full * rs + ma_foil * (a_fluid_foil - a_foil);
+                    foil_Fz_full = 2.0 * fz_foil_tot / rs;
                 }}
             }}
 
@@ -1348,8 +1368,13 @@ def _build_hb_seakeeping_ctx(lam_bin: str, work_dir: str, hb: dict) -> dict:
             [host_bin, in_bin, cr_bin, str(steps), str(dof_mask), str(mass_half), str(i55_h),
              str(omega_e), "0.85", str(fz_tare), str(my_ext_half), str(ramp), str(free_step),
              str(foil_scale), str(fx_rel), str(fz_rel), str(foil_am_h), tr_csv],
-            check=True, capture_output=True, text=True,
+            capture_output=True, text=True,
         )
+        if res.returncode != 0:
+            raise RuntimeError(
+                f"hb_sk_metal failed (exit {res.returncode}) for {os.path.basename(tr_csv)}:\n"
+                f"  stderr: {res.stderr.strip()}\n  stdout: {res.stdout.strip()}"
+            )
         kv = {}
         for tok in res.stdout.strip().split():
             if "=" in tok:

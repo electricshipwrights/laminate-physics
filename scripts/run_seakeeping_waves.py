@@ -196,6 +196,10 @@ U_INF = FROUDE * math.sqrt(GRAV * L_HULL)  # 1.08499 m/s
 WAVE_AMP = 0.040                           # A = 4.0 cm for head-wave sweep
 WAVE_AMP_6DOF = 0.035                      # A = 3.5 cm for directional 6-DOF oblique/beam basin sweep
 OMEGA_MOOR_6DOF = 1.15                     # Soft horizontal carriage mooring natural freq (rad/s, << omega_e)
+# Static-yaw calm-water Munk destabilizing slope dMz/dpsi for bare Wigley IV at Fr=0.20 in basin164k (h=0.55 m),
+# measured at +157.9 N*m/rad at yaw=-2 deg. Passed per-hull only for Wigley IV forward-speed 6-DOF cases so net
+# yaw stiffness stays at 1.25 * I66 * OMEGA_MOOR_6DOF^2 (~139.5 N*m/rad -> ~1.15 rad/s).
+WIGLEY_BASIN_MUNK_NM_PER_RAD = 158.0
 
 N_POISSON_SWEEPS = 18
 DISPATCHES_PER_STEP = 1 + 1 + 1 + N_POISSON_SWEEPS + 1  # 22 pipeline stages/step (even!)
@@ -1150,6 +1154,7 @@ typedef struct {
     double acc_eff[3];     // Exponentially filtered linear acceleration (gamma_relax = 1.0 disables filtering)
     double alpha_b_eff[3]; // Exponentially filtered body-frame angular acceleration
     int clamp_hits[6];     // Per-DOF position/attitude limit hit counters: [x, y, z, roll, pitch, yaw]
+    double k_munk_nm_per_rad; // Optional per-hull forward-speed Munk yaw-moment compensation (N*m/rad, default 0)
 } RigidState6DOF;
 
 static inline void advance_fsi_6dof(
@@ -1185,18 +1190,13 @@ static inline void advance_fsi_6dof(
         double roll_cur = 0.0, pitch_cur = 0.0, yaw_cur = 0.0;
         quat_to_euler_zyx(st->quat, &roll_cur, &pitch_cur, &yaw_cur);
 
-        // Soft horizontal towing-carriage mooring springs (active on surge, sway, yaw when omega_moor > 0):
-        // At forward speed U0 > 0, a bare un-appended hull experiences the potential-flow Munk destabilizing
-        // yaw moment dMz/dpsi = (m22 - m11) * U0^2 (~1.05 * mass * U0^2 for Wigley IV in h = 0.55 m), which
-        // exceeds 1.25 * I66 * omega_moor^2 (~139.5 Nm/rad at omega_moor = 1.15 rad/s) once sharp apertures
-        // and 2nd-order TVD restore stern pressure recovery. Compensating that static negative stiffness in
-        // the carriage yaw restraint keeps net effective yaw frequency at ~omega_moor << omega_e (and adds
-        // identically zero stiffness when U0 = 0 in beam seas / roll decay).
+        // Soft horizontal towing-carriage mooring springs (active on surge, sway, yaw when omega_moor > 0).
+        // Optional per-hull `k_munk_nm_per_rad` (default 0.0) compensates the forward-speed potential-flow
+        // Munk destabilizing yaw moment on bare un-appended hulls so net yaw stiffness remains `k_psi_eff`.
         double k_xy = (omega_moor > 0.0) ? (1.25 * mass_kg * omega_moor * omega_moor) : 0.0;
         double c_xy = (omega_moor > 0.0) ? (2.0 * 0.42 * sqrt(1.25 * mass_kg * k_xy)) : 0.0;
-        double u_inf_cur = (double)tailA[5];
         double k_psi_eff = (omega_moor > 0.0) ? (1.25 * inertia_b[2] * omega_moor * omega_moor) : 0.0;
-        double k_munk = (omega_moor > 0.0) ? (1.05 * mass_kg * u_inf_cur * u_inf_cur) : 0.0;
+        double k_munk = (omega_moor > 0.0 && st->k_munk_nm_per_rad > 0.0) ? st->k_munk_nm_per_rad : 0.0;
         double k_psi = k_psi_eff + k_munk;
         double c_psi = (omega_moor > 0.0) ? (2.0 * 0.42 * sqrt(1.25 * inertia_b[2] * k_psi_eff)) : 0.0;
 
@@ -1583,6 +1583,7 @@ int main(int argc, char** argv) {{
     double settle_k = (argc >= {settle_base + 2}) ? atof(argv[{settle_base + 1}]) : 1.0;
     int settle_min_per = (argc >= {settle_base + 3}) ? atoi(argv[{settle_base + 2}]) : {DEFAULT_SETTLE_MIN_PERIODS};
     int settle_consec = (argc >= {settle_base + 4}) ? atoi(argv[{settle_base + 3}]) : {DEFAULT_SETTLE_CONSEC_DIFFS};
+    double k_munk_arg = (argc >= {settle_base + 5}) ? atof(argv[{settle_base + 4}]) : 0.0;
 
     float* bA = (float*)malloc({in_floats} * sizeof(float));
     float* bB = (float*)malloc({in_floats} * sizeof(float));
@@ -1606,7 +1607,8 @@ int main(int argc, char** argv) {{
         .omega = {{ (double)tailA[31], (double)tailA[32], (double)tailA[33] }},
         .acc_eff = {{ 0.0, 0.0, 0.0 }},
         .alpha_b_eff = {{ 0.0, 0.0, 0.0 }},
-        .clamp_hits = {{ 0, 0, 0, 0, 0, 0 }}
+        .clamp_hits = {{ 0, 0, 0, 0, 0, 0 }},
+        .k_munk_nm_per_rad = k_munk_arg
     }};
     quat_normalize(st.quat);
     SeaState sea;
@@ -1785,6 +1787,7 @@ int main(int argc, char** argv) {{
         double settle_k = (argc >= {settle_base + 2}) ? atof(argv[{settle_base + 1}]) : 1.0;
         int settle_min_per = (argc >= {settle_base + 3}) ? atoi(argv[{settle_base + 2}]) : {DEFAULT_SETTLE_MIN_PERIODS};
         int settle_consec = (argc >= {settle_base + 4}) ? atoi(argv[{settle_base + 3}]) : {DEFAULT_SETTLE_CONSEC_DIFFS};
+        double k_munk_arg = (argc >= {settle_base + 5}) ? atof(argv[{settle_base + 4}]) : 0.0;
 
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         if (!dev) {{ fprintf(stderr, "No Metal GPU device available\\n"); return 2; }}
@@ -1820,7 +1823,8 @@ int main(int argc, char** argv) {{
             .omega = {{ (double)tailA[31], (double)tailA[32], (double)tailA[33] }},
             .acc_eff = {{ 0.0, 0.0, 0.0 }},
             .alpha_b_eff = {{ 0.0, 0.0, 0.0 }},
-            .clamp_hits = {{ 0, 0, 0, 0, 0, 0 }}
+            .clamp_hits = {{ 0, 0, 0, 0, 0, 0 }},
+            .k_munk_nm_per_rad = k_munk_arg
         }};
         quat_normalize(st.quat);
         SeaState sea;
@@ -2819,6 +2823,7 @@ def run_full_gpu_campaign(
         fx_tare=0.0,
         mx_tare=0.0,
         omega_moor=0.0,
+        k_munk=0.0,
         gamma_relax=gamma_2dof,
         roll_init_deg=0.0,
         ramp_steps=0,
@@ -2874,6 +2879,15 @@ def run_full_gpu_campaign(
                 f"{settle_cfg['k_wave']:.6f}",
                 str(int(settle_cfg.get("min_periods", DEFAULT_SETTLE_MIN_PERIODS))),
                 str(int(settle_cfg.get("consec_diffs", DEFAULT_SETTLE_CONSEC_DIFFS))),
+                f"{k_munk:.6f}",
+            ])
+        elif k_munk > 0.0:
+            cmd.extend([
+                "0.000000",
+                "1.000000",
+                str(DEFAULT_SETTLE_MIN_PERIODS),
+                str(DEFAULT_SETTLE_CONSEC_DIFFS),
+                f"{k_munk:.6f}",
             ])
         res = subprocess.run(cmd, check=True, capture_output=True, text=True)
         if res.stderr.strip():
@@ -2933,9 +2947,17 @@ def run_full_gpu_campaign(
         round(float(np.mean([r["fx"] for r in rows_calm[s * 200:(s + 1) * 200]])), 3)
         for s in range(len(rows_calm) // 200)
     ]
+    calm_last4 = calm_1s_means[-4:] if len(calm_1s_means) >= 4 else calm_1s_means
+    calm_span_rel = (
+        (max(calm_last4) - min(calm_last4)) / max(abs(r_calm_fx), 1e-6)
+        if len(calm_last4) >= 4
+        else float("inf")
+    )
+    calm_settled = bool(len(calm_last4) >= 4 and calm_span_rel <= settle_tol)
     print(
         f"  Calm-water Fr=0.20 (basin164k, 8-12 s mean): R_calm_fx = {r_calm_fx:.3f} N, R_calm_fy = {r_calm_fy:+.4f} N, "
-        f"squat = {sink_calm_mm:.2f} mm, trim = {trim_calm_deg:.3f} deg ({perf_calm['gpu_ms']:.1f} ms GPU, {perf_calm['ms_per_step']:.2f} ms/step)"
+        f"squat = {sink_calm_mm:.2f} mm, trim = {trim_calm_deg:.3f} deg, settled={calm_settled} (last4_span={calm_span_rel:.2%}) "
+        f"({perf_calm['gpu_ms']:.1f} ms GPU, {perf_calm['ms_per_step']:.2f} ms/step)"
     )
     print(f"  Calm-water 1-s Fx means (1..12 s): {calm_1s_means}")
 
@@ -3154,6 +3176,7 @@ def run_full_gpu_campaign(
             "u0": U_INF,
             "eq": eq_b_wig_u,
             "r_calm_fx": r_basin_calm_fx,
+            "k_munk": WIGLEY_BASIN_MUNK_NM_PER_RAD,
         },
         {
             "key": "wigley_quartering_135",
@@ -3166,6 +3189,7 @@ def run_full_gpu_campaign(
             "u0": U_INF,
             "eq": eq_b_wig_u,
             "r_calm_fx": r_basin_calm_fx,
+            "k_munk": WIGLEY_BASIN_MUNK_NM_PER_RAD,
         },
         {
             "key": "wigley_beam_90",
@@ -3178,6 +3202,7 @@ def run_full_gpu_campaign(
             "u0": 0.0,
             "eq": eq_b_wig0,
             "r_calm_fx": 0.0,
+            "k_munk": 0.0,
         },
         {
             "key": "chine_beam_90",
@@ -3190,6 +3215,7 @@ def run_full_gpu_campaign(
             "u0": 0.0,
             "eq": eq_b_ch0,
             "r_calm_fx": 0.0,
+            "k_munk": 0.0,
         },
     ]
 
@@ -3217,6 +3243,7 @@ def run_full_gpu_campaign(
             fx_tare=sp["r_calm_fx"],
             mx_tare=sp["eq"]["mx_tare_Nm"],
             omega_moor=OMEGA_MOOR_6DOF,
+            k_munk=sp["k_munk"],
             gamma_relax=gamma_6dof,
             free_step=25,
             bc_mode="basin_stokes_4wall",
@@ -3401,8 +3428,9 @@ def run_full_gpu_campaign(
             "steps": int(perf_calm["steps"]),
             "window_s": [8.0, 12.0],
             "fx_1s_means_N": calm_1s_means,
-            "settled": True,
-            "settling_note": "12.0 s towing tare averaged over the settled 8.0-12.0 s window (4.0 s mean); shallow/narrow basin164k blockage (h = 0.55 m, W = 3.20 m) adds ~3 N over Delft-scale open water.",
+            "last4_span_rel": round(calm_span_rel, 5),
+            "settled": calm_settled,
+            "settling_note": f"12.0 s towing tare averaged over 8.0-12.0 s; settled requires max-min spread of last 4 1-s means <= {settle_tol:.1%}. Shallow/narrow basin164k blockage (h = 0.55 m, W = 3.20 m) adds ~3 N over Delft-scale open water.",
             "R_calm_N": round(r_calm_fx, 3),
             "dynamic_sinkage_mm": round(sink_calm_mm, 3),
             "dynamic_trim_deg": round(trim_calm_deg, 4),

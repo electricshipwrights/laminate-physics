@@ -812,9 +812,8 @@ def sk5AxisVel(c, rhoC, gzC, pRgh, cm, cp, ax, vsAx, dt, dx, invDx, uCap) = {
   val dpM = (pRgh - cm._2._2._2._1.x) - gzfM * (rhoC - rhoM)
   val gpP = bp * (dpP * invDx)
   val gpM = bm * (dpM * invDx)
-  // Conservative FVM half-sum (`wt = 2.0`): exact algebraic telescoping of pressure momentum
-  // `-dP_fluid / dt` across cut-cell faces matching `if5SdfAxisVel` and `sk6ForceCell`.
-  (vsAx - 0.5 * dt * (gpP + gpM)).clamp(-uCap, uCap)
+  val wt = (opP + opM).max(1.0)
+  (vsAx - dt * (gpP + gpM) / wt).clamp(-uCap, uCap)
 }
 
 def sk5VelCorrectCell(c, nbr6, cfg, sea) = {
