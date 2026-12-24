@@ -16,6 +16,11 @@ case class Dual2(v, d0, d1) {
   def mulScalar(w) = Dual2(v * w.v, w.v * d0 + w.d0 * v, w.v * d1 + w.d1 * v)
   def scale(s) = Dual2(v * s, d0 * s, d1 * s)
   def addConst(c) = Dual2(v + c, d0, d1)
+  def recip = {
+    val inv = 1.0 / v
+    val inv2 = inv * inv
+    Dual2(inv, -d0 * inv2, -d1 * inv2)
+  }
   def /(o) = {
     val inv = 1.0 / o.v
     val q = v * inv
