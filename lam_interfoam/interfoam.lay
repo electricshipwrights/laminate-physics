@@ -146,17 +146,26 @@ kernel def if4_prgh_poisson_pcg[N](
   val mgL1 = cutMgCoarsen(mgL0)
   val mgL2 = cutMgCoarsen(mgL1)
   val mgL3 = cutMgCoarsen(mgL2)
-  val nAct = active.sum.max(1.0)
-  val rhsRaw = grid.view.zip(active.view).map { (c, ac) => -c._2._2.z * ac }.toBuf
-  val rhsMean = rhsRaw.sum / nAct
-  val zeroF: F32 = 0.0
-  val pPin = (0 until N).map { i => select(i == pinIdx, grid(i)._2._2.x, zeroF) }.sum
-  val (rhsVec, p0) = rhsRaw.view.zip(grid.view).zip(activeEff.view).map { (rc, ae) =>
-    val (r, c) = rc
-    ((r - isClosed * rhsMean) * ae, (c._2._2.x - isClosed * pPin) * ae)
-  }.unzipToBuf
+  val (rhsVec, p0) = if (isClosed > 0.5) {
+    val zeroF: F32 = 0.0
+    val zeroV = Vec3(zeroF, zeroF, zeroF)
+    val stats = (0 until N).map { i =>
+      val ac = active(i)
+      val c = grid(i)
+      Vec3(ac, -c._2._2.z * ac, select(i == pinIdx, c._2._2.x, zeroF))
+    }.fold(zeroV) { (a, b) => a + b }
+    val rhsMean = stats.y / stats.x.max(1.0)
+    val pPin = stats.z
+    grid.view.zip(activeEff.view).map { (c, ae) =>
+      ((-c._2._2.z - rhsMean) * ae, (c._2._2.x - pPin) * ae)
+    }.unzipToBuf
+  } else {
+    grid.view.zip(activeEff.view).map { (c, ae) =>
+      (-c._2._2.z * ae, c._2._2.x * ae)
+    }.unzipToBuf
+  }
   val pSolved = Solver.pcg(rhsVec, p0, 5.0e-7d, 150)(
-    operator = { v => cutPoissonApplyPeriodic(v, activeEff, beta, diagExtra, dims, epsReg, dPin) },
+    operator = { v => cutMgApplyLevel0Periodic(mgL0, v) },
     precond = { r => cutMgVcycle4(mgL0, mgL1, mgL2, mgL3, r, 1) },
   )
   grid.view.zip(pSolved.view).zip(activeEff.view).map { (cp, ae) =>
