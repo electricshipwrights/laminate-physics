@@ -1,7 +1,15 @@
-// Typed `.lay` Milestone 5 (Issue #87) — End-to-End `@grad` Differentiable Cut-Cell Wave Drag
+// Typed `.lay` Milestone 5 (Issue #87) — EXPERIMENTAL End-to-End `@grad` Differentiable Cut-Cell Wave Drag
 // (Zero-Atomic `.shift3d` Stencils + 2x2 Smooth Sub-Quad Face Apertures + Two-Level `SDFBrick`
 //  O(27*N) `scatterAdd` AD + SPD `Solver.pcg` IFT + In-Kernel Safeguarded Anderson(m=8) Primal
 //  with Exact BiCGSTAB Implicit-Function-Theorem Adjoint).
+//
+// EXPERIMENTAL / NOT YET READY FOR HULL OPTIMIZATION:
+//   `hwgComputeSwlMask` classifies each surface column as wet or dry with a hard `p > 0` cutoff.
+//   Fixing that mask per solve prevents flipping *during* a solve, but moving the hull between
+//   solves across a waterline cell boundary causes a discontinuous drag jump (e.g. +27% over
+//   0.05 um in `cg.x` on 62.5x50 mm Wigley, and larger jumps / non-convergence in `cg.y`) that
+//   the `.vjp` gradient cannot see. A smooth wet/dry waterline transition is required before
+//   using this kernel inside a shape/pose optimizer.
 package hydro.hullwave_grad
 
 import stdlib.core.*

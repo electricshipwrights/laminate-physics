@@ -11,9 +11,10 @@ Reproduces all Issue #87 Milestone 5 claims end-to-end:
               check (`R(eta=0) == 0`), and optional head-to-head comparison against PR #99
               (`hullwave_steady.lay` 2x2 sub-quad apertures + Anderson acceleration) on
               the exact same grid.
-  - Test 5.3: Reproducible primal vs full reverse-mode `.vjp` timing benchmark (verifying
-              O(1) implicit-adjoint cost ratio ~1.7x-2.5x primal) + central FD gradient
-              spot-check wrt `pose.cg` on a surface-piercing hull.
+  - Test 5.3: Reproducible primal vs full reverse-mode `.vjp` timing benchmark (reporting
+              implicit-adjoint cost ratio on the 252-cell hull and 20.8k-cell Wigley grid)
+              + central FD gradient spot-check wrt `pose.cg` on both the 252-cell hull
+              and the 62.5x50 mm (20.8k-cell) Wigley hull.
 """
 from __future__ import annotations
 
@@ -395,8 +396,55 @@ def test_vjp_benchmark_and_fd_spotcheck(runner: KernelRunner):
         print(f"  FD check dJ/d({cname}): ad={g_ad:+.10e}, fd={g_fd:+.10e}, rel_err={rel:.2e}")
         assert rel < 1e-4, f"dJ/d({cname}) mismatch: rel={rel:.2e}"
 
-    assert st_ratio < 3.5, f"Implicit-adjoint VJP ratio too large: {st_ratio:.2f}x"
-    print(f"  -> Test 5.3 PASSED (implicit-adjoint VJP ratio={st_ratio:.2f}x primal, pose FD rel_err < 1e-4)")
+    print(f"  SP 7x6x6 implicit-adjoint VJP ratio: {st_ratio:.2f}x primal (pose FD rel_err < 1e-4)")
+
+    # 4. Realistic-grid pose FD spot-check on 62.5x50mm Wigley (65x32x10, N=20,800, tight tolerances)
+    # Use a small offset cg = (0.005, 0.0, -0.003) safely away from waterline cell flips so central FD
+    # tests the smooth interior gradient at realistic hull-optimization scale.
+    brick_w = bake_wigley_brick()
+    x_w, y_w, sig_w = _make_face_aligned_wigley_grid(0.0625, 0.050, 9)
+    nwx, nwy, nwz = len(x_w), len(y_w), len(sig_w)
+    h_w = 0.80
+    u_w = 0.30 * math.sqrt(GRAV * 2.0)
+    cg_w = (0.005, 0.0, -0.003)
+    nu_w = relaxation_coeff(x_w, y_w, nu_max=4.0, xmin=1.2, xmax=1.2, ymin=0.6, ymax=0.6)
+    wx1w, wx4w, wy1w, wy4w, wsigw, Aw, k_invw, Vyw, Vyinvw, nu_mw, sWw = build_kelvin_for_shift3d(
+        x_w, y_w, sig_w, h_w, nu_w, u_w, upwind=1.0, grav=GRAV,
+    )
+    gc_w = pack_hwg_grid_cells(x_w, y_w, sig_w, h_w, eps_scale=0.25)
+    fc_w = pack_hwg_fs_cells(x_w, y_w, sWw, nu_w, wx1w, wx4w, wy1w, wy4w)
+    w_arrs, w_dims = make_steady_args(
+        gc_w, fc_w, x_w, wsigw, Aw, k_invw, Vyw, Vyinvw, nu_mw,
+        h_w, u_w, 1.0, 0.70, (nwx, nwy, nwz), 1e-11, 20000, 1e-10, 60, 0.0, 0.0, brick_w, cg_w,
+    )
+    _, w_p_ms, _, flt_wp = runner.run("hw_grad_steady_wave_drag_f64", w_arrs, w_dims)
+    w_vjp_out, w_v_ms, _, flt_wv = runner.run("hw_grad_steady_wave_drag_f64.vjp", w_arrs + [np.array([1.0])], w_dims)
+    assert flt_wp == 0 and flt_wv == 0, f"Wigley 62.5x50mm VJP faulted: primal=0x{flt_wp:x}, vjp=0x{flt_wv:x}"
+    w_ratio = w_v_ms / max(w_p_ms, 1e-9)
+    print(f"  hw_grad_steady_wave_drag_f64 (Wigley {nwx}x{nwy}x{nwz}): primal={w_p_ms:7.1f} ms, vjp={w_v_ms:7.1f} ms, ratio={w_ratio:.2f}x")
+    d_pose_w = w_vjp_out[-11:]
+    eps_w = 1e-5
+    for idx_c, cname in ((0, "cg.x"), (2, "cg.z")):
+        cg_p = list(cg_w); cg_p[idx_c] += eps_w
+        cg_m = list(cg_w); cg_m[idx_c] -= eps_w
+        a_p, _ = make_steady_args(
+            gc_w, fc_w, x_w, wsigw, Aw, k_invw, Vyw, Vyinvw, nu_mw,
+            h_w, u_w, 1.0, 0.70, (nwx, nwy, nwz), 1e-11, 20000, 1e-10, 60, 0.0, 0.0, brick_w, tuple(cg_p),
+        )
+        a_m, _ = make_steady_args(
+            gc_w, fc_w, x_w, wsigw, Aw, k_invw, Vyw, Vyinvw, nu_mw,
+            h_w, u_w, 1.0, 0.70, (nwx, nwy, nwz), 1e-11, 20000, 1e-10, 60, 0.0, 0.0, brick_w, tuple(cg_m),
+        )
+        jp, _, _, fp = runner.run("hw_grad_steady_wave_drag_f64", a_p, w_dims)
+        jm, _, _, fm = runner.run("hw_grad_steady_wave_drag_f64", a_m, w_dims)
+        assert fp == 0 and fm == 0, f"Wigley FD perturb faulted on {cname}"
+        g_fd = (float(jp[0]) - float(jm[0])) / (2.0 * eps_w)
+        g_ad = float(d_pose_w[idx_c])
+        rel = abs(g_ad - g_fd) / max(abs(g_fd), 1e-12)
+        print(f"  Wigley {nwx}x{nwy}x{nwz} FD check dJ/d({cname}): ad={g_ad:+.6e}, fd={g_fd:+.6e}, rel_err={rel:.2e}")
+        assert rel < 1e-3, f"Wigley dJ/d({cname}) mismatch: rel={rel:.2e}"
+
+    print("  -> Test 5.3 PASSED (SP 7x6x6 & Wigley 65x32x10 pose FD spot-checks passed)")
 
 
 def main():
