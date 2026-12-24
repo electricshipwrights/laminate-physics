@@ -1737,6 +1737,7 @@ def run_foil_polar(lam_bin: str, hb: dict, bounds: dict) -> tuple[dict, list[str
         pack_pose_f32,
         pack_two_level_dims_f32,
         pack_two_level_geom_f32,
+        report_foil_resolution,
     )
     from validate_lbm_sdf import (
         LES_CORPUS,
@@ -1819,6 +1820,7 @@ def run_foil_polar(lam_bin: str, hb: dict, bounds: dict) -> tuple[dict, list[str
     # HB-9a: Single-phase 100%-water half-span `lam_interfoam` SDF (LES & SA)
     # -------------------------------------------------------------------------
     dx_if = 0.008
+    report_foil_resolution(c_mean, dx_if)
     nx, ny, nz = 144, 144, 96
     dims_if = (nx, ny, nz)
     n_if = nx * ny * nz

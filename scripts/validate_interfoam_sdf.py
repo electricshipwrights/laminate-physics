@@ -201,6 +201,21 @@ def apply_solid_vel_init(sdf_state: np.ndarray, dx: float | None = None) -> np.n
     return st
 
 
+# The H105 + strut case settles at about 48 cells per chord; at 16 and 32 its L/D is roughly 50% and 20% low.
+# Measured on that one foil only (`study_sdf_position.py h105`), so treat it as guidance for others.
+FOIL_CELLS_PER_CHORD = 48
+
+
+def report_foil_resolution(mean_chord: float, dx: float) -> bool:
+    """Print cells per mean chord, warn when the foil is under-resolved, and return whether it is resolved."""
+    cells = mean_chord / dx
+    resolved = cells >= FOIL_CELLS_PER_CHORD - 1e-6
+    print(f"Foil resolution: {cells:.1f} cells per chord", flush=True)
+    if not resolved:
+        print(f"  WARNING: under {FOIL_CELLS_PER_CHORD} cells per chord, so lift and L/D may not be grid-converged", flush=True)
+    return resolved
+
+
 INACTIVE_FOIL = Foil3D(
     section_kwargs=dict(),
     span_min=0.0, span_max=0.1, chord_root=0.1, chord_tip=0.1,
@@ -324,6 +339,7 @@ def main():
     # Far-away dummy hull brick so the H105 wing + vertical T-strut alone define the craft
     far_hull = far_away_hull()
     foils_f = h105_strut_foils()
+    report_foil_resolution(0.5 * (foils_f[0].chord_root + foils_f[0].chord_tip), dx_f)
     pose_f = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), 0.0)
 
     # Compile & run `if0_sdf_two_level_craft_geom` directly on Metal GPU!
