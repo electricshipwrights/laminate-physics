@@ -734,6 +734,14 @@ def test_generated_c99_and_metal_host_templates_compile(work_dir: str):
         assert hits_w["wall"] == hits_w["total"] == hits, f"gap {gap_cells}: {hits_w}"
         assert ("touched the tank floor on 20 steps, first at t=0.005 s" in res_w.stderr) == (hits > 0), res_w.stderr
 
+    # A step touching the floor and a side wall counts once.
+    cells[:, 0, :, 2] = -1.25
+    cells[1, 0, 2, 3] = 0.0
+    buf.tofile(in_bin)
+    res_w = subprocess.run(args17, check=True, capture_output=True, text=True)
+    assert rsw.parse_perf_line(res_w.stdout)["wall_hits"] == 20, res_w.stdout
+    assert "tank floor on 20 steps" in res_w.stderr and "tank -y wall on 20 steps" in res_w.stderr, res_w.stderr
+
     print("[PASS] test_generated_c99_and_metal_host_templates_compile")
 
 
