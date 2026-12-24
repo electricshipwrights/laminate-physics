@@ -104,7 +104,7 @@ def sectionHydroUnrotPolyFast(poly, csPhi, zwl) = {
   finishSectionHydro(rawSum, zwl)
 }
 
-// Branchless single-pass carry-state area-only evaluation on rotated polygon (`@grad` `g3` IFT residual).
+// Branchless purely-additive area-only evaluation on rotated polygon (`@grad` `g3` IFT residual).
 def sectionAreaRotPolyBranchless(polyRot, zwl) = {
   val shifted = polyRot.map { r => Complex(r.re, r.im - zwl) }
   val nextPts = shifted.rotate(1)
@@ -386,8 +386,7 @@ def rotateHullPreArr(hullPre, csPhi) = {
 }
 
 def hullZBoundsUnpitchedPreRot(hullPreRot) = {
-  val z0 = hullPreRot(0)._2._1
-  hullPreRot.foldLeft(z0) { (bounds, st) =>
+  hullPreRot.foldLeft((1e30, -1e30)) { (bounds, st) =>
     if (st._1._2 != 0.0) {
       val (zLo, zHi) = st._2._1
       (bounds._1.min(zLo), bounds._2.max(zHi))
@@ -398,10 +397,7 @@ def hullZBoundsUnpitchedPreRot(hullPreRot) = {
 }
 
 def hullZBoundsPitchedPreRot(hullPreRot, csT) = {
-  val x0 = hullPreRot(0)._1._1
-  val (zLo0, zHi0) = hullPreRot(0)._2._1
-  val init = (x0 * csT.im + zLo0 * csT.re, x0 * csT.im + zHi0 * csT.re)
-  hullPreRot.foldLeft(init) { (bounds, st) =>
+  hullPreRot.foldLeft((1e30, -1e30)) { (bounds, st) =>
     if (st._1._2 != 0.0) {
       val x = st._1._1
       val (zLo, zHi) = st._2._1
@@ -592,9 +588,9 @@ def solveZwlPitchedPreRot(hullPreRot, csT, invCt, targetVol, volTotal) = {
   val dfMin = 1e-24 * volTotal / zSpan.max(1e-24)
   val frac = (targetVol / volTotal.max(1e-24)).clamp(0.0, 1.0)
   val zInit = zMin + draftGuessFrac(frac) * (zMax - zMin)
-  val init = ((zMin, fa0), (zMax, fb0), (zInit, fb0 - fa0, !volBracketed))
+  val init = ((zMin, zMax), (zInit, fb0 - fa0, !volBracketed))
   val fin = (0 until 16).foldLeft(init) { (st, i) =>
-    val ((lo, flo), (hi, fhi), (zCur, fCur, done)) = st
+    val ((lo, hi), (zCur, fCur, done)) = st
     if (done) {
       st
     } else {
@@ -603,9 +599,7 @@ def solveZwlPitchedPreRot(hullPreRot, csT, invCt, targetVol, volTotal) = {
       val df = va.im * invCt
       val neg = fNew < 0.0
       val nextLo = select(neg, zCur, lo)
-      val nextFlo = select(neg, fNew, flo)
       val nextHi = select(neg, hi, zCur)
-      val nextFhi = select(neg, fhi, fNew)
       val conv = ((nextHi - nextLo).abs <= zTol) || (fNew.abs <= volTol)
       val hasDf = df > dfMin
       val zNewton = zCur - fNew / select(hasDf, df, 1.0)
@@ -613,10 +607,10 @@ def solveZwlPitchedPreRot(hullPreRot, csT, invCt, targetVol, volTotal) = {
       val zMid = 0.5 * (nextLo + nextHi)
       val zNext = select(newtonIn, zNewton, zMid)
       val keepCur = conv || (i == 15)
-      ((nextLo, nextFlo), (nextHi, nextFhi), (select(keepCur, zCur, zNext), fNew, conv))
+      ((nextLo, nextHi), (select(keepCur, zCur, zNext), fNew, conv))
     }
   }
-  val (_, _, (zSol, fSol, _)) = fin
+  val (_, (zSol, fSol, _)) = fin
   val volCertTol = targetVol.abs.max(volTotal * 1e-12).max(1e-24) * 1e-8
   val volOk = volBracketed && (fSol.abs <= volCertTol)
   val cert = select(volOk, 1.0, -1.0).sqrt
@@ -672,10 +666,13 @@ def hydroEqNewtonDeltaFast(
   val rMomEff = rMom - (xCfWorld - xG) * rVol
   val dthRaw = select(hasWp, (-rMomEff / kThEff).clamp(-0.30, 0.30), 0.0)
   val dth = select(dampThetaFar && (rVol.abs * invVScale > 0.3), 0.0, dthRaw)
-  val dzDry = select(rVol < 0.0, -0.45 * depthEff, 0.45 * depthEff)
-  val dzVol = select(hasWp, (rVol * csT.re * invAwp).clamp(-0.45 * depthEff, 0.45 * depthEff), dzDry)
+  val dzDry = select(rVol == 0.0, 0.0, select(rVol < 0.0, -0.45 * depthEff, 0.45 * depthEff))
+  val dzVolRaw = rVol * csT.re * invAwp
+  val dzVol = select(hasWp, dzVolRaw.clamp(-0.45 * depthEff, 0.45 * depthEff), dzDry)
   val dz = (dzVol + xCfWorld * dth).clamp(-0.4 * hullLen, 0.4 * hullLen)
-  ((dz, dth), (relRes, kThRaw))
+  val exactStep = hasWp && (kThRaw >= iLFloor) && (dzVolRaw.abs <= 0.45 * depthEff)
+  val convErr = select(hasWp || (rVol == 0.0), relRes, relRes.max(1.0))
+  ((dz, dth), ((relRes, exactStep), convErr))
 }
 
 def thetaTrimEvalPreRot(hullPreRot, targetVol, volTotal, lcg, kgCosPhi, theta) = {
@@ -725,12 +722,12 @@ def equilibrium2DofPreArr(hullPre, volTotal, xBounds, phi, targetVol, lcg, kg) =
         (c, 1.0 / c.re.max(1e-3))
       }
       val (volMxMz, wpMoms) = pitchedHullNewtonEvalPreRot(hullPreRot, csT, invCt, zwl)
-      val ((dz, dth), (relRes, kThRaw)) = hydroEqNewtonDeltaFast(
+      val ((dz, dth), ((relRes, exactStep), _)) = hydroEqNewtonDeltaFast(
         zwl, csT, invCt, volMxMz, wpMoms, xMid, hullLen, depthEff, targetVol, invVScale, invVScaleLen, awpRef, lcg, kgCosPhi, 0.0, true,
       )
       val zwlNext = zwl - dz
       val thetaNext = (theta - dth).clamp(-0.65, 0.65)
-      val ok = (relRes <= 5e-6) && (dth.abs <= 1e-4) && (thetaNext.abs <= 0.6) && (kThRaw > 0.0)
+      val ok = (relRes <= 1e-8) && exactStep && (dth.abs <= 1e-4) && (thetaNext.abs <= 0.6)
       if (ok) {
         val dth2 = 0.5 * dth * dth
         val cN = csT.re * (1.0 - dth2) + csT.im * dth
@@ -798,8 +795,8 @@ def stationSpanDepthSlopesRot(stSl) = {
 def hydroEqNewtonStepFast(
   zwl, theta, csT, invCt, volMxMz, wpMoms, xMid, hullLen, depthEff, targetVol, invVScale, invVScaleLen, awpRef, lcg, kgCosPhi, mYExtVol,
 ) = {
-  val ((dz, dth), (relRes, _)) = hydroEqNewtonDeltaFast(
+  val ((dz, dth), (_, convErr)) = hydroEqNewtonDeltaFast(
     zwl, csT, invCt, volMxMz, wpMoms, xMid, hullLen, depthEff, targetVol, invVScale, invVScaleLen, awpRef, lcg, kgCosPhi, mYExtVol, false,
   )
-  ((zwl - dz, (theta - dth).clamp(-0.7, 0.7)), relRes)
+  ((zwl - dz, (theta - dth).clamp(-0.7, 0.7)), convErr)
 }

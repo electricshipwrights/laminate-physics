@@ -255,9 +255,8 @@ kernel def m2_hull_equilibrium[S](
   val invVScaleLen = invVScale / hullLen
   val awpRef = vScale / depthEff
   // Exact discrete trapezoidal 2x2 Newton inside `Solver.converge` on hoisted `hullRot`.
-  // When `relRes <= 1e-7`, the final step applies one exact quadratic Newton update, squaring the residual to ~1e-14
-  // without needing a separate post-convergence polish pass.
-  val (zwlEq, thetaEq) = Solver.converge((zwl0, theta0), 1e-7, 1000) { st =>
+  // `1e-10` tolerance preserves high precision even when `0 < kThRaw < iLFloor` (under-relaxed regime).
+  val (zwlEq, thetaEq) = Solver.converge((zwl0, theta0), 1e-10, 1000) { st =>
     val (zwl, theta) = st
     val csT = theta.cis
     val invCt = 1.0 / csT.re.max(1e-3)
