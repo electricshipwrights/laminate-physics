@@ -26,7 +26,7 @@ lam_corpus(
     has_grad = False,
     vm_size = "medium",
     c_size = "large",
-    c_timeout = "long",
+    c_timeout = "eternal",  # 650-725 s uncached on CI, too close to the 900 s "long" limit
 )
 
 # Prebuilt C99 pipelines & kernels for focused interFoam tests
