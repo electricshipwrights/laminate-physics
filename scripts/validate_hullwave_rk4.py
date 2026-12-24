@@ -1378,7 +1378,7 @@ def run_wigley_forward(
         f"  >> WAVE PROFILE (y={yw[j0]:.3f}m): bow_crest={np.max(eta_f[bow_idx, j0])*1e3:+.1f} mm  "
         f"mid_trough={np.min(eta_f[mid_idx, j0])*1e3:+.1f} mm  stern={np.max(eta_f[trn_idx, j0])*1e3:+.1f} mm"
     )
-    return R_mean, Cw_mean, wall_tot * 1e3 / nsteps
+    return R_mean, Cw_mean, wall_tot * 1e3 / nsteps, is_settled, win_drift, rel_std, n_nc, int(tm[5])
 
 
 def main():
@@ -1426,15 +1426,23 @@ def main():
             U_v = fn_v * math.sqrt(GRAV * 2.0)
             tc = 8.0 * math.pi * U_v / GRAV
             t_run = max(args.t_end, 2.2 * tc)
-            Rm, Cwm, ms_st = run_wigley_forward(lib, delta=0.04, fn=fn_v, t_end=t_run, use_cross=args.use_cross, fine_spacing=args.brick_h, w_brick=wb)
-            rows.append((fn_v, tank_cw, hw_cw, Cwm * 1e3, ms_st, rel_lim))
+            Rm, Cwm, ms_st, settled, w_drift, r_std, n_nc, n_st_tot = run_wigley_forward(
+                lib, delta=0.04, fn=fn_v, t_end=t_run, use_cross=args.use_cross, fine_spacing=args.brick_h, w_brick=wb
+            )
+            rows.append((fn_v, tank_cw, hw_cw, Cwm * 1e3, ms_st, rel_lim, settled, w_drift, r_std, n_nc, n_st_tot))
         print("\n================ KAJITANI (1983) CAPTIVE WIGLEY SWEEP (40mm, Cut-Cell RK4) ================")
-        print(f"  {'Fn':>6s} | {'Tank Cw':>8s} | {'HullWave 40mm':>13s} | {'CutCell RK4':>11s} | {'vs Tank':>8s} | {'vs HW':>8s} | {'ms/step':>7s}")
-        for fn_v, tank_cw, hw_cw, our_cw, ms_st, rel_lim in rows:
+        print(
+            f"  {'Fn':>6s} | {'Tank Cw':>8s} | {'HullWave 40mm':>13s} | {'CutCell RK4':>11s} | "
+            f"{'vs Tank':>8s} | {'vs HW':>8s} | {'Drift':>6s} | {'Std':>6s} | {'Status':>11s} | {'Unconv':>7s} | {'ms/step':>7s}"
+        )
+        for fn_v, tank_cw, hw_cw, our_cw, ms_st, rel_lim, settled, w_drift, r_std, n_nc, n_st_tot in rows:
+            st_lbl = "SETTLED" if settled else "oscillating"
             print(
                 f"  {fn_v:6.3f} | {tank_cw:8.2f} | {hw_cw:13.2f} | {our_cw:11.2f} | "
-                f"{(our_cw/tank_cw-1)*100:+7.1f}% | {(our_cw/hw_cw-1)*100:+7.1f}% | {ms_st:7.1f}"
+                f"{(our_cw/tank_cw-1)*100:+7.1f}% | {(our_cw/hw_cw-1)*100:+7.1f}% | "
+                f"{w_drift*100:5.1f}% | {r_std*100:5.1f}% | {st_lbl:>11s} | {n_nc:2d}/{n_st_tot:<4d} | {ms_st:7.1f}"
             )
+            assert n_nc == 0, f"Fn={fn_v:.3f} had {n_nc}/{n_st_tot} unconverged PCG solves"
             assert abs(our_cw / tank_cw - 1.0) <= rel_lim, f"Fn={fn_v:.3f} Cw={our_cw:.2f} vs Tank {tank_cw:.2f} exceeded ±{rel_lim*100:.0f}%"
 
 

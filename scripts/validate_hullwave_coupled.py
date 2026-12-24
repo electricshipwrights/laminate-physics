@@ -1749,7 +1749,7 @@ def run_wigley4_seakeeping(
             lib, xw, yw, sigw, h, wb,
             mass=M, Ib=Ib, xG0=(0.0, 0.0, zG0), pivot=(0.0, 0.0, zG0),
             dof_mode=(DOF_FIXED, DOF_FIXED, DOF_FREE, DOF_FIXED, DOF_FREE, DOF_FIXED),
-            nu=nu, upwind=1.0, rtol=2e-7, max_it=30, use_cross=1,
+            nu=nu, upwind=1.0, rtol=2e-7, max_it=80, use_cross=1,
         )
         # Start from settled calm-water state at t = 0 (frame already at full speed U -> t_ramp = 0)
         sim.set_state(eta_calm, phiS_calm, xG_calm, q=q_calm)
@@ -1813,6 +1813,7 @@ def run_wigley4_seakeeping(
             assert abs(heave_rao / hh - 1.0) <= 0.20, f"lam/L={lam_L} heave RAO {heave_rao:.3f} vs HW {hh:.2f}"
             assert abs(pitch_rao / hp - 1.0) <= 0.20, f"lam/L={lam_L} pitch RAO {pitch_rao:.3f} vs HW {hp:.2f}"
             assert math.isfinite(sigma_aw) and sigma_aw > 0.0, f"lam/L={lam_L} invalid sigma_aw={sigma_aw}"
+        assert int(tm_w[6]) == 0, f"lam/L={lam_L} had {int(tm_w[6])}/{int(tm_w[7])} unconverged PCG solves"
         print(
             f"  [lam/L={lam_L:.2f}, Te={Te:.3f}s, {nsteps} steps in {wall_w:.1f}s ({ms_st:.1f} ms/step), unconv_pcg={int(tm_w[6])}/{int(tm_w[7])}] "
             f"heave={heave_rao:.3f}  pitch={pitch_rao:.3f}  sigma_aw={sigma_aw:+.2f} (dR={dR_aw:+.2f}N){ref_s}"
