@@ -40,64 +40,117 @@ case class KochinModeCtx[T: Float](
   lamTan:   Complex[T],
 )
 
+case class PanelBilinFlags(
+  isBilin:    Bool,
+  constRowX:  Bool,
+  hasDvX:     Bool,
+  hasDvY:     Bool,
+  hasDuvY:    Bool,
+  hasDvZ:     Bool,
+  hasDuZ:     Bool,
+  hasDuvZ:    Bool,
+  zMaxLeZero: Bool,
+  isTr:       Bool,
+  noMuY:      Bool,
+)
+
+case class BilinPanelF64(
+  bp:      KochinBodyPanel,
+  du:      Vec3[F64],
+  dv:      Vec3[F64],
+  dUV:     Vec3[F64],
+  zBounds: Complex[F64],
+  flags:   PanelBilinFlags,
+)
+
+def makeBilinFlagsF64(
+  coeffs:  PanelCoeffs5[F64],
+  du:      Vec3[F64],
+  dv:      Vec3[F64],
+  dUV:     Vec3[F64],
+  zBounds: Complex[F64],
+  isBilin: Bool,
+): PanelBilinFlags = {
+  PanelBilinFlags(
+    isBilin = isBilin,
+    constRowX = (du.x.sq <= 1.0e-28) && (dUV.x.sq <= 1.0e-28),
+    hasDvX = dv.x.sq > 1.0e-28,
+    hasDvY = dv.y.sq > 1.0e-28,
+    hasDuvY = dUV.y.sq > 1.0e-28,
+    hasDvZ = dv.z.sq > 1.0e-28,
+    hasDuZ = du.z.sq > 1.0e-28,
+    hasDuvZ = dUV.z.sq > 1.0e-28,
+    zMaxLeZero = zBounds.im <= 0.0,
+    isTr = coeffs.trMask > 0.5,
+    noMuY = coeffs.aMuNy == 0.0,
+  )
+}
+
+@grad
+def packBilinPanelF64(bp: KochinBodyPanel): BilinPanelF64 = {
+  val isBilin = quad9BilinErrSq(bp.quad9) <= 1.0e-22
+  val (du, (dv, (dUV, zBounds))) = quad9BilinBasis(bp.quad9)
+  BilinPanelF64(bp, du, dv, dUV, zBounds, makeBilinFlagsF64(bp.coeffs, du, dv, dUV, zBounds, isBilin))
+}
+
+grad packBilinPanelF64 {
+  opaque type Tape = Bool
+  case class Grad(bp: KochinBodyPanel)
+
+  def fwd(bp: KochinBodyPanel): (BilinPanelF64, Tape) = {
+    (packBilinPanelF64(bp), false)
+  }
+
+  def bwd(tape: Tape, dOut: BilinPanelF64.Cot): Grad = {
+    Grad(bp = dOut.bp)
+  }
+}
+
+// Fast O(1)-check packer for panels produced directly by `quadGauss9` on a symmetric 3x3 grid:
+// when all 4 corners lie strictly below `surfaceZ` (`zBounds.im < 0.0`), bilinear convexity
+// guarantees no point was clamped at `z = 0`, so `quad9` is exact bilinear without running
+// `quad9BilinErrSq`.
+@grad
+def packQuad9BilinPanelF64(bp: KochinBodyPanel, symGrid: Bool): BilinPanelF64 = {
+  val (du, (dv, (dUV, zBounds))) = quad9BilinBasis(bp.quad9)
+  val isBilin = symGrid && (zBounds.im < 0.0)
+  BilinPanelF64(bp, du, dv, dUV, zBounds, makeBilinFlagsF64(bp.coeffs, du, dv, dUV, zBounds, isBilin))
+}
+
+grad packQuad9BilinPanelF64 {
+  opaque type Tape = Bool
+  case class Grad(bp: KochinBodyPanel)
+
+  def fwd(bp: KochinBodyPanel, symGrid: Bool): (BilinPanelF64, Tape) = {
+    (packQuad9BilinPanelF64(bp, symGrid), false)
+  }
+
+  def bwd(tape: Tape, dOut: BilinPanelF64.Cot): Grad = {
+    Grad(bp = dOut.bp)
+  }
+}
+
 // Analytical custom-grad `panelMode` helpers (F64 and F32) supporting both full `(H+, H-)`
 // (`ySym = false`) and folded `(H+ + H-, 0)` (`ySym = true`) paths:
-// - Reuses forward `exp(kappa*z)` and `cis(-px ± py)` in `bwd` (0 trig & 0 exp calls in backward
-//   pass instead of recomputing 36 trig calls per `(panel, mode)` pair).
-// - When `ySym && aMuNy == 0` (source-only hull panels), `fwd` evaluates `(-px).cis` + `py.cos`
-//   (3 trig calls instead of 4 per Gauss point, -25% trig calls) while keeping `bwd` 100% exact
-//   including wrt `aMuNy`.
+// - Uses precomputed O(P) bilinear basis & geometric flags, factored vertical decay, and
+//   direct row contractions (zero corner `cis` materialization), with panel-level deep-submergence
+//   early-out and automatic fallback for non-bilinear / straddling / single-point-FD panels.
+// - Reuses forward `exp(kappa*z)` and `eX/eY` (or `ep/em`) in `bwd` (0 trig & 0 exp calls in
+//   the backward pass across both `symNoMuY` and general paths).
 @grad
 def panelModeOptF64(
-  bp:       KochinBodyPanel,
+  bbp:      BilinPanelF64,
   waveK:    Vec3[F64],
   trHollow: Complex[F64],
   ySym:     Bool,
 ): ComplexPair[Complex[F64]] = {
-  val coeffs = bp.coeffs
-  val kx = waveK.x
-  val ky = waveK.y
-  val kappa = waveK.z
-  val isTr = coeffs.trMask > 0.5
-  val trScale = select(isTr, trHollow.re, 1.0)
-  val phaseShift = select(isTr, trHollow.im, 0.0)
-  val cRe = coeffs.aSig * trScale - coeffs.aMuNz * kappa
-  val cImX = coeffs.aMuNx * kx
-  val cImY = coeffs.aMuNy * ky
-  val zc = Complex(0.0, 0.0)
-  if (ySym && (cImY == 0.0)) {
-    val sSum = bp.quad9.foldLeft(zc) { (acc, q) =>
-      val argZ = q.z * kappa
-      if (argZ > -45.0) {
-        val wq = q.w * argZ.exp * (q.y * ky).cos
-        val eX = (phaseShift - q.x * kx).cis
-        acc + eX.scale(wq)
-      } else {
-        acc
-      }
-    }
-    ComplexPair(Complex(2.0 * cRe, 2.0 * cImX) * sSum, zc)
-  } else {
-    val zeroPair = ComplexPair(zc, zc)
-    val iSum = bp.quad9.foldLeft(zeroPair) { (acc, q) =>
-      val argZ = q.z * kappa
-      if (argZ > -45.0) {
-        val wq = q.w * argZ.exp
-        val negPx = phaseShift - q.x * kx
-        val py = q.y * ky
-        acc + ComplexPair((negPx - py).cis.scale(wq), (negPx + py).cis.scale(wq))
-      } else {
-        acc
-      }
-    }
-    val cp = Complex(cRe, cImX + cImY) * iSum.p
-    val cm = Complex(cRe, cImX - cImY) * iSum.m
-    if (ySym) {
-      ComplexPair(cp + cm, zc)
-    } else {
-      ComplexPair(cp, cm)
-    }
-  }
+  val f = bbp.flags
+  panelModeBilinPrimalFlags(
+    bbp.bp.coeffs, bbp.bp.quad9, bbp.du, bbp.dv, bbp.dUV, bbp.zBounds,
+    f.isBilin, f.constRowX, f.hasDvX, f.hasDvY, f.hasDuvY, f.hasDvZ, f.hasDuZ, f.hasDuvZ,
+    f.zMaxLeZero, f.isTr, f.noMuY,
+    waveK, trHollow, ySym,
+  )
 }
 
 grad panelModeOptF64 {
@@ -110,19 +163,21 @@ grad panelModeOptF64 {
     ComplexPair[Complex[F64]],
     Arr[(Bool, F64, ComplexPair[Complex[F64]]), 9],
   )
-  case class Grad(bp: KochinBodyPanel, waveK: Vec3[F64], trHollow: Complex[F64])
+  case class Grad(bbp: BilinPanelF64.Cot, waveK: Vec3[F64], trHollow: Complex[F64])
 
   def fwd(
-    bp:       KochinBodyPanel,
+    bbp:      BilinPanelF64,
     waveK:    Vec3[F64],
     trHollow: Complex[F64],
     ySym:     Bool,
   ): (ComplexPair[Complex[F64]], Tape) = {
+    val bp = bbp.bp
+    val f = bbp.flags
     val coeffs = bp.coeffs
     val kx = waveK.x
     val ky = waveK.y
     val kappa = waveK.z
-    val isTr = coeffs.trMask > 0.5
+    val isTr = f.isTr
     val trScale = select(isTr, trHollow.re, 1.0)
     val phaseShift = select(isTr, trHollow.im, 0.0)
     val cRe = coeffs.aSig * trScale - coeffs.aMuNz * kappa
@@ -130,19 +185,13 @@ grad panelModeOptF64 {
     val cImY = coeffs.aMuNy * ky
     val zc = Complex(0.0, 0.0)
     val zeroPair = ComplexPair(zc, zc)
-    val symNoMuY = ySym && (cImY == 0.0)
+    val symNoMuY = ySym && f.noMuY
+    val pts = panelModeBilinFwdPtsFlags(
+      bp.quad9, bbp.du, bbp.dv, bbp.dUV, bbp.zBounds,
+      f.isBilin, f.constRowX, f.hasDvX, f.hasDvY, f.hasDuvY, f.hasDvZ, f.hasDuZ, f.hasDuvZ, f.zMaxLeZero,
+      kx, ky, kappa, phaseShift, symNoMuY,
+    )
     if (symNoMuY) {
-      val pts = bp.quad9.map { q =>
-        val argZ = q.z * kappa
-        if (argZ > -45.0) {
-          val ez = argZ.exp
-          val eX = (-(q.x * kx - phaseShift)).cis
-          val cY = (q.y * ky).cos
-          (true, ez, ComplexPair(eX, Complex(cY, 0.0)))
-        } else {
-          (false, 0.0, zeroPair)
-        }
-      }
       val sSum = bp.quad9.zip(pts).foldLeft(zc) { (acc, qp) =>
         val (q, pt) = qp
         val (act, ez, epEm) = pt
@@ -155,23 +204,6 @@ grad panelModeOptF64 {
       val sOut = Complex(2.0 * cRe, 2.0 * cImX) * sSum
       (ComplexPair(sOut, zc), (bp, waveK, trHollow, ySym, true, ComplexPair(sSum, zc), pts))
     } else {
-      val pts = bp.quad9.map { q =>
-        val argZ = q.z * kappa
-        if (argZ > -45.0) {
-          val ez = argZ.exp
-          val px = q.x * kx - phaseShift
-          val py = q.y * ky
-          val epEm = if (py == 0.0) {
-            val e = (-px).cis
-            ComplexPair(e, e)
-          } else {
-            ComplexPair((-px - py).cis, (-px + py).cis)
-          }
-          (true, ez, epEm)
-        } else {
-          (false, 0.0, zeroPair)
-        }
-      }
       val iSum = bp.quad9.zip(pts).foldLeft(zeroPair) { (acc, qp) =>
         val (q, pt) = qp
         val (act, ez, epEm) = pt
@@ -201,6 +233,8 @@ grad panelModeOptF64 {
     val cImY = coeffs.aMuNy * ky
     val dOutP = dOut.p
     val dOutM = if (ySym) { dOut.p } else { dOut.m }
+    val z3 = Vec3(0.0, 0.0, 0.0)
+    val zc = Complex(0.0, 0.0)
     if (symNoMuY) {
       val sSum2 = iSum.p.scale(2.0)
       val dcSum = Complex(
@@ -218,7 +252,7 @@ grad panelModeOptF64 {
         if (act) {
           val eX = epEm.p
           val cY = epEm.m.re
-          val sY = (q.y * ky).sin
+          val sY = epEm.m.im
           val wq = q.w * ez
           val dotX = dI.re * eX.re + dI.im * eX.im
           val rotX = dI.im * eX.re - dI.re * eX.im
@@ -229,11 +263,11 @@ grad panelModeOptF64 {
           val diffQ = Complex(2.0 * wq * sY * eX.im, -2.0 * wq * sY * eX.re)
           (QuadSample(kx * dPx, ky * dPy, kappa * dArgZ, ez * dWq), (Vec3(q.x * dPx, q.y * dPy, q.z * dArgZ), (-dPx, diffQ)))
         } else {
-          (QuadSample(0.0, 0.0, 0.0, 0.0), (Vec3(0.0, 0.0, 0.0), (0.0, Complex(0.0, 0.0))))
+          (QuadSample(0.0, 0.0, 0.0, 0.0), (z3, (0.0, zc)))
         }
       }
       val dQuad9 = qGrads.map { g => g._1 }
-      val (dWaveKQ, (dPhaseQ, diffSum)) = qGrads.foldLeft((Vec3(0.0, 0.0, 0.0), (0.0, Complex(0.0, 0.0)))) { (acc, g) =>
+      val (dWaveKQ, (dPhaseQ, diffSum)) = qGrads.foldLeft((z3, (0.0, zc))) { (acc, g) =>
         (acc._1 + g._2._1, (acc._2._1 + g._2._2._1, acc._2._2 + g._2._2._2))
       }
       val dcImY = dOutP.im * diffSum.re - dOutP.re * diffSum.im
@@ -245,7 +279,7 @@ grad panelModeOptF64 {
         -dcRe * coeffs.aMuNz + dWaveKQ.z,
       )
       val dTrHollow = Complex(dTrRe, select(isTr, dPhaseQ, 0.0))
-      Grad(bp = KochinBodyPanel(dCoeffs, dQuad9), waveK = dWaveK, trHollow = dTrHollow)
+      Grad(bbp = BilinPanelF64.Cot(KochinBodyPanel(dCoeffs, dQuad9), z3, z3, z3, zc), waveK = dWaveK, trHollow = dTrHollow)
     } else {
       val cP = Complex(cRe, cImX + cImY)
       val cM = Complex(cRe, cImX - cImY)
@@ -280,11 +314,11 @@ grad panelModeOptF64 {
           val dPy = wq * (rotM - rotP)
           (QuadSample(kx * dPx, ky * dPy, kappa * dArgZ, ez * dWq), (Vec3(q.x * dPx, q.y * dPy, q.z * dArgZ), -dPx))
         } else {
-          (QuadSample(0.0, 0.0, 0.0, 0.0), (Vec3(0.0, 0.0, 0.0), 0.0))
+          (QuadSample(0.0, 0.0, 0.0, 0.0), (z3, 0.0))
         }
       }
       val dQuad9 = qGrads.map { g => g._1 }
-      val (dWaveKQ, dPhaseQ) = qGrads.foldLeft((Vec3(0.0, 0.0, 0.0), 0.0)) { (acc, g) =>
+      val (dWaveKQ, dPhaseQ) = qGrads.foldLeft((z3, 0.0)) { (acc, g) =>
         (acc._1 + g._2._1, acc._2 + g._2._2)
       }
       val dWaveK = Vec3(
@@ -293,7 +327,7 @@ grad panelModeOptF64 {
         -dcRe * coeffs.aMuNz + dWaveKQ.z,
       )
       val dTrHollow = Complex(dTrRe, select(isTr, dPhaseQ, 0.0))
-      Grad(bp = KochinBodyPanel(dCoeffs, dQuad9), waveK = dWaveK, trHollow = dTrHollow)
+      Grad(bbp = BilinPanelF64.Cot(KochinBodyPanel(dCoeffs, dQuad9), z3, z3, z3, zc), waveK = dWaveK, trHollow = dTrHollow)
     }
   }
 }
@@ -306,20 +340,30 @@ def computeSpectrumPartsFromCtx[P, W, M](
   computeSpectrumPartsFromCtxOpt(bodyPanels, wakeSegs, modeCtxs, false)
 }
 
+def computeSpectrumPartsFromCtxBilin[P, W, M](
+  bilinPanels: Buf[BilinPanelF64, P],
+  wakeSegs:    Buf[KochinWakeSeg, W],
+  modeCtxs:    Buf[KochinModeCtx[F64], M],
+  ySym:        Bool,
+): (Buf[ComplexPair[Complex[F64]], M], Buf[ComplexPair[Complex[F64]], M]) = {
+  val zeroPair = ComplexPair(Complex(0.0, 0.0), Complex(0.0, 0.0))
+  val bodyAmps = modeCtxs.reduce2d(bilinPanels, zeroPair) { (mCtx, bbp) =>
+    panelModeOptF64(bbp, mCtx.waveK, mCtx.trHollow, ySym)
+  }
+  val wakeAmps = modeCtxs.reduce2d(wakeSegs, zeroPair) { (mCtx, ws) =>
+    wakeModeEvalCtx(ws.pa, ws.pb, ws.gNyNz, mCtx.waveK, mCtx.lamTan)
+  }
+  (bodyAmps, wakeAmps)
+}
+
 def computeSpectrumPartsFromCtxOpt[P, W, M](
   bodyPanels: Buf[KochinBodyPanel, P],
   wakeSegs:   Buf[KochinWakeSeg, W],
   modeCtxs:   Buf[KochinModeCtx[F64], M],
   ySym:       Bool,
 ): (Buf[ComplexPair[Complex[F64]], M], Buf[ComplexPair[Complex[F64]], M]) = {
-  val zeroPair = ComplexPair(Complex(0.0, 0.0), Complex(0.0, 0.0))
-  val bodyAmps = modeCtxs.reduce2d(bodyPanels, zeroPair) { (mCtx, bp) =>
-    panelModeOptF64(bp, mCtx.waveK, mCtx.trHollow, ySym)
-  }
-  val wakeAmps = modeCtxs.reduce2d(wakeSegs, zeroPair) { (mCtx, ws) =>
-    wakeModeEvalCtx(ws.pa, ws.pb, ws.gNyNz, mCtx.waveK, mCtx.lamTan)
-  }
-  (bodyAmps, wakeAmps)
+  val bilinPanels = bodyPanels.map { bp => packBilinPanelF64(bp) }
+  computeSpectrumPartsFromCtxBilin(bilinPanels, wakeSegs, modeCtxs, ySym)
 }
 
 def computeSpectrum[P, W, M](
@@ -340,8 +384,8 @@ def computeSpectrum[P, W, M](
   bodyAmps.zip(wakeAmps).map { (ba, wa) => ba + wa }.toBuf
 }
 
-def computeWaveResistance[P, W, M](
-  bodyPanels:   Buf[KochinBodyPanel, P],
+def computeWaveResistanceBilin[P, W, M](
+  bilinPanels:  Buf[BilinPanelF64, P],
   wakeSegs:     Buf[KochinWakeSeg, W],
   waveParams:   (Vec3[F64], WaveSymCfg),
   sigmaWeights: Buf[Complex[F64], M],
@@ -361,7 +405,7 @@ def computeWaveResistance[P, W, M](
     val (wk, (trh, lt)) = modeFullCtx(nu, sqrtNu, invSqrtNu, trWeight, hollowLen, sw.re)
     KochinModeCtx(wk, trh, lt)
   }
-  val (bodyAmps, wakeAmps) = computeSpectrumPartsFromCtxOpt(bodyPanels, wakeSegs, modeCtxs, ySym)
+  val (bodyAmps, wakeAmps) = computeSpectrumPartsFromCtxBilin(bilinPanels, wakeSegs, modeCtxs, ySym)
   val pref = rho * (grav * grav) * invSqrtNu / (Pi * (v2 * v2))
   val integral = sigmaWeights.zip(modeCtxs).zip(bodyAmps.zip(wakeAmps)).map { (sm, bw) =>
     val (sw, mCtx) = sm
@@ -369,6 +413,16 @@ def computeWaveResistance[P, W, M](
     havelockMode(ba + wa, mCtx.lamTan.re * sw.im, ySym)
   }.sum
   pref * integral
+}
+
+def computeWaveResistance[P, W, M](
+  bodyPanels:   Buf[KochinBodyPanel, P],
+  wakeSegs:     Buf[KochinWakeSeg, W],
+  waveParams:   (Vec3[F64], WaveSymCfg),
+  sigmaWeights: Buf[Complex[F64], M],
+): F64 = {
+  val bilinPanels = bodyPanels.map { bp => packBilinPanelF64(bp) }
+  computeWaveResistanceBilin(bilinPanels, wakeSegs, waveParams, sigmaWeights)
 }
 
 case class KochinBodyPanelF32(
@@ -388,57 +442,92 @@ case class WaveSymCfgF32(
   ySym:      Bool,
 )
 
+case class BilinPanelF32(
+  bp:      KochinBodyPanelF32,
+  du:      Vec3[F32],
+  dv:      Vec3[F32],
+  dUV:     Vec3[F32],
+  zBounds: Complex[F32],
+  flags:   PanelBilinFlags,
+)
+
+def makeBilinFlagsF32(
+  coeffs:  PanelCoeffs5[F32],
+  du:      Vec3[F32],
+  dv:      Vec3[F32],
+  dUV:     Vec3[F32],
+  zBounds: Complex[F32],
+  isBilin: Bool,
+): PanelBilinFlags = {
+  PanelBilinFlags(
+    isBilin = isBilin,
+    constRowX = (du.x.sq <= 1.0e-18) && (dUV.x.sq <= 1.0e-18),
+    hasDvX = dv.x.sq > 1.0e-18,
+    hasDvY = dv.y.sq > 1.0e-18,
+    hasDuvY = dUV.y.sq > 1.0e-18,
+    hasDvZ = dv.z.sq > 1.0e-18,
+    hasDuZ = du.z.sq > 1.0e-18,
+    hasDuvZ = dUV.z.sq > 1.0e-18,
+    zMaxLeZero = zBounds.im <= 0.0,
+    isTr = coeffs.trMask > 0.5,
+    noMuY = coeffs.aMuNy == 0.0,
+  )
+}
+
+@grad
+def packBilinPanelF32(bp: KochinBodyPanelF32): BilinPanelF32 = {
+  val isBilin = quad9BilinErrSq(bp.quad9) <= 1.0e-8
+  val (du, (dv, (dUV, zBounds))) = quad9BilinBasis(bp.quad9)
+  BilinPanelF32(bp, du, dv, dUV, zBounds, makeBilinFlagsF32(bp.coeffs, du, dv, dUV, zBounds, isBilin))
+}
+
+grad packBilinPanelF32 {
+  opaque type Tape = Bool
+  case class Grad(bp: KochinBodyPanelF32)
+
+  def fwd(bp: KochinBodyPanelF32): (BilinPanelF32, Tape) = {
+    (packBilinPanelF32(bp), false)
+  }
+
+  def bwd(tape: Tape, dOut: BilinPanelF32.Cot): Grad = {
+    Grad(bp = dOut.bp)
+  }
+}
+
+@grad
+def packQuad9BilinPanelF32(bp: KochinBodyPanelF32, symGrid: Bool): BilinPanelF32 = {
+  val (du, (dv, (dUV, zBounds))) = quad9BilinBasis(bp.quad9)
+  val isBilin = symGrid && (zBounds.im < 0.0)
+  BilinPanelF32(bp, du, dv, dUV, zBounds, makeBilinFlagsF32(bp.coeffs, du, dv, dUV, zBounds, isBilin))
+}
+
+grad packQuad9BilinPanelF32 {
+  opaque type Tape = Bool
+  case class Grad(bp: KochinBodyPanelF32)
+
+  def fwd(bp: KochinBodyPanelF32, symGrid: Bool): (BilinPanelF32, Tape) = {
+    (packQuad9BilinPanelF32(bp, symGrid), false)
+  }
+
+  def bwd(tape: Tape, dOut: BilinPanelF32.Cot): Grad = {
+    Grad(bp = dOut.bp)
+  }
+}
+
 @grad
 def panelModeOptF32(
-  bp:       KochinBodyPanelF32,
+  bbp:      BilinPanelF32,
   waveK:    Vec3[F32],
   trHollow: Complex[F32],
   ySym:     Bool,
 ): ComplexPair[Complex[F32]] = {
-  val coeffs = bp.coeffs
-  val kx = waveK.x
-  val ky = waveK.y
-  val kappa = waveK.z
-  val isTr = coeffs.trMask > 0.5
-  val trScale = select(isTr, trHollow.re, 1.0)
-  val phaseShift = select(isTr, trHollow.im, 0.0)
-  val cRe = coeffs.aSig * trScale - coeffs.aMuNz * kappa
-  val cImX = coeffs.aMuNx * kx
-  val cImY = coeffs.aMuNy * ky
-  val zc = Complex(0.0, 0.0)
-  if (ySym && (cImY == 0.0)) {
-    val sSum = bp.quad9.foldLeft(zc) { (acc, q) =>
-      val argZ = q.z * kappa
-      if (argZ > -45.0) {
-        val wq = q.w * argZ.exp * (q.y * ky).cos
-        val eX = (phaseShift - q.x * kx).cis
-        acc + eX.scale(wq)
-      } else {
-        acc
-      }
-    }
-    ComplexPair(Complex(2.0 * cRe, 2.0 * cImX) * sSum, zc)
-  } else {
-    val zeroPair = ComplexPair(zc, zc)
-    val iSum = bp.quad9.foldLeft(zeroPair) { (acc, q) =>
-      val argZ = q.z * kappa
-      if (argZ > -45.0) {
-        val wq = q.w * argZ.exp
-        val negPx = phaseShift - q.x * kx
-        val py = q.y * ky
-        acc + ComplexPair((negPx - py).cis.scale(wq), (negPx + py).cis.scale(wq))
-      } else {
-        acc
-      }
-    }
-    val cp = Complex(cRe, cImX + cImY) * iSum.p
-    val cm = Complex(cRe, cImX - cImY) * iSum.m
-    if (ySym) {
-      ComplexPair(cp + cm, zc)
-    } else {
-      ComplexPair(cp, cm)
-    }
-  }
+  val f = bbp.flags
+  panelModeBilinPrimalFlags(
+    bbp.bp.coeffs, bbp.bp.quad9, bbp.du, bbp.dv, bbp.dUV, bbp.zBounds,
+    f.isBilin, f.constRowX, f.hasDvX, f.hasDvY, f.hasDuvY, f.hasDvZ, f.hasDuZ, f.hasDuvZ,
+    f.zMaxLeZero, f.isTr, f.noMuY,
+    waveK, trHollow, ySym,
+  )
 }
 
 grad panelModeOptF32 {
@@ -451,19 +540,21 @@ grad panelModeOptF32 {
     ComplexPair[Complex[F32]],
     Arr[(Bool, F32, ComplexPair[Complex[F32]]), 9],
   )
-  case class Grad(bp: KochinBodyPanelF32, waveK: Vec3[F32], trHollow: Complex[F32])
+  case class Grad(bbp: BilinPanelF32.Cot, waveK: Vec3[F32], trHollow: Complex[F32])
 
   def fwd(
-    bp:       KochinBodyPanelF32,
+    bbp:      BilinPanelF32,
     waveK:    Vec3[F32],
     trHollow: Complex[F32],
     ySym:     Bool,
   ): (ComplexPair[Complex[F32]], Tape) = {
+    val bp = bbp.bp
+    val f = bbp.flags
     val coeffs = bp.coeffs
     val kx = waveK.x
     val ky = waveK.y
     val kappa = waveK.z
-    val isTr = coeffs.trMask > 0.5
+    val isTr = f.isTr
     val trScale = select(isTr, trHollow.re, 1.0)
     val phaseShift = select(isTr, trHollow.im, 0.0)
     val cRe = coeffs.aSig * trScale - coeffs.aMuNz * kappa
@@ -471,19 +562,13 @@ grad panelModeOptF32 {
     val cImY = coeffs.aMuNy * ky
     val zc = Complex(0.0, 0.0)
     val zeroPair = ComplexPair(zc, zc)
-    val symNoMuY = ySym && (cImY == 0.0)
+    val symNoMuY = ySym && f.noMuY
+    val pts = panelModeBilinFwdPtsFlags(
+      bp.quad9, bbp.du, bbp.dv, bbp.dUV, bbp.zBounds,
+      f.isBilin, f.constRowX, f.hasDvX, f.hasDvY, f.hasDuvY, f.hasDvZ, f.hasDuZ, f.hasDuvZ, f.zMaxLeZero,
+      kx, ky, kappa, phaseShift, symNoMuY,
+    )
     if (symNoMuY) {
-      val pts = bp.quad9.map { q =>
-        val argZ = q.z * kappa
-        if (argZ > -45.0) {
-          val ez = argZ.exp
-          val eX = (-(q.x * kx - phaseShift)).cis
-          val cY = (q.y * ky).cos
-          (true, ez, ComplexPair(eX, Complex(cY, 0.0)))
-        } else {
-          (false, 0.0, zeroPair)
-        }
-      }
       val sSum = bp.quad9.zip(pts).foldLeft(zc) { (acc, qp) =>
         val (q, pt) = qp
         val (act, ez, epEm) = pt
@@ -496,23 +581,6 @@ grad panelModeOptF32 {
       val sOut = Complex(2.0 * cRe, 2.0 * cImX) * sSum
       (ComplexPair(sOut, zc), (bp, waveK, trHollow, ySym, true, ComplexPair(sSum, zc), pts))
     } else {
-      val pts = bp.quad9.map { q =>
-        val argZ = q.z * kappa
-        if (argZ > -45.0) {
-          val ez = argZ.exp
-          val px = q.x * kx - phaseShift
-          val py = q.y * ky
-          val epEm = if (py == 0.0) {
-            val e = (-px).cis
-            ComplexPair(e, e)
-          } else {
-            ComplexPair((-px - py).cis, (-px + py).cis)
-          }
-          (true, ez, epEm)
-        } else {
-          (false, 0.0, zeroPair)
-        }
-      }
       val iSum = bp.quad9.zip(pts).foldLeft(zeroPair) { (acc, qp) =>
         val (q, pt) = qp
         val (act, ez, epEm) = pt
@@ -542,6 +610,8 @@ grad panelModeOptF32 {
     val cImY = coeffs.aMuNy * ky
     val dOutP = dOut.p
     val dOutM = if (ySym) { dOut.p } else { dOut.m }
+    val z3 = Vec3(0.0, 0.0, 0.0)
+    val zc = Complex(0.0, 0.0)
     if (symNoMuY) {
       val sSum2 = iSum.p.scale(2.0)
       val dcSum = Complex(
@@ -556,7 +626,7 @@ grad panelModeOptF32 {
         if (act) {
           val eX = epEm.p
           val cY = epEm.m.re
-          val sY = (q.y * ky).sin
+          val sY = epEm.m.im
           val wq = q.w * ez
           val dotX = dI.re * eX.re + dI.im * eX.im
           val rotX = dI.im * eX.re - dI.re * eX.im
@@ -567,11 +637,11 @@ grad panelModeOptF32 {
           val diffQ = Complex(2.0 * wq * sY * eX.im, -2.0 * wq * sY * eX.re)
           (QuadSample(kx * dPx, ky * dPy, kappa * dArgZ, ez * dWq), (Vec3(q.x * dPx, q.y * dPy, q.z * dArgZ), (-dPx, diffQ)))
         } else {
-          (QuadSample(0.0, 0.0, 0.0, 0.0), (Vec3(0.0, 0.0, 0.0), (0.0, Complex(0.0, 0.0))))
+          (QuadSample(0.0, 0.0, 0.0, 0.0), (z3, (0.0, zc)))
         }
       }
       val dQuad9 = qGrads.map { g => g._1 }
-      val (dWaveKQ, (dPhaseQ, diffSum)) = qGrads.foldLeft((Vec3(0.0, 0.0, 0.0), (0.0, Complex(0.0, 0.0)))) { (acc, g) =>
+      val (dWaveKQ, (dPhaseQ, diffSum)) = qGrads.foldLeft((z3, (0.0, zc))) { (acc, g) =>
         (acc._1 + g._2._1, (acc._2._1 + g._2._2._1, acc._2._2 + g._2._2._2))
       }
       val dcImY = dOutP.im * diffSum.re - dOutP.re * diffSum.im
@@ -583,7 +653,7 @@ grad panelModeOptF32 {
         -dcRe * coeffs.aMuNz + dWaveKQ.z,
       )
       val dTrHollow = Complex(dTrRe, select(isTr, dPhaseQ, 0.0))
-      Grad(bp = KochinBodyPanelF32(dCoeffs, dQuad9), waveK = dWaveK, trHollow = dTrHollow)
+      Grad(bbp = BilinPanelF32.Cot(KochinBodyPanelF32(dCoeffs, dQuad9), z3, z3, z3, zc), waveK = dWaveK, trHollow = dTrHollow)
     } else {
       val cP = Complex(cRe, cImX + cImY)
       val cM = Complex(cRe, cImX - cImY)
@@ -618,11 +688,11 @@ grad panelModeOptF32 {
           val dPy = wq * (rotM - rotP)
           (QuadSample(kx * dPx, ky * dPy, kappa * dArgZ, ez * dWq), (Vec3(q.x * dPx, q.y * dPy, q.z * dArgZ), -dPx))
         } else {
-          (QuadSample(0.0, 0.0, 0.0, 0.0), (Vec3(0.0, 0.0, 0.0), 0.0))
+          (QuadSample(0.0, 0.0, 0.0, 0.0), (z3, 0.0))
         }
       }
       val dQuad9 = qGrads.map { g => g._1 }
-      val (dWaveKQ, dPhaseQ) = qGrads.foldLeft((Vec3(0.0, 0.0, 0.0), 0.0)) { (acc, g) =>
+      val (dWaveKQ, dPhaseQ) = qGrads.foldLeft((z3, 0.0)) { (acc, g) =>
         (acc._1 + g._2._1, acc._2 + g._2._2)
       }
       val dWaveK = Vec3(
@@ -631,7 +701,7 @@ grad panelModeOptF32 {
         -dcRe * coeffs.aMuNz + dWaveKQ.z,
       )
       val dTrHollow = Complex(dTrRe, select(isTr, dPhaseQ, 0.0))
-      Grad(bp = KochinBodyPanelF32(dCoeffs, dQuad9), waveK = dWaveK, trHollow = dTrHollow)
+      Grad(bbp = BilinPanelF32.Cot(KochinBodyPanelF32(dCoeffs, dQuad9), z3, z3, z3, zc), waveK = dWaveK, trHollow = dTrHollow)
     }
   }
 }
@@ -644,20 +714,30 @@ def computeSpectrumPartsFromCtxF32[P, W, M](
   computeSpectrumPartsFromCtxOptF32(bodyPanels, wakeSegs, modeCtxs, false)
 }
 
+def computeSpectrumPartsFromCtxBilinF32[P, W, M](
+  bilinPanels: Buf[BilinPanelF32, P],
+  wakeSegs:    Buf[KochinWakeSegF32, W],
+  modeCtxs:    Buf[KochinModeCtx[F32], M],
+  ySym:        Bool,
+): (Buf[ComplexPair[Complex[F32]], M], Buf[ComplexPair[Complex[F32]], M]) = {
+  val zeroPair = ComplexPair(Complex(0.0, 0.0), Complex(0.0, 0.0))
+  val bodyAmps = modeCtxs.reduce2d(bilinPanels, zeroPair) { (mCtx, bbp) =>
+    panelModeOptF32(bbp, mCtx.waveK, mCtx.trHollow, ySym)
+  }
+  val wakeAmps = modeCtxs.reduce2d(wakeSegs, zeroPair) { (mCtx, ws) =>
+    wakeModeEvalCtx(ws.pa, ws.pb, ws.gNyNz, mCtx.waveK, mCtx.lamTan)
+  }
+  (bodyAmps, wakeAmps)
+}
+
 def computeSpectrumPartsFromCtxOptF32[P, W, M](
   bodyPanels: Buf[KochinBodyPanelF32, P],
   wakeSegs:   Buf[KochinWakeSegF32, W],
   modeCtxs:   Buf[KochinModeCtx[F32], M],
   ySym:       Bool,
 ): (Buf[ComplexPair[Complex[F32]], M], Buf[ComplexPair[Complex[F32]], M]) = {
-  val zeroPair = ComplexPair(Complex(0.0, 0.0), Complex(0.0, 0.0))
-  val bodyAmps = modeCtxs.reduce2d(bodyPanels, zeroPair) { (mCtx, bp) =>
-    panelModeOptF32(bp, mCtx.waveK, mCtx.trHollow, ySym)
-  }
-  val wakeAmps = modeCtxs.reduce2d(wakeSegs, zeroPair) { (mCtx, ws) =>
-    wakeModeEvalCtx(ws.pa, ws.pb, ws.gNyNz, mCtx.waveK, mCtx.lamTan)
-  }
-  (bodyAmps, wakeAmps)
+  val bilinPanels = bodyPanels.map { bp => packBilinPanelF32(bp) }
+  computeSpectrumPartsFromCtxBilinF32(bilinPanels, wakeSegs, modeCtxs, ySym)
 }
 
 def computeSpectrumF32[P, W, M](
@@ -678,8 +758,8 @@ def computeSpectrumF32[P, W, M](
   bodyAmps.zip(wakeAmps).map { (ba, wa) => ba + wa }.toBuf
 }
 
-def computeWaveResistanceF32[P, W, M](
-  bodyPanels:   Buf[KochinBodyPanelF32, P],
+def computeWaveResistanceBilinF32[P, W, M](
+  bilinPanels:  Buf[BilinPanelF32, P],
   wakeSegs:     Buf[KochinWakeSegF32, W],
   waveParams:   (Vec3[F32], WaveSymCfgF32),
   sigmaWeights: Buf[Complex[F32], M],
@@ -699,7 +779,7 @@ def computeWaveResistanceF32[P, W, M](
     val (wk, (trh, lt)) = modeFullCtx(nu, sqrtNu, invSqrtNu, trWeight, hollowLen, sw.re)
     KochinModeCtx(wk, trh, lt)
   }
-  val (bodyAmps, wakeAmps) = computeSpectrumPartsFromCtxOptF32(bodyPanels, wakeSegs, modeCtxs, ySym)
+  val (bodyAmps, wakeAmps) = computeSpectrumPartsFromCtxBilinF32(bilinPanels, wakeSegs, modeCtxs, ySym)
   val pref = rho * (grav * grav) * invSqrtNu / (Pi * (v2 * v2))
   val integral = sigmaWeights.zip(modeCtxs).zip(bodyAmps.zip(wakeAmps)).map { (sm, bw) =>
     val (sw, mCtx) = sm
@@ -707,4 +787,14 @@ def computeWaveResistanceF32[P, W, M](
     havelockMode(ba + wa, mCtx.lamTan.re * sw.im, ySym)
   }.sum
   pref * integral
+}
+
+def computeWaveResistanceF32[P, W, M](
+  bodyPanels:   Buf[KochinBodyPanelF32, P],
+  wakeSegs:     Buf[KochinWakeSegF32, W],
+  waveParams:   (Vec3[F32], WaveSymCfgF32),
+  sigmaWeights: Buf[Complex[F32], M],
+): F32 = {
+  val bilinPanels = bodyPanels.map { bp => packBilinPanelF32(bp) }
+  computeWaveResistanceBilinF32(bilinPanels, wakeSegs, waveParams, sigmaWeights)
 }

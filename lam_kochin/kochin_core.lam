@@ -23,34 +23,462 @@ def modeFullCtx(nu, sqrtNu, invSqrtNu, trWeight, hollowLen, sig) = {
   (Vec3(kx, ky, kappa), (Complex(trWeight * hTr.re, hTr.im), Complex(lam, sTan)))
 }
 
-def panelModeEval(coeffs, quad9, waveK, trHollow) = {
+// Exact `(a * conj(b), a * b)` in 4 muls + 4 adds (48 F64 ops vs 72 for two complex multiplies).
+def cisPairStep(a, b) = {
+  val ac = a.re * b.re
+  val bc = a.im * b.re
+  val aS = a.re * b.im
+  val bS = a.im * b.im
+  ComplexPair(Complex(ac + bS, bc - aS), Complex(ac - bS, bc + aS))
+}
+
+// Fast exact `cis(t)` for small twist/step angles:
+// - `|t| < 1e-5` (`t2 < 1e-10`): `Complex(1 - 0.5*t2, t)` (< 1 ULP in F64, 25 ops vs 56 for `t.cis`)
+// - `|t| < 2e-4` (`t2 < 4e-8`):  2-term Taylor (< 0.7 ULP in F64, 43 ops vs 56)
+// - otherwise: `t.cis`
+def cisSmallOrFull(t) = {
+  val t2 = t * t
+  if (t2 < 1.0e-10) {
+    Complex(1.0 - 0.5 * t2, t)
+  } else if (t2 < 4.0e-8) {
+    Complex(1.0 - 0.5 * t2, t * (1.0 - (1.0 / 6.0) * t2))
+  } else {
+    t.cis
+  }
+}
+
+// Exact `(exp(t), exp(-t))` packed as `Complex(exp(t), exp(-t))`.
+def expPairDirect(t) = {
+  val e = t.exp
+  Complex(e, 1.0 / e)
+}
+
+// Small-twist `(exp(t), exp(-t))`: uses 2nd-order Taylor on `|t| < 1e-5` (1 ULP in F64, 37 vs 56 ops).
+def expPairSmallOrFull(t) = {
+  val t2 = t * t
+  if (t2 < 1.0e-10) {
+    val e = 1.0 + 0.5 * t2
+    Complex(e + t, e - t)
+  } else {
+    val e = t.exp
+    Complex(e, 1.0 / e)
+  }
+}
+
+// Row contractions for 3 equally-spaced phase nodes `(a - d, a, a + d)` with weights `(w0, w1, w2)`:
+// - `rowContractCos`:     `sum_k w_k * cos(a_k)` (8 ops = 48 F64 / 8 F32)
+// - `rowContractCosSin`:  `Complex(sum w_k cos(a_k), sum w_k sin(a_k))` (11 ops = 66 F64 / 11 F32)
+// - `rowContractComplex`: `sum_k w_k * cis(a_k)` (11 ops = 66 F64 / 11 F32)
+def rowContractCos(w0, w1, w2, eMid, eStep) = {
+  val a = w1 + (w0 + w2) * eStep.re
+  val b = (w0 - w2) * eStep.im
+  a * eMid.re + b * eMid.im
+}
+
+def rowContractCosSin(w0, w1, w2, eMid, eStep) = {
+  val a = w1 + (w0 + w2) * eStep.re
+  val b = (w0 - w2) * eStep.im
+  Complex(a * eMid.re + b * eMid.im, a * eMid.im - b * eMid.re)
+}
+
+def rowContractComplex(w0, w1, w2, eMid, eStep) = {
+  val re = w1 + (w0 + w2) * eStep.re
+  val im = (w2 - w0) * eStep.im
+  Complex(eMid.re * re - eMid.im * im, eMid.re * im + eMid.im * re)
+}
+
+def bilinErrSq1(a0, a1, a2, a3, a4, a5, a6, a7, a8) = {
+  val twoA4 = a4 + a4
+  val e1 = a3 + a5 - twoA4
+  val e2 = a1 + a7 - twoA4
+  val e3 = a0 + a2 - (a1 + a1)
+  val e4 = a6 + a8 - (a7 + a7)
+  val e5 = a2 + a8 - (a5 + a5)
+  e1.sq + e2.sq + e3.sq + e4.sq + e5.sq
+}
+
+def quad9BilinErrSq(q9) = {
+  val q0 = q9(0)
+  val q1 = q9(1)
+  val q2 = q9(2)
+  val q3 = q9(3)
+  val q4 = q9(4)
+  val q5 = q9(5)
+  val q6 = q9(6)
+  val q7 = q9(7)
+  val q8 = q9(8)
+  bilinErrSq1(q0.x, q1.x, q2.x, q3.x, q4.x, q5.x, q6.x, q7.x, q8.x) +
+    bilinErrSq1(q0.y, q1.y, q2.y, q3.y, q4.y, q5.y, q6.y, q7.y, q8.y) +
+    bilinErrSq1(q0.z, q1.z, q2.z, q3.z, q4.z, q5.z, q6.z, q7.z, q8.z)
+}
+
+def isSymGlGrid(g, tol) = {
+  val s = g(8).xi
+  val symErr = (g(0).xi + s).sq + (g(1).xi + s).sq + (g(2).xi + s).sq +
+    g(3).xi.sq + g(4).xi.sq + g(5).xi.sq +
+    (g(6).xi - s).sq + (g(7).xi - s).sq +
+    (g(0).eta + s).sq + g(1).eta.sq + (g(2).eta - s).sq +
+    (g(3).eta + s).sq + g(4).eta.sq + (g(5).eta - s).sq +
+    (g(6).eta + s).sq + g(7).eta.sq + (g(8).eta - s).sq
+  (symErr <= tol) && (s.abs > 1.0e-12)
+}
+
+def quad9BilinBasis(q9) = {
+  val q0 = q9(0)
+  val q2 = q9(2)
+  val q4 = q9(4)
+  val q5 = q9(5)
+  val q6 = q9(6)
+  val q7 = q9(7)
+  val q8 = q9(8)
+  val du = Vec3(q5.x - q4.x, q5.y - q4.y, q5.z - q4.z)
+  val dv = Vec3(q7.x - q4.x, q7.y - q4.y, q7.z - q4.z)
+  val dUV = Vec3(q8.x - q7.x - du.x, q8.y - q7.y - du.y, q8.z - q7.z - du.z)
+  val minZ = q0.z.min(q2.z).min(q6.z.min(q8.z))
+  val maxZ = q0.z.max(q2.z).max(q6.z.max(q8.z))
+  (du, (dv, (dUV, Complex(minZ, maxZ))))
+}
+
+def bilinEvalEz9Flags(z4, dvz, duz, duvz, kappa, hasDvZ, hasDuZ, hasDuvZ) = {
+  val ez4 = (z4 * kappa).exp
+  val ez17 = if (hasDvZ) {
+    val pV = expPairDirect(dvz * kappa)
+    Complex(ez4 * pV.im, ez4 * pV.re)
+  } else {
+    Complex(ez4, ez4)
+  }
+  val ez1 = ez17.re
+  val ez7 = ez17.im
+  if (!hasDuZ && !hasDuvZ) {
+    Arr(ez1, ez1, ez1, ez4, ez4, ez4, ez7, ez7, ez7)
+  } else {
+    val pU = if (hasDuZ) { expPairDirect(duz * kappa) } else { Complex(1.0, 1.0) }
+    val ez3 = ez4 * pU.im
+    val ez5 = ez4 * pU.re
+    val pUM_UP = if (hasDuvZ) {
+      val pUV = expPairSmallOrFull(duvz * kappa)
+      ComplexPair(
+        Complex(pU.re * pUV.im, pU.im * pUV.re),
+        Complex(pU.re * pUV.re, pU.im * pUV.im),
+      )
+    } else {
+      ComplexPair(pU, pU)
+    }
+    Arr(
+      ez1 * pUM_UP.p.im, ez1, ez1 * pUM_UP.p.re,
+      ez3, ez4, ez5,
+      ez7 * pUM_UP.m.im, ez7, ez7 * pUM_UP.m.re,
+    )
+  }
+}
+
+def bilinEvalCis9Flags(a4, dvA, duA, duvA, hasDv, constRow, hasDuv) = {
+  val e4 = a4.cis
+  val e17 = if (hasDv) {
+    cisPairStep(e4, dvA.cis)
+  } else {
+    ComplexPair(e4, e4)
+  }
+  val e1 = e17.p
+  val e7 = e17.m
+  if (constRow) {
+    Arr(e1, e1, e1, e4, e4, e4, e7, e7, e7)
+  } else {
+    val eU = duA.cis
+    val e35 = cisPairStep(e4, eU)
+    val eUM_UP = if (hasDuv) {
+      cisPairStep(eU, cisSmallOrFull(duvA))
+    } else {
+      ComplexPair(eU, eU)
+    }
+    val e02 = cisPairStep(e1, eUM_UP.p)
+    val e68 = cisPairStep(e7, eUM_UP.m)
+    Arr(e02.p, e1, e02.m, e35.p, e4, e35.m, e68.p, e7, e68.m)
+  }
+}
+
+// Bilinear 3x3 Gauss-Legendre Kochin panel-mode evaluator using precomputed panel basis &
+// geometric flags (O(P) setup), factored vertical decay (`ez4` and `pV` hoisted out of the 9
+// quadrature weights), and direct row contractions (zero corner `cis` materialization).
+// Automatically falls back to the direct 9-point loop for non-bilinear / waterline-clamped
+// / straddling panels or single-point `@grad` FD perturbations.
+def panelModeBilinPrimalFlags(
+  coeffs, quad9, du, dv, dUV, zBounds,
+  isBilin, constRowX, hasDvX, hasDvY, hasDuvY, hasDvZ, hasDuZ, hasDuvZ, zMaxLeZero, isTr, noMuY,
+  waveK, trHollow, ySym,
+) = {
   val kx = waveK.x
   val ky = waveK.y
   val kappa = waveK.z
-  val isTr = coeffs.trMask > 0.5
-  val trScale = select(isTr, trHollow.re, 1.0)
-  val phaseShift = select(isTr, trHollow.im, 0.0)
-
-  val cRe = coeffs.aSig * trScale - coeffs.aMuNz * kappa
-  val cImX = coeffs.aMuNx * kx
-  val cImY = coeffs.aMuNy * ky
-
-  val zeroPair = ComplexPair(Complex(0.0, 0.0), Complex(0.0, 0.0))
-  val iSum = quad9.foldLeft(zeroPair) { (acc, q) =>
-    val argZ = q.z * kappa
-    if (argZ > -45.0) {
-      val wq = q.w * argZ.exp
-      val negPx = phaseShift - q.x * kx
-      val py = q.y * ky
-      acc + ComplexPair((negPx - py).cis.scale(wq), (negPx + py).cis.scale(wq))
+  val zc = Complex(0.0, 0.0)
+  val zeroPair = ComplexPair(zc, zc)
+  if (isBilin && (zBounds.im * kappa <= -45.0)) {
+    zeroPair
+  } else {
+    val cRe = if (isTr) {
+      coeffs.aSig * trHollow.re - coeffs.aMuNz * kappa
     } else {
-      acc
+      coeffs.aSig - coeffs.aMuNz * kappa
+    }
+    val cImX = coeffs.aMuNx * kx
+    val symNoMuY = ySym && noMuY
+    val zInRange = (zBounds.re * kappa > -45.0) && (zMaxLeZero || (zBounds.im * kappa < 70.0))
+    if (isBilin && zInRange) {
+      val q4 = quad9(4)
+      val ez4 = (q4.z * kappa).exp
+      val pV = if (hasDvZ) { expPairDirect(dv.z * kappa) } else { Complex(1.0, 1.0) }
+      val pU = if (hasDuZ) { expPairDirect(du.z * kappa) } else { Complex(1.0, 1.0) }
+      val pUM_UP = if (hasDuvZ) {
+        val pUV = expPairSmallOrFull(dUV.z * kappa)
+        ComplexPair(
+          Complex(pU.re * pUV.im, pU.im * pUV.re),
+          Complex(pU.re * pUV.re, pU.im * pUV.im),
+        )
+      } else {
+        ComplexPair(pU, pU)
+      }
+      val u0 = quad9(0).w * pUM_UP.p.im
+      val u1 = quad9(1).w
+      val u2 = quad9(2).w * pUM_UP.p.re
+      val u3 = quad9(3).w * pU.im
+      val u4 = q4.w
+      val u5 = quad9(5).w * pU.re
+      val u6 = quad9(6).w * pUM_UP.m.im
+      val u7 = quad9(7).w
+      val u8 = quad9(8).w * pUM_UP.m.re
+      val p4 = if (isTr) { trHollow.im - q4.x * kx } else { -(q4.x * kx) }
+      if (constRowX) {
+        val eX4 = p4.cis
+        // `eXV = cis(+dv.x * kx)` avoids unary `-`; `cisPairStep` returns `(eX4*conj(eXV), eX4*eXV) = (eX7, eX1)`.
+        val eX71 = if (hasDvX) {
+          cisPairStep(eX4, (dv.x * kx).cis)
+        } else {
+          ComplexPair(eX4, eX4)
+        }
+        val eX1 = eX71.m
+        val eX7 = eX71.p
+        val eY4 = (q4.y * ky).cis
+        val eY17 = if (hasDvY) {
+          cisPairStep(eY4, cisSmallOrFull(dv.y * ky))
+        } else {
+          ComplexPair(eY4, eY4)
+        }
+        val eYU = (du.y * ky).cis
+        val eYUM_UP = if (hasDuvY) {
+          cisPairStep(eYU, cisSmallOrFull(dUV.y * ky))
+        } else {
+          ComplexPair(eYU, eYU)
+        }
+        if (symNoMuY) {
+          val rc0 = rowContractCos(u0, u1, u2, eY17.p, eYUM_UP.p)
+          val rc1 = rowContractCos(u3, u4, u5, eY4, eYU)
+          val rc2 = rowContractCos(u6, u7, u8, eY17.m, eYUM_UP.m)
+          val sSum = if (hasDvZ) {
+            eX1.scale(pV.im * rc0) + eX4.scale(rc1) + eX7.scale(pV.re * rc2)
+          } else {
+            eX1.scale(rc0) + eX4.scale(rc1) + eX7.scale(rc2)
+          }
+          val scale2 = 2.0 * ez4
+          ComplexPair(Complex(scale2 * cRe, scale2 * cImX) * sSum, zc)
+        } else {
+          val r0 = rowContractCosSin(u0, u1, u2, eY17.p, eYUM_UP.p)
+          val r1 = rowContractCosSin(u3, u4, u5, eY4, eYU)
+          val r2 = rowContractCosSin(u6, u7, u8, eY17.m, eYUM_UP.m)
+          val eX1v = if (hasDvZ) { eX1.scale(pV.im) } else { eX1 }
+          val eX7v = if (hasDvZ) { eX7.scale(pV.re) } else { eX7 }
+          val sC = eX1v.scale(r0.re) + eX4.scale(r1.re) + eX7v.scale(r2.re)
+          val sS = eX1v.scale(r0.im) + eX4.scale(r1.im) + eX7v.scale(r2.im)
+          if (ySym) {
+            val scale2 = 2.0 * ez4
+            val cImY = coeffs.aMuNy * ky
+            ComplexPair(Complex(scale2 * cRe, scale2 * cImX) * sC + sS.scale(scale2 * cImY), zc)
+          } else {
+            val cReZ = cRe * ez4
+            val cImXZ = cImX * ez4
+            val iSumP = Complex(sC.re + sS.im, sC.im - sS.re)
+            val iSumM = Complex(sC.re - sS.im, sC.im + sS.re)
+            if (noMuY) {
+              val cBoth = Complex(cReZ, cImXZ)
+              ComplexPair(cBoth * iSumP, cBoth * iSumM)
+            } else {
+              val cImYZ = (coeffs.aMuNy * ky) * ez4
+              ComplexPair(Complex(cReZ, cImXZ + cImYZ) * iSumP, Complex(cReZ, cImXZ - cImYZ) * iSumM)
+            }
+          }
+        }
+      } else {
+        val py4 = q4.y * ky
+        val dvX = -(dv.x * kx)
+        val dvY = dv.y * ky
+        val duX = -(du.x * kx)
+        val duY = du.y * ky
+        val duvX = -(dUV.x * kx)
+        val duvY = dUV.y * ky
+        val e4P = (p4 - py4).cis
+        val e4M = (p4 + py4).cis
+        val e17P = cisPairStep(e4P, (dvX - dvY).cis)
+        val e17M = cisPairStep(e4M, (dvX + dvY).cis)
+        val eUP = (duX - duY).cis
+        val eUM = (duX + duY).cis
+        val eUM_UP_P = cisPairStep(eUP, cisSmallOrFull(duvX - duvY))
+        val eUM_UP_M = cisPairStep(eUM, cisSmallOrFull(duvX + duvY))
+        val iSumP = rowContractComplex(u0, u1, u2, e17P.p, eUM_UP_P.p).scale(pV.im) +
+          rowContractComplex(u3, u4, u5, e4P, eUP) +
+          rowContractComplex(u6, u7, u8, e17P.m, eUM_UP_P.m).scale(pV.re)
+        val iSumM = rowContractComplex(u0, u1, u2, e17M.p, eUM_UP_M.p).scale(pV.im) +
+          rowContractComplex(u3, u4, u5, e4M, eUM) +
+          rowContractComplex(u6, u7, u8, e17M.m, eUM_UP_M.m).scale(pV.re)
+        val cReZ = cRe * ez4
+        val cImXZ = cImX * ez4
+        val cImYZ = (coeffs.aMuNy * ky) * ez4
+        val cp = Complex(cReZ, cImXZ + cImYZ) * iSumP
+        val cm = Complex(cReZ, cImXZ - cImYZ) * iSumM
+        if (ySym) {
+          ComplexPair(cp + cm, zc)
+        } else {
+          ComplexPair(cp, cm)
+        }
+      }
+    } else if (symNoMuY) {
+      val phaseShift = select(isTr, trHollow.im, 0.0)
+      val sSum = quad9.foldLeft(zc) { (acc, q) =>
+        val argZ = q.z * kappa
+        if (argZ > -45.0) {
+          val wq = q.w * argZ.exp * (q.y * ky).cos
+          val eX = (phaseShift - q.x * kx).cis
+          acc + eX.scale(wq)
+        } else {
+          acc
+        }
+      }
+      ComplexPair(Complex(2.0 * cRe, 2.0 * cImX) * sSum, zc)
+    } else {
+      val phaseShift = select(isTr, trHollow.im, 0.0)
+      val cImY = coeffs.aMuNy * ky
+      val iSum = quad9.foldLeft(zeroPair) { (acc, q) =>
+        val argZ = q.z * kappa
+        if (argZ > -45.0) {
+          val wq = q.w * argZ.exp
+          val negPx = phaseShift - q.x * kx
+          val py = q.y * ky
+          acc + ComplexPair((negPx - py).cis.scale(wq), (negPx + py).cis.scale(wq))
+        } else {
+          acc
+        }
+      }
+      val cp = Complex(cRe, cImX + cImY) * iSum.p
+      val cm = Complex(cRe, cImX - cImY) * iSum.m
+      if (ySym) {
+        ComplexPair(cp + cm, zc)
+      } else {
+        ComplexPair(cp, cm)
+      }
     }
   }
+}
 
-  val cp = Complex(cRe, cImX + cImY) * iSum.p
-  val cm = Complex(cRe, cImX - cImY) * iSum.m
-  ComplexPair(cp, cm)
+def combineExEyPair(eX, eY) = {
+  val rx = eX.re * eY.re
+  val ix = eX.im * eY.re
+  val ry = eX.re * eY.im
+  val iy = eX.im * eY.im
+  ComplexPair(Complex(rx + iy, ix - ry), Complex(rx - iy, ix + ry))
+}
+
+// Bilinear 3x3 Gauss-Legendre point-cache builder for custom `grad panelModeOpt{F64,F32}.fwd`.
+// When `symNoMuY == true`, stores `ComplexPair(eX, eY)` so `bwd` needs 0 `sin` and 0 `exp` calls.
+// Otherwise stores `ComplexPair(ep, em)` directly.
+def panelModeBilinFwdPtsFlags(
+  quad9, du, dv, dUV, zBounds,
+  isBilin, constRowX, hasDvX, hasDvY, hasDuvY, hasDvZ, hasDuZ, hasDuvZ, zMaxLeZero,
+  kx, ky, kappa, phaseShift, symNoMuY,
+) = {
+  val zc = Complex(0.0, 0.0)
+  val zeroPair = ComplexPair(zc, zc)
+  val offPt = (false, 0.0, zeroPair)
+  if (isBilin && (zBounds.im * kappa <= -45.0)) {
+    Arr(offPt, offPt, offPt, offPt, offPt, offPt, offPt, offPt, offPt)
+  } else if (isBilin && (zBounds.re * kappa > -45.0) && (zMaxLeZero || (zBounds.im * kappa < 70.0))) {
+    val q4 = quad9(4)
+    val ez = bilinEvalEz9Flags(q4.z, dv.z, du.z, dUV.z, kappa, hasDvZ, hasDuZ, hasDuvZ)
+    val eY = bilinEvalCis9Flags(q4.y * ky, dv.y * ky, du.y * ky, dUV.y * ky, hasDvY, false, hasDuvY)
+    val eX = bilinEvalCis9Flags(phaseShift - q4.x * kx, -(dv.x * kx), -(du.x * kx), -(dUV.x * kx), hasDvX, constRowX, true)
+    if (symNoMuY) {
+      Arr(
+        (true, ez(0), ComplexPair(eX(0), eY(0))),
+        (true, ez(1), ComplexPair(eX(1), eY(1))),
+        (true, ez(2), ComplexPair(eX(2), eY(2))),
+        (true, ez(3), ComplexPair(eX(3), eY(3))),
+        (true, ez(4), ComplexPair(eX(4), eY(4))),
+        (true, ez(5), ComplexPair(eX(5), eY(5))),
+        (true, ez(6), ComplexPair(eX(6), eY(6))),
+        (true, ez(7), ComplexPair(eX(7), eY(7))),
+        (true, ez(8), ComplexPair(eX(8), eY(8))),
+      )
+    } else {
+      Arr(
+        (true, ez(0), combineExEyPair(eX(0), eY(0))),
+        (true, ez(1), combineExEyPair(eX(1), eY(1))),
+        (true, ez(2), combineExEyPair(eX(2), eY(2))),
+        (true, ez(3), combineExEyPair(eX(3), eY(3))),
+        (true, ez(4), combineExEyPair(eX(4), eY(4))),
+        (true, ez(5), combineExEyPair(eX(5), eY(5))),
+        (true, ez(6), combineExEyPair(eX(6), eY(6))),
+        (true, ez(7), combineExEyPair(eX(7), eY(7))),
+        (true, ez(8), combineExEyPair(eX(8), eY(8))),
+      )
+    }
+  } else if (symNoMuY) {
+    quad9.map { q =>
+      val argZ = q.z * kappa
+      if (argZ > -45.0) {
+        val ez = argZ.exp
+        val eX = (phaseShift - q.x * kx).cis
+        val eY = (q.y * ky).cis
+        (true, ez, ComplexPair(eX, eY))
+      } else {
+        offPt
+      }
+    }
+  } else {
+    quad9.map { q =>
+      val argZ = q.z * kappa
+      if (argZ > -45.0) {
+        val ez = argZ.exp
+        val negPx = phaseShift - q.x * kx
+        val py = q.y * ky
+        val epEm = if (py == 0.0) {
+          val e = negPx.cis
+          ComplexPair(e, e)
+        } else {
+          ComplexPair((negPx - py).cis, (negPx + py).cis)
+        }
+        (true, ez, epEm)
+      } else {
+        offPt
+      }
+    }
+  }
+}
+
+def panelModeEval(coeffs, quad9, waveK, trHollow) = {
+  val isBilin = quad9BilinErrSq(quad9) <= 1.0e-22
+  val (du, (dv, (dUV, zBounds))) = quad9BilinBasis(quad9)
+  panelModeBilinPrimalFlags(
+    coeffs, quad9, du, dv, dUV, zBounds,
+    isBilin,
+    (du.x.sq <= 1.0e-28) && (dUV.x.sq <= 1.0e-28),
+    dv.x.sq > 1.0e-28,
+    dv.y.sq > 1.0e-28,
+    dUV.y.sq > 1.0e-28,
+    dv.z.sq > 1.0e-28,
+    du.z.sq > 1.0e-28,
+    dUV.z.sq > 1.0e-28,
+    zBounds.im <= 0.0,
+    coeffs.trMask > 0.5,
+    coeffs.aMuNy == 0.0,
+    waveK, trHollow, false,
+  )
 }
 
 def wakeModeEvalCtx(pa, pb, gNyNz, waveK, lamTan) = {
