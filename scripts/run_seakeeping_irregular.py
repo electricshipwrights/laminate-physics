@@ -81,7 +81,7 @@ MODES_6DOF = (
 
 def run_parity(bins, sea, hyd, fz_tare, my_tare, dof_mask=rsw.DOF_2DOF_HEAVE_PITCH, omega_moor=0.0, mx_tare=0.0):
     n_cells = GRID["n_cells"]
-    sf = 13 * n_cells
+    sf = rsw.SK_CELL_FLOATS * n_cells
     build_dir = rsw.get_build_dir()
     in_p = os.path.join(build_dir, "irr_parity_in.bin")
     out_c = os.path.join(build_dir, "irr_parity_out_c.bin")
@@ -104,8 +104,8 @@ def run_parity(bins, sea, hyd, fz_tare, my_tare, dof_mask=rsw.DOF_2DOF_HEAVE_PIT
     hits_m = rsw.extract_position_limit_hits(perf_m)
     raw_c = np.fromfile(out_c, dtype=np.float32)
     raw_m = np.fromfile(out_m, dtype=np.float32)
-    ac = raw_c[:sf].reshape((n_cells, 13))
-    am = raw_m[:sf].reshape((n_cells, 13))
+    ac = raw_c[:sf].reshape((n_cells, rsw.SK_CELL_FLOATS))
+    am = raw_m[:sf].reshape((n_cells, rsw.SK_CELL_FLOATS))
     assert np.all(np.isfinite(ac)) and np.all(np.isfinite(am)), "Non-finite state after parity run"
     d_kin = float(np.max(np.abs(ac[:, :10] - am[:, :10])))
     d_p = float(np.max(np.abs(ac[:, 10] - am[:, 10])))
@@ -156,7 +156,7 @@ def run_metal_case(bins, tag, sea, steps, dof_mask, hyd, fz_tare, my_tare, hull_
                          check=True, capture_output=True, text=True)
     if res.stderr.strip():
         print(res.stderr.strip(), file=sys.stderr)
-    raw = np.fromfile(out_p, dtype=np.float32)[: 13 * GRID["n_cells"]]
+    raw = np.fromfile(out_p, dtype=np.float32)[: rsw.SK_CELL_FLOATS * GRID["n_cells"]]
     assert np.all(np.isfinite(raw)), f"NaN/Inf in {tag}"
     return rsw.parse_perf_line(res.stdout), rsw.read_trace_csv(tr_p)
 

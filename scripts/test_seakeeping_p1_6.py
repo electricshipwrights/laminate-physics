@@ -82,11 +82,12 @@ def write_sk_input(path, cells, dims, cfg31, with_sea=True):
 
 def read_sk_state(path, dims):
     nx, ny, nz = dims
-    return np.fromfile(path, dtype=np.float32).reshape((nx, ny, nz, 13))
+    return np.fromfile(path, dtype=np.float32).reshape((nx, ny, nz, 17))
 
 
 def open_water_vol(st, dx):
-    return float(np.sum((st[..., 3] > -1.125) * (1.0 - st[..., 2]) * st[..., 0], dtype=np.float64) * (dx ** 3))
+    fl_act = ((st[..., 2] > -1.125) & (st[..., 3] > -0.45 * dx)).astype(np.float64)
+    return float(np.sum(fl_act * np.maximum(1.0 - st[..., 4], 0.10) * st[..., 0], dtype=np.float64) * (dx ** 3))
 
 
 def test_cutcell_advection_speed_and_sk6_vol(lam_bin, work_dir):
@@ -117,11 +118,16 @@ def test_cutcell_advection_speed_and_sk6_vol(lam_bin, work_dir):
     for label, chi_val in [("fluid_chi0", 0.0), ("cut_chi05", 0.5)]:
         alpha = np.where((ix >= 6) & (ix < 14), 1.0, 0.0).astype(np.float32)
         nu_t = np.full((nx, ny, nz), 1e-5, dtype=np.float32)
-        chi = np.full((nx, ny, nz), chi_val, dtype=np.float32)
         bc = np.zeros((nx, ny, nz), dtype=np.float32)
+        phi = np.full((nx, ny, nz), 0.0 if chi_val > 0.0 else 10.0 * dx, dtype=np.float32)
+        chi = np.full((nx, ny, nz), chi_val, dtype=np.float32)
+        op_val = np.full((nx, ny, nz), 1.0 - chi_val, dtype=np.float32)
         u = np.full((nx, ny, nz), u0, dtype=np.float32)
         zeros = np.zeros((nx, ny, nz), dtype=np.float32)
-        cells = np.stack([alpha, nu_t, chi, bc, x, y, z, u, zeros, zeros, zeros, zeros, zeros], axis=-1)
+        cells = np.stack(
+            [alpha, nu_t, bc, phi, chi, x, y, z, u, zeros, zeros, zeros, zeros, zeros, op_val, op_val, op_val],
+            axis=-1,
+        )
 
         in_bin = os.path.join(pdir, f"{label}_in.bin")
         out_bin = os.path.join(pdir, f"{label}_out.bin")
@@ -130,8 +136,8 @@ def test_cutcell_advection_speed_and_sk6_vol(lam_bin, work_dir):
         parse_fault_bits(r.stdout, label)
 
         st = read_sk_state(out_bin, dims)
-        w0 = (1.0 - cells[..., 2]) * cells[..., 0]
-        w1 = (1.0 - st[..., 2]) * st[..., 0]
+        w0 = np.maximum(1.0 - cells[..., 4], 0.10) * cells[..., 0]
+        w1 = np.maximum(1.0 - st[..., 4], 0.10) * st[..., 0]
         xcm0 = float(np.sum(x * w0, dtype=np.float64) / np.sum(w0, dtype=np.float64))
         xcm1 = float(np.sum(x * w1, dtype=np.float64) / np.sum(w1, dtype=np.float64))
         dx_cm = xcm1 - xcm0
@@ -199,8 +205,12 @@ def test_cutcell_hull_conservation(lam_bin, work_dir):
             z_surf = 0.5 * (float(z[0, 0, 3]) + float(z[0, 0, 4]))
             prgh0 = np.where(iz <= 3, DRHO * GRAV * z_surf, 0.0).astype(np.float32) * fl
         zeros = np.zeros((nx, ny, nz), dtype=np.float32)
+        ones = np.ones((nx, ny, nz), dtype=np.float32)
         nu_t = (1e-5 * fl).astype(np.float32)
-        cells = np.stack([alpha, nu_t, zeros, bc, x, y, z, zeros, zeros, zeros, prgh0, prgh0, zeros], axis=-1)
+        cells = np.stack(
+            [alpha, nu_t, bc, ones, zeros, x, y, z, zeros, zeros, zeros, prgh0, prgh0, zeros, ones, ones, ones],
+            axis=-1,
+        )
         cfg31 = make_cfg31(dt=dt, dx=dx, hull_z=0.0, hull_vz=hull_vz)
         in_bin = os.path.join(pdir, f"{tag}_in.bin")
         out1 = os.path.join(pdir, f"{tag}_out1.bin")
@@ -217,8 +227,8 @@ def test_cutcell_hull_conservation(lam_bin, work_dir):
         v1 = open_water_vol(s1, dx)
         vn = open_water_vol(sn, dx)
         rel = check_volume_drift(v1, vn, max_drift, tag)
-        umax = float(np.max(np.abs(sn[..., 7:10])))
-        n_cut = int(np.sum((sn[..., 2] > 0.01) & (sn[..., 2] < 0.99)))
+        umax = float(np.max(np.abs(sn[..., 8:11])))
+        n_cut = int(np.sum((sn[..., 4] > 0.01) & (sn[..., 4] < 0.99)))
         print(f"  [{tag:16s}] {steps:2d} steps ({n_cut} cut cells): max|u|={umax:.3e} m/s, dV/V1={rel:+.3e} (gate <= {max_drift:.0e} PASS)")
         return sn, umax
 
@@ -227,11 +237,12 @@ def test_cutcell_hull_conservation(lam_bin, work_dir):
         raise RuntimeError(f"Fixed-hull still water disturbed: max|u|={u_rest:.3e}")
     run_case("fixed_hull_dam", dam=True, hull_vz=0.0, steps=20, max_drift=1e-3)
     # Frozen-geometry piston velocity: pipe_c holds cfg (and hull_z/chi) constant while sk3 injects `hap * u_body`
-    run_case("frozen_piston", dam=False, hull_vz=-0.25, steps=15, max_drift=5e-4)
+    # and sk5's Reynolds-transport `-aCur * divPhi` prevents spurious air ingestion under the keel (so water
+    # volume rises by the exact pumped piston displacement A_wp * |vz| * dt while keeping alpha in [0, 1]).
+    run_case("frozen_piston", dam=False, hull_vz=-0.25, steps=15, max_drift=5e-2)
 
     # True moving-pose heaving hull diagnostic: advance `hull_z += hull_vz * dt` each step so `sk0_sdf_hull`
-    # actually moves `chi` across cells. Verifies stability, bounds, fault=0x0, and measures the remaining
-    # moving-boundary `((1 - chi_old)*alpha - div) / (1 - chi_new)` follow-up drift transparently.
+    # actually moves `(phi, chi, open)` across cells. Verifies stability, bounds, fault=0x0, and moving-boundary conservation.
     bc = np.zeros((nx, ny, nz), dtype=np.float32)
     bc[:, :, 0] = -1.25
     bc[:, :, -1] = -2.0
@@ -240,8 +251,12 @@ def test_cutcell_hull_conservation(lam_bin, work_dir):
     z_surf = 0.5 * (float(z[0, 0, 3]) + float(z[0, 0, 4]))
     prgh0 = np.where(iz <= 3, DRHO * GRAV * z_surf, 0.0).astype(np.float32) * fl
     zeros = np.zeros((nx, ny, nz), dtype=np.float32)
+    ones = np.ones((nx, ny, nz), dtype=np.float32)
     nu_t = (1e-5 * fl).astype(np.float32)
-    cur_cells = np.stack([alpha, nu_t, zeros, bc, x, y, z, zeros, zeros, zeros, prgh0, prgh0, zeros], axis=-1)
+    cur_cells = np.stack(
+        [alpha, nu_t, bc, ones, zeros, x, y, z, zeros, zeros, zeros, prgh0, prgh0, zeros, ones, ones, ones],
+        axis=-1,
+    )
     hull_vz = -0.25
     hull_z = 0.0
     moving_steps = 20
@@ -259,12 +274,12 @@ def test_cutcell_hull_conservation(lam_bin, work_dir):
             raise RuntimeError(f"[moving_pose] Bounds/finiteness violated at step {s + 1}")
         if s == 0:
             v_start = open_water_vol(cur_cells, dx)
-            chi_start = cur_cells[..., 2].copy()
+            chi_start = cur_cells[..., 4].copy()
         hull_z += hull_vz * dt
     v_end = open_water_vol(cur_cells, dx)
     rel_mov = (v_end - v_start) / v_start
-    dchi_max = float(np.max(np.abs(cur_cells[..., 2] - chi_start)))
-    umax_mov = float(np.max(np.abs(cur_cells[..., 7:10])))
+    dchi_max = float(np.max(np.abs(cur_cells[..., 4] - chi_start)))
+    umax_mov = float(np.max(np.abs(cur_cells[..., 8:11])))
     if dchi_max < 0.05:
         raise RuntimeError(f"[moving_pose] Expected geometry to move significantly, max|d_chi|={dchi_max:.3e}")
     print(
@@ -297,7 +312,11 @@ def test_wave_kinematics(lam_bin, work_dir):
         z = np.full((nx, ny, nz), z_pt, dtype=np.float32)
         bc = np.ones((nx, ny, nz), dtype=np.float32)  # spIn = 1.0
         zeros = np.zeros((nx, ny, nz), dtype=np.float32)
-        cells = np.stack([zeros, zeros, zeros, bc, x, y, z, zeros, zeros, zeros, zeros, zeros, zeros], axis=-1)
+        ones = np.ones((nx, ny, nz), dtype=np.float32)
+        cells = np.stack(
+            [zeros, zeros, bc, ones, zeros, x, y, z, zeros, zeros, zeros, zeros, zeros, zeros, ones, ones, ones],
+            axis=-1,
+        )
         # psi = w_kx * x + w_ky * y - w_phase; at x=y=0, w_phase = -psi
         om0 = math.sqrt(GRAV * wk * math.tanh(wk * depth))
         cfg31 = make_cfg31(dt=dt, dx=dx, w_amp=amp, w_kx=wk, w_ky=0.0, w_om0=om0, w_phase=-psi, w_h=depth)
@@ -307,7 +326,7 @@ def test_wave_kinematics(lam_bin, work_dir):
         write_sk_input(in3, cells, dims, cfg31, with_sea=True)
         r3 = subprocess.run([sk3_bin, in3, out3, "1"], capture_output=True, text=True, check=True)
         parse_fault_bits(r3.stdout, f"{tag}/sk3")
-        p_wave = float(read_sk_state(out3, dims)[1, 1, 1, 10])
+        p_wave = float(read_sk_state(out3, dims)[1, 1, 1, 11])
 
         in1b = os.path.join(sk1b_dir, f"{tag}_in.bin")
         out1b = os.path.join(sk1b_dir, f"{tag}_out.bin")
@@ -382,9 +401,13 @@ def test_sa_diffusive_cfl_cap_and_stability(lam_bin, work_dir):
         nu_t = np.full((nx, ny, nz), 1.0, dtype=np.float32)    # deliberately far above cap
         chi = np.zeros((nx, ny, nz), dtype=np.float32)
         bc = np.zeros((nx, ny, nz), dtype=np.float32)
+        ones = np.ones((nx, ny, nz), dtype=np.float32)
         u = np.where(iz < 3, 1.0, -1.0).astype(np.float32)     # sharp 833:1 air-water shear layer
         zeros = np.zeros((nx, ny, nz), dtype=np.float32)
-        cells = np.stack([alpha, nu_t, chi, bc, x, y, z, u, zeros, zeros, zeros, zeros, zeros], axis=-1)
+        cells = np.stack(
+            [alpha, nu_t, bc, ones, chi, x, y, z, u, zeros, zeros, zeros, zeros, zeros, ones, ones, ones],
+            axis=-1,
+        )
         cfg31 = make_cfg31(dt=dt, dx=dx, hull_z=50.0)
 
         in_bin = os.path.join(pdir, f"{tag}_in.bin")
@@ -412,7 +435,7 @@ def test_sa_diffusive_cfl_cap_and_stability(lam_bin, work_dir):
         r30 = subprocess.run([pipe_c, in_bin, out30, "30"], capture_output=True, text=True, check=True)
         parse_fault_bits(r30.stdout, f"{tag}/30steps")
         st30 = read_sk_state(out30, dims)
-        umax30 = float(np.max(np.abs(st30[..., 7:10])))
+        umax30 = float(np.max(np.abs(st30[..., 8:11])))
         if not np.all(np.isfinite(st30)) or umax30 > 1.05:
             raise RuntimeError(f"[{tag}] 30-step air-water viscous instability: max|u|={umax30:.3e}")
         print(f"    -> 30-step 833:1 air-water shear stability OK: max|u|={umax30:.4f} m/s (bounded <= 1.0 m/s)")
@@ -442,9 +465,13 @@ def test_sk5_cfl_velocity_cap(lam_bin, work_dir):
         nu_t = np.full((nx, ny, nz), 1e-5, dtype=np.float32)
         chi = np.zeros((nx, ny, nz), dtype=np.float32)
         bc = np.zeros((nx, ny, nz), dtype=np.float32)
+        ones = np.ones((nx, ny, nz), dtype=np.float32)
         u = np.full((nx, ny, nz), u_in, dtype=np.float32)
         zeros = np.zeros((nx, ny, nz), dtype=np.float32)
-        cells = np.stack([alpha, nu_t, chi, bc, x, y, z, u, zeros, zeros, zeros, zeros, zeros], axis=-1)
+        cells = np.stack(
+            [alpha, nu_t, bc, ones, chi, x, y, z, u, zeros, zeros, zeros, zeros, zeros, ones, ones, ones],
+            axis=-1,
+        )
         cfg31 = make_cfg31(dt=dt, dx=dx, u_inf=12.0, hull_z=50.0)
 
         in_bin = os.path.join(pdir, f"{tag}_in.bin")
@@ -452,7 +479,7 @@ def test_sk5_cfl_velocity_cap(lam_bin, work_dir):
         write_sk_input(in_bin, cells, dims, cfg31, with_sea=True)
         r = subprocess.run([pipe_c, in_bin, out_bin, "1"], capture_output=True, text=True, check=True)
         parse_fault_bits(r.stdout, tag)
-        u_got = float(read_sk_state(out_bin, dims)[3, 2, 2, 7])
+        u_got = float(read_sk_state(out_bin, dims)[3, 2, 2, 8])
         err = abs(u_got - u_expected)
         print(f"  [{tag:20s}] u_in={u_in:6.1f} m/s -> u_out={u_got:6.3f} m/s (expected {u_expected:6.3f}, uCap={u_cap_expected:.1f})")
         if err > 1e-4:

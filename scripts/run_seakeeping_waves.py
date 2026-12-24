@@ -116,9 +116,11 @@ DEFAULT_MAX_SIM_TIME_2DOF_S = 25.0
 DEFAULT_MAX_SIM_TIME_6DOF_S = 50.0
 SETTLE_AMP_FLOOR_RAO = 0.05
 
-# 6-DOF Buffer ABI Constants (13 floats/cell + 34 tail floats (dims + cfg) + 161 irregular-sea floats
+# 6-DOF Buffer ABI Constants (17 floats/cell + 34 tail floats (dims + cfg) + 161 irregular-sea floats
 # (`sea = (enable, Arr[SkWaveComp, 32])`) -> 8 reduced wrench scalars). Kernels without `sea` read the
 # 34-float prefix only, so all pre-existing tail offsets are unchanged.
+# Cell layout: [alpha, nu_t, bc, phi, chi, x, y, z, u, v, w, p_rgh, p_prev, rhs, ox, oy, oz]
+CELL_FLOATS = 17
 CFG_TAIL_FLOATS = 34
 TAIL_FLOATS = CFG_TAIL_FLOATS + irregular_sea.SEA_TAIL_FLOATS
 SK6_OUT_FLOATS = 8
@@ -710,19 +712,7 @@ def make_grid_coords_and_bc(grid=GRID_HEAD, bc_mode="channel_head"):
     return x, y, z, bc
 
 
-def eval_hull_chi_6dof_np(
-    x, y, z, L_h, B_h, T_h, F_h, chine, eps_sdf,
-    x_cg=0.0, y_cg=0.0, z_cg=0.0, roll=0.0, pitch=0.0, yaw=0.0,
-):
-    qw, qx, qy, qz = oracle.euler_zyx_to_quat(roll, pitch, yaw)
-    r1, r2, r3 = oracle.quat_to_rot_transpose(qw, qx, qy, qz)
-    dx_r = x - x_cg
-    dy_r = y - y_cg
-    dz_r = z - z_cg
-    xb = r1[0] * dx_r + r1[1] * dy_r + r1[2] * dz_r
-    yb = r2[0] * dx_r + r2[1] * dy_r + r2[2] * dz_r
-    zb = r3[0] * dx_r + r3[1] * dy_r + r3[2] * dz_r
-
+def eval_hull_phi_body_np(xb, yb, zb, L_h, B_h, T_h, F_h, chine):
     half_L = 0.5 * L_h
     hx = np.clip(xb, -half_L, half_L)
     hz = np.clip(zb, -T_h, F_h)
@@ -747,8 +737,70 @@ def eval_hull_chi_6dof_np(
 
     out_sq = np.maximum(d_skin, 0.0) ** 2 + np.maximum(dx_box, 0.0) ** 2 + np.maximum(dz_box, 0.0) ** 2
     in_neg = np.minimum(np.maximum(d_skin, np.maximum(dx_box, dz_box)), 0.0)
-    phi = np.sqrt(out_sq) + in_neg
+    return np.sqrt(out_sq) + in_neg
 
+
+def eval_hull_geom_6dof_np(
+    x, y, z, bc, L_h, B_h, T_h, F_h, chine, eps_sdf, dx=DX,
+    x_cg=0.0, y_cg=0.0, z_cg=0.0, roll=0.0, pitch=0.0, yaw=0.0,
+):
+    qw, qx, qy, qz = oracle.euler_zyx_to_quat(roll, pitch, yaw)
+    r1, r2, r3 = oracle.quat_to_rot_transpose(qw, qx, qy, qz)
+    dx_r = x - x_cg
+    dy_r = y - y_cg
+    dz_r = z - z_cg
+    xb = r1[0] * dx_r + r1[1] * dy_r + r1[2] * dz_r
+    yb = r2[0] * dx_r + r2[1] * dy_r + r2[2] * dz_r
+    zb = r3[0] * dx_r + r3[1] * dy_r + r3[2] * dz_r
+
+    phi = eval_hull_phi_body_np(xb, yb, zb, L_h, B_h, T_h, F_h, chine)
+    fl = (bc > -1.125).astype(np.float64)
+    if eps_sdf <= 1e-9:
+        chi = (phi < 0.0).astype(np.float64) * fl
+        op_bin = np.where((fl <= 0.5) | (phi > 0.0), 1.0, 0.0)
+        return phi, chi, np.stack([op_bin, op_bin, op_bin], axis=-1)
+
+    sig = np.clip(0.5 - phi / (2.0 * eps_sdf), 0.0, 1.0)
+    chi = (sig * sig * (3.0 - 2.0 * sig)) * fl
+    open_xyz = np.ones(phi.shape + (3,), dtype=np.float64)
+    open_xyz[(fl > 0.5) & (phi <= -1.25 * dx)] = 0.0
+    shell = (fl > 0.5) & (np.abs(phi) < 1.25 * dx)
+    if np.any(shell):
+        xb_s, yb_s, zb_s = xb[shell], yb[shell], zb[shell]
+        sx = (r1[0] * dx, r2[0] * dx, r3[0] * dx)
+        sy = (r1[1] * dx, r2[1] * dx, r3[1] * dx)
+        sz = (r1[2] * dx, r2[2] * dx, r3[2] * dx)
+        acc = np.zeros((xb_s.shape[0], 3), dtype=np.float64)
+        for n in range(75):
+            ax = n // 25
+            r = n % 25
+            u = ((r // 5) - 2) * 0.2
+            v = ((r % 5) - 2) * 0.2
+            ox, oy, oz = (0.5, u, v) if ax == 0 else ((u, 0.5, v) if ax == 1 else (u, v, 0.5))
+            ph = eval_hull_phi_body_np(
+                xb_s + sx[0] * ox + sy[0] * oy + sz[0] * oz,
+                yb_s + sx[1] * ox + sy[1] * oy + sz[1] * oz,
+                zb_s + sx[2] * ox + sy[2] * oy + sz[2] * oz,
+                L_h, B_h, T_h, F_h, chine,
+            )
+            acc[:, ax] += np.clip(0.5 + ph * (5.0 / dx), 0.0, 1.0)
+        open_xyz[shell] = acc * 0.04
+    return phi, chi, open_xyz
+
+
+def eval_hull_chi_6dof_np(
+    x, y, z, L_h, B_h, T_h, F_h, chine, eps_sdf,
+    x_cg=0.0, y_cg=0.0, z_cg=0.0, roll=0.0, pitch=0.0, yaw=0.0,
+):
+    qw, qx, qy, qz = oracle.euler_zyx_to_quat(roll, pitch, yaw)
+    r1, r2, r3 = oracle.quat_to_rot_transpose(qw, qx, qy, qz)
+    dx_r = x - x_cg
+    dy_r = y - y_cg
+    dz_r = z - z_cg
+    xb = r1[0] * dx_r + r1[1] * dy_r + r1[2] * dz_r
+    yb = r2[0] * dx_r + r2[1] * dy_r + r2[2] * dz_r
+    zb = r3[0] * dx_r + r3[1] * dy_r + r3[2] * dz_r
+    phi = eval_hull_phi_body_np(xb, yb, zb, L_h, B_h, T_h, F_h, chine)
     if eps_sdf <= 1e-9:
         return (phi < 0.0).astype(np.float64)
     sig = np.clip(0.5 - phi / (2.0 * eps_sdf), 0.0, 1.0)
@@ -778,10 +830,10 @@ def build_initial_tank_buffer(
     nx, ny, nz = grid["nx"], grid["ny"], grid["nz"]
     x, y, z, bc = make_grid_coords_and_bc(grid=grid, bc_mode=bc_mode)
     fl = (bc > -1.125).astype(np.float64)
-    chi = eval_hull_chi_6dof_np(
-        x, y, z, L_HULL, B_h, T_DRAFT, F_DECK, chine, eps_sdf,
+    phi, chi, open_xyz = eval_hull_geom_6dof_np(
+        x, y, z, bc, L_HULL, B_h, T_DRAFT, F_DECK, chine, eps_sdf, dx=DX,
         x_cg=x_cg, y_cg=y_cg, z_cg=z_cg, roll=roll, pitch=pitch, yaw=yaw,
-    ) * fl
+    )
 
     # Directional 2nd-order Stokes wave field tapered cleanly across any calm absorbing beach (`bc in [-1, 0)`):
     sp_out = fl * np.clip(-bc, 0.0, 1.0)
@@ -840,20 +892,24 @@ def build_initial_tank_buffer(
     v[atm] = 0.0
     w[atm] = 0.0
 
-    cells = np.zeros((nx, ny, nz, 13), dtype=np.float32)
+    cells = np.zeros((nx, ny, nz, CELL_FLOATS), dtype=np.float32)
     cells[..., 0] = alpha
     cells[..., 1] = nu_t
-    cells[..., 2] = chi
-    cells[..., 3] = bc
-    cells[..., 4] = x
-    cells[..., 5] = y
-    cells[..., 6] = z
-    cells[..., 7] = u
-    cells[..., 8] = v
-    cells[..., 9] = w
-    cells[..., 10] = p_rgh
+    cells[..., 2] = bc
+    cells[..., 3] = phi
+    cells[..., 4] = chi
+    cells[..., 5] = x
+    cells[..., 6] = y
+    cells[..., 7] = z
+    cells[..., 8] = u
+    cells[..., 9] = v
+    cells[..., 10] = w
     cells[..., 11] = p_rgh
-    cells[..., 12] = 0.0
+    cells[..., 12] = p_rgh
+    cells[..., 13] = 0.0
+    cells[..., 14] = open_xyz[..., 0]
+    cells[..., 15] = open_xyz[..., 1]
+    cells[..., 16] = open_xyz[..., 2]
 
     qw, qx, qy, qz = oracle.euler_zyx_to_quat(roll, pitch, yaw)
     cfg31 = [
@@ -968,7 +1024,7 @@ static inline float probe_eta(const float* buf, int ix, int iy, int ny, int nz, 
     float col = 0.0f;
     int base_xy = (ix * ny + iy) * nz;
     for (int iz = 1; iz < nz - 1; iz++) {
-        col += buf[(base_xy + iz) * 13 + 0];
+        col += buf[(base_xy + iz) * 17 + 0];
     }
     return col * dx - w_h;
 }
@@ -1423,7 +1479,7 @@ def make_fsi_host_c_src(grid, craft=False):
     """C99 FSI host. With `craft=True`, stage 0 (`sk0_sdf_hull`) is replaced by `sk0_sdf_two_level_craft`,
     and `argv` gains a trailing `craft.bin` after `mx_tare`."""
     n_cells = grid["n_cells"]
-    state_floats = 13 * n_cells
+    state_floats = CELL_FLOATS * n_cells
     in_floats = state_floats + TAIL_FLOATS
     unique_stages, sched_pairs = parse_schedule(SCHEDULE)
     sched_flat = []
@@ -1616,7 +1672,7 @@ def make_fsi_host_metal_src(grid, craft=False):
     """Apple Metal FSI host. With `craft=True`, stage 0 (`sk0_sdf_hull`) is replaced by `sk0_sdf_two_level_craft`,
     and `argv` gains a trailing `craft.bin` after `mx_tare`."""
     n_cells = grid["n_cells"]
-    state_floats = 13 * n_cells
+    state_floats = CELL_FLOATS * n_cells
     in_floats = state_floats + TAIL_FLOATS
     unique_stages, sched_pairs = parse_schedule(SCHEDULE)
     sched_flat = []
@@ -2419,9 +2475,9 @@ def quat_to_euler_zyx_py(qw, qx, qy, qz):
 
 def extract_2d_slices(bin_path, grid=GRID_HEAD, include_yz=False):
     nx, ny, nz = grid["nx"], grid["ny"], grid["nz"]
-    state_floats = 13 * grid["n_cells"]
+    state_floats = CELL_FLOATS * grid["n_cells"]
     raw = np.fromfile(bin_path, dtype=np.float32)
-    cells = raw[:state_floats].reshape((nx, ny, nz, 13))
+    cells = raw[:state_floats].reshape((nx, ny, nz, CELL_FLOATS))
     tail = raw[state_floats:]
     roll, pitch, yaw = quat_to_euler_zyx_py(
         float(tail[24]), float(tail[25]), float(tail[26]), float(tail[27])
@@ -2430,12 +2486,12 @@ def extract_2d_slices(bin_path, grid=GRID_HEAD, include_yz=False):
     # 1. Centerplane (x, z) slice averaging iy around y = 0 (fluid domain iz = 1..NZ-2):
     mid_xz = 0.5 * (cells[:, ny // 2 - 1, 1:nz - 1, :] + cells[:, ny // 2, 1:nz - 1, :])
     alpha_xz = np.round(mid_xz[:, :, 0], 2).tolist()
-    chi_xz = np.round(mid_xz[:, :, 2], 2).tolist()
-    speed_xz = np.round(np.sqrt(mid_xz[:, :, 7] ** 2 + mid_xz[:, :, 8] ** 2 + mid_xz[:, :, 9] ** 2), 2).tolist()
+    chi_xz = np.round(mid_xz[:, :, 4], 2).tolist()
+    speed_xz = np.round(np.sqrt(mid_xz[:, :, 8] ** 2 + mid_xz[:, :, 9] ** 2 + mid_xz[:, :, 10] ** 2), 2).tolist()
 
     # 2. 2D Free-surface elevation eta(x, y) in mm + waterline chi(x, y):
     alpha_col = np.sum(cells[:, :, 1:nz - 1, 0], axis=2) * DX - WATER_DEPTH_H
-    chi_wl = np.max(cells[:, :, 10:14, 2], axis=2)
+    chi_wl = np.max(cells[:, :, 10:14, 4], axis=2)
     eta_mm_xy = np.round(alpha_col * 1000.0, 1).tolist()
     chi_xy = np.round(chi_wl, 2).tolist()
 
@@ -2480,8 +2536,8 @@ def extract_2d_slices(bin_path, grid=GRID_HEAD, include_yz=False):
             "z_min_m": Z_MIN_CELL + DX,
             "dx_m": DX,
             "alpha": np.round(mid_yz[:, :, 0], 2).tolist(),
-            "chi": np.round(mid_yz[:, :, 2], 2).tolist(),
-            "speed_mps": np.round(np.sqrt(mid_yz[:, :, 7] ** 2 + mid_yz[:, :, 8] ** 2 + mid_yz[:, :, 9] ** 2), 2).tolist(),
+            "chi": np.round(mid_yz[:, :, 4], 2).tolist(),
+            "speed_mps": np.round(np.sqrt(mid_yz[:, :, 8] ** 2 + mid_yz[:, :, 9] ** 2 + mid_yz[:, :, 10] ** 2), 2).tolist(),
         }
     return out
 
@@ -2544,7 +2600,7 @@ def run_c_smoke_or_parity(
     """
     grid = basin_bins["grid"]
     n_cells = grid["n_cells"]
-    state_floats = 13 * n_cells
+    state_floats = CELL_FLOATS * n_cells
     gamma_6dof = (
         validate_acc_filter_gamma(acc_filter_gamma)
         if acc_filter_gamma is not None
@@ -2599,9 +2655,9 @@ def run_c_smoke_or_parity(
     perf_c = parse_perf_line(res_c.stdout)
     rows_c = read_trace_csv(tr_c)
     rc = rows_c[-1]
-    in_cells = np.fromfile(in_bin, dtype=np.float32)[:state_floats].reshape((n_cells, 13))
-    fl_in = (in_cells[:, 3] > -1.125).astype(np.float64)
-    vol0 = float(np.sum(fl_in * (1.0 - in_cells[:, 2]) * in_cells[:, 0]) * (DX ** 3))
+    in_cells = np.fromfile(in_bin, dtype=np.float32)[:state_floats].reshape((n_cells, CELL_FLOATS))
+    fl_in = ((in_cells[:, 2] > -1.125) & (in_cells[:, 3] > -0.45 * DX)).astype(np.float64)
+    vol0 = float(np.sum(fl_in * np.maximum(1.0 - in_cells[:, 4], 0.10) * in_cells[:, 0]) * (DX ** 3))
     check_volume_drift(vol0, rc["water_vol"], max_vol_drift, "seakeeping_parity_c99")
     print(
         f"  C99 10-step 6-DOF oblique FSI: {res_c.stdout.strip()} | "
@@ -2624,10 +2680,10 @@ def run_c_smoke_or_parity(
         check=True, capture_output=True, text=True,
     )
     perf_m = parse_perf_line(res_m.stdout)
-    arr_c = np.fromfile(out_c, dtype=np.float32)[:state_floats].reshape((n_cells, 13))
-    arr_m = np.fromfile(out_m, dtype=np.float32)[:state_floats].reshape((n_cells, 13))
-    diff_kin = np.abs(arr_c[:, :10] - arr_m[:, :10])
-    diff_p = np.abs(arr_c[:, 10] - arr_m[:, 10])
+    arr_c = np.fromfile(out_c, dtype=np.float32)[:state_floats].reshape((n_cells, CELL_FLOATS))
+    arr_m = np.fromfile(out_m, dtype=np.float32)[:state_floats].reshape((n_cells, CELL_FLOATS))
+    diff_kin = np.abs(arr_c[:, :11] - arr_m[:, :11])
+    diff_p = np.abs(arr_c[:, 11] - arr_m[:, 11])
     max_abs_kin = float(np.max(diff_kin))
     mean_abs_kin = float(np.mean(diff_kin))
     max_abs_prgh_pa = float(np.max(diff_p))
@@ -2743,7 +2799,7 @@ def run_full_gpu_campaign(
     ):
         grid = bins_obj["grid"]
         n_cells = grid["n_cells"]
-        state_floats = 13 * n_cells
+        state_floats = CELL_FLOATS * n_cells
         build_dir = get_build_dir()
         in_p = os.path.join(build_dir, f"{tag}_in.bin")
         out_p = os.path.join(build_dir, f"{tag}_out.bin")
@@ -2798,13 +2854,14 @@ def run_full_gpu_campaign(
         if hits["total"] > 0:
             clamp_violations.append(f"seakeeping/{tag}: position_limit_hits={hits}")
         rows = read_trace_csv(tr_p)
-        raw_in = np.fromfile(in_p, dtype=np.float32)[:state_floats].reshape((n_cells, 13))
-        vol0 = float(np.sum((raw_in[:, 3] > -1.125) * (1.0 - raw_in[:, 2]) * raw_in[:, 0], dtype=np.float64) * (DX ** 3))
+        raw_in = np.fromfile(in_p, dtype=np.float32)[:state_floats].reshape((n_cells, CELL_FLOATS))
+        fl_in = ((raw_in[:, 2] > -1.125) & (raw_in[:, 3] > -0.45 * DX)).astype(np.float64)
+        vol0 = float(np.sum(fl_in * np.maximum(1.0 - raw_in[:, 4], 0.10) * raw_in[:, 0], dtype=np.float64) * (DX ** 3))
         max_drift_row = max(rows, key=lambda r: abs(r["water_vol"] - vol0))
         _, v_err = eval_volume_drift(vol0, max_drift_row["water_vol"], max_vol_drift, f"seakeeping/{tag} step={int(max_drift_row['step'])}")
         if v_err is not None:
             vol_violations.append(v_err)
-        raw = np.fromfile(out_p, dtype=np.float32)[:state_floats].reshape((n_cells, 13))
+        raw = np.fromfile(out_p, dtype=np.float32)[:state_floats].reshape((n_cells, CELL_FLOATS))
         alpha_min = float(np.min(raw[:, 0]))
         alpha_max = float(np.max(raw[:, 0]))
         if not np.all(np.isfinite(raw)):
@@ -3272,7 +3329,7 @@ def run_full_gpu_campaign(
             "ny": GRID_BASIN["ny"],
             "nz": GRID_BASIN["nz"],
             "cells": GRID_BASIN["n_cells"],
-            "state_floats": 13 * GRID_BASIN["n_cells"],
+            "state_floats": CELL_FLOATS * GRID_BASIN["n_cells"],
             "dimensions_m": [round(GRID_BASIN["nx"] * DX, 2), round(GRID_BASIN["ny"] * DX, 2), round(GRID_BASIN["nz"] * DX, 2)],
             "dx_m": DX,
             "dt_s": DT,
@@ -3294,7 +3351,7 @@ def run_full_gpu_campaign(
             "ny": GRID_BASIN["ny"],
             "nz": GRID_BASIN["nz"],
             "cells": GRID_BASIN["n_cells"],
-            "state_floats": 13 * GRID_BASIN["n_cells"],
+            "state_floats": CELL_FLOATS * GRID_BASIN["n_cells"],
             "dimensions_m": [round(GRID_BASIN["nx"] * DX, 2), round(GRID_BASIN["ny"] * DX, 2), round(GRID_BASIN["nz"] * DX, 2)],
             "dx_m": DX,
             "dt_s": DT,
@@ -3742,7 +3799,7 @@ def compile_craft_sk0_module(lam_bin, n_cells, kdir):
     subprocess.run(_clang_cmd() + ["-O3", "-ffp-contract=off", "-c", "-o", c_mod_obj, c_mod_src], check=True)
 
     # 2. Standalone C99 initializer binary `sk0_craft_eval_c craft.bin in.bin out.bin`
-    state_floats = 13 * n_cells
+    state_floats = CELL_FLOATS * n_cells
     in_floats = state_floats + TAIL_FLOATS
     eval_src = f"""#include <stdint.h>
 #include <stdio.h>
@@ -3993,14 +4050,14 @@ def build_craft_initial_buffer(craft_bins, craft_bin_path, out_path, w_amp, w_kx
     subprocess.run([craft_bins["sk0_eval_c"], craft_bin_path, tmp_raw, out_path], check=True)
     # Re-apply zero-velocity pore mask where craft chi == 1 (including foil + strut cells)
     n_cells = grid["n_cells"]
-    state_floats = 13 * n_cells
+    state_floats = CELL_FLOATS * n_cells
     buf = np.fromfile(out_path, dtype=np.float32)
-    cells = buf[:state_floats].reshape((grid["nx"], grid["ny"], grid["nz"], 13))
-    fl = (cells[..., 3] > -1.125).astype(np.float32)
-    pore = (1.0 - cells[..., 2]) * fl
-    cells[..., 7] *= np.where(cells[..., 3] < -1.75, 1.0, pore)
-    cells[..., 8] *= np.where(cells[..., 3] < -1.75, 1.0, pore)
-    cells[..., 9] *= np.where(cells[..., 3] < -1.75, 1.0, pore)
+    cells = buf[:state_floats].reshape((grid["nx"], grid["ny"], grid["nz"], CELL_FLOATS))
+    fl = (cells[..., 2] > -1.125).astype(np.float32)
+    pore = (1.0 - cells[..., 4]) * fl
+    cells[..., 8] *= np.where(cells[..., 2] < -1.75, 1.0, pore)
+    cells[..., 9] *= np.where(cells[..., 2] < -1.75, 1.0, pore)
+    cells[..., 10] *= np.where(cells[..., 2] < -1.75, 1.0, pore)
     buf.tofile(out_path)
     os.remove(tmp_raw)
 
@@ -4020,7 +4077,7 @@ def run_two_level_craft_smoke(craft_bins, with_foils=True, steps=None, backend="
         steps = 1000 if use_metal else 80
     grid = craft_bins["grid"]
     n_cells = grid["n_cells"]
-    state_floats = 13 * n_cells
+    state_floats = CELL_FLOATS * n_cells
     hyd = exact_hull_hydrostatics(L_HULL, B_WIGLEY, T_DRAFT, 0.0)
     brick = bake_wigley_two_level_brick()
 
@@ -4070,11 +4127,11 @@ def run_two_level_craft_smoke(craft_bins, with_foils=True, steps=None, backend="
             [craft_bins["fsi_metal"], craft_bins["pipe_metal_shader"], in_p, out_m, *args_p, tr_m, "0.0", target_craft],
             check=True, capture_output=True, text=True,
         )
-        arr_c = np.fromfile(out_c, dtype=np.float32)[:state_floats].reshape((n_cells, 13))
-        arr_m = np.fromfile(out_m, dtype=np.float32)[:state_floats].reshape((n_cells, 13))
+        arr_c = np.fromfile(out_c, dtype=np.float32)[:state_floats].reshape((n_cells, CELL_FLOATS))
+        arr_m = np.fromfile(out_m, dtype=np.float32)[:state_floats].reshape((n_cells, CELL_FLOATS))
         assert np.all(np.isfinite(arr_c)) and np.all(np.isfinite(arr_m)), "Non-finite state in craft parity run!"
-        max_kin = float(np.max(np.abs(arr_c[:, :10] - arr_m[:, :10])))
-        max_p = float(np.max(np.abs(arr_c[:, 10] - arr_m[:, 10])))
+        max_kin = float(np.max(np.abs(arr_c[:, :11] - arr_m[:, :11])))
+        max_p = float(np.max(np.abs(arr_c[:, 11] - arr_m[:, 11])))
         print(f"    C99  : {res_c.stdout.strip()}")
         print(f"    Metal: {res_m.stdout.strip()}")
         print(f"    Parity (10 steps = {10 * DISPATCHES_PER_STEP} dispatches): max|alpha,chi,u|={max_kin:.3e}, max|p_rgh|={max_p:.3e} Pa")
@@ -4103,7 +4160,7 @@ def run_two_level_craft_smoke(craft_bins, with_foils=True, steps=None, backend="
             if use_metal else [craft_bins["fsi_c"], in_b, out_b, *common]
         )
         res = subprocess.run(cmd, check=True, capture_output=True, text=True)
-        raw = np.fromfile(out_b, dtype=np.float32)[:state_floats].reshape((n_cells, 13))
+        raw = np.fromfile(out_b, dtype=np.float32)[:state_floats].reshape((n_cells, CELL_FLOATS))
         assert np.all(np.isfinite(raw)), f"Non-finite float in craft smoke run ({label})"
         rows = read_trace_csv(tr_b)
         tail = rows[max(0, len(rows) // 2) :]
