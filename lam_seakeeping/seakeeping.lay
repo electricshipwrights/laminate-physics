@@ -153,8 +153,39 @@ kernel def sk0_sdf_hull[N](
   grid.view.zip(yNext).map { (c, yn) => sk0SdfHullCellWithRot(c, yn, cfg, rotT) }.toBuf
 }
 
+// Value-only 1D C1 quadratic B-spline stencil accelerated by an integer node hint `hint in [0, maxIdx]`:
+// checks `hint`, `hint + 1`, `hint - 1` in O(1) via exact Sterbenz difference `d = uClamped - hint`
+// before falling back to `floorNonNegFast`. Returns 0-based `(iNode, weights)` (bit-identical to `quadBasis1DPhi`).
+def sk0BrickHullBasis1DHint(
+  uCoord: F32,
+  nAxis:  I32,
+  maxIdx: I32,
+  maxF:   F32,
+  hint:   I32,
+): (I32, Vec3[F32]) = {
+  val uClamped = uCoord.clamp(0.0, maxF)
+  val d = uClamped - hint
+  val (iNode, s) = if (d >= -0.5 && d < 0.5) {
+    (hint, d)
+  } else if (hint < maxIdx && d >= 0.5 && d < 1.5) {
+    (hint + 1, d - 1.0)
+  } else if (hint > 0 && d >= -1.5 && d < -0.5) {
+    (hint - 1, d + 1.0)
+  } else {
+    val iRaw = floorNonNegFast(uClamped + 0.5, nAxis)
+    val iN = select(iRaw > maxIdx, maxIdx, iRaw)
+    (iN, uClamped - iN)
+  }
+  val a = 0.5 - s
+  val b = 0.5 + s
+  (iNode, Vec3(0.5 * a.sq, 0.75 - s.sq, 0.5 * b.sq))
+}
+
 // Drop-in C1 quadratic B-spline SDF brick cut-cell stage supporting arbitrary variational B-spline
 // monohulls and twin-hull catamarans (`demiOff > 0`) from a single compact starboard half-brick.
+// Uses hoisted body-frame steps & AABB bounds, node-hinted 1D B-spline lookup, peeled cell/face-center
+// early-out, and hierarchical 25-point quadrant/cross Lipschitz pruning with side-to-corner tightening
+// (`L_in = 1.05` inside AABB, `L_out = 1.45` outside).
 kernel def sk0_sdf_brick_hull[N, B](
   grid:      Buf[SkCell, N],
   brick:     Buf[F32, B],
@@ -165,58 +196,256 @@ kernel def sk0_sdf_brick_hull[N, B](
   cfg:       SkCfg,
 ): Buf[SkCell, N] = {
   val dx = cfg._1._1._1.im
+  val invDx5 = 5.0 / dx
   val hull19 = cfg._2
   val epsSdf = hull19._1._2.im
   val pose7 = hull19._2._1
   val cg = pose7._1
   val quat = Quat2x2(pose7._2._1, pose7._2._2)
-  val pose = SdfPose(cg, Vec3(0.0, 0.0, 0.0), quat, demiOff)
-  val pts = grid.view.map { c => c._2._1 }
-  val phis = evalBrickPhiAtOffsetView(brick, 0, pts, brickDims, symAxis, brickGeom, pose)
   val (nx, ny, nz) = brickDims
+  val maxIx = nx - 1
+  val maxIy = ny - 1
+  val maxIz = nz - 1
+  val maxFx = maxIx * 1.0
+  val maxFy = maxIy * 1.0
+  val maxFz = maxIz * 1.0
   val py = ny + 2
   val pz = nz + 2
   val pz2 = 2 * pz
   val sx = py * pz
   val sx2 = 2 * sx
   val rotT = quat.toRotTranspose
-  val invSp = Vec3(1.0 / brickGeom.spacing.x, 1.0 / brickGeom.spacing.y, 1.0 / brickGeom.spacing.z)
-  grid.view.zip(phis).map { (c, phi) =>
+  val orig = brickGeom.origin
+  val sp = brickGeom.spacing
+  val symVal = brickGeom.symValue
+  val invSp = Vec3(1.0 / sp.x, 1.0 / sp.y, 1.0 / sp.z)
+  val maxBox = Vec3(orig.x + maxFx * sp.x, orig.y + maxFy * sp.y, orig.z + maxFz * sp.z)
+  val stepX = rotT.mulVec(Vec3(dx, 0.0, 0.0))
+  val stepY = rotT.mulVec(Vec3(0.0, dx, 0.0))
+  val stepZ = rotT.mulVec(Vec3(0.0, 0.0, dx))
+  val halfStepX = stepX * 0.5
+  val halfStepY = stepY * 0.5
+  val halfStepZ = stepZ * 0.5
+  val facePad = 0.57 * dx
+  val minInX = select(symAxis == 0 && orig.x <= symVal, orig.x, orig.x + facePad)
+  val minInY = select(symAxis == 1 && orig.y <= symVal, orig.y, orig.y + facePad)
+  val minInZ = select(symAxis == 2 && orig.z <= symVal, orig.z, orig.z + facePad)
+  val maxInX = maxBox.x - facePad
+  val maxInY = maxBox.y - facePad
+  val maxInZ = maxBox.z - facePad
+  val cellBand = 1.05 * dx
+  val cellBandIn = 0.91 * dx
+  val faceBandIn = 0.70 * dx
+  val faceBandOut = 0.935 * dx
+  val epsSample = 0.105 * dx
+  val lipInDx = 1.05 * dx
+  val lipOutDx = 1.45 * dx
+  val lipIn02 = 0.2 * lipInDx
+  val lipOut02 = 0.2 * lipOutDx
+  val lipIn028 = 0.2828427 * lipInDx
+  val lipOut028 = 0.2828427 * lipOutDx
+
+  grid.map { c =>
     val bc = c._1._1._2
     val pos = c._2._1
+    val bCenter = rotT.mulVec(pos - cg)
+    val bPtC = sdfFoldBodyPointPhi(bCenter, symAxis, symVal, demiOff)
+    val (ixC, wxC) = quadBasis1DPhi((bPtC.x - orig.x) * invSp.x, nx)
+    val (iyC, wyC) = quadBasis1DPhi((bPtC.y - orig.y) * invSp.y, ny)
+    val (izC, wzC) = quadBasis1DPhi((bPtC.z - orig.z) * invSp.z, nz)
+    val hCx = ixC - 1
+    val hCy = iyC - 1
+    val hCz = izC - 1
+    val c0 = hCx * sx + hCy * pz + hCz
+    val c01 = c0 + pz
+    val c02 = c0 + pz2
+    val c1 = c0 + sx
+    val c11 = c1 + pz
+    val c12 = c1 + pz2
+    val c2 = c0 + sx2
+    val c21 = c2 + pz
+    val c22 = c2 + pz2
+    val cs0 = wyC.x * (wzC.x * brick(c0) + wzC.y * brick(c0 + 1) + wzC.z * brick(c0 + 2))
+      + wyC.y * (wzC.x * brick(c01) + wzC.y * brick(c01 + 1) + wzC.z * brick(c01 + 2))
+      + wyC.z * (wzC.x * brick(c02) + wzC.y * brick(c02 + 1) + wzC.z * brick(c02 + 2))
+    val cs1 = wyC.x * (wzC.x * brick(c1) + wzC.y * brick(c1 + 1) + wzC.z * brick(c1 + 2))
+      + wyC.y * (wzC.x * brick(c11) + wzC.y * brick(c11 + 1) + wzC.z * brick(c11 + 2))
+      + wyC.z * (wzC.x * brick(c12) + wzC.y * brick(c12 + 1) + wzC.z * brick(c12 + 2))
+    val cs2 = wyC.x * (wzC.x * brick(c2) + wzC.y * brick(c2 + 1) + wzC.z * brick(c2 + 2))
+      + wyC.y * (wzC.x * brick(c21) + wzC.y * brick(c21 + 1) + wzC.z * brick(c21 + 2))
+      + wyC.z * (wzC.x * brick(c22) + wzC.y * brick(c22 + 1) + wzC.z * brick(c22 + 2))
+    val inBoxC = bPtC.x >= orig.x && bPtC.x <= maxBox.x
+      && bPtC.y >= orig.y && bPtC.y <= maxBox.y
+      && bPtC.z >= orig.z && bPtC.z <= maxBox.z
+    val extC = if (inBoxC) {
+      0.0
+    } else {
+      val ex = sdfAxisOvershoot(bPtC.x, orig.x, maxBox.x)
+      val ey = sdfAxisOvershoot(bPtC.y, orig.y, maxBox.y)
+      val ez = sdfAxisOvershoot(bPtC.z, orig.z, maxBox.z)
+      (ex.sq + ey.sq + ez.sq).sqrt
+    }
+    val phi = wxC.x * cs0 + wxC.y * cs1 + wxC.z * cs2 + extC
     val flDom = isFluidDomOf(bc)
     val chiNew = sdfSmoothstepChi(phi, epsSdf) * flDom
-    val openNew = if (isAtmOf(bc) > 0.5 || phi >= 1.05 * dx) {
+    val cellBandEff = select(inBoxC, cellBandIn, cellBand)
+    val openNew = if (isAtmOf(bc) > 0.5 || phi >= cellBandEff) {
       Vec3(1.0, 1.0, 1.0)
-    } else if (phi <= -1.05 * dx) {
+    } else if (phi <= -cellBandEff) {
       Vec3(0.0, 0.0, 0.0)
     } else {
-      val sumOpen = (0 until 75).foldLeft(Vec3(0.0, 0.0, 0.0)) { (acc, n) =>
-        val pt = pos + skSampleOffset(n) * dx
-        val bRaw = rotT.mulVec(pt - cg)
-        val bPt = sdfFoldBodyPointPhi(bRaw, symAxis, brickGeom.symValue, demiOff)
-        val (ix, wx) = quadBasis1DPhi((bPt.x - brickGeom.origin.x) * invSp.x, nx)
-        val (iy, wy) = quadBasis1DPhi((bPt.y - brickGeom.origin.y) * invSp.y, ny)
-        val (iz, wz) = quadBasis1DPhi((bPt.z - brickGeom.origin.z) * invSp.z, nz)
-        val b0 = (ix - 1) * sx + (iy - 1) * pz + (iz - 1)
-        val b1 = b0 + sx
-        val b2 = b0 + sx2
-        val s0 = wy.x * (wz.x * brick(b0) + wz.y * brick(b0 + 1) + wz.z * brick(b0 + 2))
-          + wy.y * (wz.x * brick(b0 + pz) + wz.y * brick(b0 + pz + 1) + wz.z * brick(b0 + pz + 2))
-          + wy.z * (wz.x * brick(b0 + pz2) + wz.y * brick(b0 + pz2 + 1) + wz.z * brick(b0 + pz2 + 2))
-        val s1 = wy.x * (wz.x * brick(b1) + wz.y * brick(b1 + 1) + wz.z * brick(b1 + 2))
-          + wy.y * (wz.x * brick(b1 + pz) + wz.y * brick(b1 + pz + 1) + wz.z * brick(b1 + pz + 2))
-          + wy.z * (wz.x * brick(b1 + pz2) + wz.y * brick(b1 + pz2 + 1) + wz.z * brick(b1 + pz2 + 2))
-        val s2 = wy.x * (wz.x * brick(b2) + wz.y * brick(b2 + 1) + wz.z * brick(b2 + 2))
-          + wy.y * (wz.x * brick(b2 + pz) + wz.y * brick(b2 + pz + 1) + wz.z * brick(b2 + pz + 2))
-          + wy.z * (wz.x * brick(b2 + pz2) + wz.y * brick(b2 + pz2 + 1) + wz.z * brick(b2 + pz2 + 2))
-        val ph = wx.x * s0 + wx.y * s1 + wx.z * s2 + sdfAabbDistFolded(brickDims, brickGeom.origin, brickGeom.spacing, bPt)
-        skSampleAdd(acc, ph, n, dx)
+      (0 until 3).foldLeft(Vec3(0.0, 0.0, 0.0)) { (openAcc, ax) =>
+        val bFc = bCenter + v3Select(ax == 0, halfStepX, v3Select(ax == 1, halfStepY, halfStepZ))
+        val bPtFc = sdfFoldBodyPointPhi(bFc, symAxis, symVal, demiOff)
+        val (hFx, wxFc) = sk0BrickHullBasis1DHint((bPtFc.x - orig.x) * invSp.x, nx, maxIx, maxFx, hCx)
+        val (hFy, wyFc) = sk0BrickHullBasis1DHint((bPtFc.y - orig.y) * invSp.y, ny, maxIy, maxFy, hCy)
+        val (hFz, wzFc) = sk0BrickHullBasis1DHint((bPtFc.z - orig.z) * invSp.z, nz, maxIz, maxFz, hCz)
+        val fc0 = hFx * sx + hFy * pz + hFz
+        val fc01 = fc0 + pz
+        val fc02 = fc0 + pz2
+        val fc1 = fc0 + sx
+        val fc11 = fc1 + pz
+        val fc12 = fc1 + pz2
+        val fc2 = fc0 + sx2
+        val fc21 = fc2 + pz
+        val fc22 = fc2 + pz2
+        val fcs0 = wyFc.x * (wzFc.x * brick(fc0) + wzFc.y * brick(fc0 + 1) + wzFc.z * brick(fc0 + 2))
+          + wyFc.y * (wzFc.x * brick(fc01) + wzFc.y * brick(fc01 + 1) + wzFc.z * brick(fc01 + 2))
+          + wyFc.z * (wzFc.x * brick(fc02) + wzFc.y * brick(fc02 + 1) + wzFc.z * brick(fc02 + 2))
+        val fcs1 = wyFc.x * (wzFc.x * brick(fc1) + wzFc.y * brick(fc1 + 1) + wzFc.z * brick(fc1 + 2))
+          + wyFc.y * (wzFc.x * brick(fc11) + wzFc.y * brick(fc11 + 1) + wzFc.z * brick(fc11 + 2))
+          + wyFc.z * (wzFc.x * brick(fc12) + wzFc.y * brick(fc12 + 1) + wzFc.z * brick(fc12 + 2))
+        val fcs2 = wyFc.x * (wzFc.x * brick(fc2) + wzFc.y * brick(fc2 + 1) + wzFc.z * brick(fc2 + 2))
+          + wyFc.y * (wzFc.x * brick(fc21) + wzFc.y * brick(fc21 + 1) + wzFc.z * brick(fc21 + 2))
+          + wyFc.z * (wzFc.x * brick(fc22) + wzFc.y * brick(fc22 + 1) + wzFc.z * brick(fc22 + 2))
+        val inBoxFc = bPtFc.x >= orig.x && bPtFc.x <= maxBox.x
+          && bPtFc.y >= orig.y && bPtFc.y <= maxBox.y
+          && bPtFc.z >= orig.z && bPtFc.z <= maxBox.z
+        val extFc = if (inBoxFc) {
+          0.0
+        } else {
+          val ex = sdfAxisOvershoot(bPtFc.x, orig.x, maxBox.x)
+          val ey = sdfAxisOvershoot(bPtFc.y, orig.y, maxBox.y)
+          val ez = sdfAxisOvershoot(bPtFc.z, orig.z, maxBox.z)
+          (ex.sq + ey.sq + ez.sq).sqrt
+        }
+        val phiFc = wxFc.x * fcs0 + wxFc.y * fcs1 + wxFc.z * fcs2 + extFc
+        val fcBandHere = select(inBoxFc, faceBandIn, faceBandOut)
+        val faceOpen = if (phiFc > fcBandHere) {
+          1.0
+        } else if (phiFc < -fcBandHere) {
+          0.0
+        } else {
+          val faceInsideBox = inBoxFc
+            && bPtFc.x >= minInX && bPtFc.x <= maxInX
+            && bPtFc.y >= minInY && bPtFc.y <= maxInY
+            && bPtFc.z >= minInZ && bPtFc.z <= maxInZ
+          val stepU = v3Select(ax == 0, stepY, stepX)
+          val stepV = v3Select(ax == 2, stepY, stepZ)
+          val lipFcDx = select(inBoxFc, lipInDx, lipOutDx)
+          val phiFcAbs = phiFc.abs - epsSample
+          val phiFcPos = phiFc > 0.0
+          val fcSat02 = phiFcAbs > lipFcDx * 0.2
+          val fcSat028 = phiFcAbs > lipFcDx * 0.2828427
+          val fcSat04 = phiFcAbs > lipFcDx * 0.4
+          val fcSat045 = phiFcAbs > lipFcDx * 0.4472136
+          val fcSat057 = phiFcAbs > lipFcDx * 0.5656854
+          val aFc = (0.5 + phiFc * invDx5).clamp(0.0, 1.0)
+          val faceRes = (0 until 24).foldLeft((aFc, (0, (false, (false, false))))) { (st, rRaw) =>
+            val (fAcc, (sideSat, (qSat02, (qSat028, qPos)))) = st
+            val isQuad = rRaw < 16
+            val m = if (isQuad) rRaw % 4 else rRaw % 2
+            val isAnchor = m == 0
+            val fcSat = if (isQuad) {
+              select(m == 0, fcSat028, select(m == 3, fcSat057, fcSat045))
+            } else {
+              select(m == 0, fcSat02, fcSat04)
+            }
+            val parSat = !isAnchor && select(isQuad && m == 3, qSat028, qSat02)
+            val sSat = isQuad && m == 3 && sideSat != 0
+            if (fcSat || parSat || sSat) {
+              val isPos = select(fcSat, phiFcPos, select(parSat, qPos, sideSat > 0))
+              val nextQSat02 = select(isAnchor, false, qSat02)
+              val nextQSat028 = select(isAnchor, false, qSat028)
+              val nextSideSat = select(isAnchor, 0, sideSat)
+              (fAcc + select(isPos, 1.0, 0.0), (nextSideSat, (nextQSat02, (nextQSat028, qPos))))
+            } else {
+              val (u, v) = if (isQuad) {
+                val q = rRaw / 4
+                val su = select(q < 2, -1.0, 1.0)
+                val sv = select((q % 2) == 0, -1.0, 1.0)
+                val au = select(m == 1 || m == 3, 0.4, 0.2)
+                val av = select(m == 2 || m == 3, 0.4, 0.2)
+                (su * au, sv * av)
+              } else {
+                val arm = (rRaw - 16) / 2
+                val mag = select(m == 0, 0.2, 0.4)
+                (
+                  select(arm == 0, -mag, select(arm == 1, mag, 0.0)),
+                  select(arm == 2, -mag, select(arm == 3, mag, 0.0)),
+                )
+              }
+              val bSamp = bFc + stepU * u + stepV * v
+              val bPt = sdfFoldBodyPointPhi(bSamp, symAxis, symVal, demiOff)
+              val (ix, wx) = sk0BrickHullBasis1DHint((bPt.x - orig.x) * invSp.x, nx, maxIx, maxFx, hFx)
+              val (iy, wy) = sk0BrickHullBasis1DHint((bPt.y - orig.y) * invSp.y, ny, maxIy, maxFy, hFy)
+              val (iz, wz) = sk0BrickHullBasis1DHint((bPt.z - orig.z) * invSp.z, nz, maxIz, maxFz, hFz)
+              val b0 = ix * sx + iy * pz + iz
+              val b01 = b0 + pz
+              val b02 = b0 + pz2
+              val b1 = b0 + sx
+              val b11 = b1 + pz
+              val b12 = b1 + pz2
+              val b2 = b0 + sx2
+              val b21 = b2 + pz
+              val b22 = b2 + pz2
+              val s0 = wy.x * (wz.x * brick(b0) + wz.y * brick(b0 + 1) + wz.z * brick(b0 + 2))
+                + wy.y * (wz.x * brick(b01) + wz.y * brick(b01 + 1) + wz.z * brick(b01 + 2))
+                + wy.z * (wz.x * brick(b02) + wz.y * brick(b02 + 1) + wz.z * brick(b02 + 2))
+              val s1 = wy.x * (wz.x * brick(b1) + wz.y * brick(b1 + 1) + wz.z * brick(b1 + 2))
+                + wy.y * (wz.x * brick(b11) + wz.y * brick(b11 + 1) + wz.z * brick(b11 + 2))
+                + wy.z * (wz.x * brick(b12) + wz.y * brick(b12 + 1) + wz.z * brick(b12 + 2))
+              val s2 = wy.x * (wz.x * brick(b2) + wz.y * brick(b2 + 1) + wz.z * brick(b2 + 2))
+                + wy.y * (wz.x * brick(b21) + wz.y * brick(b21 + 1) + wz.z * brick(b21 + 2))
+                + wy.z * (wz.x * brick(b22) + wz.y * brick(b22 + 1) + wz.z * brick(b22 + 2))
+              val inBoxHere = faceInsideBox || (
+                bPt.x >= orig.x && bPt.x <= maxBox.x
+                  && bPt.y >= orig.y && bPt.y <= maxBox.y
+                  && bPt.z >= orig.z && bPt.z <= maxBox.z
+              )
+              val extHere = if (inBoxHere) {
+                0.0
+              } else {
+                val ex = sdfAxisOvershoot(bPt.x, orig.x, maxBox.x)
+                val ey = sdfAxisOvershoot(bPt.y, orig.y, maxBox.y)
+                val ez = sdfAxisOvershoot(bPt.z, orig.z, maxBox.z)
+                (ex.sq + ey.sq + ez.sq).sqrt
+              }
+              val ph = wx.x * s0 + wx.y * s1 + wx.z * s2 + extHere
+              val phAbs = ph.abs - epsSample
+              val phPos = ph > 0.0
+              val sat02 = phAbs > select(inBoxHere, lipIn02, lipOut02)
+              val nextQSat02 = select(isAnchor, sat02, qSat02)
+              val nextQSat028 = select(isAnchor, phAbs > select(inBoxHere, lipIn028, lipOut028), qSat028)
+              val nextQPos = select(isAnchor, phPos, qPos)
+              val nextSideSat = if (!isQuad || isAnchor) {
+                0
+              } else if ((m == 1 || m == 2) && sat02) {
+                select(phPos, 1, -1)
+              } else {
+                sideSat
+              }
+              val a = (0.5 + ph * invDx5).clamp(0.0, 1.0)
+              (fAcc + a, (nextSideSat, (nextQSat02, (nextQSat028, nextQPos))))
+            }
+          }
+          faceRes._1 * 0.04
+        }
+        openAcc + Vec3(select(ax == 0, faceOpen, 0.0), select(ax == 1, faceOpen, 0.0), select(ax == 2, faceOpen, 0.0))
       }
-      sumOpen * 0.04
     }
     ((c._1._1, Complex(phi, chiNew)), (pos, (c._2._2._1, (c._2._2._2._1, openNew))))
-  }.toBuf
+  }
 }
 
 // Multi-brick CSG craft cut-cell stage (up to 4 packed component bricks with sharp or C2 cubic smooth
