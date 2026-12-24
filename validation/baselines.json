@@ -364,6 +364,15 @@
       "wave_pax_az_rms_abs_max_g": 0.10,
       "wave_foil_up_peak_rel_max": 0.20,
       "u10_reduces_heave_frac_min": 0.50
+    },
+    "foil_polar": {
+      "design_lift_les_rel_max": 0.15,
+      "design_lift_sa_rel_max": 0.15,
+      "lift_slope_min_N_per_deg": 280.0,
+      "lift_slope_max_N_per_deg": 550.0,
+      "design_drag_les_max_N": 180.0,
+      "design_drag_sa_max_N": 200.0,
+      "lbm_les_slope_min_N_per_deg": 70.0
     }
   }
 }
