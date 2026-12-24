@@ -187,7 +187,7 @@ kernel def sk0_sdf_brick_hull[N, B](
     val (phi, _) = sdfEvalFromArr27(brickDims, geomT, prep, c27)
     val flDom = isFluidDomOf(bc)
     val chiNew = sdfSmoothstepChi(phi, epsSdf) * flDom
-    val openNew = if (flDom <= 0.5 || phi >= 1.05 * dx) {
+    val openNew = if (isAtmOf(bc) > 0.5 || phi >= 1.05 * dx) {
       Vec3(1.0, 1.0, 1.0)
     } else if (phi <= -1.05 * dx) {
       Vec3(0.0, 0.0, 0.0)
@@ -246,7 +246,7 @@ kernel def sk0_sdf_brick_craft[N, B](
     // Single pass: n == 0 evaluates cell-center phi; n = 1..75 samples 5x5 east faces only when |phi| < 1.05*dx.
     val (phiC, openSum) = (0 until 76).foldLeft((0.0, Vec3(0.0, 0.0, 0.0))) { (st, step) =>
       val (curPhi, acc) = st
-      if (step > 0 && (flDom <= 0.5 || curPhi >= 1.05 * dx || curPhi <= -1.05 * dx)) {
+      if (step > 0 && (isAtmOf(bc) > 0.5 || curPhi >= 1.05 * dx || curPhi <= -1.05 * dx)) {
         st
       } else {
         val pt = if (step == 0) pos else pos + skSampleOffset(step - 1) * dx
@@ -312,7 +312,7 @@ kernel def sk0_sdf_brick_craft[N, B](
       }
     }
     val chiNew = sdfSmoothstepChi(phiC, epsSdf) * flDom
-    val openNew = if (flDom <= 0.5 || phiC >= 1.05 * dx) {
+    val openNew = if (isAtmOf(bc) > 0.5 || phiC >= 1.05 * dx) {
       Vec3(1.0, 1.0, 1.0)
     } else if (phiC <= -1.05 * dx) {
       Vec3(0.0, 0.0, 0.0)
@@ -367,7 +367,7 @@ kernel def sk0_sdf_two_level_hull[N, P, S, C](
     val pos = c._2._1
     val flDom = isFluidDomOf(bc)
     val chiNew = sdfSmoothstepChi(phi, epsSdf) * flDom
-    val openNew = if (flDom <= 0.5 || phi >= 1.05 * dx) {
+    val openNew = if (isAtmOf(bc) > 0.5 || phi >= 1.05 * dx) {
       Vec3(1.0, 1.0, 1.0)
     } else if (phi <= -1.05 * dx) {
       Vec3(0.0, 0.0, 0.0)
@@ -496,7 +496,7 @@ kernel def sk0_sdf_two_level_craft[N, P, S, C](
     val pos = c._2._1
     val flDom = isFluidDomOf(bc)
     val chiNew = sdfSmoothstepChi(phi, epsSdf) * flDom
-    val openNew = if (flDom <= 0.5 || phi >= 1.05 * dx) {
+    val openNew = if (isAtmOf(bc) > 0.5 || phi >= 1.05 * dx) {
       Vec3(1.0, 1.0, 1.0)
     } else if (phi <= -1.05 * dx) {
       Vec3(0.0, 0.0, 0.0)
