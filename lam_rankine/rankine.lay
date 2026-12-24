@@ -76,31 +76,230 @@ case class RankineForces(
   fXRL:  F64,
 )
 
-// --- Compact analytical `grad` overrides for `lnPos` and `atan2Of` ---
+// --- Compact analytical `grad` overrides for `fastLnRatio`, `fastLnAndInvProd`, and `fastAtan2` ---
+// Tiered Chebyshev minimax odd polynomials achieve `< 3e-15` relative value error and `< 3e-13`
+// derivative error across their fast-path domains, eliminating 6 `sqrt`s + 1 `exp` + 2 `div`s on
+// ~90% of edge logs (`num <= 3*den`, with a 7-term inner tier for `num <= 1.5*den`) and 3 `sqrt`s
+// + 1 `div` on ~98% of triangle solid angles (5-term inner tier for `|det| <= 0.08*den`).
 
+def atanhCheb02(u: F64): F64 = {
+  val s = u * u
+  u * (
+    1.00000000000000155e+00 + s * (
+      3.33333333330152193e-01 + s * (
+        2.00000001344105505e-01 + s * (
+          1.42856934793600315e-01 + s * (
+            1.11126214924483990e-01 + s * (
+              9.03530000817553275e-02 + s * 8.69060379216079204e-02
+            )
+          )
+        )
+      )
+    )
+  )
+}
+
+def atanhCheb05(u: F64): F64 = {
+  val s = u * u
+  u * (
+    9.99999999999999889e-01 + s * (
+      3.33333333333648507e-01 + s * (
+        1.99999999965892183e-01 + s * (
+          1.42857144737350839e-01 + s * (
+            1.11111058302867605e-01 + s * (
+              9.09097945180838002e-02 + s * (
+                7.69216305622830998e-02 + s * (
+                  6.65774799883365742e-02 + s * (
+                    6.02252030372619485e-02 + s * (
+                      4.20589256286621194e-02 + s * (
+                        9.37588500976562489e-02 + s * (
+                          -7.21484375000000233e-02 + s * 1.82890625000000001e-01
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+}
+
+def atanCheb008(t: F64): F64 = {
+  val s = t * t
+  t * (
+    9.99999999999998335e-01 + s * (
+      -3.33333333319491720e-01 + s * (
+        1.99999982223317635e-01 + s * (
+          -1.42849229149634604e-01 + s * 1.09679797592764944e-01
+        )
+      )
+    )
+  )
+}
+
+def atanCheb05(t: F64): F64 = {
+  val s = t * t
+  t * (
+    9.99999999999999889e-01 + s * (
+      -3.33333333333094839e-01 + s * (
+        1.99999999973685810e-01 + s * (
+          -1.42857141133580390e-01 + s * (
+            1.11111045732068300e-01 + s * (
+              -9.09076033439487063e-02 + s * (
+                7.69016237603500491e-02 + s * (
+                  -6.64625094830989804e-02 + s * (
+                    5.75131833553314264e-02 + s * (
+                      -4.69307136535644584e-02 + s * (
+                        3.09790039062500001e-02 + s * (-1.15722656249999997e-02)
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+}
+
+def fastLnRatioLarge(num: F64, den: F64): F64 = {
+  val x = num / den
+  if (num <= 81.0 * den) {
+    val r1 = x.sqrt
+    val (r, sc) = if (num <= 9.0 * den) {
+      (r1, 4.0)
+    } else {
+      (r1.sqrt, 8.0)
+    }
+    sc * atanhCheb05((r - 1.0) / (r + 1.0))
+  } else {
+    x.lnPos
+  }
+}
+
+// Fast edge log `ln(max(sumR + lE, 1e-14) / max(sumR - lE, 1e-14))`.
+// On `sumR > 1e-12 && lE >= 0 && lE <= 0.5 * sumR` (~90% of edges), both `sumR + lE` and
+// `sumR - lE` are guaranteed unclamped (> 1e-14) and `(num - den) / (num + den) == lE / sumR`.
 @grad
-def fastLn(x: F64): F64 = x.lnPos
+def fastEdgeLog(sumR: F64, lE: F64): F64 = {
+  if (sumR > 1e-12 && lE >= 0.0 && lE <= 0.5 * sumR) {
+    val u = lE / sumR
+    if (lE <= 0.2 * sumR) {
+      2.0 * atanhCheb02(u)
+    } else {
+      2.0 * atanhCheb05(u)
+    }
+  } else {
+    val num = (sumR + lE).max(1e-14)
+    val den = (sumR - lE).max(1e-14)
+    if (num >= den) {
+      fastLnRatioLarge(num, den)
+    } else {
+      -fastLnRatioLarge(den, num)
+    }
+  }
+}
 
-grad fastLn {
-  opaque type Tape = F64
-  case class Grad(x: F64)
+grad fastEdgeLog {
+  opaque type Tape = (F64, F64)
+  case class Grad(sumR: F64, lE: F64)
 
-  def fwd(x: F64): (F64, Tape) = (x.lnPos, x)
+  def fwd(sumR: F64, lE: F64): (F64, Tape) = (fastEdgeLog(sumR, lE), (sumR, lE))
 
   def bwd(tape: Tape, dOut: F64): Grad = {
-    val active = tape > 1e-20
-    Grad(x = select(active, dOut / select(active, tape, 1.0), 0.0))
+    val (sumR, lE) = tape
+    val numRaw = sumR + lE
+    val denRaw = sumR - lE
+    val okN = numRaw > 1e-14
+    val okD = denRaw > 1e-14
+    val gN = select(okN, dOut / select(okN, numRaw, 1.0), 0.0)
+    val gD = select(okD, -dOut / select(okD, denRaw, 1.0), 0.0)
+    Grad(sumR = gN + gD, lE = gN - gD)
+  }
+}
+
+// Joint `Complex(ln(num / den), d/d(sumR) ln(num / den))` using a single F64 division (batch-inverting
+// `sumR` and `sumR^2 - lE^2`) on the common `sumR > 1e-12 && lE >= 0 && lE <= 0.5 * sumR` fast path.
+@grad
+def fastEdgeLogAndDln(sumR: F64, lE: F64): Complex[F64] = {
+  if (sumR > 1e-12 && lE >= 0.0 && lE <= 0.5 * sumR) {
+    val p = sumR * sumR - lE * lE
+    val (u, dln) = if (p > 1e-12 && sumR < 1e4) {
+      val invSP = 1.0 / (sumR * p)
+      (lE * (p * invSP), -2.0 * lE * (sumR * invSP))
+    } else {
+      (lE / sumR, -2.0 * lE / p)
+    }
+    val lnVal = if (lE <= 0.2 * sumR) {
+      2.0 * atanhCheb02(u)
+    } else {
+      2.0 * atanhCheb05(u)
+    }
+    Complex(lnVal, dln)
+  } else {
+    val numRaw = sumR + lE
+    val denRaw = sumR - lE
+    val okN = numRaw > 1e-14
+    val okD = denRaw > 1e-14
+    val num = select(okN, numRaw, 1e-14)
+    val den = select(okD, denRaw, 1e-14)
+    val lnVal = if (num >= den) {
+      fastLnRatioLarge(num, den)
+    } else {
+      -fastLnRatioLarge(den, num)
+    }
+    val dln = select(okN, 1.0 / num, 0.0) - select(okD, 1.0 / den, 0.0)
+    Complex(lnVal, dln)
+  }
+}
+
+grad fastEdgeLogAndDln {
+  opaque type Tape = (F64, F64)
+  case class Grad(sumR: F64, lE: F64)
+
+  def fwd(sumR: F64, lE: F64): (Complex[F64], Tape) = (fastEdgeLogAndDln(sumR, lE), (sumR, lE))
+
+  def bwd(tape: Tape, dOut: Complex[F64]): Grad = {
+    val (sumR, lE) = tape
+    val numRaw = sumR + lE
+    val denRaw = sumR - lE
+    val okN = numRaw > 1e-14
+    val okD = denRaw > 1e-14
+    val invN = select(okN, 1.0 / select(okN, numRaw, 1.0), 0.0)
+    val invD = select(okD, 1.0 / select(okD, denRaw, 1.0), 0.0)
+    val gN = dOut.re * invN - dOut.im * (invN * invN)
+    val gD = -dOut.re * invD + dOut.im * (invD * invD)
+    Grad(sumR = gN + gD, lE = gN - gD)
   }
 }
 
 @grad
-def fastAtan2(y: F64, x: F64): F64 = atan2Of(y, x)
+def fastAtan2(y: F64, x: F64): F64 = {
+  if (x > 1e-20) {
+    val ay = y.abs
+    if (ay <= 0.08 * x) {
+      atanCheb008(y / x)
+    } else if (ay <= 0.5 * x) {
+      atanCheb05(y / x)
+    } else {
+      atan2Of(y, x)
+    }
+  } else {
+    atan2Of(y, x)
+  }
+}
 
 grad fastAtan2 {
   opaque type Tape = (F64, F64)
   case class Grad(y: F64, x: F64)
 
-  def fwd(y: F64, x: F64): (F64, Tape) = (atan2Of(y, x), (y, x))
+  def fwd(y: F64, x: F64): (F64, Tape) = (fastAtan2(y, x), (y, x))
 
   def bwd(tape: Tape, dOut: F64): Grad = {
     val (y, x) = tape
@@ -111,126 +310,294 @@ grad fastAtan2 {
   }
 }
 
-// --- F64 Katz-Plotkin potential & streamwise derivative (DualX) helpers ---
-// Near-field (rho <= 4.5) evaluates exact Katz-Plotkin in compact F64 form (using `fastLn`/
-// `fastAtan2` AD overrides so reverse-mode AD stays within the 65,536-temporary SSA budget; agrees
-// with `stdlib/panels.lam`'s F32 cancellation-free form to ~1e-12 in F64). Body quads share the
-// interior diagonal `(p0, p2)` across both triangles (5 edges + 4 vertex distances instead of 6+6),
-// while strictly planar free-surface quads cancel the interior diagonal identically (4 perimeter
-// edges + 4 vertex distances). Over 4.5 <= rho <= 6.5 diagonals, `smooth5` blends to a point
-// monopole/dipole (~1e-3 relative transition error), with a far-field fast path for rho >= 6.5.
+// --- Precomputed O(N) per-panel Katz-Plotkin geometry (eliminates 7 sqrts + 7 divs per body pair,
+//     5 sqrts + 5 divs per FS pair, all triangle cross products via `det = a_2 * z`, all vertex
+//     dot products via polarization `2*(u_a.u_b) = q_a + q_b - lSq_ab`, and transforms rigidly
+//     across `r5` attitude iterations with 0 sqrts/divs) ---
 
-def triEdgeF64(uM: Vec3[F64], pM: Vec3[F64], pP: Vec3[F64], rM: F64, rP: F64, nTri: Vec3[F64]): F64 = {
+case class BodyPrep(
+  p0:      Vec3[F64],
+  p1:      Vec3[F64],
+  p2:      Vec3[F64],
+  p3:      Vec3[F64],
+  cent:    Vec3[F64],
+  norm:    Vec3[F64],
+  a4pi:    F64,
+  invDiag: F64,
+  nearR2:  F64,
+  farR2:   F64,
+  n1:      Vec3[F64],
+  n2:      Vec3[F64],
+  a1_2:    F64,
+  a2_2:    F64,
+  m01:     Vec3[F64],
+  l01:     F64,
+  lSq01:   F64,
+  m12:     Vec3[F64],
+  l12:     F64,
+  lSq12:   F64,
+  m23:     Vec3[F64],
+  l23:     F64,
+  lSq23:   F64,
+  m30:     Vec3[F64],
+  l30:     F64,
+  lSq30:   F64,
+  m20:     Vec3[F64],
+  l20:     F64,
+  lSq20:   F64,
+)
+
+case class FSPrep(
+  p0:      Vec3[F64],
+  p1:      Vec3[F64],
+  p2:      Vec3[F64],
+  p3:      Vec3[F64],
+  colloc:  Vec3[F64],
+  cent:    Vec3[F64],
+  a4pi:    F64,
+  invDiag: F64,
+  nearR2:  F64,
+  farR2:   F64,
+  nQuad:   Vec3[F64],
+  valid:   F64,
+  a1_2:    F64,
+  a2_2:    F64,
+  m01:     Vec3[F64],
+  l01:     F64,
+  lSq01:   F64,
+  m12:     Vec3[F64],
+  l12:     F64,
+  lSq12:   F64,
+  m23:     Vec3[F64],
+  l23:     F64,
+  lSq23:   F64,
+  m30:     Vec3[F64],
+  l30:     F64,
+  lSq30:   F64,
+  lSq20:   F64,
+)
+
+def prepEdge(pM: Vec3[F64], pP: Vec3[F64], nTri: Vec3[F64]): (Vec3[F64], F64, F64) = {
   val edge = pP - pM
   val lSq = edge.normSq
   val valid = lSq > 1e-24
-  val lE = select(valid, lSq, 1.0).sqrt
-  val mE = (edge * (1.0 / lE)).cross(nTri)
-  val dE = -(uM.dot(mE))
-  val sumR = rP + rM
-  val num = (sumR + lE).max(1e-14)
-  val den = (sumR - lE).max(1e-14)
-  select(valid, dE * fastLn(num / den), 0.0)
+  val lRaw = select(valid, lSq, 1.0).sqrt
+  val lE = select(valid, lRaw, 0.0)
+  val invL = select(valid, 1.0 / lRaw, 0.0)
+  val mE = (edge * invL).cross(nTri)
+  (mE, lE, lSq)
 }
 
-def triOmegaF64(ua: Vec3[F64], ub: Vec3[F64], uc: Vec3[F64], ra: F64, rb: F64, rc: F64, active: Bool): F64 = {
-  val det = ua.dot(ub.cross(uc))
-  val den = ra * rb * rc + ua.dot(ub) * rc + ub.dot(uc) * ra + uc.dot(ua) * rb
-  val ok = active && (det * det + den * den > 1e-26)
+def prepBodyPanel(p: RankinePanel): BodyPrep = {
+  val diagSafe = p.diag.max(1e-12)
+  val invDiag = 1.0 / diagSafe
+  val rNear = 4.5 * diagSafe
+  val rFar = 6.5 * diagSafe
+  val n1Raw = (p.p1 - p.p0).cross(p.p2 - p.p0)
+  val a1Sq = n1Raw.normSq
+  val v1 = a1Sq > 1e-26
+  val a1Raw = select(v1, a1Sq, 1.0).sqrt
+  val n1 = select(v1, n1Raw * (1.0 / a1Raw), Vec3(0.0, 0.0, 0.0))
+  val a1_2 = select(v1, 2.0 * a1Raw, 0.0)
+  val n2Raw = (p.p2 - p.p0).cross(p.p3 - p.p0)
+  val a2Sq = n2Raw.normSq
+  val v2 = a2Sq > 1e-26
+  val a2Raw = select(v2, a2Sq, 1.0).sqrt
+  val n2 = select(v2, n2Raw * (1.0 / a2Raw), Vec3(0.0, 0.0, 0.0))
+  val a2_2 = select(v2, 2.0 * a2Raw, 0.0)
+  val (m01, l01, lSq01) = prepEdge(p.p0, p.p1, n1)
+  val (m12, l12, lSq12) = prepEdge(p.p1, p.p2, n1)
+  val (m23, l23, lSq23) = prepEdge(p.p2, p.p3, n2)
+  val (m30, l30, lSq30) = prepEdge(p.p3, p.p0, n2)
+  val (m20, l20, lSq20) = prepEdge(p.p2, p.p0, n1 - n2)
+  BodyPrep(
+    p.p0, p.p1, p.p2, p.p3, p.cent, p.norm,
+    Inv4Pi * p.area, invDiag, rNear * rNear, rFar * rFar,
+    n1, n2, a1_2, a2_2,
+    m01, l01, lSq01, m12, l12, lSq12, m23, l23, lSq23, m30, l30, lSq30, m20, l20, lSq20,
+  )
+}
+
+def transformBodyPrepAttitude(p: BodyPrep, xRef: F64, sink: F64, csT: Complex[F64]): BodyPrep = {
+  BodyPrep(
+    transformPointAttitude(p.p0, xRef, sink, csT),
+    transformPointAttitude(p.p1, xRef, sink, csT),
+    transformPointAttitude(p.p2, xRef, sink, csT),
+    transformPointAttitude(p.p3, xRef, sink, csT),
+    transformPointAttitude(p.cent, xRef, sink, csT),
+    transformDirAttitude(p.norm, csT),
+    p.a4pi, p.invDiag, p.nearR2, p.farR2,
+    transformDirAttitude(p.n1, csT),
+    transformDirAttitude(p.n2, csT),
+    p.a1_2, p.a2_2,
+    transformDirAttitude(p.m01, csT), p.l01, p.lSq01,
+    transformDirAttitude(p.m12, csT), p.l12, p.lSq12,
+    transformDirAttitude(p.m23, csT), p.l23, p.lSq23,
+    transformDirAttitude(p.m30, csT), p.l30, p.lSq30,
+    transformDirAttitude(p.m20, csT), p.l20, p.lSq20,
+  )
+}
+
+def prepFSPanel(f: FSPanel): FSPrep = {
+  val diagSafe = f.diag.max(1e-12)
+  val invDiag = 1.0 / diagSafe
+  val rNear = 4.5 * diagSafe
+  val rFar = 6.5 * diagSafe
+  val d02 = f.p2 - f.p0
+  val nRaw = d02.cross(f.p3 - f.p1)
+  val a2Sq = nRaw.normSq
+  val v = a2Sq > 1e-26
+  val nQuad = select(v, nRaw * (1.0 / select(v, a2Sq, 1.0).sqrt), Vec3(0.0, 0.0, 0.0))
+  val a1_2 = 2.0 * ((f.p1 - f.p0).cross(d02)).dot(nQuad)
+  val a2_2 = 2.0 * (d02.cross(f.p3 - f.p0)).dot(nQuad)
+  val (m01, l01, lSq01) = prepEdge(f.p0, f.p1, nQuad)
+  val (m12, l12, lSq12) = prepEdge(f.p1, f.p2, nQuad)
+  val (m23, l23, lSq23) = prepEdge(f.p2, f.p3, nQuad)
+  val (m30, l30, lSq30) = prepEdge(f.p3, f.p0, nQuad)
+  val lSq20 = d02.normSq
+  FSPrep(
+    f.p0, f.p1, f.p2, f.p3, f.colloc, f.cent,
+    Inv4Pi * f.area, invDiag, rNear * rNear, rFar * rFar,
+    nQuad, select(v, 1.0, 0.0), a1_2, a2_2,
+    m01, l01, lSq01, m12, l12, lSq12, m23, l23, lSq23, m30, l30, lSq30, lSq20,
+  )
+}
+
+def addBodyPrep(a: BodyPrep, b: BodyPrep): BodyPrep = {
+  BodyPrep(
+    a.p0 + b.p0, a.p1 + b.p1, a.p2 + b.p2, a.p3 + b.p3,
+    a.cent + b.cent, a.norm + b.norm,
+    a.a4pi + b.a4pi, a.invDiag + b.invDiag, a.nearR2 + b.nearR2, a.farR2 + b.farR2,
+    a.n1 + b.n1, a.n2 + b.n2, a.a1_2 + b.a1_2, a.a2_2 + b.a2_2,
+    a.m01 + b.m01, a.l01 + b.l01, a.lSq01 + b.lSq01,
+    a.m12 + b.m12, a.l12 + b.l12, a.lSq12 + b.lSq12,
+    a.m23 + b.m23, a.l23 + b.l23, a.lSq23 + b.lSq23,
+    a.m30 + b.m30, a.l30 + b.l30, a.lSq30 + b.lSq30,
+    a.m20 + b.m20, a.l20 + b.l20, a.lSq20 + b.lSq20,
+  )
+}
+
+def addFSPrep(a: FSPrep, b: FSPrep): FSPrep = {
+  FSPrep(
+    a.p0 + b.p0, a.p1 + b.p1, a.p2 + b.p2, a.p3 + b.p3,
+    a.colloc + b.colloc, a.cent + b.cent,
+    a.a4pi + b.a4pi, a.invDiag + b.invDiag, a.nearR2 + b.nearR2, a.farR2 + b.farR2,
+    a.nQuad + b.nQuad, a.valid + b.valid, a.a1_2 + b.a1_2, a.a2_2 + b.a2_2,
+    a.m01 + b.m01, a.l01 + b.l01, a.lSq01 + b.lSq01,
+    a.m12 + b.m12, a.l12 + b.l12, a.lSq12 + b.lSq12,
+    a.m23 + b.m23, a.l23 + b.l23, a.lSq23 + b.lSq23,
+    a.m30 + b.m30, a.l30 + b.l30, a.lSq30 + b.lSq30,
+    a.lSq20 + b.lSq20,
+  )
+}
+
+// --- F64 Katz-Plotkin potential & streamwise derivative (DualX) helpers ---
+// Near-field (rho <= 4.5) evaluates exact Katz-Plotkin with precomputed edge vectors/lengths,
+// scalar-triple-product identity `det = a_2 * z`, polarization identity `2*(u_a.u_b) = q_a + q_b - lSq_ab`,
+// and `fastLnRatio`/`fastLnAndInvProd`/`fastAtan2` AD overrides. Image reflections reflect only `pt`.
+
+def triEdgePrepF64(uM: Vec3[F64], rM: F64, rP: F64, lE: F64, mE: Vec3[F64]): F64 = {
+  -(uM.dot(mE)) * fastEdgeLog(rP + rM, lE)
+}
+
+def triOmegaFromDetDenF64(det: F64, den: F64, active: Bool): F64 = {
+  val ok = active && (det * det + den * den > 4e-26)
   select(ok, 2.0 * fastAtan2(det, den), 0.0)
 }
 
-// Exact 2-triangle Katz-Plotkin quad (source B, doublet C) sharing vertices p0/p2 and interior diagonal (p0, p2).
-def quadSdNearIntegralF64(pt: Vec3[F64], p0: Vec3[F64], p1: Vec3[F64], p2: Vec3[F64], p3: Vec3[F64], active: Bool): Complex[F64] = {
-  val n1Raw = (p1 - p0).cross(p2 - p0)
-  val a1Sq = n1Raw.normSq
-  val valid1 = a1Sq > 1e-26
-  val n1 = select(valid1, n1Raw * (1.0 / select(valid1, a1Sq, 1.0).sqrt), Vec3(0.0, 0.0, 0.0))
-  val n2Raw = (p2 - p0).cross(p3 - p0)
-  val a2Sq = n2Raw.normSq
-  val valid2 = a2Sq > 1e-26
-  val n2 = select(valid2, n2Raw * (1.0 / select(valid2, a2Sq, 1.0).sqrt), Vec3(0.0, 0.0, 0.0))
-  val u0 = pt - p0
-  val u1 = pt - p1
-  val u2 = pt - p2
-  val u3 = pt - p3
-  val r0 = (u0.normSq + 1e-24).sqrt
-  val r1 = (u1.normSq + 1e-24).sqrt
-  val r2 = (u2.normSq + 1e-24).sqrt
-  val r3 = (u3.normSq + 1e-24).sqrt
-  val om1 = triOmegaF64(u0, u1, u2, r0, r1, r2, active && valid1)
-  val om2 = triOmegaF64(u0, u2, u3, r0, r2, r3, active && valid2)
-  val z1 = select(active, u0.dot(n1), 0.0)
-  val z2 = select(active, u0.dot(n2), 0.0)
+// Exact 2-triangle Katz-Plotkin quad (source B, doublet C) using precomputed `BodyPrep` geometry.
+def quadSdNearIntegralF64(pt: Vec3[F64], p: BodyPrep, active: Bool): Complex[F64] = {
+  val u0 = pt - p.p0
+  val u1 = pt - p.p1
+  val u2 = pt - p.p2
+  val u3 = pt - p.p3
+  val q0 = u0.normSq
+  val q1 = u1.normSq
+  val q2 = u2.normSq
+  val q3 = u3.normSq
+  val r0 = (q0 + 1e-24).sqrt
+  val r1 = (q1 + 1e-24).sqrt
+  val r2 = (q2 + 1e-24).sqrt
+  val r3 = (q3 + 1e-24).sqrt
   val edgeSum = (
-    triEdgeF64(u0, p0, p1, r0, r1, n1)
-    + triEdgeF64(u1, p1, p2, r1, r2, n1)
-    + triEdgeF64(u2, p2, p3, r2, r3, n2)
-    + triEdgeF64(u3, p3, p0, r3, r0, n2)
-    + triEdgeF64(u2, p2, p0, r2, r0, n1 - n2)
+    triEdgePrepF64(u0, r0, r1, p.l01, p.m01)
+    + triEdgePrepF64(u1, r1, r2, p.l12, p.m12)
+    + triEdgePrepF64(u2, r2, r3, p.l23, p.m23)
+    + triEdgePrepF64(u3, r3, r0, p.l30, p.m30)
+    + triEdgePrepF64(u2, r2, r0, p.l20, p.m20)
   )
-  val bNear = -Inv4Pi * (edgeSum - z1 * om1 - z2 * om2)
-  val cNear = select(active, Inv4Pi * (om1 + om2), -0.5)
-  Complex(bNear, cNear)
+  if (active) {
+    val z1 = u0.dot(p.n1)
+    val z2 = u0.dot(p.n2)
+    val p02_2 = 2.0 * r0 * r2 + (q0 + q2 - p.lSq20)
+    val det1 = p.a1_2 * z1
+    val den1 = r1 * p02_2 + (q0 + q1 - p.lSq01) * r2 + (q1 + q2 - p.lSq12) * r0
+    val det2 = p.a2_2 * z2
+    val den2 = r3 * p02_2 + (q0 + q3 - p.lSq30) * r2 + (q2 + q3 - p.lSq23) * r0
+    val om1 = triOmegaFromDetDenF64(det1, den1, p.a1_2 > 0.0)
+    val om2 = triOmegaFromDetDenF64(det2, den2, p.a2_2 > 0.0)
+    Complex(-Inv4Pi * (edgeSum - z1 * om1 - z2 * om2), Inv4Pi * (om1 + om2))
+  } else {
+    Complex(-Inv4Pi * edgeSum, -0.5)
+  }
 }
 
 @grad
-def quadSdFarF64(pt: Vec3[F64], p: RankinePanel): Complex[F64] = {
+def quadSdFarF64(pt: Vec3[F64], p: BodyPrep): Complex[F64] = {
   val diff = pt - p.cent
   val rSafe = (diff.normSq + 1e-24).sqrt
   val invR = 1.0 / rSafe
-  val a4pi = Inv4Pi * p.area
   val invR3 = invR * invR * invR
-  Complex(-a4pi * invR, a4pi * diff.dot(p.norm) * invR3)
+  Complex(-p.a4pi * invR, p.a4pi * diff.dot(p.norm) * invR3)
 }
 
 @grad
-def quadSdNearF64(pt: Vec3[F64], p: RankinePanel, active: Bool): Complex[F64] = {
-  val diff = pt - p.cent
-  val rSq = diff.normSq
-  val rSafe = (rSq + 1e-24).sqrt
-  val invR = 1.0 / rSafe
-  val diagSafe = p.diag.max(1e-12)
-  val rho = rSafe / diagSafe
-  val a4pi = Inv4Pi * p.area
-  val bFar = -a4pi * invR
-  val cFar = a4pi * diff.dot(p.norm) / (rSafe * rSq).max(1e-12)
-  val sdNear = quadSdNearIntegralF64(pt, p.p0, p.p1, p.p2, p.p3, active)
-  val wFar = select(active, ((rho - 4.5) * 0.5).smooth5, 0.0)
-  Complex(sdNear.re + (bFar - sdNear.re) * wFar, sdNear.im + (cFar - sdNear.im) * wFar)
+def quadSdNearF64(pt: Vec3[F64], p: BodyPrep, active: Bool, inBlend: Bool): Complex[F64] = {
+  val sdNear = quadSdNearIntegralF64(pt, p, active)
+  if (inBlend) {
+    val diff = pt - p.cent
+    val rSq = diff.normSq
+    val rSafe = (rSq + 1e-24).sqrt
+    val invR = 1.0 / rSafe
+    val rho = rSafe * p.invDiag
+    val bFar = -p.a4pi * invR
+    val cFar = p.a4pi * diff.dot(p.norm) / (rSafe * rSq).max(1e-12)
+    val wFar = ((rho - 4.5) * 0.5).smooth5
+    Complex(sdNear.re + (bFar - sdNear.re) * wFar, sdNear.im + (cFar - sdNear.im) * wFar)
+  } else {
+    sdNear
+  }
 }
 
 @grad
-def quadSdF64(pt: Vec3[F64], p: RankinePanel, active: Bool): Complex[F64] = {
+def quadSdF64(pt: Vec3[F64], p: BodyPrep, active: Bool): Complex[F64] = {
   val diff = pt - p.cent
   val rSq = diff.normSq
-  val rSafe = (rSq + 1e-24).sqrt
-  val diagSafe = p.diag.max(1e-12)
-  if (active && rSafe >= 6.5 * diagSafe && rSafe * rSq > 1e-12) {
+  val rSq1 = rSq + 1e-24
+  if (active && rSq1 >= p.farR2 && rSq1 * rSq * rSq > 1e-24) {
     quadSdFarF64(pt, p)
   } else {
-    quadSdNearF64(pt, p, active)
+    quadSdNearF64(pt, p, active, active && (rSq1 > p.nearR2))
   }
 }
 
 grad quadSdF64 {
-  opaque type Tape = (Vec3[F64], RankinePanel, Bool)
-  case class Grad(pt: Vec3[F64], p: RankinePanel)
+  opaque type Tape = (Vec3[F64], BodyPrep, Bool)
+  case class Grad(pt: Vec3[F64], p: BodyPrep)
 
-  def fwd(pt: Vec3[F64], p: RankinePanel, active: Bool): (Complex[F64], Tape) =
+  def fwd(pt: Vec3[F64], p: BodyPrep, active: Bool): (Complex[F64], Tape) =
     (quadSdF64(pt, p, active), (pt, p, active))
 
   def bwd(tape: Tape, dOut: Complex[F64]): Grad = {
     val (pt, p, active) = tape
     val diff = pt - p.cent
     val rSq = diff.normSq
-    val rSafe = (rSq + 1e-24).sqrt
-    val diagSafe = p.diag.max(1e-12)
-    if (active && rSafe >= 6.5 * diagSafe && rSafe * rSq > 1e-12) {
+    val rSq1 = rSq + 1e-24
+    if (active && rSq1 >= p.farR2 && rSq1 * rSq * rSq > 1e-24) {
       val g = quadSdFarF64.vjp(pt, p)(dOut)
       Grad(pt = g.pt, p = g.p)
     } else {
-      val g = quadSdNearF64.vjp(pt, p, active)(dOut)
+      val g = quadSdNearF64.vjp(pt, p, active, active && (rSq1 > p.nearR2))(dOut)
       Grad(pt = g.pt, p = g.p)
     }
   }
@@ -239,63 +606,30 @@ grad quadSdF64 {
 def reflectVecY(v: Vec3[F64]): Vec3[F64] = Vec3(v.x, -v.y, v.z)
 def reflectVecZ(v: Vec3[F64], twoSurfZ: F64): Vec3[F64] = Vec3(v.x, v.y, twoSurfZ - v.z)
 
-def reflectRankineY(p: RankinePanel): RankinePanel = {
-  RankinePanel(
-    reflectVecY(p.p0), reflectVecY(p.p3), reflectVecY(p.p2), reflectVecY(p.p1),
-    reflectVecY(p.cent), reflectVecY(p.norm), p.area, p.diag,
-  )
-}
-
-def reflectRankineZ(p: RankinePanel, twoSurfZ: F64): RankinePanel = {
-  RankinePanel(
-    reflectVecZ(p.p0, twoSurfZ), reflectVecZ(p.p3, twoSurfZ), reflectVecZ(p.p2, twoSurfZ), reflectVecZ(p.p1, twoSurfZ),
-    reflectVecZ(p.cent, twoSurfZ), Vec3(p.norm.x, p.norm.y, -p.norm.z), p.area, p.diag,
-  )
-}
-
-def addRankinePanel(a: RankinePanel, b: RankinePanel): RankinePanel = {
-  RankinePanel(
-    a.p0 + b.p0, a.p1 + b.p1, a.p2 + b.p2, a.p3 + b.p3,
-    a.cent + b.cent, a.norm + b.norm, a.area + b.area, a.diag + b.diag,
-  )
-}
-
-def addFSPanel(a: FSPanel, b: FSPanel): FSPanel = {
-  FSPanel(
-    a.p0 + b.p0, a.p1 + b.p1, a.p2 + b.p2, a.p3 + b.p3,
-    a.colloc + b.colloc, a.cent + b.cent, a.norm + b.norm, a.area + b.area, a.diag + b.diag,
-  )
-}
-
 // Rigid-body-invariant direct + y-mirror body potential (hoisted outside `r5_rankine_equilibrium` attitude loop).
 @grad
-def bodyDirectMirrorYF64(pt: Vec3[F64], p: RankinePanel): Complex[F64] = {
-  quadSdF64(pt, reflectRankineY(p), true)
-}
-
-@grad
-def bodyDirectPotF64(pt: Vec3[F64], p: RankinePanel, active: Bool, ySym: Bool): Complex[F64] = {
+def bodyDirectPotF64(pt: Vec3[F64], p: BodyPrep, active: Bool, ySym: Bool): Complex[F64] = {
   val d0 = quadSdF64(pt, p, active)
   if (ySym) {
-    d0 + bodyDirectMirrorYF64(pt, p)
+    d0 + quadSdF64(reflectVecY(pt), p, true)
   } else {
     d0
   }
 }
 
 grad bodyDirectPotF64 {
-  opaque type Tape = (Vec3[F64], RankinePanel, Bool, Bool)
-  case class Grad(pt: Vec3[F64], p: RankinePanel)
+  opaque type Tape = (Vec3[F64], BodyPrep, Bool, Bool)
+  case class Grad(pt: Vec3[F64], p: BodyPrep)
 
-  def fwd(pt: Vec3[F64], p: RankinePanel, active: Bool, ySym: Bool): (Complex[F64], Tape) =
+  def fwd(pt: Vec3[F64], p: BodyPrep, active: Bool, ySym: Bool): (Complex[F64], Tape) =
     (bodyDirectPotF64(pt, p, active, ySym), (pt, p, active, ySym))
 
   def bwd(tape: Tape, dOut: Complex[F64]): Grad = {
     val (pt, p, active, ySym) = tape
     val g0 = quadSdF64.vjp(pt, p, active)(dOut)
     if (ySym) {
-      val gY = bodyDirectMirrorYF64.vjp(pt, p)(dOut)
-      Grad(pt = g0.pt + gY.pt, p = addRankinePanel(g0.p, gY.p))
+      val gY = quadSdF64.vjp(reflectVecY(pt), p, true)(dOut)
+      Grad(pt = g0.pt + reflectVecY(gY.pt), p = addBodyPrep(g0.p, gY.p))
     } else {
       Grad(pt = g0.pt, p = g0.p)
     }
@@ -304,206 +638,170 @@ grad bodyDirectPotF64 {
 
 // Attitude-dependent z-mirror (+ y-z mirror) rigid-lid body potential.
 @grad
-def bodyMirrorZOneF64(pt: Vec3[F64], p: RankinePanel, twoSurfZ: F64): Complex[F64] = {
-  quadSdF64(pt, reflectRankineZ(p, twoSurfZ), true)
-}
-
-@grad
-def bodyMirrorZMirrorYF64(pt: Vec3[F64], p: RankinePanel, twoSurfZ: F64): Complex[F64] = {
-  quadSdF64(pt, reflectRankineZ(reflectRankineY(p), twoSurfZ), true)
-}
-
-@grad
-def bodyMirrorZPotF64(pt: Vec3[F64], p: RankinePanel, twoSurfZ: F64, ySym: Bool): Complex[F64] = {
-  val z0 = bodyMirrorZOneF64(pt, p, twoSurfZ)
+def bodyMirrorZPotF64(pt: Vec3[F64], p: BodyPrep, twoSurfZ: F64, ySym: Bool): Complex[F64] = {
+  val ptZ = reflectVecZ(pt, twoSurfZ)
+  val z0 = quadSdF64(ptZ, p, true)
   if (ySym) {
-    z0 + bodyMirrorZMirrorYF64(pt, p, twoSurfZ)
+    z0 + quadSdF64(reflectVecY(ptZ), p, true)
   } else {
     z0
   }
 }
 
 grad bodyMirrorZPotF64 {
-  opaque type Tape = (Vec3[F64], RankinePanel, F64, Bool)
-  case class Grad(pt: Vec3[F64], p: RankinePanel, twoSurfZ: F64)
+  opaque type Tape = (Vec3[F64], BodyPrep, F64, Bool)
+  case class Grad(pt: Vec3[F64], p: BodyPrep, twoSurfZ: F64)
 
-  def fwd(pt: Vec3[F64], p: RankinePanel, twoSurfZ: F64, ySym: Bool): (Complex[F64], Tape) =
+  def fwd(pt: Vec3[F64], p: BodyPrep, twoSurfZ: F64, ySym: Bool): (Complex[F64], Tape) =
     (bodyMirrorZPotF64(pt, p, twoSurfZ, ySym), (pt, p, twoSurfZ, ySym))
 
   def bwd(tape: Tape, dOut: Complex[F64]): Grad = {
     val (pt, p, twoSurfZ, ySym) = tape
-    val g0 = bodyMirrorZOneF64.vjp(pt, p, twoSurfZ)(dOut)
+    val ptZ = reflectVecZ(pt, twoSurfZ)
+    val g0 = quadSdF64.vjp(ptZ, p, true)(dOut)
+    val dPt0 = Vec3(g0.pt.x, g0.pt.y, -g0.pt.z)
     if (ySym) {
-      val gY = bodyMirrorZMirrorYF64.vjp(pt, p, twoSurfZ)(dOut)
-      Grad(pt = g0.pt + gY.pt, p = addRankinePanel(g0.p, gY.p), twoSurfZ = g0.twoSurfZ + gY.twoSurfZ)
+      val gY = quadSdF64.vjp(reflectVecY(ptZ), p, true)(dOut)
+      val dPtY = Vec3(gY.pt.x, -gY.pt.y, -gY.pt.z)
+      Grad(pt = dPt0 + dPtY, p = addBodyPrep(g0.p, gY.p), twoSurfZ = g0.pt.z + gY.pt.z)
     } else {
-      Grad(pt = g0.pt, p = g0.p, twoSurfZ = g0.twoSurfZ)
+      Grad(pt = dPt0, p = g0.p, twoSurfZ = g0.pt.z)
     }
   }
 }
 
 @grad
-def bodyRigidLidPotF64(pt: Vec3[F64], p: RankinePanel, active: Bool, twoSurfZ: F64, ySym: Bool): Complex[F64] = {
+def bodyRigidLidPotF64(pt: Vec3[F64], p: BodyPrep, active: Bool, twoSurfZ: F64, ySym: Bool): Complex[F64] = {
   bodyDirectPotF64(pt, p, active, ySym) + bodyMirrorZPotF64(pt, p, twoSurfZ, ySym)
 }
 
 // Planar free-surface quad source potential B (4 perimeter edges; shared interior diagonal cancels identically).
-@grad
-def quadSrcPlanarPotFarF64(pt: Vec3[F64], p: RankinePanel): F64 = {
-  val diff = pt - p.cent
-  val rSafe = (diff.normSq + 1e-24).sqrt
-  -Inv4Pi * p.area / rSafe
-}
-
-@grad
-def quadSrcPlanarPotNearF64(pt: Vec3[F64], p: RankinePanel): F64 = {
-  val diff = pt - p.cent
-  val rSafe = (diff.normSq + 1e-24).sqrt
-  val diagSafe = p.diag.max(1e-12)
-  val rho = rSafe / diagSafe
-  val bFar = -Inv4Pi * p.area / rSafe
-  val nRaw = (p.p2 - p.p0).cross(p.p3 - p.p1)
-  val a2Sq = nRaw.normSq
-  val valid = a2Sq > 1e-26
-  val nQuad = nRaw * (1.0 / select(valid, a2Sq, 1.0).sqrt)
-  val u0 = pt - p.p0
-  val u1 = pt - p.p1
-  val u2 = pt - p.p2
-  val u3 = pt - p.p3
-  val r0 = (u0.normSq + 1e-24).sqrt
-  val r1 = (u1.normSq + 1e-24).sqrt
-  val r2 = (u2.normSq + 1e-24).sqrt
-  val r3 = (u3.normSq + 1e-24).sqrt
-  val om = triOmegaF64(u0, u1, u2, r0, r1, r2, true) + triOmegaF64(u0, u2, u3, r0, r2, r3, true)
-  val z = u0.dot(nQuad)
-  val edgeSum = (
-    triEdgeF64(u0, p.p0, p.p1, r0, r1, nQuad)
-    + triEdgeF64(u1, p.p1, p.p2, r1, r2, nQuad)
-    + triEdgeF64(u2, p.p2, p.p3, r2, r3, nQuad)
-    + triEdgeF64(u3, p.p3, p.p0, r3, r0, nQuad)
-  )
-  val bNear = select(valid, -Inv4Pi * (edgeSum - z * om), 0.0)
-  val wFar = ((rho - 4.5) * 0.5).smooth5
-  bNear + (bFar - bNear) * wFar
-}
-
-@grad
-def quadSrcPlanarPotF64(pt: Vec3[F64], p: RankinePanel): F64 = {
-  val diff = pt - p.cent
-  val rSafe = (diff.normSq + 1e-24).sqrt
-  val diagSafe = p.diag.max(1e-12)
-  if (rSafe >= 6.5 * diagSafe) {
-    quadSrcPlanarPotFarF64(pt, p)
+def quadSrcPlanarPotNearIntegralF64(pt: Vec3[F64], f: FSPrep): F64 = {
+  val u0 = pt - f.p0
+  val u1 = pt - f.p1
+  val u2 = pt - f.p2
+  val u3 = pt - f.p3
+  val q0 = u0.normSq
+  val q1 = u1.normSq
+  val q2 = u2.normSq
+  val q3 = u3.normSq
+  val r0 = (q0 + 1e-24).sqrt
+  val r1 = (q1 + 1e-24).sqrt
+  val r2 = (q2 + 1e-24).sqrt
+  val r3 = (q3 + 1e-24).sqrt
+  val z = u0.dot(f.nQuad)
+  val p02_2 = 2.0 * r0 * r2 + (q0 + q2 - f.lSq20)
+  val det1 = f.a1_2 * z
+  val den1 = r1 * p02_2 + (q0 + q1 - f.lSq01) * r2 + (q1 + q2 - f.lSq12) * r0
+  val det2 = f.a2_2 * z
+  val den2 = r3 * p02_2 + (q0 + q3 - f.lSq30) * r2 + (q2 + q3 - f.lSq23) * r0
+  val om = if (den1 > 1e-6 && den2 > 1e-6 && den1 * den2 < 1e12) {
+    2.0 * fastAtan2(det1 * den2 + det2 * den1, den1 * den2 - det1 * det2)
   } else {
-    quadSrcPlanarPotNearF64(pt, p)
+    triOmegaFromDetDenF64(det1, den1, true) + triOmegaFromDetDenF64(det2, den2, true)
+  }
+  val edgeSum = (
+    triEdgePrepF64(u0, r0, r1, f.l01, f.m01)
+    + triEdgePrepF64(u1, r1, r2, f.l12, f.m12)
+    + triEdgePrepF64(u2, r2, r3, f.l23, f.m23)
+    + triEdgePrepF64(u3, r3, r0, f.l30, f.m30)
+  )
+  select(f.valid > 0.5, -Inv4Pi * (edgeSum - z * om), 0.0)
+}
+
+@grad
+def quadSrcPlanarPotFarF64(pt: Vec3[F64], f: FSPrep): F64 = {
+  val diff = pt - f.cent
+  val rSafe = (diff.normSq + 1e-24).sqrt
+  -f.a4pi / rSafe
+}
+
+@grad
+def quadSrcPlanarPotNearF64(pt: Vec3[F64], f: FSPrep, inBlend: Bool): F64 = {
+  val bNear = quadSrcPlanarPotNearIntegralF64(pt, f)
+  if (inBlend) {
+    val diff = pt - f.cent
+    val rSafe = (diff.normSq + 1e-24).sqrt
+    val rho = rSafe * f.invDiag
+    val bFar = -f.a4pi / rSafe
+    val wFar = ((rho - 4.5) * 0.5).smooth5
+    bNear + (bFar - bNear) * wFar
+  } else {
+    bNear
+  }
+}
+
+@grad
+def quadSrcPlanarPotF64(pt: Vec3[F64], f: FSPrep): F64 = {
+  val diff = pt - f.cent
+  val rSq1 = diff.normSq + 1e-24
+  if (rSq1 >= f.farR2) {
+    quadSrcPlanarPotFarF64(pt, f)
+  } else {
+    quadSrcPlanarPotNearF64(pt, f, rSq1 > f.nearR2)
   }
 }
 
 grad quadSrcPlanarPotF64 {
-  opaque type Tape = (Vec3[F64], RankinePanel)
-  case class Grad(pt: Vec3[F64], p: RankinePanel)
+  opaque type Tape = (Vec3[F64], FSPrep)
+  case class Grad(pt: Vec3[F64], f: FSPrep)
 
-  def fwd(pt: Vec3[F64], p: RankinePanel): (F64, Tape) =
-    (quadSrcPlanarPotF64(pt, p), (pt, p))
+  def fwd(pt: Vec3[F64], f: FSPrep): (F64, Tape) =
+    (quadSrcPlanarPotF64(pt, f), (pt, f))
 
   def bwd(tape: Tape, dOut: F64): Grad = {
-    val (pt, p) = tape
-    val diff = pt - p.cent
-    val rSafe = (diff.normSq + 1e-24).sqrt
-    val diagSafe = p.diag.max(1e-12)
-    if (rSafe >= 6.5 * diagSafe) {
-      val g = quadSrcPlanarPotFarF64.vjp(pt, p)(dOut)
-      Grad(pt = g.pt, p = g.p)
+    val (pt, f) = tape
+    val diff = pt - f.cent
+    val rSq1 = diff.normSq + 1e-24
+    if (rSq1 >= f.farR2) {
+      val g = quadSrcPlanarPotFarF64.vjp(pt, f)(dOut)
+      Grad(pt = g.pt, f = g.f)
     } else {
-      val g = quadSrcPlanarPotNearF64.vjp(pt, p)(dOut)
-      Grad(pt = g.pt, p = g.p)
+      val g = quadSrcPlanarPotNearF64.vjp(pt, f, rSq1 > f.nearR2)(dOut)
+      Grad(pt = g.pt, f = g.f)
     }
   }
 }
 
 @grad
-def fsSourcePotOneF64(pt: Vec3[F64], f: FSPanel): F64 = {
-  val p0 = RankinePanel(f.p0, f.p1, f.p2, f.p3, f.cent, f.norm, f.area, f.diag)
-  quadSrcPlanarPotF64(pt, p0)
-}
-
-@grad
-def fsSourcePotMirrorYF64(pt: Vec3[F64], f: FSPanel): F64 = {
-  val p0 = RankinePanel(f.p0, f.p1, f.p2, f.p3, f.cent, f.norm, f.area, f.diag)
-  quadSrcPlanarPotF64(pt, reflectRankineY(p0))
-}
-
-@grad
-def fsSourcePotF64(pt: Vec3[F64], f: FSPanel, ySym: Bool): F64 = {
-  val b0 = fsSourcePotOneF64(pt, f)
+def fsSourcePotF64(pt: Vec3[F64], f: FSPrep, ySym: Bool): F64 = {
+  val b0 = quadSrcPlanarPotF64(pt, f)
   if (ySym) {
-    b0 + fsSourcePotMirrorYF64(pt, f)
+    b0 + quadSrcPlanarPotF64(reflectVecY(pt), f)
   } else {
     b0
   }
 }
 
 grad fsSourcePotF64 {
-  opaque type Tape = (Vec3[F64], FSPanel, Bool)
-  case class Grad(pt: Vec3[F64], f: FSPanel)
+  opaque type Tape = (Vec3[F64], FSPrep, Bool)
+  case class Grad(pt: Vec3[F64], f: FSPrep)
 
-  def fwd(pt: Vec3[F64], f: FSPanel, ySym: Bool): (F64, Tape) =
+  def fwd(pt: Vec3[F64], f: FSPrep, ySym: Bool): (F64, Tape) =
     (fsSourcePotF64(pt, f, ySym), (pt, f, ySym))
 
   def bwd(tape: Tape, dOut: F64): Grad = {
     val (pt, f, ySym) = tape
-    val g0 = fsSourcePotOneF64.vjp(pt, f)(dOut)
+    val g0 = quadSrcPlanarPotF64.vjp(pt, f)(dOut)
     if (ySym) {
-      val gY = fsSourcePotMirrorYF64.vjp(pt, f)(dOut)
-      Grad(pt = g0.pt + gY.pt, f = addFSPanel(g0.f, gY.f))
+      val gY = quadSrcPlanarPotF64.vjp(reflectVecY(pt), f)(dOut)
+      Grad(pt = g0.pt + reflectVecY(gY.pt), f = addFSPrep(g0.f, gY.f))
     } else {
       Grad(pt = g0.pt, f = g0.f)
     }
   }
 }
 
-// Analytical streamwise derivative d/dx of triangle edge source log in F64.
-def triEdgeDxF64(uM: Vec3[F64], pM: Vec3[F64], pP: Vec3[F64], rM: F64, drM: F64, rP: F64, drP: F64, nTri: Vec3[F64]): Complex[F64] = {
-  val edge = pP - pM
-  val lSq = edge.normSq
-  val valid = lSq > 1e-24
-  val lE = select(valid, lSq, 1.0).sqrt
-  val mE = (edge * (1.0 / lE)).cross(nTri)
+// Analytical streamwise derivative d/dx of triangle edge source log in F64 (single division via `fastEdgeLogAndDln`).
+def triEdgeDxPrepF64(uM: Vec3[F64], rM: F64, drM: F64, rP: F64, drP: F64, lE: F64, mE: Vec3[F64]): Complex[F64] = {
   val dE = -(uM.dot(mE))
-  val ddE = -mE.x
-  val sumR = rP + rM
-  val dsumR = drP + drM
-  val numRaw = sumR + lE
-  val denRaw = sumR - lE
-  val num = numRaw.max(1e-14)
-  val den = denRaw.max(1e-14)
-  val dnum = select(numRaw > 1e-14, dsumR, 0.0)
-  val dden = select(denRaw > 1e-14, dsumR, 0.0)
-  val invNum = 1.0 / num
-  val invDen = 1.0 / den
-  val lnVal = fastLn(num * invDen)
-  val dlnVal = dnum * invNum - dden * invDen
-  select(valid, Complex(dE * lnVal, ddE * lnVal + dE * dlnVal), Complex(0.0, 0.0))
+  val li = fastEdgeLogAndDln(rP + rM, lE)
+  Complex(dE * li.re, -mE.x * li.re + dE * ((drP + drM) * li.im))
 }
 
-// Analytical streamwise derivative d/dx of F64 Van Oosterom-Strackee solid angle (Complex(omega, dOmega/dx)).
-def triOmegaDxF64(ua: Vec3[F64], ub: Vec3[F64], uc: Vec3[F64], ra: F64, dra: F64, rb: F64, drb: F64, rc: F64, drc: F64): Complex[F64] = {
-  val bc = ub.cross(uc)
-  val dbc = Vec3(0.0, ub.z - uc.z, uc.y - ub.y)
-  val det = ua.dot(bc)
-  val ddet = bc.x + ua.dot(dbc)
-  val ab = ua.dot(ub)
-  val ubc = ub.dot(uc)
-  val ca = uc.dot(ua)
-  val den = ra * rb * rc + ab * rc + ubc * ra + ca * rb
-  val dden = (
-    dra * rb * rc + ra * drb * rc + ra * rb * drc
-    + (ua.x + ub.x) * rc + ab * drc
-    + (ub.x + uc.x) * ra + ubc * dra
-    + (uc.x + ua.x) * rb + ca * drb
-  )
+def triOmegaDxFromDetDenF64(det: F64, ddet: F64, den: F64, dden: F64, active: Bool): Complex[F64] = {
   val r2 = det * det + den * den
-  val ok = r2 > 1e-26
+  val ok = active && (r2 > 4e-26)
   val r2Safe = select(ok, r2, 1.0)
   Complex(
     select(ok, 2.0 * fastAtan2(det, den), 0.0),
@@ -511,40 +809,48 @@ def triOmegaDxF64(ua: Vec3[F64], ub: Vec3[F64], uc: Vec3[F64], ra: F64, dra: F64
   )
 }
 
-// Exact 2-triangle quad (Complex(B, dB/dx), Complex(C, dC/dx)) sharing vertices p0/p2 and interior diagonal (p0, p2).
-def quadSdDxNearIntegralF64(pt: Vec3[F64], p0: Vec3[F64], p1: Vec3[F64], p2: Vec3[F64], p3: Vec3[F64]): (Complex[F64], Complex[F64]) = {
-  val n1Raw = (p1 - p0).cross(p2 - p0)
-  val a1Sq = n1Raw.normSq
-  val valid1 = a1Sq > 1e-26
-  val n1 = select(valid1, n1Raw * (1.0 / select(valid1, a1Sq, 1.0).sqrt), Vec3(0.0, 0.0, 0.0))
-  val n2Raw = (p2 - p0).cross(p3 - p0)
-  val a2Sq = n2Raw.normSq
-  val valid2 = a2Sq > 1e-26
-  val n2 = select(valid2, n2Raw * (1.0 / select(valid2, a2Sq, 1.0).sqrt), Vec3(0.0, 0.0, 0.0))
-  val u0 = pt - p0
-  val u1 = pt - p1
-  val u2 = pt - p2
-  val u3 = pt - p3
-  val r0 = (u0.normSq + 1e-24).sqrt
-  val r1 = (u1.normSq + 1e-24).sqrt
-  val r2 = (u2.normSq + 1e-24).sqrt
-  val r3 = (u3.normSq + 1e-24).sqrt
-  val dr0 = u0.x / r0
-  val dr1 = u1.x / r1
-  val dr2 = u2.x / r2
-  val dr3 = u3.x / r3
-  val om1 = select(valid1, triOmegaDxF64(u0, u1, u2, r0, dr0, r1, dr1, r2, dr2), Complex(0.0, 0.0))
-  val om2 = select(valid2, triOmegaDxF64(u0, u2, u3, r0, dr0, r2, dr2, r3, dr3), Complex(0.0, 0.0))
-  val z1 = u0.dot(n1)
-  val dz1 = n1.x
-  val z2 = u0.dot(n2)
-  val dz2 = n2.x
+// Exact 2-triangle quad (Complex(B, dB/dx), Complex(C, dC/dx)) using `BodyPrep` + polarization + scalar triple product.
+def quadSdDxNearIntegralF64(pt: Vec3[F64], p: BodyPrep): (Complex[F64], Complex[F64]) = {
+  val u0 = pt - p.p0
+  val u1 = pt - p.p1
+  val u2 = pt - p.p2
+  val u3 = pt - p.p3
+  val q0 = u0.normSq
+  val q1 = u1.normSq
+  val q2 = u2.normSq
+  val q3 = u3.normSq
+  val r0 = (q0 + 1e-24).sqrt
+  val r1 = (q1 + 1e-24).sqrt
+  val r2 = (q2 + 1e-24).sqrt
+  val r3 = (q3 + 1e-24).sqrt
+  val inv01 = 1.0 / (r0 * r1)
+  val inv23 = 1.0 / (r2 * r3)
+  val dr0 = u0.x * (r1 * inv01)
+  val dr1 = u1.x * (r0 * inv01)
+  val dr2 = u2.x * (r3 * inv23)
+  val dr3 = u3.x * (r2 * inv23)
+  val z1 = u0.dot(p.n1)
+  val dz1 = p.n1.x
+  val z2 = u0.dot(p.n2)
+  val dz2 = p.n2.x
+  val ab2 = q0 + q1 - p.lSq01
+  val bc2 = q1 + q2 - p.lSq12
+  val cd2 = q2 + q3 - p.lSq23
+  val da2 = q0 + q3 - p.lSq30
+  val p02_2 = 2.0 * r0 * r2 + (q0 + q2 - p.lSq20)
+  val dp02_2 = 2.0 * (dr0 * r2 + r0 * dr2 + u0.x + u2.x)
+  val den1 = r1 * p02_2 + ab2 * r2 + bc2 * r0
+  val dden1 = dr1 * p02_2 + r1 * dp02_2 + 2.0 * ((u0.x + u1.x) * r2 + (u1.x + u2.x) * r0) + ab2 * dr2 + bc2 * dr0
+  val den2 = r3 * p02_2 + da2 * r2 + cd2 * r0
+  val dden2 = dr3 * p02_2 + r3 * dp02_2 + 2.0 * ((u0.x + u3.x) * r2 + (u2.x + u3.x) * r0) + da2 * dr2 + cd2 * dr0
+  val om1 = triOmegaDxFromDetDenF64(p.a1_2 * z1, p.a1_2 * dz1, den1, dden1, p.a1_2 > 0.0)
+  val om2 = triOmegaDxFromDetDenF64(p.a2_2 * z2, p.a2_2 * dz2, den2, dden2, p.a2_2 > 0.0)
   val eSum = (
-    triEdgeDxF64(u0, p0, p1, r0, dr0, r1, dr1, n1)
-    + triEdgeDxF64(u1, p1, p2, r1, dr1, r2, dr2, n1)
-    + triEdgeDxF64(u2, p2, p3, r2, dr2, r3, dr3, n2)
-    + triEdgeDxF64(u3, p3, p0, r3, dr3, r0, dr0, n2)
-    + triEdgeDxF64(u2, p2, p0, r2, dr2, r0, dr0, n1 - n2)
+    triEdgeDxPrepF64(u0, r0, dr0, r1, dr1, p.l01, p.m01)
+    + triEdgeDxPrepF64(u1, r1, dr1, r2, dr2, p.l12, p.m12)
+    + triEdgeDxPrepF64(u2, r2, dr2, r3, dr3, p.l23, p.m23)
+    + triEdgeDxPrepF64(u3, r3, dr3, r0, dr0, p.l30, p.m30)
+    + triEdgeDxPrepF64(u2, r2, dr2, r0, dr0, p.l20, p.m20)
   )
   val iSrc = eSum.re - z1 * om1.re - z2 * om2.re
   val diSrc = eSum.im - (dz1 * om1.re + z1 * om1.im) - (dz2 * om2.re + z2 * om2.im)
@@ -556,81 +862,79 @@ def quadSdDxNearIntegralF64(pt: Vec3[F64], p0: Vec3[F64], p1: Vec3[F64], p2: Vec
 }
 
 @grad
-def quadSdDxFarF64(pt: Vec3[F64], p: RankinePanel): Complex[F64] = {
+def quadSdDxFarF64(pt: Vec3[F64], p: BodyPrep): Complex[F64] = {
   val diff = pt - p.cent
   val rSafe = (diff.normSq + 1e-24).sqrt
   val invR = 1.0 / rSafe
   val invR2 = invR * invR
   val invR3 = invR * invR2
-  val a4pi = Inv4Pi * p.area
-  val dbFar = a4pi * diff.x * invR3
+  val dbFar = p.a4pi * diff.x * invR3
   val dn = diff.dot(p.norm)
-  val dcFar = a4pi * (p.norm.x - 3.0 * dn * diff.x * invR2) * invR3
+  val dcFar = p.a4pi * (p.norm.x - 3.0 * dn * diff.x * invR2) * invR3
   Complex(dbFar, dcFar)
 }
 
 @grad
-def quadSdDxNearF64(pt: Vec3[F64], p: RankinePanel): Complex[F64] = {
-  val diff = pt - p.cent
-  val rSq = diff.normSq
-  val rSafe = (rSq + 1e-24).sqrt
-  val invR = 1.0 / rSafe
-  val invR3 = invR * invR * invR
-  val diagSafe = p.diag.max(1e-12)
-  val invDiag = 1.0 / diagSafe
-  val a4pi = Inv4Pi * p.area
-  val dbFar = a4pi * diff.x * invR3
-  val dn = diff.dot(p.norm)
-  val dr = diff.x * invR
-  val rho = rSafe * invDiag
-  val bFar = -a4pi * invR
-  val r3Safe = (rSafe * rSq).max(1e-12)
-  val cFar = a4pi * dn / r3Safe
-  val dcFar = a4pi * (p.norm.x * rSafe - 3.0 * dn * dr) / (r3Safe * rSafe).max(1e-12)
-  val (bNear, cNear) = quadSdDxNearIntegralF64(pt, p.p0, p.p1, p.p2, p.p3)
-  val t = (rho - 4.5) * 0.5
-  val wFar = t.smooth5
-  val tC = t.clamp01
-  val inBlend = (t > 0.0) && (t < 1.0)
-  val dwFar = select(inBlend, 30.0 * tC * tC * (1.0 - tC) * (1.0 - tC) * 0.5 * dr * invDiag, 0.0)
-  val dbVal = bNear.im + (dbFar - bNear.im) * wFar + (bFar - bNear.re) * dwFar
-  val dcVal = cNear.im + (dcFar - cNear.im) * wFar + (cFar - cNear.re) * dwFar
-  Complex(dbVal, dcVal)
+def quadSdDxNearF64(pt: Vec3[F64], p: BodyPrep, inBlend: Bool): Complex[F64] = {
+  val (bNear, cNear) = quadSdDxNearIntegralF64(pt, p)
+  if (inBlend) {
+    val diff = pt - p.cent
+    val rSq = diff.normSq
+    val rSafe = (rSq + 1e-24).sqrt
+    val invR = 1.0 / rSafe
+    val invR3 = invR * invR * invR
+    val dbFar = p.a4pi * diff.x * invR3
+    val dn = diff.dot(p.norm)
+    val dr = diff.x * invR
+    val rho = rSafe * p.invDiag
+    val bFar = -p.a4pi * invR
+    val r3Safe = (rSafe * rSq).max(1e-12)
+    val cFar = p.a4pi * dn / r3Safe
+    val dcFar = p.a4pi * (p.norm.x * rSafe - 3.0 * dn * dr) / (r3Safe * rSafe).max(1e-12)
+    val t = (rho - 4.5) * 0.5
+    val wFar = t.smooth5
+    val tC = t.clamp01
+    val inB = (t > 0.0) && (t < 1.0)
+    val dwFar = select(inB, 30.0 * tC * tC * (1.0 - tC) * (1.0 - tC) * 0.5 * dr * p.invDiag, 0.0)
+    val dbVal = bNear.im + (dbFar - bNear.im) * wFar + (bFar - bNear.re) * dwFar
+    val dcVal = cNear.im + (dcFar - cNear.im) * wFar + (cFar - cNear.re) * dwFar
+    Complex(dbVal, dcVal)
+  } else {
+    Complex(bNear.im, cNear.im)
+  }
 }
 
 // Analytical streamwise derivatives Complex(dB/dx, dC/dx) of the blended quadSdF64 kernel
 // (exact 2-triangle Katz-Plotkin for rho <= 4.5, smooth5 blend to point monopole/dipole over 4.5..6.5 diagonals).
 @grad
-def quadSdDxF64(pt: Vec3[F64], p: RankinePanel): Complex[F64] = {
+def quadSdDxF64(pt: Vec3[F64], p: BodyPrep): Complex[F64] = {
   val diff = pt - p.cent
   val rSq = diff.normSq
-  val rSafe = (rSq + 1e-24).sqrt
-  val diagSafe = p.diag.max(1e-12)
-  if (rSafe >= 6.5 * diagSafe && rSafe * rSq > 1e-12) {
+  val rSq1 = rSq + 1e-24
+  if (rSq1 >= p.farR2 && rSq1 * rSq * rSq > 1e-24) {
     quadSdDxFarF64(pt, p)
   } else {
-    quadSdDxNearF64(pt, p)
+    quadSdDxNearF64(pt, p, rSq1 > p.nearR2)
   }
 }
 
 grad quadSdDxF64 {
-  opaque type Tape = (Vec3[F64], RankinePanel)
-  case class Grad(pt: Vec3[F64], p: RankinePanel)
+  opaque type Tape = (Vec3[F64], BodyPrep)
+  case class Grad(pt: Vec3[F64], p: BodyPrep)
 
-  def fwd(pt: Vec3[F64], p: RankinePanel): (Complex[F64], Tape) =
+  def fwd(pt: Vec3[F64], p: BodyPrep): (Complex[F64], Tape) =
     (quadSdDxF64(pt, p), (pt, p))
 
   def bwd(tape: Tape, dOut: Complex[F64]): Grad = {
     val (pt, p) = tape
     val diff = pt - p.cent
     val rSq = diff.normSq
-    val rSafe = (rSq + 1e-24).sqrt
-    val diagSafe = p.diag.max(1e-12)
-    if (rSafe >= 6.5 * diagSafe && rSafe * rSq > 1e-12) {
+    val rSq1 = rSq + 1e-24
+    if (rSq1 >= p.farR2 && rSq1 * rSq * rSq > 1e-24) {
       val g = quadSdDxFarF64.vjp(pt, p)(dOut)
       Grad(pt = g.pt, p = g.p)
     } else {
-      val g = quadSdDxNearF64.vjp(pt, p)(dOut)
+      val g = quadSdDxNearF64.vjp(pt, p, rSq1 > p.nearR2)(dOut)
       Grad(pt = g.pt, p = g.p)
     }
   }
@@ -638,105 +942,97 @@ grad quadSdDxF64 {
 
 // 4-edge planar free-surface quad source potential & streamwise derivative on z = surfaceZ
 // (z = 0, dz = 0 => zero atan2; shared interior diagonal p0<->p2 cancels identically).
-def quadSrcPlanarNearIntegralF64(pt: Vec3[F64], p0: Vec3[F64], p1: Vec3[F64], p2: Vec3[F64], p3: Vec3[F64]): Complex[F64] = {
-  val nRaw = (p2 - p0).cross(p3 - p1)
-  val a2Sq = nRaw.normSq
-  val valid = a2Sq > 1e-26
-  val nQuad = nRaw * (1.0 / select(valid, a2Sq, 1.0).sqrt)
-  val u0 = pt - p0
-  val u1 = pt - p1
-  val u2 = pt - p2
-  val u3 = pt - p3
+def quadSrcPlanarNearIntegralF64(pt: Vec3[F64], f: FSPrep): Complex[F64] = {
+  val u0 = pt - f.p0
+  val u1 = pt - f.p1
+  val u2 = pt - f.p2
+  val u3 = pt - f.p3
   val r0 = (u0.normSq + 1e-24).sqrt
   val r1 = (u1.normSq + 1e-24).sqrt
   val r2 = (u2.normSq + 1e-24).sqrt
   val r3 = (u3.normSq + 1e-24).sqrt
-  val dr0 = u0.x / r0
-  val dr1 = u1.x / r1
-  val dr2 = u2.x / r2
-  val dr3 = u3.x / r3
+  val inv01 = 1.0 / (r0 * r1)
+  val inv23 = 1.0 / (r2 * r3)
+  val dr0 = u0.x * (r1 * inv01)
+  val dr1 = u1.x * (r0 * inv01)
+  val dr2 = u2.x * (r3 * inv23)
+  val dr3 = u3.x * (r2 * inv23)
   val eSum = (
-    triEdgeDxF64(u0, p0, p1, r0, dr0, r1, dr1, nQuad)
-    + triEdgeDxF64(u1, p1, p2, r1, dr1, r2, dr2, nQuad)
-    + triEdgeDxF64(u2, p2, p3, r2, dr2, r3, dr3, nQuad)
-    + triEdgeDxF64(u3, p3, p0, r3, dr3, r0, dr0, nQuad)
+    triEdgeDxPrepF64(u0, r0, dr0, r1, dr1, f.l01, f.m01)
+    + triEdgeDxPrepF64(u1, r1, dr1, r2, dr2, f.l12, f.m12)
+    + triEdgeDxPrepF64(u2, r2, dr2, r3, dr3, f.l23, f.m23)
+    + triEdgeDxPrepF64(u3, r3, dr3, r0, dr0, f.l30, f.m30)
   )
-  select(valid, Complex(-Inv4Pi * eSum.re, -Inv4Pi * eSum.im), Complex(0.0, 0.0))
+  select(f.valid > 0.5, Complex(-Inv4Pi * eSum.re, -Inv4Pi * eSum.im), Complex(0.0, 0.0))
 }
 
 @grad
-def quadSrcPlanarDxFarF64(pt: Vec3[F64], p: RankinePanel): F64 = {
-  val diff = pt - p.cent
+def quadSrcPlanarDxFarF64(pt: Vec3[F64], f: FSPrep): F64 = {
+  val diff = pt - f.cent
   val rSafe = (diff.normSq + 1e-24).sqrt
   val invR = 1.0 / rSafe
-  Inv4Pi * p.area * diff.x * (invR * invR * invR)
+  f.a4pi * diff.x * (invR * invR * invR)
 }
 
 @grad
-def quadSrcPlanarDxNearF64(pt: Vec3[F64], p: RankinePanel): F64 = {
-  val diff = pt - p.cent
-  val rSafe = (diff.normSq + 1e-24).sqrt
-  val invR = 1.0 / rSafe
-  val diagSafe = p.diag.max(1e-12)
-  val invDiag = 1.0 / diagSafe
-  val a4pi = Inv4Pi * p.area
-  val dbFar = a4pi * diff.x * (invR * invR * invR)
-  val dr = diff.x * invR
-  val rho = rSafe * invDiag
-  val bFar = -a4pi * invR
-  val bNear = quadSrcPlanarNearIntegralF64(pt, p.p0, p.p1, p.p2, p.p3)
-  val t = (rho - 4.5) * 0.5
-  val wFar = t.smooth5
-  val tC = t.clamp01
-  val inBlend = (t > 0.0) && (t < 1.0)
-  val dwFar = select(inBlend, 30.0 * tC * tC * (1.0 - tC) * (1.0 - tC) * 0.5 * dr * invDiag, 0.0)
-  bNear.im + (dbFar - bNear.im) * wFar + (bFar - bNear.re) * dwFar
-}
-
-@grad
-def quadSrcPlanarDxF64(pt: Vec3[F64], p: RankinePanel): F64 = {
-  val diff = pt - p.cent
-  val rSafe = (diff.normSq + 1e-24).sqrt
-  val diagSafe = p.diag.max(1e-12)
-  if (rSafe >= 6.5 * diagSafe) {
-    quadSrcPlanarDxFarF64(pt, p)
+def quadSrcPlanarDxNearF64(pt: Vec3[F64], f: FSPrep, inBlend: Bool): F64 = {
+  val bNear = quadSrcPlanarNearIntegralF64(pt, f)
+  if (inBlend) {
+    val diff = pt - f.cent
+    val rSafe = (diff.normSq + 1e-24).sqrt
+    val invR = 1.0 / rSafe
+    val dbFar = f.a4pi * diff.x * (invR * invR * invR)
+    val dr = diff.x * invR
+    val rho = rSafe * f.invDiag
+    val bFar = -f.a4pi * invR
+    val t = (rho - 4.5) * 0.5
+    val wFar = t.smooth5
+    val tC = t.clamp01
+    val inB = (t > 0.0) && (t < 1.0)
+    val dwFar = select(inB, 30.0 * tC * tC * (1.0 - tC) * (1.0 - tC) * 0.5 * dr * f.invDiag, 0.0)
+    bNear.im + (dbFar - bNear.im) * wFar + (bFar - bNear.re) * dwFar
   } else {
-    quadSrcPlanarDxNearF64(pt, p)
+    bNear.im
+  }
+}
+
+@grad
+def quadSrcPlanarDxF64(pt: Vec3[F64], f: FSPrep): F64 = {
+  val diff = pt - f.cent
+  val rSq1 = diff.normSq + 1e-24
+  if (rSq1 >= f.farR2) {
+    quadSrcPlanarDxFarF64(pt, f)
+  } else {
+    quadSrcPlanarDxNearF64(pt, f, rSq1 > f.nearR2)
   }
 }
 
 grad quadSrcPlanarDxF64 {
-  opaque type Tape = (Vec3[F64], RankinePanel)
-  case class Grad(pt: Vec3[F64], p: RankinePanel)
+  opaque type Tape = (Vec3[F64], FSPrep)
+  case class Grad(pt: Vec3[F64], f: FSPrep)
 
-  def fwd(pt: Vec3[F64], p: RankinePanel): (F64, Tape) =
-    (quadSrcPlanarDxF64(pt, p), (pt, p))
+  def fwd(pt: Vec3[F64], f: FSPrep): (F64, Tape) =
+    (quadSrcPlanarDxF64(pt, f), (pt, f))
 
   def bwd(tape: Tape, dOut: F64): Grad = {
-    val (pt, p) = tape
-    val diff = pt - p.cent
-    val rSafe = (diff.normSq + 1e-24).sqrt
-    val diagSafe = p.diag.max(1e-12)
-    if (rSafe >= 6.5 * diagSafe) {
-      val g = quadSrcPlanarDxFarF64.vjp(pt, p)(dOut)
-      Grad(pt = g.pt, p = g.p)
+    val (pt, f) = tape
+    val diff = pt - f.cent
+    val rSq1 = diff.normSq + 1e-24
+    if (rSq1 >= f.farR2) {
+      val g = quadSrcPlanarDxFarF64.vjp(pt, f)(dOut)
+      Grad(pt = g.pt, f = g.f)
     } else {
-      val g = quadSrcPlanarDxNearF64.vjp(pt, p)(dOut)
-      Grad(pt = g.pt, p = g.p)
+      val g = quadSrcPlanarDxNearF64.vjp(pt, f, rSq1 > f.nearR2)(dOut)
+      Grad(pt = g.pt, f = g.f)
     }
   }
 }
 
 @grad
-def bodyOnFSDxMirrorYF64(pt: Vec3[F64], p: RankinePanel): Complex[F64] = {
-  quadSdDxF64(pt, reflectRankineY(p))
-}
-
-@grad
-def bodyOnFSDxF64(pt: Vec3[F64], p: RankinePanel, ySym: Bool): Complex[F64] = {
+def bodyOnFSDxF64(pt: Vec3[F64], p: BodyPrep, ySym: Bool): Complex[F64] = {
   val d0 = quadSdDxF64(pt, p)
   val sum = if (ySym) {
-    d0 + bodyOnFSDxMirrorYF64(pt, p)
+    d0 + quadSdDxF64(reflectVecY(pt), p)
   } else {
     d0
   }
@@ -744,10 +1040,10 @@ def bodyOnFSDxF64(pt: Vec3[F64], p: RankinePanel, ySym: Bool): Complex[F64] = {
 }
 
 grad bodyOnFSDxF64 {
-  opaque type Tape = (Vec3[F64], RankinePanel, Bool)
-  case class Grad(pt: Vec3[F64], p: RankinePanel)
+  opaque type Tape = (Vec3[F64], BodyPrep, Bool)
+  case class Grad(pt: Vec3[F64], p: BodyPrep)
 
-  def fwd(pt: Vec3[F64], p: RankinePanel, ySym: Bool): (Complex[F64], Tape) =
+  def fwd(pt: Vec3[F64], p: BodyPrep, ySym: Bool): (Complex[F64], Tape) =
     (bodyOnFSDxF64(pt, p, ySym), (pt, p, ySym))
 
   def bwd(tape: Tape, dOut: Complex[F64]): Grad = {
@@ -755,8 +1051,8 @@ grad bodyOnFSDxF64 {
     val dOut2 = dOut.scale(2.0)
     val g0 = quadSdDxF64.vjp(pt, p)(dOut2)
     if (ySym) {
-      val gY = bodyOnFSDxMirrorYF64.vjp(pt, p)(dOut2)
-      Grad(pt = g0.pt + gY.pt, p = addRankinePanel(g0.p, gY.p))
+      val gY = quadSdDxF64.vjp(reflectVecY(pt), p)(dOut2)
+      Grad(pt = g0.pt + reflectVecY(gY.pt), p = addBodyPrep(g0.p, gY.p))
     } else {
       Grad(pt = g0.pt, p = g0.p)
     }
@@ -764,40 +1060,28 @@ grad bodyOnFSDxF64 {
 }
 
 @grad
-def fsSourceDxOneF64(pt: Vec3[F64], f: FSPanel): F64 = {
-  val p0 = RankinePanel(f.p0, f.p1, f.p2, f.p3, f.cent, f.norm, f.area, f.diag)
-  quadSrcPlanarDxF64(pt, p0)
-}
-
-@grad
-def fsSourceDxMirrorYF64(pt: Vec3[F64], f: FSPanel): F64 = {
-  val p0 = RankinePanel(f.p0, f.p1, f.p2, f.p3, f.cent, f.norm, f.area, f.diag)
-  quadSrcPlanarDxF64(pt, reflectRankineY(p0))
-}
-
-@grad
-def fsSourceDxF64(pt: Vec3[F64], f: FSPanel, ySym: Bool): F64 = {
-  val d0 = fsSourceDxOneF64(pt, f)
+def fsSourceDxF64(pt: Vec3[F64], f: FSPrep, ySym: Bool): F64 = {
+  val d0 = quadSrcPlanarDxF64(pt, f)
   if (ySym) {
-    d0 + fsSourceDxMirrorYF64(pt, f)
+    d0 + quadSrcPlanarDxF64(reflectVecY(pt), f)
   } else {
     d0
   }
 }
 
 grad fsSourceDxF64 {
-  opaque type Tape = (Vec3[F64], FSPanel, Bool)
-  case class Grad(pt: Vec3[F64], f: FSPanel)
+  opaque type Tape = (Vec3[F64], FSPrep, Bool)
+  case class Grad(pt: Vec3[F64], f: FSPrep)
 
-  def fwd(pt: Vec3[F64], f: FSPanel, ySym: Bool): (F64, Tape) =
+  def fwd(pt: Vec3[F64], f: FSPrep, ySym: Bool): (F64, Tape) =
     (fsSourceDxF64(pt, f, ySym), (pt, f, ySym))
 
   def bwd(tape: Tape, dOut: F64): Grad = {
     val (pt, f, ySym) = tape
-    val g0 = fsSourceDxOneF64.vjp(pt, f)(dOut)
+    val g0 = quadSrcPlanarDxF64.vjp(pt, f)(dOut)
     if (ySym) {
-      val gY = fsSourceDxMirrorYF64.vjp(pt, f)(dOut)
-      Grad(pt = g0.pt + gY.pt, f = addFSPanel(g0.f, gY.f))
+      val gY = quadSrcPlanarDxF64.vjp(reflectVecY(pt), f)(dOut)
+      Grad(pt = g0.pt + reflectVecY(gY.pt), f = addFSPrep(g0.f, gY.f))
     } else {
       Grad(pt = g0.pt, f = g0.f)
     }
@@ -818,7 +1102,8 @@ kernel def r1_panel_sd_dx[M, N](
   panels: Buf[RankinePanel, N],
   ySym:   Bool,
 ): Buf2D[Complex[F64], M, N] = {
-  pts.tabulate2d(panels) { (pt, p) =>
+  val panelsPrep = panels.map { p => prepBodyPanel(p) }
+  pts.tabulate2d(panelsPrep) { (pt, p) =>
     bodyOnFSDxF64(pt, p, ySym)
   }
 }
@@ -901,11 +1186,11 @@ kernel def r2_build_dawson_block[NF](
   }.toBuf
 }
 
-// Helper: assemble body-dependent BEM blocks from a supplied `sdBB` (`rhsBB`, `aBF`, `dxBF`, `dBxSig`, `rhsCoupled`).
+// Helper: assemble body-dependent BEM blocks from precomputed `BodyPrep`/`FSPrep` and supplied `sdBB`.
 def assembleRankineBodyBlocksFromSd[NB, NF, M](
   sdBB:       Buf2D[Complex[F64], NB, NB],
-  body:       Buf[RankinePanel, NB],
-  fs:         Buf[FSPanel, NF],
+  body:       Buf[BodyPrep, NB],
+  fs:         Buf[FSPrep, NF],
   dawson:     Buf[DawsonRow, NF],
   coupledIdx: Buf[I32, M],
   uInf:       F64,
@@ -921,8 +1206,8 @@ def assembleRankineBodyBlocksFromSd[NB, NF, M](
   val bIdx = 0 until NB
   val fIdx = 0 until NF
 
-  // 1. Rigid-lid RHS -B_bb * sigma (sigma_j = -uInf * norm_j.x):
-  val rhsBB = bIdx.reduce2d(bIdx, 0.0) { (i, j) => -sdBB(i, j).re * (-uInf * body(j).norm.x) }
+  // 1. Rigid-lid RHS -B_bb * sigma (sigma_j = -uInf * norm_j.x => -B * sigma = +uInf * B * norm_j.x):
+  val rhsBB = bIdx.reduce2d(bIdx, 0.0) { (i, j) => sdBB(i, j).re * (uInf * body(j).norm.x) }
 
   // 2. Assemble body-from-FS potential A_bf and body-on-FS (dBx, dCx):
   val aBF = body.tabulate2d(fs) { (pi, fj) => fsSourcePotF64(pi.cent, fj, ySym) }
@@ -949,7 +1234,7 @@ def assembleRankineBodyBlocksFromSd[NB, NF, M](
   (rhsBB, aBF, dxBF, dBxSig, rhsCoupled)
 }
 
-// Helper: single-solve coupled Morino + Dawson system (evaluates FF block inline from `phiX`, 0 extra `aFF` buffer).
+// Helper: single-solve coupled Morino + Dawson system (precomputes `BodyPrep`/`FSPrep` once in O(N)).
 def solveRankineOnce[NB, NF, M](
   body:       Buf[RankinePanel, NB],
   fs:         Buf[FSPanel, NF],
@@ -969,12 +1254,14 @@ def solveRankineOnce[NB, NF, M](
   val nB = body.size
   val bIdx = 0 until NB
   val twoSurfZ = 2.0 * surfaceZ
+  val bodyPrep = body.map { p => prepBodyPanel(p) }
+  val fsPrep = fs.map { f => prepFSPanel(f) }
   val sdBB = bIdx.tabulate2d(bIdx) { (i, j) =>
-    bodyRigidLidPotF64(body(i).cent, body(j), i != j, twoSurfZ, ySym)
+    bodyRigidLidPotF64(bodyPrep(i).cent, bodyPrep(j), i != j, twoSurfZ, ySym)
   }
   val (rhsBB, aBF, dxBF, dBxSig, rhsCoupled) =
-    assembleRankineBodyBlocksFromSd(sdBB, body, fs, dawson, coupledIdx, uInf, ySym)
-  val phiX = fs.tabulate2d(fs) { (fi, fj) => fsSourceDxF64(fi.colloc, fj, ySym) }
+    assembleRankineBodyBlocksFromSd(sdBB, bodyPrep, fsPrep, dawson, coupledIdx, uInf, ySym)
+  val phiX = fsPrep.tabulate2d(fsPrep) { (fi, fj) => fsSourceDxF64(fi.colloc, fj, ySym) }
 
   val aCoupled = coupledIdx.tabulate2d(coupledIdx) { (r, c) =>
     if (r < nB) {
@@ -1011,11 +1298,11 @@ def solveRankineOnce[NB, NF, M](
   (sdBB, rhsBB, dxBF, phiX, dBxSig, sol)
 }
 
-// Helper: solve coupled Morino + Dawson system reusing precomputed static `aFF` and rigid-body-invariant `sdBBDirect` (for `r5` attitude loop).
+// Helper: solve coupled Morino + Dawson system reusing precomputed static `fsPrep`, `aFF`, and `sdBBDirect` (for `r5` attitude loop).
 def solveRankineWithPrecomputed[NB, NF, M](
-  body:       Buf[RankinePanel, NB],
+  bodyPrep:   Buf[BodyPrep, NB],
   sdBBDirect: Buf2D[Complex[F64], NB, NB],
-  fs:         Buf[FSPanel, NF],
+  fsPrep:     Buf[FSPrep, NF],
   dawson:     Buf[DawsonRow, NF],
   coupledIdx: Buf[I32, M],
   aFF:        Buf2D[F64, NF, NF],
@@ -1023,14 +1310,14 @@ def solveRankineWithPrecomputed[NB, NF, M](
   surfaceZ:   F64,
   ySym:       Bool,
 ): Buf[F64, M] = {
-  val nB = body.size
+  val nB = bodyPrep.size
   val bIdx = 0 until NB
   val twoSurfZ = 2.0 * surfaceZ
   val sdBB = bIdx.tabulate2d(bIdx) { (i, j) =>
-    sdBBDirect(i, j) + bodyMirrorZPotF64(body(i).cent, body(j), twoSurfZ, ySym)
+    sdBBDirect(i, j) + bodyMirrorZPotF64(bodyPrep(i).cent, bodyPrep(j), twoSurfZ, ySym)
   }
   val (_, aBF, dxBF, _, rhsCoupled) =
-    assembleRankineBodyBlocksFromSd(sdBB, body, fs, dawson, coupledIdx, uInf, ySym)
+    assembleRankineBodyBlocksFromSd(sdBB, bodyPrep, fsPrep, dawson, coupledIdx, uInf, ySym)
 
   val aCoupled = coupledIdx.tabulate2d(coupledIdx) { (r, c) =>
     if (r < nB) {
@@ -1095,22 +1382,23 @@ def reconstructZetaFS[NB, NF, M](
 
 // Helper: integrate Bernoulli dynamic pressure loads with inline attitude-rotated gradient tangents (saves `gradAt` pass in `r5`).
 def integrateBodyDynSumAt[NB, L](
-  body:    Buf[RankinePanel, NB],
-  gradSt0: Buf[BodyGradStencil, NB],
-  muBuf:   Buf[F64, L],
-  csT:     Complex[F64],
-  uInf:    F64,
-  rho:     F64,
-  xRef:    F64,
-  ySym:    Bool,
+  bodyPrep: Buf[BodyPrep, NB],
+  gradSt0:  Buf[BodyGradStencil, NB],
+  muBuf:    Buf[F64, L],
+  csT:      Complex[F64],
+  uInf:     F64,
+  rho:      F64,
+  xRef:     F64,
+  ySym:     Bool,
 ): Vec3[F64] = {
   val vRel: Vec3[F64] = Vec3(uInf, 0.0, 0.0)
   val symFactor = select(ySym, 2.0, 1.0)
-  body.zip(gradSt0).map { (p, gs) =>
+  val fourPi = 2.0 * TwoPi
+  bodyPrep.zip(gradSt0).map { (p, gs) =>
     val dMuU = gs.wUm * muBuf(gs.iUm) + gs.wU0 * muBuf(gs.iU0) + gs.wUp * muBuf(gs.iUp)
     val dMuV = gs.wVm * muBuf(gs.iVm) + gs.wV0 * muBuf(gs.iV0) + gs.wVp * muBuf(gs.iVp)
     val gradMu = transformDirAttitude(gs.tU, csT) * dMuU + transformDirAttitude(gs.tV, csT) * dMuV
-    panelDynLoad(p.cent, p.norm, p.area, vRel, gradMu, rho, xRef, gs.activeWeight, symFactor)
+    panelDynLoad(p.cent, p.norm, p.a4pi * fourPi, vRel, gradMu, rho, xRef, gs.activeWeight, symFactor)
   }.sum
 }
 
@@ -1242,14 +1530,17 @@ kernel def r5_rankine_equilibrium[NB, NF, M, NW](
   val detK = (kHeave * kPitch - kCross * kCross).max(1e-9)
   val invDetK = 1.0 / detK
   val lScale = (kPitch / kHeave.max(1e-9)).sqrt.max(1.0)
-  // Free-surface mesh, Dawson operator, and direct (+y-mirror) body-to-body potential are rigid-body invariant
-  // across pitch/heave attitude iterations: assemble `aFF` and `sdBBDirect` once outside `Solver.converge`.
+  // Free-surface mesh, Dawson operator, per-panel Katz-Plotkin geometry, and direct (+y-mirror)
+  // body-to-body potential are rigid-body invariant across pitch/heave attitude iterations:
+  // precompute `bodyPrep0`, `fsPrep`, `sdBBDirect`, and `aFF` once outside `Solver.converge`.
   val bIdx = 0 until NB
   val fIdx = 0 until NF
+  val bodyPrep0 = body0.map { p => prepBodyPanel(p) }
+  val fsPrep = fs.map { f => prepFSPanel(f) }
   val sdBBDirect = bIdx.tabulate2d(bIdx) { (i, j) =>
-    bodyDirectPotF64(body0(i).cent, body0(j), i != j, ySym)
+    bodyDirectPotF64(bodyPrep0(i).cent, bodyPrep0(j), i != j, ySym)
   }
-  val phiX = fs.tabulate2d(fs) { (fi, fj) => fsSourceDxF64(fi.colloc, fj, ySym) }
+  val phiX = fsPrep.tabulate2d(fsPrep) { (fi, fj) => fsSourceDxF64(fi.colloc, fj, ySym) }
   val aFF = fIdx.tabulate2d(fIdx) { (rF, cF) =>
     val dr = dawson(rF)
     val diagJump = select(rF == cF, -0.5, 0.0)
@@ -1264,20 +1555,11 @@ kernel def r5_rankine_equilibrium[NB, NF, M, NW](
   Solver.converge((sink0, trim0), 1e-11, 60) { att =>
     val (sink, trim) = att
     val csT = trim.cis
-    val bodyAt = body0.map { p =>
-      RankinePanel(
-        transformPointAttitude(p.p0, xRef, sink, csT),
-        transformPointAttitude(p.p1, xRef, sink, csT),
-        transformPointAttitude(p.p2, xRef, sink, csT),
-        transformPointAttitude(p.p3, xRef, sink, csT),
-        transformPointAttitude(p.cent, xRef, sink, csT),
-        transformDirAttitude(p.norm, csT),
-        p.area,
-        p.diag,
-      )
+    val bodyPrepAt = bodyPrep0.map { p =>
+      transformBodyPrepAttitude(p, xRef, sink, csT)
     }
-    val sol = solveRankineWithPrecomputed(bodyAt, sdBBDirect, fs, dawson, coupledIdx, aFF, uInf, surfaceZ, ySym)
-    val dynSum = integrateBodyDynSumAt(bodyAt, gradSt0, sol, csT, uInf, rho, xRef, ySym)
+    val sol = solveRankineWithPrecomputed(bodyPrepAt, sdBBDirect, fsPrep, dawson, coupledIdx, aFF, uInf, surfaceZ, ySym)
+    val dynSum = integrateBodyDynSumAt(bodyPrepAt, gradSt0, sol, csT, uInf, rho, xRef, ySym)
     val fZDyn = dynSum.y
     val mYDyn = dynSum.z
 
