@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-1x -> 1.5x -> 2x 3D Metal GPU Grid-Convergence Study for SDF + Shared Spalding Solvers:
+3D Metal GPU Grid-Convergence Study (1x to 2x, plus a settled 3x foil) for SDF + Shared Spalding Solvers:
   Study A: LBM (`lam_les` + `lam_urans`) Double-Body Baked Wigley Hull (Re = 5e5)
   Study B: LBM (`lam_les` + `lam_urans`) 3D H105 Cambered Hydrofoil (alpha = 8 deg, AR = 1.23, Re = 1e5)
   Study C: Two-Phase `lam_interfoam` (SA + LES) Baked Wigley Hull (Fn = 0.25, Re = 3.1e6, Kajitani ref)
@@ -17,6 +17,8 @@ import os
 import struct
 import subprocess
 import sys
+from typing import NamedTuple
+
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -62,6 +64,14 @@ def make_if_sched(mode: str, n_poisson: int) -> str:
     return f"{mom}:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:{n_poisson},if5_sdf_vof_vel_step:1"
 
 
+class SettledForces(NamedTuple):
+    shift: float
+    drag: float
+    lift: float  # excludes buoyancy
+    drag_halves: tuple[float, float]  # means over each half of the window; they match once settled
+    dvol_pct: float  # change in water volume since the start
+
+
 SAMPLE_S = 0.04
 SETTLED_CASES = {
     # dims, dx, dt, speed, grid origin (x, z), waterline z
@@ -74,8 +84,7 @@ def settled_sdf_forces(lam_bin, case, scale, shifts=(0.0,), axis="z", mode="sa",
     """
     Run a coupled interFoam SDF case to `settle_s`, then average the force over `average_s`.
 
-    Yields `(shift, drag, lift, (first-half drag, second-half drag))` for each body shift, given in cells along `axis`.
-    Lift excludes buoyancy. Needs Metal.
+    Yields one `SettledForces` per body shift, given in cells along `axis`. Needs Metal.
     """
     dims0, dx0, dt0, speed, (ox, oz), z_ref = SETTLED_CASES[case]
     dims = tuple(n * scale for n in dims0)
@@ -102,11 +111,13 @@ def settled_sdf_forces(lam_bin, case, scale, shifts=(0.0,), axis="z", mode="sa",
     def run(exe_dir: str, exe: str, src: str, dst: str, steps: int) -> None:
         subprocess.run([os.path.join(exe_dir, exe), src, dst, str(steps)], check=True, capture_output=True)
 
-    def forces() -> tuple[float, float]:
+    def diag() -> tuple[float, float, float]:
+        """Water volume, drag and vertical force of the state in `state_in`."""
         diag_out = os.path.join(work, "diag.bin")
         run(diag_dir, "bench_metal", state_in, diag_out, 1)
         with open(diag_out, "rb") as f:
-            return struct.unpack("<6f", f.read(24))[4:]
+            out = struct.unpack("<6f", f.read(24))
+        return out[0], out[4], out[5]
 
     def write_state(cells: np.ndarray) -> None:
         cells.astype(np.float32).tofile(state_out)
@@ -117,17 +128,19 @@ def settled_sdf_forces(lam_bin, case, scale, shifts=(0.0,), axis="z", mode="sa",
         org["xyz".index(axis)] += shift * dx
         np.concatenate([
             base.reshape(-1), brick["pool_f32"], brick["slots"].astype(np.float32), brick["coarse_f32"],
-            pack_two_level_dims_f32(brick), pack_two_level_geom_f32(brick),
-            pack_pose_f32((0.0,) * 3, (0.0,) * 3, (1.0, 0.0, 0.0, 0.0), 0.0),
-            [x for f in foils for x in pack_foil3d_f32(f)], [*dims, *org, dx, 0.65 * dx],
-        ]).astype(np.float32).tofile(state_in)
+            np.array([
+                *pack_two_level_dims_f32(brick), *pack_two_level_geom_f32(brick),
+                *pack_pose_f32((0.0,) * 3, (0.0,) * 3, (1.0, 0.0, 0.0, 0.0), 0.0),
+                *(x for f in foils for x in pack_foil3d_f32(f)), *dims, *org, dx, 0.65 * dx,
+            ], dtype=np.float32),
+        ], dtype=np.float32, casting="same_kind").tofile(state_in)
         run(geom_dir, "bench_metal", state_in, state_out, 1)
         cells = apply_solid_vel_init(np.fromfile(state_out, np.float32).reshape(dims + (15,)), dx)
 
         rest = cells.copy()
         rest[..., 6:9] = 0.0
         write_state(rest)
-        buoyancy = forces()[1]
+        vol0, _, buoyancy = diag()
 
         write_state(cells)
         chunk = round(SAMPLE_S / dt)
@@ -137,11 +150,12 @@ def settled_sdf_forces(lam_bin, case, scale, shifts=(0.0,), axis="z", mode="sa",
         for _ in range(round(average_s / SAMPLE_S)):
             run(pipe_dir, "pipe_metal", state_in, state_out, chunk)
             append_tail(state_out, state_in, dims, cfg)
-            samples.append(forces())
+            samples.append(diag())
         half = len(samples) // 2
-        drag, lift = np.mean(samples, axis=0)
-        first, second = np.mean(samples[:half], axis=0)[0], np.mean(samples[half:], axis=0)[0]
-        yield shift, float(drag), float(lift - buoyancy), (float(first), float(second))
+        _, drag, fz = np.mean(samples, axis=0)
+        halves = tuple(float(np.mean([s[1] for s in part])) for part in (samples[:half], samples[half:]))
+        dvol = 100.0 * abs(samples[-1][0] - vol0) / vol0
+        yield SettledForces(shift, float(drag), float(fz - buoyancy), halves, dvol)
 
 
 def lbm_wigley_wet_area(geom_f32: np.ndarray) -> float:
@@ -192,6 +206,7 @@ def lbm_exact_cv_drag(
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--strict", action="store_true", help="Also fail on tracked known failures (e.g. 2x LBM H105 leading-edge slip drag)")
+    ap.add_argument("--skip-study-e", action="store_true", help="Skip the settled 3x foil run, which takes several minutes")
     args = ap.parse_args()
 
     os.makedirs(BUILD_ROOT, exist_ok=True)
@@ -445,11 +460,13 @@ def main():
     print("-" * 94)
 
     foils_d = h105_strut_foils()
+    mean_chord_d = 0.5 * (foils_d[0].chord_root + foils_d[0].chord_tip)
 
     for tag, scale, dims_f, dx_f, dt_f, n_steps, modes in [
         ("1.0x", 1.0, (96, 48, 48), 0.040, 0.0030, 320, [("sa", 12), ("sa", 24)]),
         ("2.0x", 2.0, (192, 96, 96), 0.020, 0.0015, 640, [("sa", 24), ("les", 24)]),
     ]:
+        report_foil_resolution(mean_chord_d, dx_f)
         nx, ny, nz = dims_f
         n_f = nx * ny * nz
         origin_f = (0.0, -0.5 * ny * dx_f, 0.0)
@@ -506,13 +523,18 @@ def main():
     # STUDY E: Settled two-phase H105 + T-Strut on a grid-converged 3x grid
     # =========================================================================
     print("\n" + "=" * 94)
-    print("STUDY E: Settled interFoam SDF H105 + Piercing T-Strut, 3x grid, SA (takes several minutes)")
-    print("=" * 94)
-    report_foil_resolution(foils_d[0].chord_tip, SETTLED_CASES["h105"][1] / 3)
-    # 2.4-4.0 s gives the same L/D as the full 3.2-6.4 s study window within 0.3%.
-    for _, drag, lift, _ in settled_sdf_forces(lam_bin, "h105", 3, settle_s=2.4, average_s=1.6):
-        conv_records["study_e"]["3.0x_sa_12p"] = dict(fx=drag, fz_dyn=lift, ld=lift / drag)
-        print(f"3.0x SA/12p | drag {drag:7.2f} N | lift {lift:7.2f} N | L/D {lift / drag:.3f}")
+    if args.skip_study_e:
+        print("STUDY E: skipped (--skip-study-e)")
+    else:
+        print("STUDY E: Settled interFoam SDF H105 + Piercing T-Strut, 3x grid, SA (takes several minutes)")
+        print("=" * 94)
+        report_foil_resolution(mean_chord_d, SETTLED_CASES["h105"][1] / 3)
+        # 2.4-4.0 s gives the same L/D as the full 3.2-6.4 s study window within 0.3%.
+        for f in settled_sdf_forces(lam_bin, "h105", 3, settle_s=2.4, average_s=1.6):
+            ld = f.lift / f.drag if f.drag > 0.0 else math.nan  # NaN fails the gate below
+            conv_records["study_e"]["3.0x_sa_12p"] = dict(fx=f.drag, fz_dyn=f.lift, ld=ld, dvol_pct=f.dvol_pct)
+            first, second = f.drag_halves
+            print(f"3.0x SA/12p | drag {f.drag:7.2f} N (halves {first:.2f} / {second:.2f}) | lift {f.lift:7.2f} N | L/D {ld:.3f} | dVol {f.dvol_pct:.2f}%")
 
     # Enforce regression bounds from validation/baselines.json
     baselines = json.load(open(os.path.join(ROOT, "validation", "baselines.json"), encoding="utf-8"))
@@ -557,6 +579,11 @@ def main():
             elif v["ld"] < bounds["study_d_ld_min"]:
                 known_failures.append(f"Study D {k} L/D={v['ld']:.2f} < target {bounds['study_d_ld_min']} (excess drag)")
         for k, v in conv_records["study_e"].items():
+            # Drag limits also catch both forces shrinking or changing sign together, which leaves L/D unchanged.
+            if not (bounds["study_e_drag_min"] <= v["fx"] <= bounds["study_e_drag_max"]):
+                violations.append(f"Study E {k} drag={v['fx']:.2f} N outside [{bounds['study_e_drag_min']}, {bounds['study_e_drag_max']}]")
+            if not v["dvol_pct"] <= bounds["study_e_dvol_pct_max"]:
+                violations.append(f"Study E {k} dVol={v['dvol_pct']:.2f}% > {bounds['study_e_dvol_pct_max']:.2f}%")
             if not (bounds["study_e_ld_min"] <= v["ld"] <= bounds["study_e_ld_max"]):
                 violations.append(f"Study E {k} settled L/D={v['ld']:.3f} outside [{bounds['study_e_ld_min']}, {bounds['study_e_ld_max']}]")
         if known_failures:

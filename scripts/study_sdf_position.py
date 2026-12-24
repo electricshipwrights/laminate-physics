@@ -35,10 +35,11 @@ def main() -> None:
     _, dx0, _, speed, _, _ = SETTLED_CASES[args.case]
     is_foil = args.case == "h105"
     if is_foil:
-        report_foil_resolution(h105_strut_foils()[0].chord_tip, dx0 / args.scale)
+        foil = h105_strut_foils()[0]
+        report_foil_resolution(0.5 * (foil.chord_root + foil.chord_tip), dx0 / args.scale)
 
     results = []
-    for shift, drag, lift, (first, second) in settled_sdf_forces(
+    for shift, drag, lift, (first, second), dvol in settled_sdf_forces(
         find_lam_bin(ROOT), args.case, args.scale, args.shifts, args.axis, args.mode, args.poisson,
     ):
         results.append((drag, lift))
@@ -47,7 +48,7 @@ def main() -> None:
             line += f"  lift {lift:7.1f} N  L/D {lift / drag:.3f}"
         else:
             line += f"  Ct {drag / (0.5 * 1000.0 * speed ** 2 * 0.931):.5f}"
-        print(line, flush=True)
+        print(line + f"  dVol {dvol:.2f}%", flush=True)
 
     drags, lifts = np.array(results).T
     for name, vals in [("drag", drags)] + ([("lift", lifts)] if is_foil else []):
