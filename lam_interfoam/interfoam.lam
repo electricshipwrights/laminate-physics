@@ -612,8 +612,17 @@ def ifFoilSeedDual(c, u) = {
 def ifFoilPrecompBuild(section) = {
   val c = h105Resolve(section)
   val cTup = ((Vec3(c.gT, c.sT, c.daLE), Vec3(c.dsTE, c.gC, c.sC)), Vec3(c.dmLE, c.dmTE, c.teThk))
-  val (te, (pU, (pL, (tUnit, (tl, nSeg))))) = h105TeMeta(c)
-  val (_, _, nU, nL, _) = te
+  val (xU, zU) = h105PointDual(c, dual1Var(1.0))
+  val (xL, zL) = h105PointDual(c, dual1Var(-1.0))
+  val pU = Complex(xU.v, zU.v)
+  val pL = Complex(xL.v, zL.v)
+  val nU = unitNormal(xU, zU)
+  val nL = unitNormal(xL, zL)
+  val dycTe = -(c.sC * HBc4 + c.dmTE) / c.gC
+  val invHTe = 1.0 / (1.0 + dycTe.sq).sqrt
+  val tUnit = Complex(dycTe * invHTe, -invHTe)
+  val nSeg = Complex(invHTe, dycTe * invHTe)
+  val tl = c.teThk.max(1e-12)
   val teTup = ((pU, pL), ((nU, nL), ((tUnit, nSeg), tl)))
   val sU = (0 until 8).map { k => ifFoilSeedDual(c, (k + 0.5) * 0.125) }
   val sL = (0 until 8).map { k => ifFoilSeedDual(c, -(k + 0.5) * 0.125) }
@@ -742,10 +751,8 @@ def ifFoil3dEvalOrLb(
       if (ifCsgCanSkip(csgOp, accP, lb2, smoothK, epsJ)) {
         lb2
       } else {
-        val ((v0, v1), v2) = cTup
-        val c = H105Coeffs(v0.x, v0.y, v0.z, v1.x, v1.y, v1.z, v2.x, v2.y, v2.z)
+        val c = h105Resolve(section)
         val ((pU, pL), ((nU, nL), ((tUnit, nSeg), tl))) = teTup
-        val te = (pU, pL, nU, nL, nSeg)
         val oxU = sdfAxisOvershoot(q.re, bbU._1.re, bbU._1.im)
         val ozU = sdfAxisOvershoot(q.im, bbU._2.re, bbU._2.im)
         val dSqBoxU = oxU.sq + ozU.sq
@@ -767,7 +774,29 @@ def ifFoil3dEvalOrLb(
         } else {
           uBest1
         }
-        val sdf2Res = h105FinalizeFromFoot(c, q, uRaw, (te, (pU, (tUnit, (tl, nSeg)))))
+        val (xF, zF) = h105PointDual(c, dual1Var(uRaw))
+        val dxF = q.re - xF.v
+        val dzF = q.im - zF.v
+        val n1 = unitNormal(xF, zF)
+        val proj = dxF * n1.re + dzF * n1.im
+        val nOtherX = select(uRaw > 0.0, nL.re, nU.re)
+        val nOtherZ = select(uRaw > 0.0, nL.im, nU.im)
+        val openTe = c.teThk > 0.0
+        val n2X = select(openTe, nSeg.re, nOtherX)
+        val n2Z = select(openTe, nSeg.im, nOtherZ)
+        val in2 = dxF * n2X + dzF * n2Z < 0.0
+        val sSign = select(proj < 0.0 && in2, -1.0, 1.0)
+        val dCorner = (dxF.sq + dzF.sq).max(1e-24).sqrt
+        val sInvD = sSign / dCorner
+        val interior = uRaw.abs < 1.0
+        val phiC = select(interior, proj, sSign * dCorner)
+        val gC = Complex(select(interior, n1.re, sInvD * dxF), select(interior, n1.im, sInvD * dzF))
+        val wSeg = ((q - pU).dot(tUnit) / tl).clamp01
+        val phiSeg = (q - pU).dot(nSeg)
+        val useSeg = openTe && phiSeg.abs < phiC.abs && wSeg > 0.0 && wSeg < 1.0
+        val phi2 = select(useSeg, phiSeg, phiC)
+        val g2 = Complex(select(useSeg, nSeg.re, gC.re), select(useSeg, nSeg.im, gC.im))
+        val sdf2Res = ((phi2, g2), (uRaw, (useSeg, wSeg)))
         h105Foil3dFinishPhi(
           sdf2Res, 0.0,
           spanMin, spanMax, chordRoot, chordTip, sweepTip, dihedralTip, twistRoot, twistTip, tipRadius, capMin,
