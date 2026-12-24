@@ -15,7 +15,7 @@ kernel def h105_sdf2_f64[N](
 ): Buf[Vec3[F64], N] = {
   val c = h105Resolve(params)
   val te = h105TeMeta(c)
-  val seeds = h105EvalSeeds8(c)
+  val seeds = h105EvalSeeds8WithTe(c, te.pU, te.pL)
   pts.view.map { q =>
     val (phi, g) = h105Sdf2Precomp(c, te, seeds, q)
     Vec3(phi, g.re, g.im)
@@ -28,7 +28,7 @@ kernel def h105_sdf2_f32[N](
 ): Buf[Vec3[F32], N] = {
   val c = h105Resolve(params)
   val te = h105TeMeta(c)
-  val seeds = h105EvalSeeds8(c)
+  val seeds = h105EvalSeeds8WithTe(c, te.pU, te.pL)
   pts.view.map { q =>
     val (phi, g) = h105Sdf2Precomp(c, te, seeds, q)
     Vec3(phi, g.re, g.im)

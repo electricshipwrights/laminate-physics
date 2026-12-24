@@ -52,48 +52,81 @@ def foilBoxSpecOf[T: Float](foil: SdfFoil3D[T]): ((Vec3[T], Vec3[T]), (T, Bool))
   )
 }
 
-// Hoisted seed cache for `@grad`-safe uniform-section 3D foil queries (only feeds Newton initial guesses before `.solves`).
+// Hoisted section & seed cache for `@grad`-safe 3D foil queries (both uniform and spanwise-morphed):
+// `c0` and `dc0` are exact differentiable functions of `foil.section` and morph deltas; `seeds0`/`seeds1`
+// only feed Newton starting guesses & conservative pruning boxes before `.solves`.
 case class FoilSeedsPrecomp[T: Float](
+  c0:        H105Coeffs[T],
+  dc0:       ((T, (T, T)), (T, (T, T))),
   seeds0:    H105Seeds8[Complex[T]],
+  seeds1:    H105Seeds8[Complex[T]],
+  morphPad:  T,
   isUniform: Bool,
 )
 
 def foilSeedsPrecompOf[T: Float](foil: SdfFoil3D[T]): FoilSeedsPrecomp[T] = {
-  val isUniform = foil.active && foil.planform.dThicknessTip == 0.0 && foil.planform.dCamberTip == 0.0
-  val s = foil.section
-  val safeSec = H105Params(
-    s.thickness, s.xThickness.clamp(0.05, 0.95), s.camber, s.xCamber.clamp(0.05, 0.95),
-    s.leRadius, s.teWedge, s.leCamberAngle, s.teCamberAngle, s.teThickness,
-    s.hasLeRadius, s.hasTeWedge, s.hasLeCamberAngle, s.hasTeCamberAngle,
-  )
-  val seeds0 = h105EvalSeeds8(h105Resolve(safeSec))
-  FoilSeedsPrecomp(seeds0, isUniform)
+  val pf = foil.planform
+  val isUniform = foil.active && pf.dThicknessTip == 0.0 && pf.dCamberTip == 0.0
+  val z = Complex(0.0, 0.0)
+  if (!foil.active) {
+    val d = h105DummySeeds8(z)
+    FoilSeedsPrecomp(
+      H105Coeffs(1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0),
+      ((0.0, (0.0, 0.0)), (0.0, (0.0, 0.0))),
+      d, d, 0.0, false,
+    )
+  } else {
+    val c0 = h105Resolve(foil.section)
+    val dc0 = h105ResolveDerivS(foil.section, c0, pf.dThicknessTip, pf.dCamberTip)
+    val seeds0 = h105EvalSeeds8(c0)
+    if (isUniform) {
+      FoilSeedsPrecomp(c0, dc0, seeds0, seeds0, 0.0, true)
+    } else {
+      val c1 = h105SpanCoeffsFromRoot(foil.section, c0, dc0, 1.0)
+      val seeds1 = h105EvalSeeds8(c1)
+      val morphPad = 0.002 + 0.5 * (pf.dThicknessTip.abs + pf.dCamberTip.abs) * pf.dCamberTip.abs
+      FoilSeedsPrecomp(c0, dc0, seeds0, seeds1, morphPad, false)
+    }
+  }
 }
 
-// Hoisted full section cache `(coeffs0, te0, seeds0)` for primal non-differentiated uniform-section 3D foil queries.
+// Hoisted full section cache `(coeffs0, dc0, te0, seeds0, seeds1, morphPad)` for primal non-differentiated 3D foil queries.
 // DO NOT call from `@grad` kernels (at `dThickTip == 0 && dCambTip == 0`, `d(phi)/d(dThickTip)` is nonzero).
 case class FoilPrimalPrecomp[T: Float](
   coeffs0:   H105Coeffs[T],
+  dc0:       ((T, (T, T)), (T, (T, T))),
   te0:       H105Te[Complex[T]],
   seeds0:    H105Seeds8[Complex[T]],
+  seeds1:    H105Seeds8[Complex[T]],
+  morphPad:  T,
   isUniform: Bool,
 )
 
 def foilPrimalPrecompOf[T: Float](foil: SdfFoil3D[T]): FoilPrimalPrecomp[T] = {
-  val isUniform = foil.active && foil.planform.dThicknessTip == 0.0 && foil.planform.dCamberTip == 0.0
+  val pf = foil.planform
+  val isUniform = foil.active && pf.dThicknessTip == 0.0 && pf.dCamberTip == 0.0
   val z = Complex(0.0, 0.0)
-  if (isUniform) {
-    val c0 = h105Resolve(foil.section)
-    val te0 = h105TeMeta(c0)
-    val seeds0 = h105EvalSeeds8(c0)
-    FoilPrimalPrecomp(c0, te0, seeds0, true)
-  } else {
+  if (!foil.active) {
+    val d = h105DummySeeds8(z)
     FoilPrimalPrecomp(
       H105Coeffs(1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0),
+      ((0.0, (0.0, 0.0)), (0.0, (0.0, 0.0))),
       H105Te(z, z, z, z, z, z),
-      H105Seeds8(z, z, z, z, z, z, z, z),
-      false,
+      d, d, 0.0, false,
     )
+  } else {
+    val c0 = h105Resolve(foil.section)
+    val dc0 = h105ResolveDerivS(foil.section, c0, pf.dThicknessTip, pf.dCamberTip)
+    val te0 = h105TeMeta(c0)
+    val seeds0 = h105EvalSeeds8WithTe(c0, te0.pU, te0.pL)
+    if (isUniform) {
+      FoilPrimalPrecomp(c0, dc0, te0, seeds0, seeds0, 0.0, true)
+    } else {
+      val c1 = h105SpanCoeffsFromRoot(foil.section, c0, dc0, 1.0)
+      val seeds1 = h105EvalSeeds8(c1)
+      val morphPad = 0.002 + 0.5 * (pf.dThicknessTip.abs + pf.dCamberTip.abs) * pf.dCamberTip.abs
+      FoilPrimalPrecomp(c0, dc0, te0, seeds0, seeds1, morphPad, false)
+    }
   }
 }
 
@@ -105,13 +138,13 @@ def evalFoil3dBodySeeds[T: Float](
   craftBodyPt: Vec3[T],
 ): SdfSample[T] = {
   val pf = foil.planform
-  val (phi, g) = h105Foil3dEvalBodySeeds(
+  val (phi, g) = h105Foil3dEvalBodyPrecomp(
     foil.section,
     pf.spanMin, pf.spanMax, pf.chordRoot, pf.chordTip,
     pf.sweepTip, pf.dihedralTip, pf.twistRoot, pf.twistTip,
     pf.dThicknessTip, pf.dCamberTip, pf.tipRadius, pf.capMin,
     foil.mountOrigin, mountRotT, foil.symAxis, foil.symValue, foil.demiOff,
-    pre.isUniform, pre.seeds0,
+    pre.c0, pre.dc0, pre.isUniform, pre.seeds0, pre.seeds1, pre.morphPad,
     craftRotT, craftBodyPt,
   )
   SdfSample(phi, g)
@@ -124,13 +157,13 @@ def evalFoil3dPhiBodySeeds[T: Float](
   craftBodyPt: Vec3[T],
 ): T = {
   val pf = foil.planform
-  h105Foil3dPhiBodySeeds(
+  h105Foil3dPhiBodyPrecomp(
     foil.section,
     pf.spanMin, pf.spanMax, pf.chordRoot, pf.chordTip,
     pf.sweepTip, pf.dihedralTip, pf.twistRoot, pf.twistTip,
     pf.dThicknessTip, pf.dCamberTip, pf.tipRadius, pf.capMin,
     foil.mountOrigin, mountRotT, foil.symAxis, foil.symValue, foil.demiOff,
-    pre.isUniform, pre.seeds0,
+    pre.c0, pre.dc0, pre.isUniform, pre.seeds0, pre.seeds1, pre.morphPad,
     craftBodyPt,
   )
 }
@@ -148,7 +181,7 @@ def evalFoil3dPhiBodyPrimalPrecomp[T: Float](
     pf.sweepTip, pf.dihedralTip, pf.twistRoot, pf.twistTip,
     pf.dThicknessTip, pf.dCamberTip, pf.tipRadius, pf.capMin,
     foil.mountOrigin, mountRotT, foil.symAxis, foil.symValue, foil.demiOff,
-    pre.isUniform, pre.coeffs0, pre.te0, pre.seeds0,
+    pre.isUniform, pre.coeffs0, pre.dc0, pre.te0, pre.seeds0, pre.seeds1, pre.morphPad,
     craftBodyPt,
   )
 }
