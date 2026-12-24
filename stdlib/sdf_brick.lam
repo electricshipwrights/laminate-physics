@@ -117,13 +117,44 @@ def floorNonNeg16(u) = {
 }
 
 // Adaptive grid-size floor(u) -> I32 (uniform branch on `nAxis` -> 0 warp divergence; 4/6/8/11/16 steps).
+// Inlines <=16, <=64, and <=256 arms directly to avoid extra VM call frames on the hottest brick sizes.
 def floorNonNegFast(u, nAxis) = {
   if (nAxis <= 16) {
-    floorNonNeg4(u)
+    val a0 = select(u >= 8, 8, 0)
+    val c1 = a0 + 4
+    val a1 = select(u >= c1, c1, a0)
+    val c2 = a1 + 2
+    val a2 = select(u >= c2, c2, a1)
+    val c3 = a2 + 1
+    select(u >= c3, c3, a2)
   } else if (nAxis <= 64) {
-    floorNonNeg6(u)
+    val a0 = select(u >= 32, 32, 0)
+    val c1 = a0 + 16
+    val a1 = select(u >= c1, c1, a0)
+    val c2 = a1 + 8
+    val a2 = select(u >= c2, c2, a1)
+    val c3 = a2 + 4
+    val a3 = select(u >= c3, c3, a2)
+    val c4 = a3 + 2
+    val a4 = select(u >= c4, c4, a3)
+    val c5 = a4 + 1
+    select(u >= c5, c5, a4)
   } else if (nAxis <= 256) {
-    floorNonNeg8(u)
+    val a0 = select(u >= 128, 128, 0)
+    val c1 = a0 + 64
+    val a1 = select(u >= c1, c1, a0)
+    val c2 = a1 + 32
+    val a2 = select(u >= c2, c2, a1)
+    val c3 = a2 + 16
+    val a3 = select(u >= c3, c3, a2)
+    val c4 = a3 + 8
+    val a4 = select(u >= c4, c4, a3)
+    val c5 = a4 + 4
+    val a5 = select(u >= c5, c5, a4)
+    val c6 = a5 + 2
+    val a6 = select(u >= c6, c6, a5)
+    val c7 = a6 + 1
+    select(u >= c7, c7, a6)
   } else if (nAxis <= 2048) {
     floorNonNeg11(u)
   } else {
