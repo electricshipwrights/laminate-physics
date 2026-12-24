@@ -784,7 +784,7 @@ def cutMgApplyLevel0Periodic[T: Float, N](
 }
 
 // Exact Galerkin 2x2x2 coarsening `A_c = P^T A P` of a `CutMgLevel` in 1 fused 4-tuple `.unzipToBuf` dispatch
-// (handles both even & odd dimensions; reuses in-register `(bx, by, bz)` directly in `diagC`).
+// (handles both even & odd dimensions; hoists base offsets, short-circuits inactive boxes, and reuses `(bx, by, bz)`).
 def cutMgCoarsen[T: Float, N](
   lvl: CutMgLevel[T, N],
 ): CutMgLevel[T, N] = {
@@ -802,6 +802,7 @@ def cutMgCoarsen[T: Float, N](
   val oneT: T = 1.0
   val zeroC = Complex(zeroT, zeroT)
   val zeroV = Vec3(zeroT, zeroT, zeroT)
+  val inactV = Vec3(oneT, oneT, zeroT)
 
   val (cX2, cY2, cZ2, diagInfo2) = (0 until N).map { idx =>
     if (idx < nc2) {
@@ -815,68 +816,96 @@ def cutMgCoarsen[T: Float, N](
       val y1 = y0 + 1
       val z0 = cz * 2
       val z1 = z0 + 1
+      val hasX1 = x1 < nx
+      val hasY1 = y1 < ny
+      val hasZ1 = z1 < nz
+      val x0Off = x0 * nyz
+      val x1Off = x0Off + nyz
+      val y0Off = y0 * nz
+      val y1Off = y0Off + nz
+      val i000 = x0Off + y0Off + z0
+      val i001 = i000 + 1
+      val i010 = x0Off + y1Off + z0
+      val i011 = i010 + 1
+      val i100 = x1Off + y0Off + z0
+      val i101 = i100 + 1
+      val i110 = x1Off + y1Off + z0
+      val i111 = i110 + 1
 
-      val bx = if (nx2 > 1) {
-        val xHi = if (x1 < nx) x1 else x0
-        val m00 = cX(x0 * nyz + y0 * nz + z0).re
-        val m01 = if (z1 < nz) cX(x0 * nyz + y0 * nz + z1).re else zeroT
-        val m10 = if (y1 < ny) cX(x0 * nyz + y1 * nz + z0).re else zeroT
-        val m11 = if (y1 < ny && z1 < nz) cX(x0 * nyz + y1 * nz + z1).re else zeroT
-        val p00 = cX(xHi * nyz + y0 * nz + z0).im
-        val p01 = if (z1 < nz) cX(xHi * nyz + y0 * nz + z1).im else zeroT
-        val p10 = if (y1 < ny) cX(xHi * nyz + y1 * nz + z0).im else zeroT
-        val p11 = if (y1 < ny && z1 < nz) cX(xHi * nyz + y1 * nz + z1).im else zeroT
-        Complex(m00 + m01 + m10 + m11, p00 + p01 + p10 + p11)
+      val d000 = diagInfo(i000)
+      val d001 = if (hasZ1) diagInfo(i001) else zeroV
+      val d010 = if (hasY1) diagInfo(i010) else zeroV
+      val d011 = if (hasY1 && hasZ1) diagInfo(i011) else zeroV
+      val d100 = if (hasX1) diagInfo(i100) else zeroV
+      val d101 = if (hasX1 && hasZ1) diagInfo(i101) else zeroV
+      val d110 = if (hasX1 && hasY1) diagInfo(i110) else zeroV
+      val d111 = if (hasX1 && hasY1 && hasZ1) diagInfo(i111) else zeroV
+
+      val a000 = d000.z > 0.5
+      val a001 = d001.z > 0.5
+      val a010 = d010.z > 0.5
+      val a011 = d011.z > 0.5
+      val a100 = d100.z > 0.5
+      val a101 = d101.z > 0.5
+      val a110 = d110.z > 0.5
+      val a111 = d111.z > 0.5
+
+      if (a000 || a001 || a010 || a011 || a100 || a101 || a110 || a111) {
+        val bx = if (nx2 > 1) {
+          val m00 = if (a000) cX(i000).re else zeroT
+          val m01 = if (a001) cX(i001).re else zeroT
+          val m10 = if (a010) cX(i010).re else zeroT
+          val m11 = if (a011) cX(i011).re else zeroT
+          val p00i = if (hasX1) i100 else i000
+          val p10i = if (hasX1) i110 else i010
+          val p00 = if (if (hasX1) a100 else a000) cX(p00i).im else zeroT
+          val p01 = if (if (hasX1) a101 else a001) cX(p00i + 1).im else zeroT
+          val p10 = if (if (hasX1) a110 else a010) cX(p10i).im else zeroT
+          val p11 = if (if (hasX1) a111 else a011) cX(p10i + 1).im else zeroT
+          Complex(m00 + m01 + m10 + m11, p00 + p01 + p10 + p11)
+        } else {
+          zeroC
+        }
+
+        val by = if (ny2 > 1) {
+          val m00 = if (a000) cY(i000).re else zeroT
+          val m01 = if (a001) cY(i001).re else zeroT
+          val m10 = if (a100) cY(i100).re else zeroT
+          val m11 = if (a101) cY(i101).re else zeroT
+          val p00i = if (hasY1) i010 else i000
+          val p10i = if (hasY1) i110 else i100
+          val p00 = if (if (hasY1) a010 else a000) cY(p00i).im else zeroT
+          val p01 = if (if (hasY1) a011 else a001) cY(p00i + 1).im else zeroT
+          val p10 = if (if (hasY1) a110 else a100) cY(p10i).im else zeroT
+          val p11 = if (if (hasY1) a111 else a101) cY(p10i + 1).im else zeroT
+          Complex(m00 + m01 + m10 + m11, p00 + p01 + p10 + p11)
+        } else {
+          zeroC
+        }
+
+        val bz = if (nz2 > 1) {
+          val m00 = if (a000) cZ(i000).re else zeroT
+          val m01 = if (a010) cZ(i010).re else zeroT
+          val m10 = if (a100) cZ(i100).re else zeroT
+          val m11 = if (a110) cZ(i110).re else zeroT
+          val dzHi = if (hasZ1) 1 else 0
+          val p00 = if (if (hasZ1) a001 else a000) cZ(i000 + dzHi).im else zeroT
+          val p01 = if (if (hasZ1) a011 else a010) cZ(i010 + dzHi).im else zeroT
+          val p10 = if (if (hasZ1) a101 else a100) cZ(i100 + dzHi).im else zeroT
+          val p11 = if (if (hasZ1) a111 else a110) cZ(i110 + dzHi).im else zeroT
+          Complex(m00 + m01 + m10 + m11, p00 + p01 + p10 + p11)
+        } else {
+          zeroC
+        }
+
+        val dexC = d000.y * d000.z + d001.y * d001.z + d010.y * d010.z + d011.y * d011.z +
+          d100.y * d100.z + d101.y * d101.z + d110.y * d110.z + d111.y * d111.z
+        val diagC = bx.re + bx.im + by.re + by.im + bz.re + bz.im + dexC
+        val invDC = select(diagC > zeroT, oneT / diagC, zeroT)
+        (bx, by, bz, Vec3(invDC, dexC, oneT))
       } else {
-        zeroC
+        (zeroC, zeroC, zeroC, inactV)
       }
-
-      val by = if (ny2 > 1) {
-        val yHi = if (y1 < ny) y1 else y0
-        val m00 = cY(x0 * nyz + y0 * nz + z0).re
-        val m01 = if (z1 < nz) cY(x0 * nyz + y0 * nz + z1).re else zeroT
-        val m10 = if (x1 < nx) cY(x1 * nyz + y0 * nz + z0).re else zeroT
-        val m11 = if (x1 < nx && z1 < nz) cY(x1 * nyz + y0 * nz + z1).re else zeroT
-        val p00 = cY(x0 * nyz + yHi * nz + z0).im
-        val p01 = if (z1 < nz) cY(x0 * nyz + yHi * nz + z1).im else zeroT
-        val p10 = if (x1 < nx) cY(x1 * nyz + yHi * nz + z0).im else zeroT
-        val p11 = if (x1 < nx && z1 < nz) cY(x1 * nyz + yHi * nz + z1).im else zeroT
-        Complex(m00 + m01 + m10 + m11, p00 + p01 + p10 + p11)
-      } else {
-        zeroC
-      }
-
-      val bz = if (nz2 > 1) {
-        val zHi = if (z1 < nz) z1 else z0
-        val m00 = cZ(x0 * nyz + y0 * nz + z0).re
-        val m01 = if (y1 < ny) cZ(x0 * nyz + y1 * nz + z0).re else zeroT
-        val m10 = if (x1 < nx) cZ(x1 * nyz + y0 * nz + z0).re else zeroT
-        val m11 = if (x1 < nx && y1 < ny) cZ(x1 * nyz + y1 * nz + z0).re else zeroT
-        val p00 = cZ(x0 * nyz + y0 * nz + zHi).im
-        val p01 = if (y1 < ny) cZ(x0 * nyz + y1 * nz + zHi).im else zeroT
-        val p10 = if (x1 < nx) cZ(x1 * nyz + y0 * nz + zHi).im else zeroT
-        val p11 = if (x1 < nx && y1 < ny) cZ(x1 * nyz + y1 * nz + zHi).im else zeroT
-        Complex(m00 + m01 + m10 + m11, p00 + p01 + p10 + p11)
-      } else {
-        zeroC
-      }
-
-      val d000 = diagInfo(x0 * nyz + y0 * nz + z0)
-      val d001 = if (z1 < nz) diagInfo(x0 * nyz + y0 * nz + z1) else zeroV
-      val d010 = if (y1 < ny) diagInfo(x0 * nyz + y1 * nz + z0) else zeroV
-      val d011 = if (y1 < ny && z1 < nz) diagInfo(x0 * nyz + y1 * nz + z1) else zeroV
-      val d100 = if (x1 < nx) diagInfo(x1 * nyz + y0 * nz + z0) else zeroV
-      val d101 = if (x1 < nx && z1 < nz) diagInfo(x1 * nyz + y0 * nz + z1) else zeroV
-      val d110 = if (x1 < nx && y1 < ny) diagInfo(x1 * nyz + y1 * nz + z0) else zeroV
-      val d111 = if (x1 < nx && y1 < ny && z1 < nz) diagInfo(x1 * nyz + y1 * nz + z1) else zeroV
-      val aSum = d000.z + d001.z + d010.z + d011.z + d100.z + d101.z + d110.z + d111.z
-      val dSum = d000.y * d000.z + d001.y * d001.z + d010.y * d010.z + d011.y * d011.z +
-        d100.y * d100.z + d101.y * d101.z + d110.y * d110.z + d111.y * d111.z
-      val actC = select(aSum > 0.5, oneT, zeroT)
-      val dexC = select(aSum > 0.5, dSum, oneT)
-      val diagC = bx.re + bx.im + by.re + by.im + bz.re + bz.im + dexC
-      val invDC = select(diagC > zeroT, oneT / diagC, zeroT)
-      (bx, by, bz, Vec3(invDC, dexC, actC))
     } else {
       (zeroC, zeroC, zeroC, zeroV)
     }
@@ -899,6 +928,9 @@ def cutMgRbHalfSweep[T: Float, N](
   val nz = dims._3
   val nyz = ny * nz
   val nc = nx * nyz
+  val lastXOff = (nx - 1) * nyz
+  val lastYOff = (ny - 1) * nz
+  val lastZ = nz - 1
   val zeroT: T = 0.0
   (0 until N).map { idx =>
     if (idx < nc) {
@@ -909,18 +941,21 @@ def cutMgRbHalfSweep[T: Float, N](
       val s = cx + cy + cz
       val parity = s - (s / 2) * 2
       if (parity == targetParity) {
-        val bx = cX(idx)
-        val by = cY(idx)
-        val bz = cZ(idx)
-        val invD = diagInfo(idx).x
-        val zxm = if (cx > 0) z(idx - nyz) else if (periodic != 0) z((nx - 1) * nyz + cy * nz + cz) else zeroT
-        val zxp = if (cx + 1 < nx) z(idx + nyz) else if (periodic != 0) z(cy * nz + cz) else zeroT
-        val zym = if (cy > 0) z(idx - nz) else if (periodic != 0) z(cx * nyz + (ny - 1) * nz + cz) else zeroT
-        val zyp = if (cy + 1 < ny) z(idx + nz) else if (periodic != 0) z(cx * nyz + cz) else zeroT
-        val zzm = if (cz > 0) z(idx - 1) else if (periodic != 0) z(cx * nyz + cy * nz + (nz - 1)) else zeroT
-        val zzp = if (cz + 1 < nz) z(idx + 1) else if (periodic != 0) z(cx * nyz + cy * nz) else zeroT
-        val off = bx.re * zxm + bx.im * zxp + by.re * zym + by.im * zyp + bz.re * zzm + bz.im * zzp
-        (r(idx) + off) * invD
+        val di = diagInfo(idx)
+        if (di.z > 0.5) {
+          val bx = cX(idx)
+          val by = cY(idx)
+          val bz = cZ(idx)
+          val oxm = if (bx.re != zeroT) bx.re * z(if (cx > 0) idx - nyz else idx + lastXOff) else zeroT
+          val oxp = if (bx.im != zeroT) bx.im * z(if (cx + 1 < nx) idx + nyz else rem) else zeroT
+          val oym = if (by.re != zeroT) by.re * z(if (cy > 0) idx - nz else idx + lastYOff) else zeroT
+          val oyp = if (by.im != zeroT) by.im * z(if (cy + 1 < ny) idx + nz else idx - lastYOff) else zeroT
+          val ozm = if (bz.re != zeroT) bz.re * z(if (cz > 0) idx - 1 else idx + lastZ) else zeroT
+          val ozp = if (bz.im != zeroT) bz.im * z(if (cz + 1 < nz) idx + 1 else idx - lastZ) else zeroT
+          (r(idx) + (oxm + oxp + oym + oyp + ozm + ozp)) * di.x
+        } else {
+          r(idx) * di.x
+        }
       } else {
         z(idx)
       }
@@ -931,8 +966,8 @@ def cutMgRbHalfSweep[T: Float, N](
 }
 
 // Fused initial Red(from 0) -> Black Gauss-Seidel sweep on `lvl` in 1 dispatch:
-// Red cells (`parity == 0`) get `r * invD`, Black cells (`parity == 1`) read their Red neighbors'
-// `r * invD` inline (zero intermediate Red buffer; handles odd-dimension periodic wraparound bit-identically).
+// Red cells (`parity == 0`) and inactive cells get `r * invD`; active Black cells (`parity == 1`) read
+// their coupled Red neighbors' `r * invD` inline (zero intermediate Red buffer; skips zero-coupling faces).
 def cutMgRbInitRedBlack[T: Float, N](
   lvl:      CutMgLevel[T, N],
   r:        Buf[T, N],
@@ -944,81 +979,110 @@ def cutMgRbInitRedBlack[T: Float, N](
   val nz = dims._3
   val nyz = ny * nz
   val nc = nx * nyz
+  val lastXOff = (nx - 1) * nyz
+  val lastYOff = (ny - 1) * nz
+  val lastZ = nz - 1
   val wrapXRed = periodic != 0 && (nx - (nx / 2) * 2) == 0
   val wrapYRed = periodic != 0 && (ny - (ny / 2) * 2) == 0
   val wrapZRed = periodic != 0 && (nz - (nz / 2) * 2) == 0
   val zeroT: T = 0.0
   (0 until N).map { idx =>
     if (idx < nc) {
-      val cx = idx / nyz
-      val rem = idx - cx * nyz
-      val cy = rem / nz
-      val cz = rem - cy * nz
-      val s = cx + cy + cz
-      val parity = s - (s / 2) * 2
-      val invD = diagInfo(idx).x
-      if (parity == 0) {
-        r(idx) * invD
+      val di = diagInfo(idx)
+      if (di.z <= 0.5) {
+        r(idx) * di.x
       } else {
-        val bx = cX(idx)
-        val by = cY(idx)
-        val bz = cZ(idx)
-        val zxm = if (cx > 0) {
-          val ni = idx - nyz
-          r(ni) * diagInfo(ni).x
-        } else if (wrapXRed) {
-          val ni = (nx - 1) * nyz + cy * nz + cz
-          r(ni) * diagInfo(ni).x
+        val cx = idx / nyz
+        val rem = idx - cx * nyz
+        val cy = rem / nz
+        val cz = rem - cy * nz
+        val s = cx + cy + cz
+        val parity = s - (s / 2) * 2
+        if (parity == 0) {
+          r(idx) * di.x
         } else {
-          zeroT
+          val bx = cX(idx)
+          val by = cY(idx)
+          val bz = cZ(idx)
+          val oxm = if (bx.re != zeroT) {
+            if (cx > 0) {
+              val ni = idx - nyz
+              bx.re * (r(ni) * diagInfo(ni).x)
+            } else if (wrapXRed) {
+              val ni = idx + lastXOff
+              bx.re * (r(ni) * diagInfo(ni).x)
+            } else {
+              zeroT
+            }
+          } else {
+            zeroT
+          }
+          val oxp = if (bx.im != zeroT) {
+            if (cx + 1 < nx) {
+              val ni = idx + nyz
+              bx.im * (r(ni) * diagInfo(ni).x)
+            } else if (wrapXRed) {
+              bx.im * (r(rem) * diagInfo(rem).x)
+            } else {
+              zeroT
+            }
+          } else {
+            zeroT
+          }
+          val oym = if (by.re != zeroT) {
+            if (cy > 0) {
+              val ni = idx - nz
+              by.re * (r(ni) * diagInfo(ni).x)
+            } else if (wrapYRed) {
+              val ni = idx + lastYOff
+              by.re * (r(ni) * diagInfo(ni).x)
+            } else {
+              zeroT
+            }
+          } else {
+            zeroT
+          }
+          val oyp = if (by.im != zeroT) {
+            if (cy + 1 < ny) {
+              val ni = idx + nz
+              by.im * (r(ni) * diagInfo(ni).x)
+            } else if (wrapYRed) {
+              val ni = idx - lastYOff
+              by.im * (r(ni) * diagInfo(ni).x)
+            } else {
+              zeroT
+            }
+          } else {
+            zeroT
+          }
+          val ozm = if (bz.re != zeroT) {
+            if (cz > 0) {
+              val ni = idx - 1
+              bz.re * (r(ni) * diagInfo(ni).x)
+            } else if (wrapZRed) {
+              val ni = idx + lastZ
+              bz.re * (r(ni) * diagInfo(ni).x)
+            } else {
+              zeroT
+            }
+          } else {
+            zeroT
+          }
+          val ozp = if (bz.im != zeroT) {
+            if (cz + 1 < nz) {
+              val ni = idx + 1
+              bz.im * (r(ni) * diagInfo(ni).x)
+            } else if (wrapZRed) {
+              val ni = idx - lastZ
+              bz.im * (r(ni) * diagInfo(ni).x)
+            } else {
+              zeroT
+            }
+          } else {
+            zeroT
+          }
+          (r(idx) + (oxm + oxp + oym + oyp + ozm + ozp)) * di.x
         }
-        val zxp = if (cx + 1 < nx) {
-          val ni = idx + nyz
-          r(ni) * diagInfo(ni).x
-        } else if (wrapXRed) {
-          val ni = cy * nz + cz
-          r(ni) * diagInfo(ni).x
-        } else {
-          zeroT
-        }
-        val zym = if (cy > 0) {
-          val ni = idx - nz
-          r(ni) * diagInfo(ni).x
-        } else if (wrapYRed) {
-          val ni = cx * nyz + (ny - 1) * nz + cz
-          r(ni) * diagInfo(ni).x
-        } else {
-          zeroT
-        }
-        val zyp = if (cy + 1 < ny) {
-          val ni = idx + nz
-          r(ni) * diagInfo(ni).x
-        } else if (wrapYRed) {
-          val ni = cx * nyz + cz
-          r(ni) * diagInfo(ni).x
-        } else {
-          zeroT
-        }
-        val zzm = if (cz > 0) {
-          val ni = idx - 1
-          r(ni) * diagInfo(ni).x
-        } else if (wrapZRed) {
-          val ni = cx * nyz + cy * nz + (nz - 1)
-          r(ni) * diagInfo(ni).x
-        } else {
-          zeroT
-        }
-        val zzp = if (cz + 1 < nz) {
-          val ni = idx + 1
-          r(ni) * diagInfo(ni).x
-        } else if (wrapZRed) {
-          val ni = cx * nyz + cy * nz
-          r(ni) * diagInfo(ni).x
-        } else {
-          zeroT
-        }
-        val off = bx.re * zxm + bx.im * zxp + by.re * zym + by.im * zyp + bz.re * zzm + bz.im * zzp
-        (r(idx) + off) * invD
       }
     } else {
       zeroT
@@ -1027,7 +1091,9 @@ def cutMgRbInitRedBlack[T: Float, N](
 }
 
 // Fused fine residual + 2x2x2 box-sum restriction `r_c = R * (r - A_lvl(z))` in 1 dispatch
-// (eliminates materializing the full fine-grid `res[N]` buffer at every restriction level).
+// using Exact-Galerkin 2x2x2 interior-face cancellation: all 12 interior faces inside each coarse box
+// satisfy `c_{ij}(z_i - z_j) + c_{ji}(z_j - z_i) == 0` identically, leaving only the <= 8 diagonal/RHS
+// terms and <= 24 exterior box-boundary faces (0 div/mod octant loop, cancellation-free difference form).
 def cutMgResidualRestrict[T: Float, N](
   lvl:      CutMgLevel[T, N],
   r:        Buf[T, N],
@@ -1044,7 +1110,11 @@ def cutMgResidualRestrict[T: Float, N](
   val nz2 = (nz + 1) / 2
   val nyz2 = ny2 * nz2
   val nc2 = nx2 * nyz2
+  val lastXOff = (nx - 1) * nyz
+  val lastYOff = (ny - 1) * nz
+  val lastZ = nz - 1
   val zeroT: T = 0.0
+  val zeroV = Vec3(zeroT, zeroT, zeroT)
   (0 until N).map { idx =>
     if (idx < nc2) {
       val cx = idx / nyz2
@@ -1052,38 +1122,163 @@ def cutMgResidualRestrict[T: Float, N](
       val cy = rem / nz2
       val cz = rem - cy * nz2
       val x0 = cx * 2
+      val x1 = x0 + 1
       val y0 = cy * 2
+      val y1 = y0 + 1
       val z0 = cz * 2
-      val res8 = (0 until 8).map { oct =>
-        val dxo = oct / 4
-        val remO = oct - dxo * 4
-        val dyo = remO / 2
-        val dzo = remO - dyo * 2
-        val fx = x0 + dxo
-        val fy = y0 + dyo
-        val fz = z0 + dzo
-        if (fx < nx && fy < ny && fz < nz) {
-          val fidx = fx * nyz + fy * nz + fz
-          val di = diagInfo(fidx)
-          val ac = di.z
-          val bx = cX(fidx)
-          val by = cY(fidx)
-          val bz = cZ(fidx)
-          val zc = z(fidx)
-          val zxm = if (fx > 0) z(fidx - nyz) else if (periodic != 0) z((nx - 1) * nyz + fy * nz + fz) else zeroT
-          val zxp = if (fx + 1 < nx) z(fidx + nyz) else if (periodic != 0) z(fy * nz + fz) else zeroT
-          val zym = if (fy > 0) z(fidx - nz) else if (periodic != 0) z(fx * nyz + (ny - 1) * nz + fz) else zeroT
-          val zyp = if (fy + 1 < ny) z(fidx + nz) else if (periodic != 0) z(fx * nyz + fz) else zeroT
-          val zzm = if (fz > 0) z(fidx - 1) else if (periodic != 0) z(fx * nyz + fy * nz + (nz - 1)) else zeroT
-          val zzp = if (fz + 1 < nz) z(fidx + 1) else if (periodic != 0) z(fx * nyz + fy * nz) else zeroT
-          val diag = bx.re + bx.im + by.re + by.im + bz.re + bz.im + di.y
-          val az = diag * zc - (bx.re * zxm + bx.im * zxp + by.re * zym + by.im * zyp + bz.re * zzm + bz.im * zzp)
-          (r(fidx) - az) * ac
+      val z1 = z0 + 1
+      val hasX1 = x1 < nx
+      val hasY1 = y1 < ny
+      val hasZ1 = z1 < nz
+      val x0Off = x0 * nyz
+      val x1Off = x0Off + nyz
+      val y0Off = y0 * nz
+      val y1Off = y0Off + nz
+      val i000 = x0Off + y0Off + z0
+      val i001 = i000 + 1
+      val i010 = x0Off + y1Off + z0
+      val i011 = i010 + 1
+      val i100 = x1Off + y0Off + z0
+      val i101 = i100 + 1
+      val i110 = x1Off + y1Off + z0
+      val i111 = i110 + 1
+
+      val d000 = diagInfo(i000)
+      val d001 = if (hasZ1) diagInfo(i001) else zeroV
+      val d010 = if (hasY1) diagInfo(i010) else zeroV
+      val d011 = if (hasY1 && hasZ1) diagInfo(i011) else zeroV
+      val d100 = if (hasX1) diagInfo(i100) else zeroV
+      val d101 = if (hasX1 && hasZ1) diagInfo(i101) else zeroV
+      val d110 = if (hasX1 && hasY1) diagInfo(i110) else zeroV
+      val d111 = if (hasX1 && hasY1 && hasZ1) diagInfo(i111) else zeroV
+
+      val a000 = d000.z > 0.5
+      val a001 = d001.z > 0.5
+      val a010 = d010.z > 0.5
+      val a011 = d011.z > 0.5
+      val a100 = d100.z > 0.5
+      val a101 = d101.z > 0.5
+      val a110 = d110.z > 0.5
+      val a111 = d111.z > 0.5
+
+      if (a000 || a001 || a010 || a011 || a100 || a101 || a110 || a111) {
+        val z000 = if (a000) z(i000) else zeroT
+        val z001 = if (a001) z(i001) else zeroT
+        val z010 = if (a010) z(i010) else zeroT
+        val z011 = if (a011) z(i011) else zeroT
+        val z100 = if (a100) z(i100) else zeroT
+        val z101 = if (a101) z(i101) else zeroT
+        val z110 = if (a110) z(i110) else zeroT
+        val z111 = if (a111) z(i111) else zeroT
+
+        val diagRes =
+          (if (a000) r(i000) - d000.y * z000 else zeroT) +
+          (if (a001) r(i001) - d001.y * z001 else zeroT) +
+          (if (a010) r(i010) - d010.y * z010 else zeroT) +
+          (if (a011) r(i011) - d011.y * z011 else zeroT) +
+          (if (a100) r(i100) - d100.y * z100 else zeroT) +
+          (if (a101) r(i101) - d101.y * z101 else zeroT) +
+          (if (a110) r(i110) - d110.y * z110 else zeroT) +
+          (if (a111) r(i111) - d111.y * z111 else zeroT)
+
+        val fluxX = if (nx2 > 1) {
+          val fXM = if (x0 > 0 || periodic != 0) {
+            val xMOff = if (x0 > 0) x0Off - nyz else lastXOff
+            val xm00 = xMOff + y0Off + z0
+            val xm10 = xMOff + y1Off + z0
+            val m00 = if (a000) cX(i000).re * (z000 - z(xm00)) else zeroT
+            val m01 = if (a001) cX(i001).re * (z001 - z(xm00 + 1)) else zeroT
+            val m10 = if (a010) cX(i010).re * (z010 - z(xm10)) else zeroT
+            val m11 = if (a011) cX(i011).re * (z011 - z(xm10 + 1)) else zeroT
+            m00 + m01 + m10 + m11
+          } else {
+            zeroT
+          }
+          val hasXPIn = x1 + 1 < nx
+          val fXP = if (hasXPIn || periodic != 0) {
+            val xPOff = if (hasXPIn) x1Off + nyz else 0
+            val xp00 = xPOff + y0Off + z0
+            val xp10 = xPOff + y1Off + z0
+            val p00i = if (hasX1) i100 else i000
+            val p10i = if (hasX1) i110 else i010
+            val p00 = if (if (hasX1) a100 else a000) cX(p00i).im * ((if (hasX1) z100 else z000) - z(xp00)) else zeroT
+            val p01 = if (if (hasX1) a101 else a001) cX(p00i + 1).im * ((if (hasX1) z101 else z001) - z(xp00 + 1)) else zeroT
+            val p10 = if (if (hasX1) a110 else a010) cX(p10i).im * ((if (hasX1) z110 else z010) - z(xp10)) else zeroT
+            val p11 = if (if (hasX1) a111 else a011) cX(p10i + 1).im * ((if (hasX1) z111 else z011) - z(xp10 + 1)) else zeroT
+            p00 + p01 + p10 + p11
+          } else {
+            zeroT
+          }
+          fXM + fXP
         } else {
           zeroT
         }
+
+        val fluxY = if (ny2 > 1) {
+          val fYM = if (y0 > 0 || periodic != 0) {
+            val yMOff = if (y0 > 0) y0Off - nz else lastYOff
+            val ym00 = x0Off + yMOff + z0
+            val ym10 = x1Off + yMOff + z0
+            val m00 = if (a000) cY(i000).re * (z000 - z(ym00)) else zeroT
+            val m01 = if (a001) cY(i001).re * (z001 - z(ym00 + 1)) else zeroT
+            val m10 = if (a100) cY(i100).re * (z100 - z(ym10)) else zeroT
+            val m11 = if (a101) cY(i101).re * (z101 - z(ym10 + 1)) else zeroT
+            m00 + m01 + m10 + m11
+          } else {
+            zeroT
+          }
+          val hasYPIn = y1 + 1 < ny
+          val fYP = if (hasYPIn || periodic != 0) {
+            val yPOff = if (hasYPIn) y1Off + nz else 0
+            val yp00 = x0Off + yPOff + z0
+            val yp10 = x1Off + yPOff + z0
+            val p00i = if (hasY1) i010 else i000
+            val p10i = if (hasY1) i110 else i100
+            val p00 = if (if (hasY1) a010 else a000) cY(p00i).im * ((if (hasY1) z010 else z000) - z(yp00)) else zeroT
+            val p01 = if (if (hasY1) a011 else a001) cY(p00i + 1).im * ((if (hasY1) z011 else z001) - z(yp00 + 1)) else zeroT
+            val p10 = if (if (hasY1) a110 else a100) cY(p10i).im * ((if (hasY1) z110 else z100) - z(yp10)) else zeroT
+            val p11 = if (if (hasY1) a111 else a101) cY(p10i + 1).im * ((if (hasY1) z111 else z101) - z(yp10 + 1)) else zeroT
+            p00 + p01 + p10 + p11
+          } else {
+            zeroT
+          }
+          fYM + fYP
+        } else {
+          zeroT
+        }
+
+        val fluxZ = if (nz2 > 1) {
+          val fZM = if (z0 > 0 || periodic != 0) {
+            val zM = if (z0 > 0) z0 - 1 else lastZ
+            val m00 = if (a000) cZ(i000).re * (z000 - z(x0Off + y0Off + zM)) else zeroT
+            val m01 = if (a010) cZ(i010).re * (z010 - z(x0Off + y1Off + zM)) else zeroT
+            val m10 = if (a100) cZ(i100).re * (z100 - z(x1Off + y0Off + zM)) else zeroT
+            val m11 = if (a110) cZ(i110).re * (z110 - z(x1Off + y1Off + zM)) else zeroT
+            m00 + m01 + m10 + m11
+          } else {
+            zeroT
+          }
+          val hasZPIn = z1 + 1 < nz
+          val fZP = if (hasZPIn || periodic != 0) {
+            val zP = if (hasZPIn) z1 + 1 else 0
+            val dzHi = if (hasZ1) 1 else 0
+            val p00 = if (if (hasZ1) a001 else a000) cZ(i000 + dzHi).im * ((if (hasZ1) z001 else z000) - z(x0Off + y0Off + zP)) else zeroT
+            val p01 = if (if (hasZ1) a011 else a010) cZ(i010 + dzHi).im * ((if (hasZ1) z011 else z010) - z(x0Off + y1Off + zP)) else zeroT
+            val p10 = if (if (hasZ1) a101 else a100) cZ(i100 + dzHi).im * ((if (hasZ1) z101 else z100) - z(x1Off + y0Off + zP)) else zeroT
+            val p11 = if (if (hasZ1) a111 else a110) cZ(i110 + dzHi).im * ((if (hasZ1) z111 else z110) - z(x1Off + y1Off + zP)) else zeroT
+            p00 + p01 + p10 + p11
+          } else {
+            zeroT
+          }
+          fZM + fZP
+        } else {
+          zeroT
+        }
+
+        diagRes - (fluxX + fluxY + fluxZ)
+      } else {
+        zeroT
       }
-      res8(0) + res8(1) + res8(2) + res8(3) + res8(4) + res8(5) + res8(6) + res8(7)
     } else {
       zeroT
     }
@@ -1091,7 +1286,9 @@ def cutMgResidualRestrict[T: Float, N](
 }
 
 // Fused active-masked piecewise-constant prolongation (`z + P * e_c`) + post-smooth Black half-sweep
-// in 1 dispatch (eliminates materializing the intermediate prolonged `z_b` buffer at every level).
+// in 1 dispatch: reuses `ecSelf` across 3 of 6 Black neighbors (0 neighbor divisions, half `ec` reads),
+// omits redundant neighbor `diagInfo.z` loads (couplings vanish identically onto inactive neighbors),
+// skips zero-coupling faces, and fast-paths inactive cells to `r * invD`.
 def cutMgProlongRbBlack[T: Float, N](
   lvl:      CutMgLevel[T, N],
   z:        Buf[T, N],
@@ -1108,90 +1305,71 @@ def cutMgProlongRbBlack[T: Float, N](
   val ny2 = (ny + 1) / 2
   val nz2 = (nz + 1) / 2
   val nyz2 = ny2 * nz2
+  val lastXOff = (nx - 1) * nyz
+  val lastYOff = (ny - 1) * nz
+  val lastZ = nz - 1
+  val lastCx2 = ((nx - 1) / 2) * nyz2
+  val lastCy2 = ((ny - 1) / 2) * nz2
+  val lastCz2 = (nz - 1) / 2
   val zeroT: T = 0.0
   (0 until N).map { idx =>
     if (idx < nc) {
-      val cx = idx / nyz
-      val rem = idx - cx * nyz
-      val cy = rem / nz
-      val cz = rem - cy * nz
-      val s = cx + cy + cz
-      val parity = s - (s / 2) * 2
-      val cx2 = (cx / 2) * nyz2
-      val cy2 = (cy / 2) * nz2
-      val cz2 = cz / 2
-      if (parity == 1) {
-        val bx = cX(idx)
-        val by = cY(idx)
-        val bz = cZ(idx)
-        val invD = diagInfo(idx).x
-        val zxm = if (cx > 0) {
-          val fx = cx - 1
-          val ni = idx - nyz
-          z(ni) + ec((fx / 2) * nyz2 + cy2 + cz2) * diagInfo(ni).z
-        } else if (periodic != 0) {
-          val fx = nx - 1
-          val ni = fx * nyz + cy * nz + cz
-          z(ni) + ec((fx / 2) * nyz2 + cy2 + cz2) * diagInfo(ni).z
-        } else {
-          zeroT
-        }
-        val zxp = if (cx + 1 < nx) {
-          val fx = cx + 1
-          val ni = idx + nyz
-          z(ni) + ec((fx / 2) * nyz2 + cy2 + cz2) * diagInfo(ni).z
-        } else if (periodic != 0) {
-          val ni = cy * nz + cz
-          z(ni) + ec(cy2 + cz2) * diagInfo(ni).z
-        } else {
-          zeroT
-        }
-        val zym = if (cy > 0) {
-          val fy = cy - 1
-          val ni = idx - nz
-          z(ni) + ec(cx2 + (fy / 2) * nz2 + cz2) * diagInfo(ni).z
-        } else if (periodic != 0) {
-          val fy = ny - 1
-          val ni = cx * nyz + fy * nz + cz
-          z(ni) + ec(cx2 + (fy / 2) * nz2 + cz2) * diagInfo(ni).z
-        } else {
-          zeroT
-        }
-        val zyp = if (cy + 1 < ny) {
-          val fy = cy + 1
-          val ni = idx + nz
-          z(ni) + ec(cx2 + (fy / 2) * nz2 + cz2) * diagInfo(ni).z
-        } else if (periodic != 0) {
-          val ni = cx * nyz + cz
-          z(ni) + ec(cx2 + cz2) * diagInfo(ni).z
-        } else {
-          zeroT
-        }
-        val zzm = if (cz > 0) {
-          val fz = cz - 1
-          val ni = idx - 1
-          z(ni) + ec(cx2 + cy2 + (fz / 2)) * diagInfo(ni).z
-        } else if (periodic != 0) {
-          val fz = nz - 1
-          val ni = cx * nyz + cy * nz + fz
-          z(ni) + ec(cx2 + cy2 + (fz / 2)) * diagInfo(ni).z
-        } else {
-          zeroT
-        }
-        val zzp = if (cz + 1 < nz) {
-          val fz = cz + 1
-          val ni = idx + 1
-          z(ni) + ec(cx2 + cy2 + (fz / 2)) * diagInfo(ni).z
-        } else if (periodic != 0) {
-          val ni = cx * nyz + cy * nz
-          z(ni) + ec(cx2 + cy2) * diagInfo(ni).z
-        } else {
-          zeroT
-        }
-        val off = bx.re * zxm + bx.im * zxp + by.re * zym + by.im * zyp + bz.re * zzm + bz.im * zzp
-        (r(idx) + off) * invD
+      val di = diagInfo(idx)
+      if (di.z <= 0.5) {
+        r(idx) * di.x
       } else {
-        z(idx) + ec(cx2 + cy2 + cz2) * diagInfo(idx).z
+        val cx = idx / nyz
+        val rem = idx - cx * nyz
+        val cy = rem / nz
+        val cz = rem - cy * nz
+        val cx2Raw = cx / 2
+        val cy2Raw = cy / 2
+        val cz2 = cz / 2
+        val cx2 = cx2Raw * nyz2
+        val cy2 = cy2Raw * nz2
+        val ecIdx = cx2 + cy2 + cz2
+        val ecSelf = ec(ecIdx)
+        val cxEven = cx == cx2Raw * 2
+        val cyEven = cy == cy2Raw * 2
+        val czEven = cz == cz2 * 2
+        if ((cxEven == cyEven) != czEven) {
+          val bx = cX(idx)
+          val by = cY(idx)
+          val bz = cZ(idx)
+          val oxm = if (bx.re != zeroT) {
+            bx.re * (if (cx > 0) z(idx - nyz) + (if (cxEven) ec(ecIdx - nyz2) else ecSelf) else z(idx + lastXOff) + ec(lastCx2 + cy2 + cz2))
+          } else {
+            zeroT
+          }
+          val oxp = if (bx.im != zeroT) {
+            bx.im * (if (cx + 1 < nx) z(idx + nyz) + (if (cxEven) ecSelf else ec(ecIdx + nyz2)) else z(rem) + ec(cy2 + cz2))
+          } else {
+            zeroT
+          }
+          val oym = if (by.re != zeroT) {
+            by.re * (if (cy > 0) z(idx - nz) + (if (cyEven) ec(ecIdx - nz2) else ecSelf) else z(idx + lastYOff) + ec(cx2 + lastCy2 + cz2))
+          } else {
+            zeroT
+          }
+          val oyp = if (by.im != zeroT) {
+            by.im * (if (cy + 1 < ny) z(idx + nz) + (if (cyEven) ecSelf else ec(ecIdx + nz2)) else z(idx - lastYOff) + ec(cx2 + cz2))
+          } else {
+            zeroT
+          }
+          val ozm = if (bz.re != zeroT) {
+            bz.re * (if (cz > 0) z(idx - 1) + (if (czEven) ec(ecIdx - 1) else ecSelf) else z(idx + lastZ) + ec(cx2 + cy2 + lastCz2))
+          } else {
+            zeroT
+          }
+          val ozp = if (bz.im != zeroT) {
+            bz.im * (if (cz + 1 < nz) z(idx + 1) + (if (czEven) ecSelf else ec(ecIdx + 1)) else z(idx - lastZ) + ec(cx2 + cy2))
+          } else {
+            zeroT
+          }
+          (r(idx) + (oxm + oxp + oym + oyp + ozm + ozp)) * di.x
+        } else {
+          z(idx) + ecSelf
+        }
       }
     } else {
       zeroT
@@ -1232,8 +1410,8 @@ def cutMgCoarseSolve6[T: Float, N](
 }
 
 // Strictly symmetric SPD 3-level Exact-Galerkin Geometric Multigrid V-Cycle preconditioner (`L0 -> L1 -> L2 -> L1 -> L0`).
-// Fused sweeps (`InitRedBlack`, `ResidualRestrict`, `ProlongRbBlack`) execute in 12 dispatches/iter (down from 19)
-// while staying bit-identical and preserving machine-precision SPD symmetry for `Solver.pcg`.
+// Fused sweeps (`InitRedBlack`, `ResidualRestrict`, `ProlongRbBlack`) execute in 12 dispatches/iter (down from 19,
+// or 9 dispatches/iter when L2 is 1x1x1) while preserving machine-precision SPD symmetry for `Solver.pcg`.
 def cutMgVcycle3[T: Float, N](
   l0:       CutMgLevel[T, N],
   l1:       CutMgLevel[T, N],
@@ -1247,8 +1425,14 @@ def cutMgVcycle3[T: Float, N](
   // Level 1 pre-smooth (R -> B) & fused residual+restrict to L2
   val z1a = cutMgRbInitRedBlack(l1, r1, periodic)
   val r2 = cutMgResidualRestrict(l1, r1, z1a, periodic)
-  // Level 2 coarsest symmetric RB-GS solve
-  val e2 = cutMgCoarseSolve2(l2, r2, periodic)
+  // Level 2 coarsest symmetric RB-GS solve (exact 1-dispatch diagonal solve when L2 is 1x1x1)
+  val (d2, _) = l2
+  val nc2 = d2._1 * d2._2 * d2._3
+  val e2 = if (nc2 <= 1) {
+    cutMgRbInitRedBlack(l2, r2, periodic)
+  } else {
+    cutMgCoarseSolve2(l2, r2, periodic)
+  }
   // Level 1 fused prolong+Black -> Red post-smooth
   val e1 = cutMgRbHalfSweep(l1, cutMgProlongRbBlack(l1, z1a, e2, r1, periodic), r1, periodic, 0)
   // Level 0 fused prolong+Black -> Red post-smooth
@@ -1256,8 +1440,7 @@ def cutMgVcycle3[T: Float, N](
 }
 
 // Strictly symmetric SPD 4-level Exact-Galerkin Geometric Multigrid V-Cycle preconditioner (`L0 -> L1 -> L2 -> L3 -> L2 -> L1 -> L0`).
-// Fused sweeps execute in 20 dispatches/iter (down from 24, or 13 dispatches/iter when coarsest level L3 is 1x1x1)
-// while preserving bit-exact SPD symmetry.
+// Fused sweeps execute in 20 dispatches/iter (13 when L3 is 1x1x1, 9 when L2 is 1x1x1) with exact SPD symmetry.
 def cutMgVcycle4[T: Float, N](
   l0:       CutMgLevel[T, N],
   l1:       CutMgLevel[T, N],
@@ -1272,19 +1455,23 @@ def cutMgVcycle4[T: Float, N](
   // Level 1 pre-smooth (R -> B) & fused residual+restrict to L2
   val z1a = cutMgRbInitRedBlack(l1, r1, periodic)
   val r2 = cutMgResidualRestrict(l1, r1, z1a, periodic)
-  // Level 2 pre-smooth (R -> B) & fused residual+restrict to L3
-  val z2a = cutMgRbInitRedBlack(l2, r2, periodic)
-  val r3 = cutMgResidualRestrict(l2, r2, z2a, periodic)
-  // Level 3 coarsest symmetric RB-GS solve (exact 1-dispatch diagonal solve when L3 is 1x1x1)
-  val (d3, _) = l3
-  val nc3 = d3._1 * d3._2 * d3._3
-  val e3 = if (nc3 <= 1) {
-    cutMgRbInitRedBlack(l3, r3, periodic)
+  // Level 2 (exact 1-dispatch diagonal solve when L2 is already 1x1x1, else recurse to L3)
+  val (d2, _) = l2
+  val nc2 = d2._1 * d2._2 * d2._3
+  val e2 = if (nc2 <= 1) {
+    cutMgRbInitRedBlack(l2, r2, periodic)
   } else {
-    cutMgCoarseSolve4(l3, r3, periodic)
+    val z2a = cutMgRbInitRedBlack(l2, r2, periodic)
+    val r3 = cutMgResidualRestrict(l2, r2, z2a, periodic)
+    val (d3, _) = l3
+    val nc3 = d3._1 * d3._2 * d3._3
+    val e3 = if (nc3 <= 1) {
+      cutMgRbInitRedBlack(l3, r3, periodic)
+    } else {
+      cutMgCoarseSolve4(l3, r3, periodic)
+    }
+    cutMgRbHalfSweep(l2, cutMgProlongRbBlack(l2, z2a, e3, r2, periodic), r2, periodic, 0)
   }
-  // Level 2 fused prolong+Black -> Red post-smooth
-  val e2 = cutMgRbHalfSweep(l2, cutMgProlongRbBlack(l2, z2a, e3, r2, periodic), r2, periodic, 0)
   // Level 1 fused prolong+Black -> Red post-smooth
   val e1 = cutMgRbHalfSweep(l1, cutMgProlongRbBlack(l1, z1a, e2, r1, periodic), r1, periodic, 0)
   // Level 0 fused prolong+Black -> Red post-smooth
