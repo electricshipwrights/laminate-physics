@@ -407,7 +407,7 @@ def main():
             x_sp, y_sp, sig_sp,
             h_depth=0.80, u_frame=0.65, upwind=1.0, beta_mix=0.50,
             eps_scale=0.35, eta_amp=0.012, phi_amp=0.025,
-            pcg_tol=1e-12, pcg_max_it=350, conv_tol=1e-11, conv_max_it=180,
+            pcg_tol=1e-11, pcg_max_it=300, conv_tol=1e-10, conv_max_it=150,
             w_fz=0.15, w_my=0.25, runner=runner,
         )
 

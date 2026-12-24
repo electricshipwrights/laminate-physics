@@ -4,13 +4,17 @@
 //  `scatterAdd` AD + SPD `Solver.pcg` IFT + In-Kernel Safeguarded Anderson(m=8) Primal
 //  with Exact BiCGSTAB Implicit-Function-Theorem Adjoint).
 //
-// Smoothness note:
+// EXPERIMENTAL / NOT YET READY FOR HULL OPTIMIZATION:
 //   `hwgComputeSwlMask` ramps `sMask` C1-smoothly from 0 (hull interior, phi <= 0) to 1
-//   (open fluid, phi >= 2 * epsWp) strictly on the fluid side, paired with a branch-free
-//   16-sweep Robin-harmonic fill, aligned left-half-plane residual/preconditioner signs, and
-//   smooth face-openness force gradients. `hwgComputeSwlMask.vjp` is pulled back once in
-//   `grad hw_grad_steady_wave_drag_f64.bwd`, so drag and `.vjp` gradients vary smoothly
-//   as the hull translates across waterline cell boundaries.
+//   (open fluid, phi >= 0.7 * epsWp) strictly on the fluid side, paired with a branch-free
+//   16-sweep Robin-harmonic fill, aligned left-half-plane residual/preconditioner signs,
+//   quad-product cross-term apertures, and smoothly tapered face-openness force gradients.
+//   `hwgComputeSwlMask.vjp` is pulled back once in `grad hw_grad_steady_wave_drag_f64.bwd`,
+//   eliminating the hard waterline cell-flip jump and steep cross-term / force-FD steps.
+//   However, coarse grids still exhibit smooth half-cell grid-phase variation (e.g. lateral
+//   `cg.y` drag variation across a 4-cell-wide Wigley beam), finite `eps_scale` sensitivity,
+//   and a finite-grid drag offset vs `hullwave_steady`, so gradient-based hull optimization
+//   on coarse grids can follow discretization trends rather than physical wave drag.
 package hydro.hullwave_grad
 
 import stdlib.core.*
@@ -176,7 +180,11 @@ def hwgAssembleShift3D[T: Float, N, P, S, C](
   val eXp = eta3D.view.shift3d(dims, (1, 0, 0), Halo.Zero)
   val eYm = eta3D.view.shift3d(dims, (0, -1, 0), Halo.Zero)
   val eYp = eta3D.view.shift3d(dims, (0, 1, 0), Halo.Zero)
+  val axpBuf = aFaces.view.map { f => f._1.im }.toBuf
+  val aypBuf = aFaces.view.map { f => f._2.im }.toBuf
   val azpBuf = aFaces.view.map { f => f._3.im }.toBuf
+  val axpZp = axpBuf.view.shift3d(dims, (0, 0, 1), Halo.Zero)
+  val aypZp = aypBuf.view.shift3d(dims, (0, 0, 1), Halo.Zero)
   val azpXp = azpBuf.view.shift3d(dims, (1, 0, 0), Halo.Zero)
   val azpYp = azpBuf.view.shift3d(dims, (0, 1, 0), Halo.Zero)
 
@@ -184,12 +192,12 @@ def hwgAssembleShift3D[T: Float, N, P, S, C](
     .zip(phiC.view.zip(eta3D.view))
     .zip(aFaces.view)
     .zip(eXm.zip(eXp).zip(eYm.zip(eYp)))
-    .zip(azpXp.zip(azpYp))
-    .map { (leftAll, azpNbr) =>
+    .zip(axpZp.zip(aypZp).zip(azpXp.zip(azpYp)))
+    .map { (leftAll, qNbr) =>
       val (left, eNbr) = leftAll
       val ((g, (pc, ec)), (axPair, ayPair, azPair)) = left
       val ((exm0, exp0), (eym0, eyp0)) = eNbr
-      val (azpX, azpY) = azpNbr
+      val ((axpZ, aypZ), (azpX, azpY)) = qNbr
 
       val hasXm = g.eMask.x
       val hasXp = g.eMask.y
@@ -240,10 +248,14 @@ def hwgAssembleShift3D[T: Float, N, P, S, C](
       val gssP = dC * (sxp * sxp + syp * syp + invD * invD)
       val tzP = hasZp * azp * (wx * wy * gssP) / g.dPlus.z.max(1.0e-12)
 
+      // Product of all quad-bounding apertures guarantees reflection symmetry AND smooth O(t^2)
+      // pinch-off below the SPD `sqrt(pX)` cap (avoids steep linear ramp when one quad face closes).
+      val axpQuad = axp * (g.bMask.y + (oneT - g.bMask.y) * axpZ)
+      val aypQuad = ayp * (g.bMask.y + (oneT - g.bMask.y) * aypZ)
       val etaXfx = hasXp * (exp - ec) / g.dPlus.x.max(1.0e-12)
-      val cXsRaw = hasXp * hasZp * 0.25 * wy * dFxP * (-(g.sMid.im + oneT) * etaXfx / dFxP) * (axp * halfT * (azp + azpX))
+      val cXsRaw = hasXp * hasZp * 0.25 * wy * dFxP * (-(g.sMid.im + oneT) * etaXfx / dFxP) * (axpQuad * azp * azpX)
       val etaYfy = hasYp * (eyp - ec) / g.dPlus.y.max(1.0e-12)
-      val cYsRaw = hasYp * hasZp * 0.25 * wx * dFyP * (-(g.sMid.im + oneT) * etaYfy / dFyP) * (ayp * halfT * (azp + azpY))
+      val cYsRaw = hasYp * hasZp * 0.25 * wx * dFyP * (-(g.sMid.im + oneT) * etaYfy / dFyP) * (aypQuad * azp * azpY)
 
       val isDir = isTop && (pc > zeroT || tzM > zeroT)
       val faceSum = txM + txP + tyM + tyP + tzM + tzP
@@ -582,15 +594,18 @@ def hwgForcesShift3D[T: Float, N](
 
       val mxm = g.eMask.x * (g.bMask.x + (oneT - g.bMask.x) * oxm)
       val mxp = g.eMask.y * (g.bMask.x + (oneT - g.bMask.x) * oxp)
-      val dPhiDxC = (mxp * (pxp0 - pc) + mxm * (pc - pxm0)) / (mxp * g.dPlus.x + mxm * g.dFace.x).max(1.0e-12)
+      val sxFd = hwgSmoothOpen(mxm + mxp - 0.05, 0.05)
+      val dPhiDxC = sxFd * (mxp * (pxp0 - pc) + mxm * (pc - pxm0)) / (mxp * g.dPlus.x + mxm * g.dFace.x).max(1.0e-12)
 
       val mym = g.eMask.z * (g.bMask.x + (oneT - g.bMask.x) * oym)
       val myp = g.fMask.x * (g.bMask.x + (oneT - g.bMask.x) * oyp)
-      val dPhiDyC = (myp * (pyp0 - pc) + mym * (pc - pym0)) / (myp * g.dPlus.y + mym * g.dFace.y).max(1.0e-12)
+      val syFd = hwgSmoothOpen(mym + myp - 0.05, 0.05)
+      val dPhiDyC = syFd * (myp * (pyp0 - pc) + mym * (pc - pym0)) / (myp * g.dPlus.y + mym * g.dFace.y).max(1.0e-12)
 
       val mzm = g.fMask.y * (g.bMask.x * ozmTopV + (oneT - g.bMask.x) * ozmInt)
       val mzp = g.fMask.z * ozp
-      val dPhiDsig = (mzp * (pzp0 - pc) + mzm * (pc - pzm0)) / (mzp * g.dPlus.z + mzm * g.dFace.z).max(1.0e-12)
+      val szFd = hwgSmoothOpen(mzm + mzp - 0.05, 0.05)
+      val dPhiDsig = szFd * (mzp * (pzp0 - pc) + mzm * (pc - pzm0)) / (mzp * g.dPlus.z + mzm * g.dFace.z).max(1.0e-12)
 
       val exm = g.eMask.x * exm0 + (oneT - g.eMask.x) * ec
       val exp = g.eMask.y * exp0 + (oneT - g.eMask.y) * ec
@@ -711,8 +726,10 @@ def hwgFillFromMaskShift3D[T: Float, NF](
 
 // Smooth C1 outward still-waterline (`z = 0`) free-surface mask `sMask in [0, 1]`.
 // Ramps from `0.0` for `phiSwl <= 0` (hull interior; never evaluates free-surface PDE over
-// inactive solid sub-surface cells) to `1.0` for `phiSwl >= 2 * epsWp` (open fluid), where
-// `epsWp = sqrt(epsF.x * epsF.y)` scales cleanly with the horizontal cut-cell band width.
+// inactive solid sub-surface cells) to `1.0` for `phiSwl >= 0.70 * epsWp` (open fluid), where
+// `epsWp = sqrt(epsF.x * epsF.y)` scales with the horizontal cut-cell band width and the
+// `0.35` half-width keeps `eps_scale` drag sensitivity tight while staying smooth across
+// waterline cell crossings.
 // Marked `@grad` as a standalone helper so its `[NF]` brick tape stays separate from
 // `hwgSteadyStep`'s `[N]` brick tape, and its VJP is evaluated once after the IFT solve.
 @grad
@@ -734,7 +751,8 @@ def hwgComputeSwlMask[N, NF, P, S, C](
   (0 until NF).map { ij =>
     val g = grid(ij * nz + nz - 1)
     val epsWp = (g.epsF.x * g.epsF.y).max(1.0e-24).sqrt
-    hwgSmoothOpen(phiSwl(ij) - epsWp, epsWp)
+    val hwWp = 0.35 * epsWp
+    hwgSmoothOpen(phiSwl(ij) - hwWp, hwWp)
   }.toBuf
 }
 
