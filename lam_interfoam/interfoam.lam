@@ -1187,8 +1187,9 @@ def if6SdfForceCell(c, nbr6, aEffC, aEffZp, cfg) = {
 
   val gEff = fl * (zp._1._1._2.re - zm._1._1._2.re) / (2.0 * dx)
   // `fzBuoy` assumes water all around the craft, so remove the hydrostatic push on faces against the tank floor or lid.
+  // An inactive cell counts as fully covering the wall, as in `fzDyn`; otherwise the force would depend on `z_ref`.
   val gzFloor = 0.5 * (gz + zm._1._1._2.re)
-  val fzContact = fl * area * rhoEffC * (wallZm * (1.0 - sdfOpen(zm, 2)) * gzFloor - wallZp * (1.0 - sdfOpen(c, 2)) * gzfZp)
+  val fzContact = fl * area * rhoEffC * (wallZm * (1.0 - flAct * sdfOpen(zm, 2)) * gzFloor - wallZp * (1.0 - flAct * sdfOpen(c, 2)) * gzfZp)
   val fzBuoy = fl * rhoEffC * gEff * chi * dv
 
   val (utNut, (dArea, (_, tHat))) = ifSdfSpaldingWall(c, nbr6, dx, nuMol)

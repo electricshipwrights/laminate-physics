@@ -1909,10 +1909,10 @@ def oracle_if6_sdf_two_phase_forces(grid, dims, cfg):
         # Tank-wall faces keep the part the craft leaves uncovered, so wall pressure is not counted as craft force.
         wall_m = [1.0 - not_solid_of(n[3]) for n in cm]
         wall_p = [1.0 - not_solid_of(n[3]) for n in cp]
-        dop_x, _, dop_z = (
+        dop_x, dop_z = (
             (sdf_face_open_p_py(cm[ax], c, dx, ax) + wall_m[ax] * cm[ax][12 + ax])
             - (sdf_face_open_p_py(c, cp[ax], dx, ax) + wall_p[ax] * c[12 + ax])
-            for ax in range(3)
+            for ax in (0, 2)
         )
 
         fx_pres = fl_act * area * dop_x * (p_rgh - rho_c * gz)
@@ -1926,9 +1926,10 @@ def oracle_if6_sdf_two_phase_forces(grid, dims, cfg):
         g_eff = fl * (cp[2][2] - cm[2][2]) / (2.0 * dx)
         fz_buoy = fl * rho_eff_c * g_eff * chi * dv
         # No water pushes on craft area resting on the tank floor or lid, but fz_buoy assumes water all around.
+        # An inactive cell counts as fully covering the wall, as in fz_dyn; otherwise the force would depend on z_ref.
         gzf_zm = 0.5 * (gz + cm[2][2])
         fz_contact = fl * area * rho_eff_c * (
-            wall_m[2] * (1.0 - cm[2][14]) * gzf_zm - wall_p[2] * (1.0 - c[14]) * gzf_zp
+            wall_m[2] * (1.0 - fl_act * cm[2][14]) * gzf_zm - wall_p[2] * (1.0 - fl_act * c[14]) * gzf_zp
         )
 
         u_tau, _, d_area, _, t_hat = if_sdf_spalding_wall_py(

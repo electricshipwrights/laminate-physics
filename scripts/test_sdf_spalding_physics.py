@@ -902,8 +902,11 @@ def test_interfoam_sdf_thin_plate_and_shift(lam_bin: str, work_dir: str, diag_di
 # =============================================================================
 # Test 7: interFoam SDF Bodies Touching Tank Walls
 # =============================================================================
-def sdf_box_tank(dims, dx, lo, hi, waterline, z_ref, u0=0.0, wall_axes="xyz", grav=GRAV) -> tuple[np.ndarray, np.ndarray]:
-    """Tank of still or uniformly moving water around a box from `lo` to `hi`, all in cells, plus the mask of open cells."""
+def sdf_box_tank(dims, dx, lo, hi, waterline, z_ref, u0=0.0, wall_axes="xyz", grav=GRAV, sphere=None) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Tank of still or uniformly moving water around a box from `lo` to `hi`, plus the mask of open cells.
+    `sphere=(center, radius)` replaces the box. Lengths are in cells.
+    """
     pts = np.meshgrid(*[(np.arange(n) + 0.5) * dx for n in dims], indexing="ij")
     bc = np.zeros(dims, dtype=np.float32)
     for ax in wall_axes:
@@ -911,6 +914,9 @@ def sdf_box_tank(dims, dx, lo, hi, waterline, z_ref, u0=0.0, wall_axes="xyz", gr
     fl = bc > -0.5
 
     def phi_at(off):
+        if sphere is not None:
+            center, radius = sphere
+            return np.sqrt(sum((x + (o - c) * dx) ** 2 for x, o, c in zip(pts, off, center))) - radius * dx
         q = np.stack([np.maximum(l * dx - (x + o * dx), x + o * dx - h * dx) for x, o, l, h in zip(pts, off, lo, hi)])
         return np.sqrt((np.maximum(q, 0.0) ** 2).sum(0)) + np.minimum(q.max(0), 0.0)
 
@@ -925,7 +931,7 @@ def sdf_box_tank(dims, dx, lo, hi, waterline, z_ref, u0=0.0, wall_axes="xyz", gr
     st[..., 4] = phi
     st[..., 5] = sig * sig * (3.0 - 2.0 * sig) * fl
     st[..., 6] = u0 * act
-    st[..., 9] = st[..., 10] = act * (RHO_A + DRHO) * grav * (waterline * dx - z_ref)
+    st[..., 9] = st[..., 10] = act * (RHO_A + DRHO * st[..., 0]) * grav * (waterline * dx - z_ref)
     st[..., 12:15] = sdf_face_openings(phi_at, dx)
     return st, act
 
@@ -948,26 +954,48 @@ def test_interfoam_sdf_wall_contact(lam_bin: str, work_dir: str, diag_dir: str) 
         "floor, piercing": ((8, 6, -far), (16, 14, far), 20),
         "floor + side": ((8, -far, -far), (16, 9, 9), 20),
         "lid, flooded": ((8, 6, 15), (16, 14, far), 30),
+        # The surface lies exactly on the wall face, so the body's outermost cells are half open but inactive.
+        "floor, flush": ((8, 6, 1), (16, 14, 9), 20),
+        "lid, flush": ((8, 6, 15), (16, 14, 23), 30),
     }
-    for shift in (0.0, 0.3):
+    tol = 0.03 * rho_w * GRAV * (8 * dx) ** 3  # 3% of the free box's displacement
+
+    def still_water_force(name, wl, lo, hi, sphere=None):
+        """Force with `z_ref` at the waterline, after checking that other values of `z_ref` give the same."""
+        got = []
+        for z_ref in (wl * dx, wl * dx + 3.0, -2.0):
+            st, _ = sdf_box_tank(dims, dx, lo, hi, wl, z_ref, sphere=sphere)
+            d = run_if_sdf_diag_c(diag_dir, st, dims, (0.002, dx, 0.0, 1.0, 0.78, 0.58))
+            got.append((d["fx"], d["fz"]))
+        assert np.ptp(got, axis=0).max() < 0.1, f"{name}: force depends on z_ref: {got}"
+        return got[0]
+
+    for shift in (0.0, 0.05, 0.3):
         for name, (lo, hi, wl) in cases.items():
+            if "flush" in name and shift > 0.0:
+                continue
             lo = [v if abs(v) == far else v + shift for v in lo]
             hi = [v if abs(v) == far else v + shift for v in hi]
             (x0, y0, z0), (x1, y1, z1) = zip(*[(max(a, w0), min(b, w1)) for a, b, (w0, w1) in zip(lo, hi, inside)])
             push = lambda z: rho_w * GRAV * max(wl - z, 0.0) * (x1 - x0) * (y1 - y0) * dx ** 3
-            fz_exact = (0.0 if lo[2] == -far else push(z0)) - (0.0 if hi[2] == far else push(z1))
+            fz_exact = (0.0 if lo[2] <= inside[2][0] else push(z0)) - (0.0 if hi[2] >= inside[2][1] else push(z1))
             side = 0.5 * rho_w * GRAV * (max(wl - z0, 0.0) ** 2 - max(wl - z1, 0.0) ** 2) * (y1 - y0) * dx ** 3
             fx_exact = (side if hi[0] == far else 0.0) - (side if lo[0] == -far else 0.0)
-            got = []
-            for z_ref in (wl * dx, wl * dx + 3.0, -2.0):
-                st, _ = sdf_box_tank(dims, dx, lo, hi, wl, z_ref)
-                d = run_if_sdf_diag_c(diag_dir, st, dims, (0.002, dx, 0.0, 1.0, 0.78, 0.58))
-                got.append((d["fx"], d["fz"]))
-            fx, fz = got[0]
-            print(f"  [7a {name:15s} shift={shift:.1f}dx] Fx={fx:+8.1f} (exact {fx_exact:+8.1f}) N | Fz={fz:+8.1f} (exact {fz_exact:+8.1f}) N")
-            tol = 0.03 * rho_w * GRAV * (8 * dx) ** 3  # 3% of the free box's displacement
+            fx, fz = still_water_force(name, wl, lo, hi)
+            print(f"  [7a {name:15s} shift={shift:.2f}dx] Fx={fx:+8.1f} (exact {fx_exact:+8.1f}) N | Fz={fz:+8.1f} (exact {fz_exact:+8.1f}) N")
             assert abs(fx - fx_exact) < tol and abs(fz - fz_exact) < tol, f"{name}: wrong still-water force"
-            assert np.ptp(got, axis=0).max() < 0.1, f"{name}: force depends on z_ref: {got}"
+
+    # A sphere cut off by the floor. The small contact patch is only resolved to about one cell face.
+    wl, radius = 20, 4.0
+    sphere_tol = tol + rho_w * GRAV * (wl - 1.0) * dx ** 3
+    for zc in (4.5, 3.0):
+        h = radius + zc - 1.0  # height above the floor
+        volume = math.pi * h * h * (3.0 * radius - h) / 3.0
+        contact = math.pi * (radius ** 2 - (zc - 1.0) ** 2)
+        fz_exact = rho_w * GRAV * (volume - contact * (wl - 1.0)) * dx ** 3
+        fx, fz = still_water_force(f"sphere zc={zc}", wl, None, None, sphere=((12.0, 10.0, zc), radius))
+        print(f"  [7a sphere on floor, center {zc} cells up] Fx={fx:+.1f} N | Fz={fz:+8.1f} (exact {fz_exact:+8.1f}) N")
+        assert abs(fx) < tol and abs(fz - fz_exact) < sphere_tol, f"sphere zc={zc}: wrong still-water force"
 
     # 7b. Moving water: drag on a body standing on the floor or a side wall equals the momentum the water loses.
     fdims = (32, 12, 12)
