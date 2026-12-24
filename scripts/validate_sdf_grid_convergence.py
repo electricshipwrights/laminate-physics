@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-3D Metal GPU Grid-Convergence Study (1x to 2x, plus a settled 3x foil) for SDF + Shared Spalding Solvers:
+3D Metal GPU Grid-Convergence Study (1x to 2x, plus a settled 3x foil and wide-tank hull) for SDF + Shared Spalding Solvers:
   Study A: LBM (`lam_les` + `lam_urans`) Double-Body Baked Wigley Hull (Re = 5e5)
   Study B: LBM (`lam_les` + `lam_urans`) 3D H105 Cambered Hydrofoil (alpha = 8 deg, AR = 1.23, Re = 1e5)
   Study C: Two-Phase `lam_interfoam` (SA + LES) Baked Wigley Hull (Fn = 0.25, Re = 3.1e6, Kajitani ref)
   Study D: Two-Phase `lam_interfoam` (SA) 3D H105 Hydrofoil + Piercing T-Strut (1x/12p vs 1x/24p vs 2x/24p)
            Regression check only: these grids are under-resolved and the runs stop during start-up (about 1 s).
   Study E: The Study D case at 3x (48 cells per chord), where L/D is grid-converged, averaged over 2.4-4.0 s
+  Study F: The Study C hull (SA, 1x) in a wide, deep tank, averaged over 3.2-6.4 s, for its settled drag
 """
 from __future__ import annotations
 
@@ -76,6 +77,8 @@ SAMPLE_S = 0.04
 SETTLED_CASES = {
     # dims, dx, dt, speed, grid origin (x, z), waterline z
     "wigley": ((112, 36, 36), 0.042, 0.004, 0.25 * math.sqrt(GRAV * 2.5), (-1.80, -0.84), 0.0),
+    # Four times wider with three times the water depth; the small tank adds about 12% to the settled drag at 1x.
+    "wigley_wide": ((172, 144, 76), 0.042, 0.004, 0.25 * math.sqrt(GRAV * 2.5), (-2.64, -2.52), 0.0),
     "h105": ((96, 48, 48), 0.040, 0.003, 1.95, (0.0, 0.0), 1.04),
 }
 
@@ -207,6 +210,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--strict", action="store_true", help="Also fail on tracked known failures (e.g. 2x LBM H105 leading-edge slip drag)")
     ap.add_argument("--skip-study-e", action="store_true", help="Skip the settled 3x foil run, which takes several minutes")
+    ap.add_argument("--skip-study-f", action="store_true", help="Skip the settled wide-tank hull run")
     args = ap.parse_args()
 
     os.makedirs(BUILD_ROOT, exist_ok=True)
@@ -240,7 +244,7 @@ def main():
     print("-" * 94)
     u_w = 0.08
     pose_w = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), 0.0)
-    conv_records = {"study_a": {}, "study_b": {}, "study_c": {}, "study_d": {}, "study_e": {}}
+    conv_records = {"study_a": {}, "study_b": {}, "study_c": {}, "study_d": {}, "study_e": {}, "study_f": {}}
 
     for tag, scale, dims_w, dx_w, su_steps, avg_step in [
         ("1.0x", 1.0, (112, 32, 32), 0.040, 1000, 50),
@@ -536,6 +540,23 @@ def main():
             first, second = f.drag_halves
             print(f"3.0x SA/12p | drag {f.drag:7.2f} N (halves {first:.2f} / {second:.2f}) | lift {f.lift:7.2f} N | L/D {ld:.3f} | dVol {f.dvol_pct:.2f}%")
 
+    # =========================================================================
+    # STUDY F: Settled two-phase Wigley hull in a wide, deep tank
+    # =========================================================================
+    print("\n" + "=" * 94)
+    if args.skip_study_f:
+        print("STUDY F: skipped (--skip-study-f)")
+    else:
+        print("STUDY F: Settled interFoam SDF Wigley Hull (Fn = 0.25) in a wide, deep tank, 1x grid, SA")
+        print("=" * 94)
+        q_s = 0.5 * 1000.0 * SETTLED_CASES["wigley_wide"][3] ** 2 * 0.931
+        # The drag swings with a period of about 3 s, so average over a full 3.2 s.
+        for f in settled_sdf_forces(lam_bin, "wigley_wide", 1):
+            ct = f.drag / q_s
+            conv_records["study_f"]["1.0x_sa_12p"] = dict(ct=ct, dvol_pct=f.dvol_pct)
+            first, second = f.drag_halves
+            print(f"1.0x SA/12p | drag {f.drag:6.2f} N (halves {first:.2f} / {second:.2f}) | Ct {ct:.5f} (reference about 0.0049) | dVol {f.dvol_pct:.2f}%")
+
     # Enforce regression bounds from validation/baselines.json
     baselines = json.load(open(os.path.join(ROOT, "validation", "baselines.json"), encoding="utf-8"))
     bounds = baselines.get("sdf_validation_bounds", {}).get("grid_convergence")
@@ -586,6 +607,11 @@ def main():
                 violations.append(f"Study E {k} dVol={v['dvol_pct']:.2f}% > {bounds['study_e_dvol_pct_max']:.2f}%")
             if not (bounds["study_e_ld_min"] <= v["ld"] <= bounds["study_e_ld_max"]):
                 violations.append(f"Study E {k} settled L/D={v['ld']:.3f} outside [{bounds['study_e_ld_min']}, {bounds['study_e_ld_max']}]")
+        for k, v in conv_records["study_f"].items():
+            if not v["dvol_pct"] <= bounds["study_f_dvol_pct_max"]:
+                violations.append(f"Study F {k} dVol={v['dvol_pct']:.2f}% > {bounds['study_f_dvol_pct_max']:.2f}%")
+            if not (bounds["study_f_ct_min"] <= v["ct"] <= bounds["study_f_ct_max"]):
+                violations.append(f"Study F {k} settled Ct={v['ct']:.5f} outside [{bounds['study_f_ct_min']}, {bounds['study_f_ct_max']}]")
         if known_failures:
             print("\nKNOWN FAILURES (tracked; use --strict to exit non-zero):\n  " + "\n  ".join(known_failures))
         if violations or (args.strict and known_failures):
