@@ -135,21 +135,17 @@ kernel def std14_vof_mules_grid[N](
   val stX = mulesEastStencil4(cells, gsq.view, dims, (1, 0, 0))
   val stY = mulesEastStencil4(cells, gsq.view, dims, (0, 1, 0))
   val stZ = mulesEastStencil4(cells, gsq.view, dims, (0, 0, 1))
-  val ex = stX.map { st =>
-    val ((cLL, gL), ((cL, cR), (gR, cRR))) = st
-    val phiLam = 0.1 * 0.5 * (cL._2.x + cR._2.x)
-    cicsamFaceFlux(cLL._1, cL._1, cR._1, cRR._1, gL, gR, phiLam, 1.0)
-  }.toBuf
-  val ey = stY.map { st =>
-    val ((cLL, gL), ((cL, cR), (gR, cRR))) = st
-    val phiLam = 0.1 * 0.5 * (cL._2.y + cR._2.y)
-    cicsamFaceFlux(cLL._1, cL._1, cR._1, cRR._1, gL, gR, phiLam, 1.0)
-  }.toBuf
-  val ez = stZ.map { st =>
-    val ((cLL, gL), ((cL, cR), (gR, cRR))) = st
-    val phiLam = 0.1 * 0.5 * (cL._2.z + cR._2.z)
-    cicsamFaceFlux(cLL._1, cL._1, cR._1, cRR._1, gL, gR, phiLam, 1.0)
-  }.toBuf
+  val (ex, ey, ez) = stX.zip(stY).zip(stZ).map { (stXY, sz) =>
+    val (sx, sy) = stXY
+    val ((xLL, gxL), ((xL, xR), (gxR, xRR))) = sx
+    val ((yLL, gyL), ((yL, yR), (gyR, yRR))) = sy
+    val ((zLL, gzL), ((zL, zR), (gzR, zRR))) = sz
+    (
+      cicsamFaceFlux(xLL._1, xL._1, xR._1, xRR._1, gxL, gxR, 0.1 * 0.5 * (xL._2.x + xR._2.x), 1.0),
+      cicsamFaceFlux(yLL._1, yL._1, yR._1, yRR._1, gyL, gyR, 0.1 * 0.5 * (yL._2.y + yR._2.y), 1.0),
+      cicsamFaceFlux(zLL._1, zL._1, zR._1, zRR._1, gzL, gzR, 0.1 * 0.5 * (zL._2.z + zR._2.z), 1.0),
+    )
+  }.unzipToBuf
   val rLims = mulesLimitersFromEast(alphas.view, ex.view, ey.view, ez.view, dims).toBuf
   val div = mulesDivFromEast(rLims.view, ex.view, ey.view, ez.view, dims).toBuf
   (rLims, div)
