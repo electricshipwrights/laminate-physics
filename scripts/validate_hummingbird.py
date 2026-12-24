@@ -31,12 +31,19 @@ benchmark dataset (`validation/literature/hummingbird_openfoam.json`):
                      parametric head-wave runs (foil scale x0.75/x1.00/x1.25, pitch inertia
                      k_yy=0.86 m, foil lever +0.30/+0.60 m, and U=10 m/s untrimmed/trimmed),
                      checking passenger-station accelerations & peak foil loads.
+  [foil_polar] HB-9. (Opt-in, Metal GPU) Isolated T-foil + vertical strut 3D viscous polar
+                     across all 5 OpenFOAM v2512 `simpleFoam` rotations (-5.0 to +5.0 deg,
+                     U = 6.0 m/s, Re_c = 1.15e6):
+                     - HB-9a: `lam_interfoam` SDF cut-cell + Spalding (LES & SA, dx = 8 mm,
+                       144x144x96 half-span, 48 Poisson sweeps, face-aligned z_foil).
+                     - HB-9b: `lam_les` D3Q19 HRR-Vreman + Bouzidi + Spalding Navier-slip
+                       (dx = 6 mm, 144x336x96 full-span, ~1,000 MLUPS diagnostic).
 
 Usage:
   python3 scripts/validate_hummingbird.py                        # HB-1..4,6 (C99)
   python3 scripts/validate_hummingbird.py --only hydro,trim2dof
-  python3 scripts/validate_hummingbird.py --all --backend metal  # HB-1..8 (incl. GPU interfoam, seakeeping & parametric)
-  python3 scripts/validate_hummingbird.py --only parametric --backend metal
+  python3 scripts/validate_hummingbird.py --all --backend metal  # HB-1..9 (incl. GPU interfoam, seakeeping, parametric & foil_polar)
+  python3 scripts/validate_hummingbird.py --only foil_polar --backend metal
   python3 scripts/validate_hummingbird.py --json-out /tmp/hb.json
 """
 from __future__ import annotations
@@ -1710,20 +1717,397 @@ def run_parametric(lam_bin: str, work_dir: str, hb: dict, bounds: dict, sk_ctx: 
     }, failures
 
 
+# =============================================================================
+# HB-9 (Opt-in): Isolated T-Foil + Strut 3D Viscous Polar (`lam_interfoam` SDF & `lam_les`, Metal GPU)
+# =============================================================================
+
+def run_foil_polar(lam_bin: str, hb: dict, bounds: dict) -> tuple[dict, list[str]]:
+    print("\n=== HB-9: Isolated Hummingbird T-Foil + Strut 3D Viscous Polar (Metal GPU) ===")
+    import struct as _struct
+    from lam_sim import compile_pipeline
+    from lbm_sdf_py import euler_to_quat
+    from run_interfoam_dambreak import parse_pipe_metrics
+    from sdf_foil_py import Foil3D
+    from validate_interfoam_sdf import (
+        CORPUS as IF_CORPUS,
+        INACTIVE_FOIL,
+        apply_solid_vel_init,
+        far_away_hull,
+        pack_foil3d_f32,
+        pack_pose_f32,
+        pack_two_level_dims_f32,
+        pack_two_level_geom_f32,
+    )
+    from validate_lbm_sdf import (
+        LES_CORPUS,
+        pack_les_state,
+        run_lbm_sim,
+        run_sdf_diag_metal,
+    )
+
+    iso = hb["isolated_foil_rans"]
+    pf = iso["planform"]
+    U_phys = float(iso["U_m_s"])
+    rho_phys = float(iso["rho_kg_m3"])
+    nu_phys = float(iso["nu_m2_s"])
+    c_root = float(pf["chord_root_m"])
+    c_tip = float(pf["chord_tip_m"])
+    c_mean = float(pf["mean_chord_m"])
+    half_span = 0.5 * float(pf["span_m"])
+    base_aoa = float(pf["stl_base_chord_angle_deg"])
+    t_ratio = float(pf["section_thickness_ratio"])
+    x_t = float(pf["section_max_thickness_x_c"])
+    camber = float(pf["section_camber_ratio"])
+    x_c = float(pf["section_max_camber_x_c"])
+    c_strut = float(pf["strut_chord_m"])
+    t_strut = float(pf["strut_thickness_ratio"])
+    x_t_strut = float(pf["strut_max_thickness_x_c"])
+    z_foil = -float(pf["strut_height_to_lid_m"])
+    strut_le_x = float(pf["strut_le_offset_from_foil_qc_m"])
+
+    polar_ref = iso["steady_rans_polar"]
+    rotations = [float(r["rotation_from_cad_deg"]) for r in polar_ref]
+    of_lifts = [float(r["foil"]["lift_N"]) for r in polar_ref]
+    of_fdrags = [float(r["foil"]["drag_N"]) for r in polar_ref]
+    of_tdrags = [float(r["foil"]["drag_N"]) + float(r["strut"]["drag_N"]) for r in polar_ref]
+    of_slope = (of_lifts[-1] - of_lifts[0]) / (rotations[-1] - rotations[0])
+    design_idx = min(range(len(rotations)), key=lambda i: abs(rotations[i] - 0.705))
+
+    far_hull = far_away_hull()
+    fp, fs, fc = len(far_hull["pool_f32"]), len(far_hull["slots"]), len(far_hull["coarse_f32"])
+    pose = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), 0.0)
+
+    def _make_foils(rot_deg: float, include_strut: bool, z_center: float) -> list:
+        a = rot_deg + base_aoa
+        main = Foil3D(
+            section_kwargs=dict(thickness=t_ratio, xThickness=x_t, camber=camber, xCamber=x_c),
+            span_min=0.0, span_max=half_span,
+            chord_root=c_root, chord_tip=c_tip,
+            sweep_tip=0.25 * (c_root - c_tip), dihedral_tip=0.0,
+            twist_root=math.radians(a), twist_tip=math.radians(a),
+            d_thickness_tip=0.0, d_camber_tip=0.0,
+            tip_radius=0.008, cap_min=False,
+            mount_origin=(-0.25 * c_root, 0.0, z_center),
+            mount_quat=(1.0, 0.0, 0.0, 0.0),
+            sym_axis=1, sym_value=0.0, demi_off=0.0,
+            csg_op=0, smooth_k=0.0, active=True,
+        )
+        if not include_strut:
+            return [main, INACTIVE_FOIL, INACTIVE_FOIL, INACTIVE_FOIL]
+        strut = Foil3D(
+            section_kwargs=dict(thickness=t_strut, xThickness=x_t_strut, camber=0.0),
+            span_min=0.0, span_max=abs(z_center) + 0.0075,
+            chord_root=c_strut, chord_tip=c_strut,
+            sweep_tip=0.0, dihedral_tip=0.0,
+            twist_root=0.0, twist_tip=0.0,
+            d_thickness_tip=0.0, d_camber_tip=0.0,
+            tip_radius=0.005, cap_min=True,
+            mount_origin=(strut_le_x, 0.0, z_center),
+            mount_quat=euler_to_quat(0.5 * math.pi, 0.0, 0.0),
+            sym_axis=-1, sym_value=0.0, demi_off=0.0,
+            csg_op=1, smooth_k=0.010, active=True,
+        )
+        return [main, strut, INACTIVE_FOIL, INACTIVE_FOIL]
+
+    # Cache compiled Metal binaries in user_work_dir keyed by source digest
+    bdir = user_work_dir("hb9_foil_polar")
+    os.makedirs(bdir, exist_ok=True)
+    if_digest = compute_source_digest(lam_bin, IF_CORPUS, "hb9_if_144x144x96_48p_v1")
+    les_digest = compute_source_digest(lam_bin, LES_CORPUS, "hb9_les_144x336x96_v1")
+
+    # -------------------------------------------------------------------------
+    # HB-9a: Single-phase 100%-water half-span `lam_interfoam` SDF (LES & SA)
+    # -------------------------------------------------------------------------
+    dx_if = 0.008
+    nx, ny, nz = 144, 144, 96
+    dims_if = (nx, ny, nz)
+    n_if = nx * ny * nz
+    origin_if = (-0.34, -dx_if, z_foil - 35 * dx_if)  # face-aligned z_foil, symY0 at y=0, rigid lid at z~0
+    eps_if = 0.65 * dx_if
+    dt_if = 0.0005
+    n_steps_if = 360
+    cfg_if = (dt_if, dx_if, U_phys, 0.0, 0.78, 0.58)
+    tail_if = np.array([nx, ny, nz, *cfg_if], dtype=np.float32)
+    fscale_if = 2.0 * (rho_phys / 1000.0)
+
+    if_root = os.path.join(bdir, "if_8mm")
+    gdir = os.path.join(if_root, "if0")
+    ddir = os.path.join(if_root, "if6")
+    pdir_les = os.path.join(if_root, "pipe_les_48")
+    pdir_sa = os.path.join(if_root, "pipe_sa_48")
+    def _digest_ok(root_dir: str, expected: str) -> bool:
+        try:
+            verify_work_digest(root_dir, expected)
+            return True
+        except RuntimeError:
+            return False
+
+    if not (
+        _digest_ok(if_root, if_digest)
+        and all(
+            os.path.isfile(p)
+            for p in (
+                os.path.join(gdir, "bench_metal"),
+                os.path.join(ddir, "bench_metal"),
+                os.path.join(pdir_les, "pipe_metal"),
+                os.path.join(pdir_sa, "pipe_metal"),
+            )
+        )
+    ):
+        os.makedirs(if_root, exist_ok=True)
+        compile_kernel(lam_bin, IF_CORPUS, "if0_sdf_two_level_craft_geom", gdir, dims=f"N={n_if},P={fp},S={fs},C={fc}", build_sim=False)
+        compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_two_phase_forces", ddir, dims="N=1", build_sim=False, allow_cli_dims=True)
+        for mode, pdir in (("les", pdir_les), ("sa", pdir_sa)):
+            sched = f"if2_sdf_mom_{mode}_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:48,if5_sdf_vof_vel_step:1"
+            compile_pipeline(lam_bin, IF_CORPUS, sched, n_if, pdir)
+        write_work_digest(if_root, if_digest)
+
+    # Constant gz = -1e-3 keeps alpha_target = 1.0 (100% water) everywhere with zero buoyancy gradient!
+    gz = np.full(dims_if, -1e-3, dtype=np.float32)
+    bc = np.zeros(dims_if, dtype=np.float32)
+    for i in range(nx):
+        if i < 8:
+            bc[i, :, :] = ((8 - i) / 8.0) ** 2 * 0.65
+        elif i >= nx - 16:
+            bc[i, :, :] = ((i - (nx - 16) + 1) / 16.0) ** 2 * 0.65
+    bc[:, 0, :] = -1.0
+    bc[:, -1, :] = -1.0
+    bc[:, :, 0] = -1.0
+    bc[:, :, -1] = -1.0
+    fl = (bc > -0.5).astype(np.float32)
+    zeros = np.zeros(dims_if, dtype=np.float32)
+    ones = np.ones(dims_if, dtype=np.float32)
+    base_tank = np.stack(
+        [fl, 1e-5 * fl, gz, bc, np.full(dims_if, 10.0, np.float32), zeros, U_phys * fl, zeros, zeros, zeros, zeros, zeros, ones, ones, ones],
+        axis=-1,
+    ).astype(np.float32)
+
+    def _pack_if(path: str, st: np.ndarray) -> None:
+        with open(path, "wb") as f:
+            st.astype(np.float32, copy=False).tofile(f)
+            tail_if.tofile(f)
+
+    def _diag_if(st: np.ndarray) -> tuple[float, float]:
+        in_b, out_b = os.path.join(ddir, "din.bin"), os.path.join(ddir, "dout.bin")
+        _pack_if(in_b, st)
+        subprocess.run([os.path.join(ddir, "bench_metal"), in_b, out_b, "1", f"N={n_if}"], capture_output=True, check=True)
+        with open(out_b, "rb") as f:
+            _, _, _, _, fx, fz = _struct.unpack("<6f", f.read(24))
+        return fx * fscale_if, fz * fscale_if
+
+    def _raster_if(rot_deg: float) -> np.ndarray:
+        foils = _make_foils(rot_deg, include_strut=True, z_center=z_foil)
+        inp = np.concatenate([
+            base_tank.reshape(-1),
+            far_hull["pool_f32"], far_hull["slots"].astype(np.float32), far_hull["coarse_f32"],
+            np.array(pack_two_level_dims_f32(far_hull), np.float32),
+            np.array(pack_two_level_geom_f32(far_hull), np.float32),
+            np.array(pack_pose_f32(*pose), np.float32),
+            np.array([x for f in foils for x in pack_foil3d_f32(f)], np.float32),
+            np.array([nx, ny, nz, *origin_if, dx_if, eps_if], np.float32),
+        ])
+        in_b, out_b = os.path.join(gdir, "in.bin"), os.path.join(gdir, "out.bin")
+        inp.tofile(in_b)
+        subprocess.run([os.path.join(gdir, "bench_metal"), in_b, out_b, "1"], capture_output=True, check=True)
+        return apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims_if + (15,)), dx_if)
+
+    if_results: dict[str, list[dict]] = {}
+    for mode, pdir in (("les", pdir_les), ("sa", pdir_sa)):
+        rows_m = []
+        tot_gpu_s = 0.0
+        print(f"  [HB-9a] lam_interfoam SDF {mode.upper()} (48p, dx=8 mm, 144x144x96 half-span, {n_steps_if} steps):")
+        for idx, rot in enumerate(rotations):
+            t0 = time.perf_counter()
+            st0 = _raster_if(rot)
+            in_p, out_p = os.path.join(pdir, "in.bin"), os.path.join(pdir, "out.bin")
+            _pack_if(in_p, st0)
+            res = subprocess.run([os.path.join(pdir, "pipe_metal"), in_p, out_p, str(n_steps_if)], capture_output=True, text=True, check=True)
+            met = parse_pipe_metrics(res.stdout)
+            st_cur = np.fromfile(out_p, dtype=np.float32)
+            D_n, L_n = _diag_if(st_cur)
+            gpu_s = met.get("ms_per_step", 0.0) * n_steps_if / 1000.0
+            wall_s = time.perf_counter() - t0
+            tot_gpu_s += gpu_s
+            rows_m.append({
+                "rotation_deg": rot,
+                "lift_N": L_n,
+                "drag_N": D_n,
+                "of_lift_N": of_lifts[idx],
+                "of_total_drag_N": of_tdrags[idx],
+                "gpu_s": gpu_s,
+                "wall_s": wall_s,
+                "mcups": float(met.get("mcups", 0.0)),
+            })
+            print(
+                f"    rot={rot:+6.3f} ({gpu_s:5.2f}s GPU, {met.get('mcups', 0.0):4.1f} MCUPS): "
+                f"L={L_n:+7.1f} N (OF {of_lifts[idx]:+7.1f}) | D={D_n:6.1f} N (OF tot {of_tdrags[idx]:5.1f})"
+            )
+        if_results[mode] = rows_m
+        slope_m = (rows_m[-1]["lift_N"] - rows_m[0]["lift_N"]) / (rotations[-1] - rotations[0])
+        print(f"    -> {mode.upper()} slope={slope_m:.1f} N/deg (OF {of_slope:.1f}, {slope_m/of_slope:.1%}) | total GPU {tot_gpu_s:.1f} s")
+
+    # -------------------------------------------------------------------------
+    # HB-9b: `lam_les` D3Q19 HRR-Vreman + Bouzidi + Spalding Navier-slip diagnostic (dx=6 mm)
+    # -------------------------------------------------------------------------
+    dx_lbm = 0.006
+    lx, ly, lz = 144, 336, 96
+    dims_lbm = (lx, ly, lz)
+    n_lbm = lx * ly * lz
+    origin_lbm = (-0.28, -0.5 * ly * dx_lbm, -0.5 * lz * dx_lbm)
+    Re_c = U_phys * c_mean / nu_phys
+    u_lat = 0.08
+    nu_lat = u_lat * (c_mean / dx_lbm) / Re_c
+    fscale_lbm = rho_phys * (U_phys ** 2) * (dx_lbm ** 2) / (u_lat ** 2)
+
+    lbm_root = os.path.join(bdir, "lbm_6mm")
+    l0_dir = os.path.join(lbm_root, "les0")
+    l4_dir = os.path.join(lbm_root, "les4")
+    l5_dir = os.path.join(lbm_root, "les5")
+    if not (
+        _digest_ok(lbm_root, les_digest)
+        and all(
+            os.path.isfile(p)
+            for p in (
+                os.path.join(l0_dir, "bench_metal"),
+                os.path.join(l4_dir, "sim_metal"),
+                os.path.join(l5_dir, "bench_metal"),
+            )
+        )
+    ):
+        os.makedirs(lbm_root, exist_ok=True)
+        compile_kernel(lam_bin, LES_CORPUS, "les0_sdf_two_level_craft_geom", l0_dir, dims=f"N={n_lbm},P={fp},S={fs},C={fc}", build_sim=False)
+        compile_kernel(lam_bin, LES_CORPUS, "les4_sdf_d3q19_les_step", l4_dir, dims="N=1", build_sim=True, allow_cli_dims=True)
+        compile_kernel(lam_bin, LES_CORPUS, "les5_sdf_diagnostics", l5_dir, dims="N=1", build_sim=False, allow_cli_dims=True)
+        write_work_digest(lbm_root, les_digest)
+
+    sponge_lbm = np.zeros(dims_lbm, dtype=np.float32)
+    sponge_lbm[:8, :, :] = 2.0
+    sponge_lbm[-14:, :, :] = 2.0
+    lbm_rows = []
+    tot_lbm_gpu = 0.0
+    print(f"  [HB-9b] lam_les Vreman LBM diagnostic (dx=6 mm, 144x336x96 full-span, 1,600 steps, Re_c={Re_c:.2e}):")
+    for idx, rot in enumerate(rotations):
+        foils = _make_foils(rot, include_strut=False, z_center=0.0)
+        inp = np.concatenate([
+            far_hull["pool_f32"], far_hull["slots"].astype(np.float32), far_hull["coarse_f32"],
+            np.array(pack_two_level_dims_f32(far_hull), np.float32),
+            np.array(pack_two_level_geom_f32(far_hull), np.float32),
+            np.array(pack_pose_f32(*pose), np.float32),
+            np.array([x for f in foils for x in pack_foil3d_f32(f)], np.float32),
+            np.array([lx, ly, lz, *origin_lbm, dx_lbm], np.float32),
+            sponge_lbm.reshape(-1),
+        ])
+        in_b, out_b = os.path.join(l0_dir, "in.bin"), os.path.join(l0_dir, "out.bin")
+        inp.tofile(in_b)
+        subprocess.run([os.path.join(l0_dir, "bench_metal"), in_b, out_b, "1"], capture_output=True, check=True)
+        geom = np.fromfile(out_b, dtype=np.float32).reshape(dims_lbm + (2,))
+        is_sol = geom[..., 0] == 1.0
+        st0 = pack_les_state(dims_lbm, is_sol, u_lat)
+        inf0, out = run_lbm_sim(l4_dir, "sim_metal", st0, geom, dims_lbm, 1400, nu_lat, u_lat, 0.12, False)
+        cur = out.reshape(dims_lbm + (23,))
+        tot_ms = inf0["gpu_ms"]
+        fxs, fzs = [], []
+        for _ in range(4):
+            inf1, out = run_lbm_sim(l4_dir, "sim_metal", cur, geom, dims_lbm, 50, nu_lat, u_lat, 0.12, False)
+            tot_ms += inf1["gpu_ms"]
+            cur = out.reshape(dims_lbm + (23,))
+            d = run_sdf_diag_metal(l5_dir, out, geom, dims_lbm, nu_lat, False)
+            fxs.append(d["force"][0] * fscale_lbm)
+            fzs.append(d["force"][2] * fscale_lbm)
+        L_l, D_l = float(np.mean(fzs)), float(np.mean(fxs))
+        mlups = (1600 * n_lbm) / (tot_ms * 1e3)
+        tot_lbm_gpu += tot_ms / 1e3
+        lbm_rows.append({
+            "rotation_deg": rot,
+            "lift_N": L_l,
+            "drag_N": D_l,
+            "of_lift_N": of_lifts[idx],
+            "of_foil_drag_N": of_fdrags[idx],
+            "gpu_s": tot_ms / 1e3,
+            "mlups": mlups,
+        })
+        print(
+            f"    rot={rot:+6.3f} ({tot_ms/1e3:4.2f}s GPU, {mlups:5.0f} MLUPS): "
+            f"L={L_l:+7.1f} N (OF {of_lifts[idx]:+7.1f}) | D={D_l:6.1f} N (OF foil {of_fdrags[idx]:5.1f})"
+        )
+
+    # Gate checks against validation/baselines.json
+    b = bounds.get("foil_polar", {})
+    failures: list[str] = []
+    les_rows, sa_rows = if_results["les"], if_results["sa"]
+    les_lifts = [r["lift_N"] for r in les_rows]
+    sa_lifts = [r["lift_N"] for r in sa_rows]
+    les_drags = [r["drag_N"] for r in les_rows]
+    sa_drags = [r["drag_N"] for r in sa_rows]
+
+    rel_les_des = (les_lifts[design_idx] - of_lifts[design_idx]) / of_lifts[design_idx]
+    rel_sa_des = (sa_lifts[design_idx] - of_lifts[design_idx]) / of_lifts[design_idx]
+    slope_les = (les_lifts[-1] - les_lifts[0]) / (rotations[-1] - rotations[0])
+    slope_sa = (sa_lifts[-1] - sa_lifts[0]) / (rotations[-1] - rotations[0])
+    slope_lbm = (lbm_rows[-1]["lift_N"] - lbm_rows[0]["lift_N"]) / (rotations[-1] - rotations[0])
+    mono_les = all(les_lifts[i] < les_lifts[i + 1] for i in range(len(les_lifts) - 1))
+    mono_sa = all(sa_lifts[i] < sa_lifts[i + 1] for i in range(len(sa_lifts) - 1))
+    min_d_les_ok = min(range(len(les_drags)), key=lambda i: les_drags[i]) == design_idx
+    min_d_sa_ok = min(range(len(sa_drags)), key=lambda i: sa_drags[i]) == design_idx
+
+    if abs(rel_les_des) > float(b.get("design_lift_les_rel_max", 0.15)):
+        failures.append(f"HB-9a LES design lift {les_lifts[design_idx]:.1f} N vs OF {of_lifts[design_idx]:.1f} N ({rel_les_des:+.1%})")
+    if abs(rel_sa_des) > float(b.get("design_lift_sa_rel_max", 0.15)):
+        failures.append(f"HB-9a SA design lift {sa_lifts[design_idx]:.1f} N vs OF {of_lifts[design_idx]:.1f} N ({rel_sa_des:+.1%})")
+    if not (mono_les and mono_sa):
+        failures.append(f"HB-9a non-monotonic lift polar: LES={mono_les}, SA={mono_sa}")
+    s_min = float(b.get("lift_slope_min_N_per_deg", 280.0))
+    s_max = float(b.get("lift_slope_max_N_per_deg", 550.0))
+    if not (s_min <= slope_les <= s_max) or not (s_min <= slope_sa <= s_max):
+        failures.append(f"HB-9a lift slope out of [{s_min}, {s_max}]: LES={slope_les:.1f}, SA={slope_sa:.1f}")
+    if not (min_d_les_ok and min_d_sa_ok):
+        failures.append(f"HB-9a drag bucket minimum not at +0.705 deg: LES={min_d_les_ok}, SA={min_d_sa_ok}")
+    if les_drags[design_idx] > float(b.get("design_drag_les_max_N", 180.0)):
+        failures.append(f"HB-9a LES design drag {les_drags[design_idx]:.1f} N > {b.get('design_drag_les_max_N', 180.0)}")
+    if sa_drags[design_idx] > float(b.get("design_drag_sa_max_N", 200.0)):
+        failures.append(f"HB-9a SA design drag {sa_drags[design_idx]:.1f} N > {b.get('design_drag_sa_max_N', 200.0)}")
+    if slope_lbm < float(b.get("lbm_les_slope_min_N_per_deg", 70.0)):
+        failures.append(f"HB-9b LBM Vreman-LES lift slope {slope_lbm:.1f} N/deg < {b.get('lbm_les_slope_min_N_per_deg', 70.0)}")
+
+    print(
+        f"  [{'PASS' if not failures else 'FAIL'}] HB-9 Summary: "
+        f"design (+0.705 deg) LES={les_lifts[design_idx]:+.1f} N ({rel_les_des:+.1%}) / SA={sa_lifts[design_idx]:+.1f} N ({rel_sa_des:+.1%}) vs OF {of_lifts[design_idx]:+.1f} N | "
+        f"drag bucket min at +0.705 deg (LES {les_drags[design_idx]:.1f} N, SA {sa_drags[design_idx]:.1f} N) | "
+        f"LBM Vreman-LES {tot_lbm_gpu:.1f}s total (slope {slope_lbm:.1f} N/deg, Navier-slip limited)"
+    )
+    return {
+        "of_lift_slope_N_per_deg": of_slope,
+        "interfoam_sdf_les": {
+            "grid": [nx, ny, nz], "dx_m": dx_if, "poisson_sweeps": 48, "steps": n_steps_if,
+            "lift_slope_N_per_deg": slope_les, "design_lift_rel_err": rel_les_des,
+            "total_gpu_s": sum(r["gpu_s"] for r in les_rows), "polar": les_rows,
+        },
+        "interfoam_sdf_sa": {
+            "grid": [nx, ny, nz], "dx_m": dx_if, "poisson_sweeps": 48, "steps": n_steps_if,
+            "lift_slope_N_per_deg": slope_sa, "design_lift_rel_err": rel_sa_des,
+            "total_gpu_s": sum(r["gpu_s"] for r in sa_rows), "polar": sa_rows,
+        },
+        "lbm_vreman_les_diag": {
+            "grid": [lx, ly, lz], "dx_m": dx_lbm, "steps": 1600,
+            "lift_slope_N_per_deg": slope_lbm, "total_gpu_s": tot_lbm_gpu, "polar": lbm_rows,
+        },
+    }, failures
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--backend", choices=["c", "metal"], default="c", help="Backend for HB-1..4,6 (default: c)")
     ap.add_argument(
         "--only",
         default="hydro,kochin,rankine,wave_ib,trim2dof",
-        help="Comma-separated suites to run: hydro,kochin,rankine,wave_ib,interfoam,trim2dof,seakeeping,parametric",
+        help="Comma-separated suites to run: hydro,kochin,rankine,wave_ib,interfoam,trim2dof,seakeeping,parametric,foil_polar",
     )
-    ap.add_argument("--all", action="store_true", help="Run all suites HB-1..8 including GPU interfoam, seakeeping & parametric sweep")
+    ap.add_argument("--all", action="store_true", help="Run all suites HB-1..9 including GPU interfoam, seakeeping, parametric & foil_polar")
     ap.add_argument("--json-out", default="", help="Optional path to write structured JSON results")
     args = ap.parse_args()
 
     only = (
-        {"hydro", "kochin", "rankine", "wave_ib", "interfoam", "trim2dof", "seakeeping", "parametric"}
+        {"hydro", "kochin", "rankine", "wave_ib", "interfoam", "trim2dof", "seakeeping", "parametric", "foil_polar"}
         if args.all
         else {s.strip() for s in args.only.split(",") if s.strip()}
     )
@@ -1774,6 +2158,10 @@ def main() -> int:
         if "parametric" in only:
             res, fl = run_parametric(lam_bin, work_dir, hb, bounds, sk_ctx=sk_ctx)
             summary["suites"]["parametric"] = res
+            all_failures.extend(fl)
+        if "foil_polar" in only:
+            res, fl = run_foil_polar(lam_bin, hb, bounds)
+            summary["suites"]["foil_polar"] = res
             all_failures.extend(fl)
 
     if args.json_out:

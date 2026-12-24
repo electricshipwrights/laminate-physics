@@ -988,7 +988,18 @@
       "quarter_chord_x_aft_stem_m": 4.797,
       "root_le_x_aft_stem_m": 4.728,
       "installation_rotation_R0_deg": 0.9422,
-      "base_chord_angle_deg": -0.259
+      "base_chord_angle_deg": -0.259,
+      "stl_base_chord_angle_deg": -0.31,
+      "section_thickness_ratio": 0.07,
+      "section_max_thickness_x_c": 0.29,
+      "section_camber_ratio": 0.01,
+      "section_max_camber_x_c": 0.45,
+      "quarter_chord_sweep_m": 0.0,
+      "strut_chord_m": 0.2193,
+      "strut_thickness_ratio": 0.12,
+      "strut_max_thickness_x_c": 0.3,
+      "strut_height_to_lid_m": 0.4925,
+      "strut_le_offset_from_foil_qc_m": -0.0412
     },
     "steady_rans_polar": [
       {
