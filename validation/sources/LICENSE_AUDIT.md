@@ -1,7 +1,7 @@
 # Validation Sources — Comprehensive License & Provenance Audit
 
-**Audit date:** 2026-12-25 (verified live against upstream Zenodo, 4TU.ResearchData, GitHub, UCI, OpenFOAM, Tokyo 2015 NMRI, SIMMAN 2008, HAL, MDPI, Strathprints, Glasgow Enlighten, and Wayback Machine endpoints)  
-**Scope:** Every dataset referenced across all **28 JSON files** in [`validation/literature/`](../literature/), [`validation/literature/CATALOG.md`](../literature/CATALOG.md), [`validation/README.md`](../README.md), and [`scripts/bake_cad_bricks.py`](../../scripts/bake_cad_bricks.py) (**30 datasets total**, including KVLCC2 and DTC).
+**Audit date:** 2026-12-25 (verified live against upstream Zenodo, 4TU.ResearchData, GitHub, UCI, OpenFOAM, Tokyo 2015 NMRI, SIMMAN 2008, SVA Potsdam, DTIC/Archive.org, HAL, MDPI, Strathprints, Glasgow Enlighten, and Wayback Machine endpoints)  
+**Scope:** Every dataset referenced across all **31 JSON files** in [`validation/literature/`](../literature/), [`validation/literature/CATALOG.md`](../literature/CATALOG.md), [`validation/README.md`](../README.md), and [`scripts/bake_cad_bricks.py`](../../scripts/bake_cad_bricks.py) (**33 datasets total**, including KVLCC2, DTC, PPTC VP1304, DTNSRDC CPP Suite, and Wageningen B-Series).
 
 ---
 
@@ -17,21 +17,22 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
 
 | Metric | Value |
 |---|---:|
-| Dataset directories archived | **13** |
-| Raw source files archived | **43** (plus this manifest) |
-| Total archived payload size | **42,575,282 bytes (42.58 MB)** |
+| Dataset directories archived | **15** |
+| Raw source files archived | **54** (plus this manifest) |
+| Total archived payload size | **52,969,008 bytes (52.97 MB)** |
 | Largest single file | `dsyhs/dsyhs_geometries_igs.zip` (**16.19 MB**) |
-| Integrity checks | **43 / 43** valid ZIP/GZIP/XLSX/MAT/STL/TEXT; **100%** match pinned SHA-256 hashes in `validation/literature/*.json` & `scripts/bake_cad_bricks.py` |
+| Integrity checks | **54 / 54** valid ZIP/GZIP/XLSX/MAT/STL/CSV/TEXT; **100%** match pinned SHA-256 hashes in `validation/literature/*.json` & `scripts/bake_cad_bricks.py` |
 
 > [!NOTE]
 > **License notice for downstream users:** While most archived files are `CC0-1.0`, `US Gov Public Domain`, `MIT`, or `CC-BY-4.0`, this directory also includes:
 > - `dsyhs/walker2024_dsyhs.zip` under **CC-BY-NC-4.0** (non-commercial research use only; attribution required).
 > - `dtc/DTC-scaled.stl.gz` under **GNU GPL-3.0-or-later** (from OpenFOAM; full GPL-3.0 text preserved in `dtc/COPYING`).
-> - `s175/s175.mgf` under **MIT License** (copyright 2026 Thor I. Fossen; full notice preserved in `s175/LICENSE`).
+> - `s175/s175.mgf` and `wageningen_b_series/{WageningData.txt,wageningen.m}` under **MIT License** (copyright Thor I. Fossen; full notices preserved in `s175/LICENSE` and `wageningen_b_series/LICENSE`).
+> - `pptc_vp1304/` SVA Potsdam files under SVA's explicit free-to-use-with-attribution terms (*"free to download and free to use. However, we only kindly request that the SVA is mentioned as source of the data"*), alongside `CC-BY-4.0` CSVs from Zenodo 22702638.
 
 ---
 
-## 2. Complete Inventory of Archived Source Files (43 Files, 42.58 MB)
+## 2. Complete Inventory of Archived Source Files (54 Files, 52.97 MB)
 
 | Local Path (`validation/sources/...`) | Dataset | Verified License / Terms | Size (bytes) | SHA-256 |
 |---|---|---|---:|---|
@@ -69,11 +70,22 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
 | [`onrt_5613/Case3.13-135.zip`](onrt_5613/Case3.13-135.zip) | Tokyo 2015 ONRT Case 3.13 ($135^\circ$) EFD | Tokyo 2015 NMRI / IIHR / ONR public research | 505,121 | `6e56c5008ce46e878e8eabad361eeff9c853f1d0e6a3ffdfec0121b1dcad6ce4` |
 | [`onrt_5613/Case3.13-180.zip`](onrt_5613/Case3.13-180.zip) | Tokyo 2015 ONRT Case 3.13 ($180^\circ$) EFD | Tokyo 2015 NMRI / IIHR / ONR public research | 335,283 | `aeccee45fc573603a4d43f63e775bbbceee92d295d00caa077472bcacdea4de0` |
 | [`onrt_5613/onrt_wo_gap.zip`](onrt_5613/onrt_wo_gap.zip) | Tokyo 2015 ONRT 5613 Full-Appendage IGES | Tokyo 2015 NMRI / IIHR / ONR public research | 752,918 | `bd747eff8f531ba4c698c4ad87fa52e7a8fa631594e49eb3eccbd2ec5c695685` |
+| [`pptc_vp1304/ITTC_Benchmark_PPTC_results12.xlsx`](pptc_vp1304/ITTC_Benchmark_PPTC_results12.xlsx) | PPTC VP1304 ITTC Model/Full-Scale Benchmark | SVA Potsdam free-to-use w/ attribution | 153,143 | `daeb68337c8f81c5b1cf2f37c3e29d76585b50c830e3c8cd634a10b8ceae0a51` |
+| [`pptc_vp1304/case2-1_PPTC_hubcap2D.dat_.zip`](pptc_vp1304/case2-1_PPTC_hubcap2D.dat_.zip) | PPTC VP1304 2D Hubcap Profile | SVA Potsdam free-to-use w/ attribution | 408 | `e8774c8070866942ffc661c08ae5977c3db482491ca44e1cc5e9fc11aae747ad` |
+| [`pptc_vp1304/case2-1_open_water_test_geometry.zip`](pptc_vp1304/case2-1_open_water_test_geometry.zip) | PPTC VP1304 OWT CAD (IGES/STEP/3DM, no-gap + detailed) | SVA Potsdam free-to-use w/ attribution | 10,219,299 | `0dace7c63e3f292522c6f219681fa884182093bfaa6b9cdbb54ca7df9158e122` |
+| [`pptc_vp1304/case2_PPTC.PFF_.zip`](pptc_vp1304/case2_PPTC.PFF_.zip) | PPTC VP1304 PFF 2.0 Blade Geometry (12×43) | SVA Potsdam free-to-use w/ attribution | 9,551 | `efb9cef53d2f94562145072255ea74d31f689216e638f8c387bedc13ccde99a0` |
+| [`pptc_vp1304/experimental_data__README.md`](pptc_vp1304/experimental_data__README.md) | PPTC VP1304 Zenodo 22702638 Data README | `CC-BY-4.0` (Zenodo 22702638) | 1,691 | `6ef0d855b8d1863301ed44213c9b8e8a0c69fc42c297609889a4ea77dd70c93e` |
+| [`pptc_vp1304/experimental_data__n15_coeffs_blades_and_hub.csv`](pptc_vp1304/experimental_data__n15_coeffs_blades_and_hub.csv) | PPTC VP1304 $n=15$ EFD (SVA p. 2.13 blades-only) | `CC-BY-4.0` (Zenodo 22702638) | 603 | `7af301c7d5a22e90319596155f5bd891a7dbdeb3185e69bd0c4bdd599cb1e21e` |
+| [`pptc_vp1304/experimental_data__polynomials.csv`](pptc_vp1304/experimental_data__polynomials.csv) | PPTC VP1304 SVA 3752 $K_T, 10K_Q$ Polynomials | `CC-BY-4.0` (Zenodo 22702638) | 711 | `4ae5770ba2c4a777c8698460e26d7ed73ec7aa4861bac803a329d5ac18c3ea63` |
+| [`pptc_vp1304/results__metrics__coefficients_summary.csv`](pptc_vp1304/results__metrics__coefficients_summary.csv) | PPTC VP1304 OpenFOAM v2512 & `code_saturne` RANS | `CC-BY-4.0` (Zenodo 22702638) | 1,635 | `246bc10c9ef2f398faad3e479dc3bdaaada1628f095e799641437a5e94994e6e` |
 | [`s175/LICENSE`](s175/LICENSE) | S-175 (`cybergalactic/MSS-Capytaine` MIT) | `MIT` | 1,071 | `322d563faf0f6331747624230c527dd8422b4d7bc8d92068ad9221aac8150152` |
 | [`s175/s175.mgf`](s175/s175.mgf) | ITTC S-175 ShipX MGF Offset Table | `MIT` (`cybergalactic/MSS-Capytaine`) | 8,682 | `f804f537c4369b1011fc508a01e00583b5a912e08e8e95071a8bb7cf57883b9b` |
 | [`usna_n15/N15_model.stl`](usna_n15/N15_model.stl) | USNA N15 Double-Stepped Planing Hull STL | `CC-BY-4.0` (Zenodo 23017862) | 5,300,684 | `93313e08d5a83af886154bde43eda35638344f18651526613699980fd66e7ce6` |
 | [`usna_n15/README.txt`](usna_n15/README.txt) | USNA N15 Zenodo Dataset README | `CC-BY-4.0` (Zenodo 23017862) | 7,623 | `2e797b7618c22d0f1836b77e45dc8261719c61ad96ae9ecb83e68d5f3f257f03` |
 | [`usna_n15/processed_dataset.mat`](usna_n15/processed_dataset.mat) | USNA N15 Phase-Averaged VPMM MAT v5 | `CC-BY-4.0` (Zenodo 23017862) | 7,736,158 | `bb7bd02fa5508b7c7f6e1376dde4b7875cc6c0dd05df6b42f9e2f4071ba62044` |
+| [`wageningen_b_series/LICENSE`](wageningen_b_series/LICENSE) | Wageningen B-Series (`cybergalactic/MSS` MIT) | `MIT` | 1,071 | `922bb433450a9e39368009c29db7b07857520b8e3aad20797f5dc082df6dcce1` |
+| [`wageningen_b_series/WageningData.txt`](wageningen_b_series/WageningData.txt) | Wageningen B-Series 39 $K_T$ & 47 $K_Q$ Terms | `MIT` (`cybergalactic/MSS`) | 4,089 | `c8b827582b5db1254347ed4140bc04d2155451d7c7769b3961678878b2705ab7` |
+| [`wageningen_b_series/wageningen.m`](wageningen_b_series/wageningen.m) | Wageningen B-Series MATLAB Evaluation Routine | `MIT` (`cybergalactic/MSS`) | 1,525 | `aba58038de38ecb205ed0cddc5fa88b9a3ccb9b8154daad919ef51fac6182bc0` |
 | [`zenodo_25274158_wigley_series60/Forced_oscillation.zip`](zenodo_25274158_wigley_series60/Forced_oscillation.zip) | Wigley I & Series 60 $C_B=0.70$ Forced Osc. | `CC-BY-4.0` (Zenodo 25274158) | 960,543 | `b3c5e2e40f3ab5e09a85eefb676734e6f703e309432e8a33e12b646759889925` |
 | [`zenodo_25274158_wigley_series60/Resistance_and_Running_Attitude.zip`](zenodo_25274158_wigley_series60/Resistance_and_Running_Attitude.zip) | Wigley & Series 60 Resistance/Attitude EFD | `CC-BY-4.0` (Zenodo 25274158) | 720,702 | `ea9b23a9404052892531b2650baab4425128f20947154ef20af8143e48977795` |
 | [`zenodo_25274158_wigley_series60/draw_pic.m`](zenodo_25274158_wigley_series60/draw_pic.m) | Zenodo 25274158 Plotting Reference Script | `CC-BY-4.0` (Zenodo 25274158) | 8,146 | `594b9007c0a2172369084434d5c25506fc445785a965a59dc156eb499f67d530` |
@@ -81,7 +93,7 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
 
 ---
 
-## 3. Dataset-by-Dataset License & Provenance Audit (All 30 Datasets)
+## 3. Dataset-by-Dataset License & Provenance Audit (All 33 Datasets)
 
 ### A. Benchmark Ship Hulls (ITTC / Tokyo 2015 / Gothenburg 2010 / SIMMAN 2008)
 
@@ -280,6 +292,31 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
 
 ---
 
+### F. Marine Propellers & Controllable-Pitch Propellers (CPP)
+
+#### 31. SVA Potsdam Propeller Test Case — PPTC `VP1304` (`pptc_vp1304_propeller.json`)
+- **Upstream URLs:**
+  - SVA Potsdam PPTC portal: `https://www.sva-potsdam.de/en/potsdam-propeller-test-case-pptc/` and SMP'15 workshop `https://www.sva-potsdam.de/en/smp15-propeller-workshop/`
+  - CAD & geometry: `case2-1_open_water_test_geometry.zip`, `case2_PPTC.PFF_.zip`, `case2-1_PPTC_hubcap2D.dat_.zip`, `ITTC_Benchmark_PPTC_results12.xlsx` (note: SMP'15 `PPTC-2015-OWT.{igs,stp}` are byte-identical to `closed hub fillets/case2-1_PPTC_geo_no_gap.{igs,stp}` inside `case2-1_open_water_test_geometry.zip`, so omitted as duplicates).
+  - Zenodo Record `22702638` (`https://doi.org/10.5281/zenodo.22702638`): `experimental_data__n15_coeffs_blades_and_hub.csv`, `experimental_data__polynomials.csv`, `results__metrics__coefficients_summary.csv`, `experimental_data__README.md`.
+- **Verified License / Terms:** SVA Potsdam explicitly states *"The data are free to download and free to use. However, we only kindly request that the SVA is mentioned as source of the data."* Zenodo Record `22702638` is **verified `CC-BY-4.0`** via Zenodo REST API.
+- **Archived in `validation/sources/pptc_vp1304/`:** All 8 files (`10.39 MB` total). Reference PDFs (`SVA_report_3752.pdf`, `2_PPTC-OWT-smp15.pdf`, `PPTC15_opendata.pdf`) are NOT archived as binary PDFs; all factual tables, polynomials, and SHA-256 provenance are embedded in `pptc_vp1304_propeller.json`.
+
+#### 32. US Navy DTNSRDC Controllable-Pitch Propeller Suite — Propellers 4837, 4739 & 4402 (`dtnsrdc_cpp_4837_4739_4402.json`)
+- **Upstream URLs:**
+  - Propeller 4837 (Queen 1981, DTNSRDC/SPD-0983-04): `https://archive.org/download/DTIC_ADA105316/DTIC_ADA105316.pdf`
+  - Propeller 4739 (Hampton 1980, DTNSRDC/SPD-0049-12): `https://archive.org/download/DTIC_ADA082843/DTIC_ADA082843.pdf`
+  - Propeller 4402 (Denny & Nelka 1972, NSRDC Report 3729): `https://archive.org/download/DTIC_ADA035361/DTIC_ADA035361.pdf`
+- **Verified License / Terms:** **US Government Public Domain** (all three DTNSRDC/NSRDC reports stamped *"APPROVED FOR PUBLIC RELEASE: DISTRIBUTION UNLIMITED"*).
+- **Archived in `validation/sources/`:** None required (scanned PDF reports only; all 32 four-quadrant tables, verified computer polynomials, Table 1 radial geometry, and spindle-moment curves are embedded directly in `dtnsrdc_cpp_4837_4739_4402.json` with pinned URLs and SHA-256 hashes).
+
+#### 33. Wageningen B-Series Continuous-Pitch Regression (`wageningen_b_series.json`)
+- **Upstream URL:** `https://github.com/cybergalactic/MSS` (`LIBRARY/modeling/utiles/WageningData.txt`, `LIBRARY/modeling/wageningen.m`, `LICENSE`), implementing Oosterveld & van Oossanen (1975) / Barnitsas et al. (1981).
+- **Verified License / Terms:** **MIT License** (verified via GitHub `cybergalactic/MSS/master/LICENSE`).
+- **Archived in `validation/sources/wageningen_b_series/`:** `WageningData.txt`, `wageningen.m`, and `LICENSE` (`6.7 KB` total).
+
+---
+
 ## 4. Explicit Exclusions Register
 
 | Item / Dataset | Reason Excluded |
@@ -289,7 +326,8 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
 | `C0_FORCES.xlsx`, `HV1..HV8_FORCES.xlsx`, `Optimized HV.xlsx` (Zenodo `18459868`) | **Oversized CFD solver dumps (~86.1 MB across 10 files):** Open `CC-BY-4.0`, but these are raw OpenFOAM force time histories rather than experimental data; all 3 experimental/summary `.xlsx` files (212 KB) are archived. |
 | Paywalled / on-request datasets in `CATALOG.md` §4 & `validation/README.md` | **Paywalled / proprietary / on-request redistribution restrictions:** Delft 372 Catamaran (CNR-INM / TU Delft on-request IGES; *Ocean Engineering* paywalled), Naples Systematic Series (De Luca & Pensa 2017, *OE* paywalled), USNA GPPH (Judge et al. 2020, ONR/Navy on-request), Southampton Stepped Planing C1–C4 (Taunton et al. 2010/2011, RINA paywalled), Racing Shell (Day et al. 2011, IMechE paywalled), SNAME Clement & Blount (1963) PDF, *JFM* Duncan (1983) & Harwood (2016) PDFs, Hoerner (1965), Eppler E817 coordinates. |
 | Author/publisher-copyrighted thesis & journal PDFs (Glasgow Chun 1988, ITU Ersöz 2011, HAL Charlou 2020, HAL Alaoui 2015, DTU Orbit Duan 2020, Strathprints Mancini 2018, TU Delft Liu & Hekkenberg 2016, MDPI Bekhit 2021) | **Not raw CAD/data archives + manuscript copyright:** Author/publisher copyright applies to the PDF documents (or `CC-BY-NC-ND` / `HAL authorisation v1`). Only factual published data tables are extracted into `validation/literature/*.json`. |
-| Scanned US Gov Public Domain PDF reports (DTIC ADA472635, ADA210642, ADA359226, AD0419990, AD0624688, AD0708694, AD0728788, ADP003037; NASA NTRS 19930092241, 19920001763) | **Scanned PDF reports (not raw CAD or tabular DAT/CSV archives):** All factual tables, offset tables, and analytical equations have already been extracted into `validation/literature/*.json` with pinned URLs and PDF SHA-256 hashes; archiving 60+ MB of scanned PDFs adds bloat without adding machine-readable data. |
+| Scanned US Gov Public Domain PDF reports (DTIC ADA472635, ADA210642, ADA359226, AD0419990, AD0624688, AD0708694, AD0728788, ADP003037, ADA105316, ADA082843, ADA035361; NASA NTRS 19930092241, 19920001763) & SVA PDFs (`SVA_report_3752.pdf`, `2_PPTC-OWT-smp15.pdf`, `PPTC15_opendata.pdf`) | **Scanned/report PDFs (not raw CAD or tabular DAT/CSV archives):** All factual tables, offset tables, polynomials, and analytical equations have already been extracted into `validation/literature/*.json` with pinned URLs and PDF SHA-256 hashes; archiving 80+ MB of report PDFs adds bloat without adding machine-readable data. |
+| Wageningen C-Series / D-Series (`C4-40`, `C4-55`, `C4-70`, `C5-75`, MARIN JIP) | **Proprietary / commercial distribution (MARIN MCD software):** Not openly licensed; covered instead via public-domain DTNSRDC CPP 4-quadrant datasets (`4837`, `4739`, `4402`), SVA PPTC `VP1304`, and MIT Wageningen B-Series polynomials. |
 
 ---
 
@@ -306,7 +344,7 @@ Every CAD archive archived in `validation/sources/` has the **exact byte-for-byt
 - `validation/sources/onrt_5613/onrt_wo_gap.zip`
 - `validation/sources/usna_n15/N15_model.stl`
 
-To verify all 43 archived source files locally:
+To verify all 54 archived source files locally:
 
 ```bash
 python3 -c '
