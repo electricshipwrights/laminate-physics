@@ -71,7 +71,11 @@ case class MorinoWakeCol(
 
 @grad
 def fastLnF32(x: F32): F32 = {
-  if (x >= 1.0) { fastLnGt1(x) } else { x.lnPos }
+  if ((x >= 1.0) && (x <= 1.5)) {
+    2.0 * atanhCheb02((x - 1.0) / (x + 1.0))
+  } else {
+    x.lnPos
+  }
 }
 
 grad fastLnF32 {
@@ -280,11 +284,11 @@ def fastEdgeLogF32(sumR: F32, lE: F32): F32 = {
   } else {
     val num = (sumR + lE).max(1e-14)
     val den = (sumR - lE).max(1e-14)
-    if (num >= den) {
-      fastLnF32(num / den)
-    } else {
-      -fastLnF32(den / num)
-    }
+    val swap = num < den
+    val hi = select(swap, den, num)
+    val lo = select(swap, num, den)
+    val v = fastLnF32(hi / lo)
+    select(swap, -v, v)
   }
 }
 
@@ -323,11 +327,12 @@ def triEdgeLogFallbackF32(uM: Vec3[F32], uP: Vec3[F32], rM: F32, rP: F32, lE: F3
   }
   val logNum = (sumR + lE).max(1e-14)
   val twoRp = 2.0 * edgeRp
-  if (twoRp > 1e-14 * logNum) {
-    fastLnF32((logNum * logNum) / twoRp)
+  val ratio = if (twoRp > 1e-14 * logNum) {
+    (logNum * logNum) / twoRp
   } else {
-    fastLnF32(logNum * 1e14)
+    logNum * 1e14
   }
+  fastLnF32(ratio)
 }
 
 @grad
