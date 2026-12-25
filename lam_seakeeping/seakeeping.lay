@@ -2943,6 +2943,76 @@ kernel def sk4_prgh_poisson_pcg[N](
   }.toBuf
 }
 
+// Sync-free right-sized 5-level Exact-Galerkin Multigrid (`3 x V(1, 2)` + L4 SSOR) pressure projection
+// for 6-DOF `lam_seakeeping`: folds inhomogeneous wave-maker/beach Robin penalties into the SPD operator
+// with zero host reductions and zero CPU-GPU command-buffer waits.
+kernel def sk4_prgh_mg[N, N1, N2, N3, N4](
+  grid: Buf[SkCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+  sea:  SkSea,
+  s1:   Buf[I32, N1],
+  s2:   Buf[I32, N2],
+  s3:   Buf[I32, N3],
+  s4:   Buf[I32, N4],
+): Buf[SkCell, N] = {
+  val sim6 = cfg._1._1
+  val dx = sim6._1.im
+  val omegaEff: F32 = ((1.0 + sim6._2._2.im) * sim6._2._2.re).max(0.1)
+  val nbr6 = pullNbr6(grid.view, dims)
+  val (active, betaX, betaY, betaZ, diagExtra) = grid.view.zip(nbr6).map { (c, n6) =>
+    val ((xm, xp), ((ym, yp), (zm, zp))) = n6
+    val phi = c._1._2.re
+    val bc = c._1._1._2
+    val rhoC = rhoOf(c._1._1._1.re)
+    val bx = Complex(
+      invRhoAvg(rhoC, rhoOf(xm._1._1._1.re)) * skFaceOpenP(xm, c, dx, 0),
+      invRhoAvg(rhoC, rhoOf(xp._1._1._1.re)) * skFaceOpenP(c, xp, dx, 0),
+    )
+    val by = Complex(
+      invRhoAvg(rhoC, rhoOf(ym._1._1._1.re)) * skFaceOpenP(ym, c, dx, 1),
+      invRhoAvg(rhoC, rhoOf(yp._1._1._1.re)) * skFaceOpenP(c, yp, dx, 1),
+    )
+    val bz = Complex(
+      invRhoAvg(rhoC, rhoOf(zm._1._1._1.re)) * skFaceOpenP(zm, c, dx, 2),
+      invRhoAvg(rhoC, rhoOf(zp._1._1._1.re)) * skFaceOpenP(c, zp, dx, 2),
+    )
+    val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
+    val ac: F32 = select(isFluidDomOf(bc) > 0.5 && phi > -0.45 * dx && bFaceSum > 1.0e-12, 1.0, 0.0)
+    val wIn = 0.5 * spInOf(bc)
+    val wOut = 0.5 * spOutOf(bc)
+    val cK = (1.0 - wOut) * (1.0 - wIn)
+    val gamma = ac * ((1.0 - cK) / (cK * omegaEff)) * bFaceSum
+    (ac, bx, by, bz, gamma)
+  }.unzipToBuf
+  val (b0, p0) = grid.view.zip(active.view).zip(betaX.view.zip(betaY.view).zip(betaZ.view)).map { (ca, b3) =>
+    val (c, ac) = ca
+    if (ac > 0.5) {
+      val ((bx, by), bz) = b3
+      val bc = c._1._1._2
+      val spIn = spInOf(bc)
+      val rhsSp = if (spIn > 0.0) {
+        val wIn = 0.5 * spIn
+        val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
+        (wIn / ((1.0 - wIn) * omegaEff)) * bFaceSum * stokesWavePrgh(c._2._1, cfg, sea, spIn)
+      } else {
+        0.0
+      }
+      (-c._2._2._2._1.z + rhsSp, c._2._2._2._1.x)
+    } else {
+      (0.0, 0.0)
+    }
+  }.unzipToBuf
+  val pSolved = cutMgSolvePeriodic5S(active, (betaX, betaY, betaZ), diagExtra, b0, p0, dims, s1, s2, s3, s4)
+  grid.view.zip(pSolved.view).zip(active.view).map { (cp, ac) =>
+    val (c, pSol) = cp
+    val pos = c._2._1
+    val pOld = c._2._2._2._1.x
+    val rhs = c._2._2._2._1.z
+    (c._1, (pos, (c._2._2._1, (Vec3(pSol * ac, pOld, rhs), c._2._2._2._2))))
+  }.toBuf
+}
+
 kernel def sk5_vel_correct[N](
   grid: Buf[SkCell, N],
   dims: (I32, I32, I32),

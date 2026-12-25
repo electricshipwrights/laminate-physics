@@ -801,6 +801,283 @@ def oracle_if4_prgh_poisson_pcg(grid, dims, cfg):
     return out
 
 
+def cut_mg_coarse_dims_py(dims):
+    nx, ny, nz = dims
+    out = []
+    for _ in range(4):
+        nx, ny, nz = (nx + 1) // 2, (ny + 1) // 2, (nz + 1) // 2
+        out.append((nx, ny, nz))
+    return out
+
+
+def cut_mg_coarse_shapes_j(dims):
+    return [[jint(0)] * (cd[0] * cd[1] * cd[2]) for cd in cut_mg_coarse_dims_py(dims)]
+
+
+def cut_mg_solve_periodic_5s_py(active_a, bx_a, by_a, bz_a, dex_extra, b0, p0, d3):
+    """
+    64-bit reference oracle for `cutMgSolvePeriodic5S` in `stdlib/cutcell.lay`:
+    right-sized 5-level Exact-Galerkin Multigrid (`3 x V(1, 2)` with L4 `5 + 5` symmetric RB-SOR
+    `omega = 1.45` and zero host reductions).
+    """
+    def build_l0():
+        nx, ny, nz = d3
+        nyz = ny * nz
+        cX, cY, cZ, diag = [], [], [], []
+        for idx in range(nx * nyz):
+            ac = active_a[idx]
+            if ac > 0.5:
+                cx = idx // nyz
+                rem = idx - cx * nyz
+                cy = rem // nz
+                cz = rem - cy * nz
+                axm = active_a[(((cx - 1) % nx) * ny + cy) * nz + cz]
+                axp = active_a[(((cx + 1) % nx) * ny + cy) * nz + cz]
+                aym = active_a[(cx * ny + ((cy - 1) % ny)) * nz + cz]
+                ayp = active_a[(cx * ny + ((cy + 1) % ny)) * nz + cz]
+                azm = active_a[(cx * ny + cy) * nz + ((cz - 1) % nz)]
+                azp = active_a[(cx * ny + cy) * nz + ((cz + 1) % nz)]
+                bx, by, bz = bx_a[idx], by_a[idx], bz_a[idx]
+                dEx = dex_extra[idx]
+                aSgn = 1.0 if ((cx + cy + cz) % 2 == 0) else -1.0
+                cxC = (bx[0] * axm, bx[1] * axp)
+                cyC = (by[0] * aym, by[1] * ayp)
+                czC = (bz[0] * azm, bz[1] * azp)
+                dexAct = (
+                    bx[0] * (1.0 - axm) + bx[1] * (1.0 - axp)
+                    + by[0] * (1.0 - aym) + by[1] * (1.0 - ayp)
+                    + bz[0] * (1.0 - azm) + bz[1] * (1.0 - azp) + dEx
+                )
+                dTot = bx[0] + bx[1] + by[0] + by[1] + bz[0] + bz[1] + dEx
+                invD = (1.0 / dTot) if dTot > 1e-12 else 0.0
+                cX.append(cxC); cY.append(cyC); cZ.append(czC); diag.append((invD, dexAct, aSgn))
+            else:
+                cX.append((0.0, 0.0)); cY.append((0.0, 0.0)); cZ.append((0.0, 0.0)); diag.append((0.0, 0.0, 0.0))
+        return (d3, (cX, cY, cZ, diag))
+
+    def coarsen(lvl):
+        (nx, ny, nz), (cX, cY, cZ, diag) = lvl
+        nx2, ny2, nz2 = (nx + 1) // 2, (ny + 1) // 2, (nz + 1) // 2
+        nyz2 = ny2 * nz2
+        cX2, cY2, cZ2, diag2 = [], [], [], []
+        zV = (0.0, 0.0, 0.0)
+        for idx in range(nx2 * nyz2):
+            cx = idx // nyz2
+            rem = idx - cx * nyz2
+            cy = rem // nz2
+            cz = rem - cy * nz2
+            x0, y0, z0 = 2 * cx, 2 * cy, 2 * cz
+            hx, hy, hz = (x0 + 1 < nx), (y0 + 1 < ny), (z0 + 1 < nz)
+            i000 = (x0 * ny + y0) * nz + z0
+            i001 = i000 + 1
+            i010 = (x0 * ny + y0 + 1) * nz + z0
+            i011 = i010 + 1
+            i100 = ((x0 + 1) * ny + y0) * nz + z0
+            i101 = i100 + 1
+            i110 = ((x0 + 1) * ny + y0 + 1) * nz + z0
+            i111 = i110 + 1
+            d000 = diag[i000]
+            d001 = diag[i001] if hz else zV
+            d010 = diag[i010] if hy else zV
+            d011 = diag[i011] if (hy and hz) else zV
+            d100 = diag[i100] if hx else zV
+            d101 = diag[i101] if (hx and hz) else zV
+            d110 = diag[i110] if (hx and hy) else zV
+            d111 = diag[i111] if (hx and hy and hz) else zV
+            a = [d[2] != 0.0 for d in (d000, d001, d010, d011, d100, d101, d110, d111)]
+            if any(a):
+                if nx2 > 1:
+                    mx = (cX[i000][0] if a[0] else 0.0) + (cX[i001][0] if a[1] else 0.0) + (cX[i010][0] if a[2] else 0.0) + (cX[i011][0] if a[3] else 0.0)
+                    p00i = i100 if hx else i000
+                    p10i = i110 if hx else i010
+                    px = (cX[p00i][1] if (a[4] if hx else a[0]) else 0.0) + (cX[p00i + 1][1] if (a[5] if hx else a[1]) else 0.0) + (cX[p10i][1] if (a[6] if hx else a[2]) else 0.0) + (cX[p10i + 1][1] if (a[7] if hx else a[3]) else 0.0)
+                    bx = (mx, px)
+                else:
+                    bx = (0.0, 0.0)
+                if ny2 > 1:
+                    my = (cY[i000][0] if a[0] else 0.0) + (cY[i001][0] if a[1] else 0.0) + (cY[i100][0] if a[4] else 0.0) + (cY[i101][0] if a[5] else 0.0)
+                    p00i = i010 if hy else i000
+                    p10i = i110 if hy else i100
+                    py = (cY[p00i][1] if (a[2] if hy else a[0]) else 0.0) + (cY[p00i + 1][1] if (a[3] if hy else a[1]) else 0.0) + (cY[p10i][1] if (a[6] if hy else a[4]) else 0.0) + (cY[p10i + 1][1] if (a[7] if hy else a[5]) else 0.0)
+                    by = (my, py)
+                else:
+                    by = (0.0, 0.0)
+                if nz2 > 1:
+                    mz = (cZ[i000][0] if a[0] else 0.0) + (cZ[i010][0] if a[2] else 0.0) + (cZ[i100][0] if a[4] else 0.0) + (cZ[i110][0] if a[6] else 0.0)
+                    dzH = 1 if hz else 0
+                    pz = (cZ[i000 + dzH][1] if (a[1] if hz else a[0]) else 0.0) + (cZ[i010 + dzH][1] if (a[3] if hz else a[2]) else 0.0) + (cZ[i100 + dzH][1] if (a[5] if hz else a[4]) else 0.0) + (cZ[i110 + dzH][1] if (a[7] if hz else a[6]) else 0.0)
+                    bz = (mz, pz)
+                else:
+                    bz = (0.0, 0.0)
+                dexC = d000[1] + d001[1] + d010[1] + d011[1] + d100[1] + d101[1] + d110[1] + d111[1]
+                diagC = bx[0] + bx[1] + by[0] + by[1] + bz[0] + bz[1] + dexC
+                invDC = (1.0 / diagC) if diagC > 1e-12 else 0.0
+                aSgnC = 1.0 if ((cx + cy + cz) % 2 == 0) else -1.0
+                cX2.append(bx); cY2.append(by); cZ2.append(bz); diag2.append((invDC, dexC, aSgnC))
+            else:
+                cX2.append((0.0, 0.0)); cY2.append((0.0, 0.0)); cZ2.append((0.0, 0.0)); diag2.append((0.0, 0.0, 0.0))
+        return ((nx2, ny2, nz2), (cX2, cY2, cZ2, diag2))
+
+    def rb_half(lvl, z, r, parity, omega=1.0):
+        (nx, ny, nz), (cX, cY, cZ, diag) = lvl
+        out = [0.0] * (nx * ny * nz)
+        for cx in range(nx):
+            for cy in range(ny):
+                for cz in range(nz):
+                    idx = (cx * ny + cy) * nz + cz
+                    di = diag[idx]
+                    aSgn = di[2]
+                    is_t = (aSgn > 0.5) if (parity == 0) else (aSgn < -0.5)
+                    if is_t:
+                        xm = z[(((cx - 1) % nx) * ny + cy) * nz + cz]
+                        xp = z[(((cx + 1) % nx) * ny + cy) * nz + cz]
+                        ym = z[(cx * ny + ((cy - 1) % ny)) * nz + cz]
+                        yp = z[(cx * ny + ((cy + 1) % ny)) * nz + cz]
+                        zm = z[(cx * ny + cy) * nz + ((cz - 1) % nz)]
+                        zp = z[(cx * ny + cy) * nz + ((cz + 1) % nz)]
+                        bx, by, bz = cX[idx], cY[idx], cZ[idx]
+                        off = bx[0] * xm + bx[1] * xp + by[0] * ym + by[1] * yp + bz[0] * zm + bz[1] * zp
+                        zGs = (r[idx] + off) * di[0]
+                        out[idx] = (z[idx] + omega * (zGs - z[idx])) if di[0] > 0.0 else 0.0
+                    elif aSgn != 0.0:
+                        out[idx] = z[idx]
+        return out
+
+    def init_rb(lvl, r):
+        (nx, ny, nz), _ = lvl
+        zr = rb_half(lvl, [0.0] * (nx * ny * nz), r, 0, 1.0)
+        return rb_half(lvl, zr, r, 1, 1.0)
+
+    def res_restrict(lvl, r, z):
+        (nx, ny, nz), (cX, cY, cZ, diag) = lvl
+        res_f = [0.0] * (nx * ny * nz)
+        for cx in range(nx):
+            for cy in range(ny):
+                for cz in range(nz):
+                    idx = (cx * ny + cy) * nz + cz
+                    di = diag[idx]
+                    if di[2] != 0.0:
+                        zc = z[idx]
+                        bx, by, bz = cX[idx], cY[idx], cZ[idx]
+                        xm = z[(((cx - 1) % nx) * ny + cy) * nz + cz]
+                        xp = z[(((cx + 1) % nx) * ny + cy) * nz + cz]
+                        ym = z[(cx * ny + ((cy - 1) % ny)) * nz + cz]
+                        yp = z[(cx * ny + ((cy + 1) % ny)) * nz + cz]
+                        zm = z[(cx * ny + cy) * nz + ((cz - 1) % nz)]
+                        zp = z[(cx * ny + cy) * nz + ((cz + 1) % nz)]
+                        az = di[1] * zc + bx[0] * (zc - xm) + bx[1] * (zc - xp) + by[0] * (zc - ym) + by[1] * (zc - yp) + bz[0] * (zc - zm) + bz[1] * (zc - zp)
+                        res_f[idx] = r[idx] - az
+        nx2, ny2, nz2 = (nx + 1) // 2, (ny + 1) // 2, (nz + 1) // 2
+        rc = [0.0] * (nx2 * ny2 * nz2)
+        for cx in range(nx2):
+            for cy in range(ny2):
+                for cz in range(nz2):
+                    s = 0.0
+                    for dx_i in (0, 1):
+                        if 2 * cx + dx_i < nx:
+                            for dy_i in (0, 1):
+                                if 2 * cy + dy_i < ny:
+                                    for dz_i in (0, 1):
+                                        if 2 * cz + dz_i < nz:
+                                            s += res_f[((2 * cx + dx_i) * ny + (2 * cy + dy_i)) * nz + (2 * cz + dz_i)]
+                    rc[(cx * ny2 + cy) * nz2 + cz] = s
+        return rc, res_f
+
+    def prolong_black(lvl, z, ec, r):
+        (nx, ny, nz), (_, _, _, diag) = lvl
+        ny2, nz2 = (ny + 1) // 2, (nz + 1) // 2
+        zp = [0.0] * (nx * ny * nz)
+        for cx in range(nx):
+            for cy in range(ny):
+                for cz in range(nz):
+                    idx = (cx * ny + cy) * nz + cz
+                    if diag[idx][2] != 0.0:
+                        zp[idx] = z[idx] + ec[((cx // 2) * ny2 + (cy // 2)) * nz2 + (cz // 2)]
+        return rb_half(lvl, zp, r, 1, 1.0)
+
+    l0 = build_l0()
+    l1 = coarsen(l0)
+    l2 = coarsen(l1)
+    l3 = coarsen(l2)
+    l4 = coarsen(l3)
+
+    def coarse14(r1):
+        if l1[0][0] * l1[0][1] * l1[0][2] <= 1:
+            return init_rb(l1, r1)
+        z1a = init_rb(l1, r1)
+        r2, _ = res_restrict(l1, r1, z1a)
+        if l2[0][0] * l2[0][1] * l2[0][2] <= 1:
+            e2 = init_rb(l2, r2)
+        else:
+            z2a = init_rb(l2, r2)
+            r3, _ = res_restrict(l2, r2, z2a)
+            if l3[0][0] * l3[0][1] * l3[0][2] <= 1:
+                e3 = init_rb(l3, r3)
+            else:
+                z3a = init_rb(l3, r3)
+                r4, _ = res_restrict(l3, r3, z3a)
+                if l4[0][0] * l4[0][1] * l4[0][2] <= 1:
+                    e4 = init_rb(l4, r4)
+                else:
+                    e4 = init_rb(l4, r4)
+                    for _ in range(5):
+                        e4 = rb_half(l4, rb_half(l4, e4, r4, 0, 1.45), r4, 1, 1.45)
+                    for _ in range(5):
+                        e4 = rb_half(l4, rb_half(l4, e4, r4, 1, 1.45), r4, 0, 1.45)
+                e3 = rb_half(l3, prolong_black(l3, z3a, e4, r3), r3, 0, 1.0)
+            e2 = rb_half(l2, prolong_black(l2, z2a, e3, r2), r2, 0, 1.0)
+        e1b = rb_half(l1, prolong_black(l1, z1a, e2, r1), r1, 0, 1.0)
+        return rb_half(l1, rb_half(l1, e1b, r1, 1, 1.0), r1, 0, 1.0)
+
+    p = list(p0)
+    _, res0 = res_restrict(l0, b0, p)
+    for _ in range(3):
+        p0a = rb_half(l0, rb_half(l0, p, b0, 0, 1.0), b0, 1, 1.0)
+        r1, _ = res_restrict(l0, b0, p0a)
+        e1 = coarse14(r1)
+        p0b = rb_half(l0, prolong_black(l0, p0a, e1, b0), b0, 0, 1.0)
+        p = rb_half(l0, rb_half(l0, p0b, b0, 1, 1.0), b0, 0, 1.0)
+    _, res_end = res_restrict(l0, b0, p)
+    norm0 = math.sqrt(sum(v * v for v in res0))
+    norm1 = math.sqrt(sum(v * v for v in res_end))
+    return p, norm0, norm1
+
+
+def oracle_if4_prgh_mg(grid, dims, cfg):
+    """
+    64-bit reference oracle for sync-free 5-level `if4_prgh_mg` (`3 x V(1, 2)` + L4 SSOR).
+    """
+    omega_eff = max((1.0 + cfg[5]) * cfg[4], 0.1)
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
+    active, bx_a, by_a, bz_a, dex_a, b0, p0 = [], [], [], [], [], [], []
+    for idx, c in enumerate(grid):
+        bc = c[3]
+        rho_c = rho_of(c[0])
+        ns_c = not_solid_of(bc)
+        xm, xp = nbr_m[0][idx], nbr_p[0][idx]
+        ym, yp = nbr_m[1][idx], nbr_p[1][idx]
+        zm, zp = nbr_m[2][idx], nbr_p[2][idx]
+        bx = ((2.0 / (rho_c + rho_of(xm[0]))) * (ns_c * not_solid_of(xm[3])), (2.0 / (rho_c + rho_of(xp[0]))) * (ns_c * not_solid_of(xp[3])))
+        by = ((2.0 / (rho_c + rho_of(ym[0]))) * (ns_c * not_solid_of(ym[3])), (2.0 / (rho_c + rho_of(yp[0]))) * (ns_c * not_solid_of(yp[3])))
+        bz = ((2.0 / (rho_c + rho_of(zm[0]))) * (ns_c * not_solid_of(zm[3])), (2.0 / (rho_c + rho_of(zp[0]))) * (ns_c * not_solid_of(zp[3])))
+        b_sum = bx[0] + bx[1] + by[0] + by[1] + bz[0] + bz[1]
+        ac = 1.0 if (is_fluid_of(bc) > 0.5 and b_sum > 1.0e-12) else 0.0
+        w = 0.5 * sponge_of(bc)
+        d_ex = ac * (w / ((1.0 - w) * omega_eff)) * b_sum
+        active.append(ac)
+        bx_a.append(bx); by_a.append(by); bz_a.append(bz); dex_a.append(d_ex)
+        b0.append(-c[9] * ac)
+        p0.append(c[7] * ac)
+    p_sol, norm0, norm1 = cut_mg_solve_periodic_5s_py(active, bx_a, by_a, bz_a, dex_a, b0, p0, dims)
+    assert norm1 < 2e-3 * max(norm0, 1e-12), f"if4_prgh_mg residual {norm0:.3e} -> {norm1:.3e}"
+    return [
+        (c[0], c[1], c[2], c[3], c[4], c[5], c[6], p_sol[i] * active[i], c[7], c[9])
+        for i, c in enumerate(grid)
+    ]
+
+
 def oracle_if5_vel_correct(grid, dims, cfg):
     """
     Balanced-force cell velocity projection from converged `p_rgh` + sponge/atmosphere BCs,
@@ -1559,6 +1836,7 @@ def oracle_if2_sdf_mom_sa_predict(grid, dims, cfg):
         ns_c = not_solid_of(bc) * sdf_is_act_phi_py(phi, bc, dx)
         adv_tot = [0.0, 0.0, 0.0]
         vf_tot = [0.0, 0.0, 0.0]
+        vel_rel_wall = [vel_c[0] - u_inf, vel_c[1], vel_c[2]]
         for ax in range(3):
             op_m = sdf_face_open_p_py(cm[ax], c, dx, ax)
             op_p = sdf_face_open_p_py(c, cp[ax], dx, ax)
@@ -1571,7 +1849,7 @@ def oracle_if2_sdf_mom_sa_predict(grid, dims, cfg):
             mu_p = mu_of(cp[ax][0]) + rho_of(cp[ax][0]) * cp[ax][1]
             muf_p = ((2.0 * mu_c * mu_p) / (mu_c + mu_p + 1e-12)) * op_p
             muf_m = ((2.0 * mu_c * mu_m) / (mu_c + mu_m + 1e-12)) * op_m
-            wall_tau = spalding_axis_wall_stress_py(vel_c, ax, rho_c, nu_mol, dx, wall_p + wall_m)
+            wall_tau = spalding_axis_wall_stress_py(vel_rel_wall, ax, rho_c, nu_mol, dx, wall_p + wall_m)
             for j in range(3):
                 dq_upw = (vel_c[j] - q_m[j]) if va >= 0.0 else (q_p[j] - vel_c[j])
                 adv_tot[j] += dq_upw * (va * inv_dx)
@@ -1646,6 +1924,7 @@ def oracle_if2_sdf_mom_les_predict(grid, dims, cfg):
         ns_c = not_solid_of(bc) * sdf_is_act_phi_py(phi, bc, dx)
         adv_tot = [0.0, 0.0, 0.0]
         vf_tot = [0.0, 0.0, 0.0]
+        vel_rel_wall = [vel_c[0] - u_inf, vel_c[1], vel_c[2]]
         for ax in range(3):
             op_m1 = sdf_face_open_p_py(cm1[ax], c, dx, ax)
             op_p1 = sdf_face_open_p_py(c, cp1[ax], dx, ax)
@@ -1669,7 +1948,7 @@ def oracle_if2_sdf_mom_les_predict(grid, dims, cfg):
             w_ef = (1.0 - ce3) * w_p1
             mu_p = mu_of(cp1[ax][0]) + rho_p * cp1[ax][1]
             muf_e = ((2.0 * mu_c * mu_p) / (mu_c + mu_p + 1e-12)) * op_p1
-            wall_tau = spalding_axis_wall_stress_py(vel_c, ax, rho_c, nu_mol, dx, wall_p1 + wall_m1)
+            wall_tau = spalding_axis_wall_stress_py(vel_rel_wall, ax, rho_c, nu_mol, dx, wall_p1 + wall_m1)
 
             for j in range(3):
                 qm2, qm1, qc, qp1, qp2 = cm2[ax][6 + j], cm1[ax][6 + j], vel_c[j], cp1[ax][6 + j], cp2[ax][6 + j]
@@ -1844,6 +2123,44 @@ def oracle_if4_sdf_prgh_poisson_pcg(grid, dims, cfg):
         p_next = float(p_sol[idx]) * active_eff[idx]
         out.append((c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], p_next, c[9], c[11], *c[12:15]))
     return out
+
+
+def oracle_if4_sdf_prgh_mg(grid, dims, cfg):
+    """
+    64-bit reference oracle for sync-free 5-level SDF cut-cell `if4_sdf_prgh_mg` (`3 x V(1, 2)` + L4 SSOR).
+    """
+    _, dx, _, _, omega_j, beta_hb = cfg
+    omega_eff = max((1.0 + beta_hb) * omega_j, 0.1)
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
+    active, bx_a, by_a, bz_a, dex_a, b0, p0 = [], [], [], [], [], [], []
+    for idx, c in enumerate(grid):
+        rho_c = rho_of(c[0])
+        bc, phi = c[3], c[4]
+        f_axes = []
+        for ax in range(3):
+            cm, cp = nbr_m[ax][idx], nbr_p[ax][idx]
+            op_m = sdf_face_open_p_py(cm, c, dx, ax)
+            op_p = sdf_face_open_p_py(c, cp, dx, ax)
+            bm = (2.0 / (rho_c + rho_of(cm[0]))) * op_m if op_m > 0.0 else 0.0
+            bp = (2.0 / (rho_c + rho_of(cp[0]))) * op_p if op_p > 0.0 else 0.0
+            f_axes.append((bm, bp))
+        bx, by, bz = f_axes
+        b_sum = bx[0] + bx[1] + by[0] + by[1] + bz[0] + bz[1]
+        ac = 1.0 if (is_fluid_of(bc) > 0.5 and phi > -0.45 * dx and b_sum > 1.0e-12) else 0.0
+        w = 0.5 * sponge_of(bc)
+        d_ex = ac * (w / ((1.0 - w) * omega_eff)) * b_sum
+        active.append(ac)
+        bx_a.append(bx); by_a.append(by); bz_a.append(bz); dex_a.append(d_ex)
+        b0.append(-c[11] * ac)
+        p0.append(c[9] * ac)
+    p_sol, norm0, norm1 = cut_mg_solve_periodic_5s_py(active, bx_a, by_a, bz_a, dex_a, b0, p0, dims)
+    assert norm1 < 2e-3 * max(norm0, 1e-12), f"if4_sdf_prgh_mg residual {norm0:.3e} -> {norm1:.3e}"
+    return [
+        (c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], p_sol[i] * active[i], c[9], c[11], *c[12:15])
+        for i, c in enumerate(grid)
+    ]
 
 
 def oracle_if5_sdf_vel_correct(grid, dims, cfg):
@@ -2060,13 +2377,13 @@ def oracle_if6_sdf_two_phase_forces(grid, dims, cfg):
         rho_c = rho_of(alpha)
         nu_mol = mu_of(alpha) / rho_c
 
-        water_vol += fl_act * alpha * vol_frac * dv
-        mix_ke += fl_act * 0.5 * rho_c * (u * u + v * v + w * w) * dv
-        px_mom += fl_act * rho_c * u * dv
-        pz_mom += fl_act * rho_c * w * dv
-
         cm = [nbr_m[ax][idx] for ax in range(3)]
         cp = [nbr_p[ax][idx] for ax in range(3)]
+
+        water_vol += fl_act * alpha * vol_frac * dv
+        mix_ke += fl_act * 0.5 * rho_c * vol_frac * (u * u + v * v + w * w) * dv
+        px_mom += fl_act * rho_c * u * dv
+        pz_mom += fl_act * rho_c * w * dv
         op_zp = sdf_face_open_p_py(c, cp[2], dx, 2)
         op_tank_zp = ns_c * not_solid_of(cp[2][3])
         op_block_zp = op_tank_zp - op_zp
@@ -2304,12 +2621,13 @@ def generate_problems():
     assert abs(m_after - m_before) < 1e-13, f"Mass conservation bug: {m_before} -> {m_after}"
     assert all(0.0 <= c[0] <= 1.0 for c in f1_vof), "VOF boundedness [0,1] violated"
 
-    def make_tc(fn, is_diag=False, grids=None):
+    def make_tc(fn, is_diag=False, grids=None, with_mg_shapes=False):
         src = grids if grids is not None else [(f1_grid, f1_dims, f1_cfg), (f2_grid, f2_dims, f2_cfg)]
         tcs = []
         for g, d, c in src:
             res = fn(g, d, c)
-            j_in = [[j_cell(cell) for cell in g], j_dims(d), j_cfg(c)]
+            extra = cut_mg_coarse_shapes_j(d) if with_mg_shapes else []
+            j_in = [[j_cell(cell) for cell in g], j_dims(d), j_cfg(c), *extra]
             j_out = j_diag6(res) if is_diag else [j_cell(cell) for cell in res]
             tcs.append({"in": j_in, "out": j_out})
         return tcs
@@ -2367,6 +2685,15 @@ def generate_problems():
             "tol": 2e-4,
             "g3_budget": "F32 833:1 air-water MG-PCG iterative solve to 5e-7 relative residual vs 64-bit direct LU oracle across closed-tank, sponge, and open-atmosphere domains (kappa * 5e-7 solution error)",
             "tests": make_tc(oracle_if4_prgh_poisson_pcg, grids=[(f1_rhs, f1_dims, f1_cfg), (f2_grid, f2_dims, f2_cfg), (f3_grid, f3_dims, f3_cfg)]),
+        },
+        {
+            "id": "if4_prgh_mg",
+            "title": "3D Variable-Density (833:1) Sync-Free 5-Level Exact-Galerkin Multigrid p_rgh Projection",
+            "effect": "( StateGrid Dims Cfg S1 S2 S3 S4 -- StateGrid )",
+            "description": "Executes 3 right-sized 5-level Exact-Galerkin V(1, 2) multigrid cycles (with L4 symmetric RB-SOR) for variable-density p_rgh pressure projection with zero host reductions and zero GPU command-buffer waits.",
+            "tol": 5e-5,
+            "g3_budget": "F32 833:1 air-water 3-V-cycle 5-level MG (66 sweeps) rounding accumulation vs 64-bit Python oracle (~1e-5 rel)",
+            "tests": make_tc(oracle_if4_prgh_mg, grids=[(f1_rhs, f1_dims, f1_cfg), (f2_grid, f2_dims, f2_cfg), (f3_grid, f3_dims, f3_cfg)], with_mg_shapes=True),
         },
         {
             "id": "if5_vel_correct",
@@ -2442,12 +2769,13 @@ def generate_problems():
     g0_craft_out = oracle_if0_sdf_two_level_craft_geom(g0_in, bk, pose, foils4, g0_dims, g0_origin, g0_dx, g0_eps)
     j_origin = jpair(float(g0_origin[0]), jpair(float(g0_origin[1]), float(g0_origin[2])))
 
-    def make_sdf_tc(fn, is_diag=False, grids=None):
+    def make_sdf_tc(fn, is_diag=False, grids=None, with_mg_shapes=False):
         src = grids if grids is not None else [(s1_grid, s1_dims, s1_cfg), (s2_grid, s2_dims, s2_cfg)]
         tcs = []
         for g, d, c in src:
             res = fn(g, d, c)
-            j_in = [[j_sdf_cell(cell) for cell in g], j_dims(d), j_cfg(c)]
+            extra = cut_mg_coarse_shapes_j(d) if with_mg_shapes else []
+            j_in = [[j_sdf_cell(cell) for cell in g], j_dims(d), j_cfg(c), *extra]
             j_out = j_diag6(res) if is_diag else [j_sdf_cell(cell) for cell in res]
             tcs.append({"in": j_in, "out": j_out})
         return tcs
@@ -2552,6 +2880,15 @@ def generate_problems():
             "tol": 2e-4,
             "g3_budget": "F32 833:1 cut-cell air-water MG-PCG iterative solve to 5e-7 relative residual vs 64-bit direct LU oracle across closed-tank, sponge, and open-atmosphere/isolated-cell domains (kappa * 5e-7 solution error)",
             "tests": make_sdf_tc(oracle_if4_sdf_prgh_poisson_pcg, grids=[(s1_rhs, s1_dims, s1_cfg), (s2_rhs, s2_dims, s2_cfg), (s3_rhs, s3_dims, s3_cfg)]),
+        },
+        {
+            "id": "if4_sdf_prgh_mg",
+            "title": "SDF Cut-Cell Variable-Density (833:1) Sync-Free 5-Level Exact-Galerkin Multigrid p_rgh Projection",
+            "effect": "( SdfGrid Dims Cfg S1 S2 S3 S4 -- SdfGrid )",
+            "description": "Executes 3 right-sized 5-level Exact-Galerkin V(1, 2) multigrid cycles (with L4 symmetric RB-SOR) for SDF cut-cell variable-density p_rgh pressure projection with zero host reductions and zero GPU command-buffer waits.",
+            "tol": 5e-5,
+            "g3_budget": "F32 833:1 cut-cell air-water 3-V-cycle 5-level MG (66 sweeps) rounding accumulation vs 64-bit Python oracle (~1e-5 rel)",
+            "tests": make_sdf_tc(oracle_if4_sdf_prgh_mg, grids=[(s1_rhs, s1_dims, s1_cfg), (s2_rhs, s2_dims, s2_cfg), (s3_rhs, s3_dims, s3_cfg)], with_mg_shapes=True),
         },
         {
             "id": "if5_sdf_vel_correct",

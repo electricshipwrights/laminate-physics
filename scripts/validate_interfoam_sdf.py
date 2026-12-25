@@ -47,8 +47,8 @@ BUILD_ROOT = user_work_dir("if_sdf_val")
 
 SCHED_VOX_SA = "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:12,if5_vof_vel_step:1"
 SCHED_VOX_LES = "if2_mom_les_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:12,if5_vof_vel_step:1"
-SCHED_SDF_SA = "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:12,if5_sdf_vof_vel_step:1"
-SCHED_SDF_LES = "if2_sdf_mom_les_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:12,if5_sdf_vof_vel_step:1"
+SCHED_SDF_SA = "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_mg:1,if5_sdf_vof_vel_step:1"
+SCHED_SDF_LES = "if2_sdf_mom_les_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_mg:1,if5_sdf_vof_vel_step:1"
 
 
 def pack_two_level_dims_f32(bk: dict) -> list[float]:

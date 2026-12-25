@@ -39,7 +39,7 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from gen_lam_interfoam import pack_sdf_input_binary
 from hull_sdf_baker import bake_two_level_brick
-from lam_cache import user_work_dir
+from lam_cache import compute_source_digest, user_work_dir, verify_work_digest, write_work_digest
 from lam_cli import find_lam_bin
 from lam_sim import _clang_cmd, compile_kernel, compile_kernel_modules, compile_pipeline, parse_schedule
 from lbm_sdf_py import euler_to_quat
@@ -190,8 +190,8 @@ def run_suboff_suite(lam_bin: str, work_dir: str) -> dict:
     sdir = os.path.join(work_dir, "suboff_sp")
     ddir = os.path.join(sdir, "if6")
     bp, bs, bc_len = len(bk["pool_f32"]), len(bk["slots"]), len(bk["coarse_f32"])
-    sched_sp_sa = "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:24,if5_sdf_vel_correct:1"
-    sched_sp_les = "if2_sdf_mom_les_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:24,if5_sdf_vel_correct:1"
+    sched_sp_sa = "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_mg:1,if5_sdf_vel_correct:1"
+    sched_sp_les = "if2_sdf_mom_les_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_mg:1,if5_sdf_vel_correct:1"
     gdir = os.path.join(sdir, "if0_full")
     pdir_sa = os.path.join(sdir, "pipe_sa_full")
     pdir_les = os.path.join(sdir, "pipe_les_full")
@@ -520,7 +520,7 @@ def run_wadlin_hydrofoil_suite(lam_bin: str, work_dir: str) -> dict:
 # 7. 3D TWO-PHASE 2-DOF REGULAR HEAD-WAVE SEAKEEPING (`lam_seakeeping` Metal)
 # =============================================================================
 
-SK_SCHEDULE = "sk0_sdf_hull:1,sk2_mom_sa_predict:1,sk3_prgh_rhs_init:1,sk4_prgh_poisson:18,sk5_vof_vel_step:1"
+SK_SCHEDULE = "sk0_sdf_hull:1,sk2_mom_sa_predict:1,sk3_prgh_rhs_init:1,sk4_prgh_mg:1,sk5_vof_vel_step:1"
 
 
 def _shift_brick_origin(brick: dict, lcg_m: float, vcg_m: float) -> dict:
@@ -710,6 +710,7 @@ int main(int argc, char** argv) {{
 
 def run_seakeeping_suite(lam_bin: str, work_dir: str) -> dict:
     import glob
+    import shutil
     import irregular_sea
     from run_seakeeping_waves import CELL_FLOATS, CORPUS as SK_CORPUS, TAIL_FLOATS, compile_craft_sk0_module, write_craft_bin
 
@@ -725,25 +726,37 @@ def run_seakeeping_suite(lam_bin: str, work_dir: str) -> dict:
     host_m = os.path.join(bdir, "lit_sk_metal.m")
     host_bin = os.path.join(bdir, "lit_sk_metal")
     os.makedirs(bdir, exist_ok=True)
-    # Reuse already-compiled 176x32x36 stage objects if present in the default cache dir
-    legacy_bdir = user_work_dir("lam_lit_seakeeping_176x32x36")
-    for src_d, dst_d in [(os.path.join(legacy_bdir, "sk0"), sk0_dir), (os.path.join(legacy_bdir, "stages"), st_dir)]:
-        if os.path.isdir(src_d) and not os.path.exists(dst_d):
-            os.symlink(src_d, dst_d)
-    sk0_objs = sorted(o for o in glob.glob(os.path.join(sk0_dir, "**", "*.o"), recursive=True) if not o.endswith("_c.o"))
-    if not sk0_objs:
-        sk0_objs = compile_craft_sk0_module(lam_bin, n_cells, sk0_dir)["m_objs"]
-    st_objs = sorted(o for o in glob.glob(os.path.join(st_dir, "**", "*.o"), recursive=True) if not o.endswith("_c.o"))
+    k_digest = compute_source_digest(
+        lam_bin, SK_CORPUS, f"lit_sk_k:{nx}x{ny}x{nz}:{SK_SCHEDULE}",
+        extra_files=[os.path.join(ROOT, "scripts", "run_seakeeping_waves.py")],
+    )
     unique_stages, _ = parse_schedule(SK_SCHEDULE)
-    if len(st_objs) < len(unique_stages) + 1:
+    need_kernels = True
+    if os.path.isdir(sk0_dir) and os.path.isdir(st_dir) and not os.path.islink(sk0_dir) and not os.path.islink(st_dir):
+        try:
+            verify_work_digest(bdir, k_digest, context="lit_sk_k")
+            need_kernels = False
+        except Exception:
+            need_kernels = True
+    if need_kernels:
+        for d in (sk0_dir, st_dir):
+            if os.path.islink(d):
+                os.unlink(d)
+            elif os.path.exists(d):
+                shutil.rmtree(d)
+        sk0_objs = compile_craft_sk0_module(lam_bin, n_cells, sk0_dir)["m_objs"]
         st_objs = compile_kernel_modules(lam_bin, SK_CORPUS, unique_stages + ["sk6_forces_moments"], n_cells, st_dir)["m_objs"]
+        write_work_digest(bdir, k_digest, context="lit_sk_k")
+    else:
+        sk0_objs = sorted(o for o in glob.glob(os.path.join(sk0_dir, "**", "*.o"), recursive=True) if not o.endswith("_c.o"))
+        st_objs = sorted(o for o in glob.glob(os.path.join(st_dir, "**", "*.o"), recursive=True) if not o.endswith("_c.o"))
 
     host_src = _make_generic_sk_metal_src(nx, ny, nz)
     prev_src = None
     if os.path.isfile(host_m):
         with open(host_m, encoding="utf-8") as fh:
             prev_src = fh.read()
-    if not os.path.isfile(host_bin) or prev_src != host_src:
+    if need_kernels or not os.path.isfile(host_bin) or prev_src != host_src:
         with open(host_m, "w", encoding="utf-8") as f:
             f.write(host_src)
         subprocess.run(

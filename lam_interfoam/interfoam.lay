@@ -175,6 +175,52 @@ kernel def if4_prgh_poisson_pcg[N](
   }.toBuf
 }
 
+// Sync-free right-sized 5-level Exact-Galerkin Multigrid (`3 x V(1, 2)` + L4 SSOR) pressure projection
+// for voxel `lam_interfoam`: zero host reductions and zero CPU-GPU command-buffer waits inside `pipe_metal`.
+kernel def if4_prgh_mg[N, N1, N2, N3, N4](
+  grid: Buf[IfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+  s1:   Buf[I32, N1],
+  s2:   Buf[I32, N2],
+  s3:   Buf[I32, N3],
+  s4:   Buf[I32, N4],
+): Buf[IfCell, N] = {
+  val omegaEff: F32 = ((1.0 + cfg._2._2.im) * cfg._2._2.re).max(0.1)
+  val nbr6 = pullNbr6(grid.view, dims)
+  val (active, betaX, betaY, betaZ, diagExtra) = grid.view.zip(nbr6).map { (c, n6) =>
+    val ((xm, xp), ((ym, yp), (zm, zp))) = n6
+    val bc = c._1._2.im
+    val rhoC = rhoOf(c._1._1.re)
+    val nsC = notSolidOf(bc)
+    val bx = Complex(
+      invRhoAvg(rhoC, rhoOf(xm._1._1.re)) * (nsC * notSolidOf(xm._1._2.im)),
+      invRhoAvg(rhoC, rhoOf(xp._1._1.re)) * (nsC * notSolidOf(xp._1._2.im)),
+    )
+    val by = Complex(
+      invRhoAvg(rhoC, rhoOf(ym._1._1.re)) * (nsC * notSolidOf(ym._1._2.im)),
+      invRhoAvg(rhoC, rhoOf(yp._1._1.re)) * (nsC * notSolidOf(yp._1._2.im)),
+    )
+    val bz = Complex(
+      invRhoAvg(rhoC, rhoOf(zm._1._1.re)) * (nsC * notSolidOf(zm._1._2.im)),
+      invRhoAvg(rhoC, rhoOf(zp._1._1.re)) * (nsC * notSolidOf(zp._1._2.im)),
+    )
+    val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
+    val ac: F32 = select(isFluidOf(bc) > 0.5 && bFaceSum > 1.0e-12, 1.0, 0.0)
+    val w = 0.5 * spongeOf(bc)
+    val dEx = ac * (w / ((1.0 - w) * omegaEff)) * bFaceSum
+    (ac, bx, by, bz, dEx)
+  }.unzipToBuf
+  val (b0, p0) = grid.view.zip(active.view).map { (c, ac) =>
+    (-c._2._2.z * ac, c._2._2.x * ac)
+  }.unzipToBuf
+  val pSolved = cutMgSolvePeriodic5S(active, (betaX, betaY, betaZ), diagExtra, b0, p0, dims, s1, s2, s3, s4)
+  grid.view.zip(pSolved.view).zip(active.view).map { (cp, ac) =>
+    val (c, pSol) = cp
+    (c._1, (c._2._1, Vec3(pSol * ac, c._2._2.x, c._2._2.z)))
+  }.toBuf
+}
+
 kernel def if5_vel_correct[N](
   grid: Buf[IfCell, N],
   dims: (I32, I32, I32),
@@ -2398,6 +2444,61 @@ kernel def if4_sdf_prgh_poisson_pcg[N](
     val (c, pSol) = cp
     val pNext = pSol * ae
     (c._1, (c._2._1, (Vec3(pNext, c._2._2._1.x, c._2._2._1.z), c._2._2._2)))
+  }.toBuf
+}
+
+// Sync-free right-sized 5-level Exact-Galerkin Multigrid (`3 x V(1, 2)` + L4 SSOR) pressure projection
+// for SDF cut-cell `lam_interfoam`: zero host reductions and zero CPU-GPU waits inside `pipe_metal`.
+kernel def if4_sdf_prgh_mg[N, N1, N2, N3, N4](
+  grid: Buf[IfSdfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+  s1:   Buf[I32, N1],
+  s2:   Buf[I32, N2],
+  s3:   Buf[I32, N3],
+  s4:   Buf[I32, N4],
+): Buf[IfSdfCell, N] = {
+  val dx = cfg._1.im
+  val negCut = -0.45 * dx
+  val omegaEff: F32 = ((1.0 + cfg._2._2.im) * cfg._2._2.re).max(0.1)
+  val nbr6 = pullNbr6(grid.view, dims)
+  val (active, betaX, betaY, betaZ, diagExtra) = grid.view.zip(nbr6).map { (c, n6) =>
+    val ((xm, xp), ((ym, yp), (zm, zp))) = n6
+    val bc = c._1._1._2.im
+    val rhoC = rhoOf(c._1._1._1.re)
+    val actPC = sdfActP(c, negCut)
+    val openC = c._2._2._2
+    val opXm = actPC * sdfActP(xm, negCut) * xm._2._2._2.x
+    val opXp = actPC * sdfActP(xp, negCut) * openC.x
+    val opYm = actPC * sdfActP(ym, negCut) * ym._2._2._2.y
+    val opYp = actPC * sdfActP(yp, negCut) * openC.y
+    val opZm = actPC * sdfActP(zm, negCut) * zm._2._2._2.z
+    val opZp = actPC * sdfActP(zp, negCut) * openC.z
+    val bx = Complex(
+      select(opXm > 0.0, invRhoAvg(rhoC, rhoOf(xm._1._1._1.re)) * opXm, 0.0),
+      select(opXp > 0.0, invRhoAvg(rhoC, rhoOf(xp._1._1._1.re)) * opXp, 0.0),
+    )
+    val by = Complex(
+      select(opYm > 0.0, invRhoAvg(rhoC, rhoOf(ym._1._1._1.re)) * opYm, 0.0),
+      select(opYp > 0.0, invRhoAvg(rhoC, rhoOf(yp._1._1._1.re)) * opYp, 0.0),
+    )
+    val bz = Complex(
+      select(opZm > 0.0, invRhoAvg(rhoC, rhoOf(zm._1._1._1.re)) * opZm, 0.0),
+      select(opZp > 0.0, invRhoAvg(rhoC, rhoOf(zp._1._1._1.re)) * opZp, 0.0),
+    )
+    val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
+    val ac: F32 = select(sdfActVof(c, negCut) > 0.5 && bFaceSum > 1.0e-12, 1.0, 0.0)
+    val w = 0.5 * spongeOf(bc)
+    val dEx = ac * (w / ((1.0 - w) * omegaEff)) * bFaceSum
+    (ac, bx, by, bz, dEx)
+  }.unzipToBuf
+  val (b0, p0) = grid.view.zip(active.view).map { (c, ac) =>
+    (-c._2._2._1.z * ac, c._2._2._1.x * ac)
+  }.unzipToBuf
+  val pSolved = cutMgSolvePeriodic5S(active, (betaX, betaY, betaZ), diagExtra, b0, p0, dims, s1, s2, s3, s4)
+  grid.view.zip(pSolved.view).zip(active.view).map { (cp, ac) =>
+    val (c, pSol) = cp
+    (c._1, (c._2._1, (Vec3(pSol * ac, c._2._2._1.x, c._2._2._1.z), c._2._2._2)))
   }.toBuf
 }
 

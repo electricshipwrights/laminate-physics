@@ -385,6 +385,7 @@ def test_interfoam_sdf_newtons_third_law(lam_bin: str, work_dir: str) -> str:
     rho_w = RHO_A + DRHO
     p0_x = float(np.sum(fl_act.astype(np.float64) * rho_w * cells[..., 6].astype(np.float64) * dv))
     p0_z = float(np.sum(fl_act.astype(np.float64) * rho_w * cells[..., 8].astype(np.float64) * dv))
+    assert abs(d0["px"] - p0_x) < 1e-4 and abs(d0["pz"] - p0_z) < 1e-4, f"if6 px/pz mismatch: ({d0['px']}, {d0['pz']}) vs ({p0_x}, {p0_z})"
 
     for label, entry in [("SDF-SA", "if2_sdf_mom_sa_predict"), ("SDF-LES", "if2_sdf_mom_les_predict")]:
         kdir = os.path.join(work_dir, entry)

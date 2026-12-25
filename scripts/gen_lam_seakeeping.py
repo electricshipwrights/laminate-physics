@@ -27,6 +27,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sdf_brick_py import bake_analytic_hull_brick, sample_brick_phi_py
+from gen_lam_interfoam import cut_mg_coarse_shapes_j, cut_mg_solve_periodic_5s_py
 
 RHO_A = 1.2
 DRHO = 998.8
@@ -967,6 +968,51 @@ def oracle_sk4_prgh_poisson_pcg(grid, dims, cfg, sea=SEA_OFF):
     return out
 
 
+def oracle_sk4_prgh_mg(grid, dims, cfg, sea=SEA_OFF):
+    dx = cfg[1]
+    omega_eff = max((1.0 + cfg[5]) * cfg[4], 0.1)
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
+    active, bx_a, by_a, bz_a, dex_a, b0, p0 = [], [], [], [], [], [], []
+    for idx, c in enumerate(grid):
+        alpha, _, bc, phi, _, x, y, z, _, _, _, p_rgh, _, rhs, _, _, _ = c
+        rho_c = rho_of(alpha)
+        f_axes = []
+        for ax in range(3):
+            cm, cp = nbr_m[ax][idx], nbr_p[ax][idx]
+            bm = (2.0 / (rho_c + rho_of(cm[0]))) * sk_face_open_p(cm, c, dx, ax)
+            bp = (2.0 / (rho_c + rho_of(cp[0]))) * sk_face_open_p(c, cp, dx, ax)
+            f_axes.append((bm, bp))
+        bx, by, bz = f_axes
+        b_sum = bx[0] + bx[1] + by[0] + by[1] + bz[0] + bz[1]
+        ac = 1.0 if (is_fluid_dom_of(bc) > 0.5 and phi > -0.45 * dx and b_sum > 1.0e-12) else 0.0
+        w_in = 0.5 * sp_in_of(bc)
+        w_out = 0.5 * sp_out_of(bc)
+        c_k = (1.0 - w_out) * (1.0 - w_in)
+        gamma = ac * ((1.0 - c_k) / (c_k * omega_eff)) * b_sum
+        active.append(ac)
+        bx_a.append(bx); by_a.append(by); bz_a.append(bz); dex_a.append(gamma)
+        if ac > 0.5:
+            sp_in = sp_in_of(bc)
+            if sp_in > 0.0:
+                _, _, _, prgh_wave = stokes_wave_py(x, y, z, cfg, sea, sp_in)
+                rhs_sp = (w_in / ((1.0 - w_in) * omega_eff)) * b_sum * prgh_wave
+            else:
+                rhs_sp = 0.0
+            b0.append(-rhs + rhs_sp)
+            p0.append(p_rgh)
+        else:
+            b0.append(0.0)
+            p0.append(0.0)
+    p_sol, norm0, norm1 = cut_mg_solve_periodic_5s_py(active, bx_a, by_a, bz_a, dex_a, b0, p0, dims)
+    assert norm1 < 2e-3 * max(norm0, 1e-12), f"sk4_prgh_mg residual {norm0:.3e} -> {norm1:.3e}"
+    return [
+        (c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], p_sol[i] * active[i], c[11], c[13], c[14], c[15], c[16])
+        for i, c in enumerate(grid)
+    ]
+
+
 def oracle_sk5_vel_correct(grid, dims, cfg, sea=SEA_OFF):
     dt, dx = cfg[0], cfg[1]
     u_cap = 0.5 * dx / max(dt, 1e-12)
@@ -1176,7 +1222,7 @@ def oracle_sk6_forces_moments(grid, dims, cfg):
         gz = gz_of(z)
 
         water_vol += fl_act * vol_frac * alpha * dv
-        mix_ke += fl_act * 0.5 * rho_c * (u * u + v * v + w * w) * dv
+        mix_ke += fl_act * 0.5 * rho_c * vol_frac * (u * u + v * v + w * w) * dv
 
         cm = [nbr_m[ax][idx] for ax in range(3)]
         cp = [nbr_p[ax][idx] for ax in range(3)]
@@ -1328,14 +1374,16 @@ if __name__ == "__main__":
 
     g_c_3 = oracle_sk3_prgh_rhs_init(make_closed_grid(3, cfg_b), dims, cfg_b)
     out_pcg_c = oracle_sk4_prgh_poisson_pcg(g_c_3, dims, cfg_b, SEA_OFF)
+    out_mg_c = oracle_sk4_prgh_mg(g_c_3, dims, cfg_b, SEA_OFF)
 
-    def wrap_tests(fn, ga_in, gb_in, out_is_grid=True, with_sea=False):
+    def wrap_tests(fn, ga_in, gb_in, out_is_grid=True, with_sea=False, with_mg_shapes=False):
+        shapes = cut_mg_coarse_shapes_j(dims) if with_mg_shapes else []
         if with_sea:
             oa, ob = fn(ga_in, dims, cfg_a, sea_a), fn(gb_in, dims, cfg_b, SEA_OFF)
-            ex_a, ex_b = [j_sea(sea_a)], [j_sea(SEA_OFF)]
+            ex_a, ex_b = [j_sea(sea_a), *shapes], [j_sea(SEA_OFF), *shapes]
         else:
             oa, ob = fn(ga_in, dims, cfg_a), fn(gb_in, dims, cfg_b)
-            ex_a, ex_b = [], []
+            ex_a, ex_b = [*shapes], [*shapes]
         return [
             {
                 "in": [[j_cell(c) for c in ga_in], j_dims(dims), j_cfg(cfg_a), *ex_a],
@@ -1556,6 +1604,17 @@ if __name__ == "__main__":
                 {
                     "in": [[j_cell(c) for c in g_c_3], j_dims(dims), j_cfg(cfg_b), j_sea(SEA_OFF)],
                     "out": [j_cell(c) for c in out_pcg_c],
+                },
+            ],
+        },
+        {
+            "id": "sk4_prgh_mg",
+            "tol": 5e-5,
+            "g3_budget": "F32 833:1 air-water cut-cell 3-V-cycle 5-level MG (66 sweeps) rounding accumulation vs 64-bit Python oracle (~1e-5 rel)",
+            "tests": wrap_tests(oracle_sk4_prgh_mg, g_a_3, g_b_3, with_sea=True, with_mg_shapes=True) + [
+                {
+                    "in": [[j_cell(c) for c in g_c_3], j_dims(dims), j_cfg(cfg_b), j_sea(SEA_OFF), *cut_mg_coarse_shapes_j(dims)],
+                    "out": [j_cell(c) for c in out_mg_c],
                 },
             ],
         },
