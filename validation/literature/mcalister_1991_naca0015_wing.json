@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "citation": "McAlister, K. W., & Takahashi, R. K. (1991). NACA 0015 Wing Pressure and Trailing Vortex Measurements. NASA Technical Paper 3151 / AVSCOM Technical Report 91-A-003 (NTRS 19920001763).",
+  "provenance": {
+    "license": "US Government Public Domain (NASA Ames Research Center / USAARTA-AVSCOM)",
+    "ntrs_id": "19920001763",
+    "pdf_url": "https://ntrs.nasa.gov/api/citations/19920001763/downloads/19920001763.pdf",
+    "pdf_sha256": "674b8d8f6dd0b8daad20f81daf7cda71abe331475377818968b236354e6c09ef",
+    "extraction_notes": "Spanwise section cl/cd/cm tables are exact printed numerical values from Figs. 21, 22, 26, and 29; integrated 3D wing CL/CDp/Cm and downstream vortex core evolution are visually read from Figs. 25, 40-41, 52-53, and 67-68 and explicitly labeled."
+  },
+  "geometry": {
+    "section": "NACA 0015",
+    "planform": "rectangular, untwisted semispan wing on floor-to-ceiling reflection endplate",
+    "aspect_ratio_full_span": 6.6,
+    "semispan_over_chord": 3.3,
+    "chord_large_m": 0.518,
+    "semispan_large_m": 1.71,
+    "chord_medium_m": 0.412,
+    "chord_small_m": 0.305,
+    "tip_variants": [
+      "square (flat machined tip)",
+      "round (semicircular cap, radius = 0.075*c, adds 0.075*c to semispan)"
+    ],
+    "facility": "NASA Ames 7- by 10-Foot Subsonic Wind Tunnel No. 2"
+  },
+  "spanwise_section_loads_exact_printed": {
+    "square_tip_Re1p5e6_fig21": [
+      {"y_over_s": 0.994, "alpha4": {"cl": 0.23, "cd": 0.03, "cm": -0.04}, "alpha8": {"cl": 0.45, "cd": 0.09, "cm": -0.06}, "alpha12": {"cl": 0.70, "cd": 0.18, "cm": -0.10}},
+      {"y_over_s": 0.974, "alpha4": {"cl": 0.17, "cd": 0.02, "cm": 0.00}, "alpha8": {"cl": 0.41, "cd": 0.06, "cm": -0.03}, "alpha12": {"cl": 0.75, "cd": 0.15, "cm": -0.10}},
+      {"y_over_s": 0.944, "alpha4": {"cl": 0.19, "cd": 0.01, "cm": 0.01}, "alpha8": {"cl": 0.40, "cd": 0.03, "cm": 0.02}, "alpha12": {"cl": 0.69, "cd": 0.08, "cm": 0.01}},
+      {"y_over_s": 0.899, "alpha4": {"cl": 0.23, "cd": 0.01, "cm": 0.02}, "alpha8": {"cl": 0.47, "cd": 0.03, "cm": 0.03}, "alpha12": {"cl": 0.78, "cd": 0.06, "cm": 0.02}},
+      {"y_over_s": 0.843, "alpha4": {"cl": 0.26, "cd": 0.01, "cm": 0.01}, "alpha8": {"cl": 0.57, "cd": 0.02, "cm": 0.03}, "alpha12": {"cl": 0.86, "cd": 0.06, "cm": 0.03}},
+      {"y_over_s": 0.773, "alpha4": {"cl": 0.31, "cd": 0.01, "cm": 0.02}, "alpha8": {"cl": 0.63, "cd": 0.03, "cm": 0.03}, "alpha12": {"cl": 0.95, "cd": 0.05, "cm": 0.03}},
+      {"y_over_s": 0.692, "alpha4": {"cl": 0.33, "cd": 0.00, "cm": 0.01}, "alpha8": {"cl": 0.65, "cd": 0.03, "cm": 0.02}, "alpha12": {"cl": 1.05, "cd": 0.05, "cm": 0.03}},
+      {"y_over_s": 0.597, "alpha4": {"cl": 0.35, "cd": 0.00, "cm": 0.01}, "alpha8": {"cl": 0.72, "cd": 0.02, "cm": 0.02}, "alpha12": {"cl": 1.12, "cd": 0.04, "cm": 0.03}},
+      {"y_over_s": 0.490, "alpha4": {"cl": 0.37, "cd": 0.01, "cm": 0.01}, "alpha8": {"cl": 0.77, "cd": 0.01, "cm": 0.03}, "alpha12": {"cl": 1.18, "cd": 0.05, "cm": 0.03}},
+      {"y_over_s": 0.370, "alpha4": {"cl": 0.38, "cd": 0.01, "cm": 0.01}, "alpha8": {"cl": 0.77, "cd": 0.02, "cm": 0.02}, "alpha12": {"cl": 1.20, "cd": 0.05, "cm": 0.02}},
+      {"y_over_s": 0.238, "alpha4": {"cl": 0.41, "cd": 0.01, "cm": 0.01}, "alpha8": {"cl": 0.78, "cd": 0.03, "cm": 0.02}, "alpha12": {"cl": 1.24, "cd": 0.05, "cm": 0.03}},
+      {"y_over_s": 0.094, "alpha4": {"cl": 0.42, "cd": 0.00, "cm": 0.01}, "alpha8": {"cl": 0.81, "cd": 0.02, "cm": 0.02}, "alpha12": {"cl": 1.24, "cd": 0.05, "cm": 0.03}}
+    ],
+    "square_tip_Re2p5e6_fig22": [
+      {"y_over_s": 0.994, "alpha4": {"cl": 0.25, "cd": 0.03, "cm": -0.05}, "alpha8": {"cl": 0.46, "cd": 0.09, "cm": -0.07}, "alpha12": {"cl": 0.75, "cd": 0.19, "cm": -0.11}},
+      {"y_over_s": 0.974, "alpha4": {"cl": 0.18, "cd": 0.02, "cm": 0.00}, "alpha8": {"cl": 0.42, "cd": 0.06, "cm": -0.03}, "alpha12": {"cl": 0.74, "cd": 0.15, "cm": -0.10}},
+      {"y_over_s": 0.944, "alpha4": {"cl": 0.19, "cd": 0.00, "cm": 0.01}, "alpha8": {"cl": 0.42, "cd": 0.03, "cm": 0.02}, "alpha12": {"cl": 0.68, "cd": 0.06, "cm": 0.03}},
+      {"y_over_s": 0.899, "alpha4": {"cl": 0.24, "cd": 0.01, "cm": 0.02}, "alpha8": {"cl": 0.51, "cd": 0.03, "cm": 0.03}, "alpha12": {"cl": 0.78, "cd": 0.06, "cm": 0.03}},
+      {"y_over_s": 0.843, "alpha4": {"cl": 0.27, "cd": 0.01, "cm": 0.01}, "alpha8": {"cl": 0.59, "cd": 0.02, "cm": 0.03}, "alpha12": {"cl": 0.87, "cd": 0.05, "cm": 0.04}},
+      {"y_over_s": 0.773, "alpha4": {"cl": 0.32, "cd": 0.01, "cm": 0.01}, "alpha8": {"cl": 0.64, "cd": 0.02, "cm": 0.03}, "alpha12": {"cl": 0.95, "cd": 0.05, "cm": 0.04}},
+      {"y_over_s": 0.692, "alpha4": {"cl": 0.31, "cd": 0.01, "cm": 0.01}, "alpha8": {"cl": 0.71, "cd": 0.02, "cm": 0.02}, "alpha12": {"cl": 1.02, "cd": 0.05, "cm": 0.03}},
+      {"y_over_s": 0.597, "alpha4": {"cl": 0.36, "cd": 0.01, "cm": 0.01}, "alpha8": {"cl": 0.74, "cd": 0.02, "cm": 0.01}, "alpha12": {"cl": 1.09, "cd": 0.03, "cm": 0.04}},
+      {"y_over_s": 0.490, "alpha4": {"cl": 0.37, "cd": 0.01, "cm": 0.01}, "alpha8": {"cl": 0.77, "cd": 0.02, "cm": 0.02}, "alpha12": {"cl": 1.13, "cd": 0.04, "cm": 0.03}},
+      {"y_over_s": 0.370, "alpha4": {"cl": 0.40, "cd": 0.01, "cm": 0.01}, "alpha8": {"cl": 0.75, "cd": 0.02, "cm": 0.01}, "alpha12": {"cl": 1.18, "cd": 0.04, "cm": 0.02}},
+      {"y_over_s": 0.238, "alpha4": {"cl": 0.40, "cd": 0.01, "cm": 0.01}, "alpha8": {"cl": 0.82, "cd": 0.02, "cm": 0.02}, "alpha12": {"cl": 1.17, "cd": 0.05, "cm": 0.02}},
+      {"y_over_s": 0.094, "alpha4": {"cl": 0.41, "cd": 0.00, "cm": 0.01}, "alpha8": {"cl": 0.83, "cd": 0.01, "cm": 0.02}, "alpha12": {"cl": 1.24, "cd": 0.06, "cm": 0.02}}
+    ],
+    "square_tip_outer_Re1p0e6_fig26": [
+      {"y_over_s": 0.994, "alpha4": {"cl": 0.24, "cd": 0.03, "cm": -0.04}, "alpha8": {"cl": 0.47, "cd": 0.09, "cm": -0.07}, "alpha12": {"cl": 0.77, "cd": 0.20, "cm": -0.13}},
+      {"y_over_s": 0.974, "alpha4": {"cl": 0.19, "cd": 0.02, "cm": 0.00}, "alpha8": {"cl": 0.45, "cd": 0.06, "cm": -0.03}, "alpha12": {"cl": 0.84, "cd": 0.17, "cm": -0.12}},
+      {"y_over_s": 0.944, "alpha4": {"cl": 0.21, "cd": 0.01, "cm": 0.01}, "alpha8": {"cl": 0.46, "cd": 0.03, "cm": 0.02}, "alpha12": {"cl": 0.76, "cd": 0.08, "cm": 0.00}},
+      {"y_over_s": 0.899, "alpha4": {"cl": 0.25, "cd": 0.01, "cm": 0.02}, "alpha8": {"cl": 0.53, "cd": 0.02, "cm": 0.02}, "alpha12": {"cl": 0.84, "cd": 0.07, "cm": 0.02}},
+      {"y_over_s": 0.843, "alpha4": {"cl": 0.30, "cd": 0.00, "cm": 0.02}, "alpha8": {"cl": 0.61, "cd": 0.02, "cm": 0.03}, "alpha12": {"cl": 0.98, "cd": 0.07, "cm": 0.02}},
+      {"y_over_s": 0.773, "alpha4": {"cl": 0.31, "cd": 0.00, "cm": 0.02}, "alpha8": {"cl": 0.68, "cd": 0.02, "cm": 0.03}, "alpha12": {"cl": 1.10, "cd": 0.05, "cm": 0.03}},
+      {"y_over_s": 0.692, "alpha4": {"cl": 0.37, "cd": 0.00, "cm": 0.02}, "alpha8": {"cl": 0.74, "cd": 0.02, "cm": 0.02}, "alpha12": {"cl": 1.12, "cd": 0.07, "cm": 0.03}}
+    ],
+    "round_tip_outer_Re1p0e6_fig29": [
+      {"y_over_s": 0.971, "alpha4": {"cl": 0.15, "cd": 0.02, "cm": 0.00}, "alpha8": {"cl": 0.35, "cd": 0.08, "cm": -0.04}, "alpha12": {"cl": 0.64, "cd": 0.18, "cm": -0.14}},
+      {"y_over_s": 0.953, "alpha4": {"cl": 0.16, "cd": 0.01, "cm": 0.02}, "alpha8": {"cl": 0.34, "cd": 0.03, "cm": 0.03}, "alpha12": {"cl": 0.56, "cd": 0.08, "cm": 0.01}},
+      {"y_over_s": 0.923, "alpha4": {"cl": 0.22, "cd": 0.00, "cm": 0.02}, "alpha8": {"cl": 0.42, "cd": 0.02, "cm": 0.03}, "alpha12": {"cl": 0.65, "cd": 0.07, "cm": 0.02}},
+      {"y_over_s": 0.879, "alpha4": {"cl": 0.26, "cd": 0.00, "cm": 0.02}, "alpha8": {"cl": 0.51, "cd": 0.02, "cm": 0.04}, "alpha12": {"cl": 0.77, "cd": 0.04, "cm": 0.04}},
+      {"y_over_s": 0.824, "alpha4": {"cl": 0.31, "cd": 0.01, "cm": 0.02}, "alpha8": {"cl": 0.59, "cd": 0.02, "cm": 0.04}, "alpha12": {"cl": 0.90, "cd": 0.06, "cm": 0.03}},
+      {"y_over_s": 0.756, "alpha4": {"cl": 0.36, "cd": 0.01, "cm": 0.02}, "alpha8": {"cl": 0.68, "cd": 0.01, "cm": 0.04}, "alpha12": {"cl": 0.96, "cd": 0.06, "cm": 0.02}},
+      {"y_over_s": 0.676, "alpha4": {"cl": 0.36, "cd": 0.01, "cm": 0.02}, "alpha8": {"cl": 0.73, "cd": 0.03, "cm": 0.03}, "alpha12": {"cl": 1.07, "cd": 0.05, "cm": 0.03}}
+    ]
+  },
+  "integrated_3d_wing_pressure_loads_fig25_plot_read": {
+    "condition": "Square tip, AR=6.6, c=0.518 m, Re=1.5e6 (pressure-integrated, excludes skin friction)",
+    "points": [
+      {"alpha_deg": 2, "CL": 0.17, "CD_pressure": 0.002, "Cm": 0.006},
+      {"alpha_deg": 4, "CL": 0.34, "CD_pressure": 0.006, "Cm": 0.011},
+      {"alpha_deg": 6, "CL": 0.52, "CD_pressure": 0.013, "Cm": 0.016},
+      {"alpha_deg": 8, "CL": 0.69, "CD_pressure": 0.024, "Cm": 0.018},
+      {"alpha_deg": 10, "CL": 0.87, "CD_pressure": 0.037, "Cm": 0.017},
+      {"alpha_deg": 12, "CL": 1.04, "CD_pressure": 0.055, "Cm": 0.020},
+      {"alpha_deg": 14, "CL": 1.20, "CD_pressure": 0.079, "Cm": 0.023}
+    ]
+  },
+  "trailing_tip_vortex_evolution_alpha12_Re1p5e6_figs40_41_plot_read": {
+    "condition": "Square tip, AR=6.6, c=0.518 m, alpha=12 deg, Re=1.5e6, Vinf=46 m/s; circulation Gamma/(c*Vinf) ~ 0.15 (4 deg), 0.25 (8 deg), 0.35 (12 deg)",
+    "stations": [
+      {"x_over_c": 0.1, "Vz_max_over_Vinf": 0.84, "Vx_max_over_Vinf": 1.52, "rc_over_c": 0.044, "core_y_over_c": -0.040, "core_z_over_c": -0.095},
+      {"x_over_c": 0.2, "Vz_max_over_Vinf": 0.82, "Vx_max_over_Vinf": 1.55, "rc_over_c": 0.053, "core_y_over_c": -0.050, "core_z_over_c": -0.080},
+      {"x_over_c": 0.5, "Vz_max_over_Vinf": 0.76, "Vx_max_over_Vinf": 1.47, "rc_over_c": 0.056, "core_y_over_c": -0.058, "core_z_over_c": -0.054},
+      {"x_over_c": 1.0, "Vz_max_over_Vinf": 0.73, "Vx_max_over_Vinf": 1.34, "rc_over_c": 0.050, "core_y_over_c": -0.075, "core_z_over_c": -0.046},
+      {"x_over_c": 2.0, "Vz_max_over_Vinf": 0.66, "Vx_max_over_Vinf": 1.29, "rc_over_c": 0.058, "core_y_over_c": -0.110, "core_z_over_c": -0.028},
+      {"x_over_c": 4.0, "Vz_max_over_Vinf": 0.61, "Vx_max_over_Vinf": 1.18, "rc_over_c": 0.049, "core_y_over_c": -0.165, "core_z_over_c": 0.000},
+      {"x_over_c": 6.0, "Vz_max_over_Vinf": 0.60, "Vx_max_over_Vinf": 1.17, "rc_over_c": 0.058, "core_y_over_c": -0.228, "core_z_over_c": 0.010}
+    ]
+  }
+}
