@@ -1374,9 +1374,10 @@ def _build_hb_seakeeping_ctx(lam_bin: str, work_dir: str, hb: dict) -> dict:
             tail.tofile(fh)
         if not hasattr(build_tank, "_checked_size"):
             check_tank_size(
-                cells, dx, layout="seakeeping", u_inf=u_inf, symmetry_wall="-y", body_length_m=L,
+                cells, dx, layout="seakeeping", u_inf=u_inf, symmetry_wall="-y",
+                body_length_m=L, hull_area_m2=float(p["Cm"]) * B * T,
                 label="hummingbird HB-7/8 half-tank",
-                allow_confined="half-tank catamaran seakeeping (symmetry_wall='-y', W_eff/L=1.09, supercritical Fn_h=1.24 at U=6 m/s)",
+                allow_confined="half-tank catamaran seakeeping (symmetry_wall='-y', W_eff/L=1.09, blk=1.00%, supercritical Fn_h=1.24 at U=6 m/s)",
             )
             build_tank._checked_size = True
 

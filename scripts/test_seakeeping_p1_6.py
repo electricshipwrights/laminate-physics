@@ -816,6 +816,20 @@ def test_check_tank_size():
         with contextlib.redirect_stderr(err_sp):
             info_sp = check_tank_size(sp, 0.10, layout=layout, u_inf=6.0)
         assert info_sp["has_free_surface"] is False and info_sp["confined"] is False and err_sp.getvalue() == ""
+
+        # Wavy initial crest (alpha > 0.5 above z = 0) must not inflate still-water depth h
+        wavy = wide.copy()
+        wavy[:10, 1:-1, 21, 0] = 1.0  # flood 1 air layer with a wave crest
+        info_wavy = check_tank_size(wavy, 0.12, layout=layout, u_inf=1.24)
+        assert math.isclose(info_wavy["water_depth_m"], info_w["water_depth_m"], rel_tol=1e-9), (info_wavy, info_w)
+
+        # Pre-sk0 buffer (phi > 0 everywhere) reports blockage=None unless hull_area_m2 is supplied
+        pre = wide.copy()
+        pre[..., 4 if layout == "interfoam" else 3] = 1.0
+        info_pre = check_tank_size(pre, 0.12, layout=layout, u_inf=1.24, body_length_m=2.5)
+        assert info_pre["hull_area_m2"] is None and info_pre["blockage"] is None, info_pre
+        info_pre_area = check_tank_size(pre, 0.12, layout=layout, u_inf=1.24, body_length_m=2.5, hull_area_m2=0.5, allow_confined="probe")
+        assert info_pre_area["blockage"] is not None and info_pre_area["confined"] is True, info_pre_area
     print("  -> PASS\n")
 
 

@@ -1793,6 +1793,7 @@ def check_tank_size(
     u_inf: float = 0.0,
     symmetry_wall: str | None = None,
     body_length_m: float | None = None,
+    hull_area_m2: float | None = None,
     min_width_over_L: float = TANK_MIN_WIDTH_OVER_L,
     min_depth_over_L: float = TANK_MIN_DEPTH_OVER_L,
     max_blockage: float = TANK_MAX_BLOCKAGE,
@@ -1835,10 +1836,10 @@ def check_tank_size(
         has_fs = bool((fl & (alpha < 0.5)).any() and (fl & (alpha > 0.5)).any())
         underwater = z < 0.0 if has_fs else np.ones_like(fl, dtype=bool)
 
-    # Effective fluid tank width and water depth (excluding impermeable side walls, bed, and atmosphere)
+    # Effective fluid tank width and still-water depth (excluding impermeable walls, bed, atmosphere, and wave crests)
     ny_fluid = int(np.count_nonzero(fl.any(axis=(0, 2))))
     if has_fs:
-        nz_wet = int(np.count_nonzero((fl & (alpha > 0.5)).any(axis=(0, 1))))
+        nz_wet = int(np.count_nonzero((fl & underwater).any(axis=(0, 1))))
     else:
         nz_wet = int(np.count_nonzero(fl.any(axis=(0, 1))))
     w_fluid = ny_fluid * dx
@@ -1859,12 +1860,17 @@ def check_tank_size(
     else:
         length_m = 0.0
 
-    a_hull = float(np.max(np.sum(body_sub, axis=(1, 2)))) * (dx * dx) if body_sub.any() else 0.0
+    if hull_area_m2 is not None:
+        a_hull: float | None = float(hull_area_m2)
+    elif body_sub.any():
+        a_hull = float(np.max(np.sum(body_sub, axis=(1, 2)))) * (dx * dx)
+    else:
+        a_hull = None
     a_tank = w_fluid * h_water
 
     width_over_L = (w_eff / length_m) if length_m > 0.0 else float("inf")
     depth_over_L = (h_water / length_m) if (has_fs and length_m > 0.0) else float("inf")
-    blockage = (a_hull / a_tank) if a_tank > 0.0 else float("inf")
+    blockage: float | None = (a_hull / a_tank) if (a_hull is not None and a_tank > 0.0) else None
     depth_froude = (abs(float(u_inf)) / math.sqrt(9.81 * h_water)) if (has_fs and u_inf != 0.0 and h_water > 0.0) else 0.0
 
     issues: list[str] = []
@@ -1874,7 +1880,7 @@ def check_tank_size(
             issues.append(f"W/L={width_over_L:.2f}{sym_note} < {min_width_over_L:g} (W={w_eff:.2f} m, L={length_m:.2f} m)")
         if has_fs and depth_over_L < min_depth_over_L:
             issues.append(f"h/L={depth_over_L:.2f} < {min_depth_over_L:g} (h={h_water:.2f} m, L={length_m:.2f} m)")
-        if blockage > max_blockage:
+        if blockage is not None and blockage > max_blockage:
             issues.append(f"blockage={100.0 * blockage:.2f}% > {100.0 * max_blockage:g}% (A_hull={a_hull:.4f} m^2, A_tank={a_tank:.2f} m^2)")
         if has_fs and depth_froude > max_depth_froude:
             regime = "supercritical" if depth_froude > 1.2 else "transcritical/shallow"

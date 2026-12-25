@@ -852,6 +852,7 @@ def build_initial_tank_buffer(
     grid=GRID_HEAD,
     bc_mode="channel_head",
     sea=None,
+    check_tank=True,
 ):
     nx, ny, nz = grid["nx"], grid["ny"], grid["nz"]
     x, y, z, bc = make_grid_coords_and_bc(grid=grid, bc_mode=bc_mode)
@@ -951,7 +952,7 @@ def build_initial_tank_buffer(
         dtype=np.float32,
     )
     assert tail.shape[0] == TAIL_FLOATS
-    if abs(z_cg) < 1.0 and u_inf > 0.0:
+    if check_tank and abs(z_cg) < 1.0 and u_inf > 0.0:
         opt_out = (
             "shallow 0.55 m 4-wall wave basin (see --calm-delft for open-water calm drag)"
             if grid["tag"] == GRID_BASIN["tag"]
@@ -4169,7 +4170,7 @@ def eval_craft_calm_tare(craft_bins, craft_bin_path, u_inf=U_INF, bc_mode="chann
     tmp_out = os.path.join(get_build_dir(), "craft_tare_out.bin")
     build_initial_tank_buffer(
         tmp_raw, w_amp=0.0, w_kx=2.0, w_ky=0.0, w_om0=4.4, u_inf=u_inf,
-        B_h=B_WIGLEY, chine=0.0, eps_sdf=EPS_SDF, grid=grid, bc_mode=bc_mode,
+        B_h=B_WIGLEY, chine=0.0, eps_sdf=EPS_SDF, grid=grid, bc_mode=bc_mode, check_tank=False,
     )
     subprocess.run([craft_bins["sk0_eval_c"], craft_bin_path, tmp_raw, tmp_chi], check=True)
     subprocess.run([craft_bins["sk6_bench_c"], tmp_chi, tmp_out, "1"], check=True, capture_output=True)
@@ -4186,7 +4187,7 @@ def build_craft_initial_buffer(craft_bins, craft_bin_path, out_path, w_amp, w_kx
     tmp_raw = out_path + ".raw"
     build_initial_tank_buffer(
         tmp_raw, w_amp=w_amp, w_kx=w_kx, w_ky=w_ky, w_om0=w_om0, u_inf=u_inf,
-        B_h=B_WIGLEY, chine=0.0, eps_sdf=EPS_SDF, grid=grid, bc_mode=bc_mode,
+        B_h=B_WIGLEY, chine=0.0, eps_sdf=EPS_SDF, grid=grid, bc_mode=bc_mode, check_tank=False,
     )
     subprocess.run([craft_bins["sk0_eval_c"], craft_bin_path, tmp_raw, out_path], check=True)
     # Re-apply zero-velocity pore mask where craft chi == 1 (including foil + strut cells)
@@ -4194,6 +4195,16 @@ def build_craft_initial_buffer(craft_bins, craft_bin_path, out_path, w_amp, w_kx
     state_floats = CELL_FLOATS * n_cells
     buf = np.fromfile(out_path, dtype=np.float32)
     cells = buf[:state_floats].reshape((grid["nx"], grid["ny"], grid["nz"], CELL_FLOATS))
+    if u_inf > 0.0:
+        opt_out = (
+            "shallow 0.55 m 4-wall wave basin (see --calm-delft for open-water calm drag)"
+            if grid["tag"] == GRID_BASIN["tag"]
+            else None
+        )
+        check_tank_size(
+            cells, DX, layout="seakeeping", u_inf=u_inf,
+            allow_confined=opt_out, label=f"seakeeping_craft/{grid['tag']}",
+        )
     fl = (cells[..., 2] > -1.125).astype(np.float32)
     pore = (1.0 - cells[..., 4]) * fl
     cells[..., 8] *= np.where(cells[..., 2] < -1.75, 1.0, pore)

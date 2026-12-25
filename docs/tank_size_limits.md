@@ -13,6 +13,8 @@
 
 Runs where walls are part of the case (e.g., MARIN dam break, compact start-up regression tanks, or shallow wave basins) opt out explicitly via `allow_confined="<reason>"`, which silences the `stderr` warning while still returning all computed ratios.
 
+> **Note on measured body length:** Unless `body_length_m` is passed explicitly, `check_tank_size` measures `L` from the `x`-extent of submerged `phi <= 0` cells. On sharp-ended hulls like Wigley at `dx = 4.2 cm`, discrete cell centers stop slightly short of the pointed bow/stern tips (`L_meas ≈ 2.27 m` vs. nominal `2.50 m`), making measured `W/L` and `h/L` about `9%` larger than the nominal-`L` sweep table values below (`0.63 / 0.35` vs. `0.57 / 0.32` for the original Wigley tank; `2.63 / 1.09` vs. `2.39 / 0.99` for `wigley_wide`).
+
 ---
 
 ## Empirical Basis (Apple M4 Max Metal GPU Sweeps)
