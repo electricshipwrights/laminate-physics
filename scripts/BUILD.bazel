@@ -34,6 +34,7 @@ _ALL_CORPORA_LIBS = [
     "//lam_hullwave:hullwave_grad_2dof_lib",
     "//lam_hullwave:hullwave_surface_lib",
     "//lam_hullwave:hullwave_vlm_lib",
+    "//lam_hullwave:hullwave_vlm_grad_lib",
     "//lam_interfoam:interfoam_lib",
     "//lam_kochin:kochin_lib",
     "//lam_les:les_lib",
@@ -61,6 +62,7 @@ _ALL_PROBLEMS = [
     "//lam_hullwave:problems_grad_2dof.json",
     "//lam_hullwave:problems_surface.json",
     "//lam_hullwave:problems_vlm.json",
+    "//lam_hullwave:problems_vlm_grad.json",
     "//lam_interfoam:problems.json",
     "//lam_kochin:problems.json",
     "//lam_les:problems.json",
@@ -362,6 +364,23 @@ lam_py_test(
     script = "validate_hullwave_vlm.py",
     data = [":all_scripts"],
     lam_deps = ["//lam_hullwave:hullwave_vlm_lib"],
+    size = "medium",
+    timeout = "moderate",
+    tags = ["validation", "c99"],
+)
+
+lam_py_test(
+    name = "validate_hullwave_vlm_grad_test",
+    script = "validate_hullwave_vlm_grad.py",
+    data = [":all_scripts"],
+    lam_deps = [
+        "//lam_hullwave:hullwave_vlm_grad_lib",
+        "//lam_hullwave:hullwave_vlm_lib",
+    ],
+    prebuilt = [
+        "//lam_hullwave:hw_vlm_grad_steady_forces_f64_c99",
+        "//lam_hullwave:hw_vlm_grad_steady_forces_f64_vjp_c99",
+    ],
     size = "medium",
     timeout = "moderate",
     tags = ["validation", "c99"],
