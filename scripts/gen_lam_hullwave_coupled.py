@@ -26,6 +26,8 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from gen_lam_hullwave import (
     encode_cutcell_data,
     encode_float_buf,
+    encode_int_buf,
+    jcplx,
     jflt,
     jint,
     jvec3,
@@ -50,6 +52,10 @@ from validate_hullwave_rk4 import (
 
 def encode_wrench(vec, as_f32: bool):
     return rtuple(jvec3(vec[0:3], as_f32), jvec3(vec[3:6], as_f32))
+
+
+def encode_wave_comp(row, as_f32: bool):
+    return rtuple(*[jflt(float(v), as_f32) for v in row[:6]])
 
 
 def main():
@@ -307,6 +313,122 @@ def main():
             if as_f32:
                 prob_mw["g3_budget"] = "F32 parallel sum reduction of -rho * psi_j * (S, r x S) added-mass column"
             problems.append(prob_mw)
+
+            # 5. Multi-component irregular wave kernels (`hw_irreg_wave_target` & `hw1_cutcell_irreg_wave_rhs`)
+            # First verify 1-component exact parity against `hw1_cutcell_wave_rhs`!
+            w1_arr = np.array([[
+                wave_amp, wave_k, wave_omega, math.cos(wave_beta), math.sin(wave_beta), wave_phase,
+            ]], dtype=np.float64)
+            iwrhs1_out, _, _, _ = m3_runner.run(
+                f"hw1_cutcell_irreg_wave_rhs_{dtype}",
+                [
+                    cd, phiS_f.ravel(), w1_arr, u_body, omega, x_g,
+                    np.array([wave_fade, t_wave, s_frame, h_depth, GRAV]),
+                    np.array([Nx, Ny, Nz, use_cross]),
+                ],
+                dict(N=N, NF=NF, NW=1),
+            )
+            diff_1w = float(np.max(np.abs(iwrhs1_out - wrhs_out)))
+            tol_1w = 1e-5 if as_f32 else 1e-12
+            assert diff_1w < tol_1w, f"[{dtype}] 1-comp irreg_wave_rhs mismatch vs wave_rhs: {diff_1w:.3e}"
+
+            # 3-component multi-directional irregular sea fixture (head + bow-quartering + stern-quartering)
+            irreg_specs = [
+                (0.014, 2.0 * math.pi / 1.4, math.pi, 0.25),
+                (0.011, 2.0 * math.pi / 1.0, 0.75 * math.pi, 1.85),
+                (0.008, 2.0 * math.pi / 0.8, 0.55 * math.pi, 4.10),
+            ]
+            nw_ir = len(irreg_specs)
+            w_ir_arr = np.array([
+                [
+                    a, k, math.sqrt(GRAV * k * math.tanh(k * h_depth)),
+                    math.cos(b), math.sin(b), ph,
+                ]
+                for (a, k, b, ph) in irreg_specs
+            ], dtype=np.float64)
+            j_waves = [encode_wave_comp(w_ir_arr[m], as_f32) for m in range(nw_ir)]
+
+            fs_shape = np.zeros(NF, dtype=np.int32)
+            itgt_out, _, _, _ = m3_runner.run(
+                f"hw_irreg_wave_target_{dtype}",
+                [x, y, fs_shape, w_ir_arr, np.array([t_wave, s_frame, GRAV]), np.array([Nx, Ny])],
+                dict(NX=Nx, NY=Ny, NF=NF, NW=nw_ir),
+            )
+            itgt_c = itgt_out.reshape(NF, 2)
+            assert np.all(np.isfinite(itgt_c)) and float(np.linalg.norm(itgt_c)) > 0.0
+            # Analytical spot-check on (eta_I, phi_I)
+            eta_ref = np.zeros((Nx, Ny), dtype=np.float64)
+            phi_ref = np.zeros((Nx, Ny), dtype=np.float64)
+            for m in range(nw_ir):
+                a, k, om, cb, sb, ph = w_ir_arr[m]
+                th = k * (X2 + s_frame) * cb + k * Y2 * sb - om * t_wave + ph
+                eta_ref += a * np.cos(th)
+                phi_ref += (GRAV * a / om) * np.sin(th)
+            err_tgt = max(
+                float(np.max(np.abs(itgt_c[:, 0] - eta_ref.ravel()))),
+                float(np.max(np.abs(itgt_c[:, 1] - phi_ref.ravel()))),
+            )
+            assert err_tgt < (1e-5 if as_f32 else 1e-12), f"[{dtype}] irreg_wave_target err={err_tgt:.3e}"
+            print(f"  [{dtype}] irreg_wave_target(NW={nw_ir}) max_err={err_tgt:.2e}")
+
+            prob_itgt = {
+                "id": f"hw_irreg_wave_target_{dtype}",
+                "tol": 2e-5 if as_f32 else 1e-10,
+                "tests": [{
+                    "in": [
+                        encode_float_buf(x, as_f32),
+                        encode_float_buf(y, as_f32),
+                        encode_int_buf(fs_shape),
+                        j_waves,
+                        jflt(t_wave, as_f32),
+                        jflt(s_frame, as_f32),
+                        jflt(GRAV, as_f32),
+                        rtuple(jint(Nx), jint(Ny)),
+                    ],
+                    "out": [jcplx(float(itgt_c[i, 0]), float(itgt_c[i, 1]), as_f32) for i in range(NF)],
+                }],
+            }
+            if as_f32:
+                prob_itgt["g3_budget"] = "F32 multi-component Airy irregular wave (eta_I, phi_I) target superposition"
+            problems.append(prob_itgt)
+
+            iwrhs_out, _, _, _ = m3_runner.run(
+                f"hw1_cutcell_irreg_wave_rhs_{dtype}",
+                [
+                    cd, phiS_f.ravel(), w_ir_arr, u_body, omega, x_g,
+                    np.array([wave_fade, t_wave, s_frame, h_depth, GRAV]),
+                    np.array([Nx, Ny, Nz, use_cross]),
+                ],
+                dict(N=N, NF=NF, NW=nw_ir),
+            )
+            assert np.all(np.isfinite(iwrhs_out)) and float(np.linalg.norm(iwrhs_out)) > 0.0
+            print(f"  [{dtype}] irreg_wave_rhs(NW={nw_ir}) ||rhs||={float(np.linalg.norm(iwrhs_out)):.4e}, 1-comp parity={diff_1w:.2e}")
+
+            prob_iwrhs = {
+                "id": f"hw1_cutcell_irreg_wave_rhs_{dtype}",
+                "tol": 2e-5 if as_f32 else 1e-9,
+                "tests": [{
+                    "in": [
+                        j_cd,
+                        encode_float_buf(phiS_f, as_f32),
+                        j_waves,
+                        jvec3(u_body, as_f32),
+                        jvec3(omega, as_f32),
+                        jvec3(x_g, as_f32),
+                        jflt(wave_fade, as_f32),
+                        jflt(t_wave, as_f32),
+                        jflt(s_frame, as_f32),
+                        jflt(h_depth, as_f32),
+                        jflt(GRAV, as_f32),
+                        j_dims3,
+                        jint(use_cross),
+                    ],
+                    "out": encode_float_buf(iwrhs_out, as_f32),
+                }],
+            }
+            if as_f32:
+                prob_iwrhs["g3_budget"] = "F32 multi-component Airy irregular wave orbital velocity Neumann flux + Dirichlet lift"
+            problems.append(prob_iwrhs)
 
     out_path = os.path.join(ROOT, "lam_hullwave", "problems_coupled.json")
     with open(out_path, "w", encoding="utf-8") as f:

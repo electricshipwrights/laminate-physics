@@ -36,6 +36,37 @@ case class HwWrench[T: Float](
   moment: Vec3[T],
 )
 
+// Directional finite-depth Airy wave component for multi-component irregular sea states
+// (JONSWAP / directional spreading / buoy spectra). Heading `beta` follows HullWave's
+// `+x = bow` convention: `cosB = cos(beta)`, `sinB = sin(beta)` (`beta = pi` = head seas
+// propagating in `-x`, so `kx = k * cosB = -k`).
+case class HwWaveComp[T: Float](
+  amp:   T,
+  k:     T,
+  omega: T,
+  cosB:  T,
+  sinB:  T,
+  phase: T,
+)
+
+case class HwWaveTargetPrep[T: Float](
+  amp:    T,
+  ampPhi: T,
+  kx:     T,
+  ky:     T,
+  phBase: T,
+)
+
+case class HwWaveOrbPrep[T: Float](
+  cInvDen: T,
+  k:       T,
+  kx:      T,
+  ky:      T,
+  cosB:    T,
+  sinB:    T,
+  phBase:  T,
+)
+
 // ============================================================================
 // 1. Modal Acceleration-Potential RHS (`psi_j`, j in 0..5; psi_j = 0 on FS)
 // ============================================================================
@@ -592,6 +623,136 @@ def hwCutCellModalWrenchCore[T: Float, N](
 }
 
 // ============================================================================
+// 5. Multi-Component Irregular Wave Free-Surface Target & Cut-Cell RHS
+// ============================================================================
+
+def hwIrregWaveTargetCore[T: Float, NX, NY, NF, NW](
+  x:       Buf[T, NX],
+  y:       Buf[T, NY],
+  fsShape: Buf[I32, NF],
+  waves:   Buf[HwWaveComp[T], NW],
+  tWave:   T,
+  sFrame:  T,
+  grav:    T,
+  dims:    (I32, I32),
+): Buf[Complex[T], NF] = {
+  val (_, ny) = dims
+  val zeroT: T = 0.0
+  val zeroC = Complex(zeroT, zeroT)
+  val prep = (0 until NW).map { m =>
+    val w = waves(m)
+    val kx = w.k * w.cosB
+    val ky = w.k * w.sinB
+    val ampPhi = grav * w.amp / w.omega.max(1.0e-12)
+    val phBase = kx * sFrame - w.omega * tWave + w.phase
+    HwWaveTargetPrep(w.amp, ampPhi, kx, ky, phBase)
+  }.toBuf
+
+  (0 until NF).reduce2d(prep, zeroC) { (ij, p) =>
+    val ix = ij / ny
+    val iy = ij - ix * ny
+    val cs = (p.kx * x(ix) + p.ky * y(iy) + p.phBase).cis
+    Complex(p.amp * cs.re, p.ampPhi * cs.im)
+  }
+}
+
+def hwCutCellIrregWaveRhsCore[T: Float, N, NF, NW](
+  cutData:  Buf[HwCutCellData[T], N],
+  phiD:     Buf[T, NF],
+  waves:    Buf[HwWaveComp[T], NW],
+  uBody:    Vec3[T],
+  omega:    Vec3[T],
+  xG:       Vec3[T],
+  waveFade: T,
+  tWave:    T,
+  sFrame:   T,
+  hDepth:   T,
+  grav:     T,
+  dims:     (I32, I32, I32),
+  useCross: I32,
+): Buf[T, N] = {
+  val (nx, ny, nz) = dims
+  val nyz = ny * nz
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+  val twoT: T = 2.0
+  val hasWave = waveFade > 1.0e-12
+
+  val bWave = if (hasWave) {
+    val prep = (0 until NW).map { m =>
+      val w = waves(m)
+      val kx = w.k * w.cosB
+      val ky = w.k * w.sinB
+      val waveC = grav * w.amp / w.omega.max(1.0e-12) * w.k
+      val e2kh = (-twoT * w.k * hDepth).exp
+      val cInvDen = waveC / (oneT + e2kh)
+      val phBase = kx * sFrame - w.omega * tWave + w.phase
+      HwWaveOrbPrep(cInvDen, w.k, kx, ky, w.cosB, w.sinB, phBase)
+    }.toBuf
+    cutData.reduce2d(prep, zeroT) { (cd, pw) =>
+      val hasHull = cd.act > 0.5 && (cd.hullS.x != zeroT || cd.hullS.y != zeroT || cd.hullS.z != zeroT)
+      if (hasHull) {
+        val p = cd.hullXB
+        val cs = (pw.kx * p.x + pw.ky * p.y + pw.phBase).cis
+        val ekz = (pw.k * p.z).exp
+        val e2kzh = (-twoT * pw.k * (p.z + hDepth)).exp
+        val cEkz = pw.cInvDen * ekz
+        val uh = cEkz * (oneT + e2kzh) * cs.re
+        val uz = cEkz * (oneT - e2kzh) * cs.im
+        -(waveFade * (uh * (pw.cosB * cd.hullS.x + pw.sinB * cd.hullS.y) + uz * cd.hullS.z))
+      } else {
+        zeroT
+      }
+    }
+  } else {
+    (0 until N).map { _ => zeroT }.toBuf
+  }
+
+  (0 until N).map { idx =>
+    val cd = cutData(idx)
+    if (cd.act > 0.5) {
+      val iz = idx % nz
+      val bDir = if (iz + 2 == nz) {
+        val ix = idx / nyz
+        val iy = (idx - ix * nyz) / nz
+        val ij = ix * ny + iy
+        val base = cd.dex * phiD(ij)
+        val crossLift = if (useCross != 0) {
+          val xP = if (ix + 1 < nx) { twoT * cd.cXs * phiD((ix + 1) * ny + iy) } else { zeroT }
+          val xM = if (ix > 0) { twoT * cutData(idx - nyz).cXs * phiD((ix - 1) * ny + iy) } else { zeroT }
+          val yP = if (iy + 1 < ny) { twoT * cd.cYs * phiD(ix * ny + (iy + 1)) } else { zeroT }
+          val yM = if (iy > 0) { twoT * cutData(idx - nz).cYs * phiD(ix * ny + (iy - 1)) } else { zeroT }
+          (xP - xM) + (yP - yM)
+        } else {
+          zeroT
+        }
+        base + crossLift
+      } else {
+        zeroT
+      }
+
+      val hasHull = cd.hullS.x != zeroT || cd.hullS.y != zeroT || cd.hullS.z != zeroT
+      val bHull = if (hasHull) {
+        val p = cd.hullXB
+        val rx = p.x - xG.x
+        val ry = p.y - xG.y
+        val rz = p.z - xG.z
+        val vx = uBody.x + (omega.y * rz - omega.z * ry)
+        val vy = uBody.y + (omega.z * rx - omega.x * rz)
+        val vz = uBody.z + (omega.x * ry - omega.y * rx)
+        -(vx * cd.hullS.x + vy * cd.hullS.y + vz * cd.hullS.z) + bWave(idx)
+      } else {
+        zeroT
+      }
+
+      bDir + bHull
+    } else {
+      zeroT
+    }
+  }.toBuf
+}
+
+// ============================================================================
 // Public Entry Kernels (F32 for Apple Metal GPU + F64 for high-precision tests)
 // ============================================================================
 
@@ -729,4 +890,72 @@ kernel def hw1_cutcell_modal_wrench_f64[N](
   dims:    (I32, I32, I32),
 ): HwWrench[F64] = {
   hwCutCellModalWrenchCore[F64, N](psiJ, cutData, rho, xG, dims)
+}
+
+kernel def hw_irreg_wave_target_f32[NX, NY, NF, NW](
+  x:       Buf[F32, NX],
+  y:       Buf[F32, NY],
+  fsShape: Buf[I32, NF],
+  waves:   Buf[HwWaveComp[F32], NW],
+  tWave:   F32,
+  sFrame:  F32,
+  grav:    F32,
+  dims:    (I32, I32),
+): Buf[Complex[F32], NF] = {
+  hwIrregWaveTargetCore[F32, NX, NY, NF, NW](x, y, fsShape, waves, tWave, sFrame, grav, dims)
+}
+
+kernel def hw_irreg_wave_target_f64[NX, NY, NF, NW](
+  x:       Buf[F64, NX],
+  y:       Buf[F64, NY],
+  fsShape: Buf[I32, NF],
+  waves:   Buf[HwWaveComp[F64], NW],
+  tWave:   F64,
+  sFrame:  F64,
+  grav:    F64,
+  dims:    (I32, I32),
+): Buf[Complex[F64], NF] = {
+  hwIrregWaveTargetCore[F64, NX, NY, NF, NW](x, y, fsShape, waves, tWave, sFrame, grav, dims)
+}
+
+kernel def hw1_cutcell_irreg_wave_rhs_f32[N, NF, NW](
+  cutData:  Buf[HwCutCellData[F32], N],
+  phiD:     Buf[F32, NF],
+  waves:    Buf[HwWaveComp[F32], NW],
+  uBody:    Vec3[F32],
+  omega:    Vec3[F32],
+  xG:       Vec3[F32],
+  waveFade: F32,
+  tWave:    F32,
+  sFrame:   F32,
+  hDepth:   F32,
+  grav:     F32,
+  dims:     (I32, I32, I32),
+  useCross: I32,
+): Buf[F32, N] = {
+  hwCutCellIrregWaveRhsCore[F32, N, NF, NW](
+    cutData, phiD, waves, uBody, omega, xG,
+    waveFade, tWave, sFrame, hDepth, grav, dims, useCross,
+  )
+}
+
+kernel def hw1_cutcell_irreg_wave_rhs_f64[N, NF, NW](
+  cutData:  Buf[HwCutCellData[F64], N],
+  phiD:     Buf[F64, NF],
+  waves:    Buf[HwWaveComp[F64], NW],
+  uBody:    Vec3[F64],
+  omega:    Vec3[F64],
+  xG:       Vec3[F64],
+  waveFade: F64,
+  tWave:    F64,
+  sFrame:   F64,
+  hDepth:   F64,
+  grav:     F64,
+  dims:     (I32, I32, I32),
+  useCross: I32,
+): Buf[F64, N] = {
+  hwCutCellIrregWaveRhsCore[F64, N, NF, NW](
+    cutData, phiD, waves, uBody, omega, xG,
+    waveFade, tWave, sFrame, hDepth, grav, dims, useCross,
+  )
 }

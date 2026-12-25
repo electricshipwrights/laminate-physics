@@ -19,10 +19,14 @@ and M6 branchless waterline-clipped surface quadrature + degree-3 harmonic WLS):
   - Test 8.5: Southampton NPL 4b dynamic head-wave seakeeping (wetted vs separated/dry-transom BC, L = 1.60 m, Fn = 0.25)
   - Test 8.6: Live Metal GPU 6-DOF VLM Foiling Craft (submerged lifting foil free-surface wake +
               hybrid Wigley hull + submerged VLM foil dynamic lift-off at Fn = 0.45)
+  - Test 8.7: Irregular JONSWAP Sea-State Propagation & Spectral 6-DOF Seakeeping (empty-tank
+              32-component JONSWAP Hs & probe fidelity, 24-component head-sea Wigley Model IV
+              Welch spectral RAO recovery vs Journée 1992 Table 8-IV EFD & irregular added
+              resistance, and short-crested cos-2s directional 3-DOF heave+roll+pitch rollout)
 
 Usage:
   python3 scripts/validate_hullwave_seakeeping.py
-  python3 scripts/validate_hullwave_seakeeping.py --tests 1,2,3,4,5,6
+  python3 scripts/validate_hullwave_seakeeping.py --tests 1,2,3,4,5,6,7
 """
 from __future__ import annotations
 
@@ -784,9 +788,378 @@ def test_8_6_gpu_vlm_foiling_craft(lib: ctypes.CDLL):
     print("  -> Test 8.6 PASSED")
 
 
+# ============================================================================
+# Test 8.7 — Irregular JONSWAP Sea-State Propagation & Spectral 6-DOF Seakeeping
+# ============================================================================
+
+def _eval_irreg_probe(comps6: np.ndarray, x0: float, y0: float, ts: np.ndarray, u_frame: float) -> np.ndarray:
+    """Exact linear Airy irregular-sea elevation eta_I(x0, y0, t) in HullWave's moving frame."""
+    t_col = np.asarray(ts, dtype=np.float64)[:, None]
+    amp = comps6[:, 0][None, :]
+    k = comps6[:, 1][None, :]
+    om = comps6[:, 2][None, :]
+    kx = k * comps6[:, 3][None, :]
+    ky = k * comps6[:, 4][None, :]
+    ph = comps6[:, 5][None, :]
+    th = kx * (x0 + u_frame * t_col) + ky * y0 - om * t_col + ph
+    return np.sum(amp * np.cos(th), axis=1)
+
+
+def _welch_csd(x: np.ndarray, y: np.ndarray, fs: float, nperseg: int = 256):
+    """Pure-NumPy Welch cross-spectral density Pxy(f) (one-sided, Hann window, 50% overlap)."""
+    x = np.asarray(x, dtype=np.float64) - float(np.mean(x))
+    y = np.asarray(y, dtype=np.float64) - float(np.mean(y))
+    n = min(len(x), len(y))
+    nseg = min(nperseg, n)
+    step = max(1, nseg // 2)
+    win = np.hanning(nseg)
+    norm = fs * float(np.sum(win * win))
+    n_freq = nseg // 2 + 1
+    acc = np.zeros(n_freq, dtype=np.complex128)
+    count = 0
+    for start in range(0, n - nseg + 1, step):
+        fx = np.fft.rfft(x[start:start + nseg] * win)
+        fy = np.fft.rfft(y[start:start + nseg] * win)
+        acc += np.conj(fx) * fy
+        count += 1
+    assert count >= 1
+    psd = acc / (count * norm)
+    if nseg % 2 == 0:
+        psd[1:-1] *= 2.0
+    else:
+        psd[1:] *= 2.0
+    freqs = np.fft.rfftfreq(nseg, d=1.0 / fs)
+    return freqs, psd
+
+
+def _solve_head_sea_k(om_e: float, u_frame: float, h: float) -> float:
+    """Invert head-sea encounter dispersion sqrt(g*k*tanh(k*h)) + k*U = om_e for k > 0."""
+    k = max(om_e * om_e / GRAV, 1e-6)
+    if u_frame > 1e-9:
+        # Deep-water analytical starting guess: sqrt(g*k) + U*k = om_e
+        disc = GRAV + 4.0 * u_frame * om_e
+        sqk = (-math.sqrt(GRAV) + math.sqrt(max(disc, 0.0))) / (2.0 * u_frame)
+        k = max(sqk * sqk, 1e-6)
+    for _ in range(40):
+        th = math.tanh(k * h)
+        om0 = math.sqrt(max(GRAV * k * th, 1e-24))
+        dom0_dk = 0.5 * GRAV * (th + k * h * (1.0 - th * th)) / om0
+        f = om0 + k * u_frame - om_e
+        df = dom0_dk + u_frame
+        dk = f / max(df, 1e-12)
+        k = max(k - dk, 1e-6)
+        if abs(dk) < 1e-12 * k:
+            break
+    return k
+
+
+def test_8_7_irregular_jonswap_seakeeping(lib: ctypes.CDLL):
+    """Test 8.7: Irregular JONSWAP propagation, Wigley IV spectral RAOs vs Journée EFD, and short-crested 3-DOF."""
+    print("\n=== Test 8.7: Irregular JONSWAP Sea-State Propagation & Spectral 6-DOF Seakeeping (Metal GPU) ===")
+    import irregular_sea
+    from hull_sdf_baker import OffsetHull, bake_two_level_brick
+
+    # ------------------------------------------------------------------
+    # Part A: Empty-tank 32-component JONSWAP wave propagation & Hs check
+    # ------------------------------------------------------------------
+    h_tank = 2.50
+    hs_a, tp_a, gamma_a = 0.035, 1.50, 3.3
+    sea_a = irregular_sea.synthesize_jonswap(
+        hs=hs_a, tp=tp_a, gamma=gamma_a, beta_deg=180.0, h=h_tank, u_inf=0.0,
+        k_comp=32, w_lo_over_wp=0.70, w_hi_over_wp=1.80, seed=7,
+    )
+    x_a = stretched_nodes(-8.0, 8.0, 0.065, core=(-4.0, 4.0), ratio=1.10)
+    y_a = np.linspace(-0.8, 0.8, 5, dtype=np.float64)
+    sig_a = sigma_nodes_stretched(15, 1.12)
+    nu_a = relaxation_coeff(x_a, y_a, nu_max=10.0, xmin=4.0, xmax=4.0, ymin=0.0, ymax=0.0)
+    ix0_a = int(np.argmin(np.abs(x_a)))
+    iy0_a = int(np.argmin(np.abs(y_a)))
+    brick_dummy = bake_wigley_brick()
+
+    sim_a = MetalSurfaceCoupledSolver(
+        lib, x_a, y_a, sig_a, h_tank, nu_a, brick_dummy, np.zeros((0, 13), dtype=np.float32),
+        mass=100.0, Ib=np.eye(3) * 10.0, dof_mode=[1, 1, 1, 1, 1, 1],
+        xG0=(0.0, 0.0, 0.0), use_surface_wls=False, has_hull=False,
+    )
+    comps_a = sim_a.set_jonswap_sea(sea_a, t_wave=0.0, fade_dur=0.0)
+    sim_a.superpose_wave(0.0, 0.0)
+    dt_a = 0.025
+    n_a = int(round(20.0 / dt_a))
+    ts_a, eta_sim_a = [], []
+    t0_a = time.perf_counter()
+    for step in range(n_a):
+        t_now = step * dt_a
+        sim_a.step(dt_a, t_now, U=0.0, Udot=0.0, s_frame=0.0)
+        eta_f, _ = sim_a.get_fs()
+        ts_a.append((step + 1) * dt_a)
+        eta_sim_a.append(float(eta_f[ix0_a, iy0_a]))
+    el_a = time.perf_counter() - t0_a
+    sim_a.close()
+
+    ts_aa = np.array(ts_a)
+    eta_sim_aa = np.array(eta_sim_a)
+    eta_ref_aa = _eval_irreg_probe(comps_a, float(x_a[ix0_a]), float(y_a[iy0_a]), ts_aa, u_frame=0.0)
+    mask_a = ts_aa >= 2.0 * tp_a
+    hs_sim_a = 4.0 * float(np.std(eta_sim_aa[mask_a]))
+    hs_ref_a = 4.0 * float(np.std(eta_ref_aa[mask_a]))
+    hs_ratio_a = hs_sim_a / max(hs_ref_a, 1e-12)
+    corr_a = float(np.corrcoef(eta_sim_aa[mask_a], eta_ref_aa[mask_a])[0, 1])
+    mean_a = float(np.mean(eta_sim_aa[mask_a]))
+    print(
+        f"  Part A (Empty-tank 32-comp JONSWAP Hs={hs_a*1e3:.1f}mm, Tp={tp_a:.2f}s, {n_a} steps, {el_a:.1f}s): "
+        f"Hs_sim={hs_sim_a*1e3:.2f}mm vs Hs_ref={hs_ref_a*1e3:.2f}mm ({hs_ratio_a*100:.1f}%, discrete {sea_a['hs_discrete']*1e3:.2f}mm), "
+        f"corr={corr_a:.4f}, mean={mean_a*1e3:+.2f}mm"
+    )
+    assert np.all(np.isfinite(eta_sim_aa)), "Non-finite empty-tank irregular wave!"
+    assert 0.92 <= hs_ratio_a <= 1.08, f"Empty-tank JONSWAP Hs ratio out of bounds: {hs_ratio_a:.3f}"
+    assert corr_a > 0.95, f"Empty-tank JONSWAP probe correlation too low: {corr_a:.4f}"
+    assert abs(mean_a) < 0.05 * hs_ref_a, f"Excessive mean elevation drift: {mean_a*1e3:+.2f} mm"
+
+    # ------------------------------------------------------------------
+    # Part B: Wigley Model IV in 24-comp Head-Sea JONSWAP (Fn = 0.20)
+    # ------------------------------------------------------------------
+    L, B, T, F, a2, h = 3.0, 0.6, 0.1875, 0.25, 0.2, 2.5
+    z_G = 0.170 - T
+    xs_h = np.linspace(-0.5 * L, 0.5 * L, 49)
+    zs_h = np.concatenate([np.linspace(-T, 0.0, 17), np.linspace(0.0, F, 9)[1:]])
+    xi_h = 2.0 * xs_h[:, None] / L
+    zc_h = np.minimum(zs_h[None, :], 0.0)
+    hb_h = 0.5 * B * np.maximum(0.0, 1.0 - xi_h * xi_h) * (1.0 + a2 * xi_h * xi_h) * np.maximum(0.0, 1.0 - (zc_h / T) ** 2)
+    hull_iv = OffsetHull(xs_h, zs_h, hb_h)
+    wig_tris = make_offset_hull_tris(xs_h, zs_h, hb_h, stride_x=1, stride_z=1)
+    brick_iv = bake_two_level_brick(hull_iv, h=0.008, coarse_factor=2)
+
+    x_hc = np.linspace(-2.0, 2.0, 41, dtype=np.float32)
+    y_hc = np.linspace(-1.0, 1.0, 21, dtype=np.float32)
+    eta_hc = np.zeros((41, 21), dtype=np.float32)
+    xG_init = np.array([0.0, 0.0, z_G], dtype=np.float64)
+    q_id = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    hyd_iv = np.zeros(11, dtype=np.float64)
+    rc_h = lib.hw_surf_unit_clip_hyd(
+        len(wig_tris), 41, 21,
+        wig_tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        eta_hc.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        x_hc.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        y_hc.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        xG_init.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        xG_init.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        q_id.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        RHO, GRAV, None, hyd_iv.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+    )
+    assert rc_h == 0
+    mass = float(hyd_iv[2]) / GRAV
+    k_yy = 0.25 * L
+    Ib = np.diag([mass * (0.32 * B) ** 2, mass * k_yy * k_yy, mass * k_yy * k_yy])
+    U = 0.20 * math.sqrt(GRAV * L)
+
+    hs_b, tp_b, gamma_b = 0.040, 1.60, 3.3
+    sea_b = irregular_sea.synthesize_jonswap(
+        hs=hs_b, tp=tp_b, gamma=gamma_b, beta_deg=180.0, h=h, u_inf=U,
+        k_comp=24, w_lo_over_wp=0.72, w_hi_over_wp=1.65, seed=11,
+    )
+    kp_b = irregular_sea.wavenumber(2.0 * math.pi / tp_b, h)
+    te_p = 2.0 * math.pi / (2.0 * math.pi / tp_b + kp_b * U)
+
+    x_b = stretched_nodes(-7.5, 7.0, 0.065, core=(-2.0, 2.0), ratio=1.10)
+    y_b = stretched_nodes(-3.5, 3.5, 0.065, core=(-0.65, 0.65), ratio=1.10)
+    sig_b = sigma_nodes_stretched(19, 1.14)  # dz_top = 29.8 mm at h = 2.50 m (matches Test 8.4)
+    nu_b = relaxation_coeff(x_b, y_b, nu_max=10.0, xmin=4.0, xmax=4.0, ymin=2.0, ymax=2.0)
+
+    dt_b = 0.024
+    n_b = int(round(18.0 / dt_b))  # ~16.1 peak encounter periods (750 steps)
+    sim_b = MetalSurfaceCoupledSolver(
+        lib, x_b, y_b, sig_b, h, nu_b, brick_iv, wig_tris,
+        mass=mass, Ib=Ib, dof_mode=[1, 1, 0, 1, 0, 1],
+        xG0=(0.0, 0.0, z_G), pivot=(0.0, 0.0, z_G), use_surface_wls=True,
+    )
+    comps_b = sim_b.set_jonswap_sea(sea_b, t_wave=0.0, fade_dur=1.0 * te_p)
+    sim_b.superpose_wave(0.0, 0.0)
+
+    ts_b, zs_b, ths_b, rs_b = [], [], [], []
+    t0_b = time.perf_counter()
+    for step in range(n_b):
+        t_now = step * dt_b
+        sim_b.step(dt_b, t_now, U=U, Udot=0.0, s_frame=U * t_now)
+        xG, q, _, _ = sim_b.get_state()
+        _, pitch, _ = quat_to_rpy(q)
+        _, F0, _, _ = sim_b.get_diag()
+        ts_b.append((step + 1) * dt_b)
+        zs_b.append(xG[2] - z_G)
+        ths_b.append(pitch)
+        rs_b.append(-float(F0[0]))
+    el_b = time.perf_counter() - t0_b
+    _, _, _, st_b = sim_b.get_diag()
+    sim_b.close()
+
+    ts_ba = np.array(ts_b)
+    zs_ba = np.array(zs_b)
+    ths_ba = np.array(ths_b)
+    rs_ba = np.array(rs_b)
+    assert np.all(np.isfinite(zs_ba)) and np.all(np.isfinite(ths_ba)) and np.all(np.isfinite(rs_ba))
+    assert st_b[0] > 0 and st_b[1] == st_b[0], f"WLS failures in irregular sea: {st_b[1]}/{st_b[0]}"
+
+    eta_inc_b = _eval_irreg_probe(comps_b, 0.0, 0.0, ts_ba, u_frame=U)
+    mask_b = ts_ba >= 2.5 * te_p
+    fs_b = 1.0 / dt_b
+    freqs, s_ee = _welch_csd(eta_inc_b[mask_b], eta_inc_b[mask_b], fs_b, nperseg=256)
+    _, s_zz = _welch_csd(zs_ba[mask_b], zs_ba[mask_b], fs_b, nperseg=256)
+    _, s_tt = _welch_csd(ths_ba[mask_b], ths_ba[mask_b], fs_b, nperseg=256)
+    _, s_ez = _welch_csd(eta_inc_b[mask_b], zs_ba[mask_b], fs_b, nperseg=256)
+    _, s_et = _welch_csd(eta_inc_b[mask_b], ths_ba[mask_b], fs_b, nperseg=256)
+    s_ee_r = np.maximum(np.real(s_ee), 1e-30)
+    s_zz_r = np.maximum(np.real(s_zz), 1e-30)
+    s_tt_r = np.maximum(np.real(s_tt), 1e-30)
+
+    # Energy-weighted textbook spectral RAO extraction `sqrt(S_resp / S_eta)` across the peak band
+    # `lambda/L in [1.15, 1.65]`, compared apples-to-apples against the archived, SHA-256-verified
+    # Journée (1992) Table 8-IV Model IV Fn=0.20 EFD curve loaded from `journee_1992_wigley.json`
+    # (mean across experimental amplitude groups, plus explicit `(2.50, 1.0, 1.0)` long-wave asymptote).
+    import json as _json
+    journee_path = os.path.join(ROOT, "validation", "literature", "journee_1992_wigley.json")
+    with open(journee_path, encoding="utf-8") as _jf:
+        j_rows = _json.load(_jf)["models"]["IV"]["table8_motions_added_resistance"]["Fn_0.20"]
+    by_lam: dict[float, list[tuple[float, float]]] = {}
+    for row in j_rows:
+        by_lam.setdefault(float(row["lambda_over_L"]), []).append(
+            (float(row["heave_rao"]), float(row["pitch_rao_slope"]))
+        )
+    j_lams_list = sorted(by_lam.keys())
+    j_hz_list = [float(np.mean([v[0] for v in by_lam[lm]])) for lm in j_lams_list]
+    j_ht_list = [float(np.mean([v[1] for v in by_lam[lm]])) for lm in j_lams_list]
+    j_lams_list.append(2.50)
+    j_hz_list.append(1.00)
+    j_ht_list.append(1.00)
+    j_lams = np.array(j_lams_list, dtype=np.float64)
+    j_hz = np.array(j_hz_list, dtype=np.float64)
+    j_ht = np.array(j_ht_list, dtype=np.float64)
+
+    w_band_sum = 0.0
+    rao_z_acc = 0.0
+    rao_th_acc = 0.0
+    efd_z_acc = 0.0
+    efd_th_acc = 0.0
+    coh_z_acc = 0.0
+    coh_th_acc = 0.0
+    peak_see = float(np.max(s_ee_r))
+    for i_f, f_hz in enumerate(freqs):
+        if f_hz <= 0.1 or s_ee_r[i_f] < 0.15 * peak_see:
+            continue
+        k_f = _solve_head_sea_k(2.0 * math.pi * float(f_hz), U, h)
+        lam_L = (2.0 * math.pi / k_f) / L
+        if 1.15 <= lam_L <= 1.65:
+            wt = float(s_ee_r[i_f])
+            hz_f = math.sqrt(float(s_zz_r[i_f]) / wt)
+            ht_f = math.sqrt(float(s_tt_r[i_f]) / wt) / k_f
+            cz_f = (abs(s_ez[i_f]) ** 2) / (wt * float(s_zz_r[i_f]))
+            ct_f = (abs(s_et[i_f]) ** 2) / (wt * float(s_tt_r[i_f]))
+            w_band_sum += wt
+            rao_z_acc += wt * hz_f
+            rao_th_acc += wt * ht_f
+            efd_z_acc += wt * float(np.interp(lam_L, j_lams, j_hz))
+            efd_th_acc += wt * float(np.interp(lam_L, j_lams, j_ht))
+            coh_z_acc += wt * cz_f
+            coh_th_acc += wt * ct_f
+    assert w_band_sum > 0.0, "No spectral energy found in peak band lambda/L in [1.15, 1.65]!"
+    rao_z_spec = rao_z_acc / w_band_sum
+    rao_th_spec = rao_th_acc / w_band_sum
+    efd_z_band = efd_z_acc / w_band_sum
+    efd_th_band = efd_th_acc / w_band_sum
+    coh_z_mean = coh_z_acc / w_band_sum
+    coh_th_mean = coh_th_acc / w_band_sum
+
+    # Linear Journée Table 8-IV EFD significant-response prediction (scaled to the exact window Hs_eta)
+    m0_e_disc = sum(0.5 * float(comps_b[m, 0]) ** 2 for m in range(len(comps_b)))
+    m0_z_efd = sum(
+        0.5 * (float(comps_b[m, 0]) * float(np.interp((2.0 * math.pi / float(comps_b[m, 1])) / L, j_lams, j_hz))) ** 2
+        for m in range(len(comps_b))
+    )
+    m0_t_efd = sum(
+        0.5 * (float(comps_b[m, 1]) * float(comps_b[m, 0]) * float(np.interp((2.0 * math.pi / float(comps_b[m, 1])) / L, j_lams, j_ht))) ** 2
+        for m in range(len(comps_b))
+    )
+    win_scale = (4.0 * float(np.std(eta_inc_b[mask_b]))) / max(4.0 * math.sqrt(m0_e_disc), 1e-12)
+    hs_z_efd = 4.0 * math.sqrt(m0_z_efd) * win_scale
+    hs_th_deg_efd = math.degrees(4.0 * math.sqrt(m0_t_efd) * win_scale)
+
+    hs_z_b = 4.0 * float(np.std(zs_ba[mask_b]))
+    hs_th_deg_b = math.degrees(4.0 * float(np.std(ths_ba[mask_b])))
+    r_mean_b = float(np.mean(rs_ba[mask_b]))
+    err_z_pct = (rao_z_spec - efd_z_band) / efd_z_band * 100.0
+    err_th_pct = (rao_th_spec - efd_th_band) / efd_th_band * 100.0
+    err_hsz_pct = (hs_z_b - hs_z_efd) / hs_z_efd * 100.0
+    err_hst_pct = (hs_th_deg_b - hs_th_deg_efd) / hs_th_deg_efd * 100.0
+    print(
+        f"  Part B (Wigley IV 24-comp JONSWAP Fn=0.20, Hs={hs_b*1e3:.0f}mm, Tp={tp_b:.2f}s, {n_b} steps, {el_b:.1f}s, WLS {st_b[1]}/{st_b[0]}):\n"
+        f"    Peak-band spectral RAO (lam/L in [1.15,1.65]): z/A={rao_z_spec:.3f} (EFD {efd_z_band:.3f}, {err_z_pct:+.1f}%, coh={coh_z_mean:.3f}), "
+        f"th/kA={rao_th_spec:.3f} (EFD {efd_th_band:.3f}, {err_th_pct:+.1f}%, coh={coh_th_mean:.3f})\n"
+        f"    Significant responses: Hs_z={hs_z_b*1e3:.2f}mm (EFD {hs_z_efd*1e3:.2f}mm, {err_hsz_pct:+.1f}%), "
+        f"Hs_pitch={hs_th_deg_b:.2f} deg (EFD {hs_th_deg_efd:.2f} deg, {err_hst_pct:+.1f}%), R_mean={r_mean_b:+.3f} N"
+    )
+    assert coh_z_mean > 0.80 and coh_th_mean > 0.80, f"Low spectral coherence: z={coh_z_mean:.3f}, th={coh_th_mean:.3f}"
+    assert abs(err_z_pct) < 15.0 and abs(err_th_pct) < 15.0, (
+        f"Spectral RAO mismatch vs Journée Table 8-IV EFD: z={err_z_pct:+.1f}%, th={err_th_pct:+.1f}%"
+    )
+    assert abs(err_hsz_pct) < 15.0 and abs(err_hst_pct) < 15.0, (
+        f"Significant response mismatch vs Journée Table 8-IV EFD: Hs_z={err_hsz_pct:+.1f}%, Hs_pitch={err_hst_pct:+.1f}%"
+    )
+    assert r_mean_b > 1.2, f"Expected positive irregular-sea added resistance (>1.2 N), got {r_mean_b:+.3f} N"
+
+    # ------------------------------------------------------------------
+    # Part C: Short-crested directional (beta=150 deg, spread_s=4) 3-DOF
+    # ------------------------------------------------------------------
+    x_c = stretched_nodes(-7.5, 7.0, 0.075, core=(-2.0, 2.0), ratio=1.10)
+    y_c = stretched_nodes(-3.5, 3.5, 0.070, core=(-0.65, 0.65), ratio=1.10)
+    sig_c = sigma_nodes_stretched(15, 1.14)
+    nu_c = relaxation_coeff(x_c, y_c, nu_max=10.0, xmin=4.0, xmax=4.0, ymin=2.0, ymax=2.0)
+    tp_c, beta_c_deg = 1.55, 150.0
+    sea_c = irregular_sea.synthesize_jonswap(
+        hs=0.035, tp=tp_c, gamma=3.3, beta_deg=beta_c_deg, h=h, u_inf=U,
+        k_comp=24, w_lo_over_wp=0.72, w_hi_over_wp=1.65, seed=23, spread_s=4.0,
+    )
+    kp_c = irregular_sea.wavenumber(2.0 * math.pi / tp_c, h)
+    te_p_c = 2.0 * math.pi / (2.0 * math.pi / tp_c - kp_c * U * math.cos(math.radians(beta_c_deg)))
+    sim_c = MetalSurfaceCoupledSolver(
+        lib, x_c, y_c, sig_c, h, nu_c, brick_iv, wig_tris,
+        mass=mass, Ib=Ib, dof_mode=[1, 1, 0, 0, 0, 1],
+        xG0=(0.0, 0.0, z_G), pivot=(0.0, 0.0, z_G), use_surface_wls=True,
+    )
+    sim_c.set_jonswap_sea(sea_c, t_wave=0.0, fade_dur=1.0 * te_p_c)
+    sim_c.superpose_wave(0.0, 0.0)
+    dt_c = 0.024
+    n_c = int(round(7.2 / dt_c))
+    zs_c, rolls_c, pitches_c = [], [], []
+    t0_c = time.perf_counter()
+    for step in range(n_c):
+        t_now = step * dt_c
+        sim_c.step(dt_c, t_now, U=U, Udot=0.0, s_frame=U * t_now)
+        xG, q, _, _ = sim_c.get_state()
+        r_ang, p_ang, _ = quat_to_rpy(q)
+        zs_c.append(xG[2] - z_G)
+        rolls_c.append(r_ang)
+        pitches_c.append(p_ang)
+    el_c = time.perf_counter() - t0_c
+    _, _, _, st_c = sim_c.get_diag()
+    sim_c.close()
+
+    zs_ca = np.array(zs_c)
+    rolls_ca = np.array(rolls_c)
+    pitches_ca = np.array(pitches_c)
+    assert np.all(np.isfinite(zs_ca)) and np.all(np.isfinite(rolls_ca)) and np.all(np.isfinite(pitches_ca))
+    assert st_c[0] > 0 and st_c[1] == st_c[0], f"WLS failures in short-crested sea: {st_c[1]}/{st_c[0]}"
+    hs_z_c = 4.0 * float(np.std(zs_ca[n_c // 4:]))
+    hs_roll_c = math.degrees(4.0 * float(np.std(rolls_ca[n_c // 4:])))
+    hs_pitch_c = math.degrees(4.0 * float(np.std(pitches_ca[n_c // 4:])))
+    print(
+        f"  Part C (Short-crested beta=150 deg, spread_s=4, 24-comp, {n_c} steps, {el_c:.1f}s, WLS {st_c[1]}/{st_c[0]}): "
+        f"Hs_z={hs_z_c*1e3:.2f}mm, Hs_roll={hs_roll_c:.2f} deg, Hs_pitch={hs_pitch_c:.2f} deg"
+    )
+    assert hs_z_c > 0.010 and hs_roll_c > 1.0 and hs_pitch_c > 0.8
+    print("  -> Test 8.7 PASSED")
+
+
 def main():
     ap = argparse.ArgumentParser(description="Validate Milestone 8 HullWave 6-DOF Seakeeping, Roll/Heel, Transom & GPU VLM Foiling Craft on Metal GPU.")
-    ap.add_argument("--tests", default="1,2,3,4,5,6", help="Comma-separated test numbers (1..6)")
+    ap.add_argument("--tests", default="1,2,3,4,5,6,7", help="Comma-separated test numbers (1..7)")
     args = ap.parse_args()
     selected = {int(x.strip()) for x in args.tests.split(",") if x.strip()}
 
@@ -801,6 +1174,7 @@ def main():
             (4, test_8_4_journee_wigley_raos),
             (5, test_8_5_npl4b_transom_seakeeping),
             (6, test_8_6_gpu_vlm_foiling_craft),
+            (7, test_8_7_irregular_jonswap_seakeeping),
         ]
         for tid, fn in tests:
             if tid in selected:
