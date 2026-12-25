@@ -11,48 +11,138 @@ case class BrickPrep(ix, iy, iz, bx, by, bz, dbx, dby, dbz, rotT, dw, bPt, uClam
 
 // Exact branchless floor(u) -> I32 for 0 <= u < 64 (6 steps, covers small coarse bricks <= 64^3).
 def floorNonNeg6(u) = {
-  (0 until 6).foldLeft((0, 32)) { (st, _) =>
-    val (acc, step) = st
-    val cand = acc + step
-    (select(u >= cand, cand, acc), step / 2)
-  }._1
+  val a0 = select(u >= 32, 32, 0)
+  val c1 = a0 + 16
+  val a1 = select(u >= c1, c1, a0)
+  val c2 = a1 + 8
+  val a2 = select(u >= c2, c2, a1)
+  val c3 = a2 + 4
+  val a3 = select(u >= c3, c3, a2)
+  val c4 = a3 + 2
+  val a4 = select(u >= c4, c4, a3)
+  val c5 = a4 + 1
+  select(u >= c5, c5, a4)
 }
 
-// Exact branchless floor(u) -> I32 for 0 <= u < 256 (8 steps, covers typical coarse & single bricks).
+// Exact branchless floor(u) -> I32 for 0 <= u < 256 (8 steps, unrolled: zero Arr/foldLeft overhead in VM & C/Metal).
 def floorNonNeg8(u) = {
-  (0 until 8).foldLeft((0, 128)) { (st, _) =>
-    val (acc, step) = st
-    val cand = acc + step
-    (select(u >= cand, cand, acc), step / 2)
-  }._1
+  val a0 = select(u >= 128, 128, 0)
+  val c1 = a0 + 64
+  val a1 = select(u >= c1, c1, a0)
+  val c2 = a1 + 32
+  val a2 = select(u >= c2, c2, a1)
+  val c3 = a2 + 16
+  val a3 = select(u >= c3, c3, a2)
+  val c4 = a3 + 8
+  val a4 = select(u >= c4, c4, a3)
+  val c5 = a4 + 4
+  val a5 = select(u >= c5, c5, a4)
+  val c6 = a5 + 2
+  val a6 = select(u >= c6, c6, a5)
+  val c7 = a6 + 1
+  select(u >= c7, c7, a6)
 }
 
-// Exact branchless floor(u) -> I32 for 0 <= u < 2048 (kept for raymarcher callers).
-// Uses compile-time-folded power-of-2 steps so integer indices stay bit-identical across VM, C99, and Metal.
+// Exact branchless floor(u) -> I32 for 0 <= u < 2048 (11 steps, unrolled; kept for raymarcher callers).
 def floorNonNeg11(u) = {
-  (0 until 11).foldLeft((0, 1024)) { (st, _) =>
-    val (acc, step) = st
-    val cand = acc + step
-    (select(u >= cand, cand, acc), step / 2)
-  }._1
+  val a0 = select(u >= 1024, 1024, 0)
+  val c1 = a0 + 512
+  val a1 = select(u >= c1, c1, a0)
+  val c2 = a1 + 256
+  val a2 = select(u >= c2, c2, a1)
+  val c3 = a2 + 128
+  val a3 = select(u >= c3, c3, a2)
+  val c4 = a3 + 64
+  val a4 = select(u >= c4, c4, a3)
+  val c5 = a4 + 32
+  val a5 = select(u >= c5, c5, a4)
+  val c6 = a5 + 16
+  val a6 = select(u >= c6, c6, a5)
+  val c7 = a6 + 8
+  val a7 = select(u >= c7, c7, a6)
+  val c8 = a7 + 4
+  val a8 = select(u >= c8, c8, a7)
+  val c9 = a8 + 2
+  val a9 = select(u >= c9, c9, a8)
+  val c10 = a9 + 1
+  select(u >= c10, c10, a9)
 }
 
-// Exact branchless floor(u) -> I32 for 0 <= u < 65536 (covers high-resolution sparse-fine bricks up to 65536 nodes/axis;
+// Exact branchless floor(u) -> I32 for 0 <= u < 65536 (16 steps, unrolled; covers sparse-fine bricks up to 65536/axis;
 // exact in both F32 and F64 since 65536 << 2^24, bit-identical across VM, C99, c-emu, and Metal).
 def floorNonNeg16(u) = {
-  (0 until 16).foldLeft((0, 32768)) { (st, _) =>
-    val (acc, step) = st
-    val cand = acc + step
-    (select(u >= cand, cand, acc), step / 2)
-  }._1
+  val a0 = select(u >= 32768, 32768, 0)
+  val c1 = a0 + 16384
+  val a1 = select(u >= c1, c1, a0)
+  val c2 = a1 + 8192
+  val a2 = select(u >= c2, c2, a1)
+  val c3 = a2 + 4096
+  val a3 = select(u >= c3, c3, a2)
+  val c4 = a3 + 2048
+  val a4 = select(u >= c4, c4, a3)
+  val c5 = a4 + 1024
+  val a5 = select(u >= c5, c5, a4)
+  val c6 = a5 + 512
+  val a6 = select(u >= c6, c6, a5)
+  val c7 = a6 + 256
+  val a7 = select(u >= c7, c7, a6)
+  val c8 = a7 + 128
+  val a8 = select(u >= c8, c8, a7)
+  val c9 = a8 + 64
+  val a9 = select(u >= c9, c9, a8)
+  val c10 = a9 + 32
+  val a10 = select(u >= c10, c10, a9)
+  val c11 = a10 + 16
+  val a11 = select(u >= c11, c11, a10)
+  val c12 = a11 + 8
+  val a12 = select(u >= c12, c12, a11)
+  val c13 = a12 + 4
+  val a13 = select(u >= c13, c13, a12)
+  val c14 = a13 + 2
+  val a14 = select(u >= c14, c14, a13)
+  val c15 = a14 + 1
+  select(u >= c15, c15, a14)
 }
 
-// Adaptive grid-size floor(u) -> I32 (uniform branch on `nAxis` -> 0 warp divergence; 6/8/11/16 steps).
+// Adaptive grid-size floor(u) -> I32 (uniform branch on `nAxis` -> 0 warp divergence; 4/6/8/11/16 steps).
+// Inlines <=16, <=64, and <=256 arms directly to avoid extra VM call frames on the hottest brick sizes.
 def floorNonNegFast(u, nAxis) = {
-  if (nAxis <= 64) {
-    floorNonNeg6(u)
+  if (nAxis <= 16) {
+    val a0 = select(u >= 8, 8, 0)
+    val c1 = a0 + 4
+    val a1 = select(u >= c1, c1, a0)
+    val c2 = a1 + 2
+    val a2 = select(u >= c2, c2, a1)
+    val c3 = a2 + 1
+    select(u >= c3, c3, a2)
+  } else if (nAxis <= 64) {
+    val a0 = select(u >= 32, 32, 0)
+    val c1 = a0 + 16
+    val a1 = select(u >= c1, c1, a0)
+    val c2 = a1 + 8
+    val a2 = select(u >= c2, c2, a1)
+    val c3 = a2 + 4
+    val a3 = select(u >= c3, c3, a2)
+    val c4 = a3 + 2
+    val a4 = select(u >= c4, c4, a3)
+    val c5 = a4 + 1
+    select(u >= c5, c5, a4)
   } else if (nAxis <= 256) {
-    floorNonNeg8(u)
+    val a0 = select(u >= 128, 128, 0)
+    val c1 = a0 + 64
+    val a1 = select(u >= c1, c1, a0)
+    val c2 = a1 + 32
+    val a2 = select(u >= c2, c2, a1)
+    val c3 = a2 + 16
+    val a3 = select(u >= c3, c3, a2)
+    val c4 = a3 + 8
+    val a4 = select(u >= c4, c4, a3)
+    val c5 = a4 + 4
+    val a5 = select(u >= c5, c5, a4)
+    val c6 = a5 + 2
+    val a6 = select(u >= c6, c6, a5)
+    val c7 = a6 + 1
+    select(u >= c7, c7, a6)
   } else if (nAxis <= 2048) {
     floorNonNeg11(u)
   } else {
@@ -61,44 +151,48 @@ def floorNonNegFast(u, nAxis) = {
 }
 
 // 1D C1 quadratic B-spline stencil on physical axis coordinates uCoord in [0, nAxis - 1] (nAxis <= 65536).
+// Kept flat (single call to `floorNonNegFast`) for zero extra VM call-frame overhead.
 // Returns (paddedCenterIdx in [1, nAxis], (uClamped, (weights: Vec3, dWeightsDu: Vec3))).
 def quadBasis1D(uCoord, nAxis) = {
   val maxIdx = nAxis - 1
   val maxF = maxIdx * 1.0
-  val uClamped = uCoord.clamp(0.0, maxF)
+  val uClamped = select(uCoord < 0.0, 0.0, select(uCoord > maxF, maxF, uCoord))
   val iRaw = floorNonNegFast(uClamped + 0.5, nAxis)
   val iNode = select(iRaw > maxIdx, maxIdx, iRaw)
   val s = uClamped - iNode
   val a = 0.5 - s
   val b = 0.5 + s
-  val w = Vec3(0.5 * a.sq, 0.75 - s.sq, 0.5 * b.sq)
-  val dw = Vec3(s - 0.5, -2.0 * s, 0.5 + s)
+  val w = Vec3(0.5 * (a * a), 0.75 - s * s, 0.5 * (b * b))
+  val dw = Vec3(-a, -2.0 * s, b)
   (iNode + 1, (uClamped, (w, dw)))
 }
 
-// Value-only 1D C1 quadratic B-spline stencil (skips derivative weights; adaptive 8/11/16-bit floor).
+// Value-only 1D C1 quadratic B-spline stencil (skips derivative weights; adaptive 4/6/8/11/16-bit floor).
+// Kept flat (single call to `floorNonNegFast`, inline clamp/sq) for minimal VM call-frame overhead.
 // Returns (paddedCenterIdx in [1, nAxis], weights: Vec3).
 def quadBasis1DPhi(uCoord, nAxis) = {
   val maxIdx = nAxis - 1
-  val uClamped = uCoord.clamp(0.0, maxIdx * 1.0)
+  val maxF = maxIdx * 1.0
+  val uClamped = select(uCoord < 0.0, 0.0, select(uCoord > maxF, maxF, uCoord))
   val iRaw = floorNonNegFast(uClamped + 0.5, nAxis)
   val iNode = select(iRaw > maxIdx, maxIdx, iRaw)
   val s = uClamped - iNode
   val a = 0.5 - s
   val b = 0.5 + s
-  (iNode + 1, Vec3(0.5 * a.sq, 0.75 - s.sq, 0.5 * b.sq))
+  (iNode + 1, Vec3(0.5 * (a * a), 0.75 - s * s, 0.5 * (b * b)))
 }
 
 // Value-only 1D C1 quadratic B-spline stencil for grids with nAxis <= 2048 (11-bit floor, faster in raymarching).
 def quadBasis1DPhi11(uCoord, nAxis) = {
   val maxIdx = nAxis - 1
-  val uClamped = uCoord.clamp(0.0, maxIdx * 1.0)
+  val maxF = maxIdx * 1.0
+  val uClamped = select(uCoord < 0.0, 0.0, select(uCoord > maxF, maxF, uCoord))
   val iRaw = floorNonNeg11(uClamped + 0.5)
   val iNode = select(iRaw > maxIdx, maxIdx, iRaw)
   val s = uClamped - iNode
   val a = 0.5 - s
   val b = 0.5 + s
-  (iNode + 1, Vec3(0.5 * a.sq, 0.75 - s.sq, 0.5 * b.sq))
+  (iNode + 1, Vec3(0.5 * (a * a), 0.75 - s * s, 0.5 * (b * b)))
 }
 
 // Value-only mirror & catamaran demihull fold (skips gradient flip signs).
@@ -112,11 +206,23 @@ def sdfFoldAxisPhi(coord, symVal, demi) = {
 
 def sdfFoldBodyPointPhi(bPt, symAxis, symValue, demihullOffset) = {
   if (symAxis == 1) {
-    Vec3(bPt.x, sdfFoldAxisPhi(bPt.y, symValue, demihullOffset), bPt.z)
+    val dOuter = bPt.y - symValue
+    val c1 = select(dOuter < 0.0, symValue - dOuter, bPt.y)
+    val c2 = c1 - demihullOffset
+    val delta = c2 - symValue
+    Vec3(bPt.x, select(delta < 0.0, symValue - delta, c2), bPt.z)
   } else if (symAxis == 0) {
-    Vec3(sdfFoldAxisPhi(bPt.x, symValue, demihullOffset), bPt.y, bPt.z)
+    val dOuter = bPt.x - symValue
+    val c1 = select(dOuter < 0.0, symValue - dOuter, bPt.x)
+    val c2 = c1 - demihullOffset
+    val delta = c2 - symValue
+    Vec3(select(delta < 0.0, symValue - delta, c2), bPt.y, bPt.z)
   } else if (symAxis == 2) {
-    Vec3(bPt.x, bPt.y, sdfFoldAxisPhi(bPt.z, symValue, demihullOffset))
+    val dOuter = bPt.z - symValue
+    val c1 = select(dOuter < 0.0, symValue - dOuter, bPt.z)
+    val c2 = c1 - demihullOffset
+    val delta = c2 - symValue
+    Vec3(bPt.x, bPt.y, select(delta < 0.0, symValue - delta, c2))
   } else {
     bPt
   }
@@ -153,12 +259,15 @@ def sdfFineBoxContainsUBounds(fineBounds, u) = {
 // Cheap fine-box containment test & normalized fine grid coordinates `(inFineBox, Vec3(ux, uy, uz))`
 // using precomputed `fineBounds = sdfFineBoxBounds(fineDims, blockSize)` and `invFineSpacing`.
 def sdfInFineBoxInvBounds(fineBounds, fineOrigin, invFineSpacing, bPt) = {
-  val u = Vec3(
-    (bPt.x - fineOrigin.x) * invFineSpacing.x,
-    (bPt.y - fineOrigin.y) * invFineSpacing.y,
-    (bPt.z - fineOrigin.z) * invFineSpacing.z,
-  )
-  (sdfFineBoxContainsUBounds(fineBounds, u), u)
+  val (dimsOk, (loU, hiU)) = fineBounds
+  val ux = (bPt.x - fineOrigin.x) * invFineSpacing.x
+  val uy = (bPt.y - fineOrigin.y) * invFineSpacing.y
+  val uz = (bPt.z - fineOrigin.z) * invFineSpacing.z
+  val inBox = dimsOk
+    && ux >= loU.x && ux <= hiU.x
+    && uy >= loU.y && uy <= hiU.y
+    && uz >= loU.z && uz <= hiU.z
+  (inBox, Vec3(ux, uy, uz))
 }
 
 // Cheap fine-box containment test & normalized fine grid coordinates `(inFineBox, Vec3(ux, uy, uz))`
@@ -172,18 +281,85 @@ def quadBasis1DFromNode(uClamped, iNode) = {
   val s = uClamped - iNode
   val a = 0.5 - s
   val b = 0.5 + s
-  val w = Vec3(0.5 * a.sq, 0.75 - s.sq, 0.5 * b.sq)
-  val dw = Vec3(s - 0.5, -2.0 * s, 0.5 + s)
+  val w = Vec3(0.5 * (a * a), 0.75 - s * s, 0.5 * (b * b))
+  val dw = Vec3(-a, -2.0 * s, b)
   (w, dw)
+}
+
+// Partition-of-unity 1D B-spline weights `(w: Vec3, dwXZ: Complex(-a, b))` from an already-floored `(iNode, uClamped)`.
+// Exploits `w.x + w.y + w.z == 1` and `dw.x + dw.y + dw.z == 0` so callers skip `-2.0 * s` and `invSpacing` scaling of `dw`.
+def quadBasis1DPouFromNode(uClamped, iNode) = {
+  val s = uClamped - iNode
+  val a = 0.5 - s
+  val b = 0.5 + s
+  (Vec3(0.5 * (a * a), 0.75 - s * s, 0.5 * (b * b)), Complex(-a, b))
+}
+
+// Fast 1D node lookup with hoisted `(maxIdx = nAxis - 1, maxF = maxIdx * 1.0)` (0 per-point float muls, flat).
+def sdfNodeIdxClampedMaxF(uCoord, nAxis, maxIdx, maxF) = {
+  val uClamped = select(uCoord < 0.0, 0.0, select(uCoord > maxF, maxF, uCoord))
+  val iRaw = floorNonNegFast(uClamped + 0.5, nAxis)
+  val iNode = select(iRaw > maxIdx, maxIdx, iRaw)
+  (iNode, uClamped)
 }
 
 // Fast 1D node lookup returning `(iNode in [0, nAxis - 1], uClamped)` so spline weights never re-run `floorNonNegFast`.
 def sdfNodeIdxClampedFast(uCoord, nAxis) = {
   val maxIdx = nAxis - 1
-  val uClamped = uCoord.clamp(0.0, maxIdx * 1.0)
+  val maxF = maxIdx * 1.0
+  val uClamped = select(uCoord < 0.0, 0.0, select(uCoord > maxF, maxF, uCoord))
   val iRaw = floorNonNegFast(uClamped + 0.5, nAxis)
   val iNode = select(iRaw > maxIdx, maxIdx, iRaw)
   (iNode, uClamped)
+}
+
+// Value-only 1D stencil using hoisted `(maxIdx, maxF)` (returns `(iNode in [0, maxIdx], weights: Vec3)`, flat).
+def quadBasis1DPhiMaxF(uCoord, nAxis, maxIdx, maxF) = {
+  val uClamped = select(uCoord < 0.0, 0.0, select(uCoord > maxF, maxF, uCoord))
+  val iRaw = floorNonNegFast(uClamped + 0.5, nAxis)
+  val iNode = select(iRaw > maxIdx, maxIdx, iRaw)
+  val s = uClamped - iNode
+  val a = 0.5 - s
+  val b = 0.5 + s
+  (iNode, Vec3(0.5 * (a * a), 0.75 - s * s, 0.5 * (b * b)))
+}
+
+// 3D partition-of-unity node indices, clamped coords, weights, and `dwXZ` from hoisted `(maxIdx, maxF, invSp)`.
+// Flattened so each 3D lookup executes only 1 frame + 3 `floorNonNegFast` calls (down from 10+ frames).
+def sdfBrickPouBasis3D(dims, maxIdx, maxF, origin, invSp, bPt) = {
+  val (nx, ny, nz) = dims
+  val (mx, my, mz) = maxIdx
+  val ux = (bPt.x - origin.x) * invSp.x
+  val uxC = select(ux < 0.0, 0.0, select(ux > maxF.x, maxF.x, ux))
+  val ixRaw = floorNonNegFast(uxC + 0.5, nx)
+  val nix = select(ixRaw > mx, mx, ixRaw)
+  val sx = uxC - nix
+  val ax = 0.5 - sx
+  val bxR = 0.5 + sx
+  val bx = Vec3(0.5 * (ax * ax), 0.75 - sx * sx, 0.5 * (bxR * bxR))
+  val dbxXZ = Complex(-ax, bxR)
+
+  val uy = (bPt.y - origin.y) * invSp.y
+  val uyC = select(uy < 0.0, 0.0, select(uy > maxF.y, maxF.y, uy))
+  val iyRaw = floorNonNegFast(uyC + 0.5, ny)
+  val niy = select(iyRaw > my, my, iyRaw)
+  val sy = uyC - niy
+  val ay = 0.5 - sy
+  val byR = 0.5 + sy
+  val by = Vec3(0.5 * (ay * ay), 0.75 - sy * sy, 0.5 * (byR * byR))
+  val dbyXZ = Complex(-ay, byR)
+
+  val uz = (bPt.z - origin.z) * invSp.z
+  val uzC = select(uz < 0.0, 0.0, select(uz > maxF.z, maxF.z, uz))
+  val izRaw = floorNonNegFast(uzC + 0.5, nz)
+  val niz = select(izRaw > mz, mz, izRaw)
+  val sz = uzC - niz
+  val az = 0.5 - sz
+  val bzR = 0.5 + sz
+  val bz = Vec3(0.5 * (az * az), 0.75 - sz * sz, 0.5 * (bzR * bzR))
+  val dbzXZ = Complex(-az, bzR)
+
+  ((nix, niy, niz), (Vec3(uxC, uyC, uzC), ((bx, by, bz), (dbxXZ, dbyXZ, dbzXZ))))
 }
 
 def sdfBrickPrepFromNodesInv(invSpacing, nix, uxC, niy, uyC, niz, uzC, rotT, dw, bPt, symFlips, activeFlip12) = {
@@ -230,20 +406,81 @@ def sdfEvalPhiCoreFromArr27(wx, wy, wz, c27) = {
   wx.x * s0 + wx.y * s1 + wx.z * s2
 }
 
+// Precomputes loop-invariant upper corner `origin + (dims - 1) * spacing` of a brick's physical AABB.
+def sdfBrickMaxBox(dims, origin, spacing) = {
+  val (nx, ny, nz) = dims
+  Vec3(
+    origin.x + (nx - 1) * spacing.x,
+    origin.y + (ny - 1) * spacing.y,
+    origin.z + (nz - 1) * spacing.z,
+  )
+}
+
+// Returns `(ext, Vec3(ex, ey, ez))` where `ext = ||(ex, ey, ez)||` outside `[origin, maxBox]` (0 inside, skipping `sqrt`).
+def sdfAabbDistVecBox(origin, maxBox, bPt) = {
+  val ex = bPt.x - select(bPt.x < origin.x, origin.x, select(bPt.x > maxBox.x, maxBox.x, bPt.x))
+  val ey = bPt.y - select(bPt.y < origin.y, origin.y, select(bPt.y > maxBox.y, maxBox.y, bPt.y))
+  val ez = bPt.z - select(bPt.z < origin.z, origin.z, select(bPt.z > maxBox.z, maxBox.z, bPt.z))
+  val ext2 = ex * ex + ey * ey + ez * ez
+  val ext = if (ext2 > 0.0) { ext2.sqrt } else { 0.0 }
+  (ext, Vec3(ex, ey, ez))
+}
+
+// Exact unsigned Euclidean distance from folded point `bPt` to `[origin, maxBox]` (0 inside, skipping `sqrt`, flat).
+def sdfAabbDistBox(origin, maxBox, bPt) = {
+  val ex = bPt.x - select(bPt.x < origin.x, origin.x, select(bPt.x > maxBox.x, maxBox.x, bPt.x))
+  val ey = bPt.y - select(bPt.y < origin.y, origin.y, select(bPt.y > maxBox.y, maxBox.y, bPt.y))
+  val ez = bPt.z - select(bPt.z < origin.z, origin.z, select(bPt.z > maxBox.z, maxBox.z, bPt.z))
+  val ext2 = ex * ex + ey * ey + ez * ez
+  if (ext2 > 0.0) { ext2.sqrt } else { 0.0 }
+}
+
+// Kept flat (0 nested helper calls) for direct callers like `seakeeping.lay`.
 def sdfAabbDistFolded(dims, origin, spacing, bPt) = {
   val (nx, ny, nz) = dims
   val maxX = origin.x + (nx - 1) * spacing.x
   val maxY = origin.y + (ny - 1) * spacing.y
   val maxZ = origin.z + (nz - 1) * spacing.z
-  val ex = sdfAxisOvershoot(bPt.x, origin.x, maxX)
-  val ey = sdfAxisOvershoot(bPt.y, origin.y, maxY)
-  val ez = sdfAxisOvershoot(bPt.z, origin.z, maxZ)
-  val ext2 = ex.sq + ey.sq + ez.sq
+  val ex = bPt.x - select(bPt.x < origin.x, origin.x, select(bPt.x > maxX, maxX, bPt.x))
+  val ey = bPt.y - select(bPt.y < origin.y, origin.y, select(bPt.y > maxY, maxY, bPt.y))
+  val ez = bPt.z - select(bPt.z < origin.z, origin.z, select(bPt.z > maxZ, maxZ, bPt.z))
+  val ext2 = ex * ex + ey * ey + ez * ez
   if (ext2 > 0.0) { ext2.sqrt } else { 0.0 }
 }
 
 def sdfEvalPhiFromArr27(dims, origin, spacing, bPt, wx, wy, wz, c27) = {
   sdfEvalPhiCoreFromArr27(wx, wy, wz, c27) + sdfAabbDistFolded(dims, origin, spacing, bPt)
+}
+
+// Body-point symmetry fold returning `(bPtFolded, (negOuter, negInner))` (flat, 0 float sign multiplies).
+def sdfFoldBodyPointBools(bPt, symAxis, symValue, demihullOffset) = {
+  if (symAxis == 1) {
+    val dOuter = bPt.y - symValue
+    val negOuter = dOuter < 0.0
+    val c1 = select(negOuter, symValue - dOuter, bPt.y)
+    val c2 = c1 - demihullOffset
+    val delta = c2 - symValue
+    val negInner = delta < 0.0
+    (Vec3(bPt.x, select(negInner, symValue - delta, c2), bPt.z), (negOuter, negInner))
+  } else if (symAxis == 0) {
+    val dOuter = bPt.x - symValue
+    val negOuter = dOuter < 0.0
+    val c1 = select(negOuter, symValue - dOuter, bPt.x)
+    val c2 = c1 - demihullOffset
+    val delta = c2 - symValue
+    val negInner = delta < 0.0
+    (Vec3(select(negInner, symValue - delta, c2), bPt.y, bPt.z), (negOuter, negInner))
+  } else if (symAxis == 2) {
+    val dOuter = bPt.z - symValue
+    val negOuter = dOuter < 0.0
+    val c1 = select(negOuter, symValue - dOuter, bPt.z)
+    val c2 = c1 - demihullOffset
+    val delta = c2 - symValue
+    val negInner = delta < 0.0
+    (Vec3(bPt.x, bPt.y, select(negInner, symValue - delta, c2)), (negOuter, negInner))
+  } else {
+    (bPt, (false, false))
+  }
 }
 
 // Single-axis mirror & catamaran demihull fold matching `network-surface/src/sdf.ts`.
@@ -279,7 +516,7 @@ def sdfFoldBodyPointFull(bPt, symAxis, symValue, demihullOffset) = {
 
 // Signed overshoot outside [lo, hi] (0 inside).
 def sdfAxisOvershoot(v, lo, hi) = {
-  select(v < lo, v - lo, select(v > hi, v - hi, 0.0))
+  v - select(v < lo, lo, select(v > hi, hi, v))
 }
 
 // Prepares `BrickPrep` from an already-folded body point `bPt` using precomputed `invSpacing` (0 per-point divisions).
@@ -351,6 +588,177 @@ def sdfBrickPrep(dims, symAxis, geomT, poseT, worldPt) = {
   sdfBrickPrepFolded(dims, origin, spacing, rotT, dw, bPt, symFlips, activeFlip12)
 }
 
+// Partition-of-unity 2D yz-slice contraction directly from 9 stencil values (flat: 0 nested calls, zero `Arr[T, 27]`).
+def sdfEvalPouSlice9(by, dbyXZ, bz, dbzXZ, c00, c01, c02, c10, c11, c12, c20, c21, c22) = {
+  val d00 = c00 - c01
+  val d02 = c02 - c01
+  val z0r = c01 + bz.x * d00 + bz.z * d02
+  val z0i = dbzXZ.re * d00 + dbzXZ.im * d02
+
+  val d10 = c10 - c11
+  val d12 = c12 - c11
+  val z1r = c11 + bz.x * d10 + bz.z * d12
+  val z1i = dbzXZ.re * d10 + dbzXZ.im * d12
+
+  val d20 = c20 - c21
+  val d22 = c22 - c21
+  val z2r = c21 + bz.x * d20 + bz.z * d22
+  val z2i = dbzXZ.re * d20 + dbzXZ.im * d22
+
+  val r0 = z0r - z1r
+  val r2 = z2r - z1r
+  Vec3(
+    z1r + by.x * r0 + by.z * r2,
+    dbyXZ.re * r0 + dbyXZ.im * r2,
+    by.x * z0i + by.y * z1i + by.z * z2i,
+  )
+}
+
+// Evaluates `(phi, gradWorld)` from partition-of-unity slices `(s0, s1, s2)` with precomputed `(ext, eVec)`,
+// scaling the 3 gradient components ONCE by `invSp` and applying boolean symmetry flip inline with 0 extra muls.
+def sdfEvalFromPouSlicesExt(ext, eVec, invSp, symAxis, flipNeg, rot, bx, dbxXZ, s0, s1, s2) = {
+  val r0 = s0.x - s1.x
+  val r2 = s2.x - s1.x
+  val phiIn = s1.x + bx.x * r0 + bx.z * r2
+  val gbxIn = (dbxXZ.re * r0 + dbxXZ.im * r2) * invSp.x
+  val gbyIn = (bx.x * s0.y + bx.y * s1.y + bx.z * s2.y) * invSp.y
+  val gbzIn = (bx.x * s0.z + bx.y * s1.z + bx.z * s2.z) * invSp.z
+
+  val (phi, gFold) = if (ext > 0.0) {
+    val invExt = 1.0 / ext
+    (
+      phiIn + ext,
+      Vec3(
+        select(eVec.x != 0.0, eVec.x * invExt, gbxIn),
+        select(eVec.y != 0.0, eVec.y * invExt, gbyIn),
+        select(eVec.z != 0.0, eVec.z * invExt, gbzIn),
+      ),
+    )
+  } else {
+    (phiIn, Vec3(gbxIn, gbyIn, gbzIn))
+  }
+  val gBody = if (symAxis == 1) {
+    Vec3(gFold.x, select(flipNeg, -gFold.y, gFold.y), gFold.z)
+  } else if (symAxis == 0) {
+    Vec3(select(flipNeg, -gFold.x, gFold.x), gFold.y, gFold.z)
+  } else if (symAxis == 2) {
+    Vec3(gFold.x, gFold.y, select(flipNeg, -gFold.z, gFold.z))
+  } else {
+    gFold
+  }
+  (phi, rot.mulVec(gBody))
+}
+
+def sdfEvalFromPouSlicesBox(origin, maxBox, bPt, invSp, symAxis, flipNeg, rot, bx, dbxXZ, s0, s1, s2) = {
+  val r0 = s0.x - s1.x
+  val r2 = s2.x - s1.x
+  val phiIn = s1.x + bx.x * r0 + bx.z * r2
+  val gbxIn = (dbxXZ.re * r0 + dbxXZ.im * r2) * invSp.x
+  val gbyIn = (bx.x * s0.y + bx.y * s1.y + bx.z * s2.y) * invSp.y
+  val gbzIn = (bx.x * s0.z + bx.y * s1.z + bx.z * s2.z) * invSp.z
+
+  val ex = bPt.x - select(bPt.x < origin.x, origin.x, select(bPt.x > maxBox.x, maxBox.x, bPt.x))
+  val ey = bPt.y - select(bPt.y < origin.y, origin.y, select(bPt.y > maxBox.y, maxBox.y, bPt.y))
+  val ez = bPt.z - select(bPt.z < origin.z, origin.z, select(bPt.z > maxBox.z, maxBox.z, bPt.z))
+  val ext2 = ex * ex + ey * ey + ez * ez
+  val (phi, gFold) = if (ext2 > 0.0) {
+    val ext = ext2.sqrt
+    val invExt = 1.0 / ext
+    (
+      phiIn + ext,
+      Vec3(
+        select(ex != 0.0, ex * invExt, gbxIn),
+        select(ey != 0.0, ey * invExt, gbyIn),
+        select(ez != 0.0, ez * invExt, gbzIn),
+      ),
+    )
+  } else {
+    (phiIn, Vec3(gbxIn, gbyIn, gbzIn))
+  }
+  val gBody = if (symAxis == 1) {
+    Vec3(gFold.x, select(flipNeg, -gFold.y, gFold.y), gFold.z)
+  } else if (symAxis == 0) {
+    Vec3(select(flipNeg, -gFold.x, gFold.x), gFold.y, gFold.z)
+  } else if (symAxis == 2) {
+    Vec3(gFold.x, gFold.y, select(flipNeg, -gFold.z, gFold.z))
+  } else {
+    gFold
+  }
+  (phi, rot.mulVec(gBody))
+}
+
+// Analytical pullback from partition-of-unity slices `(s0, s1, s2)` with boolean fold flags, hoisted `maxBox`/`rot`,
+// single `invSp` gradient scaling, and interior `sqrt`+division bypass (flattened for zero nested VM frames).
+def sdfBwdFromPouSlicesBox(origin, maxBox, bPt, invSp, symAxis, negOuter, negInner, rot, quat, dw, uClamped, bx, dbxXZ, s0, s1, s2, dPhi) = {
+  val gbxIn = (dbxXZ.re * (s0.x - s1.x) + dbxXZ.im * (s2.x - s1.x)) * invSp.x
+  val gbyIn = (bx.x * s0.y + bx.y * s1.y + bx.z * s2.y) * invSp.y
+  val gbzIn = (bx.x * s0.z + bx.y * s1.z + bx.z * s2.z) * invSp.z
+
+  val ex = bPt.x - select(bPt.x < origin.x, origin.x, select(bPt.x > maxBox.x, maxBox.x, bPt.x))
+  val ey = bPt.y - select(bPt.y < origin.y, origin.y, select(bPt.y > maxBox.y, maxBox.y, bPt.y))
+  val ez = bPt.z - select(bPt.z < origin.z, origin.z, select(bPt.z > maxBox.z, maxBox.z, bPt.z))
+  val ext2 = ex * ex + ey * ey + ez * ez
+  val gFold = if (ext2 > 0.0) {
+    val invExt = 1.0 / ext2.sqrt
+    Vec3(
+      select(ex != 0.0, ex * invExt, gbxIn),
+      select(ey != 0.0, ey * invExt, gbyIn),
+      select(ez != 0.0, ez * invExt, gbzIn),
+    )
+  } else {
+    Vec3(gbxIn, gbyIn, gbzIn)
+  }
+
+  val gFoldScaled = gFold * dPhi
+  val dOrigin = -gFoldScaled
+  val dSpacing = Vec3(-gFoldScaled.x * uClamped.x, -gFoldScaled.y * uClamped.y, -gFoldScaled.z * uClamped.z)
+
+  val (dSymValue, dDemi) = if (symAxis == 0 || symAxis == 1 || symAxis == 2) {
+    val dCoordOut = select(symAxis == 0, gFoldScaled.x, select(symAxis == 1, gFoldScaled.y, gFoldScaled.z))
+    val dCoord2 = select(negInner, -dCoordOut, dCoordOut)
+    val dSymInner = select(negInner, 2.0 * dCoordOut, 0.0)
+    val dSymOuter = select(negOuter, 2.0 * dCoord2, 0.0)
+    (dSymInner + dSymOuter, -dCoord2)
+  } else {
+    (0.0, 0.0)
+  }
+
+  val flipNeg = negOuter != negInner
+  val gB = if (symAxis == 1) {
+    Vec3(gFoldScaled.x, select(flipNeg, -gFoldScaled.y, gFoldScaled.y), gFoldScaled.z)
+  } else if (symAxis == 0) {
+    Vec3(select(flipNeg, -gFoldScaled.x, gFoldScaled.x), gFoldScaled.y, gFoldScaled.z)
+  } else if (symAxis == 2) {
+    Vec3(gFoldScaled.x, gFoldScaled.y, select(flipNeg, -gFoldScaled.z, gFoldScaled.z))
+  } else {
+    gFoldScaled
+  }
+  val dWorldPt = rot.mulVec(gB)
+  val dCg = -dWorldPt
+  val dPivot = gB
+
+  val qw = quat.wx.re
+  val qx = quat.wx.im
+  val qy = quat.yz.re
+  val qz = quat.yz.im
+  val m00 = gB.x * dw.x
+  val m01 = gB.x * dw.y
+  val m02 = gB.x * dw.z
+  val m10 = gB.y * dw.x
+  val m11 = gB.y * dw.y
+  val m12 = gB.y * dw.z
+  val m20 = gB.z * dw.x
+  val m21 = gB.z * dw.y
+  val m22 = gB.z * dw.z
+
+  val dqw = 2.0 * ((m12 - m21) * qx + (m20 - m02) * qy + (m01 - m10) * qz)
+  val dqx = 2.0 * ((m12 - m21) * qw - 2.0 * (m11 + m22) * qx + (m01 + m10) * qy + (m02 + m20) * qz)
+  val dqy = 2.0 * ((m20 - m02) * qw + (m01 + m10) * qx - 2.0 * (m00 + m22) * qy + (m12 + m21) * qz)
+  val dqz = 2.0 * ((m01 - m10) * qw + (m02 + m20) * qx + (m12 + m21) * qy - 2.0 * (m00 + m11) * qz)
+
+  (dWorldPt, ((dOrigin, (dSpacing, dSymValue)), ((dCg, dPivot), (Quat2x2(Complex(dqw, dqx), Complex(dqy, dqz)), dDemi))))
+}
+
 // 1D z-pencil evaluation from 27-element local stencil `c27` (indexed `da*9 + db*3 + dc`).
 def sdfEvalZLineArr(wz, dwz, c27, base) = {
   val c0 = c27(base)
@@ -363,21 +771,34 @@ def sdfEvalZLineArr(wz, dwz, c27, base) = {
 }
 
 def sdfEvalYZSliceArr(wy, dwy, wz, dwz, c27, sliceBase) = {
-  val z0 = sdfEvalZLineArr(wz, dwz, c27, sliceBase)
-  val z1 = sdfEvalZLineArr(wz, dwz, c27, sliceBase + 3)
-  val z2 = sdfEvalZLineArr(wz, dwz, c27, sliceBase + 6)
+  val c00 = c27(sliceBase)
+  val c01 = c27(sliceBase + 1)
+  val c02 = c27(sliceBase + 2)
+  val z0r = wz.x * c00 + wz.y * c01 + wz.z * c02
+  val z0i = dwz.x * c00 + dwz.y * c01 + dwz.z * c02
+
+  val c10 = c27(sliceBase + 3)
+  val c11 = c27(sliceBase + 4)
+  val c12 = c27(sliceBase + 5)
+  val z1r = wz.x * c10 + wz.y * c11 + wz.z * c12
+  val z1i = dwz.x * c10 + dwz.y * c11 + dwz.z * c12
+
+  val c20 = c27(sliceBase + 6)
+  val c21 = c27(sliceBase + 7)
+  val c22 = c27(sliceBase + 8)
+  val z2r = wz.x * c20 + wz.y * c21 + wz.z * c22
+  val z2i = dwz.x * c20 + dwz.y * c21 + dwz.z * c22
+
   Vec3(
-    wy.x * z0.re + wy.y * z1.re + wy.z * z2.re,
-    dwy.x * z0.re + dwy.y * z1.re + dwy.z * z2.re,
-    wy.x * z0.im + wy.y * z1.im + wy.z * z2.im,
+    wy.x * z0r + wy.y * z1r + wy.z * z2r,
+    dwy.x * z0r + dwy.y * z1r + dwy.z * z2r,
+    wy.x * z0i + wy.y * z1i + wy.z * z2i,
   )
 }
 
-// Evaluates C1 quadratic B-spline SDF `(phi, gradWorld)` from prepared stencil and local `c27: Arr[T, 27]`.
-def sdfEvalFromArr27(dims, geomT, prep, c27) = {
-  val (nx, ny, nz) = dims
-  val (origin, (spacing, _)) = geomT
-
+// Evaluates C1 quadratic B-spline SDF `(phi, gradWorld)` from prepared stencil, local `c27: Arr[T, 27]`,
+// and hoisted `maxBox` (skips `sqrt` + division on interior points).
+def sdfEvalFromArr27Box(origin, maxBox, prep, c27) = {
   val s0 = sdfEvalYZSliceArr(prep.by, prep.dby, prep.bz, prep.dbz, c27, 0)
   val s1 = sdfEvalYZSliceArr(prep.by, prep.dby, prep.bz, prep.dbz, c27, 9)
   val s2 = sdfEvalYZSliceArr(prep.by, prep.dby, prep.bz, prep.dbz, c27, 18)
@@ -387,28 +808,28 @@ def sdfEvalFromArr27(dims, geomT, prep, c27) = {
   val gbyIn = prep.bx.x * s0.y + prep.bx.y * s1.y + prep.bx.z * s2.y
   val gbzIn = prep.bx.x * s0.z + prep.bx.y * s1.z + prep.bx.z * s2.z
 
-  // Additive AABB exterior extension outside `[origin, origin + (n - 1) * spacing]` (`phi = phiIn + ext`).
+  // Additive AABB exterior extension outside `[origin, maxBox]` (`phi = phiIn + ext`).
   // Matches `network-surface/src/sdf.ts` ("Option A"): by the triangle inequality, `phiIn + ext` is an UPPER
   // bound on true Euclidean distance (up to `sqrt(2) ~= 1.414x` worst-case, `~1.22x` on typical hulls), not a
   // conservative lower bound; sphere-tracing callers must use a step factor `<= 0.80` (with backtracking) or `<= 0.707`.
-  val maxX = origin.x + (nx - 1) * spacing.x
-  val maxY = origin.y + (ny - 1) * spacing.y
-  val maxZ = origin.z + (nz - 1) * spacing.z
-  val ex = sdfAxisOvershoot(prep.bPt.x, origin.x, maxX)
-  val ey = sdfAxisOvershoot(prep.bPt.y, origin.y, maxY)
-  val ez = sdfAxisOvershoot(prep.bPt.z, origin.z, maxZ)
-  val ext2 = ex.sq + ey.sq + ez.sq
-  val hasExt = ext2 > 0.0
-  val extSafe = select(hasExt, ext2, 1.0).sqrt
-  val ext = select(hasExt, extSafe, 0.0)
-  val invExt = select(hasExt, 1.0 / extSafe, 0.0)
-
-  val phi = phiIn + ext
-  val gFold = Vec3(
-    select(ex != 0.0, ex * invExt, gbxIn),
-    select(ey != 0.0, ey * invExt, gbyIn),
-    select(ez != 0.0, ez * invExt, gbzIn),
-  )
+  val ex = prep.bPt.x - select(prep.bPt.x < origin.x, origin.x, select(prep.bPt.x > maxBox.x, maxBox.x, prep.bPt.x))
+  val ey = prep.bPt.y - select(prep.bPt.y < origin.y, origin.y, select(prep.bPt.y > maxBox.y, maxBox.y, prep.bPt.y))
+  val ez = prep.bPt.z - select(prep.bPt.z < origin.z, origin.z, select(prep.bPt.z > maxBox.z, maxBox.z, prep.bPt.z))
+  val ext2 = ex * ex + ey * ey + ez * ez
+  val (phi, gFold) = if (ext2 > 0.0) {
+    val ext = ext2.sqrt
+    val invExt = 1.0 / ext
+    (
+      phiIn + ext,
+      Vec3(
+        select(ex != 0.0, ex * invExt, gbxIn),
+        select(ey != 0.0, ey * invExt, gbyIn),
+        select(ez != 0.0, ez * invExt, gbzIn),
+      ),
+    )
+  } else {
+    (phiIn, Vec3(gbxIn, gbyIn, gbzIn))
+  }
   val gBody = Vec3(
     gFold.x * prep.symFlips.x,
     gFold.y * prep.symFlips.y,
@@ -418,14 +839,21 @@ def sdfEvalFromArr27(dims, geomT, prep, c27) = {
   (phi, gradWorld)
 }
 
-// Analytical pullback of scalar `dPhi` through `sdfEvalFromArr27(...)._1` wrt `(worldPt, geomT, poseT)`.
-// Returns `(dWorldPt, ((dOrigin, (dSpacing, dSymValue)), ((dCg, dPivot), (dQuat, dDemi))))`.
-def sdfBwdFromArr27(dims, symAxis, geomT, poseT, prep, c27, dPhi) = {
+// Evaluates C1 quadratic B-spline SDF `(phi, gradWorld)` from prepared stencil and local `c27: Arr[T, 27]`.
+def sdfEvalFromArr27(dims, geomT, prep, c27) = {
   val (nx, ny, nz) = dims
-  val origin = geomT._1
-  val spacing = geomT._2._1
-  val quat = poseT._2._1
+  val (origin, (spacing, _)) = geomT
+  val maxBox = Vec3(
+    origin.x + (nx - 1) * spacing.x,
+    origin.y + (ny - 1) * spacing.y,
+    origin.z + (nz - 1) * spacing.z,
+  )
+  sdfEvalFromArr27Box(origin, maxBox, prep, c27)
+}
 
+// Analytical pullback of scalar `dPhi` through `sdfEvalFromArr27Box(...)._1` wrt `(worldPt, geomT, poseT)`.
+// Skips `sqrt` + division on interior points and symmetry cotangent work when `symAxis < 0`.
+def sdfBwdFromArr27Box(origin, maxBox, symAxis, quat, prep, c27, dPhi) = {
   val s0 = sdfEvalYZSliceArr(prep.by, prep.dby, prep.bz, prep.dbz, c27, 0)
   val s1 = sdfEvalYZSliceArr(prep.by, prep.dby, prep.bz, prep.dbz, c27, 9)
   val s2 = sdfEvalYZSliceArr(prep.by, prep.dby, prep.bz, prep.dbz, c27, 18)
@@ -434,35 +862,36 @@ def sdfBwdFromArr27(dims, symAxis, geomT, poseT, prep, c27, dPhi) = {
   val gbyIn = prep.bx.x * s0.y + prep.bx.y * s1.y + prep.bx.z * s2.y
   val gbzIn = prep.bx.x * s0.z + prep.bx.y * s1.z + prep.bx.z * s2.z
 
-  val maxX = origin.x + (nx - 1) * spacing.x
-  val maxY = origin.y + (ny - 1) * spacing.y
-  val maxZ = origin.z + (nz - 1) * spacing.z
-  val ex = sdfAxisOvershoot(prep.bPt.x, origin.x, maxX)
-  val ey = sdfAxisOvershoot(prep.bPt.y, origin.y, maxY)
-  val ez = sdfAxisOvershoot(prep.bPt.z, origin.z, maxZ)
-  val ext2 = ex.sq + ey.sq + ez.sq
-  val hasExt = ext2 > 0.0
-  val invExt = select(hasExt, 1.0 / select(hasExt, ext2, 1.0).sqrt, 0.0)
-
-  val gFold = Vec3(
-    select(ex != 0.0, ex * invExt, gbxIn),
-    select(ey != 0.0, ey * invExt, gbyIn),
-    select(ez != 0.0, ez * invExt, gbzIn),
-  )
+  val ex = prep.bPt.x - select(prep.bPt.x < origin.x, origin.x, select(prep.bPt.x > maxBox.x, maxBox.x, prep.bPt.x))
+  val ey = prep.bPt.y - select(prep.bPt.y < origin.y, origin.y, select(prep.bPt.y > maxBox.y, maxBox.y, prep.bPt.y))
+  val ez = prep.bPt.z - select(prep.bPt.z < origin.z, origin.z, select(prep.bPt.z > maxBox.z, maxBox.z, prep.bPt.z))
+  val ext2 = ex * ex + ey * ey + ez * ez
+  val gFold = if (ext2 > 0.0) {
+    val invExt = 1.0 / ext2.sqrt
+    Vec3(
+      select(ex != 0.0, ex * invExt, gbxIn),
+      select(ey != 0.0, ey * invExt, gbyIn),
+      select(ez != 0.0, ez * invExt, gbzIn),
+    )
+  } else {
+    Vec3(gbxIn, gbyIn, gbzIn)
+  }
 
   // Geometry cotangents: d(phi)/d(origin) = -gFold, d(phi)/d(spacing_a) = -gFold_a * uClamped_a.
   val dOrigin = -gFold * dPhi
   val dSpacing = Vec3(-gFold.x * prep.uClamped.x, -gFold.y * prep.uClamped.y, -gFold.z * prep.uClamped.z) * dPhi
 
   // Symmetry & catamaran fold cotangents (symValue, demihullOffset).
-  val hasSym = symAxis == 0 || symAxis == 1 || symAxis == 2
-  val gFoldSym = select(symAxis == 0, gFold.x, select(symAxis == 1, gFold.y, gFold.z))
-  val dCoordOut = select(hasSym, gFoldSym * dPhi, 0.0)
-  val dCoord2 = prep.flip2 * dCoordOut
-  val dDemi = -dCoord2
-  val dSymInner = select(prep.flip2 < 0.0, 2.0 * dCoordOut, 0.0)
-  val dSymOuter = select(prep.flip1 < 0.0, 2.0 * dCoord2, 0.0)
-  val dSymValue = dSymInner + dSymOuter
+  val (dSymValue, dDemi) = if (symAxis == 0 || symAxis == 1 || symAxis == 2) {
+    val gFoldSym = select(symAxis == 0, gFold.x, select(symAxis == 1, gFold.y, gFold.z))
+    val dCoordOut = gFoldSym * dPhi
+    val dCoord2 = prep.flip2 * dCoordOut
+    val dSymInner = select(prep.flip2 < 0.0, 2.0 * dCoordOut, 0.0)
+    val dSymOuter = select(prep.flip1 < 0.0, 2.0 * dCoord2, 0.0)
+    (dSymInner + dSymOuter, -dCoord2)
+  } else {
+    (0.0, 0.0)
+  }
 
   // Rigid-body pose cotangents: bRaw = pivot + R^T(q) * (worldPt - cg).
   val gB = Vec3(gFold.x * prep.symFlips.x, gFold.y * prep.symFlips.y, gFold.z * prep.symFlips.z) * dPhi
@@ -493,6 +922,21 @@ def sdfBwdFromArr27(dims, symAxis, geomT, poseT, prep, c27, dPhi) = {
   (dWorldPt, ((dOrigin, (dSpacing, dSymValue)), ((dCg, dPivot), (Quat2x2(Complex(dqw, dqx), Complex(dqy, dqz)), dDemi))))
 }
 
+// Analytical pullback of scalar `dPhi` through `sdfEvalFromArr27(...)._1` wrt `(worldPt, geomT, poseT)`.
+// Returns `(dWorldPt, ((dOrigin, (dSpacing, dSymValue)), ((dCg, dPivot), (dQuat, dDemi))))`.
+def sdfBwdFromArr27(dims, symAxis, geomT, poseT, prep, c27, dPhi) = {
+  val (nx, ny, nz) = dims
+  val origin = geomT._1
+  val spacing = geomT._2._1
+  val quat = poseT._2._1
+  val maxBox = Vec3(
+    origin.x + (nx - 1) * spacing.x,
+    origin.y + (ny - 1) * spacing.y,
+    origin.z + (nz - 1) * spacing.z,
+  )
+  sdfBwdFromArr27Box(origin, maxBox, symAxis, quat, prep, c27, dPhi)
+}
+
 // Contribution of one query point's stencil + `dPhi` to padded atlas index `k` (brick starts at `atlasOffset`).
 def sdfBrickCoeffContribOff(k, atlasOffset, dims, ix, iy, iz, wx, wy, wz, dPhi) = {
   val (nx, ny, nz) = dims
@@ -520,6 +964,11 @@ def sdfBrickCoeffContrib(k, dims, ix, iy, iz, wx, wy, wz, dPhi) = {
 }
 
 // C1 cubic smoothstep cut-cell solid volume fraction chi in [0, 1] matching `seakeeping.lam` & `sdf.ts`.
+def sdfSmoothstepChiInv(phi, inv2Eps) = {
+  val sig = (0.5 - phi * inv2Eps).clamp01
+  sig.sq * (3.0 - 2.0 * sig)
+}
+
 def sdfSmoothstepChi(phi, epsSdf) = {
   val sig = (0.5 - phi / (2.0 * epsSdf)).clamp01
   sig.sq * (3.0 - 2.0 * sig)
