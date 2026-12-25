@@ -328,40 +328,41 @@ def hwMgCoarsenTrilinearCore[T: Float, NF, NC](
   }.toBuf
 }
 
-// Fused initial Red(from 0) -> Black Gauss-Seidel sweep on a right-sized `HwMgLevel[T, N]` in 1 dispatch.
+// Initial Red(from 0) -> Black Gauss-Seidel sweep on a right-sized `HwMgLevel[T, N]` using `shift3d`.
 // Uses pre-encoded `actSign` (+1=active Red, -1=active Black, 0=inactive) and boundary-zeroed conductances
-// for ZERO integer divisions and zero work on inactive nodes/faces.
+// for ZERO integer divisions, ZERO random buffer indexing, and coalesced stencil reads.
 def hwMgRbInitRedBlack[T: Float, N](
   lvl: HwMgLevel[T, N],
   r:   Buf[T, N],
 ): Buf[T, N] = {
   val (dims, ((cX, cY, cZ), (invD, _, actSign))) = lvl
-  val (_, ny, nz) = dims
-  val nyz = ny * nz
   val zeroT: T = 0.0
-  (0 until N).map { idx =>
-    val aSgn = actSign(idx)
-    if (aSgn > 0.5) {
-      r(idx) * invD(idx)
-    } else if (aSgn < -0.5) {
-      val bx = cX(idx)
-      val by = cY(idx)
-      val bz = cZ(idx)
-      val zxm = if (bx.re != zeroT) { val ni = idx - nyz; r(ni) * invD(ni) } else { zeroT }
-      val zxp = if (bx.im != zeroT) { val ni = idx + nyz; r(ni) * invD(ni) } else { zeroT }
-      val zym = if (by.re != zeroT) { val ni = idx - nz; r(ni) * invD(ni) } else { zeroT }
-      val zyp = if (by.im != zeroT) { val ni = idx + nz; r(ni) * invD(ni) } else { zeroT }
-      val zzm = if (bz.re != zeroT) { val ni = idx - 1; r(ni) * invD(ni) } else { zeroT }
-      val zzp = if (bz.im != zeroT) { val ni = idx + 1; r(ni) * invD(ni) } else { zeroT }
-      val off = bx.re * zxm + bx.im * zxp + by.re * zym + by.im * zyp + bz.re * zzm + bz.im * zzp
-      (r(idx) + off) * invD(idx)
-    } else {
-      zeroT
-    }
+  val z0 = r.view.zip(invD.view.zip(actSign.view)).map { (rv, ia) =>
+    val (id, aSgn) = ia
+    if (aSgn > 0.5) { rv * id } else { zeroT }
   }.toBuf
+  val zXm = z0.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val zXp = z0.view.shift3d(dims, (1, 0, 0), Halo.Zero)
+  val zYm = z0.view.shift3d(dims, (0, -1, 0), Halo.Zero)
+  val zYp = z0.view.shift3d(dims, (0, 1, 0), Halo.Zero)
+  val zZm = z0.view.shift3d(dims, (0, 0, -1), Halo.Zero)
+  val zZp = z0.view.shift3d(dims, (0, 0, 1), Halo.Zero)
+  z0.view.zip(r.view).zip(invD.view.zip(actSign.view))
+    .zip(cX.view.zip(cY.view).zip(cZ.view))
+    .zip(zXm.zip(zXp).zip(zYm.zip(zYp)).zip(zZm.zip(zZp)))
+    .map { (left, zn) =>
+      val (((zC, rC), (id, aSgn)), ((bx, by), bz)) = left
+      if (aSgn < -0.5) {
+        val (((xm, xp), (ym, yp)), (zm, zp)) = zn
+        val off = bx.re * xm + bx.im * xp + by.re * ym + by.im * yp + bz.re * zm + bz.im * zp
+        (rC + off) * id
+      } else {
+        zC
+      }
+    }.toBuf
 }
 
-// One Red (`targetParity == 0`) or Black (`targetParity == 1`) Gauss-Seidel half-sweep (ZERO integer divisions).
+// One Red (`targetParity == 0`) or Black (`targetParity == 1`) Gauss-Seidel half-sweep via `shift3d`.
 def hwMgRbHalfSweep[T: Float, N](
   lvl:          HwMgLevel[T, N],
   z:            Buf[T, N],
@@ -369,33 +370,33 @@ def hwMgRbHalfSweep[T: Float, N](
   targetParity: I32,
 ): Buf[T, N] = {
   val (dims, ((cX, cY, cZ), (invD, _, actSign))) = lvl
-  val (_, ny, nz) = dims
-  val nyz = ny * nz
   val zeroT: T = 0.0
-  (0 until N).map { idx =>
-    val aSgn = actSign(idx)
-    val isTarget = if (targetParity == 0) { aSgn > 0.5 } else { aSgn < -0.5 }
-    if (isTarget) {
-      val bx = cX(idx)
-      val by = cY(idx)
-      val bz = cZ(idx)
-      val zxm = if (bx.re != zeroT) { z(idx - nyz) } else { zeroT }
-      val zxp = if (bx.im != zeroT) { z(idx + nyz) } else { zeroT }
-      val zym = if (by.re != zeroT) { z(idx - nz) } else { zeroT }
-      val zyp = if (by.im != zeroT) { z(idx + nz) } else { zeroT }
-      val zzm = if (bz.re != zeroT) { z(idx - 1) } else { zeroT }
-      val zzp = if (bz.im != zeroT) { z(idx + 1) } else { zeroT }
-      val off = bx.re * zxm + bx.im * zxp + by.re * zym + by.im * zyp + bz.re * zzm + bz.im * zzp
-      (r(idx) + off) * invD(idx)
-    } else if (aSgn != zeroT) {
-      z(idx)
-    } else {
-      zeroT
-    }
-  }.toBuf
+  val isRedPass = targetParity == 0
+  val zXm = z.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val zXp = z.view.shift3d(dims, (1, 0, 0), Halo.Zero)
+  val zYm = z.view.shift3d(dims, (0, -1, 0), Halo.Zero)
+  val zYp = z.view.shift3d(dims, (0, 1, 0), Halo.Zero)
+  val zZm = z.view.shift3d(dims, (0, 0, -1), Halo.Zero)
+  val zZp = z.view.shift3d(dims, (0, 0, 1), Halo.Zero)
+  z.view.zip(r.view).zip(invD.view.zip(actSign.view))
+    .zip(cX.view.zip(cY.view).zip(cZ.view))
+    .zip(zXm.zip(zXp).zip(zYm.zip(zYp)).zip(zZm.zip(zZp)))
+    .map { (left, zn) =>
+      val (((zC, rC), (id, aSgn)), ((bx, by), bz)) = left
+      val isTarget = if (isRedPass) { aSgn > 0.5 } else { aSgn < -0.5 }
+      if (isTarget) {
+        val (((xm, xp), (ym, yp)), (zm, zp)) = zn
+        val off = bx.re * xm + bx.im * xp + by.re * ym + by.im * yp + bz.re * zm + bz.im * zp
+        (rC + off) * id
+      } else if (aSgn != zeroT) {
+        zC
+      } else {
+        zeroT
+      }
+    }.toBuf
 }
 
-// Active-masked residual immediately after `hwMgRbInitRedBlack` (ZERO integer divisions):
+// Active-masked residual immediately after `hwMgRbInitRedBlack` via `shift3d`:
 // Because Black nodes were just updated on the bipartite 7-pt stencil, their residual is identically 0!
 def hwMgResidualAfterRB[T: Float, N](
   lvl: HwMgLevel[T, N],
@@ -403,28 +404,27 @@ def hwMgResidualAfterRB[T: Float, N](
   z:   Buf[T, N],
 ): Buf[T, N] = {
   val (dims, ((cX, cY, cZ), (_, dex, actSign))) = lvl
-  val (_, ny, nz) = dims
-  val nyz = ny * nz
   val zeroT: T = 0.0
-  (0 until N).map { idx =>
-    if (actSign(idx) > 0.5) {
-      val bx = cX(idx)
-      val by = cY(idx)
-      val bz = cZ(idx)
-      val zc = z(idx)
-      val zxm = if (bx.re != zeroT) { z(idx - nyz) } else { zeroT }
-      val zxp = if (bx.im != zeroT) { z(idx + nyz) } else { zeroT }
-      val zym = if (by.re != zeroT) { z(idx - nz) } else { zeroT }
-      val zyp = if (by.im != zeroT) { z(idx + nz) } else { zeroT }
-      val zzm = if (bz.re != zeroT) { z(idx - 1) } else { zeroT }
-      val zzp = if (bz.im != zeroT) { z(idx + 1) } else { zeroT }
-      val diag = bx.re + bx.im + by.re + by.im + bz.re + bz.im + dex(idx)
-      val az = diag * zc - (bx.re * zxm + bx.im * zxp + by.re * zym + by.im * zyp + bz.re * zzm + bz.im * zzp)
-      r(idx) - az
-    } else {
-      zeroT
-    }
-  }.toBuf
+  val zXm = z.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val zXp = z.view.shift3d(dims, (1, 0, 0), Halo.Zero)
+  val zYm = z.view.shift3d(dims, (0, -1, 0), Halo.Zero)
+  val zYp = z.view.shift3d(dims, (0, 1, 0), Halo.Zero)
+  val zZm = z.view.shift3d(dims, (0, 0, -1), Halo.Zero)
+  val zZp = z.view.shift3d(dims, (0, 0, 1), Halo.Zero)
+  z.view.zip(r.view).zip(dex.view.zip(actSign.view))
+    .zip(cX.view.zip(cY.view).zip(cZ.view))
+    .zip(zXm.zip(zXp).zip(zYm.zip(zYp)).zip(zZm.zip(zZp)))
+    .map { (left, zn) =>
+      val (((zC, rC), (dexC, aSgn)), ((bx, by), bz)) = left
+      if (aSgn > 0.5) {
+        val (((xm, xp), (ym, yp)), (zm, zp)) = zn
+        val diag = bx.re + bx.im + by.re + by.im + bz.re + bz.im + dexC
+        val az = diag * zC - (bx.re * xm + bx.im * xp + by.re * ym + by.im * yp + bz.re * zm + bz.im * zp)
+        rC - az
+      } else {
+        zeroT
+      }
+    }.toBuf
 }
 
 // Exact algebraic transpose `R = P^T` restriction from fine `NF` onto right-sized coarse `NC`.
