@@ -2,7 +2,7 @@
 
 **Legend:** `✓` validated / reliable · `≈` trends / uncalibrated · `◐` partial / restricted · `△` low absolute accuracy · `·` not supported
 
-Reflects **`main`** (including `lam_hullwave` M1–M5 nonlinear σ-grid potential flow / 6-DOF seakeeping / direct steady / experimental `@grad`, MG-PCG Poisson, coupled VOF/velocity stepping, PR #70 seakeeping GPU optimizations, hybrid hull+H105 foil FSI, exact `SA-noft2` URANS, PR #67 `lam_hydro` hardening, and fixed `k5` Kelvin wake amplitude). All solver rows omit the `lam_` prefix (`hydro` = `lam_hydro`, etc.); support libraries (`lam_sdf_brick`, `lam_sdf_foil`) and passive VOF advection testbeds (`lam_vof`) are omitted from the solver matrix. All runtimes were measured live on **`origin/main`** on an **Apple M4 Max** (Metal GPU or 1-core `clang -O3` C99).
+Reflects **`main`** (including `lam_hullwave` M1–M7 nonlinear σ-grid potential flow, 6-DOF seakeeping, direct steady, experimental `@grad`, GPU waterline-clipped surface quadrature & degree-3 harmonic WLS with dry-transom BC, and potential-split VLM lifting foils; the `#103`–`#138` repo-wide performance campaign; MG-PCG Poisson; coupled VOF/velocity stepping; hybrid hull+H105 foil FSI; exact `SA-noft2` URANS; PR #67 `lam_hydro` hardening; and fixed `k5` Kelvin wake amplitude). All solver rows omit the `lam_` prefix (`hydro` = `lam_hydro`, etc.); support libraries (`lam_sdf_brick`, `lam_sdf_foil`) and passive VOF advection testbeds (`lam_vof`) are omitted from the solver matrix. All runtimes were measured live on **`origin/main`** on an **Apple M4 Max** (Metal GPU or 1-core `clang -O3` C99).
 
 ---
 
@@ -16,7 +16,7 @@ Reflects **`main`** (including `lam_hullwave` M1–M5 nonlinear σ-grid potentia
 | `froude` | · | ✓ | ✓ | · | · |
 | `rankine` | · | ✓ | · | · | · |
 | `wave_ib` | · | · | · | ✓ | · |
-| `hullwave` | · | · | · | ✓ | · |
+| `hullwave` | · | ✓ | ✓ | ✓ | · |
 | `hw_ad` | · | · | · | ✓ | · |
 | `urans` | · | · | · | ✓ | ✓ |
 | `les` | · | · | · | ✓ | ✓ |
@@ -25,7 +25,7 @@ Reflects **`main`** (including `lam_hullwave` M1–M5 nonlinear σ-grid potentia
 | `sk_ad` | · | · | · | ✓ | ✓ |
 
 - **Poly:** 2D station polygons (`8` verts/station; `9` fixed or runtime `[S]`).
-- **Quad / Wake:** 3D body quad panels (`rankine` also couples these to a 2D Dawson free-surface panel patch) and 3D lifting-wake strips.
+- **Quad / Wake:** 3D body quad panels (`rankine` also couples these to a 2D Dawson free-surface panel patch; `hullwave` M7 takes 3D quad vortex-lattice foil panels and M6 also accepts triangulated hull surfaces) and 3D lifting-wake strips (`hullwave` M7 uses an O(1)-memory circular-buffer trailing vortex-ring wake).
 - **Brick / Foil:** C¹ B-spline SDF brick (single, 4-brick CSG atlas, or format-v2 two-level sparse-fine + coarse) and analytic 3D H105 hydrofoil/strut SDF (`urans`, `les`, `interfoam`, `seakeep` and `sk_ad` all take a two-level hull brick + up to 4 H105 foils). `urans`, `les` and `interfoam` read them through their `*_sdf` kernels (PR #77); their original kernels take a whole-cell solid mask instead, and most of their results below come from those.
 
 ---
@@ -48,8 +48,8 @@ Reflects **`main`** (including `lam_hullwave` M1–M5 nonlinear σ-grid potentia
 | `seakeep` | ✓ | ✓ | ✓ | ✓ | ✓ | · | · |
 | `sk_ad` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
-- **1DOF / 2DOF / Heel:** Sinkage (`g3`), coupled sinkage+trim (`g5/g6/m2`, `r5`, `wave_ib_equilibrium`, `hullwave` M3/M4), and parallel heel sweeps (`g5/g6`). `rankine` `r5` is `◐` (converges most reliably at low-to-moderate `Fn ≈ 0.28–0.30`; falls back to `m2` at higher `Fn`); `hullwave` `Heel` is `◐` (6-DOF coupled RK4 includes roll DOFs, but calm large-angle GZ / roll-decay sweeps are not yet benchmarked).
-- **6DOF:** `hullwave` (M3) solves 6-DOF coupled acceleration potential (`ψ = ψ0 + Σ a_j ψ_j`) with implicit added mass; `seakeep 6DOF` unlocks any subset via `dof_mask` + soft mooring; `sk_ad` does the same inside the differentiable rollout (`sk_evolve_two_level_6dof_{f64,f32}`, PRs #66 and #80). `hw_ad` is fixed-attitude `@grad` steady wave drag only. `froude` is `◐` (matrix assembly kernels only).
+- **1DOF / 2DOF / Heel:** Sinkage (`g3`), coupled sinkage+trim (`g5/g6/m2`, `r5`, `wave_ib_equilibrium`, `hullwave` M3/M4/M6), and parallel heel sweeps (`g5/g6`). `rankine` `r5` is `◐` (converges most reliably at low-to-moderate `Fn ≈ 0.28–0.30`; falls back to `m2` at higher `Fn`); `hullwave` `Heel` is `◐` (6-DOF coupled RK4 includes roll DOFs, but calm large-angle GZ / roll-decay sweeps are not yet benchmarked).
+- **6DOF:** `hullwave` (M3/M6/M7) solves 6-DOF coupled acceleration potential (`ψ = ψ0 + Σ a_j ψ_j`) with implicit hull + VLM foil added mass (`M + A_hull + A_foil`); `seakeep 6DOF` unlocks any subset via `dof_mask` + soft mooring; `sk_ad` does the same inside the differentiable rollout (`sk_evolve_two_level_6dof_{f64,f32}`, PRs #66 and #80). `hw_ad` is fixed-attitude `@grad` steady wave drag only. `froude` is `◐` (matrix assembly kernels only).
 
 ---
 
@@ -63,7 +63,7 @@ Reflects **`main`** (including `lam_hullwave` M1–M5 nonlinear σ-grid potentia
 | `froude` | · | ✓ | ◐ | ✓ | ✓ | · | · | · | · | · |
 | `rankine` | · | ✓ | ◐ | · | ◐ | · | · | · | · | · |
 | `wave_ib` | · | ✓ | ◐ | · | ◐ | · | · | · | · | · |
-| `hullwave` | ✓ | ✓ | ◐ | · | ◐ | · | · | ✓ | · | · |
+| `hullwave` | ✓ | ✓ | ◐ | ✓ | ✓ | · | · | ✓ | · | · |
 | `hw_ad` | · | ✓ | ◐ | · | ◐ | · | · | · | · | · |
 | `urans` | · | ✓ | · | ✓ | ✓ | ✓ | · | · | · | ✓ |
 | `les` | · | ✓ | · | ✓ | ✓ | ✓ | · | · | · | ✓ |
@@ -72,8 +72,8 @@ Reflects **`main`** (including `lam_hullwave` M1–M5 nonlinear σ-grid potentia
 | `sk_ad` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | · |
 
 - **V=0 / Calm:** Zero-speed static/sloshing/roll-decay vs. calm-water forward speed (`V > 0`).
-- **FS / Wake:** Free surface (`◐` = flat waterplane, linearized/Froude waves, or single-valued nonlinear σ-grid potential free surface in `hullwave`/`hw_ad` that cannot overturn or break; `✓` = full nonlinear 2-phase VOF) and lifting wakes/circulation (`✓` = explicit trailing Kutta strips or viscous vorticity shedding; `rankine`/`wave_ib`/`hullwave`/`hw_ad` have no lifting wakes).
-- **Foil / 1-Ph / 2-Ph:** Hydrofoils (`rankine`, `wave_ib`, `hullwave`, `hw_ad` `◐` = non-lifting only); single-phase viscous vs. two-phase VOF.
+- **FS / Wake:** Free surface (`◐` = flat waterplane, linearized/Froude waves, or single-valued nonlinear σ-grid potential free surface in `hullwave`/`hw_ad` that cannot overturn or break; `✓` = full nonlinear 2-phase VOF) and lifting wakes/circulation (`✓` = explicit trailing Kutta strips, circular-buffer VLM vortex-ring wakes in `hullwave` M7, or viscous vorticity shedding; `rankine`/`wave_ib`/`hw_ad` have no lifting wakes).
+- **Foil / 1-Ph / 2-Ph:** Hydrofoils (`rankine`, `wave_ib`, `hw_ad` `◐` = non-lifting only; `hullwave` M7 adds submerged lifting VLM foils coupled 2-way to the free surface and 6-DOF hull); single-phase viscous vs. two-phase VOF.
 - **RegW / IrrW / Turb:** Regular Stokes waves, JONSWAP irregular seas, and turbulence closure (`urans`: exact `SA-noft2`; `les`/`interfoam`: Vreman/WALE LES; `seakeep 6DOF`: `◐` Egorov-SA surrogate).
 - **Hard limits:** `wave_ib` requires `nx ≤ 512`; `interfoam` & `seakeep 6DOF` clamp velocity components to `±7.5 m/s`.
 
@@ -89,7 +89,7 @@ Reflects **`main`** (including `lam_hullwave` M1–M5 nonlinear σ-grid potentia
 | `froude` | · | · | · | · | · | · | · | · | · |
 | `rankine` | · | ≈ | ◐ | ◐ | · | · | ✓ | · | · |
 | `wave_ib` | · | ≈ | ≈ | ◐ | ≈ | · | ≈ | · | · |
-| `hullwave` | ✓ | ✓ | ≈ | ◐ | ≈ | · | ✓ | ≈ | ≈ |
+| `hullwave` | ✓ | ✓ | ≈ | ≈ | ≈ | · | ✓ | ≈ | ≈ |
 | `hw_ad` | · | △ | · | ◐ | △ | · | · | · | · |
 | `urans` | · | · | · | △ | △ | · | · | · | · |
 | `les` | · | · | · | △ | △ | · | · | · | · |
@@ -103,8 +103,8 @@ Reflects **`main`** (including `lam_hullwave` M1–M5 nonlinear σ-grid potentia
 - **`froude`:** Exact `(B, C)` influence matrices & Jacobians (`7.4e-14` near-field), not forces.
 - **`rankine`:** Dispersion matches Kelvin/Lamb (`0.15–3.4%`); in-kernel `r5` matches Series 64 sinkage (`+1.84%` vs `1.80% T` EFD) at `Fn=0.30`, but coupled `m2` shows `0.6–1.1°` trim error & wrong sinkage sign at `Fn ≥ 0.45` (`◐`). Bare potential `C_w` is `0.67–0.86×` EFD (`≈`), and `F_z` is non-lifting squat only (`◐`).
 - **`wave_ib`:** Computes `R_W`, `R_p`, `F_z`, `M_y`, and 2-DOF trim with validation gates wired in PR #44 (`≈`, inviscid non-lifting, `nx ≤ 512`).
-- **`hullwave`:** Nonlinear σ-grid potential flow from two-level SDF bricks (cut-cell PCG + 5-level GMG in M1–M4; fixed-K=48 ghost rows in M1). Direct steady M4 matches Kajitani (1983) Wigley within `11.4%` at `6/6` speeds free-trim (`40 mm`, `Fn=0.408 +0.5%`) and `5/6` captive (`25 mm` captive: `3` converged of `6` within `15%`, `Fn=0.316` iter-capped at `-3.4%`). Free-trim equilibrium (`Sq/T`) agrees within `1%` between M3 RK4 and M4 steady (`≈`, no tank trim EFD yet). Coupled 6-DOF M3 tracks reference HullWave Wigley IV head-wave RAOs within `6–10%` (`0/34,352` unconverged PCG solves), but added resistance `σ_aw` at resonance (`3.64`) differs from HullWave (`7.5`) and `seakeep` (`5.6`), and Journée EFD is not yet compared (`≈`). Inviscid, non-lifting (`F_z` is `◐`).
-- **`hw_ad`:** Experimental `@grad` steady nonlinear wave drag (`hullwave_grad.lay`, in-kernel Anderson(m=8) + BiCGSTAB IFT adjoint + 2×2 smooth apertures + C¹ outward waterline mask, PRs #101/#119/#124). Derivatives match exhaustive G4 central FD (`4.04e-7` across 679 steady coords, `1.67e-5` across 1,578 Laplace coords) and pass half-cell FTC waterline sweeps (`<2.5e-3 N/step`), but coarse/medium-grid primal drag sits `+29–84%` above `hullwave_steady` with half-cell grid-phase variation (`0.51–1.47 N` laterally) and `eps_scale` sensitivity (`△` — **not yet ready for hull optimization**).
+- **`hullwave`:** Nonlinear σ-grid potential flow from two-level SDF bricks (cut-cell PCG + 5-level GMG in M1–M4; fixed-K=48 ghost rows in M1), GPU waterline-clipped surface quadrature + degree-3 harmonic WLS + dry-transom ventilation BC & active-set Anderson (M6, PRs #131/#135), and potential-split VLM + circular-buffer wake for submerged lifting foils (M7, PR #139). Direct steady M4 matches Kajitani (1983) Wigley within `11.4%` at `6/6` speeds free-trim (`40 mm`, `Fn=0.408 +0.5%`) and `5/6` captive. With M6 clipped-surface WLS + dry-transom BC, DTMB 5415 CAD gives `C_w = 1.13 / 3.18` vs `C_r ~ 1.32 / 3.75` (`-14% / -15%`), NPL 4b restores positive monotonic drag (`0.90→3.03` vs `C_r = 2.63–5.61`), and KCS Tokyo 2015 gives `C_w = 0.40 / 1.11` vs `~0.66 / 1.49` with monotonic free sinkage/trim (`-0.72→-1.03 cm` vs `-0.94→-1.70 cm`, trim `-0.21°→-0.37°` vs `-0.13°→-0.17°`, `≈`). M7 VLM foil lift matches thin-aerofoil (`0.42–0.73%`), 3D elliptic wing (`0.96%` lift / `4.56%` `C_Di`), Wagner (`0.09–2.48%`), and Theodorsen (`0.33%` amp / `3.00°` phase), plus 2-way free-surface & 6-DOF hull coupling (`≈`, inviscid only, no stall or foil EFD yet). Coupled 6-DOF M3/M6 tracks reference HullWave Wigley IV head-wave RAOs within `6–10%` (`0/34,352` unconverged PCG solves; M6 WLS improves mean sinkage to `-6.28 mm` vs `-7.2 mm`), while `σ_aw` at resonance (`3.64`) differs from HullWave (`7.5`) and `seakeep` (`5.6`), and Journée EFD is not yet compared (`≈`).
+- **`hw_ad`:** Experimental `@grad` steady nonlinear wave drag (`hullwave_grad.lay`, in-kernel Anderson(m=8) + BiCGSTAB IFT adjoint + 2×2 smooth apertures + C¹ outward waterline mask, PRs #101/#119/#124; optimized `-52.8% W_dyn` / `-70%` DRAM / `4.1×` faster VM in PRs #132/#134). Derivatives match exhaustive G4 central FD (`4.04e-7` across 679 steady coords, `1.67e-5` across 1,578 Laplace coords) and pass half-cell FTC waterline sweeps (`<2.5e-3 N/step`), but coarse/medium-grid primal drag sits `+29–84%` above `hullwave_steady` with half-cell grid-phase variation (`0.51–1.47 N` laterally) and `eps_scale` sensitivity (`△` — **not yet ready for hull optimization**).
 - **`urans` / `les`:** `urans` uses exact `SA-noft2` + 3D vorticity + HRR; `les` nails 3D TGV energy decay (`0.0011–0.0017` RMSE vs. DNS) and tip-vortex roll-up / relative tandem downwash (`-29%` to `-33%`). **Both** are `△` on foil `Lift`/`Drag` because coarse `C = 22`-cell staircase bounce-back walls severely under-predict absolute `C_L` (`~0.10` LES / `~0.30` SA at `8°`). The newer SDF kernels use curved walls + a Spalding wall model, but drag is not calibrated yet (`urans` submerged Wigley `40–91%` above the friction line).
 - **`interfoam`:** Matches MARIN gauges `H4`/`H2` (`5.5–5.9 mm` / `13.9–15.0 mm` RMSE) and 25 ms-average `P1` slamming peak (`8.93` LES / `8.44` SA vs. `9.76 kPa`, i.e. `-8.5%` / `-13.6%`, so `Slam` is `≈` because the default SA model misses the 10% target; plateau `0.51–0.56 kPa`) with 4-level MG-PCG (`if4_prgh_poisson_pcg`), coupled `if5_vof_vel_step`, and Spalding (1961) wall-law shear (exact Newton's 3rd law in `if6_two_phase_forces`). Also includes an SDF cut-cell + Spalding pipeline (`if0_sdf`–`if6_sdf`) with face openings sampled from the SDF once per geometry update, with sheets thinner than about a cell sealed (Wigley settled `C_T ≈ 0.0053–0.0061` vs. an estimated `0.0049`, not shown to converge; sideways shifts of up to half a cell change it by `19%` / `3%` at 1x / 2x with SA; H105+strut settled `L/D` = `0.91` / `1.41` / `1.73` / `1.77` at 1x / 2x / 3x / 4x, i.e. `16` / `32` / `48` / `64` cells per chord, so use at least `48` for this foil; no experiment to compare with; MARIN `P1` `10.2` SA / `11.1` LES kPa, dependent on box position).
 - **`seakeep 6DOF`:** Smooth cut-cells match hydrostatics (`C_44` `-4.8%`, `F_z` `+2%`) and free roll period (`T_n` `-4.5%`), with 4-level MG-PCG & coupled `sk5_vof_vel_step`. Wave outputs (`RAOs`, `R_W`, `Sq/T`, `Drag`, `Wv ζ`, `Drft`) are `≈`: checked against an in-repo STF fit (no EFD yet) on coarse `dx = 5 cm` grids (`H_s` 81–91% at midship).
@@ -122,7 +122,7 @@ Reflects **`main`** (including `lam_hullwave` M1–M5 nonlinear σ-grid potentia
 | `froude` | · | ✓ | Exact Katz–Plotkin / Hess–Smith panel potential (`7.4e-14`), Wieselsberger duality (`A2`), `Dual2`/`@grad` FD |
 | `rankine` | ≈ | ✓ | Kajitani Wigley (`0.67–0.86×`), NPL 4b cat `τ` (`1.9–19%`), Athena, Series 64 (`r5` sink `2.2%` at `Fn=0.30`, `0.6–1.1°` trim gap `Fn≥0.45`); Kelvin/Lamb dispersion (`0.15–3.4%`) |
 | `wave_ib` | ◐ | ≈ | EFD gates wired (`validate_wave_ib.py`: Kajitani, NPL 4b, Athena, Series 64), benches 4–7 need local bricks & `W1` gates not yet all met; Michell (`R_W` `20–38%` upwind damping) |
-| `hullwave` | ◐ | ✓ | Kajitani (1983) Wigley wave drag: `40 mm` free-trim `6/6` within `11.4%`, `40 mm` captive `5/6`, `25 mm` captive `3` converged of `6` (`Fn=0.316` iter-capped); exact sphere dipole (`0.20%` flat / `0.57%` wavy at `a/Δ=16`, F64 symmetry `7.6e-18`), Airy linear/steep waves, coupled sphere added mass, Kelvin inverse (`2.1e-5`), and cross-code Wigley IV RAOs within `6–10%` of HullWave; other hulls & Journée EFD not yet tested |
+| `hullwave` | ◐ | ✓ | Kajitani (1983) Wigley (`40 mm` free-trim `6/6` within `11.4%`, captive `5/6`), DTMB 5415 CAD (vol `+0.21%`, transom BC `C_w` `-14%/-15%` vs `C_r`), NPL 4b (transom BC restores monotonic `C_w`, `46–66%` below `C_r`), KCS Tokyo 2015 (`S +1.07%`, `C_w` `-40%/-25%`, monotonic free squat/trim); exact sphere dipole (`0.20%` flat / `0.57%` wavy), Airy/steep waves, M6 clipped hydrostatics (`0.15%` Wigley) & deg-3 WLS (`2.35e-8` Metal `df64`, `A_33 3.69%`), M7 VLM (thin-aerofoil `0.42–0.73%`, elliptic `0.96%`/`4.56%`, modal `A_33 0.45%`, Wagner `0.09–2.48%`, Theodorsen `0.33%`/`3.0°`, 2-way foil+free-surface+6-DOF), and cross-code Wigley IV RAOs within `6–10%` of HullWave; Journée EFD & foil EFD not yet tested |
 | `hw_ad` | · | ◐ | Exhaustive G4 `@grad` FD (`4.04e-7` steady, `1.67e-5` Laplace), 20.8k Wigley pose FD (`≤5.0e-6`), exact d'Alembert (`0.000000 N`), and FTC waterline sweeps (`<2.5e-3 N/step`) pass; cross-code primal drag still `+29–84%` above `hullwave_steady` on coarse/medium grids (experimental); no EFD yet |
 | `urans` | · | ◐ | Exact `SA-noft2` properties (zero irrotational-strain production, `f_w`, C99/Metal parity); no tow-tank/wind-tunnel EFD or DNS force validation yet (`U1` pending) |
 | `les` | · | ✓ | 256³-eq DNS 3D Taylor–Green Vortex (`Re=1600`, `0.0011–0.0017` KE RMSE) + SA/`Chine` tandem wake; no foil EFD yet |
@@ -142,7 +142,7 @@ Reflects **`main`** (including `lam_hullwave` M1–M5 nonlinear σ-grid potentia
 | `froude` | **`~1.3 ms`** | Metal (`f32`) | `806×806` far + `19.5k` near + `806×19` wake (`0.39 ms` GPU / `1.28 ms` wall) |
 | `rankine` | **`~0.23 s`** | 1c C99 (`F64`) | 1 steady `r4` Wigley solve (`M=784`; `~0.9 s` for 2-DOF `r5` eq.) |
 | `wave_ib` | **`~1.5 s`** | Metal (`df64`) | 1 stretched-grid SDF solve (`62k–69k` cells, warm PSO: `1.21–1.74 s`) |
-| `hullwave` | **`~0.25 s`** | Metal (`f32`) | Direct steady nonlinear solve (`180k` nodes `40 mm`: `0.19–0.38 s`/speed; `546k` `25 mm`: `0.50–1.00 s`; `577k` M1 Laplace `26.2 ms`; M2/M3 RK4 `~48–51 ms`/step) |
+| `hullwave` | **`~0.25 s`** | Metal (`f32`/`df64`) | Direct steady nonlinear solve (`180k` nodes `40 mm`: `0.19–0.38 s`/speed cut-cell, `0.6–0.9 s` w/ M6 WLS; DTMB 5415 `3.7–4.3 s`; KCS `905k` `15.2–16.4 s`; `960` WLS queries `5.1–8.5 ms` Metal `df64`; M7 VLM 7-test suite `8.9 s` C99) |
 | `hw_ad` | **`~3.6 s`** | 1c C99 (`F64`) | `20.8k`-cell Wigley `@grad` VJP (`1.11 s` primal / `3.62 s` VJP at tight tol; `11.4 ms` / `24.4 ms` on `252`-cell hull) |
 | `urans` | **`~0.3 s`** | Metal (`f32`) | 1,800 steps (`7 C` flow-through, `221k` cells, `1,309 MLUPS`) |
 | `les` | **`~0.5 s`** | Metal (`f32`) | 2,600-step time-averaged tandem foil wake (`332k` cells, `1,906 MLUPS`) |
