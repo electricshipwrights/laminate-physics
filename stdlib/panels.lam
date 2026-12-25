@@ -206,35 +206,18 @@ def atanCheb05(t) = {
 }
 
 def fastLnGt1(x) = {
-  if (x <= 3.0) {
-    val u = (x - 1.0) / (x + 1.0)
-    if (x <= 1.5) {
-      2.0 * atanhCheb02(u)
-    } else {
-      2.0 * atanhCheb05(u)
-    }
-  } else if (x <= 81.0) {
-    val r1 = x.sqrt
-    val (r, sc) = if (x <= 9.0) { (r1, 4.0) } else { (r1.sqrt, 8.0) }
-    sc * atanhCheb05((r - 1.0) / (r + 1.0))
+  if (x <= 1.5) {
+    2.0 * atanhCheb02((x - 1.0) / (x + 1.0))
   } else {
     x.lnPos
   }
 }
 
 def fastAtan2Panel(y, x) = {
-  if (x > 1e-20) {
-    val ay = y.abs
-    if (ay <= 0.08 * x) {
-      atanCheb008(y / x)
-    } else if (ay <= 0.5 * x) {
-      atanCheb05(y / x)
-    } else if ((ay <= 1.333 * x) && (x > 1e-15) && (x < 1e15)) {
-      val r = (x * x + y * y).sqrt + x
-      2.0 * atanCheb05(y / r)
-    } else {
-      atan2Of(y, x)
-    }
+  val ay = y.abs
+  if ((x > 1e-20) && (ay <= 0.5 * x)) {
+    val t = y / x
+    if (ay <= 0.08 * x) { atanCheb008(t) } else { atanCheb05(t) }
   } else {
     atan2Of(y, x)
   }
