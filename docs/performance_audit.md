@@ -44,12 +44,12 @@ Baseline comparison:
 | [`lam_hullwave/hullwave_rk4.lay`](../lam_hullwave/hullwave_rk4.lay) | 8 | 61 | 5,212.0 | 410.2 | 5,622.2 | 12,487.0 | **5,050.5** | **`2.47×`** (`-59.6%`) | Fused RK4 / waterplane fill passes & hoisted invariants |
 | [`lam_hullwave/hullwave_steady.lay`](../lam_hullwave/hullwave_steady.lay) | 6 | 29 | 1,485.0 | 111.9 | 1,596.9 | 9,340.0 | **3,524.1** | **`2.65×`** (`-62.3%`) | Optimized Kelvin preconditioner & 2D sweeps |
 | [`lam_hullwave/hullwave_coupled.lay`](../lam_hullwave/hullwave_coupled.lay) | 8 | 27 | 3,175.0 | 215.2 | 3,390.2 | 2,320.0 | **1,143.6** | **`2.03×`** (`-50.7%`) | Fused coupled `psi0` RHS & boundary assembly |
-| **Subtotal (`lam_hullwave` M1–M7)** | **83** | — | — | — | — | **5,194,626.9** | **742,854.3** | **`6.99×`** (`-85.7%`) | *(combined `hullwave_grad` + `hullwave_grad_2dof` cut `436.5k -> 343.4k`, `-21.3%`; VLM `-38.7%` in `#146`)* |
-| **Grand Total (All 23 Fixture Corpora + Raymarcher = 24 Corpora)** | **232** | — | — | — | — | **10,645,989.0** | **1,753,526.2** | **`6.07×`** (`-83.5%`) | — |
+| **Subtotal (`lam_hullwave` M1–M7)** | **83** | — | — | — | — | **5,317,229.9** | **742,854.3** | **`7.16×`** (`-86.0%`) | *(pre-opt reflects post-`#144` 0/2-DOF split `199.6k + 236.9k`; `#151` cut `436.5k -> 343.4k`, `-21.3%`; VLM `-38.7%` in `#146`)* |
+| **Grand Total (All 23 Fixture Corpora + Raymarcher = 24 Corpora)** | **232** | — | — | — | — | **10,768,592.0** | **1,753,526.2** | **`6.14×`** (`-83.7%`) | — |
 
 ---
 
-## 2. Completed Optimization, Feature & Cleanup PRs (`#103`–`#146`)
+## 2. Completed Optimization, Feature & Cleanup PRs (`#103`–`#151`)
 
 | PR | Branch | Scope | Verified Result |
 |---|---|---|---|
@@ -82,6 +82,7 @@ Baseline comparison:
 | `#139` | `feat/hullwave-vlm-m7` | `lam_hullwave/hullwave_vlm.lay`, `scripts/validate_hullwave_vlm.py` | Milestone 7 potential-split VLM + 1-disp `O(1)` circular-buffer wake (`18` kernels, `L_static = 2,691`, `W_dyn = 283.9k`) |
 | `#144` | `fix/hullwave-grad-primal` | `lam_hullwave/hullwave_grad.lay`, `lam_hullwave/BUILD.bazel`, `scripts/validate_hullwave_grad.py` | Direct 5-pt `hwgFan4Open` + RMS normals (`+0.8–3.0%` vs `hullwave_steady`, `4.3×` less lateral swing) + coupled 2-DOF free-trim `@grad` (`-29.2%` shape opt, confirmed `-31.8%`) + 6 parallel prebuilt Bazel C99 runners |
 | `#146` | `perf/hullwave-vlm-opt` | `lam_hullwave/hullwave_vlm.lay` | Shared-edge Biot–Savart dedup, Law-of-Cosines `dotTerm2`, unit-AIC scalar dot, mirror reuse, guarded fused `atan2`, & midpoint reuse (`283.9k -> 173.9k`, **`1.63×`**, `-38.7%`, `hw_vlm_forces` `-48.1%`) |
+| `#151` | `perf/hullwave-grad-ci-and-opt` | `lam_hullwave/hullwave_grad{,_2dof,_ops}.lay`, `.github/workflows/ci.yml` | Factored single-site BiCGSTAB IFT adjoint, analytical `@grad` `hwgComputeFan4Faces`/`hwgSampleTwoLevelBrickPhi5`/`hwgFillFromMaskShift3D`, zero redundant primal solve, and parallel 0/2-DOF `@grad` CI split (`436.5k -> 343.4k`, **`1.27×`**, `-21.3%`; `.vjp` compile `3.5×–4×` faster, `max_dispatches` `>51%` lower) |
 
 ---
 

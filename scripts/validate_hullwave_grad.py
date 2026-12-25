@@ -21,7 +21,7 @@ Reproduces all Issue #87 Milestone 5 claims end-to-end:
   - Test 5.5: 2-DOF free sinkage + trim equilibrium (`hw_grad_steady_2dof_wave_drag_f64`)
               vs PR #99 (`hullwave_steady`, `free_heave_pitch=True`), coupled 2-DOF `@grad`
               VJP timing & FD check wrt `pose.cg` (with `mass` covered exhaustively in G4
-              `problems_grad.json`), and a constant-displacement 2-DOF `@grad` hull-shape
+              `problems_grad_2dof.json`), and a constant-displacement 2-DOF `@grad` hull-shape
               optimization demo through `SDFBrick` (`pool`/`coarse`).
 """
 from __future__ import annotations
@@ -664,7 +664,7 @@ def test_steady_2dof_and_shape_opt(runner: KernelRunner, runner_2dof: KernelRunn
     print(f"  hw_grad_steady_2dof_wave_drag_f64 (SP 7x6x6): J={float(j2_sp[0]):+.6f}, primal={p2_ms:.2f} ms, vjp={v2_ms:.2f} ms ({v2_ms / max(p2_ms, 1e-9):.2f}x)")
 
     # Spot-check dJ/d(pose.cg) from the tail of v2_sp (`SdfPose` is the last 11 f64s;
-    # `mass` and all other active parameters are verified exhaustively in G4 `problems_grad.json`).
+    # `mass` and all other active parameters are verified exhaustively in G4 `problems_grad_2dof.json`).
     d_pose_2 = v2_sp[-11:]
     eps_fd = 1e-6
     for idx_c, cname in ((0, "cg.x"), (2, "cg.z")):
