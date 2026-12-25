@@ -1,0 +1,328 @@
+{
+  "schema_version": 1,
+  "citation": "Zenodo Record 18459868 (2026). Numerical and Experimental Investigation of Hull Vane Configuration on the Resistance of a Catamaran (CC-BY-4.0).",
+  "provenance": {
+    "zenodo_doi": "10.5281/zenodo.18459868",
+    "license": "CC-BY-4.0",
+    "xlsx_url": "https://zenodo.org/api/records/18459868/files/HV%20Experimental%20Data.xlsx/content",
+    "xlsx_sha256": "67f699507666916cd4babc5096956c36dbfac7c9d5cf8a568a3fda03b83cb4de"
+  },
+  "notes": "HV0 is the bare catamaran reference; HV1-HV8 are eight submerged stern hydrofoil (Hull Vane) configurations tested across V = 1.71-4.13 m/s.",
+  "configurations": {
+    "HV0": {
+      "water_temp_C": 16.8,
+      "runs": [
+        {
+          "V_m_s": 1.709,
+          "trim_deg": -0.2106,
+          "R_tm_kgf": 2.197,
+          "R_tm_N": 21.5451
+        },
+        {
+          "V_m_s": 2.4,
+          "trim_deg": -1.417,
+          "R_tm_kgf": 5.346,
+          "R_tm_N": 52.4261
+        },
+        {
+          "V_m_s": 3.02,
+          "trim_deg": -2.622,
+          "R_tm_kgf": 7.858,
+          "R_tm_N": 77.0603
+        },
+        {
+          "V_m_s": 3.766,
+          "trim_deg": -2.153,
+          "R_tm_kgf": 8.636,
+          "R_tm_N": 84.6898
+        },
+        {
+          "V_m_s": 4.134,
+          "trim_deg": -1.89,
+          "R_tm_kgf": 9.532,
+          "R_tm_N": 93.4765
+        }
+      ]
+    },
+    "HV1": {
+      "water_temp_C": 16.6,
+      "runs": [
+        {
+          "V_m_s": 1.709,
+          "trim_deg": 0.2732,
+          "R_tm_kgf": 2.228,
+          "R_tm_N": 21.8491
+        },
+        {
+          "V_m_s": 2.41,
+          "trim_deg": -0.1156,
+          "R_tm_kgf": 4.968,
+          "R_tm_N": 48.7192
+        },
+        {
+          "V_m_s": 3.035,
+          "trim_deg": -1.089,
+          "R_tm_kgf": 7.658,
+          "R_tm_N": 75.0989
+        },
+        {
+          "V_m_s": 3.74,
+          "trim_deg": -0.672,
+          "R_tm_kgf": 8.931,
+          "R_tm_N": 87.5827
+        },
+        {
+          "V_m_s": 4.064,
+          "trim_deg": -0.3588,
+          "R_tm_kgf": 9.692,
+          "R_tm_N": 95.0456
+        }
+      ]
+    },
+    "HV2": {
+      "water_temp_C": 16.6,
+      "runs": [
+        {
+          "V_m_s": 1.718,
+          "trim_deg": 0.2715,
+          "R_tm_kgf": 2.303,
+          "R_tm_N": 22.5846
+        },
+        {
+          "V_m_s": 2.401,
+          "trim_deg": -0.077,
+          "R_tm_kgf": 4.971,
+          "R_tm_N": 48.7486
+        },
+        {
+          "V_m_s": 3.061,
+          "trim_deg": -1.084,
+          "R_tm_kgf": 7.753,
+          "R_tm_N": 76.0306
+        },
+        {
+          "V_m_s": 3.73,
+          "trim_deg": -0.6524,
+          "R_tm_kgf": 8.959,
+          "R_tm_N": 87.8573
+        },
+        {
+          "V_m_s": 4.021,
+          "trim_deg": -0.3791,
+          "R_tm_kgf": 9.665,
+          "R_tm_N": 94.7808
+        }
+      ]
+    },
+    "HV3": {
+      "water_temp_C": 16.8,
+      "runs": [
+        {
+          "V_m_s": 1.768,
+          "trim_deg": 0.3391,
+          "R_tm_kgf": 2.345,
+          "R_tm_N": 22.9965
+        },
+        {
+          "V_m_s": 2.389,
+          "trim_deg": -0.0582,
+          "R_tm_kgf": 4.881,
+          "R_tm_N": 47.866
+        },
+        {
+          "V_m_s": 3.074,
+          "trim_deg": -1.054,
+          "R_tm_kgf": 7.817,
+          "R_tm_N": 76.6582
+        },
+        {
+          "V_m_s": 3.739,
+          "trim_deg": -0.5966,
+          "R_tm_kgf": 9.026,
+          "R_tm_N": 88.5144
+        },
+        {
+          "V_m_s": 4.061,
+          "trim_deg": -0.265,
+          "R_tm_kgf": 9.771,
+          "R_tm_N": 95.8203
+        }
+      ]
+    },
+    "HV4": {
+      "water_temp_C": 16.8,
+      "runs": [
+        {
+          "V_m_s": 1.707,
+          "trim_deg": 0.2633,
+          "R_tm_kgf": 2.343,
+          "R_tm_N": 22.9769
+        },
+        {
+          "V_m_s": 2.41,
+          "trim_deg": -0.1115,
+          "R_tm_kgf": 5.032,
+          "R_tm_N": 49.3468
+        },
+        {
+          "V_m_s": 3.037,
+          "trim_deg": -1.058,
+          "R_tm_kgf": 7.727,
+          "R_tm_N": 75.7756
+        },
+        {
+          "V_m_s": 3.751,
+          "trim_deg": -0.6015,
+          "R_tm_kgf": 9.095,
+          "R_tm_N": 89.191
+        },
+        {
+          "V_m_s": 4.101,
+          "trim_deg": -0.2575,
+          "R_tm_kgf": 9.903,
+          "R_tm_N": 97.1148
+        }
+      ]
+    },
+    "HV5": {
+      "water_temp_C": 16.8,
+      "runs": [
+        {
+          "V_m_s": 1.715,
+          "trim_deg": 0.3933,
+          "R_tm_kgf": 2.397,
+          "R_tm_N": 23.5064
+        },
+        {
+          "V_m_s": 2.407,
+          "trim_deg": 0.1637,
+          "R_tm_kgf": 5.199,
+          "R_tm_N": 50.9845
+        },
+        {
+          "V_m_s": 3.041,
+          "trim_deg": -0.7113,
+          "R_tm_kgf": 7.981,
+          "R_tm_N": 78.2665
+        },
+        {
+          "V_m_s": 3.75,
+          "trim_deg": -0.0821,
+          "R_tm_kgf": 9.22,
+          "R_tm_N": 90.4169
+        },
+        {
+          "V_m_s": 4.147,
+          "trim_deg": 0.3282,
+          "R_tm_kgf": 10.87,
+          "R_tm_N": 106.5977
+        }
+      ]
+    },
+    "HV6": {
+      "water_temp_C": 16.8,
+      "runs": [
+        {
+          "V_m_s": 1.692,
+          "trim_deg": 0.3623,
+          "R_tm_kgf": 2.373,
+          "R_tm_N": 23.2711
+        },
+        {
+          "V_m_s": 2.408,
+          "trim_deg": 0.1635,
+          "R_tm_kgf": 5.182,
+          "R_tm_N": 50.8178
+        },
+        {
+          "V_m_s": 3.055,
+          "trim_deg": -0.6907,
+          "R_tm_kgf": 8.079,
+          "R_tm_N": 79.2275
+        },
+        {
+          "V_m_s": 3.761,
+          "trim_deg": -0.0548,
+          "R_tm_kgf": 9.321,
+          "R_tm_N": 91.4073
+        },
+        {
+          "V_m_s": 4.002,
+          "trim_deg": 0.1261,
+          "R_tm_kgf": 10.27,
+          "R_tm_N": 100.7138
+        }
+      ]
+    },
+    "HV7": {
+      "water_temp_C": 16.6,
+      "runs": [
+        {
+          "V_m_s": 1.737,
+          "trim_deg": 0.4229,
+          "R_tm_kgf": 2.482,
+          "R_tm_N": 24.34
+        },
+        {
+          "V_m_s": 2.398,
+          "trim_deg": 0.1998,
+          "R_tm_kgf": 5.222,
+          "R_tm_N": 51.2101
+        },
+        {
+          "V_m_s": 3.064,
+          "trim_deg": -0.6487,
+          "R_tm_kgf": 8.2,
+          "R_tm_N": 80.4141
+        },
+        {
+          "V_m_s": 3.771,
+          "trim_deg": 0.0933,
+          "R_tm_kgf": 9.446,
+          "R_tm_N": 92.6331
+        },
+        {
+          "V_m_s": 4.07,
+          "trim_deg": 0.4333,
+          "R_tm_kgf": 10.85,
+          "R_tm_N": 106.4016
+        }
+      ]
+    },
+    "HV8": {
+      "water_temp_C": 16.6,
+      "runs": [
+        {
+          "V_m_s": 1.709,
+          "trim_deg": 0.3773,
+          "R_tm_kgf": 2.442,
+          "R_tm_N": 23.9477
+        },
+        {
+          "V_m_s": 2.407,
+          "trim_deg": 0.1727,
+          "R_tm_kgf": 5.254,
+          "R_tm_N": 51.5239
+        },
+        {
+          "V_m_s": 3.066,
+          "trim_deg": -0.6991,
+          "R_tm_kgf": 8.231,
+          "R_tm_N": 80.7181
+        },
+        {
+          "V_m_s": 3.757,
+          "trim_deg": 0.0698,
+          "R_tm_kgf": 9.407,
+          "R_tm_N": 92.2507
+        },
+        {
+          "V_m_s": 3.991,
+          "trim_deg": 0.3032,
+          "R_tm_kgf": 10.57,
+          "R_tm_N": 103.6558
+        }
+      ]
+    }
+  }
+}

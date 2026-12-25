@@ -205,6 +205,145 @@ def hull_fridsma_a():
     }
 
 
+def _build_glasgow_swath(model_key):
+    d = _load("glasgow_swath_chun1988.json")
+    m = d["models"][model_key]
+    Lb = float(m["Lb_m"])
+    R = 0.5 * float(m["D_ib_m"])
+    T = float(m["baseline_T_m"])
+    l_be = float(m["l_be_m"])
+    l_br = float(m["l_br_m"])
+    z_cl = -(T - R)  # -0.1338 m
+    z_top = z_cl + float(m.get("strut_top_above_hull_cl_m", 0.3644))
+    struts = m.get("struts") or m["struts_baseline_Lb1p51"]
+
+    # Dense station & waterline grid resolving ellipsoidal nose, circular hull, and parabolic struts
+    xs = np.linspace(0.0, Lb, 303)
+    zs_hull = np.linspace(-T, -T + 2.0 * R, 45)
+    zs_strut = np.linspace(-T + 2.0 * R, z_top, 45)[1:]
+    zs = np.concatenate([zs_hull, zs_strut])
+    hb = np.zeros((xs.size, zs.size), dtype=np.float64)
+
+    for ix, x in enumerate(xs):
+        # Lower circular hull radius r(x)
+        if x < l_be:
+            u = 1.0 - x / l_be
+            rx = R * math.sqrt(max(0.0, 1.0 - u * u))
+        elif x <= Lb - l_br:
+            rx = R
+        else:
+            u = max(0.0, (Lb - x) / l_br)
+            rx = R * (1.0 - (1.0 - u) ** 2)
+
+        # Strut half-thickness y_s(x)
+        ys = 0.0
+        for st in struts:
+            x_le, x_te = float(st["x_le_m"]), float(st["x_te_m"])
+            if x_le <= x <= x_te:
+                half_t = 0.5 * float(st["t_m_m"])
+                l_se, l_sr = float(st["l_se_m"]), float(st["l_sr_m"])
+                xi = x - x_le
+                zeta = x_te - x
+                if xi < l_se:
+                    ys = max(ys, half_t * (1.0 - (1.0 - xi / l_se) ** 2))
+                elif zeta < l_sr:
+                    ys = max(ys, half_t * (1.0 - (1.0 - zeta / l_sr) ** 2))
+                else:
+                    ys = max(ys, half_t)
+
+        for iz, z in enumerate(zs):
+            dz = z - z_cl
+            yh = math.sqrt(max(0.0, rx * rx - dz * dz)) if abs(dz) < rx else 0.0
+            yst = ys if z >= z_cl else 0.0
+            hb[ix, iz] = max(yh, yst)
+
+    hull = OffsetHull(xs, zs, hb)
+    return hull, {
+        "citation": d["citation"],
+        "L_m": Lb,
+        "B_m": 2.0 * R,
+        "T_m": T,
+        "spacing_m": 0.575,
+        "volume_ref_m3": float(m["baseline_Vol_demi_m3"]),
+        "volume_ref_source": f"Chun (1988) Glasgow {model_key} demihull displacement at T = 2.0*Dib = 0.1784 m",
+        "origin": "lower-hull nose (x = 0, bow), demihull centreplane, design waterline z = 0; twin-hull spacing via demihullOffset = b",
+    }
+
+
+def hull_glasgow_swath3():
+    return _build_glasgow_swath("SWATH3")
+
+
+def hull_glasgow_swath1():
+    return _build_glasgow_swath("SWATH1")
+
+
+def hull_dtmb_series62_4667():
+    d = _load("dtmb_series62_4667.json")
+    off = d["scaled_4667_1_offsets_m"]
+    p = d["model_4667_1_particulars"]["scaled_newcastle_model"]
+    Lp = float(p["Lp_m"])
+    st_x = np.array(off["station_numbers"], dtype=np.float64) * (Lp / 10.0)
+    z_keel = np.array(off["heights_above_baseline"]["keel"], dtype=np.float64)
+    z_chine = np.array(off["heights_above_baseline"]["chine"], dtype=np.float64)
+    z_sheer = np.array(off["heights_above_baseline"]["sheer"], dtype=np.float64)
+    y_chine = np.array(off["half_breadths"]["chine"], dtype=np.float64)
+    y_sheer = np.array(off["half_breadths"]["sheer"], dtype=np.float64)
+    wl_defs = [("WL2", 0.02), ("WL4", 0.04), ("WL6", 0.06), ("WL8", 0.08), ("WL10", 0.10), ("WL12", 0.12)]
+
+    # Build piecewise-linear half-breadth at each station from keel -> chine -> waterlines -> sheer
+    zs_raw = np.linspace(0.0, float(z_sheer.max()), 91)
+    hb_st = np.zeros((st_x.size, zs_raw.size), dtype=np.float64)
+    for i in range(st_x.size):
+        pts_z = [z_keel[i]]
+        pts_y = [0.0]
+        if z_chine[i] > z_keel[i] + 1e-6 or y_chine[i] > 1e-6:
+            pts_z.append(z_chine[i])
+            pts_y.append(y_chine[i])
+        for wname, wz in wl_defs:
+            wy = off["half_breadths"][wname][i]
+            if wy is not None and wz > z_keel[i] + 1e-4 and wz < z_sheer[i] - 1e-4:
+                pts_z.append(wz)
+                pts_y.append(float(wy))
+        pts_z.append(z_sheer[i])
+        pts_y.append(y_sheer[i])
+        order = np.argsort(pts_z)
+        pz = np.array(pts_z)[order]
+        py = np.array(pts_y)[order]
+        for iz, z in enumerate(zs_raw):
+            if z < z_keel[i] or z > z_sheer[i]:
+                hb_st[i, iz] = 0.0
+            else:
+                hb_st[i, iz] = float(np.interp(z, pz, py))
+
+    # Resample stations densely along x
+    xs = np.linspace(0.0, Lp, 103)
+    hb = np.zeros((xs.size, zs_raw.size), dtype=np.float64)
+    for iz in range(zs_raw.size):
+        hb[:, iz] = np.interp(xs, st_x, hb_st[:, iz])
+
+    # Find exact static zero-trim waterline z_wl for V = 0.00600 m^3 (6.0 kg)
+    tmp_hull = OffsetHull(xs, zs_raw, hb)
+    lo_z, hi_z = 0.01, 0.08
+    for _ in range(24):
+        mid = 0.5 * (lo_z + hi_z)
+        if tmp_hull.volume_below(mid) < float(p["volume_m3"]):
+            lo_z = mid
+        else:
+            hi_z = mid
+    z_wl = 0.5 * (lo_z + hi_z)
+    hull = OffsetHull(xs, zs_raw - z_wl, hb)
+    return hull, {
+        "citation": d["citation"],
+        "L_m": Lp,
+        "B_m": float(p["Bpx_m"]),
+        "T_m": z_wl,
+        "volume_ref_m3": float(p["volume_m3"]),
+        "volume_ref_source": "DTMB Series 62 Model 4667-1 scaled Newcastle tank displacement (6.0 kg = 0.006 m^3)",
+        "origin": f"Station 0 bow (x = 0), centreplane, static zero-trim waterline (keel at z = -{z_wl:.5f} m)",
+    }
+
+
 # name -> (builder, default fine spacing h in metres)
 HULLS = {
     "athena_5365": (hull_athena, 0.010),
@@ -217,6 +356,9 @@ HULLS = {
     "series60_cb060": (hull_series60_cb060, 0.008),
     "s175": (hull_s175, 0.008),
     "fridsma_a": (hull_fridsma_a, 0.004),
+    "glasgow_swath3": (hull_glasgow_swath3, 0.004),
+    "glasgow_swath1": (hull_glasgow_swath1, 0.004),
+    "dtmb_series62_4667": (hull_dtmb_series62_4667, 0.004),
 }
 
 

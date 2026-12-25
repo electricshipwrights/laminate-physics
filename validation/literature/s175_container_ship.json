@@ -1,10 +1,12 @@
 {
   "schema_version": 1,
-  "citation": "ITTC 15th/16th/17th Seakeeping Committee S-175 Container Ship Benchmark; Fujii, H., & Takahashi, T. (1975); Nakamura, S., & Naito, S. (1977); Fonseca, N., & Guedes Soares, C. (2004). ShipX MGF Table of Offsets and Capytaine Hydrostatics via cybergalactic/MSS-Capytaine (Apache-2.0).",
+  "citation": "ITTC 15th/16th/17th Seakeeping Committee S-175 Container Ship Benchmark; Fujii, H., & Takahashi, T. (1975); Nakamura, S., & Naito, S. (1977); Fonseca, N., & Guedes Soares, C. (2004). ShipX MGF Table of Offsets via cybergalactic/MSS-Capytaine (MIT) and Capytaine Hydrostatics.",
   "provenance": {
-    "mgf_url": "https://raw.githubusercontent.com/cybergalactic/MSS-Capytaine/main/vessels_capytaine/s175_mgf/s175.mgf",
+    "mgf_url": "https://raw.githubusercontent.com/cybergalactic/MSS-Capytaine/main/vessels/s175/s175.mgf",
+    "mgf_url_historical": "https://raw.githubusercontent.com/cybergalactic/MSS-Capytaine/main/vessels_capytaine/s175_mgf/s175.mgf",
+    "local_archive": "validation/sources/s175/s175.mgf",
     "mgf_sha256": "f804f537c4369b1011fc508a01e00583b5a912e08e8e95071a8bb7cf57883b9b",
-    "license": "Apache-2.0"
+    "license": "MIT"
   },
   "particulars": {
     "Lpp_m": 175.0,

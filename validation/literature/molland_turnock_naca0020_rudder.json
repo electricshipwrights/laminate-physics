@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "citation": "Molland, A. F., & Turnock, S. R. (1993). Wind tunnel investigation of the influence of propeller loading on ship rudder performance. University of Southampton Ship Science Report No. 46 (spade rudder #2 free-stream data reproduced in Liu, J. & Hekkenberg, R., ICMT 2016, TU Delft). Empirical low-AR rudder slope formula from Whicker, L. F. & Fehlner, L. F. (1958), DTMB Report 933.",
+  "provenance": {
+    "license": "Published factual wind-tunnel benchmark data (reproduced from open-access TU Delft repository PDF)",
+    "source_pdf_url": "https://repository.tudelft.nl/file/File_17fe004c-06f0-44b1-a573-941c10b91e63",
+    "source_pdf_sha256": "1f803c82528af8fc8bf500a926412f258c6fcb380deff7b61afd0d0450f47b29",
+    "extraction_notes": "CL, CD, and CN extracted from lossless embedded PNGs of Fig. 3(a-c) in Liu & Hekkenberg (2016) and independently verified via CN = CL*cos(delta) + CD*sin(delta) to <= 0.002 at every angle."
+  },
+  "geometry": {
+    "section": "NACA 0020",
+    "planform": "rectangular all-movable spade rudder (#2)",
+    "chord_m": 0.667,
+    "span_m": 1.0,
+    "geometric_aspect_ratio": 1.5,
+    "effective_aspect_ratio": 3.0,
+    "root_gap_mm": 2.5,
+    "inflow_velocity_m_s": 20.0,
+    "fluid": "air (wind tunnel 3.5 x 2.5 x 2.5 m)",
+    "Re_approx": 890000
+  },
+  "free_stream_polar": [
+    {"delta_deg": 0, "CL": 0.012, "CD": 0.017, "CN": 0.012},
+    {"delta_deg": 5, "CL": 0.258, "CD": 0.022, "CN": 0.260},
+    {"delta_deg": 10, "CL": 0.516, "CD": 0.045, "CN": 0.516},
+    {"delta_deg": 15, "CL": 0.782, "CD": 0.086, "CN": 0.779},
+    {"delta_deg": 20, "CL": 1.001, "CD": 0.153, "CN": 0.994},
+    {"delta_deg": 25, "CL": 0.821, "CD": 0.244, "CN": 0.847},
+    {"delta_deg": 30, "CL": 0.768, "CD": 0.308, "CN": 0.819},
+    {"delta_deg": 35, "CL": 0.698, "CD": 0.490, "CN": 0.854}
+  ],
+  "whicker_fehlner_1958_dtmb933_correlation": {
+    "citation": "Whicker, L. F., & Fehlner, L. F. (1958). Free-Stream Characteristics of a Family of Low-Aspect-Ratio, All-Movable Control Surfaces for Application to Ship Design. DTMB Report 933.",
+    "lift_slope_rad": "dCL/dalpha = 1.95 * pi * AR_eff / (1.8 + cos(Lambda) * sqrt(AR_eff^2 / cos^4(Lambda) + 4))  (simplified empirical form: 5.7 * AR_eff / (AR_eff + 1.8 * cos(Lambda)))",
+    "predicted_slope_AR3_unswept_per_deg": 0.0520,
+    "measured_molland_linear_slope_0_15deg_per_deg": 0.0513
+  }
+}

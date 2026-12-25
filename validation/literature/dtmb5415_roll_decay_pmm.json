@@ -1,0 +1,125 @@
+{
+  "schema_version": 1,
+  "citation": "Multi-facility DTMB 5415 / 5512 6-DOF roll decay and SIMMAN 2008 captive PMM maneuvering compilation: (1) Irvine, M., Longo, J., & Stern, F. (2004, 25th ONR Symp. / G2010 Case 3.6), tabulated in Bekhit, A. & Popescu, F. (2021), JMSE 9(4):452; (2) Begovic, E., Day, A. H., Incecik, A., & Mancini, S. (2018), Ocean Engineering 162:209-223; (3) Benedetti, L. et al. (2006), INSEAN Tech. Rep. 14/06 (SIMMAN 2008, Model C. 2340); (4) Mølgaard, A. (2000), DMI/FORCE Rep. 2000071-1 (SIMMAN 2008, MARIN 7967).",
+  "provenance": {
+    "license": "Published factual towing-tank data from SIMMAN 2008 public reports and open-access articles (CC-BY-4.0 / Strathprints / SIMMAN)",
+    "sources": {
+      "bekhit_2021_url": "https://www.mdpi.com/2077-1312/9/5/452/pdf",
+      "bekhit_2021_sha256": "b1e3d8d965bda062c17531ba8f4649b650c01306b79985265c0c512d4d97dedb",
+      "mancini_2018_url": "https://strathprints.strath.ac.uk/64838/1/Mancini_etal_OE_2018_Verification_and_validation_of_numerical_modelling_of_DTMB_5415_roll_decay.pdf",
+      "mancini_2018_sha256": "cd6c2721acd60af2d61373b784c228a2fac47b4de228d1118496836861526af6",
+      "insean_2006_url": "http://www.simman2008.dk/PDF/Report_PMMDDG51.zip",
+      "force_2000_url": "http://www.simman2008.dk/PDF/Moelgaard-2000-PMM-report.pdf",
+      "force_2000_sha256": "5463441e3e376d8d85df2a22917da3edf5613e73cf01883dcf664b29112828d0"
+    }
+  },
+  "dtmb5512_iihr_roll_decay_bilge_keels": {
+    "scale": 46.6,
+    "Lpp_m": 3.048,
+    "B_m": 0.409,
+    "T_m": 0.132,
+    "Vol_m3": 0.083,
+    "S_m2": 1.459,
+    "Cb": 0.506,
+    "GM_m": 0.043,
+    "k_xx_m": 0.158,
+    "T_phi_efd_s": 1.540,
+    "Fr": 0.138,
+    "phi0_deg": -10.0,
+    "extinction_cubic_efd_deg": "dphi = -0.0122*phi_m^3 + 0.211*phi_m^2 - 0.739*phi_m + 1.356",
+    "peaks_table5": [
+      {"half_cycle": 0, "t_s": 0.0000, "phi_efd_deg": -10.0000},
+      {"half_cycle": 1, "t_s": 0.8300, "phi_efd_deg": 8.4006},
+      {"half_cycle": 2, "t_s": 1.6800, "phi_efd_deg": -7.1727},
+      {"half_cycle": 3, "t_s": 2.5300, "phi_efd_deg": 6.0438},
+      {"half_cycle": 4, "t_s": 3.3755, "phi_efd_deg": -5.2098},
+      {"half_cycle": 5, "t_s": 4.2200, "phi_efd_deg": 4.4552},
+      {"half_cycle": 6, "t_s": 5.0600, "phi_efd_deg": -3.9617},
+      {"half_cycle": 7, "t_s": 5.9000, "phi_efd_deg": 3.5189},
+      {"half_cycle": 8, "t_s": 6.7300, "phi_efd_deg": -3.2025},
+      {"half_cycle": 9, "t_s": 7.5700, "phi_efd_deg": 2.7505},
+      {"half_cycle": 10, "t_s": 8.4050, "phi_efd_deg": -2.4822},
+      {"half_cycle": 11, "t_s": 9.2400, "phi_efd_deg": 2.1171},
+      {"half_cycle": 12, "t_s": 10.0700, "phi_efd_deg": -1.8706}
+    ]
+  },
+  "dtmb5415_strathclyde_roll_decay_bare_zero_speed": {
+    "scale": 51.0,
+    "Fr": 0.0,
+    "appendages": "bare hull (no bilge keels)",
+    "initial_heels_deg": [4.0, 13.5, 19.58, 24.50],
+    "experimental_uncertainty_pct": 2.0,
+    "decay_summary": {
+      "phi0_4p0_deg": "decays from 4.0 deg to 1.1 deg over 15 roll cycles",
+      "phi0_13p5_to_24p5_deg": "all three converge below 5.0 deg within 10 roll cycles"
+    }
+  },
+  "dtmb5415_insean_c2340_pmm_bare_plus_bk": {
+    "scale": 24.83,
+    "appendages": "bare hull + bilge keels only (matches baked dtmb5415 brick scale)",
+    "Lpp_m": 5.7200,
+    "Lwl_m": 5.7273,
+    "Bwl_m": 0.7690,
+    "Tm_m": 0.2480,
+    "A0_Lpp_Tm_m2": 1.41856,
+    "Vol_m3": 0.5540,
+    "mass_kg": 554.0,
+    "Iz_kg_m2": 1151.4,
+    "rho_kg_m3": 997.8,
+    "nondim_note": "INSEAN normalizes by 0.5*rho*U^2*A0 (A0 = Lpp*Tm); multiply by Tm/Lpp = 0.043357 for Prime System Lpp^2 normalization. Positive beta > 0 gives FY < 0, MZ < 0.",
+    "static_drift_beta10deg_tables8_4_to_8_6": [
+      {"Fn": 0.138, "Uc_m_s": 1.034, "FX_N": -16.21, "X_prime_A0": -0.0214, "U_X": 0.0014, "FY_N": -66.0, "Y_prime_A0": -0.0872, "U_Y": 0.0040, "MZ_Nm": -111.3, "N_prime_A0": -0.0257, "U_N": 0.0007, "dFY_dbeta_N_rad": 380.9, "dMZ_dbeta_Nm_rad": 826.43},
+      {"Fn": 0.280, "Uc_m_s": 2.097, "FX_N": -72.90, "X_prime_A0": -0.0234, "U_X": 0.0007, "FY_N": -290.9, "Y_prime_A0": -0.0935, "U_Y": 0.0020, "MZ_Nm": -591.2, "N_prime_A0": -0.0332, "U_N": 0.0007, "dFY_dbeta_N_rad": 1715.7, "dMZ_dbeta_Nm_rad": 4395.0},
+      {"Fn": 0.410, "Uc_m_s": 3.071, "FX_N": -216.90, "X_prime_A0": -0.0325, "U_X": 0.0008, "FY_N": -853.1, "Y_prime_A0": -0.1278, "U_Y": 0.0025, "MZ_Nm": -1709.6, "N_prime_A0": -0.0448, "U_N": 0.0010, "dFY_dbeta_N_rad": 5327.78, "dMZ_dbeta_Nm_rad": 12716.0}
+    ],
+    "hydrodynamic_derivatives_Fn0280": {
+      "X_udot": {"dim_kg": -33.31, "prime_A0": -0.00823, "prime_Lpp2": -0.000357},
+      "Y_v": {"dim_N_s_m": -413.15, "prime_A0": -0.2784, "prime_Lpp2": -0.01207},
+      "Y_vdot": {"dim_kg": -493.1, "prime_A0": -0.1218, "prime_Lpp2": -0.00528},
+      "Y_r": {"dim_N_s_rad": -374.2, "prime_A0": -0.0441, "prime_Lpp2": -0.00191},
+      "Y_rdot": {"dim_kg_m": -368.19, "prime_A0": -0.01590, "prime_Lpp2": -0.000689},
+      "N_v": {"dim_N_s": -939.78, "prime_A0": -0.1107, "prime_Lpp2": -0.00480},
+      "N_vdot": {"dim_kg_m": -364.80, "prime_A0": -0.01575, "prime_Lpp2": -0.000683},
+      "N_r": {"dim_Nm_s_rad": -4712.9, "prime_A0": -0.09707, "prime_Lpp2": -0.00421},
+      "N_rdot": {"dim_kg_m2": -1440.2, "prime_A0": -0.01087, "prime_Lpp2": -0.000471}
+    },
+    "peak_dynamic_pmm_A0": {
+      "pure_yaw_Fn0138": {"X_prime": -0.0258, "Y_prime": 0.0161, "N_prime": -0.0170},
+      "pure_yaw_Fn0280": {"X_prime": -0.0209, "Y_prime": 0.0079, "N_prime": -0.0138},
+      "pure_yaw_Fn0410": {"X_prime": -0.0273, "Y_prime": -0.0023, "N_prime": -0.0110},
+      "pure_sway_Fn0280": {"X_prime": -0.0172, "Y_prime": 0.0680, "N_prime": 0.0289},
+      "yaw_and_drift_Fn0280": {"X_prime": -0.0283, "Y_prime": 0.1190, "N_prime": 0.0188}
+    }
+  },
+  "dtmb5415_force_marin7967_static_drift_appended_ship_scale": {
+    "scale": 35.48,
+    "appendages": "fully appended + self-propelled (bilge keels, twin shafts/struts/rudders/propellers)",
+    "ship_Lpp_m": 142.0,
+    "ship_Bwl_m": 19.080,
+    "ship_T_m": 6.110,
+    "ship_Vol_m3": 8397.72,
+    "ship_S_bare_m2": 3051.71,
+    "ship_KMt_m": 9.463,
+    "rho_seawater_kg_m3": 1025.0,
+    "note": "Ship-scale forces X, Y [kN] and moments N, K [kN*m] at fixed RPM; positive beta -> Y > 0, N > 0, K < 0.",
+    "series_18kn_Fn0248": [
+      {"beta_deg": -16.0, "X_kN": -364.5, "Y_kN": -4974.4, "N_kNm": -142095.8, "K_kNm": 28931.7},
+      {"beta_deg": -12.0, "X_kN": -320.2, "Y_kN": -3152.9, "N_kNm": -103966.2, "K_kNm": 17629.5},
+      {"beta_deg": -8.0, "X_kN": -245.5, "Y_kN": -1636.6, "N_kNm": -61986.8, "K_kNm": 8866.7},
+      {"beta_deg": -4.0, "X_kN": -213.3, "Y_kN": -607.0, "N_kNm": -27716.0, "K_kNm": 2916.7},
+      {"beta_deg": 0.0, "X_kN": -206.7, "Y_kN": 29.1, "N_kNm": -297.5, "K_kNm": -721.3},
+      {"beta_deg": 4.0, "X_kN": -200.6, "Y_kN": 660.1, "N_kNm": 27031.2, "K_kNm": -4413.1},
+      {"beta_deg": 8.0, "X_kN": -241.0, "Y_kN": 1650.2, "N_kNm": 60110.2, "K_kNm": -10265.7},
+      {"beta_deg": 12.0, "X_kN": -315.9, "Y_kN": 3090.4, "N_kNm": 100028.7, "K_kNm": -18683.4},
+      {"beta_deg": 16.0, "X_kN": -415.7, "Y_kN": 4932.7, "N_kNm": 140595.5, "K_kNm": -29416.8}
+    ],
+    "series_30kn_Fn0413": [
+      {"beta_deg": -4.0, "X_kN": -577.7, "Y_kN": -2999.5, "N_kNm": -119203.9, "K_kNm": 16566.1},
+      {"beta_deg": -2.0, "X_kN": -640.6, "Y_kN": -1290.8, "N_kNm": -59879.7, "K_kNm": 7612.2},
+      {"beta_deg": 0.0, "X_kN": -594.9, "Y_kN": 224.8, "N_kNm": 237.9, "K_kNm": -1811.4},
+      {"beta_deg": 2.0, "X_kN": -596.8, "Y_kN": 1711.9, "N_kNm": 62044.6, "K_kNm": -10811.2},
+      {"beta_deg": 4.0, "X_kN": -600.3, "Y_kN": 3483.7, "N_kNm": 114798.3, "K_kNm": -20692.8},
+      {"beta_deg": 5.0, "X_kN": -555.0, "Y_kN": 4494.9, "N_kNm": 139283.5, "K_kNm": -25835.8}
+    ]
+  }
+}

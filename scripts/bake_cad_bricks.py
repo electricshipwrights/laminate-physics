@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """
-Bake two-level SDF bricks (format v2) of benchmark hulls whose CAD is published by third parties
-and not redistributed in this repository (see `validation/README.md`). The CAD is downloaded to a
-local cache, checked against a pinned SHA-256, tessellated with OpenCASCADE's DRAWEXE, resampled
-into a fine half-breadth table and baked by the same offset-table baker as the reference bricks.
+Bake two-level SDF bricks (format v2) of benchmark hulls from CAD archives (IGES / STL).
+Each archive is resolved first from `validation/sources/` (checked-in open / non-commercial
+source archive — see `validation/sources/LICENSE_AUDIT.md`), falling back to a local cache
+(`~/.cache/laminate-physics/cad`) downloaded on demand and verified against a pinned SHA-256.
+IGES files are tessellated with OpenCASCADE's DRAWEXE; STL files are read directly. Single-valued
+hulls are resampled into a fine half-breadth table (`OffsetHull`); complex appended or stepped
+hulls (`usna_n15`, `onrt_5613`) are baked directly from the 3D triangle mesh (`ClosedMeshHull`).
 
 Hulls (body frame: -X bow, +Y starboard, +Z up, x = 0 at the FP, z = 0 at the design waterline, m):
 
@@ -22,6 +25,10 @@ Hulls (body frame: -X bow, +Y starboard, +Z up, x = 0 at the FP, z = 0 at the de
   dsyhs_sysser16  DSYHS Sysser 16 bare canoe body IGES (4TU CC0, Lwl = 1.600 m, Tc = 0.18048 m).
   dsyhs_sysser19  DSYHS Sysser 19 bare canoe body IGES (4TU CC0, Lwl = 1.600 m, Tc = 0.13520 m).
   dsyhs_sysser20  DSYHS Sysser 20 bare canoe body IGES (4TU CC0, Lwl = 1.600 m, Tc = 0.13520 m).
+  usna_n15        USNA N15 double-stepped planing hull watertight STL (Zenodo 23017862, CC-BY-4.0,
+                  L = 1.560 m, 14.7 kg, direct 3D mesh SDF via `ClosedMeshHull`).
+  onrt_5613       ONR Tumblehome (ONRT 5613) full-appendage IGES (Tokyo 2015, IIHR 1:48.935 model,
+                  Lwl = 3.147 m, 72.6 kg, direct 3D mesh SDF via `ClosedMeshHull`).
 
 Each hull is a single-valued half-breadth `y = h(x, z)` (true of all three), so it is sampled by
 casting +y rays from the centreplane at the nodes of a fine (x, z) grid and taking the outermost
@@ -60,7 +67,7 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
-from hull_sdf_baker import OffsetHull, bake_two_level_brick, write_two_level_brick_laminate  # noqa: E402
+from hull_sdf_baker import ClosedMeshHull, OffsetHull, bake_two_level_brick, write_two_level_brick_laminate  # noqa: E402
 from bake_reference_bricks import COARSE_FACTOR, check_brick  # noqa: E402
 
 OUT_DIR = os.path.join(ROOT, "validation", "bricks")
@@ -170,6 +177,30 @@ HULLS = {
         "ref": {"lwl_m": 1.600, "bwl_m": 0.5072, "draft_m": 0.13520, "volume_ref_m3": 0.037556,
                 "cb": 0.3423, "ref_source": "DSYHS_hydrostatics_modelscale.xlsx (4TU DOI 10.4121/21501375.v1)"},
     },
+    "usna_n15": {
+        "url": "https://zenodo.org/records/23017862/files/N15%20model.stl/content",
+        "sha256": "93313e08d5a83af886154bde43eda35638344f18651526613699980fd66e7ce6",
+        "cache_dir": "usna_n15", "archive_name": "N15_model.stl",
+        "member": None,
+        "direct_mesh": True, "watertight": True,
+        "source": "USNA N15 double-stepped planing hull watertight STL (Zenodo 23017862, CC-BY-4.0, Franciosa et al. 2026)",
+        "scale": 1.0, "bow_at_plus_x": False, "x_fp": -1.07576036, "z_wl": 0.084757, "z_base": None,
+        "sew_tol": 0.0, "deflection": 0.0, "h": 0.005,
+        "ref": {"lpp_m": 1.55976, "bwl_m": 0.33733, "draft_m": 0.084757, "volume_ref_m3": 0.01470,
+                "ref_source": "Franciosa et al. (2026) USNA N15 model (14.7 kg static displacement)"},
+    },
+    "onrt_5613": {
+        "url": f"{T2015}/onrt/onrt_wo_gap.zip",
+        "sha256": "bd747eff8f531ba4c698c4ad87fa52e7a8fa631594e49eb3eccbd2ec5c695685",
+        "cache_dir": "onrt", "archive_name": "onrt_wo_gap.zip",
+        "member": "onrt_wo_gap/onr5613-full_appendage_deckhous_mergedR.igs",
+        "direct_mesh": True, "watertight": False,
+        "source": "ONR Tumblehome (ONRT 5613) full-appendage IGES (Tokyo 2015 geometry page, IIHR 1:48.935 model scale)",
+        "scale": 3.147 / 1000.0, "bow_at_plus_x": False, "x_fp": 0.0, "z_wl": 0.0, "z_base": None,
+        "sew_tol": 0.5, "deflection": 0.8, "angle_deg": 12.0, "h": 0.005,
+        "ref": {"lwl_m": 3.147, "bwl_m": 0.384, "draft_m": 0.112, "volume_ref_m3": 0.0726,
+                "ref_source": "Tokyo 2015 ONRT Model 5613 IIHR particulars (Delta = 72.6 kg)"},
+    },
 }
 
 
@@ -186,12 +217,20 @@ def _sha256(path):
 
 
 def fetch_cad(name, spec, cad_override=None):
-    """Path to the hull's CAD file: `cad_override`, or the cached download (fetched if missing)."""
+    """Path to the hull's CAD file: `cad_override`, repo `validation/sources/`, or cached download."""
     if cad_override:
         return cad_override, None
     d = os.path.join(CACHE_DIR, spec.get("cache_dir", name))
     os.makedirs(d, exist_ok=True)
-    archive = os.path.join(d, spec.get("archive_name") or os.path.basename(spec["url"]).replace("%20", "_"))
+    archive_fname = spec.get("archive_name") or os.path.basename(spec["url"]).replace("%20", "_")
+    archive = os.path.join(d, archive_fname)
+    # Prefer the repository-archived source in validation/sources/ when present (offline-reproducible)
+    sources_root = os.path.join(ROOT, "validation", "sources")
+    for sub in (name, spec.get("cache_dir", name)):
+        cand = os.path.join(sources_root, sub, archive_fname)
+        if os.path.isfile(cand):
+            archive = cand
+            break
     if not os.path.exists(archive):
         print(f"[{name}] downloading {spec['url']}")
         req = urllib.request.Request(spec["url"], headers={"User-Agent": "laminate-physics-bake/1.0"})
@@ -235,13 +274,13 @@ def find_drawexe():
 _MESH_TCL = """pload MODELING DATAEXCHANGE
 igesread {{{src}}} s *
 sewing sw {sew} s
-incmesh sw {defl} -a 5
+incmesh sw {defl} -a {ang}
 writestl sw {{{out}}} 1
 exit
 """
 
 
-def tessellate(cad_path, sew_tol, deflection):
+def tessellate(cad_path, sew_tol, deflection, angle_deg=5.0):
     """CAD file -> triangles (n, 3, 3) in the file's units. Direct STL / STL.GZ files are read
     without DRAWEXE; IGES files are sewn and meshed with OpenCASCADE's DRAWEXE."""
     low = cad_path.lower()
@@ -251,7 +290,7 @@ def tessellate(cad_path, sew_tol, deflection):
         stl = os.path.join(td, "hull.stl")
         tcl = os.path.join(td, "mesh.tcl")
         with open(tcl, "w") as f:
-            f.write(_MESH_TCL.format(src=os.path.abspath(cad_path), sew=sew_tol, defl=deflection, out=stl))
+            f.write(_MESH_TCL.format(src=os.path.abspath(cad_path), sew=sew_tol, defl=deflection, ang=angle_deg, out=stl))
         r = subprocess.run([find_drawexe(), "-b", "-f", tcl], capture_output=True, text=True)
         if not os.path.exists(stl):
             raise RuntimeError(f"DRAWEXE produced no mesh:\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
@@ -424,12 +463,20 @@ def main() -> int:
                 h = float(json.load(f)["spacing"][0])
         t0 = time.time()
         cad, digest = fetch_cad(name, spec, args.cad)
-        T = to_body_frame(tessellate(cad, spec["sew_tol"], spec["deflection"]), spec)
-        hull, holes, T = build_hull(T, spec, h)
-        print(f"[{name}] CAD {T.shape[0]} triangles -> table {hull.xs.size} x {hull.zs.size} "
-              f"({holes} hole nodes filled), {time.time() - t0:.1f} s")
-        info = {**spec["ref"], "source": spec["source"], "url": spec["url"], "archive_sha256": digest,
-                "table_stations": int(hull.xs.size), "table_levels": int(hull.zs.size), "table_holes_filled": holes}
+        T = to_body_frame(tessellate(cad, spec["sew_tol"], spec["deflection"], spec.get("angle_deg", 5.0)), spec)
+        if spec.get("direct_mesh", False):
+            hull = ClosedMeshHull(T, watertight=spec.get("watertight", True))
+            holes = 0
+            print(f"[{name}] direct 3D mesh {T.shape[0]} triangles -> {hull.tris.shape[0]} stbd triangles "
+                  f"(watertight={hull.watertight}), {time.time() - t0:.1f} s")
+            info = {**spec["ref"], "source": spec["source"], "url": spec["url"], "archive_sha256": digest,
+                    "direct_mesh": True, "watertight": hull.watertight}
+        else:
+            hull, holes, T = build_hull(T, spec, h)
+            print(f"[{name}] CAD {T.shape[0]} triangles -> table {hull.xs.size} x {hull.zs.size} "
+                  f"({holes} hole nodes filled), {time.time() - t0:.1f} s")
+            info = {**spec["ref"], "source": spec["source"], "url": spec["url"], "archive_sha256": digest,
+                    "table_stations": int(hull.xs.size), "table_levels": int(hull.zs.size), "table_holes_filled": holes}
         if not args.check_only:
             t0 = time.time()
             br = bake_two_level_brick(hull, h, coarse_factor=args.coarse_factor)
@@ -441,9 +488,14 @@ def main() -> int:
                   f"blocks {meta['activeBlockCount']}/{int(np.prod(meta['blockDims']))}  "
                   f"{sizes / 1e6:.1f} MB  ({time.time() - t0:.1f} s)")
         if not args.no_check:
-            res = check_brick(name, hull, info, base)
-            fid = cad_fidelity(hull, T, h, hull.zs[0])
-            ok = res["ok"] and fid["cad_dist_p99_over_h"] <= 0.5
+            chk_kw = {"max_band_max_over_h": 1.5} if (spec.get("direct_mesh") and not spec.get("watertight", True)) else {}
+            res = check_brick(name, hull, info, base, **chk_kw)
+            if spec.get("direct_mesh", False):
+                fid = None
+                ok = res["ok"]
+            else:
+                fid = cad_fidelity(hull, T, h, hull.zs[0])
+                ok = res["ok"] and fid["cad_dist_p99_over_h"] <= 0.5
             all_ok &= ok
             vr = f"  table vs ref {res['volume_table_vs_ref_rel'] * 100:+.2f}%" if "volume_table_vs_ref_rel" in res else ""
             print(f"[{name}] {'PASS' if ok else 'FAIL'}  "
@@ -453,9 +505,10 @@ def main() -> int:
                   f"far rel max out {res['outside_beyond_band_rel_err_max'] * 100:.2f}% "
                   f"in {res['inside_beyond_band_rel_err_max'] * 100:.2f}%  "
                   f"vol brick vs table {res['volume_brick_vs_table_rel'] * 100:+.2f}%{vr}")
-            print(f"[{name}] CAD vertices -> table surface |d|/h: p50 {fid['cad_dist_p50_over_h']:.3f} "
-                  f"p99 {fid['cad_dist_p99_over_h']:.3f} max {fid['cad_dist_max_over_h']:.3f} "
-                  f"(> h/2: {fid['cad_frac_beyond_half_h'] * 100:.2f}% of {fid['cad_vertices']})")
+            if fid is not None:
+                print(f"[{name}] CAD vertices -> table surface |d|/h: p50 {fid['cad_dist_p50_over_h']:.3f} "
+                      f"p99 {fid['cad_dist_p99_over_h']:.3f} max {fid['cad_dist_max_over_h']:.3f} "
+                      f"(> h/2: {fid['cad_frac_beyond_half_h'] * 100:.2f}% of {fid['cad_vertices']})")
     return 0 if all_ok else 1
 
 

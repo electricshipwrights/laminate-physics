@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "citation": "Multi-facility experimental water-entry slamming benchmark compilation: (1) Duan, L., Zhu, L., Chen, M., & Pedersen, P. T. (2020), Ocean Engineering 217:107868 (DTU Orbit); (2) El Malki Alaoui, A., Nême, A., & Scolan, Y.-M. (2015), Journal of Fluids and Structures 54:925-935 (HAL hal-01148725); (3) Nikfarjam, M., Koto, J., Yaakob, O. B., Seif, M. S., & Aref, A. (2014), JOMASE 12:13-17.",
+  "provenance": {
+    "license": "Published factual experimental slamming data from open-access manuscripts (DTU Orbit, HAL, JOMASE)",
+    "sources": {
+      "duan_2020_url": "https://backend.orbit.dtu.dk/ws/files/254794668/OE_D_20_00980R1_manuscript.pdf",
+      "duan_2020_sha256": "011f4bc7e4480932cae314c56c80e0aa2bc64d13671e6b6c011232ff4dbc510f",
+      "alaoui_2015_url": "https://hal.science/hal-01148725v1/file/elmalkialaoui2015.pdf",
+      "nikfarjam_2014_url": "https://isomase.org/Journals/index.php/jomase/article/download/475/348",
+      "nikfarjam_2014_sha256": "47ba18da3860526961b87c231b6efa0f09565d4e09900fade1bb8ae2f66572a5"
+    }
+  },
+  "duan_2020_wuhan_dtu_wedge": {
+    "mass_kg": 282.0,
+    "frame_m": {"beam": 0.70, "length": 0.68, "water_depth": 1.0},
+    "rigid_panel_10S": {"L_mm": 300, "b_mm": 100, "t_mm": 10, "f_water_Hz": 4112},
+    "sensor_distances_from_apex_mm": {"P1": 75, "P2": 115, "P3": 155, "P4": 195, "P5": 235, "P6": 275},
+    "drop_velocities_table3": [
+      {"H_m": 0.10, "V_theory_m_s": 1.40, "V_measured_m_s": 1.40},
+      {"H_m": 0.20, "V_theory_m_s": 1.98, "V_measured_m_s": 1.97},
+      {"H_m": 0.30, "V_theory_m_s": 2.425, "V_measured_m_s": 2.42},
+      {"H_m": 0.40, "V_theory_m_s": 2.80, "V_measured_m_s": 2.80},
+      {"H_m": 0.50, "V_theory_m_s": 3.13, "V_measured_m_s": 3.10},
+      {"H_m": 0.75, "V_theory_m_s": 3.83, "V_measured_m_s": 3.80},
+      {"H_m": 1.00, "V_theory_m_s": 4.43, "V_measured_m_s": 4.40}
+    ],
+    "rigid_10S_peak_Cp_vs_deadrise_figs27_28_plot_read": [
+      {"deadrise_deg": 0.0, "Cp_exp": 105.0, "Cp_wagner": null, "Cp_stavovy_chuang": null},
+      {"deadrise_deg": 1.0, "Cp_exp": 200.0, "Cp_wagner": null, "Cp_stavovy_chuang": null},
+      {"deadrise_deg": 1.4, "Cp_exp": 425.0, "Cp_wagner": null, "Cp_stavovy_chuang": null},
+      {"deadrise_deg": 2.0, "Cp_exp": 340.0, "Cp_wagner": null, "Cp_stavovy_chuang": null},
+      {"deadrise_deg": 4.0, "Cp_exp": 140.0, "Cp_wagner": 500.0, "Cp_stavovy_chuang": 170.0},
+      {"deadrise_deg": 6.0, "Cp_exp": 83.0, "Cp_wagner": 220.0, "Cp_stavovy_chuang": 90.0},
+      {"deadrise_deg": 10.0, "Cp_exp": 46.0, "Cp_wagner": 79.0, "Cp_stavovy_chuang": 44.0},
+      {"deadrise_deg": 15.0, "Cp_exp": 27.0, "Cp_wagner": 35.0, "Cp_stavovy_chuang": 24.0},
+      {"deadrise_deg": 20.0, "Cp_exp": 15.0, "Cp_wagner": 19.5, "Cp_stavovy_chuang": 14.0},
+      {"deadrise_deg": 30.0, "Cp_exp": 6.2, "Cp_wagner": 8.9, "Cp_stavovy_chuang": 6.3},
+      {"deadrise_deg": 40.0, "Cp_exp": 3.4, "Cp_wagner": 4.6, "Cp_stavovy_chuang": null}
+    ],
+    "rigid_10S_H0p5_V3p1_sensor_peaks_plot_read": {
+      "deadrise_30deg_fig23": [
+        {"sensor": "P1", "s_mm": 75, "peak_kPa": 30.0, "t_ms": 9.5},
+        {"sensor": "P2", "s_mm": 115, "peak_kPa": 25.0, "t_ms": 14.5},
+        {"sensor": "P3", "s_mm": 155, "peak_kPa": 23.5, "t_ms": 19.5},
+        {"sensor": "P4", "s_mm": 195, "peak_kPa": 21.0, "t_ms": 24.5},
+        {"sensor": "P5", "s_mm": 235, "peak_kPa": 19.5, "t_ms": 29.5}
+      ],
+      "deadrise_15deg_fig12a": [
+        {"sensor": "P1", "s_mm": 75, "peak_kPa": 120.0, "t_ms": 5.2},
+        {"sensor": "P2", "s_mm": 115, "peak_kPa": 110.0, "t_ms": 7.6},
+        {"sensor": "P3", "s_mm": 155, "peak_kPa": 96.0, "t_ms": 10.2},
+        {"sensor": "P4", "s_mm": 195, "peak_kPa": 90.0, "t_ms": 12.8},
+        {"sensor": "P5", "s_mm": 235, "peak_kPa": 89.0, "t_ms": 15.5}
+      ]
+    },
+    "propagation_speed_ratio_Vp_over_Wagner": 0.80
+  },
+  "alaoui_2015_ensta_pyramid_15deg": {
+    "geometry": {"shape": "square-based pyramid", "face_deadrise_deg": 15.0, "base_width_m": 0.35, "skirt_height_m": 0.02},
+    "mode": "constant vertical entry velocity (hydraulic shock machine, +/-2%)",
+    "slamming_force_coeff_Cs": {"exp_mean": 460.0, "exp_pm": 50.0, "korobkin_scolan_2006_theory": 485.0, "definition": "F / (rho * V^4 * t^2)"},
+    "uniform_peak_Cp": 21.13,
+    "runs": [
+      {"V_m_s": 10.0, "F_max_kN": 39.0, "t_submersion_ms": 3.23, "avg_peak_kPa": 1030.0},
+      {"V_m_s": 13.0, "F_max_kN": 70.5, "t_submersion_ms": 2.40, "avg_peak_kPa": 1750.0},
+      {"V_m_s": 15.0, "F_max_kN": 94.0, "t_submersion_ms": 2.19, "avg_peak_kPa": 2400.0}
+    ]
+  },
+  "nikfarjam_2014_sharif_wedge_30deg": {
+    "mass_kg": 38.0,
+    "deadrise_deg": 30.0,
+    "drop_height_m": 0.20,
+    "V_theory_m_s": 1.98,
+    "water_depth_m": 1.0,
+    "sensors_plot_read": [
+      {"sensor": "P1", "s_mm": 90, "peak_kPa": 15.9, "t_ms": 10.0},
+      {"sensor": "P2", "s_mm": 160, "peak_kPa": 14.5, "t_ms": 20.0},
+      {"sensor": "P3", "s_mm": 230, "peak_kPa": 10.5, "t_ms": 30.0}
+    ]
+  },
+  "analytical_slamming_formulas": {
+    "wagner_1932_2d_wedge_Cp_max": "1 + (pi / (2 * tan(beta)))^2",
+    "wagner_1932_2d_wedge_force_per_unit_length": "rho * pi * V^3 * t * (pi / (2 * tan(beta)))^2",
+    "wagner_propagation_speed": "pi * V / (2 * sin(beta))"
+  }
+}
