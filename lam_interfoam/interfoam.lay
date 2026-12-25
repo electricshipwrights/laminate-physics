@@ -340,7 +340,7 @@ type IfBox4 = ((IfH105Box2D, IfH105Box2D), (IfH105Box2D, IfH105Box2D))
 type IfHermSeg = ((Complex[F32], Complex[F32]), (Complex[F32], Complex[F32]))
 type IfFoilPre = (
   (Bool, (Bool, (Bool, (F32, Complex[F32])))),
-  (H105Coeffs[F32], (IfH105Te, (((Arr[IfHermSeg, 8], Arr[IfHermSeg, 8]), F32), ((IfBox4, IfBox4), F32)))),
+  (H105Coeffs[F32], (IfH105Te, (((Arr[IfHermSeg, 8], Arr[IfHermSeg, 8]), F32), ((IfBox4, IfBox4), (IfH105Box2D, F32))))),
 )
 
 def ifEvalSpline27(wx: Vec3[F32], wy: Vec3[F32], wz: Vec3[F32], c27: IfSpline27): F32 = {
@@ -445,9 +445,45 @@ def ifBox4DistSq(q: Complex[F32], b4: IfBox4): F32 = {
   ifBox2dDistSq(q, b0).min(ifBox2dDistSq(q, b1)).min(ifBox2dDistSq(q, b2)).min(ifBox2dDistSq(q, b3))
 }
 
-def ifBoxExpand3(b: IfH105Box2D, p0: Complex[F32], p1: Complex[F32], p2: Complex[F32]): IfH105Box2D = (
-  Complex(b._1.re.min(p0.re).min(p1.re).min(p2.re), b._1.im.max(p0.re).max(p1.re).max(p2.re)),
-  Complex(b._2.re.min(p0.im).min(p1.im).min(p2.im), b._2.im.max(p0.im).max(p1.im).max(p2.im)),
+// Filled symmetric 2D slab distance squared for `qH = (q.x, |q.z|)` (`qH.im >= 0`):
+// clamps each upper-surface strip slab down to `z = 0` so solid foil cores have `dSq == 0`.
+def ifBox2dFillSymDistSq(q: Complex[F32], b: IfH105Box2D): F32 = {
+  val ox = sdfAxisOvershoot(q.re, b._1.re, b._1.im)
+  val oz = (q.im - b._2.im).posPart
+  ox.sq + oz.sq
+}
+
+def ifBox4FillSymDistSq(q: Complex[F32], b4: IfBox4): F32 = {
+  val ((b0, b1), (b2, b3)) = b4
+  ifBox2dFillSymDistSq(q, b0).min(ifBox2dFillSymDistSq(q, b1)).min(ifBox2dFillSymDistSq(q, b2)).min(ifBox2dFillSymDistSq(q, b3))
+}
+
+def ifBoxUnion(a: IfH105Box2D, b: IfH105Box2D): IfH105Box2D = (
+  Complex(a._1.re.min(b._1.re), a._1.im.max(b._1.im)),
+  Complex(a._2.re.min(b._2.re), a._2.im.max(b._2.im)),
+)
+
+def ifBox4Union(b4: IfBox4): IfH105Box2D = {
+  val ((b0, b1), (b2, b3)) = b4
+  ifBoxUnion(ifBoxUnion(b0, b1), ifBoxUnion(b2, b3))
+}
+
+def ifBoxExpand5(
+  b:  IfH105Box2D,
+  p0: Complex[F32],
+  p1: Complex[F32],
+  p2: Complex[F32],
+  p3: Complex[F32],
+  p4: Complex[F32],
+): IfH105Box2D = (
+  Complex(
+    b._1.re.min(p0.re).min(p1.re).min(p2.re).min(p3.re).min(p4.re),
+    b._1.im.max(p0.re).max(p1.re).max(p2.re).max(p3.re).max(p4.re),
+  ),
+  Complex(
+    b._2.re.min(p0.im).min(p1.im).min(p2.im).min(p3.im).min(p4.im),
+    b._2.im.max(p0.im).max(p1.im).max(p2.im).max(p3.im).max(p4.im),
+  ),
 )
 
 def ifBoxPad(b: IfH105Box2D, pad: F32): IfH105Box2D = (
@@ -484,9 +520,9 @@ type IfHerm8T = (((IfHermSeg, IfHermSeg), (IfHermSeg, IfHermSeg)), ((IfHermSeg, 
 def ifBuildHermSide(
   c:    H105Coeffs[F32],
   side: F32,
-  pad:  F32,
 ): ((IfHerm8T, F32), (IfBox4, (Complex[F32], Complex[F32]))) = {
   val h: F32 = side * 0.125
+  val third: F32 = 1.0 / 3.0
   val big: F32 = 1.0e30
   val zC = Complex(0.0, 0.0)
   val zSeg: IfHermSeg = ((zC, zC), (zC, zC))
@@ -521,16 +557,21 @@ def ifBuildHermSide(
       val nS6 = if (idx == 6) seg else s6
       val nS7 = if (idx == 7) seg else s7
       val strip = idx / 2
-      val nB0 = if (strip == 0) ifBoxExpand3(b0, prevP, ex, pK) else b0
-      val nB1 = if (strip == 1) ifBoxExpand3(b1, prevP, ex, pK) else b1
-      val nB2 = if (strip == 2) ifBoxExpand3(b2, prevP, ex, pK) else b2
-      val nB3 = if (strip == 3) ifBoxExpand3(b3, prevP, ex, pK) else b3
+      val bez1 = Complex(prevP.re + prevD.re * third, prevP.im + prevD.im * third)
+      val bez2 = Complex(pK.re - dK.re * third, pK.im - dK.im * third)
+      val nB0 = if (strip == 0) ifBoxExpand5(b0, prevP, bez1, ex, bez2, pK) else b0
+      val nB1 = if (strip == 1) ifBoxExpand5(b1, prevP, bez1, ex, bez2, pK) else b1
+      val nB2 = if (strip == 2) ifBoxExpand5(b2, prevP, bez1, ex, bez2, pK) else b2
+      val nB3 = if (strip == 3) ifBoxExpand5(b3, prevP, bez1, ex, bez2, pK) else b3
       ((pK, dK), ((nextErr, nextEnd), ((((nS0, nS1), (nS2, nS3)), ((nS4, nS5), (nS6, nS7))), ((nB0, nB1), (nB2, nB3)))))
     }
   }
   val ((b0, b1), (b2, b3)) = bbRaw
-  val bb4: IfBox4 = ((ifBoxPad(b0, pad), ifBoxPad(b1, pad)), (ifBoxPad(b2, pad), ifBoxPad(b3, pad)))
   val errH: F32 = select(maxErr > 0.0, select(maxErr > 0.0, maxErr, 1.0).sqrt, 0.0) * 3.0 + 2.0e-4
+  // By the cubic Bezier convex hull property, H(t) lies strictly inside {prevP, bez1, bez2, pK};
+  // padding by `2*errH + 2e-3` bounds the true H105 curve even under explicit LE/TE overrides.
+  val boxPad: F32 = errH * 2.0 + 2.0e-3
+  val bb4: IfBox4 = ((ifBoxPad(b0, boxPad), ifBoxPad(b1, boxPad)), (ifBoxPad(b2, boxPad), ifBoxPad(b3, boxPad)))
   ((segsT, errH), (bb4, endPair))
 }
 
@@ -558,7 +599,6 @@ def ifFoilPrecompBuild(foil: SdfFoil3D[F32]): IfFoilPre = {
   val tUnit = Complex(dycTe * invHTe, -invHTe)
   val nSeg = Complex(invHTe, dycTe * invHTe)
   val tl: F32 = section.teThickness.max(1.0e-12)
-  val pad: F32 = 0.004 + 0.02 * (section.thickness.abs + section.camber.abs)
   val zC = Complex(0.0, 0.0)
   val zSeg: IfHermSeg = ((zC, zC), (zC, zC))
   val zT8: IfHerm8T = (((zSeg, zSeg), (zSeg, zSeg)), ((zSeg, zSeg), (zSeg, zSeg)))
@@ -573,7 +613,7 @@ def ifFoilPrecompBuild(foil: SdfFoil3D[F32]): IfFoilPre = {
       (((sU, sU), eAcc), ((bU, bU), ((pUc, Complex(pUc.re, -pUc.im)), (nUc, Complex(nUc.re, -nUc.im)))))
     } else {
       val side: F32 = select(sIdx == 0, 1.0, -1.0)
-      val ((segs, errS), (bb4, (pE, nE))) = ifBuildHermSide(c, side, pad)
+      val ((segs, errS), (bb4, (pE, nE))) = ifBuildHermSide(c, side)
       if (sIdx == 0) {
         (((segs, sL), errS), ((bb4, bL), ((pE, pLc), (nE, nLc))))
       } else {
@@ -584,10 +624,11 @@ def ifFoilPrecompBuild(foil: SdfFoil3D[F32]): IfFoilPre = {
   val segU = ifHerm8ToArr(segUT)
   val segL = ifHerm8ToArr(segLT)
   val teTup: IfH105Te = ((pU, pL), ((nU, nL), ((tUnit, nSeg), tl)))
-  val zLoU = bbU4._1._1._2.re.min(bbU4._1._2._2.re).min(bbU4._2._1._2.re).min(bbU4._2._2._2.re)
-  val zHiL = bbL4._1._1._2.im.max(bbL4._1._2._2.im).max(bbL4._2._1._2.im).max(bbL4._2._2._2.im)
-  val zMid: F32 = select(isSym, 0.0, 0.5 * (zLoU + zHiL))
-  ((true, (isSym, (isConstTwist, (invSpanLen, csTwist0)))), (c, (teTup, (((segU, segL), errH), ((bbU4, bbL4), zMid)))))
+  val bbUAll = ifBox4Union(bbU4)
+  val bbLAll = ifBox4Union(bbL4)
+  val bbFull = ifBoxUnion(bbUAll, bbLAll)
+  val zMid: F32 = select(isSym, 0.0, 0.5 * (bbUAll._2.re + bbLAll._2.im))
+  ((true, (isSym, (isConstTwist, (invSpanLen, csTwist0)))), (c, (teTup, (((segU, segL), errH), ((bbU4, bbL4), (bbFull, zMid))))))
 }
 
 def ifFoilPrecompDummy(): IfFoilPre = {
@@ -600,7 +641,7 @@ def ifFoilPrecompDummy(): IfFoilPre = {
   val zArr = Arr(zSeg, zSeg, zSeg, zSeg, zSeg, zSeg, zSeg, zSeg)
   val zB: IfH105Box2D = (zC, zC)
   val zB4: IfBox4 = ((zB, zB), (zB, zB))
-  ((false, (false, (true, (one, Complex(one, zero))))), (cDummy, (((zC, zC), ((zC, zC), ((zC, zC), one))), (((zArr, zArr), zero), ((zB4, zB4), zero)))))
+  ((false, (false, (true, (one, Complex(one, zero))))), (cDummy, (((zC, zC), ((zC, zC), ((zC, zC), one))), (((zArr, zArr), zero), ((zB4, zB4), (zB, zero))))))
 }
 
 def ifFoilPrecompOf(foil: SdfFoil3D[F32], dummy: IfFoilPre): IfFoilPre = {
@@ -692,7 +733,7 @@ def ifFoil3dEvalOrLb(
     lb1
   } else {
     val pf = foil.planform
-    val ((isUni, (isSym, (isConstTwist, (invSpanLen, csTwist0)))), (c, (teTup, (((segU, segL), errH), ((bbU4, bbL4), zMid))))) = pre
+    val ((isUni, (isSym, (isConstTwist, (invSpanLen, csTwist0)))), (c, (teTup, (((segU, segL), errH), ((bbU4, bbL4), (bbFull, zMid)))))) = pre
     if (isUni) {
       val spanLen = (pf.spanMax - pf.spanMin).max(1.0e-12)
       val s = ((pFoil.y - pf.spanMin) * invSpanLen).clamp01
@@ -711,16 +752,10 @@ def ifFoil3dEvalOrLb(
       val q = Complex(0.25 + (dxf * ca - dzf * sa) * invC, (dxf * sa + dzf * ca) * invC)
 
       val qH = if (isSym) Complex(q.re, q.im.abs) else q
-      val (dSqMin, (useU, dSqOther)) = if (isSym) {
-        val dSqSym = ifBox4DistSq(qH, bbU4)
-        (dSqSym, (true, dSqSym))
-      } else {
-        val dSqU4 = ifBox4DistSq(q, bbU4)
-        val dSqL4 = ifBox4DistSq(q, bbL4)
-        val uSide = (dSqU4 < dSqL4) || (dSqU4 == dSqL4 && q.im >= zMid)
-        (dSqU4.min(dSqL4), (uSide, select(uSide, dSqL4, dSqU4)))
-      }
-      val dSecLb = select(dSqMin > 0.0, select(dSqMin > 0.0, dSqMin, 1.0).sqrt, 0.0) * (chord * invLip)
+      // Filled 2D section distance lower bound (`dSqFill == 0` everywhere inside solid foil core):
+      // uses filled symmetric strips (`z in [0, zMax]`) for `isSym` and full section AABB `bbFull` otherwise.
+      val dSqFill = if (isSym) ifBox4FillSymDistSq(qH, bbU4) else ifBox2dDistSq(q, bbFull)
+      val dSecLb = select(dSqFill > 0.0, select(dSqFill > 0.0, dSqFill, 1.0).sqrt, 0.0) * (chord * invLip)
       val dLo = pf.spanMin - pFoil.y
       val dHi = pFoil.y - pf.spanMax
       val dSpan = select(pf.capMin && dLo > dHi, dLo, dHi)
@@ -730,6 +765,16 @@ def ifFoil3dEvalOrLb(
       if (ifCsgCanSkipSample(foil.csgOp, accP, lb2, foil.smoothK, epsJ)) {
         lb2
       } else {
+        // Hollow 1D boundary-strip boxes `bbU4`/`bbL4` are strictly unsigned curve-distance lower bounds,
+        // used only to choose primary curve side and prune the opposite curve pass (`dSqOther >= dSqB`).
+        val (useU, dSqOther) = if (isSym) {
+          (true, 0.0)
+        } else {
+          val dSqU4 = ifBox4DistSq(q, bbU4)
+          val dSqL4 = ifBox4DistSq(q, bbL4)
+          val uSide = (dSqU4 < dSqL4) || (dSqU4 == dSqL4 && q.im >= zMid)
+          (uSide, select(uSide, dSqL4, dSqU4))
+        }
         val ((pU, pL), ((nU, nL), ((tUnit, nSeg), tl))) = teTup
         val dSqU = (q - pU).normSq
         val dSqL = (q - pL).normSq
@@ -770,7 +815,8 @@ def ifFoil3dEvalOrLb(
             (d3Lb3.max(lb2), (false, 0.0))
           } else if (canClampNeg && phiHC < -errH) {
             val rTip = pf.tipRadius.posPart
-            val dSecUb = (phiHC + errH) * (chord * invLip)
+            val phiNegEff = select(openTe && wSeg > 0.0 && wSeg < 1.0, (phiHC + errH).max(phiSeg), phiHC + errH)
+            val dSecUb = phiNegEff * (chord * invLip)
             val okNeg = dSecUb < -rTip && dSpan < -rTip
             val ub3 = dSecUb.max(dSpan)
             (lb2, (okNeg && ub3 < -epsJ, ub3))
