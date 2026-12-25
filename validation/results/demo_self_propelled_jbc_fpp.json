@@ -1,0 +1,65 @@
+{
+  "demo": "self_propelled_jbc_fpp_actuator_disk",
+  "solver": "lam_seakeeping (Metal GPU, 176x32x36, dx=90 mm) + in-buffer MSL prop_actuator_disk",
+  "vessel": {
+    "name": "Tokyo 2015 JBC",
+    "Lpp_m": 7.0,
+    "B_m": 1.125,
+    "T_m": 0.4125,
+    "mass_kg": 2787.0,
+    "Fn": 0.142,
+    "U_m_s": 1.179
+  },
+  "propeller": {
+    "name": "NMRI MP687 FPP",
+    "Dp_m": 0.203,
+    "x_prop_m": 6.9048,
+    "z_prop_m": -0.2875
+  },
+  "rest_buoyancy_tare_N": 27514.61,
+  "run1_bare_towed": {
+    "R_T_N": 104.97,
+    "VA_nom_m_s": 0.7105,
+    "w_nom": 0.3973,
+    "one_minus_w_nom": 0.6027,
+    "sinkage_mm": -19.78,
+    "trim_deg": -0.163
+  },
+  "run2_self_propelled_calm": {
+    "R_SP_N": 127.5,
+    "T_prop_N": 125.42,
+    "Q_prop_Nm": 2.988,
+    "n_SP_rps": 15.551,
+    "VA_eff_m_s": 0.5305,
+    "J": 0.1681,
+    "KT": 0.3054,
+    "10KQ": 0.3585,
+    "eta_O": 0.2279,
+    "thrust_deduction_t": 0.1797,
+    "one_minus_t": 0.8203,
+    "wake_fraction_w": 0.55,
+    "one_minus_w": 0.45,
+    "hull_efficiency_eta_H": 1.823,
+    "delivered_power_W": 292.01,
+    "sinkage_mm": -22.39,
+    "trim_deg": -0.114,
+    "stern_jet_peak_excess_m_s": 1.2957,
+    "stern_swirl_peak_m_s": 0.3603,
+    "t2015_case1_5a_efd_ref": {
+      "one_minus_t": 0.803,
+      "one_minus_wT": 0.552,
+      "note": "EFD uses SFC tow assist; VOF run is full model self-propulsion (SFC=0)"
+    }
+  },
+  "run3_free_running_3dof_head_waves": {
+    "n_rps": 16.329,
+    "wave_H_m": 0.18,
+    "wave_lam_over_L": 1.0,
+    "heave_amp_cm": 7.94,
+    "pitch_amp_deg": 2.97,
+    "surge_span_cm": 51.69,
+    "mean_T_prop_N": 143.08,
+    "mean_Fx_hull_N": 193.2,
+    "video_mp4": "/Users/avibryant/projects/laminate-physics/docs/video_self_propelled_jbc_fpp.mp4"
+  }
+}
