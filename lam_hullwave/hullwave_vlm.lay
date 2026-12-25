@@ -12,7 +12,8 @@
 //                                            unsteady `-rho * gammaDot * A * n` added-mass wrench
 //   5. `hw_vlm_eval_fs_{f32,f64}`          : Exact solid-angle `phi_v` + Biot-Savart `u_v` on `NF` FS nodes
 //   6. `hw_vlm_eval_points_{f32,f64}`      : Exact `(phi_v, u_v)` at arbitrary 3D query points
-//   7. `hw_vlm_cutcell_rhs_{f32,f64}`      : Sparse hull-only `-hullS . u_v(hullXB)` Neumann RHS coupling
+//   7. `hw_vlm_cutcell_rhs_{f32,f64}`      : Sparse hull-only `+hullS . u_v(hullXB)` Neumann RHS coupling
+//                                            (matches `A = -lap` convention `b_hull = -(v_body - u_v) . hullS`)
 //   8. `hw_vlm_interp_grid_vel_{f32,f64}`  : Exact sigma-chain-rule trilinear `u_r = grad(phi_r)` at points
 //   9. `hw_vlm_wake_step_{f32,f64}`        : C0-connected O(1)-memory circular-buffer wake advance + shed
 //
@@ -139,7 +140,9 @@ def hwVlmSegVelPre[T: Float](
     if (crSq * (invR12 * invR12) <= 1.0e-11) {
       Vec3(zeroT, zeroT, zeroT)
     } else {
-      val eps2 = (coreEps * coreEps) * r0Sq
+      // Scale-invariant dimensionless core `r_c = coreEps * |r0|` -> `denom = (h^2 + r_c^2) * |r0|^2`.
+      val epsR0 = coreEps * r0Sq
+      val eps2 = epsR0 * epsR0
       val denom = crSq + eps2
       if (denom <= 1.0e-24) {
         Vec3(zeroT, zeroT, zeroT)
@@ -460,6 +463,10 @@ def hwVlmPackBoundRings[T: Float, NB](
   }.toBuf
 }
 
+// Note: `uExt(i)` is the per-panel external velocity evaluated at panel `i`'s collocation point and
+// applied across panel `i`'s bound segments (`p0->p1`, `p1->p2`, `p3->p0`). On rectangular panels
+// (`l1 = -l3`), spatially varying external shear `du_ext/dy` across a single panel cancels on the
+// chordwise side edges; refine spanwise if strong near-hull external shear gradients are present.
 def hwVlmForcesCore[T: Float, NB, NW](
   wPanels:   Buf[HwVlmWorldPanel[T], NB],
   gamma:     Buf[T, NB],
@@ -617,7 +624,10 @@ def hwVlmEvalPointsCore[T: Float, NB, NW, NP](
 }
 
 // ============================================================================
-// 7. Sparse Hull-Only Cut-Cell Neumann Coupling RHS (`-hullS . u_v(hullXB)`)
+// 7. Sparse Hull-Only Cut-Cell Neumann Coupling RHS (`+hullS . u_v(hullXB)`)
+//    Matches `hullwave.lay`/`hullwave_coupled.lay` SPD operator `A = -lap` where
+//    `grad(phi_r) . n_B = (v_body - u_v) . n_B` contributes `b_hull = -(v_body - u_v) . hullS
+//    = -v_body . hullS + (+hullS . u_v)`.
 // ============================================================================
 
 def hwVlmCutCellRhsCore[T: Float, N, NB, NW](
@@ -631,7 +641,7 @@ def hwVlmCutCellRhsCore[T: Float, N, NB, NW](
   val rBound = cutData.reduce2d(bRings, zeroT) { (cd, br) =>
     if (cd.act > 0.5 && cd.hullS.normSq > 1.0e-24 && br.gamma != zeroT) {
       val uv = hwVlmRingVelUnit(cd.hullXB, br.p0, br.p1, br.p2, br.p3, br.coreEps) * br.gamma
-      -cd.hullS.dot(uv)
+      cd.hullS.dot(uv)
     } else {
       zeroT
     }
@@ -639,7 +649,7 @@ def hwVlmCutCellRhsCore[T: Float, N, NB, NW](
   val rWake = cutData.reduce2d(wake, zeroT) { (cd, wk) =>
     if (cd.act > 0.5 && cd.hullS.normSq > 1.0e-24 && wk.gamma != zeroT) {
       val uv = hwVlmRingVelUnit(cd.hullXB, wk.p0, wk.p1, wk.p2, wk.p3, wk.coreEps) * wk.gamma
-      -cd.hullS.dot(uv)
+      cd.hullS.dot(uv)
     } else {
       zeroT
     }
@@ -649,6 +659,8 @@ def hwVlmCutCellRhsCore[T: Float, N, NB, NW](
 
 // ============================================================================
 // 8. Exact Sigma-Chain-Rule Trilinear Grid Velocity `u_r = grad(phi_r)` at Points
+//    Assumes query points lie in open fluid (>= 1 grid cell clear of inactive hull
+//    cells where `act == 0` and `phiR == 0`).
 // ============================================================================
 
 def hwVlmInterpGridVelCore[T: Float, NP, N, NX, NY, NZ, NF](
@@ -905,7 +917,26 @@ kernel def hw_vlm_forces_f32[NB, NW](
   imageMode: I32,
   zImg:      F32,
 ): HwVlmForceOut[F32] = {
-  hwVlmForcesCore[F32, NB, NW](wPanels, gamma, gammaDot, wake, uExt, xG, uBody, omega, rho, imageMode, zImg)
+  // Promote to internal F64 / Metal `df64` so translated foils (`|xG| >> |p1 - p0|`) never suffer
+  // F32 self-midpoint cancellation in Biot-Savart induced-drag sums.
+  val wp64 = wPanels.view.map { p => hwVlmPanelToF64(p) }.toBuf
+  val g64 = gamma.view.map { v => v.toF64 }.toBuf
+  val gd64 = gammaDot.view.map { v => v.toF64 }.toBuf
+  val wk64 = wake.view.map { r => hwVlmRingToF64(r) }.toBuf
+  val ue64 = uExt.view.map { v => Vec3(v.x.toF64, v.y.toF64, v.z.toF64) }.toBuf
+  val out64 = hwVlmForcesCore[F64, NB, NW](
+    wp64, g64, gd64, wk64, ue64,
+    Vec3(xG.x.toF64, xG.y.toF64, xG.z.toF64),
+    Vec3(uBody.x.toF64, uBody.y.toF64, uBody.z.toF64),
+    Vec3(omega.x.toF64, omega.y.toF64, omega.z.toF64),
+    rho.toF64, imageMode, zImg.toF64,
+  )
+  HwVlmForceOut(
+    Vec3(out64.force.x.toF32, out64.force.y.toF32, out64.force.z.toF32),
+    Vec3(out64.moment.x.toF32, out64.moment.y.toF32, out64.moment.z.toF32),
+    Vec3(out64.circForce.x.toF32, out64.circForce.y.toF32, out64.circForce.z.toF32),
+    Vec3(out64.amForce.x.toF32, out64.amForce.y.toF32, out64.amForce.z.toF32),
+  )
 }
 
 kernel def hw_vlm_forces_f64[NB, NW](

@@ -131,10 +131,11 @@ def seg_vel_unit_np(x, a, b, core_eps):
     cr = np.cross(r1, r2)
     cr_sq = float(np.dot(cr, cr))
     # Match `hullwave_vlm.lay:hwVlmSegVelPre` collinearity guard (`sin^2(theta) <= 1e-11`)
-    # so self-midpoints never amplify 1-ULP cross-platform rounding by `1 / (core_eps * |r0|)^2`.
+    # and scale-invariant dimensionless core `r_c = core_eps * |r0|` (`denom = (h^2 + r_c^2) * |r0|^2`).
     if cr_sq <= 1e-11 * s1 * s2:
         return np.zeros(3, dtype=np.float64)
-    denom = cr_sq + (core_eps * core_eps) * s0
+    eps_r0 = core_eps * s0
+    denom = cr_sq + eps_r0 * eps_r0
     if denom <= 1e-24:
         return np.zeros(3, dtype=np.float64)
     dot_term = float(np.dot(r0, r1 / math.sqrt(s1) - r2 / math.sqrt(s2)))
@@ -488,7 +489,9 @@ def main():
             for wk in wake:
                 if wk["gamma"] != 0.0:
                     uv += wk["gamma"] * ring_vel_unit_np(xb, wk["p0"], wk["p1"], wk["p2"], wk["p3"], wk["coreEps"])
-            cc_rhs_out[idx] = -float(np.dot(cut_data[idx, 11:14], uv))
+            # SPD operator `A = -lap` enforces `grad(phi_r).n = (v_body - u_v).n` via `b = -(v_body - u_v).S`
+            # = `-v_body.S + (+hullS . u_v)`.
+            cc_rhs_out[idx] = float(np.dot(cut_data[idx, 11:14], uv))
 
     # Wake step (headRow=1, prevRow=0, hasPrev=1 -> sheds new row into slot 1, convects row 0)
     wake_next = []
@@ -522,21 +525,88 @@ def main():
         assert np.allclose(w_new["p2"], w_old["p1"], atol=1e-15)
         assert np.allclose(w_new["p3"], w_old["p0"], atol=1e-15)
 
+    def solve_gamma_ref(wp_list, wk_list, ue_list, xG_v, img_mode, z_img):
+        A_m = np.zeros((nb, nb), dtype=np.float64)
+        rhs_v = np.zeros(nb, dtype=np.float64)
+        for i, pi in enumerate(wp_list):
+            for j, pj in enumerate(wp_list):
+                uij = ring_vel_unit_np(pi["xc"], pj["p0"], pj["p1"], pj["p2"], pj["p3"], pj["coreEps"], img_mode, z_img)
+                A_m[i, j] = float(np.dot(uij, pi["n"]))
+            u_wk = np.zeros(3)
+            for wk in wk_list:
+                if wk["gamma"] != 0.0:
+                    u_wk += wk["gamma"] * ring_vel_unit_np(pi["xc"], wk["p0"], wk["p1"], wk["p2"], wk["p3"], wk["coreEps"], img_mode, z_img)
+            v_foil = u_body + np.cross(omega, pi["xc"] - xG_v)
+            rhs_v[i] = float(np.dot(v_foil - ue_list[i] - u_wk, pi["n"]))
+        g_sol = np.linalg.solve(A_m, rhs_v)
+        assert float(np.max(np.abs(A_m @ g_sol - rhs_v))) < 1e-13
+        return g_sol
+
+    def forces_ref(wp_list, g_vec, gd_vec, wk_list, ue_list, xG_v, img_mode, z_img):
+        fc = np.zeros(3); mc = np.zeros(3); fa = np.zeros(3); ma = np.zeros(3)
+        for i, p in enumerate(wp_list):
+            gi = g_vec[i]
+            g_up = g_vec[p["upIdx"]] if p["upIdx"] >= 0 else 0.0
+            segs = [
+                (0.5 * (p["p0"] + p["p1"]), p["p1"] - p["p0"], gi - g_up),
+                (0.5 * (p["p1"] + p["p2"]), p["p2"] - p["p1"], gi),
+                (0.5 * (p["p3"] + p["p0"]), p["p0"] - p["p3"], gi),
+            ]
+            for mid, lvec, g_seg in segs:
+                u_ind = np.zeros(3)
+                for j, pj in enumerate(wp_list):
+                    u_ind += g_vec[j] * ring_vel_unit_np(mid, pj["p0"], pj["p1"], pj["p2"], pj["p3"], pj["coreEps"], img_mode, z_img)
+                for wk in wk_list:
+                    if wk["gamma"] != 0.0:
+                        u_ind += wk["gamma"] * ring_vel_unit_np(mid, wk["p0"], wk["p1"], wk["p2"], wk["p3"], wk["coreEps"], img_mode, z_img)
+                v_rel = ue_list[i] + u_ind - (u_body + np.cross(omega, mid - xG_v))
+                fi = rho * g_seg * np.cross(v_rel, lvec)
+                fc += fi
+                mc += np.cross(mid - xG_v, fi)
+            fam_i = -rho * gd_vec[i] * p["area"] * p["n"]
+            fa += fam_i
+            ma += np.cross(p["xc"] - xG_v, fam_i)
+        return fc + fa, mc + ma, fc, fa
+
+    gamma_lid = solve_gamma_ref(wpanels, wake, u_ext, xG, -1, 0.0)
+    gamma_fs = solve_gamma_ref(wpanels, wake, u_ext, xG, +1, 0.0)
+
+    # Translated foil at x = +10 m, y = -3 m with imageMode = -1 (locks down F32/df64 cancellation & mirror)
+    shift_far = np.array([10.0, -3.0, 0.0], dtype=np.float64)
+    wpanels_far = [
+        {**wp, "p0": wp["p0"] + shift_far, "p1": wp["p1"] + shift_far,
+         "p2": wp["p2"] + shift_far, "p3": wp["p3"] + shift_far, "xc": wp["xc"] + shift_far}
+        for wp in wpanels
+    ]
+    wake_far = [
+        {**wk, "p0": wk["p0"] + shift_far, "p1": wk["p1"] + shift_far,
+         "p2": wk["p2"] + shift_far, "p3": wk["p3"] + shift_far}
+        if wk["gamma"] != 0.0 else wk
+        for wk in wake
+    ]
+    xG_far = xG + shift_far
+    f_far_tot, m_far_tot, f_far_circ, f_far_am = forces_ref(
+        wpanels_far, gamma_lid, gamma_dot, wake_far, u_ext, xG_far, -1, 0.0,
+    )
+
     # Assemble problems_vlm.json for all 18 kernels (F32 + F64 pairs)
     problems = []
 
-    def add_pair(base_id, build_io, tol_f32, budget_f32):
+    def add_pair_multi(base_id, build_tests, tol_f32, budget_f32):
         for as_f32 in (True, False):
             suf = "f32" if as_f32 else "f64"
-            inp, out = build_io(as_f32)
+            tests_list = [{"in": inp, "out": out} for (inp, out) in build_tests(as_f32)]
             entry = {
                 "id": f"{base_id}_{suf}",
-                "tests": [{"in": inp, "out": out}],
+                "tests": tests_list,
             }
             if as_f32:
                 entry["tol"] = tol_f32
                 entry["g3_budget"] = budget_f32
             problems.append(entry)
+
+    def add_pair(base_id, build_io, tol_f32, budget_f32):
+        add_pair_multi(base_id, lambda f32: [build_io(f32)], tol_f32, budget_f32)
 
     add_pair(
         "hw_vlm_transform",
@@ -553,23 +623,51 @@ def main():
         "F32 SE(3) quaternion body-to-world VLM panel transform (~1e-6 rel vs F64)",
     )
 
-    add_pair(
+    add_pair_multi(
         "hw_vlm_solve_gamma",
-        lambda f32: (
-            [
-                [encode_vlm_world_panel(wp, f32) for wp in wpanels],
-                [encode_vlm_ring(wk, f32) for wk in wake],
-                [jvec3(u, f32) for u in u_ext],
-                jvec3(xG, f32),
-                jvec3(u_body, f32),
-                jvec3(omega, f32),
-                jint(0),
-                jflt(0.0, f32),
-            ],
-            encode_float_buf(gamma_ref, f32),
-        ),
+        lambda f32: [
+            (
+                [
+                    [encode_vlm_world_panel(wp, f32) for wp in wpanels],
+                    [encode_vlm_ring(wk, f32) for wk in wake],
+                    [jvec3(u, f32) for u in u_ext],
+                    jvec3(xG, f32),
+                    jvec3(u_body, f32),
+                    jvec3(omega, f32),
+                    jint(0),
+                    jflt(0.0, f32),
+                ],
+                encode_float_buf(gamma_ref, f32),
+            ),
+            (
+                [
+                    [encode_vlm_world_panel(wp, f32) for wp in wpanels],
+                    [encode_vlm_ring(wk, f32) for wk in wake],
+                    [jvec3(u, f32) for u in u_ext],
+                    jvec3(xG, f32),
+                    jvec3(u_body, f32),
+                    jvec3(omega, f32),
+                    jint(-1),
+                    jflt(0.0, f32),
+                ],
+                encode_float_buf(gamma_lid, f32),
+            ),
+            (
+                [
+                    [encode_vlm_world_panel(wp, f32) for wp in wpanels],
+                    [encode_vlm_ring(wk, f32) for wk in wake],
+                    [jvec3(u, f32) for u in u_ext],
+                    jvec3(xG, f32),
+                    jvec3(u_body, f32),
+                    jvec3(omega, f32),
+                    jint(1),
+                    jflt(0.0, f32),
+                ],
+                encode_float_buf(gamma_fs, f32),
+            ),
+        ],
         5e-5,
-        "F32 VLM Biot-Savart AIC + circular wake RHS + internal F64/df64 LU solve (~1e-6 rel)",
+        "F32 VLM Biot-Savart AIC (unbounded + rigid-lid + FS mirrors) + internal F64/df64 LU (~1e-6 rel)",
     )
 
     add_pair(
@@ -588,26 +686,44 @@ def main():
         "F32 6x6 symmetric foil added-mass matrix via internal F64/df64 LU (~1e-6 rel)",
     )
 
-    add_pair(
+    add_pair_multi(
         "hw_vlm_forces",
-        lambda f32: (
-            [
-                [encode_vlm_world_panel(wp, f32) for wp in wpanels],
-                encode_float_buf(gamma_ref, f32),
-                encode_float_buf(gamma_dot, f32),
-                [encode_vlm_ring(wk, f32) for wk in wake],
-                [jvec3(u, f32) for u in u_ext],
-                jvec3(xG, f32),
-                jvec3(u_body, f32),
-                jvec3(omega, f32),
-                jflt(rho, f32),
-                jint(0),
-                jflt(0.0, f32),
-            ],
-            encode_vlm_force_out(f_circ_ref + f_am_ref, m_circ_ref + m_am_ref, f_circ_ref, f_am_ref, f32),
-        ),
+        lambda f32: [
+            (
+                [
+                    [encode_vlm_world_panel(wp, f32) for wp in wpanels],
+                    encode_float_buf(gamma_ref, f32),
+                    encode_float_buf(gamma_dot, f32),
+                    [encode_vlm_ring(wk, f32) for wk in wake],
+                    [jvec3(u, f32) for u in u_ext],
+                    jvec3(xG, f32),
+                    jvec3(u_body, f32),
+                    jvec3(omega, f32),
+                    jflt(rho, f32),
+                    jint(0),
+                    jflt(0.0, f32),
+                ],
+                encode_vlm_force_out(f_circ_ref + f_am_ref, m_circ_ref + m_am_ref, f_circ_ref, f_am_ref, f32),
+            ),
+            (
+                [
+                    [encode_vlm_world_panel(wp, f32) for wp in wpanels_far],
+                    encode_float_buf(gamma_lid, f32),
+                    encode_float_buf(gamma_dot, f32),
+                    [encode_vlm_ring(wk, f32) for wk in wake_far],
+                    [jvec3(u, f32) for u in u_ext],
+                    jvec3(xG_far, f32),
+                    jvec3(u_body, f32),
+                    jvec3(omega, f32),
+                    jflt(rho, f32),
+                    jint(-1),
+                    jflt(0.0, f32),
+                ],
+                encode_vlm_force_out(f_far_tot, m_far_tot, f_far_circ, f_far_am, f32),
+            ),
+        ],
         1e-4,
-        "F32 Kutta-Joukowski bound-segment force + unsteady added-mass wrench (~1e-5 rel)",
+        "F32 Kutta-Joukowski bound-segment force (origin & translated x=10m rigid-lid) via internal F64/df64 (~1e-5 rel)",
     )
 
     add_pair(
@@ -655,7 +771,7 @@ def main():
             encode_float_buf(cc_rhs_out, f32),
         ),
         1e-5,
-        "F32 sparse hull cut-cell Neumann coupling RHS -hullS . u_v(hullXB) (~1e-6 rel)",
+        "F32 sparse hull cut-cell Neumann coupling RHS +hullS . u_v(hullXB) (~1e-6 rel)",
     )
 
     add_pair(

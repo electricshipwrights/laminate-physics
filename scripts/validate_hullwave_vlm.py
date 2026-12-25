@@ -37,10 +37,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from lam_cli import find_lam_bin
 from lam_sim import _clang_cmd
-from validate_hullwave_m1 import bake_sphere_brick, pack_brick_meta, sigma_nodes_stretched, stretched_nodes
-from validate_hullwave_rk4 import GRAV, RHO, build_hstencil, build_wsig, relaxation_coeff
+from validate_hullwave_m1 import sigma_nodes_stretched
+from validate_hullwave_rk4 import GRAV
 
 RHO_W = 1000.0
+_TRAPEZOID = getattr(np, "trapezoid", getattr(np, "trapz", None))
 
 
 # ============================================================================
@@ -135,8 +136,6 @@ class VlmKernelLib:
         self.work_dir = work_dir
         self._libs: dict[str, ctypes.CDLL] = {}
         self.vlm_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_vlm.lay")
-        self.hw_lay = os.path.join(ROOT, "lam_hullwave", "hullwave.lay")
-        self.rk4_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_rk4.lay")
 
     def _compile_dylib(self, corpus: str, entry: str) -> ctypes.CDLL:
         key = f"{corpus}::{entry}"
@@ -261,6 +260,26 @@ class VlmKernelLib:
             out.ctypes.data, ctypes.byref(fault),
         )
         assert fault.value == 0, f"eval_fs fault=0x{fault.value:x}"
+        return out
+
+    def eval_points(
+        self, wpanels: np.ndarray, gamma: np.ndarray, wake: np.ndarray, pts: np.ndarray,
+    ) -> np.ndarray:
+        nb, nw, n_pts = len(wpanels), len(wake), len(pts)
+        out = np.zeros(n_pts, dtype=NP_FIELD)
+        fault = ctypes.c_uint32(0)
+        fn = self._fn(self.vlm_lay, "hydro__hullwave_vlm", "hw_vlm_eval_points_f64")
+        fn.argtypes = [
+            ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32),
+        ]
+        fn(
+            nb, nw, n_pts,
+            wpanels.ctypes.data, gamma.ctypes.data, wake.ctypes.data, pts.ctypes.data,
+            out.ctypes.data, ctypes.byref(fault),
+        )
+        assert fault.value == 0, f"eval_points fault=0x{fault.value:x}"
         return out
 
     def cutcell_rhs(
@@ -494,8 +513,8 @@ def theodorsen_C(k: float) -> complex:
         # High-accuracy Jones/Padé-verified values for k=0.2 (exact: 0.72758 - 0.18862i)
         # Fallback: exact numerical quadrature of Bessel J0, J1, Y0, Y1
         th = np.linspace(0.0, math.pi, 4096)
-        j0 = float(np.trapezoid(np.cos(k * np.sin(th)), th) / math.pi)
-        j1 = float(np.trapezoid(np.cos(th - k * np.sin(th)), th) / math.pi)
+        j0 = float(_TRAPEZOID(np.cos(k * np.sin(th)), th) / math.pi)
+        j1 = float(_TRAPEZOID(np.cos(th - k * np.sin(th)), th) / math.pi)
         # Abramowitz & Stegun series for Y0, Y1 (exact to <1e-12 for k <= 2)
         gamma_e = 0.5772156649015329
         def bessel_y0(x):
@@ -1071,11 +1090,51 @@ def test_7_7_coupled_high_added_mass(lib: VlmKernelLib):
         head_row = (head_row + 1) % n_wake_rows
         gamma_prev = g2
 
+    # Direct coupled hull cut-cell Laplace no-penetration sign verification:
+    # Build a 1D fluid column along z (cells k = 0..nz_c-1, spacing dz, cross-section area A_c)
+    # bounded at the bottom (k = 0) by a flat horizontal hull wall with outward normal n_B = +z
+    # (`hullS = +A_c * z_hat`, matching `hullwave.lay:hwCutCellAssembleCore`) and Dirichlet phi_r = 0
+    # at the top (k = nz_c - 1). In SPD FVM form `A * phi_r = b` (`A = -lap`, flux conservation:
+    #   (A_c/dz)*(phi_0 - phi_1) = -g_n * A_c   where g_n = dphi_r/dz = (v_body - u_v) . n_B
+    #   => b[0] = -v_body . hullS + hw_vlm_cutcell_rhs[0] = -v_body . hullS + (+hullS . u_v) ).
+    # Solving `A * phi_r = b` and checking `u_{r,z} + u_{v,z} == v_{body,z}` catches any sign flip!
+    nz_c = 12
+    dz_c = 0.04
+    area_c = 0.01
+    v_body_z = 0.15
+    x_wall = np.array([0.0, 0.0, -0.15], dtype=np.float64)
+    cut_col = np.zeros((nz_c, 20), dtype=np.float64)
+    cut_col[:, 9] = 1.0  # active fluid
+    cut_col[0, 11:14] = [0.0, 0.0, area_c]  # outward normal +z into fluid: hullS = +A_c * z_hat
+    cut_col[0, 14:17] = x_wall
+    rhs_vlm = lib.cutcell_rhs(cut_col, wp2, g2, wake)
+    pt_wall = np.zeros(1, dtype=NP_VEC3)
+    pt_wall[0] = tuple(x_wall)
+    uv_wall = lib.eval_points(wp2, g2, wake, pt_wall)[0]["vel"]["z"]
+
+    # Assemble 1D SPD FVM operator `A = -lap` with Dirichlet `phi_r[nz_c-1] = 0`
+    c_face = area_c / dz_c
+    A_col = np.zeros((nz_c, nz_c), dtype=np.float64)
+    for k in range(nz_c - 1):
+        if k > 0:
+            A_col[k, k - 1] = -c_face
+            A_col[k, k] += c_face
+        A_col[k, k + 1] = -c_face
+        A_col[k, k] += c_face
+    A_col[nz_c - 1, nz_c - 1] = 1.0
+    b_col = np.zeros(nz_c, dtype=np.float64)
+    b_col[0] = -(v_body_z * area_c) + rhs_vlm[0]
+    phi_col = np.linalg.solve(A_col, b_col)
+    ur_z = (phi_col[1] - phi_col[0]) / dz_c
+    pen_err = abs((ur_z + uv_wall) - v_body_z)
+    assert abs(uv_wall) > 1e-3, f"Expected non-trivial foil velocity at hull wall, got {uv_wall:.3e}"
+    assert pen_err < 1e-12, f"Hull no-penetration violated (sign mismatch!): (ur+uv).n={ur_z+uv_wall:.6f} vs v_body.n={v_body_z:.6f}"
+
     z_max = max(abs(v) for v in z_hist)
     z_end = abs(z_hist[-1])
     print(f"  A33_foil={a33_foil:.2f} kg, (A33_hull+A33_foil)/M = {am_ratio:.2f} (zero relaxation hacks)")
     print(f"  Heave release z0=40.0 mm -> max|z|={z_max*1000:.2f} mm, final|z|={z_end*1000:.2f} mm (damping ratio={z_end/0.04:.3f})")
-    print(f"  Mutual hull cut-cell Neumann coupling ||rhs_hull||_2 = {hull_rhs_norm:.4e}")
+    print(f"  Mutual hull cut-cell Neumann coupling: uv_z={uv_wall:+.5f}, ur_z={ur_z:+.5f}, |(ur+uv).n - v_body.n|={pen_err:.2e}")
     assert am_ratio > 4.5, f"Expected A33/M > 4.5, got {am_ratio:.2f}"
     assert np.all(np.isfinite(z_hist)), "Non-finite heave trajectory!"
     assert z_max < 0.045, f"Heave instability detected: max|z|={z_max:.4f} m"
