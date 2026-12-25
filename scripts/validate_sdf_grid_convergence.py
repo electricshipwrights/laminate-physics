@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from gen_lam_interfoam import GRAV, pack_sdf_input_binary
 from lam_cache import user_work_dir
 from lam_cli import find_lam_bin
-from lam_sim import check_wall_clearance, compile_kernel, compile_pipeline
+from lam_sim import check_tank_size, check_wall_clearance, compile_kernel, compile_pipeline
 from run_interfoam_dambreak import parse_pipe_metrics
 from sdf_brick_py import read_two_level_brick_laminate
 from sdf_foil_py import Foil3D, lam_params
@@ -140,6 +140,12 @@ def settled_sdf_forces(lam_bin, case, scale, shifts=(0.0,), axis="z", mode="sa",
         run(geom_dir, "bench_metal", state_in, state_out, 1)
         cells = apply_solid_vel_init(np.fromfile(state_out, np.float32).reshape(dims + (15,)), dx)
         check_wall_clearance(cells, dx, label=f"{case}, shift {shift:g}")
+        tank_opt_out = (
+            "lifting foil + strut benchmark tank (projected-foil blockage and Fn_h=0.62)"
+            if case == "h105"
+            else None
+        )
+        check_tank_size(cells, dx, u_inf=speed, allow_confined=tank_opt_out, label=f"{case}, shift {shift:g}")
 
         rest = cells.copy()
         rest[..., 6:9] = 0.0
@@ -427,6 +433,10 @@ def main():
         subprocess.run([os.path.join(gdir, "bench_metal"), in_b, out_b, "1"], capture_output=True, text=True, check=True)
         st0_w = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims_w + (15,)), dx_w)
         check_wall_clearance(st0_w, dx_w, label="Wigley")
+        check_tank_size(
+            st0_w, dx_w, u_inf=u_wig, label=f"Study C Wigley {tag}",
+            allow_confined="legacy 1.3 s small-tank regression check (known ~12% blockage bias; see Study F wigley_wide)",
+        )
         st_rest = st0_w.copy(); st_rest[..., 6:9] = 0.0
         d_rest = run_if_diag_metal(dirs["if6_sdf"], st_rest, dims_w, cfg_w, is_sdf=True)
         buoy_err = 100.0 * (d_rest["fz"] - exact_buoy_w) / exact_buoy_w
@@ -497,6 +507,10 @@ def main():
         subprocess.run([os.path.join(gdir, "bench_metal"), in_b, out_b, "1"], capture_output=True, text=True, check=True)
         st0_f = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims_f + (15,)), dx_f)
         check_wall_clearance(st0_f, dx_f, label="H105 foil")
+        check_tank_size(
+            st0_f, dx_f, u_inf=1.95, label=f"Study D H105 {tag}",
+            allow_confined="compact 1 s start-up foil regression tank (high projected-foil blockage and Fn_h=0.62)",
+        )
         st_rest = st0_f.copy(); st_rest[..., 6:9] = 0.0
         fz0 = run_if_diag_metal(dirs["if6_sdf"], st_rest, dims_f, cfg_f, is_sdf=True)["fz"]
         d0 = run_if_diag_metal(dirs["if6_sdf"], st0_f, dims_f, cfg_f, is_sdf=True)

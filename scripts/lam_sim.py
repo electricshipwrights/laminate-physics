@@ -1778,6 +1778,144 @@ def check_wall_clearance(
     return gaps
 
 
+# Default open-water tank-size thresholds grounded by width/depth/speed sweeps on Wigley
+# (Fn = 0.25, 0.35) and Hummingbird demihull (Fn = 0.818); see docs/tank_size_limits.md.
+TANK_MIN_WIDTH_OVER_L = 1.0
+TANK_MIN_DEPTH_OVER_L = 0.45
+TANK_MAX_BLOCKAGE = 0.015
+TANK_MAX_DEPTH_FROUDE = 0.55
+
+
+def check_tank_size(
+    cells,
+    dx: float,
+    layout: str = "interfoam",
+    u_inf: float = 0.0,
+    symmetry_wall: str | None = None,
+    body_length_m: float | None = None,
+    hull_area_m2: float | None = None,
+    min_width_over_L: float = TANK_MIN_WIDTH_OVER_L,
+    min_depth_over_L: float = TANK_MIN_DEPTH_OVER_L,
+    max_blockage: float = TANK_MAX_BLOCKAGE,
+    max_depth_froude: float = TANK_MAX_DEPTH_FROUDE,
+    allow_confined: str | None = None,
+    label: str = "",
+    raise_on_confined: bool = False,
+) -> dict[str, float | bool | str | list[str] | None]:
+    """
+    Check whether a numerical towing tank is large enough relative to the SDF body for open-water forces.
+
+    Complements `check_wall_clearance` (which only measures cell-count gaps) by checking hull-relative
+    confinement directly from an `(nx, ny, nz, C)` interFoam (15-float) or seakeeping (17-float) state:
+      - `width_over_L`: effective tank fluid width / body length (`>= min_width_over_L`, default `1.0`).
+      - `depth_over_L`: water depth / body length (`>= min_depth_over_L`, default `0.45`, free-surface only).
+      - `blockage`: max underwater body transverse area / tank wet cross-section (`<= max_blockage`, default `1.5%`).
+      - `depth_froude`: `u_inf / sqrt(9.81 * h)` (`<= max_depth_froude`, default `0.55`, free-surface with `u_inf > 0`).
+
+    Set `symmetry_wall` to `"-y"` or `"+y"` for half-tank setups (e.g. a catamaran centreline or half-span foil),
+    which doubles the effective open-water width while keeping blockage invariant under mirror reflection.
+    Pass a non-empty reason in `allow_confined` when walls are part of the physical case (such as MARIN or a
+    narrow towing-tank comparison) to silence the warning while still returning the measured ratios.
+    """
+    import numpy as np
+
+    if layout not in ("interfoam", "seakeeping"):
+        raise ValueError(f"Unknown layout {layout!r}; expected 'interfoam' or 'seakeeping'")
+    if symmetry_wall not in (None, "-y", "+y"):
+        raise ValueError(f"symmetry_wall must be None, '-y', or '+y', got {symmetry_wall!r}")
+
+    st = np.asarray(cells)
+    if layout == "interfoam":
+        alpha, gz, bc, phi = st[..., 0], st[..., 2], st[..., 3], st[..., 4]
+        fl = bc > -0.5
+        has_fs = bool((fl & (alpha < 0.5)).any() and (fl & (alpha > 0.5)).any())
+        underwater = gz < 0.0 if has_fs else np.ones_like(fl, dtype=bool)
+    else:
+        alpha, bc, phi, z = st[..., 0], st[..., 2], st[..., 3], st[..., 7]
+        fl = bc > -1.125
+        has_fs = bool((fl & (alpha < 0.5)).any() and (fl & (alpha > 0.5)).any())
+        underwater = z < 0.0 if has_fs else np.ones_like(fl, dtype=bool)
+
+    # Effective fluid tank width and still-water depth (excluding impermeable walls, bed, atmosphere, and wave crests)
+    ny_fluid = int(np.count_nonzero(fl.any(axis=(0, 2))))
+    if has_fs:
+        nz_wet = int(np.count_nonzero((fl & underwater).any(axis=(0, 1))))
+    else:
+        nz_wet = int(np.count_nonzero(fl.any(axis=(0, 1))))
+    w_fluid = ny_fluid * dx
+    h_water = nz_wet * dx
+    w_eff = (2.0 * w_fluid) if symmetry_wall is not None else w_fluid
+
+    # Body length and max submerged cross-section area (in y-z slices)
+    body = fl & (phi <= 0.0)
+    body_sub = body & underwater
+    if not body_sub.any():
+        body_sub = body
+
+    if body_length_m is not None:
+        length_m = float(body_length_m)
+    elif body_sub.any():
+        ix_body = np.flatnonzero(body_sub.any(axis=(1, 2)))
+        length_m = float(ix_body[-1] - ix_body[0] + 1) * dx
+    else:
+        length_m = 0.0
+
+    if hull_area_m2 is not None:
+        a_hull: float | None = float(hull_area_m2)
+    elif body_sub.any():
+        a_hull = float(np.max(np.sum(body_sub, axis=(1, 2)))) * (dx * dx)
+    else:
+        a_hull = None
+    a_tank = w_fluid * h_water
+
+    width_over_L = (w_eff / length_m) if length_m > 0.0 else float("inf")
+    depth_over_L = (h_water / length_m) if (has_fs and length_m > 0.0) else float("inf")
+    blockage: float | None = (a_hull / a_tank) if (a_hull is not None and a_tank > 0.0) else None
+    depth_froude = (abs(float(u_inf)) / math.sqrt(9.81 * h_water)) if (has_fs and u_inf != 0.0 and h_water > 0.0) else 0.0
+
+    issues: list[str] = []
+    if length_m > 0.0:
+        if width_over_L < min_width_over_L:
+            sym_note = " (reflected half-tank)" if symmetry_wall else ""
+            issues.append(f"W/L={width_over_L:.2f}{sym_note} < {min_width_over_L:g} (W={w_eff:.2f} m, L={length_m:.2f} m)")
+        if has_fs and depth_over_L < min_depth_over_L:
+            issues.append(f"h/L={depth_over_L:.2f} < {min_depth_over_L:g} (h={h_water:.2f} m, L={length_m:.2f} m)")
+        if blockage is not None and blockage > max_blockage:
+            issues.append(f"blockage={100.0 * blockage:.2f}% > {100.0 * max_blockage:g}% (A_hull={a_hull:.4f} m^2, A_tank={a_tank:.2f} m^2)")
+        if has_fs and depth_froude > max_depth_froude:
+            regime = "supercritical" if depth_froude > 1.2 else "transcritical/shallow"
+            issues.append(f"Fn_h={depth_froude:.2f} > {max_depth_froude:g} ({regime}, U={u_inf:.2f} m/s, h={h_water:.2f} m)")
+
+    confined = len(issues) > 0
+    if confined and not allow_confined:
+        prefix = f"[{label}] " if label else ""
+        msg = (
+            f"{prefix}tank may be too small for open-water forces: {'; '.join(issues)}; "
+            f"use a wider/deeper tank, or pass allow_confined=<reason> if tank walls are intended"
+        )
+        if raise_on_confined:
+            raise RuntimeError(msg)
+        print(f"WARNING {msg}", file=sys.stderr)
+
+    return {
+        "has_free_surface": has_fs,
+        "width_m": w_fluid,
+        "effective_width_m": w_eff,
+        "water_depth_m": h_water,
+        "body_length_m": length_m,
+        "hull_area_m2": a_hull,
+        "tank_area_m2": a_tank,
+        "width_over_L": width_over_L,
+        "depth_over_L": depth_over_L,
+        "blockage": blockage,
+        "depth_froude": depth_froude,
+        "symmetry_wall": symmetry_wall,
+        "confined": confined,
+        "issues": issues,
+        "opt_out_reason": allow_confined,
+    }
+
+
 def moving_average_25ms(samples: list[tuple[float, float]], half_s: float = 0.0125) -> list[tuple[float, float]]:
     """Centred 25 ms trapezoidal average of `(t, value)` samples, for comparison with 25 ms-averaged P1 data.
 

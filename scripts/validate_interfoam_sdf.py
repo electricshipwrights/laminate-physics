@@ -35,7 +35,7 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from gen_lam_interfoam import GRAV, pack_input_binary, pack_sdf_input_binary, sdf_face_openings
 from lam_cache import user_work_dir
 from lam_cli import find_lam_bin
-from lam_sim import check_wall_clearance, compile_kernel, compile_pipeline
+from lam_sim import check_tank_size, check_wall_clearance, compile_kernel, compile_pipeline
 from lbm_sdf_py import euler_to_quat
 from run_interfoam_dambreak import parse_pipe_metrics
 from sdf_brick_py import build_two_level_brick_py, read_two_level_brick_laminate
@@ -368,6 +368,10 @@ def main():
     print(f"GPU H105+Strut rasterization: {rc.stdout.strip()}")
     st0_sdf_f = apply_solid_vel_init(np.fromfile(c_out_bin, dtype=np.float32).reshape(dims_f + (15,)), dx_f)
     check_wall_clearance(st0_sdf_f, dx_f, label="H105 foil")
+    check_tank_size(
+        st0_sdf_f, dx_f, u_inf=u_f, label="H105 foil",
+        allow_confined="compact 1 s start-up foil regression tank (high projected-foil blockage and Fn_h=0.62)",
+    )
     st0_vox_f, craft_mask_f = sdf_to_voxel_state(st0_sdf_f, u_f)
     n_sol_f = int(np.sum(craft_mask_f))
     n_cut_f = int(np.sum((st0_sdf_f[..., 5] > 0.01) & (st0_sdf_f[..., 5] < 0.99)))
@@ -484,6 +488,10 @@ def main():
     print(f"GPU Wigley brick rasterization: {rw.stdout.strip()}")
     st0_sdf_w = apply_solid_vel_init(np.fromfile(w_out_bin, dtype=np.float32).reshape(dims_w + (15,)), dx_w)
     check_wall_clearance(st0_sdf_w, dx_w, label="Wigley")
+    check_tank_size(
+        st0_sdf_w, dx_w, u_inf=u_w, label="Wigley",
+        allow_confined="legacy 1.3 s small-tank regression check (known ~12% blockage bias; see Study F wigley_wide)",
+    )
     st0_vox_w, craft_mask_w = sdf_to_voxel_state(st0_sdf_w, u_w)
 
     # Analytic Wigley displacement at z <= 0: V = (4/9)*L*B*T = (4/9)*2.5*0.25*0.15625 = 0.04340 m^3 -> Buoyancy = 425.8 N!

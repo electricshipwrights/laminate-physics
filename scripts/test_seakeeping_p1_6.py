@@ -40,7 +40,7 @@ sys.path.insert(0, SCRIPT_DIR)
 from gen_lam_interfoam import sdf_face_openings
 from gen_lam_seakeeping import euler_zyx_to_quat, hull_sdf_phi_py
 from lam_cli import find_lam_bin
-from lam_sim import check_volume_drift, check_wall_clearance, compile_kernel, compile_pipeline, parse_fault_bits
+from lam_sim import check_tank_size, check_volume_drift, check_wall_clearance, compile_kernel, compile_pipeline, parse_fault_bits
 import validate_seakeeping_6dof as v6
 
 SK_CORPUS = os.path.join(ROOT, "lam_seakeeping", "seakeeping.lay")
@@ -731,6 +731,108 @@ def test_check_wall_clearance():
     print("  -> PASS\n")
 
 
+def test_check_tank_size():
+    print("=== [Test 8] Host check of tank size relative to the hull (Issue #129) ===")
+
+    def make_box_tank(nx, ny, nz, dx, water_cells, hx, hy, hz, layout="interfoam", single_phase=False):
+        width = 15 if layout == "interfoam" else 17
+        wall = -1.0 if layout == "interfoam" else -1.25
+        i_bc = 3 if layout == "interfoam" else 2
+        i_phi = 4 if layout == "interfoam" else 3
+        cells = np.zeros((nx, ny, nz, width), dtype=np.float32)
+        cells[:, 0, :, i_bc] = cells[:, -1, :, i_bc] = wall
+        cells[:, :, 0, i_bc] = wall
+        cells[:, :, -1, i_bc] = wall if single_phase else -2.0
+        ix, iy, iz = np.meshgrid(np.arange(nx), np.arange(ny), np.arange(nz), indexing="ij")
+        x = (ix + 0.5) * dx
+        y = (iy + 0.5) * dx
+        z = (iz - water_cells + 0.5) * dx
+        if layout == "interfoam":
+            cells[..., 2] = -1.0 if single_phase else (9.81 * z)
+        else:
+            cells[..., 5] = x
+            cells[..., 6] = y
+            cells[..., 7] = z
+        fl = cells[..., i_bc] > (-0.5 if layout == "interfoam" else -1.125)
+        cells[..., 0] = (1.0 if single_phase else (z < 0.0).astype(np.float32)) * fl
+        cx, cy = 0.5 * nx * dx, 0.5 * ny * dx
+        cz = (0.5 * nz - water_cells) * dx if single_phase else 0.0
+        phi = np.maximum(np.maximum(np.abs(x - cx) - hx, np.abs(y - cy) - hy), np.abs(z - cz) - hz)
+        cells[..., i_phi] = phi.astype(np.float32)
+        return cells
+
+    for layout in ("interfoam", "seakeeping"):
+        # Original Wigley tank proportions (4.7 x 1.5 x 1.5 m, h = 0.80 m, L = 2.5 m, B = 0.25 m, T = 0.16 m)
+        small = make_box_tank(56, 18, 18, 0.084, 10, 1.25, 0.125, 0.16, layout=layout)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            info_s = check_tank_size(small, 0.084, layout=layout, u_inf=1.24, label="wigley_small")
+        assert info_s["confined"] is True, info_s
+        assert "W/L=" in err.getvalue() and "h/L=" in err.getvalue() and "blockage=" in err.getvalue(), err.getvalue()
+
+        # Opt-out silences stderr while preserving computed metrics & confined=True
+        err_opt = io.StringIO()
+        with contextlib.redirect_stderr(err_opt):
+            info_opt = check_tank_size(
+                small, 0.084, layout=layout, u_inf=1.24, allow_confined="narrow towing-tank comparison",
+            )
+        assert info_opt["confined"] is True and info_opt["opt_out_reason"] == "narrow towing-tank comparison"
+        assert err_opt.getvalue() == "", err_opt.getvalue()
+
+        # raise_on_confined raises RuntimeError
+        try:
+            check_tank_size(small, 0.084, layout=layout, u_inf=1.24, raise_on_confined=True)
+        except RuntimeError as e:
+            assert "W/L=" in str(e)
+        else:
+            raise AssertionError("raise_on_confined did not raise")
+
+        # Wide/deep tank (wigley_wide proportions: 7.2 x 6.0 x 3.2 m, h = 2.5 m) passes with zero warnings
+        wide = make_box_tank(60, 50, 26, 0.12, 21, 1.25, 0.125, 0.16, layout=layout)
+        err_w = io.StringIO()
+        with contextlib.redirect_stderr(err_w):
+            info_w = check_tank_size(wide, 0.12, layout=layout, u_inf=1.24, label="wigley_wide")
+        assert info_w["confined"] is False and err_w.getvalue() == "", (info_w, err_w.getvalue())
+
+        # High speed in shallow water triggers depth Froude number warning
+        err_fn = io.StringIO()
+        with contextlib.redirect_stderr(err_fn):
+            info_fn = check_tank_size(wide, 0.12, layout=layout, u_inf=4.0, label="fast_shallow")
+        assert info_fn["confined"] is True and "Fn_h=" in err_fn.getvalue(), (info_fn, err_fn.getvalue())
+
+        # Half-tank symmetry doubles effective W/L while keeping blockage unchanged
+        half = make_box_tank(60, 18, 26, 0.12, 21, 1.25, 0.09, 0.16, layout=layout)
+        info_full = check_tank_size(half, 0.12, layout=layout, u_inf=1.24, allow_confined="probe")
+        err_sym = io.StringIO()
+        with contextlib.redirect_stderr(err_sym):
+            info_sym = check_tank_size(half, 0.12, layout=layout, u_inf=1.24, symmetry_wall="-y")
+        assert math.isclose(info_sym["width_over_L"], 2.0 * info_full["width_over_L"], rel_tol=1e-9), (info_full, info_sym)
+        assert math.isclose(info_sym["blockage"], info_full["blockage"], rel_tol=1e-9), (info_full, info_sym)
+        assert info_full["confined"] is True and info_sym["confined"] is False and err_sym.getvalue() == "", (info_full, info_sym, err_sym.getvalue())
+
+        # Single-phase submerged body ignores h/L and Fn_h while still checking W/L and blockage
+        sp = make_box_tank(40, 30, 14, 0.10, 14, 0.50, 0.05, 0.05, layout=layout, single_phase=True)
+        err_sp = io.StringIO()
+        with contextlib.redirect_stderr(err_sp):
+            info_sp = check_tank_size(sp, 0.10, layout=layout, u_inf=6.0)
+        assert info_sp["has_free_surface"] is False and info_sp["confined"] is False and err_sp.getvalue() == ""
+
+        # Wavy initial crest (alpha > 0.5 above z = 0) must not inflate still-water depth h
+        wavy = wide.copy()
+        wavy[:10, 1:-1, 21, 0] = 1.0  # flood 1 air layer with a wave crest
+        info_wavy = check_tank_size(wavy, 0.12, layout=layout, u_inf=1.24)
+        assert math.isclose(info_wavy["water_depth_m"], info_w["water_depth_m"], rel_tol=1e-9), (info_wavy, info_w)
+
+        # Pre-sk0 buffer (phi > 0 everywhere) reports blockage=None unless hull_area_m2 is supplied
+        pre = wide.copy()
+        pre[..., 4 if layout == "interfoam" else 3] = 1.0
+        info_pre = check_tank_size(pre, 0.12, layout=layout, u_inf=1.24, body_length_m=2.5)
+        assert info_pre["hull_area_m2"] is None and info_pre["blockage"] is None, info_pre
+        info_pre_area = check_tank_size(pre, 0.12, layout=layout, u_inf=1.24, body_length_m=2.5, hull_area_m2=0.5, allow_confined="probe")
+        assert info_pre_area["blockage"] is not None and info_pre_area["confined"] is True, info_pre_area
+    print("  -> PASS\n")
+
+
 def main():
     lam_bin = find_lam_bin(ROOT)
     print(f"Using lam CLI: {lam_bin}\n")
@@ -743,6 +845,7 @@ def main():
         test_tank_wall_contact(lam_bin, work_dir)
         test_6dof_wall_hits(lam_bin, work_dir)
     test_check_wall_clearance()
+    test_check_tank_size()
     print("\nALL SEAKEEPING P1-6 / P1-3 / P1-4 / P1-2 / P3 / WALL-CONTACT & CLEARANCE TESTS PASSED!")
 
 
