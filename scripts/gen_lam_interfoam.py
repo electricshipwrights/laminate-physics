@@ -1104,13 +1104,15 @@ def sdf_is_act_phi_py(phi, bc, dx):
     return not_solid_of(bc)
 
 
-def sdf_face_openings(phi_at, dx):
+def sdf_face_openings(phi_at, dx, bc=None):
     """
     Open-area fractions of every cell's east faces in x, y and z, matching the `if0_sdf*` geometry kernels.
 
     `phi_at(offset)` returns the signed distance at all cell centers shifted by `offset` cells, as a 3D array.
-    Each face takes 5x5 samples. A face crossing a body thinner than about a cell is closed when the body is a
-    sheet of near-uniform thickness, and left at its sampled opening when the body tapers.
+    Each face takes 5x5 samples. Thin x/y crossings are closed on near-uniform sheets; thin z crossings are
+    closed unconditionally down to `phi_mid < -0.02*dx` so tapering foil trailing edges never short-circuit;
+    and wherever a thin horizontal body (`t_z < dx`) lies strictly inside one cell row, the opposite-side `opX`
+    gap is conservatively transferred across the sealed z-face and diffused smoothly along x into open fluid.
     """
     def nbr(a, k, ax):
         return np.roll(a, -k, ax)
@@ -1121,11 +1123,13 @@ def sdf_face_openings(phi_at, dx):
         return np.take(pad, np.arange(a.shape[ax]) + 3 + k, axis=ax)
 
     phi = np.asarray(phi_at((0.0, 0.0, 0.0)), dtype=float)
+    bc_arr = np.zeros_like(phi) if bc is None else np.asarray(bc, dtype=float)
     steps = [0.2 * i - 0.4 for i in range(5)]
     solid = sum(
         np.clip(0.5 - np.asarray(phi_at((x, y, z)), dtype=float) * 2.0 / dx, 0.0, 1.0)
         for x in (-0.25, 0.25) for y in (-0.25, 0.25) for z in (-0.25, 0.25)
     ) / 8.0
+    eps_tie = 1e-4 * dx
     out = []
     for ax in range(3):
         area = np.zeros_like(phi)
@@ -1134,24 +1138,79 @@ def sdf_face_openings(phi_at, dx):
                 off = [u, v]
                 off.insert(ax, 0.5)
                 area += np.clip(0.5 + np.asarray(phi_at(tuple(off)), dtype=float) * 5.0 / dx, 0.0, 1.0)
-        thick = sum(nbr0(solid, k, ax) for k in range(-3, 4))
-        thick = np.maximum(thick, np.maximum(nbr0(thick, 1, ax), nbr0(thick, -1, ax)))
-        change = np.zeros_like(phi)
-        for b in range(3):
-            if b != ax:
-                step = np.minimum(np.abs(nbr0(thick, 1, b) - thick), np.abs(nbr0(thick, -1, b) - thick))
-                change = np.maximum(change, step / np.maximum(thick, 1e-3))
         phi_l, phi_r, phi_ll, phi_rr = phi, nbr(phi, 1, ax), nbr(phi, -1, ax), nbr(phi, 2, ax)
         phi_f = 0.5 * (phi_l + phi_r)
         g_conv = np.minimum(np.maximum((phi_ll - phi_l) / dx, 0.0), np.maximum((phi_rr - phi_r) / dx, 0.0))
-        far_l = (phi_l < 0.0) & (phi_r > 0.0) & (phi_ll > 0.0) & (phi_r >= phi_ll)
-        far_r = (phi_r < 0.0) & (phi_l > 0.0) & (phi_rr > 0.0) & (phi_l > phi_rr)
-        thin = (
-            (g_conv > 0.50) & (phi_f - 0.5 * g_conv * dx < -0.08 * dx) & ~far_l & ~far_r
+        far_l = (phi_l < 0.0) & (phi_r > 0.0) & (phi_ll > 0.0) & (phi_r > phi_ll + eps_tie)
+        far_r = (phi_r < 0.0) & (phi_l > 0.0) & (phi_rr > 0.0) & (phi_l > phi_rr + eps_tie)
+        mid_tol = 0.08
+        thin = (g_conv > 0.50) & (phi_f - 0.5 * g_conv * dx < -mid_tol * dx) & ~far_l & ~far_r
+        if ax == 2:
+            out.append(np.where(thin, 0.0, area / 25.0))
+        else:
+            thick = sum(nbr0(solid, k, ax) for k in range(-3, 4))
+            thick = np.maximum(thick, np.maximum(nbr0(thick, 1, ax), nbr0(thick, -1, ax)))
+            change = np.zeros_like(phi)
+            for b in range(3):
+                if b != ax:
+                    step = np.minimum(np.abs(nbr0(thick, 1, b) - thick), np.abs(nbr0(thick, -1, b) - thick))
+                    change = np.maximum(change, step / np.maximum(thick, 1e-3))
+            uniform = np.where(phi_l < phi_r, change, nbr(change, 1, ax)) < 0.2
+            out.append(np.where(thin & uniform, 0.0, area / 25.0))
+
+    raw_opx, opy, opz = out
+    act = (bc_arr > -0.5) & (phi > -0.45 * dx)
+    top_op = np.where(act & nbr(act, 1, 2), opz, 0.0)
+    bot_op = nbr(top_op, -1, 2)
+    is_lower = act & (top_op < 0.05) & (bot_op > 0.5)
+    is_upper = act & (bot_op < 0.05) & (top_op > 0.5)
+    is_both = act & (top_op < 0.05) & (bot_op < 0.05)
+
+    act_f = act & nbr(act, 1, 0)
+    phi_c_f = 0.5 * (phi + nbr(phi, 1, 0))
+    phi_zm = nbr(phi, -1, 2)
+    phi_zp = nbr(phi, 1, 2)
+    phi_zm_f = 0.5 * (phi_zm + nbr(phi_zm, 1, 0))
+    phi_zp_f = 0.5 * (phi_zp + nbr(phi_zp, 1, 0))
+    is_z_thin_f = (
+        act_f & (raw_opx < 0.995)
+        & (phi_zm_f > 0.5 * dx) & (phi_zp_f > 0.5 * dx)
+        & (phi_c_f < phi_zm_f) & (phi_c_f < phi_zp_f)
+    )
+    ob_raw = np.clip(phi_zm_f / dx - 0.5, 0.0, 1.0)
+    oa_raw = np.clip(phi_zp_f / dx - 0.5, 0.0, 1.0)
+    s_ob_oa = ob_raw + oa_raw
+    sc = np.where(s_ob_oa > raw_opx, raw_opx / np.maximum(s_ob_oa, 1e-6), 1.0)
+    ob = np.where(is_z_thin_f, ob_raw * sc, 0.0)
+    oa = np.where(is_z_thin_f, oa_raw * sc, 0.0)
+
+    low_r, up_r, sb_r = nbr(is_lower, 1, 0), nbr(is_upper, 1, 0), nbr(is_both, 1, 0)
+    act_zp_f = nbr(act_f, 1, 2)
+    act_zm_f = nbr(act_f, -1, 2)
+    is_switch = is_z_thin_f & (((is_lower & up_r) | (is_upper & low_r)) | (is_both | sb_r))
+    want_up = is_z_thin_f & (is_switch | is_lower | low_r) & act_zp_f & (oa > 1e-4)
+    want_dn = is_z_thin_f & (is_switch | is_upper | up_r) & act_zm_f & (ob > 1e-4)
+    want_dn_above = nbr(want_dn, 1, 2)
+    ob_above = nbr(ob, 1, 2)
+    shift_pin = np.where(want_up, -oa, 0.0) + np.where(want_dn_above, ob_above, 0.0)
+    is_pin = want_up | want_dn_above
+
+    opz_f = (opz > 0.5) & (nbr(opz, 1, 0) > 0.5)
+    no_sp = (bc_arr == 0.0) & (nbr(bc_arr, 1, 0) == 0.0)
+    can_diff = opz_f & act_f & act_zp_f & no_sp & (~is_pin)
+    sym5 = nbr(can_diff, -1, 0) & nbr(can_diff, 1, 0)
+
+    s_field = shift_pin.copy()
+    for _ in range(24):
+        s_avg = np.where(
+            sym5,
+            0.985 * 0.25 * (nbr(s_field, -1, 0) + nbr(s_field, 1, 0) + nbr(s_field, -2, 0) + nbr(s_field, 2, 0)),
+            0.994 * 0.5 * (nbr(s_field, -1, 0) + nbr(s_field, 1, 0)),
         )
-        uniform = np.where(phi_l < phi_r, change, nbr(change, 1, ax)) < 0.2
-        out.append(np.where(thin & uniform, 0.0, area / 25.0))
-    return np.stack(out, axis=-1)
+        s_field = np.where(is_pin, shift_pin, np.where(can_diff, s_avg, 0.0))
+
+    opx_new = np.where(is_switch, 0.0, np.maximum(0.0, raw_opx + s_field - nbr(s_field, -1, 2)))
+    return np.stack([opx_new, opy, opz], axis=-1)
 
 
 def sdf_face_open_vof_py(c_l, c_r, dx, ax):
@@ -1280,7 +1339,8 @@ def _if0_sdf_cells(grid, phi_of, dims, grid_origin, dx_phys, eps_sdf):
         origin = tuple(o + d * dx_phys for o, d in zip(grid_origin, off))
         return np.array([phi_of(p) for p in grid_pts_py(dims, origin, dx_phys)]).reshape(dims)
 
-    opens = sdf_face_openings(phi_at, dx_phys).reshape(-1, 3).tolist()
+    bc_grid = np.array([c[3] for c in grid], dtype=float).reshape(dims)
+    opens = sdf_face_openings(phi_at, dx_phys, bc=bc_grid).reshape(-1, 3).tolist()
     phis = phi_at((0.0, 0.0, 0.0)).reshape(-1).tolist()
     return [
         (*c[:4], phi, sdf_smoothstep_chi_py(phi, eps_sdf) * is_fluid_of(c[3]), *c[6:12], *op)

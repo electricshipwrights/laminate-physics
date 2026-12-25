@@ -592,24 +592,31 @@ def sdfOpen(cL, ax) = axisComp(cL._2._2._2, ax)
 def ifSdfThicknessChange(tm, t, tp) = (tm - t).abs.min((tp - t).abs) / t.max(1e-3)
 
 // True when the face between `phiL` and `phiR` crosses a body thinner than about a cell that cell-center distances
-// alone would leave leaking. Where one cell straddles the body only the nearer face qualifies.
+// alone would leave leaking. Where one cell straddles the body only the nearer face qualifies; an exact tie
+// (`|phiR - phiLL| <= 1e-4*dx`) preserves mirror symmetry by qualifying both faces.
 def ifSdfThinCrossing(phiLL, phiL, phiR, phiRR, dx) = {
   val phiF = 0.5 * (phiL + phiR)
   val gL = (phiLL - phiL) / dx
   val gR = (phiRR - phiR) / dx
   val gConv = gL.posPart.min(gR.posPart)
   val phiMid = phiF - 0.5 * gConv * dx
-  val notFarL = !((phiL < 0.0) && (phiR > 0.0) && (phiLL > 0.0) && (phiR >= phiLL))
-  val notFarR = !((phiR < 0.0) && (phiL > 0.0) && (phiRR > 0.0) && (phiL > phiRR))
+  val epsTie = 1e-4 * dx
+  val notFarL = !((phiL < 0.0) && (phiR > 0.0) && (phiLL > 0.0) && (phiR > phiLL + epsTie))
+  val notFarR = !((phiR < 0.0) && (phiL > 0.0) && (phiRR > 0.0) && (phiL > phiRR + epsTie))
   (gConv > 0.50) && (phiMid < -0.08 * dx) && notFarL && notFarR
 }
 
-// Closes a thin crossing only where the body is a sheet of near-uniform thickness. Sealing a tapering bow or
-// trailing edge would close one side of the straddling cells and make a symmetric body look lopsided.
+// Closes a thin x/y crossing only where the body is a sheet of near-uniform thickness. Sealing a tapering bow or
+// trailing edge along x/y would close one side of the straddling cells and make a symmetric body look lopsided.
 def ifSdfSealedOpen(openSum, phiLL, phiL, phiR, phiRR, changeL, changeR, dx) = {
   val change = select(phiL < phiR, changeL, changeR)
   select(ifSdfThinCrossing(phiLL, phiL, phiR, phiRR, dx) && (change < 0.2), 0.0, openSum / 25.0)
 }
+
+// Closes a thin z crossing unconditionally (without the uniform-thickness `change < 0.2` guard) so tapering
+// hydrofoil trailing edges never short-circuit upper/lower pressure across the trailing edge.
+def ifSdfSealedOpenZ(openSum, phiLL, phiL, phiR, phiRR, dx) =
+  select(ifSdfThinCrossing(phiLL, phiL, phiR, phiRR, dx), 0.0, openSum / 25.0)
 
 def sdfActVof(c, negCut) = select(c._1._1._2.im > -0.5 && c._1._2.re > negCut, 1.0, 0.0)
 def sdfActP(c, negCut) = select((c._1._1._2.im > -0.5 && c._1._2.re > negCut) || c._1._1._2.im < -1.75, 1.0, 0.0)

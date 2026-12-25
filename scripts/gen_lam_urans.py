@@ -619,8 +619,8 @@ def u4_sdf_urans_step_py(state_grid, geom_grid, dims, nu0, u_inf, sponge_rate):
             n_hat = sdf_normal_from_phi6_py(p_ax)
             u_ref, y_ref = sdf_outward_probe_from_nbr6_py(u_n6, u_self, phi, p_ax, n_hat)
             _, u_tan_mag = wall_tan_component_py(u_ref, n_hat)
-            u_tau, _, nu_wall_loc, wm_blend = spalding_lbm_wall_state_py(u_tan_mag, y_ref, phi, nu0)
-            u_slip = spalding_navier_slip_vel_py(u_self, n_hat, u_tau, phi, nu0 + nu_wall_loc, wm_blend)
+            u_tau, u_tan1_target, nu_wall_loc, wm_blend = spalding_lbm_wall_state_py(u_tan_mag, y_ref, phi, nu0)
+            u_slip = spalding_navier_slip_vel_py(u_self, n_hat, u_tau, u_tan1_target, phi, nu0 + nu_wall_loc, wm_blend)
             f_b, _ = bouzidi_cell_navier_slip_py(i, f_str, c19_grid[i], geom_grid, dims, rho_self, u_slip)
             (pxm, pxp), (pym, pyp), (pzm, pzp) = p_ax
             grad_u = [
@@ -694,8 +694,8 @@ def u5_sdf_diagnostics_py(state_grid, geom_grid, dims, nu0):
             n_hat = sdf_normal_from_phi6_py(p_ax)
             u_ref, y_ref = sdf_outward_probe_from_nbr6_py(u_nbrs[i], u, phi, p_ax, n_hat)
             _, u_tan_mag = wall_tan_component_py(u_ref, n_hat)
-            u_tau, _, nu_wall_loc, wm_blend = spalding_lbm_wall_state_py(u_tan_mag, y_ref, phi, nu0)
-            u_slip = spalding_navier_slip_vel_py(u, n_hat, u_tau, phi, nu0 + nu_wall_loc, wm_blend)
+            u_tau, u_tan1_target, nu_wall_loc, wm_blend = spalding_lbm_wall_state_py(u_tan_mag, y_ref, phi, nu0)
+            u_slip = spalding_navier_slip_vel_py(u, n_hat, u_tau, u_tan1_target, phi, nu0 + nu_wall_loc, wm_blend)
             fw = bouzidi_force_cell_slip_deltap_py(i, f_str, c19, geom_grid, dims, rho, u_slip)
             fx += fw[0]
             fy += fw[1]

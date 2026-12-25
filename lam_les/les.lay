@@ -183,7 +183,7 @@ kernel def les4_sdf_d3q19_les_step[N](
         val (uRef, yRef) = sdfOutwardProbeFromNbr6(nbr6, uSelf, phi, pAx, nHat)
         val (_, uTanMag) = wallTanComponentUnit(uRef, nHat)
         val (utTgt, nuBm) = spaldingLbmWallState(uTanMag, yRef, phi, nu0)
-        val uSlip = spaldingNavierSlipVel(uSelf, nHat, utTgt.re, phi, nu0 + nuBm.re, nuBm.im)
+        val uSlip = spaldingNavierSlipVel(uSelf, nHat, utTgt.re, utTgt.im, phi, nu0 + nuBm.re, nuBm.im)
         val fB = bouzidiCell19NavierSlip(fStr, stLoc._1, phi, pAx, pEd, rhoSelf, uSlip)
         val gradU = nbr6ToGradUSdfSlip(nbr6, phi, pAx, uSlip)
         val ((omNu, uLocWm), fColWm) = hrrCollideWallModel(fB, gradU, colCfg, nuBm.re)
@@ -297,7 +297,7 @@ kernel def les5_sdf_diagnostics[N](
         val (uRef, yRef) = sdfOutwardProbeFromNbr6(nbr6, u, phi, pAx, nHat)
         val (_, uTanMag) = wallTanComponentUnit(uRef, nHat)
         val (utTgt, nuBm) = spaldingLbmWallState(uTanMag, yRef, phi, nu0)
-        val uSlip = spaldingNavierSlipVel(u, nHat, utTgt.re, phi, nu0 + nuBm.re, nuBm.im)
+        val uSlip = spaldingNavierSlipVel(u, nHat, utTgt.re, utTgt.im, phi, nu0 + nuBm.re, nuBm.im)
         bouzidiForceCell19SlipDeltaP(fStr, c19, phi, pAx, pEd, rho, uSlip)
       } else {
         zeroV3
