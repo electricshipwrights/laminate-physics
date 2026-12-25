@@ -1,0 +1,313 @@
+{
+  "schema_version": 1,
+  "citation": "Wadlin, K. L., Shuford, C. L., & McGehee, J. R. (1955). A Theoretical and Experimental Investigation of the Lift and Drag Characteristics of Hydrofoils at Subcritical and Supercritical Speeds. NACA Report 1232 (NASA NTRS 19930092241).",
+  "provenance": {
+    "ntrs_url": "https://ntrs.nasa.gov/api/citations/19930092241/downloads/19930092241.pdf",
+    "ntrs_sha256": "7b3b1a1f3a0dcb39b308d1ba3e4fe2cb5cec3ce98e7355f95d3ccdff7060fb24",
+    "license": "US Government Public Domain (NACA / NASA NTRS)"
+  },
+  "models_and_tanks": {
+    "hydrofoil_section": "NACA 64_1 A412 (chord = 8.0 in = 0.2032 m for AR=4 & AR=10; spans 32 in = 0.8128 m and 80 in = 2.032 m)",
+    "strut_section": "NACA 66_1-012 (chord = 8.0 in = 0.2032 m)",
+    "langley_tank_1": {
+      "depth_ft": 10.64,
+      "depth_m": 3.243,
+      "width_ft": 24.0,
+      "critical_wave_speed_fps": 18.5,
+      "critical_wave_speed_m_s": 5.639
+    },
+    "langley_tank_2": {
+      "depth_ft": 6.0,
+      "depth_m": 1.829,
+      "width_ft": 18.0,
+      "critical_wave_speed_fps": 13.9,
+      "critical_wave_speed_m_s": 4.237
+    },
+    "ar10_submergence_h_over_c": [
+      0.84,
+      3.84
+    ],
+    "ar4_submergence_h_over_c": [
+      0.59,
+      4.09
+    ],
+    "speed_range_fps": [
+      5.0,
+      45.0
+    ],
+    "speed_range_m_s": [
+      1.524,
+      13.716
+    ],
+    "water_properties": {
+      "density_slug_ft3": 1.96,
+      "density_kg_m3": 1010.0,
+      "kinematic_viscosity_ft2_s": 1.09e-05,
+      "kinematic_viscosity_m2_s": 1.013e-06
+    }
+  },
+  "table1_naca_641A412_pct_chord": [
+    {
+      "x_upper": 0.0,
+      "y_upper": 0.0,
+      "x_lower": 0.0,
+      "y_lower": 0.0
+    },
+    {
+      "x_upper": 0.5,
+      "y_upper": 0.903,
+      "x_lower": 0.5,
+      "y_lower": -1.031
+    },
+    {
+      "x_upper": 0.75,
+      "y_upper": 1.106,
+      "x_lower": 0.75,
+      "y_lower": -1.235
+    },
+    {
+      "x_upper": 1.25,
+      "y_upper": 1.441,
+      "x_lower": 1.25,
+      "y_lower": -1.531
+    },
+    {
+      "x_upper": 2.5,
+      "y_upper": 2.094,
+      "x_lower": 2.5,
+      "y_lower": -2.01
+    },
+    {
+      "x_upper": 5.0,
+      "y_upper": 3.092,
+      "x_lower": 5.0,
+      "y_lower": -2.62
+    },
+    {
+      "x_upper": 7.5,
+      "y_upper": 3.884,
+      "x_lower": 7.5,
+      "y_lower": -3.05
+    },
+    {
+      "x_upper": 10.0,
+      "y_upper": 4.56,
+      "x_lower": 10.0,
+      "y_lower": -3.376
+    },
+    {
+      "x_upper": 15.0,
+      "y_upper": 5.654,
+      "x_lower": 15.0,
+      "y_lower": -3.822
+    },
+    {
+      "x_upper": 20.0,
+      "y_upper": 6.494,
+      "x_lower": 20.0,
+      "y_lower": -4.112
+    },
+    {
+      "x_upper": 25.0,
+      "y_upper": 7.129,
+      "x_lower": 25.0,
+      "y_lower": -4.279
+    },
+    {
+      "x_upper": 30.0,
+      "y_upper": 7.579,
+      "x_lower": 30.0,
+      "y_lower": -4.349
+    },
+    {
+      "x_upper": 35.0,
+      "y_upper": 7.85,
+      "x_lower": 35.0,
+      "y_lower": -4.33
+    },
+    {
+      "x_upper": 40.0,
+      "y_upper": 7.934,
+      "x_lower": 40.0,
+      "y_lower": -4.222
+    },
+    {
+      "x_upper": 45.0,
+      "y_upper": 7.775,
+      "x_lower": 45.0,
+      "y_lower": -3.963
+    },
+    {
+      "x_upper": 50.0,
+      "y_upper": 7.456,
+      "x_lower": 50.0,
+      "y_lower": -3.612
+    },
+    {
+      "x_upper": 55.0,
+      "y_upper": 7.007,
+      "x_lower": 55.0,
+      "y_lower": -3.195
+    },
+    {
+      "x_upper": 60.0,
+      "y_upper": 6.453,
+      "x_lower": 60.0,
+      "y_lower": -2.735
+    },
+    {
+      "x_upper": 65.0,
+      "y_upper": 5.814,
+      "x_lower": 65.0,
+      "y_lower": -2.256
+    },
+    {
+      "x_upper": 70.0,
+      "y_upper": 5.107,
+      "x_lower": 70.0,
+      "y_lower": -1.771
+    },
+    {
+      "x_upper": 75.0,
+      "y_upper": 4.344,
+      "x_lower": 75.0,
+      "y_lower": -1.3
+    },
+    {
+      "x_upper": 80.0,
+      "y_upper": 3.533,
+      "x_lower": 80.0,
+      "y_lower": -0.869
+    },
+    {
+      "x_upper": 85.0,
+      "y_upper": 2.671,
+      "x_lower": 85.0,
+      "y_lower": -0.531
+    },
+    {
+      "x_upper": 90.0,
+      "y_upper": 1.797,
+      "x_lower": 90.0,
+      "y_lower": -0.325
+    },
+    {
+      "x_upper": 95.0,
+      "y_upper": 0.916,
+      "x_lower": 95.0,
+      "y_lower": -0.168
+    },
+    {
+      "x_upper": 100.0,
+      "y_upper": 0.025,
+      "x_lower": 100.0,
+      "y_lower": -0.025
+    }
+  ],
+  "table1_naca_661_012_strut_pct_chord": [
+    {
+      "x": 0.0,
+      "y_half_thickness": 0.0
+    },
+    {
+      "x": 0.5,
+      "y_half_thickness": 0.87
+    },
+    {
+      "x": 0.75,
+      "y_half_thickness": 1.045
+    },
+    {
+      "x": 1.25,
+      "y_half_thickness": 1.31
+    },
+    {
+      "x": 2.5,
+      "y_half_thickness": 1.759
+    },
+    {
+      "x": 5.0,
+      "y_half_thickness": 2.416
+    },
+    {
+      "x": 7.5,
+      "y_half_thickness": 2.931
+    },
+    {
+      "x": 10.0,
+      "y_half_thickness": 3.368
+    },
+    {
+      "x": 15.0,
+      "y_half_thickness": 4.088
+    },
+    {
+      "x": 20.0,
+      "y_half_thickness": 4.661
+    },
+    {
+      "x": 25.0,
+      "y_half_thickness": 5.12
+    },
+    {
+      "x": 30.0,
+      "y_half_thickness": 5.479
+    },
+    {
+      "x": 35.0,
+      "y_half_thickness": 5.744
+    },
+    {
+      "x": 40.0,
+      "y_half_thickness": 5.917
+    },
+    {
+      "x": 45.0,
+      "y_half_thickness": 5.999
+    },
+    {
+      "x": 50.0,
+      "y_half_thickness": 5.982
+    },
+    {
+      "x": 55.0,
+      "y_half_thickness": 5.853
+    },
+    {
+      "x": 60.0,
+      "y_half_thickness": 5.595
+    },
+    {
+      "x": 65.0,
+      "y_half_thickness": 5.161
+    },
+    {
+      "x": 70.0,
+      "y_half_thickness": 4.539
+    },
+    {
+      "x": 75.0,
+      "y_half_thickness": 3.782
+    },
+    {
+      "x": 80.0,
+      "y_half_thickness": 2.948
+    },
+    {
+      "x": 85.0,
+      "y_half_thickness": 2.083
+    },
+    {
+      "x": 90.0,
+      "y_half_thickness": 1.242
+    },
+    {
+      "x": 95.0,
+      "y_half_thickness": 0.493
+    },
+    {
+      "x": 100.0,
+      "y_half_thickness": 0.0
+    }
+  ]
+}

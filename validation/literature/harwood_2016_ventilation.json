@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "citation": "Harwood, C. M., Young, Y. L., & Ceccio, S. L. (2016). Ventilated cavities on a surface-piercing hydrofoil at moderate Froude numbers: cavity formation, elimination and stability. Journal of Fluid Mechanics, 800, 5-56 (reproduced in Charlou, Guilmineau, Leroyer & Queutey, Innov'Sail 2020, HAL hal-02571240).",
+  "provenance": {
+    "license": "Published factual towing-tank data (reproduced from open-access HAL hal-02571240)",
+    "hal_url": "https://hal.archives-ouvertes.fr/hal-02571240/document",
+    "extraction_notes": "Fully-wetted and fully-ventilated CL and CD digitized from lossless embedded PNGs of Fig. 7 in Charlou et al. (2020) comparing against Harwood et al. (2016) hollow-square experimental markers."
+  },
+  "geometry": {
+    "section": "symmetric modified bi-ogive (sharp leading edge, blunt/rounded trailing edge, zero camber)",
+    "orientation": "vertical surface-piercing strut",
+    "chord_m": 0.279,
+    "submerged_span_m": 0.279,
+    "submerged_aspect_ratio_h_over_c": 1.0,
+    "Fnh": 2.5,
+    "Fnc": 2.5,
+    "inflow_speed_m_s": 4.136,
+    "Re_c_approx": 1150000
+  },
+  "bistable_polar_Fnh2p5_ARh1": [
+    {"alpha_deg": 0.0, "CL_wetted": 0.000, "CL_ventilated": 0.000, "CD_wetted": 0.023, "CD_ventilated": 0.023},
+    {"alpha_deg": 2.5, "CL_wetted": 0.071, "CL_ventilated": 0.053, "CD_wetted": 0.020, "CD_ventilated": 0.020},
+    {"alpha_deg": 5.0, "CL_wetted": 0.134, "CL_ventilated": 0.108, "CD_wetted": 0.027, "CD_ventilated": 0.029},
+    {"alpha_deg": 7.5, "CL_wetted": 0.199, "CL_ventilated": 0.150, "CD_wetted": 0.043, "CD_ventilated": 0.043},
+    {"alpha_deg": 10.0, "CL_wetted": 0.262, "CL_ventilated": 0.186, "CD_wetted": 0.053, "CD_ventilated": 0.060},
+    {"alpha_deg": 12.5, "CL_wetted": 0.338, "CL_ventilated": 0.232, "CD_wetted": 0.082, "CD_ventilated": 0.080},
+    {"alpha_deg": 15.0, "CL_wetted": 0.391, "CL_ventilated": 0.262, "CD_wetted": 0.108, "CD_ventilated": 0.098},
+    {"alpha_deg": 20.0, "CL_wetted": null, "CL_ventilated": 0.341, "CD_wetted": null, "CD_ventilated": 0.154},
+    {"alpha_deg": 25.0, "CL_wetted": null, "CL_ventilated": 0.422, "CD_wetted": null, "CD_ventilated": 0.231},
+    {"alpha_deg": 30.0, "CL_wetted": null, "CL_ventilated": 0.493, "CD_wetted": null, "CD_ventilated": 0.326}
+  ]
+}

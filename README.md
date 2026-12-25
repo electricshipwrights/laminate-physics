@@ -164,4 +164,4 @@ Full scorecards, reference citations, and caveats live in [`docs/SOLVERS.md`](do
 
 ## License
 
-Laminate Physics is available under the [MIT License](LICENSE).
+Laminate Physics source code, scripts, and documentation are available under the [MIT License](LICENSE). Third-party raw CAD models and experimental data archives preserved under [`validation/sources/`](validation/sources/LICENSE_AUDIT.md) are explicitly excluded from the MIT grant and remain governed by their respective upstream licenses (including `CC0-1.0`, `CC-BY-4.0`, `MIT`, US Government Public Domain, `CC-BY-NC-4.0` for `validation/sources/dsyhs/walker2024_dsyhs.zip`, and `GPL-3.0-or-later` for `validation/sources/dtc/DTC-scaled.stl.gz`); see [`validation/sources/LICENSE_AUDIT.md`](validation/sources/LICENSE_AUDIT.md) for the complete manifest.

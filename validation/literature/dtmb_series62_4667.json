@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "citation": "Clement, E. P., & Blount, D. L. (1963). Resistance Tests of a Systematic Series of Planing Hull Forms (DTMB Series 62). Transactions SNAME, Vol. 71, pp. 491-579. Scaled Model 4667-1 Blount offset table and Newcastle University towing-tank bare/spray-rail measurements reproduced from Ersöz, Ö. (2011), Resistance Prediction of Series 62, M.Sc. Thesis, Istanbul Technical University.",
+  "provenance": {
+    "license": "Published factual towing-tank data & open-access university thesis (ITU Polen)",
+    "source_pdf_url": "https://polen.itu.edu.tr/bitstreams/36e8f8f0-2796-45d7-ab3b-4ea242ce84ca/download",
+    "source_pdf_sha256": "66b1d300d1f9e01b446a97de1108164bfb70a7c76daf683c78c4b7afd799e265",
+    "notes": "Clement & Blount (1963) deep-water R/Delta tables are primary deep-water Series 62 benchmarks. The Newcastle University towing tank has 1.25 m structural depth and ~1.04-1.05 m operating water depth (implied by tabulated Fnh = V/sqrt(g*h) = 0.17-1.14 across V = 0.53-3.65 m/s), causing shallow-water hump elevation above deep-water Clement & Blount / Savitsky curves for V >= 1.61 m/s."
+  },
+  "model_4667_1_particulars": {
+    "parent_dtmb_4667_1": {
+      "Lp_m": 2.834,
+      "Bpx_m": 0.596,
+      "BT_m": 0.381,
+      "Ap_m2": 1.189,
+      "deadrise_deg": 12.5,
+      "CAP_pct_Lp": 48.8,
+      "BT_over_Bpx": 0.64
+    },
+    "scaled_newcastle_model": {
+      "Lp_m": 1.023,
+      "Bpx_m": 0.240,
+      "BT_m": 0.155,
+      "Ap_m2": 0.195,
+      "deadrise_deg": 12.5,
+      "Lp_over_Bpx": 4.26,
+      "Ap_over_vol23": 5.906,
+      "displacement_kg": 6.0,
+      "volume_m3": 0.006,
+      "LCG_fwd_transom_m": 0.495,
+      "VCG_above_keel_m": 0.045,
+      "tank_depth_nominal_m": 1.25,
+      "water_depth_for_Fnh_m": 1.05
+    }
+  },
+  "scaled_4667_1_offsets_m": {
+    "station_numbers": [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0],
+    "note": "Station 0 = bow (x = 0), Station 10 = transom (x = Lp = 1.023 m). Half-breadths y(station) and heights above keel baseline z(station) in metres.",
+    "half_breadths": {
+      "sheer": [0.04839, 0.08624, 0.11109, 0.12746, 0.13810, 0.14833, 0.14935, 0.14475, 0.13728, 0.12869, 0.11979, 0.11048, 0.10086],
+      "chine": [0.00000, 0.04767, 0.07611, 0.09360, 0.10496, 0.11774, 0.12020, 0.11692, 0.11130, 0.10393, 0.09585, 0.08685, 0.07744],
+      "WL2": [null, null, 0.02445, 0.04225, 0.05504, 0.07181, 0.08092, 0.08675, 0.08838, 0.08838, 0.08838, 0.08685, 0.07795],
+      "WL4": [null, 0.01872, 0.05207, 0.07529, 0.09350, 0.11815, 0.12265, 0.12061, 0.11559, 0.10884, 0.10117, 0.09268, 0.08388],
+      "WL6": [null, 0.04020, 0.07652, 0.09687, 0.11017, 0.12480, 0.12889, 0.12664, 0.12153, 0.11457, 0.10690, 0.09851, 0.08961],
+      "WL8": [0.00358, 0.05524, 0.08603, 0.10536, 0.11795, 0.13145, 0.13513, 0.13268, 0.12736, 0.12030, 0.11263, 0.10414, 0.09524],
+      "WL10": [0.02148, 0.06680, 0.09503, 0.11355, 0.12562, 0.13820, 0.14147, 0.13882, 0.13329, 0.12623, 0.11836, 0.10997, null],
+      "WL12": [0.03713, 0.07754, 0.10383, 0.12153, 0.13298, 0.14495, 0.14782, null, null, null, null, null, null]
+    },
+    "heights_above_baseline": {
+      "sheer": [0.13390, 0.13411, 0.13390, 0.13298, 0.13165, 0.12746, 0.12245, 0.11723, 0.11222, 0.10751, 0.10342, 0.10005, 0.09779],
+      "chine": [0.07508, 0.06608, 0.05821, 0.05166, 0.04634, 0.03816, 0.03202, 0.02731, 0.02486, 0.02332, 0.02138, 0.01933, 0.01719],
+      "keel": [0.07508, 0.02261, 0.00471, 0.00072, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000]
+    }
+  },
+  "clement_blount_1963_deep_water_R_over_W": {
+    "by_Lp_over_Bpx_and_Ap_over_vol23": [
+      {"Fn_nabla": 1.20535, "LpBpx4p09": {"5.5": 0.080, "7.0": 0.070, "8.5": 0.063}, "LpBpx5p5": {"5.5": 0.058, "7.0": 0.050, "8.5": 0.048}, "LpBpx7p0": {"5.5": 0.057, "7.0": 0.048, "8.5": 0.046}, "interp_4667_1": 0.074},
+      {"Fn_nabla": 1.43054, "LpBpx4p09": {"5.5": 0.105, "7.0": 0.091, "8.5": 0.090}, "LpBpx5p5": {"5.5": 0.088, "7.0": 0.078, "8.5": 0.076}, "LpBpx7p0": {"5.5": 0.081, "7.0": 0.069, "8.5": 0.060}, "interp_4667_1": 0.098},
+      {"Fn_nabla": 1.67787, "LpBpx4p09": {"5.5": 0.118, "7.0": 0.097, "8.5": 0.094}, "LpBpx5p5": {"5.5": 0.090, "7.0": 0.085, "8.5": 0.079}, "LpBpx7p0": {"5.5": 0.088, "7.0": 0.077, "8.5": 0.071}, "interp_4667_1": 0.108},
+      {"Fn_nabla": 1.89082, "LpBpx4p09": {"5.5": 0.122, "7.0": 0.110, "8.5": 0.105}, "LpBpx5p5": {"5.5": 0.107, "7.0": 0.092, "8.5": 0.090}, "LpBpx7p0": {"5.5": 0.105, "7.0": 0.092, "8.5": 0.084}, "interp_4667_1": 0.117},
+      {"Fn_nabla": 2.08347, "LpBpx4p09": {"5.5": 0.130, "7.0": 0.114, "8.5": 0.109}, "LpBpx5p5": {"5.5": 0.111, "7.0": 0.102, "8.5": 0.101}, "LpBpx7p0": {"5.5": 0.108, "7.0": 0.102, "8.5": 0.091}, "interp_4667_1": 0.120},
+      {"Fn_nabla": 2.28780, "LpBpx4p09": {"5.5": 0.132, "7.0": 0.119, "8.5": 0.116}, "LpBpx5p5": {"5.5": 0.122, "7.0": 0.112, "8.5": 0.107}, "LpBpx7p0": {"5.5": 0.116, "7.0": 0.112, "8.5": 0.099}, "interp_4667_1": 0.126},
+      {"Fn_nabla": 2.50358, "LpBpx4p09": {"5.5": 0.136, "7.0": 0.127, "8.5": 0.119}, "LpBpx5p5": {"5.5": 0.130, "7.0": 0.121, "8.5": 0.120}, "LpBpx7p0": {"5.5": 0.129, "7.0": 0.121, "8.5": 0.116}, "interp_4667_1": 0.132},
+      {"Fn_nabla": 2.73131, "LpBpx4p09": {"5.5": 0.138, "7.0": 0.132, "8.5": 0.122}, "LpBpx5p5": {"5.5": 0.134, "7.0": 0.127, "8.5": 0.124}, "LpBpx7p0": {"5.5": 0.132, "7.0": 0.127, "8.5": 0.119}, "interp_4667_1": 0.136}
+    ],
+    "Lp_over_Bpa_5p00": [
+      {"Fn_nabla": 1.0, "R_over_W": 0.070},
+      {"Fn_nabla": 1.5, "R_over_W": 0.112},
+      {"Fn_nabla": 2.0, "R_over_W": 0.133},
+      {"Fn_nabla": 2.5, "R_over_W": 0.140},
+      {"Fn_nabla": 3.0, "R_over_W": 0.142},
+      {"Fn_nabla": 3.5, "R_over_W": 0.140}
+    ]
+  },
+  "newcastle_tank_scaled_4667_1_bare": [
+    {"V_m_s": 0.53217, "Fn_nabla": 0.39859, "Fnh": 0.17, "RT_N": 0.34750, "RT_over_Delta": 0.00590, "cg_rise_mm": 0.21104, "trim_deg": -0.39991, "Lwl_m": 0.9610, "S_m2": 0.2320, "savitsky_N": null},
+    {"V_m_s": 0.79748, "Fn_nabla": 0.59730, "Fnh": 0.25, "RT_N": 0.93021, "RT_over_Delta": 0.01580, "cg_rise_mm": -0.13525, "trim_deg": -0.45837, "Lwl_m": 0.9620, "S_m2": 0.2330, "savitsky_N": null},
+    {"V_m_s": 1.05470, "Fn_nabla": 0.78995, "Fnh": 0.33, "RT_N": 2.12900, "RT_over_Delta": 0.03617, "cg_rise_mm": -1.83247, "trim_deg": -0.48445, "Lwl_m": 0.9640, "S_m2": 0.2370, "savitsky_N": null},
+    {"V_m_s": 1.60931, "Fn_nabla": 1.20535, "Fnh": 0.50, "RT_N": 6.99222, "RT_over_Delta": 0.11879, "cg_rise_mm": -6.35491, "trim_deg": 2.02863, "Lwl_m": 0.9470, "S_m2": 0.2440, "savitsky_N": 3.7684},
+    {"V_m_s": 1.90997, "Fn_nabla": 1.43054, "Fnh": 0.60, "RT_N": 8.22277, "RT_over_Delta": 0.13970, "cg_rise_mm": -3.32430, "trim_deg": 3.12065, "Lwl_m": 0.9310, "S_m2": 0.2330, "savitsky_N": 4.4811},
+    {"V_m_s": 2.24019, "Fn_nabla": 1.67787, "Fnh": 0.70, "RT_N": 9.06678, "RT_over_Delta": 0.15404, "cg_rise_mm": -0.58934, "trim_deg": 3.43677, "Lwl_m": 0.9230, "S_m2": 0.2250, "savitsky_N": 5.3559},
+    {"V_m_s": 2.52450, "Fn_nabla": 1.89082, "Fnh": 0.79, "RT_N": 10.03350, "RT_over_Delta": 0.17046, "cg_rise_mm": 2.10007, "trim_deg": 3.85305, "Lwl_m": 0.9120, "S_m2": 0.2160, "savitsky_N": 6.1075},
+    {"V_m_s": 2.78172, "Fn_nabla": 2.08347, "Fnh": 0.87, "RT_N": 10.57339, "RT_over_Delta": 0.17964, "cg_rise_mm": 4.87271, "trim_deg": 3.93481, "Lwl_m": 0.9020, "S_m2": 0.2070, "savitsky_N": 6.8116},
+    {"V_m_s": 3.05453, "Fn_nabla": 2.28780, "Fnh": 0.95, "RT_N": 12.30612, "RT_over_Delta": 0.20907, "cg_rise_mm": 9.54787, "trim_deg": 4.96891, "Lwl_m": 0.8450, "S_m2": 0.1880, "savitsky_N": 7.5314},
+    {"V_m_s": 3.34263, "Fn_nabla": 2.50358, "Fnh": 1.04, "RT_N": 12.71933, "RT_over_Delta": 0.21609, "cg_rise_mm": 15.00828, "trim_deg": 6.77690, "Lwl_m": 0.7040, "S_m2": 0.1670, "savitsky_N": 8.2752},
+    {"V_m_s": 3.64668, "Fn_nabla": 2.73131, "Fnh": 1.14, "RT_N": 11.92309, "RT_over_Delta": 0.20257, "cg_rise_mm": 18.38448, "trim_deg": 6.53742, "Lwl_m": 0.6830, "S_m2": 0.1560, "savitsky_N": 9.0279}
+  ],
+  "newcastle_tank_scaled_4667_1_spray_rails": [
+    {"V_m_s": 0.529577, "FnL": 0.162698, "RT_N": 0.344798, "cg_rise_mm": -0.17522, "trim_deg": -0.04476},
+    {"V_m_s": 0.794626, "FnL": 0.244127, "RT_N": 0.901346, "cg_rise_mm": -0.66612, "trim_deg": -0.17001},
+    {"V_m_s": 1.054278, "FnL": 0.323898, "RT_N": 2.099079, "cg_rise_mm": -2.62634, "trim_deg": -0.22814},
+    {"V_m_s": 1.578997, "FnL": 0.485104, "RT_N": 6.897694, "cg_rise_mm": -5.53144, "trim_deg": 2.136164},
+    {"V_m_s": 1.886518, "FnL": 0.579582, "RT_N": 8.195504, "cg_rise_mm": -2.92200, "trim_deg": 3.308317},
+    {"V_m_s": 2.217637, "FnL": 0.681309, "RT_N": 9.105195, "cg_rise_mm": -0.53040, "trim_deg": 3.691207},
+    {"V_m_s": 2.513930, "FnL": 0.772337, "RT_N": 10.654310, "cg_rise_mm": 1.976931, "trim_deg": 4.299083},
+    {"V_m_s": 2.774603, "FnL": 0.852422, "RT_N": 11.533290, "cg_rise_mm": 6.350854, "trim_deg": 4.938930},
+    {"V_m_s": 3.043207, "FnL": 0.934943, "RT_N": 12.078690, "cg_rise_mm": 11.38135, "trim_deg": 5.776494},
+    {"V_m_s": 3.320052, "FnL": 1.019996, "RT_N": 12.438440, "cg_rise_mm": 14.84169, "trim_deg": 6.856239},
+    {"V_m_s": 3.612770, "FnL": 1.109926, "RT_N": 11.622660, "cg_rise_mm": 20.33987, "trim_deg": 6.608898}
+  ]
+}

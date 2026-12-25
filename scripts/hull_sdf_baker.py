@@ -187,6 +187,198 @@ class OffsetHull:
 
 
 # =============================================================================
+# Direct 3D closed / sewn triangle-mesh solid (for stepped hulls, appendages)
+# =============================================================================
+
+def _ray_parity_axis(P, tris, axis, eps=1e-12):
+    """Odd-even ray-crossing parity along `+axis` (0=x, 1=y, 2=z) using 2D spatial binning.
+
+    Uses a tiny deterministic transverse offset to avoid hitting shared triangle edges/vertices.
+    """
+    ax1, ax2 = (1, 2) if axis == 0 else ((0, 2) if axis == 1 else (0, 1))
+    # Deterministic irrational offsets so grid-aligned points never land on mesh vertices/edges
+    off1, off2 = 1.371742e-7, 2.718281e-7
+    q1 = P[:, ax1] + off1
+    q2 = P[:, ax2] + off2
+    qa = P[:, axis]
+
+    v0 = tris[:, 0]
+    v1 = tris[:, 1]
+    v2 = tris[:, 2]
+    t1_min = np.minimum(np.minimum(v0[:, ax1], v1[:, ax1]), v2[:, ax1])
+    t1_max = np.maximum(np.maximum(v0[:, ax1], v1[:, ax1]), v2[:, ax1])
+    t2_min = np.minimum(np.minimum(v0[:, ax2], v1[:, ax2]), v2[:, ax2])
+    t2_max = np.maximum(np.maximum(v0[:, ax2], v1[:, ax2]), v2[:, ax2])
+    ta_max = np.maximum(np.maximum(v0[:, axis], v1[:, axis]), v2[:, axis])
+
+    # Spatial 2D grid over the mesh's (ax1, ax2) projection
+    g1_lo, g1_hi = float(t1_min.min()), float(t1_max.max())
+    g2_lo, g2_hi = float(t2_min.min()), float(t2_max.max())
+    nx_g = 64
+    ny_g = 64
+    d1 = max(g1_hi - g1_lo, 1e-9) / nx_g
+    d2 = max(g2_hi - g2_lo, 1e-9) / ny_g
+
+    # Bin points
+    in_proj = (q1 >= g1_lo) & (q1 <= g1_hi) & (q2 >= g2_lo) & (q2 <= g2_hi)
+    out = np.zeros(P.shape[0], dtype=bool)
+    p_idx = np.nonzero(in_proj)[0]
+    if p_idx.size == 0:
+        return out
+
+    # Bin triangles into 2D cells
+    ix0 = np.clip(np.floor((t1_min - g1_lo) / d1).astype(np.int32), 0, nx_g - 1)
+    ix1 = np.clip(np.floor((t1_max - g1_lo) / d1).astype(np.int32), 0, nx_g - 1)
+    iy0 = np.clip(np.floor((t2_min - g2_lo) / d2).astype(np.int32), 0, ny_g - 1)
+    iy1 = np.clip(np.floor((t2_max - g2_lo) / d2).astype(np.int32), 0, ny_g - 1)
+    cells = [[] for _ in range(nx_g * ny_g)]
+    for ti in range(tris.shape[0]):
+        for gx in range(ix0[ti], ix1[ti] + 1):
+            base = gx * ny_g
+            for gy in range(iy0[ti], iy1[ti] + 1):
+                cells[base + gy].append(ti)
+    cells_arr = [np.asarray(c, dtype=np.int32) if c else None for c in cells]
+
+    px = np.clip(np.floor((q1[p_idx] - g1_lo) / d1).astype(np.int32), 0, nx_g - 1)
+    py = np.clip(np.floor((q2[p_idx] - g2_lo) / d2).astype(np.int32), 0, ny_g - 1)
+    pkey = px * ny_g + py
+    order = np.argsort(pkey, kind="stable")
+    sp = pkey[order]
+    brk = np.nonzero(np.diff(sp) != 0)[0] + 1
+    for g_pos in np.split(np.arange(order.size), brk):
+        cid = int(sp[g_pos[0]])
+        cands = cells_arr[cid]
+        if cands is None:
+            continue
+        pts = p_idx[order[g_pos]]
+        # Filter candidates with ta_max >= min(qa[pts])
+        cands = cands[ta_max[cands] >= qa[pts].min()]
+        if cands.size == 0:
+            continue
+        # Barycentric 2D test in (ax1, ax2) plane + 1D ray plane intersection along axis
+        A1, A2, Aa = v0[cands, ax1], v0[cands, ax2], v0[cands, axis]
+        B1, B2, Ba = v1[cands, ax1], v1[cands, ax2], v1[cands, axis]
+        C1, C2, Ca = v2[cands, ax1], v2[cands, ax2], v2[cands, axis]
+        e1_1, e1_2 = B1 - A1, B2 - A2
+        e2_1, e2_2 = C1 - A1, C2 - A2
+        det = e1_1 * e2_2 - e1_2 * e2_1
+        valid = np.abs(det) > eps
+        if not valid.any():
+            continue
+        da1 = (Ba - Aa)[valid]
+        da2 = (Ca - Aa)[valid]
+        A1, A2, Aa = A1[valid], A2[valid], Aa[valid]
+        e1_1, e1_2 = e1_1[valid], e1_2[valid]
+        e2_1, e2_2 = e2_1[valid], e2_2[valid]
+        inv_det = 1.0 / det[valid]
+
+        # Chunk points to cap memory
+        for s in range(0, pts.size, 512):
+            sub = pts[s : s + 512]
+            r1 = q1[sub, None] - A1[None, :]
+            r2 = q2[sub, None] - A2[None, :]
+            u = (r1 * e2_2[None, :] - r2 * e2_1[None, :]) * inv_det[None, :]
+            v = (e1_1[None, :] * r2 - e1_2[None, :] * r1) * inv_det[None, :]
+            hit = (u >= 0.0) & (v >= 0.0) & (u + v <= 1.0)
+            if hit.any():
+                a_hit = Aa[None, :] + u * da1[None, :] + v * da2[None, :]
+                crossings = np.sum(hit & (a_hit > qa[sub, None]), axis=1)
+                out[sub] = (crossings & 1) == 1
+    return out
+
+
+class ClosedMeshHull:
+    """Symmetric 3D solid defined directly by a closed or sewn triangle mesh (full body or starboard).
+
+    Supports non-single-valued geometries (stepped planing hulls, bilge keels, twin shafts/struts,
+    rudders, deckhouses) that cannot be represented as `y = h(x, z)`. Uses exact point-triangle
+    distances via `_clustered_min_dist2` and majority-voted 3-axis ray parity for robust sign
+    determination even on sewn IGES meshes with small residual patch seams.
+    """
+
+    def __init__(self, full_tris, watertight=True):
+        T = np.asarray(full_tris, dtype=np.float64).reshape(-1, 3, 3)
+        area2 = np.linalg.norm(np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]), axis=1)
+        T = T[area2 > 1e-18]
+        self.full_tris = T
+        self.watertight = bool(watertight)
+        # Keep starboard-touching triangles for distance queries (y >= 0 folded)
+        stbd = T[:, :, 1].max(axis=1) >= -1e-6
+        self.tris = T[stbd]
+        self.tri_min = self.tris.min(axis=1)
+        self.tri_max = self.tris.max(axis=1)
+        self.verts = np.unique(self.tris.reshape(-1, 3), axis=0)
+        lo = T.reshape(-1, 3).min(axis=0)
+        hi = T.reshape(-1, 3).max(axis=0)
+        self._box = (
+            (float(lo[0]), 0.0, float(lo[2])),
+            (float(hi[0]), float(max(abs(lo[1]), abs(hi[1]))), float(hi[2])),
+        )
+
+    @property
+    def box(self):
+        return self._box
+
+    def inside(self, P):
+        P = np.asarray(P, dtype=np.float64).reshape(-1, 3)
+        (lo, hi) = self._box
+        in_bb = (
+            (P[:, 0] >= lo[0]) & (P[:, 0] <= hi[0])
+            & (np.abs(P[:, 1]) <= hi[1])
+            & (P[:, 2] >= lo[2]) & (P[:, 2] <= hi[2])
+        )
+        out = np.zeros(P.shape[0], dtype=bool)
+        idx = np.nonzero(in_bb)[0]
+        if idx.size == 0:
+            return out
+        Q = P[idx].copy()
+        Q[:, 1] = np.abs(Q[:, 1])
+        if self.watertight:
+            # Single-axis exact parity on guaranteed watertight mesh
+            out[idx] = _ray_parity_axis(Q, self.full_tris, axis=1)
+        else:
+            # 3-axis majority vote: immune to isolated small IGES patch seams
+            votes = (
+                _ray_parity_axis(Q, self.full_tris, axis=0).astype(np.int8)
+                + _ray_parity_axis(Q, self.full_tris, axis=1).astype(np.int8)
+                + _ray_parity_axis(Q, self.full_tris, axis=2).astype(np.int8)
+            )
+            out[idx] = votes >= 2
+        return out
+
+    def volume_below(self, z_cut=0.0):
+        """Volume of the full symmetric solid below `z = z_cut` via deterministic 3D quadrature."""
+        (lo, hi) = self._box
+        z_hi = min(hi[2], float(z_cut))
+        if z_hi <= lo[2]:
+            return 0.0
+        # 140 x 48 x 48 starboard quadrature (~322k pts -> <0.15% error in ~1s)
+        nx, ny, nz = 140, 48, 48
+        dx = (hi[0] - lo[0]) / nx
+        dy = (hi[1] - lo[1]) / ny
+        dz = (z_hi - lo[2]) / nz
+        xs = lo[0] + (np.arange(nx) + 0.5) * dx
+        ys = lo[1] + (np.arange(ny) + 0.5) * dy
+        zs = lo[2] + (np.arange(nz) + 0.5) * dz
+        X, Y, Z = np.meshgrid(xs, ys, zs, indexing="ij")
+        P = np.stack([X, Y, Z], axis=-1).reshape(-1, 3)
+        return float(2.0 * self.inside(P).sum() * dx * dy * dz)
+
+    def signed_distance(self, P, cell=None):
+        """Exact signed distance (< 0 inside) at points `P` (m, 3); `y` is folded to `|y|`."""
+        P = np.array(P, dtype=np.float64, copy=True).reshape(-1, 3)
+        P[:, 1] = np.abs(P[:, 1])
+        if P.shape[0] == 0:
+            return np.zeros(0)
+        if cell is None:
+            (lo, hi) = self.box
+            cell = max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 40.0
+        d2 = _clustered_min_dist2(P, self.tris, self.tri_min, self.tri_max, self.verts, cell)
+        d = np.sqrt(d2)
+        return np.where(self.inside(P), -d, d)
+
+
+# =============================================================================
 # Exact point-triangle distance (vectorized) with bound-based culling
 # =============================================================================
 
