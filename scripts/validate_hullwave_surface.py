@@ -1,0 +1,2678 @@
+#!/usr/bin/env python3
+"""
+Milestone 6 Validation & Head-to-Head Benchmark Suite:
+Hybrid Static Surface Quadrature + Branchless GPU Waterline Clipping + Degree-3 Harmonic WLS (`lam_hullwave`).
+
+Compiles the M1-M4 Metal GPU kernels together with all 8 F32 surface/WLS kernels from
+`lam_hullwave/hullwave_surface.lay` (using internal Metal `df64` for exact 15x15 normal-frame
+degree-3 harmonic WLS linear algebra) into a single persistent in-process Metal shared library
+(`libhw_surface_metal.dylib`).
+
+Validation tests:
+  - Test 6.1: Exact GPU waterline clipping & 3-pt Gauss hydrostatics (sphere, half-sphere, Wigley, green water)
+  - Test 6.2: Degree-3 harmonic polynomial WLS exactness (`phi`, `grad phi`, `H*n`) on stretched curved 3D sigma-grid
+  - Test 6.3: Submerged sphere added mass A33 vs analytic (2/3)*pi*rho*a^3 & coupled release (cut-cell vs surface+WLS)
+  - Test 6.4: Kajitani (1983) Wigley steady wave drag Cw(Fn) (captive + free heave/pitch, cut-cell vs surface+WLS)
+  - Test 6.5: Wigley IV head-wave seakeeping RAOs vs Journee (1992) (cut-cell vs surface+WLS)
+  - Test 6.6 (--cad): DTMB 5415 real CAD hull hydrostatics & steady nonlinear wave drag (Fn = 0.28, 0.41)
+"""
+from __future__ import annotations
+
+import argparse
+import ctypes
+import math
+import os
+import subprocess
+import sys
+import time
+import numpy as np
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+from lam_cli import find_lam_bin
+from lam_sim import _clang_cmd
+from validate_hullwave_m1 import (
+    bake_sphere_brick,
+    bake_wigley_brick,
+    pack_brick_meta,
+    sigma_nodes_stretched,
+    stretched_nodes,
+)
+from validate_hullwave_rk4 import (
+    GRAV,
+    RHO,
+    _make_kernel_unit_m,
+    build_hstencil,
+    build_hullwave_wigley_grid,
+    build_wsig,
+    relaxation_coeff,
+)
+from validate_hullwave_steady import (
+    build_kelvin_precond_data,
+    build_wigley_grid_face_aligned,
+    solve_steady_anderson,
+    wigley_wetted_area,
+)
+
+
+DRIVER_SURFACE_M = r"""
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/QuartzCore.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern int k_asm_init(void*);
+extern int k_asm_run(void*, void*, const int32_t*, void**, const double*, double*);
+extern int k_mg_init(void*);
+extern int k_mg_run(void*, void*, const int32_t*, void**, const double*, double*);
+extern int k_sol_init(void*);
+extern int k_sol_run(void*, void*, const int32_t*, void**, const double*, double*);
+extern int k_wp_init(void*);
+extern int k_wp_run(void*, void*, const int32_t*, void**, const double*, double*);
+extern int k_rhs_init(void*);
+extern int k_rhs_run(void*, void*, const int32_t*, void**, const double*, double*);
+extern int k_fs_init(void*);
+extern int k_fs_run(void*, void*, const int32_t*, void**, const double*, double*);
+extern int k_frc_init(void*);
+extern int k_frc_run(void*, void*, const int32_t*, void**, const double*, double*);
+extern int k_sres_init(void*);
+extern int k_sres_run(void*, void*, const int32_t*, void**, const double*, double*);
+extern int k_kelv_init(void*);
+extern int k_kelv_run(void*, void*, const int32_t*, void**, const double*, double*);
+extern int k_wpf_init(void*);
+extern int k_wpf_run(void*, void*, const int32_t*, void**, const double*, double*);
+extern int k_mrhs_init(void*);
+extern int k_mrhs_run(void*, void*, const int32_t*, void**, const double*, double*);
+extern int k_wrhs_init(void*);
+extern int k_wrhs_run(void*, void*, const int32_t*, void**, const double*, double*);
+extern int k_p0rhs_init(void*);
+extern int k_p0rhs_run(void*, void*, const int32_t*, void**, const double*, double*);
+extern int k_mw_init(void*);
+extern int k_mw_run(void*, void*, const int32_t*, void**, const double*, double*);
+
+extern int k_clip_init(void*);
+extern int k_clip_run(void*, void*, const int32_t*, void**, const double*, double*);
+extern int k_hyd_init(void*);
+extern int k_hyd_run(void*, void*, const int32_t*, void**, const double*, double*);
+extern int k_sq_init(void*);
+extern int k_sq_run(void*, void*, const int32_t*, void**, const double*, double*);
+extern int k_cq_init(void*);
+extern int k_cq_run(void*, void*, const int32_t*, void**, const double*, double*);
+extern int k_wls_init(void*);
+extern int k_wls_run(void*, void*, const int32_t*, void**, const double*, double*);
+extern int k_sfrc_init(void*);
+extern int k_sfrc_run(void*, void*, const int32_t*, void**, const double*, double*);
+extern int k_smw_init(void*);
+extern int k_smw_run(void*, void*, const int32_t*, void**, const double*, double*);
+extern int k_smq_init(void*);
+extern int k_smq_run(void*, void*, const int32_t*, void**, const double*, double*);
+extern int k_smww_init(void*);
+extern int k_smww_run(void*, void*, const int32_t*, void**, const double*, double*);
+extern int k_wp0_init(void*);
+extern int k_wp0_run(void*, void*, const int32_t*, void**, const double*, double*);
+
+static id<MTLDevice> g_dev = nil;
+static id<MTLCommandQueue> g_queue = nil;
+static int g_inited = 0;
+
+int hw_surf_init(void) {
+    if (g_inited) return 0;
+    @autoreleasepool {
+        g_dev = MTLCreateSystemDefaultDevice();
+        if (!g_dev) return 1;
+        g_queue = [g_dev newCommandQueue];
+        if (!g_queue) return 2;
+        void* dp = (__bridge void*)g_dev;
+        int rc = 0;
+        if ((rc = k_asm_init(dp)))   return 100 + rc;
+        if ((rc = k_mg_init(dp)))    return 200 + rc;
+        if ((rc = k_sol_init(dp)))   return 300 + rc;
+        if ((rc = k_wp_init(dp)))    return 400 + rc;
+        if ((rc = k_rhs_init(dp)))   return 500 + rc;
+        if ((rc = k_fs_init(dp)))    return 600 + rc;
+        if ((rc = k_frc_init(dp)))   return 700 + rc;
+        if ((rc = k_sres_init(dp)))  return 800 + rc;
+        if ((rc = k_kelv_init(dp)))  return 900 + rc;
+        if ((rc = k_wpf_init(dp)))   return 1000 + rc;
+        if ((rc = k_mrhs_init(dp)))  return 1100 + rc;
+        if ((rc = k_wrhs_init(dp)))  return 1200 + rc;
+        if ((rc = k_p0rhs_init(dp))) return 1300 + rc;
+        if ((rc = k_mw_init(dp)))    return 1400 + rc;
+        if ((rc = k_clip_init(dp)))  return 1500 + rc;
+        if ((rc = k_hyd_init(dp)))   return 1600 + rc;
+        if ((rc = k_sq_init(dp)))    return 1700 + rc;
+        if ((rc = k_cq_init(dp)))    return 1800 + rc;
+        if ((rc = k_wls_init(dp)))   return 1900 + rc;
+        if ((rc = k_sfrc_init(dp)))  return 2000 + rc;
+        if ((rc = k_smw_init(dp)))   return 2100 + rc;
+        if ((rc = k_smq_init(dp)))   return 2150 + rc;
+        if ((rc = k_smww_init(dp)))  return 2180 + rc;
+        if ((rc = k_wp0_init(dp)))   return 2200 + rc;
+        g_inited = 1;
+        return 0;
+    }
+}
+
+static id<MTLBuffer> mk_buf(size_t nbytes) {
+    return [g_dev newBufferWithLength:(nbytes > 0 ? nbytes : 4u) options:MTLResourceStorageModeShared];
+}
+
+static id<MTLBuffer> mk_buf_copy(const void* data, size_t nbytes) {
+    id<MTLBuffer> b = mk_buf(nbytes);
+    if (data && nbytes > 0) memcpy([b contents], data, nbytes);
+    return b;
+}
+
+static void unpack_cutcell_for_solve(const float* cd, float* op, float* mg0, int32_t N) {
+    for (int32_t i = 0; i < N; i++) {
+        const float* s = cd + (size_t)i * 20u;
+        float* o = op + (size_t)i * 10u;
+        float* m = mg0 + (size_t)i * 9u;
+        float cx0 = s[0], cx1 = s[1], cy0 = s[2], cy1 = s[3], cz0 = s[4], cz1 = s[5];
+        float cXs = s[6], cYs = s[7], dex = s[8], act = s[9];
+        o[0] = cx0; o[1] = cx1; o[2] = cy0; o[3] = cy1; o[4] = cz0; o[5] = cz1;
+        o[6] = cXs; o[7] = cYs; o[8] = dex; o[9] = act;
+        float d = cx0 + cx1 + cy0 + cy1 + cz0 + cz1 + dex;
+        m[0] = cx0; m[1] = cx1; m[2] = cy0; m[3] = cy1; m[4] = cz0; m[5] = cz1;
+        m[6] = (act > 0.5f && d > 1e-14f) ? d : 1.0f;
+        m[7] = (act > 0.5f && d > 1e-14f) ? (1.0f / d) : 0.0f;
+        m[8] = act;
+    }
+}
+
+static void extract_wp_fields(const void* wp_ptr, float* eta_out, float* phiS_out, int32_t NF) {
+    const uint8_t* p = (const uint8_t*)wp_ptr;
+    for (int32_t i = 0; i < NF; i++) {
+        const float* fp = (const float*)(p + (size_t)i * 20u);
+        eta_out[i]  = fp[0];
+        phiS_out[i] = fp[1];
+    }
+}
+
+// =========================================================================
+// Unit Test Entrypoints
+// =========================================================================
+int hw_surf_unit_clip_hyd(
+    int32_t NT, int32_t Nx, int32_t Ny,
+    const float* tris, const float* eta, const float* x, const float* y,
+    const double* xG, const double* pivot, const double* quat4,
+    double rho, double grav,
+    float* wet_out, double* hyd_out
+) {
+    @autoreleasepool {
+        int32_t NT2 = 2 * NT;
+        int32_t NF = Nx * Ny;
+        id<MTLBuffer> btris = mk_buf_copy(tris, (size_t)NT * 13 * sizeof(float));
+        id<MTLBuffer> beta  = mk_buf_copy(eta,  (size_t)NF * sizeof(float));
+        id<MTLBuffer> bx    = mk_buf_copy(x,    (size_t)Nx * sizeof(float));
+        id<MTLBuffer> by    = mk_buf_copy(y,    (size_t)Ny * sizeof(float));
+        id<MTLBuffer> bout_s = mk_buf((size_t)NT2 * sizeof(int32_t)); memset([bout_s contents], 0, (size_t)NT2 * sizeof(int32_t));
+        id<MTLBuffer> bwet  = mk_buf((size_t)NT2 * 17 * sizeof(float));
+
+        int32_t d_clip[5] = { NT, NT2, Nx, Ny, NF };
+        double sc_clip[12] = {
+            xG[0], xG[1], xG[2],
+            pivot[0], pivot[1], pivot[2],
+            quat4[0], quat4[1], quat4[2], quat4[3],
+            (double)Nx, (double)Ny
+        };
+        void* bufs_clip[6] = {
+            (__bridge void*)btris, (__bridge void*)beta, (__bridge void*)bx,
+            (__bridge void*)by, (__bridge void*)bout_s, (__bridge void*)bwet
+        };
+        void* dp = (__bridge void*)g_dev;
+        void* qp = (__bridge void*)g_queue;
+        int rc = k_clip_run(dp, qp, d_clip, bufs_clip, sc_clip, NULL);
+        if (rc) return 1000 + rc;
+
+        int32_t d_hyd[1] = { NT2 };
+        double sc_hyd[5] = { xG[0], xG[1], xG[2], rho, grav };
+        void* bufs_hyd[1] = { (__bridge void*)bwet };
+        rc = k_hyd_run(dp, qp, d_hyd, bufs_hyd, sc_hyd, hyd_out);
+        if (rc) return 2000 + rc;
+        if (wet_out) memcpy(wet_out, [bwet contents], (size_t)NT2 * 17 * sizeof(float));
+        return 0;
+    }
+}
+
+int hw_surf_unit_wls(
+    int32_t NQ, int32_t Nx, int32_t Ny, int32_t Nz,
+    const float* queries, const float* phi, const float* cutData,
+    const float* eta, const float* phiS, const float* x, const float* y, const float* sig,
+    double h, double radiusFactor,
+    float* wls_out, double* elapsed_ms
+) {
+    @autoreleasepool {
+        int32_t N = Nx * Ny * Nz;
+        int32_t NF = Nx * Ny;
+        id<MTLBuffer> bq    = mk_buf_copy(queries, (size_t)NQ * 8 * sizeof(float));
+        id<MTLBuffer> bphi  = mk_buf_copy(phi,     (size_t)N * sizeof(float));
+        id<MTLBuffer> bcut  = mk_buf_copy(cutData, (size_t)N * 20 * sizeof(float));
+        id<MTLBuffer> beta  = mk_buf_copy(eta,     (size_t)NF * sizeof(float));
+        id<MTLBuffer> bphiS = mk_buf_copy(phiS,    (size_t)NF * sizeof(float));
+        id<MTLBuffer> bx    = mk_buf_copy(x,       (size_t)Nx * sizeof(float));
+        id<MTLBuffer> by    = mk_buf_copy(y,       (size_t)Ny * sizeof(float));
+        id<MTLBuffer> bsig  = mk_buf_copy(sig,     (size_t)Nz * sizeof(float));
+        id<MTLBuffer> brow_s = mk_buf((size_t)NQ * 15 * sizeof(int32_t)); memset([brow_s contents], 0, (size_t)NQ * 15 * sizeof(int32_t));
+        id<MTLBuffer> baug_s = mk_buf((size_t)NQ * 240 * sizeof(int32_t)); memset([baug_s contents], 0, (size_t)NQ * 240 * sizeof(int32_t));
+        id<MTLBuffer> bres  = mk_buf((size_t)NQ * 8 * sizeof(float));
+
+        int32_t dims[8] = { NQ, NQ * 15, NQ * 240, N, Nx, Ny, Nz, NF };
+        double sc[5] = { h, radiusFactor, (double)Nx, (double)Ny, (double)Nz };
+        void* bufs[11] = {
+            (__bridge void*)bq, (__bridge void*)bphi, (__bridge void*)bcut,
+            (__bridge void*)beta, (__bridge void*)bphiS, (__bridge void*)bx,
+            (__bridge void*)by, (__bridge void*)bsig, (__bridge void*)brow_s,
+            (__bridge void*)baug_s, (__bridge void*)bres
+        };
+        void* dp = (__bridge void*)g_dev;
+        void* qp = (__bridge void*)g_queue;
+        int rc = k_wls_run(dp, qp, dims, bufs, sc, NULL);
+        if (rc) return 3000 + rc;
+        double t0 = CACurrentMediaTime();
+        rc = k_wls_run(dp, qp, dims, bufs, sc, NULL);
+        double t1 = CACurrentMediaTime();
+        if (rc) return 3000 + rc;
+        if (elapsed_ms) *elapsed_ms = (t1 - t0) * 1e3;
+        memcpy(wls_out, [bres contents], (size_t)NQ * 8 * sizeof(float));
+        return 0;
+    }
+}
+
+// =========================================================================
+// Steady Solver with Hybrid Static Surface Quadrature + Harmonic WLS
+// =========================================================================
+typedef struct {
+    int32_t Nx, Ny, Nz, N, NF;
+    int32_t d1[3], d2[3], d3[3], d4[3];
+    int32_t N1, N2, N3, N4;
+    int32_t P, S, C;
+    int32_t NT, NT2;
+    double h, grav, rho, upwind, rtol, radiusFactor;
+    int32_t max_it, use_cross, has_hull, use_surface_forces;
+    double brick_meta[35];
+    double wsig[5];
+    double pivot[3];
+
+    id<MTLBuffer> bx, by, bsig, bgrid_shape;
+    id<MTLBuffer> bpool, bslots, bcoarse;
+    id<MTLBuffer> bsx_idx, bsx_d1, bsx_d4, bsy_idx, bsy_d1, bsy_d4;
+    id<MTLBuffer> bnu, betaT, bphiT, bsW;
+    id<MTLBuffer> bcs1, bcs2, bcs3, bcs4;
+    id<MTLBuffer> beta_raw, bphiS_raw, beta, bphiS, bwp;
+    id<MTLBuffer> bcut, bop, bmg0, bmg1, bmg2, bmg3, bmg4;
+    id<MTLBuffer> brhs, bsol_tmp, bphi, bzeroN, bzeroNF;
+    id<MTLBuffer> bfs_out, bres_c, bd_raw, bd_out;
+    id<MTLBuffer> baMat, bkInv, bvy, bvyInv, bnuM;
+    id<MTLBuffer> btris, bwet, bsq, bwls, bshape_nt2, bshape_r, bshape_a;
+
+    double last_cut_forces[10];
+    double last_surf_forces[10];
+    double last_hyd[9];
+    int32_t last_n_wet, last_n_ok;
+    double t_asm_ms, t_sol_ms, t_surf_ms, t_kelv_ms;
+    int32_t n_evals, n_noconverge;
+} HwSurfSteadyCtx;
+
+void* hw_ss_create(
+    int32_t Nx, int32_t Ny, int32_t Nz,
+    const float* x, const float* y, const float* sig,
+    const int32_t* sx_idx, const float* sx_d1, const float* sx_d4,
+    const int32_t* sy_idx, const float* sy_d1, const float* sy_d4,
+    const double* wsig, const float* nu, const float* sW,
+    int32_t P, const float* pool,
+    int32_t S, const int32_t* slots,
+    int32_t C, const float* coarse,
+    const double* brick_meta, const double* pivot,
+    int32_t NT, const float* tris,
+    double h, double grav, double rho, double upwind, double rtol, double radiusFactor,
+    int32_t max_it, int32_t use_cross, int32_t has_hull, int32_t use_surface_forces
+) {
+    if (!g_inited && hw_surf_init() != 0) return NULL;
+    HwSurfSteadyCtx* c = (HwSurfSteadyCtx*)calloc(1, sizeof(HwSurfSteadyCtx));
+    c->Nx = Nx; c->Ny = Ny; c->Nz = Nz;
+    c->N = Nx * Ny * Nz; c->NF = Nx * Ny;
+    c->d1[0] = (Nx + 1) / 2; c->d1[1] = (Ny + 1) / 2; c->d1[2] = (Nz + 1) / 2;
+    c->d2[0] = (c->d1[0] + 1) / 2; c->d2[1] = (c->d1[1] + 1) / 2; c->d2[2] = (c->d1[2] + 1) / 2;
+    c->d3[0] = (c->d2[0] + 1) / 2; c->d3[1] = (c->d2[1] + 1) / 2; c->d3[2] = (c->d2[2] + 1) / 2;
+    c->d4[0] = (c->d3[0] + 1) / 2; c->d4[1] = (c->d3[1] + 1) / 2; c->d4[2] = (c->d3[2] + 1) / 2;
+    c->N1 = c->d1[0] * c->d1[1] * c->d1[2];
+    c->N2 = c->d2[0] * c->d2[1] * c->d2[2];
+    c->N3 = c->d3[0] * c->d3[1] * c->d3[2];
+    c->N4 = c->d4[0] * c->d4[1] * c->d4[2];
+    c->P = P; c->S = S; c->C = C;
+    c->NT = NT; c->NT2 = 2 * NT;
+    c->h = h; c->grav = grav; c->rho = rho; c->upwind = upwind;
+    c->rtol = rtol; c->radiusFactor = radiusFactor;
+    c->max_it = max_it; c->use_cross = use_cross; c->has_hull = has_hull;
+    c->use_surface_forces = use_surface_forces;
+    memcpy(c->brick_meta, brick_meta, 35 * sizeof(double));
+    memcpy(c->wsig, wsig, 5 * sizeof(double));
+    memcpy(c->pivot, pivot, 3 * sizeof(double));
+
+    c->bx = mk_buf_copy(x, (size_t)Nx * 4u);
+    c->by = mk_buf_copy(y, (size_t)Ny * 4u);
+    c->bsig = mk_buf_copy(sig, (size_t)Nz * 4u);
+    c->bgrid_shape = mk_buf((size_t)c->N * 4u); memset([c->bgrid_shape contents], 0, (size_t)c->N * 4u);
+    c->bpool = mk_buf_copy(pool, (size_t)P * 4u);
+    c->bslots = mk_buf_copy(slots, (size_t)S * 4u);
+    c->bcoarse = mk_buf_copy(coarse, (size_t)C * 4u);
+    c->bsx_idx = mk_buf_copy(sx_idx, (size_t)Nx * 5u * 4u);
+    c->bsx_d1  = mk_buf_copy(sx_d1,  (size_t)Nx * 5u * 4u);
+    c->bsx_d4  = mk_buf_copy(sx_d4,  (size_t)Nx * 5u * 4u);
+    c->bsy_idx = mk_buf_copy(sy_idx, (size_t)Ny * 5u * 4u);
+    c->bsy_d1  = mk_buf_copy(sy_d1,  (size_t)Ny * 5u * 4u);
+    c->bsy_d4  = mk_buf_copy(sy_d4,  (size_t)Ny * 5u * 4u);
+    c->bnu = mk_buf_copy(nu, (size_t)c->NF * 4u);
+    c->betaT = mk_buf((size_t)c->NF * 4u); memset([c->betaT contents], 0, (size_t)c->NF * 4u);
+    c->bphiT = mk_buf((size_t)c->NF * 4u); memset([c->bphiT contents], 0, (size_t)c->NF * 4u);
+    c->bsW = mk_buf_copy(sW, (size_t)c->NF * 4u);
+
+    c->bcs1 = mk_buf((size_t)c->N1 * 4u); memset([c->bcs1 contents], 0, (size_t)c->N1 * 4u);
+    c->bcs2 = mk_buf((size_t)c->N2 * 4u); memset([c->bcs2 contents], 0, (size_t)c->N2 * 4u);
+    c->bcs3 = mk_buf((size_t)c->N3 * 4u); memset([c->bcs3 contents], 0, (size_t)c->N3 * 4u);
+    c->bcs4 = mk_buf((size_t)c->N4 * 4u); memset([c->bcs4 contents], 0, (size_t)c->N4 * 4u);
+
+    c->beta_raw = mk_buf((size_t)c->NF * 4u);
+    c->bphiS_raw = mk_buf((size_t)c->NF * 4u);
+    c->beta = mk_buf((size_t)c->NF * 4u);
+    c->bphiS = mk_buf((size_t)c->NF * 4u);
+    c->bwp = mk_buf((size_t)c->NF * 20u);
+
+    c->bcut = mk_buf((size_t)c->N * 80u);
+    c->bop  = mk_buf((size_t)c->N * 40u);
+    c->bmg0 = mk_buf((size_t)c->N * 36u);
+    c->bmg1 = mk_buf((size_t)c->N1 * 36u);
+    c->bmg2 = mk_buf((size_t)c->N2 * 36u);
+    c->bmg3 = mk_buf((size_t)c->N3 * 36u);
+    c->bmg4 = mk_buf((size_t)c->N4 * 36u);
+    c->brhs = mk_buf((size_t)c->N * 4u);
+    c->bsol_tmp = mk_buf((size_t)c->N * 4u);
+    c->bphi = mk_buf((size_t)c->N * 4u); memset([c->bphi contents], 0, (size_t)c->N * 4u);
+    c->bzeroN = mk_buf((size_t)c->N * 4u); memset([c->bzeroN contents], 0, (size_t)c->N * 4u);
+    c->bzeroNF = mk_buf((size_t)c->NF * 4u); memset([c->bzeroNF contents], 0, (size_t)c->NF * 4u);
+    c->bfs_out = mk_buf((size_t)c->NF * 12u);
+    c->bres_c = mk_buf((size_t)c->NF * 8u);
+    c->bd_raw = mk_buf((size_t)c->NF * 8u);
+    c->bd_out = mk_buf((size_t)c->NF * 8u);
+
+    c->baMat  = mk_buf((size_t)Nx * (size_t)Nx * 4u);
+    c->bkInv  = mk_buf((size_t)Ny * (size_t)Nx * (size_t)Nx * 4u);
+    c->bvy    = mk_buf((size_t)Ny * (size_t)Ny * 4u);
+    c->bvyInv = mk_buf((size_t)Ny * (size_t)Ny * 4u);
+    c->bnuM   = mk_buf((size_t)Ny * 4u);
+
+    if (NT > 0) {
+        c->btris = mk_buf_copy(tris, (size_t)NT * 13u * 4u);
+        c->bwet  = mk_buf((size_t)c->NT2 * 17u * 4u);
+        c->bsq   = mk_buf((size_t)c->NT2 * 8u * 4u);
+        c->bwls  = mk_buf((size_t)c->NT2 * 8u * 4u);
+        c->bshape_nt2 = mk_buf((size_t)c->NT2 * 4u); memset([c->bshape_nt2 contents], 0, (size_t)c->NT2 * 4u);
+        c->bshape_r = mk_buf((size_t)c->NT2 * 15u * 4u); memset([c->bshape_r contents], 0, (size_t)c->NT2 * 15u * 4u);
+        c->bshape_a = mk_buf((size_t)c->NT2 * 240u * 4u); memset([c->bshape_a contents], 0, (size_t)c->NT2 * 240u * 4u);
+    }
+    return (void*)c;
+}
+
+void hw_ss_destroy(void* ptr) {
+    if (!ptr) return;
+    HwSurfSteadyCtx* c = (HwSurfSteadyCtx*)ptr;
+    c->bx = nil; c->by = nil; c->bsig = nil; c->bgrid_shape = nil;
+    c->bpool = nil; c->bslots = nil; c->bcoarse = nil;
+    c->bsx_idx = nil; c->bsx_d1 = nil; c->bsx_d4 = nil;
+    c->bsy_idx = nil; c->bsy_d1 = nil; c->bsy_d4 = nil;
+    c->bnu = nil; c->betaT = nil; c->bphiT = nil; c->bsW = nil;
+    c->bcs1 = nil; c->bcs2 = nil; c->bcs3 = nil; c->bcs4 = nil;
+    c->beta_raw = nil; c->bphiS_raw = nil; c->beta = nil; c->bphiS = nil; c->bwp = nil;
+    c->bcut = nil; c->bop = nil; c->bmg0 = nil;
+    c->bmg1 = nil; c->bmg2 = nil; c->bmg3 = nil; c->bmg4 = nil;
+    c->brhs = nil; c->bsol_tmp = nil; c->bphi = nil; c->bzeroN = nil; c->bzeroNF = nil;
+    c->bfs_out = nil; c->bres_c = nil; c->bd_raw = nil; c->bd_out = nil;
+    c->baMat = nil; c->bkInv = nil; c->bvy = nil; c->bvyInv = nil; c->bnuM = nil;
+    c->btris = nil; c->bwet = nil; c->bsq = nil; c->bwls = nil;
+    c->bshape_nt2 = nil; c->bshape_r = nil; c->bshape_a = nil;
+    free(c);
+}
+
+void hw_ss_set_kelvin(void* ptr, const float* aMat, const float* kInv, const float* vy, const float* vyInv, const float* nuM) {
+    HwSurfSteadyCtx* c = (HwSurfSteadyCtx*)ptr;
+    memcpy([c->baMat contents], aMat, (size_t)c->Nx * (size_t)c->Nx * 4u);
+    memcpy([c->bkInv contents], kInv, (size_t)c->Ny * (size_t)c->Nx * (size_t)c->Nx * 4u);
+    memcpy([c->bvy contents], vy, (size_t)c->Ny * (size_t)c->Ny * 4u);
+    memcpy([c->bvyInv contents], vyInv, (size_t)c->Ny * (size_t)c->Ny * 4u);
+    memcpy([c->bnuM contents], nuM, (size_t)c->Ny * 4u);
+}
+
+void hw_ss_reset_warm(void* ptr) {
+    HwSurfSteadyCtx* c = (HwSurfSteadyCtx*)ptr;
+    memset([c->bphi contents], 0, (size_t)c->N * 4u);
+}
+
+int hw_ss_eval_and_precond(
+    void* ptr,
+    const float* eta_in, const float* phiS_in,
+    const double* xG, const double* q, double U,
+    int32_t do_forces, int32_t do_precond,
+    float* r_eta_out, float* r_phi_out,
+    float* d_eta_out, float* d_phi_out,
+    double* forces_out,
+    double* cut_forces_out,
+    double* surf_forces_out,
+    double* hyd_out,
+    int32_t* wls_stats_out
+) {
+    HwSurfSteadyCtx* c = (HwSurfSteadyCtx*)ptr;
+    void* dp = (__bridge void*)g_dev;
+    void* qp = (__bridge void*)g_queue;
+    int rc = 0;
+
+    c->brick_meta[24] = xG[0]; c->brick_meta[25] = xG[1]; c->brick_meta[26] = xG[2];
+    c->brick_meta[27] = c->pivot[0]; c->brick_meta[28] = c->pivot[1]; c->brick_meta[29] = c->pivot[2];
+    c->brick_meta[30] = q[0]; c->brick_meta[31] = q[1]; c->brick_meta[32] = q[2]; c->brick_meta[33] = q[3];
+    c->brick_meta[34] = 0.0;
+
+    memcpy([c->beta_raw contents], eta_in, (size_t)c->NF * 4u);
+    memcpy([c->bphiS_raw contents], phiS_in, (size_t)c->NF * 4u);
+    memcpy([c->beta contents], eta_in, (size_t)c->NF * 4u);
+    memcpy([c->bphiS contents], phiS_in, (size_t)c->NF * 4u);
+
+    double t0 = CACurrentMediaTime();
+    if (c->has_hull) {
+        int32_t d_wp[6] = { c->Nx, c->Ny, c->NF, c->P, c->S, c->C };
+        double sc_wp[37];
+        sc_wp[0] = (double)c->Nx; sc_wp[1] = (double)c->Ny;
+        memcpy(sc_wp + 2, c->brick_meta, 35 * sizeof(double));
+        void* b_wp[8] = {
+            (__bridge void*)c->beta, (__bridge void*)c->bphiS, (__bridge void*)c->bx, (__bridge void*)c->by,
+            (__bridge void*)c->bpool, (__bridge void*)c->bslots, (__bridge void*)c->bcoarse, (__bridge void*)c->bwp
+        };
+        for (int pass = 0; pass < 2; pass++) {
+            if ((rc = k_wp_run(dp, qp, d_wp, b_wp, sc_wp, NULL))) return 1000 + rc;
+            extract_wp_fields([c->bwp contents], (float*)[c->beta contents], (float*)[c->bphiS contents], c->NF);
+        }
+    } else {
+        uint8_t* wpp = (uint8_t*)[c->bwp contents];
+        for (int32_t i = 0; i < c->NF; i++) {
+            float* fp = (float*)(wpp + (size_t)i * 20u);
+            int32_t* ip = (int32_t*)(wpp + (size_t)i * 20u + 8u);
+            fp[0] = eta_in[i]; fp[1] = phiS_in[i]; *ip = 0; fp[3] = 0.0f; fp[4] = 0.0f;
+        }
+    }
+
+    int32_t d_asm[8] = { c->N, c->Nx, c->Ny, c->Nz, c->NF, c->P, c->S, c->C };
+    double sc_asm[39];
+    sc_asm[0] = c->h; sc_asm[1] = (double)c->Nx; sc_asm[2] = (double)c->Ny; sc_asm[3] = (double)c->Nz;
+    memcpy(sc_asm + 4, c->brick_meta, 35 * sizeof(double));
+    void* b_asm[9] = {
+        (__bridge void*)c->bx, (__bridge void*)c->by, (__bridge void*)c->bsig, (__bridge void*)c->beta,
+        (__bridge void*)c->bgrid_shape, (__bridge void*)c->bpool, (__bridge void*)c->bslots, (__bridge void*)c->bcoarse,
+        (__bridge void*)c->bcut
+    };
+    if ((rc = k_asm_run(dp, qp, d_asm, b_asm, sc_asm, NULL))) return 2000 + rc;
+    double t1 = CACurrentMediaTime();
+
+    unpack_cutcell_for_solve((const float*)[c->bcut contents], (float*)[c->bop contents], (float*)[c->bmg0 contents], c->N);
+    id<MTLBuffer> mg_in[4] = { c->bmg0, c->bmg1, c->bmg2, c->bmg3 };
+    id<MTLBuffer> mg_out[4] = { c->bmg1, c->bmg2, c->bmg3, c->bmg4 };
+    id<MTLBuffer> mg_cs[4] = { c->bcs1, c->bcs2, c->bcs3, c->bcs4 };
+    int32_t mg_nf[4] = { c->N, c->N1, c->N2, c->N3 };
+    int32_t mg_nc[4] = { c->N1, c->N2, c->N3, c->N4 };
+    int32_t mg_fd[4][3] = {
+        {c->Nx, c->Ny, c->Nz}, {c->d1[0], c->d1[1], c->d1[2]},
+        {c->d2[0], c->d2[1], c->d2[2]}, {c->d3[0], c->d3[1], c->d3[2]}
+    };
+    for (int lv = 0; lv < 4; lv++) {
+        int32_t d_mg[2] = { mg_nf[lv], mg_nc[lv] };
+        double sc_mg[3] = { (double)mg_fd[lv][0], (double)mg_fd[lv][1], (double)mg_fd[lv][2] };
+        void* b_mg[3] = { (__bridge void*)mg_in[lv], (__bridge void*)mg_cs[lv], (__bridge void*)mg_out[lv] };
+        if ((rc = k_mg_run(dp, qp, d_mg, b_mg, sc_mg, NULL))) return 3000 + lv * 10 + rc;
+    }
+
+    int32_t d_rhs[2] = { c->N, c->NF };
+    double sc_rhs[13] = {
+        U, 0.0, 0.0, 0.0, 0.0, 0.0, xG[0], xG[1], xG[2],
+        (double)c->Nx, (double)c->Ny, (double)c->Nz, (double)c->use_cross
+    };
+    void* b_rhs[3] = { (__bridge void*)c->bcut, (__bridge void*)c->bphiS, (__bridge void*)c->brhs };
+    if ((rc = k_rhs_run(dp, qp, d_rhs, b_rhs, sc_rhs, NULL))) return 4000 + rc;
+
+    int32_t d_sol[5] = { c->N, c->N1, c->N2, c->N3, c->N4 };
+    double sc_sol[6] = { (double)c->Nx, (double)c->Ny, (double)c->Nz, (double)c->use_cross, c->rtol, (double)c->max_it };
+    void* b_sol[8] = {
+        (__bridge void*)c->bop, (__bridge void*)c->bmg1, (__bridge void*)c->bmg2, (__bridge void*)c->bmg3, (__bridge void*)c->bmg4,
+        (__bridge void*)c->brhs, (__bridge void*)c->bphi, (__bridge void*)c->bsol_tmp
+    };
+    rc = k_sol_run(dp, qp, d_sol, b_sol, sc_sol, NULL);
+    if (rc & 0x10) c->n_noconverge += 1;
+    if (rc & ~0x10) return 4100 + rc;
+    memcpy([c->bphi contents], [c->bsol_tmp contents], (size_t)c->N * 4u);
+    {
+        float* ph = (float*)[c->bphi contents];
+        const float* pS = (const float*)[c->bphiS contents];
+        for (int32_t ix = 0; ix < c->Nx; ix++)
+            for (int32_t iy = 0; iy < c->Ny; iy++)
+                ph[(ix * c->Ny + iy) * c->Nz + (c->Nz - 1)] = pS[ix * c->Ny + iy];
+    }
+    double t2 = CACurrentMediaTime();
+
+    int32_t d_fs[7] = { c->N, c->Nx, c->Ny, c->Nz, c->NF, 5 * c->Nx, 5 * c->Ny };
+    double sc_fs[12] = {
+        c->wsig[0], c->wsig[1], c->wsig[2], c->wsig[3], c->wsig[4],
+        c->h, c->grav, U, c->upwind, (double)c->Nx, (double)c->Ny, (double)c->Nz
+    };
+    void* b_fs[16] = {
+        (__bridge void*)c->bphi, (__bridge void*)c->bcut, (__bridge void*)c->bwp,
+        (__bridge void*)c->bnu, (__bridge void*)c->betaT, (__bridge void*)c->bphiT,
+        (__bridge void*)c->bx, (__bridge void*)c->by, (__bridge void*)c->bsig,
+        (__bridge void*)c->bsx_idx, (__bridge void*)c->bsx_d1, (__bridge void*)c->bsx_d4,
+        (__bridge void*)c->bsy_idx, (__bridge void*)c->bsy_d1, (__bridge void*)c->bsy_d4,
+        (__bridge void*)c->bfs_out
+    };
+    if ((rc = k_fs_run(dp, qp, d_fs, b_fs, sc_fs, NULL))) return 5000 + rc;
+
+    int32_t d_sr[1] = { c->NF };
+    double sc_sr[2] = { U, c->grav };
+    void* b_sr[6] = {
+        (__bridge void*)c->beta_raw, (__bridge void*)c->bphiS_raw, (__bridge void*)c->bwp,
+        (__bridge void*)c->bfs_out, (__bridge void*)c->bsW, (__bridge void*)c->bres_c
+    };
+    if ((rc = k_sres_run(dp, qp, d_sr, b_sr, sc_sr, NULL))) return 5100 + rc;
+    const float* rc_ptr = (const float*)[c->bres_c contents];
+    for (int32_t i = 0; i < c->NF; i++) {
+        r_eta_out[i] = rc_ptr[2 * i + 0];
+        r_phi_out[i] = rc_ptr[2 * i + 1];
+    }
+
+    double t3 = CACurrentMediaTime();
+    if (do_forces) {
+        // Cut-cell forces (baseline comparison)
+        int32_t d_frc[5] = { c->N, c->Nx, c->Ny, c->Nz, c->NF };
+        double sc_frc[16] = {
+            c->h, c->rho, c->grav, U,
+            U, 0.0, 0.0, 0.0, 0.0, 0.0, xG[0], xG[1], xG[2],
+            (double)c->Nx, (double)c->Ny, (double)c->Nz
+        };
+        void* b_frc[8] = {
+            (__bridge void*)c->bphi, (__bridge void*)c->bzeroN, (__bridge void*)c->bcut,
+            (__bridge void*)c->bphiS, (__bridge void*)c->beta,
+            (__bridge void*)c->bx, (__bridge void*)c->by, (__bridge void*)c->bsig
+        };
+        if ((rc = k_frc_run(dp, qp, d_frc, b_frc, sc_frc, c->last_cut_forces))) return 6000 + rc;
+
+        // Hybrid Static Surface Quadrature + GPU Waterline Clipping + Degree-3 Harmonic WLS
+        if (c->NT > 0) {
+            int32_t d_clip[5] = { c->NT, c->NT2, c->Nx, c->Ny, c->NF };
+            double sc_clip[12] = {
+                xG[0], xG[1], xG[2],
+                c->pivot[0], c->pivot[1], c->pivot[2],
+                q[0], q[1], q[2], q[3],
+                (double)c->Nx, (double)c->Ny
+            };
+            void* b_clip[6] = {
+                (__bridge void*)c->btris, (__bridge void*)c->beta, (__bridge void*)c->bx,
+                (__bridge void*)c->by, (__bridge void*)c->bshape_nt2, (__bridge void*)c->bwet
+            };
+            if ((rc = k_clip_run(dp, qp, d_clip, b_clip, sc_clip, NULL))) return 6100 + rc;
+
+            int32_t d_hyd[1] = { c->NT2 };
+            double sc_hyd[5] = { xG[0], xG[1], xG[2], c->rho, c->grav };
+            void* b_hyd[1] = { (__bridge void*)c->bwet };
+            if ((rc = k_hyd_run(dp, qp, d_hyd, b_hyd, sc_hyd, c->last_hyd))) return 6200 + rc;
+
+            int32_t d_sq[1] = { c->NT2 };
+            double sc_sq[10] = { U, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, xG[0], xG[1], xG[2] };
+            void* b_sq[2] = { (__bridge void*)c->bwet, (__bridge void*)c->bsq };
+            if ((rc = k_sq_run(dp, qp, d_sq, b_sq, sc_sq, NULL))) return 6300 + rc;
+
+            int32_t d_wls[8] = { c->NT2, c->NT2 * 15, c->NT2 * 240, c->N, c->Nx, c->Ny, c->Nz, c->NF };
+            double sc_wls[5] = { c->h, c->radiusFactor, (double)c->Nx, (double)c->Ny, (double)c->Nz };
+            void* b_wls[11] = {
+                (__bridge void*)c->bsq, (__bridge void*)c->bphi, (__bridge void*)c->bcut,
+                (__bridge void*)c->beta, (__bridge void*)c->bphiS, (__bridge void*)c->bx,
+                (__bridge void*)c->by, (__bridge void*)c->bsig, (__bridge void*)c->bshape_r,
+                (__bridge void*)c->bshape_a, (__bridge void*)c->bwls
+            };
+            if ((rc = k_wls_run(dp, qp, d_wls, b_wls, sc_wls, NULL))) return 6400 + rc;
+
+            int32_t d_sfrc[6] = { c->NT2, c->N, c->Nx, c->Ny, c->Nz, c->NF };
+            double sc_sfrc[12] = {
+                0.0, c->h, c->rho, c->grav, U,
+                xG[0], xG[1], xG[2],
+                (double)c->Nx, (double)c->Ny, (double)c->Nz, 0.0
+            };
+            // Note: hw_surf_forces_f32 scalar args: usePsi0(I32), h, rho, grav, uFrame, xG(3), dims(3) = 11 doubles
+            void* b_sfrc[9] = {
+                (__bridge void*)c->bwet, (__bridge void*)c->bwls, (__bridge void*)c->bzeroN,
+                (__bridge void*)c->bzeroNF, (__bridge void*)c->bcut, (__bridge void*)c->beta,
+                (__bridge void*)c->bx, (__bridge void*)c->by, (__bridge void*)c->bsig
+            };
+            if ((rc = k_sfrc_run(dp, qp, d_sfrc, b_sfrc, sc_sfrc, c->last_surf_forces))) return 6500 + rc;
+
+            const float* wt_p = (const float*)[c->bwet contents];
+            const float* wl_p = (const float*)[c->bwls contents];
+            int32_t nwet = 0, nok = 0;
+            for (int32_t k = 0; k < c->NT2; k++) {
+                if (wt_p[k * 17 + 15] > 1e-14f) {
+                    nwet++;
+                    int32_t okv;
+                    memcpy(&okv, &wl_p[k * 8 + 7], sizeof(int32_t));
+                    if (okv != 0) nok++;
+                }
+            }
+            c->last_n_wet = nwet;
+            c->last_n_ok = nok;
+        }
+        if (cut_forces_out) memcpy(cut_forces_out, c->last_cut_forces, 10 * sizeof(double));
+        if (surf_forces_out) memcpy(surf_forces_out, c->last_surf_forces, 10 * sizeof(double));
+        if (hyd_out) memcpy(hyd_out, c->last_hyd, 9 * sizeof(double));
+        if (wls_stats_out) { wls_stats_out[0] = c->last_n_wet; wls_stats_out[1] = c->last_n_ok; }
+        if (forces_out) {
+            const double* src = (c->use_surface_forces && c->NT > 0) ? c->last_surf_forces : c->last_cut_forces;
+            memcpy(forces_out, src, 10 * sizeof(double));
+        }
+    }
+    double t4 = CACurrentMediaTime();
+
+    if (do_precond) {
+        int32_t d_kv[6] = { c->Nx, c->Ny, c->NF, c->Nx * c->Nx, c->Ny * c->Ny, c->Ny * c->Nx * c->Nx };
+        double sc_kv[4] = { U, c->grav, (double)c->Nx, (double)c->Ny };
+        void* b_kv[10] = {
+            (__bridge void*)c->bres_c, (__bridge void*)c->bwp, (__bridge void*)c->bsW, (__bridge void*)c->bx,
+            (__bridge void*)c->baMat, (__bridge void*)c->bkInv, (__bridge void*)c->bvy,
+            (__bridge void*)c->bvyInv, (__bridge void*)c->bnuM, (__bridge void*)c->bd_raw
+        };
+        if ((rc = k_kelv_run(dp, qp, d_kv, b_kv, sc_kv, NULL))) return 7000 + rc;
+
+        if (c->has_hull) {
+            int32_t d_wf[3] = { c->Nx, c->Ny, c->NF };
+            double sc_wf[3] = { U, (double)c->Nx, (double)c->Ny };
+            void* b_wf[7] = {
+                (__bridge void*)c->bd_raw, (__bridge void*)c->bres_c, (__bridge void*)c->bwp,
+                (__bridge void*)c->bsW, (__bridge void*)c->bx, (__bridge void*)c->by, (__bridge void*)c->bd_out
+            };
+            if ((rc = k_wpf_run(dp, qp, d_wf, b_wf, sc_wf, NULL))) return 7100 + rc;
+            const float* dp_ptr = (const float*)[c->bd_out contents];
+            for (int32_t i = 0; i < c->NF; i++) {
+                d_eta_out[i] = dp_ptr[2 * i + 0];
+                d_phi_out[i] = dp_ptr[2 * i + 1];
+            }
+        } else {
+            const float* dp_ptr = (const float*)[c->bd_raw contents];
+            float invU = (float)(1.0 / (U > 1e-12 ? U : 1e-12));
+            for (int32_t i = 0; i < c->NF; i++) {
+                d_eta_out[i] = dp_ptr[2 * i + 0];
+                d_phi_out[i] = dp_ptr[2 * i + 1] * invU;
+            }
+        }
+    }
+    double t5 = CACurrentMediaTime();
+    c->t_asm_ms  += (t1 - t0) * 1e3;
+    c->t_sol_ms  += (t2 - t1) * 1e3;
+    c->t_surf_ms += (t4 - t3) * 1e3;
+    c->t_kelv_ms += (t5 - t4) * 1e3;
+    c->n_evals += 1;
+    return 0;
+}
+
+void hw_ss_get_timing(void* ptr, double* out6) {
+    HwSurfSteadyCtx* c = (HwSurfSteadyCtx*)ptr;
+    out6[0] = c->t_asm_ms; out6[1] = c->t_sol_ms; out6[2] = c->t_surf_ms;
+    out6[3] = c->t_kelv_ms; out6[4] = (double)c->n_evals; out6[5] = (double)c->n_noconverge;
+}
+
+// =========================================================================
+// Coupled 6-DOF RK4 Solver (Cut-Cell vs Hybrid Surface Quadrature + WLS)
+// =========================================================================
+typedef struct {
+    double xG[3];
+    double q[4];
+    double vG[3];
+    double omega[3];
+} BodyState;
+
+typedef struct {
+    int32_t Nx, Ny, Nz, N, NF;
+    int32_t d1[3], d2[3], d3[3], d4[3];
+    int32_t N1, N2, N3, N4;
+    int32_t P, S, C;
+    int32_t NT, NT2, maxNH;
+    double h, grav, rho, upwind, rtol, radiusFactor;
+    int32_t max_it, use_cross, has_hull, use_surface_wls;
+    double brick_meta[35];
+    double wsig[5];
+
+    double mass, Ib[9], pivot[3];
+    int32_t dof_mode[6];
+    BodyState x0, state;
+    double wave_amp, wave_k, wave_omega, wave_beta, wave_phase, t_wave, fade_dur;
+
+    id<MTLBuffer> bx, by, bsig, bgrid_shape;
+    id<MTLBuffer> bpool, bslots, bcoarse;
+    id<MTLBuffer> bsx_idx, bsx_d1, bsx_d4, bsy_idx, bsy_d1, bsy_d4;
+    id<MTLBuffer> bnu, betaT, bphiT;
+    id<MTLBuffer> bcs1, bcs2, bcs3, bcs4;
+    id<MTLBuffer> beta, bphiS, bwp;
+    id<MTLBuffer> bcut, bop, bmg0, bmg1, bmg2, bmg3, bmg4;
+    id<MTLBuffer> brhs, bsol_tmp, bphi, bpsi0, bpsi[6], bfs_out, bpsi0_dir, bzeroNF;
+    id<MTLBuffer> btris, bwet, bsq, bwls, bshape_nt2, bshape_r, bshape_a;
+    id<MTLBuffer> bhull_idx, bcell_to_hull, bcq, bcwls;
+
+    float *eta0, *phiS0, *k_eta[4], *k_phiS[4];
+    double last_A[36], last_F0[6], last_accel[6], last_Q[6];
+    int32_t last_n_wet, last_n_ok, last_nh, last_nh_ok;
+    int32_t n_steps, n_solves, n_noconverge;
+} HwSurfCoupledCtx;
+
+static void quat_normalize(double* q) {
+    double n = sqrt(q[0]*q[0] + q[1]*q[1] + q[2]*q[2] + q[3]*q[3]);
+    if (n > 1e-15) { q[0] /= n; q[1] /= n; q[2] /= n; q[3] /= n; }
+    else { q[0] = 1.0; q[1] = 0.0; q[2] = 0.0; q[3] = 0.0; }
+}
+
+static void quat_to_rot(const double* q, double* R) {
+    double w = q[0], x = q[1], y = q[2], z = q[3];
+    R[0] = 1.0 - 2.0*(y*y + z*z); R[1] = 2.0*(x*y - w*z);       R[2] = 2.0*(x*z + w*y);
+    R[3] = 2.0*(x*y + w*z);       R[4] = 1.0 - 2.0*(x*x + z*z); R[5] = 2.0*(y*z - w*x);
+    R[6] = 2.0*(x*z - w*y);       R[7] = 2.0*(y*z + w*x);       R[8] = 1.0 - 2.0*(x*x + y*y);
+}
+
+static void quat_deriv(const double* q, const double* om, double* dq) {
+    double w = q[0], x = q[1], y = q[2], z = q[3];
+    double ox = om[0], oy = om[1], oz = om[2];
+    dq[0] = 0.5 * (-ox*x - oy*y - oz*z);
+    dq[1] = 0.5 * ( ox*w + oy*z - oz*y);
+    dq[2] = 0.5 * (-ox*z + oy*w + oz*x);
+    dq[3] = 0.5 * ( ox*y - oy*x + oz*w);
+}
+
+static void solve_small_linear(int n, double* A, double* b, double* x) {
+    double M[6][7];
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < n; j++) M[i][j] = A[i*n + j];
+        M[i][n] = b[i];
+    }
+    for (int k = 0; k < n; k++) {
+        int piv = k;
+        double mx = fabs(M[k][k]);
+        for (int i = k + 1; i < n; i++) {
+            if (fabs(M[i][k]) > mx) { mx = fabs(M[i][k]); piv = i; }
+        }
+        if (piv != k) {
+            for (int j = k; j <= n; j++) { double t = M[k][j]; M[k][j] = M[piv][j]; M[piv][j] = t; }
+        }
+        double d = M[k][k];
+        if (fabs(d) < 1e-18) d = 1e-18;
+        for (int i = k + 1; i < n; i++) {
+            double f = M[i][k] / d;
+            for (int j = k; j <= n; j++) M[i][j] -= f * M[k][j];
+        }
+    }
+    for (int i = n - 1; i >= 0; i--) {
+        double s = M[i][n];
+        for (int j = i + 1; j < n; j++) s -= M[i][j] * x[j];
+        x[i] = s / (fabs(M[i][i]) > 1e-18 ? M[i][i] : 1e-18);
+    }
+}
+
+static double wave_transparency(const HwSurfCoupledCtx* c, double t) {
+    if (c->wave_amp <= 0.0) return 0.0;
+    if (c->fade_dur <= 0.0) return (t < c->t_wave) ? 1.0 : 0.0;
+    if (t <= c->t_wave) return 1.0;
+    if (t >= c->t_wave + c->fade_dur) return 0.0;
+    double s = (t - c->t_wave) / c->fade_dur;
+    return 0.5 * (1.0 + cos(M_PI * s));
+}
+
+static void sc_update_airy_target(HwSurfCoupledCtx* c, double t, double s_frame) {
+    float* eT = (float*)[c->betaT contents];
+    float* pT = (float*)[c->bphiT contents];
+    if (c->wave_amp <= 0.0) {
+        memset(eT, 0, (size_t)c->NF * 4u);
+        memset(pT, 0, (size_t)c->NF * 4u);
+        return;
+    }
+    const float* x = (const float*)[c->bx contents];
+    const float* y = (const float*)[c->by contents];
+    double cb = cos(c->wave_beta), sb = sin(c->wave_beta);
+    double amp_phi = c->grav * c->wave_amp / c->wave_omega;
+    for (int32_t ix = 0; ix < c->Nx; ix++) {
+        for (int32_t iy = 0; iy < c->Ny; iy++) {
+            double th = c->wave_k * ((double)x[ix] + s_frame) * cb + c->wave_k * (double)y[iy] * sb
+                        - c->wave_omega * t + c->wave_phase;
+            int32_t ij = ix * c->Ny + iy;
+            eT[ij] = (float)(c->wave_amp * cos(th));
+            pT[ij] = (float)(amp_phi * sin(th));
+        }
+    }
+}
+
+static void sc_solve_body_accel(
+    const HwSurfCoupledCtx* c, const BodyState* s, double Udot,
+    const double* A_mat, const double* F0,
+    double* a_out, double* Q_out
+) {
+    double R[9], I[9], tmp[9];
+    quat_to_rot(s->q, R);
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) {
+            double acc = 0.0;
+            for (int k = 0; k < 3; k++) acc += R[i*3 + k] * c->Ib[k*3 + j];
+            tmp[i*3 + j] = acc;
+        }
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) {
+            double acc = 0.0;
+            for (int k = 0; k < 3; k++) acc += tmp[i*3 + k] * R[j*3 + k];
+            I[i*3 + j] = acc;
+        }
+    double Io[3] = {
+        I[0]*s->omega[0] + I[1]*s->omega[1] + I[2]*s->omega[2],
+        I[3]*s->omega[0] + I[4]*s->omega[1] + I[5]*s->omega[2],
+        I[6]*s->omega[0] + I[7]*s->omega[1] + I[8]*s->omega[2]
+    };
+    double gyro[3] = {
+        s->omega[1]*Io[2] - s->omega[2]*Io[1],
+        s->omega[2]*Io[0] - s->omega[0]*Io[2],
+        s->omega[0]*Io[1] - s->omega[1]*Io[0]
+    };
+    double S[36];
+    for (int i = 0; i < 36; i++) S[i] = A_mat[i];
+    S[0] += c->mass; S[7] += c->mass; S[14] += c->mass;
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+            S[(3 + i)*6 + (3 + j)] += I[i*3 + j];
+
+    double r[6] = {
+        F0[0] - c->mass * Udot,
+        F0[1],
+        F0[2] - c->mass * c->grav,
+        F0[3] - gyro[0],
+        F0[4] - gyro[1],
+        F0[5] - gyro[2]
+    };
+    int fr[6], kn[6], nfr = 0, nkn = 0;
+    for (int i = 0; i < 6; i++) {
+        a_out[i] = 0.0;
+        if (c->dof_mode[i] == 0) fr[nfr++] = i;
+        else kn[nkn++] = i;
+    }
+    if (nfr > 0) {
+        double Sff[36], rhs[6], af[6];
+        for (int i = 0; i < nfr; i++) {
+            rhs[i] = r[fr[i]];
+            for (int j = 0; j < nfr; j++) Sff[i*nfr + j] = S[fr[i]*6 + fr[j]];
+        }
+        solve_small_linear(nfr, Sff, rhs, af);
+        for (int i = 0; i < nfr; i++) a_out[fr[i]] = af[i];
+    }
+    for (int i = 0; i < 6; i++) Q_out[i] = 0.0;
+    for (int idx = 0; idx < nkn; idx++) {
+        int i = kn[idx];
+        double sa = 0.0;
+        for (int j = 0; j < 6; j++) sa += S[i*6 + j] * a_out[j];
+        Q_out[i] = sa - r[i];
+    }
+}
+
+static int sc_run_pcg(HwSurfCoupledCtx* c, id<MTLBuffer> b_rhs, id<MTLBuffer> b_sol) {
+    void* dp = (__bridge void*)g_dev;
+    void* qp = (__bridge void*)g_queue;
+    int32_t d_sol[5] = { c->N, c->N1, c->N2, c->N3, c->N4 };
+    double sc_sol[6] = { (double)c->Nx, (double)c->Ny, (double)c->Nz, (double)c->use_cross, c->rtol, (double)c->max_it };
+    void* b_sol_arr[8] = {
+        (__bridge void*)c->bop, (__bridge void*)c->bmg1, (__bridge void*)c->bmg2, (__bridge void*)c->bmg3, (__bridge void*)c->bmg4,
+        (__bridge void*)b_rhs, (__bridge void*)b_sol, (__bridge void*)c->bsol_tmp
+    };
+    int rc = k_sol_run(dp, qp, d_sol, b_sol_arr, sc_sol, NULL);
+    c->n_solves += 1;
+    if (rc & 0x10) c->n_noconverge += 1;
+    memcpy([b_sol contents], [c->bsol_tmp contents], (size_t)c->N * 4u);
+    return rc & ~0x10;
+}
+
+void* hw_sc_create(
+    int32_t Nx, int32_t Ny, int32_t Nz,
+    const float* x, const float* y, const float* sig,
+    const int32_t* sx_idx, const float* sx_d1, const float* sx_d4,
+    const int32_t* sy_idx, const float* sy_d1, const float* sy_d4,
+    const double* wsig, const float* nu,
+    int32_t P, const float* pool,
+    int32_t S, const int32_t* slots,
+    int32_t C, const float* coarse,
+    const double* brick_meta,
+    int32_t NT, const float* tris,
+    double h, double grav, double rho, double upwind, double rtol, double radiusFactor,
+    int32_t max_it, int32_t use_cross, int32_t has_hull, int32_t use_surface_wls,
+    double mass, const double* Ib, const double* pivot, const int32_t* dof_mode,
+    const double* xG0, const double* q0
+) {
+    if (!g_inited && hw_surf_init() != 0) return NULL;
+    HwSurfCoupledCtx* c = (HwSurfCoupledCtx*)calloc(1, sizeof(HwSurfCoupledCtx));
+    c->Nx = Nx; c->Ny = Ny; c->Nz = Nz;
+    c->N = Nx * Ny * Nz; c->NF = Nx * Ny;
+    c->d1[0] = (Nx + 1) / 2; c->d1[1] = (Ny + 1) / 2; c->d1[2] = (Nz + 1) / 2;
+    c->d2[0] = (c->d1[0] + 1) / 2; c->d2[1] = (c->d1[1] + 1) / 2; c->d2[2] = (c->d1[2] + 1) / 2;
+    c->d3[0] = (c->d2[0] + 1) / 2; c->d3[1] = (c->d2[1] + 1) / 2; c->d3[2] = (c->d2[2] + 1) / 2;
+    c->d4[0] = (c->d3[0] + 1) / 2; c->d4[1] = (c->d3[1] + 1) / 2; c->d4[2] = (c->d3[2] + 1) / 2;
+    c->N1 = c->d1[0] * c->d1[1] * c->d1[2];
+    c->N2 = c->d2[0] * c->d2[1] * c->d2[2];
+    c->N3 = c->d3[0] * c->d3[1] * c->d3[2];
+    c->N4 = c->d4[0] * c->d4[1] * c->d4[2];
+    c->P = P; c->S = S; c->C = C;
+    c->NT = NT; c->NT2 = 2 * NT;
+    c->maxNH = (c->N < 16384) ? c->N : 16384;
+    c->h = h; c->grav = grav; c->rho = rho; c->upwind = upwind;
+    c->rtol = rtol; c->radiusFactor = radiusFactor;
+    c->max_it = max_it; c->use_cross = use_cross; c->has_hull = has_hull;
+    c->use_surface_wls = use_surface_wls;
+    memcpy(c->brick_meta, brick_meta, 35 * sizeof(double));
+    memcpy(c->wsig, wsig, 5 * sizeof(double));
+    c->mass = mass;
+    memcpy(c->Ib, Ib, 9 * sizeof(double));
+    memcpy(c->pivot, pivot, 3 * sizeof(double));
+    memcpy(c->dof_mode, dof_mode, 6 * sizeof(int32_t));
+    memcpy(c->x0.xG, xG0, 3 * sizeof(double));
+    memcpy(c->x0.q, q0, 4 * sizeof(double));
+    quat_normalize(c->x0.q);
+    c->state = c->x0;
+
+    c->bx = mk_buf_copy(x, (size_t)Nx * 4u);
+    c->by = mk_buf_copy(y, (size_t)Ny * 4u);
+    c->bsig = mk_buf_copy(sig, (size_t)Nz * 4u);
+    c->bgrid_shape = mk_buf((size_t)c->N * 4u); memset([c->bgrid_shape contents], 0, (size_t)c->N * 4u);
+    c->bpool = mk_buf_copy(pool, (size_t)P * 4u);
+    c->bslots = mk_buf_copy(slots, (size_t)S * 4u);
+    c->bcoarse = mk_buf_copy(coarse, (size_t)C * 4u);
+    c->bsx_idx = mk_buf_copy(sx_idx, (size_t)Nx * 5u * 4u);
+    c->bsx_d1  = mk_buf_copy(sx_d1,  (size_t)Nx * 5u * 4u);
+    c->bsx_d4  = mk_buf_copy(sx_d4,  (size_t)Nx * 5u * 4u);
+    c->bsy_idx = mk_buf_copy(sy_idx, (size_t)Ny * 5u * 4u);
+    c->bsy_d1  = mk_buf_copy(sy_d1,  (size_t)Ny * 5u * 4u);
+    c->bsy_d4  = mk_buf_copy(sy_d4,  (size_t)Ny * 5u * 4u);
+    c->bnu = mk_buf_copy(nu, (size_t)c->NF * 4u);
+    c->betaT = mk_buf((size_t)c->NF * 4u); memset([c->betaT contents], 0, (size_t)c->NF * 4u);
+    c->bphiT = mk_buf((size_t)c->NF * 4u); memset([c->bphiT contents], 0, (size_t)c->NF * 4u);
+    c->bcs1 = mk_buf((size_t)c->N1 * 4u); memset([c->bcs1 contents], 0, (size_t)c->N1 * 4u);
+    c->bcs2 = mk_buf((size_t)c->N2 * 4u); memset([c->bcs2 contents], 0, (size_t)c->N2 * 4u);
+    c->bcs3 = mk_buf((size_t)c->N3 * 4u); memset([c->bcs3 contents], 0, (size_t)c->N3 * 4u);
+    c->bcs4 = mk_buf((size_t)c->N4 * 4u); memset([c->bcs4 contents], 0, (size_t)c->N4 * 4u);
+    c->beta = mk_buf((size_t)c->NF * 4u); memset([c->beta contents], 0, (size_t)c->NF * 4u);
+    c->bphiS = mk_buf((size_t)c->NF * 4u); memset([c->bphiS contents], 0, (size_t)c->NF * 4u);
+    c->bwp = mk_buf((size_t)c->NF * 20u); memset([c->bwp contents], 0, (size_t)c->NF * 20u);
+    c->bcut = mk_buf((size_t)c->N * 80u);
+    c->bop  = mk_buf((size_t)c->N * 40u);
+    c->bmg0 = mk_buf((size_t)c->N * 36u);
+    c->bmg1 = mk_buf((size_t)c->N1 * 36u);
+    c->bmg2 = mk_buf((size_t)c->N2 * 36u);
+    c->bmg3 = mk_buf((size_t)c->N3 * 36u);
+    c->bmg4 = mk_buf((size_t)c->N4 * 36u);
+    c->brhs = mk_buf((size_t)c->N * 4u);
+    c->bsol_tmp = mk_buf((size_t)c->N * 4u);
+    c->bphi = mk_buf((size_t)c->N * 4u); memset([c->bphi contents], 0, (size_t)c->N * 4u);
+    c->bpsi0 = mk_buf((size_t)c->N * 4u); memset([c->bpsi0 contents], 0, (size_t)c->N * 4u);
+    for (int j = 0; j < 6; j++) {
+        c->bpsi[j] = mk_buf((size_t)c->N * 4u);
+        memset([c->bpsi[j] contents], 0, (size_t)c->N * 4u);
+    }
+    c->bfs_out = mk_buf((size_t)c->NF * 12u);
+    c->bpsi0_dir = mk_buf((size_t)c->NF * 4u);
+    c->bzeroNF = mk_buf((size_t)c->NF * 4u); memset([c->bzeroNF contents], 0, (size_t)c->NF * 4u);
+    if (NT > 0) {
+        c->btris = mk_buf_copy(tris, (size_t)NT * 13u * 4u);
+        c->bwet  = mk_buf((size_t)c->NT2 * 17u * 4u);
+        c->bsq   = mk_buf((size_t)c->NT2 * 8u * 4u);
+        c->bwls  = mk_buf((size_t)c->NT2 * 8u * 4u);
+        c->bshape_nt2 = mk_buf((size_t)c->NT2 * 4u); memset([c->bshape_nt2 contents], 0, (size_t)c->NT2 * 4u);
+    }
+    int32_t max_q = (c->NT2 > c->maxNH) ? c->NT2 : c->maxNH;
+    if (max_q < 1) max_q = 1;
+    c->bshape_r = mk_buf((size_t)max_q * 15u * 4u); memset([c->bshape_r contents], 0, (size_t)max_q * 15u * 4u);
+    c->bshape_a = mk_buf((size_t)max_q * 240u * 4u); memset([c->bshape_a contents], 0, (size_t)max_q * 240u * 4u);
+    c->bhull_idx = mk_buf((size_t)c->maxNH * 4u);
+    c->bcell_to_hull = mk_buf((size_t)c->N * 4u);
+    c->bcq = mk_buf((size_t)c->maxNH * 8u * 4u);
+    c->bcwls = mk_buf((size_t)c->maxNH * 8u * 4u);
+
+    c->eta0 = (float*)calloc((size_t)c->NF, 4u);
+    c->phiS0 = (float*)calloc((size_t)c->NF, 4u);
+    for (int s = 0; s < 4; s++) {
+        c->k_eta[s] = (float*)calloc((size_t)c->NF, 4u);
+        c->k_phiS[s] = (float*)calloc((size_t)c->NF, 4u);
+    }
+    return (void*)c;
+}
+
+void hw_sc_destroy(void* ptr) {
+    if (!ptr) return;
+    HwSurfCoupledCtx* c = (HwSurfCoupledCtx*)ptr;
+    free(c->eta0); free(c->phiS0);
+    for (int s = 0; s < 4; s++) { free(c->k_eta[s]); free(c->k_phiS[s]); }
+    c->bx = nil; c->by = nil; c->bsig = nil; c->bgrid_shape = nil;
+    c->bpool = nil; c->bslots = nil; c->bcoarse = nil;
+    c->bsx_idx = nil; c->bsx_d1 = nil; c->bsx_d4 = nil;
+    c->bsy_idx = nil; c->bsy_d1 = nil; c->bsy_d4 = nil;
+    c->bnu = nil; c->betaT = nil; c->bphiT = nil;
+    c->bcs1 = nil; c->bcs2 = nil; c->bcs3 = nil; c->bcs4 = nil;
+    c->beta = nil; c->bphiS = nil; c->bwp = nil;
+    c->bcut = nil; c->bop = nil; c->bmg0 = nil;
+    c->bmg1 = nil; c->bmg2 = nil; c->bmg3 = nil; c->bmg4 = nil;
+    c->brhs = nil; c->bsol_tmp = nil; c->bphi = nil; c->bpsi0 = nil;
+    for (int j = 0; j < 6; j++) c->bpsi[j] = nil;
+    c->bfs_out = nil; c->bpsi0_dir = nil; c->bzeroNF = nil;
+    c->btris = nil; c->bwet = nil; c->bsq = nil; c->bwls = nil;
+    c->bshape_nt2 = nil; c->bshape_r = nil; c->bshape_a = nil;
+    c->bhull_idx = nil; c->bcell_to_hull = nil; c->bcq = nil; c->bcwls = nil;
+    free(c);
+}
+
+void hw_sc_set_wave(void* ptr, double amp, double k, double omega, double beta, double phase, double t_wave, double fade_dur) {
+    HwSurfCoupledCtx* c = (HwSurfCoupledCtx*)ptr;
+    c->wave_amp = amp; c->wave_k = k; c->wave_omega = omega;
+    c->wave_beta = beta; c->wave_phase = phase;
+    c->t_wave = t_wave; c->fade_dur = fade_dur;
+}
+
+void hw_sc_set_state(void* ptr, const float* eta, const float* phiS, const double* xG, const double* q, const double* vG, const double* omega) {
+    HwSurfCoupledCtx* c = (HwSurfCoupledCtx*)ptr;
+    memcpy([c->beta contents], eta, (size_t)c->NF * 4u);
+    memcpy([c->bphiS contents], phiS, (size_t)c->NF * 4u);
+    memcpy(c->state.xG, xG, 3 * sizeof(double));
+    memcpy(c->state.q, q, 4 * sizeof(double));
+    quat_normalize(c->state.q);
+    memcpy(c->state.vG, vG, 3 * sizeof(double));
+    memcpy(c->state.omega, omega, 3 * sizeof(double));
+    memset([c->bphi contents], 0, (size_t)c->N * 4u);
+    memset([c->bpsi0 contents], 0, (size_t)c->N * 4u);
+    for (int j = 0; j < 6; j++) memset([c->bpsi[j] contents], 0, (size_t)c->N * 4u);
+}
+
+void hw_sc_superpose_wave(void* ptr, double t, double s_frame) {
+    HwSurfCoupledCtx* c = (HwSurfCoupledCtx*)ptr;
+    if (c->wave_amp <= 0.0) return;
+    sc_update_airy_target(c, t, s_frame);
+    float* eta = (float*)[c->beta contents];
+    float* phiS = (float*)[c->bphiS contents];
+    const float* eT = (const float*)[c->betaT contents];
+    const float* pT = (const float*)[c->bphiT contents];
+    for (int32_t i = 0; i < c->NF; i++) {
+        eta[i] += eT[i];
+        phiS[i] += pT[i];
+    }
+}
+
+static int sc_eval_stage(
+    HwSurfCoupledCtx* c, const BodyState* st_in, double t, double U, double Udot, double s_frame,
+    int save_filled_y0,
+    float* k_eta_out, float* k_phiS_out, BodyState* k_body_out
+) {
+    void* dp = (__bridge void*)g_dev;
+    void* qp = (__bridge void*)g_queue;
+    int rc = 0;
+
+    BodyState s = *st_in;
+    quat_normalize(s.q);
+    c->brick_meta[24] = s.xG[0]; c->brick_meta[25] = s.xG[1]; c->brick_meta[26] = s.xG[2];
+    c->brick_meta[27] = c->pivot[0]; c->brick_meta[28] = c->pivot[1]; c->brick_meta[29] = c->pivot[2];
+    c->brick_meta[30] = s.q[0]; c->brick_meta[31] = s.q[1]; c->brick_meta[32] = s.q[2]; c->brick_meta[33] = s.q[3];
+    c->brick_meta[34] = 0.0;
+
+    sc_update_airy_target(c, t, s_frame);
+    double cw = wave_transparency(c, t);
+
+    // 1. Waterplane fill
+    if (c->has_hull) {
+        int32_t d_wp[6] = { c->Nx, c->Ny, c->NF, c->P, c->S, c->C };
+        double sc_wp[37];
+        sc_wp[0] = (double)c->Nx; sc_wp[1] = (double)c->Ny;
+        memcpy(sc_wp + 2, c->brick_meta, 35 * sizeof(double));
+        void* b_wp[8] = {
+            (__bridge void*)c->beta, (__bridge void*)c->bphiS, (__bridge void*)c->bx, (__bridge void*)c->by,
+            (__bridge void*)c->bpool, (__bridge void*)c->bslots, (__bridge void*)c->bcoarse, (__bridge void*)c->bwp
+        };
+        for (int pass = 0; pass < 2; pass++) {
+            if ((rc = k_wp_run(dp, qp, d_wp, b_wp, sc_wp, NULL))) return 1000 + rc;
+            extract_wp_fields([c->bwp contents], (float*)[c->beta contents], (float*)[c->bphiS contents], c->NF);
+        }
+    }
+    if (save_filled_y0) {
+        memcpy(c->eta0, [c->beta contents], (size_t)c->NF * 4u);
+        memcpy(c->phiS0, [c->bphiS contents], (size_t)c->NF * 4u);
+    }
+
+    // 2. Cut-cell assemble + MG coarsen
+    int32_t d_asm[8] = { c->N, c->Nx, c->Ny, c->Nz, c->NF, c->P, c->S, c->C };
+    double sc_asm[39];
+    sc_asm[0] = c->h; sc_asm[1] = (double)c->Nx; sc_asm[2] = (double)c->Ny; sc_asm[3] = (double)c->Nz;
+    memcpy(sc_asm + 4, c->brick_meta, 35 * sizeof(double));
+    void* b_asm[9] = {
+        (__bridge void*)c->bx, (__bridge void*)c->by, (__bridge void*)c->bsig, (__bridge void*)c->beta,
+        (__bridge void*)c->bgrid_shape, (__bridge void*)c->bpool, (__bridge void*)c->bslots, (__bridge void*)c->bcoarse,
+        (__bridge void*)c->bcut
+    };
+    if ((rc = k_asm_run(dp, qp, d_asm, b_asm, sc_asm, NULL))) return 2000 + rc;
+
+    unpack_cutcell_for_solve((const float*)[c->bcut contents], (float*)[c->bop contents], (float*)[c->bmg0 contents], c->N);
+    id<MTLBuffer> mg_in[4] = { c->bmg0, c->bmg1, c->bmg2, c->bmg3 };
+    id<MTLBuffer> mg_out[4] = { c->bmg1, c->bmg2, c->bmg3, c->bmg4 };
+    id<MTLBuffer> mg_cs[4] = { c->bcs1, c->bcs2, c->bcs3, c->bcs4 };
+    int32_t mg_nf[4] = { c->N, c->N1, c->N2, c->N3 };
+    int32_t mg_nc[4] = { c->N1, c->N2, c->N3, c->N4 };
+    int32_t mg_fd[4][3] = {
+        {c->Nx, c->Ny, c->Nz}, {c->d1[0], c->d1[1], c->d1[2]},
+        {c->d2[0], c->d2[1], c->d2[2]}, {c->d3[0], c->d3[1], c->d3[2]}
+    };
+    for (int lv = 0; lv < 4; lv++) {
+        int32_t d_mg[2] = { mg_nf[lv], mg_nc[lv] };
+        double sc_mg[3] = { (double)mg_fd[lv][0], (double)mg_fd[lv][1], (double)mg_fd[lv][2] };
+        void* b_mg[3] = { (__bridge void*)mg_in[lv], (__bridge void*)mg_cs[lv], (__bridge void*)mg_out[lv] };
+        if ((rc = k_mg_run(dp, qp, d_mg, b_mg, sc_mg, NULL))) return 3000 + lv*10 + rc;
+    }
+
+    // 3. Clip surface triangles ONCE per stage if surface_wls enabled
+    if (c->use_surface_wls && c->NT > 0) {
+        int32_t d_clip[5] = { c->NT, c->NT2, c->Nx, c->Ny, c->NF };
+        double sc_clip[12] = {
+            s.xG[0], s.xG[1], s.xG[2],
+            c->pivot[0], c->pivot[1], c->pivot[2],
+            s.q[0], s.q[1], s.q[2], s.q[3],
+            (double)c->Nx, (double)c->Ny
+        };
+        void* b_clip[6] = {
+            (__bridge void*)c->btris, (__bridge void*)c->beta, (__bridge void*)c->bx,
+            (__bridge void*)c->by, (__bridge void*)c->bshape_nt2, (__bridge void*)c->bwet
+        };
+        if ((rc = k_clip_run(dp, qp, d_clip, b_clip, sc_clip, NULL))) return 3500 + rc;
+    }
+
+    // 4. Velocity potential `phi` solve
+    int32_t d_wrhs[2] = { c->N, c->NF };
+    double sc_wrhs[23] = {
+        U + s.vG[0], s.vG[1], s.vG[2],
+        s.omega[0], s.omega[1], s.omega[2],
+        s.xG[0], s.xG[1], s.xG[2],
+        c->wave_amp, c->wave_k, c->wave_omega, c->wave_beta, c->wave_phase,
+        cw, t, s_frame, c->h, c->grav,
+        (double)c->Nx, (double)c->Ny, (double)c->Nz, (double)c->use_cross
+    };
+    void* b_wrhs[3] = { (__bridge void*)c->bcut, (__bridge void*)c->bphiS, (__bridge void*)c->brhs };
+    if ((rc = k_wrhs_run(dp, qp, d_wrhs, b_wrhs, sc_wrhs, NULL))) return 4000 + rc;
+    if ((rc = sc_run_pcg(c, c->brhs, c->bphi))) return 4100 + rc;
+    {
+        float* ph = (float*)[c->bphi contents];
+        const float* pS = (const float*)[c->bphiS contents];
+        for (int32_t ix = 0; ix < c->Nx; ix++)
+            for (int32_t iy = 0; iy < c->Ny; iy++)
+                ph[(ix * c->Ny + iy) * c->Nz + (c->Nz - 1)] = pS[ix * c->Ny + iy];
+    }
+
+    // 5. Modal potentials `psi_j` + added mass A[:, j]
+    double A_mat[36] = {0};
+    for (int j = 0; j < 6; j++) {
+        if (c->dof_mode[j] == 1) continue;
+        int32_t d_mr[1] = { c->N };
+        double sc_mr[4] = { s.xG[0], s.xG[1], s.xG[2], (double)j };
+        void* b_mr[2] = { (__bridge void*)c->bcut, (__bridge void*)c->brhs };
+        if ((rc = k_mrhs_run(dp, qp, d_mr, b_mr, sc_mr, NULL))) return 4200 + j*10 + rc;
+        if ((rc = sc_run_pcg(c, c->brhs, c->bpsi[j]))) return 4300 + j*10 + rc;
+        float* pj = (float*)[c->bpsi[j] contents];
+        for (int32_t ix = 0; ix < c->Nx; ix++)
+            for (int32_t iy = 0; iy < c->Ny; iy++)
+                pj[(ix * c->Ny + iy) * c->Nz + (c->Nz - 1)] = 0.0f;
+
+        double col_j[6] = {0};
+        if (c->use_surface_wls && c->NT > 0) {
+            // Degree-3 harmonic WLS extrapolation of psi_j to exact hull surface (zero O(dx) normal offset!)
+            int32_t d_smq[1] = { c->NT2 };
+            double sc_smq[4] = { s.xG[0], s.xG[1], s.xG[2], (double)j };
+            void* b_smq[2] = { (__bridge void*)c->bwet, (__bridge void*)c->bsq };
+            if ((rc = k_smq_run(dp, qp, d_smq, b_smq, sc_smq, NULL))) return 4400 + j*10 + rc;
+
+            int32_t d_wls[8] = { c->NT2, c->NT2 * 15, c->NT2 * 240, c->N, c->Nx, c->Ny, c->Nz, c->NF };
+            double sc_wls[5] = { c->h, c->radiusFactor, (double)c->Nx, (double)c->Ny, (double)c->Nz };
+            void* b_wls[11] = {
+                (__bridge void*)c->bsq, (__bridge void*)c->bpsi[j], (__bridge void*)c->bcut,
+                (__bridge void*)c->beta, (__bridge void*)c->bzeroNF, (__bridge void*)c->bx,
+                (__bridge void*)c->by, (__bridge void*)c->bsig, (__bridge void*)c->bshape_r,
+                (__bridge void*)c->bshape_a, (__bridge void*)c->bwls
+            };
+            if ((rc = k_wls_run(dp, qp, d_wls, b_wls, sc_wls, NULL))) return 4420 + j*10 + rc;
+
+            int32_t d_smww[1] = { c->NT2 };
+            double sc_smww[4] = { c->rho, s.xG[0], s.xG[1], s.xG[2] };
+            void* b_smww[2] = { (__bridge void*)c->bwet, (__bridge void*)c->bwls };
+            if ((rc = k_smww_run(dp, qp, d_smww, b_smww, sc_smww, col_j))) return 4450 + j*10 + rc;
+        } else {
+            int32_t d_mw[1] = { c->N };
+            double sc_mw[7] = { c->rho, s.xG[0], s.xG[1], s.xG[2], (double)c->Nx, (double)c->Ny, (double)c->Nz };
+            void* b_mw[2] = { (__bridge void*)c->bpsi[j], (__bridge void*)c->bcut };
+            if ((rc = k_mw_run(dp, qp, d_mw, b_mw, sc_mw, col_j))) return 4400 + j*10 + rc;
+        }
+        for (int i = 0; i < 6; i++) A_mat[i * 6 + j] = col_j[i];
+    }
+
+    // 6. Free-surface Zakharov RHS
+    int32_t d_fs[7] = { c->N, c->Nx, c->Ny, c->Nz, c->NF, 5*c->Nx, 5*c->Ny };
+    double sc_fs[12] = {
+        c->wsig[0], c->wsig[1], c->wsig[2], c->wsig[3], c->wsig[4],
+        c->h, c->grav, U, c->upwind, (double)c->Nx, (double)c->Ny, (double)c->Nz
+    };
+    void* b_fs[16] = {
+        (__bridge void*)c->bphi, (__bridge void*)c->bcut, (__bridge void*)c->bwp,
+        (__bridge void*)c->bnu, (__bridge void*)c->betaT, (__bridge void*)c->bphiT,
+        (__bridge void*)c->bx, (__bridge void*)c->by, (__bridge void*)c->bsig,
+        (__bridge void*)c->bsx_idx, (__bridge void*)c->bsx_d1, (__bridge void*)c->bsx_d4,
+        (__bridge void*)c->bsy_idx, (__bridge void*)c->bsy_d1, (__bridge void*)c->bsy_d4,
+        (__bridge void*)c->bfs_out
+    };
+    if ((rc = k_fs_run(dp, qp, d_fs, b_fs, sc_fs, NULL))) return 5000 + rc;
+    const float* fs_out = (const float*)[c->bfs_out contents];
+    float* p0_dir = (float*)[c->bpsi0_dir contents];
+    for (int32_t i = 0; i < c->NF; i++) {
+        k_eta_out[i]  = fs_out[3*i + 0];
+        k_phiS_out[i] = fs_out[3*i + 1];
+        p0_dir[i]     = fs_out[3*i + 1] - fs_out[3*i + 2] * fs_out[3*i + 0];
+    }
+
+    // 7. Acceleration potential `psi_0` RHS (cut-cell FD m-terms vs 2nd-order harmonic WLS m-terms!)
+    int is_moving = (fabs(s.vG[0]) > 1e-12 || fabs(s.vG[1]) > 1e-12 || fabs(s.vG[2]) > 1e-12 ||
+                     fabs(s.omega[0]) > 1e-12 || fabs(s.omega[1]) > 1e-12 || fabs(s.omega[2]) > 1e-12);
+    if (c->use_surface_wls && is_moving) {
+        // Compact list of active hull cut-cells
+        const float* cd = (const float*)[c->bcut contents];
+        int32_t* hidx = (int32_t*)[c->bhull_idx contents];
+        int32_t* c2h = (int32_t*)[c->bcell_to_hull contents];
+        int32_t nh = 0;
+        for (int32_t idx = 0; idx < c->N; idx++) {
+            const float* cs = cd + (size_t)idx * 20u;
+            float s2 = cs[11]*cs[11] + cs[12]*cs[12] + cs[13]*cs[13];
+            if (cs[9] > 0.5f && s2 > 1e-24f && nh < c->maxNH) {
+                hidx[nh] = idx;
+                c2h[idx] = nh;
+                nh++;
+            } else {
+                c2h[idx] = -1;
+            }
+        }
+        int32_t nh_run = (nh > 0) ? nh : 1;
+        if (nh == 0) hidx[0] = -1;
+        int32_t d_cq[2] = { nh_run, c->N };
+        double sc_cq[10] = {
+            U, s.vG[0], s.vG[1], s.vG[2],
+            s.omega[0], s.omega[1], s.omega[2],
+            s.xG[0], s.xG[1], s.xG[2]
+        };
+        void* b_cq[3] = { (__bridge void*)c->bhull_idx, (__bridge void*)c->bcut, (__bridge void*)c->bcq };
+        if ((rc = k_cq_run(dp, qp, d_cq, b_cq, sc_cq, NULL))) return 6010 + rc;
+
+        int32_t d_wls[8] = { nh_run, nh_run * 15, nh_run * 240, c->N, c->Nx, c->Ny, c->Nz, c->NF };
+        double sc_wls[5] = { c->h, c->radiusFactor, (double)c->Nx, (double)c->Ny, (double)c->Nz };
+        void* b_wls[11] = {
+            (__bridge void*)c->bcq, (__bridge void*)c->bphi, (__bridge void*)c->bcut,
+            (__bridge void*)c->beta, (__bridge void*)c->bphiS, (__bridge void*)c->bx,
+            (__bridge void*)c->by, (__bridge void*)c->bsig, (__bridge void*)c->bshape_r,
+            (__bridge void*)c->bshape_a, (__bridge void*)c->bcwls
+        };
+        if ((rc = k_wls_run(dp, qp, d_wls, b_wls, sc_wls, NULL))) return 6020 + rc;
+
+        const float* cwl_p = (const float*)[c->bcwls contents];
+        int32_t nh_ok = 0;
+        for (int32_t k = 0; k < nh; k++) {
+            int32_t okv;
+            memcpy(&okv, &cwl_p[k * 8 + 7], sizeof(int32_t));
+            if (okv != 0) nh_ok++;
+        }
+        c->last_nh = nh; c->last_nh_ok = nh_ok;
+
+        int32_t d_wp0[3] = { c->N, nh_run, c->NF };
+        double sc_wp0[15] = {
+            U, Udot,
+            s.vG[0], s.vG[1], s.vG[2],
+            s.omega[0], s.omega[1], s.omega[2],
+            s.xG[0], s.xG[1], s.xG[2],
+            (double)c->Nx, (double)c->Ny, (double)c->Nz, (double)c->use_cross
+        };
+        void* b_wp0[5] = {
+            (__bridge void*)c->bcut, (__bridge void*)c->bcwls, (__bridge void*)c->bcell_to_hull,
+            (__bridge void*)c->bpsi0_dir, (__bridge void*)c->brhs
+        };
+        if ((rc = k_wp0_run(dp, qp, d_wp0, b_wp0, sc_wp0, NULL))) return 6030 + rc;
+    } else {
+        int32_t d_p0[5] = { c->N, c->Nx, c->Ny, c->Nz, c->NF };
+        double sc_p0[16] = {
+            c->h, U, Udot,
+            s.vG[0], s.vG[1], s.vG[2],
+            s.omega[0], s.omega[1], s.omega[2],
+            s.xG[0], s.xG[1], s.xG[2],
+            (double)c->Nx, (double)c->Ny, (double)c->Nz, (double)c->use_cross
+        };
+        void* b_p0[9] = {
+            (__bridge void*)c->bphi, (__bridge void*)c->bcut, (__bridge void*)c->bfs_out,
+            (__bridge void*)c->bphiS, (__bridge void*)c->beta,
+            (__bridge void*)c->bx, (__bridge void*)c->by, (__bridge void*)c->bsig,
+            (__bridge void*)c->brhs
+        };
+        if ((rc = k_p0rhs_run(dp, qp, d_p0, b_p0, sc_p0, NULL))) return 6000 + rc;
+    }
+    if ((rc = sc_run_pcg(c, c->brhs, c->bpsi0))) return 6100 + rc;
+    {
+        float* p0 = (float*)[c->bpsi0 contents];
+        const float* cd = (const float*)[c->bcut contents];
+        for (int32_t ix = 0; ix < c->Nx; ix++) {
+            for (int32_t iy = 0; iy < c->Ny; iy++) {
+                int32_t ij = ix * c->Ny + iy;
+                float psi0D = p0_dir[ij];
+                int32_t top_idx = ij * c->Nz + (c->Nz - 1);
+                int32_t sub_idx = ij * c->Nz + (c->Nz - 2);
+                if (cd[(size_t)sub_idx * 20u + 9u] > 0.5f) {
+                    p0[top_idx] = 0.75f * psi0D + 0.25f * p0[sub_idx];
+                } else {
+                    p0[top_idx] = psi0D;
+                }
+            }
+        }
+    }
+
+    // 8. Acceleration-independent forces F0
+    double F0_all[10] = {0};
+    if (c->use_surface_wls && c->NT > 0) {
+        int32_t d_sq[1] = { c->NT2 };
+        double sc_sq[10] = {
+            U, s.vG[0], s.vG[1], s.vG[2],
+            s.omega[0], s.omega[1], s.omega[2],
+            s.xG[0], s.xG[1], s.xG[2]
+        };
+        void* b_sq[2] = { (__bridge void*)c->bwet, (__bridge void*)c->bsq };
+        if ((rc = k_sq_run(dp, qp, d_sq, b_sq, sc_sq, NULL))) return 7010 + rc;
+
+        int32_t d_wls[8] = { c->NT2, c->NT2 * 15, c->NT2 * 240, c->N, c->Nx, c->Ny, c->Nz, c->NF };
+        double sc_wls[5] = { c->h, c->radiusFactor, (double)c->Nx, (double)c->Ny, (double)c->Nz };
+        void* b_wls[11] = {
+            (__bridge void*)c->bsq, (__bridge void*)c->bphi, (__bridge void*)c->bcut,
+            (__bridge void*)c->beta, (__bridge void*)c->bphiS, (__bridge void*)c->bx,
+            (__bridge void*)c->by, (__bridge void*)c->bsig, (__bridge void*)c->bshape_r,
+            (__bridge void*)c->bshape_a, (__bridge void*)c->bwls
+        };
+        if ((rc = k_wls_run(dp, qp, d_wls, b_wls, sc_wls, NULL))) return 7020 + rc;
+
+        int32_t d_sfrc[6] = { c->NT2, c->N, c->Nx, c->Ny, c->Nz, c->NF };
+        double sc_sfrc[11] = {
+            1.0, c->h, c->rho, c->grav, U,
+            s.xG[0], s.xG[1], s.xG[2],
+            (double)c->Nx, (double)c->Ny, (double)c->Nz
+        };
+        void* b_sfrc[9] = {
+            (__bridge void*)c->bwet, (__bridge void*)c->bwls, (__bridge void*)c->bpsi0,
+            (__bridge void*)c->bpsi0_dir, (__bridge void*)c->bcut, (__bridge void*)c->beta,
+            (__bridge void*)c->bx, (__bridge void*)c->by, (__bridge void*)c->bsig
+        };
+        if ((rc = k_sfrc_run(dp, qp, d_sfrc, b_sfrc, sc_sfrc, F0_all))) return 7030 + rc;
+
+        const float* wt_p = (const float*)[c->bwet contents];
+        const float* wl_p = (const float*)[c->bwls contents];
+        int32_t nwet = 0, nok = 0;
+        for (int32_t k = 0; k < c->NT2; k++) {
+            if (wt_p[k * 17 + 15] > 1e-14f) {
+                nwet++;
+                int32_t okv;
+                memcpy(&okv, &wl_p[k * 8 + 7], sizeof(int32_t));
+                if (okv != 0) nok++;
+            }
+        }
+        c->last_n_wet = nwet; c->last_n_ok = nok;
+    } else {
+        int32_t d_frc[5] = { c->N, c->Nx, c->Ny, c->Nz, c->NF };
+        double sc_frc[16] = {
+            c->h, c->rho, c->grav, U,
+            U + s.vG[0], s.vG[1], s.vG[2],
+            s.omega[0], s.omega[1], s.omega[2],
+            s.xG[0], s.xG[1], s.xG[2],
+            (double)c->Nx, (double)c->Ny, (double)c->Nz
+        };
+        void* b_frc[8] = {
+            (__bridge void*)c->bphi, (__bridge void*)c->bpsi0, (__bridge void*)c->bcut,
+            (__bridge void*)c->bphiS, (__bridge void*)c->beta,
+            (__bridge void*)c->bx, (__bridge void*)c->by, (__bridge void*)c->bsig
+        };
+        if ((rc = k_frc_run(dp, qp, d_frc, b_frc, sc_frc, F0_all))) return 7000 + rc;
+    }
+
+    double a_body[6], Q_body[6];
+    sc_solve_body_accel(c, &s, Udot, A_mat, F0_all, a_body, Q_body);
+    memcpy(c->last_A, A_mat, 36 * sizeof(double));
+    memcpy(c->last_F0, F0_all, 6 * sizeof(double));
+    memcpy(c->last_accel, a_body, 6 * sizeof(double));
+    memcpy(c->last_Q, Q_body, 6 * sizeof(double));
+
+    for (int i = 0; i < 3; i++) {
+        k_body_out->xG[i] = s.vG[i];
+        k_body_out->vG[i] = a_body[i];
+        k_body_out->omega[i] = a_body[i + 3];
+    }
+    quat_deriv(s.q, s.omega, k_body_out->q);
+    return 0;
+}
+
+int hw_sc_step(void* ptr, double dt, double t0, double U, double Udot, double s_frame) {
+    HwSurfCoupledCtx* c = (HwSurfCoupledCtx*)ptr;
+    BodyState y0 = c->state;
+    BodyState kb[4], ys;
+    int rc;
+
+    if ((rc = sc_eval_stage(c, &y0, t0, U, Udot, s_frame, 1, c->k_eta[0], c->k_phiS[0], &kb[0]))) return rc;
+
+    const double w_stage[3] = { 0.5, 0.5, 1.0 };
+    const double t_off[3]   = { 0.5*dt, 0.5*dt, dt };
+    for (int st = 1; st <= 3; st++) {
+        float* e = (float*)[c->beta contents];
+        float* p = (float*)[c->bphiS contents];
+        double w = w_stage[st - 1] * dt;
+        for (int32_t i = 0; i < c->NF; i++) {
+            e[i] = c->eta0[i] + (float)(w * (double)c->k_eta[st - 1][i]);
+            p[i] = c->phiS0[i] + (float)(w * (double)c->k_phiS[st - 1][i]);
+        }
+        for (int i = 0; i < 3; i++) {
+            ys.xG[i] = y0.xG[i] + w * kb[st - 1].xG[i];
+            ys.vG[i] = y0.vG[i] + w * kb[st - 1].vG[i];
+            ys.omega[i] = y0.omega[i] + w * kb[st - 1].omega[i];
+        }
+        for (int i = 0; i < 4; i++) ys.q[i] = y0.q[i] + w * kb[st - 1].q[i];
+        quat_normalize(ys.q);
+        if ((rc = sc_eval_stage(c, &ys, t0 + t_off[st - 1], U, Udot, s_frame + U * t_off[st - 1], 0,
+                                c->k_eta[st], c->k_phiS[st], &kb[st]))) return rc;
+    }
+
+    float* e = (float*)[c->beta contents];
+    float* p = (float*)[c->bphiS contents];
+    double c6 = dt / 6.0;
+    for (int32_t i = 0; i < c->NF; i++) {
+        e[i] = c->eta0[i] + (float)(c6 * ((double)c->k_eta[0][i] + 2.0*(double)c->k_eta[1][i] + 2.0*(double)c->k_eta[2][i] + (double)c->k_eta[3][i]));
+        p[i] = c->phiS0[i] + (float)(c6 * ((double)c->k_phiS[0][i] + 2.0*(double)c->k_phiS[1][i] + 2.0*(double)c->k_phiS[2][i] + (double)c->k_phiS[3][i]));
+    }
+    for (int i = 0; i < 3; i++) {
+        c->state.xG[i] = y0.xG[i] + c6 * (kb[0].xG[i] + 2.0*kb[1].xG[i] + 2.0*kb[2].xG[i] + kb[3].xG[i]);
+        c->state.vG[i] = y0.vG[i] + c6 * (kb[0].vG[i] + 2.0*kb[1].vG[i] + 2.0*kb[2].vG[i] + kb[3].vG[i]);
+        c->state.omega[i] = y0.omega[i] + c6 * (kb[0].omega[i] + 2.0*kb[1].omega[i] + 2.0*kb[2].omega[i] + kb[3].omega[i]);
+    }
+    for (int i = 0; i < 4; i++) {
+        c->state.q[i] = y0.q[i] + c6 * (kb[0].q[i] + 2.0*kb[1].q[i] + 2.0*kb[2].q[i] + kb[3].q[i]);
+    }
+    quat_normalize(c->state.q);
+    c->n_steps += 1;
+    return 0;
+}
+
+void hw_sc_get_state(void* ptr, double* xG, double* q, double* vG, double* omega) {
+    HwSurfCoupledCtx* c = (HwSurfCoupledCtx*)ptr;
+    memcpy(xG, c->state.xG, 3 * sizeof(double));
+    memcpy(q, c->state.q, 4 * sizeof(double));
+    memcpy(vG, c->state.vG, 3 * sizeof(double));
+    memcpy(omega, c->state.omega, 3 * sizeof(double));
+}
+
+void hw_sc_get_diag(void* ptr, double* A36, double* F0_6, double* accel6, int32_t* stats4) {
+    HwSurfCoupledCtx* c = (HwSurfCoupledCtx*)ptr;
+    if (A36) memcpy(A36, c->last_A, 36 * sizeof(double));
+    if (F0_6) memcpy(F0_6, c->last_F0, 6 * sizeof(double));
+    if (accel6) memcpy(accel6, c->last_accel, 6 * sizeof(double));
+    if (stats4) {
+        stats4[0] = c->last_n_wet; stats4[1] = c->last_n_ok;
+        stats4[2] = c->last_nh;    stats4[3] = c->last_nh_ok;
+    }
+}
+"""
+
+
+def build_metal_surface_lib(lam_bin: str, build_dir: str) -> ctypes.CDLL:
+    os.makedirs(build_dir, exist_ok=True)
+    dylib_path = os.path.join(build_dir, "libhw_surface_metal.dylib")
+    src_files = [
+        os.path.join(ROOT, "lam_hullwave", "hullwave.lay"),
+        os.path.join(ROOT, "lam_hullwave", "hullwave_rk4.lay"),
+        os.path.join(ROOT, "lam_hullwave", "hullwave_coupled.lay"),
+        os.path.join(ROOT, "lam_hullwave", "hullwave_steady.lay"),
+        os.path.join(ROOT, "lam_hullwave", "hullwave_surface.lay"),
+        os.path.abspath(__file__),
+    ]
+    newest_src = max(os.path.getmtime(p) for p in src_files)
+    if not os.path.exists(dylib_path) or os.path.getmtime(dylib_path) < newest_src:
+        t0 = time.perf_counter()
+        m1_lay = os.path.join(ROOT, "lam_hullwave", "hullwave.lay")
+        m2_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_rk4.lay")
+        m3_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_coupled.lay")
+        m4_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_steady.lay")
+        m6_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_surface.lay")
+        specs = [
+            (m1_lay, "hw1_cutcell_assemble_f32", "k_asm"),
+            (m1_lay, "hw_mg_coarsen_f32", "k_mg"),
+            (m1_lay, "hw1_cutcell_solve_f32", "k_sol"),
+            (m2_lay, "hw_fs_waterplane_fill_f32", "k_wp"),
+            (m2_lay, "hw1_cutcell_rhs_f32", "k_rhs"),
+            (m2_lay, "hw_fs_rhs_f32", "k_fs"),
+            (m2_lay, "hw1_cutcell_forces_f32", "k_frc"),
+            (m4_lay, "hw_steady_residual_f32", "k_sres"),
+            (m4_lay, "hw_kelvin_precond_apply_f32", "k_kelv"),
+            (m4_lay, "hw_wp_fill_from_mask_f32", "k_wpf"),
+            (m3_lay, "hw1_cutcell_modal_rhs_f32", "k_mrhs"),
+            (m3_lay, "hw1_cutcell_wave_rhs_f32", "k_wrhs"),
+            (m3_lay, "hw1_cutcell_psi0_rhs_f32", "k_p0rhs"),
+            (m3_lay, "hw1_cutcell_modal_wrench_f32", "k_mw"),
+            (m6_lay, "hw_surf_clip_f32", "k_clip"),
+            (m6_lay, "hw_surf_hydrostatics_f32", "k_hyd"),
+            (m6_lay, "hw_surf_wls_queries_f32", "k_sq"),
+            (m6_lay, "hw_cutcell_wls_queries_f32", "k_cq"),
+            (m6_lay, "hw_wls_eval_f32", "k_wls"),
+            (m6_lay, "hw_surf_forces_f32", "k_sfrc"),
+            (m6_lay, "hw_surf_modal_wrench_f32", "k_smw"),
+            (m6_lay, "hw_surf_modal_wls_queries_f32", "k_smq"),
+            (m6_lay, "hw_surf_modal_wrench_wls_f32", "k_smww"),
+            (m6_lay, "hw_wls_psi0_rhs_f32", "k_wp0"),
+        ]
+        objs = []
+        for lay_p, entry, tag in specs:
+            kdir = os.path.join(build_dir, tag)
+            os.makedirs(kdir, exist_ok=True)
+            o_path = os.path.join(kdir, f"{tag}.o")
+            if not os.path.exists(o_path) or os.path.getmtime(o_path) < os.path.getmtime(lay_p):
+                subprocess.run([lam_bin, "compile", "-corpus", lay_p, "-entry", entry, "-out", kdir],
+                               check=True, stdout=subprocess.DEVNULL)
+                m_path = _make_kernel_unit_m(kdir, entry, tag)
+                subprocess.run(
+                    _clang_cmd() + ["-O3", "-ffp-contract=off", "-fobjc-arc", "-fPIC", "-c", m_path, "-o", o_path],
+                    check=True,
+                )
+            objs.append(o_path)
+
+        drv_m = os.path.join(build_dir, "driver_surface.m")
+        with open(drv_m, "w", encoding="utf-8") as f:
+            f.write(DRIVER_SURFACE_M)
+        drv_o = os.path.join(build_dir, "driver_surface.o")
+        subprocess.run(
+            _clang_cmd() + ["-O3", "-ffp-contract=off", "-fobjc-arc", "-fPIC", "-c", drv_m, "-o", drv_o],
+            check=True,
+        )
+        objs.append(drv_o)
+        subprocess.run(
+            _clang_cmd() + ["-dynamiclib", "-O3", "-fobjc-arc", *objs, "-o", dylib_path,
+                            "-framework", "Foundation", "-framework", "Metal", "-framework", "QuartzCore", "-lm"],
+            check=True,
+        )
+        print(f"Built unified Metal Surface+WLS library in {time.perf_counter() - t0:.2f}s -> {dylib_path}")
+
+    lib = ctypes.CDLL(dylib_path)
+    c_f32p = ctypes.POINTER(ctypes.c_float)
+    c_i32p = ctypes.POINTER(ctypes.c_int32)
+    c_f64p = ctypes.POINTER(ctypes.c_double)
+
+    lib.hw_surf_init.restype = ctypes.c_int
+    lib.hw_surf_unit_clip_hyd.argtypes = [
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        c_f32p, c_f32p, c_f32p, c_f32p,
+        c_f64p, c_f64p, c_f64p, ctypes.c_double, ctypes.c_double,
+        c_f32p, c_f64p,
+    ]
+    lib.hw_surf_unit_clip_hyd.restype = ctypes.c_int
+
+    lib.hw_surf_unit_wls.argtypes = [
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        c_f32p, c_f32p, c_f32p, c_f32p, c_f32p, c_f32p, c_f32p, c_f32p,
+        ctypes.c_double, ctypes.c_double, c_f32p, c_f64p,
+    ]
+    lib.hw_surf_unit_wls.restype = ctypes.c_int
+
+    lib.hw_ss_create.argtypes = [
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        c_f32p, c_f32p, c_f32p,
+        c_i32p, c_f32p, c_f32p,
+        c_i32p, c_f32p, c_f32p,
+        c_f64p, c_f32p, c_f32p,
+        ctypes.c_int32, c_f32p, ctypes.c_int32, c_i32p, ctypes.c_int32, c_f32p,
+        c_f64p, c_f64p,
+        ctypes.c_int32, c_f32p,
+        ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+    ]
+    lib.hw_ss_create.restype = ctypes.c_void_p
+    lib.hw_ss_destroy.argtypes = [ctypes.c_void_p]
+    lib.hw_ss_set_kelvin.argtypes = [ctypes.c_void_p, c_f32p, c_f32p, c_f32p, c_f32p, c_f32p]
+    lib.hw_ss_reset_warm.argtypes = [ctypes.c_void_p]
+    lib.hw_ss_eval_and_precond.argtypes = [
+        ctypes.c_void_p, c_f32p, c_f32p, c_f64p, c_f64p, ctypes.c_double,
+        ctypes.c_int32, ctypes.c_int32,
+        c_f32p, c_f32p, c_f32p, c_f32p,
+        c_f64p, c_f64p, c_f64p, c_f64p, c_i32p,
+    ]
+    lib.hw_ss_eval_and_precond.restype = ctypes.c_int
+    lib.hw_ss_get_timing.argtypes = [ctypes.c_void_p, c_f64p]
+
+    lib.hw_sc_create.argtypes = [
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        c_f32p, c_f32p, c_f32p,
+        c_i32p, c_f32p, c_f32p,
+        c_i32p, c_f32p, c_f32p,
+        c_f64p, c_f32p,
+        ctypes.c_int32, c_f32p, ctypes.c_int32, c_i32p, ctypes.c_int32, c_f32p,
+        c_f64p,
+        ctypes.c_int32, c_f32p,
+        ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_double, c_f64p, c_f64p, c_i32p, c_f64p, c_f64p,
+    ]
+    lib.hw_sc_create.restype = ctypes.c_void_p
+    lib.hw_sc_destroy.argtypes = [ctypes.c_void_p]
+    lib.hw_sc_set_wave.argtypes = [
+        ctypes.c_void_p, ctypes.c_double, ctypes.c_double, ctypes.c_double,
+        ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double,
+    ]
+    lib.hw_sc_set_state.argtypes = [ctypes.c_void_p, c_f32p, c_f32p, c_f64p, c_f64p, c_f64p, c_f64p]
+    lib.hw_sc_superpose_wave.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_double]
+    lib.hw_sc_step.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double]
+    lib.hw_sc_step.restype = ctypes.c_int
+    lib.hw_sc_get_state.argtypes = [ctypes.c_void_p, c_f64p, c_f64p, c_f64p, c_f64p]
+    lib.hw_sc_get_diag.argtypes = [ctypes.c_void_p, c_f64p, c_f64p, c_f64p, c_i32p]
+
+    rc = lib.hw_surf_init()
+    if rc != 0:
+        raise RuntimeError(f"hw_surf_init failed rc={rc}")
+    return lib
+
+
+# ===========================================================================
+# Body-Frame Pre-Refined Surface Triangle Mesh Builders
+# ===========================================================================
+def pack_surf_tris(v0, v1, v2, nbody, is_deck) -> np.ndarray:
+    nt = len(v0)
+    buf = np.zeros((nt, 13), dtype=np.float32)
+    if nt > 0:
+        buf[:, 0:3] = v0
+        buf[:, 3:6] = v1
+        buf[:, 6:9] = v2
+        buf[:, 9:12] = nbody
+        buf[:, 12] = np.asarray(is_deck, dtype=np.int32).view(np.float32)
+    return np.ascontiguousarray(buf)
+
+
+def make_sphere_tris(a: float, n_theta: int = 28, n_phi: int = 56) -> np.ndarray:
+    """Watertight UV-sphere triangle mesh centered at origin with outward normals."""
+    v0s, v1s, v2s, ns, decks = [], [], [], [], []
+    thetas = np.linspace(0.0, math.pi, n_theta + 1)
+    phis = np.linspace(0.0, 2.0 * math.pi, n_phi + 1)
+    def pt(th, ph):
+        return np.array([a * math.sin(th) * math.cos(ph),
+                         a * math.sin(th) * math.sin(ph),
+                         a * math.cos(th)])
+    for i in range(n_theta):
+        for j in range(n_phi):
+            p00 = pt(thetas[i], phis[j])
+            p10 = pt(thetas[i + 1], phis[j])
+            p11 = pt(thetas[i + 1], phis[j + 1])
+            p01 = pt(thetas[i], phis[j + 1])
+            for tri in ((p00, p10, p11), (p00, p11, p01)):
+                cr = np.cross(tri[1] - tri[0], tri[2] - tri[0])
+                norm = np.linalg.norm(cr)
+                if norm < 1e-14:
+                    continue
+                n = cr / norm
+                c = (tri[0] + tri[1] + tri[2]) / 3.0
+                if np.dot(n, c) < 0:
+                    tri = (tri[0], tri[2], tri[1])
+                    n = -n
+                v0s.append(tri[0]); v1s.append(tri[1]); v2s.append(tri[2])
+                ns.append(n); decks.append(0)
+    return pack_surf_tris(v0s, v1s, v2s, ns, decks)
+
+
+def make_wigley_tris(L: float = 2.0, B: float = 0.2, T: float = 0.125, F: float = 0.125,
+                     nx: int = 48, nz: int = 16) -> np.ndarray:
+    """Watertight Wigley hull mesh (port + starboard + deck) matching HullWave geometry."""
+    xs = np.linspace(-0.5 * L, 0.5 * L, nx + 1)
+    zs = np.linspace(-T, F, nz + 1)
+    def half_b(x, z):
+        zc = min(z, 0.0)
+        fx = max(0.0, 1.0 - (2.0 * x / L) ** 2)
+        fz = max(0.0, 1.0 - (zc / T) ** 2)
+        return 0.5 * B * fx * fz
+    v0s, v1s, v2s, ns, decks = [], [], [], [], []
+    def add_tri(a, b, c, out_hint, is_deck=0):
+        cr = np.cross(b - a, c - a)
+        norm = np.linalg.norm(cr)
+        if norm < 1e-14:
+            return
+        n = cr / norm
+        if np.dot(n, out_hint) < 0:
+            b, c = c, b
+            n = -n
+        v0s.append(a); v1s.append(b); v2s.append(c); ns.append(n); decks.append(is_deck)
+
+    for side in (+1.0, -1.0):
+        for i in range(nx):
+            for k in range(nz):
+                p00 = np.array([xs[i],     side * half_b(xs[i],     zs[k]),     zs[k]])
+                p10 = np.array([xs[i + 1], side * half_b(xs[i + 1], zs[k]),     zs[k]])
+                p11 = np.array([xs[i + 1], side * half_b(xs[i + 1], zs[k + 1]), zs[k + 1]])
+                p01 = np.array([xs[i],     side * half_b(xs[i],     zs[k + 1]), zs[k + 1]])
+                hint = np.array([0.0, side, -0.05 if zs[k] < 0 else 0.0])
+                if i < nx // 2:
+                    add_tri(p00, p10, p11, hint, 0)
+                    add_tri(p00, p11, p01, hint, 0)
+                else:
+                    add_tri(p00, p10, p01, hint, 0)
+                    add_tri(p10, p11, p01, hint, 0)
+    for i in range(nx):
+        p0p = np.array([xs[i],      half_b(xs[i],     F), F])
+        p1p = np.array([xs[i + 1],  half_b(xs[i + 1], F), F])
+        p1m = np.array([xs[i + 1], -half_b(xs[i + 1], F), F])
+        p0m = np.array([xs[i],     -half_b(xs[i],     F), F])
+        add_tri(p0p, p1p, p1m, np.array([0.0, 0.0, 1.0]), 1)
+        add_tri(p0p, p1m, p0m, np.array([0.0, 0.0, 1.0]), 1)
+    return pack_surf_tris(v0s, v1s, v2s, ns, decks)
+
+
+def make_offset_hull_tris(xs: np.ndarray, zs: np.ndarray, hb: np.ndarray,
+                          x_shift: float = 0.0, stride_x: int = 1, stride_z: int = 1) -> np.ndarray:
+    """
+    Build watertight closed body-frame triangle mesh from a half-breadth table `hb[ix, iz] >= 0`
+    (with `x = xs[ix] + x_shift`, `z = zs[iz]`, plus transom & deck closures).
+    """
+    xs_s = xs[::stride_x] + x_shift
+    zs_s = zs[::stride_z]
+    hb_s = hb[::stride_x, ::stride_z]
+    nx, nz = len(xs_s) - 1, len(zs_s) - 1
+    v0s, v1s, v2s, ns, decks = [], [], [], [], []
+
+    def add_tri_oriented(a, b, c, is_deck=0):
+        cr = np.cross(b - a, c - a)
+        norm = np.linalg.norm(cr)
+        if norm < 1e-13:
+            return
+        n = cr / norm
+        v0s.append(a); v1s.append(b); v2s.append(c); ns.append(n); decks.append(is_deck)
+
+    # Exact topological outward winding on structured (x increasing, z increasing) surface:
+    # For starboard (side=+1): dx (+x) x dz (+z) = -y (inward), so (p00, p11, p10) & (p00, p01, p11) are ALWAYS outward!
+    # For port (side=-1): dx (+x) x dz (+z) = -y (outward), so (p00, p10, p11) & (p00, p11, p01) are ALWAYS outward!
+    for side in (+1.0, -1.0):
+        for i in range(nx):
+            for k in range(nz):
+                y00, y10 = hb_s[i, k], hb_s[i + 1, k]
+                y11, y01 = hb_s[i + 1, k + 1], hb_s[i, k + 1]
+                if max(y00, y10, y11, y01) < 1e-8:
+                    continue
+                p00 = np.array([xs_s[i],     side * y00, zs_s[k]])
+                p10 = np.array([xs_s[i + 1], side * y10, zs_s[k]])
+                p11 = np.array([xs_s[i + 1], side * y11, zs_s[k + 1]])
+                p01 = np.array([xs_s[i],     side * y01, zs_s[k + 1]])
+                if side > 0:
+                    add_tri_oriented(p00, p11, p10, 0)
+                    add_tri_oriented(p00, p01, p11, 0)
+                else:
+                    add_tri_oriented(p00, p10, p11, 0)
+                    add_tri_oriented(p00, p11, p01, 0)
+
+    # Stern end closure at x = xs_s[0] (outward -x) and bow end at x = xs_s[nx] (outward +x)
+    for end_i, outward_plus_x in ((0, False), (nx, True)):
+        for k in range(nz):
+            y0, y1 = hb_s[end_i, k], hb_s[end_i, k + 1]
+            if max(y0, y1) < 1e-8:
+                continue
+            p0p = np.array([xs_s[end_i],  y0, zs_s[k]])
+            p0m = np.array([xs_s[end_i], -y0, zs_s[k]])
+            p1m = np.array([xs_s[end_i], -y1, zs_s[k + 1]])
+            p1p = np.array([xs_s[end_i],  y1, zs_s[k + 1]])
+            if outward_plus_x:
+                add_tri_oriented(p0p, p1m, p0m, 0)
+                add_tri_oriented(p0p, p1p, p1m, 0)
+            else:
+                add_tri_oriented(p0p, p0m, p1m, 0)
+                add_tri_oriented(p0p, p1m, p1p, 0)
+
+    # Keel / bottom closure at z = zs_s[0] (outward -z)
+    for i in range(nx):
+        y0, y1 = hb_s[i, 0], hb_s[i + 1, 0]
+        if max(y0, y1) < 1e-8:
+            continue
+        p0p = np.array([xs_s[i],      y0, zs_s[0]])
+        p1p = np.array([xs_s[i + 1],  y1, zs_s[0]])
+        p1m = np.array([xs_s[i + 1], -y1, zs_s[0]])
+        p0m = np.array([xs_s[i],     -y0, zs_s[0]])
+        # (p1p - p0p) x (p0m - p0p) = (+dx, 0, 0) x (0, -2y, 0) = (0, 0, -2 y dx) -> outward -z!
+        add_tri_oriented(p0p, p1p, p0m, 0)
+        add_tri_oriented(p1p, p1m, p0m, 0)
+
+    # Deck closure at z = zs_s[-1] (outward +z)
+    for i in range(nx):
+        y0, y1 = hb_s[i, -1], hb_s[i + 1, -1]
+        if max(y0, y1) < 1e-8:
+            continue
+        p0p = np.array([xs_s[i],      y0, zs_s[-1]])
+        p1p = np.array([xs_s[i + 1],  y1, zs_s[-1]])
+        p1m = np.array([xs_s[i + 1], -y1, zs_s[-1]])
+        p0m = np.array([xs_s[i],     -y0, zs_s[-1]])
+        add_tri_oriented(p0p, p0m, p1p, 1)
+        add_tri_oriented(p1p, p0m, p1m, 1)
+
+    return pack_surf_tris(v0s, v1s, v2s, ns, decks)
+
+
+# ===========================================================================
+# Drop-in Python Wrappers for Steady & Coupled Metal Solvers
+# ===========================================================================
+class MetalSurfaceSteadySolver:
+    """Drop-in replacement for `MetalSteadySolver` with GPU clipped-surface + harmonic WLS forces."""
+    def __init__(
+        self, lib: ctypes.CDLL,
+        x: np.ndarray, y: np.ndarray, sig: np.ndarray, h: float,
+        nu: np.ndarray, brick: dict, tris: np.ndarray, U: float,
+        xG0: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        pivot: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        upwind: float = 1.0, rtol: float = 1e-7, radius_factor: float = 2.5,
+        max_it: int = 40, use_cross: int = 1, has_hull: bool = True,
+        use_surface_forces: bool = True,
+    ):
+        self.lib = lib
+        self.x, self.y, self.sig, self.h = x, y, sig, h
+        self.Nx, self.Ny, self.Nz = len(x), len(y), len(sig)
+        self.NF = self.Nx * self.Ny
+        self.U = U
+        self.xG0 = np.array(xG0, dtype=np.float64)
+        self.last_cut_forces = np.zeros(10, dtype=np.float64)
+        self.last_surf_forces = np.zeros(10, dtype=np.float64)
+        self.last_hyd = np.zeros(9, dtype=np.float64)
+        self.last_wls_stats = np.zeros(2, dtype=np.int32)
+
+        A, k_inv, Vy, Vyinv, nu_m, sW = build_kelvin_precond_data(x, y, sig, h, nu, U, upwind=upwind)
+        self.sW = sW
+        self.area = float(np.sum(sW * sW))
+
+        sx_i, sx_d1, sx_d4 = build_hstencil(x)
+        sy_i, sy_d1, sy_d4 = build_hstencil(y)
+        wsig = build_wsig(sig)
+
+        xf = np.ascontiguousarray(x, dtype=np.float32)
+        yf = np.ascontiguousarray(y, dtype=np.float32)
+        sf = np.ascontiguousarray(sig, dtype=np.float32)
+        sx_i32 = np.ascontiguousarray(sx_i, dtype=np.int32)
+        sx_1f = np.ascontiguousarray(sx_d1, dtype=np.float32)
+        sx_4f = np.ascontiguousarray(sx_d4, dtype=np.float32)
+        sy_i32 = np.ascontiguousarray(sy_i, dtype=np.int32)
+        sy_1f = np.ascontiguousarray(sy_d1, dtype=np.float32)
+        sy_4f = np.ascontiguousarray(sy_d4, dtype=np.float32)
+        wsig64 = np.ascontiguousarray(wsig, dtype=np.float64)
+        nuf = np.ascontiguousarray(nu.ravel(), dtype=np.float32)
+        sWf = np.ascontiguousarray(sW.ravel(), dtype=np.float32)
+        pool = np.ascontiguousarray(brick["pool_f32"], dtype=np.float32)
+        slots = np.ascontiguousarray(brick["slots"], dtype=np.int32)
+        coarse = np.ascontiguousarray(brick["coarse_f32"], dtype=np.float32)
+        meta = np.ascontiguousarray(pack_brick_meta(brick, xG0), dtype=np.float64)
+        piv64 = np.ascontiguousarray(pivot, dtype=np.float64)
+        trisf = np.ascontiguousarray(tris, dtype=np.float32)
+
+        self.ptr = lib.hw_ss_create(
+            self.Nx, self.Ny, self.Nz,
+            xf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            yf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            sf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            sx_i32.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            sx_1f.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            sx_4f.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            sy_i32.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            sy_1f.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            sy_4f.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            wsig64.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            nuf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            sWf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            len(pool), pool.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            len(slots), slots.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            len(coarse), coarse.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            meta.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            piv64.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            len(trisf), trisf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            float(h), float(GRAV), float(RHO), float(upwind), float(rtol), float(radius_factor),
+            int(max_it), int(use_cross), int(1 if has_hull else 0), int(1 if use_surface_forces else 0),
+        )
+        if not self.ptr:
+            raise RuntimeError("hw_ss_create returned NULL")
+        Af = np.ascontiguousarray(A, dtype=np.float32)
+        Kf = np.ascontiguousarray(k_inv, dtype=np.float32)
+        Vf = np.ascontiguousarray(Vy, dtype=np.float32)
+        Vif = np.ascontiguousarray(Vyinv, dtype=np.float32)
+        nmf = np.ascontiguousarray(nu_m, dtype=np.float32)
+        self.lib.hw_ss_set_kelvin(
+            self.ptr,
+            Af.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            Kf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            Vf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            Vif.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            nmf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        )
+
+    def reset_warm(self):
+        self.lib.hw_ss_reset_warm(self.ptr)
+
+    def eval_and_precond(self, eta: np.ndarray, phiS: np.ndarray, z_off: float = 0.0, pitch_rad: float = 0.0,
+                         do_forces: bool = True, do_precond: bool = True):
+        ef = np.ascontiguousarray(eta.ravel(), dtype=np.float32)
+        pf = np.ascontiguousarray(phiS.ravel(), dtype=np.float32)
+        xG = np.array([self.xG0[0], self.xG0[1], self.xG0[2] + z_off], dtype=np.float64)
+        q = np.array([math.cos(0.5 * pitch_rad), 0.0, math.sin(0.5 * pitch_rad), 0.0], dtype=np.float64)
+        r_eta = np.zeros(self.NF, dtype=np.float32)
+        r_phi = np.zeros(self.NF, dtype=np.float32)
+        d_eta = np.zeros(self.NF, dtype=np.float32)
+        d_phi = np.zeros(self.NF, dtype=np.float32)
+        frc = np.zeros(10, dtype=np.float64)
+        rc = self.lib.hw_ss_eval_and_precond(
+            self.ptr,
+            ef.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            pf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            xG.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            q.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            float(self.U),
+            int(1 if do_forces else 0),
+            int(1 if do_precond else 0),
+            r_eta.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            r_phi.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            d_eta.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            d_phi.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            frc.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            self.last_cut_forces.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            self.last_surf_forces.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            self.last_hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            self.last_wls_stats.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+        )
+        if rc != 0:
+            raise RuntimeError(f"hw_ss_eval_and_precond failed rc={rc}")
+        return (
+            r_eta.astype(np.float64), r_phi.astype(np.float64),
+            d_eta.astype(np.float64), d_phi.astype(np.float64),
+            frc,
+        )
+
+    def get_timing(self):
+        tm = np.empty(6, dtype=np.float64)
+        self.lib.hw_ss_get_timing(self.ptr, tm.ctypes.data_as(ctypes.POINTER(ctypes.c_double)))
+        return tm
+
+    def close(self):
+        if self.ptr:
+            self.lib.hw_ss_destroy(self.ptr)
+            self.ptr = None
+
+
+class MetalSurfaceCoupledSolver:
+    """Algorithm 10.1 6-DOF Coupled RK4 solver supporting both cut-cell and surface+WLS modes."""
+    def __init__(
+        self, lib: ctypes.CDLL,
+        x: np.ndarray, y: np.ndarray, sig: np.ndarray, h: float,
+        nu: np.ndarray, brick: dict, tris: np.ndarray,
+        mass: float, Ib: np.ndarray, dof_mode: list[int],
+        xG0: tuple[float, float, float],
+        pivot: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        q0: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0),
+        upwind: float = 1.0, rtol: float = 1e-7, radius_factor: float = 2.5,
+        max_it: int = 40, use_cross: int = 1, use_surface_wls: bool = True,
+    ):
+        self.lib = lib
+        self.Nx, self.Ny, self.Nz = len(x), len(y), len(sig)
+        self.NF = self.Nx * self.Ny
+        sx_i, sx_d1, sx_d4 = build_hstencil(x)
+        sy_i, sy_d1, sy_d4 = build_hstencil(y)
+        wsig = build_wsig(sig)
+
+        xf = np.ascontiguousarray(x, dtype=np.float32)
+        yf = np.ascontiguousarray(y, dtype=np.float32)
+        sf = np.ascontiguousarray(sig, dtype=np.float32)
+        sx_i32 = np.ascontiguousarray(sx_i, dtype=np.int32)
+        sx_1f = np.ascontiguousarray(sx_d1, dtype=np.float32)
+        sx_4f = np.ascontiguousarray(sx_d4, dtype=np.float32)
+        sy_i32 = np.ascontiguousarray(sy_i, dtype=np.int32)
+        sy_1f = np.ascontiguousarray(sy_d1, dtype=np.float32)
+        sy_4f = np.ascontiguousarray(sy_d4, dtype=np.float32)
+        wsig64 = np.ascontiguousarray(wsig, dtype=np.float64)
+        nuf = np.ascontiguousarray(nu.ravel(), dtype=np.float32)
+        pool = np.ascontiguousarray(brick["pool_f32"], dtype=np.float32)
+        slots = np.ascontiguousarray(brick["slots"], dtype=np.int32)
+        coarse = np.ascontiguousarray(brick["coarse_f32"], dtype=np.float32)
+        meta = np.ascontiguousarray(pack_brick_meta(brick, xG0), dtype=np.float64)
+        trisf = np.ascontiguousarray(tris, dtype=np.float32)
+        Ib64 = np.ascontiguousarray(Ib, dtype=np.float64).ravel()
+        piv64 = np.ascontiguousarray(pivot, dtype=np.float64)
+        dof32 = np.ascontiguousarray(dof_mode, dtype=np.int32)
+        xG64 = np.ascontiguousarray(xG0, dtype=np.float64)
+        q64 = np.ascontiguousarray(q0, dtype=np.float64)
+
+        self.ptr = lib.hw_sc_create(
+            self.Nx, self.Ny, self.Nz,
+            xf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            yf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            sf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            sx_i32.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            sx_1f.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            sx_4f.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            sy_i32.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            sy_1f.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            sy_4f.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            wsig64.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            nuf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            len(pool), pool.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            len(slots), slots.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            len(coarse), coarse.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            meta.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            len(trisf), trisf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            float(h), float(GRAV), float(RHO), float(upwind), float(rtol), float(radius_factor),
+            int(max_it), int(use_cross), 1, int(1 if use_surface_wls else 0),
+            float(mass),
+            Ib64.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            piv64.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            dof32.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            xG64.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            q64.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        )
+        if not self.ptr:
+            raise RuntimeError("hw_sc_create returned NULL")
+
+    def set_wave(self, amp: float, k: float, omega: float, beta: float, phase: float = 0.0, t_wave: float = 0.0, fade_dur: float = 0.0):
+        self.lib.hw_sc_set_wave(self.ptr, amp, k, omega, beta, phase, t_wave, fade_dur)
+
+    def superpose_wave(self, t: float = 0.0, s_frame: float = 0.0):
+        self.lib.hw_sc_superpose_wave(self.ptr, t, s_frame)
+
+    def step(self, dt: float, t0: float, U: float = 0.0, Udot: float = 0.0, s_frame: float = 0.0):
+        rc = self.lib.hw_sc_step(self.ptr, dt, t0, U, Udot, s_frame)
+        if rc != 0:
+            raise RuntimeError(f"hw_sc_step failed rc={rc}")
+
+    def get_state(self):
+        xG = np.zeros(3); q = np.zeros(4); vG = np.zeros(3); om = np.zeros(3)
+        self.lib.hw_sc_get_state(
+            self.ptr,
+            xG.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            q.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            vG.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            om.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        )
+        return xG, q, vG, om
+
+    def get_diag(self):
+        A = np.zeros(36); F0 = np.zeros(6); acc = np.zeros(6); st = np.zeros(4, dtype=np.int32)
+        self.lib.hw_sc_get_diag(
+            self.ptr,
+            A.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            F0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            acc.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            st.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+        )
+        return A.reshape(6, 6), F0, acc, st
+
+    def close(self):
+        if self.ptr:
+            self.lib.hw_sc_destroy(self.ptr)
+            self.ptr = None
+
+
+# ===========================================================================
+# Validation Tests 6.1 - 6.6
+# ===========================================================================
+def test_6_1_clipping_hydrostatics(lib: ctypes.CDLL):
+    print("\n=== Test 6.1: GPU Waterline Clipping & Exact 3-pt Gauss Hydrostatics ===")
+    x_g = np.linspace(-2.0, 2.0, 41, dtype=np.float32)
+    y_g = np.linspace(-1.0, 1.0, 21, dtype=np.float32)
+    eta_zero = np.zeros((41, 21), dtype=np.float32)
+    q_id = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    piv0 = np.zeros(3, dtype=np.float64)
+    hyd = np.zeros(9, dtype=np.float64)
+
+    a = 0.25
+    sph_tris = make_sphere_tris(a, n_theta=32, n_phi=64)
+    xG_sub = np.array([0.0, 0.0, -0.50], dtype=np.float64)
+    rc = lib.hw_surf_unit_clip_hyd(
+        len(sph_tris), 41, 21,
+        sph_tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        eta_zero.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        x_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        y_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        xG_sub.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        piv0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        q_id.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        RHO, GRAV, None, hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+    )
+    assert rc == 0
+    v_ex = 4.0 / 3.0 * math.pi * a ** 3
+    s_ex = 4.0 * math.pi * a ** 2
+    fz_ex = RHO * GRAV * v_ex
+    err_sub = abs(hyd[6] - v_ex) / v_ex
+    print(f"  Submerged sphere: V={hyd[6]:.6f} (ex {v_ex:.6f}, err={err_sub*100:.3f}%), Fz={hyd[2]:.3f} N, |Fx,M|={max(abs(hyd[0]),abs(hyd[4])):.2e}")
+    assert err_sub < 0.005 and abs(hyd[2] - fz_ex) / fz_ex < 0.005 and max(abs(hyd[0]), abs(hyd[4])) < 1e-4
+
+    # Half-submerged sphere at z = 0
+    xG_half = np.array([0.0, 0.0, 0.0], dtype=np.float64)
+    rc = lib.hw_surf_unit_clip_hyd(
+        len(sph_tris), 41, 21,
+        sph_tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        eta_zero.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        x_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        y_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        xG_half.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        piv0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        q_id.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        RHO, GRAV, None, hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+    )
+    assert rc == 0
+    err_half = abs(hyd[6] - 0.5 * v_ex) / (0.5 * v_ex)
+    print(f"  Half sphere:      V={hyd[6]:.6f} (ex {0.5*v_ex:.6f}, err={err_half*100:.3f}%), S={hyd[7]:.6f} (ex {0.5*s_ex:.6f})")
+    assert err_half < 0.005
+
+    # Floating Wigley (L=2, B=0.2, T=0.125): calm + wavy + green water
+    wig_tris = make_wigley_tris(L=2.0, B=0.2, T=0.125, F=0.125, nx=64, nz=24)
+    rc = lib.hw_surf_unit_clip_hyd(
+        len(wig_tris), 41, 21,
+        wig_tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        eta_zero.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        x_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        y_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        xG_half.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        piv0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        q_id.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        RHO, GRAV, None, hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+    )
+    assert rc == 0
+    v_wig_ex = (4.0 / 9.0) * 2.0 * 0.2 * 0.125
+    err_wig = abs(hyd[6] - v_wig_ex) / v_wig_ex
+    print(f"  Calm Wigley:      V={hyd[6]:.6f} (ex {v_wig_ex:.6f}, err={err_wig*100:.3f}%), Fz={hyd[2]:.3f} N, Fx={hyd[0]:.2e}, My={hyd[4]:.2e}, GW={hyd[8]:.0f}")
+    assert err_wig < 0.003 and abs(hyd[0]) < 1e-4 and abs(hyd[4]) < 1e-4 and hyd[8] == 0.0
+    s_wig_calm = float(hyd[7])
+
+    # Raised waterplane eta(x, y) = +0.025 (vertical wall above z=0 -> wetted area increases by 0.025 * perimeter)
+    eta_up = np.full((41, 21), 0.025, dtype=np.float32)
+    rc = lib.hw_surf_unit_clip_hyd(
+        len(wig_tris), 41, 21,
+        wig_tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        eta_up.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        x_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        y_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        xG_half.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        piv0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        q_id.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        RHO, GRAV, None, hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+    )
+    assert rc == 0
+    xs_wl = np.linspace(-1.0, 1.0, 4001)
+    dydx = -0.2 * xs_wl
+    perim_ex = float(2.0 * np.trapezoid(np.sqrt(1.0 + dydx * dydx), xs_wl))
+    ds_ex = 0.025 * perim_ex
+    ds_got = float(hyd[7]) - s_wig_calm
+    print(f"  Raised eta=+25mm: dS={ds_got:.6f} (ex {ds_ex:.6f}, err={abs(ds_got-ds_ex)/ds_ex*100:.3f}%), GW={hyd[8]:.0f}")
+    assert abs(ds_got - ds_ex) / ds_ex < 0.005 and hyd[8] == 0.0
+
+    # Spatially varying tilted waterplane eta(x, y) = 0.04 * x (exercises non-flat bilinear clipping!)
+    eta_tilt = np.broadcast_to((0.04 * x_g)[:, None], (41, 21)).astype(np.float32).copy()
+    rc = lib.hw_surf_unit_clip_hyd(
+        len(wig_tris), 41, 21,
+        wig_tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        eta_tilt.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        x_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        y_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        xG_half.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        piv0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        q_id.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        RHO, GRAV, None, hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+    )
+    print(f"  Tilted eta=0.04x: S={hyd[7]:.6f} (calm {s_wig_calm:.6f}), Fx={hyd[0]:+.4f} N, My={hyd[4]:+.4f} N*m, GW={hyd[8]:.0f}")
+    # Odd eta(x) = 0.04*x on symmetric Wigley leaves total wetted area nearly unchanged while removing
+    # aft submerged area (x < 0, z < 0), creating a clear negative pitching moment My < 0.
+    assert rc == 0 and hyd[8] == 0.0 and abs(hyd[7] - s_wig_calm) < 5e-3 and hyd[4] < -0.2
+
+    # Heaved Wigley (sink by dz = -0.025 m -> exact extra displaced volume 0.025 * A_wp)
+    xG_sink = np.array([0.0, 0.0, -0.025], dtype=np.float64)
+    rc = lib.hw_surf_unit_clip_hyd(
+        len(wig_tris), 41, 21,
+        wig_tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        eta_zero.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        x_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        y_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        xG_sink.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        piv0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        q_id.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        RHO, GRAV, None, hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+    )
+    assert rc == 0
+    v_sink_ex = v_wig_ex + 0.025 * (2.0 / 3.0) * 2.0 * 0.2
+    err_sink = abs(hyd[6] - v_sink_ex) / v_sink_ex
+    print(f"  Heaved Wigley:    V={hyd[6]:.6f} (ex {v_sink_ex:.6f}, err={err_sink*100:.3f}%), Fz={hyd[2]:.3f} N, GW={hyd[8]:.0f}")
+    assert err_sink < 0.003 and hyd[8] == 0.0
+
+    # Green water check (submerged deck)
+    xG_gw = np.array([0.0, 0.0, -0.15], dtype=np.float64)
+    rc = lib.hw_surf_unit_clip_hyd(
+        len(wig_tris), 41, 21,
+        wig_tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        eta_zero.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        x_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        y_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        xG_gw.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        piv0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        q_id.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        RHO, GRAV, None, hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+    )
+    assert rc == 0 and hyd[8] > 0
+    print(f"  Green water test: GW sub-tris = {hyd[8]:.0f} (> 0 PASS)")
+    print("  -> Test 6.1 PASSED")
+
+
+def test_6_2_harmonic_wls_exactness(lib: ctypes.CDLL):
+    print("\n=== Test 6.2: Degree-3 Harmonic WLS Exactness on Stretched Curved 3D Grid (Metal df64) ===")
+    xg = np.concatenate([-np.geomspace(1.2, 0.55, 8)[:-1], np.linspace(-0.5, 0.5, 21), np.geomspace(0.55, 1.2, 8)[1:]])
+    yg = np.concatenate([-np.geomspace(0.8, 0.40, 6)[:-1], np.linspace(-0.35, 0.35, 15), np.geomspace(0.40, 0.8, 6)[1:]])
+    nz = 21
+    nx, ny = len(xg), len(yg)
+    h_depth = 1.0
+    sig = sigma_nodes_stretched(nz, 1.05)
+
+    XX, YY = np.meshgrid(xg, yg, indexing="ij")
+    eta_2d = 0.03 * np.cos(2.5 * XX) * np.cos(1.8 * YY)
+
+    def harm_phi_grad_hess(x, y, z):
+        phi = (0.4 + 0.7*x - 0.5*y + 0.3*z
+               + 0.6*x*y - 0.4*y*z + 0.5*z*x
+               + 0.35*(x*x - y*y) - 0.25*(y*y - z*z)
+               + 0.3*x*y*z + 0.15*(x**3 - 3*x*y*y)
+               + 0.12*z*(2*z*z - 3*x*x - 3*y*y))
+        gx = 0.7 + 0.6*y + 0.5*z + 0.7*x + 0.3*y*z + 0.15*(3*x*x - 3*y*y) - 0.72*x*z
+        gy = -0.5 + 0.6*x - 0.4*z - 1.2*y + 0.3*x*z - 0.9*x*y - 0.72*y*z
+        gz = 0.3 - 0.4*y + 0.5*x + 0.5*z + 0.3*x*y + 0.12*(6*z*z - 3*x*x - 3*y*y)
+        H = np.array([
+            [0.7 + 0.9*x - 0.72*z, 0.6 - 0.9*y + 0.3*z, 0.5 + 0.3*y - 0.72*x],
+            [0.6 - 0.9*y + 0.3*z, -1.2 - 0.9*x - 0.72*z, -0.4 + 0.3*x - 0.72*y],
+            [0.5 + 0.3*y - 0.72*x, -0.4 + 0.3*x - 0.72*y, 0.5 + 1.44*z],
+        ])
+        return phi, np.array([gx, gy, gz]), H
+
+    a_wls = 0.20
+    xc_wls = np.array([0.0, 0.0, -0.35])
+    phi_3d = np.zeros((nx, ny, nz), dtype=np.float32)
+    phiS_2d = np.zeros((nx, ny), dtype=np.float32)
+    cut_data = np.zeros((nx, ny, nz, 20), dtype=np.float32)
+    for i in range(nx):
+        for j in range(ny):
+            eij = eta_2d[i, j]
+            phiS_2d[i, j] = harm_phi_grad_hess(xg[i], yg[j], eij)[0]
+            for k in range(nz):
+                pz = -h_depth + (sig[k] + 1.0) * (eij + h_depth)
+                sdf = math.sqrt((xg[i] - xc_wls[0])**2 + (yg[j] - xc_wls[1])**2 + (pz - xc_wls[2])**2) - a_wls
+                cut_data[i, j, k, 10] = sdf
+                if k < nz - 1 and sdf > 0.0:
+                    cut_data[i, j, k, 9] = 1.0
+                    phi_3d[i, j, k] = harm_phi_grad_hess(xg[i], yg[j], pz)[0]
+
+    q_tris = make_sphere_tris(a_wls, n_theta=16, n_phi=32)
+    nq = len(q_tris)
+    queries = np.zeros((nq, 8), dtype=np.float32)
+    ex_phi = np.zeros(nq); ex_grad = np.zeros((nq, 3)); ex_hn = np.zeros((nq, 3))
+    for q in range(nq):
+        c_loc = (q_tris[q, 0:3] + q_tris[q, 3:6] + q_tris[q, 6:9]) / 3.0
+        n_q = c_loc / np.linalg.norm(c_loc)
+        p_q = xc_wls + a_wls * n_q
+        pv, gv, Hv = harm_phi_grad_hess(p_q[0], p_q[1], p_q[2])
+        ex_phi[q] = pv; ex_grad[q] = gv; ex_hn[q] = Hv @ n_q
+        queries[q, 0:3] = p_q; queries[q, 3:6] = n_q
+        queries[q, 6] = float(np.dot(gv, n_q)); queries[q, 7] = 1.0
+
+    wls_out = np.zeros((nq, 8), dtype=np.float32)
+    ms_out = ctypes.c_double(0.0)
+    rc = lib.hw_surf_unit_wls(
+        nq, nx, ny, nz,
+        queries.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        phi_3d.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        cut_data.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        eta_2d.astype(np.float32).ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        phiS_2d.astype(np.float32).ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        xg.astype(np.float32).ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        yg.astype(np.float32).ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        sig.astype(np.float32).ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        h_depth, 2.5,
+        wls_out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        ctypes.byref(ms_out),
+    )
+    assert rc == 0
+    n_ok = int(np.sum(wls_out[:, 7].view(np.int32) == 1))
+    phi_err = float(np.max(np.abs(wls_out[:, 0] - ex_phi)))
+    grad_err = float(np.max(np.linalg.norm(wls_out[:, 1:4] - ex_grad, axis=1)))
+    hn_err = float(np.max(np.linalg.norm(wls_out[:, 4:7] - ex_hn, axis=1)))
+    print(f"  NQ={nq}, ok={n_ok}/{nq}, Metal df64 time={ms_out.value:.2f} ms")
+    print(f"  max err: phi={phi_err:.3e}, grad={grad_err:.3e}, H*n={hn_err:.3e}")
+    assert n_ok == nq and phi_err < 1e-6 and grad_err < 1e-5 and hn_err < 1e-4
+    print("  -> Test 6.2 PASSED")
+
+
+def test_6_3_sphere_added_mass_and_release(lib: ctypes.CDLL):
+    print("\n=== Test 6.3: Submerged Sphere Added Mass A33 & Coupled Release (Cut-Cell vs Surface+WLS) ===")
+    from validate_hullwave_m1 import A_RAD
+    a = A_RAD
+    zc = -1.20
+    h = 2.50
+    x = stretched_nodes(-2.5, 2.5, 0.035, core=(-0.35, 0.35), ratio=1.12)
+    y = stretched_nodes(-2.5, 2.5, 0.035, core=(-0.35, 0.35), ratio=1.12)
+    sig = sigma_nodes_stretched(49, 1.04)
+    nu = np.zeros((len(x), len(y)), dtype=np.float64)
+    brick = bake_sphere_brick()
+    sph_tris = make_sphere_tris(a, n_theta=24, n_phi=48)
+
+    V_ex = (4.0 / 3.0) * math.pi * a ** 3
+    A33_ex = 0.5 * RHO * V_ex  # infinite-fluid analytic added mass = (2/3)*pi*rho*a^3
+    mass = 0.2 * RHO * V_ex    # light rising sphere (M/rho*V = 0.2 -> strong added-mass coupling!)
+    Ib = np.eye(3) * (0.4 * mass * a * a)
+    a3_ex = (RHO * V_ex - mass) * GRAV / (mass + A33_ex)
+
+    res = {}
+    for label, use_sw in (("cutcell", False), ("surface_wls", True)):
+        sim = MetalSurfaceCoupledSolver(
+            lib, x, y, sig, h, nu, brick, sph_tris,
+            mass=mass, Ib=Ib, dof_mode=[1, 1, 0, 1, 1, 1],
+            xG0=(0.0, 0.0, zc), use_surface_wls=use_sw,
+        )
+        for k in range(4):
+            sim.step(0.01, k * 0.01)
+        A, F0, acc, st = sim.get_diag()
+        sim.close()
+        err_A33 = abs(A[2, 2] - A33_ex) / A33_ex * 100.0
+        err_a3 = abs(acc[2] - a3_ex) / a3_ex * 100.0
+        res[label] = (A[2, 2], err_A33, F0[2], acc[2], err_a3, st)
+        print(f"  [{label:11s}] A33={A[2,2]:7.3f} kg (ex {A33_ex:7.3f}, err={err_A33:5.2f}%)  "
+              f"F0_z={F0[2]:7.3f} N (ex {RHO*GRAV*V_ex:7.3f})  "
+              f"a_z={acc[2]:6.3f} m/s^2 (ex {a3_ex:6.3f}, err={err_a3:5.2f}%)  "
+              f"wls_surf={st[1]}/{st[0]} wls_hull={st[3]}/{st[2]}")
+
+    assert res["surface_wls"][1] < 5.0, f"Surface A33 error too large: {res['surface_wls'][1]:.2f}%"
+    assert res["surface_wls"][4] < 5.0, f"Surface a3 error too large: {res['surface_wls'][4]:.2f}%"
+    assert res["surface_wls"][5][1] == res["surface_wls"][5][0] and res["surface_wls"][5][0] > 0
+    print("  -> Test 6.3 PASSED")
+
+
+def test_6_4_wigley_steady_kajitani(lib: ctypes.CDLL, full: bool = False):
+    print("\n=== Test 6.4: Kajitani (1983) Wigley Steady Wave Drag (Cut-Cell vs Clipped-Surface + WLS) ===")
+    L, B, T = 2.0, 0.2, 0.125
+    S0 = wigley_wetted_area(L, B, T)
+    V_ex = (4.0 / 9.0) * L * B * T
+    A_wp = (2.0 / 3.0) * L * B
+    I_L = (1.0 / 30.0) * B * L ** 3
+
+    brick = bake_wigley_brick(L=L, B=B, T=T, fine_spacing=0.005)
+    wig_tris = make_wigley_tris(L=L, B=B, T=T, F=0.125, nx=48, nz=16)
+
+    # Kajitani (1983) separated wave-resistance reference Cnorm_ref_e3 (10^3 * Cw)
+    kaj_all = [
+        (0.250, 1.03),
+        (0.267, 1.12),
+        (0.289, 1.47),
+        (0.316, 1.75),
+        (0.354, 1.72),
+        (0.408, 2.69),
+    ]
+    speeds = kaj_all if full else [(0.250, 1.03), (0.316, 1.75), (0.408, 2.69)]
+
+    x, y, sig, h = build_wigley_grid_face_aligned(0.04)
+    nu = relaxation_coeff(x, y, nu_max=4.0, xmin=1.2, xmax=1.2, ymin=1.2, ymax=1.2)
+
+    print(f"  Grid: 40 mm face-aligned core ({len(x)}x{len(y)}x{len(sig)}={len(x)*len(y)*len(sig)//1000}k nodes), Wigley tris={len(wig_tris)}")
+    print(f"  {'Fn':>5s}  {'Tank':>6s}  {'CC_Cw':>6s}  {'SW_Cw':>6s}  {'CC_h/s':>13s}  {'SW_h/s':>13s}  {'WLS ok':>9s}  {'it':>2s}  {'t_s':>4s}")
+    cut_cws, surf_cws, ref_cws = [], [], []
+    for fn, cw_ref in speeds:
+        U = fn * math.sqrt(GRAV * L)
+        sol = MetalSurfaceSteadySolver(
+            lib, x, y, sig, h, nu, brick, wig_tris, U=U,
+            use_surface_forces=True,
+        )
+        t0 = time.perf_counter()
+        res = solve_steady_anderson(sol, free_heave_pitch=False, maxiter=35, tol=2e-5, rtol=3e-3)
+        dt_s = time.perf_counter() - t0
+        q_dyn = 0.5 * RHO * U * U * S0
+        cw_cut = (-sol.last_cut_forces[0] / q_dyn) * 1e3
+        cw_srf = (-sol.last_surf_forces[0] / q_dyn) * 1e3
+        cch = (-sol.last_cut_forces[6] / q_dyn) * 1e3
+        ccs = (-sol.last_cut_forces[7] / q_dyn) * 1e3
+        swh = (-sol.last_surf_forces[6] / q_dyn) * 1e3
+        sws = (-sol.last_surf_forces[7] / q_dyn) * 1e3
+        n_wet, n_ok = int(sol.last_wls_stats[0]), int(sol.last_wls_stats[1])
+        sol.close()
+        cut_cws.append(cw_cut); surf_cws.append(cw_srf); ref_cws.append(cw_ref)
+        print(f"  {fn:5.3f}  {cw_ref:6.2f}  {cw_cut:6.3f}  {cw_srf:6.3f}  {cch:+6.2f}/{ccs:+6.2f}  {swh:+6.2f}/{sws:+6.2f}  {n_ok:4d}/{n_wet:<4d}  {res['iters']:2d}  {dt_s:4.1f}")
+        assert res["converged"], f"Fn={fn} did not converge (rms={res['rms']:.2e})"
+        assert n_wet > 0 and n_ok >= 0.98 * n_wet, f"Too many WLS failures at Fn={fn}: {n_ok}/{n_wet}"
+
+    # Free heave + pitch equilibrium at Fn = 0.30 comparing Cut-Cell vs Surface+WLS!
+    U30 = 0.30 * math.sqrt(GRAV * L)
+    zG0 = -0.02
+    print("\n  Free heave + pitch equilibrium (Fn = 0.30, 40 mm):")
+    free_res = {}
+    for label, use_sf in (("cutcell", False), ("surface_wls", True)):
+        sol = MetalSurfaceSteadySolver(
+            lib, x, y, sig, h, nu, brick, wig_tris, U=U30,
+            xG0=(0.0, 0.0, zG0), pivot=(0.0, 0.0, zG0),
+            use_surface_forces=use_sf,
+        )
+        res = solve_steady_anderson(
+            sol, free_heave_pitch=True, mass=RHO * V_ex, A_wp=A_wp, I_L=I_L,
+            maxiter=35, tol=2e-5, rtol=3e-3,
+        )
+        q_dyn = 0.5 * RHO * U30 * U30 * S0
+        cw = (-res["forces"][0] / q_dyn) * 1e3
+        z_mm = res["z"] * 1e3
+        th_deg = math.degrees(res["pitch"])
+        n_wet, n_ok = int(sol.last_wls_stats[0]), int(sol.last_wls_stats[1])
+        sol.close()
+        free_res[label] = (cw, z_mm, th_deg, res["converged"])
+        print(f"    [{label:11s}] conv={res['converged']} it={res['iters']:2d}  "
+              f"1e3*Cw={cw:.3f}  sinkage={z_mm:+.2f} mm  trim={th_deg:+.3f} deg  (WLS {n_ok}/{n_wet})")
+    assert free_res["surface_wls"][3], "Free heave+pitch steady solve did not converge with surface+WLS!"
+    assert -15.0 < free_res["surface_wls"][1] < -1.0, f"Unexpected sinkage {free_res['surface_wls'][1]:.2f} mm"
+    print("  -> Test 6.4 PASSED")
+
+
+def test_6_5_wigley_iv_seakeeping_raos(lib: ctypes.CDLL, full: bool = False):
+    print("\n=== Test 6.5: Wigley IV Head-Wave Seakeeping RAOs (Cut-Cell vs Surface+WLS vs HullWave) ===")
+    L, B, T, h = 3.0, 0.6, 0.1875, 0.55
+    V_ex = (4.0 / 9.0) * L * B * T
+    mass = RHO * V_ex
+    k_yy = 0.25 * L
+    Ib = np.diag([mass * (0.3 * B) ** 2, mass * k_yy * k_yy, mass * k_yy * k_yy])
+    Fn = 0.20
+    U = Fn * math.sqrt(GRAV * L)
+
+    # HullWave Wigley IV (L=3m, B=0.6m, T=0.1875m, h=0.55m, Fr=0.20) reference RAOs
+    hw_ref = {
+        1.00: (0.85, 1.01),
+        1.25: (0.68, 1.16),
+        1.50: (0.71, 1.04),
+    }
+    lam_list = [1.00, 1.25, 1.50] if full else [1.25]
+
+    brick = bake_wigley_brick(L=L, B=B, T=T, F=0.25, fine_spacing=0.006)
+    wig_tris = make_wigley_tris(L=L, B=B, T=T, F=0.25, nx=48, nz=16)
+
+    for lam_L in lam_list:
+        lam = lam_L * L
+        k_w = 2.0 * math.pi / lam
+        om0 = math.sqrt(GRAV * k_w * math.tanh(k_w * h))
+        om_e = om0 + k_w * U
+        T_e = 2.0 * math.pi / om_e
+        amp = 0.02
+
+        x = stretched_nodes(-7.0, 6.5, 0.065, core=(-2.0, 2.0), ratio=1.10)
+        y = stretched_nodes(-3.0, 3.0, 0.065, core=(-0.65, 0.65), ratio=1.10)
+        sig = sigma_nodes_stretched(15, 1.06)
+        nu = relaxation_coeff(x, y, nu_max=10.0, xmin=4.0, xmax=4.0, ymin=1.8, ymax=1.8)
+
+        dt = min(0.018, T_e / 48.0)
+        n_steps = int(round(6.0 * T_e / dt))
+        ref_h, ref_p = hw_ref[lam_L]
+        print(f"  lambda/L = {lam_L:.2f} (T_e = {T_e:.3f} s, {n_steps} steps, HW ref: z/A={ref_h:.2f}, th/kA={ref_p:.2f}):")
+
+        for label, use_sw in (("cutcell", False), ("surface_wls", True)):
+            sim = MetalSurfaceCoupledSolver(
+                lib, x, y, sig, h, nu, brick, wig_tris,
+                mass=mass, Ib=Ib, dof_mode=[1, 1, 0, 1, 0, 1],
+                xG0=(0.0, 0.0, 0.0), use_surface_wls=use_sw,
+            )
+            sim.set_wave(amp=amp, k=k_w, omega=om0, beta=math.pi, phase=0.0, t_wave=0.0, fade_dur=1.0 * T_e)
+            sim.superpose_wave(0.0, 0.0)
+
+            zs, ths, ts = [], [], []
+            t_start = time.perf_counter()
+            for step in range(n_steps):
+                t_now = step * dt
+                sim.step(dt, t_now, U=U, Udot=0.0, s_frame=U * t_now)
+                xG, q, _, _ = sim.get_state()
+                pitch = 2.0 * math.atan2(q[2], q[0])
+                ts.append((step + 1) * dt); zs.append(xG[2]); ths.append(pitch)
+            elapsed = time.perf_counter() - t_start
+            _, _, _, st = sim.get_diag()
+            sim.close()
+
+            ts_a = np.array(ts); zs_a = np.array(zs); ths_a = np.array(ths)
+            mask = ts_a >= (ts_a[-1] - 2.0 * T_e)
+            M = np.column_stack([np.ones(np.sum(mask)), np.cos(om_e * ts_a[mask]), np.sin(om_e * ts_a[mask])])
+            cz, *_ = np.linalg.lstsq(M, zs_a[mask], rcond=None)
+            ct, *_ = np.linalg.lstsq(M, ths_a[mask], rcond=None)
+            rao_h = math.hypot(cz[1], cz[2]) / amp
+            rao_p = math.hypot(ct[1], ct[2]) / (k_w * amp)
+            print(f"    [{label:11s}] z/A={rao_h:.3f} (HW {ref_h:.2f}), th/kA={rao_p:.3f} (HW {ref_p:.2f}), "
+                  f"mean_z={cz[0]*1e3:+.2f}mm, {elapsed:.1f}s ({elapsed/n_steps*1e3:.1f} ms/step, WLS {st[1]}/{st[0]})")
+            if use_sw:
+                assert 0.35 < rao_h < 1.6 and 0.5 < rao_p < 1.7, f"Unphysical RAO: {rao_h}, {rao_p}"
+    print("  -> Test 6.5 PASSED")
+
+
+def test_6_6_dtmb5415_cad(lib: ctypes.CDLL):
+    print("\n=== Test 6.6: DTMB 5415 Real CAD Hull (Lpp=5.719m, Fn=0.28 & 0.41) ===")
+    import bake_cad_bricks as bcb
+    from hull_sdf_baker import OffsetHull, bake_two_level_brick
+
+    spec = bcb.HULLS["dtmb5415"]
+    cad_path, _ = bcb.fetch_cad("dtmb5415", spec)
+    T_raw = bcb.tessellate(cad_path, spec["sew_tol"], spec["deflection"])
+    T_body = bcb.to_body_frame(T_raw, spec)
+    h_tbl = 0.016
+    x_lo, x_hi = float(T_body[..., 0].min()), float(T_body[..., 0].max())
+    z_lo, z_hi = float(T_body[..., 2].min()), float(T_body[..., 2].max())
+    xs = np.linspace(x_lo, x_hi, max(16, int(round((x_hi - x_lo) / h_tbl))) + 1)
+    zs = np.linspace(z_lo, z_hi, max(16, int(round((z_hi - z_lo) / h_tbl))) + 1)
+    hb = bcb.sample_half_breadth(T_body, xs, zs)
+    hb, n_holes = bcb.fill_holes(hb)
+    # Flip X to HullWave convention (bow at +Lpp/2, stern/transom at -Lpp/2, forward speed +U)
+    Lpp = spec["ref"]["lpp_m"]
+    x_mid = 0.5 * (xs[0] + xs[-1])
+    xs_hw = (x_mid - xs)[::-1].copy()
+    hb_hw = hb[::-1, :].copy()
+    hull = OffsetHull(xs_hw, zs, hb_hw)
+    print(f"  DTMB 5415 tessellated (HullWave +X bow): x=[{xs_hw[0]:.3f}, {xs_hw[-1]:.3f}] m, z=[{zs[0]:.3f}, {zs[-1]:.3f}] m, holes={n_holes}")
+
+    tris = make_offset_hull_tris(xs_hw, zs, hb_hw, x_shift=0.0, stride_x=4, stride_z=2)
+    print(f"  Built watertight DTMB 5415 surface mesh: {len(tris)} triangles")
+
+    # 1. Exact GPU Hydrostatics check vs Olivieri et al. (2001) IIHR Report 421: V=0.554 m^3, S=4.861 m^2
+    x_h = np.linspace(-4.0, 4.0, 41, dtype=np.float32)
+    y_h = np.linspace(-1.0, 1.0, 21, dtype=np.float32)
+    eta0 = np.zeros((41, 21), dtype=np.float32)
+    xG0 = np.zeros(3, dtype=np.float64); piv0 = np.zeros(3, dtype=np.float64)
+    q_id = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    hyd = np.zeros(9, dtype=np.float64)
+    rc = lib.hw_surf_unit_clip_hyd(
+        len(tris), 41, 21,
+        tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        eta0.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        x_h.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        y_h.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        xG0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        piv0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        q_id.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        RHO, GRAV, None, hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+    )
+    assert rc == 0
+    V_ref, S_ref = 0.554, 4.861
+    v_err_pct = (hyd[6] - V_ref) / V_ref * 100.0
+    print(f"  DTMB 5415 Hydrostatics: V={hyd[6]:.4f} m^3 (IIHR ref {V_ref:.3f}, err={v_err_pct:+.2f}%), "
+          f"S={hyd[7]:.4f} m^2 (IIHR ref {S_ref:.3f}, err={(hyd[7]-S_ref)/S_ref*100:+.2f}%), "
+          f"Fx_calm={hyd[0]:.2e} N")
+    assert abs(v_err_pct) < 2.0 and abs(hyd[0]) < 1e-2, f"DTMB 5415 hydrostatics check failed: V_err={v_err_pct:.2f}%, Fx={hyd[0]:.2e}"
+
+    # 2. Bake two-level SDF brick for DTMB 5415 & run steady wave drag at Fn = 0.28 and 0.41!
+    t_b0 = time.perf_counter()
+    brick = bake_two_level_brick(hull, h=0.025, coarse_factor=4)
+    print(f"  Baked DTMB 5415 two-level SDF brick in {time.perf_counter() - t_b0:.1f}s")
+
+    # Face-aligned y grid & refined vertical draft resolution
+    dx = 0.02 * Lpp
+    x = stretched_nodes(-2.2 * Lpp, 1.3 * Lpp, dx, core=(-1.3 * Lpp, 0.65 * Lpp), ratio=1.08)
+    dy = 0.016 * Lpp
+    nh = int(round(0.25 * Lpp / dy))
+    yc = (np.arange(-nh, nh) + 0.5) * dy
+    l_y, c_y, st_y = [], float(yc[0]), dy * 1.08
+    while c_y - st_y > -1.2 * Lpp + 0.5 * st_y:
+        c_y -= st_y; l_y.append(c_y); st_y *= 1.08
+    l_y.append(-1.2 * Lpp); l_y.reverse()
+    r_y, c_y, st_y = [], float(yc[-1]), dy * 1.08
+    while c_y + st_y < 1.2 * Lpp - 0.5 * st_y:
+        c_y += st_y; r_y.append(c_y); st_y *= 1.08
+    r_y.append(1.2 * Lpp)
+    y = np.concatenate([l_y, yc, r_y])
+    h_d = 0.35 * Lpp
+    sig = sigma_nodes_stretched(21, 1.08)
+    nu_sp = relaxation_coeff(x, y, nu_max=4.0, xmin=0.6 * Lpp, xmax=0.5 * Lpp, ymin=0.45 * Lpp, ymax=0.45 * Lpp)
+
+    # Olivieri et al. (2001) EFD Ct*1e3 (4.23 at Fn=0.28, 6.48 at Fn=0.41) & ITTC-57 Cf*1e3
+    nu_water = 1.004e-6
+    for fn, ct_efd in ((0.28, 4.23), (0.41, 6.48)):
+        U = fn * math.sqrt(GRAV * Lpp)
+        Re = U * Lpp / nu_water
+        cf_ittc = 0.075 / (math.log10(Re) - 2.0) ** 2 * 1e3
+        cr_efd = ct_efd - cf_ittc
+
+        sol = MetalSurfaceSteadySolver(
+            lib, x, y, sig, h_d, nu_sp, brick, tris, U=U, use_surface_forces=True,
+        )
+        t0 = time.perf_counter()
+        res = solve_steady_anderson(sol, free_heave_pitch=False, maxiter=35, mixing=0.5, tol=2e-5, rtol=3e-3)
+        dt_s = time.perf_counter() - t0
+        q_dyn = 0.5 * RHO * U * U * S_ref
+        cw_cut = (-sol.last_cut_forces[0] / q_dyn) * 1e3
+        cw_srf = (-sol.last_surf_forces[0] / q_dyn) * 1e3
+        n_wet, n_ok = int(sol.last_wls_stats[0]), int(sol.last_wls_stats[1])
+        sol.close()
+        print(f"  DTMB 5415 Fn={fn:.2f}: EFD Cr~{cr_efd:.2f} (Ct={ct_efd:.2f}, Cf={cf_ittc:.2f}) | "
+              f"Cut-Cell Cw={cw_cut:.3f} | Surf+WLS Cw={cw_srf:.3f} (wet-transom inviscid) | "
+              f"rms={res['rms0']:.2e}->{res['rms']:.2e} WLS={n_ok}/{n_wet} ({dt_s:.1f}s)")
+        assert n_wet > 0 and n_ok == n_wet, f"DTMB 5415 WLS failure: {n_ok}/{n_wet}"
+    print("  -> Test 6.6 PASSED")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Milestone 6 Surface Quadrature + Harmonic WLS Validation")
+    ap.add_argument("--full", action="store_true", help="Run all 6 Kajitani speeds + 3 Wigley IV RAO wavelengths")
+    ap.add_argument("--cad", action="store_true", help="Run DTMB 5415 real CAD benchmark (requires cached IGES + DRAWEXE)")
+    ap.add_argument("--tests", default="1,2,3,4,5", help="Comma-separated test numbers to run (e.g. 4,5,6)")
+    ap.add_argument("--build-dir", default="/tmp/hw_surface_metal_build")
+    args = ap.parse_args()
+
+    lam_bin = find_lam_bin()
+    lib = build_metal_surface_lib(lam_bin, args.build_dir)
+    sel = set(args.tests.split(","))
+
+    if "1" in sel:
+        test_6_1_clipping_hydrostatics(lib)
+    if "2" in sel:
+        test_6_2_harmonic_wls_exactness(lib)
+    if "3" in sel:
+        test_6_3_sphere_added_mass_and_release(lib)
+    if "4" in sel:
+        test_6_4_wigley_steady_kajitani(lib, full=args.full)
+    if "5" in sel:
+        test_6_5_wigley_iv_seakeeping_raos(lib, full=args.full)
+    if args.cad or "6" in sel:
+        test_6_6_dtmb5415_cad(lib)
+    print("\nALL MILESTONE 6 SURFACE + WLS VALIDATION TESTS PASSED!")
+
+
+if __name__ == "__main__":
+    main()

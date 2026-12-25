@@ -1,0 +1,1978 @@
+// Typed `.lay` Milestone 6 (Issue #87) — Hybrid Static Surface Quadrature, Branchless GPU
+// Waterline Clipping, and Fixed-Window 15x15 Normal-Frame Degree-3 Harmonic WLS (`lam_hullwave`).
+//
+// Pairs zero-copy with `lam_hullwave/hullwave.lay`, `hullwave_rk4.lay`, `hullwave_coupled.lay`,
+// and `hullwave_steady.lay` to bring HullWave's exact waterline-clipped triangle integration
+// (`src/geometry/clip.jl`, `src/ibm/acceleration.jl`) and 2nd-order degree-3 harmonic WLS
+// (`src/ibm/wls.jl`) 100% GPU-resident on Metal (with F64 / Metal `df64` WLS linear algebra):
+//   1. `hw_surf_clip_{f32,f64}`         : Branchless 2-pass Sutherland-Hodgman waterline clipping
+//                                         of pre-refined body-frame triangles against `z = eta(x,y)`
+//                                         (`NT` body triangles -> `2*NT` wetted sub-triangles + green-water flag)
+//   2. `hw_surf_hydrostatics_{f32,f64}` : Machine-precision 3-pt Gauss hydrostatics (volume, wetted
+//                                         area, buoyancy wrench, and green-water count)
+//   3. `hw_wls_eval_{f32,f64}`          : Single-dispatch GPU 7x7x7 fixed-window normal-frame degree-3
+//                                         harmonic WLS (83-moment Gram compression + Crout LDL^T in F64/`df64`)
+//                                         returning exact `(phi, grad phi, H * nB, ok)` at any query set
+//   4. `hw_surf_forces_{f32,f64}`       : Exact clipped-surface 3-pt Gauss hydrostatics + 2nd-order
+//                                         WLS Bernoulli steady pressure + trilinear `psi0` unsteady pressure
+//   5. `hw_surf_modal_wrench_{f32,f64}` : Exact clipped-surface added-mass column `A_{:,j} = -rho int psi_j N dS`
+//   6. `hw_wls_psi0_rhs_{f32,f64}`      : 2nd-order harmonic WLS m-term acceleration-potential `psi0` RHS
+package hydro.hullwave_surface
+
+import stdlib.core.*
+import stdlib.vec.*
+
+// Exact binary layout match to `hydro.hullwave.HwCutCellData[T]` (20 scalars, zero-copy).
+case class HwCutCellData[T: Float](
+  cx:     Complex[T],
+  cy:     Complex[T],
+  cz:     Complex[T],
+  cXs:    T,
+  cYs:    T,
+  dex:    T,
+  act:    T,
+  phiSdf: T,
+  hullS:  Vec3[T],
+  hullXB: Vec3[T],
+  hullNB: Vec3[T],
+)
+
+// Exact binary layout match to `hydro.hullwave_rk4.HwForceBreakdown[T]` (10 scalars, zero-copy).
+case class HwForceBreakdown[T: Float](
+  force:      Vec3[T],
+  moment:     Vec3[T],
+  fxHydro:    T,
+  fxSteady:   T,
+  fxUnsteady: T,
+  fzHydro:    T,
+)
+
+// Exact binary layout match to `hydro.hullwave_coupled.HwWrench[T]` (6 scalars, zero-copy).
+case class HwWrench[T: Float](
+  force:  Vec3[T],
+  moment: Vec3[T],
+)
+
+// Static pre-refined body-frame surface triangle (13 scalars; baked once per rigid hull).
+case class HwSurfTri[T: Float](
+  v0:     Vec3[T],  // Body-frame vertex 0
+  v1:     Vec3[T],  // Body-frame vertex 1
+  v2:     Vec3[T],  // Body-frame vertex 2
+  nBody:  Vec3[T],  // Unit outward normal (into fluid) in body frame
+  isDeck: I32,      // 1 if deck face (green-water detection), 0 otherwise
+)
+
+// World-frame wetted sub-triangle emitted by branchless GPU Sutherland-Hodgman clipping (17 scalars).
+case class HwWetTri[T: Float](
+  p0:    Vec3[T],
+  p1:    Vec3[T],
+  p2:    Vec3[T],
+  n:     Vec3[T],   // Unit outward normal (into fluid) in world frame
+  xc:    Vec3[T],   // Centroid (p0 + p1 + p2) / 3
+  area:  T,         // Triangle area (0.0 for dry / unused sub-slot)
+  green: T,         // 1.0 if wetted deck triangle, else 0.0
+)
+
+// Exact hydrostatics summary from clipped wetted triangles (9 scalars).
+case class HwHydrostatics[T: Float](
+  force:      Vec3[T],  // Hydrostatic force (Fx, Fy, Fz) [N]
+  moment:     Vec3[T],  // Hydrostatic moment about xG (Mx, My, Mz) [N*m]
+  volume:     T,        // Displaced wetted volume (+int_S_wet z n_z dS) [m^3]
+  wettedArea: T,        // Wetted surface area [m^2]
+  greenWater: T,        // Count of wetted deck sub-triangles (> 0 means green water)
+)
+
+// Output of GPU degree-3 harmonic WLS evaluation at one surface query point (8 scalars).
+case class HwWlsResult[T: Float](
+  phiVal:  T,        // Fitted potential phi(x_B)
+  gradPhi: Vec3[T],  // 2nd-order accurate gradient grad phi(x_B) satisfying grad phi . nB == gB
+  hessN:   Vec3[T],  // 2nd-order accurate H(x_B) * nB (for HullWave eq. 8.6 m-terms)
+  ok:      I32,      // 1 if WLS solve succeeded & well-conditioned, 0 if fell back to gB * nB
+)
+
+// Single-buffer WLS query input (8 scalars; produced zero-copy on GPU by `hw_surf_wls_queries_*`
+// or `hw_cutcell_wls_queries_*` and consumed directly by `hw_wls_eval_*`).
+case class HwWlsQuery[T: Float](
+  pos:    Vec3[T],   // Surface query point x_B in world frame
+  norm:   Vec3[T],   // Unit outward normal n_B (into fluid) in world frame
+  gn:     T,         // Exact Neumann BC dphi/dn = V . n_B at x_B
+  active: T,         // > 0.0 to evaluate, <= 0.0 to skip
+)
+
+// Internal clipped-triangle work item (computed once per body triangle in Pass 1 of `hwSurfClipCore`).
+case class HwClipWork[T: Float](
+  p0:     Vec3[T],
+  p1:     Vec3[T],
+  p2:     Vec3[T],
+  p3:     Vec3[T],
+  nW:     Vec3[T],
+  nSub:   I32,
+  isDeck: I32,
+)
+
+// Internal 83-moment Gram + 19-moment RHS accumulator for degree-3 harmonic WLS in F64.
+// Exact rank of the 120 symmetric upper-triangle Gram entries B_i*B_j is 83 (all degree<=6
+// monomials except z^1), cutting per-node accumulation ops by 1.4x and register state by 24%.
+case class HwWlsM03(
+  m000: F64, m100: F64, m010: F64, m200: F64, m110: F64, m101: F64, m020: F64,
+  m011: F64, m002: F64, m300: F64, m210: F64, m201: F64, m120: F64, m111: F64,
+  m102: F64, m030: F64, m021: F64, m012: F64, m003: F64,
+)
+
+case class HwWlsM4(
+  m400: F64, m310: F64, m301: F64, m220: F64, m211: F64, m202: F64, m130: F64,
+  m121: F64, m112: F64, m103: F64, m040: F64, m031: F64, m022: F64, m013: F64,
+  m004: F64,
+)
+
+case class HwWlsM5(
+  m500: F64, m410: F64, m401: F64, m320: F64, m311: F64, m302: F64, m230: F64,
+  m221: F64, m212: F64, m203: F64, m140: F64, m131: F64, m122: F64, m113: F64,
+  m104: F64, m050: F64, m041: F64, m032: F64, m023: F64, m014: F64, m005: F64,
+)
+
+case class HwWlsM6(
+  m600: F64, m510: F64, m501: F64, m420: F64, m411: F64, m402: F64, m330: F64,
+  m321: F64, m312: F64, m303: F64, m240: F64, m231: F64, m222: F64, m213: F64,
+  m204: F64, m150: F64, m141: F64, m132: F64, m123: F64, m114: F64, m105: F64,
+  m060: F64, m051: F64, m042: F64, m033: F64, m024: F64, m015: F64, m006: F64,
+)
+
+case class HwWlsR03(
+  r000: F64, r100: F64, r010: F64, r200: F64, r110: F64, r101: F64, r020: F64,
+  r011: F64, r002: F64, r300: F64, r210: F64, r201: F64, r120: F64, r111: F64,
+  r102: F64, r030: F64, r021: F64, r012: F64, r003: F64,
+  cnt: I32,
+)
+
+case class HwWlsMom15(
+  m03: HwWlsM03,
+  m4:  HwWlsM4,
+  m5:  HwWlsM5,
+  m6:  HwWlsM6,
+  r03: HwWlsR03,
+)
+
+case class HwWlsSol(
+  c0: F64, c1: F64, c2: F64, c4: F64, c5: F64, c7: F64,
+  minPiv: F64, maxPiv: F64,
+)
+
+// ============================================================================
+// 0. Pure Value Helpers (Stratified: Zero `Buf` Arguments Inside Per-Thread Closures)
+// ============================================================================
+
+def hwClampI32(v: I32, lo: I32, hi: I32): I32 = {
+  if (v < lo) { lo } else if (v > hi) { hi } else { v }
+}
+
+// Smooth C1 step from 0 at t <= 0 to 1 at t >= 1 (matches HullWave `wls.jl` `_smooth01`).
+// Early-outs at 0 and 1 skip cubic polynomial evaluation on ~75% of interior stencil nodes.
+def hwSmooth01F64(t: F64): F64 = {
+  if (t <= 0.0) { 0.0 }
+  else if (t >= 1.0) { 1.0 }
+  else { t * t * (3.0 - 2.0 * t) }
+}
+
+// Orthonormal tangent basis `(e1, e2, e3 = nUnit)` in F64 from any unit normal `n` (Duff et al. 2017).
+def hwNormalBasisF64(n: Vec3[F64]): (Vec3[F64], Vec3[F64], Vec3[F64]) = {
+  val nLen = (n.x * n.x + n.y * n.y + n.z * n.z).max(1.0e-24).sqrt
+  val invLen = 1.0 / nLen
+  val e3 = Vec3(n.x * invLen, n.y * invLen, n.z * invLen)
+  val s = select(e3.z >= 0.0, 1.0, -1.0)
+  val a = -1.0 / (s + e3.z)
+  val b = e3.x * e3.y * a
+  val e1 = Vec3(1.0 + s * e3.x * e3.x * a, s * b, -s * e3.x)
+  val e2 = Vec3(b, s + e3.y * e3.y * a, -e3.y)
+  (e1, e2, e3)
+}
+
+// World-from-body rotation matrix `R` matching `sdf_brick.lam` (`x_body = pivot + R^T (x_world - xG)`).
+def hwBodyToWorldRot[T: Float](quat: Quat2x2[Complex[T]]): Mat3[Vec3[T]] = {
+  val rT = quat.toRotTranspose
+  Mat3(
+    Vec3(rT.r0.x, rT.r1.x, rT.r2.x),
+    Vec3(rT.r0.y, rT.r1.y, rT.r2.y),
+    Vec3(rT.r0.z, rT.r1.z, rT.r2.z),
+  )
+}
+
+def hwZeroWlsMom15(): HwWlsMom15 = {
+  val z = 0.0
+  HwWlsMom15(
+    HwWlsM03(z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z),
+    HwWlsM4(z, z, z, z, z, z, z, z, z, z, z, z, z, z, z),
+    HwWlsM5(z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z),
+    HwWlsM6(z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z),
+    HwWlsR03(z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, 0),
+  )
+}
+
+// Monomorphic F64 degree-6 monomial-moment + degree-3 RHS accumulator (83 + 19 moments).
+def hwAccumWlsNode(
+  acc: HwWlsMom15, w: F64, xp: F64, yp: F64, zp: F64, rhsVal: F64,
+): HwWlsMom15 = {
+  val w000 = w
+  val w100 = w * xp
+  val w010 = w * yp
+  val w001 = w * zp
+  val w200 = w100 * xp
+  val w110 = w010 * xp
+  val w101 = w001 * xp
+  val w020 = w010 * yp
+  val w011 = w001 * yp
+  val w002 = w001 * zp
+  val w300 = w200 * xp
+  val w210 = w110 * xp
+  val w201 = w101 * xp
+  val w120 = w020 * xp
+  val w111 = w011 * xp
+  val w102 = w002 * xp
+  val w030 = w020 * yp
+  val w021 = w011 * yp
+  val w012 = w002 * yp
+  val w003 = w002 * zp
+  val w400 = w300 * xp
+  val w310 = w210 * xp
+  val w301 = w201 * xp
+  val w220 = w120 * xp
+  val w211 = w111 * xp
+  val w202 = w102 * xp
+  val w130 = w030 * xp
+  val w121 = w021 * xp
+  val w112 = w012 * xp
+  val w103 = w003 * xp
+  val w040 = w030 * yp
+  val w031 = w021 * yp
+  val w022 = w012 * yp
+  val w013 = w003 * yp
+  val w004 = w003 * zp
+  val w500 = w400 * xp
+  val w410 = w310 * xp
+  val w401 = w301 * xp
+  val w320 = w220 * xp
+  val w311 = w211 * xp
+  val w302 = w202 * xp
+  val w230 = w130 * xp
+  val w221 = w121 * xp
+  val w212 = w112 * xp
+  val w203 = w103 * xp
+  val w140 = w040 * xp
+  val w131 = w031 * xp
+  val w122 = w022 * xp
+  val w113 = w013 * xp
+  val w104 = w004 * xp
+  val w050 = w040 * yp
+  val w041 = w031 * yp
+  val w032 = w022 * yp
+  val w023 = w013 * yp
+  val w014 = w004 * yp
+  val w005 = w004 * zp
+  val w600 = w500 * xp
+  val w510 = w410 * xp
+  val w501 = w401 * xp
+  val w420 = w320 * xp
+  val w411 = w311 * xp
+  val w402 = w302 * xp
+  val w330 = w230 * xp
+  val w321 = w221 * xp
+  val w312 = w212 * xp
+  val w303 = w203 * xp
+  val w240 = w140 * xp
+  val w231 = w131 * xp
+  val w222 = w122 * xp
+  val w213 = w113 * xp
+  val w204 = w104 * xp
+  val w150 = w050 * xp
+  val w141 = w041 * xp
+  val w132 = w032 * xp
+  val w123 = w023 * xp
+  val w114 = w014 * xp
+  val w105 = w005 * xp
+  val w060 = w050 * yp
+  val w051 = w041 * yp
+  val w042 = w032 * yp
+  val w033 = w023 * yp
+  val w024 = w014 * yp
+  val w015 = w005 * yp
+  val w006 = w005 * zp
+  val o_m03 = acc.m03
+  val o_m4 = acc.m4
+  val o_m5 = acc.m5
+  val o_m6 = acc.m6
+  val o_r03 = acc.r03
+  HwWlsMom15(
+    HwWlsM03(
+      o_m03.m000 + w000, o_m03.m100 + w100, o_m03.m010 + w010, o_m03.m200 + w200, o_m03.m110 + w110,
+      o_m03.m101 + w101, o_m03.m020 + w020, o_m03.m011 + w011, o_m03.m002 + w002, o_m03.m300 + w300,
+      o_m03.m210 + w210, o_m03.m201 + w201, o_m03.m120 + w120, o_m03.m111 + w111, o_m03.m102 + w102,
+      o_m03.m030 + w030, o_m03.m021 + w021, o_m03.m012 + w012, o_m03.m003 + w003,
+    ),
+    HwWlsM4(
+      o_m4.m400 + w400, o_m4.m310 + w310, o_m4.m301 + w301, o_m4.m220 + w220, o_m4.m211 + w211,
+      o_m4.m202 + w202, o_m4.m130 + w130, o_m4.m121 + w121, o_m4.m112 + w112, o_m4.m103 + w103,
+      o_m4.m040 + w040, o_m4.m031 + w031, o_m4.m022 + w022, o_m4.m013 + w013, o_m4.m004 + w004,
+    ),
+    HwWlsM5(
+      o_m5.m500 + w500, o_m5.m410 + w410, o_m5.m401 + w401, o_m5.m320 + w320, o_m5.m311 + w311,
+      o_m5.m302 + w302, o_m5.m230 + w230, o_m5.m221 + w221, o_m5.m212 + w212, o_m5.m203 + w203,
+      o_m5.m140 + w140, o_m5.m131 + w131, o_m5.m122 + w122, o_m5.m113 + w113, o_m5.m104 + w104,
+      o_m5.m050 + w050, o_m5.m041 + w041, o_m5.m032 + w032, o_m5.m023 + w023, o_m5.m014 + w014,
+      o_m5.m005 + w005,
+    ),
+    HwWlsM6(
+      o_m6.m600 + w600, o_m6.m510 + w510, o_m6.m501 + w501, o_m6.m420 + w420, o_m6.m411 + w411,
+      o_m6.m402 + w402, o_m6.m330 + w330, o_m6.m321 + w321, o_m6.m312 + w312, o_m6.m303 + w303,
+      o_m6.m240 + w240, o_m6.m231 + w231, o_m6.m222 + w222, o_m6.m213 + w213, o_m6.m204 + w204,
+      o_m6.m150 + w150, o_m6.m141 + w141, o_m6.m132 + w132, o_m6.m123 + w123, o_m6.m114 + w114,
+      o_m6.m105 + w105, o_m6.m060 + w060, o_m6.m051 + w051, o_m6.m042 + w042, o_m6.m033 + w033,
+      o_m6.m024 + w024, o_m6.m015 + w015, o_m6.m006 + w006,
+    ),
+    HwWlsR03(
+      o_r03.r000 + w000 * rhsVal, o_r03.r100 + w100 * rhsVal, o_r03.r010 + w010 * rhsVal, o_r03.r200 + w200 * rhsVal, o_r03.r110 + w110 * rhsVal,
+      o_r03.r101 + w101 * rhsVal, o_r03.r020 + w020 * rhsVal, o_r03.r011 + w011 * rhsVal, o_r03.r002 + w002 * rhsVal, o_r03.r300 + w300 * rhsVal,
+      o_r03.r210 + w210 * rhsVal, o_r03.r201 + w201 * rhsVal, o_r03.r120 + w120 * rhsVal, o_r03.r111 + w111 * rhsVal, o_r03.r102 + w102 * rhsVal,
+      o_r03.r030 + w030 * rhsVal, o_r03.r021 + w021 * rhsVal, o_r03.r012 + w012 * rhsVal, o_r03.r003 + w003 * rhsVal,
+      o_r03.cnt + 1,
+    ),
+  )
+}
+
+// Reconstruct 15x15 symmetric harmonic Gram matrix + RHS from 83+19 monomial moments,
+// then solve SPD normal equations via Crout LDL^T in F64 (`df64` on Metal).
+def hwSolveMoments15(mom: HwWlsMom15): HwWlsSol = {
+  val m03 = mom.m03; val m4 = mom.m4; val m5 = mom.m5; val m6 = mom.m6; val r03 = mom.r03
+  val a0_0 = m03.m000
+  val a0_1 = m03.m100
+  val a0_2 = m03.m010
+  val a0_3 = m03.m110
+  val a0_4 = m03.m011
+  val a0_5 = m03.m101
+  val a0_6 = m03.m200 - m03.m020
+  val a0_7 = m03.m020 - m03.m002
+  val a0_8 = m03.m111
+  val a0_9 = m03.m300 - 3.0 * m03.m120
+  val a0_10 = 3.0 * m03.m210 - m03.m030
+  val a0_11 = 2.0 * m03.m003 - 3.0 * m03.m021 - 3.0 * m03.m201
+  val a0_12 = 4.0 * m03.m102 - m03.m120 - m03.m300
+  val a0_13 = 4.0 * m03.m012 - m03.m030 - m03.m210
+  val a0_14 = m03.m201 - m03.m021
+  val a1_1 = m03.m200
+  val a1_2 = m03.m110
+  val a1_3 = m03.m210
+  val a1_4 = m03.m111
+  val a1_5 = m03.m201
+  val a1_6 = m03.m300 - m03.m120
+  val a1_7 = m03.m120 - m03.m102
+  val a1_8 = m4.m211
+  val a1_9 = m4.m400 - 3.0 * m4.m220
+  val a1_10 = 3.0 * m4.m310 - m4.m130
+  val a1_11 = 2.0 * m4.m103 - 3.0 * m4.m121 - 3.0 * m4.m301
+  val a1_12 = 4.0 * m4.m202 - m4.m220 - m4.m400
+  val a1_13 = 4.0 * m4.m112 - m4.m130 - m4.m310
+  val a1_14 = m4.m301 - m4.m121
+  val a2_2 = m03.m020
+  val a2_3 = m03.m120
+  val a2_4 = m03.m021
+  val a2_5 = m03.m111
+  val a2_6 = m03.m210 - m03.m030
+  val a2_7 = m03.m030 - m03.m012
+  val a2_8 = m4.m121
+  val a2_9 = m4.m310 - 3.0 * m4.m130
+  val a2_10 = 3.0 * m4.m220 - m4.m040
+  val a2_11 = 2.0 * m4.m013 - 3.0 * m4.m031 - 3.0 * m4.m211
+  val a2_12 = 4.0 * m4.m112 - m4.m130 - m4.m310
+  val a2_13 = 4.0 * m4.m022 - m4.m040 - m4.m220
+  val a2_14 = m4.m211 - m4.m031
+  val a3_3 = m4.m220
+  val a3_4 = m4.m121
+  val a3_5 = m4.m211
+  val a3_6 = m4.m310 - m4.m130
+  val a3_7 = m4.m130 - m4.m112
+  val a3_8 = m5.m221
+  val a3_9 = m5.m410 - 3.0 * m5.m230
+  val a3_10 = 3.0 * m5.m320 - m5.m140
+  val a3_11 = 2.0 * m5.m113 - 3.0 * m5.m131 - 3.0 * m5.m311
+  val a3_12 = 4.0 * m5.m212 - m5.m230 - m5.m410
+  val a3_13 = 4.0 * m5.m122 - m5.m140 - m5.m320
+  val a3_14 = m5.m311 - m5.m131
+  val a4_4 = m4.m022
+  val a4_5 = m4.m112
+  val a4_6 = m4.m211 - m4.m031
+  val a4_7 = m4.m031 - m4.m013
+  val a4_8 = m5.m122
+  val a4_9 = m5.m311 - 3.0 * m5.m131
+  val a4_10 = 3.0 * m5.m221 - m5.m041
+  val a4_11 = 2.0 * m5.m014 - 3.0 * m5.m032 - 3.0 * m5.m212
+  val a4_12 = 4.0 * m5.m113 - m5.m131 - m5.m311
+  val a4_13 = 4.0 * m5.m023 - m5.m041 - m5.m221
+  val a4_14 = m5.m212 - m5.m032
+  val a5_5 = m4.m202
+  val a5_6 = m4.m301 - m4.m121
+  val a5_7 = m4.m121 - m4.m103
+  val a5_8 = m5.m212
+  val a5_9 = m5.m401 - 3.0 * m5.m221
+  val a5_10 = 3.0 * m5.m311 - m5.m131
+  val a5_11 = 2.0 * m5.m104 - 3.0 * m5.m122 - 3.0 * m5.m302
+  val a5_12 = 4.0 * m5.m203 - m5.m221 - m5.m401
+  val a5_13 = 4.0 * m5.m113 - m5.m131 - m5.m311
+  val a5_14 = m5.m302 - m5.m122
+  val a6_6 = m4.m040 + m4.m400 - 2.0 * m4.m220
+  val a6_7 = m4.m022 + m4.m220 - m4.m040 - m4.m202
+  val a6_8 = m5.m311 - m5.m131
+  val a6_9 = 3.0 * m5.m140 + m5.m500 - 4.0 * m5.m320
+  val a6_10 = 3.0 * m5.m410 + m5.m050 - 4.0 * m5.m230
+  val a6_11 = 3.0 * m5.m041 + 2.0 * m5.m203 - 2.0 * m5.m023 - 3.0 * m5.m401
+  val a6_12 = 4.0 * m5.m302 + m5.m140 - m5.m500 - 4.0 * m5.m122
+  val a6_13 = 4.0 * m5.m212 + m5.m050 - m5.m410 - 4.0 * m5.m032
+  val a6_14 = m5.m041 + m5.m401 - 2.0 * m5.m221
+  val a7_7 = m4.m004 + m4.m040 - 2.0 * m4.m022
+  val a7_8 = m5.m131 - m5.m113
+  val a7_9 = 3.0 * m5.m122 + m5.m320 - m5.m302 - 3.0 * m5.m140
+  val a7_10 = 3.0 * m5.m230 + m5.m032 - m5.m050 - 3.0 * m5.m212
+  val a7_11 = 5.0 * m5.m023 + 3.0 * m5.m203 - 2.0 * m5.m005 - 3.0 * m5.m041 - 3.0 * m5.m221
+  val a7_12 = 5.0 * m5.m122 + m5.m302 - m5.m140 - m5.m320 - 4.0 * m5.m104
+  val a7_13 = 5.0 * m5.m032 + m5.m212 - m5.m050 - m5.m230 - 4.0 * m5.m014
+  val a7_14 = m5.m023 + m5.m221 - m5.m041 - m5.m203
+  val a8_8 = m6.m222
+  val a8_9 = m6.m411 - 3.0 * m6.m231
+  val a8_10 = 3.0 * m6.m321 - m6.m141
+  val a8_11 = 2.0 * m6.m114 - 3.0 * m6.m132 - 3.0 * m6.m312
+  val a8_12 = 4.0 * m6.m213 - m6.m231 - m6.m411
+  val a8_13 = 4.0 * m6.m123 - m6.m141 - m6.m321
+  val a8_14 = m6.m312 - m6.m132
+  val a9_9 = 9.0 * m6.m240 + m6.m600 - 6.0 * m6.m420
+  val a9_10 = 3.0 * m6.m150 + 3.0 * m6.m510 - 10.0 * m6.m330
+  val a9_11 = 9.0 * m6.m141 + 6.0 * m6.m321 + 2.0 * m6.m303 - 3.0 * m6.m501 - 6.0 * m6.m123
+  val a9_12 = 4.0 * m6.m402 + 3.0 * m6.m240 + 2.0 * m6.m420 - m6.m600 - 12.0 * m6.m222
+  val a9_13 = 4.0 * m6.m312 + 3.0 * m6.m150 + 2.0 * m6.m330 - m6.m510 - 12.0 * m6.m132
+  val a9_14 = 3.0 * m6.m141 + m6.m501 - 4.0 * m6.m321
+  val a10_10 = 9.0 * m6.m420 + m6.m060 - 6.0 * m6.m240
+  val a10_11 = 6.0 * m6.m213 + 3.0 * m6.m051 - 2.0 * m6.m033 - 6.0 * m6.m231 - 9.0 * m6.m411
+  val a10_12 = 12.0 * m6.m312 + m6.m150 - 2.0 * m6.m330 - 3.0 * m6.m510 - 4.0 * m6.m132
+  val a10_13 = 12.0 * m6.m222 + m6.m060 - 2.0 * m6.m240 - 3.0 * m6.m420 - 4.0 * m6.m042
+  val a10_14 = 3.0 * m6.m411 + m6.m051 - 4.0 * m6.m231
+  val a11_11 = 18.0 * m6.m222 + 9.0 * m6.m042 + 9.0 * m6.m402 + 4.0 * m6.m006 - 12.0 * m6.m024 - 12.0 * m6.m204
+  val a11_12 = 8.0 * m6.m105 + 6.0 * m6.m321 + 3.0 * m6.m141 + 3.0 * m6.m501 - 14.0 * m6.m123 - 14.0 * m6.m303
+  val a11_13 = 8.0 * m6.m015 + 6.0 * m6.m231 + 3.0 * m6.m051 + 3.0 * m6.m411 - 14.0 * m6.m033 - 14.0 * m6.m213
+  val a11_14 = 3.0 * m6.m042 + 2.0 * m6.m204 - 2.0 * m6.m024 - 3.0 * m6.m402
+  val a12_12 = 16.0 * m6.m204 + 2.0 * m6.m420 + m6.m240 + m6.m600 - 8.0 * m6.m222 - 8.0 * m6.m402
+  val a12_13 = 16.0 * m6.m114 + 2.0 * m6.m330 + m6.m150 + m6.m510 - 8.0 * m6.m132 - 8.0 * m6.m312
+  val a12_14 = 4.0 * m6.m303 + m6.m141 - m6.m501 - 4.0 * m6.m123
+  val a13_13 = 16.0 * m6.m024 + 2.0 * m6.m240 + m6.m060 + m6.m420 - 8.0 * m6.m042 - 8.0 * m6.m222
+  val a13_14 = 4.0 * m6.m213 + m6.m051 - m6.m411 - 4.0 * m6.m033
+  val a14_14 = m6.m042 + m6.m402 - 2.0 * m6.m222
+  val b0 = r03.r000
+  val b1 = r03.r100
+  val b2 = r03.r010
+  val b3 = r03.r110
+  val b4 = r03.r011
+  val b5 = r03.r101
+  val b6 = r03.r200 - r03.r020
+  val b7 = r03.r020 - r03.r002
+  val b8 = r03.r111
+  val b9 = r03.r300 - 3.0 * r03.r120
+  val b10 = 3.0 * r03.r210 - r03.r030
+  val b11 = 2.0 * r03.r003 - 3.0 * r03.r021 - 3.0 * r03.r201
+  val b12 = 4.0 * r03.r102 - r03.r120 - r03.r300
+  val b13 = 4.0 * r03.r012 - r03.r030 - r03.r210
+  val b14 = r03.r201 - r03.r021
+  val d0r = a0_0
+  val (d0, id0) = if (d0r > 1.0e-24) { (d0r, 1.0 / d0r) } else { (0.0, 0.0) }
+  val y0 = b0
+  val v1_0 = a0_1
+  val l1_0 = v1_0 * id0
+  val d1r = a1_1 - l1_0 * v1_0
+  val (d1, id1) = if (d1r > 1.0e-24) { (d1r, 1.0 / d1r) } else { (0.0, 0.0) }
+  val y1 = b1 - l1_0 * y0
+  val v2_0 = a0_2
+  val l2_0 = v2_0 * id0
+  val v2_1 = a1_2 - l2_0 * v1_0
+  val l2_1 = v2_1 * id1
+  val d2r = a2_2 - l2_0 * v2_0 - l2_1 * v2_1
+  val (d2, id2) = if (d2r > 1.0e-24) { (d2r, 1.0 / d2r) } else { (0.0, 0.0) }
+  val y2 = b2 - l2_0 * y0 - l2_1 * y1
+  val v3_0 = a0_3
+  val l3_0 = v3_0 * id0
+  val v3_1 = a1_3 - l3_0 * v1_0
+  val l3_1 = v3_1 * id1
+  val v3_2 = a2_3 - l3_0 * v2_0 - l3_1 * v2_1
+  val l3_2 = v3_2 * id2
+  val d3r = a3_3 - l3_0 * v3_0 - l3_1 * v3_1 - l3_2 * v3_2
+  val (d3, id3) = if (d3r > 1.0e-24) { (d3r, 1.0 / d3r) } else { (0.0, 0.0) }
+  val y3 = b3 - l3_0 * y0 - l3_1 * y1 - l3_2 * y2
+  val v4_0 = a0_4
+  val l4_0 = v4_0 * id0
+  val v4_1 = a1_4 - l4_0 * v1_0
+  val l4_1 = v4_1 * id1
+  val v4_2 = a2_4 - l4_0 * v2_0 - l4_1 * v2_1
+  val l4_2 = v4_2 * id2
+  val v4_3 = a3_4 - l4_0 * v3_0 - l4_1 * v3_1 - l4_2 * v3_2
+  val l4_3 = v4_3 * id3
+  val d4r = a4_4 - l4_0 * v4_0 - l4_1 * v4_1 - l4_2 * v4_2 - l4_3 * v4_3
+  val (d4, id4) = if (d4r > 1.0e-24) { (d4r, 1.0 / d4r) } else { (0.0, 0.0) }
+  val y4 = b4 - l4_0 * y0 - l4_1 * y1 - l4_2 * y2 - l4_3 * y3
+  val v5_0 = a0_5
+  val l5_0 = v5_0 * id0
+  val v5_1 = a1_5 - l5_0 * v1_0
+  val l5_1 = v5_1 * id1
+  val v5_2 = a2_5 - l5_0 * v2_0 - l5_1 * v2_1
+  val l5_2 = v5_2 * id2
+  val v5_3 = a3_5 - l5_0 * v3_0 - l5_1 * v3_1 - l5_2 * v3_2
+  val l5_3 = v5_3 * id3
+  val v5_4 = a4_5 - l5_0 * v4_0 - l5_1 * v4_1 - l5_2 * v4_2 - l5_3 * v4_3
+  val l5_4 = v5_4 * id4
+  val d5r = a5_5 - l5_0 * v5_0 - l5_1 * v5_1 - l5_2 * v5_2 - l5_3 * v5_3 - l5_4 * v5_4
+  val (d5, id5) = if (d5r > 1.0e-24) { (d5r, 1.0 / d5r) } else { (0.0, 0.0) }
+  val y5 = b5 - l5_0 * y0 - l5_1 * y1 - l5_2 * y2 - l5_3 * y3 - l5_4 * y4
+  val v6_0 = a0_6
+  val l6_0 = v6_0 * id0
+  val v6_1 = a1_6 - l6_0 * v1_0
+  val l6_1 = v6_1 * id1
+  val v6_2 = a2_6 - l6_0 * v2_0 - l6_1 * v2_1
+  val l6_2 = v6_2 * id2
+  val v6_3 = a3_6 - l6_0 * v3_0 - l6_1 * v3_1 - l6_2 * v3_2
+  val l6_3 = v6_3 * id3
+  val v6_4 = a4_6 - l6_0 * v4_0 - l6_1 * v4_1 - l6_2 * v4_2 - l6_3 * v4_3
+  val l6_4 = v6_4 * id4
+  val v6_5 = a5_6 - l6_0 * v5_0 - l6_1 * v5_1 - l6_2 * v5_2 - l6_3 * v5_3 - l6_4 * v5_4
+  val l6_5 = v6_5 * id5
+  val d6r = a6_6 - l6_0 * v6_0 - l6_1 * v6_1 - l6_2 * v6_2 - l6_3 * v6_3 - l6_4 * v6_4 - l6_5 * v6_5
+  val (d6, id6) = if (d6r > 1.0e-24) { (d6r, 1.0 / d6r) } else { (0.0, 0.0) }
+  val y6 = b6 - l6_0 * y0 - l6_1 * y1 - l6_2 * y2 - l6_3 * y3 - l6_4 * y4 - l6_5 * y5
+  val v7_0 = a0_7
+  val l7_0 = v7_0 * id0
+  val v7_1 = a1_7 - l7_0 * v1_0
+  val l7_1 = v7_1 * id1
+  val v7_2 = a2_7 - l7_0 * v2_0 - l7_1 * v2_1
+  val l7_2 = v7_2 * id2
+  val v7_3 = a3_7 - l7_0 * v3_0 - l7_1 * v3_1 - l7_2 * v3_2
+  val l7_3 = v7_3 * id3
+  val v7_4 = a4_7 - l7_0 * v4_0 - l7_1 * v4_1 - l7_2 * v4_2 - l7_3 * v4_3
+  val l7_4 = v7_4 * id4
+  val v7_5 = a5_7 - l7_0 * v5_0 - l7_1 * v5_1 - l7_2 * v5_2 - l7_3 * v5_3 - l7_4 * v5_4
+  val l7_5 = v7_5 * id5
+  val v7_6 = a6_7 - l7_0 * v6_0 - l7_1 * v6_1 - l7_2 * v6_2 - l7_3 * v6_3 - l7_4 * v6_4 - l7_5 * v6_5
+  val l7_6 = v7_6 * id6
+  val d7r = a7_7 - l7_0 * v7_0 - l7_1 * v7_1 - l7_2 * v7_2 - l7_3 * v7_3 - l7_4 * v7_4 - l7_5 * v7_5 - l7_6 * v7_6
+  val (d7, id7) = if (d7r > 1.0e-24) { (d7r, 1.0 / d7r) } else { (0.0, 0.0) }
+  val y7 = b7 - l7_0 * y0 - l7_1 * y1 - l7_2 * y2 - l7_3 * y3 - l7_4 * y4 - l7_5 * y5 - l7_6 * y6
+  val v8_0 = a0_8
+  val l8_0 = v8_0 * id0
+  val v8_1 = a1_8 - l8_0 * v1_0
+  val l8_1 = v8_1 * id1
+  val v8_2 = a2_8 - l8_0 * v2_0 - l8_1 * v2_1
+  val l8_2 = v8_2 * id2
+  val v8_3 = a3_8 - l8_0 * v3_0 - l8_1 * v3_1 - l8_2 * v3_2
+  val l8_3 = v8_3 * id3
+  val v8_4 = a4_8 - l8_0 * v4_0 - l8_1 * v4_1 - l8_2 * v4_2 - l8_3 * v4_3
+  val l8_4 = v8_4 * id4
+  val v8_5 = a5_8 - l8_0 * v5_0 - l8_1 * v5_1 - l8_2 * v5_2 - l8_3 * v5_3 - l8_4 * v5_4
+  val l8_5 = v8_5 * id5
+  val v8_6 = a6_8 - l8_0 * v6_0 - l8_1 * v6_1 - l8_2 * v6_2 - l8_3 * v6_3 - l8_4 * v6_4 - l8_5 * v6_5
+  val l8_6 = v8_6 * id6
+  val v8_7 = a7_8 - l8_0 * v7_0 - l8_1 * v7_1 - l8_2 * v7_2 - l8_3 * v7_3 - l8_4 * v7_4 - l8_5 * v7_5 - l8_6 * v7_6
+  val l8_7 = v8_7 * id7
+  val d8r = a8_8 - l8_0 * v8_0 - l8_1 * v8_1 - l8_2 * v8_2 - l8_3 * v8_3 - l8_4 * v8_4 - l8_5 * v8_5 - l8_6 * v8_6 - l8_7 * v8_7
+  val (d8, id8) = if (d8r > 1.0e-24) { (d8r, 1.0 / d8r) } else { (0.0, 0.0) }
+  val y8 = b8 - l8_0 * y0 - l8_1 * y1 - l8_2 * y2 - l8_3 * y3 - l8_4 * y4 - l8_5 * y5 - l8_6 * y6 - l8_7 * y7
+  val v9_0 = a0_9
+  val l9_0 = v9_0 * id0
+  val v9_1 = a1_9 - l9_0 * v1_0
+  val l9_1 = v9_1 * id1
+  val v9_2 = a2_9 - l9_0 * v2_0 - l9_1 * v2_1
+  val l9_2 = v9_2 * id2
+  val v9_3 = a3_9 - l9_0 * v3_0 - l9_1 * v3_1 - l9_2 * v3_2
+  val l9_3 = v9_3 * id3
+  val v9_4 = a4_9 - l9_0 * v4_0 - l9_1 * v4_1 - l9_2 * v4_2 - l9_3 * v4_3
+  val l9_4 = v9_4 * id4
+  val v9_5 = a5_9 - l9_0 * v5_0 - l9_1 * v5_1 - l9_2 * v5_2 - l9_3 * v5_3 - l9_4 * v5_4
+  val l9_5 = v9_5 * id5
+  val v9_6 = a6_9 - l9_0 * v6_0 - l9_1 * v6_1 - l9_2 * v6_2 - l9_3 * v6_3 - l9_4 * v6_4 - l9_5 * v6_5
+  val l9_6 = v9_6 * id6
+  val v9_7 = a7_9 - l9_0 * v7_0 - l9_1 * v7_1 - l9_2 * v7_2 - l9_3 * v7_3 - l9_4 * v7_4 - l9_5 * v7_5 - l9_6 * v7_6
+  val l9_7 = v9_7 * id7
+  val v9_8 = a8_9 - l9_0 * v8_0 - l9_1 * v8_1 - l9_2 * v8_2 - l9_3 * v8_3 - l9_4 * v8_4 - l9_5 * v8_5 - l9_6 * v8_6 - l9_7 * v8_7
+  val l9_8 = v9_8 * id8
+  val d9r = a9_9 - l9_0 * v9_0 - l9_1 * v9_1 - l9_2 * v9_2 - l9_3 * v9_3 - l9_4 * v9_4 - l9_5 * v9_5 - l9_6 * v9_6 - l9_7 * v9_7 - l9_8 * v9_8
+  val (d9, id9) = if (d9r > 1.0e-24) { (d9r, 1.0 / d9r) } else { (0.0, 0.0) }
+  val y9 = b9 - l9_0 * y0 - l9_1 * y1 - l9_2 * y2 - l9_3 * y3 - l9_4 * y4 - l9_5 * y5 - l9_6 * y6 - l9_7 * y7 - l9_8 * y8
+  val v10_0 = a0_10
+  val l10_0 = v10_0 * id0
+  val v10_1 = a1_10 - l10_0 * v1_0
+  val l10_1 = v10_1 * id1
+  val v10_2 = a2_10 - l10_0 * v2_0 - l10_1 * v2_1
+  val l10_2 = v10_2 * id2
+  val v10_3 = a3_10 - l10_0 * v3_0 - l10_1 * v3_1 - l10_2 * v3_2
+  val l10_3 = v10_3 * id3
+  val v10_4 = a4_10 - l10_0 * v4_0 - l10_1 * v4_1 - l10_2 * v4_2 - l10_3 * v4_3
+  val l10_4 = v10_4 * id4
+  val v10_5 = a5_10 - l10_0 * v5_0 - l10_1 * v5_1 - l10_2 * v5_2 - l10_3 * v5_3 - l10_4 * v5_4
+  val l10_5 = v10_5 * id5
+  val v10_6 = a6_10 - l10_0 * v6_0 - l10_1 * v6_1 - l10_2 * v6_2 - l10_3 * v6_3 - l10_4 * v6_4 - l10_5 * v6_5
+  val l10_6 = v10_6 * id6
+  val v10_7 = a7_10 - l10_0 * v7_0 - l10_1 * v7_1 - l10_2 * v7_2 - l10_3 * v7_3 - l10_4 * v7_4 - l10_5 * v7_5 - l10_6 * v7_6
+  val l10_7 = v10_7 * id7
+  val v10_8 = a8_10 - l10_0 * v8_0 - l10_1 * v8_1 - l10_2 * v8_2 - l10_3 * v8_3 - l10_4 * v8_4 - l10_5 * v8_5 - l10_6 * v8_6 - l10_7 * v8_7
+  val l10_8 = v10_8 * id8
+  val v10_9 = a9_10 - l10_0 * v9_0 - l10_1 * v9_1 - l10_2 * v9_2 - l10_3 * v9_3 - l10_4 * v9_4 - l10_5 * v9_5 - l10_6 * v9_6 - l10_7 * v9_7 - l10_8 * v9_8
+  val l10_9 = v10_9 * id9
+  val d10r = a10_10 - l10_0 * v10_0 - l10_1 * v10_1 - l10_2 * v10_2 - l10_3 * v10_3 - l10_4 * v10_4 - l10_5 * v10_5 - l10_6 * v10_6 - l10_7 * v10_7 - l10_8 * v10_8 - l10_9 * v10_9
+  val (d10, id10) = if (d10r > 1.0e-24) { (d10r, 1.0 / d10r) } else { (0.0, 0.0) }
+  val y10 = b10 - l10_0 * y0 - l10_1 * y1 - l10_2 * y2 - l10_3 * y3 - l10_4 * y4 - l10_5 * y5 - l10_6 * y6 - l10_7 * y7 - l10_8 * y8 - l10_9 * y9
+  val v11_0 = a0_11
+  val l11_0 = v11_0 * id0
+  val v11_1 = a1_11 - l11_0 * v1_0
+  val l11_1 = v11_1 * id1
+  val v11_2 = a2_11 - l11_0 * v2_0 - l11_1 * v2_1
+  val l11_2 = v11_2 * id2
+  val v11_3 = a3_11 - l11_0 * v3_0 - l11_1 * v3_1 - l11_2 * v3_2
+  val l11_3 = v11_3 * id3
+  val v11_4 = a4_11 - l11_0 * v4_0 - l11_1 * v4_1 - l11_2 * v4_2 - l11_3 * v4_3
+  val l11_4 = v11_4 * id4
+  val v11_5 = a5_11 - l11_0 * v5_0 - l11_1 * v5_1 - l11_2 * v5_2 - l11_3 * v5_3 - l11_4 * v5_4
+  val l11_5 = v11_5 * id5
+  val v11_6 = a6_11 - l11_0 * v6_0 - l11_1 * v6_1 - l11_2 * v6_2 - l11_3 * v6_3 - l11_4 * v6_4 - l11_5 * v6_5
+  val l11_6 = v11_6 * id6
+  val v11_7 = a7_11 - l11_0 * v7_0 - l11_1 * v7_1 - l11_2 * v7_2 - l11_3 * v7_3 - l11_4 * v7_4 - l11_5 * v7_5 - l11_6 * v7_6
+  val l11_7 = v11_7 * id7
+  val v11_8 = a8_11 - l11_0 * v8_0 - l11_1 * v8_1 - l11_2 * v8_2 - l11_3 * v8_3 - l11_4 * v8_4 - l11_5 * v8_5 - l11_6 * v8_6 - l11_7 * v8_7
+  val l11_8 = v11_8 * id8
+  val v11_9 = a9_11 - l11_0 * v9_0 - l11_1 * v9_1 - l11_2 * v9_2 - l11_3 * v9_3 - l11_4 * v9_4 - l11_5 * v9_5 - l11_6 * v9_6 - l11_7 * v9_7 - l11_8 * v9_8
+  val l11_9 = v11_9 * id9
+  val v11_10 = a10_11 - l11_0 * v10_0 - l11_1 * v10_1 - l11_2 * v10_2 - l11_3 * v10_3 - l11_4 * v10_4 - l11_5 * v10_5 - l11_6 * v10_6 - l11_7 * v10_7 - l11_8 * v10_8 - l11_9 * v10_9
+  val l11_10 = v11_10 * id10
+  val d11r = a11_11 - l11_0 * v11_0 - l11_1 * v11_1 - l11_2 * v11_2 - l11_3 * v11_3 - l11_4 * v11_4 - l11_5 * v11_5 - l11_6 * v11_6 - l11_7 * v11_7 - l11_8 * v11_8 - l11_9 * v11_9 - l11_10 * v11_10
+  val (d11, id11) = if (d11r > 1.0e-24) { (d11r, 1.0 / d11r) } else { (0.0, 0.0) }
+  val y11 = b11 - l11_0 * y0 - l11_1 * y1 - l11_2 * y2 - l11_3 * y3 - l11_4 * y4 - l11_5 * y5 - l11_6 * y6 - l11_7 * y7 - l11_8 * y8 - l11_9 * y9 - l11_10 * y10
+  val v12_0 = a0_12
+  val l12_0 = v12_0 * id0
+  val v12_1 = a1_12 - l12_0 * v1_0
+  val l12_1 = v12_1 * id1
+  val v12_2 = a2_12 - l12_0 * v2_0 - l12_1 * v2_1
+  val l12_2 = v12_2 * id2
+  val v12_3 = a3_12 - l12_0 * v3_0 - l12_1 * v3_1 - l12_2 * v3_2
+  val l12_3 = v12_3 * id3
+  val v12_4 = a4_12 - l12_0 * v4_0 - l12_1 * v4_1 - l12_2 * v4_2 - l12_3 * v4_3
+  val l12_4 = v12_4 * id4
+  val v12_5 = a5_12 - l12_0 * v5_0 - l12_1 * v5_1 - l12_2 * v5_2 - l12_3 * v5_3 - l12_4 * v5_4
+  val l12_5 = v12_5 * id5
+  val v12_6 = a6_12 - l12_0 * v6_0 - l12_1 * v6_1 - l12_2 * v6_2 - l12_3 * v6_3 - l12_4 * v6_4 - l12_5 * v6_5
+  val l12_6 = v12_6 * id6
+  val v12_7 = a7_12 - l12_0 * v7_0 - l12_1 * v7_1 - l12_2 * v7_2 - l12_3 * v7_3 - l12_4 * v7_4 - l12_5 * v7_5 - l12_6 * v7_6
+  val l12_7 = v12_7 * id7
+  val v12_8 = a8_12 - l12_0 * v8_0 - l12_1 * v8_1 - l12_2 * v8_2 - l12_3 * v8_3 - l12_4 * v8_4 - l12_5 * v8_5 - l12_6 * v8_6 - l12_7 * v8_7
+  val l12_8 = v12_8 * id8
+  val v12_9 = a9_12 - l12_0 * v9_0 - l12_1 * v9_1 - l12_2 * v9_2 - l12_3 * v9_3 - l12_4 * v9_4 - l12_5 * v9_5 - l12_6 * v9_6 - l12_7 * v9_7 - l12_8 * v9_8
+  val l12_9 = v12_9 * id9
+  val v12_10 = a10_12 - l12_0 * v10_0 - l12_1 * v10_1 - l12_2 * v10_2 - l12_3 * v10_3 - l12_4 * v10_4 - l12_5 * v10_5 - l12_6 * v10_6 - l12_7 * v10_7 - l12_8 * v10_8 - l12_9 * v10_9
+  val l12_10 = v12_10 * id10
+  val v12_11 = a11_12 - l12_0 * v11_0 - l12_1 * v11_1 - l12_2 * v11_2 - l12_3 * v11_3 - l12_4 * v11_4 - l12_5 * v11_5 - l12_6 * v11_6 - l12_7 * v11_7 - l12_8 * v11_8 - l12_9 * v11_9 - l12_10 * v11_10
+  val l12_11 = v12_11 * id11
+  val d12r = a12_12 - l12_0 * v12_0 - l12_1 * v12_1 - l12_2 * v12_2 - l12_3 * v12_3 - l12_4 * v12_4 - l12_5 * v12_5 - l12_6 * v12_6 - l12_7 * v12_7 - l12_8 * v12_8 - l12_9 * v12_9 - l12_10 * v12_10 - l12_11 * v12_11
+  val (d12, id12) = if (d12r > 1.0e-24) { (d12r, 1.0 / d12r) } else { (0.0, 0.0) }
+  val y12 = b12 - l12_0 * y0 - l12_1 * y1 - l12_2 * y2 - l12_3 * y3 - l12_4 * y4 - l12_5 * y5 - l12_6 * y6 - l12_7 * y7 - l12_8 * y8 - l12_9 * y9 - l12_10 * y10 - l12_11 * y11
+  val v13_0 = a0_13
+  val l13_0 = v13_0 * id0
+  val v13_1 = a1_13 - l13_0 * v1_0
+  val l13_1 = v13_1 * id1
+  val v13_2 = a2_13 - l13_0 * v2_0 - l13_1 * v2_1
+  val l13_2 = v13_2 * id2
+  val v13_3 = a3_13 - l13_0 * v3_0 - l13_1 * v3_1 - l13_2 * v3_2
+  val l13_3 = v13_3 * id3
+  val v13_4 = a4_13 - l13_0 * v4_0 - l13_1 * v4_1 - l13_2 * v4_2 - l13_3 * v4_3
+  val l13_4 = v13_4 * id4
+  val v13_5 = a5_13 - l13_0 * v5_0 - l13_1 * v5_1 - l13_2 * v5_2 - l13_3 * v5_3 - l13_4 * v5_4
+  val l13_5 = v13_5 * id5
+  val v13_6 = a6_13 - l13_0 * v6_0 - l13_1 * v6_1 - l13_2 * v6_2 - l13_3 * v6_3 - l13_4 * v6_4 - l13_5 * v6_5
+  val l13_6 = v13_6 * id6
+  val v13_7 = a7_13 - l13_0 * v7_0 - l13_1 * v7_1 - l13_2 * v7_2 - l13_3 * v7_3 - l13_4 * v7_4 - l13_5 * v7_5 - l13_6 * v7_6
+  val l13_7 = v13_7 * id7
+  val v13_8 = a8_13 - l13_0 * v8_0 - l13_1 * v8_1 - l13_2 * v8_2 - l13_3 * v8_3 - l13_4 * v8_4 - l13_5 * v8_5 - l13_6 * v8_6 - l13_7 * v8_7
+  val l13_8 = v13_8 * id8
+  val v13_9 = a9_13 - l13_0 * v9_0 - l13_1 * v9_1 - l13_2 * v9_2 - l13_3 * v9_3 - l13_4 * v9_4 - l13_5 * v9_5 - l13_6 * v9_6 - l13_7 * v9_7 - l13_8 * v9_8
+  val l13_9 = v13_9 * id9
+  val v13_10 = a10_13 - l13_0 * v10_0 - l13_1 * v10_1 - l13_2 * v10_2 - l13_3 * v10_3 - l13_4 * v10_4 - l13_5 * v10_5 - l13_6 * v10_6 - l13_7 * v10_7 - l13_8 * v10_8 - l13_9 * v10_9
+  val l13_10 = v13_10 * id10
+  val v13_11 = a11_13 - l13_0 * v11_0 - l13_1 * v11_1 - l13_2 * v11_2 - l13_3 * v11_3 - l13_4 * v11_4 - l13_5 * v11_5 - l13_6 * v11_6 - l13_7 * v11_7 - l13_8 * v11_8 - l13_9 * v11_9 - l13_10 * v11_10
+  val l13_11 = v13_11 * id11
+  val v13_12 = a12_13 - l13_0 * v12_0 - l13_1 * v12_1 - l13_2 * v12_2 - l13_3 * v12_3 - l13_4 * v12_4 - l13_5 * v12_5 - l13_6 * v12_6 - l13_7 * v12_7 - l13_8 * v12_8 - l13_9 * v12_9 - l13_10 * v12_10 - l13_11 * v12_11
+  val l13_12 = v13_12 * id12
+  val d13r = a13_13 - l13_0 * v13_0 - l13_1 * v13_1 - l13_2 * v13_2 - l13_3 * v13_3 - l13_4 * v13_4 - l13_5 * v13_5 - l13_6 * v13_6 - l13_7 * v13_7 - l13_8 * v13_8 - l13_9 * v13_9 - l13_10 * v13_10 - l13_11 * v13_11 - l13_12 * v13_12
+  val (d13, id13) = if (d13r > 1.0e-24) { (d13r, 1.0 / d13r) } else { (0.0, 0.0) }
+  val y13 = b13 - l13_0 * y0 - l13_1 * y1 - l13_2 * y2 - l13_3 * y3 - l13_4 * y4 - l13_5 * y5 - l13_6 * y6 - l13_7 * y7 - l13_8 * y8 - l13_9 * y9 - l13_10 * y10 - l13_11 * y11 - l13_12 * y12
+  val v14_0 = a0_14
+  val l14_0 = v14_0 * id0
+  val v14_1 = a1_14 - l14_0 * v1_0
+  val l14_1 = v14_1 * id1
+  val v14_2 = a2_14 - l14_0 * v2_0 - l14_1 * v2_1
+  val l14_2 = v14_2 * id2
+  val v14_3 = a3_14 - l14_0 * v3_0 - l14_1 * v3_1 - l14_2 * v3_2
+  val l14_3 = v14_3 * id3
+  val v14_4 = a4_14 - l14_0 * v4_0 - l14_1 * v4_1 - l14_2 * v4_2 - l14_3 * v4_3
+  val l14_4 = v14_4 * id4
+  val v14_5 = a5_14 - l14_0 * v5_0 - l14_1 * v5_1 - l14_2 * v5_2 - l14_3 * v5_3 - l14_4 * v5_4
+  val l14_5 = v14_5 * id5
+  val v14_6 = a6_14 - l14_0 * v6_0 - l14_1 * v6_1 - l14_2 * v6_2 - l14_3 * v6_3 - l14_4 * v6_4 - l14_5 * v6_5
+  val l14_6 = v14_6 * id6
+  val v14_7 = a7_14 - l14_0 * v7_0 - l14_1 * v7_1 - l14_2 * v7_2 - l14_3 * v7_3 - l14_4 * v7_4 - l14_5 * v7_5 - l14_6 * v7_6
+  val l14_7 = v14_7 * id7
+  val v14_8 = a8_14 - l14_0 * v8_0 - l14_1 * v8_1 - l14_2 * v8_2 - l14_3 * v8_3 - l14_4 * v8_4 - l14_5 * v8_5 - l14_6 * v8_6 - l14_7 * v8_7
+  val l14_8 = v14_8 * id8
+  val v14_9 = a9_14 - l14_0 * v9_0 - l14_1 * v9_1 - l14_2 * v9_2 - l14_3 * v9_3 - l14_4 * v9_4 - l14_5 * v9_5 - l14_6 * v9_6 - l14_7 * v9_7 - l14_8 * v9_8
+  val l14_9 = v14_9 * id9
+  val v14_10 = a10_14 - l14_0 * v10_0 - l14_1 * v10_1 - l14_2 * v10_2 - l14_3 * v10_3 - l14_4 * v10_4 - l14_5 * v10_5 - l14_6 * v10_6 - l14_7 * v10_7 - l14_8 * v10_8 - l14_9 * v10_9
+  val l14_10 = v14_10 * id10
+  val v14_11 = a11_14 - l14_0 * v11_0 - l14_1 * v11_1 - l14_2 * v11_2 - l14_3 * v11_3 - l14_4 * v11_4 - l14_5 * v11_5 - l14_6 * v11_6 - l14_7 * v11_7 - l14_8 * v11_8 - l14_9 * v11_9 - l14_10 * v11_10
+  val l14_11 = v14_11 * id11
+  val v14_12 = a12_14 - l14_0 * v12_0 - l14_1 * v12_1 - l14_2 * v12_2 - l14_3 * v12_3 - l14_4 * v12_4 - l14_5 * v12_5 - l14_6 * v12_6 - l14_7 * v12_7 - l14_8 * v12_8 - l14_9 * v12_9 - l14_10 * v12_10 - l14_11 * v12_11
+  val l14_12 = v14_12 * id12
+  val v14_13 = a13_14 - l14_0 * v13_0 - l14_1 * v13_1 - l14_2 * v13_2 - l14_3 * v13_3 - l14_4 * v13_4 - l14_5 * v13_5 - l14_6 * v13_6 - l14_7 * v13_7 - l14_8 * v13_8 - l14_9 * v13_9 - l14_10 * v13_10 - l14_11 * v13_11 - l14_12 * v13_12
+  val l14_13 = v14_13 * id13
+  val d14r = a14_14 - l14_0 * v14_0 - l14_1 * v14_1 - l14_2 * v14_2 - l14_3 * v14_3 - l14_4 * v14_4 - l14_5 * v14_5 - l14_6 * v14_6 - l14_7 * v14_7 - l14_8 * v14_8 - l14_9 * v14_9 - l14_10 * v14_10 - l14_11 * v14_11 - l14_12 * v14_12 - l14_13 * v14_13
+  val (d14, id14) = if (d14r > 1.0e-24) { (d14r, 1.0 / d14r) } else { (0.0, 0.0) }
+  val y14 = b14 - l14_0 * y0 - l14_1 * y1 - l14_2 * y2 - l14_3 * y3 - l14_4 * y4 - l14_5 * y5 - l14_6 * y6 - l14_7 * y7 - l14_8 * y8 - l14_9 * y9 - l14_10 * y10 - l14_11 * y11 - l14_12 * y12 - l14_13 * y13
+  val c14 = y14 * id14
+  val c13 = y13 * id13 - l14_13 * c14
+  val c12 = y12 * id12 - l13_12 * c13 - l14_12 * c14
+  val c11 = y11 * id11 - l12_11 * c12 - l13_11 * c13 - l14_11 * c14
+  val c10 = y10 * id10 - l11_10 * c11 - l12_10 * c12 - l13_10 * c13 - l14_10 * c14
+  val c9 = y9 * id9 - l10_9 * c10 - l11_9 * c11 - l12_9 * c12 - l13_9 * c13 - l14_9 * c14
+  val c8 = y8 * id8 - l9_8 * c9 - l10_8 * c10 - l11_8 * c11 - l12_8 * c12 - l13_8 * c13 - l14_8 * c14
+  val c7 = y7 * id7 - l8_7 * c8 - l9_7 * c9 - l10_7 * c10 - l11_7 * c11 - l12_7 * c12 - l13_7 * c13 - l14_7 * c14
+  val c6 = y6 * id6 - l7_6 * c7 - l8_6 * c8 - l9_6 * c9 - l10_6 * c10 - l11_6 * c11 - l12_6 * c12 - l13_6 * c13 - l14_6 * c14
+  val c5 = y5 * id5 - l6_5 * c6 - l7_5 * c7 - l8_5 * c8 - l9_5 * c9 - l10_5 * c10 - l11_5 * c11 - l12_5 * c12 - l13_5 * c13 - l14_5 * c14
+  val c4 = y4 * id4 - l5_4 * c5 - l6_4 * c6 - l7_4 * c7 - l8_4 * c8 - l9_4 * c9 - l10_4 * c10 - l11_4 * c11 - l12_4 * c12 - l13_4 * c13 - l14_4 * c14
+  val c3 = y3 * id3 - l4_3 * c4 - l5_3 * c5 - l6_3 * c6 - l7_3 * c7 - l8_3 * c8 - l9_3 * c9 - l10_3 * c10 - l11_3 * c11 - l12_3 * c12 - l13_3 * c13 - l14_3 * c14
+  val c2 = y2 * id2 - l3_2 * c3 - l4_2 * c4 - l5_2 * c5 - l6_2 * c6 - l7_2 * c7 - l8_2 * c8 - l9_2 * c9 - l10_2 * c10 - l11_2 * c11 - l12_2 * c12 - l13_2 * c13 - l14_2 * c14
+  val c1 = y1 * id1 - l2_1 * c2 - l3_1 * c3 - l4_1 * c4 - l5_1 * c5 - l6_1 * c6 - l7_1 * c7 - l8_1 * c8 - l9_1 * c9 - l10_1 * c10 - l11_1 * c11 - l12_1 * c12 - l13_1 * c13 - l14_1 * c14
+  val c0 = y0 * id0 - l1_0 * c1 - l2_0 * c2 - l3_0 * c3 - l4_0 * c4 - l5_0 * c5 - l6_0 * c6 - l7_0 * c7 - l8_0 * c8 - l9_0 * c9 - l10_0 * c10 - l11_0 * c11 - l12_0 * c12 - l13_0 * c13 - l14_0 * c14
+  val minPiv = d0.min(d1).min(d2).min(d3).min(d4).min(d5).min(d6).min(d7).min(d8).min(d9).min(d10).min(d11).min(d12).min(d13).min(d14)
+  val maxPiv = d0.max(d1).max(d2).max(d3).max(d4).max(d5).max(d6).max(d7).max(d8).max(d9).max(d10).max(d11).max(d12).max(d13).max(d14)
+  HwWlsSol(c0, c1, c2, c4, c5, c7, minPiv, maxPiv)
+}
+
+// Top-level batch trilinear interpolation of a 3D sigma-grid field `fld` at the 3 midpoint Gauss
+// quadrature points `(q0, q1, q2)` of every wetted triangle `wetTris` (valid-corner weighted with
+// 3x3x3 active-neighbor inverse-distance fallback). Returns `Vec3(val_q0, val_q1, val_q2)`.
+def hwInterpWetTriGauss3[T: Float, NT2, N, NX, NY, NZ, NF](
+  wetTris: Buf[HwWetTri[T], NT2],
+  fld:     Buf[T, N],
+  fldTop:  Buf[T, NF],
+  useTop:  I32,
+  cutData: Buf[HwCutCellData[T], N],
+  eta:     Buf[T, NF],
+  x:       Buf[T, NX],
+  y:       Buf[T, NY],
+  sig:     Buf[T, NZ],
+  h:       T,
+  dims:    (I32, I32, I32),
+): Buf[Vec3[T], NT2] = {
+  val (nx, ny, nz) = dims
+  val nyz = ny * nz
+  val nzM1 = nz - 1
+  val subZ = select(nz > 1, nz - 2, 0)
+  val zeroT: T = 0.0
+  val halfT: T = 0.5
+  val oneT: T = 1.0
+  val hiX = select(nx > 1, nx - 1, 0)
+  val hiY = select(ny > 1, ny - 1, 0)
+  val hiZ = select(nz > 1, nz - 1, 0)
+  val maxLoX = select(nx > 2, nx - 2, 0)
+  val maxLoY = select(ny > 2, ny - 2, 0)
+  val maxLoZ = select(nz > 2, nz - 2, 0)
+
+  wetTris.view.map { wt =>
+    if (wt.area <= 1.0e-14) {
+      Vec3(zeroT, zeroT, zeroT)
+    } else {
+      val q0 = (wt.p0 + wt.p1) * halfT
+      val q1 = (wt.p1 + wt.p2) * halfT
+      val q2 = (wt.p2 + wt.p0) * halfT
+      val (v0, v1, v2) = (0 until 3).foldLeft((zeroT, zeroT, zeroT)) { (outSt, qi) =>
+        val p = if (qi == 0) { q0 } else if (qi == 1) { q1 } else { q2 }
+        val (loX, _) = (0 until 12).foldLeft((0, hiX)) { (st, _) =>
+          val (lo, hi) = st
+          if (hi - lo > 1) {
+            val mid = (lo + hi) / 2
+            if (x(mid) <= p.x) { (mid, hi) } else { (lo, mid) }
+          } else { st }
+        }
+        val (loY, _) = (0 until 12).foldLeft((0, hiY)) { (st, _) =>
+          val (lo, hi) = st
+          if (hi - lo > 1) {
+            val mid = (lo + hi) / 2
+            if (y(mid) <= p.y) { (mid, hi) } else { (lo, mid) }
+          } else { st }
+        }
+        val ix = hwClampI32(loX, 0, maxLoX)
+        val iy = hwClampI32(loY, 0, maxLoY)
+        val tx = ((p.x - x(ix)) / (x(ix + 1) - x(ix)).max(1.0e-12)).clamp01
+        val ty = ((p.y - y(iy)) / (y(iy + 1) - y(iy)).max(1.0e-12)).clamp01
+        val ij0 = ix * ny + iy
+        val ij1 = (ix + 1) * ny + iy
+        val e00 = eta(ij0)
+        val e10 = eta(ij1)
+        val e01 = eta(ij0 + 1)
+        val e11 = eta(ij1 + 1)
+        val ex0 = e00 + tx * (e10 - e00)
+        val ex1 = e01 + tx * (e11 - e01)
+        val etaP = ex0 + ty * (ex1 - ex0)
+        val dCol = (etaP + h).max(1.0e-6)
+        val sigP = ((p.z + h) / dCol - oneT).clamp(sig(0), sig(nzM1))
+        val (loZ, _) = (0 until 12).foldLeft((0, hiZ)) { (st, _) =>
+          val (lo, hi) = st
+          if (hi - lo > 1) {
+            val mid = (lo + hi) / 2
+            if (sig(mid) <= sigP) { (mid, hi) } else { (lo, mid) }
+          } else { st }
+        }
+        val iz = hwClampI32(loZ, 0, maxLoZ)
+        val tz = ((sigP - sig(iz)) / (sig(iz + 1) - sig(iz)).max(1.0e-12)).clamp01
+
+        val (vSum, wSum) = (0 until 2).foldLeft((zeroT, zeroT)) { (stX, dx) =>
+          val ii = ix + dx
+          val wx = if (dx == 0) { oneT - tx } else { tx }
+          val colX = ii * nyz
+          val ijX = ii * ny
+          (0 until 2).foldLeft(stX) { (stY, dy) =>
+            val jj = iy + dy
+            val wy = if (dy == 0) { oneT - ty } else { ty }
+            val wxy = wx * wy
+            val colBase = colX + jj * nz
+            val ij = ijX + jj
+            val subIdx = colBase + subZ
+            (0 until 2).foldLeft(stY) { (stZ, dz) =>
+              val kk = iz + dz
+              val wz = if (dz == 0) { oneT - tz } else { tz }
+              val idx = colBase + kk
+              val isTop = kk == nzM1
+              val cd = cutData(idx)
+              val valid = if (isTop) {
+                cd.phiSdf > zeroT || cutData(subIdx).dex > zeroT
+              } else {
+                cd.act > 0.5
+              }
+              if (valid) {
+                val w = wxy * wz
+                val fv = if (isTop) {
+                  if (useTop != 0) { fldTop(ij) } else { zeroT }
+                } else {
+                  fld(idx)
+                }
+                (stZ._1 + w * fv, stZ._2 + w)
+              } else {
+                stZ
+              }
+            }
+          }
+        }
+        val qVal = if (wSum > 1.0e-12) {
+          vSum / wSum
+        } else {
+          val (fbV, fbW) = (0 until 3).foldLeft((zeroT, zeroT)) { (stX, ox) =>
+            val ii = ix + ox - 1
+            if (ii >= 0 && ii <= hiX) {
+              val dx2 = (x(ii) - p.x).sq
+              val colX = ii * nyz
+              val ijX = ii * ny
+              (0 until 3).foldLeft(stX) { (stY, oy) =>
+                val jj = iy + oy - 1
+                if (jj >= 0 && jj <= hiY) {
+                  val dxy2 = dx2 + (y(jj) - p.y).sq
+                  val ij = ijX + jj
+                  val dColIJ = eta(ij) + h
+                  val colBase = colX + jj * nz
+                  val subIdx = colBase + subZ
+                  (0 until 3).foldLeft(stY) { (stZ, oz) =>
+                    val kk = iz + oz - 1
+                    if (kk >= 0 && kk <= hiZ) {
+                      val idx = colBase + kk
+                      val isTop = kk == nzM1
+                      val cd = cutData(idx)
+                      val valid = if (isTop) {
+                        cd.phiSdf > zeroT || cutData(subIdx).dex > zeroT
+                      } else {
+                        cd.act > 0.5
+                      }
+                      if (valid) {
+                        val pz = -h + (sig(kk) + oneT) * dColIJ
+                        val d2 = dxy2 + (pz - p.z).sq + 1.0e-12
+                        val w = oneT / d2
+                        val fv = if (isTop) {
+                          if (useTop != 0) { fldTop(ij) } else { zeroT }
+                        } else {
+                          fld(idx)
+                        }
+                        (stZ._1 + w * fv, stZ._2 + w)
+                      } else {
+                        stZ
+                      }
+                    } else {
+                      stZ
+                    }
+                  }
+                } else {
+                  stY
+                }
+              }
+            } else {
+              stX
+            }
+          }
+          if (fbW > 1.0e-12) { fbV / fbW } else { zeroT }
+        }
+        if (qi == 0) { (qVal, outSt._2, outSt._3) }
+        else if (qi == 1) { (outSt._1, qVal, outSt._3) }
+        else { (outSt._1, outSt._2, qVal) }
+      }
+      Vec3(v0, v1, v2)
+    }
+  }.toBuf
+}
+
+// ============================================================================
+// 1. Branchless 2-Pass GPU Sutherland-Hodgman Waterline Clipping
+// ============================================================================
+
+def hwSurfClipCore[T: Float, NT, NT2, NX, NY, NF](
+  tris:     Buf[HwSurfTri[T], NT],
+  eta:      Buf[T, NF],
+  x:        Buf[T, NX],
+  y:        Buf[T, NY],
+  outShape: Buf[I32, NT2],
+  xG:       Vec3[T],
+  pivot:    Vec3[T],
+  quat:     Quat2x2[Complex[T]],
+  dims2:    (I32, I32),
+): Buf[HwWetTri[T], NT2] = {
+  val (nx, ny) = dims2
+  val keepOut = outShape(0)
+  val zeroT: T = 0.0
+  val halfT: T = 0.5
+  val thirdT: T = 1.0 / 3.0
+  val oneT: T = 1.0
+  val zV = Vec3(zeroT, zeroT, zeroT)
+  val rot = hwBodyToWorldRot(quat)
+  val worldOff = xG - rot.mulVec(pivot)
+  val hiX = select(nx > 1, nx - 1, 0)
+  val hiY = select(ny > 1, ny - 1, 0)
+  val maxLoX = select(nx > 2, nx - 2, 0)
+  val maxLoY = select(ny > 2, ny - 2, 0)
+
+  // Pass 1 (`[NT]`): Transform vertices + normal, interpolate `eta` at all 3 vertices, and clip ONCE.
+  val clipWork = tris.view.map { tri =>
+    val a = worldOff + rot.mulVec(tri.v0)
+    val b = worldOff + rot.mulVec(tri.v1)
+    val c = worldOff + rot.mulVec(tri.v2)
+    val nW = rot.mulVec(tri.nBody)
+
+    val (ea, eb, ec) = (0 until 3).foldLeft((zeroT, zeroT, zeroT)) { (st, vi) =>
+      val p = if (vi == 0) { a } else if (vi == 1) { b } else { c }
+      val (loX, _) = (0 until 12).foldLeft((0, hiX)) { (bs, _) =>
+        val (lo, hi) = bs
+        if (hi - lo > 1) {
+          val mid = (lo + hi) / 2
+          if (x(mid) <= p.x) { (mid, hi) } else { (lo, mid) }
+        } else { bs }
+      }
+      val (loY, _) = (0 until 12).foldLeft((0, hiY)) { (bs, _) =>
+        val (lo, hi) = bs
+        if (hi - lo > 1) {
+          val mid = (lo + hi) / 2
+          if (y(mid) <= p.y) { (mid, hi) } else { (lo, mid) }
+        } else { bs }
+      }
+      val ix = hwClampI32(loX, 0, maxLoX)
+      val iy = hwClampI32(loY, 0, maxLoY)
+      val tx = ((p.x - x(ix)) / (x(ix + 1) - x(ix)).max(1.0e-12)).clamp01
+      val ty = ((p.y - y(iy)) / (y(iy + 1) - y(iy)).max(1.0e-12)).clamp01
+      val ij0 = ix * ny + iy
+      val ij1 = (ix + 1) * ny + iy
+      val e00 = eta(ij0)
+      val e10 = eta(ij1)
+      val e01 = eta(ij0 + 1)
+      val e11 = eta(ij1 + 1)
+      val ex0 = e00 + tx * (e10 - e00)
+      val ex1 = e01 + tx * (e11 - e01)
+      val ev = ex0 + ty * (ex1 - ex0)
+      if (vi == 0) { (ev, st._2, st._3) }
+      else if (vi == 1) { (st._1, ev, st._3) }
+      else { (st._1, st._2, ev) }
+    }
+
+    val fa = a.z - ea
+    val fb = b.z - eb
+    val fc = c.z - ec
+    val wa = if (fa < zeroT) { 1 } else { 0 }
+    val wb = if (fb < zeroT) { 1 } else { 0 }
+    val wc = if (fc < zeroT) { 1 } else { 0 }
+    val nWet = wa + wb + wc
+
+    if (nWet == 0) {
+      HwClipWork(zV, zV, zV, zV, nW, 0, tri.isDeck)
+    } else if (nWet == 3) {
+      HwClipWork(a, b, c, zV, nW, 1, tri.isDeck)
+    } else if (nWet == 1) {
+      val (q0, q1, q2, f0, f1, f2) = if (wa == 1) {
+        (a, b, c, fa, fb, fc)
+      } else if (wb == 1) {
+        (b, c, a, fb, fc, fa)
+      } else {
+        (c, a, b, fc, fa, fb)
+      }
+      val t01 = (f0 / (f0 - f1).nonZero).clamp01
+      val t02 = (f0 / (f0 - f2).nonZero).clamp01
+      val e01 = q0 + (q1 - q0) * t01
+      val e02 = q0 + (q2 - q0) * t02
+      HwClipWork(q0, e01, e02, zV, nW, 1, tri.isDeck)
+    } else {
+      val (q0, q1, q2, f0, f1, f2) = if (wc == 0) {
+        (a, b, c, fa, fb, fc)
+      } else if (wa == 0) {
+        (b, c, a, fb, fc, fa)
+      } else {
+        (c, a, b, fc, fa, fb)
+      }
+      val t12 = (f1 / (f1 - f2).nonZero).clamp01
+      val t20 = (f2 / (f2 - f0).nonZero).clamp01
+      val e12 = q1 + (q2 - q1) * t12
+      val e20 = q2 + (q0 - q2) * t20
+      HwClipWork(q0, q1, e12, e20, nW, 2, tri.isDeck)
+    }
+  }.toBuf
+
+  // Pass 2 (`[NT2]`): Emit `2 * NT` wetted sub-triangles with area, centroid, and green-water flag.
+  (0 until NT2).map { idx =>
+    val tIdx = idx / 2 + (keepOut - keepOut)
+    val sub = idx - tIdx * 2
+    val cw = clipWork(tIdx)
+    val active = if (sub == 0) { cw.nSub >= 1 } else { cw.nSub == 2 }
+    if (active) {
+      val p0 = cw.p0
+      val p1 = if (sub == 0) { cw.p1 } else { cw.p2 }
+      val p2 = if (sub == 0) { cw.p2 } else { cw.p3 }
+      val cr = (p1 - p0).cross(p2 - p0)
+      val area = halfT * (cr.x * cr.x + cr.y * cr.y + cr.z * cr.z).sqrt
+      val xc = (p0 + p1 + p2) * thirdT
+      val gw = if (area > 1.0e-14 && cw.isDeck != 0) { oneT } else { zeroT }
+      HwWetTri(p0, p1, p2, cw.nW, xc, area, gw)
+    } else {
+      HwWetTri(zV, zV, zV, cw.nW, zV, zeroT, zeroT)
+    }
+  }.toBuf
+}
+
+// ============================================================================
+// 2. Exact 3-Point Gauss Hydrostatics over Clipped Wetted Surface Triangles
+// ============================================================================
+
+def hwSurfHydrostaticsCore[T: Float, NT2](
+  wetTris: Buf[HwWetTri[T], NT2],
+  xG:      Vec3[T],
+  rho:     T,
+  grav:    T,
+): HwHydrostatics[T] = {
+  val zeroT: T = 0.0
+  val thirdT: T = 1.0 / 3.0
+  val quarterT: T = 0.25
+  val threeQuarterT: T = 0.75
+  val rgThird = rho * grav * thirdT
+  val zV = Vec3(zeroT, zeroT, zeroT)
+  val zeroH = HwHydrostatics(zV, zV, zeroT, zeroT, zeroT)
+
+  val contribs = wetTris.view.map { wt =>
+    if (wt.area > 1.0e-14) {
+      val p0 = wt.p0
+      val p1 = wt.p1
+      val p2 = wt.p2
+      val zSum = p0.z + p1.z + p2.z
+      val rgWq = rgThird * wt.area
+      val n = wt.n
+      val fTot = n * (rgWq * zSum)
+      // Exact algebraic identity for 3-pt midpoint Gauss moment:
+      // sum_m (q_m - xG) * q_m.z = 0.25*(p0*p0.z + p1*p1.z + p2*p2.z) + (0.75*xc - xG)*zSum
+      val arm = (p0 * p0.z + p1 * p1.z + p2 * p2.z) * quarterT + (wt.xc * threeQuarterT - xG) * zSum
+      val mTot = arm.cross(n * rgWq)
+      val vol = zSum * n.z * (wt.area * thirdT)
+      HwHydrostatics(fTot, mTot, vol, wt.area, wt.green)
+    } else {
+      zeroH
+    }
+  }
+  contribs.fold(zeroH) { (a, b) =>
+    HwHydrostatics(
+      a.force + b.force,
+      a.moment + b.moment,
+      a.volume + b.volume,
+      a.wettedArea + b.wettedArea,
+      a.greenWater + b.greenWater,
+    )
+  }
+}
+
+// ============================================================================
+// 3. GPU Fixed-Window 15x15 Normal-Frame Degree-3 Harmonic WLS (F64 / df64)
+// ============================================================================
+
+// Single-dispatch fused degree-3 harmonic WLS evaluation (`0 until NQ`, 0 B intermediate scratch):
+//   - Localizes `(ixC, iyC, izC)`, continuous spacings, ellipsoidal radii, and normal ONB once
+//   - Nested 3-level `(ox, oy, oz)` box traversal with collapsed scalar guards (only 3 phi-merges
+//     over `HwWlsMom15`) and hoisted per-column `(baseZ, dCol, dnXY, xpXY, ypXY)`
+//   - Accumulates rank-83 degree-6 monomial moments + 19 degree-3 RHS moments once per valid node
+//   - Reconstructs exact 15x15 SPD harmonic Gram matrix and solves via Crout LDL^T in F64 (`df64`)
+def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
+  queries:      Buf[HwWlsQuery[T], NQ],
+  phi:          Buf[T, N],
+  cutData:      Buf[HwCutCellData[T], N],
+  eta:          Buf[T, NF],
+  phiS:         Buf[T, NF],
+  x:            Buf[T, NX],
+  y:            Buf[T, NY],
+  sig:          Buf[T, NZ],
+  rowShape:     Buf[I32, NQ15],
+  augShape:     Buf[I32, NQ240],
+  h:            T,
+  radiusFactor: T,
+  dims:         (I32, I32, I32),
+): View[HwWlsResult[F64], NQ] = {
+  val (nx, ny, nz) = dims
+  val keepShapes = (rowShape(0) - rowShape(0)) + (augShape(0) - augShape(0))
+  val nyz = ny * nz
+  val nzM1 = nz - 1
+  val subZ = select(nz > 1, nz - 2, 0)
+  val h64 = h.toF64
+  val rf64 = radiusFactor.toF64
+  val hiX = select(nx > 1, nx - 1, 0)
+  val hiY = select(ny > 1, ny - 1, 0)
+  val hiZ = select(nz > 1, nz - 1, 0)
+  val maxLoX = select(nx > 2, nx - 2, 0)
+  val maxLoY = select(ny > 2, ny - 2, 0)
+  val maxLoZ = select(nz > 2, nz - 2, 0)
+  val rMax2 = 1.3225          // (1 + 0.15)^2 matching HullWave WLS_TAPER_EDGE = 0.15
+  val invTaperE = 1.0 / 0.3225
+  val zV64 = Vec3(0.0, 0.0, 0.0)
+
+  (0 until NQ).map { q =>
+    val qr = queries(q + keepShapes)
+    if (qr.active <= 0.0) {
+      HwWlsResult(0.0, zV64, zV64, 0)
+    } else {
+      val xbT = qr.pos
+      val xb = xbT.toF64
+      val nb = qr.norm.toF64
+      val gB = qr.gn.toF64
+      val (e1, e2, e3) = hwNormalBasisF64(nb)
+
+      // Single binary search on x and y (reused for both eta interpolation and local spacing).
+      val (loX, _) = (0 until 12).foldLeft((0, hiX)) { (st, _) =>
+        val (lo, hi) = st
+        if (hi - lo > 1) {
+          val mid = (lo + hi) / 2
+          if (x(mid) <= xbT.x) { (mid, hi) } else { (lo, mid) }
+        } else { st }
+      }
+      val (loY, _) = (0 until 12).foldLeft((0, hiY)) { (st, _) =>
+        val (lo, hi) = st
+        if (hi - lo > 1) {
+          val mid = (lo + hi) / 2
+          if (y(mid) <= xbT.y) { (mid, hi) } else { (lo, mid) }
+        } else { st }
+      }
+      val ix = hwClampI32(loX, 0, maxLoX)
+      val iy = hwClampI32(loY, 0, maxLoY)
+      val x0 = x(ix).toF64; val x1 = x(ix + 1).toF64
+      val tx = ((xb.x - x0) / (x1 - x0).max(1.0e-12)).clamp01
+      val y0 = y(iy).toF64; val y1 = y(iy + 1).toF64
+      val ty = ((xb.y - y0) / (y1 - y0).max(1.0e-12)).clamp01
+
+      val ij0 = ix * ny + iy
+      val ij1 = (ix + 1) * ny + iy
+      val e00 = eta(ij0).toF64
+      val e10 = eta(ij1).toF64
+      val e01 = eta(ij0 + 1).toF64
+      val e11 = eta(ij1 + 1).toF64
+      val ex0 = e00 + tx * (e10 - e00)
+      val ex1 = e01 + tx * (e11 - e01)
+      val etaB = ex0 + ty * (ex1 - ex0)
+      val dB = (etaB + h64).max(1.0e-6)
+      val sigB = ((xb.z + h64) / dB - 1.0).clamp(sig(0).toF64, sig(nzM1).toF64)
+
+      val (loZ, _) = (0 until 12).foldLeft((0, hiZ)) { (st, _) =>
+        val (lo, hi) = st
+        if (hi - lo > 1) {
+          val mid = (lo + hi) / 2
+          if (sig(mid).toF64 <= sigB) { (mid, hi) } else { (lo, mid) }
+        } else { st }
+      }
+      val iz = hwClampI32(loZ, 0, maxLoZ)
+      val s0 = sig(iz).toF64; val s1 = sig(iz + 1).toF64
+      val tz = ((sigB - s0) / (s1 - s0).max(1.0e-12)).clamp01
+
+      // Piecewise-linear local node spacings matching HullWave `_spacing_at`
+      val hx0 = if (ix == 0) { x1 - x0 } else { 0.5 * (x1 - x(ix - 1).toF64) }
+      val hx1 = if (ix + 1 >= hiX) { x1 - x0 } else { 0.5 * (x(ix + 2).toF64 - x0) }
+      val dxLoc = ((1.0 - tx) * hx0 + tx * hx1).max(1.0e-9)
+
+      val hy0 = if (iy == 0) { y1 - y0 } else { 0.5 * (y1 - y(iy - 1).toF64) }
+      val hy1 = if (iy + 1 >= hiY) { y1 - y0 } else { 0.5 * (y(iy + 2).toF64 - y0) }
+      val dyLoc = ((1.0 - ty) * hy0 + ty * hy1).max(1.0e-9)
+
+      val hs0 = if (iz == 0) { s1 - s0 } else { 0.5 * (s1 - sig(iz - 1).toF64) }
+      val hs1 = if (iz + 1 >= hiZ) { s1 - s0 } else { 0.5 * (sig(iz + 2).toF64 - s0) }
+      val dzLoc = (((1.0 - tz) * hs0 + tz * hs1) * dB).max(1.0e-9)
+
+      val dh = dxLoc.max(dyLoc)
+      val r0 = rf64 * dh.max(dzLoc)
+      val rvx = (r0 * dxLoc / dh).max(1.0e-9)
+      val rvy = (r0 * dyLoc / dh).max(1.0e-9)
+      val rvz = r0.max(1.0e-9)
+      val rScale = rvx.max(rvy).max(rvz)
+      val invR = 1.0 / rScale
+      val invRx = 1.0 / rvx
+      val invRy = 1.0 / rvy
+      val invRz = 1.0 / rvz
+      val e1R = e1 * invR
+      val e2R = e2 * invR
+      val gR = gB * rScale
+      val zOff = -h64 - xb.z
+      val ixC = if (tx > 0.5) { ix + 1 } else { ix }
+      val iyC = if (ty > 0.5) { iy + 1 } else { iy }
+      val izC = if (tz > 0.5) { iz + 1 } else { iz }
+
+      // Nested 7x7x7 monomial-moment accumulation with collapsed scalar guards (3 phi-merges total)
+      val mom = (0 until 7).foldLeft(hwZeroWlsMom15()) { (accX, ox) =>
+        val ii = ixC + ox - 3
+        val (okX, dx, dx2) = if (ii >= 0 && ii < nx) {
+          val d = x(ii).toF64 - xb.x
+          val dn = d * invRx
+          val d2 = dn * dn
+          (d2 < rMax2, d, d2)
+        } else {
+          (false, 0.0, 0.0)
+        }
+        if (okX) {
+          val colX = ii * nyz
+          val ijX = ii * ny
+          (0 until 7).foldLeft(accX) { (accY, oy) =>
+            val jj = iyC + oy - 3
+            val (okY, dy, dxy2) = if (jj >= 0 && jj < ny) {
+              val d = y(jj).toF64 - xb.y
+              val dn = d * invRy
+              val d2 = dx2 + dn * dn
+              (d2 < rMax2, d, d2)
+            } else {
+              (false, 0.0, 0.0)
+            }
+            if (okY) {
+              val ij = ijX + jj
+              val dCol = eta(ij).toF64 + h64
+              val baseZ = zOff + dCol
+              val dnXY = dx * e3.x + dy * e3.y
+              val xpXY = dx * e1R.x + dy * e1R.y
+              val ypXY = dx * e2R.x + dy * e2R.y
+              val colBase = colX + jj * nz
+              val subIdx = colBase + subZ
+              (0 until 7).foldLeft(accY) { (accZ, oz) =>
+                val kk = izC + oz - 3
+                val (okZ, w, dz, zp, phiNode) = if (kk >= 0 && kk < nz) {
+                  val dzv = baseZ + sig(kk).toF64 * dCol
+                  val dnv = dnXY + dzv * e3.z
+                  if (dnv > 0.0) {
+                    val dzn = dzv * invRz
+                    val r2 = dxy2 + dzn * dzn
+                    if (r2 < rMax2) {
+                      val nIdx = colBase + kk
+                      val isTop = kk == nzM1
+                      val cd = cutData(nIdx)
+                      val valid = if (isTop) {
+                        cd.phiSdf > 0.0 || cutData(subIdx).dex > 0.0
+                      } else {
+                        cd.act > 0.5
+                      }
+                      if (valid) {
+                        val zpv = dnv * invR
+                        val wRaw = (-r2).exp
+                        val wE = if (r2 <= 1.0) { wRaw } else { wRaw * hwSmooth01F64((rMax2 - r2) * invTaperE) }
+                        val wv = if (zpv >= 0.1) { wE } else { wE * hwSmooth01F64(10.0 * zpv) }
+                        if (wv > 1.0e-18) {
+                          val pn = if (isTop) { phiS(ij).toF64 } else { phi(nIdx).toF64 }
+                          (true, wv, dzv, zpv, pn)
+                        } else { (false, 0.0, 0.0, 0.0, 0.0) }
+                      } else { (false, 0.0, 0.0, 0.0, 0.0) }
+                    } else { (false, 0.0, 0.0, 0.0, 0.0) }
+                  } else { (false, 0.0, 0.0, 0.0, 0.0) }
+                } else { (false, 0.0, 0.0, 0.0, 0.0) }
+                if (okZ) {
+                  val xp = xpXY + dz * e1R.z
+                  val yp = ypXY + dz * e2R.z
+                  hwAccumWlsNode(accZ, w, xp, yp, zp, phiNode - gR * zp)
+                } else {
+                  accZ
+                }
+              }
+            } else {
+              accY
+            }
+          }
+        } else {
+          accX
+        }
+      }
+
+      if (mom.r03.cnt >= 17) {
+        val sol = hwSolveMoments15(mom)
+        val condOk = (sol.maxPiv > 1.0e-24) && (sol.minPiv > 1.0e-12 * sol.maxPiv)
+        if (condOk) {
+          val invR2 = invR * invR
+          val gWorld = e1 * (sol.c1 * invR) + e2 * (sol.c2 * invR) + e3 * gB
+          val hnWorld = e1 * (sol.c5 * invR2) + e2 * (sol.c4 * invR2) + e3 * (-2.0 * sol.c7 * invR2)
+          val finiteOk = (sol.c0 == sol.c0) &&
+                         (gWorld.x == gWorld.x) && (gWorld.y == gWorld.y) && (gWorld.z == gWorld.z) &&
+                         (hnWorld.x == hnWorld.x) && (hnWorld.y == hnWorld.y) && (hnWorld.z == hnWorld.z)
+          if (finiteOk) {
+            HwWlsResult(sol.c0, gWorld, hnWorld, 1)
+          } else {
+            HwWlsResult(0.0, e3 * gB, zV64, 0)
+          }
+        } else {
+          HwWlsResult(0.0, e3 * gB, zV64, 0)
+        }
+      } else {
+        HwWlsResult(0.0, e3 * gB, zV64, 0)
+      }
+    }
+  }
+}
+
+// ============================================================================
+// 4. Exact Clipped-Surface Forces & Added Mass (Drop-In for M3 & M4!)
+// ============================================================================
+
+def hwSurfForcesCore[T: Float, NT2, N, NX, NY, NZ, NF](
+  wetTris: Buf[HwWetTri[T], NT2],
+  wlsRes:  Buf[HwWlsResult[T], NT2],
+  psi0:    Buf[T, N],
+  psi0Top: Buf[T, NF],
+  usePsi0: I32,
+  cutData: Buf[HwCutCellData[T], N],
+  eta:     Buf[T, NF],
+  x:       Buf[T, NX],
+  y:       Buf[T, NY],
+  sig:     Buf[T, NZ],
+  h:       T,
+  rho:     T,
+  grav:    T,
+  uFrame:  T,
+  xG:      Vec3[T],
+  dims:    (I32, I32, I32),
+): HwForceBreakdown[T] = {
+  val zeroT: T = 0.0
+  val halfT: T = 0.5
+  val thirdT: T = 1.0 / 3.0
+  val quarterT: T = 0.25
+  val threeQuarterT: T = 0.75
+  val rhoThird = rho * thirdT
+  val rgThird = rho * grav * thirdT
+  val zV = Vec3(zeroT, zeroT, zeroT)
+  val zeroF = HwForceBreakdown(zV, zV, zeroT, zeroT, zeroT, zeroT)
+
+  if (usePsi0 != 0) {
+    val psiGauss = hwInterpWetTriGauss3(wetTris, psi0, psi0Top, 1, cutData, eta, x, y, sig, h, dims)
+    val contribs = wetTris.view.zip(wlsRes.view).zip(psiGauss.view).map { (left, pg) =>
+      val (wt, wr) = left
+      if (wt.area > 1.0e-14) {
+        val q0 = (wt.p0 + wt.p1) * halfT
+        val q1 = (wt.p1 + wt.p2) * halfT
+        val q2 = (wt.p2 + wt.p0) * halfT
+        val n = wt.n
+        val g = wr.gradPhi
+        val pDyn = -uFrame * g.x + halfT * (g.x * g.x + g.y * g.y + g.z * g.z)
+        val s0 = pg.x + pDyn + grav * q0.z
+        val s1 = pg.y + pDyn + grav * q1.z
+        val s2 = pg.z + pDyn + grav * q2.z
+        val sSum = s0 + s1 + s2
+        val rhoWq = rhoThird * wt.area
+        val fTot = n * (rhoWq * sSum)
+        val mTot = ((q0 * s0 + q1 * s1 + q2 * s2) - xG * sSum).cross(n * rhoWq)
+
+        val zSum = wt.p0.z + wt.p1.z + wt.p2.z
+        val rgWq = rgThird * wt.area
+        val fxH = rgWq * zSum * n.x
+        val fzH = rgWq * zSum * n.z
+        val fxS = rho * pDyn * wt.area * n.x
+        val fxU = rhoWq * (pg.x + pg.y + pg.z) * n.x
+        HwForceBreakdown(fTot, mTot, fxH, fxS, fxU, fzH)
+      } else {
+        zeroF
+      }
+    }
+    contribs.fold(zeroF) { (a, b) =>
+      HwForceBreakdown(
+        a.force + b.force,
+        a.moment + b.moment,
+        a.fxHydro + b.fxHydro,
+        a.fxSteady + b.fxSteady,
+        a.fxUnsteady + b.fxUnsteady,
+        a.fzHydro + b.fzHydro,
+      )
+    }
+  } else {
+    // Steady mode (`usePsi0 == 0`): skip 3D `psi0` trilinear interpolation completely!
+    val contribs = wetTris.view.zip(wlsRes.view).map { (wt, wr) =>
+      if (wt.area > 1.0e-14) {
+        val p0 = wt.p0
+        val p1 = wt.p1
+        val p2 = wt.p2
+        val n = wt.n
+        val g = wr.gradPhi
+        val pDyn = -uFrame * g.x + halfT * (g.x * g.x + g.y * g.y + g.z * g.z)
+        val zSum = p0.z + p1.z + p2.z
+        val rhoA = rho * wt.area
+        val rgWq = rgThird * wt.area
+        val fTot = n * (rhoA * pDyn + rgWq * zSum)
+        val hydroArm = (p0 * p0.z + p1 * p1.z + p2 * p2.z) * quarterT + (wt.xc * threeQuarterT - xG) * zSum
+        val mTot = (hydroArm * grav + (wt.xc - xG) * (3.0 * pDyn)).cross(n * (rhoThird * wt.area))
+        val fxH = rgWq * zSum * n.x
+        val fzH = rgWq * zSum * n.z
+        val fxS = rhoA * pDyn * n.x
+        HwForceBreakdown(fTot, mTot, fxH, fxS, zeroT, fzH)
+      } else {
+        zeroF
+      }
+    }
+    contribs.fold(zeroF) { (a, b) =>
+      HwForceBreakdown(
+        a.force + b.force,
+        a.moment + b.moment,
+        a.fxHydro + b.fxHydro,
+        a.fxSteady + b.fxSteady,
+        a.fxUnsteady + b.fxUnsteady,
+        a.fzHydro + b.fzHydro,
+      )
+    }
+  }
+}
+
+// Clipped-surface added-mass column `A_{:,j} = -rho * int psi_j * N dS` (psi_j = 0 on FS).
+def hwSurfModalWrenchCore[T: Float, NT2, N, NX, NY, NZ, NF](
+  wetTris: Buf[HwWetTri[T], NT2],
+  psiJ:    Buf[T, N],
+  cutData: Buf[HwCutCellData[T], N],
+  eta:     Buf[T, NF],
+  x:       Buf[T, NX],
+  y:       Buf[T, NY],
+  sig:     Buf[T, NZ],
+  h:       T,
+  rho:     T,
+  xG:      Vec3[T],
+  dims:    (I32, I32, I32),
+): HwWrench[T] = {
+  val zeroT: T = 0.0
+  val halfT: T = 0.5
+  val thirdT: T = 1.0 / 3.0
+  val negRhoThird = -rho * thirdT
+  val zV = Vec3(zeroT, zeroT, zeroT)
+  val zeroW = HwWrench(zV, zV)
+
+  val psiGauss = hwInterpWetTriGauss3(wetTris, psiJ, eta, 0, cutData, eta, x, y, sig, h, dims)
+
+  val contribs = wetTris.view.zip(psiGauss.view).map { (wt, pg) =>
+    if (wt.area > 1.0e-14) {
+      val q0 = (wt.p0 + wt.p1) * halfT
+      val q1 = (wt.p1 + wt.p2) * halfT
+      val q2 = (wt.p2 + wt.p0) * halfT
+      val sSum = pg.x + pg.y + pg.z
+      val cWq = negRhoThird * wt.area
+      val n = wt.n
+      val fTot = n * (cWq * sSum)
+      val mTot = ((q0 * pg.x + q1 * pg.y + q2 * pg.z) - xG * sSum).cross(n * cWq)
+      HwWrench(fTot, mTot)
+    } else {
+      zeroW
+    }
+  }
+  contribs.fold(zeroW) { (a, b) =>
+    HwWrench(a.force + b.force, a.moment + b.moment)
+  }
+}
+
+// Clipped-surface added-mass column `A_{:,j} = -rho * int psi_j * N dS` using degree-3
+// harmonic WLS surface extrapolation (`psi_j(q_m) = phiVal + gradPhi . (q_m - xc)`),
+// eliminating the O(dx) normal-offset bias of cell-center / trilinear fluid interpolation.
+def hwSurfModalWlsQueriesCore[T: Float, NT2](
+  wetTris: Buf[HwWetTri[T], NT2],
+  xG:      Vec3[T],
+  modeIdx: I32,
+): Buf[HwWlsQuery[T], NT2] = {
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+  wetTris.view.map { wt =>
+    if (wt.area > 1.0e-14) {
+      val n = wt.n
+      val gn = if (modeIdx == 0) {
+        n.x
+      } else if (modeIdx == 1) {
+        n.y
+      } else if (modeIdx == 2) {
+        n.z
+      } else {
+        val rn = (wt.xc - xG).cross(n)
+        if (modeIdx == 3) { rn.x } else if (modeIdx == 4) { rn.y } else { rn.z }
+      }
+      HwWlsQuery(wt.xc, n, gn, oneT)
+    } else {
+      HwWlsQuery(wt.xc, wt.n, zeroT, zeroT)
+    }
+  }.toBuf
+}
+
+// Clipped-surface WLS-extrapolated modal added-mass column `A_{:,j} = -rho * int psi_j * N dS`.
+// Note: wetted triangles where WLS fell back (`wr.ok == 0`) are skipped to avoid biasing added
+// mass with a zero-potential fallback; callers should monitor WLS success rate (or fall back to
+// `hw_surf_modal_wrench_{f32,f64}` trilinear integration on very coarse meshes / thin keels).
+def hwSurfModalWrenchWlsCore[T: Float, NT2](
+  wetTris: Buf[HwWetTri[T], NT2],
+  wlsPsiJ: Buf[HwWlsResult[T], NT2],
+  rho:     T,
+  xG:      Vec3[T],
+): HwWrench[T] = {
+  val zeroT: T = 0.0
+  val twelfthT: T = 1.0 / 12.0
+  val negRho = -rho
+  val zV = Vec3(zeroT, zeroT, zeroT)
+  val zeroW = HwWrench(zV, zV)
+
+  val contribs = wetTris.view.zip(wlsPsiJ.view).map { (wt, wr) =>
+    if (wt.area > 1.0e-14 && wr.ok != 0) {
+      val d0 = wt.p0 - wt.xc
+      val d1 = wt.p1 - wt.xc
+      val d2 = -(d0 + d1)
+      val g0 = wr.gradPhi.dot(d0)
+      val g1 = wr.gradPhi.dot(d1)
+      val g2 = -(g0 + g1)
+      val cRhoA = negRho * wt.area
+      val n = wt.n
+      val fTot = n * (cRhoA * wr.phiVal)
+      // Exact analytical integral of linear field (phiVal + gradPhi.(x - xc)) over triangle:
+      // int (x - xG) p(x) dS = A * (phiVal*(xc - xG) + (1/12)*sum_k (p_k - xc)*(gradPhi.(p_k - xc)))
+      val momArm = (wt.xc - xG) * wr.phiVal + (d0 * g0 + d1 * g1 + d2 * g2) * twelfthT
+      val mTot = momArm.cross(n * cRhoA)
+      HwWrench(fTot, mTot)
+    } else {
+      zeroW
+    }
+  }
+  contribs.fold(zeroW) { (a, b) =>
+    HwWrench(a.force + b.force, a.moment + b.moment)
+  }
+}
+
+// Zero-copy GPU query builders for `hw_wls_eval_*`.
+def hwSurfWlsQueriesCore[T: Float, NT2](
+  wetTris: Buf[HwWetTri[T], NT2],
+  uFrame:  T,
+  uBody:   Vec3[T],
+  omega:   Vec3[T],
+  xG:      Vec3[T],
+): Buf[HwWlsQuery[T], NT2] = {
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+  val uTot = Vec3(uFrame + uBody.x, uBody.y, uBody.z)
+  wetTris.view.map { wt =>
+    if (wt.area > 1.0e-14) {
+      val vTot = uTot + omega.cross(wt.xc - xG)
+      HwWlsQuery(wt.xc, wt.n, vTot.dot(wt.n), oneT)
+    } else {
+      HwWlsQuery(wt.xc, wt.n, zeroT, zeroT)
+    }
+  }.toBuf
+}
+
+def hwCutCellWlsQueriesCore[T: Float, NH, N](
+  hullIndices: Buf[I32, NH],
+  cutData:     Buf[HwCutCellData[T], N],
+  uFrame:      T,
+  uBody:       Vec3[T],
+  omega:       Vec3[T],
+  xG:          Vec3[T],
+): Buf[HwWlsQuery[T], NH] = {
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+  val zV = Vec3(zeroT, zeroT, zeroT)
+  val uTot = Vec3(uFrame + uBody.x, uBody.y, uBody.z)
+  hullIndices.view.map { cIdx =>
+    if (cIdx >= 0 && cIdx < N) {
+      val cd = cutData(cIdx)
+      if (cd.act > 0.5) {
+        val s2 = cd.hullS.x.sq + cd.hullS.y.sq + cd.hullS.z.sq
+        if (s2 > 1.0e-28) {
+          val vTot = uTot + omega.cross(cd.hullXB - xG)
+          HwWlsQuery(cd.hullXB, cd.hullNB, vTot.dot(cd.hullNB), oneT)
+        } else {
+          HwWlsQuery(zV, Vec3(zeroT, zeroT, oneT), zeroT, zeroT)
+        }
+      } else {
+        HwWlsQuery(zV, Vec3(zeroT, zeroT, oneT), zeroT, zeroT)
+      }
+    } else {
+      HwWlsQuery(zV, Vec3(zeroT, zeroT, oneT), zeroT, zeroT)
+    }
+  }.toBuf
+}
+
+// ============================================================================
+// 5. 2nd-Order Harmonic WLS Acceleration-Potential `psi0` RHS (HullWave eq. 8.6)
+// ============================================================================
+
+def hwWlsPsi0RhsCore[T: Float, N, NH, NF](
+  cutData:    Buf[HwCutCellData[T], N],
+  wlsHull:    Buf[HwWlsResult[T], NH],
+  cellToHull: Buf[I32, N],
+  psi0Dir:    Buf[T, NF],
+  uFrame:     T,
+  uDot:       T,
+  uBody:      Vec3[T],
+  omega:      Vec3[T],
+  xG:         Vec3[T],
+  dims:       (I32, I32, I32),
+  useCross:   I32,
+): Buf[T, N] = {
+  val (nx, ny, nz) = dims
+  val nyz = ny * nz
+  val nzM2 = nz - 2
+  val zeroT: T = 0.0
+  val twoT: T = 2.0
+
+  (0 until N).map { idx =>
+    val cd = cutData(idx)
+    if (cd.act <= 0.5) {
+      zeroT
+    } else {
+      val col = idx / nz
+      val iz = idx - col * nz
+
+      val bDir = if (iz == nzM2) {
+        val ix = col / ny
+        val iy = col - ix * ny
+        val ij = col
+        val pS = psi0Dir(ij)
+        val crossLift = if (useCross != 0) {
+          val cxP = if (ix + 1 < nx) { cd.cXs * psi0Dir(ij + ny) } else { zeroT }
+          val cxM = if (ix > 0) { cutData(idx - nyz).cXs * psi0Dir(ij - ny) } else { zeroT }
+          val cyP = if (iy + 1 < ny) { cd.cYs * psi0Dir(ij + 1) } else { zeroT }
+          val cyM = if (iy > 0) { cutData(idx - nz).cYs * psi0Dir(ij - 1) } else { zeroT }
+          twoT * (cxP - cxM + cyP - cyM)
+        } else {
+          zeroT
+        }
+        cd.dex * pS + crossLift
+      } else {
+        zeroT
+      }
+
+      val s2 = cd.hullS.x.sq + cd.hullS.y.sq + cd.hullS.z.sq
+      val bHull = if (s2 > 1.0e-28) {
+        val sMag = s2.sqrt
+        val nB = cd.hullNB
+        val r = cd.hullXB - xG
+        val w = uBody + omega.cross(r)
+        val vTot = Vec3(uFrame + w.x, w.y, w.z)
+        val qBase = uDot * nB.x + nB.dot(omega.cross(omega.cross(r)))
+        val hSlot = cellToHull(idx)
+        val qM = if (hSlot >= 0 && hSlot < NH) {
+          val wr = wlsHull(hSlot)
+          if (wr.ok != 0) {
+            omega.cross(nB).dot(vTot - wr.gradPhi) - w.dot(wr.hessN)
+          } else {
+            zeroT
+          }
+        } else {
+          zeroT
+        }
+        -(qBase + qM) * sMag
+      } else {
+        zeroT
+      }
+      bDir + bHull
+    }
+  }.toBuf
+}
+
+// ============================================================================
+// Public Kernels (`f32` for Apple Metal GPU + `f64` for C99 / VM)
+// ============================================================================
+
+kernel def hw_surf_clip_f32[NT, NT2, NX, NY, NF](
+  tris:     Buf[HwSurfTri[F32], NT],
+  eta:      Buf[F32, NF],
+  x:        Buf[F32, NX],
+  y:        Buf[F32, NY],
+  outShape: Buf[I32, NT2],
+  xG:       Vec3[F32],
+  pivot:    Vec3[F32],
+  quat:     Quat2x2[Complex[F32]],
+  dims2:    (I32, I32),
+): Buf[HwWetTri[F32], NT2] = {
+  hwSurfClipCore[F32, NT, NT2, NX, NY, NF](tris, eta, x, y, outShape, xG, pivot, quat, dims2)
+}
+
+kernel def hw_surf_clip_f64[NT, NT2, NX, NY, NF](
+  tris:     Buf[HwSurfTri[F64], NT],
+  eta:      Buf[F64, NF],
+  x:        Buf[F64, NX],
+  y:        Buf[F64, NY],
+  outShape: Buf[I32, NT2],
+  xG:       Vec3[F64],
+  pivot:    Vec3[F64],
+  quat:     Quat2x2[Complex[F64]],
+  dims2:    (I32, I32),
+): Buf[HwWetTri[F64], NT2] = {
+  hwSurfClipCore[F64, NT, NT2, NX, NY, NF](tris, eta, x, y, outShape, xG, pivot, quat, dims2)
+}
+
+kernel def hw_surf_hydrostatics_f32[NT2](
+  wetTris: Buf[HwWetTri[F32], NT2],
+  xG:      Vec3[F32],
+  rho:     F32,
+  grav:    F32,
+): HwHydrostatics[F32] = {
+  hwSurfHydrostaticsCore[F32, NT2](wetTris, xG, rho, grav)
+}
+
+kernel def hw_surf_hydrostatics_f64[NT2](
+  wetTris: Buf[HwWetTri[F64], NT2],
+  xG:      Vec3[F64],
+  rho:     F64,
+  grav:    F64,
+): HwHydrostatics[F64] = {
+  hwSurfHydrostaticsCore[F64, NT2](wetTris, xG, rho, grav)
+}
+
+kernel def hw_surf_wls_queries_f32[NT2](
+  wetTris: Buf[HwWetTri[F32], NT2],
+  uFrame:  F32,
+  uBody:   Vec3[F32],
+  omega:   Vec3[F32],
+  xG:      Vec3[F32],
+): Buf[HwWlsQuery[F32], NT2] = {
+  hwSurfWlsQueriesCore[F32, NT2](wetTris, uFrame, uBody, omega, xG)
+}
+
+kernel def hw_surf_wls_queries_f64[NT2](
+  wetTris: Buf[HwWetTri[F64], NT2],
+  uFrame:  F64,
+  uBody:   Vec3[F64],
+  omega:   Vec3[F64],
+  xG:      Vec3[F64],
+): Buf[HwWlsQuery[F64], NT2] = {
+  hwSurfWlsQueriesCore[F64, NT2](wetTris, uFrame, uBody, omega, xG)
+}
+
+kernel def hw_cutcell_wls_queries_f32[NH, N](
+  hullIndices: Buf[I32, NH],
+  cutData:     Buf[HwCutCellData[F32], N],
+  uFrame:      F32,
+  uBody:       Vec3[F32],
+  omega:       Vec3[F32],
+  xG:          Vec3[F32],
+): Buf[HwWlsQuery[F32], NH] = {
+  hwCutCellWlsQueriesCore[F32, NH, N](hullIndices, cutData, uFrame, uBody, omega, xG)
+}
+
+kernel def hw_cutcell_wls_queries_f64[NH, N](
+  hullIndices: Buf[I32, NH],
+  cutData:     Buf[HwCutCellData[F64], N],
+  uFrame:      F64,
+  uBody:       Vec3[F64],
+  omega:       Vec3[F64],
+  xG:          Vec3[F64],
+): Buf[HwWlsQuery[F64], NH] = {
+  hwCutCellWlsQueriesCore[F64, NH, N](hullIndices, cutData, uFrame, uBody, omega, xG)
+}
+
+kernel def hw_wls_eval_f32[NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
+  queries:      Buf[HwWlsQuery[F32], NQ],
+  phi:          Buf[F32, N],
+  cutData:      Buf[HwCutCellData[F32], N],
+  eta:          Buf[F32, NF],
+  phiS:         Buf[F32, NF],
+  x:            Buf[F32, NX],
+  y:            Buf[F32, NY],
+  sig:          Buf[F32, NZ],
+  rowShape:     Buf[I32, NQ15],
+  augShape:     Buf[I32, NQ240],
+  h:            F32,
+  radiusFactor: F32,
+  dims:         (I32, I32, I32),
+): Buf[HwWlsResult[F32], NQ] = {
+  hwWlsEvalView[F32, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
+    queries, phi, cutData, eta, phiS, x, y, sig, rowShape, augShape, h, radiusFactor, dims,
+  ).map { r =>
+    HwWlsResult(r.phiVal.toF32, r.gradPhi.toF32, r.hessN.toF32, r.ok)
+  }.toBuf
+}
+
+kernel def hw_wls_eval_f64[NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
+  queries:      Buf[HwWlsQuery[F64], NQ],
+  phi:          Buf[F64, N],
+  cutData:      Buf[HwCutCellData[F64], N],
+  eta:          Buf[F64, NF],
+  phiS:         Buf[F64, NF],
+  x:            Buf[F64, NX],
+  y:            Buf[F64, NY],
+  sig:          Buf[F64, NZ],
+  rowShape:     Buf[I32, NQ15],
+  augShape:     Buf[I32, NQ240],
+  h:            F64,
+  radiusFactor: F64,
+  dims:         (I32, I32, I32),
+): Buf[HwWlsResult[F64], NQ] = {
+  hwWlsEvalView[F64, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
+    queries, phi, cutData, eta, phiS, x, y, sig, rowShape, augShape, h, radiusFactor, dims,
+  ).toBuf
+}
+
+kernel def hw_surf_forces_f32[NT2, N, NX, NY, NZ, NF](
+  wetTris: Buf[HwWetTri[F32], NT2],
+  wlsRes:  Buf[HwWlsResult[F32], NT2],
+  psi0:    Buf[F32, N],
+  psi0Top: Buf[F32, NF],
+  usePsi0: I32,
+  cutData: Buf[HwCutCellData[F32], N],
+  eta:     Buf[F32, NF],
+  x:       Buf[F32, NX],
+  y:       Buf[F32, NY],
+  sig:     Buf[F32, NZ],
+  h:       F32,
+  rho:     F32,
+  grav:    F32,
+  uFrame:  F32,
+  xG:      Vec3[F32],
+  dims:    (I32, I32, I32),
+): HwForceBreakdown[F32] = {
+  hwSurfForcesCore[F32, NT2, N, NX, NY, NZ, NF](
+    wetTris, wlsRes, psi0, psi0Top, usePsi0, cutData, eta, x, y, sig, h, rho, grav, uFrame, xG, dims,
+  )
+}
+
+kernel def hw_surf_forces_f64[NT2, N, NX, NY, NZ, NF](
+  wetTris: Buf[HwWetTri[F64], NT2],
+  wlsRes:  Buf[HwWlsResult[F64], NT2],
+  psi0:    Buf[F64, N],
+  psi0Top: Buf[F64, NF],
+  usePsi0: I32,
+  cutData: Buf[HwCutCellData[F64], N],
+  eta:     Buf[F64, NF],
+  x:       Buf[F64, NX],
+  y:       Buf[F64, NY],
+  sig:     Buf[F64, NZ],
+  h:       F64,
+  rho:     F64,
+  grav:    F64,
+  uFrame:  F64,
+  xG:      Vec3[F64],
+  dims:    (I32, I32, I32),
+): HwForceBreakdown[F64] = {
+  hwSurfForcesCore[F64, NT2, N, NX, NY, NZ, NF](
+    wetTris, wlsRes, psi0, psi0Top, usePsi0, cutData, eta, x, y, sig, h, rho, grav, uFrame, xG, dims,
+  )
+}
+
+kernel def hw_surf_modal_wrench_f32[NT2, N, NX, NY, NZ, NF](
+  wetTris: Buf[HwWetTri[F32], NT2],
+  psiJ:    Buf[F32, N],
+  cutData: Buf[HwCutCellData[F32], N],
+  eta:     Buf[F32, NF],
+  x:       Buf[F32, NX],
+  y:       Buf[F32, NY],
+  sig:     Buf[F32, NZ],
+  h:       F32,
+  rho:     F32,
+  xG:      Vec3[F32],
+  dims:    (I32, I32, I32),
+): HwWrench[F32] = {
+  hwSurfModalWrenchCore[F32, NT2, N, NX, NY, NZ, NF](wetTris, psiJ, cutData, eta, x, y, sig, h, rho, xG, dims)
+}
+
+kernel def hw_surf_modal_wrench_f64[NT2, N, NX, NY, NZ, NF](
+  wetTris: Buf[HwWetTri[F64], NT2],
+  psiJ:    Buf[F64, N],
+  cutData: Buf[HwCutCellData[F64], N],
+  eta:     Buf[F64, NF],
+  x:       Buf[F64, NX],
+  y:       Buf[F64, NY],
+  sig:     Buf[F64, NZ],
+  h:       F64,
+  rho:     F64,
+  xG:      Vec3[F64],
+  dims:    (I32, I32, I32),
+): HwWrench[F64] = {
+  hwSurfModalWrenchCore[F64, NT2, N, NX, NY, NZ, NF](wetTris, psiJ, cutData, eta, x, y, sig, h, rho, xG, dims)
+}
+
+kernel def hw_surf_modal_wls_queries_f32[NT2](
+  wetTris: Buf[HwWetTri[F32], NT2],
+  xG:      Vec3[F32],
+  modeIdx: I32,
+): Buf[HwWlsQuery[F32], NT2] = {
+  hwSurfModalWlsQueriesCore[F32, NT2](wetTris, xG, modeIdx)
+}
+
+kernel def hw_surf_modal_wls_queries_f64[NT2](
+  wetTris: Buf[HwWetTri[F64], NT2],
+  xG:      Vec3[F64],
+  modeIdx: I32,
+): Buf[HwWlsQuery[F64], NT2] = {
+  hwSurfModalWlsQueriesCore[F64, NT2](wetTris, xG, modeIdx)
+}
+
+kernel def hw_surf_modal_wrench_wls_f32[NT2](
+  wetTris: Buf[HwWetTri[F32], NT2],
+  wlsPsiJ: Buf[HwWlsResult[F32], NT2],
+  rho:     F32,
+  xG:      Vec3[F32],
+): HwWrench[F32] = {
+  hwSurfModalWrenchWlsCore[F32, NT2](wetTris, wlsPsiJ, rho, xG)
+}
+
+kernel def hw_surf_modal_wrench_wls_f64[NT2](
+  wetTris: Buf[HwWetTri[F64], NT2],
+  wlsPsiJ: Buf[HwWlsResult[F64], NT2],
+  rho:     F64,
+  xG:      Vec3[F64],
+): HwWrench[F64] = {
+  hwSurfModalWrenchWlsCore[F64, NT2](wetTris, wlsPsiJ, rho, xG)
+}
+
+kernel def hw_wls_psi0_rhs_f32[N, NH, NF](
+  cutData:    Buf[HwCutCellData[F32], N],
+  wlsHull:    Buf[HwWlsResult[F32], NH],
+  cellToHull: Buf[I32, N],
+  psi0Dir:    Buf[F32, NF],
+  uFrame:     F32,
+  uDot:       F32,
+  uBody:      Vec3[F32],
+  omega:      Vec3[F32],
+  xG:         Vec3[F32],
+  dims:       (I32, I32, I32),
+  useCross:   I32,
+): Buf[F32, N] = {
+  hwWlsPsi0RhsCore[F32, N, NH, NF](cutData, wlsHull, cellToHull, psi0Dir, uFrame, uDot, uBody, omega, xG, dims, useCross)
+}
+
+kernel def hw_wls_psi0_rhs_f64[N, NH, NF](
+  cutData:    Buf[HwCutCellData[F64], N],
+  wlsHull:    Buf[HwWlsResult[F64], NH],
+  cellToHull: Buf[I32, N],
+  psi0Dir:    Buf[F64, NF],
+  uFrame:     F64,
+  uDot:       F64,
+  uBody:      Vec3[F64],
+  omega:      Vec3[F64],
+  xG:         Vec3[F64],
+  dims:       (I32, I32, I32),
+  useCross:   I32,
+): Buf[F64, N] = {
+  hwWlsPsi0RhsCore[F64, N, NH, NF](cutData, wlsHull, cellToHull, psi0Dir, uFrame, uDot, uBody, omega, xG, dims, useCross)
+}
