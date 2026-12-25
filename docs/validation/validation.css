@@ -54,14 +54,8 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9em}
 .q{font-size:19px;font-weight:600;max-width:68ch}
 .lead{font-size:16.5px;color:var(--mut);max-width:76ch}
 
-/* Hub KPI strip */
-.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));gap:12px;margin:22px 0 28px}
-.kpi{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
-.kpi b{display:block;font-size:24px;line-height:1.15;letter-spacing:-.02em}
-.kpi span{font-size:13px;color:var(--mut)}
-
 /* Hub rung cards */
-.rung-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:18px;margin:20px 0 36px}
+.rung-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:18px;margin:26px 0 36px}
 .rung-card{display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;text-decoration:none;color:inherit;transition:border-color .15s,transform .15s,box-shadow .15s}
 .rung-card:hover{border-color:var(--accent);transform:translateY(-1px);box-shadow:0 6px 20px color-mix(in srgb,var(--ink) 8%,transparent)}
 .rc-top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px}
@@ -84,14 +78,6 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9em}
 .rc-tallies .ta{color:var(--part);font-weight:600}
 .rc-tallies .tm{color:var(--miss);font-weight:600}
 .rc-go{font-weight:600;color:var(--link);white-space:nowrap}
-
-/* Hub live video reel */
-.reel{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:18px;margin:18px 0 36px}
-.reel-item{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;display:flex;flex-direction:column}
-.reel-item video{width:100%;height:auto;display:block;background:#0b192c;aspect-ratio:16/9}
-.reel-cap{padding:12px 14px;font-size:13.5px;color:var(--mut);flex:1;display:flex;flex-direction:column;gap:4px}
-.reel-cap a{font-weight:600;text-decoration:none;color:var(--ink)}
-.reel-cap a:hover{color:var(--link);text-decoration:underline}
 
 /* Sections, solver articles, tables */
 section{border-top:1px solid var(--line);padding:34px 0 12px;margin-top:28px;scroll-margin-top:54px}

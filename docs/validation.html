@@ -41,17 +41,8 @@
 <main>
 <div class="eyebrow">Verification &amp; Empirical Validation</div>
 <h1>What each solver has been tested against</h1>
-<p class="lead">Marine simulation gets harder in six rungs, from a hull floating still to a self-propelled ship moving freely in waves. Pick a rung below to inspect every benchmark table, interactive comparison chart, and where each solver still falls short.</p>
+<p class="lead">Marine simulation gets harder in six rungs, from a hull floating still to a self-propelled ship moving freely in waves. Pick a rung below to inspect every benchmark table, live GPU simulation, interactive comparison chart, and where each solver still falls short.</p>
 
-<div class="kpis">
-  <div class="kpi"><b>6 rungs</b><span>18 solver suites covered</span></div>
-  <div class="kpi"><b>107 checks</b><span>✓ 45 pass · ◐ 33 partial · ✕ 19 miss</span></div>
-  <div class="kpi"><b>21 charts</b><span>Interactive SVGs + data tables</span></div>
-  <div class="kpi"><b>8 GPU videos</b><span>Every rung · live Metal MP4s</span></div>
-  <div class="kpi"><b>31 datasets</b><span>54 archived open-source files</span></div>
-</div>
-
-<h2>Explore by physics rung</h2>
 <div class="rung-grid">
   <a class="rung-card" href="validation/floating.html">
     <div class="rc-top">
@@ -145,75 +136,11 @@
   </a>
 </div>
 
-<section id="simulations">
-<h2>Live Metal GPU raymarched simulations</h2>
-<p>Every rung opens with a live Metal GPU raymarched video — two-level <a href="sdf-brick.html">SDF brick</a> hulls with world-fixed channel buoys and coastal headlands (so forward speed is immediately visible), 3D volumetric LES vorticity, and 3D VOF dam-break isosurfaces (4× SSAA, Beer–Lambert shading). Off-screen videos pause automatically.</p>
-<div class="reel">
-  <div class="reel-item">
-    <video autoplay loop muted playsinline controls preload="metadata" width="640" height="360"><source src="video_hydro_heel.mp4" type="video/mp4"></video>
-    <div class="reel-cap">
-      <a href="validation/floating.html">Delft Sysser 01 free-trim heel sweep (±40°) &rarr;</a>
-      <span>Rung 1 · hydrostatics &amp; Archimedes equilibrium</span>
-    </div>
-  </div>
-  <div class="reel-item">
-    <video autoplay loop muted playsinline controls preload="metadata" width="640" height="360"><source src="video_hullwave_dtmb5415.mp4" type="video/mp4"></video>
-    <div class="reel-cap">
-      <a href="validation/waves.html">DTMB 5415 nonlinear Kelvin wake (Fn = 0.41) &rarr;</a>
-      <span>Rung 2 · hullwave M6 dry-transom WLS</span>
-    </div>
-  </div>
-  <div class="reel-item">
-    <video autoplay loop muted playsinline controls preload="metadata" width="640" height="360"><source src="video_les_tgv.mp4" type="video/mp4"></video>
-    <div class="reel-cap">
-      <a href="validation/turbulence.html">3D Taylor–Green vortex breakdown (Re = 1,600) &rarr;</a>
-      <span>Rung 3 · Vreman LES 3D vorticity volume</span>
-    </div>
-  </div>
-  <div class="reel-item">
-    <video autoplay loop muted playsinline controls preload="metadata" width="640" height="360"><source src="video_interfoam_dambreak.mp4" type="video/mp4"></video>
-    <div class="reel-cap">
-      <a href="validation/splashes.html">MARIN SPHERIC Test 2 3D dam-break &rarr;</a>
-      <span>Rung 4 · interfoam Vreman LES 3D VOF splash</span>
-    </div>
-  </div>
-  <div class="reel-item">
-    <video autoplay loop muted playsinline controls preload="metadata" width="640" height="360"><source src="video_seakeeping_kcs.mp4" type="video/mp4"></video>
-    <div class="reel-cap">
-      <a href="validation/seakeeping.html">KCS container ship in head seas (Case 2.10 C4) &rarr;</a>
-      <span>Rung 5 · seakeeping 3D VOF, λ/L = 1.37</span>
-    </div>
-  </div>
-  <div class="reel-item">
-    <video autoplay loop muted playsinline controls preload="metadata" width="640" height="360"><source src="video_seakeeping_fridsma.mp4" type="video/mp4"></video>
-    <div class="reel-cap">
-      <a href="validation/seakeeping.html">Fridsma Model A high-speed planing (Fn = 1.19) &rarr;</a>
-      <span>Rung 5 · seakeeping 2-DOF in λ/L = 3.0 waves</span>
-    </div>
-  </div>
-  <div class="reel-item">
-    <video autoplay loop muted playsinline controls preload="metadata" width="640" height="360"><source src="video_seakeeping_dtmb5415_roll.mp4" type="video/mp4"></video>
-    <div class="reel-cap">
-      <a href="validation/seakeeping.html">DTMB 5415 free roll decay from −10° heel &rarr;</a>
-      <span>Rung 5 · seakeeping, T_φ = 2.296 s (−0.1% EFD)</span>
-    </div>
-  </div>
-  <div class="reel-item">
-    <video autoplay loop muted playsinline controls preload="metadata" poster="self_propelled_jbc_fpp_preview.png" width="640" height="360"><source src="video_self_propelled_jbc_fpp.mp4" type="video/mp4"></video>
-    <div class="reel-cap">
-      <a href="validation/propulsion.html">Self-propelled Tokyo 2015 JBC in head waves &rarr;</a>
-      <span>Rung 6 · FPP actuator disk, 1 − t = 0.820 (+2.1% EFD)</span>
-    </div>
-  </div>
-</div>
-</section>
-
 <section id="how"><h2>How to read this</h2>
 <p>Results are from the code as of 22 December 2026, re-run for this page, except the <code>hullwave</code> solvers (24–25 December, through PR #153), <code>seakeeping</code> (25 December, through PR #143), and the SDF foil rows for <code>les</code>, <code>urans</code> and <code>interfoam</code> (25 December, through PR #154), the Pass 1 multi-solver towing-tank rows (25 December, PR #145), and the Pass 2 SWATH, VLM wing/rudder, roll-decay/drift, ONRT 5613, and warped/stepped planing rows (25 December; 28 tested datasets plus 3 archived propeller/CPP datasets — PPTC VP1304, DTNSRDC CPP 4837/4739/4402, and Wageningen B-Series — for 31 empirical datasets &amp; 54 preserved raw source archives in <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/sources/LICENSE_AUDIT.md"><code>validation/sources/</code></a>, PR #152), plus the Rung 6 FPP self-propulsion &amp; rotating VP1304 VLM demonstrations (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/demo_self_propelled_fpp.py"><code>demo_self_propelled_fpp.py</code></a>, <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/demo_propeller_vlm_vp1304.py"><code>demo_propeller_vlm_vp1304.py</code></a>). The raymarched MP4 videos are rendered directly from live Metal GPU simulations and two-level SDF bricks using <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_sdf_brick/sdf_raymarch.lay"><code>sdf_raymarch.lay</code></a> (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/render_validation_videos.py"><code>render_validation_videos.py</code></a>). “Meets 2 of 6” counts speeds, spacings or measures that reach the target.</p>
 <p>Targets are goals for accuracy, not descriptions of what the solvers do now. Those marked * were added after the results were known (22 December 2026, and 24–25 December for <code>hullwave</code>). To avoid fitting them to the results, most reuse an existing target for the same kind of quantity, or come from what the result is needed for. The energy and buoyancy targets are judgement calls. Apart from the MARIN row, targets for the SDF version of <code>interfoam</code>, the block version’s buoyancy target, and the <code>hullwave</code> unit/wave/WLS/VLM/continuity/cross-code rows are limits from the validation scripts. They are looser than the accuracy a design would need. The reasons are recorded in <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/baselines.json">baselines.json</a>.</p>
 <p>Agreement with an exact solution shows the equations are solved correctly. Only agreement with an experiment shows they are the right equations for a real boat.</p>
 <p>To run the checks yourself, see the <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/README.md">validation suite</a>, the <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/literature/CATALOG.md">towing-tank literature catalog</a>, and the <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/validation/LITERATURE_VALIDATION_REPORT.md">multi-solver validation report</a>. For the open-publication catamaran OpenFOAM v2512 cross-code benchmark, see the <a href="hummingbird.html">Hummingbird CFD page</a>. For what each solver can do, see the <a href="solvers.html">solver feature matrix</a>.</p></section>
 </main>
-<script src="validation/validation-charts.js"></script>
 </body>
 </html>
