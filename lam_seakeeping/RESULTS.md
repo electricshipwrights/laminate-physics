@@ -195,7 +195,7 @@ relaxation edges impose the full analytic sum, so components enter from whicheve
   CFD σ split into wave-frequency response and slow drift at midway between ω_moor and the lowest component encounter
   frequency (2.60 rad/s long-crested, 2.34 rad/s short-crested; recorded in the JSON). Linear 6-DOF STF is summed over
   components at their own headings and scaled by that sea's own two-probe incident-wave ratio (0.974 long-crested,
-  0.974 short-crested):
+  0.975 short-crested):
 
 | Mode | Long-crested: CFD σ (wave-freq) | STF | Short-crested: CFD σ (wave-freq) | STF | Slow-drift share (long / short) |
 |---|---:|---:|---:|---:|---:|
