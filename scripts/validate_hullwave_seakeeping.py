@@ -680,6 +680,59 @@ def make_hullwave_foil_panels_f32(
     return np.ascontiguousarray(buf), te_idx, s_ref
 
 
+def concat_vlm_foils(foils: list[tuple[np.ndarray, np.ndarray, float]]):
+    """Concatenate multiple `(panels_f32, te_idx_i32, s_ref)` VLM foils (e.g., tandem main + aft)
+    into a single `HwVlmPanel[F32]` lattice, shifting `upIdx`, `spanIdx`, and `te_idx` offsets."""
+    assert len(foils) >= 1
+    out_panels = []
+    out_te = []
+    total_s = 0.0
+    nb_off = 0
+    ns_off = 0
+    for panels, te_idx, s_ref in foils:
+        p = np.array(panels, dtype=np.float32, copy=True)
+        i4 = p[:, 20:24].view(np.int32)
+        has_up = i4[:, 1] >= 0
+        i4[has_up, 1] += nb_off
+        i4[:, 3] += ns_off
+        out_panels.append(p)
+        out_te.append(np.asarray(te_idx, dtype=np.int32) + nb_off)
+        nb_off += len(p)
+        ns_off += len(te_idx)
+        total_s += float(s_ref)
+    return (
+        np.ascontiguousarray(np.vstack(out_panels), dtype=np.float32),
+        np.ascontiguousarray(np.concatenate(out_te), dtype=np.int32),
+        total_s,
+    )
+
+
+def load_journee_model4_fn020():
+    """Load archived, SHA-256-verified Journée (1992) Table 8-IV Model IV Fn=0.20 EFD curves
+    from `validation/literature/journee_1992_wigley.json`, averaging across experimental amplitude groups."""
+    import json as _json
+    journee_path = os.path.join(ROOT, "validation", "literature", "journee_1992_wigley.json")
+    with open(journee_path, encoding="utf-8") as _jf:
+        j_rows = _json.load(_jf)["models"]["IV"]["table8_motions_added_resistance"]["Fn_0.20"]
+    by_lam: dict[float, list[tuple[float, float, float]]] = {}
+    for row in j_rows:
+        by_lam.setdefault(float(row["lambda_over_L"]), []).append((
+            float(row["heave_rao"]),
+            float(row["pitch_rao_slope"]),
+            float(row["added_res_sigma_aw"]),
+        ))
+    lams = sorted(by_lam.keys())
+    hz = [float(np.mean([v[0] for v in by_lam[lm]])) for lm in lams]
+    ht = [float(np.mean([v[1] for v in by_lam[lm]])) for lm in lams]
+    saw = [float(np.mean([v[2] for v in by_lam[lm]])) for lm in lams]
+    return (
+        np.array(lams, dtype=np.float64),
+        np.array(hz, dtype=np.float64),
+        np.array(ht, dtype=np.float64),
+        np.array(saw, dtype=np.float64),
+    )
+
+
 def test_8_6_gpu_vlm_foiling_craft(lib: ctypes.CDLL):
     """Test 8.6: Live Metal GPU 6-DOF VLM Foiling Craft (submerged foil free-surface wake + hybrid Wigley hull + foil lift-off)."""
     print("\n=== Test 8.6: Live Metal GPU 6-DOF VLM Foiling Craft (Potential Split + Circular Wake + Hybrid Hull Lift-Off) ===")
@@ -1014,24 +1067,10 @@ def test_8_7_irregular_jonswap_seakeeping(lib: ctypes.CDLL):
     # `lambda/L in [1.15, 1.65]`, compared apples-to-apples against the archived, SHA-256-verified
     # Journée (1992) Table 8-IV Model IV Fn=0.20 EFD curve loaded from `journee_1992_wigley.json`
     # (mean across experimental amplitude groups, plus explicit `(2.50, 1.0, 1.0)` long-wave asymptote).
-    import json as _json
-    journee_path = os.path.join(ROOT, "validation", "literature", "journee_1992_wigley.json")
-    with open(journee_path, encoding="utf-8") as _jf:
-        j_rows = _json.load(_jf)["models"]["IV"]["table8_motions_added_resistance"]["Fn_0.20"]
-    by_lam: dict[float, list[tuple[float, float]]] = {}
-    for row in j_rows:
-        by_lam.setdefault(float(row["lambda_over_L"]), []).append(
-            (float(row["heave_rao"]), float(row["pitch_rao_slope"]))
-        )
-    j_lams_list = sorted(by_lam.keys())
-    j_hz_list = [float(np.mean([v[0] for v in by_lam[lm]])) for lm in j_lams_list]
-    j_ht_list = [float(np.mean([v[1] for v in by_lam[lm]])) for lm in j_lams_list]
-    j_lams_list.append(2.50)
-    j_hz_list.append(1.00)
-    j_ht_list.append(1.00)
-    j_lams = np.array(j_lams_list, dtype=np.float64)
-    j_hz = np.array(j_hz_list, dtype=np.float64)
-    j_ht = np.array(j_ht_list, dtype=np.float64)
+    jl_raw, jhz_raw, jht_raw, _ = load_journee_model4_fn020()
+    j_lams = np.append(jl_raw, 2.50)
+    j_hz = np.append(jhz_raw, 1.00)
+    j_ht = np.append(jht_raw, 1.00)
 
     w_band_sum = 0.0
     rao_z_acc = 0.0
@@ -1157,9 +1196,349 @@ def test_8_7_irregular_jonswap_seakeeping(lib: ctypes.CDLL):
     print("  -> Test 8.7 PASSED")
 
 
+# ============================================================================
+# Test 8.8 — Full Off-Resonance Added Resistance (sigma_aw) & RAO Sweep vs Journée Table 8-IV EFD
+# ============================================================================
+
+def test_8_8_journee_added_resistance_sweep(lib: ctypes.CDLL):
+    """Test 8.8: 6-wavelength Journée (1992) Table 8-IV Model IV added-resistance sigma_aw(lambda/L) & RAO sweep
+    (lambda/L in {0.75, 1.00, 1.25, 1.35, 1.50, 1.75}, Fn=0.20, h=2.50 m) plus spectral JONSWAP R_aw integral."""
+    print("\n=== Test 8.8: Full Journée (1992) Table 8-IV Added-Resistance sigma_aw(lambda/L) & RAO Sweep (Metal GPU) ===")
+    import irregular_sea
+    from hull_sdf_baker import OffsetHull, bake_two_level_brick
+
+    L, B, T, F, a2, h = 3.0, 0.6, 0.1875, 0.25, 0.2, 2.5
+    z_G = 0.170 - T
+    xs_h = np.linspace(-0.5 * L, 0.5 * L, 49)
+    zs_h = np.concatenate([np.linspace(-T, 0.0, 17), np.linspace(0.0, F, 9)[1:]])
+    xi_h = 2.0 * xs_h[:, None] / L
+    zc_h = np.minimum(zs_h[None, :], 0.0)
+    hb_h = 0.5 * B * np.maximum(0.0, 1.0 - xi_h * xi_h) * (1.0 + a2 * xi_h * xi_h) * np.maximum(0.0, 1.0 - (zc_h / T) ** 2)
+    hull_iv = OffsetHull(xs_h, zs_h, hb_h)
+    wig_tris = make_offset_hull_tris(xs_h, zs_h, hb_h, stride_x=1, stride_z=1)
+    brick_iv = bake_two_level_brick(hull_iv, h=0.008, coarse_factor=2)
+
+    x_hc = np.linspace(-2.0, 2.0, 41, dtype=np.float32)
+    y_hc = np.linspace(-1.0, 1.0, 21, dtype=np.float32)
+    eta_hc = np.zeros((41, 21), dtype=np.float32)
+    xG_init = np.array([0.0, 0.0, z_G], dtype=np.float64)
+    q_id = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    hyd_iv = np.zeros(11, dtype=np.float64)
+    rc_h = lib.hw_surf_unit_clip_hyd(
+        len(wig_tris), 41, 21,
+        wig_tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        eta_hc.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        x_hc.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        y_hc.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        xG_init.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        xG_init.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        q_id.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        RHO, GRAV, None, hyd_iv.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+    )
+    assert rc_h == 0
+    mass = float(hyd_iv[2]) / GRAV
+    k_yy = 0.25 * L
+    Ib = np.diag([mass * (0.3 * B) ** 2, mass * k_yy * k_yy, mass * k_yy * k_yy])
+    U = 0.20 * math.sqrt(GRAV * L)
+
+    j_lams, j_hz, j_ht, j_saw = load_journee_model4_fn020()
+    efd_map = {
+        round(float(lm), 2): (float(hz), float(ht), float(sw))
+        for lm, hz, ht, sw in zip(j_lams, j_hz, j_ht, j_saw)
+    }
+    sweep_lams = (0.75, 1.00, 1.25, 1.35, 1.50, 1.75)
+
+    x = stretched_nodes(-7.5, 7.0, 0.065, core=(-2.0, 2.0), ratio=1.10)
+    y = stretched_nodes(-3.5, 3.5, 0.065, core=(-0.65, 0.65), ratio=1.10)
+    sig = sigma_nodes_stretched(19, 1.14)  # dz_top = 29.8 mm at h = 2.50 m
+    nu = relaxation_coeff(x, y, nu_max=10.0, xmin=4.0, xmax=4.0, ymin=2.0, ymax=2.0)
+
+    # 1. Calm-water baseline over [0, 8.0 s] at Fn = 0.20 (stores full R_calm(t) so each wavelength
+    #    subtracts R_calm over its exact matched physical time window [t_start, t_end], cancelling
+    #    any impulsive-start calm wave transient apples-to-apples).
+    dt_calm = 0.022
+    n_calm = int(round(8.0 / dt_calm))
+    sim_c = MetalSurfaceCoupledSolver(
+        lib, x, y, sig, h, nu, brick_iv, wig_tris,
+        mass=mass, Ib=Ib, dof_mode=[1, 1, 0, 1, 0, 1],
+        xG0=(0.0, 0.0, z_G), pivot=(0.0, 0.0, z_G), use_surface_wls=True,
+    )
+    t_c0 = time.perf_counter()
+    ts_c_list, rc_vals_list = [], []
+    for step in range(n_calm):
+        t_now = step * dt_calm
+        sim_c.step(dt_calm, t_now, U=U, Udot=0.0, s_frame=U * t_now)
+        _, F0_c, _, _ = sim_c.get_diag()
+        ts_c_list.append((step + 1) * dt_calm)
+        rc_vals_list.append(-float(F0_c[0]))
+    _, _, _, st_c = sim_c.get_diag()
+    sim_c.close()
+    assert st_c[0] > 0 and st_c[1] == st_c[0], f"Calm WLS failures: {st_c[1]}/{st_c[0]}"
+    ts_c = np.array(ts_c_list, dtype=np.float64)
+    rc_vals = np.array(rc_vals_list, dtype=np.float64)
+    r_calm_late = float(np.mean(rc_vals[ts_c >= 6.0]))
+    print(f"  Calm baseline (Fn=0.20, 0..8.0s, {n_calm} steps, {time.perf_counter()-t_c0:.1f}s, WLS {st_c[1]}/{st_c[0]}): R_calm[6..8s]={r_calm_late:+.3f} N")
+
+    # 2. 6-wavelength head-sea sweep across short-wave, resonant peak, and long-wave tail
+    amp = 0.020
+    aw_scale = RHO * GRAV * (amp ** 2) * (B ** 2) / L
+    res = {}
+    for lam_L in sweep_lams:
+        efd_h, efd_p, efd_saw = efd_map[lam_L]
+        lam = lam_L * L
+        k_w = 2.0 * math.pi / lam
+        om0 = math.sqrt(GRAV * k_w * math.tanh(k_w * h))
+        om_e = om0 + k_w * U
+        T_e = 2.0 * math.pi / om_e
+        dt = min(0.022, T_e / 40.0)
+        n_steps = int(round(5.5 * T_e / dt))
+
+        sim = MetalSurfaceCoupledSolver(
+            lib, x, y, sig, h, nu, brick_iv, wig_tris,
+            mass=mass, Ib=Ib, dof_mode=[1, 1, 0, 1, 0, 1],
+            xG0=(0.0, 0.0, z_G), pivot=(0.0, 0.0, z_G), use_surface_wls=True,
+        )
+        sim.set_wave(amp=amp, k=k_w, omega=om0, beta=math.pi, phase=0.0, t_wave=0.0, fade_dur=1.0 * T_e)
+        sim.superpose_wave(0.0, 0.0)
+
+        ts, zs, ths, rs = [], [], [], []
+        t_s0 = time.perf_counter()
+        for step in range(n_steps):
+            t_now = step * dt
+            sim.step(dt, t_now, U=U, Udot=0.0, s_frame=U * t_now)
+            xG, q, _, _ = sim.get_state()
+            _, pitch, _ = quat_to_rpy(q)
+            _, F0, _, _ = sim.get_diag()
+            ts.append((step + 1) * dt)
+            zs.append(xG[2] - z_G)
+            ths.append(pitch)
+            rs.append(-float(F0[0]))
+        el = time.perf_counter() - t_s0
+        _, _, _, st = sim.get_diag()
+        sim.close()
+        assert st[0] > 0 and st[1] == st[0], f"WLS failures at lam/L={lam_L}: {st[1]}/{st[0]}"
+
+        ts_a = np.array(ts)
+        t_w0 = float(ts_a[-1] - 2.0 * T_e)
+        t_w1 = float(ts_a[-1])
+        mask = ts_a >= t_w0
+        M = np.column_stack([np.ones(np.sum(mask)), np.cos(om_e * ts_a[mask]), np.sin(om_e * ts_a[mask])])
+        cz, *_ = np.linalg.lstsq(M, np.array(zs)[mask], rcond=None)
+        ct, *_ = np.linalg.lstsq(M, np.array(ths)[mask], rcond=None)
+        cr, *_ = np.linalg.lstsq(M, np.array(rs)[mask], rcond=None)
+        rao_h = math.hypot(cz[1], cz[2]) / amp
+        rao_p = math.hypot(ct[1], ct[2]) / (k_w * amp)
+        r_mean = float(cr[0])
+        c_mask = (ts_c >= t_w0) & (ts_c <= t_w1)
+        assert np.any(c_mask), f"Calm baseline does not cover window [{t_w0:.2f}, {t_w1:.2f}]"
+        r_calm_win = float(np.mean(rc_vals[c_mask]))
+        r_aw = r_mean - r_calm_win
+        sig_aw = r_aw / aw_scale
+        eh = (rao_h - efd_h) / efd_h * 100.0
+        ep = (rao_p - efd_p) / efd_p * 100.0
+        res[lam_L] = (rao_h, rao_p, eh, ep, r_mean, r_aw, sig_aw, efd_saw)
+        print(
+            f"    lam/L={lam_L:.2f} [{t_w0:.2f}..{t_w1:.2f}s]: z/A={rao_h:.3f} (EFD {efd_h:.3f}, {eh:+5.1f}%), "
+            f"th/kA={rao_p:.3f} (EFD {efd_p:.3f}, {ep:+5.1f}%), "
+            f"R_aw={r_aw:+.3f} N (calm={r_calm_win:+.2f}) -> sigma_aw={sig_aw:5.2f} (EFD {efd_saw:5.2f}), "
+            f"{n_steps} steps, {el:.1f}s (WLS {st[1]}/{st[0]})"
+        )
+
+    # 3. Spectral JONSWAP added-resistance integral cross-check (Test 8.7 Part B sea_b: Hs=40mm, Tp=1.60s)
+    sea_b = irregular_sea.synthesize_jonswap(
+        hs=0.040, tp=1.60, gamma=3.3, beta_deg=180.0, h=h, u_inf=U,
+        k_comp=24, w_lo_over_wp=0.72, w_hi_over_wp=1.65, seed=11,
+    )
+    sim_lams = np.array(list(sweep_lams) + [2.50], dtype=np.float64)
+    sim_saws = np.array([res[lm][6] for lm in sweep_lams] + [0.0], dtype=np.float64)
+    efd_lams_ext = np.append(j_lams, 2.50)
+    efd_saws_ext = np.append(j_saw, 0.0)
+    scale_spec = RHO * GRAV * (B ** 2) / L
+    r_aw_spec_sim = 0.0
+    r_aw_spec_efd = 0.0
+    for amp_i, kx_i, ky_i, _, _ in sea_b["comps"]:
+        lam_L_i = (2.0 * math.pi / math.hypot(kx_i, ky_i)) / L
+        r_aw_spec_sim += (amp_i ** 2) * scale_spec * float(np.interp(lam_L_i, sim_lams, sim_saws))
+        r_aw_spec_efd += (amp_i ** 2) * scale_spec * float(np.interp(lam_L_i, efd_lams_ext, efd_saws_ext))
+    spec_err = (r_aw_spec_sim - r_aw_spec_efd) / max(abs(r_aw_spec_efd), 1e-9) * 100.0
+    print(
+        f"  Spectral JONSWAP R_aw integral (Hs=40mm, Tp=1.60s): "
+        f"HullWave_sweep={r_aw_spec_sim:.3f} N vs Journée_EFD={r_aw_spec_efd:.3f} N ({spec_err:+.1f}%)"
+    )
+
+    # Gates:
+    # (a) Resonant & long-wave RAOs (lam/L in {1.25, 1.35, 1.50, 1.75}) match Journée Table 8-IV within 12%
+    for lm in (1.25, 1.35, 1.50, 1.75):
+        assert abs(res[lm][2]) < 12.0 and abs(res[lm][3]) < 12.0, (
+            f"Off-resonance/resonant RAO error > 12% at lam/L={lm}: eh={res[lm][2]:+.1f}%, ep={res[lm][3]:+.1f}%"
+        )
+    # (b) Short-wave lam/L=0.75 shows strong heave & pitch attenuation well below resonant peak
+    assert res[0.75][0] < 0.40 and res[0.75][1] < 0.40, (
+        f"Expected strong short-wave attenuation at lam/L=0.75: z/A={res[0.75][0]:.3f}, th/kA={res[0.75][1]:.3f}"
+    )
+    # (c) Added-resistance curve shape: strong resonant peak at lam/L in {1.00, 1.25}, lower short-wave
+    #     sigma_aw(0.75), monotonic decay along long-wave tail (1.00 > 1.25 > 1.35 > 1.50 > 1.75), near-zero at 1.75
+    sig_peak = max(res[1.00][6], res[1.25][6])
+    assert sig_peak > 5.0 and res[1.25][6] > 3.5, f"Resonant added-resistance peak too low: {sig_peak:.2f}"
+    assert res[0.75][6] < sig_peak, f"Expected sigma_aw(0.75) < peak: {res[0.75][6]:.2f} vs {sig_peak:.2f}"
+    assert res[1.00][6] > res[1.25][6] > res[1.35][6] > res[1.50][6] > res[1.75][6], (
+        f"Expected monotonic long-wave sigma_aw decay: {[round(res[lm][6], 2) for lm in (1.00, 1.25, 1.35, 1.50, 1.75)]}"
+    )
+    assert -1.0 < res[1.75][6] < 1.8, f"Expected near-zero long-wave sigma_aw(1.75), got {res[1.75][6]:.2f}"
+    assert abs(spec_err) < 30.0, f"Spectral JONSWAP R_aw integral error too large: {spec_err:+.1f}%"
+    print("  -> Test 8.8 PASSED")
+
+
+# ============================================================================
+# Test 8.9 — Live Metal GPU 6-DOF Tandem-Foiling Craft in Irregular JONSWAP Seas
+# ============================================================================
+
+def test_8_9_foiling_irregular_seas(lib: ctypes.CDLL):
+    """Test 8.9: Live Metal GPU 6-DOF tandem-foiling Wigley craft (M7 VLM + M8 JONSWAP)
+    in 24-component irregular head seas (Part A) and short-crested 150 deg 3-DOF seas (Part B)."""
+    print("\n=== Test 8.9: Live Metal GPU 6-DOF Tandem-Foiling Craft in Irregular JONSWAP Seas (M7 VLM + M8) ===")
+    import irregular_sea
+
+    brick_w = bake_wigley_brick()
+    wig_tris = make_wigley_tris()
+    L_w, B_w, T_w = 2.0, 0.20, 0.125
+    h2 = 1.20
+    U2 = 2.0  # Fn = 0.45
+    mass_w = RHO * (L_w * B_w * T_w * 4.0 / 9.0)
+    Ib_w = np.diag([mass_w * (0.35 * B_w) ** 2, mass_w * (0.25 * L_w) ** 2, mass_w * (0.25 * L_w) ** 2])
+
+    x2 = stretched_nodes(-4.0, 3.5, 0.065, core=(-1.4, 1.4), ratio=1.12)
+    y2 = stretched_nodes(-2.0, 2.0, 0.060, core=(-0.60, 0.60), ratio=1.12)
+    sig2 = sigma_nodes_stretched(12, 1.12)
+    nu2 = relaxation_coeff(x2, y2, nu_max=8.0, xmin=1.6, xmax=1.6, ymin=0.7, ymax=0.7)
+
+    # Tandem VLM foil system: main lifting foil forward of midship + aft pitch/roll stabilizer foil
+    foil_main = make_hullwave_foil_panels_f32(
+        chord=0.14, span=0.70, nc=3, ns=8, z0=-0.28, alpha_rad=math.radians(3.0), x_center=0.10,
+    )
+    foil_aft = make_hullwave_foil_panels_f32(
+        chord=0.10, span=0.50, nc=2, ns=6, z0=-0.28, alpha_rad=math.radians(1.0), x_center=-0.75,
+    )
+    tandem_panels, tandem_te, tandem_sref = concat_vlm_foils([foil_main, foil_aft])
+    print(f"  Tandem VLM lattice: NB={len(tandem_panels)} panels, NS={len(tandem_te)} TE strips, S_ref={tandem_sref:.4f} m^2")
+
+    # ------------------------------------------------------------------
+    # Part A: Paired A/B (Bare vs Tandem-Foiling) in 24-comp Head-Sea JONSWAP
+    # ------------------------------------------------------------------
+    hs_a, tp_a = 0.035, 1.35
+    sea_a = irregular_sea.synthesize_jonswap(
+        hs=hs_a, tp=tp_a, gamma=3.3, beta_deg=180.0, h=h2, u_inf=U2,
+        k_comp=24, w_lo_over_wp=0.72, w_hi_over_wp=1.65, seed=31,
+    )
+    kp_a = irregular_sea.wavenumber(2.0 * math.pi / tp_a, h2)
+    te_p_a = 2.0 * math.pi / (2.0 * math.pi / tp_a + kp_a * U2)
+    dt_a = 0.020
+    n_a = 220  # 4.4 s (~7.3 peak encounter periods)
+
+    def run_irreg_craft(sea, dof_mode, z_g, with_foil: bool, n_steps: int, dt: float, fade_dur: float):
+        s = MetalSurfaceCoupledSolver(
+            lib, x2, y2, sig2, h2, nu2, brick_w, wig_tris,
+            mass=mass_w, Ib=Ib_w, dof_mode=dof_mode,
+            xG0=(0.0, 0.0, z_g), pivot=(0.0, 0.0, z_g), use_surface_wls=True, has_hull=True,
+        )
+        if with_foil:
+            s.set_vlm_foil(tandem_panels, tandem_te, n_wake_rows=48, wake_eps=1e-3, vlm_iters=2)
+        s.set_jonswap_sea(sea, t_wave=0.0, fade_dur=fade_dur)
+        s.superpose_wave(0.0, 0.0)
+        ts0 = time.perf_counter()
+        zs, rolls, pitches, fzs_foil = [], [], [], []
+        for step in range(n_steps):
+            t_now = step * dt
+            s.step(dt, t_now, U=U2, Udot=0.0, s_frame=U2 * t_now)
+            xG, q, _, _ = s.get_state()
+            r_ang, p_ang, _ = quat_to_rpy(q)
+            zs.append(xG[2] - z_g)
+            rolls.append(r_ang)
+            pitches.append(p_ang)
+            if with_foil:
+                _, ff, _ = s.get_vlm_diag()
+                fzs_foil.append(float(ff[2]))
+        el = time.perf_counter() - ts0
+        _, _, _, st = s.get_diag()
+        fa, _, _ = s.get_vlm_diag()
+        s.close()
+        return (
+            np.array(zs), np.array(rolls), np.array(pitches),
+            np.array(fzs_foil) if with_foil else np.zeros(n_steps),
+            fa, st, el,
+        )
+
+    zb, _, pb, _, _, stb, elb = run_irreg_craft(sea_a, [1, 1, 0, 1, 0, 1], 0.0, False, n_a, dt_a, 1.0 * te_p_a)
+    zf, _, pf, fzf, faf, stf, elf = run_irreg_craft(sea_a, [1, 1, 0, 1, 0, 1], 0.0, True, n_a, dt_a, 1.0 * te_p_a)
+    assert np.all(np.isfinite(zb)) and np.all(np.isfinite(zf)) and np.all(np.isfinite(pf))
+    assert stb[0] > 0 and stb[1] == stb[0] and stf[0] > 0 and stf[1] == stf[0]
+
+    sl_a = slice(n_a // 3, None)
+    mean_zb, mean_zf = float(np.mean(zb[sl_a])), float(np.mean(zf[sl_a]))
+    hs_zb, hs_zf = 4.0 * float(np.std(zb[sl_a])), 4.0 * float(np.std(zf[sl_a]))
+    hs_pb, hs_pf = math.degrees(4.0 * float(np.std(pb[sl_a]))), math.degrees(4.0 * float(np.std(pf[sl_a])))
+    fz_mean = float(np.mean(fzf[sl_a]))
+    dz_lift = (mean_zf - mean_zb) * 1e3
+    heave_red = (1.0 - hs_zf / max(hs_zb, 1e-12)) * 100.0
+    pitch_red = (1.0 - hs_pf / max(hs_pb, 1e-12)) * 100.0
+    print(
+        f"  Part A Bare    (24-comp head JONSWAP Hs=35mm, Tp=1.35s, {n_a} steps, {elb:.1f}s, WLS {stb[1]}/{stb[0]}): "
+        f"mean_z={mean_zb*1e3:+.2f}mm, Hs_z={hs_zb*1e3:.2f}mm, Hs_pitch={hs_pb:.2f} deg"
+    )
+    print(
+        f"  Part A Foiling (tandem VLM, A33={faf[2,2]:.1f}kg, A55={faf[4,4]:.2f}kg*m^2, {elf:.1f}s, WLS {stf[1]}/{stf[0]}): "
+        f"mean_z={mean_zf*1e3:+.2f}mm (lift-off {dz_lift:+.1f}mm, Fz_foil={fz_mean:+.1f}N), "
+        f"Hs_z={hs_zf*1e3:.2f}mm ({-heave_red:+.1f}%), Hs_pitch={hs_pf:.2f} deg ({-pitch_red:+.1f}%)"
+    )
+    assert dz_lift > 15.0 and fz_mean > 35.0, f"Insufficient dynamic lift-off in irregular waves: dz={dz_lift:.1f}mm, Fz={fz_mean:.1f}N"
+    assert faf[2, 2] > 15.0 and faf[4, 4] > 1.5, f"Unexpected tandem foil added mass: A33={faf[2,2]:.1f}, A55={faf[4,4]:.2f}"
+    assert hs_pf < 0.75 * hs_pb, f"Expected >=25% pitch attenuation from tandem foils: {hs_pf:.2f} vs {hs_pb:.2f} deg"
+    assert hs_zf < 0.90 * hs_zb, f"Expected >=10% heave attenuation from tandem foils: {hs_zf*1e3:.2f} vs {hs_zb*1e3:.2f} mm"
+
+    # ------------------------------------------------------------------
+    # Part B: Paired A/B in Short-Crested Directional (beta=150 deg, s=4) 3-DOF Sea
+    # Ballasted z_G = -0.060 m ensures positive hydrostatic GM_T > 0 for narrow L/B=10 Wigley.
+    # ------------------------------------------------------------------
+    hs_b, tp_b, beta_b = 0.030, 1.35, 150.0
+    sea_b = irregular_sea.synthesize_jonswap(
+        hs=hs_b, tp=tp_b, gamma=3.3, beta_deg=beta_b, h=h2, u_inf=U2,
+        k_comp=24, w_lo_over_wp=0.72, w_hi_over_wp=1.65, seed=37, spread_s=4.0,
+    )
+    kp_b = irregular_sea.wavenumber(2.0 * math.pi / tp_b, h2)
+    te_p_b = 2.0 * math.pi / (2.0 * math.pi / tp_b - kp_b * U2 * math.cos(math.radians(beta_b)))
+    dt_b = 0.020
+    n_b = 180  # 3.6 s
+    z_g_ballast = -0.060
+
+    zb2, rb2, pb2, _, _, stb2, elb2 = run_irreg_craft(sea_b, [1, 1, 0, 0, 0, 1], z_g_ballast, False, n_b, dt_b, 1.0 * te_p_b)
+    zf2, rf2, pf2, fzf2, faf2, stf2, elf2 = run_irreg_craft(sea_b, [1, 1, 0, 0, 0, 1], z_g_ballast, True, n_b, dt_b, 1.0 * te_p_b)
+    assert np.all(np.isfinite(zf2)) and np.all(np.isfinite(rf2)) and np.all(np.isfinite(pf2))
+    assert stb2[0] > 0 and stb2[1] == stb2[0] and stf2[0] > 0 and stf2[1] == stf2[0]
+
+    sl_b = slice(n_b // 3, None)
+    hs_rb2, hs_rf2 = math.degrees(4.0 * float(np.std(rb2[sl_b]))), math.degrees(4.0 * float(np.std(rf2[sl_b])))
+    hs_pb2, hs_pf2 = math.degrees(4.0 * float(np.std(pb2[sl_b]))), math.degrees(4.0 * float(np.std(pf2[sl_b])))
+    hs_zb2, hs_zf2 = 4.0 * float(np.std(zb2[sl_b])), 4.0 * float(np.std(zf2[sl_b]))
+    roll_red = (1.0 - hs_rf2 / max(hs_rb2, 1e-12)) * 100.0
+    pitch_red2 = (1.0 - hs_pf2 / max(hs_pb2, 1e-12)) * 100.0
+    print(
+        f"  Part B Bare    (short-crested 150 deg s=4 3-DOF, {n_b} steps, {elb2:.1f}s, WLS {stb2[1]}/{stb2[0]}): "
+        f"Hs_z={hs_zb2*1e3:.2f}mm, Hs_roll={hs_rb2:.2f} deg, Hs_pitch={hs_pb2:.2f} deg"
+    )
+    print(
+        f"  Part B Foiling (tandem VLM, A44={faf2[3,3]:.2f}kg*m^2, {elf2:.1f}s, WLS {stf2[1]}/{stf2[0]}): "
+        f"Hs_z={hs_zf2*1e3:.2f}mm, Hs_roll={hs_rf2:.2f} deg ({-roll_red:+.1f}%), "
+        f"Hs_pitch={hs_pf2:.2f} deg ({-pitch_red2:+.1f}%), Fz_foil={float(np.mean(fzf2[sl_b])):+.1f}N"
+    )
+    assert faf2[3, 3] > 0.5, f"Expected positive foil roll added mass A44, got {faf2[3,3]:.3f}"
+    assert hs_rf2 < 0.85 * hs_rb2, f"Expected >=15% roll attenuation from tandem foils: {hs_rf2:.2f} vs {hs_rb2:.2f} deg"
+    assert hs_pf2 < 0.75 * hs_pb2, f"Expected >=25% pitch attenuation in short-crested sea: {hs_pf2:.2f} vs {hs_pb2:.2f} deg"
+    print("  -> Test 8.9 PASSED")
+
+
 def main():
-    ap = argparse.ArgumentParser(description="Validate Milestone 8 HullWave 6-DOF Seakeeping, Roll/Heel, Transom & GPU VLM Foiling Craft on Metal GPU.")
-    ap.add_argument("--tests", default="1,2,3,4,5,6,7", help="Comma-separated test numbers (1..7)")
+    ap = argparse.ArgumentParser(description="Validate Milestone 8 HullWave 6-DOF Seakeeping, Roll/Heel, Transom, Irregular Seas & GPU VLM Foiling Craft on Metal GPU.")
+    ap.add_argument("--tests", default="1,2,3,4,5,6,7,8,9", help="Comma-separated test numbers (1..9)")
     args = ap.parse_args()
     selected = {int(x.strip()) for x in args.tests.split(",") if x.strip()}
 
@@ -1175,6 +1554,8 @@ def main():
             (5, test_8_5_npl4b_transom_seakeeping),
             (6, test_8_6_gpu_vlm_foiling_craft),
             (7, test_8_7_irregular_jonswap_seakeeping),
+            (8, test_8_8_journee_added_resistance_sweep),
+            (9, test_8_9_foiling_irregular_seas),
         ]
         for tid, fn in tests:
             if tid in selected:
