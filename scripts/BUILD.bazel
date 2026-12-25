@@ -31,6 +31,7 @@ _ALL_CORPORA_LIBS = [
     "//lam_hullwave:hullwave_coupled_lib",
     "//lam_hullwave:hullwave_steady_lib",
     "//lam_hullwave:hullwave_grad_lib",
+    "//lam_hullwave:hullwave_grad_2dof_lib",
     "//lam_hullwave:hullwave_surface_lib",
     "//lam_hullwave:hullwave_vlm_lib",
     "//lam_interfoam:interfoam_lib",
@@ -57,6 +58,7 @@ _ALL_PROBLEMS = [
     "//lam_hullwave:problems_coupled.json",
     "//lam_hullwave:problems_steady.json",
     "//lam_hullwave:problems_grad.json",
+    "//lam_hullwave:problems_grad_2dof.json",
     "//lam_hullwave:problems_surface.json",
     "//lam_hullwave:problems_vlm.json",
     "//lam_interfoam:problems.json",
@@ -338,7 +340,10 @@ lam_py_test(
     name = "validate_hullwave_grad_test",
     script = "validate_hullwave_grad.py",
     data = [":all_scripts"],
-    lam_deps = ["//lam_hullwave:hullwave_grad_lib"],
+    lam_deps = [
+        "//lam_hullwave:hullwave_grad_lib",
+        "//lam_hullwave:hullwave_grad_2dof_lib",
+    ],
     prebuilt = [
         "//lam_hullwave:hw_grad_laplace_drag_f64_c99",
         "//lam_hullwave:hw_grad_laplace_drag_f64_vjp_c99",
