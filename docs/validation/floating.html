@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rung 1: Floating and tipping — Laminate Physics Validation</title>
+<link rel="stylesheet" href="validation.css">
+</head>
+<body>
+<div class="site-bar">
+  <div class="site-bar-inner">
+    <a class="site-brand" href="../index.html">Laminate Physics</a>
+    <nav class="site-switch" aria-label="Site">
+      <a href="../index.html">Home</a>
+      <a href="../solvers.html">Solver Feature Matrix</a>
+      <a href="../validation.html" class="active" aria-current="page">Validation</a>
+      <a href="../hummingbird.html">Hummingbird CFD</a>
+      <a href="../sdf-brick.html">SDF Bricks</a>
+      <a href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
+    </nav>
+  </div>
+</div>
+<nav class="rung-bar" aria-label="Validation rungs">
+  <div class="rung-bar-inner">
+    <a href="../validation.html">Overview</a>
+    <a href="floating.html" class="active" aria-current="page">1. Floating</a>
+    <a href="waves.html">2. Waves</a>
+    <a href="turbulence.html">3. Eddies</a>
+    <a href="splashes.html">4. Splashes</a>
+    <a href="seakeeping.html">5. Seakeeping</a>
+    <a href="propulsion.html">6. Propulsion</a>
+  </div>
+</nav>
+<main>
+<section class="rung-body" id="rung1">
+<div class="eyebrow">Validation &middot; Rung 1 of 6</div><h1>Rung 1: Floating and tipping</h1><p class="q">Before the boat moves, how deep does it sit, and how hard does it push back when it heels?</p><p>This is geometry plus Archimedes. The hull is sliced into sections, each section is clipped at the waterline, and a root finder balances buoyancy against weight.</p>
+<article><h3><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_hydro/hydrostatics.lay">hydro</a></h3><p>Hydrostatics, trim equilibrium and righting-arm curves.</p>
+<div class="scroll"><table class="t">
+<thead>
+<tr><th>Checked against</th><th>Result</th><th>Target</th><th>Verdict</th>
+</tr></thead>
+<tbody>
+<tr><td>Box barge righting arm at 5–25° heel (Scribanti 1904, exact)</td><td>Agrees to rounding error (4×10<sup>−16</sup>)</td><td>0.01%</td><td><span class="s pass">✓ Meets target</span></td>
+</tr>
+<tr><td>Wigley hull volume and stability (exact for the sliced shape)</td><td>Within 0.01%. Slicing into 7-point sections itself loses 2.8% of the smooth hull’s volume.</td><td>0.2%</td><td><span class="s pass">✓ Meets target</span></td>
+</tr>
+<tr><td>Ten Southampton NPL hulls, published form data (Molland et al. 1994)</td><td>Block coefficient within 2.0%, slenderness within 1.0%</td><td>4% and 1.5%</td><td><span class="s pass">✓ Meets all 2</span></td>
+</tr>
+<tr><td>R/V Athena model block coefficient (Jenkins 1984)</td><td>Within 3.0%</td><td>3.5%</td><td><span class="s pass">✓ Meets target</span></td>
+</tr>
+<tr><td>Series 60, ITTC S-175, Fridsma Model A &amp; DSYHS Sysser 01/16/19/20 (upright &amp; 30° heel)</td><td>8-vertex slice volume within 2.2%–3.1% on six merchant/yacht hulls and 4.45% on hard-chine Fridsma A (baked brick +0.01%). DSYHS LCB within 0.0–0.6 mm; S-175 LCB within 0.07% L<sub>pp</sub>; 30° heeled equilibrium conserves volume to 1.9×10<sup>−16</sup>.</td><td>4% vol (8-vtx), 1% LCB *</td><td><span class="s part">◐ Meets 6 of 7</span></td>
+</tr>
+</tbody></table></div>
+</article>
+<figure><h4>Righting-arm (GZ) curves across vertical center of gravity: lower KG raises stability and capsize angle</h4><div class="key" id="gzk"></div><div class="plot"><svg id="gz" role="img" aria-label="Righting-arm (GZ) curves across vertical center of gravity: lower KG raises stability and capsize angle"></svg><div class="tip" hidden></div></div><figcaption>Free-trim righting arm GZ in meters against heel angle (degrees) from <code>lam_hydro</code>. Zero-crossing marks the angle of vanishing stability (AVS = 107°, 96°, 84°).</figcaption>
+<details><summary>Data table</summary><div class="scroll" id="gzt"></div>
+</details>
+</figure>
+</section>
+<nav class="rung-pager" aria-label="Rung navigation">
+  <span></span>
+  <a href="../validation.html">&uarr; Validation overview</a>
+  <a href="waves.html">Rung 2: Making waves &rarr;</a>
+</nav>
+</main>
+<script>window.VALIDATION_CHARTS = {"gz":{"x":"Heel angle (deg)","s":[["KG = 0.52 m (AVS 107\u00b0)",[[0.0,-0.0],[3.6,0.121],[7.2,0.225],[10.7,0.313],[14.3,0.391],[17.9,0.46],[21.5,0.523],[25.1,0.582],[28.7,0.637],[32.2,0.689],[35.8,0.731],[39.4,0.759],[43.0,0.776],[46.6,0.781],[50.1,0.776],[53.7,0.759],[57.3,0.734],[60.9,0.703],[64.5,0.666],[68.1,0.624],[71.6,0.578],[75.2,0.528],[78.8,0.476],[82.4,0.42],[86.0,0.363],[89.5,0.304],[93.1,0.243],[96.7,0.181],[100.3,0.119],[103.9,0.056],[107.5,-0.008],[111.0,-0.071],[114.4,-0.129]],3],["KG = 0.72 m (AVS 96\u00b0)",[[0.0,0.0],[3.6,0.108],[7.2,0.2],[10.7,0.276],[14.3,0.342],[17.9,0.399],[21.5,0.45],[25.1,0.497],[28.7,0.541],[32.2,0.583],[35.8,0.614],[39.4,0.632],[43.0,0.639],[46.6,0.636],[50.1,0.622],[53.7,0.598],[57.3,0.566],[60.9,0.528],[64.5,0.485],[68.1,0.438],[71.6,0.388],[75.2,0.335],[78.8,0.279],[82.4,0.222],[86.0,0.163],[89.5,0.104],[93.1,0.043],[96.7,-0.017],[100.3,-0.078],[103.9,-0.139],[107.5,-0.198],[111.0,-0.257],[114.4,-0.311]],1],["KG = 0.92 m (AVS 84\u00b0)",[[0.0,0.0],[3.6,0.096],[7.2,0.175],[10.7,0.239],[14.3,0.292],[17.9,0.337],[21.5,0.377],[25.1,0.412],[28.7,0.445],[32.2,0.476],[35.8,0.496],[39.4,0.505],[43.0,0.503],[46.6,0.491],[50.1,0.469],[53.7,0.437],[57.3,0.398],[60.9,0.353],[64.5,0.305],[68.1,0.253],[71.6,0.198],[75.2,0.141],[78.8,0.083],[82.4,0.024],[86.0,-0.036],[89.5,-0.096],[93.1,-0.156],[96.7,-0.216],[100.3,-0.275],[103.9,-0.333],[107.5,-0.389],[111.0,-0.444],[114.4,-0.493]],2]]}};</script>
+<script src="validation-charts.js"></script>
+</body>
+</html>
