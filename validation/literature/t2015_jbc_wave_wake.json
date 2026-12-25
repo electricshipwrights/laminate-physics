@@ -1,0 +1,217 @@
+{
+  "schema_version": 1,
+  "citation": "Tokyo 2015 Workshop on CFD in Ship Hydrodynamics (NMRI, Tokyo, Japan). Japan Bulk Carrier (JBC) Cases 1.1a, 1.3a (experimental hull wave profile, bare hull, Fn=0.142), and MP687 propeller open-water tests (NMRI).",
+  "provenance": {
+    "workshop_url": "https://t2015.nmri.go.jp/jbc.html",
+    "wave_profile_zip_url": "https://t2015.nmri.go.jp/Instructions_JBC/instruction_JBC_files/Case_1.3a-5.zip",
+    "wave_profile_zip_sha256": "5efb740f91417585045c7ef17161c5746405e63ed75734a39105243931420877",
+    "open_water_url": "https://t2015.nmri.go.jp/Instructions_JBC/instruction_JBC_files/Open_Water_Tests_for_JBC_NMRI.txt",
+    "open_water_sha256": "75b445409e7a44e0ce1d1b53495b5afe2c02ff4ee0f12e8b16bb0772ad9b179d",
+    "cad_igs_url": "https://t2015.nmri.go.jp/file/Geometry_IGES_files/jbc/JBC_IGES.zip",
+    "cad_baker_name": "jbc",
+    "license": "Tokyo 2015 CFD Workshop public benchmark EFD data (NMRI); factual data tables with academic citation"
+  },
+  "model_particulars": {
+    "scale_ratio": 40.0,
+    "Lpp_m": 7.0,
+    "Lwl_m": 7.125,
+    "Bwl_m": 1.125,
+    "T_m": 0.4125,
+    "volume_m3": 2.787,
+    "wetted_surface_m2": 12.2226,
+    "Cb": 0.858,
+    "Fn": 0.142,
+    "U_m_s": 1.179,
+    "Re": 7460000.0,
+    "Ct_efd_e3": 4.289,
+    "sinkage_pct_Lpp": -0.0857,
+    "trim_pct_Lpp": -0.18
+  },
+  "hull_wave_profile_case_1_3a": [
+    {
+      "x_over_Lpp": 0.0,
+      "zeta_over_Lpp": 0.00945
+    },
+    {
+      "x_over_Lpp": 0.025,
+      "zeta_over_Lpp": 0.00223
+    },
+    {
+      "x_over_Lpp": 0.05,
+      "zeta_over_Lpp": -0.00176
+    },
+    {
+      "x_over_Lpp": 0.075,
+      "zeta_over_Lpp": -0.00425
+    },
+    {
+      "x_over_Lpp": 0.1,
+      "zeta_over_Lpp": -0.00568
+    },
+    {
+      "x_over_Lpp": 0.15,
+      "zeta_over_Lpp": -0.0031
+    },
+    {
+      "x_over_Lpp": 0.2,
+      "zeta_over_Lpp": -0.00082
+    },
+    {
+      "x_over_Lpp": 0.25,
+      "zeta_over_Lpp": -0.00124
+    },
+    {
+      "x_over_Lpp": 0.3,
+      "zeta_over_Lpp": -0.000259
+    },
+    {
+      "x_over_Lpp": 0.35,
+      "zeta_over_Lpp": -0.000522
+    },
+    {
+      "x_over_Lpp": 0.4,
+      "zeta_over_Lpp": -0.000651
+    },
+    {
+      "x_over_Lpp": 0.5,
+      "zeta_over_Lpp": -0.000465
+    },
+    {
+      "x_over_Lpp": 0.6,
+      "zeta_over_Lpp": -0.000353
+    },
+    {
+      "x_over_Lpp": 0.65,
+      "zeta_over_Lpp": -0.000403
+    },
+    {
+      "x_over_Lpp": 0.7,
+      "zeta_over_Lpp": -0.000709
+    },
+    {
+      "x_over_Lpp": 0.75,
+      "zeta_over_Lpp": -0.00138
+    },
+    {
+      "x_over_Lpp": 0.8,
+      "zeta_over_Lpp": -0.00226
+    },
+    {
+      "x_over_Lpp": 0.85,
+      "zeta_over_Lpp": -0.000685
+    }
+  ],
+  "propeller_mp687_open_water": {
+    "Dp_m": 0.203,
+    "n_rps": 10.87,
+    "nu_m2_s": 1.1213e-06,
+    "Rnd": 400000.0,
+    "points": [
+      {
+        "J": 0.1,
+        "KT": 0.3267,
+        "10KQ": 0.3748,
+        "eta0": 0.1387,
+        "KT_over_J2": 32.67
+      },
+      {
+        "J": 0.15,
+        "KT": 0.3112,
+        "10KQ": 0.3629,
+        "eta0": 0.2047,
+        "KT_over_J2": 13.83
+      },
+      {
+        "J": 0.2,
+        "KT": 0.2949,
+        "10KQ": 0.35,
+        "eta0": 0.2681,
+        "KT_over_J2": 7.372
+      },
+      {
+        "J": 0.25,
+        "KT": 0.2777,
+        "10KQ": 0.3361,
+        "eta0": 0.3288,
+        "KT_over_J2": 4.444
+      },
+      {
+        "J": 0.3,
+        "KT": 0.2598,
+        "10KQ": 0.321,
+        "eta0": 0.3864,
+        "KT_over_J2": 2.886
+      },
+      {
+        "J": 0.35,
+        "KT": 0.241,
+        "10KQ": 0.3047,
+        "eta0": 0.4406,
+        "KT_over_J2": 1.967
+      },
+      {
+        "J": 0.4,
+        "KT": 0.2214,
+        "10KQ": 0.2871,
+        "eta0": 0.4909,
+        "KT_over_J2": 1.384
+      },
+      {
+        "J": 0.45,
+        "KT": 0.201,
+        "10KQ": 0.2682,
+        "eta0": 0.5367,
+        "KT_over_J2": 0.9926
+      },
+      {
+        "J": 0.5,
+        "KT": 0.1798,
+        "10KQ": 0.2479,
+        "eta0": 0.5771,
+        "KT_over_J2": 0.7191
+      },
+      {
+        "J": 0.55,
+        "KT": 0.1577,
+        "10KQ": 0.2261,
+        "eta0": 0.6107,
+        "KT_over_J2": 0.5214
+      },
+      {
+        "J": 0.6,
+        "KT": 0.1349,
+        "10KQ": 0.2027,
+        "eta0": 0.6354,
+        "KT_over_J2": 0.3746
+      },
+      {
+        "J": 0.65,
+        "KT": 0.1112,
+        "10KQ": 0.1777,
+        "eta0": 0.6475,
+        "KT_over_J2": 0.2632
+      },
+      {
+        "J": 0.7,
+        "KT": 0.0867,
+        "10KQ": 0.1509,
+        "eta0": 0.64,
+        "KT_over_J2": 0.1769
+      },
+      {
+        "J": 0.75,
+        "KT": 0.0614,
+        "10KQ": 0.1224,
+        "eta0": 0.5986,
+        "KT_over_J2": 0.1091
+      },
+      {
+        "J": 0.8,
+        "KT": 0.0353,
+        "10KQ": 0.0921,
+        "eta0": 0.4879,
+        "KT_over_J2": 0.05513
+      }
+    ]
+  }
+}

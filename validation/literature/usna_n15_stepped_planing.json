@@ -1,0 +1,1141 @@
+{
+  "schema_version": 1,
+  "citation": "Franciosa, F., Morabito, M., Beaver, W., & Brizzolara, S. (2026). Experimental Analysis of Forced Oscillations for a Double-Stepped Planing Hull. Journal of Marine Science and Engineering, 14(19), 1856 (DOI: 10.3390/jmse14191856). Zenodo Dataset 23017862 (CC-BY-4.0).",
+  "provenance": {
+    "zenodo_doi": "10.5281/zenodo.23017862",
+    "license": "CC-BY-4.0",
+    "stl_url": "https://zenodo.org/api/records/23017862/files/N15%20model.stl/content",
+    "stl_sha256": "93313e08d5a83af886154bde43eda35638344f18651526613699980fd66e7ce6",
+    "mat_url": "https://zenodo.org/api/records/23017862/files/processed_dataset.mat/content",
+    "mat_sha256": "bb7bd02fa5508b7c7f6e1376dde4b7875cc6c0dd05df6b42f9e2f4071ba62044",
+    "cad_baker_name": "usna_n15"
+  },
+  "geometry_stl_summary": {
+    "triangles": 106012,
+    "bbox_min_m": [
+      -1.07576,
+      -0.168664,
+      -0.000953
+    ],
+    "bbox_max_m": [
+      0.483997,
+      0.168664,
+      0.193224
+    ],
+    "length_m": 1.55976,
+    "beam_m": 0.33733,
+    "depth_m": 0.19418
+  },
+  "test_conditions": {
+    "facility": "U.S. Naval Academy (USNA) Hydromechanics Laboratory Towing Tank (VPMM)",
+    "Fr_nabla": 4.0,
+    "sampling_rate_Hz": 500.0,
+    "motions": [
+      "pureHeave",
+      "purePitch",
+      "combined"
+    ],
+    "amplitudes": [
+      "0.5 in (12.7 mm)",
+      "1.0 in (25.4 mm)"
+    ],
+    "frequencies_Hz": [
+      1.5,
+      2.0,
+      2.5,
+      3.0
+    ]
+  },
+  "vpmm_phase_averaged_summary": {
+    "inWater": {
+      "pureHeave": {
+        "A0p5in": {
+          "f1p5Hz": {
+            "mean_period": {
+              "n": 2656,
+              "mean": 15.297734,
+              "amp_half_p2p": 105.668917,
+              "min": -18.985373,
+              "max": 192.352461
+            },
+            "std_period": {
+              "n": 2656,
+              "mean": 0.407123,
+              "amp_half_p2p": 1.349306,
+              "min": 0.00033,
+              "max": 2.698942
+            }
+          },
+          "f2p0Hz": {
+            "mean_period": {
+              "n": 1976,
+              "mean": 16.104912,
+              "amp_half_p2p": 121.519519,
+              "min": -19.638106,
+              "max": 223.400933
+            },
+            "std_period": {
+              "n": 1976,
+              "mean": 0.621121,
+              "amp_half_p2p": 2.289581,
+              "min": 0.000322,
+              "max": 4.579484
+            }
+          },
+          "f2p5Hz": {
+            "mean_period": {
+              "n": 1592,
+              "mean": 15.615497,
+              "amp_half_p2p": 135.66538,
+              "min": -23.542458,
+              "max": 247.788303
+            },
+            "std_period": {
+              "n": 1592,
+              "mean": 0.720388,
+              "amp_half_p2p": 2.494059,
+              "min": 0.000359,
+              "max": 4.988476
+            }
+          },
+          "f3p0Hz": {
+            "mean_period": {
+              "n": 1328,
+              "mean": 15.928015,
+              "amp_half_p2p": 152.116409,
+              "min": -28.060773,
+              "max": 276.172045
+            },
+            "std_period": {
+              "n": 1328,
+              "mean": 0.858108,
+              "amp_half_p2p": 3.806293,
+              "min": 0.000363,
+              "max": 7.612949
+            }
+          }
+        },
+        "A1p0in": {
+          "f1p5Hz": {
+            "mean_period": {
+              "n": 3976,
+              "mean": 15.553939,
+              "amp_half_p2p": 123.922872,
+              "min": -24.10625,
+              "max": 223.739494
+            },
+            "std_period": {
+              "n": 3976,
+              "mean": 0.444397,
+              "amp_half_p2p": 1.862917,
+              "min": 0.000385,
+              "max": 3.726218
+            }
+          },
+          "f2p0Hz": {
+            "mean_period": {
+              "n": 1992,
+              "mean": 17.177713,
+              "amp_half_p2p": 188.888475,
+              "min": -35.719028,
+              "max": 342.057922
+            },
+            "std_period": {
+              "n": 1992,
+              "mean": 0.728677,
+              "amp_half_p2p": 3.321792,
+              "min": 0.000362,
+              "max": 6.643947
+            }
+          },
+          "f2p5Hz": {
+            "mean_period": {
+              "n": 1600,
+              "mean": 17.441735,
+              "amp_half_p2p": 226.638672,
+              "min": -45.051653,
+              "max": 408.225692
+            },
+            "std_period": {
+              "n": 1600,
+              "mean": 0.836015,
+              "amp_half_p2p": 3.844379,
+              "min": 0.000349,
+              "max": 7.689106
+            }
+          },
+          "f3p0Hz": {
+            "mean_period": {
+              "n": 1320,
+              "mean": 18.499306,
+              "amp_half_p2p": 277.633841,
+              "min": -83.026121,
+              "max": 472.241562
+            },
+            "std_period": {
+              "n": 1320,
+              "mean": 1.154488,
+              "amp_half_p2p": 6.176276,
+              "min": 0.000384,
+              "max": 12.352935
+            }
+          }
+        }
+      },
+      "purePitch": {
+        "A0p5in": {
+          "f1p5Hz": {
+            "mean_period": {
+              "n": 2648,
+              "mean": 14.589348,
+              "amp_half_p2p": 157.973953,
+              "min": -138.860406,
+              "max": 177.0875
+            },
+            "std_period": {
+              "n": 2648,
+              "mean": 1.327091,
+              "amp_half_p2p": 11.727037,
+              "min": 0.000331,
+              "max": 23.454405
+            }
+          },
+          "f2p0Hz": {
+            "mean_period": {
+              "n": 1984,
+              "mean": 15.527604,
+              "amp_half_p2p": 231.845165,
+              "min": -248.730542,
+              "max": 214.959787
+            },
+            "std_period": {
+              "n": 1984,
+              "mean": 2.290716,
+              "amp_half_p2p": 8.688039,
+              "min": 0.000321,
+              "max": 17.376399
+            }
+          },
+          "f2p5Hz": {
+            "mean_period": {
+              "n": 1600,
+              "mean": 15.192253,
+              "amp_half_p2p": 356.11194,
+              "min": -376.798472,
+              "max": 335.425408
+            },
+            "std_period": {
+              "n": 1600,
+              "mean": 2.317469,
+              "amp_half_p2p": 8.999427,
+              "min": 0.0003,
+              "max": 17.999154
+            }
+          },
+          "f3p0Hz": {
+            "mean_period": {
+              "n": 1320,
+              "mean": 15.52675,
+              "amp_half_p2p": 523.575046,
+              "min": -554.099343,
+              "max": 493.050748
+            },
+            "std_period": {
+              "n": 1320,
+              "mean": 5.089149,
+              "amp_half_p2p": 26.634844,
+              "min": 0.000341,
+              "max": 53.270028
+            }
+          }
+        },
+        "A1p0in": {
+          "f1p5Hz": {
+            "mean_period": {
+              "n": 2664,
+              "mean": 15.975642,
+              "amp_half_p2p": 264.3356,
+              "min": -280.649439,
+              "max": 248.021761
+            },
+            "std_period": {
+              "n": 2664,
+              "mean": 1.692225,
+              "amp_half_p2p": 5.465415,
+              "min": 0.000336,
+              "max": 10.931166
+            }
+          },
+          "f2p0Hz": {
+            "mean_period": {
+              "n": 2000,
+              "mean": 15.869219,
+              "amp_half_p2p": 467.214925,
+              "min": -510.412897,
+              "max": 424.016954
+            },
+            "std_period": {
+              "n": 2000,
+              "mean": 2.602672,
+              "amp_half_p2p": 9.192471,
+              "min": 0.000336,
+              "max": 18.385279
+            }
+          },
+          "f2p5Hz": {
+            "mean_period": {
+              "n": 1584,
+              "mean": 16.961782,
+              "amp_half_p2p": 737.700318,
+              "min": -805.684221,
+              "max": 669.716415
+            },
+            "std_period": {
+              "n": 1584,
+              "mean": 3.884868,
+              "amp_half_p2p": 17.441051,
+              "min": 0.000332,
+              "max": 34.882434
+            }
+          },
+          "f3p0Hz": {
+            "mean_period": {
+              "n": 1336,
+              "mean": 17.477216,
+              "amp_half_p2p": 1118.29665,
+              "min": -1174.71712,
+              "max": 1061.87618
+            },
+            "std_period": {
+              "n": 1336,
+              "mean": 5.603888,
+              "amp_half_p2p": 35.877607,
+              "min": 0.00034,
+              "max": 71.755554
+            }
+          }
+        }
+      },
+      "combined": {
+        "A0p5in": {
+          "f1p5Hz": {
+            "mean_period": {
+              "n": 37160,
+              "mean": 15.397997,
+              "amp_half_p2p": 441.932926,
+              "min": -525.207773,
+              "max": 358.65808
+            }
+          },
+          "f2p0Hz": {
+            "mean_period": {
+              "n": 37048,
+              "mean": 16.207089,
+              "amp_half_p2p": 528.134391,
+              "min": -482.752423,
+              "max": 573.516359
+            }
+          },
+          "f2p5Hz": {
+            "mean_period": {
+              "n": 36968,
+              "mean": 14.651937,
+              "amp_half_p2p": 2320.389117,
+              "min": -3848.587869,
+              "max": 792.190364
+            }
+          },
+          "f3p0Hz": {
+            "mean_period": {
+              "n": 40768,
+              "mean": 14.360503,
+              "amp_half_p2p": 3430.955536,
+              "min": -5632.925352,
+              "max": 1228.98572
+            }
+          }
+        },
+        "A1p0in": {
+          "f1p5Hz": {
+            "mean_period": {
+              "n": 40832,
+              "mean": 19.258357,
+              "amp_half_p2p": 611.971923,
+              "min": -537.370121,
+              "max": 686.573726
+            }
+          },
+          "f2p0Hz": {
+            "mean_period": {
+              "n": 40792,
+              "mean": 17.864134,
+              "amp_half_p2p": 1020.675726,
+              "min": -950.091845,
+              "max": 1091.259607
+            }
+          },
+          "f2p5Hz": {
+            "mean_period": {
+              "n": 40760,
+              "mean": 17.663273,
+              "amp_half_p2p": 3397.777775,
+              "min": -5247.31024,
+              "max": 1548.245309
+            }
+          }
+        }
+      }
+    },
+    "inAir": {
+      "pureHeave": {
+        "A0p5in": {
+          "f1p5Hz": {
+            "mean_period": {
+              "n": 2656,
+              "mean": 0.153629,
+              "amp_half_p2p": 7.587075,
+              "min": -7.033902,
+              "max": 8.140247
+            },
+            "std_period": {
+              "n": 2656,
+              "mean": 0.204586,
+              "amp_half_p2p": 0.66455,
+              "min": 0.000337,
+              "max": 1.329438
+            }
+          },
+          "f2p0Hz": {
+            "mean_period": {
+              "n": 1992,
+              "mean": 0.226922,
+              "amp_half_p2p": 13.388492,
+              "min": -12.71156,
+              "max": 14.065424
+            },
+            "std_period": {
+              "n": 1992,
+              "mean": 0.26356,
+              "amp_half_p2p": 0.762346,
+              "min": 0.00036,
+              "max": 1.525053
+            }
+          },
+          "f2p5Hz": {
+            "mean_period": {
+              "n": 1592,
+              "mean": 0.311424,
+              "amp_half_p2p": 21.008799,
+              "min": -20.197955,
+              "max": 21.819642
+            },
+            "std_period": {
+              "n": 1592,
+              "mean": 0.379315,
+              "amp_half_p2p": 1.158105,
+              "min": 0.000349,
+              "max": 2.316559
+            }
+          },
+          "f3p0Hz": {
+            "mean_period": {
+              "n": 1328,
+              "mean": 0.356368,
+              "amp_half_p2p": 30.370254,
+              "min": -29.311915,
+              "max": 31.428592
+            },
+            "std_period": {
+              "n": 1328,
+              "mean": 0.472639,
+              "amp_half_p2p": 1.267464,
+              "min": 0.000354,
+              "max": 2.535281
+            }
+          }
+        },
+        "A1p0in": {
+          "f1p5Hz": {
+            "mean_period": {
+              "n": 2664,
+              "mean": 0.364234,
+              "amp_half_p2p": 14.608592,
+              "min": -13.972089,
+              "max": 15.245095
+            },
+            "std_period": {
+              "n": 2664,
+              "mean": 0.287071,
+              "amp_half_p2p": 1.138009,
+              "min": 0.000331,
+              "max": 2.276349
+            }
+          },
+          "f2p0Hz": {
+            "mean_period": {
+              "n": 2000,
+              "mean": 0.413591,
+              "amp_half_p2p": 26.124581,
+              "min": -25.153528,
+              "max": 27.095634
+            },
+            "std_period": {
+              "n": 2000,
+              "mean": 0.367854,
+              "amp_half_p2p": 1.194242,
+              "min": 0.000342,
+              "max": 2.388826
+            }
+          },
+          "f2p5Hz": {
+            "mean_period": {
+              "n": 1600,
+              "mean": 0.460672,
+              "amp_half_p2p": 40.947178,
+              "min": -40.255929,
+              "max": 41.638428
+            },
+            "std_period": {
+              "n": 1600,
+              "mean": 0.406731,
+              "amp_half_p2p": 1.353822,
+              "min": 0.000357,
+              "max": 2.708
+            }
+          }
+        }
+      },
+      "purePitch": {
+        "A0p5in": {
+          "f1p5Hz": {
+            "mean_period": {
+              "n": 2656,
+              "mean": -0.02244,
+              "amp_half_p2p": 128.052423,
+              "min": -135.691487,
+              "max": 120.413359
+            },
+            "std_period": {
+              "n": 2656,
+              "mean": 1.030036,
+              "amp_half_p2p": 5.06218,
+              "min": 0.000369,
+              "max": 10.124729
+            }
+          },
+          "f2p0Hz": {
+            "mean_period": {
+              "n": 1992,
+              "mean": -0.02151,
+              "amp_half_p2p": 227.751621,
+              "min": -239.765384,
+              "max": 215.737858
+            },
+            "std_period": {
+              "n": 1992,
+              "mean": 1.759994,
+              "amp_half_p2p": 8.101244,
+              "min": 0.000333,
+              "max": 16.202821
+            }
+          },
+          "f2p5Hz": {
+            "mean_period": {
+              "n": 1592,
+              "mean": -0.036073,
+              "amp_half_p2p": 361.817459,
+              "min": -382.380301,
+              "max": 341.254617
+            },
+            "std_period": {
+              "n": 1592,
+              "mean": 2.70842,
+              "amp_half_p2p": 12.572606,
+              "min": 0.000357,
+              "max": 25.145569
+            }
+          },
+          "f3p0Hz": {
+            "mean_period": {
+              "n": 1328,
+              "mean": -0.029111,
+              "amp_half_p2p": 528.427018,
+              "min": -550.885945,
+              "max": 505.968091
+            },
+            "std_period": {
+              "n": 1328,
+              "mean": 3.492916,
+              "amp_half_p2p": 17.236974,
+              "min": 0.000346,
+              "max": 34.474293
+            }
+          }
+        },
+        "A1p0in": {
+          "f1p5Hz": {
+            "mean_period": {
+              "n": 2664,
+              "mean": 0.087014,
+              "amp_half_p2p": 267.286075,
+              "min": -282.261141,
+              "max": 252.311009
+            },
+            "std_period": {
+              "n": 2664,
+              "mean": 0.948666,
+              "amp_half_p2p": 3.992489,
+              "min": 0.000333,
+              "max": 7.985311
+            }
+          },
+          "f2p0Hz": {
+            "mean_period": {
+              "n": 2000,
+              "mean": 0.092928,
+              "amp_half_p2p": 484.153568,
+              "min": -501.212629,
+              "max": 467.094506
+            },
+            "std_period": {
+              "n": 2000,
+              "mean": 1.353474,
+              "amp_half_p2p": 6.466732,
+              "min": 0.000328,
+              "max": 12.933791
+            }
+          },
+          "f2p5Hz": {
+            "mean_period": {
+              "n": 1600,
+              "mean": 0.09205,
+              "amp_half_p2p": 754.416121,
+              "min": -792.751169,
+              "max": 716.081073
+            },
+            "std_period": {
+              "n": 1600,
+              "mean": 2.464974,
+              "amp_half_p2p": 10.38124,
+              "min": 0.000338,
+              "max": 20.762819
+            }
+          },
+          "f3p0Hz": {
+            "mean_period": {
+              "n": 1336,
+              "mean": 0.123068,
+              "amp_half_p2p": 1080.722447,
+              "min": -1135.256346,
+              "max": 1026.188548
+            },
+            "std_period": {
+              "n": 1336,
+              "mean": 4.954749,
+              "amp_half_p2p": 23.615482,
+              "min": 0.000358,
+              "max": 47.231323
+            }
+          }
+        }
+      },
+      "combined": {
+        "A0p5in": {
+          "f1p5Hz": {
+            "mean_period": {
+              "n": 37160,
+              "mean": -0.569072,
+              "amp_half_p2p": 275.27364,
+              "min": -273.305924,
+              "max": 277.241357
+            }
+          },
+          "f2p0Hz": {
+            "mean_period": {
+              "n": 37048,
+              "mean": 0.194799,
+              "amp_half_p2p": 501.780573,
+              "min": -494.205211,
+              "max": 509.355936
+            }
+          },
+          "f2p5Hz": {
+            "mean_period": {
+              "n": 36968,
+              "mean": -0.187121,
+              "amp_half_p2p": 765.194246,
+              "min": -750.181133,
+              "max": 780.20736
+            }
+          },
+          "f3p0Hz": {
+            "mean_period": {
+              "n": 40768,
+              "mean": -0.044212,
+              "amp_half_p2p": 1098.276196,
+              "min": -1079.799763,
+              "max": 1116.752629
+            }
+          }
+        },
+        "A1p0in": {
+          "f1p5Hz": {
+            "mean_period": {
+              "n": 40832,
+              "mean": 0.465495,
+              "amp_half_p2p": 528.392311,
+              "min": -545.369602,
+              "max": 511.415019
+            }
+          },
+          "f2p0Hz": {
+            "mean_period": {
+              "n": 40792,
+              "mean": -0.041019,
+              "amp_half_p2p": 934.767613,
+              "min": -961.133004,
+              "max": 908.402222
+            }
+          },
+          "f2p5Hz": {
+            "mean_period": {
+              "n": 40760,
+              "mean": 0.515605,
+              "amp_half_p2p": 1464.247274,
+              "min": -1506.96481,
+              "max": 1421.529738
+            }
+          }
+        }
+      }
+    },
+    "noInertial": {
+      "pureHeave": {
+        "A0p5in": {
+          "f1p5Hz": {
+            "mean_period": {
+              "n": 2656,
+              "mean": 15.144105,
+              "amp_half_p2p": 105.496157,
+              "min": -19.051577,
+              "max": 191.940738
+            },
+            "std_period": {
+              "n": 2656,
+              "mean": 0.461631,
+              "amp_half_p2p": 1.437654,
+              "min": 0.000474,
+              "max": 2.875782
+            },
+            "phase": {
+              "n": 332,
+              "mean": 3.138451,
+              "amp_half_p2p": 3.119602,
+              "min": 0.01885,
+              "max": 6.258053
+            }
+          },
+          "f2p0Hz": {
+            "mean_period": {
+              "n": 1976,
+              "mean": 15.878719,
+              "amp_half_p2p": 120.501573,
+              "min": -19.749986,
+              "max": 221.25316
+            },
+            "std_period": {
+              "n": 1976,
+              "mean": 0.682279,
+              "amp_half_p2p": 2.358877,
+              "min": 0.000484,
+              "max": 4.718238
+            },
+            "phase": {
+              "n": 247,
+              "mean": 3.11646,
+              "amp_half_p2p": 3.091327,
+              "min": 0.025133,
+              "max": 6.207787
+            }
+          },
+          "f2p5Hz": {
+            "mean_period": {
+              "n": 1592,
+              "mean": 15.304073,
+              "amp_half_p2p": 134.419948,
+              "min": -23.588225,
+              "max": 245.25167
+            },
+            "std_period": {
+              "n": 1592,
+              "mean": 0.823538,
+              "amp_half_p2p": 2.619154,
+              "min": 0.000513,
+              "max": 5.23882
+            },
+            "phase": {
+              "n": 199,
+              "mean": 3.141593,
+              "amp_half_p2p": 3.110177,
+              "min": 0.031416,
+              "max": 6.251769
+            }
+          },
+          "f3p0Hz": {
+            "mean_period": {
+              "n": 1328,
+              "mean": 15.571647,
+              "amp_half_p2p": 151.658567,
+              "min": -28.378656,
+              "max": 274.938477
+            },
+            "std_period": {
+              "n": 1328,
+              "mean": 0.993435,
+              "amp_half_p2p": 3.924347,
+              "min": 0.000507,
+              "max": 7.849201
+            },
+            "phase": {
+              "n": 166,
+              "mean": 3.147876,
+              "amp_half_p2p": 3.110177,
+              "min": 0.037699,
+              "max": 6.258053
+            }
+          }
+        },
+        "A1p0in": {
+          "f1p5Hz": {
+            "mean_period": {
+              "n": 3976,
+              "mean": 15.392279,
+              "amp_half_p2p": 124.350624,
+              "min": -24.086297,
+              "max": 224.614951
+            },
+            "std_period": {
+              "n": 3976,
+              "mean": 0.53945,
+              "amp_half_p2p": 1.935653,
+              "min": 0.000513,
+              "max": 3.87182
+            },
+            "phase": {
+              "n": 497,
+              "mean": 3.129026,
+              "amp_half_p2p": 3.11646,
+              "min": 0.012566,
+              "max": 6.245486
+            }
+          },
+          "f2p0Hz": {
+            "mean_period": {
+              "n": 1992,
+              "mean": 16.764638,
+              "amp_half_p2p": 188.259726,
+              "min": -35.623738,
+              "max": 340.895713
+            },
+            "std_period": {
+              "n": 1992,
+              "mean": 0.827385,
+              "amp_half_p2p": 3.494909,
+              "min": 0.000502,
+              "max": 6.99032
+            },
+            "phase": {
+              "n": 249,
+              "mean": 3.141593,
+              "amp_half_p2p": 3.11646,
+              "min": 0.025133,
+              "max": 6.258053
+            }
+          },
+          "f2p5Hz": {
+            "mean_period": {
+              "n": 1600,
+              "mean": 16.981063,
+              "amp_half_p2p": 226.5101,
+              "min": -43.914013,
+              "max": 409.106187
+            },
+            "std_period": {
+              "n": 1600,
+              "mean": 0.944423,
+              "amp_half_p2p": 4.035522,
+              "min": 0.000499,
+              "max": 8.071542
+            },
+            "phase": {
+              "n": 200,
+              "mean": 3.157301,
+              "amp_half_p2p": 3.125885,
+              "min": 0.031416,
+              "max": 6.283185
+            }
+          }
+        }
+      },
+      "purePitch": {
+        "A0p5in": {
+          "f1p5Hz": {
+            "mean_period": {
+              "n": 2648,
+              "mean": 14.6198,
+              "amp_half_p2p": 95.850238,
+              "min": -14.403785,
+              "max": 177.296691
+            },
+            "std_period": {
+              "n": 2648,
+              "mean": 1.761376,
+              "amp_half_p2p": 12.600795,
+              "min": 0.000507,
+              "max": 25.202097
+            },
+            "phase": {
+              "n": 331,
+              "mean": 3.129026,
+              "amp_half_p2p": 3.110177,
+              "min": 0.01885,
+              "max": 6.239203
+            }
+          },
+          "f2p0Hz": {
+            "mean_period": {
+              "n": 1984,
+              "mean": 15.564123,
+              "amp_half_p2p": 109.325085,
+              "min": -22.39057,
+              "max": 196.259599
+            },
+            "std_period": {
+              "n": 1984,
+              "mean": 3.003738,
+              "amp_half_p2p": 11.875918,
+              "min": 0.000477,
+              "max": 23.752313
+            },
+            "phase": {
+              "n": 248,
+              "mean": 3.129026,
+              "amp_half_p2p": 3.103894,
+              "min": 0.025133,
+              "max": 6.23292
+            }
+          },
+          "f2p5Hz": {
+            "mean_period": {
+              "n": 1600,
+              "mean": 15.207462,
+              "amp_half_p2p": 131.2667,
+              "min": -45.883743,
+              "max": 216.649657
+            },
+            "std_period": {
+              "n": 1600,
+              "mean": 3.737834,
+              "amp_half_p2p": 15.249636,
+              "min": 0.000467,
+              "max": 30.499739
+            },
+            "phase": {
+              "n": 200,
+              "mean": 3.157301,
+              "amp_half_p2p": 3.125885,
+              "min": 0.031416,
+              "max": 6.283185
+            }
+          },
+          "f3p0Hz": {
+            "mean_period": {
+              "n": 1320,
+              "mean": 15.5968,
+              "amp_half_p2p": 163.123089,
+              "min": -79.184601,
+              "max": 247.061577
+            },
+            "std_period": {
+              "n": 1320,
+              "mean": 6.265848,
+              "amp_half_p2p": 30.194755,
+              "min": 0.000486,
+              "max": 60.389996
+            },
+            "phase": {
+              "n": 165,
+              "mean": 3.129026,
+              "amp_half_p2p": 3.091327,
+              "min": 0.037699,
+              "max": 6.220353
+            }
+          }
+        },
+        "A1p0in": {
+          "f1p5Hz": {
+            "mean_period": {
+              "n": 2664,
+              "mean": 15.888628,
+              "amp_half_p2p": 139.489611,
+              "min": -30.334642,
+              "max": 248.64458
+            },
+            "std_period": {
+              "n": 2664,
+              "mean": 1.997595,
+              "amp_half_p2p": 6.582452,
+              "min": 0.000478,
+              "max": 13.165382
+            },
+            "phase": {
+              "n": 333,
+              "mean": 3.147876,
+              "amp_half_p2p": 3.129026,
+              "min": 0.01885,
+              "max": 6.276902
+            }
+          },
+          "f2p0Hz": {
+            "mean_period": {
+              "n": 2000,
+              "mean": 15.776291,
+              "amp_half_p2p": 160.352334,
+              "min": -51.713296,
+              "max": 268.991372
+            },
+            "std_period": {
+              "n": 2000,
+              "mean": 3.004206,
+              "amp_half_p2p": 10.738746,
+              "min": 0.000481,
+              "max": 21.477973
+            },
+            "phase": {
+              "n": 250,
+              "mean": 3.154159,
+              "amp_half_p2p": 3.129026,
+              "min": 0.025133,
+              "max": 6.283185
+            }
+          },
+          "f2p5Hz": {
+            "mean_period": {
+              "n": 1584,
+              "mean": 17.015658,
+              "amp_half_p2p": 185.056746,
+              "min": -54.356668,
+              "max": 315.756824
+            },
+            "std_period": {
+              "n": 1584,
+              "mean": 4.752839,
+              "amp_half_p2p": 19.929572,
+              "min": 0.000476,
+              "max": 39.85962
+            },
+            "phase": {
+              "n": 198,
+              "mean": 3.125885,
+              "amp_half_p2p": 3.094469,
+              "min": 0.031416,
+              "max": 6.220353
+            }
+          },
+          "f3p0Hz": {
+            "mean_period": {
+              "n": 1336,
+              "mean": 17.354147,
+              "amp_half_p2p": 218.686514,
+              "min": -66.673778,
+              "max": 370.699251
+            },
+            "std_period": {
+              "n": 1336,
+              "mean": 7.686897,
+              "amp_half_p2p": 42.181777,
+              "min": 0.000497,
+              "max": 84.364051
+            },
+            "phase": {
+              "n": 167,
+              "mean": 3.166725,
+              "amp_half_p2p": 3.129026,
+              "min": 0.037699,
+              "max": 6.295752
+            }
+          }
+        }
+      },
+      "combined": {
+        "A0p5in": {
+          "f1p5Hz": {
+            "mean_period": {
+              "n": 37160,
+              "mean": 15.284758,
+              "amp_half_p2p": 441.932926,
+              "min": -525.207773,
+              "max": 358.65808
+            }
+          },
+          "f2p0Hz": {
+            "mean_period": {
+              "n": 37048,
+              "mean": 16.074488,
+              "amp_half_p2p": 528.134391,
+              "min": -482.752423,
+              "max": 573.516359
+            }
+          },
+          "f2p5Hz": {
+            "mean_period": {
+              "n": 36968,
+              "mean": 14.45186,
+              "amp_half_p2p": 2320.389117,
+              "min": -3848.587869,
+              "max": 792.190364
+            }
+          },
+          "f3p0Hz": {
+            "mean_period": {
+              "n": 40768,
+              "mean": 14.120288,
+              "amp_half_p2p": 3430.955536,
+              "min": -5632.925352,
+              "max": 1228.98572
+            }
+          }
+        },
+        "A1p0in": {
+          "f1p5Hz": {
+            "mean_period": {
+              "n": 40832,
+              "mean": 19.048064,
+              "amp_half_p2p": 611.971923,
+              "min": -537.370121,
+              "max": 686.573726
+            }
+          },
+          "f2p0Hz": {
+            "mean_period": {
+              "n": 40792,
+              "mean": 17.501659,
+              "amp_half_p2p": 1020.675726,
+              "min": -950.091845,
+              "max": 1091.259607
+            }
+          },
+          "f2p5Hz": {
+            "mean_period": {
+              "n": 40760,
+              "mean": 17.342998,
+              "amp_half_p2p": 3397.777775,
+              "min": -5247.31024,
+              "max": 1548.245309
+            }
+          }
+        }
+      }
+    }
+  }
+}

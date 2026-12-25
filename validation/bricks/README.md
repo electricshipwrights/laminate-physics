@@ -28,6 +28,9 @@ python3 scripts/bake_reference_bricks.py --check-only     # re-check existing fi
 | `wigley_thin_michell` | Wigley, L = 10 m, B/L = 0.02, T = 0.625 m (Michell 1898) | amidships |
 | `wigley_catamaran` | Wigley demihull, L = 1.8 m (Insel & Molland 1992, model C2) | amidships |
 | `hummingbird` | Hummingbird (NACRA F18) catamaran demihull, L = 5.488 m, T = 0.241 m, S = 2.211 m (Electric Shipwrights OpenFOAM v2512 benchmark) | stem (x = 0) |
+| `series60_cb060` | Todd (1963) Series 60 Cb = 0.60 parent (DTMB 4210W, IIHR 3.048 m scale, T = 0.1626 m) | FP (x = 0) |
+| `s175` | ITTC S-175 containership 24-station ShipX MGF offsets, 1:50 model scale (Lpp = 3.50 m, T = 0.190 m) | FP (x = 0) |
+| `fridsma_a` | Fridsma (1969) Model A constant-deadrise (20°) planing hull, L = 1.143 m, B = 0.2286 m, static WL (C_Δ = 0.608, 7.26 kg, T = 0.0521 m) | bow stem (x = 0) |
 
 ## Conventions
 
@@ -64,27 +67,35 @@ and through the coarse box):
 It also reports the table's volume against the published Cb·L·B·T (or the analytic Wigley
 volume), which checks the source data rather than the brick.
 
-## Third-party CAD hulls (KCS, JBC, DTMB 5415)
+## Third-party CAD hulls (KCS, JBC, DTMB 5415, KVLCC2, DTC, DSYHS Sysser 1/16/19/20)
 
-These hulls' CAD files are published by the benchmark workshops but not redistributed here (see
-[`../README.md`](../README.md)). [`scripts/bake_cad_bricks.py`](../../scripts/bake_cad_bricks.py)
+These hulls' CAD files are published by the benchmark workshops, OpenFOAM, or TU Delft 4TU (CC0)
+but not redistributed here (see [`../README.md`](../README.md)). [`scripts/bake_cad_bricks.py`](../../scripts/bake_cad_bricks.py)
 downloads each one into a local cache (`~/.cache/laminate-physics/cad`, or `$LAMINATE_CAD_CACHE`),
-checks it against a pinned SHA-256, tessellates it with OpenCASCADE's `DRAWEXE`
-(`brew install opencascade`, or set `$DRAWEXE`), and bakes it like the hulls above:
+checks it against a pinned SHA-256, tessellates IGES files with OpenCASCADE's `DRAWEXE`
+(`brew install opencascade`, or set `$DRAWEXE`) or reads `.stl.gz` directly, and bakes it like the
+hulls above:
 
 ```bash
 python3 scripts/bake_cad_bricks.py                        # download (cached), bake + check all
 python3 scripts/bake_cad_bricks.py --only kcs             # one hull
+python3 scripts/bake_cad_bricks.py --only kvlcc2,dtc,dsyhs_sysser01
 python3 scripts/bake_cad_bricks.py --only jbc --cad ~/Downloads/jbc.igs   # a file you fetched yourself
 ```
 
-| Brick | Source | Scale (matches `cad_hull_benchmarks` in `../literature`) |
+| Brick | Source | Scale (matches `../literature`) |
 |---|---|---|
 | `kcs` | KCS hull, SVA IGES (T2015 geometry page; same file as G2010 and SIMMAN 2014) | T2015 Model 1: Lpp 7.2786 m, T 0.3418 m |
 | `jbc` | JBC hull IGES without the duct, boss or rudder (T2015 geometry page, NMRI) | 1:40: Lpp 7.0 m, T 0.4125 m |
 | `dtmb5415` | DTMB 5415 bare hull IGES with sonar dome (SIMMAN 2008, FORCE/IIHR/INSEAN 2005) | INSEAN model 2340: Lpp 5.719 m, T 0.248 m |
+| `kvlcc2` | KVLCC2 tanker bare hull IGES (SIMMAN 2008 / G2010 / T2015) | MOERI 1:58: Lpp 5.5172 m, T 0.3586 m |
+| `dtc` | Duisburg Test Case bare hull STL (OpenFOAM tutorial `DTC-scaled.stl.gz`) | SVA Potsdam 1:59.407: Lpp 5.976 m, T 0.244 m |
+| `dsyhs_sysser01` | DSYHS Sysser 01 bare canoe body IGES (4TU DOI `10.4121/21501330.v1`, CC0) | Model scale: Lwl 1.600 m, Tc 0.1270 m |
+| `dsyhs_sysser16` | DSYHS Sysser 16 bare canoe body IGES (4TU DOI `10.4121/21501330.v1`, CC0) | Model scale: Lwl 1.600 m, Tc 0.1805 m |
+| `dsyhs_sysser19` | DSYHS Sysser 19 bare canoe body IGES (4TU DOI `10.4121/21501330.v1`, CC0) | Model scale: Lwl 1.600 m, Tc 0.1352 m |
+| `dsyhs_sysser20` | DSYHS Sysser 20 bare canoe body IGES (4TU DOI `10.4121/21501330.v1`, CC0) | Model scale: Lwl 1.600 m, Tc 0.1352 m |
 
-All three use x = 0 at the FP (stern towards +x) and z = 0 on the design waterline.
+All nine use x = 0 at the FP (stern towards +x) and z = 0 on the design waterline.
 
 **How the CAD becomes a solid.** The workshop IGES files are open surface patches with small gaps
 and, in 5415's case, overlapping patches, so they are not watertight meshes. Each of these hulls
@@ -104,6 +115,12 @@ published displacement. Baking all three takes about 4 minutes on a 10-core mach
 | `kcs` | 10 mm | 29 | 0.13h / 0.50h | +0.00% | 4.9% |
 | `jbc` | 10 mm | 0 | 0.13h / 0.34h | −0.02% | 3.5% |
 | `dtmb5415` | 8 mm | 1 | 0.26h / 0.71h | −0.14% | 3.3% |
+| `kvlcc2` | 10 mm | 0 | 0.27h / 0.69h | −0.06% | 4.6% |
+| `dtc` | 10 mm | 0 | 0.15h / 0.39h | −0.10% | 6.5% |
+| `dsyhs_sysser01` | 5 mm | 0 | 0.02h / 0.24h | −0.11% | 2.9% |
+| `dsyhs_sysser16` | 5 mm | 0 | 0.03h / 0.20h | −0.88% | 2.8% |
+| `dsyhs_sysser19` | 5 mm | 0 | 0.01h / 0.25h | −1.07% | 2.6% |
+| `dsyhs_sysser20` | 5 mm | 0 | 0.01h / 0.23h | −0.92% | 3.4% |
 
 5415's deep-interior relative error reaches 11% (inside the hull, beyond the band: reported, not
 part of the contract).

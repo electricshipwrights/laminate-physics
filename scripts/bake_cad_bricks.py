@@ -7,12 +7,21 @@ into a fine half-breadth table and baked by the same offset-table baker as the r
 
 Hulls (body frame: -X bow, +Y starboard, +Z up, x = 0 at the FP, z = 0 at the design waterline, m):
 
-  kcs        KRISO Container Ship, SVA hull IGES (T2015 / G2010 / SIMMAN 2014), scaled from full
-             scale to T2015 Model 1 (Lpp = 7.2786 m, T = 0.3418 m, displacement 1.6490 m^3).
-  jbc        Japan Bulk Carrier hull IGES (T2015, NMRI model, Lpp = 7.0 m, T = 0.4125 m),
-             without the energy-saving duct, boss or rudder.
-  dtmb5415   DTMB 5415 bare hull IGES (SIMMAN 2008: FORCE 2004 / IIHR 2005 / INSEAN 2005), at the
-             INSEAN model scale it is drawn in (Lpp = 5.719 m, T = 0.248 m), with its sonar dome.
+  kcs             KRISO Container Ship, SVA hull IGES (T2015 / G2010 / SIMMAN 2014), scaled from full
+                  scale to T2015 Model 1 (Lpp = 7.2786 m, T = 0.3418 m, displacement 1.6490 m^3).
+  jbc             Japan Bulk Carrier hull IGES (T2015, NMRI model, Lpp = 7.0 m, T = 0.4125 m),
+                  without the energy-saving duct, boss or rudder.
+  dtmb5415        DTMB 5415 bare hull IGES (SIMMAN 2008: FORCE 2004 / IIHR 2005 / INSEAN 2005), at the
+                  INSEAN model scale it is drawn in (Lpp = 5.719 m, T = 0.248 m), with its sonar dome.
+  kvlcc2          KRISO VLCC2 tanker bare hull IGES (SIMMAN 2008 / G2010 / T2015), scaled from full
+                  scale to MOERI 1:58 model (Lpp = 5.5172 m, T = 0.3586 m, displacement 1.6023 m^3).
+  dtc             Duisburg Test Case containership (SVA Potsdam / OpenFOAM tutorial scaled STL,
+                  1:59.407 model, Lpp = 5.976 m, T = 0.244 m, displacement 0.827 m^3).
+  dsyhs_sysser01  Delft Systematic Yacht Hull Series Sysser 01 bare canoe body IGES (4TU CC0,
+                  model scale Lwl = 1.600 m, Tc = 0.12704 m, displacement 0.03761 m^3).
+  dsyhs_sysser16  DSYHS Sysser 16 bare canoe body IGES (4TU CC0, Lwl = 1.600 m, Tc = 0.18048 m).
+  dsyhs_sysser19  DSYHS Sysser 19 bare canoe body IGES (4TU CC0, Lwl = 1.600 m, Tc = 0.13520 m).
+  dsyhs_sysser20  DSYHS Sysser 20 bare canoe body IGES (4TU CC0, Lwl = 1.600 m, Tc = 0.13520 m).
 
 Each hull is a single-valued half-breadth `y = h(x, z)` (true of all three), so it is sampled by
 casting +y rays from the centreplane at the nodes of a fine (x, z) grid and taking the outermost
@@ -33,7 +42,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -58,10 +69,13 @@ CACHE_DIR = os.environ.get(
 
 T2015 = "https://t2015.nmri.go.jp/file/Geometry_IGES_files"
 SIMMAN = "http://www.simman2008.dk/Technical%20data/ships/Frigate%205415/ship%20data/Geometry"
+DSYHS_IGS_URL = "https://data.4tu.nl/ndownloader/items/555b6bdc-0352-4287-bc1c-a47eb62ec901/versions/1"
+DSYHS_IGS_SHA256 = "98b9c9cab3874105ba52f27a5851fe0a9bc9aba15d926bcdd4750e42f80bf629"
 
-# Transform from the CAD file's coordinates (after DRAWEXE, in the file's units) to the body frame:
-#   x' = sx * (x - x_fp),  y' = s * y,  z' = s * (z - z_wl);   sx = +-s (-s when the bow is at +x).
-# `z_base` (file units) is the baseline the table starts at; anything below it is dropped.
+# Transform from the CAD file's coordinates (after DRAWEXE/STL, in the file's units) to the body frame:
+#   x' = sx * (x - x_fp),  y' = s * y,  z' = s * (sz * z - z_wl);
+#   sx = -s when bow_at_plus_x else +s;  sz = -1 when z_down else +1.
+# `z_base` (in z-up file units, i.e. after applying sz) is the baseline the table starts at; anything below it is dropped.
 HULLS = {
     "kcs": {
         "url": f"{T2015}/kcs/KCS_hull_SVA.zip",
@@ -94,6 +108,68 @@ HULLS = {
         "ref": {"lpp_m": 5.719, "bwl_m": 0.768, "draft_m": 0.248, "volume_ref_m3": 0.554,
                 "ref_source": "SIMMAN 2008 5415 particulars, INSEAN model (scale 24.830)"},
     },
+    "kvlcc2": {
+        "url": "http://www.simman2008.dk/KVLCC/KVLCC2/KVLCC2-Hull.zip",
+        "sha256": "dc032647f00a68d354ede2f4b1ee3d68cd048bc3d34d221c2a8c9aac3a6dd548",
+        "member": "kvlcc2.igs",
+        "source": "KVLCC2 bare hull IGES (SIMMAN 2008 / G2010 / T2015), full scale in m with bow at x=-320 and +z down",
+        "scale": 1.0 / 58.0, "bow_at_plus_x": False, "z_down": True, "x_fp": -320.0, "z_wl": 20.8, "z_base": 0.0,
+        "sew_tol": 0.05, "deflection": 0.25, "h": 0.010,
+        "ref": {"lpp_m": 320.0 / 58.0, "bwl_m": 58.0 / 58.0, "draft_m": 20.8 / 58.0,
+                "volume_ref_m3": 312622.0 / 58.0 ** 3, "cb": 0.8098,
+                "ref_source": "SIMMAN 2008 / G2010 KVLCC2 MOERI model particulars (scale 58.0)"},
+    },
+    "dtc": {
+        "url": "https://develop.openfoam.com/Development/openfoam/-/raw/master/"
+               "tutorials/multiphase/interFoam/RAS/DTCHull/constant/triSurface/DTC-scaled.stl.gz",
+        "sha256": "61a60ffca0aae2ffb7703cdaf1bab4de7dfeb719ccc3ea8ae9eadd1932c097a0",
+        "member": None,
+        "source": "Duisburg Test Case (DTC) bare hull STL (OpenFOAM tutorial, SVA Potsdam 1:59.407 model scale, m)",
+        "scale": 1.0, "bow_at_plus_x": True, "x_fp": 5.976, "z_wl": 0.244, "z_base": 0.0,
+        "sew_tol": 0.0, "deflection": 0.0, "h": 0.010,
+        "ref": {"lpp_m": 5.976, "bwl_m": 0.859, "draft_m": 0.244, "volume_ref_m3": 0.827,
+                "cb": 0.661, "ref_source": "el Moctar et al. (2012) DTC SVA Potsdam model (scale 59.407)"},
+    },
+    "dsyhs_sysser01": {
+        "url": DSYHS_IGS_URL, "sha256": DSYHS_IGS_SHA256,
+        "cache_dir": "dsyhs", "archive_name": "dsyhs_geometries_igs.zip",
+        "member": ("geometriesIGSmodelscale.zip", "IGS/SYSSER01_surface.igs"),
+        "source": "DSYHS Sysser 01 bare canoe body IGES (4TU.ResearchData DOI 10.4121/21501330.v1, CC0), model scale mm",
+        "scale": 1e-3, "bow_at_plus_x": True, "x_fp": 1600.0, "z_wl": 127.04, "z_base": 0.0,
+        "sew_tol": 0.05, "deflection": 0.2, "h": 0.005,
+        "ref": {"lwl_m": 1.600, "bwl_m": 0.5072, "draft_m": 0.12704, "volume_ref_m3": 0.037614,
+                "cb": 0.3648, "ref_source": "DSYHS_hydrostatics_modelscale.xlsx (4TU DOI 10.4121/21501375.v1)"},
+    },
+    "dsyhs_sysser16": {
+        "url": DSYHS_IGS_URL, "sha256": DSYHS_IGS_SHA256,
+        "cache_dir": "dsyhs", "archive_name": "dsyhs_geometries_igs.zip",
+        "member": ("geometriesIGSmodelscale.zip", "IGS/SYSSER16_surface.igs"),
+        "source": "DSYHS Sysser 16 bare canoe body IGES (4TU.ResearchData DOI 10.4121/21501330.v1, CC0), model scale mm",
+        "scale": 1e-3, "bow_at_plus_x": True, "x_fp": 1600.0, "z_wl": 180.48, "z_base": 0.0,
+        "sew_tol": 0.05, "deflection": 0.2, "h": 0.005,
+        "ref": {"lwl_m": 1.600, "bwl_m": 0.5072, "draft_m": 0.18048, "volume_ref_m3": 0.050090,
+                "cb": 0.3420, "ref_source": "DSYHS_hydrostatics_modelscale.xlsx (4TU DOI 10.4121/21501375.v1)"},
+    },
+    "dsyhs_sysser19": {
+        "url": DSYHS_IGS_URL, "sha256": DSYHS_IGS_SHA256,
+        "cache_dir": "dsyhs", "archive_name": "dsyhs_geometries_igs.zip",
+        "member": ("geometriesIGSmodelscale.zip", "IGS/SYSSER19_surface.igs"),
+        "source": "DSYHS Sysser 19 bare canoe body IGES (4TU.ResearchData DOI 10.4121/21501330.v1, CC0), model scale mm",
+        "scale": 1e-3, "bow_at_plus_x": True, "x_fp": 1600.0, "z_wl": 135.20, "z_base": 0.0,
+        "sew_tol": 0.05, "deflection": 0.2, "h": 0.005,
+        "ref": {"lwl_m": 1.600, "bwl_m": 0.5072, "draft_m": 0.13520, "volume_ref_m3": 0.037573,
+                "cb": 0.3425, "ref_source": "DSYHS_hydrostatics_modelscale.xlsx (4TU DOI 10.4121/21501375.v1)"},
+    },
+    "dsyhs_sysser20": {
+        "url": DSYHS_IGS_URL, "sha256": DSYHS_IGS_SHA256,
+        "cache_dir": "dsyhs", "archive_name": "dsyhs_geometries_igs.zip",
+        "member": ("geometriesIGSmodelscale.zip", "IGS/SYSSER20_surface.igs"),
+        "source": "DSYHS Sysser 20 bare canoe body IGES (4TU.ResearchData DOI 10.4121/21501330.v1, CC0), model scale mm",
+        "scale": 1e-3, "bow_at_plus_x": True, "x_fp": 1600.0, "z_wl": 135.20, "z_base": 0.0,
+        "sew_tol": 0.05, "deflection": 0.2, "h": 0.005,
+        "ref": {"lwl_m": 1.600, "bwl_m": 0.5072, "draft_m": 0.13520, "volume_ref_m3": 0.037556,
+                "cb": 0.3423, "ref_source": "DSYHS_hydrostatics_modelscale.xlsx (4TU DOI 10.4121/21501375.v1)"},
+    },
 }
 
 
@@ -113,9 +189,9 @@ def fetch_cad(name, spec, cad_override=None):
     """Path to the hull's CAD file: `cad_override`, or the cached download (fetched if missing)."""
     if cad_override:
         return cad_override, None
-    d = os.path.join(CACHE_DIR, name)
+    d = os.path.join(CACHE_DIR, spec.get("cache_dir", name))
     os.makedirs(d, exist_ok=True)
-    archive = os.path.join(d, os.path.basename(spec["url"]).replace("%20", "_"))
+    archive = os.path.join(d, spec.get("archive_name") or os.path.basename(spec["url"]).replace("%20", "_"))
     if not os.path.exists(archive):
         print(f"[{name}] downloading {spec['url']}")
         req = urllib.request.Request(spec["url"], headers={"User-Agent": "laminate-physics-bake/1.0"})
@@ -127,9 +203,20 @@ def fetch_cad(name, spec, cad_override=None):
     if spec["sha256"] and digest != spec["sha256"]:
         raise RuntimeError(f"{archive}: SHA-256 {digest} != pinned {spec['sha256']}; "
                            "the published file changed: check it, then update the pin")
-    out = os.path.join(d, os.path.basename(spec["member"]))
+    member = spec["member"]
+    if member is None:
+        return archive, digest
+    if isinstance(member, tuple):
+        outer_member, inner_member = member
+        out = os.path.join(d, os.path.basename(inner_member))
+        if not os.path.exists(out):
+            with zipfile.ZipFile(archive) as z1, zipfile.ZipFile(io.BytesIO(z1.read(outer_member))) as z2:
+                with z2.open(inner_member) as src, open(out, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+        return out, digest
+    out = os.path.join(d, os.path.basename(member))
     if not os.path.exists(out):
-        with zipfile.ZipFile(archive) as z, z.open(spec["member"]) as src, open(out, "wb") as dst:
+        with zipfile.ZipFile(archive) as z, z.open(member) as src, open(out, "wb") as dst:
             shutil.copyfileobj(src, dst)
     return out, digest
 
@@ -155,7 +242,11 @@ exit
 
 
 def tessellate(cad_path, sew_tol, deflection):
-    """CAD file -> triangles (n, 3, 3) in the file's units, via DRAWEXE (sew, mesh, binary STL)."""
+    """CAD file -> triangles (n, 3, 3) in the file's units. Direct STL / STL.GZ files are read
+    without DRAWEXE; IGES files are sewn and meshed with OpenCASCADE's DRAWEXE."""
+    low = cad_path.lower()
+    if low.endswith(".stl") or low.endswith(".stl.gz"):
+        return read_stl(cad_path)
     with tempfile.TemporaryDirectory() as td:
         stl = os.path.join(td, "hull.stl")
         tcl = os.path.join(td, "mesh.tcl")
@@ -168,22 +259,36 @@ def tessellate(cad_path, sew_tol, deflection):
 
 
 def read_stl(path):
-    with open(path, "rb") as f:
-        b = f.read()
+    if path.lower().endswith(".gz"):
+        with gzip.open(path, "rb") as f:
+            b = f.read()
+    else:
+        with open(path, "rb") as f:
+            b = f.read()
     n = int(np.frombuffer(b, "<u4", 1, 80)[0]) if len(b) >= 84 else -1
-    if 84 + 50 * n != len(b):
-        raise ValueError(f"{path}: not a binary STL")
-    rec = np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")])
-    return np.frombuffer(b, rec, n, 84)["v"].astype(np.float64)
+    if 84 + 50 * n == len(b):
+        rec = np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")])
+        return np.frombuffer(b, rec, n, 84)["v"].astype(np.float64)
+    # Fallback: ASCII STL
+    verts = []
+    for line in b.decode("ascii", errors="ignore").splitlines():
+        s = line.strip()
+        if s.startswith("vertex "):
+            p = s.split()
+            verts.append((float(p[1]), float(p[2]), float(p[3])))
+    if not verts or len(verts) % 3 != 0:
+        raise ValueError(f"{path}: neither a valid binary nor ASCII STL")
+    return np.asarray(verts, dtype=np.float64).reshape(-1, 3, 3)
 
 
 def to_body_frame(T, spec):
     s = spec["scale"]
     sx = -s if spec["bow_at_plus_x"] else s
+    sz = -1.0 if spec.get("z_down", False) else 1.0
     out = np.empty_like(T)
     out[..., 0] = sx * (T[..., 0] - spec["x_fp"])
     out[..., 1] = s * T[..., 1]
-    out[..., 2] = s * (T[..., 2] - spec["z_wl"])
+    out[..., 2] = s * (sz * T[..., 2] - spec["z_wl"])
     return out
 
 
