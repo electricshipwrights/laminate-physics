@@ -67,6 +67,7 @@ def encode_wet_tri(row, as_f32: bool):
         jvec3(row[12:15], as_f32),
         jflt(row[15], as_f32),
         jflt(row[16], as_f32),
+        jflt(row[17], as_f32),
     )
 
 
@@ -77,6 +78,8 @@ def encode_hydrostatics(vec, as_f32: bool):
         jflt(vec[6], as_f32),
         jflt(vec[7], as_f32),
         jflt(vec[8], as_f32),
+        jflt(vec[9], as_f32),
+        jflt(vec[10], as_f32),
     )
 
 
@@ -118,19 +121,20 @@ def harm_phi_grad_hess(x: float, y: float, z: float):
 
 def build_test_tris() -> np.ndarray:
     """
-    6 body-frame triangles exercising all Sutherland-Hodgman clip branches:
-      0: fully wet bottom face (z = -0.25, n = (0,0,-1))
-      1: 1-wet cut side face (z in [-0.15, +0.20])
-      2: 2-wet cut side face (z in [-0.20, +0.15])
-      3: fully dry upper face (z = +0.25)
-      4: tilted wet face (n = (0.6, 0.0, -0.8))
-      5: wetted deck face (z = -0.05, isDeck = 1 -> exercises green-water detection)
+    7 body-frame triangles exercising all Sutherland-Hodgman clip branches + deck & transom flags:
+      0: fully wet bottom face (z = -0.25, n = (0,0,-1), flags = 0)
+      1: 1-wet cut side face (z in [-0.15, +0.20], flags = 0)
+      2: 2-wet cut side face (z in [-0.20, +0.15], flags = 0)
+      3: fully dry upper face (z = +0.25, flags = 0)
+      4: tilted wet face (n = (0.6, 0.0, -0.8), flags = 0)
+      5: wetted deck face (z = -0.05, flags = 1 -> exercises green-water detection)
+      6: wetted stern transom face (x = -0.15, n = (-1, 0, 0), flags = 2 -> exercises transom BC)
     """
     rows = []
-    def add(v0, v1, v2, n, deck=0):
+    def add(v0, v1, v2, n, flags=0):
         nv = np.array(n, dtype=np.float64)
         nv /= np.linalg.norm(nv)
-        rows.append([*v0, *v1, *v2, *nv, float(deck)])
+        rows.append([*v0, *v1, *v2, *nv, float(flags)])
 
     add([-0.15, -0.10, -0.25], [-0.15, 0.10, -0.25], [0.15, 0.10, -0.25], [0.0, 0.0, -1.0], 0)
     add([-0.10, 0.12, -0.15], [0.10, 0.12, 0.18], [-0.10, 0.12, 0.18], [0.0, 1.0, 0.0], 0)
@@ -138,6 +142,7 @@ def build_test_tris() -> np.ndarray:
     add([-0.10, -0.08, 0.25], [0.10, -0.08, 0.25], [0.0, 0.08, 0.25], [0.0, 0.0, 1.0], 0)
     add([0.12, -0.08, -0.22], [0.20, 0.08, -0.16], [0.12, 0.08, -0.22], [0.6, 0.0, -0.8], 0)
     add([-0.08, -0.06, -0.05], [0.08, -0.06, -0.05], [0.0, 0.06, -0.05], [0.0, 0.0, 1.0], 1)
+    add([-0.15, -0.09, -0.20], [-0.15, 0.09, -0.20], [-0.15, 0.0, -0.04], [-1.0, 0.0, 0.0], 2)
     return np.array(rows, dtype=np.float64)
 
 
@@ -275,13 +280,13 @@ def main():
                 [tris.ravel(), eta.ravel(), x, y, out_shape, xG, pivot, q_pose, np.array([Nx, Ny])],
                 dict(NT=NT, NT2=NT2, NX=Nx, NY=Ny, NF=NF),
             )
-            wet = wet_out.reshape(NT2, 17)
+            wet = wet_out.reshape(NT2, 18)
             j_wet = [encode_wet_tri(row, as_f32) for row in wet]
             add_prob(
                 f"hw_surf_clip_{dtype}", 2e-5 if as_f32 else 1e-11,
                 [j_tris, j_eta, j_x, j_y, encode_int_buf(out_shape), jvec3(xG, as_f32), jvec3(pivot, as_f32), jquat(q_pose, as_f32), j_dims2],
                 j_wet,
-                f"{dtype.upper()} branchless 1-pass Sutherland-Hodgman waterline clip + green-water flag",
+                f"{dtype.upper()} branchless 1-pass Sutherland-Hodgman waterline clip + deck/transom flags",
             )
 
             # 2. hw_surf_hydrostatics
@@ -291,12 +296,15 @@ def main():
                 dict(NT2=NT2),
             )
             assert hyd_out[8] >= 1.0, f"Expected green water >= 1.0, got {hyd_out[8]}"
+            assert hyd_out[9] > 1e-3 and hyd_out[10] > 0.1, (
+                f"Expected nonzero transomArea/transomDepth, got {hyd_out[9]}, {hyd_out[10]}"
+            )
             assert abs(hyd_out[2] - RHO * GRAV * hyd_out[6]) < 1e-2, "Buoyancy Fz != rho*g*V!"
             add_prob(
                 f"hw_surf_hydrostatics_{dtype}", 2e-4 if as_f32 else 1e-10,
                 [j_wet, jvec3(xG, as_f32), jflt(RHO, as_f32), jflt(GRAV, as_f32)],
                 encode_hydrostatics(hyd_out, as_f32),
-                f"{dtype.upper()} 3-pt Gauss clipped-surface hydrostatics (force, moment, volume, area, green water)",
+                f"{dtype.upper()} 3-pt Gauss clipped-surface hydrostatics (force, moment, volume, area, green water, transom)",
             )
 
             # 3. hw_surf_wls_queries
@@ -375,20 +383,48 @@ def main():
                     wls_surf[k, 4:7] = Hv @ wet[k, 9:12]
                     wls_surf[k, 7] = 1.0
             j_wls_surf = [encode_wls_result(row, as_f32) for row in wls_surf]
+            transom_dry_frac = 0.65
+            transom_sep_frac = 1.0
             frc_out, _, _, _ = runner.run(
                 f"hw_surf_forces_{dtype}",
                 [wet.ravel(), wls_surf.ravel(), psi0.ravel(), psi0_dir.ravel(), 1, cut_data.ravel(),
-                 eta.ravel(), x, y, sig, h_depth, RHO, GRAV, u_frame, xG, np.array([Nx, Ny, Nz])],
+                 eta.ravel(), x, y, sig, h_depth, RHO, GRAV, u_frame, transom_dry_frac, transom_sep_frac, xG, np.array([Nx, Ny, Nz])],
                 dict(NT2=NT2, N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
             )
-            add_prob(
-                f"hw_surf_forces_{dtype}", 5e-4 if as_f32 else 1e-10,
-                [j_wet, j_wls_surf, j_psi0, j_psi0_dir, jint(1), j_cut, j_eta, j_x, j_y, j_sig,
-                 jflt(h_depth, as_f32), jflt(RHO, as_f32), jflt(GRAV, as_f32),
-                 jflt(u_frame, as_f32), jvec3(xG, as_f32), j_dims3],
-                encode_force_breakdown(frc_out, as_f32),
-                f"{dtype.upper()} clipped-surface 3-pt Gauss hydrostatics + WLS Bernoulli + trilinear psi0 forces",
+            assert abs((frc_out[6] + frc_out[7] + frc_out[8]) - frc_out[0]) < 1e-4, (
+                f"Force breakdown mismatch (usePsi0=1): {frc_out[6]+frc_out[7]+frc_out[8]} vs {frc_out[0]}"
             )
+            # Also exercise the steady fast path (`usePsi0 == 0`) with nonzero transom fractions:
+            frc_st, _, _, _ = runner.run(
+                f"hw_surf_forces_{dtype}",
+                [wet.ravel(), wls_surf.ravel(), psi0.ravel(), psi0_dir.ravel(), 0, cut_data.ravel(),
+                 eta.ravel(), x, y, sig, h_depth, RHO, GRAV, u_frame, transom_dry_frac, transom_sep_frac, xG, np.array([Nx, Ny, Nz])],
+                dict(NT2=NT2, N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
+            )
+            assert abs((frc_st[6] + frc_st[7]) - frc_st[0]) < 1e-4 and abs(frc_st[8]) < 1e-12, (
+                f"Force breakdown mismatch (usePsi0=0): {frc_st[6]+frc_st[7]} vs {frc_st[0]}, fxU={frc_st[8]}"
+            )
+            problems.append({
+                "id": f"hw_surf_forces_{dtype}",
+                "tol": 5e-4 if as_f32 else 1e-10,
+                "tests": [
+                    {
+                        "in": [j_wet, j_wls_surf, j_psi0, j_psi0_dir, jint(1), j_cut, j_eta, j_x, j_y, j_sig,
+                               jflt(h_depth, as_f32), jflt(RHO, as_f32), jflt(GRAV, as_f32),
+                               jflt(u_frame, as_f32), jflt(transom_dry_frac, as_f32), jflt(transom_sep_frac, as_f32),
+                               jvec3(xG, as_f32), j_dims3],
+                        "out": encode_force_breakdown(frc_out, as_f32),
+                    },
+                    {
+                        "in": [j_wet, j_wls_surf, j_psi0, j_psi0_dir, jint(0), j_cut, j_eta, j_x, j_y, j_sig,
+                               jflt(h_depth, as_f32), jflt(RHO, as_f32), jflt(GRAV, as_f32),
+                               jflt(u_frame, as_f32), jflt(transom_dry_frac, as_f32), jflt(transom_sep_frac, as_f32),
+                               jvec3(xG, as_f32), j_dims3],
+                        "out": encode_force_breakdown(frc_st, as_f32),
+                    },
+                ],
+                "g3_budget": f"{dtype.upper()} clipped-surface 3-pt Gauss hydrostatics + WLS Bernoulli + unsteady/steady psi0 + separated/ventilated transom BC",
+            })
 
             # 7. hw_surf_modal_wrench (trilinear)
             mw_out, _, _, _ = runner.run(

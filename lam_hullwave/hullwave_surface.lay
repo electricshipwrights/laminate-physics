@@ -54,32 +54,36 @@ case class HwWrench[T: Float](
 )
 
 // Static pre-refined body-frame surface triangle (13 scalars; baked once per rigid hull).
+// `flags` bitmask: bit 0 (1) = deck face (green-water detection), bit 1 (2) = transom face (dry-transom BC).
 case class HwSurfTri[T: Float](
-  v0:     Vec3[T],  // Body-frame vertex 0
-  v1:     Vec3[T],  // Body-frame vertex 1
-  v2:     Vec3[T],  // Body-frame vertex 2
-  nBody:  Vec3[T],  // Unit outward normal (into fluid) in body frame
-  isDeck: I32,      // 1 if deck face (green-water detection), 0 otherwise
+  v0:    Vec3[T],  // Body-frame vertex 0
+  v1:    Vec3[T],  // Body-frame vertex 1
+  v2:    Vec3[T],  // Body-frame vertex 2
+  nBody: Vec3[T],  // Unit outward normal (into fluid) in body frame
+  flags: I32,      // Bit 0 (1): deck face; Bit 1 (2): transom face
 )
 
-// World-frame wetted sub-triangle emitted by branchless GPU Sutherland-Hodgman clipping (17 scalars).
+// World-frame wetted sub-triangle emitted by branchless GPU Sutherland-Hodgman clipping (18 scalars).
 case class HwWetTri[T: Float](
-  p0:    Vec3[T],
-  p1:    Vec3[T],
-  p2:    Vec3[T],
-  n:     Vec3[T],   // Unit outward normal (into fluid) in world frame
-  xc:    Vec3[T],   // Centroid (p0 + p1 + p2) / 3
-  area:  T,         // Triangle area (0.0 for dry / unused sub-slot)
-  green: T,         // 1.0 if wetted deck triangle, else 0.0
+  p0:      Vec3[T],
+  p1:      Vec3[T],
+  p2:      Vec3[T],
+  n:       Vec3[T], // Unit outward normal (into fluid) in world frame
+  xc:      Vec3[T], // Centroid (p0 + p1 + p2) / 3
+  area:    T,       // Triangle area (0.0 for dry / unused sub-slot)
+  green:   T,       // 1.0 if wetted deck triangle, else 0.0
+  transom: T,       // 1.0 if wetted transom triangle, else 0.0
 )
 
-// Exact hydrostatics summary from clipped wetted triangles (9 scalars).
+// Exact hydrostatics summary from clipped wetted triangles (11 scalars).
 case class HwHydrostatics[T: Float](
-  force:      Vec3[T],  // Hydrostatic force (Fx, Fy, Fz) [N]
-  moment:     Vec3[T],  // Hydrostatic moment about xG (Mx, My, Mz) [N*m]
-  volume:     T,        // Displaced wetted volume (+int_S_wet z n_z dS) [m^3]
-  wettedArea: T,        // Wetted surface area [m^2]
-  greenWater: T,        // Count of wetted deck sub-triangles (> 0 means green water)
+  force:        Vec3[T], // Hydrostatic force (Fx, Fy, Fz) [N]
+  moment:       Vec3[T], // Hydrostatic moment about xG (Mx, My, Mz) [N*m]
+  volume:       T,       // Displaced wetted volume (+int_S_wet z n_z dS) [m^3]
+  wettedArea:   T,       // Wetted surface area [m^2]
+  greenWater:   T,       // Count of wetted deck sub-triangles (> 0 means green water)
+  transomArea:  T,       // Wetted transom projected area int_{S_tr} max(0, -n_x) dS [m^2]
+  transomDepth: T,       // Maximum wetted transom submergence max(0, -z) [m] (for Fr_T)
 )
 
 // Output of GPU degree-3 harmonic WLS evaluation at one surface query point (8 scalars).
@@ -101,13 +105,13 @@ case class HwWlsQuery[T: Float](
 
 // Internal clipped-triangle work item (computed once per body triangle in Pass 1 of `hwSurfClipCore`).
 case class HwClipWork[T: Float](
-  p0:     Vec3[T],
-  p1:     Vec3[T],
-  p2:     Vec3[T],
-  p3:     Vec3[T],
-  nW:     Vec3[T],
-  nSub:   I32,
-  isDeck: I32,
+  p0:    Vec3[T],
+  p1:    Vec3[T],
+  p2:    Vec3[T],
+  p3:    Vec3[T],
+  nW:    Vec3[T],
+  nSub:  I32,
+  flags: I32,
 )
 
 // Internal 83-moment Gram + 19-moment RHS accumulator for degree-3 harmonic WLS in F64.
@@ -1010,9 +1014,9 @@ def hwSurfClipCore[T: Float, NT, NT2, NX, NY, NF](
     val nWet = wa + wb + wc
 
     if (nWet == 0) {
-      HwClipWork(zV, zV, zV, zV, nW, 0, tri.isDeck)
+      HwClipWork(zV, zV, zV, zV, nW, 0, tri.flags)
     } else if (nWet == 3) {
-      HwClipWork(a, b, c, zV, nW, 1, tri.isDeck)
+      HwClipWork(a, b, c, zV, nW, 1, tri.flags)
     } else if (nWet == 1) {
       val (q0, q1, q2, f0, f1, f2) = if (wa == 1) {
         (a, b, c, fa, fb, fc)
@@ -1025,7 +1029,7 @@ def hwSurfClipCore[T: Float, NT, NT2, NX, NY, NF](
       val t02 = (f0 / (f0 - f2).nonZero).clamp01
       val e01 = q0 + (q1 - q0) * t01
       val e02 = q0 + (q2 - q0) * t02
-      HwClipWork(q0, e01, e02, zV, nW, 1, tri.isDeck)
+      HwClipWork(q0, e01, e02, zV, nW, 1, tri.flags)
     } else {
       val (q0, q1, q2, f0, f1, f2) = if (wc == 0) {
         (a, b, c, fa, fb, fc)
@@ -1038,11 +1042,11 @@ def hwSurfClipCore[T: Float, NT, NT2, NX, NY, NF](
       val t20 = (f2 / (f2 - f0).nonZero).clamp01
       val e12 = q1 + (q2 - q1) * t12
       val e20 = q2 + (q0 - q2) * t20
-      HwClipWork(q0, q1, e12, e20, nW, 2, tri.isDeck)
+      HwClipWork(q0, q1, e12, e20, nW, 2, tri.flags)
     }
   }.toBuf
 
-  // Pass 2 (`[NT2]`): Emit `2 * NT` wetted sub-triangles with area, centroid, and green-water flag.
+  // Pass 2 (`[NT2]`): Emit `2 * NT` wetted sub-triangles with area, centroid, deck, and transom flags.
   (0 until NT2).map { idx =>
     val tIdx = idx / 2 + (keepOut - keepOut)
     val sub = idx - tIdx * 2
@@ -1055,10 +1059,14 @@ def hwSurfClipCore[T: Float, NT, NT2, NX, NY, NF](
       val cr = (p1 - p0).cross(p2 - p0)
       val area = halfT * (cr.x * cr.x + cr.y * cr.y + cr.z * cr.z).sqrt
       val xc = (p0 + p1 + p2) * thirdT
-      val gw = if (area > 1.0e-14 && cw.isDeck != 0) { oneT } else { zeroT }
-      HwWetTri(p0, p1, p2, cw.nW, xc, area, gw)
+      val f = select(cw.flags > 0, cw.flags, 0)
+      val isDeck = f - (f / 2) * 2
+      val isTransom = (f / 2) - (f / 4) * 2
+      val gw = if (area > 1.0e-14 && isDeck != 0) { oneT } else { zeroT }
+      val tr = if (area > 1.0e-14 && isTransom != 0) { oneT } else { zeroT }
+      HwWetTri(p0, p1, p2, cw.nW, xc, area, gw, tr)
     } else {
-      HwWetTri(zV, zV, zV, cw.nW, zV, zeroT, zeroT)
+      HwWetTri(zV, zV, zV, cw.nW, zV, zeroT, zeroT, zeroT)
     }
   }.toBuf
 }
@@ -1079,7 +1087,7 @@ def hwSurfHydrostaticsCore[T: Float, NT2](
   val threeQuarterT: T = 0.75
   val rgThird = rho * grav * thirdT
   val zV = Vec3(zeroT, zeroT, zeroT)
-  val zeroH = HwHydrostatics(zV, zV, zeroT, zeroT, zeroT)
+  val zeroH = HwHydrostatics(zV, zV, zeroT, zeroT, zeroT, zeroT, zeroT)
 
   val contribs = wetTris.view.map { wt =>
     if (wt.area > 1.0e-14) {
@@ -1095,7 +1103,13 @@ def hwSurfHydrostaticsCore[T: Float, NT2](
       val arm = (p0 * p0.z + p1 * p1.z + p2 * p2.z) * quarterT + (wt.xc * threeQuarterT - xG) * zSum
       val mTot = arm.cross(n * rgWq)
       val vol = zSum * n.z * (wt.area * thirdT)
-      HwHydrostatics(fTot, mTot, vol, wt.area, wt.green)
+      val trArea = if (wt.transom > 0.5) { wt.area * (-n.x).max(zeroT) } else { zeroT }
+      val trDepth = if (wt.transom > 0.5) {
+        (-p0.z).max((-p1.z).max(-p2.z)).max(zeroT)
+      } else {
+        zeroT
+      }
+      HwHydrostatics(fTot, mTot, vol, wt.area, wt.green, trArea, trDepth)
     } else {
       zeroH
     }
@@ -1107,6 +1121,8 @@ def hwSurfHydrostaticsCore[T: Float, NT2](
       a.volume + b.volume,
       a.wettedArea + b.wettedArea,
       a.greenWater + b.greenWater,
+      a.transomArea + b.transomArea,
+      a.transomDepth.max(b.transomDepth),
     )
   }
 }
@@ -1350,28 +1366,33 @@ def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
 // ============================================================================
 
 def hwSurfForcesCore[T: Float, NT2, N, NX, NY, NZ, NF](
-  wetTris: Buf[HwWetTri[T], NT2],
-  wlsRes:  Buf[HwWlsResult[T], NT2],
-  psi0:    Buf[T, N],
-  psi0Top: Buf[T, NF],
-  usePsi0: I32,
-  cutData: Buf[HwCutCellData[T], N],
-  eta:     Buf[T, NF],
-  x:       Buf[T, NX],
-  y:       Buf[T, NY],
-  sig:     Buf[T, NZ],
-  h:       T,
-  rho:     T,
-  grav:    T,
-  uFrame:  T,
-  xG:      Vec3[T],
-  dims:    (I32, I32, I32),
+  wetTris:        Buf[HwWetTri[T], NT2],
+  wlsRes:         Buf[HwWlsResult[T], NT2],
+  psi0:           Buf[T, N],
+  psi0Top:        Buf[T, NF],
+  usePsi0:        I32,
+  cutData:        Buf[HwCutCellData[T], N],
+  eta:            Buf[T, NF],
+  x:              Buf[T, NX],
+  y:              Buf[T, NY],
+  sig:            Buf[T, NZ],
+  h:              T,
+  rho:            T,
+  grav:           T,
+  uFrame:         T,
+  transomDryFrac: T,
+  transomSepFrac: T,
+  xG:             Vec3[T],
+  dims:           (I32, I32, I32),
 ): HwForceBreakdown[T] = {
   val zeroT: T = 0.0
+  val oneT: T = 1.0
   val halfT: T = 0.5
   val thirdT: T = 1.0 / 3.0
   val quarterT: T = 0.25
   val threeQuarterT: T = 0.75
+  val trHydroScale: T = oneT - transomDryFrac.clamp01
+  val trDynScale: T = oneT - transomSepFrac.clamp01
   val rhoThird = rho * thirdT
   val rgThird = rho * grav * thirdT
   val zV = Vec3(zeroT, zeroT, zeroT)
@@ -1385,23 +1406,30 @@ def hwSurfForcesCore[T: Float, NT2, N, NX, NY, NZ, NF](
         val q0 = (wt.p0 + wt.p1) * halfT
         val q1 = (wt.p1 + wt.p2) * halfT
         val q2 = (wt.p2 + wt.p0) * halfT
+        val hScale = if (wt.transom > 0.5) { trHydroScale } else { oneT }
+        val dScale = if (wt.transom > 0.5) { trDynScale } else { oneT }
         val n = wt.n
         val g = wr.gradPhi
         val pDyn = -uFrame * g.x + halfT * (g.x * g.x + g.y * g.y + g.z * g.z)
-        val s0 = pg.x + pDyn + grav * q0.z
-        val s1 = pg.y + pDyn + grav * q1.z
-        val s2 = pg.z + pDyn + grav * q2.z
+        // HullWave eq. 8.8 with separated + ventilated transom BC:
+        //   - `transomSepFrac = 1` suppresses unphysical inviscid stagnation thrust (`pDyn`, `psi0`)
+        //     behind sharp-edged transoms while keeping exact zero calm-water drag at U = 0.
+        //   - `transomDryFrac` vents hydrostatic pressure (`1 - transomDryFrac`) yielding exact
+        //     hydrostatic transom drag `R_tr_h = rho g int (-z) (-n_x) dS` when dry.
+        val s0 = dScale * (pg.x + pDyn) + hScale * grav * q0.z
+        val s1 = dScale * (pg.y + pDyn) + hScale * grav * q1.z
+        val s2 = dScale * (pg.z + pDyn) + hScale * grav * q2.z
         val sSum = s0 + s1 + s2
         val rhoWq = rhoThird * wt.area
         val fTot = n * (rhoWq * sSum)
         val mTot = ((q0 * s0 + q1 * s1 + q2 * s2) - xG * sSum).cross(n * rhoWq)
 
         val zSum = wt.p0.z + wt.p1.z + wt.p2.z
-        val rgWq = rgThird * wt.area
+        val rgWq = hScale * rgThird * wt.area
         val fxH = rgWq * zSum * n.x
         val fzH = rgWq * zSum * n.z
-        val fxS = rho * pDyn * wt.area * n.x
-        val fxU = rhoWq * (pg.x + pg.y + pg.z) * n.x
+        val fxS = dScale * rho * pDyn * wt.area * n.x
+        val fxU = dScale * rhoWq * (pg.x + pg.y + pg.z) * n.x
         HwForceBreakdown(fTot, mTot, fxH, fxS, fxU, fzH)
       } else {
         zeroF
@@ -1424,15 +1452,17 @@ def hwSurfForcesCore[T: Float, NT2, N, NX, NY, NZ, NF](
         val p0 = wt.p0
         val p1 = wt.p1
         val p2 = wt.p2
+        val hScale = if (wt.transom > 0.5) { trHydroScale } else { oneT }
+        val dScale = if (wt.transom > 0.5) { trDynScale } else { oneT }
         val n = wt.n
         val g = wr.gradPhi
         val pDyn = -uFrame * g.x + halfT * (g.x * g.x + g.y * g.y + g.z * g.z)
         val zSum = p0.z + p1.z + p2.z
-        val rhoA = rho * wt.area
-        val rgWq = rgThird * wt.area
+        val rhoA = dScale * rho * wt.area
+        val rgWq = hScale * rgThird * wt.area
         val fTot = n * (rhoA * pDyn + rgWq * zSum)
         val hydroArm = (p0 * p0.z + p1 * p1.z + p2 * p2.z) * quarterT + (wt.xc * threeQuarterT - xG) * zSum
-        val mTot = (hydroArm * grav + (wt.xc - xG) * (3.0 * pDyn)).cross(n * (rhoThird * wt.area))
+        val mTot = (hydroArm * (hScale * grav) + (wt.xc - xG) * (3.0 * dScale * pDyn)).cross(n * (rhoThird * wt.area))
         val fxH = rgWq * zSum * n.x
         val fzH = rgWq * zSum * n.z
         val fxS = rhoA * pDyn * n.x
@@ -1834,48 +1864,52 @@ kernel def hw_wls_eval_f64[NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
 }
 
 kernel def hw_surf_forces_f32[NT2, N, NX, NY, NZ, NF](
-  wetTris: Buf[HwWetTri[F32], NT2],
-  wlsRes:  Buf[HwWlsResult[F32], NT2],
-  psi0:    Buf[F32, N],
-  psi0Top: Buf[F32, NF],
-  usePsi0: I32,
-  cutData: Buf[HwCutCellData[F32], N],
-  eta:     Buf[F32, NF],
-  x:       Buf[F32, NX],
-  y:       Buf[F32, NY],
-  sig:     Buf[F32, NZ],
-  h:       F32,
-  rho:     F32,
-  grav:    F32,
-  uFrame:  F32,
-  xG:      Vec3[F32],
-  dims:    (I32, I32, I32),
+  wetTris:        Buf[HwWetTri[F32], NT2],
+  wlsRes:         Buf[HwWlsResult[F32], NT2],
+  psi0:           Buf[F32, N],
+  psi0Top:        Buf[F32, NF],
+  usePsi0:        I32,
+  cutData:        Buf[HwCutCellData[F32], N],
+  eta:            Buf[F32, NF],
+  x:              Buf[F32, NX],
+  y:              Buf[F32, NY],
+  sig:            Buf[F32, NZ],
+  h:              F32,
+  rho:            F32,
+  grav:           F32,
+  uFrame:         F32,
+  transomDryFrac: F32,
+  transomSepFrac: F32,
+  xG:             Vec3[F32],
+  dims:           (I32, I32, I32),
 ): HwForceBreakdown[F32] = {
   hwSurfForcesCore[F32, NT2, N, NX, NY, NZ, NF](
-    wetTris, wlsRes, psi0, psi0Top, usePsi0, cutData, eta, x, y, sig, h, rho, grav, uFrame, xG, dims,
+    wetTris, wlsRes, psi0, psi0Top, usePsi0, cutData, eta, x, y, sig, h, rho, grav, uFrame, transomDryFrac, transomSepFrac, xG, dims,
   )
 }
 
 kernel def hw_surf_forces_f64[NT2, N, NX, NY, NZ, NF](
-  wetTris: Buf[HwWetTri[F64], NT2],
-  wlsRes:  Buf[HwWlsResult[F64], NT2],
-  psi0:    Buf[F64, N],
-  psi0Top: Buf[F64, NF],
-  usePsi0: I32,
-  cutData: Buf[HwCutCellData[F64], N],
-  eta:     Buf[F64, NF],
-  x:       Buf[F64, NX],
-  y:       Buf[F64, NY],
-  sig:     Buf[F64, NZ],
-  h:       F64,
-  rho:     F64,
-  grav:    F64,
-  uFrame:  F64,
-  xG:      Vec3[F64],
-  dims:    (I32, I32, I32),
+  wetTris:        Buf[HwWetTri[F64], NT2],
+  wlsRes:         Buf[HwWlsResult[F64], NT2],
+  psi0:           Buf[F64, N],
+  psi0Top:        Buf[F64, NF],
+  usePsi0:        I32,
+  cutData:        Buf[HwCutCellData[F64], N],
+  eta:            Buf[F64, NF],
+  x:              Buf[F64, NX],
+  y:              Buf[F64, NY],
+  sig:            Buf[F64, NZ],
+  h:              F64,
+  rho:            F64,
+  grav:           F64,
+  uFrame:         F64,
+  transomDryFrac: F64,
+  transomSepFrac: F64,
+  xG:             Vec3[F64],
+  dims:           (I32, I32, I32),
 ): HwForceBreakdown[F64] = {
   hwSurfForcesCore[F64, NT2, N, NX, NY, NZ, NF](
-    wetTris, wlsRes, psi0, psi0Top, usePsi0, cutData, eta, x, y, sig, h, rho, grav, uFrame, xG, dims,
+    wetTris, wlsRes, psi0, psi0Top, usePsi0, cutData, eta, x, y, sig, h, rho, grav, uFrame, transomDryFrac, transomSepFrac, xG, dims,
   )
 }
 

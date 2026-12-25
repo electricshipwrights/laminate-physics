@@ -15,6 +15,8 @@ Validation tests:
   - Test 6.4: Kajitani (1983) Wigley steady wave drag Cw(Fn) (captive + free heave/pitch, cut-cell vs surface+WLS)
   - Test 6.5: Wigley IV head-wave seakeeping RAOs vs Journee (1992) (cut-cell vs surface+WLS)
   - Test 6.6 (--cad): DTMB 5415 real CAD hull hydrostatics & steady nonlinear wave drag (Fn = 0.28, 0.41)
+  - Test 6.7: Southampton NPL 4b transom-stern hull (Molland 1994, Fn = 0.25..0.45, built-in offsets)
+  - Test 6.8 (--cad): KCS Tokyo 2015 real CAD hull hydrostatics, sinkage/trim & wave drag (Fn = 0.195..0.282)
 """
 from __future__ import annotations
 
@@ -211,7 +213,7 @@ int hw_surf_unit_clip_hyd(
         id<MTLBuffer> bx    = mk_buf_copy(x,    (size_t)Nx * sizeof(float));
         id<MTLBuffer> by    = mk_buf_copy(y,    (size_t)Ny * sizeof(float));
         id<MTLBuffer> bout_s = mk_buf((size_t)NT2 * sizeof(int32_t)); memset([bout_s contents], 0, (size_t)NT2 * sizeof(int32_t));
-        id<MTLBuffer> bwet  = mk_buf((size_t)NT2 * 17 * sizeof(float));
+        id<MTLBuffer> bwet  = mk_buf((size_t)NT2 * 18 * sizeof(float));
 
         int32_t d_clip[5] = { NT, NT2, Nx, Ny, NF };
         double sc_clip[12] = {
@@ -234,7 +236,7 @@ int hw_surf_unit_clip_hyd(
         void* bufs_hyd[1] = { (__bridge void*)bwet };
         rc = k_hyd_run(dp, qp, d_hyd, bufs_hyd, sc_hyd, hyd_out);
         if (rc) return 2000 + rc;
-        if (wet_out) memcpy(wet_out, [bwet contents], (size_t)NT2 * 17 * sizeof(float));
+        if (wet_out) memcpy(wet_out, [bwet contents], (size_t)NT2 * 18 * sizeof(float));
         return 0;
     }
 }
@@ -306,14 +308,17 @@ typedef struct {
     id<MTLBuffer> beta_raw, bphiS_raw, beta, bphiS, bwp;
     id<MTLBuffer> bcut, bop, bmg0, bmg1, bmg2, bmg3, bmg4;
     id<MTLBuffer> brhs, bsol_tmp, bphi, bzeroN, bzeroNF;
-    id<MTLBuffer> bfs_out, bres_c, bd_raw, bd_out;
+    id<MTLBuffer> bfs_out, bres_c, bzero_c, bd_raw, bd_out;
     id<MTLBuffer> baMat, bkInv, bvy, bvyInv, bnuM;
     id<MTLBuffer> btris, bwet, bsq, bwls, bshape_nt2, bshape_r, bshape_a;
 
     double last_cut_forces[10];
     double last_surf_forces[10];
-    double last_hyd[9];
-    int32_t last_n_wet, last_n_ok;
+    double last_hyd[11];
+    int32_t last_n_wet, last_n_ok, last_wp_flips, has_wp_mask;
+    int32_t* prev_wp_layer;
+    double transom_dry_frac;
+    double transom_sep_frac;
     double t_asm_ms, t_sol_ms, t_surf_ms, t_kelv_ms;
     int32_t n_evals, n_noconverge;
 } HwSurfSteadyCtx;
@@ -397,8 +402,13 @@ void* hw_ss_create(
     c->bzeroNF = mk_buf((size_t)c->NF * 4u); memset([c->bzeroNF contents], 0, (size_t)c->NF * 4u);
     c->bfs_out = mk_buf((size_t)c->NF * 12u);
     c->bres_c = mk_buf((size_t)c->NF * 8u);
+    c->bzero_c = mk_buf((size_t)c->NF * 8u); memset([c->bzero_c contents], 0, (size_t)c->NF * 8u);
     c->bd_raw = mk_buf((size_t)c->NF * 8u);
     c->bd_out = mk_buf((size_t)c->NF * 8u);
+    c->prev_wp_layer = (int32_t*)calloc((size_t)c->NF, sizeof(int32_t));
+    c->has_wp_mask = 0;
+    c->transom_dry_frac = 0.0;
+    c->transom_sep_frac = 0.0;
 
     c->baMat  = mk_buf((size_t)Nx * (size_t)Nx * 4u);
     c->bkInv  = mk_buf((size_t)Ny * (size_t)Nx * (size_t)Nx * 4u);
@@ -408,7 +418,7 @@ void* hw_ss_create(
 
     if (NT > 0) {
         c->btris = mk_buf_copy(tris, (size_t)NT * 13u * 4u);
-        c->bwet  = mk_buf((size_t)c->NT2 * 17u * 4u);
+        c->bwet  = mk_buf((size_t)c->NT2 * 18u * 4u);
         c->bsq   = mk_buf((size_t)c->NT2 * 8u * 4u);
         c->bwls  = mk_buf((size_t)c->NT2 * 8u * 4u);
         c->bshape_nt2 = mk_buf((size_t)c->NT2 * 4u); memset([c->bshape_nt2 contents], 0, (size_t)c->NT2 * 4u);
@@ -421,6 +431,7 @@ void* hw_ss_create(
 void hw_ss_destroy(void* ptr) {
     if (!ptr) return;
     HwSurfSteadyCtx* c = (HwSurfSteadyCtx*)ptr;
+    free(c->prev_wp_layer);
     c->bx = nil; c->by = nil; c->bsig = nil; c->bgrid_shape = nil;
     c->bpool = nil; c->bslots = nil; c->bcoarse = nil;
     c->bsx_idx = nil; c->bsx_d1 = nil; c->bsx_d4 = nil;
@@ -431,11 +442,17 @@ void hw_ss_destroy(void* ptr) {
     c->bcut = nil; c->bop = nil; c->bmg0 = nil;
     c->bmg1 = nil; c->bmg2 = nil; c->bmg3 = nil; c->bmg4 = nil;
     c->brhs = nil; c->bsol_tmp = nil; c->bphi = nil; c->bzeroN = nil; c->bzeroNF = nil;
-    c->bfs_out = nil; c->bres_c = nil; c->bd_raw = nil; c->bd_out = nil;
+    c->bfs_out = nil; c->bres_c = nil; c->bzero_c = nil; c->bd_raw = nil; c->bd_out = nil;
     c->baMat = nil; c->bkInv = nil; c->bvy = nil; c->bvyInv = nil; c->bnuM = nil;
     c->btris = nil; c->bwet = nil; c->bsq = nil; c->bwls = nil;
     c->bshape_nt2 = nil; c->bshape_r = nil; c->bshape_a = nil;
     free(c);
+}
+
+void hw_ss_set_transom_bc(void* ptr, double dry_frac, double sep_frac) {
+    HwSurfSteadyCtx* c = (HwSurfSteadyCtx*)ptr;
+    c->transom_dry_frac = dry_frac;
+    c->transom_sep_frac = sep_frac;
 }
 
 void hw_ss_set_kelvin(void* ptr, const float* aMat, const float* kInv, const float* vy, const float* vyInv, const float* nuM) {
@@ -456,7 +473,7 @@ int hw_ss_eval_and_precond(
     void* ptr,
     const float* eta_in, const float* phiS_in,
     const double* xG, const double* q, double U,
-    int32_t do_forces, int32_t do_precond,
+    int32_t do_forces, int32_t do_precond, int32_t freeze_wp_mask,
     float* r_eta_out, float* r_phi_out,
     float* d_eta_out, float* d_phi_out,
     double* forces_out,
@@ -482,17 +499,54 @@ int hw_ss_eval_and_precond(
 
     double t0 = CACurrentMediaTime();
     if (c->has_hull) {
-        int32_t d_wp[6] = { c->Nx, c->Ny, c->NF, c->P, c->S, c->C };
-        double sc_wp[37];
-        sc_wp[0] = (double)c->Nx; sc_wp[1] = (double)c->Ny;
-        memcpy(sc_wp + 2, c->brick_meta, 35 * sizeof(double));
-        void* b_wp[8] = {
-            (__bridge void*)c->beta, (__bridge void*)c->bphiS, (__bridge void*)c->bx, (__bridge void*)c->by,
-            (__bridge void*)c->bpool, (__bridge void*)c->bslots, (__bridge void*)c->bcoarse, (__bridge void*)c->bwp
-        };
-        for (int pass = 0; pass < 2; pass++) {
+        if (freeze_wp_mask && c->has_wp_mask) {
+            // Active-set frozen-mask extension: reuse cached `wp.layer` & `wp.nh` via `hw_wp_fill_from_mask_f32`
+            // so flared / overhanging hulls cannot oscillate in a TOP_S <-> TOP_E 2-cycle during inner Anderson.
+            float* raw_c = (float*)[c->bd_raw contents];
+            for (int32_t i = 0; i < c->NF; i++) {
+                raw_c[2 * i + 0] = eta_in[i];
+                raw_c[2 * i + 1] = phiS_in[i];
+            }
+            int32_t d_wf[3] = { c->Nx, c->Ny, c->NF };
+            double sc_wf[3] = { 1.0, (double)c->Nx, (double)c->Ny };
+            void* b_wf[7] = {
+                (__bridge void*)c->bd_raw, (__bridge void*)c->bzero_c, (__bridge void*)c->bwp,
+                (__bridge void*)c->bsW, (__bridge void*)c->bx, (__bridge void*)c->by, (__bridge void*)c->bd_out
+            };
+            if ((rc = k_wpf_run(dp, qp, d_wf, b_wf, sc_wf, NULL))) return 1050 + rc;
+            const float* out_c = (const float*)[c->bd_out contents];
+            float* ef = (float*)[c->beta contents];
+            float* pf = (float*)[c->bphiS contents];
+            uint8_t* wpp = (uint8_t*)[c->bwp contents];
+            for (int32_t i = 0; i < c->NF; i++) {
+                float ev = out_c[2 * i + 0], pv = out_c[2 * i + 1];
+                ef[i] = ev; pf[i] = pv;
+                float* fp = (float*)(wpp + (size_t)i * 20u);
+                fp[0] = ev; fp[1] = pv;
+            }
+            c->last_wp_flips = 0;
+        } else {
+            int32_t d_wp[6] = { c->Nx, c->Ny, c->NF, c->P, c->S, c->C };
+            double sc_wp[37];
+            sc_wp[0] = (double)c->Nx; sc_wp[1] = (double)c->Ny;
+            memcpy(sc_wp + 2, c->brick_meta, 35 * sizeof(double));
+            void* b_wp[8] = {
+                (__bridge void*)c->beta, (__bridge void*)c->bphiS, (__bridge void*)c->bx, (__bridge void*)c->by,
+                (__bridge void*)c->bpool, (__bridge void*)c->bslots, (__bridge void*)c->bcoarse, (__bridge void*)c->bwp
+            };
             if ((rc = k_wp_run(dp, qp, d_wp, b_wp, sc_wp, NULL))) return 1000 + rc;
             extract_wp_fields([c->bwp contents], (float*)[c->beta contents], (float*)[c->bphiS contents], c->NF);
+            const uint8_t* wpp = (const uint8_t*)[c->bwp contents];
+            int32_t flips = 0;
+            for (int32_t i = 0; i < c->NF; i++) {
+                int32_t lv;
+                memcpy(&lv, wpp + (size_t)i * 20u + 8u, sizeof(int32_t));
+                int32_t is_s = (lv == 0) ? 1 : 0;
+                if (c->has_wp_mask && is_s != c->prev_wp_layer[i]) flips++;
+                c->prev_wp_layer[i] = is_s;
+            }
+            c->last_wp_flips = flips;
+            c->has_wp_mask = 1;
         }
     } else {
         uint8_t* wpp = (uint8_t*)[c->bwp contents];
@@ -639,12 +693,12 @@ int hw_ss_eval_and_precond(
             if ((rc = k_wls_run(dp, qp, d_wls, b_wls, sc_wls, NULL))) return 6400 + rc;
 
             int32_t d_sfrc[6] = { c->NT2, c->N, c->Nx, c->Ny, c->Nz, c->NF };
-            double sc_sfrc[12] = {
-                0.0, c->h, c->rho, c->grav, U,
+            // hw_surf_forces_f32 scalar args: usePsi0(I32), h, rho, grav, uFrame, transomDryFrac, transomSepFrac, xG(3), dims(3) = 13 doubles
+            double sc_sfrc[13] = {
+                0.0, c->h, c->rho, c->grav, U, c->transom_dry_frac, c->transom_sep_frac,
                 xG[0], xG[1], xG[2],
-                (double)c->Nx, (double)c->Ny, (double)c->Nz, 0.0
+                (double)c->Nx, (double)c->Ny, (double)c->Nz
             };
-            // Note: hw_surf_forces_f32 scalar args: usePsi0(I32), h, rho, grav, uFrame, xG(3), dims(3) = 11 doubles
             void* b_sfrc[9] = {
                 (__bridge void*)c->bwet, (__bridge void*)c->bwls, (__bridge void*)c->bzeroN,
                 (__bridge void*)c->bzeroNF, (__bridge void*)c->bcut, (__bridge void*)c->beta,
@@ -656,7 +710,7 @@ int hw_ss_eval_and_precond(
             const float* wl_p = (const float*)[c->bwls contents];
             int32_t nwet = 0, nok = 0;
             for (int32_t k = 0; k < c->NT2; k++) {
-                if (wt_p[k * 17 + 15] > 1e-14f) {
+                if (wt_p[k * 18 + 15] > 1e-14f) {
                     nwet++;
                     int32_t okv;
                     memcpy(&okv, &wl_p[k * 8 + 7], sizeof(int32_t));
@@ -668,8 +722,12 @@ int hw_ss_eval_and_precond(
         }
         if (cut_forces_out) memcpy(cut_forces_out, c->last_cut_forces, 10 * sizeof(double));
         if (surf_forces_out) memcpy(surf_forces_out, c->last_surf_forces, 10 * sizeof(double));
-        if (hyd_out) memcpy(hyd_out, c->last_hyd, 9 * sizeof(double));
-        if (wls_stats_out) { wls_stats_out[0] = c->last_n_wet; wls_stats_out[1] = c->last_n_ok; }
+        if (hyd_out) memcpy(hyd_out, c->last_hyd, 11 * sizeof(double));
+        if (wls_stats_out) {
+            wls_stats_out[0] = c->last_n_wet;
+            wls_stats_out[1] = c->last_n_ok;
+            wls_stats_out[2] = c->last_wp_flips;
+        }
         if (forces_out) {
             const double* src = (c->use_surface_forces && c->NT > 0) ? c->last_surf_forces : c->last_cut_forces;
             memcpy(forces_out, src, 10 * sizeof(double));
@@ -1023,7 +1081,7 @@ void* hw_sc_create(
     c->bzeroNF = mk_buf((size_t)c->NF * 4u); memset([c->bzeroNF contents], 0, (size_t)c->NF * 4u);
     if (NT > 0) {
         c->btris = mk_buf_copy(tris, (size_t)NT * 13u * 4u);
-        c->bwet  = mk_buf((size_t)c->NT2 * 17u * 4u);
+        c->bwet  = mk_buf((size_t)c->NT2 * 18u * 4u);
         c->bsq   = mk_buf((size_t)c->NT2 * 8u * 4u);
         c->bwls  = mk_buf((size_t)c->NT2 * 8u * 4u);
         c->bshape_nt2 = mk_buf((size_t)c->NT2 * 4u); memset([c->bshape_nt2 contents], 0, (size_t)c->NT2 * 4u);
@@ -1399,8 +1457,8 @@ static int sc_eval_stage(
         if ((rc = k_wls_run(dp, qp, d_wls, b_wls, sc_wls, NULL))) return 7020 + rc;
 
         int32_t d_sfrc[6] = { c->NT2, c->N, c->Nx, c->Ny, c->Nz, c->NF };
-        double sc_sfrc[11] = {
-            1.0, c->h, c->rho, c->grav, U,
+        double sc_sfrc[13] = {
+            1.0, c->h, c->rho, c->grav, U, 0.0, 0.0,
             s.xG[0], s.xG[1], s.xG[2],
             (double)c->Nx, (double)c->Ny, (double)c->Nz
         };
@@ -1415,7 +1473,7 @@ static int sc_eval_stage(
         const float* wl_p = (const float*)[c->bwls contents];
         int32_t nwet = 0, nok = 0;
         for (int32_t k = 0; k < c->NT2; k++) {
-            if (wt_p[k * 17 + 15] > 1e-14f) {
+            if (wt_p[k * 18 + 15] > 1e-14f) {
                 nwet++;
                 int32_t okv;
                 memcpy(&okv, &wl_p[k * 8 + 7], sizeof(int32_t));
@@ -1639,9 +1697,10 @@ def build_metal_surface_lib(lam_bin: str, build_dir: str) -> ctypes.CDLL:
     lib.hw_ss_destroy.argtypes = [ctypes.c_void_p]
     lib.hw_ss_set_kelvin.argtypes = [ctypes.c_void_p, c_f32p, c_f32p, c_f32p, c_f32p, c_f32p]
     lib.hw_ss_reset_warm.argtypes = [ctypes.c_void_p]
+    lib.hw_ss_set_transom_bc.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_double]
     lib.hw_ss_eval_and_precond.argtypes = [
         ctypes.c_void_p, c_f32p, c_f32p, c_f64p, c_f64p, ctypes.c_double,
-        ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
         c_f32p, c_f32p, c_f32p, c_f32p,
         c_f64p, c_f64p, c_f64p, c_f64p, c_i32p,
     ]
@@ -1771,25 +1830,37 @@ def make_wigley_tris(L: float = 2.0, B: float = 0.2, T: float = 0.125, F: float 
     return pack_surf_tris(v0s, v1s, v2s, ns, decks)
 
 
-def make_offset_hull_tris(xs: np.ndarray, zs: np.ndarray, hb: np.ndarray,
-                          x_shift: float = 0.0, stride_x: int = 1, stride_z: int = 1) -> np.ndarray:
+def make_offset_hull_tris(
+    xs: np.ndarray, zs: np.ndarray, hb: np.ndarray,
+    x_shift: float = 0.0, stride_x: int = 1, stride_z: int = 1,
+    tag_transom: bool = True, transom_x_frac: float = 0.08, transom_nx_thresh: float = -0.50,
+) -> np.ndarray:
     """
     Build watertight closed body-frame triangle mesh from a half-breadth table `hb[ix, iz] >= 0`
     (with `x = xs[ix] + x_shift`, `z = zs[iz]`, plus transom & deck closures).
+    Tags deck faces with `flags = 1` (bit 0) and stern-facing transom faces (both vertical and
+    raked transoms within `transom_x_frac * L` of the stern with `n_x < transom_nx_thresh`)
+    with `flags = 2` (bit 1).
     """
     xs_s = xs[::stride_x] + x_shift
     zs_s = zs[::stride_z]
     hb_s = hb[::stride_x, ::stride_z]
     nx, nz = len(xs_s) - 1, len(zs_s) - 1
-    v0s, v1s, v2s, ns, decks = [], [], [], [], []
+    x_stern_cut = float(xs_s[0]) + transom_x_frac * float(xs_s[-1] - xs_s[0])
+    v0s, v1s, v2s, ns, flags_list = [], [], [], [], []
 
-    def add_tri_oriented(a, b, c, is_deck=0):
+    def add_tri_oriented(a, b, c, flag=0):
         cr = np.cross(b - a, c - a)
         norm = np.linalg.norm(cr)
         if norm < 1e-13:
             return
         n = cr / norm
-        v0s.append(a); v1s.append(b); v2s.append(c); ns.append(n); decks.append(is_deck)
+        fl = int(flag)
+        if tag_transom and (fl & 1) == 0:
+            xc_x = (a[0] + b[0] + c[0]) / 3.0
+            if xc_x <= x_stern_cut and n[0] < transom_nx_thresh:
+                fl |= 2
+        v0s.append(a); v1s.append(b); v2s.append(c); ns.append(n); flags_list.append(fl)
 
     # Exact topological outward winding on structured (x increasing, z increasing) surface:
     # For starboard (side=+1): dx (+x) x dz (+z) = -y (inward), so (p00, p11, p10) & (p00, p01, p11) are ALWAYS outward!
@@ -1812,7 +1883,7 @@ def make_offset_hull_tris(xs: np.ndarray, zs: np.ndarray, hb: np.ndarray,
                     add_tri_oriented(p00, p10, p11, 0)
                     add_tri_oriented(p00, p11, p01, 0)
 
-    # Stern end closure at x = xs_s[0] (outward -x) and bow end at x = xs_s[nx] (outward +x)
+    # Stern end closure at x = xs_s[0] (outward -x -> transom flag=2) and bow end at x = xs_s[nx] (outward +x)
     for end_i, outward_plus_x in ((0, False), (nx, True)):
         for k in range(nz):
             y0, y1 = hb_s[end_i, k], hb_s[end_i, k + 1]
@@ -1826,8 +1897,9 @@ def make_offset_hull_tris(xs: np.ndarray, zs: np.ndarray, hb: np.ndarray,
                 add_tri_oriented(p0p, p1m, p0m, 0)
                 add_tri_oriented(p0p, p1p, p1m, 0)
             else:
-                add_tri_oriented(p0p, p0m, p1m, 0)
-                add_tri_oriented(p0p, p1m, p1p, 0)
+                tr_fl = 2 if tag_transom else 0
+                add_tri_oriented(p0p, p0m, p1m, tr_fl)
+                add_tri_oriented(p0p, p1m, p1p, tr_fl)
 
     # Keel / bottom closure at z = zs_s[0] (outward -z)
     for i in range(nx):
@@ -1838,11 +1910,10 @@ def make_offset_hull_tris(xs: np.ndarray, zs: np.ndarray, hb: np.ndarray,
         p1p = np.array([xs_s[i + 1],  y1, zs_s[0]])
         p1m = np.array([xs_s[i + 1], -y1, zs_s[0]])
         p0m = np.array([xs_s[i],     -y0, zs_s[0]])
-        # (p1p - p0p) x (p0m - p0p) = (+dx, 0, 0) x (0, -2y, 0) = (0, 0, -2 y dx) -> outward -z!
         add_tri_oriented(p0p, p1p, p0m, 0)
         add_tri_oriented(p1p, p1m, p0m, 0)
 
-    # Deck closure at z = zs_s[-1] (outward +z)
+    # Deck closure at z = zs_s[-1] (outward +z -> deck flag=1)
     for i in range(nx):
         y0, y1 = hb_s[i, -1], hb_s[i + 1, -1]
         if max(y0, y1) < 1e-8:
@@ -1854,7 +1925,16 @@ def make_offset_hull_tris(xs: np.ndarray, zs: np.ndarray, hb: np.ndarray,
         add_tri_oriented(p0p, p0m, p1p, 1)
         add_tri_oriented(p1p, p0m, p1m, 1)
 
-    return pack_surf_tris(v0s, v1s, v2s, ns, decks)
+    return pack_surf_tris(v0s, v1s, v2s, ns, flags_list)
+
+
+def transom_dry_frac_doctors(U: float, transom_depth: float, fr_wet: float = 1.5, fr_dry: float = 2.5) -> float:
+    """Smoothstep transom ventilation fraction gamma_dry(Fr_T) in [0, 1] (Doctors 2003 / Robards & Doctors 2003)."""
+    if transom_depth <= 1e-6 or U <= 1e-6:
+        return 0.0
+    fr_t = U / math.sqrt(GRAV * transom_depth)
+    t = max(0.0, min(1.0, (fr_t - fr_wet) / (fr_dry - fr_wet)))
+    return t * t * (3.0 - 2.0 * t)
 
 
 # ===========================================================================
@@ -1869,7 +1949,7 @@ class MetalSurfaceSteadySolver:
         xG0: tuple[float, float, float] = (0.0, 0.0, 0.0),
         pivot: tuple[float, float, float] = (0.0, 0.0, 0.0),
         upwind: float = 1.0, rtol: float = 1e-7, radius_factor: float = 2.5,
-        max_it: int = 40, use_cross: int = 1, has_hull: bool = True,
+        max_it: int = 120, use_cross: int = 1, has_hull: bool = True,
         use_surface_forces: bool = True,
     ):
         self.lib = lib
@@ -1880,8 +1960,9 @@ class MetalSurfaceSteadySolver:
         self.xG0 = np.array(xG0, dtype=np.float64)
         self.last_cut_forces = np.zeros(10, dtype=np.float64)
         self.last_surf_forces = np.zeros(10, dtype=np.float64)
-        self.last_hyd = np.zeros(9, dtype=np.float64)
-        self.last_wls_stats = np.zeros(2, dtype=np.int32)
+        self.last_hyd = np.zeros(11, dtype=np.float64)
+        self.last_wls_stats = np.zeros(3, dtype=np.int32)
+        self.freeze_wp_mask = False
 
         A, k_inv, Vy, Vyinv, nu_m, sW = build_kelvin_precond_data(x, y, sig, h, nu, U, upwind=upwind)
         self.sW = sW
@@ -1952,8 +2033,11 @@ class MetalSurfaceSteadySolver:
     def reset_warm(self):
         self.lib.hw_ss_reset_warm(self.ptr)
 
+    def set_transom_bc(self, dry_frac: float, sep_frac: float = 1.0):
+        self.lib.hw_ss_set_transom_bc(self.ptr, float(dry_frac), float(sep_frac))
+
     def eval_and_precond(self, eta: np.ndarray, phiS: np.ndarray, z_off: float = 0.0, pitch_rad: float = 0.0,
-                         do_forces: bool = True, do_precond: bool = True):
+                         do_forces: bool = True, do_precond: bool = True, freeze_wp_mask: bool | None = None):
         ef = np.ascontiguousarray(eta.ravel(), dtype=np.float32)
         pf = np.ascontiguousarray(phiS.ravel(), dtype=np.float32)
         xG = np.array([self.xG0[0], self.xG0[1], self.xG0[2] + z_off], dtype=np.float64)
@@ -1963,6 +2047,7 @@ class MetalSurfaceSteadySolver:
         d_eta = np.zeros(self.NF, dtype=np.float32)
         d_phi = np.zeros(self.NF, dtype=np.float32)
         frc = np.zeros(10, dtype=np.float64)
+        frz = self.freeze_wp_mask if freeze_wp_mask is None else freeze_wp_mask
         rc = self.lib.hw_ss_eval_and_precond(
             self.ptr,
             ef.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
@@ -1972,6 +2057,7 @@ class MetalSurfaceSteadySolver:
             float(self.U),
             int(1 if do_forces else 0),
             int(1 if do_precond else 0),
+            int(1 if frz else 0),
             r_eta.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
             r_phi.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
             d_eta.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
@@ -1999,6 +2085,216 @@ class MetalSurfaceSteadySolver:
         if self.ptr:
             self.lib.hw_ss_destroy(self.ptr)
             self.ptr = None
+
+
+def solve_steady_active_set_anderson(
+    solver: MetalSurfaceSteadySolver,
+    free_heave_pitch: bool = False,
+    mass: float = 0.0,
+    A_wp: float = 0.0,
+    I_L: float = 0.0,
+    transom_mode: str = "auto",
+    max_outer: int = 3,
+    maxiter_inner: int = 25,
+    depth: int = 8,
+    mixing: float = 0.75,
+    tol: float = 2e-5,
+    rtol: float = 3e-3,
+    verbose: bool = False,
+):
+    """
+    Outer-Inner Active-Set Preconditioned Anderson for flared / overhanging / transom-stern CAD hulls.
+
+    On steep bow flare or stern overhangs (DTMB 5415, KCS), re-classifying `TOP_S` vs `TOP_E/W`
+    on every Anderson iteration creates a discontinuous 2-cycle around `rms ~ 1e-3 m`. Freezing
+    the waterplane classification (`freeze_wp_mask=True`, reusing `wp.layer` and `wp.nh` via
+    `hw_wp_fill_from_mask_f32`) inside each inner Anderson solve makes the operator smooth and
+    drives the nonlinear Zakharov + Laplace residual to `1e-5`, while outer passes update the
+    waterplane mask to match the converged nonlinear wave elevation `eta*` (and dynamically update
+    `transomDryFrac(Fr_T)` from `HwHydrostatics.transomDepth` when `transom_mode == "auto"`).
+    """
+    NF = solver.NF
+    U = solver.U
+    nb = 2 if free_heave_pitch else 0
+    L_th = math.sqrt(I_L / A_wp) if free_heave_pitch else 1.0
+    rho_g = RHO * GRAV
+
+    # Initial calm-water probe to compute transom ventilation fraction & hydrostatic stiffness
+    z_0 = np.zeros(NF, dtype=np.float64)
+    solver.freeze_wp_mask = False
+    solver.eval_and_precond(z_0, z_0, do_forces=True, do_precond=False, freeze_wp_mask=False)
+    t_tr0 = float(solver.last_hyd[10])
+    if transom_mode == "dry":
+        dry_frac, sep_frac = 1.0, 1.0
+    elif transom_mode == "wet":
+        dry_frac, sep_frac = 0.0, 0.0
+    else:
+        dry_frac, sep_frac = transom_dry_frac_doctors(U, t_tr0), 1.0
+    solver.set_transom_bc(dry_frac, sep_frac)
+
+    C_inv = None
+    if free_heave_pitch:
+        dz, dth = 0.002, 0.002
+        _, _, _, _, f_zp = solver.eval_and_precond(z_0, z_0, z_off=+dz, pitch_rad=0.0, do_forces=True, do_precond=False, freeze_wp_mask=False)
+        _, _, _, _, f_zm = solver.eval_and_precond(z_0, z_0, z_off=-dz, pitch_rad=0.0, do_forces=True, do_precond=False, freeze_wp_mask=False)
+        _, _, _, _, f_tp = solver.eval_and_precond(z_0, z_0, z_off=0.0, pitch_rad=+dth, do_forces=True, do_precond=False, freeze_wp_mask=False)
+        _, _, _, _, f_tm = solver.eval_and_precond(z_0, z_0, z_off=0.0, pitch_rad=-dth, do_forces=True, do_precond=False, freeze_wp_mask=False)
+        C = np.array([
+            [-(f_zp[2] - f_zm[2]) / (2 * dz), -(f_tp[2] - f_tm[2]) / (2 * dth)],
+            [-(f_zp[4] - f_zm[4]) / (2 * dz), -(f_tp[4] - f_tm[4]) / (2 * dth)],
+        ], dtype=np.float64)
+        Dr = np.array([1.0 / (rho_g * math.sqrt(A_wp)), 1.0 / (rho_g * math.sqrt(I_L))], dtype=np.float64)
+        Du = np.array([1.0, L_th], dtype=np.float64)
+        C_inv = np.linalg.inv(-(Dr[:, None] * C / Du[None, :]))
+        solver.reset_warm()
+
+    sW_flat = solver.sW.ravel()
+    weights = np.concatenate([sW_flat, sW_flat, np.full(nb, math.sqrt(A_wp) if free_heave_pitch else 1.0)])
+    u = np.zeros(2 * NF + nb, dtype=np.float64)
+
+    def eval_u(u_vec, freeze_mask: bool):
+        eta = u_vec[:NF]
+        phiS = u_vec[NF:2 * NF] * U
+        z_off = float(u_vec[2 * NF]) if free_heave_pitch else 0.0
+        pitch = float(u_vec[2 * NF + 1] / L_th) if free_heave_pitch else 0.0
+        re, rp, de, dp, frc = solver.eval_and_precond(
+            eta, phiS, z_off=z_off, pitch_rad=pitch,
+            do_forces=True, do_precond=True, freeze_wp_mask=freeze_mask,
+        )
+        if free_heave_pitch:
+            rb = np.array([
+                (frc[2] - mass * GRAV) / (rho_g * math.sqrt(A_wp)),
+                frc[4] / (rho_g * math.sqrt(I_L)),
+            ], dtype=np.float64)
+            db = C_inv @ rb
+            r = np.concatenate([re, rp, rb])
+            f = -np.concatenate([de, dp, db])
+        else:
+            r = np.concatenate([re, rp])
+            f = -np.concatenate([de, dp])
+        return r, f, frc
+
+    t0 = time.perf_counter()
+    rms0 = None
+    live_rms = None
+    total_iters = 0
+    last_flips = 0
+    last_outer = 0
+    best_conv = None   # (outer_idx, rms, u) — always prefers latest converged active-set mask
+    best_any = (float("inf"), u.copy(), 0)
+
+    for outer in range(max_outer):
+        last_outer = outer
+        # Live mask classification at current u
+        r, f, frc = eval_u(u, freeze_mask=False)
+        last_flips = int(solver.last_wls_stats[2])
+        if transom_mode == "auto":
+            new_dry = transom_dry_frac_doctors(U, float(solver.last_hyd[10]))
+            if abs(new_dry - dry_frac) > 1e-4:
+                dry_frac = new_dry
+                solver.set_transom_bc(dry_frac, sep_frac)
+                r, f, frc = eval_u(u, freeze_mask=True)
+        rms_outer = float(np.linalg.norm(r)) / math.sqrt(solver.area)
+        live_rms = rms_outer
+        if rms0 is None:
+            rms0 = rms_outer
+        if rms_outer < best_any[0]:
+            best_any = (rms_outer, u.copy(), outer)
+        if verbose:
+            print(f"  [outer {outer}] live_rms={rms_outer:.3e} m  wp_flips={last_flips}  dry_frac={dry_frac:.2f}  R={-frc[0]:.3f} N")
+        if outer > 0 and last_flips == 0 and (rms_outer <= tol or rms_outer <= rtol * rms0):
+            best_conv = (outer, rms_outer, u.copy())
+            break
+
+        # Inner Anderson with frozen waterplane active set (smooth operator!)
+        best = (rms_outer, u.copy())
+        X_hist, F_hist = [], []
+        xprev = u.copy()
+        fprev = f.copy()
+        beta = float(mixing)
+        fresh = True
+        inner_max = maxiter_inner
+
+        for k in range(1, inner_max + 1):
+            total_iters += 1
+            if fresh:
+                unew = u + beta * f
+                fresh = False
+            else:
+                X_hist.append(u - xprev)
+                F_hist.append(f - fprev)
+                if len(X_hist) > depth:
+                    X_hist.pop(0)
+                    F_hist.pop(0)
+                m = len(X_hist)
+                Fm = np.column_stack(F_hist) * weights[:, None]
+                fw = f * weights
+                G = Fm.T @ Fm
+                reg = 1e-10 * max(float(np.trace(G)) / m, 1e-30)
+                G[np.arange(m), np.arange(m)] += reg
+                try:
+                    gamma = np.linalg.solve(G, Fm.T @ fw)
+                    Xm = np.column_stack(X_hist)
+                    Fm_raw = np.column_stack(F_hist)
+                    unew = u + beta * f - (Xm + beta * Fm_raw) @ gamma
+                except np.linalg.LinAlgError:
+                    unew = u + beta * f
+                    X_hist.clear(); F_hist.clear()
+                    fresh = True
+
+            xprev = u.copy()
+            fprev = f.copy()
+            u = unew
+            r, f, frc = eval_u(u, freeze_mask=True)
+            rms = float(np.linalg.norm(r)) / math.sqrt(solver.area)
+            if rms < best[0]:
+                best = (rms, u.copy())
+            if verbose and (k <= 3 or k % 5 == 0 or rms <= tol or rms <= rtol * rms0):
+                print(f"    in {k:2d}: rms={rms:.3e} m  R={-frc[0]:7.3f} N")
+            if rms > 8.0 * best[0]:
+                u = best[1].copy()
+                beta *= 0.5
+                X_hist.clear(); F_hist.clear()
+                r, f, frc = eval_u(u, freeze_mask=True)
+                fresh = True
+                continue
+            if rms <= tol or rms <= rtol * rms0:
+                break
+        if best[0] <= tol or best[0] <= rtol * rms0:
+            # Always prefer the latest converged active-set mask over earlier stale masks.
+            best_conv = (outer, best[0], best[1].copy())
+        if best[0] < best_any[0]:
+            best_any = (best[0], best[1].copy(), outer)
+        u = best[1].copy()
+
+    if best_conv is not None:
+        u_b_outer, rms_b, u_b = best_conv
+    else:
+        rms_b, u_b, u_b_outer = best_any
+
+    # Final evaluation on u_b so solver.last_* arrays and dry_frac are 100% mutually consistent.
+    z_out = float(u_b[2 * NF]) if free_heave_pitch else 0.0
+    th_out = float(u_b[2 * NF + 1] / L_th) if free_heave_pitch else 0.0
+    use_frozen_final = (u_b_outer == last_outer)
+    _, _, _, _, frc_b = solver.eval_and_precond(
+        u_b[:NF], u_b[NF:2 * NF] * U, z_off=z_out, pitch_rad=th_out,
+        do_forces=True, do_precond=False, freeze_wp_mask=use_frozen_final,
+    )
+    if transom_mode == "auto":
+        new_dry = transom_dry_frac_doctors(U, float(solver.last_hyd[10]))
+        if abs(new_dry - dry_frac) > 1e-4:
+            dry_frac = new_dry
+            solver.set_transom_bc(dry_frac, sep_frac)
+            _, _, _, _, frc_b = solver.eval_and_precond(
+                u_b[:NF], u_b[NF:2 * NF] * U, z_off=z_out, pitch_rad=th_out,
+                do_forces=True, do_precond=False, freeze_wp_mask=True,
+            )
+    return dict(
+        converged=(rms_b <= tol or rms_b <= rtol * rms0), iters=total_iters, wall_s=time.perf_counter() - t0,
+        rms0=rms0, rms=rms_b, live_rms=live_rms, R=-float(frc_b[0]), forces=frc_b.copy(),
+        eta=u_b[:NF].reshape(solver.Nx, solver.Ny),
+        z=z_out, pitch=th_out, dry_frac=dry_frac, sep_frac=sep_frac, wp_flips=last_flips,
+    )
 
 
 class MetalSurfaceCoupledSolver:
@@ -2122,7 +2418,7 @@ def test_6_1_clipping_hydrostatics(lib: ctypes.CDLL):
     eta_zero = np.zeros((41, 21), dtype=np.float32)
     q_id = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
     piv0 = np.zeros(3, dtype=np.float64)
-    hyd = np.zeros(9, dtype=np.float64)
+    hyd = np.zeros(11, dtype=np.float64)
 
     a = 0.25
     sph_tris = make_sphere_tris(a, n_theta=32, n_phi=64)
@@ -2258,6 +2554,31 @@ def test_6_1_clipping_hydrostatics(lib: ctypes.CDLL):
     )
     assert rc == 0 and hyd[8] > 0
     print(f"  Green water test: GW sub-tris = {hyd[8]:.0f} (> 0 PASS)")
+
+    # Transom box exact geometry check: L=1.0, B=0.20, T=0.10, F=0.05 (flat stern at x=-0.5 tagged flags=2)
+    xs_box = np.array([-0.5, 0.0, 0.5], dtype=np.float64)
+    zs_box = np.array([-0.10, 0.0, 0.05], dtype=np.float64)
+    hb_box = np.full((3, 3), 0.10, dtype=np.float64)
+    box_tris = make_offset_hull_tris(xs_box, zs_box, hb_box, stride_x=1, stride_z=1)
+    rc = lib.hw_surf_unit_clip_hyd(
+        len(box_tris), 41, 21,
+        box_tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        eta_zero.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        x_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        y_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        xG_half.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        piv0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        q_id.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        RHO, GRAV, None, hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+    )
+    assert rc == 0
+    a_tr_ex = 0.20 * 0.10
+    t_tr_ex = 0.10
+    v_box_ex = 1.0 * 0.20 * 0.10
+    print(f"  Transom box:      V={hyd[6]:.6f} (ex {v_box_ex:.6f}), A_tr={hyd[9]:.6f} (ex {a_tr_ex:.6f}), "
+          f"T_tr={hyd[10]:.6f} (ex {t_tr_ex:.6f}), Fx_calm={hyd[0]:.2e}")
+    assert abs(hyd[6] - v_box_ex) < 1e-6 and abs(hyd[9] - a_tr_ex) < 1e-6 and abs(hyd[10] - t_tr_ex) < 1e-6
+    assert abs(hyd[0]) < 1e-5
     print("  -> Test 6.1 PASSED")
 
 
@@ -2544,8 +2865,33 @@ def test_6_5_wigley_iv_seakeeping_raos(lib: ctypes.CDLL, full: bool = False):
     print("  -> Test 6.5 PASSED")
 
 
+def build_scaled_isotropic_grid(L: float, delta_over_L: float = 0.02):
+    """Scale the proven face-aligned Wigley grid isotropically by L / 2.0 (preserving dz_top ~ dx_core)."""
+    sc = L / 2.0
+    x2, y2, sig, h2 = build_wigley_grid_face_aligned(delta_over_L * 2.0)
+    x = x2 * sc
+    y = y2 * sc
+    h = h2 * sc
+    nu = relaxation_coeff(
+        x, y,
+        nu_max=4.0 / math.sqrt(sc),
+        xmin=1.2 * sc, xmax=1.2 * sc, ymin=1.2 * sc, ymax=1.2 * sc,
+    )
+    return x, y, sig, h, nu
+
+
+def compute_waterplane_props(xs_hw: np.ndarray, zs: np.ndarray, hb_hw: np.ndarray):
+    """Exact calm waterplane area A_wp, LCF, and longitudinal inertia I_L at z = 0."""
+    iz = int(np.argmin(np.abs(zs)))
+    y_wl = hb_hw[:, iz]
+    A_wp = float(2.0 * np.trapezoid(y_wl, xs_hw))
+    x_cf = float(2.0 * np.trapezoid(xs_hw * y_wl, xs_hw) / max(A_wp, 1e-12))
+    I_L = float(2.0 * np.trapezoid(((xs_hw - x_cf) ** 2) * y_wl, xs_hw))
+    return A_wp, x_cf, I_L
+
+
 def test_6_6_dtmb5415_cad(lib: ctypes.CDLL):
-    print("\n=== Test 6.6: DTMB 5415 Real CAD Hull (Lpp=5.719m, Fn=0.28 & 0.41) ===")
+    print("\n=== Test 6.6: DTMB 5415 Real CAD Hull (Lpp=5.719m, Raked Transom + Sonar Dome) ===")
     import bake_cad_bricks as bcb
     from hull_sdf_baker import OffsetHull, bake_two_level_brick
 
@@ -2566,10 +2912,10 @@ def test_6_6_dtmb5415_cad(lib: ctypes.CDLL):
     xs_hw = (x_mid - xs)[::-1].copy()
     hb_hw = hb[::-1, :].copy()
     hull = OffsetHull(xs_hw, zs, hb_hw)
-    print(f"  DTMB 5415 tessellated (HullWave +X bow): x=[{xs_hw[0]:.3f}, {xs_hw[-1]:.3f}] m, z=[{zs[0]:.3f}, {zs[-1]:.3f}] m, holes={n_holes}")
-
     tris = make_offset_hull_tris(xs_hw, zs, hb_hw, x_shift=0.0, stride_x=4, stride_z=2)
-    print(f"  Built watertight DTMB 5415 surface mesh: {len(tris)} triangles")
+    n_tr = int(np.sum(tris[:, 12].view(np.int32) == 2))
+    print(f"  DTMB 5415 (HullWave +X bow): x=[{xs_hw[0]:.3f}, {xs_hw[-1]:.3f}] m, z=[{zs[0]:.3f}, {zs[-1]:.3f}] m, "
+          f"holes={n_holes}, tris={len(tris)} (transom={n_tr})")
 
     # 1. Exact GPU Hydrostatics check vs Olivieri et al. (2001) IIHR Report 421: V=0.554 m^3, S=4.861 m^2
     x_h = np.linspace(-4.0, 4.0, 41, dtype=np.float32)
@@ -2577,7 +2923,7 @@ def test_6_6_dtmb5415_cad(lib: ctypes.CDLL):
     eta0 = np.zeros((41, 21), dtype=np.float32)
     xG0 = np.zeros(3, dtype=np.float64); piv0 = np.zeros(3, dtype=np.float64)
     q_id = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
-    hyd = np.zeros(9, dtype=np.float64)
+    hyd = np.zeros(11, dtype=np.float64)
     rc = lib.hw_surf_unit_clip_hyd(
         len(tris), 41, 21,
         tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
@@ -2592,34 +2938,20 @@ def test_6_6_dtmb5415_cad(lib: ctypes.CDLL):
     assert rc == 0
     V_ref, S_ref = 0.554, 4.861
     v_err_pct = (hyd[6] - V_ref) / V_ref * 100.0
-    print(f"  DTMB 5415 Hydrostatics: V={hyd[6]:.4f} m^3 (IIHR ref {V_ref:.3f}, err={v_err_pct:+.2f}%), "
-          f"S={hyd[7]:.4f} m^2 (IIHR ref {S_ref:.3f}, err={(hyd[7]-S_ref)/S_ref*100:+.2f}%), "
-          f"Fx_calm={hyd[0]:.2e} N")
-    assert abs(v_err_pct) < 2.0 and abs(hyd[0]) < 1e-2, f"DTMB 5415 hydrostatics check failed: V_err={v_err_pct:.2f}%, Fx={hyd[0]:.2e}"
+    LCB = float(-hyd[4] / max(hyd[2], 1e-12))
+    print(f"  Hydrostatics: V={hyd[6]:.4f} m^3 (IIHR {V_ref:.3f}, err={v_err_pct:+.2f}%), "
+          f"S={hyd[7]:.4f} m^2 (IIHR {S_ref:.3f}), A_tr={hyd[9]*1e4:.1f} cm^2, T_tr={hyd[10]*1e3:.1f} mm, Fx_calm={hyd[0]:.2e}")
+    assert abs(v_err_pct) < 2.0 and abs(hyd[0]) < 1e-2 and hyd[9] > 5e-3 and hyd[10] > 0.05
 
-    # 2. Bake two-level SDF brick for DTMB 5415 & run steady wave drag at Fn = 0.28 and 0.41!
+    # 2. Bake two-level SDF brick & run active-set Anderson with separated + Doctors dry-transom BC
     t_b0 = time.perf_counter()
     brick = bake_two_level_brick(hull, h=0.025, coarse_factor=4)
     print(f"  Baked DTMB 5415 two-level SDF brick in {time.perf_counter() - t_b0:.1f}s")
 
-    # Face-aligned y grid & refined vertical draft resolution
-    dx = 0.02 * Lpp
-    x = stretched_nodes(-2.2 * Lpp, 1.3 * Lpp, dx, core=(-1.3 * Lpp, 0.65 * Lpp), ratio=1.08)
-    dy = 0.016 * Lpp
-    nh = int(round(0.25 * Lpp / dy))
-    yc = (np.arange(-nh, nh) + 0.5) * dy
-    l_y, c_y, st_y = [], float(yc[0]), dy * 1.08
-    while c_y - st_y > -1.2 * Lpp + 0.5 * st_y:
-        c_y -= st_y; l_y.append(c_y); st_y *= 1.08
-    l_y.append(-1.2 * Lpp); l_y.reverse()
-    r_y, c_y, st_y = [], float(yc[-1]), dy * 1.08
-    while c_y + st_y < 1.2 * Lpp - 0.5 * st_y:
-        c_y += st_y; r_y.append(c_y); st_y *= 1.08
-    r_y.append(1.2 * Lpp)
-    y = np.concatenate([l_y, yc, r_y])
-    h_d = 0.35 * Lpp
-    sig = sigma_nodes_stretched(21, 1.08)
-    nu_sp = relaxation_coeff(x, y, nu_max=4.0, xmin=0.6 * Lpp, xmax=0.5 * Lpp, ymin=0.45 * Lpp, ymax=0.45 * Lpp)
+    x, y, sig, h_d, nu_sp = build_scaled_isotropic_grid(Lpp, delta_over_L=0.02)
+    A_wp, _, I_L = compute_waterplane_props(xs_hw, zs, hb_hw)
+    mass = RHO * float(hyd[6])
+    print(f"  Isotropic scaled grid: {len(x)}x{len(y)}x{len(sig)} ({len(x)*len(y)*len(sig)//1000}k nodes)")
 
     # Olivieri et al. (2001) EFD Ct*1e3 (4.23 at Fn=0.28, 6.48 at Fn=0.41) & ITTC-57 Cf*1e3
     nu_water = 1.004e-6
@@ -2628,30 +2960,200 @@ def test_6_6_dtmb5415_cad(lib: ctypes.CDLL):
         Re = U * Lpp / nu_water
         cf_ittc = 0.075 / (math.log10(Re) - 2.0) ** 2 * 1e3
         cr_efd = ct_efd - cf_ittc
-
-        sol = MetalSurfaceSteadySolver(
-            lib, x, y, sig, h_d, nu_sp, brick, tris, U=U, use_surface_forces=True,
-        )
-        t0 = time.perf_counter()
-        res = solve_steady_anderson(sol, free_heave_pitch=False, maxiter=35, mixing=0.5, tol=2e-5, rtol=3e-3)
-        dt_s = time.perf_counter() - t0
         q_dyn = 0.5 * RHO * U * U * S_ref
+
+        sol_w = MetalSurfaceSteadySolver(lib, x, y, sig, h_d, nu_sp, brick, tris, U=U, use_surface_forces=True)
+        res_w = solve_steady_active_set_anderson(sol_w, free_heave_pitch=False, transom_mode="wet", maxiter_inner=35, mixing=0.5)
+        cw_wet = (-sol_w.last_surf_forces[0] / q_dyn) * 1e3
+        sol_w.close()
+
+        sol = MetalSurfaceSteadySolver(lib, x, y, sig, h_d, nu_sp, brick, tris, U=U, use_surface_forces=True)
+        res = solve_steady_active_set_anderson(sol, free_heave_pitch=False, transom_mode="auto", maxiter_inner=35, mixing=0.5)
         cw_cut = (-sol.last_cut_forces[0] / q_dyn) * 1e3
-        cw_srf = (-sol.last_surf_forces[0] / q_dyn) * 1e3
+        cw_auto = (-sol.last_surf_forces[0] / q_dyn) * 1e3
         n_wet, n_ok = int(sol.last_wls_stats[0]), int(sol.last_wls_stats[1])
         sol.close()
-        print(f"  DTMB 5415 Fn={fn:.2f}: EFD Cr~{cr_efd:.2f} (Ct={ct_efd:.2f}, Cf={cf_ittc:.2f}) | "
-              f"Cut-Cell Cw={cw_cut:.3f} | Surf+WLS Cw={cw_srf:.3f} (wet-transom inviscid) | "
-              f"rms={res['rms0']:.2e}->{res['rms']:.2e} WLS={n_ok}/{n_wet} ({dt_s:.1f}s)")
+
+        sol_f = MetalSurfaceSteadySolver(
+            lib, x, y, sig, h_d, nu_sp, brick, tris, U=U,
+            xG0=(LCB, 0.0, 0.0), pivot=(LCB, 0.0, 0.0), use_surface_forces=True,
+        )
+        res_f = solve_steady_active_set_anderson(
+            sol_f, free_heave_pitch=True, mass=mass, A_wp=A_wp, I_L=I_L,
+            transom_mode="auto", maxiter_inner=35, mixing=0.5,
+        )
+        cw_free = (-sol_f.last_surf_forces[0] / q_dyn) * 1e3
+        sol_f.close()
+
+        print(f"  Fn={fn:.2f} (EFD Cr~{cr_efd:.2f}, dry={res['dry_frac']:.2f}): "
+              f"CC={cw_cut:+.3f} | SW_wet={cw_wet:+.3f} -> SW_auto={cw_auto:+.3f} (free={cw_free:+.3f}, z={res_f['z']*1e2:+.2f}cm, th={math.degrees(res_f['pitch']):+.2f}deg) | "
+              f"conv={res['converged']} rms={res['rms0']:.2e}->{res['rms']:.2e} WLS={n_ok}/{n_wet} ({res['wall_s']:.1f}s)")
+        assert res["converged"] and res["rms"] < 3e-5, f"DTMB 5415 Fn={fn} active-set failed to converge: {res['rms']:.2e}"
         assert n_wet > 0 and n_ok == n_wet, f"DTMB 5415 WLS failure: {n_ok}/{n_wet}"
+        assert 0.5 * cr_efd < cw_auto < 1.3 * cr_efd, f"DTMB 5415 Fn={fn} Cw={cw_auto:.3f} out of physical range vs Cr={cr_efd:.2f}"
     print("  -> Test 6.6 PASSED")
+
+
+def test_6_7_npl4b_transom(lib: ctypes.CDLL):
+    print("\n=== Test 6.7: Southampton NPL 4b Transom-Stern Hull (Molland 1994, L=1.60m, Built-in Offsets) ===")
+    import json
+    import bake_reference_bricks as brb
+    from hull_sdf_baker import OffsetHull, bake_two_level_brick
+
+    with open(os.path.join(ROOT, "validation", "literature", "literature_validation.json"), encoding="utf-8") as f:
+        cr_tbl = {p["Fn"]: p["mono"] for p in json.load(f)["npl_4b_molland_1994"]["cr_e3_table"]}
+
+    hull_ref, info = brb.hull_npl4b()
+    L = info["L_m"]
+    xs = np.asarray(hull_ref.xs, dtype=np.float64)
+    zs = np.asarray(hull_ref.zs, dtype=np.float64)
+    hb = np.asarray(hull_ref.hb, dtype=np.float64)
+    x_mid = 0.5 * (xs[0] + xs[-1])
+    xs_hw = (x_mid - xs)[::-1].copy()
+    hb_hw = hb[::-1, :].copy()
+    hull = OffsetHull(xs_hw, zs, hb_hw)
+    tris = make_offset_hull_tris(xs_hw, zs, hb_hw, stride_x=1, stride_z=1)
+    n_tr = int(np.sum(tris[:, 12].view(np.int32) == 2))
+    brick = bake_two_level_brick(hull, h=0.005, coarse_factor=2)
+    x, y, sig, h_d, nu_sp = build_scaled_isotropic_grid(L, delta_over_L=0.02)
+
+    sol0 = MetalSurfaceSteadySolver(lib, x, y, sig, h_d, nu_sp, brick, tris, U=1.0, use_surface_forces=True)
+    z0 = np.zeros(sol0.NF)
+    sol0.eval_and_precond(z0, z0, do_forces=True, do_precond=False)
+    V0, S0, Atr0, Ttr0 = float(sol0.last_hyd[6]), float(sol0.last_hyd[7]), float(sol0.last_hyd[9]), float(sol0.last_hyd[10])
+    sol0.close()
+    v_err_pct = (V0 - info["volume_ref_m3"]) / info["volume_ref_m3"] * 100.0
+    print(f"  NPL 4b: tris={len(tris)} (transom={n_tr}), V={V0:.5f} m^3 (ref {info['volume_ref_m3']:.5f}, err={v_err_pct:+.2f}%), "
+          f"S0={S0:.4f} m^2, A_tr={Atr0*1e4:.2f} cm^2, T_tr={Ttr0*1e3:.1f} mm")
+    assert abs(v_err_pct) < 1.0 and Atr0 > 3e-3 and Ttr0 > 0.03
+
+    print(f"  {'Fn':>4s} {'Fr_T':>4s} {'dry':>4s} {'EFD_Cr':>6s} | {'CC_Cw':>6s} {'SW_wet':>7s} {'SW_auto':>7s} | {'conv':>5s} {'it':>3s} {'rms':>8s} {'WLS':>9s}")
+    cws_auto = []
+    for fn in (0.25, 0.30, 0.35, 0.40, 0.45):
+        U = fn * math.sqrt(GRAV * L)
+        fr_t = U / math.sqrt(GRAV * Ttr0)
+        q_dyn = 0.5 * RHO * U * U * S0
+
+        sol_w = MetalSurfaceSteadySolver(lib, x, y, sig, h_d, nu_sp, brick, tris, U=U, use_surface_forces=True)
+        solve_steady_active_set_anderson(sol_w, free_heave_pitch=False, transom_mode="wet", maxiter_inner=35)
+        cw_wet = (-sol_w.last_surf_forces[0] / q_dyn) * 1e3
+        sol_w.close()
+
+        sol = MetalSurfaceSteadySolver(lib, x, y, sig, h_d, nu_sp, brick, tris, U=U, use_surface_forces=True)
+        res = solve_steady_active_set_anderson(sol, free_heave_pitch=False, transom_mode="auto", maxiter_inner=35)
+        cw_cc = (-sol.last_cut_forces[0] / q_dyn) * 1e3
+        cw_auto = (-sol.last_surf_forces[0] / q_dyn) * 1e3
+        n_wet, n_ok = int(sol.last_wls_stats[0]), int(sol.last_wls_stats[1])
+        sol.close()
+        cws_auto.append(cw_auto)
+
+        print(f"  {fn:4.2f} {fr_t:4.2f} {res['dry_frac']:4.2f} {cr_tbl[fn]:6.2f} | {cw_cc:+6.2f} {cw_wet:+7.2f} {cw_auto:+7.2f} | "
+              f"{str(res['converged']):>5s} {res['iters']:3d} {res['rms']:8.2e} {n_ok:4d}/{n_wet:<4d}")
+        assert res["converged"] and res["rms"] < 3e-5, f"NPL 4b Fn={fn} did not converge: {res['rms']:.2e}"
+        assert cw_wet < 0.0 and cw_auto > 0.5, f"Expected transom BC to eliminate thrust at Fn={fn}: wet={cw_wet:.2f}, auto={cw_auto:.2f}"
+        assert n_wet > 0 and n_ok >= 0.98 * n_wet
+    # Verify monotonic wave-drag rise from Fn=0.25 to Fn=0.40
+    assert cws_auto[0] < cws_auto[1] < cws_auto[2] < cws_auto[3], f"Expected monotonic rise Fn=0.25..0.40: {cws_auto[:4]}"
+    print("  -> Test 6.7 PASSED")
+
+
+def test_6_8_kcs_cad(lib: ctypes.CDLL, full: bool = False):
+    print("\n=== Test 6.8: KCS Tokyo 2015 Real CAD Hull (Lpp=7.2786m, Bulbous Bow + Cruiser Stern) ===")
+    import json
+    import bake_cad_bricks as bcb
+    from hull_sdf_baker import OffsetHull, bake_two_level_brick
+
+    with open(os.path.join(ROOT, "validation", "literature", "literature_validation.json"), encoding="utf-8") as f:
+        kcs_lit = json.load(f)["cad_hull_benchmarks"]["kcs_tokyo_2015"]
+    pts_all = [p for p in kcs_lit["points"] if p["Fn"] >= 0.19]
+    pts = pts_all if full else [p for p in pts_all if p["Fn"] in (0.227, 0.260, 0.282)]
+
+    spec = bcb.HULLS["kcs"]
+    cad_path, _ = bcb.fetch_cad("kcs", spec)
+    T_body = bcb.to_body_frame(bcb.tessellate(cad_path, spec["sew_tol"], spec["deflection"]), spec)
+    h_tbl = 0.020
+    x_lo, x_hi = float(T_body[..., 0].min()), float(T_body[..., 0].max())
+    z_lo, z_hi = float(T_body[..., 2].min()), float(T_body[..., 2].max())
+    xs = np.linspace(x_lo, x_hi, max(16, int(round((x_hi - x_lo) / h_tbl))) + 1)
+    zs = np.linspace(z_lo, z_hi, max(16, int(round((z_hi - z_lo) / h_tbl))) + 1)
+    hb, n_holes = bcb.fill_holes(bcb.sample_half_breadth(T_body, xs, zs))
+    Lpp = spec["ref"]["lpp_m"]
+    x_mid = 0.5 * (xs[0] + xs[-1])
+    xs_hw = (x_mid - xs)[::-1].copy()
+    hb_hw = hb[::-1, :].copy()
+    hull = OffsetHull(xs_hw, zs, hb_hw)
+    # KCS has a cruiser stern with a vertical flat transom (n_x = -1) above calm water; tighten
+    # transom_nx_thresh to -0.85 so only the true flat transom is tagged (excluding sloped sternpost faces).
+    tris = make_offset_hull_tris(xs_hw, zs, hb_hw, stride_x=4, stride_z=2, tag_transom=True, transom_nx_thresh=-0.85)
+    brick = bake_two_level_brick(hull, h=0.030, coarse_factor=4)
+    A_wp, _, I_L = compute_waterplane_props(xs_hw, zs, hb_hw)
+
+    # Free heave + pitch sinkage/trim on 0.02*Lpp grid across speeds
+    x_c, y_c, sig_c, h_c, nu_c = build_scaled_isotropic_grid(Lpp, delta_over_L=0.02)
+    sol0 = MetalSurfaceSteadySolver(lib, x_c, y_c, sig_c, h_c, nu_c, brick, tris, U=1.0, use_surface_forces=True)
+    z0 = np.zeros(sol0.NF)
+    sol0.eval_and_precond(z0, z0, do_forces=True, do_precond=False)
+    V0, S0 = float(sol0.last_hyd[6]), float(sol0.last_hyd[7])
+    LCB = float(-sol0.last_hyd[4] / max(sol0.last_hyd[2], 1e-12))
+    sol0.close()
+    mass = RHO * V0
+    V_ref, S_ref = kcs_lit["volume_m3"], kcs_lit["wetted_surface_m2"]
+    print(f"  KCS Hydrostatics: V={V0:.4f} m^3 (T2015 {V_ref:.4f}, err={(V0-V_ref)/V_ref*100:+.2f}%), "
+          f"S={S0:.4f} m^2 (T2015 {S_ref:.4f}), holes={n_holes}, tris={len(tris)}")
+    assert abs(V0 - V_ref) / V_ref < 0.05
+
+    print("  Free heave + pitch sinkage & trim (0.02*Lpp grid, HullWave +pitch = bow-down, T2015 -trim = bow-down):")
+    sinkages = []
+    for row in pts:
+        fn = row["Fn"]
+        U = fn * math.sqrt(GRAV * Lpp)
+        sol_f = MetalSurfaceSteadySolver(
+            lib, x_c, y_c, sig_c, h_c, nu_c, brick, tris, U=U,
+            xG0=(LCB, 0.0, 0.0), pivot=(LCB, 0.0, 0.0), use_surface_forces=True,
+        )
+        res_f = solve_steady_active_set_anderson(
+            sol_f, free_heave_pitch=True, mass=mass, A_wp=A_wp, I_L=I_L,
+            transom_mode="auto", maxiter_inner=35, mixing=0.5,
+        )
+        sol_f.close()
+        z_cm = res_f["z"] * 1e2
+        trim_bow_up = -math.degrees(res_f["pitch"])
+        sinkages.append(z_cm)
+        print(f"    Fn={fn:.3f}: sinkage={z_cm:+.2f} cm (EFD {row['sinkage_cm']:+.2f} cm), "
+              f"trim={trim_bow_up:+.3f} deg (EFD {row['trim_deg']:+.3f} deg) | conv={res_f['converged']} rms={res_f['rms']:.2e}")
+        assert res_f["converged"] and z_cm < 0.0 and trim_bow_up < 0.0
+    assert sinkages[0] > sinkages[-1], f"Expected deeper squat at higher speed: {sinkages}"
+
+    # Fine-grid (0.01*Lpp, 905k nodes) wave resistance check at design (0.260) and hump (0.282) speeds
+    x_f, y_f, sig_f, h_f, nu_f = build_scaled_isotropic_grid(Lpp, delta_over_L=0.01)
+    print(f"  Fine-grid wave resistance ({len(x_f)}x{len(y_f)}x{len(sig_f)} = {len(x_f)*len(y_f)*len(sig_f)//1000}k nodes, 0.01*Lpp):")
+    nu_water = 1.004e-6
+    cws_fine = {}
+    for row in [p for p in pts_all if p["Fn"] in (0.260, 0.282)]:
+        fn = row["Fn"]
+        U = fn * math.sqrt(GRAV * Lpp)
+        Re = U * Lpp / nu_water
+        cr_efd = row["Ct_efd_e3"] - 0.075 / (math.log10(Re) - 2.0) ** 2 * 1e3
+        q_dyn = 0.5 * RHO * U * U * S_ref
+        sol = MetalSurfaceSteadySolver(lib, x_f, y_f, sig_f, h_f, nu_f, brick, tris, U=U, use_surface_forces=True)
+        res = solve_steady_active_set_anderson(sol, free_heave_pitch=False, transom_mode="auto", maxiter_inner=35, mixing=0.5)
+        cw_cc = (-sol.last_cut_forces[0] / q_dyn) * 1e3
+        cw_sw = (-sol.last_surf_forces[0] / q_dyn) * 1e3
+        n_wet, n_ok = int(sol.last_wls_stats[0]), int(sol.last_wls_stats[1])
+        sol.close()
+        cws_fine[fn] = cw_sw
+        print(f"    Fn={fn:.3f} (EFD Cr~{cr_efd:.2f}): CC={cw_cc:+.3f} | SW={cw_sw:+.3f} | "
+              f"conv={res['converged']} rms={res['rms']:.2e} WLS={n_ok}/{n_wet} ({res['wall_s']:.1f}s)")
+        assert res["converged"] and n_wet > 0 and n_ok == n_wet and cw_sw > 0.0
+    assert cws_fine[0.282] > cws_fine[0.260] + 0.4, f"Expected steep hump rise 0.260->0.282: {cws_fine}"
+    print("  -> Test 6.8 PASSED")
 
 
 def main():
     ap = argparse.ArgumentParser(description="Milestone 6 Surface Quadrature + Harmonic WLS Validation")
-    ap.add_argument("--full", action="store_true", help="Run all 6 Kajitani speeds + 3 Wigley IV RAO wavelengths")
-    ap.add_argument("--cad", action="store_true", help="Run DTMB 5415 real CAD benchmark (requires cached IGES + DRAWEXE)")
-    ap.add_argument("--tests", default="1,2,3,4,5", help="Comma-separated test numbers to run (e.g. 4,5,6)")
+    ap.add_argument("--full", action="store_true", help="Run all 6 Kajitani speeds + 3 Wigley IV RAO wavelengths + all KCS speeds")
+    ap.add_argument("--cad", action="store_true", help="Run DTMB 5415 & KCS real CAD benchmarks (requires cached IGES + DRAWEXE)")
+    ap.add_argument("--tests", default="1,2,3,4,5,7", help="Comma-separated test numbers to run (e.g. 1,4,6,7,8)")
     ap.add_argument("--build-dir", default="/tmp/hw_surface_metal_build")
     args = ap.parse_args()
 
@@ -2671,6 +3173,10 @@ def main():
         test_6_5_wigley_iv_seakeeping_raos(lib, full=args.full)
     if args.cad or "6" in sel:
         test_6_6_dtmb5415_cad(lib)
+    if "7" in sel:
+        test_6_7_npl4b_transom(lib)
+    if args.cad or "8" in sel:
+        test_6_8_kcs_cad(lib, full=args.full)
     print("\nALL MILESTONE 6 SURFACE + WLS VALIDATION TESTS PASSED!")
 
 
