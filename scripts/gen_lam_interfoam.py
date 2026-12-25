@@ -1745,6 +1745,107 @@ def oracle_if4_sdf_prgh_poisson(grid, dims, cfg):
     return out
 
 
+def oracle_if4_sdf_prgh_poisson_pcg(grid, dims, cfg):
+    """
+    64-bit direct linear-solve reference oracle for SDF cut-cell `if4_sdf_prgh_poisson_pcg`:
+    exact SPD variable-density cut-cell operator with Jacobi fixed-point sponge Robin penalty,
+    exclusion of isolated zero-open cells (`b_face_sum <= 1e-12`), and automatic reference pinning
+    on pure-Neumann closed tanks.
+    """
+    _, dx, _, _, omega_j, beta_hb = cfg
+    nx, ny, nz = dims
+    n = nx * ny * nz
+    omega_eff = max((1.0 + beta_hb) * omega_j, 0.1)
+    eps_reg = 1.0e-12
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
+
+    active = [0.0] * n
+    b_face_sum = [0.0] * n
+    diag_extra = [0.0] * n
+    total_ext = 0.0
+    face_b = [[(0.0, 0.0)] * 3 for _ in range(n)]
+
+    for idx, c in enumerate(grid):
+        rho_c = rho_of(c[0])
+        bc, phi = c[3], c[4]
+        b_sum = 0.0
+        for ax in range(3):
+            cm, cp = nbr_m[ax][idx], nbr_p[ax][idx]
+            op_m = sdf_face_open_p_py(cm, c, dx, ax)
+            op_p = sdf_face_open_p_py(c, cp, dx, ax)
+            bm = (2.0 / (rho_c + rho_of(cm[0]))) * op_m if op_m > 0.0 else 0.0
+            bp = (2.0 / (rho_c + rho_of(cp[0]))) * op_p if op_p > 0.0 else 0.0
+            face_b[idx][ax] = (bm, bp)
+            b_sum += bm + bp
+        b_face_sum[idx] = b_sum
+        ac = 1.0 if (is_fluid_of(bc) > 0.5 and phi > -0.45 * dx and b_sum > 1.0e-12) else 0.0
+        active[idx] = ac
+        if ac > 0.5:
+            w = 0.5 * sponge_of(bc)
+            diag_extra[idx] = (w / ((1.0 - w) * omega_eff)) * (b_sum + eps_reg)
+
+    for idx in range(n):
+        if active[idx] > 0.5:
+            ext_i = diag_extra[idx]
+            for ax in range(3):
+                bm, bp = face_b[idx][ax]
+                ix = idx // (ny * nz)
+                rem = idx % (ny * nz)
+                iy = rem // nz
+                iz = rem % nz
+                d = axes[ax]
+                jm = (((ix - d[0]) % nx) * ny + ((iy - d[1]) % ny)) * nz + ((iz - d[2]) % nz)
+                jp = (((ix + d[0]) % nx) * ny + ((iy + d[1]) % ny)) * nz + ((iz + d[2]) % nz)
+                ext_i += bm * (1.0 - active[jm]) + bp * (1.0 - active[jp])
+            total_ext += ext_i
+
+    is_closed = total_ext <= 1e-12
+    pin_idx = n
+    if is_closed:
+        max_b = max((b_face_sum[i] for i in range(n) if active[i] > 0.5), default=0.0)
+        thresh_b = 0.5 * max_b
+        for i in range(n):
+            if active[i] > 0.5 and b_face_sum[i] >= thresh_b and b_face_sum[i] > 0.0:
+                pin_idx = i
+                break
+    active_eff = [0.0 if (is_closed and i == pin_idx) else active[i] for i in range(n)]
+    n_act = max(sum(active), 1.0)
+    rhs_raw = [-grid[i][11] * active[i] for i in range(n)]
+    rhs_mean = sum(rhs_raw) / n_act
+
+    A = np.zeros((n, n), dtype=np.float64)
+    b = np.zeros(n, dtype=np.float64)
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                idx = (ix * ny + iy) * nz + iz
+                ae = active_eff[idx]
+                if ae < 0.5:
+                    A[idx, idx] = 1.0
+                    b[idx] = 0.0
+                    continue
+                A[idx, idx] = b_face_sum[idx] + eps_reg + diag_extra[idx]
+                for ax, d in enumerate(axes):
+                    bm, bp = face_b[idx][ax]
+                    jm = (((ix - d[0]) % nx) * ny + ((iy - d[1]) % ny)) * nz + ((iz - d[2]) % nz)
+                    jp = (((ix + d[0]) % nx) * ny + ((iy + d[1]) % ny)) * nz + ((iz + d[2]) % nz)
+                    if active_eff[jm] > 0.5 and bm > 0.0:
+                        A[idx, jm] -= bm
+                    if active_eff[jp] > 0.5 and bp > 0.0:
+                        A[idx, jp] -= bp
+                b[idx] = (rhs_raw[idx] - (rhs_mean if is_closed else 0.0)) * ae
+    p_sol = np.linalg.solve(A, b)
+    rel = float(np.linalg.norm(b - A @ p_sol) / max(np.linalg.norm(b), 1.0))
+    assert rel < 1e-12, f"if4_sdf_prgh_poisson_pcg oracle residual {rel}"
+    out = []
+    for idx, c in enumerate(grid):
+        p_next = float(p_sol[idx]) * active_eff[idx]
+        out.append((c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], p_next, c[9], c[11], *c[12:15]))
+    return out
+
+
 def oracle_if5_sdf_vel_correct(grid, dims, cfg):
     dt, dx, u_inf, _, _, _ = cfg
     u_cap = 0.5 * dx / max(dt, 1e-12)
@@ -2304,6 +2405,30 @@ def generate_problems():
     s2_grid, s2_dims, s2_cfg = make_sdf_fixture_grid(404, towing=True)
     s2_cfg = (0.012, s2_cfg[1], s2_cfg[2], 0.65, s2_cfg[4], s2_cfg[5])
 
+    # SDF MG-PCG fixtures: closed tank (s1_rhs), wave-sponge towing tank (s2_rhs), and open-atmosphere + isolated zero-open cut-cell (s3_rhs)
+    s1_rhs = oracle_if3_sdf_prgh_rhs_init(s1_raw, s1_dims, s1_cfg)
+    s2_rhs = oracle_if3_sdf_prgh_rhs_init(s2_grid, s2_dims, s2_cfg)
+    s3_raw, s3_dims, s3_cfg = make_sdf_fixture_grid(606, towing=True)
+    s3_cfg = (0.012, s3_cfg[1], 0.0, 1.0, s3_cfg[4], s3_cfg[5])
+    # Seal all 6 faces of one interior fluid cell to test isolated zero-open cut-cell exclusion
+    s3_mod = [list(c) for c in s3_raw]
+    iso_ix, iso_iy, iso_iz = 2, 2, 1
+    snx, sny, snz = s3_dims
+    iso_idx = (iso_ix * sny + iso_iy) * snz + iso_iz
+    s3_mod[iso_idx][12:15] = [0.0, 0.0, 0.0]
+    s3_mod[((iso_ix - 1) * sny + iso_iy) * snz + iso_iz][12] = 0.0
+    s3_mod[(iso_ix * sny + (iso_iy - 1)) * snz + iso_iz][13] = 0.0
+    s3_mod[(iso_ix * sny + iso_iy) * snz + (iso_iz - 1)][14] = 0.0
+    s3_rhs = oracle_if3_sdf_prgh_rhs_init([tuple(c) for c in s3_mod], s3_dims, s3_cfg)
+
+    # Sanity check: converged SDF Jacobi (`if4_sdf_prgh_poisson`, 1e-9 denom reg) matches `if4_sdf_prgh_poisson_pcg` (1e-12 epsReg) on ALL cells!
+    s2_jac = s2_rhs
+    for _ in range(2500):
+        s2_jac = oracle_if4_sdf_prgh_poisson(s2_jac, s2_dims, s2_cfg)
+    s2_pcg = oracle_if4_sdf_prgh_poisson_pcg(s2_rhs, s2_dims, s2_cfg)
+    sp_sdf_diff = max(abs(a[9] - b[9]) for a, b in zip(s2_jac, s2_pcg)) / max(max(abs(c[9]) for c in s2_pcg), 1.0)
+    assert sp_sdf_diff < 2e-6, f"if4_sdf sponge Jacobi-vs-PCG fixed-point mismatch: {sp_sdf_diff:.3e}"
+
     s1_lim = oracle_if1a_sdf_cicsam_limiters(s1_grid, s1_dims, s1_cfg)
     s2_lim = oracle_if1a_sdf_cicsam_limiters(s2_grid, s2_dims, s2_cfg)
 
@@ -2418,6 +2543,15 @@ def generate_problems():
             "tol": 5e-6,
             "g3_budget": "F32 833:1 cut-cell density-weighted Jacobi Poisson division (~2e-6 rel vs 64-bit C99 oracle)",
             "tests": make_sdf_tc(oracle_if4_sdf_prgh_poisson),
+        },
+        {
+            "id": "if4_sdf_prgh_poisson_pcg",
+            "title": "SDF Cut-Cell Variable-Density (833:1) MG-Preconditioned Solver.pcg p_rgh Pressure Projection",
+            "effect": "( SdfGrid Dims Cfg -- SdfGrid )",
+            "description": "Solves the strictly SPD cut-cell variable-density p_rgh elliptic system (with exact fixed-point sponge penalty, zero-open cell exclusion, and automatic closed-tank reference pinning) to V1 residual <= 1e-6 via 4-level Exact-Galerkin geometric multigrid V-cycle preconditioned Solver.pcg.",
+            "tol": 2e-4,
+            "g3_budget": "F32 833:1 cut-cell air-water MG-PCG iterative solve to 5e-7 relative residual vs 64-bit direct LU oracle across closed-tank, sponge, and open-atmosphere/isolated-cell domains (kappa * 5e-7 solution error)",
+            "tests": make_sdf_tc(oracle_if4_sdf_prgh_poisson_pcg, grids=[(s1_rhs, s1_dims, s1_cfg), (s2_rhs, s2_dims, s2_cfg), (s3_rhs, s3_dims, s3_cfg)]),
         },
         {
             "id": "if5_sdf_vel_correct",

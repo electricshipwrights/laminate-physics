@@ -2319,6 +2319,88 @@ kernel def if4_sdf_prgh_poisson[N](
   grid.view.zip(nbr6).map { (c, n6) => if4SdfPrghPoissonCell(c, n6, cfg) }.toBuf
 }
 
+// Unified 4-level Exact-Galerkin MG-preconditioned `Solver.pcg` pressure projection for SDF cut-cell `lam_interfoam`.
+// Solves the exact same 833:1 variable-density cut-cell `p_rgh` elliptic equation as `if4_sdf_prgh_poisson`
+// (folding the exact Jacobi fixed-point sponge Robin penalty into the SPD operator, excluding isolated zero-open
+// cells so `invDiag` never blows up, and automatically pinning a reference fluid cell on pure-Neumann closed
+// tanks) to V1 tolerance (`tol = 5e-7`, `maxIt = 150`).
+kernel def if4_sdf_prgh_poisson_pcg[N](
+  grid: Buf[IfSdfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): Buf[IfSdfCell, N] = {
+  val dx = cfg._1.im
+  val negCut = -0.45 * dx
+  val omegaEff: F32 = ((1.0 + cfg._2._2.im) * cfg._2._2.re).max(0.1)
+  val nbr6 = pullNbr6(grid.view, dims)
+  val epsReg: F32 = 1.0e-12
+  val dPin: F32 = 1.0
+  val (active, betaX, betaY, betaZ, diagExtra) = grid.view.zip(nbr6).map { (c, n6) =>
+    val ((xm, xp), ((ym, yp), (zm, zp))) = n6
+    val bc = c._1._1._2.im
+    val rhoC = rhoOf(c._1._1._1.re)
+    val actPC = sdfActP(c, negCut)
+    val openC = c._2._2._2
+    val opXm = actPC * sdfActP(xm, negCut) * xm._2._2._2.x
+    val opXp = actPC * sdfActP(xp, negCut) * openC.x
+    val opYm = actPC * sdfActP(ym, negCut) * ym._2._2._2.y
+    val opYp = actPC * sdfActP(yp, negCut) * openC.y
+    val opZm = actPC * sdfActP(zm, negCut) * zm._2._2._2.z
+    val opZp = actPC * sdfActP(zp, negCut) * openC.z
+    val bx = Complex(
+      select(opXm > 0.0, invRhoAvg(rhoC, rhoOf(xm._1._1._1.re)) * opXm, 0.0),
+      select(opXp > 0.0, invRhoAvg(rhoC, rhoOf(xp._1._1._1.re)) * opXp, 0.0),
+    )
+    val by = Complex(
+      select(opYm > 0.0, invRhoAvg(rhoC, rhoOf(ym._1._1._1.re)) * opYm, 0.0),
+      select(opYp > 0.0, invRhoAvg(rhoC, rhoOf(yp._1._1._1.re)) * opYp, 0.0),
+    )
+    val bz = Complex(
+      select(opZm > 0.0, invRhoAvg(rhoC, rhoOf(zm._1._1._1.re)) * opZm, 0.0),
+      select(opZp > 0.0, invRhoAvg(rhoC, rhoOf(zp._1._1._1.re)) * opZp, 0.0),
+    )
+    val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
+    val ac: F32 = select(sdfActVof(c, negCut) > 0.5 && bFaceSum > 1.0e-12, 1.0, 0.0)
+    val w = 0.5 * spongeOf(bc)
+    val bTot = bFaceSum + epsReg
+    val dEx = ac * (w / ((1.0 - w) * omegaEff)) * bTot
+    (ac, bx, by, bz, dEx)
+  }.unzipToBuf
+  val beta: CutFace3[F32, N] = (betaX, betaY, betaZ)
+  val (activeEff, (isClosed, pinIdx)) = cutPinClosedDomainPeriodic(active, beta, diagExtra, dims)
+  val mgL0 = cutMgBuildLevel0Periodic(activeEff, beta, diagExtra, dims, epsReg, dPin)
+  val mgL1 = cutMgCoarsen(mgL0)
+  val mgL2 = cutMgCoarsen(mgL1)
+  val mgL3 = cutMgCoarsen(mgL2)
+  val (rhsVec, p0) = if (isClosed > 0.5) {
+    val zeroF: F32 = 0.0
+    val zeroV = Vec3(zeroF, zeroF, zeroF)
+    val stats = (0 until N).map { i =>
+      val ac = active(i)
+      val c = grid(i)
+      Vec3(ac, -c._2._2._1.z * ac, select(i == pinIdx, c._2._2._1.x, zeroF))
+    }.fold(zeroV) { (a, b) => a + b }
+    val rhsMean = stats.y / stats.x.max(1.0)
+    val pPin = stats.z
+    grid.view.zip(activeEff.view).map { (c, ae) =>
+      ((-c._2._2._1.z - rhsMean) * ae, (c._2._2._1.x - pPin) * ae)
+    }.unzipToBuf
+  } else {
+    grid.view.zip(activeEff.view).map { (c, ae) =>
+      (-c._2._2._1.z * ae, c._2._2._1.x * ae)
+    }.unzipToBuf
+  }
+  val pSolved = Solver.pcg(rhsVec, p0, 5.0e-7d, 150)(
+    operator = { v => cutMgApplyLevel0Periodic(mgL0, v) },
+    precond = { r => cutMgVcycle4(mgL0, mgL1, mgL2, mgL3, r, 1) },
+  )
+  grid.view.zip(pSolved.view).zip(activeEff.view).map { (cp, ae) =>
+    val (c, pSol) = cp
+    val pNext = pSol * ae
+    (c._1, (c._2._1, (Vec3(pNext, c._2._2._1.x, c._2._2._1.z), c._2._2._2)))
+  }.toBuf
+}
+
 kernel def if5_sdf_vel_correct[N](
   grid: Buf[IfSdfCell, N],
   dims: (I32, I32, I32),
