@@ -3,7 +3,7 @@
 
 This does not run any solver. It reads the result JSONs written by:
   run_vof_convergence.py, run_les_taylor_green.py, run_interfoam_les_validation.py,
-  run_seakeeping_waves.py, run_seakeeping_irregular.py
+  run_seakeeping_waves.py, validate_seakeeping_journee.py, run_seakeeping_irregular.py
 
 Usage: python3 scripts/check_validation_targets.py [--root DIR]
 Exit status: 0 if every target is met, 1 if any is missed, 2 if results are missing or unreadable.
@@ -80,6 +80,37 @@ def seakeeping(root, gates):
             yield f"{dof} RAO vs strip theory, lambda/L={r['lambda_over_L']:.2f}", err, "<=", g["strip_theory_rao_rel"]
 
 
+def journee_efd(root, gates):
+    """Score Wigley Model IV deep-water head-wave sweep against Journée (1992, DUT Report 0909) EFD."""
+    g = gates["S1_seakeeping"]
+    deep_path = os.path.join(root, "lam_seakeeping/journee_efd_results.json")
+    rel_path = "lam_seakeeping/journee_efd_results.json" if os.path.isfile(deep_path) else "lam_seakeeping/seakeeping_results.json"
+    d = load(root, rel_path)
+    j = load(REPO, "validation/literature/journee_1992_wigley.json")["models"]["IV"]
+    efd_by_lam = {
+        round(row["lambda_over_L"], 3): row
+        for row in j["table8_motions_added_resistance"]["Fn_0.20"]
+        if row["amplitude_group"] == 2
+    }
+    depth = d.get("grid", {}).get("water_depth_m", 0.0)
+    vol = d.get("vessel", {}).get("hydrostatics", {}).get("volume_m3", 0.0)
+    if depth < 1.5 or abs(vol - j["vol_m3"]) > 0.002:
+        print(
+            f"  [NOTE] Run conditions in {rel_path} differ from Delft tank (depth={depth:.2f}m vs deep, "
+            f"vol={vol:.4f}m^3 vs {j['vol_m3']:.4f}m^3 [a2=0.2])."
+        )
+    for r in d["wigley_head_wave_sweep"]:
+        lam = round(r["lambda_over_L"], 3)
+        if lam < g["strip_theory_min_lambda_over_L"] or lam not in efd_by_lam:
+            continue
+        ref = efd_by_lam[lam]
+        vof = r["vof_cfd"]
+        yield f"heave RAO vs Journée IV EFD, lambda/L={lam:.2f}", rel(vof["heave_rao_probe"], ref["heave_rao"]), "<=", g["wigley_journee_rao_rel"]
+        yield f"pitch RAO vs Journée IV EFD, lambda/L={lam:.2f}", rel(vof["pitch_rao_probe"], ref["pitch_rao_slope"]), "<=", g["wigley_journee_rao_rel"]
+        if ref["added_res_sigma_aw"] >= 1.0:
+            yield f"added res sigma_aw vs Journée IV EFD, lambda/L={lam:.2f}", rel(vof["sigma_aw"], ref["added_res_sigma_aw"]), "<=", g["wigley_journee_added_res_rel"]
+
+
 def irregular(root, gates):
     g = gates["S1_seakeeping"]["irregular_hs_rel"]
     tank = load(root, "lam_seakeeping/irregular_results.json")["wave_only"]
@@ -94,7 +125,7 @@ def main():
     root = ap.parse_args().root
     gates = load(REPO, "validation/baselines.json")["future_phase_gates"]
     met = total = broken = 0
-    for group in (vof, les, interfoam, seakeeping, irregular):
+    for group in (vof, les, interfoam, seakeeping, journee_efd, irregular):
         print(f"\n{group.__name__}")
         try:
             rows = list(group(root, gates))
