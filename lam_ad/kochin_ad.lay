@@ -1,6 +1,6 @@
 // Typed `.lay` half of `hydro.kochin_ad`:
 // Zero-atomic GPU reverse-mode AD from Havelock wave resistance back to all 3D curved-quad
-// mesh vertices, synthesized in memory via `@grad` (`0` lines of manual or checked-in AD code).
+// mesh vertices, combining `@grad` kernels with custom analytical panel/mode adjoints.
 package hydro.kochin_ad
 
 import stdlib.core.*
@@ -49,7 +49,522 @@ def panelMode(
   bp:  KochinBodyPanel,
   ctx: ModePhaseCtx,
 ): ComplexPair[Complex[F64]] = {
-  panelModeEval(bp.coeffs, bp.quad9, ctx.waveK, ctx.trHollow)
+  panelModeOptF64(packBilinPanelF64(bp), ctx.waveK, ctx.trHollow, false)
+}
+
+case class BilinBodyPanel(
+  bp:           KochinBodyPanel,
+  du:           Vec3[F64],
+  dv:           Vec3[F64],
+  dUV:          Vec3[F64],
+  zBounds:      Complex[F64],
+  zBelowMask:   Arr[Bool, 9],
+  flags:        PanelBilinFlags,
+  fastContract: Bool,
+)
+
+// Compact 25-scalar adjoint accumulator (`4` panel coeffs + `12` bilinear position moments
+// `dC00, dC10, dC01, dC11` + `9` weight adjoints `dW`) vs 41 scalars in `KochinBodyPanel`.
+// `dC10`, `dC01`, `dC11` are stored unscaled by `s = grid(8).xi` / `s^2` inside the `P x M` loop
+// and scaled once per panel in `panelPrepBwdQuad`.
+case class PanelAdjAcc(
+  dC4:  QuadSample[F64],
+  dC00: Vec3[F64],
+  dC10: Vec3[F64],
+  dC01: Vec3[F64],
+  dC11: Vec3[F64],
+  dW:   Arr[F64, 9],
+)
+
+def makeZeroAdjAcc(): PanelAdjAcc = {
+  val z3 = Vec3(0.0, 0.0, 0.0)
+  PanelAdjAcc(
+    QuadSample(0.0, 0.0, 0.0, 0.0),
+    z3, z3, z3, z3,
+    Arr(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+  )
+}
+
+def adjRowSamePM(
+  wa:    F64,
+  wb:    F64,
+  wc:    F64,
+  eMid:  Complex[F64],
+  eStep: Complex[F64],
+  eX:    Complex[F64],
+  dSum:  Complex[F64],
+): ((Vec3[F64], Vec3[F64]), (Vec3[F64], Complex[F64])) = {
+  val e02 = cisPairStep(eMid, eStep)
+  val wcy0 = wa * e02.p.re
+  val wcy1 = wb * eMid.re
+  val wcy2 = wc * e02.m.re
+  val wsy0 = wa * e02.p.im
+  val wsy1 = wb * eMid.im
+  val wsy2 = wc * e02.m.im
+  val rc = wcy0 + wcy1 + wcy2
+  val dc = wcy2 - wcy0
+  val rs = wsy0 + wsy1 + wsy2
+  val ds = wsy2 - wsy0
+  val uX = dSum.re * eX.re + dSum.im * eX.im
+  val vX = dSum.im * eX.re - dSum.re * eX.im
+  val dw0 = uX * wcy0
+  val dw1 = uX * wcy1
+  val dw2 = uX * wcy2
+  ((Vec3(vX * rc, uX * rs, uX * rc), Vec3(vX * dc, uX * ds, uX * dc)), (Vec3(dw0, dw1, dw2), Complex(rc, rs)))
+}
+
+def adjRowGenPM(
+  wa:    F64,
+  wb:    F64,
+  wc:    F64,
+  eMid:  Complex[F64],
+  eStep: Complex[F64],
+  eX:    Complex[F64],
+  dSum:  Complex[F64],
+  dDiff: Complex[F64],
+): ((Vec3[F64], Vec3[F64]), (Vec3[F64], Complex[F64])) = {
+  val e02 = cisPairStep(eMid, eStep)
+  val wcy0 = wa * e02.p.re
+  val wcy1 = wb * eMid.re
+  val wcy2 = wc * e02.m.re
+  val wsy0 = wa * e02.p.im
+  val wsy1 = wb * eMid.im
+  val wsy2 = wc * e02.m.im
+  val rc = wcy0 + wcy1 + wcy2
+  val dc = wcy2 - wcy0
+  val rs = wsy0 + wsy1 + wsy2
+  val ds = wsy2 - wsy0
+  val uX = dSum.re * eX.re + dSum.im * eX.im
+  val vX = dSum.im * eX.re - dSum.re * eX.im
+  val uD = dDiff.re * eX.re + dDiff.im * eX.im
+  val vD = dDiff.im * eX.re - dDiff.re * eX.im
+  val dw0 = uX * wcy0 - vD * wsy0
+  val dw1 = uX * wcy1 - vD * wsy1
+  val dw2 = uX * wcy2 - vD * wsy2
+  (
+    (Vec3(vX * rc + uD * rs, vD * rc + uX * rs, dw0 + dw1 + dw2), Vec3(vX * dc + uD * ds, vD * dc + uX * ds, dw2 - dw0)),
+    (Vec3(dw0, dw1, dw2), Complex(rc, rs)),
+  )
+}
+
+def adjPtGenEx(
+  dSum:  Complex[F64],
+  dDiff: Complex[F64],
+  eX:    Complex[F64],
+  wcy:   F64,
+  wsy:   F64,
+): (Vec3[F64], F64) = {
+  val uX = dSum.re * eX.re + dSum.im * eX.im
+  val vX = dSum.im * eX.re - dSum.re * eX.im
+  val uD = dDiff.re * eX.re + dDiff.im * eX.im
+  val vD = dDiff.im * eX.re - dDiff.re * eX.im
+  val dArgZ = uX * wcy - vD * wsy
+  (Vec3(vX * wcy + uD * wsy, vD * wcy + uX * wsy, dArgZ), dArgZ)
+}
+
+// Single-pass analytical adjoint of `panelMode` wrt `bp`, directly accumulating the 25-scalar
+// `PanelAdjAcc` (`dCoeffs4`, bilinear moments `dC00..dC11`, and `dW(0..8)`).
+// Uses precomputed panel flags, factored vertical decay (`ez4` hoisted onto `dOut` and `pV` onto
+// row x-phasors), separated-XY `cisPairStep`, row-shared contractions on station-lofted panels,
+// a dedicated `dIP == dIM` (`ySym` source-only) fast path, and deep-submergence early-out.
+def panelModeAdjBp(
+  bbp:   BilinBodyPanel,
+  glCtx: GlQuadCtx,
+  ctx:   ModePhaseCtx,
+  dOut:  ComplexPair[Complex[F64]],
+): PanelAdjAcc = {
+  val bp = bbp.bp
+  val f = bbp.flags
+  val coeffs = bp.coeffs
+  val kx = ctx.waveK.x
+  val ky = ctx.waveK.y
+  val kappa = ctx.waveK.z
+  if (bbp.fastContract && (bbp.zBounds.im * kappa <= -45.0)) {
+    makeZeroAdjAcc()
+  } else {
+    val isTr = f.isTr
+    val trScale = select(isTr, ctx.trHollow.re, 1.0)
+    val cRe = if (isTr) {
+      coeffs.aSig * ctx.trHollow.re - coeffs.aMuNz * kappa
+    } else {
+      coeffs.aSig - coeffs.aMuNz * kappa
+    }
+    val cImX = coeffs.aMuNx * kx
+    val zc = Complex(0.0, 0.0)
+    val zeroPair = ComplexPair(zc, zc)
+    val z3 = Vec3(0.0, 0.0, 0.0)
+    val zInRange = (bbp.zBounds.re * kappa > -45.0) && (f.zMaxLeZero || (bbp.zBounds.im * kappa < 70.0))
+    if (bbp.fastContract && zInRange) {
+      val q9 = bp.quad9
+      val q4 = q9(4)
+      val du = bbp.du
+      val dv = bbp.dv
+      val dUV = bbp.dUV
+      val ez4 = (q4.z * kappa).exp
+      val pV = if (f.hasDvZ) { expPairDirect(dv.z * kappa) } else { Complex(1.0, 1.0) }
+      val pU = if (f.hasDuZ) { expPairDirect(du.z * kappa) } else { Complex(1.0, 1.0) }
+      val pUM_UP = if (f.hasDuvZ) {
+        val pUV = expPairSmallOrFull(dUV.z * kappa)
+        ComplexPair(
+          Complex(pU.re * pUV.im, pU.im * pUV.re),
+          Complex(pU.re * pUV.re, pU.im * pUV.im),
+        )
+      } else {
+        ComplexPair(pU, pU)
+      }
+      val u0 = q9(0).w * pUM_UP.p.im
+      val u1 = q9(1).w
+      val u2 = q9(2).w * pUM_UP.p.re
+      val u3 = q9(3).w * pU.im
+      val u4 = q4.w
+      val u5 = q9(5).w * pU.re
+      val u6 = q9(6).w * pUM_UP.m.im
+      val u7 = q9(7).w
+      val u8 = q9(8).w * pUM_UP.m.re
+      val p4 = if (isTr) { ctx.trHollow.im - q4.x * kx } else { -(q4.x * kx) }
+      val eX4 = p4.cis
+      val eX71 = if (f.hasDvX) {
+        cisPairStep(eX4, (dv.x * kx).cis)
+      } else {
+        ComplexPair(eX4, eX4)
+      }
+      val eX1 = if (f.hasDvZ) { eX71.m.scale(pV.im) } else { eX71.m }
+      val eX7 = if (f.hasDvZ) { eX71.p.scale(pV.re) } else { eX71.p }
+      val eY4 = (q4.y * ky).cis
+      val eY17 = if (f.hasDvY) {
+        cisPairStep(eY4, cisSmallOrFull(dv.y * ky))
+      } else {
+        ComplexPair(eY4, eY4)
+      }
+      val eYU = (du.y * ky).cis
+      val eYUM_UP = if (f.hasDuvY) {
+        cisPairStep(eYU, cisSmallOrFull(dUV.y * ky))
+      } else {
+        ComplexPair(eYU, eYU)
+      }
+      val samePM = f.noMuY && (dOut.p.re == dOut.m.re) && (dOut.p.im == dOut.m.im)
+      val negKx = -kx
+      val negKy = -ky
+      if (f.constRowX && samePM) {
+        val dOutPz = dOut.p.scale(ez4)
+        val dIP = Complex(dOutPz.re * cRe + dOutPz.im * cImX, dOutPz.im * cRe - dOutPz.re * cImX)
+        val dSum = dIP.scale(2.0)
+        val ((s0, d0), (dw012, r0)) = adjRowSamePM(u0, u1, u2, eY17.p, eYUM_UP.p, eX1, dSum)
+        val ((s1, d1), (dw345, r1)) = adjRowSamePM(u3, u4, u5, eY4, eYU, eX4, dSum)
+        val ((s2, d2), (dw678, r2)) = adjRowSamePM(u6, u7, u8, eY17.m, eYUM_UP.m, eX7, dSum)
+        val u00 = s0 + s1 + s2
+        val u10 = s2 - s0
+        val u01 = d0 + d1 + d2
+        val u11 = d2 - d0
+        val c00 = Vec3(negKx * u00.x, negKy * u00.y, kappa * u00.z)
+        val c10 = Vec3(negKx * u10.x, negKy * u10.y, kappa * u10.z)
+        val c01 = Vec3(negKx * u01.x, negKy * u01.y, kappa * u01.z)
+        val c11 = Vec3(negKx * u11.x, negKy * u11.y, kappa * u11.z)
+        val dwArr = Arr(dw012.x, dw012.y, dw012.z, dw345.x, dw345.y, dw345.z, dw678.x, dw678.y, dw678.z)
+        val sC = eX1.scale(r0.re) + eX4.scale(r1.re) + eX7.scale(r2.re)
+        val sS = eX1.scale(r0.im) + eX4.scale(r1.im) + eX7.scale(r2.im)
+        val dOut2 = dOutPz.scale(2.0)
+        val dcRe = dOut2.re * sC.re + dOut2.im * sC.im
+        val dcImX = dOut2.im * sC.re - dOut2.re * sC.im
+        val dcImY = dOut2.re * sS.re + dOut2.im * sS.im
+        val dC4 = QuadSample(dcRe * trScale, dcImX * kx, dcImY * ky, -dcRe * kappa)
+        PanelAdjAcc(dC4, c00, c10, c01, c11, dwArr)
+      } else {
+        val dOutPz = dOut.p.scale(ez4)
+        val dOutMz = dOut.m.scale(ez4)
+        val (dIP, dIM) = if (f.noMuY) {
+          (
+            Complex(dOutPz.re * cRe + dOutPz.im * cImX, dOutPz.im * cRe - dOutPz.re * cImX),
+            Complex(dOutMz.re * cRe + dOutMz.im * cImX, dOutMz.im * cRe - dOutMz.re * cImX),
+          )
+        } else {
+          val cImY = coeffs.aMuNy * ky
+          val cP = Complex(cRe, cImX + cImY)
+          val cM = Complex(cRe, cImX - cImY)
+          (
+            Complex(dOutPz.re * cP.re + dOutPz.im * cP.im, dOutPz.im * cP.re - dOutPz.re * cP.im),
+            Complex(dOutMz.re * cM.re + dOutMz.im * cM.im, dOutMz.im * cM.re - dOutMz.re * cM.im),
+          )
+        }
+        val dSum = dIP + dIM
+        val dDiff = dIP - dIM
+        val (((c00, c10), (c01, c11)), (dwArr, iSum)) = if (f.constRowX) {
+          val ((s0, d0), (dw012, r0)) = adjRowGenPM(u0, u1, u2, eY17.p, eYUM_UP.p, eX1, dSum, dDiff)
+          val ((s1, d1), (dw345, r1)) = adjRowGenPM(u3, u4, u5, eY4, eYU, eX4, dSum, dDiff)
+          val ((s2, d2), (dw678, r2)) = adjRowGenPM(u6, u7, u8, eY17.m, eYUM_UP.m, eX7, dSum, dDiff)
+          val u00 = s0 + s1 + s2
+          val u10 = s2 - s0
+          val u01 = d0 + d1 + d2
+          val u11 = d2 - d0
+          val m00 = Vec3(negKx * u00.x, negKy * u00.y, kappa * u00.z)
+          val m10 = Vec3(negKx * u10.x, negKy * u10.y, kappa * u10.z)
+          val m01 = Vec3(negKx * u01.x, negKy * u01.y, kappa * u01.z)
+          val m11 = Vec3(negKx * u11.x, negKy * u11.y, kappa * u11.z)
+          val dwa = Arr(dw012.x, dw012.y, dw012.z, dw345.x, dw345.y, dw345.z, dw678.x, dw678.y, dw678.z)
+          val sC = eX1.scale(r0.re) + eX4.scale(r1.re) + eX7.scale(r2.re)
+          val sS = eX1.scale(r0.im) + eX4.scale(r1.im) + eX7.scale(r2.im)
+          (((m00, m10), (m01, m11)), (dwa, ComplexPair(Complex(sC.re + sS.im, sC.im - sS.re), Complex(sC.re - sS.im, sC.im + sS.re))))
+        } else {
+          val eXU = (-(du.x * kx)).cis
+          val eX35 = cisPairStep(eX4, eXU)
+          val eXUM_UP = cisPairStep(eXU, cisSmallOrFull(-(dUV.x * kx)))
+          val eX02 = cisPairStep(eX1, eXUM_UP.p)
+          val eX68 = cisPairStep(eX7, eXUM_UP.m)
+          val eY02 = cisPairStep(eY17.p, eYUM_UP.p)
+          val eY35 = cisPairStep(eY4, eYU)
+          val eY68 = cisPairStep(eY17.m, eYUM_UP.m)
+          val wcy0 = u0 * eY02.p.re; val wsy0 = u0 * eY02.p.im
+          val wcy1 = u1 * eY17.p.re; val wsy1 = u1 * eY17.p.im
+          val wcy2 = u2 * eY02.m.re; val wsy2 = u2 * eY02.m.im
+          val wcy3 = u3 * eY35.p.re; val wsy3 = u3 * eY35.p.im
+          val wcy4 = u4 * eY4.re;    val wsy4 = u4 * eY4.im
+          val wcy5 = u5 * eY35.m.re; val wsy5 = u5 * eY35.m.im
+          val wcy6 = u6 * eY68.p.re; val wsy6 = u6 * eY68.p.im
+          val wcy7 = u7 * eY17.m.re; val wsy7 = u7 * eY17.m.im
+          val wcy8 = u8 * eY68.m.re; val wsy8 = u8 * eY68.m.im
+          val (pt0, dw0) = adjPtGenEx(dSum, dDiff, eX02.p, wcy0, wsy0)
+          val (pt1, dw1) = adjPtGenEx(dSum, dDiff, eX1,    wcy1, wsy1)
+          val (pt2, dw2) = adjPtGenEx(dSum, dDiff, eX02.m, wcy2, wsy2)
+          val (pt3, dw3) = adjPtGenEx(dSum, dDiff, eX35.p, wcy3, wsy3)
+          val (pt4, dw4) = adjPtGenEx(dSum, dDiff, eX4,    wcy4, wsy4)
+          val (pt5, dw5) = adjPtGenEx(dSum, dDiff, eX35.m, wcy5, wsy5)
+          val (pt6, dw6) = adjPtGenEx(dSum, dDiff, eX68.p, wcy6, wsy6)
+          val (pt7, dw7) = adjPtGenEx(dSum, dDiff, eX7,    wcy7, wsy7)
+          val (pt8, dw8) = adjPtGenEx(dSum, dDiff, eX68.m, wcy8, wsy8)
+          val s0 = pt0 + pt1 + pt2; val d0 = pt2 - pt0
+          val s1 = pt3 + pt4 + pt5; val d1 = pt5 - pt3
+          val s2 = pt6 + pt7 + pt8; val d2 = pt8 - pt6
+          val u00 = s0 + s1 + s2
+          val u10 = s2 - s0
+          val u01 = d0 + d1 + d2
+          val u11 = d2 - d0
+          val m00 = Vec3(negKx * u00.x, negKy * u00.y, kappa * u00.z)
+          val m10 = Vec3(negKx * u10.x, negKy * u10.y, kappa * u10.z)
+          val m01 = Vec3(negKx * u01.x, negKy * u01.y, kappa * u01.z)
+          val m11 = Vec3(negKx * u11.x, negKy * u11.y, kappa * u11.z)
+          val dwa = Arr(dw0, dw1, dw2, dw3, dw4, dw5, dw6, dw7, dw8)
+          val sC = eX02.p.scale(wcy0) + eX1.scale(wcy1) + eX02.m.scale(wcy2) +
+            eX35.p.scale(wcy3) + eX4.scale(wcy4) + eX35.m.scale(wcy5) +
+            eX68.p.scale(wcy6) + eX7.scale(wcy7) + eX68.m.scale(wcy8)
+          val sS = eX02.p.scale(wsy0) + eX1.scale(wsy1) + eX02.m.scale(wsy2) +
+            eX35.p.scale(wsy3) + eX4.scale(wsy4) + eX35.m.scale(wsy5) +
+            eX68.p.scale(wsy6) + eX7.scale(wsy7) + eX68.m.scale(wsy8)
+          (((m00, m10), (m01, m11)), (dwa, ComplexPair(Complex(sC.re + sS.im, sC.im - sS.re), Complex(sC.re - sS.im, sC.im + sS.re))))
+        }
+        val dcP = Complex(
+          dOutPz.re * iSum.p.re + dOutPz.im * iSum.p.im,
+          dOutPz.im * iSum.p.re - dOutPz.re * iSum.p.im,
+        )
+        val dcM = Complex(
+          dOutMz.re * iSum.m.re + dOutMz.im * iSum.m.im,
+          dOutMz.im * iSum.m.re - dOutMz.re * iSum.m.im,
+        )
+        val dcRe = dcP.re + dcM.re
+        val dcImX = dcP.im + dcM.im
+        val dcImY = dcP.im - dcM.im
+        val dC4 = QuadSample(dcRe * trScale, dcImX * kx, dcImY * ky, -dcRe * kappa)
+        PanelAdjAcc(dC4, c00, c10, c01, c11, dwArr)
+      }
+    } else {
+      val phaseShift = select(isTr, ctx.trHollow.im, 0.0)
+      val cImY = coeffs.aMuNy * ky
+      val cP = Complex(cRe, cImX + cImY)
+      val cM = Complex(cRe, cImX - cImY)
+      val dIP = Complex(dOut.p.re * cP.re + dOut.p.im * cP.im, dOut.p.im * cP.re - dOut.p.re * cP.im)
+      val dIM = Complex(dOut.m.re * cM.re + dOut.m.im * cM.im, dOut.m.im * cM.re - dOut.m.re * cM.im)
+      val sGrid = glCtx.grid(8).xi
+      val invS = 1.0 / select(sGrid.abs > 1e-12, sGrid, 1.0)
+      val invS2 = invS * invS
+      val stepOut = bp.quad9.zip(glCtx.grid.zip(bbp.zBelowMask)).map { (q, gz) =>
+        val (gp, zb) = gz
+        val argZ = q.z * kappa
+        if (argZ > -45.0) {
+          val wq = q.w * argZ.exp
+          val negPx = phaseShift - q.x * kx
+          val py = q.y * ky
+          val (ewP, ewM) = if (py == 0.0) {
+            val ew = negPx.cis.scale(wq)
+            (ew, ew)
+          } else {
+            ((negPx - py).cis.scale(wq), (negPx + py).cis.scale(wq))
+          }
+          val dArgZ = (dIP.re * ewP.re + dIP.im * ewP.im) + (dIM.re * ewM.re + dIM.im * ewM.im)
+          val rotP = dIP.im * ewP.re - dIP.re * ewP.im
+          val rotM = dIM.im * ewM.re - dIM.re * ewM.im
+          val dPx = -(rotP + rotM)
+          val dPy = rotM - rotP
+          val dPos = Vec3(kx * dPx, ky * dPy, select(zb, kappa * dArgZ, 0.0))
+          ((dPos, (gp.xi * invS, (gp.eta * invS, gp.xi * gp.eta * invS2))), (dArgZ, ComplexPair(ewP, ewM)))
+        } else {
+          ((z3, (0.0, (0.0, 0.0))), (0.0, zeroPair))
+        }
+      }
+      val dwArr = stepOut.map { s => s._2._1 }
+      val (((dC00, dC10), (dC01, dC11)), iSum) = stepOut.foldLeft((((z3, z3), (z3, z3)), zeroPair)) { (acc, s) =>
+        val (((a00, a10), (a01, a11)), accI) = acc
+        val ((dp, (xiS, (etS, xeS))), (_, ew)) = s
+        ((((a00 + dp, a10 + dp * xiS), (a01 + dp * etS, a11 + dp * xeS)), accI + ew))
+      }
+      val dcP = Complex(
+        dOut.p.re * iSum.p.re + dOut.p.im * iSum.p.im,
+        dOut.p.im * iSum.p.re - dOut.p.re * iSum.p.im,
+      )
+      val dcM = Complex(
+        dOut.m.re * iSum.m.re + dOut.m.im * iSum.m.im,
+        dOut.m.im * iSum.m.re - dOut.m.re * iSum.m.im,
+      )
+      val dcRe = dcP.re + dcM.re
+      val dcImX = dcP.im + dcM.im
+      val dcImY = dcP.im - dcM.im
+      val dC4 = QuadSample(dcRe * trScale, dcImX * kx, dcImY * ky, -dcRe * kappa)
+      PanelAdjAcc(dC4, dC00, dC10, dC01, dC11, dwArr)
+    }
+  }
+}
+
+// Compact forward cache for `panelPrep` so `ad2_mesh_vertex_grad` runs `panelPrep` once
+// and pulls back `dBp -> dQuad` analytically with zero `sqrt`s.
+case class PanelPrepPt(
+  jac:    F64,
+  zBelow: Bool,
+)
+
+case class PanelPrepCache(
+  invTotalW: F64,
+  totalGt:   Bool,
+  crNorm:    F64,
+  pts:       Arr[PanelPrepPt, 9],
+)
+
+def panelPrepWithCache(
+  quad:    Quad[Vec3[F64]],
+  meta:    ComplexPair[Complex[F64]],
+  glCtx:   GlQuadCtx,
+  symGrid: Bool,
+): (BilinBodyPanel, PanelPrepCache) = {
+  val e02 = quad.p2 - quad.p0
+  val e13 = quad.p3 - quad.p1
+  val crC = e02.cross(e13)
+  val crNorm = (crC.normSq + 1e-24).sqrt
+  val area = 0.5 * crNorm
+  val sNx = meta.p.re
+  val sC = meta.p.im
+  val halfMu = 0.5 * meta.m.re
+  val coeffs = PanelCoeffs5(
+    0.5 * sNx * crC.x + area * sC,
+    halfMu * crC.x,
+    halfMu * crC.y,
+    halfMu * crC.z,
+    meta.m.im,
+  )
+
+  val s03 = quad.p0 + quad.p3
+  val d03 = quad.p3 - quad.p0
+  val s12 = quad.p1 + quad.p2
+  val d12 = quad.p2 - quad.p1
+  val c00 = (s12 + s03) * 0.25
+  val c10 = (s12 - s03) * 0.25
+  val c01 = (d12 + d03) * 0.25
+  val c11 = (d12 - d03) * 0.25
+  val n00 = c10.cross(c01)
+  val n10 = c10.cross(c11)
+  val n01 = c11.cross(c01)
+  val raw = glCtx.grid.map { gp =>
+    val deta = c01 + c11 * gp.xi
+    val pos = c00 + c10 * gp.xi + deta * gp.eta
+    val cr = n00 + n10 * gp.xi + n01 * gp.eta
+    val jac = (cr.normSq + 1e-28).sqrt
+    val zRel = pos.z - glCtx.surfaceZ
+    (QuadSample(pos.x, pos.y, zRel.min(0.0), jac * gp.w), PanelPrepPt(jac, zRel < 0.0))
+  }
+  val rawSum = raw.foldLeft(0.0) { (acc, r) => acc + r._1.w }
+  val totalGt = rawSum > 1e-20
+  val invTotalW = 1.0 / select(totalGt, rawSum, 1e-20)
+  val q9 = raw.map { r =>
+    QuadSample(r._1.x, r._1.y, r._1.z, r._1.w * invTotalW)
+  }
+  val pts = raw.map { r => r._2 }
+  val zBelowMask = pts.map { p => p.zBelow }
+  val s = glCtx.grid(8).xi
+  val minZ = q9(0).z.min(q9(2).z).min(q9(6).z.min(q9(8).z))
+  val maxZ = q9(0).z.max(q9(2).z).max(q9(6).z.max(q9(8).z))
+  val zBounds = Complex(minZ, maxZ)
+  val fastContract = symGrid && (maxZ < 0.0)
+  val du = c01 * s
+  val dv = c10 * s
+  val dUV = c11 * (s * s)
+  val flags = makeBilinFlagsF64(coeffs, du, dv, dUV, zBounds, fastContract)
+  (
+    BilinBodyPanel(KochinBodyPanel(coeffs, q9), du, dv, dUV, zBounds, zBelowMask, flags, fastContract),
+    PanelPrepCache(invTotalW, totalGt, crNorm, pts),
+  )
+}
+
+def panelPrepBwdQuad(
+  quad:  Quad[Vec3[F64]],
+  meta:  ComplexPair[Complex[F64]],
+  glCtx: GlQuadCtx,
+  bp:    KochinBodyPanel,
+  cache: PanelPrepCache,
+  dAcc:  PanelAdjAcc,
+): Quad[Vec3[F64]] = {
+  // 1. Pull back `quadCoeffs5` -> `(dp0_c, dp1_c, dp2_c, dp3_c)` (0 sqrt).
+  val e02 = quad.p2 - quad.p0
+  val e13 = quad.p3 - quad.p1
+  val crC = e02.cross(e13)
+  val dC = dAcc.dC4
+  val halfMu = 0.5 * meta.m.re
+  val scaleCr = (0.5 * meta.p.im * dC.x) / cache.crNorm
+  val dCrC = Vec3(
+    0.5 * meta.p.re * dC.x + halfMu * dC.y + scaleCr * crC.x,
+    halfMu * dC.z + scaleCr * crC.y,
+    halfMu * dC.w + scaleCr * crC.z,
+  )
+  val dE02 = e13.cross(dCrC)
+  val dE13 = dCrC.cross(e02)
+
+  // 2. Pull back `quadGauss9` -> `(dC00, dC10, dC01, dC11)` (0 sqrt, 6 cross products outside loop).
+  val s03 = quad.p0 + quad.p3
+  val d03 = quad.p3 - quad.p0
+  val s12 = quad.p1 + quad.p2
+  val d12 = quad.p2 - quad.p1
+  val c10 = (s12 - s03) * 0.25
+  val c01 = (d12 + d03) * 0.25
+  val c11 = (d12 - d03) * 0.25
+  val n00 = c10.cross(c01)
+  val n10 = c10.cross(c11)
+  val n01 = c11.cross(c01)
+
+  // `dAcc.dW(i)` carries `bp.quad9(i).w * d(q.w_i) = sum_m dArgZ_{i,m}`, so `dotW = sum_i dAcc.dW(i)`
+  // directly and `d(q.w_i) = dAcc.dW(i) / bp.quad9(i).w` once per panel.
+  val dotW = dAcc.dW.foldLeft(0.0) { (acc, dw) => acc + dw }
+  val wShift = select(cache.totalGt, dotW, 0.0)
+  val z3 = Vec3(0.0, 0.0, 0.0)
+  val (dN00, (dN10, dN01)) =
+    glCtx.grid.zip(cache.pts).zip(bp.quad9.zip(dAcc.dW)).foldLeft((z3, (z3, z3))) { (acc, item) =>
+      val ((gp, pt), (q, dqw)) = item
+      val cr = n00 + n10 * gp.xi + n01 * gp.eta
+      val wPos = q.w > 1e-28
+      val dqW = select(wPos, dqw / select(wPos, q.w, 1.0), 0.0)
+      val dRw = (dqW - wShift) * cache.invTotalW
+      val dCr = cr * ((dRw * gp.w) / pt.jac)
+      val (an00, (an10, an01)) = acc
+      (an00 + dCr, (an10 + dCr * gp.xi, an01 + dCr * gp.eta))
+    }
+  val sGrid = glCtx.grid(8).xi
+  val sScale = select(sGrid.abs > 1e-12, sGrid, 1.0)
+  val s2 = sScale * sScale
+  val dC00 = dAcc.dC00
+  val dC10 = dAcc.dC10 * sScale + c01.cross(dN00) + c11.cross(dN10)
+  val dC01 = dAcc.dC01 * sScale + dN00.cross(c10) + dN01.cross(c11)
+  val dC11 = dAcc.dC11 * s2 + dN10.cross(c10) + c01.cross(dN01)
+
+  Quad(
+    (dC00 - dC10 - dC01 + dC11) * 0.25 - dE02,
+    (dC00 + dC10 - dC01 - dC11) * 0.25 - dE13,
+    (dC00 + dC10 + dC01 + dC11) * 0.25 + dE02,
+    (dC00 - dC10 + dC01 - dC11) * 0.25 + dE13,
+  )
 }
 
 @grad
@@ -88,7 +603,7 @@ kernel def ad1_mode_adjoints[P, W, M](
     val (wk, (trh, lt)) = modeFullCtx(nu, sqrtNu, invSqrtNu, symCfg.trWeight, symCfg.hollowLen, sw.re)
     KochinModeCtx(wk, trh, lt)
   }
-  val (bodyAmps, wakeAmps) = computeSpectrumPartsFromCtx(bodyPanels, wakeSegs, modeCtxs)
+  val (bodyAmps, wakeAmps) = computeSpectrumPartsFromCtxOpt(bodyPanels, wakeSegs, modeCtxs, symCfg.ySym)
 
   sigmaWeights.zip(modeCtxs).zip(bodyAmps.zip(wakeAmps)).map { (sm, bw) =>
     val (sw, ctx) = sm
@@ -102,24 +617,23 @@ kernel def ad1_mode_adjoints[P, W, M](
   }.toBuf
 }
 
-def makeZeroBodyPanel(): KochinBodyPanel = {
-  val zc = PanelCoeffs5(0.0, 0.0, 0.0, 0.0, 0.0)
-  val zs = QuadSample(0.0, 0.0, 0.0, 0.0)
-  KochinBodyPanel(zc, Arr(zs, zs, zs, zs, zs, zs, zs, zs, zs))
-}
-
 kernel def ad2_mesh_vertex_grad[P, M](
   quadsWithMeta: Buf[QuadWithMeta, P],
   glCtx:         GlQuadCtx,
   modeAdjoints:  Buf[KochinModeAdjoint, M],
 ): Buf[Quad[Vec3[F64]], P] = {
-  val prepped = quadsWithMeta.map { qm => panelPrep(qm.quad, qm.meta, glCtx) }
-  val zeroPanel = makeZeroBodyPanel()
-  val dPanels = prepped.reduce2d(modeAdjoints, zeroPanel) { (bp, ma) =>
-    panelMode.vjp(bp, ma.payload.ctx)(ma.payload.dAmps).bp
+  val symGrid = isSymGlGrid(glCtx.grid, 1.0e-22)
+  val (prepped, caches) = quadsWithMeta.view.map { qm =>
+    panelPrepWithCache(qm.quad, qm.meta, glCtx, symGrid)
+  }.unzipToBuf
+  val zeroAcc = makeZeroAdjAcc()
+  val dPanels = prepped.reduce2d(modeAdjoints, zeroAcc) { (bbp, ma) =>
+    panelModeAdjBp(bbp, glCtx, ma.payload.ctx, ma.payload.dAmps)
   }
-  quadsWithMeta.zip(dPanels).map { (qm, dBp) =>
-    panelPrep.vjp(qm.quad, qm.meta, glCtx)(dBp).quad
+  quadsWithMeta.zip(prepped).zip(caches.zip(dPanels)).map { (qp, cd) =>
+    val (qm, bbp) = qp
+    val (cache, dAcc) = cd
+    panelPrepBwdQuad(qm.quad, qm.meta, glCtx, bbp.bp, cache, dAcc)
   }.toBuf
 }
 
@@ -132,8 +646,9 @@ kernel def kochinMeshRw[P, W, M](
   waveParams:    (Vec3[F64], WaveSymCfg),
   sigmaWeights:  Buf[Complex[F64], M],
 ): F64 = {
-  val prepped = quadsWithMeta.map { qm => panelPrep(qm.quad, qm.meta, glCtx) }
-  computeWaveResistance(prepped, wakeSegs, waveParams, sigmaWeights)
+  val symGrid = isSymGlGrid(glCtx.grid, 1.0e-22)
+  val prepped = quadsWithMeta.map { qm => packQuad9BilinPanelF64(panelPrep(qm.quad, qm.meta, glCtx), symGrid) }
+  computeWaveResistanceBilin(prepped, wakeSegs, waveParams, sigmaWeights)
 }
 
 // End-to-end `@grad` curved-quad + explicit `PanelCoeffs5` wave-drag kernel (matches Chine's
@@ -147,10 +662,11 @@ kernel def kochinCoeffsRw[P, W, M](
   waveParams:   (Vec3[F64], WaveSymCfg),
   sigmaWeights: Buf[Complex[F64], M],
 ): F64 = {
+  val symGrid = isSymGlGrid(glCtx.grid, 1.0e-22)
   val prepped = quads.zip(coeffs).map { (q, c) =>
-    KochinBodyPanel(c, quadGauss9(q, glCtx.grid, glCtx.surfaceZ))
+    packQuad9BilinPanelF64(KochinBodyPanel(c, quadGauss9(q, glCtx.grid, glCtx.surfaceZ)), symGrid)
   }.toBuf
-  computeWaveResistance(prepped, wakeSegs, waveParams, sigmaWeights)
+  computeWaveResistanceBilin(prepped, wakeSegs, waveParams, sigmaWeights)
 }
 
 case class GlQuadCtxF32(
@@ -172,8 +688,9 @@ kernel def kochinCoeffsRwF32[P, W, M](
   waveParams:   (Vec3[F32], WaveSymCfgF32),
   sigmaWeights: Buf[Complex[F32], M],
 ): F32 = {
+  val symGrid = isSymGlGrid(glCtx.grid, 1.0e-28)
   val prepped = quads.zip(coeffs).map { (q, c) =>
-    KochinBodyPanelF32(c, quadGauss9(q, glCtx.grid, glCtx.surfaceZ))
+    packQuad9BilinPanelF32(KochinBodyPanelF32(c, quadGauss9(q, glCtx.grid, glCtx.surfaceZ)), symGrid)
   }.toBuf
-  computeWaveResistanceF32(prepped, wakeSegs, waveParams, sigmaWeights)
+  computeWaveResistanceBilinF32(prepped, wakeSegs, waveParams, sigmaWeights)
 }
