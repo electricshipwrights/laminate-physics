@@ -689,9 +689,10 @@ def concat_vlm_foils(foils: list[tuple[np.ndarray, np.ndarray, float]]):
     total_s = 0.0
     nb_off = 0
     ns_off = 0
-    for panels, te_idx, s_ref in foils:
+    for fi, (panels, te_idx, s_ref) in enumerate(foils):
         p = np.array(panels, dtype=np.float32, copy=True)
         i4 = p[:, 20:24].view(np.int32)
+        i4[:, 0] = fi
         has_up = i4[:, 1] >= 0
         i4[has_up, 1] += nb_off
         i4[:, 3] += ns_off
