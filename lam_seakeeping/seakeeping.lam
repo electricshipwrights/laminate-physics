@@ -53,11 +53,6 @@ def skFaceOpenP(cL, cR, dx, ax) = {
   skActP(cL, negCut) * skActP(cR, negCut) * skOpen(cL, ax)
 }
 
-def skFaceHullAp(cL, cR, dx, ax) = {
-  val opTank = notWallOf(cL._1._1._2) * notWallOf(cR._1._1._2)
-  opTank - skFaceOpenP(cL, cR, dx, ax)
-}
-
 // 5x5 east-face sample positions in cell units from cell center (steps 0..74: x, y, z east faces in turn).
 // Uses `((idx) - 2) * 0.2` so offsets `{-0.4, -0.2, 0.0, +0.2, +0.4}` are bit-for-bit mirror symmetric in F32.
 def skSampleOffset(n) = {
@@ -220,11 +215,6 @@ def seaCompVelFast(pos, dMinus, dPlus, c, wH) = {
   }
 }
 
-def seaCompVel(pos, eta, c, wH) = {
-  val sz = ((pos.z - eta).min(0.0) + wH).clamp(0.0, wH)
-  seaCompVelFast(pos, sz - wH, -(sz + wH), c, wH)
-}
-
 // Linear dynamic-pressure elevation `eta_i * cosh(k*(z+h)) / cosh(k*h)` of one component
 // (pressure-only kernels: sk3, sk4), given pre-hoisted `dMinus` and `dPlus`.
 def seaCompPeFast(pos, dMinus, dPlus, c, wH) = {
@@ -240,11 +230,6 @@ def seaCompPeFast(pos, dMinus, dPlus, c, wH) = {
   } else {
     0.0
   }
-}
-
-def seaCompPe(pos, eta, c, wH) = {
-  val sz = ((pos.z - eta).min(0.0) + wH).clamp(0.0, wH)
-  seaCompPeFast(pos, sz - wH, -(sz + wH), c, wH)
 }
 
 def seaVelSum(pos, eta, comps, wH) = {
@@ -277,42 +262,9 @@ def stokesPrimaryEta(pos, wave6) = {
   }
 }
 
-// Primary finite-depth 2nd-order directional Stokes wave (`cfg` Wave6, via `stdlib.waves.waveEtaFiniteDepth`)
-// + optional linearly superposed irregular sea `sea = (enable, Arr[component, K])`.
-// The K-component sums only run in wave-maker cells (`spIn > 0`): `if` is a real branch, so interior
-// cells and regular-wave runs (`enable = 0`) pay nothing extra.
-def stokesWaveSurf(pos, cfg, sea, spIn) = {
-  val wave6 = cfg._1._2
-  val wAmp = wave6._1._1._1
-  val (csp, etaP) = if (wAmp != 0.0) {
-    val wKx = wave6._1._1._2.re
-    val wKy = wave6._1._1._2.im
-    val wPhase = wave6._1._2.im
-    val wH = wave6._2
-    val wK = (wKx.sq + wKy.sq).sqrt
-    val psi = wKx * pos.x + wKy * pos.y - wPhase
-    val cp = psi.cos
-    val sp = psi.sin
-    (Complex(cp, sp), waveEtaFiniteDepth(cp, wAmp, wK, wH))
-  } else {
-    (Complex(1.0, 0.0), 0.0)
-  }
-  val useSea = sea._1 > 0.5 && spIn > 0.0
-  val etaS = if (useSea) seaEtaLin(pos, sea._2) else 0.0
-  ((csp, Complex(etaP, etaP + etaS)), useSea)
-}
-
 def waveAlphaOf(pos, eta, cfg) = {
   val dx = cfg._1._1._1.im
   (0.5 + (eta - pos.z) / dx).clamp(0.0, 1.0)
-}
-
-// (aWave, aCalm): VOF fraction of the incident wave and of calm water at this cell.
-def stokesWaveAlpha(pos, cfg, sea, spIn) = {
-  val etaP = stokesPrimaryEta(pos, cfg._1._2)
-  val eta = if (sea._1 > 0.5 && spIn > 0.0) etaP + seaEtaLin(pos, sea._2) else etaP
-  val dx = cfg._1._1._1.im
-  Complex(waveAlphaOf(pos, eta, cfg), (0.5 - pos.z / dx).clamp(0.0, 1.0))
 }
 
 def stokesWaveVel(pos, cfg, sea, spIn) = {
@@ -468,88 +420,6 @@ def skOutwardProbe(c, nbr6, nHat, dx) = {
   (v3Select(hasOut, uOut, velC), select(hasOut, yOut, phi.max(0.5 * dx)))
 }
 
-// Fast F32 initial-guess log for Spalding Newton seed (`3` sqrts + 4-term atanh).
-def skLnFastSeed(x) = {
-  val r = x.max(1e-20).sqrt.sqrt.sqrt
-  val u = (r - 1.0) / (r + 1.0)
-  val s = u.sq
-  u * (1.0 + s * (1.0 / 3.0 + s * (1.0 / 5.0 + s * (1.0 / 7.0)))) * 16.0
-}
-
-// Guarded Spalding y+(u+), dy+/du+, excess, and d(excess)/d(ku): skips `exp` for `ku < 0.1`.
-def skSpaldingYPlusDeriv(uPlus) = {
-  val up = uPlus.posPart
-  val ku = (SpaldingKappa * up).min(25.0)
-  val ku2 = ku.sq
-  val ku3 = ku * ku2
-  val (excess, dExcess) = if (ku < 0.1) {
-    val ku4 = ku2.sq
-    (
-      (ku4 * (1.0 / 24.0)) * (1.0 + ku * (0.2 + ku * (1.0 / 30.0))),
-      (ku3 * (1.0 / 6.0)) * (1.0 + ku * (0.25 + ku * 0.05)),
-    )
-  } else {
-    val eku = ku.exp
-    (
-      (eku - (1.0 + ku + 0.5 * ku2 + (1.0 / 6.0) * ku3)).posPart,
-      (eku - (1.0 + ku + 0.5 * ku2)).posPart,
-    )
-  }
-  val yPlus = up + SpaldingInvE * excess
-  val dYPlusDu = 1.0 + (SpaldingKappa * SpaldingInvE) * dExcess
-  ((yPlus, dYPlusDu), (excess, dExcess))
-}
-
-// F32-accurate early-exiting Spalding (1961) wall-law solver matching `stdlib.turbulence.spaldingWallLaw`
-// to `< 1e-6` relative error while avoiding `lnPos` for `Re_y <= 120`, skipping `exp` in the sublayer,
-// and stopping Newton once `|du| <= 1e-6 * max(u, 1)` (eliminating the redundant 7th `exp` evaluation).
-def skSpaldingLawFast(uTan, yWall, nuMol) = {
-  val ySafe = yWall.max(1e-12)
-  val nuSafe = nuMol.max(1e-12)
-  val rey = (uTan.posPart * ySafe) / nuSafe
-  if (rey > 0.0) {
-    val uVisc = rey.sqrt
-    val u0 = if (rey <= 120.0) {
-      uVisc
-    } else {
-      val invK = 1.0 / SpaldingKappa
-      val uRough = (invK * skLnFastSeed(1.0 + (SpaldingE * 0.05) * rey)).max(1.0)
-      val uLog = (invK * skLnFastSeed(1.0 + SpaldingE * (rey / uRough))).max(1.0)
-      uVisc.min(uLog)
-    }
-    val (uFin, (doneFin, (ypFin, excFin))) = (0 until 6).foldLeft((u0, (false, (0.0, 0.0)))) { (st, _) =>
-      val (u, (done, _)) = st
-      if (done) {
-        st
-      } else {
-        val ((yp, dyp), (exc, dexc)) = skSpaldingYPlusDeriv(u)
-        val g = u * yp - rey
-        val dg = yp + u * dyp
-        val uNext = (u - g / dg.max(1e-12)).clamp(0.0, 60.0)
-        val step = uNext - u
-        if (step.abs <= 1e-6 * u.max(1.0)) {
-          val ypEnd = yp + dyp * step
-          val excEnd = (exc + (SpaldingKappa * dexc) * step).posPart
-          (uNext, (true, (ypEnd, excEnd)))
-        } else {
-          (uNext, (false, (yp, exc)))
-        }
-      }
-    }
-    val (yPlus, excess) = if (doneFin) {
-      (ypFin, excFin)
-    } else {
-      val ((yp, _), (exc, _)) = skSpaldingYPlusDeriv(uFin)
-      (yp, exc)
-    }
-    val uTau = (nuSafe * yPlus) / ySafe
-    val nuTWall = if (uFin > 1e-12) nuSafe * (SpaldingInvE * excess) / uFin else 0.0
-    Complex(uTau, nuTWall)
-  } else {
-    Complex(0.0, 0.0)
-  }
-}
-
 def skSpaldingWallEval(c, nbr6, cfg, nHat, dArea, nuMol) = {
   val dx = cfg._1._1._1.im
   val (uRef, yRef) = skOutwardProbe(c, nbr6, nHat, dx)
@@ -560,7 +430,7 @@ def skSpaldingWallEval(c, nbr6, cfg, nHat, dArea, nuMol) = {
   if (uTanSq > 1e-24) {
     val uTanMag = (uTanSq + 1e-24).sqrt
     val tHat = uTanVec * (1.0 / uTanMag)
-    val utNut = skSpaldingLawFast(uTanMag, yRef, nuMol)
+    val (utNut, _) = spaldingWallLaw(uTanMag, yRef, nuMol)
     (utNut, (dArea, (nHat, tHat)))
   } else {
     (Complex(0.0, 0.0), (dArea, (nHat, Vec3(0.0, 0.0, 0.0))))
@@ -597,18 +467,6 @@ def applyVelSponge(v1, bc, pos, cfg, sea) = {
     v1.lerpTo(Vec3(uInf, 0.0, 0.0), spOut)
   } else {
     v1
-  }
-}
-
-def applyVelBc(vel, phi, bc, pos, czmVel, cfg, sea) = {
-  if (bc < -1.75) {
-    czmVel
-  } else if (bc <= -1.125) {
-    Vec3(0.0, 0.0, 0.0)
-  } else {
-    val dx = cfg._1._1._1.im
-    val v1 = if (phi <= -0.45 * dx) hullBodyVel(pos, cfg) else vel
-    applyVelSponge(v1, bc, pos, cfg, sea)
   }
 }
 
@@ -670,13 +528,6 @@ def skGsqAxisAct(aC, cm, cp, ax, opC, negCut) = {
   val opP = skActVof(cp, negCut) * opC
   val am = lerp(aC, cm._1._1._1.re, opM)
   val ap = lerp(aC, cp._1._1._1.re, opP)
-  (0.5 * (ap - am)).sq
-}
-
-def skGsqAxis(c, cm, cp, ax, dx) = {
-  val aC = c._1._1._1.re
-  val am = lerp(aC, cm._1._1._1.re, skFaceOpenVof(cm, c, dx, ax))
-  val ap = lerp(aC, cp._1._1._1.re, skFaceOpenVof(c, cp, dx, ax))
   (0.5 * (ap - am)).sq
 }
 
@@ -1227,11 +1078,6 @@ def sk6AlphaEffCell(c, nbr6, dx) = {
     if (accXY.re > 1e-6) accXY.im / accXY.re else alpha
   }
 }
-
-// Water-side opening of the face between cells `cL` and `cR`. A tank-wall face (`nb` is the wall neighbor) keeps the
-// part the craft leaves uncovered, so that wall pressure is not mistaken for a force on the craft.
-def sk6WetFace(cL, cR, nb, dx, ax) =
-  skFaceOpenP(cL, cR, dx, ax) + (1.0 - notWallOf(nb._1._1._2)) * skOpen(cL, ax)
 
 // Solver-consistent 6-DOF cut-cell hydrodynamic wrench matching `if6SdfForceCell` and `sk5AxisVel`:
 //   - exact Newton's 3rd law FVM-telescoping pressure force (`dOpCraftX/Y * (pRgh - rho * gz)` and `dOpCraftZ * pRgh`),

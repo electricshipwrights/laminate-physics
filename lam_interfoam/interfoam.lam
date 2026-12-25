@@ -7,10 +7,8 @@ import stdlib.vec.*
 import stdlib.vof.*
 import stdlib.turbulence.*
 
-def isAtmOf(bc) = select(bc < -1.75, 1.0, 0.0)
 def isFluidOf(bc) = select(bc > -0.5, 1.0, 0.0)
 def notSolidOf(bc) = select(bc > -0.5 || bc < -1.75, 1.0, 0.0)
-def isCraftOf(bc) = select(bc < -1.125 && bc >= -1.75, 1.0, 0.0)
 def spongeOf(bc) = bc.max(0.0)
 
 def axisComp(v, ax) = select(ax == 0, v.x, select(ax == 1, v.y, v.z))
@@ -555,7 +553,7 @@ def if6ForceCell(c, nbr6, cfg) = {
       val crZm = select(cZm, 1.0, 0.0)
       val pTot = c._2._2.x - rhoC * c._1._2.re
       val nuMol = muOf(alpha) / rhoC
-      // Spalding (1961) tangential craft wall shear (exact Newton's-3rd-law counterpart to `ifSaAxisMom`
+      // Spalding (1961) tangential craft wall shear (exact Newton's-3rd-law counterpart to `ifSaAxisVisc`
       // and `ifLesMomAxis`; on +/-x faces u is normal so `tauX.x == 0`, on +/-z faces `tauZ.z == 0`).
       val tauTot = (
         spaldingAxisWallStress(vel, 0, rhoC, nuMol, dx, crXp + crXm) +
@@ -586,51 +584,8 @@ def if6ForceCell(c, nbr6, cfg) = {
 def sdfFluidAp(chi) = (1.0 - chi).clamp(0.0, 1.0)
 def sdfCellVolFrac(chi) = (1.0 - chi).max(0.10)
 
-// Active cut-cell fluid mask using exact signed distance `phi`: keeps cells with at least 5%
-// fluid volume (`phi > -0.45 * dx`) active instead of cutting off at `chi >= 0.5` (`phi <= 0`),
-// eliminating the one-sided half-cell hull fattening and staircase steps.
-def sdfIsActPhi(phi, bc, dx) = {
-  select(isFluidOf(bc) > 0.5, select(phi > -0.45 * dx, 1.0, 0.0), notSolidOf(bc))
-}
-
-// Stored open-area fraction of the face between `cL` and its east neighbor `cR` along `ax`, closed when either
-// cell is inactive. Both cells read the same number, so the pressure matrix stays symmetric.
+// Stored open-area fraction of the face between `cL` and its east neighbor `cR` along `ax`.
 def sdfOpen(cL, ax) = axisComp(cL._2._2._2, ax)
-
-def sdfFaceOpenVof(cL, cR, dx, ax) = {
-  val aL = isFluidOf(cL._1._1._2.im) * sdfIsActPhi(cL._1._2.re, cL._1._1._2.im, dx)
-  val aR = isFluidOf(cR._1._1._2.im) * sdfIsActPhi(cR._1._2.re, cR._1._1._2.im, dx)
-  aL * aR * sdfOpen(cL, ax)
-}
-
-def sdfFaceOpenP(cL, cR, dx, ax) = {
-  val aL = notSolidOf(cL._1._1._2.im) * sdfIsActPhi(cL._1._2.re, cL._1._1._2.im, dx)
-  val aR = notSolidOf(cR._1._1._2.im) * sdfIsActPhi(cR._1._2.re, cR._1._1._2.im, dx)
-  aL * aR * sdfOpen(cL, ax)
-}
-
-// ---- Face openings, computed once per geometry update by the `if0_sdf*` kernels ----
-// Sample positions in cell units from the cell center: steps 0-74 are a 5x5 pattern on each east face
-// (x, y, z in turn), steps 75-82 a 2x2x2 pattern inside the cell.
-def ifSdfSampleOffset(n) = {
-  val ax = n / 25
-  val r = n % 25
-  val u = (r / 5) * 0.2 - 0.4
-  val v = (r % 5) * 0.2 - 0.4
-  val m = n - 75
-  val inCell = Vec3((m / 4) * 0.5 - 0.25, ((m / 2) % 2) * 0.5 - 0.25, (m % 2) * 0.5 - 0.25)
-  val onFace = v3Select(ax == 0, Vec3(0.5, u, v), v3Select(ax == 1, Vec3(u, 0.5, v), Vec3(u, v, 0.5)))
-  v3Select(n < 75, onFace, inCell)
-}
-
-// Adds one sample: open area to the face it lies on (25 samples when fully open), or solid volume to the cell.
-def ifSdfSampleAdd(acc, phi, n, dx) = {
-  val a = (0.5 + phi * (5.0 / dx)).clamp(0.0, 1.0)
-  val f = (0.5 - phi * (2.0 / dx)).clamp(0.0, 1.0) * 0.125
-  val ax = n / 25
-  val dOpen = Vec3(select(ax == 0, a, 0.0), select(ax == 1, a, 0.0), select(ax == 2, a, 0.0))
-  (acc._1 + dOpen, acc._2 + select(n < 75, 0.0, f))
-}
 
 // Smaller of the two one-sided relative changes in solid thickness per cell. Zero along a uniform sheet, right up
 // to its edge; large where a hull or foil tapers away.
@@ -1107,6 +1062,7 @@ def if2SdfMomLesCell(c, nbr6_1, nbr6_2, cfg) = {
         val rhoC = rhoOf(alpha)
         val nuMol = muOf(alpha) / rhoC
         val nuCap = (0.08 * dx2 / dt - nuMol).posPart
+        // Matches `stdlib.turbulence.vremanRatio(0)`: `sqrt(1e-24) * 0.07225`.
         (dx2 * (1e-24).sqrt * 0.07225).min(nuCap) * pore
       }
       (((Complex(alpha, nuSgs), c._1._1._2), c._1._2), (Vec3(0.0, 0.0, 0.0), c._2._2))
@@ -1162,7 +1118,7 @@ def if2SdfMomLesCell(c, nbr6_1, nbr6_2, cfg) = {
 
 def if3SdfAxisDiv(rhoC, gz, vc, cm, vm, opM, cp, vp, opP, dtOverDx) = {
   // Apply cut-cell aperture `opP`/`opM` ONCE to the full face flux (velocity + buoyancy),
-  // matching `if4SdfAxisWeight`, `if5SdfAxisVel`, and `projectedFaceCourant`.
+  // matching `if4SdfAxisWeight`, `if5SdfAxisVelFluid`, and `projectedFaceCourant`.
   val ufEast = if (opP > 0.0) {
     val rhoP = rhoOf(cp._1._1._1.re)
     (0.5 * (vc + vp) + dtOverDx * invRhoAvg(rhoC, rhoP) * (0.5 * (gz + cp._1._1._2.re)) * (rhoP - rhoC)) * opP
@@ -1323,12 +1279,7 @@ def if6SdfAlphaEffCell(c, nbr6, dx) = {
   }
 }
 
-// Water-side opening of the face between cells `cL` and `cR`. A tank-wall face (`nb` is the solid neighbor) keeps the
-// part the craft leaves uncovered, so that wall pressure is not mistaken for a force on the craft.
-def if6SdfWetFace(cL, cR, nb, dx, ax) =
-  sdfFaceOpenP(cL, cR, dx, ax) + (1.0 - notSolidOf(nb._1._1._2.im)) * sdfOpen(cL, ax)
-
-// Pore-weighted fluid diagnostics + solver-consistent cut-cell pressure force matching `if5SdfAxisVel`
+// Pore-weighted fluid diagnostics + solver-consistent cut-cell pressure force matching `if5SdfAxisVelFluid`
 // (exact Newton's 3rd law `-dP_fluid / dt` for dynamic pressure lift & drag on the craft `op`-boundary,
 // exact `z_ref`-invariant waterplane interface correction `opBlockZ * gzf * (rhoZp - rhoC)` canceling
 // constant hydrostatic `p_rgh` offsets at any surface elevation, and smooth-`chi` Archimedes buoyancy) +
