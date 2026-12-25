@@ -166,6 +166,22 @@ lam_corpus(
     c_timeout = "long",
 )
 
+lam_corpus(
+    name = "prop_vlm_grad",
+    lay = "prop_vlm_grad.lay",
+    problems = "problems_prop_grad.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:vec",
+    ],
+    has_grad = True,
+    vm_size = "medium",
+    c_size = "large",
+    c_timeout = "long",
+    grad_size = "large",
+    grad_timeout = "long",
+)
+
 exports_files([
     "problems.json",
     "problems_rk4.json",
@@ -175,4 +191,5 @@ exports_files([
     "problems_grad_2dof.json",
     "problems_surface.json",
     "problems_vlm.json",
+    "problems_prop_grad.json",
 ])
