@@ -129,7 +129,12 @@ def seg_vel_unit_np(x, a, b, core_eps):
     if s0 <= 1e-24 or s1 <= 1e-24 or s2 <= 1e-24:
         return np.zeros(3, dtype=np.float64)
     cr = np.cross(r1, r2)
-    denom = float(np.dot(cr, cr)) + (core_eps * core_eps) * s0
+    cr_sq = float(np.dot(cr, cr))
+    # Match `hullwave_vlm.lay:hwVlmSegVelPre` collinearity guard (`sin^2(theta) <= 1e-11`)
+    # so self-midpoints never amplify 1-ULP cross-platform rounding by `1 / (core_eps * |r0|)^2`.
+    if cr_sq <= 1e-11 * s1 * s2:
+        return np.zeros(3, dtype=np.float64)
+    denom = cr_sq + (core_eps * core_eps) * s0
     if denom <= 1e-24:
         return np.zeros(3, dtype=np.float64)
     dot_term = float(np.dot(r0, r1 / math.sqrt(s1) - r2 / math.sqrt(s2)))
