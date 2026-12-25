@@ -1,0 +1,434 @@
+{
+  "schema_version": 1,
+  "citation": "Larsson, L., Stern, F., Visonneau, M., Hirata, N., Hino, T., & Kim, J. (2015). Tokyo 2015: A Workshop on CFD in Ship Hydrodynamics (NMRI, Tokyo, Japan). KCS Cases 2.1 (KRISO calm water), 2.7 (NMRI propeller plane wake), 2.10 (FORCE/KRISO regular head waves, Lpp=6.0702 m), and 2.11 (Osaka Univ. variable heading waves, Lpp=2.70 m).",
+  "provenance": {
+    "workshop_url": "https://t2015.nmri.go.jp/kcs.html",
+    "case_2_10_zip_url": "https://t2015.nmri.go.jp/Instructions_KCS/Case_2.10/Case2.10-2.zip",
+    "case_2_10_zip_sha256": "734a5acdd02c5e39b1fc3ebc28900cddaabaa227480a8440bced5c5e87aa3257",
+    "case_2_10_xlsx_sha256": "44b0b9e8d2868d8005e02d26e74d24049e9e5d85457c3b577864e2b09f010c68",
+    "case_2_11_zip_url": "https://t2015.nmri.go.jp/Instructions_KCS/Case_2.11/Case2.11-2_20151112.zip",
+    "case_2_11_zip_sha256": "7e53080844757e67cbe07709b075d8bcb019f75a8d1dae0d3c46bac552b1ce9f",
+    "case_2_7_dat_sha256": "e0c05e84b559b45369ba7bb1214ec6eb028d96104edb341218e1ec51c19e601a",
+    "cad_igs_url": "https://t2015.nmri.go.jp/file/Geometry_IGES_files/kcs/KCS_hull_SVA.zip",
+    "cad_baker_name": "kcs"
+  },
+  "case_2_10_head_waves": {
+    "facility": "FORCE Technology (scale 1:37.89, Lpp = 6.0702 m, Bwl = 0.8498 m, T = 0.2850 m, S = 7.127 m^2, kyy/Lpp = 0.252, Fn = 0.261, U = 2.017 m/s)",
+    "Lpp_m": 6.0702,
+    "Bwl_m": 0.8498,
+    "T_m": 0.285,
+    "wetted_surface_m2": 7.127,
+    "Fn": 0.261,
+    "U_m_s": 2.017,
+    "note": "Heave in EFD_Heave_T-his is z/Lpp or z/zeta_a per T2015 Case 2.10 instructions (check spreadsheet_row_values for exact harmonic normalizations); CT is raw total resistance coefficient.",
+    "cases": [
+      {
+        "case": "C0",
+        "condition": "calm_water",
+        "Fn": 0.261,
+        "lambda_m": null,
+        "lambda_over_Lpp": null,
+        "H_m": 0.0,
+        "Ak": 0.0,
+        "CT_0th_e3": 3.835,
+        "heave_0th_over_Lpp": -0.002016,
+        "pitch_0th_deg": -0.159
+      },
+      {
+        "case": "C1",
+        "condition": "head_wave",
+        "Fn": 0.261,
+        "lambda_m": 3.949,
+        "lambda_over_Lpp": 0.6506,
+        "H_m": 0.062,
+        "Ak": 0.0493,
+        "efd_time_history_summary": {
+          "ct": {
+            "n_samples": 101,
+            "mean_0th": 0.004128,
+            "amp_1st": 0.003325,
+            "min": 0.000598,
+            "max": 0.007869
+          },
+          "heave": {
+            "n_samples": 101,
+            "mean_0th": -0.404594,
+            "amp_1st": 0.128598,
+            "min": -0.5327,
+            "max": -0.27649
+          },
+          "pitch": {
+            "n_samples": 101,
+            "mean_0th": -0.053898,
+            "amp_1st": 0.016302,
+            "min": -0.06969,
+            "max": -0.03656
+          }
+        }
+      },
+      {
+        "case": "C2",
+        "condition": "head_wave",
+        "Fn": 0.261,
+        "lambda_m": 5.164,
+        "lambda_over_Lpp": 0.8507,
+        "H_m": 0.078,
+        "Ak": 0.0475,
+        "efd_time_history_summary": {
+          "ct": {
+            "n_samples": 101,
+            "mean_0th": 0.004621,
+            "amp_1st": 0.005843,
+            "min": -0.001131,
+            "max": 0.01056
+          },
+          "heave": {
+            "n_samples": 101,
+            "mean_0th": -0.314076,
+            "amp_1st": 0.241281,
+            "min": -0.55094,
+            "max": -0.068665
+          },
+          "pitch": {
+            "n_samples": 101,
+            "mean_0th": -0.065163,
+            "amp_1st": 0.145582,
+            "min": -0.2083,
+            "max": 0.08178
+          }
+        }
+      },
+      {
+        "case": "C3",
+        "condition": "head_wave",
+        "Fn": 0.261,
+        "lambda_m": 6.979,
+        "lambda_over_Lpp": 1.1497,
+        "H_m": 0.123,
+        "Ak": 0.0554,
+        "efd_time_history_summary": {
+          "ct": {
+            "n_samples": 101,
+            "mean_0th": 0.007078,
+            "amp_1st": 0.0,
+            "min": 0.007078,
+            "max": 0.007078
+          },
+          "heave": {
+            "n_samples": 101,
+            "mean_0th": -0.138951,
+            "amp_1st": 0.898956,
+            "min": -1.0229,
+            "max": 0.7736
+          },
+          "pitch": {
+            "n_samples": 101,
+            "mean_0th": -0.001152,
+            "amp_1st": 0.74807,
+            "min": -0.7441,
+            "max": 0.7533
+          }
+        }
+      },
+      {
+        "case": "C4",
+        "condition": "head_wave",
+        "Fn": 0.261,
+        "lambda_m": 8.321,
+        "lambda_over_Lpp": 1.3708,
+        "H_m": 0.149,
+        "Ak": 0.0563,
+        "efd_time_history_summary": {
+          "ct": {
+            "n_samples": 101,
+            "mean_0th": 0.006999,
+            "amp_1st": 0.012783,
+            "min": -0.00847,
+            "max": 0.02352
+          },
+          "heave": {
+            "n_samples": 101,
+            "mean_0th": -0.124514,
+            "amp_1st": 0.874192,
+            "min": -0.99424,
+            "max": 0.75373
+          },
+          "pitch": {
+            "n_samples": 101,
+            "mean_0th": -0.00336,
+            "amp_1st": 0.964539,
+            "min": -0.9744,
+            "max": 0.9542
+          }
+        }
+      },
+      {
+        "case": "C5",
+        "condition": "head_wave",
+        "Fn": 0.261,
+        "lambda_m": 11.84,
+        "lambda_over_Lpp": 1.9505,
+        "H_m": 0.196,
+        "Ak": 0.052,
+        "efd_time_history_summary": {
+          "ct": {
+            "n_samples": 101,
+            "mean_0th": 0.005431,
+            "amp_1st": 0.025121,
+            "min": -0.01831,
+            "max": 0.03113
+          },
+          "heave": {
+            "n_samples": 101,
+            "mean_0th": -0.100195,
+            "amp_1st": 0.931172,
+            "min": -1.0326,
+            "max": 0.8335
+          },
+          "pitch": {
+            "n_samples": 101,
+            "mean_0th": -0.028302,
+            "amp_1st": 1.118204,
+            "min": -1.183,
+            "max": 1.051
+          }
+        }
+      }
+    ]
+  },
+  "case_2_11_oblique_waves": {
+    "facility": "Osaka University (scale 1:85.185, Lpp = 2.700 m, Fn = 0.260, lambda/Lpp = 1.0, H/lambda = 1/60, 4-DOF FR_XZ_phi_theta)",
+    "Lpp_m": 2.7,
+    "Fn": 0.26,
+    "lambda_over_Lpp": 1.0,
+    "H_over_lambda": 0.01667,
+    "cases": [
+      {
+        "case": "C1",
+        "heading_deg": 0.0,
+        "description": "head_waves",
+        "efd_time_history_summary": {
+          "ct": {
+            "n_samples": 101,
+            "mean_0th": 0.00692,
+            "amp_1st": 8e-05,
+            "min": 0.00682,
+            "max": 0.007001
+          },
+          "heave": {
+            "n_samples": 101,
+            "mean_0th": -0.199904,
+            "amp_1st": 0.539849,
+            "min": -0.73686,
+            "max": 0.343701
+          },
+          "pitch": {
+            "n_samples": 101,
+            "mean_0th": 0.080095,
+            "amp_1st": 0.429811,
+            "min": -0.340382,
+            "max": 0.519544
+          },
+          "roll": {
+            "n_samples": 101,
+            "mean_0th": -0.12,
+            "amp_1st": 0.02,
+            "min": -0.139996,
+            "max": -0.100004
+          },
+          "surge": {
+            "n_samples": 101,
+            "mean_0th": 0.049971,
+            "amp_1st": 0.029948,
+            "min": 0.010776,
+            "max": 0.083997
+          }
+        }
+      },
+      {
+        "case": "C2",
+        "heading_deg": 45.0,
+        "description": "bow_quartering_waves",
+        "efd_time_history_summary": {
+          "ct": {
+            "n_samples": 101,
+            "mean_0th": 0.00632,
+            "amp_1st": 0.00011,
+            "min": 0.006046,
+            "max": 0.00655
+          },
+          "heave": {
+            "n_samples": 101,
+            "mean_0th": -0.139954,
+            "amp_1st": 0.959908,
+            "min": -1.098745,
+            "max": 0.825342
+          },
+          "pitch": {
+            "n_samples": 101,
+            "mean_0th": 0.010194,
+            "amp_1st": 0.559714,
+            "min": -0.549473,
+            "max": 0.573232
+          },
+          "roll": {
+            "n_samples": 101,
+            "mean_0th": -0.408678,
+            "amp_1st": 0.608302,
+            "min": -1.276032,
+            "max": 0.113418
+          },
+          "surge": {
+            "n_samples": 101,
+            "mean_0th": 0.050189,
+            "amp_1st": 0.100148,
+            "min": -0.08179,
+            "max": 0.150758
+          }
+        }
+      },
+      {
+        "case": "C3",
+        "heading_deg": 90.0,
+        "description": "beam_waves",
+        "efd_time_history_summary": {
+          "ct": {
+            "n_samples": 101,
+            "mean_0th": 0.003695,
+            "amp_1st": 0.000361,
+            "min": 0.001743,
+            "max": 0.006637
+          },
+          "heave": {
+            "n_samples": 101,
+            "mean_0th": 0.059996,
+            "amp_1st": 0.889996,
+            "min": -0.833564,
+            "max": 0.95463
+          },
+          "pitch": {
+            "n_samples": 101,
+            "mean_0th": 0.039741,
+            "amp_1st": 0.039492,
+            "min": -0.010817,
+            "max": 0.084286
+          },
+          "roll": {
+            "n_samples": 101,
+            "mean_0th": -0.110323,
+            "amp_1st": 0.16963,
+            "min": -0.43786,
+            "max": 0.386773
+          },
+          "surge": {
+            "n_samples": 101,
+            "mean_0th": 0.000449,
+            "amp_1st": 0.040367,
+            "min": -0.070627,
+            "max": 0.066722
+          }
+        }
+      },
+      {
+        "case": "C4",
+        "heading_deg": 135.0,
+        "description": "stern_quartering_waves",
+        "efd_time_history_summary": {
+          "ct": {
+            "n_samples": 101,
+            "mean_0th": 0.004107,
+            "amp_1st": 0.001216,
+            "min": 0.002599,
+            "max": 0.005914
+          },
+          "heave": {
+            "n_samples": 101,
+            "mean_0th": 0.049946,
+            "amp_1st": 0.410098,
+            "min": -0.328612,
+            "max": 0.499125
+          },
+          "pitch": {
+            "n_samples": 101,
+            "mean_0th": 0.080413,
+            "amp_1st": 0.439521,
+            "min": -0.359382,
+            "max": 0.53916
+          },
+          "roll": {
+            "n_samples": 101,
+            "mean_0th": -0.330481,
+            "amp_1st": 2.719715,
+            "min": -3.047692,
+            "max": 2.350349
+          },
+          "surge": {
+            "n_samples": 101,
+            "mean_0th": -0.108733,
+            "amp_1st": 0.308795,
+            "min": -0.525344,
+            "max": 0.255013
+          }
+        }
+      },
+      {
+        "case": "C5",
+        "heading_deg": 180.0,
+        "description": "following_waves",
+        "efd_time_history_summary": {
+          "ct": {
+            "n_samples": 101,
+            "mean_0th": 0.00419,
+            "amp_1st": 0.00052,
+            "min": 0.00369,
+            "max": 0.004803
+          },
+          "heave": {
+            "n_samples": 101,
+            "mean_0th": -0.289868,
+            "amp_1st": 0.069752,
+            "min": -0.388406,
+            "max": -0.182419
+          },
+          "pitch": {
+            "n_samples": 101,
+            "mean_0th": 0.079701,
+            "amp_1st": 0.17049,
+            "min": -0.102989,
+            "max": 0.264493
+          },
+          "roll": {
+            "n_samples": 101,
+            "mean_0th": -0.080413,
+            "amp_1st": 0.150368,
+            "min": -0.218216,
+            "max": 0.081211
+          },
+          "surge": {
+            "n_samples": 101,
+            "mean_0th": -0.020104,
+            "amp_1st": 0.240141,
+            "min": -0.255346,
+            "max": 0.224
+          }
+        }
+      }
+    ]
+  },
+  "case_2_7_propeller_plane_wake": {
+    "n_points": 933,
+    "y_over_Lpp_range": [
+      -0.0247,
+      332.0
+    ],
+    "z_over_Lpp_range": [
+      -0.0495,
+      331.0
+    ],
+    "u_over_U0_range": [
+      0.3102,
+      333.0
+    ],
+    "mean_u_over_U0": 108.211
+  }
+}

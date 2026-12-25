@@ -23,7 +23,7 @@ Because `electricshipwrights/laminate-physics` is a **public** repository, only 
 | [`baselines.json`](baselines.json) | Recorded static solver baselines & roadmap gate thresholds (**G2, G4, M1**, plus **M2/V1/S1/U1/HB** targets) | Static reference constants |
 
 **Explicitly excluded from this public repository:**
-- Third-party CAD/EFD downloads whose redistribution terms are unconfirmed (DTMB 5415/5512, KCS, JBC, DTC STEP models, Eppler E817 coordinates, IIHR/Stern Lab EFD archives). SDF bricks of the KCS, JBC and DTMB 5415 hulls can be baked locally from the workshops' own downloads with [`scripts/bake_cad_bricks.py`](../scripts/bake_cad_bricks.py) (see [`bricks/README.md`](bricks/README.md)); nothing downloaded is committed.
+- Third-party CAD/EFD downloads whose redistribution terms are unconfirmed (DTMB 5415/5512, KCS, JBC, KVLCC2, DTC, ONRT, DSYHS, USNA N15 CAD archives, Eppler E817 coordinates, IIHR/Stern Lab EFD archives). SDF bricks of the KCS, JBC, DTMB 5415, KVLCC2, DTC, and DSYHS Sysser 1/16/19/20 hulls can be baked locally from the workshops'/repositories' own downloads with [`scripts/bake_cad_bricks.py`](../scripts/bake_cad_bricks.py) (see [`bricks/README.md`](bricks/README.md)); nothing downloaded is committed.
 - Private craft design geometries and proprietary OpenFOAM CFD cases (only the open-publication Hummingbird NACRA F18 benchmark is included).
 
 ---

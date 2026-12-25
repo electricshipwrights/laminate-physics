@@ -16,6 +16,12 @@ Hulls (body frame: -X bow, +Y starboard, +Z up, z = 0 at the design waterline, m
   hummingbird          Hummingbird (NACRA F18) catamaran demihull, L = 5.488 m, T = 0.241 m
                        (Electric Shipwrights OpenFOAM v2512 benchmark); x = 0 at stem, spacing
                        S = 2.211 m via `demihullOffset` (S/2 = 1.1056 m).
+  series60_cb060       Todd (1963) Series 60 Cb = 0.60 parent (DTMB 4210W, IIHR 3.048 m scale);
+                       x = 0 at FP, z = 0 at design waterline.
+  s175                 ITTC S-175 containership benchmark (1:50 model scale, Lpp = 3.50 m,
+                       T = 0.190 m, 24-station ShipX MGF offsets); x = 0 at FP.
+  fridsma_a            Fridsma (1969) Model A constant-deadrise (20 deg) planing hull (L = 1.143 m,
+                       B = 0.2286 m, L/B = 5); x = 0 at bow stem, z = 0 at static WL (C_Delta = 0.608).
 
 The offset-table hulls include their tabulated freeboard. The Wigley formula only defines the hull
 below the waterline, so above it the waterline section is extended wall-sided to a freeboard of
@@ -147,6 +153,58 @@ def hull_hummingbird():
     }
 
 
+def hull_series60_cb060():
+    d = _load("series60_cb060.json")
+    hull = OffsetHull(d["stations_m"], d["levels_m"], d["half_breadths_m"])
+    p = d["particulars_cb060_iihr_scale"]
+    return hull, {
+        "citation": d["citation"],
+        "L_m": p["Lpp_m"],
+        "B_m": p["B_m"],
+        "T_m": p["T_m"],
+        "volume_ref_m3": p["Cb_published"] * p["Lpp_m"] * p["B_m"] * p["T_m"],
+        "volume_ref_source": "Todd (1963) DTMB Report 1712 Series 60 Cb=0.60 parent at IIHR 3.048 m scale",
+        "origin": "FP (x = 0, bow), centreplane, design waterline",
+    }
+
+
+def hull_s175():
+    d = _load("s175_container_ship.json")
+    scale = 1.0 / 50.0
+    xs = [x * scale for x in d["stations_m"]]
+    zs = [z * scale for z in d["levels_m"]]
+    hb = [[y * scale for y in row] for row in d["half_breadths_m"]]
+    p = d["particulars"]
+    hull = OffsetHull(xs, zs, hb)
+    return hull, {
+        "citation": d["citation"],
+        "L_m": p["Lpp_m"] * scale,
+        "B_m": p["B_m"] * scale,
+        "T_m": p["T_m"] * scale,
+        "volume_ref_m3": p["volume_capytaine_m3"] * (scale ** 3),
+        "volume_ref_source": "ITTC S-175 ShipX MGF displacement scaled 1:50 (Lpp = 3.50 m)",
+        "origin": "FP (x = 0, bow), centreplane, design waterline",
+    }
+
+
+def hull_fridsma_a():
+    d = _load("fridsma_planing_series.json")
+    pa = d["parent_model_A_offsets_Lb5_beta20"]
+    # Static draft at zero trim for Model A (Config A: C_Delta = 0.608, Delta = 10.6 lb = 4.808 kg -> 0.004808 m^3)
+    z_wl = 0.041766
+    zs = [z - z_wl for z in pa["levels_m"]]
+    hull = OffsetHull(pa["stations_m"], zs, pa["half_breadths_m"])
+    return hull, {
+        "citation": d["citation"],
+        "L_m": pa["L_m"],
+        "B_m": pa["B_m"],
+        "T_m": z_wl,
+        "volume_ref_m3": 0.004808,
+        "volume_ref_source": "Fridsma (1969) Table 1 Config A (C_Delta = 0.608, Delta = 10.6 lb freshwater)",
+        "origin": "bow stem (x = 0), centreplane, static zero-trim waterline (keel at z = -0.041766 m)",
+    }
+
+
 # name -> (builder, default fine spacing h in metres)
 HULLS = {
     "athena_5365": (hull_athena, 0.010),
@@ -156,6 +214,9 @@ HULLS = {
     "wigley_thin_michell": (hull_wigley_thin, 0.010),
     "wigley_catamaran": (hull_wigley_catamaran, 0.005),
     "hummingbird": (hull_hummingbird, 0.008),
+    "series60_cb060": (hull_series60_cb060, 0.008),
+    "s175": (hull_s175, 0.008),
+    "fridsma_a": (hull_fridsma_a, 0.004),
 }
 
 
