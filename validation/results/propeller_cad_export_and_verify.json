@@ -1,0 +1,197 @@
+{
+  "exports": {
+    "prop_grad_opt_b": {
+      "step": {
+        "file_bytes": 390826,
+        "n_entities": 5241,
+        "n_solids": 6,
+        "solids": [
+          {
+            "solid_id": 947,
+            "V": 6,
+            "E": 9,
+            "F": 5,
+            "chi": 2
+          },
+          {
+            "solid_id": 1894,
+            "V": 6,
+            "E": 9,
+            "F": 5,
+            "chi": 2
+          },
+          {
+            "solid_id": 2841,
+            "V": 6,
+            "E": 9,
+            "F": 5,
+            "chi": 2
+          },
+          {
+            "solid_id": 3788,
+            "V": 6,
+            "E": 9,
+            "F": 5,
+            "chi": 2
+          },
+          {
+            "solid_id": 4735,
+            "V": 6,
+            "E": 9,
+            "F": 5,
+            "chi": 2
+          },
+          {
+            "solid_id": 5221,
+            "V": 4,
+            "E": 6,
+            "F": 4,
+            "chi": 2
+          }
+        ],
+        "max_bspline_seam_dev_mm": 7.125383348285503e-14
+      },
+      "stl": {
+        "file_bytes": 354584,
+        "n_triangles": 7090,
+        "open_edges": 0,
+        "non_manifold_edges": 0,
+        "flipped_edges": 0,
+        "volume_cm3": 591.562
+      },
+      "pff_bytes": 27477
+    },
+    "prop_grad_opt_a": {
+      "step": {
+        "file_bytes": 390924,
+        "n_entities": 5241,
+        "n_solids": 6,
+        "solids": [
+          {
+            "solid_id": 947,
+            "V": 6,
+            "E": 9,
+            "F": 5,
+            "chi": 2
+          },
+          {
+            "solid_id": 1894,
+            "V": 6,
+            "E": 9,
+            "F": 5,
+            "chi": 2
+          },
+          {
+            "solid_id": 2841,
+            "V": 6,
+            "E": 9,
+            "F": 5,
+            "chi": 2
+          },
+          {
+            "solid_id": 3788,
+            "V": 6,
+            "E": 9,
+            "F": 5,
+            "chi": 2
+          },
+          {
+            "solid_id": 4735,
+            "V": 6,
+            "E": 9,
+            "F": 5,
+            "chi": 2
+          },
+          {
+            "solid_id": 5221,
+            "V": 4,
+            "E": 6,
+            "F": 4,
+            "chi": 2
+          }
+        ],
+        "max_bspline_seam_dev_mm": 9.102095605879655e-14
+      },
+      "stl": {
+        "file_bytes": 354584,
+        "n_triangles": 7090,
+        "open_edges": 0,
+        "non_manifold_edges": 0,
+        "flipped_edges": 0,
+        "volume_cm3": 603.237
+      },
+      "pff_bytes": 27477
+    }
+  },
+  "independent_m7_unsteady_vlm_crosscheck": [
+    {
+      "J": 0.6,
+      "vp1304_KT": 0.58193,
+      "vp1304_10KQ": 1.37909,
+      "vp1304_etaO": 0.403,
+      "opt_b_KT": 0.56641,
+      "opt_b_10KQ": 1.17048,
+      "opt_b_etaO": 0.4621,
+      "delta_etaO": 0.0591
+    },
+    {
+      "J": 0.8,
+      "vp1304_KT": 0.50383,
+      "vp1304_10KQ": 1.24853,
+      "vp1304_etaO": 0.5138,
+      "opt_b_KT": 0.48931,
+      "opt_b_10KQ": 1.08727,
+      "opt_b_etaO": 0.573,
+      "delta_etaO": 0.0592
+    },
+    {
+      "J": 1.0,
+      "vp1304_KT": 0.41691,
+      "vp1304_10KQ": 1.09386,
+      "vp1304_etaO": 0.6066,
+      "opt_b_KT": 0.40571,
+      "opt_b_10KQ": 0.97807,
+      "opt_b_etaO": 0.6602,
+      "delta_etaO": 0.0536
+    },
+    {
+      "J": 1.2,
+      "vp1304_KT": 0.32444,
+      "vp1304_10KQ": 0.91499,
+      "vp1304_etaO": 0.6772,
+      "opt_b_KT": 0.31608,
+      "opt_b_10KQ": 0.83445,
+      "opt_b_etaO": 0.7234,
+      "delta_etaO": 0.0462
+    },
+    {
+      "J": 1.4,
+      "vp1304_KT": 0.22719,
+      "vp1304_10KQ": 0.70471,
+      "vp1304_etaO": 0.7183,
+      "opt_b_KT": 0.22045,
+      "opt_b_10KQ": 0.64913,
+      "opt_b_etaO": 0.7567,
+      "delta_etaO": 0.0384
+    }
+  ],
+  "sdf_brick": {
+    "brick_base": "validation/bricks/prop_grad_opt_b",
+    "fine_dims": [
+      123,
+      229,
+      232
+    ],
+    "coarse_dims": [
+      32,
+      58,
+      59
+    ],
+    "active_blocks": 2449,
+    "total_blocks": 13456,
+    "h_fine_mm": 1.2,
+    "pool_floats": 2449000,
+    "bake_s": 8.43
+  },
+  "video_mp4_bytes": 447337
+}
