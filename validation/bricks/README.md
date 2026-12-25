@@ -30,7 +30,7 @@ python3 scripts/bake_reference_bricks.py --check-only     # re-check existing fi
 | `hummingbird` | Hummingbird (NACRA F18) catamaran demihull, L = 5.488 m, T = 0.241 m, S = 2.211 m (Electric Shipwrights OpenFOAM v2512 benchmark) | stem (x = 0) |
 | `series60_cb060` | Todd (1963) Series 60 Cb = 0.60 parent (DTMB 4210W, IIHR 3.048 m scale, T = 0.1626 m) | FP (x = 0) |
 | `s175` | ITTC S-175 containership 24-station ShipX MGF offsets, 1:50 model scale (Lpp = 3.50 m, T = 0.190 m) | FP (x = 0) |
-| `fridsma_a` | Fridsma (1969) Model A constant-deadrise (20°) planing hull, L = 1.143 m, B = 0.2286 m, static WL (C_Δ = 0.608) | bow stem (x = 0) |
+| `fridsma_a` | Fridsma (1969) Model A constant-deadrise (20°) planing hull, L = 1.143 m, B = 0.2286 m, static WL (C_Δ = 0.608, 7.26 kg, T = 0.0521 m) | bow stem (x = 0) |
 
 ## Conventions
 
@@ -115,7 +115,7 @@ published displacement. Baking all three takes about 4 minutes on a 10-core mach
 | `kcs` | 10 mm | 29 | 0.13h / 0.50h | +0.00% | 4.9% |
 | `jbc` | 10 mm | 0 | 0.13h / 0.34h | −0.02% | 3.5% |
 | `dtmb5415` | 8 mm | 1 | 0.26h / 0.71h | −0.14% | 3.3% |
-| `kvlcc2` | 10 mm | 0 | 0.28h / 0.70h | −0.06% | 4.6% |
+| `kvlcc2` | 10 mm | 0 | 0.27h / 0.69h | −0.06% | 4.6% |
 | `dtc` | 10 mm | 0 | 0.15h / 0.39h | −0.10% | 6.5% |
 | `dsyhs_sysser01` | 5 mm | 0 | 0.02h / 0.24h | −0.11% | 2.9% |
 | `dsyhs_sysser16` | 5 mm | 0 | 0.03h / 0.20h | −0.88% | 2.8% |
