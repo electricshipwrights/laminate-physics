@@ -532,8 +532,8 @@ def les4_sdf_step_py(state_grid, geom_grid, dims, nu0, hrr_sgs_cfg, u_inf, spong
             nbr6_u = ((uxm[i], uxp[i]), (uym[i], uyp[i]), (uzm[i], uzp[i]))
             u_ref, y_ref = sdf_outward_probe_from_nbr6_py(nbr6_u, u_self, phi, p_ax, n_hat)
             _, u_tan_mag = wall_tan_component_py(u_ref, n_hat)
-            u_tau, _, nu_wall_floor, wm_blend = spalding_lbm_wall_state_py(u_tan_mag, y_ref, phi, nu0)
-            u_slip = spalding_navier_slip_vel_py(u_self, n_hat, u_tau, phi, nu0 + nu_wall_floor, wm_blend)
+            u_tau, u_tan1_target, nu_wall_floor, wm_blend = spalding_lbm_wall_state_py(u_tan_mag, y_ref, phi, nu0)
+            u_slip = spalding_navier_slip_vel_py(u_self, n_hat, u_tau, u_tan1_target, phi, nu0 + nu_wall_floor, wm_blend)
             f_b, _ = bouzidi_cell_navier_slip_py(i, f_str, c19_grid[i], geom_grid, dims, rho_self, u_slip)
             (pxm, pxp), (pym, pyp), (pzm, pzp) = p_ax
             grad_u = [
@@ -618,8 +618,8 @@ def les5_sdf_diagnostics_py(state_grid, geom_grid, dims, nu0):
             nbr6_u = ((uxm[i], uxp[i]), (uym[i], uyp[i]), (uzm[i], uzp[i]))
             u_ref, y_ref = sdf_outward_probe_from_nbr6_py(nbr6_u, u, phi, p_ax, n_hat)
             _, u_tan_mag = wall_tan_component_py(u_ref, n_hat)
-            u_tau, _, nu_wall_floor, wm_blend = spalding_lbm_wall_state_py(u_tan_mag, y_ref, phi, nu0)
-            u_slip = spalding_navier_slip_vel_py(u, n_hat, u_tau, phi, nu0 + nu_wall_floor, wm_blend)
+            u_tau, u_tan1_target, nu_wall_floor, wm_blend = spalding_lbm_wall_state_py(u_tan_mag, y_ref, phi, nu0)
+            u_slip = spalding_navier_slip_vel_py(u, n_hat, u_tau, u_tan1_target, phi, nu0 + nu_wall_floor, wm_blend)
             fw = bouzidi_force_cell_slip_deltap_py(i, f_str, c19, geom_grid, dims, rho, u_slip)
             fx += fw[0]
             fy += fw[1]

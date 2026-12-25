@@ -249,7 +249,7 @@ def tvdLwFaceVec3(qL, qR, dq, dupPos, dupNeg, uFn, wF) = {
 
 def ifLesAdvFace(qL, qR, dq, uf, dupPos, dupNeg, op, uFn, dtOverDx) = {
   val c3 = ((uf.x.abs + uf.y.abs + uf.z.abs) * dtOverDx).min(1.0)
-  tvdLwFaceVec3(qL, qR, dq, dupPos, dupNeg, uFn, (1.0 - c3) * op)
+  tvdLwFaceVec3(qL, qR, dq, dupPos, dupNeg, uFn, (1.0 - c3) * op.min(1.0))
 }
 
 def ifLesGradAxis(alpha, velC, cm1, cp1, opM1, opP1, inv2Dx) = {
@@ -592,31 +592,38 @@ def sdfOpen(cL, ax) = axisComp(cL._2._2._2, ax)
 def ifSdfThicknessChange(tm, t, tp) = (tm - t).abs.min((tp - t).abs) / t.max(1e-3)
 
 // True when the face between `phiL` and `phiR` crosses a body thinner than about a cell that cell-center distances
-// alone would leave leaking. Where one cell straddles the body only the nearer face qualifies.
+// alone would leave leaking. Where one cell straddles the body only the nearer face qualifies; an exact tie
+// (`|phiR - phiLL| <= 1e-4*dx`) preserves mirror symmetry by qualifying both faces.
 def ifSdfThinCrossing(phiLL, phiL, phiR, phiRR, dx) = {
   val phiF = 0.5 * (phiL + phiR)
   val gL = (phiLL - phiL) / dx
   val gR = (phiRR - phiR) / dx
   val gConv = gL.posPart.min(gR.posPart)
   val phiMid = phiF - 0.5 * gConv * dx
-  val notFarL = !((phiL < 0.0) && (phiR > 0.0) && (phiLL > 0.0) && (phiR >= phiLL))
-  val notFarR = !((phiR < 0.0) && (phiL > 0.0) && (phiRR > 0.0) && (phiL > phiRR))
+  val epsTie = 1e-4 * dx
+  val notFarL = !((phiL < 0.0) && (phiR > 0.0) && (phiLL > 0.0) && (phiR > phiLL + epsTie))
+  val notFarR = !((phiR < 0.0) && (phiL > 0.0) && (phiRR > 0.0) && (phiL > phiRR + epsTie))
   (gConv > 0.50) && (phiMid < -0.08 * dx) && notFarL && notFarR
 }
 
-// Closes a thin crossing only where the body is a sheet of near-uniform thickness. Sealing a tapering bow or
-// trailing edge would close one side of the straddling cells and make a symmetric body look lopsided.
+// Closes a thin x/y crossing only where the body is a sheet of near-uniform thickness. Sealing a tapering bow or
+// trailing edge along x/y would close one side of the straddling cells and make a symmetric body look lopsided.
 def ifSdfSealedOpen(openSum, phiLL, phiL, phiR, phiRR, changeL, changeR, dx) = {
   val change = select(phiL < phiR, changeL, changeR)
   select(ifSdfThinCrossing(phiLL, phiL, phiR, phiRR, dx) && (change < 0.2), 0.0, openSum / 25.0)
 }
 
+// Closes a thin z crossing unconditionally (without the uniform-thickness `change < 0.2` guard) so tapering
+// hydrofoil trailing edges never short-circuit upper/lower pressure across the trailing edge.
+def ifSdfSealedOpenZ(openSum, phiLL, phiL, phiR, phiRR, dx) =
+  select(ifSdfThinCrossing(phiLL, phiL, phiR, phiRR, dx), 0.0, openSum / 25.0)
+
 def sdfActVof(c, negCut) = select(c._1._1._2.im > -0.5 && c._1._2.re > negCut, 1.0, 0.0)
 def sdfActP(c, negCut) = select((c._1._1._2.im > -0.5 && c._1._2.re > negCut) || c._1._1._2.im < -1.75, 1.0, 0.0)
 
 def ifSdfGsqAxis(aC, cm, cp, opM, opP) = {
-  val am = lerp(aC, cm._1._1._1.re, opM)
-  val ap = lerp(aC, cp._1._1._1.re, opP)
+  val am = lerp(aC, cm._1._1._1.re, opM.min(1.0))
+  val ap = lerp(aC, cp._1._1._1.re, opP.min(1.0))
   (0.5 * (ap - am)).sq
 }
 
@@ -656,8 +663,8 @@ def ifSdfCicsamEastFlux(cLL, gsqL, cL, cR, gsqR, cRR, ax, cfg) = {
     val velR = axisComp(cR._2._1, ax)
     val pR = cR._2._2._1.x
 
-    val opLL = sdfActVof(cLL, negCut) * sdfOpen(cLL, ax)
-    val opRR = sdfActVof(cRR, negCut) * sdfOpen(cR, ax)
+    val opLL = (sdfActVof(cLL, negCut) * sdfOpen(cLL, ax)).min(1.0)
+    val opRR = (sdfActVof(cRR, negCut) * sdfOpen(cR, ax)).min(1.0)
     val aLLRef = lerp(aL, cLL._1._1._1.re, opLL)
     val aRRRef = lerp(aR, cRR._1._1._1.re, opRR)
     cicsamProjectedFlux(aLLRef, aL, aR, aRRRef, gsqL, gsqR, velL, velR, pL, pR, gzL, gzR, op, dt, 0.5 * dt, dx, cAlpha)
@@ -679,7 +686,7 @@ def ifSdfEastOpenAndPhi(cL, cR, ax, cfg) = {
       cL._1._1._2.re, cR._1._1._2.re,
       op, dt, 0.5 * dt, dx,
     )
-    Complex(op, phiLam)
+    Complex(op.min(1.0), phiLam)
   }
 }
 
@@ -855,19 +862,21 @@ def ifSdfApplyWallAndBcActive(velPred, bc, uTau, dArea, tHat, uInf, dt, dx) = {
 }
 
 def ifSdfSaAxisStat(alpha, nuT, velC, cm, cp, opM, opP, va, invDx, inv2Dx, invDx2) = {
-  val aM = lerp(alpha, cm._1._1._1.re, opM)
-  val aP = lerp(alpha, cp._1._1._1.re, opP)
+  val wM = opM.min(1.0)
+  val wP = opP.min(1.0)
+  val aM = lerp(alpha, cm._1._1._1.re, wM)
+  val aP = lerp(alpha, cp._1._1._1.re, wP)
   val daSq = ((aP - aM) * inv2Dx).sq
 
-  val nuM = lerp(nuT, cm._1._1._1.im, opM)
-  val nuP = lerp(nuT, cp._1._1._1.im, opP)
+  val nuM = lerp(nuT, cm._1._1._1.im, wM)
+  val nuP = lerp(nuT, cp._1._1._1.im, wP)
   val lapNu = (nuP + nuM - 2.0 * nuT) * invDx2
   val vaInvDx = va * invDx
   val dnuUpw = select(va >= 0.0, nuT - nuM, nuP - nuT)
   val advNu = dnuUpw * vaInvDx
 
-  val vM = velC.lerpTo(cm._2._1, opM)
-  val vP = velC.lerpTo(cp._2._1, opP)
+  val vM = velC.lerpTo(cm._2._1, wM)
+  val vP = velC.lerpTo(cp._2._1, wP)
   val gVec = (vP - vM) * inv2Dx
   val advQ = v3Select(va >= 0.0, velC - vM, vP - velC) * vaInvDx
   ((Vec3(daSq, lapNu, advNu), gVec), advQ)
@@ -978,11 +987,13 @@ def if2SdfMomSaCell(c, nbr6, cfg) = {
 }
 
 def ifSdfLesGradAxis(alpha, velC, cm1, cp1, opM1, opP1, inv2Dx) = {
-  val aM = lerp(alpha, cm1._1._1._1.re, opM1)
-  val aP = lerp(alpha, cp1._1._1._1.re, opP1)
+  val wM = opM1.min(1.0)
+  val wP = opP1.min(1.0)
+  val aM = lerp(alpha, cm1._1._1._1.re, wM)
+  val aP = lerp(alpha, cp1._1._1._1.re, wP)
   val daSq = ((aP - aM) * inv2Dx).sq
-  val vM = velC.lerpTo(cm1._2._1, opM1)
-  val vP = velC.lerpTo(cp1._2._1, opP1)
+  val vM = velC.lerpTo(cm1._2._1, wM)
+  val vP = velC.lerpTo(cp1._2._1, wP)
   (daSq, (vP - vM) * inv2Dx)
 }
 
@@ -992,6 +1003,8 @@ def ifSdfLesMomAxis(velC, cm2, cm1, cp1, cp2, opM1, opP1, ax, rhoC, nuMol, muC, 
   val qP1 = cp1._2._1
   val dqW = velC - qM1
   val dqE = qP1 - velC
+  val wM1 = opM1.min(1.0)
+  val wP1 = opP1.min(1.0)
 
   val (advW, viscW) = if (opM1 > 0.0) {
     val aM = cm1._1._1._1.re
@@ -999,8 +1012,8 @@ def ifSdfLesMomAxis(velC, cm2, cm1, cp1, cp2, opM1, opP1, ax, rhoC, nuMol, muC, 
     val ufw = (qM1 * rhoM + velC * rhoC) * (1.0 / (rhoM + rhoC))
     val uWn = axisComp(ufw, ax) * opM1
     val adv = if (uWn != 0.0) {
-      val opM2 = sdfActP(cm2, negCut) * sdfOpen(cm2, ax)
-      val qw = ifLesAdvFace(qM1, velC, dqW, ufw, (qM1 - cm2._2._1) * opM2, (-dqE) * opP1, opM1, uWn, dtOverDx)
+      val opM2 = (sdfActP(cm2, negCut) * sdfOpen(cm2, ax)).min(1.0)
+      val qw = ifLesAdvFace(qM1, velC, dqW, ufw, (qM1 - cm2._2._1) * opM2, (-dqE) * wP1, wM1, uWn, dtOverDx)
       (velC - qw) * uWn
     } else {
       zeroV3
@@ -1017,8 +1030,8 @@ def ifSdfLesMomAxis(velC, cm2, cm1, cp1, cp2, opM1, opP1, ax, rhoC, nuMol, muC, 
     val ufe = (velC * rhoC + qP1 * rhoP) * (1.0 / (rhoC + rhoP))
     val uEn = axisComp(ufe, ax) * opP1
     val adv = if (uEn != 0.0) {
-      val opP2 = sdfActP(cp2, negCut) * sdfOpen(cp1, ax)
-      val qe = ifLesAdvFace(velC, qP1, dqE, ufe, dqW * opM1, (qP1 - cp2._2._1) * opP2, opP1, uEn, dtOverDx)
+      val opP2 = (sdfActP(cp2, negCut) * sdfOpen(cp1, ax)).min(1.0)
+      val qe = ifLesAdvFace(velC, qP1, dqE, ufe, dqW * wM1, (qP1 - cp2._2._1) * opP2, wP1, uEn, dtOverDx)
       (qe - velC) * uEn
     } else {
       zeroV3

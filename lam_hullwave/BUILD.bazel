@@ -1,4 +1,4 @@
-load("//bazel:lam.bzl", "lam_corpus")
+load("//bazel:lam.bzl", "lam_corpus", "lam_kernel")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -85,6 +85,28 @@ lam_corpus(
     grad_size = "large",
     grad_timeout = "eternal",
 )
+
+# Prebuilt C99 f64 kernel runners for Milestone 5 validation (`validate_hullwave_grad_test`)
+# so Bazel compiles and caches all 6 primal + VJP runners in parallel instead of serially
+# inside a single test action.
+[
+    lam_kernel(
+        name = name,
+        corpus = "hullwave_grad.lay",
+        deps = [":hullwave_grad_lib"],
+        entry = entry,
+        io_dtype = "f64",
+        allow_cli_dims = True,
+    )
+    for name, entry in [
+        ("hw_grad_laplace_drag_f64_c99", "hw_grad_laplace_drag_f64"),
+        ("hw_grad_laplace_drag_f64_vjp_c99", "hw_grad_laplace_drag_f64.vjp"),
+        ("hw_grad_steady_wave_drag_f64_c99", "hw_grad_steady_wave_drag_f64"),
+        ("hw_grad_steady_wave_drag_f64_vjp_c99", "hw_grad_steady_wave_drag_f64.vjp"),
+        ("hw_grad_steady_2dof_wave_drag_f64_c99", "hw_grad_steady_2dof_wave_drag_f64"),
+        ("hw_grad_steady_2dof_wave_drag_f64_vjp_c99", "hw_grad_steady_2dof_wave_drag_f64.vjp"),
+    ]
+]
 
 lam_corpus(
     name = "hullwave_surface",

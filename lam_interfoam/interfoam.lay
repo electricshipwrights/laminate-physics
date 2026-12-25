@@ -286,8 +286,50 @@ def ifSdfThicknessAxisView[N](
   }
 }
 
+// Symmetric barrier-safe 5-point 1D smoother along `x` for the thin-foil virtual split-channel shift `sField`.
+// Uses the 5-point stencil (`decay = 0.985`) where both `x-1` and `x+1` are open diffusible faces, and falls back
+// to the exact symmetric 3-point stencil (`decay = 0.994`) adjacent to pins/barriers so both satisfy the same
+// steady-state decay length (`lambda ~ 9.1 cells`) with zero one-sided bias at the trailing edge.
+def ifSdfDiffuseShiftX1[N](
+  sField:   Buf[F32, N],
+  shiftPin: Buf[F32, N],
+  diffCfg:  Buf[Vec3[F32], N],
+  dims:     (I32, I32, I32),
+): Buf[F32, N] = {
+  val sXm1 = sField.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val sXp1 = sField.view.shift3d(dims, (1, 0, 0), Halo.Zero)
+  val sXm2 = sField.view.shift3d(dims, (-2, 0, 0), Halo.Zero)
+  val sXp2 = sField.view.shift3d(dims, (2, 0, 0), Halo.Zero)
+  shiftPin.view.zip(diffCfg.view).zip(sXm1.zip(sXp1).zip(sXm2.zip(sXp2))).map { (pc, nb) =>
+    val (sPin, cfg) = pc
+    val ((xm1, xp1), (xm2, xp2)) = nb
+    val sAvg = select(
+      cfg.z > 0.5,
+      0.985 * 0.25 * (xm1 + xp1 + xm2 + xp2),
+      0.994 * 0.5 * (xm1 + xp1),
+    )
+    select(cfg.x > 0.5, sPin, select(cfg.y > 0.5, sAvg, 0.0))
+  }.toBuf
+}
+
+def ifSdfDiffuseShiftX6[N](
+  s0:       Buf[F32, N],
+  shiftPin: Buf[F32, N],
+  diffCfg:  Buf[Vec3[F32], N],
+  dims:     (I32, I32, I32),
+): Buf[F32, N] = {
+  val s1 = ifSdfDiffuseShiftX1(s0, shiftPin, diffCfg, dims)
+  val s2 = ifSdfDiffuseShiftX1(s1, shiftPin, diffCfg, dims)
+  val s3 = ifSdfDiffuseShiftX1(s2, shiftPin, diffCfg, dims)
+  val s4 = ifSdfDiffuseShiftX1(s3, shiftPin, diffCfg, dims)
+  val s5 = ifSdfDiffuseShiftX1(s4, shiftPin, diffCfg, dims)
+  ifSdfDiffuseShiftX1(s5, shiftPin, diffCfg, dims)
+}
+
 // Writes `(phi, chi, open)` into the grid from cell-center distances, sampled face openings, and solid fractions.
-// Fuses all 3 axes for thickness, max-dilation, thickness-change, and thin-sheet sealing into 4 dispatches (down from 14).
+// Seals thin sheets/foils and applies the conservative pure-`phi` split-channel `opX` transfer wherever a thin
+// horizontal body (`t_z < dx`) lies strictly inside a single vertical cell row, eliminating sub-cell z-shift
+// cross-contamination while leaving all thick bodies and vertical plates bit-identically untouched.
 def ifSdfGeomCells[N](
   grid:    Buf[IfSdfCell, N],
   phi:     Buf[F32, N],
@@ -329,18 +371,126 @@ def ifSdfGeomCells[N](
   val phiP2 = phiXp2.zip(phiYp2).zip(phiZp2)
   val chgXp = change.view.shift3d(dims, (1, 0, 0), Halo.Periodic)
   val chgYp = change.view.shift3d(dims, (0, 1, 0), Halo.Periodic)
-  val chgZp = change.view.shift3d(dims, (0, 0, 1), Halo.Periodic)
-  val chgP1 = chgXp.zip(chgYp).zip(chgZp)
+  val chgP1 = chgXp.zip(chgYp)
 
-  grid.view.zip(phi.view.zip(openSum.view)).zip(phiN1.zip(phiP2)).zip(change.view.zip(chgP1)).map { (rest, ch) =>
+  val negCut = -0.45 * dxPhys
+  val (openRaw, actBuf) = grid.view.zip(phi.view.zip(openSum.view)).zip(phiN1.zip(phiP2)).zip(change.view.zip(chgP1)).map { (rest, ch) =>
     val ((c, (ph, os)), (n1, ((px2, py2), pz2))) = rest
     val ((pxm, pxp), ((pym, pyp), (pzm, pzp))) = n1
-    val (chC, ((chXp, chYp), chZp)) = ch
+    val (chC, (chXp, chYp)) = ch
     val ox = ifSdfSealedOpen(os.x, pxm, ph, pxp, px2, chC.x, chXp.x, dxPhys)
     val oy = ifSdfSealedOpen(os.y, pym, ph, pyp, py2, chC.y, chYp.y, dxPhys)
-    val oz = ifSdfSealedOpen(os.z, pzm, ph, pzp, pz2, chC.z, chZp.z, dxPhys)
+    val oz = ifSdfSealedOpenZ(os.z, pzm, ph, pzp, pz2, dxPhys)
+    val isAct: F32 = select(c._1._1._2.im > -0.5 && ph > negCut, 1.0, 0.0)
+    (Vec3(ox, oy, oz), isAct)
+  }.unzipToBuf
+
+  // Pass 1 of pure-phi split-channel transfer: classify each cell's z-channel side (`1`=lower, `2`=upper, `3`=both)
+  // and reconstruct sub-cell gaps `(ob, oa)` on east x-faces where a thin horizontal solid lies strictly inside cell `iz`.
+  val actXp = actBuf.view.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val actZm = actBuf.view.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  val actZp = actBuf.view.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val ozZm = openRaw.view.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  val phXp = phi.view.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val phZm = phi.view.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  val phZp = phi.view.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val phZmXp = phi.view.shift3d(dims, (1, 0, -1), Halo.Periodic)
+  val phZpXp = phi.view.shift3d(dims, (1, 0, 1), Halo.Periodic)
+
+  val (sideAct, gapThin) = actBuf.view.zip(actXp.zip(actZm.zip(actZp)))
+    .zip(openRaw.view.zip(ozZm))
+    .zip(phi.view.zip(phXp).zip(phZm.zip(phZmXp).zip(phZp.zip(phZpXp))))
+    .map { (ao, phAll) =>
+      val ((aC, (aXp, (aZm, aZp))), (opC, opZm)) = ao
+      val ((pC, pXp), ((pZm, pZmXp), (pZp, pZpXp))) = phAll
+      val isActC = aC > 0.5
+      val topOp = select(isActC && aZp > 0.5, opC.z, 0.0)
+      val botOp = select(isActC && aZm > 0.5, opZm.z, 0.0)
+      val isLower = isActC && (topOp < 0.05) && (botOp > 0.5)
+      val isUpper = isActC && (botOp < 0.05) && (topOp > 0.5)
+      val isBoth = isActC && (topOp < 0.05) && (botOp < 0.05)
+      val sideCode: F32 = select(isBoth, 3.0, select(isUpper, 2.0, select(isLower, 1.0, 0.0)))
+
+      val actF = isActC && (aXp > 0.5)
+      val actFF: F32 = select(actF, 1.0, 0.0)
+      val phiCF = 0.5 * (pC + pXp)
+      val phiZmF = 0.5 * (pZm + pZmXp)
+      val phiZpF = 0.5 * (pZp + pZpXp)
+      val isZThinF = actF && (opC.x < 0.995) && (phiZmF > 0.5 * dxPhys) && (phiZpF > 0.5 * dxPhys) && (phiCF < phiZmF) && (phiCF < phiZpF)
+      val obRaw = (phiZmF / dxPhys - 0.5).clamp01
+      val oaRaw = (phiZpF / dxPhys - 0.5).clamp01
+      val sObOa = obRaw + oaRaw
+      val sc = select(sObOa > opC.x, opC.x / sObOa.max(1e-6), 1.0)
+      val ob = select(isZThinF, obRaw * sc, 0.0)
+      val oa = select(isZThinF, oaRaw * sc, 0.0)
+      val isThinF: F32 = select(isZThinF, 1.0, 0.0)
+      (Complex(sideCode, actFF), Vec3(ob, oa, isThinF))
+    }.unzipToBuf
+
+  // Pass 2: determine per-face upward/downward gap transfer amounts `(wantUpAmt, wantDnAmt, isSwitchF)`.
+  val sideActXp = sideAct.view.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val sideActZm = sideAct.view.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  val sideActZp = sideAct.view.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val faceInfo = sideAct.view.zip(sideActXp.zip(sideActZm.zip(sideActZp))).zip(gapThin.view).map { (sa, gt) =>
+    val (saL, (saR, (saZm, saZp))) = sa
+    val sL = saL.re
+    val sR = saR.re
+    val lowL = sL > 0.5 && sL < 1.5
+    val upL = sL > 1.5 && sL < 2.5
+    val sbL = sL > 2.5
+    val lowR = sR > 0.5 && sR < 1.5
+    val upR = sR > 1.5 && sR < 2.5
+    val sbR = sR > 2.5
+    val isThin = gt.z > 0.5
+    val isSwitch = isThin && (((lowL && upR) || (upL && lowR)) || (sbL || sbR))
+    val wantUp = isThin && (isSwitch || lowL || lowR) && (saZp.im > 0.5) && (gt.y > 1e-4)
+    val wantDn = isThin && (isSwitch || upL || upR) && (saZm.im > 0.5) && (gt.x > 1e-4)
+    Vec3(select(wantUp, gt.y, 0.0), select(wantDn, gt.x, 0.0), select(isSwitch, 1.0, 0.0))
+  }.toBuf
+
+  // Pass 3: assemble pinned z-face shift `shiftPin` and open-fluid diffusion mask `canDiff`.
+  val faceInfoZp = faceInfo.view.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val openRawXp = openRaw.view.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val gridXp = grid.view.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val (shiftPin, pinCanDiff) = faceInfo.view.zip(faceInfoZp)
+    .zip(openRaw.view.zip(openRawXp))
+    .zip(sideAct.view.zip(sideActZp).zip(grid.view.zip(gridXp)))
+    .map { (fiOp, saGr) =>
+      val ((fC, fZp), (opC, opXp)) = fiOp
+      val ((saC, saZp), (gC, gXp)) = saGr
+      val wUp = fC.x > 0.0
+      val wDnAb = fZp.y > 0.0
+      val sPin = select(wUp, -fC.x, 0.0) + select(wDnAb, fZp.y, 0.0)
+      val isPin = wUp || wDnAb
+      val opzF = (opC.z > 0.5) && (opXp.z > 0.5)
+      val noSp = (gC._1._1._2.im == 0.0) && (gXp._1._1._2.im == 0.0)
+      val canDiff = opzF && (saC.im > 0.5) && (saZp.im > 0.5) && noSp && !isPin
+      val isPinF: F32 = select(isPin, 1.0, 0.0)
+      val canDiffF: F32 = select(canDiff, 1.0, 0.0)
+      (sPin, Complex(isPinF, canDiffF))
+    }.unzipToBuf
+
+  val pcXm = pinCanDiff.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val pcXp = pinCanDiff.view.shift3d(dims, (1, 0, 0), Halo.Zero)
+  val diffCfg = pinCanDiff.view.zip(pcXm.zip(pcXp)).map { (pc, lr) =>
+    val sym5F: F32 = select((lr._1.im > 0.5) && (lr._2.im > 0.5), 1.0, 0.0)
+    Vec3(pc.re, pc.im, sym5F)
+  }.toBuf
+
+  // Pass 4: 24 sweeps of symmetric barrier-safe 5-point diffusion along `x` (~60 3-point sweeps).
+  val s6 = ifSdfDiffuseShiftX6(shiftPin, shiftPin, diffCfg, dims)
+  val s12 = ifSdfDiffuseShiftX6(s6, shiftPin, diffCfg, dims)
+  val s18 = ifSdfDiffuseShiftX6(s12, shiftPin, diffCfg, dims)
+  val s24 = ifSdfDiffuseShiftX6(s18, shiftPin, diffCfg, dims)
+
+  // Pass 5: conservative zero-sum vertical transfer on east x-faces (`opxNew = max(0, rawOpx + s[iz] - s[iz-1])`).
+  val sBot = s24.view.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  grid.view.zip(phi.view.zip(openRaw.view)).zip(faceInfo.view.zip(s24.view.zip(sBot))).map { (gpo, isb) =>
+    val (c, (ph, op)) = gpo
+    val (fInfo, (sC, sB)) = isb
+    val oxNew = select(fInfo.z > 0.5, 0.0, (op.x + sC - sB).posPart)
     val chi = sdfSmoothstepChi(ph, epsSdf) * isFluidOf(c._1._1._2.im)
-    ((c._1._1, Complex(ph, chi)), (c._2._1, (c._2._2._1, Vec3(ox, oy, oz))))
+    ((c._1._1, Complex(ph, chi)), (c._2._1, (c._2._2._1, Vec3(oxNew, op.y, op.z))))
   }.toBuf
 }
 
