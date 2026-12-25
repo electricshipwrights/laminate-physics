@@ -1,6 +1,6 @@
 # Laminate Physics — `lam stats` Repository-Wide Performance Audit
 
-This audit tracks `lam stats -corpus <file>.lay [-problems <file>.json]` across all **23 `.lay` corpora on `main`** (**232 kernels**, up from 16 corpora / 149 kernels at `282f604` after landing `lam_hullwave` Milestones 1–7, including M6 Surface+WLS/Transom CAD in `#131`/`#135`, M7 Potential-Split VLM in `#139`/`#146`, and optimization-ready 0/2-DOF `hullwave_grad` in `#144`).
+This audit tracks `lam stats -corpus <file>.lay [-problems <file>.json]` across all **24 `.lay` corpora on `main`** (**232 kernels**, up from 16 corpora / 149 kernels at `282f604` after landing `lam_hullwave` Milestones 1–7, including M6 Surface+WLS/Transom CAD in `#131`/`#135`, M7 Potential-Split VLM in `#139`/`#146`, optimization-ready 0/2-DOF `hullwave_grad` in `#144`, and the factored-adjoint + parallel 0/2-DOF split of `hullwave_grad` / `hullwave_grad_2dof`).
 
 Baseline comparison:
 - **Pre-campaign baseline**: `main @ 282f604` (original 15 fixture-verified corpora + `sdf_raymarch.lay`) and pre-optimization `lam_hullwave` M1–M7 (`#90`–`#124`, `#131`, `#139`).
@@ -36,19 +36,20 @@ Baseline comparison:
 
 | Corpus Module | Kernels | Methods | `L_compute` | `L_plumbing` | `L_static` | Pre-Opt `W_dyn` | Current `W_dyn` | Speedup (`Δ W_dyn`) | Key Delivered Wins |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| [`lam_hullwave/hullwave_grad.lay`](../lam_hullwave/hullwave_grad.lay) | 9 | 99 | 8,607.5 | 830.3 | 9,437.8 | 313,923.0 *(2k)* | **436,526.0** *(3k)* | `0DOF: 186.8k`, `+2DOF: 236.9k` | Direct 5-pt `hwgFan4Open` + RMS normal (`+0.8–3.0%` vs `hullwave_steady`, `4.3×` less lateral swing) + coupled 2-DOF `@grad` (`#144`) |
+| [`lam_hullwave/hullwave_grad_2dof.lay`](../lam_hullwave/hullwave_grad_2dof.lay) | 4 | 109 | 10,199.0 | 965.9 | 11,164.9 | 236,892.0 | **188,065.0** | **`1.26×`** (`-20.6%`) | Factored single-site BiCGSTAB IFT adjoint, analytical `@grad hwgComputeFan4Faces`, batched 5-pt brick bwd, 8-iter fill bwd, parallel CI split (`~4×` faster `.vjp` compile, `1,421 -> 653` max disp) |
 | [`lam_hullwave/hullwave_vlm.lay`](../lam_hullwave/hullwave_vlm.lay) | 18 | 87 | 3,315.0 | 296.4 | 3,611.4 | 283,897.0 | **173,936.8** | **`1.63×`** (`-38.7%`) | Shared-edge Biot–Savart dedup, Law-of-Cosines `dotTerm2`, unit-AIC scalar dot, mirror `(dx,dy,h)` reuse, guarded fused `atan2`, midpoint reuse (`#146`) |
 | [`lam_hullwave/hullwave_surface.lay`](../lam_hullwave/hullwave_surface.lay) | 20 | 61 | 7,084.0 | 554.7 | 7,638.7 | 4,496,645.9 | **172,019.3** | **`26.14×`** (`-96.2%`) | Single-dispatch 83-moment Crout `LDL^T` WLS + fused waterline clipping + dry-transom BC (`#131`, `#133`, `#135`) |
+| [`lam_hullwave/hullwave_grad.lay`](../lam_hullwave/hullwave_grad.lay) | 5 | 111 | 9,396.5 | 915.4 | 10,311.9 | 199,634.0 *(2k)* | **155,366.8** *(2k)* | **`1.28×`** (`-22.2%`) | Saturation fast-path `hwgFan4Open` + analytical `@grad hwgComputeFan4Faces`, zero redundant primal solve, factored single-site IFT adjoint (`3.5×` faster `.vjp` compile, `1,311 -> 640` max disp) |
 | [`lam_hullwave/hullwave.lay`](../lam_hullwave/hullwave.lay) | 14 | 113 | 13,028.0 | 952.6 | 13,980.6 | 76,014.0 | **43,748.2** | **`1.74×`** (`-42.4%`) | `actSign` zero-div MG + `shift3d` smoothers/residual (`hw1/hw2` solves `-17%..-22%`, `1.55×` less VM CPU; CI `Primal checks` `10m57s -> 3m54s`) |
 | [`lam_hullwave/hullwave_rk4.lay`](../lam_hullwave/hullwave_rk4.lay) | 8 | 61 | 5,212.0 | 410.2 | 5,622.2 | 12,487.0 | **5,050.5** | **`2.47×`** (`-59.6%`) | Fused RK4 / waterplane fill passes & hoisted invariants |
 | [`lam_hullwave/hullwave_steady.lay`](../lam_hullwave/hullwave_steady.lay) | 6 | 29 | 1,485.0 | 111.9 | 1,596.9 | 9,340.0 | **3,524.1** | **`2.65×`** (`-62.3%`) | Optimized Kelvin preconditioner & 2D sweeps |
 | [`lam_hullwave/hullwave_coupled.lay`](../lam_hullwave/hullwave_coupled.lay) | 8 | 27 | 3,175.0 | 215.2 | 3,390.2 | 2,320.0 | **1,143.6** | **`2.03×`** (`-50.7%`) | Fused coupled `psi0` RHS & boundary assembly |
-| **Subtotal (`lam_hullwave` M1–M7)** | **83** | — | — | — | — | **5,194,626.9** | **835,948.5** | **`6.21×`** (`-83.9%`) | *(includes new 2-DOF `@grad` kernel `+236.9k` in `#144` & VLM `-38.7%` in `#146`)* |
-| **Grand Total (All 22 Fixture Corpora + Raymarcher = 23 Corpora)** | **232** | — | — | — | — | **10,645,989.0** | **1,846,620.4** | **`5.77×`** (`-82.7%`) | — |
+| **Subtotal (`lam_hullwave` M1–M7)** | **83** | — | — | — | — | **5,317,229.9** | **742,854.3** | **`7.16×`** (`-86.0%`) | *(pre-opt reflects post-`#144` 0/2-DOF split `199.6k + 236.9k`; `#151` cut `436.5k -> 343.4k`, `-21.3%`; VLM `-38.7%` in `#146`)* |
+| **Grand Total (All 23 Fixture Corpora + Raymarcher = 24 Corpora)** | **232** | — | — | — | — | **10,768,592.0** | **1,753,526.2** | **`6.14×`** (`-83.7%`) | — |
 
 ---
 
-## 2. Completed Optimization, Feature & Cleanup PRs (`#103`–`#146`)
+## 2. Completed Optimization, Feature & Cleanup PRs (`#103`–`#151`)
 
 | PR | Branch | Scope | Verified Result |
 |---|---|---|---|
@@ -81,6 +82,7 @@ Baseline comparison:
 | `#139` | `feat/hullwave-vlm-m7` | `lam_hullwave/hullwave_vlm.lay`, `scripts/validate_hullwave_vlm.py` | Milestone 7 potential-split VLM + 1-disp `O(1)` circular-buffer wake (`18` kernels, `L_static = 2,691`, `W_dyn = 283.9k`) |
 | `#144` | `fix/hullwave-grad-primal` | `lam_hullwave/hullwave_grad.lay`, `lam_hullwave/BUILD.bazel`, `scripts/validate_hullwave_grad.py` | Direct 5-pt `hwgFan4Open` + RMS normals (`+0.8–3.0%` vs `hullwave_steady`, `4.3×` less lateral swing) + coupled 2-DOF free-trim `@grad` (`-29.2%` shape opt, confirmed `-31.8%`) + 6 parallel prebuilt Bazel C99 runners |
 | `#146` | `perf/hullwave-vlm-opt` | `lam_hullwave/hullwave_vlm.lay` | Shared-edge Biot–Savart dedup, Law-of-Cosines `dotTerm2`, unit-AIC scalar dot, mirror reuse, guarded fused `atan2`, & midpoint reuse (`283.9k -> 173.9k`, **`1.63×`**, `-38.7%`, `hw_vlm_forces` `-48.1%`) |
+| `#151` | `perf/hullwave-grad-ci-and-opt` | `lam_hullwave/hullwave_grad{,_2dof,_ops}.lay`, `.github/workflows/ci.yml` | Factored single-site BiCGSTAB IFT adjoint, analytical `@grad` `hwgComputeFan4Faces`/`hwgSampleTwoLevelBrickPhi5`/`hwgFillFromMaskShift3D`, zero redundant primal solve, and parallel 0/2-DOF `@grad` CI split (`436.5k -> 343.4k`, **`1.27×`**, `-21.3%`; `.vjp` compile `3.5×–4×` faster, `max_dispatches` `>51%` lower) |
 
 ---
 
@@ -88,8 +90,8 @@ Baseline comparison:
 
 All original P0/P1/P2 audit items are complete; remaining opportunities are structural/architectural rather than low-hanging kernel waste:
 
-1. **`lam_hullwave/hullwave_grad.lay` (`W_dyn = 436.5k` across 3 primal kernels, `#1` remaining total)**: `hw_grad_steady_2dof_wave_drag_f64` (`236.9k`) and `hw_grad_steady_wave_drag_f64` (`186.8k`) use 5 direct `SDFBrick` face/corner samples (`hwgFan4Open`) for optimization-ready primal accuracy + multi-level GMG + adjoint outer sweeps; migrating Levels 1–3 to right-sized `shift3d` or fusing the 5 brick lookups into a single batched query are future structural follow-ups.
-2. **`lam_rankine/rankine.lay` (`W_dyn = 368.5k`, `#2` remaining)**: Dominated by dense `M × M` BEM assembly and direct `Solver.luSolve` in `r5_rankine_equilibrium` (`207k`, `19` max disp) and `r4_rankine_fs_loads` (`89k`, `22` max disp). Further large gains require multipole/FMM or iterative GMRES+block-Jacobi rather than local panel arithmetic.
+1. **`lam_rankine/rankine.lay` (`W_dyn = 368.5k`, `#1` remaining single corpus)**: Dominated by dense `M × M` BEM assembly and direct `Solver.luSolve` in `r5_rankine_equilibrium` (`207k`, `19` max disp) and `r4_rankine_fs_loads` (`89k`, `22` max disp). Further large gains require multipole/FMM or iterative GMRES+block-Jacobi rather than local panel arithmetic.
+2. **`lam_hullwave/hullwave_grad{,_2dof}.lay` (`W_dyn = 343.4k` combined: `155.4k` 0-DOF + `188.1k` 2-DOF, down `-21.3%` from `436.5k`)**: Factored single-site BiCGSTAB IFT adjoints, analytical `@grad hwgComputeFan4Faces`, batched 5-pt brick pullback, 8-iter fill pullback, and the 0-DOF/2-DOF parallel corpus split cut `.vjp` C99 compile times `3.5×–4×` and max dispatches `>50%`. Remaining primal `W_dyn` is dominated by the 5 direct `SDFBrick` face/corner lookups and multi-level GMG sweeps inside each Anderson step.
 3. **`lam_hullwave/hullwave_vlm.lay` (`W_dyn = 173.9k`, `#3` remaining)**: Reduced `1.63×` (`-38.7%`) in `#146` via shared-edge deduplication and precomputed edge/AIC geometry (`hw_vlm_forces` `78.1k -> 40.6k`, `hw_vlm_solve_gamma` `32.6k -> 20.6k`). Further large gains on very large foil+wake lattices would require far-field multipole clustering or Barnes–Hut treecode rather than local segment arithmetic.
 4. **`lam_hullwave/hullwave_surface.lay` (`W_dyn = 172.0k`, `#4` remaining)**: Dominated by `hw_wls_eval_{f32,f64}` (`84.6k` / `84.9k`), already reduced `26.14×` via single-dispatch 83-moment Crout `LDL^T`; further gains would require lower-degree WLS or caching basis moments across fixed-pose solves.
 5. **`lam_seakeeping/seakeeping.lay` (`L_static = 32.2k`, `#1` static size)**: Still bundles 19 kernels (packed F32 `sk0..sk6` + differentiable F64/F32 FSI & 6-DOF) in one compilation unit; splitting forward packed vs differentiable cut-cell corpora would reduce compile time and Metal shader binary size without changing `W_dyn`.

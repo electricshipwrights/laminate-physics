@@ -56,7 +56,8 @@ SAFE_GENERATORS: list[tuple[str, tuple[str, ...], str, float]] = [
     ("scripts/gen_lam_hullwave_rk4.py", (), "lam_hullwave/problems_rk4.json", 1e-5),
     ("scripts/gen_lam_hullwave_coupled.py", (), "lam_hullwave/problems_coupled.json", 1e-5),
     ("scripts/gen_lam_hullwave_steady.py", (), "lam_hullwave/problems_steady.json", 1e-5),
-    ("scripts/gen_lam_hullwave_grad.py", (), "lam_hullwave/problems_grad.json", 1e-8),
+    ("scripts/gen_lam_hullwave_grad.py", ("--only-0dof",), "lam_hullwave/problems_grad.json", 1e-8),
+    ("scripts/gen_lam_hullwave_grad.py", ("--only-2dof",), "lam_hullwave/problems_grad_2dof.json", 1e-8),
     ("scripts/gen_lam_hullwave_surface.py", (), "lam_hullwave/problems_surface.json", 1e-5),
     ("scripts/gen_lam_hullwave_vlm.py", (), "lam_hullwave/problems_vlm.json", 1e-10),
 ]

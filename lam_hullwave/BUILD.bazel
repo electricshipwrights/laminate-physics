@@ -1,4 +1,4 @@
-load("//bazel:lam.bzl", "lam_corpus", "lam_kernel")
+load("//bazel:lam.bzl", "lam_corpus", "lam_kernel", "lam_library")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -69,11 +69,41 @@ lam_corpus(
     c_timeout = "long",
 )
 
+lam_library(
+    name = "hullwave_grad_ops",
+    srcs = ["hullwave_grad_ops.lay"],
+    deps = [
+        "//stdlib:core",
+        "//stdlib:sdf_brick",
+        "//stdlib:vec",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 lam_corpus(
     name = "hullwave_grad",
     lay = "hullwave_grad.lay",
     problems = "problems_grad.json",
     deps = [
+        ":hullwave_grad_ops",
+        "//stdlib:core",
+        "//stdlib:sdf_brick",
+        "//stdlib:vec",
+    ],
+    has_grad = True,
+    vm_size = "medium",
+    c_size = "large",
+    c_timeout = "long",
+    grad_size = "large",
+    grad_timeout = "eternal",
+)
+
+lam_corpus(
+    name = "hullwave_grad_2dof",
+    lay = "hullwave_grad_2dof.lay",
+    problems = "problems_grad_2dof.json",
+    deps = [
+        ":hullwave_grad_ops",
         "//stdlib:core",
         "//stdlib:sdf_brick",
         "//stdlib:vec",
@@ -92,19 +122,19 @@ lam_corpus(
 [
     lam_kernel(
         name = name,
-        corpus = "hullwave_grad.lay",
-        deps = [":hullwave_grad_lib"],
+        corpus = corpus,
+        deps = [corpus_lib],
         entry = entry,
         io_dtype = "f64",
         allow_cli_dims = True,
     )
-    for name, entry in [
-        ("hw_grad_laplace_drag_f64_c99", "hw_grad_laplace_drag_f64"),
-        ("hw_grad_laplace_drag_f64_vjp_c99", "hw_grad_laplace_drag_f64.vjp"),
-        ("hw_grad_steady_wave_drag_f64_c99", "hw_grad_steady_wave_drag_f64"),
-        ("hw_grad_steady_wave_drag_f64_vjp_c99", "hw_grad_steady_wave_drag_f64.vjp"),
-        ("hw_grad_steady_2dof_wave_drag_f64_c99", "hw_grad_steady_2dof_wave_drag_f64"),
-        ("hw_grad_steady_2dof_wave_drag_f64_vjp_c99", "hw_grad_steady_2dof_wave_drag_f64.vjp"),
+    for name, corpus, corpus_lib, entry in [
+        ("hw_grad_laplace_drag_f64_c99", "hullwave_grad.lay", ":hullwave_grad_lib", "hw_grad_laplace_drag_f64"),
+        ("hw_grad_laplace_drag_f64_vjp_c99", "hullwave_grad.lay", ":hullwave_grad_lib", "hw_grad_laplace_drag_f64.vjp"),
+        ("hw_grad_steady_wave_drag_f64_c99", "hullwave_grad.lay", ":hullwave_grad_lib", "hw_grad_steady_wave_drag_f64"),
+        ("hw_grad_steady_wave_drag_f64_vjp_c99", "hullwave_grad.lay", ":hullwave_grad_lib", "hw_grad_steady_wave_drag_f64.vjp"),
+        ("hw_grad_steady_2dof_wave_drag_f64_c99", "hullwave_grad_2dof.lay", ":hullwave_grad_2dof_lib", "hw_grad_steady_2dof_wave_drag_f64"),
+        ("hw_grad_steady_2dof_wave_drag_f64_vjp_c99", "hullwave_grad_2dof.lay", ":hullwave_grad_2dof_lib", "hw_grad_steady_2dof_wave_drag_f64.vjp"),
     ]
 ]
 
@@ -142,6 +172,7 @@ exports_files([
     "problems_coupled.json",
     "problems_steady.json",
     "problems_grad.json",
+    "problems_grad_2dof.json",
     "problems_surface.json",
     "problems_vlm.json",
 ])
