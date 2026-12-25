@@ -444,8 +444,16 @@ def test_position_and_attitude_clamps_and_rao_invalidation(harness_bin: str):
     assert "rao_invalid_reason" not in m_ok
     assert err_clean.getvalue() == ""
 
-    # Verify run_seakeeping_irregular clamp validity helper flags clamped runs identically:
+    # Verify run_seakeeping_irregular clamp validity helper flags clamped runs identically,
+    # and defaults to the wide 3.20 m 4-wall basin with unfiltered gamma = 1.0 (Issue #79):
     import run_seakeeping_irregular as rsi
+    assert rsi.GRID["tag"] == rsw.GRID_BASIN["tag"], f"Expected GRID_BASIN default, got {rsi.GRID['tag']}"
+    assert rsi.BC_MODE == "basin_stokes_4wall", f"Expected basin_stokes_4wall default, got {rsi.BC_MODE}"
+    hyd_dummy = {"mass_kg": 150.0, "I44_kgm2": 5.0, "I55_kgm2": 84.0, "I66_kgm2": 84.0}
+    default_gamma_arg = float(rsi.fsi_args(10, rsw.DOF_2DOF_HEAVE_PITCH, hyd_dummy, 1.0, 0.0, 0.0, 0)[8])
+    assert abs(default_gamma_arg - rsw.DEFAULT_ACC_FILTER_GAMMA_2DOF) < 1e-9, (
+        f"Expected default gamma_relax={rsw.DEFAULT_ACC_FILTER_GAMMA_2DOF}, got {default_gamma_arg}"
+    )
     err_irr = io.StringIO()
     with contextlib.redirect_stderr(err_irr):
         h_irr, ok_irr, reason_irr = rsi._eval_clamp_validity({"z": 3, "total": 3}, label="irr_test")
