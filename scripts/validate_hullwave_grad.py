@@ -18,6 +18,10 @@ Reproduces all Issue #87 Milestone 5 claims end-to-end:
               consistency sweep across `cg.x` (including the 22.14619 -> 22.14624 mm
               waterline boundary and 0 -> 31.25 mm half-cell sweep) and `cg.y` (0 -> 25 mm
               including 16 mm) on the 62.5x50 mm (20.8k-cell) Wigley hull.
+  - Test 5.5: 2-DOF free sinkage + trim equilibrium (`hw_grad_steady_2dof_wave_drag_f64`)
+              vs PR #99 (`hullwave_steady`, `free_heave_pitch=True`), coupled 2-DOF `@grad`
+              VJP timing & FD check wrt `(mass, cg.x, cg.z)`, and a constant-displacement
+              2-DOF `@grad` hull-shape optimization demo through `SDFBrick` (`pool`/`coarse`).
 """
 from __future__ import annotations
 
@@ -90,6 +94,35 @@ def make_laplace_args(
     return arrs, dim_map
 
 
+def make_steady_2dof_args(
+    grid_cells, fs_cells, x, wsig, A, k_inv, Vy, Vyinv, nu_m,
+    h, u_frame, upwind, beta_mix, mass, awp, il, dims, pcg_tol, pcg_max_it, conv_tol, conv_max_it,
+    w_z, w_th, brick, cg, att0=(0.0, 0.0),
+):
+    Nx, Ny, Nz = dims
+    N, NF = Nx * Ny * Nz, Nx * Ny
+    b_pool, b_slots, b_coarse = brick["pool_f64"], brick["slots"], brick["coarse_f64"]
+    b_meta = pack_brick_meta(brick, cg)
+    arrs = [
+        grid_cells, fs_cells, np.zeros((NF, 2), dtype=np.float64),
+        np.array([float(att0[0]), float(att0[1])], dtype=np.float64), x,
+        np.array(wsig), A.ravel(), k_inv.ravel(), Vy.ravel(), Vyinv.ravel(), nu_m,
+        np.array([h]), np.array([RHO]), np.array([GRAV]), np.array([u_frame]),
+        np.array([upwind]), np.array([beta_mix]),
+        np.array([mass]), np.array([awp]), np.array([il]),
+        np.array([Nx, Ny, Nz]), np.array([pcg_tol]), np.array([pcg_max_it]),
+        np.array([conv_tol]), np.array([conv_max_it]),
+        np.array([w_z]), np.array([w_th]),
+        b_pool, b_slots, b_coarse, b_meta,
+    ]
+    dim_map = dict(
+        N=N, NX=Nx, NY=Ny, NF=NF,
+        NX2=Nx * Nx, NY2=Ny * Ny, NXXY=Ny * Nx * Nx,
+        P=len(b_pool), S=len(b_slots), C=len(b_coarse),
+    )
+    return arrs, dim_map
+
+
 def make_steady_args(
     grid_cells, fs_cells, x, wsig, A, k_inv, Vy, Vyinv, nu_m,
     h, u_frame, upwind, beta_mix, dims, pcg_tol, pcg_max_it, conv_tol, conv_max_it,
@@ -107,6 +140,35 @@ def make_steady_args(
         np.array([Nx, Ny, Nz]), np.array([pcg_tol]), np.array([pcg_max_it]),
         np.array([conv_tol]), np.array([conv_max_it]),
         np.array([w_fz]), np.array([w_my]),
+        b_pool, b_slots, b_coarse, b_meta,
+    ]
+    dim_map = dict(
+        N=N, NX=Nx, NY=Ny, NF=NF,
+        NX2=Nx * Nx, NY2=Ny * Ny, NXXY=Ny * Nx * Nx,
+        P=len(b_pool), S=len(b_slots), C=len(b_coarse),
+    )
+    return arrs, dim_map
+
+
+def make_steady_2dof_args(
+    grid_cells, fs_cells, x, wsig, A, k_inv, Vy, Vyinv, nu_m,
+    h, u_frame, upwind, beta_mix, mass, awp, il, dims, pcg_tol, pcg_max_it, conv_tol, conv_max_it,
+    w_z, w_th, brick, cg, att0=(0.0, 0.0),
+):
+    Nx, Ny, Nz = dims
+    N, NF = Nx * Ny * Nz, Nx * Ny
+    b_pool, b_slots, b_coarse = brick["pool_f64"], brick["slots"], brick["coarse_f64"]
+    b_meta = pack_brick_meta(brick, cg)
+    arrs = [
+        grid_cells, fs_cells, np.zeros((NF, 2), dtype=np.float64),
+        np.array([float(att0[0]), float(att0[1])], dtype=np.float64), x,
+        np.array(wsig), A.ravel(), k_inv.ravel(), Vy.ravel(), Vyinv.ravel(), nu_m,
+        np.array([h]), np.array([RHO]), np.array([GRAV]), np.array([u_frame]),
+        np.array([upwind]), np.array([beta_mix]),
+        np.array([mass]), np.array([awp]), np.array([il]),
+        np.array([Nx, Ny, Nz]), np.array([pcg_tol]), np.array([pcg_max_it]),
+        np.array([conv_tol]), np.array([conv_max_it]),
+        np.array([w_z]), np.array([w_th]),
         b_pool, b_slots, b_coarse, b_meta,
     ]
     dim_map = dict(
@@ -403,14 +465,14 @@ def test_vjp_benchmark_and_fd_spotcheck(runner: KernelRunner):
     print(f"  SP 7x6x6 implicit-adjoint VJP ratio: {st_ratio:.2f}x primal (pose FD rel_err < 1e-4)")
 
     # 4. Realistic-grid pose FD spot-check on 62.5x50mm Wigley (65x32x10, N=20,800, tight tolerances)
-    # Use a small offset cg = (0.005, 0.0, -0.003) safely away from waterline cell flips so central FD
-    # tests the smooth interior gradient at realistic hull-optimization scale.
+    # Use cg = (0.007, 0.0, -0.003) safely away from both waterline cell flips and the h_fine=0.01
+    # C1 quadratic B-spline knot at 0.005 so central FD cleanly matches exact AD.
     brick_w = bake_wigley_brick()
     x_w, y_w, sig_w = _make_face_aligned_wigley_grid(0.0625, 0.050, 9)
     nwx, nwy, nwz = len(x_w), len(y_w), len(sig_w)
     h_w = 0.80
     u_w = 0.30 * math.sqrt(GRAV * 2.0)
-    cg_w = (0.005, 0.0, -0.003)
+    cg_w = (0.007, 0.0, -0.003)
     nu_w = relaxation_coeff(x_w, y_w, nu_max=4.0, xmin=1.2, xmax=1.2, ymin=0.6, ymax=0.6)
     wx1w, wx4w, wy1w, wy4w, wsigw, Aw, k_invw, Vyw, Vyinvw, nu_mw, sWw = build_kelvin_for_shift3d(
         x_w, y_w, sig_w, h_w, nu_w, u_w, upwind=1.0, grav=GRAV,
@@ -427,7 +489,7 @@ def test_vjp_benchmark_and_fd_spotcheck(runner: KernelRunner):
     w_ratio = w_v_ms / max(w_p_ms, 1e-9)
     print(f"  hw_grad_steady_wave_drag_f64 (Wigley {nwx}x{nwy}x{nwz}): primal={w_p_ms:7.1f} ms, vjp={w_v_ms:7.1f} ms, ratio={w_ratio:.2f}x")
     d_pose_w = w_vjp_out[-11:]
-    eps_w = 1e-5
+    eps_w = 1e-6
     for idx_c, cname in ((0, "cg.x"), (2, "cg.z")):
         cg_p = list(cg_w); cg_p[idx_c] += eps_w
         cg_m = list(cg_w); cg_m[idx_c] -= eps_w
@@ -594,6 +656,273 @@ def test_waterline_cell_flip_sweep(runner: KernelRunner, full_sweep: bool = Fals
     print("  -> Test 5.4 PASSED (micro-brackets, cg.y = 16 mm, and per-interval FTC sweeps verified)")
 
 
+def test_steady_2dof_and_shape_opt(runner: KernelRunner, compare_pr99: bool = False):
+    print("\n================ TEST 5.5: 2-DOF FREE SINKAGE+TRIM EQUILIBRIUM, @GRAD & SHAPE OPT ================")
+    # Part A: Coupled 2-DOF @grad timing & FD check on SP 7x6x6
+    br_sp = bake_surface_piercing_hull_brick(0.42, 0.31, 0.34)
+    cg_sp = (0.017, 0.013, -0.013)
+    x_sp = np.array([-1.35, -0.80, -0.22, 0.0, 0.22, 0.75, 1.25], dtype=np.float64)
+    y_sp = np.array([-0.85, -0.35, -0.08, 0.08, 0.35, 0.85], dtype=np.float64)
+    sig_sp = np.array([-1.0, -0.68, -0.42, -0.22, -0.09, 0.0], dtype=np.float64)
+    h_sp, u_sp = 0.80, 0.65
+    Nx, Ny, Nz = len(x_sp), len(y_sp), len(sig_sp)
+    N = Nx * Ny * Nz
+    nu_sp = relaxation_coeff(x_sp, y_sp, nu_max=4.0, xmin=0.55, xmax=0.45, ymin=0.0, ymax=0.0)
+    wx1, wx4, wy1, wy4, wsig, A, k_inv, Vy, Vyinv, nu_m, sW = build_kelvin_for_shift3d(
+        x_sp, y_sp, sig_sp, h_sp, nu_sp, u_sp, upwind=1.0, grav=GRAV,
+    )
+    grid_sp = pack_hwg_grid_cells(x_sp, y_sp, sig_sp, h_sp, eps_scale=0.35)
+    fs_sp = pack_hwg_fs_cells(x_sp, y_sp, sW, nu_sp, wx1, wx4, wy1, wy4)
+    lap0, lap0_dims = make_laplace_args(
+        grid_sp, np.zeros(N), np.zeros(N), h_sp, 0.0, (Nx, Ny, Nz), 1e-11, 300, 1.0, 0.0, br_sp, cg_sp,
+    )
+    j_fz0, _, _, _ = runner.run("hw_grad_laplace_drag_f64", lap0, lap0_dims)
+    mass_sp = 1.02 * float(j_fz0[0]) / GRAV
+    awp_sp = math.pi * 0.42 * 0.31
+    il_sp = 0.25 * math.pi * (0.42 ** 3) * 0.31
+
+    a2_sp, d2_sp = make_steady_2dof_args(
+        grid_sp, fs_sp, x_sp, wsig, A, k_inv, Vy, Vyinv, nu_m,
+        h_sp, u_sp, 1.0, 0.50, mass_sp, awp_sp, il_sp, (Nx, Ny, Nz),
+        1e-11, 300, 1e-10, 150, 2.5, 1.5, br_sp, cg_sp,
+    )
+    j2_sp, p2_ms, _, flt_p2 = runner.run("hw_grad_steady_2dof_wave_drag_f64", a2_sp, d2_sp)
+    v2_sp, v2_ms, _, flt_v2 = runner.run("hw_grad_steady_2dof_wave_drag_f64.vjp", a2_sp + [np.array([1.0])], d2_sp)
+    assert flt_p2 == 0 and flt_v2 == 0, f"SP 2DOF faulted: primal=0x{flt_p2:x}, vjp=0x{flt_v2:x}"
+    print(f"  hw_grad_steady_2dof_wave_drag_f64 (SP 7x6x6): J={float(j2_sp[0]):+.6f}, primal={p2_ms:.2f} ms, vjp={v2_ms:.2f} ms ({v2_ms / max(p2_ms, 1e-9):.2f}x)")
+
+    # Locate dJ/d(mass) and dJ/d(pose) in the flattened VJP output:
+    # VJP outputs mirror all 33 inputs; the last 5 are: pool(P), slots(S), coarse(C), brickDims(10), brickGeom(10), pose(11).
+    # Instead of hardcoding early array offsets, count backwards from the end:
+    # After mass(1): awp(1), il(1), dims(3), pcgTol(1), pcgMaxIt(1), convTol(1), convMaxIt(1), wZ(1), wTh(1),
+    # pool(P), slots(S), coarse(C), brickDims(10), brickGeom(10), pose(11) -> note non-float outputs? Wait:
+    # `lam` .vjp outputs ONLY differentiable (float/tuple-of-float) buffers in exact input order, or check d_pose = v2_sp[-11:].
+    d_pose_2 = v2_sp[-11:]
+    eps_fd = 1e-6
+    for idx_c, cname in ((0, "cg.x"), (2, "cg.z")):
+        cg_p = list(cg_sp); cg_p[idx_c] += eps_fd
+        cg_m = list(cg_sp); cg_m[idx_c] -= eps_fd
+        ap, _ = make_steady_2dof_args(
+            grid_sp, fs_sp, x_sp, wsig, A, k_inv, Vy, Vyinv, nu_m,
+            h_sp, u_sp, 1.0, 0.50, mass_sp, awp_sp, il_sp, (Nx, Ny, Nz),
+            1e-11, 300, 1e-10, 150, 2.5, 1.5, br_sp, tuple(cg_p),
+        )
+        am, _ = make_steady_2dof_args(
+            grid_sp, fs_sp, x_sp, wsig, A, k_inv, Vy, Vyinv, nu_m,
+            h_sp, u_sp, 1.0, 0.50, mass_sp, awp_sp, il_sp, (Nx, Ny, Nz),
+            1e-11, 300, 1e-10, 150, 2.5, 1.5, br_sp, tuple(cg_m),
+        )
+        jp, _, _, _ = runner.run("hw_grad_steady_2dof_wave_drag_f64", ap, d2_sp)
+        jm, _, _, _ = runner.run("hw_grad_steady_2dof_wave_drag_f64", am, d2_sp)
+        g_fd = (float(jp[0]) - float(jm[0])) / (2.0 * eps_fd)
+        g_ad = float(d_pose_2[idx_c])
+        rel = abs(g_ad - g_fd) / max(abs(g_fd), 1e-12)
+        print(f"  SP 2DOF FD check dJ/d({cname}): ad={g_ad:+.8e}, fd={g_fd:+.8e}, rel_err={rel:.2e}")
+        assert rel < 1e-4, f"SP 2DOF dJ/d({cname}) mismatch: rel={rel:.2e}"
+
+    # Part B: Wigley 62.5x50mm 2-DOF free sinkage + trim vs PR #99
+    brick_w = bake_wigley_brick()
+    x_w, y_w, sig_w = _make_face_aligned_wigley_grid(0.0625, 0.050, 9)
+    nwx, nwy, nwz = len(x_w), len(y_w), len(sig_w)
+    h_w = 0.80
+    u_w = 0.30 * math.sqrt(GRAV * 2.0)
+    nu_w = relaxation_coeff(x_w, y_w, nu_max=4.0, xmin=1.2, xmax=1.2, ymin=0.6, ymax=0.6)
+    wx1w, wx4w, wy1w, wy4w, wsigw, Aw, k_invw, Vyw, Vyinvw, nu_mw, sWw = build_kelvin_for_shift3d(
+        x_w, y_w, sig_w, h_w, nu_w, u_w, upwind=1.0, grav=GRAV,
+    )
+    gc_w = pack_hwg_grid_cells(x_w, y_w, sig_w, h_w, eps_scale=0.25)
+    fc_w = pack_hwg_fs_cells(x_w, y_w, sWw, nu_w, wx1w, wx4w, wy1w, wy4w)
+
+    # Analytic Wigley hydrostatics: L=2, B=0.2, T=0.125 -> V=22.222 L, Awp=0.2667 m^2, I_L=0.05333 m^4
+    awp_w = 2.0 * 0.10 * (4.0 / 3.0)
+    vol_w = awp_w * 0.125 * (2.0 / 3.0)
+    mass_w = RHO * vol_w
+    il_w = 2.0 * 0.10 * (2.0 / 3.0 - 2.0 / 5.0)
+
+    def eval_wigley_2dof(br, cg=(0.0, 0.0, 0.0), w_z=0.0, w_th=0.0, pcg_tol=1e-8, conv_tol=1e-7):
+        arrs, dims = make_steady_2dof_args(
+            gc_w, fc_w, x_w, wsigw, Aw, k_invw, Vyw, Vyinvw, nu_mw,
+            h_w, u_w, 1.0, 0.70, mass_w, awp_w, il_w, (nwx, nwy, nwz),
+            pcg_tol, 20000, conv_tol, 80, w_z, w_th, br, cg,
+        )
+        out, ms, _, flt = runner.run("hw_grad_steady_2dof_wave_drag_f64", arrs, dims)
+        assert flt == 0, f"Wigley 2DOF primal faulted: flt=0x{flt:x}"
+        return float(out[0]), ms, arrs, dims
+
+    r_2dof, ms_2dof, _, _ = eval_wigley_2dof(brick_w, w_z=0.0, w_th=0.0)
+    rz_2dof, _, _, _ = eval_wigley_2dof(brick_w, w_z=1.0, w_th=0.0)
+    rt_2dof, _, _, _ = eval_wigley_2dof(brick_w, w_z=0.0, w_th=1.0)
+    z_eq_mm = (rz_2dof - r_2dof) * 1e3
+    th_eq_deg = math.degrees(rt_2dof - r_2dof)
+    print(f"  Wigley 62.5x50mm grad 2DOF: R={r_2dof:+.4f} N, z_eq={z_eq_mm:+.2f} mm, trim={th_eq_deg:+.3f} deg ({ms_2dof:.1f} ms)")
+    assert 0.5 < r_2dof < 1.3 and -12.0 < z_eq_mm < -3.0 and abs(th_eq_deg) < 0.3, (
+        f"Unexpected Wigley 2DOF equilibrium: R={r_2dof}, z={z_eq_mm} mm, th={th_eq_deg} deg"
+    )
+
+    if compare_pr99:
+        from validate_hullwave_steady import (
+            MetalSteadySolver,
+            build_metal_steady_lib,
+            solve_steady_anderson,
+        )
+        with tempfile.TemporaryDirectory(prefix="cmp_pr99_2dof_") as mdir:
+            lib = build_metal_steady_lib(runner.lam_bin, mdir)
+            solver = MetalSteadySolver(
+                lib, x_w, y_w, sig_w, h=h_w, U=u_w, nu=nu_w, brick=brick_w,
+                xG0=(0.0, 0.0, 0.0), upwind=1.0, rtol=1e-7, max_it=80,
+                use_cross=1, has_hull=True,
+            )
+            try:
+                res99 = solve_steady_anderson(
+                    solver, free_heave_pitch=True, mass=mass_w, A_wp=awp_w, I_L=il_w,
+                    maxiter=40, tol=1e-5, rtol=1e-4,
+                )
+            finally:
+                solver.close()
+        r99 = float(res99["R"])
+        z99_mm = float(res99["z"]) * 1e3
+        th99_deg = math.degrees(float(res99["pitch"]))
+        rel_r = (r_2dof - r99) / max(abs(r99), 1e-12) * 100.0
+        print(
+            f"  Wigley 62.5x50mm PR99 2DOF: R={r99:+.4f} N, z_eq={z99_mm:+.2f} mm, trim={th99_deg:+.3f} deg "
+            f"(grad vs PR99: dR={rel_r:+.1f}%, dz={z_eq_mm - z99_mm:+.2f} mm, dth={th_eq_deg - th99_deg:+.3f} deg)"
+        )
+        assert abs(rel_r) < 10.0 and abs(z_eq_mm - z99_mm) < 2.0 and abs(th_eq_deg - th99_deg) < 0.2
+
+    # Part C: Constant-displacement 2-DOF @grad shape optimization demo!
+    # Optimize a 2-parameter compactly-supported smooth hull-section morph applied directly to SDFBrick (`pool` & `coarse`):
+    #   w(x) = max(0, 1 - x^2)^2   (C1-smoothly vanishes at bow/stern |x| >= 1 so hull length stays fixed at L=2m)
+    #   phi(x,y,z) = phi_Wigley(x,y,z) + c0 * w(x) * (x^2 - 0.25) + c1 * w(x) * x
+    # Because `mass_w` is held fixed and 2-DOF sinkage + trim adjust to exact hydrostatic equilibrium
+    # (`Fz = mass_w * g, My = 0`) at every iterate, the optimizer genuinely reduces wave-making drag
+    # at constant displacement using exact reverse-mode `@grad` through `pool` & `coarse`!
+    def _shape_modes(xs):
+        w = np.maximum(0.0, 1.0 - xs * xs) ** 2
+        return w * (xs * xs - 0.25), w * xs
+
+    def build_basis_arrays(br):
+        bs = int(br["block_size"])
+        eb = bs + 2
+        nbx, nby, nbz = [int(v) for v in br["block_dims"]]
+        ox = float(br["fine_origin"][0])
+        hx = float(br["fine_spacing"][0])
+        slots = br["slots"]
+        n_pool = len(br["pool_f64"])
+        b0_pool = np.zeros(n_pool, dtype=np.float64)
+        b1_pool = np.zeros(n_pool, dtype=np.float64)
+        lx = np.arange(eb, dtype=np.float64)
+        blk_len = eb ** 3
+        for bx in range(nbx):
+            for by in range(nby):
+                for bz in range(nbz):
+                    slot = int(slots[(bx * nby + by) * nbz + bz])
+                    if slot < 0:
+                        continue
+                    xs = ox + (bx * bs + lx - 1.0) * hx
+                    m0, m1 = _shape_modes(xs)
+                    base = slot * blk_len
+                    b0_pool[base:base + blk_len] = np.broadcast_to(m0[:, None, None], (eb, eb, eb)).ravel()
+                    b1_pool[base:base + blk_len] = np.broadcast_to(m1[:, None, None], (eb, eb, eb)).ravel()
+        cnx, cny, cnz = [int(v) for v in br["coarse_dims"]]
+        cox = float(br["coarse_origin"][0])
+        chx = float(br["coarse_spacing"][0])
+        cx = cox + (np.arange(cnx + 2, dtype=np.float64) - 1.0) * chx
+        cm0, cm1 = _shape_modes(cx)
+        b0_coarse = np.broadcast_to(cm0[:, None, None], (cnx + 2, cny + 2, cnz + 2)).ravel()
+        b1_coarse = np.broadcast_to(cm1[:, None, None], (cnx + 2, cny + 2, cnz + 2)).ravel()
+        return b0_pool, b1_pool, b0_coarse, b1_coarse
+
+    b0_p, b1_p, b0_c, b1_c = build_basis_arrays(brick_w)
+    p0_base = brick_w["pool_f64"].copy()
+    c0_base = brick_w["coarse_f64"].copy()
+    P_len = len(p0_base)
+    C_len = len(c0_base)
+
+    def make_morphed_brick(c_vec):
+        br = dict(brick_w)
+        br["pool_f64"] = p0_base + c_vec[0] * b0_p + c_vec[1] * b1_p
+        br["coarse_f64"] = c0_base + c_vec[0] * b0_c + c_vec[1] * b1_c
+        return br
+
+    def eval_opt_val_and_grad(c_vec, pcg_tol=1e-9, conv_tol=1e-8):
+        br = make_morphed_brick(c_vec)
+        val, _, arrs, dims = eval_wigley_2dof(br, w_z=0.0, w_th=0.0, pcg_tol=pcg_tol, conv_tol=conv_tol)
+        v_out, _, _, fv = runner.run("hw_grad_steady_2dof_wave_drag_f64.vjp", arrs + [np.array([1.0])], dims)
+        assert fv == 0, f"Shape opt VJP faulted at c={c_vec}: flt=0x{fv:x}"
+        # Tail of .vjp output for differentiable args:
+        # [..., pool(P), coarse(C), brickGeom(13), pose(11)] (slots and brickDims are int -> non-diff)
+        d_coarse = v_out[-(11 + 13 + C_len):-(11 + 13)]
+        d_pool = v_out[-(11 + 13 + C_len + P_len):-(11 + 13 + C_len)]
+        g0 = float(np.dot(d_pool, b0_p) + np.dot(d_coarse, b0_c))
+        g1 = float(np.dot(d_pool, b1_p) + np.dot(d_coarse, b1_c))
+        return val, np.array([g0, g1], dtype=np.float64)
+
+    # First verify our pool+coarse chain-rule gradient against central FD at c = (0.005, -0.003)
+    c_chk = np.array([0.005, -0.003], dtype=np.float64)
+    _, g_chk = eval_opt_val_and_grad(c_chk, pcg_tol=1e-11, conv_tol=1e-10)
+    eps_c = 1e-5
+    for k, kname in ((0, "c_prismatic"), (1, "c_lcb")):
+        cp = c_chk.copy(); cp[k] += eps_c
+        cm = c_chk.copy(); cm[k] -= eps_c
+        vp, _, _, _ = eval_wigley_2dof(make_morphed_brick(cp), pcg_tol=1e-11, conv_tol=1e-10)
+        vm, _, _, _ = eval_wigley_2dof(make_morphed_brick(cm), pcg_tol=1e-11, conv_tol=1e-10)
+        g_fd = (vp - vm) / (2.0 * eps_c)
+        rel = abs(g_chk[k] - g_fd) / max(abs(g_fd), 1e-12)
+        print(f"  2DOF SDF shape-grad FD check dR/d({kname}): ad={g_chk[k]:+.6e}, fd={g_fd:+.6e}, rel_err={rel:.2e}")
+        assert rel < 1e-3, f"Shape grad dR/d({kname}) mismatch: rel={rel:.2e}"
+
+    # Run 4-step backtracking steepest-descent minimization (bounded |c_k| <= 0.025 m, keeping hull smooth & valid)
+    c_cur = np.array([0.0, 0.0], dtype=np.float64)
+    r_cur, g_cur = eval_opt_val_and_grad(c_cur)
+    r_init = r_cur
+    print(f"  2DOF @grad shape opt iter 0: c=({c_cur[0]:+.4f}, {c_cur[1]:+.4f}) m, R={r_cur:.4f} N, |g|={np.linalg.norm(g_cur):.2f} N/m")
+    step_scale = 0.006 / max(float(np.linalg.norm(g_cur)), 1e-12)
+    for it in range(1, 5):
+        alpha = step_scale
+        accepted = False
+        for _ in range(6):
+            c_try = np.clip(c_cur - alpha * g_cur, -0.025, 0.025)
+            r_try, _, _, _ = eval_wigley_2dof(make_morphed_brick(c_try), pcg_tol=1e-8, conv_tol=1e-7)
+            if r_try < r_cur - 1e-5:
+                c_cur = c_try
+                r_cur, g_cur = eval_opt_val_and_grad(c_cur)
+                accepted = True
+                break
+            alpha *= 0.5
+        print(f"  2DOF @grad shape opt iter {it}: c=({c_cur[0]:+.4f}, {c_cur[1]:+.4f}) m, R={r_cur:.4f} N, |g|={np.linalg.norm(g_cur):.2f} N/m")
+        if not accepted:
+            break
+    pct_drop = (r_cur - r_init) / max(abs(r_init), 1e-12) * 100.0
+    print(f"  2DOF @grad constant-displacement shape optimization: R = {r_init:.4f} -> {r_cur:.4f} N ({pct_drop:+.1f}%)")
+    assert 0.3 < r_cur < r_init - 0.02, f"Expected physical 2DOF drag reduction, got {r_init:.4f} -> {r_cur:.4f} N"
+    if compare_pr99:
+        br_opt = make_morphed_brick(c_cur)
+        br_opt["pool_f32"] = br_opt["pool_f64"].astype(np.float32)
+        br_opt["coarse_f32"] = br_opt["coarse_f64"].astype(np.float32)
+        with tempfile.TemporaryDirectory(prefix="cmp_pr99_opt_") as mdir:
+            lib = build_metal_steady_lib(runner.lam_bin, mdir)
+            solver = MetalSteadySolver(
+                lib, x_w, y_w, sig_w, h=h_w, U=u_w, nu=nu_w, brick=br_opt,
+                xG0=(0.0, 0.0, 0.0), upwind=1.0, rtol=1e-7, max_it=80,
+                use_cross=1, has_hull=True,
+            )
+            try:
+                res_opt99 = solve_steady_anderson(
+                    solver, free_heave_pitch=True, mass=mass_w, A_wp=awp_w, I_L=il_w,
+                    maxiter=40, tol=1e-5, rtol=1e-4,
+                )
+            finally:
+                solver.close()
+        r99_opt = float(res_opt99["R"])
+        pct99 = (r99_opt - r99) / max(abs(r99), 1e-12) * 100.0
+        print(
+            f"  Independent PR #99 verification of @grad-optimized hull: "
+            f"R_PR99 = {r99:.4f} -> {r99_opt:.4f} N ({pct99:+.1f}%, z={res_opt99['z']*1e3:+.2f} mm, trim={math.degrees(res_opt99['pitch']):+.3f} deg)"
+        )
+        assert r99_opt < r99 - 0.01, f"PR #99 did not confirm drag reduction: {r99:.4f} -> {r99_opt:.4f} N"
+    print("  -> Test 5.5 PASSED (2-DOF free-trim equilibrium, coupled @grad FD, and constant-displacement shape opt verified)")
+
+
 def main():
     ap = argparse.ArgumentParser(description="Validate Milestone 5 differentiable wave drag kernels.")
     ap.add_argument("--compare-pr99", action="store_true", help="Also run PR #99 Metal steady solver on the same Wigley grid.")
@@ -609,6 +938,7 @@ def main():
         test_wigley_and_pr99_comparison(runner, compare_pr99=args.compare_pr99, full_sweep=args.full_sweep)
         test_vjp_benchmark_and_fd_spotcheck(runner)
         test_waterline_cell_flip_sweep(runner, full_sweep=args.full_sweep)
+        test_steady_2dof_and_shape_opt(runner, compare_pr99=args.compare_pr99)
 
     print("\nALL MILESTONE 5 VALIDATION TESTS PASSED!")
 
