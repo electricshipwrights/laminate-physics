@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-Verifies all 22 Laminate v2 physics, geometry & 3D CFD corpora using the `lam` CLI:
-  - 21 fixture-verified `.lay` corpora (164 kernels) via `lam check`
+Verifies all 23 Laminate v2 physics, geometry & 3D CFD corpora using the `lam` CLI:
+  - 22 fixture-verified `.lay` corpora (182 kernels) via `lam check`
   - 1 compile-verified raymarcher corpus (`lam_sdf_brick/sdf_raymarch.lay` + `sdf_raymarch.lam`, 3 kernels)
 
 Also verifies that every `.lay` file with `kernel def` under `stdlib/` and `lam_*/` is
 registered, auto-detects `@grad` kernels from source for `--grad` / `--grad-only`, fails
 if any `@grad`-annotated kernel is skipped or missing from `lam check -grad` passed output,
-and compiles Swift 6 Metal bindings for all 21 corpora under `--target-swift` / `--swift-only`.
+and compiles Swift 6 Metal bindings for all 22 corpora under `--target-swift` / `--swift-only`.
 
 Usage:
   python3 scripts/check_all.py                          # Fast VM + shape + raymarcher stats gate
@@ -60,6 +60,7 @@ CORPORA: list[tuple[str, str, str]] = [
     ("lam_hullwave", "hullwave_steady.lay", "problems_steady.json"),
     ("lam_hullwave", "hullwave_grad.lay", "problems_grad.json"),
     ("lam_hullwave", "hullwave_surface.lay", "problems_surface.json"),
+    ("lam_hullwave", "hullwave_vlm.lay", "problems_vlm.json"),
 ]
 
 # Corpora with `kernel def`s that have no `problems.json` fixtures (verified via `lam stats`,
