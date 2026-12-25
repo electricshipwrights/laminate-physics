@@ -1,18 +1,18 @@
 # Laminate Physics — `lam stats` Repository-Wide Performance Audit
 
-This audit tracks `lam stats -corpus <file>.lay [-problems <file>.json]` across all **21 `.lay` corpora on `main`** (**190 kernels**, up from 16 corpora / 149 kernels at `282f604` after landing `lam_hullwave` Milestones 1–5), plus the in-flight Milestone 6 surface/WLS corpus in PR `#131` (`lam_hullwave/hullwave_surface.lay`, 20 kernels).
+This audit tracks `lam stats -corpus <file>.lay [-problems <file>.json]` across all **23 `.lay` corpora on `main`** (**228 kernels**, up from 16 corpora / 149 kernels at `282f604` after landing `lam_hullwave` Milestones 1–7, including M6 Surface+WLS/Transom CAD in `#131`/`#135` and M7 Potential-Split VLM in `#139`).
 
 Baseline comparison:
-- **Pre-campaign baseline**: `main @ 282f604` (original 15 fixture-verified corpora + `sdf_raymarch.lay`) and pre-optimization `lam_hullwave` M1–M5 (`#90`–`#124`) & M6 (`#131`).
-- **Post-campaign state**: `main @ d0ceb17` after **23 merged optimization, fix, and cleanup PRs** (`#103`–`#112`, `#114`–`#118`, `#120`–`#121`, `#130`, `#132`–`#134`, `#136`–`#137`), all verified across VM/C99 (`-backend both`), emulated F32 (`-backend c-emu`), Apple Silicon Metal GPU (`-backend metal`), `@grad` VJP parity (`-backend c -grad`), and Swift 6 codegen.
+- **Pre-campaign baseline**: `main @ 282f604` (original 15 fixture-verified corpora + `sdf_raymarch.lay`) and pre-optimization `lam_hullwave` M1–M6 (`#90`–`#124`, `#131`).
+- **Post-campaign state**: `main @ 7f2cf75` after **26 merged optimization, feature, docs, and cleanup PRs** (`#103`–`#112`, `#114`–`#118`, `#120`–`#121`, `#130`–`#139`; `#133` integrated via `#131`), all verified across VM/C99 (`-backend both`), emulated F32 (`-backend c-emu`), Apple Silicon Metal GPU (`-backend metal`), `@grad` VJP parity (`-backend c -grad`), and Swift 6 codegen.
 
 ---
 
-## 1. Repository-Wide `lam stats` Ledger (`main @ d0ceb17`)
+## 1. Repository-Wide `lam stats` Ledger (`main @ 7f2cf75`)
 
 ### A. Original 16 Corpora (vs `main @ 282f604`)
 
-| Corpus Module | Kernels | Methods | `L_compute` | `L_plumbing` | `L_static` | `W_dyn_total` (`282f604`) | `W_dyn_total` (`d0ceb17`) | Speedup (`Δ W_dyn`) | Key Delivered Wins |
+| Corpus Module | Kernels | Methods | `L_compute` | `L_plumbing` | `L_static` | `W_dyn_total` (`282f604`) | `W_dyn_total` (`7f2cf75`) | Speedup (`Δ W_dyn`) | Key Delivered Wins |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
 | [`lam_rankine/rankine.lay`](../lam_rankine/rankine.lay) | 5 | 151 | 3,309.0 | 254.1 | 3,563.1 | 2,387,717.5 | **368,458.1** | **`6.48×`** (`-84.6%`) | Hoisted `sdBBDirect`, 4-edge planar quad FS, 2-DOF Broyden (`r5`: `1.92M -> 207k`, `262 -> 19` max disp) |
 | [`lam_sdf_foil/sdf_foil_test.lay`](../lam_sdf_foil/sdf_foil_test.lay) | 9 | 216 | 10,759.5 | 817.5 | 11,577.0 | 586,412.2 | **133,150.8** | **`4.40×`** (`-77.3%`) | Value-only hull lookup, uniform-section hoisting, F32 Newton tol `1e-6`, strip AABB pruning (`craft_sample_f64`: `158k -> 39k`) |
@@ -30,25 +30,26 @@ Baseline comparison:
 | [`lam_froude/froude_stage1.lay`](../lam_froude/froude_stage1.lay) | 6 | 118 | 2,666.0 | 235.3 | 2,901.3 | 10,711.9 | **5,939.2** | **`1.80×`** (`-44.6%`) | Far-field `rho >= 6.5` skip & shared quad vertex reuse (`bodyDual3NearPairs`: `4,451 -> 2,245`) |
 | [`lam_vof/vof3d.lay`](../lam_vof/vof3d.lay) | 3 | 75 | 3,296.0 | 285.6 | 3,581.7 | 4,300.5 | **2,726.9** | **`1.58×`** (`-36.6%`) | East-only shift + `stdlib.vof.cicsamFaceFlux` (`vof1`: `845 -> 336`, `vof3`: `2,617 -> 2,085`, `19 -> 10` max disp) |
 | [`lam_sdf_brick/sdf_raymarch.lay`](../lam_sdf_brick/sdf_raymarch.lay) | 3 | 182 | 10,726.0 | 858.9 | 11,584.9 | *(compile-only)* | *(compile-only)* | `8 -> 4` max disp | Bypassed unused slice/voxel buffers in `mode=0` & shared unrolled 3×3×3 helper (`L_static`: `11,926 -> 11,585`) |
-| **Subtotal (Original 15 Fixture Corpora)** | **149** | — | — | — | — | **5,451,362.1** | **1,010,671.9** | **`5.39×`** (`-81.5%`) | — |
+| **Subtotal (Original 15 Fixture Corpora; +3 compile-only = 149)** | **146** | — | — | — | — | **5,451,362.1** | **1,010,671.9** | **`5.39×`** (`-81.5%`) | — |
 
-### B. `lam_hullwave` Corpora (Milestones 1–5 on `main` + Milestone 6 on PR `#131`)
+### B. `lam_hullwave` Corpora (Milestones 1–7 on `main`)
 
 | Corpus Module | Kernels | Methods | `L_compute` | `L_plumbing` | `L_static` | Pre-Opt `W_dyn` | Current `W_dyn` | Speedup (`Δ W_dyn`) | Key Delivered Wins |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| [`lam_hullwave/hullwave_vlm.lay`](../lam_hullwave/hullwave_vlm.lay) | 18 | 70 | 2,476.5 | 214.5 | 2,691.0 | *(new M7)* | **283,897.0** | *(new `#139`)* | Potential-split VLM + 1-disp `O(1)` circular wake (`hw_vlm_wake_step`: `24.3`); internal F64/`df64` LU & forces |
+| [`lam_hullwave/hullwave_surface.lay`](../lam_hullwave/hullwave_surface.lay) | 20 | 61 | 7,084.0 | 554.7 | 7,638.7 | 4,496,645.9 | **172,019.3** | **`26.14×`** (`-96.2%`) | Single-dispatch 83-moment Crout `LDL^T` WLS + fused waterline clipping + dry-transom BC (`#131`, `#133`, `#135`) |
 | [`lam_hullwave/hullwave_grad.lay`](../lam_hullwave/hullwave_grad.lay) | 5 | 86 | 6,922.0 | 641.0 | 7,562.9 | 313,923.0 | **148,105.4** | **`2.12×`** (`-52.8%`) | Precomputed RB mask + `shift3d` L0 sweeps (`4.11×` faster VM runtime; CI `@grad` `30m34s -> 12m19s`) |
 | [`lam_hullwave/hullwave.lay`](../lam_hullwave/hullwave.lay) | 14 | 113 | 13,028.0 | 952.6 | 13,980.6 | 76,014.0 | **43,748.2** | **`1.74×`** (`-42.4%`) | `actSign` zero-div MG + `shift3d` smoothers/residual (`hw1/hw2` solves `-17%..-22%`, `1.55×` less VM CPU; CI `Primal checks` `10m57s -> 3m54s`) |
 | [`lam_hullwave/hullwave_rk4.lay`](../lam_hullwave/hullwave_rk4.lay) | 8 | 61 | 5,212.0 | 410.2 | 5,622.2 | 12,487.0 | **5,050.5** | **`2.47×`** (`-59.6%`) | Fused RK4 / waterplane fill passes & hoisted invariants |
 | [`lam_hullwave/hullwave_steady.lay`](../lam_hullwave/hullwave_steady.lay) | 6 | 29 | 1,485.0 | 111.9 | 1,596.9 | 9,340.0 | **3,524.1** | **`2.65×`** (`-62.3%`) | Optimized Kelvin preconditioner & 2D sweeps |
 | [`lam_hullwave/hullwave_coupled.lay`](../lam_hullwave/hullwave_coupled.lay) | 8 | 27 | 3,175.0 | 215.2 | 3,390.2 | 2,320.0 | **1,143.6** | **`2.03×`** (`-50.7%`) | Fused coupled `psi0` RHS & boundary assembly |
-| **Subtotal (`lam_hullwave` M1–M5 on `main`)** | **41** | — | — | — | — | **414,084.0** | **201,571.7** | **`2.05×`** (`-51.3%`) | — |
-| **All 20 Fixture Corpora on `main`** | **190** | — | — | — | — | **5,865,446.1** | **1,212,243.6** | **`4.84×`** (`-79.3%`) | — |
-| *In-Flight PR `#131` (via merged PR `#133`):* `lam_hullwave/hullwave_surface.lay` | 20 | — | — | — | — | 4,496,645.9 | **171,922.8** | **`26.16×`** (`-96.2%`) | Single-dispatch 83-moment Crout `LDL^T` WLS + fused waterline clipping (`hullwave_surface_c_test` `79.5s` in CI) |
-| **Grand Total (21 Fixture Corpora + Raymarcher)** | **210** | — | — | — | — | **10,362,092.0** | **1,384,166.4** | **`7.49×`** (`-86.6%`) | — |
+| **Subtotal (`lam_hullwave` M1–M6 optimized)** | **61** | — | — | — | — | **4,910,729.9** | **373,591.1** | **`13.14×`** (`-92.4%`) | — |
+| **Subtotal (All 21 Optimized Fixture Corpora)** | **207** | — | — | — | — | **10,362,092.0** | **1,384,263.0** | **`7.49×`** (`-86.6%`) | — |
+| **Grand Total (All 22 Fixture Corpora + Raymarcher = 23 Corpora)** | **228** | — | — | — | — | — | **1,668,160.0** | — | Includes new M7 `hullwave_vlm.lay` (`283,897.0`) |
 
 ---
 
-## 2. Completed Optimization PRs (`#103`–`#137`)
+## 2. Completed Optimization, Feature & Cleanup PRs (`#103`–`#139`)
 
 | PR | Branch | Scope | Verified Result |
 |---|---|---|---|
@@ -70,11 +71,15 @@ Baseline comparison:
 | `#120` | `perf/lbm-sdf-geom` | `lam_urans/urans.lay`, `lam_les/les.lay` | Narrow-band SDF geometry initialization (`u0`/`les0`: `14.6k -> 3.9k`) |
 | `#121` | `perf/waves-and-rigid6dof` | `stdlib/waves.lam`, `stdlib/rigid6dof.lam` | Hoisted wave kinematics & compact 6-DOF integration |
 | `#130` | `perf/hullwave-m1-m4-opt` | `lam_hullwave/hullwave{,_rk4,_coupled,_steady}.lay` | `actSign` zero-div MG, fused RK4/steady/coupled passes (`1.6×–2.7×`) |
+| `#131` | `feat/hullwave-surface-wls` | `lam_hullwave/hullwave_surface.lay` | Merged Milestone 6 waterline-clipped surface quadrature + degree-3 harmonic WLS (`#133` integrated, `171.9k` `W_dyn`) |
 | `#132` | `perf/hullwave-grad-opt` | `lam_hullwave/hullwave_grad.lay` | GMG & adjoint optimizations (`314k -> 153k`) |
-| `#133` | `perf/hullwave-surface-opt` *(merged into `#131`)* | `lam_hullwave/hullwave_surface.lay` | Single-dispatch 83-moment Crout `LDL^T` WLS + fused clipping (`4.50M -> 172k`, **`26.16×`**) |
+| `#133` | `perf/hullwave-surface-opt` *(merged via `#131`)* | `lam_hullwave/hullwave_surface.lay` | Single-dispatch 83-moment Crout `LDL^T` WLS + fused clipping (`4.50M -> 172k`, **`26.14×`**) |
 | `#134` | `fix/froude-grad-ssa-budget` | `lam_froude/froude.lay`, `lam_hullwave/hullwave_grad.lay` | Deduplicated Froude VJP fallbacks (SSA budget `< 65,536`) + `shift3d` L0 sweeps (`4.11×` faster VM, `148k` `W_dyn`) |
+| `#135` | `feat/hullwave-transom-cad` | `lam_hullwave/hullwave_surface.lay`, `scripts/validate_hullwave_surface.py` | Dry-transom active-set BC (Doctors) + DTMB 5415, NPL 4b, & KCS CAD validation (`172.0k` `W_dyn`) |
 | `#136` | `perf/hullwave-shift3d-mg` | `lam_hullwave/hullwave.lay` | `shift3d` GMG smoothers & residual (`48.7k -> 43.7k`, `1.55×` less VM CPU, CI `Primal checks` `3m54s`) |
 | `#137` | `chore/post-merge-dedup` | `lam_seakeeping/seakeeping.lam`, `lam_interfoam/interfoam.lam` | Deduplicated Spalding wall law onto `stdlib.turbulence.spaldingWallLaw` & removed 16 dead helpers (`-203` net lines) |
+| `#138` | `docs/performance-audit-update` | `docs/performance_audit.md` | Post-campaign `lam stats` audit ledger across 21 corpora (`d0ceb17`) |
+| `#139` | `feat/hullwave-vlm-m7` | `lam_hullwave/hullwave_vlm.lay`, `scripts/validate_hullwave_vlm.py` | Milestone 7 potential-split VLM + 1-disp `O(1)` circular-buffer wake (`18` kernels, `L_static = 2,691`, `W_dyn = 283.9k`) |
 
 ---
 
@@ -83,6 +88,8 @@ Baseline comparison:
 All original P0/P1/P2 audit items are complete; remaining opportunities are structural/architectural rather than low-hanging kernel waste:
 
 1. **`lam_rankine/rankine.lay` (`W_dyn = 368.5k`, `#1` remaining)**: Dominated by dense `M × M` BEM assembly and direct `Solver.luSolve` in `r5_rankine_equilibrium` (`207k`, `19` max disp) and `r4_rankine_fs_loads` (`89k`, `22` max disp). Further large gains require multipole/FMM or iterative GMRES+block-Jacobi rather than local panel arithmetic.
-2. **`lam_hullwave/hullwave_grad.lay` (`W_dyn = 148.1k`, `#2` remaining)**: `hw_grad_steady_wave_drag_f64` (`139.1k`, `142` max disp) is dominated by multi-level GMG + adjoint outer sweeps; migrating Levels 1–3 to right-sized `shift3d` or reducing adjoint solve tolerances would require ABI/tolerance review.
-3. **`lam_seakeeping/seakeeping.lay` (`L_static = 32.2k`, `#1` static size)**: Still bundles 19 kernels (packed F32 `sk0..sk6` + differentiable F64/F32 FSI & 6-DOF) in one compilation unit; splitting forward packed vs differentiable cut-cell corpora would reduce compile time and Metal shader binary size without changing `W_dyn`.
-4. **Compiler-level `shift3d` vs `(0 until N).map` rule of thumb**: In both `hullwave_grad.lay` (`#134`) and `hullwave.lay` (`#136`), replacing `(0 until N).map { idx => z(idx ± stride) }` with `shift3d(..., Halo.Zero)` delivered **`1.55×–4.11×` faster Go VM execution** (and coalesced GPU stencil loads) alongside lower `W_dyn`. New 3D stencil kernels should default to `shift3d` rather than manual index arithmetic.
+2. **`lam_hullwave/hullwave_vlm.lay` (`W_dyn = 283.9k`, `#2` remaining)**: Dominated by `O(NB·(NB + NW))` Biot–Savart ring sums in internal F64/`df64` inside `hw_vlm_forces_{f32,f64}` (`78.1k` each) and `hw_vlm_solve_gamma_{f32,f64}` (`28.6k` each). Deduplicating shared interior panel edges (replacing 4-segment ring sums with unique lattice segments) or adding far-field multipole clustering would reduce Biot–Savart op count ~2× on large foil lattices.
+3. **`lam_hullwave/hullwave_surface.lay` (`W_dyn = 172.0k`, `#3` remaining)**: Dominated by `hw_wls_eval_{f32,f64}` (`84.6k` / `84.9k`), already reduced `26.14×` via single-dispatch 83-moment Crout `LDL^T`; further gains would require lower-degree WLS or caching basis moments across fixed-pose solves.
+4. **`lam_hullwave/hullwave_grad.lay` (`W_dyn = 148.1k`, `#4` remaining)**: `hw_grad_steady_wave_drag_f64` (`139.1k`, `142` max disp) is dominated by multi-level GMG + adjoint outer sweeps; migrating Levels 1–3 to right-sized `shift3d` or reducing adjoint solve tolerances would require ABI/tolerance review.
+5. **`lam_seakeeping/seakeeping.lay` (`L_static = 32.2k`, `#1` static size)**: Still bundles 19 kernels (packed F32 `sk0..sk6` + differentiable F64/F32 FSI & 6-DOF) in one compilation unit; splitting forward packed vs differentiable cut-cell corpora would reduce compile time and Metal shader binary size without changing `W_dyn`.
+6. **Compiler-level `shift3d` vs `(0 until N).map` rule of thumb**: In both `hullwave_grad.lay` (`#134`) and `hullwave.lay` (`#136`), replacing `(0 until N).map { idx => z(idx ± stride) }` with `shift3d(..., Halo.Zero)` delivered **`1.55×–4.11×` faster Go VM execution** (and coalesced GPU stencil loads) alongside lower `W_dyn`. New 3D stencil kernels should default to `shift3d` rather than manual index arithmetic.
