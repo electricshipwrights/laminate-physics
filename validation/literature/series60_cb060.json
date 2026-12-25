@@ -1833,68 +1833,84 @@
         "h_over_L": -4.268
       }
     ],
-    "trim_deg_vs_Fn": [
+    "trim_mrad_vs_Fn": [
       {
         "Fn": 0.199,
-        "trim_deg": 0.862
+        "trim_mrad": 0.862,
+        "trim_deg": 0.04939
       },
       {
         "Fn": 0.209,
-        "trim_deg": 0.936
+        "trim_mrad": 0.936,
+        "trim_deg": 0.05363
       },
       {
         "Fn": 0.22,
-        "trim_deg": 1.178
+        "trim_mrad": 1.178,
+        "trim_deg": 0.06749
       },
       {
         "Fn": 0.231,
-        "trim_deg": 1.27
+        "trim_mrad": 1.27,
+        "trim_deg": 0.07277
       },
       {
         "Fn": 0.239,
-        "trim_deg": 1.389
+        "trim_mrad": 1.389,
+        "trim_deg": 0.07958
       },
       {
         "Fn": 0.249,
-        "trim_deg": 1.531
+        "trim_mrad": 1.531,
+        "trim_deg": 0.08772
       },
       {
         "Fn": 0.259,
-        "trim_deg": 1.564
+        "trim_mrad": 1.564,
+        "trim_deg": 0.08961
       },
       {
         "Fn": 0.269,
-        "trim_deg": 1.395
+        "trim_mrad": 1.395,
+        "trim_deg": 0.07993
       },
       {
         "Fn": 0.279,
-        "trim_deg": 1.11
+        "trim_mrad": 1.11,
+        "trim_deg": 0.0636
       },
       {
         "Fn": 0.289,
-        "trim_deg": 0.858
+        "trim_mrad": 0.858,
+        "trim_deg": 0.04916
       },
       {
         "Fn": 0.299,
-        "trim_deg": 0.834
+        "trim_mrad": 0.834,
+        "trim_deg": 0.04778
       },
       {
         "Fn": 0.309,
-        "trim_deg": 1.048
+        "trim_mrad": 1.048,
+        "trim_deg": 0.06005
       },
       {
         "Fn": 0.319,
-        "trim_deg": 1.368
+        "trim_mrad": 1.368,
+        "trim_deg": 0.07838
       },
       {
         "Fn": 0.33,
-        "trim_deg": 1.584
+        "trim_mrad": 1.584,
+        "trim_deg": 0.09076
       },
       {
         "Fn": 0.34,
-        "trim_deg": 1.499
+        "trim_mrad": 1.499,
+        "trim_deg": 0.08589
       }
-    ]
+    ],
+    "trim_note": "SRI Fig13b values are 1e3 * theta_rad (milliradians, bow-down positive); converted trim_deg = trim_mrad * 180 / (1000 * pi)"
   },
   "efd_cb070_forced_oscillation_Fn020": {
     "description": "Gerritsma & Beukelman experimental forced-oscillation added mass and radiation damping at Fn = 0.20 vs omega*sqrt(L/g).",
