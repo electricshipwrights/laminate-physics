@@ -20,8 +20,9 @@ Reproduces all Issue #87 Milestone 5 claims end-to-end:
               including 16 mm) on the 62.5x50 mm (20.8k-cell) Wigley hull.
   - Test 5.5: 2-DOF free sinkage + trim equilibrium (`hw_grad_steady_2dof_wave_drag_f64`)
               vs PR #99 (`hullwave_steady`, `free_heave_pitch=True`), coupled 2-DOF `@grad`
-              VJP timing & FD check wrt `(mass, cg.x, cg.z)`, and a constant-displacement
-              2-DOF `@grad` hull-shape optimization demo through `SDFBrick` (`pool`/`coarse`).
+              VJP timing & FD check wrt `pose.cg` (with `mass` covered exhaustively in G4
+              `problems_grad.json`), and a constant-displacement 2-DOF `@grad` hull-shape
+              optimization demo through `SDFBrick` (`pool`/`coarse`).
 """
 from __future__ import annotations
 
@@ -91,35 +92,6 @@ def make_laplace_args(
         b_pool, b_slots, b_coarse, b_meta,
     ]
     dim_map = dict(N=Nx * Ny * Nz, P=len(b_pool), S=len(b_slots), C=len(b_coarse))
-    return arrs, dim_map
-
-
-def make_steady_2dof_args(
-    grid_cells, fs_cells, x, wsig, A, k_inv, Vy, Vyinv, nu_m,
-    h, u_frame, upwind, beta_mix, mass, awp, il, dims, pcg_tol, pcg_max_it, conv_tol, conv_max_it,
-    w_z, w_th, brick, cg, att0=(0.0, 0.0),
-):
-    Nx, Ny, Nz = dims
-    N, NF = Nx * Ny * Nz, Nx * Ny
-    b_pool, b_slots, b_coarse = brick["pool_f64"], brick["slots"], brick["coarse_f64"]
-    b_meta = pack_brick_meta(brick, cg)
-    arrs = [
-        grid_cells, fs_cells, np.zeros((NF, 2), dtype=np.float64),
-        np.array([float(att0[0]), float(att0[1])], dtype=np.float64), x,
-        np.array(wsig), A.ravel(), k_inv.ravel(), Vy.ravel(), Vyinv.ravel(), nu_m,
-        np.array([h]), np.array([RHO]), np.array([GRAV]), np.array([u_frame]),
-        np.array([upwind]), np.array([beta_mix]),
-        np.array([mass]), np.array([awp]), np.array([il]),
-        np.array([Nx, Ny, Nz]), np.array([pcg_tol]), np.array([pcg_max_it]),
-        np.array([conv_tol]), np.array([conv_max_it]),
-        np.array([w_z]), np.array([w_th]),
-        b_pool, b_slots, b_coarse, b_meta,
-    ]
-    dim_map = dict(
-        N=N, NX=Nx, NY=Ny, NF=NF,
-        NX2=Nx * Nx, NY2=Ny * Ny, NXXY=Ny * Nx * Nx,
-        P=len(b_pool), S=len(b_slots), C=len(b_coarse),
-    )
     return arrs, dim_map
 
 
@@ -691,12 +663,8 @@ def test_steady_2dof_and_shape_opt(runner: KernelRunner, compare_pr99: bool = Fa
     assert flt_p2 == 0 and flt_v2 == 0, f"SP 2DOF faulted: primal=0x{flt_p2:x}, vjp=0x{flt_v2:x}"
     print(f"  hw_grad_steady_2dof_wave_drag_f64 (SP 7x6x6): J={float(j2_sp[0]):+.6f}, primal={p2_ms:.2f} ms, vjp={v2_ms:.2f} ms ({v2_ms / max(p2_ms, 1e-9):.2f}x)")
 
-    # Locate dJ/d(mass) and dJ/d(pose) in the flattened VJP output:
-    # VJP outputs mirror all 33 inputs; the last 5 are: pool(P), slots(S), coarse(C), brickDims(10), brickGeom(10), pose(11).
-    # Instead of hardcoding early array offsets, count backwards from the end:
-    # After mass(1): awp(1), il(1), dims(3), pcgTol(1), pcgMaxIt(1), convTol(1), convMaxIt(1), wZ(1), wTh(1),
-    # pool(P), slots(S), coarse(C), brickDims(10), brickGeom(10), pose(11) -> note non-float outputs? Wait:
-    # `lam` .vjp outputs ONLY differentiable (float/tuple-of-float) buffers in exact input order, or check d_pose = v2_sp[-11:].
+    # Spot-check dJ/d(pose.cg) from the tail of v2_sp (`SdfPose` is the last 11 f64s;
+    # `mass` and all other active parameters are verified exhaustively in G4 `problems_grad.json`).
     d_pose_2 = v2_sp[-11:]
     eps_fd = 1e-6
     for idx_c, cname in ((0, "cg.x"), (2, "cg.z")):
