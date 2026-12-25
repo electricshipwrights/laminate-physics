@@ -32,7 +32,8 @@
   "whicker_fehlner_1958_dtmb933_correlation": {
     "citation": "Whicker, L. F., & Fehlner, L. F. (1958). Free-Stream Characteristics of a Family of Low-Aspect-Ratio, All-Movable Control Surfaces for Application to Ship Design. DTMB Report 933.",
     "lift_slope_rad": "dCL/dalpha = 1.95 * pi * AR_eff / (1.8 + cos(Lambda) * sqrt(AR_eff^2 / cos^4(Lambda) + 4))  (simplified empirical form: 5.7 * AR_eff / (AR_eff + 1.8 * cos(Lambda)))",
-    "predicted_slope_AR3_unswept_per_deg": 0.0520,
+    "predicted_slope_AR3_unswept_per_deg": 0.05934,
+    "predicted_slope_AR3_simplified_per_deg": 0.06218,
     "measured_molland_linear_slope_0_15deg_per_deg": 0.0513
   }
 }

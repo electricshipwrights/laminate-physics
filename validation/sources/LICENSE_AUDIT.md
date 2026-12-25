@@ -131,7 +131,7 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
 
 #### 7. ITTC S-175 Container Ship (`s175_container_ship.json`)
 - **Upstream URL:** `https://raw.githubusercontent.com/cybergalactic/MSS-Capytaine/main/vessels/s175/s175.mgf` *(moved upstream from the earlier path `vessels_capytaine/s175_mgf/s175.mgf`, which now returns HTTP 404 — same exact SHA-256 `f804f537...`)*
-- **Verified License / Terms:** **MIT License** (verified via GitHub API and `cybergalactic/MSS-Capytaine/main/LICENSE`, copyright 2026 Thor I. Fossen). *Audit note:* `s175_container_ship.json` currently labels the provenance license as `Apache-2.0`; upstream `MSS-Capytaine`'s root README clarifies that Capytaine 3.x and `bounded_lid` are `Apache-2.0` while `MSS-Capytaine` itself (including `vessels/s175/s175.mgf`) is distributed under the **MIT License**. Both are permissive open licenses.
+- **Verified License / Terms:** **MIT License** (verified via GitHub API and `cybergalactic/MSS-Capytaine/main/LICENSE`, copyright 2026 Thor I. Fossen; `s175_container_ship.json` provenance updated from `Apache-2.0` to `MIT` accordingly).
 - **Archived in `validation/sources/s175/`:** `s175.mgf` (8.7 KB) and `LICENSE` (1.1 KB).
 
 #### 8. Series 60 (`series60_cb060.json`)

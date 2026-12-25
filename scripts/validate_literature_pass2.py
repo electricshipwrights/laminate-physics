@@ -36,7 +36,6 @@ from gen_lam_interfoam import pack_sdf_input_binary
 from lam_cache import user_work_dir
 from lam_cli import find_lam_bin
 from lam_sim import _clang_cmd, compile_kernel, compile_kernel_modules, compile_pipeline, parse_schedule
-from lbm_sdf_py import euler_to_quat
 from run_interfoam_dambreak import parse_pipe_metrics
 from sdf_brick_py import read_two_level_brick_laminate
 from validate_hullwave_vlm import VlmKernelLib, make_foil_mesh, solve_steady_vlm
@@ -157,7 +156,8 @@ int main(int argc, char** argv) {{
         float* bA = (float*)[bufA contents];
         float* bB = (float*)[bufB contents];
         FILE* fi = fopen(in_path, "rb");
-        if (!fi || fread(bA, sizeof(float), {in_floats}, fi) != {in_floats}) return 3;
+        if (!fi) return 3;
+        if (fread(bA, sizeof(float), {in_floats}, fi) != {in_floats}) {{ fclose(fi); return 3; }}
         fclose(fi);
         memcpy(bB + {state_floats}, bA + {state_floats}, {TAIL_FLOATS} * sizeof(float));
 
@@ -295,7 +295,10 @@ def compile_sk_runner(lam_bin: str, work_dir: str, nx: int, ny: int, nz: int) ->
         st_objs = compile_kernel_modules(lam_bin, SK_CORPUS, unique_stages + ["sk6_forces_moments"], n_cells, st_dir)["m_objs"]
 
     host_src = _make_sk_pass2_metal_src(nx, ny, nz)
-    prev_src = open(host_m, encoding="utf-8").read() if os.path.isfile(host_m) else None
+    prev_src = None
+    if os.path.isfile(host_m):
+        with open(host_m, encoding="utf-8") as fh:
+            prev_src = fh.read()
     if not os.path.isfile(host_bin) or prev_src != host_src:
         with open(host_m, "w", encoding="utf-8") as f:
             f.write(host_src)
@@ -604,10 +607,19 @@ def run_swath_suite(lam_bin: str, work_dir: str) -> dict:
     wib_bin = os.path.join(kdir_wib, "bench_metal")
     fn_targets = [0.260, 0.312, 0.365, 0.443, 0.519]
 
-    for bname, cond_key in [("glasgow_swath3", "SWATH3_C1"), ("glasgow_swath1", "SWATH1_C5")]:
+    for bname, cond_key, mkey in [("glasgow_swath3", "SWATH3_C1", "SWATH3"), ("glasgow_swath1", "SWATH1_C5", "SWATH1")]:
         cond = sw["towing_tank_resistance"][cond_key]
+        mod = sw["models"][mkey]
         Lb = cond["Lb_m"]
         S_tot = cond["S_total_m2"]
+        T_m = cond["T_m"]
+        D_ib = mod["D_ib_m"]
+        struts = mod.get("struts") or mod["struts_baseline_Lb1p51"]
+        Ls_each = struts[0]["Ls_m"]
+        Ls_sum = sum(s["Ls_m"] for s in struts)
+        # Separate lower-hull (Lb) + strut (Ls_each) wetted areas matching Chun (1988) ITTC-57 RF decomposition
+        S_strut_tot = min(S_tot, 4.0 * (T_m - 0.5 * D_ib) * Ls_sum)
+        S_hull_tot = S_tot - S_strut_tot
         demi_off = 0.5 * cond["spacing_2b_m"]  # 0.2875 m
         bk, _ = load_reference_brick(BRICKS_DIR, bname)
         runs = cond["runs"]
@@ -615,7 +627,7 @@ def run_swath_suite(lam_bin: str, work_dir: str) -> dict:
         crs_efd = [r["CR_S"] * 1e3 for r in runs]
         cts_efd = [r["CT_S"] * 1e3 for r in runs]
         rows = []
-        print(f"  [{cond_key} via `lam_wave_ib` Metal df64] Lb={Lb} m, 2b={cond['spacing_2b_m']} m (demiOff={demi_off:.4f} m), S_tot={S_tot:.4f} m^2:")
+        print(f"  [{cond_key} via `lam_wave_ib` Metal df64] Lb={Lb} m, Ls={Ls_each} m (S_strut/S={S_strut_tot/S_tot:.3f}), 2b={cond['spacing_2b_m']} m, S_tot={S_tot:.4f} m^2:")
         for fn in fn_targets:
             U = fn * math.sqrt(G * Lb)
             grid = build_wave_ib_grid(Lb, 0.0892, 0.1784, U, g=G, demi_off=demi_off, dx_core=0.036 * Lb, dy_core=0.020 * Lb, dz_core=0.014 * Lb)
@@ -636,9 +648,9 @@ def run_swath_suite(lam_bin: str, work_dir: str) -> dict:
             cw_rp = (rp_full / qS) * 1e3
             cr_efd = float(np.interp(fn, fns_efd, crs_efd))
             ct_efd = float(np.interp(fn, fns_efd, cts_efd))
-            cf_e3 = ittc57_cf(U * Lb / NU_FW) * 1e3
-            rows.append({"Fn": fn, "U": U, "Cw_Rw_e3": cw_rw, "Cw_Rp_e3": cw_rp, "Ct_Rp_e3": cw_rp + cf_e3, "CR_S_efd_e3": cr_efd, "CT_S_efd_e3": ct_efd, "ms": ms})
-            print(f"    Fn={fn:.3f} {grid['dims']}: Cw_Rw={cw_rw:6.3f} Cw_Rp={cw_rp:+6.3f} (EFD CR_S={cr_efd:5.3f}) | Ct_Rp={cw_rp+cf_e3:5.2f} vs EFD CT_S={ct_efd:5.2f} | {ms:.0f} ms")
+            cf_e3 = ((S_hull_tot * ittc57_cf(U * Lb / NU_FW) + S_strut_tot * ittc57_cf(U * Ls_each / NU_FW)) / S_tot) * 1e3
+            rows.append({"Fn": fn, "U": U, "Cw_Rw_e3": cw_rw, "Cw_Rp_e3": cw_rp, "Cf_split_e3": cf_e3, "Ct_Rp_e3": cw_rp + cf_e3, "CR_S_efd_e3": cr_efd, "CT_S_efd_e3": ct_efd, "ms": ms})
+            print(f"    Fn={fn:.3f} {grid['dims']}: Cw_Rw={cw_rw:6.3f} Cw_Rp={cw_rp:+6.3f} (EFD CR_S={cr_efd:5.3f}) | Cf={cf_e3:4.2f} Ct_Rp={cw_rp+cf_e3:5.2f} vs EFD CT_S={ct_efd:5.2f} ({(cw_rp+cf_e3-ct_efd)/ct_efd:+.1%}) | {ms:.0f} ms")
         out["wave_ib"][cond_key] = rows
 
     # 2b. `lam_interfoam` (Metal GPU SA & LES) full twin-hull calm drag at Fn=0.312 hump & Fn=0.519 cruise
@@ -739,88 +751,107 @@ def run_drift_and_onrt_suite(lam_bin: str, work_dir: str) -> dict:
     m5 = ins["mass_kg"]   # 554.0 kg
     A0 = ins["A0_Lpp_Tm_m2"]
     drift_rows = []
-    print(f"  [SIMMAN 2008 INSEAN C. 2340 DTMB 5415 Static Drift, beta=10 deg] Lpp={L5} m, A0={A0:.4f} m^2:")
+    beta_deg = 10.0
+    cb, sb = math.cos(math.radians(beta_deg)), math.sin(math.radians(beta_deg))
+    print(f"  [SIMMAN 2008 INSEAN C. 2340 DTMB 5415 Static Drift, beta=+{beta_deg:.0f} deg (body-axis projected)] Lpp={L5} m, A0={A0:.4f} m^2:")
     for row in ins["static_drift_beta10deg_tables8_4_to_8_6"]:
         fn = row["Fn"]
         U = row["Uc_m_s"]
-        # Yaw hull +10 deg so incoming +X stream hits starboard bow at drift angle beta = 10 deg
+        # Yaw hull +10 deg around +Z (up) so incoming +X stream strikes starboard bow at drift beta = +10 deg.
+        # Transform Chine body axes (-X bow, +Y stbd, +Z up) -> SNAME/INSEAN ship axes (+X bow, +Y stbd, +Z down),
+        # a 180-deg rotation about +Y:
+        #   FX_SNAME = -(Fx_w*cos b + Fy_w*sin b), FY_SNAME = -Fx_w*sin b + Fy_w*cos b, MZ_SNAME = -Mz_w.
         res = run_sk_case(
             bdir_w, bin_w, 144, 48, 30,
             f"dtmb5415_drift_fn{fn:.3f}", "dtmb5415",
             L5, B5, T5, 0.30, 0.50 * L5, 0.0, m5, 0.2965, 0.25 * L5, U,
-            dof_mask=0, init_yaw_deg=10.0, dx_override=L5 / 48.0, n_steps_override=520,
+            dof_mask=0, init_yaw_deg=beta_deg, dx_override=L5 / 48.0, n_steps_override=520,
         )
+        fx_w, fy_w, mz_w = res["mean_fx_N"], res["mean_fy_N"], res["mean_mz_Nm"]
+        fx_body = -(fx_w * cb + fy_w * sb)
+        fy_body = -fx_w * sb + fy_w * cb
+        mz_body = -mz_w
         qA = 0.5 * ins["rho_kg_m3"] * U * U * A0
-        xp = -abs(res["mean_fx_N"]) / qA
-        yp = -abs(res["mean_fy_N"]) / qA
-        np_v = -abs(res["mean_mz_Nm"]) / (qA * L5)
-        fx_err = (abs(res["mean_fx_N"]) - abs(row["FX_N"])) / abs(row["FX_N"])
-        fy_err = (abs(res["mean_fy_N"]) - abs(row["FY_N"])) / abs(row["FY_N"])
-        mz_err = (abs(res["mean_mz_Nm"]) - abs(row["MZ_Nm"])) / abs(row["MZ_Nm"])
+        xp = fx_body / qA
+        yp = fy_body / qA
+        np_v = mz_body / (qA * L5)
+        # Signed relative error: (pred - efd) / efd — preserves sign mismatches instead of masking with abs()!
+        fx_err = (fx_body - row["FX_N"]) / row["FX_N"]
+        fy_err = (fy_body - row["FY_N"]) / row["FY_N"]
+        mz_err = (mz_body - row["MZ_Nm"]) / row["MZ_Nm"]
         drift_rows.append({
             "Fn": fn, "U_m_s": U,
-            "FX_pred_N": res["mean_fx_N"], "FX_efd_N": row["FX_N"], "FX_rel_err": fx_err,
-            "FY_pred_N": res["mean_fy_N"], "FY_efd_N": row["FY_N"], "FY_rel_err": fy_err,
-            "MZ_pred_Nm": res["mean_mz_Nm"], "MZ_efd_Nm": row["MZ_Nm"], "MZ_rel_err": mz_err,
+            "FX_world_N": fx_w, "FY_world_N": fy_w,
+            "FX_body_N": fx_body, "FX_efd_N": row["FX_N"], "FX_rel_err": fx_err,
+            "FY_body_N": fy_body, "FY_efd_N": row["FY_N"], "FY_rel_err": fy_err,
+            "MZ_body_Nm": mz_body, "MZ_efd_Nm": row["MZ_Nm"], "MZ_rel_err": mz_err,
             "X_prime_pred": xp, "X_prime_efd": row["X_prime_A0"],
             "Y_prime_pred": yp, "Y_prime_efd": row["Y_prime_A0"],
             "N_prime_pred": np_v, "N_prime_efd": row["N_prime_A0"],
             "stdout": res["stdout"],
         })
         print(
-            f"    Fn={fn:.3f}: |Fx|={abs(res['mean_fx_N']):6.1f} vs {abs(row['FX_N']):5.1f} N ({fx_err:+.1%}) | "
-            f"|Fy|={abs(res['mean_fy_N']):6.1f} vs {abs(row['FY_N']):5.1f} N ({fy_err:+.1%}) | "
-            f"|Mz|={abs(res['mean_mz_Nm']):7.1f} vs {abs(row['MZ_Nm']):6.1f} Nm ({mz_err:+.1%})"
+            f"    Fn={fn:.3f} (world Fx={fx_w:+.1f}, Fy={fy_w:+.1f}): "
+            f"FX_b={fx_body:+7.1f} vs {row['FX_N']:+6.1f} N ({fx_err:+.1%}) | "
+            f"FY_b={fy_body:+7.1f} vs {row['FY_N']:+6.1f} N ({fy_err:+.1%}) | "
+            f"MZ={mz_body:+8.1f} vs {row['MZ_Nm']:+7.1f} Nm ({mz_err:+.1%})"
         )
     out["dtmb5415_static_drift"] = drift_rows
 
     # 3b. DTMB 5415 / 5512 Free Roll Decay (Irvine/Longo/Stern 2004 / Bekhit 2021, Froude-scaled to Lpp=5.720 m)
     rd = pmm["dtmb5512_iihr_roll_decay_bilge_keels"]
     scale_ratio = L5 / rd["Lpp_m"]
-    T_phi_efd = rd["T_phi_efd_s"] * math.sqrt(scale_ratio)  # 1.540 * sqrt(5.720/3.048) = 2.110 s
+    T_phi_efd_wet = rd["T_phi_wet_table5_mean_s"] * math.sqrt(scale_ratio)  # 1.6783 * sqrt(5.720/3.048) = 2.299 s
+    T_phi_efd_dry = rd["T_phi_dry_published_s"] * math.sqrt(scale_ratio)    # 1.540 * sqrt(5.720/3.048) = 2.110 s
     GM_target = rd["GM_m"] * scale_ratio                     # 0.0807 m
     kxx_5415 = rd["k_xx_m"] * scale_ratio                    # 0.2965 m
     U_roll = rd["Fr"] * math.sqrt(G * L5)                    # 1.034 m/s (Fn=0.138)
-    # Calibrate VCG so roll restoring stiffness |Mx(5 deg)| / (m*g*sin(5 deg)) = GM_target!
-    # At z_cg = 0, DTMB 5415 has KM_t = 9.463 / 24.83 = 0.3811 m above keel -> z_KM = 0.3811 - 0.248 = +0.1331 m above WL!
-    # So to achieve GM = 0.0807 m, KG_above_WL = z_KM - GM = +0.0524 m above WL!
     vcg_roll = (9.463 / 24.83 - T5) - GM_target
-    print(f"  [DTMB 5415 Free Roll Decay, Fr=0.138, phi0=-10 deg] Froude-scaled T_phi_efd={T_phi_efd:.3f} s, GM={GM_target*1e3:.1f} mm, vcg={vcg_roll*1e3:+.1f} mm:")
+    roll_free_step = 5
+    print(f"  [DTMB 5415 Free Roll Decay, Fr=0.138, phi0=-10 deg] Scaled wet T_phi_efd={T_phi_efd_wet:.3f} s (dry {T_phi_efd_dry:.3f} s), GM={GM_target*1e3:.1f} mm:")
     r_roll = run_sk_case(
         bdir_w, bin_w, 144, 48, 30,
         "dtmb5415_roll_decay", "dtmb5415",
         L5, B5, T5, 0.30, 0.50 * L5, vcg_roll, m5, kxx_5415, 0.25 * L5, U_roll,
-        dof_mask=8, init_roll_deg=-10.0, dx_override=L5 / 44.0, n_steps_override=550, free_step=5,
+        dof_mask=8, init_roll_deg=-10.0, dx_override=L5 / 44.0, n_steps_override=550, free_step=roll_free_step,
     )
-    # Extract roll peaks from trace CSV
+    # Extract roll peaks from trace CSV starting at the actual release step (free_step)
     with open(r_roll["trace_csv"], encoding="utf-8") as fr:
         tr_rows = list(csv.DictReader(fr))
     t_r = np.array([float(r["t_s"]) for r in tr_rows])
     phi_r = np.array([float(r["roll_deg"]) for r in tr_rows])
-    # Detect local extrema (half-cycles)
-    peaks = [(0.0, float(phi_r[0]))]
-    for i in range(10, len(phi_r) - 10):
+    t0_rel = float(t_r[roll_free_step - 1])
+    peaks = [(0.0, float(phi_r[roll_free_step - 1]))]
+    for i in range(roll_free_step + 8, len(phi_r) - 10):
         win = phi_r[i - 8 : i + 9]
         if (phi_r[i] == np.max(win) and phi_r[i] > 0.5) or (phi_r[i] == np.min(win) and phi_r[i] < -0.5):
-            if t_r[i] - peaks[-1][0] > 0.5:
-                peaks.append((float(t_r[i]), float(phi_r[i])))
+            t_rel = float(t_r[i] - t0_rel)
+            if t_rel - peaks[-1][0] > 0.5:
+                peaks.append((t_rel, float(phi_r[i])))
     T_phi_pred = None
     zeta_pred = None
     if len(peaks) >= 3:
-        half_Ts = [peaks[k + 1][0] - peaks[k][0] for k in range(len(peaks) - 1)]
+        # Use peaks[1:] half-cycle intervals (full oscillations after release transient)
+        half_Ts = [peaks[k + 1][0] - peaks[k][0] for k in range(1, len(peaks) - 1)]
         T_phi_pred = 2.0 * float(np.median(half_Ts))
-        # Log decrement over first full cycle (peak 0 -> peak 2)
         if abs(peaks[2][1]) > 0.1 and abs(peaks[0][1]) > 0.1:
             dec = math.log(abs(peaks[0][1]) / abs(peaks[2][1]))
             zeta_pred = dec / math.sqrt(4.0 * math.pi * math.pi + dec * dec)
     efd_dec = math.log(10.0 / 7.1727)
     zeta_efd = efd_dec / math.sqrt(4.0 * math.pi * math.pi + efd_dec * efd_dec)
-    print(f"    Detected {len(peaks)} half-cycle peaks: {[(round(t,2), round(p,2)) for t,p in peaks[:6]]}")
+    print(f"    Release t0={t0_rel:.3f} s; {len(peaks)} half-cycle peaks (t-t0): {[(round(t,2), round(p,2)) for t,p in peaks[:6]]}")
     if T_phi_pred:
-        print(f"    T_phi={T_phi_pred:.3f} s vs Froude-scaled EFD {T_phi_efd:.3f} s ({(T_phi_pred-T_phi_efd)/T_phi_efd:+.1%}) | zeta={zeta_pred:.4f} vs EFD {zeta_efd:.4f} (with BK) | {r_roll['stdout']}")
+        print(
+            f"    T_phi={T_phi_pred:.3f} s vs scaled Table-5 wet EFD {T_phi_efd_wet:.3f} s ({(T_phi_pred-T_phi_efd_wet)/T_phi_efd_wet:+.1%}) "
+            f"[dry {T_phi_efd_dry:.3f} s] | zeta={zeta_pred:.4f} vs EFD {zeta_efd:.4f} (with BK) | {r_roll['stdout']}"
+        )
     out["dtmb5415_roll_decay"] = {
-        "T_phi_pred_s": T_phi_pred, "T_phi_efd_scaled_s": T_phi_efd,
+        "T_phi_pred_s": T_phi_pred,
+        "T_phi_efd_wet_scaled_s": T_phi_efd_wet,
+        "T_phi_efd_dry_scaled_s": T_phi_efd_dry,
+        "T_phi_wet_rel_err": (T_phi_pred - T_phi_efd_wet) / T_phi_efd_wet if T_phi_pred else None,
         "zeta_pred": zeta_pred, "zeta_efd_with_bk": zeta_efd,
+        "release_t0_s": t0_rel,
         "peaks_t_phi": peaks[:8], "stdout": r_roll["stdout"],
     }
 
@@ -876,22 +907,26 @@ def run_planing_suite(lam_bin: str, work_dir: str) -> dict:
     cb_map = {round(r["Fn_nabla"], 2): r["interp_4667_1"] for r in s62["clement_blount_1963_deep_water_R_over_W"]["by_Lp_over_Bpx_and_Ap_over_vol23"]}
 
     s62_rows = []
-    print(f"  [DTMB Series 62 Model 4667-1] Lp={Lp} m, m={mass} kg (W={W:.2f} N), LCG={lcg_from_bow:.3f} m from bow:")
+    # Match VCG_above_keel = 0.045 m against static waterline T_static = 0.04495 m -> vcg ~ 0.0 m above WL
+    vcg_s62 = float(p["VCG_above_keel_m"]) - 0.04495
+    h_sim_s62 = 24.0 * (Lp / 50.0)  # 0.491 m water depth on 176x32x36 grid
+    print(f"  [DTMB Series 62 Model 4667-1] Lp={Lp} m, m={mass} kg (W={W:.2f} N), LCG={lcg_from_bow:.3f} m, vcg={vcg_s62*1e3:+.1f} mm, sim h={h_sim_s62:.3f} m (shallow Fnh=0.73..1.66):")
     for row in s62["newcastle_tank_scaled_4667_1_bare"]:
         fn_v = row["Fn_nabla"]
         if round(fn_v, 2) not in (1.21, 1.68, 2.08, 2.50, 2.73):
             continue
         U = row["V_m_s"]
+        fnh_sim = U / math.sqrt(G * h_sim_s62)
         res = run_sk_case(
             bdir_sk, bin_sk, 176, 32, 36, f"s62_fn{fn_v:.2f}", "dtmb_series62_4667",
-            Lp, Bp, 0.065, 0.08, lcg_from_bow, 0.015, mass, 0.35 * Bp, 0.25 * Lp, U,
+            Lp, Bp, 0.045, 0.09, lcg_from_bow, vcg_s62, mass, 0.35 * Bp, 0.25 * Lp, U,
             dof_mask=20, lam_over_L=None, amp_m=0.0, gamma_r=0.25,
         )
         r_over_w = res["mean_fx_N"] / W
         cb_ref = cb_map.get(round(fn_v, 2))
         cb_err = (r_over_w - cb_ref) / cb_ref if cb_ref else 0.0
         s62_rows.append({
-            "Fn_nabla": fn_v, "U_m_s": U, "R_N": res["mean_fx_N"], "R_over_W": r_over_w,
+            "Fn_nabla": fn_v, "U_m_s": U, "Fnh_sim": fnh_sim, "R_N": res["mean_fx_N"], "R_over_W": r_over_w,
             "CB1963_R_over_W": cb_ref, "CB1963_rel_err": cb_err,
             "tank_shallow_R_over_W": row["RT_over_Delta"],
             "trim_deg": res["mean_pitch_deg"], "tank_trim_deg": row["trim_deg"],
@@ -899,7 +934,7 @@ def run_planing_suite(lam_bin: str, work_dir: str) -> dict:
             "stdout": res["stdout"],
         })
         print(
-            f"    Fn_v={fn_v:.2f} (U={U:.2f} m/s): R/W={r_over_w:.3f} vs C&B63 {cb_ref:.3f} ({cb_err:+.1%}) [tank {row['RT_over_Delta']:.3f}] | "
+            f"    Fn_v={fn_v:.2f} (U={U:.2f} m/s, Fnh_sim={fnh_sim:.2f}): R/W={r_over_w:.3f} vs C&B63 {cb_ref:.3f} ({cb_err:+.1%}) [tank {row['RT_over_Delta']:.3f}] | "
             f"trim={res['mean_pitch_deg']:+.2f} deg (tank {row['trim_deg']:+.2f}) | rise={res['mean_heave_mm']:+.1f} mm (tank {row['cg_rise_mm']:+.1f})"
         )
     out["dtmb_series62_4667"] = s62_rows

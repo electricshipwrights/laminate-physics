@@ -5,7 +5,7 @@
     "license": "Published factual towing-tank data & open-access university thesis (ITU Polen)",
     "source_pdf_url": "https://polen.itu.edu.tr/bitstreams/36e8f8f0-2796-45d7-ab3b-4ea242ce84ca/download",
     "source_pdf_sha256": "66b1d300d1f9e01b446a97de1108164bfb70a7c76daf683c78c4b7afd799e265",
-    "notes": "Clement & Blount (1963) deep-water R/Delta tables are primary deep-water Series 62 benchmarks. The Newcastle University tank (h = 1.25 m) runs reach depth Froude numbers Fnh = 0.50-1.14 for V >= 1.61 m/s (explicitly recorded in each row) causing shallow-water hump elevation above deep-water Clement & Blount / Savitsky curves."
+    "notes": "Clement & Blount (1963) deep-water R/Delta tables are primary deep-water Series 62 benchmarks. The Newcastle University towing tank has 1.25 m structural depth and ~1.04-1.05 m operating water depth (implied by tabulated Fnh = V/sqrt(g*h) = 0.17-1.14 across V = 0.53-3.65 m/s), causing shallow-water hump elevation above deep-water Clement & Blount / Savitsky curves for V >= 1.61 m/s."
   },
   "model_4667_1_particulars": {
     "parent_dtmb_4667_1": {
@@ -29,7 +29,8 @@
       "volume_m3": 0.006,
       "LCG_fwd_transom_m": 0.495,
       "VCG_above_keel_m": 0.045,
-      "tank_depth_m": 1.25
+      "tank_depth_nominal_m": 1.25,
+      "water_depth_for_Fnh_m": 1.05
     }
   },
   "scaled_4667_1_offsets_m": {

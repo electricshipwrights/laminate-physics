@@ -331,7 +331,8 @@ class ClosedMeshHull:
         idx = np.nonzero(in_bb)[0]
         if idx.size == 0:
             return out
-        Q = P[idx]
+        Q = P[idx].copy()
+        Q[:, 1] = np.abs(Q[:, 1])
         if self.watertight:
             # Single-axis exact parity on guaranteed watertight mesh
             out[idx] = _ray_parity_axis(Q, self.full_tris, axis=1)

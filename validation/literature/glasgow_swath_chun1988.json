@@ -4,7 +4,7 @@
   "provenance": {
     "license": "Open-access PhD thesis (University of Glasgow Enlighten Theses) — factual towing-tank measurements and analytical hull equations",
     "thesis_url": "https://theses.gla.ac.uk/77642/1/10997913.pdf",
-    "thesis_sha256": "d2fda7751e48b60b383676271fe9632f5d788afe34e88a01f71ff31b9ce97",
+    "thesis_sha256": "d2fda7751e48b60b387303676271fe9632f5d788afe34e88a01f71ff31b9ce97",
     "facility": "Glasgow University Hydrodynamics Laboratory (77.0 m x 4.6 m x 2.4 m freshwater towing tank); no turbulence stimulators, no stabilizing fins; free to heave and pitch/trim.",
     "normalization": "Tables report FULL TWIN-HULL forces RT(N), RR(N) and coefficients normalized by full twin-hull S_total = 2*S_demi and Vol_total = 2*Vol_demi, with g = 9.807 m/s^2, Fn = U/sqrt(g*Lb), and ITTC-57 RF computed separately for lower hulls (Lb) and struts (Ls)."
   },

@@ -32,8 +32,8 @@ python3 scripts/bake_reference_bricks.py --check-only     # re-check existing fi
 | `s175` | ITTC S-175 containership 24-station ShipX MGF offsets, 1:50 model scale (Lpp = 3.50 m, T = 0.190 m) | FP (x = 0) |
 | `fridsma_a` | Fridsma (1969) Model A constant-deadrise (20°) planing hull, L = 1.143 m, B = 0.2286 m, static WL (C_Δ = 0.608, 7.26 kg, T = 0.0521 m) | bow stem (x = 0) |
 | `glasgow_swath3` | Chun (1988) University of Glasgow SWATH 3 single-strut demihull (Condition C1, Lb = 1.510 m, T = 0.1784 m, 2b = 0.575 m, analytical torpedo + parabolic/parallel strut) | nose (x = 0) |
-| `glasgow_swath1` | Chun (1988) University of Glasgow SWATH 1 tandem-strut demihull (Condition C5, Lb = 1.500 m, T = 0.1784 m, 2b = 0.575 m, analytical torpedo + fore/aft struts) | nose (x = 0) |
-| `dtmb_series62_4667` | Clement & Blount (1963) DTMB Series 62 Model 4667-1 hard-chine warped planing hull, 13-station Blount offsets scaled to 6.0 kg (Lp = 1.023 m, Bpx = 0.250 m) | bow stem (x = 0) |
+| `glasgow_swath1` | Chun (1988) University of Glasgow SWATH 1 tandem-strut demihull (Condition C5, Lb = 1.510 m, T = 0.1784 m, 2b = 0.575 m, analytical torpedo + fore/aft struts) | nose (x = 0) |
+| `dtmb_series62_4667` | Clement & Blount (1963) DTMB Series 62 Model 4667-1 hard-chine warped planing hull, 13-station Blount offsets scaled to 6.0 kg (Lp = 1.023 m, Bpx = 0.240 m) | bow stem (x = 0) |
 
 ## Conventions
 

@@ -149,51 +149,51 @@ Pass 2 expands coverage into **3D lifting wings & marine rudders** (`lam_hullwav
   - Full-span $C_L$ across $\alpha = 2^\circ\text{–}14^\circ$: `0.155, 0.310, 0.464, 0.618, 0.771, 0.924, 1.075` vs EFD `0.17, 0.34, 0.52, 0.69, 0.87, 1.04, 1.20` (`-8.8%` to `-11.3%`, matching zero-thickness flat-plate VLM vs 15%-thick NACA 0015 potential lift augmentation $1 + 0.77\,t/c \approx +11.6\%$).
   - **Exact printed 12-station spanwise $c_l(y/s)$ (NASA TP-3151 Fig. 21):** inboard 10 stations ($y/s < 0.96$) correlate at **`r = 0.9915`** ($\alpha=4^\circ$, RMSE `0.035`), **`r = 0.9952`** ($\alpha=8^\circ$, RMSE `0.072`), and **`r = 0.9942`** ($\alpha=12^\circ$, RMSE `0.153`); all 12 stations including the square-tip vortex core suction spike correlate at `r = 0.913–0.939`.
 - **Molland & Turnock (1993) NACA 0020 Low-AR Spade Rudder (`AR_E = 3.0`, `c = 0.667 m`, `8×20` cosine panels):**
-  - $\delta = 5^\circ, 10^\circ, 15^\circ, 20^\circ$: $C_L = 0.285, 0.567, 0.844, 1.113$ vs wind-tunnel `0.258, 0.516, 0.782, 1.001` (`+7.9%` to `+11.2%`); $C_{D0} + C_{D,i} = 0.0252, 0.0498, 0.0903, 0.1464$ vs EFD `0.022, 0.045, 0.086, 0.153` (**all 4 within 15%: `+14.6%, +10.6%, +5.0%, -4.3%`**).
-  - Linear lift slope $dC_L/d\delta = 0.0559/\text{deg}$ vs Molland `0.0513` & Whicker–Fehlner (DTMB 933) `0.0520` (`+7.5%`, expected inviscid thin-plate vs 20%-thick viscous boundary-layer decambering).
+  - $\delta = 5^\circ, 10^\circ, 15^\circ, 20^\circ$: $C_L = 0.285, 0.567, 0.844, 1.113$ vs wind-tunnel `0.258, 0.516, 0.782, 1.001` (`+7.9%` to `+11.2%`); $C_{D0} + C_{D,i} = 0.0252, 0.0498, 0.0903, 0.1464$ vs EFD `0.022, 0.045, 0.086, 0.153` (**all 4 rudder angles within 15%: `+14.6%, +10.6%, +5.0%, -4.3%`**).
+  - Linear lift slope $dC_L/d\delta = 0.0559/\text{deg}$ vs Molland `0.0513` & Whicker–Fehlner (DTMB 933) `0.0593` (`+9.0%` vs Molland, expected inviscid thin-plate vs 20%-thick viscous boundary-layer decambering).
 - **NASA TMR Ladson (1988, NASA TM-4074) NACA 0012 ($Re = 6\times 10^6$):** high-AR (`AR = 40`) VLM slope `0.1014/deg` vs McCroskey/Ladson `0.1075/deg` (`-5.6%`).
 
 ### Pass 2 Suite 2: Glasgow SWATH 3 (Single Strut) vs SWATH 1 (Tandem Strut) — Chun (1988)
 
-#### A. `lam_wave_ib` (Metal `df64`, twin-hull `demiOff = 0.2875 m`, `0.8–4.6 s/speed`)
+#### A. `lam_wave_ib` (Metal `df64`, twin-hull `demiOff = 0.2875 m`, separate hull + strut ITTC-57 friction, `0.9–5.4 s/speed`)
 
-| Hull & Condition | $F_n$ | `Cw_Rw` ×10³ | `Cw_Rp` ×10³ | EFD `CR_S` ×10³ | `Ct_Rp` ×10³ | EFD `CT_S` ×10³ (`err`) |
-|---|---:|---:|---:|---:|---:|---:|
-| **SWATH 3 `C1`** (single strut) | 0.260 | 0.667 | +1.825 | 1.400 | **6.24** | 6.00 (**`+4.0%`**) |
-| **SWATH 3 `C1`** (primary hump) | 0.312 | **0.852** | **+1.975** | **2.600** | **6.22** | 7.00 (**`-11.1%`**) |
-| **SWATH 3 `C1`** (post-hump hollow) | 0.365 | **0.699** | **+1.504** | **1.400** | **5.62** | 5.60 (**`+0.4%`**) |
-| **SWATH 3 `C1`** | 0.443 | 2.579 | +2.990 | 3.900 | **6.95** | 8.00 (**`-13.1%`**) |
-| **SWATH 3 `C1`** (cruise) | 0.519 | 3.021 | +3.196 | 4.300 | **7.03** | 8.20 (**`-14.3%`**) |
-| **SWATH 1 `C5`** (tandem strut) | 0.260 | 2.439 | **+6.255** | 5.955 | **10.67** | 11.16 (**`-4.4%`**) |
-| **SWATH 1 `C5`** (tandem hump) | 0.312 | **3.690** | **+7.961** | **11.100** | 12.21 | 16.10 (`-24.2%`) |
-| **SWATH 1 `C5`** (tandem hollow) | 0.365 | 1.816 | +4.177 | 5.700 | 8.29 | 10.50 (`-21.0%`) |
-| **SWATH 1 `C5`** | 0.443 | 1.820 | +2.928 | 4.185 | 6.88 | 8.78 (`-21.6%`) |
-| **SWATH 1 `C5`** (cruise) | 0.519 | 2.037 | +2.639 | 3.830 | 6.47 | 8.27 (`-21.8%`) |
+| Hull & Condition | $F_n$ | `Cw_Rw` ×10³ | `Cw_Rp` ×10³ | EFD `CR_S` ×10³ | `Cf_split` ×10³ | `Ct_Rp` ×10³ | EFD `CT_S` ×10³ (`err`) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **SWATH 3 `C1`** (single strut) | 0.260 | 0.667 | +1.825 | 1.400 | 4.56 | **6.38** | 6.00 (**`+6.4%`**) |
+| **SWATH 3 `C1`** (primary hump) | 0.312 | **0.852** | **+1.975** | **2.600** | 4.39 | **6.36** | 7.00 (**`-9.1%`**) |
+| **SWATH 3 `C1`** (post-hump hollow) | 0.365 | **0.699** | **+1.504** | **1.400** | 4.24 | **5.75** | 5.60 (**`+2.6%`**) |
+| **SWATH 3 `C1`** | 0.443 | 2.579 | +2.990 | 3.900 | 4.08 | **7.07** | 8.00 (**`-11.6%`**) |
+| **SWATH 3 `C1`** (cruise) | 0.519 | 3.021 | +3.196 | 4.300 | 3.95 | **7.15** | 8.20 (**`-12.8%`**) |
+| **SWATH 1 `C5`** (tandem strut) | 0.260 | 2.439 | **+6.255** | 5.955 | 5.06 | **11.32** | 11.16 (**`+1.4%`**) |
+| **SWATH 1 `C5`** (tandem hump) | 0.312 | **3.690** | **+7.961** | **11.100** | 4.86 | 12.82 | 16.10 (`-20.4%`) |
+| **SWATH 1 `C5`** (tandem hollow) | 0.365 | 1.816 | +4.177 | 5.700 | 4.69 | 8.87 | 10.50 (`-15.5%`) |
+| **SWATH 1 `C5`** | 0.443 | 1.820 | +2.928 | 4.185 | 4.50 | 7.43 | 8.78 (`-15.4%`) |
+| **SWATH 1 `C5`** (cruise) | 0.519 | 2.037 | +2.639 | 3.830 | 4.35 | 6.99 | 8.27 (`-15.5%`) |
 
-*(All 5/5 SWATH 3 speeds match Chun's $C_{T,S}$ within `0.4%–14.3%`, and `lam_wave_ib` reproduces the exact **`4.03×`–`4.33×` tandem-strut hump amplification** of SWATH 1 over SWATH 3 at $F_n = 0.312$, vs EFD `4.27×`.)*
+*(All 5/5 SWATH 3 speeds match Chun's $C_{T,S}$ within `2.6%–12.8%` using Chun's separate lower-hull + strut ITTC-57 friction decomposition, and `lam_wave_ib` reproduces the exact **`4.03×`–`4.33×` tandem-strut hump amplification** of SWATH 1 over SWATH 3 at $F_n = 0.312$, vs EFD `4.27×`.)*
 
-#### B. `lam_interfoam` Twin-Hull VOF (`132×48×30`, `dx = 25 mm`, `189–196 MCUPS`, rest buoyancy `+2.2%`)
-- **SWATH 1 `C5` `Fn=0.312`:** EFD `11.87 N` vs **SA `13.95 N (+17.6%)`**, LES `15.07 N (+27.0%)`.
-- **SWATH 1 `C5` `Fn=0.519`:** EFD `16.81 N` vs SA `27.02 N (+60.8%)`, LES `27.77 N (+65.3%)`.
-- **SWATH 3 `C1` `Fn=0.312` / `0.519`:** EFD `5.56 / 18.06 N` vs SA `11.08 (+99.3%) / 26.75 N (+48.1%)`, LES `10.86 (+95.3%) / 25.90 N (+43.4%)` — confirming the same coarse-grid submerged-body form-drag inflation ($D_{\text{torpedo}}/dx = 3.6$) isolated by DARPA SUBOFF.
+#### B. `lam_interfoam` Twin-Hull VOF (`132×48×30`, `dx = 25 mm`, `180–182 MCUPS`, rest buoyancy `+2.2%`)
+- **SWATH 1 `C5` `Fn=0.312`:** EFD `11.87 N` vs **SA `13.89 N (+17.1%)`**, LES `15.03 N (+26.7%)`.
+- **SWATH 1 `C5` `Fn=0.519`:** EFD `16.81 N` vs SA `26.88 N (+60.0%)`, LES `27.82 N (+65.5%)`.
+- **SWATH 3 `C1` `Fn=0.312` / `0.519`:** EFD `5.56 / 18.06 N` vs SA `11.03 (+98.4%) / 26.69 N (+47.8%)`, LES `10.84 (+95.0%) / 25.97 N (+43.8%)` — confirming the same coarse-grid submerged-body form-drag inflation ($D_{\text{torpedo}}/dx = 3.6$) isolated by DARPA SUBOFF.
 
 ### Pass 2 Suite 3: DTMB 5415 Static Drift & Free Roll Decay + ONRT 5613 Full-Appendage (`lam_seakeeping` Metal GPU)
 
 | Benchmark | Setup (`0` Faults, `0` Clamps) | Measured Result (`lam_seakeeping` vs EFD) |
 |---|---|---|
-| **DTMB 5415 Free Roll Decay** (Irvine/Longo/Stern 2004 / Bekhit 2021) | `144×48×30`, `Fr=0.138`, $\phi_0=-10^\circ$, `GM=80.7 mm` (`1.71 s` wall, `66.7 MCUPS`) | Smooth 14-half-cycle decay (`-10.0° → +9.18° → -8.38° → +7.63° → -7.29° → +7.05°`); **$T_\phi = 2.296\text{ s}$ vs Froude-scaled EFD `2.110 s` (`+8.8%`)**; bare-hull $\zeta = 0.0282$ vs bilge-keel EFD `0.0528` (~53%, matching Begovic/Mancini 2018's ~50% bilge-keel contribution) |
-| **SIMMAN 2008 INSEAN C. 2340 DTMB 5415 Static Drift** ($\beta = 10^\circ$) | `144×48×30`, `dx = 119 mm` (`T/dx = 2.1`), locked 0-DOF at `Fn = 0.138, 0.280, 0.410` | `Fn=0.138`: `\|Mz\| = 105.2 vs 111.3 Nm` (**`-5.5%`**), `\|Fx\| = 28.8 vs 16.2 N` (`+77.9%`), `\|Fy\| = 30.8 vs 66.0 N` (`-53.3%`). `Fn=0.280`: `\|Fx\| +54.9%`, `\|Fy\| -59.6%`, `\|Mz\| -35.1%`. `Fn=0.410`: `\|Fx\| +48.9%`, `\|Fy\| -67.1%`, `\|Mz\| -45.0%` — clean $U^2$ scaling, quantifying coarse-grid lateral lift loss |
-| **ONRT 5613 Full-Appendage Direct-Mesh Brick** (Tokyo 2015 Case 3.12) | `176×32×36`, `dx = 63 mm` (`T/dx = 1.8`), `m = 72.6 kg`, `gamma = 0.25`, `Fn = 0.20` (`1.1–2.1 s`, `64–65 MCUPS`) | Calm: `Fx = 5.13 N`, heave `-5.18 mm`, trim `-0.75°`. Head waves ($\lambda/L = 1.0, H/\lambda = 0.02$): Heave RAO `1.216` vs IIHR RMS `~0.631`, Pitch RAO `1.135` vs `~0.696`, wave `Fx = 12.00 N` (stable full-appendage direct-mesh FSI; coarse `T/dx = 1.8` overshoots resonant motions) |
+| **DTMB 5415 Free Roll Decay** (Irvine/Longo/Stern 2004 / Bekhit 2021) | `144×48×30`, `Fr=0.138`, $\phi_0=-10^\circ$, `GM=80.7 mm`, release `t0=0.143 s` (`2.02 s` wall, `56.4 MCUPS`) | Smooth 14-half-cycle decay (`0.0, 1.15, 2.30, 3.44, 4.59, 5.77 s` after release); **$T_\phi = 2.296\text{ s}$ vs Froude-scaled Table-5 wet EFD `2.299 s` (`-0.1%`)** `[nominal dry 2.110 s]`; bare-hull $\zeta = 0.0282$ vs bilge-keel EFD `0.0528` (~53%, matching Begovic/Mancini 2018's ~50% bilge-keel contribution) |
+| **SIMMAN 2008 INSEAN C. 2340 DTMB 5415 Static Drift** ($\beta = +10^\circ$, signed body-axis SNAME projection) | `144×48×30`, `dx = 119 mm` (`T/dx = 2.1`), locked 0-DOF at `Fn = 0.138, 0.280, 0.410` | Exact signs matched (`FX<0, FY<0, MZ<0`). `Fn=0.138`: `FX_b = -23.0 vs -16.2 N (+42.1%)`, `FY_b = -35.4 vs -66.0 N (-46.4%)`, **`MZ_b = -105.2 vs -111.3 Nm (-5.5%)`**. `Fn=0.280`: `FX_b +24.6%`, `FY_b -53.4%`, `MZ_b -35.1%`. `Fn=0.410`: `FX_b +24.1%`, `FY_b -61.0%`, `MZ_b -45.0%` |
+| **ONRT 5613 Full-Appendage Direct-Mesh Brick** (Tokyo 2015 Case 3.12) | `176×32×36`, `dx = 63 mm` (`T/dx = 1.8`), `m = 72.6 kg`, `gamma = 0.25`, `Fn = 0.20` (`1.2–2.3 s`, `59 MCUPS`) | Calm: `Fx = 5.13 N`, heave `-5.18 mm`, trim `-0.75°`. Head waves ($\lambda/L = 1.0, H/\lambda = 0.02$): Heave RAO `1.216` vs IIHR RMS `~0.631`, Pitch RAO `1.135` vs `~0.696`, wave `Fx = 12.00 N` (stable full-appendage direct-mesh FSI; coarse `T/dx = 1.8` overshoots resonant motions) |
 
 ### Pass 2 Suite 4: DTMB Series 62 Model 4667-1 & USNA N15 Double-Stepped Planing (`lam_seakeeping` 2-DOF, `gamma = 0.25`)
 
-| Hull & $F_{n\nabla}$ ($U$) | `R/Δ` (`lam` vs C&B63 deep / Newcastle tank) | Trim (`lam` vs tank) | CG Rise (`lam` vs tank) |
+| Hull & $F_{n\nabla}$ ($U$, `Fnh_sim`) | `R/Δ` (`lam` vs C&B63 deep / Newcastle tank) | Trim (`lam` vs tank) | CG Rise (`lam` vs tank) |
 |---|---:|---:|---:|
-| **Series 62 4667-1**, `1.21` (`1.61 m/s`) | `0.103` vs `0.074` (`+38.5%`) / tank `0.119` (`-13.4%`) | **`+2.18°`** (`+2.03°`, **`+0.15°`**) | `+0.5 mm` (`-6.4 mm`) |
-| **Series 62 4667-1**, `1.68` (`2.24 m/s`) | **`0.099`** vs `0.108` (**`-8.4%`**) / tank `0.154` | `+0.82°` (`+3.44°`) | `+10.9 mm` (`-0.6 mm`) |
-| **Series 62 4667-1**, `2.08` (`2.78 m/s`) | **`0.122`** vs `0.120` (**`+1.5%`**) / tank `0.180` | `+0.66°` (`+3.93°`) | `+11.7 mm` (`+4.9 mm`) |
-| **Series 62 4667-1**, `2.50` (`3.34 m/s`) | `0.155` vs `0.132` (`+17.0%`) / tank `0.216` | `+0.71°` (`+6.78°`) | **`+12.6 mm`** (`+15.0 mm`) |
-| **Series 62 4667-1**, `2.73` (`3.65 m/s`) | `0.173` vs `0.136` (`+27.4%`) / tank `0.203` | `+0.72°` (`+6.54°`) | `+13.0 mm` (`+18.4 mm`) |
-| **USNA N15 Double-Stepped STL**, `4.00` (`6.20 m/s`) | `0.298` (`42.96 N` / `144.2 N`, `4.12 s`, `0` faults) | `+0.83°` | `+19.7 mm` |
+| **Series 62 4667-1**, `1.21` (`1.61 m/s`, `Fnh=0.73`) | `0.103` vs `0.074` (`+38.7%`) / tank `0.119` (`-13.4%`) | **`+2.23°`** (`+2.03°`, **`+0.20°`**) | `+0.5 mm` (`-6.4 mm`) |
+| **Series 62 4667-1**, `1.68` (`2.24 m/s`, `Fnh=1.02` transcritical) | **`0.099`** vs `0.108` (**`-8.4%`**) / tank `0.154` | `+0.84°` (`+3.44°`) | `+10.9 mm` (`-0.6 mm`) |
+| **Series 62 4667-1**, `2.08` (`2.78 m/s`, `Fnh=1.27` supercritical) | **`0.121`** vs `0.120` (**`+0.7%`**) / tank `0.180` | `+0.69°` (`+3.93°`) | `+11.9 mm` (`+4.9 mm`) |
+| **Series 62 4667-1**, `2.50` (`3.34 m/s`, `Fnh=1.52`) | **`0.151`** vs `0.132` (**`+14.4%`**) / tank `0.216` | `+0.84°` (`+6.78°`) | **`+13.0 mm`** (`+15.0 mm`) |
+| **Series 62 4667-1**, `2.73` (`3.65 m/s`, `Fnh=1.66`) | `0.167` vs `0.136` (`+22.7%`) / tank `0.203` | `+0.99°` (`+6.54°`) | `+13.8 mm` (`+18.4 mm`) |
+| **USNA N15 Double-Stepped STL**, `4.00` (`6.20 m/s`) | `0.298` (`42.96 N` / `144.2 N`, `4.10 s`, `0` faults) | `+0.83°` | `+19.7 mm` |
 
-*(Both DTMB Series 62 Model 4667-1 and Fridsma Model A exhibit the same high-speed planing signature: accurate dynamic $R/\Delta$ and positive planing rise, while coarse-grid pressure integration under-predicts high-speed bow-up planing trim `+0.7°–1.4°` vs `+4.0°–6.8°`.)*
+*(Note: on the `176×32×36` grid (`h_sim = 24 dx = 0.491 m`, `VCG_above_keel = 0.045 m`), Series 62 runs operate in shallow transcritical/supercritical depth `Fnh = 0.73–1.66`, crossing `Fnh ≈ 1.0` at `Fn_nabla = 1.68` — a shallow-water caveat when comparing against deep-water Clement & Blount 1963. Both DTMB Series 62 Model 4667-1 and Fridsma Model A exhibit accurate dynamic $R/\Delta$ and positive planing rise while coarse-grid pressure integration under-predicts high-speed bow-up planing trim `+0.7°–1.4°` vs `+4.0°–6.8°`.)*
