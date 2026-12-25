@@ -1778,35 +1778,43 @@ def skCutEvalWaveTargetStokes[T: Float, N](
   phys:   SkCutPhysT[T],
   wave:   SkCutWaveT[T],
 ): Buf[(T, (Vec3[T], T)), N] = {
+  val wAmp = wave._1._1
+  val wKx = wave._1._2.re
+  val wKy = wave._1._2.im
+  val wOm0 = wave._2._1.re
+  val wOmE = wave._2._1.im
+  val wPh0 = wave._2._2.re
   val wDepth = wave._2._2.im
   val zeroT: T = 0.0
   val halfT: T = 0.5
   val oneT: T = 1.0
   val twoT: T = 2.0
   val epsT: T = 1.0e-12
+  val wK = (wKx.sq + wKy.sq + epsT).sqrt
+  val wInvK = oneT / wK
+  val wPhaseT = wPh0 + wOmE * tNext
+  val wAmpOm0 = wAmp * wOm0
+  val wAmp2HalfK = halfT * wK * wAmp.sq
+  val wKxOverK = wKx * wInvK
+  val wKyOverK = wKy * wInvK
+  val rhoG = phys.rhoWater * phys.gravZ
   pts.view.zip(zBuf.view).zip(spWave.view).map { (pz, sw) =>
     val (pt, zRel) = pz
     if (sw > zeroT) {
-      val wAmp = wave._1._1
-      val wKx = wave._1._2.re
-      val wKy = wave._1._2.im
-      val wOm0 = wave._2._1.re
-      val wOmE = wave._2._1.im
-      val wPh0 = wave._2._2.re
-      val wK = (wKx.sq + wKy.sq + epsT).sqrt
-      val psi = wKx * pt.x + wKy * pt.y - (wPh0 + wOmE * tNext)
+      val psi = wKx * pt.x + wKy * pt.y - wPhaseT
       val cp = psi.cos
       val sp = psi.sin
-      val etaP = wAmp * cp + halfT * wK * wAmp.sq * (twoT * cp.sq - oneT)
+      val etaP = wAmp * cp + wAmp2HalfK * (twoT * cp.sq - oneT)
       val aWave = waveAlphaSmooth(zRel, etaP, dx)
       val (epm, den) = waveVertProfileSmooth(zRel, etaP, wK, wDepth)
-      val uOrb = wAmp * wOm0 * ((epm.re + epm.im) / den.re) * cp
+      val epSum = epm.re + epm.im
+      val uOrb = wAmpOm0 * (epSum / den.re) * cp
       val velP = Vec3(
-        phys.uInf + uOrb * (wKx / wK),
-        uOrb * (wKy / wK),
-        wAmp * wOm0 * ((epm.re - epm.im) / den.re) * sp,
+        phys.uInf + uOrb * wKxOverK,
+        uOrb * wKyOverK,
+        wAmpOm0 * ((epm.re - epm.im) / den.re) * sp,
       )
-      val prghP = phys.rhoWater * phys.gravZ * etaP * ((epm.re + epm.im) / den.im) * aWave
+      val prghP = rhoG * etaP * (epSum / den.im) * aWave
       (aWave, (velP, prghP))
     } else {
       (zeroT, (Vec3(zeroT, zeroT, zeroT), zeroT))
@@ -1815,8 +1823,9 @@ def skCutEvalWaveTargetStokes[T: Float, N](
 }
 
 // Evaluates smooth 2nd-order Stokes + optional irregular-sea Airy `reduce2d` wave targets at `tNext`
-// on `spWave > 0` in 4 dispatches (using pre-hoisted `ptsSp` and fusing `etaTot` directly into `pzesBuf`),
-// with zero `if`-on-`Buf` branches inside `Solver.evolve` so Revolve `@grad` stays compact and SSA-safe.
+// on `spWave > 0` in 4 dispatches (using pre-hoisted `ptsSp`, hoisted primary-wave invariants, and
+// fused `smoothSeaCompVel`+`smoothSeaCompPe` inside `seaKin`), with zero `if`-on-`Buf` branches
+// inside `Solver.evolve` so Revolve `@grad` stays compact and SSA-safe.
 def skCutEvalWaveTarget[T: Float, N, K](
   pts:       Buf[Vec3[T], N],
   ptsSp:     Buf[(Vec3[T], T), N],
@@ -1829,12 +1838,26 @@ def skCutEvalWaveTarget[T: Float, N, K](
   seaComps:  Buf[SkCutSeaCompT[T], K],
   seaEnable: I32,
 ): Buf[(T, (Vec3[T], T)), N] = {
+  val wAmp = wave._1._1
+  val wKx = wave._1._2.re
+  val wKy = wave._1._2.im
+  val wOm0 = wave._2._1.re
+  val wOmE = wave._2._1.im
+  val wPh0 = wave._2._2.re
   val wDepth = wave._2._2.im
   val zeroT: T = 0.0
   val halfT: T = 0.5
   val oneT: T = 1.0
   val twoT: T = 2.0
   val epsT: T = 1.0e-12
+  val wK = (wKx.sq + wKy.sq + epsT).sqrt
+  val wInvK = oneT / wK
+  val wPhaseT = wPh0 + wOmE * tNext
+  val wAmpOm0 = wAmp * wOm0
+  val wAmp2HalfK = halfT * wK * wAmp.sq
+  val wKxOverK = wKx * wInvK
+  val wKyOverK = wKy * wInvK
+  val rhoG = phys.rhoWater * phys.gravZ
   val seaOn = select(seaEnable != 0, oneT, zeroT)
   val etaSea = ptsSp.reduce2d(seaComps, zeroT) { (ps, c) =>
     if (seaOn > halfT && ps._2 > zeroT) smoothSeaCompEta(ps._1, c, tNext) else zeroT
@@ -1842,14 +1865,8 @@ def skCutEvalWaveTarget[T: Float, N, K](
   val pzesBuf = pts.view.zip(zBuf.view).zip(spWave.view).zip(etaSea.view).map { (rest, es) =>
     val ((pt, zRel), sw) = rest
     val eta = if (sw > zeroT) {
-      val wAmp = wave._1._1
-      val wKx = wave._1._2.re
-      val wKy = wave._1._2.im
-      val wOmE = wave._2._1.im
-      val wPh0 = wave._2._2.re
-      val wK = (wKx.sq + wKy.sq + epsT).sqrt
-      val cp = (wKx * pt.x + wKy * pt.y - (wPh0 + wOmE * tNext)).cos
-      val etaP = wAmp * cp + halfT * wK * wAmp.sq * (twoT * cp.sq - oneT)
+      val cp = (wKx * pt.x + wKy * pt.y - wPhaseT).cos
+      val etaP = wAmp * cp + wAmp2HalfK * (twoT * cp.sq - oneT)
       etaP + seaOn * es
     } else {
       zeroT
@@ -1860,10 +1877,23 @@ def skCutEvalWaveTarget[T: Float, N, K](
   val seaKin = pzesBuf.reduce2d(seaComps, zeroKin) { (pzes, c) =>
     val (((pt, zRel), eta), sw) = pzes
     if (seaOn > halfT && sw > zeroT) {
-      (
-        smoothSeaCompVel(pt, zRel, eta, c, tNext, wDepth),
-        smoothSeaCompPe(pt, zRel, eta, c, tNext, wDepth),
-      )
+      val amp = c._1._1
+      val kx = c._1._2.re
+      val ky = c._1._2.im
+      val om0 = c._2._1
+      val omE = c._2._2.re
+      val ph0 = c._2._2.im
+      val k = (kx.sq + ky.sq + epsT).sqrt
+      val invK = oneT / k
+      val psi = kx * pt.x + ky * pt.y - (ph0 + omE * tNext)
+      val cp = psi.cos
+      val sp = psi.sin
+      val (epm, den) = waveVertProfileSmooth(zRel, eta, k, wDepth)
+      val epSum = epm.re + epm.im
+      val uOrb = amp * om0 * (epSum / den.re) * cp
+      val vC = Vec3(uOrb * (kx * invK), uOrb * (ky * invK), amp * om0 * ((epm.re - epm.im) / den.re) * sp)
+      val pC = amp * cp * (epSum / den.im)
+      (vC, pC)
     } else {
       (Vec3(zeroT, zeroT, zeroT), zeroT)
     }
@@ -1872,27 +1902,21 @@ def skCutEvalWaveTarget[T: Float, N, K](
     val (((pt, zRel), eta), sw) = pzes
     val (vS, pS) = sk
     if (sw > zeroT) {
-      val wAmp = wave._1._1
-      val wKx = wave._1._2.re
-      val wKy = wave._1._2.im
-      val wOm0 = wave._2._1.re
-      val wOmE = wave._2._1.im
-      val wPh0 = wave._2._2.re
-      val wK = (wKx.sq + wKy.sq + epsT).sqrt
-      val psi = wKx * pt.x + wKy * pt.y - (wPh0 + wOmE * tNext)
+      val psi = wKx * pt.x + wKy * pt.y - wPhaseT
       val cp = psi.cos
       val sp = psi.sin
-      val etaP = wAmp * cp + halfT * wK * wAmp.sq * (twoT * cp.sq - oneT)
+      val etaP = wAmp * cp + wAmp2HalfK * (twoT * cp.sq - oneT)
       val aWave = waveAlphaSmooth(zRel, eta, dx)
       val (epm, den) = waveVertProfileSmooth(zRel, eta, wK, wDepth)
-      val uOrb = wAmp * wOm0 * ((epm.re + epm.im) / den.re) * cp
+      val epSum = epm.re + epm.im
+      val uOrb = wAmpOm0 * (epSum / den.re) * cp
       val velP = Vec3(
-        phys.uInf + uOrb * (wKx / wK),
-        uOrb * (wKy / wK),
-        wAmp * wOm0 * ((epm.re - epm.im) / den.re) * sp,
+        phys.uInf + uOrb * wKxOverK,
+        uOrb * wKyOverK,
+        wAmpOm0 * ((epm.re - epm.im) / den.re) * sp,
       )
-      val prghP = phys.rhoWater * phys.gravZ * etaP * ((epm.re + epm.im) / den.im) * aWave
-      (aWave, (velP + vS * seaOn, prghP + phys.rhoWater * phys.gravZ * (seaOn * pS) * aWave))
+      val prghP = rhoG * etaP * (epSum / den.im) * aWave
+      (aWave, (velP + vS * seaOn, prghP + rhoG * (seaOn * pS) * aWave))
     } else {
       (zeroT, (Vec3(zeroT, zeroT, zeroT), zeroT))
     }
@@ -1961,7 +1985,7 @@ def skCutSolvePressureAndCorrect[T: Float, N](
 
   val pGuess = pPrev.view.zip(pFree.view).map { (pi, pf) => pi * pf }.toBuf
   val pSolved = Solver.pcg(rhs, pGuess, pcgTol, phys.pcgMaxIt)(
-    operator = { v => cutPoissonApply(v, pFree, beta, dims, invDx2, sigmaReg, dPin) },
+    operator = { v => cutMgApplyLevel0Zero(mgL0, v) },
     precond = { r => cutMgVcycle4(mgL0, mgL1, mgL2, mgL3, r, 0) },
   )
   val pNext = pSolved.view.zip(pFree.view).zip(waveTarget.view).zip(spWave.view.zip(spCalm.view))
@@ -2337,7 +2361,7 @@ kernel def sk_step_two_level_6dof_f64[N, K, P, S, C](
   val moveScale = select(rigidCfg.dofMask != 0, 1.0, 0.0)
   val inv2Dx = 0.5 / dx
   val poseCur = SdfPose(stRigid.cg, pivot, stRigid.quat, demiOff)
-  val chi = sampleTwoLevelCraftChiInLoop(pool, slots, coarse, pts, brickDims, brickGeom, poseCur, foils, epsSdf)
+  val chi = sampleTwoLevelCraftChi(pool, slots, coarse, pts, brickDims, brickGeom, poseCur, foils, epsSdf)
     .view.zip(fm.view).map { (c, f) => c * f }.toBuf
   val (ap, (apP, (gradChi, (brinkDenom, inFluxW)))) = cutGeomStepPrep(
     chi, fm, nw, inMask, dims, inv2Dx, dt, physT.gammaBrink, physT.uInf,
@@ -2646,16 +2670,25 @@ kernel def sk4_prgh_poisson_pcg[N](
   val mgL1 = cutMgCoarsen(mgL0)
   val mgL2 = cutMgCoarsen(mgL1)
   val mgL3 = cutMgCoarsen(mgL2)
-  val nAct = active.sum.max(1.0)
-  val rhsMean = rhsRaw.sum / nAct
-  val zeroF: F32 = 0.0
-  val pPin = (0 until N).map { i => select(i == pinIdx, grid(i)._2._2._2._1.x, zeroF) }.sum
-  val (rhsVec, p0) = rhsRaw.view.zip(grid.view).zip(activeEff.view).map { (rc, ae) =>
-    val (r, c) = rc
-    ((r - isClosed * rhsMean) * ae, (c._2._2._2._1.x - isClosed * pPin) * ae)
-  }.unzipToBuf
+  val (rhsVec, p0) = if (isClosed > 0.5) {
+    val zeroF: F32 = 0.0
+    val zeroV = Vec3(zeroF, zeroF, zeroF)
+    val stats = (0 until N).map { i =>
+      val ac = active(i)
+      Vec3(ac, rhsRaw(i), select(i == pinIdx, grid(i)._2._2._2._1.x, zeroF))
+    }.fold(zeroV) { (a, b) => a + b }
+    val rhsMean = stats.y / stats.x.max(1.0)
+    val pPin = stats.z
+    rhsRaw.view.zip(grid.view).zip(activeEff.view).map { (rc, ae) =>
+      val (r, c) = rc
+      ((r - rhsMean) * ae, (c._2._2._2._1.x - pPin) * ae)
+    }.unzipToBuf
+  } else {
+    val p0Open = grid.view.zip(activeEff.view).map { (c, ae) => c._2._2._2._1.x * ae }.toBuf
+    (rhsRaw, p0Open)
+  }
   val pSolved = Solver.pcg(rhsVec, p0, 5.0e-7d, 150)(
-    operator = { v => cutPoissonApplyPeriodic(v, activeEff, beta, diagExtra, dims, epsReg, dPin) },
+    operator = { v => cutMgApplyLevel0Periodic(mgL0, v) },
     precond = { r => cutMgVcycle4(mgL0, mgL1, mgL2, mgL3, r, 1) },
   )
   grid.view.zip(pSolved.view).zip(activeEff.view).map { (cp, ae) =>
