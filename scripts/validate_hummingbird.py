@@ -65,7 +65,7 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from lam_cache import compute_source_digest, user_work_dir, verify_work_digest, write_work_digest
 from lam_cli import find_lam_bin
-from lam_sim import _clang_cmd, check_wall_clearance, compile_kernel, compile_kernel_modules, parse_schedule
+from lam_sim import _clang_cmd, check_tank_size, check_wall_clearance, compile_kernel, compile_kernel_modules, parse_schedule
 from run_validation import KernelCache, eval_kochin_rw, pad_poly8, rel_err, require
 from sdf_brick_py import read_two_level_brick_laminate
 from validate_rankine_m2 import (
@@ -570,7 +570,11 @@ def run_interfoam(lam_bin: str, work_dir: str, hb: dict, bounds: dict) -> tuple[
     hb_in.tofile(in_b)
     subprocess.run([os.path.join(if0_dir, "bench_metal"), in_b, out_b, "1"], capture_output=True, text=True, check=True)
     st0 = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims + (15,)), dx)
-    check_wall_clearance(st0, dx, label="hummingbird foils")
+    check_wall_clearance(st0, dx, label="hummingbird HB-5")
+    check_tank_size(
+        st0, dx, u_inf=U, label="hummingbird HB-5",
+        allow_confined="compact HB-5 cross-code check (supercritical Fn_h=1.64; widening to W=1.5L, h=0.75L shifts drag by -5.7%)",
+    )
 
     # Rest buoyancy check (Note: lam_interfoam uses rho_w = 1000.0 kg/m^3, g = 9.81 m/s^2)
     st_rest = st0.copy()
@@ -1368,6 +1372,13 @@ def _build_hb_seakeeping_ctx(lam_bin: str, work_dir: str, hb: dict) -> dict:
         with open(path, "wb") as fh:
             cells.ravel().tofile(fh)
             tail.tofile(fh)
+        if not hasattr(build_tank, "_checked_size"):
+            check_tank_size(
+                cells, dx, layout="seakeeping", u_inf=u_inf, symmetry_wall="-y", body_length_m=L,
+                label="hummingbird HB-7/8 half-tank",
+                allow_confined="half-tank catamaran seakeeping (symmetry_wall='-y', W_eff/L=1.09, supercritical Fn_h=1.24 at U=6 m/s)",
+            )
+            build_tank._checked_size = True
 
     def run_case(in_bin, cr_bin, steps, dof_mask, omega_e, fz_tare, my_ext_half, ramp, free_step, foil_scale, fx_rel, fz_rel, tr_csv, i55_h=i55_half, foil_am_h=28.7):
         res = subprocess.run(
@@ -1961,6 +1972,10 @@ def run_foil_polar(lam_bin: str, hb: dict, bounds: dict, foil_res: str = "8mm", 
         subprocess.run([os.path.join(gdir, "bench_metal"), in_b, out_b, "1"], capture_output=True, check=True)
         st = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims_if + (15,)), dx_if)
         check_wall_clearance(st, dx_if, label="hummingbird foils, strut")
+        check_tank_size(
+            st, dx_if, u_inf=U_phys, symmetry_wall="-y", label="hummingbird HB-9 half-span foil",
+            allow_confined="single-phase isolated T-foil + strut box (symmetry_wall='-y', projected foil blockage)",
+        )
         return st
 
     if_results: dict[str, list[dict]] = {}

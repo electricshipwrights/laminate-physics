@@ -53,6 +53,7 @@ from lam_cli import find_lam_bin
 from lam_sim import (
     _clang_cmd,
     _patch_metal_driver_for_batching,
+    check_tank_size,
     check_volume_drift,
     compile_kernel,
     compile_kernel_modules,
@@ -950,6 +951,16 @@ def build_initial_tank_buffer(
         dtype=np.float32,
     )
     assert tail.shape[0] == TAIL_FLOATS
+    if abs(z_cg) < 1.0 and u_inf > 0.0:
+        opt_out = (
+            "shallow 0.55 m 4-wall wave basin (see --calm-delft for open-water calm drag)"
+            if grid["tag"] == GRID_BASIN["tag"]
+            else None
+        )
+        check_tank_size(
+            cells, DX, layout="seakeeping", u_inf=u_inf, body_length_m=L_HULL,
+            allow_confined=opt_out, label=f"seakeeping/{grid['tag']}",
+        )
     with open(path, "wb") as f:
         cells.ravel().tofile(f)
         tail.tofile(f)
