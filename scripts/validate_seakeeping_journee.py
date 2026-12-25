@@ -231,6 +231,7 @@ def main():
     # 2. Regular head-wave sweep vs Journée Table 8-IV Group 2 EFD
     h_depth = GRID_JOURNEE["water_depth_m"]
     sweep = []
+    clamp_violations = []
     print("\n=== Journée (1992) Table 8-IV Head-Wave Sweep (Model IV a2 = 0.2, Fn = 0.20, Deep Water) ===")
     print(f"{'lam/L':>6} | {'A_0 (cm)':>8} | {'A_up (cm)':>9} | {'Heave VOF/EFD (err)':>21} | {'Pitch VOF/EFD (err)':>21} | {'sig_aw VOF/EFD':>15} | {'T/per':>9}")
     print("-" * 106)
@@ -250,6 +251,8 @@ def main():
             settle_cfg={"tol": rsw.DEFAULT_SETTLE_TOL, "k_wave": k_w},
         )
         hits = rsw.extract_position_limit_hits(perf)
+        if hits["total"] > 0:
+            clamp_violations.append(f"journee_{tag}: position_limit_hits={hits}")
         m = rsw.analyze_wave_run(
             rows, ome, k_w, w_amp, B_M4, r_calm,
             position_limit_hits=hits, acc_filter_gamma=rsw.DEFAULT_ACC_FILTER_GAMMA_2DOF,
@@ -330,10 +333,13 @@ def main():
             "perf": perf_calm,
         },
         "wigley_head_wave_sweep": sweep,
+        "position_limit_gate": {"passed": len(clamp_violations) == 0, "violations": clamp_violations},
     }
     with open(OUT_JSON, "w", encoding="utf-8") as f:
         json.dump(out, f, indent=2)
     print(f"\nWrote {OUT_JSON}")
+    if clamp_violations:
+        raise RuntimeError("Position/attitude limit gate failed (clamped RAO invalid):\n  " + "\n  ".join(clamp_violations))
 
 
 if __name__ == "__main__":

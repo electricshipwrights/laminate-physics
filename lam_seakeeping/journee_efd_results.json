@@ -10719,5 +10719,9 @@
       "pitch_rel_err": 0.1177,
       "sigma_aw_rel_err": 0.0382
     }
-  ]
+  ],
+  "position_limit_gate": {
+    "passed": true,
+    "violations": []
+  }
 }
