@@ -21,7 +21,7 @@ Reproduces all Issue #87 Milestone 5 claims end-to-end:
   - Test 5.5: 2-DOF free sinkage + trim equilibrium (`hw_grad_steady_2dof_wave_drag_f64`)
               vs PR #99 (`hullwave_steady`, `free_heave_pitch=True`), coupled 2-DOF `@grad`
               VJP timing & FD check wrt `pose.cg` (with `mass` covered exhaustively in G4
-              `problems_grad.json`), and a constant-displacement 2-DOF `@grad` hull-shape
+              `problems_grad_2dof.json`), and a constant-displacement 2-DOF `@grad` hull-shape
               optimization demo through `SDFBrick` (`pool`/`coarse`).
 """
 from __future__ import annotations
@@ -628,7 +628,7 @@ def test_waterline_cell_flip_sweep(runner: KernelRunner, full_sweep: bool = Fals
     print("  -> Test 5.4 PASSED (micro-brackets, cg.y = 16 mm, and per-interval FTC sweeps verified)")
 
 
-def test_steady_2dof_and_shape_opt(runner: KernelRunner, compare_pr99: bool = False):
+def test_steady_2dof_and_shape_opt(runner: KernelRunner, runner_2dof: KernelRunner, compare_pr99: bool = False):
     print("\n================ TEST 5.5: 2-DOF FREE SINKAGE+TRIM EQUILIBRIUM, @GRAD & SHAPE OPT ================")
     # Part A: Coupled 2-DOF @grad timing & FD check on SP 7x6x6
     br_sp = bake_surface_piercing_hull_brick(0.42, 0.31, 0.34)
@@ -658,13 +658,13 @@ def test_steady_2dof_and_shape_opt(runner: KernelRunner, compare_pr99: bool = Fa
         h_sp, u_sp, 1.0, 0.50, mass_sp, awp_sp, il_sp, (Nx, Ny, Nz),
         1e-11, 300, 1e-10, 150, 2.5, 1.5, br_sp, cg_sp,
     )
-    j2_sp, p2_ms, _, flt_p2 = runner.run("hw_grad_steady_2dof_wave_drag_f64", a2_sp, d2_sp)
-    v2_sp, v2_ms, _, flt_v2 = runner.run("hw_grad_steady_2dof_wave_drag_f64.vjp", a2_sp + [np.array([1.0])], d2_sp)
+    j2_sp, p2_ms, _, flt_p2 = runner_2dof.run("hw_grad_steady_2dof_wave_drag_f64", a2_sp, d2_sp)
+    v2_sp, v2_ms, _, flt_v2 = runner_2dof.run("hw_grad_steady_2dof_wave_drag_f64.vjp", a2_sp + [np.array([1.0])], d2_sp)
     assert flt_p2 == 0 and flt_v2 == 0, f"SP 2DOF faulted: primal=0x{flt_p2:x}, vjp=0x{flt_v2:x}"
     print(f"  hw_grad_steady_2dof_wave_drag_f64 (SP 7x6x6): J={float(j2_sp[0]):+.6f}, primal={p2_ms:.2f} ms, vjp={v2_ms:.2f} ms ({v2_ms / max(p2_ms, 1e-9):.2f}x)")
 
     # Spot-check dJ/d(pose.cg) from the tail of v2_sp (`SdfPose` is the last 11 f64s;
-    # `mass` and all other active parameters are verified exhaustively in G4 `problems_grad.json`).
+    # `mass` and all other active parameters are verified exhaustively in G4 `problems_grad_2dof.json`).
     d_pose_2 = v2_sp[-11:]
     eps_fd = 1e-6
     for idx_c, cname in ((0, "cg.x"), (2, "cg.z")):
@@ -680,8 +680,8 @@ def test_steady_2dof_and_shape_opt(runner: KernelRunner, compare_pr99: bool = Fa
             h_sp, u_sp, 1.0, 0.50, mass_sp, awp_sp, il_sp, (Nx, Ny, Nz),
             1e-11, 300, 1e-10, 150, 2.5, 1.5, br_sp, tuple(cg_m),
         )
-        jp, _, _, _ = runner.run("hw_grad_steady_2dof_wave_drag_f64", ap, d2_sp)
-        jm, _, _, _ = runner.run("hw_grad_steady_2dof_wave_drag_f64", am, d2_sp)
+        jp, _, _, _ = runner_2dof.run("hw_grad_steady_2dof_wave_drag_f64", ap, d2_sp)
+        jm, _, _, _ = runner_2dof.run("hw_grad_steady_2dof_wave_drag_f64", am, d2_sp)
         g_fd = (float(jp[0]) - float(jm[0])) / (2.0 * eps_fd)
         g_ad = float(d_pose_2[idx_c])
         rel = abs(g_ad - g_fd) / max(abs(g_fd), 1e-12)
@@ -713,7 +713,7 @@ def test_steady_2dof_and_shape_opt(runner: KernelRunner, compare_pr99: bool = Fa
             h_w, u_w, 1.0, 0.70, mass_w, awp_w, il_w, (nwx, nwy, nwz),
             pcg_tol, 20000, conv_tol, 80, w_z, w_th, br, cg,
         )
-        out, ms, _, flt = runner.run("hw_grad_steady_2dof_wave_drag_f64", arrs, dims)
+        out, ms, _, flt = runner_2dof.run("hw_grad_steady_2dof_wave_drag_f64", arrs, dims)
         assert flt == 0, f"Wigley 2DOF primal faulted: flt=0x{flt:x}"
         return float(out[0]), ms, arrs, dims
 
@@ -815,7 +815,7 @@ def test_steady_2dof_and_shape_opt(runner: KernelRunner, compare_pr99: bool = Fa
     def eval_opt_val_and_grad(c_vec, pcg_tol=1e-9, conv_tol=1e-8):
         br = make_morphed_brick(c_vec)
         val, _, arrs, dims = eval_wigley_2dof(br, w_z=0.0, w_th=0.0, pcg_tol=pcg_tol, conv_tol=conv_tol)
-        v_out, _, _, fv = runner.run("hw_grad_steady_2dof_wave_drag_f64.vjp", arrs + [np.array([1.0])], dims)
+        v_out, _, _, fv = runner_2dof.run("hw_grad_steady_2dof_wave_drag_f64.vjp", arrs + [np.array([1.0])], dims)
         assert fv == 0, f"Shape opt VJP faulted at c={c_vec}: flt=0x{fv:x}"
         # Tail of .vjp output for differentiable args:
         # [..., pool(P), coarse(C), brickGeom(13), pose(11)] (slots and brickDims are int -> non-diff)
@@ -899,14 +899,16 @@ def main():
 
     lam_bin = find_lam_bin(ROOT)
     grad_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_grad.lay")
+    grad_2dof_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_grad_2dof.lay")
 
     with tempfile.TemporaryDirectory(prefix="val_hullwave_grad_") as wd:
         runner = KernelRunner(lam_bin, grad_lay, os.path.join(wd, "grad_c"), dtype="f64", backend="c")
+        runner_2dof = KernelRunner(lam_bin, grad_2dof_lay, os.path.join(wd, "grad_2dof_c"), dtype="f64", backend="c")
         test_surface_piercing_suite(runner)
         test_wigley_and_pr99_comparison(runner, compare_pr99=args.compare_pr99, full_sweep=args.full_sweep)
         test_vjp_benchmark_and_fd_spotcheck(runner)
         test_waterline_cell_flip_sweep(runner, full_sweep=args.full_sweep)
-        test_steady_2dof_and_shape_opt(runner, compare_pr99=args.compare_pr99)
+        test_steady_2dof_and_shape_opt(runner, runner_2dof, compare_pr99=args.compare_pr99)
 
     print("\nALL MILESTONE 5 VALIDATION TESTS PASSED!")
 

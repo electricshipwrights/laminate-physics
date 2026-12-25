@@ -419,7 +419,7 @@ def ifSdfGeomCells[N](
   val chgYp = change.view.shift3d(dims, (0, 1, 0), Halo.Periodic)
   val chgP1 = chgXp.zip(chgYp)
 
-  val negCut = -0.45 * dxPhys
+  val negCut = -0.65 * dxPhys
   val (openRaw, actBuf) = grid.view.zip(phi.view.zip(openSum.view)).zip(phiN1.zip(phiP2)).zip(change.view.zip(chgP1)).map { (rest, ch) =>
     val ((c, (ph, os)), (n1, ((px2, py2), pz2))) = rest
     val ((pxm, pxp), ((pym, pyp), (pzm, pzp))) = n1
@@ -2330,8 +2330,12 @@ kernel def if2_sdf_mom_sa_predict[N](
   dims: (I32, I32, I32),
   cfg:  IfCfg,
 ): Buf[IfSdfCell, N] = {
-  val nbr6 = pullNbr6(grid.view, dims)
-  grid.view.zip(nbr6).map { (c, n6) => if2SdfMomSaCell(c, n6, cfg) }.toBuf
+  val nbr6_1 = pullNbr6K(grid.view, dims, 1)
+  val nbr6_2 = pullNbr6K(grid.view, dims, 2)
+  grid.view.zip(nbr6_1).zip(nbr6_2).map { (cn1, n2) =>
+    val (c, n1) = cn1
+    if2SdfMomSaCell(c, n1, n2, cfg)
+  }.toBuf
 }
 
 kernel def if2_sdf_mom_les_predict[N](
@@ -2376,7 +2380,7 @@ kernel def if4_sdf_prgh_poisson_pcg[N](
   cfg:  IfCfg,
 ): Buf[IfSdfCell, N] = {
   val dx = cfg._1.im
-  val negCut = -0.45 * dx
+  val negCut = -0.65 * dx
   val omegaEff: F32 = ((1.0 + cfg._2._2.im) * cfg._2._2.re).max(0.1)
   val nbr6 = pullNbr6(grid.view, dims)
   val epsReg: F32 = 1.0e-12
@@ -2459,7 +2463,7 @@ kernel def if4_sdf_prgh_mg[N, N1, N2, N3, N4](
   s4:   Buf[I32, N4],
 ): Buf[IfSdfCell, N] = {
   val dx = cfg._1.im
-  val negCut = -0.45 * dx
+  val negCut = -0.65 * dx
   val omegaEff: F32 = ((1.0 + cfg._2._2.im) * cfg._2._2.re).max(0.1)
   val nbr6 = pullNbr6(grid.view, dims)
   val (active, betaX, betaY, betaZ, diagExtra) = grid.view.zip(nbr6).map { (c, n6) =>
@@ -2501,7 +2505,6 @@ kernel def if4_sdf_prgh_mg[N, N1, N2, N3, N4](
     (c._1, (c._2._1, (Vec3(pSol * ac, c._2._2._1.x, c._2._2._1.z), c._2._2._2)))
   }.toBuf
 }
-
 kernel def if5_sdf_vel_correct[N](
   grid: Buf[IfSdfCell, N],
   dims: (I32, I32, I32),

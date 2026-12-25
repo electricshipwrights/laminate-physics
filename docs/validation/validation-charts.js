@@ -1,0 +1,139 @@
+(() => {
+  // 1. Render zero-dependency interactive SVG charts for this page's DATA
+  const DATA = window.VALIDATION_CHARTS || {};
+  const C = ['var(--s0)', 'var(--s1)', 'var(--s2)', 'var(--s3)', 'var(--s4)'];
+  const near = (p, x) => p.reduce((a, b) => (Math.abs(b[0] - x) < Math.abs(a[0] - x) ? b : a));
+  const nice = (span, n) => {
+    const r = span / Math.max(1, n);
+    const p = 10 ** Math.floor(Math.log10(r || 1));
+    const f = r / p;
+    return (f <= 1.2 ? 1 : f <= 2.2 ? 2 : f <= 5.5 ? 5 : 10) * p;
+  };
+  const fmt = (v) => (Math.abs(v) < 1e-10 ? '0' : +v.toFixed(Math.abs(v) < 1 ? 3 : Math.abs(v) < 10 ? 2 : 1));
+
+  for (const [id, d] of Object.entries(DATA)) {
+    const svg = document.getElementById(id);
+    if (!svg) continue;
+    const tip = svg.nextElementSibling;
+    const all = d.s.flatMap((s) => s[1]);
+    const x0 = Math.min(...all.map((p) => p[0]));
+    const x1 = Math.max(...all.map((p) => p[0]));
+    const rawMin = Math.min(...all.map((p) => p[1]));
+    const rawMax = Math.max(...all.map((p) => p[1]));
+    const y0 = rawMin < 0 ? rawMin * 1.08 : 0;
+    const ym = Math.max(rawMax * 1.08, y0 + 1e-6);
+    const step = nice(ym - y0, 5);
+    const xs = nice(x1 - x0 || 1, 5);
+    const yTicks = [];
+    for (let v = Math.ceil(y0 / step - 1e-9) * step; v <= ym + 1e-9; v += step) yTicks.push(v);
+    const l = Math.max(36, Math.max(...yTicks.map((v) => String(fmt(v)).length)) * 7 + 14);
+
+    const keyEl = document.getElementById(id + 'k');
+    if (keyEl) {
+      keyEl.innerHTML = d.s
+        .map((s, i) => {
+          const col = C[s[2] ?? i];
+          const dash = s[3];
+          return `<span><i style="background:${dash ? `repeating-linear-gradient(90deg,${col} 0 5px,transparent 5px 8px)` : col}"></i>${s[0]}</span>`;
+        })
+        .join('');
+    }
+    const tblEl = document.getElementById(id + 't');
+    if (tblEl) {
+      tblEl.innerHTML = d.s
+        .map(
+          (s) =>
+            `<table><thead><tr><th>${d.x}</th><th>${s[0]}</th></tr></thead><tbody>${s[1]
+              .map((p) => `<tr><td>${p[0]}</td><td>${p[1]}</td></tr>`)
+              .join('')}</tbody></table>`
+        )
+        .join('');
+    }
+
+    let X, Y, W;
+    const H = 280, r = 12, t = 10, b = 40;
+    const draw = () => {
+      W = svg.clientWidth || 420;
+      X = (v) => l + (x1 === x0 ? 0.5 : (v - x0) / (x1 - x0)) * (W - l - r);
+      Y = (v) => H - b - ((v - y0) / (ym - y0)) * (H - t - b);
+      let o = '';
+      for (const v of yTicks) {
+        const z = Math.abs(v) < 1e-9 && y0 < 0;
+        o += `<line x1="${l}" x2="${W - r}" y1="${Y(v)}" y2="${Y(v)}" stroke="${z ? 'var(--mut)' : 'var(--line)'}"${z ? ' stroke-opacity="0.6"' : ''}/><text x="${l - 6}" y="${Y(v) + 4}" text-anchor="end" font-size="12" fill="var(--mut)">${fmt(v)}</text>`;
+      }
+      for (let v = Math.ceil(x0 / xs - 1e-9) * xs; v <= x1 + 1e-9; v += xs) {
+        o += `<text x="${X(v)}" y="${H - 22}" text-anchor="middle" font-size="12" fill="var(--mut)">${fmt(v)}</text>`;
+      }
+      o += `<text x="${(l + W - r) / 2}" y="${H - 4}" text-anchor="middle" font-size="13" fill="var(--mut)">${d.x}</text>`;
+      d.s.forEach((s, i) => {
+        const col = C[s[2] ?? i];
+        const dash = s[3];
+        if (s[1].length > 1) {
+          o += `<path d="${s[1].map((p, k) => (k ? 'L' : 'M') + X(p[0]).toFixed(1) + ' ' + Y(p[1]).toFixed(1)).join('')}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round"${dash ? ' stroke-dasharray="5 3"' : ''}/>`;
+        }
+        if (d.dot || s[1].length === 1) {
+          o += s[1]
+            .map(
+              (p) =>
+                `<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="${s[1].length === 1 ? 5 : 3.8}" fill="${col}" stroke="var(--bg)" stroke-width="1.8"/>`
+            )
+            .join('');
+        }
+      });
+      svg.innerHTML = o + '<line class="c" y1="10" y2="240" stroke="var(--mut)" visibility="hidden"/>';
+    };
+
+    draw();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(draw);
+      ro.observe(svg);
+    }
+    svg.addEventListener('pointermove', (e) => {
+      const px = e.clientX - svg.getBoundingClientRect().left;
+      const xv = x0 + ((px - l) / (W - l - r)) * (x1 - x0);
+      const x = near(d.s[0][1], xv)[0];
+      const c = svg.querySelector('.c');
+      c.setAttribute('x1', X(x));
+      c.setAttribute('x2', X(x));
+      c.setAttribute('visibility', 'visible');
+      if (tip) {
+        tip.hidden = false;
+        tip.innerHTML =
+          `${d.x}: ${x}` +
+          d.s
+            .map((s) => {
+              const p = near(s[1], x);
+              return `<br>${s[0]}: <b>${p[1]}</b>${Math.abs(p[0] - x) > 0.03 * (x1 - x0 || 1) ? ` (at ${p[0]})` : ''}`;
+            })
+            .join('');
+        tip.style.left = Math.min(W - tip.offsetWidth - 4, Math.max(0, X(x) + 10)) + 'px';
+      }
+    });
+    svg.addEventListener('pointerleave', () => {
+      if (tip) tip.hidden = true;
+      const c = svg.querySelector('.c');
+      if (c) c.setAttribute('visibility', 'hidden');
+    });
+  }
+
+  // 2. Auto-pause off-screen looping videos so multiple decoders never burn battery in the background
+  if (typeof IntersectionObserver !== 'undefined' && typeof document.querySelectorAll === 'function') {
+    const vids = document.querySelectorAll('video[autoplay]');
+    if (vids.length) {
+      const io = new IntersectionObserver(
+        (entries) => {
+          for (const ent of entries) {
+            const v = ent.target;
+            if (ent.isIntersecting) {
+              v.play().catch(() => {});
+            } else {
+              v.pause();
+            }
+          }
+        },
+        { threshold: 0.15 }
+      );
+      vids.forEach((v) => io.observe(v));
+    }
+  }
+})();

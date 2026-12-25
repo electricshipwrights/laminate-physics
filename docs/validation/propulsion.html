@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rung 6: Propellers & self-propulsion — Laminate Physics Validation</title>
+<link rel="stylesheet" href="validation.css">
+</head>
+<body>
+<div class="site-bar">
+  <div class="site-bar-inner">
+    <a class="site-brand" href="../index.html">Laminate Physics</a>
+    <nav class="site-switch" aria-label="Site">
+      <a href="../index.html">Home</a>
+      <a href="../solvers.html">Solver Feature Matrix</a>
+      <a href="../validation.html" class="active" aria-current="page">Validation</a>
+      <a href="../hummingbird.html">Hummingbird CFD</a>
+      <a href="../sdf-brick.html">SDF Bricks</a>
+      <a href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
+    </nav>
+  </div>
+</div>
+<nav class="rung-bar" aria-label="Validation rungs">
+  <div class="rung-bar-inner">
+    <a href="../validation.html">Overview</a>
+    <a href="floating.html">1. Floating</a>
+    <a href="waves.html">2. Waves</a>
+    <a href="turbulence.html">3. Eddies</a>
+    <a href="splashes.html">4. Splashes</a>
+    <a href="seakeeping.html">5. Seakeeping</a>
+    <a href="propulsion.html" class="active" aria-current="page">6. Propulsion</a>
+  </div>
+</nav>
+<main>
+<section class="rung-body" id="propulsion">
+<div class="eyebrow">Validation &middot; Rung 6 of 6</div><h1>Rung 6: Propellers &amp; self-propulsion</h1><p class="q">Can the same solvers drive a boat under its own propeller thrust — and resolve rotating 3D blades directly?</p><p>Two zero-kernel-edit demonstrations exercise the propulsion pipeline on newly archived towing-tank benchmarks: a closed-loop fixed-pitch propeller (FPP) actuator disk coupled into <code>seakeeping</code> on Metal GPU, and a blade-resolved rotating 5-blade Vortex-Lattice Method (VLM) solver using unmodified <code>hullwave</code> M7 kernels.</p>
+<div class="figs">
+<figure><h4>Raymarched live GPU solve: self-propelled Tokyo 2015 JBC in head waves (3-DOF, FPP actuator disk)</h4><video autoplay loop muted playsinline controls preload="metadata" poster="../self_propelled_jbc_fpp_preview.png" width="640" height="360"><source src="../video_self_propelled_jbc_fpp.mp4" type="video/mp4"></video><figcaption>Free-running 3-DOF (surge, heave, pitch) Tokyo 2015 JBC bulk carrier (L<sub>pp</sub> = 7.0 m, Fn = 0.142) driven solely by a stern NMRI MP687 FPP actuator disk at constant shaft RPM (16.33 rps, zero tow rope or surge spring) in H = 0.18 m, λ = L head waves (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/demo_self_propelled_fpp.py"><code>demo_self_propelled_fpp.py</code></a>, 176×32×36 Metal GPU, 1.81 s raymarch).</figcaption>
+</figure>
+<figure><h4>Self-propulsion equilibrium, stern prop-wash swirl jet &amp; 3-DOF wave response</h4><img src="../self_propelled_jbc_fpp_analysis.png" alt="Self-propelled JBC thrust deduction convergence, stern prop-wash jet with swirl vectors, and 3-DOF wave motions" width="1320" height="440"><figcaption><b>Left:</b> Calm-water PI governor locks propeller thrust T (blue, 125.4 N) onto self-propelled drag R<sub>SP</sub> (red, 127.5 N) above bare towed drag R<sub>T</sub> (gray, 105.0 N), capturing real stern suction thrust deduction 1 − t = 0.820 (vs Tokyo 2015 EFD 0.803). <b>Center:</b> Axial jet excess (+1.30 m/s) and clockwise swirl (0.36 m/s) at +1.5 D<sub>p</sub> aft of the disk. <b>Right:</b> Free-running 3-DOF wave heave (green), pitch (orange), and surge drift (blue).</figcaption>
+</figure></div>
+<article><h3><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/demo_self_propelled_fpp.py">seakeeping + FPP actuator disk</a> &amp; <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/scripts/demo_propeller_vlm_vp1304.py">hullwave M7 rotating VLM</a></h3><p>Coupled FPP body-force self-propulsion (JBC + MP687) and blade-resolved open-water propeller VLM (SVA Potsdam PPTC VP1304).</p>
+<div class="scroll"><table class="t">
+<thead>
+<tr><th>Checked against</th><th>Result</th><th>Target</th><th>Verdict</th>
+</tr></thead>
+<tbody>
+<tr><td>Tokyo 2015 JBC Case 1.5a self-propulsion thrust deduction 1 − t (FPP actuator disk, Metal GPU)</td><td>1 − t = 0.820 (t = 0.180) vs EFD 0.803 (+2.1%); bare nominal wake 1 − w<sub>nom</sub> = 0.603; effective wake 1 − w = 0.450 vs EFD 0.552; stern jet +1.30 m/s axial / 0.36 m/s swirl; rest buoyancy +0.64% (4.70 s Metal GPU). Coarse dx = 90 mm bare R<sub>T</sub> = 105 N (2.9× EFD) raises full-model n<sub>SP</sub> to 15.6 rps.</td><td>10% on 1 − t *</td><td><span class="s pass">✓ Meets target</span></td>
+</tr>
+<tr><td>SVA Potsdam PPTC VP1304 open-water K<sub>T</sub>, 10K<sub>Q</sub>, η<sub>O</sub> (5-blade skewed VLM, 200 panels, 3.7 s/J)</td><td>Core design range J = 0.80–1.00: K<sub>T</sub> within −3.5% / +2.5% and 10K<sub>Q</sub> within −0.5% / +7.4% of SVA Report 3752 blades-only EFD; efficiency η<sub>O</sub> tracks EFD within 0.004–0.036 across J = 0.40–1.46 (0.622 vs 0.652 at J = 1.00, peak 0.724 vs 0.750). Inviscid VLM steepens off-design slope (−15.5% at heavy J = 0.40; +27% near zero-thrust J = 1.46).</td><td>10% K<sub>T</sub>/K<sub>Q</sub> (J = 0.6–1.2) *</td><td><span class="s part">◐ Meets 3 of 4</span></td>
+</tr>
+</tbody></table></div>
+</article>
+<div class="figs">
+<figure><h4>PPTC VP1304 open-water curves: unmodified hullwave M7 VLM matches SVA Report 3752 across design J</h4><div class="key" id="vp1304k"></div><div class="plot"><svg id="vp1304" role="img" aria-label="PPTC VP1304 open-water curves KT, 10KQ, and efficiency etaO vs advance ratio J"></svg><div class="tip" hidden></div></div><figcaption>Thrust K<sub>T</sub>, torque 10K<sub>Q</sub>, and open-water efficiency η<sub>O</sub> against advance ratio J at n = 15 rps (SVA Report 3752 blades-only EFD vs unmodified <code>hullwave</code> M7 VLM + Hoerner profile drag).</figcaption>
+<details><summary>Data table</summary><div class="scroll" id="vp1304t"></div>
+</details>
+</figure>
+<figure><h4>Blade-resolved 3D PPTC VP1304 VLM mesh &amp; 5-bladed helical trailing vortex wake</h4><img src="../propeller_vlm_vp1304.png" alt="3D skewed 5-blade PPTC VP1304 VLM mesh with helical tip-vortex wake and open-water curves" width="1280" height="560"><figcaption>5 skewed, raked, cambered blades reconstructed from the 12×43 <code>case2_PPTC.PFF</code> table (200 bound panels, 40 trailing-edge wake columns, 2,880 helical vortex rings) solved with zero-lag Kutta wake attachment via <code>hullwave_vlm.lay</code> (~3.7 s per J on 1-core C99), plotted alongside SVA EFD curves and Zenodo 22702638 OpenFOAM v2512 RANS markers (gray).</figcaption>
+</figure></div>
+</section>
+<nav class="rung-pager" aria-label="Rung navigation">
+  <a href="seakeeping.html">&larr; Rung 5: A free vessel in waves</a>
+  <a href="../validation.html">&uarr; Validation overview</a>
+  <span></span>
+</nav>
+</main>
+<script>window.VALIDATION_CHARTS = {"vp1304":{"x":"Advance ratio J","dot":1,"s":[["SVA EFD K_T",[[0.4,0.7514],[0.6,0.6288],[0.8,0.51],[1.0,0.3994],[1.2,0.2949],[1.33,0.2264],[1.46,0.1529],[1.6,0.0623]],0],["hullwave VLM K_T",[[0.4,0.6347],[0.6,0.5679],[0.8,0.4922],[1.0,0.4094],[1.2,0.3201],[1.33,0.2586],[1.46,0.1942],[1.6,0.1212]],1],["SVA EFD 10K_Q",[[0.4,1.6292],[0.6,1.3964],[0.8,1.178],[1.0,0.9749],[1.2,0.776],[1.33,0.6389],[1.46,0.4852],[1.6,0.2888]],0,1],["hullwave VLM 10K_Q",[[0.4,1.3506],[0.6,1.2715],[0.8,1.1719],[1.0,1.0473],[1.2,0.8899],[1.33,0.7663],[1.46,0.6233],[1.6,0.4452]],2,1],["SVA EFD \u03b7_O",[[0.4,0.294],[0.6,0.43],[0.8,0.551],[1.0,0.652],[1.2,0.726],[1.33,0.75],[1.46,0.732],[1.6,0.55]],4],["hullwave VLM \u03b7_O",[[0.4,0.299],[0.6,0.426],[0.8,0.535],[1.0,0.622],[1.2,0.687],[1.33,0.714],[1.46,0.724],[1.6,0.693]],3]]}};</script>
+<script src="validation-charts.js"></script>
+</body>
+</html>

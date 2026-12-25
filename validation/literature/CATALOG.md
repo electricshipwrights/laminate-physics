@@ -2,13 +2,13 @@
 
 Comprehensive catalog of empirical hydrodynamic datasets, analytical hull equations, verified offset tables, preserved open raw CAD/EFD archives, and reproducible SDF brick pipelines harvested for validating all Laminate CFD solvers (`lam_hydro`, `lam_kochin`, `lam_rankine`, `lam_wave_ib`, `lam_hullwave`, `lam_vof`, `lam_urans`, `lam_les`, `lam_interfoam`, `lam_seakeeping`).
 
-- **28 structured empirical JSON datasets** in [`validation/literature/`](./) (6 pre-existing on `main` + 13 Pass 1 + 9 Pass 2) containing published factual data tables, academic citations, analytical hull equations, and open-licensed offset tables with pinned URLs/DOIs and SHA-256 provenance hashes.
-- **43 raw open-licensed & public workshop source files (42.58 MB)** preserved in [`validation/sources/`](../sources/LICENSE_AUDIT.md) (all IGES/STL/MGF CAD geometries and raw DAT/XLSX/MAT/TXT/ZIP experimental datasets — audited for license & SHA-256 in [`validation/sources/LICENSE_AUDIT.md`](../sources/LICENSE_AUDIT.md)).
+- **31 structured empirical JSON datasets** in [`validation/literature/`](./) (6 pre-existing on `main` + 13 Pass 1 + 9 Pass 2 + 3 propeller / controllable-pitch propeller benchmarks) containing published factual data tables, academic citations, analytical hull/propeller equations, and open-licensed offset/blade tables with pinned URLs/DOIs and SHA-256 provenance hashes.
+- **54 raw open-licensed & public workshop source files (52.97 MB)** preserved in [`validation/sources/`](../sources/LICENSE_AUDIT.md) (all IGES/STEP/STL/MGF/PFF CAD geometries and raw DAT/CSV/XLSX/MAT/TXT/ZIP experimental datasets — audited for license & SHA-256 in [`validation/sources/LICENSE_AUDIT.md`](../sources/LICENSE_AUDIT.md)).
 - **24 reproducible two-level SDF bricks** (`13` offset/analytical in [`scripts/bake_reference_bricks.py`](../../scripts/bake_reference_bricks.py) + `11` CAD/direct-mesh in [`scripts/bake_cad_bricks.py`](../../scripts/bake_cad_bricks.py), including watertight STL `usna_n15` and full-appendage IGES `onrt_5613` via `ClosedMeshHull`).
 
 ---
 
-## 1. Complete Dataset Inventory (`validation/literature/*.json`, 28 Datasets)
+## 1. Complete Dataset Inventory (`validation/literature/*.json`, 31 Datasets)
 
 ### A. Benchmark Ship Hulls, Roll Decay & Maneuvering (ITTC / Tokyo 2015 / Gothenburg 2010 / SIMMAN 2008)
 
@@ -62,6 +62,14 @@ Comprehensive catalog of empirical hydrodynamic datasets, analytical hull equati
 | [`molland_turnock_naca0020_rudder.json`](molland_turnock_naca0020_rudder.json) | **Low-AR NACA 0020 Marine Spade Rudder** — Molland & Turnock (1993, Ship Sci. Rep. 73) & Whicker & Fehlner (1958, DTMB 933) | $AR_E = 3.0$ ($c = 0.667\text{ m}, b_{\text{eff}} = 2.001\text{ m}$), all-movable NACA 0020 | Free-stream wind-tunnel polar ($\delta = 0^\circ\text{–}35^\circ$: $C_L, C_D, C_N$, stall at $20^\circ\text{–}22^\circ$) + Whicker–Fehlner low-AR slope correlation | Analytical NACA 0020 low-AR foil | `lam_hullwave` (VLM), `lam_interfoam`, `lam_urans` |
 | [`harwood_2016_ventilation.json`](harwood_2016_ventilation.json) | **Bi-Stable Surface-Piercing Hydrofoil Ventilation** — Harwood, Young & Ceccio (2016, *JFM* 800:5–56) | Modified bi-ogive stainless foil ($c=0.279\text{ m}, h/c=1.0, F_{nh}=2.5$) | Fully wetted vs fully ventilated dual-branch $C_L, C_D$ curves across $\alpha = 0^\circ\text{–}30^\circ$ and ventilation inception/reattachment hysteresis | Analytical bi-ogive section equations in JSON | `lam_interfoam` (2-phase ventilation), `lam_vof` |
 
+### F. Marine Propellers & Controllable-Pitch Propellers (CPP)
+
+| Dataset JSON | Propeller / Series | Scale & Dimensions | Empirical Measurements Included | Geometry / CAD Source | Target Solvers |
+|---|---|---|---|---|---|
+| [`pptc_vp1304_propeller.json`](pptc_vp1304_propeller.json) | **SVA Potsdam PPTC (`VP1304`)** — Barkmann (2011, SVA Rep. 3752; 2015, SMP'15), ITTC Scale-Effects Benchmark, Zenodo 22702638 (`CC-BY-4.0`) | 5-bladed skewed CPP, $D=0.250\text{ m}, d_h/D=0.30, A_E/A_0=0.779, P_{0.7}/D=1.635$, skew $18.837^\circ$ (full scale $\lambda=12, D=3.0\text{ m}$) | Complete $n=10$ & $n=15\text{ rps}$ open-water tables (both gap-force-only = blades+hub $\eta_{O,\max}=0.700$ & hub-resistance-corrected = blades-only $\eta_{O,\max}=0.749$) + exact 4th-degree polynomials, ITTC-1978 full-scale extrapolation ($\eta_{O,S}=0.770$), SMP'15 oblique-flow ($\alpha=12^\circ$) Re sweep & cavitation breakdown ($J=1.019$), Zenodo OpenFOAM v2512 + `code_saturne` v9.1 RANS comparison | Closed-fillet & detailed-gap IGES/STEP/3DM CAD + 12-radius × 43-station `.PFF` blade table + 2D hubcap (`sources/pptc_vp1304/`) | BEMT / lifting-line, `lam_hullwave` (VLM), rotating MRF/sliding-mesh RANS/LES |
+| [`dtnsrdc_cpp_4837_4739_4402.json`](dtnsrdc_cpp_4837_4739_4402.json) | **US Navy DTNSRDC Controllable-Pitch Propeller Suite** — Propellers **4837** (Queen 1981, `ADA105316`), **4739** (Hampton 1980, `ADA082843`) & **4402** (Denny & Nelka 1972, `ADA035361`) | Three 5-bladed CPPs: 4837 ($D=304.8\text{ mm}, P_{\text{des}}/D=2.053$), 4739 ($D=371.25\text{ mm}, P_{\text{des}}/D=1.511$), 4402 ($D=234.29\text{ mm}, A_E/A_0=0.829, P_{\text{des}}/D=1.061$) | **32 four-quadrant tables** across 8 pitch settings on 4837 ($P/D=+2.464\text{ to }-1.0$, with verified degree 4–6 polynomials) and 8 pitch settings on 4739 ($+120\%$ to $-70\%$ design pitch, $P/D=+1.813\text{ to }-1.058$); exact Table 1 radial geometry + 13-pitch open-water & hydrodynamic/centrifugal blade **spindle-moment** ($K_{MH}, K_{MC}$) curves on 4402 | Exact Table 1 radial blade geometry for 4402 embedded in JSON (US Gov Public Domain) | 4-quadrant CPP actuation/propulsion models, BEMT, rotating RANS/LES |
+| [`wageningen_b_series.json`](wageningen_b_series.json) | **Wageningen B-Series Continuous-Pitch Regression** — Oosterveld & van Oossanen (1975), Barnitsas et al. (1981), Fossen MSS (`MIT`) | 120 NSMB tank-tested propellers: continuous $P/D \in [0.5, 1.4]$, $A_E/A_0 \in [0.30, 1.05]$, $Z \in [2..7]$ | Exact 39-term $K_T$ & 47-term $K_Q$ regression polynomials ($Re_{0.75R}=2\times 10^6$), Oosterveld (1975) high-$Re$ corrections, and pre-computed continuous-$P/D$ reference sweeps for B4-70, B5-75 & B5-78 | Parametric NSMB B-series regression (`sources/wageningen_b_series/`, MIT) | Parametric propulsion / BEMT / VLM validation across continuous $P/D$ |
+
 ---
 
 ## 2. Reproducible SDF Brick Bakers (`24` Verified Bricks)
@@ -73,7 +81,7 @@ Comprehensive catalog of empirical hydrodynamic datasets, analytical hull equati
 
 ## 3. Preserved Raw Upstream Sources (`validation/sources/`)
 
-All 43 open-licensed / public-workshop raw CAD & EFD archives (42.58 MB total, max file 16.19 MB) — including all 61 CC0 DSYHS IGES files, Walker 2024 702-run `data.mat`, Tokyo 2015 KCS/JBC/ONRT CAD+EFD, SIMMAN 2008 DTMB 5415/KVLCC2 IGES, OpenFOAM DTC STL, MIT S-175 MGF, CC-BY-4.0 USNA N15 STL+VPMM, CC-BY-4.0 Catamaran Hull Vane XLSX, CC-BY-4.0 Zenodo 25274158 Wigley/S60, TU Delft Journée 1992 `.exp`, and US Gov PD NASA TMR NACA 0012 `.dat` — are committed in [`validation/sources/`](../sources/LICENSE_AUDIT.md) with verified SHA-256 checksums.
+All 54 open-licensed / public-workshop raw CAD & EFD archives (52.97 MB total, max file 16.19 MB) — including all 61 CC0 DSYHS IGES files, Walker 2024 702-run `data.mat`, Tokyo 2015 KCS/JBC/ONRT CAD+EFD, SIMMAN 2008 DTMB 5415/KVLCC2 IGES, OpenFOAM DTC STL, MIT S-175 MGF, CC-BY-4.0 USNA N15 STL+VPMM, CC-BY-4.0 Catamaran Hull Vane XLSX, CC-BY-4.0 Zenodo 25274158 Wigley/S60, TU Delft Journée 1992 `.exp`, US Gov PD NASA TMR NACA 0012 `.dat`, SVA Potsdam PPTC VP1304 IGES/STEP/3DM + PFF + ITTC XLSX + CC-BY-4.0 Zenodo 22702638 CSVs, and MIT Wageningen B-series regression tables — are committed in [`validation/sources/`](../sources/LICENSE_AUDIT.md) with verified SHA-256 checksums.
 
 ---
 
@@ -86,3 +94,4 @@ High-value empirical studies requiring institutional access or direct author req
 4. **Southampton High-Speed Stepped Planing Series (C1–C4)** — Taunton, Hudson & Shenoi (2010/2011, *Trans. RINA IJSMT*).
 5. **Racing Shell / Single Scull** — Day et al. (2011, *Proc. IMechE Part M* 225).
 6. **Eppler E817 Hydrofoil** — proprietary coordinates / wind-tunnel database.
+7. **Wageningen C-Series / D-Series (MARIN JIP, Dang et al. 2013)** — proprietary 4-quadrant CPP Fourier tables distributed commercially via MARIN MCD software (open CPP alternatives archived in [`dtnsrdc_cpp_4837_4739_4402.json`](dtnsrdc_cpp_4837_4739_4402.json) and [`pptc_vp1304_propeller.json`](pptc_vp1304_propeller.json)).
