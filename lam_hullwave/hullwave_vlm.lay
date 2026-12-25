@@ -95,7 +95,7 @@ case class HwVlmEdge[T: Float](
 
 // Edge-deduplicated vortex ring with precomputed per-edge Biot-Savart constants:
 // each of the 4 directed edges `(p0->p1, p1->p2, p2->p3, p3->p0)` carries its net combined
-// circulation after cancelling opposing shared interior lattice edges (`g4pi == 0` skips it).
+// circulation after cancelling opposing shared interior lattice edges (`g8pi == 0` skips it).
 case class HwVlmDedupRing[T: Float](
   p0:      Vec3[T],
   p1:      Vec3[T],
@@ -385,7 +385,7 @@ def hwVlmDedupRings[T: Float, NR](
   rings: Buf[HwVlmRing[T], NR],
 ): Buf[HwVlmDedupRing[T], NR] = {
   val zeroT: T = 0.0
-  val tol: T = 1.0e-9
+  val tol: T = 1.0e-6
   val epsTol: T = 1.0e-12
   val z4 = ((zeroT, zeroT), (zeroT, zeroT))
   val deltas = (0 until NR).reduce2d(0 until NR, z4) { (i, j) =>
@@ -574,9 +574,15 @@ def hwVlmDedupRingField[T: Float](
     val den1 = l0 * l1 * l2 + d0.dot(d1) * l2 + d1.dot(d2) * l0 + d02 * l1
     val num2 = -(d0.dot(c23))
     val den2 = l0 * l2 * l3 + d02 * l3 + d2.dot(d3) * l0 + d3.dot(d0) * l2
-    val num = num1 * den2 + num2 * den1
-    val den = den1 * den2 - num1 * num2
-    val phi = (0.15915494309189535 * atan2Of(num, den)) * dr.gamma
+    // Guard fused single-`atan2` with `den1 > 1e-12 && den2 > 1e-12` (so both half-solid-angles
+    // lie strictly in `(-pi/2, pi/2)`, preventing `+-2pi` branch-cut wrap near flat/warped quads
+    // and `O(L^6)` underflow/overflow); fall back to two `atan2` calls near the panel surface.
+    val sumHalf = if (den1 > 1.0e-12 && den2 > 1.0e-12 && den1 * den2 < 1.0e24) {
+      atan2Of(num1 * den2 + num2 * den1, den1 * den2 - num1 * num2)
+    } else {
+      atan2Of(num1, den1) + atan2Of(num2, den2)
+    }
+    val phi = (0.15915494309189535 * sumHalf) * dr.gamma
     val u01 = if (dr.e01.g8pi != zeroT) { hwVlmSegVelOpt(d0, s0, i0, d1, s1, i1, dr.e01) } else { zV }
     val u12 = if (dr.e12.g8pi != zeroT) { hwVlmSegVelWithCross(s1, i1, s2, i2, c12, dr.e12) } else { zV }
     val u23 = if (dr.e23.g8pi != zeroT) { hwVlmSegVelWithCross(s2, i2, s3, i3, c23, dr.e23) } else { zV }
@@ -791,22 +797,30 @@ def hwVlmForcesCore[NB, NW](
 
   // Precompute bound edge midpoints `(m0, m1, m3)` and spanwise left-neighbor index `leftNbr`
   // (`p3_i -> p0_i` shared opposite to `p1_j -> p2_j` so `m3_i == m1_j` avoids duplicate Biot-Savart!).
-  val tol: F64 = 1.0e-9
+  // Track `(matchCount, j + 1)` so non-manifold junctions (`cnt > 1`) or `NB >= 4096` safely fall back to `-1`.
+  val tol: F64 = 1.0e-6
   val z2 = zImg + zImg
-  val leftPlus1 = (0 until NB).reduce2d(0 until NB, zeroT) { (i, j) =>
+  val zeroPair = (zeroT, zeroT)
+  val leftMatch = (0 until NB).reduce2d(0 until NB, zeroPair) { (i, j) =>
     if (i == j) {
-      zeroT
+      zeroPair
     } else {
       val pi = wPanels(i)
       val pj = wPanels(j)
-      if (hwVlmSameEdge(pi.p3, pi.p0, pj.p2, pj.p1, tol)) { (j + 1).toF64 } else { zeroT }
+      if (hwVlmSameEdge(pi.p3, pi.p0, pj.p2, pj.p1, tol)) { (1.0, (j + 1).toF64) } else { zeroPair }
     }
   }
-  val panelQ = wPanels.view.zip(leftPlus1.view).map { (pi, lp1) =>
+  val panelQ = wPanels.view.zip(leftMatch.view).map { (pi, lm) =>
+    val (cnt, lp1) = lm
     val m0 = (pi.p0 + pi.p1) * halfT
     val m1 = (pi.p1 + pi.p2) * halfT
     val m3 = (pi.p3 + pi.p0) * halfT
-    (m0, m1, m3, hwVlmRoundI32(lp1) - 1)
+    val leftNbr = if (cnt > 0.5 && cnt < 1.5 && lp1 >= 1.0 && lp1 < 4096.0) {
+      hwVlmRoundI32(lp1) - 1
+    } else {
+      -1
+    }
+    (m0, m1, m3, leftNbr)
   }.toBuf
 
   // Evaluate induced velocities at unique bound edge midpoints (`m0`, `m1`, and `m3` only on left tips)
