@@ -21,24 +21,12 @@ case class Dual2(v, d0, d1) {
     val q = v * inv
     Dual2(q, (d0 - q * o.d0) * inv, (d1 - q * o.d1) * inv)
   }
-  def inv = {
-    val r = 1.0 / v
-    val nr2 = -(r * r)
-    Dual2(r, d0 * nr2, d1 * nr2)
-  }
   def sq = Dual2(v * v, 2.0 * v * d0, 2.0 * v * d1)
   def sqrt = {
     val r = v.sqrt
     val pos = r > 0.0
     val inv2r = select(pos, 0.5 / select(pos, r, 1.0), 0.0)
     Dual2(r, d0 * inv2r, d1 * inv2r)
-  }
-  def rsqrt = {
-    val r = v.sqrt
-    val pos = r > 0.0
-    val invR = select(pos, 1.0 / select(pos, r, 1.0), 0.0)
-    val c = -0.5 * invR * invR * invR
-    Dual2(invR, d0 * c, d1 * c)
   }
   def lnPos = {
     val xp = v.max(1e-20)
@@ -397,17 +385,6 @@ def quadOmegaSumDetDenDual2(det1, den1, v1, det2, den2, v2) = {
     atan2Dual2(det1 * den2 + det2 * den1, den1 * den2 - det1 * det2).scale(2.0)
   } else {
     triOmegaDetDenDual2(det1, den1, v1) + triOmegaDetDenDual2(det2, den2, v2)
-  }
-}
-
-// Forward-mode Dual2 cancellation-free unit-sphere Van Oosterom-Strackee solid angle from unit vectors.
-def triSolidAngleUnitDual2(ha, hb, hc, dCA, active) = {
-  if (active) {
-    val det = ha.dot(hb.cross(hc))
-    val den = triSolidAngleDenUnitDual2(ha, hb, hc, dCA)
-    triOmegaDetDenDual2(det, den, true)
-  } else {
-    d2Const(0.0)
   }
 }
 

@@ -1,6 +1,6 @@
 // Typed `.lay` half of `hydro.kochin_ad`:
 // Zero-atomic GPU reverse-mode AD from Havelock wave resistance back to all 3D curved-quad
-// mesh vertices, synthesized in memory via `@grad` (`0` lines of manual or checked-in AD code).
+// mesh vertices, combining `@grad` kernels with custom analytical panel/mode adjoints.
 package hydro.kochin_ad
 
 import stdlib.core.*
@@ -552,10 +552,11 @@ def panelPrepBwdQuad(
       (an00 + dCr, (an10 + dCr * gp.xi, an01 + dCr * gp.eta))
     }
   val sGrid = glCtx.grid(8).xi
-  val s2 = sGrid * sGrid
+  val sScale = select(sGrid.abs > 1e-12, sGrid, 1.0)
+  val s2 = sScale * sScale
   val dC00 = dAcc.dC00
-  val dC10 = dAcc.dC10 * sGrid + c01.cross(dN00) + c11.cross(dN10)
-  val dC01 = dAcc.dC01 * sGrid + dN00.cross(c10) + dN01.cross(c11)
+  val dC10 = dAcc.dC10 * sScale + c01.cross(dN00) + c11.cross(dN10)
+  val dC01 = dAcc.dC01 * sScale + dN00.cross(c10) + dN01.cross(c11)
   val dC11 = dAcc.dC11 * s2 + dN10.cross(c10) + c01.cross(dN01)
 
   Quad(

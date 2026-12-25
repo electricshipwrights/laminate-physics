@@ -476,8 +476,8 @@ def makeBilinFlagsF32(
 
 @grad
 def packBilinPanelF32(bp: KochinBodyPanelF32): BilinPanelF32 = {
-  val isBilin = quad9BilinErrSq(bp.quad9) <= 1.0e-8
   val (du, (dv, (dUV, zBounds))) = quad9BilinBasis(bp.quad9)
+  val isBilin = (quad9BilinErrSq(bp.quad9) <= 1.0e-11) && (zBounds.im < 0.0)
   BilinPanelF32(bp, du, dv, dUV, zBounds, makeBilinFlagsF32(bp.coeffs, du, dv, dUV, zBounds, isBilin))
 }
 

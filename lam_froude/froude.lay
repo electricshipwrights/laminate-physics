@@ -296,7 +296,7 @@ grad fastEdgeLogF32 {
 
   def bwd(tape: Tape, dOut: F32): Grad = {
     val (sumR, lE) = tape
-    if ((sumR > 1e-12) && (lE >= 0.0) && (lE <= 0.5 * sumR)) {
+    if ((sumR > 1e-12) && (sumR < 1e18) && (lE >= 0.0) && (lE <= 0.5 * sumR)) {
       val inv = (2.0 * dOut) / (sumR * sumR - lE * lE)
       Grad(sumR = -lE * inv, lE = sumR * inv)
     } else {
