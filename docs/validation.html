@@ -47,7 +47,7 @@
   <div class="kpi"><b>6 rungs</b><span>18 solver suites covered</span></div>
   <div class="kpi"><b>107 checks</b><span>✓ 45 pass · ◐ 33 partial · ✕ 19 miss</span></div>
   <div class="kpi"><b>21 charts</b><span>Interactive SVGs + data tables</span></div>
-  <div class="kpi"><b>5 GPU videos</b><span>Live Metal raymarched MP4s</span></div>
+  <div class="kpi"><b>8 GPU videos</b><span>Every rung · live Metal MP4s</span></div>
   <div class="kpi"><b>31 datasets</b><span>54 archived open-source files</span></div>
 </div>
 
@@ -56,7 +56,7 @@
   <a class="rung-card" href="validation/floating.html">
     <div class="rc-top">
       <span class="rc-num">Rung 1</span>
-      <span class="rc-meta">5 checks &middot; 1 chart</span>
+      <span class="rc-meta">5 checks &middot; 1 chart &middot; 1 video</span>
     </div>
     <h3>Floating and tipping</h3>
     <p class="rc-q">Before the boat moves, how deep does it sit, and how hard does it push back when it heels?</p>
@@ -86,7 +86,7 @@
   <a class="rung-card" href="validation/turbulence.html">
     <div class="rc-top">
       <span class="rc-num">Rung 3</span>
-      <span class="rc-meta">8 checks &middot; 2 charts</span>
+      <span class="rc-meta">8 checks &middot; 2 charts &middot; 1 video</span>
     </div>
     <h3>Eddies and wing stall</h3>
     <p class="rc-q">Real water has friction. When does the flow over a foil tear away, and how do its tip vortices trail downstream?</p>
@@ -101,7 +101,7 @@
   <a class="rung-card" href="validation/splashes.html">
     <div class="rc-top">
       <span class="rc-num">Rung 4</span>
-      <span class="rc-meta">20 checks &middot; 4 charts</span>
+      <span class="rc-meta">20 checks &middot; 4 charts &middot; 1 video</span>
     </div>
     <h3>Water, air and splashes</h3>
     <p class="rc-q">What happens when a wall of water hits a deck box, or a foil runs so shallow that the wave above it breaks?</p>
@@ -147,13 +147,34 @@
 
 <section id="simulations">
 <h2>Live Metal GPU raymarched simulations</h2>
-<p>Rendered directly from live two-level <a href="sdf-brick.html">SDF bricks</a> and free-surface solves via <a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_sdf_brick/sdf_raymarch.lay"><code>sdf_raymarch.lay</code></a> (4× SSAA, Beer–Lambert ocean shading). Off-screen videos pause automatically.</p>
+<p>Every rung opens with a live Metal GPU raymarched video — two-level <a href="sdf-brick.html">SDF brick</a> hulls with world-fixed channel buoys and coastal headlands (so forward speed is immediately visible), 3D volumetric LES vorticity, and 3D VOF dam-break isosurfaces (4× SSAA, Beer–Lambert shading). Off-screen videos pause automatically.</p>
 <div class="reel">
+  <div class="reel-item">
+    <video autoplay loop muted playsinline controls preload="metadata" width="640" height="360"><source src="video_hydro_heel.mp4" type="video/mp4"></video>
+    <div class="reel-cap">
+      <a href="validation/floating.html">Delft Sysser 01 free-trim heel sweep (±40°) &rarr;</a>
+      <span>Rung 1 · hydrostatics &amp; Archimedes equilibrium</span>
+    </div>
+  </div>
   <div class="reel-item">
     <video autoplay loop muted playsinline controls preload="metadata" width="640" height="360"><source src="video_hullwave_dtmb5415.mp4" type="video/mp4"></video>
     <div class="reel-cap">
       <a href="validation/waves.html">DTMB 5415 nonlinear Kelvin wake (Fn = 0.41) &rarr;</a>
       <span>Rung 2 · hullwave M6 dry-transom WLS</span>
+    </div>
+  </div>
+  <div class="reel-item">
+    <video autoplay loop muted playsinline controls preload="metadata" width="640" height="360"><source src="video_les_tgv.mp4" type="video/mp4"></video>
+    <div class="reel-cap">
+      <a href="validation/turbulence.html">3D Taylor–Green vortex breakdown (Re = 1,600) &rarr;</a>
+      <span>Rung 3 · Vreman LES 3D vorticity volume</span>
+    </div>
+  </div>
+  <div class="reel-item">
+    <video autoplay loop muted playsinline controls preload="metadata" width="640" height="360"><source src="video_interfoam_dambreak.mp4" type="video/mp4"></video>
+    <div class="reel-cap">
+      <a href="validation/splashes.html">MARIN SPHERIC Test 2 3D dam-break &rarr;</a>
+      <span>Rung 4 · interfoam Vreman LES 3D VOF splash</span>
     </div>
   </div>
   <div class="reel-item">
