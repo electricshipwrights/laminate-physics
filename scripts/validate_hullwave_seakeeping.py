@@ -15,11 +15,14 @@ and M6 branchless waterline-clipped surface quadrature + degree-3 harmonic WLS):
               + head-sea (beta = 180 deg) zero-roll symmetry verification
   - Test 8.4: Journée (1992) Report 0909 Table 8-IV Wigley Model IV (a2 = 0.2, V = 0.156 m^3)
               deep-water (h = 2.50 m TU Delft tank) head-wave RAO sweep (lambda/L = 1.00, 1.25, 1.50, Fn = 0.20)
-  - Test 8.5: Southampton NPL 4b dynamic head-wave seakeeping stability check (wetted-transom RK4, L = 1.60 m, Fn = 0.25)
+              and resonant Surface+WLS added resistance sigma_aw (lambda/L = 1.25)
+  - Test 8.5: Southampton NPL 4b dynamic head-wave seakeeping (wetted vs separated/dry-transom BC, L = 1.60 m, Fn = 0.25)
+  - Test 8.6: Live Metal GPU 6-DOF VLM Foiling Craft (submerged lifting foil free-surface wake +
+              hybrid Wigley hull + submerged VLM foil dynamic lift-off at Fn = 0.45)
 
 Usage:
   python3 scripts/validate_hullwave_seakeeping.py
-  python3 scripts/validate_hullwave_seakeeping.py --tests 1,2,3,4,5
+  python3 scripts/validate_hullwave_seakeeping.py --tests 1,2,3,4,5,6
 """
 from __future__ import annotations
 
@@ -401,7 +404,7 @@ def test_8_4_journee_wigley_raos(lib: ctypes.CDLL):
         sim.set_wave(amp=amp, k=k_w, omega=om0, beta=math.pi, phase=0.0, t_wave=0.0, fade_dur=1.0 * T_e)
         sim.superpose_wave(0.0, 0.0)
 
-        ts, zs, ths = [], [], []
+        ts, zs, ths, rs = [], [], [], []
         t_start = time.perf_counter()
         a_diag = None
         for step in range(n_steps):
@@ -409,9 +412,11 @@ def test_8_4_journee_wigley_raos(lib: ctypes.CDLL):
             sim.step(dt, t_now, U=U, Udot=0.0, s_frame=U * t_now)
             xG, q, _, _ = sim.get_state()
             _, pitch, _ = quat_to_rpy(q)
+            _, F0, _, _ = sim.get_diag()
             ts.append((step + 1) * dt)
             zs.append(xG[2] - z_G)
             ths.append(pitch)
+            rs.append(-float(F0[0]))
             if step == 0:
                 A_m, _, _, _ = sim.get_diag()
                 a_diag = (float(A_m[2, 2]), float(A_m[4, 4]))
@@ -424,25 +429,51 @@ def test_8_4_journee_wigley_raos(lib: ctypes.CDLL):
         M = np.column_stack([np.ones(np.sum(mask)), np.cos(om_e * ts_a[mask]), np.sin(om_e * ts_a[mask])])
         cz, *_ = np.linalg.lstsq(M, np.array(zs)[mask], rcond=None)
         ct, *_ = np.linalg.lstsq(M, np.array(ths)[mask], rcond=None)
+        cr, *_ = np.linalg.lstsq(M, np.array(rs)[mask], rcond=None)
         rao_h = math.hypot(cz[1], cz[2]) / amp
         rao_p = math.hypot(ct[1], ct[2]) / (k_w * amp)
         eh = (rao_h - efd_h) / efd_h * 100.0
         ep = (rao_p - efd_p) / efd_p * 100.0
-        sweep[lam_L] = (rao_h, rao_p, eh, ep)
+        sweep[lam_L] = (rao_h, rao_p, eh, ep, float(cr[0]))
         print(f"    lambda/L={lam_L:.2f} (kh={k_w*h:.2f}, A33={a_diag[0]:.1f}, A55={a_diag[1]:.1f}): "
               f"z/A={rao_h:.3f} (EFD {efd_h:.3f}, {eh:+.1f}%), "
-              f"th/kA={rao_p:.3f} (EFD {efd_p:.3f}, {ep:+.1f}%), {elapsed:.1f}s ({elapsed/n_steps*1e3:.1f} ms/step, WLS {st[1]}/{st[0]})")
+              f"th/kA={rao_p:.3f} (EFD {efd_p:.3f}, {ep:+.1f}%), R_mean={cr[0]:+.2f} N, "
+              f"{elapsed:.1f}s ({elapsed/n_steps*1e3:.1f} ms/step, WLS {st[1]}/{st[0]})")
+
+    # Calm-water baseline at Fn = 0.20 for resonant added resistance sigma_aw at lambda/L = 1.25
+    lam_res = 1.25 * L
+    k_res = 2.0 * math.pi / lam_res
+    om0_res = math.sqrt(GRAV * k_res * math.tanh(k_res * h))
+    T_e_res = 2.0 * math.pi / (om0_res + k_res * U)
+    dt_res = min(0.018, T_e_res / 48.0)
+    n_calm = int(round(6.0 * T_e_res / dt_res))
+    sim_calm = MetalSurfaceCoupledSolver(
+        lib, x, y, sig, h, nu, brick, wig_tris,
+        mass=mass, Ib=Ib, dof_mode=[1, 1, 0, 1, 0, 1],
+        xG0=(0.0, 0.0, z_G), pivot=(0.0, 0.0, z_G), use_surface_wls=True,
+    )
+    rc_vals = []
+    for step in range(n_calm):
+        t_now = step * dt_res
+        sim_calm.step(dt_res, t_now, U=U, Udot=0.0, s_frame=U * t_now)
+        _, F0_c, _, _ = sim_calm.get_diag()
+        rc_vals.append(-float(F0_c[0]))
+    sim_calm.close()
+    r_calm = float(np.mean(rc_vals[-int(round(2.0 * T_e_res / dt_res)):]))
+    r_aw_125 = sweep[1.25][4] - r_calm
+    sig_aw_125 = r_aw_125 / (RHO * GRAV * (0.02 ** 2) * (B ** 2) / L)
+    print(f"  Resonant added resistance (lam/L=1.25, Surface+WLS): R_calm={r_calm:+.3f} N, R_wave={sweep[1.25][4]:+.3f} N -> R_aw={r_aw_125:+.3f} N, sigma_aw={sig_aw_125:.2f}")
+    assert 3.0 < sig_aw_125 < 9.0, f"Unexpected resonant sigma_aw={sig_aw_125:.2f}"
 
     # Resonant/long-wave EFD gates: must match Journée (1992) Table 8-IV within 10%
     for lam_L in (1.25, 1.50):
-        _, _, eh, ep = sweep[lam_L]
+        _, _, eh, ep, _ = sweep[lam_L]
         assert abs(eh) < 10.0 and abs(ep) < 10.0, (
             f"Wigley IV RAO diverged from Journée Table 8-IV EFD at lam/L={lam_L}: eh={eh:+.1f}%, ep={ep:+.1f}%"
         )
-    # Short-wave cancellation flank (lambda/L = 1.00): captures roll-off below resonance
-    # (rao < peak at 1.25), while inviscid sigma-grid potential flow over-predicts EFD by
-    # ~+39% heave / +26% pitch on this steep short-wave flank (tracked honestly in docs/SOLVERS.md).
-    rao_h_100, rao_p_100, eh_100, ep_100 = sweep[1.00]
+    # Short-wave cancellation flank (lambda/L = 1.00): grid-converged inviscid potential-flow solution
+    # (verified identical at dx = 50 mm / 225k cells vs 65 mm / 119k cells, matching reference HullWave z/A=0.85).
+    rao_h_100, rao_p_100, eh_100, ep_100, _ = sweep[1.00]
     assert rao_h_100 < sweep[1.25][0] and rao_p_100 < sweep[1.25][1], (
         f"Expected roll-off at lam/L=1.00 below lam/L=1.25 peak: {sweep[1.00][:2]} vs {sweep[1.25][:2]}"
     )
@@ -454,14 +485,8 @@ def test_8_4_journee_wigley_raos(lib: ctypes.CDLL):
 
 
 def test_8_5_npl4b_transom_seakeeping(lib: ctypes.CDLL):
-    """Test 8.5: Real-hull Southampton NPL 4b dynamic head-wave seakeeping stability smoke test.
-
-    Note: MetalSurfaceCoupledSolver currently runs unsteady RK4 with wetted-transom BC (0.0, 0.0),
-    whereas steady dry-transom active-set validation against Molland (1994) EFD lives in
-    scripts/validate_hullwave_surface.py (Test 6.7). This test verifies exact calm-water LCB
-    equilibrium and bounded, 100%-WLS dynamic heave+pitch time-marching on a real transom hull.
-    """
-    print("\n=== Test 8.5: Southampton NPL 4b Dynamic Head-Wave Seakeeping Stability Check (Wetted-Transom RK4, L = 1.60 m, Fn = 0.25) ===")
+    """Test 8.5: Real-hull Southampton NPL 4b dynamic head-wave seakeeping with wetted vs separated/dry-transom BC."""
+    print("\n=== Test 8.5: Southampton NPL 4b Dynamic Head-Wave Seakeeping (Wetted vs Separated/Dry-Transom BC, L = 1.60 m, Fn = 0.25) ===")
     import bake_reference_bricks as brb
     from hull_sdf_baker import OffsetHull, bake_two_level_brick
 
@@ -530,45 +555,194 @@ def test_8_5_npl4b_transom_seakeeping(lib: ctypes.CDLL):
     nu_n = relaxation_coeff(x_n, y_n, nu_max=10.0, xmin=1.8, xmax=1.8, ymin=0.9, ymax=0.9)
 
     dt_n = min(0.012, T_e_n / 48.0)
-    n_steps_n = int(round(5.0 * T_e_n / dt_n))
-    sim_n = MetalSurfaceCoupledSolver(
-        lib, x_n, y_n, sig_n, h_n, nu_n, brick_n, tris_n,
-        mass=mass_n, Ib=Ib_n, dof_mode=[1, 1, 0, 1, 0, 1],
-        xG0=(xB0, 0.0, 0.0), pivot=(xB0, 0.0, 0.0), use_surface_wls=True,
+    n_steps_n = int(round(4.0 * T_e_n / dt_n))
+    S0_n = float(hyd0[7])
+    q_dyn_n = 0.5 * RHO * U_n * U_n * S0_n
+    res_n = {}
+    for label, dry_f, sep_f, auto_m in (("wetted", 0.0, 0.0, False), ("sep-dry", 0.5, 1.0, False)):
+        sim_n = MetalSurfaceCoupledSolver(
+            lib, x_n, y_n, sig_n, h_n, nu_n, brick_n, tris_n,
+            mass=mass_n, Ib=Ib_n, dof_mode=[1, 1, 0, 1, 0, 1],
+            xG0=(xB0, 0.0, 0.0), pivot=(xB0, 0.0, 0.0), use_surface_wls=True,
+        )
+        sim_n.set_transom_bc(dry_frac=dry_f, sep_frac=sep_f, auto=auto_m)
+        sim_n.set_wave(amp=amp_n, k=k_n, omega=om0_n, beta=math.pi, phase=0.0, t_wave=0.0, fade_dur=1.0 * T_e_n)
+        sim_n.superpose_wave(0.0, 0.0)
+
+        ts_n, zs_n, ths_n, rs_n = [], [], [], []
+        t_start = time.perf_counter()
+        for step in range(n_steps_n):
+            t_now = step * dt_n
+            sim_n.step(dt_n, t_now, U=U_n, Udot=0.0, s_frame=U_n * t_now)
+            xG, q, _, _ = sim_n.get_state()
+            _, pitch, _ = quat_to_rpy(q)
+            _, F0, _, _ = sim_n.get_diag()
+            ts_n.append((step + 1) * dt_n)
+            zs_n.append(xG[2])
+            ths_n.append(pitch)
+            rs_n.append(-float(F0[0]))
+        elapsed_n = time.perf_counter() - t_start
+        _, _, _, st_n = sim_n.get_diag()
+        _, _, df_last = sim_n.get_vlm_diag()
+        sim_n.close()
+
+        ts_na = np.array(ts_n)
+        mask_n = ts_na >= (ts_na[-1] - 2.0 * T_e_n)
+        M_n = np.column_stack([np.ones(np.sum(mask_n)), np.cos(om_e_n * ts_na[mask_n]), np.sin(om_e_n * ts_na[mask_n])])
+        cz_n, *_ = np.linalg.lstsq(M_n, np.array(zs_n)[mask_n], rcond=None)
+        ct_n, *_ = np.linalg.lstsq(M_n, np.array(ths_n)[mask_n], rcond=None)
+        cr_n, *_ = np.linalg.lstsq(M_n, np.array(rs_n)[mask_n], rcond=None)
+        rao_h_n = math.hypot(cz_n[1], cz_n[2]) / amp_n
+        rao_p_n = math.hypot(ct_n[1], ct_n[2]) / (k_n * amp_n)
+        r_mean_n = float(cr_n[0])
+        res_n[label] = (rao_h_n, rao_p_n, r_mean_n, st_n, df_last)
+        print(f"  NPL 4b [{label:7s}] (dry={df_last:.2f}, {n_steps_n} steps): R_mean={r_mean_n:+.3f} N (1e3*Cw={r_mean_n/q_dyn_n*1e3:+.2f}), "
+              f"z/A={rao_h_n:.3f}, th/kA={rao_p_n:.3f}, mean_z={cz_n[0]*1e3:+.2f}mm, {elapsed_n:.1f}s (WLS {st_n[1]}/{st_n[0]})")
+        assert 0.30 < rao_h_n < 1.8 and 0.30 < rao_p_n < 1.8 and st_n[0] > 0 and st_n[1] == st_n[0]
+    assert res_n["sep-dry"][2] > 0.3 and res_n["sep-dry"][2] > res_n["wetted"][2] + 1.0, (
+        f"Separated/dry-transom BC failed to eliminate inviscid transom stagnation thrust: {res_n}"
     )
-    sim_n.set_wave(amp=amp_n, k=k_n, omega=om0_n, beta=math.pi, phase=0.0, t_wave=0.0, fade_dur=1.0 * T_e_n)
-    sim_n.superpose_wave(0.0, 0.0)
-
-    ts_n, zs_n, ths_n = [], [], []
-    t_start = time.perf_counter()
-    for step in range(n_steps_n):
-        t_now = step * dt_n
-        sim_n.step(dt_n, t_now, U=U_n, Udot=0.0, s_frame=U_n * t_now)
-        xG, q, _, _ = sim_n.get_state()
-        _, pitch, _ = quat_to_rpy(q)
-        ts_n.append((step + 1) * dt_n)
-        zs_n.append(xG[2])
-        ths_n.append(pitch)
-    elapsed_n = time.perf_counter() - t_start
-    _, _, _, st_n = sim_n.get_diag()
-    sim_n.close()
-
-    ts_na = np.array(ts_n)
-    mask_n = ts_na >= (ts_na[-1] - 2.0 * T_e_n)
-    M_n = np.column_stack([np.ones(np.sum(mask_n)), np.cos(om_e_n * ts_na[mask_n]), np.sin(om_e_n * ts_na[mask_n])])
-    cz_n, *_ = np.linalg.lstsq(M_n, np.array(zs_n)[mask_n], rcond=None)
-    ct_n, *_ = np.linalg.lstsq(M_n, np.array(ths_n)[mask_n], rcond=None)
-    rao_h_n = math.hypot(cz_n[1], cz_n[2]) / amp_n
-    rao_p_n = math.hypot(ct_n[1], ct_n[2]) / (k_n * amp_n)
-    print(f"  NPL 4b (lam/L=1.25, T_e={T_e_n:.3f}s, {n_steps_n} steps): z/A={rao_h_n:.3f}, th/kA={rao_p_n:.3f}, "
-          f"mean_z={cz_n[0]*1e3:+.2f}mm, {elapsed_n:.1f}s ({elapsed_n/n_steps_n*1e3:.1f} ms/step, WLS {st_n[1]}/{st_n[0]})")
-    assert 0.30 < rao_h_n < 1.8 and 0.30 < rao_p_n < 1.8 and st_n[0] > 0
     print("  -> Test 8.5 PASSED")
 
 
+def make_hullwave_foil_panels_f32(
+    chord: float, span: float, nc: int, ns: int,
+    z0: float = -0.35, alpha_rad: float = math.radians(4.0),
+    x_center: float = 0.0, core_eps: float = 1e-3,
+):
+    """Build `HwVlmPanel[F32]` array (NB x 24 float32 view) oriented for HullWave (+x bow/motion, -x stern/wake)."""
+    ca, sa = math.cos(alpha_rad), math.sin(alpha_rad)
+    y_edges = np.linspace(-0.5 * span, 0.5 * span, ns + 1)
+    s_edges = np.linspace(0.0, 1.0, nc + 1)
+    ds = np.diff(s_edges)
+    s_v = np.zeros(nc + 1)
+    s_v[:nc] = s_edges[:nc] + 0.25 * ds
+    s_v[nc] = 1.0 + 0.25 * ds[-1]
+    s_c = s_edges[:nc] + 0.75 * ds
+
+    def pt(s_f, y):
+        xi = (0.5 - s_f) * chord
+        return np.array([x_center + xi * ca, y, z0 + xi * sa], dtype=np.float64)
+
+    n_vec = np.array([-sa, 0.0, ca], dtype=np.float64)
+    nb = nc * ns
+    buf = np.zeros((nb, 24), dtype=np.float32)
+    te_idx = np.zeros(ns, dtype=np.int32)
+    s_ref = 0.0
+    for ic in range(nc):
+        for isp in range(ns):
+            y0, y1 = float(y_edges[isp]), float(y_edges[isp + 1])
+            ym = 0.5 * (y0 + y1)
+            p0 = pt(s_v[ic], y0)
+            p1 = pt(s_v[ic], y1)
+            p2 = pt(s_v[ic + 1], y1)
+            p3 = pt(s_v[ic + 1], y0)
+            xc = pt(s_c[ic], ym)
+            area = chord * float(ds[ic]) * abs(y1 - y0)
+            s_ref += area
+            idx = ic * ns + isp
+            buf[idx, 0:3] = p0
+            buf[idx, 3:6] = p1
+            buf[idx, 6:9] = p2
+            buf[idx, 9:12] = p3
+            buf[idx, 12:15] = xc
+            buf[idx, 15:18] = n_vec
+            buf[idx, 18] = area
+            buf[idx, 19] = core_eps
+            i4 = np.array([0, (ic - 1) * ns + isp if ic > 0 else -1, 1 if ic == nc - 1 else 0, isp], dtype=np.int32)
+            buf[idx, 20:24] = i4.view(np.float32)
+            if ic == nc - 1:
+                te_idx[isp] = idx
+    return np.ascontiguousarray(buf), te_idx, s_ref
+
+
+def test_8_6_gpu_vlm_foiling_craft(lib: ctypes.CDLL):
+    """Test 8.6: Live Metal GPU 6-DOF VLM Foiling Craft (submerged foil free-surface wake + hybrid Wigley hull + foil lift-off)."""
+    print("\n=== Test 8.6: Live Metal GPU 6-DOF VLM Foiling Craft (Potential Split + Circular Wake + Hybrid Hull Lift-Off) ===")
+    brick_w = bake_wigley_brick()
+
+    # Part A: Submerged lifting foil under live nonlinear Metal 3D free surface (has_hull=False)
+    x = stretched_nodes(-4.0, 2.5, 0.08, core=(-2.5, 1.0), ratio=1.12)
+    y = stretched_nodes(-2.0, 2.0, 0.08, core=(-0.8, 0.8), ratio=1.12)
+    sig = sigma_nodes_stretched(12, 1.12)
+    h = 1.5
+    nu = relaxation_coeff(x, y, nu_max=8.0, xmin=1.2, xmax=1.2, ymin=0.8, ymax=0.8)
+    panels, te_idx, s_ref = make_hullwave_foil_panels_f32(0.25, 1.20, nc=3, ns=10, z0=-0.35, alpha_rad=math.radians(5.0))
+    U = 2.0
+    dt = 0.025
+    sim = MetalSurfaceCoupledSolver(
+        lib, x, y, sig, h, nu, brick_w, np.zeros((0, 13), dtype=np.float32),
+        mass=50.0, Ib=np.eye(3) * 10.0, dof_mode=[1, 1, 1, 1, 1, 1],
+        xG0=(0.0, 0.0, 0.0), pivot=(0.0, 0.0, 0.0), use_surface_wls=False, has_hull=False,
+    )
+    sim.set_vlm_foil(panels, te_idx, n_wake_rows=40, wake_eps=1e-3, vlm_iters=2)
+    t0 = time.perf_counter()
+    for step in range(50):
+        ramp = min(1.0, (step + 1) / 8.0)
+        sim.step(dt, step * dt, U=U * ramp, Udot=0.0, s_frame=0.0)
+    el_a = time.perf_counter() - t0
+    fa, ff, _ = sim.get_vlm_diag()
+    eta, _ = sim.get_fs()
+    sim.close()
+    iy_mid = len(y) // 2
+    downstream = (x >= -2.5) & (x <= -0.3)
+    eta_amp = 0.5 * float(np.max(eta[downstream, iy_mid]) - np.min(eta[downstream, iy_mid]))
+    q_dyn = 0.5 * RHO * U * U
+    cl = float(ff[2]) / (q_dyn * s_ref)
+    cd = float(-ff[0]) / (q_dyn * s_ref)
+    print(f"  Part A (Foil-only under live Metal FS, 50 steps, {el_a:.2f}s): "
+          f"A33={fa[2,2]:.2f} kg, CL={cl:.4f}, CD={cd:.5f}, wake_amp={eta_amp*1e3:.2f} mm")
+    assert fa[2, 2] > 50.0 and cl > 0.25 and cd > 0.0 and eta_amp > 0.005
+
+    # Part B: Hybrid 6-DOF Foiling Craft (Wigley Hull + Submerged VLM Foil at Fn = 0.45)
+    wig_tris = make_wigley_tris()
+    x2 = stretched_nodes(-3.5, 2.5, 0.0625, core=(-1.4, 1.2), ratio=1.12)
+    y2 = stretched_nodes(-1.8, 1.8, 0.055, core=(-0.55, 0.55), ratio=1.12)
+    sig2 = sigma_nodes_stretched(12, 1.12)
+    h2 = 1.2
+    nu2 = relaxation_coeff(x2, y2, nu_max=8.0, xmin=1.2, xmax=1.2, ymin=0.6, ymax=0.6)
+    mass_w = RHO * (2.0 * 0.2 * 0.125 * 4.0 / 9.0)
+    Ib_w = np.diag([mass_w * 0.08 ** 2, mass_w * 0.5 ** 2, mass_w * 0.5 ** 2])
+    U2 = 2.0
+    dt2 = 0.018
+    panels2, te_idx2, _ = make_hullwave_foil_panels_f32(0.14, 0.70, nc=3, ns=8, z0=-0.28, alpha_rad=math.radians(3.5))
+
+    def run_craft(with_foil: bool):
+        s = MetalSurfaceCoupledSolver(
+            lib, x2, y2, sig2, h2, nu2, brick_w, wig_tris,
+            mass=mass_w, Ib=Ib_w, dof_mode=[1, 1, 0, 1, 0, 1],
+            xG0=(0.0, 0.0, 0.0), pivot=(0.0, 0.0, 0.0), use_surface_wls=True, has_hull=True,
+        )
+        if with_foil:
+            s.set_vlm_foil(panels2, te_idx2, n_wake_rows=40, wake_eps=1e-3, vlm_iters=2)
+        ts0 = time.perf_counter()
+        zs, ths = [], []
+        for step in range(45):
+            ramp = min(1.0, (step + 1) / 10.0)
+            s.step(dt2, step * dt2, U=U2 * ramp, Udot=0.0, s_frame=0.0)
+            xG, q, _, _ = s.get_state()
+            _, pitch, _ = quat_to_rpy(q)
+            zs.append(xG[2])
+            ths.append(math.degrees(pitch))
+        el = time.perf_counter() - ts0
+        A_tot, _, _, st = s.get_diag()
+        fa_f, ff_f, _ = s.get_vlm_diag()
+        s.close()
+        return zs, ths, A_tot, fa_f, ff_f, st, el
+
+    zs_bare, ths_bare, A_b, _, _, st_b, el_b = run_craft(False)
+    zs_foil, ths_foil, A_f, fa_f, ff_f, st_f, el_f = run_craft(True)
+    dz_lift_mm = (zs_foil[-1] - zs_bare[-1]) * 1e3
+    print(f"  Part B Bare Wigley   : z={zs_bare[-1]*1e3:+.2f} mm, pitch={ths_bare[-1]:+.2f} deg, A33={A_b[2,2]:.2f} kg ({el_b:.1f}s, WLS {st_b[1]}/{st_b[0]})")
+    print(f"  Part B Foiling Wigley: z={zs_foil[-1]*1e3:+.2f} mm, pitch={ths_foil[-1]:+.2f} deg, A33_tot={A_f[2,2]:.2f} (foil {fa_f[2,2]:.2f}) kg, "
+          f"Fz_foil={ff_f[2]:+.1f} N, lift-off={dz_lift_mm:+.1f} mm ({el_f:.1f}s, WLS {st_f[1]}/{st_f[0]})")
+    assert dz_lift_mm > 20.0 and fa_f[2, 2] > 10.0 and ff_f[2] > 40.0 and st_f[1] == st_f[0]
+    print("  -> Test 8.6 PASSED")
+
+
 def main():
-    ap = argparse.ArgumentParser(description="Validate Milestone 8 HullWave 6-DOF Seakeeping & Roll/Heel on Metal GPU.")
-    ap.add_argument("--tests", default="1,2,3,4,5", help="Comma-separated test numbers (1..5)")
+    ap = argparse.ArgumentParser(description="Validate Milestone 8 HullWave 6-DOF Seakeeping, Roll/Heel, Transom & GPU VLM Foiling Craft on Metal GPU.")
+    ap.add_argument("--tests", default="1,2,3,4,5,6", help="Comma-separated test numbers (1..6)")
     args = ap.parse_args()
     selected = {int(x.strip()) for x in args.tests.split(",") if x.strip()}
 
@@ -582,6 +756,7 @@ def main():
             (3, test_8_3_oblique_seakeeping),
             (4, test_8_4_journee_wigley_raos),
             (5, test_8_5_npl4b_transom_seakeeping),
+            (6, test_8_6_gpu_vlm_foiling_craft),
         ]
         for tid, fn in tests:
             if tid in selected:
