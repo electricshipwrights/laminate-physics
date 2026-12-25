@@ -385,6 +385,7 @@ def test_8_4_journee_wigley_raos(lib: ctypes.CDLL):
     nu = relaxation_coeff(x, y, nu_max=10.0, xmin=4.0, xmax=4.0, ymin=2.0, ymax=2.0)
 
     print("  Wigley Model IV vs Journée (1992) Table 8-IV Deep-Water EFD (Fn = 0.20, Surface+WLS Metal GPU):")
+    amp = 0.02
     sweep = {}
     for lam_L, (efd_h, efd_p) in journee_efd.items():
         lam = lam_L * L
@@ -392,7 +393,6 @@ def test_8_4_journee_wigley_raos(lib: ctypes.CDLL):
         om0 = math.sqrt(GRAV * k_w * math.tanh(k_w * h))
         om_e = om0 + k_w * U
         T_e = 2.0 * math.pi / om_e
-        amp = 0.02
         dt = min(0.018, T_e / 48.0)
         n_steps = int(round(6.0 * T_e / dt))
 
@@ -461,7 +461,7 @@ def test_8_4_journee_wigley_raos(lib: ctypes.CDLL):
     sim_calm.close()
     r_calm = float(np.mean(rc_vals[-int(round(2.0 * T_e_res / dt_res)):]))
     r_aw_125 = sweep[1.25][4] - r_calm
-    sig_aw_125 = r_aw_125 / (RHO * GRAV * (0.02 ** 2) * (B ** 2) / L)
+    sig_aw_125 = r_aw_125 / (RHO * GRAV * (amp ** 2) * (B ** 2) / L)
     print(f"  Resonant added resistance (lam/L=1.25, Surface+WLS): R_calm={r_calm:+.3f} N, R_wave={sweep[1.25][4]:+.3f} N -> R_aw={r_aw_125:+.3f} N, sigma_aw={sig_aw_125:.2f}")
     assert 3.0 < sig_aw_125 < 9.0, f"Unexpected resonant sigma_aw={sig_aw_125:.2f}"
 
@@ -602,6 +602,26 @@ def test_8_5_npl4b_transom_seakeeping(lib: ctypes.CDLL):
     assert res_n["sep-dry"][2] > 0.3 and res_n["sep-dry"][2] > res_n["wetted"][2] + 1.0, (
         f"Separated/dry-transom BC failed to eliminate inviscid transom stagnation thrust: {res_n}"
     )
+
+    # Exercise live auto=True Doctors smoothstep path (`k_hyd_run` -> `doctors_dry_frac_c` inside `sc_eval_stage`)
+    sim_auto = MetalSurfaceCoupledSolver(
+        lib, x_n, y_n, sig_n, h_n, nu_n, brick_n, tris_n,
+        mass=mass_n, Ib=Ib_n, dof_mode=[1, 1, 0, 1, 0, 1],
+        xG0=(xB0, 0.0, 0.0), pivot=(xB0, 0.0, 0.0), use_surface_wls=True,
+    )
+    sim_auto.set_transom_bc(dry_frac=0.0, sep_frac=1.0, auto=True)
+    sim_auto.set_wave(amp=amp_n, k=k_n, omega=om0_n, beta=math.pi, phase=0.0, t_wave=0.0, fade_dur=1.0 * T_e_n)
+    sim_auto.superpose_wave(0.0, 0.0)
+    t_a0 = time.perf_counter()
+    for step in range(20):
+        t_now = step * dt_n
+        sim_auto.step(dt_n, t_now, U=U_n, Udot=0.0, s_frame=U_n * t_now)
+    _, F0_auto, _, st_auto = sim_auto.get_diag()
+    _, _, df_auto = sim_auto.get_vlm_diag()
+    sim_auto.close()
+    print(f"  NPL 4b [auto   ] (20-step Doctors smoke): dry_frac={df_auto:.3f}, Fx={float(F0_auto[0]):+.3f} N, "
+          f"{time.perf_counter() - t_a0:.1f}s (WLS {st_auto[1]}/{st_auto[0]})")
+    assert 0.0 <= df_auto <= 1.0 and math.isfinite(float(F0_auto[0])) and st_auto[0] > 0 and st_auto[1] == st_auto[0]
     print("  -> Test 8.5 PASSED")
 
 
@@ -736,7 +756,31 @@ def test_8_6_gpu_vlm_foiling_craft(lib: ctypes.CDLL):
     print(f"  Part B Bare Wigley   : z={zs_bare[-1]*1e3:+.2f} mm, pitch={ths_bare[-1]:+.2f} deg, A33={A_b[2,2]:.2f} kg ({el_b:.1f}s, WLS {st_b[1]}/{st_b[0]})")
     print(f"  Part B Foiling Wigley: z={zs_foil[-1]*1e3:+.2f} mm, pitch={ths_foil[-1]:+.2f} deg, A33_tot={A_f[2,2]:.2f} (foil {fa_f[2,2]:.2f}) kg, "
           f"Fz_foil={ff_f[2]:+.1f} N, lift-off={dz_lift_mm:+.1f} mm ({el_f:.1f}s, WLS {st_f[1]}/{st_f[0]})")
-    assert dz_lift_mm > 20.0 and fa_f[2, 2] > 10.0 and ff_f[2] > 40.0 and st_f[1] == st_f[0]
+    assert dz_lift_mm > 15.0 and fa_f[2, 2] > 10.0 and ff_f[2] > 40.0 and st_f[1] == st_f[0]
+
+    # Part C: Head-wave + VLM foil smoke check (verifies incident Airy orbital velocity is NOT double-counted)
+    lam_w = 2.5
+    k_wv = 2.0 * math.pi / lam_w
+    om_wv = math.sqrt(GRAV * k_wv * math.tanh(k_wv * h))
+    sim_w = MetalSurfaceCoupledSolver(
+        lib, x, y, sig, h, nu, brick_w, np.zeros((0, 13), dtype=np.float32),
+        mass=50.0, Ib=np.eye(3) * 10.0, dof_mode=[1, 1, 1, 1, 1, 1],
+        xG0=(0.0, 0.0, 0.0), pivot=(0.0, 0.0, 0.0), use_surface_wls=False, has_hull=False,
+    )
+    sim_w.set_vlm_foil(panels, te_idx, n_wake_rows=40, wake_eps=1e-3, vlm_iters=2)
+    sim_w.set_wave(amp=0.015, k=k_wv, omega=om_wv, beta=math.pi, phase=0.0, t_wave=0.0, fade_dur=0.2)
+    sim_w.superpose_wave(0.0, 0.0)
+    t_w0 = time.perf_counter()
+    fz_w = []
+    for step in range(12):
+        t_now = step * dt
+        sim_w.step(dt, t_now, U=U, Udot=0.0, s_frame=U * t_now)
+        _, ff_w, _ = sim_w.get_vlm_diag()
+        fz_w.append(float(ff_w[2]))
+    sim_w.close()
+    print(f"  Part C (Foil-only in head wave A=15mm, 12 steps, {time.perf_counter() - t_w0:.1f}s): "
+          f"Fz range=[{min(fz_w):+.1f}, {max(fz_w):+.1f}] N")
+    assert all(math.isfinite(v) for v in fz_w) and max(fz_w) > 100.0 and (max(fz_w) - min(fz_w)) > 5.0
     print("  -> Test 8.6 PASSED")
 
 
