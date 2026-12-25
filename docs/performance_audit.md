@@ -1,6 +1,6 @@
 # Laminate Physics — `lam stats` Repository-Wide Performance Audit
 
-This audit tracks `lam stats -corpus <file>.lay [-problems <file>.json]` across all **24 `.lay` corpora on `main`** (**236 kernels**, up from 16 corpora / 149 kernels at `282f604` after landing `lam_hullwave` Milestones 1–8, including M6 Surface+WLS/Transom CAD in `#131`/`#135`, M7 Potential-Split VLM in `#139`/`#146`, optimization-ready 0/2-DOF `hullwave_grad` in `#144`/`#151`, and M8 irregular JONSWAP directional sea kernels in `hullwave_coupled.lay`).
+This audit tracks `lam stats -corpus <file>.lay [-problems <file>.json]` across all **24 `.lay` corpora on `main`** (**237 kernels**, up from 16 corpora / 149 kernels at `282f604` after landing `lam_hullwave` Milestones 1–8, including M6 Surface+WLS/Transom CAD in `#131`/`#135`, M7 Potential-Split VLM in `#139`/`#146`, optimization-ready 0/2-DOF `hullwave_grad` in `#144`/`#151`, M8 irregular JONSWAP directional sea kernels in `hullwave_coupled.lay` in `#153`, and `if4_sdf_prgh_poisson_pcg` in `#154`).
 
 Baseline comparison:
 - **Pre-campaign baseline**: `main @ 282f604` (original 15 fixture-verified corpora + `sdf_raymarch.lay`) and pre-optimization `lam_hullwave` M1–M7 (`#90`–`#124`, `#131`, `#139`).
@@ -19,7 +19,7 @@ Baseline comparison:
 | [`lam_wave_ib/wave_ib.lay`](../lam_wave_ib/wave_ib.lay) | 4 | 86 | 3,723.0 | 338.7 | 4,061.7 | 350,200.0 | **112,917.6** | **`3.10×`** (`-67.8%`) | Tiered KS9 depth, inlined `vZmFs`, warm-start equilibrium, deduplicated FS coeffs (`forces_f64`: `125k -> 52k`) |
 | [`lam_seakeeping/seakeeping.lay`](../lam_seakeeping/seakeeping.lay) | 19 | 481 | 29,669.0 | 2,530.7 | 32,199.7 | 152,490.1 | **112,593.2** | **`1.35×`** (`-26.2%`) | Single-dispatch `mgL0`, narrow-band `sk0`, `unzipToBuf` VOF fusion, `sk0_brick_hull` value-only, `6dof_f64`: `64.5k -> 19.7k` |
 | [`lam_ad/kochin_ad.lay`](../lam_ad/kochin_ad.lay) | 6 | 122 | 4,244.5 | 473.4 | 4,717.9 | 117,877.9 | **65,612.9** | **`1.80×`** (`-44.3%`) | Bilinear trig factorization & deduplicated `panelPrep` (`ad2_mesh_vertex_grad`: `58.0k -> 26.5k`) |
-| [`lam_interfoam/interfoam.lay`](../lam_interfoam/interfoam.lay) | 21 | 275 | 15,254.5 | 1,377.0 | 16,631.5 | 1,030,968.6 | **56,215.3** | **`18.34×`** (`-94.5%`) | Narrow-band `if0` (`978k -> 38.0k`, `99 -> 5` max disp), `unzipToBuf` VOF fusion (`23 -> 13` disp), stencil & Spalding cleanup |
+| [`lam_interfoam/interfoam.lay`](../lam_interfoam/interfoam.lay) | 22 | 280 | 16,038.0 | 1,436.7 | 17,474.7 | 1,030,968.6 | **56,215.3** *(21k base)* | **`18.34×`** (`-94.5%`) | Narrow-band `if0` (`978k -> 38.0k`), `unzipToBuf` VOF fusion (`23 -> 13` disp), SDF 4-level MG-PCG (`if4_sdf_prgh_poisson_pcg`) & bounded QUICK/TVD-MC (`#154`) |
 | [`lam_hydro/hydrostatics.lay`](../lam_hydro/hydrostatics.lay) | 8 | 135 | 3,638.5 | 350.7 | 3,989.2 | 606,209.1 | **43,800.4** | **`13.84×`** (`-92.8%`) | Precomputed heeled stations, exact `wpMoms`/secant `m2`, eliminated duplicate final `solveZwl` (`g5`/`g6`: `~280k -> 15.2k`) |
 | [`stdlib/tests.lay`](../stdlib/tests.lay) | 20 | 286 | 6,729.0 | 527.7 | 7,256.7 | 51,466.7 | **40,440.6** | **`1.27×`** (`-21.4%`) | Chebyshev `lnPos`/`atan2Of`, reciprocal `Vec3./`/`Complex./`, early-exit Spalding (`std20`: `5.7k -> 2.8k`), rigid 6-DOF & wave opts |
 | [`lam_kochin/kochin.lay`](../lam_kochin/kochin.lay) | 5 | 77 | 1,829.5 | 190.3 | 2,019.8 | 40,758.6 | **27,522.9** | **`1.48×`** (`-32.5%`) | Bilinear trig recurrence & hoisted panel weights |
@@ -30,7 +30,7 @@ Baseline comparison:
 | [`lam_froude/froude_stage1.lay`](../lam_froude/froude_stage1.lay) | 6 | 118 | 2,666.0 | 235.3 | 2,901.3 | 10,711.9 | **5,939.2** | **`1.80×`** (`-44.6%`) | Far-field `rho >= 6.5` skip & shared quad vertex reuse (`bodyDual3NearPairs`: `4,451 -> 2,245`) |
 | [`lam_vof/vof3d.lay`](../lam_vof/vof3d.lay) | 3 | 75 | 3,296.0 | 285.6 | 3,581.7 | 4,300.5 | **2,726.9** | **`1.58×`** (`-36.6%`) | East-only shift + `stdlib.vof.cicsamFaceFlux` (`vof1`: `845 -> 336`, `vof3`: `2,617 -> 2,085`, `19 -> 10` max disp) |
 | [`lam_sdf_brick/sdf_raymarch.lay`](../lam_sdf_brick/sdf_raymarch.lay) | 3 | 182 | 10,726.0 | 858.9 | 11,584.9 | *(compile-only)* | *(compile-only)* | `8 -> 4` max disp | Bypassed unused slice/voxel buffers in `mode=0` & shared unrolled 3×3×3 helper (`L_static`: `11,926 -> 11,585`) |
-| **Subtotal (Original 15 Fixture Corpora; +3 compile-only = 149)** | **146** | — | — | — | — | **5,451,362.1** | **1,010,671.9** | **`5.39×`** (`-81.5%`) | — |
+| **Subtotal (Original 15 Fixture Corpora; +3 compile-only = 150)** | **147** | — | — | — | — | **5,451,362.1** | **1,010,671.9** | **`5.39×`** (`-81.5%`) | — |
 
 ### B. `lam_hullwave` Corpora (Milestones 1–7 on `main`)
 
@@ -45,7 +45,7 @@ Baseline comparison:
 | [`lam_hullwave/hullwave_steady.lay`](../lam_hullwave/hullwave_steady.lay) | 6 | 29 | 1,485.0 | 111.9 | 1,596.9 | 9,340.0 | **3,524.1** | **`2.65×`** (`-62.3%`) | Optimized Kelvin preconditioner & 2D sweeps |
 | [`lam_hullwave/hullwave_coupled.lay`](../lam_hullwave/hullwave_coupled.lay) | 12 | 32 | 3,673.0 | 259.9 | 3,932.9 | 2,320.0 *(8k)* | **1,899.4** *(12k)* | `1.22×` *(+4 irreg k)* | Fused coupled `psi0` RHS + runtime-sized `NW`-component irregular wave target & RHS (`hw_irreg_wave_target`, `hw1_cutcell_irreg_wave_rhs`) |
 | **Subtotal (`lam_hullwave` M1–M8)** | **87** | — | — | — | — | **5,317,229.9** | **743,610.1** | **`7.15×`** (`-86.0%`) | *(pre-opt reflects post-`#144` 0/2-DOF split `199.6k + 236.9k`; `#151` cut `436.5k -> 343.4k`, `-21.3%`; VLM `-38.7%` in `#146`; +4 irreg-wave kernels)* |
-| **Grand Total (All 23 Fixture Corpora + Raymarcher = 24 Corpora)** | **236** | — | — | — | — | **10,768,592.0** | **1,754,282.0** | **`6.14×`** (`-83.7%`) | — |
+| **Grand Total (All 23 Fixture Corpora + Raymarcher = 24 Corpora)** | **237** | — | — | — | — | **10,768,592.0** | **1,754,282.0** | **`6.14×`** (`-83.7%`) | — |
 
 ---
 
