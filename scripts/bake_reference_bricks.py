@@ -190,8 +190,8 @@ def hull_s175():
 def hull_fridsma_a():
     d = _load("fridsma_planing_series.json")
     pa = d["parent_model_A_offsets_Lb5_beta20"]
-    # Static draft at zero trim for Model A (Config A: C_Delta = 0.608, Delta = 10.6 lb = 4.808 kg -> 0.004808 m^3)
-    z_wl = 0.041766
+    # Static draft at zero trim for Model A (Config A: C_Delta = 0.608, b = 0.2286 m -> V = 0.608*b^3 = 0.007263 m^3, 16.01 lb = 7.26 kg)
+    z_wl = 0.052109
     zs = [z - z_wl for z in pa["levels_m"]]
     hull = OffsetHull(pa["stations_m"], zs, pa["half_breadths_m"])
     return hull, {
@@ -199,9 +199,9 @@ def hull_fridsma_a():
         "L_m": pa["L_m"],
         "B_m": pa["B_m"],
         "T_m": z_wl,
-        "volume_ref_m3": 0.004808,
-        "volume_ref_source": "Fridsma (1969) Table 1 Config A (C_Delta = 0.608, Delta = 10.6 lb freshwater)",
-        "origin": "bow stem (x = 0), centreplane, static zero-trim waterline (keel at z = -0.041766 m)",
+        "volume_ref_m3": 0.00726258,
+        "volume_ref_source": "Fridsma (1969) Table 1 Config A (C_Delta = 0.608, b = 9 in -> Delta = 16.01 lb = 7.26 kg freshwater)",
+        "origin": "bow stem (x = 0), centreplane, static zero-trim waterline (keel at z = -0.052109 m)",
     }
 
 

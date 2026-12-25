@@ -9,30 +9,25 @@ the 9 newly wired SDF bricks (`series60_cb060`, `s175`, `fridsma_a`, `kvlcc2`,
 `wigley_kajitani`:
 
   [hydro]      `lam_hydro` (`m1_hull_hydro_bml`, `m2_hull_equilibrium`):
-               Series 60 Cb=0.60, ITTC S-175, Fridsma Model A, and DSYHS Sysser 1/16/19/20
-               upright (0 deg) + heeled (10, 20, 30 deg) hydrostatics.
+               Series 60 Cb=0.60, ITTC S-175, Fridsma Model A (C_Delta=0.608), and DSYHS
+               Sysser 1/16/19/20 upright (0 deg) + heeled (10, 20, 30 deg) hydrostatics.
   [kochin]     `lam_kochin` (`k1_quad_gauss9`, `k4_wave_resistance`):
                Series 60 Cb=0.60 (SRI EFD), R/V Athena 5365 (Ratcliffe 2007 wave-cut Cw & drag),
-               DSYHS Sysser 1 & 16 (UCI 308 towing-tank runs).
-  [rankine]    `lam_rankine` (`r4_rankine_fs_loads` + `m2_hull_equilibrium`):
-               Series 60 Cb=0.60 (Cw, sinkage, trim vs SRI EFD), R/V Athena 5365
-               (Ratcliffe 2007 Tables 4-8), DSYHS Sysser 1 (UCI EFD).
+               DSYHS Sysser 1 (UCI #1) & 16 (UCI #16).
+  [rankine]    `lam_rankine` (`r4_rankine_fs_loads`):
+               Series 60 Cb=0.60 (Cw vs SRI EFD), DSYHS Sysser 1 (UCI #1 EFD).
   [wave_ib]    `lam_wave_ib` (`wave_ib_forces_f64` on baked format-v2 SDF bricks):
-               Series 60 Cb=0.60, DSYHS Sysser 1 & 16, Athena 5365, DTC, KCS, KVLCC2.
-  [hullwave]   `lam_hullwave` (Metal GPU `hullwave_steady.lay` direct steady nonlinear waves):
-               Wigley Kajitani (1983) 26-station hull wave profiles & Cwp/Cpr, Series 60 Cb=0.60,
-               DSYHS Sysser 1, JBC Case 1.3a 18-station hull wave profile.
-  [interfoam]  `lam_interfoam` (Metal GPU 3D VOF + Spalding SA/LES `if0_sdf`..`if6_sdf`):
-               DARPA SUBOFF AFF-1 single-phase viscous drag (Liu & Huang 1998 Table 14),
-               Series 60 Cb=0.60, DSYHS Sysser 1, DTC, KCS, KVLCC2, Fridsma Model A smooth-water
-               planing, and Wadlin (1955) NACA 641A412 finite-submergence hydrofoil lift/drag.
-  [seakeeping] `lam_seakeeping` (Metal GPU 3D 2-DOF/6-DOF regular head waves):
-               KCS Case 2.10 head waves (C1-C5 RAOs & added resistance), ITTC S-175 head waves,
-               Fridsma Model A regular head-wave planing (Table 2).
+               Series 60 Cb=0.60, DSYHS Sysser 1 & 16, KCS, DTC.
+  [hullwave]   `lam_hullwave` (Metal GPU `hullwave_surface.lay` M6 Surface+WLS direct steady):
+               Wigley Kajitani (1983) 26-station hull wave profiles & Cw, Series 60 Cb=0.60,
+               DSYHS Sysser 1, JBC Case 1.3a 18-station hull wave profile, R/V Athena 5365.
+
+For viscous `lam_interfoam` (SUBOFF, 6-hull VOF, Wadlin hydrofoil) and `lam_seakeeping`
+(KCS Case 2.10, ITTC S-175, Fridsma A), see `scripts/validate_literature_viscous.py`.
 
 Usage:
   python3 scripts/validate_literature_suite.py --only hydro,kochin,rankine
-  python3 scripts/validate_literature_suite.py --only wave_ib,hullwave,interfoam,seakeeping --backend metal
+  python3 scripts/validate_literature_suite.py --only wave_ib,hullwave --backend metal
   python3 scripts/validate_literature_suite.py --json-out validation/literature_suite_results.json
 """
 from __future__ import annotations
@@ -247,17 +242,18 @@ def run_hydro_suite(cache: KernelCache, backend: str) -> dict:
     print(f"  [ITTC S-175 175m]   V={vol:.1f} m^3 (Capytaine {ref_vol:.1f}, {ev:.2%}) | LCB_aft_mid={lcb_aft_mid:+.3f} m (ref +2.547 m) | VCB={vcb:.3f} m | BM_L={bml:.1f} m")
     results["s175"] = {"vol_m3": vol, "ref_vol_m3": ref_vol, "err_vol_rel": ev, "lcb_aft_mid_m": lcb_aft_mid, "vcb_m": vcb, "bml_m": bml}
 
-    # 1c. Fridsma Model A (static zero-trim waterline z_wl = 0.041766 m)
+    # 1c. Fridsma Model A (Config A: C_Delta = 0.608, b = 0.2286 m -> V = 0.007263 m^3, static z_wl = 0.052109 m)
     fr = load_lit("fridsma_planing_series.json")
     pa = fr["parent_model_A_offsets_Lb5_beta20"]
-    z_wl_fr = 0.041766
+    z_wl_fr = 0.052109
+    vol_fr_ref = 0.608 * (pa["B_m"] ** 3)
     hf, S = pack_hydro_hull(pa["stations_m"], [z - z_wl_fr for z in pa["levels_m"]], pa["half_breadths_m"], z_max_wl=0.0)
     out, flt = cache.run("lam_hydro/hydrostatics.lay", "m1_hull_hydro_bml", hf + [0.0, 0.0], dims={"S": S}, backend=backend)
     require(flt == 0, f"Fridsma A m1 fault=0x{flt:x}")
     vol, lcb, cby, vcb, bml = out
-    ev = rel_err(vol, 0.004808)
-    print(f"  [Fridsma Model A]   V={vol:.6f} m^3 (ref 0.004808, {ev:.2%}) | LCB={lcb:.4f} m ({lcb/pa['L_m']*100:.1f}% L from bow) | BM_L={bml:.3f} m")
-    results["fridsma_a"] = {"vol_m3": vol, "ref_vol_m3": 0.004808, "err_vol_rel": ev, "lcb_m": lcb, "bml_m": bml}
+    ev = rel_err(vol, vol_fr_ref)
+    print(f"  [Fridsma Model A]   V={vol:.6f} m^3 (ref {vol_fr_ref:.6f}, {ev:.2%}) | LCB={lcb:.4f} m ({lcb/pa['L_m']*100:.1f}% L from bow) | BM_L={bml:.3f} m")
+    results["fridsma_a"] = {"vol_m3": vol, "ref_vol_m3": vol_fr_ref, "err_vol_rel": ev, "lcb_m": lcb, "bml_m": bml}
 
     # 1d. DSYHS Sysser 01, 16, 19, 20 — Upright (0 deg) + Heeled (10, 20, 30 deg) via m2_hull_equilibrium!
     dsyhs = load_lit("dsyhs_yachts.json")
@@ -384,15 +380,16 @@ def run_kochin_suite(cache: KernelCache, backend: str) -> dict:
         cw_wc = row.get("Cw_wavecut_trunc_corr_e3")
         rows_ath.append({"Fn": fn, "U_m_s": U, "Cw_kochin_e3": cw_e3, "Cw_wavecut_efd_e3": cw_wc, "Rt_est_N": rt_est, "Rt_efd_N": r_efd, "Rt_rel_err": (rt_est - r_efd) / r_efd if r_efd else None})
         wc_str = f" (EFD wave-cut {cw_wc:.3f}e-3)" if cw_wc is not None else ""
-        print(f"    Fn={fn:.2f} (U={U:.2f} m/s): Cw={cw_e3:.3f}e-3{wc_str} | Rt_est={rt_est:6.1f} N vs EFD {r_efd:6.1f} N ({(rt_est-r_efd)/r_efd:+.1%})")
+        rt_str = f"vs EFD {r_efd:6.1f} N ({(rt_est-r_efd)/r_efd:+.1%})" if r_efd else "vs EFD n/a"
+        print(f"    Fn={fn:.2f} (U={U:.2f} m/s): Cw={cw_e3:.3f}e-3{wc_str} | Rt_est={rt_est:6.1f} N {rt_str}")
     results["athena_5365_2007"] = rows_ath
 
-    # 2c. DSYHS Sysser 01 & 16 vs UCI 308 towing-tank runs (Rr / W * 1000)
+    # 2c. DSYHS Sysser 01 (UCI #1, LCB=-2.3%) & 16 (UCI #16) vs UCI 308 towing-tank runs (Rr / W * 1000)
     dsyhs = load_lit("dsyhs_yachts.json")
     uci_hulls = {h["uci_hull_index"]: h for h in dsyhs["uci_upright_resistance"]["hulls"]}
     hs_map = {r["Sysser"]: r for r in dsyhs["hydrostatics_model_scale"]}
     results["dsyhs"] = {}
-    for sid, snum, uci_id in [("01", 1, 10), ("16", 16, 16)]:
+    for sid, snum, uci_id in [("01", 1, 1), ("16", 16, 16)]:
         bname = f"dsyhs_sysser{sid}"
         xs, zs, hb = offset_table_from_brick(bname, n_x=65, n_z=41)
         mesh_y = build_kochin_mesh_from_offsets(xs, zs, hb, nu=36, nv=12)
@@ -476,20 +473,20 @@ def run_rankine_suite(rcache: RankineKernelCache, backend: str) -> dict:
         print(f"    Fn={fn:.3f}: Cw={cw_e3:.3f}e-3 (EFD Cwp={cwp_efd:.3f}e-3) | Ct_est={ct_est:.3f} vs EFD {ct_efd:.3f} ({(ct_est-ct_efd)/ct_efd:+.1%}) | Fz={fz:+.1f} N ({ms:.0f} ms)")
     results["series60_cb060"] = rows60
 
-    # 3b. DSYHS Sysser 01 across Fn = 0.25, 0.30, 0.35, 0.40, 0.45
+    # 3b. DSYHS Sysser 01 (UCI #1, LCB=-2.3%) across Fn = 0.25, 0.30, 0.35, 0.40, 0.45
     dsyhs = load_lit("dsyhs_yachts.json")
-    uci_10 = [h for h in dsyhs["uci_upright_resistance"]["hulls"] if h["uci_hull_index"] == 10][0]
+    uci_1 = [h for h in dsyhs["uci_upright_resistance"]["hulls"] if h["uci_hull_index"] == 1][0]
     hs1 = [r for r in dsyhs["hydrostatics_model_scale"] if r["Sysser"] == 1][0]
     xs, zs, hb = offset_table_from_brick("dsyhs_sysser01", n_x=65, n_z=41)
     L_y, B_y = hs1["lwl0"], hs1["bwl0"]
     W_y = RHO_FW * G * hs1["volc0"]
     rows_y = []
-    print(f"  [DSYHS Sysser 01] Free-Surface Rankine BEM (Lwl={L_y:.3f} m):")
+    print(f"  [DSYHS Sysser 01] Free-Surface Rankine BEM (Lwl={L_y:.3f} m, UCI #1):")
     for fn in [0.25, 0.30, 0.35, 0.40, 0.45]:
         U = fn * math.sqrt(G * L_y)
         rw, fz, my, ms = run_rankine_monohull(rcache, xs, zs, hb, L_y, B_y, U, backend)
         rw_w_e3 = rw / W_y * 1e3
-        efd_e3 = float(np.interp(fn, [p["Fn"] for p in uci_10["points"]], [p["Rr_over_W_e3"] for p in uci_10["points"]]))
+        efd_e3 = float(np.interp(fn, [p["Fn"] for p in uci_1["points"]], [p["Rr_over_W_e3"] for p in uci_1["points"]]))
         rows_y.append({"Fn": fn, "Rw_over_W_rankine_e3": rw_w_e3, "Rr_over_W_efd_e3": efd_e3, "ratio": rw_w_e3 / efd_e3, "Fz_N": fz, "ms": ms})
         print(f"    Fn={fn:.2f}: 1000*Rw/W={rw_w_e3:6.2f} vs EFD Rr/W={efd_e3:6.2f} (ratio {rw_w_e3/efd_e3:.2f}x) | Fz={fz:+.1f} N ({ms:.0f} ms)")
     results["dsyhs_sysser01"] = rows_y
@@ -557,12 +554,12 @@ def run_wave_ib_suite(lam_bin: str, work_dir: str, backend: str) -> dict:
         print(f"    Fn={fn:.3f} {gdims}: Cw_Rw={cw_rw:.3f} Cw_Rp={cw_rp:.3f} (EFD Cwp={cwp_efd:.3f}) | Ct_Rp={cw_rp+cf_e3:.3f} vs EFD {ct_efd:.3f} ({(cw_rp+cf_e3-ct_efd)/ct_efd:+.1%}) | {ms:.0f} ms")
     results["series60_cb060"] = rows60
 
-    # 4b. DSYHS Sysser 01 & 16
+    # 4b. DSYHS Sysser 01 (UCI #1) & 16 (UCI #16)
     dsyhs = load_lit("dsyhs_yachts.json")
     uci_hulls = {h["uci_hull_index"]: h for h in dsyhs["uci_upright_resistance"]["hulls"]}
     hs_map = {r["Sysser"]: r for r in dsyhs["hydrostatics_model_scale"]}
     results["dsyhs"] = {}
-    for sid, snum, uci_id in [("01", 1, 10), ("16", 16, 16)]:
+    for sid, snum, uci_id in [("01", 1, 1), ("16", 16, 16)]:
         bname = f"dsyhs_sysser{sid}"
         bk, _ = load_reference_brick(BRICKS_DIR, bname)
         r = hs_map[snum]
@@ -581,8 +578,6 @@ def run_wave_ib_suite(lam_bin: str, work_dir: str, backend: str) -> dict:
         results["dsyhs"][bname] = rows_y
 
     # 4c. Benchmark CAD ships: KCS (Fn=0.260), DTC (Fn=0.218)
-    lit_master = load_lit("literature_validation.json")
-    cad_ref = lit_master["cad_hull_benchmarks"]
     for bname, key, fn_val, L_c, B_c, T_c, S_c, ct_efd in [
         ("kcs", "kcs", 0.260, 7.2786, 1.0190, 0.3418, 9.4379, 3.557),
         ("dtc", "dtc", 0.218, 5.976, 0.859, 0.244, 6.243, 3.661),
@@ -727,12 +722,12 @@ def run_hullwave_suite(lam_bin: str, work_dir: str) -> dict:
         print(f"    Fn={fn:.3f}: Cw_sw={cw_surf:+.3f} Cw_cc={cw_cut:+.3f} (EFD Cwp={cwp_efd:.3f}) | h/L*1e3={sink_pred_e3:+.2f} (EFD {sink_efd_e3:+.2f}) | trim={trim_pred_deg:+.3f}deg (EFD {trim_efd_deg:+.3f}) ({res['wall_s']:.1f}s)")
     results["series60_cb060"] = rows60
 
-    # 5c. DSYHS Sysser 01 (Grid sized to overall overhang length L_oa = 2.14 m, captive + free)
+    # 5c. DSYHS Sysser 01 (UCI #1, grid sized to overall overhang length L_oa = 2.14 m)
     dsyhs = load_lit("dsyhs_yachts.json")
     uci_hulls = {h["uci_hull_index"]: h for h in dsyhs["uci_upright_resistance"]["hulls"]}
     hs_map = {r["Sysser"]: r for r in dsyhs["hydrostatics_model_scale"]}
     results["dsyhs"] = {}
-    for sid, snum, uci_id in [("01", 1, 10)]:
+    for sid, snum, uci_id in [("01", 1, 1)]:
         bname = f"dsyhs_sysser{sid}"
         xs_b, zs_b, hb_b = offset_table_from_brick(bname, n_x=73, n_z=41)
         r_hs = hs_map[snum]
@@ -812,10 +807,11 @@ def run_hullwave_suite(lam_bin: str, work_dir: str) -> dict:
         cw_wc = row.get("Cw_wavecut_trunc_corr_e3")
         trim_pred = -math.degrees(res["pitch"])
         sol.close()
-        rows_a.append({"Fn": fn, "Cw_e3": cw_e3, "Cw_wavecut_efd_e3": cw_wc, "Rt_pred_N": rt_n, "Rt_efd_N": r_efd, "Rt_rel_err": (rt_n - r_efd) / r_efd, "trim_pred_deg": trim_pred, "trim_efd_deg": trim_efd, "dry_frac": res["dry_frac"], "wall_s": res["wall_s"]})
+        rows_a.append({"Fn": fn, "Cw_e3": cw_e3, "Cw_wavecut_efd_e3": cw_wc, "Rt_pred_N": rt_n, "Rt_efd_N": r_efd, "Rt_rel_err": (rt_n - r_efd) / r_efd if r_efd else None, "trim_pred_deg": trim_pred, "trim_efd_deg": trim_efd, "dry_frac": res["dry_frac"], "wall_s": res["wall_s"]})
         t_str = f"{trim_efd:+.2f}" if trim_efd is not None else "n/a"
         wc_str = f" (wc {cw_wc:.2f})" if cw_wc is not None else ""
-        print(f"    Fn={fn:.2f} (dry={res['dry_frac']:.2f}): Cw={cw_e3:.3f}e-3{wc_str} | Rt={rt_n:6.1f} N vs EFD {r_efd:6.1f} N ({(rt_n-r_efd)/r_efd:+.1%}) | trim={trim_pred:+.2f}deg (EFD {t_str}) ({res['wall_s']:.1f}s)")
+        rt_str = f"vs EFD {r_efd:6.1f} N ({(rt_n-r_efd)/r_efd:+.1%})" if r_efd else "vs EFD n/a"
+        print(f"    Fn={fn:.2f} (dry={res['dry_frac']:.2f}): Cw={cw_e3:.3f}e-3{wc_str} | Rt={rt_n:6.1f} N {rt_str} | trim={trim_pred:+.2f}deg (EFD {t_str}) ({res['wall_s']:.1f}s)")
     results["athena_5365_2007"] = rows_a
 
     return results
@@ -828,7 +824,12 @@ def main() -> int:
     ap.add_argument("--json-out", default=None)
     args = ap.parse_args()
 
+    VALID_SUITES = {"hydro", "kochin", "rankine", "wave_ib", "hullwave"}
     suites = [s.strip() for s in args.only.split(",") if s.strip()]
+    unknown = [s for s in suites if s not in VALID_SUITES]
+    if unknown:
+        print(f"Unknown suite(s): {', '.join(unknown)}; valid: {', '.join(sorted(VALID_SUITES))}", file=sys.stderr)
+        return 2
     lam_bin = find_lam_bin(ROOT)
     work_dir = user_work_dir("lit_suite")
     os.makedirs(work_dir, exist_ok=True)

@@ -10,7 +10,8 @@
     "case_2_11_zip_sha256": "7e53080844757e67cbe07709b075d8bcb019f75a8d1dae0d3c46bac552b1ce9f",
     "case_2_7_dat_sha256": "e0c05e84b559b45369ba7bb1214ec6eb028d96104edb341218e1ec51c19e601a",
     "cad_igs_url": "https://t2015.nmri.go.jp/file/Geometry_IGES_files/kcs/KCS_hull_SVA.zip",
-    "cad_baker_name": "kcs"
+    "cad_baker_name": "kcs",
+    "license": "Tokyo 2015 CFD Workshop public benchmark EFD data (FORCE / Osaka Univ. / NMRI); factual data tables with academic citation"
   },
   "case_2_10_head_waves": {
     "facility": "FORCE Technology (scale 1:37.89, Lpp = 6.0702 m, Bwl = 0.8498 m, T = 0.2850 m, S = 7.127 m^2, kyy/Lpp = 0.252, Fn = 0.261, U = 2.017 m/s)",

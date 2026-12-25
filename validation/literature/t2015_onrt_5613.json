@@ -14,7 +14,8 @@
       "quartering_135": "6e56c5008ce46e878e8eabad361eeff9c853f1d0e6a3ffdfec0121b1dcad6ce4",
       "following_180": "aeccee45fc573603a4d43f63e775bbbceee92d295d00caa077472bcacdea4de0"
     },
-    "cad_baker_name": "onrt"
+    "cad_baker_name": "onrt",
+    "license": "Tokyo 2015 CFD Workshop public benchmark EFD data (IIHR); factual summary & decimated time histories with academic citation"
   },
   "model_particulars": {
     "scale_ratio": 49.0,

@@ -2140,6 +2140,28 @@
       30.0,
       0.0
     ],
-    "note": "Use with lam_hydro, lam_kochin, lam_rankine, lam_wave_ib, lam_interfoam, and lam_seakeeping (bake directly from stations_m/levels_m/half_breadths_m)."
+    "note": "Use with lam_hydro, lam_kochin, lam_rankine, lam_wave_ib, lam_interfoam, and lam_seakeeping (bake directly from stations_m/levels_m/half_breadths_m).",
+    "fujii_takahashi_1975_head_waves_Fn0275": {
+      "citation": "Fujii, H., & Takahashi, T. (1975). Experimental study on the resistance increase of a ship in regular oblique waves. Proc. 14th ITTC / 15th-16th ITTC Seakeeping Committee S-175 benchmark (Fn = 0.275, head seas beta = 180 deg, H/lambda = 1/60).",
+      "Fn": 0.275,
+      "H_over_lambda": 0.016666666666666666,
+      "points": [
+        {
+          "lambda_over_Lpp": 1.0,
+          "heave_rao_z_over_A": 0.65,
+          "pitch_rao_th_over_kA": 0.65
+        },
+        {
+          "lambda_over_Lpp": 1.2,
+          "heave_rao_z_over_A": 1.15,
+          "pitch_rao_th_over_kA": 1.15
+        },
+        {
+          "lambda_over_Lpp": 1.5,
+          "heave_rao_z_over_A": 1.1,
+          "pitch_rao_th_over_kA": 1.15
+        }
+      ]
+    }
   }
 }

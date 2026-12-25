@@ -8,7 +8,8 @@
     "open_water_url": "https://t2015.nmri.go.jp/Instructions_JBC/instruction_JBC_files/Open_Water_Tests_for_JBC_NMRI.txt",
     "open_water_sha256": "75b445409e7a44e0ce1d1b53495b5afe2c02ff4ee0f12e8b16bb0772ad9b179d",
     "cad_igs_url": "https://t2015.nmri.go.jp/file/Geometry_IGES_files/jbc/JBC_IGES.zip",
-    "cad_baker_name": "jbc"
+    "cad_baker_name": "jbc",
+    "license": "Tokyo 2015 CFD Workshop public benchmark EFD data (NMRI); factual data tables with academic citation"
   },
   "model_particulars": {
     "scale_ratio": 40.0,

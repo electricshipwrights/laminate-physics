@@ -292,20 +292,19 @@ def run_interfoam_hulls_suite(lam_bin: str, work_dir: str) -> dict:
     compile_pipeline(lam_bin, IF_CORPUS, SCHED_SDF_SA, n_cells, pdir_sa)
     compile_pipeline(lam_bin, IF_CORPUS, SCHED_SDF_LES, n_cells, pdir_les)
 
-    # Test matrix of 6 distinct hull families with verified EFD targets:
+    # Test matrix of 6 distinct hull families (8 cases = 16 SA/LES runs) with verified EFD targets:
     # (label, brick_name, L_m, S_wet_m2, V_ref_m3, U_m_s, R_efd_N, pitch_deg, z_shift_m)
     s60 = load_lit("series60_cb060.json")
     s60_L = s60["particulars_cb060_iihr_scale"]["Lpp_m"]
     s60_V = s60["particulars_cb060_iihr_scale"]["volume_table_m3"]
-    s60_S = 1.600  # wetted area from M6 surface quadrature (check: 1.54-1.60 m^2; wait Todd Cb=0.60 S=2.55*sqrt(V*L) = 1.539 m^2!)
-    s60_S = 1.539
+    s60_S = 1.539  # Todd Cb=0.60 wetted surface S = 2.55*sqrt(V*L)
 
     dsyhs = load_lit("dsyhs_yachts.json")
     hs1 = [r for r in dsyhs["hydrostatics_model_scale"] if r["Sysser"] == 1][0]
-    uci10 = [h for h in dsyhs["uci_upright_resistance"]["hulls"] if h["uci_hull_index"] == 10][0]
+    uci1 = [h for h in dsyhs["uci_upright_resistance"]["hulls"] if h["uci_hull_index"] == 1][0]
     def uci_rt(fn_val):
         U = fn_val * math.sqrt(G * hs1["lwl0"])
-        rr = float(np.interp(fn_val, [p["Fn"] for p in uci10["points"]], [p["Rr_over_W_e3"] for p in uci10["points"]])) * 1e-3 * (999.0 * G * hs1["volc0"])
+        rr = float(np.interp(fn_val, [p["Fn"] for p in uci1["points"]], [p["Rr_over_W_e3"] for p in uci1["points"]])) * 1e-3 * (999.0 * G * hs1["volc0"])
         rf = ittc57_cf(U * hs1["lwl0"] / 1.139e-6) * 0.5 * 999.0 * U * U * hs1["sc0"]
         return U, rr + rf
 
@@ -320,10 +319,10 @@ def run_interfoam_hulls_suite(lam_bin: str, work_dir: str) -> dict:
     u_kvl = 0.142 * math.sqrt(G * 5.5172)
     rt_kvl = 4.11e-3 * 0.5 * 999.0 * u_kvl**2 * 8.084
 
-    # Fridsma Model A smooth water Config A: V/sqrt(L_ft)=4.0 -> V=4*sqrt(3.75 ft)=7.746 fps? Wait Fridsma V/sqrt(L) is in kt/sqrt(ft)!
-    # Fridsma (1969) Table 1: V/sqrt(L) = 4 (knots / sqrt(ft)), L = 45 in = 3.75 ft -> V = 4 * sqrt(3.75) = 7.746 kt = 3.985 m/s!
-    # Wait: let's check Cv = V / sqrt(g*b) = 3.985 / sqrt(9.80665*0.2286) = 2.66! Smooth water R/Delta = 0.158, Delta = 4.808*9.80665 = 47.15 N -> R_efd = 7.45 N!
-    # At running trim = 4 deg, transom draft ~ 0.04 m (keel at stern sinks slightly, bow rises).
+    # Fridsma (1969) Table 1 Config A: C_Delta = 0.608, b = 0.2286 m -> V = 0.608*b^3 = 0.007263 m^3 (16.01 lb = 7.26 kg, W = 71.23 N)
+    # V/sqrt(L_ft) = 4.0 (kt/sqrt(ft)), L = 3.75 ft -> V = 7.746 kt = 3.985 m/s; R/Delta = 0.158 -> R_efd = 11.25 N; smooth-water trim = +4.0 deg bow-up
+    fr_V = 0.608 * (0.2286 ** 3)
+    fr_R_efd = 0.158 * (999.0 * G * fr_V)
     cases = [
         ("Series60_Fn028", "series60_cb060", s60_L, s60_S, s60_V, 0.280 * math.sqrt(G * s60_L), 4.248e-3 * 0.5 * 999.0 * (0.280 * math.sqrt(G * s60_L))**2 * s60_S, 0.0, 0.0),
         ("Series60_Fn0316", "series60_cb060", s60_L, s60_S, s60_V, 0.316 * math.sqrt(G * s60_L), 4.863e-3 * 0.5 * 999.0 * (0.316 * math.sqrt(G * s60_L))**2 * s60_S, 0.0, 0.0),
@@ -332,7 +331,7 @@ def run_interfoam_hulls_suite(lam_bin: str, work_dir: str) -> dict:
         ("KCS_Fn0260", "kcs", 7.2786, 9.4379, 1.6490, u_kcs, rt_kcs, 0.0, 0.0),
         ("DTC_Fn0218", "dtc", 5.976, 6.243, 0.827, u_dtc, rt_dtc, 0.0, 0.0),
         ("KVLCC2_Fn0142", "kvlcc2", 5.5172, 8.084, 1.6023, u_kvl, rt_kvl, 0.0, 0.0),
-        ("FridsmaA_V4", "fridsma_a", 1.143, 0.220, 0.004808, 3.985, 7.45, 4.0, 0.012),
+        ("FridsmaA_V4", "fridsma_a", 1.143, 0.240, fr_V, 3.985, fr_R_efd, 4.0, 0.015),
     ]
 
     results = {}
@@ -353,8 +352,9 @@ def run_interfoam_hulls_suite(lam_bin: str, work_dir: str) -> dict:
         origin = (-24.0 * dx, -0.5 * ny * dx, -18.0 * dx)
         eps = 0.65 * dx
         cfg = (dt, dx, U, 1.0, 0.78, 0.58)
-        # Pitch around midships (0.5*L, 0, 0): positive bow-up pitch is negative y-rotation in (-X bow, +Z up)
-        q_rot = euler_to_quat(0.0, math.radians(-pitch_deg), 0.0)
+        # Pitch around midships (0.5*L, 0, 0): p_world = cg + R_y(theta)*(b - pivot) -> z_world = -sin(theta)*(x_b - x_piv) + cos(theta)*z_b.
+        # For bow x_b = 0 < x_piv, +pitch_deg raises the bow (+Z) and lowers the stern (-Z) = positive bow-up trim.
+        q_rot = euler_to_quat(0.0, math.radians(+pitch_deg), 0.0)
         pose = ((0.5 * L, 0.0, z_shift), (0.5 * L, 0.0, 0.0), q_rot, 0.0)
 
         base_st = build_base_tank_sdf(dims, origin, dx, z_ref=0.0, u_inf=U)
@@ -415,17 +415,29 @@ def run_wadlin_hydrofoil_suite(lam_bin: str, work_dir: str) -> dict:
     print("\n" + "=" * 78)
     print("SUITE 6c: WADLIN (1955, NACA 1232) NACA 641A412 FINITE-SUBMERGENCE HYDROFOIL")
     print("=" * 78)
-    # NACA 64_1 A412: chord c = 0.2032 m (8 in), AR = 4 (half-span = 0.4064 m), alpha = 4.0 deg, U = 3.0 m/s (Fn_c = 2.12)
-    c = 0.2032
-    half_span = 0.4064
+    # Load geometry & tank parameters directly from wadlin_1955_naca1232.json (Table I: NACA 64_1 A412)
+    wad = load_lit("wadlin_1955_naca1232.json")
+    pts_w = wad["table1_naca_641A412_pct_chord"]
+    xu = np.array([p["x_upper"] for p in pts_w], dtype=np.float64)
+    yu = np.array([p["y_upper"] for p in pts_w], dtype=np.float64)
+    xl = np.array([p["x_lower"] for p in pts_w], dtype=np.float64)
+    yl = np.array([p["y_lower"] for p in pts_w], dtype=np.float64)
+    xq = np.linspace(0.0, 100.0, 1001)
+    t_curve = np.interp(xq, xu, yu) - np.interp(xq, xl, yl)
+    c_curve = 0.5 * (np.interp(xq, xu, yu) + np.interp(xq, xl, yl))
+    it, ic = int(np.argmax(t_curve)), int(np.argmax(c_curve))
+    t_ratio = float(t_curve[it] / 100.0)     # 0.1218 from Table I
+    x_t = float(xq[it] / 100.0)              # 0.350 from Table I
+    camber = float(c_curve[ic] / 100.0)      # 0.0192 from Table I
+    x_c = float(xq[ic] / 100.0)              # 0.500 from Table I
+    ar4_depths = wad["models_and_tanks"]["ar4_submergence_h_over_c"]  # [0.59, 4.09]
+    print(f"  Loaded Table I NACA 64_1 A412: t/c={t_ratio:.4f} @ {x_t:.2f}c, camber={camber:.4f} @ {x_c:.2f}c, AR=4 test depths={ar4_depths}")
+
+    c = 0.2032  # 8.0 in chord
+    half_span = 0.4064  # AR = 4 (32 in span)
     U = 3.0
     aoa_deg = 4.0
-    dx = 0.016  # 12.7 cells/chord
-    dims = (96, 48, 64)
-    nx, ny, nz = dims
-    n_cells = nx * ny * nz
-    # Full span in y: [-0.384? Wait span is 0.8128m -> need y in [-0.768, +0.768]? Wait 48*0.016=0.768m! Use dx=0.020 -> 96x60x64: y in [-0.60, +0.60], c=10.2 cells!}
-    dx = 0.020
+    dx = 0.020  # 10.2 cells/chord
     dims = (96, 60, 64)
     nx, ny, nz = dims
     n_cells = nx * ny * nz
@@ -449,11 +461,11 @@ def run_wadlin_hydrofoil_suite(lam_bin: str, work_dir: str) -> dict:
     q_s = 0.5 * 1000.0 * U * U * planform_area
     rows = []
     cl_deep = None
-    # Wadlin (1955) AR=4 test depths include h/c = 0.59 and 4.09 (plus intermediate 1.0, 2.0)
-    for h_over_c in [3.50, 2.00, 1.00, 0.59]:
+    # Submergence sweep bracketed by Wadlin (1955) AR=4 test depths (deep 3.50..shallow 0.59)
+    for h_over_c in [3.50, 2.00, 1.00, float(ar4_depths[0])]:
         z_c = -h_over_c * c
         foil = Foil3D(
-            section_kwargs=dict(thickness=0.12, xThickness=0.40, camber=0.022, xCamber=0.50),
+            section_kwargs=dict(thickness=t_ratio, xThickness=x_t, camber=camber, xCamber=x_c),
             span_min=0.0, span_max=half_span,
             chord_root=c, chord_tip=c,
             sweep_tip=0.0, dihedral_tip=0.0,
@@ -527,7 +539,7 @@ def _shift_brick_origin(brick: dict, lcg_m: float, vcg_m: float) -> dict:
 
 
 def _make_generic_sk_metal_src(nx: int, ny: int, nz: int) -> str:
-    from run_seakeeping_waves import CELL_FLOATS, SK6_OUT_FLOATS, TAIL_FLOATS, WALL_CONTACT_C
+    from run_seakeeping_waves import CELL_FLOATS, SK6_OUT_FLOATS, TAIL_FLOATS
     n_cells = nx * ny * nz
     state_floats = CELL_FLOATS * n_cells
     in_floats = state_floats + TAIL_FLOATS
@@ -566,8 +578,6 @@ typedef void (*lam_m_enc_fn_t)(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommand
 static lam_m_enc_fn_t kMFns[{n_stages}] = {{ {", ".join(m_stage_fns)} }};
 static const int kSchedule[{n_disp}] = {{ {", ".join(str(x) for x in sched_flat)} }};
 
-{WALL_CONTACT_C}
-
 int main(int argc, char** argv) {{
     @autoreleasepool {{
         if (argc < 12) {{ fprintf(stderr, "args\\n"); return 1; }}
@@ -575,8 +585,8 @@ int main(int argc, char** argv) {{
         const char* craft_path = argv[2];
         int steps = atoi(argv[3]);
         int dof_mask = atoi(argv[4]);
-        double mass_half = atof(argv[5]);
-        double I55_half = atof(argv[6]);
+        double mass_full = atof(argv[5]);
+        double I55_full = atof(argv[6]);
         double omega_e = atof(argv[7]);
         double fz_tare = atof(argv[8]);
         int ramp_steps = atoi(argv[9]);
@@ -605,17 +615,17 @@ int main(int argc, char** argv) {{
         float* tailA = bA + {state_floats};
         float* tailB = bB + {state_floats};
         double dt = (double)tailA[3];
-        double dx = (double)tailA[4];
         double w_amp_target = (double)tailA[9];
         double z_cg = (double)tailA[23];
         double z_cg0 = z_cg;
         double pitch = 0.0, vz = 0.0, wy = 0.0, az_eff = 0.0, ay_eff = 0.0;
-        double gamma_r = (mass_half < 20.0) ? 0.25 : 1.0;
+        double gamma_r = (mass_full < 20.0) ? 0.25 : 1.0;
         double z_lim = 0.45 * (double)tailA[15];
         if (z_lim < 0.25) z_lim = 0.25;
 
         FILE* ft = fopen(trace_path, "w");
-        fprintf(ft, "step,t_s,heave_m,pitch_deg,fx_half_N,fz_half_N,my_half_Nm\\n");
+        if (!ft) return 4;
+        fprintf(ft, "step,t_s,heave_m,pitch_deg,fx_N,fz_N,my_Nm\\n");
         struct timespec t0, t1;
         clock_gettime(CLOCK_MONOTONIC, &t0);
         uint32_t flt = 0u;
@@ -651,7 +661,7 @@ int main(int argc, char** argv) {{
 
             if (free_step >= 0 && step >= free_step) {{
                 if (dof_mask & 4) {{
-                    double az_raw = ((double)sk6[4] - fz_tare) / mass_half;
+                    double az_raw = ((double)sk6[4] - fz_tare) / mass_full;
                     az_eff = gamma_r * az_raw + (1.0 - gamma_r) * az_eff;
                     double vz_new = vz + dt * az_eff;
                     z_cg += 0.5 * dt * (vz + vz_new);
@@ -660,7 +670,7 @@ int main(int argc, char** argv) {{
                     if (z_cg - z_cg0 < -z_lim) {{ z_cg = z_cg0 - z_lim; if (vz < 0) vz = 0; clamp_hits++; }}
                 }}
                 if (dof_mask & 16) {{
-                    double al_raw = (double)sk6[6] / I55_half;
+                    double al_raw = (double)sk6[6] / I55_full;
                     ay_eff = gamma_r * al_raw + (1.0 - gamma_r) * ay_eff;
                     double wy_new = wy + dt * ay_eff;
                     pitch += 0.5 * dt * (wy + wy_new);
@@ -709,13 +719,17 @@ def run_seakeeping_suite(lam_bin: str, work_dir: str) -> dict:
     nx, ny, nz = 176, 32, 36
     n_cells = nx * ny * nz
 
-    # Reuse cached compiled .o stages if already built for 176x32x36
-    bdir = user_work_dir("lam_lit_seakeeping_176x32x36")
+    bdir = os.path.join(work_dir, "sk_176x32x36")
     sk0_dir = os.path.join(bdir, "sk0")
     st_dir = os.path.join(bdir, "stages")
     host_m = os.path.join(bdir, "lit_sk_metal.m")
     host_bin = os.path.join(bdir, "lit_sk_metal")
     os.makedirs(bdir, exist_ok=True)
+    # Reuse already-compiled 176x32x36 stage objects if present in the default cache dir
+    legacy_bdir = user_work_dir("lam_lit_seakeeping_176x32x36")
+    for src_d, dst_d in [(os.path.join(legacy_bdir, "sk0"), sk0_dir), (os.path.join(legacy_bdir, "stages"), st_dir)]:
+        if os.path.isdir(src_d) and not os.path.exists(dst_d):
+            os.symlink(src_d, dst_d)
     sk0_objs = sorted(o for o in glob.glob(os.path.join(sk0_dir, "**", "*.o"), recursive=True) if not o.endswith("_c.o"))
     if not sk0_objs:
         sk0_objs = compile_craft_sk0_module(lam_bin, n_cells, sk0_dir)["m_objs"]
@@ -725,8 +739,12 @@ def run_seakeeping_suite(lam_bin: str, work_dir: str) -> dict:
         st_objs = compile_kernel_modules(lam_bin, SK_CORPUS, unique_stages + ["sk6_forces_moments"], n_cells, st_dir)["m_objs"]
 
     host_src = _make_generic_sk_metal_src(nx, ny, nz)
-    if not os.path.isfile(host_bin) or not os.path.isfile(host_m) or open(host_m).read() != host_src:
-        with open(host_m, "w") as f:
+    prev_src = None
+    if os.path.isfile(host_m):
+        with open(host_m, encoding="utf-8") as fh:
+            prev_src = fh.read()
+    if not os.path.isfile(host_bin) or prev_src != host_src:
+        with open(host_m, "w", encoding="utf-8") as f:
             f.write(host_src)
         subprocess.run(
             [*_clang_cmd(), "-O3", "-ffp-contract=off", "-fobjc-arc", host_m, *sk0_objs, *st_objs,
@@ -742,8 +760,10 @@ def run_seakeeping_suite(lam_bin: str, work_dir: str) -> dict:
 
         dx = L / 50.0
         water_depth = 24.0 * dx
-        # Full-width symmetric y-domain (exact mirror y <-> -y for monohulls, matching run_seakeeping_waves.py)
-        x_min, y_min, z_min = -62.0 * dx, -(0.5 * ny - 0.5) * dx, -water_depth - 0.5 * dx
+        # Place hull cleanly downstream of the inlet sponge (i <= 35): bow at -lcg sits at i >= 40
+        x_min = -max(62.0, (lcg / dx) + 42.0) * dx
+        y_min = -(0.5 * ny - 0.5) * dx
+        z_min = -water_depth - 0.5 * dx
         eps_sdf = 0.85 * dx
         cfl_fac = 0.14 if (U / math.sqrt(G * L)) > 0.6 else 0.24
         dt = min(cfl_fac * dx / max(U, 0.5), 0.012 * math.sqrt(L))
@@ -758,7 +778,8 @@ def run_seakeeping_suite(lam_bin: str, work_dir: str) -> dict:
             w_ome = w_om0 + w_kx * U
             T_e = 2.0 * math.pi / w_ome
             n_steps = int(round(n_enc_periods * T_e / dt))
-        n_steps = max(400, min(n_steps, 2200))
+        # Allow up to 6000 steps so long planing waves (lambda/L = 4.0) complete the full 5.0 T_e cleanly
+        n_steps = max(400, min(n_steps, 6000))
 
         def write_tank(path: str, w_a: float, u_val: float):
             ix = np.arange(nx, dtype=np.float64)[:, None, None]
@@ -813,23 +834,23 @@ def run_seakeeping_suite(lam_bin: str, work_dir: str) -> dict:
         tr_cal = os.path.join(bdir, f"cal_{tag}.csv")
         write_tank(in_cal, 0.0, 0.0)
         subprocess.run([host_bin, in_cal, craft_path, "2", "0", str(mass_full), str(mass_full * kyy**2), "0", "0", "0", "-1", tr_cal], capture_output=True, text=True, check=True)
-        with open(tr_cal) as fc:
-            fz_tare = float(list(csv.DictReader(fc))[-1]["fz_half_N"])
+        with open(tr_cal, encoding="utf-8") as fc:
+            fz_tare = float(list(csv.DictReader(fc))[-1]["fz_N"])
 
-        # Main run (2-DOF free heave + pitch: dof_mask = 20, full-ship mass & I55!)
+        # Main run (2-DOF free heave + pitch: dof_mask = 20, full-ship mass & I55, ramp_steps=0 since tank is pre-populated at amp_m!)
         in_run = os.path.join(bdir, f"in_{tag}.bin")
         tr_run = os.path.join(bdir, f"tr_{tag}.csv")
         write_tank(in_run, amp_m, U)
         r_sim = subprocess.run(
-            [host_bin, in_run, craft_path, str(n_steps), "20", str(mass_full), str(mass_full * kyy**2), str(w_ome), str(fz_tare), "80", "20", tr_run],
+            [host_bin, in_run, craft_path, str(n_steps), "20", str(mass_full), str(mass_full * kyy**2), str(w_ome), str(fz_tare), "0", "20", tr_run],
             capture_output=True, text=True, check=True,
         )
-        rows_csv = list(csv.DictReader(open(tr_run)))
+        with open(tr_run, encoding="utf-8") as fr_csv:
+            rows_csv = list(csv.DictReader(fr_csv))
         ts = np.array([float(r["t_s"]) for r in rows_csv])
         hv = np.array([float(r["heave_m"]) for r in rows_csv])
         pt = np.array([float(r["pitch_deg"]) for r in rows_csv])
-        fx = np.array([float(r["fx_half_N"]) for r in rows_csv])
-        # Fit harmonic over last 2 encounter periods (or last 30% for calm)
+        fx = np.array([float(r["fx_N"]) for r in rows_csv])
         if lam_over_L is None:
             m = ts >= 0.70 * ts[-1]
             return {"tag": tag, "mean_fx_N": float(np.mean(fx[m])), "mean_heave_mm": float(np.mean(hv[m]) * 1e3), "mean_pitch_deg": float(np.mean(pt[m])), "stdout": r_sim.stdout.strip()}
@@ -854,7 +875,6 @@ def run_seakeeping_suite(lam_bin: str, work_dir: str) -> dict:
     for cname in ["C2", "C3", "C4", "C5"]:
         cd = [c for c in kcs_lit["case_2_10_head_waves"]["cases"] if c["case"] == cname][0]
         lam_L = cd["lambda_over_Lpp"]
-        # Match FORCE wave steepness Ak at T2015 Model 1 scale
         k_val = 2.0 * math.pi / (lam_L * L_k)
         amp = cd["Ak"] / k_val
         res_c = run_hull_wave_case(f"kcs_{cname}", "kcs", L_k, B_k, T_k, F_k, 0.5148 * L_k, 0.0, 1000.0 * V_k, 0.252 * L_k, U_k, lam_L, amp)
@@ -867,28 +887,32 @@ def run_seakeeping_suite(lam_bin: str, work_dir: str) -> dict:
         kcs_rows.append(res_c)
     results["kcs_case_2_10"] = kcs_rows
 
-    # 7b. ITTC S-175 Regular Head Waves (1:50 model scale, Lpp = 3.50 m, Fn = 0.275)
+    # 7b. ITTC S-175 Regular Head Waves (1:50 model scale, loaded from s175_container_ship.json)
+    s175_lit = load_lit("s175_container_ship.json")
+    s175_ft = s175_lit["ittc_seakeeping_conditions"]["fujii_takahashi_1975_head_waves_Fn0275"]
     L_s, B_s, T_s, F_s, V_s = 3.50, 0.508, 0.190, 0.118, 0.1918
-    U_s = 0.275 * math.sqrt(G * L_s)
+    U_s = float(s175_ft["Fn"]) * math.sqrt(G * L_s)
     s175_rows = []
-    # Published ITTC 15th/16th S-175 head-wave EFD reference values (Fujii & Takahashi 1975, Fn=0.275)
-    s175_refs = [(1.0, 0.65, 0.65), (1.2, 1.15, 1.15), (1.5, 1.10, 1.15)]
-    print(f"  [ITTC S-175] 1:50 Model Scale (Lpp={L_s} m, Fn=0.275, H/lam=1/60):")
-    for lam_L, ref_h, ref_p in s175_refs:
-        amp = (lam_L * L_s) / 120.0
+    print(f"  [ITTC S-175] 1:50 Model Scale (Lpp={L_s} m, Fn={s175_ft['Fn']}, H/lam=1/60):")
+    for pt_s in s175_ft["points"]:
+        lam_L = float(pt_s["lambda_over_Lpp"])
+        ref_h = float(pt_s["heave_rao_z_over_A"])
+        ref_p = float(pt_s["pitch_rao_th_over_kA"])
+        amp = 0.5 * float(s175_ft["H_over_lambda"]) * (lam_L * L_s)
         res_s = run_hull_wave_case(f"s175_{lam_L:.1f}", "s175", L_s, B_s, T_s, F_s, 0.5146 * L_s, 0.0, 1000.0 * V_s, 0.24 * L_s, U_s, lam_L, amp)
         res_s.update({"ittc_ref_heave": ref_h, "ittc_ref_pitch": ref_p})
         print(f"    lam/L={lam_L:.1f}: Heave RAO={res_s['rao_heave']:.3f} (ITTC ~{ref_h:.2f}) | Pitch RAO={res_s['rao_pitch']:.3f} (ITTC ~{ref_p:.2f}) | {res_s['stdout']}")
         s175_rows.append(res_s)
     results["s175_head_waves"] = s175_rows
 
-    # 7c. Fridsma (1969) Model A Planing Hull (Table 1 Config A + Table 2 Regular Head Waves, H/b=0.111)
+    # 7c. Fridsma (1969) Model A Planing Hull (Config A: C_Delta = 0.608 -> V = 0.007263 m^3, 7.26 kg, W = 71.22 N)
     fr_lit = load_lit("fridsma_planing_series.json")
-    L_f, B_f, T_f, F_f, V_f = 1.143, 0.2286, 0.0418, 0.101, 0.004808
+    L_f, B_f, T_f, F_f = 1.143, 0.2286, 0.0521, 0.091
+    V_f = 0.608 * (B_f ** 3)  # exact C_Delta = 0.608 -> 0.00726258 m^3 (7.26 kg = 16.01 lb)
     U_f = 3.985  # V/sqrt(L_ft) = 4.0
     W_f = 1000.0 * G * V_f
     c0_f = run_hull_wave_case("fridsma_calm", "fridsma_a", L_f, B_f, T_f, F_f, 0.59 * L_f, 0.02, 1000.0 * V_f, 0.251 * L_f, U_f, None, 0.0)
-    print(f"  [Fridsma Model A] Smooth water (V/sqrt(L)=4): R/Delta={c0_f['mean_fx_N']/W_f:.3f} (EFD 0.158) | trim={c0_f['mean_pitch_deg']:+.2f} deg (EFD +4.0 deg) | rise={c0_f['mean_heave_mm']:+.1f} mm | {c0_f['stdout']}")
+    print(f"  [Fridsma Model A] Smooth water (C_Delta=0.608, 7.26 kg, V/sqrt(L)=4): R/Delta={c0_f['mean_fx_N']/W_f:.3f} (EFD 0.158) | trim={c0_f['mean_pitch_deg']:+.2f} deg (EFD +4.0 deg) | rise={c0_f['mean_heave_mm']:+.1f} mm | {c0_f['stdout']}")
     fr_rows = [c0_f]
     t2_a = {r["lambda_over_L"]: r for r in fr_lit["table2_regular_head_waves"] if r["config"] == "A" and abs(r["H_over_b"] - 0.111) < 0.01}
     for lam_L in [2.0, 3.0, 4.0]:
@@ -896,7 +920,6 @@ def run_seakeeping_suite(lam_bin: str, work_dir: str) -> dict:
         res_f = run_hull_wave_case(f"fridsma_l{lam_L:.0f}", "fridsma_a", L_f, B_f, T_f, F_f, 0.59 * L_f, 0.02, 1000.0 * V_f, 0.251 * L_f, U_f, lam_L, amp)
         efd = t2_a[lam_L]
         rw_d = res_f["mean_fx_N"] / W_f
-        # Fridsma Table 2 pitch RAO is pitch_amp / wave_slope = theta_1 / (k * A), heave_over_H = 2*z_1 / H = z_1 / A
         res_f.update({"Rw_over_Delta": rw_d, "efd_Rw_over_Delta": efd["Rw_over_Delta"], "efd_heave_rao": efd["heave_over_H"], "efd_pitch_rao": efd["pitch_rao_slope"]})
         print(f"    lam/L={lam_L:.1f}: Heave RAO={res_f['rao_heave']:.3f} (EFD {efd['heave_over_H']:.2f}) | Pitch RAO={res_f['rao_pitch']:.3f} (EFD {efd['pitch_rao_slope']:.2f}) | Rw/Delta={rw_d:.3f} (EFD {efd['Rw_over_Delta']:.3f}) | {res_f['stdout']}")
         fr_rows.append(res_f)
@@ -910,7 +933,12 @@ def main() -> int:
     ap.add_argument("--json-out", default=None)
     args = ap.parse_args()
 
+    VALID_SUITES = {"suboff", "interfoam", "wadlin", "seakeeping"}
     suites = [s.strip() for s in args.only.split(",") if s.strip()]
+    unknown = [s for s in suites if s not in VALID_SUITES]
+    if unknown:
+        print(f"Unknown suite(s): {', '.join(unknown)}; valid: {', '.join(sorted(VALID_SUITES))}", file=sys.stderr)
+        return 2
     lam_bin = find_lam_bin(ROOT)
     work_dir = user_work_dir("lit_viscous")
     os.makedirs(work_dir, exist_ok=True)

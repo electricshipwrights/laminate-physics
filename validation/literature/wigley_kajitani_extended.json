@@ -6,7 +6,8 @@
     "kajitani_pdf_sha256": "3be6aa01e7b63dd8536d5c7aadab7a6d919ed4f0c95dff4cd289d20d48b27f14",
     "zenodo_25274158_doi": "10.5281/zenodo.25274158",
     "zenodo_res_zip_sha256": "ea9b23a9404052892531b2650baab4425128f20947154ef20af8143e48977795",
-    "zenodo_osc_zip_sha256": "b3c5e2e40f3ab5e09a85eefb676734e6f703e309432e8a33e12b646759889925"
+    "zenodo_osc_zip_sha256": "b3c5e2e40f3ab5e09a85eefb676734e6f703e309432e8a33e12b646759889925",
+    "license": "US Gov Public Domain (DTIC ADP003037, Kajitani et al. 1983) & CC-BY-4.0 (Zenodo 25274158)"
   },
   "geometry_formula": "y = +/- (B/2) * (1 - (2x/L)^2) * (1 - (z/T)^2), with L/B = 10, B/T = 1.6, Cb = 4/9 = 0.4444, Cs = 0.661 (S = Cs*L*(2T+B)).",
   "geosim_models": [
