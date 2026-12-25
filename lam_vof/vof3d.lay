@@ -11,56 +11,83 @@ import stdlib.sdf_brick.*
 type VofCell = (Complex[F32], (Complex[F32], Vec3[F32]))
 type VofCfg = (Complex[F32], (Complex[F32], Complex[F32]))
 
-def axisPhi0(phi0: Vec3[F32], ax: I32): F32 = {
-  select(ax == 0, phi0.x, select(ax == 1, phi0.y, phi0.z))
-}
-
-def computeAxisEastFlux[N](
+def computeEastFluxes3[N](
   grid:    Buf[VofCell, N],
   gsqBuf:  Buf[F32, N],
   dims:    (I32, I32, I32),
-  delta:   (I32, I32, I32),
-  ax:      I32,
   dtDx:    F32,
   schemeA: Complex[F32],
   schemeB: Complex[F32],
-): View[Complex[F32], N] = {
-  val neg1 = (-delta._1, -delta._2, -delta._3)
-  val pos2 = (2 * delta._1, 2 * delta._2, 2 * delta._3)
+): (Buf[Complex[F32], N], Buf[Complex[F32], N], Buf[Complex[F32], N]) = {
   val alphas = grid.view.map { c => c._1.re }
-  val aLL = alphas.shift3d(dims, neg1, Halo.Periodic)
-  val aR = alphas.shift3d(dims, delta, Halo.Periodic)
-  val aRR = alphas.shift3d(dims, pos2, Halo.Periodic)
-  val gsqR = gsqBuf.view.shift3d(dims, delta, Halo.Periodic)
-  grid.view.zip(aLL).zip(aR).zip(aRR).zip(gsqBuf.view).zip(gsqR).map { (rest, gr) =>
-    val ((((cL, all), ar), arr), gl) = rest
-    val phiLam = dtDx * cL._1.im.cos * axisPhi0(cL._2._2, ax)
-    vofEastFluxes(all, cL._1.re, ar, arr, gl, gr, phiLam, schemeA, schemeB)
-  }
+  val gsqV = gsqBuf.view
+
+  val sx = alphas.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+    .zip(alphas.shift3d(dims, (1, 0, 0), Halo.Periodic))
+    .zip(alphas.shift3d(dims, (2, 0, 0), Halo.Periodic))
+    .zip(gsqV.shift3d(dims, (1, 0, 0), Halo.Periodic))
+  val sy = alphas.shift3d(dims, (0, -1, 0), Halo.Periodic)
+    .zip(alphas.shift3d(dims, (0, 1, 0), Halo.Periodic))
+    .zip(alphas.shift3d(dims, (0, 2, 0), Halo.Periodic))
+    .zip(gsqV.shift3d(dims, (0, 1, 0), Halo.Periodic))
+  val sz = alphas.shift3d(dims, (0, 0, -1), Halo.Periodic)
+    .zip(alphas.shift3d(dims, (0, 0, 1), Halo.Periodic))
+    .zip(alphas.shift3d(dims, (0, 0, 2), Halo.Periodic))
+    .zip(gsqV.shift3d(dims, (0, 0, 1), Halo.Periodic))
+
+  grid.view.zip(gsqV).zip(sx).zip(sy).zip(sz).map { (rest, zSt) =>
+    val (((cL, gl), xSt), ySt) = rest
+    val aL = cL._1.re
+    val scale = dtDx * cL._1.im.cos
+    val phi0 = cL._2._2
+    val (((xLL, xR), xRR), xGR) = xSt
+    val (((yLL, yR), yRR), yGR) = ySt
+    val (((zLL, zR), zRR), zGR) = zSt
+    val ex = vofEastFluxes(xLL, aL, xR, xRR, gl, xGR, scale * phi0.x, schemeA, schemeB)
+    val ey = vofEastFluxes(yLL, aL, yR, yRR, gl, yGR, scale * phi0.y, schemeA, schemeB)
+    val ez = vofEastFluxes(zLL, aL, zR, zRR, gl, zGR, scale * phi0.z, schemeA, schemeB)
+    (ex, ey, ez)
+  }.unzipToBuf
 }
 
-def computeAxisWestFlux[N](
+def computeEastLimitedFluxes3[N](
   grid:    Buf[VofCell, N],
   gsqBuf:  Buf[F32, N],
   dims:    (I32, I32, I32),
-  delta:   (I32, I32, I32),
-  ax:      I32,
   dtDx:    F32,
   schemeA: Complex[F32],
   schemeB: Complex[F32],
-): View[Complex[F32], N] = {
-  val neg1 = (-delta._1, -delta._2, -delta._3)
-  val neg2 = (-2 * delta._1, -2 * delta._2, -2 * delta._3)
+): (Buf[F32, N], Buf[F32, N], Buf[F32, N]) = {
   val alphas = grid.view.map { c => c._1.re }
-  val aLL = alphas.shift3d(dims, neg2, Halo.Periodic)
-  val cWest = grid.view.shift3d(dims, neg1, Halo.Periodic)
-  val aRR = alphas.shift3d(dims, delta, Halo.Periodic)
-  val gsqL = gsqBuf.view.shift3d(dims, neg1, Halo.Periodic)
-  grid.view.zip(aLL).zip(cWest).zip(aRR).zip(gsqL).zip(gsqBuf.view).map { (rest, gr) =>
-    val ((((cCenter, all), cw), arr), gl) = rest
-    val phiLam = dtDx * cCenter._1.im.cos * axisPhi0(cw._2._2, ax)
-    vofEastFluxes(all, cw._1.re, cCenter._1.re, arr, gl, gr, phiLam, schemeA, schemeB)
-  }
+  val gsqV = gsqBuf.view
+
+  val sx = alphas.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+    .zip(grid.view.shift3d(dims, (1, 0, 0), Halo.Periodic))
+    .zip(alphas.shift3d(dims, (2, 0, 0), Halo.Periodic))
+    .zip(gsqV.shift3d(dims, (1, 0, 0), Halo.Periodic))
+  val sy = alphas.shift3d(dims, (0, -1, 0), Halo.Periodic)
+    .zip(grid.view.shift3d(dims, (0, 1, 0), Halo.Periodic))
+    .zip(alphas.shift3d(dims, (0, 2, 0), Halo.Periodic))
+    .zip(gsqV.shift3d(dims, (0, 1, 0), Halo.Periodic))
+  val sz = alphas.shift3d(dims, (0, 0, -1), Halo.Periodic)
+    .zip(grid.view.shift3d(dims, (0, 0, 1), Halo.Periodic))
+    .zip(alphas.shift3d(dims, (0, 0, 2), Halo.Periodic))
+    .zip(gsqV.shift3d(dims, (0, 0, 1), Halo.Periodic))
+
+  grid.view.zip(gsqV).zip(sx).zip(sy).zip(sz).map { (rest, zSt) =>
+    val (((cL, gl), xSt), ySt) = rest
+    val aL = cL._1.re
+    val rL = cL._2._1
+    val scale = dtDx * cL._1.im.cos
+    val phi0 = cL._2._2
+    val (((xLL, cXR), xRR), xGR) = xSt
+    val (((yLL, cYR), yRR), yGR) = ySt
+    val (((zLL, cZR), zRR), zGR) = zSt
+    val ex = vofEastFluxes(xLL, aL, cXR._1.re, xRR, gl, xGR, scale * phi0.x, schemeA, schemeB)
+    val ey = vofEastFluxes(yLL, aL, cYR._1.re, yRR, gl, yGR, scale * phi0.y, schemeA, schemeB)
+    val ez = vofEastFluxes(zLL, aL, cZR._1.re, zRR, gl, zGR, scale * phi0.z, schemeA, schemeB)
+    (zalesakFlux(ex, rL, cXR._2._1), zalesakFlux(ey, rL, cYR._2._1), zalesakFlux(ez, rL, cZR._2._1))
+  }.unzipToBuf
 }
 
 kernel def vof1_mules_limiters[N](
@@ -74,14 +101,12 @@ kernel def vof1_mules_limiters[N](
   val alphas = grid.view.map { c => c._1.re }
   val gsqBuf = pullNbr6(alphas, dims).map { nbr6 => vofGsqCell(nbr6) }.toBuf
 
-  val ex = computeAxisEastFlux(grid, gsqBuf, dims, (1, 0, 0), 0, dtDx, schemeA, schemeB)
-  val wx = computeAxisWestFlux(grid, gsqBuf, dims, (1, 0, 0), 0, dtDx, schemeA, schemeB)
-  val ey = computeAxisEastFlux(grid, gsqBuf, dims, (0, 1, 0), 1, dtDx, schemeA, schemeB)
-  val wy = computeAxisWestFlux(grid, gsqBuf, dims, (0, 1, 0), 1, dtDx, schemeA, schemeB)
-  val ez = computeAxisEastFlux(grid, gsqBuf, dims, (0, 0, 1), 2, dtDx, schemeA, schemeB)
-  val wz = computeAxisWestFlux(grid, gsqBuf, dims, (0, 0, 1), 2, dtDx, schemeA, schemeB)
+  val (exB, eyB, ezB) = computeEastFluxes3(grid, gsqBuf, dims, dtDx, schemeA, schemeB)
+  val wx = exB.view.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val wy = eyB.view.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val wz = ezB.view.shift3d(dims, (0, 0, -1), Halo.Periodic)
 
-  val rLims = mulesLimitersFromEw(alphas, ex, wx, ey, wy, ez, wz)
+  val rLims = mulesLimitersFromEw(alphas, exB.view, wx, eyB.view, wy, ezB.view, wz)
   grid.view.zip(rLims).map { (c, rl) =>
     (c._1, (rl, c._2._2))
   }.toBuf
@@ -98,20 +123,17 @@ kernel def vof2_mules_advance[N](
   val schemeB = cfg._2._2
   val alphas = grid.view.map { c => c._1.re }
   val gsqBuf = pullNbr6(alphas, dims).map { nbr6 => vofGsqCell(nbr6) }.toBuf
-  val rView = grid.view.map { c => c._2._1 }
 
-  val ex = computeAxisEastFlux(grid, gsqBuf, dims, (1, 0, 0), 0, dtDx, schemeA, schemeB)
-  val wx = computeAxisWestFlux(grid, gsqBuf, dims, (1, 0, 0), 0, dtDx, schemeA, schemeB)
-  val ey = computeAxisEastFlux(grid, gsqBuf, dims, (0, 1, 0), 1, dtDx, schemeA, schemeB)
-  val wy = computeAxisWestFlux(grid, gsqBuf, dims, (0, 1, 0), 1, dtDx, schemeA, schemeB)
-  val ez = computeAxisEastFlux(grid, gsqBuf, dims, (0, 0, 1), 2, dtDx, schemeA, schemeB)
-  val wz = computeAxisWestFlux(grid, gsqBuf, dims, (0, 0, 1), 2, dtDx, schemeA, schemeB)
-
-  val divTot = mulesDivFromEw(rView, ex, wx, ey, wy, ez, wz, dims)
+  val (fxTot, fyTot, fzTot) = computeEastLimitedFluxes3(grid, gsqBuf, dims, dtDx, schemeA, schemeB)
+  val fxW = fxTot.view.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val fyW = fyTot.view.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val fzW = fzTot.view.shift3d(dims, (0, 0, -1), Halo.Periodic)
 
   val zeroF: F32 = 0.0
   val oneF: F32 = 1.0
-  grid.view.zip(divTot).map { (c, dtot) =>
+  grid.view.zip(fxTot.view.zip(fxW)).zip(fyTot.view.zip(fyW)).zip(fzTot.view.zip(fzW)).map { (rest, fz) =>
+    val ((c, fx), fy) = rest
+    val dtot = (fx._1 - fx._2) + (fy._1 - fy._2) + (fz._1 - fz._2)
     val aNext = (c._1.re - dtot).clamp(zeroF, oneF)
     (Complex(aNext, c._1.im + dTheta), c._2)
   }.toBuf

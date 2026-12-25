@@ -14,41 +14,74 @@ def vofEastFluxes(aLL, aL, aR, aRR, gsqL, gsqR, phiLam, schemeA, schemeB) = {
 
   val pos = phiLam >= 0.0
   val donor = select(pos, aL, aR)
-  val accep = select(pos, aR, aL)
-  val uprev = select(pos, aLL, aRR)
-
   val fUpw = phiLam * donor
-  val cfl = phiLam.abs.clamp(1e-6, 0.999)
 
-  val dUp = donor - uprev
-  val dDn = accep - donor
-  val daTot = accep - uprev
-  val daLr = aR - aL
+  val needVl = wVl != 0.0
+  val needWel = cWeller != 0.0
+  val needCic = wCicsam != 0.0
 
-  val g3d = daLr.abs.max((0.5 * (gsqL + gsqR) + 1e-12).sqrt)
-  val denomN = lerp(daLr.abs, g3d, iso3d) + 1e-4
-  val nDir = daLr / denomN
+  val aAnti = if (needVl || needWel || needCic) {
+    val accep = select(pos, aR, aL)
+    val uprev = select(pos, aLL, aRR)
+    val absPhi = phiLam.abs
+    val cfl = absPhi.clamp(1e-6, 0.999)
+    val omc = 1.0 - cfl
+    val dUp = donor - uprev
+    val dDn = accep - donor
+    val daLr = aR - aL
 
-  val prod = (dUp * dDn).posPart
-  val sgnDn = select(dDn >= 0.0, 1.0, -1.0)
-  val vl = sgnDn * (2.0 * prod) / (dUp.abs + dDn.abs + 1e-6)
-  val aVl = wVl * phiLam * (0.5 * (1.0 - cfl) * vl)
+    val nDir = if (needWel || needCic) {
+      val daAbs = daLr.abs
+      val denomN = if (iso3d != 0.0) {
+        val g3d = daAbs.max((0.5 * (gsqL + gsqR) + 1e-12).sqrt)
+        lerp(daAbs, g3d, iso3d) + 1e-4
+      } else {
+        daAbs + 1e-4
+      }
+      daLr / denomN
+    } else {
+      0.0
+    }
 
-  val aMid = 0.5 * (aL + aR)
-  val aComp = (aMid * (1.0 - aMid)).posPart
-  val aWel = cWeller * phiLam.abs * nDir * aComp
+    val aVl = if (needVl) {
+      val prod = (dUp * dDn).posPart
+      val sgnDn = select(dDn >= 0.0, 1.0, -1.0)
+      val vl = sgnDn * (2.0 * prod) / (dUp.abs + dDn.abs + 1e-6)
+      wVl * phiLam * (0.5 * omc * vl)
+    } else {
+      0.0
+    }
 
-  val mono = (dUp * dDn > 0.0) && (daTot.abs > 1e-6)
-  val safeTot = select(mono, daTot, 1.0)
-  val td = select(mono, dUp / safeTot, 0.0)
-  val tfCbc = (td / cfl).min(1.0)
-  val tfUq = ((8.0 * cfl * td + (1.0 - cfl) * (6.0 * td + 3.0)) * 0.125).min(tfCbc)
-  val gammaF = (1.5 * nDir.sq).min(1.0)
-  val tf = lerp(tfUq, tfCbc, gammaF)
-  val daCic = select(mono, (tf - td) * daTot, 0.0)
-  val aCic = wCicsam * phiLam * daCic
+    val aWel = if (needWel) {
+      val aMid = 0.5 * (aL + aR)
+      val aComp = (aMid * (1.0 - aMid)).posPart
+      cWeller * absPhi * nDir * aComp
+    } else {
+      0.0
+    }
 
-  Complex(fUpw, aVl + aWel + aCic)
+    val aCic = if (needCic) {
+      val c = absPhi.min(0.999)
+      val omcC = 1.0 - c
+      val sUp = select(dUp >= 0.0, 1.0, -1.0)
+      val sPh = select(pos, 1.0, -1.0)
+      val uV = sUp * dUp
+      val dV = (sUp * dDn).posPart
+      val chiC = (c * dV).min(omcC * uV)
+      val cuq = chiC.min(c * omcC * (uV + 3.0 * dV) * 0.125)
+      val gammaF = (1.5 * nDir.sq).min(1.0)
+      val mCic = lerp(cuq, chiC, gammaF)
+      select((uV + dV) > 1e-6, wCicsam * (sPh * sUp) * mCic, 0.0)
+    } else {
+      0.0
+    }
+
+    aVl + aWel + aCic
+  } else {
+    0.0
+  }
+
+  Complex(fUpw, aAnti)
 }
 
 def vofGsqCell(nbr6Alpha) = {
