@@ -62,10 +62,8 @@ case class WaveFieldCfg(
 )
 
 case class RayHit(
-  t:      F32,
-  tPrev:  F32,
-  phiHit: F32,
-  hit:    Bool,
+  t:   F32,
+  hit: Bool,
 )
 
 case class SdfHitSample(
@@ -145,7 +143,7 @@ kernel def render_two_level_sdf[P, S, C, DP, DC, W, N](
     val tStart = span.re
     val tEnd = span.im
     if (tEnd < tStart) {
-      RayHit(1e9, 1e9, 10.0, false)
+      RayHit(1e9, false)
     } else {
       val initSt = (tStart, (tStart, (0.0, (0.0, (0.0, (false, 0))))))
       val res = (0 until 148).foldLeft(initSt) { (st, step) =>
@@ -186,7 +184,7 @@ kernel def render_two_level_sdf[P, S, C, DP, DC, W, N](
           rmTraceOrBisectStep(st, tEval, phi, hFine, rcfg.tanHalfFov, rcfg.height, sceneScale, 1.30)
         }
       }
-      RayHit(res._1, res._2._1, res._2._2._2._2._1, res._2._2._2._2._2._1)
+      RayHit(res._1, res._2._2._2._2._2._1)
     }
   }.toBuf
 
@@ -689,7 +687,7 @@ kernel def render_sdf_craft[B, N](
     val tStart = span.re
     val tEnd = span.im
     if (tEnd < tStart) {
-      RayHit(1e9, 1e9, 10.0, false)
+      RayHit(1e9, false)
     } else {
       val initSt = (tStart, (tStart, (0.0, (0.0, (0.0, (false, 0))))))
       val res = (0 until 148).foldLeft(initSt) { (st, step) =>
@@ -740,7 +738,7 @@ kernel def render_sdf_craft[B, N](
           rmTraceOrBisectStep(st, tEval, phi, hBase, rcfg.tanHalfFov, rcfg.height, sceneScale, 1.30)
         }
       }
-      RayHit(res._1, res._2._1, res._2._2._2._2._1, res._2._2._2._2._2._1)
+      RayHit(res._1, res._2._2._2._2._2._1)
     }
   }.toBuf
 
@@ -1148,7 +1146,7 @@ kernel def render_two_level_craft[P, S, C, W, N](
     val tStart = span.re
     val tEnd = span.im
     if (tEnd < tStart) {
-      RayHit(1e9, 1e9, 10.0, false)
+      RayHit(1e9, false)
     } else {
       val initSt = (tStart, (tStart, (0.0, (0.0, (0.0, false)))))
       val res = (0 until 144).foldLeft(initSt) { (st, _) =>
@@ -1203,7 +1201,7 @@ kernel def render_two_level_craft[P, S, C, W, N](
           rmSphereTraceStep(t, tPrev, prevSafeR, prevStep, phi, hFine, rcfg.tanHalfFov, rcfg.height, sceneScale, 1.25)
         }
       }
-      RayHit(res._1, res._2._1, res._2._2._2._2._1, res._2._2._2._2._2)
+      RayHit(res._1, res._2._2._2._2._2)
     }
   }.toBuf
 

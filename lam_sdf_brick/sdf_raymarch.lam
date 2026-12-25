@@ -12,10 +12,6 @@ def v3Norm(v) = {
   v * inv
 }
 
-def quadBasis1DPhiSafe(uCoord, nAxis) = {
-  if (nAxis <= 2048) { quadBasis1DPhi11(uCoord, nAxis) } else { quadBasis1DPhi(uCoord, nAxis) }
-}
-
 def smoothstep01(x) = {
   val t = x.clamp01
   t.sq * (3.0 - 2.0 * t)

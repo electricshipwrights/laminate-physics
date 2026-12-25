@@ -154,8 +154,8 @@ kernel def sk0_sdf_hull[N](
 }
 
 // Value-only 1D C1 quadratic B-spline stencil accelerated by an integer node hint `hint in [0, maxIdx]`:
-// checks `hint`, `hint + 1`, `hint - 1` in O(1) via exact Sterbenz difference `d = uClamped - hint`
-// before falling back to `floorNonNegFast`. Returns 0-based `(iNode, weights)` (bit-identical to `quadBasis1DPhi`).
+// checks `hint`, `hint + 1`, `hint - 1` in O(1) before falling back to `floorNonNegFast`.
+// Returns 0-based `(iNode, weights)` agreeing with `quadBasis1DPhi` to ~1 ULP at half-integer ties.
 def sk0BrickHullBasis1DHint(
   uCoord: F32,
   nAxis:  I32,
@@ -168,9 +168,11 @@ def sk0BrickHullBasis1DHint(
   val (iNode, s) = if (d >= -0.5 && d < 0.5) {
     (hint, d)
   } else if (hint < maxIdx && d >= 0.5 && d < 1.5) {
-    (hint + 1, d - 1.0)
+    val iN = hint + 1
+    (iN, uClamped - iN)
   } else if (hint > 0 && d >= -1.5 && d < -0.5) {
-    (hint - 1, d + 1.0)
+    val iN = hint - 1
+    (iN, uClamped - iN)
   } else {
     val iRaw = floorNonNegFast(uClamped + 0.5, nAxis)
     val iN = select(iRaw > maxIdx, maxIdx, iRaw)
@@ -186,6 +188,8 @@ def sk0BrickHullBasis1DHint(
 // Uses hoisted body-frame steps & AABB bounds, node-hinted 1D B-spline lookup, peeled cell/face-center
 // early-out, and hierarchical 25-point quadrant/cross Lipschitz pruning with side-to-corner tightening
 // (`L_in = 1.05` inside AABB, `L_out = 1.45` outside).
+// Precondition: unfiltered (`prefilter = False`) unit-gradient SDF brick padded so `phi >= 0` on all
+// outer non-symmetry AABB faces (ensuring `|grad phi| <= (1 + sqrt(2))*sqrt(3)/4 < 1.05` inside).
 kernel def sk0_sdf_brick_hull[N, B](
   grid:      Buf[SkCell, N],
   brick:     Buf[F32, B],
