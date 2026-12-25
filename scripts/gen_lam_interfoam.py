@@ -1100,7 +1100,7 @@ def sdf_cell_vol_frac_py(chi):
 
 def sdf_is_act_phi_py(phi, bc, dx):
     if is_fluid_of(bc) > 0.5:
-        return 1.0 if phi > -0.45 * dx else 0.0
+        return 1.0 if phi > -0.65 * dx else 0.0
     return not_solid_of(bc)
 
 
@@ -1159,7 +1159,7 @@ def sdf_face_openings(phi_at, dx, bc=None):
             out.append(np.where(thin & uniform, 0.0, area / 25.0))
 
     raw_opx, opy, opz = out
-    act = (bc_arr > -0.5) & (phi > -0.45 * dx)
+    act = (bc_arr > -0.5) & (phi > -0.65 * dx)
     top_op = np.where(act & nbr(act, 1, 2), opz, 0.0)
     bot_op = nbr(top_op, -1, 2)
     is_lower = act & (top_op < 0.05) & (bot_op > 0.5)
@@ -1290,7 +1290,7 @@ def if_sdf_spalding_wall_py(c, xm, xp, ym, yp, zm, zp, dx, nu_mol):
     )
     d_area = (cx * abs(n_hat[0]) + cy * abs(n_hat[1]) + cz * abs(n_hat[2])) * (dx * dx) if phi > 0.0 else 0.0
 
-    if not (is_fluid_of(bc) > 0.5 and phi > -0.45 * dx and d_area > 0.0):
+    if not (is_fluid_of(bc) > 0.5 and phi > -0.65 * dx and d_area > 0.0):
         return 0.0, 0.0, 0.0, n_hat, [0.0, 0.0, 0.0]
 
     nbrs_out = [
@@ -1324,7 +1324,7 @@ def if_sdf_spalding_wall_py(c, xm, xp, ym, yp, zm, zp, dx, nu_mol):
 
 
 def if_sdf_apply_wall_bc_py(vel_pred, phi, bc, u_tau, d_area, t_hat, czm_vel, u_inf, dt, dx):
-    fl = is_fluid_of(bc) * (1.0 if phi > -0.45 * dx else 0.0)
+    fl = is_fluid_of(bc) * (1.0 if phi > -0.65 * dx else 0.0)
     atm = is_atm_of(bc)
     sp = sponge_of(bc)
     dv = dx * dx * dx
@@ -1491,7 +1491,7 @@ def oracle_if1b_sdf_cicsam_advance(grid, dims, cfg):
         a_adv = clamp_py(alpha - div_tot / sdf_cell_vol_frac_py(chi), 0.0, 1.0)
         a_inf = 1.0 if gz < 0.0 else 0.0
         a_wet_ext = (wa_nb / max(ws_nb, 1e-5)) if ws_nb > 1e-5 else a_inf
-        a_ext = a_wet_ext if phi <= -0.45 * dx else a_adv
+        a_ext = a_wet_ext if phi <= -0.65 * dx else a_adv
         sp = sponge_of(bc)
         a_sp = lerp_py(a_ext, a_inf, sp)
         a_new = clamp_py(a_sp, 0.0, 1.0) * is_fluid_of(bc)
@@ -1499,14 +1499,83 @@ def oracle_if1b_sdf_cicsam_advance(grid, dims, cfg):
     return out
 
 
+def sdf_quick_tvd_face_py(q_l, q_r, dup_pos, dup_neg, u_fn, dt_over_dx, w_quick):
+    dq = q_r - q_l
+    pos = u_fn >= 0.0
+    q_d = q_l if pos else q_r
+    d_dn = dq if pos else -dq
+    d_up = dup_pos if pos else dup_neg
+    w_f = 1.0 - min(0.5 * abs(u_fn) * dt_over_dx, 1.0)
+    s = 1.0 if d_up >= 0.0 else -1.0
+    a = s * d_up
+    b = max(0.0, s * d_dn)
+    q_tvd = q_d + w_f * s * min(a, b, 0.25 * (a + b))
+    q_quick_raw = q_d + w_f * (0.375 * d_dn + 0.125 * d_up)
+    q_lo = min(q_l, q_r) - 0.25 * abs(dq)
+    q_hi = max(q_l, q_r) + 0.25 * abs(dq)
+    q_quick = clamp_py(q_quick_raw, q_lo, q_hi)
+    return lerp_py(q_tvd, q_quick, w_quick)
+
+
+def if_sdf_mom_axes_py(c, cm1, cp1, cm2, cp2, rho_c, nu_mol, mu_c, dx, dt_over_dx, inv_dx, w_quick):
+    vel_c = [c[6], c[7], c[8]]
+    ns_c = not_solid_of(c[3]) * sdf_is_act_phi_py(c[4], c[3], dx)
+    adv_tot = [0.0, 0.0, 0.0]
+    vf_tot = [0.0, 0.0, 0.0]
+    for ax in range(3):
+        op_m1 = sdf_face_open_p_py(cm1[ax], c, dx, ax)
+        op_p1 = sdf_face_open_p_py(c, cp1[ax], dx, ax)
+        w_m1 = min(op_m1, 1.0)
+        w_p1 = min(op_p1, 1.0)
+        wall_m1 = 0.0 if op_m1 > 0.0 else ns_c * (1.0 - not_solid_of(cm1[ax][3]))
+        wall_p1 = 0.0 if op_p1 > 0.0 else ns_c * (1.0 - not_solid_of(cp1[ax][3]))
+        op_m2 = min(sdf_face_open_p_py(cm2[ax], cm1[ax], dx, ax), 1.0)
+        op_p2 = min(sdf_face_open_p_py(cp1[ax], cp2[ax], dx, ax), 1.0)
+        rho_m = rho_of(cm1[ax][0])
+        rho_p = rho_of(cp1[ax][0])
+        ufw = [(cm1[ax][6 + j] * rho_m + vel_c[j] * rho_c) / (rho_m + rho_c) for j in range(3)]
+        ufe = [(vel_c[j] * rho_c + cp1[ax][6 + j] * rho_p) / (rho_c + rho_p) for j in range(3)]
+        u_wn = ufw[ax] * op_m1
+        u_en = ufe[ax] * op_p1
+        mu_m = mu_of(cm1[ax][0]) + rho_m * cm1[ax][1]
+        mu_p = mu_of(cp1[ax][0]) + rho_p * cp1[ax][1]
+        muf_w = ((2.0 * mu_m * mu_c) / (mu_m + mu_c + 1e-12)) * op_m1
+        muf_e = ((2.0 * mu_c * mu_p) / (mu_c + mu_p + 1e-12)) * op_p1
+        wall_tau = spalding_axis_wall_stress_py(vel_c, ax, rho_c, nu_mol, dx, wall_p1 + wall_m1)
+        for j in range(3):
+            qm2, qm1, qc, qp1, qp2 = cm2[ax][6 + j], cm1[ax][6 + j], vel_c[j], cp1[ax][6 + j], cp2[ax][6 + j]
+            dq_w = qc - qm1
+            dq_e = qp1 - qc
+            if op_m1 > 0.0 and u_wn != 0.0:
+                dup_pos_w = (qm1 - qm2) if op_m2 > 0.0 else dq_w
+                dup_neg_w = (-dq_e) if w_p1 > 0.0 else (-dq_w)
+                qw = sdf_quick_tvd_face_py(qm1, qc, dup_pos_w, dup_neg_w, u_wn, dt_over_dx, w_quick)
+                adv_w = (qc - qw) * u_wn
+            else:
+                adv_w = 0.0
+            if op_p1 > 0.0 and u_en != 0.0:
+                dup_pos_e = dq_w if w_m1 > 0.0 else dq_e
+                dup_neg_e = (qp1 - qp2) if op_p2 > 0.0 else (-dq_e)
+                qe = sdf_quick_tvd_face_py(qc, qp1, dup_pos_e, dup_neg_e, u_en, dt_over_dx, w_quick)
+                adv_e = (qe - qc) * u_en
+            else:
+                adv_e = 0.0
+            adv_tot[j] += (adv_e + adv_w) * inv_dx
+            vf_tot[j] += ((qp1 - qc) * muf_e - (qc - qm1) * muf_w) * inv_dx - wall_tau[j]
+    return adv_tot, vf_tot
+
+
 def oracle_if2_sdf_mom_sa_predict(grid, dims, cfg):
     dt, dx, u_inf, _, _, _ = cfg
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
-    nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
-    nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
+    nbr_m1 = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    nbr_p1 = [shift3d_grid(grid, dims, d) for d in axes]
+    nbr_m2 = [shift3d_grid(grid, dims, (-2 * d[0], -2 * d[1], -2 * d[2])) for d in axes]
+    nbr_p2 = [shift3d_grid(grid, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
     inv_dx = 1.0 / dx
     inv_2dx = 0.5 / dx
     inv_dx2 = 1.0 / (dx * dx)
+    dt_over_dx = dt * inv_dx
 
     out = []
     for idx, c in enumerate(grid):
@@ -1517,24 +1586,26 @@ def oracle_if2_sdf_mom_sa_predict(grid, dims, cfg):
         nu_mol = mu_of(alpha) / rho_c
         vel_c = [u, v, w]
 
-        cm = [nbr_m[ax][idx] for ax in range(3)]
-        cp = [nbr_p[ax][idx] for ax in range(3)]
+        cm1 = [nbr_m1[ax][idx] for ax in range(3)]
+        cp1 = [nbr_p1[ax][idx] for ax in range(3)]
+        cm2 = [nbr_m2[ax][idx] for ax in range(3)]
+        cp2 = [nbr_p2[ax][idx] for ax in range(3)]
 
         da_sq = lap_nu = adv_nu = 0.0
         g_rows = []
         for ax in range(3):
-            op_m = min(sdf_face_open_p_py(cm[ax], c, dx, ax), 1.0)
-            op_p = min(sdf_face_open_p_py(c, cp[ax], dx, ax), 1.0)
-            a_m = lerp_py(alpha, cm[ax][0], op_m)
-            a_p = lerp_py(alpha, cp[ax][0], op_p)
+            op_m = min(sdf_face_open_p_py(cm1[ax], c, dx, ax), 1.0)
+            op_p = min(sdf_face_open_p_py(c, cp1[ax], dx, ax), 1.0)
+            a_m = lerp_py(alpha, cm1[ax][0], op_m)
+            a_p = lerp_py(alpha, cp1[ax][0], op_p)
             da_sq += ((a_p - a_m) * inv_2dx) ** 2
-            nu_m = lerp_py(nu_t, cm[ax][1], op_m)
-            nu_p = lerp_py(nu_t, cp[ax][1], op_p)
+            nu_m = lerp_py(nu_t, cm1[ax][1], op_m)
+            nu_p = lerp_py(nu_t, cp1[ax][1], op_p)
             lap_nu += (nu_p + nu_m - 2.0 * nu_t) * inv_dx2
             va = vel_c[ax]
             adv_nu += va * ((nu_t - nu_m) if va >= 0.0 else (nu_p - nu_t)) * inv_dx
-            v_m = [lerp_py(vel_c[j], cm[ax][6 + j], op_m) for j in range(3)]
-            v_p = [lerp_py(vel_c[j], cp[ax][6 + j], op_p) for j in range(3)]
+            v_m = [lerp_py(vel_c[j], cm1[ax][6 + j], op_m) for j in range(3)]
+            v_p = [lerp_py(vel_c[j], cp1[ax][6 + j], op_p) for j in range(3)]
             g_rows.append([(v_p[j] - v_m[j]) * inv_2dx for j in range(3)])
 
         sxx, syy, szz = g_rows[0][0], g_rows[1][1], g_rows[2][2]
@@ -1544,9 +1615,10 @@ def oracle_if2_sdf_mom_sa_predict(grid, dims, cfg):
         s2 = 2.0 * (sxx * sxx + syy * syy + szz * szz + 2.0 * (sxy * sxy + sxz * sxz + syz * syz))
         s_mag = math.sqrt(s2 + 1e-12)
         fs_damp = 1.0 / (1.0 + 0.5 * dx * dx * da_sq)
+        w_quick = 1.0 / (1.0 + 4.0 * dx * dx * da_sq)
 
         u_tau, nu_t_wall, d_area, _, t_hat = if_sdf_spalding_wall_py(
-            c, cm[0], cp[0], cm[1], cp[1], cm[2], cp[2],
+            c, cm1[0], cp1[0], cm1[1], cp1[1], cm1[2], cp1[2],
             dx, nu_mol,
         )
         nu_cap = max(0.0, 0.08 * (dx * dx) / dt - nu_mol)
@@ -1556,29 +1628,9 @@ def oracle_if2_sdf_mom_sa_predict(grid, dims, cfg):
         nu_new = clamp_py(nu_raw, sgs_floor, nu_cap) * fl * pore
 
         mu_c = mu_of(alpha) + rho_c * nu_new
-        ns_c = not_solid_of(bc) * sdf_is_act_phi_py(phi, bc, dx)
-        adv_tot = [0.0, 0.0, 0.0]
-        vf_tot = [0.0, 0.0, 0.0]
-        for ax in range(3):
-            op_m = sdf_face_open_p_py(cm[ax], c, dx, ax)
-            op_p = sdf_face_open_p_py(c, cp[ax], dx, ax)
-            wall_m = ns_c * (1.0 - not_solid_of(cm[ax][3]))
-            wall_p = ns_c * (1.0 - not_solid_of(cp[ax][3]))
-            q_m = [lerp_py(vel_c[j], cm[ax][6 + j], min(op_m, 1.0)) for j in range(3)]
-            q_p = [lerp_py(vel_c[j], cp[ax][6 + j], min(op_p, 1.0)) for j in range(3)]
-            va = vel_c[ax]
-            mu_m = mu_of(cm[ax][0]) + rho_of(cm[ax][0]) * cm[ax][1]
-            mu_p = mu_of(cp[ax][0]) + rho_of(cp[ax][0]) * cp[ax][1]
-            muf_p = ((2.0 * mu_c * mu_p) / (mu_c + mu_p + 1e-12)) * op_p
-            muf_m = ((2.0 * mu_c * mu_m) / (mu_c + mu_m + 1e-12)) * op_m
-            wall_tau = spalding_axis_wall_stress_py(vel_c, ax, rho_c, nu_mol, dx, wall_p + wall_m)
-            for j in range(3):
-                dq_upw = (vel_c[j] - q_m[j]) if va >= 0.0 else (q_p[j] - vel_c[j])
-                adv_tot[j] += dq_upw * (va * inv_dx)
-                vf_tot[j] += ((cp[ax][6 + j] - vel_c[j]) * muf_p - (vel_c[j] - cm[ax][6 + j]) * muf_m) * inv_dx - wall_tau[j]
-
+        adv_tot, vf_tot = if_sdf_mom_axes_py(c, cm1, cp1, cm2, cp2, rho_c, nu_mol, mu_c, dx, dt_over_dx, inv_dx, w_quick)
         q_pred = [vel_c[j] + (vf_tot[j] * (inv_dx / rho_c) - adv_tot[j]) * dt for j in range(3)]
-        vel_out = if_sdf_apply_wall_bc_py(q_pred, phi, bc, u_tau, d_area, t_hat, [cm[2][6], cm[2][7], cm[2][8]], u_inf, dt, dx)
+        vel_out = if_sdf_apply_wall_bc_py(q_pred, phi, bc, u_tau, d_area, t_hat, [cm1[2][6], cm1[2][7], cm1[2][8]], u_inf, dt, dx)
         out.append((alpha, nu_new, gz, bc, phi, chi, vel_out[0], vel_out[1], vel_out[2], p_rgh, p_prev, rhs, *c[12:15]))
     return out
 
@@ -1643,41 +1695,7 @@ def oracle_if2_sdf_mom_les_predict(grid, dims, cfg):
         nu_sgs = min(max(nu_vreman, nu_t_wall) * f_fs, nu_cap) * fl * pore
 
         mu_c = mu_of(alpha) + rho_c * nu_sgs
-        ns_c = not_solid_of(bc) * sdf_is_act_phi_py(phi, bc, dx)
-        adv_tot = [0.0, 0.0, 0.0]
-        vf_tot = [0.0, 0.0, 0.0]
-        for ax in range(3):
-            op_m1 = sdf_face_open_p_py(cm1[ax], c, dx, ax)
-            op_p1 = sdf_face_open_p_py(c, cp1[ax], dx, ax)
-            w_m1 = min(op_m1, 1.0)
-            w_p1 = min(op_p1, 1.0)
-            wall_m1 = ns_c * (1.0 - not_solid_of(cm1[ax][3]))
-            wall_p1 = ns_c * (1.0 - not_solid_of(cp1[ax][3]))
-            op_m2 = min(sdf_face_open_p_py(cm2[ax], cm1[ax], dx, ax), 1.0)
-            op_p2 = min(sdf_face_open_p_py(cp1[ax], cp2[ax], dx, ax), 1.0)
-            rho_m = rho_of(cm1[ax][0])
-            rho_p = rho_of(cp1[ax][0])
-            ufw = [(cm1[ax][6 + j] * rho_m + vel_c[j] * rho_c) / (rho_m + rho_c) for j in range(3)]
-            ufe = [(vel_c[j] * rho_c + cp1[ax][6 + j] * rho_p) / (rho_c + rho_p) for j in range(3)]
-            cw3 = min(1.0, (abs(ufw[0]) + abs(ufw[1]) + abs(ufw[2])) * dt_over_dx)
-            ce3 = min(1.0, (abs(ufe[0]) + abs(ufe[1]) + abs(ufe[2])) * dt_over_dx)
-            u_wn = ufw[ax] * op_m1
-            w_wf = (1.0 - cw3) * w_m1
-            mu_m = mu_of(cm1[ax][0]) + rho_m * cm1[ax][1]
-            muf_w = ((2.0 * mu_m * mu_c) / (mu_m + mu_c + 1e-12)) * op_m1
-            u_en = ufe[ax] * op_p1
-            w_ef = (1.0 - ce3) * w_p1
-            mu_p = mu_of(cp1[ax][0]) + rho_p * cp1[ax][1]
-            muf_e = ((2.0 * mu_c * mu_p) / (mu_c + mu_p + 1e-12)) * op_p1
-            wall_tau = spalding_axis_wall_stress_py(vel_c, ax, rho_c, nu_mol, dx, wall_p1 + wall_m1)
-
-            for j in range(3):
-                qm2, qm1, qc, qp1, qp2 = cm2[ax][6 + j], cm1[ax][6 + j], vel_c[j], cp1[ax][6 + j], cp2[ax][6 + j]
-                qw = tvd_lw_face_py(qm1, qc, (qm1 - qm2) * op_m2, (qc - qp1) * w_p1, u_wn, w_wf)
-                qe = tvd_lw_face_py(qc, qp1, (qc - qm1) * w_m1, (qp1 - qp2) * op_p2, u_en, w_ef)
-                adv_tot[j] += ((qe - qc) * u_en + (qc - qw) * u_wn) * inv_dx
-                vf_tot[j] += ((qp1 - qc) * muf_e - (qc - qm1) * muf_w) * inv_dx - wall_tau[j]
-
+        adv_tot, vf_tot = if_sdf_mom_axes_py(c, cm1, cp1, cm2, cp2, rho_c, nu_mol, mu_c, dx, dt_over_dx, inv_dx, f_fs)
         q_pred = [vel_c[j] + (vf_tot[j] * (inv_dx / rho_c) - adv_tot[j]) * dt for j in range(3)]
         vel_out = if_sdf_apply_wall_bc_py(q_pred, phi, bc, u_tau, d_area, t_hat, [cm1[2][6], cm1[2][7], cm1[2][8]], u_inf, dt, dx)
         out.append((alpha, nu_sgs, gz, bc, phi, chi, vel_out[0], vel_out[1], vel_out[2], p_rgh, p_prev, rhs, *c[12:15]))
@@ -1695,7 +1713,7 @@ def oracle_if3_sdf_prgh_rhs_init(grid, dims, cfg):
     for idx, c in enumerate(grid):
         rho_c = rho_of(c[0])
         gz, bc, phi = c[2], c[3], c[4]
-        fl = is_fluid_of(bc) * (1.0 if phi > -0.45 * dx else 0.0)
+        fl = is_fluid_of(bc) * (1.0 if phi > -0.65 * dx else 0.0)
         sp = sponge_of(bc)
         div_uf = 0.0
         for ax in range(3):
@@ -1739,9 +1757,110 @@ def oracle_if4_sdf_prgh_poisson(grid, dims, cfg):
             w_im += bp * cp[9] + bm * cm[9]
         p_star = (w_im - rhs) / (1e-9 + w_re)
         p_jac = lerp_py(p_rgh, p_star, omega_j)
-        active = fl * (1.0 - 0.5 * sp) * (1.0 if phi > -0.45 * dx else 0.0)
+        active = fl * (1.0 - 0.5 * sp) * (1.0 if phi > -0.65 * dx else 0.0)
         p_next = (p_jac + beta_hb * (p_jac - p_prev)) * active
         out.append((c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], p_next, p_rgh, rhs, *c[12:15]))
+    return out
+
+
+def oracle_if4_sdf_prgh_poisson_pcg(grid, dims, cfg):
+    """
+    64-bit direct linear-solve reference oracle for SDF cut-cell `if4_sdf_prgh_poisson_pcg`:
+    exact SPD variable-density cut-cell operator with Jacobi fixed-point sponge Robin penalty,
+    exclusion of isolated zero-open cells (`b_face_sum <= 1e-12`), and automatic reference pinning
+    on pure-Neumann closed tanks.
+    """
+    _, dx, _, _, omega_j, beta_hb = cfg
+    nx, ny, nz = dims
+    n = nx * ny * nz
+    omega_eff = max((1.0 + beta_hb) * omega_j, 0.1)
+    eps_reg = 1.0e-12
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
+
+    active = [0.0] * n
+    b_face_sum = [0.0] * n
+    diag_extra = [0.0] * n
+    total_ext = 0.0
+    face_b = [[(0.0, 0.0)] * 3 for _ in range(n)]
+
+    for idx, c in enumerate(grid):
+        rho_c = rho_of(c[0])
+        bc, phi = c[3], c[4]
+        b_sum = 0.0
+        for ax in range(3):
+            cm, cp = nbr_m[ax][idx], nbr_p[ax][idx]
+            op_m = sdf_face_open_p_py(cm, c, dx, ax)
+            op_p = sdf_face_open_p_py(c, cp, dx, ax)
+            bm = (2.0 / (rho_c + rho_of(cm[0]))) * op_m if op_m > 0.0 else 0.0
+            bp = (2.0 / (rho_c + rho_of(cp[0]))) * op_p if op_p > 0.0 else 0.0
+            face_b[idx][ax] = (bm, bp)
+            b_sum += bm + bp
+        b_face_sum[idx] = b_sum
+        ac = 1.0 if (is_fluid_of(bc) > 0.5 and phi > -0.65 * dx and b_sum > 1.0e-12) else 0.0
+        active[idx] = ac
+        if ac > 0.5:
+            w = 0.5 * sponge_of(bc)
+            diag_extra[idx] = (w / ((1.0 - w) * omega_eff)) * (b_sum + eps_reg)
+
+    for idx in range(n):
+        if active[idx] > 0.5:
+            ext_i = diag_extra[idx]
+            for ax in range(3):
+                bm, bp = face_b[idx][ax]
+                ix = idx // (ny * nz)
+                rem = idx % (ny * nz)
+                iy = rem // nz
+                iz = rem % nz
+                d = axes[ax]
+                jm = (((ix - d[0]) % nx) * ny + ((iy - d[1]) % ny)) * nz + ((iz - d[2]) % nz)
+                jp = (((ix + d[0]) % nx) * ny + ((iy + d[1]) % ny)) * nz + ((iz + d[2]) % nz)
+                ext_i += bm * (1.0 - active[jm]) + bp * (1.0 - active[jp])
+            total_ext += ext_i
+
+    is_closed = total_ext <= 1e-12
+    pin_idx = n
+    if is_closed:
+        max_b = max((b_face_sum[i] for i in range(n) if active[i] > 0.5), default=0.0)
+        thresh_b = 0.5 * max_b
+        for i in range(n):
+            if active[i] > 0.5 and b_face_sum[i] >= thresh_b and b_face_sum[i] > 0.0:
+                pin_idx = i
+                break
+    active_eff = [0.0 if (is_closed and i == pin_idx) else active[i] for i in range(n)]
+    n_act = max(sum(active), 1.0)
+    rhs_raw = [-grid[i][11] * active[i] for i in range(n)]
+    rhs_mean = sum(rhs_raw) / n_act
+
+    A = np.zeros((n, n), dtype=np.float64)
+    b = np.zeros(n, dtype=np.float64)
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                idx = (ix * ny + iy) * nz + iz
+                ae = active_eff[idx]
+                if ae < 0.5:
+                    A[idx, idx] = 1.0
+                    b[idx] = 0.0
+                    continue
+                A[idx, idx] = b_face_sum[idx] + eps_reg + diag_extra[idx]
+                for ax, d in enumerate(axes):
+                    bm, bp = face_b[idx][ax]
+                    jm = (((ix - d[0]) % nx) * ny + ((iy - d[1]) % ny)) * nz + ((iz - d[2]) % nz)
+                    jp = (((ix + d[0]) % nx) * ny + ((iy + d[1]) % ny)) * nz + ((iz + d[2]) % nz)
+                    if active_eff[jm] > 0.5 and bm > 0.0:
+                        A[idx, jm] -= bm
+                    if active_eff[jp] > 0.5 and bp > 0.0:
+                        A[idx, jp] -= bp
+                b[idx] = (rhs_raw[idx] - (rhs_mean if is_closed else 0.0)) * ae
+    p_sol = np.linalg.solve(A, b)
+    rel = float(np.linalg.norm(b - A @ p_sol) / max(np.linalg.norm(b), 1.0))
+    assert rel < 1e-12, f"if4_sdf_prgh_poisson_pcg oracle residual {rel}"
+    out = []
+    for idx, c in enumerate(grid):
+        p_next = float(p_sol[idx]) * active_eff[idx]
+        out.append((c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], p_next, c[9], c[11], *c[12:15]))
     return out
 
 
@@ -1760,7 +1879,7 @@ def oracle_if5_sdf_vel_correct(grid, dims, cfg):
         fl = is_fluid_of(bc)
         atm = is_atm_of(bc)
         sp = sponge_of(bc)
-        fl_act = fl * (1.0 if phi > -0.45 * dx else 0.0)
+        fl_act = fl * (1.0 if phi > -0.65 * dx else 0.0)
         czm = nbr_m[2][idx]
         v_new = []
         for ax in range(3):
@@ -1908,7 +2027,7 @@ def oracle_if5_sdf_vof_vel_step(grid, dims, cfg):
                 ws_nb += wm + wp
                 wa_nb += wm * am1[ax][idx] + wp * ap1[ax][idx]
             a_wet_ext = (wa_nb / max(ws_nb, 1e-5)) if ws_nb > 1e-5 else a_inf
-            a_ext = a_wet_ext if phi <= -0.45 * dx else a_adv
+            a_ext = a_wet_ext if phi <= -0.65 * dx else a_adv
             sp = sponge_of(bc)
             a_sp = lerp_py(a_ext, a_inf, sp)
             a_next.append(clamp_py(a_sp, 0.0, 1.0) * is_fluid_of(bc))
@@ -1919,7 +2038,7 @@ def oracle_if5_sdf_vof_vel_step(grid, dims, cfg):
     for c_old, c_vel, a_new in zip(grid, vel_cells, a_cur):
         a_old, nu_t, gz, bc, phi, chi = c_old[0], c_old[1], c_old[2], c_old[3], c_old[4], c_old[5]
         p_old, rhs = c_old[9], c_old[11]
-        fl_act = is_fluid_of(bc) * (1.0 if phi > -0.45 * dx else 0.0)
+        fl_act = is_fluid_of(bc) * (1.0 if phi > -0.65 * dx else 0.0)
         p_warm = (p_old + (rho_of(a_new) - rho_of(a_old)) * gz) * fl_act
         out.append((a_new, nu_t, gz, bc, phi, chi, c_vel[6], c_vel[7], c_vel[8], p_warm, p_old, rhs, *c_old[12:15]))
     return out
@@ -1936,7 +2055,7 @@ def oracle_if6_sdf_two_phase_forces(grid, dims, cfg):
     a_eff = []
     for idx, c in enumerate(grid):
         alpha, phi = c[0], c[4]
-        if phi > -0.45 * dx:
+        if phi > -0.65 * dx:
             a_eff.append(alpha)
         else:
             w_xy = a_xy = 0.0
@@ -1954,7 +2073,7 @@ def oracle_if6_sdf_two_phase_forces(grid, dims, cfg):
         alpha, _, gz, bc, phi, chi, u, v, w, p_rgh, _, _ = c[:12]
         fl = is_fluid_of(bc)
         ns_c = not_solid_of(bc)
-        fl_act = fl * (1.0 if phi > -0.45 * dx else 0.0)
+        fl_act = fl * (1.0 if phi > -0.65 * dx else 0.0)
         vol_frac = sdf_cell_vol_frac_py(chi)
         rho_c = rho_of(alpha)
         nu_mol = mu_of(alpha) / rho_c
@@ -1970,11 +2089,14 @@ def oracle_if6_sdf_two_phase_forces(grid, dims, cfg):
         op_tank_zp = ns_c * not_solid_of(cp[2][3])
         op_block_zp = op_tank_zp - op_zp
         # Tank-wall faces keep the part the craft leaves uncovered, so wall pressure is not counted as craft force.
+        # Cells with center >= 0.45*dx inside the body touching a tank wall (e.g. a body flush on the floor or lid,
+        # phi = -0.50*dx) are treated as fully in dry wall contact rather than half-open to water.
         wall_m = [1.0 - not_solid_of(n[3]) for n in cm]
         wall_p = [1.0 - not_solid_of(n[3]) for n in cp]
+        wall_wet = fl_act * (1.0 if phi > -0.45 * dx else 0.0)
         dop_x, dop_z = (
-            (sdf_face_open_p_py(cm[ax], c, dx, ax) + wall_m[ax] * cm[ax][12 + ax])
-            - (sdf_face_open_p_py(c, cp[ax], dx, ax) + wall_p[ax] * c[12 + ax])
+            (sdf_face_open_p_py(cm[ax], c, dx, ax) + wall_m[ax] * wall_wet * cm[ax][12 + ax])
+            - (sdf_face_open_p_py(c, cp[ax], dx, ax) + wall_p[ax] * wall_wet * c[12 + ax])
             for ax in (0, 2)
         )
 
@@ -1989,10 +2111,10 @@ def oracle_if6_sdf_two_phase_forces(grid, dims, cfg):
         g_eff = fl * (cp[2][2] - cm[2][2]) / (2.0 * dx)
         fz_buoy = fl * rho_eff_c * g_eff * chi * dv
         # No water pushes on craft area resting on the tank floor or lid, but fz_buoy assumes water all around.
-        # An inactive cell counts as fully covering the wall, as in fz_dyn; otherwise the force would depend on z_ref.
+        # An inactive or flush-wall interior cell counts as fully covering the wall, matching fz_dyn for exact z_ref invariance.
         gzf_zm = 0.5 * (gz + cm[2][2])
         fz_contact = fl * area * rho_eff_c * (
-            wall_m[2] * (1.0 - fl_act * cm[2][14]) * gzf_zm - wall_p[2] * (1.0 - fl_act * c[14]) * gzf_zp
+            wall_m[2] * (1.0 - wall_wet * cm[2][14]) * gzf_zm - wall_p[2] * (1.0 - wall_wet * c[14]) * gzf_zp
         )
 
         u_tau, _, d_area, _, t_hat = if_sdf_spalding_wall_py(
@@ -2304,6 +2426,30 @@ def generate_problems():
     s2_grid, s2_dims, s2_cfg = make_sdf_fixture_grid(404, towing=True)
     s2_cfg = (0.012, s2_cfg[1], s2_cfg[2], 0.65, s2_cfg[4], s2_cfg[5])
 
+    # SDF MG-PCG fixtures: closed tank (s1_rhs), wave-sponge towing tank (s2_rhs), and open-atmosphere + isolated zero-open cut-cell (s3_rhs)
+    s1_rhs = oracle_if3_sdf_prgh_rhs_init(s1_raw, s1_dims, s1_cfg)
+    s2_rhs = oracle_if3_sdf_prgh_rhs_init(s2_grid, s2_dims, s2_cfg)
+    s3_raw, s3_dims, s3_cfg = make_sdf_fixture_grid(606, towing=True)
+    s3_cfg = (0.012, s3_cfg[1], 0.0, 1.0, s3_cfg[4], s3_cfg[5])
+    # Seal all 6 faces of one interior fluid cell to test isolated zero-open cut-cell exclusion
+    s3_mod = [list(c) for c in s3_raw]
+    iso_ix, iso_iy, iso_iz = 2, 2, 1
+    snx, sny, snz = s3_dims
+    iso_idx = (iso_ix * sny + iso_iy) * snz + iso_iz
+    s3_mod[iso_idx][12:15] = [0.0, 0.0, 0.0]
+    s3_mod[((iso_ix - 1) * sny + iso_iy) * snz + iso_iz][12] = 0.0
+    s3_mod[(iso_ix * sny + (iso_iy - 1)) * snz + iso_iz][13] = 0.0
+    s3_mod[(iso_ix * sny + iso_iy) * snz + (iso_iz - 1)][14] = 0.0
+    s3_rhs = oracle_if3_sdf_prgh_rhs_init([tuple(c) for c in s3_mod], s3_dims, s3_cfg)
+
+    # Sanity check: converged SDF Jacobi (`if4_sdf_prgh_poisson`, 1e-9 denom reg) matches `if4_sdf_prgh_poisson_pcg` (1e-12 epsReg) on ALL cells!
+    s2_jac = s2_rhs
+    for _ in range(2500):
+        s2_jac = oracle_if4_sdf_prgh_poisson(s2_jac, s2_dims, s2_cfg)
+    s2_pcg = oracle_if4_sdf_prgh_poisson_pcg(s2_rhs, s2_dims, s2_cfg)
+    sp_sdf_diff = max(abs(a[9] - b[9]) for a, b in zip(s2_jac, s2_pcg)) / max(max(abs(c[9]) for c in s2_pcg), 1.0)
+    assert sp_sdf_diff < 2e-6, f"if4_sdf sponge Jacobi-vs-PCG fixed-point mismatch: {sp_sdf_diff:.3e}"
+
     s1_lim = oracle_if1a_sdf_cicsam_limiters(s1_grid, s1_dims, s1_cfg)
     s2_lim = oracle_if1a_sdf_cicsam_limiters(s2_grid, s2_dims, s2_cfg)
 
@@ -2418,6 +2564,15 @@ def generate_problems():
             "tol": 5e-6,
             "g3_budget": "F32 833:1 cut-cell density-weighted Jacobi Poisson division (~2e-6 rel vs 64-bit C99 oracle)",
             "tests": make_sdf_tc(oracle_if4_sdf_prgh_poisson),
+        },
+        {
+            "id": "if4_sdf_prgh_poisson_pcg",
+            "title": "SDF Cut-Cell Variable-Density (833:1) MG-Preconditioned Solver.pcg p_rgh Pressure Projection",
+            "effect": "( SdfGrid Dims Cfg -- SdfGrid )",
+            "description": "Solves the strictly SPD cut-cell variable-density p_rgh elliptic system (with exact fixed-point sponge penalty, zero-open cell exclusion, and automatic closed-tank reference pinning) to V1 residual <= 1e-6 via 4-level Exact-Galerkin geometric multigrid V-cycle preconditioned Solver.pcg.",
+            "tol": 2e-4,
+            "g3_budget": "F32 833:1 cut-cell air-water MG-PCG iterative solve to 5e-7 relative residual vs 64-bit direct LU oracle across closed-tank, sponge, and open-atmosphere/isolated-cell domains (kappa * 5e-7 solution error)",
+            "tests": make_sdf_tc(oracle_if4_sdf_prgh_poisson_pcg, grids=[(s1_rhs, s1_dims, s1_cfg), (s2_rhs, s2_dims, s2_cfg), (s3_rhs, s3_dims, s3_cfg)]),
         },
         {
             "id": "if5_sdf_vel_correct",

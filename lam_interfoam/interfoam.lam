@@ -628,7 +628,7 @@ def ifSdfGsqAxis(aC, cm, cp, opM, opP) = {
 }
 
 def ifSdfGsqCell(c, nbr6, dx) = {
-  val negCut = -0.45 * dx
+  val negCut = -0.65 * dx
   if (c._1._1._2.im <= -0.5 || c._1._2.re <= negCut) {
     0.0
   } else {
@@ -645,7 +645,7 @@ def ifSdfGsqCell(c, nbr6, dx) = {
 
 def ifSdfCicsamEastFlux(cLL, gsqL, cL, cR, gsqR, cRR, ax, cfg) = {
   val dx = cfg._1.im
-  val negCut = -0.45 * dx
+  val negCut = -0.65 * dx
   val op = sdfOpen(cL, ax)
   if (cL._1._1._2.im <= -0.5 || cL._1._2.re <= negCut || cR._1._1._2.im <= -0.5 || cR._1._2.re <= negCut || op <= 0.0) {
     Complex(0.0, 0.0)
@@ -673,7 +673,7 @@ def ifSdfCicsamEastFlux(cLL, gsqL, cL, cR, gsqR, cRR, ax, cfg) = {
 
 def ifSdfEastOpenAndPhi(cL, cR, ax, cfg) = {
   val dx = cfg._1.im
-  val negCut = -0.45 * dx
+  val negCut = -0.65 * dx
   val op = sdfOpen(cL, ax)
   if (cL._1._1._2.im <= -0.5 || cL._1._2.re <= negCut || cR._1._1._2.im <= -0.5 || cR._1._2.re <= negCut || op <= 0.0) {
     Complex(0.0, 0.0)
@@ -701,7 +701,7 @@ def if1bSdfWetPairAlpha(am, ap, cm, cp, negCut) = {
 }
 
 // Single cut-cell VOF sub-step alpha update dividing face flux divergence by fluid volume fraction
-// `sdfCellVolFrac(chi) = max(1 - chi, 0.10)` so active cut cells (`phi > -0.45 * dx`) conserve
+// `sdfCellVolFrac(chi) = max(1 - chi, 0.10)` so active cut cells (`phi > -0.65 * dx`) conserve
 // discrete water volume `sum alpha * volFrac * dx^3` identically and advance interfaces cleanly.
 def if1bSdfAlphaSubstep(aCur, aNbr6, c, nbr6, divTot, dx) = {
   val bc = c._1._1._2.im
@@ -710,7 +710,7 @@ def if1bSdfAlphaSubstep(aCur, aNbr6, c, nbr6, divTot, dx) = {
   } else {
     val gz = c._1._1._2.re
     val phi = c._1._2.re
-    val negCut = -0.45 * dx
+    val negCut = -0.65 * dx
     if (phi > negCut) {
       val chi = c._1._2.im
       val dAlpha = if (chi == 0.0) divTot else divTot / sdfCellVolFrac(chi)
@@ -730,7 +730,7 @@ def if1bSdfAlphaSubstep(aCur, aNbr6, c, nbr6, divTot, dx) = {
         if1bSdfWetPairAlpha(aym, ayp, ym, yp, negCut) +
         if1bSdfWetPairAlpha(azm, azp, zm, zp, negCut)
       )
-      // Extrapolate alpha into inactive solid cells (phi <= -0.45 * dx) strictly from open fluid neighbors,
+      // Extrapolate alpha into inactive solid cells (phi <= -0.65 * dx) strictly from open fluid neighbors,
       // falling back to hydrostatic reference `aInf` deep inside solid cores (zero air leakage down struts).
       val aExt = select(wetNb.re > 1e-5, wetNb.im / wetNb.re.max(1e-5), aInf)
       val aSp = if (bc > 0.0) lerp(aExt, aInf, bc) else aExt
@@ -831,7 +831,7 @@ def ifSdfSpaldingSolve(c, nbr6, nHat, dArea, dx, nuMol) = {
 }
 
 // Evaluates shared Spalding (1961) wall law on exterior wall-adjacent fluid cells (`fl > 0.5 && phi > 0.0 && dArea > 0`);
-// active cut cells with `-0.45 * dx < phi <= 0.0` intentionally return `dArea = 0` in `ifSdfWallNormalArea` so wall
+// active cut cells with `-0.65 * dx < phi <= 0.0` intentionally return `dArea = 0` in `ifSdfWallNormalArea` so wall
 // area is counted once on the adjacent `phi > 0` fluid layer without double-counting, and interior/solid-core cells
 // skip the Newton solve completely. Returns `((uTau, nuTWall), (dArea, (nHat, tHat)))`.
 def ifSdfSpaldingWall(c, nbr6, dx, nuMol) = {
@@ -848,7 +848,7 @@ def ifSdfSpaldingWall(c, nbr6, dx, nuMol) = {
   }
 }
 
-// Momentum-consistent explicit Spalding wall-shear sink on active fluid cells (`phi > -0.45 * dx`) using
+// Momentum-consistent explicit Spalding wall-shear sink on active fluid cells (`phi > -0.65 * dx`) using
 // uniform cell volume `dv = dx^3` (exact Newton's 3rd law counterpart to `if6SdfForceCell`:
 // `F_craft_shear = +rho * uTau^2 * dArea * tHat == -dP_fluid / dt`).
 def ifSdfApplyWallAndBcActive(velPred, bc, uTau, dArea, tHat, uInf, dt, dx) = {
@@ -859,6 +859,42 @@ def ifSdfApplyWallAndBcActive(velPred, bc, uTau, dArea, tHat, uInf, dt, dx) = {
     velPred
   }
   if (bc > 0.0) velDamped.lerpTo(Vec3(uInf, 0.0, 0.0), bc) else velDamped
+}
+
+// Free-surface-blended bounded 3rd-order QUICK/LUST + 2nd-order TVD-MC face reconstruction for SDF
+// cut-cell momentum advection (shared by both SA and LES predictors):
+//   - In single-phase water (`wQuick = fFs -> 1.0`), uses Lax-Wendroff-stabilized bounded QUICK/LUST
+//     (`0.375 * dDn + 0.125 * dUp`, clamped within `25%` of `|dq|` around `[min(qL, qR), max(qL, qR)]`)
+//     so smooth leading-edge velocity peaks are never clipped back to 1st-order upwind.
+//   - Across sharp 833:1 air-water interfaces (`wQuick = fFs -> 0.0`), smoothly blends to monotone
+//     2nd-order Monotonized-Central (MC) TVD for bounded free-surface transport.
+def sdfQuickTvdFaceScalar(qL, qR, dq, dupPos, dupNeg, pos, wF, wQuick) = {
+  val qD = select(pos, qL, qR)
+  val dDn = select(pos, dq, -dq)
+  val dUp = select(pos, dupPos, dupNeg)
+  val s = select(dUp >= 0.0, 1.0, -1.0)
+  val a = s * dUp
+  val b = (s * dDn).posPart
+  val qTvd = qD + wF * s * (a.min(b).min(0.25 * (a + b)))
+  val qQuickRaw = qD + wF * (0.375 * dDn + 0.125 * dUp)
+  val qLo = qL.min(qR) - 0.25 * dq.abs
+  val qHi = qL.max(qR) + 0.25 * dq.abs
+  val qQuick = qQuickRaw.clamp(qLo, qHi)
+  lerp(qTvd, qQuick, wQuick)
+}
+
+def sdfQuickTvdFaceVec3(qL, qR, dq, dupPos, dupNeg, uFn, wF, wQuick) = {
+  val pos = uFn >= 0.0
+  Vec3(
+    sdfQuickTvdFaceScalar(qL.x, qR.x, dq.x, dupPos.x, dupNeg.x, pos, wF, wQuick),
+    sdfQuickTvdFaceScalar(qL.y, qR.y, dq.y, dupPos.y, dupNeg.y, pos, wF, wQuick),
+    sdfQuickTvdFaceScalar(qL.z, qR.z, dq.z, dupPos.z, dupNeg.z, pos, wF, wQuick),
+  )
+}
+
+def ifSdfAdvFace(qL, qR, dq, dupPos, dupNeg, uFn, dtOverDx, wQuick) = {
+  val c1 = (0.5 * uFn.abs * dtOverDx).min(1.0)
+  sdfQuickTvdFaceVec3(qL, qR, dq, dupPos, dupNeg, uFn, 1.0 - c1, wQuick)
 }
 
 def ifSdfSaAxisStat(alpha, nuT, velC, cm, cp, opM, opP, va, invDx, inv2Dx, invDx2) = {
@@ -878,44 +914,90 @@ def ifSdfSaAxisStat(alpha, nuT, velC, cm, cp, opM, opP, va, invDx, inv2Dx, invDx
   val vM = velC.lerpTo(cm._2._1, wM)
   val vP = velC.lerpTo(cp._2._1, wP)
   val gVec = (vP - vM) * inv2Dx
-  val advQ = v3Select(va >= 0.0, velC - vM, vP - velC) * vaInvDx
-  ((Vec3(daSq, lapNu, advNu), gVec), advQ)
+  (Vec3(daSq, lapNu, advNu), gVec)
 }
 
-def ifSdfSaAxisVisc(velC, cm, cp, opM, opP, ax, rhoC, nuMol, muC, dx, invDx) = {
+def ifSdfLesGradAxis(alpha, velC, cm1, cp1, opM1, opP1, inv2Dx) = {
+  val wM = opM1.min(1.0)
+  val wP = opP1.min(1.0)
+  val aM = lerp(alpha, cm1._1._1._1.re, wM)
+  val aP = lerp(alpha, cp1._1._1._1.re, wP)
+  val daSq = ((aP - aM) * inv2Dx).sq
+  val vM = velC.lerpTo(cm1._2._1, wM)
+  val vP = velC.lerpTo(cp1._2._1, wP)
+  (daSq, (vP - vM) * inv2Dx)
+}
+
+def ifSdfLesMomAxis(velC, cm2, cm1, cp1, cp2, opM1, opP1, ax, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick) = {
   val zeroV3 = Vec3(0.0, 0.0, 0.0)
-  val fp = if (opP > 0.0) {
-    val aP = cp._1._1._1.re
-    val muP = muOf(aP) + rhoOf(aP) * cp._1._1._1.im
-    (cp._2._1 - velC) * (harmMean(muC, muP) * opP * invDx)
+  val qM1 = cm1._2._1
+  val qP1 = cp1._2._1
+  val dqW = velC - qM1
+  val dqE = qP1 - velC
+  val wM1 = opM1.min(1.0)
+  val wP1 = opP1.min(1.0)
+
+  val (advW, viscW) = if (opM1 > 0.0) {
+    val aM = cm1._1._1._1.re
+    val rhoM = rhoOf(aM)
+    val ufw = (qM1 * rhoM + velC * rhoC) * (1.0 / (rhoM + rhoC))
+    val uWn = axisComp(ufw, ax) * opM1
+    val adv = if (uWn != 0.0) {
+      val opM2 = (sdfActP(cm2, negCut) * sdfOpen(cm2, ax)).min(1.0)
+      val dupPosW = v3Select(opM2 > 0.0, qM1 - cm2._2._1, dqW)
+      val dupNegW = v3Select(wP1 > 0.0, -dqE, -dqW)
+      val qw = ifSdfAdvFace(qM1, velC, dqW, dupPosW, dupNegW, uWn, dtOverDx, wQuick)
+      (velC - qw) * uWn
+    } else {
+      zeroV3
+    }
+    val muM = muOf(aM) + rhoM * cm1._1._1._1.im
+    (adv, dqW * (harmMean(muM, muC) * opM1))
   } else {
-    zeroV3
+    (zeroV3, zeroV3)
   }
-  val fm = if (opM > 0.0) {
-    val aM = cm._1._1._1.re
-    val muM = muOf(aM) + rhoOf(aM) * cm._1._1._1.im
-    (velC - cm._2._1) * (harmMean(muC, muM) * opM * invDx)
+
+  val (advE, viscE) = if (opP1 > 0.0) {
+    val aP = cp1._1._1._1.re
+    val rhoP = rhoOf(aP)
+    val ufe = (velC * rhoC + qP1 * rhoP) * (1.0 / (rhoC + rhoP))
+    val uEn = axisComp(ufe, ax) * opP1
+    val adv = if (uEn != 0.0) {
+      val opP2 = (sdfActP(cp2, negCut) * sdfOpen(cp1, ax)).min(1.0)
+      val dupPosE = v3Select(wM1 > 0.0, dqW, dqE)
+      val dupNegE = v3Select(opP2 > 0.0, qP1 - cp2._2._1, -dqE)
+      val qe = ifSdfAdvFace(velC, qP1, dqE, dupPosE, dupNegE, uEn, dtOverDx, wQuick)
+      (qe - velC) * uEn
+    } else {
+      zeroV3
+    }
+    val muP = muOf(aP) + rhoP * cp1._1._1._1.im
+    (adv, dqE * (harmMean(muC, muP) * opP1))
   } else {
-    zeroV3
+    (zeroV3, zeroV3)
   }
-  if (opP <= 0.0 || opM <= 0.0) {
-    val wallM = if (opM > 0.0) 0.0 else 1.0 - notSolidOf(cm._1._1._2.im)
-    val wallP = if (opP > 0.0) 0.0 else 1.0 - notSolidOf(cp._1._1._2.im)
-    fp - fm - spaldingAxisWallStress(velC, ax, rhoC, nuMol, dx, wallP + wallM)
+
+  val advQ = (advE + advW) * invDx
+  val viscDiff = (viscE - viscW) * invDx
+  val viscF = if (opP1 <= 0.0 || opM1 <= 0.0) {
+    val wallM1 = if (opM1 > 0.0) 0.0 else 1.0 - notSolidOf(cm1._1._1._2.im)
+    val wallP1 = if (opP1 > 0.0) 0.0 else 1.0 - notSolidOf(cp1._1._1._2.im)
+    viscDiff - spaldingAxisWallStress(velC, ax, rhoC, nuMol, dx, wallP1 + wallM1)
   } else {
-    fp - fm
+    viscDiff
   }
+  (advQ, viscF)
 }
 
-def if2SdfMomSaCell(c, nbr6, cfg) = {
+def if2SdfMomSaCell(c, nbr6_1, nbr6_2, cfg) = {
   val bc = c._1._1._2.im
   if (bc <= -0.5) {
-    val velOut = if (bc < -1.75) nbr6._2._2._1._2._1 else Vec3(0.0, 0.0, 0.0)
+    val velOut = if (bc < -1.75) nbr6_1._2._2._1._2._1 else Vec3(0.0, 0.0, 0.0)
     (((Complex(c._1._1._1.re, 0.0), c._1._1._2), c._1._2), (velOut, c._2._2))
   } else {
     val dt = cfg._1.re
     val dx = cfg._1.im
-    val negCut = -0.45 * dx
+    val negCut = -0.65 * dx
     val phi = c._1._2.re
     val chi = c._1._2.im
     val alpha = c._1._1._1.re
@@ -941,6 +1023,7 @@ def if2SdfMomSaCell(c, nbr6, cfg) = {
     } else {
       val uInf = cfg._2._1.re
       val inv2Dx = 0.5 * invDx
+      val dtOverDx = dt * invDx
       val velC = c._2._1
       val pore = (1.0 - chi).clamp(0.0, 1.0)
       val rhoC = rhoOf(alpha)
@@ -950,32 +1033,34 @@ def if2SdfMomSaCell(c, nbr6, cfg) = {
       val nuCap = (0.08 * dx2 / dt - nuMol).posPart
 
       val openC = c._2._2._2
-      val ((xm, xp), ((ym, yp), (zm, zp))) = nbr6
-      val opXm = sdfActP(xm, negCut) * xm._2._2._2.x
-      val opXp = sdfActP(xp, negCut) * openC.x
-      val opYm = sdfActP(ym, negCut) * ym._2._2._2.y
-      val opYp = sdfActP(yp, negCut) * openC.y
-      val opZm = sdfActP(zm, negCut) * zm._2._2._2.z
-      val opZp = sdfActP(zp, negCut) * openC.z
+      val ((xm1, xp1), ((ym1, yp1), (zm1, zp1))) = nbr6_1
+      val ((xm2, xp2), ((ym2, yp2), (zm2, zp2))) = nbr6_2
+      val opXm1 = sdfActP(xm1, negCut) * xm1._2._2._2.x
+      val opXp1 = sdfActP(xp1, negCut) * openC.x
+      val opYm1 = sdfActP(ym1, negCut) * ym1._2._2._2.y
+      val opYp1 = sdfActP(yp1, negCut) * openC.y
+      val opZm1 = sdfActP(zm1, negCut) * zm1._2._2._2.z
+      val opZp1 = sdfActP(zp1, negCut) * openC.z
 
-      val ((st0, g0), adv0) = ifSdfSaAxisStat(alpha, nuT, velC, xm, xp, opXm, opXp, velC.x, invDx, inv2Dx, invDx2)
-      val ((st1, g1), adv1) = ifSdfSaAxisStat(alpha, nuT, velC, ym, yp, opYm, opYp, velC.y, invDx, inv2Dx, invDx2)
-      val ((st2, g2), adv2) = ifSdfSaAxisStat(alpha, nuT, velC, zm, zp, opZm, opZp, velC.z, invDx, inv2Dx, invDx2)
+      val (st0, g0) = ifSdfSaAxisStat(alpha, nuT, velC, xm1, xp1, opXm1, opXp1, velC.x, invDx, inv2Dx, invDx2)
+      val (st1, g1) = ifSdfSaAxisStat(alpha, nuT, velC, ym1, yp1, opYm1, opYp1, velC.y, invDx, inv2Dx, invDx2)
+      val (st2, g2) = ifSdfSaAxisStat(alpha, nuT, velC, zm1, zp1, opZm1, opZp1, velC.z, invDx, inv2Dx, invDx2)
       val stSum = st0 + st1 + st2
       val s2 = strainS2(Mat3(g0, g1, g2))
       val sMag = (s2 + 1e-12).sqrt
       val fsDamp = egorovFsDamp(stSum.x, 0.5 * dx2)
+      val wQuick = egorovFsDamp(stSum.x, 4.0 * dx2)
 
-      val (utNut, (dArea, (_, tHat))) = ifSdfSpaldingWall(c, nbr6, dx, nuMol)
+      val (utNut, (dArea, (_, tHat))) = ifSdfSpaldingWall(c, nbr6_1, dx, nuMol)
       val nuDest = 0.0625 * nuT.sq * invDx2
       val nuRaw = nuT + dt * (0.1355 * sMag * nuT * fsDamp + 1.5 * (nuMol + nuT) * stSum.y - stSum.z - nuDest)
       val sgsFloor = ((0.16 * dx).sq * sMag * fsDamp).max(1e-6).max(utNut.im * fsDamp).min(nuCap)
       val nuNew = nuRaw.clamp(sgsFloor, nuCap) * pore
 
       val muC = muMol + rhoC * nuNew
-      val vf0 = ifSdfSaAxisVisc(velC, xm, xp, opXm, opXp, 0, rhoC, nuMol, muC, dx, invDx)
-      val vf1 = ifSdfSaAxisVisc(velC, ym, yp, opYm, opYp, 1, rhoC, nuMol, muC, dx, invDx)
-      val vf2 = ifSdfSaAxisVisc(velC, zm, zp, opZm, opZp, 2, rhoC, nuMol, muC, dx, invDx)
+      val (adv0, vf0) = ifSdfLesMomAxis(velC, xm2, xm1, xp1, xp2, opXm1, opXp1, 0, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick)
+      val (adv1, vf1) = ifSdfLesMomAxis(velC, ym2, ym1, yp1, yp2, opYm1, opYp1, 1, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick)
+      val (adv2, vf2) = ifSdfLesMomAxis(velC, zm2, zm1, zp1, zp2, opZm1, opZp1, 2, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick)
       val advTot = adv0 + adv1 + adv2
       val viscAcc = (vf0 + vf1 + vf2) * (invDx * invRhoC)
       val qPred = velC + (viscAcc - advTot) * dt
@@ -986,74 +1071,6 @@ def if2SdfMomSaCell(c, nbr6, cfg) = {
   }
 }
 
-def ifSdfLesGradAxis(alpha, velC, cm1, cp1, opM1, opP1, inv2Dx) = {
-  val wM = opM1.min(1.0)
-  val wP = opP1.min(1.0)
-  val aM = lerp(alpha, cm1._1._1._1.re, wM)
-  val aP = lerp(alpha, cp1._1._1._1.re, wP)
-  val daSq = ((aP - aM) * inv2Dx).sq
-  val vM = velC.lerpTo(cm1._2._1, wM)
-  val vP = velC.lerpTo(cp1._2._1, wP)
-  (daSq, (vP - vM) * inv2Dx)
-}
-
-def ifSdfLesMomAxis(velC, cm2, cm1, cp1, cp2, opM1, opP1, ax, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx) = {
-  val zeroV3 = Vec3(0.0, 0.0, 0.0)
-  val qM1 = cm1._2._1
-  val qP1 = cp1._2._1
-  val dqW = velC - qM1
-  val dqE = qP1 - velC
-  val wM1 = opM1.min(1.0)
-  val wP1 = opP1.min(1.0)
-
-  val (advW, viscW) = if (opM1 > 0.0) {
-    val aM = cm1._1._1._1.re
-    val rhoM = rhoOf(aM)
-    val ufw = (qM1 * rhoM + velC * rhoC) * (1.0 / (rhoM + rhoC))
-    val uWn = axisComp(ufw, ax) * opM1
-    val adv = if (uWn != 0.0) {
-      val opM2 = (sdfActP(cm2, negCut) * sdfOpen(cm2, ax)).min(1.0)
-      val qw = ifLesAdvFace(qM1, velC, dqW, ufw, (qM1 - cm2._2._1) * opM2, (-dqE) * wP1, wM1, uWn, dtOverDx)
-      (velC - qw) * uWn
-    } else {
-      zeroV3
-    }
-    val muM = muOf(aM) + rhoM * cm1._1._1._1.im
-    (adv, dqW * (harmMean(muM, muC) * opM1))
-  } else {
-    (zeroV3, zeroV3)
-  }
-
-  val (advE, viscE) = if (opP1 > 0.0) {
-    val aP = cp1._1._1._1.re
-    val rhoP = rhoOf(aP)
-    val ufe = (velC * rhoC + qP1 * rhoP) * (1.0 / (rhoC + rhoP))
-    val uEn = axisComp(ufe, ax) * opP1
-    val adv = if (uEn != 0.0) {
-      val opP2 = (sdfActP(cp2, negCut) * sdfOpen(cp1, ax)).min(1.0)
-      val qe = ifLesAdvFace(velC, qP1, dqE, ufe, dqW * wM1, (qP1 - cp2._2._1) * opP2, wP1, uEn, dtOverDx)
-      (qe - velC) * uEn
-    } else {
-      zeroV3
-    }
-    val muP = muOf(aP) + rhoP * cp1._1._1._1.im
-    (adv, dqE * (harmMean(muC, muP) * opP1))
-  } else {
-    (zeroV3, zeroV3)
-  }
-
-  val advQ = (advE + advW) * invDx
-  val viscDiff = (viscE - viscW) * invDx
-  val viscF = if (opP1 <= 0.0 || opM1 <= 0.0) {
-    val wallM1 = if (opM1 > 0.0) 0.0 else 1.0 - notSolidOf(cm1._1._1._2.im)
-    val wallP1 = if (opP1 > 0.0) 0.0 else 1.0 - notSolidOf(cp1._1._1._2.im)
-    viscDiff - spaldingAxisWallStress(velC, ax, rhoC, nuMol, dx, wallP1 + wallM1)
-  } else {
-    viscDiff
-  }
-  (advQ, viscF)
-}
-
 def if2SdfMomLesCell(c, nbr6_1, nbr6_2, cfg) = {
   val bc = c._1._1._2.im
   if (bc <= -0.5) {
@@ -1062,7 +1079,7 @@ def if2SdfMomLesCell(c, nbr6_1, nbr6_2, cfg) = {
   } else {
     val dt = cfg._1.re
     val dx = cfg._1.im
-    val negCut = -0.45 * dx
+    val negCut = -0.65 * dx
     val phi = c._1._2.re
     val chi = c._1._2.im
     val alpha = c._1._1._1.re
@@ -1115,9 +1132,9 @@ def if2SdfMomLesCell(c, nbr6_1, nbr6_2, cfg) = {
       val nuSgs = (nuVreman.max(utNut.im) * fFs).min(nuCap) * pore
 
       val muC = muMol + rhoC * nuSgs
-      val (adv0, vf0) = ifSdfLesMomAxis(velC, xm2, xm1, xp1, xp2, opXm1, opXp1, 0, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx)
-      val (adv1, vf1) = ifSdfLesMomAxis(velC, ym2, ym1, yp1, yp2, opYm1, opYp1, 1, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx)
-      val (adv2, vf2) = ifSdfLesMomAxis(velC, zm2, zm1, zp1, zp2, opZm1, opZp1, 2, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx)
+      val (adv0, vf0) = ifSdfLesMomAxis(velC, xm2, xm1, xp1, xp2, opXm1, opXp1, 0, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, fFs)
+      val (adv1, vf1) = ifSdfLesMomAxis(velC, ym2, ym1, yp1, yp2, opYm1, opYp1, 1, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, fFs)
+      val (adv2, vf2) = ifSdfLesMomAxis(velC, zm2, zm1, zp1, zp2, opZm1, opZp1, 2, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, fFs)
 
       val advTot = adv0 + adv1 + adv2
       val viscAcc = (vf0 + vf1 + vf2) * (invDx * invRhoC)
@@ -1150,7 +1167,7 @@ def if3SdfAxisDiv(rhoC, gz, vc, cm, vm, opM, cp, vp, opP, dtOverDx) = {
 def if3SdfPrghRhsCell(c, nbr6, cfg) = {
   val dt = cfg._1.re
   val dx = cfg._1.im
-  val negCut = -0.45 * dx
+  val negCut = -0.65 * dx
   val bc = c._1._1._2.im
   if (bc <= -0.5 || c._1._2.re <= negCut) {
     (c._1, (c._2._1, (Vec3(0.0, 0.0, 0.0), c._2._2._2)))
@@ -1180,7 +1197,7 @@ def if4SdfAxisWeight(rhoC, cm, opM, cp, opP) = {
 
 def if4SdfPrghPoissonCell(c, nbr6, cfg) = {
   val dx = cfg._1.im
-  val negCut = -0.45 * dx
+  val negCut = -0.65 * dx
   val bc = c._1._1._2.im
   val pRgh = c._2._2._1.x
   val rhs = c._2._2._1.z
@@ -1230,7 +1247,7 @@ def if5SdfVelCorrectFluid(c, nbr6, rhoC, cfg) = {
   val dt = cfg._1.re
   val dx = cfg._1.im
   val uInf = cfg._2._1.re
-  val negCut = -0.45 * dx
+  val negCut = -0.65 * dx
   val halfDtInvDx = 0.5 * dt / dx
   val uCap = 0.5 * dx / dt.max(1e-12)
   val gz = c._1._1._2.re
@@ -1249,7 +1266,7 @@ def if5SdfVelCorrectFluid(c, nbr6, rhoC, cfg) = {
 def if5SdfVelCorrectCell(c, nbr6, cfg) = {
   val dx = cfg._1.im
   val bc = c._1._1._2.im
-  if (bc <= -0.5 || c._1._2.re <= -0.45 * dx) {
+  if (bc <= -0.5 || c._1._2.re <= -0.65 * dx) {
     val vNew = if (bc < -1.75) nbr6._2._2._1._2._1 else Vec3(0.0, 0.0, 0.0)
     (c._1, (vNew, c._2._2))
   } else {
@@ -1263,7 +1280,7 @@ def if5SdfVofVelCombineCell(c, nbr6, aNew, cfg) = {
   val nuT = c._1._1._1.im
   val bc = c._1._1._2.im
   val pOld = c._2._2._1.x
-  if (bc <= -0.5 || c._1._2.re <= -0.45 * dx) {
+  if (bc <= -0.5 || c._1._2.re <= -0.65 * dx) {
     val vNew = if (bc < -1.75) nbr6._2._2._1._2._1 else Vec3(0.0, 0.0, 0.0)
     (((Complex(aNew, nuT), c._1._1._2), c._1._2), (vNew, (Vec3(0.0, pOld, c._2._2._1.z), c._2._2._2)))
   } else {
@@ -1275,11 +1292,11 @@ def if5SdfVofVelCombineCell(c, nbr6, aNew, cfg) = {
 }
 
 // Pass 1 of `if6_sdf_two_phase_forces`: smooth effective volume fraction `aEff` on every cell
-// (exact `alpha` on active fluid cells `phi > -0.45 * dx`; horizontal active-fluid average on solid shell
-// cells `phi <= -0.45 * dx`, falling back to `alpha` in the deep core where `fzIface + fzBuoy` cancels identically).
+// (exact `alpha` on active fluid cells `phi > -0.65 * dx`; horizontal active-fluid average on solid shell
+// cells `phi <= -0.65 * dx`, falling back to `alpha` in the deep core where `fzIface + fzBuoy` cancels identically).
 def if6SdfAlphaEffCell(c, nbr6, dx) = {
   val alpha = c._1._1._1.re
-  val negCut = -0.45 * dx
+  val negCut = -0.65 * dx
   if (c._1._2.re > negCut) {
     alpha
   } else {
@@ -1305,7 +1322,7 @@ def if6SdfForceCell(c, nbr6, aEffC, aEffZp, cfg) = {
   } else {
     val dx = cfg._1.im
     val area = dx.sq
-    val negCut = -0.45 * dx
+    val negCut = -0.65 * dx
     val gz = c._1._1._2.re
     val ((xm, xp), (_, (zm, zp))) = nbr6
     if (bc < -1.75) {
@@ -1373,9 +1390,10 @@ def if6SdfForceCell(c, nbr6, aEffC, aEffZp, cfg) = {
         val wallZm = 1.0 - nsZm
         val wallZp = 1.0 - nsZp
 
+        val wallWet = select(phi > -0.45 * dx, 1.0, 0.0)
         val opBlockZp = nsZp - opZp
-        val dOpCraftX = (opXm + wallXm * xm._2._2._2.x) - (opXp + wallXp * openC.x)
-        val dOpCraftZ = (opZm + wallZm * zm._2._2._2.z) - (opZp + wallZp * openC.z)
+        val dOpCraftX = (opXm + wallXm * wallWet * xm._2._2._2.x) - (opXp + wallXp * wallWet * openC.x)
+        val dOpCraftZ = (opZm + wallZm * wallWet * zm._2._2._2.z) - (opZp + wallZp * wallWet * openC.z)
 
         val fxPres = if (dOpCraftX != 0.0) area * dOpCraftX * (pRgh - rhoC * gz) else 0.0
         val fzDyn = if (dOpCraftZ != 0.0) area * dOpCraftZ * pRgh else 0.0
@@ -1392,8 +1410,8 @@ def if6SdfForceCell(c, nbr6, aEffC, aEffZp, cfg) = {
         }
         val fzContact = if (wallZm > 0.0 || wallZp > 0.0) {
           area * rhoOf(aEffC) * (
-            wallZm * (1.0 - zm._2._2._2.z) * (0.5 * (gz + zm._1._1._2.re))
-              - wallZp * (1.0 - openC.z) * (0.5 * (gz + zp._1._1._2.re))
+            wallZm * (1.0 - wallWet * zm._2._2._2.z) * (0.5 * (gz + zm._1._1._2.re))
+              - wallZp * (1.0 - wallWet * openC.z) * (0.5 * (gz + zp._1._1._2.re))
           )
         } else {
           0.0
