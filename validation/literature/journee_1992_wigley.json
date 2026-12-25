@@ -1,0 +1,3274 @@
+{
+  "schema_version": 1,
+  "citation": "Journ\u00e9e, J. M. J. (1992). Experiments and Calculations on 4 Wigley Hull Forms in Head Waves. Delft University of Technology, Ship Hydromechanics Laboratory, Report No. 0909 (May 1992; updated reprint 26 Nov 2003).",
+  "provenance": {
+    "report_pdf_url": "https://web.archive.org/web/20050915002525id_/http://www.ocp.tudelft.nl/mt/journee/Files/PapersReports/0909-DUT-92.pdf",
+    "report_pdf_sha256": "a18405ac4b7c18f61bfef63ce2aeb9c5058a397178979f77b05de92d503efd62",
+    "ascii_archive_url": "https://web.archive.org/web/20070126075416id_/http://www.ocp.tudelft.nl/mt/journee/Files/PapersReports/0909-DUT-92.zip",
+    "ascii_archive_sha256": "dc930dbd62bfda3f37853f75911be74028b8d8baddbe3963643652fa3b90da59",
+    "errata": [
+      "Model IV added resistance (R_aw'') in the July 1999 ASCII files 08-IV-20.exp, 08-IV-30.exp, and 10-IV-00.exp (plus surge force X_w1a'' in 10-IV-00.exp) was 2x too large; Journ\u00e9e corrected these values by 0.5x in the 26 Nov 2003 updated PDF reprint (Table 8-IV p. 54, Table 10-IV p. 58, Fig. 19-IV p. 99). This JSON stores the corrected 2003 PDF values.",
+      "At Model IV Fn=0.30, lambda/L=1.75, group 2 (za=2.59 cm): 08-IV-30.exp gives R_aw''=5.7 while 2003 PDF Table 8-IV prints 3.9 (0.5x would be 2.85; Table 8-IV printed value 3.9 is stored).",
+      "All four Delft Wigley models use a2 = 0.2 in the longitudinal waterline factor (1 - xi^2)(1 + 0.2 xi^2), giving 4% fuller ends and larger displacement (0.1560 m^3 for IV, 0.0780 m^3 for III) than the classic a2 = 0 parabolic Wigley hull (0.1500 / 0.0750 m^3).",
+      "Tests were carried out in freshwater (rho = 1000 kg/m^3, g = 9.81 m/s^2) in the TU Delft Ship Hydromechanics Laboratory deep towing tank; models were free to heave and pitch only (restrained in surge, sway, roll, yaw)."
+    ]
+  },
+  "geometry_formula": {
+    "description": "eta = (1 - zeta^2)(1 - xi^2)(1 + a2*xi^2 + a4*xi^4) + alpha * zeta^2*(1 - zeta^8)*(1 - xi^2)^4, with xi = 2x/L in [-1, 1], zeta = z/d in [0, 1] downward, y = +/- (B/2) * eta.",
+    "a2": 0.2,
+    "a4": 0.0,
+    "alpha_I_II": 1.0,
+    "alpha_III_IV": 0.0
+  },
+  "normalizations": {
+    "heave_rao": "z_a'' = z_a / zeta_a",
+    "pitch_nd_journee": "theta_a'' = theta_a * L / (2 * pi * zeta_a)",
+    "pitch_rao_slope": "theta_a / (k * zeta_a) = theta_a'' * (lambda / L), with k = 2*pi/lambda",
+    "added_res_sigma_aw": "R_aw'' = R_aw / (rho * g * zeta_a^2 * B^2 / L)",
+    "heave_force_nd": "X_w3a'' = X_w3a / (C_33 * zeta_a)",
+    "pitch_moment_nd": "X_w5a'' = X_w5a / (C_55 * k * zeta_a)",
+    "surge_force_nd": "X_w1a'' = X_w1a / (rho * g * vol * k * zeta_a)",
+    "phase_convention": "z = z_a cos(omega_e t + eps_z), theta = theta_a cos(omega_e t + eps_theta), relative to wave elevation at CG (deg)"
+  },
+  "models": {
+    "I": {
+      "Cm": 0.909,
+      "L_over_B": 10.0,
+      "alpha": 1.0,
+      "a2": 0.2,
+      "L_m": 3.0,
+      "B_m": 0.3,
+      "T_m": 0.1875,
+      "vol_m3": 0.0946,
+      "KR_m": 0.1875,
+      "KG_m": 0.17,
+      "kyy_m": 0.75,
+      "C33_N_per_m": 6119.0,
+      "C55_Nm_per_rad": 2874.0,
+      "calm_resistance_N": {
+        "Fn_0.20": 3.79,
+        "Fn_0.30": 9.8,
+        "Fn_0.40": 25.96
+      },
+      "table8_motions_added_resistance": {
+        "Fn_0.20": [
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.2,
+            "heave_rao": 0.13,
+            "heave_phase_deg": 292.0,
+            "pitch_nd_journee": 0.23,
+            "pitch_rao_slope": 0.1725,
+            "pitch_phase_deg": 136.0,
+            "added_res_sigma_aw": 0.0
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.15,
+            "heave_rao": 1.17,
+            "heave_phase_deg": 319.0,
+            "pitch_nd_journee": 1.2,
+            "pitch_rao_slope": 1.2,
+            "pitch_phase_deg": 166.0,
+            "added_res_sigma_aw": 16.0
+          },
+          {
+            "lambda_over_L": 1.05,
+            "amplitude_group": 1,
+            "wave_amp_cm": 0.67,
+            "heave_rao": 1.31,
+            "heave_phase_deg": 343.0,
+            "pitch_nd_journee": 1.49,
+            "pitch_rao_slope": 1.5645,
+            "pitch_phase_deg": 185.0,
+            "added_res_sigma_aw": 31.8
+          },
+          {
+            "lambda_over_L": 1.05,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.15,
+            "heave_rao": 1.29,
+            "heave_phase_deg": 341.0,
+            "pitch_nd_journee": 1.45,
+            "pitch_rao_slope": 1.5225,
+            "pitch_phase_deg": 185.0,
+            "added_res_sigma_aw": 25.5
+          },
+          {
+            "lambda_over_L": 1.05,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.65,
+            "heave_rao": 1.32,
+            "heave_phase_deg": 333.0,
+            "pitch_nd_journee": 1.44,
+            "pitch_rao_slope": 1.512,
+            "pitch_phase_deg": 178.0,
+            "added_res_sigma_aw": 26.1
+          },
+          {
+            "lambda_over_L": 1.1,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.15,
+            "heave_rao": 1.21,
+            "heave_phase_deg": 354.0,
+            "pitch_nd_journee": 1.68,
+            "pitch_rao_slope": 1.848,
+            "pitch_phase_deg": 195.0,
+            "added_res_sigma_aw": 25.7
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.16,
+            "heave_rao": 0.86,
+            "heave_phase_deg": 358.0,
+            "pitch_nd_journee": 1.65,
+            "pitch_rao_slope": 2.0625,
+            "pitch_phase_deg": 236.0,
+            "added_res_sigma_aw": 11.4
+          },
+          {
+            "lambda_over_L": 1.4,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.3,
+            "heave_rao": 0.89,
+            "heave_phase_deg": 354.0,
+            "pitch_nd_journee": 1.24,
+            "pitch_rao_slope": 1.736,
+            "pitch_phase_deg": 254.0,
+            "added_res_sigma_aw": 3.8
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.3,
+            "heave_rao": 0.96,
+            "heave_phase_deg": 354.0,
+            "pitch_nd_journee": 1.13,
+            "pitch_rao_slope": 1.695,
+            "pitch_phase_deg": 256.0,
+            "added_res_sigma_aw": 4.0
+          },
+          {
+            "lambda_over_L": 1.6,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.4,
+            "heave_rao": 0.96,
+            "heave_phase_deg": 360.0,
+            "pitch_nd_journee": 0.95,
+            "pitch_rao_slope": 1.52,
+            "pitch_phase_deg": 261.0,
+            "added_res_sigma_aw": 7.5
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.55,
+            "heave_rao": 0.97,
+            "heave_phase_deg": 360.0,
+            "pitch_nd_journee": 1.09,
+            "pitch_rao_slope": 1.9075,
+            "pitch_phase_deg": 260.0,
+            "added_res_sigma_aw": 0.3
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.54,
+            "heave_rao": 0.99,
+            "heave_phase_deg": 360.0,
+            "pitch_nd_journee": 0.68,
+            "pitch_rao_slope": 1.36,
+            "pitch_phase_deg": 265.0,
+            "added_res_sigma_aw": -0.4
+          }
+        ],
+        "Fn_0.30": [
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.17,
+            "heave_rao": 0.09,
+            "heave_phase_deg": 306.0,
+            "pitch_nd_journee": 0.11,
+            "pitch_rao_slope": 0.0825,
+            "pitch_phase_deg": 121.0,
+            "added_res_sigma_aw": -3.5
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.18,
+            "heave_rao": 0.61,
+            "heave_phase_deg": 244.0,
+            "pitch_nd_journee": 0.57,
+            "pitch_rao_slope": 0.57,
+            "pitch_phase_deg": 132.0,
+            "added_res_sigma_aw": 2.2
+          },
+          {
+            "lambda_over_L": 1.1,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.13,
+            "heave_rao": 1.24,
+            "heave_phase_deg": 261.0,
+            "pitch_nd_journee": 0.83,
+            "pitch_rao_slope": 0.913,
+            "pitch_phase_deg": 146.0,
+            "added_res_sigma_aw": 9.3
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 1,
+            "wave_amp_cm": 0.65,
+            "heave_rao": 2.52,
+            "heave_phase_deg": 302.0,
+            "pitch_nd_journee": 1.39,
+            "pitch_rao_slope": 1.7375,
+            "pitch_phase_deg": 165.0,
+            "added_res_sigma_aw": 11.3
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.12,
+            "heave_rao": 2.38,
+            "heave_phase_deg": 302.0,
+            "pitch_nd_journee": 1.34,
+            "pitch_rao_slope": 1.675,
+            "pitch_phase_deg": 167.0,
+            "added_res_sigma_aw": 22.0
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.74,
+            "heave_rao": 2.31,
+            "heave_phase_deg": 301.0,
+            "pitch_nd_journee": 1.34,
+            "pitch_rao_slope": 1.675,
+            "pitch_phase_deg": 167.0,
+            "added_res_sigma_aw": 23.1
+          },
+          {
+            "lambda_over_L": 1.4,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.26,
+            "heave_rao": 2.14,
+            "heave_phase_deg": 348.0,
+            "pitch_nd_journee": 1.94,
+            "pitch_rao_slope": 2.716,
+            "pitch_phase_deg": 197.0,
+            "added_res_sigma_aw": 27.6
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.34,
+            "heave_rao": 1.56,
+            "heave_phase_deg": 0.0,
+            "pitch_nd_journee": 2.0,
+            "pitch_rao_slope": 3.0,
+            "pitch_phase_deg": 223.0,
+            "added_res_sigma_aw": 16.3
+          },
+          {
+            "lambda_over_L": 1.6,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.4,
+            "heave_rao": 1.27,
+            "heave_phase_deg": 0.0,
+            "pitch_nd_journee": 1.58,
+            "pitch_rao_slope": 2.528,
+            "pitch_phase_deg": 244.0,
+            "added_res_sigma_aw": 5.4
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.46,
+            "heave_rao": 1.21,
+            "heave_phase_deg": 0.0,
+            "pitch_nd_journee": 1.34,
+            "pitch_rao_slope": 2.345,
+            "pitch_phase_deg": 250.0,
+            "added_res_sigma_aw": 5.6
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.52,
+            "heave_rao": 1.18,
+            "heave_phase_deg": 0.0,
+            "pitch_nd_journee": 0.88,
+            "pitch_rao_slope": 1.76,
+            "pitch_phase_deg": 259.0,
+            "added_res_sigma_aw": 1.2
+          }
+        ],
+        "Fn_0.40": [
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.15,
+            "heave_rao": 0.06,
+            "heave_phase_deg": null,
+            "pitch_nd_journee": 0.07,
+            "pitch_rao_slope": 0.0525,
+            "pitch_phase_deg": null,
+            "added_res_sigma_aw": -23.2
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.16,
+            "heave_rao": 0.3,
+            "heave_phase_deg": 211.0,
+            "pitch_nd_journee": 0.27,
+            "pitch_rao_slope": 0.27,
+            "pitch_phase_deg": 112.0,
+            "added_res_sigma_aw": -21.5
+          },
+          {
+            "lambda_over_L": 1.1,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.08,
+            "heave_rao": 0.65,
+            "heave_phase_deg": 225.0,
+            "pitch_nd_journee": 0.42,
+            "pitch_rao_slope": 0.462,
+            "pitch_phase_deg": 137.0,
+            "added_res_sigma_aw": -5.8
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.05,
+            "heave_rao": 1.57,
+            "heave_phase_deg": 241.0,
+            "pitch_nd_journee": 0.79,
+            "pitch_rao_slope": 0.9875,
+            "pitch_phase_deg": 141.0,
+            "added_res_sigma_aw": -25.6
+          },
+          {
+            "lambda_over_L": 1.4,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.19,
+            "heave_rao": 3.03,
+            "heave_phase_deg": 278.0,
+            "pitch_nd_journee": 1.26,
+            "pitch_rao_slope": 1.764,
+            "pitch_phase_deg": 171.0,
+            "added_res_sigma_aw": 14.9
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 0.82,
+            "heave_rao": 3.35,
+            "heave_phase_deg": 0.0,
+            "pitch_nd_journee": 1.2,
+            "pitch_rao_slope": 1.8,
+            "pitch_phase_deg": null,
+            "added_res_sigma_aw": 5.6
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 0.95,
+            "heave_rao": 3.54,
+            "heave_phase_deg": 0.0,
+            "pitch_nd_journee": 1.28,
+            "pitch_rao_slope": 1.92,
+            "pitch_phase_deg": null,
+            "added_res_sigma_aw": -20.4
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.3,
+            "heave_rao": 3.31,
+            "heave_phase_deg": 300.0,
+            "pitch_nd_journee": 1.28,
+            "pitch_rao_slope": 1.92,
+            "pitch_phase_deg": 181.0,
+            "added_res_sigma_aw": 8.3
+          },
+          {
+            "lambda_over_L": 1.6,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.37,
+            "heave_rao": 3.07,
+            "heave_phase_deg": 324.0,
+            "pitch_nd_journee": 1.16,
+            "pitch_rao_slope": 1.856,
+            "pitch_phase_deg": 189.0,
+            "added_res_sigma_aw": -0.5
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.54,
+            "heave_rao": 2.5,
+            "heave_phase_deg": 353.0,
+            "pitch_nd_journee": 1.35,
+            "pitch_rao_slope": 2.3625,
+            "pitch_phase_deg": 199.0,
+            "added_res_sigma_aw": 3.7
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.5,
+            "heave_rao": 1.53,
+            "heave_phase_deg": 2.0,
+            "pitch_nd_journee": 1.33,
+            "pitch_rao_slope": 2.66,
+            "pitch_phase_deg": 246.0,
+            "added_res_sigma_aw": -9.8
+          }
+        ]
+      },
+      "table6_restrained_wave_loads": {
+        "Fn_0.20": [
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.55,
+            "heave_force_nd": 0.07,
+            "heave_force_phase_deg": 158.0,
+            "pitch_moment_nd": 0.108,
+            "pitch_moment_phase_deg": 248.0
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.7,
+            "heave_force_nd": 0.071,
+            "heave_force_phase_deg": 160.0,
+            "pitch_moment_nd": 0.103,
+            "pitch_moment_phase_deg": 238.0
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.8,
+            "heave_force_nd": 0.14,
+            "heave_force_phase_deg": 38.0,
+            "pitch_moment_nd": 0.282,
+            "pitch_moment_phase_deg": 247.0
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.6,
+            "heave_force_nd": 0.149,
+            "heave_force_phase_deg": 40.0,
+            "pitch_moment_nd": 0.272,
+            "pitch_moment_phase_deg": 256.0
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.55,
+            "heave_force_nd": 0.275,
+            "heave_force_phase_deg": 28.0,
+            "pitch_moment_nd": 0.403,
+            "pitch_moment_phase_deg": 254.0
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.45,
+            "heave_force_nd": 0.297,
+            "heave_force_phase_deg": 33.0,
+            "pitch_moment_nd": 0.42,
+            "pitch_moment_phase_deg": 253.0
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.7,
+            "heave_force_nd": 0.397,
+            "heave_force_phase_deg": 22.0,
+            "pitch_moment_nd": 0.512,
+            "pitch_moment_phase_deg": 262.0
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.3,
+            "heave_force_nd": 0.402,
+            "heave_force_phase_deg": 22.0,
+            "pitch_moment_nd": 0.504,
+            "pitch_moment_phase_deg": 260.0
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.45,
+            "heave_force_nd": 0.5,
+            "heave_force_phase_deg": 16.0,
+            "pitch_moment_nd": 0.605,
+            "pitch_moment_phase_deg": 265.0
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.05,
+            "heave_force_nd": 0.506,
+            "heave_force_phase_deg": 18.0,
+            "pitch_moment_nd": 0.611,
+            "pitch_moment_phase_deg": 279.0
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.45,
+            "heave_force_nd": 0.54,
+            "heave_force_phase_deg": 8.0,
+            "pitch_moment_nd": 0.635,
+            "pitch_moment_phase_deg": 271.0
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 3.9,
+            "heave_force_nd": 0.545,
+            "heave_force_phase_deg": 14.0,
+            "pitch_moment_nd": 0.66,
+            "pitch_moment_phase_deg": 290.0
+          }
+        ],
+        "Fn_0.30": [
+          {
+            "lambda_over_L": 0.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.51,
+            "heave_force_nd": 0.13,
+            "heave_force_phase_deg": 177.0,
+            "pitch_moment_nd": 0.03,
+            "pitch_moment_phase_deg": 119.0
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.5,
+            "heave_force_nd": 0.098,
+            "heave_force_phase_deg": 140.0,
+            "pitch_moment_nd": 0.126,
+            "pitch_moment_phase_deg": 248.0
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.37,
+            "heave_force_nd": 0.096,
+            "heave_force_phase_deg": 153.0,
+            "pitch_moment_nd": 0.127,
+            "pitch_moment_phase_deg": 230.0
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.75,
+            "heave_force_nd": 0.163,
+            "heave_force_phase_deg": 43.0,
+            "pitch_moment_nd": 0.296,
+            "pitch_moment_phase_deg": 249.0
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.7,
+            "heave_force_nd": 0.172,
+            "heave_force_phase_deg": 48.0,
+            "pitch_moment_nd": 0.292,
+            "pitch_moment_phase_deg": 241.0
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.5,
+            "heave_force_nd": 0.285,
+            "heave_force_phase_deg": 28.0,
+            "pitch_moment_nd": 0.417,
+            "pitch_moment_phase_deg": 241.0
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.4,
+            "heave_force_nd": 0.316,
+            "heave_force_phase_deg": 27.0,
+            "pitch_moment_nd": 0.429,
+            "pitch_moment_phase_deg": 260.0
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.81,
+            "heave_force_nd": 0.415,
+            "heave_force_phase_deg": 21.0,
+            "pitch_moment_nd": 0.464,
+            "pitch_moment_phase_deg": 265.0
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.27,
+            "heave_force_nd": 0.415,
+            "heave_force_phase_deg": 25.0,
+            "pitch_moment_nd": 0.537,
+            "pitch_moment_phase_deg": 228.0
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.55,
+            "heave_force_nd": 0.48,
+            "heave_force_phase_deg": 17.0,
+            "pitch_moment_nd": 0.576,
+            "pitch_moment_phase_deg": 270.0
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.03,
+            "heave_force_nd": 0.53,
+            "heave_force_phase_deg": 21.0,
+            "pitch_moment_nd": 0.606,
+            "pitch_moment_phase_deg": 265.0
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.4,
+            "heave_force_nd": 0.572,
+            "heave_force_phase_deg": 10.0,
+            "pitch_moment_nd": 0.665,
+            "pitch_moment_phase_deg": 274.0
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 3.88,
+            "heave_force_nd": 0.563,
+            "heave_force_phase_deg": 16.0,
+            "pitch_moment_nd": 0.658,
+            "pitch_moment_phase_deg": 268.0
+          }
+        ],
+        "Fn_0.40": [
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.45,
+            "heave_force_nd": null,
+            "heave_force_phase_deg": null,
+            "pitch_moment_nd": 0.117,
+            "pitch_moment_phase_deg": 243.0
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.45,
+            "heave_force_nd": 0.066,
+            "heave_force_phase_deg": null,
+            "pitch_moment_nd": 0.122,
+            "pitch_moment_phase_deg": 195.0
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.65,
+            "heave_force_nd": 0.108,
+            "heave_force_phase_deg": 15.0,
+            "pitch_moment_nd": 0.288,
+            "pitch_moment_phase_deg": 240.0
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.65,
+            "heave_force_nd": 0.206,
+            "heave_force_phase_deg": 30.0,
+            "pitch_moment_nd": 0.284,
+            "pitch_moment_phase_deg": 240.0
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.6,
+            "heave_force_nd": 0.327,
+            "heave_force_phase_deg": 21.0,
+            "pitch_moment_nd": 0.395,
+            "pitch_moment_phase_deg": 259.0
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.4,
+            "heave_force_nd": 0.363,
+            "heave_force_phase_deg": 27.0,
+            "pitch_moment_nd": 0.412,
+            "pitch_moment_phase_deg": 251.0
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.85,
+            "heave_force_nd": 0.438,
+            "heave_force_phase_deg": 23.0,
+            "pitch_moment_nd": 0.477,
+            "pitch_moment_phase_deg": 249.0
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.25,
+            "heave_force_nd": 0.461,
+            "heave_force_phase_deg": 22.0,
+            "pitch_moment_nd": 0.489,
+            "pitch_moment_phase_deg": 265.0
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.42,
+            "heave_force_nd": 0.533,
+            "heave_force_phase_deg": 20.0,
+            "pitch_moment_nd": 0.556,
+            "pitch_moment_phase_deg": 264.0
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.1,
+            "heave_force_nd": 0.545,
+            "heave_force_phase_deg": 20.0,
+            "pitch_moment_nd": 0.577,
+            "pitch_moment_phase_deg": 260.0
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.4,
+            "heave_force_nd": 0.579,
+            "heave_force_phase_deg": 16.0,
+            "pitch_moment_nd": 0.623,
+            "pitch_moment_phase_deg": 266.0
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 3.95,
+            "heave_force_nd": 0.608,
+            "heave_force_phase_deg": 13.0,
+            "pitch_moment_nd": 0.636,
+            "pitch_moment_phase_deg": 269.0
+          }
+        ]
+      }
+    },
+    "II": {
+      "Cm": 0.909,
+      "L_over_B": 5.0,
+      "alpha": 1.0,
+      "a2": 0.2,
+      "L_m": 3.0,
+      "B_m": 0.6,
+      "T_m": 0.1875,
+      "vol_m3": 0.1892,
+      "KR_m": 0.1875,
+      "KG_m": 0.1875,
+      "kyy_m": 0.75,
+      "C33_N_per_m": 12238.0,
+      "C55_Nm_per_rad": 5748.0,
+      "calm_resistance_N": {
+        "Fn_0.20": 5.98
+      },
+      "table8_motions_added_resistance": {
+        "Fn_0.20": [
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.91,
+            "heave_rao": 0.12,
+            "heave_phase_deg": 347.0,
+            "pitch_nd_journee": 0.08,
+            "pitch_rao_slope": 0.06,
+            "pitch_phase_deg": 177.0,
+            "added_res_sigma_aw": 2.1
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.54,
+            "heave_rao": 0.1,
+            "heave_phase_deg": 356.0,
+            "pitch_nd_journee": 0.07,
+            "pitch_rao_slope": 0.0525,
+            "pitch_phase_deg": 185.0,
+            "added_res_sigma_aw": 1.1
+          },
+          {
+            "lambda_over_L": 0.9,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.9,
+            "heave_rao": 0.3,
+            "heave_phase_deg": 317.0,
+            "pitch_nd_journee": 0.22,
+            "pitch_rao_slope": 0.198,
+            "pitch_phase_deg": 195.0,
+            "added_res_sigma_aw": 2.5
+          },
+          {
+            "lambda_over_L": 0.9,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.62,
+            "heave_rao": 0.28,
+            "heave_phase_deg": 320.0,
+            "pitch_nd_journee": 0.21,
+            "pitch_rao_slope": 0.189,
+            "pitch_phase_deg": 195.0,
+            "added_res_sigma_aw": 2.6
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.95,
+            "heave_rao": 0.5,
+            "heave_phase_deg": 311.0,
+            "pitch_nd_journee": 0.35,
+            "pitch_rao_slope": 0.35,
+            "pitch_phase_deg": 182.0,
+            "added_res_sigma_aw": 5.9
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.7,
+            "heave_rao": 0.54,
+            "heave_phase_deg": 310.0,
+            "pitch_nd_journee": 0.37,
+            "pitch_rao_slope": 0.37,
+            "pitch_phase_deg": 190.0,
+            "added_res_sigma_aw": 4.7
+          },
+          {
+            "lambda_over_L": 1.05,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.8,
+            "heave_rao": 0.69,
+            "heave_phase_deg": 322.0,
+            "pitch_nd_journee": 0.46,
+            "pitch_rao_slope": 0.483,
+            "pitch_phase_deg": 194.0,
+            "added_res_sigma_aw": 7.8
+          },
+          {
+            "lambda_over_L": 1.05,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.8,
+            "heave_rao": 0.71,
+            "heave_phase_deg": 322.0,
+            "pitch_nd_journee": 0.46,
+            "pitch_rao_slope": 0.483,
+            "pitch_phase_deg": 200.0,
+            "added_res_sigma_aw": 5.8
+          },
+          {
+            "lambda_over_L": 1.15,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.77,
+            "heave_rao": 0.95,
+            "heave_phase_deg": 334.0,
+            "pitch_nd_journee": 0.62,
+            "pitch_rao_slope": 0.713,
+            "pitch_phase_deg": 206.0,
+            "added_res_sigma_aw": 9.6
+          },
+          {
+            "lambda_over_L": 1.15,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.72,
+            "heave_rao": 0.96,
+            "heave_phase_deg": 332.0,
+            "pitch_nd_journee": 0.61,
+            "pitch_rao_slope": 0.7015,
+            "pitch_phase_deg": 210.0,
+            "added_res_sigma_aw": 7.6
+          },
+          {
+            "lambda_over_L": 1.2,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.52,
+            "heave_rao": 1.03,
+            "heave_phase_deg": 345.0,
+            "pitch_nd_journee": 0.69,
+            "pitch_rao_slope": 0.828,
+            "pitch_phase_deg": 213.0,
+            "added_res_sigma_aw": 11.1
+          },
+          {
+            "lambda_over_L": 1.2,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.9,
+            "heave_rao": 1.05,
+            "heave_phase_deg": 342.0,
+            "pitch_nd_journee": 0.69,
+            "pitch_rao_slope": 0.828,
+            "pitch_phase_deg": 215.0,
+            "added_res_sigma_aw": 7.7
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.9,
+            "heave_rao": 1.06,
+            "heave_phase_deg": 352.0,
+            "pitch_nd_journee": 0.76,
+            "pitch_rao_slope": 0.95,
+            "pitch_phase_deg": 217.0,
+            "added_res_sigma_aw": 9.8
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.83,
+            "heave_rao": 1.09,
+            "heave_phase_deg": 345.0,
+            "pitch_nd_journee": 0.74,
+            "pitch_rao_slope": 0.925,
+            "pitch_phase_deg": 217.0,
+            "added_res_sigma_aw": 7.6
+          },
+          {
+            "lambda_over_L": 1.35,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.65,
+            "heave_rao": 1.02,
+            "heave_phase_deg": 0.0,
+            "pitch_nd_journee": 0.78,
+            "pitch_rao_slope": 1.053,
+            "pitch_phase_deg": 235.0,
+            "added_res_sigma_aw": 7.6
+          },
+          {
+            "lambda_over_L": 1.35,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.91,
+            "heave_rao": 1.03,
+            "heave_phase_deg": 0.0,
+            "pitch_nd_journee": 0.77,
+            "pitch_rao_slope": 1.0395,
+            "pitch_phase_deg": 235.0,
+            "added_res_sigma_aw": 5.7
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.83,
+            "heave_rao": 0.98,
+            "heave_phase_deg": 6.0,
+            "pitch_nd_journee": 0.71,
+            "pitch_rao_slope": 1.065,
+            "pitch_phase_deg": 251.0,
+            "added_res_sigma_aw": 4.5
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.9,
+            "heave_rao": 0.97,
+            "heave_phase_deg": 9.0,
+            "pitch_nd_journee": 0.7,
+            "pitch_rao_slope": 1.05,
+            "pitch_phase_deg": 253.0,
+            "added_res_sigma_aw": 2.4
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.97,
+            "heave_rao": 0.93,
+            "heave_phase_deg": 0.0,
+            "pitch_nd_journee": 0.53,
+            "pitch_rao_slope": 0.9275,
+            "pitch_phase_deg": 261.0,
+            "added_res_sigma_aw": 2.2
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.83,
+            "heave_rao": 0.95,
+            "heave_phase_deg": 6.0,
+            "pitch_nd_journee": 0.52,
+            "pitch_rao_slope": 0.91,
+            "pitch_phase_deg": 263.0,
+            "added_res_sigma_aw": 0.4
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.84,
+            "heave_rao": 0.98,
+            "heave_phase_deg": 9.0,
+            "pitch_nd_journee": 0.43,
+            "pitch_rao_slope": 0.86,
+            "pitch_phase_deg": 267.0,
+            "added_res_sigma_aw": 1.7
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.65,
+            "heave_rao": 0.96,
+            "heave_phase_deg": 4.0,
+            "pitch_nd_journee": 0.45,
+            "pitch_rao_slope": 0.9,
+            "pitch_phase_deg": 267.0,
+            "added_res_sigma_aw": -0.3
+          }
+        ]
+      },
+      "table6_restrained_wave_loads": {
+        "Fn_0.20": [
+          {
+            "lambda_over_L": 0.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.28,
+            "heave_force_nd": 0.079,
+            "heave_force_phase_deg": 220.0,
+            "pitch_moment_nd": 0.04,
+            "pitch_moment_phase_deg": 93.0
+          },
+          {
+            "lambda_over_L": 0.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 3.85,
+            "heave_force_nd": 0.095,
+            "heave_force_phase_deg": 259.0,
+            "pitch_moment_nd": 0.043,
+            "pitch_moment_phase_deg": 60.0
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.5,
+            "heave_force_nd": 0.098,
+            "heave_force_phase_deg": 155.0,
+            "pitch_moment_nd": 0.106,
+            "pitch_moment_phase_deg": 324.0
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.8,
+            "heave_force_nd": 0.085,
+            "heave_force_phase_deg": 176.0,
+            "pitch_moment_nd": 0.094,
+            "pitch_moment_phase_deg": 339.0
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.15,
+            "heave_force_nd": 0.199,
+            "heave_force_phase_deg": 74.0,
+            "pitch_moment_nd": 0.28,
+            "pitch_moment_phase_deg": 296.0
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.48,
+            "heave_force_nd": 0.157,
+            "heave_force_phase_deg": 74.0,
+            "pitch_moment_nd": 0.251,
+            "pitch_moment_phase_deg": 307.0
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.55,
+            "heave_force_nd": 0.247,
+            "heave_force_phase_deg": 42.0,
+            "pitch_moment_nd": 0.347,
+            "pitch_moment_phase_deg": 291.0
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.5,
+            "heave_force_nd": 0.263,
+            "heave_force_phase_deg": 50.0,
+            "pitch_moment_nd": 0.365,
+            "pitch_moment_phase_deg": 293.0
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.27,
+            "heave_force_nd": 0.349,
+            "heave_force_phase_deg": 35.0,
+            "pitch_moment_nd": 0.46,
+            "pitch_moment_phase_deg": 285.0
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.4,
+            "heave_force_nd": 0.355,
+            "heave_force_phase_deg": 38.0,
+            "pitch_moment_nd": 0.456,
+            "pitch_moment_phase_deg": 288.0
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.35,
+            "heave_force_nd": 0.412,
+            "heave_force_phase_deg": 25.0,
+            "pitch_moment_nd": 0.534,
+            "pitch_moment_phase_deg": 276.0
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.12,
+            "heave_force_nd": 0.446,
+            "heave_force_phase_deg": 32.0,
+            "pitch_moment_nd": 0.538,
+            "pitch_moment_phase_deg": 285.0
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.23,
+            "heave_force_nd": 0.494,
+            "heave_force_phase_deg": 23.0,
+            "pitch_moment_nd": 0.572,
+            "pitch_moment_phase_deg": 277.0
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 3.83,
+            "heave_force_nd": 0.501,
+            "heave_force_phase_deg": 22.0,
+            "pitch_moment_nd": 0.609,
+            "pitch_moment_phase_deg": 276.0
+          }
+        ]
+      }
+    },
+    "III": {
+      "Cm": 0.6667,
+      "L_over_B": 10.0,
+      "alpha": 0.0,
+      "a2": 0.2,
+      "L_m": 3.0,
+      "B_m": 0.3,
+      "T_m": 0.1875,
+      "vol_m3": 0.078,
+      "KR_m": 0.1875,
+      "KG_m": 0.17,
+      "kyy_m": 0.75,
+      "C33_N_per_m": 6119.0,
+      "C55_Nm_per_rad": 2874.0,
+      "calm_resistance_N": {
+        "Fn_0.20": 3.42,
+        "Fn_0.30": 9.97,
+        "Fn_0.40": 19.86
+      },
+      "table8_motions_added_resistance": {
+        "Fn_0.20": [
+          {
+            "lambda_over_L": 0.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.03,
+            "heave_rao": 0.04,
+            "heave_phase_deg": 23.0,
+            "pitch_nd_journee": 0.02,
+            "pitch_rao_slope": 0.01,
+            "pitch_phase_deg": 222.0,
+            "added_res_sigma_aw": 0.3
+          },
+          {
+            "lambda_over_L": 0.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.06,
+            "heave_rao": 0.04,
+            "heave_phase_deg": 23.0,
+            "pitch_nd_journee": 0.01,
+            "pitch_rao_slope": 0.005,
+            "pitch_phase_deg": 221.0,
+            "added_res_sigma_aw": 1.1
+          },
+          {
+            "lambda_over_L": 0.592,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.01,
+            "heave_rao": 0.09,
+            "heave_phase_deg": 0.0,
+            "pitch_nd_journee": 0.05,
+            "pitch_rao_slope": 0.0296,
+            "pitch_phase_deg": 146.0,
+            "added_res_sigma_aw": 2.1
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.15,
+            "heave_rao": 0.24,
+            "heave_phase_deg": 315.0,
+            "pitch_nd_journee": 0.33,
+            "pitch_rao_slope": 0.2475,
+            "pitch_phase_deg": 139.0,
+            "added_res_sigma_aw": 3.3
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.16,
+            "heave_rao": 0.25,
+            "heave_phase_deg": 319.0,
+            "pitch_nd_journee": 0.35,
+            "pitch_rao_slope": 0.2625,
+            "pitch_phase_deg": 147.0,
+            "added_res_sigma_aw": 5.0
+          },
+          {
+            "lambda_over_L": 0.85,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.02,
+            "heave_rao": 0.54,
+            "heave_phase_deg": 331.0,
+            "pitch_nd_journee": 0.76,
+            "pitch_rao_slope": 0.646,
+            "pitch_phase_deg": 161.0,
+            "added_res_sigma_aw": 15.0
+          },
+          {
+            "lambda_over_L": 0.85,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.1,
+            "heave_rao": 0.54,
+            "heave_phase_deg": 329.0,
+            "pitch_nd_journee": 0.77,
+            "pitch_rao_slope": 0.6545,
+            "pitch_phase_deg": 162.0,
+            "added_res_sigma_aw": 11.1
+          },
+          {
+            "lambda_over_L": 0.907,
+            "amplitude_group": 2,
+            "wave_amp_cm": 1.57,
+            "heave_rao": 0.66,
+            "heave_phase_deg": 344.0,
+            "pitch_nd_journee": 1.07,
+            "pitch_rao_slope": 0.9705,
+            "pitch_phase_deg": 177.0,
+            "added_res_sigma_aw": 18.8
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.07,
+            "heave_rao": 0.67,
+            "heave_phase_deg": 354.0,
+            "pitch_nd_journee": 1.45,
+            "pitch_rao_slope": 1.45,
+            "pitch_phase_deg": 204.0,
+            "added_res_sigma_aw": 19.6
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.12,
+            "heave_rao": 0.7,
+            "heave_phase_deg": 353.0,
+            "pitch_nd_journee": 1.44,
+            "pitch_rao_slope": 1.44,
+            "pitch_phase_deg": 203.0,
+            "added_res_sigma_aw": 19.7
+          },
+          {
+            "lambda_over_L": 1.108,
+            "amplitude_group": 2,
+            "wave_amp_cm": 1.92,
+            "heave_rao": 0.67,
+            "heave_phase_deg": 356.0,
+            "pitch_nd_journee": 1.35,
+            "pitch_rao_slope": 1.4958,
+            "pitch_phase_deg": 233.0,
+            "added_res_sigma_aw": 22.2
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 2,
+            "wave_amp_cm": 1.59,
+            "heave_rao": 0.71,
+            "heave_phase_deg": 354.0,
+            "pitch_nd_journee": 1.1,
+            "pitch_rao_slope": 1.375,
+            "pitch_phase_deg": 248.0,
+            "added_res_sigma_aw": 11.3
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.09,
+            "heave_rao": 0.69,
+            "heave_phase_deg": 349.0,
+            "pitch_nd_journee": 1.08,
+            "pitch_rao_slope": 1.35,
+            "pitch_phase_deg": 242.0,
+            "added_res_sigma_aw": 1.7
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.13,
+            "heave_rao": 0.73,
+            "heave_phase_deg": 352.0,
+            "pitch_nd_journee": 1.1,
+            "pitch_rao_slope": 1.375,
+            "pitch_phase_deg": 246.0,
+            "added_res_sigma_aw": 5.9
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.57,
+            "heave_rao": 0.72,
+            "heave_phase_deg": 353.0,
+            "pitch_nd_journee": 1.12,
+            "pitch_rao_slope": 1.4,
+            "pitch_phase_deg": 247.0,
+            "added_res_sigma_aw": 7.5
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 2,
+            "wave_amp_cm": 3.38,
+            "heave_rao": 0.73,
+            "heave_phase_deg": 354.0,
+            "pitch_nd_journee": 1.13,
+            "pitch_rao_slope": 1.4125,
+            "pitch_phase_deg": 247.0,
+            "added_res_sigma_aw": 6.5
+          },
+          {
+            "lambda_over_L": 1.384,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.4,
+            "heave_rao": 0.79,
+            "heave_phase_deg": 354.0,
+            "pitch_nd_journee": 0.99,
+            "pitch_rao_slope": 1.3702,
+            "pitch_phase_deg": 254.0,
+            "added_res_sigma_aw": 2.9
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.04,
+            "heave_rao": 0.81,
+            "heave_phase_deg": 354.0,
+            "pitch_nd_journee": 0.83,
+            "pitch_rao_slope": 1.245,
+            "pitch_phase_deg": 257.0,
+            "added_res_sigma_aw": 2.5
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.05,
+            "heave_rao": 0.83,
+            "heave_phase_deg": 357.0,
+            "pitch_nd_journee": 0.83,
+            "pitch_rao_slope": 1.245,
+            "pitch_phase_deg": 260.0,
+            "added_res_sigma_aw": 3.2
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.13,
+            "heave_rao": 0.87,
+            "heave_phase_deg": 354.0,
+            "pitch_nd_journee": 0.69,
+            "pitch_rao_slope": 1.2075,
+            "pitch_phase_deg": 258.0,
+            "added_res_sigma_aw": -2.1
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.1,
+            "heave_rao": 0.88,
+            "heave_phase_deg": 354.0,
+            "pitch_nd_journee": 0.68,
+            "pitch_rao_slope": 1.19,
+            "pitch_phase_deg": 258.0,
+            "added_res_sigma_aw": 0.1
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 0.89,
+            "heave_rao": 0.9,
+            "heave_phase_deg": 354.0,
+            "pitch_nd_journee": 0.61,
+            "pitch_rao_slope": 1.22,
+            "pitch_phase_deg": 258.0,
+            "added_res_sigma_aw": 0.9
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.0,
+            "heave_rao": 0.87,
+            "heave_phase_deg": 354.0,
+            "pitch_nd_journee": 0.59,
+            "pitch_rao_slope": 1.18,
+            "pitch_phase_deg": 259.0,
+            "added_res_sigma_aw": 0.5
+          }
+        ],
+        "Fn_0.30": [
+          {
+            "lambda_over_L": 0.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.04,
+            "heave_rao": 0.05,
+            "heave_phase_deg": 339.0,
+            "pitch_nd_journee": 0.02,
+            "pitch_rao_slope": 0.01,
+            "pitch_phase_deg": 134.0,
+            "added_res_sigma_aw": -3.5
+          },
+          {
+            "lambda_over_L": 0.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.0,
+            "heave_rao": 0.06,
+            "heave_phase_deg": 336.0,
+            "pitch_nd_journee": 0.02,
+            "pitch_rao_slope": 0.01,
+            "pitch_phase_deg": 129.0,
+            "added_res_sigma_aw": 0.6
+          },
+          {
+            "lambda_over_L": 0.592,
+            "amplitude_group": 2,
+            "wave_amp_cm": 1.96,
+            "heave_rao": 0.08,
+            "heave_phase_deg": 332.0,
+            "pitch_nd_journee": 0.04,
+            "pitch_rao_slope": 0.0237,
+            "pitch_phase_deg": 114.0,
+            "added_res_sigma_aw": 3.0
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.12,
+            "heave_rao": 0.14,
+            "heave_phase_deg": 288.0,
+            "pitch_nd_journee": 0.16,
+            "pitch_rao_slope": 0.12,
+            "pitch_phase_deg": 115.0,
+            "added_res_sigma_aw": -3.5
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.21,
+            "heave_rao": 0.15,
+            "heave_phase_deg": 286.0,
+            "pitch_nd_journee": 0.17,
+            "pitch_rao_slope": 0.1275,
+            "pitch_phase_deg": 114.0,
+            "added_res_sigma_aw": 0.5
+          },
+          {
+            "lambda_over_L": 0.907,
+            "amplitude_group": 2,
+            "wave_amp_cm": 1.55,
+            "heave_rao": 0.54,
+            "heave_phase_deg": 275.0,
+            "pitch_nd_journee": 0.47,
+            "pitch_rao_slope": 0.4263,
+            "pitch_phase_deg": 131.0,
+            "added_res_sigma_aw": 7.5
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.1,
+            "heave_rao": 0.97,
+            "heave_phase_deg": 289.0,
+            "pitch_nd_journee": 0.74,
+            "pitch_rao_slope": 0.74,
+            "pitch_phase_deg": 140.0,
+            "added_res_sigma_aw": 11.8
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 1.77,
+            "heave_rao": 0.97,
+            "heave_phase_deg": 287.0,
+            "pitch_nd_journee": 0.75,
+            "pitch_rao_slope": 0.75,
+            "pitch_phase_deg": 141.0,
+            "added_res_sigma_aw": 11.6
+          },
+          {
+            "lambda_over_L": 1.05,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.12,
+            "heave_rao": 1.18,
+            "heave_phase_deg": 299.0,
+            "pitch_nd_journee": 0.91,
+            "pitch_rao_slope": 0.9555,
+            "pitch_phase_deg": 145.0,
+            "added_res_sigma_aw": 14.4
+          },
+          {
+            "lambda_over_L": 1.05,
+            "amplitude_group": 2,
+            "wave_amp_cm": 1.77,
+            "heave_rao": 1.19,
+            "heave_phase_deg": 296.0,
+            "pitch_nd_journee": 0.95,
+            "pitch_rao_slope": 0.9975,
+            "pitch_phase_deg": 145.0,
+            "added_res_sigma_aw": 13.5
+          },
+          {
+            "lambda_over_L": 1.108,
+            "amplitude_group": 2,
+            "wave_amp_cm": 1.6,
+            "heave_rao": 1.35,
+            "heave_phase_deg": 309.0,
+            "pitch_nd_journee": 1.14,
+            "pitch_rao_slope": 1.2631,
+            "pitch_phase_deg": 152.0,
+            "added_res_sigma_aw": 17.8
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.1,
+            "heave_rao": 1.28,
+            "heave_phase_deg": 343.0,
+            "pitch_nd_journee": 1.77,
+            "pitch_rao_slope": 2.2125,
+            "pitch_phase_deg": 193.0,
+            "added_res_sigma_aw": 20.2
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 2,
+            "wave_amp_cm": 1.81,
+            "heave_rao": 1.38,
+            "heave_phase_deg": 341.0,
+            "pitch_nd_journee": 1.75,
+            "pitch_rao_slope": 2.1875,
+            "pitch_phase_deg": 191.0,
+            "added_res_sigma_aw": 23.2
+          },
+          {
+            "lambda_over_L": 1.384,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.41,
+            "heave_rao": 1.11,
+            "heave_phase_deg": 354.0,
+            "pitch_nd_journee": 1.59,
+            "pitch_rao_slope": 2.2006,
+            "pitch_phase_deg": 231.0,
+            "added_res_sigma_aw": 11.5
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.03,
+            "heave_rao": 1.01,
+            "heave_phase_deg": 355.0,
+            "pitch_nd_journee": 1.19,
+            "pitch_rao_slope": 1.785,
+            "pitch_phase_deg": 247.0,
+            "added_res_sigma_aw": 7.7
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.04,
+            "heave_rao": 1.05,
+            "heave_phase_deg": 355.0,
+            "pitch_nd_journee": 1.23,
+            "pitch_rao_slope": 1.845,
+            "pitch_phase_deg": 246.0,
+            "added_res_sigma_aw": 5.5
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.13,
+            "heave_rao": 1.0,
+            "heave_phase_deg": 353.0,
+            "pitch_nd_journee": 0.85,
+            "pitch_rao_slope": 1.4875,
+            "pitch_phase_deg": 254.0,
+            "added_res_sigma_aw": 3.7
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.09,
+            "heave_rao": 1.01,
+            "heave_phase_deg": 351.0,
+            "pitch_nd_journee": 0.86,
+            "pitch_rao_slope": 1.505,
+            "pitch_phase_deg": 252.0,
+            "added_res_sigma_aw": -0.6
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.08,
+            "heave_rao": 0.99,
+            "heave_phase_deg": 353.0,
+            "pitch_nd_journee": 0.67,
+            "pitch_rao_slope": 1.34,
+            "pitch_phase_deg": 257.0,
+            "added_res_sigma_aw": 2.9
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 1.87,
+            "heave_rao": 1.06,
+            "heave_phase_deg": 352.0,
+            "pitch_nd_journee": 0.71,
+            "pitch_rao_slope": 1.42,
+            "pitch_phase_deg": 256.0,
+            "added_res_sigma_aw": 2.3
+          }
+        ],
+        "Fn_0.40": [
+          {
+            "lambda_over_L": 0.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.0,
+            "heave_rao": 0.02,
+            "heave_phase_deg": 256.0,
+            "pitch_nd_journee": 0.02,
+            "pitch_rao_slope": 0.01,
+            "pitch_phase_deg": 82.0,
+            "added_res_sigma_aw": -5.1
+          },
+          {
+            "lambda_over_L": 0.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.05,
+            "heave_rao": 0.02,
+            "heave_phase_deg": 270.0,
+            "pitch_nd_journee": 0.02,
+            "pitch_rao_slope": 0.01,
+            "pitch_phase_deg": 97.0,
+            "added_res_sigma_aw": 1.0
+          },
+          {
+            "lambda_over_L": 0.592,
+            "amplitude_group": 2,
+            "wave_amp_cm": 1.91,
+            "heave_rao": 0.04,
+            "heave_phase_deg": 263.0,
+            "pitch_nd_journee": 0.05,
+            "pitch_rao_slope": 0.0296,
+            "pitch_phase_deg": 93.0,
+            "added_res_sigma_aw": 5.8
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.07,
+            "heave_rao": 0.1,
+            "heave_phase_deg": 236.0,
+            "pitch_nd_journee": 0.09,
+            "pitch_rao_slope": 0.0675,
+            "pitch_phase_deg": 101.0,
+            "added_res_sigma_aw": -1.5
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.07,
+            "heave_rao": 0.11,
+            "heave_phase_deg": 240.0,
+            "pitch_nd_journee": 0.09,
+            "pitch_rao_slope": 0.0675,
+            "pitch_phase_deg": 109.0,
+            "added_res_sigma_aw": 2.8
+          },
+          {
+            "lambda_over_L": 0.907,
+            "amplitude_group": 2,
+            "wave_amp_cm": 1.58,
+            "heave_rao": 0.32,
+            "heave_phase_deg": 230.0,
+            "pitch_nd_journee": 0.2,
+            "pitch_rao_slope": 0.1814,
+            "pitch_phase_deg": 111.0,
+            "added_res_sigma_aw": 6.1
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.12,
+            "heave_rao": 0.59,
+            "heave_phase_deg": 234.0,
+            "pitch_nd_journee": 0.32,
+            "pitch_rao_slope": 0.32,
+            "pitch_phase_deg": 116.0,
+            "added_res_sigma_aw": 0.5
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 1.8,
+            "heave_rao": 0.58,
+            "heave_phase_deg": 234.0,
+            "pitch_nd_journee": 0.33,
+            "pitch_rao_slope": 0.33,
+            "pitch_phase_deg": 116.0,
+            "added_res_sigma_aw": 1.5
+          },
+          {
+            "lambda_over_L": 1.108,
+            "amplitude_group": 2,
+            "wave_amp_cm": 1.58,
+            "heave_rao": 1.09,
+            "heave_phase_deg": 251.0,
+            "pitch_nd_journee": 0.53,
+            "pitch_rao_slope": 0.5872,
+            "pitch_phase_deg": 130.0,
+            "added_res_sigma_aw": 9.8
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.1,
+            "heave_rao": 1.86,
+            "heave_phase_deg": 283.0,
+            "pitch_nd_journee": 0.84,
+            "pitch_rao_slope": 1.05,
+            "pitch_phase_deg": 146.0,
+            "added_res_sigma_aw": 13.5
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 2,
+            "wave_amp_cm": 1.38,
+            "heave_rao": 1.88,
+            "heave_phase_deg": 280.0,
+            "pitch_nd_journee": 0.86,
+            "pitch_rao_slope": 1.075,
+            "pitch_phase_deg": 144.0,
+            "added_res_sigma_aw": 16.2
+          },
+          {
+            "lambda_over_L": 1.3,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.14,
+            "heave_rao": 2.1,
+            "heave_phase_deg": 291.0,
+            "pitch_nd_journee": 0.97,
+            "pitch_rao_slope": 1.261,
+            "pitch_phase_deg": 148.0,
+            "added_res_sigma_aw": 11.0
+          },
+          {
+            "lambda_over_L": 1.3,
+            "amplitude_group": 2,
+            "wave_amp_cm": 1.53,
+            "heave_rao": 2.11,
+            "heave_phase_deg": 291.0,
+            "pitch_nd_journee": 1.03,
+            "pitch_rao_slope": 1.339,
+            "pitch_phase_deg": 149.0,
+            "added_res_sigma_aw": 15.4
+          },
+          {
+            "lambda_over_L": 1.384,
+            "amplitude_group": 2,
+            "wave_amp_cm": 1.36,
+            "heave_rao": 2.16,
+            "heave_phase_deg": 312.0,
+            "pitch_nd_journee": 1.25,
+            "pitch_rao_slope": 1.73,
+            "pitch_phase_deg": 160.0,
+            "added_res_sigma_aw": 14.5
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.05,
+            "heave_rao": 2.06,
+            "heave_phase_deg": 343.0,
+            "pitch_nd_journee": 1.8,
+            "pitch_rao_slope": 2.7,
+            "pitch_phase_deg": 191.0,
+            "added_res_sigma_aw": 27.7
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 1.23,
+            "heave_rao": 2.01,
+            "heave_phase_deg": 340.0,
+            "pitch_nd_journee": 1.69,
+            "pitch_rao_slope": 2.535,
+            "pitch_phase_deg": 188.0,
+            "added_res_sigma_aw": 16.6
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.17,
+            "heave_rao": 1.28,
+            "heave_phase_deg": 353.0,
+            "pitch_nd_journee": 1.29,
+            "pitch_rao_slope": 2.2575,
+            "pitch_phase_deg": 240.0,
+            "added_res_sigma_aw": -2.7
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.15,
+            "heave_rao": 1.31,
+            "heave_phase_deg": 353.0,
+            "pitch_nd_journee": 1.28,
+            "pitch_rao_slope": 2.24,
+            "pitch_phase_deg": 240.0,
+            "added_res_sigma_aw": 2.5
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.08,
+            "heave_rao": 1.16,
+            "heave_phase_deg": 351.0,
+            "pitch_nd_journee": 0.84,
+            "pitch_rao_slope": 1.68,
+            "pitch_phase_deg": 253.0,
+            "added_res_sigma_aw": -7.0
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 1.94,
+            "heave_rao": 1.2,
+            "heave_phase_deg": 351.0,
+            "pitch_nd_journee": 0.85,
+            "pitch_rao_slope": 1.7,
+            "pitch_phase_deg": 253.0,
+            "added_res_sigma_aw": 1.3
+          },
+          {
+            "lambda_over_L": 2.367,
+            "amplitude_group": 2,
+            "wave_amp_cm": 1.96,
+            "heave_rao": 1.11,
+            "heave_phase_deg": 348.0,
+            "pitch_nd_journee": 0.61,
+            "pitch_rao_slope": 1.4439,
+            "pitch_phase_deg": 253.0,
+            "added_res_sigma_aw": 1.0
+          }
+        ]
+      },
+      "table10_zero_speed_motions": [
+        {
+          "lambda_over_L": 0.417,
+          "wave_amp_cm": 2.37,
+          "surge_force_nd": 0.169,
+          "surge_force_phase_deg": 244.0,
+          "heave_rao": 0.05,
+          "heave_phase_deg": 212.0,
+          "pitch_nd_journee": 0.12,
+          "pitch_rao_slope": 0.05,
+          "pitch_phase_deg": 51.0,
+          "added_res_sigma_aw": 1.75,
+          "rel_motion_st17_nd": 0.88,
+          "rel_motion_st17_phase_deg": 355.0
+        },
+        {
+          "lambda_over_L": 0.5,
+          "wave_amp_cm": 2.49,
+          "surge_force_nd": 0.041,
+          "surge_force_phase_deg": 107.0,
+          "heave_rao": 0.07,
+          "heave_phase_deg": 188.0,
+          "pitch_nd_journee": 0.51,
+          "pitch_rao_slope": 0.255,
+          "pitch_phase_deg": 23.0,
+          "added_res_sigma_aw": 3.73,
+          "rel_motion_st17_nd": 0.84,
+          "rel_motion_st17_phase_deg": 287.0
+        },
+        {
+          "lambda_over_L": 0.55,
+          "wave_amp_cm": 2.2,
+          "surge_force_nd": 0.061,
+          "surge_force_phase_deg": 97.0,
+          "heave_rao": 0.11,
+          "heave_phase_deg": 131.0,
+          "pitch_nd_journee": 0.14,
+          "pitch_rao_slope": 0.077,
+          "pitch_phase_deg": 347.0,
+          "added_res_sigma_aw": 2.18,
+          "rel_motion_st17_nd": 1.04,
+          "rel_motion_st17_phase_deg": 265.0
+        },
+        {
+          "lambda_over_L": 0.64,
+          "wave_amp_cm": 2.02,
+          "surge_force_nd": 0.067,
+          "surge_force_phase_deg": 98.0,
+          "heave_rao": 0.22,
+          "heave_phase_deg": 122.0,
+          "pitch_nd_journee": 0.21,
+          "pitch_rao_slope": 0.1344,
+          "pitch_phase_deg": 288.0,
+          "added_res_sigma_aw": 2.92,
+          "rel_motion_st17_nd": 1.31,
+          "rel_motion_st17_phase_deg": 241.0
+        },
+        {
+          "lambda_over_L": 0.75,
+          "wave_amp_cm": 2.67,
+          "surge_force_nd": 0.022,
+          "surge_force_phase_deg": 261.0,
+          "heave_rao": 0.04,
+          "heave_phase_deg": 42.0,
+          "pitch_nd_journee": 0.33,
+          "pitch_rao_slope": 0.2475,
+          "pitch_phase_deg": 265.0,
+          "added_res_sigma_aw": 3.58,
+          "rel_motion_st17_nd": 1.0,
+          "rel_motion_st17_phase_deg": 215.0
+        },
+        {
+          "lambda_over_L": 0.857,
+          "wave_amp_cm": 2.43,
+          "surge_force_nd": 0.124,
+          "surge_force_phase_deg": 271.0,
+          "heave_rao": 0.19,
+          "heave_phase_deg": 27.0,
+          "pitch_nd_journee": 0.49,
+          "pitch_rao_slope": 0.4199,
+          "pitch_phase_deg": 274.0,
+          "added_res_sigma_aw": 2.3,
+          "rel_motion_st17_nd": 1.03,
+          "rel_motion_st17_phase_deg": 222.0
+        },
+        {
+          "lambda_over_L": 1.0,
+          "wave_amp_cm": 2.42,
+          "surge_force_nd": 0.261,
+          "surge_force_phase_deg": 256.0,
+          "heave_rao": 0.29,
+          "heave_phase_deg": 7.0,
+          "pitch_nd_journee": 0.57,
+          "pitch_rao_slope": 0.57,
+          "pitch_phase_deg": 259.0,
+          "added_res_sigma_aw": 2.79,
+          "rel_motion_st17_nd": 0.85,
+          "rel_motion_st17_phase_deg": 201.0
+        },
+        {
+          "lambda_over_L": 1.25,
+          "wave_amp_cm": 2.34,
+          "surge_force_nd": 0.467,
+          "surge_force_phase_deg": 257.0,
+          "heave_rao": 0.45,
+          "heave_phase_deg": 356.0,
+          "pitch_nd_journee": 0.63,
+          "pitch_rao_slope": 0.7875,
+          "pitch_phase_deg": 258.0,
+          "added_res_sigma_aw": 2.92,
+          "rel_motion_st17_nd": 0.7,
+          "rel_motion_st17_phase_deg": 192.0
+        },
+        {
+          "lambda_over_L": 1.25,
+          "wave_amp_cm": 4.86,
+          "surge_force_nd": 0.469,
+          "surge_force_phase_deg": 261.0,
+          "heave_rao": 0.47,
+          "heave_phase_deg": 1.0,
+          "pitch_nd_journee": 0.64,
+          "pitch_rao_slope": 0.8,
+          "pitch_phase_deg": 262.0,
+          "added_res_sigma_aw": 1.12,
+          "rel_motion_st17_nd": 0.67,
+          "rel_motion_st17_phase_deg": 197.0
+        },
+        {
+          "lambda_over_L": 1.25,
+          "wave_amp_cm": 6.5,
+          "surge_force_nd": 0.461,
+          "surge_force_phase_deg": 263.0,
+          "heave_rao": 0.46,
+          "heave_phase_deg": 3.0,
+          "pitch_nd_journee": 0.63,
+          "pitch_rao_slope": 0.7875,
+          "pitch_phase_deg": 264.0,
+          "added_res_sigma_aw": 0.8,
+          "rel_motion_st17_nd": 0.67,
+          "rel_motion_st17_phase_deg": 198.0
+        },
+        {
+          "lambda_over_L": 1.5,
+          "wave_amp_cm": 2.47,
+          "surge_force_nd": 0.577,
+          "surge_force_phase_deg": 264.0,
+          "heave_rao": 0.57,
+          "heave_phase_deg": 357.0,
+          "pitch_nd_journee": 0.57,
+          "pitch_rao_slope": 0.855,
+          "pitch_phase_deg": 264.0,
+          "added_res_sigma_aw": 2.28,
+          "rel_motion_st17_nd": 0.49,
+          "rel_motion_st17_phase_deg": 192.0
+        },
+        {
+          "lambda_over_L": 1.75,
+          "wave_amp_cm": 2.29,
+          "surge_force_nd": 0.686,
+          "surge_force_phase_deg": 262.0,
+          "heave_rao": 0.67,
+          "heave_phase_deg": 354.0,
+          "pitch_nd_journee": 0.54,
+          "pitch_rao_slope": 0.945,
+          "pitch_phase_deg": 262.0,
+          "added_res_sigma_aw": 0.58,
+          "rel_motion_st17_nd": 0.41,
+          "rel_motion_st17_phase_deg": 185.0
+        },
+        {
+          "lambda_over_L": 2.0,
+          "wave_amp_cm": 2.2,
+          "surge_force_nd": 0.759,
+          "surge_force_phase_deg": 262.0,
+          "heave_rao": 0.74,
+          "heave_phase_deg": 355.0,
+          "pitch_nd_journee": 0.5,
+          "pitch_rao_slope": 1.0,
+          "pitch_phase_deg": 262.0,
+          "added_res_sigma_aw": 2.32,
+          "rel_motion_st17_nd": 0.34,
+          "rel_motion_st17_phase_deg": 186.0
+        }
+      ],
+      "table6_restrained_wave_loads": {
+        "Fn_0.20": [
+          {
+            "lambda_over_L": 0.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.44,
+            "heave_force_nd": 0.051,
+            "heave_force_phase_deg": 219.0,
+            "pitch_moment_nd": 0.026,
+            "pitch_moment_phase_deg": 80.0
+          },
+          {
+            "lambda_over_L": 0.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 3.69,
+            "heave_force_nd": 0.053,
+            "heave_force_phase_deg": 219.0,
+            "pitch_moment_nd": 0.033,
+            "pitch_moment_phase_deg": 81.0
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.45,
+            "heave_force_nd": 0.058,
+            "heave_force_phase_deg": 104.0,
+            "pitch_moment_nd": 0.126,
+            "pitch_moment_phase_deg": 299.0
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.42,
+            "heave_force_nd": 0.059,
+            "heave_force_phase_deg": 111.0,
+            "pitch_moment_nd": 0.132,
+            "pitch_moment_phase_deg": 310.0
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.52,
+            "heave_force_nd": 0.18,
+            "heave_force_phase_deg": 35.0,
+            "pitch_moment_nd": 0.289,
+            "pitch_moment_phase_deg": 283.0
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.68,
+            "heave_force_nd": 0.185,
+            "heave_force_phase_deg": 42.0,
+            "pitch_moment_nd": 0.29,
+            "pitch_moment_phase_deg": 291.0
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.45,
+            "heave_force_nd": 0.326,
+            "heave_force_phase_deg": 23.0,
+            "pitch_moment_nd": 0.425,
+            "pitch_moment_phase_deg": 278.0
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.8,
+            "heave_force_nd": 0.325,
+            "heave_force_phase_deg": 24.0,
+            "pitch_moment_nd": 0.418,
+            "pitch_moment_phase_deg": 280.0
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.45,
+            "heave_force_nd": 0.43,
+            "heave_force_phase_deg": 16.0,
+            "pitch_moment_nd": 0.518,
+            "pitch_moment_phase_deg": 273.0
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.9,
+            "heave_force_nd": 0.427,
+            "heave_force_phase_deg": 17.0,
+            "pitch_moment_nd": 0.514,
+            "pitch_moment_phase_deg": 274.0
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.35,
+            "heave_force_nd": 0.491,
+            "heave_force_phase_deg": 10.0,
+            "pitch_moment_nd": 0.579,
+            "pitch_moment_phase_deg": 268.0
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.76,
+            "heave_force_nd": 0.501,
+            "heave_force_phase_deg": 10.0,
+            "pitch_moment_nd": 0.591,
+            "pitch_moment_phase_deg": 269.0
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.61,
+            "heave_force_nd": 0.571,
+            "heave_force_phase_deg": 8.0,
+            "pitch_moment_nd": 0.656,
+            "pitch_moment_phase_deg": 269.0
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.62,
+            "heave_force_nd": 0.569,
+            "heave_force_phase_deg": 8.0,
+            "pitch_moment_nd": 0.652,
+            "pitch_moment_phase_deg": 268.0
+          }
+        ],
+        "Fn_0.30": [
+          {
+            "lambda_over_L": 0.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.43,
+            "heave_force_nd": 0.118,
+            "heave_force_phase_deg": 177.0,
+            "pitch_moment_nd": 0.026,
+            "pitch_moment_phase_deg": 42.0
+          },
+          {
+            "lambda_over_L": 0.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 3.56,
+            "heave_force_nd": 0.115,
+            "heave_force_phase_deg": 176.0,
+            "pitch_moment_nd": 0.026,
+            "pitch_moment_phase_deg": 45.0
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.48,
+            "heave_force_nd": 0.103,
+            "heave_force_phase_deg": 108.0,
+            "pitch_moment_nd": 0.142,
+            "pitch_moment_phase_deg": 291.0
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.45,
+            "heave_force_nd": 0.103,
+            "heave_force_phase_deg": 111.0,
+            "pitch_moment_nd": 0.139,
+            "pitch_moment_phase_deg": 300.0
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.45,
+            "heave_force_nd": 0.205,
+            "heave_force_phase_deg": 41.0,
+            "pitch_moment_nd": 0.316,
+            "pitch_moment_phase_deg": 279.0
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.65,
+            "heave_force_nd": 0.203,
+            "heave_force_phase_deg": 46.0,
+            "pitch_moment_nd": 0.302,
+            "pitch_moment_phase_deg": 286.0
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.42,
+            "heave_force_nd": 0.345,
+            "heave_force_phase_deg": 26.0,
+            "pitch_moment_nd": 0.444,
+            "pitch_moment_phase_deg": 277.0
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.95,
+            "heave_force_nd": 0.335,
+            "heave_force_phase_deg": 26.0,
+            "pitch_moment_nd": 0.43,
+            "pitch_moment_phase_deg": 276.0
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.34,
+            "heave_force_nd": 0.454,
+            "heave_force_phase_deg": 17.0,
+            "pitch_moment_nd": 0.546,
+            "pitch_moment_phase_deg": 271.0
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.9,
+            "heave_force_nd": 0.442,
+            "heave_force_phase_deg": 17.0,
+            "pitch_moment_nd": 0.531,
+            "pitch_moment_phase_deg": 272.0
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.3,
+            "heave_force_nd": 0.515,
+            "heave_force_phase_deg": 13.0,
+            "pitch_moment_nd": 0.6,
+            "pitch_moment_phase_deg": 268.0
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.65,
+            "heave_force_nd": 0.529,
+            "heave_force_phase_deg": 13.0,
+            "pitch_moment_nd": 0.61,
+            "pitch_moment_phase_deg": 269.0
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.62,
+            "heave_force_nd": 0.577,
+            "heave_force_phase_deg": 10.0,
+            "pitch_moment_nd": 0.658,
+            "pitch_moment_phase_deg": 265.0
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.54,
+            "heave_force_nd": 0.593,
+            "heave_force_phase_deg": 10.0,
+            "pitch_moment_nd": 0.671,
+            "pitch_moment_phase_deg": 266.0
+          }
+        ],
+        "Fn_0.40": [
+          {
+            "lambda_over_L": 0.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.33,
+            "heave_force_nd": 0.082,
+            "heave_force_phase_deg": 116.0,
+            "pitch_moment_nd": 0.019,
+            "pitch_moment_phase_deg": 328.0
+          },
+          {
+            "lambda_over_L": 0.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 3.6,
+            "heave_force_nd": 0.079,
+            "heave_force_phase_deg": 118.0,
+            "pitch_moment_nd": 0.018,
+            "pitch_moment_phase_deg": 334.0
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.6,
+            "heave_force_nd": 0.12,
+            "heave_force_phase_deg": 60.0,
+            "pitch_moment_nd": 0.125,
+            "pitch_moment_phase_deg": 286.0
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.63,
+            "heave_force_nd": 0.117,
+            "heave_force_phase_deg": 60.0,
+            "pitch_moment_nd": 0.126,
+            "pitch_moment_phase_deg": 290.0
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.61,
+            "heave_force_nd": 0.245,
+            "heave_force_phase_deg": 30.0,
+            "pitch_moment_nd": 0.273,
+            "pitch_moment_phase_deg": 277.0
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.69,
+            "heave_force_nd": 0.25,
+            "heave_force_phase_deg": 36.0,
+            "pitch_moment_nd": 0.279,
+            "pitch_moment_phase_deg": 286.0
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.54,
+            "heave_force_nd": 0.374,
+            "heave_force_phase_deg": 22.0,
+            "pitch_moment_nd": 0.397,
+            "pitch_moment_phase_deg": 275.0
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.8,
+            "heave_force_nd": 0.372,
+            "heave_force_phase_deg": 23.0,
+            "pitch_moment_nd": 0.398,
+            "pitch_moment_phase_deg": 277.0
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.45,
+            "heave_force_nd": 0.469,
+            "heave_force_phase_deg": 17.0,
+            "pitch_moment_nd": 0.486,
+            "pitch_moment_phase_deg": 271.0
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.99,
+            "heave_force_nd": 0.464,
+            "heave_force_phase_deg": 18.0,
+            "pitch_moment_nd": 0.485,
+            "pitch_moment_phase_deg": 274.0
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.29,
+            "heave_force_nd": 0.556,
+            "heave_force_phase_deg": 13.0,
+            "pitch_moment_nd": 0.567,
+            "pitch_moment_phase_deg": 268.0
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.83,
+            "heave_force_nd": 0.538,
+            "heave_force_phase_deg": 14.0,
+            "pitch_moment_nd": 0.553,
+            "pitch_moment_phase_deg": 270.0
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.26,
+            "heave_force_nd": 0.596,
+            "heave_force_phase_deg": 9.0,
+            "pitch_moment_nd": 0.61,
+            "pitch_moment_phase_deg": 265.0
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.47,
+            "heave_force_nd": 0.625,
+            "heave_force_phase_deg": 9.0,
+            "pitch_moment_nd": 0.639,
+            "pitch_moment_phase_deg": 265.0
+          }
+        ]
+      }
+    },
+    "IV": {
+      "Cm": 0.6667,
+      "L_over_B": 5.0,
+      "alpha": 0.0,
+      "a2": 0.2,
+      "L_m": 3.0,
+      "B_m": 0.6,
+      "T_m": 0.1875,
+      "vol_m3": 0.156,
+      "KR_m": 0.1875,
+      "KG_m": 0.1875,
+      "kyy_m": 0.75,
+      "C33_N_per_m": 12238.0,
+      "C55_Nm_per_rad": 5748.0,
+      "calm_resistance_N": {
+        "Fn_0.20": 5.3,
+        "Fn_0.30": 19.98
+      },
+      "table8_motions_added_resistance": {
+        "Fn_0.20": [
+          {
+            "lambda_over_L": 0.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 0.91,
+            "heave_rao": 0.03,
+            "heave_phase_deg": 399.0,
+            "pitch_nd_journee": 0.0,
+            "pitch_rao_slope": 0.0,
+            "pitch_phase_deg": 102.0,
+            "added_res_sigma_aw": 1.2
+          },
+          {
+            "lambda_over_L": 0.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 1.99,
+            "heave_rao": 0.03,
+            "heave_phase_deg": 53.0,
+            "pitch_nd_journee": 0.0,
+            "pitch_rao_slope": 0.0,
+            "pitch_phase_deg": 136.0,
+            "added_res_sigma_aw": 1.6
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.16,
+            "heave_rao": 0.16,
+            "heave_phase_deg": 327.0,
+            "pitch_nd_journee": 0.17,
+            "pitch_rao_slope": 0.1275,
+            "pitch_phase_deg": 164.0,
+            "added_res_sigma_aw": 2.7
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.19,
+            "heave_rao": 0.17,
+            "heave_phase_deg": 335.0,
+            "pitch_nd_journee": 0.17,
+            "pitch_rao_slope": 0.1275,
+            "pitch_phase_deg": 174.0,
+            "added_res_sigma_aw": 3.0
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.24,
+            "heave_rao": 0.62,
+            "heave_phase_deg": 320.0,
+            "pitch_nd_journee": 0.71,
+            "pitch_rao_slope": 0.71,
+            "pitch_phase_deg": 178.0,
+            "added_res_sigma_aw": 6.8
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.36,
+            "heave_rao": 0.61,
+            "heave_phase_deg": 320.0,
+            "pitch_nd_journee": 0.69,
+            "pitch_rao_slope": 0.69,
+            "pitch_phase_deg": 179.0,
+            "added_res_sigma_aw": 6.4
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.19,
+            "heave_rao": 0.92,
+            "heave_phase_deg": 350.0,
+            "pitch_nd_journee": 1.16,
+            "pitch_rao_slope": 1.45,
+            "pitch_phase_deg": 225.0,
+            "added_res_sigma_aw": 6.7
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.26,
+            "heave_rao": 0.89,
+            "heave_phase_deg": 347.0,
+            "pitch_nd_journee": 1.12,
+            "pitch_rao_slope": 1.4,
+            "pitch_phase_deg": 221.0,
+            "added_res_sigma_aw": 6.0
+          },
+          {
+            "lambda_over_L": 1.35,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.19,
+            "heave_rao": 0.91,
+            "heave_phase_deg": 351.0,
+            "pitch_nd_journee": 1.11,
+            "pitch_rao_slope": 1.4985,
+            "pitch_phase_deg": 234.0,
+            "added_res_sigma_aw": 3.6
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.21,
+            "heave_rao": 0.92,
+            "heave_phase_deg": 355.0,
+            "pitch_nd_journee": 0.96,
+            "pitch_rao_slope": 1.44,
+            "pitch_phase_deg": 243.0,
+            "added_res_sigma_aw": 1.9
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.61,
+            "heave_rao": 0.93,
+            "heave_phase_deg": 351.0,
+            "pitch_nd_journee": 0.97,
+            "pitch_rao_slope": 1.455,
+            "pitch_phase_deg": 243.0,
+            "added_res_sigma_aw": 2.2
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.11,
+            "heave_rao": 0.95,
+            "heave_phase_deg": 352.0,
+            "pitch_nd_journee": 0.79,
+            "pitch_rao_slope": 1.3825,
+            "pitch_phase_deg": 250.0,
+            "added_res_sigma_aw": -1.9
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.67,
+            "heave_rao": 0.94,
+            "heave_phase_deg": 352.0,
+            "pitch_nd_journee": 0.78,
+            "pitch_rao_slope": 1.365,
+            "pitch_phase_deg": 252.0,
+            "added_res_sigma_aw": 1.0
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.05,
+            "heave_rao": 0.97,
+            "heave_phase_deg": 354.0,
+            "pitch_nd_journee": 0.67,
+            "pitch_rao_slope": 1.34,
+            "pitch_phase_deg": 254.0,
+            "added_res_sigma_aw": 1.6
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.59,
+            "heave_rao": 0.96,
+            "heave_phase_deg": 353.0,
+            "pitch_nd_journee": 0.67,
+            "pitch_rao_slope": 1.34,
+            "pitch_phase_deg": 253.0,
+            "added_res_sigma_aw": 0.6
+          }
+        ],
+        "Fn_0.30": [
+          {
+            "lambda_over_L": 0.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.08,
+            "heave_rao": 0.06,
+            "heave_phase_deg": 357.0,
+            "pitch_nd_journee": 0.04,
+            "pitch_rao_slope": 0.02,
+            "pitch_phase_deg": 108.0,
+            "added_res_sigma_aw": 3.4
+          },
+          {
+            "lambda_over_L": 0.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.12,
+            "heave_rao": 0.06,
+            "heave_phase_deg": 350.0,
+            "pitch_nd_journee": 0.06,
+            "pitch_rao_slope": 0.03,
+            "pitch_phase_deg": 96.0,
+            "added_res_sigma_aw": 1.0
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.18,
+            "heave_rao": 0.13,
+            "heave_phase_deg": 312.0,
+            "pitch_nd_journee": 0.11,
+            "pitch_rao_slope": 0.0825,
+            "pitch_phase_deg": 126.0,
+            "added_res_sigma_aw": 3.8
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.41,
+            "heave_rao": 0.12,
+            "heave_phase_deg": 304.0,
+            "pitch_nd_journee": 0.1,
+            "pitch_rao_slope": 0.075,
+            "pitch_phase_deg": 121.0,
+            "added_res_sigma_aw": 1.5
+          },
+          {
+            "lambda_over_L": 0.873,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.29,
+            "heave_rao": 0.24,
+            "heave_phase_deg": 291.0,
+            "pitch_nd_journee": 0.2,
+            "pitch_rao_slope": 0.1746,
+            "pitch_phase_deg": 141.0,
+            "added_res_sigma_aw": 4.6
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.31,
+            "heave_rao": 0.47,
+            "heave_phase_deg": 283.0,
+            "pitch_nd_journee": 0.35,
+            "pitch_rao_slope": 0.35,
+            "pitch_phase_deg": 146.0,
+            "added_res_sigma_aw": 5.1
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.34,
+            "heave_rao": 0.5,
+            "heave_phase_deg": 286.0,
+            "pitch_nd_journee": 0.36,
+            "pitch_rao_slope": 0.36,
+            "pitch_phase_deg": 148.0,
+            "added_res_sigma_aw": 4.5
+          },
+          {
+            "lambda_over_L": 1.108,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.23,
+            "heave_rao": 0.72,
+            "heave_phase_deg": 285.0,
+            "pitch_nd_journee": 0.53,
+            "pitch_rao_slope": 0.5872,
+            "pitch_phase_deg": 151.0,
+            "added_res_sigma_aw": 0.6
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.27,
+            "heave_rao": 1.13,
+            "heave_phase_deg": 307.0,
+            "pitch_nd_journee": 0.87,
+            "pitch_rao_slope": 1.0875,
+            "pitch_phase_deg": 174.0,
+            "added_res_sigma_aw": 8.3
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.43,
+            "heave_rao": 1.11,
+            "heave_phase_deg": 298.0,
+            "pitch_nd_journee": 0.79,
+            "pitch_rao_slope": 0.9875,
+            "pitch_phase_deg": 162.0,
+            "added_res_sigma_aw": 5.6
+          },
+          {
+            "lambda_over_L": 1.35,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.28,
+            "heave_rao": 1.29,
+            "heave_phase_deg": 327.0,
+            "pitch_nd_journee": 1.05,
+            "pitch_rao_slope": 1.4175,
+            "pitch_phase_deg": 195.0,
+            "added_res_sigma_aw": 9.7
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.24,
+            "heave_rao": 1.28,
+            "heave_phase_deg": 341.0,
+            "pitch_nd_journee": 1.13,
+            "pitch_rao_slope": 1.695,
+            "pitch_phase_deg": 216.0,
+            "added_res_sigma_aw": 6.0
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.29,
+            "heave_rao": 1.29,
+            "heave_phase_deg": 343.0,
+            "pitch_nd_journee": 1.17,
+            "pitch_rao_slope": 1.755,
+            "pitch_phase_deg": 217.0,
+            "added_res_sigma_aw": 6.7
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.18,
+            "heave_rao": 1.14,
+            "heave_phase_deg": 353.0,
+            "pitch_nd_journee": 0.93,
+            "pitch_rao_slope": 1.6275,
+            "pitch_phase_deg": 243.0,
+            "added_res_sigma_aw": 8.5
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.59,
+            "heave_rao": 1.15,
+            "heave_phase_deg": 349.0,
+            "pitch_nd_journee": 0.96,
+            "pitch_rao_slope": 1.68,
+            "pitch_phase_deg": 239.0,
+            "added_res_sigma_aw": 3.9
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 1.11,
+            "heave_rao": 1.05,
+            "heave_phase_deg": 352.0,
+            "pitch_nd_journee": 0.72,
+            "pitch_rao_slope": 1.44,
+            "pitch_phase_deg": 250.0,
+            "added_res_sigma_aw": 0.8
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 2.64,
+            "heave_rao": 1.08,
+            "heave_phase_deg": 351.0,
+            "pitch_nd_journee": 0.75,
+            "pitch_rao_slope": 1.5,
+            "pitch_phase_deg": 249.0,
+            "added_res_sigma_aw": 1.4
+          }
+        ]
+      },
+      "table10_zero_speed_motions": [
+        {
+          "lambda_over_L": 0.5,
+          "wave_amp_cm": 1.26,
+          "surge_force_nd": 0.046,
+          "surge_force_phase_deg": 105.0,
+          "heave_rao": 0.27,
+          "heave_phase_deg": 94.0,
+          "pitch_nd_journee": 0.38,
+          "pitch_rao_slope": 0.19,
+          "pitch_phase_deg": 344.0,
+          "added_res_sigma_aw": 2.87,
+          "rel_motion_st17_nd": 1.91,
+          "rel_motion_st17_phase_deg": 291.0
+        },
+        {
+          "lambda_over_L": 0.75,
+          "wave_amp_cm": 2.52,
+          "surge_force_nd": 0.035,
+          "surge_force_phase_deg": 259.0,
+          "heave_rao": 0.1,
+          "heave_phase_deg": 42.0,
+          "pitch_nd_journee": 0.33,
+          "pitch_rao_slope": 0.2475,
+          "pitch_phase_deg": 282.0,
+          "added_res_sigma_aw": 0.68,
+          "rel_motion_st17_nd": 0.88,
+          "rel_motion_st17_phase_deg": 218.0
+        },
+        {
+          "lambda_over_L": 1.0,
+          "wave_amp_cm": 2.41,
+          "surge_force_nd": 0.245,
+          "surge_force_phase_deg": 265.0,
+          "heave_rao": 0.3,
+          "heave_phase_deg": 25.0,
+          "pitch_nd_journee": 0.57,
+          "pitch_rao_slope": 0.57,
+          "pitch_phase_deg": 273.0,
+          "added_res_sigma_aw": 1.12,
+          "rel_motion_st17_nd": 0.81,
+          "rel_motion_st17_phase_deg": 219.0
+        },
+        {
+          "lambda_over_L": 1.25,
+          "wave_amp_cm": 2.59,
+          "surge_force_nd": 0.436,
+          "surge_force_phase_deg": 269.0,
+          "heave_rao": 0.43,
+          "heave_phase_deg": 13.0,
+          "pitch_nd_journee": 0.62,
+          "pitch_rao_slope": 0.775,
+          "pitch_phase_deg": 270.0,
+          "added_res_sigma_aw": -0.46,
+          "rel_motion_st17_nd": 0.57,
+          "rel_motion_st17_phase_deg": 211.0
+        },
+        {
+          "lambda_over_L": 1.5,
+          "wave_amp_cm": 2.11,
+          "surge_force_nd": 0.658,
+          "surge_force_phase_deg": 263.0,
+          "heave_rao": 0.65,
+          "heave_phase_deg": -5.0,
+          "pitch_nd_journee": 0.69,
+          "pitch_rao_slope": 1.035,
+          "pitch_phase_deg": 277.0,
+          "added_res_sigma_aw": 0.16,
+          "rel_motion_st17_nd": 0.53,
+          "rel_motion_st17_phase_deg": 193.0
+        },
+        {
+          "lambda_over_L": 1.75,
+          "wave_amp_cm": 2.12,
+          "surge_force_nd": 0.702,
+          "surge_force_phase_deg": 265.0,
+          "heave_rao": 0.71,
+          "heave_phase_deg": -3.0,
+          "pitch_nd_journee": 0.6,
+          "pitch_rao_slope": 1.05,
+          "pitch_phase_deg": 275.0,
+          "added_res_sigma_aw": -0.16,
+          "rel_motion_st17_nd": 0.39,
+          "rel_motion_st17_phase_deg": 192.0
+        },
+        {
+          "lambda_over_L": 2.0,
+          "wave_amp_cm": 1.96,
+          "surge_force_nd": 0.771,
+          "surge_force_phase_deg": 266.0,
+          "heave_rao": 0.79,
+          "heave_phase_deg": -6.0,
+          "pitch_nd_journee": 0.54,
+          "pitch_rao_slope": 1.08,
+          "pitch_phase_deg": 275.0,
+          "added_res_sigma_aw": 1.73,
+          "rel_motion_st17_nd": 0.32,
+          "rel_motion_st17_phase_deg": 187.0
+        }
+      ],
+      "table6_restrained_wave_loads": {
+        "Fn_0.20": [
+          {
+            "lambda_over_L": 0.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.36,
+            "heave_force_nd": 0.056,
+            "heave_force_phase_deg": 206.0,
+            "pitch_moment_nd": 0.037,
+            "pitch_moment_phase_deg": 51.0
+          },
+          {
+            "lambda_over_L": 0.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 3.98,
+            "heave_force_nd": 0.064,
+            "heave_force_phase_deg": 241.0,
+            "pitch_moment_nd": 0.077,
+            "pitch_moment_phase_deg": 83.0
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.5,
+            "heave_force_nd": 0.094,
+            "heave_force_phase_deg": 111.0,
+            "pitch_moment_nd": 0.117,
+            "pitch_moment_phase_deg": 307.0
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 5.2,
+            "heave_force_nd": 0.093,
+            "heave_force_phase_deg": 121.0,
+            "pitch_moment_nd": 0.115,
+            "pitch_moment_phase_deg": 319.0
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.54,
+            "heave_force_nd": 0.181,
+            "heave_force_phase_deg": 52.0,
+            "pitch_moment_nd": 0.26,
+            "pitch_moment_phase_deg": 283.0
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 5.17,
+            "heave_force_nd": 0.179,
+            "heave_force_phase_deg": 55.0,
+            "pitch_moment_nd": 0.258,
+            "pitch_moment_phase_deg": 287.0
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.49,
+            "heave_force_nd": 0.292,
+            "heave_force_phase_deg": 30.0,
+            "pitch_moment_nd": 0.377,
+            "pitch_moment_phase_deg": 272.0
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 2,
+            "wave_amp_cm": 5.04,
+            "heave_force_nd": 0.294,
+            "heave_force_phase_deg": 33.0,
+            "pitch_moment_nd": 0.375,
+            "pitch_moment_phase_deg": 276.0
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.5,
+            "heave_force_nd": 0.388,
+            "heave_force_phase_deg": 25.0,
+            "pitch_moment_nd": 0.477,
+            "pitch_moment_phase_deg": 271.0
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.9,
+            "heave_force_nd": 0.377,
+            "heave_force_phase_deg": 23.0,
+            "pitch_moment_nd": 0.465,
+            "pitch_moment_phase_deg": 269.0
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.41,
+            "heave_force_nd": 0.462,
+            "heave_force_phase_deg": 17.0,
+            "pitch_moment_nd": 0.567,
+            "pitch_moment_phase_deg": 265.0
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.68,
+            "heave_force_nd": 0.447,
+            "heave_force_phase_deg": 14.0,
+            "pitch_moment_nd": 0.549,
+            "pitch_moment_phase_deg": 263.0
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.66,
+            "heave_force_nd": 0.538,
+            "heave_force_phase_deg": 11.0,
+            "pitch_moment_nd": 0.631,
+            "pitch_moment_phase_deg": 262.0
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.41,
+            "heave_force_nd": 0.525,
+            "heave_force_phase_deg": 14.0,
+            "pitch_moment_nd": 0.648,
+            "pitch_moment_phase_deg": 265.0
+          }
+        ],
+        "Fn_0.30": [
+          {
+            "lambda_over_L": 0.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.09,
+            "heave_force_nd": 0.187,
+            "heave_force_phase_deg": 162.0,
+            "pitch_moment_nd": 0.053,
+            "pitch_moment_phase_deg": 7.0
+          },
+          {
+            "lambda_over_L": 0.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 3.68,
+            "heave_force_nd": 0.181,
+            "heave_force_phase_deg": 153.0,
+            "pitch_moment_nd": 0.045,
+            "pitch_moment_phase_deg": -1.0
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.5,
+            "heave_force_nd": 0.162,
+            "heave_force_phase_deg": 110.0,
+            "pitch_moment_nd": 0.143,
+            "pitch_moment_phase_deg": 292.0
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.7,
+            "heave_force_nd": 0.17,
+            "heave_force_phase_deg": 115.0,
+            "pitch_moment_nd": 0.139,
+            "pitch_moment_phase_deg": 306.0
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.66,
+            "heave_force_nd": 0.203,
+            "heave_force_phase_deg": 55.0,
+            "pitch_moment_nd": 0.277,
+            "pitch_moment_phase_deg": 276.0
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 5.1,
+            "heave_force_nd": 0.221,
+            "heave_force_phase_deg": 62.0,
+            "pitch_moment_nd": 0.277,
+            "pitch_moment_phase_deg": 283.0
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.57,
+            "heave_force_nd": 0.304,
+            "heave_force_phase_deg": 34.0,
+            "pitch_moment_nd": 0.389,
+            "pitch_moment_phase_deg": 270.0
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.96,
+            "heave_force_nd": 0.312,
+            "heave_force_phase_deg": 38.0,
+            "pitch_moment_nd": 0.39,
+            "pitch_moment_phase_deg": 275.0
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.4,
+            "heave_force_nd": 0.397,
+            "heave_force_phase_deg": 28.0,
+            "pitch_moment_nd": 0.479,
+            "pitch_moment_phase_deg": 270.0
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.83,
+            "heave_force_nd": 0.404,
+            "heave_force_phase_deg": 25.0,
+            "pitch_moment_nd": 0.487,
+            "pitch_moment_phase_deg": 267.0
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.41,
+            "heave_force_nd": 0.485,
+            "heave_force_phase_deg": 18.0,
+            "pitch_moment_nd": 0.579,
+            "pitch_moment_phase_deg": 262.0
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.59,
+            "heave_force_nd": 0.478,
+            "heave_force_phase_deg": 16.0,
+            "pitch_moment_nd": 0.569,
+            "pitch_moment_phase_deg": 261.0
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.76,
+            "heave_force_nd": 0.518,
+            "heave_force_phase_deg": 15.0,
+            "pitch_moment_nd": 0.61,
+            "pitch_moment_phase_deg": 260.0
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 2,
+            "wave_amp_cm": 4.4,
+            "heave_force_nd": 0.538,
+            "heave_force_phase_deg": 15.0,
+            "pitch_moment_nd": 0.632,
+            "pitch_moment_phase_deg": 260.0
+          }
+        ],
+        "Fn_0.40": [
+          {
+            "lambda_over_L": 0.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.22,
+            "heave_force_nd": 0.263,
+            "heave_force_phase_deg": 59.0,
+            "pitch_moment_nd": 0.067,
+            "pitch_moment_phase_deg": 109.0
+          },
+          {
+            "lambda_over_L": 0.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.29,
+            "heave_force_nd": 0.24,
+            "heave_force_phase_deg": 44.0,
+            "pitch_moment_nd": 0.109,
+            "pitch_moment_phase_deg": 265.0
+          },
+          {
+            "lambda_over_L": 1.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.45,
+            "heave_force_nd": 0.302,
+            "heave_force_phase_deg": 33.0,
+            "pitch_moment_nd": 0.235,
+            "pitch_moment_phase_deg": 267.0
+          },
+          {
+            "lambda_over_L": 1.25,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.4,
+            "heave_force_nd": 0.391,
+            "heave_force_phase_deg": 27.0,
+            "pitch_moment_nd": 0.356,
+            "pitch_moment_phase_deg": 266.0
+          },
+          {
+            "lambda_over_L": 1.5,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.28,
+            "heave_force_nd": 0.473,
+            "heave_force_phase_deg": 24.0,
+            "pitch_moment_nd": 0.451,
+            "pitch_moment_phase_deg": 266.0
+          },
+          {
+            "lambda_over_L": 1.75,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.35,
+            "heave_force_nd": 0.533,
+            "heave_force_phase_deg": 17.0,
+            "pitch_moment_nd": 0.526,
+            "pitch_moment_phase_deg": 260.0
+          },
+          {
+            "lambda_over_L": 2.0,
+            "amplitude_group": 1,
+            "wave_amp_cm": 2.57,
+            "heave_force_nd": 0.577,
+            "heave_force_phase_deg": 15.0,
+            "pitch_moment_nd": 0.58,
+            "pitch_moment_phase_deg": 258.0
+          }
+        ]
+      }
+    }
+  }
+}
