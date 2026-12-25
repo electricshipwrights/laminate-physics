@@ -2182,8 +2182,9 @@ def test_6_1_clipping_hydrostatics(lib: ctypes.CDLL):
     err_wig = abs(hyd[6] - v_wig_ex) / v_wig_ex
     print(f"  Calm Wigley:      V={hyd[6]:.6f} (ex {v_wig_ex:.6f}, err={err_wig*100:.3f}%), Fz={hyd[2]:.3f} N, Fx={hyd[0]:.2e}, My={hyd[4]:.2e}, GW={hyd[8]:.0f}")
     assert err_wig < 0.003 and abs(hyd[0]) < 1e-4 and abs(hyd[4]) < 1e-4 and hyd[8] == 0.0
+    s_wig_calm = float(hyd[7])
 
-    # Wavy waterplane eta(x, y) = +0.025 (raises waterline -> exact extra displaced volume 0.025 * A_wp)
+    # Raised waterplane eta(x, y) = +0.025 (vertical wall above z=0 -> wetted area increases by 0.025 * perimeter)
     eta_up = np.full((41, 21), 0.025, dtype=np.float32)
     rc = lib.hw_surf_unit_clip_hyd(
         len(wig_tris), 41, 21,
@@ -2197,9 +2198,33 @@ def test_6_1_clipping_hydrostatics(lib: ctypes.CDLL):
         RHO, GRAV, None, hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
     )
     assert rc == 0
-    # Waterplane area A_wp = (2/3) * L * B = 0.26667 m^2 (vertical wall above z=0)
-    # Wait: hydrostatics integrates z*n_z on z <= +0.025; side wall above z=0 has n_z = 0, so Fz = rho*g*V_below_0,
-    # while wettedArea increases by 0.025 * perimeter! Let's test sinking hull by dz = -0.025 m instead!
+    xs_wl = np.linspace(-1.0, 1.0, 4001)
+    dydx = -0.2 * xs_wl
+    perim_ex = float(2.0 * np.trapezoid(np.sqrt(1.0 + dydx * dydx), xs_wl))
+    ds_ex = 0.025 * perim_ex
+    ds_got = float(hyd[7]) - s_wig_calm
+    print(f"  Raised eta=+25mm: dS={ds_got:.6f} (ex {ds_ex:.6f}, err={abs(ds_got-ds_ex)/ds_ex*100:.3f}%), GW={hyd[8]:.0f}")
+    assert abs(ds_got - ds_ex) / ds_ex < 0.005 and hyd[8] == 0.0
+
+    # Spatially varying tilted waterplane eta(x, y) = 0.04 * x (exercises non-flat bilinear clipping!)
+    eta_tilt = np.broadcast_to((0.04 * x_g)[:, None], (41, 21)).astype(np.float32).copy()
+    rc = lib.hw_surf_unit_clip_hyd(
+        len(wig_tris), 41, 21,
+        wig_tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        eta_tilt.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        x_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        y_g.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        xG_half.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        piv0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        q_id.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        RHO, GRAV, None, hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+    )
+    print(f"  Tilted eta=0.04x: S={hyd[7]:.6f} (calm {s_wig_calm:.6f}), Fx={hyd[0]:+.4f} N, My={hyd[4]:+.4f} N*m, GW={hyd[8]:.0f}")
+    # Odd eta(x) = 0.04*x on symmetric Wigley leaves total wetted area nearly unchanged while removing
+    # aft submerged area (x < 0, z < 0), creating a clear negative pitching moment My < 0.
+    assert rc == 0 and hyd[8] == 0.0 and abs(hyd[7] - s_wig_calm) < 5e-3 and hyd[4] < -0.2
+
+    # Heaved Wigley (sink by dz = -0.025 m -> exact extra displaced volume 0.025 * A_wp)
     xG_sink = np.array([0.0, 0.0, -0.025], dtype=np.float64)
     rc = lib.hw_surf_unit_clip_hyd(
         len(wig_tris), 41, 21,

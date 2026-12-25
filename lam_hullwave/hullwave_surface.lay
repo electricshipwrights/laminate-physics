@@ -77,7 +77,7 @@ case class HwWetTri[T: Float](
 case class HwHydrostatics[T: Float](
   force:      Vec3[T],  // Hydrostatic force (Fx, Fy, Fz) [N]
   moment:     Vec3[T],  // Hydrostatic moment about xG (Mx, My, Mz) [N*m]
-  volume:     T,        // Displaced wetted volume (-int_S_wet z n_z dS) [m^3]
+  volume:     T,        // Displaced wetted volume (+int_S_wet z n_z dS) [m^3]
   wettedArea: T,        // Wetted surface area [m^2]
   greenWater: T,        // Count of wetted deck sub-triangles (> 0 means green water)
 )
@@ -791,14 +791,14 @@ def hwInterpWetTriGauss3[T: Float, NT2, N, NX, NY, NZ, NF](
       val q2 = (wt.p2 + wt.p0) * halfT
       val (v0, v1, v2) = (0 until 3).foldLeft((zeroT, zeroT, zeroT)) { (outSt, qi) =>
         val p = if (qi == 0) { q0 } else if (qi == 1) { q1 } else { q2 }
-        val (loX, _) = (0 until 10).foldLeft((0, hiX)) { (st, _) =>
+        val (loX, _) = (0 until 12).foldLeft((0, hiX)) { (st, _) =>
           val (lo, hi) = st
           if (hi - lo > 1) {
             val mid = (lo + hi) / 2
             if (x(mid) <= p.x) { (mid, hi) } else { (lo, mid) }
           } else { st }
         }
-        val (loY, _) = (0 until 10).foldLeft((0, hiY)) { (st, _) =>
+        val (loY, _) = (0 until 12).foldLeft((0, hiY)) { (st, _) =>
           val (lo, hi) = st
           if (hi - lo > 1) {
             val mid = (lo + hi) / 2
@@ -820,7 +820,7 @@ def hwInterpWetTriGauss3[T: Float, NT2, N, NX, NY, NZ, NF](
         val etaP = ex0 + ty * (ex1 - ex0)
         val dCol = (etaP + h).max(1.0e-6)
         val sigP = ((p.z + h) / dCol - oneT).clamp(sig(0), sig(nzM1))
-        val (loZ, _) = (0 until 10).foldLeft((0, hiZ)) { (st, _) =>
+        val (loZ, _) = (0 until 12).foldLeft((0, hiZ)) { (st, _) =>
           val (lo, hi) = st
           if (hi - lo > 1) {
             val mid = (lo + hi) / 2
@@ -871,36 +871,53 @@ def hwInterpWetTriGauss3[T: Float, NT2, N, NX, NY, NZ, NF](
           vSum / wSum
         } else {
           val (fbV, fbW) = (0 until 3).foldLeft((zeroT, zeroT)) { (stX, ox) =>
-            val ii = hwClampI32(ix + ox - 1, 0, hiX)
-            val dx2 = (x(ii) - p.x).sq
-            val colX = ii * nyz
-            val ijX = ii * ny
-            (0 until 3).foldLeft(stX) { (stY, oy) =>
-              val jj = hwClampI32(iy + oy - 1, 0, hiY)
-              val dxy2 = dx2 + (y(jj) - p.y).sq
-              val ij = ijX + jj
-              val dColIJ = eta(ij) + h
-              val colBase = colX + jj * nz
-              (0 until 3).foldLeft(stY) { (stZ, oz) =>
-                val kk = hwClampI32(iz + oz - 1, 0, hiZ)
-                val idx = colBase + kk
-                val isTop = kk == nzM1
-                val cd = cutData(idx)
-                val valid = if (isTop) { cd.phiSdf > zeroT } else { cd.act > 0.5 }
-                if (valid) {
-                  val pz = -h + (sig(kk) + oneT) * dColIJ
-                  val d2 = dxy2 + (pz - p.z).sq + 1.0e-12
-                  val w = oneT / d2
-                  val fv = if (isTop) {
-                    if (useTop != 0) { fldTop(ij) } else { zeroT }
-                  } else {
-                    fld(idx)
+            val ii = ix + ox - 1
+            if (ii >= 0 && ii <= hiX) {
+              val dx2 = (x(ii) - p.x).sq
+              val colX = ii * nyz
+              val ijX = ii * ny
+              (0 until 3).foldLeft(stX) { (stY, oy) =>
+                val jj = iy + oy - 1
+                if (jj >= 0 && jj <= hiY) {
+                  val dxy2 = dx2 + (y(jj) - p.y).sq
+                  val ij = ijX + jj
+                  val dColIJ = eta(ij) + h
+                  val colBase = colX + jj * nz
+                  val subIdx = colBase + subZ
+                  (0 until 3).foldLeft(stY) { (stZ, oz) =>
+                    val kk = iz + oz - 1
+                    if (kk >= 0 && kk <= hiZ) {
+                      val idx = colBase + kk
+                      val isTop = kk == nzM1
+                      val cd = cutData(idx)
+                      val valid = if (isTop) {
+                        cd.phiSdf > zeroT || cutData(subIdx).dex > zeroT
+                      } else {
+                        cd.act > 0.5
+                      }
+                      if (valid) {
+                        val pz = -h + (sig(kk) + oneT) * dColIJ
+                        val d2 = dxy2 + (pz - p.z).sq + 1.0e-12
+                        val w = oneT / d2
+                        val fv = if (isTop) {
+                          if (useTop != 0) { fldTop(ij) } else { zeroT }
+                        } else {
+                          fld(idx)
+                        }
+                        (stZ._1 + w * fv, stZ._2 + w)
+                      } else {
+                        stZ
+                      }
+                    } else {
+                      stZ
+                    }
                   }
-                  (stZ._1 + w * fv, stZ._2 + w)
                 } else {
-                  stZ
+                  stY
                 }
               }
+            } else {
+              stX
             }
           }
           if (fbW > 1.0e-12) { fbV / fbW } else { zeroT }
@@ -952,14 +969,14 @@ def hwSurfClipCore[T: Float, NT, NT2, NX, NY, NF](
 
     val (ea, eb, ec) = (0 until 3).foldLeft((zeroT, zeroT, zeroT)) { (st, vi) =>
       val p = if (vi == 0) { a } else if (vi == 1) { b } else { c }
-      val (loX, _) = (0 until 10).foldLeft((0, hiX)) { (bs, _) =>
+      val (loX, _) = (0 until 12).foldLeft((0, hiX)) { (bs, _) =>
         val (lo, hi) = bs
         if (hi - lo > 1) {
           val mid = (lo + hi) / 2
           if (x(mid) <= p.x) { (mid, hi) } else { (lo, mid) }
         } else { bs }
       }
-      val (loY, _) = (0 until 10).foldLeft((0, hiY)) { (bs, _) =>
+      val (loY, _) = (0 until 12).foldLeft((0, hiY)) { (bs, _) =>
         val (lo, hi) = bs
         if (hi - lo > 1) {
           val mid = (lo + hi) / 2
@@ -1148,14 +1165,14 @@ def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
       val (e1, e2, e3) = hwNormalBasisF64(nb)
 
       // Single binary search on x and y (reused for both eta interpolation and local spacing).
-      val (loX, _) = (0 until 10).foldLeft((0, hiX)) { (st, _) =>
+      val (loX, _) = (0 until 12).foldLeft((0, hiX)) { (st, _) =>
         val (lo, hi) = st
         if (hi - lo > 1) {
           val mid = (lo + hi) / 2
           if (x(mid) <= xbT.x) { (mid, hi) } else { (lo, mid) }
         } else { st }
       }
-      val (loY, _) = (0 until 10).foldLeft((0, hiY)) { (st, _) =>
+      val (loY, _) = (0 until 12).foldLeft((0, hiY)) { (st, _) =>
         val (lo, hi) = st
         if (hi - lo > 1) {
           val mid = (lo + hi) / 2
@@ -1181,7 +1198,7 @@ def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
       val dB = (etaB + h64).max(1.0e-6)
       val sigB = ((xb.z + h64) / dB - 1.0).clamp(sig(0).toF64, sig(nzM1).toF64)
 
-      val (loZ, _) = (0 until 10).foldLeft((0, hiZ)) { (st, _) =>
+      val (loZ, _) = (0 until 12).foldLeft((0, hiZ)) { (st, _) =>
         val (lo, hi) = st
         if (hi - lo > 1) {
           val mid = (lo + hi) / 2
@@ -1510,6 +1527,10 @@ def hwSurfModalWlsQueriesCore[T: Float, NT2](
   }.toBuf
 }
 
+// Clipped-surface WLS-extrapolated modal added-mass column `A_{:,j} = -rho * int psi_j * N dS`.
+// Note: wetted triangles where WLS fell back (`wr.ok == 0`) are skipped to avoid biasing added
+// mass with a zero-potential fallback; callers should monitor WLS success rate (or fall back to
+// `hw_surf_modal_wrench_{f32,f64}` trilinear integration on very coarse meshes / thin keels).
 def hwSurfModalWrenchWlsCore[T: Float, NT2](
   wetTris: Buf[HwWetTri[T], NT2],
   wlsPsiJ: Buf[HwWlsResult[T], NT2],
