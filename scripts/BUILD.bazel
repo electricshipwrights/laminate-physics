@@ -32,6 +32,7 @@ _ALL_CORPORA_LIBS = [
     "//lam_hullwave:hullwave_steady_lib",
     "//lam_hullwave:hullwave_grad_lib",
     "//lam_hullwave:hullwave_surface_lib",
+    "//lam_hullwave:hullwave_vlm_lib",
     "//lam_interfoam:interfoam_lib",
     "//lam_kochin:kochin_lib",
     "//lam_les:les_lib",
@@ -57,6 +58,7 @@ _ALL_PROBLEMS = [
     "//lam_hullwave:problems_steady.json",
     "//lam_hullwave:problems_grad.json",
     "//lam_hullwave:problems_surface.json",
+    "//lam_hullwave:problems_vlm.json",
     "//lam_interfoam:problems.json",
     "//lam_kochin:problems.json",
     "//lam_les:problems.json",
@@ -339,6 +341,16 @@ lam_py_test(
     lam_deps = ["//lam_hullwave:hullwave_grad_lib"],
     size = "large",
     timeout = "long",
+    tags = ["validation", "c99"],
+)
+
+lam_py_test(
+    name = "validate_hullwave_vlm_test",
+    script = "validate_hullwave_vlm.py",
+    data = [":all_scripts"],
+    lam_deps = ["//lam_hullwave:hullwave_vlm_lib"],
+    size = "medium",
+    timeout = "moderate",
     tags = ["validation", "c99"],
 )
 

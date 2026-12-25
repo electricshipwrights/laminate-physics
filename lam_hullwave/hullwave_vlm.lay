@@ -1,0 +1,1078 @@
+// Typed `.lay` Milestone 7 (Issue #87) — Potential-Split Vortex-Lattice Method (VLM) &
+// Fixed-Length Circular-Buffer Frozen Wake (`phi = phi_r + phi_v`) for Submerged Lifting Foils.
+//
+// Pairs zero-copy with `lam_hullwave/hullwave.lay`, `hullwave_rk4.lay`, `hullwave_coupled.lay`,
+// and `hullwave_surface.lay` so lifting hydrofoils are modeled analytically via vortex rings
+// without gridding millimetre-scale foil thickness or boundary layers, while coupling two-way
+// with the 3D sigma-grid regular potential `phi_r` and rigid-body 6-DOF acceleration potential:
+//   1. `hw_vlm_transform_{f32,f64}`        : SE(3) body-to-world foil panel transform
+//   2. `hw_vlm_solve_gamma_{f32,f64}`      : NBxNB Biot-Savart AIC + circular wake RHS + `Solver.luSolve`
+//   3. `hw_vlm_modal_added_mass_{f32,f64}` : Exact 6x6 foil added-mass matrix `A_foil` (symmetrized)
+//   4. `hw_vlm_forces_{f32,f64}`           : Kutta-Joukowski circulatory (lift + induced drag) +
+//                                            unsteady `-rho * gammaDot * A * n` added-mass wrench
+//   5. `hw_vlm_eval_fs_{f32,f64}`          : Exact solid-angle `phi_v` + Biot-Savart `u_v` on `NF` FS nodes
+//   6. `hw_vlm_eval_points_{f32,f64}`      : Exact `(phi_v, u_v)` at arbitrary 3D query points
+//   7. `hw_vlm_cutcell_rhs_{f32,f64}`      : Sparse hull-only `+hullS . u_v(hullXB)` Neumann RHS coupling
+//                                            (matches `A = -lap` convention `b_hull = -(v_body - u_v) . hullS`)
+//   8. `hw_vlm_interp_grid_vel_{f32,f64}`  : Exact sigma-chain-rule trilinear `u_r = grad(phi_r)` at points
+//   9. `hw_vlm_wake_step_{f32,f64}`        : C0-connected O(1)-memory circular-buffer wake advance + shed
+//
+// Winding & sign conventions (right-handed CCW viewed from `+n` side):
+//   - Ring corners `p0 -> p1 -> p2 -> p3` satisfy `(p1 - p0) x (p2 - p0) // +n`.
+//   - Bound leading edge is `p0 -> p1` (placed at panel 1/4-chord); collocation `xc` at 3/4-chord.
+//   - Solid-angle potential `phi_ring(x) = +(gamma / 4pi) * Omega(x)` with `r_k = p_k - x` satisfies
+//     `grad(phi_ring) == u_BiotSavart` identically away from the vortex core.
+//   - Shed wake ring behind TE panel `(p0, p1, p2, p3)` has corners `(p3, p2, prevP2, prevP3)` so its
+//     leading edge `p3 -> p2` cancels the bound trailing edge `p2 -> p3` when `gamma_wake == gamma_TE`.
+package hydro.hullwave_vlm
+
+import stdlib.core.*
+import stdlib.vec.*
+
+// Exact binary layout match to `hydro.hullwave.HwCutCellData[T]` (20 scalars, zero-copy).
+case class HwCutCellData[T: Float](
+  cx:     Complex[T],
+  cy:     Complex[T],
+  cz:     Complex[T],
+  cXs:    T,
+  cYs:    T,
+  dex:    T,
+  act:    T,
+  phiSdf: T,
+  hullS:  Vec3[T],
+  hullXB: Vec3[T],
+  hullNB: Vec3[T],
+)
+
+// Body-frame foil VLM panel metadata (24 scalars; static per rigid foil assembly).
+case class HwVlmPanel[T: Float](
+  p0:      Vec3[T], // Body-frame vortex ring corner 0 (LE)
+  p1:      Vec3[T], // Body-frame vortex ring corner 1 (LE)
+  p2:      Vec3[T], // Body-frame vortex ring corner 2 (TE)
+  p3:      Vec3[T], // Body-frame vortex ring corner 3 (TE)
+  xc:      Vec3[T], // Body-frame 3/4-chord collocation point
+  n:       Vec3[T], // Body-frame unit normal (CCW right-hand side)
+  area:    T,       // Physical panel area [m^2]
+  coreEps: T,       // Dimensionless Biot-Savart core factor (eps = coreEps * |r0|)
+  foilId:  I32,     // Foil index (multi-foil support)
+  upIdx:   I32,     // Upstream chordwise neighbor panel index (-1 at LE)
+  isTe:    I32,     // 1 if trailing-edge row shedding into wake, else 0
+  spanIdx: I32,     // Spanwise wake column index in 0..NS-1
+)
+
+// World-frame transformed foil VLM panel (23 scalars).
+case class HwVlmWorldPanel[T: Float](
+  p0:      Vec3[T],
+  p1:      Vec3[T],
+  p2:      Vec3[T],
+  p3:      Vec3[T],
+  xc:      Vec3[T],
+  n:       Vec3[T],
+  area:    T,
+  coreEps: T,
+  upIdx:   I32,
+  isTe:    I32,
+  spanIdx: I32,
+)
+
+// Circular-buffer wake vortex ring (14 scalars; `gamma == 0.0` marks an inactive slot).
+case class HwVlmRing[T: Float](
+  p0:      Vec3[T],
+  p1:      Vec3[T],
+  p2:      Vec3[T],
+  p3:      Vec3[T],
+  gamma:   T,
+  coreEps: T,
+)
+
+// Potential + velocity field sample `(phi_v, u_v)` induced by bound + wake rings (4 scalars).
+case class HwVlmField[T: Float](
+  phi: T,
+  vel: Vec3[T],
+)
+
+// 6-DOF hydrodynamic foil wrench breakdown (12 scalars).
+case class HwVlmForceOut[T: Float](
+  force:     Vec3[T], // Total force = circForce + amForce [N]
+  moment:    Vec3[T], // Total moment about xG [N*m]
+  circForce: Vec3[T], // Kutta-Joukowski circulatory force (lift + induced drag) [N]
+  amForce:   Vec3[T], // Non-circulatory added-mass force `-rho * sum(gammaDot * area * n)` [N]
+)
+
+// ============================================================================
+// 0. Pure Value Helpers (Stratified: Zero `Buf` Arguments)
+// ============================================================================
+
+def hwVlmClampI32(v: I32, lo: I32, hi: I32): I32 = {
+  if (v < lo) { lo } else if (v > hi) { hi } else { v }
+}
+
+// World-from-body rotation matrix `R` matching `sdf_brick.lam` and `hullwave_surface.lay`.
+def hwVlmBodyToWorldRot[T: Float](quat: Quat2x2[Complex[T]]): Mat3[Vec3[T]] = {
+  val rT = quat.toRotTranspose
+  Mat3(
+    Vec3(rT.r0.x, rT.r1.x, rT.r2.x),
+    Vec3(rT.r0.y, rT.r1.y, rT.r2.y),
+    Vec3(rT.r0.z, rT.r1.z, rT.r2.z),
+  )
+}
+
+// Unit-circulation (`gamma = 1`) Biot-Savart segment velocity using precomputed `(r1, invR1)` and `(r2, invR2)`
+// where `r1 = x - a`, `r2 = x - b`, `r0 = b - a = r1 - r2`.
+def hwVlmSegVelPre[T: Float](
+  r1:      Vec3[T],
+  invR1:   T,
+  r2:      Vec3[T],
+  invR2:   T,
+  coreEps: T,
+): Vec3[T] = {
+  val zeroT: T = 0.0
+  val r0 = r1 - r2
+  val r0Sq = r0.normSq
+  if (r0Sq <= 1.0e-24) {
+    Vec3(zeroT, zeroT, zeroT)
+  } else {
+    val cr = r1.cross(r2)
+    val crSq = cr.normSq
+    val invR12 = invR1 * invR2
+    // Guard exact collinearity (`sin^2(theta) <= 1e-11`) so F32 1-ULP cross-product noise at a
+    // segment's own midpoint or collinear neighbor never divides by small `(coreEps * |r0|)^2`.
+    if (crSq * (invR12 * invR12) <= 1.0e-11) {
+      Vec3(zeroT, zeroT, zeroT)
+    } else {
+      // Scale-invariant dimensionless core `r_c = coreEps * |r0|` -> `denom = (h^2 + r_c^2) * |r0|^2`.
+      val epsR0 = coreEps * r0Sq
+      val eps2 = epsR0 * epsR0
+      val denom = crSq + eps2
+      if (denom <= 1.0e-24) {
+        Vec3(zeroT, zeroT, zeroT)
+      } else {
+        val dotTerm = r0.x * (r1.x * invR1 - r2.x * invR2) +
+                      r0.y * (r1.y * invR1 - r2.y * invR2) +
+                      r0.z * (r1.z * invR1 - r2.z * invR2)
+        val scale = (0.07957747154594767 * dotTerm) / denom // 1 / (4 * pi)
+        cr * scale
+      }
+    }
+  }
+}
+
+// Unit-circulation (`gamma = 1`) Biot-Savart velocity of closed quad vortex ring `p0->p1->p2->p3`.
+// Shares the 4 vertex distances `(l0..l3)` and reciprocals `(invL0..invL3)` across all 4 edges (4 sqrts instead of 8).
+def hwVlmRingVelUnit[T: Float](
+  x:       Vec3[T],
+  p0:      Vec3[T],
+  p1:      Vec3[T],
+  p2:      Vec3[T],
+  p3:      Vec3[T],
+  coreEps: T,
+): Vec3[T] = {
+  val zeroT: T = 0.0
+  val d0 = x - p0
+  val d1 = x - p1
+  val d2 = x - p2
+  val d3 = x - p3
+  val s0 = d0.normSq
+  val s1 = d1.normSq
+  val s2 = d2.normSq
+  val s3 = d3.normSq
+  val i0 = if (s0 > 1.0e-24) { 1.0 / s0.sqrt } else { zeroT }
+  val i1 = if (s1 > 1.0e-24) { 1.0 / s1.sqrt } else { zeroT }
+  val i2 = if (s2 > 1.0e-24) { 1.0 / s2.sqrt } else { zeroT }
+  val i3 = if (s3 > 1.0e-24) { 1.0 / s3.sqrt } else { zeroT }
+  val u01 = if (i0 > zeroT && i1 > zeroT) { hwVlmSegVelPre(d0, i0, d1, i1, coreEps) } else { Vec3(zeroT, zeroT, zeroT) }
+  val u12 = if (i1 > zeroT && i2 > zeroT) { hwVlmSegVelPre(d1, i1, d2, i2, coreEps) } else { Vec3(zeroT, zeroT, zeroT) }
+  val u23 = if (i2 > zeroT && i3 > zeroT) { hwVlmSegVelPre(d2, i2, d3, i3, coreEps) } else { Vec3(zeroT, zeroT, zeroT) }
+  val u30 = if (i3 > zeroT && i0 > zeroT) { hwVlmSegVelPre(d3, i3, d0, i0, coreEps) } else { Vec3(zeroT, zeroT, zeroT) }
+  u01 + u12 + u23 + u30
+}
+
+// Unit-circulation ring velocity with optional flat-plane mirror at `z = zImg`:
+//   imageMode == 0  : unbounded (normal potential-split mode coupled with sigma-grid `phi_r`)
+//   imageMode == -1 : rigid lid `dphi/dz = 0` at `z = zImg` (reflected ring with opposite z-normal, same sign)
+//   imageMode == +1 : linearized high-Fn free surface `phi = 0` at `z = zImg` (reflected ring negated)
+// Note: reflecting a CCW ring across `z = zImg` reverses its orientation (`(p0',p1',p2',p3')` has mirrored
+// winding); reversing corner order to `(p0',p3',p2',p1')` gives the exact rigid-lid `+phi(x')` image!
+def hwVlmRingVelUnitImg[T: Float](
+  x:         Vec3[T],
+  p0:        Vec3[T],
+  p1:        Vec3[T],
+  p2:        Vec3[T],
+  p3:        Vec3[T],
+  coreEps:   T,
+  imageMode: I32,
+  zImg:      T,
+): Vec3[T] = {
+  val uDirect = hwVlmRingVelUnit(x, p0, p1, p2, p3, coreEps)
+  if (imageMode == 0) {
+    uDirect
+  } else {
+    val twoZ = zImg + zImg
+    val q0 = Vec3(p0.x, p0.y, twoZ - p0.z)
+    val q1 = Vec3(p1.x, p1.y, twoZ - p1.z)
+    val q2 = Vec3(p2.x, p2.y, twoZ - p2.z)
+    val q3 = Vec3(p3.x, p3.y, twoZ - p3.z)
+    // Reversed winding `(q0, q3, q2, q1)` gives `+phi_direct(x_mirror)` -> rigid lid (`u_z = 0`).
+    // Subtracting gives `-phi_direct(x_mirror)` -> linearized free surface (`phi = 0`).
+    val uImg = hwVlmRingVelUnit(x, q0, q3, q2, q1, coreEps)
+    if (imageMode < 0) { uDirect + uImg } else { uDirect - uImg }
+  }
+}
+
+// Signed solid angle of triangle `(ra, rb, rc)` with precomputed lengths `(la, lb, lc)`
+// using Van Oosterom & Strackee (1983): `Omega = 2 * atan2(ra . (rb x rc), la*lb*lc + ...)`.
+def hwVlmTriSolidAngle[T: Float](
+  ra: Vec3[T], la: T,
+  rb: Vec3[T], lb: T,
+  rc: Vec3[T], lc: T,
+): T = {
+  val num = ra.dot(rb.cross(rc))
+  val den = la * lb * lc + ra.dot(rb) * lc + rb.dot(rc) * la + rc.dot(ra) * lb
+  val halfOmega = atan2Of(num, den)
+  halfOmega + halfOmega
+}
+
+// Combined unit-circulation `(phi, vel)` of closed quad vortex ring `p0->p1->p2->p3`.
+// Shares the 4 vertex distances `(l0..l3)` and reciprocals `(i0..i3)` across both triangles
+// of the solid-angle potential AND all 4 Biot-Savart edges (4 sqrts total instead of 12).
+def hwVlmRingFieldUnit[T: Float](
+  x:       Vec3[T],
+  p0:      Vec3[T],
+  p1:      Vec3[T],
+  p2:      Vec3[T],
+  p3:      Vec3[T],
+  coreEps: T,
+): HwVlmField[T] = {
+  val zeroT: T = 0.0
+  val d0 = x - p0
+  val d1 = x - p1
+  val d2 = x - p2
+  val d3 = x - p3
+  val s0 = d0.normSq
+  val s1 = d1.normSq
+  val s2 = d2.normSq
+  val s3 = d3.normSq
+  if (s0 <= 1.0e-24 || s1 <= 1.0e-24 || s2 <= 1.0e-24 || s3 <= 1.0e-24) {
+    val i0 = if (s0 > 1.0e-24) { 1.0 / s0.sqrt } else { zeroT }
+    val i1 = if (s1 > 1.0e-24) { 1.0 / s1.sqrt } else { zeroT }
+    val i2 = if (s2 > 1.0e-24) { 1.0 / s2.sqrt } else { zeroT }
+    val i3 = if (s3 > 1.0e-24) { 1.0 / s3.sqrt } else { zeroT }
+    val u01 = if (i0 > zeroT && i1 > zeroT) { hwVlmSegVelPre(d0, i0, d1, i1, coreEps) } else { Vec3(zeroT, zeroT, zeroT) }
+    val u12 = if (i1 > zeroT && i2 > zeroT) { hwVlmSegVelPre(d1, i1, d2, i2, coreEps) } else { Vec3(zeroT, zeroT, zeroT) }
+    val u23 = if (i2 > zeroT && i3 > zeroT) { hwVlmSegVelPre(d2, i2, d3, i3, coreEps) } else { Vec3(zeroT, zeroT, zeroT) }
+    val u30 = if (i3 > zeroT && i0 > zeroT) { hwVlmSegVelPre(d3, i3, d0, i0, coreEps) } else { Vec3(zeroT, zeroT, zeroT) }
+    HwVlmField(zeroT, u01 + u12 + u23 + u30)
+  } else {
+    val l0 = s0.sqrt
+    val l1 = s1.sqrt
+    val l2 = s2.sqrt
+    val l3 = s3.sqrt
+    val i0 = 1.0 / l0
+    val i1 = 1.0 / l1
+    val i2 = 1.0 / l2
+    val i3 = 1.0 / l3
+    // Solid angle uses `r_k = p_k - x = -d_k`; note `(-d_a).((-d_b)x(-d_c)) = -d_a.(d_b x d_c)` and
+    // pairwise dots `(-d_a).(-d_b) = d_a.d_b`, so passing `r_k = -d_k` is exact.
+    val r0 = d0 * (-1.0)
+    val r1 = d1 * (-1.0)
+    val r2 = d2 * (-1.0)
+    val r3 = d3 * (-1.0)
+    val om1 = hwVlmTriSolidAngle(r0, l0, r1, l1, r2, l2)
+    val om2 = hwVlmTriSolidAngle(r0, l0, r2, l2, r3, l3)
+    val phiU = 0.07957747154594767 * (om1 + om2)
+    val velU = hwVlmSegVelPre(d0, i0, d1, i1, coreEps) +
+               hwVlmSegVelPre(d1, i1, d2, i2, coreEps) +
+               hwVlmSegVelPre(d2, i2, d3, i3, coreEps) +
+               hwVlmSegVelPre(d3, i3, d0, i0, coreEps)
+    HwVlmField(phiU, velU)
+  }
+}
+
+// Rigid-body point velocity `v = uBody + omega x (p - xG)`.
+def hwVlmRigidVel[T: Float](
+  p:     Vec3[T],
+  xG:    Vec3[T],
+  uBody: Vec3[T],
+  omega: Vec3[T],
+): Vec3[T] = {
+  uBody + omega.cross(p - xG)
+}
+
+// Generalized 6-DOF normal component `N_mode` for mode `m in 0..5` at `(xc, n)` about `xG`.
+def hwVlmModeNormal[T: Float](
+  xc:   Vec3[T],
+  n:    Vec3[T],
+  xG:   Vec3[T],
+  mode: I32,
+): T = {
+  if (mode == 0) {
+    n.x
+  } else if (mode == 1) {
+    n.y
+  } else if (mode == 2) {
+    n.z
+  } else {
+    val r = xc - xG
+    val rn = r.cross(n)
+    if (mode == 3) { rn.x } else if (mode == 4) { rn.y } else { rn.z }
+  }
+}
+
+// ============================================================================
+// 1. SE(3) Body-to-World Foil Panel Transform
+// ============================================================================
+
+def hwVlmTransformCore[T: Float, NB](
+  panels: Buf[HwVlmPanel[T], NB],
+  xG:     Vec3[T],
+  pivot:  Vec3[T],
+  quat:   Quat2x2[Complex[T]],
+): Buf[HwVlmWorldPanel[T], NB] = {
+  val rot = hwVlmBodyToWorldRot(quat)
+  panels.view.map { p =>
+    val wp0 = xG + rot.mulVec(p.p0 - pivot)
+    val wp1 = xG + rot.mulVec(p.p1 - pivot)
+    val wp2 = xG + rot.mulVec(p.p2 - pivot)
+    val wp3 = xG + rot.mulVec(p.p3 - pivot)
+    val wxc = xG + rot.mulVec(p.xc - pivot)
+    val wnRaw = rot.mulVec(p.n)
+    val invLen = 1.0 / wnRaw.normSq.max(1.0e-24).sqrt
+    val wn = wnRaw * invLen
+    HwVlmWorldPanel(wp0, wp1, wp2, wp3, wxc, wn, p.area, p.coreEps, p.upIdx, p.isTe, p.spanIdx)
+  }.toBuf
+}
+
+// ============================================================================
+// 2. VLM AIC Assembly + Circular Wake RHS + `Solver.luSolve` (F64 / Metal `df64`)
+// ============================================================================
+
+def hwVlmPanelToF64(p: HwVlmWorldPanel[F32]): HwVlmWorldPanel[F64] = {
+  HwVlmWorldPanel(
+    Vec3(p.p0.x.toF64, p.p0.y.toF64, p.p0.z.toF64),
+    Vec3(p.p1.x.toF64, p.p1.y.toF64, p.p1.z.toF64),
+    Vec3(p.p2.x.toF64, p.p2.y.toF64, p.p2.z.toF64),
+    Vec3(p.p3.x.toF64, p.p3.y.toF64, p.p3.z.toF64),
+    Vec3(p.xc.x.toF64, p.xc.y.toF64, p.xc.z.toF64),
+    Vec3(p.n.x.toF64,  p.n.y.toF64,  p.n.z.toF64),
+    p.area.toF64, p.coreEps.toF64, p.upIdx, p.isTe, p.spanIdx,
+  )
+}
+
+def hwVlmRingToF64(r: HwVlmRing[F32]): HwVlmRing[F64] = {
+  HwVlmRing(
+    Vec3(r.p0.x.toF64, r.p0.y.toF64, r.p0.z.toF64),
+    Vec3(r.p1.x.toF64, r.p1.y.toF64, r.p1.z.toF64),
+    Vec3(r.p2.x.toF64, r.p2.y.toF64, r.p2.z.toF64),
+    Vec3(r.p3.x.toF64, r.p3.y.toF64, r.p3.z.toF64),
+    r.gamma.toF64, r.coreEps.toF64,
+  )
+}
+
+def hwVlmBuildAicF64[NB](
+  wPanels:   Buf[HwVlmWorldPanel[F64], NB],
+  imageMode: I32,
+  zImg:      F64,
+): Buf2D[F64, NB, NB] = {
+  wPanels.tabulate2d(wPanels) { (pi, pj) =>
+    val uij = hwVlmRingVelUnitImg(pi.xc, pj.p0, pj.p1, pj.p2, pj.p3, pj.coreEps, imageMode, zImg)
+    uij.dot(pi.n)
+  }
+}
+
+def hwVlmSolveGammaF64[NB, NW](
+  wPanels:   Buf[HwVlmWorldPanel[F64], NB],
+  wake:      Buf[HwVlmRing[F64], NW],
+  uExt:      Buf[Vec3[F64], NB],
+  xG:        Vec3[F64],
+  uBody:     Vec3[F64],
+  omega:     Vec3[F64],
+  imageMode: I32,
+  zImg:      F64,
+): Buf[F64, NB] = {
+  val aMat = hwVlmBuildAicF64(wPanels, imageMode, zImg)
+  val uWakeN = wPanels.reduce2d(wake, 0.0) { (pi, wk) =>
+    if (wk.gamma != 0.0) {
+      val uk = hwVlmRingVelUnitImg(pi.xc, wk.p0, wk.p1, wk.p2, wk.p3, wk.coreEps, imageMode, zImg)
+      uk.dot(pi.n) * wk.gamma
+    } else {
+      0.0
+    }
+  }
+  val rhs = wPanels.view.zip(uExt.view).zip(uWakeN.view).map { (pu, wn) =>
+    val (pi, ue) = pu
+    val vFoil = hwVlmRigidVel(pi.xc, xG, uBody, omega)
+    (vFoil - ue).dot(pi.n) - wn
+  }.toBuf
+  Solver.luSolve(aMat, rhs)
+}
+
+// ============================================================================
+// 3. Exact 6x6 Foil Added-Mass Matrix (`A_foil`, F64 / Metal `df64`)
+// ============================================================================
+
+def hwVlmModalAddedMassF64[NB](
+  wPanels:   Buf[HwVlmWorldPanel[F64], NB],
+  xG:        Vec3[F64],
+  rho:       F64,
+  imageMode: I32,
+  zImg:      F64,
+): Buf[F64, 36] = {
+  val aMat = hwVlmBuildAicF64(wPanels, imageMode, zImg)
+  val r0 = wPanels.view.map { p => hwVlmModeNormal(p.xc, p.n, xG, 0) }.toBuf
+  val r1 = wPanels.view.map { p => hwVlmModeNormal(p.xc, p.n, xG, 1) }.toBuf
+  val r2 = wPanels.view.map { p => hwVlmModeNormal(p.xc, p.n, xG, 2) }.toBuf
+  val r3 = wPanels.view.map { p => hwVlmModeNormal(p.xc, p.n, xG, 3) }.toBuf
+  val r4 = wPanels.view.map { p => hwVlmModeNormal(p.xc, p.n, xG, 4) }.toBuf
+  val r5 = wPanels.view.map { p => hwVlmModeNormal(p.xc, p.n, xG, 5) }.toBuf
+  val g0 = Solver.luSolve(aMat, r0)
+  val g1 = Solver.luSolve(aMat, r1)
+  val g2 = Solver.luSolve(aMat, r2)
+  val g3 = Solver.luSolve(aMat, r3)
+  val g4 = Solver.luSolve(aMat, r4)
+  val g5 = Solver.luSolve(aMat, r5)
+  val aRaw = (0 until 36).reduce2d(0 until NB, 0.0) { (idx, i) =>
+    val k = idx / 6
+    val m = idx - k * 6
+    val p = wPanels(i)
+    val gm = if (m == 0) { g0(i) }
+      else if (m == 1) { g1(i) }
+      else if (m == 2) { g2(i) }
+      else if (m == 3) { g3(i) }
+      else if (m == 4) { g4(i) }
+      else { g5(i) }
+    val nk = hwVlmModeNormal(p.xc, p.n, xG, k)
+    rho * gm * p.area * nk
+  }
+  (0 until 36).map { idx =>
+    val k = idx / 6
+    val m = idx - k * 6
+    0.5 * (aRaw(idx) + aRaw(m * 6 + k))
+  }.toBuf
+}
+
+// ============================================================================
+// 4. Kutta-Joukowski Circulatory + Unsteady Added-Mass 6-DOF Foil Wrench
+// ============================================================================
+
+def hwVlmPackBoundRings[T: Float, NB](
+  wPanels: Buf[HwVlmWorldPanel[T], NB],
+  gamma:   Buf[T, NB],
+): Buf[HwVlmRing[T], NB] = {
+  wPanels.view.zip(gamma.view).map { (p, g) =>
+    HwVlmRing(p.p0, p.p1, p.p2, p.p3, g, p.coreEps)
+  }.toBuf
+}
+
+// Note: `uExt(i)` is the per-panel external velocity evaluated at panel `i`'s collocation point and
+// applied across panel `i`'s bound segments (`p0->p1`, `p1->p2`, `p3->p0`). On rectangular panels
+// (`l1 = -l3`), spatially varying external shear `du_ext/dy` across a single panel cancels on the
+// chordwise side edges; refine spanwise if strong near-hull external shear gradients are present.
+def hwVlmForcesCore[T: Float, NB, NW](
+  wPanels:   Buf[HwVlmWorldPanel[T], NB],
+  gamma:     Buf[T, NB],
+  gammaDot:  Buf[T, NB],
+  wake:      Buf[HwVlmRing[T], NW],
+  uExt:      Buf[Vec3[T], NB],
+  xG:        Vec3[T],
+  uBody:     Vec3[T],
+  omega:     Vec3[T],
+  rho:       T,
+  imageMode: I32,
+  zImg:      T,
+): HwVlmForceOut[T] = {
+  val zeroT: T = 0.0
+  val halfT: T = 0.5
+  val zeroV = Vec3(zeroT, zeroT, zeroT)
+  val zeroV3 = (zeroV, (zeroV, zeroV))
+  val zeroOut = HwVlmForceOut(zeroV, zeroV, zeroV, zeroV)
+
+  val bRings = hwVlmPackBoundRings(wPanels, gamma)
+
+  // Evaluate induced velocities at all 3 bound edge midpoints `(m0, m1, m3)` in two fused `reduce2d` passes.
+  val uBound3 = wPanels.reduce2d(bRings, zeroV3) { (pi, br) =>
+    if (br.gamma != zeroT) {
+      val m0 = (pi.p0 + pi.p1) * halfT
+      val m1 = (pi.p1 + pi.p2) * halfT
+      val m3 = (pi.p3 + pi.p0) * halfT
+      val u0 = hwVlmRingVelUnitImg(m0, br.p0, br.p1, br.p2, br.p3, br.coreEps, imageMode, zImg) * br.gamma
+      val u1 = hwVlmRingVelUnitImg(m1, br.p0, br.p1, br.p2, br.p3, br.coreEps, imageMode, zImg) * br.gamma
+      val u3 = hwVlmRingVelUnitImg(m3, br.p0, br.p1, br.p2, br.p3, br.coreEps, imageMode, zImg) * br.gamma
+      (u0, (u1, u3))
+    } else {
+      zeroV3
+    }
+  }
+  val uWake3 = wPanels.reduce2d(wake, zeroV3) { (pi, wk) =>
+    if (wk.gamma != zeroT) {
+      val m0 = (pi.p0 + pi.p1) * halfT
+      val m1 = (pi.p1 + pi.p2) * halfT
+      val m3 = (pi.p3 + pi.p0) * halfT
+      val u0 = hwVlmRingVelUnitImg(m0, wk.p0, wk.p1, wk.p2, wk.p3, wk.coreEps, imageMode, zImg) * wk.gamma
+      val u1 = hwVlmRingVelUnitImg(m1, wk.p0, wk.p1, wk.p2, wk.p3, wk.coreEps, imageMode, zImg) * wk.gamma
+      val u3 = hwVlmRingVelUnitImg(m3, wk.p0, wk.p1, wk.p2, wk.p3, wk.coreEps, imageMode, zImg) * wk.gamma
+      (u0, (u1, u3))
+    } else {
+      zeroV3
+    }
+  }
+
+  (0 until NB).map { i =>
+    val p = wPanels(i)
+    val gi = gamma(i)
+    val gUp = if (p.upIdx >= 0) { gamma(p.upIdx) } else { zeroT }
+    val dGLe = gi - gUp
+    val ue = uExt(i)
+    val (ub0, (ub1, ub3)) = uBound3(i)
+    val (uw0, (uw1, uw3)) = uWake3(i)
+
+    // Bound leading-edge vortex segment `p0 -> p1` with net strength `gamma(i) - gamma(upIdx)`.
+    val m0 = (p.p0 + p.p1) * halfT
+    val l0 = p.p1 - p.p0
+    val vRel0 = ue + ub0 + uw0 - hwVlmRigidVel(m0, xG, uBody, omega)
+    val f0 = vRel0.cross(l0) * (rho * dGLe)
+    val mom0 = (m0 - xG).cross(f0)
+
+    // Bound chordwise side segments `p1 -> p2` and `p3 -> p0` with strength `gamma(i)`:
+    // opposing shared edges between spanwise neighbors automatically cancel to `gamma_L - gamma_R`.
+    val m1 = (p.p1 + p.p2) * halfT
+    val l1 = p.p2 - p.p1
+    val vRel1 = ue + ub1 + uw1 - hwVlmRigidVel(m1, xG, uBody, omega)
+    val f1 = vRel1.cross(l1) * (rho * gi)
+    val mom1 = (m1 - xG).cross(f1)
+
+    val m3 = (p.p3 + p.p0) * halfT
+    val l3 = p.p0 - p.p3
+    val vRel3 = ue + ub3 + uw3 - hwVlmRigidVel(m3, xG, uBody, omega)
+    val f3 = vRel3.cross(l3) * (rho * gi)
+    val mom3 = (m3 - xG).cross(f3)
+
+    val fCirc = f0 + f1 + f3
+    val mCirc = mom0 + mom1 + mom3
+
+    // Non-circulatory unsteady added-mass pressure jump `f_am = -rho * gammaDot * area * n`.
+    val fAm = p.n * (-rho * gammaDot(i) * p.area)
+    val mAm = (p.xc - xG).cross(fAm)
+
+    HwVlmForceOut(fCirc + fAm, mCirc + mAm, fCirc, fAm)
+  }.fold(zeroOut) { (a, b) =>
+    HwVlmForceOut(a.force + b.force, a.moment + b.moment, a.circForce + b.circForce, a.amForce + b.amForce)
+  }
+}
+
+// ============================================================================
+// 5. Free-Surface Potential & Velocity Evaluation (`phi_v`, `u_v` on `NF` FS Nodes)
+// ============================================================================
+
+def hwVlmEvalPtsFromRings[T: Float, NB, NW, NP](
+  pts:    Buf[Vec3[T], NP],
+  bRings: Buf[HwVlmRing[T], NB],
+  wake:   Buf[HwVlmRing[T], NW],
+): Buf[HwVlmField[T], NP] = {
+  val zeroT: T = 0.0
+  val zeroPair = (zeroT, Vec3(zeroT, zeroT, zeroT))
+  val fBound = pts.reduce2d(bRings, zeroPair) { (q, br) =>
+    if (br.gamma != zeroT) {
+      val fj = hwVlmRingFieldUnit(q, br.p0, br.p1, br.p2, br.p3, br.coreEps)
+      (fj.phi * br.gamma, fj.vel * br.gamma)
+    } else {
+      zeroPair
+    }
+  }
+  val fWake = pts.reduce2d(wake, zeroPair) { (q, wk) =>
+    if (wk.gamma != zeroT) {
+      val fk = hwVlmRingFieldUnit(q, wk.p0, wk.p1, wk.p2, wk.p3, wk.coreEps)
+      (fk.phi * wk.gamma, fk.vel * wk.gamma)
+    } else {
+      zeroPair
+    }
+  }
+  fBound.view.zip(fWake.view).map { (fb, fw) =>
+    HwVlmField(fb._1 + fw._1, fb._2 + fw._2)
+  }.toBuf
+}
+
+def hwVlmEvalFsCore[T: Float, NB, NW, NF, NX, NY](
+  wPanels: Buf[HwVlmWorldPanel[T], NB],
+  gamma:   Buf[T, NB],
+  wake:    Buf[HwVlmRing[T], NW],
+  x:       Buf[T, NX],
+  y:       Buf[T, NY],
+  eta:     Buf[T, NF],
+  ny:      I32,
+): Buf[HwVlmField[T], NF] = {
+  val pts = (0 until NF).map { ij =>
+    val ix = ij / ny
+    val iy = ij - ix * ny
+    Vec3(x(ix), y(iy), eta(ij))
+  }.toBuf
+  val bRings = hwVlmPackBoundRings(wPanels, gamma)
+  hwVlmEvalPtsFromRings(pts, bRings, wake)
+}
+
+// ============================================================================
+// 6. Arbitrary 3D Query Points `(phi_v, u_v)` Evaluation
+// ============================================================================
+
+def hwVlmEvalPointsCore[T: Float, NB, NW, NP](
+  wPanels: Buf[HwVlmWorldPanel[T], NB],
+  gamma:   Buf[T, NB],
+  wake:    Buf[HwVlmRing[T], NW],
+  pts:     Buf[Vec3[T], NP],
+): Buf[HwVlmField[T], NP] = {
+  val bRings = hwVlmPackBoundRings(wPanels, gamma)
+  hwVlmEvalPtsFromRings(pts, bRings, wake)
+}
+
+// ============================================================================
+// 7. Sparse Hull-Only Cut-Cell Neumann Coupling RHS (`+hullS . u_v(hullXB)`)
+//    Matches `hullwave.lay`/`hullwave_coupled.lay` SPD operator `A = -lap` where
+//    `grad(phi_r) . n_B = (v_body - u_v) . n_B` contributes `b_hull = -(v_body - u_v) . hullS
+//    = -v_body . hullS + (+hullS . u_v)`.
+// ============================================================================
+
+def hwVlmCutCellRhsCore[T: Float, N, NB, NW](
+  cutData: Buf[HwCutCellData[T], N],
+  wPanels: Buf[HwVlmWorldPanel[T], NB],
+  gamma:   Buf[T, NB],
+  wake:    Buf[HwVlmRing[T], NW],
+): Buf[T, N] = {
+  val zeroT: T = 0.0
+  val bRings = hwVlmPackBoundRings(wPanels, gamma)
+  val rBound = cutData.reduce2d(bRings, zeroT) { (cd, br) =>
+    if (cd.act > 0.5 && cd.hullS.normSq > 1.0e-24 && br.gamma != zeroT) {
+      val uv = hwVlmRingVelUnit(cd.hullXB, br.p0, br.p1, br.p2, br.p3, br.coreEps) * br.gamma
+      cd.hullS.dot(uv)
+    } else {
+      zeroT
+    }
+  }
+  val rWake = cutData.reduce2d(wake, zeroT) { (cd, wk) =>
+    if (cd.act > 0.5 && cd.hullS.normSq > 1.0e-24 && wk.gamma != zeroT) {
+      val uv = hwVlmRingVelUnit(cd.hullXB, wk.p0, wk.p1, wk.p2, wk.p3, wk.coreEps) * wk.gamma
+      cd.hullS.dot(uv)
+    } else {
+      zeroT
+    }
+  }
+  rBound.view.zip(rWake.view).map { (rb, rw) => rb + rw }.toBuf
+}
+
+// ============================================================================
+// 8. Exact Sigma-Chain-Rule Trilinear Grid Velocity `u_r = grad(phi_r)` at Points
+//    Assumes query points lie in open fluid (>= 1 grid cell clear of inactive hull
+//    cells where `act == 0` and `phiR == 0`).
+// ============================================================================
+
+def hwVlmInterpGridVelCore[T: Float, NP, N, NX, NY, NZ, NF](
+  pts:    Buf[Vec3[T], NP],
+  phiR:   Buf[T, N],
+  phiTop: Buf[T, NF],
+  useTop: I32,
+  eta:    Buf[T, NF],
+  x:      Buf[T, NX],
+  y:      Buf[T, NY],
+  sig:    Buf[T, NZ],
+  h:      T,
+  dims:   (I32, I32, I32),
+): Buf[Vec3[T], NP] = {
+  val (nx, ny, nz) = dims
+  val nyz = ny * nz
+  val hiX = nx - 1
+  val hiY = ny - 1
+  val hiZ = nz - 1
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+
+  pts.view.map { p =>
+    val (loX, _) = (0 until 12).foldLeft((0, hiX)) { (st, _) =>
+      val (lo, hi) = st
+      if (hi - lo > 1) {
+        val mid = (lo + hi) / 2
+        if (x(mid) <= p.x) { (mid, hi) } else { (lo, mid) }
+      } else { st }
+    }
+    val (loY, _) = (0 until 12).foldLeft((0, hiY)) { (st, _) =>
+      val (lo, hi) = st
+      if (hi - lo > 1) {
+        val mid = (lo + hi) / 2
+        if (y(mid) <= p.y) { (mid, hi) } else { (lo, mid) }
+      } else { st }
+    }
+    val ix = hwVlmClampI32(loX, 0, nx - 2)
+    val iy = hwVlmClampI32(loY, 0, ny - 2)
+    val dx = (x(ix + 1) - x(ix)).max(1.0e-12)
+    val dy = (y(iy + 1) - y(iy)).max(1.0e-12)
+    val tx = ((p.x - x(ix)) / dx).clamp(zeroT, oneT)
+    val ty = ((p.y - y(iy)) / dy).clamp(zeroT, oneT)
+
+    val ij00 = ix * ny + iy
+    val ij10 = (ix + 1) * ny + iy
+    val ij01 = ix * ny + (iy + 1)
+    val ij11 = (ix + 1) * ny + (iy + 1)
+    val e00 = eta(ij00)
+    val e10 = eta(ij10)
+    val e01 = eta(ij01)
+    val e11 = eta(ij11)
+    val ex0 = e00 + tx * (e10 - e00)
+    val ex1 = e01 + tx * (e11 - e01)
+    val etaP = ex0 + ty * (ex1 - ex0)
+    val etaX = ((oneT - ty) * (e10 - e00) + ty * (e11 - e01)) / dx
+    val etaY = ((oneT - tx) * (e01 - e00) + tx * (e11 - e10)) / dy
+
+    val dCol = (etaP + h).max(1.0e-6)
+    val sigP = ((p.z + h) / dCol - oneT).clamp(sig(0), sig(hiZ))
+    val (loZ, _) = (0 until 12).foldLeft((0, hiZ)) { (st, _) =>
+      val (lo, hi) = st
+      if (hi - lo > 1) {
+        val mid = (lo + hi) / 2
+        if (sig(mid) <= sigP) { (mid, hi) } else { (lo, mid) }
+      } else { st }
+    }
+    val iz = hwVlmClampI32(loZ, 0, nz - 2)
+    val ds = (sig(iz + 1) - sig(iz)).max(1.0e-12)
+    val tz = ((sigP - sig(iz)) / ds).clamp(zeroT, oneT)
+
+    val c00 = ix * nyz + iy * nz
+    val c10 = (ix + 1) * nyz + iy * nz
+    val c01 = ix * nyz + (iy + 1) * nz
+    val c11 = (ix + 1) * nyz + (iy + 1) * nz
+    val f000 = phiR(c00 + iz)
+    val f100 = phiR(c10 + iz)
+    val f010 = phiR(c01 + iz)
+    val f110 = phiR(c11 + iz)
+    val topHi = (iz + 1 == hiZ) && (useTop != 0)
+    val f001 = if (topHi) { phiTop(ij00) } else { phiR(c00 + iz + 1) }
+    val f101 = if (topHi) { phiTop(ij10) } else { phiR(c10 + iz + 1) }
+    val f011 = if (topHi) { phiTop(ij01) } else { phiR(c01 + iz + 1) }
+    val f111 = if (topHi) { phiTop(ij11) } else { phiR(c11 + iz + 1) }
+
+    val omx = oneT - tx
+    val omy = oneT - ty
+    val omz = oneT - tz
+    val dPhiDxS = (
+      omy * omz * (f100 - f000) +
+      ty  * omz * (f110 - f010) +
+      omy * tz  * (f101 - f001) +
+      ty  * tz  * (f111 - f011)
+    ) / dx
+    val dPhiDyS = (
+      omx * omz * (f010 - f000) +
+      tx  * omz * (f110 - f100) +
+      omx * tz  * (f011 - f001) +
+      tx  * tz  * (f111 - f101)
+    ) / dy
+    val dPhiDs = (
+      omx * omy * (f001 - f000) +
+      tx  * omy * (f101 - f100) +
+      omx * ty  * (f011 - f010) +
+      tx  * ty  * (f111 - f110)
+    ) / ds
+
+    val uz = dPhiDs / dCol
+    val sp1 = sigP + oneT
+    val ux = dPhiDxS - sp1 * etaX * uz
+    val uy = dPhiDyS - sp1 * etaY * uz
+    Vec3(ux, uy, uz)
+  }.toBuf
+}
+
+// ============================================================================
+// 9. C0-Connected Circular-Buffer Frozen Wake Step (`NW = nWakeRows * NS`)
+// ============================================================================
+
+def hwVlmWakeStepCore[T: Float, NB, NW, NS](
+  wake:      Buf[HwVlmRing[T], NW],
+  wPanels:   Buf[HwVlmWorldPanel[T], NB],
+  gamma:     Buf[T, NB],
+  teIdxMap:  Buf[I32, NS],
+  headRow:   I32,
+  prevRow:   I32,
+  hasPrev:   I32,
+  uConv:     Vec3[T],
+  dt:        T,
+  wakeEps:   T,
+  nSpan:     I32,
+): Buf[HwVlmRing[T], NW] = {
+  val zeroT: T = 0.0
+  val shift = uConv * dt
+  (0 until NW).map { k =>
+    val row = k / nSpan
+    val col = k - row * nSpan
+    if (row == headRow) {
+      val teIdx = teIdxMap(col)
+      val te = wPanels(teIdx)
+      val gTe = gamma(teIdx)
+      val (q2, q3) = if (hasPrev != 0) {
+        val pw = wake(prevRow * nSpan + col)
+        // `pw.p1` was previous `te.p2`, `pw.p0` was previous `te.p3`; convect to match `pw`'s new LE!
+        (pw.p1 + shift, pw.p0 + shift)
+      } else {
+        (te.p2 + shift, te.p3 + shift)
+      }
+      // Winding `(te.p3, te.p2, q2, q3)` puts wake LE `te.p3 -> te.p2` opposite to bound TE `te.p2 -> te.p3`.
+      HwVlmRing(te.p3, te.p2, q2, q3, gTe, wakeEps)
+    } else {
+      val wk = wake(k)
+      if (wk.gamma != zeroT) {
+        HwVlmRing(wk.p0 + shift, wk.p1 + shift, wk.p2 + shift, wk.p3 + shift, wk.gamma, wk.coreEps)
+      } else {
+        wk
+      }
+    }
+  }.toBuf
+}
+
+// ============================================================================
+// Public Entry Kernels (F32 + F64 Pairs — 18 Kernels Total)
+// ============================================================================
+
+kernel def hw_vlm_transform_f32[NB](
+  panels: Buf[HwVlmPanel[F32], NB],
+  xG:     Vec3[F32],
+  pivot:  Vec3[F32],
+  quat:   Quat2x2[Complex[F32]],
+): Buf[HwVlmWorldPanel[F32], NB] = {
+  hwVlmTransformCore[F32, NB](panels, xG, pivot, quat)
+}
+
+kernel def hw_vlm_transform_f64[NB](
+  panels: Buf[HwVlmPanel[F64], NB],
+  xG:     Vec3[F64],
+  pivot:  Vec3[F64],
+  quat:   Quat2x2[Complex[F64]],
+): Buf[HwVlmWorldPanel[F64], NB] = {
+  hwVlmTransformCore[F64, NB](panels, xG, pivot, quat)
+}
+
+kernel def hw_vlm_solve_gamma_f32[NB, NW](
+  wPanels:   Buf[HwVlmWorldPanel[F32], NB],
+  wake:      Buf[HwVlmRing[F32], NW],
+  uExt:      Buf[Vec3[F32], NB],
+  xG:        Vec3[F32],
+  uBody:     Vec3[F32],
+  omega:     Vec3[F32],
+  imageMode: I32,
+  zImg:      F32,
+): Buf[F32, NB] = {
+  val wp64 = wPanels.view.map { p => hwVlmPanelToF64(p) }.toBuf
+  val wk64 = wake.view.map { r => hwVlmRingToF64(r) }.toBuf
+  val ue64 = uExt.view.map { v => Vec3(v.x.toF64, v.y.toF64, v.z.toF64) }.toBuf
+  val g64 = hwVlmSolveGammaF64[NB, NW](
+    wp64, wk64, ue64,
+    Vec3(xG.x.toF64, xG.y.toF64, xG.z.toF64),
+    Vec3(uBody.x.toF64, uBody.y.toF64, uBody.z.toF64),
+    Vec3(omega.x.toF64, omega.y.toF64, omega.z.toF64),
+    imageMode, zImg.toF64,
+  )
+  g64.view.map { v => v.toF32 }.toBuf
+}
+
+kernel def hw_vlm_solve_gamma_f64[NB, NW](
+  wPanels:   Buf[HwVlmWorldPanel[F64], NB],
+  wake:      Buf[HwVlmRing[F64], NW],
+  uExt:      Buf[Vec3[F64], NB],
+  xG:        Vec3[F64],
+  uBody:     Vec3[F64],
+  omega:     Vec3[F64],
+  imageMode: I32,
+  zImg:      F64,
+): Buf[F64, NB] = {
+  hwVlmSolveGammaF64[NB, NW](wPanels, wake, uExt, xG, uBody, omega, imageMode, zImg)
+}
+
+kernel def hw_vlm_modal_added_mass_f32[NB](
+  wPanels:   Buf[HwVlmWorldPanel[F32], NB],
+  xG:        Vec3[F32],
+  rho:       F32,
+  imageMode: I32,
+  zImg:      F32,
+): Buf[F32, 36] = {
+  val wp64 = wPanels.view.map { p => hwVlmPanelToF64(p) }.toBuf
+  val a64 = hwVlmModalAddedMassF64[NB](
+    wp64, Vec3(xG.x.toF64, xG.y.toF64, xG.z.toF64), rho.toF64, imageMode, zImg.toF64,
+  )
+  a64.view.map { v => v.toF32 }.toBuf
+}
+
+kernel def hw_vlm_modal_added_mass_f64[NB](
+  wPanels:   Buf[HwVlmWorldPanel[F64], NB],
+  xG:        Vec3[F64],
+  rho:       F64,
+  imageMode: I32,
+  zImg:      F64,
+): Buf[F64, 36] = {
+  hwVlmModalAddedMassF64[NB](wPanels, xG, rho, imageMode, zImg)
+}
+
+kernel def hw_vlm_forces_f32[NB, NW](
+  wPanels:   Buf[HwVlmWorldPanel[F32], NB],
+  gamma:     Buf[F32, NB],
+  gammaDot:  Buf[F32, NB],
+  wake:      Buf[HwVlmRing[F32], NW],
+  uExt:      Buf[Vec3[F32], NB],
+  xG:        Vec3[F32],
+  uBody:     Vec3[F32],
+  omega:     Vec3[F32],
+  rho:       F32,
+  imageMode: I32,
+  zImg:      F32,
+): HwVlmForceOut[F32] = {
+  // Promote to internal F64 / Metal `df64` so translated foils (`|xG| >> |p1 - p0|`) never suffer
+  // F32 self-midpoint cancellation in Biot-Savart induced-drag sums.
+  val wp64 = wPanels.view.map { p => hwVlmPanelToF64(p) }.toBuf
+  val g64 = gamma.view.map { v => v.toF64 }.toBuf
+  val gd64 = gammaDot.view.map { v => v.toF64 }.toBuf
+  val wk64 = wake.view.map { r => hwVlmRingToF64(r) }.toBuf
+  val ue64 = uExt.view.map { v => Vec3(v.x.toF64, v.y.toF64, v.z.toF64) }.toBuf
+  val out64 = hwVlmForcesCore[F64, NB, NW](
+    wp64, g64, gd64, wk64, ue64,
+    Vec3(xG.x.toF64, xG.y.toF64, xG.z.toF64),
+    Vec3(uBody.x.toF64, uBody.y.toF64, uBody.z.toF64),
+    Vec3(omega.x.toF64, omega.y.toF64, omega.z.toF64),
+    rho.toF64, imageMode, zImg.toF64,
+  )
+  HwVlmForceOut(
+    Vec3(out64.force.x.toF32, out64.force.y.toF32, out64.force.z.toF32),
+    Vec3(out64.moment.x.toF32, out64.moment.y.toF32, out64.moment.z.toF32),
+    Vec3(out64.circForce.x.toF32, out64.circForce.y.toF32, out64.circForce.z.toF32),
+    Vec3(out64.amForce.x.toF32, out64.amForce.y.toF32, out64.amForce.z.toF32),
+  )
+}
+
+kernel def hw_vlm_forces_f64[NB, NW](
+  wPanels:   Buf[HwVlmWorldPanel[F64], NB],
+  gamma:     Buf[F64, NB],
+  gammaDot:  Buf[F64, NB],
+  wake:      Buf[HwVlmRing[F64], NW],
+  uExt:      Buf[Vec3[F64], NB],
+  xG:        Vec3[F64],
+  uBody:     Vec3[F64],
+  omega:     Vec3[F64],
+  rho:       F64,
+  imageMode: I32,
+  zImg:      F64,
+): HwVlmForceOut[F64] = {
+  hwVlmForcesCore[F64, NB, NW](wPanels, gamma, gammaDot, wake, uExt, xG, uBody, omega, rho, imageMode, zImg)
+}
+
+kernel def hw_vlm_eval_fs_f32[NB, NW, NF, NX, NY](
+  wPanels: Buf[HwVlmWorldPanel[F32], NB],
+  gamma:   Buf[F32, NB],
+  wake:    Buf[HwVlmRing[F32], NW],
+  x:       Buf[F32, NX],
+  y:       Buf[F32, NY],
+  eta:     Buf[F32, NF],
+  ny:      I32,
+): Buf[HwVlmField[F32], NF] = {
+  hwVlmEvalFsCore[F32, NB, NW, NF, NX, NY](wPanels, gamma, wake, x, y, eta, ny)
+}
+
+kernel def hw_vlm_eval_fs_f64[NB, NW, NF, NX, NY](
+  wPanels: Buf[HwVlmWorldPanel[F64], NB],
+  gamma:   Buf[F64, NB],
+  wake:    Buf[HwVlmRing[F64], NW],
+  x:       Buf[F64, NX],
+  y:       Buf[F64, NY],
+  eta:     Buf[F64, NF],
+  ny:      I32,
+): Buf[HwVlmField[F64], NF] = {
+  hwVlmEvalFsCore[F64, NB, NW, NF, NX, NY](wPanels, gamma, wake, x, y, eta, ny)
+}
+
+kernel def hw_vlm_eval_points_f32[NB, NW, NP](
+  wPanels: Buf[HwVlmWorldPanel[F32], NB],
+  gamma:   Buf[F32, NB],
+  wake:    Buf[HwVlmRing[F32], NW],
+  pts:     Buf[Vec3[F32], NP],
+): Buf[HwVlmField[F32], NP] = {
+  hwVlmEvalPointsCore[F32, NB, NW, NP](wPanels, gamma, wake, pts)
+}
+
+kernel def hw_vlm_eval_points_f64[NB, NW, NP](
+  wPanels: Buf[HwVlmWorldPanel[F64], NB],
+  gamma:   Buf[F64, NB],
+  wake:    Buf[HwVlmRing[F64], NW],
+  pts:     Buf[Vec3[F64], NP],
+): Buf[HwVlmField[F64], NP] = {
+  hwVlmEvalPointsCore[F64, NB, NW, NP](wPanels, gamma, wake, pts)
+}
+
+kernel def hw_vlm_cutcell_rhs_f32[N, NB, NW](
+  cutData: Buf[HwCutCellData[F32], N],
+  wPanels: Buf[HwVlmWorldPanel[F32], NB],
+  gamma:   Buf[F32, NB],
+  wake:    Buf[HwVlmRing[F32], NW],
+): Buf[F32, N] = {
+  hwVlmCutCellRhsCore[F32, N, NB, NW](cutData, wPanels, gamma, wake)
+}
+
+kernel def hw_vlm_cutcell_rhs_f64[N, NB, NW](
+  cutData: Buf[HwCutCellData[F64], N],
+  wPanels: Buf[HwVlmWorldPanel[F64], NB],
+  gamma:   Buf[F64, NB],
+  wake:    Buf[HwVlmRing[F64], NW],
+): Buf[F64, N] = {
+  hwVlmCutCellRhsCore[F64, N, NB, NW](cutData, wPanels, gamma, wake)
+}
+
+kernel def hw_vlm_interp_grid_vel_f32[NP, N, NX, NY, NZ, NF](
+  pts:    Buf[Vec3[F32], NP],
+  phiR:   Buf[F32, N],
+  phiTop: Buf[F32, NF],
+  useTop: I32,
+  eta:    Buf[F32, NF],
+  x:      Buf[F32, NX],
+  y:      Buf[F32, NY],
+  sig:    Buf[F32, NZ],
+  h:      F32,
+  dims:   (I32, I32, I32),
+): Buf[Vec3[F32], NP] = {
+  hwVlmInterpGridVelCore[F32, NP, N, NX, NY, NZ, NF](pts, phiR, phiTop, useTop, eta, x, y, sig, h, dims)
+}
+
+kernel def hw_vlm_interp_grid_vel_f64[NP, N, NX, NY, NZ, NF](
+  pts:    Buf[Vec3[F64], NP],
+  phiR:   Buf[F64, N],
+  phiTop: Buf[F64, NF],
+  useTop: I32,
+  eta:    Buf[F64, NF],
+  x:      Buf[F64, NX],
+  y:      Buf[F64, NY],
+  sig:    Buf[F64, NZ],
+  h:      F64,
+  dims:   (I32, I32, I32),
+): Buf[Vec3[F64], NP] = {
+  hwVlmInterpGridVelCore[F64, NP, N, NX, NY, NZ, NF](pts, phiR, phiTop, useTop, eta, x, y, sig, h, dims)
+}
+
+kernel def hw_vlm_wake_step_f32[NB, NW, NS](
+  wake:     Buf[HwVlmRing[F32], NW],
+  wPanels:  Buf[HwVlmWorldPanel[F32], NB],
+  gamma:    Buf[F32, NB],
+  teIdxMap: Buf[I32, NS],
+  headRow:  I32,
+  prevRow:  I32,
+  hasPrev:  I32,
+  uConv:    Vec3[F32],
+  dt:       F32,
+  wakeEps:  F32,
+  nSpan:    I32,
+): Buf[HwVlmRing[F32], NW] = {
+  hwVlmWakeStepCore[F32, NB, NW, NS](wake, wPanels, gamma, teIdxMap, headRow, prevRow, hasPrev, uConv, dt, wakeEps, nSpan)
+}
+
+kernel def hw_vlm_wake_step_f64[NB, NW, NS](
+  wake:     Buf[HwVlmRing[F64], NW],
+  wPanels:  Buf[HwVlmWorldPanel[F64], NB],
+  gamma:    Buf[F64, NB],
+  teIdxMap: Buf[I32, NS],
+  headRow:  I32,
+  prevRow:  I32,
+  hasPrev:  I32,
+  uConv:    Vec3[F64],
+  dt:       F64,
+  wakeEps:  F64,
+  nSpan:    I32,
+): Buf[HwVlmRing[F64], NW] = {
+  hwVlmWakeStepCore[F64, NB, NW, NS](wake, wPanels, gamma, teIdxMap, headRow, prevRow, hasPrev, uConv, dt, wakeEps, nSpan)
+}
