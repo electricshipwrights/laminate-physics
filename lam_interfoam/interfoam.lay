@@ -296,10 +296,10 @@ def ifSdfDiffuseShiftX1[N](
   diffCfg:  Buf[Vec3[F32], N],
   dims:     (I32, I32, I32),
 ): Buf[F32, N] = {
-  val sXm1 = sField.view.shift3d(dims, (-1, 0, 0), Halo.Periodic)
-  val sXp1 = sField.view.shift3d(dims, (1, 0, 0), Halo.Periodic)
-  val sXm2 = sField.view.shift3d(dims, (-2, 0, 0), Halo.Periodic)
-  val sXp2 = sField.view.shift3d(dims, (2, 0, 0), Halo.Periodic)
+  val sXm1 = sField.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val sXp1 = sField.view.shift3d(dims, (1, 0, 0), Halo.Zero)
+  val sXm2 = sField.view.shift3d(dims, (-2, 0, 0), Halo.Zero)
+  val sXp2 = sField.view.shift3d(dims, (2, 0, 0), Halo.Zero)
   shiftPin.view.zip(diffCfg.view).zip(sXm1.zip(sXp1).zip(sXm2.zip(sXp2))).map { (pc, nb) =>
     val (sPin, cfg) = pc
     val ((xm1, xp1), (xm2, xp2)) = nb
@@ -470,8 +470,8 @@ def ifSdfGeomCells[N](
       (sPin, Complex(isPinF, canDiffF))
     }.unzipToBuf
 
-  val pcXm = pinCanDiff.view.shift3d(dims, (-1, 0, 0), Halo.Periodic)
-  val pcXp = pinCanDiff.view.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val pcXm = pinCanDiff.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val pcXp = pinCanDiff.view.shift3d(dims, (1, 0, 0), Halo.Zero)
   val diffCfg = pinCanDiff.view.zip(pcXm.zip(pcXp)).map { (pc, lr) =>
     val sym5F: F32 = select((lr._1.im > 0.5) && (lr._2.im > 0.5), 1.0, 0.0)
     Vec3(pc.re, pc.im, sym5F)

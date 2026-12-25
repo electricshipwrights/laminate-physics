@@ -1110,7 +1110,7 @@ def sdf_face_openings(phi_at, dx, bc=None):
 
     `phi_at(offset)` returns the signed distance at all cell centers shifted by `offset` cells, as a 3D array.
     Each face takes 5x5 samples. Thin x/y crossings are closed on near-uniform sheets; thin z crossings are
-    closed unconditionally down to `phi_mid < -0.02*dx` so tapering foil trailing edges never short-circuit;
+    closed unconditionally down to `phi_mid < -0.08*dx` so tapering foil trailing edges never short-circuit;
     and wherever a thin horizontal body (`t_z < dx`) lies strictly inside one cell row, the opposite-side `opX`
     gap is conservatively transferred across the sealed z-face and diffused smoothly along x into open fluid.
     """
@@ -1198,14 +1198,15 @@ def sdf_face_openings(phi_at, dx, bc=None):
     opz_f = (opz > 0.5) & (nbr(opz, 1, 0) > 0.5)
     no_sp = (bc_arr == 0.0) & (nbr(bc_arr, 1, 0) == 0.0)
     can_diff = opz_f & act_f & act_zp_f & no_sp & (~is_pin)
-    sym5 = nbr(can_diff, -1, 0) & nbr(can_diff, 1, 0)
+    sym5 = nbr0(can_diff.astype(float), -1, 0) > 0.5
+    sym5 = sym5 & (nbr0(can_diff.astype(float), 1, 0) > 0.5)
 
     s_field = shift_pin.copy()
     for _ in range(24):
         s_avg = np.where(
             sym5,
-            0.985 * 0.25 * (nbr(s_field, -1, 0) + nbr(s_field, 1, 0) + nbr(s_field, -2, 0) + nbr(s_field, 2, 0)),
-            0.994 * 0.5 * (nbr(s_field, -1, 0) + nbr(s_field, 1, 0)),
+            0.985 * 0.25 * (nbr0(s_field, -1, 0) + nbr0(s_field, 1, 0) + nbr0(s_field, -2, 0) + nbr0(s_field, 2, 0)),
+            0.994 * 0.5 * (nbr0(s_field, -1, 0) + nbr0(s_field, 1, 0)),
         )
         s_field = np.where(is_pin, shift_pin, np.where(can_diff, s_avg, 0.0))
 
@@ -1375,8 +1376,8 @@ def compute_if_sdf_gsq_grid(grid, dims, dx):
         for ax in range(3):
             cm = nm[ax][i]
             cp = np_[ax][i]
-            am = lerp_py(a_c, cm[0], sdf_face_open_vof_py(cm, c, dx, ax))
-            ap = lerp_py(a_c, cp[0], sdf_face_open_vof_py(c, cp, dx, ax))
+            am = lerp_py(a_c, cm[0], min(sdf_face_open_vof_py(cm, c, dx, ax), 1.0))
+            ap = lerp_py(a_c, cp[0], min(sdf_face_open_vof_py(c, cp, dx, ax), 1.0))
             da = 0.5 * (ap - am)
             s += da * da
         gsq.append(s)
@@ -1388,8 +1389,8 @@ def if_sdf_cicsam_east_flux_py(c_ll, gsq_l, c_l, c_r, gsq_r, c_rr, axis_idx, dt,
     a_r, gz_r, p_r = c_r[0], c_r[2], c_r[9]
     vel_l = c_l[6 + axis_idx]
     vel_r = c_r[6 + axis_idx]
-    a_ll = lerp_py(a_l, c_ll[0], sdf_face_open_vof_py(c_ll, c_l, dx, axis_idx))
-    a_rr = lerp_py(a_r, c_rr[0], sdf_face_open_vof_py(c_r, c_rr, dx, axis_idx))
+    a_ll = lerp_py(a_l, c_ll[0], min(sdf_face_open_vof_py(c_ll, c_l, dx, axis_idx), 1.0))
+    a_rr = lerp_py(a_r, c_rr[0], min(sdf_face_open_vof_py(c_r, c_rr, dx, axis_idx), 1.0))
     open_vof = sdf_face_open_vof_py(c_l, c_r, dx, axis_idx)
     lam = (0.5 * dt) / dx
     rho_l = rho_of(a_l)
@@ -1522,8 +1523,8 @@ def oracle_if2_sdf_mom_sa_predict(grid, dims, cfg):
         da_sq = lap_nu = adv_nu = 0.0
         g_rows = []
         for ax in range(3):
-            op_m = sdf_face_open_p_py(cm[ax], c, dx, ax)
-            op_p = sdf_face_open_p_py(c, cp[ax], dx, ax)
+            op_m = min(sdf_face_open_p_py(cm[ax], c, dx, ax), 1.0)
+            op_p = min(sdf_face_open_p_py(c, cp[ax], dx, ax), 1.0)
             a_m = lerp_py(alpha, cm[ax][0], op_m)
             a_p = lerp_py(alpha, cp[ax][0], op_p)
             da_sq += ((a_p - a_m) * inv_2dx) ** 2
@@ -1563,8 +1564,8 @@ def oracle_if2_sdf_mom_sa_predict(grid, dims, cfg):
             op_p = sdf_face_open_p_py(c, cp[ax], dx, ax)
             wall_m = ns_c * (1.0 - not_solid_of(cm[ax][3]))
             wall_p = ns_c * (1.0 - not_solid_of(cp[ax][3]))
-            q_m = [lerp_py(vel_c[j], cm[ax][6 + j], op_m) for j in range(3)]
-            q_p = [lerp_py(vel_c[j], cp[ax][6 + j], op_p) for j in range(3)]
+            q_m = [lerp_py(vel_c[j], cm[ax][6 + j], min(op_m, 1.0)) for j in range(3)]
+            q_p = [lerp_py(vel_c[j], cp[ax][6 + j], min(op_p, 1.0)) for j in range(3)]
             va = vel_c[ax]
             mu_m = mu_of(cm[ax][0]) + rho_of(cm[ax][0]) * cm[ax][1]
             mu_p = mu_of(cp[ax][0]) + rho_of(cp[ax][0]) * cp[ax][1]
@@ -1612,8 +1613,8 @@ def oracle_if2_sdf_mom_les_predict(grid, dims, cfg):
         du_d = []
         grad_a_sq = 0.0
         for ax in range(3):
-            op_m1 = sdf_face_open_p_py(cm1[ax], c, dx, ax)
-            op_p1 = sdf_face_open_p_py(c, cp1[ax], dx, ax)
+            op_m1 = min(sdf_face_open_p_py(cm1[ax], c, dx, ax), 1.0)
+            op_p1 = min(sdf_face_open_p_py(c, cp1[ax], dx, ax), 1.0)
             a_m = lerp_py(alpha, cm1[ax][0], op_m1)
             a_p = lerp_py(alpha, cp1[ax][0], op_p1)
             grad_a_sq += ((a_p - a_m) * inv_2dx) ** 2
@@ -1648,10 +1649,12 @@ def oracle_if2_sdf_mom_les_predict(grid, dims, cfg):
         for ax in range(3):
             op_m1 = sdf_face_open_p_py(cm1[ax], c, dx, ax)
             op_p1 = sdf_face_open_p_py(c, cp1[ax], dx, ax)
+            w_m1 = min(op_m1, 1.0)
+            w_p1 = min(op_p1, 1.0)
             wall_m1 = ns_c * (1.0 - not_solid_of(cm1[ax][3]))
             wall_p1 = ns_c * (1.0 - not_solid_of(cp1[ax][3]))
-            op_m2 = sdf_face_open_p_py(cm2[ax], cm1[ax], dx, ax)
-            op_p2 = sdf_face_open_p_py(cp1[ax], cp2[ax], dx, ax)
+            op_m2 = min(sdf_face_open_p_py(cm2[ax], cm1[ax], dx, ax), 1.0)
+            op_p2 = min(sdf_face_open_p_py(cp1[ax], cp2[ax], dx, ax), 1.0)
             rho_m = rho_of(cm1[ax][0])
             rho_p = rho_of(cp1[ax][0])
             ufw = [(cm1[ax][6 + j] * rho_m + vel_c[j] * rho_c) / (rho_m + rho_c) for j in range(3)]
@@ -1659,19 +1662,19 @@ def oracle_if2_sdf_mom_les_predict(grid, dims, cfg):
             cw3 = min(1.0, (abs(ufw[0]) + abs(ufw[1]) + abs(ufw[2])) * dt_over_dx)
             ce3 = min(1.0, (abs(ufe[0]) + abs(ufe[1]) + abs(ufe[2])) * dt_over_dx)
             u_wn = ufw[ax] * op_m1
-            w_wf = (1.0 - cw3) * op_m1
+            w_wf = (1.0 - cw3) * w_m1
             mu_m = mu_of(cm1[ax][0]) + rho_m * cm1[ax][1]
             muf_w = ((2.0 * mu_m * mu_c) / (mu_m + mu_c + 1e-12)) * op_m1
             u_en = ufe[ax] * op_p1
-            w_ef = (1.0 - ce3) * op_p1
+            w_ef = (1.0 - ce3) * w_p1
             mu_p = mu_of(cp1[ax][0]) + rho_p * cp1[ax][1]
             muf_e = ((2.0 * mu_c * mu_p) / (mu_c + mu_p + 1e-12)) * op_p1
             wall_tau = spalding_axis_wall_stress_py(vel_c, ax, rho_c, nu_mol, dx, wall_p1 + wall_m1)
 
             for j in range(3):
                 qm2, qm1, qc, qp1, qp2 = cm2[ax][6 + j], cm1[ax][6 + j], vel_c[j], cp1[ax][6 + j], cp2[ax][6 + j]
-                qw = tvd_lw_face_py(qm1, qc, (qm1 - qm2) * op_m2, (qc - qp1) * op_p1, u_wn, w_wf)
-                qe = tvd_lw_face_py(qc, qp1, (qc - qm1) * op_m1, (qp1 - qp2) * op_p2, u_en, w_ef)
+                qw = tvd_lw_face_py(qm1, qc, (qm1 - qm2) * op_m2, (qc - qp1) * w_p1, u_wn, w_wf)
+                qe = tvd_lw_face_py(qc, qp1, (qc - qm1) * w_m1, (qp1 - qp2) * op_p2, u_en, w_ef)
                 adv_tot[j] += ((qe - qc) * u_en + (qc - qw) * u_wn) * inv_dx
                 vf_tot[j] += ((qp1 - qc) * muf_e - (qc - qm1) * muf_w) * inv_dx - wall_tau[j]
 
@@ -1799,7 +1802,7 @@ def oracle_if5_sdf_vof_vel_step(grid, dims, cfg):
             dpBf = (cR[9] - cL[9]) - gzF * (rhoR - rhoL)
             phiRaw = (0.5 * (cL[6 + ax] + cR[6 + ax]) - (dt / dx) * betaF * dpBf) * open_vof
             phiLam = clamp_py(((0.5 * dt) / dx) * phiRaw, -0.165, 0.165)
-            ops.append(open_vof)
+            ops.append(min(open_vof, 1.0))
             phis.append(phiLam)
         op_axes.append(ops)
         phi_axes.append(phis)
