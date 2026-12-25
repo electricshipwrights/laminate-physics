@@ -487,14 +487,91 @@ def hwgMgBuildLevel0[T: Float, N](
   val oneT: T = 1.0
   val (cX, cY, cZ, diagInfo) = cd.view.map { c =>
     val ac = c.act
-    val rawDiag = c.cx.re + c.cx.im + c.cy.re + c.cy.im + c.cz.re + c.cz.im + c.dex
+    val offSum = c.cx.re + c.cx.im + c.cy.re + c.cy.im + c.cz.re + c.cz.im
+    val rawDiag = offSum + c.dex
     val dexSafe = select(rawDiag > 1.0e-24, c.dex, 1.0e-24)
-    val diagAct = rawDiag.max(1.0e-24)
+    val diagAct = offSum + dexSafe
     val invD = ac * (oneT / diagAct) + (oneT - ac) * oneT
     val dexL0 = ac * dexSafe + (oneT - ac) * oneT
     (c.cx, c.cy, c.cz, Vec3(invD, dexL0, ac))
   }.unzipToBuf
   (dims, ((cX, cY, cZ), diagInfo))
+}
+
+// Precomputes Level-0 signed checkerboard mask once outside `Solver.pcg`:
+// `+1` active red (even), `-1` active black (odd), `0` inactive.
+def hwgMgBuildRbMask0[T: Float, N](
+  diagInfo: Buf[Vec3[T], N],
+  dims:     (I32, I32, I32),
+): Buf[T, N] = {
+  val ny = dims._2
+  val nz = dims._3
+  val nyz = ny * nz
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+  val negOneT: T = -1.0
+  (0 until N).zip(diagInfo.view).map { (idx, di) =>
+    if (di.z > 0.5) {
+      val cx = idx / nyz
+      val rem = idx - cx * nyz
+      val cy = rem / nz
+      val cz = rem - cy * nz
+      val s = cx + cy + cz
+      select(s - (s / 2) * 2 == 0, oneT, negOneT)
+    } else {
+      zeroT
+    }
+  }.toBuf
+}
+
+// Level-0 branchless `shift3d` Red(0) -> Black sweep (0 integer divs, 0 random indexing).
+def hwgMgRbL0InitRedBlack[T: Float, N](
+  lvl:     HwgMgLevel[T, N],
+  rbMask0: Buf[T, N],
+  r:       Buf[T, N],
+): Buf[T, N] = {
+  val (dims, ((cX, cY, cZ), diagInfo)) = lvl
+  val z0 = r.view.zip(diagInfo.view).map { (rv, di) => rv * di.x }.toBuf
+  val zXm = z0.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val zXp = z0.view.shift3d(dims, (1, 0, 0), Halo.Zero)
+  val zYm = z0.view.shift3d(dims, (0, -1, 0), Halo.Zero)
+  val zYp = z0.view.shift3d(dims, (0, 1, 0), Halo.Zero)
+  val zZm = z0.view.shift3d(dims, (0, 0, -1), Halo.Zero)
+  val zZp = z0.view.shift3d(dims, (0, 0, 1), Halo.Zero)
+  z0.view.zip(r.view).zip(diagInfo.view.zip(rbMask0.view))
+    .zip(cX.view.zip(cY.view).zip(cZ.view))
+    .zip(zXm.zip(zXp).zip(zYm.zip(zYp)).zip(zZm.zip(zZp)))
+    .map { (left, zn) =>
+      val (((zC, rC), (di, rb)), ((bx, by), bz)) = left
+      val (((xm, xp), (ym, yp)), (zm, zp)) = zn
+      val upd = (rC + bx.re * xm + bx.im * xp + by.re * ym + by.im * yp + bz.re * zm + bz.im * zp) * di.x
+      select(rb < -0.5, upd, zC)
+    }.toBuf
+}
+
+// Level-0 branchless `shift3d` Red half-sweep (0 integer divs, 0 random indexing).
+def hwgMgRbL0RedSweep[T: Float, N](
+  lvl:     HwgMgLevel[T, N],
+  rbMask0: Buf[T, N],
+  z:       Buf[T, N],
+  r:       Buf[T, N],
+): Buf[T, N] = {
+  val (dims, ((cX, cY, cZ), diagInfo)) = lvl
+  val zXm = z.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val zXp = z.view.shift3d(dims, (1, 0, 0), Halo.Zero)
+  val zYm = z.view.shift3d(dims, (0, -1, 0), Halo.Zero)
+  val zYp = z.view.shift3d(dims, (0, 1, 0), Halo.Zero)
+  val zZm = z.view.shift3d(dims, (0, 0, -1), Halo.Zero)
+  val zZp = z.view.shift3d(dims, (0, 0, 1), Halo.Zero)
+  z.view.zip(r.view).zip(diagInfo.view.zip(rbMask0.view))
+    .zip(cX.view.zip(cY.view).zip(cZ.view))
+    .zip(zXm.zip(zXp).zip(zYm.zip(zYp)).zip(zZm.zip(zZp)))
+    .map { (left, zn) =>
+      val (((zC, rC), (di, rb)), ((bx, by), bz)) = left
+      val (((xm, xp), (ym, yp)), (zm, zp)) = zn
+      val upd = (rC + bx.re * xm + bx.im * xp + by.re * ym + by.im * yp + bz.re * zm + bz.im * zp) * di.x
+      select(rb > 0.5, upd, zC)
+    }.toBuf
 }
 
 def hwgMgCoarsen[T: Float, N](
@@ -975,18 +1052,19 @@ def hwgMgCoarseSolve1[T: Float, N](
 }
 
 def hwgMgVcycle[T: Float, N](
-  l0: HwgMgLevel[T, N],
-  l1: HwgMgLevel[T, N],
-  l2: HwgMgLevel[T, N],
-  l3: HwgMgLevel[T, N],
-  r0: Buf[T, N],
+  l0:      HwgMgLevel[T, N],
+  rbMask0: Buf[T, N],
+  l1:      HwgMgLevel[T, N],
+  l2:      HwgMgLevel[T, N],
+  l3:      HwgMgLevel[T, N],
+  r0:      Buf[T, N],
 ): Buf[T, N] = {
   val (d0, _) = l0
   val nc0 = d0._1 * d0._2 * d0._3
   if (nc0 <= 512) {
-    hwgMgCoarseSolve1(l0, r0)
+    hwgMgRbL0RedSweep(l0, rbMask0, hwgMgRbL0InitRedBlack(l0, rbMask0, r0), r0)
   } else {
-    val z0a = hwgMgRbInitRedBlack(l0, r0)
+    val z0a = hwgMgRbL0InitRedBlack(l0, rbMask0, r0)
     val r1 = hwgMgResidualRestrict(l0, r0, z0a)
     val (d1, _) = l1
     val nc1 = d1._1 * d1._2 * d1._3
@@ -1007,7 +1085,7 @@ def hwgMgVcycle[T: Float, N](
       }
       hwgMgRbHalfSweep(l1, hwgMgProlongRbBlack(l1, z1a, e2, r1), r1, 0)
     }
-    hwgMgRbHalfSweep(l0, hwgMgProlongRbBlack(l0, z0a, e1, r0), r0, 0)
+    hwgMgRbL0RedSweep(l0, rbMask0, hwgMgProlongRbBlack(l0, z0a, e1, r0), r0)
   }
 }
 
@@ -1052,7 +1130,10 @@ def hwgSolvePhiShift3DWarm[T: Float, N](
 ): Buf[T, N] = {
   val (ap, actBuf) = hwgBuildApplyData(cd, dims)
   val rhs = hwgCutCellRhsShift3D(grid, cd, ap, phiS3D, uFrame, dims)
+  val x0Masked = x0.view.zip(actBuf.view).map { (xv, av) => xv * av }.toBuf
   val l0 = hwgMgBuildLevel0(cd, dims)
+  val (_, (_, diagInfo0)) = l0
+  val rbMask0 = hwgMgBuildRbMask0(diagInfo0, dims)
   val nc0 = dims._1 * dims._2 * dims._3
   val l1 = if (nc0 > 512) hwgMgCoarsen(l0) else l0
   val (d1, _) = l1
@@ -1061,9 +1142,9 @@ def hwgSolvePhiShift3DWarm[T: Float, N](
   val (d2, _) = l2
   val nc2 = d2._1 * d2._2 * d2._3
   val l3 = if (nc0 > 512 && nc1 > 512 && nc2 > 512) hwgMgCoarsen(l2) else l2
-  Solver.pcg(rhs, x0, pcgTol, pcgMaxIt)(
+  Solver.pcg(rhs, x0Masked, pcgTol, pcgMaxIt)(
     { p => hwgCutCellApplyShift3D(p, ap, actBuf, dims) },
-    { r => hwgMgVcycle(l0, l1, l2, l3, r) },
+    { r => hwgMgVcycle(l0, rbMask0, l1, l2, l3, r) },
   )
 }
 
