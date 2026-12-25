@@ -2928,14 +2928,16 @@ class MetalSurfaceCoupledSolver:
 
     def set_jonswap_sea(self, sea: dict, t_wave: float = 0.0, fade_dur: float = 0.0) -> np.ndarray:
         """Convert an `irregular_sea.synthesize_jonswap` / `synthesize_from_buoy_spectrum` dict
-        to HullWave's `+x = bow` `HwWaveComp` table and upload it to Metal GPU."""
+        to HullWave's `+x = bow` `HwWaveComp` table and upload it to Metal GPU.
+        Negates `eps` so `cos(kx*(x+Ut) + ky*y - omega*t + phase)` matches `irregular_sea.py`'s
+        `cos(kx*x + ky*y - omega_e*t - eps)` midship elevation deterministically."""
         comps = sea["comps"]
         betas = sea["component_beta_deg"]
         rows = []
         for (amp, kx_sk, ky_sk, om0, eps), beta_deg in zip(comps, betas):
             k = math.hypot(float(kx_sk), float(ky_sk))
             beta_rad = math.radians(float(beta_deg))
-            rows.append([float(amp), k, float(om0), math.cos(beta_rad), math.sin(beta_rad), float(eps)])
+            rows.append([float(amp), k, float(om0), math.cos(beta_rad), math.sin(beta_rad), -float(eps)])
         arr = np.ascontiguousarray(rows, dtype=np.float64)
         self.set_irreg_wave(arr, t_wave=t_wave, fade_dur=fade_dur)
         return arr

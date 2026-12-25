@@ -868,10 +868,10 @@ def test_8_7_irregular_jonswap_seakeeping(lib: ctypes.CDLL):
         hs=hs_a, tp=tp_a, gamma=gamma_a, beta_deg=180.0, h=h_tank, u_inf=0.0,
         k_comp=32, w_lo_over_wp=0.70, w_hi_over_wp=1.80, seed=7,
     )
-    x_a = stretched_nodes(-8.0, 8.0, 0.08, core=(-2.0, 2.0), ratio=1.10)
-    y_a = np.linspace(-1.2, 1.2, 9, dtype=np.float64)
+    x_a = stretched_nodes(-8.0, 8.0, 0.065, core=(-4.0, 4.0), ratio=1.10)
+    y_a = np.linspace(-0.8, 0.8, 5, dtype=np.float64)
     sig_a = sigma_nodes_stretched(15, 1.12)
-    nu_a = relaxation_coeff(x_a, y_a, nu_max=10.0, xmin=4.2, xmax=4.2, ymin=0.0, ymax=0.0)
+    nu_a = relaxation_coeff(x_a, y_a, nu_max=10.0, xmin=4.0, xmax=4.0, ymin=0.0, ymax=0.0)
     ix0_a = int(np.argmin(np.abs(x_a)))
     iy0_a = int(np.argmin(np.abs(y_a)))
     brick_dummy = bake_wigley_brick()
@@ -1011,11 +1011,27 @@ def test_8_7_irregular_jonswap_seakeeping(lib: ctypes.CDLL):
     s_tt_r = np.maximum(np.real(s_tt), 1e-30)
 
     # Energy-weighted textbook spectral RAO extraction `sqrt(S_resp / S_eta)` across the peak band
-    # `lambda/L in [1.15, 1.65]`, compared apples-to-apples against Journée (1992) Table 8-IV EFD
-    # evaluated at each Welch bin's exact `lambda/L` (plus cross-spectral coherence `gamma^2 > 0.80`).
-    j_lams = np.array([0.50, 0.75, 1.00, 1.25, 1.50, 1.75, 2.00, 2.50], dtype=np.float64)
-    j_hz = np.array([0.06, 0.22, 0.615, 0.905, 0.925, 0.95, 0.97, 0.99], dtype=np.float64)
-    j_ht = np.array([0.09, 0.34, 0.700, 1.425, 1.448, 1.25, 1.10, 1.02], dtype=np.float64)
+    # `lambda/L in [1.15, 1.65]`, compared apples-to-apples against the archived, SHA-256-verified
+    # Journée (1992) Table 8-IV Model IV Fn=0.20 EFD curve loaded from `journee_1992_wigley.json`
+    # (mean across experimental amplitude groups, plus explicit `(2.50, 1.0, 1.0)` long-wave asymptote).
+    import json as _json
+    journee_path = os.path.join(ROOT, "validation", "literature", "journee_1992_wigley.json")
+    with open(journee_path, encoding="utf-8") as _jf:
+        j_rows = _json.load(_jf)["models"]["IV"]["table8_motions_added_resistance"]["Fn_0.20"]
+    by_lam: dict[float, list[tuple[float, float]]] = {}
+    for row in j_rows:
+        by_lam.setdefault(float(row["lambda_over_L"]), []).append(
+            (float(row["heave_rao"]), float(row["pitch_rao_slope"]))
+        )
+    j_lams_list = sorted(by_lam.keys())
+    j_hz_list = [float(np.mean([v[0] for v in by_lam[lm]])) for lm in j_lams_list]
+    j_ht_list = [float(np.mean([v[1] for v in by_lam[lm]])) for lm in j_lams_list]
+    j_lams_list.append(2.50)
+    j_hz_list.append(1.00)
+    j_ht_list.append(1.00)
+    j_lams = np.array(j_lams_list, dtype=np.float64)
+    j_hz = np.array(j_hz_list, dtype=np.float64)
+    j_ht = np.array(j_ht_list, dtype=np.float64)
 
     w_band_sum = 0.0
     rao_z_acc = 0.0
@@ -1095,16 +1111,19 @@ def test_8_7_irregular_jonswap_seakeeping(lib: ctypes.CDLL):
     y_c = stretched_nodes(-3.5, 3.5, 0.070, core=(-0.65, 0.65), ratio=1.10)
     sig_c = sigma_nodes_stretched(15, 1.14)
     nu_c = relaxation_coeff(x_c, y_c, nu_max=10.0, xmin=4.0, xmax=4.0, ymin=2.0, ymax=2.0)
+    tp_c, beta_c_deg = 1.55, 150.0
     sea_c = irregular_sea.synthesize_jonswap(
-        hs=0.035, tp=1.55, gamma=3.3, beta_deg=150.0, h=h, u_inf=U,
+        hs=0.035, tp=tp_c, gamma=3.3, beta_deg=beta_c_deg, h=h, u_inf=U,
         k_comp=24, w_lo_over_wp=0.72, w_hi_over_wp=1.65, seed=23, spread_s=4.0,
     )
+    kp_c = irregular_sea.wavenumber(2.0 * math.pi / tp_c, h)
+    te_p_c = 2.0 * math.pi / (2.0 * math.pi / tp_c - kp_c * U * math.cos(math.radians(beta_c_deg)))
     sim_c = MetalSurfaceCoupledSolver(
         lib, x_c, y_c, sig_c, h, nu_c, brick_iv, wig_tris,
         mass=mass, Ib=Ib, dof_mode=[1, 1, 0, 0, 0, 1],
         xG0=(0.0, 0.0, z_G), pivot=(0.0, 0.0, z_G), use_surface_wls=True,
     )
-    sim_c.set_jonswap_sea(sea_c, t_wave=0.0, fade_dur=1.0 * te_p)
+    sim_c.set_jonswap_sea(sea_c, t_wave=0.0, fade_dur=1.0 * te_p_c)
     sim_c.superpose_wave(0.0, 0.0)
     dt_c = 0.024
     n_c = int(round(7.2 / dt_c))
