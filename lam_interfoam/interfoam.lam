@@ -928,7 +928,7 @@ def ifSdfLesGradAxis(alpha, velC, cm1, cp1, opM1, opP1, inv2Dx) = {
   (daSq, (vP - vM) * inv2Dx)
 }
 
-def ifSdfLesMomAxis(velC, cm2, cm1, cp1, cp2, opM1, opP1, ax, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick) = {
+def ifSdfMomAxis(velC, cm2, cm1, cp1, cp2, opM1, opP1, ax, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick) = {
   val zeroV3 = Vec3(0.0, 0.0, 0.0)
   val qM1 = cm1._2._1
   val qP1 = cp1._2._1
@@ -1058,9 +1058,9 @@ def if2SdfMomSaCell(c, nbr6_1, nbr6_2, cfg) = {
       val nuNew = nuRaw.clamp(sgsFloor, nuCap) * pore
 
       val muC = muMol + rhoC * nuNew
-      val (adv0, vf0) = ifSdfLesMomAxis(velC, xm2, xm1, xp1, xp2, opXm1, opXp1, 0, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick)
-      val (adv1, vf1) = ifSdfLesMomAxis(velC, ym2, ym1, yp1, yp2, opYm1, opYp1, 1, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick)
-      val (adv2, vf2) = ifSdfLesMomAxis(velC, zm2, zm1, zp1, zp2, opZm1, opZp1, 2, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick)
+      val (adv0, vf0) = ifSdfMomAxis(velC, xm2, xm1, xp1, xp2, opXm1, opXp1, 0, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick)
+      val (adv1, vf1) = ifSdfMomAxis(velC, ym2, ym1, yp1, yp2, opYm1, opYp1, 1, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick)
+      val (adv2, vf2) = ifSdfMomAxis(velC, zm2, zm1, zp1, zp2, opZm1, opZp1, 2, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick)
       val advTot = adv0 + adv1 + adv2
       val viscAcc = (vf0 + vf1 + vf2) * (invDx * invRhoC)
       val qPred = velC + (viscAcc - advTot) * dt
@@ -1132,9 +1132,9 @@ def if2SdfMomLesCell(c, nbr6_1, nbr6_2, cfg) = {
       val nuSgs = (nuVreman.max(utNut.im) * fFs).min(nuCap) * pore
 
       val muC = muMol + rhoC * nuSgs
-      val (adv0, vf0) = ifSdfLesMomAxis(velC, xm2, xm1, xp1, xp2, opXm1, opXp1, 0, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, fFs)
-      val (adv1, vf1) = ifSdfLesMomAxis(velC, ym2, ym1, yp1, yp2, opYm1, opYp1, 1, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, fFs)
-      val (adv2, vf2) = ifSdfLesMomAxis(velC, zm2, zm1, zp1, zp2, opZm1, opZp1, 2, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, fFs)
+      val (adv0, vf0) = ifSdfMomAxis(velC, xm2, xm1, xp1, xp2, opXm1, opXp1, 0, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, fFs)
+      val (adv1, vf1) = ifSdfMomAxis(velC, ym2, ym1, yp1, yp2, opYm1, opYp1, 1, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, fFs)
+      val (adv2, vf2) = ifSdfMomAxis(velC, zm2, zm1, zp1, zp2, opZm1, opZp1, 2, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, fFs)
 
       val advTot = adv0 + adv1 + adv2
       val viscAcc = (vf0 + vf1 + vf2) * (invDx * invRhoC)

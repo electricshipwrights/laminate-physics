@@ -63,7 +63,11 @@ python3 scripts/check_validation_targets.py
 # Journée (1992, DUT Report 0909) Wigley Model IV (a2 = 0.2) deep-water head-wave EFD validation (`S1_seakeeping`, Metal GPU)
 python3 scripts/validate_seakeeping_journee.py
 
-# Hummingbird (NACRA F18) OpenFOAM v2512 cross-code benchmark (`HB-1`..`HB-8`)
+# U1_urans_foil viscous hydrofoil EFD validation (Metal GPU: 2D NACA 0012/2412, 3D Helmbold AR=4/6, 2D free-surface PPW/Wadlin)
+python3 scripts/validate_viscous_hydrofoil.py --strict
+python3 scripts/validate_viscous_hydrofoil.py --fine --strict  # adds c=96 2D convergence runs
+
+# Hummingbird (NACRA F18) OpenFOAM v2512 cross-code benchmark (`HB-1`..`HB-9`)
 # Requires baked brick `validation/bricks/hummingbird` (`python3 scripts/bake_reference_bricks.py --only hummingbird`) for HB-4..HB-8
 python3 scripts/validate_hummingbird.py                        # HB-1..4,6 (C99: hydro, kochin, rankine, wave_ib, 2-DOF trim)
 python3 scripts/validate_hummingbird.py --all --backend metal  # HB-1..8 (adds GPU interfoam, seakeeping & 14-case parametric sweep)

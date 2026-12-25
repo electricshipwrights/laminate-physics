@@ -383,5 +383,22 @@
       "design_drag_sa_max_N": 200.0,
       "lbm_les_slope_min_N_per_deg": 70.0
     }
+  },
+  "u1_foil_regression_bounds": {
+    "description": "Metal GPU regression bounds for scripts/validate_viscous_hydrofoil.py (U1_urans_foil: 2D NACA 0012/2412 at Re=3e6, 3D finite wings AR=4/6 vs Helmbold 1942, and 2D two-phase free-surface depth sweep vs Parkin, Perry & Wu 1956 / Wadlin 1955).",
+    "naca0012_a0_cl_abs_max": 0.002,
+    "naca0012_c48_a0_cd_max": 0.018,
+    "naca0012_c48_a4_cl_min": 0.33,
+    "naca0012_c48_a4_cd_max": 0.024,
+    "naca0012_c96_a0_cd_max": 0.0145,
+    "naca2412_c48_a0_cl_rel_max": 0.08,
+    "naca2412_c48_a0_cd_max": 0.020,
+    "naca2412_c48_a5_cl_rel_max": 0.08,
+    "naca2412_c48_a5_cd_max": 0.030,
+    "helmbold_ar4_cl_rel_max": 0.05,
+    "helmbold_ar6_cl_rel_max": 0.10,
+    "freesurface_ppw_ratio_rel_max": 0.10,
+    "freesurface_ratio_rel_max": 0.14,
+    "freesurface_dvol_pct_max": 1.5
   }
 }
