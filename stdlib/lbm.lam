@@ -9,6 +9,17 @@ case class LbmAxis3(x, y, z)
 
 def makeSumDiff(even, odd) = Complex(even + odd, even - odd)
 
+def d3q19Rho(f) = {
+  val (f0, (ax, ed)) = f
+  val axMass = ax.x.compSum + ax.y.compSum + ax.z.compSum
+  val edMass = (
+    (ed.x.p.compSum + ed.x.m.compSum) +
+    (ed.y.p.compSum + ed.y.m.compSum) +
+    (ed.z.p.compSum + ed.z.m.compSum)
+  )
+  f0 + axMass + edMass
+}
+
 def d3q19Moments(f) = {
   val (f0, (ax, ed)) = f
   val axXSum = ax.x.compSum
@@ -181,31 +192,114 @@ def lerpC19(a, b, t) = {
 // SDF-Driven Curved-Wall Bouzidi (2001) Interpolated Bounce-Back & Force Helpers
 // ============================================================================
 
+// Precomputes the 6 axial + 12 edge periodic 3D neighbor flat indices for cell `idx`
+// using 6 branchless boundary wraps and zero `%` modulo operations.
+def lbmNbr18Idx(idx, nx, ny, nz) = {
+  val yz = ny * nz
+  val ix = idx / yz
+  val rem = idx - ix * yz
+  val iy = rem / nz
+  val iz = rem - iy * nz
+  val x0 = ix * yz
+  val xm = select(ix == 0, nx - 1, ix - 1) * yz
+  val xp = select(ix + 1 == nx, 0, ix + 1) * yz
+  val y0 = iy * nz
+  val ym = select(iy == 0, ny - 1, iy - 1) * nz
+  val yp = select(iy + 1 == ny, 0, iy + 1) * nz
+  val zm = select(iz == 0, nz - 1, iz - 1)
+  val zp = select(iz + 1 == nz, 0, iz + 1)
+  val iAx = (
+    (xm + y0 + iz, xp + y0 + iz),
+    ((x0 + ym + iz, x0 + yp + iz), (x0 + y0 + zm, x0 + y0 + zp)),
+  )
+  val iEd = (
+    (
+      (xm + ym + iz, xp + yp + iz),
+      (xm + yp + iz, xp + ym + iz),
+    ),
+    (
+      ((xm + y0 + zm, xp + y0 + zp), (xm + y0 + zp, xp + y0 + zm)),
+      ((x0 + ym + zm, x0 + yp + zp), (x0 + ym + zp, x0 + yp + zm)),
+    ),
+  )
+  (iAx, iEd)
+}
+
 // Fractional link distance q in [0, 1] from fluid cell (phiC > 0) to solid neighbor (phiNbr <= 0).
 def sdfLinkQ(phiC, phiNbr) = {
   val denom = (phiC - phiNbr).max(1e-6)
   (phiC / denom).clamp(0.0, 1.0)
 }
 
+// Evaluates the cut-link Bouzidi (2001) bounce-back population for a confirmed cut link (`phiC > 0 && phiWall <= 0`).
+def bouzidiCutBounceSlip(fIntoWall, fAwayWall, fOppNbr, phiC, phiWall, phiOpp, wLink, rhoW, cDotU) = {
+  val q = sdfLinkQ(phiC, phiWall)
+  val slipTerm = (6.0 * wLink * rhoW) * cDotU
+  if (q < 0.5) {
+    val twoQ = 2.0 * q
+    select(phiOpp > 0.0, twoQ * fIntoWall + (1.0 - twoQ) * fOppNbr, fIntoWall) + slipTerm
+  } else {
+    val inv2q = 0.5 / q
+    inv2q * fIntoWall + (1.0 - inv2q) * fAwayWall + inv2q * slipTerm
+  }
+}
+
+def bouzidiCutBounce(fIntoWall, fAwayWall, fOppNbr, phiC, phiWall, phiOpp) = {
+  val q = sdfLinkQ(phiC, phiWall)
+  if (q < 0.5) {
+    val twoQ = 2.0 * q
+    select(phiOpp > 0.0, twoQ * fIntoWall + (1.0 - twoQ) * fOppNbr, fIntoWall)
+  } else {
+    val inv2q = 0.5 / q
+    inv2q * fIntoWall + (1.0 - inv2q) * fAwayWall
+  }
+}
+
 // Bouzidi (2001) linear interpolated bounce-back with optional tangential wall slip velocity `cDotU`:
-//   - phiWall > 0: returns normal streamed population `fFromNbr`.
+//   - phiWall > 0: returns normal streamed population `fFromNbr` (skips `sdfLinkQ` and `0.5 / q`).
 //   - phiWall <= 0, q < 0.5: linear interpolation + `6 * wLink * rhoW * cDotU` (moving/slip-wall Ladd term).
 //   - phiWall <= 0, q >= 0.5: linear interpolation + `(0.5 / q) * 6 * wLink * rhoW * cDotU`.
 // Note: `cDotU` is `dot(c_reflected, uWall)`; when `uWall == 0`, reduces bit-for-bit to `bouzidiIncoming`.
 def bouzidiIncomingSlip(fFromNbr, fIntoWall, fAwayWall, fOppNbr, phiC, phiWall, phiOpp, wLink, rhoW, cDotU) = {
-  val isCut = phiC > 0.0 && phiWall <= 0.0
-  val q = sdfLinkQ(phiC, phiWall)
-  val oppFluid = phiOpp > 0.0
-  val slipTerm = (6.0 * wLink * rhoW) * cDotU
-  val fNear = select(oppFluid, (2.0 * q) * fIntoWall + (1.0 - 2.0 * q) * fOppNbr, fIntoWall) + slipTerm
-  val inv2q = 0.5 / q.max(0.5)
-  val fFar = inv2q * fIntoWall + (1.0 - inv2q) * fAwayWall + inv2q * slipTerm
-  val fBb = select(q < 0.5, fNear, fFar)
-  select(isCut, fBb, fFromNbr)
+  if (phiC > 0.0 && phiWall <= 0.0) {
+    bouzidiCutBounceSlip(fIntoWall, fAwayWall, fOppNbr, phiC, phiWall, phiOpp, wLink, rhoW, cDotU)
+  } else {
+    fFromNbr
+  }
 }
 
 def bouzidiIncoming(fFromNbr, fIntoWall, fAwayWall, fOppNbr, phiC, phiWall, phiOpp) = {
-  bouzidiIncomingSlip(fFromNbr, fIntoWall, fAwayWall, fOppNbr, phiC, phiWall, phiOpp, 0.0, 1.0, 0.0)
+  if (phiC > 0.0 && phiWall <= 0.0) {
+    bouzidiCutBounce(fIntoWall, fAwayWall, fOppNbr, phiC, phiWall, phiOpp)
+  } else {
+    fFromNbr
+  }
+}
+
+// Single-pass guarded Bouzidi incoming population + slip mass residual `(fIncoming, dRhoLink)`.
+def bouzidiIncomingSlipWithDRho(fFromNbr, fIntoWall, fAwayWall, fOppNbr, phiC, phiWall, phiOpp, wLink, rhoW, cDotU) = {
+  if (phiC > 0.0 && phiWall <= 0.0) {
+    val q = sdfLinkQ(phiC, phiWall)
+    val slipTerm = (6.0 * wLink * rhoW) * cDotU
+    if (q < 0.5) {
+      val twoQ = 2.0 * q
+      val fNear = select(phiOpp > 0.0, twoQ * fIntoWall + (1.0 - twoQ) * fOppNbr, fIntoWall) + slipTerm
+      (fNear, slipTerm)
+    } else {
+      val inv2q = 0.5 / q
+      val dSlip = inv2q * slipTerm
+      val fFar = inv2q * fIntoWall + (1.0 - inv2q) * fAwayWall + dSlip
+      (fFar, dSlip)
+    }
+  } else {
+    (fFromNbr, 0.0)
+  }
+}
+
+def bouzidiPairSlipWithDRho(fStrPair, cPair, phiC, phiM, phiP, wLink, rhoW, cDotU) = {
+  val (fPos, drPos) = bouzidiIncomingSlipWithDRho(fStrPair.re, cPair.im, cPair.re, fStrPair.im, phiC, phiM, phiP, wLink, rhoW, cDotU)
+  val (fNeg, drNeg) = bouzidiIncomingSlipWithDRho(fStrPair.im, cPair.re, cPair.im, fStrPair.re, phiC, phiP, phiM, wLink, rhoW, -cDotU)
+  (Complex(fPos, fNeg), drPos + drNeg)
 }
 
 // Applies slip-wall Bouzidi curved-wall bounce-back to one opposite D3Q19 pair (re = +c, im = -c),
@@ -217,21 +311,47 @@ def bouzidiPairSlip(fStrPair, cPair, phiC, phiM, phiP, wLink, rhoW, cDotU) = {
 }
 
 def bouzidiPair(fStrPair, cPair, phiC, phiM, phiP) = {
-  bouzidiPairSlip(fStrPair, cPair, phiC, phiM, phiP, 0.0, 1.0, 0.0)
+  val fPos = bouzidiIncoming(fStrPair.re, cPair.im, cPair.re, fStrPair.im, phiC, phiM, phiP)
+  val fNeg = bouzidiIncoming(fStrPair.im, cPair.re, cPair.im, fStrPair.re, phiC, phiP, phiM)
+  Complex(fPos, fNeg)
 }
 
 // Net scalar momentum impulse transferred from fluid to solid along +c across opposite links (+c, -c)
 // with slip-wall velocity projection `cDotU = dot(+c, uWall)`.
 def bouzidiPairForceSlip(fStrPair, cPair, phiC, phiM, phiP, wLink, rhoW, cDotU) = {
-  val cutP = phiC > 0.0 && phiP <= 0.0
-  val cutM = phiC > 0.0 && phiM <= 0.0
-  val fNeg = bouzidiIncomingSlip(fStrPair.im, cPair.re, cPair.im, fStrPair.re, phiC, phiP, phiM, wLink, rhoW, -cDotU)
-  val fPos = bouzidiIncomingSlip(fStrPair.re, cPair.im, cPair.re, fStrPair.im, phiC, phiM, phiP, wLink, rhoW, cDotU)
-  select(cutP, cPair.re + fNeg, 0.0) - select(cutM, cPair.im + fPos, 0.0)
+  if (phiC > 0.0) {
+    val fp = if (phiP <= 0.0) {
+      cPair.re + bouzidiCutBounceSlip(cPair.re, cPair.im, fStrPair.re, phiC, phiP, phiM, wLink, rhoW, -cDotU)
+    } else {
+      0.0
+    }
+    val fm = if (phiM <= 0.0) {
+      cPair.im + bouzidiCutBounceSlip(cPair.im, cPair.re, fStrPair.im, phiC, phiM, phiP, wLink, rhoW, cDotU)
+    } else {
+      0.0
+    }
+    fp - fm
+  } else {
+    0.0
+  }
 }
 
 def bouzidiPairForce(fStrPair, cPair, phiC, phiM, phiP) = {
-  bouzidiPairForceSlip(fStrPair, cPair, phiC, phiM, phiP, 0.0, 1.0, 0.0)
+  if (phiC > 0.0) {
+    val fp = if (phiP <= 0.0) {
+      cPair.re + bouzidiCutBounce(cPair.re, cPair.im, fStrPair.re, phiC, phiP, phiM)
+    } else {
+      0.0
+    }
+    val fm = if (phiM <= 0.0) {
+      cPair.im + bouzidiCutBounce(cPair.im, cPair.re, fStrPair.im, phiC, phiM, phiP)
+    } else {
+      0.0
+    }
+    fp - fm
+  } else {
+    0.0
+  }
 }
 
 // SDF-aware 3-point velocity derivative along one axis with tangential wall slip velocity `uWall`,
@@ -239,13 +359,15 @@ def bouzidiPairForce(fStrPair, cPair, phiC, phiM, phiP) = {
 def sdfGradAxisSlip(uM, uP, phiC, phiM, phiP, uWall) = {
   val mSolid = phiM <= 0.0
   val pSolid = phiP <= 0.0
-  val qm = sdfLinkQ(phiC, phiM)
-  val qp = sdfLinkQ(phiC, phiP)
-  val dm = select(mSolid, qm, 1.0)
-  val dp = select(pSolid, qp, 1.0)
-  val umEff = v3Select(mSolid, uWall, uM)
-  val upEff = v3Select(pSolid, uWall, uP)
-  (upEff - umEff) * (1.0 / (dm + dp).max(0.5))
+  if (!mSolid && !pSolid) {
+    (uP - uM) * 0.5
+  } else {
+    val dm = if (mSolid) sdfLinkQ(phiC, phiM) else 1.0
+    val dp = if (pSolid) sdfLinkQ(phiC, phiP) else 1.0
+    val umEff = v3Select(mSolid, uWall, uM)
+    val upEff = v3Select(pSolid, uWall, uP)
+    (upEff - umEff) * (1.0 / (dm + dp).max(0.5))
+  }
 }
 
 def sdfGradAxis(uM, uP, phiC, phiM, phiP) = {
@@ -336,51 +458,77 @@ def bouzidiCell19(fStr, cLoc, phiC, phiAx, phiEd) = {
 
 // Exact net mass residual added by moving/slip-wall Bouzidi across one opposite link pair `(phiM, phiP)`.
 def bouzidiPairSlipDRho(phiC, phiM, phiP, wLink, rhoW, cDotU) = {
-  val cutM = phiC > 0.0 && phiM <= 0.0
-  val cutP = phiC > 0.0 && phiP <= 0.0
-  val qM = sdfLinkQ(phiC, phiM)
-  val qP = sdfLinkQ(phiC, phiP)
-  val scM = select(qM < 0.5, 1.0, 0.5 / qM.max(0.5))
-  val scP = select(qP < 0.5, 1.0, 0.5 / qP.max(0.5))
-  val s = (6.0 * wLink * rhoW) * cDotU
-  select(cutM, scM * s, 0.0) - select(cutP, scP * s, 0.0)
+  if (phiC > 0.0) {
+    val drM = if (phiM <= 0.0) {
+      val qM = sdfLinkQ(phiC, phiM)
+      val scM = if (qM < 0.5) 1.0 else 0.5 / qM
+      scM * ((6.0 * wLink * rhoW) * cDotU)
+    } else {
+      0.0
+    }
+    val drP = if (phiP <= 0.0) {
+      val qP = sdfLinkQ(phiC, phiP)
+      val scP = if (qP < 0.5) 1.0 else 0.5 / qP
+      scP * ((6.0 * wLink * rhoW) * cDotU)
+    } else {
+      0.0
+    }
+    drM - drP
+  } else {
+    0.0
+  }
 }
 
 // Mass-conserving curved-wall Navier-slip Bouzidi (2001): applies tangential wall slip `uSlip` across all
-// 18 links and cancels the curved-surface cut-link mass residual `dRho` via the zero-momentum rest population `f0`.
-// Preserves exact mass `sum(fB) == sum(fB_stationary)` and exact tangential momentum impulse on any curved 3D wall.
+// 18 links in a single guarded pass and cancels the curved-surface cut-link mass residual `dRho` via the
+// zero-momentum rest population `f0`. Preserves exact mass `sum(fB) == sum(fB_stationary)` and exact
+// tangential momentum impulse on any curved 3D wall.
 def bouzidiCell19NavierSlip(fStr, cLoc, phiC, phiAx, phiEd, rhoW, uSlip) = {
   val ((pXm, pXp), ((pYm, pYp), (pZm, pZp))) = phiAx
   val (((pXypM, pXypP), (pXymM, pXymP)), (((pXzpM, pXzpP), (pXzmM, pXzmP)), ((pYzpM, pYzpP), (pYzmM, pYzmP)))) = phiEd
-  val (f0, axEd) = bouzidiCell19Slip(fStr, cLoc, phiC, phiAx, phiEd, rhoW, uSlip)
+  val (f0, (sAx, sEd)) = fStr
+  val (_, (cAx, cEd)) = cLoc
   val wAx = 1.0 / 18.0
   val wEd = 1.0 / 36.0
-  val drAx = (
-    bouzidiPairSlipDRho(phiC, pXm, pXp, wAx, rhoW, uSlip.x) +
-    bouzidiPairSlipDRho(phiC, pYm, pYp, wAx, rhoW, uSlip.y) +
-    bouzidiPairSlipDRho(phiC, pZm, pZp, wAx, rhoW, uSlip.z)
+  val (bX, drX) = bouzidiPairSlipWithDRho(sAx.x, cAx.x, phiC, pXm, pXp, wAx, rhoW, uSlip.x)
+  val (bY, drY) = bouzidiPairSlipWithDRho(sAx.y, cAx.y, phiC, pYm, pYp, wAx, rhoW, uSlip.y)
+  val (bZ, drZ) = bouzidiPairSlipWithDRho(sAx.z, cAx.z, phiC, pZm, pZp, wAx, rhoW, uSlip.z)
+  val (bXyp, drXyp) = bouzidiPairSlipWithDRho(sEd.x.p, cEd.x.p, phiC, pXypM, pXypP, wEd, rhoW, uSlip.x + uSlip.y)
+  val (bXym, drXym) = bouzidiPairSlipWithDRho(sEd.x.m, cEd.x.m, phiC, pXymM, pXymP, wEd, rhoW, uSlip.x - uSlip.y)
+  val (bXzp, drXzp) = bouzidiPairSlipWithDRho(sEd.y.p, cEd.y.p, phiC, pXzpM, pXzpP, wEd, rhoW, uSlip.x + uSlip.z)
+  val (bXzm, drXzm) = bouzidiPairSlipWithDRho(sEd.y.m, cEd.y.m, phiC, pXzmM, pXzmP, wEd, rhoW, uSlip.x - uSlip.z)
+  val (bYzp, drYzp) = bouzidiPairSlipWithDRho(sEd.z.p, cEd.z.p, phiC, pYzpM, pYzpP, wEd, rhoW, uSlip.y + uSlip.z)
+  val (bYzm, drYzm) = bouzidiPairSlipWithDRho(sEd.z.m, cEd.z.m, phiC, pYzmM, pYzmP, wEd, rhoW, uSlip.y - uSlip.z)
+  val bAx = LbmAxis3(bX, bY, bZ)
+  val bEd = LbmAxis3(
+    ComplexPair(bXyp, bXym),
+    ComplexPair(bXzp, bXzm),
+    ComplexPair(bYzp, bYzm),
   )
-  val drEd = (
-    bouzidiPairSlipDRho(phiC, pXypM, pXypP, wEd, rhoW, uSlip.x + uSlip.y) +
-    bouzidiPairSlipDRho(phiC, pXymM, pXymP, wEd, rhoW, uSlip.x - uSlip.y) +
-    bouzidiPairSlipDRho(phiC, pXzpM, pXzpP, wEd, rhoW, uSlip.x + uSlip.z) +
-    bouzidiPairSlipDRho(phiC, pXzmM, pXzmP, wEd, rhoW, uSlip.x - uSlip.z) +
-    bouzidiPairSlipDRho(phiC, pYzpM, pYzpP, wEd, rhoW, uSlip.y + uSlip.z) +
-    bouzidiPairSlipDRho(phiC, pYzmM, pYzmP, wEd, rhoW, uSlip.y - uSlip.z)
-  )
-  (f0 - (drAx + drEd), axEd)
+  val drTot = (drX + drY + drZ) + (drXyp + drXym + drXzp + drXzm + drYzp + drYzm)
+  (f0 - drTot, (bAx, bEd))
 }
 
 // Net background-subtracted (`f - w_i`) Bouzidi momentum impulse along +c across opposite links (+c, -c).
 // Subtracting the constant resting pressure `2 * wLink` per cut link vanishes identically at uniform rest
 // locally on every cell, enabling exact normal/tangential force decomposition on curved surfaces.
 def bouzidiPairForceDeltaP(fStrPair, cPair, phiC, phiM, phiP, wLink) = {
-  val cutP = phiC > 0.0 && phiP <= 0.0
-  val cutM = phiC > 0.0 && phiM <= 0.0
-  val fNeg = bouzidiIncoming(fStrPair.im, cPair.re, cPair.im, fStrPair.re, phiC, phiP, phiM)
-  val fPos = bouzidiIncoming(fStrPair.re, cPair.im, cPair.re, fStrPair.im, phiC, phiM, phiP)
-  val fRest = 2.0 * wLink
-  select(cutP, (cPair.re + fNeg) - fRest, 0.0) - select(cutM, (cPair.im + fPos) - fRest, 0.0)
+  if (phiC > 0.0) {
+    val fRest = 2.0 * wLink
+    val fp = if (phiP <= 0.0) {
+      (cPair.re + bouzidiCutBounce(cPair.re, cPair.im, fStrPair.re, phiC, phiP, phiM)) - fRest
+    } else {
+      0.0
+    }
+    val fm = if (phiM <= 0.0) {
+      (cPair.im + bouzidiCutBounce(cPair.im, cPair.re, fStrPair.im, phiC, phiM, phiP)) - fRest
+    } else {
+      0.0
+    }
+    fp - fm
+  } else {
+    0.0
+  }
 }
 
 // Exact background-subtracted (`f - w_i`) Navier-slip Bouzidi momentum-exchange force along +c
@@ -388,12 +536,22 @@ def bouzidiPairForceDeltaP(fStrPair, cPair, phiC, phiM, phiP, wLink) = {
 // identically, so summing `bouzidiForceCell19SlipDeltaP` over all fluid wall cells equals the exact
 // fluid momentum loss `-(P^{n+1} - P^n)` applied by `bouzidiCell19NavierSlip` without F32 rest cancellation.
 def bouzidiPairForceSlipDeltaP(fStrPair, cPair, phiC, phiM, phiP, wLink, rhoW, cDotU) = {
-  val cutP = phiC > 0.0 && phiP <= 0.0
-  val cutM = phiC > 0.0 && phiM <= 0.0
-  val fNeg = bouzidiIncomingSlip(fStrPair.im, cPair.re, cPair.im, fStrPair.re, phiC, phiP, phiM, wLink, rhoW, -cDotU)
-  val fPos = bouzidiIncomingSlip(fStrPair.re, cPair.im, cPair.re, fStrPair.im, phiC, phiM, phiP, wLink, rhoW, cDotU)
-  val fRest = 2.0 * wLink
-  select(cutP, (cPair.re + fNeg) - fRest, 0.0) - select(cutM, (cPair.im + fPos) - fRest, 0.0)
+  if (phiC > 0.0) {
+    val fRest = 2.0 * wLink
+    val fp = if (phiP <= 0.0) {
+      (cPair.re + bouzidiCutBounceSlip(cPair.re, cPair.im, fStrPair.re, phiC, phiP, phiM, wLink, rhoW, -cDotU)) - fRest
+    } else {
+      0.0
+    }
+    val fm = if (phiM <= 0.0) {
+      (cPair.im + bouzidiCutBounceSlip(cPair.im, cPair.re, fStrPair.im, phiC, phiM, phiP, wLink, rhoW, cDotU)) - fRest
+    } else {
+      0.0
+    }
+    fp - fm
+  } else {
+    0.0
+  }
 }
 
 def bouzidiForceCell19SlipDeltaP(fStr, cLoc, phiC, phiAx, phiEd, rhoW, uWall) = {

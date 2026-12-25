@@ -720,6 +720,28 @@ def test_generated_c99_and_metal_host_templates_compile(work_dir: str):
     assert perf_st["settled"] == 1 and perf_st["settled_periods"] == 5, f"Expected early settling at 5T, got {perf_st}"
     assert perf_st["steps"] < 4000 and perf_st["max_steps"] == 4000, f"Expected early stop < 4000 steps, got {perf_st}"
 
+    # 4. Contact with the tank floor: every wall cell stores its distance to the hull.
+    cells = buf[: rsw.CELL_FLOATS * tiny_grid["n_cells"]].reshape(4, 4, 4, rsw.CELL_FLOATS)
+    cells[:, :, 0, 2] = -1.25
+    cells[:, :, 3, 2] = -2.0
+    cells[..., 3] = 0.05 * 1.1  # the lid is open air, so its distance does not count
+    for gap_cells, hits in ((0.6, 0), (0.4, 20), (-1.0, 20)):
+        cells[:, :, 0, 3] = 0.05 * 5.0
+        cells[1, 2, 0, 3] = 0.05 * (gap_cells + 0.5)
+        buf.tofile(in_bin)
+        res_w = subprocess.run(args17, check=True, capture_output=True, text=True)
+        hits_w = rsw.extract_position_limit_hits(rsw.parse_perf_line(res_w.stdout))
+        assert hits_w["wall"] == hits_w["total"] == hits, f"gap {gap_cells}: {hits_w}"
+        assert ("touched the tank floor on 20 steps, first at t=0.005 s" in res_w.stderr) == (hits > 0), res_w.stderr
+
+    # A step touching the floor and a side wall counts once.
+    cells[:, 0, :, 2] = -1.25
+    cells[1, 0, 2, 3] = 0.0
+    buf.tofile(in_bin)
+    res_w = subprocess.run(args17, check=True, capture_output=True, text=True)
+    assert rsw.parse_perf_line(res_w.stdout)["wall_hits"] == 20, res_w.stdout
+    assert "tank floor on 20 steps" in res_w.stderr and "tank -y wall on 20 steps" in res_w.stderr, res_w.stderr
+
     print("[PASS] test_generated_c99_and_metal_host_templates_compile")
 
 

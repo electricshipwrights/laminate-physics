@@ -543,10 +543,11 @@ def _patch_metal_driver_for_batching(driver_src: str, fn_name: str) -> str:
         body,
     )
 
-    # Route lam_ensure_gpu / [enc ...] / lam_bind_args(enc, ...) through *_cb_ptr / *_enc_ptr
+    # Route lam_ensure_gpu / [enc ...] / lam_bind_args(enc, ...) / lam_k_*(enc, ...) through *_cb_ptr / *_enc_ptr
     body = body.replace("lam_ensure_gpu(queue, &cb, &enc);", "lam_ensure_gpu(queue, _cb_ptr, _enc_ptr);")
     body = body.replace("[enc ", "[(*_enc_ptr) ")
     body = body.replace("lam_bind_args(enc,", "lam_bind_args((*_enc_ptr),")
+    body = re.sub(r"\b(lam_k_\w+)\(enc,", r"\1((*_enc_ptr),", body)
 
     # Replace ONLY the final lam_flush_gpu(&cb, &enc) + fault readback at function end
     # (keep any mid-function flushes if a kernel reads back a host reduction!)
@@ -1725,6 +1726,56 @@ def check_cfl_limits(
         )
 
     return max_co, n_vof_capped, n_vel_capped
+
+
+def check_wall_clearance(
+    cells,
+    dx: float,
+    layout: str = "interfoam",
+    min_cells: float = 3.0,
+    allow: tuple[str, ...] = (),
+    label: str = "",
+    raise_on_contact: bool = False,
+) -> dict[str, float]:
+    """
+    Smallest gap between an SDF body and each tank wall, in cells. A negative gap means the body passes through the wall.
+
+    `cells` is an `(nx, ny, nz, C)` interFoam (15 floats) or seakeeping (17 floats) state after its geometry kernel.
+    Warns on `stderr` when the body touches a wall (gap under half a cell) or the gap is under `min_cells`, where the
+    flow is poorly resolved. `raise_on_contact` turns contact into an error. Name walls in `allow` (`-x`, `+x`, `-y`,
+    `+y`, `floor`, `lid`) where contact is intended. Open boundaries and the atmosphere are not walls.
+    """
+    import numpy as np
+
+    i_bc, i_phi, lo, hi = {"interfoam": (3, 4, -1.125, -0.5), "seakeeping": (2, 3, -1.75, -1.125)}[layout]
+    st = np.asarray(cells)
+    bc, phi = st[..., i_bc], st[..., i_phi]
+    gaps = {}
+    for ax, names in enumerate((("-x", "+x"), ("-y", "+y"), ("floor", "lid"))):
+        for name, edge, inner in ((names[0], 0, 1), (names[1], -1, -2)):
+            b = np.take(bc, edge, axis=ax)
+            wall = (b > lo) & (b <= hi) & (np.take(bc, inner, axis=ax) > hi)
+            if wall.any():
+                # The wall cell's center is half a cell behind the wall face.
+                gaps[name] = float(np.take(phi, edge, axis=ax)[wall].min()) / dx - 0.5
+
+    prefix = f"[{label}] " if label else ""
+    checked = {k: g for k, g in gaps.items() if k not in allow}
+    touching = {k: g for k, g in checked.items() if g < 0.5}
+    if touching:
+        where = ", ".join(f"{k} (gap {g:.2f} cells)" for k, g in touching.items())
+        msg = f"{prefix}body touches the tank: {where}; use a larger tank, or allow it if intended"
+        if raise_on_contact:
+            raise RuntimeError(msg)
+        print(f"WARNING {msg}", file=sys.stderr)
+    close = {k: g for k, g in checked.items() if 0.5 <= g < min_cells}
+    if close:
+        where = ", ".join(f"{k} (gap {g:.1f} cells)" for k, g in close.items())
+        print(
+            f"WARNING {prefix}body is under {min_cells:g} cells from the tank: {where}; flow there is poorly resolved",
+            file=sys.stderr,
+        )
+    return gaps
 
 
 def moving_average_25ms(samples: list[tuple[float, float]], half_s: float = 0.0125) -> list[tuple[float, float]]:

@@ -579,7 +579,7 @@
   <div class="hero-inner">
     <div>
       <h1>Laminate Physics — Solver Feature Matrix</h1>
-      <p>Side-by-side capability matrix across all 11 solver pipelines on <code>main</code>: geometry inputs, allowed DOFs &amp; <code>@grad</code> AD, supported regimes, predicted forces, EFD/analytic validation status, and Apple M4 Max runtimes.</p>
+      <p>Side-by-side capability matrix across all 13 solver pipelines on <code>main</code>: geometry inputs, allowed DOFs &amp; <code>@grad</code> AD, supported regimes, predicted forces, EFD/analytic validation status, and Apple M4 Max runtimes.</p>
     </div>
     <div class="legend" aria-label="Symbol legend">
       <span class="legend-item"><span class="pill pill-ok">✓</span> Validated / reliable</span>
@@ -611,6 +611,8 @@
         <li><span>Fast slender-hull wave drag R<sub>W</sub> &amp; shape opt</span><code>kochin + kochin_ad</code></li>
         <li><span>Steady potential wave profile &amp; 2-DOF trim (panels)</span><code>lam_rankine</code></li>
         <li><span>Same directly from CAD/offset SDF brick + @grad</span><code>lam_wave_ib</code></li>
+        <li><span>Nonlinear SDF wave drag, 2-DOF trim &amp; 6-DOF head-wave seakeeping</span><code>lam_hullwave</code></li>
+        <li><span>Experimental <code>@grad</code> steady nonlinear wave drag wrt SDFBrick / pose</span><code>hw_ad (hullwave_grad)</code></li>
         <li><span>GPU matrix assembly for external Morino BEM (Chine)</span><code>lam_froude</code></li>
         <li><span>Single-phase 3D turbulence &amp; tip-vortex wakes</span><code>lam_les</code></li>
         <li><span>Violent 3D dam-breaks, slamming, breaking, ventilation</span><code>lam_interfoam (LES)</code></li>
@@ -621,8 +623,8 @@
     <div class="info-card">
       <h3>Benchmark &amp; Codebase Notes</h3>
       <ul class="notes-list">
-        <li><strong>Uniform benchmark platform:</strong> All runtimes were measured live on <code>origin/main</code> on an <strong>Apple M4 Max</strong> (14-core CPU, 36 GB unified memory, Metal GPU). GPU solvers run via compiled Metal (<code>f32</code> or <code>df64</code>); dense <code>F64</code> LU (<code>lam_rankine</code>) and reverse-mode FSI (<code>sk_ad</code>) run on 1-core <code>clang -O3</code> C99 where CPU is faster or required.</li>
-        <li><strong>Recent <code>main</code> upgrades:</strong> 4-level Exact-Galerkin MG-PCG Poisson (<code>if4_prgh_poisson_pcg</code> / <code>sk4_prgh_poisson_pcg</code>), coupled frozen-flux VOF+projection (<code>if5/sk5_vof_vel_step</code>), seakeeping GPU P0 kernel optimizations (PR #70), hybrid hull+H105 foil &amp; wave support in <code>sk_evolve_two_level_fsi_f64</code>, exact <code>SA-noft2</code> in <code>lam_urans</code>, consistent no-slip wall shear in <code>lam_interfoam</code>, light-draft <code>m2</code> &amp; <code>g5/g6</code> root-find hardening (PR #67), and fixed <code>k5_kelvin_wake</code> amplitude.</li>
+        <li><strong>Uniform benchmark platform:</strong> All runtimes were measured live on <code>origin/main</code> on an <strong>Apple M4 Max</strong> (14-core CPU, 36 GB unified memory, Metal GPU). GPU solvers run via compiled Metal (<code>f32</code> or <code>df64</code>); dense <code>F64</code> LU (<code>lam_rankine</code>), reverse-mode FSI (<code>sk_ad</code>), and differentiable steady wave drag (<code>hw_ad</code>) run on 1-core <code>clang -O3</code> C99 where CPU is faster or required.</li>
+        <li><strong>Recent <code>main</code> upgrades:</strong> <code>lam_hullwave</code> 3D nonlinear &sigma;-grid potential-flow suite from two-level SDF bricks — M1 cut-cell/ghost &sigma;-Laplace with 5-level GMG (PR #90), M2–M3 cut-cell Zakharov RK4 &amp; 6-DOF coupled acceleration potential (PR #97), M4 direct steady Kelvin-Anderson solver (PR #99), and M5 experimental <code>@grad</code> Anderson + BiCGSTAB IFT + C&sup1; outward waterline transition (PRs #101, #119, #124); plus 4-level Exact-Galerkin MG-PCG Poisson (<code>if4_prgh_poisson_pcg</code> / <code>sk4_prgh_poisson_pcg</code>), coupled frozen-flux VOF+projection (<code>if5/sk5_vof_vel_step</code>), seakeeping GPU P0 optimizations (PR #70), hybrid hull+H105 foil &amp; wave support in <code>sk_evolve_two_level_fsi_f64</code>, exact <code>SA-noft2</code> in <code>lam_urans</code>, and fixed <code>k5_kelvin_wake</code> amplitude.</li>
         <li><strong>Support &amp; testbed modules (omitted from matrix):</strong> B-spline SDF brick &amp; analytic H105 foil evaluation/CSG live in <code>stdlib/sdf_brick</code>, <code>stdlib/sdf_foil</code>, <code>lam_sdf_brick</code> (including the 6-mode GPU raymarcher), and <code>lam_sdf_foil</code>; passive scalar VOF advection benchmarks (no flow solve or forces) live in <code>lam_vof</code> (<code>vof1..vof3</code>).</li>
         <li><strong>Hard bounds:</strong> <code>lam_wave_ib</code> requires <code>nx &le; 512</code>; <code>lam_interfoam</code> enforces a CFL-derived velocity guard (<code>&plusmn;0.5 &Delta;x/&Delta;t</code>); <code>lam_seakeeping (6DOF)</code> clamps velocity components to <code>&plusmn;7.5 m/s</code>.</li>
       </ul>
@@ -825,6 +827,72 @@ const SOLVERS = [
       zeta:     ["tr", "Linearized Dawson free surface on stretched 3D grid."],
       val_efd:  ["pt", "EFD benchmarks wired in validate_wave_ib.py (Kajitani Wigley, NPL 4b, Athena 5365, Series 64), but benches 4–7 need local bricks and W1 roadmap gates (15% Cw, 0.05–0.10° trim) are not yet all met."],
       val_ref:  ["tr", "Checked vs. exact Michell (1898) thin Wigley (far-field R_W still 20–38% off from upwind Dawson damping) and transpose @grad adjoint checks."],
+    },
+  },
+  {
+    id: "hullwave",
+    family: "pot",
+    short: "hullwave",
+    shortSub: "NL Wave 6DOF",
+    name: "lam_hullwave",
+    sub: "3D nonlinear σ-grid potential flow, direct steady & 6-DOF seakeeping",
+    files: "lam_hullwave/hullwave.{lam,lay}, hullwave_{rk4,coupled,steady}.lay",
+    runTime: "~0.25 s",
+    runWhat: "steady 180k (Metal)",
+    speedDetail: "Apple M4 Max Metal GPU (f32): direct steady Kelvin-Anderson solve (M4) takes 0.19–0.38 s/speed at 40 mm (180k nodes, 0 unconverged PCG) and 0.50–1.00 s/speed at 25 mm (546k nodes). Single 577k-node Wigley σ-Laplace solve (M1) takes 26.2 ms (20 PCG iters); coupled RK4 (M2/M3) runs ~48–51 ms/step at 40 mm.",
+    geomDetail: "Format-v2 two-level SDFBrick (zero triangle meshes, zero sparse LU). Supports conservative GCL-exact 2×2 sub-quad cut-cells (hw1_cutcell_*, SPD PCG + 5-level Trilinear GMG) used in M2–M4, and fixed-K=48 ghost rows (hw2_ghost_*, BiCGSTAB + Staircase GMG) in M1.",
+    forceDetail: "Direct steady nonlinear wave drag matches Kajitani (1983) Wigley within 11.4% at all 6/6 speeds when free to sink & trim (40 mm; Fn=0.408 +0.5%) and 5/6 captive. Coupled 6-DOF acceleration potential (ψ = ψ0 + Σ a_j ψ_j) gives implicit added mass and Wigley IV head-wave RAOs within 6–10% of reference HullWave (0/34,352 unconverged PCG solves).",
+    caveat: "Inviscid, non-lifting potential flow on a single-valued σ-grid (no viscous friction, wave breaking, irregular seas, or lifting foils yet). Only the Wigley hull has been tested against tank EFD so far (25 mm captive hits 35-iter cap at Fn=0.316; Fn=0.267/0.408 are -19.8%/-19.1%); Wigley IV added resistance σ_aw at resonance (3.64) diverges from reference HullWave (7.5) and seakeeping (5.6), and Journée tank motions are not yet compared.",
+    cells: {
+      brick:    ["ok", "Format-v2 two-level SDFBrick: 2×2 sub-quad GCL-exact cut-cells (M1–M4) or fixed-K=48 ghost rows (M1)."],
+      d0:       ["ok", "Fixed-attitude σ-Laplace (M1), Zakharov RK4 (M2), and direct steady Kelvin-Anderson (M4)."],
+      d1:       ["ok", "Any single DOF via free/fixed/prescribed mode in coupled 6-DOF RK4 (M3)."],
+      d2:       ["ok", "Coupled heave + pitch free-trim in both direct steady equilibrium (M4, exact C33/C55) and RK4 (M3)."],
+      heel:     ["pt", "6-DOF coupled acceleration potential supports roll/heel DOFs, but large-angle GZ / roll-decay sweeps are not yet benchmarked."],
+      d6:       ["ok", "Full 6-DOF coupled acceleration potential (ψ = ψ0 + Σ a_j ψ_j, HullWave Alg. 10.1) with implicit added mass on Metal GPU (M3)."],
+      zero_spd: ["ok", "Calm hydrostatics, coupled sphere release (M/ρV = 0.2, 1.5), prescribed heave radiation, and standing waves."],
+      calm_fwd: ["ok", "Calm-water forward-speed nonlinear wave drag & free trim via direct steady Kelvin-Anderson (M4) or Zakharov RK4 (M2/M3)."],
+      freesurf: ["pt", "Fully nonlinear single-valued σ-grid Zakharov free surface (handles steep waves without linearization, but cannot overturn or break)."],
+      cfoil:    ["pt", "Submerged non-lifting SDF shapes only (no lifting Kutta wakes or hydrofoil circulation yet)."],
+      regw:     ["ok", "Regular Airy head waves with hull fade-in transparency, absorbing sponges, and coupled seakeeping (M2/M3)."],
+      hydr:     ["ok", "Cut-cell hydrostatic buoyancy (Wigley <3%, sphere <2%) & exact C33/C55 restoring stiffness."],
+      rw:       ["ok", "Direct steady M4 matches Kajitani (1983) Wigley within 11.4% at all 6/6 speeds free-trim (40 mm; Fn=0.408 +0.5%) and 5/6 captive (25 mm captive 3 converged of 6 within 15%). Inviscid; Wigley only so far."],
+      sqtr:     ["tr", "Direct steady free heave+pitch (M4) agrees with coupled RK4 (M3) within 1% on Wigley Fn=0.30 (z=-4.53 mm, trim=+0.069°); not yet compared against tank trim EFD."],
+      lift:     ["pt", "Dynamic vertical pressure force F_z & implicit added mass only (inviscid non-lifting, no foil circulation)."],
+      drag:     ["tr", "Inviscid Bernoulli pressure wave drag & added wave resistance (no viscous friction); σ_aw at resonance differs from HullWave & seakeeping."],
+      zeta:     ["ok", "Nonlinear σ-grid free surface: standing-wave period <0.05%, energy drift <0.1% (steep), head-sea amplitude/phase <2%, and sponge >95% absorption."],
+      raos:     ["tr", "Wigley IV head-wave heave & pitch RAOs track reference HullWave within 6–10% across λ/L = 1.00–1.50 (0/34,352 unconverged PCG solves); not yet checked vs Journée (1992) EFD."],
+      drft:     ["tr", "Added resistance in regular head waves (σ_aw = 3.64 / 2.34 / 0.88 at λ/L = 1.00 / 1.25 / 1.50 vs HullWave 7.5 / 2.5 / 0.6 and seakeeping 5.6 / 1.7 / 0.25); uncalibrated vs EFD."],
+      val_efd:  ["pt", "Kajitani (1983) Wigley wave drag: 40 mm free-trim meets 15% target at 6/6 speeds (-11.4% to +7.3%); 40 mm captive 5/6; 25 mm captive 3 converged of 6 (Fn=0.316 iter-capped at -3.4%). Other hulls (NPL, Athena, S64) & Journée motions not yet tested."],
+      val_ref:  ["ok", "Exact sphere dipole Laplace (0.20% flat / 0.57% wavy at a/Δ=16, F64 symmetry 7.6e-18), Airy linear/steep waves, coupled sphere added mass (M/ρV=0.2, 1.5), flat-tank Kelvin inverse (2.1e-5), and cross-code Wigley IV RAOs within 6–10% of HullWave."],
+    },
+  },
+  {
+    id: "hw_ad",
+    family: "pot",
+    short: "hw_ad",
+    shortSub: "NL Wave @grad",
+    name: "hw_ad (lam_hullwave/hullwave_grad.lay)",
+    sub: "Experimental @grad differentiable steady nonlinear wave drag",
+    files: "lam_hullwave/hullwave_grad.lay (hw_grad_laplace_drag_f64, hw_grad_steady_wave_drag_f64)",
+    runTime: "~3.6 s",
+    runWhat: "21k VJP (C99 F64)",
+    speedDetail: "Apple M4 Max 1-core C99 (F64): 20.8k-cell Wigley (65×32×10, tight 1e-11/1e-10 tol) takes 1.11 s primal / 3.62 s full @grad VJP (3.25× primal; ~0.44–0.66 s primal at default tol, ~3.0 s primal at 50.2k cells). Compact 252-cell hull takes 11.4 ms primal / 24.4 ms VJP (2.14×). Compiles to VM, C99, Metal GPU, and Swift 6 (425 shaders).",
+    geomDetail: "Format-v2 two-level SDFBrick with 2×2 smooth C¹ sub-quad apertures (hwgSmoothQuad4), smooth C¹ outward still-waterline mask (hwgComputeSwlMask, 0.35×epsWp ramp), and branch-free 16-sweep Robin-harmonic waterplane fill.",
+    forceDetail: "In-kernel safeguarded Anderson(m=8) primal + exact BiCGSTAB Implicit-Function-Theorem adjoint (never differentiates through Anderson history) + O(27N) scatterAdd SDFBrick pullback. Exhaustive G4 central FD matches to 4.04e-7 (679 steady coords) and 1.67e-5 (1,578 Laplace coords); waterline cell-flip continuity verified across half-cell FTC sweeps.",
+    caveat: "EXPERIMENTAL / NOT YET READY FOR HULL OPTIMIZATION: fixed attitude only (no free trim or waves); coarse/medium grids still show a +29–84% finite-grid drag offset vs hullwave_steady (1.38 vs 0.75 N at 62.5×50 mm; 1.18 vs 0.91 N at 31×25 mm), smooth half-cell grid-phase variation (0.51–1.47 N laterally across a 4-cell beam), eps_scale sensitivity, and occasional ~0.1–0.3% micro-steps at other pose coordinates.",
+    cells: {
+      brick:    ["ok", "Format-v2 two-level SDFBrick with 2×2 smooth sub-quad apertures & C¹ outward waterline mask."],
+      d0:       ["ok", "Fixed-attitude Laplace (hw_grad_laplace_drag_f64) and steady nonlinear wave drag (hw_grad_steady_wave_drag_f64)."],
+      adpos:    ["ok", "Exact reverse-mode @grad wrt 6-DOF pose: matches central FD to 3.8e-7–5.0e-6 on 20.8k Wigley and FTC-consistent across waterline transitions."],
+      adshp:    ["ok", "Exact O(27N) scatterAdd @grad pullback to two-level SDFBrick pool & coarse coeffs via BiCGSTAB IFT adjoint (4.04e-7 max rel err across 679 steady coords)."],
+      calm_fwd: ["ok", "Steady calm-water forward speed via in-kernel safeguarded Anderson(m=8) + BiCGSTAB IFT adjoint."],
+      freesurf: ["pt", "Single-valued nonlinear σ-grid free surface with smooth C¹ outward waterline mask and 16-sweep Robin-harmonic fill (no breaking)."],
+      cfoil:    ["pt", "Non-lifting submerged or surface-piercing SDF shapes only (no lifting wakes)."],
+      rw:       ["cv", "Experimental: exact derivatives of smoothed objective, but +29–84% above hullwave_steady on coarse/medium grids with half-cell phase variation (not ready for optimization)."],
+      lift:     ["pt", "Weighted F_z and M_y included in scalar objective R + w_fz*F_z + w_my*M_y (inviscid non-lifting)."],
+      drag:     ["cv", "Exact Bernoulli drag objective & @grad sensitivity (4.0e-7 vs FD), but experimental: +29–84% offset vs hullwave_steady and lateral phase swing (0.51–1.47 N)."],
+      val_ref:  ["pt", "Exact G4 central FD (4.04e-7 steady, 1.67e-5 Laplace), d'Alembert 0.000000 N, and FTC waterline-crossing sweeps (<2.5e-3 N/step) pass; cross-code primal drag still sits +29–84% above hullwave_steady on coarse/medium grids."],
     },
   },
   {

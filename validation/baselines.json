@@ -320,7 +320,10 @@
       "study_e_drag_max": 210.0,
       "study_e_dvol_pct_max": 0.50,
       "study_e_ld_min": 1.55,
-      "study_e_ld_max": 1.90
+      "study_e_ld_max": 1.90,
+      "study_f_dvol_pct_max": 0.50,
+      "study_f_ct_min": 0.0047,
+      "study_f_ct_max": 0.0056
     }
   },
   "hummingbird_openfoam_bounds": {
@@ -371,9 +374,10 @@
       "u10_reduces_heave_frac_min": 0.50
     },
     "foil_polar": {
+      "note": "HB-9 gates only on shift-invariant ±5 deg endpoint lift slopes (LES/SA) and LBM slope. Single-offset +0.705 deg design lift/drag and 5-angle monotonicity are alignment-dominated at all resolutions (8 mm z-shifts 0..0.75 dx span -223..+1173 N, mean 380 N / -41%) and are tracked as ungated diagnostics against the 15% target below.",
       "design_lift_les_rel_max": 0.15,
       "design_lift_sa_rel_max": 0.15,
-      "lift_slope_min_N_per_deg": 280.0,
+      "lift_slope_min_N_per_deg": 340.0,
       "lift_slope_max_N_per_deg": 550.0,
       "design_drag_les_max_N": 180.0,
       "design_drag_sa_max_N": 200.0,

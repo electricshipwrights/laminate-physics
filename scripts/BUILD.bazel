@@ -26,6 +26,11 @@ _ALL_CORPORA_LIBS = [
     "//lam_froude:froude_lib",
     "//lam_froude:froude_stage1_lib",
     "//lam_hydro:hydrostatics_lib",
+    "//lam_hullwave:hullwave_lib",
+    "//lam_hullwave:hullwave_rk4_lib",
+    "//lam_hullwave:hullwave_coupled_lib",
+    "//lam_hullwave:hullwave_steady_lib",
+    "//lam_hullwave:hullwave_grad_lib",
     "//lam_interfoam:interfoam_lib",
     "//lam_kochin:kochin_lib",
     "//lam_les:les_lib",
@@ -45,6 +50,11 @@ _ALL_PROBLEMS = [
     "//lam_froude:problems.json",
     "//lam_froude:problems_stage1.json",
     "//lam_hydro:problems.json",
+    "//lam_hullwave:problems.json",
+    "//lam_hullwave:problems_rk4.json",
+    "//lam_hullwave:problems_coupled.json",
+    "//lam_hullwave:problems_steady.json",
+    "//lam_hullwave:problems_grad.json",
     "//lam_interfoam:problems.json",
     "//lam_kochin:problems.json",
     "//lam_les:problems.json",
@@ -318,6 +328,16 @@ lam_py_test(
     lam_deps = ["//lam_urans:urans_lib"],
     size = "medium",
     tags = ["fast", "focused"],
+)
+
+lam_py_test(
+    name = "validate_hullwave_grad_test",
+    script = "validate_hullwave_grad.py",
+    data = [":all_scripts"],
+    lam_deps = ["//lam_hullwave:hullwave_grad_lib"],
+    size = "large",
+    timeout = "long",
+    tags = ["validation", "c99"],
 )
 
 lam_py_test(

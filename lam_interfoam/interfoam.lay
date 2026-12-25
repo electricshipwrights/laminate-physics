@@ -146,17 +146,26 @@ kernel def if4_prgh_poisson_pcg[N](
   val mgL1 = cutMgCoarsen(mgL0)
   val mgL2 = cutMgCoarsen(mgL1)
   val mgL3 = cutMgCoarsen(mgL2)
-  val nAct = active.sum.max(1.0)
-  val rhsRaw = grid.view.zip(active.view).map { (c, ac) => -c._2._2.z * ac }.toBuf
-  val rhsMean = rhsRaw.sum / nAct
-  val zeroF: F32 = 0.0
-  val pPin = (0 until N).map { i => select(i == pinIdx, grid(i)._2._2.x, zeroF) }.sum
-  val (rhsVec, p0) = rhsRaw.view.zip(grid.view).zip(activeEff.view).map { (rc, ae) =>
-    val (r, c) = rc
-    ((r - isClosed * rhsMean) * ae, (c._2._2.x - isClosed * pPin) * ae)
-  }.unzipToBuf
+  val (rhsVec, p0) = if (isClosed > 0.5) {
+    val zeroF: F32 = 0.0
+    val zeroV = Vec3(zeroF, zeroF, zeroF)
+    val stats = (0 until N).map { i =>
+      val ac = active(i)
+      val c = grid(i)
+      Vec3(ac, -c._2._2.z * ac, select(i == pinIdx, c._2._2.x, zeroF))
+    }.fold(zeroV) { (a, b) => a + b }
+    val rhsMean = stats.y / stats.x.max(1.0)
+    val pPin = stats.z
+    grid.view.zip(activeEff.view).map { (c, ae) =>
+      ((-c._2._2.z - rhsMean) * ae, (c._2._2.x - pPin) * ae)
+    }.unzipToBuf
+  } else {
+    grid.view.zip(activeEff.view).map { (c, ae) =>
+      (-c._2._2.z * ae, c._2._2.x * ae)
+    }.unzipToBuf
+  }
   val pSolved = Solver.pcg(rhsVec, p0, 5.0e-7d, 150)(
-    operator = { v => cutPoissonApplyPeriodic(v, activeEff, beta, diagExtra, dims, epsReg, dPin) },
+    operator = { v => cutMgApplyLevel0Periodic(mgL0, v) },
     precond = { r => cutMgVcycle4(mgL0, mgL1, mgL2, mgL3, r, 1) },
   )
   grid.view.zip(pSolved.view).zip(activeEff.view).map { (cp, ae) =>
@@ -187,15 +196,24 @@ kernel def if6_two_phase_forces[N](
   }
 }
 
-def ifEastOpPhiBuf[N](
-  grid:  Buf[IfCell, N],
-  dims:  (I32, I32, I32),
-  delta: (I32, I32, I32),
-  ax:    I32,
-  cfg:   IfCfg,
-): Buf[Complex[F32], N] = {
-  val cR = grid.view.shift3d(dims, delta, Halo.Periodic)
-  grid.view.zip(cR).map { (cl, cr) => ifEastOpenAndPhi(cl, cr, ax, cfg) }.toBuf
+def ifEastOpPhiAlpha[N](
+  grid: Buf[IfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): (Buf[Complex[F32], N], Buf[Complex[F32], N], Buf[Complex[F32], N], Buf[F32, N]) = {
+  val cRx = grid.view.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val cRy = grid.view.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val cRz = grid.view.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  grid.view.zip(cRx).zip(cRy.zip(cRz)).map { (clx, ryz) =>
+    val (cl, crx) = clx
+    val (cry, crz) = ryz
+    (
+      ifEastOpenAndPhi(cl, crx, 0, cfg),
+      ifEastOpenAndPhi(cl, cry, 1, cfg),
+      ifEastOpenAndPhi(cl, crz, 2, cfg),
+      cl._1._1.re,
+    )
+  }.unzipToBuf
 }
 
 // Consistent coupled VOF 2-subcycle advance + matched velocity correction from post-Poisson
@@ -210,11 +228,8 @@ kernel def if5_vof_vel_step[N](
   cfg:  IfCfg,
 ): Buf[IfCell, N] = {
   val wCic = cfg._2._1.im.clamp(0.0, 1.0)
-  val opPhiX = ifEastOpPhiBuf(grid, dims, (1, 0, 0), 0, cfg)
-  val opPhiY = ifEastOpPhiBuf(grid, dims, (0, 1, 0), 1, cfg)
-  val opPhiZ = ifEastOpPhiBuf(grid, dims, (0, 0, 1), 2, cfg)
+  val (opPhiX, opPhiY, opPhiZ, a0) = ifEastOpPhiAlpha(grid, dims, cfg)
 
-  val a0 = grid.map { c => c._1._1.re }
   val div1 = cicsamMulesDivFrozen(a0, opPhiX, opPhiY, opPhiZ, dims, wCic)
   val a1 = grid.view.zip(a0.view).zip(div1).map { (ca, dtot) =>
     val (c, aCur) = ca
@@ -253,75 +268,677 @@ def ifGridPtsView[N](
   }
 }
 
-// Solid thickness along `delta` in cells, averaged over the cell footprint, following a tilted sheet by one cell.
-// Outside the grid counts as fluid, so a body on one tank wall never adds thickness at the opposite wall.
-def ifSdfThicknessBuf[N](solid: Buf[F32, N], dims: (I32, I32, I32), delta: (I32, I32, I32)): Buf[F32, N] = {
-  val (dx, dy, dz) = delta
-  val m1 = solid.view.shift3d(dims, (-dx, -dy, -dz), Halo.Zero)
-  val p1 = solid.view.shift3d(dims, (dx, dy, dz), Halo.Zero)
-  val m2 = solid.view.shift3d(dims, (-2 * dx, -2 * dy, -2 * dz), Halo.Zero)
-  val p2 = solid.view.shift3d(dims, (2 * dx, 2 * dy, 2 * dz), Halo.Zero)
-  val m3 = solid.view.shift3d(dims, (-3 * dx, -3 * dy, -3 * dz), Halo.Zero)
-  val p3 = solid.view.shift3d(dims, (3 * dx, 3 * dy, 3 * dz), Halo.Zero)
-  val t = solid.view.zip(m1.zip(p1)).zip(m2.zip(p2).zip(m3.zip(p3))).map { (a, b) =>
-    val (c, n1) = a
-    val (n2, n3) = b
-    c + n1._1 + n1._2 + n2._1 + n2._2 + n3._1 + n3._2
-  }.toBuf
-  t.view.zip(pullNbrPairZero(t.view, dims, delta)).map { (c, n) => c.max(n._1).max(n._2) }.toBuf
-}
-
-// East-face opening along `ax`, with thin uniform sheets sealed. `inA`/`inB` are the two in-plane directions.
-def ifSdfSealAxisBuf[N](
-  phi:   Buf[F32, N],
-  acc:   Buf[(Vec3[F32], F32), N],
+// Solid thickness along `delta` in cells, averaged over the cell footprint.
+// Outside the grid counts as fluid (`Halo.Zero`), so a body on one tank wall never adds thickness at the opposite wall.
+def ifSdfThicknessAxisView[N](
   solid: Buf[F32, N],
   dims:  (I32, I32, I32),
   delta: (I32, I32, I32),
-  inA:   (I32, I32, I32),
-  inB:   (I32, I32, I32),
-  ax:    I32,
-  dxPhys: F32,
-): Buf[F32, N] = {
+): View[F32, N] = {
   val (dx, dy, dz) = delta
-  val t = ifSdfThicknessBuf(solid, dims, delta)
-  val change = t.view.zip(pullNbrPairZero(t.view, dims, inA)).zip(pullNbrPairZero(t.view, dims, inB)).map { (ta, b) =>
-    val (c, a) = ta
-    ifSdfThicknessChange(a._1, c, a._2).max(ifSdfThicknessChange(b._1, c, b._2))
-  }.toBuf
-  val phiLL = phi.view.shift3d(dims, (-dx, -dy, -dz), Halo.Periodic)
-  val phiR = phi.view.shift3d(dims, delta, Halo.Periodic)
-  val phiRR = phi.view.shift3d(dims, (2 * dx, 2 * dy, 2 * dz), Halo.Periodic)
-  val changeR = change.view.shift3d(dims, delta, Halo.Periodic)
-  acc.view.zip(phiLL.zip(phi.view)).zip(phiR.zip(phiRR)).zip(change.view.zip(changeR)).map { (rest, ch) =>
-    val ((a, l), r) = rest
-    ifSdfSealedOpen(axisComp(a._1, ax), l._1, l._2, r._1, r._2, ch._1, ch._2, dxPhys)
-  }.toBuf
+  val n1 = pullNbrPairZero(solid.view, dims, delta)
+  val n2 = pullNbrPairZero(solid.view, dims, (2 * dx, 2 * dy, 2 * dz))
+  val n3 = pullNbrPairZero(solid.view, dims, (3 * dx, 3 * dy, 3 * dz))
+  solid.view.zip(n1).zip(n2.zip(n3)).map { (a, b) =>
+    val (c, p1) = a
+    val (p2, p3) = b
+    c + p1._1 + p1._2 + p2._1 + p2._2 + p3._1 + p3._2
+  }
 }
 
-// Writes `(phi, chi, open)` into the grid from cell-center distances and accumulated samples.
+// Writes `(phi, chi, open)` into the grid from cell-center distances, sampled face openings, and solid fractions.
+// Fuses all 3 axes for thickness, max-dilation, thickness-change, and thin-sheet sealing into 4 dispatches (down from 14).
 def ifSdfGeomCells[N](
-  grid:   Buf[IfSdfCell, N],
-  phi:    Buf[F32, N],
-  acc:    Buf[(Vec3[F32], F32), N],
-  dims:   (I32, I32, I32),
-  dxPhys: F32,
-  epsSdf: F32,
+  grid:    Buf[IfSdfCell, N],
+  phi:     Buf[F32, N],
+  openSum: Buf[Vec3[F32], N],
+  solid:   Buf[F32, N],
+  dims:    (I32, I32, I32),
+  dxPhys:  F32,
+  epsSdf:  F32,
 ): Buf[IfSdfCell, N] = {
-  val solid = acc.view.map { a => a._2 }.toBuf
-  val ox = ifSdfSealAxisBuf(phi, acc, solid, dims, (1, 0, 0), (0, 1, 0), (0, 0, 1), 0, dxPhys)
-  val oy = ifSdfSealAxisBuf(phi, acc, solid, dims, (0, 1, 0), (1, 0, 0), (0, 0, 1), 1, dxPhys)
-  val oz = ifSdfSealAxisBuf(phi, acc, solid, dims, (0, 0, 1), (1, 0, 0), (0, 1, 0), 2, dxPhys)
-  grid.view.zip(phi.view).zip(ox.view.zip(oy.view).zip(oz.view)).map { (cp, o) =>
-    val (c, ph) = cp
-    val ((a, b), d) = o
+  val tx = ifSdfThicknessAxisView(solid, dims, (1, 0, 0))
+  val ty = ifSdfThicknessAxisView(solid, dims, (0, 1, 0))
+  val tz = ifSdfThicknessAxisView(solid, dims, (0, 0, 1))
+  val tRaw = tx.zip(ty).zip(tz).map { (xy, z) => Vec3(xy._1, xy._2, z) }.toBuf
+
+  val tRawNbr = pullNbr6Zero(tRaw.view, dims)
+  val tMax = tRaw.view.zip(tRawNbr).map { (c, n6) =>
+    val ((xm, xp), ((ym, yp), (zm, zp))) = n6
+    Vec3(
+      c.x.max(xm.x).max(xp.x),
+      c.y.max(ym.y).max(yp.y),
+      c.z.max(zm.z).max(zp.z),
+    )
+  }.toBuf
+
+  val tMaxNbr = pullNbr6Zero(tMax.view, dims)
+  val change = tMax.view.zip(tMaxNbr).map { (c, n6) =>
+    val ((xm, xp), ((ym, yp), (zm, zp))) = n6
+    Vec3(
+      ifSdfThicknessChange(ym.x, c.x, yp.x).max(ifSdfThicknessChange(zm.x, c.x, zp.x)),
+      ifSdfThicknessChange(xm.y, c.y, xp.y).max(ifSdfThicknessChange(zm.y, c.y, zp.y)),
+      ifSdfThicknessChange(xm.z, c.z, xp.z).max(ifSdfThicknessChange(ym.z, c.z, yp.z)),
+    )
+  }.toBuf
+
+  val phiN1 = pullNbr6(phi.view, dims)
+  val phiXp2 = phi.view.shift3d(dims, (2, 0, 0), Halo.Periodic)
+  val phiYp2 = phi.view.shift3d(dims, (0, 2, 0), Halo.Periodic)
+  val phiZp2 = phi.view.shift3d(dims, (0, 0, 2), Halo.Periodic)
+  val phiP2 = phiXp2.zip(phiYp2).zip(phiZp2)
+  val chgXp = change.view.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val chgYp = change.view.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val chgZp = change.view.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val chgP1 = chgXp.zip(chgYp).zip(chgZp)
+
+  grid.view.zip(phi.view.zip(openSum.view)).zip(phiN1.zip(phiP2)).zip(change.view.zip(chgP1)).map { (rest, ch) =>
+    val ((c, (ph, os)), (n1, ((px2, py2), pz2))) = rest
+    val ((pxm, pxp), ((pym, pyp), (pzm, pzp))) = n1
+    val (chC, ((chXp, chYp), chZp)) = ch
+    val ox = ifSdfSealedOpen(os.x, pxm, ph, pxp, px2, chC.x, chXp.x, dxPhys)
+    val oy = ifSdfSealedOpen(os.y, pym, ph, pyp, py2, chC.y, chYp.y, dxPhys)
+    val oz = ifSdfSealedOpen(os.z, pzm, ph, pzp, pz2, chC.z, chZp.z, dxPhys)
     val chi = sdfSmoothstepChi(ph, epsSdf) * isFluidOf(c._1._1._2.im)
-    ((c._1._1, Complex(ph, chi)), (c._2._1, (c._2._2._1, Vec3(a, b, d))))
+    ((c._1._1, Complex(ph, chi)), (c._2._1, (c._2._2._1, Vec3(ox, oy, oz))))
   }.toBuf
 }
 
-// Evaluates the shape 84 times per cell, so for a body moving every step skip cells far from the surface first.
+type IfF4 = (Complex[F32], Complex[F32])
+type IfB4 = ((Bool, Bool), (Bool, Bool))
+type IfSlice9 = (Vec3[F32], (Vec3[F32], Vec3[F32]))
+type IfSpline27 = (IfSlice9, (IfSlice9, IfSlice9))
+type IfHint = ((Bool, Bool), (((I32, (I32, I32)), ((I32, (I32, I32)), I32)), (I32, (I32, I32))))
+type IfH105Te = ((Complex[F32], Complex[F32]), ((Complex[F32], Complex[F32]), ((Complex[F32], Complex[F32]), F32)))
+type IfH105Box2D = (Complex[F32], Complex[F32])
+type IfBox4 = ((IfH105Box2D, IfH105Box2D), (IfH105Box2D, IfH105Box2D))
+type IfHermSeg = ((Complex[F32], Complex[F32]), (Complex[F32], Complex[F32]))
+type IfFoilPre = (
+  (Bool, (Bool, (Bool, (F32, Complex[F32])))),
+  (H105Coeffs[F32], (IfH105Te, (((Arr[IfHermSeg, 8], Arr[IfHermSeg, 8]), F32), ((IfBox4, IfBox4), (IfH105Box2D, F32))))),
+)
+
+def ifEvalSpline27(wx: Vec3[F32], wy: Vec3[F32], wz: Vec3[F32], c27: IfSpline27): F32 = {
+  val ((a0, (a1, a2)), ((b0, (b1, b2)), (c0, (c1, c2)))) = c27
+  val s0 = wy.x * wz.dot(a0) + wy.y * wz.dot(a1) + wy.z * wz.dot(a2)
+  val s1 = wy.x * wz.dot(b0) + wy.y * wz.dot(b1) + wy.z * wz.dot(b2)
+  val s2 = wy.x * wz.dot(c0) + wy.y * wz.dot(c1) + wy.z * wz.dot(c2)
+  wx.x * s0 + wx.y * s1 + wx.z * s2
+}
+
+def ifGet4F(v: IfF4, j: I32): F32 =
+  select(j == 0, v._1.re, select(j == 1, v._1.im, select(j == 2, v._2.re, v._2.im)))
+
+def ifGet4B(v: IfB4, j: I32): Bool =
+  select(j == 0, v._1._1, select(j == 1, v._1._2, select(j == 2, v._2._1, v._2._2)))
+
+def ifQuadWeightsFromS(s: F32): Vec3[F32] = {
+  val a = 0.5 - s
+  val b = 0.5 + s
+  Vec3(0.5 * a.sq, 0.75 - s.sq, 0.5 * b.sq)
+}
+
+// Bit-exact hinted 1D node lookup `(iNode in [0, nAxis - 1], uClamped)`: tests `hint`, `hint+1`, `hint-1`
+// in 2-4 float compares before falling back to `floorNonNegFast`.
+def ifNodeIdxHinted(uCoord: F32, nAxis: I32, hint: I32): (I32, F32) = {
+  val maxIdx = nAxis - 1
+  val uClamped = uCoord.clamp(0.0, maxIdx * 1.0)
+  val uHalf = uClamped + 0.5
+  val hF = hint * 1.0
+  val hp1F = (hint + 1) * 1.0
+  if (uHalf >= hF && uHalf < hp1F) {
+    (hint, uClamped)
+  } else if (uHalf >= hp1F && uHalf < (hint + 2) * 1.0) {
+    (select(hint + 1 > maxIdx, maxIdx, hint + 1), uClamped)
+  } else if (hint > 0 && uHalf >= (hint - 1) * 1.0 && uHalf < hF) {
+    (hint - 1, uClamped)
+  } else {
+    val iRaw = floorNonNegFast(uHalf, nAxis)
+    (select(iRaw > maxIdx, maxIdx, iRaw), uClamped)
+  }
+}
+
+def ifQuadBasisHinted(uCoord: F32, nAxis: I32, hint: I32): (I32, Vec3[F32]) = {
+  val (iNode, uClamped) = ifNodeIdxHinted(uCoord, nAxis, hint)
+  (iNode + 1, ifQuadWeightsFromS(uClamped - iNode * 1.0))
+}
+
+def ifAabbDistBox(minPt: Vec3[F32], maxPt: Vec3[F32], bPt: Vec3[F32]): F32 = {
+  val ex = sdfAxisOvershoot(bPt.x, minPt.x, maxPt.x)
+  val ey = sdfAxisOvershoot(bPt.y, minPt.y, maxPt.y)
+  val ez = sdfAxisOvershoot(bPt.z, minPt.z, maxPt.z)
+  val ext2 = ex.sq + ey.sq + ez.sq
+  if (ext2 > 0.0) { ext2.sqrt } else { 0.0 }
+}
+
+// Exact narrow-band CSG skip predicate for cut-cell quadrature samples saturated for `|phi| >= eps`
+// (reduces identically to `sdfCsgCanSkipPhi` when `epsPlusRemK = 1e30`).
+def ifCsgCanSkipSample(op: I32, acc: F32, lowerBound: F32, k: F32, epsPlusRemK: F32): Bool = {
+  val posLb = lowerBound > 0.0
+  val skipU0 = posLb && (lowerBound > acc || lowerBound >= epsPlusRemK)
+  val skipU1 = posLb && (lowerBound > acc + k || lowerBound >= epsPlusRemK + k)
+  val skipS2 = posLb && lowerBound > -acc
+  val skipS3 = posLb && lowerBound > -acc + k
+  select(
+    op == 0, skipU0,
+    select(
+      op == 1, skipU1,
+      select(
+        op == 2, skipS2,
+        select(op == 3, skipS3, false),
+      ),
+    ),
+  )
+}
+
+// Division-free 4-blade pinwheel schedule for the 24 off-center points on a 5x5 east face (`idx = 0..23`):
+// 4 rotationally symmetric 6-point blades (`b = 0..3`, `m = 0..5`), each starting at its outer-mid anchor
+// `(0.4, 0.2)` (rotated by `90*b deg`, `dFc = 0.4472*dx`) followed by 3 children at `0.20*dx` and 2 at `0.2828*dx`.
+def ifFacePinwheelStep(idx: I32): ((F32, F32), ((F32, F32), Bool)) = {
+  val b = select(idx < 6, 0, select(idx < 12, 1, select(idx < 18, 2, 3)))
+  val m = idx - b * 6
+  val u0: F32 = select(m < 3, 0.4, 0.2)
+  val v0: F32 = select(m == 0 || m == 3, 0.2, select(m == 1 || m == 4, 0.4, 0.0))
+  val u: F32 = select(b == 0, u0, select(b == 1, -v0, select(b == 2, -u0, v0)))
+  val v: F32 = select(b == 0, v0, select(b == 1, u0, select(b == 2, -v0, -u0)))
+  val dFc: F32 = select(
+    m == 0 || m == 4, 0.4472136,
+    select(m == 1, 0.5656854, select(m == 2, 0.4, select(m == 3, 0.2828427, 0.2))),
+  )
+  val dPar: F32 = select(m == 0, 0.0, select(m < 4, 0.2, 0.2828427))
+  ((u, v), ((dFc, dPar), m == 0))
+}
+
+def ifBox2dDistSq(q: Complex[F32], b: IfH105Box2D): F32 = {
+  val ox = sdfAxisOvershoot(q.re, b._1.re, b._1.im)
+  val oz = sdfAxisOvershoot(q.im, b._2.re, b._2.im)
+  ox.sq + oz.sq
+}
+
+def ifBox4DistSq(q: Complex[F32], b4: IfBox4): F32 = {
+  val ((b0, b1), (b2, b3)) = b4
+  ifBox2dDistSq(q, b0).min(ifBox2dDistSq(q, b1)).min(ifBox2dDistSq(q, b2)).min(ifBox2dDistSq(q, b3))
+}
+
+// Filled symmetric 2D slab distance squared for `qH = (q.x, |q.z|)` (`qH.im >= 0`):
+// clamps each upper-surface strip slab down to `z = 0` so solid foil cores have `dSq == 0`.
+def ifBox2dFillSymDistSq(q: Complex[F32], b: IfH105Box2D): F32 = {
+  val ox = sdfAxisOvershoot(q.re, b._1.re, b._1.im)
+  val oz = (q.im - b._2.im).posPart
+  ox.sq + oz.sq
+}
+
+def ifBox4FillSymDistSq(q: Complex[F32], b4: IfBox4): F32 = {
+  val ((b0, b1), (b2, b3)) = b4
+  ifBox2dFillSymDistSq(q, b0).min(ifBox2dFillSymDistSq(q, b1)).min(ifBox2dFillSymDistSq(q, b2)).min(ifBox2dFillSymDistSq(q, b3))
+}
+
+def ifBoxUnion(a: IfH105Box2D, b: IfH105Box2D): IfH105Box2D = (
+  Complex(a._1.re.min(b._1.re), a._1.im.max(b._1.im)),
+  Complex(a._2.re.min(b._2.re), a._2.im.max(b._2.im)),
+)
+
+def ifBox4Union(b4: IfBox4): IfH105Box2D = {
+  val ((b0, b1), (b2, b3)) = b4
+  ifBoxUnion(ifBoxUnion(b0, b1), ifBoxUnion(b2, b3))
+}
+
+def ifBoxExpand5(
+  b:  IfH105Box2D,
+  p0: Complex[F32],
+  p1: Complex[F32],
+  p2: Complex[F32],
+  p3: Complex[F32],
+  p4: Complex[F32],
+): IfH105Box2D = (
+  Complex(
+    b._1.re.min(p0.re).min(p1.re).min(p2.re).min(p3.re).min(p4.re),
+    b._1.im.max(p0.re).max(p1.re).max(p2.re).max(p3.re).max(p4.re),
+  ),
+  Complex(
+    b._2.re.min(p0.im).min(p1.im).min(p2.im).min(p3.im).min(p4.im),
+    b._2.im.max(p0.im).max(p1.im).max(p2.im).max(p3.im).max(p4.im),
+  ),
+)
+
+def ifBoxPad(b: IfH105Box2D, pad: F32): IfH105Box2D = (
+  Complex(b._1.re - pad, b._1.im + pad),
+  Complex(b._2.re - pad, b._2.im + pad),
+)
+
+def ifHermSegFromEnds(
+  p0: Complex[F32],
+  d0: Complex[F32],
+  p1: Complex[F32],
+  d1: Complex[F32],
+): IfHermSeg = {
+  val ax = 2.0 * p0.re - 2.0 * p1.re + d0.re + d1.re
+  val bx = -3.0 * p0.re + 3.0 * p1.re - 2.0 * d0.re - d1.re
+  val az = 2.0 * p0.im - 2.0 * p1.im + d0.im + d1.im
+  val bz = -3.0 * p0.im + 3.0 * p1.im - 2.0 * d0.im - d1.im
+  ((Complex(ax, az), Complex(bx, bz)), (d0, p0))
+}
+
+def ifHermEval(seg: IfHermSeg, t: F32): (Complex[F32], (Complex[F32], Complex[F32])) = {
+  val ((a, b), (c, d)) = seg
+  val p = Complex(((a.re * t + b.re) * t + c.re) * t + d.re, ((a.im * t + b.im) * t + c.im) * t + d.im)
+  val dp = Complex((3.0 * a.re * t + 2.0 * b.re) * t + c.re, (3.0 * a.im * t + 2.0 * b.im) * t + c.im)
+  val ddp = Complex(6.0 * a.re * t + 2.0 * b.re, 6.0 * a.im * t + 2.0 * b.im)
+  (p, (dp, ddp))
+}
+
+type IfHerm8T = (((IfHermSeg, IfHermSeg), (IfHermSeg, IfHermSeg)), ((IfHermSeg, IfHermSeg), (IfHermSeg, IfHermSeg)))
+
+// Single-loop builder for one foil side (`side = +1` upper, `-1` lower): computes 8 Cubic Hermite segments,
+// self-calibrated midpoint error bound `errH`, 4 piecewise 2D strip AABBs (reusing the exact same 9 knots +
+// 8 midpoints), and the TE endpoint `(pEnd, nEnd)` using only 1 `h105PointDual` and 1 `h105PointVal` site.
+def ifBuildHermSide(
+  c:    H105Coeffs[F32],
+  side: F32,
+): ((IfHerm8T, F32), (IfBox4, (Complex[F32], Complex[F32]))) = {
+  val h: F32 = side * 0.125
+  val third: F32 = 1.0 / 3.0
+  val big: F32 = 1.0e30
+  val zC = Complex(0.0, 0.0)
+  val zSeg: IfHermSeg = ((zC, zC), (zC, zC))
+  val emptyB: IfH105Box2D = (Complex(big, -big), Complex(big, -big))
+  val initSegs: IfHerm8T = (((zSeg, zSeg), (zSeg, zSeg)), ((zSeg, zSeg), (zSeg, zSeg)))
+  val initBb4: IfBox4 = ((emptyB, emptyB), (emptyB, emptyB))
+  val zeroF: F32 = 0.0
+  val (_, ((maxErr, endPair), (segsT, bbRaw))) = (0 until 9).foldLeft(
+    ((zC, zC), ((zeroF, (zC, zC)), (initSegs, initBb4))),
+  ) { (st, k) =>
+    val ((prevP, prevD), ((errAcc, ePair), ((((s0, s1), (s2, s3)), ((s4, s5), (s6, s7))), ((b0, b1), (b2, b3))))) = st
+    val u: F32 = k * h
+    val (xK, zK) = h105PointDual(c, dual1Var(u))
+    val pK = Complex(xK.v, zK.v)
+    val dK = Complex(xK.d * h, zK.d * h)
+    val nextEnd = if (k == 8) (pK, unitNormal(xK, zK)) else ePair
+    if (k == 0) {
+      ((pK, dK), ((errAcc, nextEnd), ((((s0, s1), (s2, s3)), ((s4, s5), (s6, s7))), ((b0, b1), (b2, b3)))))
+    } else {
+      val idx = k - 1
+      val seg = ifHermSegFromEnds(prevP, prevD, pK, dK)
+      val ((a, b), (cc, d)) = seg
+      val hm = Complex(((a.re * 0.5 + b.re) * 0.5 + cc.re) * 0.5 + d.re, ((a.im * 0.5 + b.im) * 0.5 + cc.im) * 0.5 + d.im)
+      val ex = h105PointVal(c, (idx * 1.0 + 0.5) * h)
+      val nextErr = errAcc.max((hm - ex).normSq)
+      val nS0 = if (idx == 0) seg else s0
+      val nS1 = if (idx == 1) seg else s1
+      val nS2 = if (idx == 2) seg else s2
+      val nS3 = if (idx == 3) seg else s3
+      val nS4 = if (idx == 4) seg else s4
+      val nS5 = if (idx == 5) seg else s5
+      val nS6 = if (idx == 6) seg else s6
+      val nS7 = if (idx == 7) seg else s7
+      val strip = idx / 2
+      val bez1 = Complex(prevP.re + prevD.re * third, prevP.im + prevD.im * third)
+      val bez2 = Complex(pK.re - dK.re * third, pK.im - dK.im * third)
+      val nB0 = if (strip == 0) ifBoxExpand5(b0, prevP, bez1, ex, bez2, pK) else b0
+      val nB1 = if (strip == 1) ifBoxExpand5(b1, prevP, bez1, ex, bez2, pK) else b1
+      val nB2 = if (strip == 2) ifBoxExpand5(b2, prevP, bez1, ex, bez2, pK) else b2
+      val nB3 = if (strip == 3) ifBoxExpand5(b3, prevP, bez1, ex, bez2, pK) else b3
+      ((pK, dK), ((nextErr, nextEnd), ((((nS0, nS1), (nS2, nS3)), ((nS4, nS5), (nS6, nS7))), ((nB0, nB1), (nB2, nB3)))))
+    }
+  }
+  val ((b0, b1), (b2, b3)) = bbRaw
+  val errH: F32 = select(maxErr > 0.0, select(maxErr > 0.0, maxErr, 1.0).sqrt, 0.0) * 3.0 + 2.0e-4
+  // By the cubic Bezier convex hull property, H(t) lies strictly inside {prevP, bez1, bez2, pK};
+  // padding by `2*errH + 2e-3` bounds the true H105 curve even under explicit LE/TE overrides.
+  val boxPad: F32 = errH * 2.0 + 2.0e-3
+  val bb4: IfBox4 = ((ifBoxPad(b0, boxPad), ifBoxPad(b1, boxPad)), (ifBoxPad(b2, boxPad), ifBoxPad(b3, boxPad)))
+  ((segsT, errH), (bb4, endPair))
+}
+
+def ifHerm8ToArr(t: IfHerm8T): Arr[IfHermSeg, 8] = {
+  val (((s0, s1), (s2, s3)), ((s4, s5), (s6, s7))) = t
+  Arr(s0, s1, s2, s3, s4, s5, s6, s7)
+}
+
+def ifFoilPrecompBuild(foil: SdfFoil3D[F32]): IfFoilPre = {
+  val section = foil.section
+  val pf = foil.planform
+  val c = h105Resolve(section)
+  val isSym = section.camber == 0.0 && section.hasLeCamberAngle <= 0.5 && section.hasTeCamberAngle <= 0.5
+  val isConstTwist = pf.twistRoot == pf.twistTip
+  val invSpanLen: F32 = 1.0 / (pf.spanMax - pf.spanMin).max(1.0e-12)
+  val csTwist0 = Complex(pf.twistRoot.cos, pf.twistRoot.sin)
+  val gC: F32 = (HEtaC0 * (1.0 - section.xCamber)) / (section.xCamber * (1.0 - HEtaC0))
+  val sC: F32 = section.camber / HF0
+  val dycTe: F32 = select(
+    section.hasTeCamberAngle > 0.5,
+    section.teCamberAngle.sin / section.teCamberAngle.cos,
+    -(sC * HBc4) / gC,
+  )
+  val invHTe: F32 = 1.0 / (1.0 + dycTe.sq).sqrt
+  val tUnit = Complex(dycTe * invHTe, -invHTe)
+  val nSeg = Complex(invHTe, dycTe * invHTe)
+  val tl: F32 = section.teThickness.max(1.0e-12)
+  val zC = Complex(0.0, 0.0)
+  val zSeg: IfHermSeg = ((zC, zC), (zC, zC))
+  val zT8: IfHerm8T = (((zSeg, zSeg), (zSeg, zSeg)), ((zSeg, zSeg), (zSeg, zSeg)))
+  val zB: IfH105Box2D = (zC, zC)
+  val zB4: IfBox4 = ((zB, zB), (zB, zB))
+  val zeroF: F32 = 0.0
+  val (((segUT, segLT), errH), ((bbU4, bbL4), ((pU, pL), (nU, nL)))) = (0 until 2).foldLeft(
+    (((zT8, zT8), zeroF), ((zB4, zB4), ((zC, zC), (zC, zC)))),
+  ) { (st, sIdx) =>
+    val (((sU, sL), eAcc), ((bU, bL), ((pUc, pLc), (nUc, nLc)))) = st
+    if (sIdx == 1 && isSym) {
+      (((sU, sU), eAcc), ((bU, bU), ((pUc, Complex(pUc.re, -pUc.im)), (nUc, Complex(nUc.re, -nUc.im)))))
+    } else {
+      val side: F32 = select(sIdx == 0, 1.0, -1.0)
+      val ((segs, errS), (bb4, (pE, nE))) = ifBuildHermSide(c, side)
+      if (sIdx == 0) {
+        (((segs, sL), errS), ((bb4, bL), ((pE, pLc), (nE, nLc))))
+      } else {
+        (((sU, segs), eAcc.max(errS)), ((bU, bb4), ((pUc, pE), (nUc, nE))))
+      }
+    }
+  }
+  val segU = ifHerm8ToArr(segUT)
+  val segL = ifHerm8ToArr(segLT)
+  val teTup: IfH105Te = ((pU, pL), ((nU, nL), ((tUnit, nSeg), tl)))
+  val bbUAll = ifBox4Union(bbU4)
+  val bbLAll = ifBox4Union(bbL4)
+  val bbFull = ifBoxUnion(bbUAll, bbLAll)
+  val zMid: F32 = select(isSym, 0.0, 0.5 * (bbUAll._2.re + bbLAll._2.im))
+  ((true, (isSym, (isConstTwist, (invSpanLen, csTwist0)))), (c, (teTup, (((segU, segL), errH), ((bbU4, bbL4), (bbFull, zMid))))))
+}
+
+def ifFoilPrecompDummy(): IfFoilPre = {
+  val half: F32 = 0.5
+  val zero: F32 = 0.0
+  val one: F32 = 1.0
+  val cDummy = h105Resolve(H105Params(half, half, zero, half, zero, zero, zero, zero, zero, zero, zero, zero, zero))
+  val zC = Complex(zero, zero)
+  val zSeg: IfHermSeg = ((zC, zC), (zC, zC))
+  val zArr = Arr(zSeg, zSeg, zSeg, zSeg, zSeg, zSeg, zSeg, zSeg)
+  val zB: IfH105Box2D = (zC, zC)
+  val zB4: IfBox4 = ((zB, zB), (zB, zB))
+  ((false, (false, (true, (one, Complex(one, zero))))), (cDummy, (((zC, zC), ((zC, zC), ((zC, zC), one))), (((zArr, zArr), zero), ((zB4, zB4), (zB, zero))))))
+}
+
+def ifFoilPrecompOf(foil: SdfFoil3D[F32], dummy: IfFoilPre): IfFoilPre = {
+  val pf = foil.planform
+  if (foil.active && pf.dThicknessTip == 0.0 && pf.dCamberTip == 0.0) {
+    ifFoilPrecompBuild(foil)
+  } else {
+    dummy
+  }
+}
+
+def ifHermFootSide(
+  q:     Complex[F32],
+  segU:  Arr[IfHermSeg, 8],
+  segL:  Arr[IfHermSeg, 8],
+  sideU: Bool,
+  pEnd:  Complex[F32],
+): (F32, (F32, (Complex[F32], (Complex[F32], Complex[F32])))) = {
+  val dEnd0 = (q - pEnd).normSq
+  val (kSeed, _) = (0 until 8).foldLeft((8, dEnd0)) { (st, k) =>
+    val (kCur, dCur) = st
+    val pK = if (sideU) segU(k)._2._2 else segL(k)._2._2
+    val d = (q - pK).normSq
+    val better = d < dCur
+    (select(better, k, kCur), select(better, d, dCur))
+  }
+  val big: F32 = 1.0e30
+  val zC = Complex(0.0, 0.0)
+  val uD = Complex(1.0, 0.0)
+  val initU8: F32 = select(kSeed == 8, 7.75, select(kSeed == 0, 0.25, kSeed * 1.0))
+  val initB: F32 = 1.5
+  val zeroF: F32 = 0.0
+  val (u8Fin, (_, (_, (_, (dSqC, (pC, (dpC, ddpC))))))) = (0 until 6).foldLeft(
+    (initU8, (initB, (zeroF, (false, (big, (zC, (uD, zC))))))),
+  ) { (st, _) =>
+    val (u8, (b, (dtPrev, (done, cache)))) = st
+    if (done) {
+      st
+    } else {
+      val k4 = select(u8 >= 4.0, 4, 0)
+      val k2 = k4 + select(u8 >= (k4 + 2) * 1.0, 2, 0)
+      val k = k2 + select(u8 >= (k2 + 1) * 1.0, 1, 0)
+      val t = u8 - k * 1.0
+      val seg = if (sideU) segU(k) else segL(k)
+      val (p, (dp, ddp)) = ifHermEval(seg, t)
+      val rx = p.re - q.re
+      val rz = p.im - q.im
+      val dSq = rx.sq + rz.sq
+      val f = rx * dp.re + rz * dp.im
+      val sp2 = dp.re.sq + dp.im.sq
+      val fp = sp2 + rx * ddp.re + rz * ddp.im
+      val conv = fp > 1.0e-12 * sp2
+      val bN: F32 = select((-f) * dtPrev < 0.0, 0.5 * b, b)
+      val dt: F32 = select(conv, (-f / select(conv, fp, 1.0)).clamp(-bN, bN), select(f >= 0.0, -bN, bN))
+      val u8Next: F32 = (u8 + dt).clamp(0.0, 8.0)
+      val stepAct = u8Next - u8
+      val bNext: F32 = select(dt * dtPrev < 0.0, 0.5 * b, b)
+      val nowDone = stepAct.abs < 1.0e-4
+      (u8Next, (bNext, (stepAct, (nowDone, (dSq, (p, (dp, ddp)))))))
+    }
+  }
+  (u8Fin * 0.125, (dSqC, (pC, (dpC, ddpC))))
+}
+
+// 3-stage OBB + 4-strip 2D AABB + exact-guarded 16-segment Cubic Hermite pre-solver for 3D H105 foils:
+// skips `h105PointDual` completely on exterior non-contributing samples AND deep interior clamped samples via
+// self-calibrated `errH`, and polishes active near-surface feet in 1-2 `h105PointDual` Taylor-Newton steps.
+def ifFoil3dEvalOrLb(
+  accP:        F32,
+  lbProp:      F32,
+  epsJ:        F32,
+  canClampNeg: Bool,
+  boxSpec:     ((Vec3[F32], Vec3[F32]), (F32, Bool)),
+  pre:         IfFoilPre,
+  foil:        SdfFoil3D[F32],
+  mountRotT:   Mat3[Vec3[F32]],
+  bPt:         Vec3[F32],
+): F32 = {
+  val ((minPt, maxPt), (invLip, boxCapMin)) = boxSpec
+  val bFold = sdfFoldBodyPointPhi(bPt, foil.symAxis, foil.symValue, foil.demiOff)
+  val pFoil = mountRotT.mulVec(bFold - foil.mountOrigin)
+  val ex = sdfAxisOvershoot(pFoil.x, minPt.x, maxPt.x)
+  val ey = select(boxCapMin, sdfAxisOvershoot(pFoil.y, minPt.y, maxPt.y), (pFoil.y - maxPt.y).posPart)
+  val ez = sdfAxisOvershoot(pFoil.z, minPt.z, maxPt.z)
+  val d2Box = ex.sq + ey.sq + ez.sq
+  val dBox = select(d2Box > 0.0, select(d2Box > 0.0, d2Box, 1.0).sqrt, 0.0) * invLip
+  val lb1 = dBox.max(lbProp)
+  if (ifCsgCanSkipSample(foil.csgOp, accP, lb1, foil.smoothK, epsJ)) {
+    lb1
+  } else {
+    val pf = foil.planform
+    val ((isUni, (isSym, (isConstTwist, (invSpanLen, csTwist0)))), (c, (teTup, (((segU, segL), errH), ((bbU4, bbL4), (bbFull, zMid)))))) = pre
+    if (isUni) {
+      val spanLen = (pf.spanMax - pf.spanMin).max(1.0e-12)
+      val s = ((pFoil.y - pf.spanMin) * invSpanLen).clamp01
+      val chord = lerp(pf.chordRoot, pf.chordTip, s).max(1.0e-12)
+      val (ca, sa) = if (isConstTwist) {
+        (csTwist0.re, csTwist0.im)
+      } else {
+        val a = lerp(pf.twistRoot, pf.twistTip, s)
+        (a.cos, a.sin)
+      }
+      val xPiv = s * pf.sweepTip + 0.25 * chord
+      val zPiv = s * pf.dihedralTip
+      val dxf = pFoil.x - xPiv
+      val dzf = pFoil.z - zPiv
+      val invC = 1.0 / chord
+      val q = Complex(0.25 + (dxf * ca - dzf * sa) * invC, (dxf * sa + dzf * ca) * invC)
+
+      val qH = if (isSym) Complex(q.re, q.im.abs) else q
+      // Filled 2D section distance lower bound (`dSqFill == 0` everywhere inside solid foil core):
+      // uses filled symmetric strips (`z in [0, zMax]`) for `isSym` and full section AABB `bbFull` otherwise.
+      val dSqFill = if (isSym) ifBox4FillSymDistSq(qH, bbU4) else ifBox2dDistSq(q, bbFull)
+      val dSecLb = select(dSqFill > 0.0, select(dSqFill > 0.0, dSqFill, 1.0).sqrt, 0.0) * (chord * invLip)
+      val dLo = pf.spanMin - pFoil.y
+      val dHi = pFoil.y - pf.spanMax
+      val dSpan = select(pf.capMin && dLo > dHi, dLo, dHi)
+      val dsP = dSpan.posPart
+      val d3Lb = select(dSecLb > 0.0 && dsP > 0.0, (dSecLb.sq + dsP.sq).sqrt, dSecLb.max(dsP))
+      val lb2 = d3Lb.max(lb1)
+      if (ifCsgCanSkipSample(foil.csgOp, accP, lb2, foil.smoothK, epsJ)) {
+        lb2
+      } else {
+        // Hollow 1D boundary-strip boxes `bbU4`/`bbL4` are strictly unsigned curve-distance lower bounds,
+        // used only to choose primary curve side and prune the opposite curve pass (`dSqOther >= dSqB`).
+        val (useU, dSqOther) = if (isSym) {
+          (true, 0.0)
+        } else {
+          val dSqU4 = ifBox4DistSq(q, bbU4)
+          val dSqL4 = ifBox4DistSq(q, bbL4)
+          val uSide = (dSqU4 < dSqL4) || (dSqU4 == dSqL4 && q.im >= zMid)
+          (uSide, select(uSide, dSqL4, dSqU4))
+        }
+        val ((pU, pL), ((nU, nL), ((tUnit, nSeg), tl))) = teTup
+        val dSqU = (q - pU).normSq
+        val dSqL = (q - pL).normSq
+        val winUCorner = select(isSym, true, dSqU <= dSqL)
+        val dSqCorner: F32 = select(isSym, (qH - pU).normSq, dSqU.min(dSqL))
+        val zC = Complex(0.0, 0.0)
+        val uD = Complex(1.0, 0.0)
+        val ((uMagBest, winU), (dSqBest, (pH, (dpH, ddpH)))) = (0 until 2).foldLeft(
+          ((1.0, winUCorner), (dSqCorner, (pU, (uD, zC)))),
+        ) { (bestSt, pass) =>
+          val ((uB, wB), (dSqB, hB)) = bestSt
+          if (pass == 1 && (isSym || dSqOther >= dSqB)) {
+            bestSt
+          } else {
+            val sideU = select(pass == 0, useU, !useU)
+            val pEndS = if (isSym || sideU) pU else pL
+            val (uMagF, (dSqF, hF)) = ifHermFootSide(qH, segU, segL, sideU, pEndS)
+            val better = dSqF < dSqB
+            ((select(better, uMagF, uB), select(better, sideU, wB)), (select(better, dSqF, dSqB), if (better) hF else hB))
+          }
+        }
+        val uRaw: F32 = if (isSym) select(q.im >= 0.0, uMagBest, -uMagBest) else select(winU, uMagBest, -uMagBest)
+        val openTe = foil.section.teThickness > 0.0
+        val wSeg = ((q - pU).dot(tUnit) / tl).clamp01
+        val phiSeg = (q - pU).dot(nSeg)
+        val interiorH = uMagBest < 1.0
+        val (lb3, (negSkip, negUb)) = if (interiorH) {
+          val invLenH = 1.0 / (dpH.re.sq + dpH.im.sq).max(1.0e-24).sqrt
+          val sgnH: F32 = select(isSym || winU, 1.0, -1.0)
+          val nH = Complex(-sgnH * dpH.im * invLenH, sgnH * dpH.re * invLenH)
+          val phiHC = (qH.re - pH.re) * nH.re + (qH.im - pH.im) * nH.im
+          if (phiHC > errH) {
+            val distH = select(dSqBest > 0.0, select(dSqBest > 0.0, dSqBest, 1.0).sqrt, 0.0).max(phiHC)
+            val useSegH = openTe && phiSeg.abs < distH && wSeg > 0.0 && wSeg < 1.0
+            val phiHeff = select(useSegH, phiSeg, distH)
+            val dSecLb3 = (phiHeff - errH).posPart * (chord * invLip)
+            val d3Lb3 = select(dSecLb3 > 0.0 && dsP > 0.0, (dSecLb3.sq + dsP.sq).sqrt, dSecLb3.max(dsP))
+            (d3Lb3.max(lb2), (false, 0.0))
+          } else if (canClampNeg && phiHC < -errH) {
+            val rTip = pf.tipRadius.posPart
+            val phiNegEff = select(openTe && wSeg > 0.0 && wSeg < 1.0, (phiHC + errH).max(phiSeg), phiHC + errH)
+            val dSecUb = phiNegEff * (chord * invLip)
+            val okNeg = dSecUb < -rTip && dSpan < -rTip
+            val ub3 = dSecUb.max(dSpan)
+            (lb2, (okNeg && ub3 < -epsJ, ub3))
+          } else {
+            (lb2, (false, 0.0))
+          }
+        } else {
+          (lb2, (false, 0.0))
+        }
+        if (negSkip) {
+          negUb
+        } else if (ifCsgCanSkipSample(foil.csgOp, accP, lb3, foil.smoothK, epsJ)) {
+          lb3
+        } else {
+          val ddP = Complex(ddpH.re * 64.0, select(isSym && q.im < 0.0, -ddpH.im, ddpH.im) * 64.0)
+          val (uFin, ((dxF, dzF), n1)) = if (interiorH) {
+            val z0: F32 = 0.0
+            val (uP, (_, (_, (_, (pF, dF))))) = (0 until 3).foldLeft(
+              (uRaw, (z0, (z0, (false, (zC, uD))))),
+            ) { (pst, it) =>
+              val (uCur, (gnPr, (duPr, (pDone, pCache)))) = pst
+              if (pDone) {
+                pst
+              } else {
+                val (xK, zK) = h105PointDual(c, dual1Var(uCur))
+                val rxK = xK.v - q.re
+                val rzK = zK.v - q.im
+                val fK = rxK * xK.d + rzK * zK.d
+                val spK = xK.d.sq + zK.d.sq
+                val gnK = -fK / spK.max(1.0e-24)
+                val duK: F32 = if (it == 0) {
+                  val fp1 = spK + rxK * ddP.re + rzK * ddP.im
+                  val conv1 = fp1 > 1.0e-12 * spK
+                  select(conv1, (-fK / select(conv1, fp1, 1.0)).clamp(-0.05, 0.05), gnK.clamp(-0.05, 0.05))
+                } else {
+                  val useS = duPr.abs > 1.0e-9
+                  val slp = select(useS, (gnPr - gnK) / select(useS, duPr, 1.0), 1.0)
+                  select(useS && slp > 1.0e-4, gnK / select(useS && slp > 1.0e-4, slp, 1.0), gnK).clamp(-0.05, 0.05)
+                }
+                val uNx: F32 = (uCur + duK).clamp(-1.0, 1.0)
+                val stpK = uNx - uCur
+                val fastTaylor = it == 0 && stpK.abs < 3.0e-3 && uNx.abs < 1.0
+                val nowDone = fastTaylor || stpK.abs < 2.0e-5
+                val pOut = if (fastTaylor) {
+                  Complex(xK.v + xK.d * stpK + 0.5 * ddP.re * stpK.sq, zK.v + zK.d * stpK + 0.5 * ddP.im * stpK.sq)
+                } else {
+                  Complex(xK.v, zK.v)
+                }
+                val dOut = if (fastTaylor) {
+                  Complex(xK.d + ddP.re * stpK, zK.d + ddP.im * stpK)
+                } else {
+                  Complex(xK.d, zK.d)
+                }
+                (uNx, (gnK, (stpK, (nowDone, (pOut, dOut)))))
+              }
+            }
+            (uP, ((q.re - pF.re, q.im - pF.im), unitNormal(Dual1(pF.re, dF.re), Dual1(pF.im, dF.im))))
+          } else {
+            val isUp = uRaw > 0.0
+            val pEnd = Complex(select(isUp, pU.re, pL.re), select(isUp, pU.im, pL.im))
+            val nEnd = Complex(select(isUp, nU.re, nL.re), select(isUp, nU.im, nL.im))
+            (uRaw, ((q.re - pEnd.re, q.im - pEnd.im), nEnd))
+          }
+          val interior = uFin.abs < 1.0
+          val proj = dxF * n1.re + dzF * n1.im
+          val nOtherX = select(uFin > 0.0, nL.re, nU.re)
+          val nOtherZ = select(uFin > 0.0, nL.im, nU.im)
+          val n2X = select(openTe, nSeg.re, nOtherX)
+          val n2Z = select(openTe, nSeg.im, nOtherZ)
+          val in2 = dxF * n2X + dzF * n2Z < 0.0
+          val sSign: F32 = select(proj < 0.0 && in2, -1.0, 1.0)
+          val dCorner = (dxF.sq + dzF.sq).max(1.0e-24).sqrt
+          val sInvD = sSign / dCorner
+          val phiC = select(interior, proj, sSign * dCorner)
+          val gC = Complex(select(interior, n1.re, sInvD * dxF), select(interior, n1.im, sInvD * dzF))
+          val useSeg = openTe && phiSeg.abs < phiC.abs && wSeg > 0.0 && wSeg < 1.0
+          val phi2 = select(useSeg, phiSeg, phiC)
+          val g2 = Complex(select(useSeg, nSeg.re, gC.re), select(useSeg, nSeg.im, gC.im))
+          val sdf2Res = ((phi2, g2), (uFin, (useSeg, wSeg)))
+          val zeroF: F32 = 0.0
+          h105Foil3dFinishPhi(
+            sdf2Res, zeroF,
+            pf.spanMin, pf.spanMax, pf.chordRoot, pf.chordTip, pf.sweepTip, pf.dihedralTip, pf.twistRoot, pf.twistTip, pf.tipRadius, pf.capMin,
+            pFoil, spanLen, chord, ca, sa, q,
+          )
+        }
+      }
+    } else {
+      val (spanLen, (_, (s, (chord, (ca, (sa, q)))))) = h105Foil3dSectionQuery(
+        pFoil, pf.spanMin, pf.spanMax, pf.chordRoot, pf.chordTip, pf.sweepTip, pf.dihedralTip, pf.twistRoot, pf.twistTip,
+      )
+      val (secS, coeffs) = h105SpanSection(foil.section, s, pf.dThicknessTip, pf.dCamberTip)
+      val sdf2Res = h105Sdf2PrimalWithFoot(coeffs, q)
+      val gDotDPDs = h105FootDerivDotSPrimal(secS, coeffs, pf.dThicknessTip, pf.dCamberTip, sdf2Res._2, sdf2Res._1._2)
+      h105Foil3dFinishPhi(
+        sdf2Res, gDotDPDs,
+        pf.spanMin, pf.spanMax, pf.chordRoot, pf.chordTip, pf.sweepTip, pf.dihedralTip, pf.twistRoot, pf.twistTip, pf.tipRadius, pf.capMin,
+        pFoil, spanLen, chord, ca, sa, q,
+      )
+    }
+  }
+}
+
 // Samples a format-v2 two-level sparse-fine + coarse `SDFBrick` directly into `IfSdfCell` `(phi, chi, open)`.
+// Hoists face-center evaluation + early-out (with hull Lipschitz bound `L_hull = 1.45`) and face-center 27-point
+// stencil cache (`IfSpline27`) outside the 24-point 4-blade pinwheel loop, with shared hinted fine/coarse lookup
+// and face-center-pruned 8-point interior solid-fraction sampling in 5 dispatches.
 kernel def if0_sdf_two_level_geom[N, P, S, C](
   grid:       Buf[IfSdfCell, N],
   pool:       Buf[F32, P],
@@ -335,18 +952,465 @@ kernel def if0_sdf_two_level_geom[N, P, S, C](
   dxPhys:     F32,
   epsSdf:     F32,
 ): Buf[IfSdfCell, N] = {
-  val phi = sampleTwoLevelPhiView(pool, slots, coarse, ifGridPtsView[N](dims, gridOrigin, dxPhys), brickDims, brickGeom, pose).toBuf
-  val acc0 = grid.view.map { c => (Vec3(0.0, 0.0, 0.0), 0.0) }.toBuf
-  val (acc, _) = Solver.evolve((acc0, 0), 83, 1) { st =>
-    val (a, n) = st
-    val pts = ifGridPtsView[N](dims, gridOrigin + ifSdfSampleOffset(n) * dxPhys, dxPhys)
-    val phiN = sampleTwoLevelPhiView(pool, slots, coarse, pts, brickDims, brickGeom, pose)
-    (a.view.zip(phiN).map { (ai, ph) => ifSdfSampleAdd(ai, ph, n, dxPhys) }.toBuf, n + 1)
-  }
-  ifSdfGeomCells(grid, phi, acc, dims, dxPhys, epsSdf)
+  val pts = ifGridPtsView[N](dims, gridOrigin, dxPhys)
+
+  val fineDims = (brickDims.nx, brickDims.ny, brickDims.nz)
+  val invFineSp = Vec3(1.0 / brickGeom.fineSpacing.x, 1.0 / brickGeom.fineSpacing.y, 1.0 / brickGeom.fineSpacing.z)
+  val invCoarseSp = Vec3(1.0 / brickGeom.coarseSpacing.x, 1.0 / brickGeom.coarseSpacing.y, 1.0 / brickGeom.coarseSpacing.z)
+  val coarseMax = Vec3(
+    brickGeom.coarseOrigin.x + (brickDims.cnx - 1) * brickGeom.coarseSpacing.x,
+    brickGeom.coarseOrigin.y + (brickDims.cny - 1) * brickGeom.coarseSpacing.y,
+    brickGeom.coarseOrigin.z + (brickDims.cnz - 1) * brickGeom.coarseSpacing.z,
+  )
+  val bSz = brickDims.blockSize
+  val fineBounds: (Bool, (Vec3[F32], Vec3[F32])) = sdfFineBoxBounds(fineDims, bSz)
+  val safeB = select(bSz > 0, bSz, 1)
+  val edge = select(bSz > 0, bSz + 2, 2)
+  val edge2 = edge * edge
+  val edge2x = 2 * edge
+  val blkStride = edge * edge2
+  val maxSlots = P / blkStride
+  val cpy = brickDims.cny + 2
+  val cpz = brickDims.cnz + 2
+  val cpz2 = 2 * cpz
+  val csx = cpy * cpz
+
+  val rotT = pose.quat.toRotTranspose
+  val stepX = rotT.mulVec(Vec3(dxPhys, 0.0, 0.0))
+  val stepY = rotT.mulVec(Vec3(0.0, dxPhys, 0.0))
+  val stepZ = rotT.mulVec(Vec3(0.0, 0.0, dxPhys))
+  val invDx5 = 5.0 / dxPhys
+  val invDx2 = 2.0 / dxPhys
+  val cellBandOut = 1.22 * dxPhys
+  val intBandOut = 0.90 * dxPhys
+  val faceBandOut = 0.935 * dxPhys
+  val epsSample = 0.105 * dxPhys
+  val epsInt = 0.255 * dxPhys
+  val lipOutDx = 1.45 * dxPhys
+  val intLipStep = lipOutDx * 0.4330127
+
+  val (phi, openSum, solid) = pts.map { p =>
+    val bCenter = pose.pivot + rotT.mulVec(p - pose.cg)
+    val bPtC = sdfFoldBodyPointPhi(bCenter, brickDims.symAxis, brickGeom.symValue, pose.demihullOffset)
+    val (inFineC, uFineC) = sdfInFineBoxInvBounds(fineBounds, brickGeom.fineOrigin, invFineSp, bPtC)
+    val (useFineC, (fBaseC, (sFineC, ((nixC, (niyC, nizC)), ((bxLoC, (byLoC, bzLoC)), rsC))))) = if (inFineC) {
+      val (ix, uxC) = sdfNodeIdxClampedFast(uFineC.x, brickDims.nx)
+      val (iy, uyC) = sdfNodeIdxClampedFast(uFineC.y, brickDims.ny)
+      val (iz, uzC) = sdfNodeIdxClampedFast(uFineC.z, brickDims.nz)
+      val bxi = ix / safeB
+      val byi = iy / safeB
+      val bzi = iz / safeB
+      val slotIdx = (bxi * brickDims.bdy + byi) * brickDims.bdz + bzi
+      val r = if (slotIdx >= 0 && slotIdx < S) { slots(slotIdx) } else { -1 }
+      val hit = r >= 0 && r < maxSlots
+      val xl = bxi * bSz
+      val yl = byi * bSz
+      val zl = bzi * bSz
+      val base = select(hit, r * blkStride + ((ix - xl) * edge + (iy - yl)) * edge + (iz - zl), 0)
+      (hit, (base, (Vec3(uxC - ix * 1.0, uyC - iy * 1.0, uzC - iz * 1.0), ((ix, (iy, iz)), ((xl, (yl, zl)), r)))))
+    } else {
+      (false, (0, (Vec3(0.0, 0.0, 0.0), ((0, (0, 0)), ((0, (0, 0)), -1)))))
+    }
+    val (phiC, ((cixC, (ciyC, cizC)), cellC27)) = if (useFineC) {
+      val wx = ifQuadWeightsFromS(sFineC.x)
+      val wy = ifQuadWeightsFromS(sFineC.y)
+      val wz = ifQuadWeightsFromS(sFineC.z)
+      val b0 = fBaseC
+      val b1 = fBaseC + edge2
+      val b2 = fBaseC + 2 * edge2
+      val s27: IfSpline27 = (
+        (
+          Vec3(pool(b0), pool(b0 + 1), pool(b0 + 2)),
+          (
+            Vec3(pool(b0 + edge), pool(b0 + edge + 1), pool(b0 + edge + 2)),
+            Vec3(pool(b0 + edge2x), pool(b0 + edge2x + 1), pool(b0 + edge2x + 2)),
+          ),
+        ),
+        (
+          (
+            Vec3(pool(b1), pool(b1 + 1), pool(b1 + 2)),
+            (
+              Vec3(pool(b1 + edge), pool(b1 + edge + 1), pool(b1 + edge + 2)),
+              Vec3(pool(b1 + edge2x), pool(b1 + edge2x + 1), pool(b1 + edge2x + 2)),
+            ),
+          ),
+          (
+            Vec3(pool(b2), pool(b2 + 1), pool(b2 + 2)),
+            (
+              Vec3(pool(b2 + edge), pool(b2 + edge + 1), pool(b2 + edge + 2)),
+              Vec3(pool(b2 + edge2x), pool(b2 + edge2x + 1), pool(b2 + edge2x + 2)),
+            ),
+          ),
+        ),
+      )
+      (ifEvalSpline27(wx, wy, wz, s27), ((0, (0, 0)), s27))
+    } else {
+      val (cx, cwx) = quadBasis1DPhi((bPtC.x - brickGeom.coarseOrigin.x) * invCoarseSp.x, brickDims.cnx)
+      val (cy, cwy) = quadBasis1DPhi((bPtC.y - brickGeom.coarseOrigin.y) * invCoarseSp.y, brickDims.cny)
+      val (cz, cwz) = quadBasis1DPhi((bPtC.z - brickGeom.coarseOrigin.z) * invCoarseSp.z, brickDims.cnz)
+      val c0 = (cx - 1) * csx + (cy - 1) * cpz + (cz - 1)
+      val c1 = c0 + csx
+      val c2 = c0 + 2 * csx
+      val s27: IfSpline27 = (
+        (
+          Vec3(coarse(c0), coarse(c0 + 1), coarse(c0 + 2)),
+          (
+            Vec3(coarse(c0 + cpz), coarse(c0 + cpz + 1), coarse(c0 + cpz + 2)),
+            Vec3(coarse(c0 + cpz2), coarse(c0 + cpz2 + 1), coarse(c0 + cpz2 + 2)),
+          ),
+        ),
+        (
+          (
+            Vec3(coarse(c1), coarse(c1 + 1), coarse(c1 + 2)),
+            (
+              Vec3(coarse(c1 + cpz), coarse(c1 + cpz + 1), coarse(c1 + cpz + 2)),
+              Vec3(coarse(c1 + cpz2), coarse(c1 + cpz2 + 1), coarse(c1 + cpz2 + 2)),
+            ),
+          ),
+          (
+            Vec3(coarse(c2), coarse(c2 + 1), coarse(c2 + 2)),
+            (
+              Vec3(coarse(c2 + cpz), coarse(c2 + cpz + 1), coarse(c2 + cpz + 2)),
+              Vec3(coarse(c2 + cpz2), coarse(c2 + cpz2 + 1), coarse(c2 + cpz2 + 2)),
+            ),
+          ),
+        ),
+      )
+      (ifEvalSpline27(cwx, cwy, cwz, s27) + ifAabbDistBox(brickGeom.coarseOrigin, coarseMax, bPtC), ((cx - 1, (cy - 1, cz - 1)), s27))
+    }
+
+    if (phiC >= cellBandOut) {
+      (phiC, Vec3(25.0, 25.0, 25.0), 0.0)
+    } else if (phiC <= -cellBandOut) {
+      (phiC, Vec3(0.0, 0.0, 0.0), 1.0)
+    } else {
+      val (openVec, fcPhiV) = (0 until 3).foldLeft((Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 0.0))) { (acc, ax) =>
+        val (openAcc, fcAcc) = acc
+        val bFc = bCenter + v3Select(ax == 0, stepX, v3Select(ax == 1, stepY, stepZ)) * 0.5
+        val bPtFc = sdfFoldBodyPointPhi(bFc, brickDims.symAxis, brickGeom.symValue, pose.demihullOffset)
+        val (inFineFc, uFineFc) = sdfInFineBoxInvBounds(fineBounds, brickGeom.fineOrigin, invFineSp, bPtFc)
+        val (useFineFc, (sameNodeFcC, (fBaseFc, (sFineFc, ((nixFc, (niyFc, nizFc)), ((bxLoFc, (byLoFc, bzLoFc)), rsFc)))))) = if (inFineFc) {
+          val (ix, uxC) = ifNodeIdxHinted(uFineFc.x, brickDims.nx, nixC)
+          val (iy, uyC) = ifNodeIdxHinted(uFineFc.y, brickDims.ny, niyC)
+          val (iz, uzC) = ifNodeIdxHinted(uFineFc.z, brickDims.nz, nizC)
+          val sf = Vec3(uxC - ix * 1.0, uyC - iy * 1.0, uzC - iz * 1.0)
+          if (useFineC && ix == nixC && iy == niyC && iz == nizC) {
+            (true, (true, (0, (sf, ((ix, (iy, iz)), ((bxLoC, (byLoC, bzLoC)), rsC))))))
+          } else {
+            val lx0 = ix - bxLoC
+            val ly0 = iy - byLoC
+            val lz0 = iz - bzLoC
+            val sameBlk = inFineC && lx0 >= 0 && lx0 < bSz && ly0 >= 0 && ly0 < bSz && lz0 >= 0 && lz0 < bSz
+            if (sameBlk) {
+              val base = select(useFineC, rsC * blkStride + (lx0 * edge + ly0) * edge + lz0, 0)
+              (useFineC, (false, (base, (sf, ((ix, (iy, iz)), ((bxLoC, (byLoC, bzLoC)), rsC))))))
+            } else {
+              val bxi = ix / safeB
+              val byi = iy / safeB
+              val bzi = iz / safeB
+              val slotIdx = (bxi * brickDims.bdy + byi) * brickDims.bdz + bzi
+              val r = if (slotIdx >= 0 && slotIdx < S) { slots(slotIdx) } else { -1 }
+              val hit = r >= 0 && r < maxSlots
+              val xl = bxi * bSz
+              val yl = byi * bSz
+              val zl = bzi * bSz
+              val base = select(hit, r * blkStride + ((ix - xl) * edge + (iy - yl)) * edge + (iz - zl), 0)
+              (hit, (false, (base, (sf, ((ix, (iy, iz)), ((xl, (yl, zl)), r))))))
+            }
+          }
+        } else {
+          (false, (false, (0, (Vec3(0.0, 0.0, 0.0), ((0, (0, 0)), ((0, (0, 0)), -1))))))
+        }
+        val (phiFc, ((cixFc, (ciyFc, cizFc)), fcC27)) = if (useFineFc) {
+          val wx = ifQuadWeightsFromS(sFineFc.x)
+          val wy = ifQuadWeightsFromS(sFineFc.y)
+          val wz = ifQuadWeightsFromS(sFineFc.z)
+          val s27: IfSpline27 = if (sameNodeFcC) {
+            cellC27
+          } else {
+            val b0 = fBaseFc
+            val b1 = fBaseFc + edge2
+            val b2 = fBaseFc + 2 * edge2
+            (
+              (
+                Vec3(pool(b0), pool(b0 + 1), pool(b0 + 2)),
+                (
+                  Vec3(pool(b0 + edge), pool(b0 + edge + 1), pool(b0 + edge + 2)),
+                  Vec3(pool(b0 + edge2x), pool(b0 + edge2x + 1), pool(b0 + edge2x + 2)),
+                ),
+              ),
+              (
+                (
+                  Vec3(pool(b1), pool(b1 + 1), pool(b1 + 2)),
+                  (
+                    Vec3(pool(b1 + edge), pool(b1 + edge + 1), pool(b1 + edge + 2)),
+                    Vec3(pool(b1 + edge2x), pool(b1 + edge2x + 1), pool(b1 + edge2x + 2)),
+                  ),
+                ),
+                (
+                  Vec3(pool(b2), pool(b2 + 1), pool(b2 + 2)),
+                  (
+                    Vec3(pool(b2 + edge), pool(b2 + edge + 1), pool(b2 + edge + 2)),
+                    Vec3(pool(b2 + edge2x), pool(b2 + edge2x + 1), pool(b2 + edge2x + 2)),
+                  ),
+                ),
+              ),
+            )
+          }
+          (ifEvalSpline27(wx, wy, wz, s27), ((cixC, (ciyC, cizC)), s27))
+        } else {
+          val (cx, cwx) = ifQuadBasisHinted((bPtFc.x - brickGeom.coarseOrigin.x) * invCoarseSp.x, brickDims.cnx, cixC)
+          val (cy, cwy) = ifQuadBasisHinted((bPtFc.y - brickGeom.coarseOrigin.y) * invCoarseSp.y, brickDims.cny, ciyC)
+          val (cz, cwz) = ifQuadBasisHinted((bPtFc.z - brickGeom.coarseOrigin.z) * invCoarseSp.z, brickDims.cnz, cizC)
+          val cx0 = cx - 1
+          val cy0 = cy - 1
+          val cz0 = cz - 1
+          val s27: IfSpline27 = if (!useFineC && cx0 == cixC && cy0 == ciyC && cz0 == cizC) {
+            cellC27
+          } else {
+            val c0 = cx0 * csx + cy0 * cpz + cz0
+            val c1 = c0 + csx
+            val c2 = c0 + 2 * csx
+            (
+              (
+                Vec3(coarse(c0), coarse(c0 + 1), coarse(c0 + 2)),
+                (
+                  Vec3(coarse(c0 + cpz), coarse(c0 + cpz + 1), coarse(c0 + cpz + 2)),
+                  Vec3(coarse(c0 + cpz2), coarse(c0 + cpz2 + 1), coarse(c0 + cpz2 + 2)),
+                ),
+              ),
+              (
+                (
+                  Vec3(coarse(c1), coarse(c1 + 1), coarse(c1 + 2)),
+                  (
+                    Vec3(coarse(c1 + cpz), coarse(c1 + cpz + 1), coarse(c1 + cpz + 2)),
+                    Vec3(coarse(c1 + cpz2), coarse(c1 + cpz2 + 1), coarse(c1 + cpz2 + 2)),
+                  ),
+                ),
+                (
+                  Vec3(coarse(c2), coarse(c2 + 1), coarse(c2 + 2)),
+                  (
+                    Vec3(coarse(c2 + cpz), coarse(c2 + cpz + 1), coarse(c2 + cpz + 2)),
+                    Vec3(coarse(c2 + cpz2), coarse(c2 + cpz2 + 1), coarse(c2 + cpz2 + 2)),
+                  ),
+                ),
+              ),
+            )
+          }
+          (ifEvalSpline27(cwx, cwy, cwz, s27) + ifAabbDistBox(brickGeom.coarseOrigin, coarseMax, bPtFc), ((cx0, (cy0, cz0)), s27))
+        }
+        val faceSum = if (phiFc > faceBandOut) {
+          25.0
+        } else if (phiFc < -faceBandOut) {
+          0.0
+        } else {
+          val stepU = v3Select(ax == 0, stepY, stepX)
+          val stepV = v3Select(ax == 2, stepY, stepZ)
+          val a0 = (0.5 + phiFc * invDx5).clamp(0.0, 1.0)
+          (0 until 24).foldLeft((a0, (false, 0.0))) { (st, idx) =>
+            val (fAcc, (qValid, phiQ)) = st
+            val ((u, v), ((dFc, dPar), isAnchor)) = ifFacePinwheelStep(idx)
+            val fcSat = phiFc.abs - epsSample > lipOutDx * dFc
+            val parSat = !isAnchor && qValid && (phiQ.abs - epsSample > lipOutDx * dPar)
+            if (fcSat || parSat) {
+              val isPos = select(fcSat, phiFc > 0.0, phiQ > 0.0)
+              (fAcc + select(isPos, 1.0, 0.0), (select(isAnchor, false, qValid), phiQ))
+            } else {
+              val bSamp = bFc + stepU * u + stepV * v
+              val bPt = sdfFoldBodyPointPhi(bSamp, brickDims.symAxis, brickGeom.symValue, pose.demihullOffset)
+              val (inFineBox, uFine) = sdfInFineBoxInvBounds(fineBounds, brickGeom.fineOrigin, invFineSp, bPt)
+              val (useFine, (sameNodeF, (fBase, sFine))) = if (inFineBox) {
+                val (nix, uxC) = ifNodeIdxHinted(uFine.x, brickDims.nx, nixFc)
+                val (niy, uyC) = ifNodeIdxHinted(uFine.y, brickDims.ny, niyFc)
+                val (niz, uzC) = ifNodeIdxHinted(uFine.z, brickDims.nz, nizFc)
+                if (useFineFc && nix == nixFc && niy == niyFc && niz == nizFc) {
+                  (true, (true, (0, Vec3(uxC - nix * 1.0, uyC - niy * 1.0, uzC - niz * 1.0))))
+                } else {
+                  val lx0 = nix - bxLoFc
+                  val ly0 = niy - byLoFc
+                  val lz0 = niz - bzLoFc
+                  val sameBlk = inFineFc && lx0 >= 0 && lx0 < bSz && ly0 >= 0 && ly0 < bSz && lz0 >= 0 && lz0 < bSz
+                  if (sameBlk) {
+                    val base = select(useFineFc, rsFc * blkStride + (lx0 * edge + ly0) * edge + lz0, 0)
+                    (useFineFc, (false, (base, Vec3(uxC - nix * 1.0, uyC - niy * 1.0, uzC - niz * 1.0))))
+                  } else {
+                    val bxi = nix / safeB
+                    val byi = niy / safeB
+                    val bzi = niz / safeB
+                    val slotIdx = (bxi * brickDims.bdy + byi) * brickDims.bdz + bzi
+                    val rs = if (slotIdx >= 0 && slotIdx < S) { slots(slotIdx) } else { -1 }
+                    val hit = rs >= 0 && rs < maxSlots
+                    val base = select(hit, rs * blkStride + ((nix - bxi * bSz) * edge + (niy - byi * bSz)) * edge + (niz - bzi * bSz), 0)
+                    (hit, (false, (base, Vec3(uxC - nix * 1.0, uyC - niy * 1.0, uzC - niz * 1.0))))
+                  }
+                }
+              } else {
+                (false, (false, (0, Vec3(0.0, 0.0, 0.0))))
+              }
+              val ph = if (useFine) {
+                val wx = ifQuadWeightsFromS(sFine.x)
+                val wy = ifQuadWeightsFromS(sFine.y)
+                val wz = ifQuadWeightsFromS(sFine.z)
+                if (sameNodeF) {
+                  ifEvalSpline27(wx, wy, wz, fcC27)
+                } else {
+                  val b0 = fBase
+                  val b1 = fBase + edge2
+                  val b2 = fBase + 2 * edge2
+                  val s0 = wy.x * (wz.x * pool(b0) + wz.y * pool(b0 + 1) + wz.z * pool(b0 + 2))
+                    + wy.y * (wz.x * pool(b0 + edge) + wz.y * pool(b0 + edge + 1) + wz.z * pool(b0 + edge + 2))
+                    + wy.z * (wz.x * pool(b0 + edge2x) + wz.y * pool(b0 + edge2x + 1) + wz.z * pool(b0 + edge2x + 2))
+                  val s1 = wy.x * (wz.x * pool(b1) + wz.y * pool(b1 + 1) + wz.z * pool(b1 + 2))
+                    + wy.y * (wz.x * pool(b1 + edge) + wz.y * pool(b1 + edge + 1) + wz.z * pool(b1 + edge + 2))
+                    + wy.z * (wz.x * pool(b1 + edge2x) + wz.y * pool(b1 + edge2x + 1) + wz.z * pool(b1 + edge2x + 2))
+                  val s2 = wy.x * (wz.x * pool(b2) + wz.y * pool(b2 + 1) + wz.z * pool(b2 + 2))
+                    + wy.y * (wz.x * pool(b2 + edge) + wz.y * pool(b2 + edge + 1) + wz.z * pool(b2 + edge + 2))
+                    + wy.z * (wz.x * pool(b2 + edge2x) + wz.y * pool(b2 + edge2x + 1) + wz.z * pool(b2 + edge2x + 2))
+                  wx.x * s0 + wx.y * s1 + wx.z * s2
+                }
+              } else {
+                val (cix, cwx) = ifQuadBasisHinted((bPt.x - brickGeom.coarseOrigin.x) * invCoarseSp.x, brickDims.cnx, cixFc)
+                val (ciy, cwy) = ifQuadBasisHinted((bPt.y - brickGeom.coarseOrigin.y) * invCoarseSp.y, brickDims.cny, ciyFc)
+                val (ciz, cwz) = ifQuadBasisHinted((bPt.z - brickGeom.coarseOrigin.z) * invCoarseSp.z, brickDims.cnz, cizFc)
+                val valC0 = if (!useFineFc && (cix - 1) == cixFc && (ciy - 1) == ciyFc && (ciz - 1) == cizFc) {
+                  ifEvalSpline27(cwx, cwy, cwz, fcC27)
+                } else {
+                  val c0 = (cix - 1) * csx + (ciy - 1) * cpz + (ciz - 1)
+                  val c1 = c0 + csx
+                  val c2 = c0 + 2 * csx
+                  val s0 = cwy.x * (cwz.x * coarse(c0) + cwz.y * coarse(c0 + 1) + cwz.z * coarse(c0 + 2))
+                    + cwy.y * (cwz.x * coarse(c0 + cpz) + cwz.y * coarse(c0 + cpz + 1) + cwz.z * coarse(c0 + cpz + 2))
+                    + cwy.z * (cwz.x * coarse(c0 + cpz2) + cwz.y * coarse(c0 + cpz2 + 1) + cwz.z * coarse(c0 + cpz2 + 2))
+                  val s1 = cwy.x * (cwz.x * coarse(c1) + cwz.y * coarse(c1 + 1) + cwz.z * coarse(c1 + 2))
+                    + cwy.y * (cwz.x * coarse(c1 + cpz) + cwz.y * coarse(c1 + cpz + 1) + cwz.z * coarse(c1 + cpz + 2))
+                    + cwy.z * (cwz.x * coarse(c1 + cpz2) + cwz.y * coarse(c1 + cpz2 + 1) + cwz.z * coarse(c1 + cpz2 + 2))
+                  val s2 = cwy.x * (cwz.x * coarse(c2) + cwz.y * coarse(c2 + 1) + cwz.z * coarse(c2 + 2))
+                    + cwy.y * (cwz.x * coarse(c2 + cpz) + cwz.y * coarse(c2 + cpz + 1) + cwz.z * coarse(c2 + cpz + 2))
+                    + cwy.z * (cwz.x * coarse(c2 + cpz2) + cwz.y * coarse(c2 + cpz2 + 1) + cwz.z * coarse(c2 + cpz2 + 2))
+                  cwx.x * s0 + cwx.y * s1 + cwx.z * s2
+                }
+                valC0 + ifAabbDistBox(brickGeom.coarseOrigin, coarseMax, bPt)
+              }
+              val a = (0.5 + ph * invDx5).clamp(0.0, 1.0)
+              (fAcc + a, (select(isAnchor, true, qValid), select(isAnchor, ph, phiQ)))
+            }
+          }._1
+        }
+        val nextOpen = openAcc + Vec3(select(ax == 0, faceSum, 0.0), select(ax == 1, faceSum, 0.0), select(ax == 2, faceSum, 0.0))
+        val nextFc = Vec3(select(ax == 0, phiFc, fcAcc.x), select(ax == 1, phiFc, fcAcc.y), select(ax == 2, phiFc, fcAcc.z))
+        (nextOpen, nextFc)
+      }
+      val solVal = if (phiC >= intBandOut) {
+        0.0
+      } else if (phiC <= -intBandOut) {
+        1.0
+      } else {
+        val satX = fcPhiV.x.abs - epsInt > intLipStep
+        val satY = fcPhiV.y.abs - epsInt > intLipStep
+        val satZ = fcPhiV.z.abs - epsInt > intLipStep
+        (0 until 8).foldLeft(0.0) { (sAcc, m) =>
+          val sxPos = m >= 4
+          val syPos = m == 2 || m == 3 || m >= 6
+          val szPos = (m % 2) == 1
+          val sX = sxPos && satX
+          val sY = syPos && satY
+          val sZ = szPos && satZ
+          if (sX || sY || sZ) {
+            val pSat = select(sX, fcPhiV.x, select(sY, fcPhiV.y, fcPhiV.z))
+            sAcc + select(pSat < 0.0, 0.125, 0.0)
+          } else {
+            val bSamp = bCenter + stepX * select(sxPos, 0.25, -0.25) + stepY * select(syPos, 0.25, -0.25) + stepZ * select(szPos, 0.25, -0.25)
+            val bPt = sdfFoldBodyPointPhi(bSamp, brickDims.symAxis, brickGeom.symValue, pose.demihullOffset)
+            val (inFineBox, uFine) = sdfInFineBoxInvBounds(fineBounds, brickGeom.fineOrigin, invFineSp, bPt)
+            val (useFine, (sameNodeF, (fBase, sFine))) = if (inFineBox) {
+              val (nix, uxC) = ifNodeIdxHinted(uFine.x, brickDims.nx, nixC)
+              val (niy, uyC) = ifNodeIdxHinted(uFine.y, brickDims.ny, niyC)
+              val (niz, uzC) = ifNodeIdxHinted(uFine.z, brickDims.nz, nizC)
+              if (useFineC && nix == nixC && niy == niyC && niz == nizC) {
+                (true, (true, (0, Vec3(uxC - nix * 1.0, uyC - niy * 1.0, uzC - niz * 1.0))))
+              } else {
+                val lx0 = nix - bxLoC
+                val ly0 = niy - byLoC
+                val lz0 = niz - bzLoC
+                val sameBlk = inFineC && lx0 >= 0 && lx0 < bSz && ly0 >= 0 && ly0 < bSz && lz0 >= 0 && lz0 < bSz
+                if (sameBlk) {
+                  val base = select(useFineC, rsC * blkStride + (lx0 * edge + ly0) * edge + lz0, 0)
+                  (useFineC, (false, (base, Vec3(uxC - nix * 1.0, uyC - niy * 1.0, uzC - niz * 1.0))))
+                } else {
+                  val bxi = nix / safeB
+                  val byi = niy / safeB
+                  val bzi = niz / safeB
+                  val slotIdx = (bxi * brickDims.bdy + byi) * brickDims.bdz + bzi
+                  val rs = if (slotIdx >= 0 && slotIdx < S) { slots(slotIdx) } else { -1 }
+                  val hit = rs >= 0 && rs < maxSlots
+                  val base = select(hit, rs * blkStride + ((nix - bxi * bSz) * edge + (niy - byi * bSz)) * edge + (niz - bzi * bSz), 0)
+                  (hit, (false, (base, Vec3(uxC - nix * 1.0, uyC - niy * 1.0, uzC - niz * 1.0))))
+                }
+              }
+            } else {
+              (false, (false, (0, Vec3(0.0, 0.0, 0.0))))
+            }
+            val ph = if (useFine) {
+              val wx = ifQuadWeightsFromS(sFine.x)
+              val wy = ifQuadWeightsFromS(sFine.y)
+              val wz = ifQuadWeightsFromS(sFine.z)
+              if (sameNodeF) {
+                ifEvalSpline27(wx, wy, wz, cellC27)
+              } else {
+                val b0 = fBase
+                val b1 = fBase + edge2
+                val b2 = fBase + 2 * edge2
+                val s0 = wy.x * (wz.x * pool(b0) + wz.y * pool(b0 + 1) + wz.z * pool(b0 + 2))
+                  + wy.y * (wz.x * pool(b0 + edge) + wz.y * pool(b0 + edge + 1) + wz.z * pool(b0 + edge + 2))
+                  + wy.z * (wz.x * pool(b0 + edge2x) + wz.y * pool(b0 + edge2x + 1) + wz.z * pool(b0 + edge2x + 2))
+                val s1 = wy.x * (wz.x * pool(b1) + wz.y * pool(b1 + 1) + wz.z * pool(b1 + 2))
+                  + wy.y * (wz.x * pool(b1 + edge) + wz.y * pool(b1 + edge + 1) + wz.z * pool(b1 + edge + 2))
+                  + wy.z * (wz.x * pool(b1 + edge2x) + wz.y * pool(b1 + edge2x + 1) + wz.z * pool(b1 + edge2x + 2))
+                val s2 = wy.x * (wz.x * pool(b2) + wz.y * pool(b2 + 1) + wz.z * pool(b2 + 2))
+                  + wy.y * (wz.x * pool(b2 + edge) + wz.y * pool(b2 + edge + 1) + wz.z * pool(b2 + edge + 2))
+                  + wy.z * (wz.x * pool(b2 + edge2x) + wz.y * pool(b2 + edge2x + 1) + wz.z * pool(b2 + edge2x + 2))
+                wx.x * s0 + wx.y * s1 + wx.z * s2
+              }
+            } else {
+              val (cix, cwx) = ifQuadBasisHinted((bPt.x - brickGeom.coarseOrigin.x) * invCoarseSp.x, brickDims.cnx, cixC)
+              val (ciy, cwy) = ifQuadBasisHinted((bPt.y - brickGeom.coarseOrigin.y) * invCoarseSp.y, brickDims.cny, ciyC)
+              val (ciz, cwz) = ifQuadBasisHinted((bPt.z - brickGeom.coarseOrigin.z) * invCoarseSp.z, brickDims.cnz, cizC)
+              val valC0 = if (!useFineC && (cix - 1) == cixC && (ciy - 1) == ciyC && (ciz - 1) == cizC) {
+                ifEvalSpline27(cwx, cwy, cwz, cellC27)
+              } else {
+                val c0 = (cix - 1) * csx + (ciy - 1) * cpz + (ciz - 1)
+                val c1 = c0 + csx
+                val c2 = c0 + 2 * csx
+                val s0 = cwy.x * (cwz.x * coarse(c0) + cwz.y * coarse(c0 + 1) + cwz.z * coarse(c0 + 2))
+                  + cwy.y * (cwz.x * coarse(c0 + cpz) + cwz.y * coarse(c0 + cpz + 1) + cwz.z * coarse(c0 + cpz + 2))
+                  + cwy.z * (cwz.x * coarse(c0 + cpz2) + cwz.y * coarse(c0 + cpz2 + 1) + cwz.z * coarse(c0 + cpz2 + 2))
+                val s1 = cwy.x * (cwz.x * coarse(c1) + cwz.y * coarse(c1 + 1) + cwz.z * coarse(c1 + 2))
+                  + cwy.y * (cwz.x * coarse(c1 + cpz) + cwz.y * coarse(c1 + cpz + 1) + cwz.z * coarse(c1 + cpz + 2))
+                  + cwy.z * (cwz.x * coarse(c1 + cpz2) + cwz.y * coarse(c1 + cpz2 + 1) + cwz.z * coarse(c1 + cpz2 + 2))
+                val s2 = cwy.x * (cwz.x * coarse(c2) + cwz.y * coarse(c2 + 1) + cwz.z * coarse(c2 + 2))
+                  + cwy.y * (cwz.x * coarse(c2 + cpz) + cwz.y * coarse(c2 + cpz + 1) + cwz.z * coarse(c2 + cpz + 2))
+                  + cwy.z * (cwz.x * coarse(c2 + cpz2) + cwz.y * coarse(c2 + cpz2 + 1) + cwz.z * coarse(c2 + cpz2 + 2))
+                cwx.x * s0 + cwx.y * s1 + cwx.z * s2
+              }
+              valC0 + ifAabbDistBox(brickGeom.coarseOrigin, coarseMax, bPt)
+            }
+            sAcc + (0.5 - ph * invDx2).clamp(0.0, 1.0) * 0.125
+          }
+        }
+      }
+      (phiC, openVec, solVal)
+    }
+  }.unzipToBuf
+
+  ifSdfGeomCells(grid, phi, openSum, solid, dims, dxPhys, epsSdf)
 }
 
 // Samples a hybrid two-level `SDFBrick` hull + up to 4 analytic 3D H105 foils/struts into `IfSdfCell` `(phi, chi, open)`.
+// Hoists face-center evaluation + 0-iter early-out (using `L_hull = 1.45` for the brick and per-craft hoisted
+// `L_foil = max(1.05, 1.03 * sqrt(1 + sqrt(1 - invLip^2)))` for swept/filleted foils) and face-center 27-point
+// stencil cache (`IfSpline27`) outside the 24-point 4-blade pinwheel loop, with single-loop uniform-section Hermite
+// foil precomp (4-strip 2D AABBs, `isSym` single-side fast path, exact `errH` exterior/interior cull, Taylor-Newton
+// Dual1 polish), monotonic CSG lower bounds across all ops, and face-center-pruned 8-point interior sampling in 5 dispatches.
 kernel def if0_sdf_two_level_craft_geom[N, P, S, C](
   grid:       Buf[IfSdfCell, N],
   pool:       Buf[F32, P],
@@ -361,15 +1425,659 @@ kernel def if0_sdf_two_level_craft_geom[N, P, S, C](
   dxPhys:     F32,
   epsSdf:     F32,
 ): Buf[IfSdfCell, N] = {
-  val phi = sampleTwoLevelCraftPhiViewPrimal(pool, slots, coarse, ifGridPtsView[N](dims, gridOrigin, dxPhys), brickDims, brickGeom, pose, foils).toBuf
-  val acc0 = grid.view.map { c => (Vec3(0.0, 0.0, 0.0), 0.0) }.toBuf
-  val (acc, _) = Solver.evolve((acc0, 0), 83, 1) { st =>
-    val (a, n) = st
-    val pts = ifGridPtsView[N](dims, gridOrigin + ifSdfSampleOffset(n) * dxPhys, dxPhys)
-    val phiN = sampleTwoLevelCraftPhiViewPrimal(pool, slots, coarse, pts, brickDims, brickGeom, pose, foils)
-    (a.view.zip(phiN).map { (ai, ph) => ifSdfSampleAdd(ai, ph, n, dxPhys) }.toBuf, n + 1)
+  val pts = ifGridPtsView[N](dims, gridOrigin, dxPhys)
+  val rotT = pose.quat.toRotTranspose
+  val mRots = Arr(
+    foils(0).mountQuat.toRotTranspose,
+    foils(1).mountQuat.toRotTranspose,
+    foils(2).mountQuat.toRotTranspose,
+    foils(3).mountQuat.toRotTranspose,
+  )
+  val boxes = Arr(
+    foilBoxSpecOf(foils(0)),
+    foilBoxSpecOf(foils(1)),
+    foilBoxSpecOf(foils(2)),
+    foilBoxSpecOf(foils(3)),
+  )
+  val lFoil: F32 = (0 until 4).foldLeft(1.05) { (lAcc, j) =>
+    val sinMaxJ = (1.0 - boxes(j)._2._1.sq).posPart.sqrt
+    val lJ: F32 = select(foils(j).active, (1.03 * (1.0 + sinMaxJ).sqrt).max(1.05), 1.05)
+    lAcc.max(lJ)
   }
-  ifSdfGeomCells(grid, phi, acc, dims, dxPhys, epsSdf)
+  val dummyPre = ifFoilPrecompDummy()
+  val ((fp0, fp1), (fp2, fp3)) = (0 until 4).foldLeft(((dummyPre, dummyPre), (dummyPre, dummyPre))) { (acc, j) =>
+    val ((a0, a1), (a2, a3)) = acc
+    val fp = ifFoilPrecompOf(foils(j), dummyPre)
+    ((if (j == 0) fp else a0, if (j == 1) fp else a1), (if (j == 2) fp else a2, if (j == 3) fp else a3))
+  }
+  val foilPre = Arr(fp0, fp1, fp2, fp3)
+
+  val fineDims = (brickDims.nx, brickDims.ny, brickDims.nz)
+  val invFineSp = Vec3(1.0 / brickGeom.fineSpacing.x, 1.0 / brickGeom.fineSpacing.y, 1.0 / brickGeom.fineSpacing.z)
+  val invCoarseSp = Vec3(1.0 / brickGeom.coarseSpacing.x, 1.0 / brickGeom.coarseSpacing.y, 1.0 / brickGeom.coarseSpacing.z)
+  val coarseMax = Vec3(
+    brickGeom.coarseOrigin.x + (brickDims.cnx - 1) * brickGeom.coarseSpacing.x,
+    brickGeom.coarseOrigin.y + (brickDims.cny - 1) * brickGeom.coarseSpacing.y,
+    brickGeom.coarseOrigin.z + (brickDims.cnz - 1) * brickGeom.coarseSpacing.z,
+  )
+  val bSz = brickDims.blockSize
+  val fineBounds: (Bool, (Vec3[F32], Vec3[F32])) = sdfFineBoxBounds(fineDims, bSz)
+  val safeB = select(bSz > 0, bSz, 1)
+  val edge = select(bSz > 0, bSz + 2, 2)
+  val edge2 = edge * edge
+  val edge2x = 2 * edge
+  val blkStride = edge * edge2
+  val maxSlots = P / blkStride
+  val cpy = brickDims.cny + 2
+  val cpz = brickDims.cnz + 2
+  val cpz2 = 2 * cpz
+  val csx = cpy * cpz
+
+  val stepX = rotT.mulVec(Vec3(dxPhys, 0.0, 0.0))
+  val stepY = rotT.mulVec(Vec3(0.0, dxPhys, 0.0))
+  val stepZ = rotT.mulVec(Vec3(0.0, 0.0, dxPhys))
+  val invDx5 = 5.0 / dxPhys
+  val invDx2 = 2.0 / dxPhys
+  val lHull: F32 = lFoil.max(1.45)
+  val lipInDx = lFoil * dxPhys
+  val lipOutDx = lHull * dxPhys
+  val foilLipHalfDx = 0.5 * lipInDx
+  val hullStepFc = 0.5 * lipOutDx
+  val hullCellSpanDx = 0.755 * lipOutDx
+  val cellBandIn = (lFoil * 0.755 + 0.115) * dxPhys
+  val cellBandOut = (lHull * 0.755 + 0.125) * dxPhys
+  val intBandIn = (lFoil * 0.4330127 + 0.265) * dxPhys
+  val intBandOut = (lHull * 0.4330127 + 0.272) * dxPhys
+  val faceBandIn = (lFoil * 0.5656854 + 0.106) * dxPhys
+  val faceBandOut = (lHull * 0.5656854 + 0.115) * dxPhys
+  val epsFaceIn = faceBandIn + 0.01 * dxPhys
+  val epsFaceOut = faceBandOut + 0.01 * dxPhys
+  val epsSample = 0.105 * dxPhys
+  val epsInt = 0.255 * dxPhys
+
+  val k0u = select(foils(0).active && foils(0).csgOp == 1, foils(0).smoothK, 0.0)
+  val k1u = select(foils(1).active && foils(1).csgOp == 1, foils(1).smoothK, 0.0)
+  val k2u = select(foils(2).active && foils(2).csgOp == 1, foils(2).smoothK, 0.0)
+  val k3u = select(foils(3).active && foils(3).csgOp == 1, foils(3).smoothK, 0.0)
+  val totalSmoothK = k0u + k1u + k2u + k3u
+  val hasSubOrInt = (foils(0).active && foils(0).csgOp >= 2)
+    || (foils(1).active && foils(1).csgOp >= 2)
+    || (foils(2).active && foils(2).csgOp >= 2)
+    || (foils(3).active && foils(3).csgOp >= 2)
+  val hasIntersect = (foils(0).active && foils(0).csgOp >= 4)
+    || (foils(1).active && foils(1).csgOp >= 4)
+    || (foils(2).active && foils(2).csgOp >= 4)
+    || (foils(3).active && foils(3).csgOp >= 4)
+  val cellFoilThresh: IfF4 = (
+    Complex(cellBandIn + k1u + k2u + k3u + k0u, cellBandIn + k2u + k3u + k1u),
+    Complex(cellBandIn + k3u + k2u, cellBandIn + k3u),
+  )
+  val zeroLb4: IfF4 = (Complex(0.0, 0.0), Complex(0.0, 0.0))
+  val phiModeEps: F32 = 1.0e30
+
+  val (phi, openSum, solid) = pts.map { p =>
+    val bCenter = pose.pivot + rotT.mulVec(p - pose.cg)
+    val bPtC = sdfFoldBodyPointPhi(bCenter, brickDims.symAxis, brickGeom.symValue, pose.demihullOffset)
+    val (inFineC, uFineC) = sdfInFineBoxInvBounds(fineBounds, brickGeom.fineOrigin, invFineSp, bPtC)
+    val (useFineC, (fBaseC, (sFineC, ((nixC, (niyC, nizC)), ((bxLoC, (byLoC, bzLoC)), rsC))))) = if (inFineC) {
+      val (ix, uxC) = sdfNodeIdxClampedFast(uFineC.x, brickDims.nx)
+      val (iy, uyC) = sdfNodeIdxClampedFast(uFineC.y, brickDims.ny)
+      val (iz, uzC) = sdfNodeIdxClampedFast(uFineC.z, brickDims.nz)
+      val bxi = ix / safeB
+      val byi = iy / safeB
+      val bzi = iz / safeB
+      val slotIdx = (bxi * brickDims.bdy + byi) * brickDims.bdz + bzi
+      val r = if (slotIdx >= 0 && slotIdx < S) { slots(slotIdx) } else { -1 }
+      val hit = r >= 0 && r < maxSlots
+      val xl = bxi * bSz
+      val yl = byi * bSz
+      val zl = bzi * bSz
+      val base = select(hit, r * blkStride + ((ix - xl) * edge + (iy - yl)) * edge + (iz - zl), 0)
+      (hit, (base, (Vec3(uxC - ix * 1.0, uyC - iy * 1.0, uzC - iz * 1.0), ((ix, (iy, iz)), ((xl, (yl, zl)), r)))))
+    } else {
+      (false, (0, (Vec3(0.0, 0.0, 0.0), ((0, (0, 0)), ((0, (0, 0)), -1)))))
+    }
+    val (phiHullC, ((cixC, (ciyC, cizC)), cellC27)) = if (useFineC) {
+      val wx = ifQuadWeightsFromS(sFineC.x)
+      val wy = ifQuadWeightsFromS(sFineC.y)
+      val wz = ifQuadWeightsFromS(sFineC.z)
+      val b0 = fBaseC
+      val b1 = fBaseC + edge2
+      val b2 = fBaseC + 2 * edge2
+      val s27: IfSpline27 = (
+        (
+          Vec3(pool(b0), pool(b0 + 1), pool(b0 + 2)),
+          (
+            Vec3(pool(b0 + edge), pool(b0 + edge + 1), pool(b0 + edge + 2)),
+            Vec3(pool(b0 + edge2x), pool(b0 + edge2x + 1), pool(b0 + edge2x + 2)),
+          ),
+        ),
+        (
+          (
+            Vec3(pool(b1), pool(b1 + 1), pool(b1 + 2)),
+            (
+              Vec3(pool(b1 + edge), pool(b1 + edge + 1), pool(b1 + edge + 2)),
+              Vec3(pool(b1 + edge2x), pool(b1 + edge2x + 1), pool(b1 + edge2x + 2)),
+            ),
+          ),
+          (
+            Vec3(pool(b2), pool(b2 + 1), pool(b2 + 2)),
+            (
+              Vec3(pool(b2 + edge), pool(b2 + edge + 1), pool(b2 + edge + 2)),
+              Vec3(pool(b2 + edge2x), pool(b2 + edge2x + 1), pool(b2 + edge2x + 2)),
+            ),
+          ),
+        ),
+      )
+      (ifEvalSpline27(wx, wy, wz, s27), ((0, (0, 0)), s27))
+    } else {
+      val (cx, cwx) = quadBasis1DPhi((bPtC.x - brickGeom.coarseOrigin.x) * invCoarseSp.x, brickDims.cnx)
+      val (cy, cwy) = quadBasis1DPhi((bPtC.y - brickGeom.coarseOrigin.y) * invCoarseSp.y, brickDims.cny)
+      val (cz, cwz) = quadBasis1DPhi((bPtC.z - brickGeom.coarseOrigin.z) * invCoarseSp.z, brickDims.cnz)
+      val c0 = (cx - 1) * csx + (cy - 1) * cpz + (cz - 1)
+      val c1 = c0 + csx
+      val c2 = c0 + 2 * csx
+      val s27: IfSpline27 = (
+        (
+          Vec3(coarse(c0), coarse(c0 + 1), coarse(c0 + 2)),
+          (
+            Vec3(coarse(c0 + cpz), coarse(c0 + cpz + 1), coarse(c0 + cpz + 2)),
+            Vec3(coarse(c0 + cpz2), coarse(c0 + cpz2 + 1), coarse(c0 + cpz2 + 2)),
+          ),
+        ),
+        (
+          (
+            Vec3(coarse(c1), coarse(c1 + 1), coarse(c1 + 2)),
+            (
+              Vec3(coarse(c1 + cpz), coarse(c1 + cpz + 1), coarse(c1 + cpz + 2)),
+              Vec3(coarse(c1 + cpz2), coarse(c1 + cpz2 + 1), coarse(c1 + cpz2 + 2)),
+            ),
+          ),
+          (
+            Vec3(coarse(c2), coarse(c2 + 1), coarse(c2 + 2)),
+            (
+              Vec3(coarse(c2 + cpz), coarse(c2 + cpz + 1), coarse(c2 + cpz + 2)),
+              Vec3(coarse(c2 + cpz2), coarse(c2 + cpz2 + 1), coarse(c2 + cpz2 + 2)),
+            ),
+          ),
+        ),
+      )
+      (ifEvalSpline27(cwx, cwy, cwz, s27) + ifAabbDistBox(brickGeom.coarseOrigin, coarseMax, bPtC), ((cx - 1, (cy - 1, cz - 1)), s27))
+    }
+
+    val (phiC, (flb0C, (flb1C, (flb2C, flb3C)))) = (0 until 4).foldLeft(
+      (phiHullC, (0.0, (0.0, (0.0, 0.0)))),
+    ) { (st, j) =>
+      val (accP, (l0, (l1, (l2, l3)))) = st
+      val fj = foils(j)
+      if (!fj.active) {
+        st
+      } else {
+        val resF = ifFoil3dEvalOrLb(accP, 0.0, phiModeEps, false, boxes(j), foilPre(j), fj, mRots(j), bCenter)
+        val nextAcc = if (ifCsgCanSkipSample(fj.csgOp, accP, resF, fj.smoothK, phiModeEps)) {
+          accP
+        } else {
+          sdfCsgOp(fj.csgOp, accP, resF, fj.smoothK)
+        }
+        (
+          nextAcc,
+          (
+            select(j == 0, resF, l0),
+            (select(j == 1, resF, l1), (select(j == 2, resF, l2), select(j == 3, resF, l3))),
+          ),
+        )
+      }
+    }
+    val hullFarQuick = !hasIntersect && (phiHullC > lipOutDx + totalSmoothK)
+    val cellBandEff = select(hullFarQuick, cellBandIn, cellBandOut)
+    if (phiC >= cellBandEff) {
+      (phiC, Vec3(25.0, 25.0, 25.0), 0.0)
+    } else if (phiC <= -cellBandEff) {
+      (phiC, Vec3(0.0, 0.0, 0.0), 1.0)
+    } else {
+      val phiFLbCell: IfF4 = (Complex(flb0C, flb1C), Complex(flb2C, flb3C))
+      val fn0 = foils(0).active && (foils(0).csgOp >= 2 || flb0C <= cellFoilThresh._1.re)
+      val fn1 = foils(1).active && (foils(1).csgOp >= 2 || flb1C <= cellFoilThresh._1.im)
+      val fn2 = foils(2).active && (foils(2).csgOp >= 2 || flb2C <= cellFoilThresh._2.re)
+      val fn3 = foils(3).active && (foils(3).csgOp >= 2 || flb3C <= cellFoilThresh._2.im)
+      val fNear: IfB4 = ((fn0, fn1), (fn2, fn3))
+      val anyNearCell = fn0 || fn1 || fn2 || fn3
+      val k0c = select(fn0, k0u, 0.0)
+      val k1c = select(fn1, k1u, 0.0)
+      val k2c = select(fn2, k2u, 0.0)
+      val k3c = select(fn3, k3u, 0.0)
+      val totKc = k0c + k1c + k2c + k3c
+      val remKCell: IfF4 = (Complex(k1c + k2c + k3c, k2c + k3c), Complex(k3c, 0.0))
+      val faceFoilThreshCell: IfF4 = (
+        Complex(faceBandIn + k1c + k2c + k3c + k0c, faceBandIn + k2c + k3c + k1c),
+        Complex(faceBandIn + k3c + k2c, faceBandIn + k3c),
+      )
+      val hullFarCell = !hasIntersect && (phiHullC > lipOutDx + totKc)
+
+      val fni0 = fn0 && (foils(0).csgOp >= 2 || flb0C <= intBandIn + k1c + k2c + k3c + k0c)
+      val fni1 = fn1 && (foils(1).csgOp >= 2 || flb1C <= intBandIn + k2c + k3c + k1c)
+      val fni2 = fn2 && (foils(2).csgOp >= 2 || flb2C <= intBandIn + k3c + k2c)
+      val fni3 = fn3 && (foils(3).csgOp >= 2 || flb3C <= intBandIn + k3c)
+      val fNearInt: IfB4 = ((fni0, fni1), (fni2, fni3))
+      val k0i = select(fni0, k0u, 0.0)
+      val k1i = select(fni1, k1u, 0.0)
+      val k2i = select(fni2, k2u, 0.0)
+      val k3i = select(fni3, k3u, 0.0)
+      val totKI = k0i + k1i + k2i + k3i
+      val remKInt: IfF4 = (Complex(k1i + k2i + k3i, k2i + k3i), Complex(k3i, 0.0))
+      val hullFarInt = hullFarCell || (!hasIntersect && phiHullC > intBandOut + totKI)
+      val intBandEff = select(hullFarInt, intBandIn, intBandOut)
+      val skipInt = phiC >= intBandEff || phiC <= -intBandEff
+      val initSol = select(phiC <= -intBandEff, 1.0, 0.0)
+      val cellHint: IfHint = ((inFineC, useFineC), (((nixC, (niyC, nizC)), ((bxLoC, (byLoC, bzLoC)), rsC)), (cixC, (ciyC, cizC))))
+
+      val ((openVec, solVal), _) = (0 until 4).foldLeft(
+        ((Vec3(0.0, 0.0, 0.0), initSol), (Vec3(0.0, 0.0, 0.0), Vec3(lipOutDx, lipOutDx, lipOutDx))),
+      ) { (accState, stage) =>
+        val ((openAcc, solAcc), (fcPAcc, fcLAcc)) = accState
+        val isInt = stage == 3
+        if (isInt && skipInt) {
+          accState
+        } else {
+          val bFc = bCenter + v3Select(stage == 0, stepX, v3Select(stage == 1, stepY, stepZ)) * 0.5
+          val (pHFcPre, (pHFcLbPre, (fcHint, fcC27))) = if (isInt || hullFarCell) {
+            (phiHullC, (phiHullC - hullStepFc, (cellHint, cellC27)))
+          } else {
+            val bPtFc = sdfFoldBodyPointPhi(bFc, brickDims.symAxis, brickGeom.symValue, pose.demihullOffset)
+            val (inFineFc, uFineFc) = sdfInFineBoxInvBounds(fineBounds, brickGeom.fineOrigin, invFineSp, bPtFc)
+            val (useFineFc, (sameNodeFcC, (fBaseFc, (sFineFc, ((nixFc, (niyFc, nizFc)), ((bxLoFc, (byLoFc, bzLoFc)), rsFc)))))) = if (inFineFc) {
+              val (ix, uxC) = ifNodeIdxHinted(uFineFc.x, brickDims.nx, nixC)
+              val (iy, uyC) = ifNodeIdxHinted(uFineFc.y, brickDims.ny, niyC)
+              val (iz, uzC) = ifNodeIdxHinted(uFineFc.z, brickDims.nz, nizC)
+              val sf = Vec3(uxC - ix * 1.0, uyC - iy * 1.0, uzC - iz * 1.0)
+              if (useFineC && ix == nixC && iy == niyC && iz == nizC) {
+                (true, (true, (0, (sf, ((ix, (iy, iz)), ((bxLoC, (byLoC, bzLoC)), rsC))))))
+              } else {
+                val lx0 = ix - bxLoC
+                val ly0 = iy - byLoC
+                val lz0 = iz - bzLoC
+                val sameBlk = inFineC && lx0 >= 0 && lx0 < bSz && ly0 >= 0 && ly0 < bSz && lz0 >= 0 && lz0 < bSz
+                if (sameBlk) {
+                  val base = select(useFineC, rsC * blkStride + (lx0 * edge + ly0) * edge + lz0, 0)
+                  (useFineC, (false, (base, (sf, ((ix, (iy, iz)), ((bxLoC, (byLoC, bzLoC)), rsC))))))
+                } else {
+                  val bxi = ix / safeB
+                  val byi = iy / safeB
+                  val bzi = iz / safeB
+                  val slotIdx = (bxi * brickDims.bdy + byi) * brickDims.bdz + bzi
+                  val r = if (slotIdx >= 0 && slotIdx < S) { slots(slotIdx) } else { -1 }
+                  val hit = r >= 0 && r < maxSlots
+                  val xl = bxi * bSz
+                  val yl = byi * bSz
+                  val zl = bzi * bSz
+                  val base = select(hit, r * blkStride + ((ix - xl) * edge + (iy - yl)) * edge + (iz - zl), 0)
+                  (hit, (false, (base, (sf, ((ix, (iy, iz)), ((xl, (yl, zl)), r))))))
+                }
+              }
+            } else {
+              (false, (false, (0, (Vec3(0.0, 0.0, 0.0), ((0, (0, 0)), ((0, (0, 0)), -1))))))
+            }
+            val (vH, ((cixFc, (ciyFc, cizFc)), s27)) = if (useFineFc) {
+              val wx = ifQuadWeightsFromS(sFineFc.x)
+              val wy = ifQuadWeightsFromS(sFineFc.y)
+              val wz = ifQuadWeightsFromS(sFineFc.z)
+              val sp27: IfSpline27 = if (sameNodeFcC) {
+                cellC27
+              } else {
+                val b0 = fBaseFc
+                val b1 = fBaseFc + edge2
+                val b2 = fBaseFc + 2 * edge2
+                (
+                  (
+                    Vec3(pool(b0), pool(b0 + 1), pool(b0 + 2)),
+                    (
+                      Vec3(pool(b0 + edge), pool(b0 + edge + 1), pool(b0 + edge + 2)),
+                      Vec3(pool(b0 + edge2x), pool(b0 + edge2x + 1), pool(b0 + edge2x + 2)),
+                    ),
+                  ),
+                  (
+                    (
+                      Vec3(pool(b1), pool(b1 + 1), pool(b1 + 2)),
+                      (
+                        Vec3(pool(b1 + edge), pool(b1 + edge + 1), pool(b1 + edge + 2)),
+                        Vec3(pool(b1 + edge2x), pool(b1 + edge2x + 1), pool(b1 + edge2x + 2)),
+                      ),
+                    ),
+                    (
+                      Vec3(pool(b2), pool(b2 + 1), pool(b2 + 2)),
+                      (
+                        Vec3(pool(b2 + edge), pool(b2 + edge + 1), pool(b2 + edge + 2)),
+                        Vec3(pool(b2 + edge2x), pool(b2 + edge2x + 1), pool(b2 + edge2x + 2)),
+                      ),
+                    ),
+                  ),
+                )
+              }
+              (ifEvalSpline27(wx, wy, wz, sp27), ((cixC, (ciyC, cizC)), sp27))
+            } else {
+              val (cx, cwx) = ifQuadBasisHinted((bPtFc.x - brickGeom.coarseOrigin.x) * invCoarseSp.x, brickDims.cnx, cixC)
+              val (cy, cwy) = ifQuadBasisHinted((bPtFc.y - brickGeom.coarseOrigin.y) * invCoarseSp.y, brickDims.cny, ciyC)
+              val (cz, cwz) = ifQuadBasisHinted((bPtFc.z - brickGeom.coarseOrigin.z) * invCoarseSp.z, brickDims.cnz, cizC)
+              val cx0 = cx - 1
+              val cy0 = cy - 1
+              val cz0 = cz - 1
+              val sp27: IfSpline27 = if (!useFineC && cx0 == cixC && cy0 == ciyC && cz0 == cizC) {
+                cellC27
+              } else {
+                val c0 = cx0 * csx + cy0 * cpz + cz0
+                val c1 = c0 + csx
+                val c2 = c0 + 2 * csx
+                (
+                  (
+                    Vec3(coarse(c0), coarse(c0 + 1), coarse(c0 + 2)),
+                    (
+                      Vec3(coarse(c0 + cpz), coarse(c0 + cpz + 1), coarse(c0 + cpz + 2)),
+                      Vec3(coarse(c0 + cpz2), coarse(c0 + cpz2 + 1), coarse(c0 + cpz2 + 2)),
+                    ),
+                  ),
+                  (
+                    (
+                      Vec3(coarse(c1), coarse(c1 + 1), coarse(c1 + 2)),
+                      (
+                        Vec3(coarse(c1 + cpz), coarse(c1 + cpz + 1), coarse(c1 + cpz + 2)),
+                        Vec3(coarse(c1 + cpz2), coarse(c1 + cpz2 + 1), coarse(c1 + cpz2 + 2)),
+                      ),
+                    ),
+                    (
+                      Vec3(coarse(c2), coarse(c2 + 1), coarse(c2 + 2)),
+                      (
+                        Vec3(coarse(c2 + cpz), coarse(c2 + cpz + 1), coarse(c2 + cpz + 2)),
+                        Vec3(coarse(c2 + cpz2), coarse(c2 + cpz2 + 1), coarse(c2 + cpz2 + 2)),
+                      ),
+                    ),
+                  ),
+                )
+              }
+              (ifEvalSpline27(cwx, cwy, cwz, sp27) + ifAabbDistBox(brickGeom.coarseOrigin, coarseMax, bPtFc), ((cx0, (cy0, cz0)), sp27))
+            }
+            val hNew: IfHint = ((inFineFc, useFineFc), (((nixFc, (niyFc, nizFc)), ((bxLoFc, (byLoFc, bzLoFc)), rsFc)), (cixFc, (ciyFc, cizFc))))
+            (vH, (vH, (hNew, s27)))
+          }
+          val ((inFineFc, useFineFc), (((nixFc, (niyFc, nizFc)), ((bxLoFc, (byLoFc, bzLoFc)), rsFc)), (cixFc, (ciyFc, cizFc)))) = fcHint
+          val stepU = v3Select(stage == 0, stepY, stepX)
+          val stepV = v3Select(stage == 2, stepY, stepZ)
+          val ((phiFc, (phiFcBound, lipFcDx)), ((hullFarStage, pHStage), ((nearStage, remKStage), (lbStage, (earlyDone, earlySum))))) = if (isInt) {
+            ((0.0, (0.0, lipOutDx)), ((hullFarInt, phiHullC), ((fNearInt, remKInt), (phiFLbCell, (false, 0.0)))))
+          } else {
+            val epsFc = select(hullFarCell, epsFaceIn, epsFaceOut)
+            val (phFc, (posLbFc, (((nf0, nf1), (nf2, nf3)), (fl0, (fl1, (fl2, fl3)))))) = if (!anyNearCell) {
+              (pHFcPre, (pHFcLbPre, (fNear, (0.0, (0.0, (0.0, 0.0))))))
+            } else {
+              (0 until 4).foldLeft(
+                (pHFcPre, (pHFcLbPre, (fNear, (0.0, (0.0, (0.0, 0.0)))))),
+              ) { (fst, j) =>
+                val (accP, (lbAcc, (((n0, n1), (n2, n3)), (l0, (l1, (l2, l3)))))) = fst
+                if (!ifGet4B(fNear, j)) {
+                  fst
+                } else {
+                  val fj = foils(j)
+                  val epsJ = epsFc + ifGet4F(remKCell, j)
+                  val lbProp = ifGet4F(phiFLbCell, j) - foilLipHalfDx
+                  val (nextAcc, (nextLbAcc, lbOut)) = if ((!hasSubOrInt && accP < -epsFc) || ifCsgCanSkipSample(fj.csgOp, accP, lbProp, fj.smoothK, epsJ)) {
+                    val lbSkip = if (fj.csgOp == 0) lbAcc.min(lbProp) else if (fj.csgOp == 1) lbAcc.min(lbProp - fj.smoothK) else lbAcc
+                    (accP, (lbSkip, lbProp))
+                  } else {
+                    val resF = ifFoil3dEvalOrLb(accP, lbProp, epsJ, false, boxes(j), foilPre(j), fj, mRots(j), bFc)
+                    if (ifCsgCanSkipSample(fj.csgOp, accP, resF, fj.smoothK, epsJ)) {
+                      val lbSkip = if (fj.csgOp == 0) lbAcc.min(resF) else if (fj.csgOp == 1) lbAcc.min(resF - fj.smoothK) else lbAcc
+                      (accP, (lbSkip, resF))
+                    } else {
+                      val nextP = sdfCsgOp(fj.csgOp, accP, resF, fj.smoothK)
+                      val lbEval = if (lbAcc == accP) nextP else select(fj.csgOp == 0, lbAcc.min(resF), sdfCsgOp(fj.csgOp, lbAcc, resF, fj.smoothK))
+                      (nextP, (lbEval, resF))
+                    }
+                  }
+                  val keepFaceJ = fj.csgOp >= 2 || lbOut <= ifGet4F(faceFoilThreshCell, j)
+                  (
+                    nextAcc,
+                    (
+                      nextLbAcc,
+                      (
+                        (
+                          (select(j == 0, keepFaceJ, n0), select(j == 1, keepFaceJ, n1)),
+                          (select(j == 2, keepFaceJ, n2), select(j == 3, keepFaceJ, n3)),
+                        ),
+                        (
+                          select(j == 0, lbOut, l0),
+                          (select(j == 1, lbOut, l1), (select(j == 2, lbOut, l2), select(j == 3, lbOut, l3))),
+                        ),
+                      ),
+                    ),
+                  )
+                }
+              }
+            }
+            val k0f = select(nf0, k0u, 0.0)
+            val k1f = select(nf1, k1u, 0.0)
+            val k2f = select(nf2, k2u, 0.0)
+            val k3f = select(nf3, k3u, 0.0)
+            val totKF = k0f + k1f + k2f + k3f
+            val remKF: IfF4 = (Complex(k1f + k2f + k3f, k2f + k3f), Complex(k3f, 0.0))
+            val hullFarF = hullFarCell || (!hasIntersect && pHFcLbPre > faceBandOut + totKF)
+            val lipF = select(hullFarF, lipInDx, lipOutDx)
+            val fcBandF = select(hullFarF, faceBandIn, faceBandOut)
+            val fcBound = select(phFc >= 0.0, phFc.min(posLbFc), phFc)
+            val doneHi = fcBound > fcBandF
+            val doneLo = fcBound < -fcBandF
+            val fcNearB: IfB4 = ((nf0, nf1), (nf2, nf3))
+            val fcLbPack: IfF4 = (Complex(fl0, fl1), Complex(fl2, fl3))
+            ((phFc, (fcBound, lipF)), ((hullFarF, pHFcPre), ((fcNearB, remKF), (fcLbPack, (doneHi || doneLo, select(doneHi, 25.0, 0.0))))))
+          }
+          val stageSum = if (earlyDone) {
+            earlySum
+          } else {
+            val anyNearStage = nearStage._1._1 || nearStage._1._2 || nearStage._2._1 || nearStage._2._2
+            val epsStage = select(isInt, epsInt, epsSample)
+            val initAccSum = select(isInt, 0.0, (0.5 + phiFc * invDx5).clamp(0.0, 1.0))
+            val satIntX = isInt && (fcPAcc.x.abs - epsInt > fcLAcc.x * 0.4330127)
+            val satIntY = isInt && (fcPAcc.y.abs - epsInt > fcLAcc.y * 0.4330127)
+            val satIntZ = isInt && (fcPAcc.z.abs - epsInt > fcLAcc.z * 0.4330127)
+            val lipStage = select(hullFarStage, lipInDx, lipOutDx)
+            (0 until 24).foldLeft(
+              (initAccSum, (false, ((false, 0.0), zeroLb4))),
+            ) { (st, idx) =>
+              if (st._2._1) {
+                st
+              } else {
+                val (fAcc, (_, ((qValid, phiQ), qFoilLb))) = st
+                val ((u, v), ((dFcRaw, dPar), isAnchor)) = if (isInt) {
+                  ((0.0, 0.0), ((0.4330127, 0.0), false))
+                } else {
+                  ifFacePinwheelStep(idx)
+                }
+                val (isSat, contribSat) = if (isInt) {
+                  val sX = satIntX && idx >= 4
+                  val sY = satIntY && (idx == 2 || idx == 3 || idx >= 6)
+                  val sZ = satIntZ && ((idx % 2) == 1)
+                  if (sX || sY || sZ) {
+                    val pSat = select(sX, fcPAcc.x, select(sY, fcPAcc.y, fcPAcc.z))
+                    (true, select(pSat < 0.0, 0.125, 0.0))
+                  } else {
+                    (false, 0.0)
+                  }
+                } else {
+                  val fcSat = phiFcBound.abs - epsSample > lipFcDx * dFcRaw
+                  val parSat = !isAnchor && qValid && (phiQ.abs - epsSample > lipStage * dPar)
+                  if (fcSat || parSat) {
+                    val isPos = select(fcSat, phiFcBound > 0.0, phiQ > 0.0)
+                    (true, select(isPos, 1.0, 0.0))
+                  } else {
+                    (false, 0.0)
+                  }
+                }
+                if (isSat) {
+                  val nextQValid = select(isAnchor, false, qValid)
+                  val nextSkip = isInt && (idx == 7)
+                  (fAcc + contribSat, (nextSkip, ((nextQValid, phiQ), qFoilLb)))
+                } else {
+                  val bSamp = if (isInt) {
+                    val sx = select(idx >= 4, 0.25, -0.25)
+                    val sy = select(idx == 2 || idx == 3 || idx >= 6, 0.25, -0.25)
+                    val sz = select((idx % 2) == 1, 0.25, -0.25)
+                    bCenter + stepX * sx + stepY * sy + stepZ * sz
+                  } else {
+                    bFc + stepU * u + stepV * v
+                  }
+                  val (pH, pHPosLb) = if (hullFarStage) {
+                    val lbH = select(isInt || hullFarCell, phiHullC - select(isInt, lipOutDx * 0.4330127, hullCellSpanDx), pHStage - lipOutDx * dFcRaw)
+                    (pHStage, lbH)
+                  } else {
+                    val bPt = sdfFoldBodyPointPhi(bSamp, brickDims.symAxis, brickGeom.symValue, pose.demihullOffset)
+                    val (inFineBox, uFine) = sdfInFineBoxInvBounds(fineBounds, brickGeom.fineOrigin, invFineSp, bPt)
+                    val (useFine, (sameNodeF, (fBase, sFine))) = if (inFineBox) {
+                      val (nix, uxC) = ifNodeIdxHinted(uFine.x, brickDims.nx, nixFc)
+                      val (niy, uyC) = ifNodeIdxHinted(uFine.y, brickDims.ny, niyFc)
+                      val (niz, uzC) = ifNodeIdxHinted(uFine.z, brickDims.nz, nizFc)
+                      if (useFineFc && nix == nixFc && niy == niyFc && niz == nizFc) {
+                        (true, (true, (0, Vec3(uxC - nix * 1.0, uyC - niy * 1.0, uzC - niz * 1.0))))
+                      } else {
+                        val lx0 = nix - bxLoFc
+                        val ly0 = niy - byLoFc
+                        val lz0 = niz - bzLoFc
+                        val sameBlk = inFineFc && lx0 >= 0 && lx0 < bSz && ly0 >= 0 && ly0 < bSz && lz0 >= 0 && lz0 < bSz
+                        if (sameBlk) {
+                          val base = select(useFineFc, rsFc * blkStride + (lx0 * edge + ly0) * edge + lz0, 0)
+                          (useFineFc, (false, (base, Vec3(uxC - nix * 1.0, uyC - niy * 1.0, uzC - niz * 1.0))))
+                        } else {
+                          val bxi = nix / safeB
+                          val byi = niy / safeB
+                          val bzi = niz / safeB
+                          val slotIdx = (bxi * brickDims.bdy + byi) * brickDims.bdz + bzi
+                          val rs = if (slotIdx >= 0 && slotIdx < S) { slots(slotIdx) } else { -1 }
+                          val hit = rs >= 0 && rs < maxSlots
+                          val base = select(hit, rs * blkStride + ((nix - bxi * bSz) * edge + (niy - byi * bSz)) * edge + (niz - bzi * bSz), 0)
+                          (hit, (false, (base, Vec3(uxC - nix * 1.0, uyC - niy * 1.0, uzC - niz * 1.0))))
+                        }
+                      }
+                    } else {
+                      (false, (false, (0, Vec3(0.0, 0.0, 0.0))))
+                    }
+                    val vh = if (useFine) {
+                      val wx = ifQuadWeightsFromS(sFine.x)
+                      val wy = ifQuadWeightsFromS(sFine.y)
+                      val wz = ifQuadWeightsFromS(sFine.z)
+                      if (sameNodeF) {
+                        ifEvalSpline27(wx, wy, wz, fcC27)
+                      } else {
+                        val b0 = fBase
+                        val b1 = fBase + edge2
+                        val b2 = fBase + 2 * edge2
+                        val s0 = wy.x * (wz.x * pool(b0) + wz.y * pool(b0 + 1) + wz.z * pool(b0 + 2))
+                          + wy.y * (wz.x * pool(b0 + edge) + wz.y * pool(b0 + edge + 1) + wz.z * pool(b0 + edge + 2))
+                          + wy.z * (wz.x * pool(b0 + edge2x) + wz.y * pool(b0 + edge2x + 1) + wz.z * pool(b0 + edge2x + 2))
+                        val s1 = wy.x * (wz.x * pool(b1) + wz.y * pool(b1 + 1) + wz.z * pool(b1 + 2))
+                          + wy.y * (wz.x * pool(b1 + edge) + wz.y * pool(b1 + edge + 1) + wz.z * pool(b1 + edge + 2))
+                          + wy.z * (wz.x * pool(b1 + edge2x) + wz.y * pool(b1 + edge2x + 1) + wz.z * pool(b1 + edge2x + 2))
+                        val s2 = wy.x * (wz.x * pool(b2) + wz.y * pool(b2 + 1) + wz.z * pool(b2 + 2))
+                          + wy.y * (wz.x * pool(b2 + edge) + wz.y * pool(b2 + edge + 1) + wz.z * pool(b2 + edge + 2))
+                          + wy.z * (wz.x * pool(b2 + edge2x) + wz.y * pool(b2 + edge2x + 1) + wz.z * pool(b2 + edge2x + 2))
+                        wx.x * s0 + wx.y * s1 + wx.z * s2
+                      }
+                    } else {
+                      val (cix, cwx) = ifQuadBasisHinted((bPt.x - brickGeom.coarseOrigin.x) * invCoarseSp.x, brickDims.cnx, cixFc)
+                      val (ciy, cwy) = ifQuadBasisHinted((bPt.y - brickGeom.coarseOrigin.y) * invCoarseSp.y, brickDims.cny, ciyFc)
+                      val (ciz, cwz) = ifQuadBasisHinted((bPt.z - brickGeom.coarseOrigin.z) * invCoarseSp.z, brickDims.cnz, cizFc)
+                      val valC0 = if (!useFineFc && (cix - 1) == cixFc && (ciy - 1) == ciyFc && (ciz - 1) == cizFc) {
+                        ifEvalSpline27(cwx, cwy, cwz, fcC27)
+                      } else {
+                        val c0 = (cix - 1) * csx + (ciy - 1) * cpz + (ciz - 1)
+                        val c1 = c0 + csx
+                        val c2 = c0 + 2 * csx
+                        val s0 = cwy.x * (cwz.x * coarse(c0) + cwz.y * coarse(c0 + 1) + cwz.z * coarse(c0 + 2))
+                          + cwy.y * (cwz.x * coarse(c0 + cpz) + cwz.y * coarse(c0 + cpz + 1) + cwz.z * coarse(c0 + cpz + 2))
+                          + cwy.z * (cwz.x * coarse(c0 + cpz2) + cwz.y * coarse(c0 + cpz2 + 1) + cwz.z * coarse(c0 + cpz2 + 2))
+                        val s1 = cwy.x * (cwz.x * coarse(c1) + cwz.y * coarse(c1 + 1) + cwz.z * coarse(c1 + 2))
+                          + cwy.y * (cwz.x * coarse(c1 + cpz) + cwz.y * coarse(c1 + cpz + 1) + cwz.z * coarse(c1 + cpz + 2))
+                          + cwy.z * (cwz.x * coarse(c1 + cpz2) + cwz.y * coarse(c1 + cpz2 + 1) + cwz.z * coarse(c1 + cpz2 + 2))
+                        val s2 = cwy.x * (cwz.x * coarse(c2) + cwz.y * coarse(c2 + 1) + cwz.z * coarse(c2 + 2))
+                          + cwy.y * (cwz.x * coarse(c2 + cpz) + cwz.y * coarse(c2 + cpz + 1) + cwz.z * coarse(c2 + cpz + 2))
+                          + cwy.z * (cwz.x * coarse(c2 + cpz2) + cwz.y * coarse(c2 + cpz2 + 1) + cwz.z * coarse(c2 + cpz2 + 2))
+                        cwx.x * s0 + cwx.y * s1 + cwx.z * s2
+                      }
+                      valC0 + ifAabbDistBox(brickGeom.coarseOrigin, coarseMax, bPt)
+                    }
+                    (vh, vh)
+                  }
+                  val useQProp = !isInt && !isAnchor && qValid
+                  val (ph, (posLb, (lb0, (lb1, (lb2, lb3))))) = if (!anyNearStage) {
+                    (pH, (pHPosLb, (0.0, (0.0, (0.0, 0.0)))))
+                  } else {
+                    (0 until 4).foldLeft(
+                      (pH, (pHPosLb, (0.0, (0.0, (0.0, 0.0))))),
+                    ) { (fst, j) =>
+                      val (accP, (lbAcc, (l0, (l1, (l2, l3))))) = fst
+                      if (!ifGet4B(nearStage, j)) {
+                        fst
+                      } else {
+                        val fj = foils(j)
+                        val epsJ = epsStage + ifGet4F(remKStage, j)
+                        val lbFc = ifGet4F(lbStage, j) - lipInDx * dFcRaw
+                        val lbProp = if (useQProp) lbFc.max(ifGet4F(qFoilLb, j) - lipInDx * dPar) else lbFc
+                        val (nextAcc, (nextLbAcc, lbOut)) = if ((!hasSubOrInt && accP < -epsStage) || ifCsgCanSkipSample(fj.csgOp, accP, lbProp, fj.smoothK, epsJ)) {
+                          val lbSkip = if (fj.csgOp == 0) lbAcc.min(lbProp) else if (fj.csgOp == 1) lbAcc.min(lbProp - fj.smoothK) else lbAcc
+                          (accP, (lbSkip, lbProp))
+                        } else {
+                          val canClampNeg = !isAnchor && !hasSubOrInt && fj.csgOp <= 1
+                          val resF = ifFoil3dEvalOrLb(accP, lbProp, epsJ, canClampNeg, boxes(j), foilPre(j), fj, mRots(j), bSamp)
+                          if (ifCsgCanSkipSample(fj.csgOp, accP, resF, fj.smoothK, epsJ)) {
+                            val lbSkip = if (fj.csgOp == 0) lbAcc.min(resF) else if (fj.csgOp == 1) lbAcc.min(resF - fj.smoothK) else lbAcc
+                            (accP, (lbSkip, resF))
+                          } else {
+                            val nextP = sdfCsgOp(fj.csgOp, accP, resF, fj.smoothK)
+                            val lbEval = if (lbAcc == accP) nextP else select(fj.csgOp == 0, lbAcc.min(resF), sdfCsgOp(fj.csgOp, lbAcc, resF, fj.smoothK))
+                            (nextP, (lbEval, resF))
+                          }
+                        }
+                        (
+                          nextAcc,
+                          (
+                            nextLbAcc,
+                            (
+                              select(j == 0, lbOut, l0),
+                              (select(j == 1, lbOut, l1), (select(j == 2, lbOut, l2), select(j == 3, lbOut, l3))),
+                            ),
+                          ),
+                        )
+                      }
+                    }
+                  }
+                  val phiBound = select(ph >= 0.0, ph.min(posLb), ph)
+                  val nextQValid = select(isAnchor, true, qValid)
+                  val nextPhiQ = select(isAnchor, phiBound, phiQ)
+                  val nextQLb = if (isAnchor) (Complex(lb0, lb1), Complex(lb2, lb3)) else qFoilLb
+                  val contrib = if (isInt) {
+                    (0.5 - ph * invDx2).clamp(0.0, 1.0) * 0.125
+                  } else {
+                    (0.5 + ph * invDx5).clamp(0.0, 1.0)
+                  }
+                  val nextSkip = isInt && (idx == 7)
+                  (fAcc + contrib, (nextSkip, ((nextQValid, nextPhiQ), nextQLb)))
+                }
+              }
+            }._1
+          }
+          val nextFcP = Vec3(select(stage == 0, phiFcBound, fcPAcc.x), select(stage == 1, phiFcBound, fcPAcc.y), select(stage == 2, phiFcBound, fcPAcc.z))
+          val nextFcL = Vec3(select(stage == 0, lipFcDx, fcLAcc.x), select(stage == 1, lipFcDx, fcLAcc.y), select(stage == 2, lipFcDx, fcLAcc.z))
+          if (isInt) {
+            ((openAcc, stageSum), (nextFcP, nextFcL))
+          } else {
+            (
+              (openAcc + Vec3(select(stage == 0, stageSum, 0.0), select(stage == 1, stageSum, 0.0), select(stage == 2, stageSum, 0.0)), solAcc),
+              (nextFcP, nextFcL),
+            )
+          }
+        }
+      }
+      (phiC, openVec, solVal)
+    }
+  }.unzipToBuf
+
+  ifSdfGeomCells(grid, phi, openSum, solid, dims, dxPhys, epsSdf)
 }
 
 def ifSdfEastFluxView[N](
@@ -470,14 +2178,25 @@ kernel def if5_sdf_vel_correct[N](
   grid.view.zip(nbr6).map { (c, n6) => if5SdfVelCorrectCell(c, n6, cfg) }.toBuf
 }
 
-def ifSdfEastOpPhiBuf[N](
-  grid:  Buf[IfSdfCell, N],
-  dims:  (I32, I32, I32),
-  delta: (I32, I32, I32),
-  ax:    I32,
-  cfg:   IfCfg,
-): Buf[Complex[F32], N] = {
-  grid.view.zip(grid.view.shift3d(dims, delta, Halo.Periodic)).map { (cL, cR) => ifSdfEastOpenAndPhi(cL, cR, ax, cfg) }.toBuf
+def ifSdfEastOpPhiAlphaVf[N](
+  grid: Buf[IfSdfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): (Buf[Complex[F32], N], Buf[Complex[F32], N], Buf[Complex[F32], N], Buf[F32, N], Buf[F32, N]) = {
+  val cRx = grid.view.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val cRy = grid.view.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val cRz = grid.view.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  grid.view.zip(cRx).zip(cRy.zip(cRz)).map { (clx, ryz) =>
+    val (cl, crx) = clx
+    val (cry, crz) = ryz
+    (
+      ifSdfEastOpenAndPhi(cl, crx, 0, cfg),
+      ifSdfEastOpenAndPhi(cl, cry, 1, cfg),
+      ifSdfEastOpenAndPhi(cl, crz, 2, cfg),
+      cl._1._1._1.re,
+      sdfCellVolFrac(cl._1._2.im),
+    )
+  }.unzipToBuf
 }
 
 // Consistent coupled SDF cut-cell VOF 2-subcycle advance + matched velocity correction from
@@ -493,22 +2212,18 @@ kernel def if5_sdf_vof_vel_step[N](
 ): Buf[IfSdfCell, N] = {
   val dx = cfg._1.im
   val wCic = cfg._2._1.im.clamp(0.0, 1.0)
-  val opPhiX = ifSdfEastOpPhiBuf(grid, dims, (1, 0, 0), 0, cfg)
-  val opPhiY = ifSdfEastOpPhiBuf(grid, dims, (0, 1, 0), 1, cfg)
-  val opPhiZ = ifSdfEastOpPhiBuf(grid, dims, (0, 0, 1), 2, cfg)
-  val volFracs = grid.view.map { c => sdfCellVolFrac(c._1._2.im) }
+  val (opPhiX, opPhiY, opPhiZ, a0, volFracs) = ifSdfEastOpPhiAlphaVf(grid, dims, cfg)
   val nbr6 = pullNbr6(grid.view, dims)
 
-  val a0 = grid.map { c => c._1._1._1.re }
   val a0Nbr6 = pullNbr6(a0.view, dims)
-  val div1 = cicsamMulesDivFrozenVolFrac(a0, volFracs, opPhiX, opPhiY, opPhiZ, dims, wCic)
+  val div1 = cicsamMulesDivFrozenVolFrac(a0, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, wCic)
   val a1 = grid.view.zip(nbr6).zip(a0.view.zip(a0Nbr6)).zip(div1).map { (rest, dtot) =>
     val ((c, n6), (aCur, aN6)) = rest
     if1bSdfAlphaSubstep(aCur, aN6, c, n6, dtot, dx)
   }.toBuf
 
   val a1Nbr6 = pullNbr6(a1.view, dims)
-  val div2 = cicsamMulesDivFrozenVolFrac(a1, volFracs, opPhiX, opPhiY, opPhiZ, dims, wCic)
+  val div2 = cicsamMulesDivFrozenVolFrac(a1, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, wCic)
   val a2 = grid.view.zip(nbr6).zip(a1.view.zip(a1Nbr6)).zip(div2).map { (rest, dtot) =>
     val ((c, n6), (aCur, aN6)) = rest
     if1bSdfAlphaSubstep(aCur, aN6, c, n6, dtot, dx)

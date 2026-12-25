@@ -145,7 +145,6 @@ kernel def les4_sdf_d3q19_les_step[N](
 ): Buf[LesStateCell, N] = {
   val (geomGrid, (dims, (nu0, (hrrSgsCfg, (uInf, spongeRate))))) = staticCtx
   val (nx, ny, nz) = dims
-  val yz = ny * nz
   val colCfg: LesColCfg = (nu0, hrrSgsCfg)
   val c19View = stateGrid.view.map { s => s._1 }
   val uView = stateGrid.view.map { s => s._2._1 }
@@ -164,38 +163,25 @@ kernel def les4_sdf_d3q19_les_step[N](
     } else {
       val isSponge = bc == 2 || bc == 4
       val ((uLoc, nuSgsOut), fCol) = if (bc >= 3) {
-        val ix = idx / yz
-        val rem = idx % yz
-        val iy = rem / nz
-        val iz = rem % nz
+        val (iAx, iEd) = lbmNbr18Idx(idx, nx, ny, nz)
+        val ((iXm, iXp), ((iYm, iYp), (iZm, iZp))) = iAx
+        val (((iXypM, iXypP), (iXymM, iXymP)), (((iXzpM, iXzpP), (iXzmM, iXzmP)), ((iYzpM, iYzpP), (iYzmM, iYzmP)))) = iEd
         val pAx = (
-          (geomGrid(lbmWrapIdx(ix, iy, iz, -1, 0, 0, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 1, 0, 0, nx, ny, nz))._2),
-          (
-            (geomGrid(lbmWrapIdx(ix, iy, iz, 0, -1, 0, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 0, 1, 0, nx, ny, nz))._2),
-            (geomGrid(lbmWrapIdx(ix, iy, iz, 0, 0, -1, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 0, 0, 1, nx, ny, nz))._2),
-          ),
+          (geomGrid(iXm)._2, geomGrid(iXp)._2),
+          ((geomGrid(iYm)._2, geomGrid(iYp)._2), (geomGrid(iZm)._2, geomGrid(iZp)._2)),
         )
         val pEd = (
+          ((geomGrid(iXypM)._2, geomGrid(iXypP)._2), (geomGrid(iXymM)._2, geomGrid(iXymP)._2)),
           (
-            (geomGrid(lbmWrapIdx(ix, iy, iz, -1, -1, 0, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 1, 1, 0, nx, ny, nz))._2),
-            (geomGrid(lbmWrapIdx(ix, iy, iz, -1, 1, 0, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 1, -1, 0, nx, ny, nz))._2),
-          ),
-          (
-            (
-              (geomGrid(lbmWrapIdx(ix, iy, iz, -1, 0, -1, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 1, 0, 1, nx, ny, nz))._2),
-              (geomGrid(lbmWrapIdx(ix, iy, iz, -1, 0, 1, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 1, 0, -1, nx, ny, nz))._2),
-            ),
-            (
-              (geomGrid(lbmWrapIdx(ix, iy, iz, 0, -1, -1, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 0, 1, 1, nx, ny, nz))._2),
-              (geomGrid(lbmWrapIdx(ix, iy, iz, 0, -1, 1, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 0, 1, -1, nx, ny, nz))._2),
-            ),
+            ((geomGrid(iXzpM)._2, geomGrid(iXzpP)._2), (geomGrid(iXzmM)._2, geomGrid(iXzmP)._2)),
+            ((geomGrid(iYzpM)._2, geomGrid(iYzpP)._2), (geomGrid(iYzmM)._2, geomGrid(iYzmP)._2)),
           ),
         )
         val stLoc = stateGrid(idx)
         val (rhoSelf, uSelf) = d3q19Moments(stLoc._1)
         val nHat = sdfNormalFromPhi6(pAx)
         val (uRef, yRef) = sdfOutwardProbeFromNbr6(nbr6, uSelf, phi, pAx, nHat)
-        val (_, uTanMag) = wallTanComponent(uRef, nHat)
+        val (_, uTanMag) = wallTanComponentUnit(uRef, nHat)
         val (utTgt, nuBm) = spaldingLbmWallState(uTanMag, yRef, phi, nu0)
         val uSlip = spaldingNavierSlipVel(uSelf, nHat, utTgt.re, phi, nu0 + nuBm.re, nuBm.im)
         val fB = bouzidiCell19NavierSlip(fStr, stLoc._1, phi, pAx, pEd, rhoSelf, uSlip)
@@ -204,16 +190,20 @@ kernel def les4_sdf_d3q19_les_step[N](
         ((uLocWm, omNu.im), fColWm)
       } else {
         val gradU = nbr6ToGradU(nbr6)
-        val (_, uInt) = d3q19Moments(fStr)
-        val (omNu, fColInt) = hrrCollide(fStr, gradU, colCfg)
+        val (rhoInt, uInt) = d3q19Moments(fStr)
+        val (omNu, fColInt) = hrrCollideMoments(fStr, rhoInt, uInt, gradU, colCfg)
         ((uInt, omNu.im), fColInt)
       }
-      val spongeCell: LesStateCell = (
-        lerpC19(fCol, eqInf, spongeRate),
-        (uLoc.lerpTo(uInf, spongeRate), 0.0),
-      )
-      val fluidCell: LesStateCell = (fCol, (uLoc, nuSgsOut))
-      select(isSponge, spongeCell, fluidCell)
+      if (isSponge) {
+        val spongeCell: LesStateCell = (
+          lerpC19(fCol, eqInf, spongeRate),
+          (uLoc.lerpTo(uInf, spongeRate), 0.0),
+        )
+        spongeCell
+      } else {
+        val fluidCell: LesStateCell = (fCol, (uLoc, nuSgsOut))
+        fluidCell
+      }
     }
   }.toBuf
 }
@@ -227,7 +217,6 @@ kernel def les5_sdf_diagnostics[N](
   nu0:       F32,
 ): (((F32, Complex[F32]), Vec3[F32]), Vec3[F32]) = {
   val (nx, ny, nz) = dims
-  val yz = ny * nz
   val zeroF: F32 = 0.0
   val epsF: F32 = 1e-12
   val invNu0 = 1.0 / nu0.max(epsF)
@@ -236,13 +225,8 @@ kernel def les5_sdf_diagnostics[N](
     ((0.0, Complex(0.0, 0.0)), zeroV3),
     zeroV3,
   )
-  val c19View = stateGrid.view.map { s => s._1 }
-  val uView = stateGrid.view.map { s => s._2._1 }
-  val fStreamed = streamC19Grid(c19View, dims)
-  val uNbr6 = pullNbr6(uView, dims)
-
-  (0 until N).zip(stateGrid.view).zip(fStreamed).zip(uNbr6).zip(geomGrid.view).map { (rest, gm) =>
-    val (((idx, st), fStr), nbr6) = rest
+  (0 until N).zip(stateGrid.view).zip(geomGrid.view).map { (rest, gm) =>
+    val (idx, st) = rest
     val (bc, phi) = gm
     if (bc == 1) {
       zeroDiag
@@ -252,36 +236,66 @@ kernel def les5_sdf_diagnostics[N](
       val ke = 0.5 * rho * u.normSq
       val ratio = nuSgs.max(zeroF) * invNu0
       val fWall = if (bc >= 3) {
-        val ix = idx / yz
-        val rem = idx % yz
-        val iy = rem / nz
-        val iz = rem % nz
+        val (iAx, iEd) = lbmNbr18Idx(idx, nx, ny, nz)
+        val ((iXm, iXp), ((iYm, iYp), (iZm, iZp))) = iAx
+        val (((iXypM, iXypP), (iXymM, iXymP)), (((iXzpM, iXzpP), (iXzmM, iXzmP)), ((iYzpM, iYzpP), (iYzmM, iYzmP)))) = iEd
         val pAx = (
-          (geomGrid(lbmWrapIdx(ix, iy, iz, -1, 0, 0, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 1, 0, 0, nx, ny, nz))._2),
+          (geomGrid(iXm)._2, geomGrid(iXp)._2),
           (
-            (geomGrid(lbmWrapIdx(ix, iy, iz, 0, -1, 0, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 0, 1, 0, nx, ny, nz))._2),
-            (geomGrid(lbmWrapIdx(ix, iy, iz, 0, 0, -1, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 0, 0, 1, nx, ny, nz))._2),
+            (geomGrid(iYm)._2, geomGrid(iYp)._2),
+            (geomGrid(iZm)._2, geomGrid(iZp)._2),
           ),
         )
         val pEd = (
           (
-            (geomGrid(lbmWrapIdx(ix, iy, iz, -1, -1, 0, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 1, 1, 0, nx, ny, nz))._2),
-            (geomGrid(lbmWrapIdx(ix, iy, iz, -1, 1, 0, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 1, -1, 0, nx, ny, nz))._2),
+            (geomGrid(iXypM)._2, geomGrid(iXypP)._2),
+            (geomGrid(iXymM)._2, geomGrid(iXymP)._2),
           ),
           (
             (
-              (geomGrid(lbmWrapIdx(ix, iy, iz, -1, 0, -1, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 1, 0, 1, nx, ny, nz))._2),
-              (geomGrid(lbmWrapIdx(ix, iy, iz, -1, 0, 1, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 1, 0, -1, nx, ny, nz))._2),
+              (geomGrid(iXzpM)._2, geomGrid(iXzpP)._2),
+              (geomGrid(iXzmM)._2, geomGrid(iXzmP)._2),
             ),
             (
-              (geomGrid(lbmWrapIdx(ix, iy, iz, 0, -1, -1, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 0, 1, 1, nx, ny, nz))._2),
-              (geomGrid(lbmWrapIdx(ix, iy, iz, 0, -1, 1, nx, ny, nz))._2, geomGrid(lbmWrapIdx(ix, iy, iz, 0, 1, -1, nx, ny, nz))._2),
+              (geomGrid(iYzpM)._2, geomGrid(iYzpP)._2),
+              (geomGrid(iYzmM)._2, geomGrid(iYzmP)._2),
+            ),
+          ),
+        )
+        val nbr6 = (
+          (stateGrid(iXm)._2._1, stateGrid(iXp)._2._1),
+          (
+            (stateGrid(iYm)._2._1, stateGrid(iYp)._2._1),
+            (stateGrid(iZm)._2._1, stateGrid(iZp)._2._1),
+          ),
+        )
+        val fStr: D3Q19[F32] = (
+          c19._1,
+          (
+            LbmAxis3(
+              Complex(stateGrid(iXm)._1._2._1.x.re, stateGrid(iXp)._1._2._1.x.im),
+              Complex(stateGrid(iYm)._1._2._1.y.re, stateGrid(iYp)._1._2._1.y.im),
+              Complex(stateGrid(iZm)._1._2._1.z.re, stateGrid(iZp)._1._2._1.z.im),
+            ),
+            LbmAxis3(
+              ComplexPair(
+                Complex(stateGrid(iXypM)._1._2._2.x.p.re, stateGrid(iXypP)._1._2._2.x.p.im),
+                Complex(stateGrid(iXymM)._1._2._2.x.m.re, stateGrid(iXymP)._1._2._2.x.m.im),
+              ),
+              ComplexPair(
+                Complex(stateGrid(iXzpM)._1._2._2.y.p.re, stateGrid(iXzpP)._1._2._2.y.p.im),
+                Complex(stateGrid(iXzmM)._1._2._2.y.m.re, stateGrid(iXzmP)._1._2._2.y.m.im),
+              ),
+              ComplexPair(
+                Complex(stateGrid(iYzpM)._1._2._2.z.p.re, stateGrid(iYzpP)._1._2._2.z.p.im),
+                Complex(stateGrid(iYzmM)._1._2._2.z.m.re, stateGrid(iYzmP)._1._2._2.z.m.im),
+              ),
             ),
           ),
         )
         val nHat = sdfNormalFromPhi6(pAx)
         val (uRef, yRef) = sdfOutwardProbeFromNbr6(nbr6, u, phi, pAx, nHat)
-        val (_, uTanMag) = wallTanComponent(uRef, nHat)
+        val (_, uTanMag) = wallTanComponentUnit(uRef, nHat)
         val (utTgt, nuBm) = spaldingLbmWallState(uTanMag, yRef, phi, nu0)
         val uSlip = spaldingNavierSlipVel(u, nHat, utTgt.re, phi, nu0 + nuBm.re, nuBm.im)
         bouzidiForceCell19SlipDeltaP(fStr, c19, phi, pAx, pEd, rho, uSlip)

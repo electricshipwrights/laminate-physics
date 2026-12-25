@@ -24,7 +24,7 @@ def hollowTransfer(kx, hLen) = {
   val beta = 0.5 * kx * hLen
   val b2 = beta.sq
   val re = if (b2 < 0.04) {
-    1.0 + b2 * (-0.1 + b2 * (1.0 / 280.0 - b2 * (1.0 / 15120.0)))
+    1.0 + b2 * (-0.1 + b2 * (0.0035714285714285713 - b2 * 6.613756613756614e-5))
   } else {
     val cs = beta.cis
     (cs.im - beta * cs.re) * 3.0 / (beta * b2)
@@ -43,12 +43,21 @@ def segPhaseExactFromExp(ea, eb, dRe, imA, imB, dIm, mag2) = {
   )
 }
 
+def segPhaseTaylorFromExp(eMid, dRe, imMid, dIm) = {
+  val zMid = imMid.cis.scale(eMid)
+  val d2Re = dRe.sq - dIm.sq
+  val d2Im = 2.0 * dRe * dIm
+  val d4Re = d2Re.sq - d2Im.sq
+  val d4Im = 2.0 * d2Re * d2Im
+  val poly = Complex(
+    1.0 + d2Re * 0.041666666666666664 + d4Re * 0.0005208333333333333,
+    d2Im * 0.041666666666666664 + d4Im * 0.0005208333333333333,
+  )
+  zMid * poly
+}
+
 def segPhaseTaylor(reMid, dRe, imA, imB, dIm) = {
-  val zMid = Complex(reMid, 0.5 * (imA + imB)).cexp
-  val d = Complex(dRe, dIm)
-  val d2 = d * d
-  val d4 = d2 * d2
-  zMid * (Complex(1.0, 0.0) + d2.scale(1.0 / 24.0) + d4.scale(1.0 / 1920.0))
+  segPhaseTaylorFromExp(reMid.exp, dRe, 0.5 * (imA + imB), dIm)
 }
 
 def segPhaseSign(pa, pb, kx, ky, kappa, sign) = {
@@ -92,6 +101,12 @@ def segPhasePair(pa, pb, kx, ky, kappa) = {
       segPhaseExactFromExp(ea, eb, dRe, imAp, imBp, dImp, mag2p),
       segPhaseExactFromExp(ea, eb, dRe, imAm, imBm, dImm, mag2m),
     )
+  } else if (smallP && smallM) {
+    val eMid = (0.5 * (reA + reB)).exp
+    ComplexPair(
+      segPhaseTaylorFromExp(eMid, dRe, 0.5 * (imAp + imBp), dImp),
+      segPhaseTaylorFromExp(eMid, dRe, 0.5 * (imAm + imBm), dImm),
+    )
   } else {
     val reMid = 0.5 * (reA + reB)
     val p = if (smallP) {
@@ -132,12 +147,13 @@ def waveEtaFiniteDepth(cosPsi, amp, wk, depth) = {
 
 // Finite-depth dynamic-pressure attenuation `cosh(k*(z + h)) / cosh(k*h)` evaluated in
 // overflow-free `exp(-2*k*h)` form (exact as `k*h -> 0`, returning `1.0` without an artificial floor).
+// Uses exact identity `ep * em = exp(k*(sz - h)) * exp(-k*(sz + h)) = exp(-2*k*h)` for `k*h > 0`.
 def waveChPr(zPt, eta, wk, depth) = {
   val zEff = (zPt - eta).min(0.0)
   val sz = (zEff + depth).clamp(0.0, depth)
   val ep = (wk * (sz - depth)).exp
   val em = (-wk * (sz + depth)).exp
-  val e0 = (-2.0 * (wk * depth).posPart).exp
+  val e0 = select(wk * depth > 0.0, ep * em, 1.0)
   (ep + em) / (1.0 + e0)
 }
 
@@ -146,24 +162,68 @@ def waveHypVel(zPt, eta, wk, depth) = {
   val sz = (zEff + depth).clamp(0.0, depth)
   val ep = (wk * (sz - depth)).exp
   val em = (-wk * (sz + depth)).exp
-  val e0 = (-2.0 * (wk * depth).max(0.05)).exp
-  val den = (1.0 - e0).max(1e-6)
-  Complex((ep + em) / den, (ep - em) / den)
+  val e0 = select(wk * depth >= 0.05, ep * em, 0.9048374180359595)
+  val invDen = 1.0 / (1.0 - e0).max(1e-6)
+  Complex((ep + em) * invDen, (ep - em) * invDen)
+}
+
+// Branchless single-`sqrt` `ln(1 + exp(-|u|)) + max(u, 0)` for `u` clamped to `[-20, 20]`,
+// matching `stdlib.core.softplusU` to < 1e-15 in F64 and < 1 ULP in F32 with zero `if` branches
+// (so `@grad` VJP lowering stays compact) and 1 `sqrt` instead of 6 `sqrt`s + 7 divisions.
+def waveSoftplusUBranchless(u) = {
+  val uc = u.clamp(-20.0, 20.0)
+  val isPos = uc > 0.0
+  val e = select(isPos, -uc, uc).exp
+  val r = (1.0 + e).sqrt
+  val v = (r - 1.0) / (r + 1.0)
+  val s = v.sq
+  val poly = 1.0 + s * (
+    0.3333333333333333 + s * (
+      0.2 + s * (
+        0.14285714285714285 + s * (
+          0.1111111111111111 + s * (
+            0.09090909090909091 + s * (
+              0.07692307692307693 + s * (
+                0.06666666666666667 + s * 0.058823529411764705
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+  val sp = select(isPos, uc, 0.0) + 4.0 * v * poly
+  val lo = select(u < -20.0, 0.0, sp)
+  select(u > 20.0, u, lo)
+}
+
+def waveSoftplusMinBranchless(x, floor, tau) = {
+  floor + tau * waveSoftplusUBranchless((x - floor) / tau)
 }
 
 // Smooth C-infinity vertical-shift finite-depth profile for `@grad`-differentiable wave relaxation.
-// Uses smooth clamping via `softplusMin` and smooth min `0.5 * (a + b - sqrt((a - b)^2 + eps^2))`
-// so derivatives wrt `(pos, eta, k, depth)` stay smooth everywhere (including across `z == eta`).
+// Uses single-branch interior fast paths (avoiding `softplus` and 3rd `exp` away from boundaries
+// while keeping only 2 `if` branches so `@grad` codegen stays compact).
 def waveVertProfileSmooth(zRel, eta, k, depth) = {
   val d = zRel - eta
   val tau = 1.0e-3 * depth.max(1.0e-2)
   val zw = 0.5 * (d - (d.sq + tau.sq).sqrt)
-  val sLo = softplusMin(zw + depth, 0.0, tau)
-  val sz = depth - softplusMin(depth - sLo, 0.0, tau)
-  val khSafe = softplusMin(k * depth, 0.05, 0.01)
+  val band = 20.0 * tau
+  val sz = if (zw < -band && zw + depth > band) {
+    zw + depth
+  } else {
+    val sLo = waveSoftplusMinBranchless(zw + depth, 0.0, tau)
+    depth - waveSoftplusMinBranchless(depth - sLo, 0.0, tau)
+  }
+  val kd = k * depth
   val ep = (k * (sz - depth)).exp
   val em = (-k * (sz + depth)).exp
-  val e0 = (-2.0 * khSafe).exp
+  val e0 = if (kd > 0.25) {
+    ep * em
+  } else {
+    val khSafe = waveSoftplusMinBranchless(kd, 0.05, 0.01)
+    (-2.0 * khSafe).exp
+  }
   (Complex(ep, em), Complex((1.0 - e0).max(1.0e-6), 1.0 + e0))
 }
 
@@ -196,10 +256,13 @@ def smoothSeaCompVel(pos, zRel, eta, c, t, depth) = {
   val omE = c._2._2.re
   val ph0 = c._2._2.im
   val k = (kx.sq + ky.sq + 1.0e-12).sqrt
+  val invK = 1.0 / k
   val psi = kx * pos.x + ky * pos.y - (ph0 + omE * t)
   val (epm, den) = waveVertProfileSmooth(zRel, eta, k, depth)
-  val uOrb = amp * om0 * ((epm.re + epm.im) / den.re) * psi.cos
-  Vec3(uOrb * (kx / k), uOrb * (ky / k), amp * om0 * ((epm.re - epm.im) / den.re) * psi.sin)
+  val invDenRe = 1.0 / den.re
+  val ampOm = amp * om0 * invDenRe
+  val uOrb = ampOm * (epm.re + epm.im) * psi.cos
+  Vec3(uOrb * (kx * invK), uOrb * (ky * invK), ampOm * (epm.re - epm.im) * psi.sin)
 }
 
 def smoothSeaCompPe(pos, zRel, eta, c, t, depth) = {
@@ -214,6 +277,29 @@ def smoothSeaCompPe(pos, zRel, eta, c, t, depth) = {
   amp * psi.cos * ((epm.re + epm.im) / den.im)
 }
 
+// Fused Airy sea component returning `(vel, pe)` with a single `k`, `psi`, and `waveVertProfileSmooth`.
+def smoothSeaCompVelAndPe(pos, zRel, eta, c, t, depth) = {
+  val amp = c._1._1
+  val kx = c._1._2.re
+  val ky = c._1._2.im
+  val om0 = c._2._1
+  val omE = c._2._2.re
+  val ph0 = c._2._2.im
+  val k = (kx.sq + ky.sq + 1.0e-12).sqrt
+  val invK = 1.0 / k
+  val psi = kx * pos.x + ky * pos.y - (ph0 + omE * t)
+  val cp = psi.cos
+  val sp = psi.sin
+  val (epm, den) = waveVertProfileSmooth(zRel, eta, k, depth)
+  val epPlusEm = epm.re + epm.im
+  val invDenRe = 1.0 / den.re
+  val ampOm = amp * om0 * invDenRe
+  val uOrb = ampOm * epPlusEm * cp
+  val vel = Vec3(uOrb * (kx * invK), uOrb * (ky * invK), ampOm * (epm.re - epm.im) * sp)
+  val pe = amp * cp * (epPlusEm / den.im)
+  (vel, pe)
+}
+
 // Evaluates `(alphaWave, (velWave, prghWave))` for primary 2nd-order directional Stokes wave at `(pos, zRel, t)`.
 def stokesWaveEvalSmooth(pos, zRel, t, dx, uInf, rhoWater, gravZ, wave) = {
   val wAmp = wave._1._1
@@ -224,6 +310,7 @@ def stokesWaveEvalSmooth(pos, zRel, t, dx, uInf, rhoWater, gravZ, wave) = {
   val wPh0 = wave._2._2.re
   val wDepth = wave._2._2.im
   val wK = (wKx.sq + wKy.sq + 1.0e-12).sqrt
+  val invWK = 1.0 / wK
   val psi = wKx * pos.x + wKy * pos.y - (wPh0 + wOmE * t)
   val cp = psi.cos
   val sp = psi.sin
@@ -231,13 +318,15 @@ def stokesWaveEvalSmooth(pos, zRel, t, dx, uInf, rhoWater, gravZ, wave) = {
   val eta = wAmp * cp + 0.5 * wK * wAmp.sq * c2p
   val aWave = waveAlphaSmooth(zRel, eta, dx)
   val (epm, den) = waveVertProfileSmooth(zRel, eta, wK, wDepth)
-  val uOrb = wAmp * wOm0 * ((epm.re + epm.im) / den.re) * cp
+  val epPlusEm = epm.re + epm.im
+  val ampOm = wAmp * wOm0 / den.re
+  val uOrb = ampOm * epPlusEm * cp
   val vel = Vec3(
-    uInf + uOrb * (wKx / wK),
-    uOrb * (wKy / wK),
-    wAmp * wOm0 * ((epm.re - epm.im) / den.re) * sp,
+    uInf + uOrb * (wKx * invWK),
+    uOrb * (wKy * invWK),
+    ampOm * (epm.re - epm.im) * sp,
   )
-  val prgh = rhoWater * gravZ * eta * ((epm.re + epm.im) / den.im) * aWave
+  val prgh = rhoWater * gravZ * eta * (epPlusEm / den.im) * aWave
   (aWave, (vel, prgh))
 }
 
@@ -253,6 +342,7 @@ def stokesSeaEvalSmooth(pos, zRel, t, dx, uInf, rhoWater, gravZ, wave, sea) = {
   val wPh0 = wave._2._2.re
   val wDepth = wave._2._2.im
   val wK = (wKx.sq + wKy.sq + 1.0e-12).sqrt
+  val invWK = 1.0 / wK
   val psi = wKx * pos.x + wKy * pos.y - (wPh0 + wOmE * t)
   val cp = psi.cos
   val sp = psi.sin
@@ -267,22 +357,22 @@ def stokesSeaEvalSmooth(pos, zRel, t, dx, uInf, rhoWater, gravZ, wave, sea) = {
   val eta = etaP + etaS
   val aWave = waveAlphaSmooth(zRel, eta, dx)
   val (epm, den) = waveVertProfileSmooth(zRel, eta, wK, wDepth)
-  val uOrb = wAmp * wOm0 * ((epm.re + epm.im) / den.re) * cp
+  val epPlusEm = epm.re + epm.im
+  val ampOm = wAmp * wOm0 / den.re
+  val uOrb = ampOm * epPlusEm * cp
   val velP = Vec3(
-    uInf + uOrb * (wKx / wK),
-    uOrb * (wKy / wK),
-    wAmp * wOm0 * ((epm.re - epm.im) / den.re) * sp,
+    uInf + uOrb * (wKx * invWK),
+    uOrb * (wKy * invWK),
+    ampOm * (epm.re - epm.im) * sp,
   )
-  val velS = if (useSea) {
-    sea._2.foldLeft(Vec3(0.0, 0.0, 0.0)) { (acc, c) => acc + smoothSeaCompVel(pos, zRel, eta, c, t, wDepth) }
+  val (velS, pS) = if (useSea) {
+    sea._2.foldLeft((Vec3(0.0, 0.0, 0.0), 0.0)) { (acc, c) =>
+      val (vC, pC) = smoothSeaCompVelAndPe(pos, zRel, eta, c, t, wDepth)
+      (acc._1 + vC, acc._2 + pC)
+    }
   } else {
-    Vec3(0.0, 0.0, 0.0)
+    (Vec3(0.0, 0.0, 0.0), 0.0)
   }
-  val prghP = rhoWater * gravZ * etaP * ((epm.re + epm.im) / den.im) * aWave
-  val pS = if (useSea) {
-    sea._2.foldLeft(0.0) { (acc, c) => acc + smoothSeaCompPe(pos, zRel, eta, c, t, wDepth) }
-  } else {
-    0.0
-  }
+  val prghP = rhoWater * gravZ * etaP * (epPlusEm / den.im) * aWave
   (aWave, (velP + velS, prghP + rhoWater * gravZ * pS * aWave))
 }

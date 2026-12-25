@@ -18,9 +18,14 @@ Automated physics & numerics verification for REVIEW.md fixes in `lam_seakeeping
      scales cleanly as `dx^2 / dt` (`[m^2/s]`) and remains stable across 833:1 air-water jumps.
   4. P1-2: `sk5_vel_correct` CFL-derived velocity ceiling `uCap = 0.5 * dx / dt` preserves `U_inf = 12 m/s`
      (no hard-coded `+/-7.5 m/s` truncation) while capping extreme velocity spikes at `uCap`.
+  5. Tank-wall contact: `sk6_forces_moments` counts only wetted surface on a craft touching a side wall or the floor:
+     - Still-water force and moment on a box against each wall match the pressure on its exposed sides.
+     - A Wigley hull grounded on the floor, through the real `sk0_sdf_hull` geometry, gets the right force and trim moment.
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import math
 import os
 import subprocess
@@ -32,8 +37,11 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(SCRIPT_DIR)
 sys.path.insert(0, SCRIPT_DIR)
 
+from gen_lam_interfoam import sdf_face_openings
+from gen_lam_seakeeping import euler_zyx_to_quat, hull_sdf_phi_py
 from lam_cli import find_lam_bin
-from lam_sim import check_volume_drift, compile_kernel, compile_pipeline, parse_fault_bits
+from lam_sim import check_volume_drift, check_wall_clearance, compile_kernel, compile_pipeline, parse_fault_bits
+import validate_seakeeping_6dof as v6
 
 SK_CORPUS = os.path.join(ROOT, "lam_seakeeping", "seakeeping.lay")
 GRAV = 9.81
@@ -506,6 +514,223 @@ def test_sk5_cfl_velocity_cap(lam_bin, work_dir):
             raise RuntimeError(f"[{tag}] Velocity ceiling mismatch: got {u_got:.6f}, expected {u_expected:.6f}")
 
 
+def still_water_cells(dims, dx, origin, p0=0.0):
+    """Tank with walls on the floor, lid and sides, water below z = 0 and an extra pressure `p0` everywhere."""
+    x, y, z = np.meshgrid(*[o + (np.arange(n) + 0.5) * dx for o, n in zip(origin, dims)], indexing="ij")
+    cells = np.zeros(dims + (17,), dtype=np.float32)
+    bc = cells[..., 2]
+    bc[:, [0, -1], :] = bc[:, :, [0, -1]] = -1.25
+    fl = bc > -1.125
+    cells[..., 0] = np.clip(0.5 - z / dx, 0.0, 1.0) * fl
+    cells[..., 1] = 1.0e-4 * fl
+    cells[..., 3] = 10.0 * dx
+    cells[..., 5:8] = np.stack([x, y, z], axis=-1)
+    cells[..., 11] = cells[..., 12] = p0 * fl
+    cells[..., 14:17] = 1.0
+    return cells, fl
+
+
+def run_sk6(sk6_dir, cells, dims, cfg31):
+    in_p, out_p = os.path.join(sk6_dir, "in.bin"), os.path.join(sk6_dir, "out.bin")
+    write_sk_input(in_p, cells, dims, cfg31, with_sea=False)
+    subprocess.run([os.path.join(sk6_dir, "bench_c"), in_p, out_p, "1"], capture_output=True, text=True, check=True)
+    out = np.fromfile(out_p, dtype=np.float32).astype(float)
+    return out[2:5], out[5:8]
+
+
+def test_tank_wall_contact(lam_bin, work_dir):
+    print("=== [Test 5] Force and moment on a craft touching the tank walls ===")
+    dims, dx = (24, 20, 24), 0.05
+    n_cells = int(np.prod(dims))
+    sk6_dir = os.path.join(work_dir, "t5_sk6")
+    compile_kernel(lam_bin, SK_CORPUS, "sk6_forces_moments", sk6_dir, dims=f"N={n_cells}", build_metal=False)
+
+    # 5a. Box against each wall. `far` puts a side beyond the wall, so that side is dry.
+    far = 99.0
+    origin = np.array([-0.6, -0.5, -1.0])
+    cg = np.array([0.03, -0.02, -0.41])
+    cfg31 = make_cfg31(dx=dx)
+    cfg31[17:21] = [0.65 * dx, *cg]
+    cases = {
+        "free": ((8, 6, 6), (16, 14, 14)),
+        "low side wall": ((8, -far, 6), (16, 9, 14)),
+        "high side wall": ((8, 11, 6), (16, far, 14)),
+        "floor": ((8, 6, -far), (16, 14, 9)),
+        "floor, piercing": ((8, 6, -far), (16, 14, far)),
+        "floor + side": ((8, -far, -far), (16, 9, 9)),
+        # The bottom lies exactly on the floor, so the lowest body cells are half open but inactive.
+        "floor, flush": ((8, 6, 1), (16, 14, 9)),
+    }
+    f_tol = 0.03 * RHO_W * GRAV * (8 * dx) ** 3  # 3% of the free box's displacement
+    pts = [o + (np.arange(n) + 0.5) * dx for o, n in zip(origin, dims)]
+    grid = np.meshgrid(*pts, indexing="ij")
+    for name, (lo_c, hi_c) in cases.items():
+        for shift in (0.0,) if "flush" in name else (0.0, 0.05, 0.3):
+            lo = np.array([v if abs(v) == far else origin[a] + (v + shift) * dx for a, v in enumerate(lo_c)])
+            hi = np.array([v if abs(v) == far else origin[a] + (v + shift) * dx for a, v in enumerate(hi_c)])
+
+            def phi_at(off):
+                q = np.stack([np.maximum(lo[a] - (grid[a] + off[a] * dx), grid[a] + off[a] * dx - hi[a]) for a in range(3)])
+                return np.sqrt((np.maximum(q, 0.0) ** 2).sum(0)) + np.minimum(q.max(0), 0.0)
+
+            for p0 in (0.0, 2000.0):
+                cells, fl = still_water_cells(dims, dx, origin, p0)
+                phi = phi_at((0.0, 0.0, 0.0))
+                sig = np.clip(0.5 - phi / (2.0 * 0.65 * dx), 0.0, 1.0)
+                cells[..., 3] = phi
+                cells[..., 4] = sig * sig * (3.0 - 2.0 * sig) * fl
+                cells[..., 14:17] = sdf_face_openings(phi_at, dx)
+                cells[..., 11:13] *= (phi > -0.45 * dx)[..., None]
+                force, moment = run_sk6(sk6_dir, cells, dims, cfg31)
+
+                # Exact load: pressure on every side of the box that is inside the tank.
+                w0 = origin + dx
+                w1 = origin + (np.array(dims) - 1) * dx
+                a, b = np.maximum(lo, w0), np.minimum(hi, w1)
+                zs = a[2] + (np.arange(4000) + 0.5) / 4000 * (b[2] - a[2])
+                f_ex, m_ex = np.zeros(3), np.zeros(3)
+                for ax in range(3):
+                    for side, end, sign in ((a, lo, 1.0), (b, hi, -1.0)):
+                        if abs(end[ax]) == far or (ax == 2 and sign > 0 and end[2] <= w0[2] + 1e-9):
+                            continue
+                        zf = side[2:3] if ax == 2 else zs
+                        pos = np.tile(0.5 * (a + b), (len(zf), 1))
+                        pos[:, ax], pos[:, 2] = side[ax], zf
+                        area = np.prod(np.delete(b - a, ax)) / len(zf)
+                        df = np.zeros((len(zf), 3))
+                        df[:, ax] = sign * area * (RHO_W * GRAV * np.maximum(-zf, 0.0) + p0)
+                        f_ex += df.sum(0)
+                        m_ex += np.cross(pos - cg, df).sum(0)
+                print(
+                    f"  [5a {name:15s} shift={shift:.2f} p0={p0:6.0f}] F={np.round(force, 1)} (exact {np.round(f_ex, 1)}) N"
+                    f" | M={np.round(moment, 1)} (exact {np.round(m_ex, 1)}) N m"
+                )
+                assert np.abs(force - f_ex).max() < f_tol + 0.03 * p0 * (8 * dx) ** 2, f"{name}: wrong force"
+                assert np.abs(moment - m_ex).max() < 0.5 * (f_tol + 0.03 * p0 * (8 * dx) ** 2), f"{name}: wrong moment"
+
+    # 5b. A Wigley hull sunk through the tank floor, sampled by the real geometry kernel.
+    dims, dx = (44, 24, 20), 0.03
+    n_cells = int(np.prod(dims))
+    sk0_dir, sk6_dir = os.path.join(work_dir, "t5_sk0_hull"), os.path.join(work_dir, "t5_sk6_hull")
+    compile_kernel(lam_bin, SK_CORPUS, "sk0_sdf_hull", sk0_dir, dims=f"N={n_cells}", build_metal=False)
+    compile_kernel(lam_bin, SK_CORPUS, "sk6_forces_moments", sk6_dir, dims=f"N={n_cells}", build_metal=False)
+    origin = np.array([-0.66, -0.36, -0.48])
+    floor = origin[2] + dx
+    cells0, _ = still_water_cells(dims, dx, origin)
+    for name, z_cg, pitch in (("level", -0.20, 0.0), ("pitched", -0.20, 0.10), ("clear of floor", -0.12, 0.0)):
+        cfg31 = make_cfg31(dx=dx)
+        cfg31[12:18] = [1.0, 0.36, 0.30, 0.40, 0.0, 0.65 * dx]
+        cfg31[18:25] = [0.02, 0.0, z_cg, *euler_zyx_to_quat(0.0, pitch, 0.0)]
+        in_p, out_p = os.path.join(sk0_dir, "in.bin"), os.path.join(sk0_dir, "out.bin")
+        write_sk_input(in_p, cells0, dims, cfg31, with_sea=False)
+        subprocess.run([os.path.join(sk0_dir, "bench_c"), in_p, out_p, "1"], capture_output=True, text=True, check=True)
+        force, moment = run_sk6(sk6_dir, read_sk_state(out_p, dims), dims, cfg31)
+
+        # Exact load: buoyancy of the submerged volume, less the pressure the contact patch on the floor does not get.
+        h = 0.0125
+        fz_ex = my_ex = contact = 0.0
+        nz_ref = int(round(-floor / h))
+        for x in np.arange(-0.6 + 0.5 * h, 0.6, h):
+            for y in np.arange(-0.24 + 0.5 * h, 0.24, h):
+                column = [RHO_W * GRAV * h ** 3 for k in range(nz_ref) if hull_sdf_phi_py(x, y, floor + (k + 0.5) * h, cfg31) < 0.0]
+                dry = RHO_W * GRAV * -floor * h * h if hull_sdf_phi_py(x, y, floor, cfg31) < 0.0 else 0.0
+                dfz = sum(column) - dry
+                contact += dry
+                fz_ex += dfz
+                my_ex -= (x - cfg31[18]) * dfz
+        print(f"  [5b hull {name:14s}] Fz={force[2]:+7.1f} (exact {fz_ex:+7.1f}, {contact:.0f} blocked by the floor) N | Fx={force[0]:+.1f} Fy={force[1]:+.2f} N | My={moment[1]:+.1f} (exact {my_ex:+.1f}) N m")
+        # The contact patch is resolved to whole cells, so allow 10% of the push it blocks.
+        assert abs(force[2] - fz_ex) < 10.0 + 0.1 * contact, f"hull {name}: vertical force {force[2]:.1f} N, expected {fz_ex:.1f} N"
+        assert max(abs(force[0]), abs(force[1])) < 10.0, f"hull {name}: still water pushes it sideways"
+        assert abs(moment[1] - my_ex) < 5.0, f"hull {name}: trim moment {moment[1]:.1f} N m, expected {my_ex:.1f} N m"
+    print("  -> PASS\n")
+
+
+def test_6dof_wall_hits(lam_bin, work_dir):
+    print("=== [Test 6] In-kernel 6-DOF contact counter ===")
+    dirs = {}
+    for entry in ("sk_evolve_two_level_6dof_f64", "sk_step_two_level_6dof_f64"):
+        dirs[entry] = os.path.join(work_dir, entry)
+        compile_kernel(lam_bin, SK_CORPUS, entry, dirs[entry], dims="", io_dtype="f64", allow_cli_dims=True, build_metal=False)
+    step_lib = v6.build_step_shared_lib(dirs["sk_step_two_level_6dof_f64"])
+    hull = v6.build_wigley_brick()  # half beam 0.3 m, draft 0.1875 m
+
+    dims, dx, dt, steps = (20, 10, 10), 0.24, 0.005, 3
+    grid = v6.make_basin_grid(dims, dx, z_bot=-1.0, u_inf=0.0, open_x=True)
+    phys = dict(
+        rhoWater=1000.0, rhoAir=1.0, nu=1.0e-3, nuAlpha=1.0e-4,
+        gammaBrink=60.0, uInf=0.0, gravZ=9.81, zRef=0.0, cAlphaSmooth=0.75, pcgMaxIt=120,
+    )
+    zero = (0.0, 0.0, 0.0)
+    # The floor is at z = -0.76 m and the side walls at y = -0.96 m and +0.96 m.
+    cases = {
+        "clear": (zero, 0),
+        "half a cell above the floor": ((0.0, 0.0, -0.76 + 0.1875 + 0.6 * dx), 0),
+        "resting on the floor": ((0.0, 0.0, -0.76 + 0.1875), steps),
+        "through the high side wall": ((0.0, 0.70, 0.0), steps),
+        "through the low side wall": ((0.0, -0.70, 0.0), steps),
+    }
+    for name, (cg, expected) in cases.items():
+        rigid = dict(cg=cg, quat=(1.0, 0.0, 0.0, 0.0), vel=zero, omega=zero, accEff=zero, alphaBEff=zero)
+        cfg = dict(
+            mass=150.0, inertiaB=(6.615, 84.375, 84.375), gammaRelax=0.45, omegaMoor=0.0,
+            fTare=zero, mTare=zero, posLim=(0.35, 0.45, 0.14), cgRef=cg, dofMask=0,
+        )
+        args = (*grid, rigid, dims, dx, dt, steps, phys, cfg, hull)
+        vals, dim_map = v6.pack_6dof_evolve_input(*args, eps_sdf=0.02)
+        out, _ = v6.run_compiled(dirs["sk_evolve_two_level_6dof_f64"], "c", vals, dim_map, 23, work_dir)
+        evolve_hits = v6.unpack_6dof_out(out)["wallHits"]
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            trace, _, _ = v6.run_step_trace(step_lib, *args, eps_sdf=0.02)
+        step_hits = int(np.count_nonzero(trace[:, 27]))
+        print(f"  [{name}] wallHits: evolve={evolve_hits}, step={step_hits} (expected {expected})")
+        assert evolve_hits == step_hits == expected, f"{name}: evolve={evolve_hits}, step={step_hits}, expected {expected}"
+        assert ("touched a tank wall" in err.getvalue()) == (expected > 0), f"{name}: stderr {err.getvalue()!r}"
+    print("  -> PASS\n")
+
+
+def test_check_wall_clearance():
+    print("=== [Test 7] Host check of the gap between a body and the tank ===")
+    dx = 0.1
+    # (bc index, phi index, floats per cell, wall, atmosphere)
+    for layout, (i_bc, i_phi, width, wall, air) in {
+        "interfoam": (3, 4, 15, -1.0, -2.0), "seakeeping": (2, 3, 17, -1.25, -2.0),
+    }.items():
+        cells = np.zeros((14, 14, 12, width), dtype=np.float32)
+        cells[:, 0, :, i_bc] = cells[:, -1, :, i_bc] = wall
+        cells[:, :, -1, i_bc] = air
+        cells[:, :, 0, i_bc] = wall
+        cells[0, 1:-1, 1:-1, i_bc] = -0.4 if layout == "interfoam" else -1.0  # a beach, not a wall
+        x, y, z = np.meshgrid(*(np.arange(n) + 0.5 for n in cells.shape[:3]), indexing="ij")
+
+        def check(center, radius, **kw):
+            """Sphere given in cells. The floor is at z = 1, the side walls at y = 1 and 13."""
+            cells[..., i_phi] = dx * (np.sqrt((x - center[0]) ** 2 + (y - center[1]) ** 2 + (z - center[2]) ** 2) - radius)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                gaps = check_wall_clearance(cells, dx, layout, **kw)
+            return gaps, err.getvalue()
+
+        gaps, err = check((6.5, 6.5, 6.5), 2.0)
+        assert set(gaps) == {"-y", "+y", "floor"} and err == "", (gaps, err)
+        assert np.allclose([gaps["floor"], gaps["-y"], gaps["+y"]], [3.5, 3.5, 4.5], atol=1e-4), gaps
+        # Reaching the open top and the beach end is fine.
+        assert check((1.5, 6.5, 9.5), 2.0)[1] == ""
+        gaps, err = check((6.5, 6.5, 4.5), 2.0)
+        assert "under 3 cells" in err and "floor (gap 1.5 cells)" in err and "touches" not in err, err
+        gaps, err = check((6.5, 6.5, 2.5), 2.0, label="hull")
+        assert gaps["floor"] < 0.0 and "WARNING [hull] body touches the tank: floor" in err, (gaps, err)
+        assert check((6.5, 6.5, 2.5), 2.0, allow=("floor",))[1] == ""
+        try:
+            check((6.5, 6.5, 2.5), 2.0, raise_on_contact=True)
+        except RuntimeError as e:
+            assert "floor" in str(e)
+        else:
+            raise AssertionError("raise_on_contact did not raise")
+    print("  -> PASS\n")
+
+
 def main():
     lam_bin = find_lam_bin(ROOT)
     print(f"Using lam CLI: {lam_bin}\n")
@@ -515,7 +740,10 @@ def main():
         test_wave_kinematics(lam_bin, work_dir)
         test_sa_diffusive_cfl_cap_and_stability(lam_bin, work_dir)
         test_sk5_cfl_velocity_cap(lam_bin, work_dir)
-    print("\nALL SEAKEEPING P1-6 / P1-3 / P1-4 / P1-2 / P3 TESTS PASSED!")
+        test_tank_wall_contact(lam_bin, work_dir)
+        test_6dof_wall_hits(lam_bin, work_dir)
+    test_check_wall_clearance()
+    print("\nALL SEAKEEPING P1-6 / P1-3 / P1-4 / P1-2 / P3 / WALL-CONTACT & CLEARANCE TESTS PASSED!")
 
 
 if __name__ == "__main__":

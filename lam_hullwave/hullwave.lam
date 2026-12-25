@@ -1,0 +1,175 @@
+// 3D sigma-transformed potential-flow Laplace solver helpers (.lam half of `hydro.hullwave`).
+// Supports two SDF-brick wall treatments:
+//   1. Conservative GCL-exact geometric cut-cells (strictly SPD, solved with PCG + 5-level Trilinear GMG)
+//   2. Fixed-size ghost rows (15-pt sigma-Laplacian + fixed-K ghost gather, solved with BiCGSTAB + Staircase GMG + band smoothing)
+package hydro.hullwave
+
+import stdlib.core.*
+import stdlib.vec.*
+import stdlib.sdf_brick.*
+
+// Exact fraction of a triangle where linear interpolant of vertex SDFs (a, b, c) is > 0.
+def hwTriPosFrac(a, b, c) = {
+  val s0 = a.min(b.min(c))
+  if (s0 >= 0.0) {
+    1.0
+  } else {
+    val s2 = a.max(b.max(c))
+    if (s2 <= 0.0) {
+      0.0
+    } else {
+      val s1 = a + b + c - s0 - s2
+      if (s1 >= 0.0) {
+        1.0 - (s0 * s0) / ((s1 - s0) * (s2 - s0)).max(1.0e-24)
+      } else {
+        (s2 * s2) / ((s2 - s0) * (s2 - s1)).max(1.0e-24)
+      }
+    }
+  }
+}
+
+// Rotationally symmetric open area fraction of a face quad given its 4 corner SDF values (f00, f10, f11, f01).
+// Averages both diagonal triangulations so the aperture is invariant to 90-degree face rotations.
+def hwQuadOpenFrac(f00, f10, f11, f01) = {
+  val mn = f00.min(f10).min(f11.min(f01))
+  if (mn >= 0.0) {
+    1.0
+  } else {
+    val mx = f00.max(f10).max(f11.max(f01))
+    if (mx <= 0.0) {
+      0.0
+    } else {
+      val t1 = 0.5 * (hwTriPosFrac(f00, f10, f11) + hwTriPosFrac(f00, f11, f01))
+      val t2 = 0.5 * (hwTriPosFrac(f00, f10, f01) + hwTriPosFrac(f10, f11, f01))
+      0.5 * (t1 + t2)
+    }
+  }
+}
+
+// 2x2 sub-quad open area fraction on a 3x3 face stencil (row-major: f00, f10, f20 / f01, f11, f21 / f02, f12, f22).
+def hwFaceOpen2x2(f00, f10, f20, f01, f11, f21, f02, f12, f22) = {
+  0.25 * (
+    hwQuadOpenFrac(f00, f10, f11, f01) +
+    hwQuadOpenFrac(f10, f20, f21, f11) +
+    hwQuadOpenFrac(f01, f11, f12, f02) +
+    hwQuadOpenFrac(f11, f21, f22, f12)
+  )
+}
+
+// C1 cubic smoothstep on [0, 1].
+def hwSmoothstep(t) = {
+  val u = t.clamp(0.0, 1.0)
+  u * u * (3.0 - 2.0 * u)
+}
+
+// Exact 1D series conductance (a * b) / (a + b) for trilinear GMG coarse face conductances.
+// On a uniform grid (a == b == T), returns 0.5 * T, matching exact 1D P^T A P Galerkin coarsening.
+def hwSeriesAvg(a, b) = {
+  val s = a + b
+  if (s > 1.0e-24) { (a * b) / s } else { 0.0 }
+}
+
+// Guarded Newton projection step onto the zero level set phi_sdf = 0:
+//   x_next = x - (phi / max(|grad|^2, 0.25)) * grad
+def hwNewtonStep(pt, phi, grad) = {
+  val g2 = (grad.x * grad.x + grad.y * grad.y + grad.z * grad.z).max(0.25)
+  val step = phi / g2
+  Vec3(pt.x - step * grad.x, pt.y - step * grad.y, pt.z - step * grad.z)
+}
+
+// Issue #87 thin-hull centreplane guard: if an interior point has a weak SDF gradient (|grad| < 0.5),
+// step 1.5 fine brick cells away from the symmetry plane before running Newton projection.
+def hwSidewaysStep(pt, phi, grad, cg, symAxis, symValue, fineSpacing) = {
+  val g2 = grad.x * grad.x + grad.y * grad.y + grad.z * grad.z
+  val weak = phi <= 0.0 && g2 < 0.25
+  if (weak && symAxis == 1) {
+    val side = select(pt.y >= cg.y + symValue, 1.0, -1.0)
+    Vec3(pt.x, pt.y + side * 1.5 * fineSpacing.y, pt.z)
+  } else if (weak && symAxis == 0) {
+    val side = select(pt.x >= cg.x + symValue, 1.0, -1.0)
+    Vec3(pt.x + side * 1.5 * fineSpacing.x, pt.y, pt.z)
+  } else if (weak && symAxis == 2) {
+    val side = select(pt.z >= cg.z + symValue, 1.0, -1.0)
+    Vec3(pt.x, pt.y, pt.z + side * 1.5 * fineSpacing.z)
+  } else {
+    pt
+  }
+}
+
+// Normalizes a 3D SDF gradient to a unit outward normal (falling back to (0, 0, 1) if degenerate).
+def hwUnitNormal(grad) = {
+  val g2 = grad.x * grad.x + grad.y * grad.y + grad.z * grad.z
+  if (g2 > 1.0e-24) {
+    val invMag = 1.0 / g2.sqrt
+    Vec3(grad.x * invMag, grad.y * invMag, grad.z * invMag)
+  } else {
+    Vec3(0.0, 0.0, 1.0)
+  }
+}
+
+// Hinted value-only 1D C1 quadratic B-spline stencil: checks exact floor offsets [-2..+2] around `iHint`
+// in O(1) float comparisons before falling back to `floorNonNegFast` — 100% bit-identical to `quadBasis1DPhi`.
+// Returns `(iNode in [0, nAxis - 1], weights: Vec3)`.
+def hwQuadBasis1DPhiHint(uCoord, nAxis, iHint) = {
+  val maxIdx = nAxis - 1
+  val uClamped = uCoord.clamp(0.0, maxIdx * 1.0)
+  val uSh = uClamped + 0.5
+  val iRaw = if (uSh >= iHint && uSh < iHint + 1) {
+    iHint
+  } else if (uSh >= iHint + 1 && uSh < iHint + 2) {
+    iHint + 1
+  } else if (uSh >= iHint - 1 && uSh < iHint) {
+    iHint - 1
+  } else if (uSh >= iHint + 2 && uSh < iHint + 3) {
+    iHint + 2
+  } else if (uSh >= iHint - 2 && uSh < iHint - 1) {
+    iHint - 2
+  } else {
+    floorNonNegFast(uSh, nAxis)
+  }
+  val iNode = select(iRaw > maxIdx, maxIdx, select(iRaw < 0, 0, iRaw))
+  val s = uClamped - iNode
+  val a = 0.5 - s
+  val b = 0.5 + s
+  (iNode, Vec3(0.5 * a * a, 0.75 - s * s, 0.5 * b * b))
+}
+
+// Inline 3x3x3 quadratic B-spline value + gradient contraction helpers (zero Arr(27) allocation).
+def hwEvalZLineValGrad(wz, dwz, c0, c1, c2) = {
+  Complex(wz.x * c0 + wz.y * c1 + wz.z * c2, dwz.x * c0 + dwz.y * c1 + dwz.z * c2)
+}
+
+def hwEvalYZSliceValGrad(wy, dwy, z0, z1, z2) = {
+  Vec3(
+    wy.x * z0.re + wy.y * z1.re + wy.z * z2.re,
+    dwy.x * z0.re + dwy.y * z1.re + dwy.z * z2.re,
+    wy.x * z0.im + wy.y * z1.im + wy.z * z2.im,
+  )
+}
+
+def hwFinishValGrad(bPt, origin, maxPt, wx, dwx, s0, s1, s2, symFlips, rot) = {
+  val phiIn = wx.x * s0.x + wx.y * s1.x + wx.z * s2.x
+  val gbxIn = dwx.x * s0.x + dwx.y * s1.x + dwx.z * s2.x
+  val gbyIn = wx.x * s0.y + wx.y * s1.y + wx.z * s2.y
+  val gbzIn = wx.x * s0.z + wx.y * s1.z + wx.z * s2.z
+  val ex = select(bPt.x < origin.x, bPt.x - origin.x, select(bPt.x > maxPt.x, bPt.x - maxPt.x, 0.0))
+  val ey = select(bPt.y < origin.y, bPt.y - origin.y, select(bPt.y > maxPt.y, bPt.y - maxPt.y, 0.0))
+  val ez = select(bPt.z < origin.z, bPt.z - origin.z, select(bPt.z > maxPt.z, bPt.z - maxPt.z, 0.0))
+  val ext2 = ex * ex + ey * ey + ez * ez
+  val (phi, gFold) = if (ext2 > 0.0) {
+    val ext = ext2.sqrt
+    val invExt = 1.0 / ext
+    (
+      phiIn + ext,
+      Vec3(
+        select(ex != 0.0, ex * invExt, gbxIn),
+        select(ey != 0.0, ey * invExt, gbyIn),
+        select(ez != 0.0, ez * invExt, gbzIn),
+      ),
+    )
+  } else {
+    (phiIn, Vec3(gbxIn, gbyIn, gbzIn))
+  }
+  val gBody = Vec3(gFold.x * symFlips.x, gFold.y * symFlips.y, gFold.z * symFlips.z)
+  (phi, rot.mulVec(gBody))
+}

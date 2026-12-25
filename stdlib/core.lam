@@ -11,7 +11,20 @@ extension (x: Num) {
   def sq = x * x
 }
 
+val HalfPi = 1.57079632679489661923
+val QuarterPi = 0.78539816339744830962
+val Ln2 = 0.69314718055994530942
+
+def lnReduceStep(xp, off, hiT, loT, mulHi, mulLo, k) = {
+  val hi = xp >= hiT
+  val lo = xp < loT
+  val sc = select(hi, mulHi, select(lo, mulLo, 1.0))
+  val dk = select(hi, k, select(lo, -k, 0.0))
+  (xp * sc, off + dk)
+}
+
 extension (x: Float) {
+  def recip = 1.0 / x
   def max(other) = select(x > other, x, other)
   def min(other) = select(x < other, x, other)
   def abs = select(x < 0.0, -x, x)
@@ -25,26 +38,37 @@ extension (x: Float) {
     u * u.sq * (u * (u * 6.0 - 15.0) + 10.0)
   }
 
-  def atanhHorner = {
-    val s = x.sq
-    x * (1.0 + s * (1.0 / 3.0 + s * (1.0 / 5.0 + s * (1.0 / 7.0 + s * (1.0 / 9.0 + s * (1.0 / 11.0 + s * (1.0 / 13.0)))))))
-  }
-
-  // 6-fold square-root range reduction (`x^(1/64)`) + 7-term atanh Horner seed.
-  def lnSeed = {
-    val r = x.sqrt.sqrt.sqrt.sqrt.sqrt.sqrt
-    val u = (r - 1.0) / (r + 1.0)
-    u.atanhHorner * 128.0
-  }
-
-  // Positive-input natural logarithm with one Halley refinement step.
+  // Positive-input natural logarithm using exact power-of-2 range reduction into `[1/sqrt(2), sqrt(2)]`
+  // + 7-term Chebyshev atanh polynomial (0 `sqrt`, 0 `exp`, 1 division).
   // Clamps inputs below `1e-20` to `1e-20` (safe floor for F32/df64 callers).
-  // Accurate to full F64 precision on `[1e-20, 1e20]` (`< 2e-12` at `1e30`) and `< 1 ULP` in F32 on `[1e-20, 1e35]`.
+  // Accurate to full F64 precision (`< 5e-16` rel on `[1e-20, 1e35]`) and `< 2 ULP` in F32.
   def lnPos = {
     val xp = x.max(1e-20)
-    val s = xp.lnSeed
-    val es = s.exp
-    s + 2.0 * (xp - es) / (xp + es)
+    val (x0, o0) = if (xp >= 16.0 || xp < 0.0625) {
+      val (x1, o1) = lnReduceStep(xp, 0.0, 4294967296.0, 2.3283064365386963e-10, 5.421010862427522e-20, 18446744073709551616.0, 64.0)
+      val (x2, o2) = lnReduceStep(x1, o1, 65536.0, 1.52587890625e-5, 2.3283064365386963e-10, 4294967296.0, 32.0)
+      val (x3, o3) = lnReduceStep(x2, o2, 256.0, 0.00390625, 1.52587890625e-5, 65536.0, 16.0)
+      lnReduceStep(x3, o3, 16.0, 0.0625, 0.00390625, 256.0, 8.0)
+    } else {
+      (xp, 0.0)
+    }
+    val (x4, o4) = lnReduceStep(x0, o0, 4.0, 0.25, 0.0625, 16.0, 4.0)
+    val (x5, o5) = lnReduceStep(x4, o4, 2.0, 0.5, 0.25, 4.0, 2.0)
+    val (xr, off) = lnReduceStep(x5, o5, 1.4142135623730951, 0.7071067811865476, 0.5, 2.0, 1.0)
+    val u = (xr - 1.0) / (xr + 1.0)
+    val s = u.sq
+    val poly = 1.0 + s * (
+      0.3333333333334842 + s * (
+        0.19999999998941112 + s * (
+          0.14285712969980544 + s * (
+            0.11111375740840364 + s * (
+              0.09071690675543752 + s * 0.08293460155000972
+            )
+          )
+        )
+      )
+    )
+    2.0 * u * poly + off * Ln2
   }
 }
 
@@ -53,45 +77,52 @@ def lerp(a, b, t) = a + (b - a) * t
 def harmMean(a, b) = (2.0 * a * b) / (a + b + 1e-12)
 
 def softplusU(u) = {
-  val uc = u.clamp(-20.0, 20.0)
-  val sp = (uc.exp + 1.0).lnPos
-  val lo = select(u < -20.0, 0.0, sp)
-  select(u > 20.0, u, lo)
+  if (u > 20.0) {
+    u
+  } else if (u < -20.0) {
+    0.0
+  } else {
+    (u.exp + 1.0).lnPos
+  }
 }
 
 def softplusMin(x, floor, tau) = {
   floor + tau * softplusU((x - floor) / tau)
 }
 
-// Precision-polymorphic 4-quadrant atan2(y, x) using max-component normalization + 3 half-angle
-// reductions (|t| <= tan(pi/16) = 0.1989) + 8-term Taylor (< 5e-13 max error in F64, < 1 ULP in F32)
-// across all normal input magnitudes (down to 1e-28, matching Metal df64's normal range [1e-28, 1e35]).
+// Precision-polymorphic 4-quadrant atan2(y, x) using octant + rational tan(pi/8) reduction
+// (|u| <= tan(pi/8) = 0.4142, 0 `sqrt`, 1 division) + 9-term Chebyshev polynomial
+// (< 5e-14 max error in F64, < 1 ULP in F32) across all normal input magnitudes (down to 1e-28).
 def atan2Of(y, x) = {
-  val m = x.abs.max(y.abs)
-  val isZero = m <= 1e-28
-  val invM = 1.0 / select(isZero, 1.0, m)
-  val ys = y * invM
-  val xs = x * invM
-  val r0 = select(isZero, 1.0, ys.sq + xs.sq).sqrt
-  val r1 = r0 + xs.abs
-  val r2 = (r1.sq + ys.sq).sqrt + r1
-  val r3 = (r2.sq + ys.sq).sqrt + r2
-  val t = ys / r3
-  val s = t.sq
+  val ax = x.abs
+  val ay = y.abs
+  val swap = ay > ax
+  val hi = select(swap, ay, ax)
+  val lo = select(swap, ax, ay)
+  val isZero = hi <= 1e-28
+  val big = lo > 0.41421356237309505 * hi
+  val num = select(big, lo - hi, lo)
+  val den = select(big, lo + hi, hi)
+  val u = num / select(isZero, 1.0, den)
+  val s = u.sq
   val poly = 1.0 + s * (
-    -1.0 / 3.0 + s * (
-      1.0 / 5.0 + s * (
-        -1.0 / 7.0 + s * (
-          1.0 / 9.0 + s * (
-            -1.0 / 11.0 + s * (
-              1.0 / 13.0 + s * (-1.0 / 15.0)
+    -0.33333333333259024 + s * (
+      0.19999999948685704 + s * (
+        -0.142857080504713 + s * (
+          0.11110818299861963 + s * (
+            -0.0908408413781878 + s * (
+              0.07604678140738261 + s * (
+                -0.060268740869047266 + s * 0.03295055396761805
+              )
             )
           )
         )
       )
     )
   )
-  val ang = t * poly * 8.0
-  val shift = select(y < 0.0, -Pi, Pi)
-  select(isZero, 0.0, select(x < 0.0, shift - ang, ang))
+  val a0 = select(big, QuarterPi, 0.0) + u * poly
+  val a1 = select(swap, HalfPi - a0, a0)
+  val a2 = select(x < 0.0, Pi - a1, a1)
+  val ang = select(y < 0.0, -a2, a2)
+  select(isZero, 0.0, ang)
 }

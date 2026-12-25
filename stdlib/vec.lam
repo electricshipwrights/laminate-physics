@@ -8,7 +8,10 @@ case class Complex(re, im) {
   def -(other) = Complex(re - other.re, im - other.im)
   def *(other) = Complex(re * other.re - im * other.im, re * other.im + im * other.re)
   def scale(s) = Complex(re * s, im * s)
-  def /(s) = Complex(re / s, im / s)
+  def /(s) = {
+    val inv = s.recip
+    Complex(re * inv, im * inv)
+  }
   def unary_- = Complex(-re, -im)
   def compSum = re + im
   def diff = re - im
@@ -37,7 +40,10 @@ case class Vec3(x, y, z) {
   def -(other) = Vec3(x - other.x, y - other.y, z - other.z)
   def *(s) = Vec3(x * s, y * s, z * s)
   def scale(s) = Vec3(x * s, y * s, z * s)
-  def /(s) = Vec3(x / s, y / s, z / s)
+  def /(s) = {
+    val inv = s.recip
+    Vec3(x * inv, y * inv, z * inv)
+  }
   def unary_- = Vec3(-x, -y, -z)
   def compSum = x + y + z
   def dot(other) = x * other.x + y * other.y + z * other.z

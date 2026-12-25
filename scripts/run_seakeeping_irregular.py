@@ -217,17 +217,17 @@ def _eval_clamp_validity(position_limit_hits, label=""):
     hits = (
         dict(position_limit_hits)
         if position_limit_hits is not None
-        else {"x": 0, "y": 0, "z": 0, "roll": 0, "pitch": 0, "yaw": 0, "total": 0}
+        else {"x": 0, "y": 0, "z": 0, "roll": 0, "pitch": 0, "yaw": 0, "wall": 0, "total": 0}
     )
-    hits.setdefault("total", sum(int(hits.get(k, 0)) for k in ("x", "y", "z", "roll", "pitch", "yaw")))
+    hits.setdefault("total", sum(int(hits.get(k, 0)) for k in ("x", "y", "z", "roll", "pitch", "yaw", "wall")))
     rao_valid = int(hits["total"]) == 0
     invalid_reason = None
     if not rao_valid:
         tag_str = f"[{label}] " if label else ""
         invalid_reason = (
-            f"position/attitude limit clamp triggered {hits['total']} times "
+            f"position/attitude limit or tank wall hit {hits['total']} times "
             f"(x={hits.get('x', 0)}, y={hits.get('y', 0)}, z={hits.get('z', 0)}, "
-            f"roll={hits.get('roll', 0)}, pitch={hits.get('pitch', 0)}, yaw={hits.get('yaw', 0)})"
+            f"roll={hits.get('roll', 0)}, pitch={hits.get('pitch', 0)}, yaw={hits.get('yaw', 0)}, wall={hits.get('wall', 0)})"
         )
         print(f"WARNING {tag_str}Irregular-sea response/RAO INVALID: {invalid_reason}", file=sys.stderr)
     return hits, rao_valid, invalid_reason
