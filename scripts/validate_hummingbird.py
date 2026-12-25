@@ -2146,8 +2146,8 @@ def run_foil_polar(lam_bin: str, hb: dict, bounds: dict, foil_res: str = "8mm", 
     known_limitations.append(
         f"HB-9a ({foil_res}, z_shift={z_shift_cells:+.2f} dx) single-offset +0.705 deg design lift is ungated "
         f"(LES={les_lifts[design_idx]:+.1f} N [{rel_les_des:+.1%}], SA={sa_lifts[design_idx]:+.1f} N [{rel_sa_des:+.1%}] "
-        f"vs OF {of_lifts[design_idx]:+.1f} N, target +/-{des_les_lim:.0%}/{des_sa_lim:.0%}; grid-alignment dominated: "
-        f"8mm z-shifts 0..0.75 dx span -223..+1173 N, mean 380 N / -41%)"
+        f"vs OF {of_lifts[design_idx]:+.1f} N, target +/-{des_les_lim:.0%}/{des_sa_lim:.0%}; residual sub-cell alignment: "
+        f"8mm z-shifts 0..0.75 dx span LES +620..+1034 N / SA +612..+964 N, 4/4 monotonic)"
     )
     if not (mono_les and mono_sa):
         known_limitations.append(f"HB-9a ({foil_res}) full 5-angle monotonicity broken (alignment-sensitive): LES={mono_les}, SA={mono_sa}")

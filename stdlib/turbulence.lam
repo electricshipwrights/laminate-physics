@@ -283,16 +283,19 @@ def spaldingLbmWallState(uTanRef, yRef, y1, nuMol) = {
   }
 }
 
-// Passive Spalding Navier-slip wall velocity `uSlip` (strictly tangential & contractive: `0 <= |uSlip| <= 0.95 |uTanSelf|`).
-// Enforces `nuTotWall * (uTanSelf - uSlip) / phi = uTau^2` in turbulent flow while vanishing identically
+// Passive Spalding Navier-slip wall velocity `uSlip` (strictly tangential & contractive:
+// `0 <= |uSlip| <= min(0.95 |uTanSelf|, uTan1Target)`).
+// Enforces `nuTotWall * (uTanSelf - uSlip) / phi = uTau^2` in turbulent flow, bounds `|uSlip|` by
+// the Spalding target speed `uTan1Target = uTau * u+(y1+)` so convex leading/trailing-edge
+// accelerations (`uSelf > uRef`) can never propel the fluid (`C_D < 0`), and vanishes identically
 // (`uSlip = 0`) in the laminar viscous sublayer (`wmBlend -> 0` or `uTanSelf <= uTau^2 * phi / nu0`).
-def spaldingNavierSlipVel(uSelf, nHat, uTau, phi, nuTotWall, wmBlend) = {
+def spaldingNavierSlipVel(uSelf, nHat, uTau, uTan1Target, phi, nuTotWall, wmBlend) = {
   if (wmBlend <= 0.0) {
     Vec3(0.0, 0.0, 0.0)
   } else {
     val (uTanVec, uTanMag) = wallTanComponentUnit(uSelf, nHat)
     val duWall = (uTau.sq * phi.max(1e-4)) / nuTotWall.max(1e-12)
-    val uSlipMag = (wmBlend * (uTanMag - duWall).posPart).min(0.95 * uTanMag).min(0.25)
+    val uSlipMag = (wmBlend * (uTanMag - duWall).posPart).min(0.95 * uTanMag).min(uTan1Target).min(0.25)
     uTanVec * select(uTanMag > 1e-12, uSlipMag / uTanMag.max(1e-12), 0.0)
   }
 }

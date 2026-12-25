@@ -258,10 +258,12 @@ def spalding_lbm_wall_state_py(u_tan_ref: float, y_ref: float, y1: float, nu_mol
     return u_tau, u_tan1_target, nu_t_wall_loc, wm_blend
 
 
-def spalding_navier_slip_vel_py(u_self, n_hat, u_tau: float, phi: float, nu_tot_wall: float, wm_blend: float):
+def spalding_navier_slip_vel_py(u_self, n_hat, u_tau: float, u_tan1_target: float, phi: float, nu_tot_wall: float, wm_blend: float):
+    if wm_blend <= 0.0:
+        return [0.0, 0.0, 0.0]
     u_tan_vec, u_tan_mag = wall_tan_component_py(u_self, n_hat)
     du_wall = (u_tau * u_tau * max(phi, 1e-4)) / max(nu_tot_wall, 1e-12)
-    u_slip_mag = min(0.25, min(0.95 * u_tan_mag, wm_blend * max(0.0, u_tan_mag - du_wall)))
+    u_slip_mag = min(0.25, min(u_tan1_target, min(0.95 * u_tan_mag, wm_blend * max(0.0, u_tan_mag - du_wall))))
     scale = (u_slip_mag / max(u_tan_mag, 1e-12)) if u_tan_mag > 1e-12 else 0.0
     return [c * scale for c in u_tan_vec]
 

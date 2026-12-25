@@ -374,7 +374,7 @@
       "u10_reduces_heave_frac_min": 0.50
     },
     "foil_polar": {
-      "note": "HB-9 gates only on shift-invariant ±5 deg endpoint lift slopes (LES/SA) and LBM slope. Single-offset +0.705 deg design lift/drag and 5-angle monotonicity are alignment-dominated at all resolutions (8 mm z-shifts 0..0.75 dx span -223..+1173 N, mean 380 N / -41%) and are tracked as ungated diagnostics against the 15% target below.",
+      "note": "HB-9 gates on shift-invariant ±5 deg endpoint lift slopes (LES/SA) and LBM slope. With pure-phi split-channel thin-foil opX transfer, 8 mm z-shifts 0..0.75 dx tighten 3.4x-4.0x from -223..+1173 N (span 1396 N, 2/4 negative) to LES +620..+1034 N (span 413 N, mean +838 N) / SA +612..+964 N (span 351 N, mean +789 N) with 4/4 monotonic 5-angle polars; single-offset +0.705 deg design lift/drag remains tracked as an ungated diagnostic against the 15% target below.",
       "design_lift_les_rel_max": 0.15,
       "design_lift_sa_rel_max": 0.15,
       "lift_slope_min_N_per_deg": 340.0,

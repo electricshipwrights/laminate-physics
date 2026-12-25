@@ -593,11 +593,7 @@ def main():
             cd_min = bounds.get("study_b_cd_min", 0.004)
             cd_max = bounds.get("study_b_cd_max", 0.060)
             if not (cd_min <= v["cd"] <= cd_max):
-                msg = f"Study B {k} C_D={v['cd']:.4f} outside [{cd_min}, {cd_max}] (leading-edge Navier-slip bias)"
-                if k.startswith("2.0x_"):
-                    known_failures.append(msg)
-                else:
-                    violations.append(msg)
+                violations.append(f"Study B {k} C_D={v['cd']:.4f} outside [{cd_min}, {cd_max}]")
         ct_c_reg_max = bounds.get("study_c_ct_regression_max", bounds["study_c_ct_max"])
         for k, v in conv_records["study_c"].items():
             if v["dvol_pct"] > bounds["study_c_dvol_pct_max"]:

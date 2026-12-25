@@ -896,7 +896,100 @@ def test_interfoam_sdf_thin_plate_and_shift(lam_bin: str, work_dir: str, diag_di
     print(f"  [6c Shifted Hull Spread] Fx={[round(x, 3) for x in fxs_sh]}, spread={100*fx_spread:.1f}%")
     assert min(fxs_sh) > 0.5, f"Unexpected tiny hull drag: Fx={fxs_sh}"
     assert fx_spread < 0.20, f"Shifted slender hull sub-cell drag spread too large: {100*fx_spread:.1f}%"
-    print("  PASS: interFoam SDF thin-plate impermeability & shifted-hull consistency verified!\n")
+
+    # 6d. Thin 7%-thick horizontal hydrofoil sub-cell z-shift symmetry (alpha=0) and lift consistency (alpha=4 deg)
+    fdims = (64, 3, 32)
+    fnx, fny, fnz = fdims
+    fdx, fdt, fu_inf = 0.008, 0.0005, 6.0
+    fc_len = 0.20  # 25 cells/chord, 7% thick = 1.75 dx max thickness (matches HB-9 8 mm!)
+    feps = 0.65 * fdx
+    fcfg = (fdt, fdx, fu_inf, 0.0, 0.78, 0.58)
+    pdir_f = os.path.join(work_dir, "if_sdf_thin_foil")
+    compile_pipeline(
+        lam_bin, IF_CORPUS,
+        "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:32,if5_sdf_vel_correct:1",
+        fnx * fny * fnz, pdir_f, build_metal=False,
+    )
+    pipe_f = os.path.join(pdir_f, "pipe_c")
+    fxs_grid = (np.arange(fnx, dtype=np.float64) + 0.5) * fdx
+    fzs_grid = (np.arange(fnz, dtype=np.float64) + 0.5) * fdx
+    FX2, FZ2 = np.meshgrid(fxs_grid, fzs_grid, indexing="ij")
+    fbc = np.zeros(fdims, dtype=np.float32)
+    for i in range(fnx):
+        if i < 6:
+            fbc[i, :, :] = ((6 - i) / 6.0) ** 2 * 0.65
+        elif i >= fnx - 10:
+            fbc[i, :, :] = ((i - (fnx - 10) + 1) / 10.0) ** 2 * 0.65
+    fbc[:, :, 0] = -1.0
+    fbc[:, :, -1] = -1.0
+    ffl = fbc > -0.5
+
+    # Closed-TE NACA 0007 contour (exact 2D SDF via piecewise-linear segments)
+    beta = np.linspace(0.0, math.pi, 80)
+    xc_n = 0.5 * (1.0 - np.cos(beta))
+    yt_n = 5.0 * 0.07 * (
+        0.2969 * np.sqrt(np.maximum(xc_n, 0.0)) - 0.1260 * xc_n
+        - 0.3516 * xc_n ** 2 + 0.2843 * xc_n ** 3 - 0.1036 * xc_n ** 4
+    )
+    cpx = np.concatenate([xc_n[::-1], xc_n[1:]])
+    cpz = np.concatenate([yt_n[::-1], -yt_n[1:]])
+    ax_s, az_s, bx_s, bz_s = cpx[:-1], cpz[:-1], cpx[1:], cpz[1:]
+    ex_s, ez_s = bx_s - ax_s, bz_s - az_s
+    e2_s = np.maximum(ex_s * ex_s + ez_s * ez_s, 1e-24)
+    dz_safe = np.where(np.abs(bz_s - az_s) > 1e-15, bz_s - az_s, 1e-15)
+
+    def naca0007_sdf(X, Z, alpha_deg, x_qc, z_qc):
+        a = math.radians(alpha_deg)
+        ca, sa = math.cos(a), math.sin(a)
+        xw, zw = X - x_qc, Z - z_qc
+        xb = ((xw * ca - zw * sa) / fc_len + 0.25).reshape(-1, 1)
+        zb = ((xw * sa + zw * ca) / fc_len).reshape(-1, 1)
+        wx, wz = xb - ax_s[None, :], zb - az_s[None, :]
+        pr = np.clip((wx * ex_s[None, :] + wz * ez_s[None, :]) / e2_s[None, :], 0.0, 1.0)
+        d = np.sqrt(np.min((wx - pr * ex_s[None, :]) ** 2 + (wz - pr * ez_s[None, :]) ** 2, axis=1)) * fc_len
+        ins = (np.sum(((az_s[None, :] > zb) != (bz_s[None, :] > zb)) & (xb < (bx_s[None, :] - ax_s[None, :]) * (zb - az_s[None, :]) / dz_safe[None, :] + ax_s[None, :]), axis=1) % 2) == 1
+        return np.where(ins, -d, d).reshape(X.shape)
+
+    fqS = 0.5 * (RHO_A + DRHO) * (fu_inf ** 2) * (fc_len * fny * fdx)
+    fx_qc = 20.0 * fdx
+    for alpha_deg, tag in ((0.0, "NACA0007 a=0"), (4.0, "NACA0007 a=4")):
+        cls_f = []
+        for zs_frac in (0.0, 0.25, 0.50, 0.75):
+            fz_qc = (0.5 * fnz + zs_frac) * fdx
+            def fphi_at(off):
+                p2 = naca0007_sdf(FX2 + off[0] * fdx, FZ2 + off[2] * fdx, alpha_deg, fx_qc, fz_qc)
+                return np.broadcast_to(p2[:, None, :], fdims)
+            fphi = fphi_at((0.0, 0.0, 0.0))
+            fsig = np.clip(0.5 - fphi / (2.0 * feps), 0.0, 1.0)
+            fchi = (fsig * fsig * (3.0 - 2.0 * fsig) * ffl).astype(np.float32)
+            fact = ffl & (fphi > -0.45 * fdx)
+            fst = np.zeros(fdims + (15,), dtype=np.float32)
+            fst[..., 0] = ffl.astype(np.float32)
+            fst[..., 1] = np.where(fact, 1e-5, 0.0).astype(np.float32)
+            fst[..., 2] = -1e-3
+            fst[..., 3] = fbc
+            fst[..., 4] = fphi.astype(np.float32)
+            fst[..., 5] = fchi
+            fst[..., 6] = np.where(fact, fu_inf, 0.0).astype(np.float32)
+            fst[..., 12:15] = sdf_face_openings(fphi_at, fdx, bc=fbc).astype(np.float32)
+            in_f = os.path.join(pdir_f, f"in_{alpha_deg:.0f}_{zs_frac:.2f}.bin")
+            out_f = os.path.join(pdir_f, f"out_{alpha_deg:.0f}_{zs_frac:.2f}.bin")
+            write_if_sdf_input(in_f, fst, fdims, fcfg)
+            subprocess.run([pipe_f, in_f, out_f, "180"], capture_output=True, text=True, check=True)
+            st_f = np.fromfile(out_f, dtype=np.float32).reshape(fdims + (15,))
+            assert np.all(np.isfinite(st_f)), f"{tag} zs={zs_frac} produced NaN/Inf"
+            df = run_if_sdf_diag_c(diag_dir, st_f, fdims, fcfg)
+            cls_f.append(df["fz"] / fqS)
+        span_cl = max(cls_f) - min(cls_f)
+        mean_cl = float(np.mean(cls_f))
+        print(f"  [6d {tag}] C_L(z=0,0.25,0.5,0.75)={[round(x, 3) for x in cls_f]}, mean={mean_cl:+.3f}, span={span_cl:.3f}")
+        if alpha_deg == 0.0:
+            assert abs(cls_f[0]) < 1e-3 and abs(cls_f[2]) < 5e-3, f"Symmetric foil mirror-symmetry broken at z=0/0.5: {cls_f}"
+            assert span_cl < 0.08, f"Symmetric foil z-shift span too large: {span_cl:.3f}"
+        else:
+            assert mean_cl > 0.30, f"Thin foil alpha=4 deg lift too low (TE leakage?): mean C_L={mean_cl:.3f}"
+            assert span_cl < 0.14, f"Thin foil alpha=4 deg z-shift span too large: {span_cl:.3f}"
+    print("  PASS: interFoam SDF thin-plate impermeability & shifted-hull/foil consistency verified!\n")
 
 
 # =============================================================================
