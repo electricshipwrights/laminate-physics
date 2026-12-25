@@ -425,8 +425,9 @@ int main(int argc, char** argv) {{
                             double u_ax = bA[cidx + 8] * r00 + bA[cidx + 9] * r10 + bA[cidx + 10] * r20;
                             // Relative to moving hull velocity vx (world x)
                             u_ax -= vx * r00;
+                            double r_safe = fmax(r_loc, fmax(R_hub, 0.35 * R_eff));
                             w_sum += w;
-                            wr_sum += w;
+                            wr_sum += w * (r_loc / r_safe);
                             u_sum += w * u_ax;
                         }}
                     }}
@@ -454,7 +455,7 @@ int main(int argc, char** argv) {{
                 Q_prop = p_ramp * 1000.0 * n_rps * n_rps * pow(Dp, 5.0) * fmax(KQ10_cur * 0.1, 0.0);
                 if (w_sum > 1e-6) {{
                     p_params.f_axial_norm = (float)(T_prop / (w_sum * dV));
-                    p_params.f_tang_norm  = (float)(Q_prop / (wr_sum * dV));
+                    p_params.f_tang_norm  = (wr_sum > 1e-6) ? (float)(Q_prop / (wr_sum * dV)) : 0.0f;
                 }} else {{
                     p_params.f_axial_norm = 0.0f;
                     p_params.f_tang_norm  = 0.0f;
@@ -1139,7 +1140,7 @@ def main():
             "surge_span_cm": round(surge_span_cm, 2),
             "mean_T_prop_N": round(T_wave_mean, 2),
             "mean_Fx_hull_N": round(Fx_wave_mean, 2),
-            "video_mp4": args.out_mp4 if not args.no_video else None,
+            "video_mp4": os.path.relpath(args.out_mp4, ROOT) if not args.no_video else None,
         },
     }
     os.makedirs(os.path.dirname(args.out_json), exist_ok=True)
