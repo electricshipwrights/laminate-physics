@@ -1,6 +1,6 @@
 # Laminate Physics — `lam stats` Repository-Wide Performance Audit
 
-This audit tracks `lam stats -corpus <file>.lay [-problems <file>.json]` across all **24 `.lay` corpora on `main`** (**232 kernels**, up from 16 corpora / 149 kernels at `282f604` after landing `lam_hullwave` Milestones 1–7, including M6 Surface+WLS/Transom CAD in `#131`/`#135`, M7 Potential-Split VLM in `#139`/`#146`, optimization-ready 0/2-DOF `hullwave_grad` in `#144`, and the factored-adjoint + parallel 0/2-DOF split of `hullwave_grad` / `hullwave_grad_2dof`).
+This audit tracks `lam stats -corpus <file>.lay [-problems <file>.json]` across all **24 `.lay` corpora on `main`** (**236 kernels**, up from 16 corpora / 149 kernels at `282f604` after landing `lam_hullwave` Milestones 1–8, including M6 Surface+WLS/Transom CAD in `#131`/`#135`, M7 Potential-Split VLM in `#139`/`#146`, optimization-ready 0/2-DOF `hullwave_grad` in `#144`/`#151`, and M8 irregular JONSWAP directional sea kernels in `hullwave_coupled.lay`).
 
 Baseline comparison:
 - **Pre-campaign baseline**: `main @ 282f604` (original 15 fixture-verified corpora + `sdf_raymarch.lay`) and pre-optimization `lam_hullwave` M1–M7 (`#90`–`#124`, `#131`, `#139`).
@@ -43,9 +43,9 @@ Baseline comparison:
 | [`lam_hullwave/hullwave.lay`](../lam_hullwave/hullwave.lay) | 14 | 113 | 13,028.0 | 952.6 | 13,980.6 | 76,014.0 | **43,748.2** | **`1.74×`** (`-42.4%`) | `actSign` zero-div MG + `shift3d` smoothers/residual (`hw1/hw2` solves `-17%..-22%`, `1.55×` less VM CPU; CI `Primal checks` `10m57s -> 3m54s`) |
 | [`lam_hullwave/hullwave_rk4.lay`](../lam_hullwave/hullwave_rk4.lay) | 8 | 61 | 5,212.0 | 410.2 | 5,622.2 | 12,487.0 | **5,050.5** | **`2.47×`** (`-59.6%`) | Fused RK4 / waterplane fill passes & hoisted invariants |
 | [`lam_hullwave/hullwave_steady.lay`](../lam_hullwave/hullwave_steady.lay) | 6 | 29 | 1,485.0 | 111.9 | 1,596.9 | 9,340.0 | **3,524.1** | **`2.65×`** (`-62.3%`) | Optimized Kelvin preconditioner & 2D sweeps |
-| [`lam_hullwave/hullwave_coupled.lay`](../lam_hullwave/hullwave_coupled.lay) | 8 | 27 | 3,175.0 | 215.2 | 3,390.2 | 2,320.0 | **1,143.6** | **`2.03×`** (`-50.7%`) | Fused coupled `psi0` RHS & boundary assembly |
-| **Subtotal (`lam_hullwave` M1–M7)** | **83** | — | — | — | — | **5,317,229.9** | **742,854.3** | **`7.16×`** (`-86.0%`) | *(pre-opt reflects post-`#144` 0/2-DOF split `199.6k + 236.9k`; `#151` cut `436.5k -> 343.4k`, `-21.3%`; VLM `-38.7%` in `#146`)* |
-| **Grand Total (All 23 Fixture Corpora + Raymarcher = 24 Corpora)** | **232** | — | — | — | — | **10,768,592.0** | **1,753,526.2** | **`6.14×`** (`-83.7%`) | — |
+| [`lam_hullwave/hullwave_coupled.lay`](../lam_hullwave/hullwave_coupled.lay) | 12 | 32 | 3,673.0 | 259.9 | 3,932.9 | 2,320.0 *(8k)* | **1,899.4** *(12k)* | `1.22×` *(+4 irreg k)* | Fused coupled `psi0` RHS + runtime-sized `NW`-component irregular wave target & RHS (`hw_irreg_wave_target`, `hw1_cutcell_irreg_wave_rhs`) |
+| **Subtotal (`lam_hullwave` M1–M8)** | **87** | — | — | — | — | **5,317,229.9** | **743,610.1** | **`7.15×`** (`-86.0%`) | *(pre-opt reflects post-`#144` 0/2-DOF split `199.6k + 236.9k`; `#151` cut `436.5k -> 343.4k`, `-21.3%`; VLM `-38.7%` in `#146`; +4 irreg-wave kernels)* |
+| **Grand Total (All 23 Fixture Corpora + Raymarcher = 24 Corpora)** | **236** | — | — | — | — | **10,768,592.0** | **1,754,282.0** | **`6.14×`** (`-83.7%`) | — |
 
 ---
 
