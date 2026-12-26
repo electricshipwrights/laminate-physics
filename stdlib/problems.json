@@ -1,6 +1,8 @@
 [
   {
     "id": "std1_math_transcend",
+    "max_dispatches": 1,
+    "max_w_dyn": 385.0,
     "tests": [
       {
         "in": [
@@ -468,6 +470,8 @@
   },
   {
     "id": "std2_vec_quat",
+    "max_dispatches": 1,
+    "max_w_dyn": 560.0,
     "tests": [
       {
         "in": [
@@ -835,6 +839,8 @@
   },
   {
     "id": "std3_stencil_nbr6",
+    "max_dispatches": 2,
+    "max_w_dyn": 50.0,
     "tests": [
       {
         "in": [
@@ -919,6 +925,8 @@
   },
   {
     "id": "std4_pegasus_root",
+    "max_dispatches": 1,
+    "max_w_dyn": 2190.0,
     "tests": [
       {
         "in": [
@@ -1002,6 +1010,8 @@
   },
   {
     "id": "std5_waves_stokes",
+    "max_dispatches": 1,
+    "max_w_dyn": 565.0,
     "tests": [
       {
         "in": [
@@ -1391,6 +1401,8 @@
   },
   {
     "id": "std6_panels_bem",
+    "max_dispatches": 1,
+    "max_w_dyn": 860.0,
     "tests": [
       {
         "in": [
@@ -2308,6 +2320,8 @@
   },
   {
     "id": "std7_turbulence_sgs",
+    "max_dispatches": 1,
+    "max_w_dyn": 1825.0,
     "tests": [
       {
         "in": [
@@ -2968,6 +2982,8 @@
   },
   {
     "id": "std8_vof_lbm",
+    "max_dispatches": 1,
+    "max_w_dyn": 1440.0,
     "tests": [
       {
         "in": [
@@ -3366,6 +3382,8 @@
   },
   {
     "id": "std9_math_edges",
+    "max_dispatches": 1,
+    "max_w_dyn": 115.0,
     "tests": [
       {
         "in": [
@@ -3602,6 +3620,8 @@
   },
   {
     "id": "std10_pegasus_bracket",
+    "max_dispatches": 1,
+    "max_w_dyn": 160.0,
     "tests": [
       {
         "in": [
@@ -3973,6 +3993,8 @@
   },
   {
     "id": "std11_waves_ext",
+    "max_dispatches": 1,
+    "max_w_dyn": 1735.0,
     "tests": [
       {
         "in": [
@@ -4704,6 +4726,8 @@
   },
   {
     "id": "std12_turbulence_vreman_ratio",
+    "max_dispatches": 1,
+    "max_w_dyn": 480.0,
     "tests": [
       {
         "in": [
@@ -4953,6 +4977,8 @@
   },
   {
     "id": "std13_vof_flux_helpers",
+    "max_dispatches": 1,
+    "max_w_dyn": 900.0,
     "tests": [
       {
         "in": [
@@ -5310,6 +5336,8 @@
   },
   {
     "id": "std14_vof_mules_grid",
+    "max_dispatches": 7,
+    "max_w_dyn": 1720.0,
     "tests": [
       {
         "in": [
@@ -5861,6 +5889,8 @@
   },
   {
     "id": "std15_lbm_collide",
+    "max_dispatches": 1,
+    "max_w_dyn": 2860.0,
     "tests": [
       {
         "in": [
@@ -6158,6 +6188,8 @@
   },
   {
     "id": "std16_lbm_stream3d",
+    "max_dispatches": 3,
+    "max_w_dyn": 925.0,
     "tests": [
       {
         "in": [
@@ -7052,6 +7084,8 @@
   },
   {
     "id": "std17_stencil_zero_halo",
+    "max_dispatches": 2,
+    "max_w_dyn": 65.0,
     "tests": [
       {
         "in": [
@@ -7271,6 +7305,8 @@
   },
   {
     "id": "std18_cutcell_ops",
+    "max_dispatches": 9,
+    "max_w_dyn": 2810.0,
     "tests": [
       {
         "in": [
@@ -8528,6 +8564,8 @@
   },
   {
     "id": "std19_rigid6dof",
+    "max_dispatches": 1,
+    "max_w_dyn": 20620.0,
     "tests": [
       {
         "in": [
@@ -9917,6 +9955,8 @@
   },
   {
     "id": "std20_spalding_wall_law",
+    "max_dispatches": 1,
+    "max_w_dyn": 2645.0,
     "tests": [
       {
         "in": [
@@ -10186,6 +10226,8 @@
   },
   {
     "id": "std21_cutcell_mg_sized",
+    "max_dispatches": 177,
+    "max_w_dyn": 2840.0,
     "tests": [
       {
         "in": [
