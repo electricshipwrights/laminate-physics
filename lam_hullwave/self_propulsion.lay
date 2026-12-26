@@ -1,0 +1,341 @@
+// Pure-`.lay` Self-Propelled Hull + FPP Actuator-Disk & Powering Coupling Engine
+// (`.lamp` / Metal GPU / C99 / Swift 6 / `@grad`).
+//
+// Native Laminate implementation of ITTC-78 fixed-pitch propeller (FPP) self-propulsion
+// equilibrium, momentum-theory axial self-induction, Hough-Ordway / Goldstein 3D actuator-disk
+// wake sampling & axial+swirl body-force injection, and closed-loop PI RPM governing.
+//
+// Kernels:
+//   1. `@grad sp_operating_point_f64[NV]`     : Vectorized exact nonlinear self-propulsion solve
+//                                               `T(n, J) * (1 - t) == R_T - SFC` across NV speeds
+//                                               (16-step Newton, full ITTC-78 P_E/P_D/P_B/eta_O/
+//                                               eta_H/eta_D + momentum-theory u_ind).
+//   2. `@grad sp_disk_sample_f64[N]`          : Parallel 3D Hough-Ordway/Goldstein actuator-disk
+//                                               weight integrals `(wSum, wrSum)` and live volume-
+//                                               weighted wake sampling `u_disk` across N CFD cells.
+//   3. `@grad sp_disk_inject_f64[N]`          : Exact thrust- and torque-conserving 3D axial +
+//                                               right-handed tangential swirl momentum injector
+//                                               (`sum rho*dv_ax/dt*dV == T`, `sum rho*r*dv_t/dt*dV == Q`).
+//   4. `@grad sp_coupled_governor_step_f64`   : Closed-loop PI RPM governor + self-induction wake
+//                                               estimator + FPP open-water thrust/torque evaluator.
+package hydro.self_propulsion
+
+import stdlib.core.*
+import stdlib.vec.*
+
+// One vessel speed point on a bare-hull resistance + hull-propeller interaction table.
+case class SpHullSpeed(
+  uShip:     F64, // Ship speed U (m/s)
+  rBare:     F64, // Bare-hull towed resistance R_T (N)
+  wakeFrac:  F64, // Taylor effective wake fraction w = 1 - Va / U
+  thrustDed: F64, // Thrust deduction factor t = (R_SP - R_T) / T
+  etaR:      F64, // Relative rotative efficiency eta_R (typically ~1.00 - 1.03)
+  sfc:       F64, // Optional model-scale skin-friction correction force SFC (N; 0 at full scale)
+)
+
+// Quadratic open-water FPP curve `KT(J) = kt0 + kt1*J + kt2*J^2`, `10KQ(J) = kq0 + kq1*J + kq2*J^2`.
+case class SpPropCurve(
+  dProp:    F64, // Propeller diameter D_p (m)
+  rho:      F64, // Water density (kg/m^3)
+  kt0:      F64,
+  kt1:      F64,
+  kt2:      F64,
+  kq0:      F64,
+  kq1:      F64,
+  kq2:      F64,
+  etaShaft: F64, // Mechanical shaft/transmission efficiency (e.g. 0.98)
+)
+
+// Solved ITTC-78 self-propulsion operating point & powering breakdown at one speed.
+case class SpOperatingPoint(
+  uShip:     F64, // Ship speed U (m/s)
+  nRps:      F64, // Self-propulsion shaft rate n_SP (rev/s)
+  va:        F64, // Advance velocity V_A = U * (1 - w) (m/s)
+  jAdv:      F64, // Advance coefficient J = V_A / (n * D_p)
+  kt:        F64, // Open-water thrust coefficient K_T(J)
+  kq10:      F64, // Open-water torque coefficient 10 * K_Q(J)
+  thrustN:   F64, // Required propeller thrust T = (R_T - SFC) / (1 - t) (N)
+  torqueNm:  F64, // Delivered behind-hull torque Q = Q_O / eta_R (N*m)
+  peW:       F64, // Effective power P_E = R_T * U (W)
+  pdW:       F64, // Delivered power P_D = 2 * pi * n * Q (W)
+  pbW:       F64, // Brake power P_B = P_D / eta_shaft (W)
+  etaO:      F64, // Open-water propeller efficiency eta_O = J * KT / (2 * pi * KQ)
+  etaH:      F64, // Hull efficiency eta_H = (1 - t) / (1 - w)
+  etaD:      F64, // Quasi-propulsive efficiency eta_D = eta_O * eta_H * eta_R
+  ctLoading: F64, // Thrust loading coefficient C_T = 8 * T / (pi * rho * V_A^2 * D_p^2)
+  uIndAxial: F64, // Momentum-theory axial self-induction velocity u_ind at disk (m/s)
+)
+
+// One 3D fluid cell in the VOF / seakeeping CFD grid for actuator-disk sampling & injection.
+case class SpFluidCell(
+  pos:   Vec3[F64], // Cell center position in world frame (m)
+  vel:   Vec3[F64], // Fluid velocity vector (m/s)
+  alpha: F64,       // Water volume fraction in [0, 1]
+  bc:    F64,       // Boundary condition tag (<= -1.125 => solid/inactive boundary)
+  phi:   F64,       // Hull signed distance (m; <= -0.45 * dx => solid interior)
+)
+
+// 3D actuator-disk geometry & Hough-Ordway / Goldstein loading parameters.
+case class SpDiskGeom(
+  ctr:       Vec3[F64], // Disk center in world frame (m)
+  axis:      Vec3[F64], // Unit aft-pointing shaft axis (thrust pushes water along +axis)
+  rHub:      F64,       // Hub radius (m)
+  rEff:      F64,       // Effective propeller disk radius (m)
+  halfThick: F64,       // Gaussian axial thickness half-width (m)
+  dx:        F64,       // Grid cell size (m)
+  dV:        F64,       // Cell volume dx^3 (m^3)
+)
+
+// Integrated actuator-disk normalization & wake-sampling statistics.
+case class SpDiskSample(
+  wSum:     F64, // Sum of axial loading weights w_i across active disk cells
+  wrSum:    F64, // Sum of radial-lever swirl weights w_i * (r_i / rSafe_i) across active cells
+  uDiskAvg: F64, // Weight-averaged axial fluid velocity along +axis inside disk (m/s)
+  activeW:  F64, // Total active water-weighted cell count (sum alpha_i * indicator)
+)
+
+// Internal accumulator for `sp_disk_sample_f64`.
+case class SpDiskSampleAgg(wSum: F64, wrSum: F64, wuSum: F64, activeW: F64) {
+  def +(o: SpDiskSampleAgg): SpDiskSampleAgg =
+    SpDiskSampleAgg(wSum + o.wSum, wrSum + o.wrSum, wuSum + o.wuSum, activeW + o.activeW)
+}
+
+// Closed-loop PI RPM governor configuration.
+case class SpGovernorParams(
+  kp:       F64, // Proportional gain (rps / N)
+  ki:       F64, // Integral gain (rps / (N * s))
+  nMin:     F64, // Minimum shaft rate (rps)
+  nMax:     F64, // Maximum shaft rate (rps)
+  intClamp: F64, // Anti-windup integral clamp (N * s)
+)
+
+// Output of one closed-loop coupled governor + self-induction + open-water step.
+case class SpGovernorOut(
+  nNext:      F64,
+  intErrNext: F64,
+  vaEst:      F64,
+  uInd:       F64,
+  jAdv:       F64,
+  kt:         F64,
+  kq10:       F64,
+  thrustN:    F64,
+  torqueNm:   F64,
+)
+
+// ============================================================================
+// Pure Helper Functions
+// ============================================================================
+
+// Evaluate quadratic open-water propeller curves `(KT, 10KQ, dKT/dJ)` with smooth J bounds.
+def spEvalPropCurve(jIn: F64, p: SpPropCurve): (F64, F64, F64) = {
+  val j = jIn.clamp(-0.2, 1.5)
+  val kt = p.kt0 + p.kt1 * j + p.kt2 * j * j
+  val kq10 = p.kq0 + p.kq1 * j + p.kq2 * j * j
+  val dKtDj = p.kt1 + 2.0 * p.kt2 * j
+  (kt, kq10, dKtDj)
+}
+
+// Smooth Hough-Ordway / Goldstein 3D actuator-disk weight `(w, rSafe, r)` matching `demo_self_propelled_fpp.py`.
+def spDiskWeight(c: SpFluidCell, g: SpDiskGeom): (F64, F64, F64) = {
+  val active = (c.bc > -1.125) && (c.phi > -0.45 * g.dx) && (c.alpha > 0.25)
+  if (!active) {
+    (0.0, g.rHub.max(1.0e-4), 0.0)
+  } else {
+    val rel = c.pos - g.ctr
+    val xa = rel.dot(g.axis)
+    if (xa.abs > 2.5 * g.halfThick) {
+      (0.0, g.rHub.max(1.0e-4), 0.0)
+    } else {
+      val rVec = rel - g.axis * xa
+      val r = (rVec.normSq + 1.0e-24).sqrt
+      val rOuter = g.rEff + 0.5 * g.dx
+      if (r > rOuter) {
+        (0.0, g.rHub.max(1.0e-4), r)
+      } else {
+        val hSafe = g.halfThick.max(1.0e-5)
+        val wx = (-0.5 * (xa / hSafe) * (xa / hSafe)).max(-60.0).exp
+        val rSpan = (g.rEff - g.rHub).max(1.0e-4)
+        val rStar = ((r - g.rHub) / rSpan).clamp(0.0, 1.0)
+        val wr = (rStar + 0.12) * (1.0 - 0.96 * rStar).max(1.0e-12).sqrt
+        val tipFade = ((rOuter - r) / (0.6 * g.dx).max(1.0e-5)).clamp(0.0, 1.0)
+        val w = wx * wr * tipFade * c.alpha
+        val rSafe = r.max(g.rHub.max(0.35 * g.rEff)).max(1.0e-4)
+        (w, rSafe, r)
+      }
+    }
+  }
+}
+
+// ============================================================================
+// 1. `@grad` Vectorized Self-Propulsion Operating-Point Solver (`sp_operating_point_f64`)
+// ============================================================================
+
+@grad kernel def sp_operating_point_f64[NV](
+  speeds: Buf[SpHullSpeed, NV],
+  prop:   SpPropCurve,
+): Buf[SpOperatingPoint, NV] = {
+  val pi = 3.14159265358979323846
+  val dp = prop.dProp.max(1.0e-4)
+  val dp2 = dp * dp
+  val dp4 = dp2 * dp2
+  val dp5 = dp4 * dp
+
+  speeds.view.map { sp =>
+    val oneMinusW = (1.0 - sp.wakeFrac).max(0.05)
+    val oneMinusT = (1.0 - sp.thrustDed).max(0.05)
+    val va = (sp.uShip * oneMinusW).max(1.0e-4)
+    val tReq = ((sp.rBare - sp.sfc) / oneMinusT).max(1.0e-6)
+
+    // Initial shaft-rate estimate from zero-J thrust coefficient
+    val ktRef = prop.kt0.max(0.05)
+    val nGuess = ((tReq / (prop.rho * dp4 * ktRef)).max(1.0e-4).sqrt + va / (0.65 * dp)).max(0.2)
+
+    // 16-step safeguarded Newton solve for exact `T(n) = rho * n^2 * D^4 * KT(Va / (n * D)) == tReq`
+    val nSol = (0 until 16).foldLeft(nGuess) { (nCur, _) =>
+      val j = va / (nCur * dp)
+      val (kt, _, dKtDj) = spEvalPropCurve(j, prop)
+      val tCur = prop.rho * nCur * nCur * dp4 * kt
+      val dTdn = prop.rho * dp4 * (2.0 * nCur * kt - (va / dp) * dKtDj)
+      val dSafe = if (dTdn.abs > 1.0e-9) { dTdn } else { 1.0e-9 }
+      val step = ((tCur - tReq) / dSafe).clamp(-0.5 * nCur, 0.5 * nCur)
+      (nCur - step).max(0.05)
+    }
+
+    val jFin = va / (nSol * dp)
+    val (ktFin, kq10Fin, _) = spEvalPropCurve(jFin, prop)
+    val kqFin = (0.1 * kq10Fin).max(1.0e-6)
+    val thrustN = prop.rho * nSol * nSol * dp4 * ktFin
+    val qOpen = prop.rho * nSol * nSol * dp5 * kqFin
+    val etaRSafe = sp.etaR.max(0.1)
+    val torqueNm = qOpen / etaRSafe
+
+    val peW = sp.rBare * sp.uShip
+    val pdW = 2.0 * pi * nSol * torqueNm
+    val pbW = pdW / prop.etaShaft.max(0.1)
+    val etaO = (jFin * ktFin) / (2.0 * pi * kqFin)
+    val etaH = oneMinusT / oneMinusW
+    val etaD = etaO * etaH * etaRSafe
+
+    // Momentum-theory thrust loading & axial self-induction at the propeller disk
+    val ctLoad = (8.0 * thrustN) / (pi * prop.rho * va * va * dp2).max(1.0e-12)
+    val uInd = 0.5 * va * ((1.0 + ctLoad.max(0.0)).sqrt - 1.0)
+
+    SpOperatingPoint(
+      sp.uShip, nSol, va, jFin, ktFin, kq10Fin,
+      thrustN, torqueNm, peW, pdW, pbW,
+      etaO, etaH, etaD, ctLoad, uInd,
+    )
+  }.toBuf
+}
+
+// ============================================================================
+// 2. `@grad` 3D Actuator-Disk Weight & Wake Sampler (`sp_disk_sample_f64`)
+// ============================================================================
+
+@grad kernel def sp_disk_sample_f64[N](
+  cells: Buf[SpFluidCell, N],
+  disk:  SpDiskGeom,
+): SpDiskSample = {
+  val agg = cells.view.map { c =>
+    val (w, rSafe, r) = spDiskWeight(c, disk)
+    if (w <= 1.0e-12) {
+      SpDiskSampleAgg(0.0, 0.0, 0.0, 0.0)
+    } else {
+      val uAx = c.vel.dot(disk.axis)
+      val wr = w * (r / rSafe)
+      SpDiskSampleAgg(w, wr, w * uAx, c.alpha)
+    }
+  }.sum
+
+  val wSafe = agg.wSum.max(1.0e-12)
+  SpDiskSample(agg.wSum, agg.wrSum, agg.wuSum / wSafe, agg.activeW)
+}
+
+// ============================================================================
+// 3. `@grad` Exact Thrust- & Torque-Conserving 3D Actuator-Disk Injector (`sp_disk_inject_f64`)
+// ============================================================================
+
+@grad kernel def sp_disk_inject_f64[N](
+  cells:    Buf[SpFluidCell, N],
+  disk:     SpDiskGeom,
+  wSum:     F64,
+  wrSum:    F64,
+  thrustN:  F64,
+  torqueNm: F64,
+  dt:       F64,
+  uCap:     F64,
+): Buf[Vec3[F64], N] = {
+  val fAxNorm = thrustN / (wSum * disk.dV).max(1.0e-12)
+  val fTgNorm = torqueNm / (wrSum * disk.dV).max(1.0e-12)
+
+  cells.view.map { c =>
+    val (w, rSafe, r) = spDiskWeight(c, disk)
+    if (w <= 1.0e-12) {
+      c.vel
+    } else {
+      val aCl = c.alpha.clamp(0.0, 1.0)
+      val rho = 1.2 + (1000.0 - 1.2) * aCl
+      val invRho = 1.0 / rho
+      val dvAx = disk.axis * (fAxNorm * w * invRho * dt)
+
+      val rel = c.pos - disk.ctr
+      val xa = rel.dot(disk.axis)
+      val rVec = rel - disk.axis * xa
+      val dvTg = if (r > 1.0e-4) {
+        val rHat = rVec * (1.0 / r)
+        val tHat = (disk.axis * (-1.0)).cross(rHat)
+        tHat * ((fTgNorm * w / rSafe) * invRho * dt)
+      } else {
+        Vec3(0.0, 0.0, 0.0)
+      }
+
+      val vNew = c.vel + dvAx + dvTg
+      Vec3(
+        vNew.x.clamp(-uCap, uCap),
+        vNew.y.clamp(-uCap, uCap),
+        vNew.z.clamp(-uCap, uCap),
+      )
+    }
+  }.toBuf
+}
+
+// ============================================================================
+// 4. `@grad` Closed-Loop Coupled PI RPM Governor Step (`sp_coupled_governor_step_f64`)
+// ============================================================================
+
+@grad kernel def sp_coupled_governor_step_f64(
+  uDisk:     F64,
+  fxHull:    F64,
+  sfc:       F64,
+  nCur:      F64,
+  intErrCur: F64,
+  dt:        F64,
+  prop:      SpPropCurve,
+  gov:       SpGovernorParams,
+): SpGovernorOut = {
+  val pi = 3.14159265358979323846
+  val dp = prop.dProp.max(1.0e-4)
+  val dp2 = dp * dp
+  val dp4 = dp2 * dp2
+  val dp5 = dp4 * dp
+  val a0 = 0.25 * pi * dp2
+
+  // 4-step fixed-point self-induction update: Va = uDisk - uInd(T(n, Va))
+  val (vaEst, uInd, jAdv, kt, kq10, thrustN) = (0 until 4).foldLeft((uDisk.max(0.05), 0.0, 0.5, prop.kt0, prop.kq0, 0.0)) { (st, _) =>
+    val vaC = st._1.max(0.05)
+    val jC = vaC / (nCur.max(0.05) * dp)
+    val (ktC, kq10C, _) = spEvalPropCurve(jC, prop)
+    val tC = (prop.rho * nCur * nCur * dp4 * ktC).max(0.0)
+    val ctC = tC / (0.5 * prop.rho * vaC * vaC * a0).max(1.0e-12)
+    val uIndC = 0.5 * vaC * ((1.0 + ctC.max(0.0)).sqrt - 1.0)
+    val vaNext = (uDisk - uIndC).max(0.05)
+    (vaNext, uIndC, jC, ktC, kq10C, tC)
+  }
+
+  val torqueNm = prop.rho * nCur * nCur * dp5 * (0.1 * kq10).max(0.0)
+  val errF = (fxHull - sfc) - thrustN
+  val intNext = (intErrCur + errF * dt).clamp(-gov.intClamp, gov.intClamp)
+  val nNext = (nCur + gov.kp * errF + gov.ki * intNext).clamp(gov.nMin, gov.nMax)
+
+  SpGovernorOut(nNext, intNext, vaEst, uInd, jAdv, kt, kq10, thrustN, torqueNm)
+}
