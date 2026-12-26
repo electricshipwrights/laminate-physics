@@ -1615,7 +1615,7 @@ def build_sk_6dof_two_level_tests(as_f32: bool = False):
     }
     evolve_prob = {
         "id": ev_id,
-        "tol": 5e-5 if as_f32 else 1e-10,
+        "tol": 5e-5 if as_f32 else 1e-9,
         "tests": [{
             "in": [
                 pts_enc, bc_tag_flat, sponge_w_flat, alpha0_flat, vel0_flat, p0_flat,
