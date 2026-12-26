@@ -127,7 +127,7 @@ def hwQuadBasis1DPhiHint(uCoord, nAxis, iHint) = {
   } else {
     floorNonNegFast(uSh, nAxis)
   }
-  val iNode = select(iRaw > maxIdx, maxIdx, select(iRaw < 0, 0, iRaw))
+  val iNode = if (iRaw > maxIdx) { maxIdx } else if (iRaw < 0) { 0 } else { iRaw }
   val s = uClamped - iNode
   val a = 0.5 - s
   val b = 0.5 + s
@@ -152,9 +152,9 @@ def hwFinishValGrad(bPt, origin, maxPt, wx, dwx, s0, s1, s2, symFlips, rot) = {
   val gbxIn = dwx.x * s0.x + dwx.y * s1.x + dwx.z * s2.x
   val gbyIn = wx.x * s0.y + wx.y * s1.y + wx.z * s2.y
   val gbzIn = wx.x * s0.z + wx.y * s1.z + wx.z * s2.z
-  val ex = select(bPt.x < origin.x, bPt.x - origin.x, select(bPt.x > maxPt.x, bPt.x - maxPt.x, 0.0))
-  val ey = select(bPt.y < origin.y, bPt.y - origin.y, select(bPt.y > maxPt.y, bPt.y - maxPt.y, 0.0))
-  val ez = select(bPt.z < origin.z, bPt.z - origin.z, select(bPt.z > maxPt.z, bPt.z - maxPt.z, 0.0))
+  val ex = if (bPt.x < origin.x) { bPt.x - origin.x } else if (bPt.x > maxPt.x) { bPt.x - maxPt.x } else { 0.0 }
+  val ey = if (bPt.y < origin.y) { bPt.y - origin.y } else if (bPt.y > maxPt.y) { bPt.y - maxPt.y } else { 0.0 }
+  val ez = if (bPt.z < origin.z) { bPt.z - origin.z } else if (bPt.z > maxPt.z) { bPt.z - maxPt.z } else { 0.0 }
   val ext2 = ex * ex + ey * ey + ez * ez
   val (phi, gFold) = if (ext2 > 0.0) {
     val ext = ext2.sqrt

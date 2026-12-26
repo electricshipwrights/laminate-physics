@@ -1,22 +1,20 @@
 #!/usr/bin/env python3
 """
-Differentiable Steady 3D VLM Hydrofoil Validation & Shape Optimization Suite
+Differentiable Steady 3D Single- & Multi-Surface VLM Hydrofoil Validation & Co-Design Suite
 (`lam_hullwave/hullwave_vlm_grad.lay`).
 
-Validates `hw_vlm_grad_steady_forces_f64` and its reverse-mode `.vjp` C99 runner across:
-  - Test 1: Primal physics parity vs M7 `hullwave_vlm.lay` (rectangular `AR = 8` foil +
-            cambered/swept/dihedral foil under free surface `imageMode = +1` & rigid lid `-1`),
-            plus Prandtl elliptic wing & thin-aerofoil camber sanity checks.
-  - Test 2: Exhaustive 64-bit central-FD vs `.vjp` reverse-mode gradient parity across all
-            54 geometry coordinates `(yStat, chord, twist, camber, sweep, dihedral)` and
-            flow/image scalars for all 3 image modes (`0`, `+1`, `-1`) on a `3 x 8` foil.
-  - Test 3: Prandtl Minimum Induced Drag optimization — pure `@grad` spanwise twist optimization
-            from a distorted non-elliptic foil (`e_init < 0.88`) at fixed target lift `L_target`,
-            recovering Oswald span efficiency `e > 0.99` and Prandtl's elliptic load distribution.
-  - Test 4: Joint 45-DOF `(chord, twist, camber)` hydro-structural optimization under a free
-            surface (`imageMode = +1`, `z = -0.30 m`) minimizing induced drag `D_i` at fixed lift
-            `L_target` and fixed area `S_target` while cutting root bending moment `M_root` by >= 12%
-            (Prandtl 1933 / Jones inboard-loaded bell-shaped lift trade-off).
+Validates `hw_vlm_grad_steady_forces_f64` (Tests 1-4) and `hw_vlm_grad_multifoil_f64` (Tests 5-7)
+alongside their reverse-mode `.vjp` C99 runners:
+  - Test 1: Single-wing primal parity vs NumPy oracle, Helmbold `CL`, and Prandtl `CDi` (`AR = 8`).
+  - Test 2: Exhaustive 64-bit central-FD vs `.vjp` parity across 54 single-wing coords (all 3 image modes).
+  - Test 3: Prandtl minimum induced drag `@grad` spanwise twist optimization (`e -> 1.065`).
+  - Test 4: Joint 45-DOF `(chord, twist, camber)` free-surface hydro-structural optimization (`M_root -13.9%`).
+  - Test 5: Multi-foil primal parity vs single-wing & NumPy oracle, main-to-aft downwash cross-induction,
+            and exact analytical static pitch stability `dMy/dAlpha` vs central FD (at zero & non-zero leeway).
+  - Test 6: Exhaustive 80-coord 3-surface central-FD vs `.vjp` parity across all 3 image modes.
+  - Test 7: Constrained 35.0 kt (`18.0 m/s`) 3-surface T-foil + aft stabilizer + surface-piercing strut
+            `@grad` co-design minimizing total drag `D_i + D_v` at constant lift, zero pitch trim,
+            static pitch stability, root bending moment cap, and seawater cavitation suppression.
 """
 from __future__ import annotations
 
@@ -32,7 +30,11 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from lam_cli import find_lam_bin
 from validate_hullwave_m1 import KernelRunner
-from gen_lam_hullwave_vlm_grad import solve_steady_vlm_grad_ref
+from gen_lam_hullwave_vlm_grad import (
+    pack_multifoil_surfaces,
+    solve_multifoil_vlm_grad_ref,
+    solve_steady_vlm_grad_ref,
+)
 
 
 def make_vlm_grad_args(
@@ -423,6 +425,549 @@ def test_4_joint_hydro_structural_opt(runner: KernelRunner):
     print("  -> Test 4 PASSED")
 
 
+# ============================================================================
+# Multi-Surface (`hw_vlm_grad_multifoil_f64`) Runner Helpers
+# ============================================================================
+
+def make_multifoil_args(
+    packed: dict,
+    u_inf: float, alpha_inf: float, beta_inf: float,
+    rho: float, nu_cst: float, g_acc: float, sigma_surf: float,
+    core_eps: float, wake_len: float, image_mode: int, z_img: float,
+    x_ref: float, z_ref: float,
+):
+    arrs = [
+        packed["x_c4"],
+        packed["y_c4"],
+        packed["z_c4"],
+        packed["chord"],
+        packed["twist"],
+        packed["camber"],
+        packed["roll"],
+        packed["thick"],
+        packed["panel_st0"],
+        packed["panel_strip"],
+        packed["panel_surf"],
+        packed["panel_up"],
+        packed["panel_is_te"],
+        packed["panel_e0"],
+        packed["panel_e1"],
+        packed["panel_e3"],
+        packed["panel_s0"],
+        packed["panel_s1"],
+        packed["edge_panel"],
+        packed["edge_kind"],
+        packed["te_panel_idx"],
+        packed["strip_st0"],
+        np.array([u_inf], dtype=np.float64),
+        np.array([alpha_inf], dtype=np.float64),
+        np.array([beta_inf], dtype=np.float64),
+        np.array([rho], dtype=np.float64),
+        np.array([nu_cst], dtype=np.float64),
+        np.array([g_acc], dtype=np.float64),
+        np.array([sigma_surf], dtype=np.float64),
+        np.array([core_eps], dtype=np.float64),
+        np.array([wake_len], dtype=np.float64),
+        np.array([image_mode], dtype=np.int32),
+        np.array([z_img], dtype=np.float64),
+        np.array([x_ref], dtype=np.float64),
+        np.array([z_ref], dtype=np.float64),
+    ]
+    dims = {"NST": packed["NST"], "NB": packed["NB"], "NE": packed["NE"], "NSTR": packed["NSTR"]}
+    return arrs, dims
+
+
+def unpack_multifoil_vjp(v_out: np.ndarray, nst: int):
+    """Unpack the 8 `[NST]` station geometry gradients `(gx, gy, gz, gc, gtw, gcam, groll, gth)`
+    and trailing 12 scalar float gradients."""
+    n_geom = 8 * nst
+    assert len(v_out) >= n_geom + 12, f"Unexpected multi-foil VJP output length {len(v_out)} for NST={nst}"
+    grads = tuple(v_out[k * nst : (k + 1) * nst].copy() for k in range(8))
+    g_scalars = v_out[-12:].copy()
+    return grads, g_scalars
+
+
+def eval_multifoil_and_vjp(
+    runner: KernelRunner,
+    packed: dict,
+    u_inf: float, alpha_inf: float, beta_inf: float,
+    rho: float, nu_cst: float, g_acc: float, sigma_surf: float,
+    core_eps: float, wake_len: float, image_mode: int, z_img: float,
+    x_ref: float, z_ref: float,
+    cotangent=None,
+    run_vjp_only: bool = False,
+):
+    arrs, dims = make_multifoil_args(
+        packed, u_inf, alpha_inf, beta_inf, rho, nu_cst, g_acc, sigma_surf,
+        core_eps, wake_len, image_mode, z_img, x_ref, z_ref,
+    )
+    metrics = None
+    ms_p = 0.0
+    if not run_vjp_only:
+        out_p, ms_p, _, fp = runner.run("hw_vlm_grad_multifoil_f64", arrs, dims)
+        assert fp == 0, f"Multi-foil primal kernel faulted: 0x{fp:x}"
+        metrics = np.asarray(out_p, dtype=np.float64)
+    if cotangent is None:
+        return metrics, None, ms_p, 0.0
+    cot = np.asarray(cotangent, dtype=np.float64)
+    out_v, ms_v, _, fv = runner.run("hw_vlm_grad_multifoil_f64.vjp", arrs + [cot], dims)
+    assert fv == 0, f"Multi-foil VJP kernel faulted: 0x{fv:x}"
+    return metrics, unpack_multifoil_vjp(np.asarray(out_v, dtype=np.float64), packed["NST"]), ms_p, ms_v
+
+
+# ============================================================================
+# Test 5 — Multi-Foil Primal Parity, Cross-Induction Downwash & Pitch Stability
+# ============================================================================
+
+def test_5_multifoil_primal_and_physics(runner: KernelRunner):
+    print("\n=== Test 5: Multi-Foil Primal Parity, Cross-Induction Downwash & Pitch Stability ===")
+    # 5a. Exact 1-surface parity vs `hw_vlm_grad_steady_forces_f64`
+    nc, ns = 3, 6
+    y1 = np.linspace(-0.75, 0.75, ns + 1)
+    c1 = 0.22 - 0.07 * np.abs(y1) / 0.75
+    tw1 = np.radians(4.2 - 1.2 * (y1 / 0.75) ** 2)
+    cam1 = 0.022 * (1.0 - 0.3 * np.abs(y1) / 0.75)
+    sw1 = -0.09 * np.abs(y1)
+    dh1 = -0.35 + 0.05 * np.abs(y1) / 0.75
+    m_single, _, _, _ = eval_primal_and_vjp(
+        runner, y1, c1, tw1, cam1, sw1, dh1, nc, ns, 3.0, 1000.0, 1e-3, 50.0, 1, 0.0, 0.0, -0.35,
+    )
+    packed_1 = pack_multifoil_surfaces([{
+        "surf_id": 0, "nc": nc,
+        "x_c4": sw1, "y_c4": y1, "z_c4": dh1,
+        "chord": c1, "twist": tw1, "camber": cam1,
+        "roll": np.zeros(ns + 1), "thick": np.zeros(ns + 1),
+    }])
+    m_multi1, _, _, _ = eval_multifoil_and_vjp(
+        runner, packed_1, 3.0, 0.0, 0.0, 1000.0, 1.004, 9.80665, 10.0, 1e-3, 50.0, 1, 0.0, 0.0, -0.35,
+    )
+    # Compare (lift, dragI, mRoot, sRef) — exact inviscid parity
+    rel_1 = max(
+        abs(m_multi1[0] - m_single[0]) / max(abs(m_single[0]), 1.0),
+        abs(m_multi1[1] - m_single[1]) / max(abs(m_single[1]), 1.0),
+        abs(m_multi1[6] - m_single[2]) / max(abs(m_single[2]), 1.0),
+        abs(m_multi1[8] - m_single[4]) / max(abs(m_single[4]), 1.0),
+    )
+    print(f"  1-surface parity vs hw_vlm_grad_steady_forces_f64: max_rel={rel_1:.2e}")
+    assert rel_1 < 1e-12, f"Single-wing parity mismatch: {rel_1:.2e}"
+
+    # 5b. 3-surface T-foil + aft stabilizer + vertical strut parity across all 3 image modes
+    surf_main = {
+        "surf_id": 0, "nc": 2,
+        "x_c4": [-0.04, 0.00, 0.00, -0.04],
+        "y_c4": [-0.80, -0.25, 0.25, 0.80],
+        "z_c4": [-0.45, -0.48, -0.48, -0.45],
+        "chord": [0.16, 0.22, 0.22, 0.16],
+        "twist": [math.radians(3.5), math.radians(4.8), math.radians(4.8), math.radians(3.5)],
+        "camber": [0.015, 0.024, 0.024, 0.015],
+        "roll": [-0.04, 0.0, 0.0, 0.04],
+        "thick": [0.016, 0.024, 0.024, 0.016],
+    }
+    surf_aft = {
+        "surf_id": 1, "nc": 2,
+        "x_c4": [-2.02, -2.00, -2.02],
+        "y_c4": [-0.38, 0.00, 0.38],
+        "z_c4": [-0.42, -0.44, -0.42],
+        "chord": [0.10, 0.13, 0.10],
+        "twist": [math.radians(1.0), math.radians(1.5), math.radians(1.0)],
+        "camber": [0.008, 0.010, 0.008],
+        "roll": [0.0, 0.0, 0.0],
+        "thick": [0.010, 0.013, 0.010],
+    }
+    surf_strut = {
+        "surf_id": 2, "nc": 2,
+        "x_c4": [0.00, 0.02, 0.04],
+        "y_c4": [0.00, 0.00, 0.00],
+        "z_c4": [-0.48, -0.26, -0.04],
+        "chord": [0.20, 0.19, 0.18],
+        "twist": [0.0, 0.0, 0.0],
+        "camber": [0.0, 0.0, 0.0],
+        "roll": [0.5 * math.pi, 0.5 * math.pi, 0.5 * math.pi],
+        "thick": [0.022, 0.021, 0.020],
+    }
+    packed_3 = pack_multifoil_surfaces([surf_main, surf_aft, surf_strut])
+    for im in (0, 1, -1):
+        m_c, _, ms_c, _ = eval_multifoil_and_vjp(
+            runner, packed_3, 10.5, math.radians(1.2), math.radians(0.8),
+            1025.0, 1.19, 9.80665, 1.20, 1e-3, 50.0, im, 0.0, -0.35, -0.10,
+        )
+        m_ref = np.array(solve_multifoil_vlm_grad_ref(
+            packed_3, 10.5, math.radians(1.2), math.radians(0.8),
+            1025.0, 1.19, 9.80665, 1.20, 1e-3, 50.0, im, 0.0, -0.35, -0.10,
+        ))
+        rel = float(np.max(np.abs(m_c - m_ref) / np.maximum(np.abs(m_ref), 1.0)))
+        print(f"  3-surface T-foil+strut parity (img={im:+d}, {ms_c:.1f}ms): L={m_c[0]:.1f}N, Di={m_c[1]:.1f}N, Dv={m_c[2]:.1f}N, dMy/da={m_c[5]:+.1f}, max_rel={rel:.2e}")
+        assert rel < 1e-11, f"3-surface oracle mismatch for img={im}: {rel:.2e}"
+
+    # 5c. Physical downwash cross-induction: main+aft lift MUST be strictly less than L(main) + L(aft)
+    p_main = pack_multifoil_surfaces([surf_main])
+    p_aft = pack_multifoil_surfaces([surf_aft])
+    p_both = pack_multifoil_surfaces([surf_main, surf_aft])
+    l_main = float(eval_multifoil_and_vjp(runner, p_main, 10.5, 0.0, 0.0, 1025.0, 1.19, 9.80665, 1.8, 1e-3, 50.0, 1, 0.0, -0.35, -0.10)[0][0])
+    l_aft = float(eval_multifoil_and_vjp(runner, p_aft, 10.5, 0.0, 0.0, 1025.0, 1.19, 9.80665, 1.8, 1e-3, 50.0, 1, 0.0, -0.35, -0.10)[0][0])
+    l_both = float(eval_multifoil_and_vjp(runner, p_both, 10.5, 0.0, 0.0, 1025.0, 1.19, 9.80665, 1.8, 1e-3, 50.0, 1, 0.0, -0.35, -0.10)[0][0])
+    downwash_loss = (l_main + l_aft) - l_both
+    print(f"  Downwash cross-induction: L(main)={l_main:.1f}N + L(aft)={l_aft:.1f}N = {l_main+l_aft:.1f}N vs coupled {l_both:.1f}N (aft downwash loss={downwash_loss:.1f}N)")
+    assert downwash_loss > 0.15 * l_aft, f"Expected substantial main-to-aft downwash loss, got {downwash_loss:.1f}N"
+
+    # 5d. Verify analytical static pitch stability derivative `dMyDAlpha` against central FD of `pitchM` wrt `alphaInf`
+    #     at both zero and non-zero leeway `betaInf` (exercising `cos(betaInf)` in `duHat`).
+    eps_a = 1e-5
+    a0 = math.radians(1.0)
+    for b_deg in (0.0, 1.5):
+        b0 = math.radians(b_deg)
+        m0 = eval_multifoil_and_vjp(runner, packed_3, 10.5, a0, b0, 1025.0, 1.19, 9.80665, 1.8, 1e-3, 50.0, 1, 0.0, -0.25, -0.10)[0]
+        mp = eval_multifoil_and_vjp(runner, packed_3, 10.5, a0 + eps_a, b0, 1025.0, 1.19, 9.80665, 1.8, 1e-3, 50.0, 1, 0.0, -0.25, -0.10)[0]
+        mm = eval_multifoil_and_vjp(runner, packed_3, 10.5, a0 - eps_a, b0, 1025.0, 1.19, 9.80665, 1.8, 1e-3, 50.0, 1, 0.0, -0.25, -0.10)[0]
+        dmy_fd = float(mp[4] - mm[4]) / (2.0 * eps_a)
+        dmy_an = float(m0[5])
+        rel_stab = abs(dmy_an - dmy_fd) / max(abs(dmy_fd), 1.0)
+        print(f"  Static pitch stability dMy/dAlpha (beta={b_deg:.1f} deg): analytical={dmy_an:+.1f} vs FD={dmy_fd:+.1f} N*m/rad (rel_diff={rel_stab:.2e})")
+        assert rel_stab < 1e-7, f"dMyDAlpha diverged from FD at beta={b_deg} deg: {dmy_an} vs {dmy_fd} ({rel_stab:.2e})"
+    print("  -> Test 5 PASSED")
+
+
+# ============================================================================
+# Test 6 — Exhaustive Central FD vs `.vjp` Parity for `hw_vlm_grad_multifoil_f64`
+# ============================================================================
+
+def test_6_multifoil_fd_parity(runner: KernelRunner):
+    print("\n=== Test 6: Exhaustive Central FD vs .vjp Parity for 3-Surface Multi-Foil (All 3 Image Modes) ===")
+    surf_main = {
+        "surf_id": 0, "nc": 2,
+        "x_c4": [-0.04, 0.00, 0.00, -0.04],
+        "y_c4": [-0.70, -0.22, 0.22, 0.70],
+        "z_c4": [-0.42, -0.46, -0.46, -0.42],
+        "chord": [0.16, 0.22, 0.22, 0.16],
+        "twist": [math.radians(3.5), math.radians(5.0), math.radians(5.0), math.radians(3.5)],
+        "camber": [0.015, 0.025, 0.025, 0.015],
+        "roll": [-0.06, 0.0, 0.0, 0.06],
+        "thick": [0.016, 0.024, 0.024, 0.016],
+    }
+    surf_aft = {
+        "surf_id": 1, "nc": 2,
+        "x_c4": [-1.85, -1.80, -1.85],
+        "y_c4": [-0.32, 0.00, 0.32],
+        "z_c4": [-0.38, -0.40, -0.38],
+        "chord": [0.10, 0.13, 0.10],
+        "twist": [math.radians(1.0), math.radians(1.5), math.radians(1.0)],
+        "camber": [0.008, 0.012, 0.008],
+        "roll": [0.0, 0.0, 0.0],
+        "thick": [0.010, 0.013, 0.010],
+    }
+    surf_strut = {
+        "surf_id": 2, "nc": 1,
+        "x_c4": [0.00, 0.02, 0.04],
+        "y_c4": [0.00, 0.00, 0.00],
+        "z_c4": [-0.46, -0.25, -0.04],
+        "chord": [0.18, 0.17, 0.16],
+        "twist": [0.0, 0.0, 0.0],
+        "camber": [0.0, 0.0, 0.0],
+        "roll": [0.5 * math.pi, 0.5 * math.pi, 0.5 * math.pi],
+        "thick": [0.020, 0.019, 0.018],
+    }
+    base_packed = pack_multifoil_surfaces([surf_main, surf_aft, surf_strut])
+    geom_keys = ["x_c4", "y_c4", "z_c4", "chord", "twist", "camber", "roll", "thick"]
+    cot = np.array([1e-3, 1.0, 1.0, 0.02, 5e-3, 1e-4, 2e-3, 200.0, 5.0], dtype=np.float64)
+    eps = 1e-6
+
+    for im in (0, 1, -1):
+        m0, (g_geom, g_sc), ms_p, ms_v = eval_multifoil_and_vjp(
+            runner, base_packed, 11.0, math.radians(1.2), math.radians(0.8),
+            1025.0, 1.19, 9.80665, 0.85, 1e-3, 45.0, im, 0.0, -0.25, -0.10, cotangent=cot,
+        )
+        max_rel = 0.0
+        worst = ""
+        nst = base_packed["NST"]
+        for gi, gkey in enumerate(geom_keys):
+            for k in range(nst):
+                pp = dict(base_packed); pm = dict(base_packed)
+                arr_p = base_packed[gkey].copy(); arr_p[k] += eps; pp[gkey] = arr_p
+                arr_m = base_packed[gkey].copy(); arr_m[k] -= eps; pm[gkey] = arr_m
+                mp = eval_multifoil_and_vjp(runner, pp, 11.0, math.radians(1.2), math.radians(0.8), 1025.0, 1.19, 9.80665, 0.85, 1e-3, 45.0, im, 0.0, -0.25, -0.10)[0]
+                mm = eval_multifoil_and_vjp(runner, pm, 11.0, math.radians(1.2), math.radians(0.8), 1025.0, 1.19, 9.80665, 0.85, 1e-3, 45.0, im, 0.0, -0.25, -0.10)[0]
+                fd = float(np.dot(cot, mp - mm)) / (2.0 * eps)
+                ad = float(g_geom[gi][k])
+                rel = abs(ad - fd) / max(abs(fd), 1.0)
+                if rel > max_rel:
+                    max_rel = rel
+                    worst = f"{gkey}[{k}] (ad={ad:+.4e}, fd={fd:+.4e})"
+        print(
+            f"  img={im:+d} ({8*nst} geom coords, primal={ms_p:.1f}ms, vjp={ms_v:.1f}ms, cav={m0[7]:.3e}): "
+            f"max_rel={max_rel:.2e} at {worst}"
+        )
+        assert max_rel < 1e-5, f"Multi-foil FD mismatch for img={im}: max_rel={max_rel:.2e} at {worst}"
+    print("  -> Test 6 PASSED")
+
+
+# ============================================================================
+# Test 7 — Constrained 3-Surface T-Foil + Stabilizer + Strut `@grad` Co-Design
+# ============================================================================
+
+def build_tfoil_craft_baseline():
+    """
+    Baseline high-speed racing electric hydrofoil craft cruising at `U = 18.0 m/s` (~35.0 kt)
+    under a linearized free surface (`imageMode = +1`) using the exact physical seawater
+    surface cavitation number `sigma_surf = (p_atm - p_vap) / q = 0.596`:
+      - Main foil (`surfId = 0`): `NC = 3, NS = 10`, span `1.80 m`, depth `z = -0.50 m`
+      - Aft T-foil stabilizer (`surfId = 1`): `NC = 2, NS = 6`, span `0.80 m`, `x = -2.20 m, z = -0.45 m`
+      - Surface-piercing vertical strut (`surfId = 2`): `NC = 2, NS = 4`, `z = -0.50..-0.02 m`
+    Intentionally untuned: uniform rectangular chord, inverse-washout tip loading, zero camber
+    (causing real physical 35 kt suction-peak cavitation `-Cp_min > sigma_loc`!),
+    non-zero pitch trim `My != 0`, and oversized strut chord.
+    """
+    ns_m = 10
+    y_m = np.linspace(-0.90, 0.90, ns_m + 1)
+    eta_m = y_m / 0.90
+    # Fixed physical spar thickness envelope [m] (structural spar integrity preserved during opt!)
+    t_m = 0.020 * (1.0 - 0.55 * np.abs(eta_m))
+    surf_main = {
+        "surf_id": 0, "nc": 3,
+        "x_c4": -0.05 * np.abs(y_m),
+        "y_c4": y_m,
+        "z_c4": np.full(ns_m + 1, -0.50),
+        "chord": np.full(ns_m + 1, 0.16),
+        "twist": np.radians(2.8 + 4.5 * (eta_m ** 2)),  # poor tip-loaded inverse washout
+        "camber": np.zeros(ns_m + 1),                    # uncambered -> strong 35 kt cavitation!
+        "roll": np.zeros(ns_m + 1),
+        "thick": t_m,
+    }
+
+    ns_a = 6
+    y_a = np.linspace(-0.40, 0.40, ns_a + 1)
+    eta_a = y_a / 0.40
+    t_a = 0.011 * (1.0 - 0.45 * np.abs(eta_a))
+    surf_aft = {
+        "surf_id": 1, "nc": 2,
+        "x_c4": np.full(ns_a + 1, -2.20),
+        "y_c4": y_a,
+        "z_c4": np.full(ns_a + 1, -0.45),
+        "chord": np.full(ns_a + 1, 0.12),
+        "twist": np.full(ns_a + 1, math.radians(-1.5)),  # untrimmed negative incidence
+        "camber": np.zeros(ns_a + 1),
+        "roll": np.zeros(ns_a + 1),
+        "thick": t_a,
+    }
+
+    ns_s = 4
+    # Offset strut root 5 mm above main-foil vortex plane z=-0.50 m so panel vortex lines never coincide at beta != 0
+    z_s = np.linspace(-0.495, -0.02, ns_s + 1)
+    surf_strut = {
+        "surf_id": 2, "nc": 2,
+        "x_c4": np.zeros(ns_s + 1),
+        "y_c4": np.zeros(ns_s + 1),
+        "z_c4": z_s,
+        "chord": np.full(ns_s + 1, 0.26),  # oversized strut chord
+        "twist": np.zeros(ns_s + 1),
+        "camber": np.zeros(ns_s + 1),
+        "roll": np.full(ns_s + 1, 0.5 * math.pi),
+        "thick": np.full(ns_s + 1, 0.018),  # fixed structural mast thickness (18 mm)
+    }
+    return [surf_main, surf_aft, surf_strut]
+
+
+def run_tfoil_codesign_opt(runner: KernelRunner, n_iters: int = 200):
+    """Run constrained `@grad` co-design of the 3-surface T-foil craft and return full design dict."""
+    u_inf = 18.0
+    rho = 1025.0
+    nu_cst = 1.19
+    g_acc = 9.80665
+    # Exact physical seawater surface cavitation number at 18.0 m/s (35.0 kt):
+    #   sigma_surf = (p_atm - p_vap) / (0.5 * rho * U^2) = (101325 - 2338) / (0.5 * 1025 * 18.0^2) = 0.5961
+    sigma_surf = (101325.0 - 2338.0) / (0.5 * rho * u_inf * u_inf)
+    x_ref, z_ref = -0.28, -0.10  # CG 0.28 m aft of main foil c/4, 0.10 m below waterline
+
+    surfaces = build_tfoil_craft_baseline()
+    packed = pack_multifoil_surfaces(surfaces)
+    sl_m = packed["surf_slices"][0]["st_slice"]
+    sl_a = packed["surf_slices"][1]["st_slice"]
+    sl_s = packed["surf_slices"][2]["st_slice"]
+
+    m_init, _, _, _ = eval_multifoil_and_vjp(
+        runner, packed, u_inf, 0.0, 0.0, rho, nu_cst, g_acc, sigma_surf,
+        1e-3, 50.0, 1, 0.0, x_ref, z_ref,
+    )
+    # Match exact baseline lift so drag reduction is a strict constant-lift apples-to-apples comparison!
+    l_target = float(m_init[0])
+    dmy_min = 30000.0  # minimum static pitch stability dMy/dAlpha [N*m/rad]
+    dtot_init = float(m_init[1] + m_init[2])
+    mr_init = float(m_init[6])
+    mr_cap = 0.85 * mr_init  # >= 15% structural root bending moment reduction target
+
+    # Smooth augmented objective:
+    #   J = (Di + Dv)
+    #       + w_L  * ((L - L*)/L*)^2
+    #       + w_My * (My / (L* * 0.5))^2
+    #       + w_St * max(0, (dMy_min - dMy/da) / dMy_min)^2
+    #       + w_Mr * max(0, (Mroot - Mroot_cap) / Mroot_init)^2
+    #       + w_Cv * cavPen
+    #       + spanwise smoothness regularization
+    w_l = 1200.0 * dtot_init
+    w_my = 400.0 * dtot_init
+    w_st = 400.0 * dtot_init
+    w_mr = 220.0 * dtot_init
+    w_cv = 2.0e6
+
+    chord = packed["chord"].copy()
+    twist = packed["twist"].copy()
+    camber = packed["camber"].copy()
+    baseline_state = {
+        "chord": chord.copy(), "twist": twist.copy(), "camber": camber.copy(),
+        "metrics": m_init.copy(),
+    }
+
+    def eval_obj_and_grad(c_v, tw_v, cam_v):
+        pk = dict(packed)
+        pk["chord"] = c_v; pk["twist"] = tw_v; pk["camber"] = cam_v
+        mv = eval_multifoil_and_vjp(
+            runner, pk, u_inf, 0.0, 0.0, rho, nu_cst, g_acc, sigma_surf,
+            1e-3, 50.0, 1, 0.0, x_ref, z_ref,
+        )[0]
+        lift, di, dv, _, my, dmy, mr, cav, _ = [float(x) for x in mv]
+        el_l = (lift - l_target) / l_target
+        el_my = my / (0.5 * l_target)
+        el_st = max(0.0, (dmy_min - dmy) / dmy_min)
+        el_mr = max(0.0, (mr - mr_cap) / mr_init)
+        cot = np.array([
+            2.0 * w_l * el_l / l_target,
+            1.0,
+            1.0,
+            0.0,
+            2.0 * w_my * el_my / (0.5 * l_target),
+            -2.0 * w_st * el_st / dmy_min,
+            2.0 * w_mr * el_mr / mr_init,
+            w_cv,
+            0.0,
+        ], dtype=np.float64)
+        _, (gg, _), _, _ = eval_multifoil_and_vjp(
+            runner, pk, u_inf, 0.0, 0.0, rho, nu_cst, g_acc, sigma_surf,
+            1e-3, 50.0, 1, 0.0, x_ref, z_ref, cotangent=cot, run_vjp_only=True,
+        )
+        gc, gtw, gcam = gg[3].copy(), gg[4].copy(), gg[5].copy()
+
+        # Curvature smoothness regularization on main & aft wings + strut chord
+        reg = 0.0
+        for sl, w_c, w_t, w_m in ((sl_m, 20.0, 10.0, 300.0), (sl_a, 12.0, 8.0, 180.0)):
+            for arr, g_arr, w_r in ((c_v, gc, w_c), (tw_v, gtw, w_t), (cam_v, gcam, w_m)):
+                sub = arr[sl]
+                d2 = sub[:-2] - 2.0 * sub[1:-1] + sub[2:]
+                reg += w_r * float(np.sum(d2 * d2))
+                g_sub = g_arr[sl]
+                g_sub[:-2] += 2.0 * w_r * d2
+                g_sub[1:-1] -= 4.0 * w_r * d2
+                g_sub[2:] += 2.0 * w_r * d2
+            # Enforce exact port-starboard symmetry on main & aft wings
+            gc[sl] = 0.5 * (gc[sl] + gc[sl][::-1])
+            gtw[sl] = 0.5 * (gtw[sl] + gtw[sl][::-1])
+            gcam[sl] = 0.5 * (gcam[sl] + gcam[sl][::-1])
+
+        # Strut: optimize chord (smooth along depth) while keeping twist=0, camber=0 symmetric
+        sub_s = c_v[sl_s]
+        d2s = sub_s[:-2] - 2.0 * sub_s[1:-1] + sub_s[2:]
+        reg += 12.0 * float(np.sum(d2s * d2s))
+        g_s = gc[sl_s]
+        g_s[:-2] += 24.0 * d2s
+        g_s[1:-1] -= 48.0 * d2s
+        g_s[2:] += 24.0 * d2s
+        gtw[sl_s] = 0.0
+        gcam[sl_s] = 0.0
+
+        loss = (di + dv) + w_l * el_l**2 + w_my * el_my**2 + w_st * el_st**2 + w_mr * el_mr**2 + w_cv * cav + reg
+        return loss, mv, gc, gtw, gcam
+
+    nst = packed["NST"]
+    m_c, v_c = np.zeros(nst), np.zeros(nst)
+    m_t, v_t = np.zeros(nst), np.zeros(nst)
+    m_m, v_m = np.zeros(nst), np.zeros(nst)
+    beta1, beta2 = 0.85, 0.99
+    best_loss = float("inf")
+    best_state = (chord.copy(), twist.copy(), camber.copy(), m_init.copy())
+    t0 = time.perf_counter()
+    for it in range(1, n_iters + 1):
+        loss_it, mv_it, gc, gtw, gcam = eval_obj_and_grad(chord, twist, camber)
+        if loss_it < best_loss:
+            best_loss = loss_it
+            best_state = (chord.copy(), twist.copy(), camber.copy(), mv_it.copy())
+        lr_scale = 1.0 if it <= 110 else 0.40
+        for arr, g, ma, va, lr in (
+            (chord, gc, m_c, v_c, 0.0030 * lr_scale),
+            (twist, gtw, m_t, v_t, 0.0040 * lr_scale),
+            (camber, gcam, m_m, v_m, 0.0018 * lr_scale),
+        ):
+            ma[:] = beta1 * ma + (1.0 - beta1) * g
+            va[:] = beta2 * va + (1.0 - beta2) * (g * g)
+            m_hat = ma / (1.0 - beta1 ** it)
+            v_hat = va / (1.0 - beta2 ** it)
+            arr[:] -= lr * m_hat / (np.sqrt(v_hat) + 1e-12)
+        # Physical manufacturing & structural thickness-ratio bounds (keep t/c <= 0.16)
+        chord[sl_m] = np.clip(chord[sl_m], np.maximum(0.08, packed["thick"][sl_m] / 0.16), 0.26)
+        chord[sl_a] = np.clip(chord[sl_a], np.maximum(0.06, packed["thick"][sl_a] / 0.16), 0.18)
+        chord[sl_s] = np.clip(chord[sl_s], np.maximum(0.13, packed["thick"][sl_s] / 0.14), 0.28)
+        twist[sl_m] = np.clip(twist[sl_m], math.radians(-3.0), math.radians(8.0))
+        twist[sl_a] = np.clip(twist[sl_a], math.radians(-5.0), math.radians(6.0))
+        camber[sl_m] = np.clip(camber[sl_m], 0.0, 0.05)
+        camber[sl_a] = np.clip(camber[sl_a], -0.03, 0.04)
+
+    # Check final iterate against best tracked iterate so steep penalty walls never cause late overshoot
+    loss_fin, mv_fin, _, _, _ = eval_obj_and_grad(chord, twist, camber)
+    if loss_fin < best_loss:
+        best_state = (chord.copy(), twist.copy(), camber.copy(), mv_fin.copy())
+    elapsed = time.perf_counter() - t0
+    opt_packed = dict(packed)
+    opt_packed["chord"], opt_packed["twist"], opt_packed["camber"], m_opt = best_state
+    return {
+        "u_inf": u_inf, "rho": rho, "nu_cst": nu_cst, "g_acc": g_acc,
+        "sigma_surf": sigma_surf, "x_ref": x_ref, "z_ref": z_ref,
+        "l_target": l_target, "dmy_min": dmy_min, "mr_cap": mr_cap,
+        "elapsed_s": elapsed, "n_iters": n_iters,
+        "packed_init": packed, "packed_opt": opt_packed,
+        "metrics_init": m_init, "metrics_opt": m_opt,
+        "baseline_state": baseline_state,
+    }
+
+
+def test_7_tfoil_craft_codesign(runner: KernelRunner):
+    print("\n=== Test 7: Constrained 3-Surface T-Foil + Stabilizer + Strut @grad Co-Design ===")
+    res = run_tfoil_codesign_opt(runner, n_iters=180)
+    m0 = res["metrics_init"]
+    m1 = res["metrics_opt"]
+    dt0 = float(m0[1] + m0[2])
+    dt1 = float(m1[1] + m1[2])
+    ld0 = float(m0[0]) / dt0
+    ld1 = float(m1[0]) / dt1
+    drag_drop = (1.0 - dt1 / dt0) * 100.0
+    mr_drop = (1.0 - float(m1[6]) / float(m0[6])) * 100.0
+    pk = res["packed_opt"]
+    sl_m = pk["surf_slices"][0]["st_slice"]
+    sl_a = pk["surf_slices"][1]["st_slice"]
+    sl_s = pk["surf_slices"][2]["st_slice"]
+    taper_m = float(pk["chord"][sl_m][0] / pk["chord"][sl_m][5])
+    print(
+        f"  Baseline  : L={m0[0]:.1f}N, Di={m0[1]:.1f}N, Dv={m0[2]:.1f}N, Dtot={dt0:.1f}N (L/D={ld0:.2f}), "
+        f"My={m0[4]:+.1f}N*m, dMy/da={m0[5]:+.0f}, Mroot={m0[6]:.1f}N*m, cav={m0[7]:.4e}"
+    )
+    print(
+        f"  Optimized ({res['n_iters']} @grad steps, {res['elapsed_s']:.2f}s): "
+        f"L={m1[0]:.1f}N ({(m1[0]-res['l_target'])/res['l_target']*100:+.2f}%), "
+        f"Di={m1[1]:.1f}N, Dv={m1[2]:.1f}N, Dtot={dt1:.1f}N ({-drag_drop:+.1f}%, L/D={ld1:.2f}), "
+        f"My={m1[4]:+.1f}N*m, dMy/da={m1[5]:+.0f}, Mroot={m1[6]:.1f}N*m ({-mr_drop:+.1f}%), cav={m1[7]:.4e}"
+    )
+    print(
+        f"  Geometry  : main taper={taper_m:.2f}, main root/tip cam={pk['camber'][sl_m][5]*100:.2f}/{pk['camber'][sl_m][0]*100:.2f}%, "
+        f"aft mean twist={math.degrees(float(np.mean(pk['twist'][sl_a]))):+.2f} deg, "
+        f"strut mean chord={float(np.mean(pk['chord'][sl_s]))*100:.1f} cm"
+    )
+    assert float(m0[7]) > 1e-4, f"Baseline should have active cavitation violation, got {m0[7]}"
+    assert abs(float(m1[0]) - res["l_target"]) / res["l_target"] < 0.01, f"Lift constraint missed: {m1[0]}"
+    assert abs(float(m1[4])) < 20.0, f"Pitch trim constraint missed: My={m1[4]:.1f} N*m"
+    assert float(m1[5]) > 0.95 * res["dmy_min"], f"Static pitch stability missed: dMy/da={m1[5]:.1f}"
+    assert float(m1[7]) < 1e-5, f"Cavitation constraint missed: cavPen={m1[7]:.3e}"
+    assert mr_drop > 10.0, f"Root bending moment reduction too small: {mr_drop:.1f}%"
+    assert drag_drop > 15.0, f"Expected >15% total drag reduction, got {drag_drop:.1f}%"
+    assert ld1 > ld0 + 3.0, f"Expected strong L/D improvement: {ld0:.2f} -> {ld1:.2f}"
+    print("  -> Test 7 PASSED")
+
+
 def main():
     lam_bin = find_lam_bin()
     vlm_grad_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_vlm_grad.lay")
@@ -433,6 +978,9 @@ def main():
         test_2_exhaustive_fd_parity(runner)
         test_3_prandtl_twist_optimization(runner)
         test_4_joint_hydro_structural_opt(runner)
+        test_5_multifoil_primal_and_physics(runner)
+        test_6_multifoil_fd_parity(runner)
+        test_7_tfoil_craft_codesign(runner)
     print(f"\nALL HULLWAVE VLM @GRAD VALIDATION & OPTIMIZATION TESTS PASSED ({time.perf_counter() - t0:.1f}s)")
 
 

@@ -36,22 +36,21 @@ kernel def u3_sa_transport_step[N](
 ): Buf[F32, N] = {
   val zeroF: F32 = 0.0
   val zeroV3: Vec3[F32] = Vec3(0.0, 0.0, 0.0)
-  val nuNbr6View = pullNbr6(nuField.view, dims)
+  val nuStView = nuField.stencil6(dims, Halo.Periodic)
   val uView = flowField.view.map { fl =>
     val (u, (bc, _)) = fl
-    select(bc == 1, zeroV3, u)
+    if (bc == 1) zeroV3 else u
   }
-  val uNbr6View = pullNbr6(uView, dims)
-  nuField.view.zip(nuNbr6View).zip(flowField.view.zip(uNbr6View)).map { (nn, fu) =>
-    val (nuC, nuNbr6) = nn
-    val ((u, (bc, dw)), uNbr6) = fu
+  val uStView = uView.stencil6(dims, Halo.Periodic)
+  View.map(nuStView, flowField, uStView) { (nuSt, fl, uSt) =>
+    val (u, (bc, dw)) = fl
     if (bc == 1) {
       zeroF
     } else if (bc == 2) {
       3.0 * nu0
     } else {
-      val vortMag = vortMagNbr6(uNbr6)
-      saCellUpdate(nuC, nuNbr6, u, vortMag, bc, dw, nu0)
+      val vortMag = vortMagStencil6(uSt)
+      saCellUpdate(nuSt, u, vortMag, bc, dw, nu0)
     }
   }.toBuf
 }
@@ -71,32 +70,31 @@ kernel def u4_d3q19_sa_urans_step[N](
   // 2. Solid cells (`bc == 1`) are masked to cell-centered `u = 0`; because link bounce-back
   //    places the no-slip wall halfway between solid and fluid centers, first-cell wall
   //    vorticity is underestimated by ~2x relative to a half-cell one-sided gradient.
-  // 3. `pullNbr6` uses periodic wrapping (`Halo.Periodic`), relying on outer sponge layers
+  // 3. `stencil6` uses periodic wrapping (`Halo.Periodic`), relying on outer sponge layers
   //    (`bc == 2`) to absorb boundary gradients in non-periodic external-flow domains.
-  val uPreBuf = stateGrid.view.zip(geomGrid.view).map { (st, gm) =>
+  val uPreBuf = View.map(stateGrid, geomGrid) { (st, gm) =>
     if (gm._1 == 1) zeroV3 else d3q19Moments(st._1)._2
   }.toBuf
   val fStreamed = streamC19Grid(c19View, dims)
-  val nuNbr6 = pullNbr6(nuView, dims)
-  val uNbr6 = pullNbr6(uPreBuf.view, dims)
+  val nuStView = nuView.stencil6(dims, Halo.Periodic)
+  val uStView = uPreBuf.stencil6(dims, Halo.Periodic)
   val zeroF: F32 = 0.0
   val oneF: F32 = 1.0
   val eqInf = d3q19Eq(oneF, uInf)
 
-  fStreamed.zip(nuView).zip(nuNbr6).zip(uNbr6.zip(geomGrid.view)).map { (fnn, ug) =>
-    val ((fStr, nuOld), nbr6) = fnn
-    val (uN6, (bc, dw)) = ug
+  View.map(fStreamed, nuStView, uStView, geomGrid) { (fStr, nuSt, uSt, gm) =>
+    val (bc, dw) = gm
     if (bc == 1) {
       (bounceBack(fStr), zeroF)
     } else {
       val (rhoLoc, uLoc) = d3q19Moments(fStr)
-      val (dudx, (dudy, dudz)) = velGradRowsNbr6(uN6)
-      val fCol = hrrSaCollideMoments(fStr, rhoLoc, uLoc, dudx, dudy, dudz, nuOld, nu0)
+      val (dudx, (dudy, dudz)) = velGradRowsStencil6(uSt)
+      val fCol = hrrSaCollideMoments(fStr, rhoLoc, uLoc, dudx, dudy, dudz, nuSt.c, nu0)
       if (bc == 2) {
         (lerpC19(fCol, eqInf, spongeRate), 3.0 * nu0)
       } else {
         val vortMag = vortMagFromGradRows(dudx, dudy, dudz)
-        val nuNext = saCellUpdate(nuOld, nbr6, uLoc, vortMag, bc, dw, nu0)
+        val nuNext = saCellUpdate(nuSt, uLoc, vortMag, bc, dw, nu0)
         (fCol, nuNext)
       }
     }
@@ -111,7 +109,7 @@ kernel def u5_hydrofoil_diagnostics[N](
   val epsF: F32 = 1e-12
   val invNu0 = 1.0 / nu0.max(epsF)
   val zeroDiag: (Complex[F32], Vec3[F32]) = (Complex(0.0, 0.0), Vec3(0.0, 0.0, 0.0))
-  stateGrid.view.zip(geomGrid.view).map { (st, gm) =>
+  View.map(stateGrid, geomGrid) { (st, gm) =>
     val (bc, _) = gm
     if (bc == 1) {
       zeroDiag
@@ -178,21 +176,23 @@ kernel def u4_sdf_d3q19_sa_urans_step[N](
   val nuView = stateGrid.view.map { s => s._2 }
   val oneF: F32 = 1.0
   val zeroV3: Vec3[F32] = Vec3(0.0, 0.0, 0.0)
-  val uPreBuf = stateGrid.view.zip(geomGrid.view).map { (st, gm) =>
+  val uPreBuf = View.map(stateGrid, geomGrid) { (st, gm) =>
     if (gm._1 == 1) zeroV3 else d3q19Moments(st._1)._2
   }.toBuf
   val fStreamed = streamC19Grid(c19View, dims)
-  val nuNbr6 = pullNbr6(nuView, dims)
-  val uNbr6 = pullNbr6(uPreBuf.view, dims)
+  val nuStView = nuView.stencil6(dims, Halo.Periodic)
+  val uStView = uPreBuf.stencil6(dims, Halo.Periodic)
   val eqInf = d3q19Eq(oneF, uInf)
   val eqZero = d3q19Eq(oneF, zeroV3)
 
-  (0 until N).zip(fStreamed).zip(nuView).zip(nuNbr6).zip(uNbr6.zip(geomGrid.view)).map { (rest, ug) =>
-    val (((idx, fStr), nuOld), nbr6) = rest
-    val (uN6, (bc, phi)) = ug
+  // Bind `stateGrid` directly in `View.map`: `c19View`/`nuView` already unpack `_ib0[gid]` at Metal entry
+  // (unused population SSA scalars DCE on `bc < 3`), whereas `stateGrid(idx)` inside `bc >= 3` emits a duplicate clamped load (`PERF_AFFINE_GATHER`).
+  View.map(0 until N, stateGrid, fStreamed, nuStView, uStView, geomGrid) { (idx, stLoc, fStr, nuSt, uSt, gm) =>
+    val (bc, phi) = gm
     if (bc == 1) {
       (eqZero, 0.0)
     } else {
+      val nuOld = nuSt.c
       val isSponge = bc == 2 || bc == 4
       if (bc >= 3) {
         val (iAx, iEd) = lbmNbr18Idx(idx, nx, ny, nz)
@@ -209,13 +209,14 @@ kernel def u4_sdf_d3q19_sa_urans_step[N](
             ((geomGrid(iYzpM)._2, geomGrid(iYzpP)._2), (geomGrid(iYzmM)._2, geomGrid(iYzmP)._2)),
           ),
         )
-        val cLoc = stateGrid(idx)._1
+        val uN6 = ((uSt.xm, uSt.xp), ((uSt.ym, uSt.yp), (uSt.zm, uSt.zp)))
+        val cLoc = stLoc._1
         val rhoSelf = d3q19Rho(cLoc)
-        val uSelf = uPreBuf(idx)
+        val uSelf = uSt.c
         val nHat = sdfNormalFromPhi6(pAx)
         val (uRef, yRef) = sdfOutwardProbeFromNbr6(uN6, uSelf, phi, pAx, nHat)
         val (_, uTanMag) = wallTanComponentUnit(uRef, nHat)
-        val (utTgt, nuBm) = spaldingLbmWallState(uTanMag, yRef, phi, nu0)
+        val (utTgt, nuBm) = lbmSpaldingWallState(uTanMag, yRef, phi, nu0)
         val uSlip = spaldingNavierSlipVel(uSelf, nHat, utTgt.re, utTgt.im, phi, nu0 + nuBm.re, nuBm.im)
         val fB = bouzidiCell19NavierSlip(fStr, cLoc, phi, pAx, pEd, rhoSelf, uSlip)
         val (rhoWm, uLocWm) = d3q19Moments(fB)
@@ -225,19 +226,19 @@ kernel def u4_sdf_d3q19_sa_urans_step[N](
           (lerpC19(fColWm, eqInf, spongeRate), 3.0 * nu0)
         } else {
           val vortMag = vortMagFromGradRows(gMat.r0, gMat.r1, gMat.r2)
-          val saCand = saCellUpdate(nuOld, nbr6, uLocWm, vortMag, 0, phi, nu0)
+          val saCand = saCellUpdate(nuSt, uLocWm, vortMag, 0, phi, nu0)
           val nuWall = lerp(saCand, nuBm.re.min(0.05), nuBm.im)
           (fColWm, nuWall)
         }
       } else {
         val (rhoInt, uInt) = d3q19Moments(fStr)
-        val (dudx, (dudy, dudz)) = velGradRowsNbr6(uN6)
+        val (dudx, (dudy, dudz)) = velGradRowsStencil6(uSt)
         val fColInt = hrrSaCollideMoments(fStr, rhoInt, uInt, dudx, dudy, dudz, nuOld, nu0)
         if (isSponge) {
           (lerpC19(fColInt, eqInf, spongeRate), 3.0 * nu0)
         } else {
           val vortMag = vortMagFromGradRows(dudx, dudy, dudz)
-          val saCand = saCellUpdate(nuOld, nbr6, uInt, vortMag, 0, phi, nu0)
+          val saCand = saCellUpdate(nuSt, uInt, vortMag, 0, phi, nu0)
           (fColInt, saCand)
         }
       }
@@ -258,8 +259,7 @@ kernel def u5_sdf_diagnostics[N](
   val invNu0 = 1.0 / nu0.max(epsF)
   val zeroV3: Vec3[F32] = Vec3(0.0, 0.0, 0.0)
   val zeroDiag: ((Complex[F32], Vec3[F32]), Vec3[F32]) = ((Complex(0.0, 0.0), zeroV3), zeroV3)
-  (0 until N).zip(stateGrid.view).zip(geomGrid.view).map { (rest, gm) =>
-    val (idx, st) = rest
+  View.map(0 until N, stateGrid, geomGrid) { (idx, st, gm) =>
     val (bc, phi) = gm
     if (bc == 1) {
       zeroDiag
@@ -337,7 +337,7 @@ kernel def u5_sdf_diagnostics[N](
           ),
         )
         val (_, uTanMag) = wallTanComponentUnit(uRef, nHat)
-        val (utTgt, nuBm) = spaldingLbmWallState(uTanMag, yRef, phi, nu0)
+        val (utTgt, nuBm) = lbmSpaldingWallState(uTanMag, yRef, phi, nu0)
         val uSlip = spaldingNavierSlipVel(u, nHat, utTgt.re, utTgt.im, phi, nu0 + nuBm.re, nuBm.im)
         bouzidiForceCell19SlipDeltaP(fStr, c19, phi, pAx, pEd, rho, uSlip)
       } else {

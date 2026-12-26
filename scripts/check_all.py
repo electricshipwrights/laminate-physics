@@ -39,6 +39,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CORPORA: list[tuple[str, str, str]] = [
     ("stdlib", "tests.lay", "problems.json"),
     ("lam_sdf_brick", "sdf_brick_test.lay", "problems.json"),
+    ("lam_sdf_brick", "sdf_mesh_bake.lay", "problems_mesh_bake.json"),
     # Gradient and Swift checks need laminate >= c68f6de (PR #35, fix/lay-assoc-residual-folds):
     # older `.lay` fold analysis unrolls the foil's Newton loops and overflows the SSA budget.
     ("lam_sdf_foil", "sdf_foil_test.lay", "problems.json"),
@@ -64,6 +65,7 @@ CORPORA: list[tuple[str, str, str]] = [
     ("lam_hullwave", "hullwave_surface.lay", "problems_surface.json"),
     ("lam_hullwave", "hullwave_vlm.lay", "problems_vlm.json"),
     ("lam_hullwave", "prop_vlm_grad.lay", "problems_prop_grad.json"),
+    ("lam_hullwave", "prop_cad.lay", "problems_prop_cad.json"),
     ("lam_hullwave", "hullwave_vlm_grad.lay", "problems_vlm_grad.json"),
 ]
 

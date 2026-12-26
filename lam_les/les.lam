@@ -62,11 +62,10 @@ def hrrCollideWallModel(c19, gradU, colCfg, nuWallFloor) = {
   ((Complex(omega, nuSgs), u), fCol)
 }
 
-def nbr6ToGradU(nbr6U) = {
-  val ((uxm, uxp), ((uym, uyp), (uzm, uzp))) = nbr6U
+def stencil6ToGradU(s) = {
   Mat3(
-    (uxp - uxm) * 0.5,
-    (uyp - uym) * 0.5,
-    (uzp - uzm) * 0.5,
+    (s.xp - s.xm) * 0.5,
+    (s.yp - s.ym) * 0.5,
+    (s.zp - s.zm) * 0.5,
   )
 }

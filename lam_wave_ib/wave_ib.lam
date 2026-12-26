@@ -27,8 +27,11 @@ def waveIbOpenFraction(chi, aMin) = {
 
 // Diagonal entry of unscaled `A` for left diagonal row-scaling (`D^-1 A`) and Red-Black Gauss-Seidel.
 def waveIbDiagEntry(gx, gy, gz, fsScale, dawson0, spMu, spSig, diagReg, inletMask) = {
-  val dFluid = gx.re + gx.im + gy.re + gy.im + gz.re + gz.im + fsScale * dawson0 + spMu + spSig + diagReg
-  select(inletMask > 0.5, 1.0, dFluid)
+  if (inletMask > 0.5) {
+    1.0
+  } else {
+    gx.re + gx.im + gy.re + gy.im + gz.re + gz.im + fsScale * dawson0 + spMu + spSig + diagReg
+  }
 }
 
 // 3x3 matrix product `a * b` for Kogge-Stone parallel-prefix 1D Dawson free-surface preconditioning.

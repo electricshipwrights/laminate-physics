@@ -31,7 +31,7 @@ kernel def g1_section_hydro[V](
     Complex(r.re, r.im - zwl)
   }
   val nextPts = shifted.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
-  val rawSum = shifted.zip(nextPts).map { (a, b) =>
+  val rawSum = View.map(shifted, nextPts) { (a, b) =>
     sectionEdgeContrib(a, b)
   }.sum
   finishSectionHydro(rawSum, zwl)
@@ -49,8 +49,8 @@ def integratePitchedHullWp6SlopesRot[S](
   val moms = hullRot.map { st => pitchedStationMomAwpSlopesRot(st, csT, invCt, zwl) }
   val nextMoms = moms.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
   val zeroPair: (Vec3[F64], Vec3[F64]) = (Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 0.0))
-  moms.zip(nextMoms).map { (cur, nxt) =>
-    select(nxt._1 > cur._1, trapzHullAndTrapzWp6Pair(cur, nxt), zeroPair)
+  View.map(moms, nextMoms) { (cur, nxt) =>
+    if (nxt._1 > cur._1) trapzHullAndTrapzWp6Pair(cur, nxt) else zeroPair
   }.fold(zeroPair) { (a, b) => (a._1 + b._1, a._2 + b._2) }
 }
 
@@ -67,8 +67,8 @@ def integratePitchedHullVolMySlopesRot[S](
   val vms = hullRot.map { st => pitchedStationVolMySlopesRot(st, csT, invCt, zwl) }
   val nextVms = vms.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
   val zeroC: Complex[F64] = Complex(0.0, 0.0)
-  vms.zip(nextVms).map { (cur, nxt) =>
-    select(nxt._1 > cur._1, trapzVolMyPair(cur, nxt), zeroC)
+  View.map(vms, nextVms) { (cur, nxt) =>
+    if (nxt._1 > cur._1) trapzVolMyPair(cur, nxt) else zeroC
   }.fold(zeroC) { (a, b) => a + b }
 }
 
@@ -84,8 +84,8 @@ def integratePitchedHullCsFast[S](
   val moms = hull.map { st => pitchedStationMomCsFast(st, csPhi, csT, invCt, zwl) }
   val nextMoms = moms.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
   val zeroPair: (F64, Vec3[F64]) = (0.0, Vec3(0.0, 0.0, 0.0))
-  val (vol, mom3) = moms.zip(nextMoms).map { (cur, nxt) =>
-    select(nxt._1 > cur._1, trapzHullPair(cur, nxt), zeroPair)
+  val (vol, mom3) = View.map(moms, nextMoms) { (cur, nxt) =>
+    if (nxt._1 > cur._1) trapzHullPair(cur, nxt) else zeroPair
   }.fold(zeroPair) { (a, b) => (a._1 + b._1, a._2 + b._2) }
   finishPitchedHullCb(vol, mom3, csT)
 }
@@ -102,8 +102,8 @@ def integratePitchedHullCsBranchless[S](
   val moms = hull.map { st => pitchedStationMomCsBranchless(st, csPhi, csT, invCt, zwl) }
   val nextMoms = moms.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
   val zeroPair: (F64, Vec3[F64]) = (0.0, Vec3(0.0, 0.0, 0.0))
-  val (vol, mom3) = moms.zip(nextMoms).map { (cur, nxt) =>
-    select(nxt._1 > cur._1, trapzHullPair(cur, nxt), zeroPair)
+  val (vol, mom3) = View.map(moms, nextMoms) { (cur, nxt) =>
+    if (nxt._1 > cur._1) trapzHullPair(cur, nxt) else zeroPair
   }.fold(zeroPair) { (a, b) => (a._1 + b._1, a._2 + b._2) }
   finishPitchedHullCb(vol, mom3, csT)
 }
@@ -167,13 +167,15 @@ kernel def g6_free_trim_stability[H](
   // Fuse trim0, maxGz, maxHeel, and AVS crossing into one reduction pass directly over `heels` and `eqPts`
   // (drops both `curve.toBuf` and a separate AVS reduction pass).
   val summaryInit: (Vec3[F64], F64) = (Vec3(0.0, -1e30, -1e30), 1e30)
-  val (summary, minCrossPhi) = idx.zip(heels).zip(nextHeels).zip(eqPts).zip(nextEqPts).map { (ihe0, pt1) =>
-    val (((i, phi0), phi1), pt0) = ihe0
+  val (summary, minCrossPhi) = View.map(idx, heels, nextHeels, eqPts, nextEqPts) { (i, phi0, phi1, pt0, pt1) =>
     val gz0 = pt0.z
     val gz1 = pt1.z
-    val valid = (i > 0) && (i + 1 < n) && (gz0 > 0.0) && (gz1 <= 0.0)
-    val crossPhi = phi0 + (phi1 - phi0) * (gz0 / (gz0 - gz1).nonZero)
-    (Vec3(select(i == 0, pt0.y, 0.0), gz0, phi0), select(valid, crossPhi, 1e30))
+    val minCross = if ((i > 0) && (i + 1 < n) && (gz0 > 0.0) && (gz1 <= 0.0)) {
+      phi0 + (phi1 - phi0) * (gz0 / (gz0 - gz1).nonZero)
+    } else {
+      1e30
+    }
+    (Vec3(select(i == 0, pt0.y, 0.0), gz0, phi0), minCross)
   }.fold(summaryInit) { (a, b) =>
     (
       Vec3(a._1.x + b._1.x, select(a._1.y >= b._1.y, a._1.y, b._1.y), select(a._1.z >= b._1.z, a._1.z, b._1.z)),
@@ -185,16 +187,19 @@ kernel def g6_free_trim_stability[H](
   val maxHeel = summary.z
   val avs = select(minCrossPhi <= maxHeel, minCrossPhi, maxHeel)
 
-  val dynArea = idx.zip(heels).zip(nextHeels).zip(eqPts).zip(nextEqPts).map { (ihe0, pt1) =>
-    val (((i, phi0), phi1), pt0) = ihe0
-    val gz0 = pt0.z
-    val gz1 = pt1.z
-    val inBounds = i + 1 < n
-    val beforeAvs = phi1 <= avs
-    val crossesAvs = (phi0 < avs) && (phi1 > avs)
-    val fullArea = 0.5 * (gz0 + gz1) * (phi1 - phi0)
-    val crossArea = 0.5 * gz0 * (avs - phi0)
-    select(inBounds, select(beforeAvs, fullArea, select(crossesAvs, crossArea, 0.0)), 0.0)
+  val dynArea = View.map(idx, heels, nextHeels, eqPts, nextEqPts) { (i, phi0, phi1, pt0, pt1) =>
+    if (i + 1 < n) {
+      val gz0 = pt0.z
+      if (phi1 <= avs) {
+        0.5 * (gz0 + pt1.z) * (phi1 - phi0)
+      } else if ((phi0 < avs) && (phi1 > avs)) {
+        0.5 * gz0 * (avs - phi0)
+      } else {
+        0.0
+      }
+    } else {
+      0.0
+    }
   }.sum
 
   (trim0, maxGz, avs, dynArea)
@@ -213,8 +218,8 @@ kernel def m1_hull_hydro_bml[S](
   val moms = hull.map { st => pitchedStationMomAndBreadthCsBranchless(st, csPhi, csZero, 1.0, zwl) }
   val nextMoms = moms.shift3d((n, 1, 1), (1, 0, 0), Halo.Periodic)
   val zeroAll: ((F64, Vec3[F64]), Vec3[F64]) = ((0.0, Vec3(0.0, 0.0, 0.0)), Vec3(0.0, 0.0, 0.0))
-  val ((vol, mom3), wpMoms) = moms.zip(nextMoms).map { (cur, nxt) =>
-    select(nxt._1 > cur._1, trapzHullAndWpPair(cur, nxt), zeroAll)
+  val ((vol, mom3), wpMoms) = View.map(moms, nextMoms) { (cur, nxt) =>
+    if (nxt._1 > cur._1) trapzHullAndWpPair(cur, nxt) else zeroAll
   }.fold(zeroAll) { (a, b) =>
     ((a._1._1 + b._1._1, a._1._2 + b._1._2), a._2 + b._2)
   }
@@ -264,6 +269,6 @@ kernel def m2_hull_equilibrium[S](
     hydroEqNewtonStepFast(zwl, theta, csT, invCt, volMxMz, wpMoms, xMid, hullLen, depthEff, targetVol, invVScale, invVScaleLen, awpRef, lcg, kgCosPhi, mYExtVol)
   }
   val vmEq = integratePitchedHullVolMySlopesRot(hullRot, thetaEq, zwlEq)
-  val cbY = select(vmEq.re > 0.0, vmEq.im / select(vmEq.re > 0.0, vmEq.re, 1.0), 0.0)
+  val cbY = if (vmEq.re > 0.0) vmEq.im / vmEq.re else 0.0
   Vec3(zwlEq, thetaEq, cbY - kgSinPhi)
 }
