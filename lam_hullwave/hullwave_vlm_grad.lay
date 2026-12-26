@@ -96,16 +96,16 @@ def hwvgPrepVel8PiRaw(
   pr: HwVlmGradPrep,
 ): Vec3[F64] = {
   val p = pr.p
-  val r0 = x - p.p0; val s0 = r0.normSq; val i0 = 1.0 / (s0 + 1.0e-18).sqrt
-  val r1 = x - p.p1; val s1 = r1.normSq; val i1 = 1.0 / (s1 + 1.0e-18).sqrt
-  val r2 = x - p.p2; val s2 = r2.normSq; val i2 = 1.0 / (s2 + 1.0e-18).sqrt
-  val r3 = x - p.p3; val s3 = r3.normSq; val i3 = 1.0 / (s3 + 1.0e-18).sqrt
+  val r0 = x - p.p0; val s0 = r0.normSq; val i0 = (s0 + 1.0e-18).rsqrt
+  val r1 = x - p.p1; val s1 = r1.normSq; val i1 = (s1 + 1.0e-18).rsqrt
+  val r2 = x - p.p2; val s2 = r2.normSq; val i2 = (s2 + 1.0e-18).rsqrt
+  val r3 = x - p.p3; val s3 = r3.normSq; val i3 = (s3 + 1.0e-18).rsqrt
   val uCore = hwvgSegVel8Pi(r0, s0, i0, r1, s1, i1, pr.e01) +
     hwvgSegVel8Pi(r1, s1, i1, r2, s2, i2, pr.e12) +
     hwvgSegVel8Pi(r3, s3, i3, r0, s0, i0, pr.e30)
   if (pr.isTe != 0) {
-    val rw2 = x - pr.w2; val sw2 = rw2.normSq; val iw2 = 1.0 / (sw2 + 1.0e-18).sqrt
-    val rw3 = x - pr.w3; val sw3 = rw3.normSq; val iw3 = 1.0 / (sw3 + 1.0e-18).sqrt
+    val rw2 = x - pr.w2; val sw2 = rw2.normSq; val iw2 = (sw2 + 1.0e-18).rsqrt
+    val rw3 = x - pr.w3; val sw3 = rw3.normSq; val iw3 = (sw3 + 1.0e-18).rsqrt
     uCore +
       hwvgSegVel8Pi(r2,  s2,  i2,  rw2, sw2, iw2, pr.e2w) +
       hwvgSegVel8Pi(rw2, sw2, iw2, rw3, sw3, iw3, pr.eww) +
@@ -120,6 +120,7 @@ def hwvgPrepVel8PiRaw(
 //   - `imageMode == 0`: unbounded fluid
 //   - `imageMode < 0` (`-1`): rigid lid / ground effect (`u_z = 0` at `z = zImg`)
 //   - `imageMode > 0` (`+1`): linearized high-Fn free surface (`phi = 0` at `z = zImg`)
+@grad(remat)
 def hwvgPanelVelUnit(
   x:         Vec3[F64],
   pr:        HwVlmGradPrep,
@@ -163,7 +164,7 @@ def hwvgSurfPtCS(
   )
 }
 
-def hwvgBuildPanels[NS1, NB](
+def hwvgBuildPanelsView[NS1, NB](
   yStat:    Buf[F64, NS1],
   chord:    Buf[F64, NS1],
   twist:    Buf[F64, NS1],
@@ -172,7 +173,7 @@ def hwvgBuildPanels[NS1, NB](
   dihedral: Buf[F64, NS1],
   nc:       I32,
   ns:       I32,
-): Buf[HwVlmGradPanel, NB] = {
+): View[HwVlmGradPanel, NB] = {
   val invNc = 1.0 / nc.toF64
   (0 until NB).map { idx =>
     val ic = idx / ns
@@ -219,7 +220,7 @@ def hwvgBuildPanels[NS1, NB](
     val xc = (xc0 + xc1) * 0.5
 
     HwVlmGradPanel(p0, p1, p2, p3, xc, n, area)
-  }.toBuf
+  }
 }
 
 // ============================================================================
@@ -249,20 +250,19 @@ kernel def hw_vlm_grad_steady_forces_f64[NS1, NB](
   xRef:       F64,
   zRef:       F64,
 ): HwVlmGradMetrics = {
-  val panels = hwvgBuildPanels[NS1, NB](yStat, chord, twist, camber, sweep, dihedral, nc, ns)
   val wakeVec = Vec3(-wakeLen, 0.0, 0.0)
   val twoZImg = zImg + zImg
   val uInfVec = Vec3(uInf, 0.0, 0.0)
   val xRefVec = Vec3(xRef, 0.0, zRef)
 
-  // Hoist per-panel edge lengths & wake vertices to O(NB) before O(NB^2) AIC & force passes.
-  val prep = (0 until NB).map { j =>
-    val p = panels(j)
+  // Fuse panel construction, per-panel edge/wake prep, and tangency RHS into 1 `NB` dispatch via `.toBufs`!
+  val panelsView = hwvgBuildPanelsView[NS1, NB](yStat, chord, twist, camber, sweep, dihedral, nc, ns)
+  val (panels, prep, rhs) = View.map(0 until NB, panelsView) { (j, p) =>
     val icJ = j / ns
     val isTeJ = if (icJ + 1 == nc) { 1 } else { 0 }
     val w2 = p.p2 + wakeVec
     val w3 = p.p3 + wakeVec
-    HwVlmGradPrep(
+    val pr = HwVlmGradPrep(
       p, w2, w3, isTeJ,
       hwvgPrepEdge(p.p0, p.p1, coreEps),
       hwvgPrepEdge(p.p1, p.p2, coreEps),
@@ -272,26 +272,24 @@ kernel def hw_vlm_grad_steady_forces_f64[NS1, NB](
       hwvgPrepEdge(w2, w3, coreEps),
       hwvgPrepEdge(w3, p.p3, coreEps),
     )
-  }.toBuf
+    (p, pr, uInfVec.dot(p.n))
+  }.toBufs
 
   // 1. Assemble NB x NB steady horseshoe AIC matrix `A(i, j) = u_unit(xc_i; panel_j + wake_j) . n_i`
-  val aMat = (0 until NB).tabulate2d(0 until NB) { (i, j) =>
-    val pi = panels(i)
-    val prj = prep(j)
+  //    using direct `panels.tabulate2d(prep)` (fuses cleanly with `Solver.luSolve` adjoint, zero `scatterAdd`).
+  val aMat = panels.tabulate2d(prep) { (pi, prj) =>
     hwvgPanelVelUnit(pi.xc, prj, imageMode, twoZImg).dot(pi.n)
   }
 
-  // 2. Tangency RHS `b_i = u_foil . n_i = (uInf, 0, 0) . n_i` and exact `Solver.luSolve`
-  val rhs = panels.view.map { pi => uInfVec.dot(pi.n) }.toBuf
+  // 2. Exact `Solver.luSolve` circulation solve
   val gamma = Solver.luSolve(aMat, rhs)
 
   // 3. Induced velocity at unique bound edge midpoints (`m0`, `m1`, and `m3` only at left tip `isp == 0`)
   val zeroV = Vec3(0.0, 0.0, 0.0)
   val zeroV3 = (zeroV, (zeroV, zeroV))
-  val uInd3 = (0 until NB).reduce2d(0 until NB, zeroV3) { (i, j) =>
-    val pi = panels(i)
-    val prj = prep(j)
-    val gj = gamma(j)
+  val uInd3 = View.zip(0 until NB, panels).reduce2d(View.zip(prep, gamma), zeroV3) { (ip, pg) =>
+    val (i, pi) = ip
+    val (prj, gj) = pg
     val ispI = i - (i / ns) * ns
     val m0 = (pi.p0 + pi.p1) * 0.5
     val m1 = (pi.p1 + pi.p2) * 0.5
@@ -307,17 +305,17 @@ kernel def hw_vlm_grad_steady_forces_f64[NS1, NB](
   }
 
   // 4. Exact 3D Kutta-Joukowski force, induced drag, half-span root bending moment & pitching moment
+  //    using zero-atomic `.shift3d((nc, ns, 1), ...)` along chord (`-1, 0, 0`) and span (`0, -1, 0`).
+  val dimsLat = (nc, ns, 1)
+  val gUpView = gamma.shift3d(dimsLat, (-1, 0, 0), Halo.Zero)
+  val u1LeftView = uInd3.view.map { u => u._2._1 }.shift3d(dimsLat, (0, -1, 0), Halo.Zero)
   val zeroM = HwVlmGradMetrics(0.0, 0.0, 0.0, 0.0, 0.0)
-  (0 until NB).map { i =>
-    val p = panels(i)
-    val ic = i / ns
-    val isp = i - ic * ns
-    val gi = gamma(i)
-    val gUp = if (ic > 0) { gamma(i - ns) } else { 0.0 }
+  View.map(0 until NB, panels, gamma, gUpView, uInd3, u1LeftView) { (i, p, gi, gUp, u3Tup, u1Left) =>
+    val isp = i - (i / ns) * ns
     val dGLe = gi - gUp
 
-    val (u0, (u1, u3Raw)) = uInd3(i)
-    val u3 = if (isp > 0) { uInd3(i - 1)._2._1 } else { u3Raw }
+    val (u0, (u1, u3Raw)) = u3Tup
+    val u3 = if (isp > 0) { u1Left } else { u3Raw }
 
     val m0 = (p.p0 + p.p1) * 0.5
     val l0 = p.p1 - p.p0
@@ -404,7 +402,7 @@ def hwvgSurfPt3D(
   )
 }
 
-def hwvgBuildMultiPanels[NST, NB](
+def hwvgBuildMultiPanelsView[NST, NB](
   xC4:      Buf[F64, NST],
   yC4:      Buf[F64, NST],
   zC4:      Buf[F64, NST],
@@ -415,16 +413,12 @@ def hwvgBuildMultiPanels[NST, NB](
   panelSt0: Buf[I32, NB],
   panelS0:  Buf[F64, NB],
   panelS1:  Buf[F64, NB],
-): Buf[HwVlmGradPanel, NB] = {
-  // Hoist station `sin`/`cos` to O(NST) before O(NB) panel construction.
-  val twCS = twist.view.map { a => a.cis }.toBuf
-  val rlCS = roll.view.map { ph => ph.cis }.toBuf
+): View[HwVlmGradPanel, NB] = {
+  // Hoist station `sin`/`cos` to a single fused O(NST) `.toBufs` dispatch before O(NB) panel construction.
+  val (twCS, rlCS) = View.map(twist, roll) { (a, ph) => (a.cis, ph.cis) }.toBufs
 
-  (0 until NB).map { idx =>
-    val k0 = panelSt0(idx)
+  View.map(panelSt0, panelS0, panelS1) { (k0, s0, s1) =>
     val k1 = k0 + 1
-    val s0 = panelS0(idx)
-    val s1 = panelS1(idx)
     val ds = s1 - s0
     val sLe = s0 + 0.25 * ds
     val sTe = s1 + 0.25 * ds
@@ -460,7 +454,7 @@ def hwvgBuildMultiPanels[NST, NB](
     val xc = (xc0 + xc1) * 0.5
 
     HwVlmGradPanel(p0, p1, p2, p3, xc, n, area)
-  }.toBuf
+  }
 }
 
 // Differentiable multi-surface steady 3D VLM hydrofoil craft kernel (`@grad` enabled).
@@ -505,9 +499,6 @@ kernel def hw_vlm_grad_multifoil_f64[NST, NB, NE, NSTR](
   xRef:       F64,
   zRef:       F64,
 ): HwVlmMultiMetrics = {
-  val panels = hwvgBuildMultiPanels[NST, NB](
-    xC4, yC4, zC4, chord, twist, camber, roll, panelSt0, panelS0, panelS1,
-  )
   val wakeVec = Vec3(-wakeLen, 0.0, 0.0)
   val twoZImg = zImg + zImg
   val xRefVec = Vec3(xRef, 0.0, zRef)
@@ -525,13 +516,14 @@ kernel def hw_vlm_grad_multifoil_f64[NST, NB, NE, NSTR](
   val uFoil = uHat * uInf
   val duFoil = duHat * uInf
 
-  // 1. Hoist per-panel edge lengths & wake vertices to O(NB)
-  val prep = (0 until NB).map { j =>
-    val p = panels(j)
-    val isTeJ = panelIsTe(j)
+  // 1. Fuse panel construction, per-panel edge/wake prep, and tangency `(rhs, drhs)` into 1 `NB` `.toBufs` dispatch!
+  val panelsView = hwvgBuildMultiPanelsView[NST, NB](
+    xC4, yC4, zC4, chord, twist, camber, roll, panelSt0, panelS0, panelS1,
+  )
+  val (panels, prep, rhs, drhs) = View.map(panelsView, panelIsTe) { (p, isTeJ) =>
     val w2 = p.p2 + wakeVec
     val w3 = p.p3 + wakeVec
-    HwVlmGradPrep(
+    val pr = HwVlmGradPrep(
       p, w2, w3, isTeJ,
       hwvgPrepEdge(p.p0, p.p1, coreEps),
       hwvgPrepEdge(p.p1, p.p2, coreEps),
@@ -541,26 +533,23 @@ kernel def hw_vlm_grad_multifoil_f64[NST, NB, NE, NSTR](
       hwvgPrepEdge(w2, w3, coreEps),
       hwvgPrepEdge(w3, p.p3, coreEps),
     )
-  }.toBuf
+    (p, pr, uFoil.dot(p.n), duFoil.dot(p.n))
+  }.toBufs
 
   // 2. Assemble full coupled NB x NB steady horseshoe AIC across all surfaces & images
-  val aMat = (0 until NB).tabulate2d(0 until NB) { (i, j) =>
-    val pi = panels(i)
-    val prj = prep(j)
+  //    via direct `panels.tabulate2d(prep)` (fuses cleanly with `Solver.luSolve` adjoint, zero `scatterAdd`).
+  val aMat = panels.tabulate2d(prep) { (pi, prj) =>
     hwvgPanelVelUnit(pi.xc, prj, imageMode, twoZImg).dot(pi.n)
   }
 
   // 3. Solve both circulation `gamma` and exact pitch-stability tangent `dgamma/dAlpha`
-  val rhs = panels.view.map { pi => uFoil.dot(pi.n) }.toBuf
-  val drhs = panels.view.map { pi => duFoil.dot(pi.n) }.toBuf
   val gamma = Solver.luSolve(aMat, rhs)
   val dgamma = Solver.luSolve(aMat, drhs)
 
   // 4. Evaluate induced velocity at all `NE` unique bound edge midpoints in one branch-free
-  //    `reduce2d` pass (single `Vec3[F64]` accumulator -> 3x smaller `@grad` VJP SSA graph).
-  val edgeMid = (0 until NE).map { e =>
-    val pi = panels(edgePanel(e))
-    val ek = edgeKind(e)
+  //    `reduce2d` pass (single `Vec3[F64]` pair accumulator -> 3x smaller `@grad` VJP SSA graph).
+  val edgeMid = View.map(edgePanel, edgeKind) { (ep, ek) =>
+    val pi = panels(ep)
     if (ek == 0) {
       (pi.p0 + pi.p1) * 0.5
     } else if (ek == 1) {
@@ -572,11 +561,10 @@ kernel def hw_vlm_grad_multifoil_f64[NST, NB, NE, NSTR](
 
   val zeroV = Vec3(0.0, 0.0, 0.0)
   val zeroP = (zeroV, zeroV)
-  val uEdge = (0 until NE).reduce2d(0 until NB, zeroP) { (e, j) =>
-    val me = edgeMid(e)
-    val prj = prep(j)
+  val uEdge = edgeMid.view.reduce2d(View.zip(prep, View.zip(gamma, dgamma)), zeroP) { (me, pgg) =>
+    val (prj, (gj, dgj)) = pgg
     val uv = hwvgPanelVelUnit(me, prj, imageMode, twoZImg)
-    (uv * gamma(j), uv * dgamma(j))
+    (uv * gj, uv * dgj)
   }
 
   // 5. Hoist per-strip (`NSTR`) viscous profile drag (ITTC-57 + Hoerner + off-ideal bucket)
@@ -586,10 +574,8 @@ kernel def hw_vlm_grad_multifoil_f64[NST, NB, NE, NSTR](
   val invNuCst = 1.0e6 / nuCst.max(1.0e-3)
   val invU2 = 1.0 / (uSafe * uSafe)
 
-  val stripCd = (0 until NSTR).map { ir =>
-    val k0 = stripSt0(ir)
+  val stripCd = View.map(stripSt0, tePanelIdx) { (k0, teI) =>
     val k1 = k0 + 1
-    val teI = tePanelIdx(ir)
     val gTe = gamma(teI)
     val dgTe = dgamma(teI)
     val cMid = (0.5 * (chord(k0) + chord(k1))).max(1.0e-4)
@@ -600,7 +586,7 @@ kernel def hw_vlm_grad_multifoil_f64[NST, NB, NE, NSTR](
 
     // Smooth ITTC-57 skin friction + Hoerner thickness form factor
     val reLoc = (uSafe * cMid * invNuCst).max(5.0e4)
-    val log10Re = reLoc.lnPos * 0.4342944819032518
+    val log10Re = reLoc.ln * 0.4342944819032518
     val denomCf = log10Re - 2.0
     val cf = 0.075 / (denomCf * denomCf)
     val cd0 = 2.0 * cf * (1.0 + 2.0 * tc + 60.0 * tc2 * tc2)
@@ -620,7 +606,7 @@ kernel def hw_vlm_grad_multifoil_f64[NST, NB, NE, NSTR](
     val zMid = 0.5 * (zC4(k0) + zC4(k1))
     val vPeak = 1.0 + 1.35 * tc +
       0.28 * (clIdeal * clIdeal + 1.0e-8).sqrt +
-      0.22 * (dCl * dCl + 1.0e-8).sqrt / (tc + 0.04).sqrt
+      0.22 * (dCl * dCl + 1.0e-8).sqrt * (tc + 0.04).rsqrt
     val negCpMin = vPeak * vPeak - 1.0
     val sigmaLoc = sigmaSurf + (2.0 * gAcc * (-zMid)) * invU2
     val exc = (negCpMin - sigmaLoc).max(0.0)
@@ -633,67 +619,68 @@ kernel def hw_vlm_grad_multifoil_f64[NST, NB, NE, NSTR](
 
   // 6. Kutta-Joukowski circulatory forces, viscous drag & static pitch stability `dMy/dAlpha`
   val zeroM = HwVlmMultiMetrics(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-  val acc = (0 until NB).map { i =>
-    val p = panels(i)
-    val gi = gamma(i)
-    val dgi = dgamma(i)
-    val upI = panelUp(i)
-    val gUp = if (upI >= 0) { gamma(upI) } else { 0.0 }
-    val dgUp = if (upI >= 0) { dgamma(upI) } else { 0.0 }
-    val dGLe = gi - gUp
-    val ddGLe = dgi - dgUp
+  val edgeIdxView = View.zip(panelE0, View.zip(panelE1, panelE3))
+  val metaIdxView = View.zip(panelStrip, panelSurf)
+  val acc = View.map(panels, gamma, dgamma, panelUp, edgeIdxView, metaIdxView) {
+    (p, gi, dgi, upI, eIdx, mIdx) =>
+      val (e0I, (e1I, e3I)) = eIdx
+      val (stripI, surfI) = mIdx
+      val gUp = if (upI >= 0) { gamma(upI) } else { 0.0 }
+      val dgUp = if (upI >= 0) { dgamma(upI) } else { 0.0 }
+      val dGLe = gi - gUp
+      val ddGLe = dgi - dgUp
 
-    val (u0, du0) = uEdge(panelE0(i))
-    val (u1, du1) = uEdge(panelE1(i))
-    val (u3, du3) = uEdge(panelE3(i))
+      val (u0, du0) = uEdge(e0I)
+      val (u1, du1) = uEdge(e1I)
+      val (u3, du3) = uEdge(e3I)
 
-    val m0 = (p.p0 + p.p1) * 0.5
-    val l0 = p.p1 - p.p0
-    val v0 = u0 - uFoil
-    val f0 = v0.cross(l0) * (rho * dGLe)
+      val m0 = (p.p0 + p.p1) * 0.5
+      val l0 = p.p1 - p.p0
+      val v0 = u0 - uFoil
+      val f0 = v0.cross(l0) * (rho * dGLe)
 
-    val m1 = (p.p1 + p.p2) * 0.5
-    val l1 = p.p2 - p.p1
-    val v1 = u1 - uFoil
-    val f1 = v1.cross(l1) * (rho * gi)
+      val m1 = (p.p1 + p.p2) * 0.5
+      val l1 = p.p2 - p.p1
+      val v1 = u1 - uFoil
+      val f1 = v1.cross(l1) * (rho * gi)
 
-    val m3 = (p.p3 + p.p0) * 0.5
-    val l3 = p.p0 - p.p3
-    val v3 = u3 - uFoil
-    val f3 = v3.cross(l3) * (rho * gi)
+      val m3 = (p.p3 + p.p0) * 0.5
+      val l3 = p.p0 - p.p3
+      val v3 = u3 - uFoil
+      val f3 = v3.cross(l3) * (rho * gi)
 
-    val fCirc = f0 + f1 + f3
-    val r0 = m0 - xRefVec
-    val r1 = m1 - xRefVec
-    val r3 = m3 - xRefVec
-    val mCirc = r0.cross(f0) + r1.cross(f1) + r3.cross(f3)
+      val fCirc = f0 + f1 + f3
+      val r0 = m0 - xRefVec
+      val r1 = m1 - xRefVec
+      val r3 = m3 - xRefVec
+      val mCirc = r0.cross(f0) + r1.cross(f1) + r3.cross(f3)
 
-    // Exact analytical static pitch stability `dMy/dAlpha` (full main-to-aft downwash AND
-    // submerged strut-lever induced-drag slope `r_z * dDi/dAlpha` via exact `duEdge`)
-    val df0 = (v0.cross(l0) * ddGLe + (du0 - duFoil).cross(l0) * dGLe) * rho
-    val df1 = (v1.cross(l1) * dgi   + (du1 - duFoil).cross(l1) * gi)   * rho
-    val df3 = (v3.cross(l3) * dgi   + (du3 - duFoil).cross(l3) * gi)   * rho
-    val dmCircY = (r0.z * df0.x - r0.x * df0.z) +
-      (r1.z * df1.x - r1.x * df1.z) +
-      (r3.z * df3.x - r3.x * df3.z)
+      // Exact analytical static pitch stability `dMy/dAlpha` (full main-to-aft downwash AND
+      // submerged strut-lever induced-drag slope `r_z * dDi/dAlpha` via exact `duEdge`)
+      val df0 = (v0.cross(l0) * ddGLe + (du0 - duFoil).cross(l0) * dGLe) * rho
+      val df1 = (v1.cross(l1) * dgi   + (du1 - duFoil).cross(l1) * gi)   * rho
+      val df3 = (v3.cross(l3) * dgi   + (du3 - duFoil).cross(l3) * gi)   * rho
+      val dmCircY = (r0.z * df0.x - r0.x * df0.z) +
+        (r1.z * df1.x - r1.x * df1.z) +
+        (r3.z * df3.x - r3.x * df3.z)
 
-    // Panel viscous drag & pitching moment from hoisted per-strip `stripCd`
-    val sc = stripCd(panelStrip(i))
-    val qArea = qDyn * p.area
-    val dDragV = qArea * sc.x
-    val dDragVDAlpha = qArea * sc.y
-    val rCol = p.xc - xRefVec
-    val mViscY = -(rCol.z * uHat.x - rCol.x * uHat.z) * dDragV
-    val dmViscY = -(rCol.z * uHat.x - rCol.x * uHat.z) * dDragVDAlpha -
-      (rCol.z * duHat.x - rCol.x * duHat.z) * dDragV
+      // Panel viscous drag & pitching moment from hoisted per-strip `stripCd`
+      val sc = stripCd(stripI)
+      val qArea = qDyn * p.area
+      val dDragV = qArea * sc.x
+      val dDragVDAlpha = qArea * sc.y
+      val rCol = p.xc - xRefVec
+      val mViscY = -(rCol.z * uHat.x - rCol.x * uHat.z) * dDragV
+      val dmViscY = -(rCol.z * uHat.x - rCol.x * uHat.z) * dDragVDAlpha -
+        (rCol.z * duHat.x - rCol.x * duHat.z) * dDragV
 
-    val dLift = fCirc.dot(lHat)
-    val dDragI = -fCirc.dot(uHat)
-    val dSide = fCirc.dot(sHat)
-    val rootArm = 0.5 * (p.xc.y + (p.xc.y * p.xc.y + 1.0e-12).sqrt)
-    val dMRoot = if (panelSurf(i) == 0) { rootArm * dLift } else { 0.0 }
+      val dLift = fCirc.dot(lHat)
+      val dDragI = -fCirc.dot(uHat)
+      val dSide = fCirc.dot(sHat)
+      val rootArm = 0.5 * (p.xc.y + (p.xc.y * p.xc.y + 1.0e-12).sqrt)
+      val dMRoot = if (surfI == 0) { rootArm * dLift } else { 0.0 }
 
-    HwVlmMultiMetrics(dLift, dDragI, dDragV, dSide, mCirc.y + mViscY, dmCircY + dmViscY, dMRoot, 0.0, p.area)
+      HwVlmMultiMetrics(dLift, dDragI, dDragV, dSide, mCirc.y + mViscY, dmCircY + dmViscY, dMRoot, 0.0, p.area)
   }.fold(zeroM) { (a, b) =>
     HwVlmMultiMetrics(
       a.lift + b.lift,

@@ -427,6 +427,8 @@ def main():
                 {
                     "id": "hw_grad_laplace_drag_f64",
                     "tol": 1.0e-9,
+                    "max_dispatches": 204,
+                    "max_w_dyn": 13800.0,
                     # Differentiate wrt ALL physical & SDF brick inputs (eta3D, phiS3D, h, rho, grav, uFrame,
                     # wFz, wMy, pool, coarse, brickGeom, pose); exclude static discrete grid table & pcgTol.
                     "grad_active": [
@@ -439,6 +441,8 @@ def main():
                 {
                     "id": "hw_grad_steady_wave_drag_f64",
                     "tol": 1.0e-8,
+                    "max_dispatches": 2157,
+                    "max_w_dyn": 145350.0,
                     # Differentiate wrt ALL physical & SDF brick inputs (h, rho, grav, uFrame, upwind,
                     # wFz, wMy, pool, coarse, brickGeom, pose); exclude static mesh/preconditioner tables & tolerances.
                     # Test the surface-piercing hull directly (strict superset of submerged: exercises dry waterplane
@@ -554,6 +558,8 @@ def main():
                 {
                     "id": "hw_grad_steady_2dof_wave_drag_f64",
                     "tol": 1.0e-8,
+                    "max_dispatches": 2710,
+                    "max_w_dyn": 190200.0,
                     # Differentiate wrt ALL physical & SDF brick inputs (h, rho, grav, uFrame, upwind, mass,
                     # wZ, wTh, pool, coarse, brickGeom, pose) through coupled 2-DOF free sinkage+trim equilibrium!
                     "grad_active": [

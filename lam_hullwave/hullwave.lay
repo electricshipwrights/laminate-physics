@@ -681,178 +681,6 @@ def hwMgVcycle5[T: Float, N0, N1, N2, N3, N4](
 // WALL TREATMENT 1: Conservative GCL-Exact Cut-Cell Sigma-Laplace (SPD + PCG)
 // ============================================================================
 
-// Value-only zero-DRAM `View[T, N]` evaluating scalar `phi` on a two-level SDF brick with lazy `if-else`
-// clamping (eliminating eager nested `select` work in F64 while staying bit-identical to `sampleTwoLevelPhiView`).
-// TODO: consolidate back to stdlib.sdf_brick.sampleTwoLevelPhiView once PR #171 merges
-def hwSampleTwoLevelPhiView[T: Float, P, S, C, N](
-  pool:   Buf[T, P],
-  slots:  Buf[I32, S],
-  coarse: Buf[T, C],
-  pts:    View[Vec3[T], N],
-  dims:   SdfTwoLevelDims,
-  geom:   SdfTwoLevelGeom[T],
-  pose:   SdfPose[T],
-): View[T, N] = {
-  val fineDims = (dims.nx, dims.ny, dims.nz)
-  val coarseDims = (dims.cnx, dims.cny, dims.cnz)
-  val fmx = dims.nx - 1
-  val fmy = dims.ny - 1
-  val fmz = dims.nz - 1
-  val fmfX: T = fmx * 1.0
-  val fmfY: T = fmy * 1.0
-  val fmfZ: T = fmz * 1.0
-  val cmx = dims.cnx - 1
-  val cmy = dims.cny - 1
-  val cmz = dims.cnz - 1
-  val cmfX: T = cmx * 1.0
-  val cmfY: T = cmy * 1.0
-  val cmfZ: T = cmz * 1.0
-  val zeroT: T = 0.0
-  val halfT: T = 0.5
-  val threeQtrT: T = 0.75
-  val oneT: T = 1.0
-  val invFineSp = Vec3(oneT / geom.fineSpacing.x, oneT / geom.fineSpacing.y, oneT / geom.fineSpacing.z)
-  val invCoarseSp = Vec3(oneT / geom.coarseSpacing.x, oneT / geom.coarseSpacing.y, oneT / geom.coarseSpacing.z)
-  val coarseMaxBox = sdfBrickMaxBox(coarseDims, geom.coarseOrigin, geom.coarseSpacing)
-  val bSz = dims.blockSize
-  val (dimsOk, (loU, hiU)): (Bool, (Vec3[T], Vec3[T])) = sdfFineBoxBounds(fineDims, bSz)
-  val safeB = select(bSz > 0, bSz, 1)
-  val edge = select(bSz > 0, bSz + 2, 2)
-  val edge2 = edge * edge
-  val edge2x2 = 2 * edge2
-  val edge2x = 2 * edge
-  val blkStride = edge * edge2
-  val maxSlots = P / blkStride
-  val cpy = dims.cny + 2
-  val cpz = dims.cnz + 2
-  val cpz2 = 2 * cpz
-  val csx = cpy * cpz
-  val csx2 = 2 * csx
-  val rotT = pose.quat.toRotTranspose
-
-  pts.map { p =>
-    val bRaw = pose.pivot + rotT.mulVec(p - pose.cg)
-    val bPt = sdfFoldBodyPointPhi(bRaw, dims.symAxis, geom.symValue, pose.demihullOffset)
-    val uxF = (bPt.x - geom.fineOrigin.x) * invFineSp.x
-    val uyF = (bPt.y - geom.fineOrigin.y) * invFineSp.y
-    val uzF = (bPt.z - geom.fineOrigin.z) * invFineSp.z
-    val inFineBox = dimsOk
-      && uxF >= loU.x && uxF <= hiU.x
-      && uyF >= loU.y && uyF <= hiU.y
-      && uzF >= loU.z && uzF <= hiU.z
-    val (useFine, phiFine) = if (inFineBox) {
-      val uxC = if (uxF < zeroT) { zeroT } else if (uxF > fmfX) { fmfX } else { uxF }
-      val ixR = floorNonNegFast(uxC + halfT, dims.nx)
-      val ix0 = select(ixR > fmx, fmx, ixR)
-      val uyC = if (uyF < zeroT) { zeroT } else if (uyF > fmfY) { fmfY } else { uyF }
-      val iyR = floorNonNegFast(uyC + halfT, dims.ny)
-      val iy0 = select(iyR > fmy, fmy, iyR)
-      val uzC = if (uzF < zeroT) { zeroT } else if (uzF > fmfZ) { fmfZ } else { uzF }
-      val izR = floorNonNegFast(uzC + halfT, dims.nz)
-      val iz0 = select(izR > fmz, fmz, izR)
-      val bxi = ix0 / safeB
-      val byi = iy0 / safeB
-      val bzi = iz0 / safeB
-      val slotIdx = (bxi * dims.bdy + byi) * dims.bdz + bzi
-      val rs = if (slotIdx >= 0 && slotIdx < S) { slots(slotIdx) } else { -1 }
-      if (rs >= 0 && rs < maxSlots) {
-        val lx = ix0 - bxi * bSz
-        val ly = iy0 - byi * bSz
-        val lz = iz0 - bzi * bSz
-        val b0 = rs * blkStride + (lx * edge + ly) * edge + lz
-        val b1 = b0 + edge2
-        val b2 = b0 + edge2x2
-        val sxF = uxC - ix0
-        val axF = halfT - sxF
-        val bxF = halfT + sxF
-        val wx0 = halfT * (axF * axF)
-        val wx1 = threeQtrT - sxF * sxF
-        val wx2 = halfT * (bxF * bxF)
-        val syF = uyC - iy0
-        val ayF = halfT - syF
-        val byF = halfT + syF
-        val wy0 = halfT * (ayF * ayF)
-        val wy1 = threeQtrT - syF * syF
-        val wy2 = halfT * (byF * byF)
-        val szF = uzC - iz0
-        val azF = halfT - szF
-        val bzF = halfT + szF
-        val wz0 = halfT * (azF * azF)
-        val wz1 = threeQtrT - szF * szF
-        val wz2 = halfT * (bzF * bzF)
-        val s0 = wy0 * (wz0 * pool(b0) + wz1 * pool(b0 + 1) + wz2 * pool(b0 + 2))
-          + wy1 * (wz0 * pool(b0 + edge) + wz1 * pool(b0 + edge + 1) + wz2 * pool(b0 + edge + 2))
-          + wy2 * (wz0 * pool(b0 + edge2x) + wz1 * pool(b0 + edge2x + 1) + wz2 * pool(b0 + edge2x + 2))
-        val s1 = wy0 * (wz0 * pool(b1) + wz1 * pool(b1 + 1) + wz2 * pool(b1 + 2))
-          + wy1 * (wz0 * pool(b1 + edge) + wz1 * pool(b1 + edge + 1) + wz2 * pool(b1 + edge + 2))
-          + wy2 * (wz0 * pool(b1 + edge2x) + wz1 * pool(b1 + edge2x + 1) + wz2 * pool(b1 + edge2x + 2))
-        val s2 = wy0 * (wz0 * pool(b2) + wz1 * pool(b2 + 1) + wz2 * pool(b2 + 2))
-          + wy1 * (wz0 * pool(b2 + edge) + wz1 * pool(b2 + edge + 1) + wz2 * pool(b2 + edge + 2))
-          + wy2 * (wz0 * pool(b2 + edge2x) + wz1 * pool(b2 + edge2x + 1) + wz2 * pool(b2 + edge2x + 2))
-        (true, wx0 * s0 + wx1 * s1 + wx2 * s2)
-      } else {
-        (false, zeroT)
-      }
-    } else {
-      (false, zeroT)
-    }
-    if (useFine) {
-      phiFine
-    } else {
-      val ux = (bPt.x - geom.coarseOrigin.x) * invCoarseSp.x
-      val uxC = if (ux < zeroT) { zeroT } else if (ux > cmfX) { cmfX } else { ux }
-      val ixR = floorNonNegFast(uxC + halfT, dims.cnx)
-      val cix = select(ixR > cmx, cmx, ixR)
-      val sx = uxC - cix
-      val ax = halfT - sx
-      val bx = halfT + sx
-      val cwx0 = halfT * (ax * ax)
-      val cwx1 = threeQtrT - sx * sx
-      val cwx2 = halfT * (bx * bx)
-
-      val uy = (bPt.y - geom.coarseOrigin.y) * invCoarseSp.y
-      val uyC = if (uy < zeroT) { zeroT } else if (uy > cmfY) { cmfY } else { uy }
-      val iyR = floorNonNegFast(uyC + halfT, dims.cny)
-      val ciy = select(iyR > cmy, cmy, iyR)
-      val sy = uyC - ciy
-      val ay = halfT - sy
-      val by = halfT + sy
-      val cwy0 = halfT * (ay * ay)
-      val cwy1 = threeQtrT - sy * sy
-      val cwy2 = halfT * (by * by)
-
-      val uz = (bPt.z - geom.coarseOrigin.z) * invCoarseSp.z
-      val uzC = if (uz < zeroT) { zeroT } else if (uz > cmfZ) { cmfZ } else { uz }
-      val izR = floorNonNegFast(uzC + halfT, dims.cnz)
-      val ciz = select(izR > cmz, cmz, izR)
-      val sz = uzC - ciz
-      val az = halfT - sz
-      val bz = halfT + sz
-      val cwz0 = halfT * (az * az)
-      val cwz1 = threeQtrT - sz * sz
-      val cwz2 = halfT * (bz * bz)
-
-      val c0 = cix * csx + ciy * cpz + ciz
-      val c1 = c0 + csx
-      val c2 = c0 + csx2
-      val s0 = cwy0 * (cwz0 * coarse(c0) + cwz1 * coarse(c0 + 1) + cwz2 * coarse(c0 + 2))
-        + cwy1 * (cwz0 * coarse(c0 + cpz) + cwz1 * coarse(c0 + cpz + 1) + cwz2 * coarse(c0 + cpz + 2))
-        + cwy2 * (cwz0 * coarse(c0 + cpz2) + cwz1 * coarse(c0 + cpz2 + 1) + cwz2 * coarse(c0 + cpz2 + 2))
-      val s1 = cwy0 * (cwz0 * coarse(c1) + cwz1 * coarse(c1 + 1) + cwz2 * coarse(c1 + 2))
-        + cwy1 * (cwz0 * coarse(c1 + cpz) + cwz1 * coarse(c1 + cpz + 1) + cwz2 * coarse(c1 + cpz + 2))
-        + cwy2 * (cwz0 * coarse(c1 + cpz2) + cwz1 * coarse(c1 + cpz2 + 1) + cwz2 * coarse(c1 + cpz2 + 2))
-      val s2 = cwy0 * (cwz0 * coarse(c2) + cwz1 * coarse(c2 + 1) + cwz2 * coarse(c2 + 2))
-        + cwy1 * (cwz0 * coarse(c2 + cpz) + cwz1 * coarse(c2 + cpz + 1) + cwz2 * coarse(c2 + cpz + 2))
-        + cwy2 * (cwz0 * coarse(c2 + cpz2) + cwz1 * coarse(c2 + cpz2 + 1) + cwz2 * coarse(c2 + cpz2 + 2))
-      val ex = if (bPt.x < geom.coarseOrigin.x) { bPt.x - geom.coarseOrigin.x } else if (bPt.x > coarseMaxBox.x) { bPt.x - coarseMaxBox.x } else { zeroT }
-      val ey = if (bPt.y < geom.coarseOrigin.y) { bPt.y - geom.coarseOrigin.y } else if (bPt.y > coarseMaxBox.y) { bPt.y - coarseMaxBox.y } else { zeroT }
-      val ez = if (bPt.z < geom.coarseOrigin.z) { bPt.z - geom.coarseOrigin.z } else if (bPt.z > coarseMaxBox.z) { bPt.z - coarseMaxBox.z } else { zeroT }
-      val ext2 = ex * ex + ey * ey + ez * ez
-      cwx0 * s0 + cwx1 * s1 + cwx2 * s2 + (if (ext2 > zeroT) { ext2.sqrt } else { zeroT })
-    }
-  }
-}
-
 // Single-pass zero-DRAM View performing thin-bow-guarded sideways step + 2 Newton steps + unit normal
 // ONLY on elements where `tag == targetTag` (skipping ~95-98% of grid nodes with 0 brick reads),
 // using inline 3x3x3 contraction (no Arr(27)) and skipping the redundant step-1 sample when sideways step is inactive.
@@ -1047,7 +875,7 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
     val zPos = if (keepGrid >= 0) { -h + (sig(iz) + oneT) * d2 } else { zeroT }
     Vec3(x(ix), y(iy), zPos)
   }
-  val phiSdf = hwSampleTwoLevelPhiView(pool, slots, coarse, ptsView, brickDims, brickGeom, pose).toBuf
+  val phiSdf = sampleTwoLevelPhiView(pool, slots, coarse, ptsView, brickDims, brickGeom, pose).toBuf
 
   // Pass 2: Fused single-dispatch 2x2 sub-quad face aperture evaluator for all 3 minus faces
   // (plus domain-max boundary faces only on ix+1==nx, iy+1==ny, iz+1==nz).
@@ -1668,7 +1496,7 @@ def hwGhostClassifyProjectCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
     Vec3(x(ix), y(iy), zPos)
   }
 
-  val phiSdf = hwSampleTwoLevelPhiView(pool, slots, coarse, ptsView, brickDims, brickGeom, pose).toBuf
+  val phiSdf = sampleTwoLevelPhiView(pool, slots, coarse, ptsView, brickDims, brickGeom, pose).toBuf
 
   // Classify nodes with 0 neighbor reads on ~95% outside/fluid cells; only interior (`phi <= 0`)
   // nodes scan their 3x3x3 neighborhood with early exit to identify GHOST (`c == 3`) vs INACTIVE (`c == 0`).

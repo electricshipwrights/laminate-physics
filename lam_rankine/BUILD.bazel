@@ -19,6 +19,7 @@ lam_corpus(
         "//stdlib:vec",
     ],
     has_grad = True,
+    lamp_metallib = "off",
 )
 
 # Prebuilt C99 f64 kernel runners for M2 Rankine regression suite

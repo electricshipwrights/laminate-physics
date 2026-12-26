@@ -124,7 +124,7 @@ def propWrapPoint(
   rake: F64,
 ): Vec3[F64] = {
   val twoPi = 6.2831853071795864769
-  val beta = atan2Of(pVal, twoPi * r)
+  val beta = pVal.atan2(twoPi * r)
   val sinB = beta.sin
   val cosB = beta.cos
   val yCam = fMax * propCamberPsi(s)
@@ -145,7 +145,7 @@ def propWrapChordTangent(
   skew: F64,
 ): Vec3[F64] = {
   val twoPi = 6.2831853071795864769
-  val beta = atan2Of(pVal, twoPi * r)
+  val beta = pVal.atan2(twoPi * r)
   val sinB = beta.sin
   val cosB = beta.cos
   val yCam = fMax * (4.0 * s * (1.0 - s))
@@ -175,8 +175,8 @@ def propSegVel(
   val d2 = x - b
   val s1 = d1.normSq
   val s2 = d2.normSq
-  val invR1 = 1.0 / (s1 + 1.0e-24).sqrt
-  val invR2 = 1.0 / (s2 + 1.0e-24).sqrt
+  val invR1 = (s1 + 1.0e-24).rsqrt
+  val invR2 = (s2 + 1.0e-24).rsqrt
   val cr = d1.cross(d2)
   val crSq = cr.normSq
   val epsR0 = coreEps * r0Sq
@@ -189,6 +189,7 @@ def propSegVel(
 // Bound panel vortex ring velocity at `x` with circulation `gamma`.
 // Omits trailing edge `p2 -> p3` when `isTe != 0` because the attached steady wake `k = 0`
 // leading edge `p3 -> p2` cancels it algebraically with zero lag.
+@grad(remat)
 def propBoundRingVel(
   x:       Vec3[F64],
   p:       PropPanel,
@@ -208,6 +209,7 @@ def propBoundRingVel(
 // Helical wake step velocity at `x` from trailing edge `(te2, te3)` of one radial strip
 // at wake step `wr` with circulation `gamma`: two helical trailing filaments (`wp1 -> wp2`,
 // `wp3 -> wp0`) plus the far-downstream closing segment (`wp2 -> wp3`) when `wr.closeFlag > 0.5`.
+@grad(remat)
 def propWakeStepVel(
   x:       Vec3[F64],
   te2:     Vec3[F64],
@@ -324,7 +326,7 @@ kernel def prop_vlm_eval_f64[NS, NR, NB, NB2, NBR, NB3, NZ, NW, NZB, NRW](
     val tC = propWrapChordTangent(rMid, sCol, pMid, cMid, fMid, skMid)
     val tR = propWrapPoint(r1, sCol, p1D, c1, f1, sk1, rk1) - propWrapPoint(r0, sCol, p0D, c0, f0, sk0, rk0)
     val nRaw = (Vec3(0.0, 0.0, 0.0) - tR).cross(tC)
-    val nUnit = nRaw * (1.0 / (nRaw.normSq + 1.0e-24).sqrt)
+    val nUnit = nRaw * (nRaw.normSq + 1.0e-24).rsqrt
 
     PropPanel(vp0, vp1, vp2, vp3, xc, nUnit, area, rMid, cMid, tMid, pm.upIdx, pm.isTe, ir)
   }.toBuf
@@ -347,8 +349,8 @@ kernel def prop_vlm_eval_f64[NS, NR, NB, NB2, NBR, NB3, NZ, NW, NZB, NRW](
   }
 
   // Stage 4: Fold bound + wake AIC into single `NB x NB` linear system and solve via `Solver.luSolve`.
-  val aMat = (0 until NB).tabulate2d(0 until NB) { (i, j) =>
-    val pj = panels(j)
+  val aMat = (0 until NB).tabulate2d(View.zip(0 until NB, panels)) { (i, jp) =>
+    val (j, pj) = jp
     val ab = aBoundFlat(i * nB + j)
     if (pj.isTe != 0) {
       ab + aWakeFlat(i * nR + pj.ir)
@@ -391,9 +393,7 @@ kernel def prop_vlm_eval_f64[NS, NR, NB, NB2, NBR, NB3, NZ, NW, NZB, NRW](
   }
 
   // Stage 6: Kutta-Joukowski inviscid thrust & torque on blade 0 (scaled by Z).
-  val (tInvB0, (qInvB0, areaB0)) = (0 until NB).map { i =>
-    val p = panels(i)
-    val gi = gamma(i)
+  val (tInvB0, (qInvB0, areaB0)) = View.map(0 until NB, panels, gamma) { (i, p, gi) =>
     val gUp = if (p.upIdx >= 0) { gamma(p.upIdx) } else { 0.0 }
     val dGLe = gi - gUp
     val e0 = i * 3
@@ -438,8 +438,7 @@ kernel def prop_vlm_eval_f64[NS, NR, NB, NB2, NBR, NB3, NZ, NW, NZB, NRW](
   val uA = 0.5 * vA * ((1.0 + cTh).sqrt - 1.0)
   val vxLoc = vA + 0.5 * uA
 
-  val (dTViscB0, dQViscB0) = (0 until NB).map { i =>
-    val p = panels(i)
+  val (dTViscB0, dQViscB0) = panels.view.map { p =>
     val ir = p.ir
     val vtLoc = omegaMag * p.rMid
     val vRel = (vxLoc * vxLoc + vtLoc * vtLoc).sqrt
@@ -447,7 +446,7 @@ kernel def prop_vlm_eval_f64[NS, NR, NB, NB2, NBR, NB3, NZ, NW, NZB, NRW](
     val tc = p.tMid / cSafe
     val tc2 = tc * tc
     val reR = (vRel * cSafe * 1.0e6 / nuCst.max(1.0e-3)).max(5.0e4)
-    val log10Re = reR.lnPos * 0.4342944819032518
+    val log10Re = reR.ln * 0.4342944819032518
     val denomCf = log10Re - 2.0
     val cf = 0.075 / (denomCf * denomCf)
     val cd0 = 2.0 * cf * (1.0 + 2.0 * tc + 60.0 * tc2 * tc2)
@@ -480,8 +479,7 @@ kernel def prop_vlm_eval_f64[NS, NR, NB, NB2, NBR, NB3, NZ, NW, NZB, NRW](
   // Stage 8: Smooth sectional lift-coefficient cavitation/stall excess penalty across radial strips.
   // Total strip circulation magnitude equals `|gamma(tePanelIdx(ir))|` (negative for forward thrust
   // under inward `p0 -> p1` LE winding); smooth `sqrt(4*gTe^2 + 1e-12)` bounds both suction & pressure sides.
-  val clPen = (0 until NR).map { ir =>
-    val teIdx = tePanelIdx(ir)
+  val clPen = View.map(0 until NR, tePanelIdx) { (ir, teIdx) =>
     val gTe = gamma(teIdx)
     val r0 = rNodes(ir)
     val r1 = rNodes(ir + 1)

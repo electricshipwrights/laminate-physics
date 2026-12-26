@@ -590,14 +590,39 @@ def main():
     )
 
     # Assemble problems_vlm.json for all 18 kernels (F32 + F64 pairs)
+    # Conservative (~1.15x headroom) dynamic dispatch & W_dyn regression budgets
+    perf_budgets = {
+        "hw_vlm_transform_f32": (2, 160.0),
+        "hw_vlm_transform_f64": (2, 958.0),
+        "hw_vlm_solve_gamma_f32": (13, 25387.0),
+        "hw_vlm_solve_gamma_f64": (10, 25387.0),
+        "hw_vlm_modal_added_mass_f32": (15, 2074.0),
+        "hw_vlm_modal_added_mass_f64": (13, 2074.0),
+        "hw_vlm_forces_f32": (20, 53191.0),
+        "hw_vlm_forces_f64": (18, 53191.0),
+        "hw_vlm_eval_fs_f32": (15, 3146.0),
+        "hw_vlm_eval_fs_f64": (15, 17815.0),
+        "hw_vlm_eval_points_f32": (10, 3443.0),
+        "hw_vlm_eval_points_f64": (10, 19886.0),
+        "hw_vlm_cutcell_rhs_f32": (14, 330.0),
+        "hw_vlm_cutcell_rhs_f64": (14, 1496.0),
+        "hw_vlm_interp_grid_vel_f32": (2, 418.0),
+        "hw_vlm_interp_grid_vel_f64": (2, 1253.0),
+        "hw_vlm_wake_step_f32": (2, 28.0),
+        "hw_vlm_wake_step_f64": (2, 85.0),
+    }
     problems = []
 
     def add_pair_multi(base_id, build_tests, tol_f32, budget_f32):
         for as_f32 in (True, False):
             suf = "f32" if as_f32 else "f64"
+            pid = f"{base_id}_{suf}"
+            max_disp, max_wdyn = perf_budgets[pid]
             tests_list = [{"in": inp, "out": out} for (inp, out) in build_tests(as_f32)]
             entry = {
-                "id": f"{base_id}_{suf}",
+                "id": pid,
+                "max_dispatches": max_disp,
+                "max_w_dyn": max_wdyn,
                 "tests": tests_list,
             }
             if as_f32:
