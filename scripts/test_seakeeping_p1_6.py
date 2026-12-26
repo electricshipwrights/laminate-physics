@@ -44,6 +44,7 @@ from lam_sim import check_tank_size, check_volume_drift, check_wall_clearance, c
 import validate_seakeeping_6dof as v6
 
 SK_CORPUS = os.path.join(ROOT, "lam_seakeeping", "seakeeping.lay")
+SK_FSI_CORPUS = os.path.join(ROOT, "lam_seakeeping", "seakeeping_fsi_grad.lay")
 GRAV = 9.81
 RHO_W = 1000.0
 RHO_A = 1.2
@@ -651,7 +652,7 @@ def test_6dof_wall_hits(lam_bin, work_dir):
     dirs = {}
     for entry in ("sk_evolve_two_level_6dof_f64", "sk_step_two_level_6dof_f64"):
         dirs[entry] = os.path.join(work_dir, entry)
-        compile_kernel(lam_bin, SK_CORPUS, entry, dirs[entry], dims="", io_dtype="f64", allow_cli_dims=True, build_metal=False)
+        compile_kernel(lam_bin, SK_FSI_CORPUS, entry, dirs[entry], dims="", io_dtype="f64", allow_cli_dims=True, build_metal=False)
     step_lib = v6.build_step_shared_lib(dirs["sk_step_two_level_6dof_f64"])
     hull = v6.build_wigley_brick()  # half beam 0.3 m, draft 0.1875 m
 

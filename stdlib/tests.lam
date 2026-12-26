@@ -143,8 +143,20 @@ def evalStd20Spalding(in20) = {
   ((utNut, ypUp), uPlusInv)
 }
 
-def evalStd22RollDamping(in22) = {
-  val (((rho, nu), (omega, pRoll)), (((lpp, beam), (draft, sWet)), (((cb, cm), (og, sigma)), dx))) = in22
+def evalStd22KwSst(in22) = {
+  val ((kwIn, (yWall, nuMol)), ((gradU, (gradAlphaSq, gradKDotGradW)), (((lapK, lapW), (advK, advW)), ((uTauWall, nuTWall), ((hasWall, dx), (dt, (nuCap, (lam2, fsDamp)))))))) = in22
+  val f12 = sstBlendingF1F2(kwIn.re, kwIn.im, yWall, nuMol, gradKDotGradW)
+  val (kwNew, nuTNew) = sstStepCell(
+    kwIn.re, kwIn.im, yWall, gradU, gradAlphaSq,
+    lapK, lapW, advK, advW, gradKDotGradW,
+    nuMol, uTauWall, nuTWall, hasWall,
+    dx, dt, nuCap, lam2, fsDamp,
+  )
+  (f12, (kwNew, nuTNew))
+}
+
+def evalStd23RollDamping(in23) = {
+  val (((rho, nu), (omega, pRoll)), (((lpp, beam), (draft, sWet)), (((cb, cm), (og, sigma)), dx))) = in23
   val rF = katoRollRadius(beam, draft, cb, og)
   val bF = katoFrictionCoeff(rho, sWet, rF, nu, omega)
   val crSec = ikedaSectionCr(beam, draft, sigma, og)
@@ -156,8 +168,8 @@ def evalStd22RollDamping(in22) = {
   (((rF, bF), (crSec, bE2Sec)), ((crKaw, bE2Kaw), (mSec, mKaw)))
 }
 
-def evalStd23RollDampingBkSpeed(in23) = {
-  val (((rho, uFwd), (omega, phiRef)), (((lpp, beam), (draft, cm)), (((og, sigma), (bBk, lBk)), (bF0, bE20)))) = in23
+def evalStd24RollDampingBkSpeed(in24) = {
+  val (((rho, uFwd), (omega, phiRef)), (((lpp, beam), (draft, cm)), (((og, sigma), (bBk, lBk)), (bF0, bE20)))) = in24
   val fFric = katoFrictionSpeedFactor(uFwd, omega, lpp)
   val fEddy = ikedaEddySpeedFactor(uFwd, omega, lpp)
   val bL = ikedaHullLiftCoeff(rho, uFwd, lpp, beam, draft, cm, og)

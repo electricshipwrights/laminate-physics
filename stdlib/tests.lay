@@ -281,18 +281,30 @@ kernel def std21_cutcell_mg_sized[N, N1, N2, N3, N4](
   cutMgSolvePeriodic5S(active, (betaX, betaY, betaZ), diagExtra, b0, p0, dims, s1, s2, s3, s4)
 }
 
+// `@grad` Menter (2003) k-omega SST closure: F1/F2 blending, Bradshaw limiter, automatic wall blending,
+// Larsen & Fuhrman (2018) irrotational wave-stability limiter, and positivity-preserving cell step.
+@grad
+kernel def std22_kw_sst(
+  in22: (
+    (Complex[F64], (F64, F64)),
+    ((Mat3[Vec3[F64]], (F64, F64)), (((F64, F64), (F64, F64)), ((F64, F64), ((F64, F64), (F64, (F64, (F64, F64))))))),
+  ),
+): (Complex[F64], (Complex[F64], F64)) = {
+  evalStd22KwSst(in22)
+}
+
 // `@grad` zero-speed bare-hull Kato skin-friction + Ikeda (1977) sectional eddy + Kawahara (2009) whole-hull roll damping.
 @grad
-kernel def std22_roll_damping(
-  in22: (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), F64))),
+kernel def std23_roll_damping(
+  in23: (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), F64))),
 ): (((F64, F64), (F64, F64)), ((F64, F64), (F64, F64))) = {
-  evalStd22RollDamping(in22)
+  evalStd23RollDamping(in23)
 }
 
 // `@grad` Ikeda bilge-keel (B_BKN0, B_BKH0, B_BKL) and forward-speed (B_F(U), B_E(U), B_L(U)) roll damping.
 @grad
-kernel def std23_roll_damping_bk_speed(
-  in23: (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), (F64, F64)))),
+kernel def std24_roll_damping_bk_speed(
+  in24: (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), (F64, F64)))),
 ): (((F64, F64), (F64, F64)), ((F64, F64), (F64, F64))) = {
-  evalStd23RollDampingBkSpeed(in23)
+  evalStd24RollDampingBkSpeed(in24)
 }

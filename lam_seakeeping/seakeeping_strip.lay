@@ -1,0 +1,775 @@
+// Pure-`.lay` Generalized 6-DOF Salvesen-Tuck-Faltinsen (STF) Strip-Theory Seakeeping,
+// Gerritsma-Beukelman / Maruo Added Resistance, JONSWAP Directional Spectrum & Ochi Slamming
+// (`.lamp` / Metal GPU / C99 / Swift 6 / `@grad`).
+//
+// Operates on arbitrary hull cross-section station tables `StripStation[NS]` (analytic Wigley I-IV,
+// ITTC S-175 / KCS offset tables, or sections sliced directly from `lam_hydro/hull_cad.lay`),
+// vectorizing across arbitrary `(frequency, heading)` query tables `StripWaveQuery[NF]` via
+// tiled `reduce2d` passes with full reverse-mode `@grad` differentiation.
+//
+// Kernels:
+//   1. `@grad strip_hydrostatics_f64[NS]`       : Station-table integration for displacement, LCB,
+//                                                 zB, waterplane area, LCF, hydrostatic stiffness
+//                                                 (C33, C35, C55, C44), and mass moments of inertia.
+//   2. `@grad strip_rao_6dof_f64[NS, NF]`       : Full 6-DOF directional STF strip-theory RAOs
+//                                                 (surge, sway, heave, roll with Ikeda bilge/chine
+//                                                 damping, pitch, yaw), Gerritsma-Beukelman / Maruo
+//                                                 added resistance & lateral drift, and relative bow
+//                                                 motion/velocity RAOs for slamming.
+//   3. `strip_jonswap_grid_f64[NF]`             : Exact finite-depth Airy dispersion (16-step Newton),
+//                                                 normalized JONSWAP spectral density S(omega), and
+//                                                 Longuet-Higgins cos^(2s)(theta/2) spreading weights.
+//   4. `@grad strip_spectral_response_f64[NF]`  : Irregular-sea 6-DOF RMS motions, bow acceleration,
+//                                                 mean added resistance in waves, and Ochi (1964)
+//                                                 bow emergence & slamming probability.
+package seakeeping.strip
+
+import stdlib.core.*
+
+// Complex 64-bit floating-point number for frequency-domain hydrodynamics.
+case class C64(re: F64, im: F64) {
+  def +(o: C64): C64 = C64(re + o.re, im + o.im)
+  def -(o: C64): C64 = C64(re - o.re, im - o.im)
+  def *(o: C64): C64 = C64(re * o.re - im * o.im, re * o.im + im * o.re)
+  def scale(s: F64): C64 = C64(re * s, im * s)
+  def normSq: F64 = re * re + im * im
+  def magSafe: F64 = (re * re + im * im + 1.0e-24).sqrt
+  def /(o: C64): C64 = {
+    val d = (o.re * o.re + o.im * o.im).max(1.0e-24)
+    C64((re * o.re + im * o.im) / d, (im * o.re - re * o.im) / d)
+  }
+}
+
+// Single hull cross-section strip (x < 0 forward toward bow, x > 0 aft toward stern, z < 0 below WL).
+case class StripStation(
+  x:     F64, // Longitudinal coordinate relative to midship / CG (m)
+  dx:    F64, // Strip integration weight / spacing (m)
+  b:     F64, // Waterline half-beam at station (m, >= 0)
+  draft: F64, // Local sectional draft (m, > 0)
+  area:  F64, // Full (port + starboard) submerged cross-sectional area (m^2)
+  zB:    F64, // Sectional vertical center of buoyancy relative to WL (m, <= 0)
+)
+
+// Vessel particulars and viscous/slamming parameters.
+case class StripVesselParams(
+  rho:         F64, // Water density (kg/m^3, e.g. 1000.0 or 1025.0)
+  g:           F64, // Gravity (m/s^2, e.g. 9.81)
+  lengthL:     F64, // Hull length Lpp (m)
+  beamB:       F64, // Maximum beam B (m)
+  draftT:      F64, // Design draft T (m)
+  kg:          F64, // Vertical CG above keel (m); z_G = kg - draftT
+  kxx:         F64, // Roll radius of gyration (m)
+  kyy:         F64, // Pitch radius of gyration (m)
+  kzz:         F64, // Yaw radius of gyration (m)
+  chineFactor: F64, // 0.0 = round bilge, 0.75 = hard chine (Ikeda vortex roll damping)
+  xBow:        F64, // Slamming reference longitudinal station (m, typically -0.4*L or -0.5*L)
+  zBowDraft:   F64, // Local bow draft at xBow (m)
+  vSlamCrit:   F64, // Ochi critical slamming threshold velocity (m/s, ~0.093*sqrt(g*L))
+  uRefDamp:    F64, // Reference speed for forward-speed roll lift damping (m/s, > 0)
+)
+
+// Integrated hydrostatics & rigid-body inertia from station table.
+case class StripHydro(
+  vol:  F64, // Displaced volume (m^3)
+  mass: F64, // Vessel mass rho * vol (kg)
+  xB:   F64, // Longitudinal center of buoyancy (m)
+  zB:   F64, // Vertical center of buoyancy relative to WL (m)
+  aWp:  F64, // Waterplane area (m^2)
+  xF:   F64, // Longitudinal center of flotation (m)
+  c33:  F64, // Heave hydrostatic stiffness (N/m)
+  c35:  F64, // Heave-pitch cross hydrostatic stiffness (N/rad)
+  c55:  F64, // Pitch hydrostatic stiffness (N*m/rad)
+  c44:  F64, // Roll hydrostatic stiffness rho*g*vol*GM_T (N*m/rad)
+  i44:  F64, // Roll moment of inertia (kg*m^2)
+  i55:  F64, // Pitch moment of inertia (kg*m^2)
+  i66:  F64, // Yaw moment of inertia (kg*m^2)
+)
+
+// One regular-wave (frequency, heading, speed, depth) evaluation condition.
+case class StripWaveQuery(
+  omega0:    F64, // Wave circular frequency (rad/s)
+  k:         F64, // Wavenumber (rad/m)
+  betaRad:   F64, // Encounter heading (rad: pi = head, 3*pi/4 = bow-quarter, pi/2 = beam, 0 = following)
+  u0:        F64, // Forward speed (m/s)
+  depthH:    F64, // Water depth (m)
+  omegaMoor: F64, // Soft horizontal mooring natural frequency (rad/s; 0.0 = unrestrained)
+)
+
+// Full 6-DOF RAO, phase, added resistance & slamming kinematics at one wave condition.
+case class StripRaoHit(
+  omegaE:        F64, // Encounter frequency (rad/s)
+  surgeRao:      F64, // |xi_1| / A
+  swayRao:       F64, // |xi_2| / A
+  heaveRao:      F64, // |xi_3| / A
+  rollRao:       F64, // |xi_4| / (k * A)
+  pitchRao:      F64, // |xi_5| / (k * A)
+  yawRao:        F64, // |xi_6| / (k * A)
+  heavePhaseRad: F64, // arg(xi_3) (rad)
+  pitchPhaseRad: F64, // arg(xi_5) (rad)
+  rollPhaseRad:  F64, // arg(xi_4) (rad)
+  rawPerA2:      F64, // Total radiated-energy drift force per A^2 (N/m^2)
+  sigmaAwX:      F64, // Non-dimensional added resistance R_aw_x / (rho*g*B^2/L)
+  sigmaAwY:      F64, // Non-dimensional lateral wave drift R_aw_y / (rho*g*B^2/L)
+  zRelBowRao:    F64, // |z_rel(xBow)| / A (relative vertical bow motion RAO)
+  vRelBowRao:    F64, // |v_rel(xBow)| / A (relative vertical bow velocity RAO, 1/s)
+  zBowRao:       F64, // |z_3 - xBow * theta_5| / A (absolute vertical bow motion RAO; avoids polar @grad singularity)
+)
+
+// JONSWAP + Longuet-Higgins directional spectrum parameters.
+case class StripSpecParams(
+  hs:          F64, // Significant wave height H_s (m)
+  tp:          F64, // Peak wave period T_p (s)
+  gamma:       F64, // Peak enhancement factor (e.g. 3.3; 1.0 = Pierson-Moskowitz)
+  betaMeanRad: F64, // Mean wave encounter heading (rad)
+  spreadS:     F64, // Longuet-Higgins cos^(2s)(theta/2) exponent (<= 0.0 => long-crested)
+  u0:          F64, // Vessel forward speed (m/s)
+  depthH:      F64, // Water depth (m)
+  g:           F64, // Gravity (m/s^2)
+)
+
+// Discretized spectral wave bin ready for `strip_rao_6dof_f64` & `strip_spectral_response_f64`.
+case class StripSpecBin(
+  omega0:  F64,
+  k:       F64,
+  betaRad: F64,
+  omegaE:  F64,
+  sDens:   F64, // Normalized directional spectral density S(omega, beta)
+  weightE: F64, // Discrete variance weight S * dOmega * dBeta (sum = Hs^2 / 16)
+)
+
+// Irregular-sea significant motion statistics, mean added resistance, and Ochi slamming.
+case class StripSpectralResp(
+  rmsSurge:     F64, // Surge RMS (m)
+  rmsSway:      F64, // Sway RMS (m)
+  rmsHeave:     F64, // Heave RMS (m)
+  rmsRollDeg:   F64, // Roll RMS (deg)
+  rmsPitchDeg:  F64, // Pitch RMS (deg)
+  rmsYawDeg:    F64, // Yaw RMS (deg)
+  rmsBowAccelG: F64, // Vertical bow acceleration RMS at xBow (in g's)
+  rawMeanN:     F64, // Mean added resistance in irregular seas (N)
+  m0RelBow:     F64, // Variance of relative bow vertical motion (m^2)
+  m2RelBow:     F64, // Variance of relative bow vertical velocity (m^2/s^2)
+  pBowEmerge:   F64, // Ochi bow emergence probability exp(-T_bow^2 / (2*m0))
+  pSlam:        F64, // Ochi slamming probability exp(-T_bow^2/(2*m0) - v_crit^2/(2*m2))
+)
+
+// Internal reduction accumulators for `strip_rao_6dof_f64` (keeps GPU tile shared memory compact).
+case class StripHydroAgg(
+  vol:  F64,
+  mx:   F64,
+  mz:   F64,
+  aWp:  F64,
+  wpx:  F64,
+  wpx2: F64,
+  bmT:  F64,
+) {
+  def +(o: StripHydroAgg): StripHydroAgg =
+    StripHydroAgg(vol + o.vol, mx + o.mx, mz + o.mz, aWp + o.aWp, wpx + o.wpx, wpx2 + o.wpx2, bmT + o.bmT)
+}
+
+case class StripSymAgg(
+  a33:   F64, b33:   F64, c33:   F64,
+  a35_0: F64, b35_0: F64, c35:   F64,
+  a55_0: F64, b55_0: F64, c55_0: F64,
+  f1r:   F64, f1i:   F64,
+  f3r:   F64, f3i:   F64,
+  f5r:   F64, f5i:   F64,
+) {
+  def +(o: StripSymAgg): StripSymAgg = StripSymAgg(
+    a33 + o.a33, b33 + o.b33, c33 + o.c33,
+    a35_0 + o.a35_0, b35_0 + o.b35_0, c35 + o.c35,
+    a55_0 + o.a55_0, b55_0 + o.b55_0, c55_0 + o.c55_0,
+    f1r + o.f1r, f1i + o.f1i,
+    f3r + o.f3r, f3i + o.f3i,
+    f5r + o.f5r, f5i + o.f5i,
+  )
+}
+
+case class StripAntiAgg(
+  a22:   F64, b22:   F64,
+  a26_0: F64, b26_0: F64,
+  a66_0: F64, b66_0: F64,
+  f2r:   F64, f2i:   F64,
+  f4r:   F64, f4i:   F64,
+  f6r:   F64, f6i:   F64,
+) {
+  def +(o: StripAntiAgg): StripAntiAgg = StripAntiAgg(
+    a22 + o.a22, b22 + o.b22,
+    a26_0 + o.a26_0, b26_0 + o.b26_0,
+    a66_0 + o.a66_0, b66_0 + o.b66_0,
+    f2r + o.f2r, f2i + o.f2i,
+    f4r + o.f4r, f4i + o.f4i,
+    f6r + o.f6r, f6i + o.f6i,
+  )
+}
+
+case class StripSolved6(
+  x1r:  F64, x1i:  F64,
+  y2r:  F64, y2i:  F64,
+  z3r:  F64, z3i:  F64,
+  p4r:  F64, p4i:  F64,
+  t5r:  F64, t5i:  F64,
+  ps6r: F64, ps6i: F64,
+  ome:  F64,
+)
+
+case class StripDriftAgg(rawVert: F64, rawLat: F64) {
+  def +(o: StripDriftAgg): StripDriftAgg = StripDriftAgg(rawVert + o.rawVert, rawLat + o.rawLat)
+}
+
+case class StripSpecAgg(
+  m0Surge: F64, m0Sway: F64, m0Heave: F64,
+  m0Roll:  F64, m0Pitch: F64, m0Yaw: F64,
+  m4BowZ:  F64, rawMean: F64,
+  m0Rel:   F64, m2Rel:   F64,
+) {
+  def +(o: StripSpecAgg): StripSpecAgg = StripSpecAgg(
+    m0Surge + o.m0Surge, m0Sway + o.m0Sway, m0Heave + o.m0Heave,
+    m0Roll + o.m0Roll, m0Pitch + o.m0Pitch, m0Yaw + o.m0Yaw,
+    m4BowZ + o.m4BowZ, rawMean + o.rawMean,
+    m0Rel + o.m0Rel, m2Rel + o.m2Rel,
+  )
+}
+
+// ============================================================================
+// Pure Helper Functions (Overflow-Free Dispersion, Lewis Mapping, Sinc)
+// ============================================================================
+
+// Overflow-free `cosh(k * max(h - d, 0)) / cosh(k * h) = (exp(-kd) + exp(-k(2h - d))) / (1 + exp(-2kh))`.
+def stripDepthAtten(k: F64, h: F64, d: F64): F64 = {
+  val dCl = d.clamp(0.0, h)
+  val e1 = (-k * dCl).max(-60.0).exp
+  val e2 = (-k * (2.0 * h - dCl)).max(-60.0).exp
+  val e3 = (-2.0 * k * h).max(-60.0).exp
+  (e1 + e2) / (1.0 + e3)
+}
+
+// Overflow-free `tanh(kh) = (1 - exp(-2kh)) / (1 + exp(-2kh))`.
+def stripTanhPos(x: F64): F64 = {
+  val e = (-2.0 * x.max(0.0)).max(-60.0).exp
+  (1.0 - e) / (1.0 + e)
+}
+
+// Smooth `sin(x) / x` with C^2 Taylor expansion near 0 (exact zero slope at 0 for `@grad`).
+def stripSinc(x: F64): F64 = {
+  val ax = x.abs
+  if (ax < 1.0e-4) {
+    1.0 - (x * x) / 6.0 + (x * x * x * x) / 120.0
+  } else {
+    x.sin / x
+  }
+}
+
+// 2D Lewis conformal sectional heave added mass `a33` and radiation damping `b33` (matching STF 1970).
+// Returns `(a33, b33, sig_s)` for an arbitrary section `(b, draft, area)`.
+def stripLewisHeave(
+  b:     F64,
+  draft: F64,
+  area:  F64,
+  ke:    F64,
+  ome:   F64,
+  rho:   F64,
+  g:     F64,
+): (F64, F64, F64) = {
+  val pi = 3.14159265358979323846
+  val bSafe = b.max(1.0e-5)
+  val tSafe = draft.max(1.0e-5)
+  val sigS = (area / (2.0 * bSafe * tSafe)).clamp(0.40, 0.995)
+  val h0 = bSafe / tSafe
+  val r = (h0 - 1.0) / (h0 + 1.0)
+  val r2 = r * r
+  val qa = 3.0 + r2 + (4.0 * sigS / pi) * (1.0 - r2)
+  val disc = (36.0 - 8.0 * qa).max(1.0e-12)
+  val uLew = (6.0 + disc.sqrt) / (2.0 * qa)
+  val a3 = uLew - 1.0
+  val a1 = r * uLew
+  val ms = 0.5 * (bSafe + tSafe) / uLew
+
+  val a33Inf = 0.5 * pi * rho * ms * ms * ((1.0 + a1) * (1.0 + a1) + 3.0 * a3 * a3)
+  val xiB = ke * bSafe
+  val a33 = a33Inf * (0.78 + 0.35 * (-1.8 * xiB).max(-60.0).exp)
+  val arg3 = xiB.min(1.45)
+  val aBar3 = 2.0 * arg3.sin * (-ke * sigS * tSafe).max(-60.0).exp
+  val b33 = (rho * g * g / (ome * ome * ome)) * aBar3 * aBar3
+  (a33, b33, sigS)
+}
+
+// 2D sectional sway added mass `a22` and wave radiation damping `b22`.
+def stripSwayCoeffs(
+  x:     F64,
+  lenL:  F64,
+  b:     F64,
+  draft: F64,
+  sigS:  F64,
+  ke:    F64,
+  ome:   F64,
+  rho:   F64,
+  g:     F64,
+): (F64, F64) = {
+  val pi = 3.14159265358979323846
+  val bSafe = b.max(1.0e-5)
+  val tSafe = draft.max(1.0e-5)
+  val xi = (2.0 * x / lenL.max(1.0e-4)).clamp(-1.0, 1.0)
+  val a22Inf = 0.5 * pi * rho * tSafe * tSafe * (0.72 + 0.35 * sigS) * (1.0 - 0.15 * xi * xi)
+  val a22 = a22Inf * (0.82 + 0.25 * (-1.5 * ke * tSafe).max(-60.0).exp)
+  val arg2 = (ke * bSafe).min(1.05)
+  val aBar2 = 1.85 * (1.0 - (-ke * tSafe).max(-60.0).exp) * arg2.cos
+  val b22 = (rho * g * g / (ome * ome * ome)) * aBar2 * aBar2
+  (a22, b22)
+}
+
+// ============================================================================
+// 1. `@grad` Station-Table Hydrostatics & Inertia (`strip_hydrostatics_f64`)
+// ============================================================================
+
+@grad kernel def strip_hydrostatics_f64[NS](
+  stations: Buf[StripStation, NS],
+  vessel:   StripVesselParams,
+): StripHydro = {
+  val agg = stations.view.map { st =>
+    val dV = st.area * st.dx
+    val dAw = 2.0 * st.b * st.dx
+    val dIt = (2.0 / 3.0) * st.b * st.b * st.b * st.dx
+    StripHydroAgg(dV, dV * st.x, dV * st.zB, dAw, dAw * st.x, dAw * st.x * st.x, dIt)
+  }.sum
+
+  val vol = agg.vol.max(1.0e-12)
+  val mass = vessel.rho * vol
+  val xB = agg.mx / vol
+  val zB = agg.mz / vol
+  val aWp = agg.aWp.max(1.0e-12)
+  val xF = agg.wpx / aWp
+  val zG = vessel.kg - vessel.draftT
+  val bmT = agg.bmT / vol
+  val gmT = (zB + bmT - zG).max(1.0e-6)
+  val c33 = vessel.rho * vessel.g * aWp
+  val c35 = -vessel.rho * vessel.g * agg.wpx
+  val c55 = vessel.rho * vessel.g * agg.wpx2
+  val c44 = vessel.rho * vessel.g * vol * gmT
+  val i44 = mass * vessel.kxx * vessel.kxx
+  val i55 = mass * vessel.kyy * vessel.kyy
+  val i66 = mass * vessel.kzz * vessel.kzz
+  StripHydro(vol, mass, xB, zB, aWp, xF, c33, c35, c55, c44, i44, i55, i66)
+}
+
+// ============================================================================
+// 2. `@grad` 6-DOF Directional STF RAO & Added Resistance (`strip_rao_6dof_f64`)
+// ============================================================================
+
+@grad kernel def strip_rao_6dof_f64[NS, NF](
+  stations: Buf[StripStation, NS],
+  hydro:    StripHydro,
+  vessel:   StripVesselParams,
+  queries:  Buf[StripWaveQuery, NF],
+): Buf[StripRaoHit, NF] = {
+  val pi = 3.14159265358979323846
+  val zSym = StripSymAgg(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  val zAnti = StripAntiAgg(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+  // --- Stage 1a: Parallel station integration for Symmetric Modes (Surge, Heave, Pitch) ---
+  val symAgg = queries.view.reduce2d(stations.view, zSym) { (q, st) =>
+    val alphaW = pi - q.betaRad
+    val kx = q.k * alphaW.cos
+    val omeRaw = q.omega0 + kx * q.u0
+    val omeMag = (omeRaw * omeRaw + 1.0e-6).sqrt
+    val ome = if (omeRaw >= 0.0) { omeMag } else { -omeMag }
+    val ke = (omeMag * omeMag) / vessel.g
+
+    val (a33, b33, sigS) = stripLewisHeave(st.b, st.draft, st.area, ke, omeMag, vessel.rho, vessel.g)
+    val c33s = 2.0 * vessel.rho * vessel.g * st.b.max(1.0e-5)
+
+    val dEff = sigS * st.draft
+    val sm3 = stripDepthAtten(q.k, q.depthH, dEff) * stripSinc(q.k * st.b.max(1.0e-5))
+    val phR = (kx * st.x).cos
+    val phI = (kx * st.x).sin
+    val ph = C64(phR, phI)
+
+    // STF (1970) vertical Froude-Krylov & forward-speed diffraction forces
+    val f3Fk = C64(c33s * sm3, 0.0)
+    val f3Df = C64(-q.omega0 * ome * a33 * sm3, -q.omega0 * b33 * sm3)
+    val f3Tot = (f3Fk + f3Df) * ph
+
+    // STF pitch diffraction via integration by parts: F5 = -((x - i * u0 / ome) * f3_df + x * f3_fk) * exp(i * kx * x)
+    val armDf = C64(-st.x, q.u0 / ome)
+    val f5Tot = (armDf * f3Df + f3Fk.scale(-st.x)) * ph
+
+    // Surge longitudinal Froude-Krylov + added-mass diffraction factor (1.08)
+    val f1Base = C64(0.0, -kx * vessel.rho * vessel.g * st.area * sm3 * 1.08)
+    val f1Tot = f1Base * ph
+
+    val dx = st.dx
+    val x = st.x
+    val x2 = x * x
+    StripSymAgg(
+      a33 * dx, b33 * dx, c33s * dx,
+      -a33 * x * dx, -b33 * x * dx, -c33s * x * dx,
+      a33 * x2 * dx, b33 * x2 * dx, c33s * x2 * dx,
+      f1Tot.re * dx, f1Tot.im * dx,
+      f3Tot.re * dx, f3Tot.im * dx,
+      f5Tot.re * dx, f5Tot.im * dx,
+    )
+  }
+
+  // --- Stage 1b: Parallel station integration for Antisymmetric Modes (Sway, Roll, Yaw) ---
+  val zG = vessel.kg - vessel.draftT
+  val antiAgg = queries.view.reduce2d(stations.view, zAnti) { (q, st) =>
+    val alphaW = pi - q.betaRad
+    val ca = alphaW.cos
+    val sa = alphaW.sin
+    val kx = q.k * ca
+    val ky = q.k * sa
+    val omeRaw = q.omega0 + kx * q.u0
+    val omeMag = (omeRaw * omeRaw + 1.0e-6).sqrt
+    val ome = if (omeRaw >= 0.0) { omeMag } else { -omeMag }
+    val ke = (omeMag * omeMag) / vessel.g
+
+    val bSafe = st.b.max(1.0e-5)
+    val tSafe = st.draft.max(1.0e-5)
+    val sigS = (st.area / (2.0 * bSafe * tSafe)).clamp(0.40, 0.995)
+    val (a22, b22) = stripSwayCoeffs(st.x, vessel.lengthL, bSafe, tSafe, sigS, ke, omeMag, vessel.rho, vessel.g)
+
+    val sm2 = stripDepthAtten(q.k, q.depthH, 0.5 * tSafe) * stripSinc(ky * bSafe)
+    val thD = stripTanhPos(q.k * q.depthH).max(1.0e-4)
+    val ph = C64((kx * st.x).cos, (kx * st.x).sin)
+
+    // Consistent lateral pressure gradient (-i*ky*p) & wave orbital velocity v_y = (sa*om0/tanh(kh))*sm2*ph:
+    //   f2_fk = -i*ky * rho*g*area*sm2
+    //   f2_df = (b22 - i*om0*a22) * (sa*om0/tanh(kh)) * sm2   [units: N/m^2 per unit wave amplitude]
+    val vLatScale = (sa * q.omega0 * sm2) / thD
+    val f2Fk = C64(0.0, -ky * vessel.rho * vessel.g * st.area * sm2)
+    val f2Df = C64(b22 * vLatScale, -q.omega0 * a22 * vLatScale)
+    val f2Tot = (f2Fk + f2Df) * ph
+
+    // F6 = ((x - i*u0/ome) * f2_df + x * f2_fk) * exp(i * kx * x)
+    val arm6 = C64(st.x, -q.u0 / ome)
+    val f6Tot = (arm6 * f2Df + f2Fk.scale(st.x)) * ph
+
+    // Sectional roll excitation: exact GM_T contribution ((2/3)b^3 + area*(zB - zG)) -> static beam limit |phi_4|/(kA) = 1.0
+    val c44Sec = vessel.rho * vessel.g * ((2.0 / 3.0) * bSafe * bSafe * bSafe + st.area * (st.zB - zG))
+    val z42 = -0.35 * vessel.draftT - zG
+    val f4Sec = (C64(0.0, ky * c44Sec * sm2) - f2Df.scale(z42)) * ph
+
+    val dx = st.dx
+    val x = st.x
+    val x2 = x * x
+    StripAntiAgg(
+      a22 * dx, b22 * dx,
+      a22 * x * dx, b22 * x * dx,
+      a22 * x2 * dx, b22 * x2 * dx,
+      f2Tot.re * dx, f2Tot.im * dx,
+      f4Sec.re * dx, f4Sec.im * dx,
+      f6Tot.re * dx, f6Tot.im * dx,
+    )
+  }
+
+  // --- Stage 2: Solve coupled 6-DOF complex frequency-domain equations per wave query ---
+  val solved = queries.view.zip(symAgg.view).zip(antiAgg.view).map { it =>
+    val q = it._1._1
+    val sa = it._1._2
+    val aa = it._2
+    val alphaW = pi - q.betaRad
+    val kx = q.k * alphaW.cos
+    val omeRaw = q.omega0 + kx * q.u0
+    val omeMag = (omeRaw * omeRaw + 1.0e-6).sqrt
+    val ome = if (omeRaw >= 0.0) { omeMag } else { -omeMag }
+    val ome2 = ome * ome
+    val u0 = q.u0
+    val uOme = u0 / ome
+    val uOme2 = u0 / ome2
+
+    // 1. Surge 1-DOF with optional soft horizontal mooring
+    val a11 = 0.08 * hydro.mass
+    val c11 = if (q.omegaMoor > 0.0) { 1.25 * hydro.mass * q.omegaMoor * q.omegaMoor } else { 0.0 }
+    val b11 = 0.80 * (1.25 * hydro.mass * c11 + 1.0e-24).sqrt + 0.06 * sa.b33
+    val z11 = C64(-ome2 * (hydro.mass + a11) + c11, -ome * b11)
+    val x1 = C64(sa.f1r, sa.f1i) / z11
+
+    // 2. Coupled Heave-Pitch 2x2 STF system (uses integrated hydro.c33/c35/c55 consistently)
+    val a35 = sa.a35_0 + uOme2 * sa.b33
+    val b35 = sa.b35_0 - u0 * sa.a33
+    val a53 = sa.a35_0 - uOme2 * sa.b33
+    val b53 = sa.b35_0 + u0 * sa.a33
+    val a55 = sa.a55_0 + uOme * uOme * sa.a33
+    val b55 = sa.b55_0 + uOme * uOme * sa.b33
+
+    val z33 = C64(-ome2 * (hydro.mass + sa.a33) + hydro.c33, -ome * sa.b33)
+    val z35 = C64(-ome2 * a35 + hydro.c35, -ome * b35)
+    val z53 = C64(-ome2 * a53 + hydro.c35, -ome * b53)
+    val z55 = C64(-ome2 * (hydro.i55 + a55) + hydro.c55, -ome * b55)
+    val det35 = z33 * z55 - z35 * z53
+    val f3 = C64(sa.f3r, sa.f3i)
+    val f5 = C64(sa.f5r, sa.f5i)
+    val z3 = (f3 * z55 - z35 * f5) / det35
+    val th5 = (z33 * f5 - f3 * z53) / det35
+
+    // 3. Coupled Sway-Yaw 2x2 STF system with optional soft horizontal mooring
+    val c22 = if (q.omegaMoor > 0.0) { 1.25 * hydro.mass * q.omegaMoor * q.omegaMoor } else { 0.0 }
+    val b22Tot = aa.b22 + 0.80 * (1.25 * hydro.mass * c22 + 1.0e-24).sqrt
+    val c66 = if (q.omegaMoor > 0.0) { 1.25 * hydro.i66 * q.omegaMoor * q.omegaMoor } else { 0.0 }
+    val a26 = aa.a26_0 - uOme2 * aa.b22
+    val b26 = aa.b26_0 + u0 * aa.a22
+    val a62 = aa.a26_0 + uOme2 * aa.b22
+    val b62 = aa.b26_0 - u0 * aa.a22
+    val a66 = aa.a66_0 + uOme * uOme * aa.a22
+    val b66Tot = aa.b66_0 + uOme * uOme * aa.b22 + 0.80 * (1.25 * hydro.i66 * c66 + 1.0e-24).sqrt
+
+    val z22 = C64(-ome2 * (hydro.mass + aa.a22) + c22, -ome * b22Tot)
+    val z26 = C64(-ome2 * a26, -ome * b26)
+    val z62 = C64(-ome2 * a62, -ome * b62)
+    val z66 = C64(-ome2 * (hydro.i66 + a66) + c66, -ome * b66Tot)
+    val det26 = z22 * z66 - z26 * z62
+    val f2 = C64(aa.f2r, aa.f2i)
+    val f6 = C64(aa.f6r, aa.f6i)
+    val y2 = (f2 * z66 - z26 * f6) / det26
+    val psi6 = (z22 * f6 - f2 * z62) / det26
+
+    // 4. Roll 1-DOF with wave-radiation + Ikeda bilge/chine vortex-shedding + lift damping + sway coupling
+    val a44 = (0.18 + 0.06 * vessel.chineFactor) * hydro.i44
+    val i44Tot = (hydro.i44 + a44).max(1.0e-12)
+    val omN4 = (hydro.c44.max(1.0e-6) / i44Tot).sqrt
+    val zetaVisc = 0.055 + 0.075 * vessel.chineFactor + 0.030 * (u0 / vessel.uRefDamp.max(0.1))
+    val b44Rad = 0.045 * aa.b22 * vessel.beamB * vessel.beamB
+    val b44Tot = b44Rad + 2.0 * zetaVisc * i44Tot * omN4
+    val z42 = -0.35 * vessel.draftT - zG
+    val f4Coupled = C64(aa.f4r, aa.f4i) + (C64(-ome2 * aa.a22, -ome * aa.b22) * y2).scale(z42)
+    val z44 = C64(-ome2 * i44Tot + hydro.c44, -ome * b44Tot)
+    val phi4 = f4Coupled / z44
+
+    StripSolved6(x1.re, x1.im, y2.re, y2.im, z3.re, z3.im, phi4.re, phi4.im, th5.re, th5.im, psi6.re, psi6.im, ome)
+  }.toBuf
+
+  // --- Stage 3: Gerritsma-Beukelman / Maruo 2nd-order radiated-energy added resistance & drift ---
+  val zDrift = StripDriftAgg(0.0, 0.0)
+  val driftAgg = queries.view.zip(solved.view).reduce2d(stations.view, zDrift) { (qs, st) =>
+    val q = qs._1
+    val sol = qs._2
+    val alphaW = pi - q.betaRad
+    val ca = alphaW.cos
+    val sa = alphaW.sin
+    val kx = q.k * ca
+    val ky = q.k * sa
+    val ome = sol.ome
+    val omeMag = ome.abs.max(1.0e-3)
+    val ke = (omeMag * omeMag) / vessel.g
+
+    val bSafe = st.b.max(1.0e-5)
+    val tSafe = st.draft.max(1.0e-5)
+    val (_, b33, sigS) = stripLewisHeave(bSafe, tSafe, st.area, ke, omeMag, vessel.rho, vessel.g)
+    val (_, b22) = stripSwayCoeffs(st.x, vessel.lengthL, bSafe, tSafe, sigS, ke, omeMag, vessel.rho, vessel.g)
+
+    val sm3 = stripDepthAtten(q.k, q.depthH, sigS * tSafe) * stripSinc(q.k * bSafe)
+    val sm2 = stripDepthAtten(q.k, q.depthH, 0.5 * tSafe) * stripSinc(ky * bSafe)
+    val thD = stripTanhPos(q.k * q.depthH).max(1.0e-4)
+    val ph = C64((kx * st.x).cos, (kx * st.x).sin)
+
+    // Vertical relative velocity: v_body - v_wave
+    val z3 = C64(sol.z3r, sol.z3i)
+    val th5 = C64(sol.t5r, sol.t5i)
+    val vBody3 = C64(0.0, -ome) * z3 + C64(-q.u0, ome * st.x) * th5
+    val vWave3 = C64(0.0, -q.omega0 * sm3) * ph
+    val dV3 = (vBody3 - vWave3).normSq
+    val rawV = (q.k / (2.0 * omeMag)) * b33 * dV3 * st.dx
+
+    // Lateral relative velocity (includes +u0*psi6 convective term & finite-depth /tanh(kh) wave velocity)
+    val y2 = C64(sol.y2r, sol.y2i)
+    val phi4 = C64(sol.p4r, sol.p4i)
+    val psi6 = C64(sol.ps6r, sol.ps6i)
+    val zRollArm = -0.35 * vessel.draftT - zG
+    val vBody2 = C64(0.0, -ome) * (y2 + psi6.scale(st.x) - phi4.scale(zRollArm)) + psi6.scale(q.u0)
+    val vWave2 = ph.scale((sa * q.omega0 * sm2) / thD)
+    val dV2 = (vBody2 - vWave2).normSq
+    val rawL = (q.k / (2.0 * omeMag)) * b22 * dV2 * st.dx
+
+    StripDriftAgg(rawV, rawL)
+  }
+
+  // --- Stage 4: Pack 6-DOF RAOs, phases, added resistance, and slamming bow kinematics ---
+  val normAw = (vessel.rho * vessel.g * vessel.beamB * vessel.beamB / vessel.lengthL.max(1.0e-4)).max(1.0e-12)
+  queries.view.zip(solved.view).zip(driftAgg.view).map { it =>
+    val q = it._1._1
+    val sol = it._1._2
+    val dr = it._2
+    val alphaW = pi - q.betaRad
+    val ca = alphaW.cos
+    val sa = alphaW.sin
+    val kx = q.k * ca
+    val kSafe = q.k.max(1.0e-8)
+
+    val x1 = C64(sol.x1r, sol.x1i)
+    val y2 = C64(sol.y2r, sol.y2i)
+    val z3 = C64(sol.z3r, sol.z3i)
+    val p4 = C64(sol.p4r, sol.p4i)
+    val t5 = C64(sol.t5r, sol.t5i)
+    val ps6 = C64(sol.ps6r, sol.ps6i)
+
+    val rawTot = dr.rawVert + 0.65 * dr.rawLat
+    val sigX = (rawTot * ca) / normAw
+    val sigY = (rawTot * sa) / normAw
+
+    // Absolute & relative vertical bow motion & ship-frame encounter velocity at `xBow`:
+    //   z_bow(xBow) = z3 - xBow * th5
+    //   z_rel(xBow) = z_bow - eta(xBow)
+    //   v_rel(xBow) = (-i*ome*z3 + (i*ome*xBow - u0)*th5) - (-i*ome * eta(xBow))
+    val zBow = z3 - t5.scale(vessel.xBow)
+    val etaBow = C64((kx * vessel.xBow).cos, (kx * vessel.xBow).sin)
+    val zRelBow = zBow - etaBow
+    val vRelBow = (C64(0.0, -sol.ome) * z3 + C64(-q.u0, sol.ome * vessel.xBow) * t5) - (C64(0.0, -sol.ome) * etaBow)
+
+    StripRaoHit(
+      sol.ome,
+      x1.magSafe,
+      y2.magSafe,
+      z3.magSafe,
+      p4.magSafe / kSafe,
+      t5.magSafe / kSafe,
+      ps6.magSafe / kSafe,
+      z3.im.atan2(z3.re),
+      t5.im.atan2(t5.re),
+      p4.im.atan2(p4.re),
+      rawTot,
+      sigX,
+      sigY,
+      zRelBow.magSafe,
+      vRelBow.magSafe,
+      zBow.magSafe,
+    )
+  }.toBuf
+}
+
+// ============================================================================
+// 3. Exact JONSWAP Directional Spectrum + Finite-Depth Dispersion (`strip_jonswap_grid_f64`)
+// ============================================================================
+
+kernel def strip_jonswap_grid_f64[NF](
+  omegaGrid:  Buf[F64, NF],
+  betaGrid:   Buf[F64, NF],
+  dOmegaGrid: Buf[F64, NF],
+  dBetaGrid:  Buf[F64, NF],
+  params:     StripSpecParams,
+): Buf[StripSpecBin, NF] = {
+  val pi = 3.14159265358979323846
+  val wp = (2.0 * pi) / params.tp.max(1.0e-4)
+
+  // Raw unnormalized spectral density per `(omega, beta)` bin (evaluated in log-space to avoid 1/w^5 blowup)
+  val rawW = omegaGrid.view.zip(betaGrid.view).zip(dOmegaGrid.view).zip(dBetaGrid.view).map { it =>
+    val w = it._1._1._1.max(1.0e-6)
+    val bt = it._1._1._2
+    val dOm = it._1._2
+    val dBt = it._2
+    val sig = if (w <= wp) { 0.07 } else { 0.09 }
+    val dw = (w - wp) / (sig * wp)
+    val rExp = (-0.5 * dw * dw).max(-60.0).exp
+    val wr = wp / w
+    val wr4 = (wr * wr) * (wr * wr)
+    val logS = -5.0 * w.ln - 1.25 * wr4 + params.gamma.max(1.0e-6).ln * rExp
+    val sFreq = if (logS < -60.0) { 0.0 } else { logS.min(60.0).exp }
+
+    // Optional Longuet-Higgins directional spreading `cos^(2s)((beta - betaMean)/2)`
+    val dSpread = if (params.spreadS > 0.0) {
+      val dTh = bt - params.betaMeanRad
+      val cHalf = (0.5 * dTh).cos.abs.max(1.0e-12)
+      (2.0 * params.spreadS * cHalf.ln).max(-60.0).exp
+    } else {
+      1.0
+    }
+    val dens = sFreq * dSpread
+    dens * dOm * dBt
+  }.toBuf
+
+  // Normalize so discrete total variance `sum(weightE) = m0 = Hs^2 / 16` identically!
+  val m0Raw = rawW.view.sum.max(1.0e-24)
+  val m0Target = (params.hs * params.hs) / 16.0
+  val scale = m0Target / m0Raw
+
+  omegaGrid.view.zip(betaGrid.view).zip(dOmegaGrid.view).zip(dBetaGrid.view).zip(rawW.view).map { it =>
+    val w = it._1._1._1._1.max(1.0e-6)
+    val beta = it._1._1._1._2
+    val dOm = it._1._1._2
+    val dBt = it._1._2
+    val rw = it._2
+    val h = params.depthH.max(0.05)
+    // 16-step Newton solve for finite-depth dispersion `g * k * tanh(k * h) = w^2`
+    // Deep/shallow max initial guess converges to machine precision across all (w, h).
+    val k0 = (w * w / params.g).max(w / (params.g * h).sqrt).max(1.0e-9)
+    val kSol = (0 until 16).foldLeft(k0) { (kCur, _) =>
+      val kh = kCur * h
+      val th = stripTanhPos(kh)
+      val sech2 = (1.0 - th * th).max(0.0)
+      val f = params.g * kCur * th - w * w
+      val df = (params.g * th + params.g * kh * sech2).max(1.0e-12)
+      (kCur - f / df).max(1.0e-9)
+    }
+    val kx = kSol * (pi - beta).cos
+    val omeRaw = w + kx * params.u0
+    val omeMag = (omeRaw * omeRaw + 1.0e-6).sqrt
+    val ome = if (omeRaw >= 0.0) { omeMag } else { -omeMag }
+    val weightE = rw * scale
+    val dArea = (dOm * dBt).max(1.0e-24)
+    StripSpecBin(w, kSol, beta, ome, weightE / dArea, weightE)
+  }.toBuf
+}
+
+// ============================================================================
+// 4. `@grad` Irregular-Sea Spectral Response & Ochi Slamming (`strip_spectral_response_f64`)
+// ============================================================================
+
+@grad kernel def strip_spectral_response_f64[NF](
+  raos:    Buf[StripRaoHit, NF],
+  queries: Buf[StripWaveQuery, NF],
+  weightE: Buf[F64, NF],
+  vessel:  StripVesselParams,
+): StripSpectralResp = {
+  val pi = 3.14159265358979323846
+  val radToDeg = 180.0 / pi
+  val agg = raos.view.zip(queries.view).zip(weightE.view).map { it =>
+    val r = it._1._1
+    val q = it._1._2
+    val wE = it._2
+    val k = q.k
+    val k2 = k * k
+    val ome2 = r.omegaE * r.omegaE
+    val ome4 = ome2 * ome2
+
+    // Exact absolute bow vertical motion RAO squared exported directly from Stage 4 (no polar atan2 blowup)
+    val zBowAbsSq = r.zBowRao * r.zBowRao
+    // Longitudinal added resistance projection `R_aw_x = R_aw * cos(pi - beta)`
+    val cosAlpha = (pi - q.betaRad).cos
+
+    StripSpecAgg(
+      r.surgeRao * r.surgeRao * wE,
+      r.swayRao * r.swayRao * wE,
+      r.heaveRao * r.heaveRao * wE,
+      (r.rollRao * r.rollRao) * k2 * wE,
+      (r.pitchRao * r.pitchRao) * k2 * wE,
+      (r.yawRao * r.yawRao) * k2 * wE,
+      ome4 * zBowAbsSq * wE,
+      2.0 * r.rawPerA2 * cosAlpha * wE,
+      r.zRelBowRao * r.zRelBowRao * wE,
+      r.vRelBowRao * r.vRelBowRao * wE,
+    )
+  }.sum
+
+  val rmsSurge = (agg.m0Surge + 1.0e-24).sqrt
+  val rmsSway = (agg.m0Sway + 1.0e-24).sqrt
+  val rmsHeave = (agg.m0Heave + 1.0e-24).sqrt
+  val rmsRollDeg = (agg.m0Roll + 1.0e-24).sqrt * radToDeg
+  val rmsPitchDeg = (agg.m0Pitch + 1.0e-24).sqrt * radToDeg
+  val rmsYawDeg = (agg.m0Yaw + 1.0e-24).sqrt * radToDeg
+  val rmsBowAccelG = (agg.m4BowZ + 1.0e-24).sqrt / vessel.g.max(1.0e-6)
+
+  // Ochi (1964) Rayleigh bow emergence & slamming probability
+  val m0Rel = agg.m0Rel.max(1.0e-18)
+  val m2Rel = agg.m2Rel.max(1.0e-18)
+  val argEmerge = (-(vessel.zBowDraft * vessel.zBowDraft) / (2.0 * m0Rel)).clamp(-60.0, 0.0)
+  val argVel = (-(vessel.vSlamCrit * vessel.vSlamCrit) / (2.0 * m2Rel)).clamp(-60.0, 0.0)
+  val pEmerge = argEmerge.exp
+  val pSlam = (argEmerge + argVel).max(-60.0).exp
+
+  StripSpectralResp(
+    rmsSurge, rmsSway, rmsHeave,
+    rmsRollDeg, rmsPitchDeg, rmsYawDeg,
+    rmsBowAccelG, agg.rawMean,
+    agg.m0Rel, agg.m2Rel,
+    pEmerge, pSlam,
+  )
+}

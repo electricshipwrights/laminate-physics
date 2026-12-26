@@ -205,8 +205,20 @@ WIGLEY_BASIN_MUNK_NM_PER_RAD = 135.0
 
 N_POISSON_SWEEPS = 18
 DISPATCHES_PER_STEP = 1 + 1 + 1 + N_POISSON_SWEEPS + 1  # 22 pipeline stages/step (even!)
+TURB_MODEL = "sa"
+
+
+def _mom_stage_for_turb(turb_model: str = None) -> str:
+    tm = (turb_model or TURB_MODEL).strip().lower()
+    if tm == "sst":
+        return "sk2_mom_sst_predict"
+    if tm == "sa":
+        return "sk2_mom_sa_predict"
+    raise ValueError(f"Unsupported turbulence model: {tm!r} (expected 'sa' or 'sst')")
+
+
 SCHEDULE = (
-    f"sk0_sdf_hull:1,sk2_mom_sa_predict:1,sk3_prgh_rhs_init:1,"
+    f"sk0_sdf_hull:1,{_mom_stage_for_turb('sa')}:1,sk3_prgh_rhs_init:1,"
     f"sk4_prgh_poisson:{N_POISSON_SWEEPS},sk5_vof_vel_step:1"
 )
 
@@ -681,10 +693,11 @@ def stf_6dof_oblique_rao(
 
 def _grid_schedule(grid):
     n_p = int(grid.get("n_poisson", N_POISSON_SWEEPS))
-    if n_p == N_POISSON_SWEEPS:
+    mom = _mom_stage_for_turb()
+    if n_p == N_POISSON_SWEEPS and mom == "sk2_mom_sa_predict":
         return SCHEDULE, DISPATCHES_PER_STEP
     sched = (
-        "sk0_sdf_hull:1,sk2_mom_sa_predict:1,sk3_prgh_rhs_init:1,"
+        f"sk0_sdf_hull:1,{mom}:1,sk3_prgh_rhs_init:1,"
         f"sk4_prgh_poisson:{n_p},sk5_vof_vel_step:1"
     )
     return sched, 4 + n_p
@@ -2063,8 +2076,9 @@ def compile_fsi_binaries_for_grid(grid, copy_shader=False):
             os.path.join(pipe_dir, "pipeline.metal"),
             os.path.join(SK_DIR, "generated_seakeeping_pipeline.metal"),
         )
-    digest = compute_source_digest(lam_bin, CORPUS, f"seakeeping_fsi:{tag}", extra_files=[os.path.abspath(__file__)])
-    write_work_digest(gdir, digest, context=f"seakeeping_fsi:{tag}")
+    turb_suffix = "" if TURB_MODEL == "sa" else f":{TURB_MODEL}"
+    digest = compute_source_digest(lam_bin, CORPUS, f"seakeeping_fsi:{tag}{turb_suffix}", extra_files=[os.path.abspath(__file__)])
+    write_work_digest(gdir, digest, context=f"seakeeping_fsi:{tag}{turb_suffix}")
     return {
         "grid": grid,
         "pipe_metal_shader": os.path.join(pipe_dir, "pipeline.metal"),
@@ -3691,10 +3705,11 @@ def bins_match_digest(existing):
         for v in existing.values():
             tag = v["grid"]["tag"]
             gdir = v.get("gdir") or os.path.dirname(v["fsi_c"])
+            turb_suffix = "" if TURB_MODEL == "sa" else f":{TURB_MODEL}"
             digest = compute_source_digest(
-                lam_bin, CORPUS, f"seakeeping_fsi:{tag}", extra_files=[os.path.abspath(__file__)]
+                lam_bin, CORPUS, f"seakeeping_fsi:{tag}{turb_suffix}", extra_files=[os.path.abspath(__file__)]
             )
-            verify_work_digest(gdir, digest, context=f"seakeeping_fsi:{tag}")
+            verify_work_digest(gdir, digest, context=f"seakeeping_fsi:{tag}{turb_suffix}")
         return True
     except Exception as exc:
         msg = str(exc)
@@ -4104,7 +4119,12 @@ int main(int argc, char** argv) {{
 def _craft_digest(lam_bin, grid):
     tag = grid["tag"]
     n_p = int(grid.get("n_poisson", N_POISSON_SWEEPS))
-    ctx = f"seakeeping_craft_fsi:{tag}" if n_p == N_POISSON_SWEEPS else f"seakeeping_craft_fsi:{tag}:p{n_p}"
+    turb_suffix = "" if TURB_MODEL == "sa" else f":{TURB_MODEL}"
+    ctx = (
+        f"seakeeping_craft_fsi:{tag}{turb_suffix}"
+        if n_p == N_POISSON_SWEEPS
+        else f"seakeeping_craft_fsi:{tag}:p{n_p}{turb_suffix}"
+    )
     extra = [os.path.abspath(__file__), os.path.join(SCRIPT_DIR, "lam_sim.py")]
     return compute_source_digest(lam_bin, CORPUS, ctx, extra_files=extra)
 
@@ -4467,6 +4487,12 @@ def build_arg_parser():
         help="Simulation duration [s] for --calm-delft benchmark (default: 15.0 s, reporting 1-s means and 8-15 s steady mean)",
     )
     ap.add_argument("--craft-backend", default="both", choices=["c", "metal", "both"], help="Backend for two-level craft smoke test (default: both)")
+    ap.add_argument(
+        "--turb",
+        default="sa",
+        choices=["sa", "sst"],
+        help="Turbulence closure for seakeeping momentum stage: 'sa' (sk2_mom_sa_predict) or 'sst' (sk2_mom_sst_predict, Menter 2003 k-omega SST)",
+    )
     return ap
 
 
@@ -4538,8 +4564,14 @@ def run_calm_delft_benchmark(duration_s=15.0, skip_compile=False, use_explicit_w
 
 
 def main():
+    global TURB_MODEL, SCHEDULE
     ap = build_arg_parser()
     args = ap.parse_args()
+    TURB_MODEL = args.turb
+    SCHEDULE = (
+        f"sk0_sdf_hull:1,{_mom_stage_for_turb(TURB_MODEL)}:1,sk3_prgh_rhs_init:1,"
+        f"sk4_prgh_poisson:{N_POISSON_SWEEPS},sk5_vof_vel_step:1"
+    )
     if args.acc_filter_gamma is not None:
         try:
             validate_acc_filter_gamma(args.acc_filter_gamma)

@@ -29,6 +29,7 @@ filegroup(
         "//lam_rankine:rankine_lamp",
         "//lam_sdf_brick:sdf_mesh_bake_lamp",
         "//lam_sdf_brick:sdf_raymarch_lamp",
+        "//lam_seakeeping:seakeeping_fsi_grad_lamp",
         "//lam_seakeeping:seakeeping_lamp",
         "//lam_urans:urans_lamp",
         "//lam_vof:vof3d_lamp",

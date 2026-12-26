@@ -1515,7 +1515,131 @@ def main():
         _build_mg21_case((4, 4, 4), closed_neumann=True),   # Closed pure-Neumann 1x1x1 nullspace safety
     ]
 
-    # 22. std22_roll_damping: Kato friction + Ikeda (1977) sectional eddy + Kawahara (2009) whole-hull roll damping
+    # 22. std22_kw_sst (@grad): Menter (2003) k-omega SST + Larsen-Fuhrman (2018) wave limiter + Egorov FS damping
+    def _sst_tanh_pos_py(x):
+        xc = max(0.0, min(12.0, x))
+        em = math.exp(-2.0 * xc)
+        return (1.0 - em) / (1.0 + em)
+
+    def _eval_std22_py(kw_in, y_wall, nu_mol, grad_u, grad_a_sq, gkw, lap_k, lap_w, adv_k, adv_w, u_tau, nu_tw, has_wall, dx, dt, nu_cap, lam2, fs_damp):
+        beta_star, sqrt_bs, a1, kappa = 0.09, 0.3, 0.31, 0.41
+        sk1, sk2, sw1, sw2 = 0.85, 1.0, 0.5, 0.856
+        b1, b2, g1, g2 = 0.075, 0.0828, 5.0 / 9.0, 0.44
+
+        def _f12(k, w):
+            y = max(y_wall, 1e-6)
+            y2 = y * y
+            kp = max(k, 1e-12)
+            wp = max(w, 1e-6)
+            np_ = max(nu_mol, 1e-12)
+            sk = math.sqrt(kp)
+            cd = max(2.0 * sw2 * gkw / wp, 1e-10)
+            tv = 500.0 * np_ / (y2 * wp)
+            arg1 = min(min(max(sk / (beta_star * wp * y), tv), 4.0 * sw2 * kp / (cd * y2)), 10.0)
+            a1sq = arg1 * arg1
+            f1 = _sst_tanh_pos_py(a1sq * a1sq)
+            arg2 = min(max(2.0 * sk / (beta_star * wp * y), tv), 10.0)
+            f2 = _sst_tanh_pos_py(arg2 * arg2)
+            return f1, f2
+
+        def _ev(k, w, s2, om2, f2):
+            kp = max(k, 0.0)
+            wp = max(w, 1e-6)
+            sm = math.sqrt(s2 + 1e-12)
+            if lam2 > 0.0:
+                pr = min(s2 / (om2 + 1e-10 * s2 + 1e-12), 1e6)
+                wlf = (lam2 * (b2 / (beta_star * g2))) * pr * wp
+            else:
+                wlf = 0.0
+            weff = max(wp, wlf)
+            denom = max(max(a1 * weff, sm * f2), 1e-12)
+            return (a1 * kp) / denom, weff
+
+        r0, r1, r2 = grad_u
+        s2 = 2.0 * (r0[0] ** 2 + r1[1] ** 2 + r2[2] ** 2) + (r1[0] + r0[1]) ** 2 + (r2[0] + r0[2]) ** 2 + (r2[1] + r1[2]) ** 2
+        om2 = (r1[0] - r0[1]) ** 2 + (r2[0] - r0[2]) ** 2 + (r2[1] - r1[2]) ** 2
+        sm = math.sqrt(s2 + 1e-12)
+
+        f1_in, f2_in = _f12(kw_in[0], kw_in[1])
+        k_min, w_min, w_max = 1e-8, 1e-3, 1e6
+        k_cur = max(kw_in[0], k_min)
+        w_cur = max(w_min, min(w_max, kw_in[1]))
+        f1, f2 = _f12(k_cur, w_cur)
+        sk = sk2 + f1 * (sk1 - sk2)
+        sw = sw2 + f1 * (sw1 - sw2)
+        beta = b2 + f1 * (b1 - b2)
+        gamma = g2 + f1 * (g1 - g2)
+        nut_cur, weff = _ev(k_cur, w_cur, s2, om2, f2)
+        nut_cur = min(nut_cur, nu_cap)
+
+        dx2 = dx * dx
+        a_int = max(0.0, min(1.0, max(fs_damp, 0.0) * grad_a_sq * dx2)) ** 2
+        w_tgt = min(600.0 * max(nu_mol, 1e-12) / (b1 * max(dx2, 1e-12)), 1e4)
+        s_fs_w = a_int * beta * w_tgt * w_tgt
+        w_dest_ref = max(w_cur, a_int * w_tgt)
+
+        pk = min(nut_cur * s2, 10.0 * beta_star * k_cur * w_cur)
+        pw = gamma * min(s2, 10.0 * beta_star * w_cur * max(weff, sm * f2 / a1))
+        cd_term = (2.0 * (1.0 - f1) * sw2 * gkw) / w_cur
+        cd_pos, cd_neg = max(cd_term, 0.0), max(-cd_term, 0.0)
+        nd_k = min(nu_mol + sk * nut_cur, nu_cap)
+        nd_w = min(nu_mol + sw * nut_cur, nu_cap)
+        k_free = max(k_min, min(100.0, max(k_cur + dt * (pk + nd_k * lap_k - adv_k), k_min) / (1.0 + dt * beta_star * w_cur)))
+        w_free = max(w_min, min(w_max, max(w_cur + dt * (pw + cd_pos + nd_w * lap_w - adv_w + s_fs_w), w_min) / (1.0 + dt * (beta * w_dest_ref + cd_neg / w_cur))))
+        y = max(y_wall, 1e-6)
+        np_ = max(nu_mol, 1e-12)
+        if has_wall > 0.5:
+            ut = max(u_tau, 0.0)
+            w_vis = 6.0 * np_ / (b1 * y * y)
+            w_log = ut / (sqrt_bs * kappa * y)
+            w_wall = math.hypot(w_vis, w_log)
+            f_log = (w_log / max(w_wall, 1e-12)) ** 2
+            k_wall = (ut * ut / sqrt_bs) * f_log
+            k_new = max(k_min, min(100.0, k_free * (1.0 - f_log) + k_wall))
+            w_new = max(w_min, min(w_max, w_wall))
+        else:
+            k_new, w_new = k_free, w_free
+        arg2_new = min(max(2.0 * math.sqrt(max(k_new, 1e-12)) / (beta_star * max(w_new, 1e-6) * y), 500.0 * np_ / (y * y * max(w_new, 1e-6))), 10.0)
+        f2_new = _sst_tanh_pos_py(arg2_new * arg2_new)
+        nut_sst, _ = _ev(k_new, w_new, s2, om2, f2_new)
+        nut_raw = max(nut_sst, nu_tw) if has_wall > 0.5 else nut_sst
+        nut_out = max(0.0, min(nu_cap, nut_raw))
+        return (f1_in, f2_in), ((k_new, w_new), nut_out)
+
+    std22_cases = [
+        # 1. Inner boundary-layer simple shear (F1 -> 1, shear p0/pOmega = 1 => Larsen-Fuhrman inactive)
+        ((0.025, 180.0), 0.008, 1e-6, ((0.0, 45.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)), 0.0, 1.5, 0.02, -10.0, 0.001, 0.5, 0.0, 0.0, 0.0, 0.02, 0.002, 0.015, 0.05, 0.5),
+        # 2. Outer wake / free shear (F1 -> 0, negative cross-diffusion stays positive)
+        ((0.04, 25.0), 0.50, 1e-6, ((1.5, 8.0, -0.5), (0.5, -1.0, 1.2), (0.3, -0.4, -0.5)), 0.0, -3.0, -0.05, -2.0, 0.002, -0.1, 0.0, 0.0, 0.0, 0.04, 0.004, 0.03, 0.05, 0.5),
+        # 3. Irrotational gravity wave at free surface (pOmega = 0, s2 > 0 => Larsen-Fuhrman + Egorov kill nuT!)
+        ((0.01, 50.0), 0.40, 1e-6, ((2.0, 0.0, 1.5), (0.0, 0.0, 0.0), (1.5, 0.0, -2.0)), 80.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.005, 0.04, 0.05, 4.0),
+        # 4. Wall-adjacent cell with automatic wall-function blending (omega_wall = sqrt(omega_vis^2 + omega_log^2))
+        ((0.005, 100.0), 0.005, 1e-6, ((0.0, 60.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.12, 3.5e-4, 1.0, 0.01, 0.001, 0.008, 0.05, 0.5),
+    ]
+    std22_tests = []
+    for idx22, c22 in enumerate(std22_cases):
+        (kw_in, y_w, nu_m, gu, ga2, gkw, lk, lw, ak, aw, ut, ntw, hw, dx_i, dt_i, ncap, l2, fsd) = c22
+        f12_o, (kw_o, nut_o) = _eval_std22_py(*c22)
+        if idx22 == 0:
+            assert f12_o[0] > 0.90, f"Expected inner BL F1 > 0.90, got {f12_o}"
+        if idx22 == 2:
+            assert nut_o < 1e-7, f"Expected Larsen-Fuhrman + Egorov to suppress wave nuT < 1e-7, got {nut_o}"
+        if idx22 == 3:
+            assert kw_o[0] > 0.04 and kw_o[1] > 150.0, f"Unexpected auto-wall k/omega: {kw_o}"
+        in_j = jpair(
+            jpair(jpair(*kw_in), jpair(y_w, nu_m)),
+            jpair(
+                jpair(j_m3(gu), jpair(ga2, gkw)),
+                jpair(
+                    jpair(jpair(lk, lw), jpair(ak, aw)),
+                    jpair(jpair(ut, ntw), jpair(jpair(hw, dx_i), jpair(dt_i, jpair(ncap, jpair(l2, fsd))))),
+                ),
+            ),
+        )
+        out_j = jpair(jpair(*f12_o), jpair(jpair(*kw_o), nut_o))
+        std22_tests.append({"in": [in_j], "out": out_j})
+
+    # 23. std23_roll_damping: Kato friction + Ikeda (1977) sectional eddy + Kawahara (2009) whole-hull roll damping
     #     (keep nu >= 1e-4 so G4 central-FD step h = 1e-7 has negligible truncation error, and avoid
     #     sigma == 1.0 or exact psi1/psi2 tie discontinuities)
     roll_cases = [
@@ -1525,7 +1649,7 @@ def main():
         (998.2, 1.0e-3, 4.58, 0.18, 2.788, 0.374, 0.12, 1.28, 0.55, 0.92, -0.028, 0.82, 0.04), # fine frigate midship
         (1000.0, 1.0e-3, 3.8, -0.40, 3.0, 0.32, 0.14, 1.15, 0.60, 0.93, 0.015, 0.52, 0.05),   # V-shaped end section (1-pt sep)
     ]
-    std22_tests = []
+    std23_tests = []
     for rho, nu, omega, p_r, lpp, bm, dr, sw, cb, cm, og, sig, dx in roll_cases:
         rf = rd.kato_roll_radius(bm, dr, cb, og)
         bf = rd.kato_friction_coeff(rho, sw, rf, nu, omega)
@@ -1543,9 +1667,9 @@ def main():
             jpair(jpair(rf, bf), jpair(cr_sec, be2_sec)),
             jpair(jpair(cr_kaw, be2_kaw), jpair(m_sec, m_kaw)),
         )
-        std22_tests.append({"in": [inp], "out": out})
+        std23_tests.append({"in": [inp], "out": out})
 
-    # 23. std23_roll_damping_bk_speed: Ikeda bilge-keel (B_BKN0, B_BKH0, B_BKL) & forward-speed (B_F(U), B_E(U), B_L(U))
+    # 24. std24_roll_damping_bk_speed: Ikeda bilge-keel (B_BKN0, B_BKH0, B_BKL) & forward-speed (B_F(U), B_E(U), B_L(U))
     #     Covers all 3 kappa(cm) bands (<0.92, 0.92..0.97, >0.97) and both s0 > 0.25*pi*R and s0 < 0.25*pi*R branches,
     #     staying away from branch thresholds for clean central-FD @grad verification.
     bk_speed_cases = [
@@ -1555,7 +1679,7 @@ def main():
         (1000.0, 1.50, 3.95, 0.261799388, 3.048, 0.409, 0.132, 0.95, -0.030, 0.95, 0.015, 0.914, 0.04, 0.08),  # mid cm band (0.92<cm<0.97)
         (1025.0, 0.05, 1.10, 0.087266463, 180.0, 32.0, 10.5, 0.985, 1.2, 0.96, 0.45, 50.0, 2.0e5, 8.0e7),  # near-zero speed tanker (s0 < arc)
     ]
-    std23_tests = []
+    std24_tests = []
     for rho, u_f, om, phr, lpp, bm, dr, cm, og, sig, b_bk, l_bk, bf0, be20 in bk_speed_cases:
         f_fr = rd.kato_friction_speed_factor(u_f, om, lpp)
         f_ed = rd.ikeda_eddy_speed_factor(u_f, om, lpp)
@@ -1576,7 +1700,7 @@ def main():
             jpair(jpair(f_fr, f_ed), jpair(b_l, bk_lift)),
             jpair(jpair(bk_l, bk_q), jpair(bl_tot, bq_tot)),
         )
-        std23_tests.append({"in": [inp], "out": out})
+        std24_tests.append({"in": [inp], "out": out})
 
     problems = [
         {"id": "std1_math_transcend", "max_dispatches": 1, "max_w_dyn": 385.0, "tests": std1_tests},
@@ -1639,8 +1763,9 @@ def main():
         {"id": "std19_rigid6dof", "max_dispatches": 1, "max_w_dyn": 20620.0, "tests": std19_tests},
         {"id": "std20_spalding_wall_law", "max_dispatches": 1, "max_w_dyn": 2645.0, "tests": std20_tests},
         {"id": "std21_cutcell_mg_sized", "max_dispatches": 177, "max_w_dyn": 2840.0, "tests": std21_tests},
-        {"id": "std22_roll_damping", "max_dispatches": 1, "max_w_dyn": 4775.0, "tests": std22_tests},
-        {"id": "std23_roll_damping_bk_speed", "max_dispatches": 1, "max_w_dyn": 2650.0, "tests": std23_tests},
+        {"id": "std22_kw_sst", "max_dispatches": 1, "max_w_dyn": 2470.0, "tests": std22_tests},
+        {"id": "std23_roll_damping", "max_dispatches": 1, "max_w_dyn": 4775.0, "tests": std23_tests},
+        {"id": "std24_roll_damping_bk_speed", "max_dispatches": 1, "max_w_dyn": 2650.0, "tests": std24_tests},
     ]
 
     total_vecs = sum(len(p["tests"]) for p in problems)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 End-to-end differentiable 3D hull shape & pose optimization driven by Laminate's compiled
-reverse-mode `@grad` VJP (`sk_evolve_two_level_fsi_f64.vjp` in `lam_seakeeping/seakeeping.lay`).
+reverse-mode `@grad` VJP (`sk_evolve_two_level_fsi_f64.vjp` in `lam_seakeeping/seakeeping_fsi_grad.lay`).
 
 Zero external dependencies beyond NumPy + Python stdlib (built-in pure-Python PNG & 5x7 font renderer).
 
@@ -553,72 +553,6 @@ BC_OPEN_OUTLET = 3
 BC_DIRICHLET_INLET = 4
 
 
-_PRIMAL_WRAP_C = """
-#include "kernel.h"
-void wrap_primal(
-    int32_t dim_N, int32_t dim_K, int32_t dim_P, int32_t dim_S, int32_t dim_C,
-    const lam_sh_Vec3_f64_1_t* in_pts, const int32_t* in_bcTag, const double* in_spongeW,
-    const double* in_alpha0, const lam_sh_Vec3_f64_1_t* in_vel0, const double* in_p0,
-    const lam_tup_2_t* in_dims, double in_dx, double in_dt, int32_t in_steps,
-    const lam_sh_SkCutPhysCfg_f32_2_t* in_phys,
-    const lam_tup_5_t* in_wave, const lam_tup_6_t* in_seaComps, int32_t in_seaEnable,
-    const double* in_pool, const int32_t* in_slots, const double* in_coarse,
-    const lam_sh_SdfTwoLevelDims_f32_4_t* in_brickDims,
-    const lam_sh_SdfTwoLevelGeom_lay_F64_f32_5_t* in_brickGeom,
-    const lam_sh_SdfPose_lay_F64_f32_7_t* in_pose,
-    const lam_arr_1_t* in_foils,
-    double in_epsSdf, double* out_0, uint32_t* fault_bits
-) {
-    lam_cfd__seakeeping__sk_evolve_two_level_fsi_f64(
-        dim_N, dim_K, dim_P, dim_S, dim_C,
-        in_pts, in_bcTag, in_spongeW, in_alpha0, in_vel0, in_p0,
-        *in_dims, in_dx, in_dt, in_steps, *in_phys,
-        *in_wave, in_seaComps, in_seaEnable,
-        in_pool, in_slots, in_coarse,
-        *in_brickDims, *in_brickGeom, *in_pose, *in_foils, in_epsSdf,
-        out_0, fault_bits
-    );
-}
-"""
-
-_VJP_WRAP_C = """
-#include "kernel.h"
-void wrap_vjp(
-    int32_t dim_N, int32_t dim_K, int32_t dim_P, int32_t dim_S, int32_t dim_C,
-    const lam_sh_Vec3_f64_1_t* in_pts, const int32_t* in_bcTag, const double* in_spongeW,
-    const double* in_alpha0, const lam_sh_Vec3_f64_1_t* in_vel0, const double* in_p0,
-    const lam_tup_2_t* in_dims, double in_dx, double in_dt, int32_t in_steps,
-    const lam_sh_SkCutPhysCfg_f32_2_t* in_phys,
-    const lam_tup_5_t* in_wave, const lam_tup_6_t* in_seaComps, int32_t in_seaEnable,
-    const double* in_pool, const int32_t* in_slots, const double* in_coarse,
-    const lam_sh_SdfTwoLevelDims_f32_4_t* in_brickDims,
-    const lam_sh_SdfTwoLevelGeom_lay_F64_f32_5_t* in_brickGeom,
-    const lam_sh_SdfPose_lay_F64_f32_7_t* in_pose,
-    const lam_arr_1_t* in_foils,
-    double in_epsSdf, double in_dOut,
-    lam_sh_Vec3_f64_1_t* out_0, double* out_1, double* out_2,
-    lam_sh_Vec3_f64_1_t* out_3, double* out_4, double* out_5, double* out_6,
-    lam_sh_SkCutPhysCfg__Cot_f32_11_t* out_7,
-    lam_tup_5_t* out_8, lam_tup_6_t* out_9,
-    double* out_10, double* out_11,
-    lam_sh_SdfTwoLevelGeom_lay_F64_f32_5_t* out_12,
-    lam_sh_SdfPose_lay_F64_f32_7_t* out_13,
-    lam_arr_2_t* out_14, double* out_15, uint32_t* fault_bits
-) {
-    lam_cfd__seakeeping__sk_evolve_two_level_fsi_f64__vjp(
-        dim_N, dim_K, dim_P, dim_S, dim_C,
-        in_pts, in_bcTag, in_spongeW, in_alpha0, in_vel0, in_p0,
-        *in_dims, in_dx, in_dt, in_steps, *in_phys,
-        *in_wave, in_seaComps, in_seaEnable,
-        in_pool, in_slots, in_coarse,
-        *in_brickDims, *in_brickGeom, *in_pose, *in_foils, in_epsSdf, in_dOut,
-        out_0, out_1, out_2, out_3, out_4, out_5, out_6,
-        out_7, out_8, out_9, out_10, out_11, out_12, out_13, out_14, out_15, fault_bits
-    );
-}
-"""
-
-
 def _default_cache_dir() -> str:
     base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
     return os.path.join(base, "laminate-physics", "sk_fsi_opt")
@@ -682,63 +616,6 @@ def _ensure_private_dir(path: str) -> None:
     _assert_safe_cache_path(path, is_dir=True)
 
 
-def ensure_dylib(
-    lam_bin: str | None,
-    entry: str,
-    cache_dir: str,
-    subdir: str,
-    wrap_src: str,
-    rebuild: bool = False,
-    opt_flag: str = "-O3",
-) -> str:
-    _ensure_private_dir(cache_dir)
-    key = _compute_cache_key(lam_bin, wrap_src)
-    out_dir = os.path.join(cache_dir, f"{subdir}_{key}")
-    _ensure_private_dir(out_dir)
-
-    ext = ".dylib" if sys.platform == "darwin" else ".so"
-    opt_suffix = "" if opt_flag == "-O3" else f"_{opt_flag.lstrip('-')}"
-    dylib = os.path.join(out_dir, f"libkernel_wrap{opt_suffix}{ext}")
-    c_src = os.path.join(out_dir, "kernel.c")
-    w_src = os.path.join(out_dir, "wrap.c")
-    lay_src = os.path.join(ROOT, "lam_seakeeping", "seakeeping.lay")
-
-    watch_paths = _corpus_source_paths()
-    if lam_bin is not None:
-        watch_paths.append(os.path.realpath(lam_bin))
-    src_mtime = max(os.path.getmtime(p) for p in watch_paths if os.path.exists(p))
-
-    need_compile = rebuild or (not os.path.isfile(c_src)) or (
-        lam_bin is not None and os.path.getmtime(c_src) < src_mtime
-    )
-    if need_compile:
-        if lam_bin is None:
-            raise RuntimeError(f"Missing compiled {c_src} and could not locate `lam` CLI.")
-        print(f"Compiling {entry} via {lam_bin} -> {out_dir} ...")
-        subprocess.run(
-            [lam_bin, "compile", "-corpus", lay_src, "-entry", entry, "-out", out_dir],
-            check=True,
-        )
-    if rebuild or (not os.path.isfile(w_src)) or open(w_src, encoding="utf-8").read() != wrap_src:
-        with open(w_src, "w", encoding="utf-8") as f:
-            f.write(wrap_src)
-    if (
-        rebuild
-        or need_compile
-        or (not os.path.isfile(dylib))
-        or os.path.getmtime(dylib) < max(os.path.getmtime(c_src), os.path.getmtime(w_src))
-    ):
-        # Enables pthread C99 worker pool on Linux when compiled with a multi-threaded `lam`
-        # build (laminate PR #45+); harmless no-op on the pinned single-threaded compiler.
-        mt_flags = ["-pthread", "-DLAM_USE_PTHREADS"] if sys.platform.startswith("linux") else []
-        cmd = _clang_cmd() + [opt_flag] + mt_flags + ["-shared", "-fPIC", "-I", out_dir, c_src, w_src, "-lm", "-o", dylib]
-        print(f"Building shared library {dylib} ({opt_flag}) ...")
-        subprocess.run(cmd, check=True)
-    _assert_safe_cache_path(out_dir, is_dir=True)
-    _assert_safe_cache_path(dylib, is_dir=False)
-    return dylib
-
-
 def _generate_pointer_wrapper_c(kernel_h_path: str, symbol: str, wrap_name: str) -> str:
     """Parse exact C prototype from `kernel.h` and emit a pointer-arg wrapper
     (immune to auto-numbered typedef suffixes and ARM64 large-struct-by-value libffi quirks)."""
@@ -793,7 +670,7 @@ def ensure_dylib_dynamic(
     c_src = os.path.join(out_dir, "kernel.c")
     h_src = os.path.join(out_dir, "kernel.h")
     w_src = os.path.join(out_dir, "wrap.c")
-    lay_src = os.path.join(ROOT, "lam_seakeeping", "seakeeping.lay")
+    lay_src = os.path.join(ROOT, "lam_seakeeping", "seakeeping_fsi_grad.lay")
 
     watch_paths = _corpus_source_paths()
     if lam_bin is not None:
@@ -989,7 +866,7 @@ def ensure_metal_dylib_dynamic(
     bm_src = os.path.join(out_dir, "bench_metal.m")
     metal_src = os.path.join(out_dir, "kernel.metal")
     w_src = os.path.join(out_dir, "wrap_metal.m")
-    lay_src = os.path.join(ROOT, "lam_seakeeping", "seakeeping.lay")
+    lay_src = os.path.join(ROOT, "lam_seakeeping", "seakeeping_fsi_grad.lay")
 
     watch_paths = _corpus_source_paths()
     if lam_bin is not None:
@@ -1034,13 +911,17 @@ class SeakeepingFsiEngine:
     and reverse-mode `@grad` `sk_evolve_two_level_fsi_f64.vjp`."""
 
     def __init__(self, lam_bin: str | None, cache_dir: str, rebuild: bool = False, opt_flag: str = "-O3"):
-        primal_so = ensure_dylib(
-            lam_bin, "sk_evolve_two_level_fsi_f64", cache_dir, "sk_primal", _PRIMAL_WRAP_C,
-            rebuild=rebuild, opt_flag=opt_flag,
+        primal_so = ensure_dylib_dynamic(
+            lam_bin, "sk_evolve_two_level_fsi_f64",
+            "lam_cfd__seakeeping_fsi_grad__sk_evolve_two_level_fsi_f64",
+            "wrap_primal", cache_dir, "sk_primal",
+            opt_flag=opt_flag, rebuild=rebuild,
         )
-        vjp_so = ensure_dylib(
-            lam_bin, "sk_evolve_two_level_fsi_f64.vjp", cache_dir, "sk_vjp", _VJP_WRAP_C,
-            rebuild=rebuild, opt_flag=opt_flag,
+        vjp_so = ensure_dylib_dynamic(
+            lam_bin, "sk_evolve_two_level_fsi_f64.vjp",
+            "lam_cfd__seakeeping_fsi_grad__sk_evolve_two_level_fsi_f64__vjp",
+            "wrap_vjp", cache_dir, "sk_vjp",
+            opt_flag=opt_flag, rebuild=rebuild,
         )
         self.lib_p = ctypes.CDLL(primal_so)
         self.lib_v = ctypes.CDLL(vjp_so)
@@ -1376,7 +1257,7 @@ class SeakeepingFsiMetalF32Engine:
         primal_so = ensure_metal_dylib_dynamic(
             lam_bin,
             "sk_evolve_two_level_fsi_f32",
-            "lam_cfd__seakeeping__sk_evolve_two_level_fsi_f32_metal_run",
+            "lam_cfd__seakeeping_fsi_grad__sk_evolve_two_level_fsi_f32_metal_run",
             "wrap_primal_f32_metal",
             cache_dir,
             "sk_primal_f32_metal",
@@ -1386,7 +1267,7 @@ class SeakeepingFsiMetalF32Engine:
         vjp_so = ensure_metal_dylib_dynamic(
             lam_bin,
             "sk_evolve_two_level_fsi_f32.vjp",
-            "lam_cfd__seakeeping__sk_evolve_two_level_fsi_f32__vjp_metal_run",
+            "lam_cfd__seakeeping_fsi_grad__sk_evolve_two_level_fsi_f32__vjp_metal_run",
             "wrap_vjp_f32_metal",
             cache_dir,
             "sk_vjp_f32_metal",
@@ -1622,7 +1503,7 @@ class Seakeeping6DofEngine:
         primal_so = ensure_dylib_dynamic(
             lam_bin,
             "sk_evolve_two_level_6dof_f64",
-            "lam_cfd__seakeeping__sk_evolve_two_level_6dof_f64",
+            "lam_cfd__seakeeping_fsi_grad__sk_evolve_two_level_6dof_f64",
             "wrap_primal6",
             cache_dir,
             "sk6_primal",
@@ -1637,7 +1518,7 @@ class Seakeeping6DofEngine:
             vjp_so = ensure_dylib_dynamic(
                 lam_bin,
                 "sk_evolve_two_level_6dof_f64.vjp",
-                "lam_cfd__seakeeping__sk_evolve_two_level_6dof_f64__vjp",
+                "lam_cfd__seakeeping_fsi_grad__sk_evolve_two_level_6dof_f64__vjp",
                 "wrap_vjp6",
                 cache_dir,
                 "sk6_vjp",

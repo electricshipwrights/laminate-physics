@@ -1,0 +1,181 @@
+{
+  "lamp_bundle_kernels": 9,
+  "metal_gpu_available": true,
+  "hulls": {
+    "warped-planing": {
+      "nu": 13,
+      "nv": 15,
+      "solve_ms": 18.45,
+      "step_file": "validation/cad/hull_vbs_warped_planing.step",
+      "step_audit": {
+        "file_bytes": 47265,
+        "n_entities": 671,
+        "n_solids": 1,
+        "solids": [
+          {
+            "solid_id": 651,
+            "V": 8,
+            "E": 12,
+            "F": 6,
+            "chi": 2
+          }
+        ],
+        "max_bspline_seam_dev_mm": 0.0,
+        "has_chine_split": true,
+        "v_chine": 0.52,
+        "keel_snap_mm": 0.0,
+        "stem_snap_mm": 0.014890974857461827,
+        "transom_plane_snap_mm": 0.00023185458303487394,
+        "transom_surface_type": "PLANE"
+      },
+      "stl_file": "validation/cad/hull_vbs_warped_planing.stl",
+      "stl_audit": {
+        "file_bytes": 159184,
+        "n_triangles": 3182,
+        "open_edges": 0,
+        "non_manifold_edges": 0,
+        "flipped_edges": 0,
+        "volume_m3": 3.8854,
+        "gen_ms": 96.93
+      },
+      "sdf_brick": {
+        "backend": "metal",
+        "brick_name": "hull_vbs_warped_planing",
+        "fine_dims": [
+          244,
+          47,
+          57
+        ],
+        "coarse_dims": [
+          62,
+          13,
+          15
+        ],
+        "coarse_pts": 12090,
+        "fine_pts": 326896,
+        "active_blocks": 581,
+        "total_blocks": 1488,
+        "h_fine_mm": 30.0,
+        "gpu_kernel_ms": 408.79,
+        "total_bake_ms": 456.67
+      }
+    },
+    "fading-chine": {
+      "nu": 13,
+      "nv": 15,
+      "solve_ms": 19.39,
+      "step_file": "validation/cad/hull_vbs_fading_chine.step",
+      "step_audit": {
+        "file_bytes": 47211,
+        "n_entities": 671,
+        "n_solids": 1,
+        "solids": [
+          {
+            "solid_id": 651,
+            "V": 8,
+            "E": 12,
+            "F": 6,
+            "chi": 2
+          }
+        ],
+        "max_bspline_seam_dev_mm": 0.0,
+        "has_chine_split": true,
+        "v_chine": 0.55,
+        "keel_snap_mm": 0.0,
+        "stem_snap_mm": 0.12308469478240698,
+        "transom_plane_snap_mm": 0.00020333052816567943,
+        "transom_surface_type": "PLANE"
+      },
+      "stl_file": "validation/cad/hull_vbs_fading_chine.stl",
+      "stl_audit": {
+        "file_bytes": 159184,
+        "n_triangles": 3182,
+        "open_edges": 0,
+        "non_manifold_edges": 0,
+        "flipped_edges": 0,
+        "volume_m3": 4.1785,
+        "gen_ms": 96.83
+      },
+      "sdf_brick": {
+        "backend": "metal",
+        "brick_name": "hull_vbs_fading_chine",
+        "fine_dims": [
+          241,
+          49,
+          54
+        ],
+        "coarse_dims": [
+          61,
+          13,
+          15
+        ],
+        "coarse_pts": 11895,
+        "fine_pts": 355048,
+        "active_blocks": 632,
+        "total_blocks": 1519,
+        "h_fine_mm": 30.0,
+        "gpu_kernel_ms": 448.65,
+        "total_bake_ms": 497.67
+      }
+    },
+    "plumb-stem": {
+      "nu": 13,
+      "nv": 11,
+      "solve_ms": 26.78,
+      "step_file": "validation/cad/hull_vbs_plumb_stem.step",
+      "step_audit": {
+        "file_bytes": 32525,
+        "n_entities": 466,
+        "n_solids": 1,
+        "solids": [
+          {
+            "solid_id": 446,
+            "V": 5,
+            "E": 7,
+            "F": 4,
+            "chi": 2
+          }
+        ],
+        "max_bspline_seam_dev_mm": 0.0,
+        "has_chine_split": false,
+        "v_chine": null,
+        "keel_snap_mm": 0.0,
+        "stem_snap_mm": 0.4698491006211259,
+        "transom_plane_snap_mm": 5.903724741074257e-06,
+        "transom_surface_type": "PLANE"
+      },
+      "stl_file": "validation/cad/hull_vbs_plumb_stem.stl",
+      "stl_audit": {
+        "file_bytes": 159184,
+        "n_triangles": 3182,
+        "open_edges": 0,
+        "non_manifold_edges": 0,
+        "flipped_edges": 0,
+        "volume_m3": 4.4782,
+        "gen_ms": 96.88
+      },
+      "sdf_brick": {
+        "backend": "metal",
+        "brick_name": "hull_vbs_plumb_stem",
+        "fine_dims": [
+          230,
+          48,
+          56
+        ],
+        "coarse_dims": [
+          59,
+          13,
+          15
+        ],
+        "coarse_pts": 11505,
+        "fine_pts": 340578,
+        "active_blocks": 612,
+        "total_blocks": 1218,
+        "h_fine_mm": 30.0,
+        "gpu_kernel_ms": 371.16,
+        "total_bake_ms": 414.04
+      }
+    }
+  },
+  "comparison_figure": "docs/hull_cad_vbs_comparison.svg"
+}

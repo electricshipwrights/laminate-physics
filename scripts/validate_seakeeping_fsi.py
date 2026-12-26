@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 End-to-end physics validation for `lam_seakeeping`'s upgraded finite-Re differentiable FSI kernel
-(`sk_evolve_two_level_fsi_f64` in `lam_seakeeping/seakeeping.lay`).
+(`sk_evolve_two_level_fsi_f64` in `lam_seakeeping/seakeeping_fsi_grad.lay`).
 
 Compiles `sk_evolve_two_level_fsi_f64` via `lam compile` (C99 `-O3` oracle or Apple Metal GPU) and
 verifies three finite-Re hydrodynamic benchmarks on real two-level `SDFBrick` geometries:
@@ -614,7 +614,7 @@ def main() -> int:
         kdir = os.path.join(work_dir, "sk_evolve_two_level_fsi_f64")
         compile_kernel(
             lam_bin,
-            os.path.join(ROOT, "lam_seakeeping", "seakeeping.lay"),
+            os.path.join(ROOT, "lam_seakeeping", "seakeeping_fsi_grad.lay"),
             "sk_evolve_two_level_fsi_f64",
             kdir,
             dims="",
