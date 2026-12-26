@@ -658,7 +658,6 @@ def main():
         False,
         True, True, True,
     ]
-
     # Multi-surface golden fixtures for `hw_vlm_grad_multifoil_f64`
     # Compact 3-surface T-foil + aft stabilizer + vertical strut (NST=10, NB=12, NSTR=7)
     surf_main = {
@@ -751,12 +750,16 @@ def main():
         {
             "id": "hw_vlm_grad_steady_forces_f64",
             "tol": 1e-10,
+            "max_dispatches": 9,
+            "max_w_dyn": 86400.0,
             "grad_active": grad_active,
             "tests": tests,
         },
         {
             "id": "hw_vlm_grad_multifoil_f64",
             "tol": 1e-10,
+            "max_dispatches": 15,
+            "max_w_dyn": 58100.0,
             "grad_active": multi_grad_active,
             "tests": multi_tests,
         },
