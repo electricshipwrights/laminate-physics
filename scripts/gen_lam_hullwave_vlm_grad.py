@@ -275,6 +275,8 @@ def main():
     problems = [{
         "id": "hw_vlm_grad_steady_forces_f64",
         "tol": 1e-10,
+        "max_dispatches": 9,
+        "max_w_dyn": 86400.0,
         "grad_active": grad_active,
         "tests": tests,
     }]

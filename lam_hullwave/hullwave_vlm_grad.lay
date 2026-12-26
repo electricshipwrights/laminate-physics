@@ -96,16 +96,16 @@ def hwvgPrepVel8PiRaw(
   pr: HwVlmGradPrep,
 ): Vec3[F64] = {
   val p = pr.p
-  val r0 = x - p.p0; val s0 = r0.normSq; val i0 = 1.0 / (s0 + 1.0e-18).sqrt
-  val r1 = x - p.p1; val s1 = r1.normSq; val i1 = 1.0 / (s1 + 1.0e-18).sqrt
-  val r2 = x - p.p2; val s2 = r2.normSq; val i2 = 1.0 / (s2 + 1.0e-18).sqrt
-  val r3 = x - p.p3; val s3 = r3.normSq; val i3 = 1.0 / (s3 + 1.0e-18).sqrt
+  val r0 = x - p.p0; val s0 = r0.normSq; val i0 = (s0 + 1.0e-18).rsqrt
+  val r1 = x - p.p1; val s1 = r1.normSq; val i1 = (s1 + 1.0e-18).rsqrt
+  val r2 = x - p.p2; val s2 = r2.normSq; val i2 = (s2 + 1.0e-18).rsqrt
+  val r3 = x - p.p3; val s3 = r3.normSq; val i3 = (s3 + 1.0e-18).rsqrt
   val uCore = hwvgSegVel8Pi(r0, s0, i0, r1, s1, i1, pr.e01) +
     hwvgSegVel8Pi(r1, s1, i1, r2, s2, i2, pr.e12) +
     hwvgSegVel8Pi(r3, s3, i3, r0, s0, i0, pr.e30)
   if (pr.isTe != 0) {
-    val rw2 = x - pr.w2; val sw2 = rw2.normSq; val iw2 = 1.0 / (sw2 + 1.0e-18).sqrt
-    val rw3 = x - pr.w3; val sw3 = rw3.normSq; val iw3 = 1.0 / (sw3 + 1.0e-18).sqrt
+    val rw2 = x - pr.w2; val sw2 = rw2.normSq; val iw2 = (sw2 + 1.0e-18).rsqrt
+    val rw3 = x - pr.w3; val sw3 = rw3.normSq; val iw3 = (sw3 + 1.0e-18).rsqrt
     uCore +
       hwvgSegVel8Pi(r2,  s2,  i2,  rw2, sw2, iw2, pr.e2w) +
       hwvgSegVel8Pi(rw2, sw2, iw2, rw3, sw3, iw3, pr.eww) +
@@ -120,6 +120,7 @@ def hwvgPrepVel8PiRaw(
 //   - `imageMode == 0`: unbounded fluid
 //   - `imageMode < 0` (`-1`): rigid lid / ground effect (`u_z = 0` at `z = zImg`)
 //   - `imageMode > 0` (`+1`): linearized high-Fn free surface (`phi = 0` at `z = zImg`)
+@grad(remat)
 def hwvgPanelVelUnit(
   x:         Vec3[F64],
   pr:        HwVlmGradPrep,
@@ -163,7 +164,7 @@ def hwvgSurfPtCS(
   )
 }
 
-def hwvgBuildPanels[NS1, NB](
+def hwvgBuildPanelsView[NS1, NB](
   yStat:    Buf[F64, NS1],
   chord:    Buf[F64, NS1],
   twist:    Buf[F64, NS1],
@@ -172,7 +173,7 @@ def hwvgBuildPanels[NS1, NB](
   dihedral: Buf[F64, NS1],
   nc:       I32,
   ns:       I32,
-): Buf[HwVlmGradPanel, NB] = {
+): View[HwVlmGradPanel, NB] = {
   val invNc = 1.0 / nc.toF64
   (0 until NB).map { idx =>
     val ic = idx / ns
@@ -219,7 +220,20 @@ def hwvgBuildPanels[NS1, NB](
     val xc = (xc0 + xc1) * 0.5
 
     HwVlmGradPanel(p0, p1, p2, p3, xc, n, area)
-  }.toBuf
+  }
+}
+
+def hwvgBuildPanels[NS1, NB](
+  yStat:    Buf[F64, NS1],
+  chord:    Buf[F64, NS1],
+  twist:    Buf[F64, NS1],
+  camber:   Buf[F64, NS1],
+  sweep:    Buf[F64, NS1],
+  dihedral: Buf[F64, NS1],
+  nc:       I32,
+  ns:       I32,
+): Buf[HwVlmGradPanel, NB] = {
+  hwvgBuildPanelsView[NS1, NB](yStat, chord, twist, camber, sweep, dihedral, nc, ns).toBuf
 }
 
 // ============================================================================
@@ -249,20 +263,19 @@ kernel def hw_vlm_grad_steady_forces_f64[NS1, NB](
   xRef:       F64,
   zRef:       F64,
 ): HwVlmGradMetrics = {
-  val panels = hwvgBuildPanels[NS1, NB](yStat, chord, twist, camber, sweep, dihedral, nc, ns)
   val wakeVec = Vec3(-wakeLen, 0.0, 0.0)
   val twoZImg = zImg + zImg
   val uInfVec = Vec3(uInf, 0.0, 0.0)
   val xRefVec = Vec3(xRef, 0.0, zRef)
 
-  // Hoist per-panel edge lengths & wake vertices to O(NB) before O(NB^2) AIC & force passes.
-  val prep = (0 until NB).map { j =>
-    val p = panels(j)
+  // Fuse panel construction, per-panel edge/wake prep, and tangency RHS into 1 `NB` dispatch via `.toBufs`!
+  val panelsView = hwvgBuildPanelsView[NS1, NB](yStat, chord, twist, camber, sweep, dihedral, nc, ns)
+  val (panels, prep, rhs) = View.map(0 until NB, panelsView) { (j, p) =>
     val icJ = j / ns
     val isTeJ = if (icJ + 1 == nc) { 1 } else { 0 }
     val w2 = p.p2 + wakeVec
     val w3 = p.p3 + wakeVec
-    HwVlmGradPrep(
+    val pr = HwVlmGradPrep(
       p, w2, w3, isTeJ,
       hwvgPrepEdge(p.p0, p.p1, coreEps),
       hwvgPrepEdge(p.p1, p.p2, coreEps),
@@ -272,26 +285,24 @@ kernel def hw_vlm_grad_steady_forces_f64[NS1, NB](
       hwvgPrepEdge(w2, w3, coreEps),
       hwvgPrepEdge(w3, p.p3, coreEps),
     )
-  }.toBuf
+    (p, pr, uInfVec.dot(p.n))
+  }.toBufs
 
   // 1. Assemble NB x NB steady horseshoe AIC matrix `A(i, j) = u_unit(xc_i; panel_j + wake_j) . n_i`
-  val aMat = (0 until NB).tabulate2d(0 until NB) { (i, j) =>
-    val pi = panels(i)
-    val prj = prep(j)
+  //    using direct `panels.tabulate2d(prep)` (fuses cleanly with `Solver.luSolve` adjoint, zero `scatterAdd`).
+  val aMat = panels.tabulate2d(prep) { (pi, prj) =>
     hwvgPanelVelUnit(pi.xc, prj, imageMode, twoZImg).dot(pi.n)
   }
 
-  // 2. Tangency RHS `b_i = u_foil . n_i = (uInf, 0, 0) . n_i` and exact `Solver.luSolve`
-  val rhs = panels.view.map { pi => uInfVec.dot(pi.n) }.toBuf
+  // 2. Exact `Solver.luSolve` circulation solve
   val gamma = Solver.luSolve(aMat, rhs)
 
   // 3. Induced velocity at unique bound edge midpoints (`m0`, `m1`, and `m3` only at left tip `isp == 0`)
   val zeroV = Vec3(0.0, 0.0, 0.0)
   val zeroV3 = (zeroV, (zeroV, zeroV))
-  val uInd3 = (0 until NB).reduce2d(0 until NB, zeroV3) { (i, j) =>
-    val pi = panels(i)
-    val prj = prep(j)
-    val gj = gamma(j)
+  val uInd3 = View.zip(0 until NB, panels).reduce2d(View.zip(prep, gamma), zeroV3) { (ip, pg) =>
+    val (i, pi) = ip
+    val (prj, gj) = pg
     val ispI = i - (i / ns) * ns
     val m0 = (pi.p0 + pi.p1) * 0.5
     val m1 = (pi.p1 + pi.p2) * 0.5
@@ -307,17 +318,17 @@ kernel def hw_vlm_grad_steady_forces_f64[NS1, NB](
   }
 
   // 4. Exact 3D Kutta-Joukowski force, induced drag, half-span root bending moment & pitching moment
+  //    using zero-atomic `.shift3d((nc, ns, 1), ...)` along chord (`-1, 0, 0`) and span (`0, -1, 0`).
+  val dimsLat = (nc, ns, 1)
+  val gUpView = gamma.shift3d(dimsLat, (-1, 0, 0), Halo.Zero)
+  val u1LeftView = uInd3.view.map { u => u._2._1 }.shift3d(dimsLat, (0, -1, 0), Halo.Zero)
   val zeroM = HwVlmGradMetrics(0.0, 0.0, 0.0, 0.0, 0.0)
-  (0 until NB).map { i =>
-    val p = panels(i)
-    val ic = i / ns
-    val isp = i - ic * ns
-    val gi = gamma(i)
-    val gUp = if (ic > 0) { gamma(i - ns) } else { 0.0 }
+  View.map(0 until NB, panels, gamma, gUpView, uInd3, u1LeftView) { (i, p, gi, gUp, u3Tup, u1Left) =>
+    val isp = i - (i / ns) * ns
     val dGLe = gi - gUp
 
-    val (u0, (u1, u3Raw)) = uInd3(i)
-    val u3 = if (isp > 0) { uInd3(i - 1)._2._1 } else { u3Raw }
+    val (u0, (u1, u3Raw)) = u3Tup
+    val u3 = if (isp > 0) { u1Left } else { u3Raw }
 
     val m0 = (p.p0 + p.p1) * 0.5
     val l0 = p.p1 - p.p0
