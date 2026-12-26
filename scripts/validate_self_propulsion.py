@@ -127,6 +127,7 @@ class SpDiskGeomC(ctypes.Structure):
         ("halfThick", ctypes.c_double),
         ("dx", ctypes.c_double),
         ("dV", ctypes.c_double),
+        ("rhoWater", ctypes.c_double),
     ]
 
 
@@ -141,6 +142,7 @@ class SpDiskSampleC(ctypes.Structure):
 
 class SpGovernorParamsC(ctypes.Structure):
     _fields_ = [
+        ("nRef", ctypes.c_double),
         ("kp", ctypes.c_double),
         ("ki", ctypes.c_double),
         ("nMin", ctypes.c_double),
@@ -272,8 +274,8 @@ def benchmark_gpu_disk_inject(
         m_sig = re.search(r"lam_hydro__self_propulsion__sp_disk_inject_f64_metal_run\(([^)]+)\)", body)
         disk_ty = re.search(r"(\w+)\s+in_disk", m_sig.group(1)).group(1)
         pso_init = "\n".join(
-            f'        psos[{i}] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"{nm}"] error:&err];'
-            f' if (!psos[{i}]) return 10;'
+            f'        id<MTLFunction> fn_{i} = [lib newFunctionWithName:@"{nm}"]; if (!fn_{i}) return 9;'
+            f' psos[{i}] = [dev newComputePipelineStateWithFunction:fn_{i} error:&err]; if (!psos[{i}]) return 10;'
             for i, nm in enumerate(pso_names)
         )
         runner_m = os.path.join(td, "gpu_sp_runner.m")
@@ -281,6 +283,7 @@ def benchmark_gpu_disk_inject(
             fo.write("#include <mach/mach_time.h>\n" + body + f"""
 int main(int argc, char** argv) {{
     @autoreleasepool {{
+        if (argc < 11) return 1;
         const char* cellPath = argv[1];
         const char* diskPath = argv[2];
         const char* outPath  = argv[3];
@@ -290,13 +293,24 @@ int main(int argc, char** argv) {{
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         if (!dev) return 2;
         id<MTLCommandQueue> queue = [dev newCommandQueue];
+        if (!queue) return 2;
         NSError* err = nil;
         NSString* src = [NSString stringWithContentsOfFile:@"{metal_path}" encoding:NSUTF8StringEncoding error:&err];
+        if (!src) return 3;
         MTLCompileOptions* opts = [MTLCompileOptions new];
+#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+        if (@available(macOS 15.0, *)) {{
+            opts.mathMode = MTLMathModeSafe;
+            opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+        }} else {{
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        opts.fastMathEnabled = NO;
+            opts.fastMathEnabled = NO;
 #pragma clang diagnostic pop
+        }}
+#else
+        opts.fastMathEnabled = NO;
+#endif
         id<MTLLibrary> lib = [dev newLibraryWithSource:src options:opts error:&err];
         if (!lib) return 3;
         id<MTLComputePipelineState> psos[{len(pso_names)}];
@@ -309,15 +323,20 @@ int main(int argc, char** argv) {{
         if (!bCell || !bOut) return 4;
 
         FILE* f;
-        f = fopen(cellPath, "rb"); if (!f) return 5; fread([bCell contents], 1, cBytes, f); fclose(f);
+        f = fopen(cellPath, "rb"); if (!f) return 5;
+        if (fread([bCell contents], 1, cBytes, f) != cBytes) {{ fclose(f); return 5; }}
+        fclose(f);
         {disk_ty} diskVal;
-        f = fopen(diskPath, "rb"); if (!f) return 5; fread(&diskVal, sizeof(diskVal), 1, f); fclose(f);
+        f = fopen(diskPath, "rb"); if (!f) return 5;
+        if (fread(&diskVal, sizeof(diskVal), 1, f) != 1) {{ fclose(f); return 5; }}
+        fclose(f);
 
-        uint32_t flt = 0u;
+        uint32_t flt = 0u, flt_acc = 0u;
         uint64_t bWSum, bWrSum, bThrust, bTorque, bDt, bUCap;
         memcpy(&bWSum, &wSum, 8); memcpy(&bWrSum, &wrSum, 8); memcpy(&bThrust, &thrustN, 8);
         memcpy(&bTorque, &torqueNm, 8); memcpy(&bDt, &dt, 8); memcpy(&bUCap, &uCap, 8);
         lam_hydro__self_propulsion__sp_disk_inject_f64_metal_run(dev, queue, psos, N, bCell, diskVal, bWSum, bWrSum, bThrust, bTorque, bDt, bUCap, bOut, &flt);
+        flt_acc |= flt;
 
         mach_timebase_info_data_t tb; mach_timebase_info(&tb);
         int reps = 10;
@@ -325,12 +344,15 @@ int main(int argc, char** argv) {{
         for (int r = 0; r < reps; r++) {{
             flt = 0u;
             lam_hydro__self_propulsion__sp_disk_inject_f64_metal_run(dev, queue, psos, N, bCell, diskVal, bWSum, bWrSum, bThrust, bTorque, bDt, bUCap, bOut, &flt);
+            flt_acc |= flt;
         }}
         uint64_t t1 = mach_absolute_time();
         double ms = ((double)(t1 - t0) * tb.numer / tb.denom / 1e6) / (double)reps;
-        printf("GPU_MS=%.4f FAULT=%u\\n", ms, flt);
-        f = fopen(outPath, "wb"); if (!f) return 6; fwrite([bOut contents], 1, oBytes, f); fclose(f);
-        return flt == 0u ? 0 : 7;
+        printf("GPU_MS=%.4f FAULT=%u\\n", ms, flt_acc);
+        f = fopen(outPath, "wb"); if (!f) return 6;
+        if (fwrite([bOut contents], 1, oBytes, f) != oBytes) {{ fclose(f); return 6; }}
+        fclose(f);
+        return flt_acc == 0u ? 0 : 7;
     }}
 }}
 """)
@@ -397,7 +419,7 @@ def enc_cell(c: SpFluidCellC) -> Any:
 
 
 def enc_disk(d: SpDiskGeomC) -> Any:
-    return enc_pair([enc_v3(d.ctr), enc_v3(d.axis), d.rHub, d.rEff, d.halfThick, d.dx, d.dV])
+    return enc_pair([enc_v3(d.ctr), enc_v3(d.axis), d.rHub, d.rEff, d.halfThick, d.dx, d.dV, d.rhoWater])
 
 
 def enc_sample(s: SpDiskSampleC) -> Any:
@@ -405,7 +427,7 @@ def enc_sample(s: SpDiskSampleC) -> Any:
 
 
 def enc_gov_p(g: SpGovernorParamsC) -> Any:
-    return enc_pair([g.kp, g.ki, g.nMin, g.nMax, g.intClamp])
+    return enc_pair([g.nRef, g.kp, g.ki, g.nMin, g.nMax, g.intClamp])
 
 
 def enc_gov_o(o: SpGovernorOutC) -> Any:
@@ -422,7 +444,7 @@ def generate_ci_fixtures(clib: SelfPropulsionCLib, prop_mp687: SpPropCurveC, out
     # Compact 6-cell smooth interior disk fixture (all cells inside active smooth zone for clean `@grad`!)
     disk = SpDiskGeomC(
         Vec3F64(6.905, 0.0, -0.2875), Vec3F64(1.0, 0.0, 0.0),
-        0.0183, 0.1215, 0.0765, 0.09, 0.09 ** 3,
+        0.0183, 0.1215, 0.0765, 0.09, 0.09 ** 3, 1000.0,
     )
     cells_list = [
         SpFluidCellC(Vec3F64(6.89, 0.05, -0.24), Vec3F64(0.72, 0.02, -0.01), 0.94, 0.0, 0.12),
@@ -436,8 +458,8 @@ def generate_ci_fixtures(clib: SelfPropulsionCLib, prop_mp687: SpPropCurveC, out
     smp, _ = clib.disk_sample(c_arr, len(cells_list), disk)
     vel_out, _ = clib.disk_inject(c_arr, len(cells_list), disk, smp.wSum, smp.wrSum, 22.7, 0.62, 0.004, 7.4)
 
-    gov_p = SpGovernorParamsC(0.012, 0.045, 2.0, 25.0, 200.0)
-    gov_o = clib.governor_step(0.82, 42.5, 18.2, 8.2, 1.5, 0.004, prop_mp687, gov_p)
+    gov_p = SpGovernorParamsC(7.8, 0.03, 0.20, 2.0, 25.0, 200.0)
+    gov_o = clib.governor_step(0.95, 42.5, 18.2, 8.2, 1.5, 0.004, prop_mp687, gov_p)
 
     problems = [
         {
@@ -458,7 +480,7 @@ def generate_ci_fixtures(clib: SelfPropulsionCLib, prop_mp687: SpPropCurveC, out
         {
             "id": "sp_coupled_governor_step_f64",
             "tests": [{
-                "in": [0.82, 42.5, 18.2, 8.2, 1.5, 0.004, enc_prop(prop_mp687), enc_gov_p(gov_p)],
+                "in": [0.95, 42.5, 18.2, 8.2, 1.5, 0.004, enc_prop(prop_mp687), enc_gov_p(gov_p)],
                 "out": enc_gov_o(gov_o),
             }],
         },
@@ -611,11 +633,13 @@ def main() -> None:
         )
         assert bal_err < 1e-11, f"Thrust balance residual too large: {bal_err}"
         assert abs(op_jbc.nRps - 7.80) / 7.80 < 0.03, f"JBC n_SP out of range: {op_jbc.nRps}"
+        eta_d_check = abs(op_jbc.peW / op_jbc.pdW - op_jbc.etaD)
+        assert eta_d_check < 1e-12, f"Model-scale peW/pdW != etaD: {eta_d_check}"
         results["jbc_case_1_5a"] = {
             "n_rps": round(op_jbc.nRps, 4), "efd_n_rps": 7.80,
             "J": round(op_jbc.jAdv, 4), "KT": round(op_jbc.kt, 4), "efd_KT": 0.217,
             "KQ10": round(op_jbc.kq10, 4), "thrust_N": round(op_jbc.thrustN, 3),
-            "thrust_balance_err_N": bal_err,
+            "thrust_balance_err_N": bal_err, "peW_over_pdW_err": eta_d_check,
             "etaO": round(op_jbc.etaO, 4), "etaH": round(op_jbc.etaH, 4), "etaD": round(op_jbc.etaD, 4),
             "C_T": round(op_jbc.ctLoading, 3), "u_ind_m_s": round(op_jbc.uIndAxial, 4),
         }
@@ -669,7 +693,7 @@ def main() -> None:
 
         disk = SpDiskGeomC(
             Vec3F64(6.905, 0.0, -0.2875), Vec3F64(1.0, 0.0, 0.0),
-            0.0183, max(0.1015, 1.35 * dx), 0.85 * dx, dx, dx ** 3,
+            0.0183, max(0.1015, 1.35 * dx), 0.85 * dx, dx, dx ** 3, 1000.0,
         )
         c_ptr = cells_np.ctypes.data_as(ctypes.POINTER(SpFluidCellC))
         smp, smp_ms = clib.disk_sample(c_ptr, n_cells, disk)
@@ -677,29 +701,90 @@ def main() -> None:
         vel_out_c, inj_c_ms = clib.disk_inject(c_ptr, n_cells, disk, smp.wSum, smp.wrSum, t_target, q_target, dt, 7.4)
         vel_c_np = np.ctypeslib.as_array(vel_out_c).view(np.float64).reshape(n_cells, 3)
 
-        # Verify exact discrete integral conservation of thrust and torque!
+        # Verify exact discrete integral conservation of thrust and torque (freshwater 1000 & seawater 1025)!
         dv = vel_c_np - cells_np[:, 3:6]
         t_meas = float(np.sum(1000.0 * dv[:, 0] / dt * (dx ** 3)))
         ry = cells_np[:, 1] - disk.ctr.y
         rz = cells_np[:, 2] - disk.ctr.z
         r_rad = np.hypot(ry, rz)
-        # Right-handed swirl tangent t_hat = (-1, 0, 0) x (0, ry/r, rz/r) = (0, rz/r, -ry/r)
         t_y = np.where(r_rad > 1e-6, rz / np.maximum(r_rad, 1e-12), 0.0)
         t_z = np.where(r_rad > 1e-6, -ry / np.maximum(r_rad, 1e-12), 0.0)
         dv_tg = dv[:, 1] * t_y + dv[:, 2] * t_z
         q_meas = float(np.sum(1000.0 * r_rad * dv_tg / dt * (dx ** 3)))
         t_rel_err = abs(t_meas - t_target) / t_target
         q_rel_err = abs(q_meas - q_target) / q_target
+
+        disk_sw = SpDiskGeomC(
+            disk.ctr, disk.axis, disk.rHub, disk.rEff, disk.halfThick, disk.dx, disk.dV, 1025.0,
+        )
+        vel_out_sw, _ = clib.disk_inject(c_ptr, n_cells, disk_sw, smp.wSum, smp.wrSum, t_target, q_target, dt, 7.4)
+        dv_sw = np.ctypeslib.as_array(vel_out_sw).view(np.float64).reshape(n_cells, 3) - cells_np[:, 3:6]
+        t_sw_err = abs(float(np.sum(1025.0 * dv_sw[:, 0] / dt * (dx ** 3))) - t_target) / t_target
+        q_sw_err = abs(float(np.sum(1025.0 * r_rad * (dv_sw[:, 1] * t_y + dv_sw[:, 2] * t_z) / dt * (dx ** 3))) - q_target) / q_target
         print(
             f"  202,752-cell disk (activeW={smp.activeW:.1f}, uDisk={smp.uDiskAvg:.4f} m/s): "
-            f"T={t_meas:.6f} vs {t_target:.6f} N (rel={t_rel_err:.2e}) | "
-            f"Q={q_meas:.6f} vs {q_target:.6f} N*m (rel={q_rel_err:.2e}) | C99 sample={smp_ms:.2f} ms, inject={inj_c_ms:.2f} ms"
+            f"T={t_meas:.6f} vs {t_target:.6f} N (rel={t_rel_err:.2e}, sw1025={t_sw_err:.2e}) | "
+            f"Q={q_meas:.6f} vs {q_target:.6f} N*m (rel={q_rel_err:.2e}, sw1025={q_sw_err:.2e}) | "
+            f"C99 sample={smp_ms:.2f} ms, inject={inj_c_ms:.2f} ms"
         )
-        assert t_rel_err < 1e-12 and q_rel_err < 1e-12, f"Conservation error: T={t_rel_err}, Q={q_rel_err}"
+        assert t_rel_err < 1e-12 and q_rel_err < 1e-12 and t_sw_err < 1e-12 and q_sw_err < 1e-12
         results["actuator_disk_conservation"] = {
             "n_cells": n_cells, "active_cells": round(smp.activeW, 1),
             "thrust_rel_err": t_rel_err, "torque_rel_err": q_rel_err,
+            "seawater_1025_thrust_rel_err": t_sw_err, "seawater_1025_torque_rel_err": q_sw_err,
             "c99_sample_ms": round(smp_ms, 3), "c99_inject_ms": round(inj_c_ms, 3),
+        }
+
+        # --- 4. Closed-Loop Multi-Step Positional PI Governor Convergence & dt-Invariance ---
+        print("\n=== 4. Closed-Loop Multi-Step PI Governor Convergence & dt-Invariance (JBC Case 1.5a) ===")
+        gov_p = SpGovernorParamsC(6.0, 0.03, 0.25, 2.0, 25.0, 200.0)
+        dp_jbc = prop_mp687.dProp
+        a0_jbc = 0.25 * math.pi * dp_jbc * dp_jbc
+
+        def run_closed_loop(dt_step: float, t_total: float = 12.0) -> dict[str, float]:
+            n_cur, int_cur = 6.0, 0.0
+            n_steps = int(round(t_total / dt_step))
+            max_mom_res = 0.0
+            max_j_res = 0.0
+            n_at_1s = 0.0
+            for k in range(n_steps):
+                # Exact forward momentum-theory inflow at current shaft rate & true JBC wake V_A
+                j_true = op_jbc.va / (n_cur * dp_jbc)
+                kt_true = prop_mp687.kt0 + prop_mp687.kt1 * j_true + prop_mp687.kt2 * j_true * j_true
+                t_true = max(0.0, prop_mp687.rho * n_cur * n_cur * (dp_jbc ** 4) * kt_true)
+                u_ind_true = 0.5 * (math.sqrt(op_jbc.va ** 2 + 2.0 * t_true / (prop_mp687.rho * a0_jbc)) - op_jbc.va)
+                u_disk_live = op_jbc.va + u_ind_true
+                fx_hull_live = 36.44 + (1.0 - 0.803) * t_true  # R_SP = R_T + t * T
+                go = clib.governor_step(u_disk_live, fx_hull_live, 18.2, n_cur, int_cur, dt_step, prop_mp687, gov_p)
+                max_mom_res = max(max_mom_res, abs(go.vaEst + go.uInd - u_disk_live))
+                max_j_res = max(max_j_res, abs(go.jAdv - go.vaEst / (n_cur * dp_jbc)))
+                n_cur, int_cur = go.nNext, go.intErrNext
+                if abs((k + 1) * dt_step - 1.0) < 0.5 * dt_step:
+                    n_at_1s = n_cur
+            return {
+                "dt": dt_step, "n_at_1s": n_at_1s, "n_final": n_cur,
+                "n_err_vs_op": abs(n_cur - op_jbc.nRps),
+                "max_momentum_res_m_s": max_mom_res, "max_j_consistency_err": max_j_res,
+            }
+
+        cl_coarse = run_closed_loop(0.02)
+        cl_fine = run_closed_loop(0.005)
+        dt_inv_1s = abs(cl_coarse["n_at_1s"] - cl_fine["n_at_1s"])
+        dt_inv_fin = abs(cl_coarse["n_final"] - cl_fine["n_final"])
+        print(
+            f"  dt=0.020 s -> n(1s)={cl_coarse['n_at_1s']:.4f}, n_eq={cl_coarse['n_final']:.6f} rps (err={cl_coarse['n_err_vs_op']:.2e}, mom_res={cl_coarse['max_momentum_res_m_s']:.2e})\n"
+            f"  dt=0.005 s -> n(1s)={cl_fine['n_at_1s']:.4f}, n_eq={cl_fine['n_final']:.6f} rps (err={cl_fine['n_err_vs_op']:.2e}, mom_res={cl_fine['max_momentum_res_m_s']:.2e})\n"
+            f"  4x dt-invariance: |dn(1s)|={dt_inv_1s:.4f} rps, |dn_eq|={dt_inv_fin:.2e} rps"
+        )
+        assert cl_coarse["n_err_vs_op"] < 1e-4 and cl_fine["n_err_vs_op"] < 1e-4
+        assert cl_coarse["max_momentum_res_m_s"] < 1e-13 and cl_fine["max_momentum_res_m_s"] < 1e-13
+        assert cl_coarse["max_j_consistency_err"] < 1e-13 and cl_fine["max_j_consistency_err"] < 1e-13
+        assert dt_inv_1s < 0.03 and dt_inv_fin < 1e-4
+        results["closed_loop_governor"] = {
+            "target_n_rps": round(op_jbc.nRps, 6),
+            "dt_002": cl_coarse, "dt_0005": cl_fine,
+            "dt_invariance_1s_rps": round(dt_inv_1s, 5),
+            "dt_invariance_final_rps": dt_inv_fin,
         }
 
         gpu_res = None
@@ -714,13 +799,20 @@ def main() -> None:
             )
             assert gpu_res["max_gpu_vs_c99_diff"] < 1e-12
             results["gpu_disk_bench"] = gpu_res
+        elif os.path.exists(RESULTS_OUT):
+            with open(RESULTS_OUT, encoding="utf-8") as f_prev:
+                prev = json.load(f_prev)
+            if "gpu_disk_bench" in prev:
+                gpu_res = prev["gpu_disk_bench"]
+                results["gpu_disk_bench"] = gpu_res
 
-        render_powering_svg(vp_rows, ob_rows, results["jbc_case_1_5a"], gpu_res, SVG_OUT)
-        print(f"\nSaved powering SVG -> {os.path.relpath(SVG_OUT, ROOT)}")
-        os.makedirs(os.path.dirname(RESULTS_OUT), exist_ok=True)
-        with open(RESULTS_OUT, "w", encoding="utf-8") as f:
-            json.dump(results, f, indent=2)
-        print(f"Saved results JSON -> {os.path.relpath(RESULTS_OUT, ROOT)}")
+        if args.bench_gpu or not args.gen_fixtures:
+            render_powering_svg(vp_rows, ob_rows, results["jbc_case_1_5a"], gpu_res, SVG_OUT)
+            print(f"\nSaved powering SVG -> {os.path.relpath(SVG_OUT, ROOT)}")
+            os.makedirs(os.path.dirname(RESULTS_OUT), exist_ok=True)
+            with open(RESULTS_OUT, "w", encoding="utf-8") as f:
+                json.dump(results, f, indent=2)
+            print(f"Saved results JSON -> {os.path.relpath(RESULTS_OUT, ROOT)}")
 
 
 if __name__ == "__main__":

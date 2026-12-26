@@ -8,6 +8,7 @@
     "KQ10": 0.2841,
     "thrust_N": 22.715,
     "thrust_balance_err_N": 3.552713678800501e-15,
+    "peW_over_pdW_err": 2.220446049250313e-16,
     "etaO": 0.499,
     "etaH": 1.4547,
     "etaD": 0.7339,
@@ -151,14 +152,37 @@
     "active_cells": 40.0,
     "thrust_rel_err": 4.532968011228709e-16,
     "torque_rel_err": 2.597012923099781e-16,
-    "c99_sample_ms": 0.323,
-    "c99_inject_ms": 0.299
+    "seawater_1025_thrust_rel_err": 5.666210014035886e-16,
+    "seawater_1025_torque_rel_err": 0.0,
+    "c99_sample_ms": 0.372,
+    "c99_inject_ms": 0.275
+  },
+  "closed_loop_governor": {
+    "target_n_rps": 7.837267,
+    "dt_002": {
+      "dt": 0.02,
+      "n_at_1s": 7.409628715799469,
+      "n_final": 7.837266839473505,
+      "n_err_vs_op": 1.4316019392168755e-07,
+      "max_momentum_res_m_s": 2.220446049250313e-16,
+      "max_j_consistency_err": 0.0
+    },
+    "dt_0005": {
+      "dt": 0.005,
+      "n_at_1s": 7.403554859953478,
+      "n_final": 7.837266821846834,
+      "n_err_vs_op": 1.6078686559950484e-07,
+      "max_momentum_res_m_s": 2.220446049250313e-16,
+      "max_j_consistency_err": 0.0
+    },
+    "dt_invariance_1s_rps": 0.00607,
+    "dt_invariance_final_rps": 1.7626671677817285e-08
   },
   "gpu_disk_bench": {
     "n_cells": 202752,
-    "gpu_ms": 0.285,
-    "c99_ms": 0.299,
-    "gpu_speedup_vs_c99": 1.05,
+    "gpu_ms": 0.283,
+    "c99_ms": 0.275,
+    "gpu_speedup_vs_c99": 0.97,
     "max_gpu_vs_c99_diff": 2.9976021664879227e-15
   }
 }
