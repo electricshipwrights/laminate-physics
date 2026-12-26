@@ -583,6 +583,71 @@ def skEastOpenAndPhi(cL, cR, ax, cfg) = {
   skProjectedFaceCourant(cL, cR, ax, sim6._1.re, sim6._1.im)
 }
 
+// Cell-centered balanced-force pressure velocity correction matching `sk5AxisVel` identically,
+// used by `sk1_plic_advect` to reconstruct the exact solenoidal Rhie-Chow face flux `u_f^{RC}`.
+def skAxisPresCorr(alphaC, rhoC, invRhoC, gzC, pRgh, cm, cp, ax, opC, dtOverDx, negCut) = {
+  val opP = skActP(cp, negCut) * opC
+  val opM = skActP(cm, negCut) * skOpen(cm, ax)
+  val gpP = sk5FaceGrad(alphaC, rhoC, invRhoC, gzC, pRgh, cp, opP, true)
+  val gpM = sk5FaceGrad(alphaC, rhoC, invRhoC, gzC, pRgh, cm, opM, false)
+  val opSum = opP + opM
+  val raw = dtOverDx * (gpP + gpM)
+  if (opSum == 2.0) raw * 0.5 else if (opSum <= 1.0) raw else raw / opSum
+}
+
+def skPresCorrCell(st, cfg) = {
+  val c = st.c
+  val sim6 = cfg._1._1
+  val dx = sim6._1.im
+  val negCut = -0.45 * dx
+  if (c._1._1._2 <= -1.125 || c._1._2.re <= negCut) {
+    Vec3(0.0, 0.0, 0.0)
+  } else {
+    val dtOverDx = sim6._1.re / dx
+    val alphaC = c._1._1._1.re
+    val rhoC = rhoOf(alphaC)
+    val invRhoC = 1.0 / rhoC
+    val gzC = gzOf(c._2._1.z)
+    val pRgh = c._2._2._2._1.x
+    val openC = c._2._2._2._2
+    Vec3(
+      skAxisPresCorr(alphaC, rhoC, invRhoC, gzC, pRgh, st.xm, st.xp, 0, openC.x, dtOverDx, negCut),
+      skAxisPresCorr(alphaC, rhoC, invRhoC, gzC, pRgh, st.ym, st.yp, 1, openC.y, dtOverDx, negCut),
+      skAxisPresCorr(alphaC, rhoC, invRhoC, gzC, pRgh, st.zm, st.zp, 2, openC.z, dtOverDx, negCut),
+    )
+  }
+}
+
+// Start-of-step solenoidal Rhie-Chow aperture-weighted face Courant flux reconstructed from
+// projected state `(alpha^n, u^n, p_rgh^n)` and cell-centered pressure corrections `(gL, gR)`.
+def skEastOpenAndPhiRc(cL, cR, gL, gR, ax, cfg) = {
+  val sim6 = cfg._1._1
+  val dt = sim6._1.re
+  val dx = sim6._1.im
+  val openVof = skFaceOpenVof(cL, cR, dx, ax)
+  if (openVof > 0.0) {
+    val aL = cL._1._1._1.re
+    val aR = cR._1._1._1.re
+    val uStarL = axisComp(cL._2._2._1 + gL, ax)
+    val uStarR = axisComp(cR._2._2._1 + gR, ax)
+    val pL = cL._2._2._2._1.x
+    val pR = cR._2._2._2._1.x
+    val dtOverDx = dt / dx
+    val gradTerm = if (aL == aR) {
+      (pR - pL) / rhoOf(aL)
+    } else {
+      val rhoL = rhoOf(aL)
+      val rhoR = rhoOf(aR)
+      val gzF = 0.5 * (gzOf(cL._2._1.z) + gzOf(cR._2._1.z))
+      invRhoAvg(rhoL, rhoR) * ((pR - pL) - gzF * (rhoR - rhoL))
+    }
+    val phiRaw = (0.5 * (uStarL + uStarR) - dtOverDx * gradTerm) * openVof
+    Complex(openVof, ((0.5 * dtOverDx) * phiRaw).clamp(-0.165, 0.165))
+  } else {
+    Complex(0.0, 0.0)
+  }
+}
+
 def sk1aUpdateCell(c, rLims) = {
   (c._1, (c._2._1, (c._2._2._1, (Vec3(c._2._2._2._1.x, rLims.re, rLims.im), c._2._2._2._2))))
 }
@@ -830,7 +895,7 @@ def sk2ViscFace(velC, nbr1, opFace, muC) = {
 }
 
 // Viscous + SA/Vreman SGS + Spalding wall-shear predictor (NO non-conservative velocity advection),
-// paired with consistent PLIC mass-momentum advection inside `sk5_plic_vof_vel_step`.
+// paired with start-of-step consistent PLIC mass-momentum advection in `sk1_plic_advect`.
 def sk2MomSaViscCell(st1, cfg, sea) = {
   val c = st1.c
   val alpha = c._1._1._1.re

@@ -2205,10 +2205,15 @@ kernel def sk5_vof_vel_step[N](
   }.toBuf
 }
 
-// Coupled 6-DOF Geometric VOF (MYC-PLIC + Strang-symmetric Weymouth-Yue) 2-subcycle advance +
-// consistent conservative mass-momentum transport (`m_f = rho_a*phi_f + drho*F_PLIC`) + matched
-// velocity projection from post-Poisson state `(alpha^n, u*, p_rgh^n)`. Pair with `sk2_mom_sa_visc`.
-kernel def sk5_plic_vof_vel_step[N](
+// Start-of-step 6-DOF Geometric VOF (MYC-PLIC + Strang-symmetric Weymouth-Yue) 2-subcycle advance +
+// consistent conservative mass-momentum transport (`m_f = rho_a*phi_f + drho*F_PLIC`) from projected
+// state `(alpha^n, u^n, p_rgh^n)` to `(alpha^{n+1}, u^{adv}, p_rgh^{warm})`.
+// Uses `cancelDil3 = false` and `divPhi = 0.0` in `skAlphaSubstep` so Weymouth-Yue's `+cInd * dphi_ax`
+// cancels moving-hull boundary divergence identically in 100% submerged cut cells (`alpha == 1`) with
+// zero phantom air ingestion. Pair with `sk2_mom_sa_visc -> sk3_prgh_rhs_init -> sk4_prgh_mg -> sk5_vel_correct`
+// so end-of-step `vel` is strictly projected, `p_rgh` is synchronized with `alpha^{n+1}`, and velocity
+// sponge relaxation runs exactly 2x/step (`sk2_mom_sa_visc` + `sk5_vel_correct`).
+kernel def sk1_plic_advect[N](
   grid: Buf[SkCell, N],
   dims: (I32, I32, I32),
   cfg:  SkCfg,
@@ -2219,46 +2224,43 @@ kernel def sk5_plic_vof_vel_step[N](
   val negCut = -0.45 * dx
   val uCap = 0.5 * dx / dt.max(1e-12)
   val gSt = grid.stencil6(dims, Halo.Periodic)
+  val gPres = gSt.map { st => skPresCorrCell(st, cfg) }.toBuf
+  val gRx = gPres.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val gRy = gPres.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val gRz = gPres.shift3d(dims, (0, 0, 1), Halo.Periodic)
 
-  val (opPhiX, opPhiY, opPhiZ, a0, volFracs, v0) = gSt.map { st =>
-    val c = st.c
-    val vProj = sk5VelCorrectCell(st, cfg, sea)._2._2._1
-    (
-      skEastOpenAndPhi(c, st.xp, 0, cfg),
-      skEastOpenAndPhi(c, st.yp, 1, cfg),
-      skEastOpenAndPhi(c, st.zp, 2, cfg),
-      c._1._1._1.re,
-      skCellVolFrac(c._1._2.im),
-      vProj,
-    )
+  val (opPhiX, opPhiY, opPhiZ, a0, volFracs, v0) = View.map(gSt, gPres, gRx, gRy, gRz) {
+    (st, gc, grx, gry, grz) =>
+      val c = st.c
+      (
+        skEastOpenAndPhiRc(c, st.xp, gc, grx, 0, cfg),
+        skEastOpenAndPhiRc(c, st.yp, gc, gry, 1, cfg),
+        skEastOpenAndPhiRc(c, st.zp, gc, grz, 2, cfg),
+        c._1._1._1.re,
+        skCellVolFrac(c._1._2.im),
+        c._2._2._1,
+      )
   }.toBufs
 
-  val phiW = opPhiX.shift3d(dims, (-1, 0, 0), Halo.Periodic)
-  val phiS = opPhiY.shift3d(dims, (0, -1, 0), Halo.Periodic)
-  val phiB = opPhiZ.shift3d(dims, (0, 0, -1), Halo.Periodic)
-  val divPhi = View.map(opPhiX, phiW, opPhiY, phiS, opPhiZ, phiB) { (ex, wx, ny, sy, tz, bz) =>
-    (ex.im - wx.im) + (ny.im - sy.im) + (tz.im - bz.im)
-  }
-
-  val (a1Raw, v1Raw) = plicMomWeymouthYueStepVolFracXyz(a0, v0, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, uCap)
-  val (a1, v1) = View.map(gSt, a1Raw.stencil6(dims, Halo.Periodic), divPhi, v1Raw) { (st, ast, dp, v) =>
+  val (a1Raw, v1Raw) = plicMomWeymouthYueStepVolFracXyz(a0, v0, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, uCap, false)
+  val (a1, v1) = View.map(gSt, a1Raw.stencil6(dims, Halo.Periodic), v1Raw) { (st, ast, v) =>
     val c = st.c
     val bc = c._1._1._2
     val pos = c._2._1
-    val aOut = skAlphaSubstep(ast, st, 0.0, dp, cfg, sea)
+    val aOut = skAlphaSubstep(ast, st, 0.0, 0.0, cfg, sea)
     val vOut = if (bc <= -1.125) {
       if (bc < -1.75) v else Vec3(0.0, 0.0, 0.0)
     } else if (c._1._2.re <= negCut) {
-      applyVelSponge(hullBodyVel(pos, cfg), bc, pos, cfg, sea)
+      hullBodyVel(pos, cfg)
     } else {
-      applyVelSponge(v, bc, pos, cfg, sea)
+      v
     }
     (aOut, vOut)
   }.toBufs
 
-  val (a2Raw, v2Raw) = plicMomWeymouthYueStepVolFracZyx(a1, v1, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, uCap)
+  val (a2Raw, v2Raw) = plicMomWeymouthYueStepVolFracZyx(a1, v1, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, uCap, false)
   val v2Zm = v2Raw.shift3d(dims, (0, 0, -1), Halo.Periodic)
-  View.map(gSt, a2Raw.stencil6(dims, Halo.Periodic), divPhi, v2Raw, v2Zm) { (st, ast, dp, v, vzm) =>
+  View.map(gSt, a2Raw.stencil6(dims, Halo.Periodic), v2Raw, v2Zm) { (st, ast, v, vzm) =>
     val c = st.c
     val aOld = c._1._1._1.re
     val nuT = c._1._1._1.im
@@ -2266,13 +2268,13 @@ kernel def sk5_plic_vof_vel_step[N](
     val phi = c._1._2.re
     val pos = c._2._1
     val pOld = c._2._2._2._1.x
-    val aNew = skAlphaSubstep(ast, st, 0.0, dp, cfg, sea)
+    val aNew = skAlphaSubstep(ast, st, 0.0, 0.0, cfg, sea)
     val vNew = if (bc <= -1.125) {
       if (bc < -1.75) vzm else Vec3(0.0, 0.0, 0.0)
     } else if (phi <= negCut) {
-      applyVelSponge(hullBodyVel(pos, cfg), bc, pos, cfg, sea)
+      hullBodyVel(pos, cfg)
     } else {
-      applyVelSponge(v, bc, pos, cfg, sea)
+      v
     }
     val pWarm = if (bc <= -1.125 || phi <= negCut) {
       0.0

@@ -133,15 +133,16 @@ def tvdLwFace(qL, qR, dqPos, dqNeg, phi) = {
 // 3D Geometric VOF (PLIC / Scardovelli-Zaleski 2000 + MYC Normal) Primitives
 // ============================================================================
 
-// Cube root for non-negative `x` with 2 Newton polish steps (0.5-ULP accuracy in F32 & F64).
+// Cube root for non-negative `x` with 2 Newton polish steps (0.5-ULP accuracy in F32 & F64;
+// returns 0 below precision floor, matching the Python oracle identically).
 def plicCbrtPos(x) = {
-  if (x <= 0.0) {
+  val eps = selectPrec(1.0e-20, 1.0e-28)
+  if (x <= eps) {
     0.0
   } else {
-    val xSafe = x.max(selectPrec(1.0e-20, 1.0e-28))
-    val r0 = (xSafe.ln * (1.0 / 3.0)).exp
-    val r1 = (2.0 * r0 + xSafe / r0.sq) * (1.0 / 3.0)
-    (2.0 * r1 + xSafe / r1.sq) * (1.0 / 3.0)
+    val r0 = (x.ln * (1.0 / 3.0)).exp
+    val r1 = (2.0 * r0 + x / r0.sq) * (1.0 / 3.0)
+    (2.0 * r1 + x / r1.sq) * (1.0 / 3.0)
   }
 }
 
@@ -306,14 +307,27 @@ def plicSlabFrac(ap, ndSigned, ndAbs, nb, nc, cEff, highEnd) = {
   }
 }
 
+// Caps total outgoing liquid volume `fPos + fNeg <= maxOut` (proportionally rescaling if a small
+// cut cell with `volFrac < cPos + cNeg` would otherwise over-export more liquid than it holds).
+def plicCapOutFluxes(fPos, fNeg, maxOut) = {
+  val fTot = fPos + fNeg
+  if (fTot > maxOut && fTot > 0.0) {
+    val sc = maxOut / fTot
+    Complex(fPos * sc, fNeg * sc)
+  } else {
+    Complex(fPos, fNeg)
+  }
+}
+
 // Donor-cell outgoing liquid volumes `Complex(fOutPos, fOutNeg)` across the `+ax` and `-ax` faces
 // for face Courant outflows `cPos = max(phiE, 0)` and `cNeg = max(-phiW, 0)`, dividing swept slab
-// depth by cut-cell fluid volume fraction `volFrac` (`volFrac = 1.0` on full Cartesian cells).
+// depth by cut-cell fluid volume fraction `volFrac` (`volFrac = 1.0` on full Cartesian cells)
+// and enforcing `fPos + fNeg <= volFrac * a` so small cut cells cannot over-export liquid.
 def plicCellOutFluxes(a, nVec, ax, cPos, cNeg, volFrac) = {
   if (a <= 0.0 || (cPos <= 0.0 && cNeg <= 0.0)) {
     Complex(0.0, 0.0)
   } else if (a >= 1.0) {
-    Complex(cPos, cNeg)
+    plicCapOutFluxes(cPos, cNeg, volFrac)
   } else {
     val s = nVec.x.abs + nVec.y.abs + nVec.z.abs
     val invS = if (s > 0.0) 1.0 / s else 0.0
@@ -341,15 +355,17 @@ def plicCellOutFluxes(a, nVec, ax, cPos, cNeg, volFrac) = {
     } else {
       0.0
     }
-    Complex(fPos, fNeg)
+    plicCapOutFluxes(fPos, fNeg, volFrac * a)
   }
 }
 
 // Mixed Youngs-Centered (MYC, Aulisa et al. 2007) 3D unit interface normal `n = -grad(alpha)/|grad(alpha)|`
 // pointing from liquid (`alpha = 1`) into air (`alpha = 0`), computed from the 3 axis-column sums
-// `h3 = Vec3(hX, hY, hZ)` and 6 axial neighbor `alpha` values. Exact on arbitrary 3D planes and 2nd-order
-// on curved interfaces using only two `.stencil6` passes (27-point footprint).
-def plicMycNormalFromDiffs(aXm, aXp, aYm, aYp, aZm, aZp, dHzDx, dHzDy, dHyDx, dHyDz, dHxDy, dHxDz) = {
+// `h3 = Vec3(hX, hY, hZ)`, 6 axial neighbor `alpha` values, and 8 diagonal corner differences
+// `cornerDiffs = Vec3(cDx, cDy, cDz)` (true 27-point `(4, 2, 1)` Youngs stencil).
+// Picks Youngs over centered-columns whenever `yDom < cDom` (steep/diagonal planes where 3-cell
+// height columns clip and overestimate `cDom`).
+def plicMycNormalFromDiffs(aXm, aXp, aYm, aYp, aZm, aZp, dHzDx, dHzDy, dHyDx, dHyDz, dHxDy, dHxDz, cornerDiffs) = {
   val sxDir = select(aXm >= aXp, 1.0, -1.0)
   val syDir = select(aYm >= aYp, 1.0, -1.0)
   val szDir = select(aZm >= aZp, 1.0, -1.0)
@@ -373,10 +389,11 @@ def plicMycNormalFromDiffs(aXm, aXp, aYm, aYp, aZm, aZp, dHzDx, dHzDy, dHyDx, dH
   val ncz = select(useX, mzX * invX, select(useY, mzY * invY, szDir * invZ))
   val cDom = invX.max(invY.max(invZ))
 
-  // 15-point isotropic Youngs normal (`mxZ + mxY` has weight 2 at face center and 1 on 4 face edges).
-  val yx = mxZ + mxY
-  val yy = myZ + myX
-  val yz = mzY + mzX
+  // True 27-point isotropic `(4, 2, 1)` Youngs normal (`n = -grad(alpha)/|grad(alpha)|`):
+  // `2*(dHzDx + dHyDx)` weights face center by 4 and all 4 face edges by 2; `cornerDiffs.x` adds weight 1 on all 4 corners.
+  val yx = -(2.0 * (dHzDx + dHyDx) + cornerDiffs.x)
+  val yy = -(2.0 * (dHzDy + dHxDy) + cornerDiffs.y)
+  val yz = -(2.0 * (dHyDz + dHxDz) + cornerDiffs.z)
   val yNormSq = yx.sq + yy.sq + yz.sq
   val epsSq = selectPrec(1.0e-12, 1.0e-24)
   if (yNormSq <= epsSq) {
@@ -387,7 +404,7 @@ def plicMycNormalFromDiffs(aXm, aXp, aYm, aYp, aZm, aZp, dHzDx, dHzDy, dHyDx, dH
     val nyy = yy * yInv
     val nyz = yz * yInv
     val yDom = nyx.abs.max(nyy.abs.max(nyz.abs))
-    if (yDom > cDom) {
+    if (yDom < cDom) {
       Vec3(nyx, nyy, nyz)
     } else {
       Vec3(ncx, ncy, ncz)

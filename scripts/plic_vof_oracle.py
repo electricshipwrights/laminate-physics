@@ -138,11 +138,19 @@ def plic_slab_frac(ap, nd_signed, nd_abs, nb, nc, c_eff, high_end, f32=False):
     return plic_cube_vol(ap_s / sum_s, m1, m2, m3, f32=f32)
 
 
+def plic_cap_out_fluxes(f_pos, f_neg, max_out):
+    f_tot = f_pos + f_neg
+    if f_tot > max_out and f_tot > 0.0:
+        sc = max_out / f_tot
+        return (f_pos * sc, f_neg * sc)
+    return (f_pos, f_neg)
+
+
 def plic_cell_out_fluxes(a, n_vec, ax, c_pos, c_neg, vol_frac=1.0, f32=False):
     if a <= 0.0 or (c_pos <= 0.0 and c_neg <= 0.0):
         return (0.0, 0.0)
     if a >= 1.0:
-        return (c_pos, c_neg)
+        return plic_cap_out_fluxes(c_pos, c_neg, vol_frac)
     nx, ny, nz = n_vec
     s = abs(nx) + abs(ny) + abs(nz)
     inv_s = (1.0 / s) if s > 0.0 else 0.0
@@ -156,12 +164,12 @@ def plic_cell_out_fluxes(a, n_vec, ax, c_pos, c_neg, vol_frac=1.0, f32=False):
     inv_vf = 1.0 / vol_frac
     f_pos = c_pos * plic_slab_frac(ap, nd_signed, nd_abs, nb, nc, min(c_pos * inv_vf, 1.0), True, f32=f32) if c_pos > 0.0 else 0.0
     f_neg = c_neg * plic_slab_frac(ap, nd_signed, nd_abs, nb, nc, min(c_neg * inv_vf, 1.0), False, f32=f32) if c_neg > 0.0 else 0.0
-    return (f_pos, f_neg)
+    return plic_cap_out_fluxes(f_pos, f_neg, vol_frac * a)
 
 
 def plic_myc_normal_from_diffs(a_xm, a_xp, a_ym, a_yp, a_zm, a_zp,
                                dhz_dx, dhz_dy, dhy_dx, dhy_dz, dhx_dy, dhx_dz,
-                               f32=False):
+                               corner_diffs, f32=False):
     sx = 1.0 if a_xm >= a_xp else -1.0
     sy = 1.0 if a_ym >= a_yp else -1.0
     sz = 1.0 if a_zm >= a_zp else -1.0
@@ -185,7 +193,10 @@ def plic_myc_normal_from_diffs(a_xm, a_xp, a_ym, a_yp, a_zm, a_zp,
         nc = (mx_z * inv_z, my_z * inv_z, sz * inv_z)
         c_dom = inv_z
 
-    yx, yy, yz = mx_z + mx_y, my_z + my_x, mz_y + mz_x
+    cdx, cdy, cdz = corner_diffs
+    yx = -(2.0 * (dhz_dx + dhy_dx) + cdx)
+    yy = -(2.0 * (dhz_dy + dhx_dy) + cdy)
+    yz = -(2.0 * (dhy_dz + dhx_dz) + cdz)
     y_norm_sq = yx * yx + yy * yy + yz * yz
     eps_sq = 1.0e-12 if f32 else 1.0e-24
     if y_norm_sq <= eps_sq:
@@ -193,7 +204,7 @@ def plic_myc_normal_from_diffs(a_xm, a_xp, a_ym, a_yp, a_zm, a_zp,
     y_inv = 1.0 / math.sqrt(y_norm_sq)
     ny = (yx * y_inv, yy * y_inv, yz * y_inv)
     y_dom = max(abs(ny[0]), abs(ny[1]), abs(ny[2]))
-    return ny if y_dom > c_dom else nc
+    return ny if y_dom < c_dom else nc
 
 
 def plic_van_leer_scalar(q_ll, q_l, q_r, q_rr, op_w, op_ee, phi, f32=False):
@@ -235,6 +246,55 @@ def _shift3d(arr, dims, delta):
     return out
 
 
+def _corner_diffs_periodic(alpha, dims):
+    c_mmm = _shift3d(alpha, dims, (-1, -1, -1))
+    c_mmp = _shift3d(alpha, dims, (-1, -1, 1))
+    c_mpm = _shift3d(alpha, dims, (-1, 1, -1))
+    c_mpp = _shift3d(alpha, dims, (-1, 1, 1))
+    c_pmm = _shift3d(alpha, dims, (1, -1, -1))
+    c_pmp = _shift3d(alpha, dims, (1, -1, 1))
+    c_ppm = _shift3d(alpha, dims, (1, 1, -1))
+    c_ppp = _shift3d(alpha, dims, (1, 1, 1))
+    return [
+        (
+            (c_pmm[i] + c_pmp[i] + c_ppm[i] + c_ppp[i]) - (c_mmm[i] + c_mmp[i] + c_mpm[i] + c_mpp[i]),
+            (c_mpm[i] + c_mpp[i] + c_ppm[i] + c_ppp[i]) - (c_mmm[i] + c_mmp[i] + c_pmm[i] + c_pmp[i]),
+            (c_mmp[i] + c_mpp[i] + c_pmp[i] + c_ppp[i]) - (c_mmm[i] + c_mpm[i] + c_pmm[i] + c_ppm[i]),
+        )
+        for i in range(len(alpha))
+    ]
+
+
+def _corner_diffs_open(alpha, op_x, op_y, op_z, ox_w, oy_w, oz_w, dims):
+    c_mmm = _shift3d(alpha, dims, (-1, -1, -1))
+    c_mmp = _shift3d(alpha, dims, (-1, -1, 1))
+    c_mpm = _shift3d(alpha, dims, (-1, 1, -1))
+    c_mpp = _shift3d(alpha, dims, (-1, 1, 1))
+    c_pmm = _shift3d(alpha, dims, (1, -1, -1))
+    c_pmp = _shift3d(alpha, dims, (1, -1, 1))
+    c_ppm = _shift3d(alpha, dims, (1, 1, -1))
+    c_ppp = _shift3d(alpha, dims, (1, 1, 1))
+    out = []
+    for i, ac in enumerate(alpha):
+        xm, xp = ox_w[i][0], op_x[i][0]
+        ym, yp = oy_w[i][0], op_y[i][0]
+        zm, zp = oz_w[i][0], op_z[i][0]
+        mmm = lerp(ac, c_mmm[i], xm * ym * zm)
+        mmp = lerp(ac, c_mmp[i], xm * ym * zp)
+        mpm = lerp(ac, c_mpm[i], xm * yp * zm)
+        mpp = lerp(ac, c_mpp[i], xm * yp * zp)
+        pmm = lerp(ac, c_pmm[i], xp * ym * zm)
+        pmp = lerp(ac, c_pmp[i], xp * ym * zp)
+        ppm = lerp(ac, c_ppm[i], xp * yp * zm)
+        ppp = lerp(ac, c_ppp[i], xp * yp * zp)
+        out.append((
+            (pmm + pmp + ppm + ppp) - (mmm + mmp + mpm + mpp),
+            (mpm + mpp + ppm + ppp) - (mmm + mmp + pmm + pmp),
+            (mmp + mpp + pmp + ppp) - (mmm + mpm + pmm + ppm),
+        ))
+    return out
+
+
 def plic_axis_sweep_periodic(alpha, cc, phi_e, dims, ax, f32=True):
     delta = (1, 0, 0) if ax == 0 else ((0, 1, 0) if ax == 1 else (0, 0, 1))
     neg1 = (-delta[0], -delta[1], -delta[2])
@@ -252,6 +312,7 @@ def plic_axis_sweep_periodic(alpha, cc, phi_e, dims, ax, f32=True):
     h_yp = _shift3d(h3, dims, (0, 1, 0))
     h_zm = _shift3d(h3, dims, (0, 0, -1))
     h_zp = _shift3d(h3, dims, (0, 0, 1))
+    c_diffs = _corner_diffs_periodic(alpha, dims)
     phi_w = _shift3d(phi_e, dims, neg1)
     f_out = []
     for i in range(n):
@@ -268,6 +329,7 @@ def plic_axis_sweep_periodic(alpha, cc, phi_e, dims, ax, f32=True):
                 h_xp[i][2] - h_xm[i][2], h_yp[i][2] - h_ym[i][2],
                 h_xp[i][1] - h_xm[i][1], h_zp[i][1] - h_zm[i][1],
                 h_yp[i][0] - h_ym[i][0], h_zp[i][0] - h_zm[i][0],
+                c_diffs[i],
                 f32=f32,
             )
             f_out.append(plic_cell_out_fluxes(ac, nv, ax, c_pos, c_neg, 1.0, f32=f32))
@@ -312,6 +374,7 @@ def _cell_out_fluxes_open(alpha, vol_fracs, op_x, op_y, op_z, dims, ax, f32=True
     h_yp = _shift3d(h3, dims, (0, 1, 0))
     h_zm = _shift3d(h3, dims, (0, 0, -1))
     h_zp = _shift3d(h3, dims, (0, 0, 1))
+    c_diffs = _corner_diffs_open(alpha, op_x, op_y, op_z, ox_w, oy_w, oz_w, dims)
     f_out = []
     for i in range(n):
         ac = alpha[i]
@@ -322,7 +385,7 @@ def _cell_out_fluxes_open(alpha, vol_fracs, op_x, op_y, op_z, dims, ax, f32=True
         if ac <= 0.0 or (c_pos <= 0.0 and c_neg <= 0.0):
             f_out.append((0.0, 0.0))
         elif ac >= 1.0:
-            f_out.append((c_pos, c_neg))
+            f_out.append(plic_cap_out_fluxes(c_pos, c_neg, vol_fracs[i]))
         else:
             ex_r, wx_r = op_x[i][0], ox_w[i][0]
             ey_r, wy_r = op_y[i][0], oy_w[i][0]
@@ -338,6 +401,7 @@ def _cell_out_fluxes_open(alpha, vol_fracs, op_x, op_y, op_z, dims, ax, f32=True
                 lerp(hc[1], h_zp[i][1], ez_r) - lerp(hc[1], h_zm[i][1], wz_r),
                 lerp(hc[0], h_yp[i][0], ey_r) - lerp(hc[0], h_ym[i][0], wy_r),
                 lerp(hc[0], h_zp[i][0], ez_r) - lerp(hc[0], h_zm[i][0], wz_r),
+                c_diffs[i],
                 f32=f32,
             )
             f_out.append(plic_cell_out_fluxes(ac, nv, ax, c_pos, c_neg, vol_fracs[i], f32=f32))
@@ -369,21 +433,21 @@ def plic_axis_sweep_volfrac(alpha, cc, vol_fracs, op_x, op_y, op_z, dims, ax, ca
     return out
 
 
-def plic_wy_step_volfrac_xyz(alpha, vol_fracs, op_x, op_y, op_z, dims, f32=True):
+def plic_wy_step_volfrac_xyz(alpha, vol_fracs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True):
     cc = [1.0 if a >= 0.5 else 0.0 for a in alpha]
     ax = plic_axis_sweep_volfrac(alpha, cc, vol_fracs, op_x, op_y, op_z, dims, 0, False, f32=f32)
     ay = plic_axis_sweep_volfrac(ax, cc, vol_fracs, op_x, op_y, op_z, dims, 1, False, f32=f32)
-    return plic_axis_sweep_volfrac(ay, cc, vol_fracs, op_x, op_y, op_z, dims, 2, True, f32=f32)
+    return plic_axis_sweep_volfrac(ay, cc, vol_fracs, op_x, op_y, op_z, dims, 2, cancel_dil3, f32=f32)
 
 
-def plic_wy_step_volfrac_zyx(alpha, vol_fracs, op_x, op_y, op_z, dims, f32=True):
+def plic_wy_step_volfrac_zyx(alpha, vol_fracs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True):
     cc = [1.0 if a >= 0.5 else 0.0 for a in alpha]
     az = plic_axis_sweep_volfrac(alpha, cc, vol_fracs, op_x, op_y, op_z, dims, 2, False, f32=f32)
     ay = plic_axis_sweep_volfrac(az, cc, vol_fracs, op_x, op_y, op_z, dims, 1, False, f32=f32)
-    return plic_axis_sweep_volfrac(ay, cc, vol_fracs, op_x, op_y, op_z, dims, 0, True, f32=f32)
+    return plic_axis_sweep_volfrac(ay, cc, vol_fracs, op_x, op_y, op_z, dims, 0, cancel_dil3, f32=f32)
 
 
-def plic_mom_axis_sweep_volfrac(alpha, vel, cc, vol_fracs, op_x, op_y, op_z, dims, ax, u_cap, cancel_dil=False, f32=True):
+def plic_mom_axis_sweep_volfrac(alpha, vel, vel0, cc, vol_fracs, op_x, op_y, op_z, dims, ax, u_cap, cancel_dil=False, f32=True):
     delta = (1, 0, 0) if ax == 0 else ((0, 1, 0) if ax == 1 else (0, 0, 1))
     neg1 = (-delta[0], -delta[1], -delta[2])
     pos2 = (2 * delta[0], 2 * delta[1], 2 * delta[2])
@@ -393,6 +457,10 @@ def plic_mom_axis_sweep_volfrac(alpha, vel, cc, vol_fracs, op_x, op_y, op_z, dim
     op_ax_w = ox_w if ax == 0 else (oy_w if ax == 1 else oz_w)
     op_ax_e = _shift3d(op_ax, dims, delta)
     f_out_p = _shift3d(f_out, dims, delta)
+    a_m1 = _shift3d(alpha, dims, neg1)
+    a_p1 = _shift3d(alpha, dims, delta)
+    a_p2 = _shift3d(alpha, dims, pos2)
+    vf_p1 = _shift3d(vol_fracs, dims, delta)
     v_m1 = _shift3d(vel, dims, neg1)
     v_p1 = _shift3d(vel, dims, delta)
     v_p2 = _shift3d(vel, dims, pos2)
@@ -400,9 +468,24 @@ def plic_mom_axis_sweep_volfrac(alpha, vel, cc, vol_fracs, op_x, op_y, op_z, dim
     u_east = []
     for i in range(n):
         pe = op_ax[i][1]
-        fe = f_out[i][0] if pe >= 0.0 else -f_out_p[i][1]
+        pos = pe >= 0.0
+        fe = f_out[i][0] if pos else -f_out_p[i][1]
         me = 1.2 * pe + 998.8 * fe
-        ue = plic_van_leer_face_vec3(v_m1[i], vel[i], v_p1[i], v_p2[i], op_ax_w[i][0], op_ax_e[i][0], pe, f32=f32) if pe != 0.0 else vel[i]
+        a_up = a_m1[i] if pos else a_p2[i]
+        a_don = alpha[i] if pos else a_p1[i]
+        a_acc = a_p1[i] if pos else alpha[i]
+        vf_don = vol_fracs[i] if pos else vf_p1[i]
+        r_up, r_don, r_acc = rho_of(a_up), rho_of(a_don), rho_of(a_acc)
+        r_min = min(r_up, r_don, r_acc)
+        r_max = max(r_up, r_don, r_acc)
+        smooth_rho = (r_min >= 0.5 * r_max) and (a_don <= 0.0 or a_don >= 0.35) and (abs(pe) <= 0.25 * vf_don)
+        if pe != 0.0:
+            if smooth_rho:
+                ue = plic_van_leer_face_vec3(v_m1[i], vel[i], v_p1[i], v_p2[i], op_ax_w[i][0], op_ax_e[i][0], pe, f32=f32)
+            else:
+                ue = vel[i] if pos else v_p1[i]
+        else:
+            ue = vel[i]
         m_east.append((fe, me))
         u_east.append(ue)
     m_west = _shift3d(m_east, dims, neg1)
@@ -413,38 +496,41 @@ def plic_mom_axis_sweep_volfrac(alpha, vel, cc, vol_fracs, op_x, op_y, op_z, dim
         inv_vf = 1.0 / vol_fracs[i]
         fe, me = m_east[i]
         fw, mw = m_west[i]
+        dphi_ax = op_ax[i][1] - op_ax_w[i][1]
         if cancel_dil:
             o1e, o1w = (op_z[i][1], oz_w[i][1]) if ax == 0 else (op_x[i][1], ox_w[i][1])
             o2e, o2w = (op_z[i][1], oz_w[i][1]) if ax == 1 else (op_y[i][1], oy_w[i][1])
-            other_div = (o1e - o1w) + (o2e - o2w)
-            d_alpha = ((fe - fw) + cc[i] * other_div) * inv_vf
+            dphi_dil = -((o1e - o1w) + (o2e - o2w))
+            d_alpha = ((fe - fw) - cc[i] * dphi_dil) * inv_vf
+            m_dil = 1.2 * dphi_ax + 998.8 * cc[i] * dphi_dil
         else:
-            pe, pw = op_ax[i][1], op_ax_w[i][1]
-            d_alpha = ((fe - fw) - cc[i] * (pe - pw)) * inv_vf
+            d_alpha = ((fe - fw) - cc[i] * dphi_ax) * inv_vf
+            m_dil = (1.2 + 998.8 * cc[i]) * dphi_ax
         a_next = clamp01(alpha[i] - d_alpha)
         rho_next = rho_of(a_next)
         vc = vel[i]
+        v0 = vel0[i]
         ue, uw = u_east[i], u_west[i]
         scale = inv_vf / rho_next
         vn = (
-            clamp(vc[0] - ((ue[0] - vc[0]) * me - (uw[0] - vc[0]) * mw) * scale, -u_cap, u_cap),
-            clamp(vc[1] - ((ue[1] - vc[1]) * me - (uw[1] - vc[1]) * mw) * scale, -u_cap, u_cap),
-            clamp(vc[2] - ((ue[2] - vc[2]) * me - (uw[2] - vc[2]) * mw) * scale, -u_cap, u_cap),
+            clamp(vc[0] - ((ue[0] - vc[0]) * me - (uw[0] - vc[0]) * mw + (vc[0] - v0[0]) * m_dil) * scale, -u_cap, u_cap),
+            clamp(vc[1] - ((ue[1] - vc[1]) * me - (uw[1] - vc[1]) * mw + (vc[1] - v0[1]) * m_dil) * scale, -u_cap, u_cap),
+            clamp(vc[2] - ((ue[2] - vc[2]) * me - (uw[2] - vc[2]) * mw + (vc[2] - v0[2]) * m_dil) * scale, -u_cap, u_cap),
         )
         a_out.append(a_next)
         v_out.append(vn)
     return a_out, v_out
 
 
-def plic_mom_wy_step_volfrac_xyz(alpha, vel, vol_fracs, op_x, op_y, op_z, dims, u_cap, f32=True):
+def plic_mom_wy_step_volfrac_xyz(alpha, vel, vol_fracs, op_x, op_y, op_z, dims, u_cap, cancel_dil3=True, f32=True):
     cc = [1.0 if a >= 0.5 else 0.0 for a in alpha]
-    ax, vx = plic_mom_axis_sweep_volfrac(alpha, vel, cc, vol_fracs, op_x, op_y, op_z, dims, 0, u_cap, False, f32=f32)
-    ay, vy = plic_mom_axis_sweep_volfrac(ax, vx, cc, vol_fracs, op_x, op_y, op_z, dims, 1, u_cap, False, f32=f32)
-    return plic_mom_axis_sweep_volfrac(ay, vy, cc, vol_fracs, op_x, op_y, op_z, dims, 2, u_cap, True, f32=f32)
+    ax, vx = plic_mom_axis_sweep_volfrac(alpha, vel, vel, cc, vol_fracs, op_x, op_y, op_z, dims, 0, u_cap, False, f32=f32)
+    ay, vy = plic_mom_axis_sweep_volfrac(ax, vx, vel, cc, vol_fracs, op_x, op_y, op_z, dims, 1, u_cap, False, f32=f32)
+    return plic_mom_axis_sweep_volfrac(ay, vy, vel, cc, vol_fracs, op_x, op_y, op_z, dims, 2, u_cap, cancel_dil3, f32=f32)
 
 
-def plic_mom_wy_step_volfrac_zyx(alpha, vel, vol_fracs, op_x, op_y, op_z, dims, u_cap, f32=True):
+def plic_mom_wy_step_volfrac_zyx(alpha, vel, vol_fracs, op_x, op_y, op_z, dims, u_cap, cancel_dil3=True, f32=True):
     cc = [1.0 if a >= 0.5 else 0.0 for a in alpha]
-    az, vz = plic_mom_axis_sweep_volfrac(alpha, vel, cc, vol_fracs, op_x, op_y, op_z, dims, 2, u_cap, False, f32=f32)
-    ay, vy = plic_mom_axis_sweep_volfrac(az, vz, cc, vol_fracs, op_x, op_y, op_z, dims, 1, u_cap, False, f32=f32)
-    return plic_mom_axis_sweep_volfrac(ay, vy, cc, vol_fracs, op_x, op_y, op_z, dims, 0, u_cap, True, f32=f32)
+    az, vz = plic_mom_axis_sweep_volfrac(alpha, vel, vel, cc, vol_fracs, op_x, op_y, op_z, dims, 2, u_cap, False, f32=f32)
+    ay, vy = plic_mom_axis_sweep_volfrac(az, vz, vel, cc, vol_fracs, op_x, op_y, op_z, dims, 1, u_cap, False, f32=f32)
+    return plic_mom_axis_sweep_volfrac(ay, vy, vel, cc, vol_fracs, op_x, op_y, op_z, dims, 0, u_cap, cancel_dil3, f32=f32)

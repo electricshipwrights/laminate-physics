@@ -204,7 +204,9 @@ def run_stokes_suite(lam_bin, max_vol_drift=0.02, violations=None, models=None):
         write_full_input(in_bin, cells0, tail)
         r = subprocess.run([pipe_m, in_bin, out_bin, str(total_steps)], capture_output=True, text=True, check=True)
         mm = parse_pipe_metrics(r.stdout)
-        eff_ms = mm["wall_ms"] if mm["total_or_gpu_ms"] < 0.25 * mm["wall_ms"] else mm["total_or_gpu_ms"]
+        raw_gpu_ms = mm["total_or_gpu_ms"]
+        raw_wall_ms = mm["wall_ms"]
+        eff_ms = raw_wall_ms if raw_gpu_ms < 0.25 * raw_wall_ms else raw_gpu_ms
         eff_ms_step = eff_ms / total_steps
         eff_mcups = (total_steps * n_cells) / (eff_ms * 1000.0)
         eff_mdups = eff_mcups * mm["dispatches_per_step"]
@@ -218,7 +220,10 @@ def run_stokes_suite(lam_bin, max_vol_drift=0.02, violations=None, models=None):
         if v_err is not None and violations is not None:
             violations.append(v_err)
         results["models"][key] = {
-            "gpu_ms": round(eff_ms, 3),
+            "schedule": sched,
+            "dispatches_per_step": mm["dispatches_per_step"],
+            "gpu_ms": round(raw_gpu_ms, 3),
+            "wall_ms": round(raw_wall_ms, 3),
             "ms_per_step": round(eff_ms_step, 4),
             "mcups": round(eff_mcups, 2),
             "mdups": round(eff_mdups, 2),
@@ -331,8 +336,8 @@ def run_dambreak102k_suite(lam_bin, max_vol_drift=0.02, violations=None):
 # 3. 573,440-Cell SPHERIC Test 2 / MARIN 3D Dam-Break Re-Validation
 # =============================================================================
 
-def run_marin573k_les(lam_bin, max_vol_drift=0.02, violations=None, accuracy_violations=None, gate_mode="regression", sched_override=None, cache_tag="lam_les_marin573k"):
-    print("\n=== [3/4] 573,440-Cell SPHERIC Test 2 / MARIN 3D Dam-Break (Vreman-LES vs. SA-Upwind Baseline) ===")
+def run_marin573k_les(lam_bin, max_vol_drift=0.02, violations=None, accuracy_violations=None, gate_mode="regression", sched_override=None, cache_tag="lam_les_marin573k", model_label="marin573k/vreman_les"):
+    print(f"\n=== [3/4] 573,440-Cell SPHERIC Test 2 / MARIN 3D Dam-Break ({model_label} vs. SA-Upwind Baseline) ===")
     nx, ny, nz = 160, 56, 64
     n_cells = nx * ny * nz
     cells_np, dx, x_g, y_g, z_g, obs_mask = build_marin_tank_state(nx, ny, nz)
@@ -381,6 +386,9 @@ def run_marin573k_les(lam_bin, max_vol_drift=0.02, violations=None, accuracy_vio
 
     history = []
     tot_gpu_ms = 0.0
+    tot_wall_ms = 0.0
+    tot_eff_ms = 0.0
+    dispatches_per_step = None
 
     def p1_kpa_of(st):
         # Total static + dynamic gauge pressure p_tot = p_rgh - rho(alpha) * gz interpolated to P1 (z = 0.021 m)
@@ -403,7 +411,7 @@ def run_marin573k_les(lam_bin, max_vol_drift=0.02, violations=None, accuracy_vio
         h2_m = float(np.sum(a3[ix_h2, mid_y - 1:mid_y + 2, 1:-1]) / 3.0 * dx)
         p1_kpa = p1_kpa_of(st)
         spd_max = float(np.max(np.sqrt(st[..., 4]**2 + st[..., 5]**2 + st[..., 6]**2)))
-        rel_dvol, v_err = eval_volume_drift(vol0, wv, max_vol_drift, f"marin573k/vreman_les step={step_num}")
+        rel_dvol, v_err = eval_volume_drift(vol0, wv, max_vol_drift, f"{model_label} step={step_num}")
         if v_err is not None and violations is not None:
             violations.append(v_err)
         history.append({
@@ -428,7 +436,11 @@ def run_marin573k_les(lam_bin, max_vol_drift=0.02, violations=None, accuracy_vio
         for sub in range(1, n_sub + 1):
             r = subprocess.run([pipe_m, cur_in, state_tmp, str(chunk_steps // n_sub)], capture_output=True, text=True, check=True)
             mm = parse_pipe_metrics(r.stdout)
-            tot_gpu_ms += mm["wall_ms"] if mm["total_or_gpu_ms"] < 0.25 * mm["wall_ms"] else mm["total_or_gpu_ms"]
+            if dispatches_per_step is None:
+                dispatches_per_step = mm["dispatches_per_step"]
+            tot_gpu_ms += mm["total_or_gpu_ms"]
+            tot_wall_ms += mm["wall_ms"]
+            tot_eff_ms += mm["wall_ms"] if mm["total_or_gpu_ms"] < 0.25 * mm["wall_ms"] else mm["total_or_gpu_ms"]
             st_arr = read_state_tensor(state_tmp, nx, ny, nz)
             with open(state_tmp, "ab") as fa:
                 fa.write(tail)
@@ -440,9 +452,9 @@ def run_marin573k_les(lam_bin, max_vol_drift=0.02, violations=None, accuracy_vio
             h = history[-1]
             print(f"  step {step_num:4d} (t={h['t_sec']:.4f}s): H4={h['H4_m']:.3f}m H2={h['H2_m']:.3f}m P1={h['P1_kPa']:6.3f}kPa Fx={h['box_fx_N']:6.1f}N")
 
-    ms_per_step = tot_gpu_ms / total_steps
-    mcups = (total_steps * n_cells) / (tot_gpu_ms * 1000.0)
-    mdups = mcups * 23.0
+    ms_per_step = tot_eff_ms / total_steps
+    mcups = (total_steps * n_cells) / (tot_eff_ms * 1000.0)
+    mdups = mcups * float(dispatches_per_step or 1)
 
     p1_peak_pt = max(history, key=lambda h: h["P1_kPa"])
     p1_avg = moving_average_25ms(p1_samples)
@@ -468,7 +480,7 @@ def run_marin573k_les(lam_bin, max_vol_drift=0.02, violations=None, accuracy_vio
         baselines=baselines,
         use_pcg=False,
         gate_mode=gate_mode,
-        label="marin573k/vreman_les",
+        label=model_label,
     )
     if accuracy_violations is not None:
         accuracy_violations.extend(accuracy_gate["regression_violations"])
@@ -492,8 +504,11 @@ def run_marin573k_les(lam_bin, max_vol_drift=0.02, violations=None, accuracy_vio
             "P1_plateau_rmse_kPa": base["accuracy_vs_marin_spheric_test2"]["P1_post_impact_plateau_rmse_kPa"],
         },
         "vreman_les": {
+            "schedule": sched_les,
+            "dispatches_per_step": dispatches_per_step,
             "cpu_c99_ms_per_step": mc10["ms_per_step"],
             "gpu_ms": round(tot_gpu_ms, 2),
+            "wall_ms": round(tot_wall_ms, 2),
             "ms_per_step": round(ms_per_step, 4),
             "mcups": round(mcups, 2),
             "mdups": round(mdups, 2),
@@ -636,25 +651,27 @@ def main():
     accuracy_violations = []
 
     if args.append_plic:
-        st_plic = run_stokes_suite(
-            lam_bin,
-            max_vol_drift=args.max_vol_drift,
-            violations=vol_violations,
-            models=[
-                ("sa_plic", "if2_mom_sa_visc:1,if3_prgh_rhs_init:1,if4_prgh_mg:1,if5_plic_vof_vel_step:1"),
-                ("vreman_les_plic", "if2_mom_les_visc:1,if3_prgh_rhs_init:1,if4_prgh_mg:1,if5_plic_vof_vel_step:1"),
-            ],
-        )
-        data.setdefault("stokes_wave_31k", {}).setdefault("models", {}).update(st_plic["models"])
+        if args.suite in ("stokes", "fast", "all"):
+            st_plic = run_stokes_suite(
+                lam_bin,
+                max_vol_drift=args.max_vol_drift,
+                violations=vol_violations,
+                models=[
+                    ("sa_plic", "if1_plic_advect:1,if2_mom_sa_visc:1,if3_prgh_rhs_init:1,if4_prgh_poisson:16,if5_vel_correct:1"),
+                    ("vreman_les_plic", "if1_plic_advect:1,if2_mom_les_visc:1,if3_prgh_rhs_init:1,if4_prgh_poisson:16,if5_vel_correct:1"),
+                ],
+            )
+            data.setdefault("stokes_wave_31k", {}).setdefault("models", {}).update(st_plic["models"])
         if args.suite in ("marin573k", "all"):
             m_plic = run_marin573k_les(
                 lam_bin,
                 max_vol_drift=args.max_vol_drift,
                 violations=vol_violations,
-                accuracy_violations=None,
-                gate_mode="regression",
-                sched_override="if2_mom_les_visc:1,if3_prgh_rhs_init:1,if4_prgh_mg:1,if5_plic_vof_vel_step:1",
+                accuracy_violations=accuracy_violations,
+                gate_mode=args.gate_mode,
+                sched_override="if1_plic_advect:1,if2_mom_les_visc:1,if3_prgh_rhs_init:1,if4_prgh_poisson:20,if5_vel_correct:1",
                 cache_tag="lam_les_marin573k_plic",
+                model_label="marin573k/vreman_les_plic",
             )
             data.setdefault("marin_573k", {})["vreman_les_plic"] = m_plic["vreman_les"]
         with open(OUT_JSON, "w", encoding="utf-8") as f:
@@ -662,6 +679,8 @@ def main():
         print(f"\nAppended PLIC results to {OUT_JSON}!")
         if vol_violations:
             raise RuntimeError("Volume conservation gate failed:\n  " + "\n  ".join(vol_violations))
+        if accuracy_violations:
+            raise RuntimeError("MARIN accuracy gate failed:\n  " + "\n  ".join(accuracy_violations))
         return
 
     if args.suite in ("stokes", "fast", "all"):

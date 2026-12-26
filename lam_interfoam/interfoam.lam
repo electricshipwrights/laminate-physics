@@ -98,6 +98,68 @@ def ifEastOpenAndPhi(cL, cR, ax, cfg) = {
   }
 }
 
+// Cell-centered balanced-force pressure velocity correction `(dt/dx) * G(p_rgh - rho*gz)`
+// matching `if5AxisVelFluid` identically, used by `if1_plic_advect` to reconstruct the
+// exact solenoidal Rhie-Chow face flux `u_f^{RC}` from projected state `(alpha^n, u^n, p_rgh^n)`.
+def ifAxisPresCorr(rhoC, gz, pRgh, cm, cp, dtInvDx) = {
+  val opP = notSolidOf(cp._1._2.im)
+  val opM = notSolidOf(cm._1._2.im)
+  val gpP = if (opP > 0.5) {
+    val rhoP = rhoOf(cp._1._1.re)
+    invRhoAvg(rhoC, rhoP) * ((cp._2._2.x - pRgh) - 0.5 * (gz + cp._1._2.re) * (rhoP - rhoC))
+  } else {
+    0.0
+  }
+  val gpM = if (opM > 0.5) {
+    val rhoM = rhoOf(cm._1._1.re)
+    invRhoAvg(rhoC, rhoM) * ((pRgh - cm._2._2.x) - 0.5 * (cm._1._2.re + gz) * (rhoC - rhoM))
+  } else {
+    0.0
+  }
+  val dtStep = select(opP + opM > 1.5, 0.5 * dtInvDx, dtInvDx)
+  dtStep * (gpP + gpM)
+}
+
+def ifPresCorrCell(s, cfg) = {
+  val c = s.c
+  if (c._1._2.im <= -0.5) {
+    Vec3(0.0, 0.0, 0.0)
+  } else {
+    val dtInvDx = cfg._1.re / cfg._1.im
+    val rhoC = rhoOf(c._1._1.re)
+    val gz = c._1._2.re
+    val pRgh = c._2._2.x
+    Vec3(
+      ifAxisPresCorr(rhoC, gz, pRgh, s.xm, s.xp, dtInvDx),
+      ifAxisPresCorr(rhoC, gz, pRgh, s.ym, s.yp, dtInvDx),
+      ifAxisPresCorr(rhoC, gz, pRgh, s.zm, s.zp, dtInvDx),
+    )
+  }
+}
+
+// Start-of-step solenoidal Rhie-Chow half-subcycle face Courant flux reconstructed from
+// projected state `(alpha^n, u^n, p_rgh^n)` and cell-centered pressure corrections `(gL, gR)`:
+//   `u_f^{RC} = 0.5*((u_L + g_L) + (u_R + g_R)) - (dt/dx)*beta_f*((p_R - p_L) - gz_f*(rho_R - rho_L))`
+// Recovers `projectedFaceCourant` identically (`div(u_f^{RC}) == 0`, 0-ULP still-water `z_ref` invariance).
+def ifEastOpenAndPhiRc(cL, cR, gL, gR, ax, cfg) = {
+  if (cL._1._2.im <= -0.5 || cR._1._2.im <= -0.5) {
+    Complex(0.0, 0.0)
+  } else {
+    val dt = cfg._1.re
+    val dx = cfg._1.im
+    val uStarL = axisComp(cL._2._1 + gL, ax)
+    val uStarR = axisComp(cR._2._1 + gR, ax)
+    val phiLam = projectedFaceCourant(
+      cL._1._1.re, cR._1._1.re,
+      uStarL, uStarR,
+      cL._2._2.x, cR._2._2.x,
+      cL._1._2.re, cR._1._2.re,
+      1.0, dt, 0.5 * dt, dx,
+    )
+    Complex(1.0, phiLam)
+  }
+}
+
 def if1aUpdateCell(c, rLims) = {
   (c._1, (c._2._1, Vec3(c._2._2.x, rLims.re, rLims.im)))
 }
@@ -390,7 +452,7 @@ def if2MomLesCell(s1, nbr6_2, cfg) = {
 }
 
 // Viscous + Vreman SGS + Spalding wall-shear predictor (NO non-conservative velocity advection),
-// paired with consistent PLIC mass-momentum advection inside `if5_plic_vof_vel_step`.
+// paired with start-of-step consistent PLIC mass-momentum advection in `if1_plic_advect`.
 def if2MomLesViscCell(s1, cfg) = {
   val c = s1.c
   val bc = c._1._2.im
@@ -448,7 +510,7 @@ def if2MomLesViscCell(s1, cfg) = {
 }
 
 // Viscous + SA eddy-viscosity + Spalding wall-shear predictor (NO non-conservative velocity advection),
-// paired with consistent PLIC mass-momentum advection inside `if5_plic_vof_vel_step`.
+// paired with start-of-step consistent PLIC mass-momentum advection in `if1_plic_advect`.
 def if2MomSaViscCell(s, cfg) = {
   val c = s.c
   val bc = c._1._2.im

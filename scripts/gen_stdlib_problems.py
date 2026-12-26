@@ -1559,7 +1559,7 @@ def main():
                     op_z.append((oz, pz))
         u_cap = 10.0
         a_out, v_out = pvo.plic_mom_wy_step_volfrac_xyz(
-            alphas, vels, vfs, op_x, op_y, op_z, d3, u_cap, f32=False,
+            alphas, vels, vfs, op_x, op_y, op_z, d3, u_cap, cancel_dil3=True, f32=False,
         )
         if uniform_vel:
             max_dv = max(
@@ -1571,6 +1571,10 @@ def main():
         m1 = sum(vfs[i] * a_out[i] for i in range(n))
         if not add_div:
             assert abs(m1 - m0) < 1e-13, f"PLIC solenoidal mass drift: {m0} -> {m1}"
+            p0 = [sum(vfs[i] * pvo.rho_of(alphas[i]) * vels[i][c] for i in range(n)) for c in range(3)]
+            p1 = [sum(vfs[i] * pvo.rho_of(a_out[i]) * v_out[i][c] for i in range(n)) for c in range(3)]
+            mom_rel = max(abs(p1[c] - p0[c]) / max(abs(p0[c]), 1.0) for c in range(3))
+            assert mom_rel < 1e-13, f"PLIC 3D relative momentum drift: {mom_rel}"
         return {
             "in": [
                 alphas,
@@ -1585,8 +1589,18 @@ def main():
             "out": jpair(a_out, [j_v3(v) for v in v_out]),
         }
 
+    # Verify 1D emptying-cell discrete maximum principle (zero 833:1 velocity overshoot)
+    _, _v_emp = pvo.plic_mom_wy_step_volfrac_xyz(
+        [0.0, 0.05, 1.0, 1.0],
+        [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.2, 0.0, 0.0), (1.4, 0.0, 0.0)],
+        [1.0] * 4, [(1.0, 0.1)] * 4, [(1.0, 0.0)] * 4, [(1.0, 0.0)] * 4,
+        (4, 1, 1), 100.0, cancel_dil3=True, f32=False,
+    )
+    assert all(0.0 <= v[0] <= 1.4 + 1e-12 for v in _v_emp), f"Emptying-cell overshoot: {_v_emp}"
+
     std22_tests = [
         _build_plic22_case((4, 4, 4), uniform_vel=True, add_div=False),
+        _build_plic22_case((4, 4, 4), uniform_vel=False, add_div=False),
         _build_plic22_case((4, 4, 4), uniform_vel=False, add_div=True),
     ]
 

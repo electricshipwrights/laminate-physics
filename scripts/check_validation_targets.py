@@ -55,12 +55,14 @@ def interfoam(root, gates):
     d = load(root, "lam_interfoam/les_validation_results.json")
     p1_ref = load(REPO, "lam_interfoam/marin_spheric_test2_exp.json")["P1_25ms_avg_peak_kPa"]
     stokes_models = d["stokes_wave_31k"]["models"]
-    sa_stokes = "sa_plic" if "sa_plic" in stokes_models else "sa_upwind"
-    les_stokes = "vreman_les_plic" if "vreman_les_plic" in stokes_models else "vreman_les"
-    for name, stokes, marin in (("SA", sa_stokes, "baseline_sa_upwind"), ("LES", les_stokes, "vreman_les")):
+    marin_models = d["marin_573k"]
+    pairs = [("SA", "sa_upwind", "baseline_sa_upwind"), ("LES", "vreman_les", "vreman_les")]
+    if "vreman_les_plic" in stokes_models and "vreman_les_plic" in marin_models:
+        pairs.append(("LES (PLIC)", "vreman_les_plic", "vreman_les_plic"))
+    for name, stokes, marin in pairs:
         w = stokes_models[stokes]
-        m = d["marin_573k"][marin]
-        yield f"{name} ({stokes}): Stokes amplitude loss", 1 - w["amplitude_retention"], "<=", g["stokes_3period_amplitude_loss_rel"]
+        m = marin_models[marin]
+        yield f"{name}: Stokes amplitude loss", 1 - w["amplitude_retention"], "<=", g["stokes_3period_amplitude_loss_rel"]
         yield f"{name}: MARIN P1 peak error (25 ms average)", rel(m["P1_25ms_avg_peak_kPa"], p1_ref), "<=", g["marin_p1_peak_rel"]
         yield f"{name}: MARIN H4 RMSE (mm)", 1e3 * m["H4_rmse_m"], "<=", g["marin_h4_rmse_mm"]
         yield f"{name}: MARIN H2 RMSE (mm)", 1e3 * m["H2_rmse_m"], "<=", g["marin_h2_rmse_mm"]

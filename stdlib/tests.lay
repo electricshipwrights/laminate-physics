@@ -294,5 +294,5 @@ kernel def std22_plic_vof[N](
   dims:     (I32, I32, I32),
   uCap:     F64,
 ): (Buf[F64, N], Buf[Vec3[F64], N]) = {
-  plicMomWeymouthYueStepVolFracXyz(alpha, vel, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, uCap)
+  plicMomWeymouthYueStepVolFracXyz(alpha, vel, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, uCap, true)
 }

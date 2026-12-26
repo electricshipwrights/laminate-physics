@@ -295,34 +295,36 @@ kernel def if5_vof_vel_step[N](
   }.toBuf
 }
 
-// Consistent coupled Geometric VOF (MYC-PLIC + Strang-symmetric Weymouth-Yue) 2-subcycle advance
-// + consistent conservative mass-momentum transport (`m_f = rho_a*phi_f + drho*F_PLIC`) + matched
-// velocity projection from post-Poisson state `(alpha^n, u*, p_rgh^n)`. Pair with `if2_mom_*_visc`.
-kernel def if5_plic_vof_vel_step[N](
+// Start-of-step consistent Geometric VOF (MYC-PLIC + Strang-symmetric Weymouth-Yue) 2-subcycle
+// advance + consistent conservative mass-momentum transport (`m_f = rho_a*phi_f + drho*F_PLIC`)
+// from projected state `(alpha^n, u^n, p_rgh^n)` to `(alpha^{n+1}, u^{adv}, p_rgh^{warm})`.
+// Pair with `if2_mom_*_visc -> if3_prgh_rhs_init -> if4_prgh_{poisson,mg} -> if5_vel_correct`
+// so end-of-step `vel` is strictly divergence-free, `p_rgh` is synchronized with `alpha^{n+1}`,
+// and velocity sponge damping runs exactly 2x/step (`if2_mom_*_visc` + `if5_vel_correct`).
+kernel def if1_plic_advect[N](
   grid: Buf[IfCell, N],
   dims: (I32, I32, I32),
   cfg:  IfCfg,
 ): Buf[IfCell, N] = {
   val dt = cfg._1.re
   val dx = cfg._1.im
-  val uInf = cfg._2._1.re
   val uCap = 0.5 * dx / dt.max(1e-12)
-  val gSt = grid.stencil6(dims, Halo.Periodic)
-  val (opPhiX, opPhiY, opPhiZ, a0, v0) = gSt.map { s =>
-    val c = s.c
-    val bc = c._1._2.im
-    val vProj = if (bc <= -0.5) {
-      if (bc < -1.75) s.zm._2._1 else Vec3(0.0, 0.0, 0.0)
-    } else {
-      if5VelCorrectFluid(s, rhoOf(c._1._1.re), cfg)
-    }
-    (
-      ifEastOpenAndPhi(c, s.xp, 0, cfg),
-      ifEastOpenAndPhi(c, s.yp, 1, cfg),
-      ifEastOpenAndPhi(c, s.zp, 2, cfg),
-      c._1._1.re,
-      vProj,
-    )
+  val gPres = grid.stencil6(dims, Halo.Periodic).map { s => ifPresCorrCell(s, cfg) }.toBuf
+  val cRx = grid.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val cRy = grid.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val cRz = grid.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val gRx = gPres.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val gRy = gPres.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val gRz = gPres.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val (opPhiX, opPhiY, opPhiZ, a0, v0) = View.map(grid, cRx, cRy, cRz, gPres, gRx, gRy, gRz) {
+    (c, crx, cry, crz, gc, grx, gry, grz) =>
+      (
+        ifEastOpenAndPhiRc(c, crx, gc, grx, 0, cfg),
+        ifEastOpenAndPhiRc(c, cry, gc, gry, 1, cfg),
+        ifEastOpenAndPhiRc(c, crz, gc, grz, 2, cfg),
+        c._1._1.re,
+        c._2._1,
+      )
   }.toBufs
 
   val (a1Raw, v1Raw) = plicMomWeymouthYueStepOpenXyz(a0, v0, opPhiX, opPhiY, opPhiZ, dims, uCap)
@@ -331,8 +333,6 @@ kernel def if5_plic_vof_vel_step[N](
     val aOut = ifAlphaSubstep(a, c._1._2.re, bc, 0.0)
     val vOut = if (bc <= -0.5) {
       if (bc < -1.75) v else Vec3(0.0, 0.0, 0.0)
-    } else if (bc > 0.0) {
-      v.lerpTo(Vec3(uInf, 0.0, 0.0), bc)
     } else {
       v
     }
@@ -351,9 +351,8 @@ kernel def if5_plic_vof_vel_step[N](
       ((Complex(aNew, nuT), c._1._2), (vNew, Vec3(0.0, pOld, c._2._2.z)))
     } else {
       val rhoOld = rhoOf(c._1._1.re)
-      val vNew = if (bc > 0.0) v.lerpTo(Vec3(uInf, 0.0, 0.0), bc) else v
       val pWarm = pOld + (rhoOf(aNew) - rhoOld) * c._1._2.re
-      ((Complex(aNew, nuT), c._1._2), (vNew, Vec3(pWarm, pOld, c._2._2.z)))
+      ((Complex(aNew, nuT), c._1._2), (v, Vec3(pWarm, pOld, c._2._2.z)))
     }
   }.toBuf
 }
@@ -2592,11 +2591,11 @@ kernel def if5_sdf_plic_vof_vel_step[N](
   val dx = cfg._1.im
   val (opPhiX, opPhiY, opPhiZ, a0, volFracs) = ifSdfEastOpPhiAlphaVf(grid, dims, cfg)
   val gSt = grid.stencil6(dims, Halo.Periodic)
-  val a1Raw = plicWeymouthYueStepVolFracXyz(a0, volFracs.view, opPhiX, opPhiY, opPhiZ, dims)
+  val a1Raw = plicWeymouthYueStepVolFracXyz(a0, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, true)
   val a1 = View.map(a1Raw.stencil6(dims, Halo.Periodic), gSt) { (aSt, s) =>
     if1bSdfAlphaSubstep(aSt, s, 0.0, dx)
   }.toBuf
-  val a2Raw = plicWeymouthYueStepVolFracZyx(a1, volFracs.view, opPhiX, opPhiY, opPhiZ, dims)
+  val a2Raw = plicWeymouthYueStepVolFracZyx(a1, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, true)
   val a2 = View.map(a2Raw.stencil6(dims, Halo.Periodic), gSt) { (aSt, s) =>
     if1bSdfAlphaSubstep(aSt, s, 0.0, dx)
   }
