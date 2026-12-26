@@ -1933,6 +1933,30 @@ kernel def sk2_mom_sa_predict[N](
   }.toBuf
 }
 
+// Menter (2003) k-omega SST momentum predictor with persistent auxiliary `(k, omega)` buffer
+// (auto-initialized to `sstFreestreamInit` on zero entries; zero ABI change to `SkCell`).
+kernel def sk2_mom_sst_predict[N](
+  grid: Buf[SkCell, N],
+  kw:   Buf[Complex[F32], N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+  sea:  SkSea,
+): (Buf[SkCell, N], Buf[Complex[F32], N]) = {
+  val dx = cfg._1._1._1.im
+  val st1 = grid.stencil6(dims, Halo.Periodic)
+  val kw1 = kw.stencil6(dims, Halo.Periodic)
+  val thin2 = grid.view.map { c => (c._2._2._1, (notWallOf(c._1._1._2) * skIsAct(c, dx), c._2._2._2._2)) }
+  val xm2 = thin2.shift3d(dims, (-2, 0, 0), Halo.Periodic)
+  val xp2 = thin2.shift3d(dims, (2, 0, 0), Halo.Periodic)
+  val ym2 = thin2.shift3d(dims, (0, -2, 0), Halo.Periodic)
+  val yp2 = thin2.shift3d(dims, (0, 2, 0), Halo.Periodic)
+  val zm2 = thin2.shift3d(dims, (0, 0, -2), Halo.Periodic)
+  val zp2 = thin2.shift3d(dims, (0, 0, 2), Halo.Periodic)
+  View.map(st1, kw1, xm2, xp2, ym2, yp2, zm2, zp2) { (s1, k1, mX2, pX2, mY2, pY2, mZ2, pZ2) =>
+    sk2MomSstCell(s1, k1, mX2, pX2, mY2, pY2, mZ2, pZ2, cfg, sea)
+  }.toBufs
+}
+
 kernel def sk3_prgh_rhs_init[N](
   grid: Buf[SkCell, N],
   dims: (I32, I32, I32),

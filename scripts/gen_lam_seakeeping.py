@@ -793,6 +793,226 @@ def oracle_sk2_mom_sa_predict(grid, dims, cfg, sea=SEA_OFF):
     return out
 
 
+def _sk_sst_tanh_pos_py(x):
+    xc = max(0.0, min(12.0, x))
+    em = math.exp(-2.0 * xc)
+    return (1.0 - em) / (1.0 + em)
+
+
+def _sk_sst_freestream_init_py(u_ref, nu_mol):
+    u_eff = max(abs(u_ref), 0.25)
+    k_inf = max(1.5 * (0.01 * u_eff) ** 2, 1e-6)
+    w_inf = max(1.0, min(1e5, k_inf / (0.1 * max(nu_mol, 1e-12))))
+    return (k_inf, w_inf)
+
+
+def _sk_sst_step_cell_py(
+    k_in, w_in, y_wall, g_rows, grad_a_sq,
+    lap_k, lap_w, adv_k, adv_w, gkw,
+    nu_mol, u_tau, nu_tw, has_wall,
+    dx, dt, nu_cap, lam2=0.05, fs_damp=0.5,
+):
+    beta_star, sqrt_bs, a1, kappa = 0.09, 0.3, 0.31, 0.41
+    sk1, sk2, sw1, sw2 = 0.85, 1.0, 0.5, 0.856
+    b1, b2, g1, g2 = 0.075, 0.0828, 5.0 / 9.0, 0.44
+    k_min, w_min, w_max = 1e-8, 1e-3, 1e6
+    k_cur = max(k_in, k_min)
+    w_cur = max(w_min, min(w_max, w_in))
+    r0, r1, r2 = g_rows
+    s2 = 2.0 * (r0[0] ** 2 + r1[1] ** 2 + r2[2] ** 2) + (r1[0] + r0[1]) ** 2 + (r2[0] + r0[2]) ** 2 + (r2[1] + r1[2]) ** 2
+    om2 = (r1[0] - r0[1]) ** 2 + (r2[0] - r0[2]) ** 2 + (r2[1] - r1[2]) ** 2
+    s_mag = math.sqrt(s2 + 1e-12)
+
+    y = max(y_wall, 1e-6)
+    y2 = y * y
+    np_ = max(nu_mol, 1e-12)
+    sk_cur = math.sqrt(max(k_cur, 1e-12))
+    cd = max(2.0 * sw2 * gkw / max(w_cur, 1e-6), 1e-10)
+    tv = 500.0 * np_ / (y2 * max(w_cur, 1e-6))
+    arg1 = min(min(max(sk_cur / (beta_star * max(w_cur, 1e-6) * y), tv), 4.0 * sw2 * max(k_cur, 1e-12) / (cd * y2)), 10.0)
+    a1sq = arg1 * arg1
+    f1 = _sk_sst_tanh_pos_py(a1sq * a1sq)
+    arg2 = min(max(2.0 * sk_cur / (beta_star * max(w_cur, 1e-6) * y), tv), 10.0)
+    f2 = _sk_sst_tanh_pos_py(arg2 * arg2)
+
+    sk = sk2 + f1 * (sk1 - sk2)
+    sw = sw2 + f1 * (sw1 - sw2)
+    beta = b2 + f1 * (b1 - b2)
+    gamma = g2 + f1 * (g1 - g2)
+
+    def _ev(k_v, w_v, f2_v):
+        kp = max(k_v, 0.0)
+        wp = max(w_v, 1e-6)
+        if lam2 > 0.0:
+            pr = min(s2 / (om2 + 1e-10 * s2 + 1e-12), 1e6)
+            wlf = (lam2 * (b2 / (beta_star * g2))) * pr * wp
+        else:
+            wlf = 0.0
+        weff = max(wp, wlf)
+        denom = max(max(a1 * weff, s_mag * f2_v), 1e-12)
+        return (a1 * kp) / denom, weff
+
+    nut_cur, weff = _ev(k_cur, w_cur, f2)
+    nut_cur = min(nut_cur, nu_cap)
+    dx2 = dx * dx
+    a_int = max(0.0, min(1.0, max(fs_damp, 0.0) * grad_a_sq * dx2)) ** 2
+    w_tgt = min(600.0 * np_ / (b1 * max(dx2, 1e-12)), 1e4)
+    s_fs_w = a_int * beta * w_tgt * w_tgt
+    w_dest_ref = max(w_cur, a_int * w_tgt)
+
+    pk = min(nut_cur * s2, 10.0 * beta_star * k_cur * w_cur)
+    pw = gamma * min(s2, 10.0 * beta_star * w_cur * max(weff, s_mag * f2 / a1))
+    cd_term = (2.0 * (1.0 - f1) * sw2 * gkw) / w_cur
+    cd_pos, cd_neg = max(cd_term, 0.0), max(-cd_term, 0.0)
+    nd_k = min(nu_mol + sk * nut_cur, nu_cap)
+    nd_w = min(nu_mol + sw * nut_cur, nu_cap)
+    k_free = max(k_min, min(100.0, max(k_cur + dt * (pk + nd_k * lap_k - adv_k), k_min) / (1.0 + dt * beta_star * w_cur)))
+    w_free = max(w_min, min(w_max, max(w_cur + dt * (pw + cd_pos + nd_w * lap_w - adv_w + s_fs_w), w_min) / (1.0 + dt * (beta * w_dest_ref + cd_neg / w_cur))))
+    if has_wall > 0.5:
+        ut = max(u_tau, 0.0)
+        w_vis = 6.0 * np_ / (b1 * y2)
+        w_log = ut / (sqrt_bs * kappa * y)
+        w_wall = math.hypot(w_vis, w_log)
+        f_log = (w_log / max(w_wall, 1e-12)) ** 2
+        k_wall = (ut * ut / sqrt_bs) * f_log
+        k_new = max(k_min, min(100.0, k_free * (1.0 - f_log) + k_wall))
+        w_new = max(w_min, min(w_max, w_wall))
+    else:
+        k_new, w_new = k_free, w_free
+    arg2_new = min(max(2.0 * math.sqrt(max(k_new, 1e-12)) / (beta_star * max(w_new, 1e-6) * y), 500.0 * np_ / (y2 * max(w_new, 1e-6))), 10.0)
+    f2_new = _sk_sst_tanh_pos_py(arg2_new * arg2_new)
+    nut_sst, _ = _ev(k_new, w_new, f2_new)
+    nut_raw = max(nut_sst, nu_tw) if has_wall > 0.5 else nut_sst
+    nut_out = max(0.0, min(nu_cap, nut_raw))
+    return (k_new, w_new), nut_out
+
+
+def oracle_sk2_mom_sst_predict(grid, kw_in, dims, cfg, sea=SEA_OFF):
+    dt, dx, u_inf = cfg[0], cfg[1], cfg[2]
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_m1 = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    nbr_p1 = [shift3d_grid(grid, dims, d) for d in axes]
+    nbr_m2 = [shift3d_grid(grid, dims, (-2 * d[0], -2 * d[1], -2 * d[2])) for d in axes]
+    nbr_p2 = [shift3d_grid(grid, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
+    kw_m1 = [shift3d_grid(kw_in, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    kw_p1 = [shift3d_grid(kw_in, dims, d) for d in axes]
+    inv_dx, inv_2dx, inv_dx2 = 1.0 / dx, 0.5 / dx, 1.0 / (dx * dx)
+    dt_over_dx = dt * inv_dx
+    dv = dx * dx * dx
+    neg_cut = -0.45 * dx
+
+    def _rkw(kv, kinf):
+        return kv if (kv[0] > 0.0 and kv[1] > 0.0) else kinf
+
+    out_grid = []
+    out_kw = []
+    for idx, c in enumerate(grid):
+        alpha, _, bc, phi, chi, x, y, z, u, v, w, p_rgh, p_prev, rhs, ox, oy, oz = c
+        cm1 = [nbr_m1[ax][idx] for ax in range(3)]
+        cp1 = [nbr_p1[ax][idx] for ax in range(3)]
+        cm2 = [nbr_m2[ax][idx] for ax in range(3)]
+        cp2 = [nbr_p2[ax][idx] for ax in range(3)]
+        if bc <= -1.125:
+            vel_out = (cm1[2][8], cm1[2][9], cm1[2][10]) if bc < -1.75 else (0.0, 0.0, 0.0)
+            out_grid.append((alpha, 0.0, bc, phi, chi, x, y, z, vel_out[0], vel_out[1], vel_out[2], p_rgh, p_prev, rhs, ox, oy, oz))
+            out_kw.append((0.0, 0.0))
+            continue
+        if phi <= neg_cut:
+            ub = hull_body_vel_py(x, y, z, cfg)
+            cz_m_vel = (cm1[2][8], cm1[2][9], cm1[2][10])
+            u_out, v_out, w_out = apply_vel_bc_py(ub, phi, bc, x, y, z, cz_m_vel, cfg, sea)
+            out_grid.append((alpha, 0.0, bc, phi, chi, x, y, z, u_out, v_out, w_out, p_rgh, p_prev, rhs, ox, oy, oz))
+            out_kw.append((0.0, 0.0))
+            continue
+
+        pore = clamp_py(1.0 - chi, 0.0, 1.0)
+        rho_c = rho_of(alpha)
+        nu_mol = mu_of(alpha) / rho_c
+        nu_cap = max(0.0, 0.08 * (dx * dx) / dt - nu_mol)
+        vel_c = (u, v, w)
+        kw_inf = _sk_sst_freestream_init_py(u_inf, nu_mol)
+        k_c, w_c = _rkw(kw_in[idx], kw_inf)
+
+        op_m1 = [sk_face_open_p(cm1[ax], c, dx, ax) for ax in range(3)]
+        op_p1 = [sk_face_open_p(c, cp1[ax], dx, ax) for ax in range(3)]
+        op_m2 = [sk_face_open_p(cm2[ax], cm1[ax], dx, ax) for ax in range(3)]
+        op_p2 = [sk_face_open_p(cp1[ax], cp2[ax], dx, ax) for ax in range(3)]
+
+        grad_a_sq = lap_k = lap_w = adv_k = adv_w = gkw = 0.0
+        du_d = []
+        for ax in range(3):
+            da_m = (cm1[ax][0] - alpha) * op_m1[ax]
+            da_p = (cp1[ax][0] - alpha) * op_p1[ax]
+            grad_a_sq += ((da_p - da_m) * inv_2dx) ** 2
+            km_raw = _rkw(kw_m1[ax][idx], kw_inf)
+            kp_raw = _rkw(kw_p1[ax][idx], kw_inf)
+            dk_m = (km_raw[0] - k_c) * op_m1[ax]
+            dk_p = (kp_raw[0] - k_c) * op_p1[ax]
+            dw_m = (km_raw[1] - w_c) * op_m1[ax]
+            dw_p = (kp_raw[1] - w_c) * op_p1[ax]
+            lap_k += (dk_p + dk_m) * inv_dx2
+            lap_w += (dw_p + dw_m) * inv_dx2
+            va = vel_c[ax]
+            adv_k += va * ((-dk_m) if va >= 0.0 else dk_p) * inv_dx
+            adv_w += va * ((-dw_m) if va >= 0.0 else dw_p) * inv_dx
+            gkw += ((dk_p - dk_m) * inv_2dx) * ((dw_p - dw_m) * inv_2dx)
+            vm_vec = (cm1[ax][8], cm1[ax][9], cm1[ax][10])
+            vp_vec = (cp1[ax][8], cp1[ax][9], cp1[ax][10])
+            du_d.append(
+                tuple(((vp_vec[ci] - vel_c[ci]) * op_p1[ax] - (vm_vec[ci] - vel_c[ci]) * op_m1[ax]) * inv_2dx for ci in range(3))
+            )
+
+        u_tau, nu_t_wall, d_area, _, t_hat = sk_spalding_wall_py(c, cm1, cp1, cfg, nu_mol)
+        has_wall = 1.0 if d_area > 0.0 else 0.0
+        y_wall = max(phi, 0.5 * dx)
+        kw_st, nu_sst_raw = _sk_sst_step_cell_py(
+            k_c, w_c, y_wall, du_d, grad_a_sq,
+            lap_k, lap_w, adv_k, adv_w, gkw,
+            nu_mol, u_tau, nu_t_wall, has_wall,
+            dx, dt, nu_cap, 0.05, 4.0,
+        )
+        sp_tot = min(abs(bc), 1.0)
+        kw_out = (lerp_py(kw_st[0], kw_inf[0], sp_tot), lerp_py(kw_st[1], kw_inf[1], sp_tot)) if sp_tot > 0.0 else kw_st
+        nu_new = nu_sst_raw * pore
+        mu_c = mu_of(alpha) + rho_c * nu_new
+
+        adv_tot = [0.0, 0.0, 0.0]
+        visc_tot = [0.0, 0.0, 0.0]
+        for ax in range(3):
+            rho_m, rho_p = rho_of(cm1[ax][0]), rho_of(cp1[ax][0])
+            qm2 = (cm2[ax][8], cm2[ax][9], cm2[ax][10])
+            qm1 = (cm1[ax][8], cm1[ax][9], cm1[ax][10])
+            qp1 = (cp1[ax][8], cp1[ax][9], cp1[ax][10])
+            qp2 = (cp2[ax][8], cp2[ax][9], cp2[ax][10])
+            ufw = tuple((qm1[ci] * rho_m + vel_c[ci] * rho_c) / (rho_m + rho_c) for ci in range(3))
+            ufe = tuple((vel_c[ci] * rho_c + qp1[ci] * rho_p) / (rho_c + rho_p) for ci in range(3))
+            cw3 = min(1.0, (abs(ufw[0]) + abs(ufw[1]) + abs(ufw[2])) * dt_over_dx)
+            ce3 = min(1.0, (abs(ufe[0]) + abs(ufe[1]) + abs(ufe[2])) * dt_over_dx)
+            u_wn = ufw[ax] * op_m1[ax]
+            w_wf = (1.0 - cw3) * op_m1[ax]
+            u_en = ufe[ax] * op_p1[ax]
+            w_ef = (1.0 - ce3) * op_p1[ax]
+            mu_m = mu_of(cm1[ax][0]) + rho_m * cm1[ax][1]
+            mu_p = mu_of(cp1[ax][0]) + rho_p * cp1[ax][1]
+            muf_p = ((2.0 * mu_c * mu_p) / (mu_c + mu_p + 1e-12)) * op_p1[ax]
+            muf_m = ((2.0 * mu_c * mu_m) / (mu_c + mu_m + 1e-12)) * op_m1[ax]
+            for ci in range(3):
+                qw = tvd_lw_face_scalar_py(qm1[ci], vel_c[ci], (qm1[ci] - qm2[ci]) * op_m2[ax], (vel_c[ci] - qp1[ci]) * op_p1[ax], u_wn, w_wf)
+                qe = tvd_lw_face_scalar_py(vel_c[ci], qp1[ci], (vel_c[ci] - qm1[ci]) * op_m1[ax], (qp1[ci] - qp2[ci]) * op_p2[ax], u_en, w_ef)
+                adv_tot[ci] += ((qe - vel_c[ci]) * u_en + (vel_c[ci] - qw) * u_wn) * inv_dx
+                visc_tot[ci] += ((qp1[ci] - vel_c[ci]) * muf_p - (vel_c[ci] - qm1[ci]) * muf_m) * inv_dx
+
+        vel_pred = [
+            vel_c[ci] + dt * (visc_tot[ci] * inv_dx / rho_c - adv_tot[ci]) + t_hat[ci] * (-(u_tau * u_tau) * d_area * dt / dv)
+            for ci in range(3)
+        ]
+        cz_m_vel = (cm1[2][8], cm1[2][9], cm1[2][10])
+        u_out, v_out, w_out = apply_vel_bc_py(vel_pred, phi, bc, x, y, z, cz_m_vel, cfg, sea)
+        out_grid.append((alpha, nu_new, bc, phi, chi, x, y, z, u_out, v_out, w_out, p_rgh, p_prev, rhs, ox, oy, oz))
+        out_kw.append(kw_out)
+    return out_grid, out_kw
+
+
 def oracle_sk3_prgh_rhs_init(grid, dims, cfg, sea=SEA_OFF):
     dt, dx = cfg[0], cfg[1]
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
@@ -1619,6 +1839,36 @@ if __name__ == "__main__":
             "max_dispatches": 1,
             "max_w_dyn": 1040.0,
             "tests": wrap_tests(oracle_sk2_mom_sa_predict, g_a, g_b, with_sea=True),
+        },
+        {
+            "id": "sk2_mom_sst_predict",
+            "tol": 5e-5,
+            "g3_budget": "F32 k-omega SST stiff omega_vis = 6*nu/(beta1*y^2) & Patankar reciprocal division across hull-wall and free-surface cells (~1e-5 rel vs 64-bit Python oracle)",
+            "max_dispatches": 1,
+            "max_w_dyn": 1260.0,
+            "tests": [
+                {
+                    "in": [
+                        [j_cell(c) for c in g_cur],
+                        [jpair(float(k), float(w)) for k, w in kw_cur],
+                        j_dims(dims),
+                        j_cfg(cfg_cur),
+                        j_sea(sea_cur),
+                    ],
+                    "out": jpair(
+                        [j_cell(c) for c in og],
+                        [jpair(float(k), float(w)) for k, w in okw],
+                    ),
+                }
+                for (g_cur, cfg_cur, sea_cur), kw_cur in [
+                    ((g_a, cfg_a, sea_a), [(0.0, 0.0)] * len(g_a)),
+                    (
+                        (g_b, cfg_b, SEA_OFF),
+                        [(0.008 + 0.003 * ((i * 5) % 4), 40.0 + 12.0 * ((i * 7) % 6)) for i in range(len(g_b))],
+                    ),
+                ]
+                for og, okw in [oracle_sk2_mom_sst_predict(g_cur, kw_cur, dims, cfg_cur, sea_cur)]
+            ],
         },
         {
             "id": "sk3_prgh_rhs_init",

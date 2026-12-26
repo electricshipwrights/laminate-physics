@@ -817,6 +817,139 @@ def sk2MomSaCell(st1, xm2, xp2, ym2, yp2, zm2, zp2, cfg, sea) = {
   }
 }
 
+def skSstResolveKw(kwCell, kwInf) =
+  if (kwCell.re > 0.0 && kwCell.im > 0.0) kwCell else kwInf
+
+def sk2SstAxisStat(alpha, kC, wC, kwInf, velC, cm, cp, kwm, kwp, va, opM, opP, invDx, inv2Dx, invDx2) = {
+  val daM = (cm._1._1._1.re - alpha) * opM
+  val daP = (cp._1._1._1.re - alpha) * opP
+  val daSq = ((daP - daM) * inv2Dx).sq
+
+  val kwM = skSstResolveKw(kwm, kwInf)
+  val kwP = skSstResolveKw(kwp, kwInf)
+  val dkM = (kwM.re - kC) * opM
+  val dkP = (kwP.re - kC) * opP
+  val dwM = (kwM.im - wC) * opM
+  val dwP = (kwP.im - wC) * opP
+
+  val lapK = (dkP + dkM) * invDx2
+  val lapW = (dwP + dwM) * invDx2
+  val vaInvDx = va * invDx
+  val advK = select(va >= 0.0, -dkM, dkP) * vaInvDx
+  val advW = select(va >= 0.0, -dwM, dwP) * vaInvDx
+  val gkw = ((dkP - dkM) * inv2Dx) * ((dwP - dwM) * inv2Dx)
+
+  val gVec = ((cp._2._2._1 - velC) * opP - (cm._2._2._1 - velC) * opM) * inv2Dx
+  ((Complex(daSq, gkw), (Complex(lapK, lapW), Complex(advK, advW))), gVec)
+}
+
+// Menter (2003) k-omega SST momentum predictor for 6-DOF cut-cell seakeeping with automatic
+// wall-function blending, Larsen & Fuhrman (2018) irrotational wave-stability limiter (`lam2 = 0.05`),
+// and Egorov (2004) free-surface turbulence damping. Carries `(k, omega)` in a separate
+// `Buf[Complex[F32], N]` buffer (auto-initialized to `sstFreestreamInit` on zero entries; zero ABI change to `SkCell`).
+def sk2MomSstCell(st1, kw1, xm2, xp2, ym2, yp2, zm2, zp2, cfg, sea) = {
+  val c = st1.c
+  val alpha = c._1._1._1.re
+  val bc = c._1._1._2
+  val pos = c._2._1
+  val xm1 = st1.xm
+  val xp1 = st1.xp
+  val ym1 = st1.ym
+  val yp1 = st1.yp
+  val zm1 = st1.zm
+  val zp1 = st1.zp
+  val zeroKw = Complex(0.0, 0.0)
+  if (bc <= -1.125) {
+    val velOut = select(bc < -1.75, zm1._2._2._1, Vec3(0.0, 0.0, 0.0))
+    ((((Complex(alpha, 0.0), bc), c._1._2), (pos, (velOut, c._2._2._2))), zeroKw)
+  } else {
+    val sim6 = cfg._1._1
+    val dx = sim6._1.im
+    val negCut = -0.45 * dx
+    val phi = c._1._2.re
+    if (phi <= negCut) {
+      val velOut = applyVelSponge(hullBodyVel(pos, cfg), bc, pos, cfg, sea)
+      ((((Complex(alpha, 0.0), bc), c._1._2), (pos, (velOut, c._2._2._2))), zeroKw)
+    } else {
+      val dt = sim6._1.re
+      val uInf = sim6._2._1.re
+      val invDx = 1.0 / dx
+      val inv2Dx = 0.5 * invDx
+      val invDx2 = invDx.sq
+      val dtOverDx = dt * invDx
+      val dxSq = dx.sq
+
+      val chi = c._1._2.im
+      val velC = c._2._2._1
+      val openC = c._2._2._2._2
+      val pore = (1.0 - chi).clamp(0.0, 1.0)
+      val rhoC = rhoOf(alpha)
+      val invRhoC = 1.0 / rhoC
+      val muMol = muOf(alpha)
+      val nuMol = muMol * invRhoC
+      val nuCap = (0.08 * dxSq / dt - nuMol).posPart
+
+      val kwInf = sstFreestreamInit(uInf, nuMol)
+      val kwC = skSstResolveKw(kw1.c, kwInf)
+      val kC = kwC.re
+      val wC = kwC.im
+
+      val aXm = skActP(xm1, negCut)
+      val aXp = skActP(xp1, negCut)
+      val opXm = aXm * xm1._2._2._2._2.x
+      val opXp = aXp * openC.x
+
+      val aYm = skActP(ym1, negCut)
+      val aYp = skActP(yp1, negCut)
+      val opYm = aYm * ym1._2._2._2._2.y
+      val opYp = aYp * openC.y
+
+      val aZm = skActP(zm1, negCut)
+      val aZp = skActP(zp1, negCut)
+      val opZm = aZm * zm1._2._2._2._2.z
+      val opZp = aZp * openC.z
+
+      val ((dg0, (lk0, ak0)), g0) = sk2SstAxisStat(alpha, kC, wC, kwInf, velC, xm1, xp1, kw1.xm, kw1.xp, velC.x, opXm, opXp, invDx, inv2Dx, invDx2)
+      val ((dg1, (lk1, ak1)), g1) = sk2SstAxisStat(alpha, kC, wC, kwInf, velC, ym1, yp1, kw1.ym, kw1.yp, velC.y, opYm, opYp, invDx, inv2Dx, invDx2)
+      val ((dg2, (lk2, ak2)), g2) = sk2SstAxisStat(alpha, kC, wC, kwInf, velC, zm1, zp1, kw1.zm, kw1.zp, velC.z, opZm, opZp, invDx, inv2Dx, invDx2)
+      val dgSum = dg0 + dg1 + dg2
+      val lapSum = lk0 + lk1 + lk2
+      val advSum = ak0 + ak1 + ak2
+      val gradASq = dgSum.re
+      val gradKDotGradW = dgSum.im
+      val gradU = Mat3(g0, g1, g2)
+
+      val (utNut, (dArea, (_, tHat))) = skSpaldingWall(st1, cfg, nuMol)
+      val hasWall = select(dArea > 0.0, 1.0, 0.0)
+      val yWall = phi.max(0.5 * dx)
+      val (kwStepped, nuSstRaw) = sstStepCell(
+        kC, wC, yWall, gradU, gradASq,
+        lapSum.re, lapSum.im, advSum.re, advSum.im, gradKDotGradW,
+        nuMol, utNut.re, utNut.im, hasWall,
+        dx, dt, nuCap, 0.05, 4.0,
+      )
+      val spTot = bc.abs.min(1.0)
+      val kwOut = if (spTot > 0.0) {
+        Complex(lerp(kwStepped.re, kwInf.re, spTot), lerp(kwStepped.im, kwInf.im, spTot))
+      } else {
+        kwStepped
+      }
+      val nuNew = nuSstRaw * pore
+
+      val muC = muMol + rhoC * nuNew
+      val velRhoC = velC * rhoC
+      val (adv0, vf0) = sk2AxisMom(alpha, velC, velRhoC, xm2, xm1, xp1, xp2, 0, opXm, opXp, aXm, aXp, rhoC, muC, dtOverDx)
+      val (adv1, vf1) = sk2AxisMom(alpha, velC, velRhoC, ym2, ym1, yp1, yp2, 1, opYm, opYp, aYm, aYp, rhoC, muC, dtOverDx)
+      val (adv2, vf2) = sk2AxisMom(alpha, velC, velRhoC, zm2, zm1, zp1, zp2, 2, opZm, opZp, aZm, aZp, rhoC, muC, dtOverDx)
+      val velPred = velC + ((vf0 + vf1 + vf2) * (invDx2 * invRhoC) - (adv0 + adv1 + adv2) * invDx) * dt
+      val velWall = if (dArea > 0.0) velPred + tHat * (-utNut.re.sq * dArea * dt / (dx * dxSq)) else velPred
+      val velOut = applyVelSponge(velWall, bc, pos, cfg, sea)
+
+      ((((Complex(alpha, nuNew), bc), c._1._2), (pos, (velOut, c._2._2._2))), kwOut)
+    }
+  }
+}
+
 def sk3FaceFluidFlux(alphaC, rhoC, gzC, vc, nbr, op, ax, dtOverDx, isEast) = {
   if (op > 0.0) {
     val aN = nbr._1._1._1.re

@@ -141,3 +141,15 @@ def evalStd20Spalding(in20) = {
   val uPlusInv = spaldingUPlus(yPlusProbe)
   ((utNut, ypUp), uPlusInv)
 }
+
+def evalStd22KwSst(in22) = {
+  val ((kwIn, (yWall, nuMol)), ((gradU, (gradAlphaSq, gradKDotGradW)), (((lapK, lapW), (advK, advW)), ((uTauWall, nuTWall), ((hasWall, dx), (dt, (nuCap, (lam2, fsDamp)))))))) = in22
+  val f12 = sstBlendingF1F2(kwIn.re, kwIn.im, yWall, nuMol, gradKDotGradW)
+  val (kwNew, nuTNew) = sstStepCell(
+    kwIn.re, kwIn.im, yWall, gradU, gradAlphaSq,
+    lapK, lapW, advK, advW, gradKDotGradW,
+    nuMol, uTauWall, nuTWall, hasWall,
+    dx, dt, nuCap, lam2, fsDamp,
+  )
+  (f12, (kwNew, nuTNew))
+}

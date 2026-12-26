@@ -258,6 +258,34 @@ class KernelABI:
     metal_path: str = ""
 
 
+def _is_aux_state_param(name: str) -> bool:
+    low = name.lower()
+    if low.startswith("in_"):
+        low = low[3:]
+    return (
+        low in {"kw", "aux", "turb", "sst"}
+        or low.startswith(("aux_", "kw_", "sst_", "turb_"))
+        or low.endswith(("_aux", "_state"))
+    )
+
+
+def _detect_aux_pairs(abi: KernelABI) -> list[tuple[int, int, ParamSpec]]:
+    """Detect explicit persistent auxiliary ping-pong buffers via positional 1-to-1 match (`pi == oi`)
+    between extra output `oi >= 1` and extra input `pi >= 1` with matching `(c_type, dim_expr)` and
+    an explicit aux/state parameter name (e.g. `kw` for k-omega SST `(k, omega)`).
+    """
+    pairs: list[tuple[int, int, ParamSpec]] = []
+    for oi, outp in enumerate(abi.outputs[1:], start=1):
+        if not outp.is_buf or oi >= len(abi.inputs):
+            continue
+        inp = abi.inputs[oi]
+        if not inp.is_buf or not _is_aux_state_param(inp.name):
+            continue
+        if inp.c_type == outp.c_type and (inp.dim_expr or "dim_N") == (outp.dim_expr or "dim_N"):
+            pairs.append((oi, oi, inp))
+    return pairs
+
+
 _PRIM_TYPES = {"double", "float", "uint64_t", "df64", "int32_t", "int", "bool", "uint8_t"}
 
 
@@ -694,18 +722,34 @@ def _build_c_bench_or_sim(
     lines.append("    clock_gettime(CLOCK_MONOTONIC, &_t0);")
 
     if mode == "sim":
-        # Ping-pong _in_0 and _out_0
+        # Ping-pong _in_0/_out_0 and any persistent auxiliary state buffers
+        sim_aux_pairs = _detect_aux_pairs(abi)
         sim_args = list(call_args)
         sim_args[len(abi.dims)] = "_cur_in"
         sim_args[len(abi.dims) + len(abi.inputs)] = "_cur_out"
+        aux_decl_lines: list[str] = []
+        aux_swap_lines: list[str] = []
+        aux_fini_lines: list[str] = []
+        for pid, (pi, oi, spec) in enumerate(sim_aux_pairs):
+            sim_args[len(abi.dims) + pi] = f"_cur_aux_in_{pid}"
+            sim_args[len(abi.dims) + len(abi.inputs) + oi] = f"_cur_aux_out_{pid}"
+            aux_decl_lines.append(f"    {spec.c_type}* _cur_aux_in_{pid} = _in_{pi};")
+            aux_decl_lines.append(f"    {spec.c_type}* _cur_aux_out_{pid} = _out_{oi};")
+            aux_swap_lines.append(
+                f"        {spec.c_type}* _atmp_{pid} = _cur_aux_in_{pid}; _cur_aux_in_{pid} = _cur_aux_out_{pid}; _cur_aux_out_{pid} = _atmp_{pid};"
+            )
+            aux_fini_lines.append(f"    _out_{oi} = _cur_aux_in_{pid};")
         lines.extend([
             f"    {abi.inputs[0].c_type}* _cur_in = _in_0;",
             f"    {abi.outputs[0].c_type}* _cur_out = _out_0;",
+            *aux_decl_lines,
             "    for (int _s = 0; _s < steps; _s++) {",
             f"        {abi.fn_name}({', '.join(sim_args)});",
             f"        {abi.inputs[0].c_type}* _tmp = _cur_in; _cur_in = _cur_out; _cur_out = _tmp;",
+            *aux_swap_lines,
             "    }",
             "    _out_0 = _cur_in;",
+            *aux_fini_lines,
         ])
     else:
         lines.extend([
@@ -914,21 +958,37 @@ def _build_metal_bench_or_sim(
     ])
 
     if mode == "sim":
+        sim_aux_pairs = _detect_aux_pairs(abi)
         sim_args = list(call_args)
         in0_pos = 6 + len(abi.dims)
         out0_pos = 6 + len(abi.dims) + len(abi.inputs)
         sim_args[in0_pos] = "_cur_in"
         sim_args[out0_pos] = "_cur_out"
+        m_aux_decl: list[str] = []
+        m_aux_swap: list[str] = []
+        m_aux_fini: list[str] = []
+        for pid, (pi, oi, _spec) in enumerate(sim_aux_pairs):
+            sim_args[in0_pos + pi] = f"_cur_aux_in_{pid}"
+            sim_args[out0_pos + oi] = f"_cur_aux_out_{pid}"
+            m_aux_decl.append(f"        id<MTLBuffer> _cur_aux_in_{pid} = _in_{pi};")
+            m_aux_decl.append(f"        id<MTLBuffer> _cur_aux_out_{pid} = _out_{oi};")
+            m_aux_swap.append(
+                f"            id<MTLBuffer> _atmp_{pid} = _cur_aux_in_{pid}; _cur_aux_in_{pid} = _cur_aux_out_{pid}; _cur_aux_out_{pid} = _atmp_{pid};"
+            )
+            m_aux_fini.append(f"        _out_{oi} = _cur_aux_in_{pid};")
         lines.extend([
             "        id<MTLBuffer> _cur_in = _in_0;",
             "        id<MTLBuffer> _cur_out = _out_0;",
+            *m_aux_decl,
             "        for (int _s = 0; _s < steps; _s++) {",
             f"            {abi.fn_name}_metal_encode({', '.join(sim_args)});",
             "            id<MTLBuffer> _tmp = _cur_in; _cur_in = _cur_out; _cur_out = _tmp;",
+            *m_aux_swap,
             "            if (((_s + 1) % 64) == 0) { gpu_ms += lam_flush_timed(&cb, &enc); }",
             "        }",
             "        gpu_ms += lam_flush_timed(&cb, &enc);",
             "        _out_0 = _cur_in;",
+            *m_aux_fini,
         ])
     else:
         lines.extend([
@@ -1147,22 +1207,104 @@ def compile_kernel_modules(
 
         extra_dims = list(c_abi.dims[1:])
 
+        # Detect persistent auxiliary ping-pong buffers via explicit positional + semantic pairing
+        # (e.g. `kw: Buf[Complex[F32], N]` for k-omega SST `(k, omega)` carried across timesteps).
+        aux_pairs = _detect_aux_pairs(c_abi)
+        aux_in_to_pair = {pi: pid for pid, (pi, _oi, _spec) in enumerate(aux_pairs)}
+        aux_out_to_pair = {oi: pid for pid, (_pi, oi, _spec) in enumerate(aux_pairs)}
+
         # 1. C99 module object (isolated translation unit, zero typedef collisions!)
         c_mod = [
             "#include <math.h>",
             "#include <stdbool.h>",
             "#include <stdint.h>",
+            "#include <stdio.h>",
             "#include <stdlib.h>",
             "#include <string.h>",
             '#include "kernel.h"',
             "",
+        ]
+        for pair_id, (_pi, _oi, spec) in enumerate(aux_pairs):
+            c_mod.extend([
+                f"static {spec.c_type}* _aux_a_{pair_id} = NULL;",
+                f"static {spec.c_type}* _aux_b_{pair_id} = NULL;",
+                f"static int32_t _aux_cap_{pair_id} = 0;",
+                f"static int32_t _aux_last_n_{pair_id} = 0;",
+                f"static int _aux_flip_{pair_id} = 0;",
+            ])
+        c_mod.append(f"void lam_mod_c_reset_{idx}(void) {{")
+        for pair_id, (_pi, _oi, spec) in enumerate(aux_pairs):
+            c_mod.extend([
+                f"    if (_aux_a_{pair_id} && _aux_cap_{pair_id} > 0) memset(_aux_a_{pair_id}, 0, (size_t)_aux_cap_{pair_id} * sizeof({spec.c_type}));",
+                f"    if (_aux_b_{pair_id} && _aux_cap_{pair_id} > 0) memset(_aux_b_{pair_id}, 0, (size_t)_aux_cap_{pair_id} * sizeof({spec.c_type}));",
+                f"    _aux_last_n_{pair_id} = 0;",
+                f"    _aux_flip_{pair_id} = 0;",
+            ])
+        c_mod.append("}")
+        c_mod.append(f"int lam_mod_c_load_aux_{idx}(int32_t dim_N, const float* tail_in, FILE* fp) {{")
+        if not aux_pairs:
+            c_mod.append("    (void)dim_N; (void)tail_in; (void)fp; return 0;")
+        else:
+            if extra_dims:
+                c_mod.extend([
+                    "    int32_t _mg_x = (int32_t)lroundf(tail_in[0]);",
+                    "    int32_t _mg_y = (int32_t)lroundf(tail_in[1]);",
+                    "    int32_t _mg_z = (int32_t)lroundf(tail_in[2]);",
+                ])
+                for dn in extra_dims:
+                    c_mod.extend([
+                        "    _mg_x = (_mg_x + 1) / 2; _mg_y = (_mg_y + 1) / 2; _mg_z = (_mg_z + 1) / 2;",
+                        f"    int32_t {dn} = (_mg_x > 0 && _mg_y > 0 && _mg_z > 0) ? (_mg_x * _mg_y * _mg_z) : 1;",
+                    ])
+            else:
+                c_mod.append("    (void)tail_in;")
+            for pair_id, (_pi, _oi, spec) in enumerate(aux_pairs):
+                d_expr = spec.dim_expr or "dim_N"
+                c_mod.extend([
+                    f"    int32_t _an_{pair_id} = ({d_expr}) > 0 ? ({d_expr}) : 1;",
+                    f"    if (_aux_cap_{pair_id} < _an_{pair_id}) {{ free(_aux_a_{pair_id}); free(_aux_b_{pair_id}); _aux_a_{pair_id} = ({spec.c_type}*)calloc((size_t)_an_{pair_id}, sizeof({spec.c_type})); _aux_b_{pair_id} = ({spec.c_type}*)calloc((size_t)_an_{pair_id}, sizeof({spec.c_type})); if (!_aux_a_{pair_id} || !_aux_b_{pair_id}) {{ fprintf(stderr, \"FATAL: OOM allocating C99 aux buffer\\n\"); return 12; }} _aux_cap_{pair_id} = _an_{pair_id}; }}",
+                    f"    if (fread(_aux_a_{pair_id}, sizeof({spec.c_type}), (size_t)_an_{pair_id}, fp) != (size_t)_an_{pair_id}) return 1;",
+                    f"    memset(_aux_b_{pair_id}, 0, (size_t)_an_{pair_id} * sizeof({spec.c_type}));",
+                    f"    _aux_last_n_{pair_id} = _an_{pair_id};",
+                    f"    _aux_flip_{pair_id} = 0;",
+                ])
+            c_mod.append("    return 0;")
+        c_mod.append("}")
+        c_mod.append(f"int lam_mod_c_save_aux_{idx}(int32_t dim_N, const float* tail_in, FILE* fp) {{")
+        if not aux_pairs:
+            c_mod.append("    (void)dim_N; (void)tail_in; (void)fp; return 0;")
+        else:
+            if extra_dims:
+                c_mod.extend([
+                    "    int32_t _mg_x = (int32_t)lroundf(tail_in[0]);",
+                    "    int32_t _mg_y = (int32_t)lroundf(tail_in[1]);",
+                    "    int32_t _mg_z = (int32_t)lroundf(tail_in[2]);",
+                ])
+                for dn in extra_dims:
+                    c_mod.extend([
+                        "    _mg_x = (_mg_x + 1) / 2; _mg_y = (_mg_y + 1) / 2; _mg_z = (_mg_z + 1) / 2;",
+                        f"    int32_t {dn} = (_mg_x > 0 && _mg_y > 0 && _mg_z > 0) ? (_mg_x * _mg_y * _mg_z) : 1;",
+                    ])
+            else:
+                c_mod.append("    (void)tail_in;")
+            for pair_id, (_pi, _oi, spec) in enumerate(aux_pairs):
+                d_expr = spec.dim_expr or "dim_N"
+                c_mod.extend([
+                    f"    int32_t _an_{pair_id} = ({d_expr}) > 0 ? ({d_expr}) : 1;",
+                    f"    const {spec.c_type}* _src_{pair_id} = _aux_flip_{pair_id} ? _aux_b_{pair_id} : _aux_a_{pair_id};",
+                    f"    if (!_src_{pair_id} || _aux_last_n_{pair_id} != _an_{pair_id}) return 2;",
+                    f"    if (fwrite(_src_{pair_id}, sizeof({spec.c_type}), (size_t)_an_{pair_id}, fp) != (size_t)_an_{pair_id}) return 1;",
+                ])
+            c_mod.append("    return 0;")
+        c_mod.append("}")
+        c_mod.extend([
             f"void lam_mod_c_{idx}(int32_t dim_N, const float* state_in, const float* tail_in, float* out_f32, uint32_t* fault_out) {{",
             f"    static {c_abi.inputs[0].c_type}* _in_buf = NULL;",
             "    static int32_t _in_cap = 0;",
-            f"    if (_in_cap < dim_N) {{ free(_in_buf); _in_buf = ({c_abi.inputs[0].c_type}*)malloc((size_t)dim_N * sizeof({c_abi.inputs[0].c_type})); _in_cap = dim_N; }}",
+            f"    if (_in_cap < dim_N) {{ free(_in_buf); _in_buf = ({c_abi.inputs[0].c_type}*)malloc((size_t)dim_N * sizeof({c_abi.inputs[0].c_type})); if (!_in_buf) {{ fprintf(stderr, \"FATAL: OOM allocating C99 input buffer\\n\"); exit(12); }} _in_cap = dim_N; }}",
             "    const float* _rp = state_in;",
             "    for (int32_t _k = 0; _k < dim_N; _k++) {",
-        ]
+        ])
         c_mod.extend(emit_read_val(c_abi.inputs[0].c_type, "_in_buf[_k]", "_rp", c_abi.structs, "        "))
         c_mod.append("    }")
         if extra_dims:
@@ -1176,10 +1318,21 @@ def compile_kernel_modules(
                     "    _mg_x = (_mg_x + 1) / 2; _mg_y = (_mg_y + 1) / 2; _mg_z = (_mg_z + 1) / 2;",
                     f"    int32_t {dn} = (_mg_x > 0 && _mg_y > 0 && _mg_z > 0) ? (_mg_x * _mg_y * _mg_z) : 1;",
                 ])
+        for pair_id, (_pi, _oi, spec) in enumerate(aux_pairs):
+            d_expr = spec.dim_expr or "dim_N"
+            c_mod.extend([
+                f"    int32_t _an_{pair_id} = ({d_expr}) > 0 ? ({d_expr}) : 1;",
+                f"    if (_aux_cap_{pair_id} < _an_{pair_id}) {{ free(_aux_a_{pair_id}); free(_aux_b_{pair_id}); _aux_a_{pair_id} = ({spec.c_type}*)calloc((size_t)_an_{pair_id}, sizeof({spec.c_type})); _aux_b_{pair_id} = ({spec.c_type}*)calloc((size_t)_an_{pair_id}, sizeof({spec.c_type})); if (!_aux_a_{pair_id} || !_aux_b_{pair_id}) {{ fprintf(stderr, \"FATAL: OOM allocating C99 aux buffer\\n\"); exit(12); }} _aux_cap_{pair_id} = _an_{pair_id}; _aux_last_n_{pair_id} = _an_{pair_id}; _aux_flip_{pair_id} = 0; }}",
+                f"    else if (_aux_last_n_{pair_id} != _an_{pair_id}) {{ memset(_aux_a_{pair_id}, 0, (size_t)_an_{pair_id} * sizeof({spec.c_type})); memset(_aux_b_{pair_id}, 0, (size_t)_an_{pair_id} * sizeof({spec.c_type})); _aux_last_n_{pair_id} = _an_{pair_id}; _aux_flip_{pair_id} = 0; }}",
+                f"    {spec.c_type}* _aux_in_{pair_id} = _aux_flip_{pair_id} ? _aux_b_{pair_id} : _aux_a_{pair_id};",
+                f"    {spec.c_type}* _aux_out_{pair_id} = _aux_flip_{pair_id} ? _aux_a_{pair_id} : _aux_b_{pair_id};",
+            ])
         c_mod.append("    const float* _tp = tail_in;")
         call_args = list(c_abi.dims) + ["_in_buf"]
         for pi, inp in enumerate(c_abi.inputs[1:], start=1):
-            if inp.is_buf:
+            if pi in aux_in_to_pair:
+                call_args.append(f"_aux_in_{aux_in_to_pair[pi]}")
+            elif inp.is_buf:
                 d_expr = inp.dim_expr or "1"
                 c_mod.extend([
                     f"    static {inp.c_type}* _wit_{pi} = NULL;",
@@ -1193,13 +1346,32 @@ def compile_kernel_modules(
                 c_mod.extend(emit_read_val(inp.c_type, f"_in_{pi}", "_tp", c_abi.structs, "    "))
                 call_args.append(f"_in_{pi}")
 
+        extra_out_args_c: list[str] = []
+        for oi, outp in enumerate(c_abi.outputs[1:], start=1):
+            if oi in aux_out_to_pair:
+                extra_out_args_c.append(f"_aux_out_{aux_out_to_pair[oi]}")
+            elif outp.is_buf:
+                d_expr = outp.dim_expr or "dim_N"
+                c_mod.extend([
+                    f"    static {outp.c_type}* _xout_{oi} = NULL;",
+                    f"    static int32_t _xout_cap_{oi} = 0;",
+                    f"    int32_t _xon_{oi} = ({d_expr}) > 0 ? ({d_expr}) : 1;",
+                    f"    if (_xout_cap_{oi} < _xon_{oi}) {{ free(_xout_{oi}); _xout_{oi} = ({outp.c_type}*)calloc((size_t)_xon_{oi}, sizeof({outp.c_type})); _xout_cap_{oi} = _xon_{oi}; }}",
+                ])
+                extra_out_args_c.append(f"_xout_{oi}")
+            else:
+                c_mod.append(f"    {outp.c_type} _xout_s_{oi}; memset(&_xout_s_{oi}, 0, sizeof(_xout_s_{oi}));")
+                extra_out_args_c.append(f"&_xout_s_{oi}")
+
         if out_is_buf:
+            out_call_c = ", ".join(["_out_buf"] + extra_out_args_c)
             c_mod.extend([
                 f"    static {c_abi.outputs[0].c_type}* _out_buf = NULL;",
                 "    static int32_t _out_cap = 0;",
                 f"    if (_out_cap < dim_N) {{ free(_out_buf); _out_buf = ({c_abi.outputs[0].c_type}*)malloc((size_t)dim_N * sizeof({c_abi.outputs[0].c_type})); _out_cap = dim_N; }}",
                 "    uint32_t _flt = 0u;",
-                f"    {c_abi.fn_name}({', '.join(call_args)}, _out_buf, &_flt);",
+                f"    {c_abi.fn_name}({', '.join(call_args)}, {out_call_c}, &_flt);",
+                *[f"    _aux_flip_{pair_id} ^= 1;" for pair_id in range(len(aux_pairs))],
                 "    if (fault_out) *fault_out |= _flt;",
                 "    float* _wp = out_f32;",
                 "    for (int32_t _k = 0; _k < dim_N; _k++) {",
@@ -1207,10 +1379,12 @@ def compile_kernel_modules(
             c_mod.extend(emit_write_val(c_abi.outputs[0].c_type, "_out_buf[_k]", "_wp", c_abi.structs, "        "))
             c_mod.append("    }")
         else:
+            out_call_c = ", ".join(["&_out_s"] + extra_out_args_c)
             c_mod.extend([
                 f"    {c_abi.outputs[0].c_type} _out_s; memset(&_out_s, 0, sizeof(_out_s));",
                 "    uint32_t _flt = 0u;",
-                f"    {c_abi.fn_name}({', '.join(call_args)}, &_out_s, &_flt);",
+                f"    {c_abi.fn_name}({', '.join(call_args)}, {out_call_c}, &_flt);",
+                *[f"    _aux_flip_{pair_id} ^= 1;" for pair_id in range(len(aux_pairs))],
                 "    if (fault_out) *fault_out |= _flt;",
                 "    float* _wp = out_f32;",
             ])
@@ -1235,8 +1409,89 @@ def compile_kernel_modules(
                 patched,
                 *emit_embedded_msl_source(m_abi.metal_path, var_prefix=f"_lam_msl_mod_{idx}"),
                 f"static id<MTLComputePipelineState> _mod_psos_{idx}[{n_psos}];",
+            ]
+            for pair_id in range(len(aux_pairs)):
+                m_mod.extend([
+                    f"static id<MTLBuffer> _aux_m_a_{pair_id} = nil;",
+                    f"static id<MTLBuffer> _aux_m_b_{pair_id} = nil;",
+                    f"static NSUInteger _aux_m_last_b_{pair_id} = 0;",
+                    f"static int _aux_m_flip_{pair_id} = 0;",
+                ])
+            m_mod.append(f"void lam_mod_m_reset_{idx}(void) {{")
+            for pair_id in range(len(aux_pairs)):
+                m_mod.extend([
+                    f"    if (_aux_m_a_{pair_id} != nil) memset([_aux_m_a_{pair_id} contents], 0, [_aux_m_a_{pair_id} length]);",
+                    f"    if (_aux_m_b_{pair_id} != nil) memset([_aux_m_b_{pair_id} contents], 0, [_aux_m_b_{pair_id} length]);",
+                    f"    _aux_m_last_b_{pair_id} = 0;",
+                    f"    _aux_m_flip_{pair_id} = 0;",
+                ])
+            m_mod.append("}")
+            m_mod.append(f"int lam_mod_m_load_aux_{idx}(id<MTLDevice> dev, int32_t dim_N, const float* tail_in, FILE* fp) {{")
+            if not aux_pairs:
+                m_mod.append("    (void)dev; (void)dim_N; (void)tail_in; (void)fp; return 0;")
+            else:
+                if extra_dims:
+                    m_mod.extend([
+                        "    int32_t _mg_x = (int32_t)lroundf(tail_in[0]);",
+                        "    int32_t _mg_y = (int32_t)lroundf(tail_in[1]);",
+                        "    int32_t _mg_z = (int32_t)lroundf(tail_in[2]);",
+                    ])
+                    for dn in extra_dims:
+                        m_mod.extend([
+                            "    _mg_x = (_mg_x + 1) / 2; _mg_y = (_mg_y + 1) / 2; _mg_z = (_mg_z + 1) / 2;",
+                            f"    int32_t {dn} = (_mg_x > 0 && _mg_y > 0 && _mg_z > 0) ? (_mg_x * _mg_y * _mg_z) : 1;",
+                        ])
+                else:
+                    m_mod.append("    (void)tail_in;")
+                for pair_id, (pi, _oi, _spec) in enumerate(aux_pairs):
+                    m_inp = m_abi.inputs[pi]
+                    if m_inp.elem_bytes <= 0:
+                        raise RuntimeError(f"Failed to determine Metal element byte size for aux param '{m_inp.name}' in {entry}")
+                    d_expr = m_inp.dim_expr or "dim_N"
+                    eb = m_inp.elem_bytes
+                    m_mod.extend([
+                        f"    NSUInteger _ab_{pair_id} = (NSUInteger)(({d_expr}) > 0 ? ({d_expr}) : 1) * {eb}u;",
+                        f"    if (_aux_m_a_{pair_id} == nil || [_aux_m_a_{pair_id} length] < _ab_{pair_id}) {{ _aux_m_a_{pair_id} = [dev newBufferWithLength:_ab_{pair_id} options:MTLResourceStorageModeShared]; _aux_m_b_{pair_id} = [dev newBufferWithLength:_ab_{pair_id} options:MTLResourceStorageModeShared]; if (_aux_m_a_{pair_id} == nil || _aux_m_b_{pair_id} == nil) {{ fprintf(stderr, \"FATAL: OOM allocating Metal aux buffer\\n\"); return 12; }} }}",
+                        f"    if (fread([_aux_m_a_{pair_id} contents], 1, (size_t)_ab_{pair_id}, fp) != (size_t)_ab_{pair_id}) return 1;",
+                        f"    memset([_aux_m_b_{pair_id} contents], 0, (size_t)_ab_{pair_id});",
+                        f"    _aux_m_last_b_{pair_id} = _ab_{pair_id};",
+                        f"    _aux_m_flip_{pair_id} = 0;",
+                    ])
+                m_mod.append("    return 0;")
+            m_mod.append("}")
+            m_mod.append(f"int lam_mod_m_save_aux_{idx}(int32_t dim_N, const float* tail_in, FILE* fp) {{")
+            if not aux_pairs:
+                m_mod.append("    (void)dim_N; (void)tail_in; (void)fp; return 0;")
+            else:
+                if extra_dims:
+                    m_mod.extend([
+                        "    int32_t _mg_x = (int32_t)lroundf(tail_in[0]);",
+                        "    int32_t _mg_y = (int32_t)lroundf(tail_in[1]);",
+                        "    int32_t _mg_z = (int32_t)lroundf(tail_in[2]);",
+                    ])
+                    for dn in extra_dims:
+                        m_mod.extend([
+                            "    _mg_x = (_mg_x + 1) / 2; _mg_y = (_mg_y + 1) / 2; _mg_z = (_mg_z + 1) / 2;",
+                            f"    int32_t {dn} = (_mg_x > 0 && _mg_y > 0 && _mg_z > 0) ? (_mg_x * _mg_y * _mg_z) : 1;",
+                        ])
+                else:
+                    m_mod.append("    (void)tail_in;")
+                for pair_id, (pi, _oi, _spec) in enumerate(aux_pairs):
+                    m_inp = m_abi.inputs[pi]
+                    d_expr = m_inp.dim_expr or "dim_N"
+                    eb = m_inp.elem_bytes
+                    m_mod.extend([
+                        f"    NSUInteger _ab_{pair_id} = (NSUInteger)(({d_expr}) > 0 ? ({d_expr}) : 1) * {eb}u;",
+                        f"    id<MTLBuffer> _src_{pair_id} = _aux_m_flip_{pair_id} ? _aux_m_b_{pair_id} : _aux_m_a_{pair_id};",
+                        f"    if (_src_{pair_id} == nil || _aux_m_last_b_{pair_id} != _ab_{pair_id}) return 2;",
+                        f"    if (fwrite([_src_{pair_id} contents], 1, (size_t)_ab_{pair_id}, fp) != (size_t)_ab_{pair_id}) return 1;",
+                    ])
+                m_mod.append("    return 0;")
+            m_mod.append("}")
+            m_mod.extend([
                 "",
                 f"void lam_mod_m_init_{idx}(id<MTLDevice> dev) {{",
+                *[f"    _aux_m_a_{pair_id} = nil; _aux_m_b_{pair_id} = nil; _aux_m_last_b_{pair_id} = 0; _aux_m_flip_{pair_id} = 0;" for pair_id in range(len(aux_pairs))],
                 "    NSError* err = nil;",
                 f"    NSString* mslSrc = _lam_msl_mod_{idx}_source();",
                 '    if (!mslSrc) { fprintf(stderr, "cannot load embedded MSL for mod %d\\n", ' + str(idx) + '); exit(4); }',
@@ -1256,7 +1511,7 @@ def compile_kernel_modules(
                 "#endif",
                 "    id<MTLLibrary> lib = [dev newLibraryWithSource:mslSrc options:opts error:&err];",
                 '    if (!lib) { fprintf(stderr, "Metal lib error: %s\\n", [[err localizedDescription] UTF8String]); exit(5); }',
-            ]
+            ])
             if not m_abi.pso_names:
                 m_mod.append(f"    _mod_psos_{idx}[0] = nil;")
             else:
@@ -1267,6 +1522,59 @@ def compile_kernel_modules(
                     m_mod.append(f"    if (!_mod_psos_{idx}[{pi}]) exit(6);")
             m_mod.append("}")
             m_mod.append("")
+
+            def _emit_metal_aux_setup(target_lines: list[str]) -> tuple[list[str], list[str]]:
+                for pair_id, (pi, _oi, _spec) in enumerate(aux_pairs):
+                    m_inp = m_abi.inputs[pi]
+                    if m_inp.elem_bytes <= 0:
+                        raise RuntimeError(f"Failed to determine Metal element byte size for aux param '{m_inp.name}' in {entry}")
+                    d_expr = m_inp.dim_expr or "dim_N"
+                    eb = m_inp.elem_bytes
+                    target_lines.extend([
+                        f"    NSUInteger _ab_{pair_id} = (NSUInteger)(({d_expr}) > 0 ? ({d_expr}) : 1) * {eb}u;",
+                        f"    if (_aux_m_a_{pair_id} == nil || [_aux_m_a_{pair_id} length] < _ab_{pair_id}) {{ _aux_m_a_{pair_id} = [dev newBufferWithLength:_ab_{pair_id} options:MTLResourceStorageModeShared]; _aux_m_b_{pair_id} = [dev newBufferWithLength:_ab_{pair_id} options:MTLResourceStorageModeShared]; if (_aux_m_a_{pair_id} == nil || _aux_m_b_{pair_id} == nil) {{ fprintf(stderr, \"FATAL: OOM allocating Metal aux buffer\\n\"); exit(12); }} memset([_aux_m_a_{pair_id} contents], 0, _ab_{pair_id}); memset([_aux_m_b_{pair_id} contents], 0, _ab_{pair_id}); _aux_m_last_b_{pair_id} = _ab_{pair_id}; _aux_m_flip_{pair_id} = 0; }}",
+                        f"    else if (_aux_m_last_b_{pair_id} != _ab_{pair_id}) {{ memset([_aux_m_a_{pair_id} contents], 0, _ab_{pair_id}); memset([_aux_m_b_{pair_id} contents], 0, _ab_{pair_id}); _aux_m_last_b_{pair_id} = _ab_{pair_id}; _aux_m_flip_{pair_id} = 0; }}",
+                        f"    id<MTLBuffer> _aux_m_in_{pair_id} = _aux_m_flip_{pair_id} ? _aux_m_b_{pair_id} : _aux_m_a_{pair_id};",
+                        f"    id<MTLBuffer> _aux_m_out_{pair_id} = _aux_m_flip_{pair_id} ? _aux_m_a_{pair_id} : _aux_m_b_{pair_id};",
+                    ])
+                in_args: list[str] = []
+                for pi, inp in enumerate(m_abi.inputs[1:], start=1):
+                    if pi in aux_in_to_pair:
+                        in_args.append(f"_aux_m_in_{aux_in_to_pair[pi]}")
+                    elif inp.is_buf:
+                        if inp.elem_bytes <= 0:
+                            raise RuntimeError(f"Failed to determine Metal element byte size for witness param '{inp.name}' in {entry}")
+                        d_expr = inp.dim_expr or "1"
+                        eb = inp.elem_bytes
+                        target_lines.extend([
+                            f"    static id<MTLBuffer> _wit_{pi} = nil;",
+                            f"    NSUInteger _wb_{pi} = (NSUInteger)(({d_expr}) > 0 ? ({d_expr}) : 1) * {eb}u;",
+                            f"    if (_wit_{pi} == nil || [_wit_{pi} length] < _wb_{pi}) {{ _wit_{pi} = [dev newBufferWithLength:_wb_{pi} options:MTLResourceStorageModeShared]; if (_wit_{pi} == nil) {{ fprintf(stderr, \"FATAL: OOM allocating Metal witness buffer\\n\"); exit(12); }} }}",
+                        ])
+                        in_args.append(f"_wit_{pi}")
+                    else:
+                        target_lines.append(f"    {inp.c_type} _in_{pi}; memset(&_in_{pi}, 0, sizeof(_in_{pi}));")
+                        target_lines.extend(emit_read_val(inp.c_type, f"_in_{pi}", "_tp", m_abi.structs, "    "))
+                        in_args.append(f"_in_{pi}")
+                extra_out_args_m: list[str] = []
+                for oi, outp in enumerate(m_abi.outputs[1:], start=1):
+                    if oi in aux_out_to_pair:
+                        extra_out_args_m.append(f"_aux_m_out_{aux_out_to_pair[oi]}")
+                    elif outp.is_buf:
+                        if outp.elem_bytes <= 0:
+                            raise RuntimeError(f"Failed to determine Metal element byte size for extra output '{outp.name}' in {entry}")
+                        d_expr = outp.dim_expr or "dim_N"
+                        eb = outp.elem_bytes
+                        target_lines.extend([
+                            f"    static id<MTLBuffer> _xout_m_{oi} = nil;",
+                            f"    NSUInteger _xob_{oi} = (NSUInteger)(({d_expr}) > 0 ? ({d_expr}) : 1) * {eb}u;",
+                            f"    if (_xout_m_{oi} == nil || [_xout_m_{oi} length] < _xob_{oi}) {{ _xout_m_{oi} = [dev newBufferWithLength:_xob_{oi} options:MTLResourceStorageModeShared]; if (_xout_m_{oi} == nil) {{ fprintf(stderr, \"FATAL: OOM allocating Metal extra output buffer\\n\"); exit(12); }} }}",
+                        ])
+                        extra_out_args_m.append(f"_xout_m_{oi}")
+                    else:
+                        target_lines.append(f"    {outp.c_type} _xout_ms_{oi}; memset(&_xout_ms_{oi}, 0, sizeof(_xout_ms_{oi}));")
+                        extra_out_args_m.append(f"&_xout_ms_{oi}")
+                return in_args, extra_out_args_m
 
             if out_is_buf:
                 m_mod.append(
@@ -1286,24 +1594,13 @@ def compile_kernel_modules(
                             f"    int32_t {dn} = (_mg_x > 0 && _mg_y > 0 && _mg_z > 0) ? (_mg_x * _mg_y * _mg_z) : 1;",
                         ])
                 m_mod.append("    const float* _tp = tail_in;")
-                m_args = ["dev", "queue", "cb", "enc", "fault_buf", f"_mod_psos_{idx}"] + list(m_abi.dims) + ["state_in"]
-                for pi, inp in enumerate(m_abi.inputs[1:], start=1):
-                    if inp.is_buf:
-                        d_expr = inp.dim_expr or "1"
-                        eb = max(1, inp.elem_bytes)
-                        m_mod.extend([
-                            f"    static id<MTLBuffer> _wit_{pi} = nil;",
-                            f"    NSUInteger _wb_{pi} = (NSUInteger)(({d_expr}) > 0 ? ({d_expr}) : 1) * {eb}u;",
-                            f"    if (_wit_{pi} == nil || [_wit_{pi} length] < _wb_{pi}) {{ _wit_{pi} = [dev newBufferWithLength:_wb_{pi} options:MTLResourceStorageModeShared]; }}",
-                        ])
-                        m_args.append(f"_wit_{pi}")
-                    else:
-                        m_mod.append(f"    {inp.c_type} _in_{pi}; memset(&_in_{pi}, 0, sizeof(_in_{pi}));")
-                        m_mod.extend(emit_read_val(inp.c_type, f"_in_{pi}", "_tp", m_abi.structs, "    "))
-                        m_args.append(f"_in_{pi}")
+                m_in_args, m_extra_out = _emit_metal_aux_setup(m_mod)
+                m_args = ["dev", "queue", "cb", "enc", "fault_buf", f"_mod_psos_{idx}"] + list(m_abi.dims) + ["state_in"] + m_in_args
+                m_out_call = ", ".join(["state_out"] + m_extra_out)
                 m_mod.extend([
                     "    uint32_t _flt = 0u;",
-                    f"    {m_abi.fn_name}_metal_encode({', '.join(m_args)}, state_out, &_flt);",
+                    f"    {m_abi.fn_name}_metal_encode({', '.join(m_args)}, {m_out_call}, &_flt);",
+                    *[f"    _aux_m_flip_{pair_id} ^= 1;" for pair_id in range(len(aux_pairs))],
                     "    if (fault_out) *fault_out |= _flt;",
                     "}",
                 ])
@@ -1324,27 +1621,16 @@ def compile_kernel_modules(
                             f"    int32_t {dn} = (_mg_x > 0 && _mg_y > 0 && _mg_z > 0) ? (_mg_x * _mg_y * _mg_z) : 1;",
                         ])
                 m_mod.append("    const float* _tp = tail_in;")
-                m_args = ["dev", "queue", "&cb", "&enc", "fault_buf", f"_mod_psos_{idx}"] + list(m_abi.dims) + ["state_in"]
-                for pi, inp in enumerate(m_abi.inputs[1:], start=1):
-                    if inp.is_buf:
-                        d_expr = inp.dim_expr or "1"
-                        eb = max(1, inp.elem_bytes)
-                        m_mod.extend([
-                            f"    static id<MTLBuffer> _wit_{pi} = nil;",
-                            f"    NSUInteger _wb_{pi} = (NSUInteger)(({d_expr}) > 0 ? ({d_expr}) : 1) * {eb}u;",
-                            f"    if (_wit_{pi} == nil || [_wit_{pi} length] < _wb_{pi}) {{ _wit_{pi} = [dev newBufferWithLength:_wb_{pi} options:MTLResourceStorageModeShared]; }}",
-                        ])
-                        m_args.append(f"_wit_{pi}")
-                    else:
-                        m_mod.append(f"    {inp.c_type} _in_{pi}; memset(&_in_{pi}, 0, sizeof(_in_{pi}));")
-                        m_mod.extend(emit_read_val(inp.c_type, f"_in_{pi}", "_tp", m_abi.structs, "    "))
-                        m_args.append(f"_in_{pi}")
+                m_in_args, m_extra_out = _emit_metal_aux_setup(m_mod)
+                m_args = ["dev", "queue", "&cb", "&enc", "fault_buf", f"_mod_psos_{idx}"] + list(m_abi.dims) + ["state_in"] + m_in_args
+                m_out_call = ", ".join(["&_out_s"] + m_extra_out)
                 m_mod.extend([
                     "    id<MTLCommandBuffer> cb = nil;",
                     "    id<MTLComputeCommandEncoder> enc = nil;",
                     f"    {m_abi.outputs[0].c_type} _out_s; memset(&_out_s, 0, sizeof(_out_s));",
                     "    uint32_t _flt = 0u;",
-                    f"    {m_abi.fn_name}_metal_encode({', '.join(m_args)}, &_out_s, &_flt);",
+                    f"    {m_abi.fn_name}_metal_encode({', '.join(m_args)}, {m_out_call}, &_flt);",
+                    *[f"    _aux_m_flip_{pair_id} ^= 1;" for pair_id in range(len(aux_pairs))],
                     "    lam_flush_gpu(&cb, &enc);",
                     "    _flt |= *(const uint32_t*)[fault_buf contents];",
                     "    if (fault_out) *fault_out |= _flt;",
@@ -1417,7 +1703,17 @@ def compile_pipeline(
 
     # 1. pipe_c main
     c_decls = [f"extern void lam_mod_c_{i}(int32_t, const float*, const float*, float*, uint32_t*);" for i in range(len(unique))]
+    c_load_decls = [f"extern int lam_mod_c_load_aux_{i}(int32_t, const float*, FILE*);" for i in range(len(unique))]
+    c_save_decls = [f"extern int lam_mod_c_save_aux_{i}(int32_t, const float*, FILE*);" for i in range(len(unique))]
     c_fn_arr = ", ".join(f"lam_mod_c_{i}" for i in range(len(unique)))
+    c_load_calls = "\n        ".join(
+        f'if (lam_mod_c_load_aux_{i}(n_cells, tail, fa_in) != 0) {{ fprintf(stderr, "short aux read from %s\\n", aux_in_path); fclose(fa_in); return 7; }}'
+        for i in range(len(unique))
+    )
+    c_save_calls = "\n        ".join(
+        f'if (lam_mod_c_save_aux_{i}(n_cells, tail, fa_out) != 0) {{ fprintf(stderr, "short aux write to %s\\n", aux_out_path); fclose(fa_out); return 8; }}'
+        for i in range(len(unique))
+    )
     pipe_c_src = f"""#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1425,16 +1721,25 @@ def compile_pipeline(
 #include <time.h>
 
 {chr(10).join(c_decls)}
+{chr(10).join(c_load_decls)}
+{chr(10).join(c_save_decls)}
 typedef void (*lam_step_fn_t)(int32_t, const float*, const float*, float*, uint32_t*);
 static lam_step_fn_t kFns[{len(unique)}] = {{ {c_fn_arr} }};
 static const int kSched[{dispatches_per_step}] = {{ {sched_init} }};
 
 int main(int argc, char** argv) {{
-    if (argc < 4) {{ fprintf(stderr, "Usage: %s <in.bin> <out.bin> <steps>\\n", argv[0]); return 1; }}
+    if (argc < 4) {{ fprintf(stderr, "Usage: %s <in.bin> <out.bin> <steps> [--aux-in <path>] [--aux-out <path>]\\n", argv[0]); return 1; }}
     const char* in_path = argv[1];
     const char* out_path = argv[2];
     int steps = atoi(argv[3]);
     if (steps <= 0) steps = 1;
+    const char* aux_in_path = NULL;
+    const char* aux_out_path = NULL;
+    for (int ai = 4; ai < argc; ai++) {{
+        if (strcmp(argv[ai], "--aux-in") == 0 && ai + 1 < argc) {{ aux_in_path = argv[++ai]; }}
+        else if (strcmp(argv[ai], "--aux-out") == 0 && ai + 1 < argc) {{ aux_out_path = argv[++ai]; }}
+        else {{ fprintf(stderr, "Unknown option: %s\\n", argv[ai]); return 1; }}
+    }}
     const int32_t n_cells = {n_cells};
     const size_t st_count = (size_t)n_cells * {st_f}u;
     const size_t tl_count = {tl_f}u;
@@ -1446,6 +1751,12 @@ int main(int argc, char** argv) {{
     if (fread(bufA, sizeof(float), st_count, fi) != st_count) {{ fprintf(stderr, "short state read\\n"); return 3; }}
     if (tl_count > 0 && fread(tail, sizeof(float), tl_count, fi) != tl_count) {{ fprintf(stderr, "short tail read\\n"); return 4; }}
     fclose(fi);
+    if (aux_in_path) {{
+        FILE* fa_in = fopen(aux_in_path, "rb");
+        if (!fa_in) {{ fprintf(stderr, "cannot open aux-in %s\\n", aux_in_path); return 7; }}
+        {c_load_calls}
+        fclose(fa_in);
+    }}
 
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -1470,6 +1781,12 @@ int main(int argc, char** argv) {{
     if (!fo) {{ fprintf(stderr, "cannot open %s\\n", out_path); return 5; }}
     fwrite(cur_in, sizeof(float), st_count, fo);
     fclose(fo);
+    if (aux_out_path) {{
+        FILE* fa_out = fopen(aux_out_path, "wb");
+        if (!fa_out) {{ fprintf(stderr, "cannot open aux-out %s\\n", aux_out_path); return 8; }}
+        {c_save_calls}
+        fclose(fa_out);
+    }}
     free(bufA); free(bufB); free(tail);
 
     double ms_per_step = total_ms / (double)steps;
@@ -1493,11 +1810,21 @@ int main(int argc, char** argv) {{
         return pipe_c_bin, ""
 
     m_init_decls = [f"extern void lam_mod_m_init_{i}(id<MTLDevice>);" for i in range(len(unique))]
+    m_load_decls = [f"extern int lam_mod_m_load_aux_{i}(id<MTLDevice>, int32_t, const float*, FILE*);" for i in range(len(unique))]
+    m_save_decls = [f"extern int lam_mod_m_save_aux_{i}(int32_t, const float*, FILE*);" for i in range(len(unique))]
     m_enc_decls = [
         f"extern void lam_mod_m_encode_{i}(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);"
         for i in range(len(unique))
     ]
     m_init_calls = "\n        ".join(f"lam_mod_m_init_{i}(dev);" for i in range(len(unique)))
+    m_load_calls = "\n            ".join(
+        f'if (lam_mod_m_load_aux_{i}(dev, n_cells, tail, fa_in) != 0) {{ fprintf(stderr, "short aux read from %s\\n", aux_in_path); fclose(fa_in); return 7; }}'
+        for i in range(len(unique))
+    )
+    m_save_calls = "\n            ".join(
+        f'if (lam_mod_m_save_aux_{i}(n_cells, tail, fa_out) != 0) {{ fprintf(stderr, "short aux write to %s\\n", aux_out_path); fclose(fa_out); return 8; }}'
+        for i in range(len(unique))
+    )
     m_fn_arr = ", ".join(f"lam_mod_m_encode_{i}" for i in range(len(unique)))
     batch_flush = max(1, min(32, 256 // max(1, dispatches_per_step)))
 
@@ -1510,6 +1837,8 @@ int main(int argc, char** argv) {{
 #include <string.h>
 
 {chr(10).join(m_init_decls)}
+{chr(10).join(m_load_decls)}
+{chr(10).join(m_save_decls)}
 {chr(10).join(m_enc_decls)}
 typedef void (*lam_m_enc_fn_t)(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);
 static lam_m_enc_fn_t kMFns[{len(unique)}] = {{ {m_fn_arr} }};
@@ -1529,11 +1858,18 @@ static double flush_timed(id<MTLCommandBuffer>* cb, id<MTLComputeCommandEncoder>
 
 int main(int argc, char** argv) {{
     @autoreleasepool {{
-        if (argc < 4) {{ fprintf(stderr, "Usage: %s <in.bin> <out.bin> <steps>\\n", argv[0]); return 1; }}
+        if (argc < 4) {{ fprintf(stderr, "Usage: %s <in.bin> <out.bin> <steps> [--aux-in <path>] [--aux-out <path>]\\n", argv[0]); return 1; }}
         const char* in_path = argv[1];
         const char* out_path = argv[2];
         int steps = atoi(argv[3]);
         if (steps <= 0) steps = 1;
+        const char* aux_in_path = NULL;
+        const char* aux_out_path = NULL;
+        for (int ai = 4; ai < argc; ai++) {{
+            if (strcmp(argv[ai], "--aux-in") == 0 && ai + 1 < argc) {{ aux_in_path = argv[++ai]; }}
+            else if (strcmp(argv[ai], "--aux-out") == 0 && ai + 1 < argc) {{ aux_out_path = argv[++ai]; }}
+            else {{ fprintf(stderr, "Unknown option: %s\\n", argv[ai]); return 1; }}
+        }}
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         if (!dev) return 2;
         {m_init_calls}
@@ -1553,6 +1889,12 @@ int main(int argc, char** argv) {{
         if (fread([bufA contents], sizeof(float), st_count, fi) != st_count) {{ fprintf(stderr, "short state read\\n"); return 4; }}
         if (tl_count > 0 && fread(tail, sizeof(float), tl_count, fi) != tl_count) {{ fprintf(stderr, "short tail read\\n"); return 5; }}
         fclose(fi);
+        if (aux_in_path) {{
+            FILE* fa_in = fopen(aux_in_path, "rb");
+            if (!fa_in) {{ fprintf(stderr, "cannot open aux-in %s\\n", aux_in_path); return 7; }}
+            {m_load_calls}
+            fclose(fa_in);
+        }}
 
         id<MTLCommandBuffer> cb = nil;
         id<MTLComputeCommandEncoder> enc = nil;
@@ -1589,6 +1931,12 @@ int main(int argc, char** argv) {{
         if (!fo) {{ fprintf(stderr, "cannot open %s\\n", out_path); return 6; }}
         fwrite([cur_in contents], sizeof(float), st_count, fo);
         fclose(fo);
+        if (aux_out_path) {{
+            FILE* fa_out = fopen(aux_out_path, "wb");
+            if (!fa_out) {{ fprintf(stderr, "cannot open aux-out %s\\n", aux_out_path); return 8; }}
+            {m_save_calls}
+            fclose(fa_out);
+        }}
         free(tail);
 
         double ms_per_step = gpu_ms / (double)steps;
