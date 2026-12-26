@@ -12,6 +12,7 @@ filegroup(
         "//lam_froude:froude_lamp",
         "//lam_hullwave:hullwave_coupled_lamp",
         "//lam_hullwave:hullwave_grad_2dof_lamp",
+        "//lam_hullwave:hullwave_grad_foiling_lamp",
         "//lam_hullwave:hullwave_grad_lamp",
         "//lam_hullwave:hullwave_lamp",
         "//lam_hullwave:hullwave_rk4_lamp",

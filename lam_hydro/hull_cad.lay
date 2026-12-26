@@ -891,7 +891,10 @@ kernel def hull_vbs_watertight_tris_f32[N, NUK, NVK, US, VS, NT](
 
   triIdx.view.map { tid =>
     if (tid < nStbd) {
-      // Starboard hull skin (outward = alongV x alongU)
+      // Starboard hull skin (outward = alongV x alongU).
+      // When `capTransom == 0`, quad `(i = us1 - 1, j = 0)` has `p00`, `p10`, and `p11` on `y = symY`
+      // while `p01` is strictly starboard (`y > symY`), so split along `p10 -- p01` instead of `p00 -- p11`
+      // to prevent a 4-triangle pinched interior chord on the symmetry plane.
       val q = tid / 2
       val half = tid - q * 2
       val i = q / vs1
@@ -900,7 +903,11 @@ kernel def hull_vbs_watertight_tris_f32[N, NUK, NVK, US, VS, NT](
       val p10 = vbsToF32(grid(i + 1, j))
       val p11 = vbsToF32(grid(i + 1, j + 1))
       val p01 = vbsToF32(grid(i, j + 1))
-      if (half == 0) { HullTriF32(p00, p01, p11) } else { HullTriF32(p00, p11, p10) }
+      if (capTransom == 0 && i == us1 - 1 && j == 0) {
+        if (half == 0) { HullTriF32(p00, p01, p10) } else { HullTriF32(p10, p01, p11) }
+      } else {
+        if (half == 0) { HullTriF32(p00, p01, p11) } else { HullTriF32(p00, p11, p10) }
+      }
     } else if (tid < nStbd + nPort) {
       // Port mirrored hull skin (reversed winding -> outward)
       val loc = tid - nStbd
@@ -912,7 +919,11 @@ kernel def hull_vbs_watertight_tris_f32[N, NUK, NVK, US, VS, NT](
       val m10 = vbsToF32(vbsMirrorY(grid(i + 1, j), symY))
       val m11 = vbsToF32(vbsMirrorY(grid(i + 1, j + 1), symY))
       val m01 = vbsToF32(vbsMirrorY(grid(i, j + 1), symY))
-      if (half == 0) { HullTriF32(m00, m11, m01) } else { HullTriF32(m00, m10, m11) }
+      if (capTransom == 0 && i == us1 - 1 && j == 0) {
+        if (half == 0) { HullTriF32(m00, m10, m01) } else { HullTriF32(m10, m11, m01) }
+      } else {
+        if (half == 0) { HullTriF32(m00, m11, m01) } else { HullTriF32(m00, m10, m11) }
+      }
     } else if (tid < nStbd + nPort + nDeck) {
       // Deck cap across sheer (v = 1, outward +z); when bow is closed (`capBow == 0`),
       // `i = 0` emits 1 triangle `(p0, m1, p1)` (since `p0 == m0` on the stem).

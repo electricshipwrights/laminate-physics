@@ -254,7 +254,7 @@ def hwgSolvePhiFoilShift3DWarm[N](
   pcgTol:   F64,
   pcgMaxIt: I32,
 ): Buf[F64, N] = {
-  val (ap, actBuf) = hwgBuildApplyData(cd, dims)
+  val (ap, actBuf, l0, rbMask0) = hwgBuildApplyAndMgL0(cd, dims)
   val pXp = phiSr3D.view.shift3d(dims, (1, 0, 0), Halo.Zero)
   val pXm = phiSr3D.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
   val pYp = phiSr3D.view.shift3d(dims, (0, 1, 0), Halo.Zero)
@@ -276,9 +276,6 @@ def hwgSolvePhiFoilShift3DWarm[N](
     }.toBuf
 
   val x0Masked = x0.view.zip(actBuf.view).map { (xv, av) => xv * av }.toBuf
-  val l0 = hwgMgBuildLevel0(cd, dims)
-  val (_, (_, diagInfo0)) = l0
-  val rbMask0 = hwgMgBuildRbMask0(diagInfo0, dims)
   val nc0 = dims._1 * dims._2 * dims._3
   val l1 = if (nc0 > 512) hwgMgCoarsen(l0) else l0
   val (d1, _) = l1
