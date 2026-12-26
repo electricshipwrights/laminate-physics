@@ -1152,8 +1152,9 @@ def hwgSolveSteady2DofFoilingAndersonPrimal[N, NX, NY, NF, NX2, NY2, NXXY, NB, P
           0.0
         }
       }.toBuf
-      val traceG = (0 until 8).map { i => gramFlat(i * 8 + i) }.sum.max(1.0e-24)
-      val reg = 1.0e-10 * traceG
+      val traceRaw = (0 until 8).map { i => gramFlat(i * 8 + i) }.sum
+      val invTrace = if (traceRaw > 1.0e-28) { 1.0 / traceRaw } else { 0.0 }
+      val reg = 1.0e-10
 
       val rhsFs = (0 until 8).reduce2d(0 until NF, 0.0) { (i, row) =>
         if (i < m) {
@@ -1175,16 +1176,16 @@ def hwgSolveSteady2DofFoilingAndersonPrimal[N, NX, NY, NF, NX2, NY2, NXXY, NB, P
       val rhsVec = (0 until 8).map { i =>
         if (i < m) {
           val ai = ddAttH(i)
-          rhsFs(i) + rhsG(i) + aWp * (ai.re * dAtt.re + ai.im * dAtt.im)
+          (rhsFs(i) + rhsG(i) + aWp * (ai.re * dAtt.re + ai.im * dAtt.im)) * invTrace
         } else {
           0.0
         }
       }.toBuf
       val gMat = (0 until 8).tabulate2d(0 until 8) { (i, j) =>
-        if (i < m && j < m) {
+        if (i < m && j < m && invTrace > 0.0) {
           val gij = if (i <= j) { gramFlat(i * 8 + j) } else { gramFlat(j * 8 + i) }
           val dReg = if (i == j) { reg } else { 0.0 }
-          gij + dReg
+          gij * invTrace + dReg
         } else {
           if (i == j) { 1.0 } else { 0.0 }
         }
@@ -1324,8 +1325,8 @@ kernel def hw_foiling_steady_2dof_diag_f64[N, NX, NY, NF, NX2, NY2, NXXY, NB, P,
   brickDims:   SdfTwoLevelDims,
   brickGeom:   SdfTwoLevelGeom[F64],
   pose:        SdfPose[F64],
-): Buf[F64, 8] = {
-  val ((_, bestAtt, _), (bestDrag, frcH, frcF, dragProf)) =
+): (Buf[F64, 8], Buf[Complex[F64], NF], Complex[F64], Buf[F64, NB]) = {
+  val ((bestU, bestAtt, bestG), (bestDrag, frcH, frcF, dragProf)) =
     hwgSolveSteady2DofFoilingAndersonPrimal[N, NX, NY, NF, NX2, NY2, NXXY, NB, P, S, C](
       u0, att0, g0, foilRef, foilTopo, foilPos, foilAngles, foilGeom, foilSection, nuVisc, wakeLen,
       grid, fsGrid, wSig, aMat, kInv, vy, vyInv, nuM,
@@ -1334,7 +1335,7 @@ kernel def hw_foiling_steady_2dof_diag_f64[N, NX, NY, NF, NX2, NY2, NXXY, NB, P,
       pool, slots, coarse, brickDims, brickGeom, pose,
     )
   val lTh = (iL / aWp.max(1.0e-12)).max(1.0e-12).sqrt
-  (0 until 8).map { i =>
+  val diag8 = (0 until 8).map { i =>
     if (i == 0) { bestDrag }
     else if (i == 1) { frcH.x }
     else if (i == 2) { frcF.x }
@@ -1344,6 +1345,7 @@ kernel def hw_foiling_steady_2dof_diag_f64[N, NX, NY, NF, NX2, NY2, NXXY, NB, P,
     else if (i == 6) { bestAtt.re }
     else { bestAtt.im / lTh }
   }.toBuf
+  (diag8, bestU, bestAtt, bestG)
 }
 
 // ============================================================================
