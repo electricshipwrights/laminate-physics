@@ -405,6 +405,38 @@ lam_py_test(
 )
 
 lam_py_test(
+    name = "demo_cad_foiling_codesign_step_test",
+    script = "demo_cad_foiling_codesign_step.py",
+    script_args = [
+        "--no-metal-check",
+        "--maxiter",
+        "6",
+        "--cad-out-dir",
+        "{TEST_TMPDIR}/cad",
+        "--json-out",
+        "{TEST_TMPDIR}/e2e_cad_foiling_codesign_step.json",
+    ],
+    data = [
+        ":all_scripts",
+        "//validation:all_data",
+    ],
+    lam_deps = [
+        "//lam_hydro:hull_cad_lib",
+        "//lam_hullwave:hullwave_grad_2dof_lib",
+        "//lam_hullwave:hullwave_grad_foiling_lib",
+    ],
+    prebuilt = [
+        "//lam_hullwave:hw_grad_steady_2dof_wave_drag_f64_c99",
+        "//lam_hullwave:hw_grad_steady_2dof_foiling_drag_f64_c99",
+        "//lam_hullwave:hw_grad_steady_2dof_foiling_drag_f64_vjp_c99",
+        "//lam_hullwave:hw_foiling_steady_2dof_diag_f64_c99",
+    ],
+    size = "large",
+    timeout = "long",
+    tags = ["validation", "c99"],
+)
+
+lam_py_test(
     name = "validate_rankine_m2_test",
     script = "validate_rankine_m2.py",
     script_args = ["--mode", "regression"],
@@ -459,5 +491,27 @@ lam_py_binary(
         "//lam_kochin:k3_kochin_spectrum_f64",
         "//lam_kochin:k4_wave_resistance_f64",
         "//lam_kochin:k5_kelvin_wake_f64",
+    ],
+)
+
+lam_py_binary(
+    name = "demo_cad_foiling_codesign_step",
+    script = "demo_cad_foiling_codesign_step.py",
+    data = [
+        ":all_scripts",
+        "//validation:all_data",
+    ],
+    lam_deps = [
+        "//lam_hydro:hull_cad_lib",
+        "//lam_hullwave:hullwave_grad_2dof_lib",
+        "//lam_hullwave:hullwave_grad_foiling_lib",
+        "//lam_hullwave:hullwave_surface_lib",
+        "//lam_hullwave:hullwave_vlm_lib",
+    ],
+    prebuilt = [
+        "//lam_hullwave:hw_grad_steady_2dof_wave_drag_f64_c99",
+        "//lam_hullwave:hw_grad_steady_2dof_foiling_drag_f64_c99",
+        "//lam_hullwave:hw_grad_steady_2dof_foiling_drag_f64_vjp_c99",
+        "//lam_hullwave:hw_foiling_steady_2dof_diag_f64_c99",
     ],
 )
