@@ -1545,6 +1545,39 @@ def main():
         )
         std22_tests.append({"in": [inp], "out": out})
 
+    # 23. std23_roll_damping_bk_speed: Ikeda bilge-keel (B_BKN0, B_BKH0, B_BKL) & forward-speed (B_F(U), B_E(U), B_L(U))
+    #     Covers all 3 kappa(cm) bands (<0.92, 0.92..0.97, >0.97) and both s0 > 0.25*pi*R and s0 < 0.25*pi*R branches,
+    #     staying away from branch thresholds for clean central-FD @grad verification.
+    bk_speed_cases = [
+        # (rho, u_fwd, omega, phi_ref, lpp, beam, draft, cm, og, sigma, b_bk, l_bk, b_f0, b_e20)
+        (1025.0, 6.0, 0.55, 0.174532925, 120.0, 20.0, 5.0, 0.98, -1.0, 0.98, 0.50, 24.0, 8.0e4, 1.5e7),  # Kawahara Fig1a full cargo (s0 > arc, cm>0.97)
+        (1000.0, 0.75, 3.95, 0.174532925, 3.048, 0.409, 0.132, 0.82, -0.051, 0.82, 0.013, 0.914, 0.04, 0.08),  # DTMB 5512 Fr=0.138 (s0 < arc, cm<0.92)
+        (1000.0, 1.50, 3.95, 0.261799388, 3.048, 0.409, 0.132, 0.95, -0.030, 0.95, 0.015, 0.914, 0.04, 0.08),  # mid cm band (0.92<cm<0.97)
+        (1025.0, 0.05, 1.10, 0.087266463, 180.0, 32.0, 10.5, 0.985, 1.2, 0.96, 0.45, 50.0, 2.0e5, 8.0e7),  # near-zero speed tanker (s0 < arc)
+    ]
+    std23_tests = []
+    for rho, u_f, om, phr, lpp, bm, dr, cm, og, sig, b_bk, l_bk, bf0, be20 in bk_speed_cases:
+        f_fr = rd.kato_friction_speed_factor(u_f, om, lpp)
+        f_ed = rd.ikeda_eddy_speed_factor(u_f, om, lpp)
+        b_l = rd.ikeda_hull_lift_coeff(rho, u_f, lpp, bm, dr, cm, og)
+        l_arm = rd.ikeda_bilge_keel_arm(bm, dr, sig, og)
+        f_vel = rd.ikeda_bilge_keel_vel_factor(sig)
+        bn_l, bn_q = rd.ikeda_bilge_keel_normal_coeffs(rho, l_arm, f_vel, b_bk, om)
+        bh_l, bh_q = rd.ikeda_bilge_keel_hull_coeffs(rho, bm, dr, sig, og, b_bk, om, phr)
+        bk_l = (bn_l + bh_l) * l_bk
+        bk_q = (bn_q + bh_q) * l_bk
+        bk_lift = rd.ikeda_bilge_keel_lift_coeff(rho, u_f, l_arm, b_bk)
+        bl_tot, bq_tot = rd.total_visc_roll_coeffs(bf0, be20, b_l, bk_l, bk_q, bk_lift, u_f, om, lpp)
+        inp = jpair(
+            jpair(jpair(rho, u_f), jpair(om, phr)),
+            jpair(jpair(jpair(lpp, bm), jpair(dr, cm)), jpair(jpair(jpair(og, sig), jpair(b_bk, l_bk)), jpair(bf0, be20))),
+        )
+        out = jpair(
+            jpair(jpair(f_fr, f_ed), jpair(b_l, bk_lift)),
+            jpair(jpair(bk_l, bk_q), jpair(bl_tot, bq_tot)),
+        )
+        std23_tests.append({"in": [inp], "out": out})
+
     problems = [
         {"id": "std1_math_transcend", "max_dispatches": 1, "max_w_dyn": 385.0, "tests": std1_tests},
         {"id": "std2_vec_quat", "max_dispatches": 1, "max_w_dyn": 560.0, "tests": std2_tests},
@@ -1607,6 +1640,7 @@ def main():
         {"id": "std20_spalding_wall_law", "max_dispatches": 1, "max_w_dyn": 2645.0, "tests": std20_tests},
         {"id": "std21_cutcell_mg_sized", "max_dispatches": 177, "max_w_dyn": 2840.0, "tests": std21_tests},
         {"id": "std22_roll_damping", "max_dispatches": 1, "max_w_dyn": 1200.0, "tests": std22_tests},
+        {"id": "std23_roll_damping_bk_speed", "max_dispatches": 1, "max_w_dyn": 1200.0, "tests": std23_tests},
     ]
 
     total_vecs = sum(len(p["tests"]) for p in problems)

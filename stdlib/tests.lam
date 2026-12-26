@@ -155,3 +155,19 @@ def evalStd22RollDamping(in22) = {
   val mKaw = bareHullViscRollTorque(pRoll, bF, bE2Kaw)
   (((rF, bF), (crSec, bE2Sec)), ((crKaw, bE2Kaw), (mSec, mKaw)))
 }
+
+def evalStd23RollDampingBkSpeed(in23) = {
+  val (((rho, uFwd), (omega, phiRef)), (((lpp, beam), (draft, cm)), (((og, sigma), (bBk, lBk)), (bF0, bE20)))) = in23
+  val fFric = katoFrictionSpeedFactor(uFwd, omega, lpp)
+  val fEddy = ikedaEddySpeedFactor(uFwd, omega, lpp)
+  val bL = ikedaHullLiftCoeff(rho, uFwd, lpp, beam, draft, cm, og)
+  val lArm = ikedaBilgeKeelArm(beam, draft, sigma, og)
+  val fVel = ikedaBilgeKeelVelFactor(sigma)
+  val (bnL, bnQ) = ikedaBilgeKeelNormalCoeffs(rho, lArm, fVel, bBk, omega)
+  val (bhL, bhQ) = ikedaBilgeKeelHullCoeffs(rho, beam, draft, sigma, og, bBk, omega, phiRef)
+  val bBkLin = (bnL + bhL) * lBk
+  val bBkQuad = (bnQ + bhQ) * lBk
+  val bBkLift = ikedaBilgeKeelLiftCoeff(rho, uFwd, lArm, bBk)
+  val (bLinTot, bQuadTot) = totalViscRollCoeffs(bF0, bE20, bL, bBkLin, bBkQuad, bBkLift, uFwd, omega, lpp)
+  (((fFric, fEddy), (bL, bBkLift)), ((bBkLin, bBkQuad), (bLinTot, bQuadTot)))
+}

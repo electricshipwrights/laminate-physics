@@ -848,6 +848,9 @@ typedef struct {
     int32_t transom_auto;
     // Optional bare-hull viscous roll damping (Kato linear + Ikeda/Kawahara quadratic, B_W excluded)
     double roll_damp_lin, roll_damp_quad;
+    // Optional prescribed harmonic translational motion (forced_dof in 0..2; -1 = disabled)
+    int32_t forced_dof;
+    double forced_amp, forced_omega, forced_ramp_t;
 
     // Optional live M7 VLM submerged lifting foil + circular-buffer wake (potential split phi = phi_r + phi_v)
     int32_t has_vlm, NB, NS, n_wake_rows, NW;
@@ -1157,6 +1160,7 @@ void* hw_sc_create(
     memcpy(c->brick_meta, brick_meta, 35 * sizeof(double));
     memcpy(c->wsig, wsig, 5 * sizeof(double));
     c->mass = mass;
+    c->forced_dof = -1;
     memcpy(c->Ib, Ib, 9 * sizeof(double));
     memcpy(c->pivot, pivot, 3 * sizeof(double));
     memcpy(c->dof_mode, dof_mode, 6 * sizeof(int32_t));
@@ -1299,6 +1303,14 @@ void hw_sc_set_roll_damping(void* ptr, double b_lin, double b_quad) {
     HwSurfCoupledCtx* c = (HwSurfCoupledCtx*)ptr;
     c->roll_damp_lin = (b_lin > 0.0) ? b_lin : 0.0;
     c->roll_damp_quad = (b_quad > 0.0) ? b_quad : 0.0;
+}
+
+void hw_sc_set_forced_motion(void* ptr, int32_t dof, double amp, double omega, double ramp_t) {
+    HwSurfCoupledCtx* c = (HwSurfCoupledCtx*)ptr;
+    c->forced_dof = dof;
+    c->forced_amp = amp;
+    c->forced_omega = omega;
+    c->forced_ramp_t = (ramp_t > 0.0) ? ramp_t : 0.0;
 }
 
 void hw_sc_set_vlm_foil(
@@ -1446,6 +1458,22 @@ static int sc_eval_stage(
     int rc = 0;
 
     BodyState s = *st_in;
+    double forced_acc = 0.0;
+    if (c->forced_dof >= 0 && c->forced_dof < 3) {
+        int fd = c->forced_dof;
+        double A = c->forced_amp, w = c->forced_omega, Tr = c->forced_ramp_t;
+        double r = 1.0, dr = 0.0, d2r = 0.0;
+        if (Tr > 1e-12 && t < Tr) {
+            double u = M_PI * t / Tr;
+            r = 0.5 * (1.0 - cos(u));
+            dr = 0.5 * (M_PI / Tr) * sin(u);
+            d2r = 0.5 * (M_PI / Tr) * (M_PI / Tr) * cos(u);
+        }
+        double sw = sin(w * t), cw_t = cos(w * t);
+        s.xG[fd] = c->x0.xG[fd] + r * A * sw;
+        s.vG[fd] = dr * A * sw + r * A * w * cw_t;
+        forced_acc = d2r * A * sw + 2.0 * dr * A * w * cw_t - r * A * w * w * sw;
+    }
     quat_normalize(s.q);
     c->brick_meta[24] = s.xG[0]; c->brick_meta[25] = s.xG[1];
     c->brick_meta[26] = c->has_hull ? s.xG[2] : 1.0e6;
@@ -1695,7 +1723,7 @@ static int sc_eval_stage(
     double A_mat[36] = {0};
     if (c->has_hull) {
         for (int j = 0; j < 6; j++) {
-            if (c->dof_mode[j] == 1) continue;
+            if (c->dof_mode[j] == 1 && j != c->forced_dof) continue;
             int32_t d_mr[1] = { c->N };
             double sc_mr[4] = { s.xG[0], s.xG[1], s.xG[2], (double)j };
             void* b_mr[2] = { (__bridge void*)c->bcut, (__bridge void*)c->brhs };
@@ -2002,7 +2030,7 @@ static int sc_eval_stage(
 
     for (int i = 0; i < 3; i++) {
         k_body_out->xG[i] = s.vG[i];
-        k_body_out->vG[i] = a_body[i];
+        k_body_out->vG[i] = (c->forced_dof == i) ? forced_acc : a_body[i];
         k_body_out->omega[i] = a_body[i + 3];
     }
     quat_deriv(s.q, s.omega, k_body_out->q);
@@ -2283,6 +2311,7 @@ def build_metal_surface_lib(lam_bin: str, build_dir: str) -> ctypes.CDLL:
     ]
     lib.hw_sc_set_transom_bc.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_double, ctypes.c_int32]
     lib.hw_sc_set_roll_damping.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_double]
+    lib.hw_sc_set_forced_motion.argtypes = [ctypes.c_void_p, ctypes.c_int32, ctypes.c_double, ctypes.c_double, ctypes.c_double]
     lib.hw_sc_set_vlm_foil.argtypes = [
         ctypes.c_void_p, ctypes.c_int32, c_f32p, ctypes.c_int32, c_i32p,
         ctypes.c_int32, ctypes.c_double, ctypes.c_int32,
@@ -2975,6 +3004,12 @@ class MetalSurfaceCoupledSolver:
         if b_lin < 0.0 or b_quad < 0.0:
             raise ValueError(f"Roll damping coefficients must be non-negative (got b_lin={b_lin}, b_quad={b_quad})")
         self.lib.hw_sc_set_roll_damping(self.ptr, float(b_lin), float(b_quad))
+
+    def set_forced_motion(self, dof: int, amp: float, omega: float, ramp_t: float = 0.0):
+        """Prescribe harmonic translational oscillation `x_dof(t) = x0 + r(t) * amp * sin(omega * t)`
+        with C^2 cosine ramp over `[0, ramp_t]` (`dof in {0,1,2}`; pass `-1` to disable).
+        Ensure `dof_mode[dof] == 1` (locked) so the forced DOF does not also solve free dynamics."""
+        self.lib.hw_sc_set_forced_motion(self.ptr, int(dof), float(amp), float(omega), float(ramp_t))
 
     def set_vlm_foil(self, panels_f32: np.ndarray, te_idx: np.ndarray, n_wake_rows: int = 40, wake_eps: float = 1e-3, vlm_iters: int = 2):
         pf = np.ascontiguousarray(panels_f32, dtype=np.float32)

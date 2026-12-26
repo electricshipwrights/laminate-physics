@@ -193,6 +193,69 @@ class TestRollDampingAndClosure(unittest.TestCase):
             self.assertGreater(sig_s, 0.99)
             self.assertAlmostEqual(dx_s, 0.2, places=6)
 
+    def test_ikeda_bilge_keel_and_forward_speed_damping(self):
+        """Verify Ikeda bilge-keel (B_BKN0, B_BKH0, B_BKL) and forward-speed (B_F(U), B_E(U), B_L(U)) formulas."""
+        # 1. Kawahara (2009) Fig 1(a) benchmark: L/B=6, B/d=4, Cb=0.65, Cm=0.98, OG/d=-0.2, b_bk/B=0.025, l_bk/L=0.2
+        L, B, d, cb, cm, og = 120.0, 20.0, 5.0, 0.65, 0.98, -1.0
+        b_bk, l_bk = 0.025 * B, 0.20 * L
+        omega = 1.0 / math.sqrt(B / (2.0 * 9.81))  # omega_hat = 1.0
+        phi_a = math.radians(10.0)
+        rho = 1000.0
+        l_arm = rd.ikeda_bilge_keel_arm(B, d, cm, og)
+        f_vel = rd.ikeda_bilge_keel_vel_factor(cm)
+        bn_l, bn_q = rd.ikeda_bilge_keel_normal_coeffs(rho, l_arm, f_vel, b_bk, omega)
+        bh_l, bh_q = rd.ikeda_bilge_keel_hull_coeffs(rho, B, d, cm, og, b_bk, omega, phi_a)
+        b_bk_eq = ((bn_l + bh_l) + (8.0 / (3.0 * math.pi)) * omega * phi_a * (bn_q + bh_q)) * l_bk
+
+        # Verify exact Fourier equivalence with ITTC Eq. (50) direct B_BKN0 formula
+        cd_ittc = 22.5 * b_bk / (math.pi * l_arm * phi_a * f_vel) + 2.4
+        b_n_ittc = (8.0 / (3.0 * math.pi)) * rho * (l_arm ** 3) * omega * phi_a * b_bk * (f_vel ** 2) * cd_ittc
+        b_n_split = bn_l + (8.0 / (3.0 * math.pi)) * omega * phi_a * bn_q
+        self.assertAlmostEqual(b_n_split, b_n_ittc, delta=1e-9 * b_n_ittc)
+
+        # Cross-check non-dimensional B_hat_BK against Kawahara (2009) Fig 1(a) (~0.0087 at omega_hat=1.0)
+        nabla = L * B * d * cb
+        b_hat_bk = b_bk_eq / (rho * nabla * B * B) * math.sqrt(B / (2.0 * 9.81))
+        self.assertGreater(b_hat_bk, 0.0080)
+        self.assertLess(b_hat_bk, 0.0095)
+
+        # 2. Zero-speed limit: U = 0 -> friction factor == 1, eddy factor == 1, B_L == 0, B_BKL == 0
+        self.assertAlmostEqual(rd.kato_friction_speed_factor(0.0, omega, L), 1.0, places=12)
+        self.assertAlmostEqual(rd.ikeda_eddy_speed_factor(0.0, omega, L), 1.0, places=12)
+        self.assertEqual(rd.ikeda_hull_lift_coeff(rho, 0.0, L, B, d, cm, og), 0.0)
+        self.assertEqual(rd.ikeda_bilge_keel_lift_coeff(rho, 0.0, l_arm, b_bk), 0.0)
+
+        # 3. Forward-speed monotonicity: B_F and B_L and B_BKL strictly increase with U, while B_E strictly decreases
+        b_l_1 = rd.ikeda_hull_lift_coeff(rho, 1.0, L, B, d, cm, og)
+        b_l_4 = rd.ikeda_hull_lift_coeff(rho, 4.0, L, B, d, cm, og)
+        self.assertAlmostEqual(b_l_4 / b_l_1, 4.0, places=12)
+        self.assertGreater(rd.kato_friction_speed_factor(4.0, omega, L), rd.kato_friction_speed_factor(1.0, omega, L))
+        self.assertLess(rd.ikeda_eddy_speed_factor(4.0, omega, L), rd.ikeda_eddy_speed_factor(1.0, omega, L))
+        self.assertGreater(rd.ikeda_bilge_keel_lift_coeff(rho, 4.0, l_arm, b_bk), rd.ikeda_bilge_keel_lift_coeff(rho, 1.0, l_arm, b_bk))
+
+        # 4. High-level compute_hull_roll_damping enforces RollForceLedger and produces consistent totals
+        b_lin0, b_quad0, brk0 = rd.compute_hull_roll_damping(
+            rho=1000.0, nu=1.004e-6, omega=3.95, lpp=3.048, beam=0.409, draft=0.132,
+            cb=0.506, cm=0.82, og=-0.051, s_wet=1.459, u_fwd=0.0, b_bk=0.0, l_bk=0.0,
+        )
+        b_lin_bk, b_quad_bk, brk_bk = rd.compute_hull_roll_damping(
+            rho=1000.0, nu=1.004e-6, omega=3.95, lpp=3.048, beam=0.409, draft=0.132,
+            cb=0.506, cm=0.82, og=-0.051, s_wet=1.459, u_fwd=0.75, b_bk=0.013, l_bk=0.914,
+        )
+        self.assertEqual(brk0["B_L"], 0.0)
+        self.assertEqual(brk0["B_BK_lin"], 0.0)
+        self.assertGreater(brk_bk["B_L"], 0.0)
+        self.assertGreater(brk_bk["B_BK_lin"], 0.0)
+        self.assertGreater(brk_bk["B_BK_lift"], 0.0)
+        self.assertGreater(b_lin_bk, b_lin0)
+        self.assertGreater(b_quad_bk, b_quad0)
+        with self.assertRaises(ValueError):
+            rd.compute_hull_roll_damping(
+                rho=1000.0, nu=1.004e-6, omega=3.95, lpp=3.048, beam=0.409, draft=0.132,
+                cb=0.506, cm=0.82, og=-0.051,
+                ledger=rd.RollForceLedger("potential_flow", "ikeda_kato", include_ikeda_wave_term=True),
+            )
+
     def test_mathieu_principal_tongue_7_of_7(self):
         """Analytic Mathieu parametric-roll stability map across 7 encounter-to-natural frequency ratios."""
         w0 = 2.0 * math.pi / 1.5

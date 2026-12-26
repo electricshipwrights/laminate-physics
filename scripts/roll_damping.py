@@ -211,6 +211,209 @@ def bare_hull_visc_roll_torque(p: float, b_lin_fric: float, b_quad_eddy: float) 
     return -(b_lin_fric * p + b_quad_eddy * abs(p) * p)
 
 
+def kato_friction_speed_factor(u_fwd: float, omega: float, lpp: float) -> float:
+    """Tamiya (1972) / ITTC (2021) Eq. (41) forward-speed friction multiplier."""
+    return 1.0 + 4.1 * max(u_fwd, 0.0) / max(omega * lpp, 1e-12)
+
+
+def ikeda_eddy_speed_factor(u_fwd: float, omega: float, lpp: float) -> float:
+    """Ikeda et al. (1978a) / ITTC (2021) Eq. (45) forward-speed eddy-making decay factor (smooth at U=0)."""
+    a = 0.04 * omega * lpp
+    u = max(u_fwd, 0.0)
+    return (a * a) / (u * u + a * a + 1e-24)
+
+
+def ikeda_hull_lift_coeff(
+    rho: float,
+    u_fwd: float,
+    lpp: float,
+    beam: float,
+    draft: float,
+    cm: float,
+    og: float,
+) -> float:
+    """Ikeda et al. (1978a,b) / ITTC (2021) Eqs. (33)-(36) forward-speed hull-lift damping B_L [N*m*s/rad]."""
+    l0 = 0.3 * draft
+    l_r = 0.5 * draft
+    kappa = 0.0 if cm <= 0.92 else (0.1 if cm <= 0.97 else 0.3)
+    k_n = max(2.0 * math.pi * (draft / lpp) + kappa * (4.1 * (beam / lpp) - 0.045), 0.0)
+    og_term = 1.0 - 1.4 * og / l_r + 0.7 * (og * og) / (l0 * l_r)
+    return max(0.0, 0.5 * rho * max(u_fwd, 0.0) * lpp * draft * k_n * l0 * l_r * og_term)
+
+
+def ikeda_bilge_keel_arm(beam: float, draft: float, sigma: float, og: float) -> float:
+    """ITTC (2021) Eq. (56) lever arm l [m] from roll axis (CG) to bilge-keel root."""
+    h0 = beam / (2.0 * draft)
+    m1 = ikeda_bilge_radius(beam, draft, sigma) / draft
+    m2 = og / draft
+    c_arc = 1.0 - math.sqrt(0.5)
+    return draft * math.hypot(h0 - c_arc * m1, 1.0 - m2 - c_arc * m1)
+
+
+def ikeda_bilge_keel_vel_factor(sigma: float) -> float:
+    """ITTC (2021) Eq. (51) / Kawahara (2009) Eq. (37) bilge velocity increment factor f."""
+    return 1.0 + 0.3 * math.exp(max(-160.0 * max(1.0 - sigma, 0.0), -80.0))
+
+
+def ikeda_bilge_keel_normal_coeffs(
+    rho: float,
+    l_arm: float,
+    f_vel: float,
+    b_bk: float,
+    omega: float,
+) -> tuple[float, float]:
+    """Exact time-domain (b_lin_per_len, b_quad_per_len) split of Ikeda bilge-keel normal-force
+    damping B'_{BKN0} (ITTC Eqs. 48 & 50) for a port+starboard pair."""
+    b_lin = (60.0 / (math.pi * math.pi)) * rho * (l_arm ** 2) * omega * (b_bk ** 2) * f_vel
+    b_quad = 2.4 * rho * (l_arm ** 3) * b_bk * (f_vel ** 2)
+    return b_lin, b_quad
+
+
+def ikeda_bilge_keel_hull_coeffs(
+    rho: float,
+    beam: float,
+    draft: float,
+    sigma: float,
+    og: float,
+    b_bk: float,
+    omega: float,
+    phi_ref: float,
+) -> tuple[float, float]:
+    """Exact time-domain (b_lin_per_len, b_quad_per_len) split of Ikeda bilge-keel hull-pressure
+    damping B'_{BKH0} (ITTC Eqs. 52-57) for a port+starboard pair at reference roll amplitude `phi_ref`."""
+    h0 = beam / (2.0 * draft)
+    r_bilge = ikeda_bilge_radius(beam, draft, sigma)
+    m1 = r_bilge / draft
+    m2 = og / draft
+    m3 = 1.0 - m1 - m2
+    m4 = h0 - m1
+    l_arm = ikeda_bilge_keel_arm(beam, draft, sigma, og)
+    f_vel = ikeda_bilge_keel_vel_factor(sigma)
+    s0 = 0.3 * math.pi * l_arm * max(phi_ref, 0.0) * f_vel + 1.95 * b_bk
+
+    d_h = max(h0 - 0.215 * m1, 1e-6)
+    d_1 = max(1.0 - 0.215 * m1, 1e-6)
+    denom = d_h * d_1
+    m5 = (0.414 * h0 + 0.0651 * m1 * m1 - (0.382 * h0 + 0.0106) * m1) / denom
+    m6 = (0.414 * h0 + 0.0651 * m1 * m1 - (0.382 + 0.0106 * h0) * m1) / denom
+
+    arc_len = 0.25 * math.pi * r_bilge
+    if s0 > arc_len:
+        m7 = s0 / draft - 0.25 * math.pi * m1
+        m8 = m7 + (math.sqrt(2.0) - 1.0) * m1
+    else:
+        m7 = 0.0
+        ang = min(max(s0 / max(r_bilge, 1e-9), 0.0), 0.25 * math.pi)
+        m8 = math.sqrt(2.0) * m1 * (1.0 - math.cos(ang))
+
+    a0 = (m3 + m4) * m8 - m7 * m7
+    b0 = (
+        (m2 * m2) / (3.0 * d_h)
+        + ((1.0 - m1) ** 2 * (2.0 * m3 - m2)) / (6.0 * d_1)
+        + m1 * (m3 * m5 + m4 * m6)
+    )
+    d_sq = draft * draft
+    b_lin = max(0.0, (30.0 / (math.pi * math.pi)) * rho * l_arm * f_vel * omega * b_bk * d_sq * a0)
+    b_quad = max(0.0, 0.6 * rho * (l_arm ** 2) * (f_vel ** 2) * d_sq * (a0 + b0))
+    return b_lin, b_quad
+
+
+def ikeda_bilge_keel_lift_coeff(rho: float, u_fwd: float, l_arm: float, b_bk: float) -> float:
+    """Ikeda et al. (1994) / ITTC (2021) Eqs. (58)-(59) linear forward-speed bilge-keel lift B_BKL."""
+    return math.pi * rho * max(u_fwd, 0.0) * (l_arm ** 2) * (b_bk ** 2)
+
+
+def total_visc_roll_coeffs(
+    b_f0: float,
+    b_e20: float,
+    b_l: float,
+    b_bk_lin: float,
+    b_bk_quad: float,
+    b_bk_lift: float,
+    u_fwd: float,
+    omega: float,
+    lpp: float,
+) -> tuple[float, float]:
+    """Combine zero-speed bare-hull, forward-speed, and bilge-keel viscous roll damping coefficients."""
+    b_f = b_f0 * kato_friction_speed_factor(u_fwd, omega, lpp)
+    b_e2 = b_e20 * ikeda_eddy_speed_factor(u_fwd, omega, lpp)
+    return b_f + b_l + b_bk_lin + b_bk_lift, b_e2 + b_bk_quad
+
+
+def compute_hull_roll_damping(
+    *,
+    rho: float,
+    nu: float,
+    omega: float,
+    lpp: float,
+    beam: float,
+    draft: float,
+    cb: float,
+    cm: float,
+    og: float,
+    s_wet: float | None = None,
+    sections: list[tuple[float, float, float, float]] | None = None,
+    u_fwd: float = 0.0,
+    b_bk: float = 0.0,
+    l_bk: float = 0.0,
+    sigma_bk: float | None = None,
+    phi_ref: float = math.radians(10.0),
+    ledger: RollForceLedger | None = None,
+) -> tuple[float, float, dict]:
+    """High-level viscous roll damping builder returning `(b_lin_total, b_quad_total, breakdown)`.
+
+    Validates `ledger` (defaults to `RollForceLedger("potential_flow", "ikeda_kato", False)`),
+    strictly excluding wave-making roll damping `B_W`."""
+    if ledger is None:
+        ledger = RollForceLedger("potential_flow", "ikeda_kato", include_ikeda_wave_term=False)
+    ledger.validate()
+
+    sw = kato_wetted_area_approx(lpp, draft, cb, beam) if s_wet is None else float(s_wet)
+    r_f = kato_roll_radius(beam, draft, cb, og)
+    b_f0 = kato_friction_coeff(rho, sw, r_f, nu, omega)
+    if sections is not None and len(sections) > 0:
+        b_e20 = ikeda_hull_eddy_quad_coeff(rho, sections, og)
+    else:
+        b_e20 = kawahara_eddy_quad_coeff(rho, lpp, draft, beam / draft, cb, cm, og / draft)
+
+    b_l = ikeda_hull_lift_coeff(rho, u_fwd, lpp, beam, draft, cm, og) if u_fwd > 0.0 else 0.0
+
+    b_bk_lin = 0.0
+    b_bk_quad = 0.0
+    b_bk_lift = 0.0
+    l_arm = 0.0
+    if b_bk > 0.0 and l_bk > 0.0:
+        sig_b = cm if sigma_bk is None else float(sigma_bk)
+        l_arm = ikeda_bilge_keel_arm(beam, draft, sig_b, og)
+        f_vel = ikeda_bilge_keel_vel_factor(sig_b)
+        bn_l, bn_q = ikeda_bilge_keel_normal_coeffs(rho, l_arm, f_vel, b_bk, omega)
+        bh_l, bh_q = ikeda_bilge_keel_hull_coeffs(rho, beam, draft, sig_b, og, b_bk, omega, phi_ref)
+        b_bk_lin = (bn_l + bh_l) * l_bk
+        b_bk_quad = (bn_q + bh_q) * l_bk
+        b_bk_lift = ikeda_bilge_keel_lift_coeff(rho, u_fwd, l_arm, b_bk) if u_fwd > 0.0 else 0.0
+
+    b_lin, b_quad = total_visc_roll_coeffs(
+        b_f0, b_e20, b_l, b_bk_lin, b_bk_quad, b_bk_lift, u_fwd, omega, lpp
+    )
+    breakdown = {
+        "r_f": r_f,
+        "s_wet": sw,
+        "B_F0": b_f0,
+        "B_F": b_f0 * kato_friction_speed_factor(u_fwd, omega, lpp),
+        "B_E20": b_e20,
+        "B_E2": b_e20 * ikeda_eddy_speed_factor(u_fwd, omega, lpp),
+        "B_L": b_l,
+        "B_BK_lin": b_bk_lin,
+        "B_BK_quad": b_bk_quad,
+        "B_BK_lift": b_bk_lift,
+        "l_arm_bk": l_arm,
+        "B_lin_total": b_lin,
+        "B_quad_total": b_quad,
+        "B_eq_at_phi_ref": b_lin + (8.0 / (3.0 * math.pi)) * omega * phi_ref * b_quad,
+    }
+    return b_lin, b_quad, breakdown
+
+
 def extract_sections_from_wigley(
     L: float,
     B: float,

@@ -288,3 +288,11 @@ kernel def std22_roll_damping(
 ): (((F64, F64), (F64, F64)), ((F64, F64), (F64, F64))) = {
   evalStd22RollDamping(in22)
 }
+
+// `@grad` Ikeda bilge-keel (B_BKN0, B_BKH0, B_BKL) and forward-speed (B_F(U), B_E(U), B_L(U)) roll damping.
+@grad
+kernel def std23_roll_damping_bk_speed(
+  in23: (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), (F64, F64)))),
+): (((F64, F64), (F64, F64)), ((F64, F64), (F64, F64))) = {
+  evalStd23RollDampingBkSpeed(in23)
+}
