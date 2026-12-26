@@ -8939,7 +8939,9 @@
           }
         ]
       }
-    ]
+    ],
+    "max_dispatches": 4,
+    "max_w_dyn": 200.0
   },
   {
     "id": "if1b_cicsam_advance",
@@ -17881,7 +17883,9 @@
           }
         ]
       }
-    ]
+    ],
+    "max_dispatches": 4,
+    "max_w_dyn": 165.0
   },
   {
     "id": "if2_mom_sa_predict",
@@ -26823,7 +26827,9 @@
           }
         ]
       }
-    ]
+    ],
+    "max_dispatches": 2,
+    "max_w_dyn": 300.0
   },
   {
     "id": "if2_mom_les_predict",
@@ -35765,7 +35771,9 @@
           }
         ]
       }
-    ]
+    ],
+    "max_dispatches": 2,
+    "max_w_dyn": 516.0
   },
   {
     "id": "if3_prgh_rhs_init",
@@ -44707,7 +44715,9 @@
           }
         ]
       }
-    ]
+    ],
+    "max_dispatches": 2,
+    "max_w_dyn": 51.0
   },
   {
     "id": "if4_prgh_poisson",
@@ -53651,7 +53661,9 @@
           }
         ]
       }
-    ]
+    ],
+    "max_dispatches": 2,
+    "max_w_dyn": 39.0
   },
   {
     "id": "if4_prgh_poisson_pcg",
@@ -67062,7 +67074,9 @@
           }
         ]
       }
-    ]
+    ],
+    "max_dispatches": 350,
+    "max_w_dyn": 3100.0
   },
   {
     "id": "if4_prgh_mg",
@@ -80596,7 +80610,9 @@
           }
         ]
       }
-    ]
+    ],
+    "max_dispatches": 181,
+    "max_w_dyn": 865.0
   },
   {
     "id": "if5_vel_correct",
@@ -94005,7 +94021,9 @@
           }
         ]
       }
-    ]
+    ],
+    "max_dispatches": 2,
+    "max_w_dyn": 77.0
   },
   {
     "id": "if6_two_phase_forces",
@@ -98579,7 +98597,9 @@
           ]
         }
       }
-    ]
+    ],
+    "max_dispatches": 3,
+    "max_w_dyn": 59.0
   },
   {
     "id": "if5_vof_vel_step",
@@ -111990,7 +112010,9 @@
           }
         ]
       }
-    ]
+    ],
+    "max_dispatches": 14,
+    "max_w_dyn": 890.0
   },
   {
     "id": "if0_sdf_two_level_geom",
@@ -124339,7 +124361,9 @@
           }
         ]
       }
-    ]
+    ],
+    "max_dispatches": 40,
+    "max_w_dyn": 13360.0
   },
   {
     "id": "if0_sdf_two_level_craft_geom",
@@ -137450,7 +137474,9 @@
           }
         ]
       }
-    ]
+    ],
+    "max_dispatches": 40,
+    "max_w_dyn": 39150.0
   },
   {
     "id": "if1a_sdf_cicsam_limiters",
@@ -160280,7 +160306,9 @@
           }
         ]
       }
-    ]
+    ],
+    "max_dispatches": 4,
+    "max_w_dyn": 300.0
   },
   {
     "id": "if1b_sdf_cicsam_advance",
@@ -183110,7 +183138,9 @@
           }
         ]
       }
-    ]
+    ],
+    "max_dispatches": 4,
+    "max_w_dyn": 257.0
   },
   {
     "id": "if2_sdf_mom_sa_predict",
@@ -205940,7 +205970,9 @@
           }
         ]
       }
-    ]
+    ],
+    "max_dispatches": 2,
+    "max_w_dyn": 815.0
   },
   {
     "id": "if2_sdf_mom_les_predict",
@@ -228770,7 +228802,9 @@
           }
         ]
       }
-    ]
+    ],
+    "max_dispatches": 2,
+    "max_w_dyn": 795.0
   },
   {
     "id": "if3_sdf_prgh_rhs_init",
@@ -251602,7 +251636,9 @@
           }
         ]
       }
-    ]
+    ],
+    "max_dispatches": 2,
+    "max_w_dyn": 76.0
   },
   {
     "id": "if4_sdf_prgh_poisson",
@@ -274434,7 +274470,9 @@
           }
         ]
       }
-    ]
+    ],
+    "max_dispatches": 2,
+    "max_w_dyn": 63.0
   },
   {
     "id": "if4_sdf_prgh_poisson_pcg",
@@ -308677,7 +308715,9 @@
           }
         ]
       }
-    ]
+    ],
+    "max_dispatches": 365,
+    "max_w_dyn": 3200.0
   },
   {
     "id": "if4_sdf_prgh_mg",
@@ -343088,7 +343128,9 @@
           }
         ]
       }
-    ]
+    ],
+    "max_dispatches": 181,
+    "max_w_dyn": 865.0
   },
   {
     "id": "if5_sdf_vel_correct",
@@ -365918,7 +365960,9 @@
           }
         ]
       }
-    ]
+    ],
+    "max_dispatches": 2,
+    "max_w_dyn": 85.0
   },
   {
     "id": "if5_sdf_vof_vel_step",
@@ -388750,7 +388794,9 @@
           }
         ]
       }
-    ]
+    ],
+    "max_dispatches": 14,
+    "max_w_dyn": 945.0
   },
   {
     "id": "if6_sdf_two_phase_forces",
@@ -400268,6 +400314,8 @@
           ]
         }
       }
-    ]
+    ],
+    "max_dispatches": 4,
+    "max_w_dyn": 156.0
   }
 ]

@@ -1515,21 +1515,23 @@ def main():
     ]
 
     problems = [
-        {"id": "std1_math_transcend", "tests": std1_tests},
-        {"id": "std2_vec_quat", "tests": std2_tests},
-        {"id": "std3_stencil_nbr6", "tests": [{"in": [grid, dims_j], "out": lap}]},
-        {"id": "std4_pegasus_root", "tests": std4_tests},
-        {"id": "std5_waves_stokes", "tests": std5_tests},
-        {"id": "std6_panels_bem", "tests": std6_tests},
-        {"id": "std7_turbulence_sgs", "tests": std7_tests},
-        {"id": "std8_vof_lbm", "tests": std8_tests},
-        {"id": "std9_math_edges", "tests": std9_tests},
-        {"id": "std10_pegasus_bracket", "tests": std10_tests},
-        {"id": "std11_waves_ext", "tests": std11_tests},
-        {"id": "std12_turbulence_vreman_ratio", "tests": std12_tests},
-        {"id": "std13_vof_flux_helpers", "tests": std13_tests},
+        {"id": "std1_math_transcend", "max_dispatches": 1, "max_w_dyn": 385.0, "tests": std1_tests},
+        {"id": "std2_vec_quat", "max_dispatches": 1, "max_w_dyn": 560.0, "tests": std2_tests},
+        {"id": "std3_stencil_nbr6", "max_dispatches": 2, "max_w_dyn": 50.0, "tests": [{"in": [grid, dims_j], "out": lap}]},
+        {"id": "std4_pegasus_root", "max_dispatches": 1, "max_w_dyn": 2190.0, "tests": std4_tests},
+        {"id": "std5_waves_stokes", "max_dispatches": 1, "max_w_dyn": 565.0, "tests": std5_tests},
+        {"id": "std6_panels_bem", "max_dispatches": 1, "max_w_dyn": 860.0, "tests": std6_tests},
+        {"id": "std7_turbulence_sgs", "max_dispatches": 1, "max_w_dyn": 1825.0, "tests": std7_tests},
+        {"id": "std8_vof_lbm", "max_dispatches": 1, "max_w_dyn": 1440.0, "tests": std8_tests},
+        {"id": "std9_math_edges", "max_dispatches": 1, "max_w_dyn": 115.0, "tests": std9_tests},
+        {"id": "std10_pegasus_bracket", "max_dispatches": 1, "max_w_dyn": 160.0, "tests": std10_tests},
+        {"id": "std11_waves_ext", "max_dispatches": 1, "max_w_dyn": 1735.0, "tests": std11_tests},
+        {"id": "std12_turbulence_vreman_ratio", "max_dispatches": 1, "max_w_dyn": 480.0, "tests": std12_tests},
+        {"id": "std13_vof_flux_helpers", "max_dispatches": 1, "max_w_dyn": 900.0, "tests": std13_tests},
         {
             "id": "std14_vof_mules_grid",
+            "max_dispatches": 7,
+            "max_w_dyn": 1720.0,
             "tests": [
                 {
                     "in": [alphas_g, [j_v3(v) for v in vel_g], dims_j],
@@ -1537,9 +1539,11 @@ def main():
                 }
             ],
         },
-        {"id": "std15_lbm_collide", "tests": std15_tests},
+        {"id": "std15_lbm_collide", "max_dispatches": 1, "max_w_dyn": 2860.0, "tests": std15_tests},
         {
             "id": "std16_lbm_stream3d",
+            "max_dispatches": 3,
+            "max_w_dyn": 925.0,
             "tests": [
                 {
                     "in": [[jpair(r, j_v3(u)) for r, u in init_mom], dims_j],
@@ -1547,9 +1551,11 @@ def main():
                 }
             ],
         },
-        {"id": "std17_stencil_zero_halo", "tests": [{"in": [grid, dims_j], "out": zero_halo_out}]},
+        {"id": "std17_stencil_zero_halo", "max_dispatches": 2, "max_w_dyn": 65.0, "tests": [{"in": [grid, dims_j], "out": zero_halo_out}]},
         {
             "id": "std18_cutcell_ops",
+            "max_dispatches": 9,
+            "max_w_dyn": 2810.0,
             "tests": [
                 {
                     "in": [
@@ -1566,9 +1572,9 @@ def main():
                 }
             ],
         },
-        {"id": "std19_rigid6dof", "tests": std19_tests},
-        {"id": "std20_spalding_wall_law", "tests": std20_tests},
-        {"id": "std21_cutcell_mg_sized", "tests": std21_tests},
+        {"id": "std19_rigid6dof", "max_dispatches": 1, "max_w_dyn": 20620.0, "tests": std19_tests},
+        {"id": "std20_spalding_wall_law", "max_dispatches": 1, "max_w_dyn": 2645.0, "tests": std20_tests},
+        {"id": "std21_cutcell_mg_sized", "max_dispatches": 177, "max_w_dyn": 2840.0, "tests": std21_tests},
     ]
 
     total_vecs = sum(len(p["tests"]) for p in problems)

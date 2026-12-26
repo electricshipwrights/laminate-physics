@@ -2933,6 +2933,37 @@ def generate_problems():
         },
     ])
 
+    perf_budgets = {
+        "if1a_cicsam_limiters": (4, 200.0),
+        "if1b_cicsam_advance": (4, 165.0),
+        "if2_mom_sa_predict": (2, 300.0),
+        "if2_mom_les_predict": (2, 516.0),
+        "if3_prgh_rhs_init": (2, 51.0),
+        "if4_prgh_poisson": (2, 39.0),
+        "if4_prgh_poisson_pcg": (350, 3100.0),
+        "if4_prgh_mg": (181, 865.0),
+        "if5_vel_correct": (2, 77.0),
+        "if6_two_phase_forces": (3, 59.0),
+        "if5_vof_vel_step": (14, 890.0),
+        "if0_sdf_two_level_geom": (40, 13360.0),
+        "if0_sdf_two_level_craft_geom": (40, 39150.0),
+        "if1a_sdf_cicsam_limiters": (4, 300.0),
+        "if1b_sdf_cicsam_advance": (4, 257.0),
+        "if2_sdf_mom_sa_predict": (2, 815.0),
+        "if2_sdf_mom_les_predict": (2, 795.0),
+        "if3_sdf_prgh_rhs_init": (2, 76.0),
+        "if4_sdf_prgh_poisson": (2, 63.0),
+        "if4_sdf_prgh_poisson_pcg": (365, 3200.0),
+        "if4_sdf_prgh_mg": (181, 865.0),
+        "if5_sdf_vel_correct": (2, 85.0),
+        "if5_sdf_vof_vel_step": (14, 945.0),
+        "if6_sdf_two_phase_forces": (4, 156.0),
+    }
+    for prob in problems:
+        md, mw = perf_budgets[prob["id"]]
+        prob["max_dispatches"] = md
+        prob["max_w_dyn"] = mw
+
     out_path = os.path.join(IF_DIR, "problems.json")
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(problems, f, indent=2)
