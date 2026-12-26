@@ -840,48 +840,50 @@ def _sk_sst_step_cell_py(
     beta = b2 + f1 * (b1 - b2)
     gamma = g2 + f1 * (g1 - g2)
 
-    def _ev(k_v, w_v):
+    def _ev(k_v, w_v, f2_v):
         kp = max(k_v, 0.0)
         wp = max(w_v, 1e-6)
-        if lam2 > 0.0 and s2 > 1e-10:
-            pr = min(s2 / (om2 + 1e-10 * s2 + 1e-16), 1e6)
+        if lam2 > 0.0:
+            pr = min(s2 / (om2 + 1e-10 * s2 + 1e-12), 1e6)
             wlf = (lam2 * (b2 / (beta_star * g2))) * pr * wp
         else:
             wlf = 0.0
         weff = max(wp, wlf)
-        denom = max(max(a1 * weff, s_mag * f2), 1e-12)
+        denom = max(max(a1 * weff, s_mag * f2_v), 1e-12)
         return (a1 * kp) / denom, weff
 
-    nut_cur, weff = _ev(k_cur, w_cur)
+    nut_cur, weff = _ev(k_cur, w_cur, f2)
     nut_cur = min(nut_cur, nu_cap)
     dx2 = dx * dx
-    f_fs = 1.0 / (1.0 + grad_a_sq * (fs_damp * dx2)) if fs_damp > 0.0 else 1.0
-    a_int = max(0.0, min(1.0, 4.0 * grad_a_sq * dx2))
-    if fs_damp > 0.0 and a_int > 1e-6:
-        w_tgt = min(600.0 * np_ / (b1 * max((0.07 * dx) ** 2, 1e-12)), 1e4)
-        s_fs_w = a_int * b1 * w_tgt * w_tgt
-    else:
-        s_fs_w = 0.0
+    a_int = max(0.0, min(1.0, max(fs_damp, 0.0) * grad_a_sq * dx2)) ** 2
+    w_tgt = min(600.0 * np_ / (b1 * max(dx2, 1e-12)), 1e4)
+    s_fs_w = a_int * beta * w_tgt * w_tgt
+    w_dest_ref = max(w_cur, a_int * w_tgt)
 
-    pk = min(nut_cur * s2 * f_fs, 10.0 * beta_star * k_cur * w_cur)
-    pw = gamma * min(s2 * f_fs, 10.0 * beta_star * w_cur * max(weff, s_mag * f2 / a1))
+    pk = min(nut_cur * s2, 10.0 * beta_star * k_cur * w_cur)
+    pw = gamma * min(s2, 10.0 * beta_star * w_cur * max(weff, s_mag * f2 / a1))
     cd_term = (2.0 * (1.0 - f1) * sw2 * gkw) / w_cur
     cd_pos, cd_neg = max(cd_term, 0.0), max(-cd_term, 0.0)
     nd_k = min(nu_mol + sk * nut_cur, nu_cap)
     nd_w = min(nu_mol + sw * nut_cur, nu_cap)
     k_free = max(k_min, min(100.0, max(k_cur + dt * (pk + nd_k * lap_k - adv_k), k_min) / (1.0 + dt * beta_star * w_cur)))
-    w_free = max(w_min, min(w_max, max(w_cur + dt * (pw + cd_pos + nd_w * lap_w - adv_w + s_fs_w), w_min) / (1.0 + dt * (beta * w_cur + cd_neg / w_cur))))
+    w_free = max(w_min, min(w_max, max(w_cur + dt * (pw + cd_pos + nd_w * lap_w - adv_w + s_fs_w), w_min) / (1.0 + dt * (beta * w_dest_ref + cd_neg / w_cur))))
     if has_wall > 0.5:
         ut = max(u_tau, 0.0)
         w_vis = 6.0 * np_ / (b1 * y2)
         w_log = ut / (sqrt_bs * kappa * y)
-        k_new = max(k_min, min(100.0, ut * ut / sqrt_bs))
-        w_new = max(w_min, min(w_max, math.hypot(w_vis, w_log)))
+        w_wall = math.hypot(w_vis, w_log)
+        f_log = (w_log / max(w_wall, 1e-12)) ** 2
+        k_wall = (ut * ut / sqrt_bs) * f_log
+        k_new = max(k_min, min(100.0, k_free * (1.0 - f_log) + k_wall))
+        w_new = max(w_min, min(w_max, w_wall))
     else:
         k_new, w_new = k_free, w_free
-    nut_sst, _ = _ev(k_new, w_new)
+    arg2_new = min(max(2.0 * math.sqrt(max(k_new, 1e-12)) / (beta_star * max(w_new, 1e-6) * y), 500.0 * np_ / (y2 * max(w_new, 1e-6))), 10.0)
+    f2_new = _sk_sst_tanh_pos_py(arg2_new * arg2_new)
+    nut_sst, _ = _ev(k_new, w_new, f2_new)
     nut_raw = max(nut_sst, nu_tw) if has_wall > 0.5 else nut_sst
-    nut_out = max(0.0, min(nu_cap, nut_raw * f_fs))
+    nut_out = max(0.0, min(nu_cap, nut_raw))
     return (k_new, w_new), nut_out
 
 

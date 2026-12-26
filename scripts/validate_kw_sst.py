@@ -5,25 +5,25 @@ across `lam_interfoam` (SDF cut-cell URANS) and `lam_seakeeping` (6-DOF two-phas
 
 Covers five live validation pillars on Apple Metal GPU (+ C99 parity):
   1. [parity]    Multi-step Metal GPU vs C99 parity, positivity (`nuT >= 0`, finite, `fault=0x0`),
-                 and persistent ping-pong `(k, omega)` aux-buffer verification for BOTH
-                 `if2_sdf_mom_sst_predict` and `sk2_mom_sst_predict`.
+                 and persistent ping-pong `(k, omega)` aux-buffer + checkpoint (`--aux-in`/`--aux-out`)
+                 continuity verification for BOTH `if2_sdf_mom_sst_predict` and `sk2_mom_sst_predict`.
   2. [waves60s]  60 s irregular JONSWAP seakeeping wave propagation (`lam_seakeeping`,
-                 `sk2_mom_sst_predict` vs `sk2_mom_sa_predict`, `Hs = 0.08 m`, `Tp = 1.6 s`,
-                 7500 steps = 60.0 s): verifies wave `Hs` retention >= 95% and zero free-surface
+                 `sk2_mom_sst_predict` vs `sk2_mom_sa_predict`, `Hs = 0.06 m`, `Tp = 1.6 s`,
+                 10,000 steps = 60.0 s): verifies wave `Hs` retention >= 95% and zero free-surface
                  `nu_t` blowup (Larsen-Fuhrman 2018 + Egorov 2004).
   3. [foils]     `U1_urans_foil` 2D NACA 0012 (alpha = 0, 4, 8, 12 deg, Re = 3e6) and NACA 2412
                  (alpha = -2, 0, +2, +5 deg, Re = 3e6) polars (`if2_sdf_mom_sst_predict` vs SA
                  and Abbott & von Doenhoff / Ladson EFD).
   4. [hb5]       `HB-5` Hummingbird catamaran calm-water hull drag (`U = 6.0 m/s`, `lam_interfoam`)
-                 comparing `k-omega SST` vs `SA` vs OpenFOAM `kOmegaSST`.
+                 comparing `k-omega SST` (with continuous aux checkpointing) vs `SA` vs OpenFOAM `kOmegaSST`.
   5. [dtmb5415]  SIMMAN 2008 DTMB 5415 static drift (`beta = 10 deg`, `Fn = 0.280`, `Lpp = 5.72 m`,
-                 `lam_seakeeping` full-ship 6-wrench `(FX, FY, MZ)`) comparing `k-omega SST` vs `SA`
-                 vs INSEAN C.2340 EFD.
+                 `lam_seakeeping` full-ship signed SNAME wrench `(FX, FY, MZ)`) comparing `k-omega SST`
+                 (with continuous aux checkpointing) vs `SA` vs INSEAN C.2340 EFD.
 
 Usage:
   python3 scripts/validate_kw_sst.py
   python3 scripts/validate_kw_sst.py --only parity,waves60s
-  python3 scripts/validate_kw_sst.py --json-out /tmp/kw_sst_report.json
+  python3 scripts/validate_kw_sst.py --strict --json-out /tmp/kw_sst_report.json
 """
 from __future__ import annotations
 
@@ -43,9 +43,16 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 import irregular_sea
 from gen_lam_interfoam import sdf_face_openings
-from lam_cache import user_work_dir
+from lam_cache import compute_source_digest, user_work_dir, verify_work_digest, write_work_digest
 from lam_cli import find_lam_bin
-from lam_sim import _clang_cmd, compile_kernel, compile_kernel_modules, compile_pipeline, parse_schedule
+from lam_sim import (
+    _clang_cmd,
+    compile_kernel,
+    compile_kernel_modules,
+    compile_pipeline,
+    parse_fault_bits,
+    parse_schedule,
+)
 from run_interfoam_dambreak import parse_pipe_metrics
 from sdf_brick_py import read_two_level_brick_laminate
 from validate_interfoam_sdf import (
@@ -134,14 +141,45 @@ def run_parity(lam_bin: str, work_dir: str) -> dict:
 
     rc_if = subprocess.run([pipe_c_if, in_if, out_c_if, "20"], capture_output=True, text=True, check=True)
     rm_if = subprocess.run([pipe_m_if, in_if, out_m_if, "20"], capture_output=True, text=True, check=True)
+    flt_c_if = parse_fault_bits(rc_if.stdout)
+    flt_m_if = parse_fault_bits(rm_if.stdout)
+    assert flt_c_if == 0 and flt_m_if == 0, f"Fault in if2_sdf_mom_sst_predict: C99={flt_c_if}, Metal={flt_m_if}"
     arr_c_if = np.fromfile(out_c_if, dtype=np.float32).reshape(dims_if + (15,))
     arr_m_if = np.fromfile(out_m_if, dtype=np.float32).reshape(dims_if + (15,))
     assert np.all(np.isfinite(arr_c_if)) and np.all(np.isfinite(arr_m_if)), "Non-finite state in if2_sdf_mom_sst_predict!"
-    assert float(np.min(arr_m_if[..., 1])) >= 0.0, f"Negative nuT in if2_sdf_mom_sst_predict: {np.min(arr_m_if[..., 1])}"
+    assert float(np.min(arr_c_if[..., 1])) >= 0.0 and float(np.min(arr_m_if[..., 1])) >= 0.0, (
+        f"Negative nuT in if2_sdf_mom_sst_predict: C99={np.min(arr_c_if[..., 1])}, Metal={np.min(arr_m_if[..., 1])}"
+    )
     vel_rel_if = float(np.max(np.abs(arr_c_if[..., 6:9] - arr_m_if[..., 6:9])) / max(float(np.max(np.abs(arr_c_if[..., 6:9]))), 1e-6))
     nut_max_if = float(np.max(arr_m_if[..., 1]))
     nut_rel_if = float(np.max(np.abs(arr_c_if[..., 1] - arr_m_if[..., 1])) / max(nut_max_if, 1e-9))
-    print(f"  [IF-SST 20 steps] C99 vs Metal: vel_rel={vel_rel_if:.2e}, nuT_rel={nut_rel_if:.2e}, max_nuT={nut_max_if:.3e} m^2/s | fault=0x0", flush=True)
+    assert vel_rel_if < 1e-4, f"IF-SST C99/Metal vel_rel too large: {vel_rel_if:.2e}"
+    assert nut_rel_if < 5e-3, f"IF-SST C99/Metal nuT_rel too large: {nut_rel_if:.2e}"
+
+    # Verify persistent ping-pong `(k, omega)` aux buffer + `--aux-in`/`--aux-out` checkpoint continuity:
+    # 10 + 10 steps with aux checkpoint must match 20 contiguous steps to ~0, while cold restart must differ.
+    out_10 = os.path.join(if_dir, "out_m_10.bin")
+    in_10 = os.path.join(if_dir, "in_m_10.bin")
+    aux_10 = os.path.join(if_dir, "aux_m_10.bin")
+    out_10_10 = os.path.join(if_dir, "out_m_10_10.bin")
+    out_cold = os.path.join(if_dir, "out_m_cold.bin")
+    subprocess.run([pipe_m_if, in_if, out_10, "10", "--aux-out", aux_10], capture_output=True, text=True, check=True)
+    with open(in_10, "wb") as f:
+        np.fromfile(out_10, dtype=np.float32).tofile(f)
+        tail_if.tofile(f)
+    subprocess.run([pipe_m_if, in_10, out_10_10, "10", "--aux-in", aux_10], capture_output=True, text=True, check=True)
+    subprocess.run([pipe_m_if, in_10, out_cold, "10"], capture_output=True, text=True, check=True)
+    arr_cont = np.fromfile(out_10_10, dtype=np.float32).reshape(dims_if + (15,))
+    arr_cold = np.fromfile(out_cold, dtype=np.float32).reshape(dims_if + (15,))
+    aux_cont_diff = float(np.max(np.abs(arr_cont - arr_m_if)))
+    aux_cold_nut_diff = float(np.max(np.abs(arr_cold[..., 1] - arr_m_if[..., 1])))
+    assert aux_cont_diff <= 1e-6, f"IF-SST aux checkpoint continuity broken: max_diff={aux_cont_diff:.2e}"
+    assert aux_cold_nut_diff > 1e-7, f"IF-SST aux buffer did not persist across steps (cold==cont, diff={aux_cold_nut_diff:.2e})"
+    print(
+        f"  [IF-SST 20 steps] C99 vs Metal: vel_rel={vel_rel_if:.2e}, nuT_rel={nut_rel_if:.2e}, max_nuT={nut_max_if:.3e} m^2/s | "
+        f"aux_cont_diff={aux_cont_diff:.2e}, cold_diff={aux_cold_nut_diff:.2e} | fault=0x{flt_c_if | flt_m_if:x}",
+        flush=True,
+    )
 
     # 1b. lam_seakeeping SST pipeline (24 x 4 x 16 two-phase wave tank, 20 steps)
     dims_sk = (24, 4, 16)
@@ -191,19 +229,61 @@ def run_parity(lam_bin: str, work_dir: str) -> dict:
         st_sk.tofile(f)
         tail_sk.tofile(f)
 
-    subprocess.run([pipe_c_sk, in_sk, out_c_sk, "20"], capture_output=True, text=True, check=True)
-    subprocess.run([pipe_m_sk, in_sk, out_m_sk, "20"], capture_output=True, text=True, check=True)
+    rc_sk = subprocess.run([pipe_c_sk, in_sk, out_c_sk, "20"], capture_output=True, text=True, check=True)
+    rm_sk = subprocess.run([pipe_m_sk, in_sk, out_m_sk, "20"], capture_output=True, text=True, check=True)
+    flt_c_sk = parse_fault_bits(rc_sk.stdout)
+    flt_m_sk = parse_fault_bits(rm_sk.stdout)
+    assert flt_c_sk == 0 and flt_m_sk == 0, f"Fault in sk2_mom_sst_predict: C99={flt_c_sk}, Metal={flt_m_sk}"
     arr_c_sk = np.fromfile(out_c_sk, dtype=np.float32).reshape(dims_sk + (17,))
     arr_m_sk = np.fromfile(out_m_sk, dtype=np.float32).reshape(dims_sk + (17,))
     assert np.all(np.isfinite(arr_c_sk)) and np.all(np.isfinite(arr_m_sk)), "Non-finite state in sk2_mom_sst_predict!"
-    assert float(np.min(arr_m_sk[..., 1])) >= 0.0, f"Negative nuT in sk2_mom_sst_predict: {np.min(arr_m_sk[..., 1])}"
+    assert float(np.min(arr_c_sk[..., 1])) >= 0.0 and float(np.min(arr_m_sk[..., 1])) >= 0.0, (
+        f"Negative nuT in sk2_mom_sst_predict: C99={np.min(arr_c_sk[..., 1])}, Metal={np.min(arr_m_sk[..., 1])}"
+    )
     vel_rel_sk = float(np.max(np.abs(arr_c_sk[..., 8:11] - arr_m_sk[..., 8:11])) / max(float(np.max(np.abs(arr_c_sk[..., 8:11]))), 1e-6))
     alpha_max_sk = float(np.max(np.abs(arr_c_sk[..., 0] - arr_m_sk[..., 0])))
     nut_max_sk = float(np.max(arr_m_sk[..., 1]))
-    print(f"  [SK-SST 20 steps] C99 vs Metal: vel_rel={vel_rel_sk:.2e}, alpha_diff={alpha_max_sk:.2e}, max_nuT={nut_max_sk:.3e} m^2/s | fault=0x0", flush=True)
+    nut_rel_sk = float(np.max(np.abs(arr_c_sk[..., 1] - arr_m_sk[..., 1])) / max(nut_max_sk, 1e-9))
+    assert vel_rel_sk < 1e-4, f"SK-SST C99/Metal vel_rel too large: {vel_rel_sk:.2e}"
+    assert alpha_max_sk < 1e-4, f"SK-SST C99/Metal alpha_diff too large: {alpha_max_sk:.2e}"
+    assert nut_rel_sk < 5e-3, f"SK-SST C99/Metal nuT_rel too large: {nut_rel_sk:.2e}"
+
+    # Verify SK-SST aux checkpoint continuity (10 + 10 with --aux-out/--aux-in == 20 contiguous)
+    sk_out_10 = os.path.join(sk_dir, "out_m_10.bin")
+    sk_in_10 = os.path.join(sk_dir, "in_m_10.bin")
+    sk_aux_10 = os.path.join(sk_dir, "aux_m_10.bin")
+    sk_out_10_10 = os.path.join(sk_dir, "out_m_10_10.bin")
+    subprocess.run([pipe_m_sk, in_sk, sk_out_10, "10", "--aux-out", sk_aux_10], capture_output=True, text=True, check=True)
+    with open(sk_in_10, "wb") as f:
+        np.fromfile(sk_out_10, dtype=np.float32).tofile(f)
+        tail_sk.tofile(f)
+    subprocess.run([pipe_m_sk, sk_in_10, sk_out_10_10, "10", "--aux-in", sk_aux_10], capture_output=True, text=True, check=True)
+    sk_cont_diff = float(np.max(np.abs(np.fromfile(sk_out_10_10, dtype=np.float32).reshape(dims_sk + (17,)) - arr_m_sk)))
+    assert sk_cont_diff <= 1e-6, f"SK-SST aux checkpoint continuity broken: max_diff={sk_cont_diff:.2e}"
+    print(
+        f"  [SK-SST 20 steps] C99 vs Metal: vel_rel={vel_rel_sk:.2e}, nuT_rel={nut_rel_sk:.2e}, alpha_diff={alpha_max_sk:.2e}, "
+        f"max_nuT={nut_max_sk:.3e} m^2/s | aux_cont_diff={sk_cont_diff:.2e} | fault=0x{flt_c_sk | flt_m_sk:x}",
+        flush=True,
+    )
     return {
-        "if_sst": {"vel_rel": vel_rel_if, "nut_rel": nut_rel_if, "max_nuT": nut_max_if, "c_stdout": rc_if.stdout.strip(), "m_stdout": rm_if.stdout.strip()},
-        "sk_sst": {"vel_rel": vel_rel_sk, "alpha_diff": alpha_max_sk, "max_nuT": nut_max_sk},
+        "if_sst": {
+            "vel_rel": vel_rel_if,
+            "nut_rel": nut_rel_if,
+            "max_nuT": nut_max_if,
+            "aux_cont_diff": aux_cont_diff,
+            "aux_cold_nut_diff": aux_cold_nut_diff,
+            "fault": flt_c_if | flt_m_if,
+            "c_stdout": rc_if.stdout.strip(),
+            "m_stdout": rm_if.stdout.strip(),
+        },
+        "sk_sst": {
+            "vel_rel": vel_rel_sk,
+            "nut_rel": nut_rel_sk,
+            "alpha_diff": alpha_max_sk,
+            "max_nuT": nut_max_sk,
+            "aux_cont_diff": sk_cont_diff,
+            "fault": flt_c_sk | flt_m_sk,
+        },
     }
 
 
@@ -373,7 +453,7 @@ def run_waves_60s(lam_bin: str, work_dir: str) -> dict:
     print("\n=== [Pillar 2] 60 s Irregular JONSWAP Seakeeping Wave Propagation (`sk2_mom_sst_predict` vs `sk2_mom_sa_predict`) ===", flush=True)
     # 160 x 4 x 32 periodic-y wave flume, dx = 0.05 m (L = 8.0 m, h = 1.00 m), Tp = 1.6 s (lambda_p ~ 3.9 m), Hs = 0.06 m
     # Wave-maker sponge: i = 0..28 (1.45 m), test section: i = 29..119 (4.55 m), beach sponge: i = 120..159 (2.00 m)
-    # Wave gauges at ix1 = 36 (x = 1.80 m, just past wave maker) and ix2 = 96 (x = 4.80 m, 3.00 m downstream ~ 0.77 lambda_p)
+    # Wave gauges at ix1 = 36 (x = 1.80 m, just past wave maker) and ix2 = 66 (x = 3.30 m, 1.50 m midship test fetch)
     dims = (160, 4, 32)
     nx, ny, nz = dims
     dx = 0.05
@@ -472,7 +552,10 @@ def run_waves_60s(lam_bin: str, work_dir: str) -> dict:
         bin_m = _build_wave_flume_metal_bin(lam_bin, work_dir, label, stage, nx, ny, nz)
         csv_out = os.path.join(fdir, f"gauges_{label}.csv")
         res = subprocess.run([bin_m, in_bin, om_bin, str(n_steps), str(ix1), str(ix2), csv_out], capture_output=True, text=True, check=True)
+        flt = parse_fault_bits(res.stdout)
+        assert flt == 0, f"Runtime fault in 60 s wave flume ({label}): fault=0x{flt:x}"
         data = np.loadtxt(csv_out, delimiter=",", skiprows=1)
+        assert np.all(np.isfinite(data)), f"Non-finite gauge data in 60 s wave flume ({label})"
         t_arr = data[:, 1]
         eta1 = data[:, 2]
         eta2 = data[:, 3]
@@ -499,6 +582,7 @@ def run_waves_60s(lam_bin: str, work_dir: str) -> dict:
             "nut_fs_late": nut_fs_late,
             "nut_fs_peak": nut_fs_peak,
             "nut_all_peak": nut_all_peak,
+            "fault": flt,
             "stdout": res.stdout.strip(),
         }
         print(
@@ -530,6 +614,24 @@ def run_foils(lam_bin: str, work_dir: str) -> dict:
     pts_2412 = [(float(r["alpha_deg"]), float(r["Cl"]), float(r["Cd"])) for r in n24 if r["alpha_deg"] in (-2.0, 0.0, 2.0, 5.0)]
     fdir = os.path.join(work_dir, "foils")
     os.makedirs(fdir, exist_ok=True)
+    foil_digest = compute_source_digest(
+        lam_bin,
+        IF_CORPUS,
+        "kw_sst_foils",
+        extra_files=[
+            os.path.join(ROOT, "stdlib", "turbulence.lam"),
+            os.path.join(ROOT, "scripts", "lam_sim.py"),
+            os.path.join(ROOT, "scripts", "validate_viscous_hydrofoil.py"),
+            os.path.abspath(__file__),
+        ],
+    )
+    try:
+        verify_work_digest(fdir, foil_digest, context="kw_sst_foils")
+    except RuntimeError:
+        import shutil
+        shutil.rmtree(fdir, ignore_errors=True)
+        os.makedirs(fdir, exist_ok=True)
+        write_work_digest(fdir, foil_digest, context="kw_sst_foils")
     r0012 = _run_2d_naca_polar(lam_bin, fdir, "NACA0012", 0.0, 0.0, 0.12, pts_0012, c_cells=48, n_p=64, modes=("sa", "sst"))
     r2412 = _run_2d_naca_polar(lam_bin, fdir, "NACA2412", 0.02, 0.4, 0.12, pts_2412, c_cells=48, n_p=64, modes=("sa", "sst"))
     return {"naca0012": r0012, "naca2412": r2412}
@@ -583,15 +685,26 @@ def run_hb5(lam_bin: str, work_dir: str) -> dict:
         pdir = os.path.join(hdir, f"pipe_{label}")
         compile_pipeline(lam_bin, IF_CORPUS, sched, n_cells, pdir)
         ip, op = os.path.join(pdir, "in.bin"), os.path.join(pdir, "out.bin")
+        aux_cur = os.path.join(pdir, "aux_cur.bin")
+        aux_nxt = os.path.join(pdir, "aux_nxt.bin")
         pack_sdf_input_binary(ip, st0.reshape(-1).tolist(), dims, cfg)
-        r = subprocess.run([os.path.join(pdir, "pipe_metal"), ip, op, "360"], capture_output=True, text=True, check=True)
+        r = subprocess.run([os.path.join(pdir, "pipe_metal"), ip, op, "360", "--aux-out", aux_cur], capture_output=True, text=True, check=True)
+        assert parse_fault_bits(r.stdout) == 0, f"HB-5 spinup fault ({label}): {r.stdout}"
         met = parse_pipe_metrics(r.stdout)
         cur_in, cur_out = os.path.join(pdir, "cur.bin"), os.path.join(pdir, "cur_out.bin")
         append_tail(op, cur_in, dims, cfg)
         fxs = []
         for _ in range(4):
-            subprocess.run([os.path.join(pdir, "pipe_metal"), cur_in, cur_out, "10"], capture_output=True, text=True, check=True)
+            r_chunk = subprocess.run(
+                [os.path.join(pdir, "pipe_metal"), cur_in, cur_out, "10", "--aux-in", aux_cur, "--aux-out", aux_nxt],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            assert parse_fault_bits(r_chunk.stdout) == 0, f"HB-5 sampling fault ({label}): {r_chunk.stdout}"
+            os.replace(aux_nxt, aux_cur)
             st_cur = np.fromfile(cur_out, dtype=np.float32)
+            assert np.all(np.isfinite(st_cur)), f"Non-finite state in HB-5 ({label})"
             d = run_diag_metal(ddir, st_cur, dims, cfg, is_sdf=True)
             fxs.append(d["fx"])
             append_tail(cur_out, cur_in, dims, cfg)
@@ -650,7 +763,7 @@ def run_dtmb5415_static_drift(lam_bin: str, work_dir: str) -> dict:
     z_min = -(n_water_z + 0.5) * dx
     eps_sdf = 0.85 * dx
     beta_rad = math.radians(10.0)
-    # Yaw hull +10 deg about +z (bow at -x turned toward -y -> flow hits port bow at +10 deg drift)
+    # Yaw hull +10 deg about +z (bow at -x turned toward -y -> +x inflow hits starboard bow at +10 deg drift)
     qw, qz = math.cos(0.5 * beta_rad), math.sin(0.5 * beta_rad)
 
     ddir = os.path.join(work_dir, "dtmb5415_drift")
@@ -743,9 +856,9 @@ def run_dtmb5415_static_drift(lam_bin: str, work_dir: str) -> dict:
     n_steps = 420
     out = {
         "efd_insean_Fn0280_beta10": {
-            "FX_N": abs(float(efd["FX_N"])),
-            "FY_N": abs(float(efd["FY_N"])),
-            "MZ_Nm": abs(float(efd["MZ_Nm"])),
+            "FX_N": float(efd["FX_N"]),
+            "FY_N": float(efd["FY_N"]),
+            "MZ_Nm": float(efd["MZ_Nm"]),
         },
         "models": {},
     }
@@ -754,12 +867,15 @@ def run_dtmb5415_static_drift(lam_bin: str, work_dir: str) -> dict:
         pdir = os.path.join(ddir, f"pipe_{label}")
         compile_pipeline(lam_bin, SK_CORPUS, sched, n_cells, pdir)
         ip, op = os.path.join(pdir, "in.bin"), os.path.join(pdir, "out.bin")
+        aux_cur = os.path.join(pdir, "aux_cur.bin")
+        aux_nxt = os.path.join(pdir, "aux_nxt.bin")
         with open(ip, "wb") as f:
             st0.ravel().tofile(f)
             tail_sk.tofile(f)
-        r = subprocess.run([os.path.join(pdir, "pipe_metal"), ip, op, str(n_steps)], capture_output=True, text=True, check=True)
+        r = subprocess.run([os.path.join(pdir, "pipe_metal"), ip, op, str(n_steps), "--aux-out", aux_cur], capture_output=True, text=True, check=True)
+        assert parse_fault_bits(r.stdout) == 0, f"DTMB5415 spinup fault ({label}): {r.stdout}"
         met = parse_pipe_metrics(r.stdout)
-        # Average over final 40 steps (4 x 10 steps)
+        # Average over final 40 steps (4 x 10 steps) with continuous aux-buffer checkpointing
         fxs, fys, mzs = [], [], []
         cur_in, cur_out = os.path.join(pdir, "cur.bin"), os.path.join(pdir, "cur_out.bin")
         st_cur = np.fromfile(op, dtype=np.float32)
@@ -767,42 +883,101 @@ def run_dtmb5415_static_drift(lam_bin: str, work_dir: str) -> dict:
             with open(cur_in, "wb") as f:
                 st_cur.tofile(f)
                 tail_sk.tofile(f)
-            subprocess.run([os.path.join(pdir, "pipe_metal"), cur_in, cur_out, "10"], capture_output=True, text=True, check=True)
+            r_chunk = subprocess.run(
+                [os.path.join(pdir, "pipe_metal"), cur_in, cur_out, "10", "--aux-in", aux_cur, "--aux-out", aux_nxt],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            assert parse_fault_bits(r_chunk.stdout) == 0, f"DTMB5415 sampling fault ({label}): {r_chunk.stdout}"
+            os.replace(aux_nxt, aux_cur)
             st_cur = np.fromfile(cur_out, dtype=np.float32)
+            assert np.all(np.isfinite(st_cur)), f"Non-finite state in DTMB5415 ({label})"
             fx_i, fy_i, mz_i = eval_sk6(st_cur)
             fxs.append(fx_i)
             fys.append(fy_i)
             mzs.append(mz_i)
-        # Project earth-frame (Fx, Fy) onto hull-body frame (X_body along bow-stern, Y_body lateral)
+        # Signed Chine (-X bow, +Y stbd, +Z up) -> SNAME/INSEAN (+X bow, +Y stbd, +Z down) transform:
+        # hull yawed +beta about +Z => X_sname = -(fx_e*cos(b) + fy_e*sin(b)), Y_sname = -fx_e*sin(b) + fy_e*cos(b), N_sname = -mz_e.
         fx_e = float(np.mean(fxs)) * (rho_ref / 1000.0)
         fy_e = float(np.mean(fys)) * (rho_ref / 1000.0)
-        mz_b = float(np.mean(mzs)) * (rho_ref / 1000.0)
+        mz_e = float(np.mean(mzs)) * (rho_ref / 1000.0)
         cb, sb = math.cos(beta_rad), math.sin(beta_rad)
-        fx_b = fx_e * cb + fy_e * sb
-        fy_b = -fx_e * sb + fy_e * cb
+        fx_sname = -(fx_e * cb + fy_e * sb)
+        fy_sname = -fx_e * sb + fy_e * cb
+        mz_sname = -mz_e
         out["models"][label] = {
-            "FX_body_N": round(abs(fx_b), 2),
-            "FY_body_N": round(abs(fy_b), 2),
-            "MZ_Nm": round(abs(mz_b), 2),
-            "X_prime_A0": round(-abs(fx_b) / qA0, 4),
-            "Y_prime_A0": round(-abs(fy_b) / qA0, 4),
-            "N_prime_A0": round(-abs(mz_b) / (qA0 * Lpp), 4),
+            "FX_body_N": round(fx_sname, 2),
+            "FY_body_N": round(fy_sname, 2),
+            "MZ_Nm": round(mz_sname, 2),
+            "X_prime_A0": round(fx_sname / qA0, 4),
+            "Y_prime_A0": round(fy_sname / qA0, 4),
+            "N_prime_A0": round(mz_sname / (qA0 * Lpp), 4),
             "mcups": met["mcups"],
             "ms_per_step": met["ms_per_step"],
         }
         print(
-            f"  [DTMB5415 {label.upper():3s}] |FX|={abs(fx_b):5.1f} N (EFD {abs(efd['FX_N']):5.1f}) | "
-            f"|FY|={abs(fy_b):5.1f} N (EFD {abs(efd['FY_N']):5.1f}) | "
-            f"|MZ|={abs(mz_b):5.1f} Nm (EFD {abs(efd['MZ_Nm']):5.1f}) | {met['ms_per_step']:.2f} ms/st ({met['mcups']:.1f} MCUPS)",
+            f"  [DTMB5415 {label.upper():3s}] FX={fx_sname:+6.1f} N (EFD {float(efd['FX_N']):+6.1f}) | "
+            f"FY={fy_sname:+6.1f} N (EFD {float(efd['FY_N']):+6.1f}) | "
+            f"MZ={mz_sname:+6.1f} Nm (EFD {float(efd['MZ_Nm']):+6.1f}) | {met['ms_per_step']:.2f} ms/st ({met['mcups']:.1f} MCUPS)",
             flush=True,
         )
     return out
+
+
+def evaluate_gates(results: dict) -> list[dict]:
+    gates: list[dict] = []
+
+    def add(name: str, ok: bool, detail: str) -> None:
+        gates.append({"gate": name, "pass": bool(ok), "detail": detail})
+
+    if "parity" in results:
+        p = results["parity"]
+        add("parity.if_sst", p["if_sst"]["vel_rel"] < 1e-4 and p["if_sst"]["nut_rel"] < 5e-3 and p["if_sst"]["fault"] == 0, f"vel_rel={p['if_sst']['vel_rel']:.2e}, nut_rel={p['if_sst']['nut_rel']:.2e}")
+        add("parity.if_sst_aux_continuity", p["if_sst"]["aux_cont_diff"] <= 1e-6 and p["if_sst"]["aux_cold_nut_diff"] > 1e-7, f"cont={p['if_sst']['aux_cont_diff']:.2e}, cold={p['if_sst']['aux_cold_nut_diff']:.2e}")
+        add("parity.sk_sst", p["sk_sst"]["vel_rel"] < 1e-4 and p["sk_sst"]["nut_rel"] < 5e-3 and p["sk_sst"]["alpha_diff"] < 1e-4 and p["sk_sst"]["fault"] == 0, f"vel_rel={p['sk_sst']['vel_rel']:.2e}, nut_rel={p['sk_sst']['nut_rel']:.2e}")
+        add("parity.sk_sst_aux_continuity", p["sk_sst"]["aux_cont_diff"] <= 1e-6, f"cont={p['sk_sst']['aux_cont_diff']:.2e}")
+
+    if "waves60s" in results:
+        w_sst = results["waves60s"]["sst"]
+        w_sa = results["waves60s"]["sa"]
+        add("waves60s.sst_hs_retention", w_sst["Hs_retention"] >= 0.95, f"retention={w_sst['Hs_retention']:.4f} >= 0.95")
+        add(
+            "waves60s.sst_no_fs_nut_blowup",
+            w_sst["nut_fs_late"] < 5e-5 and w_sst["nut_fs_peak"] < 5e-4 and w_sst["nut_fs_late"] < 0.1 * w_sa["nut_fs_late"] and w_sst["fault"] == 0,
+            f"mean_late={w_sst['nut_fs_late']:.2e} (SA {w_sa['nut_fs_late']:.2e}), peak={w_sst['nut_fs_peak']:.2e}",
+        )
+
+    if "foils" in results:
+        f0 = results["foils"]["naca0012"]["modes"]
+        f24 = results["foils"]["naca2412"]["modes"]
+        cl_0012_0 = next(r["CL"] for r in f0["sst"] if abs(r["alpha_deg"] - 0.0) < 1e-6)
+        cl_0012_12_sst = next(r["CL"] for r in f0["sst"] if abs(r["alpha_deg"] - 12.0) < 1e-6)
+        cl_0012_12_sa = next(r["CL"] for r in f0["sa"] if abs(r["alpha_deg"] - 12.0) < 1e-6)
+        cl_2412_5_sst = next(r["CL"] for r in f24["sst"] if abs(r["alpha_deg"] - 5.0) < 1e-6)
+        add("foils.naca0012_0deg_symmetry", abs(cl_0012_0) < 0.01, f"|CL(0)|={abs(cl_0012_0):.4f} < 0.01")
+        add("foils.naca0012_12deg_sst_beats_sa", cl_0012_12_sst > cl_0012_12_sa, f"SST CL={cl_0012_12_sst:.4f} > SA CL={cl_0012_12_sa:.4f}")
+        add("foils.naca2412_5deg_cl", abs(cl_2412_5_sst - 0.76) / 0.76 <= 0.10, f"SST CL={cl_2412_5_sst:.4f} vs EFD 0.76")
+
+    if "hb5" in results:
+        hb = results["hb5"]["models"]["sst"]
+        add("hb5.sst_drag_and_dvol", abs(hb["rel_vs_of"]) <= 0.25 and hb["dvol_pct"] < 1.0, f"rel={hb['rel_vs_of']:+.1%}, dVol={hb['dvol_pct']:.3f}%")
+
+    if "dtmb5415" in results:
+        dt = results["dtmb5415"]["models"]["sst"]
+        efd_dt = results["dtmb5415"]["efd_insean_Fn0280_beta10"]
+        signs_ok = (dt["FX_body_N"] < 0.0) and (dt["FY_body_N"] < 0.0) and (dt["MZ_Nm"] < 0.0)
+        fx_rel = abs(dt["FX_body_N"] - efd_dt["FX_N"]) / abs(efd_dt["FX_N"])
+        add("dtmb5415.sst_signed_sname_wrench", signs_ok and fx_rel <= 0.25, f"FX={dt['FX_body_N']:+.1f} (EFD {efd_dt['FX_N']:+.1f}), FY={dt['FY_body_N']:+.1f}, MZ={dt['MZ_Nm']:+.1f}")
+
+    return gates
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--only", default="parity,waves60s,foils,hb5,dtmb5415", help="Comma-separated pillars to run")
     ap.add_argument("--json-out", default="", help="Optional JSON report path")
+    ap.add_argument("--strict", action="store_true", help="Exit non-zero if any validation gate fails (default: also fails on gate failure)")
     args = ap.parse_args()
 
     pillars = [s.strip() for s in args.only.split(",") if s.strip()]
@@ -824,11 +999,20 @@ def main() -> int:
     if "dtmb5415" in pillars:
         report["results"]["dtmb5415"] = run_dtmb5415_static_drift(lam_bin, work_dir)
 
+    gates = evaluate_gates(report["results"])
+    report["gates"] = gates
+    all_pass = all(g["pass"] for g in gates)
+    report["all_pass"] = all_pass
+    print("\n=== Issue #177 Validation Gates ===", flush=True)
+    for g in gates:
+        status = "PASS" if g["pass"] else "FAIL"
+        print(f"  [{status}] {g['gate']}: {g['detail']}", flush=True)
+
     if args.json_out:
         with open(args.json_out, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=2)
         print(f"\nWrote JSON report: {args.json_out}")
-    return 0
+    return 0 if all_pass else 1
 
 
 if __name__ == "__main__":
