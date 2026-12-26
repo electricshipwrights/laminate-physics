@@ -184,6 +184,52 @@ lam_corpus(
     c_timeout = "long",
 )
 
+lam_corpus(
+    name = "prop_vlm_grad",
+    lay = "prop_vlm_grad.lay",
+    problems = "problems_prop_grad.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:vec",
+    ],
+    has_grad = True,
+    vm_size = "medium",
+    c_size = "large",
+    c_timeout = "long",
+    grad_size = "large",
+    grad_timeout = "long",
+)
+
+lam_corpus(
+    name = "hullwave_vlm_grad",
+    lay = "hullwave_vlm_grad.lay",
+    problems = "problems_vlm_grad.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:vec",
+    ],
+    has_grad = True,
+    vm_size = "medium",
+    c_size = "medium",
+    c_timeout = "moderate",
+    grad_size = "medium",
+    grad_timeout = "moderate",
+)
+
+[
+    lam_kernel(
+        name = name,
+        corpus = "hullwave_vlm_grad.lay",
+        deps = [":hullwave_vlm_grad_lib"],
+        entry = entry,
+        io_dtype = "f64",
+        allow_cli_dims = True,
+    )
+    for name, entry in [
+        ("hw_vlm_grad_steady_forces_f64_c99", "hw_vlm_grad_steady_forces_f64"),
+        ("hw_vlm_grad_steady_forces_f64_vjp_c99", "hw_vlm_grad_steady_forces_f64.vjp"),
+    ]
+]
 exports_files([
     "problems.json",
     "problems_rk4.json",
@@ -194,4 +240,6 @@ exports_files([
     "problems_grad_foiling.json",
     "problems_surface.json",
     "problems_vlm.json",
+    "problems_prop_grad.json",
+    "problems_vlm_grad.json",
 ])

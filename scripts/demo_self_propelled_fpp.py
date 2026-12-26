@@ -61,7 +61,7 @@ from lam_cache import user_work_dir
 from lam_cli import find_lam_bin
 from lam_sim import _clang_cmd, compile_kernel_modules, parse_schedule
 from render_sdf_craft import _euler_to_quat, write_png_rgb
-from render_validation_videos import _pack_raymarch_and_encode, compile_mp4_raymarcher
+from render_validation_videos import BRICKS_DIR, _pack_raymarch_and_encode, compile_mp4_raymarcher
 from sdf_brick_py import read_two_level_brick_laminate
 import irregular_sea
 from run_seakeeping_waves import (
@@ -1049,17 +1049,59 @@ def main():
         # Match pose rows to captured steps (cap_start + k*cap_stride)
         cap_steps = np.array([cap_start + k * cap_stride + 1 for k in range(n_frames)], dtype=np.float64)
         p_steps = wave_d["step"]
+        t_f = np.interp(cap_steps, p_steps, wave_d["t_s"])
         surge_f = np.interp(cap_steps, p_steps, wave_d["surge_m"])
         heave_f = np.interp(cap_steps, p_steps, wave_d["heave_m"])
         pitch_f = np.interp(cap_steps, p_steps, wave_d["pitch_deg"])
 
+        # Smoothly embed JBC's 3D VOF wave tank into a wide open-ocean Stokes-2 wave patch so there are zero tank seams!
+        i0, i1 = 16, nx - 16
+        j0, j1 = 2, ny - 2
+        eta_crop = eta_all[:, i0:i1, j0:j1].copy()
+        for _ in range(2):
+            e = eta_crop
+            e[:, 1:-1, 1:-1] = (
+                0.25 * e[:, 1:-1, 1:-1]
+                + 0.125 * (e[:, :-2, 1:-1] + e[:, 2:, 1:-1] + e[:, 1:-1, :-2] + e[:, 1:-1, 2:])
+                + 0.0625 * (e[:, :-2, :-2] + e[:, :-2, 2:] + e[:, 2:, :-2] + e[:, 2:, 2:])
+            )
+        nx_c, ny_c = eta_crop.shape[1], eta_crop.shape[2]
+        x_c = x_min + (i0 + np.arange(nx_c, dtype=np.float64)) * dx
+        y_c = y_min + (j0 + np.arange(ny_c, dtype=np.float64)) * dx
+        pad_y = max(0, int(round((3.4 * L - 0.5 * ny_c * dx) / dx)))
+        pad_x = max(0, int(round(1.5 * L / dx)))
+        nx_w, ny_w = nx_c + 2 * pad_x, ny_c + 2 * pad_y
+        x_w = (x_c[0] - pad_x * dx) + np.arange(nx_w, dtype=np.float64) * dx
+        y_w = (y_c[0] - pad_y * dx) + np.arange(ny_w, dtype=np.float64) * dx
+
+        def _cos_mask(n, b):
+            m = np.ones(n, dtype=np.float32)
+            bb = min(b, n // 3)
+            if bb > 0:
+                rmp = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, bb, dtype=np.float32)))
+                m[:bb] = rmp; m[-bb:] = rmp[::-1]
+            return m
+
+        w_in = _cos_mask(nx_c, 16)[:, None] * _cos_mask(ny_c, 10)[None, :]
+        w_out = _cos_mask(nx_w, max(16, nx_w // 7))[:, None] * _cos_mask(ny_w, max(16, ny_w // 7))[None, :]
+        eta_wide = np.zeros((n_frames, nx_w, ny_w), dtype=np.float32)
+        for k in range(n_frames):
+            psi = w_kx * x_w - w_ome * float(t_f[k])
+            cp = np.cos(psi)
+            eta_inc = (amp_w * cp + 0.5 * w_kx * (amp_w * amp_w) * (2.0 * cp * cp - 1.0)).astype(np.float32)
+            fld = np.broadcast_to(eta_inc[:, None], (nx_w, ny_w)).copy()
+            sub = fld[pad_x : pad_x + nx_c, pad_y : pad_y + ny_c]
+            fld[pad_x : pad_x + nx_c, pad_y : pad_y + ny_c] = w_in * eta_crop[k] + (1.0 - w_in) * sub
+            eta_wide[k] = fld * w_out
+
         # Smooth oblique camera panning from stern-quarter (showing prop wash) around toward bow-quarter!
         frames_meta = []
-        cam_dist = 1.45 * L
-        el = math.radians(18.0)
+        cam_dist = 1.42 * L
+        el = math.radians(17.0)
+        t0_f = float(t_f[0])
         for k in range(n_frames):
             frac = k / max(n_frames - 1, 1)
-            az = math.radians(-38.0 - 95.0 * frac)  # stern-quarter -> starboard beam -> bow-quarter
+            az = math.radians(-42.0 - 92.0 * frac)  # stern-quarter -> starboard beam -> bow-quarter
             cx = float(surge_f[k])
             cz = float(vcg + heave_f[k])
             look = [cx + 0.15, 0.0, 0.02]
@@ -1068,7 +1110,7 @@ def main():
                 look[1] + cam_dist * math.cos(el) * math.sin(az),
                 look[2] + cam_dist * math.sin(el),
             ]
-            q = _euler_to_quat(0.0, math.radians(float(pitch_f[k])), 0.0)
+            q = _euler_to_quat(0.0, float(pitch_f[k]), 0.0)
             frames_meta.append({
                 "cg": [cx, 0.0, cz],
                 "pivot": [lcg, 0.0, vcg],
@@ -1077,20 +1119,24 @@ def main():
                 "eye": eye,
                 "look": look,
                 "tan_half_fov": 0.34,
+                "world_travel": U * (float(t_f[k]) - t0_f) - cx,
+                "ship_L": L,
+                "ref_dir": 1.0,
+                "show_refs": True,
             })
 
         wave_cfg = {
-            "nx": nx, "ny": ny,
-            "origin_x": x_min, "origin_y": y_min,
+            "nx": nx_w, "ny": ny_w,
+            "origin_x": float(x_w[0]), "origin_y": float(y_w[0]),
             "dx": dx, "dy": dx,
-            "max_amp": float(max(np.max(np.abs(eta_all)), 0.15)),
+            "max_amp": float(max(np.max(np.abs(eta_wide)), 0.15)),
             "amp_scale": 1.0,
             "sym_y": False,
             "active": True,
         }
         _pack_raymarch_and_encode(
             rm_bin, brick_base, args.out_mp4, args.out_preview,
-            frames_meta, wave_cfg, eta_all, dynamic_wave=True,
+            frames_meta, wave_cfg, eta_wide.reshape(-1), dynamic_wave=True,
             width=640, height=360, fps=fps, ssaa=4, bitrate=1800000,
         )
 

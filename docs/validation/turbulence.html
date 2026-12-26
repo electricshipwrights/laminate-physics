@@ -34,6 +34,8 @@
 <main>
 <section class="rung-body" id="rung3">
 <div class="eyebrow">Validation &middot; Rung 3 of 6</div><h1>Rung 3: Eddies and wing stall</h1><p class="q">Real water has friction. When does the flow over a foil tear away, and how do its tip vortices trail downstream?</p><p>At full speed the flow breaks into eddies far smaller than any affordable grid cell, so a turbulence model stands in for the ones the grid can’t see. Both solvers here use the lattice Boltzmann method.</p>
+<figure><h4>Volumetrically raymarched live GPU solve: 3D Taylor–Green vortex breakdown (Re = 1,600, Vreman LES)</h4><video autoplay loop muted playsinline controls preload="metadata" width="640" height="360"><source src="../video_les_tgv.mp4" type="video/mp4"></video><figcaption>Live 64³ D3Q19 Vreman LES simulation (<code>les4_d3q19_les_step</code>, t* = 2 → 14) rendered via Metal GPU 3D volume raymarching of vorticity magnitude |ω|: coherent vortex tubes roll up, stretch, shatter into fine turbulent eddies at peak dissipation (t* ≈ 9), and decay.</figcaption>
+</figure>
 <article><h3><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_les/les.lay">les</a></h3><p>Large-eddy simulation: resolve the big eddies, model the small ones. Two models are available, Vreman and WALE. Both were tested on a decaying Taylor–Green vortex at Re 1,600 on 128³ cells, against a spectral simulation equivalent to 256³.</p>
 <div class="scroll"><table class="t">
 <thead>

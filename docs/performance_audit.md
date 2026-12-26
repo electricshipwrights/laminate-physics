@@ -1,6 +1,6 @@
 # Laminate Physics — `lam stats` Repository-Wide Performance Audit
 
-This audit tracks `lam stats -corpus <file>.lay [-problems <file>.json]` across all **24 `.lay` corpora on `main`** (**237 kernels**, up from 16 corpora / 149 kernels at `282f604` after landing `lam_hullwave` Milestones 1–8, including M6 Surface+WLS/Transom CAD in `#131`/`#135`, M7 Potential-Split VLM in `#139`/`#146`, optimization-ready 0/2-DOF `hullwave_grad` in `#144`/`#151`, M8 irregular JONSWAP directional sea kernels in `hullwave_coupled.lay` in `#153`, and `if4_sdf_prgh_poisson_pcg` in `#154`).
+This audit tracks `lam stats -corpus <file>.lay [-problems <file>.json]` across all **25 `.lay` corpora on `main`** (**238 kernels**, up from 16 corpora / 149 kernels at `282f604` after landing `lam_hullwave` Milestones 1–8, including M6 Surface+WLS/Transom CAD in `#131`/`#135`, M7 Potential-Split VLM in `#139`/`#146`, optimization-ready 0/2-DOF `hullwave_grad` in `#144`/`#151`, M8 irregular JONSWAP directional sea kernels in `hullwave_coupled.lay` in `#153`, `if4_sdf_prgh_poisson_pcg` in `#154`, and differentiable steady 3D VLM foil optimization in `hullwave_vlm_grad.lay`).
 
 Baseline comparison:
 - **Pre-campaign baseline**: `main @ 282f604` (original 15 fixture-verified corpora + `sdf_raymarch.lay`) and pre-optimization `lam_hullwave` M1–M7 (`#90`–`#124`, `#131`, `#139`).
@@ -40,12 +40,13 @@ Baseline comparison:
 | [`lam_hullwave/hullwave_vlm.lay`](../lam_hullwave/hullwave_vlm.lay) | 18 | 87 | 3,315.0 | 296.4 | 3,611.4 | 283,897.0 | **173,936.8** | **`1.63×`** (`-38.7%`) | Shared-edge Biot–Savart dedup, Law-of-Cosines `dotTerm2`, unit-AIC scalar dot, mirror `(dx,dy,h)` reuse, guarded fused `atan2`, midpoint reuse (`#146`) |
 | [`lam_hullwave/hullwave_surface.lay`](../lam_hullwave/hullwave_surface.lay) | 20 | 61 | 7,084.0 | 554.7 | 7,638.7 | 4,496,645.9 | **172,019.3** | **`26.14×`** (`-96.2%`) | Single-dispatch 83-moment Crout `LDL^T` WLS + fused waterline clipping + dry-transom BC (`#131`, `#133`, `#135`) |
 | [`lam_hullwave/hullwave_grad.lay`](../lam_hullwave/hullwave_grad.lay) | 5 | 111 | 9,396.5 | 915.4 | 10,311.9 | 199,634.0 *(2k)* | **155,366.8** *(2k)* | **`1.28×`** (`-22.2%`) | Saturation fast-path `hwgFan4Open` + analytical `@grad hwgComputeFan4Faces`, zero redundant primal solve, factored single-site IFT adjoint (`3.5×` faster `.vjp` compile, `1,311 -> 640` max disp) |
+| [`lam_hullwave/hullwave_vlm_grad.lay`](../lam_hullwave/hullwave_vlm_grad.lay) | 1 | 31 | 579.5 | 56.0 | 635.5 | 111,818.3 | **69,867.5** | **`1.60×`** (`-37.5%`) | End-to-end `@grad` steady 3D horseshoe VLM foil optimization (`hw_vlm_grad_steady_forces_f64`); hoisted `O(NB)` edge prep & shared vertex `(r, s, invR)` (`111.8k -> 69.9k`, `0.8 ms` VJP) |
 | [`lam_hullwave/hullwave.lay`](../lam_hullwave/hullwave.lay) | 14 | 113 | 13,028.0 | 952.6 | 13,980.6 | 76,014.0 | **43,748.2** | **`1.74×`** (`-42.4%`) | `actSign` zero-div MG + `shift3d` smoothers/residual (`hw1/hw2` solves `-17%..-22%`, `1.55×` less VM CPU; CI `Primal checks` `10m57s -> 3m54s`) |
 | [`lam_hullwave/hullwave_rk4.lay`](../lam_hullwave/hullwave_rk4.lay) | 8 | 61 | 5,212.0 | 410.2 | 5,622.2 | 12,487.0 | **5,050.5** | **`2.47×`** (`-59.6%`) | Fused RK4 / waterplane fill passes & hoisted invariants |
 | [`lam_hullwave/hullwave_steady.lay`](../lam_hullwave/hullwave_steady.lay) | 6 | 29 | 1,485.0 | 111.9 | 1,596.9 | 9,340.0 | **3,524.1** | **`2.65×`** (`-62.3%`) | Optimized Kelvin preconditioner & 2D sweeps |
 | [`lam_hullwave/hullwave_coupled.lay`](../lam_hullwave/hullwave_coupled.lay) | 12 | 32 | 3,673.0 | 259.9 | 3,932.9 | 2,320.0 *(8k)* | **1,899.4** *(12k)* | `1.22×` *(+4 irreg k)* | Fused coupled `psi0` RHS + runtime-sized `NW`-component irregular wave target & RHS (`hw_irreg_wave_target`, `hw1_cutcell_irreg_wave_rhs`) |
-| **Subtotal (`lam_hullwave` M1–M8)** | **87** | — | — | — | — | **5,317,229.9** | **743,610.1** | **`7.15×`** (`-86.0%`) | *(pre-opt reflects post-`#144` 0/2-DOF split `199.6k + 236.9k`; `#151` cut `436.5k -> 343.4k`, `-21.3%`; VLM `-38.7%` in `#146`; +4 irreg-wave kernels)* |
-| **Grand Total (All 23 Fixture Corpora + Raymarcher = 24 Corpora)** | **237** | — | — | — | — | **10,768,592.0** | **1,754,282.0** | **`6.14×`** (`-83.7%`) | — |
+| **Subtotal (`lam_hullwave` M1–M8 + VLM `@grad`)** | **88** | — | — | — | — | **5,429,048.2** | **813,477.6** | **`6.67×`** (`-85.0%`) | *(pre-opt reflects post-`#144` 0/2-DOF split `199.6k + 236.9k`; `#151` cut `436.5k -> 343.4k`, `-21.3%`; VLM `-38.7%` in `#146`; VLM `@grad` `-37.5%`; +4 irreg-wave kernels)* |
+| **Grand Total (All 24 Fixture Corpora + Raymarcher = 25 Corpora)** | **238** | — | — | — | — | **10,880,410.3** | **1,824,149.5** | **`5.96×`** (`-83.2%`) | — |
 
 ---
 

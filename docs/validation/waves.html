@@ -172,7 +172,7 @@
 </tr>
 </tbody></table></div>
 </article>
-<article><h3><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_hullwave/hullwave_grad.lay">hullwave, differentiable</a></h3><p>Optimization-ready 64-bit version that computes exact gradients of fixed-attitude (0-DOF) and free sinkage+trim (2-DOF) steady nonlinear wave drag with respect to hull pose and <a href="../sdf-brick.html">SDF brick</a> shape, using direct 5-point fan apertures, medial-axis-safe RMS normals and a smooth outward waterline mask.</p>
+<article><h3><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_hullwave/hullwave_grad.lay">hullwave, differentiable</a></h3><p>Optimization-ready 64-bit kernels computing exact <code>@grad</code> sensitivities for fixed-attitude (0-DOF) and free sinkage+trim (2-DOF) steady nonlinear hull wave drag wrt pose and <a href="../sdf-brick.html">SDF brick</a> shape (<code>hullwave_grad{,_2dof}.lay</code>), plus steady 3D lifting VLM hydrofoils wrt chord, twist, camber, sweep and dihedral across unbounded, free-surface and rigid-lid images (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_hullwave/hullwave_vlm_grad.lay"><code>hullwave_vlm_grad.lay</code></a>).</p>
 <div class="scroll"><table class="t">
 <thead>
 <tr><th>Checked against</th><th>Result</th><th>Target</th><th>Verdict</th>
@@ -185,6 +185,10 @@
 <tr><td>Calm-water Wigley drag and 2-DOF equilibrium against the direct steady solver (Fn 0.30)</td><td>Fixed-attitude drag matches <code>hullwave_steady</code> within +0.8%–1.8% at 50×40 mm and +3.0%–3.2% at 40×30 mm (+9.2%–10.4% at 62.5×50 mm, ±0.5% smoothing-width spread). Coupled 2-DOF free sinkage+trim agrees within +6.6% drag, 0.15 mm sinkage and 0.035° trim at 62.5×50 mm.</td><td>10% drag (medium grid) *</td><td><span class="s pass">✓ Meets all 3</span></td>
 </tr>
 <tr><td>End-to-end 2-DOF constant-displacement shape optimization (independent solver check)</td><td>Four gradient steps on prismatic/LCB modes cut Wigley wave drag by 29.2% (0.912 → 0.645 N); independent <code>hullwave_steady</code> confirms a 31.8% reduction (0.856 → 0.584 N) on the same optimized brick.</td><td>Confirmed by independent solver *</td><td><span class="s pass">✓ Meets target</span></td>
+</tr>
+<tr><td>Differentiable steady 3D VLM primal parity &amp; central-FD <code>@grad</code> across 3 image modes (<code>hullwave_vlm_grad.lay</code>)</td><td>AR = 8.06 elliptic wing (NC = 6, NS = 24, 0.7 ms) matches Helmbold C<sub>L</sub> within 1.48% and Prandtl C<sub>Di</sub> within 3.47% (e = 1.036), and matches NumPy F64 oracle to 6.5×10<sup>−16</sup>–8.5×10<sup>−16</sup> across unbounded (0), free-surface (+1) and rigid-lid (−1) image modes. G4 exhaustive FD across 37 coords reaches med_rel = 1.47×10<sup>−9</sup> / max_rel = 2.20×10<sup>−7</sup>; 54-coord planform FD reaches 5.87×10<sup>−6</sup>–6.42×10<sup>−6</sup> (0.1 ms primal, 0.8–0.9 ms VJP; Swift 6 76 Metal shaders).</td><td>Lift 3%, C<sub>Di</sub> 5%, FD 10<sup>−5</sup> *</td><td><span class="s pass">✓ Meets all 4</span></td>
+</tr>
+<tr><td>Steady 3D VLM <code>@grad</code> foil optimization: Prandtl twist &amp; 45-DOF free-surface hydro-structural (<code>validate_hullwave_vlm_grad.py</code>)</td><td>160 <code>@grad</code> steps (1.64 s) cut induced drag −27.5% (5.674 → 4.115 N) at constant lift (−0.15%), lifting Oswald e from 0.775 → 1.065 and flipping −4.50° inverse washout to +0.68° washout. 100 <code>@grad</code> steps (1.17 s) on 45-DOF chord/twist/camber/sweep/dihedral under a linearized free surface (imageMode = +1) cut root bending moment −13.9% (107.4 → 92.5 N·m) at constant lift (−0.33%) and area (+0.00%, taper 0.78).</td><td>Drag &amp; M<sub>root</sub> reduced at fixed L *</td><td><span class="s pass">✓ Meets all 2</span></td>
 </tr>
 </tbody></table></div>
 </article>
