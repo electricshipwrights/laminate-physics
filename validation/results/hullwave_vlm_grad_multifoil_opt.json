@@ -137,5 +137,25 @@
       "fn_z": 3.128781814794396,
       "wall_s": 19.398093999999986
     }
+  },
+  "sdf_brick_render": {
+    "brick_base": "validation/bricks/hydrofoil_tfoil_grad_opt",
+    "fine_dims": [
+      433,
+      307,
+      110
+    ],
+    "coarse_dims": [
+      109,
+      78,
+      29
+    ],
+    "active_blocks": 1352,
+    "total_blocks": 30030,
+    "h_fine_mm": 6.0,
+    "pool_floats": 1352000,
+    "bake_s": 28.45,
+    "video_mp4_bytes": 455864,
+    "poster_png_bytes": 30494
   }
 }
