@@ -102,7 +102,7 @@ kernel def if4_prgh_poisson[N](
   grid.view.zip(nbr6).map { (c, n6) => if4PrghPoissonCell(c, n6, cfg) }.toBuf
 }
 
-// Unified 4-level Exact-Galerkin MG-preconditioned `Solver.pcg` pressure projection for `lam_interfoam`.
+// Unified 8-level FV-scaled MG-preconditioned `Solver.pcg` pressure projection for `lam_interfoam`.
 // Solves the exact same 833:1 variable-density `p_rgh` elliptic equation as `if4_prgh_poisson`
 // (folding the exact Jacobi fixed-point sponge Robin penalty into the SPD operator and automatically
 // pinning a reference fluid cell on pure-Neumann closed tanks) to V1 tolerance (`tol = 5e-7`, `maxIt = 150`).
@@ -143,9 +143,13 @@ kernel def if4_prgh_poisson_pcg[N](
   val beta: CutFace3[F32, N] = (betaX, betaY, betaZ)
   val (activeEff, (isClosed, pinIdx)) = cutPinClosedDomainPeriodic(active, beta, diagExtra, dims)
   val mgL0 = cutMgBuildLevel0Periodic(activeEff, beta, diagExtra, dims, epsReg, dPin)
-  val mgL1 = cutMgCoarsen(mgL0)
-  val mgL2 = cutMgCoarsen(mgL1)
-  val mgL3 = cutMgCoarsen(mgL2)
+  val mgL1 = cutMgCoarsenFV(mgL0)
+  val mgL2 = cutMgCoarsenFV(mgL1)
+  val mgL3 = cutMgCoarsenFV(mgL2)
+  val mgL4 = cutMgCoarsenFV(mgL3)
+  val mgL5 = cutMgCoarsenFV(mgL4)
+  val mgL6 = cutMgCoarsenFV(mgL5)
+  val mgL7 = cutMgCoarsenFV(mgL6)
   val (rhsVec, p0) = if (isClosed > 0.5) {
     val zeroF: F32 = 0.0
     val zeroV = Vec3(zeroF, zeroF, zeroF)
@@ -166,7 +170,7 @@ kernel def if4_prgh_poisson_pcg[N](
   }
   val pSolved = Solver.pcg(rhsVec, p0, 5.0e-7d, 150)(
     operator = { v => cutMgApplyLevel0Periodic(mgL0, v) },
-    precond = { r => cutMgVcycle4(mgL0, mgL1, mgL2, mgL3, r, 1) },
+    precond = { r => cutMgVcycle8(mgL0, mgL1, mgL2, mgL3, mgL4, mgL5, mgL6, mgL7, r, 1) },
   )
   grid.view.zip(pSolved.view).zip(activeEff.view).map { (cp, ae) =>
     val (c, pSol) = cp
@@ -2323,7 +2327,7 @@ kernel def if4_sdf_prgh_poisson[N](
   grid.view.zip(nbr6).map { (c, n6) => if4SdfPrghPoissonCell(c, n6, cfg) }.toBuf
 }
 
-// Unified 4-level Exact-Galerkin MG-preconditioned `Solver.pcg` pressure projection for SDF cut-cell `lam_interfoam`.
+// Unified 8-level FV-scaled MG-preconditioned `Solver.pcg` pressure projection for SDF cut-cell `lam_interfoam`.
 // Solves the exact same 833:1 variable-density cut-cell `p_rgh` elliptic equation as `if4_sdf_prgh_poisson`
 // (folding the exact Jacobi fixed-point sponge Robin penalty into the SPD operator, excluding isolated zero-open
 // cells so `invDiag` never blows up, and automatically pinning a reference fluid cell on pure-Neumann closed
@@ -2373,9 +2377,13 @@ kernel def if4_sdf_prgh_poisson_pcg[N](
   val beta: CutFace3[F32, N] = (betaX, betaY, betaZ)
   val (activeEff, (isClosed, pinIdx)) = cutPinClosedDomainPeriodic(active, beta, diagExtra, dims)
   val mgL0 = cutMgBuildLevel0Periodic(activeEff, beta, diagExtra, dims, epsReg, dPin)
-  val mgL1 = cutMgCoarsen(mgL0)
-  val mgL2 = cutMgCoarsen(mgL1)
-  val mgL3 = cutMgCoarsen(mgL2)
+  val mgL1 = cutMgCoarsenFV(mgL0)
+  val mgL2 = cutMgCoarsenFV(mgL1)
+  val mgL3 = cutMgCoarsenFV(mgL2)
+  val mgL4 = cutMgCoarsenFV(mgL3)
+  val mgL5 = cutMgCoarsenFV(mgL4)
+  val mgL6 = cutMgCoarsenFV(mgL5)
+  val mgL7 = cutMgCoarsenFV(mgL6)
   val (rhsVec, p0) = if (isClosed > 0.5) {
     val zeroF: F32 = 0.0
     val zeroV = Vec3(zeroF, zeroF, zeroF)
@@ -2396,7 +2404,7 @@ kernel def if4_sdf_prgh_poisson_pcg[N](
   }
   val pSolved = Solver.pcg(rhsVec, p0, 5.0e-7d, 150)(
     operator = { v => cutMgApplyLevel0Periodic(mgL0, v) },
-    precond = { r => cutMgVcycle4(mgL0, mgL1, mgL2, mgL3, r, 1) },
+    precond = { r => cutMgVcycle8(mgL0, mgL1, mgL2, mgL3, mgL4, mgL5, mgL6, mgL7, r, 1) },
   )
   grid.view.zip(pSolved.view).zip(activeEff.view).map { (cp, ae) =>
     val (c, pSol) = cp
