@@ -2,6 +2,7 @@
   // 1. Render zero-dependency interactive SVG charts for this page's DATA
   const DATA = window.VALIDATION_CHARTS || {};
   const C = ['var(--s0)', 'var(--s1)', 'var(--s2)', 'var(--s3)', 'var(--s4)'];
+  const DASH = ['', '6 4', '9 3 2 3'];
   const near = (p, x) => p.reduce((a, b) => (Math.abs(b[0] - x) < Math.abs(a[0] - x) ? b : a));
   const nice = (span, n) => {
     const r = span / Math.max(1, n);
@@ -10,6 +11,35 @@
     return (f <= 1.2 ? 1 : f <= 2.2 ? 2 : f <= 5.5 ? 5 : 10) * p;
   };
   const fmt = (v) => (Math.abs(v) < 1e-10 ? '0' : +v.toFixed(Math.abs(v) < 1 ? 3 : Math.abs(v) < 10 ? 2 : 1));
+  const isRef = (s) => Boolean(s[4]);
+
+  const refMarker = (cx, cy, col, dash, sz) => {
+    const x = cx.toFixed(1), y = cy.toFixed(1);
+    if (dash === 1) {
+      const d = sz + 0.7;
+      return `<polygon points="${x},${(cy - d).toFixed(1)} ${(cx + d).toFixed(1)},${y} ${x},${(cy + d).toFixed(1)} ${(cx - d).toFixed(1)},${y}" fill="var(--bg)" stroke="${col}" stroke-width="2.2"/>`;
+    }
+    if (dash === 2) {
+      const s = sz * 1.68;
+      return `<rect x="${(cx - s / 2).toFixed(1)}" y="${(cy - s / 2).toFixed(1)}" width="${s.toFixed(1)}" height="${s.toFixed(1)}" fill="var(--bg)" stroke="${col}" stroke-width="2.2"/>`;
+    }
+    return `<circle cx="${x}" cy="${y}" r="${sz}" fill="var(--bg)" stroke="${col}" stroke-width="2.3"/>`;
+  };
+
+  const swatchSvg = (col, dash, ref, hasDot) => {
+    const da = DASH[dash || 0];
+    const daAttr = da ? ` stroke-dasharray="${da}"` : '';
+    let inner = '';
+    if (ref) {
+      inner += `<line x1="1" x2="27" y1="7" y2="7" stroke="${col}" stroke-width="6.5" stroke-opacity="0.16" stroke-linecap="round"/>`;
+      inner += `<line x1="1" x2="27" y1="7" y2="7" stroke="${col}" stroke-width="2.6"${daAttr}/>`;
+      if (hasDot) inner += refMarker(14, 7, col, dash || 0, 4.2);
+    } else {
+      inner += `<line x1="1" x2="27" y1="7" y2="7" stroke="${col}" stroke-width="2"${daAttr}/>`;
+      if (hasDot) inner += `<circle cx="14" cy="7" r="3" fill="${col}"/>`;
+    }
+    return `<svg class="k-swatch" viewBox="0 0 28 14" aria-hidden="true">${inner}</svg>`;
+  };
 
   for (const [id, d] of Object.entries(DATA)) {
     const svg = document.getElementById(id);
@@ -28,13 +58,20 @@
     for (let v = Math.ceil(y0 / step - 1e-9) * step; v <= ym + 1e-9; v += step) yTicks.push(v);
     const l = Math.max(36, Math.max(...yTicks.map((v) => String(fmt(v)).length)) * 7 + 14);
 
+    // Order legend items with reference curves grouped first so the target is obvious
+    const indexed = d.s.map((s, i) => ({ s, i, ref: isRef(s) }));
+    const refs = indexed.filter((x) => x.ref);
+    const solvers = indexed.filter((x) => !x.ref);
+
     const keyEl = document.getElementById(id + 'k');
     if (keyEl) {
-      keyEl.innerHTML = d.s
-        .map((s, i) => {
+      keyEl.innerHTML = [...refs, ...solvers]
+        .map(({ s, i, ref }) => {
           const col = C[s[2] ?? i];
-          const dash = s[3];
-          return `<span><i style="background:${dash ? `repeating-linear-gradient(90deg,${col} 0 5px,transparent 5px 8px)` : col}"></i>${s[0]}</span>`;
+          const dash = s[3] || 0;
+          const hasDot = Boolean(d.dot || s[1].length === 1);
+          const tag = ref ? '<span class="k-tag">ref</span>' : '';
+          return `<span class="k-item${ref ? ' k-ref' : ''}">${swatchSvg(col, dash, ref, hasDot)}<span>${s[0]}</span>${tag}</span>`;
         })
         .join('');
     }
@@ -65,21 +102,46 @@
         o += `<text x="${X(v)}" y="${H - 22}" text-anchor="middle" font-size="12" fill="var(--mut)">${fmt(v)}</text>`;
       }
       o += `<text x="${(l + W - r) / 2}" y="${H - 4}" text-anchor="middle" font-size="13" fill="var(--mut)">${d.x}</text>`;
-      d.s.forEach((s, i) => {
+
+      const pathD = (pts) => pts.map((p, k) => (k ? 'L' : 'M') + X(p[0]).toFixed(1) + ' ' + Y(p[1]).toFixed(1)).join('');
+
+      // Pass 1: Reference / tank / EFD curves (soft halo ribbon + bold high-contrast stroke + hollow markers)
+      // Drawn first so coincident solver dots sit cleanly inside the hollow reference ring ("bull's-eye")
+      // while the wider bold stroke + halo remains unmistakably visible even under exact matches.
+      for (const { s, i } of refs) {
         const col = C[s[2] ?? i];
-        const dash = s[3];
+        const dash = s[3] || 0;
+        const da = DASH[dash];
+        const daAttr = da ? ` stroke-dasharray="${da}"` : '';
         if (s[1].length > 1) {
-          o += `<path d="${s[1].map((p, k) => (k ? 'L' : 'M') + X(p[0]).toFixed(1) + ' ' + Y(p[1]).toFixed(1)).join('')}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round"${dash ? ' stroke-dasharray="5 3"' : ''}/>`;
+          const pd = pathD(s[1]);
+          o += `<path d="${pd}" fill="none" stroke="${col}" stroke-width="8" stroke-opacity="0.15" stroke-linejoin="round" stroke-linecap="round"/>`;
+          o += `<path d="${pd}" fill="none" stroke="${col}" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round"${daAttr}/>`;
+        }
+        if (d.dot || s[1].length === 1) {
+          o += s[1].map((p) => refMarker(X(p[0]), Y(p[1]), col, dash, s[1].length === 1 ? 6.2 : 5.6)).join('');
+        }
+      }
+
+      // Pass 2: Solver curves (crisp colored strokes + compact filled dots)
+      for (const { s, i } of solvers) {
+        const col = C[s[2] ?? i];
+        const dash = s[3] || 0;
+        const da = DASH[dash];
+        const daAttr = da ? ` stroke-dasharray="${da}"` : '';
+        if (s[1].length > 1) {
+          o += `<path d="${pathD(s[1])}" fill="none" stroke="${col}" stroke-width="1.8" stroke-linejoin="round"${daAttr}/>`;
         }
         if (d.dot || s[1].length === 1) {
           o += s[1]
             .map(
               (p) =>
-                `<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="${s[1].length === 1 ? 5 : 3.8}" fill="${col}" stroke="var(--bg)" stroke-width="1.8"/>`
+                `<circle cx="${X(p[0]).toFixed(1)}" cy="${Y(p[1]).toFixed(1)}" r="${s[1].length === 1 ? 4.4 : 3.0}" fill="${col}" stroke="var(--bg)" stroke-width="1.2"/>`
             )
             .join('');
         }
-      });
+      }
+
       svg.innerHTML = o + '<line class="c" y1="10" y2="240" stroke="var(--mut)" visibility="hidden"/>';
     };
 
@@ -98,14 +160,14 @@
       c.setAttribute('visibility', 'visible');
       if (tip) {
         tip.hidden = false;
-        tip.innerHTML =
-          `${d.x}: ${x}` +
-          d.s
-            .map((s) => {
-              const p = near(s[1], x);
-              return `<br>${s[0]}: <b>${p[1]}</b>${Math.abs(p[0] - x) > 0.03 * (x1 - x0 || 1) ? ` (at ${p[0]})` : ''}`;
-            })
-            .join('');
+        const fmtRow = ({ s, i, ref }) => {
+          const p = near(s[1], x);
+          const col = C[s[2] ?? i];
+          const off = Math.abs(p[0] - x) > 0.03 * (x1 - x0 || 1) ? ` (at ${p[0]})` : '';
+          return `<div class="tip-row${ref ? ' is-ref' : ''}"><span class="tip-dot${ref ? ' is-ref' : ''}" style="background:${col};border-color:${col}"></span><span>${s[0]}: <b>${p[1]}</b>${off}</span></div>`;
+        };
+        const sep = refs.length && solvers.length ? '<div class="tip-sep"></div>' : '';
+        tip.innerHTML = `<div class="tip-hd">${d.x}: ${x}</div>${refs.map(fmtRow).join('')}${sep}${solvers.map(fmtRow).join('')}`;
         tip.style.left = Math.min(W - tip.offsetWidth - 4, Math.max(0, X(x) + 10)) + 'px';
       }
     });
