@@ -226,9 +226,9 @@ def load_vp1304_reference():
     order = np.argsort(s_norm)
     s_u, idx_u = np.unique(s_norm[order], return_index=True)
     tau_u = thick_raw[order][idx_u] / max(float(np.max(thick_raw)), 1e-9)
-    # Ensure exact zero at LE (s=0) and small finite CNC-machinable TE fraction at s=1
+    # Ensure exact zero at LE (s=0) and smooth non-flaring CNC trailing-edge taper
     tau_u[0] = 0.0
-    tau_u[-1] = max(float(tau_u[-1]), 0.03)
+    tau_u = np.maximum(tau_u, 0.03 * s_u)
     return ds, s_u, tau_u
 
 
@@ -289,7 +289,7 @@ def build_propeller_3d_surfaces(
     s_arr[0], s_arr[-1] = 0.0, 1.0
     tau_arr = np.interp(s_arr, s_tau, tau_env)
     tau_arr[0] = 0.0
-    tau_arr[-1] = max(float(tau_arr[-1]), 0.04)  # Realistic CNC trailing-edge thickness
+    tau_arr = np.maximum(tau_arr, 0.04 * s_arr)  # Smooth monotone CNC trailing-edge floor (no single-station flare)
 
     p_mm_arr = np.clip(natural_cubic_spline_eval(r_kn, pD_kn, r_fracs), 0.55, 2.50) * D_mm
     c_mm_arr = np.clip(natural_cubic_spline_eval(r_kn, chD_kn, r_fracs), 0.08, 0.55) * D_mm
@@ -316,9 +316,8 @@ def build_propeller_3d_surfaces(
         for i in range(nu_chord):
             s = float(s_arr[i])
             y_cam = f_m * 4.0 * s * (1.0 - s)
-            half_t = 0.5 * t_m * float(tau_arr[i])
-            if i == nu_chord - 1:
-                half_t = max(half_t, 0.25)  # Min 0.5 mm TE thickness for watertight non-degenerate STEP
+            # Smoothly blend min 0.25 mm half-TE thickness along aft chord (zero TE flare / spline overshoot)
+            half_t = max(0.5 * t_m * float(tau_arr[i]), 0.25 * (s * s))
             suc_b0[i, j] = wrap_cyl_point_mm(r_m, s, p_m, c_m, f_m, sk_m, rk_m, y_cam + half_t, 0.0)
             prs_b0[i, j] = wrap_cyl_point_mm(r_m, s, p_m, c_m, f_m, sk_m, rk_m, y_cam - half_t, 0.0)
 
@@ -725,44 +724,43 @@ def export_propeller_step(geom: dict, name: str, out_path: str) -> dict:
 # 4. Watertight Binary STL Exporter & Topology Verifier
 # ============================================================================
 
-def build_watertight_stl_tris(geom: dict, unit_scale: float = 1.0) -> np.ndarray:
+def build_watertight_stl_solids(geom: dict, unit_scale: float = 1.0) -> list[np.ndarray]:
     """
-    Build outward-oriented watertight triangle mesh `(N_tri, 3, 3)` for all Z blades + hub/spinner.
-    `unit_scale = 1.0` gives mm (for CAD STL); `1e-3` gives metres (for SDF brick baking).
+    Build per-solid outward-oriented watertight triangle meshes `[blade_0, ..., blade_{Z-1}, hub]`.
+    Keeping the 6 closed solids separate enables exact CSG-union SDF baking (`min` over solids)
+    without even-odd ray-parity sign flips in the blade-root / hub overlap zone.
     """
-    tris = []
+    solids: list[np.ndarray] = []
 
-    def add_quad_ccw(p00, p10, p11, p01):
-        tris.append((p00, p10, p11))
-        tris.append((p00, p11, p01))
+    def add_quad_ccw(dst, p00, p10, p11, p01):
+        dst.append((p00, p10, p11))
+        dst.append((p00, p11, p01))
 
-    # 1. Each blade as a watertight closed mesh matching the exact 5-face B-Rep topology
+    # 1. Each blade as its own watertight closed mesh matching the exact 5-face B-Rep topology
     for b in geom["blades"]:
+        tris = []
         suc = b["suction"] * unit_scale
         prs = b["pressure"] * unit_scale
         Nu, Nv, _ = suc.shape
-        # Suction face (u: LE->TE, v: root->tip -> outward)
         for i in range(Nu - 1):
             for j in range(Nv - 1):
-                add_quad_ccw(suc[i, j], suc[i + 1, j], suc[i + 1, j + 1], suc[i, j + 1])
-        # Pressure face (reversed u: TE->LE, v: root->tip -> outward)
+                add_quad_ccw(tris, suc[i, j], suc[i + 1, j], suc[i + 1, j + 1], suc[i, j + 1])
         prs_rev = prs[::-1, :, :]
         for i in range(Nu - 1):
             for j in range(Nv - 1):
-                add_quad_ccw(prs_rev[i, j], prs_rev[i + 1, j], prs_rev[i + 1, j + 1], prs_rev[i, j + 1])
-        # Trailing-edge strip (suc[-1] -> prs[-1], v: root->tip -> outward)
+                add_quad_ccw(tris, prs_rev[i, j], prs_rev[i + 1, j], prs_rev[i + 1, j + 1], prs_rev[i, j + 1])
         for j in range(Nv - 1):
-            add_quad_ccw(suc[-1, j], prs[-1, j], prs[-1, j + 1], suc[-1, j + 1])
-        # Tip cap (v = Nv-1, outward +r: suc[i]->suc[i+1]->prs[i+1]->prs[i])
-        tris.append((suc[0, -1], suc[1, -1], prs[1, -1]))  # LE fan triangle (suc[0] == prs[0])
+            add_quad_ccw(tris, suc[-1, j], prs[-1, j], prs[-1, j + 1], suc[-1, j + 1])
+        tris.append((suc[0, -1], suc[1, -1], prs[1, -1]))
         for i in range(1, Nu - 1):
-            add_quad_ccw(suc[i, -1], suc[i + 1, -1], prs[i + 1, -1], prs[i, -1])
-        # Root cap (v = 0, outward -r: reversed winding)
+            add_quad_ccw(tris, suc[i, -1], suc[i + 1, -1], prs[i + 1, -1], prs[i, -1])
         tris.append((suc[0, 0], prs[1, 0], suc[1, 0]))
         for i in range(1, Nu - 1):
-            add_quad_ccw(prs[i, 0], prs[i + 1, 0], suc[i + 1, 0], suc[i, 0])
+            add_quad_ccw(tris, prs[i, 0], prs[i + 1, 0], suc[i + 1, 0], suc[i, 0])
+        solids.append(np.asarray(tris, dtype=np.float64))
 
-    # 2. Hub + conical spinner closed watertight mesh (high azimuthal resolution)
+    # 2. Hub + conical spinner closed watertight mesh
+    hub_tris = []
     hub_x, hub_r = geom["hub_profile_xr"]
     hx = hub_x * unit_scale
     hr = hub_r * unit_scale
@@ -776,19 +774,22 @@ def build_watertight_stl_tris(geom: dict, unit_scale: float = 1.0) -> np.ndarray
     for i in range(n_ax - 1):
         for j in range(n_th):
             jn = (j + 1) % n_th
-            add_quad_ccw(ring[i, j], ring[i + 1, j], ring[i + 1, jn], ring[i, jn])
-    # Forward planar cap (normal -x)
+            add_quad_ccw(hub_tris, ring[i, j], ring[i + 1, j], ring[i + 1, jn], ring[i, jn])
     c_fwd = np.array([hx[0], 0.0, 0.0])
     for j in range(n_th):
         jn = (j + 1) % n_th
-        tris.append((c_fwd, ring[0, j], ring[0, jn]))
-    # Aft planar cap (normal +x)
+        hub_tris.append((c_fwd, ring[0, j], ring[0, jn]))
     c_aft = np.array([hx[-1], 0.0, 0.0])
     for j in range(n_th):
         jn = (j + 1) % n_th
-        tris.append((c_aft, ring[-1, jn], ring[-1, j]))
+        hub_tris.append((c_aft, ring[-1, jn], ring[-1, j]))
+    solids.append(np.asarray(hub_tris, dtype=np.float64))
+    return solids
 
-    return np.asarray(tris, dtype=np.float64)
+
+def build_watertight_stl_tris(geom: dict, unit_scale: float = 1.0) -> np.ndarray:
+    """Combined triangle array `(N_tri, 3, 3)` across all Z blades + hub/spinner."""
+    return np.concatenate(build_watertight_stl_solids(geom, unit_scale=unit_scale), axis=0)
 
 
 def write_binary_stl_and_audit(tris: np.ndarray, out_path: str, header_text: str) -> dict:
@@ -996,21 +997,35 @@ def run_independent_m7_vlm_crosscheck(pff_ds: dict, vp_ds: dict, j_list: list[fl
 # 7. Asymmetric 3D Mesh SDFBrick Bake + Metal GPU Raymarched Spinning Video
 # ============================================================================
 
-def bake_propeller_sdf_brick(tris_m: np.ndarray, out_base: str, h_fine: float = 0.0012, z_body_offset: float = 0.20) -> dict:
+def bake_propeller_sdf_brick(solids_m: list[np.ndarray], out_base: str, h_fine: float = 0.0012, z_body_offset: float = 0.20) -> dict:
     """
     Vectorized direct-mesh asymmetric (`sym_axis = -1`) two-level `SDFBrick` baker.
-    Evaluates exact point-triangle distances (`_clustered_min_dist2`) + exact ray parity
-    ONLY on the coarse grid, block centers, and active sparse surface blocks!
-    `z_body_offset = +0.20 m` places the propeller cleanly above `sdf_raymarch.lay`'s
-    `z_body = 0` hull boot-top stripe for uniform studio-lit CAD shading.
+    Evaluates each closed solid (`hub` + 5 `blades`) separately and takes the exact CSG union
+    `phi = min_k phi_k(P)` so embedded blade roots inside the hub never suffer even-odd
+    ray-parity sign flips. Uses symmetric 3-axis linear boundary extrapolation on outer faces.
     """
     from hull_sdf_baker import _clustered_min_dist2, _ray_parity_axis
     from sdf_brick_py import pad_3d_quadratic_linear
 
-    T = np.asarray(tris_m, dtype=np.float64).copy()
-    T[:, :, 2] += z_body_offset
-    lo = T.reshape(-1, 3).min(axis=0)
-    hi = T.reshape(-1, 3).max(axis=0)
+    solids_prep = []
+    lo = np.array([np.inf, np.inf, np.inf], dtype=np.float64)
+    hi = np.array([-np.inf, -np.inf, -np.inf], dtype=np.float64)
+    n_tris_tot = 0
+    for s_raw in solids_m:
+        Ts = np.asarray(s_raw, dtype=np.float64).copy()
+        Ts[:, :, 2] += z_body_offset
+        s_lo = Ts.reshape(-1, 3).min(axis=0)
+        s_hi = Ts.reshape(-1, 3).max(axis=0)
+        lo = np.minimum(lo, s_lo)
+        hi = np.maximum(hi, s_hi)
+        n_tris_tot += len(Ts)
+        solids_prep.append({
+            "T": Ts, "lo": s_lo, "hi": s_hi,
+            "tmin": Ts.min(axis=1), "tmax": Ts.max(axis=1),
+            "verts": np.unique(Ts.reshape(-1, 3), axis=0),
+            "cell": max(float(s_hi[0] - s_lo[0]), float(s_hi[1] - s_lo[1]), float(s_hi[2] - s_lo[2])) / 24.0,
+        })
+
     pad = 0.016
     bx0, by0, bz0 = lo - pad
     bx1, by1, bz1 = hi + pad
@@ -1027,30 +1042,29 @@ def bake_propeller_sdf_brick(tris_m: np.ndarray, out_base: str, h_fine: float = 
     bdy = (ny + B - 1) // B
     bdz = (nz + B - 1) // B
     band = 4.5 * h_fine
-    print(f"  Baking asymmetric 3D propeller SDFBrick: fine={nx}x{ny}x{nz} (h={h_fine*1e3:.2f} mm), coarse={cnx}x{cny}x{cnz}, tris={len(T)}")
-
-    tri_min = T.min(axis=1)
-    tri_max = T.max(axis=1)
-    verts = np.unique(T.reshape(-1, 3), axis=0)
-    cell = max(float(hi[0] - lo[0]), float(hi[1] - lo[1]), float(hi[2] - lo[2])) / 32.0
+    print(f"  Baking asymmetric 3D propeller SDFBrick (CSG union of {len(solids_prep)} solids): fine={nx}x{ny}x{nz} (h={h_fine*1e3:.2f} mm), coarse={cnx}x{cny}x{cnz}, tris={n_tris_tot}")
 
     def eval_sdf_batch(P: np.ndarray) -> np.ndarray:
         P = np.asarray(P, dtype=np.float64).reshape(-1, 3)
         if P.shape[0] == 0:
             return np.zeros(0, dtype=np.float64)
-        d2 = _clustered_min_dist2(P, T, tri_min, tri_max, verts, cell)
-        dist = np.sqrt(np.maximum(d2, 0.0))
-        in_bb = (
-            (P[:, 0] >= lo[0]) & (P[:, 0] <= hi[0])
-            & (P[:, 1] >= lo[1]) & (P[:, 1] <= hi[1])
-            & (P[:, 2] >= lo[2]) & (P[:, 2] <= hi[2])
-        )
-        inside = np.zeros(P.shape[0], dtype=bool)
-        idx = np.nonzero(in_bb)[0]
-        if idx.size > 0:
-            # Exact odd-even parity along x on verified watertight STL mesh
-            inside[idx] = _ray_parity_axis(P[idx], T, axis=0)
-        return np.where(inside, -dist, dist)
+        phi_union = np.full(P.shape[0], np.inf, dtype=np.float64)
+        for sp in solids_prep:
+            d2 = _clustered_min_dist2(P, sp["T"], sp["tmin"], sp["tmax"], sp["verts"], sp["cell"])
+            dist = np.sqrt(np.maximum(d2, 0.0))
+            s_lo, s_hi = sp["lo"], sp["hi"]
+            in_bb = (
+                (P[:, 0] >= s_lo[0]) & (P[:, 0] <= s_hi[0])
+                & (P[:, 1] >= s_lo[1]) & (P[:, 1] <= s_hi[1])
+                & (P[:, 2] >= s_lo[2]) & (P[:, 2] <= s_hi[2])
+            )
+            inside = np.zeros(P.shape[0], dtype=bool)
+            idx = np.nonzero(in_bb)[0]
+            if idx.size > 0:
+                inside[idx] = _ray_parity_axis(P[idx], sp["T"], axis=0)
+            phi_s = np.where(inside, -dist, dist)
+            phi_union = np.minimum(phi_union, phi_s)
+        return phi_union
 
     t0 = time.perf_counter()
     # 1. Coarse grid (vectorized)
@@ -1104,25 +1118,14 @@ def bake_propeller_sdf_brick(tris_m: np.ndarray, out_base: str, h_fine: float = 
     f_vals = np.zeros((nx, ny, nz), dtype=np.float64)
     f_vals[ni, nj, nk] = vals_fine
 
-    # Fill padded (E x E x E) active pool tiles with linear extrapolation on outer brick faces
+    # Fill padded (E x E x E) active pool tiles via exact 3-axis symmetric linear boundary extrapolation
+    f_padded = pad_3d_quadratic_linear(f_vals, sym_axis=-1)
     pool = np.zeros((len(active_blocks), E, E, E), dtype=np.float64)
     for s, (bx, by, bz) in enumerate(active_blocks):
-        for lx in range(E):
-            ix = bx * B + lx - 1
-            for ly in range(E):
-                iy = by * B + ly - 1
-                for lz in range(E):
-                    iz = bz * B + lz - 1
-                    # Clamp / linear extrapolate on domain boundaries
-                    cx_i = max(0, min(nx - 1, ix))
-                    cy_i = max(0, min(ny - 1, iy))
-                    cz_i = max(0, min(nz - 1, iz))
-                    v = f_vals[cx_i, cy_i, cz_i]
-                    if ix < 0:
-                        v = 2.0 * f_vals[0, cy_i, cz_i] - f_vals[1, cy_i, cz_i]
-                    elif ix >= nx:
-                        v = 2.0 * f_vals[nx - 1, cy_i, cz_i] - f_vals[nx - 2, cy_i, cz_i]
-                    pool[s, lx, ly, lz] = v
+        x_end = min(E, nx + 2 - bx * B)
+        y_end = min(E, ny + 2 - by * B)
+        z_end = min(E, nz + 2 - bz * B)
+        pool[s, :x_end, :y_end, :z_end] = f_padded[bx * B : bx * B + x_end, by * B : by * B + y_end, bz * B : bz * B + z_end]
 
     os.makedirs(os.path.dirname(out_base), exist_ok=True)
     meta = {
@@ -1243,7 +1246,8 @@ def main():
         )
 
         stl_path = os.path.join(cad_dir, f"{tag}.stl")
-        tris_mm = build_watertight_stl_tris(geom, unit_scale=1.0)
+        solids_mm = build_watertight_stl_solids(geom, unit_scale=1.0)
+        tris_mm = np.concatenate(solids_mm, axis=0)
         stl_audit = write_binary_stl_and_audit(tris_mm, stl_path, f"Laminate @grad {tag} (mm)")
         print(
             f"  STL : {os.path.relpath(stl_path, ROOT)} ({stl_audit['file_bytes']/1024:.1f} KB, "
@@ -1261,7 +1265,7 @@ def main():
         summary["exports"][tag] = {"step": step_audit, "stl": stl_audit, "pff_bytes": os.path.getsize(pff_path)}
         if tag == "prop_grad_opt_b":
             pff_opt_b_ds = pff_ds
-            stl_tris_b_m = tris_mm * 1e-3
+            stl_solids_b_m = [s * 1e-3 for s in solids_mm]
 
     if not args.no_m7:
         print("\n=== Independent Cross-Check: Exported `prop_grad_opt_b.pff` in Unmodified Unsteady M7 VLM ===")
@@ -1271,7 +1275,7 @@ def main():
     if not args.no_video:
         print("\n=== Direct-Mesh Asymmetric SDFBrick Bake & Metal GPU Spinning Propeller Render ===")
         brick_base = os.path.join(ROOT, "validation", "bricks", "prop_grad_opt_b")
-        brick_info = bake_propeller_sdf_brick(stl_tris_b_m, brick_base, h_fine=0.0012, z_body_offset=0.20)
+        brick_info = bake_propeller_sdf_brick(stl_solids_b_m, brick_base, h_fine=0.0012, z_body_offset=0.20)
         out_mp4 = os.path.join(ROOT, "docs", "video_propeller_grad_opt_b.mp4")
         preview_png = os.path.join(ROOT, "docs", "propeller_grad_opt_b_cad.png")
         render_spinning_propeller_video(brick_base, out_mp4, preview_png, z_body_offset=0.20)

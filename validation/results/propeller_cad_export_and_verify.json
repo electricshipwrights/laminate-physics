@@ -2,7 +2,7 @@
   "exports": {
     "prop_grad_opt_b": {
       "step": {
-        "file_bytes": 390826,
+        "file_bytes": 390989,
         "n_entities": 5241,
         "n_solids": 6,
         "solids": [
@@ -49,7 +49,7 @@
             "chi": 2
           }
         ],
-        "max_bspline_seam_dev_mm": 7.125383348285503e-14
+        "max_bspline_seam_dev_mm": 6.031771294470064e-14
       },
       "stl": {
         "file_bytes": 354584,
@@ -57,13 +57,13 @@
         "open_edges": 0,
         "non_manifold_edges": 0,
         "flipped_edges": 0,
-        "volume_cm3": 591.562
+        "volume_cm3": 591.62
       },
       "pff_bytes": 27477
     },
     "prop_grad_opt_a": {
       "step": {
-        "file_bytes": 390924,
+        "file_bytes": 390964,
         "n_entities": 5241,
         "n_solids": 6,
         "solids": [
@@ -110,7 +110,7 @@
             "chi": 2
           }
         ],
-        "max_bspline_seam_dev_mm": 9.102095605879655e-14
+        "max_bspline_seam_dev_mm": 5.728750807065808e-14
       },
       "stl": {
         "file_bytes": 354584,
@@ -118,7 +118,7 @@
         "open_edges": 0,
         "non_manifold_edges": 0,
         "flipped_edges": 0,
-        "volume_cm3": 603.237
+        "volume_cm3": 603.296
       },
       "pff_bytes": 27477
     }
@@ -187,11 +187,11 @@
       58,
       59
     ],
-    "active_blocks": 2449,
+    "active_blocks": 2424,
     "total_blocks": 13456,
     "h_fine_mm": 1.2,
-    "pool_floats": 2449000,
-    "bake_s": 8.43
+    "pool_floats": 2424000,
+    "bake_s": 35.99
   },
-  "video_mp4_bytes": 447337
+  "video_mp4_bytes": 444928
 }
