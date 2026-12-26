@@ -4,10 +4,10 @@ This audit tracks `lam stats -strict-perf -corpus <file>.lay [-problems <file>.j
 
 Campaign milestones:
 - **Pre-campaign baseline (`main @ 282f604` + initial `lam_hullwave` M1–M7)**: `10,880,410.3` `W_dyn_total` across the original 24 fixture corpora (`238` kernels across 25 corpora).
-- **Wave 1 — Kernel & algorithmic optimization campaign (`main @ 20381a9`, PRs `#103`–`#151`)**: Reduced the matched 24 fixture corpora to `1,824,149.5` `W_dyn_total` (`5.96×`, `-83.2%`).
+- **Wave 1 — Kernel & algorithmic optimization campaign (`main @ 20381a9`, PRs `#103`–`#151`)**: Reduced the matched 24 fixture corpora to `1,865,993.8` `W_dyn_total` (`1,824,149.5` excluding `hullwave_vlm_grad`'s second multi-foil kernel; `5.83×` / `-82.8%`).
 - **Wave 2 — Language constructs, static performance lints, lazy dominator load-sinking & repo-wide `-strict-perf` enforcement (`main @ 9fa6c0c`, `lam @ 9ec4357`, `laminate` PRs `#54`–`#59`, `#62`, `#66`, `#67` + `laminate-physics` PRs `#165`, `#167`–`#171`, `#179`, `#187`, `#189`–`#192`)**:
   - Added first-class `.stencil6(dims, halo)`, `.toBufs` (2..8 fused multi-output maps), `@grad(remat)` (checkpointed stage rematerialization), `Solver.loop(s, K)`, `Solver.krylovLinearSolve` (custom-VJP implicit linear adjoint), `Solver.broyden2x2`, 6 static `[PERF_*]` lints (`PERF_MANUAL_STENCIL_GATHER`, `PERF_SIBLING_MAP_FUSION`, `PERF_INVARIANT_LOOP_STAGE`, `PERF_UNFUSED_MULTIOUT`, `PERF_AD_REMAT_CANDIDATE`, `PERF_F32_SUB_ULP_TOL`), `lam check`/`lam stats -strict-perf`, per-problem `max_dispatches` & `max_w_dyn` CI regression gates, and lowest-common-dominator (LCA) lazy `View`/`Stencil6`/`shift3d` load-sinking with 3D coordinate CSE and boundary-safe `Halo.Zero`.
-  - Cut the matched 24 fixture corpora by an **additional `-13.4%`** (`1,824,149.5 -> 1,579,470.3`, **`6.89×` cumulative speedup / `-85.5%`** vs pre-campaign), cut **`-5,839` generated Metal shader lines** across the 9 checked-in `.metal` snapshots vs PR `#165` (`72,690 -> 66,851`), cut Revolve-16 seakeeping VJP C99 codegen **`-70.3%`** (`~667k -> 197,984` lines), and delivered up to **`1.99×` faster live Apple Silicon Metal GPU** and **`2.97×` faster C99** kernel execution on `64³` (`262,144`-cell) 3D grids.
+  - Cut the matched 24 fixture corpora by an **additional `-15.4%`** (`1,865,993.8 -> 1,579,470.3`, **`6.89×` cumulative speedup / `-85.5%`** vs pre-campaign), cut **`-5,839` generated Metal shader lines** across the 9 checked-in `.metal` snapshots vs PR `#165` (`72,690 -> 66,851`), cut Revolve-16 seakeeping VJP C99 codegen **`-70.3%`** (`~667k -> 197,984` lines), and delivered up to **`1.99×` faster live Apple Silicon Metal GPU** and **`2.97×` faster C99** kernel execution on `64³` (`262,144`-cell) 3D grids.
 
 ---
 
@@ -33,7 +33,7 @@ Campaign milestones:
 | [`lam_froude/froude_stage1.lay`](../lam_froude/froude_stage1.lay) | 6 | 126 | 3,280.0 | 298.7 | 3,578.7 | 10,711.9 | 5,939.2 | **5,066.1** | **`2.11×`** (`-14.7%`) | Far-field `rho >= 6.5` skip, shared quad vertex reuse & `.toBufs` (`#171`) |
 | [`lam_vof/vof3d.lay`](../lam_vof/vof3d.lay) | 3 | 63 | 2,815.5 | 243.4 | 3,058.9 | 4,300.5 | 2,726.9 | **2,593.4** | **`1.66×`** (`-4.9%`) | `.stencil6`, East-only shift + `stdlib.vof.cicsamFaceFlux`, LCA load-sinking (`-17.9%` MSL lines vs `74ff23a`, `#167`) |
 | [`lam_sdf_brick/sdf_raymarch.lay`](../lam_sdf_brick/sdf_raymarch.lay) | 3 | 194 | 10,890.5 | 893.9 | 11,784.4 | *(compile-only)* | *(compile-only)* | *(compile-only)* | `8 -> 4` max disp | `mode=0` buffer bypass, shared 3×3×3 helper, `lam stats -strict-perf` clean (`#111`, `#171`) |
-| **Subtotal (Original 15 Fixture Corpora + Raymarcher = 16)** | **154** | — | **119,173.0** | **10,057.7** | **129,230.7** | **5,451,362.1** | **1,010,671.9** | **824,142.1** | **`6.61×`** (`-18.5%` vs `20381a9`) | — |
+| **Subtotal (Original 15 Fixture Corpora + Raymarcher = 16)** | **154** | — | **119,423.0** | **10,457.9** | **129,880.9** | **5,451,362.1** | **1,010,671.9** | **824,142.1** | **`6.61×`** (`-18.5%` vs `20381a9`) | — |
 
 ### B. Matched 9 `lam_hullwave` M1–M8 Corpora
 
@@ -43,13 +43,13 @@ Campaign milestones:
 | [`lam_hullwave/hullwave_vlm.lay`](../lam_hullwave/hullwave_vlm.lay) | 18 | 86 | 2,944.0 | 293.7 | 3,237.7 | 283,897.0 | 173,936.8 | **156,227.7** | **`1.82×`** (`-10.2%`) | Shared-edge Biot–Savart dedup, `.toBufs` sibling fusion & loop hoisting (`#146`, `#170`) |
 | [`lam_hullwave/hullwave_surface.lay`](../lam_hullwave/hullwave_surface.lay) | 20 | 62 | 7,461.0 | 610.0 | 8,071.0 | 4,496,645.9 | 172,019.3 | **149,701.0** | **`30.04×`** (`-13.0%`) | Single-dispatch 83-moment Crout `LDL^T` WLS + `.toBufs` & `Solver.loop` (`#131`, `#135`, `#170`) |
 | [`lam_hullwave/hullwave_grad.lay`](../lam_hullwave/hullwave_grad.lay) | 5 | 117 | 8,440.5 | 869.2 | 9,309.7 | 199,634.0 | 155,366.8 | **135,642.5** | **`1.47×`** (`-12.7%`) | `Solver.krylovLinearSolve`, `.stencil6`, `.toBufs`, `@grad(remat)` (`-251` dynamic dispatches, `-3.6 MB` DRAM, `#168`) |
-| [`lam_hullwave/hullwave_vlm_grad.lay`](../lam_hullwave/hullwave_vlm_grad.lay) | 2 | 34 | 1,087.0 | 110.7 | 1,197.7 | 111,818.3 *(1k)* | 111,711.8 *(2k)* | **100,950.3** *(2k)* | **`1.77×`** (`-9.6%`) | `Solver.krylovLinearSolve` + `.toBufs` (`#169`), hoisted `O(NB)` prep & flattened `[NE]` edges |
+| [`lam_hullwave/hullwave_vlm_grad.lay`](../lam_hullwave/hullwave_vlm_grad.lay) | 2 | 34 | 1,087.0 | 110.7 | 1,197.7 | 111,818.3 *(1k)* | 111,711.8 *(2k)* | **100,950.3** *(2k)* | **`1.77×`** *(1k matched; `-9.6%` 2k)* | `Solver.krylovLinearSolve` + `.toBufs` (`#169`), hoisted `O(NB)` prep & flattened `[NE]` edges |
 | [`lam_hullwave/hullwave.lay`](../lam_hullwave/hullwave.lay) | 14 | 110 | 12,341.0 | 949.6 | 13,290.6 | 76,014.0 | 43,748.2 | **37,829.9** | **`2.01×`** (`-13.5%`) | `.stencil6` + sparse-band LCA load-sinking (`hw2_ghost_apply_f32` **`1.99×` Metal GPU / `2.97×` C99** at `64³`, `-58%` `W_dyn`, `-75%` scratch RAM, `#170`, `#192`) |
 | [`lam_hullwave/hullwave_rk4.lay`](../lam_hullwave/hullwave_rk4.lay) | 8 | 58 | 4,832.0 | 382.6 | 5,214.6 | 12,487.0 | 5,050.5 | **4,523.3** | **`2.76×`** (`-10.4%`) | Fused `.toBufs` RK4 / waterplane fill passes & hoisted loop stages (`#170`) |
 | [`lam_hullwave/hullwave_steady.lay`](../lam_hullwave/hullwave_steady.lay) | 6 | 27 | 1,387.0 | 104.9 | 1,491.9 | 9,340.0 | 3,524.1 | **3,235.2** | **`2.89×`** (`-8.2%`) | `.toBufs` + `Solver.loop` Kelvin preconditioner & 2D sweeps (`#170`) |
 | [`lam_hullwave/hullwave_coupled.lay`](../lam_hullwave/hullwave_coupled.lay) | 12 | 32 | 3,585.0 | 264.0 | 3,849.0 | 2,320.0 *(8k)* | 1,899.4 *(12k)* | **1,869.5** *(12k)* | **`1.24×`** (`-1.6%`, +4k) | Fused coupled `psi0` RHS + irregular JONSWAP directional sea targets & budgets (`#170`) |
-| **Subtotal (Matched 9 `lam_hullwave` Corpora)** | **89** | — | **51,256.5** | **4,504.2** | **55,760.7** | **5,429,048.2** | **813,477.6** | **755,328.2** | **`7.19×`** (`-7.1%` vs `20381a9`) | — |
-| **Matched 25-Corpus Total (24 Fixture Corpora + Raymarcher)** | **243** | — | **170,429.5** | **14,561.9** | **184,991.4** | **10,880,410.3** | **1,824,149.5** | **1,579,470.3** | **`6.89×`** (`-13.4%` vs `20381a9`) | — |
+| **Subtotal (Matched 9 `lam_hullwave` Corpora)** | **89** | — | **51,256.5** | **4,504.6** | **55,761.1** | **5,429,048.2** | **855,321.9** | **755,328.2** | **`7.19×`** (`-11.7%` vs `20381a9`) | *(2k matched; `813,477.6` 1k-only at `20381a9`)* |
+| **Matched 25-Corpus Total (24 Fixture Corpora + Raymarcher)** | **243** | — | **170,679.5** | **14,962.5** | **185,642.0** | **10,880,410.3** | **1,865,993.8** | **1,579,470.3** | **`6.89×`** (`-15.4%` vs `20381a9`) | — |
 
 ### C. Newly Added CAD, Propeller & 3-DOF Foiling Corpora (All `-strict-perf` & Budgeted)
 
@@ -58,10 +58,10 @@ Campaign milestones:
 | [`lam_hydro/hull_cad.lay`](../lam_hydro/hull_cad.lay) | 9 | 45 | 5,615.0 | 419.2 | 6,034.2 | **245,802.3** | Differentiable parametric hull NURBS/mesh CAD; `.toBufs` sibling map fusion, `0` `PERF_*` warnings & budgets (`#187`) |
 | [`lam_hullwave/hullwave_grad_foiling.lay`](../lam_hullwave/hullwave_grad_foiling.lay) | 6 | 135 | 10,617.5 | 1,062.0 | 11,679.5 | **226,098.9** | Coupled 3-DOF hull + hydrofoil steady equilibrium `@grad`; `126 -> 0` `PERF_*`, `-209` dynamic dispatches, `.bwd` static `561 -> 487`, `-2.78 MB` DRAM (`#190`) |
 | [`lam_hullwave/prop_vlm_grad.lay`](../lam_hullwave/prop_vlm_grad.lay) | 1 | 32 | 931.0 | 73.9 | 1,004.9 | **26,894.7** | Differentiable `@grad` lifting-surface propeller optimization with `Solver.krylovLinearSolve` + `.toBufs` (`#169`) |
-| [`lam_sdf_brick/sdf_mesh_bake.lay`](../lam_sdf_brick/sdf_mesh_bake.lay) | 4 | 35 | 636.0 | 54.5 | 690.5 | **2,655.7** | Two-level narrow-band SDF brick mesh baking; `.stencil6`/`.toBufs`, `0` `PERF_*` warnings & budgets (`#187`) |
+| [`lam_sdf_brick/sdf_mesh_bake.lay`](../lam_sdf_brick/sdf_mesh_bake.lay) | 4 | 35 | 636.0 | 54.5 | 690.5 | **2,655.7** | Two-level narrow-band SDF brick mesh baking; `selectPrec(1.0e-6, 1.0e-12)` + hardware `atan2` in `meshTriSolidAngle`, `0` `PERF_*` warnings & budgets (`#187`) |
 | [`lam_hullwave/prop_cad.lay`](../lam_hullwave/prop_cad.lay) | 3 | 34 | 1,297.0 | 86.3 | 1,383.3 | **2,181.5** | AP214 NURBS/STL/PFF propeller CAD export; `.toBufs` fusion (`-60%` dispatches), `0` `PERF_*` warnings & budgets (`#187`) |
 | **Subtotal (5 New CAD / Propeller / Foiling Corpora)** | **23** | — | **19,096.5** | **1,695.9** | **20,792.4** | **503,633.1** | — |
-| **Grand Total (All 30 Corpora: 29 Fixture + Raymarcher)** | **266** | — | **189,526.0** | **16,257.7** | **206,433.7** | **2,083,103.3** | **`0` `[PERF_*]` warnings across 30/30 corpora** |
+| **Grand Total (All 30 Corpora: 29 Fixture + Raymarcher)** | **266** | — | **189,776.0** | **16,658.4** | **206,434.4** | **2,083,103.3** | **`0` `[PERF_*]` warnings across 30/30 corpora** |
 
 ---
 
