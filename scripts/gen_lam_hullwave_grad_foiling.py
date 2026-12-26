@@ -348,6 +348,8 @@ def main() -> int:
         {
             "id": "hw_grad_laplace_foiling_drag_f64",
             "tol": 1.0e-9,
+            "max_dispatches": 290,
+            "max_w_dyn": 27300.0,
             "grad_active": [
                 False, True, True,
                 False, False, True, True, True, True, True, True,
@@ -360,11 +362,15 @@ def main() -> int:
         {
             "id": "hw_foiling_steady_2dof_diag_f64",
             "tol": 1.0e-8,
+            "max_dispatches": 324,
+            "max_w_dyn": 20900.0,
             "tests": [{"in": diag_in, "out": j_diag_out}],
         },
         {
             "id": "hw_grad_steady_2dof_foiling_drag_f64",
             "tol": 1.0e-8,
+            "max_dispatches": 3870,
+            "max_w_dyn": 264000.0,
             "grad_active": [
                 False, False, False, False, False, False,
                 False, False, True, True, True, True, True, True,

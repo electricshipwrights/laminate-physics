@@ -254,7 +254,7 @@ def hwgSolvePhiFoilShift3DWarm[N](
   pcgTol:   F64,
   pcgMaxIt: I32,
 ): Buf[F64, N] = {
-  val (ap, actBuf) = hwgBuildApplyData(cd, dims)
+  val (ap, actBuf, l0, rbMask0) = hwgBuildApplyAndMgL0(cd, dims)
   val pXp = phiSr3D.view.shift3d(dims, (1, 0, 0), Halo.Zero)
   val pXm = phiSr3D.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
   val pYp = phiSr3D.view.shift3d(dims, (0, 1, 0), Halo.Zero)
@@ -276,9 +276,6 @@ def hwgSolvePhiFoilShift3DWarm[N](
     }.toBuf
 
   val x0Masked = x0.view.zip(actBuf.view).map { (xv, av) => xv * av }.toBuf
-  val l0 = hwgMgBuildLevel0(cd, dims)
-  val (_, (_, diagInfo0)) = l0
-  val rbMask0 = hwgMgBuildRbMask0(diagInfo0, dims)
   val nc0 = dims._1 * dims._2 * dims._3
   val l1 = if (nc0 > 512) hwgMgCoarsen(l0) else l0
   val (d1, _) = l1
@@ -304,41 +301,31 @@ def hwgRegVelFieldShift3D[N](
   h:       F64,
   dims:    (I32, I32, I32),
 ): Buf[Vec3[F64], N] = {
-  val phiFull = grid.view.zip(phiR.view).zip(phiSr3D.view).map { (gp, pS) =>
-    val (g, p) = gp
-    g.bMask.x * pS + (1.0 - g.bMask.x) * p
-  }.toBuf
-
-  val ozpRaw = grid.view.zip(cd.view).zip(eta3D.view).map { (gc, ec) =>
-    val (g, c) = gc
+  // Fuse `phiFull` (interior `phiR` + Dirichlet top `phiSr3D`) and `ozpRaw` into 1 dispatch via `.toBufs`.
+  val (phiFull, ozpRaw) = View.map(grid, phiR, phiSr3D, cd, eta3D) { (g, p, pS, c, ec) =>
+    val pf = g.bMask.x * pS + (1.0 - g.bMask.x) * p
     val dCol0 = (ec + h).max(1.0e-6)
     val fzFullP = (g.wCell.x * g.wCell.y / (dCol0 * g.dPlus.z.max(1.0e-12))).max(1.0e-12)
-    (c.cz.im + c.dex) / fzFullP
-  }.toBuf
-  val ozmTop = ozpRaw.view.shift3d(dims, (0, 0, -1), Halo.Zero)
+    val ozp = (c.cz.im + c.dex) / fzFullP
+    (pf, ozp)
+  }.toBufs
+  val ozmTop = ozpRaw.shift3d(dims, (0, 0, -1), Halo.Zero)
 
-  val pXm = phiFull.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val pXp = phiFull.view.shift3d(dims, (1, 0, 0), Halo.Zero)
-  val pYm = phiFull.view.shift3d(dims, (0, -1, 0), Halo.Zero)
-  val pYp = phiFull.view.shift3d(dims, (0, 1, 0), Halo.Zero)
-  val pZm = phiFull.view.shift3d(dims, (0, 0, -1), Halo.Zero)
-  val pZp = phiFull.view.shift3d(dims, (0, 0, 1), Halo.Zero)
+  val pSt = phiFull.stencil6(dims, Halo.Zero)
+  val eXm = eta3D.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val eXp = eta3D.shift3d(dims, (1, 0, 0), Halo.Zero)
+  val eYm = eta3D.shift3d(dims, (0, -1, 0), Halo.Zero)
+  val eYp = eta3D.shift3d(dims, (0, 1, 0), Halo.Zero)
 
-  val eXm = eta3D.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val eXp = eta3D.view.shift3d(dims, (1, 0, 0), Halo.Zero)
-  val eYm = eta3D.view.shift3d(dims, (0, -1, 0), Halo.Zero)
-  val eYp = eta3D.view.shift3d(dims, (0, 1, 0), Halo.Zero)
-
-  grid.view.zip(cd.view)
-    .zip(phiFull.view.zip(eta3D.view))
-    .zip(pXm.zip(pXp).zip(pYm.zip(pYp)).zip(pZm.zip(pZp)))
-    .zip(ozpRaw.view.zip(ozmTop))
-    .zip(eXm.zip(eXp).zip(eYm.zip(eYp)))
-    .map { (leftAll, eNbr) =>
-      val (left, ozPair) = leftAll
-      val (((g, c), (pc, ec)), (((pxm0, pxp0), (pym0, pyp0)), (pzm0, pzp0))) = left
-      val (ozp, ozmTopV) = ozPair
-      val ((exm0, exp0), (eym0, eyp0)) = eNbr
+  View.map(grid, cd, pSt, eta3D, ozpRaw, ozmTop, eXm, eXp, eYm, eYp) {
+    (g, c, ps, ec, ozp, ozmTopV, exm0, exp0, eym0, eyp0) =>
+      val pc = ps.c
+      val pxm0 = ps.xm
+      val pxp0 = ps.xp
+      val pym0 = ps.ym
+      val pyp0 = ps.yp
+      val pzm0 = ps.zm
+      val pzp0 = ps.zp
 
       val dCol = (ec + h).max(1.0e-6)
       val invDCol = 1.0 / dCol
@@ -400,9 +387,7 @@ def hwgForcesVecFoilFromGrad[N](
   uFrame:   F64,
   xG:       Vec3[F64],
 ): Vec3[F64] = {
-  val (dBuf, fzBuf, myBuf) = grid.view.zip(cd.view).zip(gradPhiR.view.zip(uVHull.view)).map { (gc, gu) =>
-    val (g, c) = gc
-    val (gr, uv) = gu
+  View.map(grid, cd, gradPhiR, uVHull) { (g, c, gr, uv) =>
     val gx0 = gr.x + uv.x
     val gy0 = gr.y + uv.y
     val gz0 = gr.z + uv.z
@@ -420,15 +405,14 @@ def hwgForcesVecFoilFromGrad[N](
     val rz = c.hullXB.z - xG.z
     val my = rz * fx - rx * fz
     val wActive = (c.act + g.bMask.x).min(1.0)
-    (wActive * (-fx), wActive * fz, wActive * my)
-  }.unzipToBuf
-  Vec3(dBuf.view.sum, fzBuf.view.sum, myBuf.view.sum)
+    Vec3(wActive * (-fx), wActive * fz, wActive * my)
+  }.sum
 }
 
 // Smooth C^infinity rational Cauchy-4 kernel interpolation of 3D regular velocity `gradPhiR`
 // at arbitrary foil points `pts` (zero cell-boundary kinks, zero `exp` underflow, fluid-volume weighted).
 def hwgInterpRegVelSmooth[N, M](
-  pts:      Buf[Vec3[F64], M],
+  pts:      View[Vec3[F64], M],
   grid:     Buf[HwgGridCell[F64], N],
   cd:       Buf[HwgCutCell[F64], N],
   eta3D:    Buf[F64, N],
@@ -436,8 +420,7 @@ def hwgInterpRegVelSmooth[N, M](
   h:        F64,
 ): Buf[Vec3[F64], M] = {
   val zeroPair = (0.0, Vec3(0.0, 0.0, 0.0))
-  val cellMeta = grid.view.zip(cd.view).zip(eta3D.view).map { (gc, ec) =>
-    val (g, c) = gc
+  val cellMeta = View.map(grid, cd, eta3D) { (g, c, ec) =>
     val dCol = (ec + h).max(1.0e-6)
     val zC = (g.pos.z + 1.0) * dCol - h
     val invSx = 1.0 / (1.15 * g.wCell.x).max(1.0e-6)
@@ -445,9 +428,9 @@ def hwgInterpRegVelSmooth[N, M](
     val invSz = 1.0 / (1.15 * g.wCell.z * dCol).max(1.0e-6)
     val wAct = (c.act + g.bMask.x).min(1.0) * g.wCell.x * g.wCell.y * g.wCell.z * dCol
     (Vec3(g.pos.x, g.pos.y, zC), Vec3(invSx, invSy, invSz), wAct)
-  }.toBuf
+  }
 
-  val acc = pts.reduce2d(cellMeta.view.zip(gradPhiR.view).toBuf, zeroPair) { (q, cg) =>
+  val acc = pts.reduce2d(View.zip(cellMeta, gradPhiR), zeroPair) { (q, cg) =>
     val ((pC, invS, wAct), gr) = cg
     if (wAct <= 0.0) {
       zeroPair
@@ -485,31 +468,28 @@ def hwgSteadyResidualFoilShift3D[N, NF](
   val ug = uFrame * invG
   val (wSig0, wSig1, wSig2, wSig3, wSig4) = wSig
 
-  val dPhiRTop = (0 until NF).map { ij =>
+  val dPhiRTop = View.map(0 until NF, uFilled, vlmFs) { (ij, uf, vf) =>
     val col = ij * nz
-    val phiSrTop = uFilled(ij).im * uFrame - vlmFs(ij).re
+    val phiSrTop = uf.im * uFrame - vf.re
     wSig0 * phiSrTop +
       wSig1 * phiR(col + nz - 2) +
       wSig2 * phiR(col + nz - 3) +
       wSig3 * phiR(col + nz - 4) +
       wSig4 * phiR(col + nz - 5)
-  }.toBuf
+  }
 
-  val uXm2 = uFilled.view.shift3d(dimsFs, (-2, 0, 0), Halo.Zero)
-  val uXm1 = uFilled.view.shift3d(dimsFs, (-1, 0, 0), Halo.Zero)
-  val uXp1 = uFilled.view.shift3d(dimsFs, (1, 0, 0), Halo.Zero)
-  val uXp2 = uFilled.view.shift3d(dimsFs, (2, 0, 0), Halo.Zero)
-  val uYm2 = uFilled.view.shift3d(dimsFs, (0, -2, 0), Halo.Zero)
-  val uYm1 = uFilled.view.shift3d(dimsFs, (0, -1, 0), Halo.Zero)
-  val uYp1 = uFilled.view.shift3d(dimsFs, (0, 1, 0), Halo.Zero)
-  val uYp2 = uFilled.view.shift3d(dimsFs, (0, 2, 0), Halo.Zero)
+  val uXm2 = uFilled.shift3d(dimsFs, (-2, 0, 0), Halo.Zero)
+  val uXm1 = uFilled.shift3d(dimsFs, (-1, 0, 0), Halo.Zero)
+  val uXp1 = uFilled.shift3d(dimsFs, (1, 0, 0), Halo.Zero)
+  val uXp2 = uFilled.shift3d(dimsFs, (2, 0, 0), Halo.Zero)
+  val uYm2 = uFilled.shift3d(dimsFs, (0, -2, 0), Halo.Zero)
+  val uYm1 = uFilled.shift3d(dimsFs, (0, -1, 0), Halo.Zero)
+  val uYp1 = uFilled.shift3d(dimsFs, (0, 1, 0), Halo.Zero)
+  val uYp2 = uFilled.shift3d(dimsFs, (0, 2, 0), Halo.Zero)
 
-  uRaw.view.zip(uFilled.view).zip(sMask.view.zip(fsGrid.view)).zip(dPhiRTop.view.zip(vlmFs.view))
-    .zip(uXm2.zip(uXm1).zip(uXp1.zip(uXp2)))
-    .zip(uYm2.zip(uYm1).zip(uYp1.zip(uYp2)))
-    .map { (left, yNbr) =>
-      val ((((ur, uf), (sm, fg)), (dPhiRDsig, vf)), ((xm2, xm1), (xp1, xp2))) = left
-      val ((ym2, ym1), (yp1, yp2)) = yNbr
+  View.map(uRaw, uFilled, sMask, fsGrid, View.zip(dPhiRTop, vlmFs), uXm2, uXm1, uXp1, uXp2, uYm2, uYm1, uYp1, uYp2) {
+    (ur, uf, sm, fg, dvPair, xm2, xm1, xp1, xp2, ym2, ym1, yp1, yp2) =>
+      val (dPhiRDsig, vf) = dvPair
 
       val eta = uf.re
       val phiS = uf.im * uFrame
@@ -553,14 +533,12 @@ def hwgVlmSolveGamma[NB](
   uFrame:   F64,
 ): Buf[F64, NB] = {
   val uInf = Vec3(-uFrame, 0.0, 0.0)
-  val aicMat = (0 until NB).tabulate2d(0 until NB) { (i, j) =>
-    val pi = wPanels(i)
-    val pj = wPanels(j)
-    val tJ = foilTopo(j)
+  val aicMat = wPanels.tabulate2d(View.zip(wPanels, foilTopo)) { (pi, pjt) =>
+    val (pj, tJ) = pjt
     val isTeJ = tJ - (tJ / 2) * 2
     hwgPanelUnitVel(pi.xc, pj, isTeJ).dot(pi.n)
   }
-  val rhs = wPanels.view.zip(uRCol.view).map { (pi, ur) =>
+  val rhs = View.map(wPanels, uRCol) { (pi, ur) =>
     -(uInf + ur).dot(pi.n)
   }.toBuf
   Solver.luSolve(aicMat, rhs)
@@ -585,14 +563,12 @@ def hwgVlmWrenchAndPolar[NB](
 
   val mids = wPanels.view.map { p =>
     ((p.p0 + p.p1) * 0.5, ((p.p1 + p.p2) * 0.5, (p.p3 + p.p0) * 0.5))
-  }.toBuf
+  }
 
   // Biot-Savart self + wake velocity at all 3 bound edge midpoints `(m0, m1, m3)` of each panel.
-  val uVlm3 = (0 until NB).reduce2d(0 until NB, zV3) { (i, j) =>
-    val (m0, (m1, m3)) = mids(i)
-    val pj = wPanels(j)
-    val gj = gamma(j)
-    val tJ = foilTopo(j)
+  val uVlm3 = mids.reduce2d(View.zip(wPanels, gamma, foilTopo), zV3) { (m3Tup, pjg) =>
+    val (m0, (m1, m3)) = m3Tup
+    val (pj, gj, tJ) = pjg
     val isTeJ = tJ - (tJ / 2) * 2
     (
       hwgPanelUnitVel(m0, pj, isTeJ) * gj,
@@ -600,27 +576,25 @@ def hwgVlmWrenchAndPolar[NB](
     )
   }
 
-  val (fxBuf, fzBuf, myBuf, areaBuf) = (0 until NB).map { i =>
-    val p = wPanels(i)
-    val (m0, (m1, m3)) = mids(i)
-    val (uv0, (uv1, uv3)) = uVlm3(i)
-    val tI = foilTopo(i)
-    val upIdx = (tI / 2) - 1
-    val gi = gamma(i)
-    val gUp = if (upIdx >= 0) { gamma(upIdx) } else { 0.0 }
-    val dGLe = gi - gUp
-    val uBase = uInf + uRCol(i)
+  val (fxBuf, fzBuf, myBuf, areaBuf) = View.map(wPanels, mids, uVlm3, foilTopo, gamma, uRCol) {
+    (p, m3Tup, uv3Tup, tI, gi, ur) =>
+      val (m0, (m1, m3)) = m3Tup
+      val (uv0, (uv1, uv3)) = uv3Tup
+      val upIdx = (tI / 2) - 1
+      val gUp = if (upIdx >= 0) { gamma(upIdx) } else { 0.0 }
+      val dGLe = gi - gUp
+      val uBase = uInf + ur
 
-    val f0 = (uBase + uv0).cross(p.p1 - p.p0) * (rho * dGLe)
-    val f1 = (uBase + uv1).cross(p.p2 - p.p1) * (rho * gi)
-    val f3 = (uBase + uv3).cross(p.p0 - p.p3) * (rho * gi)
+      val f0 = (uBase + uv0).cross(p.p1 - p.p0) * (rho * dGLe)
+      val f1 = (uBase + uv1).cross(p.p2 - p.p1) * (rho * gi)
+      val f3 = (uBase + uv3).cross(p.p0 - p.p3) * (rho * gi)
 
-    val mom0 = (m0.z - xG.z) * f0.x - (m0.x - xG.x) * f0.z
-    val mom1 = (m1.z - xG.z) * f1.x - (m1.x - xG.x) * f1.z
-    val mom3 = (m3.z - xG.z) * f3.x - (m3.x - xG.x) * f3.z
+      val mom0 = (m0.z - xG.z) * f0.x - (m0.x - xG.x) * f0.z
+      val mom1 = (m1.z - xG.z) * f1.x - (m1.x - xG.x) * f1.z
+      val mom3 = (m3.z - xG.z) * f3.x - (m3.x - xG.x) * f3.z
 
-    (f0.x + f1.x + f3.x, f0.z + f1.z + f3.z, mom0 + mom1 + mom3, p.area)
-  }.unzipToBuf
+      (f0.x + f1.x + f3.x, f0.z + f1.z + f3.z, mom0 + mom1 + mom3, p.area)
+  }.toBufs
 
   val fxTot = fxBuf.view.sum
   val fzTot = fzBuf.view.sum
@@ -660,22 +634,20 @@ def hwgEvalFoilOnFsAndHull[N, NF, NB](
   val zC = Complex(0.0, 0.0)
   val zV = Vec3(0.0, 0.0, 0.0)
 
-  val vlmFs = (0 until NF).reduce2d(0 until NB, zC) { (ij, k) =>
-    val fg = fsGrid(ij)
-    val ptFs = Vec3(fg.pos.re, fg.pos.im, uFilled(ij).re)
-    val tK = foilTopo(k)
+  val vlmFs = View.zip(fsGrid, uFilled).reduce2d(View.zip(foilTopo, wPanels, gamma), zC) { (fgu, fwg) =>
+    val (fg, uf) = fgu
+    val (tK, wp, gk) = fwg
+    val ptFs = Vec3(fg.pos.re, fg.pos.im, uf.re)
     val isTeK = tK - (tK / 2) * 2
-    val pu = hwgPanelUnitPhiAndUz(ptFs, wPanels(k), isTeK)
-    val gk = gamma(k)
+    val pu = hwgPanelUnitPhiAndUz(ptFs, wp, isTeK)
     Complex(pu.re * gk, pu.im * gk)
   }
 
-  val uVHull = (0 until N).reduce2d(0 until NB, zV) { (idx, k) =>
-    val c = cd(idx)
+  val uVHull = cd.reduce2d(View.zip(foilTopo, wPanels, gamma), zV) { (c, fwg) =>
     if (c.hullS.normSq > 0.0) {
-      val tK = foilTopo(k)
+      val (tK, wp, gk) = fwg
       val isTeK = tK - (tK / 2) * 2
-      hwgPanelUnitVel(c.hullXB, wPanels(k), isTeK) * gamma(k)
+      hwgPanelUnitVel(c.hullXB, wp, isTeK) * gk
     } else {
       zV
     }
@@ -725,40 +697,37 @@ kernel def hw_grad_laplace_foiling_drag_f64[N, NB, P, S, C](
   val zUr = (0 until NB).map { _ => zV }.toBuf
   val gamma0 = hwgVlmSolveGamma(wPanels, foilTopo, zUr, uFrame)
 
-  val phiVTop3D = (0 until N).reduce2d(0 until NB, 0.0) { (idx, k) =>
-    val g = grid(idx)
+  val phiVTop3D = View.zip(0 until N, grid).reduce2d(View.zip(foilTopo, wPanels, gamma0), 0.0) { (ig, fwg) =>
+    val (idx, g) = ig
+    val (tK, wp, g0k) = fwg
     val topIdx = (idx / nz) * nz + nz - 1
     val ptTop = Vec3(g.pos.x, g.pos.y, eta3D(topIdx))
-    val tK = foilTopo(k)
     val isTeK = tK - (tK / 2) * 2
-    hwgPanelUnitPhiAndUz(ptTop, wPanels(k), isTeK).re * gamma0(k)
+    hwgPanelUnitPhiAndUz(ptTop, wp, isTeK).re * g0k
   }
-  val phiSr3D = phiS3D.view.zip(phiVTop3D.view).map { (ps, pv) => ps - pv }.toBuf
+  val phiSr3D = View.map(phiS3D, phiVTop3D) { (ps, pv) => ps - pv }.toBuf
 
-  val uVHull0 = (0 until N).reduce2d(0 until NB, zV) { (idx, k) =>
-    val c = cd(idx)
+  val uVHull0 = cd.reduce2d(View.zip(foilTopo, wPanels, gamma0), zV) { (c, fwg) =>
     if (c.hullS.normSq > 0.0) {
-      val tK = foilTopo(k)
+      val (tK, wp, g0k) = fwg
       val isTeK = tK - (tK / 2) * 2
-      hwgPanelUnitVel(c.hullXB, wPanels(k), isTeK) * gamma0(k)
+      hwgPanelUnitVel(c.hullXB, wp, isTeK) * g0k
     } else {
       zV
     }
   }
-  val zPhi = eta3D.view.map { _ => 0.0 }.toBuf
+  val zPhi = (0 until N).map { _ => 0.0 }.toBuf
   val phiR = hwgSolvePhiFoilShift3DWarm(grid, cd, phiSr3D, uVHull0, zPhi, uFrame, dims, pcgTol, pcgMaxIt)
   val gradPhiR = hwgRegVelFieldShift3D(grid, phiR, cd, phiSr3D, eta3D, h, dims)
 
   // Pass 2: interpolate 3D hull+wave perturbation velocity `grad(phi_r)` onto foil -> two-way VLM wrench
-  val ptsCol = wPanels.view.map { p => p.xc }.toBuf
-  val uRCol = hwgInterpRegVelSmooth(ptsCol, grid, cd, eta3D, gradPhiR, h)
+  val uRCol = hwgInterpRegVelSmooth(wPanels.view.map { p => p.xc }, grid, cd, eta3D, gradPhiR, h)
   val gamma1 = hwgVlmSolveGamma(wPanels, foilTopo, uRCol, uFrame)
-  val uVHull1 = (0 until N).reduce2d(0 until NB, zV) { (idx, k) =>
-    val c = cd(idx)
+  val uVHull1 = cd.reduce2d(View.zip(foilTopo, wPanels, gamma1), zV) { (c, fwg) =>
     if (c.hullS.normSq > 0.0) {
-      val tK = foilTopo(k)
+      val (tK, wp, g1k) = fwg
       val isTeK = tK - (tK / 2) * 2
-      hwgPanelUnitVel(c.hullXB, wPanels(k), isTeK) * gamma1(k)
+      hwgPanelUnitVel(c.hullXB, wp, isTeK) * g1k
     } else {
       zV
     }
@@ -831,10 +800,10 @@ def hwgFoilingEqEval[N, NX, NY, NF, NX2, NY2, NXXY, NB](
   val cd = hwgAssembleFromPhi5(grid, eta3D, phiC, phiV, phiXf, phiYf, phiZf, h, dims)
   val (vlmFs, uVHull) = hwgEvalFoilOnFsAndHull(wPanels, foilTopo, gamma, fsGrid, uFilled, cd)
 
-  val phiSr3D = (0 until N).map { idx =>
-    phiS3D(idx) - vlmFs(idx / nz).re
+  val phiSr3D = View.map(0 until N, phiS3D) { (idx, ps) =>
+    ps - vlmFs(idx / nz).re
   }.toBuf
-  val zPhi = eta3D.view.map { _ => 0.0 }.toBuf
+  val zPhi = (0 until N).map { _ => 0.0 }.toBuf
   val phiR = hwgSolvePhiFoilShift3DWarm(grid, cd, phiSr3D, uVHull, zPhi, uFrame, dims, pcgTol, pcgMaxIt)
 
   val resScaled = hwgSteadyResidualFoilShift3D(
@@ -845,11 +814,10 @@ def hwgFoilingEqEval[N, NX, NY, NF, NX2, NY2, NXXY, NB](
   )
 
   val gradPhiR = hwgRegVelFieldShift3D(grid, phiR, cd, phiSr3D, eta3D, h, dims)
-  val ptsCol = wPanels.view.map { p => p.xc }.toBuf
-  val uRCol = hwgInterpRegVelSmooth(ptsCol, grid, cd, eta3D, gradPhiR, h)
+  val uRCol = hwgInterpRegVelSmooth(wPanels.view.map { p => p.xc }, grid, cd, eta3D, gradPhiR, h)
   val gammaTarget = hwgVlmSolveGamma(wPanels, foilTopo, uRCol, uFrame)
   val invU = 1.0 / uFrame.max(1.0e-12)
-  val dGScaled = gScaled.view.zip(gammaTarget.view).map { (gs, gt) => gs - gt * invU }.toBuf
+  val dGScaled = View.map(gScaled, gammaTarget) { (gs, gt) => gs - gt * invU }.toBuf
 
   val frcHull = hwgForcesVecFoilFromGrad(grid, cd, gradPhiR, uVHull, rho, grav, uFrame, poseAtt.cg)
   val (frcFoil, dragProf) = hwgVlmWrenchAndPolar(
@@ -868,6 +836,9 @@ def hwgSteadyStep2DofFoilingWithRms[N, NX, NY, NF, NX2, NY2, NXXY, NB, P, S, C](
   att:         Complex[F64],
   gScaled:     Buf[F64, NB],
   phiPrev:     Buf[F64, N],
+  ptsSwl:      Buf[Vec3[F64], NF],
+  hwWpBuf:     Buf[F64, NF],
+  lTh:         F64,
   foilRef:     Buf[HwgFoilRefPanel[F64], NB],
   foilTopo:    Buf[I32, NB],
   foilPos:     Vec3[F64],
@@ -912,16 +883,15 @@ def hwgSteadyStep2DofFoilingWithRms[N, NX, NY, NF, NX2, NY2, NXXY, NB, P, S, C](
   val (nx, ny, nz) = dims
   val dims2 = (nx, ny)
   val dimsFs = (nx, ny, 1)
-  val lTh = (iL / aWp.max(1.0e-12)).max(1.0e-12).sqrt
   val poseAtt = hwgPoseFromAtt(pose, att, lTh)
-  val sMask = hwgComputeSwlMask[N, NF, P, S, C](
-    grid, nz, pool, slots, coarse, brickDims, brickGeom, poseAtt,
+  val sMask = hwgEvalSwlMaskFromGeom[NF, P, S, C](
+    ptsSwl, hwWpBuf, pool, slots, coarse, brickDims, brickGeom, poseAtt,
   )
   val uFilled = hwgFillFromMaskShift3D(u, sMask, dimsFs)
   val (eta3D, phiS3D) = (0 until N).map { idx =>
     val uf = uFilled(idx / nz)
     (uf.re, uf.im * uFrame)
-  }.unzipToBuf
+  }.toBufs
   val cd = hwgAssembleShift3D[N, P, S, C](
     grid, eta3D, h, dims, pool, slots, coarse, brickDims, brickGeom, poseAtt,
   )
@@ -929,7 +899,7 @@ def hwgSteadyStep2DofFoilingWithRms[N, NX, NY, NF, NX2, NY2, NXXY, NB, P, S, C](
   val wPanels = hwgBuildFoilWorldPanels(foilRef, foilPos, foilAngles, foilGeom, foilSection, wakeLen, poseAtt)
   val gamma = gScaled.view.map { gs => gs * uFrame }.toBuf
   val (vlmFs, uVHull) = hwgEvalFoilOnFsAndHull(wPanels, foilTopo, gamma, fsGrid, uFilled, cd)
-  val phiSr3D = (0 until N).map { idx => phiS3D(idx) - vlmFs(idx / nz).re }.toBuf
+  val phiSr3D = View.map(0 until N, phiS3D) { (idx, ps) => ps - vlmFs(idx / nz).re }.toBuf
   val phiR = hwgSolvePhiFoilShift3DWarm(grid, cd, phiSr3D, uVHull, phiPrev, uFrame, dims, pcgTol, pcgMaxIt)
 
   val resScaled = hwgSteadyResidualFoilShift3D(
@@ -940,11 +910,10 @@ def hwgSteadyStep2DofFoilingWithRms[N, NX, NY, NF, NX2, NY2, NXXY, NB, P, S, C](
   )
 
   val gradPhiR = hwgRegVelFieldShift3D(grid, phiR, cd, phiSr3D, eta3D, h, dims)
-  val ptsCol = wPanels.view.map { p => p.xc }.toBuf
-  val uRCol = hwgInterpRegVelSmooth(ptsCol, grid, cd, eta3D, gradPhiR, h)
+  val uRCol = hwgInterpRegVelSmooth(wPanels.view.map { p => p.xc }, grid, cd, eta3D, gradPhiR, h)
   val gammaTarget = hwgVlmSolveGamma(wPanels, foilTopo, uRCol, uFrame)
   val invU = 1.0 / uFrame.max(1.0e-12)
-  val dGScaled = gScaled.view.zip(gammaTarget.view).map { (gs, gt) => gs - gt * invU }.toBuf
+  val dGScaled = View.map(gScaled, gammaTarget) { (gs, gt) => gs - gt * invU }.toBuf
 
   val frcHull = hwgForcesVecFoilFromGrad(grid, cd, gradPhiR, uVHull, rho, grav, uFrame, poseAtt.cg)
   val (frcFoil, dragProf) = hwgVlmWrenchAndPolar(
@@ -1012,11 +981,12 @@ def hwgSolveSteady2DofFoilingAndersonPrimal[N, NX, NY, NF, NX2, NY2, NXXY, NB, P
   val zV = Vec3(0.0, 0.0, 0.0)
   val zArrC = Arr(zC, zC, zC, zC, zC, zC, zC, zC)
   val zArrF = Arr(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-  val zHistU = (0 until NF).map { _ => zArrC }.toBuf
-  val zHistG = (0 until NB).map { _ => zArrF }.toBuf
-  val zBufU = (0 until NF).map { _ => zC }.toBuf
-  val zBufG = (0 until NB).map { _ => 0.0 }.toBuf
+  val (zHistU, zBufU) = (0 until NF).map { _ => (zArrC, zC) }.toBufs
+  val (zHistG, zBufG) = (0 until NB).map { _ => (zArrF, 0.0) }.toBufs
   val zPhi = (0 until N).map { _ => 0.0 }.toBuf
+  val (_, _, nz) = dims
+  val lTh = (iL / aWp.max(1.0e-12)).max(1.0e-12).sqrt
+  val (ptsSwl, hwWpBuf) = hwgPrecomputeSwlGeom[N, NF](grid, nz)
   val nbF = g0.size.toF64.max(1.0)
   val wG2 = aWp / nbF
   val invArea = 1.0 / (fsGrid.view.map { fg => fg.sW * fg.sW }.sum + 2.0 * aWp).max(1.0e-12)
@@ -1046,7 +1016,7 @@ def hwgSolveSteady2DofFoilingAndersonPrimal[N, NX, NY, NF, NX2, NY2, NXXY, NB, P
 
     val ((dStep, dAtt, dG, phiCur), (rms, dragCur, frcHCur, frcFCur, profCur)) =
       hwgSteadyStep2DofFoilingWithRms[N, NX, NY, NF, NX2, NY2, NXXY, NB, P, S, C](
-        u, att, gSc, phiPrev, foilRef, foilTopo, foilPos, foilAngles, foilGeom, foilSection, nuVisc, wakeLen,
+        u, att, gSc, phiPrev, ptsSwl, hwWpBuf, lTh, foilRef, foilTopo, foilPos, foilAngles, foilGeom, foilSection, nuVisc, wakeLen,
         grid, fsGrid, wSig, aMat, kInv, vy, vyInv, nuM, h, rho, grav, uFrame, upwind,
         mass, aWp, iL, wZ, wTh, wG2, invArea, dims, pcgTol, pcgMaxIt,
         pool, slots, coarse, brickDims, brickGeom, pose,
@@ -1093,37 +1063,33 @@ def hwgSolveSteady2DofFoilingAndersonPrimal[N, NX, NY, NF, NX2, NY2, NXXY, NB, P
         (betaCur, 0, 1),
       )
     } else {
-      val dxH = u.view.zip(xPrev.view).zip(dxHist.view).map { (ux, h8) =>
-        val (uc, xp) = ux
-        val d = Complex(uc.re - xp.re, uc.im - xp.im)
-        Arr(d, h8(0), h8(1), h8(2), h8(3), h8(4), h8(5), h8(6))
-      }.toBuf
-      val ddH = dStep.view.zip(dPrev.view).zip(ddHist.view).map { (dd, h8) =>
-        val (dc, dp) = dd
-        val d = Complex(dc.re - dp.re, dc.im - dp.im)
-        Arr(d, h8(0), h8(1), h8(2), h8(3), h8(4), h8(5), h8(6))
-      }.toBuf
+      val (dxH, ddH) = View.map(u, xPrev, dxHist, dStep, dPrev, ddHist) { (uc, xp, hDx, dc, dp, hDd) =>
+        val dx = Complex(uc.re - xp.re, uc.im - xp.im)
+        val dd = Complex(dc.re - dp.re, dc.im - dp.im)
+        (
+          Arr(dx, hDx(0), hDx(1), hDx(2), hDx(3), hDx(4), hDx(5), hDx(6)),
+          Arr(dd, hDd(0), hDd(1), hDd(2), hDd(3), hDd(4), hDd(5), hDd(6)),
+        )
+      }.toBufs
       val dxa0 = Complex(att.re - attPrev.re, att.im - attPrev.im)
       val dda0 = Complex(dAtt.re - dAttPrev.re, dAtt.im - dAttPrev.im)
       val dxAttH = Arr(dxa0, dxAttH0(0), dxAttH0(1), dxAttH0(2), dxAttH0(3), dxAttH0(4), dxAttH0(5), dxAttH0(6))
       val ddAttH = Arr(dda0, ddAttH0(0), ddAttH0(1), ddAttH0(2), ddAttH0(3), ddAttH0(4), ddAttH0(5), ddAttH0(6))
 
-      val dxGH = gSc.view.zip(gPrev.view).zip(dxGH0.view).map { (gp, h8) =>
-        val (gc, gv) = gp
-        Arr(gc - gv, h8(0), h8(1), h8(2), h8(3), h8(4), h8(5), h8(6))
-      }.toBuf
-      val ddGH = dG.view.zip(dGPrev.view).zip(ddGH0.view).map { (dp, h8) =>
-        val (dc, dv) = dp
-        Arr(dc - dv, h8(0), h8(1), h8(2), h8(3), h8(4), h8(5), h8(6))
-      }.toBuf
+      val (dxGH, ddGH) = View.map(gSc, gPrev, dxGH0, dG, dGPrev, ddGH0) { (gc, gv, hDx, dc, dv, hDd) =>
+        (
+          Arr(gc - gv, hDx(0), hDx(1), hDx(2), hDx(3), hDx(4), hDx(5), hDx(6)),
+          Arr(dc - dv, hDd(0), hDd(1), hDd(2), hDd(3), hDd(4), hDd(5), hDd(6)),
+        )
+      }.toBufs
 
       val m = if (depth < 8) { depth + 1 } else { 8 }
-      val gramFs = (0 until 64).reduce2d(0 until NF, 0.0) { (ij, row) =>
+      val gramFs = (0 until 64).reduce2d(View.zip(fsGrid, ddH), 0.0) { (ij, fd) =>
         val i = ij / 8
         val j = ij - i * 8
         if (i < m && j < m && i <= j) {
-          val w2 = fsGrid(row).sW * fsGrid(row).sW
-          val ddh = ddH(row)
+          val (fg, ddh) = fd
+          val w2 = fg.sW * fg.sW
           val fi = ddh(i)
           val fj = ddh(j)
           w2 * (fi.re * fj.re + fi.im * fj.im)
@@ -1131,23 +1097,22 @@ def hwgSolveSteady2DofFoilingAndersonPrimal[N, NX, NY, NF, NX2, NY2, NXXY, NB, P
           0.0
         }
       }
-      val gramG = (0 until 64).reduce2d(0 until NB, 0.0) { (ij, k) =>
+      val gramG = (0 until 64).reduce2d(ddGH.view, 0.0) { (ij, ddh) =>
         val i = ij / 8
         val j = ij - i * 8
         if (i < m && j < m && i <= j) {
-          val ddh = ddGH(k)
           wG2 * ddh(i) * ddh(j)
         } else {
           0.0
         }
       }
-      val gramFlat = (0 until 64).map { ij =>
+      val gramFlat = View.map(0 until 64, gramFs, gramG) { (ij, gFs, gG) =>
         val i = ij / 8
         val j = ij - i * 8
         if (i < m && j < m && i <= j) {
           val ai = ddAttH(i)
           val aj = ddAttH(j)
-          gramFs(ij) + gramG(ij) + aWp * (ai.re * aj.re + ai.im * aj.im)
+          gFs + gG + aWp * (ai.re * aj.re + ai.im * aj.im)
         } else {
           0.0
         }
@@ -1156,27 +1121,28 @@ def hwgSolveSteady2DofFoilingAndersonPrimal[N, NX, NY, NF, NX2, NY2, NXXY, NB, P
       val invTrace = if (traceRaw > 1.0e-28) { 1.0 / traceRaw } else { 0.0 }
       val reg = 1.0e-10
 
-      val rhsFs = (0 until 8).reduce2d(0 until NF, 0.0) { (i, row) =>
+      val rhsFs = (0 until 8).reduce2d(View.zip(fsGrid, ddH, dStep), 0.0) { (i, fds) =>
         if (i < m) {
-          val w2 = fsGrid(row).sW * fsGrid(row).sW
-          val fi = ddH(row)(i)
-          val dc = dStep(row)
+          val (fg, ddh, dc) = fds
+          val w2 = fg.sW * fg.sW
+          val fi = ddh(i)
           w2 * (fi.re * dc.re + fi.im * dc.im)
         } else {
           0.0
         }
       }
-      val rhsG = (0 until 8).reduce2d(0 until NB, 0.0) { (i, k) =>
+      val rhsG = (0 until 8).reduce2d(View.zip(ddGH, dG), 0.0) { (i, dgPair) =>
         if (i < m) {
-          wG2 * ddGH(k)(i) * dG(k)
+          val (ddh, dgVal) = dgPair
+          wG2 * ddh(i) * dgVal
         } else {
           0.0
         }
       }
-      val rhsVec = (0 until 8).map { i =>
+      val rhsVec = View.map(0 until 8, rhsFs, rhsG) { (i, rFs, rG) =>
         if (i < m) {
           val ai = ddAttH(i)
-          (rhsFs(i) + rhsG(i) + aWp * (ai.re * dAtt.re + ai.im * dAtt.im)) * invTrace
+          (rFs + rG + aWp * (ai.re * dAtt.re + ai.im * dAtt.im)) * invTrace
         } else {
           0.0
         }
@@ -1546,7 +1512,7 @@ grad hw_grad_steady_2dof_foiling_drag_f64[N, NX, NY, NF, NX2, NY2, NXXY, NB, P, 
     val (eta3D, phiS3D) = (0 until N).map { idx =>
       val uf = uFilled(idx / nz)
       (uf.re, uf.im * uFrame)
-    }.unzipToBuf
+    }.toBufs
     val ((ptsC, ptsV, ptsXf, ptsYf, ptsZf), ptsTape) = hwgBuildSamplePts.fwd(grid, eta3D, h, dims)
     val ((phiC, phiV, phiXf, phiYf, phiZf), (gC, gV, gXf, gYf, gZf)) = hwgEvalTwoLevelPhiAndGrad5(
       pool, slots, coarse, ptsC, ptsV, ptsXf, ptsYf, ptsZf, brickDims, brickGeom, poseAtt,
@@ -1564,20 +1530,24 @@ grad hw_grad_steady_2dof_foiling_drag_f64[N, NX, NY, NF, NX2, NY2, NXXY, NB, P, 
     val zV = Vec3(0.0, 0.0, 0.0)
     val zQ = Quat2x2(zC, zC)
     val zPose = SdfPose(zV, zV, zQ, 0.0)
-    val zU = uStar.view.map { _ => zC }.toBuf
-    val zG = gStar.view.map { _ => 0.0 }.toBuf
-    val zF = sMask.view.map { _ => 0.0 }.toBuf
-    val zN = eta3D.view.map { _ => 0.0 }.toBuf
-    val zRef = foilRef.view.map { _ => HwgFoilRefPanel(0.0, 0.0, 0.0, 0.0, 0.0, 0.0) }.toBuf
-    val zGrid = (0 until N).map { _ => HwgGridCell(zV, zV, zV, zV, zV, zC, zV, zV, zV, zV) }.toBuf
-    val zFsGrid = fsGrid.view.map { _ =>
-      HwgFsCell(zC, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-    }.toBuf
+    val (zU, zF, zFsGrid) = (0 until NF).map { _ =>
+      (
+        zC,
+        0.0,
+        HwgFsCell(zC, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+      )
+    }.toBufs
+    val (zG, zRef) = (0 until NB).map { _ =>
+      (0.0, HwgFoilRefPanel(0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+    }.toBufs
+    val (zN, zGrid) = (0 until N).map { _ =>
+      (0.0, HwgGridCell(zV, zV, zV, zV, zV, zC, zV, zV, zV, zV))
+    }.toBufs
     val zWSig = (0.0, 0.0, 0.0, 0.0, 0.0)
-    val zAMat = aMat.view.map { _ => 0.0 }.toBuf
-    val zKInv = kInv.view.map { _ => 0.0 }.toBuf
-    val zVy = vy.view.map { _ => 0.0 }.toBuf
-    val zNuM = nuM.view.map { _ => 0.0 }.toBuf
+    val zAMat = (0 until NX2).map { _ => 0.0 }.toBuf
+    val zKInv = (0 until NXXY).map { _ => 0.0 }.toBuf
+    val zVy = (0 until NY2).map { _ => 0.0 }.toBuf
+    val zNuM = (0 until NY).map { _ => 0.0 }.toBuf
 
     val adjMaxHalf = 2 * (if (convMaxIt < 60) { 60 } else { convMaxIt })
     val initOut = (
@@ -1672,24 +1642,26 @@ grad hw_grad_steady_2dof_foiling_drag_f64[N, NX, NY, NF, NX2, NY2, NXXY, NB, P, 
         eqTape, (seedDrag, dirU, dirA, dirG),
       )
 
-      val dPtsC  = gEq.phiC.view.zip(gC.view).map { (df, g) => g * df }.toBuf
-      val dPtsV  = gEq.phiV.view.zip(gV.view).map { (df, g) => g * df }.toBuf
-      val dPtsXf = gEq.phiXf.view.zip(gXf.view).map { (df, g) => g * df }.toBuf
-      val dPtsYf = gEq.phiYf.view.zip(gYf.view).map { (df, g) => g * df }.toBuf
-      val dPtsZf = gEq.phiZf.view.zip(gZf.view).map { (df, g) => g * df }.toBuf
+      val (dPtsC, dPtsV, dPtsXf, dPtsYf, dPtsZf) = (
+        View.map(gEq.phiC,  gC)  { (df, g) => g * df },
+        View.map(gEq.phiV,  gV)  { (df, g) => g * df },
+        View.map(gEq.phiXf, gXf) { (df, g) => g * df },
+        View.map(gEq.phiYf, gYf) { (df, g) => g * df },
+        View.map(gEq.phiZf, gZf) { (df, g) => g * df },
+      ).toBufs
       val gPts = hwgBuildSamplePts.bwd(ptsTape, (dPtsC, dPtsV, dPtsXf, dPtsYf, dPtsZf))
 
-      val dEtaTot = gEq.eta3D.view.zip(gPts.eta3D.view).map { (a, b) => a + b }.toBuf
+      val dEtaTot = View.map(gEq.eta3D, gPts.eta3D) { (a, b) => a + b }.toBuf
       val dPhiSTot = gEq.phiS3D
       val dUFillCore = hwgReduceColToUFilled[N, NF](dEtaTot, dPhiSTot, uFrame, nz)
-      val dUFillTot = dUFillCore.view.zip(gEq.uFilled.view).map { (a, b) =>
+      val dUFillTot = View.map(dUFillCore, gEq.uFilled) { (a, b) =>
         Complex(a.re + b.re, a.im + b.im)
       }.toBuf
       val gFill = hwgFillFromMaskShift3D.bwd(fillTape, dUFillTot)
-      val wU = gFill.uIn.view.zip(gEq.u.view).map { (a, b) =>
-        Complex(a.re + b.re, a.im + b.im)
-      }.toBuf
-      val dSMaskCur = gFill.sMask0.view.zip(gEq.sMask.view).map { (a, b) => a + b }.toBuf
+      val (wU, dSMaskCur) = (
+        View.map(gFill.uIn, gEq.u) { (a, b) => Complex(a.re + b.re, a.im + b.im) },
+        View.map(gFill.sMask0, gEq.sMask) { (a, b) => a + b },
+      ).toBufs
       val wG = gEq.gScaled
 
       if (phase == 2) {
@@ -1790,27 +1762,26 @@ grad hw_grad_steady_2dof_foiling_drag_f64[N, NX, NY, NF, NX2, NY2, NXXY, NB, P, 
             )
           }
         } else {
-          val tt = wU.view.map { c => c.re * c.re + c.im * c.im }.sum +
-            (wA.re * wA.re + wA.im * wA.im) +
-            wG.view.map { g => g * g }.sum
-          val ts = wU.view.zip(sU.view).map { (ti, si) => ti.re * si.re + ti.im * si.im }.sum +
-            (wA.re * sA.re + wA.im * sA.im) +
-            wG.view.zip(sG.view).map { (ti, si) => ti * si }.sum
+          val (ttU, tsU) = View.map(wU, sU) { (ti, si) =>
+            (ti.re * ti.re + ti.im * ti.im, ti.re * si.re + ti.im * si.im)
+          }.fold((0.0, 0.0)) { (a, b) => (a._1 + b._1, a._2 + b._2) }
+          val (ttG, tsG) = View.map(wG, sG) { (ti, si) =>
+            (ti * ti, ti * si)
+          }.fold((0.0, 0.0)) { (a, b) => (a._1 + b._1, a._2 + b._2) }
+          val tt = ttU + (wA.re * wA.re + wA.im * wA.im) + ttG
+          val ts = tsU + (wA.re * sA.re + wA.im * sA.im) + tsG
           val omega = ts / select(tt > 1.0e-28, tt, 1.0)
-          val xUFull = xU.view.zip(pUCur.view).zip(sU.view).map { (xp, si) =>
-            val (xi, pi) = xp
-            Complex(xi.re + alphaPrev * pi.re + omega * si.re, xi.im + alphaPrev * pi.im + omega * si.im)
-          }.toBuf
+          val (xUFull, rUFull) = View.map(xU, pUCur, sU, wU) { (xi, pi, si, ti) =>
+            (
+              Complex(xi.re + alphaPrev * pi.re + omega * si.re, xi.im + alphaPrev * pi.im + omega * si.im),
+              Complex(si.re - omega * ti.re, si.im - omega * ti.im),
+            )
+          }.toBufs
           val xAFull = Complex(xA.re + alphaPrev * pACur.re + omega * sA.re, xA.im + alphaPrev * pACur.im + omega * sA.im)
-          val xGFull = xGVec.view.zip(pGCur.view).zip(sG.view).map { (xp, si) =>
-            val (xi, pi) = xp
-            xi + alphaPrev * pi + omega * si
-          }.toBuf
-          val rUFull = sU.view.zip(wU.view).map { (si, ti) =>
-            Complex(si.re - omega * ti.re, si.im - omega * ti.im)
-          }.toBuf
+          val (xGFull, rGFull) = View.map(xGVec, pGCur, sG, wG) { (xi, pi, si, ti) =>
+            (xi + alphaPrev * pi + omega * si, si - omega * ti)
+          }.toBufs
           val rAFull = Complex(sA.re - omega * wA.re, sA.im - omega * wA.im)
-          val rGFull = sG.view.zip(wG.view).map { (si, ti) => si - omega * ti }.toBuf
           val rNorm = (
             rUFull.view.map { c => c.re * c.re + c.im * c.im }.sum +
             rAFull.re * rAFull.re + rAFull.im * rAFull.im +
