@@ -4,19 +4,23 @@ Validation, Empirical Tow-Tank Benchmark, Metal GPU Polar Benchmark & CI Fixture
 for `lam_seakeeping/seakeeping_strip.lay` (`.lamp` / Metal / C99 / Swift 6 / `@grad`).
 
 Verifies:
-  1. Machine-precision parity vs Python `stf_6dof_oblique_rao` (`run_seakeeping_waves.py`)
-     across head (`180 deg`) and bow-quartering (`135 deg`) seas on all 6 DOFs + added resistance.
+  1. Analytical hydrostatic/orbital limits & independent Python reference parity:
+       - Long-wave beam-sea static roll limit `|phi_4|/(kA) -> 1.0` with non-zero `zG != 0`
+       - Long-wave beam-sea sway orbital cancellation (`v_body2 -> v_wave2`)
+       - Unclamped full-scale following-sea & overtaking encounter frequencies (`omega_e < 0.25`, `omega_e < 0`)
+       - Shallow-water Airy dispersion (`w = 1e-4, h = 0.05`) & JONSWAP `w -> 0` decay (`sDens == 0`)
+       - Independent Python parity for `strip_jonswap_grid_f64` & `strip_spectral_response_f64` (`< 1e-12`)
   2. Empirical tow-tank validation against:
-       - Journée (1992, TU Delft Report 0909) Wigley Models I, III, and IV (`Fn = 0.20, 0.30`)
+       - Journée (1992, TU Delft Report 0909) Wigley Model IV (`Fn = 0.20`, `a2 = 0.2`)
        - Fujii & Takahashi (1975) / ITTC S-175 Container Ship (`Lpp = 175 m`, real 24-station MGF
          offset table, `Fn = 0.275`) + Capytaine hydrostatics cross-check.
-  3. Exact JONSWAP directional spectrum (`strip_jonswap_grid_f64`) + irregular-sea 6-DOF RMS
-     motions, mean added resistance & Ochi slamming (`strip_spectral_response_f64`) parity.
+  3. Irregular-sea JONSWAP directional spectrum (`strip_jonswap_grid_f64`) + 6-DOF RMS motions,
+     longitudinal mean added resistance `R_aw_x`, and ship-frame Ochi slamming (`strip_spectral_response_f64`).
   4. Live Apple Silicon Metal GPU benchmark on a 1,024-point `(128 freq x 8 heading)` 6-DOF
      RAO polar (`NS = 100` stations) vs C99 & Python `stf_6dof_oblique_rao`.
   5. Deterministic compact CI fixtures `lam_seakeeping/problems_strip.json` for all 4 kernels
      (including exhaustive G4 central-FD `@grad` tests on all 3 `@grad` kernels).
-  6. Crisp vector SVG validation chart `docs/seakeeping_strip_validation.svg` & JSON summary.
+  6. XML-validated vector SVG chart `docs/seakeeping_strip_validation.svg` & JSON summary.
 
 Usage:
   python3 scripts/validate_seakeeping_strip.py --gen-fixtures --bench-gpu
@@ -33,16 +37,19 @@ import subprocess
 import sys
 import tempfile
 import time
+import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape as xml_escape
 from typing import Any
 
 import numpy as np
+
+_trapz = getattr(np, "trapezoid", np.trapz)
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(SCRIPT_DIR)
 sys.path.insert(0, SCRIPT_DIR)
 
 from lam_cli import find_lam_bin  # noqa: E402
-import irregular_sea as isea  # noqa: E402
 import run_seakeeping_waves as rsw  # noqa: E402
 
 CORPUS = os.path.join(ROOT, "lam_seakeeping", "seakeeping_strip.lay")
@@ -138,6 +145,7 @@ class StripRaoHitC(ctypes.Structure):
         ("sigmaAwY", ctypes.c_double),
         ("zRelBowRao", ctypes.c_double),
         ("vRelBowRao", ctypes.c_double),
+        ("zBowRao", ctypes.c_double),
     ]
 
 
@@ -150,7 +158,6 @@ class StripSpecParamsC(ctypes.Structure):
         ("spreadS", ctypes.c_double),
         ("u0", ctypes.c_double),
         ("depthH", ctypes.c_double),
-        ("omegaMoor", ctypes.c_double),
         ("g", ctypes.c_double),
     ]
 
@@ -336,8 +343,8 @@ def build_wigley_stations(
             # Integrate exact Journée profile eta(xi, zeta) numerically across depth
             eta = (1.0 - z_q * z_q) * wl_fac + alpha * (z_q * z_q) * (1.0 - z_q ** 8) * ((1.0 - xi * xi) ** 4)
             y_prof = 0.5 * B * np.maximum(eta, 0.0)
-            area = float(2.0 * T * np.trapezoid(y_prof, z_q))
-            mom_z = float(2.0 * T * T * np.trapezoid(y_prof * (-z_q), z_q))
+            area = float(2.0 * T * _trapz(y_prof, z_q))
+            mom_z = float(2.0 * T * T * _trapz(y_prof * (-z_q), z_q))
             zB = (mom_z / area) if area > 1e-12 else (-0.4 * T)
         stations.append(StripStationC(x, dx, b, T, area, zB))
     return stations
@@ -375,14 +382,14 @@ def build_s175_stations(s175_json: dict[str, Any]) -> tuple[list[StripStationC],
     stations: list[StripStationC] = []
     for i in range(n):
         y_col = hb_uw[i]
-        area = float(2.0 * np.trapezoid(y_col, z_uw))
+        area = float(2.0 * _trapz(y_col, z_uw))
         if area < 1e-4:
             continue
         b_wl = float(hb[i, idx_wl])
         nz = np.nonzero(y_col > 1e-4)[0]
         draft_loc = float(-z_uw[nz[0]]) if nz.size > 0 else T
         draft_loc = max(draft_loc, 0.25)
-        mom_z = float(2.0 * np.trapezoid(y_col * z_uw, z_uw))
+        mom_z = float(2.0 * _trapz(y_col * z_uw, z_uw))
         zB = mom_z / area
         stations.append(StripStationC(
             float(x_st[i] - x_lcg),
@@ -454,7 +461,9 @@ def benchmark_gpu_rao_polar(
         hyd_ty = re.search(r"(\w+)\s+in_hydro", sig_args).group(1)
         ves_ty = re.search(r"(\w+)\s+in_vessel", sig_args).group(1)
         pso_init = "\n".join(
-            f'        psos[{i}] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"{nm}"] error:&err];'
+            f'        id<MTLFunction> fn_{i} = [lib newFunctionWithName:@"{nm}"];'
+            f' if (!fn_{i}) {{ fprintf(stderr, "Missing fn {nm}\\n"); return 9; }}'
+            f' psos[{i}] = [dev newComputePipelineStateWithFunction:fn_{i} error:&err];'
             f' if (!psos[{i}]) {{ fprintf(stderr, "PSO fail {nm}\\n"); return 10; }}'
             for i, nm in enumerate(pso_names)
         )
@@ -464,6 +473,7 @@ def benchmark_gpu_rao_polar(
             fo.write("#include <mach/mach_time.h>\n" + body + f"""
 int main(int argc, char** argv) {{
     @autoreleasepool {{
+        if (argc < 8) {{ fprintf(stderr, "Usage error\\n"); return 1; }}
         const char* staPath = argv[1];
         const char* qPath   = argv[2];
         const char* hydPath = argv[3];
@@ -475,13 +485,24 @@ int main(int argc, char** argv) {{
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         if (!dev) {{ fprintf(stderr, "No Metal device\\n"); return 2; }}
         id<MTLCommandQueue> queue = [dev newCommandQueue];
+        if (!queue) {{ fprintf(stderr, "No Metal queue\\n"); return 2; }}
         NSError* err = nil;
         NSString* src = [NSString stringWithContentsOfFile:@"{metal_path}" encoding:NSUTF8StringEncoding error:&err];
+        if (!src) {{ fprintf(stderr, "Metal source load error\\n"); return 3; }}
         MTLCompileOptions* opts = [MTLCompileOptions new];
+#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+        if (@available(macOS 15.0, *)) {{
+            opts.mathMode = MTLMathModeSafe;
+            opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+        }} else {{
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        opts.fastMathEnabled = NO;
+            opts.fastMathEnabled = NO;
 #pragma clang diagnostic pop
+        }}
+#else
+        opts.fastMathEnabled = NO;
+#endif
         id<MTLLibrary> lib = [dev newLibraryWithSource:src options:opts error:&err];
         if (!lib) {{ fprintf(stderr, "Metal compile error: %s\\n", [[err localizedDescription] UTF8String]); return 3; }}
         id<MTLComputePipelineState> psos[{len(pso_names)}];
@@ -489,7 +510,7 @@ int main(int argc, char** argv) {{
 
         size_t staBytes = (size_t)NS * 6 * sizeof(double);
         size_t qBytes   = (size_t)NF * 6 * sizeof(double);
-        size_t outBytes = (size_t)NF * 15 * sizeof(double);
+        size_t outBytes = (size_t)NF * 16 * sizeof(double);
 
         id<MTLBuffer> bSta = [dev newBufferWithLength:staBytes options:MTLResourceStorageModeShared];
         id<MTLBuffer> bQ   = [dev newBufferWithLength:qBytes   options:MTLResourceStorageModeShared];
@@ -497,16 +518,25 @@ int main(int argc, char** argv) {{
         if (!bSta || !bQ || !bOut) {{ fprintf(stderr, "MTLBuffer alloc failed\\n"); return 4; }}
 
         FILE* f;
-        f = fopen(staPath, "rb"); if (!f) return 5; fread([bSta contents], 1, staBytes, f); fclose(f);
-        f = fopen(qPath,   "rb"); if (!f) return 5; fread([bQ   contents], 1, qBytes,   f); fclose(f);
+        f = fopen(staPath, "rb"); if (!f) return 5;
+        if (fread([bSta contents], 1, staBytes, f) != staBytes) {{ fclose(f); return 5; }}
+        fclose(f);
+        f = fopen(qPath,   "rb"); if (!f) return 5;
+        if (fread([bQ   contents], 1, qBytes,   f) != qBytes) {{ fclose(f); return 5; }}
+        fclose(f);
         {hyd_ty} hydVal;
-        f = fopen(hydPath, "rb"); if (!f) return 5; fread(&hydVal, sizeof(hydVal), 1, f); fclose(f);
+        f = fopen(hydPath, "rb"); if (!f) return 5;
+        if (fread(&hydVal, sizeof(hydVal), 1, f) != 1) {{ fclose(f); return 5; }}
+        fclose(f);
         {ves_ty} vesVal;
-        f = fopen(vesPath, "rb"); if (!f) return 5; fread(&vesVal, sizeof(vesVal), 1, f); fclose(f);
+        f = fopen(vesPath, "rb"); if (!f) return 5;
+        if (fread(&vesVal, sizeof(vesVal), 1, f) != 1) {{ fclose(f); return 5; }}
+        fclose(f);
 
-        // Warmup + timed 5-run average
-        uint32_t flt = 0u;
+        // Warmup + timed 5-run average (accumulating faults across warmup & all reps)
+        uint32_t flt = 0u, flt_acc = 0u;
         lam_seakeeping__strip__strip_rao_6dof_f64_metal_run(dev, queue, psos, NS, NF, bSta, hydVal, vesVal, bQ, bOut, &flt);
+        flt_acc |= flt;
 
         mach_timebase_info_data_t tb; mach_timebase_info(&tb);
         int reps = 5;
@@ -514,13 +544,16 @@ int main(int argc, char** argv) {{
         for (int r = 0; r < reps; r++) {{
             flt = 0u;
             lam_seakeeping__strip__strip_rao_6dof_f64_metal_run(dev, queue, psos, NS, NF, bSta, hydVal, vesVal, bQ, bOut, &flt);
+            flt_acc |= flt;
         }}
         uint64_t t1 = mach_absolute_time();
         double ms = ((double)(t1 - t0) * tb.numer / tb.denom / 1e6) / (double)reps;
-        printf("GPU_MS=%.4f FAULT=%u\\n", ms, flt);
+        printf("GPU_MS=%.4f FAULT=%u\\n", ms, flt_acc);
 
-        f = fopen(outPath, "wb"); if (!f) return 6; fwrite([bOut contents], 1, outBytes, f); fclose(f);
-        return flt == 0u ? 0 : 7;
+        f = fopen(outPath, "wb"); if (!f) return 6;
+        if (fwrite([bOut contents], 1, outBytes, f) != outBytes) {{ fclose(f); return 6; }}
+        fclose(f);
+        return flt_acc == 0u ? 0 : 7;
     }}
 }}
 """)
@@ -545,7 +578,7 @@ int main(int argc, char** argv) {{
 
         run_out = subprocess.check_output([exe, sta_p, q_p, hyd_p, ves_p, out_p, str(ns), str(nf)], text=True)
         gpu_ms = float(re.search(r"GPU_MS=([0-9.]+)", run_out).group(1))
-        gpu_raw = np.fromfile(out_p, dtype=np.float64).reshape(nf, 15)
+        gpu_raw = np.fromfile(out_p, dtype=np.float64).reshape(nf, 16)
 
         # Also time C99 and Python (subsampled 64 queries for Python then scaled)
         clib = SeakeepingStripCLib(lam_bin, td)
@@ -553,17 +586,19 @@ int main(int argc, char** argv) {{
         c_mat = np.array([[
             h.omegaE, h.surgeRao, h.swayRao, h.heaveRao, h.rollRao, h.pitchRao, h.yawRao,
             h.heavePhaseRad, h.pitchPhaseRad, h.rollPhaseRad, h.rawPerA2, h.sigmaAwX, h.sigmaAwY,
-            h.zRelBowRao, h.vRelBowRao,
+            h.zRelBowRao, h.vRelBowRao, h.zBowRao,
         ] for h in c_hits], dtype=np.float64)
         max_gpu_c_diff = float(np.max(np.abs(gpu_raw - c_mat)))
 
         t_py0 = time.perf_counter()
-        n_py = 64
-        for idx in range(0, nf, nf // n_py):
+        n_py = min(64, nf)
+        step_py = max(1, nf // n_py)
+        py_idxs = list(range(0, nf, step_py))
+        for idx in py_idxs:
             bd = betas[idx // n_freq]
             rl = lams[idx % n_freq]
             rsw.stf_6dof_oblique_rao(float(rl), beta_deg=float(bd), B_h=0.60, chine=0.0, u0=1.085, h=1.80, omega_moor=0.75)
-        py_ms_est = ((time.perf_counter() - t_py0) * 1000.0) * (nf / float(n_py))
+        py_ms_est = ((time.perf_counter() - t_py0) * 1000.0) * (nf / float(len(py_idxs)))
 
         return {
             "n_stations": ns,
@@ -612,12 +647,12 @@ def enc_rao(r: StripRaoHitC) -> Any:
     return enc_pair([
         r.omegaE, r.surgeRao, r.swayRao, r.heaveRao, r.rollRao, r.pitchRao, r.yawRao,
         r.heavePhaseRad, r.pitchPhaseRad, r.rollPhaseRad, r.rawPerA2, r.sigmaAwX, r.sigmaAwY,
-        r.zRelBowRao, r.vRelBowRao,
+        r.zRelBowRao, r.vRelBowRao, r.zBowRao,
     ])
 
 
 def enc_spec_params(p: StripSpecParamsC) -> Any:
-    return enc_pair([p.hs, p.tp, p.gamma, p.betaMeanRad, p.spreadS, p.u0, p.depthH, p.omegaMoor, p.g])
+    return enc_pair([p.hs, p.tp, p.gamma, p.betaMeanRad, p.spreadS, p.u0, p.depthH, p.g])
 
 
 def enc_spec_bin(b: StripSpecBinC) -> Any:
@@ -660,7 +695,7 @@ def generate_ci_fixtures(clib: SeakeepingStripCLib, out_path: str) -> None:
     db_g = np.full(6, math.radians(10.0), dtype=np.float64)
     sp_p = StripSpecParamsC(
         hs=0.08, tp=1.45, gamma=3.3, betaMeanRad=math.radians(135.0),
-        spreadS=8.0, u0=1.085, depthH=1.80, omegaMoor=0.75, g=9.81,
+        spreadS=8.0, u0=1.085, depthH=1.80, g=9.81,
     )
     bins = clib.jonswap_grid(om_g, bt_g, do_g, db_g, sp_p)
 
@@ -734,7 +769,7 @@ def render_validation_svg(
         series: list[tuple[str, str, list[tuple[float, float]], str]],
     ):
         parts.append(f'<rect x="{px}" y="{py}" width="{pw}" height="{ph}" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.2"/>')
-        parts.append(f'<text x="{px+pw*0.5:.1f}" y="{py+22}" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">{title}</text>')
+        parts.append(f'<text x="{px+pw*0.5:.1f}" y="{py+22}" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">{xml_escape(title)}</text>')
         gx, gy, gw, gh = px + 48, py + 38, pw - 66, ph - 82
         parts.append(f'<rect x="{gx}" y="{gy}" width="{gw}" height="{gh}" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>')
 
@@ -754,8 +789,8 @@ def render_validation_svg(
             parts.append(f'<line x1="{gx}" y1="{yy:.1f}" x2="{gx+gw}" y2="{yy:.1f}" stroke="#e2e8f0" stroke-width="0.9"/>')
             parts.append(f'<text x="{gx-6}" y="{yy+3.5:.1f}" text-anchor="end" font-size="10" fill="#475569">{t:.2g}</text>')
 
-        parts.append(f'<text x="{gx+gw*0.5:.1f}" y="{gy+gh+33}" text-anchor="middle" font-size="11" fill="#334155">{xlabel}</text>')
-        parts.append(f'<text x="{px+15}" y="{gy+gh*0.5:.1f}" text-anchor="middle" font-size="11" fill="#334155" transform="rotate(-90 {px+15} {gy+gh*0.5:.1f})">{ylabel}</text>')
+        parts.append(f'<text x="{gx+gw*0.5:.1f}" y="{gy+gh+33}" text-anchor="middle" font-size="11" fill="#334155">{xml_escape(xlabel)}</text>')
+        parts.append(f'<text x="{px+15}" y="{gy+gh*0.5:.1f}" text-anchor="middle" font-size="11" fill="#334155" transform="rotate(-90 {px+15} {gy+gh*0.5:.1f})">{xml_escape(ylabel)}</text>')
 
         # Plot series
         leg_x = gx + 10
@@ -774,7 +809,7 @@ def render_validation_svg(
                 for x, y in clipped:
                     parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4.0" fill="{color}" stroke="#ffffff" stroke-width="1.2"/>')
                 parts.append(f'<circle cx="{leg_x+8}" cy="{leg_y-3}" r="3.8" fill="{color}"/>')
-            parts.append(f'<text x="{leg_x+22}" y="{leg_y}" font-size="10.2" fill="#1e293b">{label}</text>')
+            parts.append(f'<text x="{leg_x+22}" y="{leg_y}" font-size="10.2" fill="#1e293b">{xml_escape(label)}</text>')
             leg_y += 15
 
     draw_panel(
@@ -791,7 +826,7 @@ def render_validation_svg(
     draw_panel(
         412, 46, 376, 356,
         "Journée Wigley IV Added Resistance", "Wavelength ratio λ / L", "σ_aw = R_aw / (ρ g ζ_a² B² / L)",
-        (0.6, 2.2), (0.0, 5.5),
+        (0.6, 2.2), (0.0, 7.0),
         [
             ("Gerritsma-Beukelman (.lamp)", "#0f766e", [(r["lamL"], r["sigma_aw"]) for r in wig_curve], "line"),
             ("TU Delft EFD σ_aw (Table 8-IV)", "#be123c", [(r["lamL"], r["sigma_aw_efd"]) for r in wig_efd], "dot"),
@@ -810,9 +845,11 @@ def render_validation_svg(
     )
 
     parts.append("</svg>\n")
-    os.makedirs(os.path.dirname(out_svg), exist_ok=True)
+    svg_txt = "\n".join(parts)
+    ET.fromstring(svg_txt)  # Assert strict well-formed XML
+    os.makedirs(os.path.dirname(os.path.abspath(out_svg)), exist_ok=True)
     with open(out_svg, "w", encoding="utf-8") as f:
-        f.write("\n".join(parts))
+        f.write(svg_txt)
 
 
 # ============================================================================
@@ -834,8 +871,8 @@ def main() -> None:
         if args.gen_fixtures:
             generate_ci_fixtures(clib, PROBLEMS_OUT)
 
-        # --- 1. Exact Machine-Precision Parity vs Python `stf_6dof_oblique_rao` ---
-        print("\n=== 1. Exact Parity vs Python `run_seakeeping_waves.stf_6dof_oblique_rao` ===")
+        # --- 1. Analytical Limits, Shallow Dispersion, JONSWAP w->0 & Independent Python Parity ---
+        print("\n=== 1. Analytical Limits, Shallow-Water Dispersion & Independent Python Parity ===")
         sta_w = build_wigley_stations(L=rsw.L_HULL, B=rsw.B_WIGLEY, T=rsw.T_DRAFT, a2=0.0, alpha=0.0, chine=0.0, n_sta=100)
         hyd_py = rsw.exact_hull_hydrostatics(rsw.L_HULL, rsw.B_WIGLEY, rsw.T_DRAFT, 0.0)
         ves_w = StripVesselParamsC(
@@ -848,39 +885,63 @@ def main() -> None:
             vSlamCrit=0.093 * math.sqrt(rsw.GRAV * rsw.L_HULL), uRefDamp=rsw.U_INF,
         )
         hyd_c = clib.hydrostatics(sta_w, ves_w)
-        # Match exact analytic hydrostatics from `exact_hull_hydrostatics` for bit-level parity check
-        hyd_exact = StripHydroC(
-            hyd_py["volume_m3"], hyd_py["mass_kg"], 0.0, hyd_py["z_B_m"],
-            hyd_c.aWp, 0.0, hyd_c.c33, 0.0, hyd_c.c55,
-            hyd_py["C44_Nm_per_rad"], hyd_py["I44_kgm2"], hyd_py["I55_kgm2"], hyd_py["I66_kgm2"],
-        )
 
-        parity_max_err = 0.0
-        for beta_deg in (180.0, 135.0, 90.0):
-            lams = [0.80, 1.00, 1.25, 1.50, 2.00]
-            qs = []
-            for rl in lams:
-                lam = rl * rsw.L_HULL
-                k = 2.0 * math.pi / lam
-                om0 = math.sqrt(rsw.GRAV * k * math.tanh(k * rsw.WATER_DEPTH_H))
-                qs.append(StripWaveQueryC(om0, k, math.radians(beta_deg), rsw.U_INF, rsw.WATER_DEPTH_H, rsw.OMEGA_MOOR_6DOF))
-            hits, _ = clib.rao_6dof(sta_w, hyd_exact, ves_w, qs)
-            for rl, h in zip(lams, hits):
-                ref = rsw.stf_6dof_oblique_rao(rl, beta_deg=beta_deg, B_h=rsw.B_WIGLEY, chine=0.0, u0=rsw.U_INF, h=rsw.WATER_DEPTH_H, omega_moor=rsw.OMEGA_MOOR_6DOF)
-                errs = [
-                    abs(h.surgeRao - ref["surge_rao"]),
-                    abs(h.swayRao - ref["sway_rao"]),
-                    abs(h.heaveRao - ref["heave_rao"]),
-                    abs(h.rollRao - ref["roll_rao"]),
-                    abs(h.pitchRao - ref["pitch_rao"]),
-                    abs(h.yawRao - ref["yaw_rao"]),
-                    abs(h.sigmaAwX - ref["sigma_drift_x"]),
-                    abs(h.sigmaAwY - ref["sigma_drift_y"]),
-                ]
-                parity_max_err = max(parity_max_err, max(errs))
-        print(f"  Max 6-DOF RAO + drift error vs Python `stf_6dof_oblique_rao` (180/135/90 deg): {parity_max_err:.3e}")
-        assert parity_max_err < 1e-10, f"STF parity mismatch: {parity_max_err}"
-        results["python_stf_parity_max_err"] = parity_max_err
+        # 1a. Long-wave hydrostatic beam-sea static roll limit with NON-ZERO zG (KG != T) & orbital sway cancellation
+        ves_zg = StripVesselParamsC(
+            rho=1025.0, g=9.81, lengthL=3.0, beamB=0.60, draftT=0.1875,
+            kg=0.120,  # zG = -0.0675 m != 0
+            kxx=0.192, kyy=0.75, kzz=0.75,
+            chineFactor=0.0, xBow=-1.20, zBowDraft=0.1875, vSlamCrit=0.50, uRefDamp=1.0,
+        )
+        hyd_zg = clib.hydrostatics(sta_w, ves_zg)
+        k_long = 2.0 * math.pi / 400.0  # lambda = 400 m >> L = 3 m
+        om_long = math.sqrt(9.81 * k_long * math.tanh(k_long * 500.0))
+        q_beam_long = StripWaveQueryC(om_long, k_long, 0.5 * math.pi, 0.0, 500.0, 0.0)
+        h_beam_long = clib.rao_6dof(sta_w, hyd_zg, ves_zg, [q_beam_long])[0][0]
+        sway_target = 1.0 / math.tanh(k_long * 500.0)
+        print(
+            f"  Long beam wave (zG={ves_zg.kg - ves_zg.draftT:+.4f} m): heave={h_beam_long.heaveRao:.5f}, "
+            f"roll/(kA)={h_beam_long.rollRao:.5f} (exact 1.0), sway/orbital={h_beam_long.swayRao/sway_target:.5f} (exact 1.0), "
+            f"sigma_aw_x={h_beam_long.sigmaAwX:.2e}"
+        )
+        assert abs(h_beam_long.heaveRao - 1.0) < 5e-3
+        assert abs(h_beam_long.rollRao - 1.0) < 5e-3
+        assert abs(h_beam_long.swayRao / sway_target - 1.0) < 5e-3
+        assert abs(h_beam_long.sigmaAwX) < 1e-12
+
+        # 1b. Unclamped following-sea & overtaking encounter frequencies on full-scale ship (omega_e < 0.25 and < 0)
+        k_fol = 2.0 * math.pi / 180.0
+        om_fol = math.sqrt(9.81 * k_fol)
+        q_fol_pos = StripWaveQueryC(om_fol, k_fol, 0.0, 12.0, 500.0, 0.0)   # ome = 0.585 - 0.419 = +0.166 < 0.25
+        q_fol_neg = StripWaveQueryC(om_fol, k_fol, 0.0, 20.0, 500.0, 0.0)   # ome = 0.585 - 0.698 = -0.113 < 0
+        h_fol = clib.rao_6dof(sta_w, hyd_c, ves_w, [q_fol_pos, q_fol_neg])[0]
+        ome_exp_pos = om_fol - k_fol * 12.0
+        ome_exp_neg = om_fol - k_fol * 20.0
+        assert abs(h_fol[0].omegaE - ome_exp_pos) < 1e-4 and abs(h_fol[1].omegaE - ome_exp_neg) < 1e-4
+        print(f"  Unclamped following/overtaking omega_e: +{h_fol[0].omegaE:.4f} (exp {ome_exp_pos:.4f}), {h_fol[1].omegaE:.4f} (exp {ome_exp_neg:.4f}) rad/s")
+
+        # 1c. JONSWAP w->0 decay & shallow-water Airy dispersion (w=1e-4, h=0.05 m)
+        om_edge = np.array([1e-6, 1e-4, 0.4, 0.62831853, 1.0, 1.5], dtype=np.float64)
+        bt_edge = np.full(6, math.pi, dtype=np.float64)
+        do_edge = np.array([1e-5, 1e-4, 0.2, 0.2, 0.4, 0.5], dtype=np.float64)
+        db_edge = np.ones(6, dtype=np.float64)
+        sp_shallow = StripSpecParamsC(2.0, 10.0, 3.3, math.pi, 0.0, 0.0, 0.05, 9.81)
+        bins_sh = clib.jonswap_grid(om_edge, bt_edge, do_edge, db_edge, sp_shallow)
+        assert bins_sh[0].sDens == 0.0, f"JONSWAP w=1e-6 did not vanish: {bins_sh[0].sDens}"
+        k_sh = bins_sh[1].k
+        disp_rel = abs(9.81 * k_sh * math.tanh(k_sh * 0.05) - (1e-4) ** 2) / ((1e-4) ** 2)
+        assert disp_rel < 1e-10, f"Shallow-water dispersion error: {disp_rel}"
+        print(f"  JONSWAP w=1e-6 sDens={bins_sh[0].sDens:.1e} | shallow dispersion (w=1e-4, h=0.05 m) rel_err={disp_rel:.2e}")
+
+        results["physics_limit_checks"] = {
+            "beam_long_heave_rao": round(h_beam_long.heaveRao, 5),
+            "beam_long_roll_rao_nonzero_zG": round(h_beam_long.rollRao, 5),
+            "beam_long_sway_over_orbital": round(h_beam_long.swayRao / sway_target, 5),
+            "following_omega_e_pos": round(h_fol[0].omegaE, 5),
+            "following_omega_e_neg": round(h_fol[1].omegaE, 5),
+            "jonswap_w1e6_sdens": bins_sh[0].sDens,
+            "shallow_dispersion_rel_err": disp_rel,
+        }
 
         # --- 2. Journée (1992) TU Delft Wigley Model IV EFD Validation (Fn = 0.20, a2 = 0.2) ---
         print("\n=== 2. Journée (1992) TU Delft Wigley Model IV EFD (`Fn = 0.20`, `a2 = 0.2`) ===")
@@ -901,7 +962,6 @@ def main() -> None:
         print(f"  Model IV hydrostatics: vol={hyd_m4.vol:.5f} m^3 vs EFD {m4['vol_m3']:.4f} (err={vol_err_m4*100:.2f}%)")
         assert vol_err_m4 < 0.005
 
-        efd_rows_m4 = [r for r in m4["table8_motions_added_resistance"]["Fn_0.20"] if r["amplitude_group"] == 2 or r["lambda_over_L"] in (0.75, 1.75)]
         # Deduplicate by lambda_over_L keeping group 2 when available
         by_lam: dict[float, dict[str, Any]] = {}
         for r in m4["table8_motions_added_resistance"]["Fn_0.20"]:
@@ -938,6 +998,7 @@ def main() -> None:
         hits_dense, _ = clib.rao_6dof(sta_m4, hyd_m4, ves_m4, qs_dense)
         wig_curve_plot = [{"lamL": float(rl), "heave": h.heaveRao, "pitch": h.pitchRao, "sigma_aw": h.sigmaAwX} for rl, h in zip(lam_dense, hits_dense)]
 
+        assert float(np.mean(heave_errs)) < 0.12, f"Wigley IV mean heave err too large: {np.mean(heave_errs)}"
         results["journee_wigley_iv_fn020"] = {
             "vol_err_pct": round(vol_err_m4 * 100.0, 3),
             "mean_heave_rel_err_ge_1L": round(float(np.mean(heave_errs)), 4),
@@ -997,7 +1058,7 @@ def main() -> None:
         d_bt = np.full(BT.size, float(bt_1d[1] - bt_1d[0]))
         sp_s175 = StripSpecParamsC(
             hs=5.0, tp=11.0, gamma=3.3, betaMeanRad=math.radians(135.0),
-            spreadS=8.0, u0=u_s175, depthH=500.0, omegaMoor=0.05, g=9.81,
+            spreadS=8.0, u0=u_s175, depthH=500.0, g=9.81,
         )
         bins_s175 = clib.jonswap_grid(OM.ravel(), BT.ravel(), d_om, d_bt, sp_s175)
         hs_rec = 4.0 * math.sqrt(sum(b.weightE for b in bins_s175))
@@ -1006,20 +1067,44 @@ def main() -> None:
         w_irreg = np.array([b.weightE for b in bins_s175], dtype=np.float64)
         raos_irreg, ir_ms = clib.rao_6dof(sta_s175, hyd_s175, ves_s175, q_irreg)
         resp_s175 = clib.spectral_response(raos_irreg, q_irreg, w_irreg, ves_s175)
+
+        # Independent Python spectral parity check (including longitudinal cos(pi - beta) R_aw_x projection)
+        m0_h_py = sum((r.heaveRao ** 2) * float(we) for r, we in zip(raos_irreg, w_irreg))
+        m4_bow_py = sum((r.omegaE ** 4) * (r.zBowRao ** 2) * float(we) for r, we in zip(raos_irreg, w_irreg))
+        raw_x_py = sum(2.0 * r.rawPerA2 * math.cos(math.pi - q.betaRad) * float(we) for r, q, we in zip(raos_irreg, q_irreg, w_irreg))
+        m0_rel_py = sum((r.zRelBowRao ** 2) * float(we) for r, we in zip(raos_irreg, w_irreg))
+        m2_rel_py = sum((r.vRelBowRao ** 2) * float(we) for r, we in zip(raos_irreg, w_irreg))
+        pslam_py = math.exp(-(ves_s175.zBowDraft ** 2) / (2.0 * m0_rel_py) - (ves_s175.vSlamCrit ** 2) / (2.0 * m2_rel_py))
+        spec_parity_err = max(
+            abs(resp_s175.rmsHeave - math.sqrt(m0_h_py)),
+            abs(resp_s175.rmsBowAccelG - math.sqrt(m4_bow_py) / 9.81),
+            abs(resp_s175.rawMeanN - raw_x_py) / max(abs(raw_x_py), 1.0),
+            abs(resp_s175.pSlam - pslam_py),
+        )
+        assert spec_parity_err < 1e-12, f"Spectral Python parity err: {spec_parity_err}"
+
+        # Also check pure beam-sea irregular wave gives zero longitudinal R_aw_x
+        q_beam_irreg = [StripWaveQueryC(q.omega0, q.k, 0.5 * math.pi, 0.0, 500.0, 0.05) for q in q_irreg[:12]]
+        r_beam_irreg, _ = clib.rao_6dof(sta_s175, hyd_s175, ves_s175, q_beam_irreg)
+        resp_beam = clib.spectral_response(r_beam_irreg, q_beam_irreg, w_irreg[:12], ves_s175)
+        assert abs(resp_beam.rawMeanN) < 1e-9, f"Beam-sea longitudinal R_aw_x should vanish, got {resp_beam.rawMeanN}"
+
         print(
-            f"  S-175 short-crested SS-6 ({OM.size} bins, {ir_ms:.2f} ms C99): "
+            f"  S-175 short-crested SS-6 ({OM.size} bins, {ir_ms:.2f} ms C99, py_parity={spec_parity_err:.2e}): "
             f"Hs_check={hs_rec:.6f} m | RMS heave={resp_s175.rmsHeave:.3f} m, pitch={resp_s175.rmsPitchDeg:.2f} deg, "
             f"roll={resp_s175.rmsRollDeg:.2f} deg, bow_a={resp_s175.rmsBowAccelG:.3f} g, "
-            f"R_aw_mean={resp_s175.rawMeanN/1e3:.1f} kN, P_emerge={resp_s175.pBowEmerge*100:.2f}%, P_slam={resp_s175.pSlam*100:.3f}%"
+            f"R_aw_x={resp_s175.rawMeanN/1e3:.1f} kN, P_emerge={resp_s175.pBowEmerge*100:.2f}%, P_slam={resp_s175.pSlam*100:.3f}%"
         )
         results["s175_irregular_ss6"] = {
             "n_bins": int(OM.size),
+            "c99_ms": round(ir_ms, 3),
+            "spectral_python_parity_err": spec_parity_err,
             "hs_check_m": round(hs_rec, 6),
             "rms_heave_m": round(resp_s175.rmsHeave, 4),
             "rms_pitch_deg": round(resp_s175.rmsPitchDeg, 3),
             "rms_roll_deg": round(resp_s175.rmsRollDeg, 3),
             "rms_bow_accel_g": round(resp_s175.rmsBowAccelG, 4),
-            "raw_mean_kN": round(resp_s175.rawMeanN / 1e3, 2),
+            "raw_mean_x_kN": round(resp_s175.rawMeanN / 1e3, 2),
             "p_bow_emerge": round(resp_s175.pBowEmerge, 5),
             "p_slam": round(resp_s175.pSlam, 6),
         }
@@ -1027,7 +1112,7 @@ def main() -> None:
         # --- 5. Live Apple Silicon Metal GPU 1,024-Query RAO Polar Benchmark ---
         if args.bench_gpu:
             print("\n=== 5. Apple Silicon Metal GPU 1,024-Query 6-DOF RAO Polar Benchmark ===")
-            gpu_res = benchmark_gpu_rao_polar(lam_bin, sta_w, hyd_exact, ves_w, n_freq=128, n_head=8)
+            gpu_res = benchmark_gpu_rao_polar(lam_bin, sta_w, hyd_c, ves_w, n_freq=128, n_head=8)
             print(
                 f"  1,024-pt RAO polar (NS=100): Metal GPU={gpu_res['gpu_ms']:.3f} ms | "
                 f"C99={gpu_res['c99_ms']:.3f} ms | Python~{gpu_res['python_ms_est']:.1f} ms -> "
@@ -1035,14 +1120,20 @@ def main() -> None:
             )
             assert gpu_res["max_gpu_vs_c99_diff"] < 1e-9, f"GPU vs C99 diff too large: {gpu_res['max_gpu_vs_c99_diff']}"
             results["gpu_polar_bench"] = gpu_res
+        elif os.path.exists(RESULTS_OUT):
+            with open(RESULTS_OUT, encoding="utf-8") as f_prev:
+                prev = json.load(f_prev)
+            if "gpu_polar_bench" in prev:
+                results["gpu_polar_bench"] = prev["gpu_polar_bench"]
 
-        render_validation_svg(wig_curve_plot, wig_efd_plot, s175_curve_plot, s175_efd_plot, SVG_OUT)
-        print(f"\nSaved validation SVG -> {os.path.relpath(SVG_OUT, ROOT)}")
+        if args.bench_gpu or not args.gen_fixtures:
+            render_validation_svg(wig_curve_plot, wig_efd_plot, s175_curve_plot, s175_efd_plot, SVG_OUT)
+            print(f"\nSaved validation SVG -> {os.path.relpath(SVG_OUT, ROOT)}")
 
-        os.makedirs(os.path.dirname(RESULTS_OUT), exist_ok=True)
-        with open(RESULTS_OUT, "w", encoding="utf-8") as f:
-            json.dump(results, f, indent=2)
-        print(f"Saved results JSON -> {os.path.relpath(RESULTS_OUT, ROOT)}")
+            os.makedirs(os.path.dirname(RESULTS_OUT), exist_ok=True)
+            with open(RESULTS_OUT, "w", encoding="utf-8") as f:
+                json.dump(results, f, indent=2)
+            print(f"Saved results JSON -> {os.path.relpath(RESULTS_OUT, ROOT)}")
 
 
 if __name__ == "__main__":
