@@ -295,7 +295,7 @@ int hw_surf_unit_wls(
         id<MTLBuffer> bsig  = mk_buf_copy(sig,     (size_t)Nz * sizeof(float));
         id<MTLBuffer> brow_s = mk_buf((size_t)NQ * 15 * sizeof(int32_t)); memset([brow_s contents], 0, (size_t)NQ * 15 * sizeof(int32_t));
         id<MTLBuffer> baug_s = mk_buf((size_t)NQ * 240 * sizeof(int32_t)); memset([baug_s contents], 0, (size_t)NQ * 240 * sizeof(int32_t));
-        id<MTLBuffer> bres  = mk_buf((size_t)NQ * 8 * sizeof(float));
+        id<MTLBuffer> bres  = mk_buf((size_t)NQ * 14 * sizeof(float));
 
         int32_t dims[8] = { NQ, NQ * 15, NQ * 240, N, Nx, Ny, Nz, NF };
         double sc[5] = { h, radiusFactor, (double)Nx, (double)Ny, (double)Nz };
@@ -314,7 +314,7 @@ int hw_surf_unit_wls(
         double t1 = CACurrentMediaTime();
         if (rc) return 3000 + rc;
         if (elapsed_ms) *elapsed_ms = (t1 - t0) * 1e3;
-        memcpy(wls_out, [bres contents], (size_t)NQ * 8 * sizeof(float));
+        memcpy(wls_out, [bres contents], (size_t)NQ * 14 * sizeof(float));
         return 0;
     }
 }
@@ -454,7 +454,7 @@ void* hw_ss_create(
         c->btris = mk_buf_copy(tris, (size_t)NT * 13u * 4u);
         c->bwet  = mk_buf((size_t)c->NT2 * 18u * 4u);
         c->bsq   = mk_buf((size_t)c->NT2 * 8u * 4u);
-        c->bwls  = mk_buf((size_t)c->NT2 * 8u * 4u);
+        c->bwls  = mk_buf((size_t)c->NT2 * 14u * 4u);
         c->bshape_nt2 = mk_buf((size_t)c->NT2 * 4u); memset([c->bshape_nt2 contents], 0, (size_t)c->NT2 * 4u);
         c->bshape_r = mk_buf((size_t)c->NT2 * 15u * 4u); memset([c->bshape_r contents], 0, (size_t)c->NT2 * 15u * 4u);
         c->bshape_a = mk_buf((size_t)c->NT2 * 240u * 4u); memset([c->bshape_a contents], 0, (size_t)c->NT2 * 240u * 4u);
@@ -747,7 +747,7 @@ int hw_ss_eval_and_precond(
                 if (wt_p[k * 18 + 15] > 1e-14f) {
                     nwet++;
                     int32_t okv;
-                    memcpy(&okv, &wl_p[k * 8 + 7], sizeof(int32_t));
+                    memcpy(&okv, &wl_p[k * 14 + 13], sizeof(int32_t));
                     if (okv != 0) nok++;
                 }
             }
@@ -1209,7 +1209,7 @@ void* hw_sc_create(
         c->btris = mk_buf_copy(tris, (size_t)NT * 13u * 4u);
         c->bwet  = mk_buf((size_t)c->NT2 * 18u * 4u);
         c->bsq   = mk_buf((size_t)c->NT2 * 8u * 4u);
-        c->bwls  = mk_buf((size_t)c->NT2 * 8u * 4u);
+        c->bwls  = mk_buf((size_t)c->NT2 * 14u * 4u);
         c->bshape_nt2 = mk_buf((size_t)c->NT2 * 4u); memset([c->bshape_nt2 contents], 0, (size_t)c->NT2 * 4u);
     }
     int32_t max_q = (c->NT2 > c->maxNH) ? c->NT2 : c->maxNH;
@@ -1219,7 +1219,7 @@ void* hw_sc_create(
     c->bhull_idx = mk_buf((size_t)c->maxNH * 4u);
     c->bcell_to_hull = mk_buf((size_t)c->N * 4u);
     c->bcq = mk_buf((size_t)c->maxNH * 8u * 4u);
-    c->bcwls = mk_buf((size_t)c->maxNH * 8u * 4u);
+    c->bcwls = mk_buf((size_t)c->maxNH * 14u * 4u);
 
     c->eta0 = (float*)calloc((size_t)c->NF, 4u);
     c->phiS0 = (float*)calloc((size_t)c->NF, 4u);
@@ -1405,10 +1405,10 @@ static int sc_wls_eval_split(HwSurfCoupledCtx* c, int32_t nq, id<MTLBuffer> bq, 
         float* wl = (float*)[bwls_out contents];
         for (int32_t m = 0; m < n_act; m++) {
             int32_t k = c->vlm_qmap[m];
-            wl[k * 8 + 0] += fld[m * 4 + 0];
-            wl[k * 8 + 1] += fld[m * 4 + 1];
-            wl[k * 8 + 2] += fld[m * 4 + 2];
-            wl[k * 8 + 3] += fld[m * 4 + 3];
+            wl[k * 14 + 0] += fld[m * 4 + 0];
+            wl[k * 14 + 1] += fld[m * 4 + 1];
+            wl[k * 14 + 2] += fld[m * 4 + 2];
+            wl[k * 14 + 3] += fld[m * 4 + 3];
         }
     }
     return 0;
@@ -1831,7 +1831,7 @@ static int sc_eval_stage(
             int32_t nh_ok = 0;
             for (int32_t k = 0; k < nh; k++) {
                 int32_t okv;
-                memcpy(&okv, &cwl_p[k * 8 + 7], sizeof(int32_t));
+                memcpy(&okv, &cwl_p[k * 14 + 13], sizeof(int32_t));
                 if (okv != 0) nh_ok++;
             }
             c->last_nh = nh; c->last_nh_ok = nh_ok;
@@ -1930,7 +1930,7 @@ static int sc_eval_stage(
                 if (wt_p[k * 18 + 15] > 1e-14f) {
                     nwet++;
                     int32_t okv;
-                    memcpy(&okv, &wl_p[k * 8 + 7], sizeof(int32_t));
+                    memcpy(&okv, &wl_p[k * 14 + 13], sizeof(int32_t));
                     if (okv != 0) nok++;
                 }
             }
@@ -3236,16 +3236,19 @@ def test_6_2_harmonic_wls_exactness(lib: ctypes.CDLL):
     nq = len(q_tris)
     queries = np.zeros((nq, 8), dtype=np.float32)
     ex_phi = np.zeros(nq); ex_grad = np.zeros((nq, 3)); ex_hn = np.zeros((nq, 3))
+    ex_hd = np.zeros((nq, 3)); ex_ho = np.zeros((nq, 3))
     for q in range(nq):
         c_loc = (q_tris[q, 0:3] + q_tris[q, 3:6] + q_tris[q, 6:9]) / 3.0
         n_q = c_loc / np.linalg.norm(c_loc)
         p_q = xc_wls + a_wls * n_q
         pv, gv, Hv = harm_phi_grad_hess(p_q[0], p_q[1], p_q[2])
         ex_phi[q] = pv; ex_grad[q] = gv; ex_hn[q] = Hv @ n_q
+        ex_hd[q] = [Hv[0, 0], Hv[1, 1], Hv[2, 2]]
+        ex_ho[q] = [Hv[0, 1], Hv[0, 2], Hv[1, 2]]
         queries[q, 0:3] = p_q; queries[q, 3:6] = n_q
         queries[q, 6] = float(np.dot(gv, n_q)); queries[q, 7] = 1.0
 
-    wls_out = np.zeros((nq, 8), dtype=np.float32)
+    wls_out = np.zeros((nq, 14), dtype=np.float32)
     ms_out = ctypes.c_double(0.0)
     rc = lib.hw_surf_unit_wls(
         nq, nx, ny, nz,
@@ -3262,13 +3265,15 @@ def test_6_2_harmonic_wls_exactness(lib: ctypes.CDLL):
         ctypes.byref(ms_out),
     )
     assert rc == 0
-    n_ok = int(np.sum(wls_out[:, 7].view(np.int32) == 1))
+    n_ok = int(np.sum(wls_out[:, 13].view(np.int32) == 1))
     phi_err = float(np.max(np.abs(wls_out[:, 0] - ex_phi)))
     grad_err = float(np.max(np.linalg.norm(wls_out[:, 1:4] - ex_grad, axis=1)))
     hn_err = float(np.max(np.linalg.norm(wls_out[:, 4:7] - ex_hn, axis=1)))
+    hd_err = float(np.max(np.linalg.norm(wls_out[:, 7:10] - ex_hd, axis=1)))
+    ho_err = float(np.max(np.linalg.norm(wls_out[:, 10:13] - ex_ho, axis=1)))
     print(f"  NQ={nq}, ok={n_ok}/{nq}, Metal df64 time={ms_out.value:.2f} ms")
-    print(f"  max err: phi={phi_err:.3e}, grad={grad_err:.3e}, H*n={hn_err:.3e}")
-    assert n_ok == nq and phi_err < 1e-6 and grad_err < 1e-5 and hn_err < 1e-4
+    print(f"  max err: phi={phi_err:.3e}, grad={grad_err:.3e}, H*n={hn_err:.3e}, Hdiag={hd_err:.3e}, Hoff={ho_err:.3e}")
+    assert n_ok == nq and phi_err < 1e-6 and grad_err < 1e-5 and hn_err < 1e-4 and hd_err < 1e-4 and ho_err < 1e-4
     print("  -> Test 6.2 PASSED")
 
 
@@ -3762,7 +3767,7 @@ def main():
     ap.add_argument("--build-dir", default="/tmp/hw_surface_metal_build")
     args = ap.parse_args()
 
-    lam_bin = find_lam_bin()
+    lam_bin = find_lam_bin(ROOT)
     lib = build_metal_surface_lib(lam_bin, args.build_dir)
     sel = set(args.tests.split(","))
 

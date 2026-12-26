@@ -62,6 +62,7 @@ CORPORA: list[tuple[str, str, str]] = [
     ("lam_hullwave", "hullwave_steady.lay", "problems_steady.json"),
     ("lam_hullwave", "hullwave_grad.lay", "problems_grad.json"),
     ("lam_hullwave", "hullwave_grad_2dof.lay", "problems_grad_2dof.json"),
+    ("lam_hullwave", "hullwave_grad_foiling.lay", "problems_grad_foiling.json"),
     ("lam_hullwave", "hullwave_surface.lay", "problems_surface.json"),
     ("lam_hullwave", "hullwave_vlm.lay", "problems_vlm.json"),
     ("lam_hullwave", "prop_vlm_grad.lay", "problems_prop_grad.json"),

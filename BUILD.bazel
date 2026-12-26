@@ -2,3 +2,39 @@ exports_files([
     "laminate.toml",
     "requirements.txt",
 ])
+
+# All 25 Lam Studio .lamp plugins (cached per-target by Bazel disk/remote cache).
+# Build with: bazel build --repo_env=LAM_BIN=/path/to/lam //:studio_lamps
+filegroup(
+    name = "studio_lamps",
+    srcs = [
+        "//lam_ad:kochin_ad_lamp",
+        "//lam_froude:froude_lamp",
+        "//lam_hullwave:hullwave_coupled_lamp",
+        "//lam_hullwave:hullwave_grad_2dof_lamp",
+        "//lam_hullwave:hullwave_grad_lamp",
+        "//lam_hullwave:hullwave_lamp",
+        "//lam_hullwave:hullwave_rk4_lamp",
+        "//lam_hullwave:hullwave_steady_lamp",
+        "//lam_hullwave:hullwave_surface_lamp",
+        "//lam_hullwave:hullwave_vlm_grad_lamp",
+        "//lam_hullwave:hullwave_vlm_lamp",
+        "//lam_hullwave:prop_cad_lamp",
+        "//lam_hullwave:prop_vlm_grad_lamp",
+        "//lam_hydro:hull_cad_lamp",
+        "//lam_hydro:hydrostatics_lamp",
+        "//lam_interfoam:interfoam_lamp",
+        "//lam_kochin:kochin_lamp",
+        "//lam_les:les_lamp",
+        "//lam_rankine:rankine_lamp",
+        "//lam_sdf_brick:sdf_mesh_bake_lamp",
+        "//lam_sdf_brick:sdf_raymarch_lamp",
+        "//lam_seakeeping:seakeeping_lamp",
+        "//lam_urans:urans_lamp",
+        "//lam_vof:vof3d_lamp",
+        "//lam_wave_ib:wave_ib_lamp",
+    ],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+    visibility = ["//visibility:public"],
+)

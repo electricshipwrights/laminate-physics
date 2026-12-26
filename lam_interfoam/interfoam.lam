@@ -928,7 +928,7 @@ def ifSdfLesGradAxis(alpha, velC, cm1, cp1, opM1, opP1, inv2Dx) = {
   (daSq, (vP - vM) * inv2Dx)
 }
 
-def ifSdfMomAxis(velC, cm2, cm1, cp1, cp2, opM1, opP1, ax, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick) = {
+def ifSdfMomAxis(velC, uInf, cm2, cm1, cp1, cp2, opM1, opP1, ax, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick) = {
   val zeroV3 = Vec3(0.0, 0.0, 0.0)
   val qM1 = cm1._2._1
   val qP1 = cp1._2._1
@@ -976,13 +976,15 @@ def ifSdfMomAxis(velC, cm2, cm1, cp1, cp2, opM1, opP1, ax, rhoC, nuMol, muC, dx,
   } else {
     (zeroV3, zeroV3)
   }
-
   val advQ = (advE + advW) * invDx
   val viscDiff = (viscE - viscW) * invDx
   val viscF = if (opP1 <= 0.0 || opM1 <= 0.0) {
     val wallM1 = if (opM1 > 0.0) 0.0 else 1.0 - notSolidOf(cm1._1._1._2.im)
     val wallP1 = if (opP1 > 0.0) 0.0 else 1.0 - notSolidOf(cp1._1._1._2.im)
-    viscDiff - spaldingAxisWallStress(velC, ax, rhoC, nuMol, dx, wallP1 + wallM1)
+    // Galilean-invariant outer domain wall velocity `(uInf, 0, 0)`: bit-identical to `velC` when
+    // `uInf == 0` (stationary tanks), and eliminates artificial rough-pipe pressure drop in
+    // body-frame towing tanks (`uInf > 0`) where tank walls move with the undisturbed water.
+    viscDiff - spaldingAxisWallStress(velC - Vec3(uInf, 0.0, 0.0), ax, rhoC, nuMol, dx, wallP1 + wallM1)
   } else {
     viscDiff
   }
@@ -1058,9 +1060,9 @@ def if2SdfMomSaCell(c, nbr6_1, nbr6_2, cfg) = {
       val nuNew = nuRaw.clamp(sgsFloor, nuCap) * pore
 
       val muC = muMol + rhoC * nuNew
-      val (adv0, vf0) = ifSdfMomAxis(velC, xm2, xm1, xp1, xp2, opXm1, opXp1, 0, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick)
-      val (adv1, vf1) = ifSdfMomAxis(velC, ym2, ym1, yp1, yp2, opYm1, opYp1, 1, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick)
-      val (adv2, vf2) = ifSdfMomAxis(velC, zm2, zm1, zp1, zp2, opZm1, opZp1, 2, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick)
+      val (adv0, vf0) = ifSdfMomAxis(velC, uInf, xm2, xm1, xp1, xp2, opXm1, opXp1, 0, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick)
+      val (adv1, vf1) = ifSdfMomAxis(velC, uInf, ym2, ym1, yp1, yp2, opYm1, opYp1, 1, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick)
+      val (adv2, vf2) = ifSdfMomAxis(velC, uInf, zm2, zm1, zp1, zp2, opZm1, opZp1, 2, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick)
       val advTot = adv0 + adv1 + adv2
       val viscAcc = (vf0 + vf1 + vf2) * (invDx * invRhoC)
       val qPred = velC + (viscAcc - advTot) * dt
@@ -1132,9 +1134,9 @@ def if2SdfMomLesCell(c, nbr6_1, nbr6_2, cfg) = {
       val nuSgs = (nuVreman.max(utNut.im) * fFs).min(nuCap) * pore
 
       val muC = muMol + rhoC * nuSgs
-      val (adv0, vf0) = ifSdfMomAxis(velC, xm2, xm1, xp1, xp2, opXm1, opXp1, 0, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, fFs)
-      val (adv1, vf1) = ifSdfMomAxis(velC, ym2, ym1, yp1, yp2, opYm1, opYp1, 1, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, fFs)
-      val (adv2, vf2) = ifSdfMomAxis(velC, zm2, zm1, zp1, zp2, opZm1, opZp1, 2, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, fFs)
+      val (adv0, vf0) = ifSdfMomAxis(velC, uInf, xm2, xm1, xp1, xp2, opXm1, opXp1, 0, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, fFs)
+      val (adv1, vf1) = ifSdfMomAxis(velC, uInf, ym2, ym1, yp1, yp2, opYm1, opYp1, 1, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, fFs)
+      val (adv2, vf2) = ifSdfMomAxis(velC, uInf, zm2, zm1, zp1, zp2, opZm1, opZp1, 2, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, fFs)
 
       val advTot = adv0 + adv1 + adv2
       val viscAcc = (vf0 + vf1 + vf2) * (invDx * invRhoC)
@@ -1237,8 +1239,9 @@ def if5SdfAxisVelFluid(rhoC, gz, pRgh, sp, cm, opM, cp, opP, vsAx, targetAx, hal
   } else {
     0.0
   }
-  // Conservative FVM half-sum (`wt = 2.0`): exact face-average cell velocity reconstruction and
-  // exact algebraic telescoping of pressure momentum `-dP_fluid / dt` across cut-cell faces.
+  // Exact skew-adjoint (`G = -D^T`, `wt = 2.0`) of `if3SdfAxisDiv`'s `0.5 * (vc + vn)` face average:
+  // guarantees unconditional L2 kinetic-energy stability across curved/overhanging cut-cell sterns
+  // and exact algebraic telescoping of pressure momentum `-dP_fluid / dt == F_craft_pres`.
   val vc = (vsAx - halfDtInvDx * (gpP + gpM)).clamp(-uCap, uCap)
   if (sp > 0.0) (1.0 - sp) * vc + sp * targetAx else vc
 }
@@ -1371,7 +1374,7 @@ def if6SdfForceCell(c, nbr6, aEffC, aEffZp, cfg) = {
         val rhoDv = rhoC * dv
 
         val waterVol = alpha * volFrac * dv
-        val mixKe = 0.5 * rhoDv * vel.normSq
+        val mixKe = 0.5 * rhoDv * volFrac * vel.normSq
         val pxMom = rhoDv * vel.x
         val pzMom = rhoDv * vel.z
 
