@@ -338,7 +338,12 @@ def build_sk0_two_level_tests(existing_sk_probs):
             ],
             "out": grid_out,
         })
-    return {"id": "sk0_sdf_two_level_hull", "tests": tests}
+    return {
+        "id": "sk0_sdf_two_level_hull",
+        "max_dispatches": 1,
+        "max_w_dyn": 9600.0,
+        "tests": tests,
+    }
 
 
 def build_sk0_two_level_craft_tests(existing_sk_problems: list[dict]) -> dict:
@@ -441,6 +446,8 @@ def build_sk0_two_level_craft_tests(existing_sk_problems: list[dict]) -> dict:
         "id": "sk0_sdf_two_level_craft",
         "tol": 5e-5,
         "g3_budget": "F32 hybrid TwoLevelBrick + 3D H105 foil/strut CSG smoothstep chi",
+        "max_dispatches": 1,
+        "max_w_dyn": 18550.0,
         "tests": [{
             "in": [
                 grid_in,
@@ -1004,6 +1011,8 @@ def build_sk_evolve_two_level_fsi_test(as_f32: bool = False):
     prob = {
         "id": prob_id,
         "tol": 5e-5 if as_f32 else 1e-10,
+        "max_dispatches": 580 if as_f32 else 650,
+        "max_w_dyn": 3100.0 if as_f32 else 13950.0,
         "tests": [{
             "in": [
                 [vec3(pt) for pt in pts],
@@ -1600,6 +1609,8 @@ def build_sk_6dof_two_level_tests(as_f32: bool = False):
     step_prob = {
         "id": "sk_step_two_level_6dof_f64",
         "tol": 1e-10,
+        "max_dispatches": 144,
+        "max_w_dyn": 7750.0,
         "tests": [{
             "in": [
                 pts_enc, bc_tag_flat, sponge_w_flat, alpha0_flat,
@@ -1616,6 +1627,8 @@ def build_sk_6dof_two_level_tests(as_f32: bool = False):
     evolve_prob = {
         "id": ev_id,
         "tol": 5e-5 if as_f32 else 1e-9,
+        "max_dispatches": 390 if as_f32 else 430,
+        "max_w_dyn": 4650.0 if as_f32 else 23250.0,
         "tests": [{
             "in": [
                 pts_enc, bc_tag_flat, sponge_w_flat, alpha0_flat, vel0_flat, p0_flat,
