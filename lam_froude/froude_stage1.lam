@@ -38,11 +38,12 @@ case class Dual2(v, d0, d1) {
     }
   }
   def lnPos = {
-    if (v > 1.0e-6) {
+    val floor = selectPrec(1.0e-6, 1.0e-20)
+    if (v > floor) {
       val inv = 1.0 / v
       Dual2(v.ln, d0 * inv, d1 * inv)
     } else {
-      Dual2(v.lnPos, 0.0, 0.0)
+      Dual2(floor.ln, 0.0, 0.0)
     }
   }
   def maxConst(c) = {
@@ -178,7 +179,8 @@ def atan2Dual2(y, x) = {
   val xv = x.v
   val yv = y.v
   val r2 = xv * xv + yv * yv
-  if ((r2 >= 1.0e-6) && (r2 < 1.0e20)) {
+  val r2Min = selectPrec(1.0e-6, 1.0e-24)
+  if ((r2 >= r2Min) && (r2 < 1.0e20)) {
     val invR2 = 1.0 / r2
     Dual2(yv.atan2(xv), (xv * y.d0 - yv * x.d0) * invR2, (xv * y.d1 - yv * x.d1) * invR2)
   } else {
@@ -275,12 +277,12 @@ def farfield1ImgDual2(d, norm, area) = {
   val invR = Dual2(invRv, -hq.d0 * invR3v, -hq.d1 * invR3v)
   val a4pi = area.scale(Inv4Pi)
   val bOut = (-a4pi) * invR
-  val cOut = if (rSafeV * hq.v > 1.0e-6) {
+  val cOut = if (rSafeV > 1.0e-4) {
     val c3 = -3.0 * invR3v * invR2v
     val invR3 = Dual2(invR3v, hq.d0 * c3, hq.d1 * c3)
     (a4pi * d.dot(norm)) * invR3
   } else {
-    (a4pi * d.dot(norm)).scale(1.0e6)
+    (a4pi * d.dot(norm)).scale(1.0e12)
   }
   Dual2Pair(bOut, cOut)
 }
@@ -311,18 +313,20 @@ def triEdgeLogDual2(uM, uP, rM, rP, lE) = {
   } else {
     val dotU = uM.dot(uP)
     val prodR = rP * rM
+    val eps = selectPrec(1.0e-6, 1.0e-14)
+    val floor = selectPrec(1.0e-6, 1.0e-20)
     val edgeRp = if (dotU.v < 0.0) {
-      uM.cross(uP).normSq / (prodR - dotU).maxConst(1.0e-6)
+      uM.cross(uP).normSq / (prodR - dotU).maxConst(eps)
     } else {
       prodR + dotU
     }
-    val logNum = (sumR + lE).maxConst(1.0e-6)
+    val logNum = (sumR + lE).maxConst(eps)
     val twoRp = edgeRp.scale(2.0)
     if (twoRp.v > 1e-14 * logNum.v) {
       val invN = 1.0 / logNum.v
       val invT = 1.0 / twoRp.v
       val rv = (logNum.v * logNum.v) * invT
-      if (rv > 1.0e-6) {
+      if (rv > floor) {
         val lnVal = if (rv >= 1.0) { fastLnGt1(rv) } else { rv.ln }
         Dual2(
           lnVal,
@@ -330,13 +334,17 @@ def triEdgeLogDual2(uM, uP, rM, rP, lE) = {
           2.0 * logNum.d1 * invN - twoRp.d1 * invT,
         )
       } else {
-        d2Const(rv.lnPos)
+        d2Const(floor.ln)
       }
     } else {
       val rv = logNum.v * 1e14
-      val invN = 1.0 / logNum.v
-      val lnVal = if (rv >= 1.0) { fastLnGt1(rv) } else { rv.lnPos }
-      Dual2(lnVal, logNum.d0 * invN, logNum.d1 * invN)
+      if (rv > floor) {
+        val invN = 1.0 / logNum.v
+        val lnVal = if (rv >= 1.0) { fastLnGt1(rv) } else { rv.ln }
+        Dual2(lnVal, logNum.d0 * invN, logNum.d1 * invN)
+      } else {
+        d2Const(floor.ln)
+      }
     }
   }
 }
@@ -558,16 +566,16 @@ def quadSdDual2(pt, q, norm, area, diag, active) = {
       val invR3v = invRv * invR2v
       val rSafe = Dual2(rSafeV, hq.d0 * invRv, hq.d1 * invRv)
       val invR = Dual2(invRv, -hq.d0 * invR3v, -hq.d1 * invR3v)
-      val diagSafe = diag.maxConst(1.0e-6)
+      val diagSafe = diag.maxConst(selectPrec(1.0e-6, 1.0e-12))
       val rho = rSafe / diagSafe
       val a4pi = area.scale(Inv4Pi)
       val bFar = (-a4pi) * invR
-      val cFar = if (rSafeV * hq.v > 1.0e-6) {
+      val cFar = if (rSafeV > 1.0e-4) {
         val c3 = -3.0 * invR3v * invR2v
         val invR3 = Dual2(invR3v, hq.d0 * c3, hq.d1 * c3)
         (a4pi * pt.dot(norm)) * invR3
       } else {
-        (a4pi * pt.dot(norm)).scale(1.0e6)
+        (a4pi * pt.dot(norm)).scale(1.0e12)
       }
       val wFar = rho.addConst(-4.5).scale(0.5).smooth5
       Dual2Pair(d2Lerp(bNear, bFar, wFar), d2Lerp(cNear, cFar, wFar))

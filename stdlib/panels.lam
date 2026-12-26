@@ -585,16 +585,14 @@ def prepPanelGeom(geom) = {
 }
 
 def quadSdFarFast(diff, norm, a4pi) = {
-  val rSq = diff.normSq
-  val rSqSafe = rSq + 1e-24
+  val rSqSafe = diff.normSq + 1e-24
   val invR = rSqSafe.rsqrt
+  val rSafe = rSqSafe * invR
   val bFar = -a4pi * invR
-  val r3 = (rSqSafe * invR) * rSq
-  val r3Tol = selectPrec(1.0e-6, 1.0e-12)
-  val cFar = if (r3 > r3Tol) {
+  val cFar = if (rSafe > 1.0e-4) {
     a4pi * diff.dot(norm) * (invR * invR * invR)
   } else {
-    a4pi * diff.dot(norm) / r3Tol
+    a4pi * diff.dot(norm) * 1.0e12
   }
   Complex(bFar, cFar)
 }
@@ -655,8 +653,7 @@ def quadSdPrepNearFast(pt, prep, active) = {
 
 def quadSdPrepFast(pt, prep, active) = {
   val diff = pt - prep.cent
-  val rSq = diff.normSq
-  val rSq1 = rSq + 1e-24
+  val rSq1 = diff.normSq + 1e-24
   if (active && (rSq1 >= prep.farR2)) {
     quadSdFarFast(diff, prep.norm, prep.a4pi)
   } else {
@@ -665,12 +662,10 @@ def quadSdPrepFast(pt, prep, active) = {
       val invR = rSq1.rsqrt
       val rSafe = rSq1 * invR
       val bFar = -prep.a4pi * invR
-      val r3 = rSafe * rSq
-      val r3Tol = selectPrec(1.0e-6, 1.0e-12)
-      val cFar = if (r3 > r3Tol) {
+      val cFar = if (rSafe > 1.0e-4) {
         prep.a4pi * diff.dot(prep.norm) * (invR * invR * invR)
       } else {
-        prep.a4pi * diff.dot(prep.norm) / r3Tol
+        prep.a4pi * diff.dot(prep.norm) * 1.0e12
       }
       val wFar = ((rSafe * prep.invDiag - 4.5) * 0.5).smooth5
       near.lerpTo(Complex(bFar, cFar), wFar)
@@ -715,8 +710,7 @@ def quadSd(pt, geom, active) = {
 def quadSdFast(pt, geom, active) = {
   val (q, (cent, (norm, (area, diag)))) = geom
   val diff = pt - cent
-  val rSq = diff.normSq
-  val rSq1 = rSq + 1e-24
+  val rSq1 = diff.normSq + 1e-24
   val diagSafe = diag.max(1e-12)
   val diag2 = diagSafe * diagSafe
   if (active && (rSq1 >= 42.25 * diag2)) {
@@ -728,12 +722,10 @@ def quadSdFast(pt, geom, active) = {
       val rSafe = rSq1 * invR
       val a4pi = Inv4Pi * area
       val bFar = -a4pi * invR
-      val r3 = rSafe * rSq
-      val r3Tol = selectPrec(1.0e-6, 1.0e-12)
-      val cFar = if (r3 > r3Tol) {
+      val cFar = if (rSafe > 1.0e-4) {
         a4pi * diff.dot(norm) * (invR * invR * invR)
       } else {
-        a4pi * diff.dot(norm) / r3Tol
+        a4pi * diff.dot(norm) * 1.0e12
       }
       val wFar = ((rSafe / diagSafe - 4.5) * 0.5).smooth5
       near.lerpTo(Complex(bFar, cFar), wFar)

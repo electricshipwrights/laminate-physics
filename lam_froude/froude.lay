@@ -421,16 +421,15 @@ def quadCF32(pt: Vec3[F32], p0: Vec3[F32], p1: Vec3[F32], p2: Vec3[F32], p3: Vec
 @grad
 def quad1ImgFar(pt: Vec3[F32], p: FlatPanelF32): Complex[F32] = {
   val diff = pt - p.cent
-  val rSq = diff.normSq
-  val rSqSafe = rSq + 1e-24
+  val rSqSafe = diff.normSq + 1e-24
   val invR = rSqSafe.rsqrt
   val rSafe = rSqSafe * invR
   val a4pi = Inv4Pi * p.areaDiag.re
   val bFar = -a4pi * invR
-  val cFar = if (rSafe * rSq > 1.0e-6) {
+  val cFar = if (rSafe > 1.0e-4) {
     a4pi * diff.dot(p.norm) * (invR * invR * invR)
   } else {
-    a4pi * diff.dot(p.norm) * 1.0e6
+    a4pi * diff.dot(p.norm) * 1.0e12
   }
   Complex(bFar, cFar)
 }
@@ -438,16 +437,15 @@ def quad1ImgFar(pt: Vec3[F32], p: FlatPanelF32): Complex[F32] = {
 @grad
 def quad1ImgFarPrep(pt: Vec3[F32], p: BodyPrepF32): Complex[F32] = {
   val diff = pt - p.cent
-  val rSq = diff.normSq
-  val rSqSafe = rSq + 1e-24
+  val rSqSafe = diff.normSq + 1e-24
   val invR = rSqSafe.rsqrt
   val rSafe = rSqSafe * invR
   val a4pi = Inv4Pi * p.area
   val bFar = -a4pi * invR
-  val cFar = if (rSafe * rSq > 1.0e-6) {
+  val cFar = if (rSafe > 1.0e-4) {
     a4pi * diff.dot(p.norm) * (invR * invR * invR)
   } else {
-    a4pi * diff.dot(p.norm) * 1.0e6
+    a4pi * diff.dot(p.norm) * 1.0e12
   }
   Complex(bFar, cFar)
 }
@@ -628,8 +626,7 @@ def quad1ImgFarJacRaw(
   area: F32,
 ): (Complex[F32], ((Vec3[F32], F32), (Vec3[F32], (Vec3[F32], F32)))) = {
   val diff = pt - cent
-  val rSq = diff.normSq
-  val rSqSafe = rSq + 1e-24
+  val rSqSafe = diff.normSq + 1e-24
   val invR = rSqSafe.rsqrt
   val rSafe = rSqSafe * invR
   val invR2 = invR * invR
@@ -639,12 +636,12 @@ def quad1ImgFarJacRaw(
   val gbDiff = diff * (a4pi * invR3)
   val gbArea = -Inv4Pi * invR
   val dn = diff.dot(norm)
-  val (cFar, gcDiff, gcNorm, gcArea) = if (rSafe * rSq > 1.0e-6) {
+  val (cFar, gcDiff, gcNorm, gcArea) = if (rSafe > 1.0e-4) {
     val s = a4pi * invR3
     (s * dn, norm * s - diff * (3.0 * s * dn * invR2), diff * s, Inv4Pi * dn * invR3)
   } else {
-    val s = a4pi * 1.0e6
-    (s * dn, norm * s, diff * s, Inv4Pi * dn * 1.0e6)
+    val s = a4pi * 1.0e12
+    (s * dn, norm * s, diff * s, Inv4Pi * dn * 1.0e12)
   }
   (Complex(bFar, cFar), ((gbDiff, gbArea), (gcDiff, (gcNorm, gcArea))))
 }
@@ -808,8 +805,7 @@ def quad1ImgNearBlendPrepJac(
   val z3 = Vec3(0.0, 0.0, 0.0)
   val (near, ((nbPt, nbPrep), (ncPt, ncPrep))) = quad1ImgNearPurePrepJac(pt, p)
   val diff = pt - p.cent
-  val rSq = diff.normSq
-  val rSqSafe = rSq + 1e-24
+  val rSqSafe = diff.normSq + 1e-24
   val invR = rSqSafe.rsqrt
   val rSafe = rSqSafe * invR
   val invR2 = invR * invR
@@ -819,12 +815,12 @@ def quad1ImgNearBlendPrepJac(
   val gbFarDiff = diff * (a4pi * invR3)
   val gbFarArea = -Inv4Pi * invR
   val dn = diff.dot(p.norm)
-  val (cFar, gcFarDiff, gcFarNorm, gcFarArea) = if (rSafe * rSq > 1.0e-6) {
+  val (cFar, gcFarDiff, gcFarNorm, gcFarArea) = if (rSafe > 1.0e-4) {
     val s = a4pi * invR3
     (s * dn, p.norm * s - diff * (3.0 * s * dn * invR2), diff * s, Inv4Pi * dn * invR3)
   } else {
-    val s = a4pi * 1.0e6
-    (s * dn, p.norm * s, diff * s, Inv4Pi * dn * 1.0e6)
+    val s = a4pi * 1.0e12
+    (s * dn, p.norm * s, diff * s, Inv4Pi * dn * 1.0e12)
   }
 
   val diagOk = p.diag > 1e-12
