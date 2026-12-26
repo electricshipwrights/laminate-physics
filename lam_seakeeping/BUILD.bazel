@@ -57,6 +57,17 @@ lam_corpus(
     lamp_metallib = "off",
 )
 
+lam_corpus(
+    name = "seakeeping_strip",
+    lay = "seakeeping_strip.lay",
+    problems = "problems_strip.json",
+    deps = ["//stdlib:core"],
+    has_grad = True,
+    vm_size = "small",
+    c_size = "small",
+    grad_size = "medium",
+)
+
 lam_pipeline(
     name = "pipe_p0_3_sk_n576",
     corpus = "seakeeping.lay",
@@ -68,4 +79,5 @@ lam_pipeline(
 exports_files([
     "problems.json",
     "problems_fsi_grad.json",
+    "problems_strip.json",
 ])

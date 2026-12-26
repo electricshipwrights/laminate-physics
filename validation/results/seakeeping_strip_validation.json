@@ -1,0 +1,135 @@
+{
+  "physics_limit_checks": {
+    "beam_long_heave_rao": 1.00001,
+    "beam_long_roll_rao_nonzero_zG": 1.0027,
+    "beam_long_sway_over_orbital": 0.99852,
+    "following_omega_e_pos": 0.1663,
+    "following_omega_e_neg": -0.11296,
+    "jonswap_w1e6_sdens": 0.0,
+    "shallow_dispersion_rel_err": 1.6920806610384734e-12
+  },
+  "journee_wigley_iv_fn020": {
+    "vol_err_pct": 0.0,
+    "mean_heave_rel_err_ge_1L": 0.0963,
+    "mean_pitch_rel_err_ge_1L": 0.2875,
+    "points": [
+      {
+        "lamL": 0.75,
+        "heave_efd": 0.17,
+        "pitch_efd": 0.1275,
+        "sigma_aw_efd": 3.0,
+        "heave_stf": 0.0498,
+        "pitch_stf": 0.0587,
+        "sigma_aw_stf": 0.633
+      },
+      {
+        "lamL": 1.0,
+        "heave_efd": 0.61,
+        "pitch_efd": 0.69,
+        "sigma_aw_efd": 6.4,
+        "heave_stf": 0.5044,
+        "pitch_stf": 0.6,
+        "sigma_aw_stf": 4.293
+      },
+      {
+        "lamL": 1.25,
+        "heave_efd": 0.89,
+        "pitch_efd": 1.4,
+        "sigma_aw_efd": 6.0,
+        "heave_stf": 0.7928,
+        "pitch_stf": 0.8892,
+        "sigma_aw_stf": 3.035
+      },
+      {
+        "lamL": 1.35,
+        "heave_efd": 0.91,
+        "pitch_efd": 1.4985,
+        "sigma_aw_efd": 3.6,
+        "heave_stf": 0.822,
+        "pitch_stf": 0.9276,
+        "sigma_aw_stf": 2.249
+      },
+      {
+        "lamL": 1.5,
+        "heave_efd": 0.93,
+        "pitch_efd": 1.455,
+        "sigma_aw_efd": 2.2,
+        "heave_stf": 0.8504,
+        "pitch_stf": 0.9633,
+        "sigma_aw_stf": 1.436
+      },
+      {
+        "lamL": 1.75,
+        "heave_efd": 0.94,
+        "pitch_efd": 1.365,
+        "sigma_aw_efd": 1.0,
+        "heave_stf": 0.884,
+        "pitch_stf": 0.9975,
+        "sigma_aw_stf": 0.716
+      },
+      {
+        "lamL": 2.0,
+        "heave_efd": 0.96,
+        "pitch_efd": 1.34,
+        "sigma_aw_efd": 0.6,
+        "heave_stf": 0.9085,
+        "pitch_stf": 1.0167,
+        "sigma_aw_stf": 0.383
+      }
+    ]
+  },
+  "s175_fn0275": {
+    "vol_m3": 23982.5,
+    "vol_err_vs_capytaine_pct": 0.039,
+    "points": [
+      {
+        "lamL": 1.0,
+        "heave_efd": 0.65,
+        "pitch_efd": 0.65,
+        "heave_stf": 0.4521,
+        "pitch_stf": 0.5291,
+        "sigma_aw_stf": 5.121
+      },
+      {
+        "lamL": 1.2,
+        "heave_efd": 1.15,
+        "pitch_efd": 1.15,
+        "heave_stf": 1.2405,
+        "pitch_stf": 1.0396,
+        "sigma_aw_stf": 9.407
+      },
+      {
+        "lamL": 1.5,
+        "heave_efd": 1.1,
+        "pitch_efd": 1.15,
+        "heave_stf": 1.3052,
+        "pitch_stf": 1.143,
+        "sigma_aw_stf": 3.854
+      }
+    ]
+  },
+  "s175_irregular_ss6": {
+    "n_bins": 432,
+    "c99_ms": 8.676,
+    "spectral_python_parity_err": 4.440892098500626e-16,
+    "hs_check_m": 5.0,
+    "rms_heave_m": 1.2282,
+    "rms_pitch_deg": 1.459,
+    "rms_roll_deg": 0.41,
+    "rms_bow_accel_g": 0.1694,
+    "raw_mean_x_kN": 394.6,
+    "p_bow_emerge": 0.00197,
+    "p_slam": 0.000547
+  },
+  "gpu_polar_bench": {
+    "n_stations": 100,
+    "n_queries": 1024,
+    "grid": "128 freq x 8 headings",
+    "gpu_ms": 2.848,
+    "c99_ms": 50.931,
+    "python_ms_est": 512.5,
+    "gpu_speedup_vs_python": 179.9,
+    "c99_speedup_vs_python": 10.1,
+    "max_gpu_vs_c99_diff": 3.4924596548080444e-10
+  }
+}
