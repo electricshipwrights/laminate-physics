@@ -292,3 +292,19 @@ kernel def std22_kw_sst(
 ): (Complex[F64], (Complex[F64], F64)) = {
   evalStd22KwSst(in22)
 }
+
+// 3D Geometric VOF (MYC-PLIC + dilatation-cancelled Weymouth-Yue + consistent mass-momentum transport):
+// verifies Scardovelli-Zaleski cube inversion, MYC normals, exact freestream velocity preservation across
+// 833:1 density jumps, cut-cell `volFrac`, and exact 3rd-sweep dilatation cancellation.
+kernel def std23_plic_vof[N](
+  alpha:    Buf[F64, N],
+  vel:      Buf[Vec3[F64], N],
+  volFracs: Buf[F64, N],
+  opPhiX:   Buf[Complex[F64], N],
+  opPhiY:   Buf[Complex[F64], N],
+  opPhiZ:   Buf[Complex[F64], N],
+  dims:     (I32, I32, I32),
+  uCap:     F64,
+): (Buf[F64, N], Buf[Vec3[F64], N]) = {
+  plicMomWeymouthYueStepVolFracXyz(alpha, vel, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, uCap, true)
+}

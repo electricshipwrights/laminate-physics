@@ -176,3 +176,51 @@ kernel def vof3_evolve_two_level_f64[N, P, S, C](
     cellVol * fi * ai * (1.0 - ci)
   }.sum
 }
+
+// 3D Geometric VOF (MYC normal + Scardovelli-Zaleski exact PLIC + Weymouth-Yue 2010 conservative
+// operator split): `X -> Y -> Z` sweep paired with `vof4_plic_zyx` (`Z -> Y -> X`) for 2nd-order Strang symmetry.
+kernel def vof4_plic_xyz[N](
+  grid: Buf[VofCell, N],
+  dims: (I32, I32, I32),
+  cfg:  VofCfg,
+): Buf[VofCell, N] = {
+  val dtDx = cfg._1.re
+  val dTheta = cfg._1.im
+  val (a0, cc, phiX, phiY, phiZ) = grid.view.map { c =>
+    val a = c._1.re
+    val sc = dtDx * c._1.im.cos
+    val p0 = c._2._2
+    (a, select(a >= 0.5, 1.0, 0.0), sc * p0.x, sc * p0.y, sc * p0.z)
+  }.toBufs
+
+  val ax = plicAxisSweepPeriodic(a0, cc, phiX, dims, 0)
+  val ay = plicAxisSweepPeriodic(ax, cc, phiY, dims, 1)
+  val az = plicAxisSweepPeriodic(ay, cc, phiZ, dims, 2)
+
+  View.map(grid, az) { (c, aNext) =>
+    (Complex(aNext, c._1.im + dTheta), c._2)
+  }.toBuf
+}
+
+kernel def vof4_plic_zyx[N](
+  grid: Buf[VofCell, N],
+  dims: (I32, I32, I32),
+  cfg:  VofCfg,
+): Buf[VofCell, N] = {
+  val dtDx = cfg._1.re
+  val dTheta = cfg._1.im
+  val (a0, cc, phiX, phiY, phiZ) = grid.view.map { c =>
+    val a = c._1.re
+    val sc = dtDx * c._1.im.cos
+    val p0 = c._2._2
+    (a, select(a >= 0.5, 1.0, 0.0), sc * p0.x, sc * p0.y, sc * p0.z)
+  }.toBufs
+
+  val az = plicAxisSweepPeriodic(a0, cc, phiZ, dims, 2)
+  val ay = plicAxisSweepPeriodic(az, cc, phiY, dims, 1)
+  val ax = plicAxisSweepPeriodic(ay, cc, phiX, dims, 0)
+
+  View.map(grid, ax) { (c, aNext) =>
+    (Complex(aNext, c._1.im + dTheta), c._2)
+  }.toBuf
+}
