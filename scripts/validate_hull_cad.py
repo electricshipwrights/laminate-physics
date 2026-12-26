@@ -811,6 +811,8 @@ def generate_compact_fixtures(libs: dict, out_path: str):
             "id": "hull_vbs_metric_f64",
             "title": "Frozen physical arc-length metric (lu, lv, lRef) at 4x4 Gauss points",
             "tol": 1e-6,
+            "max_dispatches": 10,
+            "max_w_dyn": 3305.0,
             "tests": [{
                 "in": [[enc_v3(p) for p in ctrl_list], uK.tolist(), vK.tolist(), [enc_i32(3)], [enc_i32(3)], [enc_i32(k) for k in range(NQ)], enc_i32(nu)],
                 "out": [enc_pair([m.lu, m.lv, m.lRef]) for m in met_buf],
@@ -820,6 +822,8 @@ def generate_compact_fixtures(libs: dict, out_path: str):
             "id": "hull_vbs_fairing_mat_f64",
             "title": "Physical thin-plate bending (mode=0) and membrane stretch (mode=1) matrices",
             "tol": 1e-5,
+            "max_dispatches": 1,
+            "max_w_dyn": 24900.0,
             "g3_budget": "Metal F32 emulation of 4th-power metric weights (lRef^2/lu^4) on 16-DOF thin-plate matrix has ~3e-6 rounding",
             "tests": [
                 {
@@ -836,6 +840,8 @@ def generate_compact_fixtures(libs: dict, out_path: str):
             "id": "hull_vbs_constraint_proj_f64",
             "title": "Cubic B-spline curve-constraint basis projection matrix C_proj",
             "tol": 1e-6,
+            "max_dispatches": 3,
+            "max_w_dyn": 138.0,
             "tests": [{
                 "in": [[enc_i32(k) for k in range(N)], uK.tolist(), vK.tolist(), cU.tolist(), cV.tolist(), cW.tolist(), [enc_i32(int(s)) for s in cSide], enc_i32(nu), enc_i32(nv), enc_i32(1)],
                 "out": cProjW.ravel().tolist(),
@@ -845,6 +851,8 @@ def generate_compact_fixtures(libs: dict, out_path: str):
             "id": "hull_vbs_system_axis_f64",
             "title": "Per-axis SPD variational matrix with centerplane pin and round-bilge BC",
             "tol": 1e-4,
+            "max_dispatches": 4,
+            "max_w_dyn": 327.0,
             "g3_budget": "Metal F32 emulation of O(1e3) constraint Gram + round-bilge diagonal entries has ~2e-5 absolute rounding (1e-8 relative)",
             "tests": [
                 {
@@ -863,6 +871,8 @@ def generate_compact_fixtures(libs: dict, out_path: str):
             "id": "hull_vbs_solve_f64",
             "title": "Differentiable (@grad) variational B-spline linear SPD solver",
             "tol": 1e-6,
+            "max_dispatches": 11,
+            "max_w_dyn": 466.0,
             "tests": [{
                 "in": [
                     sX_s.ravel().tolist(), sY_s.ravel().tolist(), sZ_s.ravel().tolist(), fair_s.ravel().tolist(), cP_s.ravel().tolist(),
@@ -876,6 +886,8 @@ def generate_compact_fixtures(libs: dict, out_path: str):
             "id": "hull_vbs_eval_f64",
             "title": "Differentiable (@grad) bicubic B-spline surface & tangent evaluator",
             "tol": 1e-6,
+            "max_dispatches": 1,
+            "max_w_dyn": 2525.0,
             "tests": [{
                 "in": [[enc_v3(p) for p in ctrl_list], uK.tolist(), vK.tolist(), qU_e.tolist(), qV_e.tolist(), [enc_i32(3), enc_i32(3)], [enc_i32(3), enc_i32(3)], enc_i32(nu)],
                 "out": [enc_pair([enc_v3((e.pt.x, e.pt.y, e.pt.z)), enc_v3((e.dU.x, e.dU.y, e.dU.z)), enc_v3((e.dV.x, e.dV.y, e.dV.z))]) for e in out_eval],
@@ -885,6 +897,8 @@ def generate_compact_fixtures(libs: dict, out_path: str):
             "id": "hull_vbs_watertight_tris_f32",
             "title": "Watertight outward-CCW capped hull triangle mesh generator",
             "tol": 1e-6,
+            "max_dispatches": 3,
+            "max_w_dyn": 810.0,
             "tests": [{
                 "in": [[enc_v3(p) for p in ctrl_list], uK.tolist(), vK.tolist(), uG.tolist(), vG.tolist(), [enc_i32(k) for k in range(NT)], enc_i32(nu), enc_i32(nv), 0.0, enc_i32(1), enc_i32(1)],
                 "out": [enc_tri(t) for t in out_tris],
@@ -894,6 +908,8 @@ def generate_compact_fixtures(libs: dict, out_path: str):
             "id": "hull_vbs_sdf_bake_f64",
             "title": "Direct GPU 2x2 safeguarded Newton B-spline SDF baker + ruled caps",
             "tol": 1e-5,
+            "max_dispatches": 15,
+            "max_w_dyn": 249600.0,
             "g3_budget": "Metal F32 emulation of 2x2 Newton footpoint convergence has ~3e-6 rounding in (u, v, phi)",
             "tests": [{
                 "in": [[enc_v3(p) for p in ctrl_list], uK.tolist(), vK.tolist(), uG.tolist(), vG.tolist(), [enc_tri(t) for t in out_tris], [enc_v3(p) for p in pts_s],
@@ -905,6 +921,8 @@ def generate_compact_fixtures(libs: dict, out_path: str):
             "id": "hull_vbs_sdf_pullback_f64",
             "title": "Exact Envelope-Theorem reverse-mode SDF-to-control-point pullback",
             "tol": 1e-6,
+            "max_dispatches": 4,
+            "max_w_dyn": 681.0,
             "tests": [{
                 "in": [[enc_i32(k) for k in range(N)], uK.tolist(), vK.tolist(), [enc_hit(h) for h in out_hits], gPhi.tolist(), enc_i32(nu), enc_i32(nv)],
                 "out": [enc_v3((g.x, g.y, g.z)) for g in out_pb],
@@ -920,6 +938,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--gen-fixtures", action="store_true")
     ap.add_argument("--bench-gpu", action="store_true")
+    ap.add_argument("--save-results", action="store_true")
     args = ap.parse_args()
 
     lam_bin = find_lam_bin(ROOT)
@@ -1218,7 +1237,7 @@ def main():
                             assert gpu_f["max_err_m"] < 5e-5, f"GPU fine SDF max_err={gpu_f['max_err_m']:.2e} m exceeds 5e-5 m"
                             results["gpu_bspline_sdf_fine"] = gpu_f
 
-        if results:
+        if results and (args.save_results or args.bench_gpu):
             out_json = os.path.join(ROOT, "validation", "results", "hull_cad_variational_bspline.json")
             with open(out_json, "w", encoding="utf-8") as f:
                 json.dump(results, f, indent=2)

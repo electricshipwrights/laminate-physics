@@ -140,18 +140,19 @@ def meshPointTriDist2[T: Float](p: Vec3[T], t: MeshTri[T]): T = {
 // at query point `p`. Summing over a closed outward-oriented mesh gives `+4*pi` inside and `0` outside.
 def meshTriSolidAngle[T: Float](p: Vec3[T], t: MeshTri[T]): T = {
   val z: T = 0.0
+  val vtxEps: T = selectPrec(1.0e-6, 1.0e-12)
   val r0 = t.a - p
   val r1 = t.b - p
   val r2 = t.c - p
   val l0 = r0.normSq.sqrt
   val l1 = r1.normSq.sqrt
   val l2 = r2.normSq.sqrt
-  if (l0 <= 1.0e-12 || l1 <= 1.0e-12 || l2 <= 1.0e-12) {
+  if (l0 <= vtxEps || l1 <= vtxEps || l2 <= vtxEps) {
     z
   } else {
     val num = r0.dot(r1.cross(r2))
     val den = l0 * l1 * l2 + r0.dot(r1) * l2 + r1.dot(r2) * l0 + r2.dot(r0) * l1
-    2.0 * atan2Of(num, den)
+    2.0 * num.atan2(den)
   }
 }
 

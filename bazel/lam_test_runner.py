@@ -23,6 +23,14 @@ _GRAD_KERNEL_DEF_RE = re.compile(r"@grad\b(?:\s*\([^)]*\))?(?:\s+@\w+(?:\s*\([^)
 _GRAD_PASS_RE = re.compile(r"^\s+PASS\s+(\w+)\s+->\s+")
 _GRAD_SKIP_RE = re.compile(r"^\s+SKIP\s+(\w+)\s+\((.+)\)\s*$")
 
+# All corpora in laminate-physics enforce -strict-perf (zero exemptions).
+_STRICT_PERF_EXEMPT_CORPORA: frozenset[str] = frozenset()
+
+
+def _is_strict_perf_corpus(corpus_path: str) -> bool:
+    norm = os.path.normpath(corpus_path).replace("\\", "/")
+    return not any(norm == ex or norm.endswith("/" + ex) for ex in _STRICT_PERF_EXEMPT_CORPORA)
+
 
 def _strip_comments(src: str) -> str:
     return _LINE_COMMENT_RE.sub("", _BLOCK_COMMENT_RE.sub("", src))
@@ -82,6 +90,12 @@ def _run_streaming(cmd: list[str]) -> tuple[int, str]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Bazel test runner for Laminate corpora.")
+    ap.add_argument(
+        "--no-strict-perf",
+        action="store_true",
+        default=False,
+        help="Disable default -strict-perf static performance warning enforcement.",
+    )
     sub = ap.add_subparsers(dest="mode", required=True)
 
     p_chk = sub.add_parser("check")
@@ -89,29 +103,34 @@ def main() -> int:
     p_chk.add_argument("--corpus", required=True)
     p_chk.add_argument("--problems", required=True)
     p_chk.add_argument("--backend", required=True)
+    p_chk.add_argument("--no-strict-perf", action="store_true", default=argparse.SUPPRESS)
 
     p_grad = sub.add_parser("grad")
     p_grad.add_argument("--lam", required=True)
     p_grad.add_argument("--corpus", required=True)
     p_grad.add_argument("--problems", required=True)
     p_grad.add_argument("--backend", default="c")
+    p_grad.add_argument("--no-strict-perf", action="store_true", default=argparse.SUPPRESS)
 
     p_co = sub.add_parser("compile_only")
     p_co.add_argument("--lam", required=True)
     p_co.add_argument("--corpus", required=True)
     p_co.add_argument("--backend", default="vm")
+    p_co.add_argument("--no-strict-perf", action="store_true", default=argparse.SUPPRESS)
 
     p_sw = sub.add_parser("swift_verify")
     p_sw.add_argument("--swift-dir", required=True)
     p_sw.add_argument("--corpus", required=True)
 
     args = ap.parse_args()
+    strict_perf = (not getattr(args, "no_strict_perf", False)) and _is_strict_perf_corpus(args.corpus)
 
     if args.mode == "check":
         cmd = [
             os.path.abspath(args.lam),
             "check",
             "-all",
+            *(["-strict-perf"] if strict_perf else []),
             "-backend",
             args.backend,
             "-corpus",
@@ -132,6 +151,7 @@ def main() -> int:
             "check",
             "-all",
             "-grad",
+            *(["-strict-perf"] if strict_perf else []),
             "-backend",
             args.backend,
             "-corpus",
@@ -166,9 +186,15 @@ def main() -> int:
         if not kernels:
             print(f"ERROR: {args.corpus} contains no kernel defs", file=sys.stderr)
             return 1
-        st = subprocess.run([lam_bin, "stats", "-corpus", args.corpus])
-        if st.returncode != 0:
-            return st.returncode
+        st_rc, st_out = _run_streaming([lam_bin, "stats", "-corpus", args.corpus])
+        if st_rc != 0:
+            return st_rc
+        if strict_perf and "[PERF_" in st_out:
+            print(
+                f"ERROR: {args.corpus}: static performance warnings ([PERF_*]) detected under strict-perf",
+                file=sys.stderr,
+            )
+            return 1
         if args.backend != "vm":
             for kernel in kernels:
                 with tempfile.TemporaryDirectory(prefix=f"lam_compile_{kernel}_") as out_dir:
