@@ -9,7 +9,7 @@ differentiable 3D nonlinear free-surface + 2-DOF free sinkage/trim + two-way pot
 hydrofoil steady equilibrium (`lam_hullwave/hullwave_grad_foiling.lay`), and zero-dependency
 multi-solid ISO 10303-21 AP214 NURBS B-Rep STEP & watertight binary STL export.
 
-9 Joint Co-Design Parameters (at conserved Archimedes hull displacement M = 22.222 kg, Fn = 0.32):
+9 Joint Co-Design Parameters (at conserved variational B-spline displacement M = 19.989 kg, Fn = 0.32):
   - Variational B-Spline Hull CAD Curve-Network Parameters (`lam_hydro/hull_cad.lay`):
       1. `cad_prism_m`    [m]   : prismatic shoulder vs midship beam redistribution (zero-volume mode)
       2. `cad_lcb_m`      [m]   : fore-aft LCB fullness shift (odd zero-volume mode)
@@ -32,14 +32,16 @@ Verification Gates:
       Minimizes total craft resistance `R_total = R_w,hull + D_i,foil + D_0,foil` (`>= 18%` reduction)
       while preserving submerged hull displacement volume within `< 0.5%`.
   - Gate 3 (4-Solid ISO 10303-21 AP214 NURBS STEP & Watertight Binary STL Audit):
-      Exports Baseline and `@grad`-Optimized 4-solid assemblies (`hull_vbs` exact zero-refit bicubic
-      NURBS `MANIFOLD_SOLID_BREP` + `stern_hydrofoil` + `strut_port` + `strut_starboard`) and passes
-      `audit_step_file` (`0` dangling refs, exact `.T./.F.` edge pairing, `chi = 2` on all 4 solids,
-      `< 1e-10 mm` B-spline seam deviation) and watertight STL topology checks (`0` open/non-manifold edges).
+      Exports Baseline and `@grad`-Optimized physically connected 4-solid assemblies (`hull_vbs`
+      exact zero-refit bicubic NURBS `MANIFOLD_SOLID_BREP` + `stern_hydrofoil` + canted V-struts
+      `strut_port` + `strut_starboard` seated inside both `hull_vbs` and `stern_hydrofoil`) and
+      passes `audit_step_file` (`0` dangling refs, exact `.T./.F.` edge pairing, `chi = 2` on all
+      4 solids, `< 1e-10 mm` B-spline seam deviation), watertight STL topology checks (`0` open /
+      non-manifold edges), and SDF/section root-and-tip physical connectivity audits.
   - Gate 4 (Independent High-Resolution Forward Apple Silicon Metal GPU M6 + M7 Cross-Check):
       Cross-checks Baseline vs `@grad`-Optimized variational B-spline hulls (`hull_vbs_watertight_tris_f32`
-      + fine direct Newton two-level `SDFBrick`) in unmodified forward M6 `MetalSurfaceSteadySolver`
-      (3-pt Gauss harmonic WLS) + M7 `VlmKernelLib`.
+      + fine direct Newton two-level `SDFBrick`) + 3D tapered/twisted stern hydrofoil in unmodified
+      forward M6 `MetalSurfaceSteadySolver` (3-pt Gauss harmonic WLS) + M7 `VlmKernelLib`.
 
 Usage:
   python3 scripts/demo_cad_foiling_codesign_step.py
@@ -75,6 +77,7 @@ from gen_lam_hullwave_grad import (
     pack_hwg_grid_cells,
 )
 from gen_lam_hullwave_grad_foiling import build_foil_ref_lattice
+from lam_cache import user_work_dir
 from lam_cli import find_lam_bin
 from optimize_foiling_craft_ad import lbfgs_box_minimize
 from sdf_brick_py import pad_3d_quadratic_linear
@@ -1025,38 +1028,134 @@ def build_mounting_strut_grid_mm(
     x_f: float,
     z_f: float,
     y_mount: float,
-    chord_strut: float,
-    x_top: float = -0.96,
-    z_top: float = 0.085,
-    tc_strut: float = 0.11,
+    alpha_root: float,
+    twist_tip: float,
+    chord_root: float,
+    half_span: float = 0.15,
+    taper: float = 0.80,
+    camber: float = 0.020,
+    x_top: float = -0.78,
+    y_top_abs: float = 0.012,
+    z_top: float = 0.030,
+    tc_strut: float = 0.10,
     nu: int = 23,
     nv: int = 13,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
-    Build `(suction_outboard_or_stbd, pressure)` 3D grids `(nu, nv, 3)` in mm for a streamlined
-    NACA 0011 raked stern-bracket strut connecting `(x_f, y_mount, z_f)` up to `(x_top, y_mount, z_top)`:
-      - `u: 0 -> 1` from LE (`+X`) to TE (`-X`) -> `dS/du` along `-X`
-      - `v: 0 -> 1` from top (`z_top`) down to foil (`z_f`) -> `dS/dv` along `-Z`
-      - `dS/du x dS/dv = (-X) x (-Z) = -Y`, so `suc` is the `-Y` face and `prs` is the `+Y` face!
+    Build `(suction, pressure)` 3D grids `(nu, nv, 3)` in mm for a canted, tapered NACA 0010
+    stern V-strut physically connecting the aft `hull_vbs` interior `(x_top, +-y_top_abs, z_top)`
+    down-and-outboard to the local `stern_hydrofoil` quarter-chord camber centerline at `y_mount`:
+      - `u: 0 -> 1` from LE (`+X`) to TE (`-X`) -> `dS/du` along `-e_chord`
+      - `v: 0 -> 1` from hull root (`tau=0`) down-and-outboard to foil junction (`tau=1`)
+      - `e_n(tau) = normalize((-e_chord) x (p_bot - p_top))` is strictly orthogonal to both the
+        canted 3D strut axis and the local pitched chord, so `dS/du x dS/dv` points strictly
+        OUTWARD (`+e_n`) on `suc` and (`-e_n`) on `prs` for both port and starboard V-struts.
     """
-    tau = np.linspace(0.0, 1.0, nv, dtype=np.float64)  # 0 = top hull bracket, 1 = foil junction
-    x_st = (1.0 - tau) * x_top + tau * x_f
-    z_st = (1.0 - tau) * z_top + tau * z_f
-    y_st = np.full(nv, y_mount, dtype=np.float64)
+    sgn = 1.0 if y_mount >= 0.0 else -1.0
+    y_top = sgn * abs(y_top_abs)
+
+    eta_m = abs(y_mount) / max(half_span, 1e-12)
+    eta_0 = math.sqrt(1.0 + 0.02 * 0.02) - 0.02
+    eta_sm = (math.sqrt(eta_m * eta_m + 0.02 * 0.02) - 0.02) / max(eta_0, 1e-12)
+    c_foil_mount = chord_root * (1.0 - (1.0 - taper) * eta_sm)
+    tw_mount = alpha_root + twist_tip * eta_sm
+    zc_qc = 0.75 * camber * c_foil_mount  # local foil camber height at s = 0.25 (`4*f*0.25*0.75*c`)
+
+    x_bot = x_f - zc_qc * math.sin(tw_mount)
+    y_bot = y_mount
+    z_bot = z_f + zc_qc * math.cos(tw_mount)
+
+    tau = np.linspace(0.0, 1.0, nv, dtype=np.float64)  # 0 = aft hull interior root, 1 = foil interior junction
+    x_st = (1.0 - tau) * x_top + tau * x_bot
+    y_st = (1.0 - tau) * y_top + tau * y_bot
+    z_st = (1.0 - tau) * z_top + tau * z_bot
+    dp = np.array([x_bot - x_top, y_bot - y_top, z_bot - z_top], dtype=np.float64)
+
+    c_strut_top = max(0.044, 0.70 * chord_root)
+    c_strut_bot = 0.48 * c_foil_mount
+    c_st = (1.0 - tau) * c_strut_top + tau * c_strut_bot
+    tw_st = tau * tw_mount
 
     beta = np.linspace(0.0, math.pi, nu, dtype=np.float64)
     s_u = 0.5 * (1.0 - np.cos(beta))
     s_u[0], s_u[-1] = 0.0, 1.0
-    yt_m = naca4_half_thickness(s_u, tc_strut, te_frac=0.008) * chord_strut
-    xi_m = (0.25 - s_u) * chord_strut
+    yt_unit = naca4_half_thickness(s_u, tc_strut, te_frac=0.008)
+    xi_unit = 0.25 - s_u
 
     suc = np.zeros((nu, nv, 3), dtype=np.float64)
     prs = np.zeros((nu, nv, 3), dtype=np.float64)
     for j in range(nv):
+        ca_j, sa_j = math.cos(float(tw_st[j])), math.sin(float(tw_st[j]))
+        e_u_j = np.array([-ca_j, 0.0, -sa_j], dtype=np.float64)
+        n_raw = np.cross(e_u_j, dp)
+        e_n_j = n_raw / max(float(np.linalg.norm(n_raw)), 1e-12)
+        c_j = float(c_st[j])
+        p_ax = np.array([x_st[j], y_st[j], z_st[j]], dtype=np.float64)
         for i in range(nu):
-            suc[i, j] = 1000.0 * np.array([x_st[j] + xi_m[i], y_st[j] - yt_m[i], z_st[j]])
-            prs[i, j] = 1000.0 * np.array([x_st[j] + xi_m[i], y_st[j] + yt_m[i], z_st[j]])
+            xi_ij = float(xi_unit[i]) * c_j
+            yt_ij = float(yt_unit[i]) * c_j
+            p_c = p_ax + np.array([xi_ij * ca_j, 0.0, xi_ij * sa_j], dtype=np.float64)
+            suc[i, j] = 1000.0 * (p_c + yt_ij * e_n_j)
+            prs[i, j] = 1000.0 * (p_c - yt_ij * e_n_j)
     return suc, prs
+
+
+def _audit_strut_connectivity(
+    cad: VariationalHullCadEngine,
+    ctrl_buf,
+    strut_grids_mm: list[tuple[str, np.ndarray, np.ndarray]],
+    x_f: float,
+    z_f: float,
+    alpha_r: float,
+    twist_t: float,
+    chord_r: float,
+    tc: float,
+    half_span: float,
+    taper: float,
+    camber: float,
+) -> dict:
+    """
+    Verify every top-cap vertex (`v = 0`) of each canted V-strut is embedded strictly inside the
+    closed `hull_vbs` solid (`phi_hull < -5 mm`) AND every bottom-cap vertex (`v = 1`) is embedded
+    strictly inside the `stern_hydrofoil` solid (`margin > +0.3 mm`).
+    """
+    eta_0 = math.sqrt(1.0 + 0.02 * 0.02) - 0.02
+    out = {}
+    for name, suc_mm, prs_mm in strut_grids_mm:
+        top_pts_m = np.concatenate([suc_mm[:, 0, :], prs_mm[:, 0, :]], axis=0) * 1.0e-3
+        pts_c = (Vec3F64 * len(top_pts_m))(*[Vec3F64(*p) for p in top_pts_m])
+        phi_top_m, _ = cad.bake_sdf_points(ctrl_buf, pts_c, len(top_pts_m))
+        max_hull_sdf_mm = float(np.max(phi_top_m) * 1.0e3)
+        min_hull_sdf_mm = float(np.min(phi_top_m) * 1.0e3)
+        assert max_hull_sdf_mm < -5.0, (
+            f"{name} top root cap is not embedded inside hull_vbs: max SDF = {max_hull_sdf_mm:+.2f} mm"
+        )
+
+        bot_pts_m = np.concatenate([suc_mm[:, -1, :], prs_mm[:, -1, :]], axis=0) * 1.0e-3
+        min_foil_margin_mm = float("inf")
+        for xv, yv, zv in bot_pts_m:
+            eta_v = abs(float(yv)) / max(half_span, 1e-12)
+            eta_sm = (math.sqrt(eta_v * eta_v + 0.02 * 0.02) - 0.02) / max(eta_0, 1e-12)
+            c_loc = chord_r * (1.0 - (1.0 - taper) * eta_sm)
+            tw_loc = alpha_r + twist_t * eta_sm
+            ca_v, sa_v = math.cos(tw_loc), math.sin(tw_loc)
+            xi_v = (float(xv) - x_f) * ca_v + (float(zv) - z_f) * sa_v
+            zl_v = -(float(xv) - x_f) * sa_v + (float(zv) - z_f) * ca_v
+            s_v = 0.25 - xi_v / max(c_loc, 1e-12)
+            yc_v = 4.0 * camber * s_v * (1.0 - s_v) * c_loc
+            yt_v = float(naca4_half_thickness(np.array([0.0, np.clip(s_v, 0.0, 1.0)]), tc, te_frac=0.008)[1]) * c_loc
+            z_margin_mm = 1000.0 * (yt_v - abs(zl_v - yc_v))
+            c_margin_mm = 1000.0 * c_loc * min(s_v, 1.0 - s_v)
+            s_margin_mm = 1000.0 * (half_span - abs(float(yv)))
+            min_foil_margin_mm = min(min_foil_margin_mm, z_margin_mm, c_margin_mm, s_margin_mm)
+        assert min_foil_margin_mm > 0.30, (
+            f"{name} bottom tip cap protrudes outside stern_hydrofoil: min margin = {min_foil_margin_mm:+.3f} mm"
+        )
+        out[name] = {
+            "hull_root_sdf_range_mm": [min_hull_sdf_mm, max_hull_sdf_mm],
+            "foil_tip_min_interior_margin_mm": float(min_foil_margin_mm),
+        }
+    return out
 
 
 def _blade_grids_to_watertight_tris_mm(suc: np.ndarray, prs: np.ndarray) -> np.ndarray:
@@ -1141,9 +1240,20 @@ def export_foiling_craft_step_and_stl(
         x_f, z_f, alpha_r, twist_t, chord_r, tc,
         half_span=half_span, taper=taper, camber=camber,
     )
-    c_strut = max(0.040, 0.65 * chord_r)
-    stbd_suc, stbd_prs = build_mounting_strut_grid_mm(x_f, z_f, +0.080, c_strut)
-    port_suc, port_prs = build_mounting_strut_grid_mm(x_f, z_f, -0.080, c_strut)
+    stbd_suc, stbd_prs = build_mounting_strut_grid_mm(
+        x_f, z_f, +0.080, alpha_r, twist_t, chord_r,
+        half_span=half_span, taper=taper, camber=camber,
+    )
+    port_suc, port_prs = build_mounting_strut_grid_mm(
+        x_f, z_f, -0.080, alpha_r, twist_t, chord_r,
+        half_span=half_span, taper=taper, camber=camber,
+    )
+    strut_connectivity = _audit_strut_connectivity(
+        cad, ctrl_buf,
+        [("strut_starboard", stbd_suc, stbd_prs), ("strut_port", port_suc, port_prs)],
+        x_f=x_f, z_f=z_f, alpha_r=alpha_r, twist_t=twist_t, chord_r=chord_r, tc=tc,
+        half_span=half_span, taper=taper, camber=camber,
+    )
 
     # 1. Multi-solid AP214 NURBS B-Rep STEP
     w = StepAP214Writer(
@@ -1189,6 +1299,7 @@ def export_foiling_craft_step_and_stl(
         "step_path": os.path.relpath(step_path, ROOT),
         "stl_path": os.path.relpath(stl_path, ROOT),
         "step_audit": step_audit,
+        "strut_connectivity": strut_connectivity,
         "stl_bytes": os.path.getsize(stl_path),
         "stl_total_tris": int(len(merged_mm)),
         "stl_solids": stl_solids,
@@ -1223,6 +1334,115 @@ def _vbs_tris_to_m6_surface_tris(tris_m: np.ndarray) -> np.ndarray:
     return pack_surf_tris(v0s, v1s, v2s, ns, flags)
 
 
+def _make_tapered_twisted_foil_mesh(
+    chord_root: float,
+    taper: float,
+    half_span: float,
+    nc: int,
+    ns: int,
+    x_f: float,
+    z_f: float,
+    z_off: float,
+    pitch_rad: float,
+    alpha_root: float,
+    twist_tip: float,
+    camber: float,
+    cosine_span: bool = True,
+    core_eps: float = 1e-4,
+) -> tuple[np.ndarray, np.ndarray, float, float, float]:
+    """
+    Build exact 3D tapered, twisted, cambered `NP_WPANEL` array + `te_idx` (`int32[ns]`) + `S_ref`
+    matching `hwgFoilBodyPoint` (`lam_hullwave/hullwave_grad_foiling.lay`) under 2-DOF body heave
+    `z_off` and pitch `pitch_rad`, expressed in M7 VLM downstream coordinates (`+X_vlm = -X_hw`,
+    quarter-chord root at `X_vlm = 0`, `+Z` up).
+    """
+    from validate_hullwave_vlm import NP_WPANEL
+
+    cp, sp = math.cos(pitch_rad), math.sin(pitch_rad)
+    x_qc_hw = x_f * cp + z_f * sp
+    z_qc_world = z_off - x_f * sp + z_f * cp
+
+    if cosine_span:
+        th = np.linspace(0.0, math.pi, ns + 1)
+        y_edges = half_span * np.cos(th)  # +half_span -> -half_span (CCW normal = +Z)
+    else:
+        y_edges = np.linspace(half_span, -half_span, ns + 1)
+
+    s_edges = np.linspace(0.0, 1.0, nc + 1)
+    ds_c = np.diff(s_edges)
+    s_v = np.zeros(nc + 1, dtype=np.float64)
+    s_v[:nc] = s_edges[:nc] + 0.25 * ds_c
+    s_v[nc] = 1.0 + 0.25 * ds_c[-1]
+    s_c = s_edges[:nc] + 0.75 * ds_c
+
+    def span_law(y_val: float) -> tuple[float, float]:
+        eta = y_val / max(half_span, 1e-12)
+        a_eta = math.sqrt(eta * eta + 1.0e-4) - 1.0e-2
+        c_loc = chord_root * (1.0 - (1.0 - taper) * a_eta)
+        alpha_eff = (alpha_root + twist_tip * a_eta) - pitch_rad
+        return c_loc, alpha_eff
+
+    def surf_pt(s_frac: float, y_val: float) -> np.ndarray:
+        c_loc, alpha_eff = span_law(y_val)
+        ca, sa = math.cos(alpha_eff), math.sin(alpha_eff)
+        xi = (s_frac - 0.25) * c_loc
+        zc = 4.0 * camber * s_frac * (1.0 - s_frac) * c_loc
+        xr = xi * ca + zc * sa
+        zr = -xi * sa + zc * ca
+        return np.array([xr, y_val, z_qc_world + zr], dtype=np.float64)
+
+    def surf_normal(s_frac: float, y_val: float) -> np.ndarray:
+        eps_s, eps_y = 1.0e-5, 1.0e-5
+        ds_vec = (surf_pt(s_frac + eps_s, y_val) - surf_pt(s_frac - eps_s, y_val)) / (2.0 * eps_s)
+        dy_vec = (surf_pt(s_frac, y_val + eps_y) - surf_pt(s_frac, y_val - eps_y)) / (2.0 * eps_y)
+        n_raw = np.cross(ds_vec, dy_vec)
+        return n_raw / max(float(np.linalg.norm(n_raw)), 1.0e-15)
+
+    nb = nc * ns
+    wpanels = np.zeros(nb, dtype=NP_WPANEL)
+    te_idx = np.zeros(ns, dtype=np.int32)
+    s_ref = 0.0
+    for ic in range(nc):
+        s0_v = float(s_v[ic])
+        s1_v = float(s_v[ic + 1])
+        sc_l = float(s_c[ic])
+        s_a = float(s_edges[ic])
+        s_b = float(s_edges[ic + 1])
+        for ispan in range(ns):
+            y0, y1 = float(y_edges[ispan]), float(y_edges[ispan + 1])
+            ym = 0.5 * (y0 + y1)
+            p0 = surf_pt(s0_v, y0)
+            p1 = surf_pt(s0_v, y1)
+            p2 = surf_pt(s1_v, y1)
+            p3 = surf_pt(s1_v, y0)
+            xc = surf_pt(sc_l, ym)
+            n = surf_normal(sc_l, ym)
+            pa0 = surf_pt(s_a, y0)
+            pa1 = surf_pt(s_a, y1)
+            pa2 = surf_pt(s_b, y1)
+            pa3 = surf_pt(s_b, y0)
+            area = 0.5 * (
+                float(np.linalg.norm(np.cross(pa1 - pa0, pa2 - pa0)))
+                + float(np.linalg.norm(np.cross(pa2 - pa0, pa3 - pa0)))
+            )
+            s_ref += area
+            idx = ic * ns + ispan
+            wpanels[idx]["p0"] = tuple(p0)
+            wpanels[idx]["p1"] = tuple(p1)
+            wpanels[idx]["p2"] = tuple(p2)
+            wpanels[idx]["p3"] = tuple(p3)
+            wpanels[idx]["xc"] = tuple(xc)
+            wpanels[idx]["n"] = tuple(n)
+            wpanels[idx]["area"] = area
+            wpanels[idx]["coreEps"] = core_eps
+            wpanels[idx]["upIdx"] = (ic - 1) * ns + ispan if ic > 0 else -1
+            wpanels[idx]["isTe"] = 1 if ic == nc - 1 else 0
+            wpanels[idx]["spanIdx"] = ispan
+            if ic == nc - 1:
+                te_idx[ispan] = idx
+    return wpanels, te_idx, s_ref, x_qc_hw, z_qc_world
+
+
 def run_forward_metal_vbs_crosscheck(
     lam_bin: str,
     build_dir: str,
@@ -1242,7 +1462,9 @@ def run_forward_metal_vbs_crosscheck(
     Independently cross-check Baseline vs `@grad`-Optimized variational B-spline hulls in
     unmodified forward Apple Silicon Metal GPU M6 `MetalSurfaceSteadySolver` (3-pt Gauss
     harmonic WLS on fine `0.010 m` direct Newton B-spline `SDFBrick` + `hull_vbs_watertight_tris_f32`
-    surface mesh) coupled two-way with M7 `VlmKernelLib` (`lam_hullwave/hullwave_vlm.lay`).
+    surface mesh) in joint 2-DOF sinkage/trim equilibrium with M7 `VlmKernelLib`
+    (`lam_hullwave/hullwave_vlm.lay`, 3D tapered/twisted/cambered stern foil in M6 stern-wave
+    orbital inflow + free-surface image BC).
     """
     from validate_hullwave_foiling_efd import foil_profile_cd0
     from validate_hullwave_surface import (
@@ -1250,7 +1472,7 @@ def run_forward_metal_vbs_crosscheck(
         build_metal_surface_lib,
         build_wigley_grid_face_aligned,
     )
-    from validate_hullwave_vlm import NP_VEC3, VlmKernelLib, make_foil_mesh, make_long_steady_wake
+    from validate_hullwave_vlm import NP_VEC3, VlmKernelLib, make_long_steady_wake
 
     print("\n" + "=" * 82)
     print("GATE 4: INDEPENDENT HIGH-RES FORWARD METAL GPU M6 (WLS) + M7 (VLM) CROSS-CHECK")
@@ -1315,11 +1537,10 @@ def run_forward_metal_vbs_crosscheck(
                     do_forces=True, do_precond=True, freeze_wp_mask=freeze_mask,
                 )
                 rw_h = -float(frc[0])
-                z_world = z_off + z_f - x_f * math.sin(pitch)
-                alpha_eff = (alpha_r + 0.5 * twist_t) - pitch
-                wp, te_idx, s_ref = make_foil_mesh(
-                    chord=c_mean, span=span, nc=4, ns=14,
-                    z0=z_world, alpha_rad=alpha_eff, camber=camber, cosine_span=True,
+                wp, te_idx, s_ref, x_qc_hw, z_world = _make_tapered_twisted_foil_mesh(
+                    chord_root=chord_r, taper=taper, half_span=half_span, nc=4, ns=14,
+                    x_f=x_f, z_f=z_f, z_off=z_off, pitch_rad=pitch,
+                    alpha_root=alpha_r, twist_tip=twist_t, camber=camber, cosine_span=True,
                 )
                 nb = len(wp)
                 wake = make_long_steady_wake(wp, te_idx, length=30.0 * c_mean)
@@ -1327,8 +1548,9 @@ def run_forward_metal_vbs_crosscheck(
                 u_ext = np.zeros(nb, dtype=NP_VEC3)
                 eta_s = []
                 for pi in range(nb):
-                    xp_hw = x_f - float(wp[pi]["xc"]["x"])
-                    yp = float(wp[pi]["xc"]["y"])
+                    xp_hw = x_qc_hw - float(wp[pi]["xc"]["x"])
+                    # M6 solves on the symmetric starboard half-domain `y_m >= 0`, so mirror `|y|` on port panels.
+                    yp = abs(float(wp[pi]["xc"]["y"]))
                     zp = float(wp[pi]["xc"]["z"])
                     ix_p = int(np.clip(np.searchsorted(x_m, xp_hw) - 1, 1, len(x_m) - 3))
                     iy_p = int(np.clip(np.searchsorted(y_m, yp) - 1, 0, len(y_m) - 2))
@@ -1360,7 +1582,7 @@ def run_forward_metal_vbs_crosscheck(
                 d0_f = q_s * foil_profile_cd0(U * c_mean / nu_visc, tc, cl_f)
                 di_f = float(f_circ[0])
                 fz_f = float(f_circ[2])
-                my_f = z_world * (-(di_f + d0_f)) - x_f * fz_f
+                my_f = z_world * (-(di_f + d0_f)) - x_qc_hw * fz_f
 
                 rb = np.array([
                     (frc[2] + fz_f - mass * GRAV) / (rho_g * math.sqrt(awp)),
@@ -1379,12 +1601,14 @@ def run_forward_metal_vbs_crosscheck(
 
             r, f = eval_step(u, freeze_mask=False)
             rms0 = float(np.linalg.norm(r)) / math.sqrt(sol.area)
-            best = (rms0, u.copy())
+            best = (rms0, u.copy(), 0)
             X_h, F_h = [], []
             xp, fp = u.copy(), f.copy()
             beta = 0.60
             fresh = True
-            for _ in range(26):
+            n_iters = 0
+            for it_a in range(1, 27):
+                n_iters = it_a
                 if fresh:
                     un = u + beta * f
                     fresh = False
@@ -1405,18 +1629,29 @@ def run_forward_metal_vbs_crosscheck(
                 r, f = eval_step(u, freeze_mask=True)
                 rms = float(np.linalg.norm(r)) / math.sqrt(sol.area)
                 if rms < best[0]:
-                    best = (rms, u.copy())
+                    best = (rms, u.copy(), it_a)
                 if rms <= 3e-5 or rms <= 3e-3 * rms0:
                     break
+            assert best[0] <= 5e-4 or best[0] <= 2e-2 * rms0, (
+                f"Gate 4 forward M6+M7 Anderson failed to converge for {label}: "
+                f"rms_final={best[0]:.3e} (rms_init={rms0:.3e}, iters={n_iters})"
+            )
             eval_step(best[1], freeze_mask=True)
             rt = last_parts["rw_h"] + last_parts["di_f"] + last_parts["d0_f"]
             print(
                 f"  [{label:10s}] R_tot = {rt:6.3f} N "
                 f"(Rw_hull={last_parts['rw_h']:6.3f}, Di_foil={last_parts['di_f']:+6.3f}, D0_foil={last_parts['d0_f']:5.3f}) | "
                 f"Fz_h={last_parts['fz_h']:6.2f}N, Fz_f={last_parts['fz_f']:+6.2f}N | "
-                f"sink={last_parts['z_mm']:+5.2f}mm, trim={last_parts['trim_deg']:+6.3f}deg"
+                f"sink={last_parts['z_mm']:+5.2f}mm, trim={last_parts['trim_deg']:+6.3f}deg | "
+                f"rms={best[0]:.2e} ({n_iters}it)"
             )
-            return {"R_total_N": rt, **last_parts}
+            return {
+                "R_total_N": rt,
+                **last_parts,
+                "anderson_iters": int(n_iters),
+                "rms_init": float(rms0),
+                "rms_final": float(best[0]),
+            }
         finally:
             sol.close()
 
@@ -1443,7 +1678,11 @@ def run_forward_metal_vbs_crosscheck(
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--maxiter", type=int, default=14, help="Maximum L-BFGS iterations")
-    ap.add_argument("--build-dir", default="/tmp/hw_e2e_cad_foiling_metal")
+    ap.add_argument(
+        "--build-dir",
+        default=None,
+        help="Per-user Metal C/ObjC build cache directory (default: lam_cache.user_work_dir('hw_e2e_cad_foiling_metal'))",
+    )
     ap.add_argument("--no-metal-check", action="store_true", help="Skip forward Metal GPU M6+M7 cross-check")
     ap.add_argument("--only-metal-from-json", default=None, help="Run only Gate 4 Metal GPU check from saved JSON")
     ap.add_argument(
@@ -1458,6 +1697,7 @@ def main() -> int:
     args = ap.parse_args()
 
     lam_bin = find_lam_bin(ROOT)
+    build_dir = args.build_dir or user_work_dir("hw_e2e_cad_foiling_metal")
     foiling_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_grad_foiling.lay")
     grad_2dof_lay = os.path.join(ROOT, "lam_hullwave", "hullwave_grad_2dof.lay")
 
@@ -1475,13 +1715,14 @@ def main() -> int:
         with tempfile.TemporaryDirectory(prefix="e2e_cad_metal_only_") as wd_m:
             cad_m = VariationalHullCadEngine(lam_bin, wd_m, L=2.0, B0=0.20, T0=0.125, F0=0.10, nu=9, nv=6)
             metal_summary = run_forward_metal_vbs_crosscheck(
-                lam_bin, args.build_dir, cad_m, th_base, th_opt,
+                lam_bin, build_dir, cad_m, th_base, th_opt,
                 U=float(saved["U_m_s"]), mass=float(saved["mass_kg"]), awp=awp_w, il=il_w,
             )
         saved["forward_metal_crosscheck"] = metal_summary
         out_p = args.json_out or args.only_metal_from_json
         with open(out_p, "w", encoding="utf-8") as f:
             json.dump(saved, f, indent=2)
+            f.write("\n")
         print(f"\nUpdated {os.path.relpath(out_p, ROOT)} with Gate 4 forward Metal GPU M6+M7 cross-check!")
         return 0
 
@@ -1811,6 +2052,7 @@ def main() -> int:
         )
         for tag, aud in (("Baseline", cad_base_audit), ("Optimized", cad_opt_audit)):
             sa = aud["step_audit"]
+            sc = aud["strut_connectivity"]["strut_starboard"]
             print(
                 f"  [{tag:9s}] STEP: {aud['step_path']} ({sa['file_bytes']:,} B, {sa['n_entities']:,} entities, "
                 f"{sa['n_solids']} solids chi=2, hull_seam={sa['hull_exact_nurbs_seam_dev_mm']:.2e} mm, "
@@ -1818,7 +2060,8 @@ def main() -> int:
             )
             print(
                 f"              STL : {aud['stl_path']} ({aud['stl_bytes']:,} B, {aud['stl_total_tris']:,} tris, "
-                f"0 open/non-manifold edges across all 4 solids)"
+                f"0 open/non-manifold edges; V-strut hull_root_SDF<={sc['hull_root_sdf_range_mm'][1]:+.1f} mm, "
+                f"foil_tip_margin>={sc['foil_tip_min_interior_margin_mm']:+.2f} mm)"
             )
 
         # ---------------------------------------------------------------------
@@ -1827,7 +2070,7 @@ def main() -> int:
         metal_summary = None
         if not args.no_metal_check:
             metal_summary = run_forward_metal_vbs_crosscheck(
-                lam_bin, args.build_dir, cad, theta0, theta_opt,
+                lam_bin, build_dir, cad, theta0, theta_opt,
                 U=U, mass=mass_w, awp=awp_w, il=il_w,
                 half_span=half_span, taper=taper, camber=camber, nu_visc=nu_visc,
             )
@@ -1860,6 +2103,7 @@ def main() -> int:
         os.makedirs(os.path.dirname(args.json_out), exist_ok=True)
         with open(args.json_out, "w", encoding="utf-8") as f:
             json.dump(summary, f, indent=2)
+            f.write("\n")
         print(f"\nSaved summary -> {os.path.relpath(args.json_out, ROOT)}")
 
     print("\nALL END-TO-END CAD -> @GRAD FOILING CO-DESIGN -> AP214 STEP GATES PASSED!")
