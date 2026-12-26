@@ -63,7 +63,7 @@ case class WaveEqCfg[T: Float](
 )
 
 // Pre-extracted static per-cell grid arrays that depend only on `metrics` and `fsMap`.
-// Extracted in 1 fused 3D `.unzipToBuf` + 1 2D pass, and hoisted outside `Solver.converge` in `wave_ib_equilibrium_f64`.
+// Extracted in 1 fused 3D `.toBufs` + 1 2D pass, and hoisted outside `Solver.converge` in `wave_ib_equilibrium_f64`.
 // `cellKind` packs all 4 mutually-exclusive cell states into 1 `I32` buffer (4 B/cell vs 16 B/cell for two `F64` masks):
 //   +2 = active FS, +1 = interior Red, -1 = interior Black, -2 = Dirichlet inlet (0 = Halo.Zero out-of-bounds).
 case class WaveStaticGrid[N, NF](
@@ -78,13 +78,17 @@ def waveIbPrepareStaticGrid[N, NF](
   fsMap:   Buf[I32, NF],
 ): WaveStaticGrid[N, NF] = {
   val (pts, cellKind, fsCol) = metrics.view.map { m =>
-    val kind = select(
-      m.inletMask > 0.5,
-      -2,
-      select(m.fsMask > 0.5, 2, select(m.rbColor > 0.5, 1, -1)),
-    )
+    val kind = if (m.inletMask > 0.5) {
+      -2
+    } else if (m.fsMask > 0.5) {
+      2
+    } else if (m.rbColor > 0.5) {
+      1
+    } else {
+      -1
+    }
     (m.pos, kind, m.fsCol)
-  }.unzipToBuf
+  }.toBufs
   val fsActive = fsMap.map { idx =>
     select(cellKind(idx) == 2, 1.0, 0.0)
   }
@@ -124,8 +128,8 @@ def waveIbDoubleMat2D[NF](
   dimsFs: (I32, I32, I32),
   stride: I32,
 ): Buf[Mat3[Vec3[F64]], NF] = {
-  val mPrev = m.view.shift3d(dimsFs, (-stride, 0, 0), Halo.Zero)
-  m.view.zip(mPrev).map { (a, b) => waveIbMat3Mul(a, b) }.toBuf
+  val mPrev = m.shift3d(dimsFs, (-stride, 0, 0), Halo.Zero)
+  View.map(m, mPrev) { (a, b) => waveIbMat3Mul(a, b) }.toBuf
 }
 
 // First 2D Kogge-Stone vector doubling step from `v1: Buf[Complex[F64], NF]` (where `.z == 0` identically):
@@ -136,9 +140,8 @@ def waveIbDoubleVec2DFromComplex[NF](
   dimsFs: (I32, I32, I32),
   stride: I32,
 ): Buf[Vec3[F64], NF] = {
-  val vPrev = v.view.shift3d(dimsFs, (-stride, 0, 0), Halo.Zero)
-  v.view.zip(m.view).zip(vPrev).map { (vm, vp) =>
-    val (vc, mat) = vm
+  val vPrev = v.shift3d(dimsFs, (-stride, 0, 0), Halo.Zero)
+  View.map(v, m, vPrev) { (vc, mat, vp) =>
     Vec3(
       vc.re + (mat.r0.x * vp.re + mat.r0.y * vp.im),
       vc.im + (mat.r1.x * vp.re + mat.r1.y * vp.im),
@@ -154,8 +157,8 @@ def waveIbDoubleVec2D[NF](
   dimsFs: (I32, I32, I32),
   stride: I32,
 ): Buf[Vec3[F64], NF] = {
-  val vPrev = v.view.shift3d(dimsFs, (-stride, 0, 0), Halo.Zero)
-  v.view.zip(m.view).zip(vPrev).map { (vm, vp) => vm._1 + vm._2.mulVec(vp) }.toBuf
+  val vPrev = v.shift3d(dimsFs, (-stride, 0, 0), Halo.Zero)
+  View.map(v, m, vPrev) { (vc, mat, vp) => vc + mat.mulVec(vp) }.toBuf
 }
 
 // Final 2D Kogge-Stone vector doubling step extracting only `.x` (`Buf[F64, NF]` instead of `Buf[Vec3[F64], NF]`):
@@ -166,8 +169,8 @@ def waveIbDoubleVec2DFinalX[NF](
   dimsFs: (I32, I32, I32),
   stride: I32,
 ): Buf[F64, NF] = {
-  val vPrev = v.view.shift3d(dimsFs, (-stride, 0, 0), Halo.Zero)
-  v.view.zip(m.view).zip(vPrev).map { (vm, vp) => vm._1.x + vm._2.r0.dot(vp) }.toBuf
+  val vPrev = v.shift3d(dimsFs, (-stride, 0, 0), Halo.Zero)
+  View.map(v, m, vPrev) { (vc, mat, vp) => vc.x + mat.r0.dot(vp) }.toBuf
 }
 
 // Tiered 2D Kogge-Stone completion returning only scalar `.x` (`Buf[F64, NF]`, `nx <= 512`):
@@ -242,78 +245,77 @@ def waveIbAssembleCutSystem[N, NF, P, S, C](
   pose:      SdfPose[F64],
 ): WaveCutCoeffs[N, NF] = {
   val phis = sampleTwoLevelBrickPhi(pool, slots, coarse, grid.pts, brickDims, brickGeom, pose)
-  val chi = phis.view.zip(metrics.view).map { (phi, m) =>
+  val chi = View.map(phis, metrics) { (phi, m) =>
     sdfSmoothstepChi(phi, waveIbCellEps(m.dxyz, flow.epsScale))
   }.toBuf
 
-  val cXm = chi.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val cXp = chi.view.shift3d(dims, (1, 0, 0), Halo.Zero)
-  val cYm = chi.view.shift3d(dims, (0, -1, 0), Halo.Zero)
-  val cYp = chi.view.shift3d(dims, (0, 1, 0), Halo.Zero)
-  val cZm = chi.view.shift3d(dims, (0, 0, -1), Halo.Zero)
-  val cZp = chi.view.shift3d(dims, (0, 0, 1), Halo.Zero)
-
   val invK0 = (flow.uInf * flow.uInf) / flow.g
+  val zeroC: Complex[F64] = Complex(0.0, 0.0)
 
-  // Fused 3D pre-scaled assembly: computes `(gxS, gyS, gzS, rhsS)` in 1 dispatch, reading `metrics` once
-  // and avoiding intermediate 3D buffers for unscaled `(gx, gy, gz, invDiag)`.
-  val (gxS, gyS, gzS, rhsS) = chi.view
-    .zip(cXm.zip(cXp).zip(cYm.zip(cYp)).zip(cZm.zip(cZp)))
-    .zip(metrics.view)
-    .map { (rest, m) =>
-      val (ci, (((cxm, cxp), (cym, cyp)), (czm, czp))) = rest
-      val isFs = m.fsMask > 0.5
-      val isInlet = m.inletMask > 0.5
-      val axm = waveIbFaceAperture(ci, cxm, flow.aMin)
-      val axp = waveIbFaceAperture(ci, cxp, flow.aMin)
-      val gxi = Complex(m.tx.re * select(isFs, ci, axm), m.tx.im * select(isFs, ci, axp))
-      val gyi = Complex(
-        m.ty.re * select(isFs, ci, waveIbFaceAperture(ci, cym, flow.aMin)),
-        m.ty.im * select(isFs, ci, waveIbFaceAperture(ci, cyp, flow.aMin)),
-      )
-      val gzi = Complex(
-        m.tz.re * select(isFs, waveIbOpenFraction(ci, flow.aMin), waveIbFaceAperture(ci, czm, flow.aMin)),
-        m.tz.im * waveIbFaceAperture(ci, czp, flow.aMin),
-      )
+  // Fused 3D pre-scaled assembly: computes `(gxS, gyS, gzS, rhsS)` in 1 dispatch via `chi.stencil6`,
+  // reading `metrics` once and avoiding intermediate 3D buffers for unscaled `(gx, gy, gz, invDiag)`.
+  val (gxS, gyS, gzS, rhsS) = View.map(chi.stencil6(dims, Halo.Zero), metrics) { (c, m) =>
+    if (m.inletMask > 0.5) {
+      (zeroC, zeroC, zeroC, 0.0)
+    } else {
+      val ci = c.c
       val o0 = 1.0 - ci
-      val fsi = m.fsMask * (m.dxyz.x * m.dxyz.y) * invK0
-      val smi = m.fsMask * o0 * m.sponge.re
-      val ssi = m.fsMask * o0 * m.sponge.im
       val dri = flow.diagReg * ci * (m.dxyz.y * m.dxyz.z / m.dxyz.x + m.dxyz.x * m.dxyz.z / m.dxyz.y + m.dxyz.x * m.dxyz.y / m.dxyz.z)
-      val d = waveIbDiagEntry(gxi, gyi, gzi, fsi, o0 * m.dawson01.re, smi, ssi, dri, m.inletMask)
-      val id = 1.0 / d
-      val k = select(isInlet, 0.0, id)
-      val sx = m.dxyz.y * m.dxyz.z
-      val rFluid = flow.uInf * sx * (axp - axm) * id
-      val rhs = select(isInlet || isFs, 0.0, rFluid)
-      // On active FS cells (`iz == nz - 1`), `gzi.im` is unused by the 3D interior stencil (`cellKind == 2`),
-      // so stash `k` (`invDiag` on active FS, `0` on inlet) in `gzS.im` for the 2D FS slice pass below.
-      (Complex(gxi.re * k, gxi.im * k), Complex(gyi.re * k, gyi.im * k), Complex(gzi.re * k, select(isFs, k, gzi.im * k)), rhs)
-    }.unzipToBuf
+      if (m.fsMask > 0.5) {
+        val gxi = Complex(m.tx.re * ci, m.tx.im * ci)
+        val gyi = Complex(m.ty.re * ci, m.ty.im * ci)
+        val gzi = Complex(
+          m.tz.re * waveIbOpenFraction(ci, flow.aMin),
+          m.tz.im * waveIbFaceAperture(ci, c.zp, flow.aMin),
+        )
+        val fsi = (m.dxyz.x * m.dxyz.y) * invK0
+        val smi = o0 * m.sponge.re
+        val ssi = o0 * m.sponge.im
+        val d = waveIbDiagEntry(gxi, gyi, gzi, fsi, o0 * m.dawson01.re, smi, ssi, dri, m.inletMask)
+        val k = 1.0 / d
+        // On active FS cells (`iz == nz - 1`), `gzi.im` is unused by the 3D interior stencil (`cellKind == 2`),
+        // so stash `k` (`invDiag` on active FS) in `gzS.im` for the 2D FS slice pass below.
+        (Complex(gxi.re * k, gxi.im * k), Complex(gyi.re * k, gyi.im * k), Complex(gzi.re * k, k), 0.0)
+      } else {
+        val axm = waveIbFaceAperture(ci, c.xm, flow.aMin)
+        val axp = waveIbFaceAperture(ci, c.xp, flow.aMin)
+        val gxi = Complex(m.tx.re * axm, m.tx.im * axp)
+        val gyi = Complex(
+          m.ty.re * waveIbFaceAperture(ci, c.ym, flow.aMin),
+          m.ty.im * waveIbFaceAperture(ci, c.yp, flow.aMin),
+        )
+        val gzi = Complex(
+          m.tz.re * waveIbFaceAperture(ci, c.zm, flow.aMin),
+          m.tz.im * waveIbFaceAperture(ci, c.zp, flow.aMin),
+        )
+        val d = waveIbDiagEntry(gxi, gyi, gzi, 0.0, 0.0, 0.0, 0.0, dri, m.inletMask)
+        val k = 1.0 / d
+        val rhs = flow.uInf * (m.dxyz.y * m.dxyz.z) * (axp - axm) * k
+        (Complex(gxi.re * k, gxi.im * k), Complex(gyi.re * k, gyi.im * k), Complex(gzi.re * k, gzi.im * k), rhs)
+      }
+    }
+  }.toBufs
 
   // Fused 2D free-surface slice (`NF = nx * ny`) assembly: reuses `(gxS, gyS, gzS)` (and stashed `invDiag = gzS.im`)
   // from the 3D pass above instead of recomputing apertures, diagonal, and `1.0 / d` on `z = 0`.
-  val (fsGyS, fsGzReS, fsW1p, fsW23) = fsMap.view.zip(grid.fsActive.view).map { (idx, act) =>
-    val m = metrics(idx)
-    val ci = chi(idx)
-    val active = act > 0.5
-    val gxSi = gxS(idx)
+  val (fsGyS, fsGzReS, fsW1p, fsW23) = View.map(fsMap, grid.fsActive) { (idx, act) =>
     val gySi = gyS(idx)
     val gzSi = gzS(idx)
-    val gzReSi = gzSi.re
-    val id = gzSi.im
-    val o0 = 1.0 - ci
-    val fss = (m.dxyz.x * m.dxyz.y) * invK0 * id
-    val spm = o0 * m.sponge.re * id
-    val wm1 = select(active, fss * o0 * m.dawson01.im - gxSi.re - spm, 0.0)
-    val wp1 = select(active, fss * o0 * m.dawsonP1 - gxSi.im, 0.0)
-    val w1p = Complex(wm1, wp1)
-    val w23 = Complex(
-      select(active, fss * o0 * m.dawson23.re, 0.0),
-      select(active, fss * o0 * m.dawson23.im, 0.0),
-    )
-    (gySi, gzReSi, w1p, w23)
-  }.unzipToBuf
+    if (act > 0.5) {
+      val m = metrics(idx)
+      val ci = chi(idx)
+      val gxSi = gxS(idx)
+      val id = gzSi.im
+      val o0 = 1.0 - ci
+      val fss = (m.dxyz.x * m.dxyz.y) * invK0 * id
+      val spm = o0 * m.sponge.re * id
+      val w1p = Complex(fss * o0 * m.dawson01.im - gxSi.re - spm, fss * o0 * m.dawsonP1 - gxSi.im)
+      val w23 = Complex(fss * o0 * m.dawson23.re, fss * o0 * m.dawson23.im)
+      (gySi, gzSi.re, w1p, w23)
+    } else {
+      (gySi, gzSi.re, zeroC, zeroC)
+    }
+  }.toBufs
 
   // Precompute tiered-depth Kogge-Stone parallel-prefix transition matrices on 2D `NF = nx * ny` (`nx <= 512`):
   // computes `m1 = m0_i * m0_{i-1}` directly from `(fsW1p, fsW23, fsActive)` without materializing `m0` (72*NF B),
@@ -321,26 +323,22 @@ def waveIbAssembleCutSystem[N, NF, P, S, C](
   // `m7` (`nx > 128`), and `m8` (`nx > 256`).
   val nx = dims._1
   val dimsFs = (nx, dims._2, 1)
-  val w1pPrev = fsW1p.view.shift3d(dimsFs, (-1, 0, 0), Halo.Zero)
-  val w23Prev = fsW23.view.shift3d(dimsFs, (-1, 0, 0), Halo.Zero)
-  val actPrev = grid.fsActive.view.shift3d(dimsFs, (-1, 0, 0), Halo.Zero)
-  val m1 = fsW1p.view.zip(fsW23.view).zip(grid.fsActive.view)
-    .zip(w1pPrev.zip(w23Prev).zip(actPrev))
-    .map { (cur, prev) =>
-      val ((w1, w23), act) = cur
-      val ((pw1, pw23), pact) = prev
-      val a1 = -w1.re
-      val a2 = -w23.re
-      val a3 = -w23.im
-      val p1 = -pw1.re
-      val p2 = -pw23.re
-      val p3 = -pw23.im
-      Mat3(
-        Vec3(a1 * p1 + a2 * pact, a1 * p2 + a3 * pact, a1 * p3),
-        Vec3(act * p1, act * p2, act * p3),
-        Vec3(act * pact, 0.0, 0.0),
-      )
-    }.toBuf
+  val w1pPrev = fsW1p.shift3d(dimsFs, (-1, 0, 0), Halo.Zero)
+  val w23Prev = fsW23.shift3d(dimsFs, (-1, 0, 0), Halo.Zero)
+  val actPrev = grid.fsActive.shift3d(dimsFs, (-1, 0, 0), Halo.Zero)
+  val m1 = View.map(fsW1p, fsW23, grid.fsActive, w1pPrev, w23Prev, actPrev) { (w1, w23, act, pw1, pw23, pact) =>
+    val a1 = -w1.re
+    val a2 = -w23.re
+    val a3 = -w23.im
+    val p1 = -pw1.re
+    val p2 = -pw23.re
+    val p3 = -pw23.im
+    Mat3(
+      Vec3(a1 * p1 + a2 * pact, a1 * p2 + a3 * pact, a1 * p3),
+      Vec3(act * p1, act * p2, act * p3),
+      Vec3(act * pact, 0.0, 0.0),
+    )
+  }.toBuf
   val m2 = waveIbDoubleMat2D(m1, dimsFs, 2)
   val m3 = if (nx > 8) waveIbDoubleMat2D(m2, dimsFs, 4) else m2
   val (m4, m5) = if (nx > 16) {
@@ -372,42 +370,28 @@ def waveIbApplyOpScaled[N, NF](
   val dimsFs = (dims._1, dims._2, 1)
   val vFs = fsMap.map { idx => v(idx) }
 
-  val fXm = vFs.view.shift3d(dimsFs, (-1, 0, 0), Halo.Zero)
-  val fXp = vFs.view.shift3d(dimsFs, (1, 0, 0), Halo.Zero)
-  val fXm2 = vFs.view.shift3d(dimsFs, (-2, 0, 0), Halo.Zero)
-  val fXm3 = vFs.view.shift3d(dimsFs, (-3, 0, 0), Halo.Zero)
-  val fYm = vFs.view.shift3d(dimsFs, (0, -1, 0), Halo.Zero)
-  val fYp = vFs.view.shift3d(dimsFs, (0, 1, 0), Halo.Zero)
+  val fSt = vFs.stencil6(dimsFs, Halo.Zero)
+  val fXm2 = vFs.shift3d(dimsFs, (-2, 0, 0), Halo.Zero)
+  val fXm3 = vFs.shift3d(dimsFs, (-3, 0, 0), Halo.Zero)
 
   // On inlet (`ix == 0`), all off-diagonal FS weights are pre-zeroed and `cellKind != 2` ignores `fsRow`, so no `fsActive` read is needed.
-  val fsRow = vFs.view
-    .zip(fXm.zip(fXp).zip(fXm2.zip(fXm3)))
-    .zip(fYm.zip(fYp).zip(fsMap.view))
-    .zip(sys.fsW1p.view.zip(sys.fsW23.view))
-    .zip(sys.fsGyS.view.zip(sys.fsGzReS.view))
-    .map { (rest, gz) =>
-      val (((vc, ((xm, xp), (xm2, xm3))), ((ym, yp), idx)), (w1p, w23)) = rest
-      val (gys, gzre) = gz
+  val fsRow = View.map(fSt, fXm2, fXm3, fsMap, sys.fsW1p, sys.fsW23, sys.fsGyS, sys.fsGzReS) {
+    (fs, xm2, xm3, idx, w1p, w23, gys, gzre) =>
       val zm = v(idx - 1)
-      vc + w1p.re * xm + w1p.im * xp + w23.re * xm2 + w23.im * xm3 - gys.re * ym - gys.im * yp - gzre * zm
-    }.toBuf
+      fs.c + w1p.re * fs.xm + w1p.im * fs.xp + w23.re * xm2 + w23.im * xm3 - gys.re * fs.ym - gys.im * fs.yp - gzre * zm
+  }.toBuf
 
-  val vXm = v.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val vXp = v.view.shift3d(dims, (1, 0, 0), Halo.Zero)
-  val vYm = v.view.shift3d(dims, (0, -1, 0), Halo.Zero)
-  val vYp = v.view.shift3d(dims, (0, 1, 0), Halo.Zero)
-  val vZm = v.view.shift3d(dims, (0, 0, -1), Halo.Zero)
-  val vZp = v.view.shift3d(dims, (0, 0, 1), Halo.Zero)
-
-  v.view
-    .zip(vXm.zip(vXp).zip(vYm.zip(vYp)).zip(vZm.zip(vZp)))
+  v.stencil6(dims, Halo.Zero)
     .zip(sys.gxS.view.zip(sys.gyS.view).zip(sys.gzS.view))
     .zip(sys.cellKind.view.zip(sys.fsCol.view))
     .map { (rest, kc) =>
-      val ((vc, (((xm, xp), (ym, yp)), (zm, zp))), ((gxi, gyi), gzi)) = rest
+      val (vs, ((gxi, gyi), gzi)) = rest
       val (kind, col) = kc
-      val intRow = vc - gxi.re * xm - gxi.im * xp - gyi.re * ym - gyi.im * yp - gzi.re * zm - gzi.im * zp
-      select(kind == 2, fsRow(col), intRow)
+      if (kind == 2) {
+        fsRow(col)
+      } else {
+        vs.c - gxi.re * vs.xm - gxi.im * vs.xp - gyi.re * vs.ym - gyi.im * vs.yp - gzi.re * vs.zm - gzi.im * vs.zp
+      }
     }.toBuf
 }
 
@@ -418,9 +402,8 @@ def waveIbFsStep1FromScalar[N, NF](
   sys:    WaveCutCoeffs[N, NF],
   dimsFs: (I32, I32, I32),
 ): Buf[Complex[F64], NF] = {
-  val rPrev = rhsFs.view.shift3d(dimsFs, (-1, 0, 0), Halo.Zero)
-  rhsFs.view.zip(sys.fsW1p.view.zip(sys.fsActive.view)).zip(rPrev).map { (rwa, rp) =>
-    val (ri, (w1p, act)) = rwa
+  val rPrev = rhsFs.shift3d(dimsFs, (-1, 0, 0), Halo.Zero)
+  View.map(rhsFs, sys.fsW1p, sys.fsActive, rPrev) { (ri, w1p, act, rp) =>
     Complex(ri - w1p.re * rp, act * rp)
   }.toBuf
 }
@@ -433,9 +416,9 @@ def waveIbFsZeroMergeRed[N, NF](
   sys:    WaveCutCoeffs[N, NF],
   dims:   (I32, I32, I32),
 ): Buf[F64, N] = {
-  val rXm = r.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val kindXm = sys.cellKind.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val kindZp = sys.cellKind.view.shift3d(dims, (0, 0, 1), Halo.Zero)
+  val rXm = r.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val kindXm = sys.cellKind.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val kindZp = sys.cellKind.shift3d(dims, (0, 0, 1), Halo.Zero)
 
   r.view.zip(rXm)
     .zip(sys.gxS.view.zip(sys.gzS.view))
@@ -444,11 +427,17 @@ def waveIbFsZeroMergeRed[N, NF](
     .map { (rest, kNbr) =>
       val (((ri, rxm), (gxi, gzi)), (kind, col)) = rest
       val (kXm, kZp) = kNbr
-      val uFs = uFsOut(col)
-      val xm = select(kXm == -2, rxm, 0.0)
-      val zp = select(kZp == 2, uFs, 0.0)
-      val uRed = ri + gxi.re * xm + gzi.im * zp
-      select(kind == 1, uRed, select(kind == -2, ri, select(kind == 2, uFs, 0.0)))
+      if (kind == 1) {
+        val xm = if (kXm == -2) rxm else 0.0
+        val zp = if (kZp == 2) uFsOut(col) else 0.0
+        ri + gxi.re * xm + gzi.im * zp
+      } else if (kind == -2) {
+        ri
+      } else if (kind == 2) {
+        uFsOut(col)
+      } else {
+        0.0
+      }
     }.toBuf
 }
 
@@ -463,19 +452,13 @@ def waveIbFsStep1[N, NF](
   fsMap:   Buf[I32, NF],
   dimsFs:  (I32, I32, I32),
 ): Buf[Complex[F64], NF] = {
-  val uXp = uPrevFs.view.shift3d(dimsFs, (1, 0, 0), Halo.Zero)
-  val uYm = uPrevFs.view.shift3d(dimsFs, (0, -1, 0), Halo.Zero)
-  val uYp = uPrevFs.view.shift3d(dimsFs, (0, 1, 0), Halo.Zero)
+  val uSt = uPrevFs.stencil6(dimsFs, Halo.Zero)
 
-  val rhsFs = rFs.view
-    .zip(fsMap.view.zip(uXp).zip(uYm.zip(uYp)))
-    .zip(sys.fsW1p.view.zip(sys.fsGyS.view).zip(sys.fsGzReS.view))
-    .map { (ru, coeff) =>
-      val (ri, ((idx, uxp), (uym, uyp))) = ru
-      val ((w1p, gys), gzre) = coeff
+  val rhsFs = View.map(rFs, fsMap, uSt, sys.fsW1p, sys.fsGyS, sys.fsGzReS) {
+    (ri, idx, us, w1p, gys, gzre) =>
       val uzm = u(idx - 1)
-      ri + gzre * uzm - w1p.im * uxp + gys.re * uym + gys.im * uyp
-    }.toBuf
+      ri + gzre * uzm - w1p.im * us.xp + gys.re * us.ym + gys.im * us.yp
+  }.toBuf
 
   waveIbFsStep1FromScalar(rhsFs, sys, dimsFs)
 }
@@ -489,25 +472,22 @@ def waveIbFsMergeRed[N, NF](
   sys:    WaveCutCoeffs[N, NF],
   dims:   (I32, I32, I32),
 ): Buf[F64, N] = {
-  val uXm = u.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val uXp = u.view.shift3d(dims, (1, 0, 0), Halo.Zero)
-  val uYm = u.view.shift3d(dims, (0, -1, 0), Halo.Zero)
-  val uYp = u.view.shift3d(dims, (0, 1, 0), Halo.Zero)
-  val uZm = u.view.shift3d(dims, (0, 0, -1), Halo.Zero)
-  val uZp = u.view.shift3d(dims, (0, 0, 1), Halo.Zero)
-  val kindZp = sys.cellKind.view.shift3d(dims, (0, 0, 1), Halo.Zero)
+  val kindZp = sys.cellKind.shift3d(dims, (0, 0, 1), Halo.Zero)
 
-  u.view.zip(r.view)
-    .zip(uXm.zip(uXp).zip(uYm.zip(uYp)).zip(uZm.zip(uZp)))
+  u.stencil6(dims, Halo.Zero).zip(r.view)
     .zip(sys.gxS.view.zip(sys.gyS.view).zip(sys.gzS.view))
-    .zip(sys.cellKind.view.zip(sys.fsCol.view).zip(kindZp))
-    .map { (rest, meta) =>
-      val (((uc, rc), (((xm, xp), (ym, yp)), (zm, uzp))), ((gxi, gyi), gzi)) = rest
-      val ((kind, col), kZp) = meta
-      val uFs = uFsOut(col)
-      val zp = select(kZp == 2, uFs, uzp)
-      val uNew = rc + gxi.re * xm + gxi.im * xp + gyi.re * ym + gyi.im * yp + gzi.re * zm + gzi.im * zp
-      select(kind == 1, uNew, select(kind == 2, uFs, uc))
+    .zip(sys.cellKind.view.zip(sys.fsCol.view))
+    .zip(kindZp)
+    .map { (rest, kZp) =>
+      val (((us, rc), ((gxi, gyi), gzi)), (kind, col)) = rest
+      if (kind == 1) {
+        val zp = if (kZp == 2) uFsOut(col) else us.zp
+        rc + gxi.re * us.xm + gxi.im * us.xp + gyi.re * us.ym + gyi.im * us.yp + gzi.re * us.zm + gzi.im * zp
+      } else if (kind == 2) {
+        uFsOut(col)
+      } else {
+        us.c
+      }
     }.toBuf
 }
 
@@ -519,22 +499,14 @@ def waveIbRbHalfSweepScaled[N, NF](
   dims:        (I32, I32, I32),
   targetColor: I32,
 ): Buf[F64, N] = {
-  val uXm = u.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val uXp = u.view.shift3d(dims, (1, 0, 0), Halo.Zero)
-  val uYm = u.view.shift3d(dims, (0, -1, 0), Halo.Zero)
-  val uYp = u.view.shift3d(dims, (0, 1, 0), Halo.Zero)
-  val uZm = u.view.shift3d(dims, (0, 0, -1), Halo.Zero)
-  val uZp = u.view.shift3d(dims, (0, 0, 1), Halo.Zero)
-
-  u.view.zip(r.view)
-    .zip(uXm.zip(uXp).zip(uYm.zip(uYp)).zip(uZm.zip(uZp)))
-    .zip(sys.gxS.view.zip(sys.gyS.view).zip(sys.gzS.view))
-    .zip(sys.cellKind.view)
-    .map { (rest, kind) =>
-      val (((uc, rc), (((xm, xp), (ym, yp)), (zm, zp))), ((gxi, gyi), gzi)) = rest
-      val uNew = rc + gxi.re * xm + gxi.im * xp + gyi.re * ym + gyi.im * yp + gzi.re * zm + gzi.im * zp
-      select(kind == targetColor, uNew, uc)
-    }.toBuf
+  View.map(u.stencil6(dims, Halo.Zero), r, sys.gxS, sys.gyS, sys.gzS, sys.cellKind) {
+    (us, rc, gxi, gyi, gzi, kind) =>
+      if (kind == targetColor) {
+        rc + gxi.re * us.xm + gxi.im * us.xp + gyi.re * us.ym + gyi.im * us.yp + gzi.re * us.zm + gzi.im * us.zp
+      } else {
+        us.c
+      }
+  }.toBuf
 }
 
 // Completes 2 full Red-Black sweeps after a fused Merge+Red half-sweep (`B, R, B`).
@@ -585,8 +557,8 @@ def waveIbSolveCore[N, NF](
   bicgTol: F64,
   maxIt:   I32,
 ): Buf[F64, N] = {
-  val bSafe = sys.rhsS.map { v => v * v }.sum.sqrt.max(1e-24)
-  val (rhsUnit, x0) = sys.rhsS.view.map { v => (v / bSafe, 0.0) }.unzipToBuf
+  val bSafe = sys.rhsS.view.map { v => v * v }.sum.sqrt.max(1e-24)
+  val (rhsUnit, x0) = sys.rhsS.view.map { v => (v / bSafe, 0.0) }.toBufs
   val nx = dims._1
   val dimsFs = (nx, dims._2, 1)
   val tolChecked = select(nx <= 512, bicgTol, -1.0)
@@ -605,8 +577,8 @@ def waveIbSolveCoreGrad[N, NF](
   bicgTol: F64,
   maxIt:   I32,
 ): Buf[F64, N] = {
-  val bSafe = sys.rhsS.map { v => v * v }.sum.sqrt.max(1e-24)
-  val (rhsUnit, x0) = sys.rhsS.view.map { v => (v / bSafe, 0.0) }.unzipToBuf
+  val bSafe = sys.rhsS.view.map { v => v * v }.sum.sqrt.max(1e-24)
+  val (rhsUnit, x0) = sys.rhsS.view.map { v => (v / bSafe, 0.0) }.toBufs
   val nx = dims._1
   val dimsFs = (nx, dims._2, 1)
   val tolChecked = select(nx <= 512, bicgTol, -1.0)
@@ -626,39 +598,23 @@ def waveIbExtractForces[N](
   flow:    WaveFlowCfg[F64],
   cg:      Vec3[F64],
 ): WaveIbForces[F64] = {
-  val pXm = phi.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val pXp = phi.view.shift3d(dims, (1, 0, 0), Halo.Zero)
-  val pYm = phi.view.shift3d(dims, (0, -1, 0), Halo.Zero)
-  val pYp = phi.view.shift3d(dims, (0, 1, 0), Halo.Zero)
-  val pZm = phi.view.shift3d(dims, (0, 0, -1), Halo.Zero)
-  val pZp = phi.view.shift3d(dims, (0, 0, 1), Halo.Zero)
-
-  val cXm = chi.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val cXp = chi.view.shift3d(dims, (1, 0, 0), Halo.Zero)
-  val cZm = chi.view.shift3d(dims, (0, 0, -1), Halo.Zero)
-  val cZp = chi.view.shift3d(dims, (0, 0, 1), Halo.Zero)
-
   val zero4 = (0.0, Vec3(0.0, 0.0, 0.0))
-  val totals = phi.view.zip(chi.view)
-    .zip(pXm.zip(pXp).zip(pYm.zip(pYp)).zip(pZm.zip(pZp)))
-    .zip(cXm.zip(cXp).zip(cZm.zip(cZp)))
-    .zip(metrics.view)
-    .map { (rest, m) =>
-      val (((pc, pNbr), cNbr)) = rest
-      val (pi, ci) = pc
-      val (((pxm, pxp), (pym, pyp)), (pzm, pzp)) = pNbr
-      val ((cxm, cxp), (czm, czp)) = cNbr
-      val phiX = (pxp - pxm) * m.invDistX.re + (pi - pxm) * m.invDistX.im
-      val phiY = (pyp - pym) * m.invDistYZ.re
-      val phiZ = (pzp - pzm) * m.invDistYZ.im + m.fsMask * (pi - pzm) * (m.tz.re / (m.dxyz.x * m.dxyz.y))
-      val dChiDx = (cxp - cxm) * m.invDistX.re
-      val dChiDz = (czp - czm) * m.invDistYZ.im
+  val totals = View.map(
+    phi.stencil6(dims, Halo.Zero),
+    chi.stencil6(dims, Halo.Zero),
+    metrics,
+  ) { (p, c, m) =>
+    val phiX = (p.xp - p.xm) * m.invDistX.re + (p.c - p.xm) * m.invDistX.im
+    val phiY = (p.yp - p.ym) * m.invDistYZ.re
+    val phiZ = (p.zp - p.zm) * m.invDistYZ.im + m.fsMask * (p.c - p.zm) * (m.tz.re / (m.dxyz.x * m.dxyz.y))
+    val dChiDx = (c.xp - c.xm) * m.invDistX.re
+    val dChiDz = (c.zp - c.zm) * m.invDistYZ.im
 
-      val aOpen = waveIbOpenFraction(ci, flow.aMin)
-      val rw = waveIbCutRwCell(phiX, phiY, phiZ, m.dxyz, m.fsMask, m.cutWeight, aOpen, flow.rho, flow.g, flow.uInf, flow.symFactor)
-      val loads = waveIbHullLoadsCell(m.pos, cg, m.dxyz, m.fsMask, phiX, phiY, phiZ, dChiDx, dChiDz, flow.rho, flow.uInf, flow.symFactor)
-      (rw, loads)
-    }.fold(zero4) { (a, b) => (a._1 + b._1, a._2 + b._2) }
+    val aOpen = waveIbOpenFraction(c.c, flow.aMin)
+    val rw = waveIbCutRwCell(phiX, phiY, phiZ, m.dxyz, m.fsMask, m.cutWeight, aOpen, flow.rho, flow.g, flow.uInf, flow.symFactor)
+    val loads = waveIbHullLoadsCell(m.pos, cg, m.dxyz, m.fsMask, phiX, phiY, phiZ, dChiDx, dChiDz, flow.rho, flow.uInf, flow.symFactor)
+    (rw, loads)
+  }.fold(zero4) { (a, b) => (a._1 + b._1, a._2 + b._2) }
 
   WaveIbForces(totals._1, totals._2.x, totals._2.y, totals._2.z)
 }
