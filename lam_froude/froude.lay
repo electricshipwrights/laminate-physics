@@ -67,82 +67,6 @@ case class MorinoWakeCol(
   gamma: F32,
 )
 
-// --- Compact analytical `grad` overrides for F32 `fastLnF32`, `fastAtan2F32`, `batchInv4F32`, and `triEdgeLogF32` ---
-
-@grad
-def fastLnF32(x: F32): F32 = {
-  if ((x >= 1.0) && (x <= 1.5)) {
-    2.0 * atanhCheb02((x - 1.0) / (x + 1.0))
-  } else {
-    x.lnPos
-  }
-}
-
-grad fastLnF32 {
-  opaque type Tape = F32
-  case class Grad(x: F32)
-
-  def fwd(x: F32): (F32, Tape) = (fastLnF32(x), x)
-
-  def bwd(tape: Tape, dOut: F32): Grad = {
-    val active = tape > 1e-20
-    Grad(x = select(active, dOut / select(active, tape, 1.0), 0.0))
-  }
-}
-
-@grad
-def fastAtan2F32(y: F32, x: F32): F32 = fastAtan2Panel(y, x)
-
-grad fastAtan2F32 {
-  opaque type Tape = (F32, F32)
-  case class Grad(y: F32, x: F32)
-
-  def fwd(y: F32, x: F32): (F32, Tape) = (fastAtan2Panel(y, x), (y, x))
-
-  def bwd(tape: Tape, dOut: F32): Grad = {
-    val (y, x) = tape
-    val r2 = x * x + y * y
-    if ((r2 > 1e-24) && (r2 < 1e24)) {
-      val inv = dOut / r2
-      Grad(y = x * inv, x = -y * inv)
-    } else {
-      val m = x.abs.max(y.abs)
-      val isZero = m <= 1e-28
-      val invM = 1.0 / select(isZero, 1.0, m)
-      val ys = y * invM
-      val xs = x * invM
-      val invDen = invM / (xs * xs + ys * ys)
-      val s = select(isZero, 0.0, dOut * invDen)
-      Grad(y = xs * s, x = -ys * s)
-    }
-  }
-}
-
-@grad
-def batchInv4F32(r0: F32, r1: F32, r2: F32, r3: F32): ((F32, F32), (F32, F32)) =
-  batchInv4(r0, r1, r2, r3)
-
-grad batchInv4F32 {
-  opaque type Tape = ((F32, F32), (F32, F32))
-  case class Grad(r0: F32, r1: F32, r2: F32, r3: F32)
-
-  def fwd(r0: F32, r1: F32, r2: F32, r3: F32): (((F32, F32), (F32, F32)), Tape) = {
-    val res = batchInv4(r0, r1, r2, r3)
-    (res, res)
-  }
-
-  def bwd(tape: Tape, dOut: ((F32, F32), (F32, F32))): Grad = {
-    val ((i0, i1), (i2, i3)) = tape
-    val ((d0, d1), (d2, d3)) = dOut
-    Grad(
-      r0 = -d0 * i0 * i0,
-      r1 = -d1 * i1 * i1,
-      r2 = -d2 * i2 * i2,
-      r3 = -d3 * i3 * i3,
-    )
-  }
-}
-
 // Flat non-generic internal structs for custom `grad` checkpoints (avoids generic `Quad[Vec3[F32]]` in custom-grad harness).
 case class FlatPanelF32(
   p0:       Vec3[F32],
@@ -274,21 +198,20 @@ def toFlatWake(w: WakeStrip): FlatWakeF32 =
 def fromFlatWake(w: FlatWakeF32): WakeStrip =
   WakeStrip(Quad(w.p0, w.p1, w.p2, w.p3), w.chord)
 
-// --- Exact cancellation-free F32 Katz-Plotkin helpers using Chebyshev fast math + analytical VJPs ---
+// --- Exact cancellation-free F32 Katz-Plotkin helpers using hardware intrinsics + analytical VJPs ---
 
 @grad
 def fastEdgeLogF32(sumR: F32, lE: F32): F32 = {
-  if ((sumR > 1e-12) && (lE >= 0.0) && (lE <= 0.5 * sumR)) {
-    val u = lE / sumR
-    if (lE <= 0.2 * sumR) { 2.0 * atanhCheb02(u) } else { 2.0 * atanhCheb05(u) }
+  if ((sumR >= 1.0e-6) && (lE >= 0.0) && (lE <= 0.5 * sumR)) {
+    if (lE <= 0.2 * sumR) {
+      2.0 * atanhCheb02(lE / sumR)
+    } else {
+      ((sumR + lE) / (sumR - lE)).ln
+    }
   } else {
-    val num = (sumR + lE).max(1e-14)
-    val den = (sumR - lE).max(1e-14)
-    val swap = num < den
-    val hi = select(swap, den, num)
-    val lo = select(swap, num, den)
-    val v = fastLnF32(hi / lo)
-    select(swap, -v, v)
+    val num = (sumR + lE).max(1.0e-6)
+    val den = (sumR - lE).max(1.0e-6)
+    (num / den).ln
   }
 }
 
@@ -300,16 +223,14 @@ grad fastEdgeLogF32 {
 
   def bwd(tape: Tape, dOut: F32): Grad = {
     val (sumR, lE) = tape
-    if ((sumR > 1e-12) && (sumR < 1e18) && (lE >= 0.0) && (lE <= 0.5 * sumR)) {
+    if ((sumR >= 1.0e-6) && (sumR < 1.0e18) && (lE >= 0.0) && (lE <= 0.5 * sumR)) {
       val inv = (2.0 * dOut) / (sumR * sumR - lE * lE)
       Grad(sumR = -lE * inv, lE = sumR * inv)
     } else {
       val numRaw = sumR + lE
       val denRaw = sumR - lE
-      val okN = numRaw > 1e-14
-      val okD = denRaw > 1e-14
-      val gN = select(okN, dOut / select(okN, numRaw, 1.0), 0.0)
-      val gD = select(okD, -dOut / select(okD, denRaw, 1.0), 0.0)
+      val gN = if (numRaw > 1.0e-6) { dOut / numRaw } else { 0.0 }
+      val gD = if (denRaw > 1.0e-6) { -dOut / denRaw } else { 0.0 }
       Grad(sumR = gN + gD, lE = gN - gD)
     }
   }
@@ -321,18 +242,18 @@ def triEdgeLogFallbackF32(uM: Vec3[F32], uP: Vec3[F32], rM: F32, rP: F32, lE: F3
   val dotU = uM.dot(uP)
   val prodR = rP * rM
   val edgeRp = if (dotU < 0.0) {
-    uM.cross(uP).normSq / (prodR - dotU).max(1e-14)
+    uM.cross(uP).normSq / (prodR - dotU).max(1.0e-6)
   } else {
     prodR + dotU
   }
-  val logNum = (sumR + lE).max(1e-14)
+  val logNum = (sumR + lE).max(1.0e-6)
   val twoRp = 2.0 * edgeRp
-  val ratio = if (twoRp > 1e-14 * logNum) {
+  val ratio = if (twoRp > 1.0e-14 * logNum) {
     (logNum * logNum) / twoRp
   } else {
-    logNum * 1e14
+    logNum * 1.0e14
   }
-  fastLnF32(ratio)
+  ratio.max(1.0e-20).ln
 }
 
 @grad
@@ -356,53 +277,55 @@ def prepBodyPanelF32(p: FlatPanelF32): BodyPrepF32 = {
 
   val n1Raw = e01.cross(e02)
   val a1Sq = n1Raw.normSq
-  val v1 = a1Sq > 1e-26
-  val a1 = select(v1, a1Sq, 1.0).sqrt
+  val invA1 = if (a1Sq > 1e-26) { a1Sq.rsqrt } else { 0.0 }
+  val n1 = n1Raw * invA1
 
   val n2Raw = e02.cross(p.p3 - p.p0)
   val a2Sq = n2Raw.normSq
-  val v2 = a2Sq > 1e-26
-  val a2 = select(v2, a2Sq, 1.0).sqrt
+  val invA2 = if (a2Sq > 1e-26) { a2Sq.rsqrt } else { 0.0 }
+  val n2 = n2Raw * invA2
 
   val lSq01 = e01.normSq
   val lSq12 = e12.normSq
   val lSq23 = e23.normSq
   val lSq30 = e30.normSq
   val lSq02 = e02.normSq
-  val v01 = lSq01 > 1e-24
-  val v12 = lSq12 > 1e-24
-  val v23 = lSq23 > 1e-24
-  val v30 = lSq30 > 1e-24
-  val v02 = lSq02 > 1e-24
-  val l01 = select(v01, lSq01, 1.0).sqrt
-  val l12 = select(v12, lSq12, 1.0).sqrt
-  val l23 = select(v23, lSq23, 1.0).sqrt
-  val l30 = select(v30, lSq30, 1.0).sqrt
-  val l02 = select(v02, lSq02, 1.0).sqrt
-
-  val ((invL01, invL12), (invL23, invL30)) = batchInv4F32(l01, l12, l23, l30)
-  val ((invA1Raw, invA2Raw), (invL02, _)) = batchInv4F32(a1, a2, l02, 1.0)
-
-  val invA1 = select(v1, invA1Raw, 0.0)
-  val invA2 = select(v2, invA2Raw, 0.0)
-  val n1 = n1Raw * invA1
-  val n2 = n2Raw * invA2
-
-  val m01 = select(v01, (e01 * invL01).cross(n1), z3)
-  val m12 = select(v12, (e12 * invL12).cross(n1), z3)
-  val m23 = select(v23, (e23 * invL23).cross(n2), z3)
-  val m30 = select(v30, (e30 * invL30).cross(n2), z3)
-  val m02 = select(v02, (e02 * invL02).cross(n2 - n1), z3)
+  val (m01, l01) = if (lSq01 > 1e-24) {
+    val invL = lSq01.rsqrt
+    ((e01 * invL).cross(n1), lSq01 * invL)
+  } else {
+    (z3, 0.0)
+  }
+  val (m12, l12) = if (lSq12 > 1e-24) {
+    val invL = lSq12.rsqrt
+    ((e12 * invL).cross(n1), lSq12 * invL)
+  } else {
+    (z3, 0.0)
+  }
+  val (m23, l23) = if (lSq23 > 1e-24) {
+    val invL = lSq23.rsqrt
+    ((e23 * invL).cross(n2), lSq23 * invL)
+  } else {
+    (z3, 0.0)
+  }
+  val (m30, l30) = if (lSq30 > 1e-24) {
+    val invL = lSq30.rsqrt
+    ((e30 * invL).cross(n2), lSq30 * invL)
+  } else {
+    (z3, 0.0)
+  }
+  val (m02, l02) = if (lSq02 > 1e-24) {
+    val invL = lSq02.rsqrt
+    ((e02 * invL).cross(n2 - n1), lSq02 * invL)
+  } else {
+    (z3, 0.0)
+  }
 
   BodyPrepF32(
     p.p0, p.p1, p.p2, p.p3,
     p.cent, p.norm, p.areaDiag.re, p.areaDiag.im,
     n1Raw, n2Raw, invA1, invA2,
-    m01, select(v01, l01, 0.0),
-    m12, select(v12, l12, 0.0),
-    m23, select(v23, l23, 0.0),
-    m30, select(v30, l30, 0.0),
-    m02, select(v02, l02, 0.0),
+    m01, l01, m12, l12, m23, l23, m30, l30, m02, l02,
   )
 }
 
@@ -443,8 +366,11 @@ def triOmegaDetDenUnitF32(
   dCA: F32,
 ): F32 = {
   val den = triSolidAngleDenUnit(ha, hb, hc, dCA)
-  val nonZero = det * det + den * den > 1e-26
-  select(nonZero, 2.0 * fastAtan2F32(det, den), 0.0)
+  if (det * det + den * den > 1e-26) {
+    2.0 * det.atan2(den)
+  } else {
+    0.0
+  }
 }
 
 @grad
@@ -457,10 +383,10 @@ def quadOmegaSumF32(
   v2:   Bool,
 ): F32 = {
   if (v1 && v2 && (den1 > 1e-6) && (den2 > 1e-6)) {
-    2.0 * fastAtan2F32(det1 * den2 + det2 * den1, den1 * den2 - det1 * det2)
+    2.0 * (det1 * den2 + det2 * den1).atan2(den1 * den2 - det1 * det2)
   } else {
-    val om1 = if (v1 && (det1 * det1 + den1 * den1 > 1e-26)) { 2.0 * fastAtan2F32(det1, den1) } else { 0.0 }
-    val om2 = if (v2 && (det2 * det2 + den2 * den2 > 1e-26)) { 2.0 * fastAtan2F32(det2, den2) } else { 0.0 }
+    val om1 = if (v1 && (det1 * det1 + den1 * den1 > 1e-26)) { 2.0 * det1.atan2(den1) } else { 0.0 }
+    val om2 = if (v2 && (det2 * det2 + den2 * den2 > 1e-26)) { 2.0 * det2.atan2(den2) } else { 0.0 }
     om1 + om2
   }
 }
@@ -475,11 +401,10 @@ def quadCF32(pt: Vec3[F32], p0: Vec3[F32], p1: Vec3[F32], p2: Vec3[F32], p3: Vec
   val u1 = pt - p1
   val u2 = pt - p2
   val u3 = pt - p3
-  val r0 = (u0.normSq + 1e-24).sqrt
-  val r1 = (u1.normSq + 1e-24).sqrt
-  val r2 = (u2.normSq + 1e-24).sqrt
-  val r3 = (u3.normSq + 1e-24).sqrt
-  val ((invR0, invR1), (invR2, invR3)) = batchInv4F32(r0, r1, r2, r3)
+  val invR0 = (u0.normSq + 1e-24).rsqrt
+  val invR1 = (u1.normSq + 1e-24).rsqrt
+  val invR2 = (u2.normSq + 1e-24).rsqrt
+  val invR3 = (u3.normSq + 1e-24).rsqrt
   val h0 = u0 * invR0
   val h1 = u1 * invR1
   val h2 = u2 * invR2
@@ -497,14 +422,15 @@ def quadCF32(pt: Vec3[F32], p0: Vec3[F32], p1: Vec3[F32], p2: Vec3[F32], p3: Vec
 def quad1ImgFar(pt: Vec3[F32], p: FlatPanelF32): Complex[F32] = {
   val diff = pt - p.cent
   val rSq = diff.normSq
-  val rSafe = (rSq + 1e-24).sqrt
-  val invR = 1.0 / rSafe
+  val rSqSafe = rSq + 1e-24
+  val invR = rSqSafe.rsqrt
+  val rSafe = rSqSafe * invR
   val a4pi = Inv4Pi * p.areaDiag.re
   val bFar = -a4pi * invR
-  val cFar = if (rSafe * rSq > 1e-12) {
+  val cFar = if (rSafe * rSq > 1.0e-6) {
     a4pi * diff.dot(p.norm) * (invR * invR * invR)
   } else {
-    a4pi * diff.dot(p.norm) * 1e12
+    a4pi * diff.dot(p.norm) * 1.0e6
   }
   Complex(bFar, cFar)
 }
@@ -513,14 +439,15 @@ def quad1ImgFar(pt: Vec3[F32], p: FlatPanelF32): Complex[F32] = {
 def quad1ImgFarPrep(pt: Vec3[F32], p: BodyPrepF32): Complex[F32] = {
   val diff = pt - p.cent
   val rSq = diff.normSq
-  val rSafe = (rSq + 1e-24).sqrt
-  val invR = 1.0 / rSafe
+  val rSqSafe = rSq + 1e-24
+  val invR = rSqSafe.rsqrt
+  val rSafe = rSqSafe * invR
   val a4pi = Inv4Pi * p.area
   val bFar = -a4pi * invR
-  val cFar = if (rSafe * rSq > 1e-12) {
+  val cFar = if (rSafe * rSq > 1.0e-6) {
     a4pi * diff.dot(p.norm) * (invR * invR * invR)
   } else {
-    a4pi * diff.dot(p.norm) * 1e12
+    a4pi * diff.dot(p.norm) * 1.0e6
   }
   Complex(bFar, cFar)
 }
@@ -557,12 +484,19 @@ def quad1ImgNearPurePrep(pt: Vec3[F32], p: BodyPrepF32): Complex[F32] = {
   val u1 = pt - p.p1
   val u2 = pt - p.p2
   val u3 = pt - p.p3
-  val r0 = (u0.normSq + 1e-24).sqrt
-  val r1 = (u1.normSq + 1e-24).sqrt
-  val r2 = (u2.normSq + 1e-24).sqrt
-  val r3 = (u3.normSq + 1e-24).sqrt
+  val sq0 = u0.normSq + 1e-24
+  val sq1 = u1.normSq + 1e-24
+  val sq2 = u2.normSq + 1e-24
+  val sq3 = u3.normSq + 1e-24
+  val invR0 = sq0.rsqrt
+  val invR1 = sq1.rsqrt
+  val invR2 = sq2.rsqrt
+  val invR3 = sq3.rsqrt
+  val r0 = sq0 * invR0
+  val r1 = sq1 * invR1
+  val r2 = sq2 * invR2
+  val r3 = sq3 * invR3
 
-  val ((invR0, invR1), (invR2, invR3)) = batchInv4F32(r0, r1, r2, r3)
   val h0 = u0 * invR0
   val h1 = u1 * invR1
   val h2 = u2 * invR2
@@ -591,29 +525,21 @@ def quad1ImgNearBlendPrep(pt: Vec3[F32], p: BodyPrepF32): Complex[F32] = {
 }
 
 def fastAtan2ValGradF32(y: F32, x: F32): (F32, (F32, F32)) = {
-  val ay = y.abs
-  if ((x > 1e-5) && (x < 1e5) && (ay <= 0.5 * x)) {
-    val r2 = x * x + y * y
-    val invP = 1.0 / (x * r2)
-    val t = y * (r2 * invP)
-    val invR2 = x * invP
-    val ang = if (ay <= 0.08 * x) { atanCheb008(t) } else { atanCheb05(t) }
-    (ang, (x * invR2, -y * invR2))
+  val ang = y.atan2(x)
+  val r2 = x * x + y * y
+  if ((r2 >= 1.0e-6) && (r2 < 1.0e20)) {
+    val inv = 1.0 / r2
+    (ang, (x * inv, -y * inv))
   } else {
-    val ang = fastAtan2Panel(y, x)
-    val r2 = x * x + y * y
-    if ((r2 > 1e-24) && (r2 < 1e24)) {
-      val inv = 1.0 / r2
-      (ang, (x * inv, -y * inv))
-    } else {
-      val m = x.abs.max(ay)
-      val isZero = m <= 1e-28
-      val invM = 1.0 / select(isZero, 1.0, m)
+    val m = x.abs.max(y.abs)
+    if (m > 0.0) {
+      val invM = 1.0 / m
       val ys = y * invM
       val xs = x * invM
       val invDen = invM / (xs * xs + ys * ys)
-      val s = select(isZero, 0.0, invDen)
-      (ang, (xs * s, -ys * s))
+      (ang, (xs * invDen, -ys * invDen))
+    } else {
+      (0.0, (0.0, 0.0))
     }
   }
 }
@@ -671,10 +597,15 @@ def edgeTermJacF32(
   val sumR = rP + rM
   val (lnVal, gLogUM, gLogUP, gLogRM, gLogRP, gLogLE) = if ((sumR > 1e-4) && (sumR < 1e4) && (lE <= 0.5 * sumR)) {
     val p = sumR * sumR - lE * lE
-    val invSP = 1.0 / (sumR * p)
-    val u = lE * (p * invSP)
-    val lnV = if (lE <= 0.2 * sumR) { 2.0 * atanhCheb02(u) } else { 2.0 * atanhCheb05(u) }
-    val invP2 = 2.0 * (sumR * invSP)
+    val (lnV, invP2) = if (lE <= 0.2 * sumR) {
+      val invSP = 1.0 / (sumR * p)
+      val u = lE * (p * invSP)
+      (2.0 * atanhCheb02(u), 2.0 * (sumR * invSP))
+    } else {
+      val invP = 1.0 / p
+      val sumSL = sumR + lE
+      ((sumSL * sumSL * invP).ln, 2.0 * invP)
+    }
     val dOut = sc * dE
     val gR = -lE * invP2 * dOut
     (lnV, z3, z3, gR, gR, sumR * invP2 * dOut)
@@ -698,8 +629,9 @@ def quad1ImgFarJacRaw(
 ): (Complex[F32], ((Vec3[F32], F32), (Vec3[F32], (Vec3[F32], F32)))) = {
   val diff = pt - cent
   val rSq = diff.normSq
-  val rSafe = (rSq + 1e-24).sqrt
-  val invR = 1.0 / rSafe
+  val rSqSafe = rSq + 1e-24
+  val invR = rSqSafe.rsqrt
+  val rSafe = rSqSafe * invR
   val invR2 = invR * invR
   val invR3 = invR * invR2
   val a4pi = Inv4Pi * area
@@ -707,12 +639,12 @@ def quad1ImgFarJacRaw(
   val gbDiff = diff * (a4pi * invR3)
   val gbArea = -Inv4Pi * invR
   val dn = diff.dot(norm)
-  val (cFar, gcDiff, gcNorm, gcArea) = if (rSafe * rSq > 1e-12) {
+  val (cFar, gcDiff, gcNorm, gcArea) = if (rSafe * rSq > 1.0e-6) {
     val s = a4pi * invR3
     (s * dn, norm * s - diff * (3.0 * s * dn * invR2), diff * s, Inv4Pi * dn * invR3)
   } else {
-    val s = a4pi * 1e12
-    (s * dn, norm * s, diff * s, Inv4Pi * dn * 1e12)
+    val s = a4pi * 1.0e6
+    (s * dn, norm * s, diff * s, Inv4Pi * dn * 1.0e6)
   }
   (Complex(bFar, cFar), ((gbDiff, gbArea), (gcDiff, (gcNorm, gcArea))))
 }
@@ -726,11 +658,18 @@ def quad1ImgSelfPrepJac(
   val u1 = pt - p.p1
   val u2 = pt - p.p2
   val u3 = pt - p.p3
-  val r0 = (u0.normSq + 1e-24).sqrt
-  val r1 = (u1.normSq + 1e-24).sqrt
-  val r2 = (u2.normSq + 1e-24).sqrt
-  val r3 = (u3.normSq + 1e-24).sqrt
-  val ((invR0, invR1), (invR2, invR3)) = batchInv4(r0, r1, r2, r3)
+  val sq0 = u0.normSq + 1e-24
+  val sq1 = u1.normSq + 1e-24
+  val sq2 = u2.normSq + 1e-24
+  val sq3 = u3.normSq + 1e-24
+  val invR0 = sq0.rsqrt
+  val invR1 = sq1.rsqrt
+  val invR2 = sq2.rsqrt
+  val invR3 = sq3.rsqrt
+  val r0 = sq0 * invR0
+  val r1 = sq1 * invR1
+  val r2 = sq2 * invR2
+  val r3 = sq3 * invR3
   val h0 = u0 * invR0
   val h1 = u1 * invR1
   val h2 = u2 * invR2
@@ -767,11 +706,18 @@ def quad1ImgNearPurePrepJac(
   val u1 = pt - p.p1
   val u2 = pt - p.p2
   val u3 = pt - p.p3
-  val r0 = (u0.normSq + 1e-24).sqrt
-  val r1 = (u1.normSq + 1e-24).sqrt
-  val r2 = (u2.normSq + 1e-24).sqrt
-  val r3 = (u3.normSq + 1e-24).sqrt
-  val ((invR0, invR1), (invR2, invR3)) = batchInv4(r0, r1, r2, r3)
+  val sq0 = u0.normSq + 1e-24
+  val sq1 = u1.normSq + 1e-24
+  val sq2 = u2.normSq + 1e-24
+  val sq3 = u3.normSq + 1e-24
+  val invR0 = sq0.rsqrt
+  val invR1 = sq1.rsqrt
+  val invR2 = sq2.rsqrt
+  val invR3 = sq3.rsqrt
+  val r0 = sq0 * invR0
+  val r1 = sq1 * invR1
+  val r2 = sq2 * invR2
+  val r3 = sq3 * invR3
   val h0 = u0 * invR0
   val h1 = u1 * invR1
   val h2 = u2 * invR2
@@ -863,8 +809,9 @@ def quad1ImgNearBlendPrepJac(
   val (near, ((nbPt, nbPrep), (ncPt, ncPrep))) = quad1ImgNearPurePrepJac(pt, p)
   val diff = pt - p.cent
   val rSq = diff.normSq
-  val rSafe = (rSq + 1e-24).sqrt
-  val invR = 1.0 / rSafe
+  val rSqSafe = rSq + 1e-24
+  val invR = rSqSafe.rsqrt
+  val rSafe = rSqSafe * invR
   val invR2 = invR * invR
   val invR3 = invR * invR2
   val a4pi = Inv4Pi * p.area
@@ -872,12 +819,12 @@ def quad1ImgNearBlendPrepJac(
   val gbFarDiff = diff * (a4pi * invR3)
   val gbFarArea = -Inv4Pi * invR
   val dn = diff.dot(p.norm)
-  val (cFar, gcFarDiff, gcFarNorm, gcFarArea) = if (rSafe * rSq > 1e-12) {
+  val (cFar, gcFarDiff, gcFarNorm, gcFarArea) = if (rSafe * rSq > 1.0e-6) {
     val s = a4pi * invR3
     (s * dn, p.norm * s - diff * (3.0 * s * dn * invR2), diff * s, Inv4Pi * dn * invR3)
   } else {
-    val s = a4pi * 1e12
-    (s * dn, p.norm * s, diff * s, Inv4Pi * dn * 1e12)
+    val s = a4pi * 1.0e6
+    (s * dn, p.norm * s, diff * s, Inv4Pi * dn * 1.0e6)
   }
 
   val diagOk = p.diag > 1e-12
@@ -1018,9 +965,9 @@ def wake1ImgReg(pt: Vec3[F32], strip: FlatWakeF32): F32 = {
   val sgn = select(isRef, -1.0, 1.0)
   val teMid = (teA + teB) * 0.5
   val dMid = pt - teMid
-  val dist = (dMid.normSq + 1e-24).sqrt
+  val invDist = (dMid.normSq + 1e-24).rsqrt
   val dx = dMid.x
-  val axFactor = (dx / dist + 1.0) * 0.5
+  val axFactor = (dx * invDist + 1.0) * 0.5
   val cRef = (if (strip.chord > 0.0) {
     strip.chord
   } else {
@@ -1035,8 +982,7 @@ def wake1ImgReg(pt: Vec3[F32], strip: FlatWakeF32): F32 = {
   val crossX = r1y * r2z - r1z * r2y
   val rCore = cRef * 0.10
   val dotYZ = r1y * r2y + r1z * r2z + rCore * rCore
-  val nz = crossX * crossX + dotYZ * dotYZ > 1e-26
-  val ang = select(nz, fastAtan2F32(crossX, dotYZ), 0.0)
+  val ang = if (crossX * crossX + dotYZ * dotYZ > 1e-26) { crossX.atan2(dotYZ) } else { 0.0 }
   sgn * Inv2Pi * ang * axFactor
 }
 
@@ -1186,11 +1132,10 @@ def quadCJacF32(
   val u1 = pt - fw.p1
   val u2 = pt - fw.p2
   val u3 = pt - fw.p3
-  val r0 = (u0.normSq + 1e-24).sqrt
-  val r1 = (u1.normSq + 1e-24).sqrt
-  val r2 = (u2.normSq + 1e-24).sqrt
-  val r3 = (u3.normSq + 1e-24).sqrt
-  val ((invR0, invR1), (invR2, invR3)) = batchInv4(r0, r1, r2, r3)
+  val invR0 = (u0.normSq + 1e-24).rsqrt
+  val invR1 = (u1.normSq + 1e-24).rsqrt
+  val invR2 = (u2.normSq + 1e-24).rsqrt
+  val invR3 = (u3.normSq + 1e-24).rsqrt
   val h0 = u0 * invR0
   val h1 = u1 * invR1
   val h2 = u2 * invR2

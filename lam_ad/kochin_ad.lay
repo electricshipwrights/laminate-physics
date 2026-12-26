@@ -544,8 +544,7 @@ def panelPrepBwdQuad(
     glCtx.grid.zip(cache.pts).zip(bp.quad9.zip(dAcc.dW)).foldLeft((z3, (z3, z3))) { (acc, item) =>
       val ((gp, pt), (q, dqw)) = item
       val cr = n00 + n10 * gp.xi + n01 * gp.eta
-      val wPos = q.w > 1e-28
-      val dqW = select(wPos, dqw / select(wPos, q.w, 1.0), 0.0)
+      val dqW = if (q.w > 1e-28) { dqw / q.w } else { 0.0 }
       val dRw = (dqW - wShift) * cache.invTotalW
       val dCr = cr * ((dRw * gp.w) / pt.jac)
       val (an00, (an10, an01)) = acc
@@ -596,8 +595,8 @@ kernel def ad1_mode_adjoints[P, W, M](
   val grav = vrg.z
   val v2 = vel * vel
   val nu = grav / v2
-  val sqrtNu = nu.sqrt
-  val invSqrtNu = 1.0 / sqrtNu
+  val invSqrtNu = nu.rsqrt
+  val sqrtNu = nu * invSqrtNu
   val pref = rho * (grav * grav) * invSqrtNu / (Pi * (v2 * v2))
   val modeCtxs = sigmaWeights.map { sw =>
     val (wk, (trh, lt)) = modeFullCtx(nu, sqrtNu, invSqrtNu, symCfg.trWeight, symCfg.hollowLen, sw.re)
@@ -688,7 +687,8 @@ kernel def kochinCoeffsRwF32[P, W, M](
   waveParams:   (Vec3[F32], WaveSymCfgF32),
   sigmaWeights: Buf[Complex[F32], M],
 ): F32 = {
-  val symGrid = isSymGlGrid(glCtx.grid, 1.0e-28)
+  val symTolF32: F32 = 0.01 * 1.0e-6 * 1.0e-6
+  val symGrid = isSymGlGrid(glCtx.grid, symTolF32)
   val prepped = quads.zip(coeffs).map { (q, c) =>
     packQuad9BilinPanelF32(KochinBodyPanelF32(c, quadGauss9(q, glCtx.grid, glCtx.surfaceZ)), symGrid)
   }.toBuf

@@ -209,19 +209,11 @@ def fastLnGt1(x) = {
   if (x <= 1.5) {
     2.0 * atanhCheb02((x - 1.0) / (x + 1.0))
   } else {
-    x.lnPos
+    x.ln
   }
 }
 
-def fastAtan2Panel(y, x) = {
-  val ay = y.abs
-  if ((x > 1e-20) && (ay <= 0.5 * x)) {
-    val t = y / x
-    if (ay <= 0.08 * x) { atanCheb008(t) } else { atanCheb05(t) }
-  } else {
-    atan2Of(y, x)
-  }
-}
+def fastAtan2Panel(y, x) = atan2Of(y, x)
 
 def batchInv4(r0, r1, r2, r3) = {
   val p01 = r0 * r1
@@ -244,24 +236,27 @@ def batchInv4(r0, r1, r2, r3) = {
 def edgeLogFast(uM, uP, rM, rP, lE) = {
   val sumR = rP + rM
   if ((sumR > 1e-4) && (lE <= 0.5 * sumR)) {
-    val u = lE / sumR
     if (lE <= 0.2 * sumR) {
-      2.0 * atanhCheb02(u)
+      2.0 * atanhCheb02(lE / sumR)
     } else {
-      2.0 * atanhCheb05(u)
+      ((sumR + lE) / (sumR - lE)).ln
     }
   } else {
     val dotU = uM.dot(uP)
     val prodR = rP * rM
+    val eps = selectPrec(1.0e-6, 1.0e-14)
     val edgeRp = if (dotU < 0.0) {
-      uM.cross(uP).normSq / (prodR - dotU).max(1e-14)
+      uM.cross(uP).normSq / (prodR - dotU).max(eps)
     } else {
       prodR + dotU
     }
-    val logNum = (sumR + lE).max(1e-14)
+    val logNum = (sumR + lE).max(eps)
     val twoRp = 2.0 * edgeRp
-    val clamped = twoRp <= 1e-14 * logNum
-    val ratio = select(clamped, logNum * 1e14, (logNum * logNum) / select(clamped, 1.0, twoRp))
+    val ratio = if (twoRp <= 1e-14 * logNum) {
+      logNum * 1e14
+    } else {
+      (logNum * logNum) / twoRp
+    }
     if (ratio >= 1.0) {
       fastLnGt1(ratio)
     } else {
@@ -270,29 +265,35 @@ def edgeLogFast(uM, uP, rM, rP, lE) = {
   }
 }
 
-// Branch-free `@grad`-friendly triangle edge source integral (1 division for `logNum^2 / (2*edgeRp)`).
+// `@grad`-friendly triangle edge source integral using hardware `rsqrt` and `ln`.
 def triEdgeContribU(edge, uM, uP, rM, rP, nEff) = {
   val lSq = edge.normSq
-  val validEdge = lSq > 1e-24
-  val lE = select(validEdge, lSq, 1.0).sqrt
-  val lHat = edge * (1.0 / lE)
-  val mE = lHat.cross(nEff)
-  val dE = (-uM).dot(mE)
-  val sumR = rP + rM
-  val crossNorm = uM.cross(uP).normSq
-  val dotU = uM.dot(uP)
-  val prodR = rP * rM
-  val edgeRp = select(
-    dotU < 0.0,
-    crossNorm / (prodR - dotU).max(1e-14),
-    prodR + dotU,
-  )
-  val logNum = (sumR + lE).max(1e-14)
-  val twoRp = 2.0 * edgeRp
-  val clamped = twoRp <= 1e-14 * logNum
-  val ratio = select(clamped, logNum * 1e14, (logNum * logNum) / select(clamped, 1.0, twoRp))
-  val term = dE * ratio.lnPos
-  select(validEdge, term, 0.0)
+  if (lSq > 1e-24) {
+    val invLE = lSq.rsqrt
+    val lE = lSq * invLE
+    val lHat = edge * invLE
+    val mE = lHat.cross(nEff)
+    val dE = (-uM).dot(mE)
+    val sumR = rP + rM
+    val dotU = uM.dot(uP)
+    val prodR = rP * rM
+    val eps = selectPrec(1.0e-6, 1.0e-14)
+    val edgeRp = if (dotU < 0.0) {
+      uM.cross(uP).normSq / (prodR - dotU).max(eps)
+    } else {
+      prodR + dotU
+    }
+    val logNum = (sumR + lE).max(eps)
+    val twoRp = 2.0 * edgeRp
+    val ratio = if (twoRp <= 1e-14 * logNum) {
+      logNum * 1e14
+    } else {
+      (logNum * logNum) / twoRp
+    }
+    dE * ratio.lnPos
+  } else {
+    0.0
+  }
 }
 
 def triEdgeContrib(pt, pM, pP, rM, rP, nTri) =
@@ -315,28 +316,31 @@ def triSolidAngleDenUnit(ha, hb, hc, dCA) = {
 }
 
 def triOmegaDetDen(det, den, active) = {
-  val nonZero = active && (det.sq + den.sq > 1e-26)
-  select(nonZero, 2.0 * fastAtan2Panel(det, den), 0.0)
+  if (active && (det.sq + den.sq > 1e-26)) {
+    2.0 * det.atan2(den)
+  } else {
+    0.0
+  }
 }
 
 // Merges `2*(atan2(det1, den1) + atan2(det2, den2))` into 1 `atan2` when both `den > 1e-6`.
 def quadOmegaSumDetDen(det1, den1, v1, det2, den2, v2) = {
   if (v1 && v2 && (den1 > 1e-6) && (den2 > 1e-6)) {
-    2.0 * fastAtan2Panel(det1 * den2 + det2 * den1, den1 * den2 - det1 * det2)
+    2.0 * (det1 * den2 + det2 * den1).atan2(den1 * den2 - det1 * det2)
   } else {
-    val om1 = if (v1) { triOmegaDetDen(det1, den1, true) } else { 0.0 }
-    val om2 = if (v2) { triOmegaDetDen(det2, den2, true) } else { 0.0 }
-    om1 + om2
+    triOmegaDetDen(det1, den1, v1) + triOmegaDetDen(det2, den2, v2)
   }
 }
 
 // Cancellation-free unit-sphere Van Oosterom-Strackee solid angle from pre-normalized unit vectors.
-// Kept branch-free for compact automatic `@grad` differentiation (e.g. `std6_panels_bem`).
 def triSolidAngleUnit(ha, hb, hc, dCA, active) = {
   val det = ha.dot(hb.cross(hc))
   val den = triSolidAngleDenUnit(ha, hb, hc, dCA)
-  val nonZero = active && (det.sq + den.sq > 1e-26)
-  select(nonZero, 2.0 * atan2Of(det, den), 0.0)
+  if (active && (det.sq + den.sq > 1e-26)) {
+    2.0 * atan2Of(det, den)
+  } else {
+    0.0
+  }
 }
 
 // Cancellation-free unit-sphere Van Oosterom-Strackee solid angle for triangle (a, b, c).
@@ -395,11 +399,10 @@ def quadCPrep(pt, p0, p1, p2, p3, n1Raw, n2Raw, valid1, valid2) = {
   val u1 = pt - p1
   val u2 = pt - p2
   val u3 = pt - p3
-  val r0 = (u0.normSq + 1e-24).sqrt
-  val r1 = (u1.normSq + 1e-24).sqrt
-  val r2 = (u2.normSq + 1e-24).sqrt
-  val r3 = (u3.normSq + 1e-24).sqrt
-  val ((invR0, invR1), (invR2, invR3)) = batchInv4(r0, r1, r2, r3)
+  val invR0 = (u0.normSq + 1e-24).rsqrt
+  val invR1 = (u1.normSq + 1e-24).rsqrt
+  val invR2 = (u2.normSq + 1e-24).rsqrt
+  val invR3 = (u3.normSq + 1e-24).rsqrt
   val h0 = u0 * invR0
   val h1 = u1 * invR1
   val h2 = u2 * invR2
@@ -431,35 +434,39 @@ def quadSdNear(pt, p0, p1, p2, p3, active) = {
   val e01 = p1 - p0
   val e02 = p2 - p0
   val e03 = p3 - p0
+  val z3 = Vec3(0.0, 0.0, 0.0)
   val n1Raw = e01.cross(e02)
   val a1Sq = n1Raw.normSq
   val valid1 = a1Sq > 1e-26
-  val a1 = select(valid1, a1Sq, 1.0).sqrt
-  val n1 = n1Raw * (1.0 / a1)
-  val z3 = Vec3(0.0, 0.0, 0.0)
-  val n1Eff = select(valid1, n1, z3)
+  val n1Eff = if (valid1) { n1Raw * a1Sq.rsqrt } else { z3 }
 
   val n2Raw = e02.cross(e03)
   val a2Sq = n2Raw.normSq
   val valid2 = a2Sq > 1e-26
-  val a2 = select(valid2, a2Sq, 1.0).sqrt
-  val n2 = n2Raw * (1.0 / a2)
-  val n2Eff = select(valid2, n2, z3)
+  val n2Eff = if (valid2) { n2Raw * a2Sq.rsqrt } else { z3 }
 
   val u0 = pt - p0
   val u1 = pt - p1
   val u2 = pt - p2
   val u3 = pt - p3
-  val r0 = (u0.normSq + 1e-24).sqrt
-  val r1 = (u1.normSq + 1e-24).sqrt
-  val r2 = (u2.normSq + 1e-24).sqrt
-  val r3 = (u3.normSq + 1e-24).sqrt
+  val s0 = u0.normSq + 1e-24
+  val s1 = u1.normSq + 1e-24
+  val s2 = u2.normSq + 1e-24
+  val s3 = u3.normSq + 1e-24
+  val invR0 = s0.rsqrt
+  val invR1 = s1.rsqrt
+  val invR2 = s2.rsqrt
+  val invR3 = s3.rsqrt
+  val r0 = s0 * invR0
+  val r1 = s1 * invR1
+  val r2 = s2 * invR2
+  val r3 = s3 * invR3
 
   val (zOm, omSum) = if (active) {
-    val h0 = u0 * (1.0 / r0)
-    val h1 = u1 * (1.0 / r1)
-    val h2 = u2 * (1.0 / r2)
-    val h3 = u3 * (1.0 / r3)
+    val h0 = u0 * invR0
+    val h1 = u1 * invR1
+    val h2 = u2 * invR2
+    val h3 = u3 * invR3
     val d02 = h0.dot(h2)
     val om1 = triSolidAngleUnit(h0, h1, h2, d02, valid1)
     val om2 = triSolidAngleUnit(h0, h2, h3, d02, valid2)
@@ -499,14 +506,25 @@ def prepPanelNear(p0, p1, p2, p3, cent, norm, area, diagSafe, invDiag) = {
   val e23 = p3 - p2
   val e30 = p0 - p3
   val e02 = p2 - p0
+  val z3 = Vec3(0.0, 0.0, 0.0)
   val n1Raw = e01.cross(e02)
   val a1Sq = n1Raw.normSq
   val v1 = a1Sq > 1e-26
+  val (a1, n1) = if (v1) {
+    val invA1 = a1Sq.rsqrt
+    (a1Sq * invA1, n1Raw * invA1)
+  } else {
+    (1.0, z3)
+  }
   val n2Raw = e02.cross(p3 - p0)
   val a2Sq = n2Raw.normSq
   val v2 = a2Sq > 1e-26
-  val a1 = select(v1, a1Sq, 1.0).sqrt
-  val a2 = select(v2, a2Sq, 1.0).sqrt
+  val (a2, n2) = if (v2) {
+    val invA2 = a2Sq.rsqrt
+    (a2Sq * invA2, n2Raw * invA2)
+  } else {
+    (1.0, z3)
+  }
   val lSq01 = e01.normSq
   val lSq12 = e12.normSq
   val lSq23 = e23.normSq
@@ -515,33 +533,37 @@ def prepPanelNear(p0, p1, p2, p3, cent, norm, area, diagSafe, invDiag) = {
   val v12 = lSq12 > 1e-24
   val v23 = lSq23 > 1e-24
   val v30 = lSq30 > 1e-24
-  val l01 = select(v01, lSq01, 1.0).sqrt
-  val l12 = select(v12, lSq12, 1.0).sqrt
-  val l23 = select(v23, lSq23, 1.0).sqrt
-  val l30 = select(v30, lSq30, 1.0).sqrt
-  val ((invL01, invL12), (invL23, invL30)) = batchInv4(l01, l12, l23, l30)
-  val a12 = a1 * a2
-  val (invA1, invA2) = if ((a12 > 1e-20) && (a12 < 1e20)) {
-    val inv12 = 1.0 / a12
-    (a2 * inv12, a1 * inv12)
+  val (m01, l01) = if (v01) {
+    val invL = lSq01.rsqrt
+    ((e01 * invL).cross(n1), lSq01 * invL)
   } else {
-    (1.0 / a1, 1.0 / a2)
+    (z3, 1.0)
   }
-  val z3 = Vec3(0.0, 0.0, 0.0)
-  val n1 = select(v1, n1Raw * invA1, z3)
-  val n2 = select(v2, n2Raw * invA2, z3)
-  val m01 = (e01 * invL01).cross(n1)
-  val m12 = (e12 * invL12).cross(n1)
-  val m23 = (e23 * invL23).cross(n2)
-  val m30 = (e30 * invL30).cross(n2)
+  val (m12, l12) = if (v12) {
+    val invL = lSq12.rsqrt
+    ((e12 * invL).cross(n1), lSq12 * invL)
+  } else {
+    (z3, 1.0)
+  }
+  val (m23, l23) = if (v23) {
+    val invL = lSq23.rsqrt
+    ((e23 * invL).cross(n2), lSq23 * invL)
+  } else {
+    (z3, 1.0)
+  }
+  val (m30, l30) = if (v30) {
+    val invL = lSq30.rsqrt
+    ((e30 * invL).cross(n2), lSq30 * invL)
+  } else {
+    (z3, 1.0)
+  }
   val nDiag = n2 - n1
   val isTwisted = nDiag.normSq > 1e-26
   val (m02, l02, v02) = if (isTwisted) {
     val lSq02 = e02.normSq
-    val ve = lSq02 > 1e-24
-    if (ve) {
-      val le = lSq02.sqrt
-      ((e02 * (1.0 / le)).cross(nDiag), le, true)
+    if (lSq02 > 1e-24) {
+      val invLe = lSq02.rsqrt
+      ((e02 * invLe).cross(nDiag), lSq02 * invLe, true)
     } else {
       (z3, 0.0, false)
     }
@@ -564,14 +586,15 @@ def prepPanelGeom(geom) = {
 
 def quadSdFarFast(diff, norm, a4pi) = {
   val rSq = diff.normSq
-  val rSafe = (rSq + 1e-24).sqrt
-  val invR = 1.0 / rSafe
+  val rSqSafe = rSq + 1e-24
+  val invR = rSqSafe.rsqrt
   val bFar = -a4pi * invR
-  val r3 = rSafe * rSq
-  val cFar = if (r3 > 1e-12) {
+  val r3 = (rSqSafe * invR) * rSq
+  val r3Tol = selectPrec(1.0e-6, 1.0e-12)
+  val cFar = if (r3 > r3Tol) {
     a4pi * diff.dot(norm) * (invR * invR * invR)
   } else {
-    a4pi * diff.dot(norm) / 1e-12
+    a4pi * diff.dot(norm) / r3Tol
   }
   Complex(bFar, cFar)
 }
@@ -581,13 +604,20 @@ def quadSdPrepNearFast(pt, prep, active) = {
   val u1 = pt - prep.p1
   val u2 = pt - prep.p2
   val u3 = pt - prep.p3
-  val r0 = (u0.normSq + 1e-24).sqrt
-  val r1 = (u1.normSq + 1e-24).sqrt
-  val r2 = (u2.normSq + 1e-24).sqrt
-  val r3 = (u3.normSq + 1e-24).sqrt
+  val s0 = u0.normSq + 1e-24
+  val s1 = u1.normSq + 1e-24
+  val s2 = u2.normSq + 1e-24
+  val s3 = u3.normSq + 1e-24
+  val invR0 = s0.rsqrt
+  val invR1 = s1.rsqrt
+  val invR2 = s2.rsqrt
+  val invR3 = s3.rsqrt
+  val r0 = s0 * invR0
+  val r1 = s1 * invR1
+  val r2 = s2 * invR2
+  val r3 = s3 * invR3
 
   val (zOm, omSum) = if (active) {
-    val ((invR0, invR1), (invR2, invR3)) = batchInv4(r0, r1, r2, r3)
     val h0 = u0 * invR0
     val h1 = u1 * invR1
     val h2 = u2 * invR2
@@ -632,14 +662,15 @@ def quadSdPrepFast(pt, prep, active) = {
   } else {
     val near = quadSdPrepNearFast(pt, prep, active)
     if (active && (rSq1 > prep.nearR2)) {
-      val rSafe = rSq1.sqrt
-      val invR = 1.0 / rSafe
+      val invR = rSq1.rsqrt
+      val rSafe = rSq1 * invR
       val bFar = -prep.a4pi * invR
       val r3 = rSafe * rSq
-      val cFar = if (r3 > 1e-12) {
+      val r3Tol = selectPrec(1.0e-6, 1.0e-12)
+      val cFar = if (r3 > r3Tol) {
         prep.a4pi * diff.dot(prep.norm) * (invR * invR * invR)
       } else {
-        prep.a4pi * diff.dot(prep.norm) / 1e-12
+        prep.a4pi * diff.dot(prep.norm) / r3Tol
       }
       val wFar = ((rSafe * prep.invDiag - 4.5) * 0.5).smooth5
       near.lerpTo(Complex(bFar, cFar), wFar)
@@ -650,7 +681,7 @@ def quadSdPrepFast(pt, prep, active) = {
 }
 
 // Primal-only fast 5-edge quad near-field influence: skips the canceling interior diagonal
-// `lnPos` and merges both triangle `atan2` calls on planar quads, with batch-inverted edge lengths & radii.
+// `ln` and merges both triangle `atan2` calls on planar quads, using hardware `rsqrt`.
 def quadSdNearFast(pt, p0, p1, p2, p3, active) = {
   val z3 = Vec3(0.0, 0.0, 0.0)
   val prep = prepPanelNear(p0, p1, p2, p3, z3, z3, 0.0, 1.0, 1.0)
@@ -661,11 +692,12 @@ def quadSd(pt, geom, active) = {
   val (q, (cent, (norm, (area, diag)))) = geom
   val diff = pt - cent
   val rSq = diff.normSq
-  val rSafe = (rSq + 1e-24).sqrt
+  val rSqSafe = rSq + 1e-24
+  val invR = rSqSafe.rsqrt
+  val rSafe = rSqSafe * invR
   val diagSafe = diag.max(1e-12)
   val rho = rSafe / diagSafe
   val a4pi = Inv4Pi * area
-  val invR = 1.0 / rSafe
   val bFar = -a4pi * invR
   val r3Safe = (rSafe * rSq).max(1e-12)
   val cFar = a4pi * diff.dot(norm) / r3Safe
@@ -677,7 +709,7 @@ def quadSd(pt, geom, active) = {
   near.lerpTo(far, wFar)
 }
 
-// Branching fast-path Katz-Plotkin quad influence: checks squared distance before taking any `sqrt`,
+// Branching fast-path Katz-Plotkin quad influence: checks squared distance before taking any `rsqrt`,
 // skips both triangle integrals when `active && rho >= 6.5` (`wFar == 1`), and skips monopole/dipole
 // blending when `!active || rho <= 4.5` (`wFar == 0`).
 def quadSdFast(pt, geom, active) = {
@@ -692,15 +724,16 @@ def quadSdFast(pt, geom, active) = {
   } else {
     val near = quadSdNearFast(pt, q.p0, q.p1, q.p2, q.p3, active)
     if (active && (rSq1 > 20.25 * diag2)) {
-      val rSafe = rSq1.sqrt
-      val invR = 1.0 / rSafe
+      val invR = rSq1.rsqrt
+      val rSafe = rSq1 * invR
       val a4pi = Inv4Pi * area
       val bFar = -a4pi * invR
       val r3 = rSafe * rSq
-      val cFar = if (r3 > 1e-12) {
+      val r3Tol = selectPrec(1.0e-6, 1.0e-12)
+      val cFar = if (r3 > r3Tol) {
         a4pi * diff.dot(norm) * (invR * invR * invR)
       } else {
-        a4pi * diff.dot(norm) / 1e-12
+        a4pi * diff.dot(norm) / r3Tol
       }
       val wFar = ((rSafe / diagSafe - 4.5) * 0.5).smooth5
       near.lerpTo(Complex(bFar, cFar), wFar)
