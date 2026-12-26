@@ -961,6 +961,28 @@ def if1bSdfAlphaSubstep7(aCur, axm, axp, aym, ayp, azm, azp, s, divTot, dx) = {
 def if1bSdfAlphaSubstep(aSt, s, divTot, dx) =
   if1bSdfAlphaSubstep7(aSt.c, aSt.xm, aSt.xp, aSt.ym, aSt.yp, aSt.zm, aSt.zp, s, divTot, dx)
 
+// Extrapolates `alpha` from active fluid neighbors into inactive solid shell cells (`phi <= -0.65 * dx`)
+// without re-applying sponge relaxation on active fluid cells (`phi > -0.65 * dx`).
+def if1bSdfSolidExtrapolate(aSt, s, dx) = {
+  val c = s.c
+  val bc = c._1._1._2.im
+  val negCut = -0.65 * dx
+  if (bc <= -0.5) {
+    0.0
+  } else if (c._1._2.re > negCut) {
+    aSt.c
+  } else {
+    val aInf = select(c._1._1._2.re < 0.0, 1.0, 0.0)
+    val wetNb = (
+      if1bSdfWetPairAlpha(aSt.xm, aSt.xp, s.xm, s.xp, negCut) +
+      if1bSdfWetPairAlpha(aSt.ym, aSt.yp, s.ym, s.yp, negCut) +
+      if1bSdfWetPairAlpha(aSt.zm, aSt.zp, s.zm, s.zp, negCut)
+    )
+    val aExt = select(wetNb.re > 1e-5, wetNb.im / wetNb.re.max(1e-5), aInf)
+    (if (bc > 0.0) lerp(aExt, aInf, bc) else aExt).clamp(0.0, 1.0)
+  }
+}
+
 def if1bSdfUpdateCell(s, divTot, dx) = {
   val c = s.c
   val nuT = c._1._1._1.im
@@ -1164,7 +1186,7 @@ def ifSdfLesGradAxis(alpha, velC, cm1, cp1, opM1, opP1, inv2Dx) = {
   (daSq, (vP - vM) * inv2Dx)
 }
 
-def ifSdfMomAxis(velC, uInf, cm2, cm1, cp1, cp2, opM1, opP1, ax, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick) = {
+def ifSdfMomAxisCore(velC, uInf, cm2, cm1, cp1, cp2, opM1, opP1, ax, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick, zeroWallSlope) = {
   val zeroV3 = Vec3(0.0, 0.0, 0.0)
   val qM1 = cm1._2._1
   val qP1 = cp1._2._1
@@ -1181,7 +1203,8 @@ def ifSdfMomAxis(velC, uInf, cm2, cm1, cp1, cp2, opM1, opP1, ax, rhoC, nuMol, mu
     val adv = if (uWn != 0.0) {
       val opM2 = (sdfActP(cm2, negCut) * sdfOpen(cm2, ax)).min(1.0)
       val dupPosW = v3Select(opM2 > 0.0, qM1 - cm2._2._1, dqW)
-      val dupNegW = v3Select(wP1 > 0.0, -dqE, -dqW)
+      val wallNegW = if (zeroWallSlope) zeroV3 else -dqW
+      val dupNegW = v3Select(wP1 > 0.0, -dqE, wallNegW)
       val qw = ifSdfAdvFace(qM1, velC, dqW, dupPosW, dupNegW, uWn, dtOverDx, wQuick)
       (velC - qw) * uWn
     } else {
@@ -1200,7 +1223,8 @@ def ifSdfMomAxis(velC, uInf, cm2, cm1, cp1, cp2, opM1, opP1, ax, rhoC, nuMol, mu
     val uEn = axisComp(ufe, ax) * opP1
     val adv = if (uEn != 0.0) {
       val opP2 = (sdfActP(cp2, negCut) * sdfOpen(cp1, ax)).min(1.0)
-      val dupPosE = v3Select(wM1 > 0.0, dqW, dqE)
+      val wallPosE = if (zeroWallSlope) zeroV3 else dqE
+      val dupPosE = v3Select(wM1 > 0.0, dqW, wallPosE)
       val dupNegE = v3Select(opP2 > 0.0, qP1 - cp2._2._1, -dqE)
       val qe = ifSdfAdvFace(velC, qP1, dqE, dupPosE, dupNegE, uEn, dtOverDx, wQuick)
       (qe - velC) * uEn
@@ -1226,6 +1250,9 @@ def ifSdfMomAxis(velC, uInf, cm2, cm1, cp1, cp2, opM1, opP1, ax, rhoC, nuMol, mu
   }
   (advQ, viscF)
 }
+
+def ifSdfMomAxis(velC, uInf, cm2, cm1, cp1, cp2, opM1, opP1, ax, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick) =
+  ifSdfMomAxisCore(velC, uInf, cm2, cm1, cp1, cp2, opM1, opP1, ax, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick, false)
 
 def if2SdfMomSaCell(s1, nbr6_2, cfg) = {
   val c = s1.c
@@ -1349,7 +1376,7 @@ def ifSdfSstAxisStat(alpha, kC, wC, kwInf, velC, cm, cp, kwm, kwp, opM, opP, va,
 // Larsen & Fuhrman (2018) irrotational wave-stability limiter (`lam2 = 0.05`), and Egorov (2004)
 // free-surface turbulence damping. Carries `(k, omega)` in a separate `Buf[Complex[F32], N]`
 // buffer (auto-initialized to `sstFreestreamInit` when zero) with zero change to `IfSdfCell`.
-def if2SdfMomSstCell(s1, kw1, nbr6_2, cfg) = {
+def if2SdfMomSstCellCore(s1, kw1, nbr6_2, cfg, useCav) = {
   val c = s1.c
   val bc = c._1._1._2.im
   val zeroKw = Complex(0.0, 0.0)
@@ -1409,7 +1436,8 @@ def if2SdfMomSstCell(s1, kw1, nbr6_2, cfg) = {
       val gradASq = dgSum.re
       val gradKDotGradW = dgSum.im
       val gradU = Mat3(g0, g1, g2)
-      val wQuick = egorovFsDamp(gradASq, 4.0 * dx2)
+      val fReb = if (useCav) cavReboudFactor(alpha, 1000.0, 1.2) else 1.0
+      val wQuick = egorovFsDamp(gradASq, 4.0 * dx2) * (if (useCav) alpha.clamp(0.0, 1.0) * fReb else 1.0)
 
       val (utNut, (dArea, (_, tHat))) = ifSdfSpaldingWall(s1, dx, nuMol)
       val hasWall = select(dArea > 0.0, 1.0, 0.0)
@@ -1425,12 +1453,12 @@ def if2SdfMomSstCell(s1, kw1, nbr6_2, cfg) = {
       } else {
         kwStepped
       }
-      val nuNew = nuSstRaw * pore
+      val nuNew = nuSstRaw * pore * fReb
 
       val muC = muMol + rhoC * nuNew
-      val (adv0, vf0) = ifSdfMomAxis(velC, uInf, xm2, xm1, xp1, xp2, opXm1, opXp1, 0, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick)
-      val (adv1, vf1) = ifSdfMomAxis(velC, uInf, ym2, ym1, yp1, yp2, opYm1, opYp1, 1, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick)
-      val (adv2, vf2) = ifSdfMomAxis(velC, uInf, zm2, zm1, zp1, zp2, opZm1, opZp1, 2, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick)
+      val (adv0, vf0) = ifSdfMomAxisCore(velC, uInf, xm2, xm1, xp1, xp2, opXm1, opXp1, 0, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick, useCav)
+      val (adv1, vf1) = ifSdfMomAxisCore(velC, uInf, ym2, ym1, yp1, yp2, opYm1, opYp1, 1, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick, useCav)
+      val (adv2, vf2) = ifSdfMomAxisCore(velC, uInf, zm2, zm1, zp1, zp2, opZm1, opZp1, 2, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick, useCav)
       val advTot = adv0 + adv1 + adv2
       val viscAcc = (vf0 + vf1 + vf2) * (invDx * invRhoC)
       val qPred = velC + (viscAcc - advTot) * dt
@@ -1441,7 +1469,13 @@ def if2SdfMomSstCell(s1, kw1, nbr6_2, cfg) = {
   }
 }
 
-def if2SdfMomLesCell(s1, nbr6_2, cfg) = {
+def if2SdfMomSstCell(s1, kw1, nbr6_2, cfg) =
+  if2SdfMomSstCellCore(s1, kw1, nbr6_2, cfg, false)
+
+def if2SdfMomSstCavCell(s1, kw1, nbr6_2, cfg, cav) =
+  if2SdfMomSstCellCore(s1, kw1, nbr6_2, cfg, cav._2._1.re > 0.0 || cav._2._1.im > 0.0)
+
+def if2SdfMomLesCellCore(s1, nbr6_2, cfg, useCav) = {
   val c = s1.c
   val bc = c._1._1._2.im
   if (bc <= -0.5) {
@@ -1503,14 +1537,16 @@ def if2SdfMomLesCell(s1, nbr6_2, cfg) = {
       val gradASq = da0 + da1 + da2
       val nuVreman = dx2 * vremanRatio(Mat3(g0, g1, g2))
       val fFs = egorovFsDamp(gradASq, 4.0 * dx2)
+      val fReb = if (useCav) cavReboudFactor(alpha, 1000.0, 1.2) else 1.0
+      val wQuick = fFs * (if (useCav) alpha.clamp(0.0, 1.0) * fReb else 1.0)
 
       val (utNut, (dArea, (_, tHat))) = ifSdfSpaldingWall(s1, dx, nuMol)
-      val nuSgs = (nuVreman.max(utNut.im) * fFs).min(nuCap) * pore
+      val nuSgs = (nuVreman.max(utNut.im) * fFs).min(nuCap) * pore * fReb
 
       val muC = muMol + rhoC * nuSgs
-      val (adv0, vf0) = ifSdfMomAxis(velC, uInf, xm2, xm1, xp1, xp2, opXm1, opXp1, 0, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, fFs)
-      val (adv1, vf1) = ifSdfMomAxis(velC, uInf, ym2, ym1, yp1, yp2, opYm1, opYp1, 1, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, fFs)
-      val (adv2, vf2) = ifSdfMomAxis(velC, uInf, zm2, zm1, zp1, zp2, opZm1, opZp1, 2, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, fFs)
+      val (adv0, vf0) = ifSdfMomAxisCore(velC, uInf, xm2, xm1, xp1, xp2, opXm1, opXp1, 0, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick, useCav)
+      val (adv1, vf1) = ifSdfMomAxisCore(velC, uInf, ym2, ym1, yp1, yp2, opYm1, opYp1, 1, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick, useCav)
+      val (adv2, vf2) = ifSdfMomAxisCore(velC, uInf, zm2, zm1, zp1, zp2, opZm1, opZp1, 2, rhoC, nuMol, muC, dx, negCut, dtOverDx, invDx, wQuick, useCav)
 
       val advTot = adv0 + adv1 + adv2
       val viscAcc = (vf0 + vf1 + vf2) * (invDx * invRhoC)
@@ -1521,6 +1557,12 @@ def if2SdfMomLesCell(s1, nbr6_2, cfg) = {
     }
   }
 }
+
+def if2SdfMomLesCell(s1, nbr6_2, cfg) =
+  if2SdfMomLesCellCore(s1, nbr6_2, cfg, false)
+
+def if2SdfMomLesCavCell(s1, nbr6_2, cfg, cav) =
+  if2SdfMomLesCellCore(s1, nbr6_2, cfg, cav._2._1.re > 0.0 || cav._2._1.im > 0.0)
 
 def if3SdfAxisDiv(rhoC, gz, vc, cm, vm, opM, cp, vp, opP, dtOverDx) = {
   // Apply cut-cell aperture `opP`/`opM` ONCE to the full face flux (velocity + buoyancy),
@@ -1841,5 +1883,76 @@ def if6SdfForceCell(s, aEffC, aEffZp, cfg) = {
         (Complex(waterVol, mixKe), (Complex(pxMom, pzMom), Complex(fxCraft, fzCraft)))
       }
     }
+  }
+}
+
+// ============================================================================
+// Optional Schnerr-Sauer (2001) Cavitation Coupling for SDF Cut-Cell interFoam
+// Trailing Uniform `IfCavCfg = (Complex(dpCav, pReg), (Complex(cV, cC), Complex(n0, aNuc)))`
+// Zero ABI change to `IfSdfCell` or `IfCfg`; returns exact zeros when `cV <= 0 && cC <= 0`.
+//
+// DOMAIN RESTRICTION: Assumes a **submerged 2-phase liquid/vapor domain** (`alpha = 1` liquid,
+// `alpha = 0` condensable vapor). Do NOT enable (`cV > 0 || cC > 0`) on air-water free-surface
+// meshes where atmospheric air (`alpha = 0` at `p_rgh ~ 0`) would have `pRel = dpCav > 0` and
+// spuriously condense into liquid; simultaneous free-surface + cavitation requires a separate
+// non-condensable air phase.
+// ============================================================================
+
+// Implicit SPD pressure-Poisson Robin cavitation coupling `Complex(dCav, bCav)` on interior
+// active fluid cells (`ac > 0.5 && bc == 0.0`):
+//   (-div(beta * grad p_rgh) + dEx + dCav) * p_rgh = -rhs + dCav * p_rgh_v
+// where `p_rgh_v = rho(alpha^n) * gz - dpCav` (`dpCav = p_inf - p_v = 0.5 * rho_l * U_inf^2 * sigma`),
+// `dCav = min(volFrac * (dx^2 / dt) * kCav, 500 * max(bFaceSum, 1e-6)) >= 0`, and `bCav = dCav * p_rgh_v`.
+def ifSdfCavPoissonTerms(c, ac, bFaceSum, cfg, cav) = {
+  val bc = c._1._1._2.im
+  val cV = cav._2._1.re
+  val cC = cav._2._1.im
+  if (ac <= 0.5 || bc != 0.0 || (cV <= 0.0 && cC <= 0.0)) {
+    Complex(0.0, 0.0)
+  } else {
+    val dt = cfg._1.re.max(1e-12)
+    val dx = cfg._1.im
+    val dpCav = cav._1.re
+    val pReg = cav._1.im
+    val n0 = cav._2._2.re
+    val aNuc = cav._2._2.im
+    val alphaL = c._1._1._1.re
+    val gz = c._1._1._2.re
+    val chi = c._1._2.im
+    val pRgh = c._2._2._1.x
+    val pRghV = rhoOf(alphaL) * gz - dpCav
+    val pRel = pRgh - pRghV
+    val (km, _) = cavSchnerrSauerRates(alphaL, pRel, 1000.0, 1.2, cV, cC, n0, aNuc, pReg)
+    val volFrac = sdfCellVolFrac(chi)
+    val dRaw = volFrac * (dx.sq / dt) * km.re
+    val dCap = 500.0 * bFaceSum.max(1e-6)
+    val dCav = dRaw.min(dCap)
+    Complex(dCav, dCav * pRghV)
+  }
+}
+
+// Implicit unconditionally `[0, 1]`-bounded Schnerr-Sauer phase-change step on interior active
+// fluid cells (`bc == 0.0 && phi > -0.65 * dx`) using the freshly solved `p_rgh^{n+1}` in the
+// `alpha^n` hydrostatic gauge (`pRel = p_rgh^{n+1} - (rho(alpha^n) * gz - dpCav)`).
+def ifSdfCavAlphaPost(c, aAdv, cfg, cav) = {
+  val dx = cfg._1.im
+  val bc = c._1._1._2.im
+  val cV = cav._2._1.re
+  val cC = cav._2._1.im
+  if (bc != 0.0 || c._1._2.re <= -0.65 * dx || (cV <= 0.0 && cC <= 0.0)) {
+    aAdv
+  } else {
+    val dt = cfg._1.re
+    val dpCav = cav._1.re
+    val pReg = cav._1.im
+    val n0 = cav._2._2.re
+    val aNuc = cav._2._2.im
+    val aOld = c._1._1._1.re
+    val gz = c._1._1._2.re
+    val pRgh = c._2._2._1.x
+    val pRghV = rhoOf(aOld) * gz - dpCav
+    val pRel = pRgh - pRghV
+    val (_, lams) = cavSchnerrSauerRates(aAdv, pRel, 1000.0, 1.2, cV, cC, n0, aNuc, pReg)
+    cavAlphaImplicitUpdate(aAdv, lams.re, lams.im, dt)
   }
 }

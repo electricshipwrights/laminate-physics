@@ -1204,6 +1204,8 @@ def compile_kernel_modules(
         if state_floats_per_cell is None:
             state_floats_per_cell = st_leaves
             tail_floats = tl_leaves
+        else:
+            tail_floats = max(tail_floats, tl_leaves)
 
         extra_dims = list(c_abi.dims[1:])
 
