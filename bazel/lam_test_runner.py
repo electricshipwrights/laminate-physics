@@ -186,15 +186,16 @@ def main() -> int:
         if not kernels:
             print(f"ERROR: {args.corpus} contains no kernel defs", file=sys.stderr)
             return 1
-        st_rc, st_out = _run_streaming([lam_bin, "stats", "-corpus", args.corpus])
+        stats_cmd = [
+            lam_bin,
+            "stats",
+            *(["-strict-perf"] if strict_perf else []),
+            "-corpus",
+            args.corpus,
+        ]
+        st_rc, _ = _run_streaming(stats_cmd)
         if st_rc != 0:
             return st_rc
-        if strict_perf and "[PERF_" in st_out:
-            print(
-                f"ERROR: {args.corpus}: static performance warnings ([PERF_*]) detected under strict-perf",
-                file=sys.stderr,
-            )
-            return 1
         if args.backend != "vm":
             for kernel in kernels:
                 with tempfile.TemporaryDirectory(prefix=f"lam_compile_{kernel}_") as out_dir:
