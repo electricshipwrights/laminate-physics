@@ -1,0 +1,191 @@
+{
+  "schema_version": 1,
+  "citation": "Derkani, M. H., Nelli, F., Alberello, A., & Toffoli, A. (2021). Reconstructed sea state using ship motion data recorded during the Antarctic Circumnavigation Expedition (ACE). Zenodo, DOI: 10.5281/zenodo.4541564.",
+  "provenance": {
+    "doi": "10.5281/zenodo.4541564",
+    "license": "CC-BY-4.0",
+    "vessel": "R/V Akademik Tryoshnikov (Antarctic Circumnavigation Expedition, Dec 2016 \u2013 Mar 2017)",
+    "source_file": "validation/sources/ace_sea_state/Reconstructed-Sea-State.csv",
+    "source_sha256": "188cf7a0025c6e2e100d5cf37d239eb50ec608dcf1e744371d407bd1d124da11",
+    "validation_vs_satellite_altimetry": {
+      "Hs_rmse_m": 0.4,
+      "correlation_R": 0.94,
+      "scatter_index": 0.17
+    }
+  },
+  "summary_statistics": {
+    "n_valid_5min_records": 17747,
+    "Hs_m": {
+      "min": 0.097,
+      "p10": 0.8377,
+      "p50": 1.9489,
+      "p90": 3.8355,
+      "p99": 5.3635,
+      "max": 6.4654
+    },
+    "Tp_s": {
+      "min": 4.3053,
+      "p10": 7.015,
+      "p50": 8.3957,
+      "p90": 12.1905,
+      "p99": 14.2222,
+      "max": 15.0588
+    },
+    "T2_s": {
+      "min": 5.7887,
+      "p10": 6.8245,
+      "p50": 7.7852,
+      "p90": 9.0238,
+      "p99": 10.7512,
+      "max": 12.3183
+    },
+    "steepness_median": 0.01525,
+    "steepness_p95": 0.04335
+  },
+  "curated_sea_states": [
+    {
+      "hs_quantile": 0.05,
+      "timestamp": "2016-11-30T20:24:59+00:00",
+      "lat_deg": 14.8957,
+      "lon_deg": 339.745,
+      "Hs_m": 0.7186,
+      "Tp_s": 10.24,
+      "Tm1_s": 9.9403,
+      "T1_s": 9.079,
+      "T2_s": 8.6405,
+      "steepness_2pi_Hs_over_g_Tp2": 0.00439
+    },
+    {
+      "hs_quantile": 0.15,
+      "timestamp": "2017-01-10T03:14:58+00:00",
+      "lat_deg": -53.691,
+      "lon_deg": 85.8785,
+      "Hs_m": 0.9952,
+      "Tp_s": 7.2127,
+      "Tm1_s": 8.2064,
+      "T1_s": 7.4854,
+      "T2_s": 7.1952,
+      "steepness_2pi_Hs_over_g_Tp2": 0.01226
+    },
+    {
+      "hs_quantile": 0.25,
+      "timestamp": "2016-12-02T13:34:59+00:00",
+      "lat_deg": 7.0867,
+      "lon_deg": 341.9856,
+      "Hs_m": 1.2219,
+      "Tp_s": 9.1429,
+      "Tm1_s": 8.819,
+      "T1_s": 8.4317,
+      "T2_s": 8.2249,
+      "steepness_2pi_Hs_over_g_Tp2": 0.00937
+    },
+    {
+      "hs_quantile": 0.35,
+      "timestamp": "2016-12-07T01:34:59+00:00",
+      "lat_deg": -8.6767,
+      "lon_deg": 354.5617,
+      "Hs_m": 1.4648,
+      "Tp_s": 10.24,
+      "Tm1_s": 9.661,
+      "T1_s": 9.1342,
+      "T2_s": 8.8523,
+      "steepness_2pi_Hs_over_g_Tp2": 0.00895
+    },
+    {
+      "hs_quantile": 0.5,
+      "timestamp": "2017-01-25T01:09:59+00:00",
+      "lat_deg": -53.5687,
+      "lon_deg": 149.2978,
+      "Hs_m": 1.9489,
+      "Tp_s": 10.0431,
+      "Tm1_s": 9.2592,
+      "T1_s": 8.7743,
+      "T2_s": 8.508,
+      "steepness_2pi_Hs_over_g_Tp2": 0.01238
+    },
+    {
+      "hs_quantile": 0.65,
+      "timestamp": "2016-12-10T03:24:59+00:00",
+      "lat_deg": -19.6929,
+      "lon_deg": 2.9903,
+      "Hs_m": 2.4445,
+      "Tp_s": 10.8986,
+      "Tm1_s": 9.8395,
+      "T1_s": 9.2143,
+      "T2_s": 8.8574,
+      "steepness_2pi_Hs_over_g_Tp2": 0.01319
+    },
+    {
+      "hs_quantile": 0.75,
+      "timestamp": "2017-01-25T16:29:58+00:00",
+      "lat_deg": -56.4305,
+      "lon_deg": 148.9927,
+      "Hs_m": 2.9061,
+      "Tp_s": 9.4815,
+      "Tm1_s": 9.227,
+      "T1_s": 8.5941,
+      "T2_s": 8.3003,
+      "steepness_2pi_Hs_over_g_Tp2": 0.02071
+    },
+    {
+      "hs_quantile": 0.85,
+      "timestamp": "2017-03-01T20:24:59+00:00",
+      "lat_deg": -53.8078,
+      "lon_deg": 320.3553,
+      "Hs_m": 3.4875,
+      "Tp_s": 6.9189,
+      "Tm1_s": 7.0933,
+      "T1_s": 6.8573,
+      "T2_s": 6.7363,
+      "steepness_2pi_Hs_over_g_Tp2": 0.04668
+    },
+    {
+      "hs_quantile": 0.9,
+      "timestamp": "2017-01-17T18:09:59+00:00",
+      "lat_deg": -46.0635,
+      "lon_deg": 143.7204,
+      "Hs_m": 3.8358,
+      "Tp_s": 8.0,
+      "Tm1_s": 8.4174,
+      "T1_s": 7.9135,
+      "T2_s": 7.6873,
+      "steepness_2pi_Hs_over_g_Tp2": 0.0384
+    },
+    {
+      "hs_quantile": 0.95,
+      "timestamp": "2017-01-04T06:19:58+00:00",
+      "lat_deg": -50.5544,
+      "lon_deg": 68.6518,
+      "Hs_m": 4.3541,
+      "Tp_s": 8.6805,
+      "Tm1_s": 10.0129,
+      "T1_s": 9.0407,
+      "T2_s": 8.6279,
+      "steepness_2pi_Hs_over_g_Tp2": 0.03702
+    },
+    {
+      "hs_quantile": 0.98,
+      "timestamp": "2017-01-04T03:54:59+00:00",
+      "lat_deg": -50.373,
+      "lon_deg": 68.1382,
+      "Hs_m": 4.986,
+      "Tp_s": 7.1111,
+      "Tm1_s": 7.9902,
+      "T1_s": 7.2647,
+      "T2_s": 7.024,
+      "steepness_2pi_Hs_over_g_Tp2": 0.06317
+    },
+    {
+      "hs_quantile": 0.995,
+      "timestamp": "2016-12-21T12:34:59+00:00",
+      "lat_deg": -36.9585,
+      "lon_deg": 18.9822,
+      "Hs_m": 5.5267,
+      "Tp_s": 11.3834,
+      "Tm1_s": 10.2216,
+      "T1_s": 9.4798,
+      "T2_s": 9.0864,
+      "steepness_2pi_Hs_over_g_Tp2": 0.02733
+    }
+  ]
+}

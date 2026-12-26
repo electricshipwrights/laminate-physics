@@ -1,7 +1,7 @@
 # Validation Sources — Comprehensive License & Provenance Audit
 
 **Audit date:** 2026-12-25 (verified live against upstream Zenodo, 4TU.ResearchData, GitHub, UCI, OpenFOAM, Tokyo 2015 NMRI, SIMMAN 2008, SVA Potsdam, DTIC/Archive.org, HAL, MDPI, Strathprints, Glasgow Enlighten, and Wayback Machine endpoints)  
-**Scope:** Every dataset referenced across all **31 JSON files** in [`validation/literature/`](../literature/), [`validation/literature/CATALOG.md`](../literature/CATALOG.md), [`validation/README.md`](../README.md), and [`scripts/bake_cad_bricks.py`](../../scripts/bake_cad_bricks.py) (**33 datasets total**, including KVLCC2, DTC, PPTC VP1304, DTNSRDC CPP Suite, and Wageningen B-Series).
+**Scope:** Every dataset referenced across all **35 JSON files** in [`validation/literature/`](../literature/), [`validation/literature/CATALOG.md`](../literature/CATALOG.md), [`validation/remote_sources.json`](../remote_sources.json), [`validation/README.md`](../README.md), and [`scripts/bake_cad_bricks.py`](../../scripts/bake_cad_bricks.py) (**37 datasets total**, including KVLCC2, DTC, PPTC VP1304, DTNSRDC CPP Suite, Wageningen B-Series, DSYHS RAW, Hulme 1982, ACE Sea State, and Modern S-175).
 
 ---
 
@@ -17,11 +17,11 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
 
 | Metric | Value |
 |---|---:|
-| Dataset directories archived | **15** |
-| Raw source files archived | **54** (plus this manifest) |
-| Total archived payload size | **52,969,008 bytes (52.97 MB)** |
+| Dataset directories archived | **17** |
+| Raw source files archived | **61** (plus this manifest) |
+| Total archived payload size | **55,490,846 bytes (55.49 MB)** |
 | Largest single file | `dsyhs/dsyhs_geometries_igs.zip` (**16.19 MB**) |
-| Integrity checks | **54 / 54** valid ZIP/GZIP/XLSX/MAT/STL/CSV/TEXT; **100%** match pinned SHA-256 hashes in `validation/literature/*.json` & `scripts/bake_cad_bricks.py` |
+| Integrity checks | **61 / 61** valid ZIP/GZIP/XLS/XLSX/MAT/STL/CSV/TEXT; **100%** match pinned SHA-256 hashes in `validation/literature/*.json`, `validation/remote_sources.json` & `scripts/bake_cad_bricks.py` |
 
 > [!NOTE]
 > **License notice for downstream users:** While most archived files are `CC0-1.0`, `US Gov Public Domain`, `MIT`, or `CC-BY-4.0`, this directory also includes:
@@ -32,13 +32,18 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
 
 ---
 
-## 2. Complete Inventory of Archived Source Files (54 Files, 52.97 MB)
+## 2. Complete Inventory of Archived Source Files (61 Files, 55.49 MB)
 
 | Local Path (`validation/sources/...`) | Dataset | Verified License / Terms | Size (bytes) | SHA-256 |
 |---|---|---|---:|---|
+| [`ace_sea_state/README.txt`](ace_sea_state/README.txt) | ACE Full-Scale Sea State | `CC-BY-4.0` (Zenodo 4541564) | 5,724 | `0a22c347825fd6e44b1fb4918e2b8c6e43f270619998703c6586008bb468ca59` |
+| [`ace_sea_state/Reconstructed-Sea-State.csv`](ace_sea_state/Reconstructed-Sea-State.csv) | ACE Full-Scale Sea State (17,747 5-min records) | `CC-BY-4.0` (Zenodo 4541564) | 1,648,697 | `188cf7a0025c6e2e100d5cf37d239eb50ec608dcf1e744371d407bd1d124da11` |
+| [`ace_sea_state/data_file_header.txt`](ace_sea_state/data_file_header.txt) | ACE Full-Scale Sea State Header | `CC-BY-4.0` (Zenodo 4541564) | 722 | `0c5a2194127ce769d02c78c1f99e2f56539ab4b95294ebe59a0639e81b2a1514` |
+| [`ace_sea_state/frictionless_data_schema.zip`](ace_sea_state/frictionless_data_schema.zip) | ACE Frictionless Schema | `CC-BY-4.0` (Zenodo 4541564) | 2,984 | `f2abf396ec2c8bebe1ab8b07d6dcf6f8e1fb96696616a5c8ed49de45691c2869` |
 | [`catamaran_hull_vane_2026/HV Experimental Data.xlsx`](catamaran_hull_vane_2026/HV%20Experimental%20Data.xlsx) | Catamaran Hull Vane 2026 | `CC-BY-4.0` (Zenodo 18459868) | 110,660 | `67f699507666916cd4babc5096956c36dbfac7c9d5cf8a568a3fda03b83cb4de` |
 | [`catamaran_hull_vane_2026/Hull Vane Paper Tables_Numerical_Experimental.xlsx`](catamaran_hull_vane_2026/Hull%20Vane%20Paper%20Tables_Numerical_Experimental.xlsx) | Catamaran Hull Vane 2026 | `CC-BY-4.0` (Zenodo 18459868) | 73,225 | `493df16f2a43549b1bcefa235dbe280a07a00a7fbe011d29832b11d776a47c8f` |
 | [`catamaran_hull_vane_2026/Machine_Leanrning_OpenFOAM_Analysis_Values.xlsx`](catamaran_hull_vane_2026/Machine_Leanrning_OpenFOAM_Analysis_Values.xlsx) | Catamaran Hull Vane 2026 | `CC-BY-4.0` (Zenodo 18459868) | 28,337 | `77ceb769eb5fd65d7d9a1d4e13135710ef23643af99e29462111214d36ecf31f` |
+| [`dsyhs/DSYHS_RAW_Coefficients_corrected.xls`](dsyhs/DSYHS_RAW_Coefficients_corrected.xls) | DSYHS Added Resistance in Waves (RAW) | `CC0-1.0` (4TU `10.4121/21501423.v1`) | 795,648 | `e37845ca10c1c2f4a19f235e0024b68948eb080bd4dbcf12c7a3420232e1493f` |
 | [`dsyhs/dsyhs_geometries_igs.zip`](dsyhs/dsyhs_geometries_igs.zip) | DSYHS (61 IGES hulls + keel/rudder) | `CC0-1.0` (4TU `10.4121/21501330.v1`) | 16,193,000 | `98b9c9cab3874105ba52f27a5851fe0a9bc9aba15d926bcdd4750e42f80bf629` |
 | [`dsyhs/dsyhs_hydrostatics.zip`](dsyhs/dsyhs_hydrostatics.zip) | DSYHS Hydrostatics (model & full scale) | `CC0-1.0` (4TU `10.4121/21501375.v1`) | 84,919 | `a20c94d46b47f1971184bf37efe0bd441da3fd296504fecf739fe94ff02844c3` |
 | [`dsyhs/walker2024_dsyhs.zip`](dsyhs/walker2024_dsyhs.zip) | DSYHS Walker et al. 2024 (702 runs) | `CC-BY-NC-4.0` (4TU `10.4121/b4bfbbaf-...`) | 17,093 | `aaeaced70876123315fd29ea44afb05904e7bd6630e116d8a183f149645a9f3d` |
@@ -80,6 +85,8 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
 | [`pptc_vp1304/results__metrics__coefficients_summary.csv`](pptc_vp1304/results__metrics__coefficients_summary.csv) | PPTC VP1304 OpenFOAM v2512 & `code_saturne` RANS | `CC-BY-4.0` (Zenodo 22702638) | 1,635 | `246bc10c9ef2f398faad3e479dc3bdaaada1628f095e799641437a5e94994e6e` |
 | [`s175/LICENSE`](s175/LICENSE) | S-175 (`cybergalactic/MSS-Capytaine` MIT) | `MIT` | 1,071 | `322d563faf0f6331747624230c527dd8422b4d7bc8d92068ad9221aac8150152` |
 | [`s175/s175.mgf`](s175/s175.mgf) | ITTC S-175 ShipX MGF Offset Table | `MIT` (`cybergalactic/MSS-Capytaine`) | 8,682 | `f804f537c4369b1011fc508a01e00583b5a912e08e8e95071a8bb7cf57883b9b` |
+| [`s175_modern/Logbook_exp.xlsx`](s175_modern/Logbook_exp.xlsx) | Modern S-175 Extreme-Wave Logbook | `CC-BY-NC-4.0` (4TU `10.4121/15f0d739-...`) | 57,994 | `9d82e85afc814c08a10545e4703096cb9c5d0017b5536634e231950ee2349f87` |
+| [`s175_modern/README.txt`](s175_modern/README.txt) | Modern S-175 Campaign README | `CC-BY-NC-4.0` (4TU `10.4121/15f0d739-...`) | 10,069 | `3e4bf03d180b47ef205c5cbd92cef9f36ea70e60b402643af9a92b67760897bd` |
 | [`usna_n15/N15_model.stl`](usna_n15/N15_model.stl) | USNA N15 Double-Stepped Planing Hull STL | `CC-BY-4.0` (Zenodo 23017862) | 5,300,684 | `93313e08d5a83af886154bde43eda35638344f18651526613699980fd66e7ce6` |
 | [`usna_n15/README.txt`](usna_n15/README.txt) | USNA N15 Zenodo Dataset README | `CC-BY-4.0` (Zenodo 23017862) | 7,623 | `2e797b7618c22d0f1836b77e45dc8261719c61ad96ae9ecb83e68d5f3f257f03` |
 | [`usna_n15/processed_dataset.mat`](usna_n15/processed_dataset.mat) | USNA N15 Phase-Averaged VPMM MAT v5 | `CC-BY-4.0` (Zenodo 23017862) | 7,736,158 | `bb7bd02fa5508b7c7f6e1376dde4b7875cc6c0dd05df6b42f9e2f4071ba62044` |
