@@ -100,6 +100,8 @@ jobs:
             target: //lam_sdf_foil:sdf_foil_test_grad_test
           - name: lam_hydro
             target: //lam_hydro:hydrostatics_grad_test
+          - name: lam_hydro-hull-cad
+            target: //lam_hydro:hull_cad_grad_test
           - name: lam_kochin
             target: //lam_kochin:kochin_grad_test
           - name: lam_ad
