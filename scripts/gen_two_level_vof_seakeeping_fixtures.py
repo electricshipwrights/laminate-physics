@@ -37,15 +37,18 @@ from gen_two_level_sdf_fixtures import (
 from gen_sdf_foil_fixtures import pack_foil3d
 from sdf_foil_py import Foil3D, eval_two_level_craft_py
 
-SK_NEW_IDS = {
+SK_FWD_NEW_IDS = {
     "sk0_sdf_two_level_hull",
     "sk0_sdf_two_level_craft",
+}
+SK_FSI_GRAD_IDS = {
     "sk_evolve_two_level_fsi_f64",
     "sk_evolve_two_level_fsi_f32",
     "sk_step_two_level_6dof_f64",
     "sk_evolve_two_level_6dof_f64",
     "sk_evolve_two_level_6dof_f32",
 }
+SK_NEW_IDS = SK_FWD_NEW_IDS | SK_FSI_GRAD_IDS
 VOF_NEW_IDS = {"vof3_evolve_two_level_f64"}
 
 
@@ -1745,20 +1748,27 @@ def main() -> int:
     with open(sk_path, "r", encoding="utf-8") as f:
         sk_probs = json.load(f)
     sk_kept = [p for p in sk_probs if p["id"] not in SK_NEW_IDS]
-    step_6dof_prob, evolve_6dof_prob = build_sk_6dof_two_level_tests(as_f32=False)
-    _, evolve_6dof_f32_prob = build_sk_6dof_two_level_tests(as_f32=True)
-    sk_new = [
+    sk_fwd_new = [
         build_sk0_two_level_tests(sk_kept),
         build_sk0_two_level_craft_tests(sk_kept),
+    ]
+    with open(sk_path, "w", encoding="utf-8") as f:
+        json.dump(sk_kept + sk_fwd_new, f)
+    print(f"Wrote {len(sk_kept) + len(sk_fwd_new)} problems to {sk_path}")
+
+    step_6dof_prob, evolve_6dof_prob = build_sk_6dof_two_level_tests(as_f32=False)
+    _, evolve_6dof_f32_prob = build_sk_6dof_two_level_tests(as_f32=True)
+    sk_fsi_path = os.path.join(ROOT, "lam_seakeeping", "problems_fsi_grad.json")
+    sk_fsi_new = [
         build_sk_evolve_two_level_fsi_test(as_f32=False),
         build_sk_evolve_two_level_fsi_test(as_f32=True),
         step_6dof_prob,
         evolve_6dof_prob,
         evolve_6dof_f32_prob,
     ]
-    with open(sk_path, "w", encoding="utf-8") as f:
-        json.dump(sk_kept + sk_new, f)
-    print(f"Wrote {len(sk_kept) + len(sk_new)} problems to {sk_path}")
+    with open(sk_fsi_path, "w", encoding="utf-8") as f:
+        json.dump(sk_fsi_new, f)
+    print(f"Wrote {len(sk_fsi_new)} problems to {sk_fsi_path}")
 
     vof_path = os.path.join(ROOT, "lam_vof", "problems.json")
     with open(vof_path, "r", encoding="utf-8") as f:

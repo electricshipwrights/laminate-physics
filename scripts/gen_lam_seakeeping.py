@@ -1690,26 +1690,29 @@ if __name__ == "__main__":
         build_sk_evolve_two_level_fsi_test,
         build_sk_6dof_two_level_tests,
     )
-    step_6dof_prob, evolve_6dof_prob = build_sk_6dof_two_level_tests(as_f32=False)
-    _, evolve_6dof_f32_prob = build_sk_6dof_two_level_tests(as_f32=True)
-    problems.extend([
-        build_sk0_two_level_tests(problems),
-        build_sk0_two_level_craft_tests(problems),
-        build_sk_evolve_two_level_fsi_test(as_f32=False),
-        build_sk_evolve_two_level_fsi_test(as_f32=True),
-        step_6dof_prob,
-        evolve_6dof_prob,
-        evolve_6dof_f32_prob,
-    ])
 
-    default_out = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lam_seakeeping", "problems.json")
-    out_path = sys.argv[1] if len(sys.argv) > 1 else default_out
-    gen_ids = {p["id"] for p in problems}
-    if os.path.exists(out_path):
-        with open(out_path, "r", encoding="utf-8") as f:
-            existing = json.load(f)
-        problems.extend(p for p in existing if p["id"] not in gen_ids)
+    fsi_grad_only = "--fsi-grad" in sys.argv[1:]
+    pos_args = [a for a in sys.argv[1:] if not a.startswith("-")]
+    sk_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lam_seakeeping")
+    if fsi_grad_only:
+        step_6dof_prob, evolve_6dof_prob = build_sk_6dof_two_level_tests(as_f32=False)
+        _, evolve_6dof_f32_prob = build_sk_6dof_two_level_tests(as_f32=True)
+        problems = [
+            build_sk_evolve_two_level_fsi_test(as_f32=False),
+            build_sk_evolve_two_level_fsi_test(as_f32=True),
+            step_6dof_prob,
+            evolve_6dof_prob,
+            evolve_6dof_f32_prob,
+        ]
+        default_out = os.path.join(sk_dir, "problems_fsi_grad.json")
+    else:
+        problems.extend([
+            build_sk0_two_level_tests(problems),
+            build_sk0_two_level_craft_tests(problems),
+        ])
+        default_out = os.path.join(sk_dir, "problems.json")
 
+    out_path = pos_args[0] if pos_args else default_out
     out_dir = os.path.dirname(os.path.abspath(out_path))
     os.makedirs(out_dir, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(prefix=".problems.", suffix=".json", dir=out_dir)

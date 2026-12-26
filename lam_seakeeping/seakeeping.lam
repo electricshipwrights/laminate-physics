@@ -130,26 +130,6 @@ def hullSdfPhiBody(pb, cfg) = {
   outSq.sqrt + inNeg
 }
 
-// Smooth ZYX Euler angles `Vec3(roll, pitch, yaw)` in radians from unit quaternion `q`,
-// backed by hardware `atan2` (`0` branches and `0` sub-ULP F32 threshold checks).
-def skQuatToEulerZyx(q) = {
-  val qw = q.wx.re
-  val qx = q.wx.im
-  val qy = q.yz.re
-  val qz = q.yz.im
-  val yy = qy.sq
-  val sinrCosp = 2.0 * (qw * qx + qy * qz)
-  val cosrCosp = 1.0 - 2.0 * (qx.sq + yy)
-  val sinp = (2.0 * (qw * qy - qz * qx)).clamp(-0.999999, 0.999999)
-  val sinyCosp = 2.0 * (qw * qz + qx * qy)
-  val cosyCosp = 1.0 - 2.0 * (yy + qz.sq)
-  Vec3(
-    sinrCosp.atan2(cosrCosp),
-    sinp.atan2((1.0 - sinp.sq).sqrt),
-    sinyCosp.atan2(cosyCosp),
-  )
-}
-
 // Irregular-sea linear component `c = ((amp, (kx, ky)), (omega0, phase))`: psi = kx x + ky y - phase,
 // where the host advances `phase = omega_e t + eps` each step (omega_e = omega0 + kx * uInf).
 def seaCompPsi(pos, c) = c._1._2.re * pos.x + c._1._2.im * pos.y - c._2.im

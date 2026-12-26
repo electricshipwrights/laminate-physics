@@ -16,13 +16,33 @@ lam_corpus(
     deps = [
         "//stdlib:core",
         "//stdlib:cutcell",
-        "//stdlib:rigid6dof",
         "//stdlib:sdf_brick",
         "//stdlib:sdf_foil",
         "//stdlib:stencil3d",
         "//stdlib:turbulence",
         "//stdlib:vec",
         "//stdlib:vof",
+        "//stdlib:waves",
+    ],
+    has_grad = False,
+    has_c_emu = True,
+    vm_size = "medium",
+    c_size = "large",
+    c_timeout = "eternal",
+    lamp_metallib = "off",
+)
+
+lam_corpus(
+    name = "seakeeping_fsi_grad",
+    lay = "seakeeping_fsi_grad.lay",
+    problems = "problems_fsi_grad.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:cutcell",
+        "//stdlib:rigid6dof",
+        "//stdlib:sdf_brick",
+        "//stdlib:sdf_foil",
+        "//stdlib:vec",
         "//stdlib:waves",
     ],
     has_grad = True,
@@ -45,4 +65,7 @@ lam_pipeline(
     n_cells = 576,
 )
 
-exports_files(["problems.json"])
+exports_files([
+    "problems.json",
+    "problems_fsi_grad.json",
+])
