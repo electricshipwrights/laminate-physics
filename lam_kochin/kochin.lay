@@ -63,8 +63,8 @@ kernel def k5_kelvin_wake[M, Q](
   val xSrcMean = kCfg.xSrcMean
   val ySym = kCfg.ySym
   val nu = grav / (vel * vel)
-  val sqrtNu = nu.sqrt
-  val invSqrtNu = 1.0 / sqrtNu
+  val invSqrtNu = nu.rsqrt
+  val sqrtNu = nu * invSqrtNu
   val invKCap = 1.0 / kCap
   val pref = grav * invSqrtNu / (Pi * vel * vel * vel)
   val modes = spectrum.zip(sigmaWeights).map { (amp, sw) =>

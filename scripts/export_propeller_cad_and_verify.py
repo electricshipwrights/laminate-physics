@@ -359,8 +359,15 @@ def build_propeller_3d_surfaces(
 class StepAP214Writer:
     """Standards-compliant ISO 10303-21 AP214 (`AUTOMOTIVE_DESIGN`) NURBS B-Rep writer in mm."""
 
-    def __init__(self, name: str):
+    def __init__(
+        self,
+        name: str,
+        description: str = "Laminate @grad Optimized 5-Blade Marine Propeller (mm)",
+        product_description: str = "Laminate @grad Optimized Marine Propeller",
+    ):
         self.name = name
+        self.description = description
+        self.product_description = product_description
         self._next_id = 1
         self._lines: list[str] = []
 
@@ -604,7 +611,7 @@ class StepAP214Writer:
         app_ctx = self.add("APPLICATION_CONTEXT('core data for automotive mechanical design processes')")
         self.add(f"APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{app_ctx})")
         prod_ctx = self.add(f"PRODUCT_CONTEXT('',#{app_ctx},'mechanical')")
-        prod = self.add(f"PRODUCT('{self.name}','{self.name}','Laminate @grad Optimized Marine Propeller',(#{prod_ctx}))")
+        prod = self.add(f"PRODUCT('{self.name}','{self.name}','{self.product_description}',(#{prod_ctx}))")
         p_cat = self.add(f"PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(#{prod}))")
         _ = p_cat
         pdf = self.add(f"PRODUCT_DEFINITION_FORMATION('1.0','',#{prod})")
@@ -629,7 +636,7 @@ class StepAP214Writer:
         header = (
             "ISO-10303-21;\n"
             "HEADER;\n"
-            f"FILE_DESCRIPTION(('Laminate @grad Optimized 5-Blade Marine Propeller (mm)'),'2;1');\n"
+            f"FILE_DESCRIPTION(('{self.description}'),'2;1');\n"
             f"FILE_NAME('{os.path.basename(out_path)}','2026-12-25T16:45:00',('Laminate Physics'),('electricshipwrights'),'laminate-step-writer 1.0','laminate-physics','');\n"
             "FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));\n"
             "ENDSEC;\n"

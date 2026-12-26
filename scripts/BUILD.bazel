@@ -380,9 +380,11 @@ lam_py_test(
     prebuilt = [
         "//lam_hullwave:hw_vlm_grad_steady_forces_f64_c99",
         "//lam_hullwave:hw_vlm_grad_steady_forces_f64_vjp_c99",
+        "//lam_hullwave:hw_vlm_grad_multifoil_f64_c99",
+        "//lam_hullwave:hw_vlm_grad_multifoil_f64_vjp_c99",
     ],
-    size = "medium",
-    timeout = "moderate",
+    size = "large",
+    timeout = "long",
     tags = ["validation", "c99"],
 )
 

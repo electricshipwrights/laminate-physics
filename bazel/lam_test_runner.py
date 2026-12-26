@@ -19,7 +19,7 @@ import tempfile
 _BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _LINE_COMMENT_RE = re.compile(r"//[^\n]*")
 _KERNEL_DEF_RE = re.compile(r"\bkernel\s+def\s+(\w+)")
-_GRAD_KERNEL_DEF_RE = re.compile(r"@grad\b(?:\s+@\w+)*\s+kernel\s+def\s+(\w+)")
+_GRAD_KERNEL_DEF_RE = re.compile(r"@grad\b(?:\s*\([^)]*\))?(?:\s+@\w+(?:\s*\([^)]*\))?)*\s+kernel\s+def\s+(\w+)")
 _GRAD_PASS_RE = re.compile(r"^\s+PASS\s+(\w+)\s+->\s+")
 _GRAD_SKIP_RE = re.compile(r"^\s+SKIP\s+(\w+)\s+\((.+)\)\s*$")
 

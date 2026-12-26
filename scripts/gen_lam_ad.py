@@ -411,6 +411,8 @@ def main():
             "title": "Parallel 3D Curved-Panel Quadrature & Source/Doublet Preparation",
             "effect": "quads_with_meta gl_ctx -- body_panels",
             "description": "Prepares 9-pt Gauss-Legendre surface quadrature and normal-projected source/doublet moments.",
+            "max_dispatches": 2,
+            "max_w_dyn": 3565,
             "tests": [
                 {
                     "in": [
@@ -426,6 +428,8 @@ def main():
             "title": "Forward 1,024-Mode Kochin Wave Drag + Mode-Level Reverse Adjoints",
             "effect": "body_panels wake_segs wave_params sigma_weights -- mode_adjoints",
             "description": "Evaluates per-mode wave drag contribution and dR_W / d(B+, B-) via auto-generated havelock_mode_vjp.",
+            "max_dispatches": 8,
+            "max_w_dyn": 12820,
             "tests": [
                 {
                     "in": [
@@ -452,6 +456,8 @@ def main():
             "title": "Parallel 3D Curved-Panel Vertex Adjoint Gradient (3,072 Partial Derivatives)",
             "effect": "quads_with_meta gl_ctx mode_adjoints -- d_quads",
             "description": "Streams panel_mode_vjp across all wave modes and propagates through panel_prep_vjp to 3D quad vertices.",
+            "max_dispatches": 5,
+            "max_w_dyn": 30345,
             "tests": [
                 {
                     "in": [
@@ -474,6 +480,8 @@ def main():
         {
             "id": "kochinMeshRw",
             "title": "End-to-End 3D Mesh -> Havelock Wave Drag (@grad Zero-Atomic GPU Adjoint)",
+            "max_dispatches": 10,
+            "max_w_dyn": 13375,
             "tests": [
                 {
                     "in": [
@@ -502,6 +510,8 @@ def main():
             "title": "End-to-End @grad Curved-Quad + Explicit PanelCoeffs5 Wave Resistance",
             "effect": "quads coeffs gl_ctx wake_segs wave_params sigma_weights -- rw",
             "description": "Evaluates 3x3 Gauss-Legendre curved-quad wave drag from explicit PanelCoeffs5 and curved quad vertices with exact @grad reverse adjoint.",
+            "max_dispatches": 10,
+            "max_w_dyn": 12800,
             "tests": [
                 {
                     "in": [
@@ -547,6 +557,8 @@ def main():
             ],
             "tol": 2e-05,
             "g3_budget": "Native F32 curved-quad Kochin wave resistance & VJP vs 64-bit reference oracle (verified by scripts/verify_stage1_g7.py)",
+            "max_dispatches": 10,
+            "max_w_dyn": 2345,
         },
     ]
 

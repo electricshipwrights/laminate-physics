@@ -935,6 +935,8 @@ def generate_problems():
             "title": "D3Q19 Macroscopic Moments & Truncated Maxwell-Boltzmann Equilibrium",
             "effect": "cell19 -- ((rho, (ux, (uy, uz))), eq_cell19)",
             "description": "Computes density rho, 3D velocity u, and 2nd-order D3Q19 equilibrium populations.",
+            "max_dispatches": 1,
+            "max_w_dyn": 155.0,
             "tests": [
                 {"in": [j_cell19(*c_a)], "out": jpair(jpair(rho_a, jtuple(u_a)), j_cell19(*eq_a))},
                 {"in": [j_cell19(*c_b)], "out": jpair(jpair(rho_b, jtuple(u_b)), j_cell19(*eq_b))},
@@ -945,6 +947,8 @@ def generate_problems():
             "title": "Spalart-Allmaras Eddy Viscosity & Regularized Hermite D3Q19 Collision",
             "effect": "cell19 nu_tilde nu0 -- ((omega_eff, strain_mag), collided_cell19)",
             "description": "Projects non-equilibrium stress Pi_neq, evaluates |S| and SA fv1 damping -> omega_eff, and collides via 2nd-order Hermite regularization.",
+            "max_dispatches": 1,
+            "max_w_dyn": 317.0,
             "tests": [
                 {"in": [j_cell19(*c_a), 0.0018, 0.0001], "out": jpair(jpair(om_a, st_a), j_cell19(*col_a))},
                 {"in": [j_cell19(*c_b), 0.00005, 0.0002], "out": jpair(jpair(om_b, st_b), j_cell19(*col_b))},
@@ -955,6 +959,8 @@ def generate_problems():
             "title": "3D Spalart-Allmaras (1992) Eddy-Viscosity Transport Step (Vorticity Production & Exact fw)",
             "effect": "nu_field flow_field dims nu0 -- next_nu_field",
             "description": "3D upwind advection + expanded cb2 diffusion + vorticity-driven production (|Omega| = |curl(u)|) + exact SA (1992) fw(r) Patankar destruction via 6-neighbor shift3d pulls.",
+            "max_dispatches": 1,
+            "max_w_dyn": 220.0,
             "tests": [
                 {
                     "in": [
@@ -990,6 +996,8 @@ def generate_problems():
             "title": "3D GPU HRR-D3Q19 + Spalart-Allmaras (1992) URANS Time-Stepper",
             "effect": "state_grid static_ctx -- next_state_grid",
             "description": "Streams all 19 D3Q19 velocities + 6 SA & velocity neighbors via shift3d, computes 3D vorticity |Omega| for SA production and exact fw(r) destruction, applies solid bounce-back & sponge BCs, and collides via HRR (sigma=0.98) with SA eddy viscosity.",
+            "max_dispatches": 3,
+            "max_w_dyn": 560.0,
             "tests": [
                 {
                     "in": [
@@ -1008,6 +1016,8 @@ def generate_problems():
             "title": "3D Turbulent Flow Conservation, Peak Eddy-Viscosity Ratio & Momentum Integral",
             "effect": "state_grid geom_grid nu0 -- ((fluid_mass, max_eddy_ratio), (mom_x, (mom_y, mom_z)))",
             "description": "Reduces total fluid mass, peak nu_t / nu_0 eddy-viscosity amplification, and 3D hydrodynamic momentum across the 3D domain.",
+            "max_dispatches": 3,
+            "max_w_dyn": 87.0,
             "tests": [
                 {
                     "in": [
@@ -1024,6 +1034,8 @@ def generate_problems():
             "title": "Exact Spalart-Allmaras (1992) Destruction Function fw(r)",
             "effect": "r -- fw",
             "description": "Cross-checks Laminate factored-Halley saFw(r) against exact closed-form SA (1992) g = r + cw2*(r^6 - r), fw = g*((1 + cw3^6)/(g^6 + cw3^6))^(1/6) with r clamped to [0, 10] at r = 0, 0.5, 1, 1.5, 2, 10.",
+            "max_dispatches": 1,
+            "max_w_dyn": 64.0,
             "tests": [
                 {"in": [r_val], "out": sa_fw_textbook_py(r_val)}
                 for r_val in [0.0, 0.5, 1.0, 1.5, 2.0, 10.0]
@@ -1034,6 +1046,8 @@ def generate_problems():
             "title": "Two-Level SDFBrick Rasterization & Wall-Shell Tagging for Curved-Wall URANS",
             "effect": "pool slots coarse brick_dims brick_geom pose dims grid_origin dx_phys sponge_mask -- geom_grid",
             "description": "Samples a format-v2 two-level sparse-fine + coarse SDF brick into lattice-unit (bc, phiLat) cells supplying both curved-wall distance and SA wall distance d_w.",
+            "max_dispatches": 3,
+            "max_w_dyn": 526.0,
             "tests": [
                 {
                     "in": [
@@ -1057,6 +1071,8 @@ def generate_problems():
             "title": "Hybrid Two-Level SDFBrick + 4x Analytic H105 Foil Geometry Builder for URANS",
             "effect": "pool slots coarse brick_dims brick_geom pose foils dims grid_origin dx_phys sponge_mask -- geom_grid",
             "description": "Composes a two-level SDF brick hull with up to 4 analytic 3D H105 hydrofoils/struts via CSG into lattice-unit (bc, phiLat) cells.",
+            "max_dispatches": 3,
+            "max_w_dyn": 4400.0,
             "tests": [
                 {
                     "in": [
@@ -1081,6 +1097,8 @@ def generate_problems():
             "title": "Fused 3D GPU Curved-Wall Bouzidi D3Q19 + Spalart-Allmaras URANS Time-Stepper",
             "effect": "state_grid static_ctx -- next_state_grid",
             "description": "Streams D3Q19 populations with sub-cell Bouzidi (2001) interpolated bounce-back on bc >= 3 cells and advances SA eddy viscosity using exact SDF wall distance phiLat.",
+            "max_dispatches": 3,
+            "max_w_dyn": 1180.0,
             "tests": [
                 {
                     "in": [
@@ -1109,6 +1127,8 @@ def generate_problems():
             "title": "3D SDF-URANS Conservation, Peak Eddy Ratio & Bouzidi Momentum-Exchange Force Reduction",
             "effect": "state_grid geom_grid dims nu0 -- (((mass, max_ratio), mom), force)",
             "description": "Reduces fluid conservation diagnostics and exact curved-wall Bouzidi momentum-exchange hydrodynamic force (Fx, Fy, Fz).",
+            "max_dispatches": 3,
+            "max_w_dyn": 531.0,
             "tests": [
                 {
                     "in": [

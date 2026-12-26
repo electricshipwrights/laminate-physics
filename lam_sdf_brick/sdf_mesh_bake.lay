@@ -1,0 +1,342 @@
+// General-Purpose GPU Direct-Mesh Two-Level `SDFBrick` Baker (`.lamp` / Metal / C99 / Swift 6).
+//
+// Computes exact signed distance fields (`phi < 0` inside, `phi > 0` outside) from arbitrary
+// closed, outward-oriented triangle meshes directly on GPU with zero CPU acceleration-structure
+// preprocessing:
+//   1. `sdf_mesh_eval_f32`       : Exact Ericson point-triangle distance (chunk-AABB culled via
+//                                  `Solver.evolve` in 32-triangle tiles) + exact Van Oosterom–Strackee
+//                                  solid-angle generalized winding number via 1 tiled `reduce2d`
+//                                  (`winding > 2*pi` => strictly inside; zero ray-edge degeneracies).
+//   2. `sdf_mesh_union_f32`      : Exact CSG union `min(phiA, phiB)` across multiple interpenetrating
+//                                  closed solids (eliminates even-odd ray-parity overlap artifacts).
+//   3. `sdf_brick_pad_linear_f32`: Exact 3-axis symmetric `padLinear3D` (`(nx,ny,nz) -> (nx+2,ny+2,nz+2)`
+//                                  supporting both symmetric `symAxis in {0,1,2}` and asymmetric `-1`).
+//   4. `sdf_brick_pack_pool_f32` : Parallel format-v2 sparse `B+2` padded block pool packer for
+//                                  `lam_sdf_brick/sdf_raymarch.lay` and `stdlib/sdf_brick.lay`.
+package geom.sdf_mesh_bake
+
+import stdlib.core.*
+import stdlib.vec.*
+
+// Outward-oriented triangle `(a, b, c)` (`(b - a) x (c - a)` points outward).
+case class MeshTri[T: Float](
+  a: Vec3[T],
+  b: Vec3[T],
+  c: Vec3[T],
+)
+
+// Axis-aligned bounding box `[lo, hi]`.
+case class MeshAabb[T: Float](
+  lo: Vec3[T],
+  hi: Vec3[T],
+)
+
+// Integer 3D grid or block coordinate `(x, y, z)`.
+case class MeshI3(
+  x: I32,
+  y: I32,
+  z: I32,
+)
+
+// ============================================================================
+// 0. Pure Per-Thread Geometry Helpers (Exact Point-Triangle & Solid Angle)
+// ============================================================================
+
+def meshVecMin[T: Float](u: Vec3[T], v: Vec3[T]): Vec3[T] = {
+  Vec3(u.x.min(v.x), u.y.min(v.y), u.z.min(v.z))
+}
+
+def meshVecMax[T: Float](u: Vec3[T], v: Vec3[T]): Vec3[T] = {
+  Vec3(u.x.max(v.x), u.y.max(v.y), u.z.max(v.z))
+}
+
+def meshTriAabb[T: Float](t: MeshTri[T]): MeshAabb[T] = {
+  MeshAabb(meshVecMin(meshVecMin(t.a, t.b), t.c), meshVecMax(meshVecMax(t.a, t.b), t.c))
+}
+
+def meshAabbUnion[T: Float](a: MeshAabb[T], b: MeshAabb[T]): MeshAabb[T] = {
+  MeshAabb(meshVecMin(a.lo, b.lo), meshVecMax(a.hi, b.hi))
+}
+
+def meshPointInAabb[T: Float](p: Vec3[T], b: MeshAabb[T]): Bool = {
+  p.x >= b.lo.x && p.x <= b.hi.x &&
+  p.y >= b.lo.y && p.y <= b.hi.y &&
+  p.z >= b.lo.z && p.z <= b.hi.z
+}
+
+// Minimum squared Euclidean distance from point `p` to AABB `[lo, hi]` (0 if inside).
+def meshPointAabbDist2[T: Float](p: Vec3[T], b: MeshAabb[T]): T = {
+  val z: T = 0.0
+  val dx = (b.lo.x - p.x).max(z).max(p.x - b.hi.x)
+  val dy = (b.lo.y - p.y).max(z).max(p.y - b.hi.y)
+  val dz = (b.lo.z - p.z).max(z).max(p.z - b.hi.z)
+  dx * dx + dy * dy + dz * dz
+}
+
+// Exact Ericson (Real-Time Collision Detection §5.1.5) closest point squared distance
+// from query point `p` to triangle `(a, b, c)` — branchless Voronoi region classification.
+def meshPointTriDist2[T: Float](p: Vec3[T], t: MeshTri[T]): T = {
+  val z: T = 0.0
+  val one: T = 1.0
+  val ab = t.b - t.a
+  val ac = t.c - t.a
+  val ap = p - t.a
+  val d1 = ab.dot(ap)
+  val d2 = ac.dot(ap)
+
+  val bp = p - t.b
+  val d3 = ab.dot(bp)
+  val d4 = ac.dot(bp)
+
+  val cp = p - t.c
+  val d5 = ab.dot(cp)
+  val d6 = ac.dot(cp)
+
+  // Vertex A
+  val isA = d1 <= z && d2 <= z
+  // Vertex B
+  val isB = d3 >= z && d4 <= d3
+  // Edge AB
+  val vc = d1 * d4 - d3 * d2
+  val isAB = vc <= z && d1 >= z && d3 <= z
+  val vAB = d1 / (d1 - d3).max(1.0e-30)
+  // Vertex C
+  val isC = d6 >= z && d5 <= d6
+  // Edge AC
+  val vb = d5 * d2 - d1 * d6
+  val isAC = vb <= z && d2 >= z && d6 <= z
+  val wAC = d2 / (d2 - d6).max(1.0e-30)
+  // Edge BC
+  val va = d3 * d6 - d5 * d4
+  val isBC = va <= z && (d4 - d3) >= z && (d5 - d6) >= z
+  val wBC = (d4 - d3) / ((d4 - d3) + (d5 - d6)).max(1.0e-30)
+  // Face interior
+  val invDen = one / (va + vb + vc).max(1.0e-30)
+  val vInt = vb * invDen
+  val wInt = vc * invDen
+
+  // Priority-ordered selection matching Ericson's exact Voronoi partition
+  val (cv, cw) = if (isA) {
+    (z, z)
+  } else if (isB) {
+    (one, z)
+  } else if (isAB) {
+    (vAB, z)
+  } else if (isC) {
+    (z, one)
+  } else if (isAC) {
+    (z, wAC)
+  } else if (isBC) {
+    (one - wBC, wBC)
+  } else {
+    (vInt, wInt)
+  }
+
+  val q = t.a + ab * cv + ac * cw
+  (p - q).normSq
+}
+
+// Exact Van Oosterom–Strackee signed solid angle subtended by outward-CCW triangle `(a, b, c)`
+// at query point `p`. Summing over a closed outward-oriented mesh gives `+4*pi` inside and `0` outside.
+def meshTriSolidAngle[T: Float](p: Vec3[T], t: MeshTri[T]): T = {
+  val z: T = 0.0
+  val r0 = t.a - p
+  val r1 = t.b - p
+  val r2 = t.c - p
+  val l0 = r0.normSq.sqrt
+  val l1 = r1.normSq.sqrt
+  val l2 = r2.normSq.sqrt
+  if (l0 <= 1.0e-12 || l1 <= 1.0e-12 || l2 <= 1.0e-12) {
+    z
+  } else {
+    val num = r0.dot(r1.cross(r2))
+    val den = l0 * l1 * l2 + r0.dot(r1) * l2 + r1.dot(r2) * l0 + r2.dot(r0) * l1
+    2.0 * atan2Of(num, den)
+  }
+}
+
+// ============================================================================
+// 1. GPU Direct-Mesh Exact Signed Distance Field (`sdf_mesh_eval_f32`)
+// ============================================================================
+
+kernel def sdf_mesh_eval_f32[NP, NT, NC](
+  pts:      Buf[Vec3[F32], NP],
+  tris:     Buf[MeshTri[F32], NT],
+  chunkIdx: Buf[I32, NC],
+): Buf[F32, NP] = {
+  val nT = tris.size
+  val nC = chunkIdx.size
+  val big: F32 = 1.0e30
+  val hugeBox = MeshAabb(Vec3(big, big, big), Vec3(-big, -big, -big))
+
+  // Stage 1: Exact solid bounding box (1 parallel tree fold)
+  val solidBox = tris.view.map { t => meshTriAabb(t) }.fold(hugeBox) { (a, b) =>
+    meshAabbUnion(a, b)
+  }
+
+  // Stage 2: Per-chunk (32-triangle tile) AABBs for fast per-thread early skip
+  val chunkBoxes = chunkIdx.view.map { ck =>
+    val base = ck * 32
+    (0 until 32).foldLeft(hugeBox) { (acc, j) =>
+      val tid = base + j
+      if (tid < nT) {
+        meshAabbUnion(acc, meshTriAabb(tris(tid)))
+      } else {
+        acc
+      }
+    }
+  }.toBuf
+
+  // Stage 3: Exact generalized winding number via 1 tiled GPU `reduce2d`
+  // (points strictly outside `solidBox` short-circuit immediately to 0.0)
+  val winding = pts.reduce2d(tris, 0.0) { (p, tri) =>
+    if (meshPointInAabb(p, solidBox)) {
+      meshTriSolidAngle(p, tri)
+    } else {
+      0.0
+    }
+  }
+
+  // Stage 4: Exact minimum squared distance via chunk-AABB-culled `Solver.converge`
+  // (using `Solver.converge` ensures full `-target lamp` + Swift 6 + Metal + C99 compatibility)
+  val d2Init = (0 until NP).map { _ => big }.toBuf
+  val (d2Final, _) = Solver.converge((d2Init, 0), 0.5, nC) { st =>
+    val (d2Cur, ck) = st
+    val cBox = chunkBoxes(ck)
+    val base = ck * 32
+    val d2Next = pts.view.zip(d2Cur.view).map { (p, bestD2) =>
+      if (meshPointAabbDist2(p, cBox) >= bestD2) {
+        bestD2
+      } else {
+        (0 until 32).foldLeft(bestD2) { (cur, j) =>
+          val tid = base + j
+          if (tid < nT) {
+            cur.min(meshPointTriDist2(p, tris(tid)))
+          } else {
+            cur
+          }
+        }
+      }
+    }.toBuf
+    val nextCk = ck + 1
+    ((d2Next, nextCk), if (nextCk >= nC) { 0.0 } else { 1.0 })
+  }
+
+  // Stage 5: Combine signed distance (`winding > 2*pi` => inside `< 0`)
+  val twoPi: F32 = 6.2831853
+  d2Final.view.zip(winding.view).map { (d2, w) =>
+    val d = d2.max(0.0).sqrt
+    select(w > twoPi, -d, d)
+  }.toBuf
+}
+
+// ============================================================================
+// 2. Exact CSG Union Across Closed Solids (`sdf_mesh_union_f32`)
+// ============================================================================
+
+kernel def sdf_mesh_union_f32[NP](
+  phiA: Buf[F32, NP],
+  phiB: Buf[F32, NP],
+): Buf[F32, NP] = {
+  phiA.view.zip(phiB.view).map { (a, b) => a.min(b) }.toBuf
+}
+
+// ============================================================================
+// 3. Exact 3-Axis Symmetric `padLinear3D` (`sdf_brick_pad_linear_f32`)
+// ============================================================================
+
+// Evaluates 1D linear-extrapolated / mirror-ghost index along an axis of length `n`:
+// padded index `p in [0 .. n+1]` maps to interior `p-1 in [0 .. n-1]`; ghost `p == 0`
+// mirrors `1` if `evenLow` else linearly extrapolates `2*v(0) - v(1)`; ghost `p == n+1`
+// linearly extrapolates `2*v(n-1) - v(n-2)`.
+def padAxisIdxWeight(p: I32, n: I32, evenLow: Bool): (I32, I32, F32, F32) = {
+  if (n <= 1) {
+    (0, 0, 1.0, 0.0)
+  } else if (p == 0) {
+    if (evenLow) { (1, 0, 1.0, 0.0) } else { (0, 1, 2.0, -1.0) }
+  } else if (p == n + 1) {
+    (n - 1, n - 2, 2.0, -1.0)
+  } else {
+    (p - 1, 0, 1.0, 0.0)
+  }
+}
+
+kernel def sdf_brick_pad_linear_f32[NG, NPAD](
+  vals:    Buf[F32, NG],
+  padIdx:  Buf[I32, NPAD],
+  dims:    MeshI3,
+  symAxis: I32,
+): Buf[F32, NPAD] = {
+  val nx = dims.x
+  val ny = dims.y
+  val nz = dims.z
+  val py = ny + 2
+  val pz = nz + 2
+  val strideY = nz
+  val strideX = ny * nz
+
+  padIdx.view.map { idx =>
+    val ixP = idx / (py * pz)
+    val rem = idx - ixP * (py * pz)
+    val iyP = rem / pz
+    val izP = rem - iyP * pz
+
+    val (x0, x1, wx0, wx1) = padAxisIdxWeight(ixP, nx, symAxis == 0)
+    val (y0, y1, wy0, wy1) = padAxisIdxWeight(iyP, ny, symAxis == 1)
+    val (z0, z1, wz0, wz1) = padAxisIdxWeight(izP, nz, symAxis == 2)
+
+    val v000 = vals(x0 * strideX + y0 * strideY + z0)
+    val v001 = vals(x0 * strideX + y0 * strideY + z1)
+    val v010 = vals(x0 * strideX + y1 * strideY + z0)
+    val v011 = vals(x0 * strideX + y1 * strideY + z1)
+    val v100 = vals(x1 * strideX + y0 * strideY + z0)
+    val v101 = vals(x1 * strideX + y0 * strideY + z1)
+    val v110 = vals(x1 * strideX + y1 * strideY + z0)
+    val v111 = vals(x1 * strideX + y1 * strideY + z1)
+
+    val c00 = wx0 * v000 + wx1 * v100
+    val c01 = wx0 * v001 + wx1 * v101
+    val c10 = wx0 * v010 + wx1 * v110
+    val c11 = wx0 * v011 + wx1 * v111
+    val c0 = wy0 * c00 + wy1 * c10
+    val c1 = wy0 * c01 + wy1 * c11
+    wz0 * c0 + wz1 * c1
+  }.toBuf
+}
+
+// ============================================================================
+// 4. Parallel Format-v2 Sparse Fine Pool Packer (`sdf_brick_pack_pool_f32`)
+// ============================================================================
+
+kernel def sdf_brick_pack_pool_f32[NPAD, NA, NPOOL](
+  fPadded:      Buf[F32, NPAD],
+  activeBlocks: Buf[MeshI3, NA],
+  poolIdx:      Buf[I32, NPOOL],
+  dims:         MeshI3,
+  blockSize:    I32,
+): Buf[F32, NPOOL] = {
+  val px = dims.x + 2
+  val py = dims.y + 2
+  val pz = dims.z + 2
+  val e = blockSize + 2
+  val e2 = e * e
+  val e3 = e2 * e
+
+  poolIdx.view.map { idx =>
+    val s = idx / e3
+    val rem1 = idx - s * e3
+    val lx = rem1 / e2
+    val rem2 = rem1 - lx * e2
+    val ly = rem2 / e
+    val lz = rem2 - ly * e
+    val blk = activeBlocks(s)
+    val gx = blk.x * blockSize + lx
+    val gy = blk.y * blockSize + ly
+    val gz = blk.z * blockSize + lz
+    if (gx < px && gy < py && gz < pz) {
+      fPadded((gx * py + gy) * pz + gz)
+    } else {
+      0.0
+    }
+  }.toBuf
+}

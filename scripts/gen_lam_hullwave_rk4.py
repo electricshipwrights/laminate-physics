@@ -380,6 +380,20 @@ def main():
             problems.append(prob_frc)
 
     out_path = os.path.join(ROOT, "lam_hullwave", "problems_rk4.json")
+    perf_budgets = {
+        "hw_fs_waterplane_fill_f32": (43, 793.44),
+        "hw1_cutcell_rhs_f32": (2, 26.06),
+        "hw_fs_rhs_f32": (5, 289.16),
+        "hw1_cutcell_forces_f32": (3, 82.07),
+        "hw_fs_waterplane_fill_f64": (43, 2704.31),
+        "hw1_cutcell_rhs_f64": (2, 79.40),
+        "hw_fs_rhs_f64": (5, 958.75),
+        "hw1_cutcell_forces_f64": (3, 341.08),
+    }
+    for prob in problems:
+        md, mw = perf_budgets[prob["id"]]
+        prob["max_dispatches"] = md
+        prob["max_w_dyn"] = mw
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(problems, f, separators=(",", ":"))
     print(f"Wrote {len(problems)} fixtures to {out_path} ({os.path.getsize(out_path) / 1024:.1f} KiB)")

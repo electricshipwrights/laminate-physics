@@ -451,6 +451,8 @@ def main():
                 "raw weight `rw = w2d * sqrt(|dXi x dEta|^2 + 1e-30)`, and normalized weights `qw = rw / max(sum(rw), 1e-20)`. "
                 "Return `[ [ (qx, (qy, (qz, qw))), ... ], ... ]`."
             ),
+            "max_dispatches": 2,
+            "max_w_dyn": 3325,
             "tests": [
                 {
                     "in": [[jquad(q) for q in quads_sub], jgl_grid(GL9), 0.0],
@@ -480,6 +482,8 @@ def main():
                 "else with `num = exp(reB)*(cos(imB), sin(imB)) - exp(reA)*(cos(imA), sin(imA))`, return "
                 "`((numRe*dRe + numIm*dIm)/mag2, (numIm*dRe - numRe*dIm)/mag2)`."
             ),
+            "max_dispatches": 1,
+            "max_w_dyn": 840,
             "tests": [
                 {
                     "in": [jtuple([2.9, 0.1, -0.6]), jtuple([2.9, 0.25, -0.62]), jtuple([0.18, 0.12, 0.22]), 0.4],
@@ -534,6 +538,8 @@ def main():
                 "`(term_yp*ep_re - term_z*ep_im, term_yp*ep_im + term_z*ep_re)` to `bp` and "
                 "`(term_ym*em_re - term_z*em_im, term_ym*em_im + term_z*em_re)` to `bm`."
             ),
+            "max_dispatches": 8,
+            "max_w_dyn": 13055,
             "tests": [
                 {
                     "in": [
@@ -567,6 +573,8 @@ def main():
                 "`integrand = 0.5 * (bp_re^2 + bp_im^2 + bm_re^2 + bm_im^2)`. "
                 "Multiply total integral by `rho * grav^2 / (3.14159265 * vel^4 * sqrt(nu))`."
             ),
+            "max_dispatches": 10,
+            "max_w_dyn": 12705,
             "tests": [
                 {
                     "in": [
@@ -604,6 +612,8 @@ def main():
                 "`((bp_re*cos(pp) - bp_im*sin(pp)) + (bm_re*cos(pm) - bm_im*sin(pm))) * lam * w_eff`, "
                 "and multiply by `env * pref`."
             ),
+            "max_dispatches": 5,
+            "max_w_dyn": 1680,
             "tests": [
                 {
                     "in": [

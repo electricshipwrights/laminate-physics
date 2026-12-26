@@ -394,7 +394,7 @@ kernel def render_two_level_sdf[P, S, C, DP, DC, W, N](
       val boxSpan = rayBoxHit(ro, rd, rcfg.boxMin, rcfg.boxMax)
       val clipSpan = clipRayHalfSpace(ro, rd, boxSpan.re, boxSpan.im, sliceN, rcfg.sliceOffset)
       val tStart = clipSpan.re
-      val tEnd = select(h.hit, hs.t.min(clipSpan.im), clipSpan.im)
+      val tEnd = if (h.hit) { hs.t.min(clipSpan.im) } else { clipSpan.im }
       if (tEnd < tStart) {
         VoxOut(baseCol, hs.t, h.hit)
       } else {
@@ -439,8 +439,11 @@ kernel def render_two_level_sdf[P, S, C, DP, DC, W, N](
         val ((ixV, (iyV, izV)), ((tDda, _), (vFound, (chiV, (fromDda, ddaN))))) = ddaRes
         if (vFound) {
           val cOrgV = Vec3(rcfg.boxMin.x + ixV * dxDda, rcfg.boxMin.y + iyV * dxDda, rcfg.boxMin.z + izV * dxDda)
-          val cSpan = rayBoxHit(ro, rd, cOrgV, cOrgV + Vec3(dxDda, dxDda, dxDda))
-          val tVox = select(fromDda, tDda, cSpan.re)
+          val tVox = if (fromDda) {
+            tDda
+          } else {
+            rayBoxHit(ro, rd, cOrgV, cOrgV + Vec3(dxDda, dxDda, dxDda)).re
+          }
           if (!h.hit || tVox < hs.t) {
             val vp = ro + rd * tVox
             val nFace = if (fromDda) { ddaN } else { voxelBoxFaceNormal(vp, cOrgV, dxDda) }
@@ -952,7 +955,7 @@ kernel def render_sdf_craft[B, N](
       val boxSpan = rayBoxHit(ro, rd, rcfg.boxMin, rcfg.boxMax)
       val clipSpan = clipRayHalfSpace(ro, rd, boxSpan.re, boxSpan.im, sliceN, rcfg.sliceOffset)
       val tStart = clipSpan.re
-      val tEnd = select(h.hit, hs.t.min(clipSpan.im), clipSpan.im)
+      val tEnd = if (h.hit) { hs.t.min(clipSpan.im) } else { clipSpan.im }
       if (tEnd < tStart) {
         VoxOut(baseCol, hs.t, h.hit)
       } else {
@@ -1008,8 +1011,11 @@ kernel def render_sdf_craft[B, N](
         val ((ixV, (iyV, izV)), ((tDda, _), (vFound, (chiV, (fromDda, ddaN))))) = ddaRes
         if (vFound) {
           val cOrgV = Vec3(rcfg.boxMin.x + ixV * dxDda, rcfg.boxMin.y + iyV * dxDda, rcfg.boxMin.z + izV * dxDda)
-          val cSpan = rayBoxHit(ro, rd, cOrgV, cOrgV + Vec3(dxDda, dxDda, dxDda))
-          val tVox = select(fromDda, tDda, cSpan.re)
+          val tVox = if (fromDda) {
+            tDda
+          } else {
+            rayBoxHit(ro, rd, cOrgV, cOrgV + Vec3(dxDda, dxDda, dxDda)).re
+          }
           if (!h.hit || tVox < hs.t) {
             val vp = ro + rd * tVox
             val nFace = if (fromDda) { ddaN } else { voxelBoxFaceNormal(vp, cOrgV, dxDda) }
@@ -1133,6 +1139,12 @@ kernel def render_two_level_craft[P, S, C, W, N](
     foilBoxSpecOf(foils(2)),
     foilBoxSpecOf(foils(3)),
   )
+  val pres = Arr(
+    foilPrimalPrecompOf(foils(0)),
+    foilPrimalPrecompOf(foils(1)),
+    foilPrimalPrecompOf(foils(2)),
+    foilPrimalPrecompOf(foils(3)),
+  )
 
   // Stage 1: Over-relaxed sphere tracing over hull brick + OBB-guarded analytic H105 foils.
   val hits = (0 until N).map { pix =>
@@ -1193,7 +1205,7 @@ kernel def render_two_level_craft[P, S, C, W, N](
               if (sdfCsgCanSkipPhi(fj.csgOp, acc, dBox, fj.smoothK)) {
                 acc
               } else {
-                val phiF = evalFoil3dPhiBodyPrimal(fj, mRots(j), craftBodyPt)
+                val phiF = evalFoil3dPhiBodyPrimalPrecomp(fj, mRots(j), pres(j), craftBodyPt)
                 sdfCsgOp(fj.csgOp, acc, phiF, fj.smoothK)
               }
             }
@@ -1316,7 +1328,7 @@ kernel def render_two_level_craft[P, S, C, W, N](
               if (sdfCsgCanSkipPhi(fj.csgOp, a, dBox, fj.smoothK)) {
                 a
               } else {
-                val phiF = evalFoil3dPhiBodyPrimal(fj, mRots(j), cbp)
+                val phiF = evalFoil3dPhiBodyPrimalPrecomp(fj, mRots(j), pres(j), cbp)
                 sdfCsgOp(fj.csgOp, a, phiF, fj.smoothK)
               }
             }
