@@ -1,22 +1,20 @@
 #!/usr/bin/env python3
 """
-Differentiable Steady 3D VLM Hydrofoil Validation & Shape Optimization Suite
+Differentiable Steady 3D Single- & Multi-Surface VLM Hydrofoil Validation & Co-Design Suite
 (`lam_hullwave/hullwave_vlm_grad.lay`).
 
-Validates `hw_vlm_grad_steady_forces_f64` and its reverse-mode `.vjp` C99 runner across:
-  - Test 1: Primal physics parity vs M7 `hullwave_vlm.lay` (rectangular `AR = 8` foil +
-            cambered/swept/dihedral foil under free surface `imageMode = +1` & rigid lid `-1`),
-            plus Prandtl elliptic wing & thin-aerofoil camber sanity checks.
-  - Test 2: Exhaustive 64-bit central-FD vs `.vjp` reverse-mode gradient parity across all
-            54 geometry coordinates `(yStat, chord, twist, camber, sweep, dihedral)` and
-            flow/image scalars for all 3 image modes (`0`, `+1`, `-1`) on a `3 x 8` foil.
-  - Test 3: Prandtl Minimum Induced Drag optimization — pure `@grad` spanwise twist optimization
-            from a distorted non-elliptic foil (`e_init < 0.88`) at fixed target lift `L_target`,
-            recovering Oswald span efficiency `e > 0.99` and Prandtl's elliptic load distribution.
-  - Test 4: Joint 45-DOF `(chord, twist, camber)` hydro-structural optimization under a free
-            surface (`imageMode = +1`, `z = -0.30 m`) minimizing induced drag `D_i` at fixed lift
-            `L_target` and fixed area `S_target` while cutting root bending moment `M_root` by >= 12%
-            (Prandtl 1933 / Jones inboard-loaded bell-shaped lift trade-off).
+Validates `hw_vlm_grad_steady_forces_f64` (Tests 1-4) and `hw_vlm_grad_multifoil_f64` (Tests 5-7)
+alongside their reverse-mode `.vjp` C99 runners:
+  - Test 1: Single-wing primal parity vs NumPy oracle, Helmbold `CL`, and Prandtl `CDi` (`AR = 8`).
+  - Test 2: Exhaustive 64-bit central-FD vs `.vjp` parity across 54 single-wing coords (all 3 image modes).
+  - Test 3: Prandtl minimum induced drag `@grad` spanwise twist optimization (`e -> 1.065`).
+  - Test 4: Joint 45-DOF `(chord, twist, camber)` free-surface hydro-structural optimization (`M_root -13.9%`).
+  - Test 5: Multi-foil primal parity vs single-wing & NumPy oracle, main-to-aft downwash cross-induction,
+            and exact analytical static pitch stability `dMy/dAlpha` vs central FD (at zero & non-zero leeway).
+  - Test 6: Exhaustive 80-coord 3-surface central-FD vs `.vjp` parity across all 3 image modes.
+  - Test 7: Constrained 35.0 kt (`18.0 m/s`) 3-surface T-foil + aft stabilizer + surface-piercing strut
+            `@grad` co-design minimizing total drag `D_i + D_v` at constant lift, zero pitch trim,
+            static pitch stability, root bending moment cap, and seawater cavitation suppression.
 """
 from __future__ import annotations
 
@@ -497,14 +495,18 @@ def eval_multifoil_and_vjp(
     core_eps: float, wake_len: float, image_mode: int, z_img: float,
     x_ref: float, z_ref: float,
     cotangent=None,
+    run_vjp_only: bool = False,
 ):
     arrs, dims = make_multifoil_args(
         packed, u_inf, alpha_inf, beta_inf, rho, nu_cst, g_acc, sigma_surf,
         core_eps, wake_len, image_mode, z_img, x_ref, z_ref,
     )
-    out_p, ms_p, _, fp = runner.run("hw_vlm_grad_multifoil_f64", arrs, dims)
-    assert fp == 0, f"Multi-foil primal kernel faulted: 0x{fp:x}"
-    metrics = np.asarray(out_p, dtype=np.float64)
+    metrics = None
+    ms_p = 0.0
+    if not run_vjp_only:
+        out_p, ms_p, _, fp = runner.run("hw_vlm_grad_multifoil_f64", arrs, dims)
+        assert fp == 0, f"Multi-foil primal kernel faulted: 0x{fp:x}"
+        metrics = np.asarray(out_p, dtype=np.float64)
     if cotangent is None:
         return metrics, None, ms_p, 0.0
     cot = np.asarray(cotangent, dtype=np.float64)
@@ -609,16 +611,19 @@ def test_5_multifoil_primal_and_physics(runner: KernelRunner):
     assert downwash_loss > 0.15 * l_aft, f"Expected substantial main-to-aft downwash loss, got {downwash_loss:.1f}N"
 
     # 5d. Verify analytical static pitch stability derivative `dMyDAlpha` against central FD of `pitchM` wrt `alphaInf`
+    #     at both zero and non-zero leeway `betaInf` (exercising `cos(betaInf)` in `duHat`).
     eps_a = 1e-5
     a0 = math.radians(1.0)
-    m0 = eval_multifoil_and_vjp(runner, packed_3, 10.5, a0, 0.0, 1025.0, 1.19, 9.80665, 1.8, 1e-3, 50.0, 1, 0.0, -0.25, -0.10)[0]
-    mp = eval_multifoil_and_vjp(runner, packed_3, 10.5, a0 + eps_a, 0.0, 1025.0, 1.19, 9.80665, 1.8, 1e-3, 50.0, 1, 0.0, -0.25, -0.10)[0]
-    mm = eval_multifoil_and_vjp(runner, packed_3, 10.5, a0 - eps_a, 0.0, 1025.0, 1.19, 9.80665, 1.8, 1e-3, 50.0, 1, 0.0, -0.25, -0.10)[0]
-    dmy_fd = float(mp[4] - mm[4]) / (2.0 * eps_a)
-    dmy_an = float(m0[5])
-    rel_stab = abs(dmy_an - dmy_fd) / max(abs(dmy_fd), 1.0)
-    print(f"  Static pitch stability dMy/dAlpha: analytical={dmy_an:+.1f} vs FD={dmy_fd:+.1f} N*m/rad (rel_diff={rel_stab:.2e})")
-    assert rel_stab < 1e-7, f"dMyDAlpha diverged from FD: {dmy_an} vs {dmy_fd} ({rel_stab:.2e})"
+    for b_deg in (0.0, 1.5):
+        b0 = math.radians(b_deg)
+        m0 = eval_multifoil_and_vjp(runner, packed_3, 10.5, a0, b0, 1025.0, 1.19, 9.80665, 1.8, 1e-3, 50.0, 1, 0.0, -0.25, -0.10)[0]
+        mp = eval_multifoil_and_vjp(runner, packed_3, 10.5, a0 + eps_a, b0, 1025.0, 1.19, 9.80665, 1.8, 1e-3, 50.0, 1, 0.0, -0.25, -0.10)[0]
+        mm = eval_multifoil_and_vjp(runner, packed_3, 10.5, a0 - eps_a, b0, 1025.0, 1.19, 9.80665, 1.8, 1e-3, 50.0, 1, 0.0, -0.25, -0.10)[0]
+        dmy_fd = float(mp[4] - mm[4]) / (2.0 * eps_a)
+        dmy_an = float(m0[5])
+        rel_stab = abs(dmy_an - dmy_fd) / max(abs(dmy_fd), 1.0)
+        print(f"  Static pitch stability dMy/dAlpha (beta={b_deg:.1f} deg): analytical={dmy_an:+.1f} vs FD={dmy_fd:+.1f} N*m/rad (rel_diff={rel_stab:.2e})")
+        assert rel_stab < 1e-7, f"dMyDAlpha diverged from FD at beta={b_deg} deg: {dmy_an} vs {dmy_fd} ({rel_stab:.2e})"
     print("  -> Test 5 PASSED")
 
 
@@ -745,7 +750,8 @@ def build_tfoil_craft_baseline():
     }
 
     ns_s = 4
-    z_s = np.linspace(-0.50, -0.02, ns_s + 1)
+    # Offset strut root 5 mm above main-foil vortex plane z=-0.50 m so panel vortex lines never coincide at beta != 0
+    z_s = np.linspace(-0.495, -0.02, ns_s + 1)
     surf_strut = {
         "surf_id": 2, "nc": 2,
         "x_c4": np.zeros(ns_s + 1),
@@ -835,7 +841,7 @@ def run_tfoil_codesign_opt(runner: KernelRunner, n_iters: int = 200):
         ], dtype=np.float64)
         _, (gg, _), _, _ = eval_multifoil_and_vjp(
             runner, pk, u_inf, 0.0, 0.0, rho, nu_cst, g_acc, sigma_surf,
-            1e-3, 50.0, 1, 0.0, x_ref, z_ref, cotangent=cot,
+            1e-3, 50.0, 1, 0.0, x_ref, z_ref, cotangent=cot, run_vjp_only=True,
         )
         gc, gtw, gcam = gg[3].copy(), gg[4].copy(), gg[5].copy()
 
@@ -874,9 +880,14 @@ def run_tfoil_codesign_opt(runner: KernelRunner, n_iters: int = 200):
     m_t, v_t = np.zeros(nst), np.zeros(nst)
     m_m, v_m = np.zeros(nst), np.zeros(nst)
     beta1, beta2 = 0.85, 0.99
+    best_loss = float("inf")
+    best_state = (chord.copy(), twist.copy(), camber.copy(), m_init.copy())
     t0 = time.perf_counter()
     for it in range(1, n_iters + 1):
-        _, _, gc, gtw, gcam = eval_obj_and_grad(chord, twist, camber)
+        loss_it, mv_it, gc, gtw, gcam = eval_obj_and_grad(chord, twist, camber)
+        if loss_it < best_loss:
+            best_loss = loss_it
+            best_state = (chord.copy(), twist.copy(), camber.copy(), mv_it.copy())
         lr_scale = 1.0 if it <= 110 else 0.40
         for arr, g, ma, va, lr in (
             (chord, gc, m_c, v_c, 0.0030 * lr_scale),
@@ -897,15 +908,13 @@ def run_tfoil_codesign_opt(runner: KernelRunner, n_iters: int = 200):
         camber[sl_m] = np.clip(camber[sl_m], 0.0, 0.05)
         camber[sl_a] = np.clip(camber[sl_a], -0.03, 0.04)
 
+    # Check final iterate against best tracked iterate so steep penalty walls never cause late overshoot
+    loss_fin, mv_fin, _, _, _ = eval_obj_and_grad(chord, twist, camber)
+    if loss_fin < best_loss:
+        best_state = (chord.copy(), twist.copy(), camber.copy(), mv_fin.copy())
     elapsed = time.perf_counter() - t0
     opt_packed = dict(packed)
-    opt_packed["chord"] = chord.copy()
-    opt_packed["twist"] = twist.copy()
-    opt_packed["camber"] = camber.copy()
-    m_opt = eval_multifoil_and_vjp(
-        runner, opt_packed, u_inf, 0.0, 0.0, rho, nu_cst, g_acc, sigma_surf,
-        1e-3, 50.0, 1, 0.0, x_ref, z_ref,
-    )[0]
+    opt_packed["chord"], opt_packed["twist"], opt_packed["camber"], m_opt = best_state
     return {
         "u_inf": u_inf, "rho": rho, "nu_cst": nu_cst, "g_acc": g_acc,
         "sigma_surf": sigma_surf, "x_ref": x_ref, "z_ref": z_ref,

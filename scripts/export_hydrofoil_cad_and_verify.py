@@ -20,13 +20,14 @@ dependencies, and cross-checks both Baseline and `@grad`-Optimized craft indepen
        - Verified watertight (`0` open edges, `0` non-manifold edges, positive enclosed volume).
   3. Independent Unsteady Shed-Wake M7 VLM Cross-Check (`lam_hullwave/hullwave_vlm.lay`):
        - Marches the unmodified circular-buffer unsteady M7 VLM solver (`NB = 50`, `NS = 20`,
-         `NW = 45` shed wake rows, `imageMode = +1`) on both Baseline and `@grad`-Optimized
-         craft to independently confirm cruise lift, drag reduction, pitch trim, and root bending.
+         `NW = 48` shed wake rows, `imageMode = +1`) on both Baseline and `@grad`-Optimized
+         craft to independently confirm cruise lift, drag reduction, and pitch trim (explicitly
+         reconciling `My_circ + My_visc` against `@grad pitchM`).
   4. Live Metal GPU Nonlinear Free-Surface + M7 VLM Cross-Check (`MetalSurfaceCoupledSolver`,
      optional `--no-metal-fs`):
-       - Runs a Froude-similar `1/3`-scale 3D nonlinear sigma-grid free-surface (`phi = phi_r + phi_v`)
-         + M7 VLM coupled simulation live on Apple Silicon Metal GPU, verifying Kelvin wake
-         generation, trimmed pitching moment, and drag reduction under a real nonlinear free surface.
+       - Runs a `1/3`-scale high-`Fn` (`Fn_c = 5.5, Fn_z = 3.1`) near-field 3D nonlinear
+         sigma-grid free-surface (`phi = phi_r + phi_v`) + M7 VLM coupled verification on
+         submerged `main_foil + aft_stabilizer` live on Apple Silicon Metal GPU (`rho = 1000 kg/m^3`).
 
 Usage:
   python3 scripts/export_hydrofoil_cad_and_verify.py
@@ -75,8 +76,8 @@ def naca4_half_thickness(s: np.ndarray, tc: float, te_frac: float = 0.004) -> np
     CNC-machinable trailing-edge half-thickness `0.5 * te_frac` at `s = 1` and exact `0` at `s = 0`.
     """
     s = np.clip(np.asarray(s, dtype=np.float64), 0.0, 1.0)
-    # Standard NACA 4-digit open-TE coefficient (-0.1015 gives 0.21% c half-TE at tc=0.10);
-    # blend cleanly to enforce exact finite TE thickness `te_frac * c` for B-Rep TE face sewing.
+    # Standard NACA 4-digit closed-TE polynomial (-0.1036 gives exact 0 at s = 1),
+    # blended with linear `0.5 * te_frac * s` to enforce finite CNC TE thickness for B-Rep sewing.
     yt_base = 5.0 * tc * (
         0.2969 * np.sqrt(np.maximum(s, 0.0))
         - 0.1260 * s
@@ -201,7 +202,11 @@ def export_hydrofoil_step_and_stl(packed: dict, step_path: str, stl_path: str) -
     ]
 
     # 1. AP214 NURBS B-Rep STEP
-    w = StepAP214Writer("hydrofoil_tfoil_grad_opt")
+    w = StepAP214Writer(
+        "hydrofoil_tfoil_grad_opt",
+        description="Laminate @grad Optimized 3-Surface T-Foil Hydrofoil Assembly (mm)",
+        product_description="Laminate @grad Optimized 3-Surface Hydrofoil Assembly",
+    )
     solid_ids = []
     max_seam_dev = 0.0
     for sname, (suc, prs) in solids_def:
@@ -367,7 +372,9 @@ def cross_check_unsteady_m7_vlm(
     """
     Independently march unmodified M7 unsteady shed-wake VLM (`lam_hullwave/hullwave_vlm.lay`)
     to steady state under free-surface image (`image_mode = +1`) and return circulatory
-    `(lift, drag_i, pitch_m_circ, m_root_approx)`.
+    `(lift_N, drag_i_N, side_f_N, pitch_m_circ_Nm, dgamma_final)` plus the matching viscous
+    pitching moment `pitch_m_visc_Nm` (ITTC-57 + Hoerner + off-ideal bucket about `(x_ref, z_ref)`)
+    so total `My_circ + My_visc` can be reconciled directly against `@grad pitchM`.
     """
     panels, te_idx = packed_to_m7_panels_f64(packed, core_eps=1e-3)
     nb = len(panels)
@@ -405,11 +412,33 @@ def cross_check_unsteady_m7_vlm(
     f_tot, m_tot, f_circ, _ = vlm.forces(
         wpanels, gamma, gdot, wake, u_ext, xG, u_body, omega, rho, image_mode=1, z_img=0.0,
     )
+    # Compute matching viscous pitching moment about (x_ref, z_ref) from converged M7 gamma
+    # (exact same ITTC-57 + Hoerner + off-ideal bucket as `hw_vlm_grad_multifoil_f64`)
+    q_dyn = 0.5 * rho * u_inf * u_inf
+    inv_nu = 1e6 / 1.19
+    my_visc = 0.0
+    for i in range(nb):
+        k0 = int(packed["panel_st0"][i]); k1 = k0 + 1
+        c_mid = max(0.5 * float(packed["chord"][k0] + packed["chord"][k1]), 1e-4)
+        t_mid = max(0.5 * float(packed["thick"][k0] + packed["thick"][k1]), 0.0)
+        cam_mid = 0.5 * float(packed["camber"][k0] + packed["camber"][k1])
+        tc = t_mid / c_mid
+        re_loc = max(u_inf * c_mid * inv_nu, 5e4)
+        cf = 0.075 / ((math.log10(re_loc) - 2.0) ** 2)
+        cd0 = 2.0 * cf * (1.0 + 2.0 * tc + 60.0 * (tc ** 4))
+        g_te = float(gamma[int(packed["te_panel_idx"][int(packed["panel_strip"][i])])])
+        dcl = (-2.0 * g_te) / (u_inf * c_mid) - 4.0 * math.pi * cam_mid
+        d_dv = q_dyn * float(panels[i]["area"]) * (cd0 + 0.025 * dcl * dcl)
+        rz = float(panels[i]["xc"]["z"]) - z_ref
+        my_visc += -rz * d_dv
+
     return {
         "lift_N": float(f_circ[2]),
         "drag_i_N": float(-f_circ[0]),
         "side_f_N": float(f_circ[1]),
         "pitch_m_circ_Nm": float(m_tot[1]),
+        "pitch_m_visc_Nm": float(my_visc),
+        "pitch_m_tot_Nm": float(m_tot[1] + my_visc),
         "dgamma_final": float(np.max(np.abs(gamma - gamma_prev))),
     }
 
@@ -418,34 +447,61 @@ def cross_check_unsteady_m7_vlm(
 # 3. Live Metal GPU Nonlinear Free-Surface + M7 VLM Cross-Check (M7+M8)
 # ============================================================================
 
-def packed_to_metal_vlm_f32(packed: dict, scale: float = 1.0 / 3.0, core_eps: float = 1e-3):
-    """Build packed `HwVlmPanel[F32]` (24 floats/panel) for `MetalSurfaceCoupledSolver`."""
-    panels_f64, te_idx = packed_to_m7_panels_f64(packed, core_eps=core_eps, scale=scale)
-    nb = len(panels_f64)
+def packed_to_metal_vlm_f32(
+    packed: dict,
+    scale: float = 1.0 / 3.0,
+    core_eps: float = 1e-3,
+    exclude_surfs: tuple[int, ...] = (2,),
+):
+    """Build packed `HwVlmPanel[F32]` (24 floats/panel) for `MetalSurfaceCoupledSolver`.
+
+    Excludes surface-piercing strut panels (`exclude_surfs = (2,)`) by default so all retained
+    submerged lifting surfaces (`main_foil + aft_stabilizer`, at `z <= -150 mm`) remain deeply
+    submerged (`> 13x |eta|_max`) below the nonlinear free-surface wave trough without any
+    surface-piercing solid-angle branch cut (at `beta = 0`, the symmetric vertical strut has
+    `gamma == 0` anyway).
+    """
+    panels_f64, te_idx_all = packed_to_m7_panels_f64(packed, core_eps=core_eps, scale=scale)
+    keep_old = [i for i in range(len(panels_f64)) if int(panels_f64[i]["foilId"]) not in exclude_surfs]
+    old_to_new = {old: new for new, old in enumerate(keep_old)}
+    kept_strips = sorted({int(panels_f64[i]["spanIdx"]) for i in keep_old})
+    strip_old_to_new = {old: new for new, old in enumerate(kept_strips)}
+
+    nb = len(keep_old)
     out = np.zeros((nb, 24), dtype=np.float32)
     i4 = out[:, 20:24].view(np.int32)
-    for i in range(nb):
-        p = panels_f64[i]
-        out[i, 0:3] = (p["p0"]["x"], p["p0"]["y"], p["p0"]["z"])
-        out[i, 3:6] = (p["p1"]["x"], p["p1"]["y"], p["p1"]["z"])
-        out[i, 6:9] = (p["p2"]["x"], p["p2"]["y"], p["p2"]["z"])
-        out[i, 9:12] = (p["p3"]["x"], p["p3"]["y"], p["p3"]["z"])
-        out[i, 12:15] = (p["xc"]["x"], p["xc"]["y"], p["xc"]["z"])
-        out[i, 15:18] = (p["n"]["x"], p["n"]["y"], p["n"]["z"])
-        out[i, 18] = p["area"]
-        out[i, 19] = p["coreEps"]
-        i4[i, 0] = p["foilId"]
-        i4[i, 1] = p["upIdx"]
-        i4[i, 2] = p["isTe"]
-        i4[i, 3] = p["spanIdx"]
+    for new_i, old_i in enumerate(keep_old):
+        p = panels_f64[old_i]
+        out[new_i, 0:3] = (p["p0"]["x"], p["p0"]["y"], p["p0"]["z"])
+        out[new_i, 3:6] = (p["p1"]["x"], p["p1"]["y"], p["p1"]["z"])
+        out[new_i, 6:9] = (p["p2"]["x"], p["p2"]["y"], p["p2"]["z"])
+        out[new_i, 9:12] = (p["p3"]["x"], p["p3"]["y"], p["p3"]["z"])
+        out[new_i, 12:15] = (p["xc"]["x"], p["xc"]["y"], p["xc"]["z"])
+        out[new_i, 15:18] = (p["n"]["x"], p["n"]["y"], p["n"]["z"])
+        out[new_i, 18] = p["area"]
+        out[new_i, 19] = p["coreEps"]
+        old_up = int(p["upIdx"])
+        i4[new_i, 0] = int(p["foilId"])
+        i4[new_i, 1] = old_to_new[old_up] if old_up in old_to_new else -1
+        i4[new_i, 2] = int(p["isTe"])
+        i4[new_i, 3] = strip_old_to_new[int(p["spanIdx"])]
+    te_idx = np.asarray([old_to_new[int(t)] for t in te_idx_all if int(t) in old_to_new], dtype=np.int32)
     return np.ascontiguousarray(out, dtype=np.float32), te_idx
 
 
-def cross_check_metal_nonlinear_fs(lam_bin: str, work_dir: str, packed_init: dict, packed_opt: dict) -> dict:
+def cross_check_metal_nonlinear_fs(
+    lam_bin: str,
+    work_dir: str,
+    packed_init: dict,
+    packed_opt: dict,
+    x_ref: float,
+    z_ref: float,
+) -> dict:
     """
-    Run a Froude-similar `1/3`-scale 3D nonlinear sigma-grid free-surface (`phi = phi_r + phi_v`)
-    + M7 VLM coupled simulation live on Apple Silicon Metal GPU (`MetalSurfaceCoupledSolver`,
-    foil-only `has_hull = False`) for BOTH Baseline and `@grad`-Optimized 3-surface craft.
+    Run a `1/3`-scale high-`Fn` (`Fn_c = 5.5, Fn_z = 3.1`) near-field 3D nonlinear sigma-grid
+    free-surface (`phi = phi_r + phi_v`) + M7 VLM coupled verification live on Apple Silicon
+    Metal GPU (`MetalSurfaceCoupledSolver`, `has_hull = False`, `rho = 1000 kg/m^3` fresh water
+    vs `1025 kg/m^3` seawater in `@grad`) on submerged `main_foil + aft_stabilizer`.
     """
     from validate_hullwave_surface import (
         MetalSurfaceCoupledSolver,
@@ -461,13 +517,12 @@ def cross_check_metal_nonlinear_fs(lam_bin: str, work_dir: str, packed_init: dic
     brick_dummy = bake_wigley_brick()
     tris_dummy = make_wigley_tris()
 
-    # 1/3-scale Froude-similar craft (`span = 0.60 m`, `z_main = -0.167 m`, `x_aft = -0.733 m`)
-    # at `U_m = 4.0 m/s` (high chord-Froude number `Fn_c = 5.5` matching high-speed foiling regime
-    # while keeping free-surface Kelvin wavelength `lambda_K = 2*pi*U^2/g` cleanly resolved).
+    # 1/3-scale submerged tandem foils (`span = 0.60 m`, `z_main = -0.167 m`, `x_aft = -0.733 m`)
+    # at `U_m = 4.0 m/s` (`Fn_c = 5.53`, `Fn_z = 3.13` high-Fn near-field nonlinear FS test).
     scale = 1.0 / 3.0
     u_m = 4.0
-    x_ref_m = -0.28 * scale
-    z_ref_m = -0.10 * scale
+    x_ref_m = x_ref * scale
+    z_ref_m = z_ref * scale
     h_tank = 1.20
     x_grid = stretched_nodes(-2.8, 2.2, 0.060, core=(-1.2, 0.6), ratio=1.12)
     y_grid = stretched_nodes(-1.5, 1.5, 0.055, core=(-0.5, 0.5), ratio=1.12)
@@ -478,33 +533,38 @@ def cross_check_metal_nonlinear_fs(lam_bin: str, work_dir: str, packed_init: dic
 
     results = {}
     for label, pk in (("baseline", packed_init), ("optimized", packed_opt)):
-        vlm_p, vlm_te = packed_to_metal_vlm_f32(pk, scale=scale, core_eps=1e-3)
+        vlm_p, vlm_te = packed_to_metal_vlm_f32(pk, scale=scale, core_eps=1e-3, exclude_surfs=(2,))
         s = MetalSurfaceCoupledSolver(
             lib, x_grid, y_grid, sig, h_tank, nu, brick_dummy, tris_dummy,
             mass=50.0, Ib=np.eye(3) * 10.0, dof_mode=[1, 1, 1, 1, 1, 1],
             xG0=(x_ref_m, 0.0, z_ref_m), pivot=(x_ref_m, 0.0, z_ref_m),
             use_surface_wls=False, has_hull=False,
         )
-        s.set_vlm_foil(vlm_p, vlm_te, n_wake_rows=40, wake_eps=1e-3, vlm_iters=2)
-        t0 = time.perf_counter()
-        fzs, fxs, mys, eta_maxs = [], [], [], []
-        for step in range(n_steps):
-            t_now = step * dt
-            s.step(dt, t_now, U=u_m, Udot=0.0, s_frame=u_m * t_now)
-            _, ff, _ = s.get_vlm_diag()
-            eta_cur, _ = s.get_fs()
-            fzs.append(float(ff[2]))
-            fxs.append(float(-ff[0]))
-            mys.append(float(ff[4]))
-            eta_maxs.append(float(np.max(np.abs(eta_cur))))
-        el = time.perf_counter() - t0
-        s.close()
-        # Average over final 12 steady steps
+        try:
+            s.set_vlm_foil(vlm_p, vlm_te, n_wake_rows=40, wake_eps=1e-3, vlm_iters=2)
+            t0 = time.perf_counter()
+            fzs, fxs, mys, eta_maxs = [], [], [], []
+            for step in range(n_steps):
+                t_now = step * dt
+                s.step(dt, t_now, U=u_m, Udot=0.0, s_frame=u_m * t_now)
+                _, ff, _ = s.get_vlm_diag()
+                eta_cur, _ = s.get_fs()
+                fzs.append(float(ff[2]))
+                fxs.append(float(-ff[0]))
+                mys.append(float(ff[4]))
+                eta_maxs.append(float(np.max(np.abs(eta_cur))))
+            el = time.perf_counter() - t0
+        finally:
+            s.close()
+        # Average over final 12 steady steps (`drag_inv_N` = total inviscid drag D_i + D_w)
         results[label] = {
             "lift_N": float(np.mean(fzs[-12:])),
-            "drag_i_N": float(np.mean(fxs[-12:])),
+            "drag_inv_N": float(np.mean(fxs[-12:])),
             "pitch_m_circ_Nm": float(np.mean(mys[-12:])),
             "kelvin_eta_max_mm": float(np.mean(eta_maxs[-12:])) * 1000.0,
+            "rho_kgm3": 1000.0,
+            "fn_c": u_m / math.sqrt(9.80665 * (0.16 * scale)),
+            "fn_z": u_m / math.sqrt(9.80665 * (0.50 * scale)),
             "wall_s": el,
         }
     return results
@@ -565,33 +625,36 @@ def main():
         di_drop_m7 = (1.0 - m7_opt["drag_i_N"] / m7_base["drag_i_N"]) * 100.0
         print(
             f"  M7 Unsteady Baseline : L={m7_base['lift_N']:.1f}N (vs @grad {m0[0]:.1f}N), "
-            f"Di={m7_base['drag_i_N']:.1f}N (vs @grad {m0[1]:.1f}N), My_circ={m7_base['pitch_m_circ_Nm']:+.1f}N*m"
+            f"Di={m7_base['drag_i_N']:.1f}N (vs @grad {m0[1]:.1f}N), "
+            f"My_circ={m7_base['pitch_m_circ_Nm']:+.1f} + My_visc={m7_base['pitch_m_visc_Nm']:+.1f} = {m7_base['pitch_m_tot_Nm']:+.1f}N*m (vs @grad {m0[4]:+.1f})"
         )
         print(
             f"  M7 Unsteady Optimized: L={m7_opt['lift_N']:.1f}N (vs @grad {m1[0]:.1f}N, diff={l_rel_opt*100:.2f}%), "
             f"Di={m7_opt['drag_i_N']:.1f}N (vs @grad {m1[1]:.1f}N, M7 Di drop={-di_drop_m7:+.1f}%), "
-            f"My_circ={m7_opt['pitch_m_circ_Nm']:+.1f}N*m"
+            f"My_circ={m7_opt['pitch_m_circ_Nm']:+.1f} + My_visc={m7_opt['pitch_m_visc_Nm']:+.1f} = {m7_opt['pitch_m_tot_Nm']:+.1f}N*m (vs @grad {m1[4]:+.1f})"
         )
         assert l_rel_opt < 0.03, f"M7 unsteady VLM lift diverged from @grad: {l_rel_opt:.2%}"
         assert di_drop_m7 > 12.0, f"Expected >12% M7 unsteady induced drag reduction, got {di_drop_m7:.1f}%"
-        assert abs(m7_opt["pitch_m_circ_Nm"]) < 0.12 * abs(m7_base["pitch_m_circ_Nm"]), (
-            f"M7 pitch trim not improved as expected: {m7_opt['pitch_m_circ_Nm']} vs {m7_base['pitch_m_circ_Nm']}"
+        assert abs(m7_opt["pitch_m_tot_Nm"] - float(m1[4])) < 25.0, (
+            f"M7 total pitch moment diverged from @grad: {m7_opt['pitch_m_tot_Nm']} vs {m1[4]}"
         )
 
     metal_fs = None
     if not args.no_metal_fs:
-        print("\n=== Step 4: Live Metal GPU Nonlinear Free-Surface + M7 VLM Cross-Check (1/3-Scale) ===")
+        print("\n=== Step 4: Live Metal GPU High-Fn Near-Field Nonlinear Free-Surface + M7 VLM Cross-Check (1/3-Scale) ===")
         with tempfile.TemporaryDirectory(prefix="metal_fs_hydrofoil_") as td_gpu:
-            metal_fs = cross_check_metal_nonlinear_fs(lam_bin, td_gpu, opt["packed_init"], opt["packed_opt"])
+            metal_fs = cross_check_metal_nonlinear_fs(
+                lam_bin, td_gpu, opt["packed_init"], opt["packed_opt"], opt["x_ref"], opt["z_ref"],
+            )
         mb, mo = metal_fs["baseline"], metal_fs["optimized"]
-        di_drop_gpu = (1.0 - mo["drag_i_N"] / mb["drag_i_N"]) * 100.0
+        di_drop_gpu = (1.0 - mo["drag_inv_N"] / mb["drag_inv_N"]) * 100.0
         print(
-            f"  Metal GPU FS Baseline  ({mb['wall_s']:.1f}s): L={mb['lift_N']:.1f}N, Di={mb['drag_i_N']:.2f}N, "
-            f"My_circ={mb['pitch_m_circ_Nm']:+.1f}N*m, |eta|_max={mb['kelvin_eta_max_mm']:.2f} mm"
+            f"  Metal GPU FS Baseline  ({mb['wall_s']:.1f}s, Fn_c={mb['fn_c']:.2f}, Fn_z={mb['fn_z']:.2f}, rho=1000): "
+            f"L={mb['lift_N']:.1f}N, D_inv={mb['drag_inv_N']:.2f}N, My_circ={mb['pitch_m_circ_Nm']:+.1f}N*m, |eta|_max={mb['kelvin_eta_max_mm']:.2f} mm"
         )
         print(
-            f"  Metal GPU FS Optimized ({mo['wall_s']:.1f}s): L={mo['lift_N']:.1f}N, Di={mo['drag_i_N']:.2f}N ({-di_drop_gpu:+.1f}%), "
-            f"My_circ={mo['pitch_m_circ_Nm']:+.1f}N*m, |eta|_max={mo['kelvin_eta_max_mm']:.2f} mm"
+            f"  Metal GPU FS Optimized ({mo['wall_s']:.1f}s, Fn_c={mo['fn_c']:.2f}, Fn_z={mo['fn_z']:.2f}, rho=1000): "
+            f"L={mo['lift_N']:.1f}N, D_inv={mo['drag_inv_N']:.2f}N ({-di_drop_gpu:+.1f}%), My_circ={mo['pitch_m_circ_Nm']:+.1f}N*m, |eta|_max={mo['kelvin_eta_max_mm']:.2f} mm"
         )
         assert abs(mo["lift_N"] - mb["lift_N"]) / mb["lift_N"] < 0.05, "Metal FS constant-lift mismatch"
         assert di_drop_gpu > 10.0, f"Expected >10% Metal GPU nonlinear FS drag reduction, got {di_drop_gpu:.1f}%"

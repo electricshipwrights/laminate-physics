@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """
 Deterministic fixture generator for `lam_hullwave/problems_vlm_grad.json`
-(Differentiable Steady 3D VLM Hydrofoil Shape/Twist/Camber/Sweep/Dihedral `@grad`).
+(Differentiable Steady 3D Single- & Multi-Surface VLM Hydrofoil `@grad`).
 
-Generates 3 compact, physically rich F64 golden fixtures for `hw_vlm_grad_steady_forces_f64`
-covering all three image modes (`imageMode = 0` unbounded, `+1` linearized free surface,
-`-1` rigid lid / ground effect) with non-zero taper, twist, parabolic camber, sweep, and
-dihedral so every single geometry input coordinate has a non-trivial derivative for
-exhaustive `lam check -grad` reverse-mode VJP vs central-FD verification.
+Generates 6 compact, physically rich F64 golden fixtures covering:
+  - `hw_vlm_grad_steady_forces_f64` (3 cases): single-wing foil across all three image modes
+    (`imageMode = 0` unbounded, `+1` linearized free surface, `-1` rigid lid / ground effect)
+    with non-zero taper, twist, parabolic camber, sweep, and dihedral (37 active coords/case).
+  - `hw_vlm_grad_multifoil_f64` (3 cases): coupled 3-surface T-foil + aft stabilizer + vertical
+    strut and canted V-foil + stabilizer craft across all three image modes with non-zero pitch,
+    leeway, viscous profile drag, static pitch stability `dMy/dAlpha`, and active cavitation
+    (92 active coords/case) for exhaustive `lam check -grad` VJP vs central-FD verification.
 
-Uses an independent pure-NumPy F64 reference implementation of the exact smooth horseshoe
-VLM physics (`hwvgSegVelUnit`, `hwvgBuildPanels`, `np.linalg.solve`, Kutta-Joukowski).
+Uses independent pure-NumPy F64 reference implementations of the smooth horseshoe VLM physics.
 """
 from __future__ import annotations
 
@@ -216,6 +218,7 @@ def pack_multifoil_surfaces(surfaces: list[dict]) -> dict:
       - `x_c4`, `y_c4`, `z_c4`, `chord`, `twist`, `camber`, `roll`, `thick`: arrays of len `ns + 1`
       - optional `surf_id`: int (defaults to list index; `0` = main foil for `mRoot`)
     """
+    assert len(surfaces) >= 1, "pack_multifoil_surfaces requires at least one lifting surface"
     x_c4_all, y_c4_all, z_c4_all = [], [], []
     chord_all, twist_all, camber_all, roll_all, thick_all = [], [], [], [], []
     panel_st0, panel_strip, panel_surf = [], [], []
@@ -234,6 +237,8 @@ def pack_multifoil_surfaces(surfaces: list[dict]) -> dict:
         ns1 = len(surf["chord"])
         ns = ns1 - 1
         assert ns >= 1 and nc >= 1
+        for key in ("x_c4", "y_c4", "z_c4", "chord", "twist", "camber", "roll", "thick"):
+            assert len(surf[key]) == ns1, f"Surface {s_idx} array '{key}' len {len(surf[key])} != {ns1}"
         sid = int(surf.get("surf_id", s_idx))
         x_c4_all.extend(np.asarray(surf["x_c4"], dtype=np.float64).tolist())
         y_c4_all.extend(np.asarray(surf["y_c4"], dtype=np.float64).tolist())
