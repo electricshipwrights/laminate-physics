@@ -12,6 +12,7 @@ import gen_lam_kochin as gk
 import gen_lam_seakeeping as gsk
 import gen_lam_interfoam as gif
 import gen_froude_problems as gfr
+import roll_damping as rd
 
 
 def jint(n):
@@ -1514,6 +1515,69 @@ def main():
         _build_mg21_case((4, 4, 4), closed_neumann=True),   # Closed pure-Neumann 1x1x1 nullspace safety
     ]
 
+    # 22. std22_roll_damping: Kato friction + Ikeda (1977) sectional eddy + Kawahara (2009) whole-hull roll damping
+    #     (keep nu >= 1e-4 so G4 central-FD step h = 1e-7 has negligible truncation error, and avoid
+    #     sigma == 1.0 or exact psi1/psi2 tie discontinuities)
+    roll_cases = [
+        # (rho, nu, omega, p_roll, lpp, beam, draft, s_wet, cb, cm, og, sigma, dx)
+        (1000.0, 1.0e-3, 4.5, 0.35, 3.0, 0.40, 0.12, 1.45, 0.65, 0.96, -0.024, 0.94, 0.05),   # full bilge (2-pt sep)
+        (1025.0, 5.0e-4, 1.2, -0.22, 100.0, 18.0, 5.0, 2400.0, 0.72, 0.97, -0.8, 0.96, 2.0),  # cargo ship midship
+        (998.2, 1.0e-3, 4.58, 0.18, 2.788, 0.374, 0.12, 1.28, 0.55, 0.92, -0.028, 0.82, 0.04), # fine frigate midship
+        (1000.0, 1.0e-3, 3.8, -0.40, 3.0, 0.32, 0.14, 1.15, 0.60, 0.93, 0.015, 0.52, 0.05),   # V-shaped end section (1-pt sep)
+    ]
+    std22_tests = []
+    for rho, nu, omega, p_r, lpp, bm, dr, sw, cb, cm, og, sig, dx in roll_cases:
+        rf = rd.kato_roll_radius(bm, dr, cb, og)
+        bf = rd.kato_friction_coeff(rho, sw, rf, nu, omega)
+        cr_sec = rd.ikeda_section_cr(bm, dr, sig, og)
+        be2_sec = 0.5 * rho * (dr ** 4) * cr_sec * dx
+        cr_kaw = rd.kawahara_eddy_cr(bm / dr, cb, cm, og / dr)
+        be2_kaw = rd.kawahara_eddy_quad_coeff(rho, lpp, dr, bm / dr, cb, cm, og / dr)
+        m_sec = rd.bare_hull_visc_roll_torque(p_r, bf, be2_sec)
+        m_kaw = rd.bare_hull_visc_roll_torque(p_r, bf, be2_kaw)
+        inp = jpair(
+            jpair(jpair(rho, nu), jpair(omega, p_r)),
+            jpair(jpair(jpair(lpp, bm), jpair(dr, sw)), jpair(jpair(jpair(cb, cm), jpair(og, sig)), dx)),
+        )
+        out = jpair(
+            jpair(jpair(rf, bf), jpair(cr_sec, be2_sec)),
+            jpair(jpair(cr_kaw, be2_kaw), jpair(m_sec, m_kaw)),
+        )
+        std22_tests.append({"in": [inp], "out": out})
+
+    # 23. std23_roll_damping_bk_speed: Ikeda bilge-keel (B_BKN0, B_BKH0, B_BKL) & forward-speed (B_F(U), B_E(U), B_L(U))
+    #     Covers all 3 kappa(cm) bands (<0.92, 0.92..0.97, >0.97) and both s0 > 0.25*pi*R and s0 < 0.25*pi*R branches,
+    #     staying away from branch thresholds for clean central-FD @grad verification.
+    bk_speed_cases = [
+        # (rho, u_fwd, omega, phi_ref, lpp, beam, draft, cm, og, sigma, b_bk, l_bk, b_f0, b_e20)
+        (1025.0, 6.0, 0.55, 0.174532925, 120.0, 20.0, 5.0, 0.98, -1.0, 0.98, 0.50, 24.0, 8.0e4, 1.5e7),  # Kawahara Fig1a full cargo (s0 > arc, cm>0.97)
+        (1000.0, 0.75, 3.95, 0.174532925, 3.048, 0.409, 0.132, 0.82, -0.051, 0.82, 0.013, 0.914, 0.04, 0.08),  # DTMB 5512 Fr=0.138 (s0 < arc, cm<0.92)
+        (1000.0, 1.50, 3.95, 0.261799388, 3.048, 0.409, 0.132, 0.95, -0.030, 0.95, 0.015, 0.914, 0.04, 0.08),  # mid cm band (0.92<cm<0.97)
+        (1025.0, 0.05, 1.10, 0.087266463, 180.0, 32.0, 10.5, 0.985, 1.2, 0.96, 0.45, 50.0, 2.0e5, 8.0e7),  # near-zero speed tanker (s0 < arc)
+    ]
+    std23_tests = []
+    for rho, u_f, om, phr, lpp, bm, dr, cm, og, sig, b_bk, l_bk, bf0, be20 in bk_speed_cases:
+        f_fr = rd.kato_friction_speed_factor(u_f, om, lpp)
+        f_ed = rd.ikeda_eddy_speed_factor(u_f, om, lpp)
+        b_l = rd.ikeda_hull_lift_coeff(rho, u_f, lpp, bm, dr, cm, og)
+        l_arm = rd.ikeda_bilge_keel_arm(bm, dr, sig, og)
+        f_vel = rd.ikeda_bilge_keel_vel_factor(sig)
+        bn_l, bn_q = rd.ikeda_bilge_keel_normal_coeffs(rho, l_arm, f_vel, b_bk, om)
+        bh_l, bh_q = rd.ikeda_bilge_keel_hull_coeffs(rho, bm, dr, sig, og, b_bk, om, phr)
+        bk_l = (bn_l + bh_l) * l_bk
+        bk_q = (bn_q + bh_q) * l_bk
+        bk_lift = rd.ikeda_bilge_keel_lift_coeff(rho, u_f, l_arm, b_bk)
+        bl_tot, bq_tot = rd.total_visc_roll_coeffs(bf0, be20, b_l, bk_l, bk_q, bk_lift, u_f, om, lpp)
+        inp = jpair(
+            jpair(jpair(rho, u_f), jpair(om, phr)),
+            jpair(jpair(jpair(lpp, bm), jpair(dr, cm)), jpair(jpair(jpair(og, sig), jpair(b_bk, l_bk)), jpair(bf0, be20))),
+        )
+        out = jpair(
+            jpair(jpair(f_fr, f_ed), jpair(b_l, bk_lift)),
+            jpair(jpair(bk_l, bk_q), jpair(bl_tot, bq_tot)),
+        )
+        std23_tests.append({"in": [inp], "out": out})
+
     problems = [
         {"id": "std1_math_transcend", "max_dispatches": 1, "max_w_dyn": 385.0, "tests": std1_tests},
         {"id": "std2_vec_quat", "max_dispatches": 1, "max_w_dyn": 560.0, "tests": std2_tests},
@@ -1575,6 +1639,8 @@ def main():
         {"id": "std19_rigid6dof", "max_dispatches": 1, "max_w_dyn": 20620.0, "tests": std19_tests},
         {"id": "std20_spalding_wall_law", "max_dispatches": 1, "max_w_dyn": 2645.0, "tests": std20_tests},
         {"id": "std21_cutcell_mg_sized", "max_dispatches": 177, "max_w_dyn": 2840.0, "tests": std21_tests},
+        {"id": "std22_roll_damping", "max_dispatches": 1, "max_w_dyn": 4775.0, "tests": std22_tests},
+        {"id": "std23_roll_damping_bk_speed", "max_dispatches": 1, "max_w_dyn": 2650.0, "tests": std23_tests},
     ]
 
     total_vecs = sum(len(p["tests"]) for p in problems)

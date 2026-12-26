@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "citation": "Multi-facility DTMB 5415 / 5512 6-DOF roll decay and SIMMAN 2008 captive PMM maneuvering compilation: (1) Irvine, M., Longo, J., & Stern, F. (2004, 25th ONR Symp. / G2010 Case 3.6), tabulated in Bekhit, A. & Popescu, F. (2021), JMSE 9(4):452; (2) Begovic, E., Day, A. H., Incecik, A., & Mancini, S. (2018), Ocean Engineering 162:209-223; (3) Benedetti, L. et al. (2006), INSEAN Tech. Rep. 14/06 (SIMMAN 2008, Model C. 2340); (4) Mølgaard, A. (2000), DMI/FORCE Rep. 2000071-1 (SIMMAN 2008, MARIN 7967).",
+  "citation": "Multi-facility DTMB 5415 / 5512 6-DOF roll decay and SIMMAN 2008 captive PMM maneuvering compilation: (1) Irvine, M., Longo, J., & Stern, F. (2004, 25th ONR Symp. / G2010 Case 3.6), tabulated in Bekhit, A. & Popescu, F. (2021), JMSE 9(4):452; (2) Begovic, E., Day, A. H., Incecik, A., & Mancini, S. (2018), Ocean Engineering 162:209-223; (3) Benedetti, L. et al. (2006), INSEAN Tech. Rep. 14/06 (SIMMAN 2008, Model C. 2340); (4) M\u00f8lgaard, A. (2000), DMI/FORCE Rep. 2000071-1 (SIMMAN 2008, MARIN 7967).",
   "provenance": {
     "license": "Published factual towing-tank data from SIMMAN 2008 public reports and open-access articles (CC-BY-4.0 / Strathprints / SIMMAN)",
     "sources": {
@@ -10,7 +10,10 @@
       "mancini_2018_sha256": "cd6c2721acd60af2d61373b784c228a2fac47b4de228d1118496836861526af6",
       "insean_2006_url": "http://www.simman2008.dk/PDF/Report_PMMDDG51.zip",
       "force_2000_url": "http://www.simman2008.dk/PDF/Moelgaard-2000-PMM-report.pdf",
-      "force_2000_sha256": "5463441e3e376d8d85df2a22917da3edf5613e73cf01883dcf664b29112828d0"
+      "force_2000_sha256": "5463441e3e376d8d85df2a22917da3edf5613e73cf01883dcf664b29112828d0",
+      "iihr_5512_roll_decay_rar_url": "https://web.archive.org/web/20200708035040id_/https://www.iihr.uiowa.edu/efd_data_files/5512_roll_decay.rar",
+      "iihr_5512_roll_decay_rar_sha256": "928eda0a3b3e2f1091d3133e5f76ac7b0e80b6bdbdde9dc566396710588bd76e",
+      "begovic_2017_doi": "10.1016/j.oceaneng.2017.02.001"
     }
   },
   "dtmb5512_iihr_roll_decay_bilge_keels": {
@@ -23,106 +26,3187 @@
     "Cb": 0.506,
     "GM_m": 0.043,
     "k_xx_m": 0.158,
-    "T_phi_dry_published_s": 1.540,
+    "T_phi_dry_published_s": 1.54,
     "T_phi_wet_table5_mean_s": 1.6783,
-    "T_phi_wet_table5_median_s": 1.6800,
+    "T_phi_wet_table5_median_s": 1.68,
     "T_phi_note": "Bekhit & Popescu (2021) Table 1 cites nominal T_phi = 1.540 s (near dry 2*pi*k_xx/sqrt(g*GM) = 1.529 s), whereas their Table 5 EFD roll-decay peaks span 6 full wet cycles in 10.070 s (wet period 1.6783 s mean, 1.6800 s median including roll added inertia).",
     "Fr": 0.138,
     "phi0_deg": -10.0,
     "extinction_cubic_efd_deg": "dphi = -0.0122*phi_m^3 + 0.211*phi_m^2 - 0.739*phi_m + 1.356",
     "peaks_table5": [
-      {"half_cycle": 0, "t_s": 0.0000, "phi_efd_deg": -10.0000},
-      {"half_cycle": 1, "t_s": 0.8300, "phi_efd_deg": 8.4006},
-      {"half_cycle": 2, "t_s": 1.6800, "phi_efd_deg": -7.1727},
-      {"half_cycle": 3, "t_s": 2.5300, "phi_efd_deg": 6.0438},
-      {"half_cycle": 4, "t_s": 3.3755, "phi_efd_deg": -5.2098},
-      {"half_cycle": 5, "t_s": 4.2200, "phi_efd_deg": 4.4552},
-      {"half_cycle": 6, "t_s": 5.0600, "phi_efd_deg": -3.9617},
-      {"half_cycle": 7, "t_s": 5.9000, "phi_efd_deg": 3.5189},
-      {"half_cycle": 8, "t_s": 6.7300, "phi_efd_deg": -3.2025},
-      {"half_cycle": 9, "t_s": 7.5700, "phi_efd_deg": 2.7505},
-      {"half_cycle": 10, "t_s": 8.4050, "phi_efd_deg": -2.4822},
-      {"half_cycle": 11, "t_s": 9.2400, "phi_efd_deg": 2.1171},
-      {"half_cycle": 12, "t_s": 10.0700, "phi_efd_deg": -1.8706}
+      {
+        "half_cycle": 0,
+        "t_s": 0.0,
+        "phi_efd_deg": -10.0
+      },
+      {
+        "half_cycle": 1,
+        "t_s": 0.83,
+        "phi_efd_deg": 8.4006
+      },
+      {
+        "half_cycle": 2,
+        "t_s": 1.68,
+        "phi_efd_deg": -7.1727
+      },
+      {
+        "half_cycle": 3,
+        "t_s": 2.53,
+        "phi_efd_deg": 6.0438
+      },
+      {
+        "half_cycle": 4,
+        "t_s": 3.3755,
+        "phi_efd_deg": -5.2098
+      },
+      {
+        "half_cycle": 5,
+        "t_s": 4.22,
+        "phi_efd_deg": 4.4552
+      },
+      {
+        "half_cycle": 6,
+        "t_s": 5.06,
+        "phi_efd_deg": -3.9617
+      },
+      {
+        "half_cycle": 7,
+        "t_s": 5.9,
+        "phi_efd_deg": 3.5189
+      },
+      {
+        "half_cycle": 8,
+        "t_s": 6.73,
+        "phi_efd_deg": -3.2025
+      },
+      {
+        "half_cycle": 9,
+        "t_s": 7.57,
+        "phi_efd_deg": 2.7505
+      },
+      {
+        "half_cycle": 10,
+        "t_s": 8.405,
+        "phi_efd_deg": -2.4822
+      },
+      {
+        "half_cycle": 11,
+        "t_s": 9.24,
+        "phi_efd_deg": 2.1171
+      },
+      {
+        "half_cycle": 12,
+        "t_s": 10.07,
+        "phi_efd_deg": -1.8706
+      }
     ]
   },
   "dtmb5415_strathclyde_roll_decay_bare_zero_speed": {
     "scale": 51.0,
     "Fr": 0.0,
     "appendages": "bare hull (no bilge keels)",
-    "initial_heels_deg": [4.0, 13.5, 19.58, 24.50],
+    "initial_heels_deg": [
+      4.0,
+      13.5,
+      19.58,
+      24.5
+    ],
     "experimental_uncertainty_pct": 2.0,
     "decay_summary": {
       "phi0_4p0_deg": "decays from 4.0 deg to 1.1 deg over 15 roll cycles",
       "phi0_13p5_to_24p5_deg": "all three converge below 5.0 deg within 10 roll cycles"
-    }
+    },
+    "facility": "Kelvin Hydrodynamic Laboratory, University of Strathclyde (76 m x 4.6 m x 2.15 m fresh water)",
+    "particulars_source": "Begovic, Day & Incecik (2017), Ocean Engineering 133:47-65, Table 1 & Table 4 (exact same 1:51 model used in Mancini et al. 2018)",
+    "LOA_m": 3.0,
+    "Lpp_m": 2.788,
+    "Bwl_m": 0.374,
+    "BOA_m": 0.403,
+    "D_m": 0.244,
+    "T_m": 0.12,
+    "Vol_m3": 0.0635,
+    "mass_kg": 63.5,
+    "Cb": 0.505,
+    "Cp": 0.616,
+    "Cm": 0.815,
+    "KM_m": 0.186,
+    "KG_m": 0.148,
+    "GM_m": 0.038,
+    "OG_m_downward_positive": -0.028,
+    "LCG_from_transom_m": 1.375,
+    "k_xx_in_water_m": 0.136,
+    "k_yy_in_air_m": 0.696,
+    "k_zz_in_air_m": 0.696,
+    "T_phi_measured_table4_s": 1.3699,
+    "sampling_hz": 137.36
   },
   "dtmb5415_insean_c2340_pmm_bare_plus_bk": {
     "scale": 24.83,
     "appendages": "bare hull + bilge keels only (matches baked dtmb5415 brick scale)",
-    "Lpp_m": 5.7200,
+    "Lpp_m": 5.72,
     "Lwl_m": 5.7273,
-    "Bwl_m": 0.7690,
-    "Tm_m": 0.2480,
+    "Bwl_m": 0.769,
+    "Tm_m": 0.248,
     "A0_Lpp_Tm_m2": 1.41856,
-    "Vol_m3": 0.5540,
+    "Vol_m3": 0.554,
     "mass_kg": 554.0,
     "Iz_kg_m2": 1151.4,
     "rho_kg_m3": 997.8,
     "nondim_note": "INSEAN normalizes by 0.5*rho*U^2*A0 (A0 = Lpp*Tm); multiply by Tm/Lpp = 0.043357 for Prime System Lpp^2 normalization. Positive beta > 0 gives FY < 0, MZ < 0.",
     "static_drift_beta10deg_tables8_4_to_8_6": [
-      {"Fn": 0.138, "Uc_m_s": 1.034, "FX_N": -16.21, "X_prime_A0": -0.0214, "U_X": 0.0014, "FY_N": -66.0, "Y_prime_A0": -0.0872, "U_Y": 0.0040, "MZ_Nm": -111.3, "N_prime_A0": -0.0257, "U_N": 0.0007, "dFY_dbeta_N_rad": 380.9, "dMZ_dbeta_Nm_rad": 826.43},
-      {"Fn": 0.280, "Uc_m_s": 2.097, "FX_N": -72.90, "X_prime_A0": -0.0234, "U_X": 0.0007, "FY_N": -290.9, "Y_prime_A0": -0.0935, "U_Y": 0.0020, "MZ_Nm": -591.2, "N_prime_A0": -0.0332, "U_N": 0.0007, "dFY_dbeta_N_rad": 1715.7, "dMZ_dbeta_Nm_rad": 4395.0},
-      {"Fn": 0.410, "Uc_m_s": 3.071, "FX_N": -216.90, "X_prime_A0": -0.0325, "U_X": 0.0008, "FY_N": -853.1, "Y_prime_A0": -0.1278, "U_Y": 0.0025, "MZ_Nm": -1709.6, "N_prime_A0": -0.0448, "U_N": 0.0010, "dFY_dbeta_N_rad": 5327.78, "dMZ_dbeta_Nm_rad": 12716.0}
+      {
+        "Fn": 0.138,
+        "Uc_m_s": 1.034,
+        "FX_N": -16.21,
+        "X_prime_A0": -0.0214,
+        "U_X": 0.0014,
+        "FY_N": -66.0,
+        "Y_prime_A0": -0.0872,
+        "U_Y": 0.004,
+        "MZ_Nm": -111.3,
+        "N_prime_A0": -0.0257,
+        "U_N": 0.0007,
+        "dFY_dbeta_N_rad": 380.9,
+        "dMZ_dbeta_Nm_rad": 826.43
+      },
+      {
+        "Fn": 0.28,
+        "Uc_m_s": 2.097,
+        "FX_N": -72.9,
+        "X_prime_A0": -0.0234,
+        "U_X": 0.0007,
+        "FY_N": -290.9,
+        "Y_prime_A0": -0.0935,
+        "U_Y": 0.002,
+        "MZ_Nm": -591.2,
+        "N_prime_A0": -0.0332,
+        "U_N": 0.0007,
+        "dFY_dbeta_N_rad": 1715.7,
+        "dMZ_dbeta_Nm_rad": 4395.0
+      },
+      {
+        "Fn": 0.41,
+        "Uc_m_s": 3.071,
+        "FX_N": -216.9,
+        "X_prime_A0": -0.0325,
+        "U_X": 0.0008,
+        "FY_N": -853.1,
+        "Y_prime_A0": -0.1278,
+        "U_Y": 0.0025,
+        "MZ_Nm": -1709.6,
+        "N_prime_A0": -0.0448,
+        "U_N": 0.001,
+        "dFY_dbeta_N_rad": 5327.78,
+        "dMZ_dbeta_Nm_rad": 12716.0
+      }
     ],
     "hydrodynamic_derivatives_Fn0280": {
-      "X_udot": {"dim_kg": -33.31, "prime_A0": -0.00823, "prime_Lpp2": -0.000357},
-      "Y_v": {"dim_N_s_m": -413.15, "prime_A0": -0.2784, "prime_Lpp2": -0.01207},
-      "Y_vdot": {"dim_kg": -493.1, "prime_A0": -0.1218, "prime_Lpp2": -0.00528},
-      "Y_r": {"dim_N_s_rad": -374.2, "prime_A0": -0.0441, "prime_Lpp2": -0.00191},
-      "Y_rdot": {"dim_kg_m": -368.19, "prime_A0": -0.01590, "prime_Lpp2": -0.000689},
-      "N_v": {"dim_N_s": -939.78, "prime_A0": -0.1107, "prime_Lpp2": -0.00480},
-      "N_vdot": {"dim_kg_m": -364.80, "prime_A0": -0.01575, "prime_Lpp2": -0.000683},
-      "N_r": {"dim_Nm_s_rad": -4712.9, "prime_A0": -0.09707, "prime_Lpp2": -0.00421},
-      "N_rdot": {"dim_kg_m2": -1440.2, "prime_A0": -0.01087, "prime_Lpp2": -0.000471}
+      "X_udot": {
+        "dim_kg": -33.31,
+        "prime_A0": -0.00823,
+        "prime_Lpp2": -0.000357
+      },
+      "Y_v": {
+        "dim_N_s_m": -413.15,
+        "prime_A0": -0.2784,
+        "prime_Lpp2": -0.01207
+      },
+      "Y_vdot": {
+        "dim_kg": -493.1,
+        "prime_A0": -0.1218,
+        "prime_Lpp2": -0.00528
+      },
+      "Y_r": {
+        "dim_N_s_rad": -374.2,
+        "prime_A0": -0.0441,
+        "prime_Lpp2": -0.00191
+      },
+      "Y_rdot": {
+        "dim_kg_m": -368.19,
+        "prime_A0": -0.0159,
+        "prime_Lpp2": -0.000689
+      },
+      "N_v": {
+        "dim_N_s": -939.78,
+        "prime_A0": -0.1107,
+        "prime_Lpp2": -0.0048
+      },
+      "N_vdot": {
+        "dim_kg_m": -364.8,
+        "prime_A0": -0.01575,
+        "prime_Lpp2": -0.000683
+      },
+      "N_r": {
+        "dim_Nm_s_rad": -4712.9,
+        "prime_A0": -0.09707,
+        "prime_Lpp2": -0.00421
+      },
+      "N_rdot": {
+        "dim_kg_m2": -1440.2,
+        "prime_A0": -0.01087,
+        "prime_Lpp2": -0.000471
+      }
     },
     "peak_dynamic_pmm_A0": {
-      "pure_yaw_Fn0138": {"X_prime": -0.0258, "Y_prime": 0.0161, "N_prime": -0.0170},
-      "pure_yaw_Fn0280": {"X_prime": -0.0209, "Y_prime": 0.0079, "N_prime": -0.0138},
-      "pure_yaw_Fn0410": {"X_prime": -0.0273, "Y_prime": -0.0023, "N_prime": -0.0110},
-      "pure_sway_Fn0280": {"X_prime": -0.0172, "Y_prime": 0.0680, "N_prime": 0.0289},
-      "yaw_and_drift_Fn0280": {"X_prime": -0.0283, "Y_prime": 0.1190, "N_prime": 0.0188}
+      "pure_yaw_Fn0138": {
+        "X_prime": -0.0258,
+        "Y_prime": 0.0161,
+        "N_prime": -0.017
+      },
+      "pure_yaw_Fn0280": {
+        "X_prime": -0.0209,
+        "Y_prime": 0.0079,
+        "N_prime": -0.0138
+      },
+      "pure_yaw_Fn0410": {
+        "X_prime": -0.0273,
+        "Y_prime": -0.0023,
+        "N_prime": -0.011
+      },
+      "pure_sway_Fn0280": {
+        "X_prime": -0.0172,
+        "Y_prime": 0.068,
+        "N_prime": 0.0289
+      },
+      "yaw_and_drift_Fn0280": {
+        "X_prime": -0.0283,
+        "Y_prime": 0.119,
+        "N_prime": 0.0188
+      }
     }
   },
   "dtmb5415_force_marin7967_static_drift_appended_ship_scale": {
     "scale": 35.48,
     "appendages": "fully appended + self-propelled (bilge keels, twin shafts/struts/rudders/propellers)",
     "ship_Lpp_m": 142.0,
-    "ship_Bwl_m": 19.080,
-    "ship_T_m": 6.110,
+    "ship_Bwl_m": 19.08,
+    "ship_T_m": 6.11,
     "ship_Vol_m3": 8397.72,
     "ship_S_bare_m2": 3051.71,
     "ship_KMt_m": 9.463,
     "rho_seawater_kg_m3": 1025.0,
     "note": "Ship-scale forces X, Y [kN] and moments N, K [kN*m] at fixed RPM; positive beta -> Y > 0, N > 0, K < 0.",
     "series_18kn_Fn0248": [
-      {"beta_deg": -16.0, "X_kN": -364.5, "Y_kN": -4974.4, "N_kNm": -142095.8, "K_kNm": 28931.7},
-      {"beta_deg": -12.0, "X_kN": -320.2, "Y_kN": -3152.9, "N_kNm": -103966.2, "K_kNm": 17629.5},
-      {"beta_deg": -8.0, "X_kN": -245.5, "Y_kN": -1636.6, "N_kNm": -61986.8, "K_kNm": 8866.7},
-      {"beta_deg": -4.0, "X_kN": -213.3, "Y_kN": -607.0, "N_kNm": -27716.0, "K_kNm": 2916.7},
-      {"beta_deg": 0.0, "X_kN": -206.7, "Y_kN": 29.1, "N_kNm": -297.5, "K_kNm": -721.3},
-      {"beta_deg": 4.0, "X_kN": -200.6, "Y_kN": 660.1, "N_kNm": 27031.2, "K_kNm": -4413.1},
-      {"beta_deg": 8.0, "X_kN": -241.0, "Y_kN": 1650.2, "N_kNm": 60110.2, "K_kNm": -10265.7},
-      {"beta_deg": 12.0, "X_kN": -315.9, "Y_kN": 3090.4, "N_kNm": 100028.7, "K_kNm": -18683.4},
-      {"beta_deg": 16.0, "X_kN": -415.7, "Y_kN": 4932.7, "N_kNm": 140595.5, "K_kNm": -29416.8}
+      {
+        "beta_deg": -16.0,
+        "X_kN": -364.5,
+        "Y_kN": -4974.4,
+        "N_kNm": -142095.8,
+        "K_kNm": 28931.7
+      },
+      {
+        "beta_deg": -12.0,
+        "X_kN": -320.2,
+        "Y_kN": -3152.9,
+        "N_kNm": -103966.2,
+        "K_kNm": 17629.5
+      },
+      {
+        "beta_deg": -8.0,
+        "X_kN": -245.5,
+        "Y_kN": -1636.6,
+        "N_kNm": -61986.8,
+        "K_kNm": 8866.7
+      },
+      {
+        "beta_deg": -4.0,
+        "X_kN": -213.3,
+        "Y_kN": -607.0,
+        "N_kNm": -27716.0,
+        "K_kNm": 2916.7
+      },
+      {
+        "beta_deg": 0.0,
+        "X_kN": -206.7,
+        "Y_kN": 29.1,
+        "N_kNm": -297.5,
+        "K_kNm": -721.3
+      },
+      {
+        "beta_deg": 4.0,
+        "X_kN": -200.6,
+        "Y_kN": 660.1,
+        "N_kNm": 27031.2,
+        "K_kNm": -4413.1
+      },
+      {
+        "beta_deg": 8.0,
+        "X_kN": -241.0,
+        "Y_kN": 1650.2,
+        "N_kNm": 60110.2,
+        "K_kNm": -10265.7
+      },
+      {
+        "beta_deg": 12.0,
+        "X_kN": -315.9,
+        "Y_kN": 3090.4,
+        "N_kNm": 100028.7,
+        "K_kNm": -18683.4
+      },
+      {
+        "beta_deg": 16.0,
+        "X_kN": -415.7,
+        "Y_kN": 4932.7,
+        "N_kNm": 140595.5,
+        "K_kNm": -29416.8
+      }
     ],
     "series_30kn_Fn0413": [
-      {"beta_deg": -4.0, "X_kN": -577.7, "Y_kN": -2999.5, "N_kNm": -119203.9, "K_kNm": 16566.1},
-      {"beta_deg": -2.0, "X_kN": -640.6, "Y_kN": -1290.8, "N_kNm": -59879.7, "K_kNm": 7612.2},
-      {"beta_deg": 0.0, "X_kN": -594.9, "Y_kN": 224.8, "N_kNm": 237.9, "K_kNm": -1811.4},
-      {"beta_deg": 2.0, "X_kN": -596.8, "Y_kN": 1711.9, "N_kNm": 62044.6, "K_kNm": -10811.2},
-      {"beta_deg": 4.0, "X_kN": -600.3, "Y_kN": 3483.7, "N_kNm": 114798.3, "K_kNm": -20692.8},
-      {"beta_deg": 5.0, "X_kN": -555.0, "Y_kN": 4494.9, "N_kNm": 139283.5, "K_kNm": -25835.8}
+      {
+        "beta_deg": -4.0,
+        "X_kN": -577.7,
+        "Y_kN": -2999.5,
+        "N_kNm": -119203.9,
+        "K_kNm": 16566.1
+      },
+      {
+        "beta_deg": -2.0,
+        "X_kN": -640.6,
+        "Y_kN": -1290.8,
+        "N_kNm": -59879.7,
+        "K_kNm": 7612.2
+      },
+      {
+        "beta_deg": 0.0,
+        "X_kN": -594.9,
+        "Y_kN": 224.8,
+        "N_kNm": 237.9,
+        "K_kNm": -1811.4
+      },
+      {
+        "beta_deg": 2.0,
+        "X_kN": -596.8,
+        "Y_kN": 1711.9,
+        "N_kNm": 62044.6,
+        "K_kNm": -10811.2
+      },
+      {
+        "beta_deg": 4.0,
+        "X_kN": -600.3,
+        "Y_kN": 3483.7,
+        "N_kNm": 114798.3,
+        "K_kNm": -20692.8
+      },
+      {
+        "beta_deg": 5.0,
+        "X_kN": -555.0,
+        "Y_kN": 4494.9,
+        "N_kNm": 139283.5,
+        "K_kNm": -25835.8
+      }
+    ]
+  },
+  "dtmb5512_iihr_advancing_full_archive": {
+    "note": "Parsed directly from all 14 raw 86/130 Hz Tecplot .dat files in IIHR 5512_roll_decay.rar (Lpp = 3.048 m, 1:46.6 scale, BH = bare hull without bilge keels/appendages, BK = bare hull + bilge keels). Important erratum vs Bekhit & Popescu (2021) Table 5: raw SeriesC_BK_Fr138.dat (10 deg) reproduces every peak amplitude in Table 5 to 0.001 deg, but raw timestamps give wet period T_phi = 1.598 s (0.80 s/half-cycle) rather than Table 5's 1.680 s (~5% time-axis stretch in Table 5). Also note: IIHR did not publish primary CG/trim in the RAR; do NOT mix in the separate IIHR pitch/heave ballast.",
+    "n_dat_files": 14,
+    "n_raw_runs": 139,
+    "n_conditions": 126,
+    "n_repeated_bh_conditions": 12,
+    "max_repeat_sd_T_phi_s": 0.0164,
+    "max_repeat_sd_hc_log_dec": 0.00495,
+    "dat_file_checksums": [
+      {
+        "file": "SeriesA_BH_Fr069.dat",
+        "bytes": 3825143,
+        "sha256": "4cbc3f8e2688a34ee39b058fa0697a8bc37258691385632a4a3095e900f5f4ea"
+      },
+      {
+        "file": "SeriesA_BK_Fr069.dat",
+        "bytes": 3830960,
+        "sha256": "8c348453ab07825f165faabb5bcfa8a0916119ae083fad48615193c9b32dd42a"
+      },
+      {
+        "file": "SeriesB_BH_Fr096.dat",
+        "bytes": 6347406,
+        "sha256": "95f2cd715f82cf4685336feccaa6d557d90ad688fa32888b2ac7d1f19b67a45f"
+      },
+      {
+        "file": "SeriesB_BK_Fr096.dat",
+        "bytes": 3832622,
+        "sha256": "f06f8a7f2e8e1f7ee6ec8d944c1ffe727847d0c879f221f624ee52a1352b2a2a"
+      },
+      {
+        "file": "SeriesC_BH_Fr138.dat",
+        "bytes": 6347129,
+        "sha256": "49f8ba31426902464561c79a220c30788eb0e984f85ffe45b9252f5858fbdafe"
+      },
+      {
+        "file": "SeriesC_BK_Fr138.dat",
+        "bytes": 3832068,
+        "sha256": "ed7fcc5c36b372b253dbf45e088aa2c10ac6baab98522aca808e89c703d57b54"
+      },
+      {
+        "file": "SeriesD_BK_Fr190.dat",
+        "bytes": 3828744,
+        "sha256": "197079f7ed6fb15c21cb76e0daef99176b366ae71afbe2968398477db0670e92"
+      },
+      {
+        "file": "SeriesE_BK_Fr280.dat",
+        "bytes": 3827359,
+        "sha256": "57de04e2aa90da1be14187dd03b151c4b8607349a35ab38fad66f2f4d317310e"
+      },
+      {
+        "file": "SeriesF_BH_Fr340.dat",
+        "bytes": 3813509,
+        "sha256": "167a0a6e0f1526c8f42c14ecdff40fedc9928c6940ad4444a86312d1338fcf90"
+      },
+      {
+        "file": "SeriesF_BK_Fr340.dat",
+        "bytes": 3819880,
+        "sha256": "25f8ac67ed0a5c1b327180d5f1c6d244108d97e576b189721703c772542eccbf"
+      },
+      {
+        "file": "SeriesG_BH_Fr190.dat",
+        "bytes": 3821819,
+        "sha256": "4c1952d4e816ccb39edb067eec36c5dcd43fe5368dcde0e7442c691b9b8b5c61"
+      },
+      {
+        "file": "SeriesG_BK_Fr410.dat",
+        "bytes": 3816002,
+        "sha256": "2334cb1d7a5122d738d7dc184f4bb0d66bca167d1e08294f4cd7483334e2d8af"
+      },
+      {
+        "file": "SeriesH_BH_Fr280.dat",
+        "bytes": 4540764,
+        "sha256": "7826bef2ef05bc108a8cea1b49b4f3ea97f906705c11e394227aa1f3438b1afc"
+      },
+      {
+        "file": "SeriesI_BH_Fr410.dat",
+        "bytes": 3812124,
+        "sha256": "2941447c60a89c4f2ca328b25a2fc59afba4d24e4a6112e78558df09e27607bb"
+      }
+    ],
+    "bk_minus_bh_10deg_by_Fr": [
+      {
+        "Fr": 0.069,
+        "nom_phi0_deg": 10.0,
+        "BH_T_phi_s": 1.5747,
+        "BK_T_phi_s": 1.6095,
+        "BH_hc_log_dec": 0.0622,
+        "BK_hc_log_dec": 0.1051,
+        "delta_BK_minus_BH_log_dec": 0.0429,
+        "BK_over_BH_ratio": 1.69
+      },
+      {
+        "Fr": 0.096,
+        "nom_phi0_deg": 10.0,
+        "BH_T_phi_s": 1.5747,
+        "BK_T_phi_s": 1.621,
+        "BH_hc_log_dec": 0.0774,
+        "BK_hc_log_dec": 0.1114,
+        "delta_BK_minus_BH_log_dec": 0.034,
+        "BK_over_BH_ratio": 1.439
+      },
+      {
+        "Fr": 0.138,
+        "nom_phi0_deg": 10.0,
+        "BH_T_phi_s": 1.5921,
+        "BK_T_phi_s": 1.5979,
+        "BH_hc_log_dec": 0.1241,
+        "BK_hc_log_dec": 0.155,
+        "delta_BK_minus_BH_log_dec": 0.0309,
+        "BK_over_BH_ratio": 1.249
+      },
+      {
+        "Fr": 0.19,
+        "nom_phi0_deg": 10.0,
+        "BH_T_phi_s": 1.5747,
+        "BK_T_phi_s": 1.5979,
+        "BH_hc_log_dec": 0.1586,
+        "BK_hc_log_dec": 0.1895,
+        "delta_BK_minus_BH_log_dec": 0.0309,
+        "BK_over_BH_ratio": 1.195
+      },
+      {
+        "Fr": 0.28,
+        "nom_phi0_deg": 10.0,
+        "BH_T_phi_s": 1.5516,
+        "BK_T_phi_s": 1.5747,
+        "BH_hc_log_dec": 0.1797,
+        "BK_hc_log_dec": 0.2203,
+        "delta_BK_minus_BH_log_dec": 0.0406,
+        "BK_over_BH_ratio": 1.226
+      },
+      {
+        "Fr": 0.34,
+        "nom_phi0_deg": 10.0,
+        "BH_T_phi_s": 1.5053,
+        "BK_T_phi_s": 1.5516,
+        "BH_hc_log_dec": 0.1881,
+        "BK_hc_log_dec": 0.2436,
+        "delta_BK_minus_BH_log_dec": 0.0555,
+        "BK_over_BH_ratio": 1.295
+      },
+      {
+        "Fr": 0.41,
+        "nom_phi0_deg": 10.0,
+        "BH_T_phi_s": 1.4923,
+        "BK_T_phi_s": 1.5231,
+        "BH_hc_log_dec": 0.2485,
+        "BK_hc_log_dec": 0.2992,
+        "delta_BK_minus_BH_log_dec": 0.0507,
+        "BK_over_BH_ratio": 1.204
+      }
+    ],
+    "condition_summary": [
+      {
+        "phase": "BH",
+        "Fr": 0.069,
+        "Uc_m_s": 0.3768,
+        "nom_phi0_deg": 2.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5516,
+        "hc_log_dec_mean": 0.0658
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.069,
+        "Uc_m_s": 0.376,
+        "nom_phi0_deg": 3.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5632,
+        "hc_log_dec_mean": 0.0623
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.069,
+        "Uc_m_s": 0.3738,
+        "nom_phi0_deg": 4.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.0633
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.069,
+        "Uc_m_s": 0.3764,
+        "nom_phi0_deg": 5.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.0595
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.069,
+        "Uc_m_s": 0.3746,
+        "nom_phi0_deg": 7.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.058
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.069,
+        "Uc_m_s": 0.3754,
+        "nom_phi0_deg": 10.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.0622,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -9.912
+          ],
+          [
+            0.8337,
+            8.942
+          ],
+          [
+            1.6326,
+            -8.408
+          ],
+          [
+            2.4316,
+            7.93
+          ],
+          [
+            3.2189,
+            -7.547
+          ],
+          [
+            4.0063,
+            7.145
+          ],
+          [
+            4.7937,
+            -6.827
+          ],
+          [
+            5.5811,
+            6.404
+          ],
+          [
+            6.3684,
+            -6.031
+          ],
+          [
+            7.1674,
+            5.717
+          ],
+          [
+            7.9432,
+            -5.503
+          ],
+          [
+            8.7421,
+            5.301
+          ],
+          [
+            9.5179,
+            -5.069
+          ]
+        ]
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.069,
+        "Uc_m_s": 0.3771,
+        "nom_phi0_deg": 12.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.0664
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.069,
+        "Uc_m_s": 0.3756,
+        "nom_phi0_deg": 15.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.0721,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -14.925
+          ],
+          [
+            0.8453,
+            13.505
+          ],
+          [
+            1.6442,
+            -12.456
+          ],
+          [
+            2.4432,
+            11.562
+          ],
+          [
+            3.2305,
+            -10.912
+          ],
+          [
+            4.0179,
+            10.264
+          ],
+          [
+            4.8053,
+            -9.683
+          ],
+          [
+            5.5926,
+            9.097
+          ],
+          [
+            6.38,
+            -8.557
+          ],
+          [
+            7.1789,
+            8.05
+          ],
+          [
+            7.9663,
+            -7.729
+          ],
+          [
+            8.7537,
+            7.385
+          ],
+          [
+            9.5411,
+            -7.052
+          ]
+        ]
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.069,
+        "Uc_m_s": 0.3761,
+        "nom_phi0_deg": 20.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5979,
+        "hc_log_dec_mean": 0.0958
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.096,
+        "Uc_m_s": 0.5297,
+        "nom_phi0_deg": 2.5,
+        "n_repeats": 2,
+        "T_phi_mean_s": 1.5516,
+        "hc_log_dec_mean": 0.0885,
+        "T_phi_sd_s": 0.0,
+        "hc_log_dec_sd": 7e-05
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.096,
+        "Uc_m_s": 0.5247,
+        "nom_phi0_deg": 3.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.08
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.096,
+        "Uc_m_s": 0.5261,
+        "nom_phi0_deg": 4.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.075
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.096,
+        "Uc_m_s": 0.5256,
+        "nom_phi0_deg": 5.0,
+        "n_repeats": 2,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.0786,
+        "T_phi_sd_s": 0.0,
+        "hc_log_dec_sd": 7e-05
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.096,
+        "Uc_m_s": 0.5257,
+        "nom_phi0_deg": 7.5,
+        "n_repeats": 2,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.0767,
+        "T_phi_sd_s": 0.0,
+        "hc_log_dec_sd": 7e-05
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.096,
+        "Uc_m_s": 0.5267,
+        "nom_phi0_deg": 10.0,
+        "n_repeats": 2,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.0774,
+        "T_phi_sd_s": 0.0,
+        "hc_log_dec_sd": 0.00099,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -9.995
+          ],
+          [
+            0.9379,
+            8.859
+          ],
+          [
+            1.7253,
+            -8.097
+          ],
+          [
+            2.5242,
+            7.443
+          ],
+          [
+            3.3116,
+            -6.988
+          ],
+          [
+            4.1105,
+            6.534
+          ],
+          [
+            4.8979,
+            -6.258
+          ],
+          [
+            5.6853,
+            5.931
+          ],
+          [
+            6.4611,
+            -5.66
+          ],
+          [
+            7.2484,
+            5.302
+          ],
+          [
+            8.0358,
+            -5.02
+          ],
+          [
+            8.8347,
+            4.702
+          ],
+          [
+            9.6221,
+            -4.472
+          ]
+        ]
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.096,
+        "Uc_m_s": 0.5275,
+        "nom_phi0_deg": 12.5,
+        "n_repeats": 2,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.0813,
+        "T_phi_sd_s": 0.0,
+        "hc_log_dec_sd": 0.00113
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.096,
+        "Uc_m_s": 0.5271,
+        "nom_phi0_deg": 15.0,
+        "n_repeats": 2,
+        "T_phi_mean_s": 1.5863,
+        "hc_log_dec_mean": 0.0848,
+        "T_phi_sd_s": 0.0164,
+        "hc_log_dec_sd": 0.00057,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -15.0
+          ],
+          [
+            0.88,
+            13.243
+          ],
+          [
+            1.6674,
+            -12.023
+          ],
+          [
+            2.4663,
+            10.863
+          ],
+          [
+            3.2653,
+            -10.158
+          ],
+          [
+            4.0642,
+            9.414
+          ],
+          [
+            4.8516,
+            -9.039
+          ],
+          [
+            5.6389,
+            8.49
+          ],
+          [
+            6.4263,
+            -8.09
+          ],
+          [
+            7.2137,
+            7.55
+          ],
+          [
+            8.0126,
+            -7.192
+          ],
+          [
+            8.8116,
+            6.714
+          ],
+          [
+            9.6105,
+            -6.462
+          ]
+        ]
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.096,
+        "Uc_m_s": 0.5229,
+        "nom_phi0_deg": 20.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5979,
+        "hc_log_dec_mean": 0.1031
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.138,
+        "Uc_m_s": 0.755,
+        "nom_phi0_deg": 2.5,
+        "n_repeats": 2,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.1144,
+        "T_phi_sd_s": 0.0,
+        "hc_log_dec_sd": 0.00495
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.138,
+        "Uc_m_s": 0.7554,
+        "nom_phi0_deg": 3.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.1221
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.138,
+        "Uc_m_s": 0.7522,
+        "nom_phi0_deg": 4.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.1263
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.138,
+        "Uc_m_s": 0.754,
+        "nom_phi0_deg": 5.0,
+        "n_repeats": 2,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.1216,
+        "T_phi_sd_s": 0.0,
+        "hc_log_dec_sd": 0.00354
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.138,
+        "Uc_m_s": 0.7551,
+        "nom_phi0_deg": 7.5,
+        "n_repeats": 2,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.1235,
+        "T_phi_sd_s": 0.0,
+        "hc_log_dec_sd": 0.00219
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.138,
+        "Uc_m_s": 0.7555,
+        "nom_phi0_deg": 10.0,
+        "n_repeats": 2,
+        "T_phi_mean_s": 1.5921,
+        "hc_log_dec_mean": 0.1241,
+        "T_phi_sd_s": 0.0082,
+        "hc_log_dec_sd": 0.00071,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -9.969
+          ],
+          [
+            0.9611,
+            8.63
+          ],
+          [
+            1.7484,
+            -7.638
+          ],
+          [
+            2.5474,
+            6.653
+          ],
+          [
+            3.3347,
+            -5.876
+          ],
+          [
+            4.1337,
+            5.185
+          ],
+          [
+            4.9326,
+            -4.72
+          ],
+          [
+            5.72,
+            4.322
+          ],
+          [
+            6.5074,
+            -3.926
+          ],
+          [
+            7.3063,
+            3.507
+          ],
+          [
+            8.0937,
+            -3.203
+          ],
+          [
+            8.8926,
+            2.802
+          ],
+          [
+            9.6916,
+            -2.483
+          ]
+        ]
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.138,
+        "Uc_m_s": 0.7538,
+        "nom_phi0_deg": 12.5,
+        "n_repeats": 2,
+        "T_phi_mean_s": 1.5979,
+        "hc_log_dec_mean": 0.1267,
+        "T_phi_sd_s": 0.0,
+        "hc_log_dec_sd": 0.00283
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.138,
+        "Uc_m_s": 0.7569,
+        "nom_phi0_deg": 15.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5979,
+        "hc_log_dec_mean": 0.1295,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -14.961
+          ],
+          [
+            0.8337,
+            13.041
+          ],
+          [
+            1.6326,
+            -11.376
+          ],
+          [
+            2.42,
+            9.849
+          ],
+          [
+            3.2074,
+            -8.632
+          ],
+          [
+            4.0063,
+            7.632
+          ],
+          [
+            4.7937,
+            -6.878
+          ],
+          [
+            5.5926,
+            6.228
+          ],
+          [
+            6.3916,
+            -5.754
+          ],
+          [
+            7.1789,
+            5.225
+          ],
+          [
+            7.9779,
+            -4.635
+          ],
+          [
+            8.7768,
+            4.088
+          ],
+          [
+            9.5642,
+            -3.622
+          ]
+        ]
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.138,
+        "Uc_m_s": 0.7474,
+        "nom_phi0_deg": 20.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5979,
+        "hc_log_dec_mean": 0.1461
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.19,
+        "Uc_m_s": 1.0413,
+        "nom_phi0_deg": 2.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.54,
+        "hc_log_dec_mean": 0.1596
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.19,
+        "Uc_m_s": 1.045,
+        "nom_phi0_deg": 3.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5516,
+        "hc_log_dec_mean": 0.1649
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.19,
+        "Uc_m_s": 1.0407,
+        "nom_phi0_deg": 4.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5516,
+        "hc_log_dec_mean": 0.1639
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.19,
+        "Uc_m_s": 1.0409,
+        "nom_phi0_deg": 5.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5516,
+        "hc_log_dec_mean": 0.1603
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.19,
+        "Uc_m_s": 1.0398,
+        "nom_phi0_deg": 7.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5516,
+        "hc_log_dec_mean": 0.1599
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.19,
+        "Uc_m_s": 1.0404,
+        "nom_phi0_deg": 10.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.1586,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -9.978
+          ],
+          [
+            0.8453,
+            8.366
+          ],
+          [
+            1.6211,
+            -7.254
+          ],
+          [
+            2.4084,
+            6.104
+          ],
+          [
+            3.1842,
+            -5.235
+          ],
+          [
+            3.9716,
+            4.437
+          ],
+          [
+            4.7589,
+            -3.853
+          ],
+          [
+            5.5463,
+            3.235
+          ],
+          [
+            6.3337,
+            -2.802
+          ],
+          [
+            7.1095,
+            2.321
+          ],
+          [
+            7.9084,
+            -1.985
+          ],
+          [
+            8.6958,
+            1.648
+          ],
+          [
+            9.46,
+            -1.435
+          ]
+        ]
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.19,
+        "Uc_m_s": 1.0409,
+        "nom_phi0_deg": 12.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.1586
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.19,
+        "Uc_m_s": 1.0398,
+        "nom_phi0_deg": 15.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.1586,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -14.993
+          ],
+          [
+            0.8453,
+            12.711
+          ],
+          [
+            1.6211,
+            -10.88
+          ],
+          [
+            2.3968,
+            9.242
+          ],
+          [
+            3.1842,
+            -7.899
+          ],
+          [
+            3.96,
+            6.71
+          ],
+          [
+            4.7474,
+            -5.789
+          ],
+          [
+            5.5347,
+            4.858
+          ],
+          [
+            6.3221,
+            -4.123
+          ],
+          [
+            7.1095,
+            3.427
+          ],
+          [
+            7.8853,
+            -2.921
+          ],
+          [
+            8.6726,
+            2.485
+          ],
+          [
+            9.4716,
+            -2.109
+          ]
+        ]
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.19,
+        "Uc_m_s": 1.0401,
+        "nom_phi0_deg": 20.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.1777
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.28,
+        "Uc_m_s": 1.5304,
+        "nom_phi0_deg": 2.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5516,
+        "hc_log_dec_mean": 0.1548
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.28,
+        "Uc_m_s": 1.5269,
+        "nom_phi0_deg": 3.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5516,
+        "hc_log_dec_mean": 0.1505
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.28,
+        "Uc_m_s": 1.5238,
+        "nom_phi0_deg": 4.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5516,
+        "hc_log_dec_mean": 0.179
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.28,
+        "Uc_m_s": 1.5251,
+        "nom_phi0_deg": 5.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5516,
+        "hc_log_dec_mean": 0.1799
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.28,
+        "Uc_m_s": 1.5291,
+        "nom_phi0_deg": 7.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5516,
+        "hc_log_dec_mean": 0.1813
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.28,
+        "Uc_m_s": 1.5263,
+        "nom_phi0_deg": 10.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5516,
+        "hc_log_dec_mean": 0.1797,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -9.871
+          ],
+          [
+            0.8221,
+            7.902
+          ],
+          [
+            1.5979,
+            -6.648
+          ],
+          [
+            2.3737,
+            5.628
+          ],
+          [
+            3.1495,
+            -4.759
+          ],
+          [
+            3.9137,
+            3.988
+          ],
+          [
+            4.7011,
+            -3.359
+          ],
+          [
+            5.4653,
+            2.802
+          ],
+          [
+            6.2526,
+            -2.355
+          ],
+          [
+            7.0284,
+            1.97
+          ],
+          [
+            7.8042,
+            -1.63
+          ],
+          [
+            8.5568,
+            1.357
+          ],
+          [
+            9.3558,
+            -1.149
+          ]
+        ]
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.28,
+        "Uc_m_s": 1.525,
+        "nom_phi0_deg": 12.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5516,
+        "hc_log_dec_mean": 0.181
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.28,
+        "Uc_m_s": 1.5251,
+        "nom_phi0_deg": 15.0,
+        "n_repeats": 3,
+        "T_phi_mean_s": 1.5516,
+        "hc_log_dec_mean": 0.181,
+        "T_phi_sd_s": 0.0,
+        "hc_log_dec_sd": 0.00065,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -14.861
+          ],
+          [
+            0.8337,
+            12.094
+          ],
+          [
+            1.6095,
+            -10.189
+          ],
+          [
+            2.3737,
+            8.498
+          ],
+          [
+            3.1495,
+            -7.132
+          ],
+          [
+            3.9253,
+            5.915
+          ],
+          [
+            4.6895,
+            -4.997
+          ],
+          [
+            5.4768,
+            4.135
+          ],
+          [
+            6.2411,
+            -3.504
+          ],
+          [
+            7.0168,
+            2.925
+          ],
+          [
+            7.7926,
+            -2.451
+          ],
+          [
+            8.5684,
+            2.046
+          ],
+          [
+            9.3442,
+            -1.75
+          ]
+        ]
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.28,
+        "Uc_m_s": 1.5321,
+        "nom_phi0_deg": 20.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5516,
+        "hc_log_dec_mean": 0.1992
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.34,
+        "Uc_m_s": 1.8561,
+        "nom_phi0_deg": 2.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.4821,
+        "hc_log_dec_mean": 0.1838
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.34,
+        "Uc_m_s": 1.8582,
+        "nom_phi0_deg": 3.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5053,
+        "hc_log_dec_mean": 0.1882
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.34,
+        "Uc_m_s": 1.8564,
+        "nom_phi0_deg": 4.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.4821,
+        "hc_log_dec_mean": 0.1994
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.34,
+        "Uc_m_s": 1.856,
+        "nom_phi0_deg": 5.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5053,
+        "hc_log_dec_mean": 0.1902
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.34,
+        "Uc_m_s": 1.8532,
+        "nom_phi0_deg": 7.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5053,
+        "hc_log_dec_mean": 0.1882
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.34,
+        "Uc_m_s": 1.8537,
+        "nom_phi0_deg": 10.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5053,
+        "hc_log_dec_mean": 0.1881,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -9.967
+          ],
+          [
+            0.8453,
+            7.932
+          ],
+          [
+            1.5979,
+            -6.548
+          ],
+          [
+            2.3621,
+            5.38
+          ],
+          [
+            3.1147,
+            -4.534
+          ],
+          [
+            3.8789,
+            3.765
+          ],
+          [
+            4.6316,
+            -3.225
+          ],
+          [
+            5.3842,
+            2.646
+          ],
+          [
+            6.1484,
+            -2.327
+          ],
+          [
+            6.9126,
+            1.848
+          ],
+          [
+            7.6653,
+            -1.603
+          ],
+          [
+            8.4063,
+            1.355
+          ],
+          [
+            9.1821,
+            -1.117
+          ]
+        ]
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.34,
+        "Uc_m_s": 1.8528,
+        "nom_phi0_deg": 12.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5053,
+        "hc_log_dec_mean": 0.1894
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.34,
+        "Uc_m_s": 1.8546,
+        "nom_phi0_deg": 15.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5053,
+        "hc_log_dec_mean": 0.1937,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -15.008
+          ],
+          [
+            0.8221,
+            12.121
+          ],
+          [
+            1.5863,
+            -10.02
+          ],
+          [
+            2.3505,
+            8.156
+          ],
+          [
+            3.1147,
+            -6.825
+          ],
+          [
+            3.8674,
+            5.569
+          ],
+          [
+            4.6316,
+            -4.695
+          ],
+          [
+            5.3958,
+            3.895
+          ],
+          [
+            6.1484,
+            -3.292
+          ],
+          [
+            6.9011,
+            2.673
+          ],
+          [
+            7.6653,
+            -2.324
+          ],
+          [
+            8.4179,
+            1.938
+          ],
+          [
+            9.1589,
+            -1.613
+          ]
+        ]
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.34,
+        "Uc_m_s": 1.8562,
+        "nom_phi0_deg": 20.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5284,
+        "hc_log_dec_mean": 0.21
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.41,
+        "Uc_m_s": 2.2424,
+        "nom_phi0_deg": 2.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.4615,
+        "hc_log_dec_mean": 0.2537
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.41,
+        "Uc_m_s": 2.2435,
+        "nom_phi0_deg": 3.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.4846,
+        "hc_log_dec_mean": 0.2414
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.41,
+        "Uc_m_s": 2.2358,
+        "nom_phi0_deg": 4.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.4769,
+        "hc_log_dec_mean": 0.2627
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.41,
+        "Uc_m_s": 2.2339,
+        "nom_phi0_deg": 5.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.4615,
+        "hc_log_dec_mean": 0.2483
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.41,
+        "Uc_m_s": 2.2419,
+        "nom_phi0_deg": 7.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.4692,
+        "hc_log_dec_mean": 0.2545
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.41,
+        "Uc_m_s": 2.2352,
+        "nom_phi0_deg": 10.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.4923,
+        "hc_log_dec_mean": 0.2485,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -9.953
+          ],
+          [
+            0.8385,
+            7.701
+          ],
+          [
+            1.6,
+            -5.888
+          ],
+          [
+            2.3385,
+            4.627
+          ],
+          [
+            3.0846,
+            -3.59
+          ],
+          [
+            3.8308,
+            2.832
+          ],
+          [
+            4.5769,
+            -2.241
+          ],
+          [
+            5.3231,
+            1.688
+          ],
+          [
+            6.0462,
+            -1.34
+          ],
+          [
+            6.8,
+            1.015
+          ],
+          [
+            7.5,
+            -0.801
+          ],
+          [
+            8.2308,
+            0.62
+          ],
+          [
+            8.9846,
+            -0.481
+          ]
+        ]
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.41,
+        "Uc_m_s": 2.2336,
+        "nom_phi0_deg": 12.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.4923,
+        "hc_log_dec_mean": 0.2432
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.41,
+        "Uc_m_s": 2.2424,
+        "nom_phi0_deg": 15.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.4923,
+        "hc_log_dec_mean": 0.2463,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -14.997
+          ],
+          [
+            0.8385,
+            11.709
+          ],
+          [
+            1.5923,
+            -9.186
+          ],
+          [
+            2.3462,
+            6.989
+          ],
+          [
+            3.0923,
+            -5.635
+          ],
+          [
+            3.8385,
+            4.357
+          ],
+          [
+            4.5769,
+            -3.421
+          ],
+          [
+            5.3231,
+            2.637
+          ],
+          [
+            6.0846,
+            -2.037
+          ],
+          [
+            6.8308,
+            1.613
+          ],
+          [
+            7.5538,
+            -1.286
+          ],
+          [
+            8.2615,
+            0.978
+          ],
+          [
+            9.0308,
+            -0.802
+          ]
+        ]
+      },
+      {
+        "phase": "BH",
+        "Fr": 0.41,
+        "Uc_m_s": 2.244,
+        "nom_phi0_deg": 20.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5,
+        "hc_log_dec_mean": 0.2572
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.069,
+        "Uc_m_s": 0.3732,
+        "nom_phi0_deg": 2.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5979,
+        "hc_log_dec_mean": 0.0782
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.069,
+        "Uc_m_s": 0.3739,
+        "nom_phi0_deg": 3.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5979,
+        "hc_log_dec_mean": 0.0658
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.069,
+        "Uc_m_s": 0.3772,
+        "nom_phi0_deg": 4.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5979,
+        "hc_log_dec_mean": 0.0746
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.069,
+        "Uc_m_s": 0.3724,
+        "nom_phi0_deg": 5.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5979,
+        "hc_log_dec_mean": 0.0832
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.069,
+        "Uc_m_s": 0.3784,
+        "nom_phi0_deg": 7.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.6211,
+        "hc_log_dec_mean": 0.0978
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.069,
+        "Uc_m_s": 0.3712,
+        "nom_phi0_deg": 10.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.6095,
+        "hc_log_dec_mean": 0.1051,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -10.026
+          ],
+          [
+            0.8337,
+            8.733
+          ],
+          [
+            1.6442,
+            -7.932
+          ],
+          [
+            2.4547,
+            7.12
+          ],
+          [
+            3.2653,
+            -6.532
+          ],
+          [
+            4.0758,
+            5.883
+          ],
+          [
+            4.8747,
+            -5.336
+          ],
+          [
+            5.6737,
+            4.73
+          ],
+          [
+            6.4842,
+            -4.362
+          ],
+          [
+            7.2947,
+            3.981
+          ],
+          [
+            8.0937,
+            -3.779
+          ],
+          [
+            8.8926,
+            3.475
+          ],
+          [
+            9.6916,
+            -3.227
+          ]
+        ]
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.069,
+        "Uc_m_s": 0.3731,
+        "nom_phi0_deg": 12.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.6211,
+        "hc_log_dec_mean": 0.1127
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.069,
+        "Uc_m_s": 0.3776,
+        "nom_phi0_deg": 15.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.621,
+        "hc_log_dec_mean": 0.1217,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -15.04
+          ],
+          [
+            0.8453,
+            12.784
+          ],
+          [
+            1.6558,
+            -11.419
+          ],
+          [
+            2.4663,
+            10.042
+          ],
+          [
+            3.2768,
+            -9.089
+          ],
+          [
+            4.0874,
+            8.032
+          ],
+          [
+            4.8863,
+            -7.248
+          ],
+          [
+            5.6968,
+            6.368
+          ],
+          [
+            6.5074,
+            -5.805
+          ],
+          [
+            7.3063,
+            5.256
+          ],
+          [
+            8.1168,
+            -4.936
+          ],
+          [
+            8.9158,
+            4.472
+          ],
+          [
+            9.7147,
+            -4.184
+          ]
+        ]
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.069,
+        "Uc_m_s": 0.3746,
+        "nom_phi0_deg": 20.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.6211,
+        "hc_log_dec_mean": 0.1383
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.096,
+        "Uc_m_s": 0.5257,
+        "nom_phi0_deg": 2.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.6211,
+        "hc_log_dec_mean": 0.0921
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.096,
+        "Uc_m_s": 0.5247,
+        "nom_phi0_deg": 3.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5979,
+        "hc_log_dec_mean": 0.0916
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.096,
+        "Uc_m_s": 0.5247,
+        "nom_phi0_deg": 4.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.6095,
+        "hc_log_dec_mean": 0.091
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.096,
+        "Uc_m_s": 0.5236,
+        "nom_phi0_deg": 5.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.6211,
+        "hc_log_dec_mean": 0.094
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.096,
+        "Uc_m_s": 0.5231,
+        "nom_phi0_deg": 7.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.6211,
+        "hc_log_dec_mean": 0.1038
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.096,
+        "Uc_m_s": 0.5258,
+        "nom_phi0_deg": 10.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.621,
+        "hc_log_dec_mean": 0.1114,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -10.022
+          ],
+          [
+            0.8337,
+            8.627
+          ],
+          [
+            1.6442,
+            -7.678
+          ],
+          [
+            2.4663,
+            6.75
+          ],
+          [
+            3.2768,
+            -6.149
+          ],
+          [
+            4.0874,
+            5.518
+          ],
+          [
+            4.8863,
+            -5.136
+          ],
+          [
+            5.6853,
+            4.595
+          ],
+          [
+            6.4958,
+            -4.271
+          ],
+          [
+            7.2947,
+            3.821
+          ],
+          [
+            8.1053,
+            -3.612
+          ],
+          [
+            8.9274,
+            3.255
+          ],
+          [
+            9.7263,
+            -3.13
+          ]
+        ]
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.096,
+        "Uc_m_s": 0.5259,
+        "nom_phi0_deg": 12.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.6211,
+        "hc_log_dec_mean": 0.1198
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.096,
+        "Uc_m_s": 0.5243,
+        "nom_phi0_deg": 15.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.6211,
+        "hc_log_dec_mean": 0.1265,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -15.053
+          ],
+          [
+            0.8337,
+            12.692
+          ],
+          [
+            1.6558,
+            -11.136
+          ],
+          [
+            2.4663,
+            9.559
+          ],
+          [
+            3.2884,
+            -8.662
+          ],
+          [
+            4.0989,
+            7.642
+          ],
+          [
+            4.8979,
+            -7.048
+          ],
+          [
+            5.7084,
+            6.214
+          ],
+          [
+            6.5074,
+            -5.706
+          ],
+          [
+            7.3179,
+            5.063
+          ],
+          [
+            8.1284,
+            -4.732
+          ],
+          [
+            8.9389,
+            4.284
+          ],
+          [
+            9.7379,
+            -4.096
+          ]
+        ]
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.096,
+        "Uc_m_s": 0.5243,
+        "nom_phi0_deg": 20.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.6211,
+        "hc_log_dec_mean": 0.1422
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.138,
+        "Uc_m_s": 0.7554,
+        "nom_phi0_deg": 2.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5979,
+        "hc_log_dec_mean": 0.137
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.138,
+        "Uc_m_s": 0.7508,
+        "nom_phi0_deg": 3.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.621,
+        "hc_log_dec_mean": 0.1328
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.138,
+        "Uc_m_s": 0.7511,
+        "nom_phi0_deg": 4.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.6095,
+        "hc_log_dec_mean": 0.1349
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.138,
+        "Uc_m_s": 0.7526,
+        "nom_phi0_deg": 5.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5979,
+        "hc_log_dec_mean": 0.1359
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.138,
+        "Uc_m_s": 0.7512,
+        "nom_phi0_deg": 7.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.6211,
+        "hc_log_dec_mean": 0.1484
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.138,
+        "Uc_m_s": 0.7541,
+        "nom_phi0_deg": 10.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5979,
+        "hc_log_dec_mean": 0.155,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -10.04
+          ],
+          [
+            0.88,
+            8.401
+          ],
+          [
+            1.6789,
+            -7.176
+          ],
+          [
+            2.4895,
+            6.044
+          ],
+          [
+            3.3,
+            -5.21
+          ],
+          [
+            4.0989,
+            4.455
+          ],
+          [
+            4.9095,
+            -3.962
+          ],
+          [
+            5.7084,
+            3.519
+          ],
+          [
+            6.5074,
+            -3.202
+          ],
+          [
+            7.3063,
+            2.751
+          ],
+          [
+            8.1168,
+            -2.482
+          ],
+          [
+            8.9389,
+            2.117
+          ],
+          [
+            9.7379,
+            -1.871
+          ]
+        ]
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.138,
+        "Uc_m_s": 0.7533,
+        "nom_phi0_deg": 12.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.6211,
+        "hc_log_dec_mean": 0.1595
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.138,
+        "Uc_m_s": 0.7521,
+        "nom_phi0_deg": 15.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.6211,
+        "hc_log_dec_mean": 0.166,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -15.061
+          ],
+          [
+            0.9379,
+            12.445
+          ],
+          [
+            1.7368,
+            -10.47
+          ],
+          [
+            2.5474,
+            8.682
+          ],
+          [
+            3.3579,
+            -7.418
+          ],
+          [
+            4.1568,
+            6.293
+          ],
+          [
+            4.9674,
+            -5.564
+          ],
+          [
+            5.7663,
+            4.853
+          ],
+          [
+            6.5653,
+            -4.373
+          ],
+          [
+            7.3758,
+            3.826
+          ],
+          [
+            8.1863,
+            -3.41
+          ],
+          [
+            8.9968,
+            2.956
+          ],
+          [
+            9.7958,
+            -2.626
+          ]
+        ]
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.138,
+        "Uc_m_s": 0.7536,
+        "nom_phi0_deg": 20.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.6211,
+        "hc_log_dec_mean": 0.1799
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.19,
+        "Uc_m_s": 1.0389,
+        "nom_phi0_deg": 2.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5979,
+        "hc_log_dec_mean": 0.1818
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.19,
+        "Uc_m_s": 1.0371,
+        "nom_phi0_deg": 3.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5979,
+        "hc_log_dec_mean": 0.1865
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.19,
+        "Uc_m_s": 1.0385,
+        "nom_phi0_deg": 4.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.1794
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.19,
+        "Uc_m_s": 1.0412,
+        "nom_phi0_deg": 5.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5979,
+        "hc_log_dec_mean": 0.1843
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.19,
+        "Uc_m_s": 1.0404,
+        "nom_phi0_deg": 7.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5979,
+        "hc_log_dec_mean": 0.185
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.19,
+        "Uc_m_s": 1.0396,
+        "nom_phi0_deg": 10.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5979,
+        "hc_log_dec_mean": 0.1895,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -10.024
+          ],
+          [
+            0.9495,
+            8.077
+          ],
+          [
+            1.7484,
+            -6.759
+          ],
+          [
+            2.5358,
+            5.47
+          ],
+          [
+            3.3347,
+            -4.626
+          ],
+          [
+            4.1221,
+            3.746
+          ],
+          [
+            4.9211,
+            -3.215
+          ],
+          [
+            5.72,
+            2.587
+          ],
+          [
+            6.5189,
+            -2.237
+          ],
+          [
+            7.3179,
+            1.789
+          ],
+          [
+            8.1168,
+            -1.581
+          ],
+          [
+            8.9158,
+            1.273
+          ],
+          [
+            9.7032,
+            -1.065
+          ]
+        ]
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.19,
+        "Uc_m_s": 1.0399,
+        "nom_phi0_deg": 12.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5979,
+        "hc_log_dec_mean": 0.1925
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.19,
+        "Uc_m_s": 1.0374,
+        "nom_phi0_deg": 15.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5979,
+        "hc_log_dec_mean": 0.1983,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -15.026
+          ],
+          [
+            0.9726,
+            11.901
+          ],
+          [
+            1.7716,
+            -9.754
+          ],
+          [
+            2.5705,
+            7.866
+          ],
+          [
+            3.3579,
+            -6.551
+          ],
+          [
+            4.1568,
+            5.317
+          ],
+          [
+            4.9558,
+            -4.573
+          ],
+          [
+            5.7663,
+            3.697
+          ],
+          [
+            6.5653,
+            -3.192
+          ],
+          [
+            7.3642,
+            2.595
+          ],
+          [
+            8.1632,
+            -2.215
+          ],
+          [
+            8.9621,
+            1.796
+          ],
+          [
+            9.7611,
+            -1.605
+          ]
+        ]
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.19,
+        "Uc_m_s": 1.0397,
+        "nom_phi0_deg": 20.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5979,
+        "hc_log_dec_mean": 0.2099
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.28,
+        "Uc_m_s": 1.5392,
+        "nom_phi0_deg": 2.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.2043
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.28,
+        "Uc_m_s": 1.535,
+        "nom_phi0_deg": 3.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.2053
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.28,
+        "Uc_m_s": 1.535,
+        "nom_phi0_deg": 4.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.2022
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.28,
+        "Uc_m_s": 1.5316,
+        "nom_phi0_deg": 5.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5632,
+        "hc_log_dec_mean": 0.2036
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.28,
+        "Uc_m_s": 1.5323,
+        "nom_phi0_deg": 7.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.2153
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.28,
+        "Uc_m_s": 1.5308,
+        "nom_phi0_deg": 10.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.2203,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -9.968
+          ],
+          [
+            0.8105,
+            7.779
+          ],
+          [
+            1.5979,
+            -6.154
+          ],
+          [
+            2.3853,
+            4.914
+          ],
+          [
+            3.1842,
+            -4.08
+          ],
+          [
+            3.9716,
+            3.25
+          ],
+          [
+            4.7589,
+            -2.658
+          ],
+          [
+            5.5463,
+            2.169
+          ],
+          [
+            6.3337,
+            -1.81
+          ],
+          [
+            7.1211,
+            1.45
+          ],
+          [
+            7.92,
+            -1.26
+          ],
+          [
+            8.6958,
+            0.975
+          ],
+          [
+            9.4832,
+            -0.892
+          ]
+        ]
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.28,
+        "Uc_m_s": 1.5304,
+        "nom_phi0_deg": 12.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.2287
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.28,
+        "Uc_m_s": 1.5317,
+        "nom_phi0_deg": 15.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.2337,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -15.022
+          ],
+          [
+            0.8568,
+            11.495
+          ],
+          [
+            1.6558,
+            -9.0
+          ],
+          [
+            2.4432,
+            7.017
+          ],
+          [
+            3.2421,
+            -5.744
+          ],
+          [
+            4.0295,
+            4.536
+          ],
+          [
+            4.8168,
+            -3.696
+          ],
+          [
+            5.6042,
+            2.953
+          ],
+          [
+            6.3916,
+            -2.502
+          ],
+          [
+            7.1789,
+            1.967
+          ],
+          [
+            7.9779,
+            -1.701
+          ],
+          [
+            8.7537,
+            1.329
+          ],
+          [
+            9.5411,
+            -1.145
+          ]
+        ]
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.28,
+        "Uc_m_s": 1.528,
+        "nom_phi0_deg": 20.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5747,
+        "hc_log_dec_mean": 0.2443
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.34,
+        "Uc_m_s": 1.8648,
+        "nom_phi0_deg": 2.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5516,
+        "hc_log_dec_mean": 0.2338
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.34,
+        "Uc_m_s": 1.8671,
+        "nom_phi0_deg": 3.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5516,
+        "hc_log_dec_mean": 0.2315
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.34,
+        "Uc_m_s": 1.8637,
+        "nom_phi0_deg": 4.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5516,
+        "hc_log_dec_mean": 0.2276
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.34,
+        "Uc_m_s": 1.8634,
+        "nom_phi0_deg": 5.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5516,
+        "hc_log_dec_mean": 0.2251
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.34,
+        "Uc_m_s": 1.8669,
+        "nom_phi0_deg": 7.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5516,
+        "hc_log_dec_mean": 0.2367
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.34,
+        "Uc_m_s": 1.8658,
+        "nom_phi0_deg": 10.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5516,
+        "hc_log_dec_mean": 0.2436,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -10.006
+          ],
+          [
+            0.8105,
+            7.705
+          ],
+          [
+            1.5979,
+            -5.957
+          ],
+          [
+            2.3737,
+            4.64
+          ],
+          [
+            3.1495,
+            -3.684
+          ],
+          [
+            3.9253,
+            2.883
+          ],
+          [
+            4.7011,
+            -2.32
+          ],
+          [
+            5.4768,
+            1.833
+          ],
+          [
+            6.2526,
+            -1.553
+          ],
+          [
+            7.04,
+            1.245
+          ],
+          [
+            7.7926,
+            -0.978
+          ],
+          [
+            8.5684,
+            0.804
+          ],
+          [
+            9.3442,
+            -0.665
+          ]
+        ]
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.34,
+        "Uc_m_s": 1.8651,
+        "nom_phi0_deg": 12.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5516,
+        "hc_log_dec_mean": 0.2479
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.34,
+        "Uc_m_s": 1.8635,
+        "nom_phi0_deg": 15.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5516,
+        "hc_log_dec_mean": 0.2531,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -14.991
+          ],
+          [
+            0.8105,
+            11.568
+          ],
+          [
+            1.5979,
+            -8.822
+          ],
+          [
+            2.3853,
+            6.725
+          ],
+          [
+            3.1611,
+            -5.3
+          ],
+          [
+            3.9368,
+            4.113
+          ],
+          [
+            4.7126,
+            -3.283
+          ],
+          [
+            5.4884,
+            2.619
+          ],
+          [
+            6.2642,
+            -2.103
+          ],
+          [
+            7.04,
+            1.699
+          ],
+          [
+            7.8158,
+            -1.374
+          ],
+          [
+            8.5916,
+            1.15
+          ],
+          [
+            9.3442,
+            -0.908
+          ]
+        ]
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.34,
+        "Uc_m_s": 1.863,
+        "nom_phi0_deg": 20.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5516,
+        "hc_log_dec_mean": 0.2648
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.41,
+        "Uc_m_s": 2.2446,
+        "nom_phi0_deg": 2.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5308,
+        "hc_log_dec_mean": 0.2968
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.41,
+        "Uc_m_s": 2.2429,
+        "nom_phi0_deg": 3.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5231,
+        "hc_log_dec_mean": 0.2969
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.41,
+        "Uc_m_s": 2.2434,
+        "nom_phi0_deg": 4.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5077,
+        "hc_log_dec_mean": 0.2995
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.41,
+        "Uc_m_s": 2.2391,
+        "nom_phi0_deg": 5.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5231,
+        "hc_log_dec_mean": 0.3056
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.41,
+        "Uc_m_s": 2.2389,
+        "nom_phi0_deg": 7.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5308,
+        "hc_log_dec_mean": 0.2926
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.41,
+        "Uc_m_s": 2.2384,
+        "nom_phi0_deg": 10.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5231,
+        "hc_log_dec_mean": 0.2992,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -10.02
+          ],
+          [
+            0.8308,
+            7.471
+          ],
+          [
+            1.6,
+            -5.509
+          ],
+          [
+            2.3692,
+            4.026
+          ],
+          [
+            3.1385,
+            -3.012
+          ],
+          [
+            3.9,
+            2.24
+          ],
+          [
+            4.6462,
+            -1.664
+          ],
+          [
+            5.4077,
+            1.211
+          ],
+          [
+            6.1692,
+            -0.915
+          ],
+          [
+            6.9077,
+            0.651
+          ],
+          [
+            7.6692,
+            -0.483
+          ]
+        ]
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.41,
+        "Uc_m_s": 2.2349,
+        "nom_phi0_deg": 12.5,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5154,
+        "hc_log_dec_mean": 0.2966
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.41,
+        "Uc_m_s": 2.2382,
+        "nom_phi0_deg": 15.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5231,
+        "hc_log_dec_mean": 0.3045,
+        "representative_peaks_t_phi_deg": [
+          [
+            0.0,
+            -15.035
+          ],
+          [
+            0.8,
+            11.34
+          ],
+          [
+            1.5769,
+            -8.207
+          ],
+          [
+            2.3385,
+            6.057
+          ],
+          [
+            3.1077,
+            -4.483
+          ],
+          [
+            3.8615,
+            3.28
+          ],
+          [
+            4.6308,
+            -2.419
+          ],
+          [
+            5.3692,
+            1.839
+          ],
+          [
+            6.1308,
+            -1.34
+          ],
+          [
+            6.8923,
+            1.017
+          ],
+          [
+            7.6462,
+            -0.783
+          ],
+          [
+            8.2077,
+            0.38
+          ]
+        ]
+      },
+      {
+        "phase": "BK",
+        "Fr": 0.41,
+        "Uc_m_s": 2.238,
+        "nom_phi0_deg": 20.0,
+        "n_repeats": 1,
+        "T_phi_mean_s": 1.5385,
+        "hc_log_dec_mean": 0.3096
+      }
     ]
   }
 }

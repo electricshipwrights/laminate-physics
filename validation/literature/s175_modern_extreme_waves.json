@@ -1,0 +1,1709 @@
+{
+  "schema_version": 1,
+  "citation": "Boon, A. D., & Wellens, P. R. (2023/2024). Large experimental data set for extreme wave impacts on S175 ship with and without surge and with various bow drafts and freeboards. 4TU.ResearchData, DOI: 10.4121/15f0d739-b84c-48f3-879a-68c08f068ab3; Journal of Ship Research (2024) & OMAE 2024.",
+  "provenance": {
+    "doi": "10.4121/15f0d739-b84c-48f3-879a-68c08f068ab3",
+    "license": "CC-BY-NC-4.0",
+    "logbook_file": "validation/sources/s175_modern/Logbook_exp.xlsx",
+    "logbook_sha256": "9d82e85afc814c08a10545e4703096cb9c5d0017b5536634e231950ee2349f87",
+    "readme_file": "validation/sources/s175_modern/README.txt",
+    "readme_sha256": "3e4bf03d180b47ef205c5cbd92cef9f36ea70e60b402643af9a92b67760897bd",
+    "external_full_archives_manifest": "validation/remote_sources.json (s175_modern_full: Print_files.zip 63.9 MB, Calibrations.zip 232 MB, DataS175.zip 21.1 GB)"
+  },
+  "campaign_summary": {
+    "facility": "TU Delft Wave-Current Tank (Faculty of ME)",
+    "modeled_forward_speed_m_s": 0.25,
+    "sampling_rate_hz": 1000,
+    "sea_states": {
+      "H0016": {
+        "hs_tank_m": 0.016,
+        "tp_tank_s": 0.80,
+        "spectral_steepness_s_op": 0.03
+      },
+      "H0020": {
+        "hs_tank_m": 0.020,
+        "tp_tank_s": 0.80,
+        "spectral_steepness_s_op": 0.037
+      },
+      "H0024": {
+        "hs_tank_m": 0.024,
+        "tp_tank_s": 0.80,
+        "spectral_steepness_s_op": 0.042,
+        "repeatability_note": "~8x 1-hour repeats"
+      }
+    },
+    "channels": {
+      "NI_6009": [
+        "Res",
+        "RWE1",
+        "RWE2",
+        "RWE3",
+        "surge",
+        "heave",
+        "height_back",
+        "waveheight"
+      ],
+      "NI_6211": [
+        "pres_1..6",
+        "wetness",
+        "wave_height"
+      ]
+    },
+    "variants": "S175 with/without surge + 9 axe-like bow variations (123 = draft, ABC = freeboard) sharing aft S175 hull"
+  },
+  "logbook_sheets": {
+    "LogbookS175": {
+      "n_rows": 45,
+      "rows": [
+        [
+          "Date",
+          "Folder",
+          "File",
+          "Wavefile",
+          "U",
+          "zero_run?",
+          "multiple_files?",
+          "Video",
+          "Model",
+          "Notes"
+        ],
+        [
+          44895,
+          "U:\\WPB Data\\Experiments2",
+          "calibrationcalib_2022_11_30_16_51_22",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "S175",
+          "Calibrating waveprobe old surge wagen"
+        ],
+        [
+          44895,
+          "U:\\WPB Data\\Experiments2\\excitation_tests",
+          "excite_2022_11_30_17_04_13",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "S175",
+          "Excitation test heave  old surge wagen"
+        ],
+        [
+          44895,
+          "U:\\WPB Data\\Experiments2\\excitation_tests",
+          "excite_2022_11_30_17_07_21",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "S175",
+          "Excitation test pitch old surge wagen "
+        ],
+        [
+          44895,
+          "U:\\WPB Data\\Experiments2\\excitation_tests",
+          "excite_2022_11_30_17_11_24",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "S175",
+          "Excitation test surge old surge wagen"
+        ],
+        [
+          44895,
+          "U:\\WPB Data\\Experiments2\\excitation_tests",
+          "excite_2022_11_30_17_20_22",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "S175",
+          "Excitation test surge old surge wagen"
+        ],
+        [
+          44896,
+          "U:\\WPB Data\\Experiments2\\excitation_tests",
+          "excite_2022_12_01_08_47_31",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "S175",
+          "Excite swing, sway, deck, RWE probes old surge wagen"
+        ],
+        [
+          44896,
+          "U:\\WPB Data\\Experiments2\\excitation_tests",
+          "zero_run_2022_12_01_08_55_15",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "S175",
+          "Zero run old surge wagen"
+        ],
+        [
+          44896,
+          "U:\\WPB Data\\Experiments2\\excitation_tests",
+          "zero_run_2022_12_01_09_00_51",
+          null,
+          0.25,
+          "yes",
+          "no",
+          "no",
+          "S175",
+          "Zero run old surge wagen"
+        ],
+        [
+          44896,
+          "U:\\WPB Data\\Experiments2\\regular",
+          "smallzero_run_2022_12_01_09_14_46",
+          "U:\\WPB Data\\Experiments1\\Waves\\U025\\reg_wave_H=0.010_0.110d0.020T=0.730_1.350d0.150U=0.250",
+          0.25,
+          "no",
+          "yes",
+          "yes",
+          "S175",
+          "regular waves old surge wagen"
+        ],
+        [
+          44896,
+          "U:\\WPB Data\\Experiments2\\repeat",
+          "testest_2022_12_01_11_26_24",
+          "U:\\WPB Data\\Experiments2\\WavefilesJONSWAP\\jonswap_tpk0.80_hs0.03_repeat",
+          0.25,
+          "no",
+          "yes",
+          "yes",
+          "S175",
+          "irregular waves, check if wave height tooo much old surge wagen"
+        ],
+        [
+          44902,
+          "U:\\WPB Data\\Experiments2\\excitation_tests",
+          "zerorunexp2_2022_12_07_11_26_45",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "S175",
+          "zerorun"
+        ],
+        [
+          44902,
+          "U:\\WPB Data\\Experiments2\\excitation_tests",
+          "exciteexp2_2022_12_07_11_32_09",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "S175",
+          "Excitation test heave"
+        ],
+        [
+          44902,
+          "U:\\WPB Data\\Experiments2\\excitation_tests",
+          "exciteexp2_2022_12_07_11_39_51",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "S175",
+          "Excitation test pitch"
+        ],
+        [
+          44902,
+          "U:\\WPB Data\\Experiments2\\excitation_tests",
+          "exciteexp2_2022_12_07_11_44_17",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "S175",
+          "Excite swing, sway, deck, RWE probes"
+        ],
+        [
+          44902,
+          "U:\\WPB Data\\Experiments2\\excitation_tests",
+          "exciteexp2_2022_12_07_11_46_12",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "S175",
+          "Excitation test surge"
+        ],
+        [
+          44902,
+          "U:\\WPB Data\\Experiments2\\regular",
+          "zerorunexp2_2022_12_07_11_52_44",
+          null,
+          0.25,
+          "yes",
+          "no",
+          "yes",
+          "S175",
+          "Zero run"
+        ],
+        [
+          44902,
+          "U:\\WPB Data\\Experiments2\\regular",
+          "regexp2_2022_12_07_11_56_46",
+          "U:\\WPB Data\\Experiments2\\Wavefiles\\reg_wave_H=0.010_0.110d0.020T=0.300_1.210d0.100U=0.250",
+          0.25,
+          "no",
+          "yes",
+          "yes",
+          "S175",
+          "Regular waves"
+        ],
+        [
+          44902,
+          "U:\\WPB Data\\Experiments2\\regular",
+          "regexp2_2022_12_07_13_46_24",
+          "U:\\WPB Data\\Experiments1\\Waves\\reg_wave_H=0.010_0.110d0.020T=0.750_1.210d0.050U=0.250",
+          0.25,
+          "no",
+          "yes",
+          "yes",
+          "S175",
+          "Regular waves (for second waves decreased amplitude after ~30 seconds as a lot of green water occurred) skipped last two sets of waves"
+        ],
+        [
+          44903,
+          "U:\\WPB Data\\Experiments2\\excitation_tests",
+          "zerorunexp2_2022_12_08_08_54_17",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "S175",
+          "zerorun"
+        ],
+        [
+          44903,
+          "U:\\WPB Data\\Experiments2\\excitation_tests",
+          "exciteexp2_2022_12_08_08_59_58",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "S175",
+          "Excite swing, sway, deck, RWE probes"
+        ],
+        [
+          44903,
+          "U:\\WPB Data\\Experiments2\\excitation_tests",
+          "exciteexp2_2022_12_08_09_02_50",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "S175",
+          "Excitation test surge"
+        ],
+        [
+          44903,
+          "U:\\WPB Data\\Experiments2\\repeatingH0024surge",
+          "H0024surgeexp2_2022_12_08_09_10_36",
+          "U:\\WPB Data\\Experiments2\\Wavefiles\\Repeat_jonswap_tpk0.80_hs0.024",
+          0.25,
+          "no",
+          "yes",
+          "yes",
+          "S175",
+          "Irregular waves repeat file, let it 8 times repeat, water stayed on deck"
+        ],
+        [
+          44904,
+          "U:\\WPB Data\\Experiments2\\repeatingH0024nosurge",
+          "zerorunexp2_2022_12_09_08_18_18",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "S175",
+          "zerorun"
+        ],
+        [
+          44904,
+          "U:\\WPB Data\\Experiments2\\repeatingH0024nosurge",
+          "H0024nosexp2_2022_12_09_08_23_20",
+          "U:\\WPB Data\\Experiments2\\Wavefiles\\Repeat_jonswap_tpk0.80_hs0.024",
+          0.25,
+          "no",
+          "yes",
+          "yes",
+          "S175",
+          "Irregular waves repeat file, let it 8 times repeat, water stayed on deck"
+        ],
+        [
+          44907,
+          "U:\\WPB Data\\Experiments2\\H0020nosurge",
+          "zerorunexp2_2022_12_12_08_33_13",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "S175",
+          "zerorun"
+        ],
+        [
+          44907,
+          "U:\\WPB Data\\Experiments2\\H0020nosurge",
+          "H002nosurgeexp2_2022_12_12_08_41_00",
+          "U:\\WPB Data\\Experiments2\\Wavefiles\\7hjonswap_tpk0.80_hs0.020",
+          0.25,
+          "no",
+          "yes",
+          "yes",
+          "S175",
+          "Irregular waves for 7 h "
+        ],
+        [
+          44909,
+          "U:\\WPB Data\\Experiments2\\H0016nosurge",
+          "zerorunexp2_2022_12_14_08_54_17",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "S175",
+          "zerorun in between the building of the walkway of the flumetank (so cables have been dis- and reconnected)"
+        ],
+        [
+          44909,
+          "U:\\WPB Data\\Experiments2\\H0016nosurge",
+          "H0016nosurgeexp2_2022_12_14_10_41_01",
+          "U:\\WPB Data\\Experiments2\\Wavefiles\\7hjonswap_tpk0.80_hs0.016",
+          0.25,
+          "no",
+          "yes",
+          "yes",
+          "S175",
+          "Irregular waves for 7 h "
+        ],
+        [
+          44911,
+          "U:\\WPB Data\\Experiments2\\regular",
+          "zerorunexp2_2022_12_16_14_41_04",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "S175",
+          "Zerorun with the new walkway next to the flumetank installed (so cables have been dis- and reconnected and stuff)"
+        ],
+        [
+          44911,
+          "U:\\WPB Data\\Experiments2\\regular",
+          "zerorunexp2_2022_12_16_14_45_00",
+          null,
+          0.25,
+          "yes",
+          "no",
+          "no",
+          "S175"
+        ],
+        [
+          44911,
+          "U:\\WPB Data\\Experiments2\\regular",
+          "reg_surgeexp2_2022_12_16_14_51_03",
+          "U:\\WPB Data\\Experiments1\\Waves\\reg_wave_H=0.010_0.110d0.020T=0.750_1.210d0.050U=0.250",
+          0.25,
+          "no",
+          "yes",
+          "yes",
+          "S175",
+          "with surge (for second waves decreased amplitude as a lot of green water occurred) skipped last two sets of waves,  no RWE probe data as the wire of the electric supply of the amplifier of the RWE probes came loose"
+        ],
+        [
+          44911,
+          "U:\\WPB Data\\Experiments2\\regular",
+          "reg_nosurgeexp2_2022_12_16_15_29_47",
+          "U:\\WPB Data\\Experiments1\\Waves\\reg_wave_H=0.010_0.110d0.020T=0.750_1.210d0.050U=0.250",
+          0.25,
+          "no",
+          "yes",
+          "yes",
+          "S175",
+          "without surge (for second waves decreased amplitude as a lot of green water occurred) skipped last two sets of waves, no RWE probe data as the wire of the electric supply of the amplifier of the RWE probes came loose"
+        ],
+        [
+          44914,
+          "U:\\WPB Data\\Experiments2\\H0016surge",
+          "zerorunexp2_2022_12_19_08_20_41",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "S175",
+          "zerorun still water"
+        ],
+        [
+          44914,
+          "U:\\WPB Data\\Experiments2\\H0016surge\\noRWE",
+          "H0016surgeexp2_2022_12_19_08_25_12",
+          "U:\\WPB Data\\Experiments2\\Wavefiles\\7hjonswap_tpk0.80_hs0.016",
+          0.25,
+          "no",
+          "yes",
+          "yes",
+          "S175",
+          "Irregular waves for 7 h, no RWE probe data as the wire of the electric supply of the amplifier of the RWE probes came loose"
+        ],
+        [
+          44915,
+          "U:\\WPB Data\\Experiments2\\H002surge",
+          "zerorunexp2_2022_12_20_08_20_33",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "S175",
+          "zerorun still water"
+        ],
+        [
+          44915,
+          "U:\\WPB Data\\Experiments2\\H002surge\\noRWE",
+          "H0016surgeexp2_2022_12_20_08_28_10",
+          "U:\\WPB Data\\Experiments2\\Wavefiles\\7hjonswap_tpk0.80_hs0.020",
+          0.25,
+          "no",
+          "yes",
+          "yes",
+          "S175",
+          "Irregular waves for 7 h , no RWE probe data as the wire of the electric supply of the amplifier of the RWE probes came loose"
+        ],
+        [
+          44916,
+          "U:\\WPB Data\\Experiments2\\H0024surge\\noRWE",
+          "zerorunexp2_2022_12_21_08_44_59",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "S175",
+          "zerorun still water"
+        ],
+        [
+          44916,
+          "U:\\WPB Data\\Experiments2\\H0024surge\\noRWE",
+          "H0024surgeexp2_2022_12_21_08_51_08",
+          "U:\\WPB Data\\Experiments2\\Wavefiles\\7hjonswap_tpk0.80_hs0.024",
+          0.25,
+          "no",
+          "yes",
+          "yes",
+          "S175",
+          "Irregular waves for 7 h , no RWE probe data as the wire of the electric supply of the amplifier of the RWE probes came loose"
+        ],
+        [
+          44916,
+          "U:\\WPB Data\\Experiments2\\H002surge",
+          "H0020surgeexp2_2022_12_21_10_47_52",
+          "U:\\WPB Data\\Experiments2\\Wavefiles\\7hjonswap_tpk0.80_hs0.020",
+          0.25,
+          "no",
+          "yes",
+          "yes",
+          "S175",
+          "Irregular waves for 7 h "
+        ],
+        [
+          44916,
+          "U:\\WPB Data\\Experiments2\\H0016surge",
+          "H0016surgeexp2_2022_12_21_17_58_23",
+          "U:\\WPB Data\\Experiments2\\Wavefiles\\7hjonswap_tpk0.80_hs0.016",
+          0.25,
+          "no",
+          "yes",
+          "yes",
+          "S175",
+          "Irregular waves for 7 h "
+        ],
+        [
+          44917,
+          "U:\\WPB Data\\Experiments2\\H0024surge",
+          "H0024surgeexp2_2022_12_22_08_23_59",
+          "U:\\WPB Data\\Experiments2\\Wavefiles\\7hjonswap_tpk0.80_hs0.024",
+          0.25,
+          "no",
+          "yes",
+          "yes",
+          "S175",
+          "Irregular waves for 7 h "
+        ],
+        [
+          44917,
+          "U:\\WPB Data\\Experiments2\\H0024nosurge",
+          "H0024nosurgeexp2_2022_12_22_15_33_26",
+          "U:\\WPB Data\\Experiments2\\Wavefiles\\7hjonswap_tpk0.80_hs0.024",
+          0.25,
+          "no",
+          "yes",
+          "yes",
+          "S175",
+          "Irregular waves for 7 h "
+        ],
+        [
+          44917,
+          "U:\\WPB Data\\Experiments2\\regular",
+          "regsurgeRWEexp2_2022_12_23_08_16_38",
+          "U:\\WPB Data\\Experiments1\\Waves\\reg_wave_H=0.010_0.110d0.020T=0.750_1.210d0.050U=0.250",
+          0.25,
+          "no",
+          "yes",
+          "yes",
+          "S175",
+          "without surge (for second waves decreased amplitude as a lot of green water occurred) skipped last two sets of waves"
+        ],
+        [
+          44917,
+          "U:\\WPB Data\\Experiments2\\regular",
+          "regsurgeRWEw2exp2_2022_12_23_09_24_21",
+          "U:\\WPB Data\\Experiments2\\Wavefiles\\reg_wave_H=0.010_0.110d0.020T=0.300_1.210d0.100U=0.250",
+          0.25,
+          "no",
+          "yes",
+          "yes",
+          "S175",
+          "without surge, first 2 waves too small so nothing happens (intrinsic zerorun)"
+        ]
+      ]
+    },
+    "Logbook123ABC": {
+      "n_rows": 64,
+      "rows": [
+        [
+          "Date",
+          "Folder",
+          "File",
+          "Wavefile",
+          "U",
+          "zero_run?",
+          "multiple_files?",
+          "Video",
+          "Model",
+          "Notes"
+        ],
+        [
+          44936,
+          "U:\\WPB Data\\Experiments2\\test_acc",
+          "calibexp2_2023_01_10_14_24_25",
+          null,
+          0,
+          null,
+          null,
+          null,
+          null,
+          "Calibration accelerometer (after changing gain and offset): dropped 4 times one way and 4 times other way"
+        ],
+        [
+          44936,
+          "U:\\WPB Data\\Experiments2\\test_acc",
+          "calibexp2_2023_01_10_14_26_48",
+          null,
+          0,
+          null,
+          null,
+          null,
+          null,
+          "Calibration accelerometer Put one way up and other way up"
+        ],
+        [
+          44937,
+          "U:\\WPB Data\\Experiments2\\BOWS\\Calibration",
+          "zeroexp2_2023_01_11_14_46_42",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "3A",
+          "zerorun"
+        ],
+        [
+          44937,
+          "U:\\WPB Data\\Experiments2\\BOWS\\Calibration",
+          "calibexp2_2023_01_11_14_50_18",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "3A",
+          "Calibration wave probe"
+        ],
+        [
+          44937,
+          "U:\\WPB Data\\Experiments2\\BOWS\\3A_SUNK",
+          "exciteexp2_2023_01_11_15_02_49",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "3A",
+          "Excitation test heave (no reflection area for back laser height measurer, fixed after this)"
+        ],
+        [
+          44937,
+          "U:\\WPB Data\\Experiments2\\BOWS\\3A_SUNK",
+          "exciteexp2_2023_01_11_15_35_38",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "3A",
+          "Excitation test pitch"
+        ],
+        [
+          44937,
+          "U:\\WPB Data\\Experiments2\\BOWS\\3A_SUNK",
+          "exciteexp2_2023_01_11_15_39_38",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "3A",
+          "Excite swing, sway, deck, RWE probes"
+        ],
+        [
+          44937,
+          "U:\\WPB Data\\Experiments2\\BOWS\\3A_SUNK",
+          "exciteexp2_2023_01_11_15_41_59",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "3A",
+          "Excitation test surge"
+        ],
+        [
+          44937,
+          "U:\\WPB Data\\Experiments2\\BOWS\\3A_SUNK",
+          "zerosexp2_2023_01_11_15_48_56",
+          null,
+          0.25,
+          "yes",
+          "no",
+          "no",
+          "3A",
+          "zerorun"
+        ],
+        [
+          44937,
+          "U:\\WPB Data\\Experiments2\\BOWS\\3A_SUNK",
+          "testwaveexp2_2023_01_11_15_58_15",
+          "U:\\WPB Data\\Experiments1\\Waves\\reg_wave_H=0.010_0.110d0.020T=0.750_1.210d0.050U=0.250",
+          0.25,
+          "yes",
+          "no",
+          "no",
+          "3A",
+          "Test regular wave to see if everything works "
+        ],
+        [
+          44937,
+          "U:\\WPB Data\\Experiments2\\BOWS\\3A_SUNK",
+          "irr_exp2_2023_01_11_17_29_49",
+          "U:\\WPB Data\\Experiments2\\Wavefiles\\12hjonswap_tpk0.80_hs0.024",
+          0.25,
+          "no",
+          "yes",
+          "yes",
+          "3A",
+          "SHIP MODEL SUNK SO DATA USELESS (after this 2 pressure sensors (4 and 8) broke, accelerometer broke and a new loadcell was used (so new calibration). Also the wave and RWE probes shows some signs of rusting so will need recalibration)"
+        ],
+        [
+          44943,
+          "U:\\WPB Data\\Experiments2\\BOWS\\3C",
+          "zerorunexp2_2023_01_17_09_49_06",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "3C",
+          "zerorun"
+        ],
+        [
+          44943,
+          "U:\\WPB Data\\Experiments2\\BOWS\\3C",
+          "freqexp2_2023_01_17_09_59_04",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "3C",
+          "Excitation test heave"
+        ],
+        [
+          44943,
+          "U:\\WPB Data\\Experiments2\\BOWS\\3C",
+          "freqexp2_2023_01_17_10_01_15",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "3C",
+          "Excitation test pitch"
+        ],
+        [
+          44943,
+          "U:\\WPB Data\\Experiments2\\BOWS\\3C",
+          "freqexp2_2023_01_17_10_09_00",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "3C",
+          "Excite swing, sway, deck, RWE probes"
+        ],
+        [
+          44943,
+          "U:\\WPB Data\\Experiments2\\BOWS\\3C",
+          "freqexp2_2023_01_17_10_10_39",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "3C",
+          "Excitation test surge"
+        ],
+        [
+          44943,
+          "U:\\WPB Data\\Experiments2\\BOWS\\3C",
+          "irr_exp2_2023_01_17_10_19_32",
+          "U:\\WPB Data\\Experiments2\\Wavefiles\\5hjonswap_tpk0.80_hs0.036",
+          0.25,
+          "yes",
+          "no",
+          "no",
+          "3C",
+          "Irregular waves 5hours T08H0036 Stopped after 55 minutes so will try smaller wavefile"
+        ],
+        [
+          44943,
+          "U:\\WPB Data\\Experiments2\\BOWS\\3C",
+          "irr_exp2_2023_01_17_11_13_24",
+          "U:\\WPB Data\\Experiments2\\Wavefiles\\5hjonswap_tpk0.80_hs0.032",
+          0.25,
+          "yes",
+          "no",
+          "no",
+          "3C",
+          "Irregular waves 5 hours T08H0032, started sinking after 4 hours"
+        ],
+        [
+          44944,
+          "U:\\WPB Data\\Experiments2\\BOWS\\3B",
+          "freqexp2_2023_01_18_10_18_30",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "3B",
+          "Excitation test heave"
+        ],
+        [
+          44944,
+          "U:\\WPB Data\\Experiments2\\BOWS\\3B",
+          "freqexp2_2023_01_18_10_21_32",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "3B",
+          "Excitation test pitch"
+        ],
+        [
+          44944,
+          "U:\\WPB Data\\Experiments2\\BOWS\\3B",
+          "freqexp2_2023_01_18_10_27_13",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "3B",
+          "Excitation test surge"
+        ],
+        [
+          44944,
+          "U:\\WPB Data\\Experiments2\\BOWS\\3B",
+          "irr_exp2_2023_01_18_10_51_00",
+          "U:\\WPB Data\\Experiments2\\Wavefiles\\5hjonswap_tpk0.80_hs0.032",
+          0.25,
+          "yes",
+          "no",
+          "no",
+          "3B",
+          "Irregular waves 5hours T08H0032, loadcell doesn't seem to be working anymore. After 2 hours 50 min extra noice was induced in all channels (not clear how but people are working on the on the building around the setup, maybe something happened with the wiring??) Very high frequent so probably filterable"
+        ],
+        [
+          44944,
+          "U:\\WPB Data\\Experiments2\\BOWS\\3A",
+          "freqexp2_2023_01_18_16_56_54",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "3A",
+          "RWE3 and wetness sensor switch (during reattaching sensors) Excitation test pitch"
+        ],
+        [
+          44944,
+          "U:\\WPB Data\\Experiments2\\BOWS\\3A",
+          "freqexp2_2023_01_18_17_02_11",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "3A",
+          "RWE3 and wetness sensor switch (during reattaching sensors) Excitation test heave"
+        ],
+        [
+          44944,
+          "U:\\WPB Data\\Experiments2\\BOWS\\3A",
+          "freqexp2_2023_01_18_17_03_47",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "3A",
+          "RWE3 and wetness sensor switch (during reattaching sensors) Excitation test surge"
+        ],
+        [
+          44944,
+          "U:\\WPB Data\\Experiments2\\BOWS\\3A",
+          "irr_exp2_2023_01_18_17_06_31",
+          "U:\\WPB Data\\Experiments2\\Wavefiles\\5hjonswap_tpk0.80_hs0.032",
+          0.25,
+          "yes",
+          "no",
+          "no",
+          "3A",
+          "RWE3 and wetness sensor switch (during reattaching sensors) Irregular waves H0032"
+        ],
+        [
+          44945,
+          "U:\\WPB Data\\Experiments2\\BOWS\\1C",
+          "freqexp2_2023_01_19_10_58_54",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "1C",
+          "Excitation test heave"
+        ],
+        [
+          44945,
+          "U:\\WPB Data\\Experiments2\\BOWS\\1C",
+          "freqexp2_2023_01_19_11_01_13",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "1C",
+          "Excitation test pitch"
+        ],
+        [
+          44945,
+          "U:\\WPB Data\\Experiments2\\BOWS\\1C",
+          "freqexp2_2023_01_19_11_03_16",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "1C",
+          "Excitation test surge"
+        ],
+        [
+          44945,
+          "U:\\WPB Data\\Experiments2\\BOWS\\1C",
+          "irr_exp2_2023_01_19_11_06_57",
+          "U:\\WPB Data\\Experiments2\\Wavefiles\\5hjonswap_tpk0.80_hs0.032",
+          0.25,
+          "yes",
+          "no",
+          "no",
+          "1C",
+          "Irregular waves 45 minutes T08H0032, started sinking again so was cut short"
+        ],
+        [
+          44950,
+          "U:\\WPB Data\\Experiments2\\BOWS\\1B",
+          "freqexp2_2023_01_24_08_51_00",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "1B",
+          "Excitation test heave"
+        ],
+        [
+          44950,
+          "U:\\WPB Data\\Experiments2\\BOWS\\1B",
+          "freqexp2_2023_01_24_08_53_48",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "1B",
+          "Excitation test pitch"
+        ],
+        [
+          44950,
+          "U:\\WPB Data\\Experiments2\\BOWS\\1B",
+          "freqexp2_2023_01_24_08_56_06",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "1B",
+          "Excitation test surge"
+        ],
+        [
+          44950,
+          "U:\\WPB Data\\Experiments2\\BOWS\\1B",
+          "irr_exp2_2023_01_24_09_06_18",
+          "U:\\WPB Data\\Experiments2\\Wavefiles\\5hjonswap_tpk0.80_hs0.032",
+          0.25,
+          "yes",
+          "no",
+          "no",
+          "1B",
+          "Irregular waves 5hours T08H0032"
+        ],
+        [
+          44951,
+          "U:\\WPB Data\\Experiments2\\BOWS\\1A",
+          "freqexp2_2023_01_25_08_34_57",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "1A",
+          "Excitation test heave"
+        ],
+        [
+          44951,
+          "U:\\WPB Data\\Experiments2\\BOWS\\1A",
+          "freqexp2_2023_01_25_08_36_51",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "1A",
+          "Excitation test pitch"
+        ],
+        [
+          44951,
+          "U:\\WPB Data\\Experiments2\\BOWS\\1A",
+          "freqexp2_2023_01_25_08_38_50",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "1A",
+          "Excitation test surge Sway motions had become large so tightened a wheel on the surge carriage to reduce sway (but possibly also increased resistance in surge)"
+        ],
+        [
+          44951,
+          "U:\\WPB Data\\Experiments2\\BOWS\\1A",
+          "irr_exp2_2023_01_25_08_51_02",
+          "U:\\WPB Data\\Experiments2\\Wavefiles\\5hjonswap_tpk0.80_hs0.032",
+          0.25,
+          "yes",
+          "no",
+          "no",
+          "1A",
+          "Irregular waves 5hours T08H0032"
+        ],
+        [
+          44951,
+          "U:\\WPB Data\\Experiments2\\BOWS\\2B",
+          "freqexp2_2023_01_26_08_39_58",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "2B",
+          "Excitation test pitch. Laser reflector was at wrong location (because of different CoB) so back laser data no good"
+        ],
+        [
+          44951,
+          "U:\\WPB Data\\Experiments2\\BOWS\\2B",
+          "freqexp2_2023_01_26_08_42_47",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "2B",
+          "Excitation test heave"
+        ],
+        [
+          44951,
+          "U:\\WPB Data\\Experiments2\\BOWS\\2B",
+          "freqexp2_2023_01_26_08_44_29",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "2B",
+          "Excitation test surge"
+        ],
+        [
+          44951,
+          "U:\\WPB Data\\Experiments2\\BOWS\\2B",
+          "irr_exp2_2023_01_26_08_49_18",
+          "U:\\WPB Data\\Experiments2\\Wavefiles\\5hjonswap_tpk0.80_hs0.032",
+          0.25,
+          "yes",
+          "no",
+          "no",
+          "2B",
+          "Irregular waves 5hours T08H0032"
+        ],
+        [
+          44951,
+          "U:\\WPB Data\\Experiments2\\BOWS\\2A",
+          "freqexp2_2023_01_27_08_42_00",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "2A",
+          "Excitation test heave"
+        ],
+        [
+          44951,
+          "U:\\WPB Data\\Experiments2\\BOWS\\2A",
+          "freqexp2_2023_01_27_08_44_31",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "2A",
+          "Excitation test pitch, first touched pressure sensors (to check if they work) in the order 1,2,3,4,5,6"
+        ],
+        [
+          44951,
+          "U:\\WPB Data\\Experiments2\\BOWS\\2A",
+          "freqexp2_2023_01_27_08_47_44",
+          null,
+          0,
+          "yes",
+          "no",
+          "no",
+          "2A",
+          "Excitation test surge"
+        ],
+        [
+          44951,
+          "U:\\WPB Data\\Experiments2\\BOWS\\2A",
+          "irr_exp2_2023_01_27_08_52_20",
+          "U:\\WPB Data\\Experiments2\\Wavefiles\\5hjonswap_tpk0.80_hs0.032",
+          0.25,
+          "yes",
+          "no",
+          "no",
+          "2A",
+          "Irregular waves 5hours T08H0032"
+        ],
+        [
+          44951
+        ],
+        [
+          44951
+        ],
+        [
+          44951
+        ],
+        [
+          44951
+        ],
+        [
+          44951
+        ],
+        [
+          44951
+        ],
+        [
+          44951
+        ],
+        [
+          44951
+        ],
+        [
+          44951
+        ],
+        [
+          44951
+        ],
+        [
+          44951
+        ],
+        [
+          44951
+        ],
+        [
+          44951
+        ],
+        [
+          44951
+        ],
+        [
+          44951
+        ],
+        [
+          44951
+        ],
+        [
+          44951
+        ]
+      ]
+    },
+    "WaterMeasurements": {
+      "n_rows": 38,
+      "rows": [
+        [
+          "Date",
+          "Water temperature",
+          null,
+          "Water density",
+          null,
+          "Water viscosity",
+          null,
+          "Water depth"
+        ],
+        [
+          44895,
+          18.5,
+          "Celcius",
+          998.803475,
+          "kg/m3",
+          1e-06,
+          "m2/s",
+          0.445,
+          "m"
+        ],
+        [
+          44902,
+          18.5,
+          "Celcius",
+          998.803475,
+          "kg/m3",
+          1e-06,
+          "m2/s",
+          0.452,
+          "m"
+        ],
+        [
+          44911,
+          18.8,
+          "Celcius",
+          998.747336,
+          "kg/m3",
+          1e-06,
+          "m2/s",
+          0.449,
+          "m"
+        ],
+        [
+          44937,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          0.45,
+          "m"
+        ],
+        [
+          44944,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          0.447,
+          "m"
+        ],
+        [
+          44950,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          0.451,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ],
+        [
+          null,
+          null,
+          "Celcius",
+          999.796,
+          "kg/m3",
+          2e-06,
+          "m2/s",
+          null,
+          "m"
+        ]
+      ]
+    },
+    "MeasurementsSetup": {
+      "n_rows": 5,
+      "rows": [
+        [
+          null,
+          "Weight model (hinge + plate, RWE probes, deck, box, spraybreakers, carbon, accelerometer, lead)",
+          null,
+          null,
+          null,
+          null,
+          null,
+          8.74,
+          "kg",
+          10.74
+        ],
+        [
+          null,
+          "Weight on hinge (axes, aluminium, plate on loadcell)",
+          null,
+          null,
+          null,
+          null,
+          null,
+          1.94,
+          "kg"
+        ],
+        [
+          null,
+          "Weight of the bearings",
+          null,
+          null,
+          null,
+          null,
+          null,
+          0.06,
+          "kg"
+        ],
+        [
+          null,
+          "Weight of surge carriage (3D print, lasers, bearings,etc.)",
+          null,
+          null,
+          null,
+          null,
+          null,
+          1.14,
+          "kg"
+        ],
+        [
+          null,
+          "Max sway measured (by pushing to the side, measured at most front RWE probe)",
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          "+0.5 cm",
+          "-0.5 cm"
+        ]
+      ]
+    },
+    "MeasurementsSetupBOWS": {
+      "n_rows": 0,
+      "rows": []
+    }
+  }
+}

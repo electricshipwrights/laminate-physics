@@ -1,0 +1,334 @@
+// Zero-speed bare-hull viscous roll damping (Kato skin friction + Ikeda 1977 sectional
+// eddy-making + Kawahara 2009 whole-hull regression) for coupling with potential-flow
+// 6-DOF seakeeping solvers (`lam_hullwave`).
+//
+// Force-ownership contract:
+//   Wave-making roll damping (B_W) is INTENTIONALLY EXCLUDED here because 3D potential-flow
+//   solvers (`lam_hullwave`) compute wave-radiation damping directly from the free-surface
+//   solution. Only viscous skin-friction (`B_F`) and flow-separation eddy-making (`B_E`)
+//   moments are modeled.
+//
+// Primary references:
+//   - Kato, H. (1958). On the Frictional Resistance to the Rolling of Ships, J. SNAJ 102:115-122.
+//   - Ikeda, Y., Himeno, Y., & Tanaka, N. (1977). On Eddy Making Component of Roll Damping Force
+//     on Naked Hull, J. SNAJ 142:54-64 (Eqs. 10-15, Appendix Eqs. A-1 to A-10).
+//   - Kawahara, Y., Maekawa, K., & Ikeda, Y. (2009). A Simple Prediction Formula of Roll Damping
+//     of Conventional Cargo Ships on the Basis of Ikeda's Method and Its Limitation, STAB 2009,
+//     pp. 387-398 (Eqs. 20-31; corrects Ikeda 1977 Eq. 12 tanh sign in f1).
+//   - ITTC Recommended Procedure 7.5-02-07-04.5 Rev. 01 (2021), Estimation of Roll Damping.
+//
+// Sign conventions:
+//   - `og`: vertical distance from calm waterline to roll axis (CG), POSITIVE DOWNWARD
+//     (i.e. `og = d - KG = -zG_waterline_up`).
+//   - `p`: body-frame roll angular velocity [rad/s]. Returned moments oppose motion (`M * p <= 0`).
+package stdlib.roll_damping
+
+import stdlib.core.*
+
+// 4 * 1.328 * sqrt(2 * pi) / (3 * pi * sqrt(3.22))
+val KatoLaminarFactor = 0.7873157460589306
+val SqrtPi = 1.7724538509055160273
+val FourMinusPi = 0.85840734641020676154
+val Sqrt2 = 1.4142135623730951
+val Sqrt2Minus1 = 0.41421356237309505
+val OneMinusHalfSqrt2 = 0.29289321881345254
+val InvPiSq = 0.10132118364233778
+
+// Overflow-free, `@grad`-differentiable `tanh(u)` using Laminate's `exp` primitive.
+def tanhSafe(u) = {
+  val uc = u.clamp(-20.0, 20.0)
+  val e = (-2.0 * uc.abs).exp
+  val mag = (1.0 - e) / (1.0 + e)
+  select(uc >= 0.0, mag, -mag)
+}
+
+// `@grad`-differentiable `acos(u)` for `|u| <= 1 - eps` (precision-aware clamp so F32 stays strictly < 1.0f).
+def acosSafe(u) = {
+  val lim = selectPrec(0.999999, 0.999999999999)
+  val uc = u.clamp(-lim, lim)
+  HalfPi - atan2Of(uc, (1.0 - uc.sq).sqrt)
+}
+
+// Kato (1958) / Kawahara (2009) Eq. (22) mean roll radius `r_f` [m].
+def katoRollRadius(beam, draft, cb, og) = {
+  ((0.887 + 0.145 * cb) * (1.7 * draft + cb * beam) - 2.0 * og) / Pi
+}
+
+// Kawahara (2009) Eq. (23) approximate bare-hull wetted surface area `S_f` [m^2]
+// (prefer exact measured/baked wetted area whenever known).
+def katoWettedAreaApprox(lpp, draft, cb, beam) = {
+  lpp * (1.75 * draft + cb * beam)
+}
+
+// Kato laminar zero-speed skin-friction linear roll-damping coefficient `B_F` [N*m*s/rad].
+// Because `c_f ~ (phi_a)^(-1)` in laminar Kato form (Kawahara Eqs. 20-21), roll amplitude
+// cancels identically: `M_F(p) = -B_F * p`.
+def katoFrictionCoeff(rho, sWet, rF, nu, omega) = {
+  KatoLaminarFactor * rho * sWet * rF.sq * (nu * omega).max(0.0).sqrt
+}
+
+// Ikeda et al. (1977) Eq. (11) geometric bilge-radius estimate `R` [m], capped at `min(d, B/2)`.
+def ikedaBilgeRadius(beam, draft, sigma) = {
+  val dSafe = draft.max(1.0e-6)
+  val bSafe = beam.max(1.0e-6)
+  val h0 = bSafe / (2.0 * dSafe)
+  val arg = (h0 * (1.0 - sigma).posPart) / FourMinusPi
+  val rRaw = 2.0 * dSafe * (arg + 1.0e-24).sqrt
+  val rMaxAllowed = dSafe.min(0.5 * bSafe)
+  select((sigma >= 1.0) || (beam <= 0.0) || (draft <= 0.0), 0.0, rRaw.min(rMaxAllowed))
+}
+
+// Kawahara (2009) Eq. (26) / ITTC (2021) Eq. (44): `f1 = 0.5 * [1 + tanh(20 * (sigma - 0.7))]`.
+// Uses the verified `+` sign (1 for 2-point separation at full bilge sections, 0 for 1-point
+// separation at fine end sections), correcting the printing typo in Ikeda (1977) Eq. (12).
+def ikedaF1(sigma) = 0.5 * (1.0 + tanhSafe(20.0 * (sigma - 0.7)))
+
+// Ikeda (1977) Eq. (15) / Kawahara (2009) Eq. (27) after-section shape factor `f2`.
+def ikedaF2(sigma) = {
+  val ps = Pi * sigma
+  val s = ps.sin
+  0.5 * (1.0 - ps.cos) - 1.5 * (1.0 - (-5.0 * (1.0 - sigma)).exp) * s.sq
+}
+
+// Ikeda (1977) Appendix Eq. (A-9) sharp-bilge Lewis velocity correction `f3`.
+def ikedaF3(sigma) = {
+  val eArg = (-1.65e5 * (1.0 - sigma).sq).clamp(-80.0, 0.0)
+  1.0 + 4.0 * eArg.exp
+}
+
+// Ikeda (1977) Eq. (14) / Kawahara (2009) Eq. (28) pressure-difference coefficient `C_P(gamma)`.
+def ikedaCp(gamma) = {
+  val g = gamma.posPart
+  0.5 * (0.87 * (-g).exp - 4.0 * (-0.187 * g).exp + 3.0)
+}
+
+// Distance `r_max(psi)` from roll axis to Lewis-mapped section surface (Ikeda 1977 Eq. A-5).
+def ikedaLewisRmax(mLewis, a1, a3, psi) = {
+  val sp = psi.sin
+  val cp = psi.cos
+  val s3 = (3.0 * psi).sin
+  val c3 = (3.0 * psi).cos
+  val t1 = (1.0 + a1) * sp - a3 * s3
+  val t2 = (1.0 - a1) * cp + a3 * c3
+  mLewis * (t1.sq + t2.sq + 1.0e-24).sqrt
+}
+
+// Sectional bare-hull eddy-making coefficient `C_R` (Ikeda, Himeno & Tanaka 1977,
+// Eq. 10 & Appendix Eqs. A-1 to A-10) for a cross-section with beam `beam`, draft `draft`,
+// area coefficient `sigma = S_s / (beam * draft)`, and roll-axis depth `og` (positive down).
+// Floored at `0.0` so shallow end sections never inject negative (propulsive) damping.
+def ikedaSectionCr(beam, draft, sigma, og) = {
+  val valid = (beam > 0.0) && (draft > 0.0) && (sigma > 0.0)
+  val dSafe = draft.max(1.0e-6)
+  val bSafe = beam.max(1.0e-6)
+  val h0 = bSafe / (2.0 * dSafe)
+  val ogD = og / dSafe
+  val denomOg = (1.0 - ogD).max(1.0e-6)
+  val h0p = (h0 / denomOg).max(1.0e-6)
+  val sigP = ((sigma - ogD) / denomOg).max(1.0e-6)
+
+  // Closed-form Lewis parameters (a1, a3) matching (H0', sigma')
+  val q = (h0p - 1.0) / (h0p + 1.0)
+  val n = (4.0 * sigP) / Pi
+  val k = n * (1.0 - q.sq) + q.sq
+  val a3 = (-k + (3.0 - 2.0 * k).max(1.0e-12).sqrt) / (k + 3.0)
+  val a1 = q * (1.0 + a3)
+  val mLewis = (0.5 * bSafe) / (1.0 + a1 + a3)
+
+  // Candidate 1-point (psi1 = 0) and 2-point (psi2) separation angles (Eqs. A-6, A-7)
+  val psi1 = 0.0
+  val r1 = ikedaLewisRmax(mLewis, a1, a3, psi1)
+  val hasA3 = a3.abs > 1.0e-9
+  val ratioRaw = select(hasA3, (a1 * (1.0 + a3)) / (4.0 * select(hasA3, a3, 1.0)), 2.0)
+  val validPsi2 = hasA3 && (ratioRaw.abs <= 1.0)
+  val psi2 = if (validPsi2) 0.5 * acosSafe(ratioRaw) else 0.0
+  val r2 = if (validPsi2) ikedaLewisRmax(mLewis, a1, a3, psi2) else 0.0
+  val use2 = validPsi2 && (r2 > r1)
+  val psi = select(use2, psi2, psi1)
+  val rMax = select(use2, r2, r1)
+
+  // Velocity-ratio parameter `gamma = V_max / V_mean` (Eqs. A-4, A-9, A-10)
+  val hVal = 1.0 + a1.sq + 9.0 * a3.sq + 2.0 * a1 * (1.0 - 3.0 * a3) * (2.0 * psi).cos - 6.0 * a3 * (4.0 * psi).cos
+  val a1Sq = a1.sq
+  val a3Sq = a3.sq
+  val aVal = -2.0 * a3 * (5.0 * psi).cos + a1 * (1.0 - a3) * (3.0 * psi).cos +
+    ((6.0 - 3.0 * a1) * a3Sq + (a1Sq - 3.0 * a1) * a3 + a1Sq) * psi.cos
+  val bVal = -2.0 * a3 * (5.0 * psi).sin + a1 * (1.0 - a3) * (3.0 * psi).sin +
+    ((6.0 + 3.0 * a1) * a3Sq + (3.0 * a1 + a1Sq) * a3 + a1Sq) * psi.sin
+  val f3 = ikedaF3(sigma)
+  val gamma = (SqrtPi * f3 / (2.0 * dSafe * denomOg * (h0p * sigP).sqrt)) *
+    (rMax + (2.0 * mLewis / hVal.max(1.0e-12)) * (aVal.sq + bVal.sq + 1.0e-24).sqrt)
+
+  val cP = ikedaCp(gamma)
+  val f1 = ikedaF1(sigma)
+  val f2 = ikedaF2(sigma)
+  val rOverD = ikedaBilgeRadius(bSafe, dSafe, sigma) / dSafe
+  val bracket = (1.0 - f1 * rOverD) * (1.0 - ogD - f1 * rOverD) + f2 * (h0 - f1 * rOverD).sq
+  select(valid, (bracket * cP * (rMax / dSafe).sq).posPart, 0.0)
+}
+
+// Sectional quadratic eddy torque coefficient per unit length `b'_E2 = 0.5 * rho * d^4 * C_R` [N*s^2/rad^2].
+def ikedaSectionQuadCoeff(rho, beam, draft, sigma, og) = {
+  val d2 = draft.sq
+  0.5 * rho * d2.sq * ikedaSectionCr(beam, draft, sigma, og)
+}
+
+// Kawahara, Maekawa & Ikeda (2009) STAB Eq. (31) whole-hull simplified eddy coefficient `C_R`.
+// Published validity envelope:
+//   0.5 <= cb <= 0.85,  2.5 <= bOverD <= 4.5,  -1.5 <= ogOverD <= 0.2,  0.9 <= cm <= 0.99.
+def kawaharaEddyCr(bOverD, cb, cm, ogOverD) = {
+  val x1 = bOverD
+  val x2 = cb
+  val x3 = cm
+  val x4 = ogOverD
+  val x2Sq = x2.sq
+  val x2Cu = x2 * x2Sq
+  val x2Qu = x2Sq.sq
+  val xm = x1 - 1.8
+  val aE = (-0.0182 * x2 + 0.0155) * xm * xm.sq - 79.414 * x2Qu +
+    215.695 * x2Cu - 215.883 * x2Sq + 93.894 * x2 - 14.848
+  val bE1 = (-0.2 * x1 + 1.6) * (3.98 * x2 - 5.1525) * x4 *
+    ((0.9717 * x2Sq - 1.55 * x2 + 0.723) * x4 + (0.04567 * x2 + 0.9408))
+  val bE2 = (0.25 * x4 + 0.95) * x4 - 219.2 * x2Cu + 443.7 * x2Sq - 283.3 * x2 + 59.6
+  val bE3 = (46.5 - 15.0 * x1) * x2 + 11.2 * x1 - 28.6
+  val x3Pow = (bE3 * x3.lnPos).clamp(-60.0, 60.0).exp
+  (aE * (bE1 + bE2 * x3Pow).clamp(-60.0, 60.0).exp).posPart
+}
+
+// Whole-hull simplified quadratic eddy torque coefficient `B_E2 = 0.5 * rho * Lpp * d^4 * C_R` [N*m*s^2/rad^2].
+def kawaharaEddyQuadCoeff(rho, lpp, draft, bOverD, cb, cm, ogOverD) = {
+  val d2 = draft.sq
+  0.5 * rho * lpp * d2.sq * kawaharaEddyCr(bOverD, cb, cm, ogOverD)
+}
+
+// Time-domain bare-hull viscous roll moment `M_visc(p) = -(B_F * p + B_E2 * |p| * p)` [N*m].
+// C^1-smooth everywhere (including p = 0, where d(|p|*p)/dp = 2*|p| = 0).
+def bareHullViscRollTorque(p, bLinFric, bQuadEddy) = {
+  -(bLinFric * p + bQuadEddy * p.abs * p)
+}
+
+// ===========================================================================
+// Forward-Speed Bare-Hull Extensions (Tamiya 1972; Ikeda et al. 1978a,b; ITTC 2021)
+// ===========================================================================
+
+// Tamiya (1972) / ITTC (2021) Eq. (41) forward-speed friction multiplier `1 + 4.1 * U / (omega * L)`.
+def katoFrictionSpeedFactor(uFwd, omega, lpp) = {
+  1.0 + (4.1 * uFwd.posPart) / (omega * lpp).max(1.0e-12)
+}
+
+// Ikeda et al. (1978a) / ITTC (2021) Eq. (45) forward-speed eddy-making decay factor
+// `(0.04 * K)^2 / (1 + (0.04 * K)^2)` rewritten cleanly without 1/U singularity at U = 0:
+// `K = omega * L / U  ==>  (0.04 * omega * L)^2 / (U^2 + (0.04 * omega * L)^2)`.
+def ikedaEddySpeedFactor(uFwd, omega, lpp) = {
+  val a = 0.04 * omega * lpp
+  val aSq = a.sq
+  val uSq = uFwd.posPart.sq
+  aSq / (uSq + aSq + 1.0e-24)
+}
+
+// Ikeda et al. (1978a,b) / ITTC (2021) Eqs. (33)-(36) forward-speed hull-lift linear roll damping `B_L` [N*m*s/rad].
+// Uses C^inf smooth tanh transitions for `kappa(cm)` across ITTC thresholds (0.92, 0.97) for `@grad` smoothness.
+// Vanishes at U = 0; floored at 0 for passivity.
+def ikedaHullLiftCoeff(rho, uFwd, lpp, beam, draft, cm, og) = {
+  val dSafe = draft.max(1.0e-6)
+  val lSafe = lpp.max(1.0e-6)
+  val l0 = 0.3 * dSafe
+  val lR = 0.5 * dSafe
+  val kappa = 0.05 * (1.0 + tanhSafe(200.0 * (cm - 0.92))) + 0.10 * (1.0 + tanhSafe(200.0 * (cm - 0.97)))
+  val kN = ((2.0 * Pi) * (dSafe / lSafe) + kappa * (4.1 * (beam / lSafe) - 0.045)).posPart
+  val ogTerm = 1.0 - (1.4 * og) / lR + (0.7 * og.sq) / (l0 * lR)
+  (0.5 * rho * uFwd.posPart * lSafe * dSafe * kN * l0 * lR * ogTerm).posPart
+}
+
+// ===========================================================================
+// Bilge-Keel Roll Damping: Normal Force (B_BKN0), Hull Pressure (B_BKH0),
+// and Forward-Speed Lift (B_BKL) — ITTC (2021) Eqs. (48)-(59), Kawahara (2009) Eqs. (32)-(37).
+// Wave-making bilge-keel damping (B_BKW) is excluded under the Force-Ownership Ledger.
+// ===========================================================================
+
+// ITTC (2021) Eq. (56) lever arm `l` [m] from roll axis (CG) to bilge-keel root on quarter-circle bilge.
+def ikedaBilgeKeelArm(beam, draft, sigma, og) = {
+  val dSafe = draft.max(1.0e-6)
+  val bSafe = beam.max(1.0e-6)
+  val h0 = bSafe / (2.0 * dSafe)
+  val m1 = ikedaBilgeRadius(bSafe, dSafe, sigma) / dSafe
+  val m2 = og / dSafe
+  val dx = h0 - OneMinusHalfSqrt2 * m1
+  val dz = 1.0 - m2 - OneMinusHalfSqrt2 * m1
+  dSafe * (dx.sq + dz.sq + 1.0e-24).sqrt
+}
+
+// ITTC (2021) Eq. (51) / Kawahara (2009) Eq. (37) bilge flow-velocity increment factor `f`.
+def ikedaBilgeKeelVelFactor(sigma) = {
+  val arg = (-160.0 * (1.0 - sigma).posPart).clamp(-80.0, 0.0)
+  1.0 + 0.3 * arg.exp
+}
+
+// Exact time-domain (linear, quadratic) split per unit bilge-keel length (for a port+starboard pair)
+// of Ikeda normal-force damping B'_{BKN0} (ITTC Eqs. 48 & 50):
+//   B'_{44,BKN0} = (60 / pi^2) * rho * l^2 * omega * b_BK^2 * f  +  (8 / (3*pi)) * omega * phi_a * (2.4 * rho * l^3 * b_BK * f^2).
+// Because phi_a cancels identically in the 22.5/Ke term, the split is exact for all amplitudes!
+def ikedaBilgeKeelNormalCoeffs(rho, lArm, fVel, bBk, omega) = {
+  val lSq = lArm.sq
+  val bLinPerLen = (60.0 * InvPiSq) * rho * lSq * omega * bBk.sq * fVel
+  val bQuadPerLen = 2.4 * rho * (lSq * lArm) * bBk * fVel.sq
+  (bLinPerLen, bQuadPerLen)
+}
+
+// Exact time-domain (linear, quadratic) split per unit bilge-keel length (for a port+starboard pair)
+// of Ikeda hull-pressure damping B'_{BKH0} (ITTC Eqs. 52-57) evaluated at reference roll amplitude `phiRef` [rad]:
+//   B'_{44,BKH0} = b'_lin + (8 / (3*pi)) * omega * phiRef * b'_quad.
+// Uses smooth `bkGate = 1 - exp(-bBk / (1e-4 * d))` so B_BKH0 vanishes smoothly at `bBk = 0` while remaining
+// equal to `1.0` to IEEE-754 F64 precision for any physical bilge keel (`bBk / d >= 0.004`).
+def ikedaBilgeKeelHullCoeffs(rho, beam, draft, sigma, og, bBk, omega, phiRef) = {
+  val dSafe = draft.max(1.0e-6)
+  val bSafe = beam.max(1.0e-6)
+  val bkPos = bBk.posPart
+  val bkGate = 1.0 - (-bkPos / (1.0e-4 * dSafe)).clamp(-80.0, 0.0).exp
+  val h0 = bSafe / (2.0 * dSafe)
+  val rBilge = ikedaBilgeRadius(bSafe, dSafe, sigma)
+  val m1 = rBilge / dSafe
+  val m2 = og / dSafe
+  val m3 = 1.0 - m1 - m2
+  val m4 = h0 - m1
+  val lArm = ikedaBilgeKeelArm(bSafe, dSafe, sigma, og)
+  val fVel = ikedaBilgeKeelVelFactor(sigma)
+  val s0 = 0.3 * Pi * lArm * phiRef.posPart * fVel + 1.95 * bkPos
+
+  val dH = (h0 - 0.215 * m1).max(1.0e-6)
+  val d1 = (1.0 - 0.215 * m1).max(1.0e-6)
+  val denom = dH * d1
+  val m1Sq = m1.sq
+  val m5 = (0.414 * h0 + 0.0651 * m1Sq - (0.382 * h0 + 0.0106) * m1) / denom
+  val m6 = (0.414 * h0 + 0.0651 * m1Sq - (0.382 + 0.0106 * h0) * m1) / denom
+
+  val arcLen = 0.25 * Pi * rBilge
+  val pastArc = s0 > arcLen
+  val m7 = select(pastArc, s0 / dSafe - 0.25 * Pi * m1, 0.0)
+  val rSafe = rBilge.max(1.0e-9)
+  val m8Arc = Sqrt2 * m1 * (1.0 - (s0 / rSafe).clamp(0.0, 0.25 * Pi).cos)
+  val m8 = select(pastArc, m7 + Sqrt2Minus1 * m1, m8Arc)
+
+  val a0 = (m3 + m4) * m8 - m7.sq
+  val b0 = (m4 * m4.sq) / (3.0 * dH) + ((1.0 - m1).sq * (2.0 * m3 - m2)) / (6.0 * d1) + m1 * (m3 * m5 + m4 * m6)
+  val dSq = dSafe.sq
+  val bLinPerLen = bkGate * ((30.0 * InvPiSq) * rho * lArm * fVel * omega * bkPos * dSq * a0).posPart
+  val bQuadPerLen = bkGate * (0.6 * rho * lArm.sq * fVel.sq * dSq * (a0 + b0)).posPart
+  (bLinPerLen, bQuadPerLen)
+}
+
+// Ikeda et al. (1994) / ITTC (2021) Eqs. (58)-(59) linear forward-speed Jones slender-wing lift damping
+// for a pair of bilge keels of span `bBk` at lever arm `lArm`: `B_BKL = pi * rho * U * l^2 * b_BK^2` [N*m*s/rad].
+// Vanishes at U = 0.
+def ikedaBilgeKeelLiftCoeff(rho, uFwd, lArm, bBk) = {
+  Pi * rho * uFwd.posPart * lArm.sq * bBk.sq
+}
+
+// Assemble total time-domain viscous roll damping `(bLinTotal, bQuadTotal)` from zero-speed bare-hull
+// `(bF0, bE20)`, forward-speed hull lift `bL`, bilge-keel `(bBkLin, bBkQuad, bBkLift)`, and speed `uFwd`.
+// Excludes wave-making damping `B_W` (owned by 3D potential flow).
+def totalViscRollCoeffs(bF0, bE20, bL, bBkLin, bBkQuad, bBkLift, uFwd, omega, lpp) = {
+  val bF = bF0 * katoFrictionSpeedFactor(uFwd, omega, lpp)
+  val bE2 = bE20 * ikedaEddySpeedFactor(uFwd, omega, lpp)
+  (bF + bL + bBkLin + bBkLift, bE2 + bBkQuad)
+}
