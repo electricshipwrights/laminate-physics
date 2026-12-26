@@ -32,6 +32,7 @@ _ALL_CORPORA_LIBS = [
     "//lam_hullwave:hullwave_steady_lib",
     "//lam_hullwave:hullwave_grad_lib",
     "//lam_hullwave:hullwave_grad_2dof_lib",
+    "//lam_hullwave:hullwave_grad_foiling_lib",
     "//lam_hullwave:hullwave_surface_lib",
     "//lam_hullwave:hullwave_vlm_lib",
     "//lam_hullwave:hullwave_vlm_grad_lib",
@@ -60,6 +61,7 @@ _ALL_PROBLEMS = [
     "//lam_hullwave:problems_steady.json",
     "//lam_hullwave:problems_grad.json",
     "//lam_hullwave:problems_grad_2dof.json",
+    "//lam_hullwave:problems_grad_foiling.json",
     "//lam_hullwave:problems_surface.json",
     "//lam_hullwave:problems_vlm.json",
     "//lam_hullwave:problems_vlm_grad.json",
@@ -385,6 +387,20 @@ lam_py_test(
     ],
     size = "large",
     timeout = "long",
+    tags = ["validation", "c99"],
+)
+
+lam_py_test(
+    name = "validate_hullwave_wadlin_efd_test",
+    script = "validate_hullwave_foiling_efd.py",
+    script_args = ["--only", "wadlin"],
+    data = [
+        ":all_scripts",
+        "//validation:all_data",
+    ],
+    lam_deps = ["//lam_hullwave:hullwave_vlm_lib"],
+    size = "medium",
+    timeout = "moderate",
     tags = ["validation", "c99"],
 )
 

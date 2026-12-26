@@ -707,7 +707,7 @@ def run_hullwave_suite(lam_bin: str, work_dir: str) -> dict:
         U = fn * math.sqrt(G * L60)
         q_dyn = 0.5 * RHO_FW * U * U * S60
         sol = MetalSurfaceSteadySolver(lib, x_g, y_g, sig_g, h_g, nu_g, bk60, tris60, U=U, xG0=(LCB60, 0.0, 0.0), pivot=(LCB60, 0.0, 0.0), use_surface_forces=True)
-        res = solve_steady_active_set_anderson(sol, free_heave_pitch=True, mass=M60, A_wp=Awp60, I_L=IL60, transom_mode="wet", maxiter_inner=35, mixing=0.65)
+        res = solve_steady_active_set_anderson(sol, free_heave_pitch=True, mass=M60, A_wp=Awp60, I_L=IL60, transom_mode="auto", maxiter_inner=35, mixing=0.65)
         cw_surf = (-sol.last_surf_forces[0] / q_dyn) * 1e3
         cw_cut = (-sol.last_cut_forces[0] / q_dyn) * 1e3
         cf_e3 = ittc57_cf(U * L60 / NU_FW) * 1e3
@@ -722,7 +722,7 @@ def run_hullwave_suite(lam_bin: str, work_dir: str) -> dict:
         print(f"    Fn={fn:.3f}: Cw_sw={cw_surf:+.3f} Cw_cc={cw_cut:+.3f} (EFD Cwp={cwp_efd:.3f}) | h/L*1e3={sink_pred_e3:+.2f} (EFD {sink_efd_e3:+.2f}) | trim={trim_pred_deg:+.3f}deg (EFD {trim_efd_deg:+.3f}) ({res['wall_s']:.1f}s)")
     results["series60_cb060"] = rows60
 
-    # 5c. DSYHS Sysser 01 (UCI #1, grid sized to overall overhang length L_oa = 2.14 m)
+    # 5c. DSYHS Sysser 01 (UCI #1, 50 cells per Lwl = 1.60 m covering overall overhang length L_oa = 2.14 m, free 2-DOF)
     dsyhs = load_lit("dsyhs_yachts.json")
     uci_hulls = {h["uci_hull_index"]: h for h in dsyhs["uci_upright_resistance"]["hulls"]}
     hs_map = {r["Sysser"]: r for r in dsyhs["hydrostatics_model_scale"]}
@@ -733,20 +733,22 @@ def run_hullwave_suite(lam_bin: str, work_dir: str) -> dict:
         r_hs = hs_map[snum]
         L_y = r_hs["lwl0"]
         L_oa = float(xs_b[-1] - xs_b[0])
-        xs_hw, zs_hw, hb_hw, bk_y, tris_y, Awp_y, IL_y = prepare_hw_hull(xs_b, zs_b, hb_b, L_oa, h_brick=0.008, stride_x=2, stride_z=1)
-        x_g, y_g, sig_g, h_g, nu_g = build_scaled_isotropic_grid(L_oa, delta_over_L=0.025)
+        xs_hw, zs_hw, hb_hw, bk_y, tris_y, Awp_y, IL_y = prepare_hw_hull(xs_b, zs_b, hb_b, L_oa, h_brick=0.008, stride_x=1, stride_z=1)
+        x_g, y_g, sig_g, h_g, nu_g = build_scaled_isotropic_grid(L_oa, delta_over_L=0.02 * (L_y / L_oa))
         sol0 = MetalSurfaceSteadySolver(lib, x_g, y_g, sig_g, h_g, nu_g, bk_y, tris_y, U=1.0, use_surface_forces=True)
         sol0.eval_and_precond(np.zeros(sol0.NF), np.zeros(sol0.NF), do_forces=True, do_precond=False)
         V_y = float(sol0.last_hyd[6])
+        LCB_y = float(-sol0.last_hyd[4] / max(sol0.last_hyd[2], 1e-12))
         sol0.close()
-        W_y = RHO_FW * G * V_y
+        M_y = RHO_FW * V_y
+        W_y = M_y * G
         pts = uci_hulls[uci_id]["points"]
         rows_y = []
         print(f"  [DSYHS Sysser {sid}] M6 Surface+WLS (Lwl={L_y:.2f} m, Loa={L_oa:.2f} m, V={V_y:.5f} vs ref {r_hs['volc0']:.5f}):")
         for fn in [0.30, 0.35, 0.40, 0.45]:
             U = fn * math.sqrt(G * L_y)
             sol = MetalSurfaceSteadySolver(lib, x_g, y_g, sig_g, h_g, nu_g, bk_y, tris_y, U=U, use_surface_forces=True)
-            res = solve_steady_active_set_anderson(sol, free_heave_pitch=False, transom_mode="wet", maxiter_inner=25, mixing=0.55)
+            res = solve_steady_active_set_anderson(sol, free_heave_pitch=False, transom_mode="auto", maxiter_inner=30, mixing=0.50)
             rw_sw = (-sol.last_surf_forces[0] / W_y) * 1e3
             rw_cc = (-sol.last_cut_forces[0] / W_y) * 1e3
             efd_e3 = float(np.interp(fn, [p["Fn"] for p in pts], [p["Rr_over_W_e3"] for p in pts]))
