@@ -4,7 +4,6 @@ package stdlib.cutcell
 
 import stdlib.core.*
 import stdlib.vec.*
-import stdlib.stencil3d.*
 
 // Discrete boundary-condition topology tags (`bcTag: I32`), decoupled from continuous wave-sponge
 // relaxation weights (`spongeW: T`, `> 0` incident wave-maker, `< 0` calm absorbing beach, `0` inactive).
@@ -1530,7 +1529,6 @@ def cutMgBuildLevel0PeriodicS[T: Float, N](
   val nyz = ny * nz
   val zeroT: T = 0.0
   val oneT: T = 1.0
-  val diagFloor: T = selectPrec(zeroT, 1.0e-12)
   val zC = Complex(zeroT, zeroT)
   val zV = Vec3(zeroT, zeroT, zeroT)
   val (cX, cY, cZ, diagInfo) = View.map(
@@ -1555,7 +1553,7 @@ def cutMgBuildLevel0PeriodicS[T: Float, N](
         by.re * (oneT - a.ym) + by.im * (oneT - a.yp) +
         bz.re * (oneT - a.zm) + bz.im * (oneT - a.zp) + dEx
       val diag = bx.re + bx.im + by.re + by.im + bz.re + bz.im + dEx
-      val invD = if (diag > diagFloor) { oneT / diag } else { zeroT }
+      val invD = if (diag > 1.0e-12) { oneT / diag } else { zeroT }
       (cxC, cyC, czC, Vec3(invD, dexAct, aSgn))
     } else {
       (zC, zC, zC, zV)
@@ -1575,7 +1573,6 @@ def cutMgBuildLevel0ZeroS[T: Float, N](
   val nyz = ny * nz
   val zeroT: T = 0.0
   val oneT: T = 1.0
-  val diagFloor: T = selectPrec(zeroT, 1.0e-12)
   val zC = Complex(zeroT, zeroT)
   val zV = Vec3(zeroT, zeroT, zeroT)
   val (cX, cY, cZ, diagInfo) = View.map(
@@ -1601,7 +1598,7 @@ def cutMgBuildLevel0ZeroS[T: Float, N](
         bz.re * (oneT - a.zm) + bz.im * (oneT - a.zp)
       ) + sigmaReg
       val diag = invDx2 * (bx.re + bx.im + by.re + by.im + bz.re + bz.im) + sigmaReg
-      val invD = if (diag > diagFloor) { oneT / diag } else { zeroT }
+      val invD = if (diag > 1.0e-12) { oneT / diag } else { zeroT }
       (cxC, cyC, czC, Vec3(invD, dexAct, aSgn))
     } else {
       (zC, zC, zC, zV)
@@ -1626,7 +1623,6 @@ def cutMgCoarsenSized[T: Float, NF, NC](
   val nc2 = nx2 * nyz2
   val zeroT: T = 0.0
   val oneT: T = 1.0
-  val diagFloor: T = selectPrec(zeroT, 1.0e-12)
   val zeroC = Complex(zeroT, zeroT)
   val zeroV = Vec3(zeroT, zeroT, zeroT)
   val keepShape = shapeC.size
@@ -1727,7 +1723,7 @@ def cutMgCoarsenSized[T: Float, NF, NC](
 
         val dexC = d000.y + d001.y + d010.y + d011.y + d100.y + d101.y + d110.y + d111.y
         val diagC = bx.re + bx.im + by.re + by.im + bz.re + bz.im + dexC
-        val invDC = if (diagC > diagFloor) { oneT / diagC } else { zeroT }
+        val invDC = if (diagC > 1.0e-12) { oneT / diagC } else { zeroT }
         val s = cx + cy + cz
         val aSgnC = select((s - (s / 2) * 2) == 0, oneT, -oneT)
         (bx, by, bz, Vec3(invDC, dexC, aSgnC))
@@ -2036,7 +2032,6 @@ def cutMgProlongRbBlackSized[T: Float, NF, NC](
   val ny = dims._2
   val nz = dims._3
   val nyz = ny * nz
-  val nc = nx * nyz
   val ny2 = (ny + 1) / 2
   val nz2 = (nz + 1) / 2
   val nyz2 = ny2 * nz2
@@ -2045,69 +2040,65 @@ def cutMgProlongRbBlackSized[T: Float, NF, NC](
   val lastCz2 = (nz - 1) / 2
   val zeroT: T = 0.0
   View.map(0 until NF, z.stencil6(dims, Halo.Periodic), r, diagInfo, cX, cY, cZ) { (idx, zs, rC, di, bx, by, bz) =>
-    if (idx < nc) {
-      val aSgn = di.z
-      if (aSgn == zeroT) {
-        zeroT
-      } else {
-        val cx = idx / nyz
-        val rem = idx - cx * nyz
-        val cy = rem / nz
-        val cz = rem - cy * nz
-        val cx2Raw = cx / 2
-        val cy2Raw = cy / 2
-        val cz2 = cz / 2
-        val cx2 = cx2Raw * nyz2
-        val cy2 = cy2Raw * nz2
-        val ecIdx = cx2 + cy2 + cz2
-        val ecSelf = ec(ecIdx)
-        if (aSgn > 0.5) {
-          zs.c + ecSelf
-        } else {
-          val cxEven = cx == cx2Raw * 2
-          val cyEven = cy == cy2Raw * 2
-          val czEven = cz == cz2 * 2
-          val oxm = if (bx.re != zeroT) {
-            val ecXm = if (cx > 0) (if (cxEven) ec(ecIdx - nyz2) else ecSelf) else ec(lastCx2 + cy2 + cz2)
-            bx.re * (zs.xm + ecXm)
-          } else {
-            zeroT
-          }
-          val oxp = if (bx.im != zeroT) {
-            val ecXp = if (cx + 1 < nx) (if (cxEven) ecSelf else ec(ecIdx + nyz2)) else ec(cy2 + cz2)
-            bx.im * (zs.xp + ecXp)
-          } else {
-            zeroT
-          }
-          val oym = if (by.re != zeroT) {
-            val ecYm = if (cy > 0) (if (cyEven) ec(ecIdx - nz2) else ecSelf) else ec(cx2 + lastCy2 + cz2)
-            by.re * (zs.ym + ecYm)
-          } else {
-            zeroT
-          }
-          val oyp = if (by.im != zeroT) {
-            val ecYp = if (cy + 1 < ny) (if (cyEven) ecSelf else ec(ecIdx + nz2)) else ec(cx2 + cz2)
-            by.im * (zs.yp + ecYp)
-          } else {
-            zeroT
-          }
-          val ozm = if (bz.re != zeroT) {
-            val ecZm = if (cz > 0) (if (czEven) ec(ecIdx - 1) else ecSelf) else ec(cx2 + cy2 + lastCz2)
-            bz.re * (zs.zm + ecZm)
-          } else {
-            zeroT
-          }
-          val ozp = if (bz.im != zeroT) {
-            val ecZp = if (cz + 1 < nz) (if (czEven) ecSelf else ec(ecIdx + 1)) else ec(cx2 + cy2)
-            bz.im * (zs.zp + ecZp)
-          } else {
-            zeroT
-          }
-          (rC + (oxm + oxp + oym + oyp + ozm + ozp)) * di.x
-        }
-      }
-    } else {
+    val aSgn = di.z
+    if (aSgn == zeroT) {
       zeroT
+    } else {
+      val cx = idx / nyz
+      val rem = idx - cx * nyz
+      val cy = rem / nz
+      val cz = rem - cy * nz
+      val cx2Raw = cx / 2
+      val cy2Raw = cy / 2
+      val cz2 = cz / 2
+      val cx2 = cx2Raw * nyz2
+      val cy2 = cy2Raw * nz2
+      val ecIdx = cx2 + cy2 + cz2
+      val ecSelf = ec(ecIdx)
+      if (aSgn > 0.5) {
+        zs.c + ecSelf
+      } else {
+        val cxEven = cx == cx2Raw * 2
+        val cyEven = cy == cy2Raw * 2
+        val czEven = cz == cz2 * 2
+        val oxm = if (bx.re != zeroT) {
+          val ecXm = if (cx > 0) (if (cxEven) ec(ecIdx - nyz2) else ecSelf) else ec(lastCx2 + cy2 + cz2)
+          bx.re * (zs.xm + ecXm)
+        } else {
+          zeroT
+        }
+        val oxp = if (bx.im != zeroT) {
+          val ecXp = if (cx + 1 < nx) (if (cxEven) ecSelf else ec(ecIdx + nyz2)) else ec(cy2 + cz2)
+          bx.im * (zs.xp + ecXp)
+        } else {
+          zeroT
+        }
+        val oym = if (by.re != zeroT) {
+          val ecYm = if (cy > 0) (if (cyEven) ec(ecIdx - nz2) else ecSelf) else ec(cx2 + lastCy2 + cz2)
+          by.re * (zs.ym + ecYm)
+        } else {
+          zeroT
+        }
+        val oyp = if (by.im != zeroT) {
+          val ecYp = if (cy + 1 < ny) (if (cyEven) ecSelf else ec(ecIdx + nz2)) else ec(cx2 + cz2)
+          by.im * (zs.yp + ecYp)
+        } else {
+          zeroT
+        }
+        val ozm = if (bz.re != zeroT) {
+          val ecZm = if (cz > 0) (if (czEven) ec(ecIdx - 1) else ecSelf) else ec(cx2 + cy2 + lastCz2)
+          bz.re * (zs.zm + ecZm)
+        } else {
+          zeroT
+        }
+        val ozp = if (bz.im != zeroT) {
+          val ecZp = if (cz + 1 < nz) (if (czEven) ecSelf else ec(ecIdx + 1)) else ec(cx2 + cy2)
+          bz.im * (zs.zp + ecZp)
+        } else {
+          zeroT
+        }
+        (rC + (oxm + oxp + oym + oyp + ozm + ozp)) * di.x
+      }
     }
   }.toBuf
 }

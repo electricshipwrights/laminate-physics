@@ -2322,12 +2322,18 @@ kernel def if4_sdf_prgh_poisson_pcg[N](
     val rhoC = rhoOf(c._1._1._1.re)
     val actPC = sdfActP(c, negCut)
     val openC = c._2._2._2
-    val opXm = actPC * sdfActP(s.xm, negCut) * s.xm._2._2._2.x
-    val opXp = actPC * sdfActP(s.xp, negCut) * openC.x
-    val opYm = actPC * sdfActP(s.ym, negCut) * s.ym._2._2._2.y
-    val opYp = actPC * sdfActP(s.yp, negCut) * openC.y
-    val opZm = actPC * sdfActP(s.zm, negCut) * s.zm._2._2._2.z
-    val opZp = actPC * sdfActP(s.zp, negCut) * openC.z
+    val rawXm = actPC * sdfActP(s.xm, negCut) * s.xm._2._2._2.x
+    val rawXp = actPC * sdfActP(s.xp, negCut) * openC.x
+    val rawYm = actPC * sdfActP(s.ym, negCut) * s.ym._2._2._2.y
+    val rawYp = actPC * sdfActP(s.yp, negCut) * openC.y
+    val rawZm = actPC * sdfActP(s.zm, negCut) * s.zm._2._2._2.z
+    val rawZp = actPC * sdfActP(s.zp, negCut) * openC.z
+    val opXm = select(rawXm > aperFloor, rawXm, 0.0)
+    val opXp = select(rawXp > aperFloor, rawXp, 0.0)
+    val opYm = select(rawYm > aperFloor, rawYm, 0.0)
+    val opYp = select(rawYp > aperFloor, rawYp, 0.0)
+    val opZm = select(rawZm > aperFloor, rawZm, 0.0)
+    val opZp = select(rawZp > aperFloor, rawZp, 0.0)
     val bx = Complex(
       select(opXm > 0.0, invRhoAvg(rhoC, rhoOf(s.xm._1._1._1.re)) * opXm, 0.0),
       select(opXp > 0.0, invRhoAvg(rhoC, rhoOf(s.xp._1._1._1.re)) * opXp, 0.0),
@@ -2342,7 +2348,7 @@ kernel def if4_sdf_prgh_poisson_pcg[N](
     )
     val aperSum = opXm + opXp + opYm + opYp + opZm + opZp
     val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
-    val ac: F32 = select(sdfActVof(c, negCut) > 0.5 && aperSum > aperFloor, 1.0, 0.0)
+    val ac: F32 = select(sdfActVof(c, negCut) > 0.5 && aperSum > 0.0, 1.0, 0.0)
     val w = 0.5 * spongeOf(bc)
     val bTot = bFaceSum + epsReg
     val dEx = ac * (w / ((1.0 - w) * omegaEff)) * bTot
@@ -2405,12 +2411,18 @@ kernel def if4_sdf_prgh_mg[N, N1, N2, N3, N4](
     val rhoC = rhoOf(c._1._1._1.re)
     val actPC = sdfActP(c, negCut)
     val openC = c._2._2._2
-    val opXm = actPC * sdfActP(s.xm, negCut) * s.xm._2._2._2.x
-    val opXp = actPC * sdfActP(s.xp, negCut) * openC.x
-    val opYm = actPC * sdfActP(s.ym, negCut) * s.ym._2._2._2.y
-    val opYp = actPC * sdfActP(s.yp, negCut) * openC.y
-    val opZm = actPC * sdfActP(s.zm, negCut) * s.zm._2._2._2.z
-    val opZp = actPC * sdfActP(s.zp, negCut) * openC.z
+    val rawXm = actPC * sdfActP(s.xm, negCut) * s.xm._2._2._2.x
+    val rawXp = actPC * sdfActP(s.xp, negCut) * openC.x
+    val rawYm = actPC * sdfActP(s.ym, negCut) * s.ym._2._2._2.y
+    val rawYp = actPC * sdfActP(s.yp, negCut) * openC.y
+    val rawZm = actPC * sdfActP(s.zm, negCut) * s.zm._2._2._2.z
+    val rawZp = actPC * sdfActP(s.zp, negCut) * openC.z
+    val opXm = select(rawXm > aperFloor, rawXm, 0.0)
+    val opXp = select(rawXp > aperFloor, rawXp, 0.0)
+    val opYm = select(rawYm > aperFloor, rawYm, 0.0)
+    val opYp = select(rawYp > aperFloor, rawYp, 0.0)
+    val opZm = select(rawZm > aperFloor, rawZm, 0.0)
+    val opZp = select(rawZp > aperFloor, rawZp, 0.0)
     val bx = Complex(
       select(opXm > 0.0, invRhoAvg(rhoC, rhoOf(s.xm._1._1._1.re)) * opXm, 0.0),
       select(opXp > 0.0, invRhoAvg(rhoC, rhoOf(s.xp._1._1._1.re)) * opXp, 0.0),
@@ -2425,7 +2437,7 @@ kernel def if4_sdf_prgh_mg[N, N1, N2, N3, N4](
     )
     val aperSum = opXm + opXp + opYm + opYp + opZm + opZp
     val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
-    val ac: F32 = select(sdfActVof(c, negCut) > 0.5 && aperSum > aperFloor, 1.0, 0.0)
+    val ac: F32 = select(sdfActVof(c, negCut) > 0.5 && aperSum > 0.0, 1.0, 0.0)
     val w = 0.5 * spongeOf(bc)
     val dEx = ac * (w / ((1.0 - w) * omegaEff)) * bFaceSum
     (ac, bx, by, bz, dEx)
