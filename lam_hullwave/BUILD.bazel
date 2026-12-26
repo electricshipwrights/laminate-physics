@@ -214,6 +214,20 @@ lam_corpus(
         ("hw_vlm_grad_multifoil_f64_vjp_c99", "hw_vlm_grad_multifoil_f64.vjp"),
     ]
 ]
+lam_corpus(
+    name = "prop_cad",
+    lay = "prop_cad.lay",
+    problems = "problems_prop_cad.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:vec",
+    ],
+    has_grad = False,
+    vm_size = "medium",
+    c_size = "large",
+    c_timeout = "long",
+)
+
 exports_files([
     "problems.json",
     "problems_rk4.json",
@@ -224,5 +238,6 @@ exports_files([
     "problems_surface.json",
     "problems_vlm.json",
     "problems_prop_grad.json",
+    "problems_prop_cad.json",
     "problems_vlm_grad.json",
 ])
