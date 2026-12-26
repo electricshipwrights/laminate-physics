@@ -84,9 +84,17 @@ def synthesize_jonswap(
     w_hi_over_wp: float = 2.6,
     seed: int = 1,
     spread_s: float | None = None,
+    discretization: str = "jittered",
 ):
-    """Random-phase, frequency-jittered equal-d(omega) discretisation (jitter breaks the 2 pi / d(omega)
-    repeat period). Returns a dict with the component list `(amp, kx, ky, omega0, eps)` and bookkeeping.
+    """Synthesize a K-component linear Airy irregular sea from a JONSWAP spectrum.
+
+    `discretization`:
+      - `"jittered"` (default): random-phase, frequency-jittered equal-d(omega) discretisation
+        (jitter breaks the 2 pi / d(omega) repeat period).
+      - `"equal_energy"`: equal-energy spectral-CDF median discretisation (each component carries
+        identical variance `m0 / k_comp` at CDF quantile `(i + 0.5) / k_comp`, with amplitude
+        `Hs / sqrt(8 * k_comp)` so `hs_discrete == hs` exactly and frequencies concentrate naturally
+        around the narrow JONSWAP peak without uniform-spacing repeat periods).
 
     `spread_s = None` gives a long-crested sea at heading `beta_deg`. Otherwise the sea is short-crested with the
     Longuet-Higgins cos-2s spreading D(theta) ~ cos^(2s)(theta / 2) about `beta_deg`, discretised by single
@@ -94,6 +102,8 @@ def synthesize_jonswap(
     cover the distribution evenly (single summation avoids the spatial non-ergodicity of double summation)."""
     if int(k_comp) < 1:
         raise ValueError(f"k_comp must be >= 1 (got {k_comp})")
+    if discretization not in ("jittered", "equal_energy"):
+        raise ValueError(f"discretization must be 'jittered' or 'equal_energy' (got {discretization!r})")
     k_comp = int(k_comp)
     rng = np.random.default_rng(seed)
     wp = 2.0 * math.pi / tp
@@ -105,11 +115,44 @@ def synthesize_jonswap(
     # same (omega_i, a_i, eps_i) realisation as the long-crested one (paired A/B comparison of spreading), and the
     # long-crested random stream is unchanged.
     freq = []
-    for i in range(k_comp):
-        w = w_lo + (i + rng.uniform(0.15, 0.85)) * dw
-        amp = math.sqrt(2.0 * float(jonswap(w, hs, tp, gamma)) * dw)
-        eps = float(rng.uniform(0.0, 2.0 * math.pi))
-        freq.append((w, amp, wavenumber(w, h), eps))
+    peak_dw_over_fwhm = None
+    if discretization == "jittered":
+        for i in range(k_comp):
+            w = w_lo + (i + rng.uniform(0.15, 0.85)) * dw
+            amp = math.sqrt(2.0 * float(jonswap(w, hs, tp, gamma)) * dw)
+            eps = float(rng.uniform(0.0, 2.0 * math.pi))
+            freq.append((w, amp, wavenumber(w, h), eps))
+    else:
+        # Equal-energy CDF-median partitioning on a fine quadrature grid over [w_lo, w_hi].
+        w_grid = np.linspace(w_lo, w_hi, 16385)
+        s_grid = jonswap(w_grid, hs, tp, gamma)
+        trap = 0.5 * (s_grid[:-1] + s_grid[1:]) * np.diff(w_grid)
+        cdf = np.concatenate([[0.0], np.cumsum(trap)])
+        m0_band = float(cdf[-1])
+        if m0_band <= 0.0:
+            raise ValueError(f"JONSWAP spectrum has zero energy in [{w_lo}, {w_hi}]")
+        cdf /= m0_band
+        quantiles = (np.arange(k_comp, dtype=np.float64) + 0.5) / k_comp
+        w_med = np.interp(quantiles, cdf, w_grid)
+        # Preserve exact target total variance m0 = Hs^2 / 16 across the K equal-energy components
+        amp_eq = hs / math.sqrt(8.0 * k_comp)
+        for w in w_med:
+            eps = float(rng.uniform(0.0, 2.0 * math.pi))
+            freq.append((float(w), amp_eq, wavenumber(float(w), h), eps))
+        # Peak-resolution diagnostic: local bin spacing at spectral peak vs half-power width (FWHM)
+        s_peak = float(np.max(s_grid))
+        above_half = w_grid[s_grid >= 0.5 * s_peak]
+        fwhm = float(above_half[-1] - above_half[0]) if len(above_half) >= 2 else float(w_hi - w_lo)
+        if k_comp >= 2:
+            i_near = int(np.argmin(np.abs(w_med - wp)))
+            local_dw = float(
+                w_med[1] - w_med[0]
+                if i_near == 0
+                else (w_med[-1] - w_med[-2] if i_near == k_comp - 1 else 0.5 * (w_med[i_near + 1] - w_med[i_near - 1]))
+            )
+            peak_dw_over_fwhm = local_dw / max(fwhm, 1e-12)
+        else:
+            peak_dw_over_fwhm = float(w_hi - w_lo) / max(fwhm, 1e-12)
     if spread_s is None:
         thetas = np.zeros(k_comp)
     else:
@@ -132,6 +175,8 @@ def synthesize_jonswap(
         "gamma": gamma,
         "beta_deg": beta_deg,
         "spread_s": spread_s,
+        "discretization": discretization,
+        "peak_dw_over_fwhm": peak_dw_over_fwhm,
         "component_beta_deg": betas,
         "depth_h": h,
         "u_inf": u_inf,

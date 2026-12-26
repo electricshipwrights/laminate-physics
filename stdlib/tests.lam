@@ -9,6 +9,7 @@ import stdlib.panels.*
 import stdlib.turbulence.*
 import stdlib.lbm.*
 import stdlib.vof.*
+import stdlib.roll_damping.*
 
 def evalStd1(in1) = {
   val ((xLn, (yAt, xAt)), ((aSp, (bSp, tauSp)), (tSm, (hA, hB)))) = in1
@@ -140,4 +141,17 @@ def evalStd20Spalding(in20) = {
   val (utNut, ypUp) = spaldingWallLaw(uTan, yWall, nuMol)
   val uPlusInv = spaldingUPlus(yPlusProbe)
   ((utNut, ypUp), uPlusInv)
+}
+
+def evalStd22RollDamping(in22) = {
+  val (((rho, nu), (omega, pRoll)), (((lpp, beam), (draft, sWet)), (((cb, cm), (og, sigma)), dx))) = in22
+  val rF = katoRollRadius(beam, draft, cb, og)
+  val bF = katoFrictionCoeff(rho, sWet, rF, nu, omega)
+  val crSec = ikedaSectionCr(beam, draft, sigma, og)
+  val bE2Sec = ikedaSectionQuadCoeff(rho, beam, draft, sigma, og) * dx
+  val crKaw = kawaharaEddyCr(beam / draft, cb, cm, og / draft)
+  val bE2Kaw = kawaharaEddyQuadCoeff(rho, lpp, draft, beam / draft, cb, cm, og / draft)
+  val mSec = bareHullViscRollTorque(pRoll, bF, bE2Sec)
+  val mKaw = bareHullViscRollTorque(pRoll, bF, bE2Kaw)
+  (((rF, bF), (crSec, bE2Sec)), ((crKaw, bE2Kaw), (mSec, mKaw)))
 }

@@ -12,6 +12,7 @@ import gen_lam_kochin as gk
 import gen_lam_seakeeping as gsk
 import gen_lam_interfoam as gif
 import gen_froude_problems as gfr
+import roll_damping as rd
 
 
 def jint(n):
@@ -1514,6 +1515,36 @@ def main():
         _build_mg21_case((4, 4, 4), closed_neumann=True),   # Closed pure-Neumann 1x1x1 nullspace safety
     ]
 
+    # 22. std22_roll_damping: Kato friction + Ikeda (1977) sectional eddy + Kawahara (2009) whole-hull roll damping
+    #     (keep nu >= 1e-4 so G4 central-FD step h = 1e-7 has negligible truncation error, and avoid
+    #     sigma == 1.0 or exact psi1/psi2 tie discontinuities)
+    roll_cases = [
+        # (rho, nu, omega, p_roll, lpp, beam, draft, s_wet, cb, cm, og, sigma, dx)
+        (1000.0, 1.0e-3, 4.5, 0.35, 3.0, 0.40, 0.12, 1.45, 0.65, 0.96, -0.024, 0.94, 0.05),   # full bilge (2-pt sep)
+        (1025.0, 5.0e-4, 1.2, -0.22, 100.0, 18.0, 5.0, 2400.0, 0.72, 0.97, -0.8, 0.96, 2.0),  # cargo ship midship
+        (998.2, 1.0e-3, 4.58, 0.18, 2.788, 0.374, 0.12, 1.28, 0.55, 0.92, -0.028, 0.82, 0.04), # fine frigate midship
+        (1000.0, 1.0e-3, 3.8, -0.40, 3.0, 0.32, 0.14, 1.15, 0.60, 0.93, 0.015, 0.52, 0.05),   # V-shaped end section (1-pt sep)
+    ]
+    std22_tests = []
+    for rho, nu, omega, p_r, lpp, bm, dr, sw, cb, cm, og, sig, dx in roll_cases:
+        rf = rd.kato_roll_radius(bm, dr, cb, og)
+        bf = rd.kato_friction_coeff(rho, sw, rf, nu, omega)
+        cr_sec = rd.ikeda_section_cr(bm, dr, sig, og)
+        be2_sec = 0.5 * rho * (dr ** 4) * cr_sec * dx
+        cr_kaw = rd.kawahara_eddy_cr(bm / dr, cb, cm, og / dr)
+        be2_kaw = rd.kawahara_eddy_quad_coeff(rho, lpp, dr, bm / dr, cb, cm, og / dr)
+        m_sec = rd.bare_hull_visc_roll_torque(p_r, bf, be2_sec)
+        m_kaw = rd.bare_hull_visc_roll_torque(p_r, bf, be2_kaw)
+        inp = jpair(
+            jpair(jpair(rho, nu), jpair(omega, p_r)),
+            jpair(jpair(jpair(lpp, bm), jpair(dr, sw)), jpair(jpair(jpair(cb, cm), jpair(og, sig)), dx)),
+        )
+        out = jpair(
+            jpair(jpair(rf, bf), jpair(cr_sec, be2_sec)),
+            jpair(jpair(cr_kaw, be2_kaw), jpair(m_sec, m_kaw)),
+        )
+        std22_tests.append({"in": [inp], "out": out})
+
     problems = [
         {"id": "std1_math_transcend", "max_dispatches": 1, "max_w_dyn": 385.0, "tests": std1_tests},
         {"id": "std2_vec_quat", "max_dispatches": 1, "max_w_dyn": 560.0, "tests": std2_tests},
@@ -1575,6 +1606,7 @@ def main():
         {"id": "std19_rigid6dof", "max_dispatches": 1, "max_w_dyn": 20620.0, "tests": std19_tests},
         {"id": "std20_spalding_wall_law", "max_dispatches": 1, "max_w_dyn": 2645.0, "tests": std20_tests},
         {"id": "std21_cutcell_mg_sized", "max_dispatches": 177, "max_w_dyn": 2840.0, "tests": std21_tests},
+        {"id": "std22_roll_damping", "max_dispatches": 1, "max_w_dyn": 1200.0, "tests": std22_tests},
     ]
 
     total_vecs = sum(len(p["tests"]) for p in problems)

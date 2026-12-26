@@ -280,3 +280,11 @@ kernel def std21_cutcell_mg_sized[N, N1, N2, N3, N4](
 ): Buf[F64, N] = {
   cutMgSolvePeriodic5S(active, (betaX, betaY, betaZ), diagExtra, b0, p0, dims, s1, s2, s3, s4)
 }
+
+// `@grad` zero-speed bare-hull Kato skin-friction + Ikeda (1977) sectional eddy + Kawahara (2009) whole-hull roll damping.
+@grad
+kernel def std22_roll_damping(
+  in22: (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), F64))),
+): (((F64, F64), (F64, F64)), ((F64, F64), (F64, F64))) = {
+  evalStd22RollDamping(in22)
+}

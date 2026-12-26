@@ -55,6 +55,12 @@ lam_library(
 )
 
 lam_library(
+    name = "roll_damping",
+    srcs = ["roll_damping.lam"],
+    deps = [":core"],
+)
+
+lam_library(
     name = "vof",
     srcs = ["vof.lam", "vof.lay"],
     deps = [":core", ":stencil3d", ":vec"],
@@ -95,6 +101,7 @@ lam_corpus(
         ":lbm",
         ":panels",
         ":rigid6dof",
+        ":roll_damping",
         ":rootfind",
         ":stencil3d",
         ":turbulence",

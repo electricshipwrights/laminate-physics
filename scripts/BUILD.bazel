@@ -182,6 +182,19 @@ lam_py_test(
 )
 
 lam_py_test(
+    name = "test_roll_damping_and_closure",
+    script = "test_roll_damping_and_closure.py",
+    data = [
+        ":all_scripts",
+        "//validation:literature",
+        "//validation:remote_manifest_and_sources",
+    ],
+    needs_lam = False,
+    size = "small",
+    tags = ["fast", "focused"],
+)
+
+lam_py_test(
     name = "test_seakeeping_p1_6",
     script = "test_seakeeping_p1_6.py",
     data = [":all_scripts"],

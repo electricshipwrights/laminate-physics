@@ -414,6 +414,94 @@ def build_hull(T, spec, h, table_spacing_over_h=0.5):
     return OffsetHull(xs, zs, H), holes, T
 
 
+def check_mesh_manifold(T: np.ndarray, z_wl: float = 0.0, submerged_tol: float = 0.005, weld_tol: float = 1e-7) -> dict:
+    """Pre-bake topological manifoldness & submerged-open-edge diagnostic for a 3D triangle mesh `T` (n, 3, 3).
+
+    Welds vertices on a `weld_tol` grid, then classifies every undirected edge by incident half-edges:
+      - `open_edges`: edges with count == 1 (boundary / crack)
+      - `nonmanifold_edges`: edges with count > 2
+      - `inconsistent_winding_edges`: 2-incident edges traversed in the same direction (flipped triangle normal)
+      - `submerged_open_edges`: open edges whose midpoint lies below `z_wl - submerged_tol`
+      - `signed_volume`: Divergence-theorem enclosed volume `sum det(v0, v1, v2) / 6` (positive = outward normals)
+
+    A closed, consistently-oriented watertight mesh has `is_watertight_manifold == True`
+    (zero open, non-manifold, and inconsistent-winding edges, and positive signed volume).
+    """
+    T = np.asarray(T, dtype=np.float64)
+    if T.ndim != 3 or T.shape[1:] != (3, 3) or T.shape[0] == 0:
+        raise ValueError(f"Expected non-empty (n, 3, 3) triangle array, got {T.shape}")
+    pts = T.reshape(-1, 3)
+    inv_tol = 1.0 / max(float(weld_tol), 1e-12)
+    q = np.rint(pts * inv_tol).astype(np.int64)
+    _, inv = np.unique(q, axis=0, return_inverse=True)
+    idx = inv.reshape(-1, 3)
+
+    # Signed volume & degenerate triangle count
+    v0, v1, v2 = T[:, 0], T[:, 1], T[:, 2]
+    cross = np.cross(v1 - v0, v2 - v0)
+    area2 = np.linalg.norm(cross, axis=1)
+    degenerate_tris = int(np.count_nonzero(area2 <= 1e-16))
+    signed_vol = float(np.sum(np.einsum("ij,ij->i", v0, np.cross(v1, v2))) / 6.0)
+
+    # Directed half-edges on non-degenerate triangles
+    edge_dirs: dict[tuple[int, int], list[int]] = {}
+    edge_pts: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
+    for ti in range(idx.shape[0]):
+        a, b, c = int(idx[ti, 0]), int(idx[ti, 1]), int(idx[ti, 2])
+        if a == b or b == c or c == a:
+            continue
+        tri_pts = T[ti]
+        for (u, v, pi, pj) in ((a, b, 0, 1), (b, c, 1, 2), (c, a, 2, 0)):
+            if u < v:
+                key, sgn = (u, v), 1
+            else:
+                key, sgn = (v, u), -1
+            if key not in edge_dirs:
+                edge_dirs[key] = [sgn]
+                edge_pts[key] = (tri_pts[pi], tri_pts[pj])
+            else:
+                edge_dirs[key].append(sgn)
+
+    open_edges = 0
+    nonmanifold_edges = 0
+    inconsistent_winding = 0
+    submerged_open = 0
+    submerged_open_len = 0.0
+    z_cut = float(z_wl) - float(submerged_tol)
+    for key, dirs in edge_dirs.items():
+        m = len(dirs)
+        if m == 1:
+            open_edges += 1
+            p0, p1 = edge_pts[key]
+            if 0.5 * (p0[2] + p1[2]) < z_cut:
+                submerged_open += 1
+                submerged_open_len += float(np.linalg.norm(p1 - p0))
+        elif m == 2:
+            if dirs[0] + dirs[1] != 0:
+                inconsistent_winding += 1
+        else:
+            nonmanifold_edges += 1
+
+    is_watertight = (
+        open_edges == 0
+        and nonmanifold_edges == 0
+        and inconsistent_winding == 0
+        and signed_vol > 0.0
+    )
+    return {
+        "triangles": int(T.shape[0]),
+        "degenerate_triangles": degenerate_tris,
+        "unique_edges": len(edge_dirs),
+        "open_edges": open_edges,
+        "nonmanifold_edges": nonmanifold_edges,
+        "inconsistent_winding_edges": inconsistent_winding,
+        "submerged_open_edges": submerged_open,
+        "submerged_open_length_m": submerged_open_len,
+        "signed_volume_m3": signed_vol,
+        "is_watertight_manifold": is_watertight,
+    }
+
+
 def cad_fidelity(hull, T, h, z_min):
     """Distance from the CAD mesh vertices (folded to y >= 0, at or above the table's base) to the
     table surface, in units of h."""
@@ -465,12 +553,21 @@ def main() -> int:
         cad, digest = fetch_cad(name, spec, args.cad)
         T = to_body_frame(tessellate(cad, spec["sew_tol"], spec["deflection"], spec.get("angle_deg", 5.0)), spec)
         if spec.get("direct_mesh", False):
+            topo = check_mesh_manifold(T, z_wl=0.0)
+            if spec.get("watertight", True) and topo["submerged_open_edges"] > 0:
+                raise RuntimeError(
+                    f"[{name}] watertight=True mesh has {topo['submerged_open_edges']} submerged open edges "
+                    f"(length {topo['submerged_open_length_m']:.4f} m) and {topo['inconsistent_winding_edges']} "
+                    "inconsistent-winding edges; repair mesh before baking."
+                )
             hull = ClosedMeshHull(T, watertight=spec.get("watertight", True))
             holes = 0
             print(f"[{name}] direct 3D mesh {T.shape[0]} triangles -> {hull.tris.shape[0]} stbd triangles "
-                  f"(watertight={hull.watertight}), {time.time() - t0:.1f} s")
+                  f"(watertight={hull.watertight}, open_edges={topo['open_edges']}, "
+                  f"submerged_open={topo['submerged_open_edges']}, bad_wind={topo['inconsistent_winding_edges']}, "
+                  f"signed_vol={topo['signed_volume_m3']:.5f} m^3), {time.time() - t0:.1f} s")
             info = {**spec["ref"], "source": spec["source"], "url": spec["url"], "archive_sha256": digest,
-                    "direct_mesh": True, "watertight": hull.watertight}
+                    "direct_mesh": True, "watertight": hull.watertight, "mesh_topology": topo}
         else:
             hull, holes, T = build_hull(T, spec, h)
             print(f"[{name}] CAD {T.shape[0]} triangles -> table {hull.xs.size} x {hull.zs.size} "

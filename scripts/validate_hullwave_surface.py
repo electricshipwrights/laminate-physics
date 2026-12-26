@@ -846,6 +846,8 @@ typedef struct {
     id<MTLBuffer> bwaves, bitgt_out;
     double transom_dry_frac, transom_sep_frac, last_dry_frac;
     int32_t transom_auto;
+    // Optional bare-hull viscous roll damping (Kato linear + Ikeda/Kawahara quadratic, B_W excluded)
+    double roll_damp_lin, roll_damp_quad;
 
     // Optional live M7 VLM submerged lifting foil + circular-buffer wake (potential split phi = phi_r + phi_v)
     int32_t has_vlm, NB, NS, n_wake_rows, NW;
@@ -1291,6 +1293,12 @@ void hw_sc_set_transom_bc(void* ptr, double dry_frac, double sep_frac, int32_t a
     c->transom_sep_frac = sep_frac;
     c->transom_auto = auto_mode;
     c->last_dry_frac = dry_frac;
+}
+
+void hw_sc_set_roll_damping(void* ptr, double b_lin, double b_quad) {
+    HwSurfCoupledCtx* c = (HwSurfCoupledCtx*)ptr;
+    c->roll_damp_lin = (b_lin > 0.0) ? b_lin : 0.0;
+    c->roll_damp_quad = (b_quad > 0.0) ? b_quad : 0.0;
 }
 
 void hw_sc_set_vlm_foil(
@@ -1973,6 +1981,18 @@ static int sc_eval_stage(
         for (int i = 0; i < 6; i++) F0_all[i] += f_vlm[i];
     }
 
+    // 8c. Optional viscous bare-hull roll damping moment in body frame (rotated to world frame)
+    if (c->roll_damp_lin > 0.0 || c->roll_damp_quad > 0.0) {
+        double R_d[9];
+        quat_to_rot(s.q, R_d);
+        // Body-frame roll rate p = (R^T * omega)_x = R[0]*wx + R[3]*wy + R[6]*wz
+        double p_body = R_d[0]*s.omega[0] + R_d[3]*s.omega[1] + R_d[6]*s.omega[2];
+        double m_visc_x = -(c->roll_damp_lin * p_body + c->roll_damp_quad * fabs(p_body) * p_body);
+        F0_all[3] += R_d[0] * m_visc_x;
+        F0_all[4] += R_d[3] * m_visc_x;
+        F0_all[5] += R_d[6] * m_visc_x;
+    }
+
     double a_body[6], Q_body[6];
     sc_solve_body_accel(c, &s, Udot, A_mat, F0_all, a_body, Q_body);
     memcpy(c->last_A, A_mat, 36 * sizeof(double));
@@ -2262,6 +2282,7 @@ def build_metal_surface_lib(lam_bin: str, build_dir: str) -> ctypes.CDLL:
         ctypes.c_void_p, ctypes.c_int32, c_f64p, ctypes.c_double, ctypes.c_double,
     ]
     lib.hw_sc_set_transom_bc.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_double, ctypes.c_int32]
+    lib.hw_sc_set_roll_damping.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_double]
     lib.hw_sc_set_vlm_foil.argtypes = [
         ctypes.c_void_p, ctypes.c_int32, c_f32p, ctypes.c_int32, c_i32p,
         ctypes.c_int32, ctypes.c_double, ctypes.c_int32,
@@ -2944,6 +2965,16 @@ class MetalSurfaceCoupledSolver:
 
     def set_transom_bc(self, dry_frac: float = 0.0, sep_frac: float = 1.0, auto: bool = False):
         self.lib.hw_sc_set_transom_bc(self.ptr, float(dry_frac), float(sep_frac), int(1 if auto else 0))
+
+    def set_roll_damping(self, b_lin: float = 0.0, b_quad: float = 0.0, ledger=None):
+        """Apply external bare-hull viscous roll damping `M_x = -(b_lin * p + b_quad * |p| * p)`
+        in the body frame. Wave-making damping (`B_W`) must be excluded because HullWave's 3D
+        potential flow already solves wave radiation; pass a `RollForceLedger` to enforce this."""
+        if ledger is not None:
+            ledger.validate()
+        if b_lin < 0.0 or b_quad < 0.0:
+            raise ValueError(f"Roll damping coefficients must be non-negative (got b_lin={b_lin}, b_quad={b_quad})")
+        self.lib.hw_sc_set_roll_damping(self.ptr, float(b_lin), float(b_quad))
 
     def set_vlm_foil(self, panels_f32: np.ndarray, te_idx: np.ndarray, n_wake_rows: int = 40, wake_eps: float = 1e-3, vlm_iters: int = 2):
         pf = np.ascontiguousarray(panels_f32, dtype=np.float32)
