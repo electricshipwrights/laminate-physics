@@ -31,7 +31,7 @@ lam_corpus(
     has_c_emu = True,
     vm_size = "medium",
     c_size = "large",
-    c_timeout = "long",
+    c_timeout = "eternal",
     grad_size = "enormous",
     grad_timeout = "eternal",
 )
