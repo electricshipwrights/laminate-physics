@@ -1614,7 +1614,7 @@ kernel def hull_vbs_sdf_bake_f64[N, NUK, NVK, SU, SV, NST, NP](
     val topoSign = if (winding(pid) > twoPi) { -1.0 } else { 1.0 }
     val uTol = 1.0e-3 * uDomSpan
     val vTol = 1.0e-3 * vDomSpan
-    val nearChine = hasChine && ((finV - vSplit).abs < vTol)
+    val nearChine = hasChine && ((finV - vSplit).abs < vTol) && (finCapW > 1.0 - 1.0e-6)
     val nearSheer = (finV > vMax - vTol) && (finCapW > 1.0 - 1.0e-6) && (params.capDeck != 0)
     val nearTr    = (finU > uMax - uTol) && (finCapW > 1.0 - 1.0e-6) && (params.capTransom != 0)
     val nearBw    = (finU < uMin + uTol) && (finCapW > 1.0 - 1.0e-6) && (params.capBow != 0)
@@ -1629,11 +1629,13 @@ kernel def hull_vbs_sdf_bake_f64[N, NUK, NVK, SU, SV, NST, NP](
     val dotP1 = disp.dot(nEnd1)
     val chineOut = nearChine && !nearEdge && (dist < nearDist) && (dist > 1.0e-12) && (dotP0 > 0.15 * dist) && (dotP1 > 0.15 * dist)
     val chineIn  = nearChine && !nearEdge && (dist < nearDist) && (dist > 1.0e-12) && (dotP0 < -0.15 * dist) && (dotP1 < -0.15 * dist)
-    // Along convex sheer / transom / bow cap edge: check agreement of hull normal & adjacent cap normal!
+    // Along convex sheer / transom / bow cap edge: check agreement of hull normal (`bestN_1`) & adjacent cap normal!
+    // Exclude 3-face corners (`nearSheer && (nearTr || nearBw)`) so corners fall through to `topoSign`.
+    val dotHull = disp.dot(bestN_1)
     val dotAdj = if (nearSheer) { disp.dot(nDeckOut) } else if (nearTr) { disp.dot(nTrOut) } else if (nearBw) { disp.dot(nBwOut) } else { 0.0d }
-    val capEdge = (nearSheer || nearTr || nearBw) && !nearChine && !nearKeel && !nearBowClosed && (dist < nearDist) && (dist > 1.0e-12)
-    val edgeOut = capEdge && (dotN > 0.15 * dist) && (dotAdj > 0.15 * dist)
-    val edgeIn  = capEdge && (dotN < -0.15 * dist) && (dotAdj < -0.15 * dist)
+    val capEdge = (nearSheer || nearTr || nearBw) && !(nearSheer && (nearTr || nearBw)) && !nearChine && !nearKeel && !nearBowClosed && (dist < nearDist) && (dist > 1.0e-12)
+    val edgeOut = capEdge && (dotHull > 0.15 * dist) && (dotAdj > 0.15 * dist)
+    val edgeIn  = capEdge && (dotHull < -0.15 * dist) && (dotAdj < -0.15 * dist)
 
     val sgn = if (smoothHit) {
       if (dotN < 0.0) { -1.0 } else { 1.0 }
