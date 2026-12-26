@@ -26,6 +26,7 @@ _ALL_CORPORA_LIBS = [
     "//lam_froude:froude_lib",
     "//lam_froude:froude_stage1_lib",
     "//lam_hydro:hydrostatics_lib",
+    "//lam_hydro:hull_roll_opt_lib",
     "//lam_hullwave:hullwave_lib",
     "//lam_hullwave:hullwave_rk4_lib",
     "//lam_hullwave:hullwave_coupled_lib",
@@ -56,6 +57,8 @@ _ALL_PROBLEMS = [
     "//lam_froude:problems.json",
     "//lam_froude:problems_stage1.json",
     "//lam_hydro:problems.json",
+    "//lam_hydro:problems_hull_cad.json",
+    "//lam_hydro:problems_hull_roll_opt.json",
     "//lam_hullwave:problems.json",
     "//lam_hullwave:problems_rk4.json",
     "//lam_hullwave:problems_coupled.json",
@@ -178,6 +181,20 @@ lam_py_test(
     name = "test_seakeeping_6dof",
     script = "test_seakeeping_6dof.py",
     data = [":all_scripts"],
+    needs_lam = False,
+    size = "small",
+    tags = ["fast", "focused"],
+)
+
+lam_py_test(
+    name = "test_roll_damping_and_closure",
+    script = "test_roll_damping_and_closure.py",
+    data = [
+        ":all_scripts",
+        "//lam_hydro:problems_hull_cad.json",
+        "//validation:literature",
+        "//validation:remote_manifest_and_sources",
+    ],
     needs_lam = False,
     size = "small",
     tags = ["fast", "focused"],

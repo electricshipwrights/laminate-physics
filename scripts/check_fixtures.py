@@ -34,6 +34,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SAFE_GENERATORS: list[tuple[str, tuple[str, ...], str, float]] = [
     ("scripts/gen_stdlib_problems.py", (), "stdlib/problems.json", 1e-12),
     ("scripts/gen_lam_hydro.py", (), "lam_hydro/problems.json", 1e-12),
+    ("scripts/gen_hull_roll_opt.py", ("--gen-fixtures",), "lam_hydro/problems_hull_roll_opt.json", 1e-12),
     ("scripts/gen_lam_kochin.py", (), "lam_kochin/problems.json", 1e-12),
     # Finite-difference reference generators amplify 1-ULP cross-platform libm differences
     # (macOS arm64 vs Linux x86_64) by ~1 / (2 * eps_fd):

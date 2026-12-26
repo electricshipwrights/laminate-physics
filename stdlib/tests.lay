@@ -308,3 +308,19 @@ kernel def std23_plic_vof[N](
 ): (Buf[F64, N], Buf[Vec3[F64], N]) = {
   plicMomWeymouthYueStepVolFracXyz(alpha, vel, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, uCap, true)
 }
+
+// `@grad` zero-speed bare-hull Kato skin-friction + Ikeda (1977) sectional eddy + Kawahara (2009) whole-hull roll damping.
+@grad
+kernel def std24_roll_damping(
+  in24: (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), F64))),
+): (((F64, F64), (F64, F64)), ((F64, F64), (F64, F64))) = {
+  evalStd24RollDamping(in24)
+}
+
+// `@grad` Ikeda bilge-keel (B_BKN0, B_BKH0, B_BKL) and forward-speed (B_F(U), B_E(U), B_L(U)) roll damping.
+@grad
+kernel def std25_roll_damping_bk_speed(
+  in25: (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), (F64, F64)))),
+): (((F64, F64), (F64, F64)), ((F64, F64), (F64, F64))) = {
+  evalStd25RollDampingBkSpeed(in25)
+}

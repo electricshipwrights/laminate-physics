@@ -19,10 +19,24 @@ filegroup(
 )
 
 filegroup(
+    name = "remote_manifest_and_sources",
+    srcs = glob(
+        [
+            "remote_sources.json",
+            "sources/dsyhs/**",
+            "sources/ace_sea_state/**",
+            "sources/s175_modern/**",
+        ],
+        allow_empty = True,
+    ),
+)
+
+filegroup(
     name = "all_data",
     srcs = glob(
         [
             "baselines.json",
+            "remote_sources.json",
             "literature/**",
             "meshes/**",
             "bricks/**",

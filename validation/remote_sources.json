@@ -1,0 +1,374 @@
+{
+  "schema_version": 1,
+  "description": "Checksum-verified upstream manifest for open hydrodynamic validation archives fetched directly from canonical public repositories (4TU.ResearchData, Mendeley Data, Zenodo, University of Edinburgh DataShare, University of Southampton ePrints, US DOE MHKDR, Internet Archive IIHR, GitLab LHEEA). Small open-licensed tabular archives (`archive_in_repo: true`) are committed under `validation/sources/`; oversized (>50 MB) archives and PDFs remain external and are fetched on demand via `scripts/fetch_remote_sources.py`.",
+  "datasets": {
+    "dsyhs_raw": {
+      "title": "Delft Systematic Yacht Hull Series (DSYHS) — Added Resistance in Waves (RAW) Coefficients",
+      "citation": "TU Delft Ship Hydromechanics Laboratory (2006/2022). Delft Systematic Yacht Hull Series RAW coefficients data (corrected). 4TU.ResearchData, DOI: 10.4121/21501423.v1.",
+      "doi": "10.4121/21501423.v1",
+      "license": "CC0-1.0",
+      "archive_in_repo": true,
+      "repo_dir": "validation/sources/dsyhs",
+      "files": [
+        {
+          "name": "DSYHS_RAW_Coefficients_corrected.xls",
+          "upstream_name": "2006 - MDY - Added Resistance in Waves - CoefficientsRAW (corrected).xls",
+          "url": "https://data.4tu.nl/file/16fc98c0-3581-4773-a03d-eefb0851b9e7/3864e621-7d83-4e39-b2c9-f869eaee3f31",
+          "size": 795648,
+          "sha256": "e37845ca10c1c2f4a19f235e0024b68948eb080bd4dbcf12c7a3420232e1493f"
+        }
+      ],
+      "external_docs": [
+        {
+          "name": "DSYHS-RAW-description.pdf",
+          "url": "https://data.4tu.nl/file/16fc98c0-3581-4773-a03d-eefb0851b9e7/920d2fa8-fd5b-4578-8174-07c478d2802f",
+          "size": 206773,
+          "sha256": "15cd2dd7b8b43ce15a734477bf6041a517353ffce6fa2408676c223b9395e964"
+        }
+      ]
+    },
+    "kvlcc2_roll_decay": {
+      "title": "KVLCC2 Bare-Hull Zero-Speed and Forward-Speed Roll-Decay Experiments",
+      "citation": "Alexandersson, M., & Kjellberg, M. (2022). KVLCC2 roll decay, Version 2. Mendeley Data, DOI: 10.17632/2stvkyngj9.2; Alexandersson et al. (2022), Ocean Engineering 245:110391.",
+      "doi": "10.17632/2stvkyngj9.2",
+      "license": "CC-BY-4.0",
+      "archive_in_repo": false,
+      "access_note": "Mendeley Data file downloads (data.mendeley.com/public-files/) currently present a Cloudflare browser challenge to non-browser HTTP clients; download manually via https://data.mendeley.com/datasets/2stvkyngj9/2 and verify against the pinned SHA-256 digests below.",
+      "files": [
+        {
+          "name": "description.txt",
+          "url": "https://data.mendeley.com/public-files/datasets/2stvkyngj9/files/2054cdbb-0ce6-4184-a881-61c444c12446/file_downloaded",
+          "size": 620,
+          "sha256": "5af289a3561f57d7d88350088a3c58248b906ed4cede6b9e70052f8cad8c1793"
+        },
+        {
+          "name": "model_test_parameters.csv",
+          "url": "https://data.mendeley.com/public-files/datasets/2stvkyngj9/files/64f3edde-1177-4ffa-99b4-a26f85a3f8bf/file_downloaded",
+          "size": 1801,
+          "sha256": "1d792a890d968dd6a5df3ebf2cc7a0889e2e350a52282f8a8ee8109140a6f617"
+        },
+        {
+          "name": "model_test_units.csv",
+          "url": "https://data.mendeley.com/public-files/datasets/2stvkyngj9/files/0555d0ca-2f49-41e9-8cf7-7a85bfe13f89/file_downloaded",
+          "size": 48,
+          "sha256": "83b8d4ad3438dc15784a1c34ba8e610ac8379646bf40f4c61ed977ef59e01612"
+        },
+        {
+          "name": "model_test_21337.csv",
+          "url": "https://data.mendeley.com/public-files/datasets/2stvkyngj9/files/7fd89fb1-92de-422d-8932-70d01baef94a/file_downloaded",
+          "size": 1279618,
+          "sha256": "9a5ed4a7a40b988fafc35f3ad984a3332dd819b4c7b7718c17a37aee56d3dd0c"
+        },
+        {
+          "name": "model_test_21338.csv",
+          "url": "https://data.mendeley.com/public-files/datasets/2stvkyngj9/files/f81c04de-fba9-4147-a4eb-bb107b03d4b2/file_downloaded",
+          "size": 2791060,
+          "sha256": "015dff27cb20eb84b31aa4565652def77bfb7161c91b1250a481a41c2a666018"
+        },
+        {
+          "name": "model_test_21340.csv",
+          "url": "https://data.mendeley.com/public-files/datasets/2stvkyngj9/files/14ac0804-b99f-47ff-9ae7-533caddffda1/file_downloaded",
+          "size": 1259770,
+          "sha256": "09308797d437e2515c5d1ee749819f489cd8636a01bd2434a97209583bdcb30f"
+        },
+        {
+          "name": "fnpf_parameters.csv",
+          "url": "https://data.mendeley.com/public-files/datasets/2stvkyngj9/files/8ee90b67-6163-40fd-b692-1e4767faf939/file_downloaded",
+          "size": 3061,
+          "sha256": "637207095f207e171f79a466f02f521c986263ae22515991786f7d6d4df90b0c"
+        },
+        {
+          "name": "fnpf_kvlcc2_rolldecay_0kn.csv",
+          "url": "https://data.mendeley.com/public-files/datasets/2stvkyngj9/files/3b69af19-f125-4217-b467-65c62edfd3cd/file_downloaded",
+          "size": 925936,
+          "sha256": "bee715eea5a22b3dcf4d94188fae4dcbea2024d042deb1efbfc4159082ef39c7"
+        },
+        {
+          "name": "fnpf_kvlcc2_rolldecay_15-5kn_const_large2.csv",
+          "url": "https://data.mendeley.com/public-files/datasets/2stvkyngj9/files/3503ab4d-2a6d-492e-bfa2-07ffd8410a53/file_downloaded",
+          "size": 476418,
+          "sha256": "1899a9f509d488b4ffc9f9de1c0a5812a44dfa0bf25cb844b9479562ce8766d1"
+        },
+        {
+          "name": "fnpf_kvlcc2_rolldecay_15-5kn_ikeda_dev.csv",
+          "url": "https://data.mendeley.com/public-files/datasets/2stvkyngj9/files/4c44c211-3884-43c8-8275-827639e374ff/file_downloaded",
+          "size": 168072,
+          "sha256": "8180c1d033c735c07f83ad0580ef5ec94703e303f84fa77f2b6e4d5bc1edf3d9"
+        }
+      ]
+    },
+    "ikeda_roll_damping": {
+      "title": "Ikeda Two-Dimensional Cylinder Roll-Damping Sections",
+      "citation": "Alexandersson, M. (2022). Ikeda two-dimensional cylinders, Version 1. Mendeley Data, DOI: 10.17632/p3r9nmtvyj.1; Ikeda, Himeno & Tanaka (1977, JSNAJ 142:54-64; 1978, JSNAJ 143:113-125).",
+      "doi": "10.17632/p3r9nmtvyj.1",
+      "license": "CC-BY-4.0",
+      "archive_in_repo": false,
+      "access_note": "Mendeley Data file downloads currently present a Cloudflare browser challenge; download manually via https://data.mendeley.com/datasets/p3r9nmtvyj/1 and verify against the pinned SHA-256 digests below.",
+      "files": [
+        {
+          "name": "description.txt",
+          "url": "https://data.mendeley.com/public-files/datasets/p3r9nmtvyj/files/22ca7843-3fb4-42af-8057-c6d0d0fc25fb/file_downloaded",
+          "size": 934,
+          "sha256": "039156166ca545247de2d7cc3165caec0132975c96542fe7a16c6d86d0162cd4"
+        },
+        {
+          "name": "ikeda_sections.csv",
+          "url": "https://data.mendeley.com/public-files/datasets/p3r9nmtvyj/files/e334ce4b-0238-4ca6-9c41-183f871bfafc/file_downloaded",
+          "size": 3493,
+          "sha256": "0df9197408773b2c839094d4b379a64778ccd26f462f916f861dfee21387d7db"
+        }
+      ]
+    },
+    "ace_sea_state": {
+      "title": "Antarctic Circumnavigation Expedition (ACE) Full-Scale Reconstructed Sea State",
+      "citation": "Derkani, M. H., Alberello, A., Nelli, F., Bennetts, L. G., Hessner, K. G., MacHutchon, K., Reichert, K., Aouf, L., Khan, S., & Toffoli, A. (2021). Reconstructed sea state using ship motion data recorded during ACE. Zenodo, DOI: 10.5281/zenodo.4541564.",
+      "doi": "10.5281/zenodo.4541564",
+      "license": "CC-BY-4.0",
+      "archive_in_repo": true,
+      "repo_dir": "validation/sources/ace_sea_state",
+      "files": [
+        {
+          "name": "README.txt",
+          "url": "https://zenodo.org/records/4541564/files/README.txt",
+          "size": 5724,
+          "sha256": "0a22c347825fd6e44b1fb4918e2b8c6e43f270619998703c6586008bb468ca59"
+        },
+        {
+          "name": "data_file_header.txt",
+          "url": "https://zenodo.org/records/4541564/files/data_file_header.txt",
+          "size": 722,
+          "sha256": "0c5a2194127ce769d02c78c1f99e2f56539ab4b95294ebe59a0639e81b2a1514"
+        },
+        {
+          "name": "frictionless_data_schema.zip",
+          "url": "https://zenodo.org/records/4541564/files/frictionless_data_schema.zip",
+          "size": 2984,
+          "sha256": "f2abf396ec2c8bebe1ab8b07d6dcf6f8e1fb96696616a5c8ed49de45691c2869"
+        },
+        {
+          "name": "Reconstructed-Sea-State.csv",
+          "url": "https://zenodo.org/records/4541564/files/Reconstructed-Sea-State.csv",
+          "size": 1648697,
+          "sha256": "188cf7a0025c6e2e100d5cf37d239eb50ec608dcf1e744371d407bd1d124da11"
+        }
+      ]
+    },
+    "s175_modern_meta": {
+      "title": "Modern S-175 Extreme-Wave & Bow-Variant Campaign — Logbook & README",
+      "citation": "Boon, A. D., & Wellens, P. R. (2024). Large experimental data set for extreme wave impacts on S175 ship with and without surge and with various bow drafts and freeboards. 4TU.ResearchData, DOI: 10.4121/15f0d739-b84c-48f3-879a-68c08f068ab3.",
+      "doi": "10.4121/15f0d739-b84c-48f3-879a-68c08f068ab3",
+      "license": "CC-BY-NC-4.0",
+      "archive_in_repo": true,
+      "repo_dir": "validation/sources/s175_modern",
+      "files": [
+        {
+          "name": "README.txt",
+          "url": "https://data.4tu.nl/file/15f0d739-b84c-48f3-879a-68c08f068ab3/5cd2d0b1-baf2-45e4-809a-76ccf75b859b",
+          "size": 10069,
+          "sha256": "3e4bf03d180b47ef205c5cbd92cef9f36ea70e60b402643af9a92b67760897bd"
+        },
+        {
+          "name": "Logbook_exp.xlsx",
+          "url": "https://data.4tu.nl/file/15f0d739-b84c-48f3-879a-68c08f068ab3/1f075dcf-23ee-42a1-a968-b7067ae7c5bf",
+          "size": 57994,
+          "sha256": "9d82e85afc814c08a10545e4703096cb9c5d0017b5536634e231950ee2349f87"
+        }
+      ]
+    },
+    "dtmb5512_iihr_roll_decay": {
+      "title": "IIHR DTMB 5512 Advancing Free Roll-Decay Raw Time Histories (BH & BK, Fr 0.069–0.410)",
+      "citation": "Irvine, M., Longo, J., & Stern, F. (2004). Towing Tank Tests for Surface Combatant for Free Roll Decay and Coupled Pitch and Heave Motions, 25th Symposium on Naval Hydrodynamics; IIHR EFD archive.",
+      "license": "Public academic validation benchmark (University of Iowa IIHR); kept external due to 38 MB size and no explicit open-content license",
+      "archive_in_repo": false,
+      "files": [
+        {
+          "name": "5512_roll_decay.rar",
+          "url": "https://web.archive.org/web/20200708035040id_/https://www.iihr.uiowa.edu/efd_data_files/5512_roll_decay.rar",
+          "size": 38001419,
+          "sha256": "928eda0a3b3e2f1091d3133e5f76ac7b0e80b6bdbdde9dc566396710588bd76e"
+        }
+      ]
+    },
+    "edinburgh_ds2627": {
+      "title": "Edinburgh FloWave Floating Cylinder — Solid vs Internal Water Ballast (219 runs)",
+      "citation": "Gabl, R. et al. (2019). Experimental Data of a Floating Cylinder in a Wave Tank - Comparison Solid and Water Ballast. Univ. of Edinburgh DataShare, DOI: 10.7488/ds/2627.",
+      "doi": "10.7488/ds/2627",
+      "license": "CC-BY-4.0",
+      "archive_in_repo": false,
+      "files": [
+        {
+          "name": "Publish.zip",
+          "url": "https://datashare.ed.ac.uk/server/api/core/bitstreams/22eced5d-3d21-46f3-89d1-c192024351e7/content",
+          "size": 295292391,
+          "sha256": "514527a025cf5d9c7e06859b11b02c8bab2dfb1e888cc281b55b79952f4ec1aa"
+        },
+        {
+          "name": "DataDescription.pdf",
+          "url": "https://datashare.ed.ac.uk/server/api/core/bitstreams/794835c4-c3e7-48f2-b070-196a897c3304/content",
+          "size": 5779424,
+          "sha256": "3b42018f462760833f7a688639dec95f13448d6a920556d026a16d25a2e0d85c"
+        }
+      ]
+    },
+    "edinburgh_ds2837": {
+      "title": "Edinburgh FloWave Floating Cylinder — Large-Roll Verification Experiments",
+      "citation": "Gabl, R., Davey, T., & Ingram, D. M. (2020). Additional Experimental Data of a Floating Cylinder in a Wave Tank - Verification Experiments. Univ. of Edinburgh DataShare, DOI: 10.7488/ds/2837.",
+      "doi": "10.7488/ds/2837",
+      "license": "CC-BY-4.0",
+      "archive_in_repo": false,
+      "files": [
+        {
+          "name": "Publish2.zip",
+          "url": "https://datashare.ed.ac.uk/server/api/core/bitstreams/2078a22e-6248-4cfc-835e-14dd4114027c/content",
+          "size": 60840902,
+          "sha256": "33229b7185850a44d73c757395d894dc398bd202227ad0bba72fce2feeece719"
+        },
+        {
+          "name": "DataDescription.pdf",
+          "url": "https://datashare.ed.ac.uk/server/api/core/bitstreams/a8941c79-1271-481e-ad75-bcb20933105f/content",
+          "size": 2783072,
+          "sha256": "c50b82aedc217f220577dad72a29b03b58bf306249b7db3bf061dad647db435d"
+        }
+      ]
+    },
+    "edinburgh_ds3125": {
+      "title": "Edinburgh FloWave Hexagonal Floating Structure (3 Drafts, Regular/White-Noise/Irregular)",
+      "citation": "Gabl, R. et al. (2021). Dataset - Experimental Data of a Hexagonal Floating Structure under Waves. Univ. of Edinburgh DataShare, DOI: 10.7488/ds/3125.",
+      "doi": "10.7488/ds/3125",
+      "license": "CC-BY-4.0",
+      "archive_in_repo": false,
+      "files": [
+        {
+          "name": "DataShare.zip",
+          "url": "https://datashare.ed.ac.uk/server/api/core/bitstreams/c963357a-9022-440f-88be-137ffac10ad5/content",
+          "size": 1654649936,
+          "sha256": "07c4af641ff4dc684fdd72276ae4552d95cf3e956f83177a674703c16864bb59"
+        },
+        {
+          "name": "DataDescription.pdf",
+          "url": "https://datashare.ed.ac.uk/server/api/core/bitstreams/ef813c88-c460-488c-9eef-5d19f1308701/content",
+          "size": 49633711,
+          "sha256": "3cf4e2059066ea90ef30896fcb94ded60ab9620f5fe10b15bbb8fe9928e27cfb"
+        }
+      ]
+    },
+    "edinburgh_ds3105": {
+      "title": "Edinburgh FloWave Moored Spherical Wave Buoy in Waves & Current",
+      "citation": "Davey, T. et al. (2021). Wave buoy in current - experimental data. Univ. of Edinburgh DataShare, DOI: 10.7488/ds/3105.",
+      "doi": "10.7488/ds/3105",
+      "license": "CC-BY-4.0",
+      "archive_in_repo": false,
+      "files": [
+        {
+          "name": "Wave_buoys_in_current.zip",
+          "url": "https://datashare.ed.ac.uk/server/api/core/bitstreams/2c5d069a-41d2-45a0-8777-7cacd1cd1770/content",
+          "size": 149480847,
+          "sha256": "ee193c9fed594b50ee1fd7095b849a651455ae0c3c3842a4e385c2aa0d42758d"
+        },
+        {
+          "name": "Wave_buoys_in_current_data_description.pdf",
+          "url": "https://datashare.ed.ac.uk/server/api/core/bitstreams/a81136c1-ecb4-490b-863f-4472b78a2b04/content",
+          "size": 590267,
+          "sha256": "51ab6b8c0c6a7a8914bcb42fdbb3213fa94b2eae1d2ba18c19ac0b4c3ba05f62"
+        }
+      ]
+    },
+    "s175_modern_full": {
+      "title": "Modern S-175 Extreme-Wave Campaign — Full CAD/Calibration/Time-Series Archives",
+      "citation": "Boon, A. D., & Wellens, P. R. (2024). 4TU.ResearchData, DOI: 10.4121/15f0d739-b84c-48f3-879a-68c08f068ab3.",
+      "doi": "10.4121/15f0d739-b84c-48f3-879a-68c08f068ab3",
+      "license": "CC-BY-NC-4.0",
+      "archive_in_repo": false,
+      "files": [
+        {
+          "name": "Print_files.zip",
+          "url": "https://data.4tu.nl/file/15f0d739-b84c-48f3-879a-68c08f068ab3/71f4cd68-6066-4872-b306-f2e1d0c5c0cf",
+          "size": 63935873,
+          "sha256": "7551a83c4cdd78b045125471ced02d9051ee1c4beb351e320bf17c66cb83a110"
+        },
+        {
+          "name": "Calibrations.zip",
+          "url": "https://data.4tu.nl/file/15f0d739-b84c-48f3-879a-68c08f068ab3/dff07322-b0a8-43b0-bfac-2b5922d424e2",
+          "size": 232233713,
+          "sha256": "d67263c9e205f13169bca5857b1a752132e543f64932a955b12e6b19aff49433"
+        },
+        {
+          "name": "DataS175.zip",
+          "url": "https://data.4tu.nl/file/15f0d739-b84c-48f3-879a-68c08f068ab3/93149988-35ed-4f7f-bd0f-9c2105800635",
+          "size": 21088387951,
+          "md5": "64d9c399e4848c24ea82aeed5ad4c6d7"
+        }
+      ]
+    },
+    "kcs_soton_d3076": {
+      "title": "Southampton KCS Calm-Water & Regular-Wave Leeway / Rudder / Propulsion Campaign",
+      "citation": "Islam, A. et al. (2023). Experimental Data for the KRISO Container Ship in Calm Water and Regular Waves. Univ. of Southampton, DOI: 10.5258/SOTON/D3076.",
+      "doi": "10.5258/SOTON/D3076",
+      "license": "CC-BY-4.0",
+      "archive_in_repo": false,
+      "files": [
+        {
+          "name": "D3076-README.txt",
+          "url": "https://eprints.soton.ac.uk/490226/2/D3076-README.txt",
+          "size": 3898,
+          "sha256": "532a3daecf6fee490522203801c09f5409198a1641b188590c291357bfdd9fb2"
+        },
+        {
+          "name": "Experimental_dataset_KCS_in_waves_.7z",
+          "url": "https://eprints.soton.ac.uk/490226/1/Experimental_dataset_KCS_in_waves_.7z",
+          "size": 2066997771,
+          "sha256": "d24f2aa391496555a12a7b8e0836b599da9524675d2f5f8922e946f8de9d836a"
+        }
+      ]
+    },
+    "foswec_mhkdr_310": {
+      "title": "FOSWEC v1 1:33 Hinsdale Wave Basin Campaign",
+      "citation": "Ruehl, K. et al. (2020). Experimental Testing of a Floating Oscillating Surge Wave Energy Converter at Hinsdale Wave Research Laboratory. MHKDR 310, DOI: 10.15473/1508364.",
+      "doi": "10.15473/1508364",
+      "license": "CC-BY-4.0",
+      "archive_in_repo": false,
+      "files": [
+        {
+          "name": "FOSWEC (5).zip",
+          "url": "https://mhkdr.openei.org/files/310/FOSWEC%20%285%29.zip",
+          "size": 1037041753,
+          "sha256": "9f45720ac0a412b2f3d0436416578bc1c2e1bb57bcf087daa1c03995e026072e"
+        }
+      ]
+    },
+    "npl_ssr_89_111": {
+      "title": "Southampton NPL Fast-Displacement Catamaran Seakeeping Reports 89 (Head Seas) & 111 (Oblique Waves)",
+      "citation": "Wellicome, J. F., Temarel, P., Molland, A. F., & Couser, P. R. (1995/1999). Univ. of Southampton Ship Science Reports 89 & 111.",
+      "license": "Academic report scans; kept external (extract factual measurements only)",
+      "archive_in_repo": false,
+      "files": [
+        {
+          "name": "089.pdf",
+          "url": "https://eprints.soton.ac.uk/46463/1/089.pdf",
+          "size": 1415487,
+          "sha256": "53f555c188c3f91e172c5d9e2aff720eaf655d574a859bf8778fc428c958a449"
+        },
+        {
+          "name": "111.pdf",
+          "url": "https://eprints.soton.ac.uk/46427/1/111.pdf",
+          "size": 695608,
+          "sha256": "44a6565507030104cb3f9cb7b017ea60f8903ac38be1b05d7fdf28327feab200"
+        }
+      ]
+    },
+    "nemoh_v303": {
+      "title": "NEMOH v3.0.3 Official Cross-Code Test Cases & HydroStar References",
+      "citation": "Ecole Centrale Nantes LHEEA. NEMOH v3.0.3 (commit 09853686f6f3ed78823d9dbec0d1d711c015cb3b).",
+      "license": "GPL-3.0-or-later",
+      "archive_in_repo": false,
+      "files": [
+        {
+          "name": "Nemoh-v3.0.3.tar.gz",
+          "url": "https://gitlab.com/lheea/Nemoh/-/archive/v3.0.3/Nemoh-v3.0.3.tar.gz",
+          "size": 12841730,
+          "sha256": "af7fb7abe0a918dc154efb6fe1789b2c23ea48ce9ec7ff2acc7b1fa15a7bb77a"
+        }
+      ]
+    }
+  }
+}
