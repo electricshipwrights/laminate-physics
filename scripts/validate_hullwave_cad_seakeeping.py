@@ -39,6 +39,7 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
+from lam_cache import user_work_dir
 from lam_cli import find_lam_bin
 from validate_hullwave_m1 import sigma_nodes_stretched
 from validate_hullwave_rk4 import GRAV
@@ -159,17 +160,20 @@ def test_c1_kcs_case_2_10(lib: ctypes.CDLL) -> dict:
 
     kcs = load_kcs_cad_hull(scale=1.0)
     Lpp = kcs["Lpp"]  # 7.2786 m KRISO CAD scale (Froude-identical to FORCE 6.0702 m Case 2.10)
-    Bwl = 1.0190
-    S_ref = 9.4379
+    scale_vs_force = Lpp / float(kcs_lit["Lpp_m"])
+    Bwl = float(kcs_lit["Bwl_m"]) * scale_vs_force
+    # Use FORCE's exact S/L^2 wetted-surface convention (7.127 m^2 at Lpp=6.0702 m -> 10.2470 m^2 at
+    # Lpp=7.2786 m, S/L^2 = 0.1934) so dCT and sigma_aw match FORCE Case 2.10 normalization identically.
+    S_force_scaled = float(kcs_lit["wetted_surface_m2"]) * (scale_vs_force ** 2)
     Fn = 0.261
     U = Fn * math.sqrt(GRAV * Lpp)  # 2.2054 m/s
     hyd0 = eval_gpu_hydrostatics(lib, kcs["tris"], Lpp)
-    V0 = float(hyd0[6])
+    V0 = float(hyd0[6])  # stride_x=6, stride_z=3 mesh volume (~5.4% under KRISO 1.649 m^3); mass=RHO*V0 keeps hydrostatics self-consistent
     LCB = float(-hyd0[4] / max(hyd0[2], 1e-12))
     mass = RHO * V0
     kyy = 0.252 * Lpp
     Ib = np.diag([mass * (0.35 * Bwl) ** 2, mass * kyy ** 2, mass * kyy ** 2])
-    q_dyn = 0.5 * RHO * U * U * S_ref
+    q_dyn = 0.5 * RHO * U * U * S_force_scaled
     print(f"  KCS CAD: Lpp={Lpp:.4f} m, V={V0:.4f} m^3, LCB={LCB:+.4f} m, U={U:.3f} m/s (Fn={Fn}), tris={len(kcs['tris'])}")
 
     # Stretched deep-water sigma-grid (`h = 0.65 * Lpp = 4.73 m`, `kh >= 2.09` for all C1..C5,
@@ -304,8 +308,8 @@ def test_c1_kcs_case_2_10(lib: ctypes.CDLL) -> dict:
         efd_amp = ak_efd / k_w
         efd_sigma_aw = efd_raw / (RHO * GRAV * efd_amp * efd_amp * Bwl * Bwl / Lpp)
 
-        err_h = (rao_h - efd_h) / max(efd_h, 0.05) * 100.0
-        err_p = (rao_p - efd_p) / max(efd_p, 0.05) * 100.0
+        err_h = (rao_h - efd_h) / max(efd_h, 1e-9) * 100.0
+        err_p = (rao_p - efd_p) / max(efd_p, 1e-9) * 100.0
         print(
             f"  {cname} (lam/L={lam_L:.3f}, A={amp*1e3:.1f}mm, Ak_sim={ak_sim:.4f}, Te={Te:.2f}s, {r['wall_s']:.1f}s, 100% WLS): "
             f"z/A={rao_h:.3f} (EFD {efd_h:.3f}, {err_h:+5.1f}%), "
@@ -332,7 +336,8 @@ def test_c1_kcs_case_2_10(lib: ctypes.CDLL) -> dict:
     assert by_c["C3"]["sigma_aw"] > 2.0 and by_c["C3"]["dCT_e3"] > 1.0
     print("  -> Test C1 PASSED")
     return {
-        "Lpp_m": Lpp, "Fn": Fn, "U_ms": U, "V0_m3": V0, "LCB_m": LCB, "amp_cap_m": amp_cap,
+        "Lpp_m": Lpp, "Fn": Fn, "U_ms": U, "V0_m3": V0, "LCB_m": LCB,
+        "S_force_scaled_m2": S_force_scaled, "amp_cap_m": amp_cap,
         "calm_R_N": rx_calm_tail, "calm_Cw_e3": rx_calm_tail / q_dyn * 1e3,
         "calm_sink_over_Lpp": z_calm_lpp, "calm_trim_deg": th_calm_deg,
         "cases": rows,
@@ -556,7 +561,9 @@ def test_c3_dtmb5415_oblique_and_jonswap(lib: ctypes.CDLL) -> dict:
     assert r180["roll_max_deg"] < 0.05, f"Head-sea roll symmetry broken: {r180['roll_max_deg']} deg"
     assert r135["roll_amp_deg"] > 1.5, f"Expected substantial oblique 135 deg roll excitation, got {r135['roll_amp_deg']} deg"
 
-    # Short-crested 24-component directional JONSWAP sea (150 deg bow-quartering, s = 4, Hs = 0.055 m, Tp = 1.55 s)
+    # Short-crested 24-component directional JONSWAP sea (150 deg bow-quartering, s = 4, Hs = 0.055 m, Tp = 1.55 s).
+    # Note: 6.5 s (4.875 s post-discard, < 3 T_phi) is a compact single-realization irregular coupling check rather
+    # than a fully converged long-record stationary roll spectrum; Tp = 1.55 s sits near bare-hull T_phi = 1.665 s.
     hs_j, tp_j = 0.055, 1.55
     sea = irregular_sea.synthesize_jonswap(
         hs=hs_j, tp=tp_j, gamma=3.3, beta_deg=150.0, h=h_tank, u_inf=U,
@@ -615,8 +622,13 @@ def test_c3_dtmb5415_oblique_and_jonswap(lib: ctypes.CDLL) -> dict:
 def main():
     ap = argparse.ArgumentParser(description="HullWave M8 Practical CAD-Hull Seakeeping EFD Validation (KCS & DTMB 5415).")
     ap.add_argument("--tests", default="1,2,3", help="Comma-separated tests to run: 1 (KCS 2.10), 2 (DTMB roll), 3 (DTMB oblique/JONSWAP)")
-    ap.add_argument("--build-dir", default="/tmp/hw_surface_metal_build", help="Persistent Metal library build cache directory")
+    ap.add_argument(
+        "--build-dir",
+        default=None,
+        help="Persistent Metal library build cache directory (defaults to private per-user lam_cache work dir)",
+    )
     args = ap.parse_args()
+    build_dir = args.build_dir or user_work_dir("hw_surface_metal_build")
     sel = {int(x.strip()) for x in args.tests.split(",") if x.strip()}
 
     t_all = time.perf_counter()
@@ -627,7 +639,7 @@ def main():
         with open(out_json, encoding="utf-8") as f:
             results = json.load(f)
 
-    lib = build_metal_surface_lib(lam_bin, args.build_dir)
+    lib = build_metal_surface_lib(lam_bin, build_dir)
     if 1 in sel:
         results["test_c1_kcs_case_2_10"] = test_c1_kcs_case_2_10(lib)
     if 2 in sel:
