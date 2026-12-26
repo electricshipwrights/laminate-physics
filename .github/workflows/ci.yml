@@ -114,6 +114,8 @@ jobs:
             target: //lam_hullwave:hullwave_grad_grad_test
           - name: lam_hullwave-grad-2dof
             target: //lam_hullwave:hullwave_grad_2dof_grad_test
+          - name: lam_hullwave-grad-foiling
+            target: //lam_hullwave:hullwave_grad_foiling_grad_test
           - name: lam_vof
             target: //lam_vof:vof3d_grad_test
     steps:
