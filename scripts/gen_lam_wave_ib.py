@@ -509,6 +509,8 @@ def build_problems():
         {
             "id": "wave_ib_solve_phi_f64",
             "tol": 1e-10,
+            "max_dispatches": 765,
+            "max_w_dyn": 15700.0,
             "tests": [{
                 "in": pack_base_in(dims_a, rows_a, flow_a, cg_a, piv_a, q_a, demi_a),
                 "out": [float(x) for x in phi_a],
@@ -517,6 +519,8 @@ def build_problems():
         {
             "id": "wave_ib_forces_f64",
             "tol": 1e-10,
+            "max_dispatches": 4400,
+            "max_w_dyn": 39700.0,
             "tests": [
                 {
                     "in": pack_base_in(dims_a, rows_a, flow_a, cg_a, piv_a, q_a, demi_a),
@@ -539,6 +543,8 @@ def build_problems():
         {
             "id": "wave_ib_objective_f64",
             "tol": 1e-10,
+            "max_dispatches": 1020,
+            "max_w_dyn": 5620.0,
             # Exclude only non-differentiable Krylov convergence tolerance `bicgTol` (slot 4) from FD perturbation
             # (perturbing 1e-14 by -1e-6 hits FAULT_DOMAIN); all other float coordinates remain active.
             "grad_active": [True, True, True, True, False, True, True, True, True, True, True, True, True, True],
@@ -550,6 +556,8 @@ def build_problems():
         {
             "id": "wave_ib_equilibrium_f64",
             "tol": 1e-9,
+            "max_dispatches": 4400,
+            "max_w_dyn": 19400.0,
             # Exclude non-differentiable solver tolerances `bicgTol` (slot 4) and `eqTol` (slot 12) from FD perturbation.
             "grad_active": [True, True, True, True, False, True, True, True, True, True, True, True, False],
             "tests": [{

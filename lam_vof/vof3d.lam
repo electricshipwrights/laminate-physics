@@ -61,17 +61,21 @@ def vofEastFluxes(aLL, aL, aR, aRR, gsqL, gsqR, phiLam, schemeA, schemeB) = {
     }
 
     val aCic = if (needCic) {
-      val c = absPhi.min(0.999)
-      val omcC = 1.0 - c
       val sUp = select(dUp >= 0.0, 1.0, -1.0)
-      val sPh = select(pos, 1.0, -1.0)
       val uV = sUp * dUp
       val dV = (sUp * dDn).posPart
-      val chiC = (c * dV).min(omcC * uV)
-      val cuq = chiC.min(c * omcC * (uV + 3.0 * dV) * 0.125)
-      val gammaF = (1.5 * nDir.sq).min(1.0)
-      val mCic = lerp(cuq, chiC, gammaF)
-      select((uV + dV) > 1e-6, wCicsam * (sPh * sUp) * mCic, 0.0)
+      if ((uV + dV) > 1e-6) {
+        val c = absPhi.min(0.999)
+        val omcC = 1.0 - c
+        val sPh = select(pos, 1.0, -1.0)
+        val chiC = (c * dV).min(omcC * uV)
+        val cuq = chiC.min(c * omcC * (uV + 3.0 * dV) * 0.125)
+        val gammaF = (1.5 * nDir.sq).min(1.0)
+        val mCic = lerp(cuq, chiC, gammaF)
+        wCicsam * (sPh * sUp) * mCic
+      } else {
+        0.0
+      }
     } else {
       0.0
     }
@@ -84,7 +88,6 @@ def vofEastFluxes(aLL, aL, aR, aRR, gsqL, gsqR, phiLam, schemeA, schemeB) = {
   Complex(fUpw, aAnti)
 }
 
-def vofGsqCell(nbr6Alpha) = {
-  val ((xm, xp), ((ym, yp), (zm, zp))) = nbr6Alpha
-  (0.5 * (xp - xm)).sq + (0.5 * (yp - ym)).sq + (0.5 * (zp - zm)).sq
+def vofGsqCell(s) = {
+  (0.5 * (s.xp - s.xm)).sq + (0.5 * (s.yp - s.ym)).sq + (0.5 * (s.zp - s.zm)).sq
 }

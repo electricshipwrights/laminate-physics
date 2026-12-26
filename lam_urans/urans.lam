@@ -23,6 +23,10 @@ def rlbmCollide(c19, nuTilde, nu0) = {
 }
 
 // 3D velocity-gradient rows (dudx, dudy, dudz) from 6-neighbor central differences (dx = 1).
+def velGradRowsStencil6(uSt) = {
+  ((uSt.xp - uSt.xm) * 0.5, ((uSt.yp - uSt.ym) * 0.5, (uSt.zp - uSt.zm) * 0.5))
+}
+
 def velGradRowsNbr6(uNbr6) = {
   val ((uxm, uxp), ((uym, uyp), (uzm, uzp))) = uNbr6
   ((uxp - uxm) * 0.5, ((uyp - uym) * 0.5, (uzp - uzm) * 0.5))
@@ -35,6 +39,11 @@ def vortMagFromGradRows(dudx, dudy, dudz) = {
   val wy = dudz.x - dudx.z
   val wz = dudx.y - dudy.x
   (wx.sq + wy.sq + wz.sq).sqrt
+}
+
+def vortMagStencil6(uSt) = {
+  val (dudx, (dudy, dudz)) = velGradRowsStencil6(uSt)
+  vortMagFromGradRows(dudx, dudy, dudz)
 }
 
 def vortMagNbr6(uNbr6) = {
@@ -125,37 +134,146 @@ def saFw(r) = {
 //       2. LBM acoustic/relaxation conditioning: `tau = 3*(nu0 + nu_t) + 0.5 <= 0.65 + 3*nu0`
 //          (`omega = 1/tau >= ~1.54`), staying well inside the accurate low-Mach hydrodynamic
 //          regime without high-`tau` bounce-back slip artifacts.
-def saCellUpdate(nuC, nbr6, u, vortMag, bcCode, wallDist, nu0) = {
-  val ((nxm, nxp), ((nym, nyp), (nzm, nzp))) = nbr6
-  val nt = nuC.max(0.0)
+def saCellUpdate(nuSt, u, vortMag, bcCode, wallDist, nu0) = {
+  if (bcCode == 1) {
+    0.0
+  } else if (bcCode == 2) {
+    3.0 * nu0
+  } else {
+    val nxm = nuSt.xm
+    val nxp = nuSt.xp
+    val nym = nuSt.ym
+    val nyp = nuSt.yp
+    val nzm = nuSt.zm
+    val nzp = nuSt.zp
+    val nt = nuSt.c.max(0.0)
 
-  val ax = u.x * select(u.x > 0.0, nt - nxm, nxp - nt)
-  val ay = u.y * select(u.y > 0.0, nt - nym, nyp - nt)
-  val az = u.z * select(u.z > 0.0, nt - nzm, nzp - nt)
-  val adv = -(ax + ay + az)
+    val ax = u.x * select(u.x > 0.0, nt - nxm, nxp - nt)
+    val ay = u.y * select(u.y > 0.0, nt - nym, nyp - nt)
+    val az = u.z * select(u.z > 0.0, nt - nzm, nzp - nt)
+    val adv = -(ax + ay + az)
 
-  val lap = (nxm + nxp + nym + nyp + nzm + nzp) - 6.0 * nt
-  val grad2 = (0.5 * (nxp - nxm)).sq + (0.5 * (nyp - nym)).sq + (0.5 * (nzp - nzm)).sq
-  val diff = 1.5 * ((nu0 + nt) * lap + 1.622 * grad2)
+    val lap = (nxm + nxp + nym + nyp + nzm + nzp) - 6.0 * nt
+    val grad2 = (0.5 * (nxp - nxm)).sq + (0.5 * (nyp - nym)).sq + (0.5 * (nzp - nzm)).sq
+    val diff = 1.5 * ((nu0 + nt) * lap + 1.622 * grad2)
 
-  val cf = saChiFv1(nt, nu0)
-  val fv2 = 1.0 - cf.re / (1.0 + cf.re * cf.im)
-  val d2 = wallDist.sq.max(0.25)
-  val k2d2 = 0.1681 * d2
-  val omegaMag = vortMag.max(0.0)
-  val sTilde = (omegaMag + (nt / k2d2) * fv2).max(0.3 * omegaMag)
-  val prod = 0.1355 * sTilde * nt
+    val cf = saChiFv1(nt, nu0)
+    val fv2 = 1.0 - cf.re / (1.0 + cf.re * cf.im)
+    val d2 = wallDist.sq.max(0.25)
+    val k2d2 = 0.1681 * d2
+    val omegaMag = vortMag.max(0.0)
+    val sTilde = (omegaMag + (nt / k2d2) * fv2).max(0.3 * omegaMag)
+    val prod = 0.1355 * sTilde * nt
 
-  val rDenom = sTilde * k2d2
-  val rCapped = nt >= 10.0 * rDenom
-  val rSafeDenom = select(rCapped, 1.0, rDenom)
-  val r = select(nt <= 0.0, 0.0, select(rCapped, 10.0, nt / rSafeDenom))
-  val fw = saFw(r)
-  val cw1 = 3.2390678167757287
-  val denom = 1.0 + cw1 * fw * (nt / d2)
-  // Explicit 3D SA diffusive + LBM relaxation ceiling in lattice units (dx = dt = 1):
-  // 6*(1+cb2)*nu/sigma < 1 => nu_max ~ 0.0685; cap at 0.05 (tau = 3*(nu0+nu_t) + 0.5 <= 0.65 + 3*nu0).
-  val cand = ((nt + adv + diff + prod).max(0.0) / denom).min(0.05)
+    val rDenom = sTilde * k2d2
+    val fw = if (nt <= 0.0) {
+      0.0
+    } else {
+      val r = if (nt >= 10.0 * rDenom) 10.0 else nt / rDenom
+      saFw(r)
+    }
+    val cw1 = 3.2390678167757287
+    val denom = 1.0 + cw1 * fw * (nt / d2)
+    // Explicit 3D SA diffusive + LBM relaxation ceiling in lattice units (dx = dt = 1):
+    // 6*(1+cb2)*nu/sigma < 1 => nu_max ~ 0.0685; cap at 0.05 (tau = 3*(nu0+nu_t) + 0.5 <= 0.65 + 3*nu0).
+    ((nt + adv + diff + prod).max(0.0) / denom).min(0.05)
+  }
+}
 
-  select(bcCode == 1, 0.0, select(bcCode == 2, 3.0 * nu0, cand))
+def uransSpaldingSolveRey(reyIn) = {
+  val rey = reyIn.posPart
+  if (rey <= 0.0) {
+    (0.0, (0.0, 0.0))
+  } else {
+    val invK = 1.0 / SpaldingKappa
+    val uVisc = rey.sqrt
+    val u0 = if (uVisc <= 1.0 || SpaldingKappa * uVisc <= 4.0) {
+      uVisc
+    } else {
+      val lnERey = (1.0 + SpaldingE * rey).ln
+      val uRough = ((lnERey - 3.0) * invK).max(1.0)
+      val lnURough = 2.995732273553991 + 2.0 * (uRough - 20.0) / (uRough + 20.0)
+      val uLog = ((lnERey - lnURough) * invK).max(1.0)
+      val uLo = uVisc.min(uLog)
+      val uHi = uVisc.max(uLog)
+      val r2 = (uLo / uHi).sq
+      uLo * (1.0 - 0.14 * r2.sq)
+    }
+    val init = (u0, ((0.0, 0.0), false))
+    val fin = (0 until 6).foldLeft(init) { (st, _) =>
+      val (u, (_, done)) = st
+      if (done) {
+        st
+      } else {
+        val (yp0, de0) = spaldingYPlusDeriv(u, SpaldingKappa, SpaldingInvE)
+        val g = u * yp0 - rey
+        val dg = yp0 + u * de0.re
+        val du = g / dg.max(1e-12)
+        val uNew = (u - du).clamp(0.0, 60.0)
+        val step = u - uNew
+        val ypNew = yp0 - de0.re * step
+        val ieExcNew = (SpaldingInvE * de0.im - (de0.re - 1.0) * step).posPart
+        val nowDone = du.abs <= 1e-6 * uNew.max(1.0)
+        (uNew, ((ypNew, ieExcNew), nowDone))
+      }
+    }
+    (fin._1, fin._2._1)
+  }
+}
+
+def uransSpaldingUPlusDeriv(yPlusIn) = {
+  val ypTarget = yPlusIn.posPart
+  if (ypTarget <= 0.0) {
+    Complex(0.0, 1.0)
+  } else {
+    val invK = 1.0 / SpaldingKappa
+    val u0 = if (ypTarget <= 1.0 || SpaldingKappa * ypTarget <= 4.0) {
+      ypTarget
+    } else {
+      val uLog = (invK * (1.0 + SpaldingE * ypTarget).ln).max(1.0)
+      val uLo = ypTarget.min(uLog)
+      val uHi = ypTarget.max(uLog)
+      val r2 = (uLo / uHi).sq
+      uLo * (1.0 - 0.18 * r2.sq)
+    }
+    val init = (Complex(u0, 1.0), false)
+    val fin = (0 until 6).foldLeft(init) { (st, _) =>
+      val (ud, done) = st
+      if (done) {
+        st
+      } else {
+        val u = ud.re
+        val (yp, de) = spaldingYPlusDeriv(u, SpaldingKappa, SpaldingInvE)
+        val du = (yp - ypTarget) / de.re.max(1e-12)
+        val uNew = (u - du).clamp(0.0, 60.0)
+        val nowDone = du.abs <= 1e-6 * uNew.max(1.0)
+        (Complex(uNew, de.re), nowDone)
+      }
+    }
+    fin._1
+  }
+}
+
+def uransSpaldingLbmWallState(uTanRef, yRef, y1, nuMol) = {
+  if (uTanRef <= 0.0) {
+    (Complex(0.0, 0.0), Complex(0.0, 0.0))
+  } else {
+    val nuSafe = nuMol.max(1e-12)
+    val ySafe = yRef.max(1e-12)
+    val rey = (uTanRef * ySafe) / nuSafe
+    val (uRefPlus, (yRefPlus, _)) = uransSpaldingSolveRey(rey)
+    val uTau = (nuSafe * yRefPlus) / ySafe
+    val y1Pos = y1.max(1e-6)
+    val y1Plus = (y1Pos * uTau) / nuSafe
+    val ud1 = uransSpaldingUPlusDeriv(y1Plus)
+    val u1Plus = ud1.re
+    val df1 = ud1.im.max(1.0)
+    val uTan1Target = (uTau * u1Plus).min(uTanRef).min(0.25)
+    val dyPlus = (yRefPlus - y1Plus).posPart
+    val duPlus = (uRefPlus - u1Plus).posPart
+    val dfMean = select(dyPlus > 1e-3 && duPlus > 1e-3, (dyPlus / duPlus.max(1e-3)).max(df1), df1)
+    val nuTWallLoc = (nuSafe * (dfMean - 1.0).posPart).min(0.12)
+    val wmBlend = (1.0 - 1.0 / df1).clamp01
+    (Complex(uTau, uTan1Target), Complex(nuTWallLoc, wmBlend))
+  }
 }

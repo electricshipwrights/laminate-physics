@@ -833,6 +833,8 @@ def generate_problems():
             "title": "D3Q19 Macroscopic Moments & 2nd-Order Hermite Equilibrium",
             "effect": "cell19 -- ((rho, (ux, (uy, uz))), eq_cell19)",
             "description": "Computes density rho, 3D velocity u, and 2nd-order D3Q19 equilibrium populations.",
+            "max_dispatches": 1,
+            "max_w_dyn": 155.0,
             "tests": [
                 {"in": [j_cell19(*c_a)], "out": jpair(jpair(rho_a, j_v3(u_a)), j_cell19(*eq_a))},
                 {"in": [j_cell19(*c_b)], "out": jpair(jpair(rho_b, j_v3(u_b)), j_cell19(*eq_b))},
@@ -843,6 +845,8 @@ def generate_problems():
             "title": "Scale-Normalized Vreman (2004) & WALE (1999) Subgrid-Scale Eddy Viscosity",
             "effect": "grad_u3x3 sgs_weights -- ((nu_vreman_unit, nu_wale_unit), nu_sgs)",
             "description": "Evaluates float32-safe scale-normalized Vreman and WALE tensor invariants from the 3x3 velocity-gradient tensor, vanishing identically in pure laminar planar shear.",
+            "max_dispatches": 1,
+            "max_w_dyn": 265.0,
             "tests": [
                 {
                     "in": [j_m3(grad_turb), jpair(0.07225, 0.0)],
@@ -867,6 +871,8 @@ def generate_problems():
             "title": "Hybrid Regularized Hermite D3Q19 Collision With Algebraic SGS Closure",
             "effect": "cell19 grad_u3x3 col_cfg -- ((omega_eff, nu_sgs), collided_cell19)",
             "description": "Blends projected D3Q19 non-equilibrium stress Pi_neq with Chapman-Enskog central-difference strain stress via sigma_hrr and collides with Vreman/WALE effective relaxation rate.",
+            "max_dispatches": 1,
+            "max_w_dyn": 455.0,
             "tests": [
                 {
                     "in": [j_cell19(*c_a), j_m3(grad_turb), j_col_cfg(col_cfg_1)],
@@ -887,6 +893,8 @@ def generate_problems():
             "title": "Fused 3D GPU D3Q19 + Vreman/WALE LES Time-Stepper",
             "effect": "state_grid static_ctx -- next_state_grid",
             "description": "Streams all 19 D3Q19 populations + 6 neighbor velocity vectors via zero-copy shift3d, evaluates 3D central-difference velocity gradients, applies solid bounce-back & sponge BCs, and collides via HRR-LBM + Vreman/WALE SGS.",
+            "max_dispatches": 1,
+            "max_w_dyn": 495.0,
             "tests": [
                 {
                     "in": [
@@ -909,6 +917,8 @@ def generate_problems():
             "title": "3D LES Conservation, Kinetic Energy, Peak SGS Ratio & Momentum Reduction",
             "effect": "state_grid bc_grid nu0 -- ((fluid_mass, (kinetic_energy, max_eddy_ratio)), (mom_x, (mom_y, mom_z)))",
             "description": "Reduces total fluid mass, integrated 3D kinetic energy, peak nu_sgs / nu_0 eddy-viscosity ratio, and 3D hydrodynamic momentum across fluid cells.",
+            "max_dispatches": 3,
+            "max_w_dyn": 80.0,
             "tests": [
                 {
                     "in": [
@@ -933,6 +943,8 @@ def generate_problems():
             "title": "Two-Level SDFBrick Rasterization & Wall-Shell Tagging for Curved-Wall LES",
             "effect": "pool slots coarse brick_dims brick_geom pose dims grid_origin dx_phys sponge_mask -- geom_grid",
             "description": "Samples a format-v2 two-level sparse-fine + coarse SDF brick into lattice-unit (bc, phiLat) cells with wall-adjacent shell tagging.",
+            "max_dispatches": 3,
+            "max_w_dyn": 526.0,
             "tests": [
                 {
                     "in": [
@@ -956,6 +968,8 @@ def generate_problems():
             "title": "Hybrid Two-Level SDFBrick + 4x Analytic H105 Foil Geometry Builder for LES",
             "effect": "pool slots coarse brick_dims brick_geom pose foils dims grid_origin dx_phys sponge_mask -- geom_grid",
             "description": "Composes a two-level SDF brick hull with up to 4 analytic 3D H105 hydrofoils/struts via CSG into lattice-unit (bc, phiLat) cells.",
+            "max_dispatches": 3,
+            "max_w_dyn": 4400.0,
             "tests": [
                 {
                     "in": [
@@ -980,6 +994,8 @@ def generate_problems():
             "title": "Fused 3D GPU Curved-Wall Bouzidi D3Q19 + Vreman/WALE LES Time-Stepper",
             "effect": "state_grid static_ctx -- next_state_grid",
             "description": "Streams D3Q19 populations with sub-cell Bouzidi (2001) interpolated bounce-back and SDF-aware wall velocity gradients on bc >= 3 cells.",
+            "max_dispatches": 1,
+            "max_w_dyn": 1120.0,
             "tests": [
                 {
                     "in": [
@@ -1002,6 +1018,8 @@ def generate_problems():
             "title": "3D SDF-LES Conservation, Kinetic Energy & Bouzidi Momentum-Exchange Force Reduction",
             "effect": "state_grid geom_grid dims nu0 -- (((mass, (ke, max_ratio)), mom), force)",
             "description": "Reduces fluid conservation diagnostics and exact curved-wall Bouzidi momentum-exchange hydrodynamic force (Fx, Fy, Fz).",
+            "max_dispatches": 3,
+            "max_w_dyn": 450.0,
             "tests": [
                 {
                     "in": [

@@ -201,6 +201,8 @@ def main():
                 "accumulate Green's theorem shoelace terms via `reduce`, unshift mz = mz_shifted + area*zwl, "
                 "and return right-nested pair (area, (my, mz)) (or (0.0, (0.0, 0.0)) if area <= 0)."
             ),
+            "max_dispatches": 4,
+            "max_w_dyn": 225.0,
             "tests": [
                 {"in": [jpoly(ref.BOX_SEC), 0.0, 1.0], "out": jtuple(ref.section_hydro(ref.BOX_SEC, 0.0, 1.0))},
                 {"in": [jpoly(ref.BOX_SEC), 0.5, 0.2], "out": jtuple(ref.section_hydro(ref.BOX_SEC, 0.5, 0.2))},
@@ -220,6 +222,8 @@ def main():
                 "across adjacent station intervals via `0 1 slice`, `1 0 slice`, `zip`, and `reduce` (trapezoidal rule), "
                 "returning (vol, (lcb, (ycb, zcb)))."
             ),
+            "max_dispatches": 4,
+            "max_w_dyn": 1050.0,
             "tests": [
                 {"in": [jhull(ref.BOX_BARGE), 0.0, 1.0], "out": jtuple(ref.hull_volume_cb(ref.BOX_BARGE, 0.0, 1.0))},
                 {"in": [jhull(ref.BOX_BARGE), 0.4, 0.3], "out": jtuple(ref.hull_volume_cb(ref.BOX_BARGE, 0.4, 0.3))},
@@ -237,6 +241,8 @@ def main():
                 "via `map`/`reduce` and solve for world waterline zwl where displaced volume equals target_vol "
                 "(using a fixed 12-step `reduce` over `12 iota`; note float32 precision ~1e-6)."
             ),
+            "max_dispatches": 1,
+            "max_w_dyn": 2230.0,
             "tests": [
                 {"in": [jhull(ref.BOX_BARGE, S_FIXED), 0.0, 40.0], "out": ref.equilibrium_zwl(ref.BOX_BARGE, 0.0, 40.0)},
                 {"in": [jhull(ref.BOX_BARGE, S_FIXED), 0.6, 40.0], "out": ref.equilibrium_zwl(ref.BOX_BARGE, 0.6, 40.0)},
@@ -257,6 +263,8 @@ def main():
                 "station x slices at z1 <= (zwl - x*sin(theta))/cos(theta). Integrate across stations and return "
                 "(vol, (xb, (yb, zb))) in 3D world coordinates."
             ),
+            "max_dispatches": 4,
+            "max_w_dyn": 1840.0,
             "tests": [
                 {"in": [jhull(ref.BOX_BARGE), 0.0, 0.0, 1.0], "out": jtuple(ref.pitched_hull_cb(ref.BOX_BARGE, 0.0, 0.0, 1.0))},
                 {"in": [jhull(ref.BOX_BARGE), 0.0, 0.1, 1.4], "out": jtuple(ref.pitched_hull_cb(ref.BOX_BARGE, 0.0, 0.1, 1.4))},
@@ -276,6 +284,8 @@ def main():
                 "(so top-level `map` compiles directly to 1 GPU thread per heel angle on Metal!), returning the array of "
                 "(zwl, (theta, gz)) tuples where gz = Y_B - kg*sin(phi)."
             ),
+            "max_dispatches": 1,
+            "max_w_dyn": 16900.0,
             "tests": [
                 {
                     "in": [jhull(ref.BOX_BARGE, S_FIXED), 4.3, 1.1, 40.0, [0.0, 0.25, 0.5]],
@@ -313,6 +323,8 @@ def main():
                 "avs is linearly interpolated first positive-to-nonpositive GZ crossing, and dyn_area is the trapezoidal "
                 "integral of GZ(phi) from 0.0 up to [avs, 0.0]."
             ),
+            "max_dispatches": 6,
+            "max_w_dyn": 16700.0,
             "tests": [
                 {
                     "in": [jhull(ref.BOX_BARGE, S_FIXED), 4.4, 1.35, 40.0, [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75]],
@@ -331,6 +343,8 @@ def main():
         {
             "id": "m1_hull_hydro_bml",
             "title": "Closed-Form M1 Fixed-Waterline Hydrostatics (Volume, CB, BM_L)",
+            "max_dispatches": 4,
+            "max_w_dyn": 2115.0,
             "tests": [
                 {"in": [jhull(ref.BOX_BARGE), 0.0, 1.0], "out": hull_bml_oracle(ref.BOX_BARGE, 0.0, 1.0)},
                 {"in": [jhull(ref.VHULL), 0.0, 1.0], "out": hull_bml_oracle(ref.VHULL, 0.0, 1.0)},
@@ -344,6 +358,8 @@ def main():
                 "Coupled 2-DOF (zwl, theta) hydrostatic + hydrodynamic equilibrium over arbitrary runtime [S] "
                 "stations via Solver.converge with exact trapezoidal Newton step and IFT reverse-mode AD."
             ),
+            "max_dispatches": 42,
+            "max_w_dyn": 7250.0,
             "tests": [
                 {
                     "in": [jhull(ref.BOX_BARGE), 0.0, 5.0, 0.8, 40.0, 0.0, 1.3, 0.04],
