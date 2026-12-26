@@ -488,6 +488,26 @@ def main():
             problems.append(prob_gs)
 
     out_path = os.path.join(ROOT, "lam_hullwave", "problems.json")
+    perf_budgets = {
+        "hw1_cutcell_assemble_f32": (5, 3181.56),
+        "hw1_cutcell_apply_f32": (2, 83.64),
+        "hw_mg_coarsen_f32": (3, 1061.19),
+        "hw1_cutcell_solve_f32": (197, 1401.59),
+        "hw2_ghost_classify_project_f32": (3, 460.26),
+        "hw2_ghost_apply_f32": (3, 59.94),
+        "hw2_ghost_solve_f32": (301, 2082.23),
+        "hw1_cutcell_assemble_f64": (5, 10849.71),
+        "hw1_cutcell_apply_f64": (2, 326.74),
+        "hw_mg_coarsen_f64": (3, 3467.28),
+        "hw1_cutcell_solve_f64": (329, 8871.73),
+        "hw2_ghost_classify_project_f64": (3, 1665.87),
+        "hw2_ghost_apply_f64": (3, 159.58),
+        "hw2_ghost_solve_f64": (479, 10108.93),
+    }
+    for prob in problems:
+        md, mw = perf_budgets[prob["id"]]
+        prob["max_dispatches"] = md
+        prob["max_w_dyn"] = mw
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(problems, f, separators=(",", ":"))
     size_kb = os.path.getsize(out_path) / 1024.0

@@ -27,6 +27,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sdf_brick_py import bake_analytic_hull_brick, sample_brick_phi_py
+from gen_lam_interfoam import cut_mg_coarse_shapes_j, cut_mg_solve_periodic_5s_py
 
 RHO_A = 1.2
 DRHO = 998.8
@@ -967,6 +968,57 @@ def oracle_sk4_prgh_poisson_pcg(grid, dims, cfg, sea=SEA_OFF):
     return out
 
 
+def oracle_sk4_prgh_mg(grid, dims, cfg, sea=SEA_OFF):
+    dx = cfg[1]
+    omega_eff = max((1.0 + cfg[5]) * cfg[4], 0.1)
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
+    active, bx_a, by_a, bz_a, dex_a, b0, p0 = [], [], [], [], [], [], []
+    for idx, c in enumerate(grid):
+        alpha, _, bc, phi, _, x, y, z, _, _, _, p_rgh, _, rhs, _, _, _ = c
+        rho_c = rho_of(alpha)
+        f_axes = []
+        open_sum = 0.0
+        for ax in range(3):
+            cm, cp = nbr_m[ax][idx], nbr_p[ax][idx]
+            raw_m = sk_face_open_p(cm, c, dx, ax)
+            raw_p = sk_face_open_p(c, cp, dx, ax)
+            op_m = raw_m if raw_m > 1.0e-6 else 0.0
+            op_p = raw_p if raw_p > 1.0e-6 else 0.0
+            open_sum += op_m + op_p
+            bm = (2.0 / (rho_c + rho_of(cm[0]))) * op_m
+            bp = (2.0 / (rho_c + rho_of(cp[0]))) * op_p
+            f_axes.append((bm, bp))
+        bx, by, bz = f_axes
+        b_sum = bx[0] + bx[1] + by[0] + by[1] + bz[0] + bz[1]
+        ac = 1.0 if (is_fluid_dom_of(bc) > 0.5 and phi > -0.45 * dx and open_sum > 0.0) else 0.0
+        w_in = 0.5 * sp_in_of(bc)
+        w_out = 0.5 * sp_out_of(bc)
+        c_k = (1.0 - w_out) * (1.0 - w_in)
+        gamma = ac * ((1.0 - c_k) / (c_k * omega_eff)) * b_sum
+        active.append(ac)
+        bx_a.append(bx); by_a.append(by); bz_a.append(bz); dex_a.append(gamma)
+        if ac > 0.5:
+            sp_in = sp_in_of(bc)
+            if sp_in > 0.0:
+                _, _, _, prgh_wave = stokes_wave_py(x, y, z, cfg, sea, sp_in)
+                rhs_sp = (w_in / ((1.0 - w_in) * omega_eff)) * b_sum * prgh_wave
+            else:
+                rhs_sp = 0.0
+            b0.append(-rhs + rhs_sp)
+            p0.append(p_rgh)
+        else:
+            b0.append(0.0)
+            p0.append(0.0)
+    p_sol, norm0, norm1 = cut_mg_solve_periodic_5s_py(active, bx_a, by_a, bz_a, dex_a, b0, p0, dims)
+    assert norm1 < 2e-3 * max(norm0, 1e-12), f"sk4_prgh_mg residual {norm0:.3e} -> {norm1:.3e}"
+    return [
+        (c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], p_sol[i] * active[i], c[11], c[13], c[14], c[15], c[16])
+        for i, c in enumerate(grid)
+    ]
+
+
 def oracle_sk5_vel_correct(grid, dims, cfg, sea=SEA_OFF):
     dt, dx = cfg[0], cfg[1]
     u_cap = 0.5 * dx / max(dt, 1e-12)
@@ -1176,7 +1228,7 @@ def oracle_sk6_forces_moments(grid, dims, cfg):
         gz = gz_of(z)
 
         water_vol += fl_act * vol_frac * alpha * dv
-        mix_ke += fl_act * 0.5 * rho_c * (u * u + v * v + w * w) * dv
+        mix_ke += fl_act * 0.5 * rho_c * vol_frac * (u * u + v * v + w * w) * dv
 
         cm = [nbr_m[ax][idx] for ax in range(3)]
         cp = [nbr_p[ax][idx] for ax in range(3)]
@@ -1328,14 +1380,16 @@ if __name__ == "__main__":
 
     g_c_3 = oracle_sk3_prgh_rhs_init(make_closed_grid(3, cfg_b), dims, cfg_b)
     out_pcg_c = oracle_sk4_prgh_poisson_pcg(g_c_3, dims, cfg_b, SEA_OFF)
+    out_mg_c = oracle_sk4_prgh_mg(g_c_3, dims, cfg_b, SEA_OFF)
 
-    def wrap_tests(fn, ga_in, gb_in, out_is_grid=True, with_sea=False):
+    def wrap_tests(fn, ga_in, gb_in, out_is_grid=True, with_sea=False, with_mg_shapes=False):
+        shapes = cut_mg_coarse_shapes_j(dims) if with_mg_shapes else []
         if with_sea:
             oa, ob = fn(ga_in, dims, cfg_a, sea_a), fn(gb_in, dims, cfg_b, SEA_OFF)
-            ex_a, ex_b = [j_sea(sea_a)], [j_sea(SEA_OFF)]
+            ex_a, ex_b = [j_sea(sea_a), *shapes], [j_sea(SEA_OFF), *shapes]
         else:
             oa, ob = fn(ga_in, dims, cfg_a), fn(gb_in, dims, cfg_b)
-            ex_a, ex_b = [], []
+            ex_a, ex_b = [*shapes], [*shapes]
         return [
             {
                 "in": [[j_cell(c) for c in ga_in], j_dims(dims), j_cfg(cfg_a), *ex_a],
@@ -1530,28 +1584,64 @@ if __name__ == "__main__":
     ]
 
     problems = [
-        {"id": "sk0_sdf_hull", "tests": wrap_tests(oracle_sk0_sdf_hull, g_a_nochi, g_b_nochi)},
-        {"id": "sk0_sdf_brick_hull", "tests": brick_tests},
-        {"id": "sk0_sdf_brick_craft", "tests": craft_tests},
-        {"id": "sk1a_cicsam_limiters", "tests": wrap_tests(oracle_sk1a_cicsam_limiters, g_a, g_b)},
-        {"id": "sk1b_cicsam_advance", "tests": wrap_tests(oracle_sk1b_cicsam_advance, g_a_1a, g_b_1a, with_sea=True)},
-        {"id": "sk2_mom_sa_predict", "tests": wrap_tests(oracle_sk2_mom_sa_predict, g_a, g_b, with_sea=True)},
+        {
+            "id": "sk0_sdf_hull",
+            "max_dispatches": 1,
+            "max_w_dyn": 11350.0,
+            "tests": wrap_tests(oracle_sk0_sdf_hull, g_a_nochi, g_b_nochi),
+        },
+        {
+            "id": "sk0_sdf_brick_hull",
+            "max_dispatches": 1,
+            "max_w_dyn": 9650.0,
+            "tests": brick_tests,
+        },
+        {
+            "id": "sk0_sdf_brick_craft",
+            "max_dispatches": 1,
+            "max_w_dyn": 18250.0,
+            "tests": craft_tests,
+        },
+        {
+            "id": "sk1a_cicsam_limiters",
+            "max_dispatches": 4,
+            "max_w_dyn": 365.0,
+            "tests": wrap_tests(oracle_sk1a_cicsam_limiters, g_a, g_b),
+        },
+        {
+            "id": "sk1b_cicsam_advance",
+            "max_dispatches": 4,
+            "max_w_dyn": 365.0,
+            "tests": wrap_tests(oracle_sk1b_cicsam_advance, g_a_1a, g_b_1a, with_sea=True),
+        },
+        {
+            "id": "sk2_mom_sa_predict",
+            "max_dispatches": 1,
+            "max_w_dyn": 1040.0,
+            "tests": wrap_tests(oracle_sk2_mom_sa_predict, g_a, g_b, with_sea=True),
+        },
         {
             "id": "sk3_prgh_rhs_init",
             "tol": 5e-6,
             "g3_budget": "F32 833:1 air-water Rhie-Chow divergence scaling (dx/dt)*divUf (~1.5e-6 rel vs 64-bit C99 oracle)",
+            "max_dispatches": 1,
+            "max_w_dyn": 230.0,
             "tests": wrap_tests(oracle_sk3_prgh_rhs_init, g_a, g_b, with_sea=True),
         },
         {
             "id": "sk4_prgh_poisson",
             "tol": 2e-5,
             "g3_budget": "F32 833:1 air-water cut-cell Jacobi Poisson cancellation: weighted neighbor pressures of ~5e2 cancel to ~1, so one F32 rounding is ~2.4e-5 (~1.6e-5 rel observed vs 64-bit C99 oracle)",
+            "max_dispatches": 1,
+            "max_w_dyn": 175.0,
             "tests": wrap_tests(oracle_sk4_prgh_poisson, g_a_3, g_b_3, with_sea=True),
         },
         {
             "id": "sk4_prgh_poisson_pcg",
             "tol": 2e-4,
             "g3_budget": "F32 833:1 air-water cut-cell MG-PCG iterative solve to 5e-7 relative residual vs 64-bit direct LU oracle across wave-maker/beach and closed-tank domains (kappa * 5e-7 solution error)",
+            "max_dispatches": 540,
+            "max_w_dyn": 4450.0,
             "tests": wrap_tests(oracle_sk4_prgh_poisson_pcg, g_a_3, g_b_3, with_sea=True) + [
                 {
                     "in": [[j_cell(c) for c in g_c_3], j_dims(dims), j_cfg(cfg_b), j_sea(SEA_OFF)],
@@ -1559,14 +1649,39 @@ if __name__ == "__main__":
                 },
             ],
         },
-        {"id": "sk5_vel_correct", "tests": wrap_tests(oracle_sk5_vel_correct, g_a_3, g_b_3, with_sea=True)},
+        {
+            "id": "sk4_prgh_mg",
+            "tol": 5e-5,
+            "g3_budget": "F32 833:1 air-water cut-cell 3-V-cycle 5-level MG (66 sweeps) rounding accumulation vs 64-bit Python oracle (~1e-5 rel)",
+            "max_dispatches": 185,
+            "max_w_dyn": 1020.0,
+            "tests": wrap_tests(oracle_sk4_prgh_mg, g_a_3, g_b_3, with_sea=True, with_mg_shapes=True) + [
+                {
+                    "in": [[j_cell(c) for c in g_c_3], j_dims(dims), j_cfg(cfg_b), j_sea(SEA_OFF), *cut_mg_coarse_shapes_j(dims)],
+                    "out": [j_cell(c) for c in out_mg_c],
+                },
+            ],
+        },
+        {
+            "id": "sk5_vel_correct",
+            "max_dispatches": 1,
+            "max_w_dyn": 285.0,
+            "tests": wrap_tests(oracle_sk5_vel_correct, g_a_3, g_b_3, with_sea=True),
+        },
         {
             "id": "sk5_vof_vel_step",
             "tol": 1e-5,
             "g3_budget": "F32 833:1 air-water p_rgh density shift (rho(alpha_new) - rho(alpha_old)) * g * z amplifies F32 alpha rounding by ~1e3 (~3.6e-6 rel observed vs 64-bit C99 oracle)",
+            "max_dispatches": 14,
+            "max_w_dyn": 1265.0,
             "tests": wrap_tests(oracle_sk5_vof_vel_step, g_a_3, g_b_3, with_sea=True),
         },
-        {"id": "sk6_forces_moments", "tests": wrap_tests(oracle_sk6_forces_moments, g_a, g_b, out_is_grid=False)},
+        {
+            "id": "sk6_forces_moments",
+            "max_dispatches": 5,
+            "max_w_dyn": 295.0,
+            "tests": wrap_tests(oracle_sk6_forces_moments, g_a, g_b, out_is_grid=False),
+        },
     ]
 
     from gen_two_level_vof_seakeeping_fixtures import (

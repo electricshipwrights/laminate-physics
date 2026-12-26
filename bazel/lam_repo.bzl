@@ -173,6 +173,7 @@ def _lam_host_toolchain_repo_impl(rctx):
         lines.append("sw_vers=" + _run_cmd_line(rctx, ["sw_vers"]))
         lines.append("sdk_version=" + _run_cmd_line(rctx, ["xcrun", "--show-sdk-version"]))
         lines.append("sdk_build=" + _run_cmd_line(rctx, ["xcrun", "--show-sdk-build-version"]))
+        lines.append("metal=" + _run_cmd_line(rctx, ["xcrun", "-sdk", "macosx", "metal", "--version"]))
     else:
         lines.append("uname=" + _run_cmd_line(rctx, ["uname", "-srm"]))
 

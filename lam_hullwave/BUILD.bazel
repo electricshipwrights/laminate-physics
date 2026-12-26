@@ -116,6 +116,24 @@ lam_corpus(
     grad_timeout = "eternal",
 )
 
+lam_corpus(
+    name = "hullwave_grad_foiling",
+    lay = "hullwave_grad_foiling.lay",
+    problems = "problems_grad_foiling.json",
+    deps = [
+        ":hullwave_grad_ops",
+        "//stdlib:core",
+        "//stdlib:sdf_brick",
+        "//stdlib:vec",
+    ],
+    has_grad = True,
+    vm_size = "large",
+    c_size = "large",
+    c_timeout = "long",
+    grad_size = "large",
+    grad_timeout = "eternal",
+)
+
 # Prebuilt C99 f64 kernel runners for Milestone 5 validation (`validate_hullwave_grad_test`)
 # so Bazel compiles and caches all 6 primal + VJP runners in parallel instead of serially
 # inside a single test action.
@@ -194,8 +212,8 @@ lam_corpus(
     vm_size = "medium",
     c_size = "medium",
     c_timeout = "moderate",
-    grad_size = "medium",
-    grad_timeout = "moderate",
+    grad_size = "large",
+    grad_timeout = "long",
 )
 
 [
@@ -210,8 +228,24 @@ lam_corpus(
     for name, entry in [
         ("hw_vlm_grad_steady_forces_f64_c99", "hw_vlm_grad_steady_forces_f64"),
         ("hw_vlm_grad_steady_forces_f64_vjp_c99", "hw_vlm_grad_steady_forces_f64.vjp"),
+        ("hw_vlm_grad_multifoil_f64_c99", "hw_vlm_grad_multifoil_f64"),
+        ("hw_vlm_grad_multifoil_f64_vjp_c99", "hw_vlm_grad_multifoil_f64.vjp"),
     ]
 ]
+lam_corpus(
+    name = "prop_cad",
+    lay = "prop_cad.lay",
+    problems = "problems_prop_cad.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:vec",
+    ],
+    has_grad = False,
+    vm_size = "medium",
+    c_size = "large",
+    c_timeout = "long",
+)
+
 exports_files([
     "problems.json",
     "problems_rk4.json",
@@ -219,8 +253,10 @@ exports_files([
     "problems_steady.json",
     "problems_grad.json",
     "problems_grad_2dof.json",
+    "problems_grad_foiling.json",
     "problems_surface.json",
     "problems_vlm.json",
     "problems_prop_grad.json",
+    "problems_prop_cad.json",
     "problems_vlm_grad.json",
 ])

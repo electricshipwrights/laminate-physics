@@ -1,0 +1,28 @@
+{
+  "prop_cad": {
+    "blade_surfaces_ms": 0.226,
+    "bspline_fit_ms": 0.147,
+    "bspline_ctrl_max_err_mm": 1.1368683772161603e-13,
+    "blade_tris_ms": 0.01,
+    "blade_tris_count": 68,
+    "blade0_stl_audit": {
+      "file_bytes": 61384,
+      "n_triangles": 1226,
+      "open_edges": 0,
+      "non_manifold_edges": 0,
+      "flipped_edges": 0,
+      "volume_cm3": 32.771
+    }
+  },
+  "sdf_mesh_bake_metal": {
+    "coarse_pts": 109504,
+    "coarse_gpu_ms": 114.52,
+    "coarse_max_err_m": 4.842877388000488e-08,
+    "coarse_rms_err_m": 5.7483382498446645e-09,
+    "fine_pts": 1405680,
+    "fine_gpu_ms": 878.67,
+    "total_gpu_ms": 993.19,
+    "python_14core_ms": 35990.0,
+    "gpu_speedup_x": 36.2
+  }
+}

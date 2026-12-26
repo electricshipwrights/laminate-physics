@@ -2,6 +2,8 @@
   {
     "id": "h105_sdf2_f64",
     "tol": 1e-08,
+    "max_dispatches": 1,
+    "max_w_dyn": 19500,
     "tests": [
       {
         "in": [
@@ -6202,6 +6204,9 @@
   {
     "id": "h105_sdf2_f32",
     "tol": 5e-05,
+    "max_dispatches": 1,
+    "max_w_dyn": 3550,
+    "g3_budget": "F32 Newton foot point on a curved section: phi agrees to ~4e-8, the gradient (unit normal at the foot point) to ~2.3e-5 at the leading edge, from u* rounding times curvature (218/chord)",
     "tests": [
       {
         "in": [
@@ -12397,12 +12402,13 @@
           }
         ]
       }
-    ],
-    "g3_budget": "F32 Newton foot point on a curved section: phi agrees to ~4e-8, the gradient (unit normal at the foot point) to ~2.3e-5 at the leading edge, from u* rounding times curvature (218/chord)"
+    ]
   },
   {
     "id": "h105_band_area_f64",
     "tol": 1e-11,
+    "max_dispatches": 3,
+    "max_w_dyn": 19750,
     "tests": [
       {
         "in": [
@@ -12667,6 +12673,8 @@
   {
     "id": "h105_foil3d_sample_f64",
     "tol": 1e-08,
+    "max_dispatches": 1,
+    "max_w_dyn": 19300,
     "tests": [
       {
         "in": [
@@ -13657,6 +13665,8 @@
   {
     "id": "h105_foil3d_chi_f32",
     "tol": 5e-05,
+    "max_dispatches": 1,
+    "max_w_dyn": 2200,
     "g3_budget": "F32 3D H105 Newton foot point + smoothstep chi(phi, eps)",
     "tests": [
       {
@@ -14380,6 +14390,8 @@
   {
     "id": "h105_foil3d_volume_f64",
     "tol": 1e-10,
+    "max_dispatches": 3,
+    "max_w_dyn": 22650,
     "tests": [
       {
         "in": [
@@ -14745,6 +14757,8 @@
   {
     "id": "h105_craft_sample_f64",
     "tol": 1e-08,
+    "max_dispatches": 1,
+    "max_w_dyn": 44050,
     "tests": [
       {
         "in": [
@@ -16323,6 +16337,8 @@
   {
     "id": "h105_craft_chi_f32",
     "tol": 5e-05,
+    "max_dispatches": 1,
+    "max_w_dyn": 4820,
     "g3_budget": "F32 hybrid TwoLevelBrick + 3D H105 CSG smoothstep chi",
     "tests": [
       {
@@ -17768,6 +17784,8 @@
   {
     "id": "h105_craft_volume_f64",
     "tol": 1e-10,
+    "max_dispatches": 5,
+    "max_w_dyn": 845,
     "tests": [
       {
         "in": [

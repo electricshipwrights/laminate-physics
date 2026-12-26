@@ -4,6 +4,8 @@
     "title": "3D Curved Quad 3x3 Gauss-Legendre Surface Quadrature",
     "effect": "quads gl_grid surface_z -- prepared_quads",
     "description": "Given an array of 3D quadrilateral panels `quads` (each a 4-tuple `(p0, (p1, (p2, p3)))` of 3-tuples `(x, (y, z))`), the 9-point 2D Gauss-Legendre reference grid `gl_grid = [ (xi, (eta, w2d)), ... ]`, and `surface_z`: map over `quads` (1 GPU thread per panel!) and `gl_grid` to compute bilinear shape points `q = n0*p0 + n1*p1 + n2*p2 + n3*p3` with `qz = min(q.z - surface_z, 0.0)` (`n0 = 0.25*(1-xi)*(1-eta)`, `n1 = 0.25*(1+xi)*(1-eta)`, `n2 = 0.25*(1+xi)*(1+eta)`, `n3 = 0.25*(1-xi)*(1+eta)`), surface tangents `dXi = 0.25*((1-eta)*(p1-p0) + (1+eta)*(p2-p3))` and `dEta = 0.25*((1-xi)*(p3-p0) + (1+xi)*(p2-p1))`, raw weight `rw = w2d * sqrt(|dXi x dEta|^2 + 1e-30)`, and normalized weights `qw = rw / max(sum(rw), 1e-20)`. Return `[ [ (qx, (qy, (qz, qw))), ... ], ... ]`.",
+    "max_dispatches": 2,
+    "max_w_dyn": 3325,
     "tests": [
       {
         "in": [
@@ -1114,6 +1116,8 @@
     "title": "Transom Hollow Transfer & 3D Wake-Segment Complex Phase Transform",
     "effect": "pa pb wave_k hollow_len -- ((h_amp, h_phase), ((ep_re, ep_im), (em_re, em_im)))",
     "description": "Given 3D wake endpoints `pa = (xa, (ya, za))`, `pb = (xb, (yb, zb))`, wave vector `wave_k = (kx, (ky, kappa))`, and `hollow_len`:\n1. Transom hollow transfer: `beta = 0.5 * kx * hollow_len`. If `|beta| < 0.20`, `h_amp = 1.0 - b2*(0.1 - b2*((1.0/280.0) - b2*(1.0/15120.0)))` (`b2 = beta^2`), else `3.0*(sin(beta) - beta*cos(beta)) / beta^3`; `h_phase = -beta`.\n2. Complex segment Fourier-Laplace transform for `sign = +1.0` (`ep`) and `sign = -1.0` (`em`): `reA = za*kappa`, `reB = zb*kappa`, `dRe = reB - reA`, `imA = -(xa*kx + sign*ya*ky)`, `imB = -(xb*kx + sign*yb*ky)`, `dIm = imB - imA`, `mag2 = dRe^2 + dIm^2`. If `mag2 < 1e-4`, return `exp(0.5*(reA+reB)) * (cos(0.5*(imA+imB)), sin(0.5*(imA+imB))) * (1 + d^2/24 + d^4/1920)` (complex product, `d = (dRe, dIm)`); else with `num = exp(reB)*(cos(imB), sin(imB)) - exp(reA)*(cos(imA), sin(imA))`, return `((numRe*dRe + numIm*dIm)/mag2, (numIm*dRe - numRe*dIm)/mag2)`.",
+    "max_dispatches": 1,
+    "max_w_dyn": 840,
     "tests": [
       {
         "in": [
@@ -1278,6 +1282,8 @@
     "title": "Parallel 3D Body-Panel + Lifting-Wake Kochin Wave Spectrum (Metal GPU Kernel)",
     "effect": "body_panels wake_segs params sigma_nodes -- [ ((bp_re, bp_im), (bm_re, bm_im)), ... ]",
     "description": "Given `body_panels = [ ((a_sig, (a_mu_nx, (a_mu_ny, (a_mu_nz, tr_mask)))), quad9), ... ]`, `wake_segs = [ (pa, (pb, (gw_ny, gw_nz))), ... ]`, `params = (nu, (tr_weight, hollow_len))`, and `sigma_nodes = [ sig_0, ... ]`: map across `sigma_nodes` at top level (1 GPU thread per wave mode!). For each `sig`: `kappa = nu + sig^2`, `lam = sqrt(kappa/nu)`, `s_tan = sig/sqrt(nu)`, `kx = sqrt(nu*kappa)`, `ky = sig*sqrt(kappa)`, `(h_amp, h_phase) = hollow_transfer(kx, hollow_len)`.\n- Sum body panels: `is_tr = tr_mask > 0.5`, `tr_scale = is_tr ? (tr_weight*h_amp) : 1.0`, `phase_shift = is_tr ? h_phase : 0.0`, `c_re = a_sig*tr_scale - a_mu_nz*kappa`, `c_im_x = a_mu_nx*kx`, `c_im_y = a_mu_ny*ky`. Over `quad9`: if `qz*kappa > -45.0`, `wq = qw*exp(qz*kappa)`, `px = qx*kx - phase_shift`, `py = qy*ky`, accumulate `ip += wq*(cos(-px-py), sin(-px-py))` and `im += wq*(cos(-px+py), sin(-px+py))`; then `cp_im = c_im_x + c_im_y`, `cm_im = c_im_x - c_im_y`, add `(c_re*ip_re - cp_im*ip_im, c_re*ip_im + cp_im*ip_re)` to `bp` and `(c_re*im_re - cm_im*im_im, c_re*im_im + cm_im*im_re)` to `bm`.\n- Sum wake segments: if `max(za, zb)*kappa > -45.0`, with `term_z = lam*gw_nz`, `term_yp = s_tan*gw_ny`, `term_ym = -term_yp`, and `(ep, em)` from segment phase transform, add `(term_yp*ep_re - term_z*ep_im, term_yp*ep_im + term_z*ep_re)` to `bp` and `(term_ym*em_re - term_z*em_im, term_ym*em_im + term_z*em_re)` to `bm`.",
+    "max_dispatches": 8,
+    "max_w_dyn": 13055,
     "tests": [
       {
         "in": [
@@ -2832,6 +2838,8 @@
     "title": "Havelock Wave-Making Resistance Integral",
     "effect": "body_panels wake_segs wave_params sigma_weights -- r_wave",
     "description": "Given `body_panels`, `wake_segs`, `wave_params = ((vel, (rho, grav)), (tr_weight, (hollow_len, y_sym)))`, and `sigma_weights = [ (sig_m, weight_m), ... ]`: compute `nu = grav / vel^2`, evaluate the Kochin spectrum at `[sig_m]`, and reduce `integrand * sqrt((nu + sig^2)/nu) * weight_m`, where for `y_sym == true`, `integrand = (bp_re + bm_re)^2 + (bp_im + bm_im)^2`, and for `y_sym == false`, `integrand = 0.5 * (bp_re^2 + bp_im^2 + bm_re^2 + bm_im^2)`. Multiply total integral by `rho * grav^2 / (3.14159265 * vel^4 * sqrt(nu))`.",
+    "max_dispatches": 10,
+    "max_w_dyn": 12705,
     "tests": [
       {
         "in": [
@@ -4230,6 +4238,8 @@
     "title": "Parallel 2D Kelvin Ship-Wake Free-Surface Elevation (Metal GPU Kernel)",
     "effect": "spectrum sigma_weights wake_params xy_points -- [ zeta_0, ... ]",
     "description": "Given `spectrum = [ ((bp_re, bp_im), (bm_re, bm_im)), ... ]`, `sigma_weights = [ (sig_m, raw_w_m), ... ]`, `wake_params = ((vel, grav), (k_cap, (x_src_mean, y_sym)))`, and `xy_points = [ (x_i, y_i), ... ]`: map across `xy_points` at top level (1 GPU thread per field point!). With `nu = grav / vel^2`, `pref = grav / (3.141592653589793 * vel^3 * sqrt(nu))`, and causal envelope `env = 0.5*(1 + tanh((x - x_src_mean)/0.5)) = 1.0 / (1.0 + exp(clamp(-4.0*(x - x_src_mean), -40.0, 40.0)))`, for each mode `m`: `kap = nu + sig^2`, `lam = sqrt(kap/nu)`, `kx = sqrt(nu*kap)`, `ky = sig*sqrt(kap)`, `r2 = (kap/k_cap)^2`, `w_eff = raw_w * exp(-r2^2)`. If `y_sym`, replace both `bp` and `bm` with `bp + bm`. With `pp = x*kx + y*ky` and `pm = x*kx - y*ky`, accumulate `((bp_re*cos(pp) - bp_im*sin(pp)) + (bm_re*cos(pm) - bm_im*sin(pm))) * lam * w_eff`, and multiply by `env * pref`.",
+    "max_dispatches": 5,
+    "max_w_dyn": 1680,
     "tests": [
       {
         "in": [

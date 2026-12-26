@@ -2,6 +2,8 @@
   {
     "id": "brick_sample_f64",
     "tol": 1e-11,
+    "max_dispatches": 1,
+    "max_w_dyn": 1925,
     "tests": [
       {
         "in": [
@@ -5794,6 +5796,8 @@
   {
     "id": "brick_chi_f32",
     "tol": 1e-06,
+    "max_dispatches": 1,
+    "max_w_dyn": 315,
     "tests": [
       {
         "in": [
@@ -11378,6 +11382,8 @@
   {
     "id": "brick_cutcell_volume_f64",
     "tol": 1e-11,
+    "max_dispatches": 3,
+    "max_w_dyn": 25,
     "tests": [
       {
         "in": [
@@ -11831,6 +11837,8 @@
   {
     "id": "craft_csg_phi_f64",
     "tol": 1e-11,
+    "max_dispatches": 1,
+    "max_w_dyn": 5100,
     "tests": [
       {
         "in": [
@@ -16864,6 +16872,8 @@
   {
     "id": "craft_csg_chi_f32",
     "tol": 1e-06,
+    "max_dispatches": 1,
+    "max_w_dyn": 1020,
     "tests": [
       {
         "in": [
@@ -23386,6 +23396,8 @@
   {
     "id": "csg_smooth_union_volume_f64",
     "tol": 1e-11,
+    "max_dispatches": 3,
+    "max_w_dyn": 26,
     "tests": [
       {
         "in": [
@@ -24192,6 +24204,8 @@
   {
     "id": "two_level_sample_f64",
     "tol": 1e-11,
+    "max_dispatches": 1,
+    "max_w_dyn": 2105,
     "tests": [
       {
         "in": [
@@ -32670,6 +32684,8 @@
   {
     "id": "two_level_chi_f32",
     "tol": 1e-06,
+    "max_dispatches": 1,
+    "max_w_dyn": 350,
     "tests": [
       {
         "in": [
@@ -36243,6 +36259,8 @@
   {
     "id": "two_level_cutcell_volume_f64",
     "tol": 1e-11,
+    "max_dispatches": 3,
+    "max_w_dyn": 31,
     "tests": [
       {
         "in": [

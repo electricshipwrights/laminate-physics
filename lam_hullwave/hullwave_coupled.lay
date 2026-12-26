@@ -77,8 +77,7 @@ def hwCutCellModalRhsCore[T: Float, N](
   modeIdx: I32,
 ): Buf[T, N] = {
   val zeroT: T = 0.0
-  (0 until N).map { idx =>
-    val cd = cutData(idx)
+  cutData.view.map { cd =>
     if (cd.act > 0.5) {
       val sx = cd.hullS.x
       val sy = cd.hullS.y
@@ -137,16 +136,17 @@ def hwCutCellWaveRhsCore[T: Float, N, NF](
   val twoT: T = 2.0
   val cosB = waveBeta.cos
   val sinB = waveBeta.sin
-  val hasWave = waveFade > 1.0e-12 && waveAmp > 1.0e-12
+  val hasWave = waveFade > zeroT && waveAmp > zeroT
   val waveC = grav * waveAmp / waveOmega.max(1.0e-12) * waveK
   val e2kh = (-twoT * waveK * hDepth).exp
   val waveCInvDen = waveC / (oneT + e2kh)
   val waveKxCosB = waveK * cosB
   val waveKySinB = waveK * sinB
   val wavePhaseBase = waveKxCosB * sFrame - waveOmega * tWave + wavePhase
+  val cXsXm = cutData.view.map { c => c.cXs }.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val cYsYm = cutData.view.map { c => c.cYs }.shift3d(dims, (0, -1, 0), Halo.Zero)
 
-  (0 until N).map { idx =>
-    val cd = cutData(idx)
+  View.map(0 until N, cutData, cXsXm, cYsYm) { (idx, cd, cxm, cym) =>
     if (cd.act > 0.5) {
       val iz = idx % nz
       val bDir = if (iz + 2 == nz) {
@@ -156,9 +156,9 @@ def hwCutCellWaveRhsCore[T: Float, N, NF](
         val base = cd.dex * phiD(ij)
         val crossLift = if (useCross != 0) {
           val xP = if (ix + 1 < nx) { twoT * cd.cXs * phiD((ix + 1) * ny + iy) } else { zeroT }
-          val xM = if (ix > 0) { twoT * cutData(idx - nyz).cXs * phiD((ix - 1) * ny + iy) } else { zeroT }
+          val xM = if (ix > 0) { twoT * cxm * phiD((ix - 1) * ny + iy) } else { zeroT }
           val yP = if (iy + 1 < ny) { twoT * cd.cYs * phiD(ix * ny + (iy + 1)) } else { zeroT }
-          val yM = if (iy > 0) { twoT * cutData(idx - nz).cYs * phiD(ix * ny + (iy - 1)) } else { zeroT }
+          val yM = if (iy > 0) { twoT * cym * phiD(ix * ny + (iy - 1)) } else { zeroT }
           (xP - xM) + (yP - yM)
         } else {
           zeroT
@@ -236,9 +236,13 @@ def hwCutCellPsi0RhsCore[T: Float, N, NX, NY, NZ, NF](
   // (with exact normal-BC projection `nB . gradPhi = V . nB` at cut cells).
   // Pass 2 only reads `gradPhi` at cut cells (`hullS != 0`) and their 6-neighbors, so skipping
   // interior far-from-hull cells eliminates ~85-90% of divisions while staying bit-identical.
-  val gradPhi = (0 until N).map { idx =>
+  val actHasS = cutData.view.map { c =>
+    val hs = if (c.hullS.x != zeroT || c.hullS.y != zeroT || c.hullS.z != zeroT) { oneT } else { zeroT }
+    Complex(c.act, hs)
+  }.stencil6(dims, Halo.Zero)
+
+  val gradPhi = View.map(0 until N, cutData, actHasS, phi.stencil6(dims, Halo.Zero)) { (idx, cd, ahs, ps) =>
     if (moving) {
-      val cd = cutData(idx)
       val iz = idx % nz
       val isTop = (iz + 1 == nz)
       if (cd.act > 0.5 || isTop) {
@@ -247,41 +251,39 @@ def hwCutCellPsi0RhsCore[T: Float, N, NX, NY, NZ, NF](
 
         val s2 = cd.hullS.x * cd.hullS.x + cd.hullS.y * cd.hullS.y + cd.hullS.z * cd.hullS.z
         val (hasXm, sXm) = if (ix > 0) {
-          val n = cutData(idx - nyz)
-          val nHasS = n.hullS.x != zeroT || n.hullS.y != zeroT || n.hullS.z != zeroT
-          if (isTop) { (true, n.act > 0.5 && nHasS) } else { (n.act > 0.5, nHasS) }
+          val n = ahs.xm
+          val nHasS = n.im > 0.5
+          if (isTop) { (true, n.re > 0.5 && nHasS) } else { (n.re > 0.5, nHasS) }
         } else { (false, false) }
         val (hasXp, sXp) = if (ix + 1 < nx) {
-          val n = cutData(idx + nyz)
-          val nHasS = n.hullS.x != zeroT || n.hullS.y != zeroT || n.hullS.z != zeroT
-          if (isTop) { (true, n.act > 0.5 && nHasS) } else { (n.act > 0.5, nHasS) }
+          val n = ahs.xp
+          val nHasS = n.im > 0.5
+          if (isTop) { (true, n.re > 0.5 && nHasS) } else { (n.re > 0.5, nHasS) }
         } else { (false, false) }
         val (hasYm, sYm) = if (iy > 0) {
-          val n = cutData(idx - nz)
-          val nHasS = n.hullS.x != zeroT || n.hullS.y != zeroT || n.hullS.z != zeroT
-          if (isTop) { (true, n.act > 0.5 && nHasS) } else { (n.act > 0.5, nHasS) }
+          val n = ahs.ym
+          val nHasS = n.im > 0.5
+          if (isTop) { (true, n.re > 0.5 && nHasS) } else { (n.re > 0.5, nHasS) }
         } else { (false, false) }
         val (hasYp, sYp) = if (iy + 1 < ny) {
-          val n = cutData(idx + nz)
-          val nHasS = n.hullS.x != zeroT || n.hullS.y != zeroT || n.hullS.z != zeroT
-          if (isTop) { (true, n.act > 0.5 && nHasS) } else { (n.act > 0.5, nHasS) }
+          val n = ahs.yp
+          val nHasS = n.im > 0.5
+          if (isTop) { (true, n.re > 0.5 && nHasS) } else { (n.re > 0.5, nHasS) }
         } else { (false, false) }
         val (hasZm, sZm) = if (iz > 0) {
-          val n = cutData(idx - 1)
-          (n.act > 0.5, n.hullS.x != zeroT || n.hullS.y != zeroT || n.hullS.z != zeroT)
+          (ahs.zm.re > 0.5, ahs.zm.im > 0.5)
         } else { (false, false) }
         val (hasZpAct, sZp) = if ((!isTop) && (iz + 1 < nz)) {
-          val n = cutData(idx + 1)
-          (n.act > 0.5, n.hullS.x != zeroT || n.hullS.y != zeroT || n.hullS.z != zeroT)
+          (ahs.zp.re > 0.5, ahs.zp.im > 0.5)
         } else { (false, false) }
 
         val needGrad = (s2 > 1.0e-24) || sXm || sXp || sYm || sYp || sZm || sZp
         if (needGrad) {
           val ij = ix * ny + iy
-          val pc = if (isTop) { phiS(ij) } else { phi(idx) }
+          val pc = if (isTop) { phiS(ij) } else { ps.c }
 
-          val pXm = if (hasXm) { if (isTop) phiS((ix - 1) * ny + iy) else phi(idx - nyz) } else { pc }
-          val pXp = if (hasXp) { if (isTop) phiS((ix + 1) * ny + iy) else phi(idx + nyz) } else { pc }
+          val pXm = if (hasXm) { if (isTop) phiS((ix - 1) * ny + iy) else ps.xm } else { pc }
+          val pXp = if (hasXp) { if (isTop) phiS((ix + 1) * ny + iy) else ps.xp } else { pc }
           val dPhiDxC = if (hasXm && hasXp) {
             (pXp - pXm) / (x(ix + 1) - x(ix - 1)).max(1.0e-12)
           } else if (hasXp) {
@@ -292,8 +294,8 @@ def hwCutCellPsi0RhsCore[T: Float, N, NX, NY, NZ, NF](
             zeroT
           }
 
-          val pYm = if (hasYm) { if (isTop) phiS(ix * ny + (iy - 1)) else phi(idx - nz) } else { pc }
-          val pYp = if (hasYp) { if (isTop) phiS(ix * ny + (iy + 1)) else phi(idx + nz) } else { pc }
+          val pYm = if (hasYm) { if (isTop) phiS(ix * ny + (iy - 1)) else ps.ym } else { pc }
+          val pYp = if (hasYp) { if (isTop) phiS(ix * ny + (iy + 1)) else ps.yp } else { pc }
           val dPhiDyC = if (hasYm && hasYp) {
             (pYp - pYm) / (y(iy + 1) - y(iy - 1)).max(1.0e-12)
           } else if (hasYp) {
@@ -306,13 +308,13 @@ def hwCutCellPsi0RhsCore[T: Float, N, NX, NY, NZ, NF](
 
           val hasZpDir = (iz + 2 == nz)
           val hasZp = hasZpAct || hasZpDir
-          val pZp = if (hasZpDir) { phiS(ij) } else if (hasZpAct) { phi(idx + 1) } else { pc }
+          val pZp = if (hasZpDir) { phiS(ij) } else if (hasZpAct) { ps.zp } else { pc }
           val dPhiDsig = if (hasZm && hasZp) {
-            (pZp - phi(idx - 1)) / (sig(iz + 1) - sig(iz - 1)).max(1.0e-12)
+            (pZp - ps.zm) / (sig(iz + 1) - sig(iz - 1)).max(1.0e-12)
           } else if (hasZp) {
             (pZp - pc) / (sig(iz + 1) - sig(iz)).max(1.0e-12)
           } else if (hasZm) {
-            (pc - phi(idx - 1)) / (sig(iz) - sig(iz - 1)).max(1.0e-12)
+            (pc - ps.zm) / (sig(iz) - sig(iz - 1)).max(1.0e-12)
           } else {
             zeroT
           }
@@ -371,198 +373,202 @@ def hwCutCellPsi0RhsCore[T: Float, N, NX, NY, NZ, NF](
   }.toBuf
 
   // Pass 2: Assemble `psi_0` RHS (Dirichlet top lift of `psi0D = dPhiS - w*dEta` + hull `bHull = -q_B dS`).
-  (0 until N).map { idx =>
-    val cd = cutData(idx)
-    if (cd.act > 0.5) {
-      val iz = idx % nz
-      val s2 = cd.hullS.x * cd.hullS.x + cd.hullS.y * cd.hullS.y + cd.hullS.z * cd.hullS.z
-      val isTopLift = iz + 2 == nz
-      val isCut = s2 > 1.0e-24
-      if (isTopLift || isCut) {
-        val ix = idx / nyz
-        val iy = (idx - ix * nyz) / nz
-        val ij = ix * ny + iy
+  val cXsXm = cutData.view.map { c => c.cXs }.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val cYsYm = cutData.view.map { c => c.cYs }.shift3d(dims, (0, -1, 0), Halo.Zero)
+  val actSt = cutData.view.map { c => c.act }.stencil6(dims, Halo.Zero)
 
-        val bDir = if (isTopLift) {
-          val rC = fsRates(ij)
-          val pD0 = rC.y - rC.z * rC.x
-          val base = cd.dex * pD0
-          val crossLift = if (useCross != 0) {
-            val xP = if (ix + 1 < nx) {
-              val r = fsRates((ix + 1) * ny + iy)
-              twoT * cd.cXs * (r.y - r.z * r.x)
-            } else { zeroT }
-            val xM = if (ix > 0) {
-              val r = fsRates((ix - 1) * ny + iy)
-              twoT * cutData(idx - nyz).cXs * (r.y - r.z * r.x)
-            } else { zeroT }
-            val yP = if (iy + 1 < ny) {
-              val r = fsRates(ix * ny + (iy + 1))
-              twoT * cd.cYs * (r.y - r.z * r.x)
-            } else { zeroT }
-            val yM = if (iy > 0) {
-              val r = fsRates(ix * ny + (iy - 1))
-              twoT * cutData(idx - nz).cYs * (r.y - r.z * r.x)
-            } else { zeroT }
-            (xP - xM) + (yP - yM)
+  View.map(0 until N, cutData, cXsXm, cYsYm, actSt, gradPhi.stencil6(dims, Halo.Zero)) {
+    (idx, cd, cxm, cym, aSt, gSt) =>
+      if (cd.act > 0.5) {
+        val iz = idx % nz
+        val s2 = cd.hullS.x * cd.hullS.x + cd.hullS.y * cd.hullS.y + cd.hullS.z * cd.hullS.z
+        val isTopLift = iz + 2 == nz
+        val isCut = s2 > 1.0e-24
+        if (isTopLift || isCut) {
+          val ix = idx / nyz
+          val iy = (idx - ix * nyz) / nz
+          val ij = ix * ny + iy
+
+          val bDir = if (isTopLift) {
+            val rC = fsRates(ij)
+            val pD0 = rC.y - rC.z * rC.x
+            val base = cd.dex * pD0
+            val crossLift = if (useCross != 0) {
+              val xP = if (ix + 1 < nx) {
+                val r = fsRates((ix + 1) * ny + iy)
+                twoT * cd.cXs * (r.y - r.z * r.x)
+              } else { zeroT }
+              val xM = if (ix > 0) {
+                val r = fsRates((ix - 1) * ny + iy)
+                twoT * cxm * (r.y - r.z * r.x)
+              } else { zeroT }
+              val yP = if (iy + 1 < ny) {
+                val r = fsRates(ix * ny + (iy + 1))
+                twoT * cd.cYs * (r.y - r.z * r.x)
+              } else { zeroT }
+              val yM = if (iy > 0) {
+                val r = fsRates(ix * ny + (iy - 1))
+                twoT * cym * (r.y - r.z * r.x)
+              } else { zeroT }
+              (xP - xM) + (yP - yM)
+            } else {
+              zeroT
+            }
+            base + crossLift
           } else {
             zeroT
           }
-          base + crossLift
-        } else {
-          zeroT
-        }
 
-        val bHull = if (isCut) {
-          if (moving) {
-            val rx = cd.hullXB.x - xG.x
-            val ry = cd.hullXB.y - xG.y
-            val rz = cd.hullXB.z - xG.z
-            val wx = vG.x + (omega.y * rz - omega.z * ry)
-            val wy = vG.y + (omega.z * rx - omega.x * rz)
-            val wz = vG.z + (omega.x * ry - omega.y * rx)
-            val vx = uFrame + wx
-            val vy = wy
-            val vz = wz
+          val bHull = if (isCut) {
+            if (moving) {
+              val rx = cd.hullXB.x - xG.x
+              val ry = cd.hullXB.y - xG.y
+              val rz = cd.hullXB.z - xG.z
+              val wx = vG.x + (omega.y * rz - omega.z * ry)
+              val wy = vG.y + (omega.z * rx - omega.x * rz)
+              val wz = vG.z + (omega.x * ry - omega.y * rx)
+              val vx = uFrame + wx
+              val vy = wy
+              val vz = wz
 
-            // Centripetal: omega x (omega x r)
-            val ox = omega.y * rz - omega.z * ry
-            val oy = omega.z * rx - omega.x * rz
-            val oz = omega.x * ry - omega.y * rx
-            val cx = omega.y * oz - omega.z * oy
-            val cy = omega.z * ox - omega.x * oz
-            val cz = omega.x * oy - omega.y * ox
+              // Centripetal: omega x (omega x r)
+              val ox = omega.y * rz - omega.z * ry
+              val oy = omega.z * rx - omega.x * rz
+              val oz = omega.x * ry - omega.y * rx
+              val cx = omega.y * oz - omega.z * oy
+              val cy = omega.z * ox - omega.x * oz
+              val cz = omega.x * oy - omega.y * ox
 
-            // (V - gradPhi) x omega
-            val gc = gradPhi(idx)
-            val dxV = vx - gc.x
-            val dyV = vy - gc.y
-            val dzV = vz - gc.z
-            val rvx = dyV * omega.z - dzV * omega.y
-            val rvy = dzV * omega.x - dxV * omega.z
-            val rvz = dxV * omega.y - dyV * omega.x
+              // (V - gradPhi) x omega
+              val gc = gSt.c
+              val dxV = vx - gc.x
+              val dyV = vy - gc.y
+              val dzV = vz - gc.z
+              val rvx = dyV * omega.z - dzV * omega.y
+              val rvy = dzV * omega.x - dxV * omega.z
+              val rvz = dxV * omega.y - dyV * omega.x
 
-            // Sigma-chain Hessian `H = 0.5 * (J + J^T)` of `phi` via active neighbors of `gradPhi`
-            val hasXm = ix > 0 && cutData(idx - nyz).act > 0.5
-            val hasXp = ix + 1 < nx && cutData(idx + nyz).act > 0.5
-            val dgDxC = if (hasXm && hasXp) {
-              val invD = oneT / (x(ix + 1) - x(ix - 1)).max(1.0e-12)
-              val gp = gradPhi(idx + nyz)
-              val gm = gradPhi(idx - nyz)
-              Vec3((gp.x - gm.x) * invD, (gp.y - gm.y) * invD, (gp.z - gm.z) * invD)
-            } else if (hasXp) {
-              val invD = oneT / (x(ix + 1) - x(ix)).max(1.0e-12)
-              val gp = gradPhi(idx + nyz)
-              Vec3((gp.x - gc.x) * invD, (gp.y - gc.y) * invD, (gp.z - gc.z) * invD)
-            } else if (hasXm) {
-              val invD = oneT / (x(ix) - x(ix - 1)).max(1.0e-12)
-              val gm = gradPhi(idx - nyz)
-              Vec3((gc.x - gm.x) * invD, (gc.y - gm.y) * invD, (gc.z - gm.z) * invD)
+              // Sigma-chain Hessian `H = 0.5 * (J + J^T)` of `phi` via active neighbors of `gradPhi`
+              val hasXm = ix > 0 && aSt.xm > 0.5
+              val hasXp = ix + 1 < nx && aSt.xp > 0.5
+              val dgDxC = if (hasXm && hasXp) {
+                val invD = oneT / (x(ix + 1) - x(ix - 1)).max(1.0e-12)
+                val gp = gSt.xp
+                val gm = gSt.xm
+                Vec3((gp.x - gm.x) * invD, (gp.y - gm.y) * invD, (gp.z - gm.z) * invD)
+              } else if (hasXp) {
+                val invD = oneT / (x(ix + 1) - x(ix)).max(1.0e-12)
+                val gp = gSt.xp
+                Vec3((gp.x - gc.x) * invD, (gp.y - gc.y) * invD, (gp.z - gc.z) * invD)
+              } else if (hasXm) {
+                val invD = oneT / (x(ix) - x(ix - 1)).max(1.0e-12)
+                val gm = gSt.xm
+                Vec3((gc.x - gm.x) * invD, (gc.y - gm.y) * invD, (gc.z - gm.z) * invD)
+              } else {
+                zeroV
+              }
+
+              val hasYm = iy > 0 && aSt.ym > 0.5
+              val hasYp = iy + 1 < ny && aSt.yp > 0.5
+              val dgDyC = if (hasYm && hasYp) {
+                val invD = oneT / (y(iy + 1) - y(iy - 1)).max(1.0e-12)
+                val gp = gSt.yp
+                val gm = gSt.ym
+                Vec3((gp.x - gm.x) * invD, (gp.y - gm.y) * invD, (gp.z - gm.z) * invD)
+              } else if (hasYp) {
+                val invD = oneT / (y(iy + 1) - y(iy)).max(1.0e-12)
+                val gp = gSt.yp
+                Vec3((gp.x - gc.x) * invD, (gp.y - gc.y) * invD, (gp.z - gc.z) * invD)
+              } else if (hasYm) {
+                val invD = oneT / (y(iy) - y(iy - 1)).max(1.0e-12)
+                val gm = gSt.ym
+                Vec3((gc.x - gm.x) * invD, (gc.y - gm.y) * invD, (gc.z - gm.z) * invD)
+              } else {
+                zeroV
+              }
+
+              val hasZm = iz > 0 && aSt.zm > 0.5
+              val hasZp = (iz + 1 < nz) && (aSt.zp > 0.5 || iz + 2 == nz)
+              val dgDs = if (hasZm && hasZp) {
+                val invD = oneT / (sig(iz + 1) - sig(iz - 1)).max(1.0e-12)
+                val gp = gSt.zp
+                val gm = gSt.zm
+                Vec3((gp.x - gm.x) * invD, (gp.y - gm.y) * invD, (gp.z - gm.z) * invD)
+              } else if (hasZp) {
+                val invD = oneT / (sig(iz + 1) - sig(iz)).max(1.0e-12)
+                val gp = gSt.zp
+                Vec3((gp.x - gc.x) * invD, (gp.y - gc.y) * invD, (gp.z - gc.z) * invD)
+              } else if (hasZm) {
+                val invD = oneT / (sig(iz) - sig(iz - 1)).max(1.0e-12)
+                val gm = gSt.zm
+                Vec3((gc.x - gm.x) * invD, (gc.y - gm.y) * invD, (gc.z - gm.z) * invD)
+              } else {
+                zeroV
+              }
+
+              val eC = eta(ij)
+              val invD = oneT / (eC + h).max(1.0e-6)
+              val etaX = if (ix > 0 && ix + 1 < nx) {
+                (eta((ix + 1) * ny + iy) - eta((ix - 1) * ny + iy)) / (x(ix + 1) - x(ix - 1)).max(1.0e-12)
+              } else if (ix + 1 < nx) {
+                (eta((ix + 1) * ny + iy) - eC) / (x(ix + 1) - x(ix)).max(1.0e-12)
+              } else if (ix > 0) {
+                (eC - eta((ix - 1) * ny + iy)) / (x(ix) - x(ix - 1)).max(1.0e-12)
+              } else {
+                zeroT
+              }
+              val etaY = if (iy > 0 && iy + 1 < ny) {
+                (eta(ix * ny + (iy + 1)) - eta(ix * ny + (iy - 1))) / (y(iy + 1) - y(iy - 1)).max(1.0e-12)
+              } else if (iy + 1 < ny) {
+                (eta(ix * ny + (iy + 1)) - eC) / (y(iy + 1) - y(iy)).max(1.0e-12)
+              } else if (iy > 0) {
+                (eC - eta(ix * ny + (iy - 1))) / (y(iy) - y(iy - 1)).max(1.0e-12)
+              } else {
+                zeroT
+              }
+              val sp1InvD = (sig(iz) + oneT) * invD
+              val fxS = sp1InvD * etaX
+              val fyS = sp1InvD * etaY
+
+              val jxx = dgDxC.x - fxS * dgDs.x
+              val jyx = dgDxC.y - fxS * dgDs.y
+              val jzx = dgDxC.z - fxS * dgDs.z
+              val jxy = dgDyC.x - fyS * dgDs.x
+              val jyy = dgDyC.y - fyS * dgDs.y
+              val jzy = dgDyC.z - fyS * dgDs.z
+              val jxz = dgDs.x * invD
+              val jyz = dgDs.y * invD
+              val jzz = dgDs.z * invD
+
+              val hxx = jxx
+              val hyy = jyy
+              val hzz = jzz
+              val hxy = halfT * (jxy + jyx)
+              val hxz = halfT * (jxz + jzx)
+              val hyz = halfT * (jyz + jzy)
+
+              val hwx = hxx * wx + hxy * wy + hxz * wz
+              val hwy = hxy * wx + hyy * wy + hyz * wz
+              val hwz = hxz * wx + hyz * wy + hzz * wz
+
+              val qx = uDot + cx + rvx - hwx
+              val qy = cy + rvy - hwy
+              val qz = cz + rvz - hwz
+              -(qx * cd.hullS.x + qy * cd.hullS.y + qz * cd.hullS.z)
             } else {
-              zeroV
+              -(uDot * cd.hullS.x)
             }
-
-            val hasYm = iy > 0 && cutData(idx - nz).act > 0.5
-            val hasYp = iy + 1 < ny && cutData(idx + nz).act > 0.5
-            val dgDyC = if (hasYm && hasYp) {
-              val invD = oneT / (y(iy + 1) - y(iy - 1)).max(1.0e-12)
-              val gp = gradPhi(idx + nz)
-              val gm = gradPhi(idx - nz)
-              Vec3((gp.x - gm.x) * invD, (gp.y - gm.y) * invD, (gp.z - gm.z) * invD)
-            } else if (hasYp) {
-              val invD = oneT / (y(iy + 1) - y(iy)).max(1.0e-12)
-              val gp = gradPhi(idx + nz)
-              Vec3((gp.x - gc.x) * invD, (gp.y - gc.y) * invD, (gp.z - gc.z) * invD)
-            } else if (hasYm) {
-              val invD = oneT / (y(iy) - y(iy - 1)).max(1.0e-12)
-              val gm = gradPhi(idx - nz)
-              Vec3((gc.x - gm.x) * invD, (gc.y - gm.y) * invD, (gc.z - gm.z) * invD)
-            } else {
-              zeroV
-            }
-
-            val hasZm = iz > 0 && cutData(idx - 1).act > 0.5
-            val hasZp = (iz + 1 < nz) && (cutData(idx + 1).act > 0.5 || iz + 2 == nz)
-            val dgDs = if (hasZm && hasZp) {
-              val invD = oneT / (sig(iz + 1) - sig(iz - 1)).max(1.0e-12)
-              val gp = gradPhi(idx + 1)
-              val gm = gradPhi(idx - 1)
-              Vec3((gp.x - gm.x) * invD, (gp.y - gm.y) * invD, (gp.z - gm.z) * invD)
-            } else if (hasZp) {
-              val invD = oneT / (sig(iz + 1) - sig(iz)).max(1.0e-12)
-              val gp = gradPhi(idx + 1)
-              Vec3((gp.x - gc.x) * invD, (gp.y - gc.y) * invD, (gp.z - gc.z) * invD)
-            } else if (hasZm) {
-              val invD = oneT / (sig(iz) - sig(iz - 1)).max(1.0e-12)
-              val gm = gradPhi(idx - 1)
-              Vec3((gc.x - gm.x) * invD, (gc.y - gm.y) * invD, (gc.z - gm.z) * invD)
-            } else {
-              zeroV
-            }
-
-            val eC = eta(ij)
-            val invD = oneT / (eC + h).max(1.0e-6)
-            val etaX = if (ix > 0 && ix + 1 < nx) {
-              (eta((ix + 1) * ny + iy) - eta((ix - 1) * ny + iy)) / (x(ix + 1) - x(ix - 1)).max(1.0e-12)
-            } else if (ix + 1 < nx) {
-              (eta((ix + 1) * ny + iy) - eC) / (x(ix + 1) - x(ix)).max(1.0e-12)
-            } else if (ix > 0) {
-              (eC - eta((ix - 1) * ny + iy)) / (x(ix) - x(ix - 1)).max(1.0e-12)
-            } else {
-              zeroT
-            }
-            val etaY = if (iy > 0 && iy + 1 < ny) {
-              (eta(ix * ny + (iy + 1)) - eta(ix * ny + (iy - 1))) / (y(iy + 1) - y(iy - 1)).max(1.0e-12)
-            } else if (iy + 1 < ny) {
-              (eta(ix * ny + (iy + 1)) - eC) / (y(iy + 1) - y(iy)).max(1.0e-12)
-            } else if (iy > 0) {
-              (eC - eta(ix * ny + (iy - 1))) / (y(iy) - y(iy - 1)).max(1.0e-12)
-            } else {
-              zeroT
-            }
-            val sp1InvD = (sig(iz) + oneT) * invD
-            val fxS = sp1InvD * etaX
-            val fyS = sp1InvD * etaY
-
-            val jxx = dgDxC.x - fxS * dgDs.x
-            val jyx = dgDxC.y - fxS * dgDs.y
-            val jzx = dgDxC.z - fxS * dgDs.z
-            val jxy = dgDyC.x - fyS * dgDs.x
-            val jyy = dgDyC.y - fyS * dgDs.y
-            val jzy = dgDyC.z - fyS * dgDs.z
-            val jxz = dgDs.x * invD
-            val jyz = dgDs.y * invD
-            val jzz = dgDs.z * invD
-
-            val hxx = jxx
-            val hyy = jyy
-            val hzz = jzz
-            val hxy = halfT * (jxy + jyx)
-            val hxz = halfT * (jxz + jzx)
-            val hyz = halfT * (jyz + jzy)
-
-            val hwx = hxx * wx + hxy * wy + hxz * wz
-            val hwy = hxy * wx + hyy * wy + hyz * wz
-            val hwz = hxz * wx + hyz * wy + hzz * wz
-
-            val qx = uDot + cx + rvx - hwx
-            val qy = cy + rvy - hwy
-            val qz = cz + rvz - hwz
-            -(qx * cd.hullS.x + qy * cd.hullS.y + qz * cd.hullS.z)
           } else {
-            -(uDot * cd.hullS.x)
+            zeroT
           }
+
+          bDir + bHull
         } else {
           zeroT
         }
-
-        bDir + bHull
       } else {
         zeroT
       }
-    } else {
-      zeroT
-    }
   }.toBuf
 }
 
@@ -583,17 +589,19 @@ def hwCutCellModalWrenchCore[T: Float, N](
   val zeroV = Vec3(zeroT, zeroT, zeroT)
   val zeroW = HwWrench(zeroV, zeroV)
 
-  val contribs = (0 until N).map { idx =>
-    val cd = cutData(idx)
+  val actZm = cutData.view.map { c => c.act }.shift3d(dims, (0, 0, -1), Halo.Zero)
+  val psiZm = psiJ.shift3d(dims, (0, 0, -1), Halo.Zero)
+
+  val contribs = View.map(0 until N, cutData, psiJ, actZm, psiZm) { (idx, cd, pC, aZm, pZm) =>
     val s2 = cd.hullS.x * cd.hullS.x + cd.hullS.y * cd.hullS.y + cd.hullS.z * cd.hullS.z
     if (s2 > 1.0e-24) {
       val iz = idx % nz
       val isTop = (iz + 1 == nz)
       if (cd.act > 0.5 || isTop) {
         val v = if (isTop) {
-          if (nz >= 2 && cutData(idx - 1).act > 0.5) { qtrT * psiJ(idx - 1) } else { zeroT }
+          if (nz >= 2 && aZm > 0.5) { qtrT * pZm } else { zeroT }
         } else {
-          psiJ(idx)
+          pC
         }
         val scale = -rho * v
         val fx = scale * cd.hullS.x
@@ -639,8 +647,7 @@ def hwIrregWaveTargetCore[T: Float, NX, NY, NF, NW](
   val (_, ny) = dims
   val zeroT: T = 0.0
   val zeroC = Complex(zeroT, zeroT)
-  val prep = (0 until NW).map { m =>
-    val w = waves(m)
+  val prep = waves.view.map { w =>
     val kx = w.k * w.cosB
     val ky = w.k * w.sinB
     val ampPhi = grav * w.amp / w.omega.max(1.0e-12)
@@ -676,11 +683,10 @@ def hwCutCellIrregWaveRhsCore[T: Float, N, NF, NW](
   val zeroT: T = 0.0
   val oneT: T = 1.0
   val twoT: T = 2.0
-  val hasWave = waveFade > 1.0e-12
+  val hasWave = waveFade > zeroT
 
   val bWave = if (hasWave) {
-    val prep = (0 until NW).map { m =>
-      val w = waves(m)
+    val prep = waves.view.map { w =>
       val kx = w.k * w.cosB
       val ky = w.k * w.sinB
       val waveC = grav * w.amp / w.omega.max(1.0e-12) * w.k
@@ -708,8 +714,10 @@ def hwCutCellIrregWaveRhsCore[T: Float, N, NF, NW](
     (0 until N).map { _ => zeroT }.toBuf
   }
 
-  (0 until N).map { idx =>
-    val cd = cutData(idx)
+  val cXsXm = cutData.view.map { c => c.cXs }.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val cYsYm = cutData.view.map { c => c.cYs }.shift3d(dims, (0, -1, 0), Halo.Zero)
+
+  View.map(0 until N, cutData, cXsXm, cYsYm, bWave) { (idx, cd, cxm, cym, bw) =>
     if (cd.act > 0.5) {
       val iz = idx % nz
       val bDir = if (iz + 2 == nz) {
@@ -719,9 +727,9 @@ def hwCutCellIrregWaveRhsCore[T: Float, N, NF, NW](
         val base = cd.dex * phiD(ij)
         val crossLift = if (useCross != 0) {
           val xP = if (ix + 1 < nx) { twoT * cd.cXs * phiD((ix + 1) * ny + iy) } else { zeroT }
-          val xM = if (ix > 0) { twoT * cutData(idx - nyz).cXs * phiD((ix - 1) * ny + iy) } else { zeroT }
+          val xM = if (ix > 0) { twoT * cxm * phiD((ix - 1) * ny + iy) } else { zeroT }
           val yP = if (iy + 1 < ny) { twoT * cd.cYs * phiD(ix * ny + (iy + 1)) } else { zeroT }
-          val yM = if (iy > 0) { twoT * cutData(idx - nz).cYs * phiD(ix * ny + (iy - 1)) } else { zeroT }
+          val yM = if (iy > 0) { twoT * cym * phiD(ix * ny + (iy - 1)) } else { zeroT }
           (xP - xM) + (yP - yM)
         } else {
           zeroT
@@ -740,7 +748,7 @@ def hwCutCellIrregWaveRhsCore[T: Float, N, NF, NW](
         val vx = uBody.x + (omega.y * rz - omega.z * ry)
         val vy = uBody.y + (omega.z * rx - omega.x * rz)
         val vz = uBody.z + (omega.x * ry - omega.y * rx)
-        -(vx * cd.hullS.x + vy * cd.hullS.y + vz * cd.hullS.z) + bWave(idx)
+        -(vx * cd.hullS.x + vy * cd.hullS.y + vz * cd.hullS.z) + bw
       } else {
         zeroT
       }

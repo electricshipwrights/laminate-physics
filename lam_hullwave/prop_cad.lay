@@ -1,0 +1,505 @@
+// Pure-`.lay` 3D Propeller CAD Surface Wrapping, Clamped Cubic B-Spline NURBS Fitting,
+// and Watertight Blade Mesh Generation (`.lamp` / Metal / C99 / Swift 6).
+//
+// Moves all numerical geometry & NURBS interpolation math out of Python into compiled Laminate
+// kernels that compose zero-copy with `lam_hullwave/prop_vlm_grad.lay`, `lam_sdf_brick/sdf_mesh_bake.lay`,
+// and `lam_sdf_brick/sdf_raymarch.lay` inside a single `.lamp` plugin:
+//   1. `prop_cad_blade_surfaces_f64`: Natural cubic spline radial resampling (`Solver.luSolve`) +
+//                                     smooth aft-chord CNC TE thickness taper + 3D cylindrical wrap.
+//   2. `prop_cad_bspline_fit_f64`   : Exact tensor-product clamped B-spline control-net interpolation
+//                                     (`deg in {1, 2, 3}`, Piegl & Tiller Eq. 9.8 knots + `Solver.luSolve`)
+//                                     for ISO 10303-21 AP214 NURBS STEP export (< 1e-13 mm seam precision).
+//   3. `prop_cad_blade_tris_f32`    : Outward-oriented watertight 5-face blade triangle mesh matching
+//                                     `geom.sdf_mesh_bake.MeshTri[F32]` binary layout zero-copy.
+package hydro.prop_cad
+
+import stdlib.core.*
+import stdlib.vec.*
+
+// Scalar parameters for 3D blade surface generation.
+case class PropCadParams(
+  diamMm:      F64, // Propeller diameter D [mm]
+  teHalfMinMm: F64, // Minimum CNC trailing-edge half-thickness floor [mm] (blended by s^2)
+  thetaB:      F64, // Blade azimuth angle 2*pi*b/Z [rad]
+)
+
+// Paired suction & pressure 3D blade surface points at one `(u, v)` grid node [mm].
+case class PropSurfPair(
+  suc: Vec3[F64],
+  prs: Vec3[F64],
+)
+
+// Outward-oriented F32 triangle (exact binary ABI match to `geom.sdf_mesh_bake.MeshTri[F32]`).
+case class PropTriF32(
+  a: Vec3[F32],
+  b: Vec3[F32],
+  c: Vec3[F32],
+)
+
+// ============================================================================
+// 0. Pure Helpers: Natural Cubic Spline & Clamped Cox-de Boor B-Spline Basis
+// ============================================================================
+
+def propCadClampI32(v: I32, lo: I32, hi: I32): I32 = {
+  if (v < lo) { lo } else if (v > hi) { hi } else { v }
+}
+
+// Assemble natural cubic spline tridiagonal collocation matrix `A (NK x NK)` once per knot vector `x`.
+def propCadNaturalSplineMat[NK](x: Buf[F64, NK]): Buf2D[F64, NK, NK] = {
+  val n = x.size
+  (0 until NK).tabulate2d(0 until NK) { (i, j) =>
+    if (i == 0 || i == n - 1) {
+      if (i == j) { 1.0 } else { 0.0 }
+    } else {
+      val hm = x(i) - x(i - 1)
+      val hp = x(i + 1) - x(i)
+      if (j == i - 1) {
+        hm
+      } else if (j == i) {
+        2.0 * (hm + hp)
+      } else if (j == i + 1) {
+        hp
+      } else {
+        0.0
+      }
+    }
+  }
+}
+
+// Zero-DRAM 1D `(prev, cur, next)` stencil view over `b: Buf[F64, NK]` using `shift3d` (`Halo.Zero` outside `[0, n-1]`).
+def propCadNbrs1D[NK](b: Buf[F64, NK], n: I32): View[(F64, F64, F64), NK] = {
+  val dims = (n, 1, 1)
+  View.zip(
+    b.shift3d(dims, (-1, 0, 0), Halo.Zero),
+    b,
+    b.shift3d(dims, (1, 0, 0), Halo.Zero),
+  )
+}
+
+def propCadSplineRhsVal(hm: F64, hp: F64, nbr: (F64, F64, F64)): F64 = {
+  val (ym, yc, yp) = nbr
+  3.0 * ((yp - yc) / hp - (yc - ym) / hm)
+}
+
+// Locate natural cubic spline segment `(mode, segIdx, dx, hSeg)` once per query point `xq in xqs` as a zero-DRAM View.
+def propCadLocateSplineView[NK, NV](
+  x:   Buf[F64, NK],
+  xqs: Buf[F64, NV],
+): View[(I32, I32, F64, F64), NV] = {
+  val n = x.size
+  val x0 = x(0)
+  val xLast = x(n - 1)
+  val h0 = x(1) - x0
+  val hLast = xLast - x(n - 2)
+  xqs.view.map { xq =>
+    if (xq <= x0) {
+      (-1, 0, xq - x0, h0)
+    } else if (xq >= xLast) {
+      (1, n - 2, xq - xLast, hLast)
+    } else {
+      val (loIdx, _) = (0 until 10).foldLeft((0, n - 1)) { (st, _) =>
+        val (lo, hi) = st
+        if (hi - lo <= 1) {
+          st
+        } else {
+          val mid = (lo + hi) / 2
+          if (x(mid) <= xq) { (mid, hi) } else { (lo, mid) }
+        }
+      }
+      val i = propCadClampI32(loIdx, 0, n - 2)
+      (0, i, xq - x(i), x(i + 1) - x(i))
+    }
+  }
+}
+
+def propCadEvalSplineSeg(
+  mode: I32, dx: F64, h: F64,
+  yi: F64, yi1: F64, ci: F64, ci1: F64,
+  loC: F64, hiC: F64, mul: F64,
+): F64 = {
+  val b = (yi1 - yi) / h - h * (2.0 * ci + ci1) / 3.0
+  val raw = if (mode < 0) {
+    yi + b * dx
+  } else if (mode > 0) {
+    val d = (ci1 - ci) / (3.0 * h)
+    val slopeEnd = b + 2.0 * ci * h + 3.0 * d * h * h
+    yi1 + slopeEnd * dx
+  } else {
+    val d = (ci1 - ci) / (3.0 * h)
+    yi + dx * (b + dx * (ci + dx * d))
+  }
+  raw.clamp(loC, hiC) * mul
+}
+
+// Pure value degree-0..3 Cox-de Boor evaluator given local 5-knot span `(k0, k1, k2, k3, k4)`
+// (stratified: zero `Buf` args!).
+def propCadB0Val(t: F64, tMax: F64, i: I32, n: I32, ka: F64, kb: F64): F64 = {
+  if (t >= tMax) {
+    if (i == n - 1) { 1.0 } else { 0.0 }
+  } else if (ka <= t && t < kb) {
+    1.0
+  } else {
+    0.0
+  }
+}
+
+def propCadBasisLocalVal(
+  t: F64, tMax: F64, col: I32, n: I32, p: I32,
+  k0: F64, k1: F64, k2: F64, k3: F64, k4: F64,
+): F64 = {
+  val b0_0 = propCadB0Val(t, tMax, col,     n, k0, k1)
+  val b0_1 = propCadB0Val(t, tMax, col + 1, n, k1, k2)
+  val b0_2 = propCadB0Val(t, tMax, col + 2, n, k2, k3)
+  val b0_3 = propCadB0Val(t, tMax, col + 3, n, k3, k4)
+
+  val d1_0 = k1 - k0; val d1_1 = k2 - k1; val d1_2 = k3 - k2; val d1_3 = k4 - k3
+  val b1_0 = (if (d1_0 > 1.0e-15) { ((t - k0) / d1_0) * b0_0 } else { 0.0 }) +
+             (if (d1_1 > 1.0e-15) { ((k2 - t) / d1_1) * b0_1 } else { 0.0 })
+  val b1_1 = (if (d1_1 > 1.0e-15) { ((t - k1) / d1_1) * b0_1 } else { 0.0 }) +
+             (if (d1_2 > 1.0e-15) { ((k3 - t) / d1_2) * b0_2 } else { 0.0 })
+  val b1_2 = (if (d1_2 > 1.0e-15) { ((t - k2) / d1_2) * b0_2 } else { 0.0 }) +
+             (if (d1_3 > 1.0e-15) { ((k4 - t) / d1_3) * b0_3 } else { 0.0 })
+  if (p <= 1) {
+    b1_0
+  } else {
+    val d2_0 = k2 - k0; val d2_1 = k3 - k1; val d2_2 = k4 - k2
+    val b2_0 = (if (d2_0 > 1.0e-15) { ((t - k0) / d2_0) * b1_0 } else { 0.0 }) +
+               (if (d2_1 > 1.0e-15) { ((k3 - t) / d2_1) * b1_1 } else { 0.0 })
+    val b2_1 = (if (d2_1 > 1.0e-15) { ((t - k1) / d2_1) * b1_1 } else { 0.0 }) +
+               (if (d2_2 > 1.0e-15) { ((k4 - t) / d2_2) * b1_2 } else { 0.0 })
+    if (p == 2) {
+      b2_0
+    } else {
+      val d3_0 = k3 - k0; val d3_1 = k4 - k1
+      (if (d3_0 > 1.0e-15) { ((t - k0) / d3_0) * b2_0 } else { 0.0 }) +
+      (if (d3_1 > 1.0e-15) { ((k4 - t) / d3_1) * b2_1 } else { 0.0 })
+    }
+  }
+}
+
+// Assemble exact clamped Cox-de Boor collocation matrix `B (N x N)` for degree `p in {1, 2, 3}`
+// using Piegl & Tiller Eq. 9.8 interior-averaged knots.
+def propCadBasisMat[N](params: Buf[F64, N], p: I32): Buf2D[F64, N, N] = {
+  val n = params.size
+  val tMin = params(0)
+  val tMax = params(n - 1)
+  (0 until N).tabulate2d(0 until N) { (row, col) =>
+    val t = params(row)
+    val k0 = if (col <= p) { tMin } else if (col >= n) { tMax } else {
+      val j = col - p
+      if (p == 1) { params(j) } else if (p == 2) { 0.5 * (params(j) + params(j + 1)) } else { (params(j) + params(j + 1) + params(j + 2)) / 3.0 }
+    }
+    val i1 = col + 1
+    val k1 = if (i1 <= p) { tMin } else if (i1 >= n) { tMax } else {
+      val j = i1 - p
+      if (p == 1) { params(j) } else if (p == 2) { 0.5 * (params(j) + params(j + 1)) } else { (params(j) + params(j + 1) + params(j + 2)) / 3.0 }
+    }
+    val i2 = col + 2
+    val k2 = if (i2 <= p) { tMin } else if (i2 >= n) { tMax } else {
+      val j = i2 - p
+      if (p == 1) { params(j) } else if (p == 2) { 0.5 * (params(j) + params(j + 1)) } else { (params(j) + params(j + 1) + params(j + 2)) / 3.0 }
+    }
+    val i3 = col + 3
+    val k3 = if (i3 <= p) { tMin } else if (i3 >= n) { tMax } else {
+      val j = i3 - p
+      if (p == 1) { params(j) } else if (p == 2) { 0.5 * (params(j) + params(j + 1)) } else { (params(j) + params(j + 1) + params(j + 2)) / 3.0 }
+    }
+    val i4 = col + 4
+    val k4 = if (i4 <= p) { tMin } else if (i4 >= n) { tMax } else {
+      val j = i4 - p
+      if (p == 1) { params(j) } else if (p == 2) { 0.5 * (params(j) + params(j + 1)) } else { (params(j) + params(j + 1) + params(j + 2)) / 3.0 }
+    }
+    propCadBasisLocalVal(t, tMax, col, n, p, k0, k1, k2, k3, k4)
+  }
+}
+
+// Wrap cylindrical blade point `(rMm, s, ySurfMm)` onto 3D Cartesian `(x, y, z)` in mm,
+// rotated about shaft x-axis by blade azimuth `thetaB` (`y' = y*c - z*s`, `z' = y*s + z*c`).
+def propCadWrapPointMm(
+  rMm:     F64,
+  s:       F64,
+  pMm:     F64,
+  cMm:     F64,
+  skewMm:  F64,
+  rakeMm:  F64,
+  ySurfMm: F64,
+  cosThB:  F64,
+  sinThB:  F64,
+): Vec3[F64] = {
+  val twoPi = 6.2831853071795864769
+  val beta = atan2Of(pMm, twoPi * rMm)
+  val sinB = beta.sin
+  val cosB = beta.cos
+  val xi = (s - 0.5) * cMm + skewMm
+  val xCyl = rakeMm + xi * sinB - ySurfMm * cosB
+  val sTh = -xi * cosB - ySurfMm * sinB
+  val th = sTh / rMm
+  val y0 = rMm * th.sin
+  val z0 = rMm * th.cos
+  Vec3(xCyl, y0 * cosThB - z0 * sinThB, y0 * sinThB + z0 * cosThB)
+}
+
+// ============================================================================
+// 1. Kernel 1: 3D Blade Suction & Pressure Surfaces (`prop_cad_blade_surfaces_f64`)
+// ============================================================================
+
+kernel def prop_cad_blade_surfaces_f64[NK, NU, NV, NUV](
+  rKnots:  Buf[F64, NK],
+  pitchD:  Buf[F64, NK],
+  camberC: Buf[F64, NK],
+  chordD:  Buf[F64, NK],
+  skewD:   Buf[F64, NK],
+  rakeD:   Buf[F64, NK],
+  thickD:  Buf[F64, NK],
+  rFracs:  Buf[F64, NV],
+  sArr:    Buf[F64, NU],
+  tauArr:  Buf[F64, NU],
+  uvIdx:   Buf[I32, NUV],
+  params:  PropCadParams,
+): Buf[PropSurfPair, NUV] = {
+  val nV = rFracs.size
+  val dMm = params.diamMm
+  val rMmRad = 0.5 * dMm
+  val teMin = params.teHalfMinMm
+  val cosB = params.thetaB.cos
+  val sinB = params.thetaB.sin
+
+  // Fit exact natural cubic splines to all 6 radial design distributions (1 shared `aMat` + 1 fused `.toBufs` RHS pass)
+  val nK = rKnots.size
+  val aMat = propCadNaturalSplineMat(rKnots)
+  val (rhsPitch, rhsCamb, rhsChord, rhsSkew, rhsRake, rhsThick) = View.map(
+    0 until NK,
+    propCadNbrs1D(rKnots,  nK),
+    propCadNbrs1D(pitchD,  nK),
+    propCadNbrs1D(camberC, nK),
+    propCadNbrs1D(chordD,  nK),
+    propCadNbrs1D(skewD,   nK),
+    propCadNbrs1D(rakeD,   nK),
+    propCadNbrs1D(thickD,  nK),
+  ) { (i, xNbr, pNbr, cmNbr, chNbr, skNbr, rkNbr, thNbr) =>
+    if (i == 0 || i == nK - 1) {
+      (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    } else {
+      val (xm, xc, xp) = xNbr
+      val hm = xc - xm
+      val hp = xp - xc
+      (
+        propCadSplineRhsVal(hm, hp, pNbr),
+        propCadSplineRhsVal(hm, hp, cmNbr),
+        propCadSplineRhsVal(hm, hp, chNbr),
+        propCadSplineRhsVal(hm, hp, skNbr),
+        propCadSplineRhsVal(hm, hp, rkNbr),
+        propCadSplineRhsVal(hm, hp, thNbr),
+      )
+    }
+  }.toBufs
+  val cPitch = Solver.luSolve(aMat, rhsPitch)
+  val cCamb  = Solver.luSolve(aMat, rhsCamb)
+  val cChord = Solver.luSolve(aMat, rhsChord)
+  val cSkew  = Solver.luSolve(aMat, rhsSkew)
+  val cRake  = Solver.luSolve(aMat, rhsRake)
+  val cThick = Solver.luSolve(aMat, rhsThick)
+
+  // Evaluate all 6 resampled radial station parameters in 1 fused `.toBufs` pass (sharing 1 binary search per `j`)
+  val (pRad, cRad, fRad, sRad, kRad, tRad) = propCadLocateSplineView(rKnots, rFracs).map { loc =>
+    val (mode, i, dx, h) = loc
+    val i1 = i + 1
+    (
+      propCadEvalSplineSeg(mode, dx, h, pitchD(i),  pitchD(i1),  cPitch(i), cPitch(i1),  0.55,  2.50, dMm),
+      propCadEvalSplineSeg(mode, dx, h, chordD(i),  chordD(i1),  cChord(i), cChord(i1),  0.08,  0.55, dMm),
+      propCadEvalSplineSeg(mode, dx, h, camberC(i), camberC(i1), cCamb(i),  cCamb(i1),   0.00,  0.06, 1.0),
+      propCadEvalSplineSeg(mode, dx, h, skewD(i),   skewD(i1),   cSkew(i),  cSkew(i1),  -1.00,  1.00, dMm),
+      propCadEvalSplineSeg(mode, dx, h, rakeD(i),   rakeD(i1),   cRake(i),  cRake(i1),  -1.00,  1.00, dMm),
+      propCadEvalSplineSeg(mode, dx, h, thickD(i),  thickD(i1),  cThick(i), cThick(i1), 0.005,  0.08, dMm),
+    )
+  }.toBufs
+
+  // Parallel `(NU x NV)` 3D surface evaluation (`idx = i * NV + j`)
+  uvIdx.view.map { idx =>
+    val i = idx / nV
+    val j = idx - i * nV
+    val rMm = rFracs(j) * rMmRad
+    val pMm = pRad(j)
+    val cMm = cRad(j)
+    val fMm = fRad(j) * cMm
+    val skMm = sRad(j)
+    val rkMm = kRad(j)
+    val tMm = tRad(j)
+    val s = sArr(i)
+    val tau = tauArr(i)
+    val yCam = fMm * 4.0 * s * (1.0 - s)
+    val halfT = (0.5 * tMm * tau).max(teMin * s * s)
+    val suc = propCadWrapPointMm(rMm, s, pMm, cMm, skMm, rkMm, yCam + halfT, cosB, sinB)
+    val prs = propCadWrapPointMm(rMm, s, pMm, cMm, skMm, rkMm, yCam - halfT, cosB, sinB)
+    PropSurfPair(suc, prs)
+  }.toBuf
+}
+
+// ============================================================================
+// 2. Kernel 2: Exact Tensor-Product Clamped B-Spline Control-Net Fitter
+// ============================================================================
+
+kernel def prop_cad_bspline_fit_f64[NU, NV, NUV](
+  grid:    Buf[Vec3[F64], NUV],
+  uParams: Buf[F64, NU],
+  vParams: Buf[F64, NV],
+  degU:    I32,
+  degV:    I32,
+): Buf[Vec3[F64], NUV] = {
+  val nU = uParams.size
+  val nV = vParams.size
+  val pU = if (degU < nU - 1) { degU } else { nU - 1 }
+  val pV = if (degV < nV - 1) { degV } else { nV - 1 }
+
+  // Assemble exact clamped Cox-de Boor collocation matrices `Bu (NU x NU)` and `Bv (NV x NV)`
+  val bU = propCadBasisMat(uParams, pU)
+  val bV = propCadBasisMat(vParams, pV)
+
+  val zV = Vec3(0.0, 0.0, 0.0)
+  val tmp0 = (0 until NUV).map { _ => zV }.toBuf
+
+  // Pass 1: Solve `Bu * tmp(:, j) = grid(:, j)` for each column `j = 0..NV-1`
+  // (using `Solver.converge` ensures full `-target lamp` + Swift 6 + Metal + C99 compatibility)
+  val (tmpMat, _) = Solver.converge((tmp0, 0), 0.5, nV) { st =>
+    val (acc, j) = st
+    val (rx, ry, rz) = (0 until NU).map { i =>
+      val g = grid(i * nV + j)
+      (g.x, g.y, g.z)
+    }.toBufs
+    val sx = Solver.luSolve(bU, rx)
+    val sy = Solver.luSolve(bU, ry)
+    val sz = Solver.luSolve(bU, rz)
+    val next = View.map(0 until NUV, acc) { (idx, prev) =>
+      val i = idx / nV
+      val c = idx - i * nV
+      if (c == j) { Vec3(sx(i), sy(i), sz(i)) } else { prev }
+    }.toBuf
+    val nextJ = j + 1
+    ((next, nextJ), if (nextJ >= nV) { 0.0 } else { 1.0 })
+  }
+
+  // Pass 2: Solve `Bv * ctrl(i, :)^T = tmp(i, :)^T` for each row `i = 0..NU-1`
+  val (ctrlMat, _) = Solver.converge((tmp0, 0), 0.5, nU) { st =>
+    val (acc, i) = st
+    val rowOff = i * nV
+    val (rx, ry, rz) = (0 until NV).map { j =>
+      val t = tmpMat(rowOff + j)
+      (t.x, t.y, t.z)
+    }.toBufs
+    val sx = Solver.luSolve(bV, rx)
+    val sy = Solver.luSolve(bV, ry)
+    val sz = Solver.luSolve(bV, rz)
+    val next = View.map(0 until NUV, acc) { (idx, prev) =>
+      val r = idx / nV
+      val j = idx - r * nV
+      if (r == i) { Vec3(sx(j), sy(j), sz(j)) } else { prev }
+    }.toBuf
+    val nextI = i + 1
+    ((next, nextI), if (nextI >= nU) { 0.0 } else { 1.0 })
+  }
+
+  ctrlMat
+}
+
+// ============================================================================
+// 3. Kernel 3: Watertight 5-Face Blade Triangle Mesh (`prop_cad_blade_tris_f32`)
+// ============================================================================
+
+def propCadToF32Pt(p: Vec3[F64], scale: F32, zOff: F32): Vec3[F32] = {
+  Vec3(p.x.toF32 * scale, p.y.toF32 * scale, p.z.toF32 * scale + zOff)
+}
+
+// Emits all `NT = 4*(NU-1)*(NV-1) + 2*(NV-1) + 4*(NU-2) + 2` outward-CCW triangles for one
+// closed blade solid, ready to feed zero-copy into `sdf_mesh_eval_f32` or binary STL export.
+kernel def prop_cad_blade_tris_f32[NUV, NT](
+  surf:      Buf[PropSurfPair, NUV],
+  triIdx:    Buf[I32, NT],
+  nU:        I32,
+  nV:        I32,
+  unitScale: F32,
+  zOffset:   F32,
+): Buf[PropTriF32, NT] = {
+  val nu1 = nU - 1
+  val nv1 = nV - 1
+  val nSuc = 2 * nu1 * nv1
+  val nPrs = nSuc
+  val nTe  = 2 * nv1
+  val nTip = 1 + 2 * (nU - 2)
+
+  triIdx.view.map { tid =>
+    if (tid < nSuc) {
+      // Face 1: Suction (u: LE->TE, v: root->tip -> outward)
+      val q = tid / 2
+      val half = tid - q * 2
+      val i = q / nv1
+      val j = q - i * nv1
+      val p00 = propCadToF32Pt(surf(i * nV + j).suc, unitScale, zOffset)
+      val p10 = propCadToF32Pt(surf((i + 1) * nV + j).suc, unitScale, zOffset)
+      val p11 = propCadToF32Pt(surf((i + 1) * nV + (j + 1)).suc, unitScale, zOffset)
+      val p01 = propCadToF32Pt(surf(i * nV + (j + 1)).suc, unitScale, zOffset)
+      if (half == 0) { PropTriF32(p00, p10, p11) } else { PropTriF32(p00, p11, p01) }
+    } else if (tid < nSuc + nPrs) {
+      // Face 2: Pressure (reversed u: TE->LE, v: root->tip -> outward)
+      val loc = tid - nSuc
+      val q = loc / 2
+      val half = loc - q * 2
+      val i = q / nv1
+      val j = q - i * nv1
+      val ir0 = (nU - 1) - i
+      val ir1 = ir0 - 1
+      val p00 = propCadToF32Pt(surf(ir0 * nV + j).prs, unitScale, zOffset)
+      val p10 = propCadToF32Pt(surf(ir1 * nV + j).prs, unitScale, zOffset)
+      val p11 = propCadToF32Pt(surf(ir1 * nV + (j + 1)).prs, unitScale, zOffset)
+      val p01 = propCadToF32Pt(surf(ir0 * nV + (j + 1)).prs, unitScale, zOffset)
+      if (half == 0) { PropTriF32(p00, p10, p11) } else { PropTriF32(p00, p11, p01) }
+    } else if (tid < nSuc + nPrs + nTe) {
+      // Face 3: Trailing-edge strip (suc_TE -> prs_TE, v: root->tip -> outward)
+      val loc = tid - (nSuc + nPrs)
+      val j = loc / 2
+      val half = loc - j * 2
+      val iTe = nU - 1
+      val p00 = propCadToF32Pt(surf(iTe * nV + j).suc, unitScale, zOffset)
+      val p10 = propCadToF32Pt(surf(iTe * nV + j).prs, unitScale, zOffset)
+      val p11 = propCadToF32Pt(surf(iTe * nV + (j + 1)).prs, unitScale, zOffset)
+      val p01 = propCadToF32Pt(surf(iTe * nV + (j + 1)).suc, unitScale, zOffset)
+      if (half == 0) { PropTriF32(p00, p10, p11) } else { PropTriF32(p00, p11, p01) }
+    } else if (tid < nSuc + nPrs + nTe + nTip) {
+      // Face 4: Tip cap (v = NV-1, outward +r)
+      val loc = tid - (nSuc + nPrs + nTe)
+      val jT = nV - 1
+      if (loc == 0) {
+        val pLe = propCadToF32Pt(surf(jT).suc, unitScale, zOffset)
+        val pS1 = propCadToF32Pt(surf(nV + jT).suc, unitScale, zOffset)
+        val pP1 = propCadToF32Pt(surf(nV + jT).prs, unitScale, zOffset)
+        PropTriF32(pLe, pS1, pP1)
+      } else {
+        val q = (loc - 1) / 2
+        val half = (loc - 1) - q * 2
+        val i = q + 1
+        val p00 = propCadToF32Pt(surf(i * nV + jT).suc, unitScale, zOffset)
+        val p10 = propCadToF32Pt(surf((i + 1) * nV + jT).suc, unitScale, zOffset)
+        val p11 = propCadToF32Pt(surf((i + 1) * nV + jT).prs, unitScale, zOffset)
+        val p01 = propCadToF32Pt(surf(i * nV + jT).prs, unitScale, zOffset)
+        if (half == 0) { PropTriF32(p00, p10, p11) } else { PropTriF32(p00, p11, p01) }
+      }
+    } else {
+      // Face 5: Root cap (v = 0, outward -r)
+      val loc = tid - (nSuc + nPrs + nTe + nTip)
+      if (loc == 0) {
+        val pLe = propCadToF32Pt(surf(0).suc, unitScale, zOffset)
+        val pP1 = propCadToF32Pt(surf(nV).prs, unitScale, zOffset)
+        val pS1 = propCadToF32Pt(surf(nV).suc, unitScale, zOffset)
+        PropTriF32(pLe, pP1, pS1)
+      } else {
+        val q = (loc - 1) / 2
+        val half = (loc - 1) - q * 2
+        val i = q + 1
+        val p00 = propCadToF32Pt(surf(i * nV).prs, unitScale, zOffset)
+        val p10 = propCadToF32Pt(surf((i + 1) * nV).prs, unitScale, zOffset)
+        val p11 = propCadToF32Pt(surf((i + 1) * nV).suc, unitScale, zOffset)
+        val p01 = propCadToF32Pt(surf(i * nV).suc, unitScale, zOffset)
+        if (half == 0) { PropTriF32(p00, p10, p11) } else { PropTriF32(p00, p11, p01) }
+      }
+    }
+  }.toBuf
+}

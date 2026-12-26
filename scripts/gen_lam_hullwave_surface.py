@@ -97,7 +97,9 @@ def encode_wls_result(row, as_f32: bool):
         jflt(row[0], as_f32),
         jvec3(row[1:4], as_f32),
         jvec3(row[4:7], as_f32),
-        jint(round(float(row[7]))),
+        jvec3(row[7:10], as_f32),
+        jvec3(row[10:13], as_f32),
+        jint(round(float(row[13]))),
     )
 
 
@@ -243,7 +245,11 @@ def main():
         wls_queries[qi, 3:6] = nB
         wls_queries[qi, 6] = float(np.dot(gv, nB))
         wls_queries[qi, 7] = 1.0 if qi < 3 else 0.0
-        wls_exact.append((pv, gv, Hv @ nB))
+        wls_exact.append((
+            pv, gv, Hv @ nB,
+            np.array([Hv[0, 0], Hv[1, 1], Hv[2, 2]], dtype=np.float64),
+            np.array([Hv[0, 1], Hv[0, 2], Hv[1, 2]], dtype=np.float64),
+        ))
 
     problems = []
 
@@ -347,19 +353,21 @@ def main():
                  row_shape, aug_shape, h_depth, radius_factor, np.array([Nx, Ny, Nz])],
                 dict(NQ=NQ, NQ15=NQ * 15, NQ240=NQ * 240, N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
             )
-            wls = wls_out.reshape(NQ, 8)
+            wls = wls_out.reshape(NQ, 14)
             for qi in range(3):
-                assert round(wls[qi, 7]) == 1, f"WLS {dtype} query {qi} failed!"
-                pv, gv, hnv = wls_exact[qi]
+                assert round(wls[qi, 13]) == 1, f"WLS {dtype} query {qi} failed!"
+                pv, gv, hnv, hdv, hov = wls_exact[qi]
                 e_p = abs(wls[qi, 0] - pv)
                 e_g = float(np.linalg.norm(wls[qi, 1:4] - gv))
                 e_h = float(np.linalg.norm(wls[qi, 4:7] - hnv))
+                e_hd = float(np.linalg.norm(wls[qi, 7:10] - hdv))
+                e_ho = float(np.linalg.norm(wls[qi, 10:13] - hov))
                 tol_g = 1e-4 if as_f32 else 1e-11
                 tol_h = 2e-3 if as_f32 else 1e-10
-                assert e_p < tol_g and e_g < tol_g and e_h < tol_h, (
-                    f"WLS {dtype} q={qi} mismatch: phi={e_p:.2e} grad={e_g:.2e} Hn={e_h:.2e}"
+                assert e_p < tol_g and e_g < tol_g and e_h < tol_h and e_hd < tol_h and e_ho < tol_h, (
+                    f"WLS {dtype} q={qi} mismatch: phi={e_p:.2e} grad={e_g:.2e} Hn={e_h:.2e} Hdiag={e_hd:.2e} Hoff={e_ho:.2e}"
                 )
-            assert round(wls[3, 7]) == 0, "Inactive WLS query must return ok=0"
+            assert round(wls[3, 13]) == 0, "Inactive WLS query must return ok=0"
             print(f"  [hw_wls_eval_{dtype}] exact deg-3 harmonic recovery verified (3/3 active ok, 1 inactive ok=0)")
             j_wq = [encode_wls_query(row, as_f32) for row in wls_queries]
             j_wr = [encode_wls_result(row, as_f32) for row in wls]
@@ -373,7 +381,7 @@ def main():
             )
 
             # 6. hw_surf_forces (using synthetic well-conditioned WLS results for the NT2 wet slots)
-            wls_surf = np.zeros((NT2, 8), dtype=np.float64)
+            wls_surf = np.zeros((NT2, 14), dtype=np.float64)
             for k in range(NT2):
                 if wet[k, 15] > 1e-14:
                     xc_k = wet[k, 12:15]
@@ -381,7 +389,9 @@ def main():
                     wls_surf[k, 0] = pv
                     wls_surf[k, 1:4] = gv
                     wls_surf[k, 4:7] = Hv @ wet[k, 9:12]
-                    wls_surf[k, 7] = 1.0
+                    wls_surf[k, 7:10] = [Hv[0, 0], Hv[1, 1], Hv[2, 2]]
+                    wls_surf[k, 10:13] = [Hv[0, 1], Hv[0, 2], Hv[1, 2]]
+                    wls_surf[k, 13] = 1.0
             j_wls_surf = [encode_wls_result(row, as_f32) for row in wls_surf]
             transom_dry_frac = 0.65
             transom_sep_frac = 1.0
@@ -477,7 +487,7 @@ def main():
                  h_row_shape, h_aug_shape, h_depth, radius_factor, np.array([Nx, Ny, Nz])],
                 dict(NQ=NH, NQ15=NH * 15, NQ240=NH * 240, N=N, NX=Nx, NY=Ny, NZ=Nz, NF=NF),
             )
-            wls_hull = wls_hull_out.reshape(NH, 8)
+            wls_hull = wls_hull_out.reshape(NH, 14)
             j_wls_hull = [encode_wls_result(row, as_f32) for row in wls_hull]
             p0_out, _, _, _ = runner.run(
                 f"hw_wls_psi0_rhs_{dtype}",
@@ -495,6 +505,32 @@ def main():
             )
 
     out_path = os.path.join(ROOT, "lam_hullwave", "problems_surface.json")
+    perf_budgets = {
+        "hw_surf_clip_f32": (3, 429.04),
+        "hw_surf_hydrostatics_f32": (3, 48.14),
+        "hw_surf_wls_queries_f32": (2, 13.89),
+        "hw_cutcell_wls_queries_f32": (2, 39.97),
+        "hw_wls_eval_f32": (2, 97109.74),
+        "hw_surf_forces_f32": (4, 12.15),
+        "hw_surf_modal_wrench_f32": (4, 19.20),
+        "hw_surf_modal_wls_queries_f32": (2, 14.95),
+        "hw_surf_modal_wrench_wls_f32": (3, 51.02),
+        "hw_wls_psi0_rhs_f32": (2, 24.68),
+        "hw_surf_clip_f64": (3, 1096.94),
+        "hw_surf_hydrostatics_f64": (3, 276.00),
+        "hw_surf_wls_queries_f64": (2, 77.55),
+        "hw_cutcell_wls_queries_f64": (2, 196.65),
+        "hw_wls_eval_f64": (2, 97459.05),
+        "hw_surf_forces_f64": (4, 39.43),
+        "hw_surf_modal_wrench_f64": (4, 49.18),
+        "hw_surf_modal_wls_queries_f64": (2, 55.20),
+        "hw_surf_modal_wrench_wls_f64": (3, 289.15),
+        "hw_wls_psi0_rhs_f64": (2, 74.90),
+    }
+    for prob in problems:
+        md, mw = perf_budgets[prob["id"]]
+        prob["max_dispatches"] = md
+        prob["max_w_dyn"] = mw
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(problems, f, separators=(",", ":"))
         f.write("\n")

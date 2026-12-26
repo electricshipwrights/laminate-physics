@@ -45,6 +45,8 @@ EXP_JSON = os.path.join(IF_DIR, "marin_spheric_test2_exp.json")
 N_POISSON_SWEEPS = 20
 DISPATCHES_PER_STEP = 1 + 1 + N_POISSON_SWEEPS + 1  # 23 pipeline stages/step
 SCHEDULE_JACOBI = f"if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:{N_POISSON_SWEEPS},if5_vof_vel_step:1"
+SCHEDULE_MG = "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_mg:1,if5_vof_vel_step:1"
+SCHEDULE_MG2 = "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_mg:2,if5_vof_vel_step:1"
 SCHEDULE_PCG = "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson_pcg:1,if5_vof_vel_step:1"
 SCHEDULE = SCHEDULE_JACOBI
 
@@ -247,8 +249,8 @@ def main():
     ap.add_argument("--compile-only", action="store_true")
     ap.add_argument("--force-compile", action="store_true")
     ap.add_argument("--max-vol-drift", type=float, default=0.02, help="Fail if |dV/V0| exceeds this relative threshold")
-    ap.add_argument("--poisson", choices=("jacobi", "pcg"), default="jacobi",
-                    help="Pressure-Poisson solver: fixed 20-sweep Heavy-Ball Jacobi (default) or 4-level MG-preconditioned Solver.pcg (tol=1e-6)")
+    ap.add_argument("--poisson", choices=("jacobi", "mg", "mg2", "pcg"), default="jacobi",
+                    help="Pressure-Poisson solver: fixed 20-sweep Heavy-Ball Jacobi (default), sync-free 5-level MG (mg=3 V-cycles, mg2=6 V-cycles), or 4-level MG-preconditioned Solver.pcg (tol=1e-6)")
     ap.add_argument(
         "--write-metal-snapshot",
         action="store_true",
@@ -263,8 +265,31 @@ def main():
     args = ap.parse_args()
 
     use_pcg = args.poisson == "pcg"
-    schedule = SCHEDULE_PCG if use_pcg else SCHEDULE_JACOBI
-    dispatches_per_step = 4 if use_pcg else DISPATCHES_PER_STEP
+    use_mg = args.poisson in ("mg", "mg2")
+    if use_pcg:
+        schedule = SCHEDULE_PCG
+        dispatches_per_step = 4
+        mode_label = "MG4-PCG (tol=1e-6)"
+        cache_suffix = "_pcg"
+        probe_sched = "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson_pcg:1"
+    elif args.poisson == "mg":
+        schedule = SCHEDULE_MG
+        dispatches_per_step = 4
+        mode_label = "Sync-Free 5-Level MG (3 x V(1,2) + L4 SSOR)"
+        cache_suffix = "_mg"
+        probe_sched = "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_mg:1"
+    elif args.poisson == "mg2":
+        schedule = SCHEDULE_MG2
+        dispatches_per_step = 5
+        mode_label = "Sync-Free 5-Level MG (6 x V(1,2) + L4 SSOR)"
+        cache_suffix = "_mg2"
+        probe_sched = "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_mg:2"
+    else:
+        schedule = SCHEDULE_JACOBI
+        dispatches_per_step = DISPATCHES_PER_STEP
+        mode_label = f"{N_POISSON_SWEEPS}-sweep Heavy-Ball Jacobi"
+        cache_suffix = ""
+        probe_sched = f"if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson:{N_POISSON_SWEEPS}"
 
     nx, ny, nz = 160, 56, 64
     n_cells = nx * ny * nz
@@ -275,14 +300,13 @@ def main():
     tail_bytes = pack_tail_bytes(dims, cfg)
 
     lam_bin = find_lam_bin(ROOT)
-    mode_label = "MG4-PCG (tol=1e-6)" if use_pcg else f"{N_POISSON_SWEEPS}-sweep Heavy-Ball Jacobi"
     print(f"1. Ensuring {dispatches_per_step}-stage/step Laminate 3D interFoam pipeline [{mode_label}] for {nx}x{ny}x{nz} = {n_cells:,} cells...")
     pipe_dir, _ = ensure_cached_pipeline(
         lam_bin,
         CORPUS,
         schedule,
         n_cells,
-        prefix="lam_if_marin573k_pcg" if use_pcg else "lam_if_marin573k",
+        prefix=f"lam_if_marin573k{cache_suffix}",
         force=args.force_compile,
     )
     diag_dir = ensure_cached_kernel(
@@ -295,22 +319,22 @@ def main():
         force=args.force_compile,
     )
     probe_dir = None
-    if use_pcg:
+    if use_pcg or use_mg:
         probe_dir, _ = ensure_cached_pipeline(
             lam_bin,
             CORPUS,
-            "if2_mom_sa_predict:1,if3_prgh_rhs_init:1,if4_prgh_poisson_pcg:1",
+            probe_sched,
             n_cells,
-            prefix="lam_if_marin573k_pcg_probe",
+            prefix=f"lam_if_marin573k{cache_suffix}_probe",
             force=args.force_compile,
         )
-    work_dir = user_work_dir("if_marin573k_pcg" if use_pcg else "if_marin573k")
+    work_dir = user_work_dir(f"if_marin573k{cache_suffix}")
 
     pipe_c = os.path.join(pipe_dir, "pipe_c")
     pipe_m = os.path.join(pipe_dir, "pipe_metal")
     probe_m = os.path.join(probe_dir, "pipe_metal") if probe_dir else None
 
-    if args.write_metal_snapshot and not use_pcg:
+    if args.write_metal_snapshot and args.poisson == "jacobi":
         with open(os.path.join(pipe_dir, "pipeline.metal"), "r", encoding="utf-8") as fi:
             msl = fi.read()
         saved_msl = os.path.join(IF_DIR, "generated_interfoam_pipeline.metal")
@@ -553,7 +577,7 @@ def main():
         use_pcg=use_pcg,
         max_pcg_res=max_pcg_res,
         gate_mode=args.gate_mode,
-        label="marin573k/sa_pcg" if use_pcg else "marin573k/sa",
+        label=f"marin573k/sa{cache_suffix}",
     )
     p1_peak_rel = accuracy_gate["p1_peak_rel_err"]
     reg_violations = accuracy_gate["regression_violations"]
@@ -563,7 +587,7 @@ def main():
     summary = {
         "benchmark": "Kleefsman et al. (2005) / SPHERIC Test 2 MARIN 3D Dam-Break With Instrumented Box",
         "experiment_source": _EXP_DATA["source"],
-        "poisson_solver": "4-level Exact-Galerkin MG-preconditioned Solver.pcg (tol=1e-6)" if use_pcg else f"{N_POISSON_SWEEPS}-sweep Heavy-Ball Jacobi",
+        "poisson_solver": "4-level Exact-Galerkin MG-preconditioned Solver.pcg (tol=1e-6)" if use_pcg else (mode_label if use_mg else f"{N_POISSON_SWEEPS}-sweep Heavy-Ball Jacobi"),
         "grid": {
             "nx": nx, "ny": ny, "nz": nz,
             "cells": n_cells,
@@ -572,7 +596,7 @@ def main():
             "dt_s": dt,
             "total_steps": total_steps,
             "dispatches_per_step": dispatches_per_step,
-            "poisson_sweeps_per_step": 0 if use_pcg else N_POISSON_SWEEPS,
+            "poisson_sweeps_per_step": 0 if (use_pcg or use_mg) else N_POISSON_SWEEPS,
             "total_dispatches": total_steps * dispatches_per_step,
             "total_cell_dispatches": total_steps * dispatches_per_step * n_cells,
         },
@@ -632,7 +656,7 @@ def main():
         if os.path.exists(tmpf):
             os.remove(tmpf)
 
-    out_json = os.path.join(IF_DIR, "marin_highres_pcg_results.json" if use_pcg else "marin_highres_results.json")
+    out_json = os.path.join(IF_DIR, f"marin_highres{cache_suffix}_results.json")
     with open(out_json, "w", encoding="utf-8") as f:
         json.dump(summary, f)
     print(

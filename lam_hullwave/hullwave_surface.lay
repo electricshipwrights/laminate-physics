@@ -86,12 +86,14 @@ case class HwHydrostatics[T: Float](
   transomDepth: T,       // Maximum wetted transom submergence max(0, -z) [m] (for Fr_T)
 )
 
-// Output of GPU degree-3 harmonic WLS evaluation at one surface query point (8 scalars).
+// Output of GPU degree-3 harmonic WLS evaluation at one surface query point (14 scalars).
 case class HwWlsResult[T: Float](
-  phiVal:  T,        // Fitted potential phi(x_B)
-  gradPhi: Vec3[T],  // 2nd-order accurate gradient grad phi(x_B) satisfying grad phi . nB == gB
-  hessN:   Vec3[T],  // 2nd-order accurate H(x_B) * nB (for HullWave eq. 8.6 m-terms)
-  ok:      I32,      // 1 if WLS solve succeeded & well-conditioned, 0 if fell back to gB * nB
+  phiVal:   T,        // Fitted potential phi(x_B)
+  gradPhi:  Vec3[T],  // 2nd-order accurate gradient grad phi(x_B) satisfying grad phi . nB == gB
+  hessN:    Vec3[T],  // 2nd-order accurate H(x_B) * nB (for HullWave eq. 8.6 m-terms)
+  hessDiag: Vec3[T],  // World-frame Hessian diagonal (H_xx, H_yy, H_zz) with H_xx + H_yy + H_zz == 0
+  hessOff:  Vec3[T],  // World-frame Hessian off-diagonals (H_xy, H_xz, H_yz) for 3-pt Gauss Bernoulli
+  ok:       I32,      // 1 if WLS solve succeeded & well-conditioned, 0 if fell back to gB * nB
 )
 
 // Single-buffer WLS query input (8 scalars; produced zero-copy on GPU by `hw_surf_wls_queries_*`
@@ -158,7 +160,7 @@ case class HwWlsMom15(
 )
 
 case class HwWlsSol(
-  c0: F64, c1: F64, c2: F64, c4: F64, c5: F64, c7: F64,
+  c0: F64, c1: F64, c2: F64, c3: F64, c4: F64, c5: F64, c6: F64, c7: F64,
   minPiv: F64, maxPiv: F64,
 )
 
@@ -753,7 +755,7 @@ def hwSolveMoments15(mom: HwWlsMom15): HwWlsSol = {
   val c0 = y0 * id0 - l1_0 * c1 - l2_0 * c2 - l3_0 * c3 - l4_0 * c4 - l5_0 * c5 - l6_0 * c6 - l7_0 * c7 - l8_0 * c8 - l9_0 * c9 - l10_0 * c10 - l11_0 * c11 - l12_0 * c12 - l13_0 * c13 - l14_0 * c14
   val minPiv = d0.min(d1).min(d2).min(d3).min(d4).min(d5).min(d6).min(d7).min(d8).min(d9).min(d10).min(d11).min(d12).min(d13).min(d14)
   val maxPiv = d0.max(d1).max(d2).max(d3).max(d4).max(d5).max(d6).max(d7).max(d8).max(d9).max(d10).max(d11).max(d12).max(d13).max(d14)
-  HwWlsSol(c0, c1, c2, c4, c5, c7, minPiv, maxPiv)
+  HwWlsSol(c0, c1, c2, c3, c4, c5, c6, c7, minPiv, maxPiv)
 }
 
 // Top-level batch trilinear interpolation of a 3D sigma-grid field `fld` at the 3 midpoint Gauss
@@ -787,7 +789,7 @@ def hwInterpWetTriGauss3[T: Float, NT2, N, NX, NY, NZ, NF](
   val maxLoZ = select(nz > 2, nz - 2, 0)
 
   wetTris.view.map { wt =>
-    if (wt.area <= 1.0e-14) {
+    if (wt.area <= zeroT) {
       Vec3(zeroT, zeroT, zeroT)
     } else {
       val q0 = (wt.p0 + wt.p1) * halfT
@@ -951,11 +953,12 @@ def hwSurfClipCore[T: Float, NT, NT2, NX, NY, NF](
   dims2:    (I32, I32),
 ): Buf[HwWetTri[T], NT2] = {
   val (nx, ny) = dims2
-  val keepOut = outShape(0)
+  val keepOut = outShape.size
   val zeroT: T = 0.0
   val halfT: T = 0.5
   val thirdT: T = 1.0 / 3.0
   val oneT: T = 1.0
+  val linAreaEps: T = selectPrec(1.0e-6, 1.0e-7)
   val zV = Vec3(zeroT, zeroT, zeroT)
   val rot = hwBodyToWorldRot(quat)
   val worldOff = xG - rot.mulVec(pivot)
@@ -1057,13 +1060,15 @@ def hwSurfClipCore[T: Float, NT, NT2, NX, NY, NF](
       val p1 = if (sub == 0) { cw.p1 } else { cw.p2 }
       val p2 = if (sub == 0) { cw.p2 } else { cw.p3 }
       val cr = (p1 - p0).cross(p2 - p0)
-      val area = halfT * (cr.x * cr.x + cr.y * cr.y + cr.z * cr.z).sqrt
+      val areaRaw = halfT * (cr.x * cr.x + cr.y * cr.y + cr.z * cr.z).sqrt
+      val nonDegen = areaRaw.sqrt > linAreaEps
+      val area = if (nonDegen) { areaRaw } else { zeroT }
       val xc = (p0 + p1 + p2) * thirdT
       val f = select(cw.flags > 0, cw.flags, 0)
       val isDeck = f - (f / 2) * 2
       val isTransom = (f / 2) - (f / 4) * 2
-      val gw = if (area > 1.0e-14 && isDeck != 0) { oneT } else { zeroT }
-      val tr = if (area > 1.0e-14 && isTransom != 0) { oneT } else { zeroT }
+      val gw = if (nonDegen && isDeck != 0) { oneT } else { zeroT }
+      val tr = if (nonDegen && isTransom != 0) { oneT } else { zeroT }
       HwWetTri(p0, p1, p2, cw.nW, xc, area, gw, tr)
     } else {
       HwWetTri(zV, zV, zV, cw.nW, zV, zeroT, zeroT, zeroT)
@@ -1090,7 +1095,7 @@ def hwSurfHydrostaticsCore[T: Float, NT2](
   val zeroH = HwHydrostatics(zV, zV, zeroT, zeroT, zeroT, zeroT, zeroT)
 
   val contribs = wetTris.view.map { wt =>
-    if (wt.area > 1.0e-14) {
+    if (wt.area > zeroT) {
       val p0 = wt.p0
       val p1 = wt.p1
       val p2 = wt.p2
@@ -1153,10 +1158,8 @@ def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
   dims:         (I32, I32, I32),
 ): View[HwWlsResult[F64], NQ] = {
   val (nx, ny, nz) = dims
-  val keepShapes = (rowShape(0) - rowShape(0)) + (augShape(0) - augShape(0))
   val nyz = ny * nz
   val nzM1 = nz - 1
-  val subZ = select(nz > 1, nz - 2, 0)
   val h64 = h.toF64
   val rf64 = radiusFactor.toF64
   val hiX = select(nx > 1, nx - 1, 0)
@@ -1169,10 +1172,9 @@ def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
   val invTaperE = 1.0 / 0.3225
   val zV64 = Vec3(0.0, 0.0, 0.0)
 
-  (0 until NQ).map { q =>
-    val qr = queries(q + keepShapes)
-    if (qr.active <= 0.0) {
-      HwWlsResult(0.0, zV64, zV64, 0)
+  queries.view.map { qr =>
+    if (qr.active <= 0.0 || rowShape.size < 0 || augShape.size < 0) {
+      HwWlsResult(0.0, zV64, zV64, zV64, zV64, 0)
     } else {
       val xbT = qr.pos
       val xb = xbT.toF64
@@ -1273,10 +1275,19 @@ def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
           (0 until 7).foldLeft(accX) { (accY, oy) =>
             val jj = iyC + oy - 3
             val (okY, dy, dxy2) = if (jj >= 0 && jj < ny) {
-              val d = y(jj).toF64 - xb.y
-              val dn = d * invRy
-              val d2 = dx2 + dn * dn
-              (d2 < rMax2, d, d2)
+              val yVal = y(jj).toF64
+              // Stern/skeg same-side guard: on lateral hull faces (|nb.y| > 0.25), reject opposite-y
+              // fluid nodes behind the hull centerplane (`xb.y * yVal < 0 && nb.y * yVal < 0`) so thin
+              // cruiser/canoe sterns and skegs never fit smooth polynomials across a port/starboard jump.
+              val crossSide = (nb.y.abs > 0.25) && (xb.y * yVal < -1.0e-9) && (nb.y * yVal < -1.0e-9)
+              if (crossSide) {
+                (false, 0.0, 0.0)
+              } else {
+                val d = yVal - xb.y
+                val dn = d * invRy
+                val d2 = dx2 + dn * dn
+                (d2 < rMax2, d, d2)
+              }
             } else {
               (false, 0.0, 0.0)
             }
@@ -1288,7 +1299,6 @@ def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
               val xpXY = dx * e1R.x + dy * e1R.y
               val ypXY = dx * e2R.x + dy * e2R.y
               val colBase = colX + jj * nz
-              val subIdx = colBase + subZ
               (0 until 7).foldLeft(accY) { (accZ, oz) =>
                 val kk = izC + oz - 3
                 val (okZ, w, dz, zp, phiNode) = if (kk >= 0 && kk < nz) {
@@ -1301,8 +1311,10 @@ def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
                       val nIdx = colBase + kk
                       val isTop = kk == nzM1
                       val cd = cutData(nIdx)
+                      // Strictly require exterior fluid free-surface nodes (`cd.phiSdf > 0.0`) on `isTop`,
+                      // excluding harmonically extrapolated interior `TOP_S` ghost `phiS` values.
                       val valid = if (isTop) {
-                        cd.phiSdf > 0.0 || cutData(subIdx).dex > 0.0
+                        cd.phiSdf > 0.0
                       } else {
                         cd.act > 0.5
                       }
@@ -1342,20 +1354,32 @@ def hwWlsEvalView[T: Float, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
         if (condOk) {
           val invR2 = invR * invR
           val gWorld = e1 * (sol.c1 * invR) + e2 * (sol.c2 * invR) + e3 * gB
-          val hnWorld = e1 * (sol.c5 * invR2) + e2 * (sol.c4 * invR2) + e3 * (-2.0 * sol.c7 * invR2)
+          val h1 = (e1 * (2.0 * sol.c6) + e2 * sol.c3 + e3 * sol.c5) * invR2
+          val h2 = (e1 * sol.c3 + e2 * (2.0 * (sol.c7 - sol.c6)) + e3 * sol.c4) * invR2
+          val hnWorld = (e1 * sol.c5 + e2 * sol.c4 + e3 * (-2.0 * sol.c7)) * invR2
+          val hxx = h1.x * e1.x + h2.x * e2.x + hnWorld.x * e3.x
+          val hyy = h1.y * e1.y + h2.y * e2.y + hnWorld.y * e3.y
+          val hzz = -(hxx + hyy)
+          val hxy = h1.x * e1.y + h2.x * e2.y + hnWorld.x * e3.y
+          val hxz = h1.x * e1.z + h2.x * e2.z + hnWorld.x * e3.z
+          val hyz = h1.y * e1.z + h2.y * e2.z + hnWorld.y * e3.z
+          val hDiag = Vec3(hxx, hyy, hzz)
+          val hOff = Vec3(hxy, hxz, hyz)
           val finiteOk = (sol.c0 == sol.c0) &&
                          (gWorld.x == gWorld.x) && (gWorld.y == gWorld.y) && (gWorld.z == gWorld.z) &&
-                         (hnWorld.x == hnWorld.x) && (hnWorld.y == hnWorld.y) && (hnWorld.z == hnWorld.z)
+                         (hnWorld.x == hnWorld.x) && (hnWorld.y == hnWorld.y) && (hnWorld.z == hnWorld.z) &&
+                         (hDiag.x == hDiag.x) && (hDiag.y == hDiag.y) &&
+                         (hOff.x == hOff.x) && (hOff.y == hOff.y) && (hOff.z == hOff.z)
           if (finiteOk) {
-            HwWlsResult(sol.c0, gWorld, hnWorld, 1)
+            HwWlsResult(sol.c0, gWorld, hnWorld, hDiag, hOff, 1)
           } else {
-            HwWlsResult(0.0, e3 * gB, zV64, 0)
+            HwWlsResult(0.0, e3 * gB, zV64, zV64, zV64, 0)
           }
         } else {
-          HwWlsResult(0.0, e3 * gB, zV64, 0)
+          HwWlsResult(0.0, e3 * gB, zV64, zV64, zV64, 0)
         }
       } else {
-        HwWlsResult(0.0, e3 * gB, zV64, 0)
+        HwWlsResult(0.0, e3 * gB, zV64, zV64, zV64, 0)
       }
     }
   }
@@ -1400,9 +1424,8 @@ def hwSurfForcesCore[T: Float, NT2, N, NX, NY, NZ, NF](
 
   if (usePsi0 != 0) {
     val psiGauss = hwInterpWetTriGauss3(wetTris, psi0, psi0Top, 1, cutData, eta, x, y, sig, h, dims)
-    val contribs = wetTris.view.zip(wlsRes.view).zip(psiGauss.view).map { (left, pg) =>
-      val (wt, wr) = left
-      if (wt.area > 1.0e-14) {
+    val contribs = View.map(wetTris, wlsRes, psiGauss) { (wt, wr, pg) =>
+      if (wt.area > zeroT) {
         val q0 = (wt.p0 + wt.p1) * halfT
         val q1 = (wt.p1 + wt.p2) * halfT
         val q2 = (wt.p2 + wt.p0) * halfT
@@ -1410,15 +1433,25 @@ def hwSurfForcesCore[T: Float, NT2, N, NX, NY, NZ, NF](
         val dScale = if (wt.transom > 0.5) { trDynScale } else { oneT }
         val n = wt.n
         val g = wr.gradPhi
-        val pDyn = -uFrame * g.x + halfT * (g.x * g.x + g.y * g.y + g.z * g.z)
-        // HullWave eq. 8.8 with separated + ventilated transom BC:
+        val hdg = wr.hessDiag
+        val hof = wr.hessOff
+        val d0 = q0 - wt.xc
+        val d1 = q1 - wt.xc
+        val d2 = q2 - wt.xc
+        val g0 = g + Vec3(hdg.x * d0.x + hof.x * d0.y + hof.y * d0.z, hof.x * d0.x + hdg.y * d0.y + hof.z * d0.z, hof.y * d0.x + hof.z * d0.y + hdg.z * d0.z)
+        val g1 = g + Vec3(hdg.x * d1.x + hof.x * d1.y + hof.y * d1.z, hof.x * d1.x + hdg.y * d1.y + hof.z * d1.z, hof.y * d1.x + hof.z * d1.y + hdg.z * d1.z)
+        val g2 = g + Vec3(hdg.x * d2.x + hof.x * d2.y + hof.y * d2.z, hof.x * d2.x + hdg.y * d2.y + hof.z * d2.z, hof.y * d2.x + hof.z * d2.y + hdg.z * d2.z)
+        val pDyn0 = -uFrame * g0.x + halfT * (g0.x * g0.x + g0.y * g0.y + g0.z * g0.z)
+        val pDyn1 = -uFrame * g1.x + halfT * (g1.x * g1.x + g1.y * g1.y + g1.z * g1.z)
+        val pDyn2 = -uFrame * g2.x + halfT * (g2.x * g2.x + g2.y * g2.y + g2.z * g2.z)
+        // HullWave eq. 8.8 with 3-pt midpoint Gauss quadratic Bernoulli & separated/ventilated transom BC:
         //   - `transomSepFrac = 1` suppresses unphysical inviscid stagnation thrust (`pDyn`, `psi0`)
         //     behind sharp-edged transoms while keeping exact zero calm-water drag at U = 0.
         //   - `transomDryFrac` vents hydrostatic pressure (`1 - transomDryFrac`) yielding exact
         //     hydrostatic transom drag `R_tr_h = rho g int (-z) (-n_x) dS` when dry.
-        val s0 = dScale * (pg.x + pDyn) + hScale * grav * q0.z
-        val s1 = dScale * (pg.y + pDyn) + hScale * grav * q1.z
-        val s2 = dScale * (pg.z + pDyn) + hScale * grav * q2.z
+        val s0 = dScale * (pg.x + pDyn0) + hScale * grav * q0.z
+        val s1 = dScale * (pg.y + pDyn1) + hScale * grav * q1.z
+        val s2 = dScale * (pg.z + pDyn2) + hScale * grav * q2.z
         val sSum = s0 + s1 + s2
         val rhoWq = rhoThird * wt.area
         val fTot = n * (rhoWq * sSum)
@@ -1428,7 +1461,7 @@ def hwSurfForcesCore[T: Float, NT2, N, NX, NY, NZ, NF](
         val rgWq = hScale * rgThird * wt.area
         val fxH = rgWq * zSum * n.x
         val fzH = rgWq * zSum * n.z
-        val fxS = dScale * rho * pDyn * wt.area * n.x
+        val fxS = dScale * rhoWq * (pDyn0 + pDyn1 + pDyn2) * n.x
         val fxU = dScale * rhoWq * (pg.x + pg.y + pg.z) * n.x
         HwForceBreakdown(fTot, mTot, fxH, fxS, fxU, fzH)
       } else {
@@ -1447,25 +1480,41 @@ def hwSurfForcesCore[T: Float, NT2, N, NX, NY, NZ, NF](
     }
   } else {
     // Steady mode (`usePsi0 == 0`): skip 3D `psi0` trilinear interpolation completely!
-    val contribs = wetTris.view.zip(wlsRes.view).map { (wt, wr) =>
-      if (wt.area > 1.0e-14) {
+    val contribs = View.map(wetTris, wlsRes) { (wt, wr) =>
+      if (wt.area > zeroT) {
         val p0 = wt.p0
         val p1 = wt.p1
         val p2 = wt.p2
+        val q0 = (p0 + p1) * halfT
+        val q1 = (p1 + p2) * halfT
+        val q2 = (p2 + p0) * halfT
         val hScale = if (wt.transom > 0.5) { trHydroScale } else { oneT }
         val dScale = if (wt.transom > 0.5) { trDynScale } else { oneT }
         val n = wt.n
         val g = wr.gradPhi
-        val pDyn = -uFrame * g.x + halfT * (g.x * g.x + g.y * g.y + g.z * g.z)
+        val hdg = wr.hessDiag
+        val hof = wr.hessOff
+        val d0 = q0 - wt.xc
+        val d1 = q1 - wt.xc
+        val d2 = q2 - wt.xc
+        val g0 = g + Vec3(hdg.x * d0.x + hof.x * d0.y + hof.y * d0.z, hof.x * d0.x + hdg.y * d0.y + hof.z * d0.z, hof.y * d0.x + hof.z * d0.y + hdg.z * d0.z)
+        val g1 = g + Vec3(hdg.x * d1.x + hof.x * d1.y + hof.y * d1.z, hof.x * d1.x + hdg.y * d1.y + hof.z * d1.z, hof.y * d1.x + hof.z * d1.y + hdg.z * d1.z)
+        val g2 = g + Vec3(hdg.x * d2.x + hof.x * d2.y + hof.y * d2.z, hof.x * d2.x + hdg.y * d2.y + hof.z * d2.z, hof.y * d2.x + hof.z * d2.y + hdg.z * d2.z)
+        val pDyn0 = -uFrame * g0.x + halfT * (g0.x * g0.x + g0.y * g0.y + g0.z * g0.z)
+        val pDyn1 = -uFrame * g1.x + halfT * (g1.x * g1.x + g1.y * g1.y + g1.z * g1.z)
+        val pDyn2 = -uFrame * g2.x + halfT * (g2.x * g2.x + g2.y * g2.y + g2.z * g2.z)
+        val pDynSum = pDyn0 + pDyn1 + pDyn2
         val zSum = p0.z + p1.z + p2.z
-        val rhoA = dScale * rho * wt.area
+        val rhoWq = rhoThird * wt.area
+        val rhoADyn = dScale * rhoWq
         val rgWq = hScale * rgThird * wt.area
-        val fTot = n * (rhoA * pDyn + rgWq * zSum)
+        val fTot = n * (rhoADyn * pDynSum + rgWq * zSum)
         val hydroArm = (p0 * p0.z + p1 * p1.z + p2 * p2.z) * quarterT + (wt.xc * threeQuarterT - xG) * zSum
-        val mTot = (hydroArm * (hScale * grav) + (wt.xc - xG) * (3.0 * dScale * pDyn)).cross(n * (rhoThird * wt.area))
+        val dynArm = (q0 * pDyn0 + q1 * pDyn1 + q2 * pDyn2) - xG * pDynSum
+        val mTot = (hydroArm * (hScale * grav) + dynArm * dScale).cross(n * rhoWq)
         val fxH = rgWq * zSum * n.x
         val fzH = rgWq * zSum * n.z
-        val fxS = rhoA * pDyn * n.x
+        val fxS = rhoADyn * pDynSum * n.x
         HwForceBreakdown(fTot, mTot, fxH, fxS, zeroT, fzH)
       } else {
         zeroF
@@ -1507,8 +1556,8 @@ def hwSurfModalWrenchCore[T: Float, NT2, N, NX, NY, NZ, NF](
 
   val psiGauss = hwInterpWetTriGauss3(wetTris, psiJ, eta, 0, cutData, eta, x, y, sig, h, dims)
 
-  val contribs = wetTris.view.zip(psiGauss.view).map { (wt, pg) =>
-    if (wt.area > 1.0e-14) {
+  val contribs = View.map(wetTris, psiGauss) { (wt, pg) =>
+    if (wt.area > zeroT) {
       val q0 = (wt.p0 + wt.p1) * halfT
       val q1 = (wt.p1 + wt.p2) * halfT
       val q2 = (wt.p2 + wt.p0) * halfT
@@ -1538,7 +1587,7 @@ def hwSurfModalWlsQueriesCore[T: Float, NT2](
   val zeroT: T = 0.0
   val oneT: T = 1.0
   wetTris.view.map { wt =>
-    if (wt.area > 1.0e-14) {
+    if (wt.area > zeroT) {
       val n = wt.n
       val gn = if (modeIdx == 0) {
         n.x
@@ -1573,8 +1622,8 @@ def hwSurfModalWrenchWlsCore[T: Float, NT2](
   val zV = Vec3(zeroT, zeroT, zeroT)
   val zeroW = HwWrench(zV, zV)
 
-  val contribs = wetTris.view.zip(wlsPsiJ.view).map { (wt, wr) =>
-    if (wt.area > 1.0e-14 && wr.ok != 0) {
+  val contribs = View.map(wetTris, wlsPsiJ) { (wt, wr) =>
+    if (wt.area > zeroT && wr.ok != 0) {
       val d0 = wt.p0 - wt.xc
       val d1 = wt.p1 - wt.xc
       val d2 = -(d0 + d1)
@@ -1610,7 +1659,7 @@ def hwSurfWlsQueriesCore[T: Float, NT2](
   val oneT: T = 1.0
   val uTot = Vec3(uFrame + uBody.x, uBody.y, uBody.z)
   wetTris.view.map { wt =>
-    if (wt.area > 1.0e-14) {
+    if (wt.area > zeroT) {
       val vTot = uTot + omega.cross(wt.xc - xG)
       HwWlsQuery(wt.xc, wt.n, vTot.dot(wt.n), oneT)
     } else {
@@ -1669,13 +1718,13 @@ def hwWlsPsi0RhsCore[T: Float, N, NH, NF](
   useCross:   I32,
 ): Buf[T, N] = {
   val (nx, ny, nz) = dims
-  val nyz = ny * nz
   val nzM2 = nz - 2
   val zeroT: T = 0.0
   val twoT: T = 2.0
+  val cXsXm = cutData.view.map { c => c.cXs }.shift3d(dims, (-1, 0, 0), Halo.Zero)
+  val cYsYm = cutData.view.map { c => c.cYs }.shift3d(dims, (0, -1, 0), Halo.Zero)
 
-  (0 until N).map { idx =>
-    val cd = cutData(idx)
+  View.map(0 until N, cutData, cXsXm, cYsYm, cellToHull) { (idx, cd, cxm, cym, hSlot) =>
     if (cd.act <= 0.5) {
       zeroT
     } else {
@@ -1689,9 +1738,9 @@ def hwWlsPsi0RhsCore[T: Float, N, NH, NF](
         val pS = psi0Dir(ij)
         val crossLift = if (useCross != 0) {
           val cxP = if (ix + 1 < nx) { cd.cXs * psi0Dir(ij + ny) } else { zeroT }
-          val cxM = if (ix > 0) { cutData(idx - nyz).cXs * psi0Dir(ij - ny) } else { zeroT }
+          val cxM = if (ix > 0) { cxm * psi0Dir(ij - ny) } else { zeroT }
           val cyP = if (iy + 1 < ny) { cd.cYs * psi0Dir(ij + 1) } else { zeroT }
-          val cyM = if (iy > 0) { cutData(idx - nz).cYs * psi0Dir(ij - 1) } else { zeroT }
+          val cyM = if (iy > 0) { cym * psi0Dir(ij - 1) } else { zeroT }
           twoT * (cxP - cxM + cyP - cyM)
         } else {
           zeroT
@@ -1709,7 +1758,6 @@ def hwWlsPsi0RhsCore[T: Float, N, NH, NF](
         val w = uBody + omega.cross(r)
         val vTot = Vec3(uFrame + w.x, w.y, w.z)
         val qBase = uDot * nB.x + nB.dot(omega.cross(omega.cross(r)))
-        val hSlot = cellToHull(idx)
         val qM = if (hSlot >= 0 && hSlot < NH) {
           val wr = wlsHull(hSlot)
           if (wr.ok != 0) {
@@ -1839,7 +1887,7 @@ kernel def hw_wls_eval_f32[NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
   hwWlsEvalView[F32, NQ, NQ15, NQ240, N, NX, NY, NZ, NF](
     queries, phi, cutData, eta, phiS, x, y, sig, rowShape, augShape, h, radiusFactor, dims,
   ).map { r =>
-    HwWlsResult(r.phiVal.toF32, r.gradPhi.toF32, r.hessN.toF32, r.ok)
+    HwWlsResult(r.phiVal.toF32, r.gradPhi.toF32, r.hessN.toF32, r.hessDiag.toF32, r.hessOff.toF32, r.ok)
   }.toBuf
 }
 

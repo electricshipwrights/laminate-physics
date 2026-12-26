@@ -321,6 +321,8 @@ def generate_problems():
             "title": "Pass 1: 3D CICSAM / Iso-Normal Weller Anti-Diffusive Fluxes & Zalesak MULES Limiters (R+, R-)",
             "effect": "( StateGrid Dims VofCfg -- StateGrid )",
             "description": "Evaluates 3D isotropic interface normal grad(alpha)/|grad(alpha)|, donor + Van Leer / Weller / CICSAM anti-diffusive fluxes, and exact multidimensional Zalesak/OpenFOAM MULES cell inflow/outflow limiters (R+, R-).",
+            "max_dispatches": 4,
+            "max_w_dyn": 360.0,
             "tests": tcs_v1,
         },
         {
@@ -328,6 +330,8 @@ def generate_problems():
             "title": "Pass 2: Symmetric Zalesak-Limited Face Flux Integration & Oscillator Phase Step",
             "effect": "( StateGrid Dims VofCfg -- StateGrid )",
             "description": "Applies symmetric face limiters min(R-_donor, R+_acceptor) to anti-diffusive fluxes, updates strictly bounded & conservative Volume-of-Fluid alpha in [0,1], and advances swirl phase t_phase.",
+            "max_dispatches": 4,
+            "max_w_dyn": 325.0,
             "tests": tcs_v2,
         },
     ]
@@ -335,7 +339,10 @@ def generate_problems():
     # Include the two-level cut-cell VOF `@grad` problem owned by `gen_two_level_vof_seakeeping_fixtures.py`
     # so running `gen_lam_vof.py` directly always produces the complete 3-problem suite.
     from gen_two_level_vof_seakeeping_fixtures import build_vof3_evolve_two_level_test
-    problems.append(build_vof3_evolve_two_level_test())
+    vof3_prob = dict(build_vof3_evolve_two_level_test())
+    vof3_prob["max_dispatches"] = 21
+    vof3_prob["max_w_dyn"] = 2330.0
+    problems.append(vof3_prob)
 
     out_path = os.path.join(VOF_DIR, "problems.json")
     gen_ids = {p["id"] for p in problems}

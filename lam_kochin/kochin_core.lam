@@ -114,13 +114,13 @@ def quad9BilinErrSq(q9) = {
 
 def isSymGlGrid(g, tol) = {
   val s = g(8).xi
-  val symErr = (g(0).xi + s).sq + (g(1).xi + s).sq + (g(2).xi + s).sq +
+  (((g(0).xi + s).sq + (g(1).xi + s).sq + (g(2).xi + s).sq +
     g(3).xi.sq + g(4).xi.sq + g(5).xi.sq +
     (g(6).xi - s).sq + (g(7).xi - s).sq +
     (g(0).eta + s).sq + g(1).eta.sq + (g(2).eta - s).sq +
     (g(3).eta + s).sq + g(4).eta.sq + (g(5).eta - s).sq +
-    (g(6).eta + s).sq + g(7).eta.sq + (g(8).eta - s).sq
-  (symErr <= tol) && (s.abs > 1.0e-12)
+    (g(6).eta + s).sq + g(7).eta.sq + (g(8).eta - s).sq) <= tol) &&
+    (s.abs > selectPrec(1.0e-6, 1.0e-12))
 }
 
 def quad9BilinBasis(q9) = {
@@ -497,8 +497,8 @@ def wakeModeEvalCtx(pa, pb, gNyNz, waveK, lamTan) = {
 }
 
 def wakeModeEval(pa, pb, gNyNz, nu, sig) = {
-  val sqrtNu = nu.sqrt
-  val invSqrtNu = 1.0 / sqrtNu
+  val invSqrtNu = nu.rsqrt
+  val sqrtNu = nu * invSqrtNu
   val kappa = nu + sig.sq
   val sqrtKap = kappa.sqrt
   wakeModeEvalCtx(

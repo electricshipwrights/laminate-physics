@@ -118,6 +118,72 @@ lam_swift_compile = rule(
 )
 
 # ---------------------------------------------------------------------------
+# 2b. lam_lamp_compile (build action -> cached .lamp plugin TreeArtifact)
+# ---------------------------------------------------------------------------
+
+def _lam_lamp_compile_impl(ctx):
+    bundle_name = ctx.attr.bundle_name or ctx.label.name
+    out_dir = ctx.actions.declare_directory(bundle_name + ".lamp")
+    lam_bin = ctx.executable._lam
+    corpus = ctx.file.corpus
+    inputs = depset(
+        direct = [ctx.file._laminate_toml, ctx.file._host_fingerprint, lam_bin, corpus],
+        transitive = [_collect_lam_srcs(ctx.attr.deps)],
+    )
+    args = ctx.actions.args()
+    args.add("compile")
+    args.add("-target", "lamp")
+    args.add("-metallib=" + ctx.attr.metallib)
+    args.add("-bundle", bundle_name)
+    args.add("-out", out_dir.path)
+    args.add(corpus.path)
+
+    env = {}
+    if ctx.attr.gomemlimit:
+        env["GOMEMLIMIT"] = ctx.attr.gomemlimit
+
+    ctx.actions.run(
+        executable = lam_bin,
+        arguments = [args],
+        inputs = inputs,
+        outputs = [out_dir],
+        env = env,
+        use_default_shell_env = True,
+        mnemonic = "LamLampCompile",
+        progress_message = "Compiling %s.lamp from %s (metallib=%s)" % (
+            bundle_name,
+            corpus.short_path,
+            ctx.attr.metallib,
+        ),
+    )
+    return [DefaultInfo(files = depset([out_dir]))]
+
+lam_lamp_compile = rule(
+    implementation = _lam_lamp_compile_impl,
+    attrs = {
+        "bundle_name": attr.string(default = ""),
+        "corpus": attr.label(allow_single_file = [".lay"], mandatory = True),
+        "deps": attr.label_list(providers = [LamLibraryInfo]),
+        "metallib": attr.string(default = "auto", values = ["auto", "require", "off"]),
+        "gomemlimit": attr.string(default = "5GiB"),
+        "_lam": attr.label(
+            default = Label("@lam_compiler//:lam"),
+            allow_single_file = True,
+            executable = True,
+            cfg = "exec",
+        ),
+        "_laminate_toml": attr.label(
+            default = Label("//:laminate.toml"),
+            allow_single_file = True,
+        ),
+        "_host_fingerprint": attr.label(
+            default = Label("@lam_host_toolchain//:fingerprint.txt"),
+            allow_single_file = True,
+        ),
+    },
+)
+
+# ---------------------------------------------------------------------------
 # 3. lam_kernel & lam_pipeline (build actions -> relocatable cached binaries)
 # ---------------------------------------------------------------------------
 
@@ -698,6 +764,7 @@ def lam_corpus(
         grad_size = "large",
         c_timeout = "moderate",
         grad_timeout = "long",
+        lamp_metallib = "auto",
         extra_tags = []):
     """Declares a Laminate corpus library and its VM, C99, Metal, @grad, and Swift targets."""
     srcs = [lay] + ([lam] if lam else [])
@@ -771,7 +838,7 @@ def lam_corpus(
                 backend = "c-emu",
                 tags = ["c-emu", "c99"] + extra_tags,
                 size = "large",
-                timeout = "long",
+                timeout = "long" if c_timeout in ("short", "moderate") else c_timeout,
             )
 
         if has_grad:
@@ -804,4 +871,14 @@ def lam_corpus(
         swift_dir = ":" + name + "_swift",
         tags = ["swift"] + extra_tags,
         size = "small",
+    )
+    lam_lamp_compile(
+        name = name + "_lamp",
+        bundle_name = name,
+        corpus = lay,
+        deps = [":" + lib_name],
+        metallib = lamp_metallib,
+        tags = ["manual"] + extra_tags,
+        target_compatible_with = ["@platforms//os:macos"],
+        visibility = ["//visibility:public"],
     )

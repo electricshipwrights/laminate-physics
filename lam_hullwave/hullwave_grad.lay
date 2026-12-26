@@ -113,10 +113,10 @@ def hwgSolveSteadyAndersonPrimal[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
   val zC = Complex(0.0, 0.0)
   val zV = Vec3(0.0, 0.0, 0.0)
   val zArr = Arr(zC, zC, zC, zC, zC, zC, zC, zC)
-  val zHist = (0 until NF).map { _ => zArr }.toBuf
-  val zBuf = (0 until NF).map { _ => zC }.toBuf
-  val zPhi = (0 until N).map { _ => 0.0 }.toBuf
-  val zCd = (0 until N).map { _ => HwgCutCell(zC, zC, zC, 0.0, 0.0, 0.0, 0.0, zV, zV, zV) }.toBuf
+  val (zHist, zBuf) = (0 until NF).map { _ => (zArr, zC) }.toBufs
+  val (zPhi, zCd) = (0 until N).map { _ =>
+    (0.0, HwgCutCell(zC, zC, zC, 0.0, 0.0, 0.0, 0.0, zV, zV, zV))
+  }.toBufs
   val invArea = 1.0 / fsGrid.view.map { fg => fg.sW * fg.sW }.sum.max(1.0e-12)
   val initState = (
     (u0, u0, zPhi, zPhi),
@@ -148,23 +148,21 @@ def hwgSolveSteadyAndersonPrimal[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
       }.toBuf
       (uStep, phiCur, dxHist, ddHist, u, dStep, betaCur, 0, 1)
     } else {
-      val dxH = u.view.zip(xPrev.view).zip(dxHist.view).map { (ux, h8) =>
-        val (uc, xp) = ux
-        val d = Complex(uc.re - xp.re, uc.im - xp.im)
-        Arr(d, h8(0), h8(1), h8(2), h8(3), h8(4), h8(5), h8(6))
-      }.toBuf
-      val ddH = dStep.view.zip(dPrev.view).zip(ddHist.view).map { (dd, h8) =>
-        val (dc, dp) = dd
-        val d = Complex(dc.re - dp.re, dc.im - dp.im)
-        Arr(d, h8(0), h8(1), h8(2), h8(3), h8(4), h8(5), h8(6))
-      }.toBuf
+      val (dxH, ddH) = View.map(u, xPrev, dxHist, dStep, dPrev, ddHist) { (uc, xp, hDx, dc, dp, hDd) =>
+        val dx = Complex(uc.re - xp.re, uc.im - xp.im)
+        val dd = Complex(dc.re - dp.re, dc.im - dp.im)
+        (
+          hDx.rotate(-1).updated(0, dx),
+          hDd.rotate(-1).updated(0, dd),
+        )
+      }.toBufs
       val m = if (depth < 8) { depth + 1 } else { 8 }
-      val gramFlat = (0 until 64).reduce2d(0 until NF, 0.0) { (ij, row) =>
+      val gramFlat = (0 until 64).reduce2d(View.zip(fsGrid, ddH), 0.0) { (ij, fd) =>
         val i = ij / 8
         val j = ij - i * 8
         if (i < m && j < m && i <= j) {
-          val w2 = fsGrid(row).sW * fsGrid(row).sW
-          val ddh = ddH(row)
+          val (fg, ddh) = fd
+          val w2 = fg.sW * fg.sW
           val fi = ddh(i)
           val fj = ddh(j)
           w2 * (fi.re * fj.re + fi.im * fj.im)
@@ -174,11 +172,11 @@ def hwgSolveSteadyAndersonPrimal[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C](
       }
       val traceG = (0 until 8).map { i => gramFlat(i * 8 + i) }.sum.max(1.0e-24)
       val reg = 1.0e-10 * traceG
-      val rhsVec = (0 until 8).reduce2d(0 until NF, 0.0) { (i, row) =>
+      val rhsVec = (0 until 8).reduce2d(View.zip(fsGrid, ddH, dStep), 0.0) { (i, fds) =>
         if (i < m) {
-          val w2 = fsGrid(row).sW * fsGrid(row).sW
-          val fi = ddH(row)(i)
-          val dc = dStep(row)
+          val (fg, ddh, dc) = fds
+          val w2 = fg.sW * fg.sW
+          val fi = ddh(i)
           w2 * (fi.re * dc.re + fi.im * dc.im)
         } else {
           0.0
@@ -439,11 +437,14 @@ grad hw_grad_steady_wave_drag_f64[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C] {
     //    - phase = 2: pulls combined `(gObj.cd, gObj.phi + gFH(-lam).phi)` ONCE through `coreTape`, `ptsTape`, `fillTape`!
     val zC = Complex(0.0, 0.0)
     val zV = Vec3(0.0, 0.0, 0.0)
-    val zU = uStar.view.map { _ => zC }.toBuf
-    val zF = sMask.view.map { _ => 0.0 }.toBuf
-    val zN = eta3D.view.map { _ => 0.0 }.toBuf
-    val zCd = (0 until N).map { _ => HwgCutCell(zC, zC, zC, 0.0, 0.0, 0.0, 0.0, zV, zV, zV) }.toBuf
-    val zGrid = (0 until N).map { _ => HwgGridCell(zV, zV, zV, zV, zV, zC, zV, zV, zV, zV) }.toBuf
+    val (zU, zF) = (0 until NF).map { _ => (zC, 0.0) }.toBufs
+    val (zN, zCd, zGrid) = (0 until N).map { _ =>
+      (
+        0.0,
+        HwgCutCell(zC, zC, zC, 0.0, 0.0, 0.0, 0.0, zV, zV, zV),
+        HwgGridCell(zV, zV, zV, zV, zV, zC, zV, zV, zV, zV),
+      )
+    }.toBufs
     val adjMaxHalf = 2 * (if (convMaxIt < 60) { 60 } else { convMaxIt })
     val initSt = (
       (-1, 0, 1.0, 1.0, 1.0, 0.0, 0.0),
@@ -495,22 +496,22 @@ grad hw_grad_steady_wave_drag_f64[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C] {
         gFH.phi
       }
       val gCore = hwgSteadyCoreFromPhi5.bwd(coreTape, (inDCd, inDPhi))
-      val dPtsC  = gCore.phiC.view.zip(gC.view).map { (df, g) => g * df }.toBuf
-      val dPtsV  = gCore.phiV.view.zip(gV.view).map { (df, g) => g * df }.toBuf
-      val dPtsXf = gCore.phiXf.view.zip(gXf.view).map { (df, g) => g * df }.toBuf
-      val dPtsYf = gCore.phiYf.view.zip(gYf.view).map { (df, g) => g * df }.toBuf
-      val dPtsZf = gCore.phiZf.view.zip(gZf.view).map { (df, g) => g * df }.toBuf
+      val (dPtsC, dPtsV, dPtsXf, dPtsYf, dPtsZf) = (
+        View.map(gCore.phiC,  gC)  { (df, g) => g * df },
+        View.map(gCore.phiV,  gV)  { (df, g) => g * df },
+        View.map(gCore.phiXf, gXf) { (df, g) => g * df },
+        View.map(gCore.phiYf, gYf) { (df, g) => g * df },
+        View.map(gCore.phiZf, gZf) { (df, g) => g * df },
+      ).toBufs
       val gPts = hwgBuildSamplePts.bwd(ptsTape, (dPtsC, dPtsV, dPtsXf, dPtsYf, dPtsZf))
 
-      val dEtaTot = if (phase == -1 || phase == 2) {
-        gObj.eta3D.view.zip(gCore.eta3D.view).zip(gPts.eta3D.view).map { (ab, c) => ab._1 + ab._2 + c }.toBuf
+      val (dEtaTot, dPhiSTot) = if (phase == -1 || phase == 2) {
+        (
+          View.map(gObj.eta3D, gCore.eta3D, gPts.eta3D) { (a, b, c) => a + b + c },
+          View.map(gObj.phiS3D, gCore.phiS3D) { (a, b) => a + b },
+        ).toBufs
       } else {
-        gCore.eta3D.view.zip(gPts.eta3D.view).map { (a, b) => a + b }.toBuf
-      }
-      val dPhiSTot = if (phase == -1 || phase == 2) {
-        gObj.phiS3D.view.zip(gCore.phiS3D.view).map { (a, b) => a + b }.toBuf
-      } else {
-        gCore.phiS3D
+        (View.map(gCore.eta3D, gPts.eta3D) { (a, b) => a + b }.toBuf, gCore.phiS3D)
       }
       val dUFillCore = hwgReduceColToUFilled[N, NF](dEtaTot, dPhiSTot, uFrame, nz)
       val dUFillTot = if (phase >= 0) {
@@ -562,16 +563,16 @@ grad hw_grad_steady_wave_drag_f64[N, NX, NY, NF, NX2, NY2, NXXY, P, S, C] {
           (((1, it + 1, rhoCur, alpha, omegaPrev, bNormCur, adjTolCur), (rhsU, x, r, pCur, wVec, sNew), outAcc), 1.0)
         }
       } else {
-        val tt = wVec.view.map { c => c.re * c.re + c.im * c.im }.sum
-        val ts = wVec.view.zip(sVec.view).map { (ti, si) => ti.re * si.re + ti.im * si.im }.sum
+        val (tt, ts) = View.map(wVec, sVec) { (ti, si) =>
+          (ti.re * ti.re + ti.im * ti.im, ti.re * si.re + ti.im * si.im)
+        }.fold((0.0, 0.0)) { (a, b) => (a._1 + b._1, a._2 + b._2) }
         val omega = ts / select(tt > 1.0e-28, tt, 1.0)
-        val xFull = x.view.zip(pCur.view).zip(sVec.view).map { (xp, si) =>
-          val (xi, pi) = xp
-          Complex(xi.re + alphaPrev * pi.re + omega * si.re, xi.im + alphaPrev * pi.im + omega * si.im)
-        }.toBuf
-        val rFull = sVec.view.zip(wVec.view).map { (si, ti) =>
-          Complex(si.re - omega * ti.re, si.im - omega * ti.im)
-        }.toBuf
+        val (xFull, rFull) = View.map(x, pCur, sVec, wVec) { (xi, pi, si, ti) =>
+          (
+            Complex(xi.re + alphaPrev * pi.re + omega * si.re, xi.im + alphaPrev * pi.im + omega * si.im),
+            Complex(si.re - omega * ti.re, si.im - omega * ti.im),
+          )
+        }.toBufs
         val rNorm = rFull.view.map { c => c.re * c.re + c.im * c.im }.sum.sqrt
         val nextP = if ((rNorm <= adjTolCur) || (it + 1 >= adjMaxHalf)) { 2 } else { 0 }
         (((nextP, it + 1, rhoPrev, alphaPrev, omega, bNormCur, adjTolCur), (rhsU, xFull, rFull, pCur, vVec, sVec), outAcc), 1.0)

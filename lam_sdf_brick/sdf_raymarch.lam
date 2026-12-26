@@ -8,8 +8,11 @@ import stdlib.sdf_brick.*
 
 def v3Norm(v) = {
   val l2 = v.normSq
-  val inv = select(l2 > 1e-24, 1.0 / select(l2 > 1e-24, l2, 1.0).sqrt, 0.0)
-  v * inv
+  if (l2 > 1e-24) {
+    v * l2.rsqrt
+  } else {
+    Vec3(0.0, 0.0, 0.0)
+  }
 }
 
 def smoothstep01(x) = {
@@ -28,9 +31,10 @@ def aaLine(dist, halfWidth, pxSize) = {
 
 // Ray-AABB slab intersection: returns Complex(tNear, tFar); misses when tFar < tNear.
 def rayBoxHit(ro, rd, bMin, bMax) = {
-  val invX = 1.0 / select(rd.x.abs > 1e-9, rd.x, 1e-9)
-  val invY = 1.0 / select(rd.y.abs > 1e-9, rd.y, 1e-9)
-  val invZ = 1.0 / select(rd.z.abs > 1e-9, rd.z, 1e-9)
+  val epsDir = selectPrec(1e-6, 1e-9)
+  val invX = 1.0 / select(rd.x.abs > epsDir, rd.x, epsDir)
+  val invY = 1.0 / select(rd.y.abs > epsDir, rd.y, epsDir)
+  val invZ = 1.0 / select(rd.z.abs > epsDir, rd.z, epsDir)
 
   val tx0 = (bMin.x - ro.x) * invX
   val tx1 = (bMax.x - ro.x) * invX
@@ -46,14 +50,16 @@ def rayBoxHit(ro, rd, bMin, bMax) = {
 
 // Ray-horizontal-slab intersection for z in [zLo, zHi]: returns Complex(tNear, tFar).
 def rayZSlabHit(ro, rd, zLo, zHi) = {
-  val hasZ = rd.z.abs > 1e-7
-  val invZ = 1.0 / select(hasZ, rd.z, 1.0)
-  val tz0 = (zLo - ro.z) * invZ
-  val tz1 = (zHi - ro.z) * invZ
-  val inPar = ro.z >= zLo && ro.z <= zHi
-  val tNear = select(hasZ, tz0.min(tz1).max(0.0), select(inPar, 0.0, 1e9))
-  val tFar = select(hasZ, tz0.max(tz1), select(inPar, 1e9, -1e9))
-  Complex(tNear, tFar)
+  if (rd.z.abs > selectPrec(1e-6, 1e-7)) {
+    val invZ = 1.0 / rd.z
+    val tz0 = (zLo - ro.z) * invZ
+    val tz1 = (zHi - ro.z) * invZ
+    Complex(tz0.min(tz1).max(0.0), tz0.max(tz1))
+  } else if (ro.z >= zLo && ro.z <= zHi) {
+    Complex(0.0, 1e9)
+  } else {
+    Complex(1e9, -1e9)
+  }
 }
 
 // Clips ray interval [tNear, tFar] to the kept half-space `dot(ro + rd * t, planeN) >= planeOff`.
@@ -61,12 +67,19 @@ def rayZSlabHit(ro, rd, zLo, zHi) = {
 def clipRayHalfSpace(ro, rd, tNear, tFar, planeN, planeOff) = {
   val denom = rd.dot(planeN)
   val d0 = ro.dot(planeN) - planeOff
-  val safeDen = select(denom.abs > 1e-7, denom, 1.0)
-  val tPlane = -d0 / safeDen
-  val tStart = select(denom > 1e-7, tNear.max(tPlane), tNear)
-  val tEnd = select(denom < -1e-7, tFar.min(tPlane), tFar)
-  val validPar = denom.abs > 1e-7 || d0 >= -1e-5
-  Complex(select(validPar, tStart, 1e9), select(validPar, tEnd, -1e9))
+  val epsDen = selectPrec(1e-6, 1e-7)
+  if (denom.abs > epsDen) {
+    val tPlane = -d0 / denom
+    if (denom > 0.0) {
+      Complex(tNear.max(tPlane), tFar)
+    } else {
+      Complex(tNear, tFar.min(tPlane))
+    }
+  } else if (d0 >= -1e-5) {
+    Complex(tNear, tFar)
+  } else {
+    Complex(1e9, -1e9)
+  }
 }
 
 // Precomputes orthonormal camera basis `(fwd, (right, camUp))` once per frame (safe for top-down views).
@@ -319,17 +332,17 @@ def applyHullLines(albedo, p, lineSpacing, pxWorld) = {
   val spZ = (0.25 * spX).max(0.02)
 
   val qx = (p.x / spX + 1000.0).clamp(0.0, 2000.0)
-  val fx = qx - floorNonNeg11(qx)
+  val fx = qx - qx.floorI32
   val dxL = fx.min(1.0 - fx) * spX
   val covX = aaLine(dxL, (0.011 * spX).max(0.65 * pxWorld), pxWorld) * 0.48
 
   val qy = (p.y / spY + 1000.0).clamp(0.0, 2000.0)
-  val fy = qy - floorNonNeg11(qy)
+  val fy = qy - qy.floorI32
   val dyL = fy.min(1.0 - fy) * spY
   val covY = aaLine(dyL, (0.016 * spY).max(0.55 * pxWorld), pxWorld) * 0.24
 
   val qz = (p.z / spZ + 1000.0).clamp(0.0, 2000.0)
-  val fz = qz - floorNonNeg11(qz)
+  val fz = qz - qz.floorI32
   val dzL = fz.min(1.0 - fz) * spZ
   val covZ = aaLine(dzL, (0.016 * spZ).max(0.55 * pxWorld), pxWorld) * 0.26
 
@@ -342,22 +355,22 @@ def applyHullLines(albedo, p, lineSpacing, pxWorld) = {
 def shadeSdfSliceV2(p, phi, epsSdf, dx, sliceU, sliceV, pxWorld, isDiag, isFine, gradNorm) = {
   val inside = phi < 0.0
   val dxSafe = dx.max(1e-4)
-  val period = 0.5 * dxSafe
-  val q = (phi.abs / period).clamp(0.0, 2000.0)
-  val qInt = floorNonNeg11(q)
-  val frac = q - qInt
-  val ringDist = frac.min(1.0 - frac) * period
-  val ringCov = aaLine(ringDist, 0.032 * dxSafe, pxWorld)
 
   val depthScale = (4.0 * dxSafe).max(epsSdf * 2.5)
-  val inBase = Vec3(0.10, 0.30, 0.48).lerpTo(Vec3(0.18, 0.48, 0.68), (-phi / depthScale).clamp01)
-  val outBase = Vec3(0.84, 0.90, 0.94).lerpTo(Vec3(0.68, 0.79, 0.87), (phi / (2.0 * depthScale)).clamp01)
-  val baseStd = v3Select(inside, inBase, outBase)
+  val baseStd = if (inside) {
+    Vec3(0.10, 0.30, 0.48).lerpTo(Vec3(0.18, 0.48, 0.68), (-phi / depthScale).clamp01)
+  } else {
+    Vec3(0.84, 0.90, 0.94).lerpTo(Vec3(0.68, 0.79, 0.87), (phi / (2.0 * depthScale)).clamp01)
+  }
 
-  val fineTint = v3Select(isFine, Vec3(0.16, 0.68, 0.54), Vec3(0.36, 0.34, 0.68))
-  val eikErr = ((gradNorm - 1.0).abs / 0.20).clamp01
-  val diagCol = fineTint.lerpTo(Vec3(0.96, 0.22, 0.28), eikErr * 0.75)
-  val baseCol = v3Select(isDiag, baseStd.lerpTo(diagCol, 0.55), baseStd)
+  val baseCol = if (isDiag) {
+    val fineTint = v3Select(isFine, Vec3(0.16, 0.68, 0.54), Vec3(0.36, 0.34, 0.68))
+    val eikErr = ((gradNorm - 1.0).abs / 0.20).clamp01
+    val diagCol = fineTint.lerpTo(Vec3(0.96, 0.22, 0.28), eikErr * 0.75)
+    baseStd.lerpTo(diagCol, 0.55)
+  } else {
+    baseStd
+  }
 
   val chiSl = sdfSmoothstepChi(phi, epsSdf)
   val bandW = (4.0 * chiSl * (1.0 - chiSl)).clamp01
@@ -366,13 +379,21 @@ def shadeSdfSliceV2(p, phi, epsSdf, dx, sliceU, sliceV, pxWorld, isDiag, isFine,
 
   val gu = (p.dot(sliceU) / dxSafe + 1000.0).clamp(0.0, 2000.0)
   val gv = (p.dot(sliceV) / dxSafe + 1000.0).clamp(0.0, 2000.0)
-  val fu = gu - floorNonNeg11(gu)
-  val fv = gv - floorNonNeg11(gv)
+  val fu = gu - gu.floorI32
+  val fv = gv - gv.floorI32
   val gDist = fu.min(1.0 - fu).min(fv.min(1.0 - fv)) * dxSafe
   val gridCov = aaLine(gDist, 0.028 * dxSafe, pxWorld) * 0.38
   val col2 = col1.lerpTo(Vec3(0.14, 0.20, 0.27), gridCov)
 
-  val extRing = select(inside, 0.0, ringCov * 0.40)
+  val extRing = if (inside) {
+    0.0
+  } else {
+    val period = 0.5 * dxSafe
+    val q = (phi.abs / period).clamp(0.0, 2000.0)
+    val frac = q - q.floorI32
+    val ringDist = frac.min(1.0 - frac) * period
+    aaLine(ringDist, 0.032 * dxSafe, pxWorld) * 0.40
+  }
   val col3 = col2.lerpTo(Vec3(0.06, 0.14, 0.22), extRing)
   val minusEpsCov = aaLine(phi + epsSdf, (0.055 * dxSafe).max(0.55 * pxWorld), pxWorld)
   val col3b = col3.lerpTo(Vec3(0.12, 0.72, 0.78), minusEpsCov * 0.75)
@@ -407,55 +428,55 @@ def shadeHullSurfaceV2(
   val omv5 = omv * omv.sq.sq
   val fres = 0.04 + 0.96 * omv5             // Schlick Fresnel F0 = 0.04
 
-  // Mode 0/1/2: hull paint
-  val paintAlbedo = hullBasePaint(p, sceneScale, pxWorld)
+  if (mode == 3) {
+    // Mode 3: Angled zebra-stripe reflection fairness (shows curvature on both topsides AND decks!)
+    val zProj = refl.z * 0.80 + refl.y * 0.48 + refl.x * 0.36
+    val zWave = (zProj * 18.0 * Pi).sin
+    val zStripe = smoothstep01(zWave * 3.4 + 0.5)
+    val zDark = Vec3(0.06, 0.08, 0.11)
+    val zLight = Vec3(0.92, 0.94, 0.96)
+    zDark.lerpTo(zLight, zStripe) * (0.56 + 0.30 * ao + 0.18 * ndlKey * shadow)
+      + studioEnvColor(refl) * (0.22 * fres * ao)
+  } else {
+    val rawAlbedo = if (mode == 5) {
+      // Mode 5: Reverse-mode @grad adjoint sensitivity dJ/dphi heat-map + iso-sensitivity contours
+      val adjNorm = (adjVal / adjScale.max(1e-12)).clamp(-1.0, 1.0)
+      val adjBase = adjointColormap(adjNorm)
+      val aq = (adjNorm.abs * 4.0).clamp(0.0, 4.0)
+      val af = aq - aq.floorI32
+      val aContour = (1.0 - smoothstep01((af.min(1.0 - af) - 0.025) / 0.035)) * smoothstep01((adjNorm.abs - 0.08) / 0.06)
+      val adjWl = aaLine(p.z, (0.0025 * sceneScale).max(0.6 * pxWorld), pxWorld)
+      adjBase.lerpTo(Vec3(0.08, 0.10, 0.14), aContour * 0.38).lerpTo(Vec3(1.0, 1.0, 1.0), adjWl * 0.55)
+    } else if (mode == 4) {
+      // Mode 4: Two-level fine (emerald) vs coarse (indigo) + sparse 8^3 block grid + eikonal heat
+      val levelCol = v3Select(isFine, Vec3(0.12, 0.64, 0.50), Vec3(0.32, 0.34, 0.72))
+      val eikErr = (gradNorm - 1.0).abs
+      val errLo = (eikErr / 0.08).clamp01
+      val errHi = ((eikErr - 0.08) / 0.14).clamp01
+      val errCol = levelCol.lerpTo(Vec3(0.98, 0.84, 0.12), errLo * 0.85).lerpTo(Vec3(0.95, 0.14, 0.12), errHi)
+      val blkEdge = if (isFine && blockDist >= 0.0) { aaLine(blockDist, 0.65 * pxWorld, pxWorld) * 0.55 } else { 0.0 }
+      errCol.lerpTo(Vec3(0.05, 0.07, 0.10), blkEdge)
+    } else {
+      // Mode 0/1/2: hull paint
+      hullBasePaint(p, sceneScale, pxWorld)
+    }
+    val albedo = if (showLines) { applyHullLines(rawAlbedo, p, lineSpacing, pxWorld) } else { rawAlbedo }
 
-  // Mode 3: Angled zebra-stripe reflection fairness (shows curvature on both topsides AND decks!)
-  val zProj = refl.z * 0.80 + refl.y * 0.48 + refl.x * 0.36
-  val zWave = (zProj * 18.0 * Pi).sin
-  val zStripe = smoothstep01(zWave * 3.4 + 0.5)
-  val zDark = Vec3(0.06, 0.08, 0.11)
-  val zLight = Vec3(0.92, 0.94, 0.96)
-  val zebraCol = zDark.lerpTo(zLight, zStripe) * (0.56 + 0.30 * ao + 0.18 * ndlKey * shadow)
-    + studioEnvColor(refl) * (0.22 * fres * ao)
-
-  // Mode 4: Two-level fine (emerald) vs coarse (indigo) + sparse 8^3 block grid + eikonal heat
-  val levelCol = v3Select(isFine, Vec3(0.12, 0.64, 0.50), Vec3(0.32, 0.34, 0.72))
-  val eikErr = (gradNorm - 1.0).abs
-  val errLo = (eikErr / 0.08).clamp01
-  val errHi = ((eikErr - 0.08) / 0.14).clamp01
-  val errCol = levelCol.lerpTo(Vec3(0.98, 0.84, 0.12), errLo * 0.85).lerpTo(Vec3(0.95, 0.14, 0.12), errHi)
-  val blkEdge = select(isFine && blockDist >= 0.0, aaLine(blockDist, 0.65 * pxWorld, pxWorld) * 0.55, 0.0)
-  val diagAlbedo = errCol.lerpTo(Vec3(0.05, 0.07, 0.10), blkEdge)
-
-  // Mode 5: Reverse-mode @grad adjoint sensitivity dJ/dphi heat-map + iso-sensitivity contours
-  val adjNorm = (adjVal / adjScale.max(1e-12)).clamp(-1.0, 1.0)
-  val adjBase = adjointColormap(adjNorm)
-  val aq = (adjNorm.abs * 4.0).clamp(0.0, 4.0)
-  val af = aq - floorNonNeg11(aq)
-  val aContour = (1.0 - smoothstep01((af.min(1.0 - af) - 0.025) / 0.035)) * smoothstep01((adjNorm.abs - 0.08) / 0.06)
-  val adjWl = aaLine(p.z, (0.0025 * sceneScale).max(0.6 * pxWorld), pxWorld)
-  val adjAlbedo = adjBase.lerpTo(Vec3(0.08, 0.10, 0.14), aContour * 0.38).lerpTo(Vec3(1.0, 1.0, 1.0), adjWl * 0.55)
-
-  val rawAlbedo = v3Select(mode == 5, adjAlbedo, v3Select(mode == 4, diagAlbedo, paintAlbedo))
-  val albedo = v3Select(showLines, applyHullLines(rawAlbedo, p, lineSpacing, pxWorld), rawAlbedo)
-
-  // Procedural studio softbox IBL + 3-point direct lighting
-  val envRefl = studioEnvColor(refl)
-  val skyAmb = Vec3(0.42, 0.54, 0.68) * (0.5 + 0.5 * n.z)
-  val waterBounce = Vec3(0.16, 0.30, 0.40) * (0.5 - 0.5 * n.z)
-  val keyTerm = 0.78 * ndlKey * shadow
-  val fillTerm = 0.22 * ndlFill * ao
-  val lit = Vec3(
-    albedo.x * (0.32 * (skyAmb.x + waterBounce.x) * ao + keyTerm + fillTerm),
-    albedo.y * (0.32 * (skyAmb.y + waterBounce.y) * ao + keyTerm + fillTerm),
-    albedo.z * (0.32 * (skyAmb.z + waterBounce.z) * ao + keyTerm + fillTerm),
-  )
-  val iblSpec = envRefl * (0.28 * fres * ao)
-  val directSpec = Vec3(1.0, 0.98, 0.95) * ((0.30 * specCoat + 0.07 * specBroad) * shadow + 0.18 * ndlRim * fres * ao)
-  val studioCol = lit + iblSpec + directSpec
-
-  v3Select(mode == 3, zebraCol, studioCol)
+    // Procedural studio softbox IBL + 3-point direct lighting
+    val envRefl = studioEnvColor(refl)
+    val skyAmb = Vec3(0.42, 0.54, 0.68) * (0.5 + 0.5 * n.z)
+    val waterBounce = Vec3(0.16, 0.30, 0.40) * (0.5 - 0.5 * n.z)
+    val keyTerm = 0.78 * ndlKey * shadow
+    val fillTerm = 0.22 * ndlFill * ao
+    val lit = Vec3(
+      albedo.x * (0.32 * (skyAmb.x + waterBounce.x) * ao + keyTerm + fillTerm),
+      albedo.y * (0.32 * (skyAmb.y + waterBounce.y) * ao + keyTerm + fillTerm),
+      albedo.z * (0.32 * (skyAmb.z + waterBounce.z) * ao + keyTerm + fillTerm),
+    )
+    val iblSpec = envRefl * (0.28 * fres * ao)
+    val directSpec = Vec3(1.0, 0.98, 0.95) * ((0.30 * specCoat + 0.07 * specBroad) * shadow + 0.18 * ndlRim * fres * ao)
+    lit + iblSpec + directSpec
+  }
 }
 
 // Fast maritime-lit hull color for wavy planar water reflections (single coarse normal, no nested shadows).
@@ -519,21 +540,25 @@ def shadeWaterSurface(
   val fres = (0.020 + 0.980 * (omv * omv.sq.sq)).clamp01
 
   // Deep ocean volume + Beer-Lambert underwater hull absorption
-  val subDist = select(hasHit, (tObj - tWater).posPart / sceneScale.max(0.5), 6.0)
+  val subDist = if (hasHit) { (tObj - tWater).posPart / sceneScale.max(0.5) } else { 6.0 }
   val trR = (-2.20 * subDist).exp
   val trG = (-0.72 * subDist).exp
   val trB = (-0.42 * subDist).exp
 
-  val elevNorm = select(hasWaves, (wp.z / waveMaxAmp.max(1e-4)).clamp(-1.0, 1.0), 0.0)
+  val elevNorm = if (hasWaves) { (wp.z / waveMaxAmp.max(1e-4)).clamp(-1.0, 1.0) } else { 0.0 }
   val deepOcean = Vec3(0.004, 0.026, 0.068)
   val sunlitOcean = Vec3(0.010, 0.088, 0.155)
   val ndlMacro = n.dot(lSun).posPart
   val oceanBody = deepOcean.lerpTo(sunlitOcean, (0.20 + 0.80 * ndlMacro).clamp01)
 
   // Subsurface emerald-turquoise scattering through sunlit thin wave crests
-  val fwdScatter = (rd.dot(lSun) * 0.5 + 0.5).clamp01
-  val sssPow = fwdScatter.sq * (0.40 + 0.60 * omv)
-  val crestSss = select(hasWaves, smoothstep01((elevNorm + 0.05) / 0.70) * sssPow, 0.0)
+  val crestSss = if (hasWaves) {
+    val fwdScatter = (rd.dot(lSun) * 0.5 + 0.5).clamp01
+    val sssPow = fwdScatter.sq * (0.40 + 0.60 * omv)
+    smoothstep01((elevNorm + 0.05) / 0.70) * sssPow
+  } else {
+    0.0
+  }
   val volumeCol = oceanBody + Vec3(0.02, 0.28, 0.28) * (crestSss * 0.85)
 
   val refractedCol = Vec3(
@@ -562,29 +587,33 @@ def shadeWaterSurface(
   val fNoise = waterFoamNoise(wp, sceneScale)
   val wlBand = (0.018 * sceneScale).max(1.5 * pxWorld)
   val wlProx = 1.0 - smoothstep01(phiHullAtW.abs / wlBand)
-  val bowBoost = select(hasWaves, 0.55 + 0.75 * smoothstep01((elevNorm + 0.12) / 0.55), 0.45)
+  val bowBoost = if (hasWaves) { 0.55 + 0.75 * smoothstep01((elevNorm + 0.12) / 0.55) } else { 0.45 }
   val wlFoam = (wlProx * (0.35 + 0.65 * fNoise) * bowBoost).clamp01
 
   // Aerated crest wisps on steepest Kelvin wave peaks
-  val macroSlope = (1.0 - nWaveMacro.z.clamp01).posPart.sqrt
-  val crestFoam = select(
-    hasWaves,
-    smoothstep01((elevNorm - 0.34) / 0.42) * smoothstep01((macroSlope - 0.035) / 0.07) * fNoise * 0.55,
-    0.0,
-  )
+  val crestFoam = if (hasWaves) {
+    val macroSlope = (1.0 - nWaveMacro.z.clamp01).posPart.sqrt
+    smoothstep01((elevNorm - 0.34) / 0.42) * smoothstep01((macroSlope - 0.035) / 0.07) * fNoise * 0.55
+  } else {
+    0.0
+  }
   val foamAmt = wlFoam.max(crestFoam).clamp(0.0, 0.90)
   val foamLit = Vec3(0.88, 0.93, 0.96) * (0.45 + 0.65 * n.dot(lSun).posPart)
   val withFoam = (waterLit * contactAo).lerpTo(foamLit, foamAmt)
 
   // Optional calm reference grid (only when explicitly enabled via showLines on calm water)
-  val gridSp = (0.12 * sceneScale).clamp(0.10, 1.0)
-  val gx = (wp.x / gridSp + 1000.0).clamp(0.0, 2000.0)
-  val gy = (wp.y / gridSp + 1000.0).clamp(0.0, 2000.0)
-  val fx = gx - floorNonNeg11(gx)
-  val fy = gy - floorNonNeg11(gy)
-  val gd = fx.min(1.0 - fx).min(fy.min(1.0 - fy)) * gridSp
-  val gl = select(showGrid && !hasWaves, aaLine(gd, 0.010 * gridSp, pxWorld) * 0.14, 0.0)
-  val wCol = withFoam.lerpTo(Vec3(0.42, 0.68, 0.82), gl)
+  val wCol = if (showGrid && !hasWaves) {
+    val gridSp = (0.12 * sceneScale).clamp(0.10, 1.0)
+    val gx = (wp.x / gridSp + 1000.0).clamp(0.0, 2000.0)
+    val gy = (wp.y / gridSp + 1000.0).clamp(0.0, 2000.0)
+    val fx = gx - gx.floorI32
+    val fy = gy - gy.floorI32
+    val gd = fx.min(1.0 - fx).min(fy.min(1.0 - fy)) * gridSp
+    val gl = aaLine(gd, 0.010 * gridSp, pxWorld) * 0.14
+    withFoam.lerpTo(Vec3(0.42, 0.68, 0.82), gl)
+  } else {
+    withFoam
+  }
 
   // Distant atmospheric perspective (stays crisp across hull & full Kelvin wake, merges cleanly at horizon)
   val fogScale = (36.0 * sceneScale).max(65.0)
@@ -605,8 +634,8 @@ def shadeStudioFloor(col, fp, rd, tFloor, phiHullAtF, sceneScale, pxWorld) = {
   val gridSp = (0.15 * sceneScale).clamp(0.15, 1.0)
   val gx = (fp.x / gridSp + 1000.0).clamp(0.0, 2000.0)
   val gy = (fp.y / gridSp + 1000.0).clamp(0.0, 2000.0)
-  val fx = gx - floorNonNeg11(gx)
-  val fy = gy - floorNonNeg11(gy)
+  val fx = gx - gx.floorI32
+  val fy = gy - gy.floorI32
   val gd = fx.min(1.0 - fx).min(fy.min(1.0 - fy)) * gridSp
   val gl = aaLine(gd, 0.010 * gridSp, pxWorld) * 0.10
   val fCol = shadowed.lerpTo(Vec3(0.32, 0.40, 0.48), gl)
@@ -619,16 +648,16 @@ def shadeStudioFloor(col, fp, rd, tFloor, phiHullAtF, sceneScale, pxWorld) = {
 // Bilinear 2D wave heightfield preparation with smooth outer-margin taper to calm z=0.
 // Returns (inDom, ((i00, (i10, (i01, i11))), (fx, (fy, edgeW)))).
 def waveGridPrep(x, y, originX, originY, dx, dy, nx, ny, symY) = {
-  val yEff = select(symY, (y - originY).abs + originY, y)
+  val yEff = if (symY) { (y - originY).abs + originY } else { y }
   val maxX = (nx - 1) * 1.0
   val maxY = (ny - 1) * 1.0
   val ux = (x - originX) / dx.max(1e-6)
   val uy = (yEff - originY) / dy.max(1e-6)
   val inDom = nx >= 2 && ny >= 2 && ux >= 0.0 && ux <= maxX && uy >= 0.0 && uy <= maxY
-  val uxC = ux.clamp(0.0, maxX)
-  val uyC = uy.clamp(0.0, maxY)
-  val ixRaw = floorNonNeg16(uxC)
-  val iyRaw = floorNonNeg16(uyC)
+  val uxC = ux.clamp(0.0, maxX.clamp(0.0, 65535.0))
+  val uyC = uy.clamp(0.0, maxY.clamp(0.0, 65535.0))
+  val ixRaw = uxC.floorI32
+  val iyRaw = uyC.floorI32
   val maxIx = select(nx >= 2, nx - 2, 0)
   val maxIy = select(ny >= 2, ny - 2, 0)
   val ix0 = select(ixRaw > maxIx, maxIx, select(ixRaw < 0, 0, ixRaw))
@@ -641,11 +670,15 @@ def waveGridPrep(x, y, originX, originY, dx, dy, nx, ny, symY) = {
   val i11 = i10 + 1
 
   // Smooth cosine/smoothstep taper over the outer 10% of the domain so waves blend cleanly into calm z=0
-  val txLo = smoothstep01(uxC / (0.10 * maxX).max(1.0))
-  val txHi = smoothstep01((maxX - uxC) / (0.10 * maxX).max(1.0))
-  val tyLo = select(symY, 1.0, smoothstep01(uyC / (0.10 * maxY).max(1.0)))
-  val tyHi = smoothstep01((maxY - uyC) / (0.10 * maxY).max(1.0))
-  val edgeW = select(inDom, txLo * txHi * tyLo * tyHi, 0.0)
+  val edgeW = if (inDom) {
+    val txLo = smoothstep01(uxC / (0.10 * maxX).max(1.0))
+    val txHi = smoothstep01((maxX - uxC) / (0.10 * maxX).max(1.0))
+    val tyLo = if (symY) { 1.0 } else { smoothstep01(uyC / (0.10 * maxY).max(1.0)) }
+    val tyHi = smoothstep01((maxY - uyC) / (0.10 * maxY).max(1.0))
+    txLo * txHi * tyLo * tyHi
+  } else {
+    0.0
+  }
   (inDom, ((i00, (i10, (i01, i11))), (fx, (fy, edgeW))))
 }
 
@@ -670,8 +703,11 @@ def acesToneMap(c) = {
 // Exact IEC 61966-2-1 linear -> sRGB transfer for a single channel in [0, 1].
 def linearToSrgb1(x) = {
   val xc = x.clamp01
-  val hi = 1.055 * (xc.max(0.0031308).lnPos * (1.0 / 2.4)).exp - 0.055
-  select(xc <= 0.0031308, 12.92 * xc, hi).clamp01
+  if (xc <= 0.0031308) {
+    (12.92 * xc).clamp01
+  } else {
+    (1.055 * (xc.ln * (1.0 / 2.4)).exp - 0.055).clamp01
+  }
 }
 
 // ACES Filmic tone mapping + exact sRGB display encoding.
@@ -687,10 +723,14 @@ def linearToDisplay(c) = {
 // Inigo Quilez triangulated soft-shadow penumbra step (safe when ray moves away from surface).
 def iqShadowStep(ts, sh, prevD, dEff, sceneScale, shMinStep, shMaxStep) = {
   val useTri = prevD < 1e9 && dEff > 0.0 && dEff <= prevD
-  val y = select(useTri, (dEff * dEff) / (2.0 * prevD).max(1e-12), 0.0)
-  val dPerp = select(useTri, (dEff * dEff - y * y).posPart.sqrt, dEff.posPart)
+  val (y, dPerp) = if (useTri) {
+    val yVal = (dEff * dEff) / (2.0 * prevD).max(1e-12)
+    (yVal, (dEff * dEff - yVal * yVal).posPart.sqrt)
+  } else {
+    (0.0, dEff.posPart)
+  }
   val tEff = (ts - y).max(1e-5 * sceneScale)
-  val penumbra = select(dEff <= 0.0, 0.20, (7.5 * dPerp / tEff).clamp(0.20, 1.0))
+  val penumbra = if (dEff <= 0.0) { 0.20 } else { (7.5 * dPerp / tEff).clamp(0.20, 1.0) }
   val shNew = sh.min(penumbra)
   val nextTs = ts + (dEff * 0.80).clamp(shMinStep, shMaxStep)
   (nextTs, (shNew, dEff.max(1e-6 * sceneScale)))
@@ -698,13 +738,14 @@ def iqShadowStep(ts, sh, prevD, dEff, sceneScale, shMinStep, shMaxStep) = {
 
 // Computes Amanatides-Woo 3D DDA cell index `(ix, (iy, iz))` and next boundary `(tmx, (tmy, tmz))` at `tAt`.
 def ddaResetAt(ro, rd, tAt, boxMin, dx, invX, invY, invZ) = {
+  val epsDir = selectPrec(1e-6, 1e-9)
   val p = ro + rd * (tAt + 1e-4 * dx)
-  val ix = floorNonNeg11(((p.x - boxMin.x) / dx).clamp(0.0, 2000.0))
-  val iy = floorNonNeg11(((p.y - boxMin.y) / dx).clamp(0.0, 2000.0))
-  val iz = floorNonNeg11(((p.z - boxMin.z) / dx).clamp(0.0, 2000.0))
-  val tmx = select(rd.x.abs > 1e-9, (boxMin.x + (ix + select(rd.x >= 0.0, 1, 0)) * dx - ro.x) * invX, 1e9)
-  val tmy = select(rd.y.abs > 1e-9, (boxMin.y + (iy + select(rd.y >= 0.0, 1, 0)) * dx - ro.y) * invY, 1e9)
-  val tmz = select(rd.z.abs > 1e-9, (boxMin.z + (iz + select(rd.z >= 0.0, 1, 0)) * dx - ro.z) * invZ, 1e9)
+  val ix = ((p.x - boxMin.x) / dx).clamp(0.0, 2000.0).floorI32
+  val iy = ((p.y - boxMin.y) / dx).clamp(0.0, 2000.0).floorI32
+  val iz = ((p.z - boxMin.z) / dx).clamp(0.0, 2000.0).floorI32
+  val tmx = if (rd.x.abs > epsDir) { (boxMin.x + (ix + select(rd.x >= 0.0, 1, 0)) * dx - ro.x) * invX } else { 1e9 }
+  val tmy = if (rd.y.abs > epsDir) { (boxMin.y + (iy + select(rd.y >= 0.0, 1, 0)) * dx - ro.y) * invY } else { 1e9 }
+  val tmz = if (rd.z.abs > epsDir) { (boxMin.z + (iz + select(rd.z >= 0.0, 1, 0)) * dx - ro.z) * invZ } else { 1e9 }
   ((ix, (iy, iz)), (tmx, (tmy, tmz)))
 }
 
@@ -750,7 +791,7 @@ def voxelBoxFaceNormal(vp, cOrg, dx) = {
 
 // Unrolled 3x3 YZ-slice quadratic B-spline contraction (zero div/mod, zero Arr[27] allocation).
 def rmVec3At(v, idx) = {
-  select(idx == 0, v.x, select(idx == 1, v.y, v.z))
+  if (idx == 0) { v.x } else { select(idx == 1, v.y, v.z) }
 }
 
 def rmDot3(w, a0, a1, a2) = {
@@ -886,15 +927,16 @@ def rmSliceRayCheck(ro, rd, sliceN, sliceOffset, boxMin, boxMax, sceneScale, tan
 
 // Initializes Amanatides-Woo 3D DDA step signs, reciprocals, deltas, and starting voxel state.
 def rmDdaInitParams(ro, rd, tStart, boxMin, dx) = {
+  val epsDir = selectPrec(1e-6, 1e-9)
   val stepX = select(rd.x >= 0.0, 1, -1)
   val stepY = select(rd.y >= 0.0, 1, -1)
   val stepZ = select(rd.z >= 0.0, 1, -1)
-  val invX = 1.0 / select(rd.x.abs > 1e-9, rd.x, 1e-9)
-  val invY = 1.0 / select(rd.y.abs > 1e-9, rd.y, 1e-9)
-  val invZ = 1.0 / select(rd.z.abs > 1e-9, rd.z, 1e-9)
-  val tDeltaX = select(rd.x.abs > 1e-9, dx * invX.abs, 1e9)
-  val tDeltaY = select(rd.y.abs > 1e-9, dx * invY.abs, 1e9)
-  val tDeltaZ = select(rd.z.abs > 1e-9, dx * invZ.abs, 1e9)
+  val invX = 1.0 / select(rd.x.abs > epsDir, rd.x, epsDir)
+  val invY = 1.0 / select(rd.y.abs > epsDir, rd.y, epsDir)
+  val invZ = 1.0 / select(rd.z.abs > epsDir, rd.z, epsDir)
+  val tDeltaX = if (rd.x.abs > epsDir) { dx * invX.abs } else { 1e9 }
+  val tDeltaY = if (rd.y.abs > epsDir) { dx * invY.abs } else { 1e9 }
+  val tDeltaZ = if (rd.z.abs > epsDir) { dx * invZ.abs } else { 1e9 }
   val (ijk0, tMax0) = ddaResetAt(ro, rd, tStart, boxMin, dx, invX, invY, invZ)
   (((stepX, (stepY, stepZ)), ((invX, (invY, invZ)), (tDeltaX, (tDeltaY, tDeltaZ)))), (ijk0, tMax0))
 }

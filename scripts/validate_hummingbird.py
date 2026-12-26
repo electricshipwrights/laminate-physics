@@ -913,7 +913,7 @@ def run_trim2dof(
 # HB-7: 3D Two-Phase VOF 2-DOF Seakeeping (`lam_seakeeping`, Apple Metal GPU)
 # =============================================================================
 
-HB_SK_SCHEDULE = "sk0_sdf_hull:1,sk2_mom_sa_predict:1,sk3_prgh_rhs_init:1,sk4_prgh_poisson:18,sk5_vof_vel_step:1"
+HB_SK_SCHEDULE = "sk0_sdf_hull:1,sk2_mom_sa_predict:1,sk3_prgh_rhs_init:1,sk4_prgh_mg:1,sk5_vof_vel_step:1"
 
 
 def _shifted_brick(brick: dict, lcg_m: float, vcg_m: float) -> dict:
@@ -1221,6 +1221,7 @@ int main(int argc, char** argv) {{
 def _build_hb_seakeeping_ctx(lam_bin: str, work_dir: str, hb: dict) -> dict:
     """Compiles/caches the Metal lam_seakeeping host binary and calibrates rest hydrostatics once."""
     import glob
+    import shutil
     import irregular_sea
     from run_seakeeping_waves import CELL_FLOATS, CORPUS, TAIL_FLOATS, compile_craft_sk0_module, write_craft_bin
 
@@ -1274,6 +1275,11 @@ def _build_hb_seakeeping_ctx(lam_bin: str, work_dir: str, hb: dict) -> dict:
         except Exception:
             need_kernels = True
     if need_kernels:
+        for d in (sk0_dir, st_dir):
+            if os.path.islink(d):
+                os.unlink(d)
+            elif os.path.exists(d):
+                shutil.rmtree(d)
         sk0_info = compile_craft_sk0_module(lam_bin, n_cells, sk0_dir)
         unique_stages, _ = parse_schedule(HB_SK_SCHEDULE)
         mod_info = compile_kernel_modules(lam_bin, CORPUS, unique_stages + ["sk6_forces_moments"], n_cells, st_dir)
@@ -1882,17 +1888,17 @@ def run_foil_polar(lam_bin: str, hb: dict, bounds: dict, foil_res: str = "8mm", 
     tail_if = np.array([nx, ny, nz, *cfg_if], dtype=np.float32)
     fscale_if = 2.0 * (rho_phys / 1000.0)
 
-    if_digest = compute_source_digest(lam_bin, IF_CORPUS, f"hb9_sp_if_{nx}x{ny}x{nz}_{n_p_if}p_v2")
+    if_digest = compute_source_digest(lam_bin, IF_CORPUS, f"hb9_sp_if_{nx}x{ny}x{nz}_mg1_v3")
     les_digest = compute_source_digest(lam_bin, LES_CORPUS, "hb9_les_144x336x96_v1")
 
     # -------------------------------------------------------------------------
     # HB-9a: Single-phase 100%-water half-span `lam_interfoam` SDF (`if5_sdf_vel_correct`, LES & SA)
     # -------------------------------------------------------------------------
-    if_root = os.path.join(bdir, f"if_sp_{foil_res.replace('.', 'p')}")
+    if_root = os.path.join(bdir, f"if_sp_{foil_res.replace('.', 'p')}_mg1")
     gdir = os.path.join(if_root, "if0")
     ddir = os.path.join(if_root, "if6")
-    pdir_les = os.path.join(if_root, f"pipe_les_{n_p_if}")
-    pdir_sa = os.path.join(if_root, f"pipe_sa_{n_p_if}")
+    pdir_les = os.path.join(if_root, "pipe_les_mg1")
+    pdir_sa = os.path.join(if_root, "pipe_sa_mg1")
     def _digest_ok(root_dir: str, expected: str) -> bool:
         try:
             verify_work_digest(root_dir, expected)
@@ -1917,7 +1923,7 @@ def run_foil_polar(lam_bin: str, hb: dict, bounds: dict, foil_res: str = "8mm", 
         compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_two_phase_forces", ddir, dims="N=1", build_sim=False, allow_cli_dims=True)
         for mode, pdir in (("les", pdir_les), ("sa", pdir_sa)):
             # True single-phase schedule: `if5_sdf_vel_correct` locks alpha = 1.000 everywhere & skips 7 VOF dispatches!
-            sched = f"if2_sdf_mom_{mode}_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson:{n_p_if},if5_sdf_vel_correct:1"
+            sched = f"if2_sdf_mom_{mode}_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_mg:1,if5_sdf_vel_correct:1"
             compile_pipeline(lam_bin, IF_CORPUS, sched, n_if, pdir)
         write_work_digest(if_root, if_digest)
 

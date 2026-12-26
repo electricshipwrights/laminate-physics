@@ -17,7 +17,7 @@ jobs:
   check-primal:
     name: Primal checks (VM + C99, 16 corpora)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -100,6 +100,8 @@ jobs:
             target: //lam_sdf_foil:sdf_foil_test_grad_test
           - name: lam_hydro
             target: //lam_hydro:hydrostatics_grad_test
+          - name: lam_hydro-hull-cad
+            target: //lam_hydro:hull_cad_grad_test
           - name: lam_kochin
             target: //lam_kochin:kochin_grad_test
           - name: lam_ad
@@ -114,6 +116,8 @@ jobs:
             target: //lam_hullwave:hullwave_grad_grad_test
           - name: lam_hullwave-grad-2dof
             target: //lam_hullwave:hullwave_grad_2dof_grad_test
+          - name: lam_hullwave-grad-foiling
+            target: //lam_hullwave:hullwave_grad_foiling_grad_test
           - name: lam_hullwave-prop-grad
             target: //lam_hullwave:prop_vlm_grad_grad_test
           - name: lam_hullwave-vlm-grad

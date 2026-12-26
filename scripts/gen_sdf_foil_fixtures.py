@@ -142,7 +142,7 @@ def query_points(sec, rng, n_near=24, n_far=12):
     return pts
 
 
-def sdf_problem(name, dtype, tol, rng, g3_budget=None):
+def sdf_problem(name, dtype, tol, rng, max_dispatches, max_w_dyn, g3_budget=None):
     tests = []
     for key, kw in SECTIONS.items():
         sec = H105(**kw)
@@ -152,9 +152,10 @@ def sdf_problem(name, dtype, tol, rng, g3_budget=None):
             phi, g, _ = sdf_kernel(sec, q)
             out.append(rtuple(phi, g[0], g[1]))
         tests.append({"in": [[pair(*q) for q in pts], rtuple(*lam_params(kw))], "out": out})
-    prob = {"id": name, "tol": tol, "tests": tests}
+    prob = {"id": name, "tol": tol, "max_dispatches": max_dispatches, "max_w_dyn": max_w_dyn}
     if g3_budget:
         prob["g3_budget"] = g3_budget
+    prob["tests"] = tests
     return prob
 
 
@@ -179,7 +180,7 @@ def band_problem(rng):
         eps = 0.02
         tests.append({"in": [[pair(*q) for q in pts], rtuple(*lam_params(kw)), eps],
                       "out": band_area(sec, pts, eps)})
-    return {"id": "h105_band_area_f64", "tol": 1e-11, "tests": tests}
+    return {"id": "h105_band_area_f64", "tol": 1e-11, "max_dispatches": 3, "max_w_dyn": 19750, "tests": tests}
 
 
 # ---------------------------------------------------------------- 3D foil & hybrid craft fixtures
@@ -274,14 +275,16 @@ def foil3d_problems(rng):
     }]
 
     return [
-        {"id": "h105_foil3d_sample_f64", "tol": 1e-8, "tests": sample_tests},
+        {"id": "h105_foil3d_sample_f64", "tol": 1e-8, "max_dispatches": 1, "max_w_dyn": 19300, "tests": sample_tests},
         {
             "id": "h105_foil3d_chi_f32",
             "tol": 5e-5,
+            "max_dispatches": 1,
+            "max_w_dyn": 2200,
             "g3_budget": "F32 3D H105 Newton foot point + smoothstep chi(phi, eps)",
             "tests": chi_tests,
         },
-        {"id": "h105_foil3d_volume_f64", "tol": 1e-10, "tests": vol_tests},
+        {"id": "h105_foil3d_volume_f64", "tol": 1e-10, "max_dispatches": 3, "max_w_dyn": 22650, "tests": vol_tests},
     ]
 
 
@@ -372,22 +375,36 @@ def hybrid_craft_problems():
     ]
 
     return [
-        {"id": "h105_craft_sample_f64", "tol": 1e-8, "tests": [{"in": common_in, "out": out_s}]},
+        {
+            "id": "h105_craft_sample_f64",
+            "tol": 1e-8,
+            "max_dispatches": 1,
+            "max_w_dyn": 44050,
+            "tests": [{"in": common_in, "out": out_s}],
+        },
         {
             "id": "h105_craft_chi_f32",
             "tol": 5e-5,
+            "max_dispatches": 1,
+            "max_w_dyn": 4820,
             "g3_budget": "F32 hybrid TwoLevelBrick + 3D H105 CSG smoothstep chi",
             "tests": [{"in": common_in + [eps], "out": out_c}],
         },
-        {"id": "h105_craft_volume_f64", "tol": 1e-10, "tests": [{"in": vol_in, "out": vol_out}]},
+        {
+            "id": "h105_craft_volume_f64",
+            "tol": 1e-10,
+            "max_dispatches": 5,
+            "max_w_dyn": 845,
+            "tests": [{"in": vol_in, "out": vol_out}],
+        },
     ]
 
 
 def main():
     rng = np.random.default_rng(105)
     problems = [
-        sdf_problem("h105_sdf2_f64", "f64", 1e-8, rng),
-        sdf_problem("h105_sdf2_f32", "f32", 5e-5, rng,
+        sdf_problem("h105_sdf2_f64", "f64", 1e-8, rng, max_dispatches=1, max_w_dyn=19500),
+        sdf_problem("h105_sdf2_f32", "f32", 5e-5, rng, max_dispatches=1, max_w_dyn=3550,
                     g3_budget="F32 Newton foot point on a curved section: phi agrees to ~4e-8, the gradient "
                               "(unit normal at the foot point) to ~2.3e-5 at the leading edge, from u* rounding times "
                               "curvature (218/chord)"),

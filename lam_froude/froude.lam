@@ -132,16 +132,15 @@ def body4ImgEval(pt, geom, imgW, actPrimary, ySym, hasZ, twoSurfZ) = {
 
 def wake1ImgRegEval(pt, teA, teB, teMid, dx, rCoreSq, sgn) = {
   val dMid = pt - teMid
-  val dist = (dMid.normSq + 1e-24).sqrt
-  val axFactor = (dx / dist + 1.0) * 0.5
+  val invDist = (dMid.normSq + 1e-24).rsqrt
+  val axFactor = (dx * invDist + 1.0) * 0.5
   val r1y = pt.y - teA.y
   val r1z = pt.z - teA.z
   val r2y = pt.y - teB.y
   val r2z = pt.z - teB.z
   val crossX = r1y * r2z - r1z * r2y
   val dotYZ = r1y * r2y + r1z * r2z + rCoreSq
-  val nz = crossX.sq + dotYZ.sq > 1e-26
-  val ang = select(nz, fastAtan2Panel(crossX, dotYZ), 0.0)
+  val ang = if (crossX.sq + dotYZ.sq > 1e-26) { crossX.atan2(dotYZ) } else { 0.0 }
   sgn * Inv2Pi * ang * axFactor
 }
 
