@@ -1638,6 +1638,96 @@ def main():
         out_j = jpair(jpair(*f12_o), jpair(jpair(*kw_o), nut_o))
         std22_tests.append({"in": [in_j], "out": out_j})
 
+    # 23. std23_plic_vof: 3D MYC-PLIC + dilatation-cancelled Weymouth-Yue + consistent mass-momentum transport
+    import plic_vof_oracle as pvo
+
+    def _build_plic23_case(d3, uniform_vel, add_div):
+        nx, ny, nz = d3
+        n = nx * ny * nz
+        # Build discrete solenoidal face Courant flux from periodic edge streamfunctions
+        ez = [[[0.08 * math.sin(0.9 * ix + 1.3 * iy + 0.5 * iz) for iz in range(nz)] for iy in range(ny)] for ix in range(nx)]
+        ey = [[[0.07 * math.cos(0.7 * ix - 1.1 * iy + 1.4 * iz) for iz in range(nz)] for iy in range(ny)] for ix in range(nx)]
+        alphas, vels, vfs, op_x, op_y, op_z = [], [], [], [], [], []
+        for ix in range(nx):
+            ixp = (ix + 1) % nx
+            for iy in range(ny):
+                iyp = (iy + 1) % ny
+                for iz in range(nz):
+                    izp = (iz + 1) % nz
+                    r = math.sqrt((ix - 1.5) ** 2 + (iy - 1.4) ** 2 + (iz - 1.6) ** 2)
+                    a = pvo.clamp01(1.15 - 0.52 * r)
+                    vf = 0.65 if (ix == 0 and iy == 0 and iz == 0) else 1.0
+                    px = (ez[ixp][iyp][iz] - ez[ixp][iy][iz]) - (ey[ixp][iy][izp] - ey[ixp][iy][iz])
+                    py = -(ez[ixp][iyp][iz] - ez[ix][iyp][iz])
+                    pz = +(ey[ixp][iy][izp] - ey[ix][iy][izp])
+                    if add_div:
+                        # Non-solenoidal perturbation + closed solid face on ix == nx - 1
+                        px = 0.0 if ix == nx - 1 else px + 0.015 * math.sin(ix + iy + iz)
+                        ox = 0.0 if ix == nx - 1 else 1.0
+                    else:
+                        ox = 1.0
+                    oy, oz = 1.0, 1.0
+                    if uniform_vel:
+                        v = (1.5, -0.7, 0.4)
+                    else:
+                        v = (
+                            1.2 + 0.4 * math.sin(0.8 * ix + 0.5 * iz),
+                            -0.6 + 0.3 * math.cos(0.9 * iy - 0.4 * ix),
+                            0.3 + 0.5 * math.sin(0.7 * iz + 0.6 * iy),
+                        )
+                    alphas.append(a)
+                    vels.append(v)
+                    vfs.append(vf)
+                    op_x.append((ox, px))
+                    op_y.append((oy, py))
+                    op_z.append((oz, pz))
+        u_cap = 10.0
+        a_out, v_out = pvo.plic_mom_wy_step_volfrac_xyz(
+            alphas, vels, vfs, op_x, op_y, op_z, d3, u_cap, cancel_dil3=True, f32=False,
+        )
+        if uniform_vel:
+            max_dv = max(
+                abs(v_out[i][k] - vels[i][k])
+                for i in range(n) for k in range(3)
+            )
+            assert max_dv < 1e-13, f"Freestream velocity not preserved: {max_dv}"
+        m0 = sum(vfs[i] * alphas[i] for i in range(n))
+        m1 = sum(vfs[i] * a_out[i] for i in range(n))
+        if not add_div:
+            assert abs(m1 - m0) < 1e-13, f"PLIC solenoidal mass drift: {m0} -> {m1}"
+            p0 = [sum(vfs[i] * pvo.rho_of(alphas[i]) * vels[i][c] for i in range(n)) for c in range(3)]
+            p1 = [sum(vfs[i] * pvo.rho_of(a_out[i]) * v_out[i][c] for i in range(n)) for c in range(3)]
+            mom_rel = max(abs(p1[c] - p0[c]) / max(abs(p0[c]), 1.0) for c in range(3))
+            assert mom_rel < 1e-13, f"PLIC 3D relative momentum drift: {mom_rel}"
+        return {
+            "in": [
+                alphas,
+                [j_v3(v) for v in vels],
+                vfs,
+                [jpair(*c) for c in op_x],
+                [jpair(*c) for c in op_y],
+                [jpair(*c) for c in op_z],
+                jpair(jint(nx), jpair(jint(ny), jint(nz))),
+                u_cap,
+            ],
+            "out": jpair(a_out, [j_v3(v) for v in v_out]),
+        }
+
+    # Verify 1D emptying-cell discrete maximum principle (zero 833:1 velocity overshoot)
+    _, _v_emp = pvo.plic_mom_wy_step_volfrac_xyz(
+        [0.0, 0.05, 1.0, 1.0],
+        [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.2, 0.0, 0.0), (1.4, 0.0, 0.0)],
+        [1.0] * 4, [(1.0, 0.1)] * 4, [(1.0, 0.0)] * 4, [(1.0, 0.0)] * 4,
+        (4, 1, 1), 100.0, cancel_dil3=True, f32=False,
+    )
+    assert all(0.0 <= v[0] <= 1.4 + 1e-12 for v in _v_emp), f"Emptying-cell overshoot: {_v_emp}"
+
+    std23_tests = [
+        _build_plic23_case((4, 4, 4), uniform_vel=True, add_div=False),
+        _build_plic23_case((4, 4, 4), uniform_vel=False, add_div=False),
+        _build_plic23_case((4, 4, 4), uniform_vel=False, add_div=True),
+    ]
+
     problems = [
         {"id": "std1_math_transcend", "max_dispatches": 1, "max_w_dyn": 385.0, "tests": std1_tests},
         {"id": "std2_vec_quat", "max_dispatches": 1, "max_w_dyn": 560.0, "tests": std2_tests},
@@ -1700,6 +1790,7 @@ def main():
         {"id": "std20_spalding_wall_law", "max_dispatches": 1, "max_w_dyn": 2645.0, "tests": std20_tests},
         {"id": "std21_cutcell_mg_sized", "max_dispatches": 177, "max_w_dyn": 2840.0, "tests": std21_tests},
         {"id": "std22_kw_sst", "max_dispatches": 1, "max_w_dyn": 2470.0, "tests": std22_tests},
+        {"id": "std23_plic_vof", "max_dispatches": 13, "max_w_dyn": 9350.0, "tests": std23_tests},
     ]
 
     total_vecs = sum(len(p["tests"]) for p in problems)
