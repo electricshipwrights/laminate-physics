@@ -194,8 +194,8 @@ lam_corpus(
     vm_size = "medium",
     c_size = "medium",
     c_timeout = "moderate",
-    grad_size = "medium",
-    grad_timeout = "moderate",
+    grad_size = "large",
+    grad_timeout = "long",
 )
 
 [
@@ -210,8 +210,24 @@ lam_corpus(
     for name, entry in [
         ("hw_vlm_grad_steady_forces_f64_c99", "hw_vlm_grad_steady_forces_f64"),
         ("hw_vlm_grad_steady_forces_f64_vjp_c99", "hw_vlm_grad_steady_forces_f64.vjp"),
+        ("hw_vlm_grad_multifoil_f64_c99", "hw_vlm_grad_multifoil_f64"),
+        ("hw_vlm_grad_multifoil_f64_vjp_c99", "hw_vlm_grad_multifoil_f64.vjp"),
     ]
 ]
+lam_corpus(
+    name = "prop_cad",
+    lay = "prop_cad.lay",
+    problems = "problems_prop_cad.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:vec",
+    ],
+    has_grad = False,
+    vm_size = "medium",
+    c_size = "large",
+    c_timeout = "long",
+)
+
 exports_files([
     "problems.json",
     "problems_rk4.json",
@@ -222,5 +238,6 @@ exports_files([
     "problems_surface.json",
     "problems_vlm.json",
     "problems_prop_grad.json",
+    "problems_prop_cad.json",
     "problems_vlm_grad.json",
 ])

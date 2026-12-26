@@ -33,4 +33,21 @@ lam_corpus(
     compile_only = True,
 )
 
-exports_files(["problems.json"])
+lam_corpus(
+    name = "sdf_mesh_bake",
+    lay = "sdf_mesh_bake.lay",
+    problems = "problems_mesh_bake.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:vec",
+    ],
+    has_grad = False,
+    vm_size = "medium",
+    c_size = "medium",
+    c_timeout = "moderate",
+)
+
+exports_files([
+    "problems.json",
+    "problems_mesh_bake.json",
+])
