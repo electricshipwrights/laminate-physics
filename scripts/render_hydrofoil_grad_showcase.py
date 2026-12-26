@@ -37,7 +37,7 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from lam_cli import find_lam_bin
 from validate_hullwave_m1 import KernelRunner
 from validate_hullwave_vlm_grad import run_tfoil_codesign_opt
-from gen_lam_hullwave_vlm_grad import solve_multifoil_vlm_grad_ref, panel_vel_unit_np, surf_pt_3d_np
+from gen_lam_hullwave_vlm_grad import panel_vel_unit_np, surf_pt_3d_np
 from export_hydrofoil_cad_and_verify import build_foil_surface_grids_mm
 from export_propeller_cad_and_verify import bake_propeller_sdf_brick
 from demo_propeller_grad_opt import (
@@ -95,8 +95,7 @@ def compute_main_foil_strip_cavitation(packed: dict, u_inf: float, rho: float, g
     gamma = np.linalg.solve(A, rhs)
 
     sl_strip = packed["surf_slices"][0]["strip_slice"]
-    y_mids, neg_cps = [], []
-    sigma_loc = 0.0
+    y_mids, neg_cps, sig_locs = [], [], []
     for ir in range(sl_strip.start, sl_strip.stop):
         k0 = int(packed["strip_st0"][ir]); k1 = k0 + 1
         te_i = int(packed["te_panel_idx"][ir])
@@ -117,8 +116,8 @@ def compute_main_foil_strip_cavitation(packed: dict, u_inf: float, rho: float, g
         )
         y_mids.append(0.5 * float(y_c4[k0] + y_c4[k1]))
         neg_cps.append(v_peak * v_peak - 1.0)
-        sigma_loc = sigma_surf + (2.0 * g_acc * (-z_mid)) / (u_inf * u_inf)
-    return np.asarray(y_mids), np.asarray(neg_cps), float(sigma_loc)
+        sig_locs.append(sigma_surf + (2.0 * g_acc * (-z_mid)) / (u_inf * u_inf))
+    return np.asarray(y_mids), np.asarray(neg_cps), float(min(sig_locs))
 
 
 # ============================================================================
@@ -215,9 +214,9 @@ def render_hydrofoil_summary_png(
     plot_curve(panels[0], y_m, cam0_pct, -0.95, 0.95, -0.5, 8.0, C_VIOLET, 1)
     plot_curve(panels[0], y_m, cam1_pct, -0.95, 0.95, -0.5, 8.0, C_AMBER, 3)
     draw_axes_labels(panels[0], -0.95, 0.95, -0.5, 8.0, "SPAN Y (M)", fmt_x="{:+.2f}", fmt_y="{:.1f}")
-    draw_text(img, panels[0][0] + 150, panels[0][1] + 12, "ROSE: BASELINE TWIST (2.8-7.3 DEG)", C_ROSE, scale=1)
+    draw_text(img, panels[0][0] + 150, panels[0][1] + 12, f"ROSE: BASELINE TWIST ({float(np.min(tw0_deg)):.1f}-{float(np.max(tw0_deg)):.1f} DEG)", C_ROSE, scale=1)
     draw_text(img, panels[0][0] + 150, panels[0][1] + 26, "GREEN: @GRAD OPT TWIST (WASHOUT)", C_GREEN, scale=1)
-    draw_text(img, panels[0][0] + 150, panels[0][1] + 40, "AMBER: @GRAD CAMBER (0 -> 0.44-1.41%)", C_AMBER, scale=1)
+    draw_text(img, panels[0][0] + 150, panels[0][1] + 40, f"AMBER: @GRAD CAMBER ({float(np.min(cam0_pct)):.0f} -> {float(np.min(cam1_pct)):.2f}-{float(np.max(cam1_pct)):.2f}%)", C_AMBER, scale=1)
 
     # Panel 2: Main-foil chord [cm] & fixed structural spar thickness [cm]
     c0_cm = 100.0 * pk0["chord"][sl_m]
@@ -230,9 +229,9 @@ def render_hydrofoil_summary_png(
     sl_s = pk0["surf_slices"][2]["st_slice"]
     strut_c0 = 100.0 * float(np.mean(pk0["chord"][sl_s]))
     strut_c1 = 100.0 * float(np.mean(pk1["chord"][sl_s]))
-    draw_text(img, panels[1][0] + 14, panels[1][1] + 12, "ROSE: BASELINE CHORD (16.0 CM UNIFORM)", C_ROSE, scale=1)
+    draw_text(img, panels[1][0] + 14, panels[1][1] + 12, f"ROSE: BASELINE CHORD ({float(np.mean(c0_cm)):.1f} CM UNIFORM)", C_ROSE, scale=1)
     draw_text(img, panels[1][0] + 14, panels[1][1] + 26, f"GREEN: @GRAD OPT CHORD (STRUT {strut_c0:.1f} -> {strut_c1:.1f} CM)", C_GREEN, scale=1)
-    draw_text(img, panels[1][0] + 14, panels[1][1] + 40, "VIOLET: FIXED SPAR THICKNESS T(Y) (0.9-2.0 CM)", C_VIOLET, scale=1)
+    draw_text(img, panels[1][0] + 14, panels[1][1] + 40, f"VIOLET: FIXED SPAR THICKNESS T(Y) ({float(np.min(t_cm)):.1f}-{float(np.max(t_cm)):.1f} CM)", C_VIOLET, scale=1)
 
     # Panel 3: Spanwise Brockett suction peak `-Cp_min(y)` vs `sigma_loc`
     ym_b, cp_b, sig_loc = cav_base
@@ -359,10 +358,10 @@ def build_fuselage_fairing_m() -> np.ndarray:
     for i in range(n_ax - 1):
         for j in range(n_th):
             jn = (j + 1) % n_th
-            # Outward normal: (+x) x (+theta_ccw_in_yz) = outward +r
+            # Outward normal: (+theta_ccw_in_yz) x (+x) = outward +r
             p00, p10, p11, p01 = ring[i, j], ring[i + 1, j], ring[i + 1, jn], ring[i, jn]
-            tris.append((p00, p10, p11))
-            tris.append((p00, p11, p01))
+            tris.append((p00, p11, p10))
+            tris.append((p00, p01, p11))
     # Aft cap (normal -x) and forward cap (normal +x)
     c_aft = np.array([xs[0], 0.0, zs[0]])
     c_fwd = np.array([xs[-1], 0.0, zs[-1]])
