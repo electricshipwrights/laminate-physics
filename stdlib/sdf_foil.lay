@@ -52,42 +52,102 @@ def foilBoxSpecOf[T: Float](foil: SdfFoil3D[T]): ((Vec3[T], Vec3[T]), (T, Bool))
   )
 }
 
-// Hoisted section & seed cache for `@grad`-safe 3D foil queries (both uniform and spanwise-morphed):
-// `c0` and `dc0` are exact differentiable functions of `foil.section` and morph deltas; `seeds0`/`seeds1`
-// only feed Newton starting guesses & conservative pruning boxes before `.solves`.
-case class FoilSeedsPrecomp[T: Float](
-  c0:        H105Coeffs[T],
-  dc0:       ((T, (T, T)), (T, (T, T))),
-  seeds0:    H105Seeds8[Complex[T]],
-  seeds1:    H105Seeds8[Complex[T]],
-  morphPad:  T,
+// Pure `I32`/`Bool` conservatively outward-rounded 2^20 fixed-point OBB cache (`0` float leaves -> `0` host `.bwd` shaders!).
+// `min*` rounds downward (`floorI32 - 1`), `max*` rounds upward (`floorI32 + 2`), and `invLipI` truncates toward 0,
+// guaranteeing `dBoxQuant <= dBoxExact` (zero false skips, exact bit-identical `phi` and `@grad` everywhere).
+case class FoilQuantBox(
+  minX:    I32,
+  minY:    I32,
+  minZ:    I32,
+  maxX:    I32,
+  maxY:    I32,
+  maxZ:    I32,
+  invLipI: I32,
+  capMin:  Bool,
+)
+
+def foilQuantBoxOf[T: Float](foil: SdfFoil3D[T]): FoilQuantBox = {
+  val ((minPt, maxPt), (invLip, capMin)) = foilBoxSpecOf(foil)
+  val qB: T = 1048576.0
+  val qL: T = 16777216.0
+  FoilQuantBox(
+    (minPt.x * qB).clamp(-1e9, 1e9).floorI32 - 1,
+    (minPt.y * qB).clamp(-1e9, 1e9).floorI32 - 1,
+    (minPt.z * qB).clamp(-1e9, 1e9).floorI32 - 1,
+    (maxPt.x * qB).clamp(-1e9, 1e9).floorI32 + 2,
+    (maxPt.y * qB).clamp(-1e9, 1e9).floorI32 + 2,
+    (maxPt.z * qB).clamp(-1e9, 1e9).floorI32 + 2,
+    (invLip * qL).clamp(0.0, 1e9).floorI32,
+    capMin,
+  )
+}
+
+def foilDequantBoxSpec[T: Float](qb: FoilQuantBox): ((Vec3[T], Vec3[T]), (T, Bool)) = {
+  val invQB: T = 9.5367431640625e-7
+  val invQL: T = 5.9604644775390625e-8
+  (
+    (Vec3(qb.minX * invQB, qb.minY * invQB, qb.minZ * invQB),
+     Vec3(qb.maxX * invQB, qb.maxY * invQB, qb.maxZ * invQB)),
+    (qb.invLipI * invQL, qb.capMin),
+  )
+}
+
+def foil2dQuantSeedsOf[T: Float](params: H105Params[T]): H105Seeds8[Complex[I32]] = {
+  h105QuantizeSeeds8(h105EvalSeeds8(h105Resolve(params)))
+}
+
+// Hoisted differentiable section coefficients `(c0, dc0)` + pure `I32`/`Bool` fixed-point seed cache for 3D foil queries.
+// Keeping `FoilQuantSeeds` 100% free of float fields ensures reverse-mode AD sees zero differentiable outputs on
+// `foilQuantSeedsForFoil` and skips differentiating `h105EvalSeeds8` completely (`0` host `.bwd` stage shaders!).
+case class FoilCoeffsPrecomp[T: Float](
+  c0:  H105Coeffs[T],
+  dc0: ((T, (T, T)), (T, (T, T))),
+)
+
+case class FoilQuantSeeds(
+  seeds0:    H105Seeds8[Complex[I32]],
+  seeds1:    H105Seeds8[Complex[I32]],
+  morphPadI: I32,
   isUniform: Bool,
 )
 
-def foilSeedsPrecompOf[T: Float](foil: SdfFoil3D[T]): FoilSeedsPrecomp[T] = {
+def foilCoeffsPrecompOf[T: Float](foil: SdfFoil3D[T]): FoilCoeffsPrecomp[T] = {
   val pf = foil.planform
-  val isUniform = foil.active && pf.dThicknessTip == 0.0 && pf.dCamberTip == 0.0
-  val z = Complex(0.0, 0.0)
   if (!foil.active) {
-    val d = h105DummySeeds8(z)
-    FoilSeedsPrecomp(
+    FoilCoeffsPrecomp(
       H105Coeffs(1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0),
       ((0.0, (0.0, 0.0)), (0.0, (0.0, 0.0))),
-      d, d, 0.0, false,
     )
   } else {
     val c0 = h105Resolve(foil.section)
     val dc0 = h105ResolveDerivS(foil.section, c0, pf.dThicknessTip, pf.dCamberTip)
-    val seeds0 = h105EvalSeeds8(c0)
+    FoilCoeffsPrecomp(c0, dc0)
+  }
+}
+
+def foilQuantSeedsOf[T: Float](foil: SdfFoil3D[T], cp: FoilCoeffsPrecomp[T]): FoilQuantSeeds = {
+  val pf = foil.planform
+  val isUniform = foil.active && pf.dThicknessTip == 0.0 && pf.dCamberTip == 0.0
+  val zI = Complex(0, 0)
+  if (!foil.active) {
+    val d = h105DummySeeds8(zI)
+    FoilQuantSeeds(d, d, 0, false)
+  } else {
+    val seeds0 = h105QuantizeSeeds8(h105EvalSeeds8(cp.c0))
     if (isUniform) {
-      FoilSeedsPrecomp(c0, dc0, seeds0, seeds0, 0.0, true)
+      FoilQuantSeeds(seeds0, seeds0, 0, true)
     } else {
-      val c1 = h105SpanCoeffsFromRoot(foil.section, c0, dc0, 1.0)
-      val seeds1 = h105EvalSeeds8(c1)
+      val c1 = h105SpanCoeffsFromRoot(foil.section, cp.c0, cp.dc0, 1.0)
+      val seeds1 = h105QuantizeSeeds8(h105EvalSeeds8(c1))
       val morphPad = 0.002 + 0.5 * (pf.dThicknessTip.abs + pf.dCamberTip.abs) * pf.dCamberTip.abs
-      FoilSeedsPrecomp(c0, dc0, seeds0, seeds1, morphPad, false)
+      val morphPadI = (morphPad * 16777216.0).clamp(0.0, 1e9).floorI32 + 1
+      FoilQuantSeeds(seeds0, seeds1, morphPadI, false)
     }
   }
+}
+
+def foilQuantSeedsForFoil[T: Float](foil: SdfFoil3D[T]): FoilQuantSeeds = {
+  foilQuantSeedsOf(foil, foilCoeffsPrecompOf(foil))
 }
 
 // Hoisted full section cache `(coeffs0, dc0, te0, seeds0, seeds1, morphPad)` for primal non-differentiated 3D foil queries.
@@ -130,40 +190,69 @@ def foilPrimalPrecompOf[T: Float](foil: SdfFoil3D[T]): FoilPrimalPrecomp[T] = {
   }
 }
 
+// Rematerialized 2D H105 signed distance `phi` with `I32`-quantized `seedsI` (`0` host float branches in `.bwd`!).
+@grad(remat)
+def evalFoil2dPhiQuant[T: Float](
+  params: H105Params[T],
+  seedsI: H105Seeds8[Complex[I32]],
+  q:      Complex[T],
+): T = {
+  val c = h105Resolve(params)
+  val te = h105TeMeta(c)
+  val invQ: T = 5.9604644775390625e-8
+  val seeds = h105DequantizeSeeds8(seedsI, invQ)
+  h105Sdf2Precomp(c, te, seeds, q)._1
+}
+
+@grad(remat)
 def evalFoil3dBodySeeds[T: Float](
   foil:        SdfFoil3D[T],
   mountRotT:   Mat3[Vec3[T]],
-  pre:         FoilSeedsPrecomp[T],
+  cp:          FoilCoeffsPrecomp[T],
+  qs:          FoilQuantSeeds,
   craftRotT:   Mat3[Vec3[T]],
   craftBodyPt: Vec3[T],
 ): SdfSample[T] = {
   val pf = foil.planform
+  val invQ: T = 5.9604644775390625e-8
+  val s0 = h105DequantizeSeeds8(qs.seeds0, invQ)
+  val s1 = if (qs.isUniform) { s0 } else { h105DequantizeSeeds8(qs.seeds1, invQ) }
+  val morphPad: T = qs.morphPadI * invQ
   val (phi, g) = h105Foil3dEvalBodyPrecomp(
     foil.section,
     pf.spanMin, pf.spanMax, pf.chordRoot, pf.chordTip,
     pf.sweepTip, pf.dihedralTip, pf.twistRoot, pf.twistTip,
     pf.dThicknessTip, pf.dCamberTip, pf.tipRadius, pf.capMin,
     foil.mountOrigin, mountRotT, foil.symAxis, foil.symValue, foil.demiOff,
-    pre.c0, pre.dc0, pre.isUniform, pre.seeds0, pre.seeds1, pre.morphPad,
+    cp.c0, cp.dc0, qs.isUniform, s0, s1, morphPad,
     craftRotT, craftBodyPt,
   )
   SdfSample(phi, g)
 }
 
-def evalFoil3dPhiBodySeeds[T: Float](
+// Rematerialized 3D H105 `phi` using pure-`I32` hoisted `qs` and per-thread `(c0, dc0)` on non-OBB-skipped points
+// (`0` host float branches -> `0` `.bwd` `ifhmux` shader explosion!).
+@grad(remat)
+def evalFoil3dPhiBodyQuant[T: Float](
   foil:        SdfFoil3D[T],
   mountRotT:   Mat3[Vec3[T]],
-  pre:         FoilSeedsPrecomp[T],
+  qs:          FoilQuantSeeds,
   craftBodyPt: Vec3[T],
 ): T = {
   val pf = foil.planform
+  val c0 = h105Resolve(foil.section)
+  val dc0 = h105ResolveDerivS(foil.section, c0, pf.dThicknessTip, pf.dCamberTip)
+  val invQ: T = 5.9604644775390625e-8
+  val s0 = h105DequantizeSeeds8(qs.seeds0, invQ)
+  val s1 = if (qs.isUniform) { s0 } else { h105DequantizeSeeds8(qs.seeds1, invQ) }
+  val morphPad: T = qs.morphPadI * invQ
   h105Foil3dPhiBodyPrecomp(
     foil.section,
     pf.spanMin, pf.spanMax, pf.chordRoot, pf.chordTip,
     pf.sweepTip, pf.dihedralTip, pf.twistRoot, pf.twistTip,
     pf.dThicknessTip, pf.dCamberTip, pf.tipRadius, pf.capMin,
     foil.mountOrigin, mountRotT, foil.symAxis, foil.symValue, foil.demiOff,
-    pre.c0, pre.dc0, pre.isUniform, pre.seeds0, pre.seeds1, pre.morphPad,
+    c0, dc0, qs.isUniform, s0, s1, morphPad,
     craftBodyPt,
   )
 }
@@ -186,6 +275,7 @@ def evalFoil3dPhiBodyPrimalPrecomp[T: Float](
   )
 }
 
+@grad(remat)
 def evalFoil3dBody[T: Float](
   foil:        SdfFoil3D[T],
   mountRotT:   Mat3[Vec3[T]],
@@ -224,6 +314,7 @@ def evalFoil3dBodyPrimal[T: Float](
   SdfSample(phi, g)
 }
 
+@grad(remat)
 def evalFoil3dPhiBody[T: Float](
   foil:        SdfFoil3D[T],
   mountRotT:   Mat3[Vec3[T]],
@@ -271,10 +362,11 @@ def sampleFoilPoints[T: Float, N](
 ): View[SdfSample[T], N] = {
   val craftRotT = pose.quat.toRotTranspose
   val mountRotT = foil.mountQuat.toRotTranspose
-  val pre = foilSeedsPrecompOf(foil)
+  val cp = foilCoeffsPrecompOf(foil)
+  val qs = foilQuantSeedsOf(foil, cp)
   pts.map { p =>
     val craftBodyPt = pose.pivot + craftRotT.mulVec(p - pose.cg)
-    evalFoil3dBodySeeds(foil, mountRotT, pre, craftRotT, craftBodyPt)
+    evalFoil3dBodySeeds(foil, mountRotT, cp, qs, craftRotT, craftBodyPt)
   }
 }
 
@@ -289,18 +381,19 @@ def sampleFoilChiView[T: Float, N](
 ): View[T, N] = {
   val craftRotT = pose.quat.toRotTranspose
   val mountRotT = foil.mountQuat.toRotTranspose
-  val boxSpec = foilBoxSpecOf(foil)
+  val qBox = foilQuantBoxOf(foil)
+  val qs = foilQuantSeedsForFoil(foil)
   pts.map { p =>
     if (!foil.active) {
       0.0
     } else {
       val craftBodyPt = pose.pivot + craftRotT.mulVec(p - pose.cg)
-      val dBox = h105Foil3dBoxDist(boxSpec, foil.mountOrigin, mountRotT, foil.symAxis, foil.symValue, foil.demiOff, craftBodyPt)
+      val dBox = h105Foil3dBoxDist(foilDequantBoxSpec[T](qBox), foil.mountOrigin, mountRotT, foil.symAxis, foil.symValue, foil.demiOff, craftBodyPt)
       if (dBox >= epsSdf) {
         0.0
       } else {
-        val phi = evalFoil3dPhiBody(foil, mountRotT, craftBodyPt)
-        sdfSmoothstepChi(phi, epsSdf)
+        val phi = evalFoil3dPhiBodyQuant(foil, mountRotT, qs, craftBodyPt)
+        evalSmoothstepChi(phi, epsSdf)
       }
     }
   }
@@ -367,10 +460,11 @@ def composeFoilCsgStage[T: Float, N](
   } else {
     val craftRotT = pose.quat.toRotTranspose
     val mountRotT = foil.mountQuat.toRotTranspose
-    val boxSpec = foilBoxSpecOf(foil)
-    pts.view.zip(accPhi.view).map { (p, acc) =>
+    val qBox = foilQuantBoxOf(foil)
+    val qs = foilQuantSeedsForFoil(foil)
+    View.map(pts, accPhi) { (p, acc) =>
       val craftBodyPt = pose.pivot + craftRotT.mulVec(p - pose.cg)
-      val dBox = h105Foil3dBoxDist(boxSpec, foil.mountOrigin, mountRotT, foil.symAxis, foil.symValue, foil.demiOff, craftBodyPt)
+      val dBox = h105Foil3dBoxDist(foilDequantBoxSpec[T](qBox), foil.mountOrigin, mountRotT, foil.symAxis, foil.symValue, foil.demiOff, craftBodyPt)
       val canSkip = if (useChiBand) {
         sdfCsgCanSkipChi(foil.csgOp, acc, dBox, foil.smoothK, chiSkipThresh)
       } else {
@@ -379,8 +473,8 @@ def composeFoilCsgStage[T: Float, N](
       if (canSkip) {
         acc
       } else {
-        val phiF = evalFoil3dPhiBody(foil, mountRotT, craftBodyPt)
-        sdfCsgOp(foil.csgOp, acc, phiF, foil.smoothK)
+        val phiF = evalFoil3dPhiBodyQuant(foil, mountRotT, qs, craftBodyPt)
+        evalCsgOp(foil.csgOp, acc, phiF, foil.smoothK)
       }
     }.toBuf
   }
@@ -416,11 +510,17 @@ def sampleTwoLevelCraftPoints[T: Float, P, S, C, N](
     foilBoxSpecOf(foils(2)),
     foilBoxSpecOf(foils(3)),
   )
-  val pres = Arr(
-    foilSeedsPrecompOf(foils(0)),
-    foilSeedsPrecompOf(foils(1)),
-    foilSeedsPrecompOf(foils(2)),
-    foilSeedsPrecompOf(foils(3)),
+  val cps = Arr(
+    foilCoeffsPrecompOf(foils(0)),
+    foilCoeffsPrecompOf(foils(1)),
+    foilCoeffsPrecompOf(foils(2)),
+    foilCoeffsPrecompOf(foils(3)),
+  )
+  val qss = Arr(
+    foilQuantSeedsOf(foils(0), cps(0)),
+    foilQuantSeedsOf(foils(1), cps(1)),
+    foilQuantSeedsOf(foils(2), cps(2)),
+    foilQuantSeedsOf(foils(3), cps(3)),
   )
   val hullSamples = sampleTwoLevelPoints(pool, slots, coarse, pts, dims, geom, pose)
 
@@ -437,7 +537,7 @@ def sampleTwoLevelCraftPoints[T: Float, P, S, C, N](
         if (sdfCsgCanSkipPhi(fj.csgOp, acc._1, dBox, fj.smoothK)) {
           acc
         } else {
-          val fs = evalFoil3dBodySeeds(fj, mRot, pres(j), craftRotT, craftBodyPt)
+          val fs = evalFoil3dBodySeeds(fj, mRot, cps(j), qss(j), craftRotT, craftBodyPt)
           sdfCsgOpSample(fj.csgOp, acc, (fs.phi, fs.dPhi), fj.smoothK)
         }
       }
@@ -467,11 +567,17 @@ def sampleTwoLevelCraftChiView[T: Float, P, S, C, N](
     foils(2).mountQuat.toRotTranspose,
     foils(3).mountQuat.toRotTranspose,
   )
-  val boxes = Arr(
-    foilBoxSpecOf(foils(0)),
-    foilBoxSpecOf(foils(1)),
-    foilBoxSpecOf(foils(2)),
-    foilBoxSpecOf(foils(3)),
+  val qBoxes = Arr(
+    foilQuantBoxOf(foils(0)),
+    foilQuantBoxOf(foils(1)),
+    foilQuantBoxOf(foils(2)),
+    foilQuantBoxOf(foils(3)),
+  )
+  val qss = Arr(
+    foilQuantSeedsForFoil(foils(0)),
+    foilQuantSeedsForFoil(foils(1)),
+    foilQuantSeedsForFoil(foils(2)),
+    foilQuantSeedsForFoil(foils(3)),
   )
   val k1u = select(foils(1).active && foils(1).csgOp == 1, foils(1).smoothK, 0.0)
   val k2u = select(foils(2).active && foils(2).csgOp == 1, foils(2).smoothK, 0.0)
@@ -487,16 +593,16 @@ def sampleTwoLevelCraftChiView[T: Float, P, S, C, N](
         acc
       } else {
         val mRot = mRots(j)
-        val dBox = h105Foil3dBoxDist(boxes(j), fj.mountOrigin, mRot, fj.symAxis, fj.symValue, fj.demiOff, craftBodyPt)
+        val dBox = h105Foil3dBoxDist(foilDequantBoxSpec[T](qBoxes(j)), fj.mountOrigin, mRot, fj.symAxis, fj.symValue, fj.demiOff, craftBodyPt)
         if (sdfCsgCanSkipChi(fj.csgOp, acc, dBox, fj.smoothK, epsSdf + remKAfter(j))) {
           acc
         } else {
-          val phiF = evalFoil3dPhiBody(fj, mRot, craftBodyPt)
-          sdfCsgOp(fj.csgOp, acc, phiF, fj.smoothK)
+          val phiF = evalFoil3dPhiBodyQuant(fj, mRot, qss(j), craftBodyPt)
+          evalCsgOp(fj.csgOp, acc, phiF, fj.smoothK)
         }
       }
     }
-    sdfSmoothstepChi(phiFinal, epsSdf)
+    evalSmoothstepChi(phiFinal, epsSdf)
   }
 }
 
@@ -628,13 +734,14 @@ def composeFoilCsgStageInLoop[T: Float, N](
 ): Buf[T, N] = {
   val craftRotT = pose.quat.toRotTranspose
   val mountRotT = foil.mountQuat.toRotTranspose
-  val boxSpec = foilBoxSpecOf(foil)
-  pts.view.zip(accPhi.view).map { (p, acc) =>
+  val qBox = foilQuantBoxOf(foil)
+  val qs = foilQuantSeedsForFoil(foil)
+  View.map(pts, accPhi) { (p, acc) =>
     if (!foil.active) {
       acc
     } else {
       val craftBodyPt = pose.pivot + craftRotT.mulVec(p - pose.cg)
-      val dBox = h105Foil3dBoxDist(boxSpec, foil.mountOrigin, mountRotT, foil.symAxis, foil.symValue, foil.demiOff, craftBodyPt)
+      val dBox = h105Foil3dBoxDist(foilDequantBoxSpec[T](qBox), foil.mountOrigin, mountRotT, foil.symAxis, foil.symValue, foil.demiOff, craftBodyPt)
       val canSkip = if (useChiBand) {
         sdfCsgCanSkipChi(foil.csgOp, acc, dBox, foil.smoothK, chiSkipThresh)
       } else {
@@ -643,8 +750,8 @@ def composeFoilCsgStageInLoop[T: Float, N](
       if (canSkip) {
         acc
       } else {
-        val phiF = evalFoil3dPhiBody(foil, mountRotT, craftBodyPt)
-        sdfCsgOp(foil.csgOp, acc, phiF, foil.smoothK)
+        val phiF = evalFoil3dPhiBodyQuant(foil, mountRotT, qs, craftBodyPt)
+        evalCsgOp(foil.csgOp, acc, phiF, foil.smoothK)
       }
     }
   }.toBuf
@@ -670,10 +777,11 @@ def sampleTwoLevelCraftChiInLoop[T: Float, P, S, C, N](
   val p2 = composeFoilCsgStageInLoop(p1, pts, foils(1), pose, true, epsSdf + k2u + k3u)
   val p3 = composeFoilCsgStageInLoop(p2, pts, foils(2), pose, true, epsSdf + k3u)
   val p4 = composeFoilCsgStageInLoop(p3, pts, foils(3), pose, true, epsSdf)
-  p4.map { phi => sdfSmoothstepChi(phi, epsSdf) }
+  p4.map { phi => evalSmoothstepChi(phi, epsSdf) }
 }
-// Differentiable hybrid craft cut-cell solid fraction `chi(phi, epsSdf)` with staged exact OBB early-out.
-def sampleTwoLevelCraftChi[T: Float, P, S, C, N](
+
+// Differentiable hybrid craft cut-cell-band `phi` with staged exact OBB early-out (skips extra `.toBuf` when fusing `chi` into downstream reductions).
+def sampleTwoLevelCraftBandPhi[T: Float, P, S, C, N](
   pool:   Buf[T, P],
   slots:  Buf[I32, S],
   coarse: Buf[T, C],
@@ -691,6 +799,22 @@ def sampleTwoLevelCraftChi[T: Float, P, S, C, N](
   val p1 = composeFoilCsgStage(p0, pts, foils(0), pose, true, epsSdf + k1u + k2u + k3u)
   val p2 = composeFoilCsgStage(p1, pts, foils(1), pose, true, epsSdf + k2u + k3u)
   val p3 = composeFoilCsgStage(p2, pts, foils(2), pose, true, epsSdf + k3u)
-  val p4 = composeFoilCsgStage(p3, pts, foils(3), pose, true, epsSdf)
-  p4.map { phi => sdfSmoothstepChi(phi, epsSdf) }
+  composeFoilCsgStage(p3, pts, foils(3), pose, true, epsSdf)
+}
+
+// Differentiable hybrid craft cut-cell solid fraction `chi(phi, epsSdf)` with staged exact OBB early-out.
+def sampleTwoLevelCraftChi[T: Float, P, S, C, N](
+  pool:   Buf[T, P],
+  slots:  Buf[I32, S],
+  coarse: Buf[T, C],
+  pts:    Buf[Vec3[T], N],
+  dims:   SdfTwoLevelDims,
+  geom:   SdfTwoLevelGeom[T],
+  pose:   SdfPose[T],
+  foils:  Arr[SdfFoil3D[T], 4],
+  epsSdf: T,
+): Buf[T, N] = {
+  sampleTwoLevelCraftBandPhi(pool, slots, coarse, pts, dims, geom, pose, foils, epsSdf).map { phi =>
+    evalSmoothstepChi(phi, epsSdf)
+  }
 }
