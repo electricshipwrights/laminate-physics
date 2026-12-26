@@ -61,7 +61,8 @@ python3 scripts/validate_wave_ib.py --only michell,kajitani,cat --skip-missing-b
 python3 scripts/check_validation_targets.py
 
 # Journée (1992, DUT Report 0909) Wigley Model IV (a2 = 0.2) deep-water head-wave EFD validation (`S1_seakeeping`, Metal GPU)
-python3 scripts/validate_seakeeping_journee.py
+python3 scripts/validate_seakeeping_journee.py --strict
+python3 scripts/validate_seakeeping_journee.py --grid coarse  # fast 5 cm smoke preset
 
 # U1_urans_foil viscous hydrofoil EFD validation (Metal GPU: 2D NACA 0012/2412, 3D Helmbold AR=4/6, 2D free-surface PPW/Wadlin)
 python3 scripts/validate_viscous_hydrofoil.py --strict
@@ -135,14 +136,14 @@ Cross-code CFD benchmark extracted from Electric Shipwrights' open Hummingbird (
 
 ## Journée (1992) Deep-Water Wigley Model IV Towing-Tank EFD (`scripts/validate_seakeeping_journee.py`)
 
-Live Apple Silicon Metal GPU validation of `lam_seakeeping` (`sk0_sdf_two_level_craft`..`sk6`) against TU Delft Ship Hydromechanics Laboratory Report No. 0909 Table 8-IV (`validation/literature/journee_1992_wigley.json`, corrected 2003 reprint) for the true Model IV hull ($L = 3.00\text{ m}, B = 0.60\text{ m}, T = 0.1875\text{ m}, a_2 = 0.2, \nabla = 0.1560\text{ m}^3, m = 156.0\text{ kg}, KG = 0.1875\text{ m}, k_{yy} = 0.25 L$) at $F_n = 0.20$ ($U = 1.085\text{ m/s}$) in a deep 4-wall absorbing basin (`160×96×44 = 675,840` cells, $W = 4.80\text{ m}, h = 1.80\text{ m}, \Delta x = 5\text{ cm}, \gamma = 1.0$, Group 2 wave amplitudes $2.26\text{–}2.61\text{ cm}$):
+Live Apple Silicon Metal GPU validation of `lam_seakeeping` (`sk0_sdf_two_level_craft`..`sk6`) against TU Delft Ship Hydromechanics Laboratory Report No. 0909 Table 8-IV (`validation/literature/journee_1992_wigley.json`, corrected 2003 reprint) for the true Model IV hull ($L = 3.00\text{ m}, B = 0.60\text{ m}, T = 0.1875\text{ m}, a_2 = 0.2, \nabla = 0.1560\text{ m}^3, m = 156.0\text{ kg}, KG = 0.1875\text{ m}, k_{yy} = 0.25 L$) at $F_n = 0.20$ ($U = 1.085\text{ m/s}$) in a deep Delft-scale 4-wall absorbing basin (`224×144×76 = 2,451,456` cells, $L_{\text{tank}} = 8.40\text{ m}, W = 5.40\text{ m}$ total / $4.20\text{ m}$ unsponged interior vs. TU Delft $4.22\text{ m}, h = 2.40\text{ m}, 0.375\text{ m}$ air headroom, $\Delta x = 3.75\text{ cm}$ [$T/\Delta x = 5.00$ exact], $\epsilon_{\text{sdf}} = 0.60\,\Delta x, \gamma = 1.0$, Group 2 wave amplitudes $2.26\text{–}2.61\text{ cm}$, window-matched calm drag tare; `--strict` enforced against `s1_journee_regression_bounds` in `validation/baselines.json`):
 
-- **Hydrostatics & calm-water resistance:** Rest buoyancy `1560.11 N` vs. exact `1530.36 N` (`+1.94%`); calm-water `R_calm = 6.590 ± 0.467 N` vs. Journée EFD `5.30 N` (`1.24×`, squat `-4.20 mm`, trim `-0.008°`).
-- **Head-wave motions & added resistance (`9/11` `S1_seakeeping` targets met in `scripts/check_validation_targets.py`, `0` clamp hits):**
+- **Hydrostatics & calm-water resistance:** Rest buoyancy **`1540.40 N`** vs. exact `1530.36 N` (**`+0.66%`**, **MET** `≤ 1%` target), heave stiffness $C_{33} = 12,193.3\text{ N/m}$ (**`-0.40%`**, **MET** `≤ 5%`), pitch stiffness $C_{55} = 5,596.4\text{ N}\cdot\text{m/rad}$ (**`-0.84%`**, **MET** `≤ 5%`); calm-water `R_calm = 6.534 ± 0.503 N` vs. Journée EFD `5.30 N` (`1.23×`, squat `-4.04 mm`, trim `-0.026°`).
+- **Head-wave motions & added resistance (`10/11` `S1_seakeeping` targets met in `scripts/check_validation_targets.py`, `0` clamp hits, `--strict` PASS):**
 
 | $\lambda / L$ | $A_0$ / $A_{\text{up}}$ (cm) | Heave RAO (VOF / EFD) | Pitch RAO (VOF / EFD) | Added Res. $\sigma_{AW}$ (VOF / EFD) | `S1` Gate (`≤10%` RAO / `≤20%` $\sigma_{AW}$) |
 |---:|---:|---|---|---|---|
-| `1.00` | `2.36` / `2.31` | **`0.623`** / `0.610` (`+2.2%`) | `0.778` / `0.690` (`+12.8%`) | **`7.13`** / `6.40` (`+11.4%`) | Heave **MET**, $\sigma_{AW}$ **MET**, Pitch miss |
-| `1.25` | `2.26` / `2.20` | **`0.916`** / `0.890` (`+2.9%`) | **`1.411`** / `1.400` (`+0.8%`) | **`6.40`** / `6.00` (`+6.7%`) | **ALL 3 MET** |
-| `1.50` | `2.61` / `2.56` | **`0.962`** / `0.930` (`+3.4%`) | **`1.373`** / `1.455` (`-5.6%`) | **`2.22`** / `2.20` (`+0.9%`) | **ALL 3 MET** |
-| `2.00` | `2.59` / `2.55` | **`0.989`** / `0.960` (`+3.1%`) | `1.182` / `1.340` (`-11.8%`) | `0.62` / `0.60` (`+3.8%`, ungated `< 1.0`) | Heave **MET**, Pitch miss |
+| `1.00` | `2.36` / `2.34` | **`0.582`** / `0.610` (`-4.6%`) | **`0.742`** / `0.690` (`+7.5%`) | **`6.22`** / `6.40` (`-2.8%`) | **ALL 3 MET** |
+| `1.25` | `2.26` / `2.23` | **`0.888`** / `0.890` (`-0.2%`) | **`1.346`** / `1.400` (`-3.9%`) | **`5.89`** / `6.00` (`-1.8%`) | **ALL 3 MET** |
+| `1.50` | `2.61` / `2.59` | **`0.949`** / `0.930` (`+2.1%`) | **`1.335`** / `1.455` (`-8.3%`) | **`2.01`** / `2.20` (`-8.6%`) | **ALL 3 MET** |
+| `2.00` | `2.59` / `2.56` | **`0.980`** / `0.960` (`+2.1%`) | `1.195` / `1.340` (`-10.8%`) | `0.31` / `0.60` (ungated `< 1.0`) | Heave **MET**, Pitch `-10.8%` (`-3.6%` vs Tables 2+3+6 linear EFD `1.240`) |
