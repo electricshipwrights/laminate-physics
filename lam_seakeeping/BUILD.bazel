@@ -34,6 +34,7 @@ lam_corpus(
     c_timeout = "eternal",
     grad_size = "enormous",
     grad_timeout = "eternal",
+    lamp_metallib = "off",
 )
 
 lam_pipeline(
