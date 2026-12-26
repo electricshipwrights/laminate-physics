@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 End-to-end physics validation for Issue #22 Phase 5: In-Kernel 6-DOF Rigid-Body FSI
-(`sk_step_two_level_6dof_f64` and `@grad sk_evolve_two_level_6dof_f64` in `lam_seakeeping/seakeeping.lay`).
+(`sk_step_two_level_6dof_f64` and `@grad sk_evolve_two_level_6dof_f64` in `lam_seakeeping/seakeeping_fsi_grad.lay`).
 
 Compiles both kernels via `lam compile` (C99 `-O3` or Apple Metal GPU) and verifies:
   1. Static parity (`dofMask == 0`): `sk_evolve_two_level_6dof_f64` preserves initial pose identically
@@ -413,7 +413,7 @@ int run_6dof_trace(
         double t_next = 0.0;
         lam_tup_17_t wm_out;
         lam_tup_21_t out_tail;
-        lam_cfd__seakeeping__sk_step_two_level_6dof_f64(
+        lam_cfd__seakeeping_fsi_grad__sk_step_two_level_6dof_f64(
             dim_N, dim_K, dim_P, dim_S, dim_C,
             pts, in_bcTag, in_spongeW, in_alpha0,
             alp_a, vel_a, p_a,
@@ -469,20 +469,44 @@ int run_6dof_trace(
     hdr = open(os.path.join(step_dir, "kernel.h"), "r", encoding="utf-8").read()
     import re
     m_sig = re.search(
-        r"void lam_cfd__seakeeping__sk_step_two_level_6dof_f64\((.*?)\);",
+        r"void lam_cfd__seakeeping_fsi_grad__sk_step_two_level_6dof_f64\((.*?)\);",
         hdr, re.S,
     )
     assert m_sig, "Could not find sk_step_two_level_6dof_f64 signature in kernel.h"
     params = [p.strip() for p in m_sig.group(1).split(",")]
+    param_types: dict[str, str] = {}
+    for p in params:
+        toks = [t for t in re.sub(r"\b(const|restrict)\b", "", p).replace("*", " ").split() if t]
+        if len(toks) >= 2:
+            param_types[toks[-1]] = toks[0]
+
     # Last output before fault_bits is out_3 (the tuple (Rigid6State, (F64, (Vec3, (Vec3, I32)))))
-    out_tail_ty = params[-2].split("*")[0].strip()
+    out_tail_ty = param_types["out_3"]
     m_tail_def = re.search(rf"typedef struct \{{([^}}]*)\}} {re.escape(out_tail_ty)};", hdr)
     assert m_tail_def
     t_inner1 = [l.strip() for l in m_tail_def.group(1).splitlines() if "f1;" in l][0].split()[0]
     m_inner1 = re.search(rf"typedef struct \{{([^}}]*)\}} {re.escape(t_inner1)};", hdr)
     assert m_inner1
     wm_ty = [l.strip() for l in m_inner1.group(1).splitlines() if "f1;" in l][0].split()[0]
-    src = src.replace("lam_tup_21_t", out_tail_ty).replace("lam_tup_17_t", wm_ty)
+    replacements = [
+        ("lam_sh_Vec3_f64_1_t", param_types["in_pts"]),
+        ("lam_sh_Rigid6State_lay_F64_f32_4_t", param_types["in_stRigid"]),
+        ("lam_tup_2_t", param_types["in_dims"]),
+        ("lam_sh_SkCutPhysCfg_f32_5_t", param_types["in_phys"]),
+        ("lam_tup_5_t", param_types["in_wave"]),
+        ("lam_tup_6_t", param_types["in_seaComps"]),
+        ("lam_sh_Rigid6Cfg_lay_F64_f32_6_t", param_types["in_rigidCfg"]),
+        ("lam_sh_SdfTwoLevelDims_f32_7_t", param_types["in_brickDims"]),
+        ("lam_sh_SdfTwoLevelGeom_lay_F64_f32_8_t", param_types["in_brickGeom"]),
+        ("lam_arr_1_t", param_types["in_foils"]),
+        ("lam_tup_21_t", out_tail_ty),
+        ("lam_tup_17_t", wm_ty),
+    ]
+    # Apply via unique placeholders so overlapping target names never clobber one another
+    for idx, (old_ty, _) in enumerate(replacements):
+        src = src.replace(old_ty, f"__LAM_TY_{idx}__")
+    for idx, (_, new_ty) in enumerate(replacements):
+        src = src.replace(f"__LAM_TY_{idx}__", new_ty)
 
     with open(wrap_c, "w", encoding="utf-8") as f:
         f.write(src)
@@ -726,7 +750,7 @@ def main() -> int:
     args = ap.parse_args()
 
     lam_bin = find_lam_bin(ROOT)
-    corpus = os.path.join(ROOT, "lam_seakeeping", "seakeeping.lay")
+    corpus = os.path.join(ROOT, "lam_seakeeping", "seakeeping_fsi_grad.lay")
     baselines_path = os.path.join(ROOT, "validation", "baselines.json")
     with open(baselines_path, "r", encoding="utf-8") as bf:
         sk6_bounds = json.load(bf)["seakeeping_6dof_regression_bounds"]

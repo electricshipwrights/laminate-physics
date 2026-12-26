@@ -82,7 +82,7 @@ jobs:
 
       # CI has no GPU; c-emu runs the same F32 arithmetic on the CPU and catches F32 tolerance failures.
       - name: Run seakeeping primal checks in emulated F32 (c-emu)
-        run: bazel test //lam_seakeeping:seakeeping_c_emu_test
+        run: bazel test //lam_seakeeping:seakeeping_c_emu_test //lam_seakeeping:seakeeping_fsi_grad_c_emu_test
 
   grad:
     name: "@grad (${{ matrix.name }})"
