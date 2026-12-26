@@ -2042,7 +2042,7 @@ def sdf_quick_tvd_face_py(q_l, q_r, dup_pos, dup_neg, u_fn, dt_over_dx, w_quick)
     return lerp_py(q_tvd, q_quick, w_quick)
 
 
-def if_sdf_mom_axes_py(c, u_inf, cm1, cp1, cm2, cp2, rho_c, nu_mol, mu_c, dx, dt_over_dx, inv_dx, w_quick):
+def if_sdf_mom_axes_py(c, u_inf, cm1, cp1, cm2, cp2, rho_c, nu_mol, mu_c, dx, dt_over_dx, inv_dx, w_quick, zero_wall_slope=False):
     vel_c = [c[6], c[7], c[8]]
     vel_rel_wall = [vel_c[0] - u_inf, vel_c[1], vel_c[2]]
     ns_c = not_solid_of(c[3]) * sdf_is_act_phi_py(c[4], c[3], dx)
@@ -2074,13 +2074,13 @@ def if_sdf_mom_axes_py(c, u_inf, cm1, cp1, cm2, cp2, rho_c, nu_mol, mu_c, dx, dt
             dq_e = qp1 - qc
             if op_m1 > 0.0 and u_wn != 0.0:
                 dup_pos_w = (qm1 - qm2) if op_m2 > 0.0 else dq_w
-                dup_neg_w = (-dq_e) if w_p1 > 0.0 else (-dq_w)
+                dup_neg_w = (-dq_e) if w_p1 > 0.0 else (0.0 if zero_wall_slope else (-dq_w))
                 qw = sdf_quick_tvd_face_py(qm1, qc, dup_pos_w, dup_neg_w, u_wn, dt_over_dx, w_quick)
                 adv_w = (qc - qw) * u_wn
             else:
                 adv_w = 0.0
             if op_p1 > 0.0 and u_en != 0.0:
-                dup_pos_e = dq_w if w_m1 > 0.0 else dq_e
+                dup_pos_e = dq_w if w_m1 > 0.0 else (0.0 if zero_wall_slope else dq_e)
                 dup_neg_e = (qp1 - qp2) if op_p2 > 0.0 else (-dq_e)
                 qe = sdf_quick_tvd_face_py(qc, qp1, dup_pos_e, dup_neg_e, u_en, dt_over_dx, w_quick)
                 adv_e = (qe - qc) * u_en
@@ -2255,7 +2255,17 @@ def _sst_step_cell_py(
     return (k_new, w_new), nut_out
 
 
-def oracle_if2_sdf_mom_sst_predict(grid, kw_in, dims, cfg):
+def cav_reboud_factor_py(alpha_l, rho_l, rho_v):
+    a = clamp_py(alpha_l, 0.0, 1.0)
+    a2 = a * a
+    a4 = a2 * a2
+    a10 = a4 * a4 * a2
+    rho = max(a * rho_l + (1.0 - a) * rho_v, rho_v)
+    f_rho = rho_v + a10 * max(rho_l - rho_v, 0.0)
+    return clamp_py(f_rho / rho, 0.0, 1.0)
+
+
+def oracle_if2_sdf_mom_sst_predict(grid, kw_in, dims, cfg, use_cav=False):
     dt, dx, u_inf, _, _, _ = cfg
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m1 = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
@@ -2323,7 +2333,8 @@ def oracle_if2_sdf_mom_sst_predict(grid, kw_in, dims, cfg):
             v_p = [lerp_py(vel_c[j], cp1[ax][6 + j], op_p) for j in range(3)]
             g_rows.append([(v_p[j] - v_m[j]) * inv_2dx for j in range(3)])
 
-        w_quick = 1.0 / (1.0 + 4.0 * dx * dx * da_sq)
+        f_reb = cav_reboud_factor_py(alpha, 1000.0, 1.2) if use_cav else 1.0
+        w_quick = (1.0 / (1.0 + 4.0 * dx * dx * da_sq)) * (clamp_py(alpha, 0.0, 1.0) * f_reb if use_cav else 1.0)
         u_tau, nu_t_wall, d_area, _, t_hat = if_sdf_spalding_wall_py(
             c, cm1[0], cp1[0], cm1[1], cp1[1], cm1[2], cp1[2], dx, nu_mol,
         )
@@ -2336,10 +2347,10 @@ def oracle_if2_sdf_mom_sst_predict(grid, kw_in, dims, cfg):
             dx, dt, nu_cap, 0.05, 4.0,
         )
         kw_out = (lerp_py(kw_st[0], kw_inf[0], bc), lerp_py(kw_st[1], kw_inf[1], bc)) if bc > 0.0 else kw_st
-        nu_new = nu_sst_raw * pore
+        nu_new = nu_sst_raw * pore * f_reb
 
         mu_c = mu_of(alpha) + rho_c * nu_new
-        adv_tot, vf_tot = if_sdf_mom_axes_py(c, u_inf, cm1, cp1, cm2, cp2, rho_c, nu_mol, mu_c, dx, dt_over_dx, inv_dx, w_quick)
+        adv_tot, vf_tot = if_sdf_mom_axes_py(c, u_inf, cm1, cp1, cm2, cp2, rho_c, nu_mol, mu_c, dx, dt_over_dx, inv_dx, w_quick, zero_wall_slope=use_cav)
         q_pred = [vel_c[j] + (vf_tot[j] * (inv_dx / rho_c) - adv_tot[j]) * dt for j in range(3)]
         vel_out = if_sdf_apply_wall_bc_py(q_pred, phi, bc, u_tau, d_area, t_hat, [cm1[2][6], cm1[2][7], cm1[2][8]], u_inf, dt, dx)
         out_grid.append((alpha, nu_new, gz, bc, phi, chi, vel_out[0], vel_out[1], vel_out[2], p_rgh, p_prev, rhs, *c[12:15]))
@@ -2347,7 +2358,12 @@ def oracle_if2_sdf_mom_sst_predict(grid, kw_in, dims, cfg):
     return out_grid, out_kw
 
 
-def oracle_if2_sdf_mom_les_predict(grid, dims, cfg):
+def oracle_if2_sdf_mom_sst_cav_predict(grid, kw_in, dims, cfg, cav):
+    use_cav = (cav[2] > 0.0) or (cav[3] > 0.0)
+    return oracle_if2_sdf_mom_sst_predict(grid, kw_in, dims, cfg, use_cav=use_cav)
+
+
+def oracle_if2_sdf_mom_les_predict(grid, dims, cfg, use_cav=False):
     dt, dx, u_inf, _, _, _ = cfg
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m1 = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
@@ -2399,19 +2415,26 @@ def oracle_if2_sdf_mom_les_predict(grid, dims, cfg):
         b_inv = max(0.0, (b11 * b22 - b12 * b12) + (b11 * b33 - b13 * b13) + (b22 * b33 - b23 * b23))
         nu_vreman = 0.07225 * dx2 * math.sqrt(b_inv / (a_frob + 1e-12))
         f_fs = 1.0 / (1.0 + 4.0 * dx2 * grad_a_sq)
+        f_reb = cav_reboud_factor_py(alpha, 1000.0, 1.2) if (use_cav and phi > -0.65 * dx) else 1.0
+        w_quick = f_fs * (clamp_py(alpha, 0.0, 1.0) * f_reb if use_cav else 1.0)
 
         u_tau, nu_t_wall, d_area, _, t_hat = if_sdf_spalding_wall_py(
             c, cm1[0], cp1[0], cm1[1], cp1[1], cm1[2], cp1[2],
             dx, nu_mol,
         )
-        nu_sgs = min(max(nu_vreman, nu_t_wall) * f_fs, nu_cap) * fl * pore
+        nu_sgs = min(max(nu_vreman, nu_t_wall) * f_fs, nu_cap) * fl * pore * f_reb
 
         mu_c = mu_of(alpha) + rho_c * nu_sgs
-        adv_tot, vf_tot = if_sdf_mom_axes_py(c, u_inf, cm1, cp1, cm2, cp2, rho_c, nu_mol, mu_c, dx, dt_over_dx, inv_dx, f_fs)
+        adv_tot, vf_tot = if_sdf_mom_axes_py(c, u_inf, cm1, cp1, cm2, cp2, rho_c, nu_mol, mu_c, dx, dt_over_dx, inv_dx, w_quick, zero_wall_slope=use_cav)
         q_pred = [vel_c[j] + (vf_tot[j] * (inv_dx / rho_c) - adv_tot[j]) * dt for j in range(3)]
         vel_out = if_sdf_apply_wall_bc_py(q_pred, phi, bc, u_tau, d_area, t_hat, [cm1[2][6], cm1[2][7], cm1[2][8]], u_inf, dt, dx)
         out.append((alpha, nu_sgs, gz, bc, phi, chi, vel_out[0], vel_out[1], vel_out[2], p_rgh, p_prev, rhs, *c[12:15]))
     return out
+
+
+def oracle_if2_sdf_mom_les_cav_predict(grid, dims, cfg, cav):
+    use_cav = (cav[2] > 0.0) or (cav[3] > 0.0)
+    return oracle_if2_sdf_mom_les_predict(grid, dims, cfg, use_cav=use_cav)
 
 
 def oracle_if3_sdf_prgh_rhs_init(grid, dims, cfg):
@@ -3886,6 +3909,15 @@ def generate_problems():
     _mg_off = oracle_if4_sdf_prgh_mg_cav(s2_rhs, s2_dims, s2_cfg, cav_off)
     _mg_ref = oracle_if4_sdf_prgh_mg(s2_rhs, s2_dims, s2_cfg)
     assert max(abs(a[9] - b[9]) for a, b in zip(_mg_off, _mg_ref)) < 1e-13
+    # Verify exact zero-cavitation parity for Reboud/wall-safe LES & SST predictors
+    _les_off = oracle_if2_sdf_mom_les_cav_predict(s2_grid, s2_dims, s2_cfg, cav_off)
+    _les_ref = oracle_if2_sdf_mom_les_predict(s2_grid, s2_dims, s2_cfg)
+    assert max(abs(a[j] - b[j]) for a, b in zip(_les_off, _les_ref) for j in range(15)) < 1e-14
+    _kw_s2 = [(0.005 + 0.002 * ((i * 7) % 5), 25.0 + 15.0 * ((i * 3) % 7)) for i in range(len(s2_grid))]
+    _sst_off_g, _sst_off_kw = oracle_if2_sdf_mom_sst_cav_predict(s2_grid, _kw_s2, s2_dims, s2_cfg, cav_off)
+    _sst_ref_g, _sst_ref_kw = oracle_if2_sdf_mom_sst_predict(s2_grid, _kw_s2, s2_dims, s2_cfg)
+    assert max(abs(a[j] - b[j]) for a, b in zip(_sst_off_g, _sst_ref_g) for j in range(15)) < 1e-14
+    assert max(abs(a[k] - b[k]) for a, b in zip(_sst_off_kw, _sst_ref_kw) for k in range(2)) < 1e-14
 
     def make_sdf_cav_tc(fn, cases, with_mg_shapes=False):
         tcs = []
@@ -3908,6 +3940,42 @@ def generate_problems():
         (s1_grid, s1_dims, s1_cfg, cav_off),
     ]
     problems.extend([
+        {
+            "id": "if2_sdf_mom_les_cav_predict",
+            "title": "SDF Cut-Cell Cavitating (Reboud + Wall-Safe TVD) Vreman LES Momentum Predictor",
+            "effect": "( SdfGrid Dims Cfg CavCfg -- SdfGrid )",
+            "description": "Cut-cell Vreman LES momentum predictor with Reboud (1998) n=10 density-ratio eddy-viscosity damping and solid-wall upwind slope limiting under cavitation expansion; bit-identical to if2_sdf_mom_les_predict when cV = cC = 0.",
+            "tests": make_sdf_cav_tc(oracle_if2_sdf_mom_les_cav_predict, cav_vof_cases),
+        },
+        {
+            "id": "if2_sdf_mom_sst_cav_predict",
+            "title": "SDF Cut-Cell Cavitating (Reboud + Wall-Safe TVD) Menter k-omega SST Predictor",
+            "effect": "( SdfGrid KwBuf Dims Cfg CavCfg -- (SdfGrid, KwBuf) )",
+            "description": "Cut-cell Menter (2003) k-omega SST momentum predictor with Reboud (1998) n=10 density-ratio eddy-viscosity damping and solid-wall upwind slope limiting under cavitation expansion; bit-identical to if2_sdf_mom_sst_predict when cV = cC = 0.",
+            "tol": 5e-5,
+            "g3_budget": "F32 k-omega SST stiff omega_vis & Reboud density-ratio damping across wall-adjacent cavitating cells",
+            "tests": [
+                {
+                    "in": [
+                        [j_sdf_cell(cell) for cell in g],
+                        [jpair(float(k), float(w)) for k, w in kw_g],
+                        j_dims(d),
+                        j_cfg(c),
+                        j_cav_cfg(cv),
+                    ],
+                    "out": jpair(
+                        [j_sdf_cell(cell) for cell in og],
+                        [jpair(float(k), float(w)) for k, w in okw],
+                    ),
+                }
+                for (g, d, c, cv), kw_g in [
+                    ((s1_grid, s1_dims, s1_cfg, cav_active), [(0.0, 0.0)] * len(s1_grid)),
+                    ((s2_grid, s2_dims, s2_cfg, cav_active), _kw_s2),
+                    ((s2_grid, s2_dims, s2_cfg, cav_off), _kw_s2),
+                ]
+                for og, okw in [oracle_if2_sdf_mom_sst_cav_predict(g, kw_g, d, c, cv)]
+            ],
+        },
         {
             "id": "if4_sdf_prgh_poisson_pcg_cav",
             "title": "SDF Cut-Cell Cavitating (Schnerr-Sauer) 8-Level FV MG-PCG Pressure Projection",
@@ -3967,6 +4035,8 @@ def generate_problems():
         "if5_sdf_vof_vel_step": (14, 945.0),
         "if5_sdf_plic_vof_vel_step": (25, 1650.0),
         "if6_sdf_two_phase_forces": (4, 156.0),
+        "if2_sdf_mom_les_cav_predict": (2, 850.0),
+        "if2_sdf_mom_sst_cav_predict": (2, 1050.0),
         "if4_sdf_prgh_poisson_pcg_cav": (350, 2200.0),
         "if4_sdf_prgh_mg_cav": (181, 900.0),
         "if5_sdf_cav_vof_vel_step": (15, 1000.0),

@@ -2637,7 +2637,43 @@ kernel def if6_sdf_two_phase_forces[N](
   }
 }
 
+// Optional Schnerr-Sauer (2001) cavitating momentum predictors (`if2_sdf_mom_les_cav_predict`,
+// `if2_sdf_mom_sst_cav_predict`): apply Reboud (1998) `n = 10` density-ratio eddy-viscosity
+// damping (`cavReboudFactor`) and solid-wall upwind slope limiting (preventing FTDS blowup on
+// wall-adjacent vaporizing cells with `div(u) > 0`), strictly gated on `cV > 0 || cC > 0` so
+// disabled cavitation reduces bit-identically to `if2_sdf_mom_{les,sst}_predict`.
+// DOMAIN RESTRICTION: All `*_cav*` kernels assume a submerged 2-phase liquid/vapor domain
+// (`alpha = 1` liquid, `alpha = 0` condensable vapor) and must not be enabled on air-water
+// free-surface meshes (which require a separate non-condensable air phase).
+kernel def if2_sdf_mom_les_cav_predict[N](
+  grid: Buf[IfSdfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+  cav:  IfCavCfg,
+): Buf[IfSdfCell, N] = {
+  View.map(grid.stencil6(dims, Halo.Periodic), pullNbr6K(grid.view, dims, 2)) { (s1, n2) =>
+    if2SdfMomLesCavCell(s1, n2, cfg, cav)
+  }.toBuf
+}
+
+kernel def if2_sdf_mom_sst_cav_predict[N](
+  grid: Buf[IfSdfCell, N],
+  kw:   Buf[Complex[F32], N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+  cav:  IfCavCfg,
+): (Buf[IfSdfCell, N], Buf[Complex[F32], N]) = {
+  View.map(
+    grid.stencil6(dims, Halo.Periodic),
+    kw.stencil6(dims, Halo.Periodic),
+    pullNbr6K(grid.view, dims, 2),
+  ) { (s1, kw1, n2) =>
+    if2SdfMomSstCavCell(s1, kw1, n2, cfg, cav)
+  }.toBufs
+}
+
 // Optional Schnerr-Sauer (2001) cavitating 8-level FV MG-PCG pressure projection for SDF cut-cell `lam_interfoam`.
+// Assumes a submerged 2-phase liquid/vapor domain (do not enable on air-water free-surface meshes).
 // Folds the implicit continuity mass-transfer Robin term `dCav * (p_rgh - p_rgh_v)` into the strictly SPD
 // variable-density operator (`dCav >= 0` strictly improves diagonal dominance and pins cavity pressure
 // `p_rgh -> p_rgh_v`); reduces identically to `if4_sdf_prgh_poisson_pcg` when `cV <= 0 && cC <= 0`.

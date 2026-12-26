@@ -274,9 +274,12 @@ def cicsamMulesDivFrozenVolFrac[T: Float, N](
 
 // Non-solenoidal Zalesak-MULES Pass 1 `(rPlus, rMinus)` limiters for advective transport
 // `u . grad(alpha) = div(alpha * u) - alpha * div(u)` (used in cavitating flows where
-// `div(u) = mDot * (1/rho_v - 1/rho_l) != 0`). Subtracting `alpha * divPhi` makes `aLow` a
-// strict convex combination of `alpha` and inflow neighbors even under strong expansion/condensation,
-// and reduces bit-identically to `mulesLimitersFromEwVolFrac` wherever `divPhi == 0`.
+// `div(u) = mDot * (1/rho_v - 1/rho_l) != 0`). Subtracting `alpha * divPhi` gives
+// `aLow = (1 - sum_in(|phi_f|) / vf) * a + sum_in(|phi_f| / vf) * a_nbr`, which is a strict
+// convex combination of `alpha` and inflow neighbors whenever `sum_in(|phi_f|) <= vf`
+// (always satisfied on full cells `vf = 1` since `6 * 0.165 = 0.99 < 1`, and satisfied on
+// small cut cells `vf >= 0.10` when `dt` keeps face Courant well below `0.165`), and
+// reduces bit-identically to `mulesLimitersFromEwVolFrac` wherever `divPhi == 0`.
 def mulesLimitersFromEwVolFracAdv[T: Float, N](
   alphas:   View[T, N],
   volFracs: View[T, N],
