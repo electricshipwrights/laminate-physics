@@ -422,10 +422,9 @@ kernel def hull_vbs_constraint_proj_f64[N, NUK, NVK, NC](
   val vMin = vKnots(3); val vMax = vKnots(nV)
 
   // Stage 1: Locate active `(uSpan, vSpan)` and 4+4 cubic basis values once per constraint `c`
-  val cBasis = (0 until NC).map { c =>
-    val uc = cU(c).clamp(uMin, uMax)
-    val vc = cV(c).clamp(vMin, vMax)
-    val side = cSide(c)
+  val cBasis = View.map(cU, cV, cSide) { (rawU, rawV, side) =>
+    val uc = rawU.clamp(uMin, uMax)
+    val vc = rawV.clamp(vMin, vMax)
 
     // findSpan in u (always right-continuous `side = +1`)
     val uSpan = if (uc <= uMin) {
@@ -719,20 +718,33 @@ kernel def hull_vbs_system_axis_f64[N, NUK, NVK, NUS, NC](
 ): Buf[Vec3[F64], N] = {
   // Constraint RHS contribution `C_proj * targets` via tiled `reduce2d`
   val zV = Vec3(0.0, 0.0, 0.0)
-  val cr = (0 until N).reduce2d(0 until NC, zV) { (i, c) => targets(c) * cProjW(i, c) }
+  val cr = (0 until N).reduce2d(View.zip(0 until NC, targets), zV) { (i, ct) =>
+    val (c, tgt) = ct
+    tgt * cProjW(i, c)
+  }
 
   // Optional offset-fairing RHS contribution `fairMat * baseControls`
-  val fb = (0 until N).reduce2d(0 until N, zV) { (i, j) => baseControls(j) * fairMat(i, j) }
+  val fb = (0 until N).reduce2d(View.zip(0 until N, baseControls), zV) { (i, jb) =>
+    val (j, bc) = jb
+    bc * fairMat(i, j)
+  }
 
-  val rhsX = (0 until N).map { i => (1.0 - pinMaskX(i)) * (cr(i).x + fb(i).x) + pinShiftX(i) }.toBuf
-  val rhsY = (0 until N).map { i => (1.0 - pinMaskY(i)) * (cr(i).y + fb(i).y) + pinShiftY(i) }.toBuf
-  val rhsZ = (0 until N).map { i => (1.0 - pinMaskZ(i)) * (cr(i).z + fb(i).z) + pinShiftZ(i) }.toBuf
+  val (rhsX, rhsY, rhsZ) = View.map(
+    cr, fb, pinMaskX, pinMaskY, pinMaskZ, pinShiftX, pinShiftY, pinShiftZ,
+  ) { (cVec, fVec, pmX, pmY, pmZ, psX, psY, psZ) =>
+    val sVec = cVec + fVec
+    (
+      (1.0 - pmX) * sVec.x + psX,
+      (1.0 - pmY) * sVec.y + psY,
+      (1.0 - pmZ) * sVec.z + psZ,
+    )
+  }.toBufs
 
   val px = Solver.luSolve(sysX, rhsX)
   val py = Solver.luSolve(sysY, rhsY)
   val pz = Solver.luSolve(sysZ, rhsZ)
 
-  (0 until N).map { i => Vec3(px(i), py(i), pz(i)) }.toBuf
+  View.map(px, py, pz) { (x, y, z) => Vec3(x, y, z) }.toBuf
 }
 
 // ============================================================================
@@ -753,11 +765,7 @@ kernel def hull_vbs_system_axis_f64[N, NUK, NVK, NUS, NC](
   nu:       I32,
 ): Buf[VbsSurfPt, NQ] = {
   val nU = nu
-  (0 until NQ).map { q =>
-    val u = qU(q)
-    val v = qV(q)
-    val us = uSpansQ(q)
-    val vs = vSpansQ(q)
+  View.map(qU, qV, uSpansQ, vSpansQ) { (u, v, us, vs) =>
     val dU = vbsCubicDerivs(u, uKnots(us - 2), uKnots(us - 1), uKnots(us), uKnots(us + 1), uKnots(us + 2), uKnots(us + 3))
     val dV = vbsCubicDerivs(v, vKnots(vs - 2), vKnots(vs - 1), vKnots(vs), vKnots(vs + 1), vKnots(vs + 2), vKnots(vs + 3))
 
@@ -1169,12 +1177,10 @@ kernel def hull_vbs_sdf_bake_f64[N, NUK, NVK, SU, SV, NST, NP](
   }
 
   // Stage 3: Exact topological solid angle on `signTris` inside hull AABB (zero work outside AABB)
-  val winding = (0 until NP).reduce2d(0 until NST, 0.0) { (pid, tid) =>
-    val p0 = pts(pid)
+  val winding = pts.reduce2d(signTris, 0.0) { (p0, tr) =>
     val pyF = symY + (p0.y - symY).abs
     if (p0.x >= xLo && p0.x <= xHi && pyF <= yHi && p0.z >= zLo && p0.z <= zHi) {
       val pf = Vec3(p0.x, pyF, p0.z)
-      val tr = signTris(tid)
       val a = Vec3(tr.a.x.toF64, tr.a.y.toF64, tr.a.z.toF64)
       val b = Vec3(tr.b.x.toF64, tr.b.y.toF64, tr.b.z.toF64)
       val c = Vec3(tr.c.x.toF64, tr.c.y.toF64, tr.c.z.toF64)
@@ -1244,10 +1250,9 @@ kernel def hull_vbs_sdf_bake_f64[N, NUK, NVK, SU, SV, NST, NP](
   val eY = Vec3(0.0d, 1.0d, 0.0d)
   val eZ = Vec3(0.0d, 0.0d, 1.0d)
 
-  (0 until NP).map { pid =>
-    val pRaw = pts(pid)
+  View.map(pts, seeds, winding) { (pRaw, seedCur, windVal) =>
     val p = Vec3(pRaw.x, symY + (pRaw.y - symY).abs, pRaw.z)
-    val (((_, u0P0, v0P0), (_, u0P1, v0P1), (_, uSeedK)), ((_, uSeedD), ((_, vSeedT0), (_, vSeedT1)), ((_, vSeedB0), (_, vSeedB1)))) = seeds(pid)
+    val (((_, u0P0, v0P0), (_, u0P1, v0P1), (_, uSeedK)), ((_, uSeedD), ((_, vSeedT0), (_, vSeedT1)), ((_, vSeedB0), (_, vSeedB1)))) = seedCur
 
     // --- 4b. 10-iter monotonic backtracking 2x2 Newton on Panel 0 [vMin, vSplit] ---
     // Single-eval state machine: accepts step only when `d2 < d2Best`, else shrinks `alpha *= 0.35`.
@@ -1611,7 +1616,7 @@ kernel def hull_vbs_sdf_bake_f64[N, NUK, NVK, SU, SV, NST, NP](
     val dist = finD2.max(0.0).sqrt
     val disp = p - finQ
     val dotN = disp.dot(finN)
-    val topoSign = if (winding(pid) > twoPi) { -1.0 } else { 1.0 }
+    val topoSign = if (windVal > twoPi) { -1.0 } else { 1.0 }
     val uTol = 1.0e-3 * uDomSpan
     val vTol = 1.0e-3 * vDomSpan
     val nearChine = hasChine && ((finV - vSplit).abs < vTol) && (finCapW > 1.0 - 1.0e-6)
@@ -1678,9 +1683,7 @@ kernel def hull_vbs_sdf_pullback_f64[N, NUK, NVK, NP](
   val vMin = vKnots(3); val vMax = vKnots(nV)
 
   // Stage 1: Precompute active `(uSpan, vSpan, dU, dV)` and effective force `-gradPhi * gradEff` per node
-  val nodeData = (0 until NP).map { p =>
-    val h = hits(p)
-    val gp = gradPhi(p)
+  val nodeData = View.map(hits, gradPhi) { (h, gp) =>
     val u = h.u.clamp(uMin, uMax)
     val v = h.v.clamp(vMin, vMax)
     val side = h.vSide
@@ -1711,10 +1714,10 @@ kernel def hull_vbs_sdf_pullback_f64[N, NUK, NVK, NP](
 
   // Stage 2: Scatter-free tiled `reduce2d` over all `NP` nodes into `Buf[Vec3[F64], N]`
   val zV = Vec3(0.0, 0.0, 0.0)
-  (0 until N).reduce2d(0 until NP, zV) { (dof, p) =>
+  (0 until N).reduce2d(nodeData, zV) { (dof, nd) =>
     val j = dof / nU
     val m = dof - j * nU
-    val ((uSpan, vSpan), (dU, dV), f) = nodeData(p)
+    val ((uSpan, vSpan), (dU, dV), f) = nd
     val ru = m - (uSpan - 3)
     val rv = j - (vSpan - 3)
     if (ru >= 0 && ru <= 3 && rv >= 0 && rv <= 3) {

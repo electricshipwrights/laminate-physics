@@ -126,6 +126,8 @@ def generate_mesh_bake_fixtures(out_path: str):
             "id": "sdf_mesh_eval_f32",
             "title": "Exact GPU point-triangle distance + Van Oosterom-Strackee winding number",
             "tol": 1e-6,
+            "max_dispatches": 10,
+            "max_w_dyn": 2920.0,
             "tests": [{
                 "in": [
                     [enc_v3(p) for p in pts],
@@ -139,6 +141,8 @@ def generate_mesh_bake_fixtures(out_path: str):
             "id": "sdf_mesh_union_f32",
             "title": "Exact CSG union min(phiA, phiB) across overlapping closed solids",
             "tol": 1e-6,
+            "max_dispatches": 1,
+            "max_w_dyn": 2.5,
             "tests": [{
                 "in": [[float(v) for v in phi1], [float(v) for v in phi2]],
                 "out": [float(v) for v in phi_u],
@@ -148,6 +152,8 @@ def generate_mesh_bake_fixtures(out_path: str):
             "id": "sdf_brick_pad_linear_f32",
             "title": "3-axis symmetric/asymmetric padLinear3D for format-v2 SDFBrick",
             "tol": 1e-6,
+            "max_dispatches": 1,
+            "max_w_dyn": 94.0,
             "tests": [
                 {
                     "in": [
@@ -173,6 +179,8 @@ def generate_mesh_bake_fixtures(out_path: str):
             "id": "sdf_brick_pack_pool_f32",
             "title": "Parallel format-v2 sparse fine block pool packer",
             "tol": 1e-6,
+            "max_dispatches": 1,
+            "max_w_dyn": 43.0,
             "tests": [{
                 "in": [
                     [float(v) for v in pad_asym.ravel()],
@@ -364,6 +372,8 @@ def verify_prop_cad_parity_and_gen_fixtures(lam_bin: str, out_fixture_path: str)
                 "id": "prop_cad_blade_surfaces_f64",
                 "title": "Natural cubic spline radial resampling + 3D cylindrical blade wrapping",
                 "tol": 1e-9,
+                "max_dispatches": 12,
+                "max_w_dyn": 1170.0,
                 "tests": [{
                     "in": [
                         r_f.tolist(), pD_f.tolist(), cC_f.tolist(), chD_f.tolist(),
@@ -383,6 +393,8 @@ def verify_prop_cad_parity_and_gen_fixtures(lam_bin: str, out_fixture_path: str)
                 "id": "prop_cad_bspline_fit_f64",
                 "title": "Exact tensor-product clamped cubic B-spline NURBS control-net solver",
                 "tol": 1e-9,
+                "max_dispatches": 56,
+                "max_w_dyn": 1290.0,
                 "tests": [{
                     "in": [
                         [enc_v3((ig_f[k].x, ig_f[k].y, ig_f[k].z)) for k in range(nuv_f)],
@@ -395,6 +407,8 @@ def verify_prop_cad_parity_and_gen_fixtures(lam_bin: str, out_fixture_path: str)
                 "id": "prop_cad_blade_tris_f32",
                 "title": "Outward-oriented watertight 5-face blade triangle mesh generator",
                 "tol": 1e-6,
+                "max_dispatches": 1,
+                "max_w_dyn": 57.0,
                 "tests": [{
                     "in": [
                         [enc_pair([enc_v3((os_f[k].suc.x, os_f[k].suc.y, os_f[k].suc.z)),
@@ -625,6 +639,7 @@ def main():
     ap = argparse.ArgumentParser(description="Validate and benchmark `.lamp`-ready prop_cad.lay & sdf_mesh_bake.lay.")
     ap.add_argument("--gen-fixtures", action="store_true", help="Generate problems_*.json fixtures")
     ap.add_argument("--bench-gpu", action="store_true", help="Run live Apple Silicon Metal GPU SDF bake benchmark")
+    ap.add_argument("--save-results", action="store_true", help="Save benchmark JSON under validation/results/")
     args = ap.parse_args()
     lam_bin = find_lam_bin(ROOT)
 
@@ -637,10 +652,11 @@ def main():
     if args.bench_gpu:
         results["sdf_mesh_bake_metal"] = benchmark_gpu_sdf_mesh_bake(lam_bin)
 
-    out_p = os.path.join(ROOT, "validation", "results", "lamp_prop_cad_sdf_bake_bench.json")
-    with open(out_p, "w", encoding="utf-8") as f:
-        json.dump(results, f, indent=2)
-    print(f"\nSaved benchmark results -> {os.path.relpath(out_p, ROOT)}")
+    if results and (args.save_results or args.bench_gpu):
+        out_p = os.path.join(ROOT, "validation", "results", "lamp_prop_cad_sdf_bake_bench.json")
+        with open(out_p, "w", encoding="utf-8") as f:
+            json.dump(results, f, indent=2)
+        print(f"\nSaved benchmark results -> {os.path.relpath(out_p, ROOT)}")
 
 
 if __name__ == "__main__":
