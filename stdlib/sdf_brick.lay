@@ -521,87 +521,102 @@ grad sampleAtlasBrickPairPhi[T: Float, B, N] {
     val invSpB = Vec3(1.0 / geomB.spacing.x, 1.0 / geomB.spacing.y, 1.0 / geomB.spacing.z)
     val maxBoxB = sdfBrickMaxBox(dimsB, geomB.origin, geomB.spacing)
 
-    val (dPts, dGPBuf, recsA, recsB) = View.map(pts, dOut._1, dOut._2) { (p, dPhiA, dPhiB) =>
-      val dwA = p - poseA.cg
-      val bRawA = poseA.pivot + rotTA.mulVec(dwA)
-      val (bPtA, (noA, niA)) = sdfFoldBodyPointBools(bRawA, symA, geomA.symValue, poseA.demihullOffset)
-      val ((nixA, niyA, nizA), (uCA, ((bxA, byA, bzA), (dbxA, dbyA, dbzA)))) =
-        sdfBrickPouBasis3D(dimsA, maxIdxA, maxFA, geomA.origin, invSpA, bPtA)
-      val a0 = offA + nixA * sxA + niyA * pzA + nizA
-      val a1 = a0 + sxA
-      val a2 = a0 + sxA2
-      val sA0 = sdfEvalPouSlice9(
-        byA, dbyA, bzA, dbzA,
-        atlas(a0), atlas(a0 + 1), atlas(a0 + 2),
-        atlas(a0 + pzA), atlas(a0 + pzA + 1), atlas(a0 + pzA + 2),
-        atlas(a0 + pzA2), atlas(a0 + pzA2 + 1), atlas(a0 + pzA2 + 2),
-      )
-      val sA1 = sdfEvalPouSlice9(
-        byA, dbyA, bzA, dbzA,
-        atlas(a1), atlas(a1 + 1), atlas(a1 + 2),
-        atlas(a1 + pzA), atlas(a1 + pzA + 1), atlas(a1 + pzA + 2),
-        atlas(a1 + pzA2), atlas(a1 + pzA2 + 1), atlas(a1 + pzA2 + 2),
-      )
-      val sA2 = sdfEvalPouSlice9(
-        byA, dbyA, bzA, dbzA,
-        atlas(a2), atlas(a2 + 1), atlas(a2 + 2),
-        atlas(a2 + pzA), atlas(a2 + pzA + 1), atlas(a2 + pzA + 2),
-        atlas(a2 + pzA2), atlas(a2 + pzA2 + 1), atlas(a2 + pzA2 + 2),
-      )
-      val (dPtA, ((dOA, (dSA, dSymA)), ((dCgA, dPivA), (dQA, dDemiA)))) =
-        sdfBwdFromPouSlicesBox(
-          geomA.origin, maxBoxA, bPtA, invSpA, symA, noA, niA, rotA, poseA.quat, dwA,
-          uCA, bxA, dbxA, sA0, sA1, sA2, dPhiA,
-        )
-
-      val dwB = p - poseB.cg
-      val bRawB = poseB.pivot + rotTB.mulVec(dwB)
-      val (bPtB, (noB, niB)) = sdfFoldBodyPointBools(bRawB, symB, geomB.symValue, poseB.demihullOffset)
-      val ((nixB, niyB, nizB), (uCB, ((bxB, byB, bzB), (dbxB, dbyB, dbzB)))) =
-        sdfBrickPouBasis3D(dimsB, maxIdxB, maxFB, geomB.origin, invSpB, bPtB)
-      val b0 = offB + nixB * sxB + niyB * pzB + nizB
-      val b1 = b0 + sxB
-      val b2 = b0 + sxB2
-      val sB0 = sdfEvalPouSlice9(
-        byB, dbyB, bzB, dbzB,
-        atlas(b0), atlas(b0 + 1), atlas(b0 + 2),
-        atlas(b0 + pzB), atlas(b0 + pzB + 1), atlas(b0 + pzB + 2),
-        atlas(b0 + pzB2), atlas(b0 + pzB2 + 1), atlas(b0 + pzB2 + 2),
-      )
-      val sB1 = sdfEvalPouSlice9(
-        byB, dbyB, bzB, dbzB,
-        atlas(b1), atlas(b1 + 1), atlas(b1 + 2),
-        atlas(b1 + pzB), atlas(b1 + pzB + 1), atlas(b1 + pzB + 2),
-        atlas(b1 + pzB2), atlas(b1 + pzB2 + 1), atlas(b1 + pzB2 + 2),
-      )
-      val sB2 = sdfEvalPouSlice9(
-        byB, dbyB, bzB, dbzB,
-        atlas(b2), atlas(b2 + 1), atlas(b2 + 2),
-        atlas(b2 + pzB), atlas(b2 + pzB + 1), atlas(b2 + pzB + 2),
-        atlas(b2 + pzB2), atlas(b2 + pzB2 + 1), atlas(b2 + pzB2 + 2),
-      )
-      val (dPtB, ((dOB, (dSB, dSymB)), ((dCgB, dPivB), (dQB, dDemiB)))) =
-        sdfBwdFromPouSlicesBox(
-          geomB.origin, maxBoxB, bPtB, invSpB, symB, noB, niB, rotB, poseB.quat, dwB,
-          uCB, bxB, dbxB, sB0, sB1, sB2, dPhiB,
-        )
-
-      (
-        dPtA + dPtB,
-        ((SdfBrickGeom(dOA, dSA, dSymA), SdfPose(dCgA, dPivA, dQA, dDemiA)),
-          (SdfBrickGeom(dOB, dSB, dSymB), SdfPose(dCgB, dPivB, dQB, dDemiB))),
-        SdfTwoLevelScatterRec(a0, bxA, byA, bzA, dPhiA, true),
-        SdfTwoLevelScatterRec(b0, bxB, byB, bzB, dPhiB, true),
-      )
-    }.unzipToBuf
-
-    val zeroG: SdfBrickGeom[T] = SdfBrickGeom(Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 0.0), 0.0)
+    val zeroV: Vec3[T] = Vec3(0.0, 0.0, 0.0)
+    val zeroG: SdfBrickGeom[T] = SdfBrickGeom(zeroV, zeroV, 0.0)
     val zeroP: SdfPose[T] = SdfPose(
-      Vec3(0.0, 0.0, 0.0),
-      Vec3(0.0, 0.0, 0.0),
+      zeroV,
+      zeroV,
       Quat2x2(Complex(0.0, 0.0), Complex(0.0, 0.0)),
       0.0,
     )
+    val zeroRec = SdfTwoLevelScatterRec(0, zeroV, zeroV, zeroV, 0.0, false)
+
+    val (dPts, dGPBuf, recsA, recsB) = View.map(pts, dOut._1, dOut._2) { (p, dPhiA, dPhiB) =>
+      val (dPtA, gpA, recA) = if (dPhiA != 0.0) {
+        val dwA = p - poseA.cg
+        val bRawA = poseA.pivot + rotTA.mulVec(dwA)
+        val (bPtA, (noA, niA)) = sdfFoldBodyPointBools(bRawA, symA, geomA.symValue, poseA.demihullOffset)
+        val ((nixA, niyA, nizA), (uCA, ((bxA, byA, bzA), (dbxA, dbyA, dbzA)))) =
+          sdfBrickPouBasis3D(dimsA, maxIdxA, maxFA, geomA.origin, invSpA, bPtA)
+        val a0 = offA + nixA * sxA + niyA * pzA + nizA
+        val a1 = a0 + sxA
+        val a2 = a0 + sxA2
+        val sA0 = sdfEvalPouSlice9(
+          byA, dbyA, bzA, dbzA,
+          atlas(a0), atlas(a0 + 1), atlas(a0 + 2),
+          atlas(a0 + pzA), atlas(a0 + pzA + 1), atlas(a0 + pzA + 2),
+          atlas(a0 + pzA2), atlas(a0 + pzA2 + 1), atlas(a0 + pzA2 + 2),
+        )
+        val sA1 = sdfEvalPouSlice9(
+          byA, dbyA, bzA, dbzA,
+          atlas(a1), atlas(a1 + 1), atlas(a1 + 2),
+          atlas(a1 + pzA), atlas(a1 + pzA + 1), atlas(a1 + pzA + 2),
+          atlas(a1 + pzA2), atlas(a1 + pzA2 + 1), atlas(a1 + pzA2 + 2),
+        )
+        val sA2 = sdfEvalPouSlice9(
+          byA, dbyA, bzA, dbzA,
+          atlas(a2), atlas(a2 + 1), atlas(a2 + 2),
+          atlas(a2 + pzA), atlas(a2 + pzA + 1), atlas(a2 + pzA + 2),
+          atlas(a2 + pzA2), atlas(a2 + pzA2 + 1), atlas(a2 + pzA2 + 2),
+        )
+        val (dPt, ((dOA, (dSA, dSymA)), ((dCgA, dPivA), (dQA, dDemiA)))) =
+          sdfBwdFromPouSlicesBox(
+            geomA.origin, maxBoxA, bPtA, invSpA, symA, noA, niA, rotA, poseA.quat, dwA,
+            uCA, bxA, dbxA, sA0, sA1, sA2, dPhiA,
+          )
+        (
+          dPt,
+          (SdfBrickGeom(dOA, dSA, dSymA), SdfPose(dCgA, dPivA, dQA, dDemiA)),
+          SdfTwoLevelScatterRec(a0, bxA, byA, bzA, dPhiA, true),
+        )
+      } else {
+        (zeroV, (zeroG, zeroP), zeroRec)
+      }
+
+      val (dPtB, gpB, recB) = if (dPhiB != 0.0) {
+        val dwB = p - poseB.cg
+        val bRawB = poseB.pivot + rotTB.mulVec(dwB)
+        val (bPtB, (noB, niB)) = sdfFoldBodyPointBools(bRawB, symB, geomB.symValue, poseB.demihullOffset)
+        val ((nixB, niyB, nizB), (uCB, ((bxB, byB, bzB), (dbxB, dbyB, dbzB)))) =
+          sdfBrickPouBasis3D(dimsB, maxIdxB, maxFB, geomB.origin, invSpB, bPtB)
+        val b0 = offB + nixB * sxB + niyB * pzB + nizB
+        val b1 = b0 + sxB
+        val b2 = b0 + sxB2
+        val sB0 = sdfEvalPouSlice9(
+          byB, dbyB, bzB, dbzB,
+          atlas(b0), atlas(b0 + 1), atlas(b0 + 2),
+          atlas(b0 + pzB), atlas(b0 + pzB + 1), atlas(b0 + pzB + 2),
+          atlas(b0 + pzB2), atlas(b0 + pzB2 + 1), atlas(b0 + pzB2 + 2),
+        )
+        val sB1 = sdfEvalPouSlice9(
+          byB, dbyB, bzB, dbzB,
+          atlas(b1), atlas(b1 + 1), atlas(b1 + 2),
+          atlas(b1 + pzB), atlas(b1 + pzB + 1), atlas(b1 + pzB + 2),
+          atlas(b1 + pzB2), atlas(b1 + pzB2 + 1), atlas(b1 + pzB2 + 2),
+        )
+        val sB2 = sdfEvalPouSlice9(
+          byB, dbyB, bzB, dbzB,
+          atlas(b2), atlas(b2 + 1), atlas(b2 + 2),
+          atlas(b2 + pzB), atlas(b2 + pzB + 1), atlas(b2 + pzB + 2),
+          atlas(b2 + pzB2), atlas(b2 + pzB2 + 1), atlas(b2 + pzB2 + 2),
+        )
+        val (dPt, ((dOB, (dSB, dSymB)), ((dCgB, dPivB), (dQB, dDemiB)))) =
+          sdfBwdFromPouSlicesBox(
+            geomB.origin, maxBoxB, bPtB, invSpB, symB, noB, niB, rotB, poseB.quat, dwB,
+            uCB, bxB, dbxB, sB0, sB1, sB2, dPhiB,
+          )
+        (
+          dPt,
+          (SdfBrickGeom(dOB, dSB, dSymB), SdfPose(dCgB, dPivB, dQB, dDemiB)),
+          SdfTwoLevelScatterRec(b0, bxB, byB, bzB, dPhiB, true),
+        )
+      } else {
+        (zeroV, (zeroG, zeroP), zeroRec)
+      }
+
+      (dPtA + dPtB, (gpA, gpB), recA, recB)
+    }.unzipToBuf
+
     val dGP = dGPBuf.view.fold(((zeroG, zeroP), (zeroG, zeroP))) { (a, b) =>
       ((a._1._1 + b._1._1, a._1._2 + b._1._2), (a._2._1 + b._2._1, a._2._2 + b._2._2))
     }

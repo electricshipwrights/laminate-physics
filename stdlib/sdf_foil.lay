@@ -53,8 +53,9 @@ def foilBoxSpecOf[T: Float](foil: SdfFoil3D[T]): ((Vec3[T], Vec3[T]), (T, Bool))
 }
 
 // Pure `I32`/`Bool` conservatively outward-rounded 2^20 fixed-point OBB cache (`0` float leaves -> `0` host `.bwd` shaders!).
-// `min*` rounds downward (`floorI32 - 1`), `max*` rounds upward (`floorI32 + 2`), and `invLipI` truncates toward 0,
-// guaranteeing `dBoxQuant <= dBoxExact` (zero false skips, exact bit-identical `phi` and `@grad` everywhere).
+// `min*` rounds downward (`floorI32 - 1`), `max*` rounds upward (`floorI32 + 2`), and `invLipI` truncates toward 0
+// (or zeroes out when foil-local bounds exceed `+-950`, safely disabling OBB skip before `qB = 2^20` saturates `+-1e9`),
+// guaranteeing `dBoxQuant <= dBoxExact` unconditionally (zero false skips, exact bit-identical `phi` and `@grad` everywhere).
 case class FoilQuantBox(
   minX:    I32,
   minY:    I32,
@@ -70,6 +71,9 @@ def foilQuantBoxOf[T: Float](foil: SdfFoil3D[T]): FoilQuantBox = {
   val ((minPt, maxPt), (invLip, capMin)) = foilBoxSpecOf(foil)
   val qB: T = 1048576.0
   val qL: T = 16777216.0
+  val maxAbs = minPt.x.abs.max(minPt.y.abs).max(minPt.z.abs)
+    .max(maxPt.x.abs).max(maxPt.y.abs).max(maxPt.z.abs)
+  val invLipI = if (maxAbs <= 950.0) { (invLip * qL).clamp(0.0, 1e9).floorI32 } else { 0 }
   FoilQuantBox(
     (minPt.x * qB).clamp(-1e9, 1e9).floorI32 - 1,
     (minPt.y * qB).clamp(-1e9, 1e9).floorI32 - 1,
@@ -77,7 +81,7 @@ def foilQuantBoxOf[T: Float](foil: SdfFoil3D[T]): FoilQuantBox = {
     (maxPt.x * qB).clamp(-1e9, 1e9).floorI32 + 2,
     (maxPt.y * qB).clamp(-1e9, 1e9).floorI32 + 2,
     (maxPt.z * qB).clamp(-1e9, 1e9).floorI32 + 2,
-    (invLip * qL).clamp(0.0, 1e9).floorI32,
+    invLipI,
     capMin,
   )
 }

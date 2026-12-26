@@ -1457,7 +1457,7 @@ def h105Foil3dFinishEval(
   val pa = ra.posPart
   val pb = rb.posPart
   val h2 = pa.sq + pb.sq
-  val (phi, gFoil) = if (h2 > 0.0) {
+  val (phi, gFoil) = if (h2 > selectPrec(1.0e-12, 1.0e-24)) {
     val invH = h2.rsqrt
     val h = h2 * invH
     (ra.max(rb).min(0.0) + h - r, (gSec * pa + gSpan * pb) * invH)
