@@ -24,7 +24,7 @@ _BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _LINE_COMMENT_RE = re.compile(r"//[^\n]*")
 _IMPORT_RE = re.compile(r"^\s*import\s+([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)")
 _KERNEL_DEF_RE = re.compile(r"\bkernel\s+def\s+(\w+)")
-_GRAD_KERNEL_DEF_RE = re.compile(r"@grad\b(?:\s+@\w+)*\s+kernel\s+def\s+(\w+)")
+_GRAD_KERNEL_DEF_RE = re.compile(r"@grad\b(?:\s*\([^)]*\))?(?:\s+@\w+(?:\s*\([^)]*\))?)*\s+kernel\s+def\s+(\w+)")
 
 
 def strip_comments(src: str) -> str:
