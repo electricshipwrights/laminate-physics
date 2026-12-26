@@ -3,6 +3,8 @@
     "id": "hull_vbs_roll_hydro_f64",
     "title": "End-to-end @grad variational B-spline hull + hydrostatics + Kato/Ikeda/BK roll damping",
     "tol": 1e-06,
+    "max_dispatches": 17,
+    "max_w_dyn": 885.0,
     "tests": [
       {
         "in": [

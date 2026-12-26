@@ -292,6 +292,8 @@ def generate_fixtures() -> str:
         "id": "hull_vbs_roll_hydro_f64",
         "title": "End-to-end @grad variational B-spline hull + hydrostatics + Kato/Ikeda/BK roll damping",
         "tol": 1e-6,
+        "max_dispatches": 17,
+        "max_w_dyn": 885.0,
         "tests": tests,
     }]
     out_path = os.path.join(ROOT, "lam_hydro", "problems_hull_roll_opt.json")

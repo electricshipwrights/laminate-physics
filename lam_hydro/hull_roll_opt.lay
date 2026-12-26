@@ -91,39 +91,59 @@ def smoothWet(sub: F64, tau: F64): F64 = {
 
   // 1. Differentiable thin-plate variational B-spline solve `A * P = C * T + K * P_base`
   val zV = Vec3(0.0, 0.0, 0.0)
-  val cr = (0 until N).reduce2d(0 until NC, zV) { (i, c) => targets(c) * cProjW(i, c) }
-  val fb = (0 until N).reduce2d(0 until N, zV) { (i, j) => baseControls(j) * fairMat(i, j) }
-  val rhsX = (0 until N).map { i => (1.0 - pinMaskX(i)) * (cr(i).x + fb(i).x) + pinShiftX(i) }.toBuf
-  val rhsY = (0 until N).map { i => (1.0 - pinMaskY(i)) * (cr(i).y + fb(i).y) + pinShiftY(i) }.toBuf
-  val rhsZ = (0 until N).map { i => (1.0 - pinMaskZ(i)) * (cr(i).z + fb(i).z) + pinShiftZ(i) }.toBuf
+  val cr = (0 until N).reduce2d(View.zip(0 until NC, targets), zV) { (i, ct) =>
+    val (c, tgt) = ct
+    tgt * cProjW(i, c)
+  }
+  val fb = (0 until N).reduce2d(View.zip(0 until N, baseControls), zV) { (i, jb) =>
+    val (j, bc) = jb
+    bc * fairMat(i, j)
+  }
+  val (rhsX, rhsY, rhsZ) = View.map(
+    cr, fb, pinMaskX, pinMaskY, pinMaskZ, pinShiftX, pinShiftY, pinShiftZ,
+  ) { (cVec, fVec, pmX, pmY, pmZ, psX, psY, psZ) =>
+    val sVec = cVec + fVec
+    (
+      (1.0 - pmX) * sVec.x + psX,
+      (1.0 - pmY) * sVec.y + psY,
+      (1.0 - pmZ) * sVec.z + psZ,
+    )
+  }.toBufs
   val px = Solver.luSolve(sysX, rhsX)
   val py = Solver.luSolve(sysY, rhsY)
   val pz = Solver.luSolve(sysZ, rhsZ)
-  val controls = (0 until N).map { i => Vec3(px(i), py(i), pz(i)) }.toBuf
+  val controls = View.map(px, py, pz) { (x, y, z) => Vec3(x, y, z) }.toBuf
 
-  // 2. Per-station smoothly-clipped submerged section properties (evaluated directly on the
-  //    bicubic B-spline surface using only symbolic dimensions `NS` and `NG`)
+  // 2. Per-station smoothly-clipped submerged section properties + shifted p-norm half-breadth
+  //    fused into a single zero-gather `reduce2d` over `(NS x NG)` using `shift3d` for `g + 1`
   val nU = nu
   val tauZ = 1.0e-3
   val tauS = 2.0e-3
-  val secInt = (0 until NS).reduce2d(0 until NG, ((0.0, 0.0), (0.0, 0.0))) { (s, g) =>
-    if (g < NG - 1) {
-      val u = uSamp(s)
-      val us = uSpans(s)
-      val ((u0, u1), (u2, u3)) = hroCubicBasis4(u, uKnots(us - 2), uKnots(us - 1), uKnots(us), uKnots(us + 1), uKnots(us + 2), uKnots(us + 3))
-      val vA = vSamp(g)
-      val vsA = vSpans(g)
-      val ((va0, va1), (va2, va3)) = hroCubicBasis4(vA, vKnots(vsA - 2), vKnots(vsA - 1), vKnots(vsA), vKnots(vsA + 1), vKnots(vsA + 2), vKnots(vsA + 3))
-      val ra0 = (vsA - 3) * nU + (us - 3)
-      val ra1 = (vsA - 2) * nU + (us - 3)
-      val ra2 = (vsA - 1) * nU + (us - 3)
-      val ra3 = vsA * nU + (us - 3)
-      val p0 = (controls(ra0) * u0 + controls(ra0 + 1) * u1 + controls(ra0 + 2) * u2 + controls(ra0 + 3) * u3) * va0 +
-               (controls(ra1) * u0 + controls(ra1 + 1) * u1 + controls(ra1 + 2) * u2 + controls(ra1 + 3) * u3) * va1 +
-               (controls(ra2) * u0 + controls(ra2 + 1) * u1 + controls(ra2 + 2) * u2 + controls(ra2 + 3) * u3) * va2 +
-               (controls(ra3) * u0 + controls(ra3 + 1) * u1 + controls(ra3 + 2) * u2 + controls(ra3 + 3) * u3) * va3
-      val vB = vSamp(g + 1)
-      val vsB = vSpans(g + 1)
+  val uView = View.zip(uSamp, uSpans)
+  val vSampNext = vSamp.view.shift3d((1, 1, NG), (0, 0, 1), Halo.Periodic)
+  val vSpansNext = vSpans.view.shift3d((1, 1, NG), (0, 0, 1), Halo.Periodic)
+  val gView = View.zip(0 until NG, View.zip(View.zip(vSamp, vSpans), View.zip(vSampNext, vSpansNext)))
+  val secAll = uView.reduce2d(gView, (((0.0, 0.0), (0.0, 0.0)), 0.0)) { (su, gv) =>
+    val (u, us) = su
+    val (g, ((vA, vsA), (vB, vsB))) = gv
+    val ((u0, u1), (u2, u3)) = hroCubicBasis4(u, uKnots(us - 2), uKnots(us - 1), uKnots(us), uKnots(us + 1), uKnots(us + 2), uKnots(us + 3))
+    val ((va0, va1), (va2, va3)) = hroCubicBasis4(vA, vKnots(vsA - 2), vKnots(vsA - 1), vKnots(vsA), vKnots(vsA + 1), vKnots(vsA + 2), vKnots(vsA + 3))
+    val ra0 = (vsA - 3) * nU + (us - 3)
+    val ra1 = (vsA - 2) * nU + (us - 3)
+    val ra2 = (vsA - 1) * nU + (us - 3)
+    val ra3 = vsA * nU + (us - 3)
+    val p0 = (controls(ra0) * u0 + controls(ra0 + 1) * u1 + controls(ra0 + 2) * u2 + controls(ra0 + 3) * u3) * va0 +
+             (controls(ra1) * u0 + controls(ra1 + 1) * u1 + controls(ra1 + 2) * u2 + controls(ra1 + 3) * u3) * va1 +
+             (controls(ra2) * u0 + controls(ra2 + 1) * u1 + controls(ra2 + 2) * u2 + controls(ra2 + 3) * u3) * va2 +
+             (controls(ra3) * u0 + controls(ra3 + 1) * u1 + controls(ra3 + 2) * u2 + controls(ra3 + 3) * u3) * va3
+    val sub0 = smoothPos(zWl - p0.z, tauZ)
+    val y0 = smoothPos(p0.y, 1.0e-5)
+    val yWet = y0 * smoothWet(sub0, tauS)
+    val y2 = yWet.sq
+    val y4 = y2.sq
+    val y8 = y4.sq
+
+    val segTerms = if (g < NG - 1) {
       val ((vb0, vb1), (vb2, vb3)) = hroCubicBasis4(vB, vKnots(vsB - 2), vKnots(vsB - 1), vKnots(vsB), vKnots(vsB + 1), vKnots(vsB + 2), vKnots(vsB + 3))
       val rb0 = (vsB - 3) * nU + (us - 3)
       val rb1 = (vsB - 2) * nU + (us - 3)
@@ -133,10 +153,8 @@ def smoothWet(sub: F64, tau: F64): F64 = {
                (controls(rb1) * u0 + controls(rb1 + 1) * u1 + controls(rb1 + 2) * u2 + controls(rb1 + 3) * u3) * vb1 +
                (controls(rb2) * u0 + controls(rb2 + 1) * u1 + controls(rb2 + 2) * u2 + controls(rb2 + 3) * u3) * vb2 +
                (controls(rb3) * u0 + controls(rb3 + 1) * u1 + controls(rb3 + 2) * u2 + controls(rb3 + 3) * u3) * vb3
-      val sub0 = smoothPos(zWl - p0.z, tauZ)
       val sub1 = smoothPos(zWl - p1.z, tauZ)
       val dz = smoothPos(sub0 - sub1, 1.0e-5)
-      val y0 = smoothPos(p0.y, 1.0e-5)
       val y1 = smoothPos(p1.y, 1.0e-5)
       val yMid = 0.5 * (y0 + y1)
       val dArea = 2.0 * yMid * dz
@@ -149,41 +167,16 @@ def smoothWet(sub: F64, tau: F64): F64 = {
     } else {
       ((0.0, 0.0), (0.0, 0.0))
     }
-  }
-
-  // Smooth max half-breadth over submerged girth points at each station via shifted p-norm (p=8)
-  val secY8 = (0 until NS).reduce2d(0 until NG, 0.0) { (s, g) =>
-    val u = uSamp(s)
-    val us = uSpans(s)
-    val ((u0, u1), (u2, u3)) = hroCubicBasis4(u, uKnots(us - 2), uKnots(us - 1), uKnots(us), uKnots(us + 1), uKnots(us + 2), uKnots(us + 3))
-    val vA = vSamp(g)
-    val vsA = vSpans(g)
-    val ((va0, va1), (va2, va3)) = hroCubicBasis4(vA, vKnots(vsA - 2), vKnots(vsA - 1), vKnots(vsA), vKnots(vsA + 1), vKnots(vsA + 2), vKnots(vsA + 3))
-    val ra0 = (vsA - 3) * nU + (us - 3)
-    val ra1 = (vsA - 2) * nU + (us - 3)
-    val ra2 = (vsA - 1) * nU + (us - 3)
-    val ra3 = vsA * nU + (us - 3)
-    val p = (controls(ra0) * u0 + controls(ra0 + 1) * u1 + controls(ra0 + 2) * u2 + controls(ra0 + 3) * u3) * va0 +
-            (controls(ra1) * u0 + controls(ra1 + 1) * u1 + controls(ra1 + 2) * u2 + controls(ra1 + 3) * u3) * va1 +
-            (controls(ra2) * u0 + controls(ra2 + 1) * u1 + controls(ra2 + 2) * u2 + controls(ra2 + 3) * u3) * va2 +
-            (controls(ra3) * u0 + controls(ra3 + 1) * u1 + controls(ra3 + 2) * u2 + controls(ra3 + 3) * u3) * va3
-    val sub = smoothPos(zWl - p.z, tauZ)
-    val yWet = smoothPos(p.y, 1.0e-5) * smoothWet(sub, tauS)
-    val y2 = yWet.sq
-    val y4 = y2.sq
-    y4.sq
+    (segTerms, y8)
   }
 
   // Station-level hydrostatics + sectional Ikeda (1977) eddy integration
-  val stData = (0 until NS).map { s =>
-    val ((areaS, girthS), (yWlNum, yWlDen)) = secInt(s)
-    val dxS = dxSamp(s)
-    val u = uSamp(s)
-    val us = uSpans(s)
+  val vK = vSamp(0)
+  val vsK = vSpans(0)
+  val ((vk0, vk1), (vk2, vk3)) = hroCubicBasis4(vK, vKnots(vsK - 2), vKnots(vsK - 1), vKnots(vsK), vKnots(vsK + 1), vKnots(vsK + 2), vKnots(vsK + 3))
+  val stData = View.map(secAll, dxSamp, uSamp, uSpans) { (sec, dxS, u, us) =>
+    val (((areaS, girthS), (yWlNum, yWlDen)), y8Sum) = sec
     val ((u0, u1), (u2, u3)) = hroCubicBasis4(u, uKnots(us - 2), uKnots(us - 1), uKnots(us), uKnots(us + 1), uKnots(us + 2), uKnots(us + 3))
-    val vK = vSamp(0)
-    val vsK = vSpans(0)
-    val ((vk0, vk1), (vk2, vk3)) = hroCubicBasis4(vK, vKnots(vsK - 2), vKnots(vsK - 1), vKnots(vsK), vKnots(vsK + 1), vKnots(vsK + 2), vKnots(vsK + 3))
     val rk0 = (vsK - 3) * nU + (us - 3)
     val rk1 = (vsK - 2) * nU + (us - 3)
     val rk2 = (vsK - 1) * nU + (us - 3)
@@ -193,7 +186,7 @@ def smoothWet(sub: F64, tau: F64): F64 = {
                 (controls(rk2) * u0 + controls(rk2 + 1) * u1 + controls(rk2 + 2) * u2 + controls(rk2 + 3) * u3) * vk2 +
                 (controls(rk3) * u0 + controls(rk3 + 1) * u1 + controls(rk3 + 2) * u2 + controls(rk3 + 3) * u3) * vk3
     val dS = smoothPos(zWl - pKeel.z, tauZ).max(1.0e-3)
-    val yMaxS = (secY8(s) + 1.0e-16).lnPos
+    val yMaxS = (y8Sum + 1.0e-16).lnPos
     val ySubMax = (0.125 * yMaxS).exp
     val bS = (2.0 * ySubMax).max(1.0e-3)
     val sigS = (areaS / (bS * dS)).clamp(0.15, 0.99)

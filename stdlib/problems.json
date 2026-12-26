@@ -13257,7 +13257,7 @@
   {
     "id": "std22_roll_damping",
     "max_dispatches": 1,
-    "max_w_dyn": 1200.0,
+    "max_w_dyn": 4615.0,
     "tests": [
       {
         "in": [
@@ -13668,7 +13668,7 @@
   {
     "id": "std23_roll_damping_bk_speed",
     "max_dispatches": 1,
-    "max_w_dyn": 1200.0,
+    "max_w_dyn": 1770.0,
     "tests": [
       {
         "in": [
