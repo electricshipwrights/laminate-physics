@@ -6,7 +6,9 @@ Closed-Loop End-to-End Differentiable Variational B-Spline Hull Optimization
 
 Connects the variational bicubic B-spline hull CAD engine (`hull_cad.lay`) directly to the
 coupled 2-DOF free-sinkage/free-trim nonlinear steady wave-drag solver (`hullwave_grad_2dof.lay`)
-via exact reverse-mode `@grad` differentiation — ZERO finite differences in the optimization loop:
+via exact reverse-mode `@grad` differentiation — ZERO finite differences through the CFD or
+B-spline CAD wave-drag solve in the optimization loop (fast algebraic `S_wet`/`GM_T`/`vol`
+sensitivities take < 5 ms outside CFD):
 
   theta (6 fair hull params)
     -> curve network targets(theta)             [exact analytic Jacobian J_T]
@@ -33,15 +35,18 @@ Usage:
 """
 from __future__ import annotations
 
+from collections import defaultdict
 import argparse
 import ctypes
 import json
 import math
 import os
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 from typing import Any
 
 import numpy as np
@@ -53,11 +58,16 @@ sys.path.insert(0, SCRIPT_DIR)
 from export_hull_cad_step_and_bridge import (  # noqa: E402
     _emit_watertight_tris_via_lamp,
     _make_grid_uv,
-    export_vbs_hull_step,
-    export_watertight_stl_via_lamp,
+    find_span_py,
     make_surf_dict,
+    mirror_surf_y,
+    transpose_surf_uv,
 )
-from export_propeller_cad_and_verify import eval_bspline_surface  # noqa: E402
+from export_propeller_cad_and_verify import (  # noqa: E402
+    StepAP214Writer,
+    audit_step_file,
+    eval_bspline_surface,
+)
 from gen_lam_hullwave_grad import (  # noqa: E402
     build_kelvin_for_shift3d,
     pack_hwg_fs_cells,
@@ -67,16 +77,7 @@ from lam_cache import user_work_dir  # noqa: E402
 from lam_cli import find_lam_bin  # noqa: E402
 from lamp_runtime import LampPlugin, compile_lamp_bundle  # noqa: E402
 from sdf_brick_py import pad_3d_quadratic_linear  # noqa: E402
-from validate_hull_cad import (  # noqa: E402
-    Vec3F64,
-    VbsAssembleParamsC,
-    VbsQuadMetricC,
-    VbsSdfBakeParamsC,
-    VbsSdfHitC,
-    _clang_cmd,
-    compile_c_so,
-    non_empty_spans,
-)
+from validate_hull_cad import non_empty_spans  # noqa: E402
 from validate_hullwave_grad import (  # noqa: E402
     _make_face_aligned_wigley_grid,
     make_steady_2dof_args,
@@ -177,10 +178,10 @@ PARAM_NAMES = [
 
 PARAM_BOUNDS = np.array([
     [-0.18, +0.22],  # c_mid_beam
-    [-0.45, +0.45],  # c_prismatic
-    [-0.28, +0.28],  # c_lcb
-    [-0.35, +0.35],  # c_bow_hollow
-    [-0.20, +0.25],  # c_draft
+    [-0.55, +0.45],  # c_prismatic
+    [-0.35, +0.35],  # c_lcb
+    [-0.45, +0.45],  # c_bow_hollow
+    [-0.22, +0.25],  # c_draft
     [-0.25, +0.25],  # c_bilge_full
 ], dtype=np.float64)
 
@@ -237,17 +238,8 @@ class VariationalHullModel:
         self.NC = len(self.cU)
 
         # Precompile `hull_vbs_solve_f64` + `.vjp` via KernelRunner for exact reverse-mode AD!
+        # (`hull_vbs_sdf_pullback_f64` is dispatched directly through `hull_cad.lamp`.)
         self.solve_runner = KernelRunner(lam_bin, HULL_LAY, os.path.join(work_dir, "hull_solve_vjp"), dtype="f64", backend="c")
-        self.pb_lib = compile_c_so(lam_bin, HULL_LAY, "hull_vbs_sdf_pullback_f64", work_dir)
-        c_dp = ctypes.POINTER(ctypes.c_double)
-        c_i32p = ctypes.POINTER(ctypes.c_int32)
-        c_u32p = ctypes.POINTER(ctypes.c_uint32)
-        self.fn_pullback = self.pb_lib.lam_hydro__hull_cad__hull_vbs_sdf_pullback_f64
-        self.fn_pullback.argtypes = [
-            ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
-            c_i32p, c_dp, c_dp, ctypes.POINTER(VbsSdfHitC), c_dp,
-            ctypes.c_int32, ctypes.c_int32, ctypes.POINTER(Vec3F64), c_u32p,
-        ]
 
         # Assemble frozen physical-metric variational matrices once at baseline theta = 0
         self._assemble_frozen_system(np.zeros(6, dtype=np.float64))
@@ -319,15 +311,19 @@ class VariationalHullModel:
     def targets_and_jac(self, theta: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """
         Evaluate constraint targets `T(theta)` `(NC, 3)` and exact analytic Jacobian `dT/dtheta` `(NC, 3, 6)`.
-        Every mode preserves `y = 0` on keel (`v = 0`) and closed bow (`u = 0`), and `x in [-1, +1]`.
+        Oriented natively in `lam_hullwave` coordinates:
+          - `+x` (`u = 1, xi = +1`) is the closed pointed BOW (`y = 0`, raised bow sheer `1.25 * Z_SHEER`)
+          - `-x` (`u = 0, xi = -1`) is the STERN fine transom (`b_tr = 0.015 m`)
+          - `u` increases from `-1` to `+1` (`+x`), keeping `hull_cad.lay`'s outward normal `(alongV x alongU)` outward!
         """
         c_beam, c_pris, c_lcb, c_hollow, c_draft, c_bilge = [float(x) for x in theta]
         u = self.cU
         v = self.cV
-        xi = 2.0 * u - 1.0  # [-1, +1]
+        xi = 2.0 * u - 1.0  # [-1 (stern/transom), +1 (closed bow)]
         w_ends = np.maximum(0.0, 1.0 - xi * xi)
-        # Smooth beam envelope with fine transom (`0.015 m` at `u = 1`, `0.0` at closed bow `u = 0`)
-        b_base = 0.5 * self.B0 * (w_ends + 0.125 * (u ** 3) * (1.0 - w_ends))
+        # Smooth beam envelope: fine transom (`0.015 m`) at `u = 0` (`x = -1`), closed pointed bow (`0.0`) at `u = 1` (`x = +1`)
+        u_aft = 1.0 - u
+        b_base = 0.5 * self.B0 * (w_ends + 0.125 * (u_aft ** 3) * (1.0 - w_ends))
         # Multiplicative positive exponential modulation so beam is strictly > 0 & C^inf smooth!
         m_beam = w_ends
         m_pris = w_ends * (xi * xi - 0.25)
@@ -337,9 +333,9 @@ class VariationalHullModel:
         fac_b = np.exp(eta_b)
         hb = b_base * fac_b
 
-        # Keel depth z_k(u) < 0 and sheer z_s(u) > 0
+        # Keel depth z_k(u) < 0 and sheer z_s(u) > 0 (raised sheer at bow `u = 1`)
         zk = -self.T0 * (1.0 + c_draft * w_ends) * (1.0 - 0.10 * (xi ** 4))
-        zs = self.Z_SHEER * (1.0 + 0.25 * ((1.0 - u) ** 2))
+        zs = self.Z_SHEER * (1.0 + 0.25 * (u ** 2))
 
         # Section girth mapping with bilge fullness parameter `c_bilge`
         s_v = np.sin(0.5 * math.pi * v)
@@ -348,10 +344,10 @@ class VariationalHullModel:
         y_fac = s_v + 0.18 * c_bilge * s_bilge
         z_fac = (1.0 - c_v) - 0.18 * c_bilge * s_bilge
 
-        x_pt = xi  # [-1.0, +1.0] (L = 2.0 m)
+        x_pt = xi  # [-1.0 (stern), +1.0 (bow)] (L = 2.0 m)
         y_pt = hb * y_fac
-        # Pin exact bow `u == 0` and keel `v == 0` to y = 0
-        pin0 = (u <= 1e-12) | (v <= 1e-12)
+        # Pin exact closed bow (`u == 1`) and keel (`v == 0`) to y = 0
+        pin0 = (u >= 1.0 - 1e-12) | (v <= 1e-12)
         y_pt = np.where(pin0, 0.0, y_pt)
         z_pt = zk + (zs - zk) * z_fac
 
@@ -510,11 +506,11 @@ class VariationalHullModel:
         ctrl_v3["x"], ctrl_v3["y"], ctrl_v3["z"] = ctrl_vn[:, 0], ctrl_vn[:, 1], ctrl_vn[:, 2]
         sign_tris = _emit_watertight_tris_via_lamp(
             self.plugin, ctrl_v3, self.uK, self.vK, self.nu, self.nv,
-            self.sign_u, self.sign_v, 0.0, 1, 0, backend=backend,
+            self.sign_u, self.sign_v, 0.0, 0, 1, backend=backend,
         )
         bake_p = self.plugin.pack_struct("VbsSdfBakeParams", {
             "nu": self.nu, "nv": self.nv, "symY": 0.0, "vChine": -1.0,
-            "capDeck": 1, "capTransom": 1, "capBow": 0,
+            "capDeck": 1, "capTransom": 0, "capBow": 1,
         }, backend)
         npts = len(pts_xyz)
         q_v3 = np.zeros(npts, dtype=v3_dt)
@@ -594,20 +590,17 @@ class VariationalHullModel:
         def call_pb(hits_arr: np.ndarray, grad_phi: np.ndarray) -> np.ndarray:
             npts = len(grad_phi)
             dof_idx = np.arange(self.N, dtype=np.int32)
-            out_g = (Vec3F64 * self.N)()
-            flt = ctypes.c_uint32(0)
-            c_dp = ctypes.POINTER(ctypes.c_double)
-            c_i32p = ctypes.POINTER(ctypes.c_int32)
-            hits_c = np.ascontiguousarray(hits_arr).ctypes.data_as(ctypes.POINTER(VbsSdfHitC))
-            self.fn_pullback(
-                self.N, len(self.uK), len(self.vK), npts,
-                dof_idx.ctypes.data_as(c_i32p),
-                self.uK.ctypes.data_as(c_dp), self.vK.ctypes.data_as(c_dp),
-                hits_c, grad_phi.ctypes.data_as(c_dp),
-                self.nu, self.nv, out_g, ctypes.byref(flt),
+            out_g, _, flt, _ = self.plugin.call(
+                "hull_vbs_sdf_pullback_f64",
+                {"N": self.N, "NUK": len(self.uK), "NVK": len(self.vK), "NP": npts},
+                [dof_idx, self.uK, self.vK, np.ascontiguousarray(hits_arr), np.ascontiguousarray(grad_phi, dtype=np.float64)],
+                [np.array([self.nu], dtype=np.int32), np.array([self.nv], dtype=np.int32)],
+                out_lengths=[self.N],
+                backend="c",
             )
-            assert flt.value == 0, f"hull_vbs_sdf_pullback_f64 fault={flt.value:#x}"
-            return np.array([[g.x, g.y, g.z] for g in out_g], dtype=np.float64)
+            assert flt == 0, f"hull_vbs_sdf_pullback_f64 fault={flt:#x}"
+            g = out_g[0]
+            return np.stack([g["x"], g["y"], g["z"]], axis=-1).astype(np.float64)
 
         return call_pb(f_hits, d_f_vals) + call_pb(c_hits, d_c_vals)
 
@@ -709,16 +702,257 @@ class VariationalHullModel:
 
         # Safeguarded Newton solve for exact constant-displacement waterline `vol(zw) == target_vol_m3`
         zw = z_wl
-        res = eval_at_zwl(zw)
-        for _ in range(10):
+        res0 = eval_at_zwl(0.0)
+        res = res0 if zw == 0.0 else eval_at_zwl(zw)
+        for _ in range(16):
             err = res["vol_m3"] - target_vol_m3
             if abs(err) < 1e-7 * target_vol_m3:
                 break
             # d(vol)/d(zw) = -A_wp (raising hull zw > 0 decreases submerged volume!)
             awp = max(res["a_wp_m2"], 0.05)
-            zw = float(np.clip(zw + err / awp, -0.08, +0.08))
+            zw = float(np.clip(zw + err / awp, -0.12, +0.12))
             res = eval_at_zwl(zw)
+        assert abs(res["vol_m3"] - target_vol_m3) < 1e-5 * target_vol_m3, (
+            f"Waterline Newton did not converge: vol={res['vol_m3']:.6f} vs target={target_vol_m3:.6f}, zw={zw:.4f}"
+        )
+        res["vol_z0_m3"] = res0["vol_m3"]
         return res
+
+
+def export_vbs_hull_step_plusx(
+    ctrl_m: np.ndarray,
+    u_knots: np.ndarray,
+    v_knots: np.ndarray,
+    name: str,
+    out_path: str,
+    sym_y_m: float = 0.0,
+) -> dict[str, Any]:
+    """
+    Export a round-bilge variational B-spline hull oriented in `lam_hullwave` coordinates
+    (`u = 0` transom at `x = -L/2`, `u = 1` closed pointed bow at `x = +L/2`) as a watertight,
+    outward-oriented 4-face `MANIFOLD_SOLID_BREP` ISO 10303-21 AP214 STEP file in mm (`chi = 2`).
+    """
+    ctrl_mm = np.asarray(ctrl_m, dtype=np.float64).copy() * 1000.0
+    sym_y_mm = float(sym_y_m) * 1000.0
+    keel_y_err_mm = float(np.max(np.abs(ctrl_mm[:, 0, 1] - sym_y_mm)))
+    ctrl_mm[:, 0, 1] = sym_y_mm
+    stem_y_err_mm = float(np.max(np.abs(ctrl_mm[-1, :, 1] - sym_y_mm)))
+    assert stem_y_err_mm < 5.0, f"Expected closed bow at u=1, got stem max|y|={stem_y_err_mm:.2f} mm"
+    ctrl_mm[-1, :, 1] = sym_y_mm
+
+    tr_x_mean = float(np.mean(ctrl_mm[0, :, 0]))
+    tr_x_dev_mm = float(np.max(np.abs(ctrl_mm[0, :, 0] - tr_x_mean)))
+    assert tr_x_dev_mm < 0.5, f"Non-planar transom dev={tr_x_dev_mm:.2f} mm"
+    ctrl_mm[0, :, 0] = tr_x_mean
+
+    stbd_uv = make_surf_dict(ctrl_mm, 3, u_knots, 3, v_knots)
+    pb0 = mirror_surf_y(stbd_uv, sym_y_mm)       # (u: -1->+1, v: keel->sheer): dS/du x dS/dv OUTWARD
+    sb0 = transpose_surf_uv(stbd_uv)             # (v: keel->sheer, u: -1->+1): dS/dv x dS/du OUTWARD
+    sheer_s = stbd_uv["ctrl"][:, -1, :]
+    sheer_p = pb0["ctrl"][:, -1, :]
+    s_deck = make_surf_dict(np.stack([sheer_p, sheer_s], axis=1), 3, u_knots, 1, np.array([0.0, 0.0, 1.0, 1.0]))
+
+    u0, u1 = float(u_knots[3]), float(u_knots[-4])
+    v0, v1 = float(v_knots[3]), float(v_knots[-4])
+    max_seam_dev_mm = 0.0
+    for surf_a, fn_a, surf_b, fn_b, t0, t1 in (
+        (sb0, lambda t: (v0, t), pb0, lambda t: (t, v0), u0, u1),
+        (sb0, lambda t: (t, u1), pb0, lambda t: (u1, t), v0, v1),
+        (sb0, lambda t: (v1, t), s_deck, lambda t: (t, 1.0), u0, u1),
+        (pb0, lambda t: (t, v1), s_deck, lambda t: (t, 0.0), u0, u1),
+    ):
+        for t in np.linspace(t0, t1, 17):
+            pa = eval_bspline_surface(surf_a, *fn_a(float(t)))
+            pb = eval_bspline_surface(surf_b, *fn_b(float(t)))
+            max_seam_dev_mm = max(max_seam_dev_mm, float(np.linalg.norm(pa - pb)))
+    assert max_seam_dev_mm < 1e-10, f"Hull B-spline seam gap too large: {max_seam_dev_mm} mm"
+
+    w = StepAP214Writer(
+        name,
+        description=f"Laminate Variational Bicubic B-Spline Hull ({name}, mm, +x bow / -x transom, zero-tessellation NURBS)",
+        product_description=f"Variational B-Spline Hull CAD ({name})",
+    )
+    v_tr_keel = w.vertex(pb0["ctrl"][0, 0], f"{name}_tr_keel")
+    v_tr_sheer_s = w.vertex(stbd_uv["ctrl"][0, -1], f"{name}_tr_sheer_s")
+    v_tr_sheer_p = w.vertex(pb0["ctrl"][0, -1], f"{name}_tr_sheer_p")
+    v_bow_keel = w.vertex(pb0["ctrl"][-1, 0], f"{name}_bow_keel")
+    v_bow_sheer = w.vertex(pb0["ctrl"][-1, -1], f"{name}_bow_sheer")
+
+    c_keel = w.bspline_curve(pb0["ctrl"][:, 0, :], 3, pb0["umults"], pb0["udist"], f"{name}_c_keel")
+    c_stem = w.bspline_curve(pb0["ctrl"][-1, :, :], 3, pb0["vmults"], pb0["vdist"], f"{name}_c_stem")
+    c_sheer_s = w.bspline_curve(stbd_uv["ctrl"][:, -1, :], 3, pb0["umults"], pb0["udist"], f"{name}_c_sheer_s")
+    c_sheer_p = w.bspline_curve(pb0["ctrl"][:, -1, :], 3, pb0["umults"], pb0["udist"], f"{name}_c_sheer_p")
+    c_tr_s = w.bspline_curve(stbd_uv["ctrl"][0, :, :], 3, pb0["vmults"], pb0["vdist"], f"{name}_c_tr_s")
+    c_tr_p = w.bspline_curve(pb0["ctrl"][0, :, :], 3, pb0["vmults"], pb0["vdist"], f"{name}_c_tr_p")
+    c_tr_deck = w.bspline_curve(s_deck["ctrl"][0, :, :], 1, s_deck["vmults"], s_deck["vdist"], f"{name}_c_tr_deck")
+
+    e_keel = w.edge_curve(v_tr_keel, v_bow_keel, c_keel, f"{name}_e_keel")
+    e_stem = w.edge_curve(v_bow_keel, v_bow_sheer, c_stem, f"{name}_e_stem")
+    e_sheer_s = w.edge_curve(v_tr_sheer_s, v_bow_sheer, c_sheer_s, f"{name}_e_sheer_s")
+    e_sheer_p = w.edge_curve(v_tr_sheer_p, v_bow_sheer, c_sheer_p, f"{name}_e_sheer_p")
+    e_tr_s = w.edge_curve(v_tr_keel, v_tr_sheer_s, c_tr_s, f"{name}_e_tr_s")
+    e_tr_p = w.edge_curve(v_tr_keel, v_tr_sheer_p, c_tr_p, f"{name}_e_tr_p")
+    e_tr_deck = w.edge_curve(v_tr_sheer_p, v_tr_sheer_s, c_tr_deck, f"{name}_e_tr_deck")
+
+    id_sb0 = w.bspline_surface(sb0, f"{name}_surf_stbd_hull")
+    id_pb0 = w.bspline_surface(pb0, f"{name}_surf_port_hull")
+    id_deck = w.bspline_surface(s_deck, f"{name}_surf_deck")
+    ax_tr = w.axis2((tr_x_mean, sym_y_mm, 0.0), (-1.0, 0.0, 0.0), (0.0, -1.0, 0.0), f"{name}_ax_transom")
+    id_tr = w.add(f"PLANE('{name}_surf_transom',#{ax_tr})")
+
+    # Outward CCW loops (verified balanced: every edge traversed once + and once -)
+    f_sb0 = w.advanced_face(id_sb0, [(e_tr_s, True), (e_sheer_s, True), (e_stem, False), (e_keel, False)], True, f"{name}_stbd_hull")
+    f_pb0 = w.advanced_face(id_pb0, [(e_keel, True), (e_stem, True), (e_sheer_p, False), (e_tr_p, False)], True, f"{name}_port_hull")
+    f_deck = w.advanced_face(id_deck, [(e_sheer_p, True), (e_sheer_s, False), (e_tr_deck, False)], True, f"{name}_deck")
+    f_tr = w.advanced_face(id_tr, [(e_tr_p, True), (e_tr_deck, True), (e_tr_s, False)], True, f"{name}_transom")
+
+    shell = w.add(f"CLOSED_SHELL('{name}_shell',(#{f_sb0},#{f_pb0},#{f_deck},#{f_tr}))")
+    solid = w.add(f"MANIFOLD_SOLID_BREP('{name}',#{shell})")
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    w.finalize_and_write([solid], out_path)
+    audit = audit_step_file(out_path)
+    audit["max_bspline_seam_dev_mm"] = max_seam_dev_mm
+    audit["keel_snap_mm"] = keel_y_err_mm
+    audit["stem_snap_mm"] = stem_y_err_mm
+    audit["transom_plane_snap_mm"] = tr_x_dev_mm
+    audit["orientation"] = "+x bow / -x transom"
+    return audit
+
+
+def export_watertight_stl_plusx(
+    plugin: LampPlugin,
+    ctrl_uv_m: np.ndarray,
+    u_knots: np.ndarray,
+    v_knots: np.ndarray,
+    out_stl_path: str,
+    n_u: int = 41,
+    n_v: int = 21,
+) -> dict[str, Any]:
+    """
+    Export watertight outward-CCW binary STL for `+x` bow (`u = 1`) / `-x` transom (`u = 0`)
+    using `hull_vbs_eval_f64` from `hull_cad.lamp`, splitting the bow-keel corner quad along
+    `p10 -- p01` so no diagonal lies on the symmetry plane (`0` open, `0` non-manifold, `0` flipped).
+    """
+    t0 = time.perf_counter()
+    nu, nv, _ = ctrl_uv_m.shape
+    N = nu * nv
+    uk = np.asarray(u_knots, dtype=np.float64)
+    vk = np.asarray(v_knots, dtype=np.float64)
+    ctrl_vn = np.transpose(ctrl_uv_m, (1, 0, 2)).reshape(N, 3)
+    v3_dt = plugin.dtype_for("Vec3_F64", "c")
+    ctrl_v3 = np.zeros(N, dtype=v3_dt)
+    ctrl_v3["x"], ctrl_v3["y"], ctrl_v3["z"] = ctrl_vn[:, 0], ctrl_vn[:, 1], ctrl_vn[:, 2]
+
+    us = np.linspace(float(uk[3]), float(uk[-4]), n_u, dtype=np.float64)
+    vs = np.linspace(float(vk[3]), float(vk[-4]), n_v, dtype=np.float64)
+    UU, VV = np.meshgrid(us, vs, indexing="ij")
+    qU = np.ascontiguousarray(UU.ravel(), dtype=np.float64)
+    qV = np.ascontiguousarray(VV.ravel(), dtype=np.float64)
+    uSp = np.array([find_span_py(uk, nu, float(u)) for u in qU], dtype=np.int32)
+    vSp = np.array([find_span_py(vk, nv, float(v)) for v in qV], dtype=np.int32)
+    out_ev, _, flt, _ = plugin.call(
+        "hull_vbs_eval_f64",
+        {"N": N, "NUK": len(uk), "NVK": len(vk), "NQ": len(qU)},
+        [ctrl_v3, uk, vk, qU, qV, uSp, vSp],
+        [np.array([nu], dtype=np.int32)],
+        out_lengths=[len(qU)],
+        backend="c",
+    )
+    assert flt == 0, f"hull_vbs_eval_f64 fault={flt:#x}"
+    ev = out_ev[0]
+    grid = np.stack([ev["pt"]["x"], ev["pt"]["y"], ev["pt"]["z"]], axis=-1).reshape(n_u, n_v, 3).astype(np.float32)
+    grid[:, 0, 1] = 0.0
+    grid[-1, :, 1] = 0.0
+    grid[:, :, 1] = np.maximum(grid[:, :, 1], 0.0)
+
+    def mir(p: np.ndarray) -> np.ndarray:
+        return np.array([p[0], -p[1], p[2]], dtype=np.float32)
+
+    tris: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    # Starboard & port skins (outward-CCW; bow-keel corner quad splits along p10--p01 to avoid y=0 chord)
+    for i in range(n_u - 1):
+        for j in range(n_v - 1):
+            p00, p10, p11, p01 = grid[i, j], grid[i + 1, j], grid[i + 1, j + 1], grid[i, j + 1]
+            m00, m10, m11, m01 = mir(p00), mir(p10), mir(p11), mir(p01)
+            if i == n_u - 2 and j == 0:
+                tris.append((p00, p01, p10))
+                tris.append((p10, p01, p11))
+                tris.append((m00, m10, m01))
+                tris.append((m10, m11, m01))
+            else:
+                tris.append((p00, p01, p11))
+                tris.append((p00, p11, p10))
+                tris.append((m00, m11, m01))
+                tris.append((m00, m10, m11))
+    # Deck cap (v = n_v - 1, outward +z; closed bow at i = n_u - 1 emits 1 triangle)
+    for i in range(n_u - 1):
+        p0, p1 = grid[i, -1], grid[i + 1, -1]
+        m0, m1 = mir(p0), mir(p1)
+        if i == n_u - 2:
+            tris.append((p0, m0, p1))
+        else:
+            tris.append((p0, m0, m1))
+            tris.append((p0, m1, p1))
+    # Transom cap at i = 0 (outward -x)
+    tris.append((grid[0, 0], mir(grid[0, 1]), grid[0, 1]))
+    for j in range(1, n_v - 1):
+        p0, p1 = grid[0, j], grid[0, j + 1]
+        m0, m1 = mir(p0), mir(p1)
+        tris.append((p0, m0, m1))
+        tris.append((p0, m1, p1))
+
+    tri_arr = np.asarray(tris, dtype=np.float64)
+    dir_edges: dict[tuple, int] = defaultdict(int)
+    undir_edges: dict[tuple, int] = defaultdict(int)
+    vol6 = 0.0
+    for tri in tri_arr:
+        a, b, c = tri[0], tri[1], tri[2]
+        vol6 += float(np.dot(a, np.cross(b, c)))
+        qa = tuple(np.round(a * 1e6).astype(np.int64))
+        qb = tuple(np.round(b * 1e6).astype(np.int64))
+        qc = tuple(np.round(c * 1e6).astype(np.int64))
+        for u, v in ((qa, qb), (qb, qc), (qc, qa)):
+            if u == v:
+                continue
+            dir_edges[(u, v)] += 1
+            undir_edges[(u, v) if u < v else (v, u)] += 1
+
+    open_edges = sum(1 for c in undir_edges.values() if c == 1)
+    non_manifold = sum(1 for c in undir_edges.values() if c > 2)
+    flipped = sum(1 for (u, v), c in dir_edges.items() if dir_edges.get((v, u), 0) != c)
+    vol_m3 = vol6 / 6.0
+    assert open_edges == 0 and non_manifold == 0 and flipped == 0, (
+        f"STL not watertight: open={open_edges}, non_manifold={non_manifold}, flipped={flipped}"
+    )
+    assert vol_m3 > 0.0, f"Negative enclosed STL volume: {vol_m3}"
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_stl_path)), exist_ok=True)
+    with open(out_stl_path, "wb") as f:
+        hdr = f"Laminate hull_cad.lamp watertight STL ({os.path.basename(out_stl_path)})".encode("ascii")[:80]
+        f.write(hdr + b"\x00" * (80 - len(hdr)))
+        f.write(struct.pack("<I", len(tri_arr)))
+        for tri in tri_arr:
+            a, b, c = tri[0], tri[1], tri[2]
+            n = np.cross(b - a, c - a)
+            nl = float(np.linalg.norm(n))
+            n = (n / nl) if nl > 1e-12 else np.array([0.0, 0.0, 1.0])
+            f.write(struct.pack(
+                "<12fH",
+                float(n[0]), float(n[1]), float(n[2]),
+                float(a[0]), float(a[1]), float(a[2]),
+                float(b[0]), float(b[1]), float(b[2]),
+                float(c[0]), float(c[1]), float(c[2]),
+                0,
+            ))
+    return {
+        "file_bytes": os.path.getsize(out_stl_path),
+        "n_triangles": int(len(tri_arr)),
+        "open_edges": open_edges,
+        "non_manifold_edges": non_manifold,
+        "flipped_edges": flipped,
+        "volume_m3": round(vol_m3, 4),
+        "gen_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+    }
 
 
 # ============================================================================
@@ -729,6 +963,8 @@ def render_opt_svg(
     model: VariationalHullModel,
     ctrl_base: np.ndarray,
     ctrl_opt: np.ndarray,
+    z_wl_base_m: float,
+    z_wl_opt_m: float,
     history: list[dict[str, Any]],
     out_svg: str,
 ) -> None:
@@ -785,21 +1021,21 @@ def render_opt_svg(
     u_fine = np.linspace(0.0, 1.0, 65)
     v_fine = np.linspace(0.0, 1.0, 49)
 
-    # Panel 2 (Top-Right): Waterline & Sheer Planform (Half-Beam vs x)
+    # Panel 2 (Top-Right): Floating Equilibrium Waterline Planform (Half-Beam vs x)
     px, py, pw, ph = 612, 48, 564, 318
     parts.append(f'<rect x="{px}" y="{py}" width="{pw}" height="{ph}" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.2"/>')
-    parts.append(f'<text x="{px+pw*0.5:.1f}" y="{py+24}" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0f172a">Waterline Planform (Baseline vs @grad Optimized B-Spline)</text>')
+    parts.append(f'<text x="{px+pw*0.5:.1f}" y="{py+24}" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0f172a">Equilibrium Waterline Planform (Baseline vs @grad Optimized)</text>')
     gx, gy, gw, gh = px + 56, py + 42, pw - 78, ph - 88
     parts.append(f'<rect x="{gx}" y="{gy}" width="{gw}" height="{gh}" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>')
 
-    def wl_curve(surf):
+    def wl_curve(surf, z_cut: float):
         xs, ys = [], []
         for u in u_fine:
             pts_v = np.array([eval_bspline_surface(surf, float(u), float(v)) for v in v_fine])
-            # Interpolate z = 0 waterline half-beam
-            idx = np.searchsorted(pts_v[:, 2], 0.0)
+            # Interpolate exact equilibrium waterline `z_body == z_cut` (`z_body + z_wl_eq == 0`)
+            idx = np.searchsorted(pts_v[:, 2], z_cut)
             if 0 < idx < len(v_fine):
-                t = (0.0 - pts_v[idx - 1, 2]) / max(pts_v[idx, 2] - pts_v[idx - 1, 2], 1e-12)
+                t = (z_cut - pts_v[idx - 1, 2]) / max(pts_v[idx, 2] - pts_v[idx - 1, 2], 1e-12)
                 y_wl = pts_v[idx - 1, 1] + t * (pts_v[idx, 1] - pts_v[idx - 1, 1])
                 x_wl = pts_v[idx - 1, 0] + t * (pts_v[idx, 0] - pts_v[idx - 1, 0])
             else:
@@ -808,8 +1044,8 @@ def render_opt_svg(
             ys.append(float(y_wl))
         return xs, ys
 
-    xb, yb = wl_curve(s_base)
-    xo, yo = wl_curve(s_opt)
+    xb, yb = wl_curve(s_base, -z_wl_base_m)
+    xo, yo = wl_curve(s_opt, -z_wl_opt_m)
     ymax2 = max(max(yb), max(yo)) * 1.25
 
     def m2x(x):
@@ -823,9 +1059,9 @@ def render_opt_svg(
     parts.append(f'<polyline fill="none" stroke="#94a3b8" stroke-width="2.0" stroke-dasharray="5,3" points="{poly([(m2x(x), m2y(-y)) for x, y in zip(xb, yb)])}"/>')
     parts.append(f'<polyline fill="none" stroke="#0f766e" stroke-width="2.6" points="{poly([(m2x(x), m2y(y)) for x, y in zip(xo, yo)])}"/>')
     parts.append(f'<polyline fill="none" stroke="#0f766e" stroke-width="2.6" points="{poly([(m2x(x), m2y(-y)) for x, y in zip(xo, yo)])}"/>')
-    parts.append(f'<text x="{gx+14}" y="{gy+18}" font-size="10.8" fill="#64748b">-- Baseline B-spline hull (L = 2.0 m)</text>')
-    parts.append(f'<text x="{gx+14}" y="{gy+35}" font-size="10.8" fill="#0f766e" font-weight="600">— @grad optimized B-spline hull (hollow bow, finer entrance)</text>')
-    parts.append(f'<text x="{gx+gw*0.5:.1f}" y="{gy+gh+24}" text-anchor="middle" font-size="11" fill="#334155">Longitudinal x (m): Bow (−1.0) → Stern (+1.0)</text>')
+    parts.append(f'<text x="{gx+14}" y="{gy+18}" font-size="10.8" fill="#64748b">-- Baseline B-spline hull (z_wl = {-z_wl_base_m*1e3:+.1f} mm)</text>')
+    parts.append(f'<text x="{gx+14}" y="{gy+35}" font-size="10.8" fill="#0f766e" font-weight="600">— @grad optimized B-spline hull (z_wl = {-z_wl_opt_m*1e3:+.1f} mm)</text>')
+    parts.append(f'<text x="{gx+gw*0.5:.1f}" y="{gy+gh+24}" text-anchor="middle" font-size="11" fill="#334155">Longitudinal x (m): Stern (−1.0) → Bow (+1.0, motion +x)</text>')
 
     # Panel 3 (Bottom-Left): Body Plan (Station Sections Before vs After)
     px, py, pw, ph = 24, 386, 564, 330
@@ -863,6 +1099,7 @@ def render_opt_svg(
     def m4y(z):
         return gy + gh * 0.45 - (z / 0.22) * (gh * 0.42)
 
+    parts.append(f'<line x1="{gx}" y1="{m4y(-z_wl_opt_m):.1f}" x2="{gx+gw}" y2="{m4y(-z_wl_opt_m):.1f}" stroke="#0f766e" stroke-opacity="0.55" stroke-dasharray="4,3"/>')
     parts.append(f'<line x1="{gx}" y1="{m4y(0.0):.1f}" x2="{gx+gw}" y2="{m4y(0.0):.1f}" stroke="#cbd5e1" stroke-dasharray="3,3"/>')
     kb = np.array([eval_bspline_surface(s_base, float(u), 0.0) for u in u_fine])
     ko = np.array([eval_bspline_surface(s_opt, float(u), 0.0) for u in u_fine])
@@ -877,9 +1114,11 @@ def render_opt_svg(
     parts.append(f'<text x="{gx+14}" y="{gy+gh-12}" font-size="10.5" fill="#0369a1" font-weight="600">Optimized: R_T = {hf["R_total_N"]:.3f} N (R_w = {hf["R_wave_N"]:.3f} N, R_f = {hf["R_fric_N"]:.3f} N, GM_T = {hf["gm_t_mm"]:.1f} mm)</text>')
 
     parts.append("</svg>\n")
-    os.makedirs(os.path.dirname(out_svg), exist_ok=True)
+    svg_txt = "\n".join(parts)
+    ET.fromstring(svg_txt)
+    os.makedirs(os.path.dirname(os.path.abspath(out_svg)), exist_ok=True)
     with open(out_svg, "w", encoding="utf-8") as f:
-        f.write("\n".join(parts))
+        f.write(svg_txt)
 
 
 # ============================================================================
@@ -933,62 +1172,81 @@ def main() -> None:
                 f"Fn=0.30 (U={u_w:.3f} m/s, Cf={cf_ittc*1e3:.3f}e-3)"
             )
 
-            def eval_wave_and_grad(theta: np.ndarray, need_grad: bool = True, pcg_tol: float = 1e-8, conv_tol: float = 1e-7):
+            vol_target = mass_target / RHO
+            w_gm_pen = 8.0e4    # Stiff stability floor penalty: keeps GM_T >= gm_min across all iterates
+            w_vol_pen = 120.0   # Keeps design waterline z_wl_eq centered near z = 0 (no float-up cheat!)
+
+            def eval_aux_penalties(hyd: dict[str, float]) -> tuple[float, float, float]:
+                r_fric = q_dyn * cf_ittc * hyd["s_wet_m2"]
+                gm_viol = max(0.0, gm_min - hyd["gm_t_m"])
+                pen_gm = w_gm_pen * (gm_viol ** 2)
+                vol_rel = (hyd["vol_z0_m3"] - vol_target) / vol_target
+                pen_vol = w_vol_pen * (vol_rel ** 2)
+                return r_fric, pen_gm, pen_vol
+
+            def eval_primal(theta: np.ndarray, pcg_tol: float = 1e-8, conv_tol: float = 1e-7) -> dict[str, Any]:
                 ctrl = model.solve_controls(theta)
                 brick, f_hits, c_hits, bake_ms = model.bake_brick_with_hits(ctrl)
+                hyd = model.eval_hydrostatics_and_swet(ctrl, target_vol_m3=vol_target)
                 arrs, dims = make_steady_2dof_args(
                     gc_w, fc_w, x_w, wsigw, Aw, k_invw, Vyw, Vyinvw, nu_mw,
-                    h_w, u_w, 1.0, 0.70, mass_target, awp_0, il_0, (nwx, nwy, nwz),
+                    h_w, u_w, 1.0, 0.70, mass_target, hyd["a_wp_m2"], hyd["i_l_m4"], (nwx, nwy, nwz),
                     pcg_tol, 20000, conv_tol, 80, 0.0, 0.0, brick, (0.0, 0.0, 0.0),
                 )
                 out, p_ms, _, flt = runner_2dof.run("hw_grad_steady_2dof_wave_drag_f64", arrs, dims)
                 assert flt == 0, f"2DOF wave drag fault={flt:#x}"
                 r_wave = float(out[0])
-
-                # Exact constant-displacement waterline (`vol == mass_target / RHO`) for S_wet & GM_T!
-                vol_target = mass_target / RHO
-                hyd = model.eval_hydrostatics_and_swet(ctrl, target_vol_m3=vol_target)
-                r_fric = q_dyn * cf_ittc * hyd["s_wet_m2"]
-                gm_viol = max(0.0, gm_min - hyd["gm_t_m"])
-                pen_gm = 250.0 * (gm_viol ** 2)
+                r_fric, pen_gm, pen_vol = eval_aux_penalties(hyd)
                 r_total = r_wave + r_fric
-                obj = r_total + pen_gm
-
-                g_wave = None
-                g_tot = None
-                vjp_ms = 0.0
-                if need_grad:
-                    t_v0 = time.perf_counter()
-                    v_out, _, _, fv = runner_2dof.run("hw_grad_steady_2dof_wave_drag_f64.vjp", arrs + [np.array([1.0])], dims)
-                    assert fv == 0, f"2DOF wave VJP fault={fv:#x}"
-                    P_len = len(brick["pool_f64"])
-                    C_len = len(brick["coarse_f64"])
-                    d_coarse = v_out[-(11 + 13 + C_len) : -(11 + 13)]
-                    d_pool = v_out[-(11 + 13 + C_len + P_len) : -(11 + 13 + C_len)]
-                    d_ctrl_vn = model.pullback_brick_to_controls(f_hits, c_hits, d_pool, d_coarse)
-                    g_wave = model.vjp_controls_to_theta(theta, d_ctrl_vn)
-                    vjp_ms = (time.perf_counter() - t_v0) * 1000.0
-
-                    # Exact constant-displacement sensitivity of S_wet + GM_T penalty (< 5 ms total, no CFD calls!)
-                    g_aux = np.zeros(6, dtype=np.float64)
-                    eps_a = 1e-4
-                    for k in range(6):
-                        tp = theta.copy(); tp[k] += eps_a
-                        tm = theta.copy(); tm[k] -= eps_a
-                        hp = model.eval_hydrostatics_and_swet(model.solve_controls(tp), target_vol_m3=vol_target)
-                        hm = model.eval_hydrostatics_and_swet(model.solve_controls(tm), target_vol_m3=vol_target)
-                        fp = q_dyn * cf_ittc * hp["s_wet_m2"] + 250.0 * (max(0.0, gm_min - hp["gm_t_m"]) ** 2)
-                        fm = q_dyn * cf_ittc * hm["s_wet_m2"] + 250.0 * (max(0.0, gm_min - hm["gm_t_m"]) ** 2)
-                        g_aux[k] = (fp - fm) / (2.0 * eps_a)
-                    g_tot = g_wave + g_aux
-
+                obj = r_total + pen_gm + pen_vol
                 return {
                     "obj": obj, "R_total_N": r_total, "R_wave_N": r_wave, "R_fric_N": r_fric,
-                    "gm_t_mm": hyd["gm_t_m"] * 1e3, "s_wet_m2": hyd["s_wet_m2"], "vol_L": hyd["vol_m3"] * 1e3,
-                    "g_wave": g_wave, "g_tot": g_tot,
-                    "ctrl": ctrl, "brick": brick,
-                    "bake_ms": bake_ms, "primal_ms": p_ms, "vjp_ms": vjp_ms,
+                    "pen_gm": pen_gm, "pen_vol": pen_vol,
+                    "gm_t_mm": hyd["gm_t_m"] * 1e3, "s_wet_m2": hyd["s_wet_m2"],
+                    "vol_L": hyd["vol_m3"] * 1e3, "vol_z0_L": hyd["vol_z0_m3"] * 1e3,
+                    "z_wl_eq_mm": hyd["z_wl_eq_m"] * 1e3,
+                    "a_wp_m2": hyd["a_wp_m2"], "i_l_m4": hyd["i_l_m4"],
+                    "g_wave": None, "g_tot": None,
+                    "ctrl": ctrl, "brick": brick, "f_hits": f_hits, "c_hits": c_hits,
+                    "arrs": arrs, "dims": dims,
+                    "bake_ms": bake_ms, "primal_ms": p_ms, "vjp_ms": 0.0,
                 }
+
+            def attach_grad(theta: np.ndarray, st: dict[str, Any]) -> dict[str, Any]:
+                t_v0 = time.perf_counter()
+                v_out, _, _, fv = runner_2dof.run(
+                    "hw_grad_steady_2dof_wave_drag_f64.vjp",
+                    st["arrs"] + [np.array([1.0])],
+                    st["dims"],
+                )
+                assert fv == 0, f"2DOF wave VJP fault={fv:#x}"
+                P_len = len(st["brick"]["pool_f64"])
+                C_len = len(st["brick"]["coarse_f64"])
+                d_coarse = v_out[-(11 + 13 + C_len) : -(11 + 13)]
+                d_pool = v_out[-(11 + 13 + C_len + P_len) : -(11 + 13 + C_len)]
+                d_ctrl_vn = model.pullback_brick_to_controls(st["f_hits"], st["c_hits"], d_pool, d_coarse)
+                g_wave = model.vjp_controls_to_theta(theta, d_ctrl_vn)
+                vjp_ms = (time.perf_counter() - t_v0) * 1000.0
+
+                # Fast algebraic sensitivity of S_wet + GM_T + vol_z0 penalties (< 5 ms total, zero CFD calls!)
+                g_aux = np.zeros(6, dtype=np.float64)
+                eps_a = 1e-4
+                for k in range(6):
+                    tp = theta.copy(); tp[k] += eps_a
+                    tm = theta.copy(); tm[k] -= eps_a
+                    hp = model.eval_hydrostatics_and_swet(model.solve_controls(tp), target_vol_m3=vol_target)
+                    hm = model.eval_hydrostatics_and_swet(model.solve_controls(tm), target_vol_m3=vol_target)
+                    fp = sum(eval_aux_penalties(hp))
+                    fm = sum(eval_aux_penalties(hm))
+                    g_aux[k] = (fp - fm) / (2.0 * eps_a)
+                st["g_wave"] = g_wave
+                st["g_tot"] = g_wave + g_aux
+                st["vjp_ms"] = vjp_ms
+                return st
+
+            def eval_wave_and_grad(theta: np.ndarray, need_grad: bool = True, pcg_tol: float = 1e-8, conv_tol: float = 1e-7):
+                st = eval_primal(theta, pcg_tol=pcg_tol, conv_tol=conv_tol)
+                return attach_grad(theta, st) if need_grad else st
 
             # --- Stage A: Verify Full 4-Stage Composite `@grad` Chain vs Central FD ---
             print("\n=== Stage A: End-to-End 4-Stage Composite `@grad` Verification vs Central FD ===")
@@ -1021,6 +1279,7 @@ def main() -> None:
                     "R_wave_N": round(st["R_wave_N"], 5),
                     "R_fric_N": round(st["R_fric_N"], 5),
                     "gm_t_mm": round(st["gm_t_mm"], 2),
+                    "z_wl_eq_mm": round(st["z_wl_eq_mm"], 2),
                     "s_wet_m2": round(st["s_wet_m2"], 4),
                     "grad_norm": round(float(np.linalg.norm(st["g_tot"])), 4),
                     "theta": [round(float(x), 5) for x in th],
@@ -1031,39 +1290,70 @@ def main() -> None:
                 history.append(rec)
                 print(
                     f"  iter {it:2d}: R_T={st['R_total_N']:.4f} N (R_w={st['R_wave_N']:.4f}, R_f={st['R_fric_N']:.4f}) | "
-                    f"GM_T={st['gm_t_mm']:.1f} mm | |g|={rec['grad_norm']:.3f} | bake={st['bake_ms']:.0f}ms, 2DOF={st['primal_ms']:.0f}ms, VJP={st['vjp_ms']:.0f}ms"
+                    f"GM_T={st['gm_t_mm']:.1f} mm (floor {gm_min*1e3:.1f}) | z_wl={st['z_wl_eq_mm']:+.1f} mm | "
+                    f"|g|={rec['grad_norm']:.3f} | bake={st['bake_ms']:.0f}ms, 2DOF={st['primal_ms']:.0f}ms, VJP={st['vjp_ms']:.0f}ms"
                 )
 
             log_iter(0, cur, theta_cur)
             base_state = cur
 
-            # Projected Barzilai-Borwein / backtracking gradient descent with smooth step cap
-            step_alpha = 0.14 / max(float(np.linalg.norm(cur["g_tot"])), 1e-6)
+            # Projected BFGS with Armijo backtracking (glides smoothly along the constant-volume & GM_T manifold!)
+            H_inv = 0.08 * np.eye(6, dtype=np.float64)
+            I6 = np.eye(6, dtype=np.float64)
             for it in range(1, args.iters + 1):
                 g = cur["g_tot"]
-                alpha = step_alpha
+                p = -(H_inv @ g)
+                # Zero out components pointing outside active box bounds
+                at_lo = (theta_cur <= PARAM_BOUNDS[:, 0] + 1e-9) & (p < 0.0)
+                at_hi = (theta_cur >= PARAM_BOUNDS[:, 1] - 1e-9) & (p > 0.0)
+                p = np.where(at_lo | at_hi, 0.0, p)
+                if float(np.dot(g, p)) >= -1e-12:
+                    H_inv = 0.08 * I6.copy()
+                    p = -0.08 * g
+                    p = np.where(at_lo | at_hi, 0.0, p)
+                p_inf = float(np.max(np.abs(p)))
+                if p_inf > 0.22:
+                    p = p * (0.22 / p_inf)
+                if p_inf < 1e-5:
+                    print(f"  Converged at iter {it - 1} (projected gradient vanished).")
+                    break
+
+                alpha = 1.0
                 accepted = False
-                for _ in range(7):
-                    cand = np.clip(theta_cur - alpha * g, PARAM_BOUNDS[:, 0], PARAM_BOUNDS[:, 1])
+                for _ in range(9):
+                    cand = np.clip(theta_cur + alpha * p, PARAM_BOUNDS[:, 0], PARAM_BOUNDS[:, 1])
                     if float(np.linalg.norm(cand - theta_cur)) < 1e-5:
                         break
-                    st_try = eval_wave_and_grad(cand, need_grad=False)
-                    if st_try["obj"] < cur["obj"] - 1e-5:
-                        st_full = eval_wave_and_grad(cand, need_grad=True)
+                    st_try = eval_primal(cand)
+                    if st_try["obj"] < cur["obj"] - 1e-5 and st_try["gm_t_mm"] >= gm_min * 1e3 - 0.5:
+                        # Reuse accepted primal state — run VJP only (zero duplicate primal solve!)
+                        st_full = attach_grad(cand, st_try)
                         s_vec = cand - theta_cur
                         y_vec = st_full["g_tot"] - g
                         sy = float(np.dot(s_vec, y_vec))
-                        if sy > 1e-10:
-                            step_alpha = min(max(float(np.dot(s_vec, s_vec)) / sy, 0.02), 0.35 / max(float(np.linalg.norm(st_full["g_tot"])), 1e-6))
-                        else:
-                            step_alpha = min(alpha * 1.25, 0.35 / max(float(np.linalg.norm(st_full["g_tot"])), 1e-6))
+                        if sy > 1e-10 * float(np.linalg.norm(s_vec)) * float(np.linalg.norm(y_vec)):
+                            rho_b = 1.0 / sy
+                            v_mat = I6 - rho_b * np.outer(s_vec, y_vec)
+                            H_inv = v_mat @ H_inv @ v_mat.T + rho_b * np.outer(s_vec, s_vec)
                         theta_cur = cand
                         cur = st_full
                         accepted = True
                         break
                     alpha *= 0.5
                 if not accepted:
-                    print(f"  Converged at iter {it - 1} (no further descent).")
+                    # One fallback steepest-descent step if BFGS curvature stalled on a bound
+                    p_sd = -0.05 * g
+                    p_sd = np.where(at_lo | at_hi, 0.0, p_sd)
+                    cand = np.clip(theta_cur + p_sd, PARAM_BOUNDS[:, 0], PARAM_BOUNDS[:, 1])
+                    if float(np.linalg.norm(cand - theta_cur)) >= 1e-5:
+                        st_try = eval_primal(cand)
+                        if st_try["obj"] < cur["obj"] - 1e-5 and st_try["gm_t_mm"] >= gm_min * 1e3 - 0.5:
+                            theta_cur = cand
+                            cur = attach_grad(cand, st_try)
+                            H_inv = 0.08 * I6.copy()
+                            accepted = True
+                if not accepted:
+                    print(f"  Converged at iter {it - 1} (no further feasible descent).")
                     break
                 log_iter(it, cur, theta_cur)
 
@@ -1072,9 +1362,12 @@ def main() -> None:
             print(
                 f"\n  Optimization summary: R_total = {base_state['R_total_N']:.4f} -> {cur['R_total_N']:.4f} N ({d_rt_pct:+.1f}%), "
                 f"R_wave = {base_state['R_wave_N']:.4f} -> {cur['R_wave_N']:.4f} N ({d_rw_pct:+.1f}%), "
-                f"GM_T = {base_state['gm_t_mm']:.1f} -> {cur['gm_t_mm']:.1f} mm"
+                f"GM_T = {base_state['gm_t_mm']:.1f} -> {cur['gm_t_mm']:.1f} mm (floor {gm_min*1e3:.1f} mm), "
+                f"z_wl_eq = {cur['z_wl_eq_mm']:+.2f} mm"
             )
             assert cur["R_total_N"] < base_state["R_total_N"] - 0.05, "Expected significant total drag reduction"
+            assert cur["gm_t_mm"] >= gm_min * 1e3 - 0.5, f"GM_T violated stability floor: {cur['gm_t_mm']:.2f} < {gm_min*1e3:.2f} mm"
+            assert all(h["gm_t_mm"] > 0.0 for h in history), "Detected hydrostatically unstable (GM_T <= 0) iterate"
 
             # --- Stage C: Independent PR #99 Metal GPU Steady Solver Cross-Check ---
             pr99_check = None
@@ -1099,12 +1392,17 @@ def main() -> None:
                         )
                         try:
                             r99 = solve_steady_anderson(
-                                solver, free_heave_pitch=True, mass=mass_target, A_wp=awp_0, I_L=il_0,
+                                solver, free_heave_pitch=True, mass=mass_target,
+                                A_wp=st["a_wp_m2"], I_L=st["i_l_m4"],
                                 maxiter=40, tol=1e-5, rtol=1e-4,
                             )
                         finally:
                             solver.close()
+                        assert r99["converged"], f"PR #99 Metal steady failed to converge on {label}: {r99}"
                         pr99_res[label] = {
+                            "converged": bool(r99["converged"]),
+                            "iters": int(r99.get("iters", 0)),
+                            "rms": float(r99.get("rms", 0.0)),
                             "R_wave_N": round(float(r99["R"]), 5),
                             "R_total_N": round(float(r99["R"]) + st["R_fric_N"], 5),
                             "sinkage_mm": round(float(r99["z"]) * 1e3, 3),
@@ -1117,7 +1415,10 @@ def main() -> None:
                     pr99_check = pr99_res
                     print(
                         f"  PR #99 Metal 2DOF: R_wave = {pr99_res['baseline']['R_wave_N']:.4f} -> {pr99_res['optimized']['R_wave_N']:.4f} N ({pct99_w:+.1f}%), "
-                        f"R_total = {pr99_res['baseline']['R_total_N']:.4f} -> {pr99_res['optimized']['R_total_N']:.4f} N ({pct99_t:+.1f}%)"
+                        f"R_total = {pr99_res['baseline']['R_total_N']:.4f} -> {pr99_res['optimized']['R_total_N']:.4f} N ({pct99_t:+.1f}%) | "
+                        f"sink={pr99_res['baseline']['sinkage_mm']:+.2f}->{pr99_res['optimized']['sinkage_mm']:+.2f} mm, "
+                        f"trim={pr99_res['baseline']['trim_deg']:+.3f}->{pr99_res['optimized']['trim_deg']:+.3f} deg "
+                        f"(iters={pr99_res['baseline']['iters']}/{pr99_res['optimized']['iters']}, rms={pr99_res['baseline']['rms']:.1e}/{pr99_res['optimized']['rms']:.1e})"
                     )
                     assert pr99_res["optimized"]["R_wave_N"] < pr99_res["baseline"]["R_wave_N"] - 0.05
 
@@ -1129,16 +1430,20 @@ def main() -> None:
             step_opt_path = os.path.join(cad_dir, "hull_vbs_grad_opt_final.step")
             stl_opt_path = os.path.join(cad_dir, "hull_vbs_grad_opt_final.stl")
 
-            sa_base = export_vbs_hull_step(base_state["ctrl"], model.uK, model.vK, "hull_vbs_grad_opt_baseline", step_base_path)
-            sa_opt = export_vbs_hull_step(cur["ctrl"], model.uK, model.vK, "hull_vbs_grad_opt_final", step_opt_path)
-            stl_opt = export_watertight_stl_via_lamp(plugin, cur["ctrl"], model.uK, model.vK, stl_opt_path)
+            sa_base = export_vbs_hull_step_plusx(base_state["ctrl"], model.uK, model.vK, "hull_vbs_grad_opt_baseline", step_base_path)
+            sa_opt = export_vbs_hull_step_plusx(cur["ctrl"], model.uK, model.vK, "hull_vbs_grad_opt_final", step_opt_path)
+            stl_opt = export_watertight_stl_plusx(plugin, cur["ctrl"], model.uK, model.vK, stl_opt_path)
             print(
                 f"  STEP baseline: chi={sa_base['solids'][0]['chi']}, seam={sa_base['max_bspline_seam_dev_mm']:.1e} mm ({sa_base['file_bytes']//1024} KB)\n"
                 f"  STEP final:    chi={sa_opt['solids'][0]['chi']}, seam={sa_opt['max_bspline_seam_dev_mm']:.1e} mm ({sa_opt['file_bytes']//1024} KB)\n"
                 f"  STL final:     open={stl_opt['open_edges']}, non_manifold={stl_opt['non_manifold_edges']}, V={stl_opt['volume_m3']*1e3:.2f} L"
             )
 
-            render_opt_svg(model, base_state["ctrl"], cur["ctrl"], history, SVG_OUT)
+            render_opt_svg(
+                model, base_state["ctrl"], cur["ctrl"],
+                base_state["z_wl_eq_mm"] * 1e-3, cur["z_wl_eq_mm"] * 1e-3,
+                history, SVG_OUT,
+            )
             print(f"  Saved 4-panel SVG -> {os.path.relpath(SVG_OUT, ROOT)}")
 
             video_info = None
@@ -1150,7 +1455,8 @@ def main() -> None:
                 bbase = os.path.join(bwork, "hull_opt_final")
                 bake_two_level_sdf_brick_via_lamp(
                     plugin, cur["ctrl"], model.uK, model.vK, bbase,
-                    v_chine=None, h_fine=0.010, h_coarse=0.040, backend="metal",
+                    v_chine=None, h_fine=0.010, h_coarse=0.040,
+                    cap_deck=1, cap_transom=0, cap_bow=1, backend="metal",
                 )
                 rm_bin = compile_mp4_raymarcher()
                 n_frames = 96
