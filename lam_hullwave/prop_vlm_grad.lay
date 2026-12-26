@@ -1,0 +1,499 @@
+// Differentiable Steady Cyclic-Symmetric Marine Propeller VLM (`@grad` Reverse-Mode AD).
+//
+// Models a Z-bladed rotating open-water marine propeller in uniform axial inflow `V_A = J * n * D`
+// using a single `NB x NB` dense `Solver.luSolve` by exploiting Z-fold cyclic symmetry and
+// folding the attached steady helical trailing vortex wake directly into the trailing-edge columns
+// of the aerodynamic influence coefficient (AIC) matrix:
+//
+//   (A_bound_cyclic + A_wake_cyclic) * gamma = (omega x xc - u_ext) . n
+//
+// Because steady wake circulation equals the bound trailing-edge circulation (`gamma_wake == gamma_TE`),
+// all adjacent chordwise shed segments cancel algebraically, leaving:
+//   - Bound blade-0 vortex rings (with TE segment `p2 -> p3` omitted on `isTe == 1` panels to match
+//     the cancelling wake `k = 0` leading edge `p3 -> p2` with zero phase lag),
+//   - Two helical trailing vortex filaments (`wp1 -> wp2`, `wp3 -> wp0`) per radial strip & wake step
+//     (plus optional far-downstream closing segment `wp2 -> wp3` on the final row).
+//
+// End-to-end `@grad` differentiates smoothly from `(KT, 10*KQ, etaO, KT_inv, 10*KQ_inv, clPen, Ae/A0)`
+// back through Kutta-Joukowski + Hoerner/ITTC-57 viscous profile drag, `Solver.luSolve`, Biot-Savart
+// AIC assembly, and 3D cylindrical blade wrapping to all radial design vectors:
+//   `(pitchD, camberC, chordD, skewD, rakeD, thickD)`.
+package hydro.prop_vlm_grad
+
+import stdlib.core.*
+import stdlib.vec.*
+
+// Per-panel blade-0 index & chordwise parameterization metadata (non-differentiable topology).
+case class PropPanelMeta(
+  ir:    I32, // Radial strip index in 0..NR-1
+  ic:    I32, // Chordwise index in 0..NC-1
+  upIdx: I32, // Upstream chordwise neighbor panel index (-1 at LE)
+  isTe:  I32, // 1 if trailing-edge panel (ic == NC-1), else 0
+  s0:    F64, // Panel physical LE chord fraction in [0, 1)
+  s1:    F64, // Panel physical TE chord fraction in (0, 1]
+)
+
+// Flat 2D index pair `(a, b)` for zero-division GPU `reduce2d` stages.
+case class PropPairIdx(
+  a: I32,
+  b: I32,
+)
+
+// Precomputed helical wake step rotation & axial index for one `(blade b, wake step k)` slot.
+// `closeFlag == 1.0` on the final downstream wake row `k == NK - 1` adds the closing segment.
+case class PropWakeRot(
+  cA:        F64,
+  sA:        F64,
+  kA:        F64,
+  cB:        F64,
+  sB:        F64,
+  kB:        F64,
+  closeFlag: F64,
+)
+
+// Operating point and physical constants (all F64 for clean C99/Metal ABI layout).
+case class PropParams(
+  diam:    F64, // Propeller diameter D [m]
+  nRps:    F64, // Shaft rotational speed n [rev/s]
+  jAdv:    F64, // Advance ratio J = V_A / (n * D)
+  rho:     F64, // Water density [kg/m^3]
+  nuCst:   F64, // Kinematic viscosity in centistokes [mm^2/s = 1e-6 m^2/s] (O(1) well-conditioned for AD/FD)
+  dxStep:  F64, // Axial helical wake advance per step V_conv * dt [m]
+  coreEps: F64, // Dimensionless Biot-Savart core factor (eps = coreEps * |r0|)
+  clMax:   F64, // Target sectional lift coefficient cap for cavitation/stall penalty
+  zBlades: F64, // Number of blades Z (must match `bladeRot.size`)
+)
+
+// Constructed blade-0 3D VLM panel (differentiable wrt radial design vectors).
+case class PropPanel(
+  p0:    Vec3[F64], // Vortex ring outer LE (r1, s_le_v)
+  p1:    Vec3[F64], // Vortex ring inner LE (r0, s_le_v)
+  p2:    Vec3[F64], // Vortex ring inner TE (r0, s_te_v)
+  p3:    Vec3[F64], // Vortex ring outer TE (r1, s_te_v)
+  xc:    Vec3[F64], // 3/4-chord collocation point
+  n:     Vec3[F64], // Unit suction-side normal
+  area:  F64,       // Physical panel area [m^2]
+  rMid:  F64,       // Mid-strip radius [m]
+  cMid:  F64,       // Mid-strip chord [m]
+  tMid:  F64,       // Mid-strip physical thickness [m]
+  upIdx: I32,
+  isTe:  I32,
+  ir:    I32,
+)
+
+// Open-water hydrodynamic performance + cavitation/area metrics.
+case class PropVlmOut(
+  kt:      F64, // Total thrust coefficient KT (inviscid + viscous)
+  kq10:    F64, // Total 10 * KQ torque coefficient (inviscid + viscous)
+  etaO:    F64, // Open-water efficiency (J / (2*pi)) * KT / KQ
+  ktInv:   F64, // Inviscid VLM KT
+  kq10Inv: F64, // Inviscid VLM 10 * KQ
+  clPen:   F64, // Smooth sectional cl excess penalty: sum(max(0, cl(r) - clMax)^2 * dr / R)
+  aeA0:    F64, // Expanded blade area ratio A_E / A_0 = Z * sum(area) / (pi * R^2)
+)
+
+// ============================================================================
+// 0. Pure Smooth Geometry & Biot-Savart Helpers (Zero Branch Discontinuities)
+// ============================================================================
+
+// Rotate vector `p` about the x-axis by angle `th` given `(c = cos(th), s = sin(th))`:
+// `(x, y*c - z*s, y*s + z*c)`. Matches right-handed wake helix trailing behind CW blade.
+def propRotX(p: Vec3[F64], c: F64, s: F64): Vec3[F64] = {
+  Vec3(p.x, p.y * c - p.z * s, p.y * s + p.z * c)
+}
+
+// Parabolic meanline camber shape `psi(s) = 4*s*(1-s)` on `[0, 1]` with C1 tangent extension
+// `-4*(s - 1)` for `s > 1` (used for trailing-edge vortex ring shifted 25% past physical TE).
+def propCamberPsi(s: F64): F64 = {
+  if (s <= 1.0) {
+    4.0 * s * (1.0 - s)
+  } else {
+    -4.0 * (s - 1.0)
+  }
+}
+
+// Wrap cylindrical blade coordinates `(r, s)` onto 3D Cartesian `(x, y, z)` on blade 0 (`theta_b = 0`).
+// `xi = (s - 0.5) * c + skew` matches PFF `xi = s * c - c_LE` when `skew = 0.5 * c - c_LE`.
+def propWrapPoint(
+  r:    F64,
+  s:    F64,
+  pVal: F64,
+  cVal: F64,
+  fMax: F64,
+  skew: F64,
+  rake: F64,
+): Vec3[F64] = {
+  val twoPi = 6.2831853071795864769
+  val beta = atan2Of(pVal, twoPi * r)
+  val sinB = beta.sin
+  val cosB = beta.cos
+  val yCam = fMax * propCamberPsi(s)
+  val xi = (s - 0.5) * cVal + skew
+  val xCyl = rake + xi * sinB - yCam * cosB
+  val sTh = -xi * cosB - yCam * sinB
+  val th = sTh / r
+  Vec3(xCyl, r * th.sin, r * th.cos)
+}
+
+// Exact chordwise tangent `dX/ds` at `(r, s)` for `s in (0, 1)` (analytical, zero FD noise).
+def propWrapChordTangent(
+  r:    F64,
+  s:    F64,
+  pVal: F64,
+  cVal: F64,
+  fMax: F64,
+  skew: F64,
+): Vec3[F64] = {
+  val twoPi = 6.2831853071795864769
+  val beta = atan2Of(pVal, twoPi * r)
+  val sinB = beta.sin
+  val cosB = beta.cos
+  val yCam = fMax * (4.0 * s * (1.0 - s))
+  val dyDs = fMax * (4.0 - 8.0 * s)
+  val xi = (s - 0.5) * cVal + skew
+  val sTh = -xi * cosB - yCam * sinB
+  val th = sTh / r
+  val sinT = th.sin
+  val cosT = th.cos
+  val dxDs = cVal * sinB - dyDs * cosB
+  val dThDs = (-cVal * cosB - dyDs * sinB) / r
+  Vec3(dxDs, r * cosT * dThDs, -r * sinT * dThDs)
+}
+
+// C-infinity smooth Biot-Savart velocity of directed segment `a -> b` with circulation `gamma`
+// at query point `x`, using Law-of-Cosines identity and regularized core `eps2 = (coreEps * |b-a|^2)^2`.
+def propSegVel(
+  x:       Vec3[F64],
+  a:       Vec3[F64],
+  b:       Vec3[F64],
+  gamma:   F64,
+  coreEps: F64,
+): Vec3[F64] = {
+  val r0 = b - a
+  val r0Sq = r0.normSq
+  val d1 = x - a
+  val d2 = x - b
+  val s1 = d1.normSq
+  val s2 = d2.normSq
+  val invR1 = 1.0 / (s1 + 1.0e-24).sqrt
+  val invR2 = 1.0 / (s2 + 1.0e-24).sqrt
+  val cr = d1.cross(d2)
+  val crSq = cr.normSq
+  val epsR0 = coreEps * r0Sq
+  val denom = crSq + epsR0 * epsR0 + 1.0e-24
+  val dotTerm2 = (s1 - s2) * (invR1 - invR2) + r0Sq * (invR1 + invR2)
+  val scale = (0.039788735772973836 * gamma * dotTerm2) / denom // gamma / (8*pi)
+  cr * scale
+}
+
+// Bound panel vortex ring velocity at `x` with circulation `gamma`.
+// Omits trailing edge `p2 -> p3` when `isTe != 0` because the attached steady wake `k = 0`
+// leading edge `p3 -> p2` cancels it algebraically with zero lag.
+def propBoundRingVel(
+  x:       Vec3[F64],
+  p:       PropPanel,
+  gamma:   F64,
+  coreEps: F64,
+): Vec3[F64] = {
+  val u01 = propSegVel(x, p.p0, p.p1, gamma, coreEps)
+  val u12 = propSegVel(x, p.p1, p.p2, gamma, coreEps)
+  val u30 = propSegVel(x, p.p3, p.p0, gamma, coreEps)
+  if (p.isTe == 0) {
+    u01 + u12 + propSegVel(x, p.p2, p.p3, gamma, coreEps) + u30
+  } else {
+    u01 + u12 + u30
+  }
+}
+
+// Helical wake step velocity at `x` from trailing edge `(te2, te3)` of one radial strip
+// at wake step `wr` with circulation `gamma`: two helical trailing filaments (`wp1 -> wp2`,
+// `wp3 -> wp0`) plus the far-downstream closing segment (`wp2 -> wp3`) when `wr.closeFlag > 0.5`.
+def propWakeStepVel(
+  x:       Vec3[F64],
+  te2:     Vec3[F64],
+  te3:     Vec3[F64],
+  wr:      PropWakeRot,
+  dxStep:  F64,
+  gamma:   F64,
+  coreEps: F64,
+): Vec3[F64] = {
+  val shA = Vec3(wr.kA * dxStep, 0.0, 0.0)
+  val shB = Vec3(wr.kB * dxStep, 0.0, 0.0)
+  val wp0 = propRotX(te3, wr.cA, wr.sA) + shA
+  val wp1 = propRotX(te2, wr.cA, wr.sA) + shA
+  val wp2 = propRotX(te2, wr.cB, wr.sB) + shB
+  val wp3 = propRotX(te3, wr.cB, wr.sB) + shB
+  val uHelix = propSegVel(x, wp1, wp2, gamma, coreEps) + propSegVel(x, wp3, wp0, gamma, coreEps)
+  if (wr.closeFlag > 0.5) {
+    uHelix + propSegVel(x, wp2, wp3, gamma, coreEps)
+  } else {
+    uHelix
+  }
+}
+
+// ============================================================================
+// 1. Public `@grad` Entry Kernel: Steady Cyclic-Symmetric Propeller VLM
+// ============================================================================
+
+@grad
+kernel def prop_vlm_eval_f64[NS, NR, NB, NB2, NBR, NB3, NZ, NW, NZB, NRW](
+  rNodes:     Buf[F64, NS],
+  pitchD:     Buf[F64, NS],
+  camberC:    Buf[F64, NS],
+  chordD:     Buf[F64, NS],
+  skewD:      Buf[F64, NS],
+  rakeD:      Buf[F64, NS],
+  thickD:     Buf[F64, NS],
+  panelMeta:  Buf[PropPanelMeta, NB],
+  tePanelIdx: Buf[I32, NR],
+  bladeRot:   Buf[Complex[F64], NZ],
+  wakeRot:    Buf[PropWakeRot, NW],
+  pairBB:     Buf[PropPairIdx, NB2],
+  pairBR:     Buf[PropPairIdx, NBR],
+  edgeIdx:    Buf[PropPairIdx, NB3],
+  pairZB:     Buf[PropPairIdx, NZB],
+  pairRW:     Buf[PropPairIdx, NRW],
+  params:     PropParams,
+): PropVlmOut = {
+  val diam = params.diam
+  val rad = 0.5 * diam
+  val nRps = params.nRps
+  val jAdv = params.jAdv
+  val rho = params.rho
+  val nuCst = params.nuCst
+  val dxStep = params.dxStep
+  val coreEps = params.coreEps
+  val clMax = params.clMax
+  val zBlades = params.zBlades
+  val twoPi = 6.2831853071795864769
+  val pi = 3.1415926535897932385
+  val nR = tePanelIdx.size
+  val nB = panelMeta.size
+
+  val vA = jAdv * nRps * diam
+  val omegaMag = twoPi * nRps
+  val omega = Vec3(-omegaMag, 0.0, 0.0) // Right-handed CW looking forward along -x
+  val uExt = Vec3(vA, 0.0, 0.0)         // Uniform axial inflow toward +x (aft)
+
+  // Stage 1: Construct blade-0 3D VLM panels from radial design vectors.
+  val panels = panelMeta.view.map { pm =>
+    val ir = pm.ir
+    val r0 = rNodes(ir)
+    val r1 = rNodes(ir + 1)
+    val p0D = pitchD(ir) * diam
+    val p1D = pitchD(ir + 1) * diam
+    val c0 = chordD(ir) * diam
+    val c1 = chordD(ir + 1) * diam
+    val f0 = camberC(ir) * c0
+    val f1 = camberC(ir + 1) * c1
+    val sk0 = skewD(ir) * diam
+    val sk1 = skewD(ir + 1) * diam
+    val rk0 = rakeD(ir) * diam
+    val rk1 = rakeD(ir + 1) * diam
+    val t0 = thickD(ir) * diam
+    val t1 = thickD(ir + 1) * diam
+
+    val dsC = pm.s1 - pm.s0
+    val sLeV = pm.s0 + 0.25 * dsC
+    val sTeV = pm.s1 + 0.25 * dsC
+    val sCol = pm.s0 + 0.75 * dsC
+
+    // Physical panel corners for area.
+    val g00 = propWrapPoint(r0, pm.s0, p0D, c0, f0, sk0, rk0)
+    val g10 = propWrapPoint(r1, pm.s0, p1D, c1, f1, sk1, rk1)
+    val g01 = propWrapPoint(r0, pm.s1, p0D, c0, f0, sk0, rk0)
+    val g11 = propWrapPoint(r1, pm.s1, p1D, c1, f1, sk1, rk1)
+    val area = 0.5 * ((g01 - g10).cross(g11 - g00)).normSq.max(1.0e-24).sqrt
+
+    // Vortex ring corners: p0=outer LE, p1=inner LE, p2=inner TE, p3=outer TE.
+    val vp0 = propWrapPoint(r1, sLeV, p1D, c1, f1, sk1, rk1)
+    val vp1 = propWrapPoint(r0, sLeV, p0D, c0, f0, sk0, rk0)
+    val vp2 = propWrapPoint(r0, sTeV, p0D, c0, f0, sk0, rk0)
+    val vp3 = propWrapPoint(r1, sTeV, p1D, c1, f1, sk1, rk1)
+
+    // Collocation point & exact unit suction-side normal at (rMid, sCol).
+    val rMid = 0.5 * (r0 + r1)
+    val pMid = 0.5 * (p0D + p1D)
+    val cMid = 0.5 * (c0 + c1)
+    val fMid = 0.5 * (f0 + f1)
+    val skMid = 0.5 * (sk0 + sk1)
+    val rkMid = 0.5 * (rk0 + rk1)
+    val tMid = 0.5 * (t0 + t1)
+
+    val xc = propWrapPoint(rMid, sCol, pMid, cMid, fMid, skMid, rkMid)
+    val tC = propWrapChordTangent(rMid, sCol, pMid, cMid, fMid, skMid)
+    val tR = propWrapPoint(r1, sCol, p1D, c1, f1, sk1, rk1) - propWrapPoint(r0, sCol, p0D, c0, f0, sk0, rk0)
+    val nRaw = (Vec3(0.0, 0.0, 0.0) - tR).cross(tC)
+    val nUnit = nRaw * (1.0 / (nRaw.normSq + 1.0e-24).sqrt)
+
+    PropPanel(vp0, vp1, vp2, vp3, xc, nUnit, area, rMid, cMid, tMid, pm.upIdx, pm.isTe, ir)
+  }.toBuf
+
+  // Stage 2: Cyclic-symmetric bound AIC over all Z blades via flat `reduce2d`.
+  // Uses `n_i . (R_b u(R_b^-1 x_i)) = (R_b^-1 n_i) . u(R_b^-1 x_i)`.
+  val aBoundFlat = pairBB.reduce2d(bladeRot, 0.0) { (ij, br) =>
+    val pi = panels(ij.a)
+    val pj = panels(ij.b)
+    val xRot = propRotX(pi.xc, br.re, -br.im)
+    val nRot = propRotX(pi.n, br.re, -br.im)
+    propBoundRingVel(xRot, pj, 1.0, coreEps).dot(nRot)
+  }
+
+  // Stage 3: Steady helical trailing wake AIC over all (Z * NK) wake steps via flat `reduce2d`.
+  val aWakeFlat = pairBR.reduce2d(wakeRot, 0.0) { (isPair, wr) =>
+    val pi = panels(isPair.a)
+    val teP = panels(tePanelIdx(isPair.b))
+    propWakeStepVel(pi.xc, teP.p2, teP.p3, wr, dxStep, 1.0, coreEps).dot(pi.n)
+  }
+
+  // Stage 4: Fold bound + wake AIC into single `NB x NB` linear system and solve via `Solver.luSolve`.
+  val aMat = (0 until NB).tabulate2d(0 until NB) { (i, j) =>
+    val pj = panels(j)
+    val ab = aBoundFlat(i * nB + j)
+    if (pj.isTe != 0) {
+      ab + aWakeFlat(i * nR + pj.ir)
+    } else {
+      ab
+    }
+  }
+  val rhs = panels.view.map { pi =>
+    (omega.cross(pi.xc) - uExt).dot(pi.n)
+  }.toBuf
+  val gamma = Solver.luSolve(aMat, rhs)
+
+  // Stage 5: Evaluate induced velocities at all 3*NB blade-0 bound edge midpoints `(m0, m1, m3)`.
+  // Flattening `(panel i, edge e in {0,1,2})` into `NB3 = 3*NB` keeps each `reduce2d` body
+  // to a single Biot-Savart ring/step evaluation (3x smaller `@grad` VJP code & faster compile).
+  val edgeMid = edgeIdx.view.map { ei =>
+    val pi = panels(ei.a)
+    if (ei.b == 0) {
+      (pi.p0 + pi.p1) * 0.5
+    } else if (ei.b == 1) {
+      (pi.p1 + pi.p2) * 0.5
+    } else {
+      (pi.p3 + pi.p0) * 0.5
+    }
+  }.toBuf
+  val zeroV = Vec3(0.0, 0.0, 0.0)
+  val uBoundE = edgeMid.reduce2d(pairZB, zeroV) { (mp, bj) =>
+    val br = bladeRot(bj.a)
+    val pj = panels(bj.b)
+    val gj = gamma(bj.b)
+    val uLoc = propBoundRingVel(propRotX(mp, br.re, -br.im), pj, gj, coreEps)
+    propRotX(uLoc, br.re, br.im)
+  }
+  val uWakeE = edgeMid.reduce2d(pairRW, zeroV) { (mp, sw) =>
+    val teIdx = tePanelIdx(sw.a)
+    val teP = panels(teIdx)
+    val gTe = gamma(teIdx)
+    val wr = wakeRot(sw.b)
+    propWakeStepVel(mp, teP.p2, teP.p3, wr, dxStep, gTe, coreEps)
+  }
+
+  // Stage 6: Kutta-Joukowski inviscid thrust & torque on blade 0 (scaled by Z).
+  val (tInvB0, (qInvB0, areaB0)) = (0 until NB).map { i =>
+    val p = panels(i)
+    val gi = gamma(i)
+    val gUp = if (p.upIdx >= 0) { gamma(p.upIdx) } else { 0.0 }
+    val dGLe = gi - gUp
+    val e0 = i * 3
+    val m0 = edgeMid(e0)
+    val m1 = edgeMid(e0 + 1)
+    val m3 = edgeMid(e0 + 2)
+    val ub0 = uBoundE(e0);     val uw0 = uWakeE(e0)
+    val ub1 = uBoundE(e0 + 1); val uw1 = uWakeE(e0 + 1)
+    val ub3 = uBoundE(e0 + 2); val uw3 = uWakeE(e0 + 2)
+
+    val l0 = p.p1 - p.p0
+    val f0 = (uExt + ub0 + uw0 - omega.cross(m0)).cross(l0) * (rho * dGLe)
+    val mom0 = m0.cross(f0)
+
+    val l1 = p.p2 - p.p1
+    val f1 = (uExt + ub1 + uw1 - omega.cross(m1)).cross(l1) * (rho * gi)
+    val mom1 = m1.cross(f1)
+
+    val l3 = p.p0 - p.p3
+    val f3 = (uExt + ub3 + uw3 - omega.cross(m3)).cross(l3) * (rho * gi)
+    val mom3 = m3.cross(f3)
+
+    val fCirc = f0 + f1 + f3
+    val mCirc = mom0 + mom1 + mom3
+    (-fCirc.x, (mCirc.x, p.area))
+  }.fold((0.0, (0.0, 0.0))) { (a, b) =>
+    (a._1 + b._1, (a._2._1 + b._2._1, a._2._2 + b._2._2))
+  }
+
+  val tInv = zBlades * tInvB0
+  val qInv = zBlades * qInvB0
+  val aeA0 = (zBlades * areaB0) / (pi * rad * rad)
+
+  // Stage 7: Smooth momentum axial induction + Hoerner/ITTC-57 viscous sectional profile drag
+  // with Abbott-von Doenhoff / Brockett off-ideal angle-of-attack drag bucket `k_b * (cl - cl_ideal)^2`
+  // where `cl_ideal = 4 * pi * (f_max / c)` is the parabolic meanline shock-free entry lift coeff.
+  // Physical section thickness `tMid` is passed explicitly so shrinking chord `cMid` smoothly
+  // raises `t/c` and Hoerner form drag `1 + 2*(t/c) + 60*(t/c)^4`.
+  val tPos = 0.5 * (tInv + (tInv * tInv + 1.0e-6).sqrt)
+  val vA2Safe = vA * vA + 1.0e-4
+  val cTh = (8.0 * tPos) / (rho * pi * diam * diam * vA2Safe)
+  val uA = 0.5 * vA * ((1.0 + cTh).sqrt - 1.0)
+  val vxLoc = vA + 0.5 * uA
+
+  val (dTViscB0, dQViscB0) = (0 until NB).map { i =>
+    val p = panels(i)
+    val ir = p.ir
+    val vtLoc = omegaMag * p.rMid
+    val vRel = (vxLoc * vxLoc + vtLoc * vtLoc).sqrt
+    val cSafe = p.cMid.max(1.0e-4)
+    val tc = p.tMid / cSafe
+    val tc2 = tc * tc
+    val reR = (vRel * cSafe * 1.0e6 / nuCst.max(1.0e-3)).max(5.0e4)
+    val log10Re = reR.lnPos * 0.4342944819032518
+    val denomCf = log10Re - 2.0
+    val cf = 0.075 / (denomCf * denomCf)
+    val cd0 = 2.0 * cf * (1.0 + 2.0 * tc + 60.0 * tc2 * tc2)
+    val gTe = gamma(tePanelIdx(ir))
+    val clLoc = (-2.0 * gTe) / (vRel * cSafe)
+    val camMid = 0.5 * (camberC(ir) + camberC(ir + 1))
+    val clIdeal = 4.0 * pi * camMid
+    val dCl = clLoc - clIdeal
+    val cdTot = cd0 + 0.025 * dCl * dCl
+    val df = 0.5 * rho * vRel * vRel * p.area * cdTot
+    (-df * (vxLoc / vRel), df * (vtLoc / vRel) * p.rMid)
+  }.fold((0.0, 0.0)) { (a, b) =>
+    (a._1 + b._1, a._2 + b._2)
+  }
+
+  val tTot = tInv + zBlades * dTViscB0
+  val qTot = qInv + zBlades * dQViscB0
+
+  val d2 = diam * diam
+  val d4 = d2 * d2
+  val denomT = rho * nRps * nRps * d4
+  val denomQ = denomT * diam
+  val ktInv = tInv / denomT
+  val kq10Inv = (10.0 * qInv) / denomQ
+  val kt = tTot / denomT
+  val kq10 = (10.0 * qTot) / denomQ
+  val kqSafe = (qTot / denomQ).max(1.0e-6)
+  val etaO = (jAdv / twoPi) * (kt / kqSafe)
+
+  // Stage 8: Smooth sectional lift-coefficient cavitation/stall excess penalty across radial strips.
+  // Total strip circulation magnitude equals `|gamma(tePanelIdx(ir))|` (negative for forward thrust
+  // under inward `p0 -> p1` LE winding); smooth `sqrt(4*gTe^2 + 1e-12)` bounds both suction & pressure sides.
+  val clPen = (0 until NR).map { ir =>
+    val teIdx = tePanelIdx(ir)
+    val gTe = gamma(teIdx)
+    val r0 = rNodes(ir)
+    val r1 = rNodes(ir + 1)
+    val dr = r1 - r0
+    val rMid = 0.5 * (r0 + r1)
+    val cMid = (0.5 * (chordD(ir) + chordD(ir + 1)) * diam).max(1.0e-4)
+    val vtLoc = omegaMag * rMid
+    val vRel = (vxLoc * vxLoc + vtLoc * vtLoc).sqrt
+    val clAbs = (4.0 * gTe * gTe + 1.0e-12).sqrt / (vRel * cMid)
+    val exc = (clAbs - clMax).max(0.0)
+    exc * exc * (dr / rad)
+  }.sum
+
+  PropVlmOut(kt, kq10, etaO, ktInv, kq10Inv, clPen, aeA0)
+}

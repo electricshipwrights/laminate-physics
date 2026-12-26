@@ -62,6 +62,8 @@ CORPORA: list[tuple[str, str, str]] = [
     ("lam_hullwave", "hullwave_grad_2dof.lay", "problems_grad_2dof.json"),
     ("lam_hullwave", "hullwave_surface.lay", "problems_surface.json"),
     ("lam_hullwave", "hullwave_vlm.lay", "problems_vlm.json"),
+    ("lam_hullwave", "prop_vlm_grad.lay", "problems_prop_grad.json"),
+    ("lam_hullwave", "hullwave_vlm_grad.lay", "problems_vlm_grad.json"),
 ]
 
 # Corpora with `kernel def`s that have no `problems.json` fixtures (verified via `lam stats`,

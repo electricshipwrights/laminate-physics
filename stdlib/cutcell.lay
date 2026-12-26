@@ -783,10 +783,13 @@ def cutMgApplyLevel0Periodic[T: Float, N](
     }.toBuf
 }
 
-// Exact Galerkin 2x2x2 coarsening `A_c = P^T A P` of a `CutMgLevel` in 1 fused 4-tuple `.unzipToBuf` dispatch
-// (handles both even & odd dimensions; hoists base offsets, short-circuits inactive boxes, and reuses `(bx, by, bz)`).
-def cutMgCoarsen[T: Float, N](
-  lvl: CutMgLevel[T, N],
+// 2x2x2 coarsening of a `CutMgLevel` in 1 fused 4-tuple `.unzipToBuf` dispatch with configurable exterior
+// face scale `faceScale` (`1.0` = Exact-Galerkin `P^T A P`, `0.5` = exact finite-volume `A_face / (2 dx_f)`
+// scaling that eliminates `2^L` smooth-mode over-stiffening while preserving bitwise face symmetry and
+// unconditional strict SPD of every symmetric V-cycle).
+def cutMgCoarsenScaled[T: Float, N](
+  lvl:       CutMgLevel[T, N],
+  faceScale: T,
 ): CutMgLevel[T, N] = {
   val (dims, ((cX, cY, cZ), diagInfo)) = lvl
   val nx = dims._1
@@ -862,7 +865,7 @@ def cutMgCoarsen[T: Float, N](
           val p01 = if (if (hasX1) a101 else a001) cX(p00i + 1).im else zeroT
           val p10 = if (if (hasX1) a110 else a010) cX(p10i).im else zeroT
           val p11 = if (if (hasX1) a111 else a011) cX(p10i + 1).im else zeroT
-          Complex(m00 + m01 + m10 + m11, p00 + p01 + p10 + p11)
+          Complex(faceScale * (m00 + m01 + m10 + m11), faceScale * (p00 + p01 + p10 + p11))
         } else {
           zeroC
         }
@@ -878,7 +881,7 @@ def cutMgCoarsen[T: Float, N](
           val p01 = if (if (hasY1) a011 else a001) cY(p00i + 1).im else zeroT
           val p10 = if (if (hasY1) a110 else a100) cY(p10i).im else zeroT
           val p11 = if (if (hasY1) a111 else a101) cY(p10i + 1).im else zeroT
-          Complex(m00 + m01 + m10 + m11, p00 + p01 + p10 + p11)
+          Complex(faceScale * (m00 + m01 + m10 + m11), faceScale * (p00 + p01 + p10 + p11))
         } else {
           zeroC
         }
@@ -893,7 +896,7 @@ def cutMgCoarsen[T: Float, N](
           val p01 = if (if (hasZ1) a011 else a010) cZ(i010 + dzHi).im else zeroT
           val p10 = if (if (hasZ1) a101 else a100) cZ(i100 + dzHi).im else zeroT
           val p11 = if (if (hasZ1) a111 else a110) cZ(i110 + dzHi).im else zeroT
-          Complex(m00 + m01 + m10 + m11, p00 + p01 + p10 + p11)
+          Complex(faceScale * (m00 + m01 + m10 + m11), faceScale * (p00 + p01 + p10 + p11))
         } else {
           zeroC
         }
@@ -912,6 +915,22 @@ def cutMgCoarsen[T: Float, N](
   }.unzipToBuf
 
   ((nx2, ny2, nz2), ((cX2, cY2, cZ2), diagInfo2))
+}
+
+// Exact Galerkin 2x2x2 coarsening `A_c = P^T A P` (`faceScale = 1.0`).
+def cutMgCoarsen[T: Float, N](
+  lvl: CutMgLevel[T, N],
+): CutMgLevel[T, N] = {
+  val oneT: T = 1.0
+  cutMgCoarsenScaled(lvl, oneT)
+}
+
+// Finite-volume 2x2x2 coarsening (`faceScale = 0.5`, exact `A_face / (2 dx_f)` scaling for deep V-cycles).
+def cutMgCoarsenFV[T: Float, N](
+  lvl: CutMgLevel[T, N],
+): CutMgLevel[T, N] = {
+  val halfT: T = 0.5
+  cutMgCoarsenScaled(lvl, halfT)
 }
 
 // One Red (`targetParity == 0`) or Black (`targetParity == 1`) Gauss-Seidel half-sweep on `lvl`.
@@ -1409,6 +1428,28 @@ def cutMgCoarseSolve6[T: Float, N](
   cutMgRbHalfSweep(lvl, cutMgRbHalfSweep(lvl, z5, r, periodic, 1), r, periodic, 0)
 }
 
+// Symmetric `nu = 2` RB-GS pre-smooth from zero: `InitRB(R->B) -> R -> B` (3 dispatches).
+def cutMgPreSmooth2[T: Float, N](
+  lvl:      CutMgLevel[T, N],
+  r:        Buf[T, N],
+  periodic: I32,
+): Buf[T, N] = {
+  val z1 = cutMgRbInitRedBlack(lvl, r, periodic)
+  cutMgRbHalfSweep(lvl, cutMgRbHalfSweep(lvl, z1, r, periodic, 0), r, periodic, 1)
+}
+
+// Symmetric `nu = 2` RB-GS post-smooth after coarse correction: `Prolong+B -> R -> B -> R` (4 dispatches).
+def cutMgPostSmooth2[T: Float, N](
+  lvl:      CutMgLevel[T, N],
+  z:        Buf[T, N],
+  ec:       Buf[T, N],
+  r:        Buf[T, N],
+  periodic: I32,
+): Buf[T, N] = {
+  val e1 = cutMgRbHalfSweep(lvl, cutMgProlongRbBlack(lvl, z, ec, r, periodic), r, periodic, 0)
+  cutMgRbHalfSweep(lvl, cutMgRbHalfSweep(lvl, e1, r, periodic, 1), r, periodic, 0)
+}
+
 // Strictly symmetric SPD 3-level Exact-Galerkin Geometric Multigrid V-Cycle preconditioner (`L0 -> L1 -> L2 -> L1 -> L0`).
 // Fused sweeps (`InitRedBlack`, `ResidualRestrict`, `ProlongRbBlack`) execute in 12 dispatches/iter (down from 19,
 // or 9 dispatches/iter when L2 is 1x1x1) while preserving machine-precision SPD symmetry for `Solver.pcg`.
@@ -1476,6 +1517,49 @@ def cutMgVcycle4[T: Float, N](
   val e1 = cutMgRbHalfSweep(l1, cutMgProlongRbBlack(l1, z1a, e2, r1, periodic), r1, periodic, 0)
   // Level 0 fused prolong+Black -> Red post-smooth
   cutMgRbHalfSweep(l0, cutMgProlongRbBlack(l0, z0a, e1, r0, periodic), r0, periodic, 0)
+}
+
+// Strictly symmetric SPD branch-free 8-level V(2,2) Geometric Multigrid preconditioner (`L0..L7`).
+// Coarsens grids up to `1024^3` down to `<= 8` cells per axis without mid-cycle `if` branches (eliminating
+// mid-V-cycle Metal GPU flushes and CPU buffer copies) while preserving unconditional strict SPD (`M = M^T > 0`)
+// across 833:1/1000:1 density jumps, cut-cells, and both periodic and zero-halo BCs.
+def cutMgVcycle8[T: Float, N](
+  l0:       CutMgLevel[T, N],
+  l1:       CutMgLevel[T, N],
+  l2:       CutMgLevel[T, N],
+  l3:       CutMgLevel[T, N],
+  l4:       CutMgLevel[T, N],
+  l5:       CutMgLevel[T, N],
+  l6:       CutMgLevel[T, N],
+  l7:       CutMgLevel[T, N],
+  r0:       Buf[T, N],
+  periodic: I32,
+): Buf[T, N] = {
+  // Downward leg: nu=2 RB-GS pre-smooth + fused residual/restriction (`L0 -> L7`)
+  val z0 = cutMgPreSmooth2(l0, r0, periodic)
+  val r1 = cutMgResidualRestrict(l0, r0, z0, periodic)
+  val z1 = cutMgPreSmooth2(l1, r1, periodic)
+  val r2 = cutMgResidualRestrict(l1, r1, z1, periodic)
+  val z2 = cutMgPreSmooth2(l2, r2, periodic)
+  val r3 = cutMgResidualRestrict(l2, r2, z2, periodic)
+  val z3 = cutMgPreSmooth2(l3, r3, periodic)
+  val r4 = cutMgResidualRestrict(l3, r3, z3, periodic)
+  val z4 = cutMgPreSmooth2(l4, r4, periodic)
+  val r5 = cutMgResidualRestrict(l4, r4, z4, periodic)
+  val z5 = cutMgPreSmooth2(l5, r5, periodic)
+  val r6 = cutMgResidualRestrict(l5, r5, z5, periodic)
+  val z6 = cutMgPreSmooth2(l6, r6, periodic)
+  val r7 = cutMgResidualRestrict(l6, r6, z6, periodic)
+  // Coarsest grid symmetric solve (`L7`)
+  val e7 = cutMgCoarseSolve2(l7, r7, periodic)
+  // Upward leg: fused prolong+Black -> Red -> Black -> Red (`nu=2` adjoint post-smooth, `L6 -> L0`)
+  val e6 = cutMgPostSmooth2(l6, z6, e7, r6, periodic)
+  val e5 = cutMgPostSmooth2(l5, z5, e6, r5, periodic)
+  val e4 = cutMgPostSmooth2(l4, z4, e5, r4, periodic)
+  val e3 = cutMgPostSmooth2(l3, z3, e4, r3, periodic)
+  val e2 = cutMgPostSmooth2(l2, z2, e3, r2, periodic)
+  val e1 = cutMgPostSmooth2(l1, z1, e2, r1, periodic)
+  cutMgPostSmooth2(l0, z0, e1, r0, periodic)
 }
 
 // ============================================================================
