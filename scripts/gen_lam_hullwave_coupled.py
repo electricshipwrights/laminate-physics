@@ -431,6 +431,24 @@ def main():
             problems.append(prob_iwrhs)
 
     out_path = os.path.join(ROOT, "lam_hullwave", "problems_coupled.json")
+    perf_budgets = {
+        "hw1_cutcell_modal_rhs_f32": (2, 18.20),
+        "hw1_cutcell_wave_rhs_f32": (2, 33.35),
+        "hw1_cutcell_psi0_rhs_f32": (3, 224.69),
+        "hw1_cutcell_modal_wrench_f32": (3, 20.67),
+        "hw_irreg_wave_target_f32": (4, 86.81),
+        "hw1_cutcell_irreg_wave_rhs_f32": (5, 76.19),
+        "hw1_cutcell_modal_rhs_f64": (2, 56.65),
+        "hw1_cutcell_wave_rhs_f64": (2, 114.10),
+        "hw1_cutcell_psi0_rhs_f64": (3, 710.39),
+        "hw1_cutcell_modal_wrench_f64": (3, 108.33),
+        "hw_irreg_wave_target_f64": (4, 393.13),
+        "hw1_cutcell_irreg_wave_rhs_f64": (5, 307.48),
+    }
+    for prob in problems:
+        md, mw = perf_budgets[prob["id"]]
+        prob["max_dispatches"] = md
+        prob["max_w_dyn"] = mw
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(problems, f, separators=(",", ":"))
     print(f"Wrote {len(problems)} fixtures to {out_path} ({os.path.getsize(out_path) / 1024:.1f} KiB)")
