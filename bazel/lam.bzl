@@ -838,7 +838,7 @@ def lam_corpus(
                 backend = "c-emu",
                 tags = ["c-emu", "c99"] + extra_tags,
                 size = "large",
-                timeout = "long",
+                timeout = "long" if c_timeout in ("short", "moderate") else c_timeout,
             )
 
         if has_grad:
