@@ -32,6 +32,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 import bake_cad_bricks as bcb  # noqa: E402
+import irregular_sea as isea  # noqa: E402
 import roll_damping as rd  # noqa: E402
 import validate_hullwave_surface as vhs  # noqa: E402
 from hull_sdf_baker import OffsetHull, bake_two_level_brick  # noqa: E402
@@ -387,9 +388,324 @@ def run_dtmb5415_roll_decay_benchmark(lib) -> dict:
     return {"cases": summary}
 
 
+def _relaxation_coeff(x: np.ndarray, y: np.ndarray, nu_max: float = 10.0,
+                      xmin: float = 2.4, xmax: float = 2.4, ymin: float = 1.4, ymax: float = 1.4) -> np.ndarray:
+    """Smooth polynomial sponge matching `validate_hullwave_seakeeping.relaxation_coeff`."""
+    X, Y = np.meshgrid(x, y, indexing="ij")
+    s_xm = np.clip((x[0] + xmin - X) / max(xmin, 1e-6), 0.0, 1.0)
+    s_xp = np.clip((X - (x[-1] - xmax)) / max(xmax, 1e-6), 0.0, 1.0)
+    s_ym = np.clip((y[0] + ymin - Y) / max(ymin, 1e-6), 0.0, 1.0)
+    s_yp = np.clip((Y - (y[-1] - ymax)) / max(ymax, 1e-6), 0.0, 1.0)
+    s = np.maximum(np.maximum(s_xm, s_xp), np.maximum(s_ym, s_yp))
+    return nu_max * (s ** 2) * (3.0 - 2.0 * s)
+
+
+def _quat_to_pitch(q: np.ndarray) -> float:
+    w, x, y, z = float(q[0]), float(q[1]), float(q[2]), float(q[3])
+    sinp = max(-1.0, min(1.0, 2.0 * (w * y - z * x)))
+    return math.asin(sinp)
+
+
+def run_dsyhs_raw_benchmark(lib) -> dict:
+    """GPU Benchmark 3: DSYHS Sysser01 vs Sysser16 Head-Sea Added Resistance at Fn = 0.25
+    compared against TU Delft RAW polynomial reference curves (`validation/literature/dsyhs_raw_added_resistance.json`)."""
+    print("\n=== GPU Benchmark 3: DSYHS Sysser01 vs Sysser16 Added Resistance (Fn=0.25, Head Seas) ===", flush=True)
+    with open(os.path.join(ROOT, "validation", "literature", "dsyhs_raw_added_resistance.json"), encoding="utf-8") as fh:
+        dsyhs = json.load(fh)
+
+    Lwl = 1.600
+    Fn = 0.25
+    U = Fn * math.sqrt(vhs.GRAV * Lwl)
+    h_d = 2.00
+    amp = 0.014  # 14 mm linear head wave (amp/L=0.0087, <11% Tc, clean SNR above Fn=0.25 calm drag)
+    raw_scale = vhs.RHO * vhs.GRAV * Lwl * (amp ** 2)
+    sweep_lams = (1.5,)
+
+    x = stretched_nodes(-4.4, 4.2, 0.052, core=(-1.05, 1.05), ratio=1.15)
+    y = stretched_nodes(-2.3, 2.3, 0.052, core=(-0.45, 0.45), ratio=1.15)
+    sig = sigma_nodes_stretched(17, 1.15)
+    nu = _relaxation_coeff(x, y, nu_max=10.0, xmin=2.1, xmax=2.1, ymin=1.15, ymax=1.15)
+    print(f"  Grid: {len(x)}x{len(y)}x{len(sig)} ({len(x)*len(y)*len(sig)//1000}k nodes), U={U:.3f} m/s (Fn={Fn:.2f}), A={amp*1e3:.0f} mm", flush=True)
+
+    out_all = {}
+    for brick_key, json_key in (("dsyhs_sysser01", "Sysser01"), ("dsyhs_sysser16", "Sysser16")):
+        ref_hull = dsyhs["baked_brick_reference_curves"][json_key]
+        ref_pts = {round(float(p[0]), 2): float(p[1]) for p in ref_hull["curves_Raw_over_rho_g_Lwl_za2"]["Fn_0.25"]["beta_180deg"]}
+        spec = bcb.HULLS[brick_key]
+        t_b0 = time.perf_counter()
+        cad_path, _ = bcb.fetch_cad(brick_key, spec)
+        T_raw = bcb.tessellate(cad_path, spec["sew_tol"], spec["deflection"])
+        T_body = bcb.to_body_frame(T_raw, spec)
+        h_tbl = 0.010
+        x_lo, x_hi = float(T_body[..., 0].min()), float(T_body[..., 0].max())
+        z_lo, z_hi = float(T_body[..., 2].min()), float(T_body[..., 2].max())
+        xs = np.linspace(x_lo, x_hi, max(24, int(round((x_hi - x_lo) / h_tbl))) + 1)
+        zs = np.linspace(z_lo, z_hi, max(24, int(round((z_hi - z_lo) / h_tbl))) + 1)
+        hb = bcb.sample_half_breadth(T_body, xs, zs)
+        hb, _ = bcb.fill_holes(hb)
+        x_mid = 0.5 * (xs[0] + xs[-1])
+        xs_hw = (x_mid - xs)[::-1].copy()
+        hb_hw = hb[::-1, :].copy()
+        hull = OffsetHull(xs_hw, zs, hb_hw)
+        tris = vhs.make_offset_hull_tris(xs_hw, zs, hb_hw, x_shift=0.0, stride_x=6, stride_z=2)
+        brick = bake_two_level_brick(hull, h=0.012, coarse_factor=4)
+
+        # GPU calm-water hydrostatics for exact mass & LCB
+        x_h = np.linspace(-1.5, 1.5, 41, dtype=np.float32)
+        y_h = np.linspace(-0.5, 0.5, 21, dtype=np.float32)
+        eta0 = np.zeros((41, 21), dtype=np.float32)
+        xG0 = np.zeros(3, dtype=np.float64); piv0 = np.zeros(3, dtype=np.float64)
+        q_id = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+        hyd = np.zeros(11, dtype=np.float64)
+        lib.hw_surf_unit_clip_hyd(
+            len(tris), 41, 21,
+            tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            eta0.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            x_h.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            y_h.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            xG0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            piv0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            q_id.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            vhs.RHO, vhs.GRAV, None, hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        )
+        V_mesh = float(hyd[6])
+        mass = vhs.RHO * V_mesh
+        LCB = float(-hyd[4] / max(hyd[2], 1e-12))
+        zG = 0.0
+        k_yy = 0.25 * Lwl
+        Ib = np.diag([mass * (0.35 * ref_hull["Bwl_m"]) ** 2, mass * k_yy * k_yy, mass * k_yy * k_yy])
+        print(f"\n  --- {json_key} (V={V_mesh:.5f} m^3 vs ref {ref_hull['Volc_m3']:.5f}, LCB={LCB:+.4f} m, {len(tris)} tris, {time.perf_counter()-t_b0:.1f}s) ---", flush=True)
+
+        # 1. Matched-window calm-water baseline over [0, 4.0 s] (Fn=0.25 Kelvin wake settles quickly)
+        dt_c = 0.022
+        n_c = int(round(4.0 / dt_c))
+        sim_c = vhs.MetalSurfaceCoupledSolver(
+            lib, x, y, sig, h_d, nu, brick, tris,
+            mass=mass, Ib=Ib, dof_mode=[1, 1, 0, 1, 0, 1],
+            xG0=(LCB, 0.0, zG), pivot=(LCB, 0.0, zG), use_surface_wls=True,
+        )
+        t_c0 = time.perf_counter()
+        ts_c, rc_vals = [], []
+        for step in range(n_c):
+            t_now = step * dt_c
+            sim_c.step(dt_c, t_now, U=U, Udot=0.0, s_frame=U * t_now)
+            _, F0_c, _, _ = sim_c.get_diag()
+            ts_c.append((step + 1) * dt_c)
+            rc_vals.append(-float(F0_c[0]))
+        _, _, _, st_c = sim_c.get_diag()
+        sim_c.close()
+        ts_c_a = np.asarray(ts_c)
+        rc_a = np.asarray(rc_vals)
+        print(f"  Calm baseline (0..4.0s, {time.perf_counter()-t_c0:.1f}s, WLS {st_c[1]}/{st_c[0]}): R_calm[2.4..4.0s]={float(np.mean(rc_a[ts_c_a>=2.4])):+.3f} N", flush=True)
+
+        # 2. Head-sea wavelength sweep (matching Test 8.8 wave-ramp & matched-window subtraction)
+        hull_res = []
+        for lam_L in sweep_lams:
+            lam = lam_L * Lwl
+            k_w = 2.0 * math.pi / lam
+            om0 = math.sqrt(vhs.GRAV * k_w * math.tanh(k_w * h_d))
+            om_e = om0 + k_w * U
+            T_e = 2.0 * math.pi / om_e
+            dt = min(0.022, T_e / 30.0)
+            t_target = min(3.96, 4.8 * T_e)
+            n_steps = int(round(t_target / dt))
+            sim = vhs.MetalSurfaceCoupledSolver(
+                lib, x, y, sig, h_d, nu, brick, tris,
+                mass=mass, Ib=Ib, dof_mode=[1, 1, 0, 1, 0, 1],
+                xG0=(LCB, 0.0, zG), pivot=(LCB, 0.0, zG), use_surface_wls=True,
+            )
+            sim.set_wave(amp=amp, k=k_w, omega=om0, beta=math.pi, phase=0.0, t_wave=0.0, fade_dur=1.0 * T_e)
+            sim.superpose_wave(0.0, 0.0)
+            t_s0 = time.perf_counter()
+            ts, zs_h, ths, rs = [], [], [], []
+            for step in range(n_steps):
+                t_now = step * dt
+                sim.step(dt, t_now, U=U, Udot=0.0, s_frame=U * t_now)
+                xG, q, _, _ = sim.get_state()
+                _, F0, _, _ = sim.get_diag()
+                ts.append((step + 1) * dt)
+                zs_h.append(xG[2] - zG)
+                ths.append(_quat_to_pitch(q))
+                rs.append(-float(F0[0]))
+            _, _, _, st = sim.get_diag()
+            sim.close()
+            ts_a = np.asarray(ts)
+            t_w0 = float(ts_a[-1] - 2.0 * T_e)
+            t_w1 = float(ts_a[-1])
+            mask = ts_a >= t_w0
+            M = np.column_stack([np.ones(np.sum(mask)), np.cos(om_e * ts_a[mask]), np.sin(om_e * ts_a[mask])])
+            cz, *_ = np.linalg.lstsq(M, np.asarray(zs_h)[mask], rcond=None)
+            ct, *_ = np.linalg.lstsq(M, np.asarray(ths)[mask], rcond=None)
+            cr, *_ = np.linalg.lstsq(M, np.asarray(rs)[mask], rcond=None)
+            rao_h = math.hypot(cz[1], cz[2]) / amp
+            rao_p = math.hypot(ct[1], ct[2]) / (k_w * amp)
+            c_mask = (ts_c_a >= t_w0) & (ts_c_a <= t_w1)
+            r_calm_w = float(np.mean(rc_a[c_mask]))
+            r_aw = float(cr[0]) - r_calm_w
+            raw_nd = r_aw / raw_scale
+            raw_ref = ref_pts[lam_L]
+            err_pct = (raw_nd - raw_ref) / raw_ref * 100.0
+            print(
+                f"    lam/Lwl={lam_L:.1f}: z/A={rao_h:.3f}, th/kA={rao_p:.3f}, "
+                f"R_aw={r_aw:+.3f} N (calm={r_calm_w:+.2f}) -> Raw_nd={raw_nd:.4f} (TU Delft {raw_ref:.4f}, {err_pct:+5.1f}%) "
+                f"[{time.perf_counter()-t_s0:.1f}s, WLS {st[1]}/{st[0]}]",
+                flush=True,
+            )
+            hull_res.append({
+                "lam_over_Lwl": lam_L, "heave_rao": rao_h, "pitch_rao": rao_p,
+                "R_aw_N": r_aw, "Raw_nd_gpu": raw_nd, "Raw_nd_dsyhs": raw_ref, "err_pct": err_pct,
+            })
+        out_all[json_key] = hull_res
+    return out_all
+
+
+def run_irreg_roll_benchmark(lib) -> dict:
+    """GPU Benchmark 4: 6-DOF DTMB 5512 Resonant Roll in Equal-Energy CDF-Median JONSWAP
+    ACE Southern Ocean Median Sea State (q=0.50 @ 1:46.6: Hs=41.8mm, Tp=1.471s, stern-quartering
+    beta=65 deg at Fr=0.069 -> encounter peak right on roll resonance T_phi ~ 1.66 s).
+    Compares potential-flow only vs BH+Kato/Ikeda vs BK+Kato/Ikeda."""
+    print("\n=== GPU Benchmark 4: 6-DOF DTMB 5512 in ACE Southern Ocean Equal-Energy JONSWAP (Resonant Roll) ===", flush=True)
+    with open(os.path.join(ROOT, "validation", "literature", "dtmb5415_roll_decay_pmm.json"), encoding="utf-8") as fh:
+        dtmb = json.load(fh)
+    iihr_p = dtmb["dtmb5512_iihr_roll_decay_bilge_keels"]
+
+    Lpp = float(iihr_p["Lpp_m"])
+    Bwl = float(iihr_p["B_m"])
+    T_draft = float(iihr_p["T_m"])
+    Cb = float(iihr_p["Cb"])
+    GM = float(iihr_p["GM_m"])
+    S_wet = float(iihr_p["S_m2"])
+    Cm = 0.82
+    Fr = 0.069
+    U = Fr * math.sqrt(vhs.GRAV * Lpp)
+    h_d = 1.6
+
+    t0_b = time.perf_counter()
+    _, brick, tris, _, _, _ = _build_dtmb5415_scaled(Lpp, h_brick_rel=0.0065)
+    x_h = np.linspace(-2.2, 2.2, 41, dtype=np.float32)
+    y_h = np.linspace(-0.6, 0.6, 21, dtype=np.float32)
+    eta0 = np.zeros((41, 21), dtype=np.float32)
+    xG0 = np.zeros(3, dtype=np.float64); piv0 = np.zeros(3, dtype=np.float64)
+    q_id = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    hyd = np.zeros(11, dtype=np.float64)
+    lib.hw_surf_unit_clip_hyd(
+        len(tris), 41, 21,
+        tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        eta0.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        x_h.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        y_h.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        xG0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        piv0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        q_id.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        vhs.RHO, vhs.GRAV, None, hyd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+    )
+    V_mesh = float(hyd[6])
+    mass_mesh = vhs.RHO * V_mesh
+    LCB = float(-hyd[4] / max(hyd[2], 1e-12))
+    dphi = 0.01
+    q_hp = np.array([math.cos(0.5 * dphi), math.sin(0.5 * dphi), 0.0, 0.0], dtype=np.float64)
+    hyd_p = np.zeros(11, dtype=np.float64)
+    lib.hw_surf_unit_clip_hyd(
+        len(tris), 41, 21,
+        tris.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        eta0.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        x_h.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        y_h.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        xG0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        piv0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        q_hp.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        vhs.RHO, vhs.GRAV, None, hyd_p.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+    )
+    km_above_wl = float((-hyd_p[3] / dphi) / (vhs.RHO * vhs.GRAV * V_mesh))
+    zG = km_above_wl - GM
+    og = -zG
+    k_xx_dry = float(iihr_p["k_xx_m"])
+    Ib = np.diag([mass_mesh * (k_xx_dry ** 2), mass_mesh * (0.25 * Lpp) ** 2, mass_mesh * (0.25 * Lpp) ** 2])
+    secs = rd.extract_sections_from_tris(tris, n_stations=81, z_wl=0.0)
+
+    # ACE Southern Ocean median sea state (q=0.50 @ 1:46.6) in stern-quartering seas (beta=65 deg)
+    sea = isea.synthesize_ace_preset(
+        0.50, h=h_d, u_inf=U, beta_deg=65.0, froude_scale=46.6,
+        k_comp=24, gamma=3.3, seed=7, discretization="equal_energy",
+    )
+    print(f"  ACE q=0.50 @ 1:46.6 (equal_energy, 24 comps): Hs={sea['hs']*1e3:.1f} mm (disc {sea['hs_discrete']*1e3:.1f} mm), "
+          f"Tp={sea['tp']:.3f} s, beta=65 deg, U={U:.3f} m/s, peak_dw/fwhm={sea['peak_dw_over_fwhm']:.3f} [{time.perf_counter()-t0_b:.1f}s]", flush=True)
+
+    x = stretched_nodes(-4.8, 4.8, 0.085, core=(-1.75, 1.75), ratio=1.15)
+    y = stretched_nodes(-3.4, 3.4, 0.075, core=(-0.55, 0.55), ratio=1.16)
+    sig = sigma_nodes_stretched(17, 1.12)
+    nu = _relaxation_coeff(x, y, nu_max=8.0, xmin=2.2, xmax=2.2, ymin=1.8, ymax=1.8)
+    print(f"  Grid: {len(x)}x{len(y)}x{len(sig)} ({len(x)*len(y)*len(sig)//1000}k nodes)", flush=True)
+
+    omega_nom = 2.0 * math.pi / 1.66
+    ledger = rd.RollForceLedger("potential_flow", "ikeda_kato", include_ikeda_wave_term=False)
+    dt = 0.032
+    n_steps = 200  # 6.4 s (~4 encounter wave periods; measure over last 4.4 s after 2.0 s ramp/transient)
+    q0 = (1.0, 0.0, 0.0, 0.0)
+    results = []
+    for label, use_visc, use_bk in (
+        ("pot_only (B_W only)",   False, False),
+        ("BH + Kato/Ikeda",       True,  False),
+        ("BK + Kato/Ikeda",       True,  True),
+    ):
+        t_c0 = time.perf_counter()
+        if use_visc:
+            b_lin, b_quad, _ = rd.compute_hull_roll_damping(
+                rho=vhs.RHO, nu=1.004e-6, omega=omega_nom,
+                lpp=Lpp, beam=Bwl, draft=T_draft, cb=Cb, cm=Cm, og=og,
+                s_wet=S_wet, sections=secs, u_fwd=U,
+                b_bk=(0.010 if use_bk else 0.0), l_bk=(0.914 if use_bk else 0.0),
+                phi_ref=math.radians(8.0), ledger=ledger,
+            )
+        else:
+            b_lin, b_quad = 0.0, 0.0
+
+        sim = vhs.MetalSurfaceCoupledSolver(
+            lib, x, y, sig, h_d, nu, brick, tris,
+            mass=mass_mesh, Ib=Ib, dof_mode=[1, 1, 0, 0, 0, 1],  # free heave + roll + pitch
+            xG0=(LCB, 0.0, zG), pivot=(LCB, 0.0, zG), q0=q0,
+            use_surface_wls=True,
+        )
+        sim.set_jonswap_sea(sea, t_wave=0.0, fade_dur=1.5)
+        sim.superpose_wave(0.0, 0.0)
+        if use_visc:
+            sim.set_roll_damping(b_lin, b_quad, ledger=ledger)
+
+        ts, phis, zs_h, ths = [], [], [], []
+        for k in range(n_steps):
+            t_now = k * dt
+            sim.step(dt, t_now, U=U, Udot=0.0, s_frame=U * t_now)
+            xG, q, _, _ = sim.get_state()
+            w, qx, qy, qz = float(q[0]), float(q[1]), float(q[2]), float(q[3])
+            roll = math.atan2(2.0 * (w * qx + qy * qz), 1.0 - 2.0 * (qx * qx + qy * qy))
+            ts.append((k + 1) * dt)
+            phis.append(math.degrees(roll))
+            zs_h.append((xG[2] - zG) * 1e3)
+            ths.append(math.degrees(_quat_to_pitch(q)))
+        _, _, _, st = sim.get_diag()
+        sim.close()
+
+        ts_a = np.asarray(ts)
+        ph_a = np.asarray(phis)
+        m = ts_a >= 2.0
+        phi_rms = float(np.sqrt(np.mean(ph_a[m] ** 2)))
+        phi_max = float(np.max(np.abs(ph_a[m])))
+        z_rms = float(np.sqrt(np.mean(np.asarray(zs_h)[m] ** 2)))
+        th_rms = float(np.sqrt(np.mean(np.asarray(ths)[m] ** 2)))
+        wall = time.perf_counter() - t_c0
+        print(f"  [{label:20s}] roll_rms={phi_rms:5.2f} deg, roll_max={phi_max:5.2f} deg, "
+              f"heave_rms={z_rms:4.1f} mm, pitch_rms={th_rms:4.2f} deg (b_lin={b_lin:.3f}, b_q={b_quad:.3f}) "
+              f"[{wall:.1f}s, WLS {st[1]}/{st[0]}]", flush=True)
+        results.append({
+            "label": label, "roll_rms_deg": phi_rms, "roll_max_deg": phi_max,
+            "heave_rms_mm": z_rms, "pitch_rms_deg": th_rms, "b_lin": b_lin, "b_quad": b_quad,
+        })
+    return {"cases": results}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--only", choices=("hulme", "dtmb5415", "all"), default="all")
+    ap.add_argument("--only", choices=("hulme", "dtmb5415", "dsyhs", "irreg-roll", "all"), default="all")
     ap.add_argument("--lam-bin", default=None)
     ap.add_argument("--build-dir", default="/tmp/hw_surface_metal_cache")
     args = ap.parse_args()
@@ -402,6 +718,10 @@ def main() -> int:
         run_hulme_benchmark(lib)
     if args.only in ("dtmb5415", "all"):
         run_dtmb5415_roll_decay_benchmark(lib)
+    if args.only in ("dsyhs", "all"):
+        run_dsyhs_raw_benchmark(lib)
+    if args.only in ("irreg-roll", "all"):
+        run_irreg_roll_benchmark(lib)
     return 0
 
 

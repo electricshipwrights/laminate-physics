@@ -1,0 +1,238 @@
+// End-to-end `@grad` Variational B-Spline Hull CAD + Kato/Ikeda/Bilge-Keel Roll-Damping
+// Co-Design Corpus (`hydro.hull_roll_opt`).
+//
+// Composes `hydro.hull_cad` (thin-plate-fair variational bicubic B-spline solver via
+// `Solver.luSolve` + Piegl & Tiller A2.3 evaluation) directly with `stdlib.roll_damping`
+// (Kato skin friction + Ikeda 1977 sectional eddy + forward-speed lift B_L + bilge-keel
+// B_BKN0/B_BKH0/B_BKL; wave-making B_W excluded under Force-Ownership Ledger) in a single
+// `@grad`-differentiable kernel so reverse-mode AD yields exact gradients of displaced volume,
+// wetted surface area, BM_T, viscous roll damping (B_lin, B_quad, B_eq), and roll damping
+// ratio `zetaRoll` with respect to BOTH B-spline hull curve-network targets and bilge-keel
+// dimensions `(bBk, lBk)`.
+package hydro.hull_roll_opt
+
+import stdlib.core.*
+import stdlib.vec.*
+import stdlib.roll_damping.*
+
+val RollLinFactor: F64 = 0.8488263631567752 // 8 / (3 * pi)
+
+// Piegl & Tiller Algorithm A2.3 cubic B-spline basis values on active knots `(km2..k3)`
+// (matches `hydro.hull_cad.vbsCubicDerivs` identically).
+def hroCubicBasis4(
+  u: F64,
+  km2: F64, km1: F64, k0: F64, k1: F64, k2: F64, k3: F64,
+): ((F64, F64), (F64, F64)) = {
+  val d1 = k1 - k0
+  val t1 = (u - k0) / d1
+  val n0 = 1.0 - t1
+  val n1 = t1
+  val s0 = n0 / (k1 - km1)
+  val s1 = n1 / (k2 - k0)
+  val m0 = (k1 - u) * s0
+  val m1 = (u - km1) * s0 + (k2 - u) * s1
+  val m2 = (u - k0) * s1
+  val q0 = m0 / (k1 - km2)
+  val q1 = m1 / (k2 - km1)
+  val q2 = m2 / (k3 - k0)
+  val b0 = (k1 - u) * q0
+  val b1 = (u - km2) * q0 + (k2 - u) * q1
+  val b2 = (u - km1) * q1 + (k3 - u) * q2
+  val b3 = (u - k0) * q2
+  ((b0, b1), (b2, b3))
+}
+
+// Smooth C^inf positive part `0.5 * (x + sqrt(x^2 + tau^2))` for watertight waterline clipping.
+def smoothPos(x: F64, tau: F64): F64 = {
+  0.5 * (x + (x.sq + tau.sq).sqrt)
+}
+
+// Smooth C^inf clamped ratio in `(0, 1)` used as a wet-surface indicator.
+def smoothWet(sub: F64, tau: F64): F64 = {
+  sub / (sub + tau)
+}
+
+// End-to-end `@grad` variational B-spline hull + hydrostatics + Kato/Ikeda/BK roll damping kernel.
+//
+// Inputs:
+//   - `sysX/Y/Z, fairMat, cProjW, targets, baseControls, pinMask*, pinShift*`: identical to
+//     `hydro.hull_cad.hull_vbs_solve_f64` (guarantees every shape step stays thin-plate fair).
+//   - `uKnots, vKnots, uSamp, uSpans, dxSamp, vSamp, vSpans, nu`: `(NS x NG)` longitudinal/girth
+//     quadrature grid along the starboard B-spline hull (`v = 0` at keel, `v = 1` at deck).
+//   - `phys`: `(((rho, nuWater), (omega, uFwd)), ((zWl, og), ((bBk, lBk), (phiRef, kxxOverB))))`.
+//
+// Output:
+//   `((vol, sWet), ((bmT, bLinTot), ((bQuadTot, bEqTot), (zetaRoll, bE20))))`
+@grad kernel def hull_vbs_roll_hydro_f64[N, NC, NUK, NVK, NS, NG](
+  sysX:         Buf2D[F64, N, N],
+  sysY:         Buf2D[F64, N, N],
+  sysZ:         Buf2D[F64, N, N],
+  fairMat:      Buf2D[F64, N, N],
+  cProjW:       Buf2D[F64, N, NC],
+  targets:      Buf[Vec3[F64], NC],
+  baseControls: Buf[Vec3[F64], N],
+  pinMaskX:     Buf[F64, N],
+  pinMaskY:     Buf[F64, N],
+  pinMaskZ:     Buf[F64, N],
+  pinShiftX:    Buf[F64, N],
+  pinShiftY:    Buf[F64, N],
+  pinShiftZ:    Buf[F64, N],
+  uKnots:       Buf[F64, NUK],
+  vKnots:       Buf[F64, NVK],
+  uSamp:        Buf[F64, NS],
+  uSpans:       Buf[I32, NS],
+  dxSamp:       Buf[F64, NS],
+  vSamp:        Buf[F64, NG],
+  vSpans:       Buf[I32, NG],
+  nu:           I32,
+  phys:         (((F64, F64), (F64, F64)), ((F64, F64), ((F64, F64), (F64, F64)))),
+): ((F64, F64), ((F64, F64), ((F64, F64), (F64, F64)))) = {
+  val (((rho, nuWater), (omega, uFwd)), ((zWl, og), ((bBk, lBk), (phiRef, kxxOverB)))) = phys
+
+  // 1. Differentiable thin-plate variational B-spline solve `A * P = C * T + K * P_base`
+  val zV = Vec3(0.0, 0.0, 0.0)
+  val cr = (0 until N).reduce2d(0 until NC, zV) { (i, c) => targets(c) * cProjW(i, c) }
+  val fb = (0 until N).reduce2d(0 until N, zV) { (i, j) => baseControls(j) * fairMat(i, j) }
+  val rhsX = (0 until N).map { i => (1.0 - pinMaskX(i)) * (cr(i).x + fb(i).x) + pinShiftX(i) }.toBuf
+  val rhsY = (0 until N).map { i => (1.0 - pinMaskY(i)) * (cr(i).y + fb(i).y) + pinShiftY(i) }.toBuf
+  val rhsZ = (0 until N).map { i => (1.0 - pinMaskZ(i)) * (cr(i).z + fb(i).z) + pinShiftZ(i) }.toBuf
+  val px = Solver.luSolve(sysX, rhsX)
+  val py = Solver.luSolve(sysY, rhsY)
+  val pz = Solver.luSolve(sysZ, rhsZ)
+  val controls = (0 until N).map { i => Vec3(px(i), py(i), pz(i)) }.toBuf
+
+  // 2. Per-station smoothly-clipped submerged section properties (evaluated directly on the
+  //    bicubic B-spline surface using only symbolic dimensions `NS` and `NG`)
+  val nU = nu
+  val tauZ = 1.0e-3
+  val tauS = 2.0e-3
+  val secInt = (0 until NS).reduce2d(0 until NG, ((0.0, 0.0), (0.0, 0.0))) { (s, g) =>
+    if (g < NG - 1) {
+      val u = uSamp(s)
+      val us = uSpans(s)
+      val ((u0, u1), (u2, u3)) = hroCubicBasis4(u, uKnots(us - 2), uKnots(us - 1), uKnots(us), uKnots(us + 1), uKnots(us + 2), uKnots(us + 3))
+      val vA = vSamp(g)
+      val vsA = vSpans(g)
+      val ((va0, va1), (va2, va3)) = hroCubicBasis4(vA, vKnots(vsA - 2), vKnots(vsA - 1), vKnots(vsA), vKnots(vsA + 1), vKnots(vsA + 2), vKnots(vsA + 3))
+      val ra0 = (vsA - 3) * nU + (us - 3)
+      val ra1 = (vsA - 2) * nU + (us - 3)
+      val ra2 = (vsA - 1) * nU + (us - 3)
+      val ra3 = vsA * nU + (us - 3)
+      val p0 = (controls(ra0) * u0 + controls(ra0 + 1) * u1 + controls(ra0 + 2) * u2 + controls(ra0 + 3) * u3) * va0 +
+               (controls(ra1) * u0 + controls(ra1 + 1) * u1 + controls(ra1 + 2) * u2 + controls(ra1 + 3) * u3) * va1 +
+               (controls(ra2) * u0 + controls(ra2 + 1) * u1 + controls(ra2 + 2) * u2 + controls(ra2 + 3) * u3) * va2 +
+               (controls(ra3) * u0 + controls(ra3 + 1) * u1 + controls(ra3 + 2) * u2 + controls(ra3 + 3) * u3) * va3
+      val vB = vSamp(g + 1)
+      val vsB = vSpans(g + 1)
+      val ((vb0, vb1), (vb2, vb3)) = hroCubicBasis4(vB, vKnots(vsB - 2), vKnots(vsB - 1), vKnots(vsB), vKnots(vsB + 1), vKnots(vsB + 2), vKnots(vsB + 3))
+      val rb0 = (vsB - 3) * nU + (us - 3)
+      val rb1 = (vsB - 2) * nU + (us - 3)
+      val rb2 = (vsB - 1) * nU + (us - 3)
+      val rb3 = vsB * nU + (us - 3)
+      val p1 = (controls(rb0) * u0 + controls(rb0 + 1) * u1 + controls(rb0 + 2) * u2 + controls(rb0 + 3) * u3) * vb0 +
+               (controls(rb1) * u0 + controls(rb1 + 1) * u1 + controls(rb1 + 2) * u2 + controls(rb1 + 3) * u3) * vb1 +
+               (controls(rb2) * u0 + controls(rb2 + 1) * u1 + controls(rb2 + 2) * u2 + controls(rb2 + 3) * u3) * vb2 +
+               (controls(rb3) * u0 + controls(rb3 + 1) * u1 + controls(rb3 + 2) * u2 + controls(rb3 + 3) * u3) * vb3
+      val sub0 = smoothPos(zWl - p0.z, tauZ)
+      val sub1 = smoothPos(zWl - p1.z, tauZ)
+      val dz = smoothPos(sub0 - sub1, 1.0e-5)
+      val y0 = smoothPos(p0.y, 1.0e-5)
+      val y1 = smoothPos(p1.y, 1.0e-5)
+      val yMid = 0.5 * (y0 + y1)
+      val dArea = 2.0 * yMid * dz
+      val wSub = 0.5 * (smoothWet(sub0, tauS) + smoothWet(sub1, tauS))
+      val dy = y1 - y0
+      val dGirth = 2.0 * (dy.sq + dz.sq + 1.0e-12).sqrt * wSub
+      val zMid = 0.5 * (p0.z + p1.z) - zWl
+      val wWl = (-20.0 * zMid.sq).clamp(-60.0, 0.0).exp
+      ((dArea, dGirth), (yMid * wWl, wWl))
+    } else {
+      ((0.0, 0.0), (0.0, 0.0))
+    }
+  }
+
+  // Smooth max half-breadth over submerged girth points at each station via shifted p-norm (p=8)
+  val secY8 = (0 until NS).reduce2d(0 until NG, 0.0) { (s, g) =>
+    val u = uSamp(s)
+    val us = uSpans(s)
+    val ((u0, u1), (u2, u3)) = hroCubicBasis4(u, uKnots(us - 2), uKnots(us - 1), uKnots(us), uKnots(us + 1), uKnots(us + 2), uKnots(us + 3))
+    val vA = vSamp(g)
+    val vsA = vSpans(g)
+    val ((va0, va1), (va2, va3)) = hroCubicBasis4(vA, vKnots(vsA - 2), vKnots(vsA - 1), vKnots(vsA), vKnots(vsA + 1), vKnots(vsA + 2), vKnots(vsA + 3))
+    val ra0 = (vsA - 3) * nU + (us - 3)
+    val ra1 = (vsA - 2) * nU + (us - 3)
+    val ra2 = (vsA - 1) * nU + (us - 3)
+    val ra3 = vsA * nU + (us - 3)
+    val p = (controls(ra0) * u0 + controls(ra0 + 1) * u1 + controls(ra0 + 2) * u2 + controls(ra0 + 3) * u3) * va0 +
+            (controls(ra1) * u0 + controls(ra1 + 1) * u1 + controls(ra1 + 2) * u2 + controls(ra1 + 3) * u3) * va1 +
+            (controls(ra2) * u0 + controls(ra2 + 1) * u1 + controls(ra2 + 2) * u2 + controls(ra2 + 3) * u3) * va2 +
+            (controls(ra3) * u0 + controls(ra3 + 1) * u1 + controls(ra3 + 2) * u2 + controls(ra3 + 3) * u3) * va3
+    val sub = smoothPos(zWl - p.z, tauZ)
+    val yWet = smoothPos(p.y, 1.0e-5) * smoothWet(sub, tauS)
+    val y2 = yWet.sq
+    val y4 = y2.sq
+    y4.sq
+  }
+
+  // Station-level hydrostatics + sectional Ikeda (1977) eddy integration
+  val stData = (0 until NS).map { s =>
+    val ((areaS, girthS), (yWlNum, yWlDen)) = secInt(s)
+    val dxS = dxSamp(s)
+    val u = uSamp(s)
+    val us = uSpans(s)
+    val ((u0, u1), (u2, u3)) = hroCubicBasis4(u, uKnots(us - 2), uKnots(us - 1), uKnots(us), uKnots(us + 1), uKnots(us + 2), uKnots(us + 3))
+    val vK = vSamp(0)
+    val vsK = vSpans(0)
+    val ((vk0, vk1), (vk2, vk3)) = hroCubicBasis4(vK, vKnots(vsK - 2), vKnots(vsK - 1), vKnots(vsK), vKnots(vsK + 1), vKnots(vsK + 2), vKnots(vsK + 3))
+    val rk0 = (vsK - 3) * nU + (us - 3)
+    val rk1 = (vsK - 2) * nU + (us - 3)
+    val rk2 = (vsK - 1) * nU + (us - 3)
+    val rk3 = vsK * nU + (us - 3)
+    val pKeel = (controls(rk0) * u0 + controls(rk0 + 1) * u1 + controls(rk0 + 2) * u2 + controls(rk0 + 3) * u3) * vk0 +
+                (controls(rk1) * u0 + controls(rk1 + 1) * u1 + controls(rk1 + 2) * u2 + controls(rk1 + 3) * u3) * vk1 +
+                (controls(rk2) * u0 + controls(rk2 + 1) * u1 + controls(rk2 + 2) * u2 + controls(rk2 + 3) * u3) * vk2 +
+                (controls(rk3) * u0 + controls(rk3 + 1) * u1 + controls(rk3 + 2) * u2 + controls(rk3 + 3) * u3) * vk3
+    val dS = smoothPos(zWl - pKeel.z, tauZ).max(1.0e-3)
+    val yMaxS = (secY8(s) + 1.0e-16).lnPos
+    val ySubMax = (0.125 * yMaxS).exp
+    val bS = (2.0 * ySubMax).max(1.0e-3)
+    val sigS = (areaS / (bS * dS)).clamp(0.15, 0.99)
+    val yWl = yWlNum / (yWlDen + 1.0e-6)
+    val dVol = areaS * dxS
+    val dSwet = girthS * dxS
+    val dIt = (2.0 / 3.0) * yWl * yWl.sq * dxS
+    val dBe2 = ikedaSectionQuadCoeff(rho, bS, dS, sigS, og) * dxS
+    (((dVol, dSwet), (dIt, dBe2)), ((bS, dS), (sigS, dxS)))
+  }.toBuf
+
+  // Whole-hull totals via smooth sums & midship station `sMid = NS / 2`
+  val totals = stData.view.map { st =>
+    val (vsw, itb) = st._1
+    (vsw, (itb, st._2._2._2))
+  }.sum
+  val ((vol, sWet), ((iT, bE20), lpp)) = totals
+
+  val sMid = NS / 2
+  val ((bMid, dMid), (cmMid, _)) = stData(sMid)._2
+  val cb = (vol / (lpp * bMid * dMid).max(1.0e-6)).clamp(0.20, 0.95)
+  val bmT = iT / vol.max(1.0e-6)
+
+  // 4. Kato skin friction + forward-speed hull lift B_L + bilge-keel B_BKN0/B_BKH0/B_BKL
+  //    (wave-making B_W is strictly excluded under the Force-Ownership Ledger)
+  val rF = katoRollRadius(bMid, dMid, cb, og)
+  val bF0 = katoFrictionCoeff(rho, sWet, rF, nuWater, omega)
+  val bL = ikedaHullLiftCoeff(rho, uFwd, lpp, bMid, dMid, cmMid, og)
+  val lArm = ikedaBilgeKeelArm(bMid, dMid, cmMid, og)
+  val fVel = ikedaBilgeKeelVelFactor(cmMid)
+  val (bnL, bnQ) = ikedaBilgeKeelNormalCoeffs(rho, lArm, fVel, bBk, omega)
+  val (bhL, bhQ) = ikedaBilgeKeelHullCoeffs(rho, bMid, dMid, cmMid, og, bBk, omega, phiRef)
+  val bBkLin = (bnL + bhL) * lBk
+  val bBkQuad = (bnQ + bhQ) * lBk
+  val bBkLift = ikedaBilgeKeelLiftCoeff(rho, uFwd, lArm, bBk)
+  val (bLinTot, bQuadTot) = totalViscRollCoeffs(bF0, bE20, bL, bBkLin, bBkQuad, bBkLift, uFwd, omega, lpp)
+  val bEqTot = bLinTot + RollLinFactor * omega * phiRef * bQuadTot
+  val iXX = rho * vol * (kxxOverB * bMid).sq
+  val zetaRoll = bEqTot / (2.0 * omega * iXX.max(1.0e-9))
+
+  ((vol, sWet), ((bmT, bLinTot), ((bQuadTot, bEqTot), (zetaRoll, bE20))))
+}

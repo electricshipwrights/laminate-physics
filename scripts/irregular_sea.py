@@ -873,6 +873,7 @@ def synthesize_from_buoy_spectrum(
     w_lo_over_wp: float = 0.65,
     w_hi_over_wp: float = 2.6,
     seed: int = 1,
+    discretization: str = "jittered",
 ) -> dict:
     """Synthesize irregular Airy sea components directly from a loaded buoy spectrum dict.
 
@@ -914,6 +915,7 @@ def synthesize_from_buoy_spectrum(
             w_hi_over_wp=w_hi_over_wp,
             seed=seed,
             spread_s=s_use,
+            discretization=discretization,
         )
         sea["buoy_fit"] = fit
         sea["source_mode"] = "buoy_jonswap"
@@ -1353,6 +1355,114 @@ def _self_test() -> int:
     return 0
 
 
+def synthesize_ace_preset(
+    preset: int | float = 0.50,
+    *,
+    h: float = 200.0,
+    u_inf: float = 0.0,
+    beta_deg: float = 180.0,
+    froude_scale: float = 1.0,
+    k_comp: int = SEA_K,
+    gamma: float = 3.3,
+    seed: int = 1,
+    spread_s: float | None = None,
+    discretization: str = "equal_energy",
+) -> dict:
+    """Synthesize a JONSWAP sea state from the 12 curated Antarctic Circumnavigation Expedition
+    Southern Ocean sea states (`validation/literature/ace_full_scale_sea_state.json`).
+
+    `preset` may be an integer index `0..11` or a target `hs_quantile` float in `(0, 1]`
+    (nearest curated quantile is selected). Applies exact Froude scaling when `froude_scale > 1.0`.
+    """
+    if froude_scale <= 0.0:
+        raise ValueError(f"froude_scale must be > 0 (got {froude_scale})")
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    ace_path = os.path.join(root, "validation", "literature", "ace_full_scale_sea_state.json")
+    with open(ace_path, encoding="utf-8") as fh:
+        ace = json.load(fh)
+    curated = ace["curated_sea_states"]
+    if isinstance(preset, int) and not isinstance(preset, bool):
+        row = curated[preset]
+    else:
+        q = float(preset)
+        row = min(curated, key=lambda r: abs(float(r["hs_quantile"]) - q))
+    hs_full = float(row["Hs_m"])
+    tp_full = float(row["Tp_s"])
+    sea = synthesize_jonswap(
+        hs=hs_full / float(froude_scale),
+        tp=tp_full / math.sqrt(float(froude_scale)),
+        gamma=gamma,
+        beta_deg=beta_deg,
+        h=h,
+        u_inf=u_inf,
+        k_comp=k_comp,
+        seed=seed,
+        spread_s=spread_s,
+        discretization=discretization,
+    )
+    sea["preset_source"] = "ace_full_scale_sea_state"
+    sea["preset_record"] = row
+    sea["froude_scale"] = float(froude_scale)
+    return sea
+
+
+def synthesize_s175_preset(
+    sea_state_id: str = "H0020",
+    *,
+    h: float = 2.5,
+    u_inf: float | None = None,
+    beta_deg: float = 180.0,
+    froude_scale: float = 1.0,
+    k_comp: int = SEA_K,
+    gamma: float = 3.3,
+    seed: int = 1,
+    spread_s: float | None = None,
+    discretization: str = "equal_energy",
+) -> dict:
+    """Synthesize one of the TU Delft S175 extreme-wave campaign JONSWAP sea states
+    (`H0016`, `H0020`, `H0024`) from `validation/literature/s175_modern_extreme_waves.json`.
+
+    Nominal TU Delft tank scale (`froude_scale=1.0`, `Hs` in meters encoded in ID: `H0020 -> 0.020 m`,
+    `s_op = 2*pi*Hs / (g*Tp^2)` from `campaign_summary.sea_states`, default `U = 0.25 m/s`).
+    Pass `froude_scale < 1.0` (or `> 1.0`) to rescale `(Hs, Tp, U)` by Froude similarity.
+    """
+    if froude_scale <= 0.0:
+        raise ValueError(f"froude_scale must be > 0 (got {froude_scale})")
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    s175_path = os.path.join(root, "validation", "literature", "s175_modern_extreme_waves.json")
+    with open(s175_path, encoding="utf-8") as fh:
+        s175 = json.load(fh)
+    cs = s175["campaign_summary"]
+    states = cs["sea_states"]
+    if sea_state_id not in states:
+        raise ValueError(f"Unknown S175 sea_state_id {sea_state_id!r}; expected one of {sorted(states)}")
+    # Nominal model-scale Hs [m] from TU Delft ID (e.g. H0020 -> 0.020 m, H0024 -> 0.024 m)
+    m = re.fullmatch(r"H(\d+)", sea_state_id)
+    if not m:
+        raise ValueError(f"Cannot parse Hs from S175 sea_state_id {sea_state_id!r}")
+    hs_tank = int(m.group(1)) * 1e-3
+    s_op = float(states[sea_state_id]["spectral_steepness_s_op"])
+    tp_tank = math.sqrt(2.0 * math.pi * hs_tank / (GRAV * s_op))
+    u_use = float(cs["modeled_forward_speed_m_s"]) / math.sqrt(float(froude_scale)) if u_inf is None else float(u_inf)
+    sea = synthesize_jonswap(
+        hs=hs_tank / float(froude_scale),
+        tp=tp_tank / math.sqrt(float(froude_scale)),
+        gamma=gamma,
+        beta_deg=beta_deg,
+        h=h,
+        u_inf=u_use,
+        k_comp=k_comp,
+        seed=seed,
+        spread_s=spread_s,
+        discretization=discretization,
+    )
+    sea["preset_source"] = "s175_modern_extreme_waves"
+    sea["sea_state_id"] = sea_state_id
+    sea["spectral_steepness_s_op"] = s_op
+    sea["froude_scale"] = float(froude_scale)
+    return sea
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="JONSWAP & ocean buoy spectrum synthesis utilities.")
     ap.add_argument("--self-test", action="store_true", help="Run built-in buoy parsing & JONSWAP fitting tests")
@@ -1362,9 +1472,23 @@ if __name__ == "__main__":
     ap.add_argument("--row-index", type=int, default=0, help="Row index for multi-row NDBC files (default: 0)")
     ap.add_argument("--vessel-heading", type=float, default=0.0, help="Vessel compass heading deg (default: 0)")
     ap.add_argument("--froude-scale", type=float, default=1.0, help="Froude length scale L_full/L_model (default: 1.0)")
+    ap.add_argument("--discretization", choices=("jittered", "equal_energy"), default="equal_energy",
+                    help="Spectral discretization mode for presets (default: equal_energy)")
+    ap.add_argument("--ace-preset", type=float, default=None,
+                    help="Inspect an ACE Southern Ocean quantile preset (e.g. 0.50, 0.90, 0.99)")
+    ap.add_argument("--s175-preset", default=None, choices=("H0016", "H0020", "H0024"),
+                    help="Inspect a TU Delft S175 extreme-wave sea-state preset")
     args = ap.parse_args()
     if args.self_test:
         raise SystemExit(_self_test())
+    if args.ace_preset is not None:
+        sea = synthesize_ace_preset(args.ace_preset, froude_scale=args.froude_scale, discretization=args.discretization)
+        print(json.dumps({k: v for k, v in sea.items() if k != "comps"}, indent=2))
+        raise SystemExit(0)
+    if args.s175_preset is not None:
+        sea = synthesize_s175_preset(args.s175_preset, froude_scale=args.froude_scale, discretization=args.discretization)
+        print(json.dumps({k: v for k, v in sea.items() if k != "comps"}, indent=2))
+        raise SystemExit(0)
     if args.buoy_spec:
         buoy = load_buoy_spectrum(args.buoy_spec, row_index=args.row_index, swdir_path=args.swdir, swr1_path=args.swr1)
         fit = fit_jonswap_from_buoy_spectrum(

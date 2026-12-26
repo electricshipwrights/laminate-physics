@@ -402,6 +402,17 @@ class TestRollDampingAndClosure(unittest.TestCase):
         self.assertEqual(sea_jit["discretization"], "jittered")
         self.assertEqual(len(sea_jit["comps"]), 32)
 
+        # ACE Southern Ocean & TU Delft S175 extreme-wave presets (equal_energy default + Froude scaling)
+        sea_ace = isea.synthesize_ace_preset(0.90, h=2.0, u_inf=0.5, froude_scale=46.6, k_comp=24)
+        self.assertEqual(sea_ace["discretization"], "equal_energy")
+        self.assertAlmostEqual(sea_ace["hs_discrete"], sea_ace["hs"], places=12)
+        self.assertAlmostEqual(sea_ace["preset_record"]["hs_quantile"], 0.90, places=3)
+
+        sea_s175 = isea.synthesize_s175_preset("H0024", h=2.5, k_comp=24)
+        self.assertEqual(sea_s175["discretization"], "equal_energy")
+        self.assertAlmostEqual(sea_s175["hs_discrete"], 0.024, places=12)
+        self.assertAlmostEqual(sea_s175["spectral_steepness_s_op"], 0.042, places=6)
+
     def test_prebake_watertight_mesh_manifold_check(self):
         box = _make_box_tris(1.0, 1.0, -0.5, 0.5)
         r_ok = check_mesh_manifold(box, z_wl=0.0)
