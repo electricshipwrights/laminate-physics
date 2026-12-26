@@ -28,15 +28,23 @@ case class Dual2(v, d0, d1) {
   }
   def sq = Dual2(v * v, 2.0 * v * d0, 2.0 * v * d1)
   def sqrt = {
-    val r = v.sqrt
-    val pos = r > 0.0
-    val inv2r = select(pos, 0.5 / select(pos, r, 1.0), 0.0)
-    Dual2(r, d0 * inv2r, d1 * inv2r)
+    if (v > 0.0) {
+      val invR = v.rsqrt
+      val r = v * invR
+      val inv2r = 0.5 * invR
+      Dual2(r, d0 * inv2r, d1 * inv2r)
+    } else {
+      Dual2(0.0, 0.0, 0.0)
+    }
   }
   def lnPos = {
-    val xp = v.max(1e-20)
-    val inv = select(v > 1e-20, 1.0 / xp, 0.0)
-    Dual2(xp.lnPos, d0 * inv, d1 * inv)
+    val floor = selectPrec(1.0e-6, 1.0e-20)
+    if (v > floor) {
+      val inv = 1.0 / v
+      Dual2(v.ln, d0 * inv, d1 * inv)
+    } else {
+      Dual2(floor.ln, 0.0, 0.0)
+    }
   }
   def maxConst(c) = {
     val keep = v > c
@@ -102,23 +110,21 @@ def d2HalfNormSq(v) = {
 }
 
 def d2SqrtAndInvFromHalf(hq) = {
-  val r = hq.v.sqrt
-  val pos = r > 0.0
-  val invR = select(pos, 1.0 / select(pos, r, 1.0), 0.0)
-  val n = -invR * invR * invR
-  (Dual2(r, hq.d0 * invR, hq.d1 * invR), Dual2(invR, hq.d0 * n, hq.d1 * n))
+  if (hq.v > 0.0) {
+    val invR = hq.v.rsqrt
+    val r = hq.v * invR
+    val n = -invR * invR * invR
+    (Dual2(r, hq.d0 * invR, hq.d1 * invR), Dual2(invR, hq.d0 * n, hq.d1 * n))
+  } else {
+    (d2Const(0.0), d2Const(0.0))
+  }
 }
 
 def d2SqrtAndInv2FromHalf(hq0, hq1) = {
-  val r0 = hq0.v.sqrt
-  val r1 = hq1.v.sqrt
-  val p01 = r0 * r1
-  val (i0, i1) = if ((p01 > 1e-20) && (p01 < 1e20)) {
-    val inv01 = 1.0 / p01
-    (r1 * inv01, r0 * inv01)
-  } else {
-    (1.0 / r0, 1.0 / r1)
-  }
+  val i0 = hq0.v.rsqrt
+  val i1 = hq1.v.rsqrt
+  val r0 = hq0.v * i0
+  val r1 = hq1.v * i1
   val n0 = -i0 * i0 * i0
   val n1 = -i1 * i1 * i1
   (
@@ -128,11 +134,14 @@ def d2SqrtAndInv2FromHalf(hq0, hq1) = {
 }
 
 def d2SqrtAndInv4FromHalf(hq0, hq1, hq2, hq3) = {
-  val r0 = hq0.v.sqrt
-  val r1 = hq1.v.sqrt
-  val r2 = hq2.v.sqrt
-  val r3 = hq3.v.sqrt
-  val ((i0, i1), (i2, i3)) = batchInv4(r0, r1, r2, r3)
+  val i0 = hq0.v.rsqrt
+  val i1 = hq1.v.rsqrt
+  val i2 = hq2.v.rsqrt
+  val i3 = hq3.v.rsqrt
+  val r0 = hq0.v * i0
+  val r1 = hq1.v * i1
+  val r2 = hq2.v * i2
+  val r3 = hq3.v * i3
   val n0 = -i0 * i0 * i0
   val n1 = -i1 * i1 * i1
   val n2 = -i2 * i2 * i2
@@ -150,11 +159,10 @@ def d2SqrtAndInv4FromHalf(hq0, hq1, hq2, hq3) = {
 }
 
 def d2Rsqrt4FromHalf(hq0, hq1, hq2, hq3) = {
-  val r0 = hq0.v.sqrt
-  val r1 = hq1.v.sqrt
-  val r2 = hq2.v.sqrt
-  val r3 = hq3.v.sqrt
-  val ((i0, i1), (i2, i3)) = batchInv4(r0, r1, r2, r3)
+  val i0 = hq0.v.rsqrt
+  val i1 = hq1.v.rsqrt
+  val i2 = hq2.v.rsqrt
+  val i3 = hq3.v.rsqrt
   val n0 = -i0 * i0 * i0
   val n1 = -i1 * i1 * i1
   val n2 = -i2 * i2 * i2
@@ -165,29 +173,27 @@ def d2Rsqrt4FromHalf(hq0, hq1, hq2, hq3) = {
   )
 }
 
-// Exact closed-form derivative of atan2(y, x) using tiered Chebyshev minimax + 1-div batch inversion
-// on the common `x > 0 && |y| <= 0.5*x` cone, falling back to max-component normalization elsewhere.
+// Exact closed-form derivative of atan2(y, x) backed by hardware `yv.atan2(xv)`
+// with scaled analytical fallback outside normal `r^2` magnitudes.
 def atan2Dual2(y, x) = {
   val xv = x.v
   val yv = y.v
-  val ay = yv.abs
-  if ((xv > 1e-5) && (xv < 1e5) && (ay <= 0.5 * xv)) {
-    val r2 = xv * xv + yv * yv
-    val invP = 1.0 / (xv * r2)
-    val t = yv * (r2 * invP)
-    val invR2 = xv * invP
-    val ang = if (ay <= 0.08 * xv) { atanCheb008(t) } else { atanCheb05(t) }
-    Dual2(ang, (xv * y.d0 - yv * x.d0) * invR2, (xv * y.d1 - yv * x.d1) * invR2)
+  val r2 = xv * xv + yv * yv
+  val r2Min = selectPrec(1.0e-6, 1.0e-24)
+  if ((r2 >= r2Min) && (r2 < 1.0e20)) {
+    val invR2 = 1.0 / r2
+    Dual2(yv.atan2(xv), (xv * y.d0 - yv * x.d0) * invR2, (xv * y.d1 - yv * x.d1) * invR2)
   } else {
-    val m = xv.abs.max(ay)
-    val isZero = m <= 1e-28
-    val invM = 1.0 / select(isZero, 1.0, m)
-    val ys = yv * invM
-    val xs = xv * invM
-    val invDen = invM / (xs.sq + ys.sq)
-    val dd0 = select(isZero, 0.0, (xs * y.d0 - ys * x.d0) * invDen)
-    val dd1 = select(isZero, 0.0, (xs * y.d1 - ys * x.d1) * invDen)
-    Dual2(fastAtan2Panel(yv, xv), dd0, dd1)
+    val m = xv.abs.max(yv.abs)
+    if (m > 0.0) {
+      val invM = 1.0 / m
+      val ys = yv * invM
+      val xs = xv * invM
+      val invDen = invM / (xs.sq + ys.sq)
+      Dual2(yv.atan2(xv), (xs * y.d0 - ys * x.d0) * invDen, (xs * y.d1 - ys * x.d1) * invDen)
+    } else {
+      d2Const(0.0)
+    }
   }
 }
 
@@ -263,19 +269,20 @@ def farfield1ImgEval(d, norm, area) = {
 
 def farfield1ImgDual2(d, norm, area) = {
   val hq = d2HalfNormSq(d)
-  val rSafeV = (hq.v + 1e-24).sqrt
-  val invRv = 1.0 / rSafeV
+  val rSqSafe = hq.v + 1e-24
+  val invRv = rSqSafe.rsqrt
+  val rSafeV = rSqSafe * invRv
   val invR2v = invRv * invRv
   val invR3v = invRv * invR2v
   val invR = Dual2(invRv, -hq.d0 * invR3v, -hq.d1 * invR3v)
   val a4pi = area.scale(Inv4Pi)
   val bOut = (-a4pi) * invR
-  val cOut = if (rSafeV * hq.v > 1e-12) {
+  val cOut = if (rSafeV > 1.0e-4) {
     val c3 = -3.0 * invR3v * invR2v
     val invR3 = Dual2(invR3v, hq.d0 * c3, hq.d1 * c3)
     (a4pi * d.dot(norm)) * invR3
   } else {
-    (a4pi * d.dot(norm)).scale(1e12)
+    (a4pi * d.dot(norm)).scale(1.0e12)
   }
   Dual2Pair(bOut, cOut)
 }
@@ -283,17 +290,21 @@ def farfield1ImgDual2(d, norm, area) = {
 def quadSdGeom(pt, geom, active) = quadSdFast(pt, geom.toTuple, active)
 
 // Forward-mode Dual2 cancellation-free edge logarithm `ln((rP + rM + lE) / (rP + rM - lE))`.
-// Uses 1-div batch inversion + Chebyshev `atanh` on `sumR in (1e-4, 1e4) && lE <= 0.5*sumR`.
 def triEdgeLogDual2(uM, uP, rM, rP, lE) = {
   val sumR = rP + rM
   val sV = sumR.v
   val lV = lE.v
   if ((sV > 1e-4) && (sV < 1e4) && (lV <= 0.5 * sV)) {
     val pV = sV * sV - lV * lV
-    val invSP = 1.0 / (sV * pV)
-    val u = lV * (pV * invSP)
-    val invDen = 2.0 * (sV * invSP)
-    val lnVal = if (lV <= 0.2 * sV) { 2.0 * atanhCheb02(u) } else { 2.0 * atanhCheb05(u) }
+    val (lnVal, invDen) = if (lV <= 0.2 * sV) {
+      val invSP = 1.0 / (sV * pV)
+      val u = lV * (pV * invSP)
+      (2.0 * atanhCheb02(u), 2.0 * (sV * invSP))
+    } else {
+      val invP = 1.0 / pV
+      val sumSL = sV + lV
+      ((sumSL * sumSL * invP).ln, 2.0 * invP)
+    }
     Dual2(
       lnVal,
       (sV * lE.d0 - lV * sumR.d0) * invDen,
@@ -302,30 +313,38 @@ def triEdgeLogDual2(uM, uP, rM, rP, lE) = {
   } else {
     val dotU = uM.dot(uP)
     val prodR = rP * rM
+    val eps = selectPrec(1.0e-6, 1.0e-14)
+    val floor = selectPrec(1.0e-6, 1.0e-20)
     val edgeRp = if (dotU.v < 0.0) {
-      uM.cross(uP).normSq / (prodR - dotU).maxConst(1e-14)
+      uM.cross(uP).normSq / (prodR - dotU).maxConst(eps)
     } else {
       prodR + dotU
     }
-    val logNum = (sumR + lE).maxConst(1e-14)
+    val logNum = (sumR + lE).maxConst(eps)
     val twoRp = edgeRp.scale(2.0)
     if (twoRp.v > 1e-14 * logNum.v) {
       val invN = 1.0 / logNum.v
       val invT = 1.0 / twoRp.v
       val rv = (logNum.v * logNum.v) * invT
-      val ok = rv > 1e-20
-      val lnVal = if (rv >= 1.0) { fastLnGt1(rv) } else { rv.lnPos }
-      Dual2(
-        lnVal,
-        select(ok, 2.0 * logNum.d0 * invN - twoRp.d0 * invT, 0.0),
-        select(ok, 2.0 * logNum.d1 * invN - twoRp.d1 * invT, 0.0),
-      )
+      if (rv > floor) {
+        val lnVal = if (rv >= 1.0) { fastLnGt1(rv) } else { rv.ln }
+        Dual2(
+          lnVal,
+          2.0 * logNum.d0 * invN - twoRp.d0 * invT,
+          2.0 * logNum.d1 * invN - twoRp.d1 * invT,
+        )
+      } else {
+        d2Const(floor.ln)
+      }
     } else {
       val rv = logNum.v * 1e14
-      val ok = rv > 1e-20
-      val invN = select(ok, 1.0 / logNum.v, 0.0)
-      val lnVal = if (rv >= 1.0) { fastLnGt1(rv) } else { rv.lnPos }
-      Dual2(lnVal, logNum.d0 * invN, logNum.d1 * invN)
+      if (rv > floor) {
+        val invN = 1.0 / logNum.v
+        val lnVal = if (rv >= 1.0) { fastLnGt1(rv) } else { rv.ln }
+        Dual2(lnVal, logNum.d0 * invN, logNum.d1 * invN)
+      } else {
+        d2Const(floor.ln)
+      }
     }
   }
 }
@@ -341,9 +360,9 @@ def triEdgeContribPreDual2(edge, lE, invLE, uM, uP, rM, rP, nEff, validEdge) = {
 
 // Forward-mode Dual2 cancellation-free triangle edge source integral from precomputed edge & offsets.
 def triEdgeContribUDual2(edge, uM, uP, rM, rP, nEff) = {
-  val hlSq = d2HalfNormSq(edge)
-  val validEdge = hlSq.v > 1e-24
+  val validEdge = (edge.x.v.sq + edge.y.v.sq + edge.z.v.sq) > 1e-24
   if (validEdge) {
+    val hlSq = d2HalfNormSq(edge)
     val (lE, invLE) = d2SqrtAndInvFromHalf(hlSq)
     val dE = uM.dot(nEff.cross(edge)) * invLE
     dE * triEdgeLogDual2(uM, uP, rM, rP, lE)
@@ -453,10 +472,10 @@ def quadSdDual2(pt, q, norm, area, diag, active) = {
 
     val n1Raw = e01.cross(e02)
     val ha1Sq = d2HalfNormSq(n1Raw)
-    val valid1 = ha1Sq.v > 1e-26
+    val valid1 = (n1Raw.x.v.sq + n1Raw.y.v.sq + n1Raw.z.v.sq) > 1e-26
     val n2Raw = e02.cross(p3 - p0)
     val ha2Sq = d2HalfNormSq(n2Raw)
-    val valid2 = ha2Sq.v > 1e-26
+    val valid2 = (n2Raw.x.v.sq + n2Raw.y.v.sq + n2Raw.z.v.sq) > 1e-26
     val ((a1, a2), (invA1, invA2)) = d2SqrtAndInv2FromHalf(
       d2Select(valid1, ha1Sq, d2Const(1.0)),
       d2Select(valid2, ha2Sq, d2Const(1.0)),
@@ -512,10 +531,10 @@ def quadSdDual2(pt, q, norm, area, diag, active) = {
     val hlSq12 = d2HalfNormSq(e12)
     val hlSq23 = d2HalfNormSq(e23)
     val hlSq30 = d2HalfNormSq(e30)
-    val v01 = hlSq01.v > 1e-24
-    val v12 = hlSq12.v > 1e-24
-    val v23 = hlSq23.v > 1e-24
-    val v30 = hlSq30.v > 1e-24
+    val v01 = (e01.x.v.sq + e01.y.v.sq + e01.z.v.sq) > 1e-24
+    val v12 = (e12.x.v.sq + e12.y.v.sq + e12.z.v.sq) > 1e-24
+    val v23 = (e23.x.v.sq + e23.y.v.sq + e23.z.v.sq) > 1e-24
+    val v30 = (e30.x.v.sq + e30.y.v.sq + e30.z.v.sq) > 1e-24
     val (((l01, l12), (l23, l30)), ((invL01, invL12), (invL23, invL30))) = d2SqrtAndInv4FromHalf(
       d2Select(v01, hlSq01, d2Const(1.0)),
       d2Select(v12, hlSq12, d2Const(1.0)),
@@ -540,22 +559,23 @@ def quadSdDual2(pt, q, norm, area, diag, active) = {
 
     if (active && (r2V > 20.25 * diagV2)) {
       val hq = d2HalfNormSq(pt)
-      val rSafeV = (hq.v + 1e-24).sqrt
-      val invRv = 1.0 / rSafeV
+      val rSqSafe = hq.v + 1e-24
+      val invRv = rSqSafe.rsqrt
+      val rSafeV = rSqSafe * invRv
       val invR2v = invRv * invRv
       val invR3v = invRv * invR2v
       val rSafe = Dual2(rSafeV, hq.d0 * invRv, hq.d1 * invRv)
       val invR = Dual2(invRv, -hq.d0 * invR3v, -hq.d1 * invR3v)
-      val diagSafe = diag.maxConst(1e-12)
+      val diagSafe = diag.maxConst(selectPrec(1.0e-6, 1.0e-12))
       val rho = rSafe / diagSafe
       val a4pi = area.scale(Inv4Pi)
       val bFar = (-a4pi) * invR
-      val cFar = if (rSafeV * hq.v > 1e-12) {
+      val cFar = if (rSafeV > 1.0e-4) {
         val c3 = -3.0 * invR3v * invR2v
         val invR3 = Dual2(invR3v, hq.d0 * c3, hq.d1 * c3)
         (a4pi * pt.dot(norm)) * invR3
       } else {
-        (a4pi * pt.dot(norm)).scale(1e12)
+        (a4pi * pt.dot(norm)).scale(1.0e12)
       }
       val wFar = rho.addConst(-4.5).scale(0.5).smooth5
       Dual2Pair(d2Lerp(bNear, bFar, wFar), d2Lerp(cNear, cFar, wFar))
@@ -567,16 +587,15 @@ def quadSdDual2(pt, q, norm, area, diag, active) = {
 
 def wake1ImgRegEvalS1(pt, teA, teB, teMid, dx, rCoreSq, sgn) = {
   val dMid = pt - teMid
-  val dist = (dMid.normSq + 1e-24).sqrt
-  val axFactor = (dx / dist + 1.0) * 0.5
+  val invDist = (dMid.normSq + 1e-24).rsqrt
+  val axFactor = (dx * invDist + 1.0) * 0.5
   val r1y = pt.y - teA.y
   val r1z = pt.z - teA.z
   val r2y = pt.y - teB.y
   val r2z = pt.z - teB.z
   val crossX = r1y * r2z - r1z * r2y
   val dotYZ = r1y * r2y + r1z * r2z + rCoreSq
-  val nz = crossX.sq + dotYZ.sq > 1e-26
-  val ang = select(nz, fastAtan2Panel(crossX, dotYZ), 0.0)
+  val ang = if (crossX.sq + dotYZ.sq > 1e-26) { crossX.atan2(dotYZ) } else { 0.0 }
   sgn * Inv2Pi * ang * axFactor
 }
 
@@ -615,7 +634,7 @@ def wake1ImgEval(pt, strip) = {
 def wake1ImgRegDual2(pt, teA, teB, teMid, dx, cRef, sgn) = {
   val dMid = pt - teMid
   val hq = d2HalfNormSq(dMid)
-  val invRv = 1.0 / (hq.v + 1e-24).sqrt
+  val invRv = (hq.v + 1e-24).rsqrt
   val n = -invRv * invRv * invRv
   val invDist = Dual2(invRv, hq.d0 * n, hq.d1 * n)
   val axFactor = (dx * invDist).addConst(1.0).scale(0.5)

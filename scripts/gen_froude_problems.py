@@ -621,6 +621,8 @@ def main():
             "title": "Froude-Blended Hull & Submerged Component Image Weights",
             "effect": "((vel, gravity), (l_hull, surface_z)) comp_areas -- (w_hull, w_comps)",
             "description": "Computes Froude-blended free-surface image reflection weights (1 - Fr^2)/(1 + Fr^2) for a surface hull (Fr^2 = 2*pi*U^2/(g*L_hull)) and arbitrarily many submerged foil/strut components (Fr^2 = U^2/(g*h_sub)) with C^inf softplus depth floor.",
+            "max_dispatches": 2,
+            "max_w_dyn": 48,
             "tests": f1_tests,
         },
         {
@@ -628,6 +630,8 @@ def main():
             "title": "4-Image Froude-Blended Katz-Plotkin Quad Source & Doublet Kernel",
             "effect": "field_pt (panel_geom, img_w) (active_primary, (y_sym, (has_z, two_surf_z))) -- (b4, c4)",
             "description": "Exact 2-triangle Katz-Plotkin constant source and doublet potential influence with smoothstep5 far-field monopole/dipole transition across all 4 symmetry/free-surface images (primary, starboard y-mirror, Froude-weighted z-mirror, and Froude-weighted yz-mirror).",
+            "max_dispatches": 1,
+            "max_w_dyn": 1375,
             "tests": f2_tests,
         },
         {
@@ -635,6 +639,8 @@ def main():
             "title": "4-Image Froude-Blended Wake Doublet & Vortex-Core Desingularized Kernel",
             "effect": "field_pt ((wake_quad, chord), img_w) (y_sym, (has_z, two_surf_z)) -- cw4",
             "description": "Semi-infinite trailing wake strip doublet potential across 4 Froude-blended images with downstream smoothstep5 transition to a 0.10*chord Rankine vortex-core regularized sheet kernel.",
+            "max_dispatches": 1,
+            "max_w_dyn": 595,
             "tests": f3_tests,
         },
         {
@@ -642,6 +648,8 @@ def main():
             "title": "Batched Froude-Blended Morino Body + Wake Row Potential",
             "effect": "(field_pt, self_id) body_panels wake_strips (y_sym, (has_z, two_surf_z)) -- phi_row",
             "description": "Evaluates a full row of the Froude-blended Morino BEM residual sum_j (B_ij * sigma_j + C_ij * mu_j) + sum_k (Cw_ik * gamma_k).",
+            "max_dispatches": 5,
+            "max_w_dyn": 1975,
             "tests": f4_tests,
         },
         {
@@ -649,6 +657,8 @@ def main():
             "title": "Single-Tape Reverse-Mode 2x24 Jacobian of 4-Image Katz-Plotkin Kernel",
             "effect": "field_pt (panel_geom, img_w) flags -- ((b4, c4), (grad_b4, grad_c4))",
             "description": "Synthesized via `./lam grad -split`: executes the 4-image Katz-Plotkin primal + tape once and sweeps both (1,0) and (0,1) cotangents to emit exact partials of (b4, c4) wrt all 24 active geometry & Froude-weight scalars.",
+            "max_dispatches": 1,
+            "max_w_dyn": 4790,
             "tests": f5_tests,
         },
         {
@@ -658,6 +668,8 @@ def main():
             "description": "Synthesized via `./lam grad`: emits exact primal cw4 and all 17 partials wrt field point, 4 wake quad vertices, reference chord, and Froude image weight.",
             "tol": 5e-6,
             "g3_budget": "Single-precision F32 4-image reverse-mode AD accumulation vs 64-bit reference oracle",
+            "max_dispatches": 1,
+            "max_w_dyn": 2010,
             "tests": f6_tests,
         },
         {
@@ -665,6 +677,8 @@ def main():
             "title": "Single-Image Katz-Plotkin Quad Source & Doublet Kernel",
             "effect": "field_pt panel_geom active_bool -- (b, c)",
             "description": "Single-image 2-triangle Katz-Plotkin source and doublet influence with smoothstep5 far-field monopole/dipole blend.",
+            "max_dispatches": 1,
+            "max_w_dyn": 540,
             "tests": f7_tests,
         },
         {
@@ -672,6 +686,8 @@ def main():
             "title": "Single-Tape Reverse-Mode 2x23 Jacobian of Single-Image Katz-Plotkin Kernel",
             "effect": "field_pt panel_geom active_bool -- ((b, c), (grad_b, grad_c))",
             "description": "Synthesized via `./lam grad -split`: low-register-pressure single-image 2x23 Jacobian block for dynamic 4-image GPU dispatch.",
+            "max_dispatches": 1,
+            "max_w_dyn": 1495,
             "tests": f8_tests,
         },
         {
@@ -679,6 +695,8 @@ def main():
             "title": "Reverse-Mode 16-Scalar Gradient of Single-Image Wake Doublet Kernel",
             "effect": "field_pt (wake_quad, chord) -- (cw, grad_cw)",
             "description": "Synthesized via `./lam grad`: low-register-pressure single-image wake gradient block for dynamic 4-image GPU dispatch.",
+            "max_dispatches": 1,
+            "max_w_dyn": 530,
             "tests": f9_tests,
         },
         {
@@ -686,6 +704,8 @@ def main():
             "title": "Single-Image Wake Doublet & Vortex-Core Desingularized Kernel",
             "effect": "field_pt (wake_quad, chord) -- cw",
             "description": "Single-image trailing wake strip doublet potential with smoothstep5 downstream transition to 0.10*chord Rankine vortex-core regularized sheet kernel.",
+            "max_dispatches": 1,
+            "max_w_dyn": 220,
             "tests": f10_tests,
         },
         {
@@ -693,6 +713,8 @@ def main():
             "title": "Shared-Tape Dual2 2D Body Influence Matrix Assembly",
             "effect": "pts panels -- Buf2D[(Dual2[F32], Dual2[F32]), M, N]",
             "description": "Shared-tape 2D Dual2 body influence matrix assembly with geometric self-influence detection (|pt - cent| <= 1e-2 * diag -> exact -0.5 solid angle with zero doublet tangents).",
+            "max_dispatches": 2,
+            "max_w_dyn": 1645,
             "tests": [
                 {
                     "in": [
@@ -727,6 +749,8 @@ def main():
             "title": "Shared-Tape Dual2 2D Wake Influence Matrix Assembly",
             "effect": "pts wakes -- Buf2D[Dual2[F32], M, W]",
             "description": "Shared-tape 2D Dual2 wake influence matrix assembly for single-image trailing wake strips.",
+            "max_dispatches": 2,
+            "max_w_dyn": 580,
             "tests": [
                 {
                     "in": [

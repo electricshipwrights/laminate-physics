@@ -374,8 +374,8 @@ def computeSpectrum[P, W, M](
   hollowLen:  F64,
   sigmaNodes: Buf[F64, M],
 ): Buf[ComplexPair[Complex[F64]], M] = {
-  val sqrtNu = nu.sqrt
-  val invSqrtNu = 1.0 / sqrtNu
+  val invSqrtNu = nu.rsqrt
+  val sqrtNu = nu * invSqrtNu
   val modeCtxs = sigmaNodes.map { sig =>
     val (wk, (trh, lt)) = modeFullCtx(nu, sqrtNu, invSqrtNu, trWeight, hollowLen, sig)
     KochinModeCtx(wk, trh, lt)
@@ -399,8 +399,8 @@ def computeWaveResistanceBilin[P, W, M](
   val ySym = symCfg.ySym
   val v2 = vel * vel
   val nu = grav / v2
-  val sqrtNu = nu.sqrt
-  val invSqrtNu = 1.0 / sqrtNu
+  val invSqrtNu = nu.rsqrt
+  val sqrtNu = nu * invSqrtNu
   val modeCtxs = sigmaWeights.map { sw =>
     val (wk, (trh, lt)) = modeFullCtx(nu, sqrtNu, invSqrtNu, trWeight, hollowLen, sw.re)
     KochinModeCtx(wk, trh, lt)
@@ -748,8 +748,8 @@ def computeSpectrumF32[P, W, M](
   hollowLen:  F32,
   sigmaNodes: Buf[F32, M],
 ): Buf[ComplexPair[Complex[F32]], M] = {
-  val sqrtNu = nu.sqrt
-  val invSqrtNu = 1.0 / sqrtNu
+  val invSqrtNu = nu.rsqrt
+  val sqrtNu = nu * invSqrtNu
   val modeCtxs = sigmaNodes.map { sig =>
     val (wk, (trh, lt)) = modeFullCtx(nu, sqrtNu, invSqrtNu, trWeight, hollowLen, sig)
     KochinModeCtx(wk, trh, lt)
@@ -773,8 +773,8 @@ def computeWaveResistanceBilinF32[P, W, M](
   val ySym = symCfg.ySym
   val v2 = vel * vel
   val nu = grav / v2
-  val sqrtNu = nu.sqrt
-  val invSqrtNu = 1.0 / sqrtNu
+  val invSqrtNu = nu.rsqrt
+  val sqrtNu = nu * invSqrtNu
   val modeCtxs = sigmaWeights.map { sw =>
     val (wk, (trh, lt)) = modeFullCtx(nu, sqrtNu, invSqrtNu, trWeight, hollowLen, sw.re)
     KochinModeCtx(wk, trh, lt)
