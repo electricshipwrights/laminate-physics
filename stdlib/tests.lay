@@ -324,3 +324,34 @@ kernel def std25_roll_damping_bk_speed(
 ): (((F64, F64), (F64, F64)), ((F64, F64), (F64, F64))) = {
   evalStd25RollDampingBkSpeed(in25)
 }
+
+// `@grad` Schnerr-Sauer (2001) cavitation mass-transfer rates, spherical bubble radius,
+// unconditionally `[0, 1]`-bounded implicit phase-change update, and Reboud (1998) eddy-viscosity damping.
+@grad
+kernel def std26_cav_schnerr_sauer(
+  in26: (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), ((F64, F64), F64))),
+): ((F64, F64), ((Complex[F64], Complex[F64]), F64)) = {
+  evalStd26CavSchnerrSauer(in26)
+}
+
+// Non-solenoidal advective MULES + 3D CICSAM (`cicsamMulesAdvDivFrozenVolFrac`) + implicit
+// Schnerr-Sauer phase change on a 3D cut-cell grid with non-zero dilatation `div(phi) != 0`.
+kernel def std27_cav_mules_nonsol[N](
+  alpha:    Buf[F64, N],
+  volFracs: Buf[F64, N],
+  opPhiX:   Buf[Complex[F64], N],
+  opPhiY:   Buf[Complex[F64], N],
+  opPhiZ:   Buf[Complex[F64], N],
+  pRel:     Buf[F64, N],
+  dims:     (I32, I32, I32),
+  cavPar:   ((F64, F64), ((F64, F64), (F64, (F64, F64)))),
+): (Buf[F64, N], Buf[Complex[F64], N]) = {
+  val ((cV, cC), ((n0, aNuc), (pReg, (dt, wCic)))) = cavPar
+  val divAdv = cicsamMulesAdvDivFrozenVolFrac(alpha, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, wCic)
+  View.map(alpha, volFracs, divAdv, pRel) { (a, vf, da, pr) =>
+    val aAdv = (a - da / vf).clamp(0.0, 1.0)
+    val (km, lams) = cavSchnerrSauerRates(aAdv, pr, 1000.0, 1.2, cV, cC, n0, aNuc, pReg)
+    val aNew = cavAlphaImplicitUpdate(aAdv, lams.re, lams.im, dt)
+    (aNew, km)
+  }.toBufs
+}

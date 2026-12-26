@@ -272,6 +272,76 @@ def cicsamMulesDivFrozenVolFrac[T: Float, N](
   mulesDivFromEast(rLims.view, exB.view, eyB.view, ezB.view, dims)
 }
 
+// Non-solenoidal Zalesak-MULES Pass 1 `(rPlus, rMinus)` limiters for advective transport
+// `u . grad(alpha) = div(alpha * u) - alpha * div(u)` (used in cavitating flows where
+// `div(u) = mDot * (1/rho_v - 1/rho_l) != 0`). Subtracting `alpha * divPhi` makes `aLow` a
+// strict convex combination of `alpha` and inflow neighbors even under strong expansion/condensation,
+// and reduces bit-identically to `mulesLimitersFromEwVolFrac` wherever `divPhi == 0`.
+def mulesLimitersFromEwVolFracAdv[T: Float, N](
+  alphas:   View[T, N],
+  volFracs: View[T, N],
+  divPhi:   View[T, N],
+  ex:       View[Complex[T], N],
+  wx:       View[Complex[T], N],
+  ey:       View[Complex[T], N],
+  wy:       View[Complex[T], N],
+  ez:       View[Complex[T], N],
+  wz:       View[Complex[T], N],
+): View[Complex[T], N] = {
+  View.map(alphas, volFracs, divPhi, ex, wx, ey, wy, ez, wz) { (a, vf, dp, eX, wX, eY, wY, eZ, wZ) =>
+    val stX = zalesakEwStat(eX, wX)
+    val stY = zalesakEwStat(eY, wY)
+    val stZ = zalesakEwStat(eZ, wZ)
+    val invVf = 1.0 / vf
+    val divUpw = (stX._1 + stY._1 + stZ._1 - a * dp) * invVf
+    val pInOut = stX._2 + stY._2 + stZ._2
+    zalesakRLims(a, divUpw, pInOut.re * invVf, pInOut.im * invVf)
+  }
+}
+
+// Cut-cell volume-fraction-aware non-solenoidal advective MULES + 3D CICSAM divergence
+// `div(F_MULES) - alpha * div(phi)` for cavitating flows (`div(u) != 0`). Preserves constant
+// fields (`alpha = const`) identically under arbitrary expansion/contraction and reduces
+// bit-identically to `cicsamMulesDivFrozenVolFrac` wherever `div(phi) == 0`.
+def cicsamMulesAdvDivFrozenVolFrac[T: Float, N](
+  alpha:    Buf[T, N],
+  volFracs: View[T, N],
+  opPhiX:   Buf[Complex[T], N],
+  opPhiY:   Buf[Complex[T], N],
+  opPhiZ:   Buf[Complex[T], N],
+  dims:     (I32, I32, I32),
+  wCic:     T,
+): View[T, N] = {
+  val aSt = alpha.stencil6(dims, Halo.Periodic)
+  val oxW = opPhiX.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val oyW = opPhiY.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val ozW = opPhiZ.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  val (gsq, divPhi) = View.map(aSt, oxW, opPhiX, oyW, opPhiY, ozW, opPhiZ) { (a, wx, ex, wy, ey, wz, ez) =>
+    val gx = (0.5 * (lerp(a.c, a.xp, ex.re) - lerp(a.c, a.xm, wx.re))).sq
+    val gy = (0.5 * (lerp(a.c, a.yp, ey.re) - lerp(a.c, a.ym, wy.re))).sq
+    val gz = (0.5 * (lerp(a.c, a.zp, ez.re) - lerp(a.c, a.zm, wz.re))).sq
+    val dp = (ex.im - wx.im) + (ey.im - wy.im) + (ez.im - wz.im)
+    (gx + gy + gz, dp)
+  }.toBufs
+
+  val ex = cicsamEastFluxFromOpPhiView(alpha, gsq, opPhiX, dims, (1, 0, 0), wCic)
+  val ey = cicsamEastFluxFromOpPhiView(alpha, gsq, opPhiY, dims, (0, 1, 0), wCic)
+  val ez = cicsamEastFluxFromOpPhiView(alpha, gsq, opPhiZ, dims, (0, 0, 1), wCic)
+  val (exB, eyB, ezB) = View.toBufs(ex, ey, ez)
+
+  val wx = exB.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val wy = eyB.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val wz = ezB.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  val rLims = mulesLimitersFromEwVolFracAdv(
+    alpha.view, volFracs, divPhi.view, exB.view, wx, eyB.view, wy, ezB.view, wz,
+  ).toBuf
+
+  val divFlux = mulesDivFromEast(rLims.view, exB.view, eyB.view, ezB.view, dims)
+  View.map(divFlux, alpha, divPhi) { (df, a, dp) =>
+    df - a * dp
+  }
+}
+
 // ============================================================================
 // 3D Geometric VOF: MYC-PLIC + Conservative Weymouth-Yue (2010) Operator Split
 // ============================================================================

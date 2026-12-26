@@ -1792,6 +1792,232 @@ def main():
         )
         std25_tests.append({"in": [inp], "out": out})
 
+    # 26. std26_cav_schnerr_sauer (@grad): Schnerr-Sauer (2001) bubble radius, vaporization/condensation rates,
+    #     implicit [0,1]-bounded update, and Reboud (1998) density-ratio eddy-viscosity damping.
+    def _cav_bubble_radius(alpha_l, n0, a_nuc):
+        a_l = max(0.0, min(1.0, alpha_l))
+        a_v = max(1.0 - a_l, max(a_nuc, 1e-7))
+        vol_ratio = (3.0 * a_v) / (4.0 * 3.141592653589793 * max(a_l, 1e-4))
+        r_num = vol_ratio ** (1.0 / 3.0) if vol_ratio > 1e-28 else 0.0
+        r_den = max(max(n0, 1.0) ** (1.0 / 3.0), 1.0)
+        return max(r_num / r_den, 1e-7)
+
+    def _cav_rates(alpha_l, p_rel, rho_l, rho_v, c_v, c_c, n0, a_nuc, p_reg):
+        if c_v <= 0.0 and c_c <= 0.0:
+            return (0.0, 0.0), (0.0, 0.0)
+        a_l = max(0.0, min(1.0, alpha_l))
+        a_v = 1.0 - a_l
+        a_fl = max(a_nuc, 1e-7)
+        a_ve = max(a_v, a_fl)
+        a_le = max(a_l, a_fl)
+        rho = max(a_l * rho_l + a_v * rho_v, rho_v)
+        r_b = _cav_bubble_radius(a_l, n0, a_fl)
+        three_rb = 3.0 / r_b
+        p_fl = max(p_reg, 1.0)
+        two_third = (2.0 / 3.0) / max(rho_l, 1.0)
+        rho_diff = max(rho_l - rho_v, 0.0) / rho
+        rho_prod = (rho_l * rho_v) / rho
+        if p_rel < 0.0 and c_v > 0.0:
+            dp = -p_rel
+            v_bub = math.sqrt(two_third * dp)
+            lam_v = c_v * three_rb * a_ve * v_bub
+            k_cav = c_v * rho_diff * three_rb * a_le * a_ve * math.sqrt(two_third / max(dp, p_fl))
+            m_dot = rho_prod * lam_v * a_l
+            return (k_cav, m_dot), (lam_v, 0.0)
+        if p_rel > 0.0 and c_c > 0.0:
+            dp = p_rel
+            v_bub = math.sqrt(two_third * dp)
+            lam_c = c_c * three_rb * a_le * v_bub
+            k_cav = c_c * rho_diff * three_rb * a_le * a_v * math.sqrt(two_third / max(dp, p_fl))
+            m_dot = -rho_prod * lam_c * a_v
+            return (k_cav, m_dot), (0.0, lam_c)
+        return (0.0, 0.0), (0.0, 0.0)
+
+    def _cav_alpha_imp(a_adv, lam_v, lam_c, dt_s):
+        a = max(0.0, min(1.0, a_adv))
+        dtp = max(dt_s, 0.0)
+        lv = max(lam_v, 0.0)
+        lc = max(lam_c, 0.0)
+        return max(0.0, min(1.0, (a + dtp * lc) / (1.0 + dtp * (lc + lv))))
+
+    def _cav_reboud(alpha_l, rho_l, rho_v):
+        a = max(0.0, min(1.0, alpha_l))
+        a10 = a ** 10
+        rho = max(a * rho_l + (1.0 - a) * rho_v, rho_v)
+        f_rho = rho_v + a10 * max(rho_l - rho_v, 0.0)
+        return max(0.0, min(1.0, f_rho / rho))
+
+    # Keep inputs strictly inside smooth branches for clean central-FD @grad verification.
+    cav_cases = [
+        # (alpha_l, p_rel, rho_l, rho_v, c_v, c_c, n0, a_nuc, p_reg, dt, a_adv)
+        (0.92, -3500.0, 1000.0, 1.2, 1.0, 1.0, 1.0e11, 5.0e-4, 100.0, 1.0e-4, 0.90),  # active vaporization
+        (0.35, -800.0, 1000.0, 1.2, 1.2, 0.8, 1.0e12, 5.0e-4, 100.0, 2.0e-4, 0.40),   # mid-cavity vaporization
+        (0.45, +4200.0, 1000.0, 1.2, 1.0, 1.0, 1.0e11, 5.0e-4, 100.0, 1.5e-4, 0.42),  # active condensation
+        (0.08, +1500.0, 998.0, 1.2, 0.8, 0.5, 5.0e10, 5.0e-4, 100.0, 5.0e-4, 0.10),   # near-pure vapor collapse
+    ]
+    std26_tests = []
+    for al, pr, rl, rv, cv, cc, n0, anuc, preg, dt_s, a_adv in cav_cases:
+        rb = _cav_bubble_radius(al, n0, anuc)
+        km, lams = _cav_rates(al, pr, rl, rv, cv, cc, n0, anuc, preg)
+        a_nx = _cav_alpha_imp(a_adv, lams[0], lams[1], dt_s)
+        f_reb = _cav_reboud(al, rl, rv)
+        # Verify exact algebraic consistency kCav * (-pRel) == mDot * (1/rhoV - 1/rhoL) when |pRel| >= pReg
+        div_exact = km[1] * (1.0 / rv - 1.0 / rl)
+        assert abs(km[0] * (-pr) - div_exact) <= 1e-10 * max(1.0, abs(div_exact))
+        inp = jpair(
+            jpair(jpair(al, pr), jpair(rl, rv)),
+            jpair(jpair(jpair(cv, cc), jpair(n0, anuc)), jpair(jpair(preg, dt_s), a_adv)),
+        )
+        out = jpair(jpair(rb, f_reb), jpair(jpair(jpair(*km), jpair(*lams)), a_nx))
+        std26_tests.append({"in": [inp], "out": out})
+
+    # Verify boundary invariants in Python: Reboud endpoints, disabled cavitation, huge-dt [0,1] clamp
+    assert abs(_cav_reboud(1.0, 1000.0, 1.2) - 1.0) < 1e-14
+    assert abs(_cav_reboud(0.0, 1000.0, 1.2) - 1.0) < 1e-14
+    assert _cav_reboud(0.5, 1000.0, 1.2) < 0.01
+    assert _cav_rates(0.5, -5000.0, 1000.0, 1.2, 0.0, 0.0, 1e11, 5e-4, 100.0) == ((0.0, 0.0), (0.0, 0.0))
+    assert 0.0 <= _cav_alpha_imp(0.95, 1e9, 0.0, 1e3) <= 1.0
+    assert 0.0 <= _cav_alpha_imp(0.05, 0.0, 1e9, 1e3) <= 1.0
+
+    # 27. std27_cav_mules_nonsol: 3D non-solenoidal advective MULES + Schnerr-Sauer implicit phase change
+    def _build_cav27_case(d3, const_alpha=None, c_v=1.0, c_c=1.0, dt_s=2.0e-4):
+        nx, ny, nz = d3
+        n = nx * ny * nz
+
+        def idx3(x, y, z):
+            return ((x % nx) * ny + (y % ny)) * nz + (z % nz)
+
+        alphas, vfs, op_x, op_y, op_z, prels = [], [], [], [], [], []
+        for ix in range(nx):
+            for iy in range(ny):
+                for iz in range(nz):
+                    r = math.sqrt((ix - 1.5) ** 2 + (iy - 1.5) ** 2 + (iz - 1.5) ** 2)
+                    a = const_alpha if const_alpha is not None else max(0.0, min(1.0, 0.15 + 0.45 * r))
+                    vf = 0.65 if (ix == 0 and iy == 0 and iz == 0) else 1.0
+                    # Intentionally non-solenoidal fluxes (strong divergence/convergence)
+                    px = 0.04 * math.sin(1.1 * ix + 0.5 * iy) + 0.02 * (ix - 1.5)
+                    py = 0.03 * math.cos(0.9 * iy - 0.6 * iz)
+                    pz = -0.025 * math.sin(0.8 * iz + 0.4 * ix)
+                    ox = 0.0 if ix == nx - 1 else 1.0
+                    px = 0.0 if ix == nx - 1 else px
+                    pr = -2500.0 if (ix == 1 and iy == 1) else (+1800.0 if ix == 2 else 0.0)
+                    alphas.append(a)
+                    vfs.append(vf)
+                    op_x.append((ox, px))
+                    op_y.append((1.0, py))
+                    op_z.append((1.0, pz))
+                    prels.append(pr)
+
+        # Exact reference for cicsamMulesAdvDivFrozenVolFrac
+        gsq = [0.0] * n
+        div_phi = [0.0] * n
+        for ix in range(nx):
+            for iy in range(ny):
+                for iz in range(nz):
+                    c = idx3(ix, iy, iz)
+                    ac = alphas[c]
+                    axm = alphas[idx3(ix - 1, iy, iz)]
+                    axp = alphas[idx3(ix + 1, iy, iz)]
+                    aym = alphas[idx3(ix, iy - 1, iz)]
+                    ayp = alphas[idx3(ix, iy + 1, iz)]
+                    azm = alphas[idx3(ix, iy, iz - 1)]
+                    azp = alphas[idx3(ix, iy, iz + 1)]
+                    oxw = op_x[idx3(ix - 1, iy, iz)]
+                    oxe = op_x[c]
+                    oyw = op_y[idx3(ix, iy - 1, iz)]
+                    oye = op_y[c]
+                    ozw = op_z[idx3(ix, iy, iz - 1)]
+                    oze = op_z[c]
+                    gx = 0.5 * ((ac + oxe[0] * (axp - ac)) - (ac + oxw[0] * (axm - ac)))
+                    gy = 0.5 * ((ac + oye[0] * (ayp - ac)) - (ac + oyw[0] * (aym - ac)))
+                    gz = 0.5 * ((ac + oze[0] * (azp - ac)) - (ac + ozw[0] * (azm - ac)))
+                    gsq[c] = gx * gx + gy * gy + gz * gz
+                    div_phi[c] = (oxe[1] - oxw[1]) + (oye[1] - oyw[1]) + (oze[1] - ozw[1])
+
+        w_cic = 1.0
+        ex_b, ey_b, ez_b = [None] * n, [None] * n, [None] * n
+        for ix in range(nx):
+            for iy in range(ny):
+                for iz in range(nz):
+                    c = idx3(ix, iy, iz)
+                    for delta, op_arr, out_arr in [
+                        ((1, 0, 0), op_x, ex_b),
+                        ((0, 1, 0), op_y, ey_b),
+                        ((0, 0, 1), op_z, ez_b),
+                    ]:
+                        dx_i, dy_i, dz_i = delta
+                        c_ll = idx3(ix - dx_i, iy - dy_i, iz - dz_i)
+                        c_r = idx3(ix + dx_i, iy + dy_i, iz + dz_i)
+                        c_rr = idx3(ix + 2 * dx_i, iy + 2 * dy_i, iz + 2 * dz_i)
+                        a_l, a_r = alphas[c], alphas[c_r]
+                        a_ll = a_l + op_arr[c_ll][0] * (alphas[c_ll] - a_l)
+                        a_rr = a_r + op_arr[c_r][0] * (alphas[c_rr] - a_r)
+                        out_arr[c] = cicsam_face_flux_py(a_ll, a_l, a_r, a_rr, gsq[c], gsq[c_r], op_arr[c][1], w_cic)
+
+        r_lims = [None] * n
+        for ix in range(nx):
+            for iy in range(ny):
+                for iz in range(nz):
+                    c = idx3(ix, iy, iz)
+                    stx = zalesak_ew_stat_py(ex_b[c], ex_b[idx3(ix - 1, iy, iz)])
+                    sty = zalesak_ew_stat_py(ey_b[c], ey_b[idx3(ix, iy - 1, iz)])
+                    stz = zalesak_ew_stat_py(ez_b[c], ez_b[idx3(ix, iy, iz - 1)])
+                    inv_vf = 1.0 / vfs[c]
+                    div_upw = (stx[0] + sty[0] + stz[0] - alphas[c] * div_phi[c]) * inv_vf
+                    p_in = (stx[1][0] + sty[1][0] + stz[1][0]) * inv_vf
+                    p_out = (stx[1][1] + sty[1][1] + stz[1][1]) * inv_vf
+                    r_lims[c] = zalesak_r_lims_py(alphas[c], div_upw, p_in, p_out)
+
+        fx_tot, fy_tot, fz_tot = [0.0] * n, [0.0] * n, [0.0] * n
+        for ix in range(nx):
+            for iy in range(ny):
+                for iz in range(nz):
+                    c = idx3(ix, iy, iz)
+                    fx_tot[c] = zalesak_flux_py(ex_b[c], r_lims[c], r_lims[idx3(ix + 1, iy, iz)])
+                    fy_tot[c] = zalesak_flux_py(ey_b[c], r_lims[c], r_lims[idx3(ix, iy + 1, iz)])
+                    fz_tot[c] = zalesak_flux_py(ez_b[c], r_lims[c], r_lims[idx3(ix, iy, iz + 1)])
+
+        a_out, km_out = [], []
+        n0, a_nuc, p_reg = 1.0e11, 5.0e-4, 100.0
+        for ix in range(nx):
+            for iy in range(ny):
+                for iz in range(nz):
+                    c = idx3(ix, iy, iz)
+                    df = (
+                        (fx_tot[c] - fx_tot[idx3(ix - 1, iy, iz)])
+                        + (fy_tot[c] - fy_tot[idx3(ix, iy - 1, iz)])
+                        + (fz_tot[c] - fz_tot[idx3(ix, iy, iz - 1)])
+                    )
+                    da = df - alphas[c] * div_phi[c]
+                    a_adv = max(0.0, min(1.0, alphas[c] - da / vfs[c]))
+                    if const_alpha is not None:
+                        assert abs(a_adv - const_alpha) < 1e-13, f"Non-solenoidal constant alpha drifted: {a_adv} vs {const_alpha}"
+                    km, lams = _cav_rates(a_adv, prels[c], 1000.0, 1.2, c_v, c_c, n0, a_nuc, p_reg)
+                    a_new = _cav_alpha_imp(a_adv, lams[0], lams[1], dt_s)
+                    assert 0.0 <= a_new <= 1.0
+                    a_out.append(a_new)
+                    km_out.append(km)
+
+        cav_par = jpair(jpair(c_v, c_c), jpair(jpair(n0, a_nuc), jpair(p_reg, jpair(dt_s, w_cic))))
+        return {
+            "in": [
+                alphas,
+                vfs,
+                [jpair(*c) for c in op_x],
+                [jpair(*c) for c in op_y],
+                [jpair(*c) for c in op_z],
+                prels,
+                jpair(jint(nx), jpair(jint(ny), jint(nz))),
+                cav_par,
+            ],
+            "out": jpair(a_out, [jpair(*km) for km in km_out]),
+        }
+
+    std27_tests = [
+        _build_cav27_case((4, 4, 4), const_alpha=None, c_v=1.0, c_c=1.0, dt_s=2.0e-4),
+        _build_cav27_case((4, 4, 4), const_alpha=0.73, c_v=0.0, c_c=0.0, dt_s=2.0e-4),
+    ]
+
     problems = [
         {"id": "std1_math_transcend", "max_dispatches": 1, "max_w_dyn": 385.0, "tests": std1_tests},
         {"id": "std2_vec_quat", "max_dispatches": 1, "max_w_dyn": 560.0, "tests": std2_tests},
@@ -1857,6 +2083,8 @@ def main():
         {"id": "std23_plic_vof", "max_dispatches": 13, "max_w_dyn": 9350.0, "tests": std23_tests},
         {"id": "std24_roll_damping", "max_dispatches": 1, "max_w_dyn": 4775.0, "tests": std24_tests},
         {"id": "std25_roll_damping_bk_speed", "max_dispatches": 1, "max_w_dyn": 2650.0, "tests": std25_tests},
+        {"id": "std26_cav_schnerr_sauer", "max_dispatches": 1, "max_w_dyn": 1825.0, "tests": std26_tests},
+        {"id": "std27_cav_mules_nonsol", "max_dispatches": 6, "max_w_dyn": 2450.0, "tests": std27_tests},
     ]
 
     total_vecs = sum(len(p["tests"]) for p in problems)

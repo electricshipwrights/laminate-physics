@@ -961,6 +961,28 @@ def if1bSdfAlphaSubstep7(aCur, axm, axp, aym, ayp, azm, azp, s, divTot, dx) = {
 def if1bSdfAlphaSubstep(aSt, s, divTot, dx) =
   if1bSdfAlphaSubstep7(aSt.c, aSt.xm, aSt.xp, aSt.ym, aSt.yp, aSt.zm, aSt.zp, s, divTot, dx)
 
+// Extrapolates `alpha` from active fluid neighbors into inactive solid shell cells (`phi <= -0.65 * dx`)
+// without re-applying sponge relaxation on active fluid cells (`phi > -0.65 * dx`).
+def if1bSdfSolidExtrapolate(aSt, s, dx) = {
+  val c = s.c
+  val bc = c._1._1._2.im
+  val negCut = -0.65 * dx
+  if (bc <= -0.5) {
+    0.0
+  } else if (c._1._2.re > negCut) {
+    aSt.c
+  } else {
+    val aInf = select(c._1._1._2.re < 0.0, 1.0, 0.0)
+    val wetNb = (
+      if1bSdfWetPairAlpha(aSt.xm, aSt.xp, s.xm, s.xp, negCut) +
+      if1bSdfWetPairAlpha(aSt.ym, aSt.yp, s.ym, s.yp, negCut) +
+      if1bSdfWetPairAlpha(aSt.zm, aSt.zp, s.zm, s.zp, negCut)
+    )
+    val aExt = select(wetNb.re > 1e-5, wetNb.im / wetNb.re.max(1e-5), aInf)
+    (if (bc > 0.0) lerp(aExt, aInf, bc) else aExt).clamp(0.0, 1.0)
+  }
+}
+
 def if1bSdfUpdateCell(s, divTot, dx) = {
   val c = s.c
   val nuT = c._1._1._1.im
@@ -1841,5 +1863,70 @@ def if6SdfForceCell(s, aEffC, aEffZp, cfg) = {
         (Complex(waterVol, mixKe), (Complex(pxMom, pzMom), Complex(fxCraft, fzCraft)))
       }
     }
+  }
+}
+
+// ============================================================================
+// Optional Schnerr-Sauer (2001) Cavitation Coupling for SDF Cut-Cell interFoam
+// Trailing Uniform `IfCavCfg = (Complex(dpCav, pReg), (Complex(cV, cC), Complex(n0, aNuc)))`
+// Zero ABI change to `IfSdfCell` or `IfCfg`; returns exact zeros when `cV <= 0 && cC <= 0`.
+// ============================================================================
+
+// Implicit SPD pressure-Poisson Robin cavitation coupling `Complex(dCav, bCav)` on interior
+// active fluid cells (`ac > 0.5 && bc == 0.0`):
+//   (-div(beta * grad p_rgh) + dEx + dCav) * p_rgh = -rhs + dCav * p_rgh_v
+// where `p_rgh_v = rho(alpha^n) * gz - dpCav` (`dpCav = p_inf - p_v = 0.5 * rho_l * U_inf^2 * sigma`),
+// `dCav = min(volFrac * (dx^2 / dt) * kCav, 500 * max(bFaceSum, 1e-6)) >= 0`, and `bCav = dCav * p_rgh_v`.
+def ifSdfCavPoissonTerms(c, ac, bFaceSum, cfg, cav) = {
+  val bc = c._1._1._2.im
+  val cV = cav._2._1.re
+  val cC = cav._2._1.im
+  if (ac <= 0.5 || bc != 0.0 || (cV <= 0.0 && cC <= 0.0)) {
+    Complex(0.0, 0.0)
+  } else {
+    val dt = cfg._1.re.max(1e-12)
+    val dx = cfg._1.im
+    val dpCav = cav._1.re
+    val pReg = cav._1.im
+    val n0 = cav._2._2.re
+    val aNuc = cav._2._2.im
+    val alphaL = c._1._1._1.re
+    val gz = c._1._1._2.re
+    val chi = c._1._2.im
+    val pRgh = c._2._2._1.x
+    val pRghV = rhoOf(alphaL) * gz - dpCav
+    val pRel = pRgh - pRghV
+    val (km, _) = cavSchnerrSauerRates(alphaL, pRel, 1000.0, 1.2, cV, cC, n0, aNuc, pReg)
+    val volFrac = sdfCellVolFrac(chi)
+    val dRaw = volFrac * (dx.sq / dt) * km.re
+    val dCap = 500.0 * bFaceSum.max(1e-6)
+    val dCav = dRaw.min(dCap)
+    Complex(dCav, dCav * pRghV)
+  }
+}
+
+// Implicit unconditionally `[0, 1]`-bounded Schnerr-Sauer phase-change step on interior active
+// fluid cells (`bc == 0.0 && phi > -0.65 * dx`) using the freshly solved `p_rgh^{n+1}` in the
+// `alpha^n` hydrostatic gauge (`pRel = p_rgh^{n+1} - (rho(alpha^n) * gz - dpCav)`).
+def ifSdfCavAlphaPost(c, aAdv, cfg, cav) = {
+  val dx = cfg._1.im
+  val bc = c._1._1._2.im
+  val cV = cav._2._1.re
+  val cC = cav._2._1.im
+  if (bc != 0.0 || c._1._2.re <= -0.65 * dx || (cV <= 0.0 && cC <= 0.0)) {
+    aAdv
+  } else {
+    val dt = cfg._1.re
+    val dpCav = cav._1.re
+    val pReg = cav._1.im
+    val n0 = cav._2._2.re
+    val aNuc = cav._2._2.im
+    val aOld = c._1._1._1.re
+    val gz = c._1._1._2.re
+    val pRgh = c._2._2._1.x
+    val pRghV = rhoOf(aOld) * gz - dpCav
+    val pRel = pRgh - pRghV
+    val (_, lams) = cavSchnerrSauerRates(aAdv, pRel, 1000.0, 1.2, cV, cC, n0, aNuc, pReg)
+    cavAlphaImplicitUpdate(aAdv, lams.re, lams.im, dt)
   }
 }

@@ -183,3 +183,12 @@ def evalStd25RollDampingBkSpeed(in25) = {
   val (bLinTot, bQuadTot) = totalViscRollCoeffs(bF0, bE20, bL, bBkLin, bBkQuad, bBkLift, uFwd, omega, lpp)
   (((fFric, fEddy), (bL, bBkLift)), ((bBkLin, bBkQuad), (bLinTot, bQuadTot)))
 }
+
+def evalStd26CavSchnerrSauer(in26) = {
+  val (((alphaL, pRel), (rhoL, rhoV)), (((cV, cC), (n0, aNuc)), ((pReg, dt), aAdv))) = in26
+  val rB = cavBubbleRadius(alphaL, n0, aNuc)
+  val (km, lams) = cavSchnerrSauerRates(alphaL, pRel, rhoL, rhoV, cV, cC, n0, aNuc, pReg)
+  val aNext = cavAlphaImplicitUpdate(aAdv, lams.re, lams.im, dt)
+  val fReb = cavReboudFactor(alphaL, rhoL, rhoV)
+  ((rB, fReb), ((km, lams), aNext))
+}

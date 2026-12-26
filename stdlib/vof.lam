@@ -434,3 +434,96 @@ def plicVanLeerFaceVec3(vLL, vL, vR, vRR, opW, opEE, phi) = Vec3(
   plicVanLeerScalar(vLL.y, vL.y, vR.y, vRR.y, opW, opEE, phi),
   plicVanLeerScalar(vLL.z, vL.z, vR.z, vRR.z, opW, opEE, phi),
 )
+
+// ============================================================================
+// Schnerr-Sauer (2001) Cavitation Mass-Transfer & Reboud (1998) Damping
+// ============================================================================
+
+// Schnerr-Sauer (2001) spherical vapor bubble radius `R_B` [m] from liquid volume fraction
+// `alphaL in [0, 1]`, bubble number density `n0` [m^-3] (typically 1e11..1e13), and minimum
+// nucleation vapor fraction `aNuc` (typically 5e-4):
+//   R_B = ((alpha_v_eff / max(alpha_l, 1e-4)) * (3 / (4 * pi * n0)))^(1/3), floored at 1e-7 m.
+// Evaluates numerator and denominator cube roots separately so `plicCbrtPos` stays well above
+// the F32 underflow floor even at `n0 = 1e13..1e15` and `aNuc = 1e-5`.
+def cavBubbleRadius(alphaL, n0, aNuc) = {
+  val aL = alphaL.clamp(0.0, 1.0)
+  val aV = (1.0 - aL).max(aNuc.max(1e-7))
+  val volRatio = (3.0 * aV) / (4.0 * 3.141592653589793 * aL.max(1e-4))
+  val rNum = plicCbrtPos(volRatio)
+  val rDen = plicCbrtPos(n0.max(1.0)).max(1.0)
+  (rNum / rDen).max(1e-7)
+}
+
+// Schnerr-Sauer (2001) cavitation mass-transfer rates and implicit pressure-Poisson Robin slope:
+//   pRel = p_abs - p_v = p_rgh - rho * g * z + (p_inf - p_v)
+// Returns `(Complex(kCav, mDot), Complex(lamV, lamC))`:
+//   - `kCav >= 0` [1/(Pa*s)]: implicit continuity linearization slope `d(div u)/d(-p_rgh)` such that
+//       div(u) = mDot * (1/rho_v - 1/rho_l) = kCav * (p_rgh_v - p_rgh)
+//     using the exact algebraic cancellation `(rho_l * rho_v / rho) * (1/rho_v - 1/rho_l) = (rho_l - rho_v) / rho`.
+//   - `mDot` [kg/(m^3*s)]: volumetric vaporization rate (> 0 vaporizing, < 0 condensing).
+//   - `lamV >= 0`, `lamC >= 0` [1/s]: advective liquid volume-fraction sink/source rates in
+//       D(alpha_l)/Dt = lamC * (1 - alpha_l) - lamV * alpha_l.
+// Returns exact zeros when both `cV <= 0` and `cC <= 0` (cavitation disabled).
+def cavSchnerrSauerRates(alphaL, pRel, rhoL, rhoV, cV, cC, n0, aNuc, pReg) = {
+  if (cV <= 0.0 && cC <= 0.0) {
+    (Complex(0.0, 0.0), Complex(0.0, 0.0))
+  } else {
+    val aL = alphaL.clamp(0.0, 1.0)
+    val aV = 1.0 - aL
+    val aFloor = aNuc.max(1e-7)
+    val aVEff = aV.max(aFloor)
+    val aLEff = aL.max(aFloor)
+    val rho = (aL * rhoL + aV * rhoV).max(rhoV)
+    val rB = cavBubbleRadius(aL, n0, aFloor)
+    val threeOverRb = 3.0 / rB
+    val pFloor = pReg.max(1.0)
+    val twoThirdInvRhoL = (2.0 / 3.0) / rhoL.max(1.0)
+    val rhoDiffOverRho = (rhoL - rhoV).posPart / rho
+    val rhoProdOverRho = (rhoL * rhoV) / rho
+    if (pRel < 0.0 && cV > 0.0) {
+      val dp = -pRel
+      val vBub = (twoThirdInvRhoL * dp).sqrt
+      val lamV = cV * threeOverRb * aVEff * vBub
+      val dpReg = dp.max(pFloor)
+      // Use `aLEff` in `kCav` so pure vapor pockets (`alphaL = 0`) retain thermodynamic
+      // pressure pinning `p -> p_v` when `p < p_v`, while `mDot` still vanishes at `alphaL = 0`.
+      val kCav = cV * rhoDiffOverRho * threeOverRb * aLEff * aVEff * (twoThirdInvRhoL / dpReg).sqrt
+      val mDot = rhoProdOverRho * lamV * aL
+      (Complex(kCav, mDot), Complex(lamV, 0.0))
+    } else if (pRel > 0.0 && cC > 0.0) {
+      val dp = pRel
+      val vBub = (twoThirdInvRhoL * dp).sqrt
+      val lamC = cC * threeOverRb * aLEff * vBub
+      val dpReg = dp.max(pFloor)
+      val kCav = cC * rhoDiffOverRho * threeOverRb * aLEff * aV * (twoThirdInvRhoL / dpReg).sqrt
+      val mDot = -rhoProdOverRho * lamC * aV
+      (Complex(kCav, mDot), Complex(0.0, lamC))
+    } else {
+      (Complex(0.0, 0.0), Complex(0.0, 0.0))
+    }
+  }
+}
+
+// Unconditionally `[0, 1]`-bounded implicit Euler phase-change update for advected liquid volume
+// fraction `aAdv in [0, 1]` under `d(alpha_l)/dt = lamC * (1 - alpha_l) - lamV * alpha_l`:
+//   alpha_l^{n+1} = (aAdv + dt * lamC) / (1 + dt * (lamC + lamV)).
+def cavAlphaImplicitUpdate(aAdv, lamV, lamC, dt) = {
+  val a = aAdv.clamp(0.0, 1.0)
+  val dtPos = dt.posPart
+  val lv = lamV.posPart
+  val lc = lamC.posPart
+  ((a + dtPos * lc) / (1.0 + dtPos * (lc + lv))).clamp(0.0, 1.0)
+}
+
+// Reboud, Stutz & Coutier-Delgosha (1998) density-ratio eddy-viscosity damping factor (`n = 10`)
+// in `[rhoV/rho, 1.0]`: equals `1.0` in pure liquid (`alphaL = 1`) and pure vapor (`alphaL = 0`),
+// and damps excessive turbulent viscosity in the vapor-liquid mixture (`0 < alphaL < 1`).
+def cavReboudFactor(alphaL, rhoL, rhoV) = {
+  val a = alphaL.clamp(0.0, 1.0)
+  val a2 = a.sq
+  val a4 = a2.sq
+  val a10 = a4.sq * a2
+  val rho = (a * rhoL + (1.0 - a) * rhoV).max(rhoV)
+  val fRho = rhoV + a10 * (rhoL - rhoV).posPart
+  (fRho / rho).clamp(0.0, 1.0)
+}

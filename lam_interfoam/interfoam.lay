@@ -12,6 +12,7 @@ import stdlib.cutcell.*
 type IfCell = ((Complex[F32], Complex[F32]), (Vec3[F32], Vec3[F32]))
 type IfSdfCell = (((Complex[F32], Complex[F32]), Complex[F32]), (Vec3[F32], (Vec3[F32], Vec3[F32])))
 type IfCfg = (Complex[F32], (Complex[F32], Complex[F32]))
+type IfCavCfg = (Complex[F32], (Complex[F32], Complex[F32]))
 type IfDiag6 = (Complex[F32], (Complex[F32], Complex[F32]))
 
 def ifEastFluxView[N](
@@ -2634,4 +2635,188 @@ kernel def if6_sdf_two_phase_forces[N](
   }.fold(zero6) { (a, b) =>
     (a._1 + b._1, (a._2._1 + b._2._1, a._2._2 + b._2._2))
   }
+}
+
+// Optional Schnerr-Sauer (2001) cavitating 8-level FV MG-PCG pressure projection for SDF cut-cell `lam_interfoam`.
+// Folds the implicit continuity mass-transfer Robin term `dCav * (p_rgh - p_rgh_v)` into the strictly SPD
+// variable-density operator (`dCav >= 0` strictly improves diagonal dominance and pins cavity pressure
+// `p_rgh -> p_rgh_v`); reduces identically to `if4_sdf_prgh_poisson_pcg` when `cV <= 0 && cC <= 0`.
+kernel def if4_sdf_prgh_poisson_pcg_cav[N](
+  grid: Buf[IfSdfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+  cav:  IfCavCfg,
+): Buf[IfSdfCell, N] = {
+  val dx = cfg._1.im
+  val negCut = -0.65 * dx
+  val omegaEff: F32 = ((1.0 + cfg._2._2.im) * cfg._2._2.re).max(0.1)
+  val epsReg: F32 = 1.0e-12
+  val dPin: F32 = 1.0
+  val aperFloor: F32 = selectPrec(1.0e-6, 1.0e-14)
+  val (active, betaX, betaY, betaZ, diagExtra, bCav) = grid.stencil6(dims, Halo.Periodic).map { s =>
+    val c = s.c
+    val bc = c._1._1._2.im
+    val rhoC = rhoOf(c._1._1._1.re)
+    val actPC = sdfActP(c, negCut)
+    val openC = c._2._2._2
+    val rawXm = actPC * sdfActP(s.xm, negCut) * s.xm._2._2._2.x
+    val rawXp = actPC * sdfActP(s.xp, negCut) * openC.x
+    val rawYm = actPC * sdfActP(s.ym, negCut) * s.ym._2._2._2.y
+    val rawYp = actPC * sdfActP(s.yp, negCut) * openC.y
+    val rawZm = actPC * sdfActP(s.zm, negCut) * s.zm._2._2._2.z
+    val rawZp = actPC * sdfActP(s.zp, negCut) * openC.z
+    val opXm = select(rawXm > aperFloor, rawXm, 0.0)
+    val opXp = select(rawXp > aperFloor, rawXp, 0.0)
+    val opYm = select(rawYm > aperFloor, rawYm, 0.0)
+    val opYp = select(rawYp > aperFloor, rawYp, 0.0)
+    val opZm = select(rawZm > aperFloor, rawZm, 0.0)
+    val opZp = select(rawZp > aperFloor, rawZp, 0.0)
+    val bx = Complex(
+      select(opXm > 0.0, invRhoAvg(rhoC, rhoOf(s.xm._1._1._1.re)) * opXm, 0.0),
+      select(opXp > 0.0, invRhoAvg(rhoC, rhoOf(s.xp._1._1._1.re)) * opXp, 0.0),
+    )
+    val by = Complex(
+      select(opYm > 0.0, invRhoAvg(rhoC, rhoOf(s.ym._1._1._1.re)) * opYm, 0.0),
+      select(opYp > 0.0, invRhoAvg(rhoC, rhoOf(s.yp._1._1._1.re)) * opYp, 0.0),
+    )
+    val bz = Complex(
+      select(opZm > 0.0, invRhoAvg(rhoC, rhoOf(s.zm._1._1._1.re)) * opZm, 0.0),
+      select(opZp > 0.0, invRhoAvg(rhoC, rhoOf(s.zp._1._1._1.re)) * opZp, 0.0),
+    )
+    val aperSum = opXm + opXp + opYm + opYp + opZm + opZp
+    val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
+    val ac: F32 = select(sdfActVof(c, negCut) > 0.5 && aperSum > 0.0, 1.0, 0.0)
+    val w = 0.5 * spongeOf(bc)
+    val bTot = bFaceSum + epsReg
+    val dEx = ac * (w / ((1.0 - w) * omegaEff)) * bTot
+    val cavTerm = ifSdfCavPoissonTerms(c, ac, bFaceSum, cfg, cav)
+    (ac, bx, by, bz, dEx + cavTerm.re, cavTerm.im)
+  }.toBufs
+  val beta: CutFace3[F32, N] = (betaX, betaY, betaZ)
+  val (activeEff, (isClosed, pinIdx)) = cutPinClosedDomainPeriodic(active, beta, diagExtra, dims)
+  val mgL0 = cutMgBuildLevel0Periodic(activeEff, beta, diagExtra, dims, epsReg, dPin)
+  val mgL1 = cutMgCoarsenFV(mgL0)
+  val mgL2 = cutMgCoarsenFV(mgL1)
+  val mgL3 = cutMgCoarsenFV(mgL2)
+  val mgL4 = cutMgCoarsenFV(mgL3)
+  val mgL5 = cutMgCoarsenFV(mgL4)
+  val mgL6 = cutMgCoarsenFV(mgL5)
+  val mgL7 = cutMgCoarsenFV(mgL6)
+  val (rhsVec, p0) = if (isClosed > 0.5) {
+    val zeroF: F32 = 0.0
+    val zeroV = Vec3(zeroF, zeroF, zeroF)
+    val stats = View.map(0 until N, active, grid) { (i, ac, c) =>
+      Vec3(ac, -c._2._2._1.z * ac, select(i == pinIdx, c._2._2._1.x, zeroF))
+    }.fold(zeroV) { (a, b) => a + b }
+    val rhsMean = stats.y / stats.x.max(1.0)
+    val pPin = stats.z
+    View.map(grid, activeEff) { (c, ae) =>
+      ((-c._2._2._1.z - rhsMean) * ae, (c._2._2._1.x - pPin) * ae)
+    }.toBufs
+  } else {
+    View.map(grid, activeEff, bCav) { (c, ae, bcav) =>
+      ((-c._2._2._1.z + bcav) * ae, c._2._2._1.x * ae)
+    }.toBufs
+  }
+  val pSolved = Solver.pcg(rhsVec, p0, 5.0e-7d, 150)(
+    operator = { v => cutMgApplyLevel0Periodic(mgL0, v) },
+    precond = { r => cutMgVcycle8(mgL0, mgL1, mgL2, mgL3, mgL4, mgL5, mgL6, mgL7, r, 1) },
+  )
+  View.map(grid, pSolved, activeEff) { (c, pSol, ae) =>
+    val pNext = pSol * ae
+    (c._1, (c._2._1, (Vec3(pNext, c._2._2._1.x, c._2._2._1.z), c._2._2._2)))
+  }.toBuf
+}
+
+// Optional Schnerr-Sauer (2001) cavitating sync-free 5-level Exact-Galerkin Multigrid (`3 x V(1, 2)` + L4 SSOR)
+// pressure projection for SDF cut-cell `lam_interfoam`: zero host reductions and zero GPU waits inside `pipe_metal`.
+kernel def if4_sdf_prgh_mg_cav[N, N1, N2, N3, N4](
+  grid: Buf[IfSdfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+  cav:  IfCavCfg,
+  s1:   Buf[I32, N1],
+  s2:   Buf[I32, N2],
+  s3:   Buf[I32, N3],
+  s4:   Buf[I32, N4],
+): Buf[IfSdfCell, N] = {
+  val dx = cfg._1.im
+  val negCut = -0.65 * dx
+  val omegaEff: F32 = ((1.0 + cfg._2._2.im) * cfg._2._2.re).max(0.1)
+  val aperFloor: F32 = selectPrec(1.0e-6, 1.0e-14)
+  val (active, betaX, betaY, betaZ, diagExtra, bCav) = grid.stencil6(dims, Halo.Periodic).map { s =>
+    val c = s.c
+    val bc = c._1._1._2.im
+    val rhoC = rhoOf(c._1._1._1.re)
+    val actPC = sdfActP(c, negCut)
+    val openC = c._2._2._2
+    val rawXm = actPC * sdfActP(s.xm, negCut) * s.xm._2._2._2.x
+    val rawXp = actPC * sdfActP(s.xp, negCut) * openC.x
+    val rawYm = actPC * sdfActP(s.ym, negCut) * s.ym._2._2._2.y
+    val rawYp = actPC * sdfActP(s.yp, negCut) * openC.y
+    val rawZm = actPC * sdfActP(s.zm, negCut) * s.zm._2._2._2.z
+    val rawZp = actPC * sdfActP(s.zp, negCut) * openC.z
+    val opXm = select(rawXm > aperFloor, rawXm, 0.0)
+    val opXp = select(rawXp > aperFloor, rawXp, 0.0)
+    val opYm = select(rawYm > aperFloor, rawYm, 0.0)
+    val opYp = select(rawYp > aperFloor, rawYp, 0.0)
+    val opZm = select(rawZm > aperFloor, rawZm, 0.0)
+    val opZp = select(rawZp > aperFloor, rawZp, 0.0)
+    val bx = Complex(
+      select(opXm > 0.0, invRhoAvg(rhoC, rhoOf(s.xm._1._1._1.re)) * opXm, 0.0),
+      select(opXp > 0.0, invRhoAvg(rhoC, rhoOf(s.xp._1._1._1.re)) * opXp, 0.0),
+    )
+    val by = Complex(
+      select(opYm > 0.0, invRhoAvg(rhoC, rhoOf(s.ym._1._1._1.re)) * opYm, 0.0),
+      select(opYp > 0.0, invRhoAvg(rhoC, rhoOf(s.yp._1._1._1.re)) * opYp, 0.0),
+    )
+    val bz = Complex(
+      select(opZm > 0.0, invRhoAvg(rhoC, rhoOf(s.zm._1._1._1.re)) * opZm, 0.0),
+      select(opZp > 0.0, invRhoAvg(rhoC, rhoOf(s.zp._1._1._1.re)) * opZp, 0.0),
+    )
+    val aperSum = opXm + opXp + opYm + opYp + opZm + opZp
+    val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
+    val ac: F32 = select(sdfActVof(c, negCut) > 0.5 && aperSum > 0.0, 1.0, 0.0)
+    val w = 0.5 * spongeOf(bc)
+    val dEx = ac * (w / ((1.0 - w) * omegaEff)) * bFaceSum
+    val cavTerm = ifSdfCavPoissonTerms(c, ac, bFaceSum, cfg, cav)
+    (ac, bx, by, bz, dEx + cavTerm.re, cavTerm.im)
+  }.toBufs
+  val (b0, p0) = View.map(grid, active, bCav) { (c, ac, bcav) =>
+    ((-c._2._2._1.z + bcav) * ac, c._2._2._1.x * ac)
+  }.toBufs
+  val pSolved = cutMgSolvePeriodic5S(active, (betaX, betaY, betaZ), diagExtra, b0, p0, dims, s1, s2, s3, s4)
+  View.map(grid, pSolved, active) { (c, pSol, ac) =>
+    (c._1, (c._2._1, (Vec3(pSol * ac, c._2._2._1.x, c._2._2._1.z), c._2._2._2)))
+  }.toBuf
+}
+
+// Optional Schnerr-Sauer (2001) cavitating coupled VOF + matched velocity projection for SDF cut-cell
+// `lam_interfoam`: runs 2 non-solenoidal bounded advective MULES + 3D CICSAM subcycles
+// (`cicsamMulesAdvDivFrozenVolFrac`), applies unconditionally `[0, 1]`-bounded implicit Schnerr-Sauer
+// vaporization/condensation using freshly solved `p_rgh^{n+1}`, extrapolates `alpha` into solid shell
+// cells, corrects velocity using `alpha^n`, and shifts `p_rgh` continuously across the density change.
+kernel def if5_sdf_cav_vof_vel_step[N](
+  grid: Buf[IfSdfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+  cav:  IfCavCfg,
+): Buf[IfSdfCell, N] = {
+  val dx = cfg._1.im
+  val wCic = cfg._2._1.im.clamp(0.0, 1.0)
+  val (opPhiX, opPhiY, opPhiZ, a0, volFracs) = ifSdfEastOpPhiAlphaVf(grid, dims, cfg)
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val a2 = Solver.loop(a0, 2) { (aCur, _) =>
+    val div = cicsamMulesAdvDivFrozenVolFrac(aCur, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, wCic)
+    View.map(aCur.stencil6(dims, Halo.Periodic), gSt, div) { (aSt, s, dtot) =>
+      if1bSdfAlphaSubstep(aSt, s, dtot, dx)
+    }.toBuf
+  }
+  val aCav = View.map(grid, a2) { (c, aAdv) =>
+    ifSdfCavAlphaPost(c, aAdv, cfg, cav)
+  }.toBuf
+  View.map(aCav.stencil6(dims, Halo.Periodic), gSt) { (aSt, s) =>
+    val aNew = if1bSdfSolidExtrapolate(aSt, s, dx)
+    if5SdfVofVelCombineCell(s, aNew, cfg)
+  }.toBuf
 }

@@ -1577,6 +1577,26 @@ def j_sdf_cell(c):
     return jpair(meta6, dyn9)
 
 
+def j_cav_cfg(cav):
+    dp_cav, p_reg, c_v, c_c, n0, a_nuc = [float(x) for x in cav]
+    return jpair(jpair(dp_cav, p_reg), jpair(jpair(c_v, c_c), jpair(n0, a_nuc)))
+
+
+def pack_sdf_cav_input_binary(path, cells_flat_15, dims, cfg, cav):
+    dt, dx, u_inf, c_alpha, omega_j, beta_hb = cfg
+    dp_cav, p_reg, c_v, c_c, n0, a_nuc = cav
+    nx, ny, nz = dims
+    tail = [
+        float(nx), float(ny), float(nz),
+        float(dt), float(dx), float(u_inf), float(c_alpha), float(omega_j), float(beta_hb),
+        float(dp_cav), float(p_reg), float(c_v), float(c_c), float(n0), float(a_nuc),
+    ]
+    with open(path, "wb") as f:
+        f.write(struct.pack(f"<{len(cells_flat_15)}f", *cells_flat_15))
+        f.write(struct.pack(f"<{len(tail)}f", *tail))
+    return len(cells_flat_15) + len(tail)
+
+
 def pack_sdf_input_binary(path, cells_flat_15, dims, cfg):
     dt, dx, u_inf, c_alpha, omega_j, beta_hb = cfg
     nx, ny, nz = dims
@@ -2918,6 +2938,390 @@ def oracle_if6_sdf_two_phase_forces(grid, dims, cfg):
     return ((water_vol, mix_ke), ((px_mom, pz_mom), (fx_craft, fz_craft)))
 
 
+def cav_bubble_radius_py(alpha_l, n0, a_nuc):
+    a_l = clamp_py(alpha_l, 0.0, 1.0)
+    a_v = max(1.0 - a_l, max(a_nuc, 1e-7))
+    vol_ratio = (3.0 * a_v) / (4.0 * 3.141592653589793 * max(a_l, 1e-4))
+    r_num = vol_ratio ** (1.0 / 3.0) if vol_ratio > 1e-28 else 0.0
+    r_den = max(max(n0, 1.0) ** (1.0 / 3.0), 1.0)
+    return max(r_num / r_den, 1e-7)
+
+
+def cav_schnerr_sauer_rates_py(alpha_l, p_rel, rho_l, rho_v, c_v, c_c, n0, a_nuc, p_reg):
+    if c_v <= 0.0 and c_c <= 0.0:
+        return (0.0, 0.0), (0.0, 0.0)
+    a_l = clamp_py(alpha_l, 0.0, 1.0)
+    a_v = 1.0 - a_l
+    a_fl = max(a_nuc, 1e-7)
+    a_ve = max(a_v, a_fl)
+    a_le = max(a_l, a_fl)
+    rho = max(a_l * rho_l + a_v * rho_v, rho_v)
+    r_b = cav_bubble_radius_py(a_l, n0, a_fl)
+    three_rb = 3.0 / r_b
+    p_fl = max(p_reg, 1.0)
+    two_third = (2.0 / 3.0) / max(rho_l, 1.0)
+    rho_diff = max(rho_l - rho_v, 0.0) / rho
+    rho_prod = (rho_l * rho_v) / rho
+    if p_rel < 0.0 and c_v > 0.0:
+        dp = -p_rel
+        v_bub = math.sqrt(two_third * dp)
+        lam_v = c_v * three_rb * a_ve * v_bub
+        k_cav = c_v * rho_diff * three_rb * a_le * a_ve * math.sqrt(two_third / max(dp, p_fl))
+        m_dot = rho_prod * lam_v * a_l
+        return (k_cav, m_dot), (lam_v, 0.0)
+    if p_rel > 0.0 and c_c > 0.0:
+        dp = p_rel
+        v_bub = math.sqrt(two_third * dp)
+        lam_c = c_c * three_rb * a_le * v_bub
+        k_cav = c_c * rho_diff * three_rb * a_le * a_v * math.sqrt(two_third / max(dp, p_fl))
+        m_dot = -rho_prod * lam_c * a_v
+        return (k_cav, m_dot), (0.0, lam_c)
+    return (0.0, 0.0), (0.0, 0.0)
+
+
+def cav_alpha_implicit_update_py(a_adv, lam_v, lam_c, dt_s):
+    a = clamp_py(a_adv, 0.0, 1.0)
+    dtp = max(dt_s, 0.0)
+    lv = max(lam_v, 0.0)
+    lc = max(lam_c, 0.0)
+    return clamp_py((a + dtp * lc) / (1.0 + dtp * (lc + lv)), 0.0, 1.0)
+
+
+def if_sdf_cav_poisson_terms_py(c, ac, b_face_sum, cfg, cav):
+    dt, dx = cfg[0], cfg[1]
+    dp_cav, p_reg, c_v, c_c, n0, a_nuc = cav
+    bc = c[3]
+    if ac <= 0.5 or bc != 0.0 or (c_v <= 0.0 and c_c <= 0.0):
+        return (0.0, 0.0)
+    alpha_l, gz, chi, p_rgh = c[0], c[2], c[5], c[9]
+    p_rgh_v = rho_of(alpha_l) * gz - dp_cav
+    p_rel = p_rgh - p_rgh_v
+    (k_cav, _), _ = cav_schnerr_sauer_rates_py(alpha_l, p_rel, 1000.0, 1.2, c_v, c_c, n0, a_nuc, p_reg)
+    vol_frac = sdf_cell_vol_frac_py(chi)
+    d_raw = vol_frac * ((dx * dx) / max(dt, 1e-12)) * k_cav
+    d_cap = 500.0 * max(b_face_sum, 1e-6)
+    d_cav = min(d_raw, d_cap)
+    return (d_cav, d_cav * p_rgh_v)
+
+
+def oracle_if4_sdf_prgh_poisson_pcg_cav(grid, dims, cfg, cav):
+    _, dx, _, _, omega_j, beta_hb = cfg
+    nx, ny, nz = dims
+    n = nx * ny * nz
+    omega_eff = max((1.0 + beta_hb) * omega_j, 0.1)
+    eps_reg = 1.0e-12
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
+
+    active = [0.0] * n
+    b_face_sum = [0.0] * n
+    diag_extra = [0.0] * n
+    b_cav = [0.0] * n
+    total_ext = 0.0
+    face_b = [[(0.0, 0.0)] * 3 for _ in range(n)]
+
+    for idx, c in enumerate(grid):
+        rho_c = rho_of(c[0])
+        bc, phi = c[3], c[4]
+        b_sum = 0.0
+        for ax in range(3):
+            cm, cp = nbr_m[ax][idx], nbr_p[ax][idx]
+            op_m = sdf_face_open_p_py(cm, c, dx, ax)
+            op_p = sdf_face_open_p_py(c, cp, dx, ax)
+            bm = (2.0 / (rho_c + rho_of(cm[0]))) * op_m if op_m > 0.0 else 0.0
+            bp = (2.0 / (rho_c + rho_of(cp[0]))) * op_p if op_p > 0.0 else 0.0
+            face_b[idx][ax] = (bm, bp)
+            b_sum += bm + bp
+        b_face_sum[idx] = b_sum
+        ac = 1.0 if (is_fluid_of(bc) > 0.5 and phi > -0.65 * dx and b_sum > 1.0e-12) else 0.0
+        active[idx] = ac
+        if ac > 0.5:
+            w = 0.5 * sponge_of(bc)
+            d_ex = (w / ((1.0 - w) * omega_eff)) * (b_sum + eps_reg)
+            d_cav, bcav = if_sdf_cav_poisson_terms_py(c, ac, b_sum, cfg, cav)
+            diag_extra[idx] = d_ex + d_cav
+            b_cav[idx] = bcav
+
+    for idx in range(n):
+        if active[idx] > 0.5:
+            ext_i = diag_extra[idx]
+            for ax in range(3):
+                bm, bp = face_b[idx][ax]
+                ix = idx // (ny * nz)
+                rem = idx % (ny * nz)
+                iy = rem // nz
+                iz = rem % nz
+                d = axes[ax]
+                jm = (((ix - d[0]) % nx) * ny + ((iy - d[1]) % ny)) * nz + ((iz - d[2]) % nz)
+                jp = (((ix + d[0]) % nx) * ny + ((iy + d[1]) % ny)) * nz + ((iz + d[2]) % nz)
+                ext_i += bm * (1.0 - active[jm]) + bp * (1.0 - active[jp])
+            total_ext += ext_i
+
+    is_closed = total_ext <= 1e-12
+    pin_idx = n
+    if is_closed:
+        max_b = max((b_face_sum[i] for i in range(n) if active[i] > 0.5), default=0.0)
+        thresh_b = 0.5 * max_b
+        for i in range(n):
+            if active[i] > 0.5 and b_face_sum[i] >= thresh_b and b_face_sum[i] > 0.0:
+                pin_idx = i
+                break
+    active_eff = [0.0 if (is_closed and i == pin_idx) else active[i] for i in range(n)]
+    n_act = max(sum(active), 1.0)
+    rhs_raw = [-grid[i][11] * active[i] for i in range(n)]
+    rhs_mean = sum(rhs_raw) / n_act
+
+    A = np.zeros((n, n), dtype=np.float64)
+    b = np.zeros(n, dtype=np.float64)
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                idx = (ix * ny + iy) * nz + iz
+                ae = active_eff[idx]
+                if ae < 0.5:
+                    A[idx, idx] = 1.0
+                    b[idx] = 0.0
+                    continue
+                A[idx, idx] = b_face_sum[idx] + eps_reg + diag_extra[idx]
+                for ax, d in enumerate(axes):
+                    bm, bp = face_b[idx][ax]
+                    jm = (((ix - d[0]) % nx) * ny + ((iy - d[1]) % ny)) * nz + ((iz - d[2]) % nz)
+                    jp = (((ix + d[0]) % nx) * ny + ((iy + d[1]) % ny)) * nz + ((iz + d[2]) % nz)
+                    if active_eff[jm] > 0.5 and bm > 0.0:
+                        A[idx, jm] -= bm
+                    if active_eff[jp] > 0.5 and bp > 0.0:
+                        A[idx, jp] -= bp
+                b[idx] = ((rhs_raw[idx] - rhs_mean) if is_closed else (rhs_raw[idx] + b_cav[idx])) * ae
+    p_sol = np.linalg.solve(A, b)
+    rel = float(np.linalg.norm(b - A @ p_sol) / max(np.linalg.norm(b), 1.0))
+    assert rel < 1e-12, f"if4_sdf_prgh_poisson_pcg_cav oracle residual {rel}"
+    return [
+        (c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], float(p_sol[i]) * active_eff[i], c[9], c[11], *c[12:15])
+        for i, c in enumerate(grid)
+    ]
+
+
+def oracle_if4_sdf_prgh_mg_cav(grid, dims, cfg, cav):
+    _, dx, _, _, omega_j, beta_hb = cfg
+    omega_eff = max((1.0 + beta_hb) * omega_j, 0.1)
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
+    active, bx_a, by_a, bz_a, dex_a, b0, p0 = [], [], [], [], [], [], []
+    for idx, c in enumerate(grid):
+        rho_c = rho_of(c[0])
+        bc, phi = c[3], c[4]
+        f_axes = []
+        for ax in range(3):
+            cm, cp = nbr_m[ax][idx], nbr_p[ax][idx]
+            op_m = sdf_face_open_p_py(cm, c, dx, ax)
+            op_p = sdf_face_open_p_py(c, cp, dx, ax)
+            bm = (2.0 / (rho_c + rho_of(cm[0]))) * op_m if op_m > 0.0 else 0.0
+            bp = (2.0 / (rho_c + rho_of(cp[0]))) * op_p if op_p > 0.0 else 0.0
+            f_axes.append((bm, bp))
+        bx, by, bz = f_axes
+        b_sum = bx[0] + bx[1] + by[0] + by[1] + bz[0] + bz[1]
+        ac = 1.0 if (is_fluid_of(bc) > 0.5 and phi > -0.65 * dx and b_sum > 1.0e-12) else 0.0
+        w = 0.5 * sponge_of(bc)
+        d_ex = ac * (w / ((1.0 - w) * omega_eff)) * b_sum
+        d_cav, bcav = if_sdf_cav_poisson_terms_py(c, ac, b_sum, cfg, cav)
+        active.append(ac)
+        bx_a.append(bx); by_a.append(by); bz_a.append(bz); dex_a.append(d_ex + d_cav)
+        b0.append((-c[11] + bcav) * ac)
+        p0.append(c[9] * ac)
+    p_sol, norm0, norm1 = cut_mg_solve_periodic_5s_py(active, bx_a, by_a, bz_a, dex_a, b0, p0, dims)
+    assert norm1 < 2e-3 * max(norm0, 1e-12), f"if4_sdf_prgh_mg_cav residual {norm0:.3e} -> {norm1:.3e}"
+    return [
+        (c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], p_sol[i] * active[i], c[9], c[11], *c[12:15])
+        for i, c in enumerate(grid)
+    ]
+
+
+def oracle_if5_sdf_cav_vof_vel_step(grid, dims, cfg, cav):
+    dt, dx, _, c_alpha, _, _ = cfg
+    dp_cav, p_reg, c_v, c_c, n0, a_nuc = cav
+    w_cic = clamp_py(c_alpha, 0.0, 1.0)
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
+
+    op_axes, phi_axes = [], []
+    for ax in range(3):
+        ops, phis = [], []
+        for idx, cL in enumerate(grid):
+            cR = nbr_p[ax][idx]
+            open_vof = sdf_face_open_vof_py(cL, cR, dx, ax)
+            rhoL, rhoR = rho_of(cL[0]), rho_of(cR[0])
+            betaF = 2.0 / (rhoL + rhoR)
+            gzF = 0.5 * (cL[2] + cR[2])
+            dpBf = (cR[9] - cL[9]) - gzF * (rhoR - rhoL)
+            phiRaw = (0.5 * (cL[6 + ax] + cR[6 + ax]) - (dt / dx) * betaF * dpBf) * open_vof
+            phiLam = clamp_py(((0.5 * dt) / dx) * phiRaw, -0.165, 0.165)
+            ops.append(min(open_vof, 1.0))
+            phis.append(phiLam)
+        op_axes.append(ops)
+        phi_axes.append(phis)
+
+    op_w_axes = [shift3d_grid(op_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
+    op_ee_axes = [shift3d_grid(op_axes[ax], dims, d) for ax, d in enumerate(axes)]
+    phi_w_axes = [shift3d_grid(phi_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
+    div_phi = [
+        sum(phi_axes[ax][idx] - phi_w_axes[ax][idx] for ax in range(3))
+        for idx in range(len(grid))
+    ]
+
+    a_cur = [c[0] for c in grid]
+    for _ in range(2):
+        am1 = [shift3d_grid(a_cur, dims, (-d[0], -d[1], -d[2])) for d in axes]
+        ap1 = [shift3d_grid(a_cur, dims, d) for d in axes]
+        ap2 = [shift3d_grid(a_cur, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
+
+        gsq = []
+        for idx, ac in enumerate(a_cur):
+            s = 0.0
+            for ax in range(3):
+                am_ref = lerp_py(ac, am1[ax][idx], op_w_axes[ax][idx])
+                ap_ref = lerp_py(ac, ap1[ax][idx], op_axes[ax][idx])
+                da = 0.5 * (ap_ref - am_ref)
+                s += da * da
+            gsq.append(s)
+        gsq_p1 = [shift3d_grid(gsq, dims, d) for d in axes]
+
+        ex_axes = []
+        for ax in range(3):
+            ef = []
+            for idx, aL in enumerate(a_cur):
+                aLL = am1[ax][idx]
+                aR = ap1[ax][idx]
+                aRR = ap2[ax][idx]
+                aLL_ref = lerp_py(aL, aLL, op_w_axes[ax][idx])
+                aRR_ref = lerp_py(aR, aRR, op_ee_axes[ax][idx])
+                phiLam = phi_axes[ax][idx]
+                pos = phiLam >= 0.0
+                don = aL if pos else aR
+                acc = aR if pos else aL
+                upr = aLL_ref if pos else aRR_ref
+                f_upw = phiLam * don
+                c_cfl = min(abs(phiLam), 1.0)
+                omc = 1.0 - c_cfl
+                pc = c_cfl * omc
+                d_up = don - upr
+                d_dn = acc - don
+                da_sq = (aR - aL) ** 2
+                g3d = max(da_sq, 0.5 * (gsq[idx] + gsq_p1[ax][idx]))
+                gam = min(1.0, (1.5 * da_sq) / (g3d + 1e-8))
+                s_up = 1.0 if d_up >= 0.0 else -1.0
+                s_ph = 1.0 if pos else -1.0
+                uV = s_up * d_up
+                dV = max(0.0, s_up * d_dn)
+                mVl = (pc * uV * dV) / (uV + dV + 1e-6)
+                chiC = min(c_cfl * dV, omc * uV)
+                cuq = min(chiC, pc * (uV + 3.0 * dV) * 0.125)
+                mCic = lerp_py(cuq, chiC, gam)
+                a_anti = (s_ph * s_up) * lerp_py(mVl, mCic, w_cic)
+                ef.append((f_upw, a_anti))
+            ex_axes.append(ef)
+
+        wx_axes = [shift3d_grid(ex_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
+        r_lims = []
+        for idx, (ac, c) in enumerate(zip(a_cur, grid)):
+            inv_vf = 1.0 / sdf_cell_vol_frac_py(c[5])
+            div_upw = p_in = p_out = 0.0
+            for ax in range(3):
+                ue, ae = ex_axes[ax][idx]
+                uw, aw = wx_axes[ax][idx]
+                div_upw += ue - uw
+                p_in += max(-ae, 0.0) + max(aw, 0.0)
+                p_out += max(ae, 0.0) + max(-aw, 0.0)
+            div_upw = (div_upw - ac * div_phi[idx]) * inv_vf
+            p_in *= inv_vf
+            p_out *= inv_vf
+            a_low = ac - div_upw
+            rP = min(1.0, max(0.0, 1.0 - a_low) / (p_in + 1e-12))
+            rM = min(1.0, max(0.0, a_low) / (p_out + 1e-12))
+            r_lims.append((rP, rM))
+
+        r_p1 = [shift3d_grid(r_lims, dims, d) for d in axes]
+        ftot_axes = []
+        for ax in range(3):
+            ft = []
+            for idx in range(len(a_cur)):
+                ue, ae = ex_axes[ax][idx]
+                rL = r_lims[idx]
+                rR = r_p1[ax][idx]
+                lim = min(rL[1], rR[0]) if ae >= 0.0 else min(rL[0], rR[1])
+                ft.append(ue + ae * lim)
+            ftot_axes.append(ft)
+        ftot_w = [shift3d_grid(ftot_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
+
+        a_next = []
+        for idx, (ac, c) in enumerate(zip(a_cur, grid)):
+            div_flux = sum(ftot_axes[ax][idx] - ftot_w[ax][idx] for ax in range(3))
+            div_adv = div_flux - ac * div_phi[idx]
+            gz, bc, phi, chi = c[2], c[3], c[4], c[5]
+            a_adv = clamp_py(ac - div_adv / sdf_cell_vol_frac_py(chi), 0.0, 1.0)
+            a_inf = 1.0 if gz < 0.0 else 0.0
+            ws_nb = wa_nb = 0.0
+            for ax in range(3):
+                cm1, cp1 = nbr_m[ax][idx], nbr_p[ax][idx]
+                wm = is_fluid_of(cm1[3]) * sdf_is_act_phi_py(cm1[4], cm1[3], dx) * sdf_fluid_ap_py(cm1[5])
+                wp = is_fluid_of(cp1[3]) * sdf_is_act_phi_py(cp1[4], cp1[3], dx) * sdf_fluid_ap_py(cp1[5])
+                ws_nb += wm + wp
+                wa_nb += wm * am1[ax][idx] + wp * ap1[ax][idx]
+            a_wet_ext = (wa_nb / max(ws_nb, 1e-5)) if ws_nb > 1e-5 else a_inf
+            a_ext = a_wet_ext if phi <= -0.65 * dx else a_adv
+            sp = sponge_of(bc)
+            a_sp = lerp_py(a_ext, a_inf, sp)
+            a_next.append(clamp_py(a_sp, 0.0, 1.0) * is_fluid_of(bc))
+        a_cur = a_next
+
+    # Post-advection implicit Schnerr-Sauer phase change on interior active fluid cells
+    a_cav = []
+    for ac, c in zip(a_cur, grid):
+        bc, phi = c[3], c[4]
+        if bc != 0.0 or phi <= -0.65 * dx or (c_v <= 0.0 and c_c <= 0.0):
+            a_cav.append(ac)
+        else:
+            p_rgh_v = rho_of(c[0]) * c[2] - dp_cav
+            p_rel = c[9] - p_rgh_v
+            _, (lam_v, lam_c) = cav_schnerr_sauer_rates_py(ac, p_rel, 1000.0, 1.2, c_v, c_c, n0, a_nuc, p_reg)
+            a_cav.append(cav_alpha_implicit_update_py(ac, lam_v, lam_c, dt))
+
+    # Solid-shell extrapolation without re-applying sponge relaxation on active fluid cells
+    am1_c = [shift3d_grid(a_cav, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    ap1_c = [shift3d_grid(a_cav, dims, d) for d in axes]
+    a_fin = []
+    for idx, (ac, c) in enumerate(zip(a_cav, grid)):
+        gz, bc, phi = c[2], c[3], c[4]
+        if bc <= -0.5:
+            a_fin.append(0.0)
+        elif phi > -0.65 * dx:
+            a_fin.append(ac)
+        else:
+            a_inf = 1.0 if gz < 0.0 else 0.0
+            ws_nb = wa_nb = 0.0
+            for ax in range(3):
+                cm1, cp1 = nbr_m[ax][idx], nbr_p[ax][idx]
+                wm = is_fluid_of(cm1[3]) * sdf_is_act_phi_py(cm1[4], cm1[3], dx) * sdf_fluid_ap_py(cm1[5])
+                wp = is_fluid_of(cp1[3]) * sdf_is_act_phi_py(cp1[4], cp1[3], dx) * sdf_fluid_ap_py(cp1[5])
+                ws_nb += wm + wp
+                wa_nb += wm * am1_c[ax][idx] + wp * ap1_c[ax][idx]
+            a_ext = (wa_nb / max(ws_nb, 1e-5)) if ws_nb > 1e-5 else a_inf
+            a_sp = lerp_py(a_ext, a_inf, sponge_of(bc)) if bc > 0.0 else a_ext
+            a_fin.append(clamp_py(a_sp, 0.0, 1.0))
+
+    vel_cells = oracle_if5_sdf_vel_correct(grid, dims, cfg)
+    out = []
+    for c_old, c_vel, a_new in zip(grid, vel_cells, a_fin):
+        a_old, nu_t, gz, bc, phi, chi = c_old[0], c_old[1], c_old[2], c_old[3], c_old[4], c_old[5]
+        p_old, rhs = c_old[9], c_old[11]
+        fl_act = is_fluid_of(bc) * (1.0 if phi > -0.65 * dx else 0.0)
+        p_warm = (p_old + (rho_of(a_new) - rho_of(a_old)) * gz) * fl_act
+        out.append((a_new, nu_t, gz, bc, phi, chi, c_vel[6], c_vel[7], c_vel[8], p_warm, p_old, rhs, *c_old[12:15]))
+    return out
+
+
 def make_sdf_fixture_grid(seed, towing=False):
     rng = random.Random(seed)
     dims = (5, 4, 4)
@@ -3471,6 +3875,68 @@ def generate_problems():
         },
     ])
 
+    # Optional Schnerr-Sauer (2001) cavitation SDF cut-cell milestones:
+    # verify BOTH active vaporization/condensation coupling AND disabled (`cV = cC = 0`) exact parity!
+    cav_active = (20.0, 10.0, 1.0, 1.0, 1.0e11, 5.0e-4)
+    cav_off = (20.0, 10.0, 0.0, 0.0, 1.0e11, 5.0e-4)
+    # Verify exact zero-cavitation parity for MG & PCG against non-cavitating oracles
+    _pcg_off = oracle_if4_sdf_prgh_poisson_pcg_cav(s2_rhs, s2_dims, s2_cfg, cav_off)
+    _pcg_ref = oracle_if4_sdf_prgh_poisson_pcg(s2_rhs, s2_dims, s2_cfg)
+    assert max(abs(a[9] - b[9]) for a, b in zip(_pcg_off, _pcg_ref)) < 1e-13
+    _mg_off = oracle_if4_sdf_prgh_mg_cav(s2_rhs, s2_dims, s2_cfg, cav_off)
+    _mg_ref = oracle_if4_sdf_prgh_mg(s2_rhs, s2_dims, s2_cfg)
+    assert max(abs(a[9] - b[9]) for a, b in zip(_mg_off, _mg_ref)) < 1e-13
+
+    def make_sdf_cav_tc(fn, cases, with_mg_shapes=False):
+        tcs = []
+        for g, d, c, cv in cases:
+            res = fn(g, d, c, cv)
+            extra = cut_mg_coarse_shapes_j(d) if with_mg_shapes else []
+            j_in = [[j_sdf_cell(cell) for cell in g], j_dims(d), j_cfg(c), j_cav_cfg(cv), *extra]
+            j_out = [j_sdf_cell(cell) for cell in res]
+            tcs.append({"in": j_in, "out": j_out})
+        return tcs
+
+    cav_poisson_cases = [
+        (s1_rhs, s1_dims, s1_cfg, cav_active),
+        (s2_rhs, s2_dims, s2_cfg, cav_active),
+        (s2_rhs, s2_dims, s2_cfg, cav_off),
+    ]
+    cav_vof_cases = [
+        (s1_grid, s1_dims, s1_cfg, cav_active),
+        (s2_grid, s2_dims, s2_cfg, cav_active),
+        (s1_grid, s1_dims, s1_cfg, cav_off),
+    ]
+    problems.extend([
+        {
+            "id": "if4_sdf_prgh_poisson_pcg_cav",
+            "title": "SDF Cut-Cell Cavitating (Schnerr-Sauer) 8-Level FV MG-PCG Pressure Projection",
+            "effect": "( SdfGrid Dims Cfg CavCfg -- SdfGrid )",
+            "description": "Solves the strictly SPD cut-cell variable-density p_rgh elliptic system with implicit Schnerr-Sauer continuity Robin coupling dCav*(p_rgh - p_rgh_v); reduces identically to if4_sdf_prgh_poisson_pcg when cV = cC = 0.",
+            "tol": 2e-4,
+            "g3_budget": "F32 833:1 cut-cell cavitating MG-PCG iterative solve to 5e-7 relative residual vs 64-bit direct LU oracle",
+            "tests": make_sdf_cav_tc(oracle_if4_sdf_prgh_poisson_pcg_cav, cav_poisson_cases),
+        },
+        {
+            "id": "if4_sdf_prgh_mg_cav",
+            "title": "SDF Cut-Cell Cavitating (Schnerr-Sauer) Sync-Free 5-Level Exact-Galerkin MG Projection",
+            "effect": "( SdfGrid Dims Cfg CavCfg S1 S2 S3 S4 -- SdfGrid )",
+            "description": "Executes 3 right-sized 5-level Exact-Galerkin V(1, 2) multigrid cycles with implicit Schnerr-Sauer Robin cavitation coupling and zero GPU-CPU waits; reduces identically to if4_sdf_prgh_mg when cV = cC = 0.",
+            "tol": 5e-5,
+            "g3_budget": "F32 833:1 cut-cell cavitating 3-V-cycle 5-level MG rounding accumulation vs 64-bit Python oracle",
+            "tests": make_sdf_cav_tc(oracle_if4_sdf_prgh_mg_cav, cav_poisson_cases, with_mg_shapes=True),
+        },
+        {
+            "id": "if5_sdf_cav_vof_vel_step",
+            "title": "SDF Cut-Cell Cavitating Non-Solenoidal MULES VOF + Implicit Schnerr-Sauer + Velocity Projection",
+            "effect": "( SdfGrid Dims Cfg CavCfg -- SdfGrid )",
+            "description": "Runs 2 cut-cell non-solenoidal bounded advective MULES + 3D CICSAM subcycles, applies unconditionally [0, 1]-bounded implicit Schnerr-Sauer vaporization/condensation, extrapolates alpha into solid shell cells, corrects velocity, and shifts p_rgh continuously.",
+            "tol": 2e-5,
+            "g3_budget": "F32 Schnerr-Sauer cube-root bubble radius + implicit phase change + 833:1 hydrostatic warm-start shift p_old + (rho(a_new) - rho(a_old)) * gz",
+            "tests": make_sdf_cav_tc(oracle_if5_sdf_cav_vof_vel_step, cav_vof_cases),
+        },
+    ])
+
     perf_budgets = {
         "if1a_cicsam_limiters": (4, 200.0),
         "if1b_cicsam_advance": (4, 165.0),
@@ -3501,6 +3967,9 @@ def generate_problems():
         "if5_sdf_vof_vel_step": (14, 945.0),
         "if5_sdf_plic_vof_vel_step": (25, 1650.0),
         "if6_sdf_two_phase_forces": (4, 156.0),
+        "if4_sdf_prgh_poisson_pcg_cav": (350, 2200.0),
+        "if4_sdf_prgh_mg_cav": (181, 900.0),
+        "if5_sdf_cav_vof_vel_step": (15, 1000.0),
     }
     for prob in problems:
         md, mw = perf_budgets[prob["id"]]
