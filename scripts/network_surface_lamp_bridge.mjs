@@ -23,17 +23,30 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, "..")
-const NS_ROOT = resolve(ROOT, "..", "network-surface")
+const NS_ROOT = process.env.NETWORK_SURFACE_DIR
+  ? resolve(process.env.NETWORK_SURFACE_DIR)
+  : resolve(ROOT, "..", "network-surface")
 
 function parseArgs(argv) {
   const out = { hull: "warped-planing", params: null, outDir: "", hFine: "0.03", hCoarse: "0.12" }
+  const needVal = (flag, idx) => {
+    if (idx + 1 >= argv.length || argv[idx + 1].startsWith("--")) {
+      console.error(`Missing value for flag ${flag}`)
+      process.exit(2)
+    }
+    return argv[idx + 1]
+  }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
-    if (a === "--hull" && argv[i + 1]) out.hull = argv[++i]
-    else if (a === "--params" && argv[i + 1]) out.params = argv[++i].split(",").map(Number)
-    else if (a === "--out-dir" && argv[i + 1]) out.outDir = argv[++i]
-    else if (a === "--h-fine" && argv[i + 1]) out.hFine = argv[++i]
-    else if (a === "--h-coarse" && argv[i + 1]) out.hCoarse = argv[++i]
+    if (a === "--hull") { out.hull = needVal(a, i); i++ }
+    else if (a === "--params") { out.params = needVal(a, i).split(",").map(Number); i++ }
+    else if (a === "--out-dir") { out.outDir = needVal(a, i); i++ }
+    else if (a === "--h-fine") { out.hFine = needVal(a, i); i++ }
+    else if (a === "--h-coarse") { out.hCoarse = needVal(a, i); i++ }
+    else {
+      console.error(`Unknown argument: ${a}`)
+      process.exit(2)
+    }
   }
   return out
 }
@@ -48,9 +61,19 @@ if (!fam) {
   process.exit(1)
 }
 
-const theta = args.params && args.params.length === 3
-  ? args.params
-  : fam.params.map((p) => p.defaultValue)
+let theta
+if (args.params !== null) {
+  if (args.params.length !== fam.params.length || !args.params.every((v) => Number.isFinite(v))) {
+    console.error(
+      `Invalid --params for ${fam.id}: expected ${fam.params.length} finite numbers ` +
+      `(${fam.params.map((p) => p.name ?? p.id).join(", ")}), got ${JSON.stringify(args.params)}`
+    )
+    process.exit(2)
+  }
+  theta = args.params
+} else {
+  theta = fam.params.map((p) => p.defaultValue)
+}
 
 const specObj = fam.buildSpec(theta)
 const model = setupParametricVariationalSurface(specObj)
@@ -61,14 +84,20 @@ let fadeV = -1.0, fadeU0 = 0.2, fadeU1 = 0.65, fadeTanW = 0.0, fadeCurvW = 0.0
 for (const ch of specObj.chines ?? []) {
   if (ch.mode === "fading") {
     fadeV = ch.v
-    fadeTanW = ch.tangentWeight ?? 500.0
-    fadeCurvW = ch.curvatureWeight ?? 0.0
+    fadeTanW = specObj.fadeTangentWeight ?? ch.tangentWeight ?? 500.0
+    fadeCurvW = specObj.fadeCurvatureWeight ?? ch.curvatureWeight ?? 0.0
     if (typeof ch.sharpness === "function") {
-      let u0 = 0.0, u1 = 1.0
-      for (let k = 0; k <= 200; k++) {
-        const u = k / 200
-        if (ch.sharpness(u) <= 1e-6) u0 = u
-        if (ch.sharpness(u) < 1.0 - 1e-6) u1 = u
+      // Exact transition interval [u0, u1]: u0 = last u with sharpness <= 0, u1 = first u with sharpness >= 1
+      let u0 = 0.0, u1 = 1.0, foundU1 = false
+      const steps = 1000
+      for (let k = 0; k <= steps; k++) {
+        const u = k / steps
+        const s = ch.sharpness(u)
+        if (s <= 1e-6) u0 = u
+        if (!foundU1 && s >= 1.0 - 1e-6) {
+          u1 = u
+          foundU1 = true
+        }
       }
       fadeU0 = u0
       fadeU1 = Math.max(u0 + 0.01, u1)
@@ -77,10 +106,6 @@ for (const ch of specObj.chines ?? []) {
 }
 
 const sym = specObj.symmetry ?? null
-const symEdge = sym ? (sym.edge === "v0" ? 0 : 1) : -1
-const symAxis = sym ? sym.axis : 1
-const symValue = sym ? sym.value : 0.0
-const rbAxis = sym?.roundBilge ? sym.roundBilge.axis : -1
 const rbWeight = sym?.roundBilge?.weight ?? 1e7
 
 const cU = [], cV = [], cW = [], cSide = [], targets = []

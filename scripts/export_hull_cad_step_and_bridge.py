@@ -83,20 +83,27 @@ def knots_to_mults_dist(knots: np.ndarray, tol: float = 1e-12) -> tuple[list[int
 
 def find_triple_interior_knot(knots: np.ndarray, deg: int = 3, tol: float = 1e-12) -> tuple[int, float] | None:
     """
-    Locate an interior knot of multiplicity `deg` (= 3 for cubic C^0 hard/fading chine).
+    Locate a unique interior knot of multiplicity `== deg` (= 3 for cubic C^0 hard/fading chine).
     Returns `(first_index_in_knots, knot_value)` or `None`.
+    Raises `ValueError` for higher multiplicity (`> deg`, C^-1 discontinuity) or multiple chine knots.
     """
     k = np.asarray(knots, dtype=np.float64)
     i = deg + 1
     end = len(k) - deg - 1
+    found: list[tuple[int, float]] = []
     while i < end:
         j = i
         while j < end and abs(k[j] - k[i]) <= tol:
             j += 1
-        if (j - i) >= deg:
-            return i, float(k[i])
+        mult = j - i
+        if mult > deg:
+            raise ValueError(f"Interior knot {k[i]:.6g} has multiplicity {mult} > deg={deg} (discontinuous spline)")
+        if mult == deg:
+            found.append((i, float(k[i])))
         i = j
-    return None
+    if len(found) > 1:
+        raise ValueError(f"Multi-chine hulls ({len(found)} triple interior knots) are not yet supported by single-split STEP export")
+    return found[0] if found else None
 
 
 def make_surf_dict(ctrl_uv: np.ndarray, deg_u: int, u_knots: np.ndarray, deg_v: int, v_knots: np.ndarray) -> dict[str, Any]:
@@ -164,15 +171,6 @@ def mirror_surf_y(surf: dict[str, Any], sym_y_mm: float = 0.0) -> dict[str, Any]
     return make_surf_dict(c, surf["deg_u"], surf["uknots"], surf["deg_v"], surf["vknots"])
 
 
-def eval_bspline_curve_mm(ctrl: np.ndarray, deg: int, knots: np.ndarray, t: float) -> np.ndarray:
-    """Evaluate a 3D clamped B-spline curve at parameter `t`."""
-    s = make_surf_dict(ctrl[:, None, :], deg, knots, 0, np.array([0.0, 1.0]))
-    # Direct 1D Cox-de Boor
-    from export_propeller_cad_and_verify import _bspline_basis_row
-    N = _bspline_basis_row(float(t), deg, knots, ctrl.shape[0])
-    return N @ ctrl
-
-
 # ============================================================================
 # 2. Exact Zero-Tessellation ISO 10303-21 AP214 NURBS B-Rep STEP Hull Exporter
 # ============================================================================
@@ -206,12 +204,24 @@ def export_vbs_hull_step(
     else:
         raise ValueError(f"Open-bow pram hulls not yet wired in STEP exporter (stem max|y|={stem_y_err_mm:.2f} mm)")
 
-    # Check transom planarity at `u = uMax` (snap tiny variational residuals < 0.25 mm to exact plane)
+    # Check transom planarity at `u = uMax` (snap tiny variational residuals < 0.5 mm to exact plane;
+    # otherwise construct an exact ruled `(1, 3)` B-spline transom surface with 0.0 mm edge deviation).
     tr_x_mean = float(np.mean(ctrl_mm[-1, :, 0]))
     tr_x_dev_mm = float(np.max(np.abs(ctrl_mm[-1, :, 0] - tr_x_mean)))
     transom_planar = tr_x_dev_mm < 0.5
     if transom_planar:
         ctrl_mm[-1, :, 0] = tr_x_mean
+
+    # Build exact ruled (1, 3) transom surface spanning port transom -> starboard transom (`u_r: 0..1`, `v: keel..sheer`)
+    # Orientation: dS/du_r (+y) x dS/dv (+z) = (+x) OUTWARD!
+    tr_stbd_row = ctrl_mm[-1, :, :].copy()
+    tr_port_row = tr_stbd_row.copy()
+    tr_port_row[:, 1] = 2.0 * sym_y_mm - tr_port_row[:, 1]
+    s_transom_ruled = make_surf_dict(
+        np.stack([tr_port_row, tr_stbd_row], axis=0),  # (2, nv, 3): u_r=0 port, u_r=1 stbd
+        1, np.array([0.0, 0.0, 1.0, 1.0]),
+        3, v_knots,
+    )
 
     # Split starboard surface at triple chine knot (if any) with 0.0 mm error
     stbd_panels_uv, v_chine = split_bspline_at_chine(ctrl_mm, u_knots, v_knots)
@@ -305,8 +315,17 @@ def export_vbs_hull_step(
         id_pb0 = w.bspline_surface(pb0, f"{name}_surf_port_bottom")
         id_pb1 = w.bspline_surface(pb1, f"{name}_surf_port_topsides")
         id_deck = w.bspline_surface(s_deck, f"{name}_surf_deck")
-        ax_tr = w.axis2((tr_x_mean, sym_y_mm, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), f"{name}_ax_transom")
-        id_tr = w.add(f"PLANE('{name}_surf_transom',#{ax_tr})")
+        if transom_planar:
+            ax_tr = w.axis2((tr_x_mean, sym_y_mm, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), f"{name}_ax_transom")
+            id_tr = w.add(f"PLANE('{name}_surf_transom',#{ax_tr})")
+        else:
+            check_edge(sb0, lambda t: (t, u1), s_transom_ruled, lambda t: (1.0, t), v0, vc)
+            check_edge(sb1, lambda t: (t, u1), s_transom_ruled, lambda t: (1.0, t), vc, v1)
+            check_edge(pb0, lambda t: (u1, t), s_transom_ruled, lambda t: (0.0, t), v0, vc)
+            check_edge(pb1, lambda t: (u1, t), s_transom_ruled, lambda t: (0.0, t), vc, v1)
+            check_edge(s_deck, lambda t: (u1, t), s_transom_ruled, lambda t: (t, v1), 0.0, 1.0)
+            assert max_seam_dev_mm < 1e-10, f"Ruled transom seam gap too large: {max_seam_dev_mm} mm"
+            id_tr = w.bspline_surface(s_transom_ruled, f"{name}_surf_transom")
 
         f_sb0 = w.advanced_face(id_sb0, [(e_stem_lo, True), (e_chine_s, True), (e_tr_bot_s, False), (e_keel, False)], True, f"{name}_stbd_bottom")
         f_sb1 = w.advanced_face(id_sb1, [(e_stem_hi, True), (e_sheer_s, True), (e_tr_top_s, False), (e_chine_s, False)], True, f"{name}_stbd_topsides")
@@ -352,8 +371,15 @@ def export_vbs_hull_step(
         id_sb0 = w.bspline_surface(sb0, f"{name}_surf_stbd_hull")
         id_pb0 = w.bspline_surface(pb0, f"{name}_surf_port_hull")
         id_deck = w.bspline_surface(s_deck, f"{name}_surf_deck")
-        ax_tr = w.axis2((tr_x_mean, sym_y_mm, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), f"{name}_ax_transom")
-        id_tr = w.add(f"PLANE('{name}_surf_transom',#{ax_tr})")
+        if transom_planar:
+            ax_tr = w.axis2((tr_x_mean, sym_y_mm, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), f"{name}_ax_transom")
+            id_tr = w.add(f"PLANE('{name}_surf_transom',#{ax_tr})")
+        else:
+            check_edge(sb0, lambda t: (t, u1), s_transom_ruled, lambda t: (1.0, t), v0, v1)
+            check_edge(pb0, lambda t: (u1, t), s_transom_ruled, lambda t: (0.0, t), v0, v1)
+            check_edge(s_deck, lambda t: (u1, t), s_transom_ruled, lambda t: (t, v1), 0.0, 1.0)
+            assert max_seam_dev_mm < 1e-10, f"Ruled transom seam gap too large: {max_seam_dev_mm} mm"
+            id_tr = w.bspline_surface(s_transom_ruled, f"{name}_surf_transom")
 
         f_sb0 = w.advanced_face(id_sb0, [(e_stem, True), (e_sheer_s, True), (e_tr_s, False), (e_keel, False)], True, f"{name}_stbd_hull")
         f_pb0 = w.advanced_face(id_pb0, [(e_keel, True), (e_tr_p, True), (e_sheer_p, False), (e_stem, False)], True, f"{name}_port_hull")
@@ -371,6 +397,7 @@ def export_vbs_hull_step(
     audit["keel_snap_mm"] = keel_y_err_mm
     audit["stem_snap_mm"] = stem_y_err_mm
     audit["transom_plane_snap_mm"] = tr_x_dev_mm
+    audit["transom_surface_type"] = "PLANE" if transom_planar else "B_SPLINE_RULED"
     return audit
 
 
@@ -712,7 +739,7 @@ def export_watertight_stl_via_lamp(
     assert vol_m3 > 0.0, f"Negative enclosed STL volume: {vol_m3}"
 
     # Write binary STL in metres
-    os.makedirs(os.path.dirname(out_stl_path), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(out_stl_path)), exist_ok=True)
     with open(out_stl_path, "wb") as f:
         hdr = f"Laminate hull_cad.lamp watertight STL ({os.path.basename(out_stl_path)})".encode("ascii")[:80]
         f.write(hdr + b"\x00" * (80 - len(hdr)))
@@ -882,7 +909,7 @@ def bake_two_level_sdf_brick_via_lamp(
         f_vals[s0:s1] = pv
         f_ms += cms
 
-    f_grid = np.zeros((nx, ny, nz), dtype=np.float64)
+    f_grid = np.full((nx, ny, nz), np.nan, dtype=np.float64)
     f_grid[ni, nj, nk] = f_vals
     f_padded = pad_3d_quadratic_linear(f_grid, sym_axis=1)
 
@@ -893,8 +920,9 @@ def bake_two_level_sdf_brick_via_lamp(
         ye = min(E, ny + 2 - by * B)
         ze = min(E, nz + 2 - bz * B)
         pool[slot_i, :xe, :ye, :ze] = f_padded[bx * B : bx * B + xe, by * B : by * B + ye, bz * B : bz * B + ze]
+    assert not np.isnan(pool).any(), "NaN detected inside active SDFBrick fine block pool"
 
-    os.makedirs(os.path.dirname(out_base), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(out_base)), exist_ok=True)
     meta = {
         "formatVersion": 2,
         "dims": [nx, ny, nz],
@@ -921,9 +949,16 @@ def bake_two_level_sdf_brick_via_lamp(
     coarse_padded.reshape(-1).astype("<f4").tofile(f"{out_base}.coarse.bin")
 
     total_ms = (time.perf_counter() - t_start) * 1000.0
+    abs_out = os.path.abspath(out_base)
+    abs_root = os.path.abspath(ROOT)
+    try:
+        in_repo = os.path.commonpath([abs_out, abs_root]) == abs_root
+    except ValueError:
+        in_repo = False
+    brick_label = os.path.relpath(abs_out, abs_root) if in_repo else os.path.basename(abs_out)
     return {
         "backend": use_backend,
-        "brick_base": os.path.relpath(out_base, ROOT) if out_base.startswith(ROOT) else out_base,
+        "brick_name": brick_label,
         "fine_dims": [nx, ny, nz],
         "coarse_dims": [cnx, cny, cnz],
         "coarse_pts": int(len(c_pts)),
@@ -1090,10 +1125,10 @@ def render_three_hull_comparison_svg(
         parts.append(f'<text x="{x0+28}" y="{my+21}" font-size="11" font-weight="600" fill="#0f172a">STEP AP214: {s0["F"]}F / {s0["E"]}E / {s0["V"]}V (χ = {s0["chi"]}) · {sa["file_bytes"]//1024} KB</text>')
         parts.append(f'<text x="{x0+28}" y="{my+40}" font-size="10.8" fill="#334155">NURBS seam dev: {sa["max_bspline_seam_dev_mm"]:.1e} mm (zero refit)</text>')
         parts.append(f'<text x="{x0+28}" y="{my+59}" font-size="10.8" fill="#334155">Watertight STL: {stl["n_triangles"]:,} tris, 0 open, V = {stl["volume_m3"]:.3f} m³</text>')
-        parts.append(f'<text x="{x0+28}" y="{my+78}" font-size="10.8" fill="#0369a1" font-weight="600">GPU SDFBrick (30 mm): {bk["fine_pts"]:,} pts in {bk["gpu_kernel_ms"]:.0f} ms</text>')
+        parts.append(f'<text x="{x0+28}" y="{my+78}" font-size="10.8" fill="#0369a1" font-weight="600">GPU SDFBrick ({bk["h_fine_mm"]:.0f} mm): {bk["fine_pts"]:,} pts in {bk["gpu_kernel_ms"]:.0f} ms</text>')
 
     parts.append("</svg>\n")
-    os.makedirs(os.path.dirname(out_svg), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(out_svg)), exist_ok=True)
     with open(out_svg, "w", encoding="utf-8") as f:
         f.write("\n".join(parts))
 
@@ -1125,6 +1160,8 @@ def main() -> None:
             hid = str(spec.get("id", "custom_hull")).replace("-", "_")
             out_dir = os.path.abspath(args.out_dir) if args.out_dir else user_work_dir("hull_cad_bridge_out")
             os.makedirs(out_dir, exist_ok=True)
+            norm = _normalize_spec(spec)
+            sym_y = float(norm["symValue"])
             ctrl_uv, solve_ms = solve_hull_via_lamp(plugin, spec, backend="c")
             uk = np.asarray(spec["uKnots"], dtype=np.float64)
             vk = np.asarray(spec["vKnots"], dtype=np.float64)
@@ -1133,11 +1170,11 @@ def main() -> None:
             step_path = os.path.join(out_dir, f"hull_vbs_{hid}.step")
             stl_path = os.path.join(out_dir, f"hull_vbs_{hid}.stl")
             brick_base = os.path.join(out_dir, f"hull_vbs_{hid}_brick")
-            step_audit = export_vbs_hull_step(ctrl_uv, uk, vk, f"hull_vbs_{hid}", step_path)
-            stl_audit = export_watertight_stl_via_lamp(plugin, ctrl_uv, uk, vk, stl_path, v_chine=v_chine)
+            step_audit = export_vbs_hull_step(ctrl_uv, uk, vk, f"hull_vbs_{hid}", step_path, sym_y_m=sym_y)
+            stl_audit = export_watertight_stl_via_lamp(plugin, ctrl_uv, uk, vk, stl_path, v_chine=v_chine, sym_y=sym_y)
             brick_info = bake_two_level_sdf_brick_via_lamp(
                 plugin, ctrl_uv, uk, vk, brick_base, v_chine=v_chine,
-                h_fine=args.h_fine, h_coarse=args.h_coarse, backend="metal",
+                h_fine=args.h_fine, h_coarse=args.h_coarse, sym_y=sym_y, backend="metal",
             )
             res = {
                 "id": hid,
