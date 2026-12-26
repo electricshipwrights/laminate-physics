@@ -107,15 +107,15 @@
   <a class="rung-card" href="validation/seakeeping.html">
     <div class="rc-top">
       <span class="rc-num">Rung 5</span>
-      <span class="rc-meta">30 checks &middot; 7 charts &middot; 3 videos</span>
+      <span class="rc-meta">32 checks &middot; 8 charts &middot; 3 videos</span>
     </div>
     <h3>A free vessel in waves</h3>
     <p class="rc-q">How far does a ship heave, pitch and roll in real seas, and how quickly does the rolling die out?</p>
-    <p class="rc-sum">10/11 Journée Wigley IV targets at dx = 3.75 cm (+0.66% buoyancy, 4/4 heave ≤4.6%, 3/4 pitch ≤8.3%, 3/3 added drag ≤8.6%), 7/9 Fridsma planing wave targets, KCS heave within 1–7%, DTMB 5415 wet roll period −0.1% (VOF) &amp; −0.81% (hullwave M8), Series 62 planing drag, and hullwave 6-wavelength σ_aw sweep, JONSWAP spectral RAOs (+6.6%/+4.8%), CAD-hull KCS/DTMB EFD, &amp; tandem-foiling irregular seas (−83% heave, −95% roll).</p>
-    <div class="rc-solvers"><span>seakeeping</span><span>seakeeping_ad</span><span>hullwave 6-DOF</span></div>
-    <div class="bar" aria-hidden="true"><i class="bp" style="width:46.7%"></i><i class="ba" style="width:30.0%"></i><i class="bm" style="width:13.3%"></i><i class="bi" style="width:10.0%"></i></div>
+    <p class="rc-sum">10/11 Journée Wigley IV targets at dx = 3.75 cm (+0.66% buoyancy, 4/4 heave ≤4.6%, 3/4 pitch ≤8.3%, 3/3 added drag ≤8.6%), 7/9 Fridsma planing wave targets, KCS heave within 1–7%, DTMB 5415 wet roll period −0.1% (VOF) &amp; −0.81% (hullwave M8), Series 62 planing drag, hullwave 6-wavelength σ_aw / JONSWAP / CAD-hull KCS &amp; DTMB / tandem-foiling seas, plus .lamp 6-DOF STF strip theory with @grad (seakeeping_strip.lay: 125× GPU polar speedup, S-175 MGF &amp; Ochi slamming).</p>
+    <div class="rc-solvers"><span>seakeeping</span><span>seakeeping_ad</span><span>seakeeping_strip (.lamp)</span><span>hullwave 6-DOF</span></div>
+    <div class="bar" aria-hidden="true"><i class="bp" style="width:46.9%"></i><i class="ba" style="width:31.2%"></i><i class="bm" style="width:12.5%"></i><i class="bi" style="width:9.4%"></i></div>
     <div class="rc-foot">
-      <div class="rc-tallies"><span class="tp">✓ 14 pass</span><span class="ta">◐ 9 partial</span><span class="tm">✕ 4 miss</span><span>• 3 other</span></div>
+      <div class="rc-tallies"><span class="tp">✓ 15 pass</span><span class="ta">◐ 10 partial</span><span class="tm">✕ 4 miss</span><span>• 3 other</span></div>
       <span class="rc-go">Inspect &rarr;</span>
     </div>
   </a>
