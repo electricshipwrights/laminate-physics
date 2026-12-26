@@ -17,7 +17,6 @@ package hydro.hullwave
 
 import stdlib.core.*
 import stdlib.vec.*
-import stdlib.stencil3d.*
 import stdlib.sdf_brick.*
 
 // ============================================================================
@@ -684,6 +683,7 @@ def hwMgVcycle5[T: Float, N0, N1, N2, N3, N4](
 
 // Value-only zero-DRAM `View[T, N]` evaluating scalar `phi` on a two-level SDF brick with lazy `if-else`
 // clamping (eliminating eager nested `select` work in F64 while staying bit-identical to `sampleTwoLevelPhiView`).
+// TODO: consolidate back to stdlib.sdf_brick.sampleTwoLevelPhiView once PR #171 merges
 def hwSampleTwoLevelPhiView[T: Float, P, S, C, N](
   pool:   Buf[T, P],
   slots:  Buf[I32, S],
@@ -1345,8 +1345,10 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
 
     val isDir = (iz + 1 == nz) && (phiC > zeroT || tzM > zeroT)
     val faceSum = txM + txP + tyM + tyP + tzM + tzP
-    val isAct = (!isDir) && (faceSum > faceTol)
-    val isTopCut = (iz + 1 == nz) && (faceSum > faceTol)
+    val aperSum = axm + axp + aym + ayp + azm + azp
+    val hasOpenFace = (aperSum > faceTol) && (faceSum > zeroT)
+    val isAct = (!isDir) && hasOpenFace
+    val isTopCut = (iz + 1 == nz) && hasOpenFace
     val isCut = (isAct || isTopCut) && (
       axm < oneT - 1.0e-6 || axp < oneT - 1.0e-6 ||
       aym < oneT - 1.0e-6 || ayp < oneT - 1.0e-6 ||
@@ -1922,8 +1924,10 @@ def hwGhostSyncRowsSoA[T: Float, N, NG, NGK](
   }.toBuf
 }
 
-// Lean SoA local near-hull band relaxation step (NO sparse LU!):
-// Touches ONLY `fBand` (4B/node) on ~98.5% non-band cells and uses precomputed `fOmegaInvDiag = omega / fDiag`.
+// Lean SoA local near-hull band relaxation step (NO sparse LU!) using precomputed `fOmegaInvDiag = omega / fDiag`.
+// Codegen note (`lam compile` MSL + LLVM `-O2` `MachineSink` on `_s100`/`_s101`): `View.map` emits pure `device const` SSA loads
+// at entry; LLVM sinks all 6-7 operator/RHS buffer loads (`r`, `fCx..fCxy`, `fDiag`, `fOmegaInvDiag`) into `if (band > 0.5)` while
+// only `fBand` + halo-checked `zG` stencil reads run unconditionally (manual gathers inside `if` fail `PERF_AFFINE_GATHER` + add OOB clamps).
 def hwGhostBandStepSoA[T: Float, N, NG, NGK](
   z:             Buf[T, N],
   r:             Buf[T, N],

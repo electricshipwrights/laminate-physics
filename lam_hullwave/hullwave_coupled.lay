@@ -136,8 +136,7 @@ def hwCutCellWaveRhsCore[T: Float, N, NF](
   val twoT: T = 2.0
   val cosB = waveBeta.cos
   val sinB = waveBeta.sin
-  val waveEps: T = selectPrec(1.0e-6, 1.0e-12)
-  val hasWave = waveFade > waveEps && waveAmp > waveEps
+  val hasWave = waveFade > zeroT && waveAmp > zeroT
   val waveC = grav * waveAmp / waveOmega.max(1.0e-12) * waveK
   val e2kh = (-twoT * waveK * hDepth).exp
   val waveCInvDen = waveC / (oneT + e2kh)
@@ -684,8 +683,7 @@ def hwCutCellIrregWaveRhsCore[T: Float, N, NF, NW](
   val zeroT: T = 0.0
   val oneT: T = 1.0
   val twoT: T = 2.0
-  val waveEps: T = selectPrec(1.0e-6, 1.0e-12)
-  val hasWave = waveFade > waveEps
+  val hasWave = waveFade > zeroT
 
   val bWave = if (hasWave) {
     val prep = waves.view.map { w =>
