@@ -40,15 +40,12 @@ _ALL_CORPORA_LIBS = [
     "//lam_interfoam:interfoam_lib",
     "//lam_kochin:kochin_lib",
     "//lam_les:les_lib",
-    "//lam_rankine:rankine_lib",
     "//lam_sdf_brick:sdf_brick_test_lib",
     "//lam_sdf_brick:sdf_raymarch_lib",
     "//lam_sdf_foil:sdf_foil_test_lib",
     "//lam_seakeeping:seakeeping_lib",
     "//lam_seakeeping:seakeeping_fsi_grad_lib",
-    "//lam_urans:urans_lib",
     "//lam_vof:vof3d_lib",
-    "//lam_wave_ib:wave_ib_lib",
 ]
 
 _ALL_PROBLEMS = [
@@ -72,14 +69,11 @@ _ALL_PROBLEMS = [
     "//lam_interfoam:problems.json",
     "//lam_kochin:problems.json",
     "//lam_les:problems.json",
-    "//lam_rankine:problems.json",
     "//lam_sdf_brick:problems.json",
     "//lam_sdf_foil:problems.json",
     "//lam_seakeeping:problems.json",
     "//lam_seakeeping:problems_fsi_grad.json",
-    "//lam_urans:problems.json",
     "//lam_vof:problems.json",
-    "//lam_wave_ib:problems.json",
 ]
 
 # ---------------------------------------------------------------------------
@@ -170,7 +164,6 @@ lam_py_test(
     lam_deps = [
         "//lam_interfoam:interfoam_lib",
         "//lam_les:les_lib",
-        "//lam_urans:urans_lib",
     ],
     size = "large",
     timeout = "long",
@@ -266,7 +259,6 @@ lam_py_test(
         "//lam_interfoam:interfoam_lib",
         "//lam_les:les_lib",
         "//lam_seakeeping:seakeeping_lib",
-        "//lam_urans:urans_lib",
     ],
     prebuilt = ["//lam_sdf_foil:h105_sdf2_f64"],
     size = "large",
@@ -350,16 +342,6 @@ lam_py_test(
     size = "large",
     timeout = "long",
     tags = ["validation", "c99"],
-)
-
-lam_py_test(
-    name = "gen_lam_urans_verify_test",
-    script = "gen_lam_urans.py",
-    script_args = ["--verify-only"],
-    data = [":all_scripts"],
-    lam_deps = ["//lam_urans:urans_lib"],
-    size = "medium",
-    tags = ["fast", "focused"],
 )
 
 lam_py_test(
@@ -456,31 +438,6 @@ lam_py_test(
     size = "large",
     timeout = "long",
     tags = ["validation", "c99"],
-)
-
-lam_py_test(
-    name = "validate_rankine_m2_test",
-    script = "validate_rankine_m2.py",
-    script_args = ["--mode", "regression"],
-    data = [
-        ":all_scripts",
-        "//validation:all_data",
-    ],
-    lam_deps = [
-        "//lam_hydro:hydrostatics_lib",
-        "//lam_rankine:rankine_lib",
-    ],
-    prebuilt = [
-        "//lam_hydro:m1_hull_hydro_bml_f64",
-        "//lam_hydro:m2_hull_equilibrium_f64",
-        "//lam_rankine:r2_build_dawson_block_f64",
-        "//lam_rankine:r3_rankine_fs_solve_f64",
-        "//lam_rankine:r4_rankine_fs_loads_f64",
-        "//lam_rankine:r5_rankine_equilibrium_f64",
-    ],
-    size = "large",
-    timeout = "long",
-    tags = ["focused", "validation", "c99"],
 )
 
 # ---------------------------------------------------------------------------

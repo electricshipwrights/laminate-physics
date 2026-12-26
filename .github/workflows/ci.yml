@@ -110,10 +110,6 @@ jobs:
             target: //lam_ad:kochin_ad_grad_test
           - name: lam_froude
             target: //lam_froude:froude_grad_test
-          - name: lam_rankine
-            target: //lam_rankine:rankine_grad_test
-          - name: lam_wave_ib
-            target: //lam_wave_ib:wave_ib_grad_test
           - name: lam_hullwave-grad
             target: //lam_hullwave:hullwave_grad_grad_test
           - name: lam_hullwave-grad-2dof

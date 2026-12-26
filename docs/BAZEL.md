@@ -33,7 +33,7 @@ Keep it set for every command in that shell; changing it reruns the affected act
 
 ### Fine-Grained Dependency Graph
 
-Every module in `stdlib/` and `lam_*/` is declared as a `lam_library` mirroring its exact `import` statements. Editing e.g. `stdlib/vof.lam` only invalidates `lam_vof`, `lam_interfoam`, `lam_seakeeping`, and `stdlib/tests` — leaving `lam_hydro`, `lam_kochin`, `lam_ad`, `lam_froude`, `lam_rankine`, `lam_wave_ib`, `lam_les`, `lam_urans`, `lam_sdf_brick`, and `lam_sdf_foil` cached.
+Every module in `stdlib/` and `lam_*/` is declared as a `lam_library` mirroring its exact `import` statements. Editing e.g. `stdlib/vof.lam` only invalidates `lam_vof`, `lam_interfoam`, `lam_seakeeping`, and `stdlib/tests` — leaving `lam_hydro`, `lam_kochin`, `lam_ad`, `lam_froude`, `lam_hullwave`, `lam_les`, `lam_sdf_brick`, and `lam_sdf_foil` cached. (Superseded solvers `lam_urans`, `lam_wave_ib`, and `lam_rankine` are archived under `archive/` and excluded via `.bazelignore`.)
 
 `//bazel:build_graph_sync_test` verifies that `BUILD.bazel` dependencies, `lam_corpus` registrations, `has_grad` flags, and `scripts/test_*.py` targets never drift out of sync with the repository.
 

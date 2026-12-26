@@ -107,11 +107,6 @@ SNAPSHOT_SPECS: tuple[SnapshotSpec, ...] = (
         ),
     ),
     SnapshotSpec(
-        output_rel="lam_urans/generated_u4_urans.metal",
-        corpus_rel="lam_urans/urans.lay",
-        entries=("u4_d3q19_sa_urans_step",),
-    ),
-    SnapshotSpec(
         output_rel="lam_vof/generated_vof3d_pipeline.metal",
         corpus_rel="lam_vof/vof3d.lay",
         entries=(

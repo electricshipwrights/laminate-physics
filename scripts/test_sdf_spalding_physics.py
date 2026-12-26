@@ -66,7 +66,6 @@ from lam_sim import compile_kernel, compile_pipeline, eval_marin_accuracy_gate
 from lbm_sdf_py import build_sdf_geom_from_phi_py
 
 LES_CORPUS = os.path.join(ROOT, "lam_les", "les.lay")
-URANS_CORPUS = os.path.join(ROOT, "lam_urans", "urans.lay")
 IF_CORPUS = os.path.join(ROOT, "lam_interfoam", "interfoam.lay")
 
 GRAV = 9.81
@@ -197,7 +196,7 @@ def run_if_sdf_diag_c(diag_dir: str, cells: np.ndarray, dims, cfg) -> dict:
 # =============================================================================
 
 def test_lbm_sdf_momentum_exchange(lam_bin: str, work_dir: str) -> dict:
-    print("=== Test 1: LBM SDF Exact Momentum Exchange (LES & URANS, Re=20 & Re=1e5) ===")
+    print("=== Test 1: LBM SDF Exact Momentum Exchange (LES, Re=20 & Re=1e5) ===")
     dims = (24, 20, 20)
     nx, ny, nz = dims
     r_sph = 3.85
@@ -214,16 +213,14 @@ def test_lbm_sdf_momentum_exchange(lam_bin: str, work_dir: str) -> dict:
     for key, corpus, entry, is_sim in [
         ("les4", LES_CORPUS, "les4_sdf_d3q19_les_step", True),
         ("les5", LES_CORPUS, "les5_sdf_diagnostics", False),
-        ("u4", URANS_CORPUS, "u4_sdf_d3q19_sa_urans_step", True),
-        ("u5", URANS_CORPUS, "u5_sdf_diagnostics", False),
     ]:
         d = os.path.join(work_dir, key)
         compile_kernel(lam_bin, corpus, entry, d, dims="N=1", build_sim=is_sim, build_metal=False, allow_cli_dims=True)
         dirs[key] = d
 
     # Quiescent rest zero-force
-    for label, dkey, is_u in [("LES", "les5", False), ("URANS", "u5", True)]:
-        st0 = pack_urans_state(dims, is_solid, 0.0, 1e-3) if is_u else pack_les_state(dims, is_solid, 0.0)
+    for label, dkey, is_u in [("LES", "les5", False)]:
+        st0 = pack_les_state(dims, is_solid, 0.0)
         dr = run_lbm_diag_c(dirs[dkey], st0, geom_f32, dims, 1e-3, is_u)
         rest_mag = float(np.linalg.norm(dr["force"]))
         print(f"  [{label:5s}] Rest |F| = {rest_mag:.3e}")
@@ -233,13 +230,9 @@ def test_lbm_sdf_momentum_exchange(lam_bin: str, work_dir: str) -> dict:
     u_flow = 0.05
     for re_val in (20.0, 1.0e5):
         nu0 = u_flow * (2.0 * r_sph) / re_val
-        for label, skey, dkey, is_u in [("LES", "les4", "les5", False), ("URANS", "u4", "u5", True)]:
-            stride = 20 if is_u else 23
-            st0 = (
-                pack_urans_state(dims, is_solid, u_flow, nu0, uy_arr=0.012, uz_arr=-0.008)
-                if is_u
-                else pack_les_state(dims, is_solid, u_flow, uy_arr=0.012, uz_arr=-0.008)
-            )
+        for label, skey, dkey, is_u in [("LES", "les4", "les5", False)]:
+            stride = 23
+            st0 = pack_les_state(dims, is_solid, u_flow, uy_arr=0.012, uz_arr=-0.008)
             # Spin up 12 periodic steps (sponge=0) to build real non-equilibrium + wall-slip field
             st_n = run_lbm_c(dirs[skey], st0, geom_f32, dims, 12, nu0, u_flow, 0.0, is_u)
             diag_n = run_lbm_diag_c(dirs[dkey], st_n, geom_f32, dims, nu0, is_u)
@@ -1238,8 +1231,7 @@ def main() -> None:
     lam_bin = find_lam_bin(ROOT)
     print(f"Using lam CLI: {lam_bin}\n")
     with tempfile.TemporaryDirectory(prefix="lam_sdf_spalding_phys_") as work_dir:
-        lbm_dirs = test_lbm_sdf_momentum_exchange(lam_bin, work_dir)
-        test_urans_sdf_stability_and_vorticity(lbm_dirs)
+        test_lbm_sdf_momentum_exchange(lam_bin, work_dir)
         if_diag_dir = test_interfoam_sdf_newtons_third_law(lam_bin, work_dir)
         test_interfoam_sdf_coupled_conservation_and_stillwater(lam_bin, work_dir, if_diag_dir)
         test_shared_marin_accuracy_gate()
