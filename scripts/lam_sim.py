@@ -1127,7 +1127,7 @@ def compile_kernel_modules(
         kdir = os.path.join(out_dir, f"k_{idx}_{entry}")
         os.makedirs(kdir, exist_ok=True)
         subprocess.run(
-            [lam_bin, "compile", "-corpus", corpus_lay, "-entry", entry, "-dims", f"N={n_cells}", "-out", kdir],
+            [lam_bin, "compile", "-corpus", corpus_lay, "-entry", entry, "-out", kdir],
             check=True,
         )
         c_abi = parse_c_abi(kdir)
@@ -1138,12 +1138,14 @@ def compile_kernel_modules(
             msl_parts.append(f"// === Kernel: {entry} ===\n" + open(os.path.join(kdir, "kernel.metal"), encoding="utf-8").read())
 
         st_leaves = count_leaves(c_abi.inputs[0].c_type, c_abi.structs)
-        tl_leaves = sum(count_leaves(p.c_type, c_abi.structs) for p in c_abi.inputs[1:])
+        tl_leaves = sum(count_leaves(p.c_type, c_abi.structs) for p in c_abi.inputs[1:] if not p.is_buf)
         out_is_buf = c_abi.outputs[0].is_buf
         out_leaves = count_leaves(c_abi.outputs[0].c_type, c_abi.structs)
         if state_floats_per_cell is None:
             state_floats_per_cell = st_leaves
             tail_floats = tl_leaves
+
+        extra_dims = list(c_abi.dims[1:])
 
         # 1. C99 module object (isolated translation unit, zero typedef collisions!)
         c_mod = [
@@ -1163,12 +1165,33 @@ def compile_kernel_modules(
         ]
         c_mod.extend(emit_read_val(c_abi.inputs[0].c_type, "_in_buf[_k]", "_rp", c_abi.structs, "        "))
         c_mod.append("    }")
+        if extra_dims:
+            c_mod.extend([
+                "    int32_t _mg_x = (int32_t)lroundf(tail_in[0]);",
+                "    int32_t _mg_y = (int32_t)lroundf(tail_in[1]);",
+                "    int32_t _mg_z = (int32_t)lroundf(tail_in[2]);",
+            ])
+            for dn in extra_dims:
+                c_mod.extend([
+                    "    _mg_x = (_mg_x + 1) / 2; _mg_y = (_mg_y + 1) / 2; _mg_z = (_mg_z + 1) / 2;",
+                    f"    int32_t {dn} = (_mg_x > 0 && _mg_y > 0 && _mg_z > 0) ? (_mg_x * _mg_y * _mg_z) : 1;",
+                ])
         c_mod.append("    const float* _tp = tail_in;")
-        call_args = ["dim_N", "_in_buf"]
+        call_args = list(c_abi.dims) + ["_in_buf"]
         for pi, inp in enumerate(c_abi.inputs[1:], start=1):
-            c_mod.append(f"    {inp.c_type} _in_{pi}; memset(&_in_{pi}, 0, sizeof(_in_{pi}));")
-            c_mod.extend(emit_read_val(inp.c_type, f"_in_{pi}", "_tp", c_abi.structs, "    "))
-            call_args.append(f"_in_{pi}")
+            if inp.is_buf:
+                d_expr = inp.dim_expr or "1"
+                c_mod.extend([
+                    f"    static {inp.c_type}* _wit_{pi} = NULL;",
+                    f"    static int32_t _wit_cap_{pi} = 0;",
+                    f"    int32_t _wn_{pi} = ({d_expr}) > 0 ? ({d_expr}) : 1;",
+                    f"    if (_wit_cap_{pi} < _wn_{pi}) {{ free(_wit_{pi}); _wit_{pi} = ({inp.c_type}*)calloc((size_t)_wn_{pi}, sizeof({inp.c_type})); _wit_cap_{pi} = _wn_{pi}; }}",
+                ])
+                call_args.append(f"_wit_{pi}")
+            else:
+                c_mod.append(f"    {inp.c_type} _in_{pi}; memset(&_in_{pi}, 0, sizeof(_in_{pi}));")
+                c_mod.extend(emit_read_val(inp.c_type, f"_in_{pi}", "_tp", c_abi.structs, "    "))
+                call_args.append(f"_in_{pi}")
 
         if out_is_buf:
             c_mod.extend([
@@ -1251,12 +1274,33 @@ def compile_kernel_modules(
                     "id<MTLCommandBuffer>* cb, id<MTLComputeCommandEncoder>* enc, id<MTLBuffer> fault_buf, "
                     "int32_t dim_N, id<MTLBuffer> state_in, const float* tail_in, id<MTLBuffer> state_out, uint32_t* fault_out) {"
                 )
+                if extra_dims:
+                    m_mod.extend([
+                        "    int32_t _mg_x = (int32_t)lroundf(tail_in[0]);",
+                        "    int32_t _mg_y = (int32_t)lroundf(tail_in[1]);",
+                        "    int32_t _mg_z = (int32_t)lroundf(tail_in[2]);",
+                    ])
+                    for dn in extra_dims:
+                        m_mod.extend([
+                            "    _mg_x = (_mg_x + 1) / 2; _mg_y = (_mg_y + 1) / 2; _mg_z = (_mg_z + 1) / 2;",
+                            f"    int32_t {dn} = (_mg_x > 0 && _mg_y > 0 && _mg_z > 0) ? (_mg_x * _mg_y * _mg_z) : 1;",
+                        ])
                 m_mod.append("    const float* _tp = tail_in;")
-                m_args = ["dev", "queue", "cb", "enc", "fault_buf", f"_mod_psos_{idx}", "dim_N", "state_in"]
+                m_args = ["dev", "queue", "cb", "enc", "fault_buf", f"_mod_psos_{idx}"] + list(m_abi.dims) + ["state_in"]
                 for pi, inp in enumerate(m_abi.inputs[1:], start=1):
-                    m_mod.append(f"    {inp.c_type} _in_{pi}; memset(&_in_{pi}, 0, sizeof(_in_{pi}));")
-                    m_mod.extend(emit_read_val(inp.c_type, f"_in_{pi}", "_tp", m_abi.structs, "    "))
-                    m_args.append(f"_in_{pi}")
+                    if inp.is_buf:
+                        d_expr = inp.dim_expr or "1"
+                        eb = max(1, inp.elem_bytes)
+                        m_mod.extend([
+                            f"    static id<MTLBuffer> _wit_{pi} = nil;",
+                            f"    NSUInteger _wb_{pi} = (NSUInteger)(({d_expr}) > 0 ? ({d_expr}) : 1) * {eb}u;",
+                            f"    if (_wit_{pi} == nil || [_wit_{pi} length] < _wb_{pi}) {{ _wit_{pi} = [dev newBufferWithLength:_wb_{pi} options:MTLResourceStorageModeShared]; }}",
+                        ])
+                        m_args.append(f"_wit_{pi}")
+                    else:
+                        m_mod.append(f"    {inp.c_type} _in_{pi}; memset(&_in_{pi}, 0, sizeof(_in_{pi}));")
+                        m_mod.extend(emit_read_val(inp.c_type, f"_in_{pi}", "_tp", m_abi.structs, "    "))
+                        m_args.append(f"_in_{pi}")
                 m_mod.extend([
                     "    uint32_t _flt = 0u;",
                     f"    {m_abi.fn_name}_metal_encode({', '.join(m_args)}, state_out, &_flt);",
@@ -1268,12 +1312,33 @@ def compile_kernel_modules(
                     f"void lam_mod_m_reduce_{idx}(id<MTLDevice> dev, id<MTLCommandQueue> queue, "
                     "id<MTLBuffer> fault_buf, int32_t dim_N, id<MTLBuffer> state_in, const float* tail_in, float* out_f32, uint32_t* fault_out) {"
                 )
+                if extra_dims:
+                    m_mod.extend([
+                        "    int32_t _mg_x = (int32_t)lroundf(tail_in[0]);",
+                        "    int32_t _mg_y = (int32_t)lroundf(tail_in[1]);",
+                        "    int32_t _mg_z = (int32_t)lroundf(tail_in[2]);",
+                    ])
+                    for dn in extra_dims:
+                        m_mod.extend([
+                            "    _mg_x = (_mg_x + 1) / 2; _mg_y = (_mg_y + 1) / 2; _mg_z = (_mg_z + 1) / 2;",
+                            f"    int32_t {dn} = (_mg_x > 0 && _mg_y > 0 && _mg_z > 0) ? (_mg_x * _mg_y * _mg_z) : 1;",
+                        ])
                 m_mod.append("    const float* _tp = tail_in;")
-                m_args = ["dev", "queue", "&cb", "&enc", "fault_buf", f"_mod_psos_{idx}", "dim_N", "state_in"]
+                m_args = ["dev", "queue", "&cb", "&enc", "fault_buf", f"_mod_psos_{idx}"] + list(m_abi.dims) + ["state_in"]
                 for pi, inp in enumerate(m_abi.inputs[1:], start=1):
-                    m_mod.append(f"    {inp.c_type} _in_{pi}; memset(&_in_{pi}, 0, sizeof(_in_{pi}));")
-                    m_mod.extend(emit_read_val(inp.c_type, f"_in_{pi}", "_tp", m_abi.structs, "    "))
-                    m_args.append(f"_in_{pi}")
+                    if inp.is_buf:
+                        d_expr = inp.dim_expr or "1"
+                        eb = max(1, inp.elem_bytes)
+                        m_mod.extend([
+                            f"    static id<MTLBuffer> _wit_{pi} = nil;",
+                            f"    NSUInteger _wb_{pi} = (NSUInteger)(({d_expr}) > 0 ? ({d_expr}) : 1) * {eb}u;",
+                            f"    if (_wit_{pi} == nil || [_wit_{pi} length] < _wb_{pi}) {{ _wit_{pi} = [dev newBufferWithLength:_wb_{pi} options:MTLResourceStorageModeShared]; }}",
+                        ])
+                        m_args.append(f"_wit_{pi}")
+                    else:
+                        m_mod.append(f"    {inp.c_type} _in_{pi}; memset(&_in_{pi}, 0, sizeof(_in_{pi}));")
+                        m_mod.extend(emit_read_val(inp.c_type, f"_in_{pi}", "_tp", m_abi.structs, "    "))
+                        m_args.append(f"_in_{pi}")
                 m_mod.extend([
                     "    id<MTLCommandBuffer> cb = nil;",
                     "    id<MTLComputeCommandEncoder> enc = nil;",

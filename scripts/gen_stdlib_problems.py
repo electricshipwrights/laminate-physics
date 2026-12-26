@@ -1223,6 +1223,297 @@ def main():
             "out": jpair(jpair(jpair(ut, nut), jpair(yp, up)), uinv),
         })
 
+    # 21. std21_cutcell_mg_sized: right-sized 5-level sync-free Exact-Galerkin MG (odd open + closed pure-Neumann)
+    def _mg_build_l0_periodic_s(active_a, bx_a, by_a, bz_a, dex_extra, d3):
+        nx, ny, nz = d3
+        nyz = ny * nz
+        n = nx * nyz
+        cX, cY, cZ, diag = [], [], [], []
+        for idx in range(n):
+            ac = active_a[idx]
+            if ac > 0.5:
+                cx = idx // nyz
+                rem = idx - cx * nyz
+                cy = rem // nz
+                cz = rem - cy * nz
+                axm = active_a[(((cx - 1) % nx) * ny + cy) * nz + cz]
+                axp = active_a[(((cx + 1) % nx) * ny + cy) * nz + cz]
+                aym = active_a[(cx * ny + ((cy - 1) % ny)) * nz + cz]
+                ayp = active_a[(cx * ny + ((cy + 1) % ny)) * nz + cz]
+                azm = active_a[(cx * ny + cy) * nz + ((cz - 1) % nz)]
+                azp = active_a[(cx * ny + cy) * nz + ((cz + 1) % nz)]
+                bx, by, bz = bx_a[idx], by_a[idx], bz_a[idx]
+                dEx = dex_extra[idx]
+                aSgn = 1.0 if ((cx + cy + cz) % 2 == 0) else -1.0
+                cxC = (bx[0] * axm, bx[1] * axp)
+                cyC = (by[0] * aym, by[1] * ayp)
+                czC = (bz[0] * azm, bz[1] * azp)
+                dexAct = (
+                    bx[0] * (1.0 - axm) + bx[1] * (1.0 - axp)
+                    + by[0] * (1.0 - aym) + by[1] * (1.0 - ayp)
+                    + bz[0] * (1.0 - azm) + bz[1] * (1.0 - azp) + dEx
+                )
+                dTot = bx[0] + bx[1] + by[0] + by[1] + bz[0] + bz[1] + dEx
+                invD = (1.0 / dTot) if dTot > 1e-12 else 0.0
+                cX.append(cxC); cY.append(cyC); cZ.append(czC); diag.append((invD, dexAct, aSgn))
+            else:
+                cX.append((0.0, 0.0)); cY.append((0.0, 0.0)); cZ.append((0.0, 0.0)); diag.append((0.0, 0.0, 0.0))
+        return (d3, (cX, cY, cZ, diag))
+
+    def _mg_coarsen_sized(lvl):
+        (nx, ny, nz), (cX, cY, cZ, diag) = lvl
+        nyz = ny * nz
+        nx2, ny2, nz2 = (nx + 1) // 2, (ny + 1) // 2, (nz + 1) // 2
+        nyz2 = ny2 * nz2
+        nc2 = nx2 * nyz2
+        cX2, cY2, cZ2, diag2 = [], [], [], []
+        for idx in range(nc2):
+            cx = idx // nyz2
+            rem = idx - cx * nyz2
+            cy = rem // nz2
+            cz = rem - cy * nz2
+            x0, y0, z0 = 2 * cx, 2 * cy, 2 * cz
+            hx, hy, hz = (x0 + 1 < nx), (y0 + 1 < ny), (z0 + 1 < nz)
+            i000 = (x0 * ny + y0) * nz + z0
+            i001 = i000 + 1
+            i010 = (x0 * ny + y0 + 1) * nz + z0
+            i011 = i010 + 1
+            i100 = ((x0 + 1) * ny + y0) * nz + z0
+            i101 = i100 + 1
+            i110 = ((x0 + 1) * ny + y0 + 1) * nz + z0
+            i111 = i110 + 1
+            zV = (0.0, 0.0, 0.0)
+            d000 = diag[i000]
+            d001 = diag[i001] if hz else zV
+            d010 = diag[i010] if hy else zV
+            d011 = diag[i011] if (hy and hz) else zV
+            d100 = diag[i100] if hx else zV
+            d101 = diag[i101] if (hx and hz) else zV
+            d110 = diag[i110] if (hx and hy) else zV
+            d111 = diag[i111] if (hx and hy and hz) else zV
+            a = [d[2] != 0.0 for d in (d000, d001, d010, d011, d100, d101, d110, d111)]
+            if any(a):
+                if nx2 > 1:
+                    mx = (cX[i000][0] if a[0] else 0.0) + (cX[i001][0] if a[1] else 0.0) + (cX[i010][0] if a[2] else 0.0) + (cX[i011][0] if a[3] else 0.0)
+                    p00i = i100 if hx else i000
+                    p10i = i110 if hx else i010
+                    px = (cX[p00i][1] if (a[4] if hx else a[0]) else 0.0) + (cX[p00i + 1][1] if (a[5] if hx else a[1]) else 0.0) + (cX[p10i][1] if (a[6] if hx else a[2]) else 0.0) + (cX[p10i + 1][1] if (a[7] if hx else a[3]) else 0.0)
+                    bx = (mx, px)
+                else:
+                    bx = (0.0, 0.0)
+                if ny2 > 1:
+                    my = (cY[i000][0] if a[0] else 0.0) + (cY[i001][0] if a[1] else 0.0) + (cY[i100][0] if a[4] else 0.0) + (cY[i101][0] if a[5] else 0.0)
+                    p00i = i010 if hy else i000
+                    p10i = i110 if hy else i100
+                    py = (cY[p00i][1] if (a[2] if hy else a[0]) else 0.0) + (cY[p00i + 1][1] if (a[3] if hy else a[1]) else 0.0) + (cY[p10i][1] if (a[6] if hy else a[4]) else 0.0) + (cY[p10i + 1][1] if (a[7] if hy else a[5]) else 0.0)
+                    by = (my, py)
+                else:
+                    by = (0.0, 0.0)
+                if nz2 > 1:
+                    mz = (cZ[i000][0] if a[0] else 0.0) + (cZ[i010][0] if a[2] else 0.0) + (cZ[i100][0] if a[4] else 0.0) + (cZ[i110][0] if a[6] else 0.0)
+                    dzH = 1 if hz else 0
+                    pz = (cZ[i000 + dzH][1] if (a[1] if hz else a[0]) else 0.0) + (cZ[i010 + dzH][1] if (a[3] if hz else a[2]) else 0.0) + (cZ[i100 + dzH][1] if (a[5] if hz else a[4]) else 0.0) + (cZ[i110 + dzH][1] if (a[7] if hz else a[6]) else 0.0)
+                    bz = (mz, pz)
+                else:
+                    bz = (0.0, 0.0)
+                dexC = d000[1] + d001[1] + d010[1] + d011[1] + d100[1] + d101[1] + d110[1] + d111[1]
+                diagC = bx[0] + bx[1] + by[0] + by[1] + bz[0] + bz[1] + dexC
+                invDC = (1.0 / diagC) if diagC > 1e-12 else 0.0
+                aSgnC = 1.0 if ((cx + cy + cz) % 2 == 0) else -1.0
+                cX2.append(bx); cY2.append(by); cZ2.append(bz); diag2.append((invDC, dexC, aSgnC))
+            else:
+                cX2.append((0.0, 0.0)); cY2.append((0.0, 0.0)); cZ2.append((0.0, 0.0)); diag2.append((0.0, 0.0, 0.0))
+        return ((nx2, ny2, nz2), (cX2, cY2, cZ2, diag2))
+
+    def _mg_rb_half(lvl, z, r, parity, omega=1.0):
+        (nx, ny, nz), (cX, cY, cZ, diag) = lvl
+        out = [0.0] * (nx * ny * nz)
+        for cx in range(nx):
+            for cy in range(ny):
+                for cz in range(nz):
+                    idx = (cx * ny + cy) * nz + cz
+                    di = diag[idx]
+                    aSgn = di[2]
+                    is_t = (aSgn > 0.5) if (parity == 0) else (aSgn < -0.5)
+                    if is_t:
+                        xm = z[(((cx - 1) % nx) * ny + cy) * nz + cz]
+                        xp = z[(((cx + 1) % nx) * ny + cy) * nz + cz]
+                        ym = z[(cx * ny + ((cy - 1) % ny)) * nz + cz]
+                        yp = z[(cx * ny + ((cy + 1) % ny)) * nz + cz]
+                        zm = z[(cx * ny + cy) * nz + ((cz - 1) % nz)]
+                        zp = z[(cx * ny + cy) * nz + ((cz + 1) % nz)]
+                        bx, by, bz = cX[idx], cY[idx], cZ[idx]
+                        off = bx[0] * xm + bx[1] * xp + by[0] * ym + by[1] * yp + bz[0] * zm + bz[1] * zp
+                        zGs = (r[idx] + off) * di[0]
+                        out[idx] = (z[idx] + omega * (zGs - z[idx])) if di[0] > 0.0 else 0.0
+                    elif aSgn != 0.0:
+                        out[idx] = z[idx]
+                    else:
+                        out[idx] = 0.0
+        return out
+
+    def _mg_init_rb(lvl, r):
+        (nx, ny, nz), _ = lvl
+        z0 = [0.0] * (nx * ny * nz)
+        zr = _mg_rb_half(lvl, z0, r, 0, 1.0)
+        return _mg_rb_half(lvl, zr, r, 1, 1.0)
+
+    def _mg_res_restrict(lvl, r, z):
+        (nx, ny, nz), (cX, cY, cZ, diag) = lvl
+        res_f = [0.0] * (nx * ny * nz)
+        for cx in range(nx):
+            for cy in range(ny):
+                for cz in range(nz):
+                    idx = (cx * ny + cy) * nz + cz
+                    di = diag[idx]
+                    if di[2] != 0.0:
+                        zc = z[idx]
+                        bx, by, bz = cX[idx], cY[idx], cZ[idx]
+                        xm = z[(((cx - 1) % nx) * ny + cy) * nz + cz]
+                        xp = z[(((cx + 1) % nx) * ny + cy) * nz + cz]
+                        ym = z[(cx * ny + ((cy - 1) % ny)) * nz + cz]
+                        yp = z[(cx * ny + ((cy + 1) % ny)) * nz + cz]
+                        zm = z[(cx * ny + cy) * nz + ((cz - 1) % nz)]
+                        zp = z[(cx * ny + cy) * nz + ((cz + 1) % nz)]
+                        az = di[1] * zc + bx[0] * (zc - xm) + bx[1] * (zc - xp) + by[0] * (zc - ym) + by[1] * (zc - yp) + bz[0] * (zc - zm) + bz[1] * (zc - zp)
+                        res_f[idx] = r[idx] - az
+        nx2, ny2, nz2 = (nx + 1) // 2, (ny + 1) // 2, (nz + 1) // 2
+        rc = [0.0] * (nx2 * ny2 * nz2)
+        for cx in range(nx2):
+            for cy in range(ny2):
+                for cz in range(nz2):
+                    s = 0.0
+                    for dx_i in (0, 1):
+                        if 2 * cx + dx_i < nx:
+                            for dy_i in (0, 1):
+                                if 2 * cy + dy_i < ny:
+                                    for dz_i in (0, 1):
+                                        if 2 * cz + dz_i < nz:
+                                            s += res_f[((2 * cx + dx_i) * ny + (2 * cy + dy_i)) * nz + (2 * cz + dz_i)]
+                    rc[(cx * ny2 + cy) * nz2 + cz] = s
+        return rc, res_f
+
+    def _mg_prolong_black(lvl, z, ec, r):
+        (nx, ny, nz), (_, _, _, diag) = lvl
+        ny2, nz2 = (ny + 1) // 2, (nz + 1) // 2
+        zp = [0.0] * (nx * ny * nz)
+        for cx in range(nx):
+            for cy in range(ny):
+                for cz in range(nz):
+                    idx = (cx * ny + cy) * nz + cz
+                    if diag[idx][2] != 0.0:
+                        zp[idx] = z[idx] + ec[((cx // 2) * ny2 + (cy // 2)) * nz2 + (cz // 2)]
+        return _mg_rb_half(lvl, zp, r, 1, 1.0)
+
+    def _mg_solve_5s(active_a, bx_a, by_a, bz_a, dex_extra, b0, p0, d3):
+        l0 = _mg_build_l0_periodic_s(active_a, bx_a, by_a, bz_a, dex_extra, d3)
+        l1 = _mg_coarsen_sized(l0)
+        l2 = _mg_coarsen_sized(l1)
+        l3 = _mg_coarsen_sized(l2)
+        l4 = _mg_coarsen_sized(l3)
+
+        def coarse14(r1):
+            if l1[0][0] * l1[0][1] * l1[0][2] <= 1:
+                return _mg_init_rb(l1, r1)
+            z1a = _mg_init_rb(l1, r1)
+            r2, _ = _mg_res_restrict(l1, r1, z1a)
+            if l2[0][0] * l2[0][1] * l2[0][2] <= 1:
+                e2 = _mg_init_rb(l2, r2)
+            else:
+                z2a = _mg_init_rb(l2, r2)
+                r3, _ = _mg_res_restrict(l2, r2, z2a)
+                if l3[0][0] * l3[0][1] * l3[0][2] <= 1:
+                    e3 = _mg_init_rb(l3, r3)
+                else:
+                    z3a = _mg_init_rb(l3, r3)
+                    r4, _ = _mg_res_restrict(l3, r3, z3a)
+                    if l4[0][0] * l4[0][1] * l4[0][2] <= 1:
+                        e4 = _mg_init_rb(l4, r4)
+                    else:
+                        e4 = _mg_init_rb(l4, r4)
+                        for _ in range(5):
+                            e4 = _mg_rb_half(l4, _mg_rb_half(l4, e4, r4, 0, 1.45), r4, 1, 1.45)
+                        for _ in range(5):
+                            e4 = _mg_rb_half(l4, _mg_rb_half(l4, e4, r4, 1, 1.45), r4, 0, 1.45)
+                    e3 = _mg_rb_half(l3, _mg_prolong_black(l3, z3a, e4, r3), r3, 0, 1.0)
+                e2 = _mg_rb_half(l2, _mg_prolong_black(l2, z2a, e3, r2), r2, 0, 1.0)
+            e1b = _mg_rb_half(l1, _mg_prolong_black(l1, z1a, e2, r1), r1, 0, 1.0)
+            return _mg_rb_half(l1, _mg_rb_half(l1, e1b, r1, 1, 1.0), r1, 0, 1.0)
+
+        p = list(p0)
+        _, res0 = _mg_res_restrict(l0, b0, p)
+        for _ in range(3):
+            p0a = _mg_rb_half(l0, _mg_rb_half(l0, p, b0, 0, 1.0), b0, 1, 1.0)
+            r1, _ = _mg_res_restrict(l0, b0, p0a)
+            e1 = coarse14(r1)
+            p0b = _mg_rb_half(l0, _mg_prolong_black(l0, p0a, e1, b0), b0, 0, 1.0)
+            p = _mg_rb_half(l0, _mg_rb_half(l0, p0b, b0, 1, 1.0), b0, 0, 1.0)
+        _, res_end = _mg_res_restrict(l0, b0, p)
+        norm0 = math.sqrt(sum(v * v for v in res0))
+        norm1 = math.sqrt(sum(v * v for v in res_end))
+        assert norm1 < 2e-3 * max(norm0, 1e-12), f"Expected >500x residual reduction in 3 V-cycles: {norm0} -> {norm1}"
+        return p, [l1[0], l2[0], l3[0], l4[0]]
+
+    def _build_mg21_case(d3, closed_neumann):
+        nx, ny, nz = d3
+        n = nx * ny * nz
+        # Build 833:1 two-phase density + cut-cell obstacle + optional sponge/atmosphere
+        alphas = [1.0 if (idx % nz) < (nz // 2) else 0.0 for idx in range(n)]
+        active_a = []
+        for ix in range(nx):
+            for iy in range(ny):
+                for iz in range(nz):
+                    is_obs = (ix == nx // 2 and iy == ny // 2 and iz == 0)
+                    is_atm = (not closed_neumann) and (iz == nz - 1)
+                    active_a.append(0.0 if (is_obs or is_atm) else 1.0)
+        # Symmetric positive face mobilities
+        ap_x = [0.35 + 0.65 * (((i * 7 + 3) % 11) / 10.0) for i in range(n)]
+        ap_y = [0.40 + 0.60 * (((i * 5 + 1) % 9) / 8.0) for i in range(n)]
+        ap_z = [0.45 + 0.55 * (((i * 3 + 2) % 7) / 6.0) for i in range(n)]
+        bx_a, by_a, bz_a, dex_a, b0_a, p0_a = [], [], [], [], [], []
+        for ix in range(nx):
+            for iy in range(ny):
+                for iz in range(nz):
+                    idx = (ix * ny + iy) * nz + iz
+                    rc = gif.rho_of(alphas[idx])
+                    ixm = (((ix - 1) % nx) * ny + iy) * nz + iz
+                    ixp = (((ix + 1) % nx) * ny + iy) * nz + iz
+                    iym = (ix * ny + ((iy - 1) % ny)) * nz + iz
+                    iyp = (ix * ny + ((iy + 1) % ny)) * nz + iz
+                    izm = (ix * ny + iy) * nz + ((iz - 1) % nz)
+                    izp = (ix * ny + iy) * nz + ((iz + 1) % nz)
+                    bx_a.append((2.0 / (rc + gif.rho_of(alphas[ixm])) * ap_x[ixm], 2.0 / (rc + gif.rho_of(alphas[ixp])) * ap_x[idx]))
+                    by_a.append((2.0 / (rc + gif.rho_of(alphas[iym])) * ap_y[iym], 2.0 / (rc + gif.rho_of(alphas[iyp])) * ap_y[idx]))
+                    bz_a.append((2.0 / (rc + gif.rho_of(alphas[izm])) * ap_z[izm], 2.0 / (rc + gif.rho_of(alphas[izp])) * ap_z[idx]))
+                    dex_a.append(0.0 if closed_neumann else (0.02 if ix == 0 else 0.0))
+                    b0_a.append(active_a[idx] * math.sin(0.7 * idx + 0.3))
+                    p0_a.append(active_a[idx] * 0.1 * math.cos(0.5 * idx))
+        if closed_neumann:
+            n_act = sum(active_a)
+            m_b = sum(b0_a) / n_act
+            b0_a = [(b0_a[i] - m_b) * active_a[i] for i in range(n)]
+        p_out, cdims = _mg_solve_5s(active_a, bx_a, by_a, bz_a, dex_a, b0_a, p0_a, d3)
+        shapes = [[jint(0)] * (cd[0] * cd[1] * cd[2]) for cd in cdims]
+        return {
+            "in": [
+                active_a,
+                [jpair(*c) for c in bx_a],
+                [jpair(*c) for c in by_a],
+                [jpair(*c) for c in bz_a],
+                dex_a,
+                b0_a,
+                p0_a,
+                jpair(jint(nx), jpair(jint(ny), jint(nz))),
+                *shapes,
+            ],
+            "out": p_out,
+        }
+
+    std21_tests = [
+        _build_mg21_case((5, 3, 4), closed_neumann=False),  # Odd dims + 833:1 density + cut-cell + sponge/atm
+        _build_mg21_case((4, 4, 4), closed_neumann=True),   # Closed pure-Neumann 1x1x1 nullspace safety
+    ]
+
     problems = [
         {"id": "std1_math_transcend", "tests": std1_tests},
         {"id": "std2_vec_quat", "tests": std2_tests},
@@ -1277,6 +1568,7 @@ def main():
         },
         {"id": "std19_rigid6dof", "tests": std19_tests},
         {"id": "std20_spalding_wall_law", "tests": std20_tests},
+        {"id": "std21_cutcell_mg_sized", "tests": std21_tests},
     ]
 
     total_vecs = sum(len(p["tests"]) for p in problems)

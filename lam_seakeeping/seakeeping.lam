@@ -1132,7 +1132,7 @@ def sk6ForceCell(c, nbr6, aEffC, aEffZp, cfg) = {
       val volFrac = skCellVolFrac(chi)
       val rhoC = rhoOf(alpha)
       val waterVol = volFrac * alpha * dv
-      val mixKe = 0.5 * rhoC * vel.normSq * dv
+      val mixKe = 0.5 * rhoC * volFrac * vel.normSq * dv
 
       val opXm = skActP(xm, negCut) * xm._2._2._2._2.x
       val opXp = skActP(xp, negCut) * openC.x

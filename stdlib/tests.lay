@@ -259,3 +259,22 @@ kernel def std20_spalding_wall_law(
 ): ((Complex[F64], Complex[F64]), F64) = {
   evalStd20Spalding(in20)
 }
+
+// Right-sized 5-level sync-free Exact-Galerkin Multigrid solver (`cutMgSolvePeriodic5S`):
+// verifies odd/even 3D variable-density cut-cell open domains and closed pure-Neumann nullspace safety.
+kernel def std21_cutcell_mg_sized[N, N1, N2, N3, N4](
+  active:    Buf[F64, N],
+  betaX:     Buf[Complex[F64], N],
+  betaY:     Buf[Complex[F64], N],
+  betaZ:     Buf[Complex[F64], N],
+  diagExtra: Buf[F64, N],
+  b0:        Buf[F64, N],
+  p0:        Buf[F64, N],
+  dims:      (I32, I32, I32),
+  s1:        Buf[I32, N1],
+  s2:        Buf[I32, N2],
+  s3:        Buf[I32, N3],
+  s4:        Buf[I32, N4],
+): Buf[F64, N] = {
+  cutMgSolvePeriodic5S(active, (betaX, betaY, betaZ), diagExtra, b0, p0, dims, s1, s2, s3, s4)
+}

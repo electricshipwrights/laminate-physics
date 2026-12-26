@@ -33,7 +33,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from gen_lam_interfoam import pack_sdf_input_binary
-from lam_cache import user_work_dir
+from lam_cache import compute_source_digest, user_work_dir, verify_work_digest, write_work_digest
 from lam_cli import find_lam_bin
 from lam_sim import _clang_cmd, compile_kernel, compile_kernel_modules, compile_pipeline, parse_schedule
 from run_interfoam_dambreak import parse_pipe_metrics
@@ -271,6 +271,7 @@ int main(int argc, char** argv) {{
 
 
 def compile_sk_runner(lam_bin: str, work_dir: str, nx: int, ny: int, nz: int) -> tuple[str, str]:
+    import shutil
     from run_seakeeping_waves import CORPUS as SK_CORPUS, compile_craft_sk0_module
     n_cells = nx * ny * nz
     bdir = os.path.join(work_dir, f"sk_{nx}x{ny}x{nz}")
@@ -279,27 +280,37 @@ def compile_sk_runner(lam_bin: str, work_dir: str, nx: int, ny: int, nz: int) ->
     host_m = os.path.join(bdir, "pass2_sk_metal.m")
     host_bin = os.path.join(bdir, "pass2_sk_metal")
     os.makedirs(bdir, exist_ok=True)
-    # Reuse already-compiled 176x32x36 stage objects if present from lit_viscous!
-    for legacy_name in [f"lit_viscous/sk_{nx}x{ny}x{nz}", f"lam_lit_seakeeping_{nx}x{ny}x{nz}"]:
-        legacy_bdir = os.path.join(os.path.dirname(work_dir), legacy_name)
-        for sub, dst_d in [("sk0", sk0_dir), ("stages", st_dir)]:
-            src_d = os.path.join(legacy_bdir, sub)
-            if os.path.isdir(src_d) and not os.path.exists(dst_d):
-                os.symlink(src_d, dst_d)
-    sk0_objs = sorted(o for o in glob.glob(os.path.join(sk0_dir, "**", "*.o"), recursive=True) if not o.endswith("_c.o"))
-    if not sk0_objs:
-        sk0_objs = compile_craft_sk0_module(lam_bin, n_cells, sk0_dir)["m_objs"]
-    st_objs = sorted(o for o in glob.glob(os.path.join(st_dir, "**", "*.o"), recursive=True) if not o.endswith("_c.o"))
+    k_digest = compute_source_digest(
+        lam_bin, SK_CORPUS, f"pass2_sk_k:{nx}x{ny}x{nz}:{SK_SCHEDULE}",
+        extra_files=[os.path.join(ROOT, "scripts", "run_seakeeping_waves.py")],
+    )
     unique_stages, _ = parse_schedule(SK_SCHEDULE)
-    if len(st_objs) < len(unique_stages) + 1:
+    need_kernels = True
+    if os.path.isdir(sk0_dir) and os.path.isdir(st_dir) and not os.path.islink(sk0_dir) and not os.path.islink(st_dir):
+        try:
+            verify_work_digest(bdir, k_digest, context="pass2_sk_k")
+            need_kernels = False
+        except Exception:
+            need_kernels = True
+    if need_kernels:
+        for d in (sk0_dir, st_dir):
+            if os.path.islink(d):
+                os.unlink(d)
+            elif os.path.exists(d):
+                shutil.rmtree(d)
+        sk0_objs = compile_craft_sk0_module(lam_bin, n_cells, sk0_dir)["m_objs"]
         st_objs = compile_kernel_modules(lam_bin, SK_CORPUS, unique_stages + ["sk6_forces_moments"], n_cells, st_dir)["m_objs"]
+        write_work_digest(bdir, k_digest, context="pass2_sk_k")
+    else:
+        sk0_objs = sorted(o for o in glob.glob(os.path.join(sk0_dir, "**", "*.o"), recursive=True) if not o.endswith("_c.o"))
+        st_objs = sorted(o for o in glob.glob(os.path.join(st_dir, "**", "*.o"), recursive=True) if not o.endswith("_c.o"))
 
     host_src = _make_sk_pass2_metal_src(nx, ny, nz)
     prev_src = None
     if os.path.isfile(host_m):
         with open(host_m, encoding="utf-8") as fh:
             prev_src = fh.read()
-    if not os.path.isfile(host_bin) or prev_src != host_src:
+    if need_kernels or not os.path.isfile(host_bin) or prev_src != host_src:
         with open(host_m, "w", encoding="utf-8") as f:
             f.write(host_src)
         subprocess.run(
