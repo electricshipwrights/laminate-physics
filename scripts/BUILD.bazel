@@ -189,6 +189,7 @@ lam_py_test(
     script = "test_roll_damping_and_closure.py",
     data = [
         ":all_scripts",
+        "//lam_hydro:problems_hull_cad.json",
         "//validation:literature",
         "//validation:remote_manifest_and_sources",
     ],

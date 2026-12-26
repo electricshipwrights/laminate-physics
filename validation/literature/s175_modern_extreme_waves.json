@@ -16,12 +16,18 @@
     "sampling_rate_hz": 1000,
     "sea_states": {
       "H0016": {
+        "hs_tank_m": 0.016,
+        "tp_tank_s": 0.80,
         "spectral_steepness_s_op": 0.03
       },
       "H0020": {
+        "hs_tank_m": 0.020,
+        "tp_tank_s": 0.80,
         "spectral_steepness_s_op": 0.037
       },
       "H0024": {
+        "hs_tank_m": 0.024,
+        "tp_tank_s": 0.80,
         "spectral_steepness_s_op": 0.042,
         "repeatability_note": "~8x 1-hour repeats"
       }

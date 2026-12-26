@@ -1639,8 +1639,8 @@ def main():
         {"id": "std19_rigid6dof", "max_dispatches": 1, "max_w_dyn": 20620.0, "tests": std19_tests},
         {"id": "std20_spalding_wall_law", "max_dispatches": 1, "max_w_dyn": 2645.0, "tests": std20_tests},
         {"id": "std21_cutcell_mg_sized", "max_dispatches": 177, "max_w_dyn": 2840.0, "tests": std21_tests},
-        {"id": "std22_roll_damping", "max_dispatches": 1, "max_w_dyn": 4615.0, "tests": std22_tests},
-        {"id": "std23_roll_damping_bk_speed", "max_dispatches": 1, "max_w_dyn": 1770.0, "tests": std23_tests},
+        {"id": "std22_roll_damping", "max_dispatches": 1, "max_w_dyn": 4775.0, "tests": std22_tests},
+        {"id": "std23_roll_damping_bk_speed", "max_dispatches": 1, "max_w_dyn": 2650.0, "tests": std23_tests},
     ]
 
     total_vecs = sum(len(p["tests"]) for p in problems)

@@ -25,7 +25,7 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
 
 > [!NOTE]
 > **License notice for downstream users:** While most archived files are `CC0-1.0`, `US Gov Public Domain`, `MIT`, or `CC-BY-4.0`, this directory also includes:
-> - `dsyhs/walker2024_dsyhs.zip` under **CC-BY-NC-4.0** (non-commercial research use only; attribution required).
+> - `dsyhs/walker2024_dsyhs.zip` and `s175_modern/{Logbook_exp.xlsx,README.txt}` under **CC-BY-NC-4.0** (non-commercial research use only; attribution required).
 > - `dtc/DTC-scaled.stl.gz` under **GNU GPL-3.0-or-later** (from OpenFOAM; full GPL-3.0 text preserved in `dtc/COPYING`).
 > - `s175/s175.mgf` and `wageningen_b_series/{WageningData.txt,wageningen.m}` under **MIT License** (copyright Thor I. Fossen; full notices preserved in `s175/LICENSE` and `wageningen_b_series/LICENSE`).
 > - `pptc_vp1304/` SVA Potsdam files under SVA's explicit free-to-use-with-attribution terms (*"free to download and free to use. However, we only kindly request that the SVA is mentioned as source of the data"*), alongside `CC-BY-4.0` CSVs from Zenodo 22702638.

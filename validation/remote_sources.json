@@ -121,7 +121,7 @@
     },
     "ace_sea_state": {
       "title": "Antarctic Circumnavigation Expedition (ACE) Full-Scale Reconstructed Sea State",
-      "citation": "Hames, S. G. P. et al. (2021). Reconstructed sea state using ship motion data recorded during ACE. Zenodo, DOI: 10.5281/zenodo.4541564.",
+      "citation": "Derkani, M. H., Alberello, A., Nelli, F., Bennetts, L. G., Hessner, K. G., MacHutchon, K., Reichert, K., Aouf, L., Khan, S., & Toffoli, A. (2021). Reconstructed sea state using ship motion data recorded during ACE. Zenodo, DOI: 10.5281/zenodo.4541564.",
       "doi": "10.5281/zenodo.4541564",
       "license": "CC-BY-4.0",
       "archive_in_repo": true,

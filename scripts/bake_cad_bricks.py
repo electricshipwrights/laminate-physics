@@ -328,6 +328,9 @@ def to_body_frame(T, spec):
     out[..., 0] = sx * (T[..., 0] - spec["x_fp"])
     out[..., 1] = s * T[..., 1]
     out[..., 2] = s * (sz * T[..., 2] - spec["z_wl"])
+    # Preserve right-handed outward triangle winding under an odd reflection (det < 0)
+    if (sx * sz) < 0.0:
+        out[:, [1, 2], :] = out[:, [2, 1], :]
     return out
 
 
@@ -414,15 +417,64 @@ def build_hull(T, spec, h, table_spacing_over_h=0.5):
     return OffsetHull(xs, zs, H), holes, T
 
 
-def check_mesh_manifold(T: np.ndarray, z_wl: float = 0.0, submerged_tol: float = 0.005, weld_tol: float = 1e-7) -> dict:
+def _weld_vertices_exact(pts: np.ndarray, weld_tol: float) -> np.ndarray:
+    """Weld vertices within Euclidean distance `<= weld_tol` without half-integer grid-bin splitting."""
+    u_pts, inv = np.unique(pts, axis=0, return_inverse=True)
+    n_u = u_pts.shape[0]
+    if weld_tol <= 0.0 or n_u <= 1:
+        return inv
+    parent = np.arange(n_u, dtype=np.int64)
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            if ra < rb:
+                parent[rb] = ra
+            else:
+                parent[ra] = rb
+
+    try:
+        from scipy.spatial import cKDTree
+        for a, b in cKDTree(u_pts).query_pairs(r=float(weld_tol)):
+            union(int(a), int(b))
+    except ImportError:
+        cell = np.floor(u_pts / float(weld_tol)).astype(np.int64)
+        buckets: dict[tuple[int, int, int], list[int]] = {}
+        tol2 = float(weld_tol) * float(weld_tol)
+        for i in range(n_u):
+            cx, cy, cz = int(cell[i, 0]), int(cell[i, 1]), int(cell[i, 2])
+            p = u_pts[i]
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for dz in (-1, 0, 1):
+                        nbrs = buckets.get((cx + dx, cy + dy, cz + dz))
+                        if nbrs:
+                            for j in nbrs:
+                                d = p - u_pts[j]
+                                if float(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) <= tol2:
+                                    union(i, j)
+            buckets.setdefault((cx, cy, cz), []).append(i)
+
+    canon = np.array([find(i) for i in range(n_u)], dtype=np.int64)
+    return canon[inv]
+
+
+def check_mesh_manifold(T: np.ndarray, z_wl: float = 0.0, submerged_tol: float = 0.005, weld_tol: float = 2e-6) -> dict:
     """Pre-bake topological manifoldness & submerged-open-edge diagnostic for a 3D triangle mesh `T` (n, 3, 3).
 
-    Welds vertices on a `weld_tol` grid, then classifies every undirected edge by incident half-edges:
+    Welds vertices within Euclidean distance `<= weld_tol`, drops zero-area collinear triangles,
+    and classifies every undirected edge by incident half-edges:
       - `open_edges`: edges with count == 1 (boundary / crack)
       - `nonmanifold_edges`: edges with count > 2
       - `inconsistent_winding_edges`: 2-incident edges traversed in the same direction (flipped triangle normal)
-      - `submerged_open_edges`: open edges whose midpoint lies below `z_wl - submerged_tol`
-      - `signed_volume`: Divergence-theorem enclosed volume `sum det(v0, v1, v2) / 6` (positive = outward normals)
+      - `submerged_open_edges`: open edges reaching below `z_wl - submerged_tol` (including waterline-crossing cracks)
+      - `signed_volume_m3`: Divergence-theorem enclosed volume `sum det(v0, v1, v2) / 6` (positive = outward normals)
 
     A closed, consistently-oriented watertight mesh has `is_watertight_manifold == True`
     (zero open, non-manifold, and inconsistent-winding edges, and positive signed volume).
@@ -431,22 +483,22 @@ def check_mesh_manifold(T: np.ndarray, z_wl: float = 0.0, submerged_tol: float =
     if T.ndim != 3 or T.shape[1:] != (3, 3) or T.shape[0] == 0:
         raise ValueError(f"Expected non-empty (n, 3, 3) triangle array, got {T.shape}")
     pts = T.reshape(-1, 3)
-    inv_tol = 1.0 / max(float(weld_tol), 1e-12)
-    q = np.rint(pts * inv_tol).astype(np.int64)
-    _, inv = np.unique(q, axis=0, return_inverse=True)
-    idx = inv.reshape(-1, 3)
+    idx = _weld_vertices_exact(pts, float(weld_tol)).reshape(-1, 3)
 
-    # Signed volume & degenerate triangle count
+    # Signed volume & degenerate (zero-area / collinear) triangle mask
     v0, v1, v2 = T[:, 0], T[:, 1], T[:, 2]
     cross = np.cross(v1 - v0, v2 - v0)
     area2 = np.linalg.norm(cross, axis=1)
-    degenerate_tris = int(np.count_nonzero(area2 <= 1e-16))
+    non_degen = area2 > 1e-16
+    degenerate_tris = int(T.shape[0] - np.count_nonzero(non_degen))
     signed_vol = float(np.sum(np.einsum("ij,ij->i", v0, np.cross(v1, v2))) / 6.0)
 
-    # Directed half-edges on non-degenerate triangles
+    # Directed half-edges on non-degenerate triangles only
     edge_dirs: dict[tuple[int, int], list[int]] = {}
     edge_pts: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
     for ti in range(idx.shape[0]):
+        if not non_degen[ti]:
+            continue
         a, b, c = int(idx[ti, 0]), int(idx[ti, 1]), int(idx[ti, 2])
         if a == b or b == c or c == a:
             continue
@@ -473,7 +525,8 @@ def check_mesh_manifold(T: np.ndarray, z_wl: float = 0.0, submerged_tol: float =
         if m == 1:
             open_edges += 1
             p0, p1 = edge_pts[key]
-            if 0.5 * (p0[2] + p1[2]) < z_cut:
+            # Catch both fully submerged open edges and cracks crossing the waterline
+            if min(float(p0[2]), float(p1[2])) < z_cut:
                 submerged_open += 1
                 submerged_open_len += float(np.linalg.norm(p1 - p0))
         elif m == 2:
@@ -554,11 +607,14 @@ def main() -> int:
         T = to_body_frame(tessellate(cad, spec["sew_tol"], spec["deflection"], spec.get("angle_deg", 5.0)), spec)
         if spec.get("direct_mesh", False):
             topo = check_mesh_manifold(T, z_wl=0.0)
-            if spec.get("watertight", True) and topo["submerged_open_edges"] > 0:
+            if spec.get("watertight", True) and not topo["is_watertight_manifold"]:
                 raise RuntimeError(
-                    f"[{name}] watertight=True mesh has {topo['submerged_open_edges']} submerged open edges "
-                    f"(length {topo['submerged_open_length_m']:.4f} m) and {topo['inconsistent_winding_edges']} "
-                    "inconsistent-winding edges; repair mesh before baking."
+                    f"[{name}] watertight=True mesh failed manifold check: "
+                    f"open_edges={topo['open_edges']} (submerged={topo['submerged_open_edges']}, "
+                    f"length={topo['submerged_open_length_m']:.4f} m), "
+                    f"inconsistent_winding={topo['inconsistent_winding_edges']}, "
+                    f"nonmanifold={topo['nonmanifold_edges']}, "
+                    f"signed_vol={topo['signed_volume_m3']:.5f} m^3; repair mesh before baking."
                 )
             hull = ClosedMeshHull(T, watertight=spec.get("watertight", True))
             holes = 0

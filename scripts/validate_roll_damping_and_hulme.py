@@ -150,7 +150,8 @@ def run_hulme_benchmark(lib) -> dict:
                 sim.step(dt, t0)
                 t_end = (step + 1) * dt
                 A_m, F0, _, _ = sim.get_diag()
-                if t_end >= 2.0 * T_osc - 1e-9:
+                # Half-open 2-period steady window `(2*T_osc, 4*T_osc]` -> exact 40 samples (no endpoint duplication)
+                if t_end > 2.0 * T_osc + 1e-9:
                     # Steady harmonic stage (r == 1): exact x, v, a at t_end
                     x_t = amp * math.sin(omega * t_end)
                     a_t = -amp * (omega ** 2) * math.sin(omega * t_end)
@@ -165,13 +166,11 @@ def run_hulme_benchmark(lib) -> dict:
 
             ts_a = np.asarray(ts)
             fr_a = np.asarray(f_rad)
-            # F_rad(t) = -A(w)*a(t) - B(w)*v(t) = +A(w)*w^2*A_amp*sin(wt) - B(w)*w*A_amp*cos(wt)
-            # Remove mean drift if any, then project onto sin(wt) and cos(wt) over exact integer cycles (2 periods)
-            fr_a = fr_a - np.mean(fr_a)
-            s_vec = np.sin(omega * ts_a)
-            c_vec = np.cos(omega * ts_a)
-            c_sin = 2.0 * float(np.mean(fr_a * s_vec))
-            c_cos = 2.0 * float(np.mean(fr_a * c_vec))
+            # Fit F_rad(t) = c0 + c_sin*sin(wt) + c_cos*cos(wt) via exact linear least squares
+            # where c_sin = +A(w)*w^2*A_amp and c_cos = -B(w)*w*A_amp
+            design = np.column_stack([np.ones_like(ts_a), np.sin(omega * ts_a), np.cos(omega * ts_a)])
+            coef, _, _, _ = np.linalg.lstsq(design, fr_a, rcond=None)
+            c_sin, c_cos = float(coef[1]), float(coef[2])
             a_nd = (c_sin / (omega * omega * amp)) / M_hemi
             b_nd = (-c_cos / (omega * amp)) / (omega * M_hemi)
 
@@ -703,6 +702,49 @@ def run_irreg_roll_benchmark(lib) -> dict:
     return {"cases": results}
 
 
+def _check_gates(hulme_res=None, dtmb_res=None, dsyhs_res=None, irreg_res=None) -> list[str]:
+    """Enforce recorded acceptance gates from `validation/baselines.json`."""
+    with open(os.path.join(ROOT, "validation", "baselines.json"), encoding="utf-8") as fh:
+        base = json.load(fh).get("hullwave_radiation_and_roll_damping_gpu", {})
+    failures = []
+    if hulme_res is not None:
+        g = base.get("hulme_1982_hemisphere", {}).get("gates", {})
+        inf_a33_max = float(g.get("inf_a33_rel_max", 0.02))
+        inf_a11_max = float(g.get("inf_a11_rel_max", 0.05))
+        ff_a_max = float(g.get("finite_freq_a_rel_max", 0.12))
+        ff_b_max = float(g.get("finite_freq_b_rel_max", 0.10))
+        a33_inf = float(hulme_res["inf"]["a33"])
+        a11_inf = float(hulme_res["inf"]["a11"])
+        if abs(a33_inf - 0.5000) / 0.5000 > inf_a33_max:
+            failures.append(f"Hulme inf heave A33={a33_inf:.4f} exceeds {inf_a33_max*100:.1f}% gate")
+        if abs(a11_inf - 0.2732) / 0.2732 > inf_a11_max:
+            failures.append(f"Hulme inf surge A11={a11_inf:.4f} exceeds {inf_a11_max*100:.1f}% gate")
+        for mode in ("heave", "surge"):
+            for row in hulme_res[mode]:
+                if abs(row["A_err_pct"]) / 100.0 > ff_a_max:
+                    failures.append(f"Hulme {mode} k0R={row['k0_R']} A err={row['A_err_pct']:+.2f}% > {ff_a_max*100:.1f}%")
+                if abs(row["B_err_pct"]) / 100.0 > ff_b_max:
+                    failures.append(f"Hulme {mode} k0R={row['k0_R']} B err={row['B_err_pct']:+.2f}% > {ff_b_max*100:.1f}%")
+    if dtmb_res is not None:
+        by_lbl = {r["label"]: r for r in dtmb_res["cases"]}
+        if by_lbl["Fr=0.000 BH +Kato/Ikeda"]["mean_hc_log_dec"] <= 2.5 * by_lbl["Fr=0.000 BH pot_only"]["mean_hc_log_dec"]:
+            failures.append("DTMB 5512 Fr=0 +Kato/Ikeda did not raise decrement > 2.5x over pot_only")
+        if by_lbl["Fr=0.069 BK +Kato/Ikeda"]["mean_hc_log_dec"] <= by_lbl["Fr=0.069 BH +Kato/Ikeda"]["mean_hc_log_dec"]:
+            failures.append("DTMB 5512 Fr=0.069 BK decrement did not exceed BH")
+        if by_lbl["Fr=0.138 BK +Kato/Ikeda"]["mean_hc_log_dec"] <= by_lbl["Fr=0.138 BH +Kato/Ikeda"]["mean_hc_log_dec"]:
+            failures.append("DTMB 5512 Fr=0.138 BK decrement did not exceed BH")
+    if dsyhs_res is not None:
+        s01_raw = float(dsyhs_res["Sysser01"][0]["Raw_nd_gpu"])
+        s16_raw = float(dsyhs_res["Sysser16"][0]["Raw_nd_gpu"])
+        if s16_raw <= s01_raw:
+            failures.append(f"DSYHS added resistance failed Sysser16 ({s16_raw:.4f}) > Sysser01 ({s01_raw:.4f}) ranking")
+    if irreg_res is not None:
+        cs = irreg_res["cases"]
+        if not (cs[0]["roll_rms_deg"] > cs[1]["roll_rms_deg"] > cs[2]["roll_rms_deg"]):
+            failures.append("ACE irregular roll RMS failed monotonic pot_only > BH > BK reduction")
+    return failures
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--only", choices=("hulme", "dtmb5415", "dsyhs", "irreg-roll", "all"), default="all")
@@ -714,14 +756,18 @@ def main() -> int:
     print(f"Using lam compiler: {lam_bin}", flush=True)
     os.makedirs(args.build_dir, exist_ok=True)
     lib = vhs.build_metal_surface_lib(lam_bin, args.build_dir)
-    if args.only in ("hulme", "all"):
-        run_hulme_benchmark(lib)
-    if args.only in ("dtmb5415", "all"):
-        run_dtmb5415_roll_decay_benchmark(lib)
-    if args.only in ("dsyhs", "all"):
-        run_dsyhs_raw_benchmark(lib)
-    if args.only in ("irreg-roll", "all"):
-        run_irreg_roll_benchmark(lib)
+    hulme_res = run_hulme_benchmark(lib) if args.only in ("hulme", "all") else None
+    dtmb_res = run_dtmb5415_roll_decay_benchmark(lib) if args.only in ("dtmb5415", "all") else None
+    dsyhs_res = run_dsyhs_raw_benchmark(lib) if args.only in ("dsyhs", "all") else None
+    irreg_res = run_irreg_roll_benchmark(lib) if args.only in ("irreg-roll", "all") else None
+
+    failures = _check_gates(hulme_res, dtmb_res, dsyhs_res, irreg_res)
+    if failures:
+        print("\nGATE FAILURES:", file=sys.stderr)
+        for f in failures:
+            print(f"  - {f}", file=sys.stderr)
+        return 1
+    print("\nALL BENCHMARK GATES PASSED.", flush=True)
     return 0
 
 

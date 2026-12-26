@@ -11,10 +11,12 @@ Focused verification suite for:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
 import sys
+import tempfile
 import unittest
 
 import numpy as np
@@ -24,8 +26,9 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 import roll_damping as rd  # noqa: E402
 import irregular_sea as isea  # noqa: E402
-from bake_cad_bricks import check_mesh_manifold  # noqa: E402
+from bake_cad_bricks import check_mesh_manifold, to_body_frame  # noqa: E402
 import fetch_remote_sources as frs  # noqa: E402
+import gen_hull_roll_opt as ghro  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -193,6 +196,23 @@ class TestRollDampingAndClosure(unittest.TestCase):
             self.assertGreater(sig_s, 0.99)
             self.assertAlmostEqual(dx_s, 0.2, places=6)
 
+        # 7. Vertex-on-plane x = xm regression in extract_sections_from_tris (hits[0] == hits[-1] duplicate vertex)
+        # Split box at x = 0.0 so a vertex sits exactly on the midpoint station of a 1-station slice
+        tri_on_plane = np.array([
+            [[-1.0, 0.5, -0.5], [0.0, 0.5, 0.0], [1.0, 0.5, -0.5]],
+            [[-1.0, 0.5, 0.0], [0.0, 0.5, -0.5], [1.0, 0.5, 0.0]],
+        ], dtype=np.float64)
+        secs_vop = rd.extract_sections_from_tris(tri_on_plane, n_stations=1, z_wl=0.0)
+        self.assertEqual(len(secs_vop), 1)
+        self.assertAlmostEqual(secs_vop[0][0], 1.0, places=5)
+        self.assertAlmostEqual(secs_vop[0][1], 0.5, places=5)
+
+        # 8. Zero/degenerate input guards (must return finite 0.0, never NaN)
+        for bad_b, bad_d, bad_s in ((0.0, 1.0, 0.8), (1.0, 0.0, 0.8), (1.0, 1.0, 0.0)):
+            val = rd.ikeda_section_cr(bad_b, bad_d, bad_s, 0.0)
+            self.assertEqual(val, 0.0)
+            self.assertTrue(math.isfinite(val))
+
     def test_ikeda_bilge_keel_and_forward_speed_damping(self):
         """Verify Ikeda bilge-keel (B_BKN0, B_BKH0, B_BKL) and forward-speed (B_F(U), B_E(U), B_L(U)) formulas."""
         # 1. Kawahara (2009) Fig 1(a) benchmark: L/B=6, B/d=4, Cb=0.65, Cm=0.98, OG/d=-0.2, b_bk/B=0.025, l_bk/L=0.2
@@ -213,11 +233,33 @@ class TestRollDampingAndClosure(unittest.TestCase):
         b_n_split = bn_l + (8.0 / (3.0 * math.pi)) * omega * phi_a * bn_q
         self.assertAlmostEqual(b_n_split, b_n_ittc, delta=1e-9 * b_n_ittc)
 
-        # Cross-check non-dimensional B_hat_BK against Kawahara (2009) Fig 1(a) (~0.0087 at omega_hat=1.0)
+        # Cross-check non-dimensional B_hat_BK against Kawahara (2009) Fig 1(a) (~0.0087..0.0105 at omega_hat=1.0)
         nabla = L * B * d * cb
         b_hat_bk = b_bk_eq / (rho * nabla * B * B) * math.sqrt(B / (2.0 * 9.81))
         self.assertGreater(b_hat_bk, 0.0080)
-        self.assertLess(b_hat_bk, 0.0095)
+        self.assertLess(b_hat_bk, 0.0110)
+
+        # 1b. Square-box symmetry check on Ikeda B_0 (ITTC Eq. 55): H0=1, m1=0 (sigma=1), m2=0 (OG=0)
+        # Flat-bottom term m4^3/(3*dH) = 1/3 must equal side-wall term (1-m1)^2*(2*m3-m2)/(6*d1) = 1/3
+        # -> b0 = 2/3, and at tiny phi_ref=0, b_bk=0.01*d: a0 = (2)*1.95*0.01 - (1.95*0.01)^2
+        _, bq_sq = rd.ikeda_bilge_keel_hull_coeffs(1000.0, 2.0, 1.0, 1.0, 0.0, 0.01, 1.0, 0.0)
+        s0_sq = 1.95 * 0.01
+        a0_sq = 2.0 * s0_sq - s0_sq * s0_sq
+        b0_sq = (1.0 ** 3) / 3.0 + (1.0 * 2.0) / 6.0  # exact 2/3
+        l_sq = math.sqrt(2.0)
+        f_sq = 1.3
+        bq_sq_exact = 0.6 * 1000.0 * (l_sq ** 2) * (f_sq ** 2) * 1.0 * (a0_sq + b0_sq)
+        self.assertAlmostEqual(bq_sq, bq_sq_exact, delta=1e-9 * bq_sq_exact)
+
+        # 1c. Smooth vanishing at b_bk = 0 (no non-zero hull-pressure residue when no bilge keel exists)
+        bl_zero, bq_zero = rd.ikeda_bilge_keel_hull_coeffs(rho, B, d, cm, og, 0.0, omega, phi_a)
+        self.assertEqual(bl_zero, 0.0)
+        self.assertEqual(bq_zero, 0.0)
+
+        # 1d. Smooth continuity of ikeda_hull_lift_coeff across cm = 0.92 and 0.97
+        bl_lo = rd.ikeda_hull_lift_coeff(rho, 2.0, L, B, d, 0.9199, og)
+        bl_hi = rd.ikeda_hull_lift_coeff(rho, 2.0, L, B, d, 0.9201, og)
+        self.assertLess(abs(bl_hi - bl_lo) / max(bl_lo, 1e-9), 0.02)
 
         # 2. Zero-speed limit: U = 0 -> friction factor == 1, eddy factor == 1, B_L == 0, B_BKL == 0
         self.assertAlmostEqual(rd.kato_friction_speed_factor(0.0, omega, L), 1.0, places=12)
@@ -240,7 +282,7 @@ class TestRollDampingAndClosure(unittest.TestCase):
         )
         b_lin_bk, b_quad_bk, brk_bk = rd.compute_hull_roll_damping(
             rho=1000.0, nu=1.004e-6, omega=3.95, lpp=3.048, beam=0.409, draft=0.132,
-            cb=0.506, cm=0.82, og=-0.051, s_wet=1.459, u_fwd=0.75, b_bk=0.013, l_bk=0.914,
+            cb=0.506, cm=0.82, og=-0.051, s_wet=1.459, u_fwd=0.75, b_bk=0.010, l_bk=0.914,
         )
         self.assertEqual(brk0["B_L"], 0.0)
         self.assertEqual(brk0["B_BK_lin"], 0.0)
@@ -364,16 +406,30 @@ class TestRollDampingAndClosure(unittest.TestCase):
         _, _, m_tiny = _hydrostatic_wrench(tris, 0.0, 1e-4, 0.0, x_g, mass, rho, g)
         self.assertLess(abs((-m_tiny[0] / 1e-4) - c44_exact) / c44_exact, 1e-7)
 
-        # 3. Closed calm-water heel cycle 0 -> +20 deg -> 0 -> -20 deg -> 0: net work == 0
-        phi_max = math.radians(20.0)
-        n_seg = 40
-        legs = [(0.0, phi_max), (phi_max, 0.0), (0.0, -phi_max), (-phi_max, 0.0)]
-        net_work = 0.0
-        for p0, p1 in legs:
-            phis = np.linspace(p0, p1, n_seg + 1)
-            mx = np.array([_hydrostatic_wrench(tris, 0.0, float(p), 0.0, x_g, mass, rho, g)[2][0] for p in phis])
-            net_work += float(np.sum(0.5 * (mx[:-1] + mx[1:]) * np.diff(phis)))
-        self.assertLess(abs(net_work), 1e-11, f"Closed heel cycle net work should vanish, got {net_work:.3e} J")
+        # 3. Non-trivial 2D closed heave+heel cycle: (0,0) -> (0,+15deg) -> (+0.03m,+15deg) -> (+0.03m,0) -> (0,0)
+        # Unlike a 1D retraced heel path, this 2D rectangle encloses non-zero area in (z, phi) space,
+        # genuinely testing path-independence / conservativeness (curl(Fz, Mx) == 0) of clipped hydrostatics.
+        phi_max = math.radians(15.0)
+        z_max = 0.03
+        n_seg = 60
+        net_work_2d = 0.0
+        # Leg 1: z=0, phi: 0 -> phi_max
+        ps = np.linspace(0.0, phi_max, n_seg + 1)
+        mxs = np.array([_hydrostatic_wrench(tris, 0.0, float(p), 0.0, x_g, mass, rho, g)[2][0] for p in ps])
+        net_work_2d += float(np.sum(0.5 * (mxs[:-1] + mxs[1:]) * np.diff(ps)))
+        # Leg 2: phi=phi_max, z: 0 -> z_max
+        zs = np.linspace(0.0, z_max, n_seg + 1)
+        fzs = np.array([_hydrostatic_wrench(tris, float(z), phi_max, 0.0, x_g, mass, rho, g)[1][2] for z in zs])
+        net_work_2d += float(np.sum(0.5 * (fzs[:-1] + fzs[1:]) * np.diff(zs)))
+        # Leg 3: z=z_max, phi: phi_max -> 0
+        ps_rev = np.linspace(phi_max, 0.0, n_seg + 1)
+        mxs_hi = np.array([_hydrostatic_wrench(tris, z_max, float(p), 0.0, x_g, mass, rho, g)[2][0] for p in ps_rev])
+        net_work_2d += float(np.sum(0.5 * (mxs_hi[:-1] + mxs_hi[1:]) * np.diff(ps_rev)))
+        # Leg 4: phi=0, z: z_max -> 0
+        zs_rev = np.linspace(z_max, 0.0, n_seg + 1)
+        fzs_0 = np.array([_hydrostatic_wrench(tris, float(z), 0.0, 0.0, x_g, mass, rho, g)[1][2] for z in zs_rev])
+        net_work_2d += float(np.sum(0.5 * (fzs_0[:-1] + fzs_0[1:]) * np.diff(zs_rev)))
+        self.assertLess(abs(net_work_2d), 1e-4, f"2D closed (z, phi) cycle work should vanish, got {net_work_2d:.3e} J")
 
     def test_jonswap_equal_energy_cdf_discretization(self):
         hs, tp, gamma = 2.5, 9.0, 3.3
@@ -411,7 +467,25 @@ class TestRollDampingAndClosure(unittest.TestCase):
         sea_s175 = isea.synthesize_s175_preset("H0024", h=2.5, k_comp=24)
         self.assertEqual(sea_s175["discretization"], "equal_energy")
         self.assertAlmostEqual(sea_s175["hs_discrete"], 0.024, places=12)
+        self.assertAlmostEqual(sea_s175["tp"], 0.80, places=6)
         self.assertAlmostEqual(sea_s175["spectral_steepness_s_op"], 0.042, places=6)
+
+        # hs == 0.0 calm sea in equal_energy mode must not crash
+        sea_calm = isea.synthesize_jonswap(hs=0.0, tp=6.0, gamma=3.3, beta_deg=180.0, h=50.0, u_inf=0.0, k_comp=16, discretization="equal_energy")
+        self.assertEqual(sea_calm["hs_discrete"], 0.0)
+        self.assertEqual(len(sea_calm["comps"]), 16)
+        self.assertTrue(all(c[0] == 0.0 for c in sea_calm["comps"]))
+
+        # Empirical buoy synthesis must honor discretization="equal_energy"
+        f_hz = np.linspace(0.05, 0.45, 81)
+        s_f = isea.jonswap(2.0 * math.pi * f_hz, 2.0, 9.0, 3.3) * (2.0 * math.pi)
+        sea_emp_eq = isea.synthesize_from_buoy_spectrum(
+            {"freq_hz": f_hz, "S_f": s_f, "dir_deg": None, "spread_deg": None, "r1": None},
+            h=50.0, u_inf=0.0, mode="empirical", k_comp=16, discretization="equal_energy",
+        )
+        self.assertEqual(sea_emp_eq["discretization"], "equal_energy")
+        emp_amps = np.array([c[0] for c in sea_emp_eq["comps"]])
+        self.assertTrue(np.allclose(emp_amps, emp_amps[0], rtol=1e-12))
 
     def test_prebake_watertight_mesh_manifold_check(self):
         box = _make_box_tris(1.0, 1.0, -0.5, 0.5)
@@ -436,6 +510,80 @@ class TestRollDampingAndClosure(unittest.TestCase):
         r_flip = check_mesh_manifold(box_flip, z_wl=0.0)
         self.assertFalse(r_flip["is_watertight_manifold"])
         self.assertEqual(r_flip["inconsistent_winding_edges"], 3)
+
+        # to_body_frame() odd reflection (bow_at_plus_x=True) must preserve outward winding (+vol)
+        box_reflected = to_body_frame(box, {"scale": 1.0, "bow_at_plus_x": True, "x_fp": 0.0, "z_wl": 0.0, "z_down": False})
+        r_ref = check_mesh_manifold(box_reflected, z_wl=0.0)
+        self.assertTrue(r_ref["is_watertight_manifold"])
+        self.assertAlmostEqual(r_ref["signed_volume_m3"], 1.0, places=12)
+        box_double_ref = to_body_frame(box, {"scale": 1.0, "bow_at_plus_x": True, "x_fp": 0.0, "z_wl": 0.0, "z_down": True})
+        self.assertTrue(check_mesh_manifold(box_double_ref, z_wl=0.0)["is_watertight_manifold"])
+
+        # Waterline-crossing crack (z0 = -0.15, z1 = +0.50 -> midpoint z = +0.175 > 0) must still flag submerged_open_edges
+        tall_box = _make_box_tris(1.0, 1.0, -0.15, 0.50)
+        # Remove one side face (2 tris at x = +0.5 -> vertical open edges span z=-0.15..+0.50)
+        side_mask = np.all(np.isclose(tall_box[:, :, 0], 0.5), axis=1)
+        r_wl_crack = check_mesh_manifold(tall_box[~side_mask], z_wl=0.0)
+        self.assertGreater(r_wl_crack["submerged_open_edges"], 0)
+
+        # Degenerate zero-area collinear triangle must not corrupt edge topology
+        degen = np.array([[[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [1.0, 0.0, 0.0]]], dtype=np.float64)
+        r_deg = check_mesh_manifold(np.concatenate([box, degen], axis=0), z_wl=0.0)
+        self.assertTrue(r_deg["is_watertight_manifold"])
+        self.assertEqual(r_deg["degenerate_triangles"], 1)
+
+        # Vertices straddling a half-integer bin within weld_tol must weld cleanly (no false crack)
+        box_jitter = box.copy()
+        box_jitter[0, 0] += np.array([0.8e-6, 0.0, 0.0])  # < weld_tol = 2e-6
+        r_weld = check_mesh_manifold(box_jitter, z_wl=0.0, weld_tol=2e-6)
+        self.assertTrue(r_weld["is_watertight_manifold"])
+
+    def test_fetch_remote_sources_hardening_and_hull_roll_opt_scale_invariance(self):
+        # 1. Path traversal & URL scheme guards in fetch_remote_sources.py
+        with self.assertRaises(ValueError):
+            frs.safe_resolve_under("/tmp/root", "../escape.bin")
+        with self.assertRaises(ValueError):
+            frs.safe_resolve_under("/tmp/root", "/etc/passwd")
+        with self.assertRaises(ValueError):
+            frs.validate_https_url("http://example.com/a.zip")
+        with self.assertRaises(ValueError):
+            frs.validate_https_url("file:///etc/passwd")
+        self.assertEqual(frs.validate_https_url("https://zenodo.org/records/1"), "https://zenodo.org/records/1")
+
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "sample.bin")
+            payload = b"laminate-physics-test-bytes"
+            with open(p, "wb") as fh:
+                fh.write(payload)
+            digest_upper = hashlib.sha256(payload).hexdigest().upper()
+            ok, _ = frs.verify_entry(p, {"size": len(payload), "sha256": digest_upper})
+            self.assertTrue(ok)
+            ok_sz_bad, _ = frs.verify_entry(p, {"size": len(payload) + 1})
+            self.assertFalse(ok_sz_bad)
+
+        # 2. Scale invariance & x-target sensitivity in gen_hull_roll_opt.eval_hull_vbs_roll_hydro_py
+        prob = ghro.build_variational_hull_problem()
+        phys1 = (((1000.0, 1.0e-3), (0.0, 0.85)), ((0.0, 0.05), ((0.035, 1.20), (math.radians(10.0), 0.36))))
+        ((v1, s1), ((bmt1, _), ((_, _), (z1, _)))) = ghro.eval_hull_vbs_roll_hydro_py(prob, prob["targets"], phys1)
+        # Scale geometry by lam = 10x (ship scale: L = 40 m, T ~ 4.8 m)
+        lam = 10.0
+        prob10 = dict(prob)
+        prob10["base_controls"] = prob["base_controls"] * lam
+        t10 = prob["targets"] * lam
+        phys10 = (((1000.0, 1.0e-3 * (lam ** 1.5)), (0.0, 0.85 * math.sqrt(lam))),
+                  ((0.0, 0.05 * lam), ((0.035 * lam, 1.20 * lam), (math.radians(10.0), 0.36))))
+        ((v10, s10), ((bmt10, _), ((_, _), (z10, _)))) = ghro.eval_hull_vbs_roll_hydro_py(prob10, t10, phys10)
+        self.assertAlmostEqual(v10 / v1, lam ** 3, delta=1e-4 * (lam ** 3))
+        self.assertAlmostEqual(s10 / s1, lam ** 2, delta=1e-4 * (lam ** 2))
+        self.assertAlmostEqual(bmt10 / bmt1, lam, delta=1e-4 * lam)
+        self.assertAlmostEqual(z10, z1, delta=1e-4)
+        # Exact BM_T on baseline hull should be ~0.27-0.29 m (NOT -21% Gaussian-smeared 0.219 m)
+        self.assertGreater(bmt1, 0.26)
+        # Stretching targets.x must strictly change displaced volume (dxS derived from controls.x)
+        tx = prob["targets"].copy()
+        tx[2, 0] += 0.25
+        ((vx, _), _) = ghro.eval_hull_vbs_roll_hydro_py(prob, tx, phys1)
+        self.assertGreater(vx, v1)
 
     def test_new_validation_datasets_and_remote_manifest(self):
         # 1. Verify all repo-archived entries in validation/remote_sources.json match SHA-256

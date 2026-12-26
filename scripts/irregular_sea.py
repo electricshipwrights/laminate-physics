@@ -124,8 +124,9 @@ def synthesize_jonswap(
             freq.append((w, amp, wavenumber(w, h), eps))
     else:
         # Equal-energy CDF-median partitioning on a fine quadrature grid over [w_lo, w_hi].
+        # Build CDF from unit Hs = 1.0 so hs == 0.0 returns a clean calm sea with valid frequencies.
         w_grid = np.linspace(w_lo, w_hi, 16385)
-        s_grid = jonswap(w_grid, hs, tp, gamma)
+        s_grid = jonswap(w_grid, 1.0, tp, gamma)
         trap = 0.5 * (s_grid[:-1] + s_grid[1:]) * np.diff(w_grid)
         cdf = np.concatenate([[0.0], np.cumsum(trap)])
         m0_band = float(cdf[-1])
@@ -135,7 +136,7 @@ def synthesize_jonswap(
         quantiles = (np.arange(k_comp, dtype=np.float64) + 0.5) / k_comp
         w_med = np.interp(quantiles, cdf, w_grid)
         # Preserve exact target total variance m0 = Hs^2 / 16 across the K equal-energy components
-        amp_eq = hs / math.sqrt(8.0 * k_comp)
+        amp_eq = float(hs) / math.sqrt(8.0 * k_comp)
         for w in w_med:
             eps = float(rng.uniform(0.0, 2.0 * math.pi))
             freq.append((float(w), amp_eq, wavenumber(float(w), h), eps))
@@ -959,18 +960,36 @@ def synthesize_from_buoy_spectrum(
             cos_d = np.cos(rad_d)
             sin_d = np.sin(rad_d)
 
+    if discretization not in ("jittered", "equal_energy"):
+        raise ValueError(f"discretization must be 'jittered' or 'equal_energy' (got {discretization!r})")
     freq = []
-    for i in range(k_comp):
-        w = w_lo + (i + rng.uniform(0.15, 0.85)) * dw
-        s_w = float(np.interp(w, om_m, s_om_m, left=0.0, right=0.0))
-        amp = math.sqrt(2.0 * max(s_w, 0.0) * dw)
-        eps = float(rng.uniform(0.0, 2.0 * math.pi))
-        freq.append((w, amp, wavenumber(w, h), eps))
-
-    # Renormalize total discrete m0 to match exact integrated buoy Hs_model
-    m0_raw = 0.5 * sum(c[1] ** 2 for c in freq)
-    m0_tgt = (fit["hs"] ** 2) / 16.0
-    amp_scale = math.sqrt(m0_tgt / max(m0_raw, 1e-18))
+    if discretization == "jittered":
+        for i in range(k_comp):
+            w = w_lo + (i + rng.uniform(0.15, 0.85)) * dw
+            s_w = float(np.interp(w, om_m, s_om_m, left=0.0, right=0.0))
+            amp = math.sqrt(2.0 * max(s_w, 0.0) * dw)
+            eps = float(rng.uniform(0.0, 2.0 * math.pi))
+            freq.append((w, amp, wavenumber(w, h), eps))
+        m0_raw = 0.5 * sum(c[1] ** 2 for c in freq)
+        m0_tgt = (fit["hs"] ** 2) / 16.0
+        amp_scale = math.sqrt(m0_tgt / max(m0_raw, 1e-18)) if m0_tgt > 0.0 else 0.0
+    else:
+        w_grid = np.linspace(w_lo, w_hi, 16385)
+        s_grid = np.interp(w_grid, om_m, s_om_m, left=0.0, right=0.0)
+        trap = 0.5 * (s_grid[:-1] + s_grid[1:]) * np.diff(w_grid)
+        cdf = np.concatenate([[0.0], np.cumsum(trap)])
+        m0_band = float(cdf[-1])
+        if m0_band > 0.0:
+            cdf /= m0_band
+            quantiles = (np.arange(k_comp, dtype=np.float64) + 0.5) / k_comp
+            w_med = np.interp(quantiles, cdf, w_grid)
+        else:
+            w_med = np.linspace(w_lo, w_hi, k_comp)
+        amp_eq = fit["hs"] / math.sqrt(8.0 * k_comp)
+        for w in w_med:
+            eps = float(rng.uniform(0.0, 2.0 * math.pi))
+            freq.append((float(w), amp_eq, wavenumber(float(w), h), eps))
+        amp_scale = 1.0
 
     if s_use is None:
         thetas = np.zeros(k_comp)
@@ -1008,6 +1027,7 @@ def synthesize_from_buoy_spectrum(
         "gamma": fit["gamma"],
         "beta_deg": beta_use,
         "spread_s": s_use,
+        "discretization": discretization,
         "component_beta_deg": betas,
         "depth_h": h,
         "u_inf": u_inf,
@@ -1437,12 +1457,27 @@ def synthesize_s175_preset(
     if sea_state_id not in states:
         raise ValueError(f"Unknown S175 sea_state_id {sea_state_id!r}; expected one of {sorted(states)}")
     # Nominal model-scale Hs [m] from TU Delft ID (e.g. H0020 -> 0.020 m, H0024 -> 0.024 m)
+    # and nominal wavefile peak period Tp = 0.80 s (e.g. `7hjonswap_tpk0.80_hs0.020`).
     m = re.fullmatch(r"H(\d+)", sea_state_id)
     if not m:
         raise ValueError(f"Cannot parse Hs from S175 sea_state_id {sea_state_id!r}")
     hs_tank = int(m.group(1)) * 1e-3
-    s_op = float(states[sea_state_id]["spectral_steepness_s_op"])
-    tp_tank = math.sqrt(2.0 * math.pi * hs_tank / (GRAV * s_op))
+    st_info = states[sea_state_id]
+    s_op = float(st_info["spectral_steepness_s_op"])
+    if "tp_tank_s" in st_info:
+        tp_tank = float(st_info["tp_tank_s"])
+    else:
+        # Parse `tpk<val>` directly from matching logbook wavefiles (falls back to 0.80 s)
+        tp_vals = []
+        hs_tag = f"hs{hs_tank:.3f}"
+        for sheet in s175.get("logbook_sheets", {}).values():
+            for row in sheet.get("rows", [])[1:]:
+                wf = str(row[3] or "") if len(row) > 3 else ""
+                if hs_tag in wf:
+                    mt = re.search(r"tpk([0-9.]+)", wf)
+                    if mt:
+                        tp_vals.append(float(mt.group(1)))
+        tp_tank = float(np.median(tp_vals)) if tp_vals else 0.80
     u_use = float(cs["modeled_forward_speed_m_s"]) / math.sqrt(float(froude_scale)) if u_inf is None else float(u_inf)
     sea = synthesize_jonswap(
         hs=hs_tank / float(froude_scale),

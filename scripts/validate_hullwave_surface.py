@@ -1039,7 +1039,7 @@ static int sc_update_airy_target(HwSurfCoupledCtx* c, double t, double s_frame) 
 }
 
 static void sc_solve_body_accel(
-    const HwSurfCoupledCtx* c, const BodyState* s, double Udot,
+    const HwSurfCoupledCtx* c, const BodyState* s, double Udot, double forced_acc,
     const double* A_mat, const double* F0,
     double* a_out, double* Q_out
 ) {
@@ -1082,16 +1082,17 @@ static void sc_solve_body_accel(
         F0[4] - gyro[1],
         F0[5] - gyro[2]
     };
+    int fd = (c->forced_dof >= 0 && c->forced_dof < 3 && c->dof_mode[c->forced_dof] == 1) ? c->forced_dof : -1;
     int fr[6], kn[6], nfr = 0, nkn = 0;
     for (int i = 0; i < 6; i++) {
-        a_out[i] = 0.0;
+        a_out[i] = (i == fd) ? forced_acc : 0.0;
         if (c->dof_mode[i] == 0) fr[nfr++] = i;
         else kn[nkn++] = i;
     }
     if (nfr > 0) {
         double Sff[36], rhs[6], af[6];
         for (int i = 0; i < nfr; i++) {
-            rhs[i] = r[fr[i]];
+            rhs[i] = r[fr[i]] - ((fd >= 0) ? S[fr[i]*6 + fd] * forced_acc : 0.0);
             for (int j = 0; j < nfr; j++) Sff[i*nfr + j] = S[fr[i]*6 + fr[j]];
         }
         solve_small_linear(nfr, Sff, rhs, af);
@@ -1307,6 +1308,13 @@ void hw_sc_set_roll_damping(void* ptr, double b_lin, double b_quad) {
 
 void hw_sc_set_forced_motion(void* ptr, int32_t dof, double amp, double omega, double ramp_t) {
     HwSurfCoupledCtx* c = (HwSurfCoupledCtx*)ptr;
+    if (dof < -1 || dof > 2 || (dof >= 0 && c->dof_mode[dof] != 1)) {
+        c->forced_dof = -1;
+        c->forced_amp = 0.0;
+        c->forced_omega = 0.0;
+        c->forced_ramp_t = 0.0;
+        return;
+    }
     c->forced_dof = dof;
     c->forced_amp = amp;
     c->forced_omega = omega;
@@ -1459,15 +1467,18 @@ static int sc_eval_stage(
 
     BodyState s = *st_in;
     double forced_acc = 0.0;
-    if (c->forced_dof >= 0 && c->forced_dof < 3) {
+    if (c->forced_dof >= 0 && c->forced_dof < 3 && c->dof_mode[c->forced_dof] == 1) {
         int fd = c->forced_dof;
         double A = c->forced_amp, w = c->forced_omega, Tr = c->forced_ramp_t;
         double r = 1.0, dr = 0.0, d2r = 0.0;
         if (Tr > 1e-12 && t < Tr) {
-            double u = M_PI * t / Tr;
-            r = 0.5 * (1.0 - cos(u));
-            dr = 0.5 * (M_PI / Tr) * sin(u);
-            d2r = 0.5 * (M_PI / Tr) * (M_PI / Tr) * cos(u);
+            // Exact C^2 quintic smoothstep ramp: r(0)=r'(0)=r''(0)=0, r(1)=1, r'(1)=r''(1)=0
+            double u = t / Tr;
+            double u2 = u * u;
+            double om = 1.0 - u;
+            r = u2 * u * (10.0 - 15.0 * u + 6.0 * u2);
+            dr = (30.0 * u2 * om * om) / Tr;
+            d2r = (60.0 * u * om * (1.0 - 2.0 * u)) / (Tr * Tr);
         }
         double sw = sin(w * t), cw_t = cos(w * t);
         s.xG[fd] = c->x0.xG[fd] + r * A * sw;
@@ -2022,7 +2033,7 @@ static int sc_eval_stage(
     }
 
     double a_body[6], Q_body[6];
-    sc_solve_body_accel(c, &s, Udot, A_mat, F0_all, a_body, Q_body);
+    sc_solve_body_accel(c, &s, Udot, forced_acc, A_mat, F0_all, a_body, Q_body);
     memcpy(c->last_A, A_mat, 36 * sizeof(double));
     memcpy(c->last_F0, F0_all, 6 * sizeof(double));
     memcpy(c->last_accel, a_body, 6 * sizeof(double));
@@ -2030,7 +2041,7 @@ static int sc_eval_stage(
 
     for (int i = 0; i < 3; i++) {
         k_body_out->xG[i] = s.vG[i];
-        k_body_out->vG[i] = (c->forced_dof == i) ? forced_acc : a_body[i];
+        k_body_out->vG[i] = a_body[i];
         k_body_out->omega[i] = a_body[i + 3];
     }
     quat_deriv(s.q, s.omega, k_body_out->q);
@@ -2929,6 +2940,7 @@ class MetalSurfaceCoupledSolver:
         Ib64 = np.ascontiguousarray(Ib, dtype=np.float64).ravel()
         piv64 = np.ascontiguousarray(pivot, dtype=np.float64)
         dof32 = np.ascontiguousarray(dof_mode, dtype=np.int32)
+        self.dof_mode = [int(m) for m in dof32]
         xG64 = np.ascontiguousarray(xG0, dtype=np.float64)
         q64 = np.ascontiguousarray(q0, dtype=np.float64)
 
@@ -3007,9 +3019,14 @@ class MetalSurfaceCoupledSolver:
 
     def set_forced_motion(self, dof: int, amp: float, omega: float, ramp_t: float = 0.0):
         """Prescribe harmonic translational oscillation `x_dof(t) = x0 + r(t) * amp * sin(omega * t)`
-        with C^2 cosine ramp over `[0, ramp_t]` (`dof in {0,1,2}`; pass `-1` to disable).
-        Ensure `dof_mode[dof] == 1` (locked) so the forced DOF does not also solve free dynamics."""
-        self.lib.hw_sc_set_forced_motion(self.ptr, int(dof), float(amp), float(omega), float(ramp_t))
+        with exact C^2 quintic smoothstep ramp over `[0, ramp_t]` (`dof in {0,1,2}`; pass `-1` to disable).
+        Requires `dof_mode[dof] == 1` (locked) so the forced DOF does not also solve free dynamics."""
+        dof_i = int(dof)
+        if dof_i not in (-1, 0, 1, 2):
+            raise ValueError(f"Forced motion only supports translational dof in {{-1, 0, 1, 2}} (got {dof_i})")
+        if dof_i >= 0 and self.dof_mode[dof_i] != 1:
+            raise ValueError(f"Forced motion requires dof_mode[{dof_i}] == 1 (locked), got {self.dof_mode[dof_i]}")
+        self.lib.hw_sc_set_forced_motion(self.ptr, dof_i, float(amp), float(omega), float(ramp_t))
 
     def set_vlm_foil(self, panels_f32: np.ndarray, te_idx: np.ndarray, n_wake_rows: int = 40, wake_eps: float = 1e-3, vlm_iters: int = 2):
         pf = np.ascontiguousarray(panels_f32, dtype=np.float32)

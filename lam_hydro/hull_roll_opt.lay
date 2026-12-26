@@ -6,9 +6,9 @@
 // (Kato skin friction + Ikeda 1977 sectional eddy + forward-speed lift B_L + bilge-keel
 // B_BKN0/B_BKH0/B_BKL; wave-making B_W excluded under Force-Ownership Ledger) in a single
 // `@grad`-differentiable kernel so reverse-mode AD yields exact gradients of displaced volume,
-// wetted surface area, BM_T, viscous roll damping (B_lin, B_quad, B_eq), and roll damping
-// ratio `zetaRoll` with respect to BOTH B-spline hull curve-network targets and bilge-keel
-// dimensions `(bBk, lBk)`.
+// 3D wetted surface area, BM_T, viscous roll damping (B_lin, B_quad, B_eq), and hydrostatic
+// roll damping ratio `zetaRoll = B_eq / (2 * sqrt(I_44 * C_44))` with respect to BOTH B-spline
+// hull curve-network targets `(x, y, z)` and bilge-keel dimensions `(bBk, lBk)`.
 package hydro.hull_roll_opt
 
 import stdlib.core.*
@@ -16,13 +16,14 @@ import stdlib.vec.*
 import stdlib.roll_damping.*
 
 val RollLinFactor: F64 = 0.8488263631567752 // 8 / (3 * pi)
+val GravityG: F64 = 9.80665
 
-// Piegl & Tiller Algorithm A2.3 cubic B-spline basis values on active knots `(km2..k3)`
-// (matches `hydro.hull_cad.vbsCubicDerivs` identically).
-def hroCubicBasis4(
+// Piegl & Tiller Algorithm A2.3 cubic B-spline basis values and 1st derivatives on active
+// knots `(km2..k3)` (matches `hydro.hull_cad.vbsCubicDerivs` identically).
+def hroCubicBasisDeriv4(
   u: F64,
   km2: F64, km1: F64, k0: F64, k1: F64, k2: F64, k3: F64,
-): ((F64, F64), (F64, F64)) = {
+): (((F64, F64), (F64, F64)), ((F64, F64), (F64, F64))) = {
   val d1 = k1 - k0
   val t1 = (u - k0) / d1
   val n0 = 1.0 - t1
@@ -39,17 +40,16 @@ def hroCubicBasis4(
   val b1 = (u - km2) * q0 + (k2 - u) * q1
   val b2 = (u - km1) * q1 + (k3 - u) * q2
   val b3 = (u - k0) * q2
-  ((b0, b1), (b2, b3))
+  val dv0 = -3.0 * q0
+  val dv1 =  3.0 * (q0 - q1)
+  val dv2 =  3.0 * (q1 - q2)
+  val dv3 =  3.0 * q2
+  (((b0, b1), (b2, b3)), ((dv0, dv1), (dv2, dv3)))
 }
 
-// Smooth C^inf positive part `0.5 * (x + sqrt(x^2 + tau^2))` for watertight waterline clipping.
-def smoothPos(x: F64, tau: F64): F64 = {
+// Smooth C^inf positive part `0.5 * (x + sqrt(x^2 + tau^2))` for C^1 keel symmetry (`y = 0`).
+def hroSmoothPos(x: F64, tau: F64): F64 = {
   0.5 * (x + (x.sq + tau.sq).sqrt)
-}
-
-// Smooth C^inf clamped ratio in `(0, 1)` used as a wet-surface indicator.
-def smoothWet(sub: F64, tau: F64): F64 = {
-  sub / (sub + tau)
 }
 
 // End-to-end `@grad` variational B-spline hull + hydrostatics + Kato/Ikeda/BK roll damping kernel.
@@ -57,9 +57,14 @@ def smoothWet(sub: F64, tau: F64): F64 = {
 // Inputs:
 //   - `sysX/Y/Z, fairMat, cProjW, targets, baseControls, pinMask*, pinShift*`: identical to
 //     `hydro.hull_cad.hull_vbs_solve_f64` (guarantees every shape step stays thin-plate fair).
-//   - `uKnots, vKnots, uSamp, uSpans, dxSamp, vSamp, vSpans, nu`: `(NS x NG)` longitudinal/girth
+//   - `uKnots, vKnots, uSamp, uSpans, duSamp, vSamp, vSpans, nu`: `(NS x NG)` parametric
 //     quadrature grid along the starboard B-spline hull (`v = 0` at keel, `v = 1` at deck).
+//     Physical station width `dxS = |dP/du.x| * duSamp` and 3D wetted surface Jacobian
+//     `|dq x (dP/du * duSamp)|` are evaluated directly from `controls`, giving exact gradients
+//     with respect to `(x, y, z)` targets and full geometric scale invariance.
 //   - `phys`: `(((rho, nuWater), (omega, uFwd)), ((zWl, og), ((bBk, lBk), (phiRef, kxxOverB))))`.
+//     If `omega <= 0.0`, frequency-dependent damping terms are evaluated at the hull's live
+//     hydrostatic natural roll frequency `omegaN = sqrt(C_44 / I_44)`.
 //
 // Output:
 //   `((vol, sWet), ((bmT, bLinTot), ((bQuadTot, bEqTot), (zetaRoll, bE20))))`
@@ -81,7 +86,7 @@ def smoothWet(sub: F64, tau: F64): F64 = {
   vKnots:       Buf[F64, NVK],
   uSamp:        Buf[F64, NS],
   uSpans:       Buf[I32, NS],
-  dxSamp:       Buf[F64, NS],
+  duSamp:       Buf[F64, NS],
   vSamp:        Buf[F64, NG],
   vSpans:       Buf[I32, NG],
   nu:           I32,
@@ -114,20 +119,24 @@ def smoothWet(sub: F64, tau: F64): F64 = {
   val pz = Solver.luSolve(sysZ, rhsZ)
   val controls = View.map(px, py, pz) { (x, y, z) => Vec3(x, y, z) }.toBuf
 
-  // 2. Per-station smoothly-clipped submerged section properties + shifted p-norm half-breadth
+  // 2. Per-station exact waterline-clipped section geometry, 3D wetted surface Jacobian,
+  //    exact waterline crossing half-breadth, and scale-invariant Lehmer-mean beam
   //    fused into a single zero-gather `reduce2d` over `(NS x NG)` using `shift3d` for `g + 1`
   val nU = nu
-  val tauZ = 1.0e-3
-  val tauS = 2.0e-3
-  val uView = View.zip(uSamp, uSpans)
+  val uView = View.zip(View.zip(uSamp, uSpans), duSamp)
   val vSampNext = vSamp.view.shift3d((1, 1, NG), (0, 0, 1), Halo.Periodic)
   val vSpansNext = vSpans.view.shift3d((1, 1, NG), (0, 0, 1), Halo.Periodic)
   val gView = View.zip(0 until NG, View.zip(View.zip(vSamp, vSpans), View.zip(vSampNext, vSpansNext)))
-  val secAll = uView.reduce2d(gView, (((0.0, 0.0), (0.0, 0.0)), 0.0)) { (su, gv) =>
-    val (u, us) = su
+  val zSec = (((0.0, 0.0), (0.0, 0.0)), ((0.0, 0.0), (0.0, 0.0)))
+  val secAll = uView.reduce2d(gView, zSec) { (su, gv) =>
+    val ((u, us), duS) = su
     val (g, ((vA, vsA), (vB, vsB))) = gv
-    val ((u0, u1), (u2, u3)) = hroCubicBasis4(u, uKnots(us - 2), uKnots(us - 1), uKnots(us), uKnots(us + 1), uKnots(us + 2), uKnots(us + 3))
-    val ((va0, va1), (va2, va3)) = hroCubicBasis4(vA, vKnots(vsA - 2), vKnots(vsA - 1), vKnots(vsA), vKnots(vsA + 1), vKnots(vsA + 2), vKnots(vsA + 3))
+    val (((u0, u1), (u2, u3)), ((du0, du1), (du2, du3))) = hroCubicBasisDeriv4(
+      u, uKnots(us - 2), uKnots(us - 1), uKnots(us), uKnots(us + 1), uKnots(us + 2), uKnots(us + 3)
+    )
+    val (((va0, va1), (va2, va3)), _) = hroCubicBasisDeriv4(
+      vA, vKnots(vsA - 2), vKnots(vsA - 1), vKnots(vsA), vKnots(vsA + 1), vKnots(vsA + 2), vKnots(vsA + 3)
+    )
     val ra0 = (vsA - 3) * nU + (us - 3)
     val ra1 = (vsA - 2) * nU + (us - 3)
     val ra2 = (vsA - 1) * nU + (us - 3)
@@ -136,47 +145,82 @@ def smoothWet(sub: F64, tau: F64): F64 = {
              (controls(ra1) * u0 + controls(ra1 + 1) * u1 + controls(ra1 + 2) * u2 + controls(ra1 + 3) * u3) * va1 +
              (controls(ra2) * u0 + controls(ra2 + 1) * u1 + controls(ra2 + 2) * u2 + controls(ra2 + 3) * u3) * va2 +
              (controls(ra3) * u0 + controls(ra3 + 1) * u1 + controls(ra3 + 2) * u2 + controls(ra3 + 3) * u3) * va3
-    val sub0 = smoothPos(zWl - p0.z, tauZ)
-    val y0 = smoothPos(p0.y, 1.0e-5)
-    val yWet = y0 * smoothWet(sub0, tauS)
-    val y2 = yWet.sq
+    val dpDu0 = (controls(ra0) * du0 + controls(ra0 + 1) * du1 + controls(ra0 + 2) * du2 + controls(ra0 + 3) * du3) * va0 +
+                (controls(ra1) * du0 + controls(ra1 + 1) * du1 + controls(ra1 + 2) * du2 + controls(ra1 + 3) * du3) * va1 +
+                (controls(ra2) * du0 + controls(ra2 + 1) * du1 + controls(ra2 + 2) * du2 + controls(ra2 + 3) * du3) * va2 +
+                (controls(ra3) * du0 + controls(ra3 + 1) * du1 + controls(ra3 + 2) * du2 + controls(ra3 + 3) * du3) * va3
+
+    val (((vb0, vb1), (vb2, vb3)), _) = hroCubicBasisDeriv4(
+      vB, vKnots(vsB - 2), vKnots(vsB - 1), vKnots(vsB), vKnots(vsB + 1), vKnots(vsB + 2), vKnots(vsB + 3)
+    )
+    val rb0 = (vsB - 3) * nU + (us - 3)
+    val rb1 = (vsB - 2) * nU + (us - 3)
+    val rb2 = (vsB - 1) * nU + (us - 3)
+    val rb3 = vsB * nU + (us - 3)
+    val p1 = (controls(rb0) * u0 + controls(rb0 + 1) * u1 + controls(rb0 + 2) * u2 + controls(rb0 + 3) * u3) * vb0 +
+             (controls(rb1) * u0 + controls(rb1 + 1) * u1 + controls(rb1 + 2) * u2 + controls(rb1 + 3) * u3) * vb1 +
+             (controls(rb2) * u0 + controls(rb2 + 1) * u1 + controls(rb2 + 2) * u2 + controls(rb2 + 3) * u3) * vb2 +
+             (controls(rb3) * u0 + controls(rb3 + 1) * u1 + controls(rb3 + 2) * u2 + controls(rb3 + 3) * u3) * vb3
+    val dpDu1 = (controls(rb0) * du0 + controls(rb0 + 1) * du1 + controls(rb0 + 2) * du2 + controls(rb0 + 3) * du3) * vb0 +
+                (controls(rb1) * du0 + controls(rb1 + 1) * du1 + controls(rb1 + 2) * du2 + controls(rb1 + 3) * du3) * vb1 +
+                (controls(rb2) * du0 + controls(rb2 + 1) * du1 + controls(rb2 + 2) * du2 + controls(rb2 + 3) * du3) * vb2 +
+                (controls(rb3) * du0 + controls(rb3 + 1) * du1 + controls(rb3 + 2) * du2 + controls(rb3 + 3) * du3) * vb3
+
+    // Exact branchless piecewise-linear waterline clipping on `[p0, p1]`
+    val s0 = zWl - p0.z
+    val s1 = zWl - p1.z
+    val bothWet = (s0 >= 0.0) && (s1 >= 0.0)
+    val straddleUp = (s0 > 0.0) && (s1 < 0.0)
+    val straddleDn = (s0 < 0.0) && (s1 > 0.0)
+    val isActive = (g < NG - 1) && (bothWet || straddleUp || straddleDn)
+    val mAct = select(isActive, 1.0, 0.0)
+
+    val dUpSafe = (s0 - s1).max(1.0e-12)
+    val dDnSafe = (s1 - s0).max(1.0e-12)
+    val f0 = if (straddleDn) { (-s0) / dDnSafe } else { 0.0 }
+    val f1 = if (straddleUp) { s0 / dUpSafe } else { 1.0 }
+    val q0 = p0 + (p1 - p0) * f0
+    val q1 = p0 + (p1 - p0) * f1
+    val tMid = 0.5 * (f0 + f1)
+    val dpDuMid = dpDu0 + (dpDu1 - dpDu0) * tMid
+
+    val dzSub = (q1.z - q0.z).posPart
+    val y0 = hroSmoothPos(q0.y, 1.0e-5)
+    val y1 = hroSmoothPos(q1.y, 1.0e-5)
+    val yMid = 0.5 * (y0 + y1)
+    val dArea = 2.0 * yMid * dzSub * mAct
+    val dMz = dArea * 0.5 * (q0.z + q1.z)
+
+    // Exact 3D starboard+port surface area element `2 * |dq x (dP/du * duS)|`
+    val dq = q1 - q0
+    val duVec = dpDuMid * duS
+    val crossVec = dq.cross(duVec)
+    val dSwet = 2.0 * (crossVec.dot(crossVec) + 1.0e-24).sqrt * mAct
+    val dXAcc = (duVec.x.abs) * dzSub * mAct
+
+    // Exact waterline crossing half-breadth & scale-invariant Lehmer-mean (p=8) max beam
+    val yCross = select(straddleUp, y1, select(straddleDn, y0, 0.0)) * mAct
+    val wCross = select(straddleUp || straddleDn, 1.0, 0.0) * mAct
+    val y2 = yMid.sq
     val y4 = y2.sq
     val y8 = y4.sq
+    val lehNum = dzSub * y8 * yMid * mAct
+    val lehDen = dzSub * y8 * mAct
 
-    val segTerms = if (g < NG - 1) {
-      val ((vb0, vb1), (vb2, vb3)) = hroCubicBasis4(vB, vKnots(vsB - 2), vKnots(vsB - 1), vKnots(vsB), vKnots(vsB + 1), vKnots(vsB + 2), vKnots(vsB + 3))
-      val rb0 = (vsB - 3) * nU + (us - 3)
-      val rb1 = (vsB - 2) * nU + (us - 3)
-      val rb2 = (vsB - 1) * nU + (us - 3)
-      val rb3 = vsB * nU + (us - 3)
-      val p1 = (controls(rb0) * u0 + controls(rb0 + 1) * u1 + controls(rb0 + 2) * u2 + controls(rb0 + 3) * u3) * vb0 +
-               (controls(rb1) * u0 + controls(rb1 + 1) * u1 + controls(rb1 + 2) * u2 + controls(rb1 + 3) * u3) * vb1 +
-               (controls(rb2) * u0 + controls(rb2 + 1) * u1 + controls(rb2 + 2) * u2 + controls(rb2 + 3) * u3) * vb2 +
-               (controls(rb3) * u0 + controls(rb3 + 1) * u1 + controls(rb3 + 2) * u2 + controls(rb3 + 3) * u3) * vb3
-      val sub1 = smoothPos(zWl - p1.z, tauZ)
-      val dz = smoothPos(sub0 - sub1, 1.0e-5)
-      val y1 = smoothPos(p1.y, 1.0e-5)
-      val yMid = 0.5 * (y0 + y1)
-      val dArea = 2.0 * yMid * dz
-      val wSub = 0.5 * (smoothWet(sub0, tauS) + smoothWet(sub1, tauS))
-      val dy = y1 - y0
-      val dGirth = 2.0 * (dy.sq + dz.sq + 1.0e-12).sqrt * wSub
-      val zMid = 0.5 * (p0.z + p1.z) - zWl
-      val wWl = (-20.0 * zMid.sq).clamp(-60.0, 0.0).exp
-      ((dArea, dGirth), (yMid * wWl, wWl))
-    } else {
-      ((0.0, 0.0), (0.0, 0.0))
-    }
-    (segTerms, y8)
+    (((dArea, dSwet), (dMz, dXAcc)), ((yCross, wCross), (lehNum, lehDen)))
   }
 
-  // Station-level hydrostatics + sectional Ikeda (1977) eddy integration
+  // 3. Station-level hydrostatics (live `dxS` from `controls.x`) + sectional Ikeda (1977) eddy
   val vK = vSamp(0)
   val vsK = vSpans(0)
-  val ((vk0, vk1), (vk2, vk3)) = hroCubicBasis4(vK, vKnots(vsK - 2), vKnots(vsK - 1), vKnots(vsK), vKnots(vsK + 1), vKnots(vsK + 2), vKnots(vsK + 3))
-  val stData = View.map(secAll, dxSamp, uSamp, uSpans) { (sec, dxS, u, us) =>
-    val (((areaS, girthS), (yWlNum, yWlDen)), y8Sum) = sec
-    val ((u0, u1), (u2, u3)) = hroCubicBasis4(u, uKnots(us - 2), uKnots(us - 1), uKnots(us), uKnots(us + 1), uKnots(us + 2), uKnots(us + 3))
+  val (((vk0, vk1), (vk2, vk3)), _) = hroCubicBasisDeriv4(
+    vK, vKnots(vsK - 2), vKnots(vsK - 1), vKnots(vsK), vKnots(vsK + 1), vKnots(vsK + 2), vKnots(vsK + 3)
+  )
+  val stData = View.map(secAll, uSamp, uSpans, duSamp) { (sec, u, us, duS) =>
+    val (((areaS, sWetS), (mZS, dxWeight)), ((yCrossSum, wCrossSum), (lehNum, lehDen))) = sec
+    val (((u0, u1), (u2, u3)), ((du0, du1), (du2, du3))) = hroCubicBasisDeriv4(
+      u, uKnots(us - 2), uKnots(us - 1), uKnots(us), uKnots(us + 1), uKnots(us + 2), uKnots(us + 3)
+    )
     val rk0 = (vsK - 3) * nU + (us - 3)
     val rk1 = (vsK - 2) * nU + (us - 3)
     val rk2 = (vsK - 1) * nU + (us - 3)
@@ -185,47 +229,65 @@ def smoothWet(sub: F64, tau: F64): F64 = {
                 (controls(rk1) * u0 + controls(rk1 + 1) * u1 + controls(rk1 + 2) * u2 + controls(rk1 + 3) * u3) * vk1 +
                 (controls(rk2) * u0 + controls(rk2 + 1) * u1 + controls(rk2 + 2) * u2 + controls(rk2 + 3) * u3) * vk2 +
                 (controls(rk3) * u0 + controls(rk3 + 1) * u1 + controls(rk3 + 2) * u2 + controls(rk3 + 3) * u3) * vk3
-    val dS = smoothPos(zWl - pKeel.z, tauZ).max(1.0e-3)
-    val yMaxS = (y8Sum + 1.0e-16).lnPos
-    val ySubMax = (0.125 * yMaxS).exp
-    val bS = (2.0 * ySubMax).max(1.0e-3)
+    val dS = (zWl - pKeel.z).max(1.0e-4)
+    val dxS = if (dxWeight > 1.0e-12) {
+      dxWeight / dS
+    } else {
+      val dpDuKeel = (controls(rk0) * du0 + controls(rk0 + 1) * du1 + controls(rk0 + 2) * du2 + controls(rk0 + 3) * du3) * vk0 +
+                     (controls(rk1) * du0 + controls(rk1 + 1) * du1 + controls(rk1 + 2) * du2 + controls(rk1 + 3) * du3) * vk1 +
+                     (controls(rk2) * du0 + controls(rk2 + 1) * du1 + controls(rk2 + 2) * du2 + controls(rk2 + 3) * du3) * vk2 +
+                     (controls(rk3) * du0 + controls(rk3 + 1) * du1 + controls(rk3 + 2) * du2 + controls(rk3 + 3) * du3) * vk3
+      (dpDuKeel.x.abs * duS).max(1.0e-6)
+    }
+
+    val lehDenSafe = lehDen.max(1.0e-24)
+    val yLehmer = if (lehDen > 1.0e-24) { lehNum / lehDenSafe } else { 0.0 }
+    val wCrossSafe = wCrossSum.max(0.5)
+    val yWl = if (wCrossSum > 0.5) { yCrossSum / wCrossSafe } else { yLehmer }
+    val bS = (2.0 * yWl.max(yLehmer)).max(1.0e-4)
     val sigS = (areaS / (bS * dS)).clamp(0.15, 0.99)
-    val yWl = yWlNum / (yWlDen + 1.0e-6)
+
     val dVol = areaS * dxS
-    val dSwet = girthS * dxS
+    val dMzVol = mZS * dxS
     val dIt = (2.0 / 3.0) * yWl * yWl.sq * dxS
     val dBe2 = ikedaSectionQuadCoeff(rho, bS, dS, sigS, og) * dxS
-    (((dVol, dSwet), (dIt, dBe2)), ((bS, dS), (sigS, dxS)))
+    (((dVol, sWetS), (dIt, dBe2)), ((dMzVol, dxS), ((bS, dS), sigS)))
   }.toBuf
 
-  // Whole-hull totals via smooth sums & midship station `sMid = NS / 2`
+  // 4. Whole-hull totals via smooth sums & midship station `sMid = NS / 2`
   val totals = stData.view.map { st =>
-    val (vsw, itb) = st._1
-    (vsw, (itb, st._2._2._2))
+    (st._1, st._2._1)
   }.sum
-  val ((vol, sWet), ((iT, bE20), lpp)) = totals
+  val (((vol, sWet), (iT, bE20)), (mZTot, lpp)) = totals
 
   val sMid = NS / 2
-  val ((bMid, dMid), (cmMid, _)) = stData(sMid)._2
+  val ((bMid, dMid), cmMid) = stData(sMid)._2._2
   val cb = (vol / (lpp * bMid * dMid).max(1.0e-6)).clamp(0.20, 0.95)
   val bmT = iT / vol.max(1.0e-6)
+  val zCB = mZTot / vol.max(1.0e-6)
+  val zCG = zWl - og
+  val gmT = (zCB + bmT - zCG).max(1.0e-3)
+  val c44 = rho * GravityG * vol * gmT
+  val i44 = (rho * vol * (kxxOverB * bMid).sq).max(1.0e-9)
+  val omegaN = (c44 / i44).max(1.0e-12).sqrt
+  val omegaEval = select(omega > 0.0, omega, omegaN)
 
-  // 4. Kato skin friction + forward-speed hull lift B_L + bilge-keel B_BKN0/B_BKH0/B_BKL
+  // 5. Kato skin friction + forward-speed hull lift B_L + bilge-keel B_BKN0/B_BKH0/B_BKL
   //    (wave-making B_W is strictly excluded under the Force-Ownership Ledger)
   val rF = katoRollRadius(bMid, dMid, cb, og)
-  val bF0 = katoFrictionCoeff(rho, sWet, rF, nuWater, omega)
+  val bF0 = katoFrictionCoeff(rho, sWet, rF, nuWater, omegaEval)
   val bL = ikedaHullLiftCoeff(rho, uFwd, lpp, bMid, dMid, cmMid, og)
   val lArm = ikedaBilgeKeelArm(bMid, dMid, cmMid, og)
   val fVel = ikedaBilgeKeelVelFactor(cmMid)
-  val (bnL, bnQ) = ikedaBilgeKeelNormalCoeffs(rho, lArm, fVel, bBk, omega)
-  val (bhL, bhQ) = ikedaBilgeKeelHullCoeffs(rho, bMid, dMid, cmMid, og, bBk, omega, phiRef)
-  val bBkLin = (bnL + bhL) * lBk
-  val bBkQuad = (bnQ + bhQ) * lBk
+  val (bnL, bnQ) = ikedaBilgeKeelNormalCoeffs(rho, lArm, fVel, bBk, omegaEval)
+  val (bhL, bhQ) = ikedaBilgeKeelHullCoeffs(rho, bMid, dMid, cmMid, og, bBk, omegaEval, phiRef)
+  val lBkPos = lBk.posPart
+  val bBkLin = (bnL + bhL) * lBkPos
+  val bBkQuad = (bnQ + bhQ) * lBkPos
   val bBkLift = ikedaBilgeKeelLiftCoeff(rho, uFwd, lArm, bBk)
-  val (bLinTot, bQuadTot) = totalViscRollCoeffs(bF0, bE20, bL, bBkLin, bBkQuad, bBkLift, uFwd, omega, lpp)
-  val bEqTot = bLinTot + RollLinFactor * omega * phiRef * bQuadTot
-  val iXX = rho * vol * (kxxOverB * bMid).sq
-  val zetaRoll = bEqTot / (2.0 * omega * iXX.max(1.0e-9))
+  val (bLinTot, bQuadTot) = totalViscRollCoeffs(bF0, bE20, bL, bBkLin, bBkQuad, bBkLift, uFwd, omegaEval, lpp)
+  val bEqTot = bLinTot + RollLinFactor * omegaEval * phiRef * bQuadTot
+  val zetaRoll = bEqTot / (2.0 * (i44 * c44).max(1.0e-12).sqrt)
 
   ((vol, sWet), ((bmT, bLinTot), ((bQuadTot, bEqTot), (zetaRoll, bE20))))
 }

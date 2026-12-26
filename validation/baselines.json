@@ -427,22 +427,22 @@
     }
   },
   "hullwave_radiation_and_roll_damping_gpu": {
-    "description": "Apple Silicon Metal GPU validation baselines for scripts/validate_roll_damping_and_hulme.py (Hulme 1982 floating hemisphere finite-frequency forced radiation + DTMB 5512 6-DOF roll decay with Kato/Ikeda/bilge-keel viscous roll damping, B_W excluded via RollForceLedger) and lam_hydro/hull_roll_opt.lay @grad B-spline hull + bilge-keel co-design.",
+    "description": "Apple Silicon Metal GPU validation baselines for scripts/validate_roll_damping_and_hulme.py (Hulme 1982 floating hemisphere finite-frequency forced radiation with 40-sample half-open lstsq DFT & C^2 quintic ramp + DTMB 5512 6-DOF roll decay with Kato/Ikeda/bilge-keel viscous roll damping, B_W excluded via RollForceLedger) and lam_hydro/hull_roll_opt.lay live C99 @grad VJP B-spline hull + bilge-keel co-design.",
     "hulme_1982_hemisphere": {
       "source": "validation/literature/hulme_1982_hemisphere.json",
       "inf_heave_a33_gpu": 0.5011,
       "inf_heave_a33_ref": 0.5000,
-      "inf_surge_a11_gpu": 0.2806,
+      "inf_surge_a11_gpu": 0.2805,
       "inf_surge_a11_ref": 0.2732,
       "heave_finite_freq": [
-        { "k0_R": 0.5, "a33_gpu": 0.5680, "a33_ref": 0.5861, "b33_gpu": 0.3616, "b33_ref": 0.3391 },
-        { "k0_R": 1.0, "a33_gpu": 0.4154, "a33_ref": 0.4284, "b33_gpu": 0.2648, "b33_ref": 0.2484 },
-        { "k0_R": 2.0, "a33_gpu": 0.3943, "a33_ref": 0.3884, "b33_gpu": 0.1065, "b33_ref": 0.1031 }
+        { "k0_R": 0.5, "a33_gpu": 0.5824, "a33_ref": 0.5861, "b33_gpu": 0.3545, "b33_ref": 0.3391 },
+        { "k0_R": 1.0, "a33_gpu": 0.4259, "a33_ref": 0.4284, "b33_gpu": 0.2598, "b33_ref": 0.2484 },
+        { "k0_R": 2.0, "a33_gpu": 0.4042, "a33_ref": 0.3884, "b33_gpu": 0.1042, "b33_ref": 0.1031 }
       ],
       "surge_finite_freq": [
-        { "k0_R": 0.5, "a11_gpu": 0.5931, "a11_ref": 0.6439, "b11_gpu": 0.0989, "b11_ref": 0.0987 },
-        { "k0_R": 1.0, "a11_gpu": 0.5239, "a11_ref": 0.5740, "b11_gpu": 0.3341, "b11_ref": 0.3535 },
-        { "k0_R": 2.0, "a11_gpu": 0.2573, "a11_ref": 0.2493, "b11_gpu": 0.3283, "b11_ref": 0.3424 }
+        { "k0_R": 0.5, "a11_gpu": 0.6078, "a11_ref": 0.6439, "b11_gpu": 0.0968, "b11_ref": 0.0987 },
+        { "k0_R": 1.0, "a11_gpu": 0.5372, "a11_ref": 0.5740, "b11_gpu": 0.3273, "b11_ref": 0.3535 },
+        { "k0_R": 2.0, "a11_gpu": 0.2636, "a11_ref": 0.2493, "b11_gpu": 0.3208, "b11_ref": 0.3424 }
       ],
       "gates": {
         "inf_a33_rel_max": 0.02,
@@ -456,25 +456,26 @@
       "Lpp_m": 3.048,
       "phi0_deg": 10.0,
       "cases": [
-        { "label": "Fr=0.000 BH pot_only",    "Fr": 0.000, "T_phi_gpu_s": 1.663, "dec_gpu": 0.0189 },
+        { "label": "Fr=0.000 BH pot_only",    "Fr": 0.000, "T_phi_gpu_s": 1.663, "dec_gpu": 0.0188 },
         { "label": "Fr=0.000 BH +Kato/Ikeda", "Fr": 0.000, "T_phi_gpu_s": 1.663, "dec_gpu": 0.0682 },
-        { "label": "Fr=0.069 BH +Kato/Ikeda", "Fr": 0.069, "T_phi_gpu_s": 1.663, "dec_gpu": 0.0704, "dec_efd": 0.0622 },
-        { "label": "Fr=0.069 BK +Kato/Ikeda", "Fr": 0.069, "T_phi_gpu_s": 1.663, "dec_gpu": 0.1125, "dec_efd": 0.1051 },
-        { "label": "Fr=0.138 BH +Kato/Ikeda", "Fr": 0.138, "T_phi_gpu_s": 1.663, "dec_gpu": 0.0870, "dec_efd": 0.1241 },
-        { "label": "Fr=0.138 BK +Kato/Ikeda", "Fr": 0.138, "T_phi_gpu_s": 1.675, "dec_gpu": 0.1300, "dec_efd": 0.1550 }
+        { "label": "Fr=0.069 BH +Kato/Ikeda", "Fr": 0.069, "T_phi_gpu_s": 1.663, "dec_gpu": 0.0700, "dec_efd": 0.0622 },
+        { "label": "Fr=0.069 BK +Kato/Ikeda", "Fr": 0.069, "T_phi_gpu_s": 1.663, "dec_gpu": 0.1131, "dec_efd": 0.1051 },
+        { "label": "Fr=0.138 BH +Kato/Ikeda", "Fr": 0.138, "T_phi_gpu_s": 1.663, "dec_gpu": 0.0860, "dec_efd": 0.1241 },
+        { "label": "Fr=0.138 BK +Kato/Ikeda", "Fr": 0.138, "T_phi_gpu_s": 1.663, "dec_gpu": 0.1301, "dec_efd": 0.1550 }
       ],
-      "bk_minus_bh_Fr069_gpu": 0.0421,
+      "bk_minus_bh_Fr069_gpu": 0.0431,
       "bk_minus_bh_Fr069_efd": 0.0429
     },
     "cad_mesh_manifold_audit": {
-      "usna_n15":  { "triangles": 106012, "open_edges": 0,   "submerged_open_edges": 0,   "inconsistent_winding_edges": 0,  "signed_volume_m3": 0.057936, "is_watertight_manifold": true },
-      "dtc":       { "triangles": 116062, "open_edges": 0,   "submerged_open_edges": 0,   "inconsistent_winding_edges": 0,  "signed_volume_m3": -2.436306, "is_watertight_manifold": false, "note": "Closed manifold STL with inward-oriented normals; OffsetHull raycasting is sign-invariant." },
-      "onrt_5613": { "triangles": 25683,  "open_edges": 255, "submerged_open_edges": 255, "inconsistent_winding_edges": 86, "nonmanifold_edges": 9, "signed_volume_m3": 0.207247, "is_watertight_manifold": false }
+      "usna_n15":  { "triangles": 106012, "open_edges": 0,   "submerged_open_edges": 0,   "inconsistent_winding_edges": 0,   "nonmanifold_edges": 0,  "signed_volume_m3": 0.057936, "is_watertight_manifold": true },
+      "dtc":       { "triangles": 116062, "open_edges": 0,   "submerged_open_edges": 0,   "inconsistent_winding_edges": 0,   "nonmanifold_edges": 0,  "signed_volume_m3": 2.436306, "is_watertight_manifold": true },
+      "onrt_5613": { "triangles": 142316, "open_edges": 438, "submerged_open_edges": 438, "inconsistent_winding_edges": 122, "nonmanifold_edges": 24, "signed_volume_m3": 0.210446, "is_watertight_manifold": false }
     },
     "hull_roll_opt_grad_codesign": {
       "corpus": "lam_hydro/hull_roll_opt.lay",
-      "initial": { "vol_m3": 1.0000, "s_wet_m2": 5.0253, "bm_t_m": 0.2189, "zeta_roll": 0.0440, "b_bk_mm": 20.0, "l_bk_m": 1.00 },
-      "final_iter34": { "vol_m3": 1.0025, "s_wet_m2": 4.9437, "zeta_roll": 0.0838, "b_bk_mm": 19.2, "l_bk_m": 1.00, "target_zeta": 0.085 }
+      "vjp_vs_fd_max_rel": 3.35e-10,
+      "initial": { "vol_m3": 0.9967, "s_wet_m2": 5.2933, "bm_t_m": 0.2775, "zeta_roll": 0.0224, "b_bk_mm": 20.0, "l_bk_m": 1.00 },
+      "final_iter34": { "vol_m3": 0.9987, "s_wet_m2": 5.4268, "bm_t_m": 0.1938, "zeta_roll": 0.0844, "b_bk_mm": 20.2, "l_bk_m": 1.00, "target_zeta": 0.085 }
     },
     "dsyhs_added_resistance_Fn025": {
       "source": "validation/literature/dsyhs_raw_added_resistance.json",
@@ -489,9 +490,9 @@
     "ace_irregular_6dof_resonant_roll": {
       "source": "validation/literature/ace_full_scale_sea_state.json",
       "preset": "ACE q=0.50 @ 1:46.6 (Hs=41.8 mm, Tp=1.471 s, equal_energy 24 comps, beta=65 deg, Fr=0.069)",
-      "pot_only":       { "roll_rms_deg": 4.15, "roll_max_deg": 8.76, "heave_rms_mm": 5.5, "pitch_rms_deg": 0.42 },
-      "bh_kato_ikeda":  { "roll_rms_deg": 3.79, "roll_max_deg": 7.88, "heave_rms_mm": 5.5, "pitch_rms_deg": 0.42 },
-      "bk_kato_ikeda":  { "roll_rms_deg": 3.54, "roll_max_deg": 7.27, "heave_rms_mm": 5.5, "pitch_rms_deg": 0.42 }
+      "pot_only":       { "roll_rms_deg": 4.21, "roll_max_deg": 8.94, "heave_rms_mm": 5.4, "pitch_rms_deg": 0.42 },
+      "bh_kato_ikeda":  { "roll_rms_deg": 3.84, "roll_max_deg": 8.03, "heave_rms_mm": 5.4, "pitch_rms_deg": 0.42 },
+      "bk_kato_ikeda":  { "roll_rms_deg": 3.58, "roll_max_deg": 7.40, "heave_rms_mm": 5.4, "pitch_rms_deg": 0.42 }
     }
   }
 }

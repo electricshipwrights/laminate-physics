@@ -42,9 +42,10 @@ def tanhSafe(u) = {
   select(uc >= 0.0, mag, -mag)
 }
 
-// `@grad`-differentiable `acos(u)` for `|u| <= 1 - 1e-12` via `HalfPi - atan2Of(u, sqrt(1 - u^2))`.
+// `@grad`-differentiable `acos(u)` for `|u| <= 1 - eps` (precision-aware clamp so F32 stays strictly < 1.0f).
 def acosSafe(u) = {
-  val uc = u.clamp(-0.999999999999, 0.999999999999)
+  val lim = selectPrec(0.999999, 0.999999999999)
+  val uc = u.clamp(-lim, lim)
   HalfPi - atan2Of(uc, (1.0 - uc.sq).sqrt)
 }
 
@@ -68,11 +69,13 @@ def katoFrictionCoeff(rho, sWet, rF, nu, omega) = {
 
 // Ikeda et al. (1977) Eq. (11) geometric bilge-radius estimate `R` [m], capped at `min(d, B/2)`.
 def ikedaBilgeRadius(beam, draft, sigma) = {
-  val h0 = beam / (2.0 * draft)
+  val dSafe = draft.max(1.0e-6)
+  val bSafe = beam.max(1.0e-6)
+  val h0 = bSafe / (2.0 * dSafe)
   val arg = (h0 * (1.0 - sigma).posPart) / FourMinusPi
-  val rRaw = 2.0 * draft * (arg + 1.0e-24).sqrt
-  val rMaxAllowed = draft.min(0.5 * beam)
-  select(sigma >= 1.0, 0.0, rRaw.min(rMaxAllowed))
+  val rRaw = 2.0 * dSafe * (arg + 1.0e-24).sqrt
+  val rMaxAllowed = dSafe.min(0.5 * bSafe)
+  select((sigma >= 1.0) || (beam <= 0.0) || (draft <= 0.0), 0.0, rRaw.min(rMaxAllowed))
 }
 
 // Kawahara (2009) Eq. (26) / ITTC (2021) Eq. (44): `f1 = 0.5 * [1 + tanh(20 * (sigma - 0.7))]`.
@@ -115,10 +118,13 @@ def ikedaLewisRmax(mLewis, a1, a3, psi) = {
 // area coefficient `sigma = S_s / (beam * draft)`, and roll-axis depth `og` (positive down).
 // Floored at `0.0` so shallow end sections never inject negative (propulsive) damping.
 def ikedaSectionCr(beam, draft, sigma, og) = {
-  val h0 = beam / (2.0 * draft)
-  val ogD = og / draft
+  val valid = (beam > 0.0) && (draft > 0.0) && (sigma > 0.0)
+  val dSafe = draft.max(1.0e-6)
+  val bSafe = beam.max(1.0e-6)
+  val h0 = bSafe / (2.0 * dSafe)
+  val ogD = og / dSafe
   val denomOg = (1.0 - ogD).max(1.0e-6)
-  val h0p = h0 / denomOg
+  val h0p = (h0 / denomOg).max(1.0e-6)
   val sigP = ((sigma - ogD) / denomOg).max(1.0e-6)
 
   // Closed-form Lewis parameters (a1, a3) matching (H0', sigma')
@@ -127,7 +133,7 @@ def ikedaSectionCr(beam, draft, sigma, og) = {
   val k = n * (1.0 - q.sq) + q.sq
   val a3 = (-k + (3.0 - 2.0 * k).max(1.0e-12).sqrt) / (k + 3.0)
   val a1 = q * (1.0 + a3)
-  val mLewis = (0.5 * beam) / (1.0 + a1 + a3)
+  val mLewis = (0.5 * bSafe) / (1.0 + a1 + a3)
 
   // Candidate 1-point (psi1 = 0) and 2-point (psi2) separation angles (Eqs. A-6, A-7)
   val psi1 = 0.0
@@ -150,15 +156,15 @@ def ikedaSectionCr(beam, draft, sigma, og) = {
   val bVal = -2.0 * a3 * (5.0 * psi).sin + a1 * (1.0 - a3) * (3.0 * psi).sin +
     ((6.0 + 3.0 * a1) * a3Sq + (3.0 * a1 + a1Sq) * a3 + a1Sq) * psi.sin
   val f3 = ikedaF3(sigma)
-  val gamma = (SqrtPi * f3 / (2.0 * draft * denomOg * (h0p * sigP).sqrt)) *
+  val gamma = (SqrtPi * f3 / (2.0 * dSafe * denomOg * (h0p * sigP).sqrt)) *
     (rMax + (2.0 * mLewis / hVal.max(1.0e-12)) * (aVal.sq + bVal.sq + 1.0e-24).sqrt)
 
   val cP = ikedaCp(gamma)
   val f1 = ikedaF1(sigma)
   val f2 = ikedaF2(sigma)
-  val rOverD = ikedaBilgeRadius(beam, draft, sigma) / draft
+  val rOverD = ikedaBilgeRadius(bSafe, dSafe, sigma) / dSafe
   val bracket = (1.0 - f1 * rOverD) * (1.0 - ogD - f1 * rOverD) + f2 * (h0 - f1 * rOverD).sq
-  (bracket * cP * (rMax / draft).sq).posPart
+  select(valid, (bracket * cP * (rMax / dSafe).sq).posPart, 0.0)
 }
 
 // Sectional quadratic eddy torque coefficient per unit length `b'_E2 = 0.5 * rho * d^4 * C_R` [N*s^2/rad^2].
@@ -221,14 +227,17 @@ def ikedaEddySpeedFactor(uFwd, omega, lpp) = {
 }
 
 // Ikeda et al. (1978a,b) / ITTC (2021) Eqs. (33)-(36) forward-speed hull-lift linear roll damping `B_L` [N*m*s/rad].
+// Uses C^inf smooth tanh transitions for `kappa(cm)` across ITTC thresholds (0.92, 0.97) for `@grad` smoothness.
 // Vanishes at U = 0; floored at 0 for passivity.
 def ikedaHullLiftCoeff(rho, uFwd, lpp, beam, draft, cm, og) = {
-  val l0 = 0.3 * draft
-  val lR = 0.5 * draft
-  val kappa = select(cm <= 0.92, 0.0, select(cm <= 0.97, 0.1, 0.3))
-  val kN = ((2.0 * Pi) * (draft / lpp) + kappa * (4.1 * (beam / lpp) - 0.045)).posPart
+  val dSafe = draft.max(1.0e-6)
+  val lSafe = lpp.max(1.0e-6)
+  val l0 = 0.3 * dSafe
+  val lR = 0.5 * dSafe
+  val kappa = 0.05 * (1.0 + tanhSafe(200.0 * (cm - 0.92))) + 0.10 * (1.0 + tanhSafe(200.0 * (cm - 0.97)))
+  val kN = ((2.0 * Pi) * (dSafe / lSafe) + kappa * (4.1 * (beam / lSafe) - 0.045)).posPart
   val ogTerm = 1.0 - (1.4 * og) / lR + (0.7 * og.sq) / (l0 * lR)
-  (0.5 * rho * uFwd.posPart * lpp * draft * kN * l0 * lR * ogTerm).posPart
+  (0.5 * rho * uFwd.posPart * lSafe * dSafe * kN * l0 * lR * ogTerm).posPart
 }
 
 // ===========================================================================
@@ -239,12 +248,14 @@ def ikedaHullLiftCoeff(rho, uFwd, lpp, beam, draft, cm, og) = {
 
 // ITTC (2021) Eq. (56) lever arm `l` [m] from roll axis (CG) to bilge-keel root on quarter-circle bilge.
 def ikedaBilgeKeelArm(beam, draft, sigma, og) = {
-  val h0 = beam / (2.0 * draft)
-  val m1 = ikedaBilgeRadius(beam, draft, sigma) / draft
-  val m2 = og / draft
+  val dSafe = draft.max(1.0e-6)
+  val bSafe = beam.max(1.0e-6)
+  val h0 = bSafe / (2.0 * dSafe)
+  val m1 = ikedaBilgeRadius(bSafe, dSafe, sigma) / dSafe
+  val m2 = og / dSafe
   val dx = h0 - OneMinusHalfSqrt2 * m1
   val dz = 1.0 - m2 - OneMinusHalfSqrt2 * m1
-  draft * (dx.sq + dz.sq + 1.0e-24).sqrt
+  dSafe * (dx.sq + dz.sq + 1.0e-24).sqrt
 }
 
 // ITTC (2021) Eq. (51) / Kawahara (2009) Eq. (37) bilge flow-velocity increment factor `f`.
@@ -267,16 +278,22 @@ def ikedaBilgeKeelNormalCoeffs(rho, lArm, fVel, bBk, omega) = {
 // Exact time-domain (linear, quadratic) split per unit bilge-keel length (for a port+starboard pair)
 // of Ikeda hull-pressure damping B'_{BKH0} (ITTC Eqs. 52-57) evaluated at reference roll amplitude `phiRef` [rad]:
 //   B'_{44,BKH0} = b'_lin + (8 / (3*pi)) * omega * phiRef * b'_quad.
+// Uses smooth `bkGate = 1 - exp(-bBk / (1e-4 * d))` so B_BKH0 vanishes smoothly at `bBk = 0` while remaining
+// equal to `1.0` to IEEE-754 F64 precision for any physical bilge keel (`bBk / d >= 0.004`).
 def ikedaBilgeKeelHullCoeffs(rho, beam, draft, sigma, og, bBk, omega, phiRef) = {
-  val h0 = beam / (2.0 * draft)
-  val rBilge = ikedaBilgeRadius(beam, draft, sigma)
-  val m1 = rBilge / draft
-  val m2 = og / draft
+  val dSafe = draft.max(1.0e-6)
+  val bSafe = beam.max(1.0e-6)
+  val bkPos = bBk.posPart
+  val bkGate = 1.0 - (-bkPos / (1.0e-4 * dSafe)).clamp(-80.0, 0.0).exp
+  val h0 = bSafe / (2.0 * dSafe)
+  val rBilge = ikedaBilgeRadius(bSafe, dSafe, sigma)
+  val m1 = rBilge / dSafe
+  val m2 = og / dSafe
   val m3 = 1.0 - m1 - m2
   val m4 = h0 - m1
-  val lArm = ikedaBilgeKeelArm(beam, draft, sigma, og)
+  val lArm = ikedaBilgeKeelArm(bSafe, dSafe, sigma, og)
   val fVel = ikedaBilgeKeelVelFactor(sigma)
-  val s0 = 0.3 * Pi * lArm * phiRef.posPart * fVel + 1.95 * bBk
+  val s0 = 0.3 * Pi * lArm * phiRef.posPart * fVel + 1.95 * bkPos
 
   val dH = (h0 - 0.215 * m1).max(1.0e-6)
   val d1 = (1.0 - 0.215 * m1).max(1.0e-6)
@@ -287,16 +304,16 @@ def ikedaBilgeKeelHullCoeffs(rho, beam, draft, sigma, og, bBk, omega, phiRef) = 
 
   val arcLen = 0.25 * Pi * rBilge
   val pastArc = s0 > arcLen
-  val m7 = select(pastArc, s0 / draft - 0.25 * Pi * m1, 0.0)
+  val m7 = select(pastArc, s0 / dSafe - 0.25 * Pi * m1, 0.0)
   val rSafe = rBilge.max(1.0e-9)
   val m8Arc = Sqrt2 * m1 * (1.0 - (s0 / rSafe).clamp(0.0, 0.25 * Pi).cos)
   val m8 = select(pastArc, m7 + Sqrt2Minus1 * m1, m8Arc)
 
   val a0 = (m3 + m4) * m8 - m7.sq
-  val b0 = m2.sq / (3.0 * dH) + ((1.0 - m1).sq * (2.0 * m3 - m2)) / (6.0 * d1) + m1 * (m3 * m5 + m4 * m6)
-  val dSq = draft.sq
-  val bLinPerLen = ((30.0 * InvPiSq) * rho * lArm * fVel * omega * bBk * dSq * a0).posPart
-  val bQuadPerLen = (0.6 * rho * lArm.sq * fVel.sq * dSq * (a0 + b0)).posPart
+  val b0 = (m4 * m4.sq) / (3.0 * dH) + ((1.0 - m1).sq * (2.0 * m3 - m2)) / (6.0 * d1) + m1 * (m3 * m5 + m4 * m6)
+  val dSq = dSafe.sq
+  val bLinPerLen = bkGate * ((30.0 * InvPiSq) * rho * lArm * fVel * omega * bkPos * dSq * a0).posPart
+  val bQuadPerLen = bkGate * (0.6 * rho * lArm.sq * fVel.sq * dSq * (a0 + b0)).posPart
   (bLinPerLen, bQuadPerLen)
 }
 

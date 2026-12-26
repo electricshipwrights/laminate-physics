@@ -60,11 +60,13 @@ def kato_friction_coeff(rho: float, s_wet: float, r_f: float, nu: float, omega: 
 
 
 def ikeda_bilge_radius(beam: float, draft: float, sigma: float) -> float:
-    if sigma >= 1.0:
+    if sigma >= 1.0 or beam <= 0.0 or draft <= 0.0:
         return 0.0
-    h0 = beam / (2.0 * draft)
-    r_raw = 2.0 * draft * math.sqrt(max(h0 * (1.0 - sigma) / (4.0 - math.pi), 0.0))
-    return min(r_raw, draft, 0.5 * beam)
+    d_safe = max(draft, 1e-6)
+    b_safe = max(beam, 1e-6)
+    h0 = b_safe / (2.0 * d_safe)
+    r_raw = 2.0 * d_safe * math.sqrt(max(h0 * (1.0 - sigma) / (4.0 - math.pi), 0.0))
+    return min(r_raw, d_safe, 0.5 * b_safe)
 
 
 def ikeda_f1(sigma: float) -> float:
@@ -232,22 +234,27 @@ def ikeda_hull_lift_coeff(
     cm: float,
     og: float,
 ) -> float:
-    """Ikeda et al. (1978a,b) / ITTC (2021) Eqs. (33)-(36) forward-speed hull-lift damping B_L [N*m*s/rad]."""
-    l0 = 0.3 * draft
-    l_r = 0.5 * draft
-    kappa = 0.0 if cm <= 0.92 else (0.1 if cm <= 0.97 else 0.3)
-    k_n = max(2.0 * math.pi * (draft / lpp) + kappa * (4.1 * (beam / lpp) - 0.045), 0.0)
+    """Ikeda et al. (1978a,b) / ITTC (2021) Eqs. (33)-(36) forward-speed hull-lift damping B_L [N*m*s/rad].
+    Uses smooth tanh transitions for kappa(cm) across (0.92, 0.97) matching stdlib/roll_damping.lam."""
+    d_safe = max(draft, 1e-6)
+    l_safe = max(lpp, 1e-6)
+    l0 = 0.3 * d_safe
+    l_r = 0.5 * d_safe
+    kappa = 0.05 * (1.0 + math.tanh(200.0 * (cm - 0.92))) + 0.10 * (1.0 + math.tanh(200.0 * (cm - 0.97)))
+    k_n = max(2.0 * math.pi * (d_safe / l_safe) + kappa * (4.1 * (beam / l_safe) - 0.045), 0.0)
     og_term = 1.0 - 1.4 * og / l_r + 0.7 * (og * og) / (l0 * l_r)
-    return max(0.0, 0.5 * rho * max(u_fwd, 0.0) * lpp * draft * k_n * l0 * l_r * og_term)
+    return max(0.0, 0.5 * rho * max(u_fwd, 0.0) * l_safe * d_safe * k_n * l0 * l_r * og_term)
 
 
 def ikeda_bilge_keel_arm(beam: float, draft: float, sigma: float, og: float) -> float:
     """ITTC (2021) Eq. (56) lever arm l [m] from roll axis (CG) to bilge-keel root."""
-    h0 = beam / (2.0 * draft)
-    m1 = ikeda_bilge_radius(beam, draft, sigma) / draft
-    m2 = og / draft
+    d_safe = max(draft, 1e-6)
+    b_safe = max(beam, 1e-6)
+    h0 = b_safe / (2.0 * d_safe)
+    m1 = ikeda_bilge_radius(b_safe, d_safe, sigma) / d_safe
+    m2 = og / d_safe
     c_arc = 1.0 - math.sqrt(0.5)
-    return draft * math.hypot(h0 - c_arc * m1, 1.0 - m2 - c_arc * m1)
+    return d_safe * math.hypot(h0 - c_arc * m1, 1.0 - m2 - c_arc * m1)
 
 
 def ikeda_bilge_keel_vel_factor(sigma: float) -> float:
@@ -281,15 +288,19 @@ def ikeda_bilge_keel_hull_coeffs(
 ) -> tuple[float, float]:
     """Exact time-domain (b_lin_per_len, b_quad_per_len) split of Ikeda bilge-keel hull-pressure
     damping B'_{BKH0} (ITTC Eqs. 52-57) for a port+starboard pair at reference roll amplitude `phi_ref`."""
-    h0 = beam / (2.0 * draft)
-    r_bilge = ikeda_bilge_radius(beam, draft, sigma)
-    m1 = r_bilge / draft
-    m2 = og / draft
+    d_safe = max(draft, 1e-6)
+    b_safe = max(beam, 1e-6)
+    bk_pos = max(b_bk, 0.0)
+    bk_gate = 1.0 - math.exp(max(-bk_pos / (1e-4 * d_safe), -80.0))
+    h0 = b_safe / (2.0 * d_safe)
+    r_bilge = ikeda_bilge_radius(b_safe, d_safe, sigma)
+    m1 = r_bilge / d_safe
+    m2 = og / d_safe
     m3 = 1.0 - m1 - m2
     m4 = h0 - m1
-    l_arm = ikeda_bilge_keel_arm(beam, draft, sigma, og)
+    l_arm = ikeda_bilge_keel_arm(b_safe, d_safe, sigma, og)
     f_vel = ikeda_bilge_keel_vel_factor(sigma)
-    s0 = 0.3 * math.pi * l_arm * max(phi_ref, 0.0) * f_vel + 1.95 * b_bk
+    s0 = 0.3 * math.pi * l_arm * max(phi_ref, 0.0) * f_vel + 1.95 * bk_pos
 
     d_h = max(h0 - 0.215 * m1, 1e-6)
     d_1 = max(1.0 - 0.215 * m1, 1e-6)
@@ -299,7 +310,7 @@ def ikeda_bilge_keel_hull_coeffs(
 
     arc_len = 0.25 * math.pi * r_bilge
     if s0 > arc_len:
-        m7 = s0 / draft - 0.25 * math.pi * m1
+        m7 = s0 / d_safe - 0.25 * math.pi * m1
         m8 = m7 + (math.sqrt(2.0) - 1.0) * m1
     else:
         m7 = 0.0
@@ -308,13 +319,13 @@ def ikeda_bilge_keel_hull_coeffs(
 
     a0 = (m3 + m4) * m8 - m7 * m7
     b0 = (
-        (m2 * m2) / (3.0 * d_h)
+        (m4 ** 3) / (3.0 * d_h)
         + ((1.0 - m1) ** 2 * (2.0 * m3 - m2)) / (6.0 * d_1)
         + m1 * (m3 * m5 + m4 * m6)
     )
-    d_sq = draft * draft
-    b_lin = max(0.0, (30.0 / (math.pi * math.pi)) * rho * l_arm * f_vel * omega * b_bk * d_sq * a0)
-    b_quad = max(0.0, 0.6 * rho * (l_arm ** 2) * (f_vel ** 2) * d_sq * (a0 + b0))
+    d_sq = d_safe * d_safe
+    b_lin = bk_gate * max(0.0, (30.0 / (math.pi * math.pi)) * rho * l_arm * f_vel * omega * bk_pos * d_sq * a0)
+    b_quad = bk_gate * max(0.0, 0.6 * rho * (l_arm ** 2) * (f_vel ** 2) * d_sq * (a0 + b0))
     return b_lin, b_quad
 
 
@@ -471,8 +482,17 @@ def extract_sections_from_tris(
                     hits.append((abs(y), z))
             if len(hits) < 2:
                 continue
-            # Take the two farthest intersection points of the plane with this triangle
-            p0, p1 = hits[0], hits[-1]
+            # Pick the two farthest intersection points so a vertex sitting on x = xm never pairs with itself
+            best_d2 = -1.0
+            p0, p1 = hits[0], hits[1]
+            for a_i in range(len(hits)):
+                for b_i in range(a_i + 1, len(hits)):
+                    d2 = (hits[a_i][0] - hits[b_i][0]) ** 2 + (hits[a_i][1] - hits[b_i][1]) ** 2
+                    if d2 > best_d2:
+                        best_d2 = d2
+                        p0, p1 = hits[a_i], hits[b_i]
+            if best_d2 <= 1e-24:
+                continue
             y0, z0 = p0
             y1, z1 = p1
             if z0 > z_wl and z1 > z_wl:
