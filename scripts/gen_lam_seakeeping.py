@@ -979,14 +979,20 @@ def oracle_sk4_prgh_mg(grid, dims, cfg, sea=SEA_OFF):
         alpha, _, bc, phi, _, x, y, z, _, _, _, p_rgh, _, rhs, _, _, _ = c
         rho_c = rho_of(alpha)
         f_axes = []
+        open_sum = 0.0
         for ax in range(3):
             cm, cp = nbr_m[ax][idx], nbr_p[ax][idx]
-            bm = (2.0 / (rho_c + rho_of(cm[0]))) * sk_face_open_p(cm, c, dx, ax)
-            bp = (2.0 / (rho_c + rho_of(cp[0]))) * sk_face_open_p(c, cp, dx, ax)
+            raw_m = sk_face_open_p(cm, c, dx, ax)
+            raw_p = sk_face_open_p(c, cp, dx, ax)
+            op_m = raw_m if raw_m > 1.0e-6 else 0.0
+            op_p = raw_p if raw_p > 1.0e-6 else 0.0
+            open_sum += op_m + op_p
+            bm = (2.0 / (rho_c + rho_of(cm[0]))) * op_m
+            bp = (2.0 / (rho_c + rho_of(cp[0]))) * op_p
             f_axes.append((bm, bp))
         bx, by, bz = f_axes
         b_sum = bx[0] + bx[1] + by[0] + by[1] + bz[0] + bz[1]
-        ac = 1.0 if (is_fluid_dom_of(bc) > 0.5 and phi > -0.45 * dx and b_sum > 1.0e-12) else 0.0
+        ac = 1.0 if (is_fluid_dom_of(bc) > 0.5 and phi > -0.45 * dx and open_sum > 0.0) else 0.0
         w_in = 0.5 * sp_in_of(bc)
         w_out = 0.5 * sp_out_of(bc)
         c_k = (1.0 - w_out) * (1.0 - w_in)
@@ -1578,28 +1584,64 @@ if __name__ == "__main__":
     ]
 
     problems = [
-        {"id": "sk0_sdf_hull", "tests": wrap_tests(oracle_sk0_sdf_hull, g_a_nochi, g_b_nochi)},
-        {"id": "sk0_sdf_brick_hull", "tests": brick_tests},
-        {"id": "sk0_sdf_brick_craft", "tests": craft_tests},
-        {"id": "sk1a_cicsam_limiters", "tests": wrap_tests(oracle_sk1a_cicsam_limiters, g_a, g_b)},
-        {"id": "sk1b_cicsam_advance", "tests": wrap_tests(oracle_sk1b_cicsam_advance, g_a_1a, g_b_1a, with_sea=True)},
-        {"id": "sk2_mom_sa_predict", "tests": wrap_tests(oracle_sk2_mom_sa_predict, g_a, g_b, with_sea=True)},
+        {
+            "id": "sk0_sdf_hull",
+            "max_dispatches": 1,
+            "max_w_dyn": 11350.0,
+            "tests": wrap_tests(oracle_sk0_sdf_hull, g_a_nochi, g_b_nochi),
+        },
+        {
+            "id": "sk0_sdf_brick_hull",
+            "max_dispatches": 1,
+            "max_w_dyn": 9650.0,
+            "tests": brick_tests,
+        },
+        {
+            "id": "sk0_sdf_brick_craft",
+            "max_dispatches": 1,
+            "max_w_dyn": 18250.0,
+            "tests": craft_tests,
+        },
+        {
+            "id": "sk1a_cicsam_limiters",
+            "max_dispatches": 4,
+            "max_w_dyn": 365.0,
+            "tests": wrap_tests(oracle_sk1a_cicsam_limiters, g_a, g_b),
+        },
+        {
+            "id": "sk1b_cicsam_advance",
+            "max_dispatches": 4,
+            "max_w_dyn": 365.0,
+            "tests": wrap_tests(oracle_sk1b_cicsam_advance, g_a_1a, g_b_1a, with_sea=True),
+        },
+        {
+            "id": "sk2_mom_sa_predict",
+            "max_dispatches": 1,
+            "max_w_dyn": 1040.0,
+            "tests": wrap_tests(oracle_sk2_mom_sa_predict, g_a, g_b, with_sea=True),
+        },
         {
             "id": "sk3_prgh_rhs_init",
             "tol": 5e-6,
             "g3_budget": "F32 833:1 air-water Rhie-Chow divergence scaling (dx/dt)*divUf (~1.5e-6 rel vs 64-bit C99 oracle)",
+            "max_dispatches": 1,
+            "max_w_dyn": 230.0,
             "tests": wrap_tests(oracle_sk3_prgh_rhs_init, g_a, g_b, with_sea=True),
         },
         {
             "id": "sk4_prgh_poisson",
             "tol": 2e-5,
             "g3_budget": "F32 833:1 air-water cut-cell Jacobi Poisson cancellation: weighted neighbor pressures of ~5e2 cancel to ~1, so one F32 rounding is ~2.4e-5 (~1.6e-5 rel observed vs 64-bit C99 oracle)",
+            "max_dispatches": 1,
+            "max_w_dyn": 175.0,
             "tests": wrap_tests(oracle_sk4_prgh_poisson, g_a_3, g_b_3, with_sea=True),
         },
         {
             "id": "sk4_prgh_poisson_pcg",
             "tol": 2e-4,
             "g3_budget": "F32 833:1 air-water cut-cell MG-PCG iterative solve to 5e-7 relative residual vs 64-bit direct LU oracle across wave-maker/beach and closed-tank domains (kappa * 5e-7 solution error)",
+            "max_dispatches": 540,
+            "max_w_dyn": 4450.0,
             "tests": wrap_tests(oracle_sk4_prgh_poisson_pcg, g_a_3, g_b_3, with_sea=True) + [
                 {
                     "in": [[j_cell(c) for c in g_c_3], j_dims(dims), j_cfg(cfg_b), j_sea(SEA_OFF)],
@@ -1611,6 +1653,8 @@ if __name__ == "__main__":
             "id": "sk4_prgh_mg",
             "tol": 5e-5,
             "g3_budget": "F32 833:1 air-water cut-cell 3-V-cycle 5-level MG (66 sweeps) rounding accumulation vs 64-bit Python oracle (~1e-5 rel)",
+            "max_dispatches": 185,
+            "max_w_dyn": 1020.0,
             "tests": wrap_tests(oracle_sk4_prgh_mg, g_a_3, g_b_3, with_sea=True, with_mg_shapes=True) + [
                 {
                     "in": [[j_cell(c) for c in g_c_3], j_dims(dims), j_cfg(cfg_b), j_sea(SEA_OFF), *cut_mg_coarse_shapes_j(dims)],
@@ -1618,14 +1662,26 @@ if __name__ == "__main__":
                 },
             ],
         },
-        {"id": "sk5_vel_correct", "tests": wrap_tests(oracle_sk5_vel_correct, g_a_3, g_b_3, with_sea=True)},
+        {
+            "id": "sk5_vel_correct",
+            "max_dispatches": 1,
+            "max_w_dyn": 285.0,
+            "tests": wrap_tests(oracle_sk5_vel_correct, g_a_3, g_b_3, with_sea=True),
+        },
         {
             "id": "sk5_vof_vel_step",
             "tol": 1e-5,
             "g3_budget": "F32 833:1 air-water p_rgh density shift (rho(alpha_new) - rho(alpha_old)) * g * z amplifies F32 alpha rounding by ~1e3 (~3.6e-6 rel observed vs 64-bit C99 oracle)",
+            "max_dispatches": 14,
+            "max_w_dyn": 1265.0,
             "tests": wrap_tests(oracle_sk5_vof_vel_step, g_a_3, g_b_3, with_sea=True),
         },
-        {"id": "sk6_forces_moments", "tests": wrap_tests(oracle_sk6_forces_moments, g_a, g_b, out_is_grid=False)},
+        {
+            "id": "sk6_forces_moments",
+            "max_dispatches": 5,
+            "max_w_dyn": 295.0,
+            "tests": wrap_tests(oracle_sk6_forces_moments, g_a, g_b, out_is_grid=False),
+        },
     ]
 
     from gen_two_level_vof_seakeeping_fixtures import (
