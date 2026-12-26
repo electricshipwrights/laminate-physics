@@ -123,20 +123,17 @@ kernel def std14_vof_mules_grid[N](
   vel:    Buf[Vec3[F64], N],
   dims:   (I32, I32, I32),
 ): (Buf[Complex[F64], N], Buf[F64, N]) = {
-  val nbr6 = pullNbr6(alphas.view, dims)
-  val gsq = nbr6.map { nbr =>
-    val ((xm, xp), ((ym, yp), (zm, zp))) = nbr
-    val gx = 0.5 * (xp - xm)
-    val gy = 0.5 * (yp - ym)
-    val gz = 0.5 * (zp - zm)
+  val gsq = alphas.stencil6(dims, Halo.Periodic).map { a =>
+    val gx = 0.5 * (a.xp - a.xm)
+    val gy = 0.5 * (a.yp - a.ym)
+    val gz = 0.5 * (a.zp - a.zm)
     gx.sq + gy.sq + gz.sq
   }.toBuf
-  val cells = alphas.view.zip(vel.view)
+  val cells = View.zip(alphas, vel)
   val stX = mulesEastStencil4(cells, gsq.view, dims, (1, 0, 0))
   val stY = mulesEastStencil4(cells, gsq.view, dims, (0, 1, 0))
   val stZ = mulesEastStencil4(cells, gsq.view, dims, (0, 0, 1))
-  val (ex, ey, ez) = stX.zip(stY).zip(stZ).map { (stXY, sz) =>
-    val (sx, sy) = stXY
+  val (ex, ey, ez) = View.map(stX, stY, stZ) { (sx, sy, sz) =>
     val ((xLL, gxL), ((xL, xR), (gxR, xRR))) = sx
     val ((yLL, gyL), ((yL, yR), (gyR, yRR))) = sy
     val ((zLL, gzL), ((zL, zR), (gzR, zRR))) = sz
@@ -145,7 +142,7 @@ kernel def std14_vof_mules_grid[N](
       cicsamFaceFlux(yLL._1, yL._1, yR._1, yRR._1, gyL, gyR, 0.1 * 0.5 * (yL._2.y + yR._2.y), 1.0),
       cicsamFaceFlux(zLL._1, zL._1, zR._1, zRR._1, gzL, gzR, 0.1 * 0.5 * (zL._2.z + zR._2.z), 1.0),
     )
-  }.unzipToBuf
+  }.toBufs
   val rLims = mulesLimitersFromEast(alphas.view, ex.view, ey.view, ez.view, dims).toBuf
   val div = mulesDivFromEast(rLims.view, ex.view, ey.view, ez.view, dims).toBuf
   (rLims, div)
@@ -196,36 +193,41 @@ kernel def std18_cutcell_ops[N](
   spongeW: Buf[F64, N],
   dims:    (I32, I32, I32),
 ): Buf[((F64, F64), ((F64, F64), (F64, F64))), N] = {
-  val (fm, nw, pFree) = bcTag.view.map { t =>
+  val (fm, nw, pFree, zeroBuf) = bcTag.view.map { t =>
     val f: F64 = cutIsFluidDom(t)
     val n: F64 = cutNotWall(t)
     val pf: F64 = select(t == BcFluid, 1.0, 0.0)
-    (f, n, pf)
-  }.unzipToBuf
+    val z: F64 = 0.0
+    (f, n, pf, z)
+  }.toBufs
   val ap = cutFaceApertures(chi, fm, dims)
-  val apP = cutFaceApertures(chi, nw, dims)
-  val gScale = cutGradScale(nw, dims)
+  val (apPX, apPY, apPZ, gScale) = View.map(
+    cutFaceAperturesView(chi, nw, dims),
+    cutGradScaleView(nw, dims),
+  ) { (a3, gs) => (a3._1, a3._2, a3._3, gs) }.toBufs
+  val apP: CutFace3[F64, N] = (apPX, apPY, apPZ)
   val invDx = 4.0
   val invDx2 = 16.0
   val dt = 0.02
-  val lapA = cutLapFromAp(alpha, ap, dims, invDx2)
-  val advA = cutAdvectUpwind(alpha, vel, ap, dims, invDx)
-  val rho = alpha.map { a => rhoOf(a) }
+  val (lapA, advA, rho) = View.toBufs(
+    cutLapFromApView(alpha, ap, dims, invDx2),
+    cutAdvectUpwindView(alpha, vel, ap, dims, invDx),
+    alpha.view.map { a => rhoOf(a) },
+  )
   val beta = cutFaceMobility(rho, apP, fm, dims)
   val buoy = cutFaceBuoyancy(rho, fm, zRel, dims, 9.81)
-  val zeroBuf = chi.map { _ => 0.0 }
-  val rhs = cutPrghRhs(vel, pFree, zeroBuf, apP, beta, buoy, fm, dims, invDx, dt)
-  val av = cutPoissonApply(p, pFree, beta, dims, invDx2, 1e-6, 1.0)
-  val diag = cutPoissonDiag(pFree, beta, invDx2, 1e-6, 1.0)
-  lapA.view.zip(advA.view)
-    .zip(rhs.view.zip(av.view))
-    .zip(diag.view.zip(gScale.view.zip(spongeW.view)))
-    .map { (rest, dgs) =>
-      val ((la, aa), (rh, a)) = rest
-      val (dg, (gs, sw)) = dgs
-      val spNet = cutSpongeWaveWeight(sw) - cutSpongeCalmWeight(sw)
-      ((la, aa), ((rh, a), (dg + gs.x, spNet)))
-    }.toBuf
+  View.map(
+    lapA,
+    advA,
+    cutPrghRhsView(vel, pFree, zeroBuf, apP, beta, buoy, fm, dims, invDx, dt),
+    cutPoissonApplyView(p, pFree, beta, dims, invDx2, 1e-6, 1.0),
+    cutPoissonDiagView(pFree, beta, invDx2, 1e-6, 1.0),
+    gScale,
+    spongeW,
+  ) { (la, aa, rh, a, dg, gs, sw) =>
+    val spNet = cutSpongeWaveWeight(sw) - cutSpongeCalmWeight(sw)
+    ((la, aa), ((rh, a), (dg + gs.x, spNet)))
+  }.toBuf
 }
 
 // `@grad` 6-DOF symplectic Newton-Euler rigid-body dynamics (`stdlib/rigid6dof.{lam,lay}`):
