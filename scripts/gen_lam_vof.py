@@ -286,6 +286,25 @@ def make_vof_fixture(seed, cfg_scheme):
     return grid, dims, cfg
 
 
+def oracle_vof4_plic_step(grid, dims, cfg, order_xyz=True):
+    import plic_vof_oracle as pvo
+    dt_dx, d_theta = cfg[0], cfg[1]
+    alphas = [c[0] for c in grid]
+    cc = [1.0 if a >= 0.5 else 0.0 for a in alphas]
+    phi_x = [dt_dx * math.cos(c[1]) * c[4] for c in grid]
+    phi_y = [dt_dx * math.cos(c[1]) * c[5] for c in grid]
+    phi_z = [dt_dx * math.cos(c[1]) * c[6] for c in grid]
+    if order_xyz:
+        a1 = pvo.plic_axis_sweep_periodic(alphas, cc, phi_x, dims, 0, f32=True)
+        a2 = pvo.plic_axis_sweep_periodic(a1, cc, phi_y, dims, 1, f32=True)
+        a3 = pvo.plic_axis_sweep_periodic(a2, cc, phi_z, dims, 2, f32=True)
+    else:
+        a1 = pvo.plic_axis_sweep_periodic(alphas, cc, phi_z, dims, 2, f32=True)
+        a2 = pvo.plic_axis_sweep_periodic(a1, cc, phi_y, dims, 1, f32=True)
+        a3 = pvo.plic_axis_sweep_periodic(a2, cc, phi_x, dims, 0, f32=True)
+    return [(a3[i], c[1] + d_theta, c[2], c[3], c[4], c[5], c[6]) for i, c in enumerate(grid)]
+
+
 def generate_problems():
     os.makedirs(VOF_DIR, exist_ok=True)
     # Test #1: 3D Isotropic Unit-Normal Weller + 2-Pass MULES
@@ -301,6 +320,10 @@ def generate_problems():
         m1 = sum(x[0] for x in g_adv)
         assert abs(m1 - m0) < 1e-13, f"Fixture {idx} mass drift: {m0} -> {m1}"
         assert all(0.0 <= x[0] <= 1.0 for x in g_adv), f"Fixture {idx} out of [0,1]"
+        g_px = oracle_vof4_plic_step(g, d, c, order_xyz=True)
+        g_pz = oracle_vof4_plic_step(g, d, c, order_xyz=False)
+        assert abs(sum(x[0] for x in g_px) - m0) < 1e-13, f"PLIC XYZ mass drift on fixture {idx}"
+        assert abs(sum(x[0] for x in g_pz) - m0) < 1e-13, f"PLIC ZYX mass drift on fixture {idx}"
 
     # For @vof2 tests, feed the realistic limiter output `g_lim` from @vof1!
     g1_lim = oracle_vof1_mules_limiters(g1, d1, c1)
@@ -313,6 +336,14 @@ def generate_problems():
     tcs_v2 = [
         {"in": [[j_vcell(x) for x in gl], j_dims(d), j_vcfg(c)], "out": [j_vcell(x) for x in oracle_vof2_mules_advance(gl, d, c)]}
         for gl, d, c in [(g1_lim, d1, c1), (g2_lim, d2, c2)]
+    ]
+    tcs_v4_xyz = [
+        {"in": [[j_vcell(x) for x in g], j_dims(d), j_vcfg(c)], "out": [j_vcell(x) for x in oracle_vof4_plic_step(g, d, c, True)]}
+        for g, d, c in [(g1, d1, c1), (g2, d2, c2)]
+    ]
+    tcs_v4_zyx = [
+        {"in": [[j_vcell(x) for x in g], j_dims(d), j_vcfg(c)], "out": [j_vcell(x) for x in oracle_vof4_plic_step(g, d, c, False)]}
+        for g, d, c in [(g1, d1, c1), (g2, d2, c2)]
     ]
 
     problems = [
@@ -343,6 +374,26 @@ def generate_problems():
     vof3_prob["max_dispatches"] = 21
     vof3_prob["max_w_dyn"] = 2330.0
     problems.append(vof3_prob)
+    problems.extend([
+        {
+            "id": "vof4_plic_xyz",
+            "title": "3D Geometric VOF: MYC-PLIC + Conservative Weymouth-Yue Split (X -> Y -> Z)",
+            "effect": "( StateGrid Dims VofCfg -- StateGrid )",
+            "description": "Reconstructs sharp piecewise-linear interfaces via 2-pass MYC normals and Scardovelli-Zaleski cube inversion, advecting volume fraction conservatively via Weymouth-Yue X->Y->Z split sweeps.",
+            "max_dispatches": 11,
+            "max_w_dyn": 1050.0,
+            "tests": tcs_v4_xyz,
+        },
+        {
+            "id": "vof4_plic_zyx",
+            "title": "3D Geometric VOF: MYC-PLIC + Conservative Weymouth-Yue Split (Z -> Y -> X)",
+            "effect": "( StateGrid Dims VofCfg -- StateGrid )",
+            "description": "Strang-symmetric companion Z->Y->X Weymouth-Yue MYC-PLIC split step for 2nd-order time-reversible geometric VOF advection.",
+            "max_dispatches": 11,
+            "max_w_dyn": 1050.0,
+            "tests": tcs_v4_zyx,
+        },
+    ])
 
     out_path = os.path.join(VOF_DIR, "problems.json")
     gen_ids = {p["id"] for p in problems}

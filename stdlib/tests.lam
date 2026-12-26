@@ -155,8 +155,8 @@ def evalStd22KwSst(in22) = {
   (f12, (kwNew, nuTNew))
 }
 
-def evalStd23RollDamping(in23) = {
-  val (((rho, nu), (omega, pRoll)), (((lpp, beam), (draft, sWet)), (((cb, cm), (og, sigma)), dx))) = in23
+def evalStd24RollDamping(in24) = {
+  val (((rho, nu), (omega, pRoll)), (((lpp, beam), (draft, sWet)), (((cb, cm), (og, sigma)), dx))) = in24
   val rF = katoRollRadius(beam, draft, cb, og)
   val bF = katoFrictionCoeff(rho, sWet, rF, nu, omega)
   val crSec = ikedaSectionCr(beam, draft, sigma, og)
@@ -168,8 +168,8 @@ def evalStd23RollDamping(in23) = {
   (((rF, bF), (crSec, bE2Sec)), ((crKaw, bE2Kaw), (mSec, mKaw)))
 }
 
-def evalStd24RollDampingBkSpeed(in24) = {
-  val (((rho, uFwd), (omega, phiRef)), (((lpp, beam), (draft, cm)), (((og, sigma), (bBk, lBk)), (bF0, bE20)))) = in24
+def evalStd25RollDampingBkSpeed(in25) = {
+  val (((rho, uFwd), (omega, phiRef)), (((lpp, beam), (draft, cm)), (((og, sigma), (bBk, lBk)), (bF0, bE20)))) = in25
   val fFric = katoFrictionSpeedFactor(uFwd, omega, lpp)
   val fEddy = ikedaEddySpeedFactor(uFwd, omega, lpp)
   val bL = ikedaHullLiftCoeff(rho, uFwd, lpp, beam, draft, cm, og)

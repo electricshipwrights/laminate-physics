@@ -293,18 +293,34 @@ kernel def std22_kw_sst(
   evalStd22KwSst(in22)
 }
 
+// 3D Geometric VOF (MYC-PLIC + dilatation-cancelled Weymouth-Yue + consistent mass-momentum transport):
+// verifies Scardovelli-Zaleski cube inversion, MYC normals, exact freestream velocity preservation across
+// 833:1 density jumps, cut-cell `volFrac`, and exact 3rd-sweep dilatation cancellation.
+kernel def std23_plic_vof[N](
+  alpha:    Buf[F64, N],
+  vel:      Buf[Vec3[F64], N],
+  volFracs: Buf[F64, N],
+  opPhiX:   Buf[Complex[F64], N],
+  opPhiY:   Buf[Complex[F64], N],
+  opPhiZ:   Buf[Complex[F64], N],
+  dims:     (I32, I32, I32),
+  uCap:     F64,
+): (Buf[F64, N], Buf[Vec3[F64], N]) = {
+  plicMomWeymouthYueStepVolFracXyz(alpha, vel, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, uCap, true)
+}
+
 // `@grad` zero-speed bare-hull Kato skin-friction + Ikeda (1977) sectional eddy + Kawahara (2009) whole-hull roll damping.
 @grad
-kernel def std23_roll_damping(
-  in23: (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), F64))),
+kernel def std24_roll_damping(
+  in24: (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), F64))),
 ): (((F64, F64), (F64, F64)), ((F64, F64), (F64, F64))) = {
-  evalStd23RollDamping(in23)
+  evalStd24RollDamping(in24)
 }
 
 // `@grad` Ikeda bilge-keel (B_BKN0, B_BKH0, B_BKL) and forward-speed (B_F(U), B_E(U), B_L(U)) roll damping.
 @grad
-kernel def std24_roll_damping_bk_speed(
-  in24: (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), (F64, F64)))),
+kernel def std25_roll_damping_bk_speed(
+  in25: (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), (((F64, F64), (F64, F64)), (F64, F64)))),
 ): (((F64, F64), (F64, F64)), ((F64, F64), (F64, F64))) = {
-  evalStd24RollDampingBkSpeed(in24)
+  evalStd25RollDampingBkSpeed(in25)
 }
