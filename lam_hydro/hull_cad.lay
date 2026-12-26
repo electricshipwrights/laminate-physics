@@ -546,9 +546,12 @@ kernel def hull_vbs_system_axis_f64[N, NUK, NVK, NUS, NC](
   val rbSlope = 3.0 / hEdge
   val rbDiag = params.rbWeight * rbSlope * rbSlope
 
-  val hasFade = (params.fadeTanW > 0.0 || params.fadeCurvW > 0.0) && (params.fadeV > 1.0e-4) && (params.fadeV < 1.0 - 1.0e-4)
+  val vMinK = vKnots(3)
+  val vMaxK = vKnots(nV)
+  val vDomSpan = (vMaxK - vMinK).max(1.0e-12)
+  val hasFade = (params.fadeTanW > 0.0 || params.fadeCurvW > 0.0) && (params.fadeV > vMinK + 1.0e-4 * vDomSpan) && (params.fadeV < vMaxK - 1.0e-4 * vDomSpan)
   val lastV = nV - 1
-  val vCh = params.fadeV.clamp(vKnots(3), vKnots(nV))
+  val vCh = params.fadeV.clamp(vMinK, vMaxK)
   // Left & right spans adjacent to `fadeV` (triple-knot chine)
   val (vL0, _) = (0 until 10).foldLeft((3, nV)) { (st, _) =>
     val (lo, hi) = st
@@ -789,7 +792,9 @@ kernel def hull_vbs_system_axis_f64[N, NUK, NVK, NUS, NC](
 // triangle mesh (starboard skin + port mirror + deck cap + optional transom/bow caps) in exact
 // `MeshTri[F32]` binary layout ready to feed zero-copy into `geom.sdf_mesh_bake.sdf_mesh_eval_f32`.
 //
-// Total triangles `NT = 4*(US-1)*(VS-1) + 2*(US-1) + (capTransom + capBow)*(1 + 2*(VS-2))`.
+// Total triangles:
+//   `NT = 4*(US-1)*(VS-1) + 2*(US-1) - (1-capBow) - (1-capTransom) + (capTransom + capBow)*(1 + 2*(VS-2))`
+// (each closed end omits its single degenerate stem/stern deck triangle where `p == m`).
 kernel def hull_vbs_watertight_tris_f32[N, NUK, NVK, US, VS, NT](
   controls:   Buf[Vec3[F64], N],
   uKnots:     Buf[F64, NUK],
@@ -880,7 +885,7 @@ kernel def hull_vbs_watertight_tris_f32[N, NUK, NVK, US, VS, NT](
   val vs1 = nVs - 1
   val nStbd = 2 * us1 * vs1
   val nPort = nStbd
-  val nDeck = if (capBow == 0) { 2 * us1 - 1 } else { 2 * us1 }
+  val nDeck = 2 * us1 - (if (capBow == 0) { 1 } else { 0 }) - (if (capTransom == 0) { 1 } else { 0 })
   val nEndCap = 1 + 2 * (nVs - 2)
   val nTr = if (capTransom != 0) { nEndCap } else { 0 }
 
@@ -1084,8 +1089,13 @@ kernel def hull_vbs_sdf_bake_f64[N, NUK, NVK, SU, SV, NST, NP](
   val vMin = vKnots(3); val vMax = vKnots(nV)
   val nSu = seedU.size; val nSv = seedV.size
   val symY = params.symY
-  val hasChine = (params.vChine > 1.0e-4) && (params.vChine < 1.0 - 1.0e-4)
-  val vSplit = if (hasChine) { params.vChine } else { 1.0 }
+  val uDomSpan = (uMax - uMin).max(1.0e-12)
+  val vDomSpan = (vMax - vMin).max(1.0e-12)
+  val hasChine = (params.vChine > vMin + 1.0e-4 * vDomSpan) && (params.vChine < vMax - 1.0e-4 * vDomSpan)
+  val vSplit = if (hasChine) { params.vChine } else { vMax }
+  val maxStep2D = 0.25 * uDomSpan.max(vDomSpan)
+  val maxStepU = 0.25 * uDomSpan
+  val maxStepV = 0.25 * vDomSpan
 
   // Stage 1: Exact conservative hull AABB via convex-hull property of B-spline controls
   val big = 1.0e30
@@ -1093,7 +1103,9 @@ kernel def hull_vbs_sdf_bake_f64[N, NUK, NVK, SU, SV, NST, NP](
   val bbMax0 = Vec3(-big, -big, -big)
   val bbMin = controls.view.fold(bbMin0) { (a, b) => Vec3(a.x.min(b.x), a.y.min(b.y), a.z.min(b.z)) }
   val bbMax = controls.view.fold(bbMax0) { (a, b) => Vec3(a.x.max(b.x), a.y.max(b.y), a.z.max(b.z)) }
-  val boxPad = 0.05
+  val bbDiag = (bbMax - bbMin).normSq.sqrt.max(1.0e-6)
+  val boxPad = (0.01 * bbDiag).max(1.0e-4)
+  val nearDist = (0.015 * bbDiag).max(1.0e-4)
   val xLo = bbMin.x - boxPad; val xHi = bbMax.x + boxPad
   val yHi = bbMax.y.max(symY) + boxPad
   val zLo = bbMin.z - boxPad; val zHi = bbMax.z + boxPad
@@ -1173,48 +1185,59 @@ kernel def hull_vbs_sdf_bake_f64[N, NUK, NVK, SU, SV, NST, NP](
   }
 
   // Stage 3b: Parallel seed finder across all `(SU x SV)` surface points & cap boundaries
-  // via `Solver.converge` over `i = 0..nSu-1` (works for arbitrary `SU` and `SV <= 32`).
+  // via `Solver.converge` over `i = 0..nSu-1` (tracks independent seeds on both sides of `vSplit`
+  // for hull skin AND transom/bow caps; supports arbitrary `SU` and `SV <= 32`).
+  val uMidDef = 0.5 * (uMin + uMax)
+  val vLoDef = 0.5 * (vMin + vSplit)
+  val vHiDef = 0.5 * (vSplit + vMax)
   val s0Init = (0 until NP).map { _ =>
     (
-      ((big, 0.5, 0.25 * vSplit), (big, 0.5, 0.5 * (vSplit + 1.0))),
-      ((big, 0.5), (big, 0.5), (big, 0.5)),
+      ((big, uMidDef, vLoDef), (big, uMidDef, vHiDef), (big, uMidDef)),
+      ((big, uMidDef), ((big, vLoDef), (big, vHiDef)), ((big, vLoDef), (big, vHiDef))),
     )
   }.toBuf
   val (seeds, _) = Solver.converge((s0Init, 0), 0.5, nSu) { st =>
     val (curSeeds, i) = st
-    val ui = seedU(i)
+    val ui = seedU(i).clamp(uMin, uMax)
     val nextSeeds = pts.view.zip(curSeeds.view).map { (pRaw, cur) =>
       val p = Vec3(pRaw.x, symY + (pRaw.y - symY).abs, pRaw.z)
-      val ((p0St, p1St), (dkSt, trSt, bwSt)) = cur
-      val (nP0, nP1, nTr, nBw) = (0 until 32).foldLeft((p0St, p1St, trSt, bwSt)) { (acc, j) =>
+      val ((p0St, p1St, klSt), (dkSt, (tr0St, tr1St), (bw0St, bw1St))) = cur
+      val (nP0, nP1, nTr, nBw) = (0 until 32).foldLeft((p0St, p1St, (tr0St, tr1St), (bw0St, bw1St))) { (acc, j) =>
         if (j >= nSv) {
           acc
         } else {
           val q = seedGrid(i, j)
           val d2 = (q - p).dot(q - p)
-          val vj = seedV(j)
+          val vj = seedV(j).clamp(vMin, vMax)
           val a0 = if (vj <= vSplit + 1.0e-9 && d2 < acc._1._1) { (d2, ui, vj.min(vSplit)) } else { acc._1 }
           val a1 = if (hasChine && vj >= vSplit - 1.0e-9 && d2 < acc._2._1) { (d2, ui, vj.max(vSplit)) } else { acc._2 }
           val aT = if (i == nSu - 1) {
             val (d2c, _, _) = vbsSymCapEval(p, q, symY)
-            if (d2c < acc._3._1) { (d2c, vj) } else { acc._3 }
+            val t0 = if (vj <= vSplit + 1.0e-9 && d2c < acc._3._1._1) { (d2c, vj.min(vSplit)) } else { acc._3._1 }
+            val t1 = if (hasChine && vj >= vSplit - 1.0e-9 && d2c < acc._3._2._1) { (d2c, vj.max(vSplit)) } else { acc._3._2 }
+            (t0, t1)
           } else { acc._3 }
           val aB = if (i == 0) {
             val (d2c, _, _) = vbsSymCapEval(p, q, symY)
-            if (d2c < acc._4._1) { (d2c, vj) } else { acc._4 }
+            val b0 = if (vj <= vSplit + 1.0e-9 && d2c < acc._4._1._1) { (d2c, vj.min(vSplit)) } else { acc._4._1 }
+            val b1 = if (hasChine && vj >= vSplit - 1.0e-9 && d2c < acc._4._2._1) { (d2c, vj.max(vSplit)) } else { acc._4._2 }
+            (b0, b1)
           } else { acc._4 }
           (a0, a1, aT, aB)
         }
       }
+      val qKl = seedGrid(i, 0)
+      val d2Kl = (qKl - p).dot(qKl - p)
+      val nKl = if (d2Kl < klSt._1) { (d2Kl, ui) } else { klSt }
       val (d2Dk, _, _) = vbsSymCapEval(p, seedGrid(i, nSv - 1), symY)
       val nDk = if (d2Dk < dkSt._1) { (d2Dk, ui) } else { dkSt }
-      ((nP0, nP1), (nDk, nTr, nBw))
+      ((nP0, nP1, nKl), (nDk, nTr, nBw))
     }.toBuf
     val nextI = i + 1
     ((nextSeeds, nextI), if (nextI >= nSu) { 0.0 } else { 1.0 })
   }
 
-  // Stage 4: Direct per-point 2x2 B-spline Newton + 1D ruled-cap Newton
+  // Stage 4: Monotonic backtracking 2x2 B-spline Newton + 1D keel & ruled-cap Newton (both sides of chine)
   val twoPi = 6.2831853071795864769
   val zV = Vec3(0.0d, 0.0d, 0.0d)
   val eX = Vec3(1.0d, 0.0d, 0.0d)
@@ -1224,12 +1247,13 @@ kernel def hull_vbs_sdf_bake_f64[N, NUK, NVK, SU, SV, NST, NP](
   (0 until NP).map { pid =>
     val pRaw = pts(pid)
     val p = Vec3(pRaw.x, symY + (pRaw.y - symY).abs, pRaw.z)
-    val (((_, u0P0, v0P0), (_, u0P1, v0P1)), ((_, uSeedD), (_, vSeedT), (_, vSeedB))) = seeds(pid)
+    val (((_, u0P0, v0P0), (_, u0P1, v0P1), (_, uSeedK)), ((_, uSeedD), ((_, vSeedT0), (_, vSeedT1)), ((_, vSeedB0), (_, vSeedB1)))) = seeds(pid)
 
-    // --- 4b. 8-iter 2x2 safeguarded Newton on Panel 0 [0, vSplit] ---
-    val (uP0, vP0, fP0, qP0, nP0) = (0 until 8).foldLeft((u0P0, v0P0, big, zV, eY)) { (st, _) =>
-      val (u, v, _, _, _) = st
-      val side0 = if (v >= vSplit - 1.0e-11 && vSplit > 0.0) { -1 } else { 1 }
+    // --- 4b. 10-iter monotonic backtracking 2x2 Newton on Panel 0 [vMin, vSplit] ---
+    // Single-eval state machine: accepts step only when `d2 < d2Best`, else shrinks `alpha *= 0.35`.
+    val ((uP0, vP0, d2End0, q0End, nEnd0), _) = (0 until 10).foldLeft(((u0P0, v0P0, big, zV, eY), (u0P0, v0P0, 0.0d, 0.0d, 1.0d))) { (st, _) =>
+      val ((uB, vB, d2B, qB, nB), (u, v, sDu, sDv, alpha)) = st
+      val side0 = if (v >= vSplit - 1.0e-11 && vSplit > vMin) { -1 } else { 1 }
       val uSpan = if (u <= uMin) {
         val (s, _) = (0 until 4).foldLeft((3, 0)) { (a, _) => if (a._1 < lastU && uKnots(a._1 + 1) <= uKnots(a._1)) { (a._1 + 1, 0) } else { a } }; s
       } else if (u >= uMax) {
@@ -1263,56 +1287,26 @@ kernel def hull_vbs_sdf_bake_f64[N, NUK, NVK, SU, SV, NST, NP](
       }
       val r = q - p
       val d2 = r.dot(r)
-      val nRaw = sV.cross(sU)
-      val nLen = nRaw.normSq.sqrt
-      val nHat = if (nLen > 1.0e-12) { nRaw * (1.0 / nLen) } else { eY }
-      val (du, dv) = vbsNewton2DStep(u, v, uMin, uMax, vMin, vSplit, r, sU, sV, sUU, sUV, sVV)
-      // Damped step with 3-level backtracking check via quadratic Taylor acceptance
-      val stepLen = (du * du + dv * dv).sqrt
-      val sc = if (stepLen > 0.25) { 0.25 / stepLen } else { 1.0 }
-      val uNext = (u + sc * du).clamp(uMin, uMax)
-      val vNext = (v + sc * dv).clamp(vMin, vSplit)
-      (uNext, vNext, d2, q, nHat)
+      if (d2 < d2B) {
+        val nRaw = sV.cross(sU)
+        val nLen = nRaw.normSq.sqrt
+        val nHat = if (nLen > 1.0e-12) { nRaw * (1.0 / nLen) } else { nB }
+        val (du0, dv0) = vbsNewton2DStep(u, v, uMin, uMax, vMin, vSplit, r, sU, sV, sUU, sUV, sVV)
+        val stepLen = (du0 * du0 + dv0 * dv0).sqrt
+        val sc = if (stepLen > maxStep2D) { maxStep2D / stepLen } else { 1.0 }
+        val du = sc * du0; val dv = sc * dv0
+        ((u, v, d2, q, nHat), ((u + du).clamp(uMin, uMax), (v + dv).clamp(vMin, vSplit), du, dv, 1.0d))
+      } else {
+        val aNext = 0.35 * alpha
+        ((uB, vB, d2B, qB, nB), ((uB + aNext * sDu).clamp(uMin, uMax), (vB + aNext * sDv).clamp(vMin, vSplit), sDu, sDv, aNext))
+      }
     }
+    val sideP0 = if (vP0 >= vSplit - 1.0e-11 && vSplit > vMin) { -1 } else { 1 }
 
-    // Final exact evaluation at converged Panel 0 footpoint `(uP0, vP0)`
-    val sideP0 = if (vP0 >= vSplit - 1.0e-11 && vSplit > 0.0) { -1 } else { 1 }
-    val uSp0 = if (uP0 <= uMin) {
-      val (s, _) = (0 until 4).foldLeft((3, 0)) { (a, _) => if (a._1 < lastU && uKnots(a._1 + 1) <= uKnots(a._1)) { (a._1 + 1, 0) } else { a } }; s
-    } else if (uP0 >= uMax) {
-      val (s, _) = (0 until 4).foldLeft((lastU, 0)) { (a, _) => if (a._1 > 3 && uKnots(a._1 + 1) <= uKnots(a._1)) { (a._1 - 1, 0) } else { a } }; s
-    } else {
-      val (lo0, _) = (0 until 10).foldLeft((3, nU)) { (a, _) => if (a._2 - a._1 <= 1) { a } else { val mid = (a._1 + a._2) / 2; if (uKnots(mid) <= uP0) { (mid, a._2) } else { (a._1, mid) } } }
-      val (s, _) = (0 until 4).foldLeft((lo0, 0)) { (a, _) => if (a._1 < lastU && uKnots(a._1 + 1) <= uKnots(a._1)) { (a._1 + 1, 0) } else { a } }; s
-    }
-    val vSp0 = if (vP0 <= vMin) {
-      val (s, _) = (0 until 4).foldLeft((3, 0)) { (a, _) => if (a._1 < lastV && vKnots(a._1 + 1) <= vKnots(a._1)) { (a._1 + 1, 0) } else { a } }; s
-    } else if (vP0 >= vMax) {
-      val (s, _) = (0 until 4).foldLeft((lastV, 0)) { (a, _) => if (a._1 > 3 && vKnots(a._1 + 1) <= vKnots(a._1)) { (a._1 - 1, 0) } else { a } }; s
-    } else if (sideP0 < 0) {
-      val (lo0, _) = (0 until 10).foldLeft((3, nV)) { (a, _) => if (a._2 - a._1 <= 1) { a } else { val mid = (a._1 + a._2) / 2; if (vKnots(mid) < vP0) { (mid, a._2) } else { (a._1, mid) } } }
-      val (s, _) = (0 until 4).foldLeft((lo0, 0)) { (a, _) => if (a._1 > 3 && vKnots(a._1 + 1) <= vKnots(a._1)) { (a._1 - 1, 0) } else { a } }; s
-    } else {
-      val (lo0, _) = (0 until 10).foldLeft((3, nV)) { (a, _) => if (a._2 - a._1 <= 1) { a } else { val mid = (a._1 + a._2) / 2; if (vKnots(mid) <= vP0) { (mid, a._2) } else { (a._1, mid) } } }
-      val (s, _) = (0 until 4).foldLeft((lo0, 0)) { (a, _) => if (a._1 < lastV && vKnots(a._1 + 1) <= vKnots(a._1)) { (a._1 + 1, 0) } else { a } }; s
-    }
-    val dUP0 = vbsCubicDerivs(uP0, uKnots(uSp0 - 2), uKnots(uSp0 - 1), uKnots(uSp0), uKnots(uSp0 + 1), uKnots(uSp0 + 2), uKnots(uSp0 + 3))
-    val dVP0 = vbsCubicDerivs(vP0, vKnots(vSp0 - 2), vKnots(vSp0 - 1), vKnots(vSp0), vKnots(vSp0 + 1), vKnots(vSp0 + 2), vKnots(vSp0 + 3))
-    val (q0End, sU0End, sV0End) = (0 until 16).foldLeft((zV, zV, zV)) { (acc, k) =>
-      val rv = k / 4; val ru = k - rv * 4
-      val cp = controls((vSp0 - 3 + rv) * nU + (uSp0 - 3 + ru))
-      (acc._1 + cp * (vbsPick0(dUP0, ru) * vbsPick0(dVP0, rv)),
-       acc._2 + cp * (vbsPick1(dUP0, ru) * vbsPick0(dVP0, rv)),
-       acc._3 + cp * (vbsPick0(dUP0, ru) * vbsPick1(dVP0, rv)))
-    }
-    val d2End0 = (q0End - p).dot(q0End - p)
-    val nRaw0 = sV0End.cross(sU0End)
-    val nEnd0 = if (nRaw0.normSq.sqrt > 1.0e-12) { nRaw0 * (1.0 / nRaw0.normSq.sqrt) } else { nP0 }
-
-    // --- 4c. Optional 8-iter 2x2 Newton on Panel 1 [vSplit, 1] when `hasChine` ---
-    val (bestD2_1, bestQ_1, bestN_1, bestU_1, bestV_1, bestSide_1) = if (hasChine) {
-      val (uP1, vP1, _, _, _) = (0 until 8).foldLeft((u0P1, v0P1, big, zV, eY)) { (st, _) =>
-        val (u, v, _, _, _) = st
+    // --- 4c. Optional 10-iter monotonic backtracking 2x2 Newton on Panel 1 [vSplit, vMax] when `hasChine` ---
+    val (d2End1, q1End, nEnd1, uP1, vP1) = if (hasChine) {
+      val ((uB1, vB1, d2B1, qB1, nB1), _) = (0 until 10).foldLeft(((u0P1, v0P1, big, zV, eY), (u0P1, v0P1, 0.0d, 0.0d, 1.0d))) { (st, _) =>
+        val ((uB, vB, d2B, qB, nB), (u, v, sDu, sDv, alpha)) = st
         val uSpan = if (u <= uMin) {
           val (s, _) = (0 until 4).foldLeft((3, 0)) { (a, _) => if (a._1 < lastU && uKnots(a._1 + 1) <= uKnots(a._1)) { (a._1 + 1, 0) } else { a } }; s
         } else if (u >= uMax) {
@@ -1340,47 +1334,85 @@ kernel def hull_vbs_sdf_bake_f64[N, NUK, NVK, SU, SV, NST, NP](
           )
         }
         val r = q - p
-        val (du, dv) = vbsNewton2DStep(u, v, uMin, uMax, vSplit, vMax, r, sU, sV, sUU, sUV, sVV)
-        val stepLen = (du * du + dv * dv).sqrt
-        val sc = if (stepLen > 0.25) { 0.25 / stepLen } else { 1.0 }
-        ((u + sc * du).clamp(uMin, uMax), (v + sc * dv).clamp(vSplit, vMax), r.dot(r), q, eY)
+        val d2 = r.dot(r)
+        if (d2 < d2B) {
+          val nRaw = sV.cross(sU)
+          val nLen = nRaw.normSq.sqrt
+          val nHat = if (nLen > 1.0e-12) { nRaw * (1.0 / nLen) } else { nB }
+          val (du0, dv0) = vbsNewton2DStep(u, v, uMin, uMax, vSplit, vMax, r, sU, sV, sUU, sUV, sVV)
+          val stepLen = (du0 * du0 + dv0 * dv0).sqrt
+          val sc = if (stepLen > maxStep2D) { maxStep2D / stepLen } else { 1.0 }
+          val du = sc * du0; val dv = sc * dv0
+          ((u, v, d2, q, nHat), ((u + du).clamp(uMin, uMax), (v + dv).clamp(vSplit, vMax), du, dv, 1.0d))
+        } else {
+          val aNext = 0.35 * alpha
+          ((uB, vB, d2B, qB, nB), ((uB + aNext * sDu).clamp(uMin, uMax), (vB + aNext * sDv).clamp(vSplit, vMax), sDu, sDv, aNext))
+        }
       }
-      val uSp1 = if (uP1 <= uMin) {
-        val (s, _) = (0 until 4).foldLeft((3, 0)) { (a, _) => if (a._1 < lastU && uKnots(a._1 + 1) <= uKnots(a._1)) { (a._1 + 1, 0) } else { a } }; s
-      } else if (uP1 >= uMax) {
-        val (s, _) = (0 until 4).foldLeft((lastU, 0)) { (a, _) => if (a._1 > 3 && uKnots(a._1 + 1) <= uKnots(a._1)) { (a._1 - 1, 0) } else { a } }; s
-      } else {
-        val (lo0, _) = (0 until 10).foldLeft((3, nU)) { (a, _) => if (a._2 - a._1 <= 1) { a } else { val mid = (a._1 + a._2) / 2; if (uKnots(mid) <= uP1) { (mid, a._2) } else { (a._1, mid) } } }
-        val (s, _) = (0 until 4).foldLeft((lo0, 0)) { (a, _) => if (a._1 < lastU && uKnots(a._1 + 1) <= uKnots(a._1)) { (a._1 + 1, 0) } else { a } }; s
-      }
-      val vSp1 = if (vP1 >= vMax) {
-        val (s, _) = (0 until 4).foldLeft((lastV, 0)) { (a, _) => if (a._1 > 3 && vKnots(a._1 + 1) <= vKnots(a._1)) { (a._1 - 1, 0) } else { a } }; s
-      } else {
-        val (lo0, _) = (0 until 10).foldLeft((3, nV)) { (a, _) => if (a._2 - a._1 <= 1) { a } else { val mid = (a._1 + a._2) / 2; if (vKnots(mid) <= vP1) { (mid, a._2) } else { (a._1, mid) } } }
-        val (s, _) = (0 until 4).foldLeft((lo0, 0)) { (a, _) => if (a._1 < lastV && vKnots(a._1 + 1) <= vKnots(a._1)) { (a._1 + 1, 0) } else { a } }; s
-      }
-      val dUP1 = vbsCubicDerivs(uP1, uKnots(uSp1 - 2), uKnots(uSp1 - 1), uKnots(uSp1), uKnots(uSp1 + 1), uKnots(uSp1 + 2), uKnots(uSp1 + 3))
-      val dVP1 = vbsCubicDerivs(vP1, vKnots(vSp1 - 2), vKnots(vSp1 - 1), vKnots(vSp1), vKnots(vSp1 + 1), vKnots(vSp1 + 2), vKnots(vSp1 + 3))
-      val (q1End, sU1End, sV1End) = (0 until 16).foldLeft((zV, zV, zV)) { (acc, k) =>
-        val rv = k / 4; val ru = k - rv * 4
-        val cp = controls((vSp1 - 3 + rv) * nU + (uSp1 - 3 + ru))
-        (acc._1 + cp * (vbsPick0(dUP1, ru) * vbsPick0(dVP1, rv)),
-         acc._2 + cp * (vbsPick1(dUP1, ru) * vbsPick0(dVP1, rv)),
-         acc._3 + cp * (vbsPick0(dUP1, ru) * vbsPick1(dVP1, rv)))
-      }
-      val d2End1 = (q1End - p).dot(q1End - p)
-      val nRaw1 = sV1End.cross(sU1End)
-      val nEnd1 = if (nRaw1.normSq.sqrt > 1.0e-12) { nRaw1 * (1.0 / nRaw1.normSq.sqrt) } else { eY }
-      if (d2End1 < d2End0) { (d2End1, q1End, nEnd1, uP1, vP1, 1) } else { (d2End0, q0End, nEnd0, uP0, vP0, sideP0) }
+      (d2B1, qB1, nB1, uB1, vB1)
+    } else {
+      (big, q0End, nEnd0, uP0, vP0)
+    }
+
+    val (bestD2_1a, bestQ_1a, bestN_1a, bestU_1a, bestV_1a, bestSide_1a) = if (hasChine && d2End1 < d2End0) {
+      (d2End1, q1End, nEnd1, uP1, vP1, 1)
     } else {
       (d2End0, q0End, nEnd0, uP0, vP0, sideP0)
     }
 
-    // --- 4d. Ruled Deck Cap at `v = vMax` (`capDeck != 0`) ---
-    val (bestD2_2, bestQ_2, bestN_2, bestU_2, bestV_2, bestSide_2, bestCapW_2) = if (params.capDeck != 0) {
+    // --- 4c2. Dedicated 1D backtracking Newton along keel curve `v = vMin` (catches concave bow-rake keel minima!) ---
+    val vSpKl = 3
+    val dVKl = vbsCubicDerivs(vMin, vKnots(vSpKl - 2), vKnots(vSpKl - 1), vKnots(vSpKl), vKnots(vSpKl + 1), vKnots(vSpKl + 2), vKnots(vSpKl + 3))
+    val ((uKl, d2Kl, qKl, nKl), _) = (0 until 8).foldLeft(((uSeedK, big, zV, -eZ), (uSeedK, 0.0d, 1.0d))) { (st, _) =>
+      val ((uB, d2B, qB, nB), (u, sDu, alpha)) = st
+      val uSpan = if (u <= uMin) {
+        val (s, _) = (0 until 4).foldLeft((3, 0)) { (a, _) => if (a._1 < lastU && uKnots(a._1 + 1) <= uKnots(a._1)) { (a._1 + 1, 0) } else { a } }; s
+      } else if (u >= uMax) {
+        val (s, _) = (0 until 4).foldLeft((lastU, 0)) { (a, _) => if (a._1 > 3 && uKnots(a._1 + 1) <= uKnots(a._1)) { (a._1 - 1, 0) } else { a } }; s
+      } else {
+        val (lo0, _) = (0 until 10).foldLeft((3, nU)) { (a, _) => if (a._2 - a._1 <= 1) { a } else { val mid = (a._1 + a._2) / 2; if (uKnots(mid) <= u) { (mid, a._2) } else { (a._1, mid) } } }
+        val (s, _) = (0 until 4).foldLeft((lo0, 0)) { (a, _) => if (a._1 < lastU && uKnots(a._1 + 1) <= uKnots(a._1)) { (a._1 + 1, 0) } else { a } }; s
+      }
+      val dU = vbsCubicDerivs(u, uKnots(uSpan - 2), uKnots(uSpan - 1), uKnots(uSpan), uKnots(uSpan + 1), uKnots(uSpan + 2), uKnots(uSpan + 3))
+      val ((q, sU, sV), sUU) = (0 until 16).foldLeft(((zV, zV, zV), zV)) { (acc, k) =>
+        val rv = k / 4; val ru = k - rv * 4
+        val cp = controls((vSpKl - 3 + rv) * nU + (uSpan - 3 + ru))
+        val bv0 = vbsPick0(dVKl, rv); val bv1 = vbsPick1(dVKl, rv)
+        ((acc._1._1 + cp * (vbsPick0(dU, ru) * bv0), acc._1._2 + cp * (vbsPick1(dU, ru) * bv0), acc._1._3 + cp * (vbsPick0(dU, ru) * bv1)),
+         acc._2 + cp * (vbsPick2(dU, ru) * bv0))
+      }
+      val r = q - p
+      val d2c = r.dot(r)
+      if (d2c < d2B) {
+        val nRaw = sV.cross(sU)
+        val nHat = if (nRaw.normSq.sqrt > 1.0e-12) { nRaw * (1.0 / nRaw.normSq.sqrt) } else { nB }
+        val g = r.dot(sU)
+        val dt = if ((u <= uMin + 1.0e-13 && g >= 0.0) || (u >= uMax - 1.0e-13 && g <= 0.0)) {
+          0.0
+        } else {
+          val stt = sU.dot(sU)
+          val htt = stt + r.dot(sUU)
+          val denom = if (htt > 1.0e-4 * stt) { htt.max(1.0e-14) } else { stt.max(1.0e-14) }
+          (-g / denom).clamp(-maxStepU, maxStepU)
+        }
+        ((u, d2c, q, nHat), ((u + dt).clamp(uMin, uMax), dt, 1.0d))
+      } else {
+        val aNext = 0.35 * alpha
+        ((uB, d2B, qB, nB), ((uB + aNext * sDu).clamp(uMin, uMax), sDu, aNext))
+      }
+    }
+    val (bestD2_1, bestQ_1, bestN_1, bestU_1, bestV_1, bestSide_1) = if (d2Kl < bestD2_1a) {
+      (d2Kl, qKl, nKl, uKl, vMin, 1)
+    } else {
+      (bestD2_1a, bestQ_1a, bestN_1a, bestU_1a, bestV_1a, bestSide_1a)
+    }
+
+    // --- 4d. Monotonic backtracking Ruled Deck Cap at `v = vMax` (`capDeck != 0`) ---
+    val (bestD2_2, bestQ_2, bestN_2, bestU_2, bestV_2, bestSide_2, bestCapW_2, nDeckOut) = if (params.capDeck != 0) {
       val vSpTop = lastV
       val dVTop = vbsCubicDerivs(vMax, vKnots(vSpTop - 2), vKnots(vSpTop - 1), vKnots(vSpTop), vKnots(vSpTop + 1), vKnots(vSpTop + 2), vKnots(vSpTop + 3))
-      val uDk = (0 until 8).foldLeft(uSeedD) { (u, _) =>
+      val ((uDk, d2D, wD, qDk, nD), _) = (0 until 10).foldLeft(((uSeedD, big, 1.0d, zV, eZ), (uSeedD, 0.0d, 1.0d))) { (st, _) =>
+        val ((uB, d2B, wB, qB, nB), (u, sDu, alpha)) = st
         val uSpan = if (u <= uMin) {
           val (s, _) = (0 until 4).foldLeft((3, 0)) { (a, _) => if (a._1 < lastU && uKnots(a._1 + 1) <= uKnots(a._1)) { (a._1 + 1, 0) } else { a } }; s
         } else if (u >= uMax) {
@@ -1396,45 +1428,35 @@ kernel def hull_vbs_sdf_bake_f64[N, NUK, NVK, SU, SV, NST, NP](
           val bv0 = vbsPick0(dVTop, rv)
           (acc._1 + cp * (vbsPick0(dU, ru) * bv0), acc._2 + cp * (vbsPick1(dU, ru) * bv0), acc._3 + cp * (vbsPick2(dU, ru) * bv0))
         }
-        val dt = vbsSymCapNewton1D(u, uMin, uMax, p, aPt, a1, a2).clamp(-0.25, 0.25)
-        (u + dt).clamp(uMin, uMax)
+        val (d2c, wc, qYc) = vbsSymCapEval(p, aPt, symY)
+        if (d2c < d2B) {
+          val nRaw = a1.cross(eY)
+          val nHat = if (nRaw.normSq.sqrt > 1.0e-12) { nRaw * (1.0 / nRaw.normSq.sqrt) } else { eZ }
+          val dt = vbsSymCapNewton1D(u, uMin, uMax, p, aPt, a1, a2).clamp(-maxStepU, maxStepU)
+          ((u, d2c, wc, Vec3(aPt.x, qYc, aPt.z), nHat), ((u + dt).clamp(uMin, uMax), dt, 1.0d))
+        } else {
+          val aNext = 0.35 * alpha
+          ((uB, d2B, wB, qB, nB), ((uB + aNext * sDu).clamp(uMin, uMax), sDu, aNext))
+        }
       }
-      val uSpD = if (uDk <= uMin) {
-        val (s, _) = (0 until 4).foldLeft((3, 0)) { (a, _) => if (a._1 < lastU && uKnots(a._1 + 1) <= uKnots(a._1)) { (a._1 + 1, 0) } else { a } }; s
-      } else if (uDk >= uMax) {
-        val (s, _) = (0 until 4).foldLeft((lastU, 0)) { (a, _) => if (a._1 > 3 && uKnots(a._1 + 1) <= uKnots(a._1)) { (a._1 - 1, 0) } else { a } }; s
-      } else {
-        val (lo0, _) = (0 until 10).foldLeft((3, nU)) { (a, _) => if (a._2 - a._1 <= 1) { a } else { val mid = (a._1 + a._2) / 2; if (uKnots(mid) <= uDk) { (mid, a._2) } else { (a._1, mid) } } }
-        val (s, _) = (0 until 4).foldLeft((lo0, 0)) { (a, _) => if (a._1 < lastU && uKnots(a._1 + 1) <= uKnots(a._1)) { (a._1 + 1, 0) } else { a } }; s
-      }
-      val dUD = vbsCubicDerivs(uDk, uKnots(uSpD - 2), uKnots(uSpD - 1), uKnots(uSpD), uKnots(uSpD + 1), uKnots(uSpD + 2), uKnots(uSpD + 3))
-      val (aEnd, a1End) = (0 until 16).foldLeft((zV, zV)) { (acc, k) =>
-        val rv = k / 4; val ru = k - rv * 4
-        val cp = controls((vSpTop - 3 + rv) * nU + (uSpD - 3 + ru))
-        val bv0 = vbsPick0(dVTop, rv)
-        (acc._1 + cp * (vbsPick0(dUD, ru) * bv0), acc._2 + cp * (vbsPick1(dUD, ru) * bv0))
-      }
-      val (d2D, wD, qYD) = vbsSymCapEval(p, aEnd, symY)
-      val nRawD = a1End.cross(eY)
-      val nD = if (nRawD.normSq.sqrt > 1.0e-12) { nRawD * (1.0 / nRawD.normSq.sqrt) } else { eZ }
       val tolD = if (wD >= 1.0 - 1.0e-9) { 1.0e-14 } else { 0.0 }
       if (d2D < bestD2_1 - tolD) {
-        (d2D, Vec3(aEnd.x, qYD, aEnd.z), nD, uDk, vMax, -1, wD)
+        (d2D, qDk, nD, uDk, vMax, -1, wD, nD)
       } else {
-        (bestD2_1, bestQ_1, bestN_1, bestU_1, bestV_1, bestSide_1, 1.0)
+        (bestD2_1, bestQ_1, bestN_1, bestU_1, bestV_1, bestSide_1, 1.0d, nD)
       }
     } else {
-      (bestD2_1, bestQ_1, bestN_1, bestU_1, bestV_1, bestSide_1, 1.0)
+      (bestD2_1, bestQ_1, bestN_1, bestU_1, bestV_1, bestSide_1, 1.0d, eZ)
     }
 
-    // --- 4e. Ruled Transom Cap at `u = uMax` (`capTransom != 0`) ---
-    val (bestD2_3, bestQ_3, bestN_3, bestU_3, bestV_3, bestSide_3, bestCapW_3) = if (params.capTransom != 0) {
+    // --- 4e. Monotonic backtracking Ruled Transom Cap at `u = uMax` (searches BOTH sides of `vSplit`!) ---
+    val (bestD2_3, bestQ_3, bestN_3, bestU_3, bestV_3, bestSide_3, bestCapW_3, nTrOut) = if (params.capTransom != 0) {
       val uSpTr = lastU
       val dUTr = vbsCubicDerivs(uMax, uKnots(uSpTr - 2), uKnots(uSpTr - 1), uKnots(uSpTr), uKnots(uSpTr + 1), uKnots(uSpTr + 2), uKnots(uSpTr + 3))
-      val vLoT = if (hasChine && vSeedT >= vSplit) { vSplit } else { vMin }
-      val vHiT = if (hasChine && vSeedT < vSplit) { vSplit } else { vMax }
-      val vTr = (0 until 8).foldLeft(vSeedT.clamp(vLoT, vHiT)) { (v, _) =>
-        val sideT = if (v >= vHiT - 1.0e-11 && vHiT > 0.0) { -1 } else { 1 }
+      // Panel 0 side of transom `[vMin, vSplit]`
+      val ((vT0, d2T0, wT0, qT0, nT0), _) = (0 until 10).foldLeft(((vSeedT0, big, 1.0d, zV, eX), (vSeedT0, 0.0d, 1.0d))) { (st, _) =>
+        val ((vB, d2B, wB, qB, nB), (v, sDv, alpha)) = st
+        val sideT = if (v >= vSplit - 1.0e-11 && vSplit > vMin) { -1 } else { 1 }
         val vSpan = if (v <= vMin) {
           val (s, _) = (0 until 4).foldLeft((3, 0)) { (a, _) => if (a._1 < lastV && vKnots(a._1 + 1) <= vKnots(a._1)) { (a._1 + 1, 0) } else { a } }; s
         } else if (v >= vMax) {
@@ -1453,49 +1475,67 @@ kernel def hull_vbs_sdf_bake_f64[N, NUK, NVK, SU, SV, NST, NP](
           val bu0 = vbsPick0(dUTr, ru)
           (acc._1 + cp * (bu0 * vbsPick0(dV, rv)), acc._2 + cp * (bu0 * vbsPick1(dV, rv)), acc._3 + cp * (bu0 * vbsPick2(dV, rv)))
         }
-        val dt = vbsSymCapNewton1D(v, vLoT, vHiT, p, aPt, a1, a2).clamp(-0.25, 0.25)
-        (v + dt).clamp(vLoT, vHiT)
+        val (d2c, wc, qYc) = vbsSymCapEval(p, aPt, symY)
+        if (d2c < d2B) {
+          val nRaw = a1.cross(-eY)
+          val nHat = if (nRaw.normSq.sqrt > 1.0e-12) { nRaw * (1.0 / nRaw.normSq.sqrt) } else { eX }
+          val dt = vbsSymCapNewton1D(v, vMin, vSplit, p, aPt, a1, a2).clamp(-maxStepV, maxStepV)
+          ((v, d2c, wc, Vec3(aPt.x, qYc, aPt.z), nHat), ((v + dt).clamp(vMin, vSplit), dt, 1.0d))
+        } else {
+          val aNext = 0.35 * alpha
+          ((vB, d2B, wB, qB, nB), ((vB + aNext * sDv).clamp(vMin, vSplit), sDv, aNext))
+        }
       }
-      val sideTr = if (vTr >= vHiT - 1.0e-11 && vHiT > 0.0) { -1 } else { 1 }
-      val vSpT = if (vTr <= vMin) {
-        val (s, _) = (0 until 4).foldLeft((3, 0)) { (a, _) => if (a._1 < lastV && vKnots(a._1 + 1) <= vKnots(a._1)) { (a._1 + 1, 0) } else { a } }; s
-      } else if (vTr >= vMax) {
-        val (s, _) = (0 until 4).foldLeft((lastV, 0)) { (a, _) => if (a._1 > 3 && vKnots(a._1 + 1) <= vKnots(a._1)) { (a._1 - 1, 0) } else { a } }; s
-      } else if (sideTr < 0) {
-        val (lo0, _) = (0 until 10).foldLeft((3, nV)) { (a, _) => if (a._2 - a._1 <= 1) { a } else { val mid = (a._1 + a._2) / 2; if (vKnots(mid) < vTr) { (mid, a._2) } else { (a._1, mid) } } }
-        val (s, _) = (0 until 4).foldLeft((lo0, 0)) { (a, _) => if (a._1 > 3 && vKnots(a._1 + 1) <= vKnots(a._1)) { (a._1 - 1, 0) } else { a } }; s
+      val sideT0 = if (vT0 >= vSplit - 1.0e-11 && vSplit > vMin) { -1 } else { 1 }
+      // Optional Panel 1 side of transom `[vSplit, vMax]` when `hasChine`
+      val (vTr, d2T, wT, qTr, nT, sideTr) = if (hasChine) {
+        val ((vT1, d2T1, wT1, qT1, nT1), _) = (0 until 10).foldLeft(((vSeedT1, big, 1.0d, zV, eX), (vSeedT1, 0.0d, 1.0d))) { (st, _) =>
+          val ((vB, d2B, wB, qB, nB), (v, sDv, alpha)) = st
+          val vSpan = if (v >= vMax) {
+            val (s, _) = (0 until 4).foldLeft((lastV, 0)) { (a, _) => if (a._1 > 3 && vKnots(a._1 + 1) <= vKnots(a._1)) { (a._1 - 1, 0) } else { a } }; s
+          } else {
+            val (lo0, _) = (0 until 10).foldLeft((3, nV)) { (a, _) => if (a._2 - a._1 <= 1) { a } else { val mid = (a._1 + a._2) / 2; if (vKnots(mid) <= v) { (mid, a._2) } else { (a._1, mid) } } }
+            val (s, _) = (0 until 4).foldLeft((lo0, 0)) { (a, _) => if (a._1 < lastV && vKnots(a._1 + 1) <= vKnots(a._1)) { (a._1 + 1, 0) } else { a } }; s
+          }
+          val dV = vbsCubicDerivs(v, vKnots(vSpan - 2), vKnots(vSpan - 1), vKnots(vSpan), vKnots(vSpan + 1), vKnots(vSpan + 2), vKnots(vSpan + 3))
+          val (aPt, a1, a2) = (0 until 16).foldLeft((zV, zV, zV)) { (acc, k) =>
+            val rv = k / 4; val ru = k - rv * 4
+            val cp = controls((vSpan - 3 + rv) * nU + (uSpTr - 3 + ru))
+            val bu0 = vbsPick0(dUTr, ru)
+            (acc._1 + cp * (bu0 * vbsPick0(dV, rv)), acc._2 + cp * (bu0 * vbsPick1(dV, rv)), acc._3 + cp * (bu0 * vbsPick2(dV, rv)))
+          }
+          val (d2c, wc, qYc) = vbsSymCapEval(p, aPt, symY)
+          if (d2c < d2B) {
+            val nRaw = a1.cross(-eY)
+            val nHat = if (nRaw.normSq.sqrt > 1.0e-12) { nRaw * (1.0 / nRaw.normSq.sqrt) } else { eX }
+            val dt = vbsSymCapNewton1D(v, vSplit, vMax, p, aPt, a1, a2).clamp(-maxStepV, maxStepV)
+            ((v, d2c, wc, Vec3(aPt.x, qYc, aPt.z), nHat), ((v + dt).clamp(vSplit, vMax), dt, 1.0d))
+          } else {
+            val aNext = 0.35 * alpha
+            ((vB, d2B, wB, qB, nB), ((vB + aNext * sDv).clamp(vSplit, vMax), sDv, aNext))
+          }
+        }
+        if (d2T1 < d2T0) { (vT1, d2T1, wT1, qT1, nT1, 1) } else { (vT0, d2T0, wT0, qT0, nT0, sideT0) }
       } else {
-        val (lo0, _) = (0 until 10).foldLeft((3, nV)) { (a, _) => if (a._2 - a._1 <= 1) { a } else { val mid = (a._1 + a._2) / 2; if (vKnots(mid) <= vTr) { (mid, a._2) } else { (a._1, mid) } } }
-        val (s, _) = (0 until 4).foldLeft((lo0, 0)) { (a, _) => if (a._1 < lastV && vKnots(a._1 + 1) <= vKnots(a._1)) { (a._1 + 1, 0) } else { a } }; s
+        (vT0, d2T0, wT0, qT0, nT0, sideT0)
       }
-      val dVT = vbsCubicDerivs(vTr, vKnots(vSpT - 2), vKnots(vSpT - 1), vKnots(vSpT), vKnots(vSpT + 1), vKnots(vSpT + 2), vKnots(vSpT + 3))
-      val (aEnd, a1End) = (0 until 16).foldLeft((zV, zV)) { (acc, k) =>
-        val rv = k / 4; val ru = k - rv * 4
-        val cp = controls((vSpT - 3 + rv) * nU + (uSpTr - 3 + ru))
-        val bu0 = vbsPick0(dUTr, ru)
-        (acc._1 + cp * (bu0 * vbsPick0(dVT, rv)), acc._2 + cp * (bu0 * vbsPick1(dVT, rv)))
-      }
-      val (d2T, wT, qYT) = vbsSymCapEval(p, aEnd, symY)
-      val nRawT = a1End.cross(-eY)
-      val nT = if (nRawT.normSq.sqrt > 1.0e-12) { nRawT * (1.0 / nRawT.normSq.sqrt) } else { eX }
       val tolT = if (wT >= 1.0 - 1.0e-9) { 1.0e-14 } else { 0.0 }
       if (d2T < bestD2_2 - tolT) {
-        (d2T, Vec3(aEnd.x, qYT, aEnd.z), nT, uMax, vTr, sideTr, wT)
+        (d2T, qTr, nT, uMax, vTr, sideTr, wT, nT)
       } else {
-        (bestD2_2, bestQ_2, bestN_2, bestU_2, bestV_2, bestSide_2, bestCapW_2)
+        (bestD2_2, bestQ_2, bestN_2, bestU_2, bestV_2, bestSide_2, bestCapW_2, nT)
       }
     } else {
-      (bestD2_2, bestQ_2, bestN_2, bestU_2, bestV_2, bestSide_2, bestCapW_2)
+      (bestD2_2, bestQ_2, bestN_2, bestU_2, bestV_2, bestSide_2, bestCapW_2, eX)
     }
 
-    // --- 4f. Optional Ruled Bow Cap at `u = uMin` (`capBow != 0`) ---
-    val (finD2, finQ, finN, finU, finV, finSide, finCapW) = if (params.capBow != 0) {
+    // --- 4f. Optional Monotonic Backtracking Ruled Bow Cap at `u = uMin` (searches BOTH sides of `vSplit`!) ---
+    val (finD2, finQ, finN, finU, finV, finSide, finCapW, nBwOut) = if (params.capBow != 0) {
       val uSpBw = 3
       val dUBw = vbsCubicDerivs(uMin, uKnots(uSpBw - 2), uKnots(uSpBw - 1), uKnots(uSpBw), uKnots(uSpBw + 1), uKnots(uSpBw + 2), uKnots(uSpBw + 3))
-      val vLoB = if (hasChine && vSeedB >= vSplit) { vSplit } else { vMin }
-      val vHiB = if (hasChine && vSeedB < vSplit) { vSplit } else { vMax }
-      val vBw = (0 until 8).foldLeft(vSeedB.clamp(vLoB, vHiB)) { (v, _) =>
-        val sideB = if (v >= vHiB - 1.0e-11 && vHiB > 0.0) { -1 } else { 1 }
+      val ((vB0, d2B0, wB0, qB0, nB0), _) = (0 until 10).foldLeft(((vSeedB0, big, 1.0d, zV, -eX), (vSeedB0, 0.0d, 1.0d))) { (st, _) =>
+        val ((vB, d2B, wB, qB, nB), (v, sDv, alpha)) = st
+        val sideB = if (v >= vSplit - 1.0e-11 && vSplit > vMin) { -1 } else { 1 }
         val vSpan = if (v <= vMin) {
           val (s, _) = (0 until 4).foldLeft((3, 0)) { (a, _) => if (a._1 < lastV && vKnots(a._1 + 1) <= vKnots(a._1)) { (a._1 + 1, 0) } else { a } }; s
         } else if (v >= vMax) {
@@ -1514,52 +1554,93 @@ kernel def hull_vbs_sdf_bake_f64[N, NUK, NVK, SU, SV, NST, NP](
           val bu0 = vbsPick0(dUBw, ru)
           (acc._1 + cp * (bu0 * vbsPick0(dV, rv)), acc._2 + cp * (bu0 * vbsPick1(dV, rv)), acc._3 + cp * (bu0 * vbsPick2(dV, rv)))
         }
-        val dt = vbsSymCapNewton1D(v, vLoB, vHiB, p, aPt, a1, a2).clamp(-0.25, 0.25)
-        (v + dt).clamp(vLoB, vHiB)
+        val (d2c, wc, qYc) = vbsSymCapEval(p, aPt, symY)
+        if (d2c < d2B) {
+          val nRaw = (-eY).cross(a1)
+          val nHat = if (nRaw.normSq.sqrt > 1.0e-12) { nRaw * (1.0 / nRaw.normSq.sqrt) } else { -eX }
+          val dt = vbsSymCapNewton1D(v, vMin, vSplit, p, aPt, a1, a2).clamp(-maxStepV, maxStepV)
+          ((v, d2c, wc, Vec3(aPt.x, qYc, aPt.z), nHat), ((v + dt).clamp(vMin, vSplit), dt, 1.0d))
+        } else {
+          val aNext = 0.35 * alpha
+          ((vB, d2B, wB, qB, nB), ((vB + aNext * sDv).clamp(vMin, vSplit), sDv, aNext))
+        }
       }
-      val sideBw = if (vBw >= vHiB - 1.0e-11 && vHiB > 0.0) { -1 } else { 1 }
-      val vSpB = if (vBw <= vMin) {
-        val (s, _) = (0 until 4).foldLeft((3, 0)) { (a, _) => if (a._1 < lastV && vKnots(a._1 + 1) <= vKnots(a._1)) { (a._1 + 1, 0) } else { a } }; s
-      } else if (vBw >= vMax) {
-        val (s, _) = (0 until 4).foldLeft((lastV, 0)) { (a, _) => if (a._1 > 3 && vKnots(a._1 + 1) <= vKnots(a._1)) { (a._1 - 1, 0) } else { a } }; s
-      } else if (sideBw < 0) {
-        val (lo0, _) = (0 until 10).foldLeft((3, nV)) { (a, _) => if (a._2 - a._1 <= 1) { a } else { val mid = (a._1 + a._2) / 2; if (vKnots(mid) < vBw) { (mid, a._2) } else { (a._1, mid) } } }
-        val (s, _) = (0 until 4).foldLeft((lo0, 0)) { (a, _) => if (a._1 > 3 && vKnots(a._1 + 1) <= vKnots(a._1)) { (a._1 - 1, 0) } else { a } }; s
+      val sideB0 = if (vB0 >= vSplit - 1.0e-11 && vSplit > vMin) { -1 } else { 1 }
+      val (vBw, d2B, wB, qBw, nB, sideBw) = if (hasChine) {
+        val ((vB1, d2B1, wB1, qB1, nB1), _) = (0 until 10).foldLeft(((vSeedB1, big, 1.0d, zV, -eX), (vSeedB1, 0.0d, 1.0d))) { (st, _) =>
+          val ((vB, d2B, wB, qB, nB), (v, sDv, alpha)) = st
+          val vSpan = if (v >= vMax) {
+            val (s, _) = (0 until 4).foldLeft((lastV, 0)) { (a, _) => if (a._1 > 3 && vKnots(a._1 + 1) <= vKnots(a._1)) { (a._1 - 1, 0) } else { a } }; s
+          } else {
+            val (lo0, _) = (0 until 10).foldLeft((3, nV)) { (a, _) => if (a._2 - a._1 <= 1) { a } else { val mid = (a._1 + a._2) / 2; if (vKnots(mid) <= v) { (mid, a._2) } else { (a._1, mid) } } }
+            val (s, _) = (0 until 4).foldLeft((lo0, 0)) { (a, _) => if (a._1 < lastV && vKnots(a._1 + 1) <= vKnots(a._1)) { (a._1 + 1, 0) } else { a } }; s
+          }
+          val dV = vbsCubicDerivs(v, vKnots(vSpan - 2), vKnots(vSpan - 1), vKnots(vSpan), vKnots(vSpan + 1), vKnots(vSpan + 2), vKnots(vSpan + 3))
+          val (aPt, a1, a2) = (0 until 16).foldLeft((zV, zV, zV)) { (acc, k) =>
+            val rv = k / 4; val ru = k - rv * 4
+            val cp = controls((vSpan - 3 + rv) * nU + (uSpBw - 3 + ru))
+            val bu0 = vbsPick0(dUBw, ru)
+            (acc._1 + cp * (bu0 * vbsPick0(dV, rv)), acc._2 + cp * (bu0 * vbsPick1(dV, rv)), acc._3 + cp * (bu0 * vbsPick2(dV, rv)))
+          }
+          val (d2c, wc, qYc) = vbsSymCapEval(p, aPt, symY)
+          if (d2c < d2B) {
+            val nRaw = (-eY).cross(a1)
+            val nHat = if (nRaw.normSq.sqrt > 1.0e-12) { nRaw * (1.0 / nRaw.normSq.sqrt) } else { -eX }
+            val dt = vbsSymCapNewton1D(v, vSplit, vMax, p, aPt, a1, a2).clamp(-maxStepV, maxStepV)
+            ((v, d2c, wc, Vec3(aPt.x, qYc, aPt.z), nHat), ((v + dt).clamp(vSplit, vMax), dt, 1.0d))
+          } else {
+            val aNext = 0.35 * alpha
+            ((vB, d2B, wB, qB, nB), ((vB + aNext * sDv).clamp(vSplit, vMax), sDv, aNext))
+          }
+        }
+        if (d2B1 < d2B0) { (vB1, d2B1, wB1, qB1, nB1, 1) } else { (vB0, d2B0, wB0, qB0, nB0, sideB0) }
       } else {
-        val (lo0, _) = (0 until 10).foldLeft((3, nV)) { (a, _) => if (a._2 - a._1 <= 1) { a } else { val mid = (a._1 + a._2) / 2; if (vKnots(mid) <= vBw) { (mid, a._2) } else { (a._1, mid) } } }
-        val (s, _) = (0 until 4).foldLeft((lo0, 0)) { (a, _) => if (a._1 < lastV && vKnots(a._1 + 1) <= vKnots(a._1)) { (a._1 + 1, 0) } else { a } }; s
+        (vB0, d2B0, wB0, qB0, nB0, sideB0)
       }
-      val dVB = vbsCubicDerivs(vBw, vKnots(vSpB - 2), vKnots(vSpB - 1), vKnots(vSpB), vKnots(vSpB + 1), vKnots(vSpB + 2), vKnots(vSpB + 3))
-      val (aEnd, a1End) = (0 until 16).foldLeft((zV, zV)) { (acc, k) =>
-        val rv = k / 4; val ru = k - rv * 4
-        val cp = controls((vSpB - 3 + rv) * nU + (uSpBw - 3 + ru))
-        val bu0 = vbsPick0(dUBw, ru)
-        (acc._1 + cp * (bu0 * vbsPick0(dVB, rv)), acc._2 + cp * (bu0 * vbsPick1(dVB, rv)))
-      }
-      val (d2B, wB, qYB) = vbsSymCapEval(p, aEnd, symY)
-      val nRawB = (-eY).cross(a1End)
-      val nB = if (nRawB.normSq.sqrt > 1.0e-12) { nRawB * (1.0 / nRawB.normSq.sqrt) } else { -eX }
       val tolB = if (wB >= 1.0 - 1.0e-9) { 1.0e-14 } else { 0.0 }
       if (d2B < bestD2_3 - tolB) {
-        (d2B, Vec3(aEnd.x, qYB, aEnd.z), nB, uMin, vBw, sideBw, wB)
+        (d2B, qBw, nB, uMin, vBw, sideBw, wB, nB)
       } else {
-        (bestD2_3, bestQ_3, bestN_3, bestU_3, bestV_3, bestSide_3, bestCapW_3)
+        (bestD2_3, bestQ_3, bestN_3, bestU_3, bestV_3, bestSide_3, bestCapW_3, nB)
       }
     } else {
-      (bestD2_3, bestQ_3, bestN_3, bestU_3, bestV_3, bestSide_3, bestCapW_3)
+      (bestD2_3, bestQ_3, bestN_3, bestU_3, bestV_3, bestSide_3, bestCapW_3, -eX)
     }
 
-    // --- 4g. Hybrid analytic / topological sign + exact outward gradient ---
+    // --- 4g. Hybrid analytic / adjacent-normal-agreement / topological sign ---
     val dist = finD2.max(0.0).sqrt
     val disp = p - finQ
     val dotN = disp.dot(finN)
     val topoSign = if (winding(pid) > twoPi) { -1.0 } else { 1.0 }
-    // Near the smooth surface/caps, analytic B-spline normal eliminates coarse-mesh chordal sag!
-    val nearChine = hasChine && ((finV - vSplit).abs < 1.0e-3)
-    val nearEdge  = (finU < 1.0e-3 || finU > 1.0 - 1.0e-3 || finV < 1.0e-3 || finV > 1.0 - 1.0e-3) && (finCapW > 1.0 - 1.0e-6)
-    val useAnalytic = (dist < 0.04) && (dist > 1.0e-12) && !nearChine && !nearEdge && (dotN.abs > 0.35 * dist)
-    val sgn = if (useAnalytic) {
+    val uTol = 1.0e-3 * uDomSpan
+    val vTol = 1.0e-3 * vDomSpan
+    val nearChine = hasChine && ((finV - vSplit).abs < vTol)
+    val nearSheer = (finV > vMax - vTol) && (finCapW > 1.0 - 1.0e-6) && (params.capDeck != 0)
+    val nearTr    = (finU > uMax - uTol) && (finCapW > 1.0 - 1.0e-6) && (params.capTransom != 0)
+    val nearBw    = (finU < uMin + uTol) && (finCapW > 1.0 - 1.0e-6) && (params.capBow != 0)
+    val nearKeel  = (finV < vMin + vTol) && (finCapW > 1.0 - 1.0e-6)
+    val nearBowClosed = (finU < uMin + uTol) && (params.capBow == 0)
+    val nearEdge = nearSheer || nearTr || nearBw || nearKeel || nearBowClosed
+
+    // Smooth interior hit: single analytic normal eliminates coarse-mesh sag
+    val smoothHit = (dist < nearDist) && (dist > 1.0e-12) && !nearChine && !nearEdge && (dotN.abs > 0.30 * dist)
+    // Along convex hard chine: check agreement of BOTH adjacent panel normals `(nEnd0, nEnd1)`!
+    val dotP0 = disp.dot(nEnd0)
+    val dotP1 = disp.dot(nEnd1)
+    val chineOut = nearChine && !nearEdge && (dist < nearDist) && (dist > 1.0e-12) && (dotP0 > 0.15 * dist) && (dotP1 > 0.15 * dist)
+    val chineIn  = nearChine && !nearEdge && (dist < nearDist) && (dist > 1.0e-12) && (dotP0 < -0.15 * dist) && (dotP1 < -0.15 * dist)
+    // Along convex sheer / transom / bow cap edge: check agreement of hull normal & adjacent cap normal!
+    val dotAdj = if (nearSheer) { disp.dot(nDeckOut) } else if (nearTr) { disp.dot(nTrOut) } else if (nearBw) { disp.dot(nBwOut) } else { 0.0d }
+    val capEdge = (nearSheer || nearTr || nearBw) && !nearChine && !nearKeel && !nearBowClosed && (dist < nearDist) && (dist > 1.0e-12)
+    val edgeOut = capEdge && (dotN > 0.15 * dist) && (dotAdj > 0.15 * dist)
+    val edgeIn  = capEdge && (dotN < -0.15 * dist) && (dotAdj < -0.15 * dist)
+
+    val sgn = if (smoothHit) {
       if (dotN < 0.0) { -1.0 } else { 1.0 }
+    } else if (chineOut || edgeOut) {
+      1.0
+    } else if (chineIn || edgeIn) {
+      -1.0
     } else {
       topoSign
     }

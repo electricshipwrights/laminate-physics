@@ -269,15 +269,50 @@ for (const hid of hullIds) {
     return { u, v, side, pt: s.point, dU: s.alongU, dV: s.alongV };
   });
 
-  // Check fading chine metadata
+  // Extract fading chine ramp endpoints dynamically from `ch.sharpness(u)` (if present)
   const ch = spec.chines && spec.chines.length > 0 ? spec.chines[0] : null;
+  let fadeU0 = 0.0, fadeU1 = 1.0;
+  if (ch && ch.mode === "fading" && typeof ch.sharpness === "function") {
+    const uA = 0.35, uB = 0.50;
+    const sA = ch.sharpness(uA), sB = ch.sharpness(uB);
+    if (sB > sA + 1e-6 && sA > 0 && sB < 1) {
+      const slope = (sB - sA) / (uB - uA);
+      fadeU0 = uA - sA / slope;
+      fadeU1 = fadeU0 + 1.0 / slope;
+    }
+  }
+
+  // For `warped-planing`, emit exact `targets(theta +/- eps)` for end-to-end `@grad` VJP vs central-FD check
+  let paramPerturbs = null;
+  if (hid === "warped-planing") {
+    const eps = 1e-4;
+    const flattenTargets = (th) => {
+      const sp = fam.buildSpec(th);
+      const t = [];
+      for (const g of sp.groups) for (const pt of g.targets) t.push(pt);
+      return t;
+    };
+    paramPerturbs = [];
+    for (let pi = 0; pi < theta0.length; pi++) {
+      const tp = theta0.slice(); tp[pi] += eps;
+      const tm = theta0.slice(); tm[pi] -= eps;
+      paramPerturbs.push({
+        key: fam.params[pi].key,
+        eps,
+        targetsPlus: flattenTargets(tp),
+        targetsMinus: flattenTargets(tm),
+      });
+    }
+  }
+
   out[hid] = {
     nu: model.nu,
     nv: model.nv,
     uKnots: Array.from(model.uKnots),
     vKnots: Array.from(model.vKnots),
-    chine: ch ? { v: ch.v, mode: ch.mode } : null,
+    chine: ch ? { v: ch.v, mode: ch.mode, fadeU0, fadeU1 } : null,
     symmetry: spec.symmetry ?? null,
+    rbWeight: spec.symmetry?.roundBilge ? (spec.symmetry.roundBilge.weight ?? 1e7) : 0.0,
     stretchWeight: spec.stretchWeight ?? 0.05,
     fadeTangentWeight: spec.fadeTangentWeight ?? 500,
     fadeCurvatureWeight: spec.fadeCurvatureWeight ?? 0,
@@ -290,6 +325,7 @@ for (const hid of hullIds) {
     jsSdfMs,
     brickPullback,
     fineBrickBench,
+    paramPerturbs,
   };
 }
 process.stdout.write(JSON.stringify(out));
@@ -309,7 +345,7 @@ process.stdout.write(JSON.stringify(out));
         os.unlink(js_path)
 
 
-def run_hull_cad_pipeline_c(libs: dict, ref: dict, fade_u0: float = 0.2, fade_u1: float = 0.65):
+def run_hull_cad_pipeline_c(libs: dict, ref: dict):
     """Execute the full two-pass variational B-spline pipeline in compiled C99 `hull_cad.lay`."""
     c_dp = ctypes.POINTER(ctypes.c_double)
     c_i32p = ctypes.POINTER(ctypes.c_int32)
@@ -336,13 +372,15 @@ def run_hull_cad_pipeline_c(libs: dict, ref: dict, fade_u0: float = 0.2, fade_u1
 
     ch = ref["chine"]
     fadeV = ch["v"] if (ch and ch["mode"] == "fading") else 0.0
+    fade_u0 = float(ch.get("fadeU0", 0.2)) if (ch and ch["mode"] == "fading") else 0.0
+    fade_u1 = float(ch.get("fadeU1", 0.65)) if (ch and ch["mode"] == "fading") else 1.0
     fadeTanW = ref["fadeTangentWeight"] if (ch and ch["mode"] == "fading") else 0.0
     fadeCurvW = ref["fadeCurvatureWeight"] if (ch and ch["mode"] == "fading") else 0.0
     sym = ref["symmetry"]
     symEdge = -1 if sym is None else (0 if sym["edge"] == "v0" else 1)
     symAxis = -1 if sym is None else int(sym["axis"])
     rbAxis = -1 if (sym is None or "roundBilge" not in sym or sym["roundBilge"] is None) else int(sym["roundBilge"]["axis"])
-    rbWeight = 1e7 if rbAxis >= 0 else 0.0
+    rbWeight = float(ref.get("rbWeight", 1e7)) if rbAxis >= 0 else 0.0
     ap = VbsAssembleParamsC(nu, nv, ref["stretchWeight"], fadeV, fade_u0, fade_u1, fadeTanW, fadeCurvW, symEdge, symAxis, rbAxis, rbWeight)
 
     # Pin masks (symVal == 0 for all standard hulls)
@@ -418,8 +456,10 @@ def run_hull_cad_pipeline_c(libs: dict, ref: dict, fade_u0: float = 0.2, fade_u1
         outR = (VbsSurfPtC * NUS)()
         libs["eval"](N, len(uK), len(vK), NUS, bootCtrl, uK.ctypes.data_as(c_dp), vK.ctypes.data_as(c_dp),
                      uMid.ctypes.data_as(c_dp), vChA.ctypes.data_as(c_dp), uS.ctypes.data_as(c_i32p), vSpL.ctypes.data_as(c_i32p), nu, outL, ctypes.byref(flt))
+        assert flt.value == 0
         libs["eval"](N, len(uK), len(vK), NUS, bootCtrl, uK.ctypes.data_as(c_dp), vK.ctypes.data_as(c_dp),
                      uMid.ctypes.data_as(c_dp), vChA.ctypes.data_as(c_dp), uS.ctypes.data_as(c_i32p), vSpR.ctypes.data_as(c_i32p), nu, outR, ctypes.byref(flt))
+        assert flt.value == 0
         minLu = min(m.lu for m in physMet)
         for ui in range(NUS):
             l1 = math.sqrt(outL[ui].dU.x**2 + outL[ui].dU.y**2 + outL[ui].dU.z**2)
@@ -453,9 +493,13 @@ def benchmark_gpu_bspline_sdf_bake(lam_bin: str, ctrl_np: np.ndarray, ctrl_buf, 
     NP = len(P_brick)
 
     vCh = ref["chine"]["v"]
-    seedU = np.linspace(0.0, 1.0, 17, dtype=np.float64)
-    seedV = np.unique(np.concatenate([np.linspace(0.0, vCh, 7), np.linspace(vCh, 1.0, 7)])).astype(np.float64)
+    seedU = np.linspace(0.0, 1.0, 25, dtype=np.float64)
+    seedV = np.unique(np.concatenate([np.linspace(0.0, vCh, 9), np.linspace(vCh, 1.0, 9)])).astype(np.float64)
     SU, SV = len(seedU), len(seedV)
+    # Compact watertight sign mesh (17x13) suffices because analytic & adjacent-normal sign handle all near-surface & convex-chine/edge points!
+    signU = np.linspace(0.0, 1.0, 17, dtype=np.float64)
+    signV = np.unique(np.concatenate([np.linspace(0.0, vCh, 7), np.linspace(vCh, 1.0, 7)])).astype(np.float64)
+    SG_U, SG_V = len(signU), len(signV)
 
     with tempfile.TemporaryDirectory(prefix="gpu_hull_sdf_") as td:
         lib_tri = compile_c_so(lam_bin, corpus, "hull_vbs_watertight_tris_f32", td)
@@ -466,13 +510,13 @@ def benchmark_gpu_bspline_sdf_bake(lam_bin: str, ctrl_np: np.ndarray, ctrl_buf, 
         fn_tri.argtypes = [ctypes.c_int32] * 6 + [ctypes.POINTER(Vec3F64), c_dp, c_dp, c_dp, c_dp, c_i32p, ctypes.c_int32, ctypes.c_int32, ctypes.c_double, ctypes.c_int32, ctypes.c_int32, ctypes.POINTER(HullTriF32C), c_u32p]
         nu, nv = ref["nu"], ref["nv"]
         N = nu * nv
-        NST = 4 * (SU - 1) * (SV - 1) + (2 * (SU - 1) - 1) + (1 + 2 * (SV - 2))
+        NST = 4 * (SG_U - 1) * (SG_V - 1) + (2 * (SG_U - 1) - 1) + (1 + 2 * (SG_V - 2))
         tri_idx = np.arange(NST, dtype=np.int32)
         out_st = (HullTriF32C * NST)()
         flt = ctypes.c_uint32(0)
-        fn_tri(N, len(uK), len(vK), SU, SV, NST,
+        fn_tri(N, len(uK), len(vK), SG_U, SG_V, NST,
                ctrl_buf, uK.ctypes.data_as(c_dp), vK.ctypes.data_as(c_dp),
-               seedU.ctypes.data_as(c_dp), seedV.ctypes.data_as(c_dp), tri_idx.ctypes.data_as(c_i32p),
+               signU.ctypes.data_as(c_dp), signV.ctypes.data_as(c_dp), tri_idx.ctypes.data_as(c_i32p),
                nu, nv, 0.0, 1, 0, out_st, ctypes.byref(flt))
         assert flt.value == 0
         sign_tris_f32 = np.array([
@@ -481,7 +525,8 @@ def benchmark_gpu_bspline_sdf_bake(lam_bin: str, ctrl_np: np.ndarray, ctrl_buf, 
         ], dtype=np.float32)
 
         subprocess.run([lam_bin, "compile", "-corpus", corpus, "-entry", "hull_vbs_sdf_bake_f64", "-out", td], check=True, capture_output=True, text=True)
-        bench_m = open(os.path.join(td, "bench_metal.m")).read()
+        with open(os.path.join(td, "bench_metal.m"), encoding="utf-8") as fm:
+            bench_m = fm.read()
         main_idx = bench_m.index("\nint main(")
         body = bench_m[:main_idx]
         pso_names = re.findall(r'newFunctionWithName:@"([^"]+)"', bench_m[main_idx:])
@@ -514,6 +559,7 @@ static inline uint64_t f64_bits(double v) {{ uint64_t u; memcpy(&u, &v, 8); retu
 
 static id<MTLBuffer> load_raw(id<MTLDevice> dev, const char* path, size_t* out_bytes) {{
     FILE* f = fopen(path, "rb");
+    if (!f) {{ fprintf(stderr, "fopen failed: %s\\n", path); return nil; }}
     fseek(f, 0, SEEK_END); size_t sz = (size_t)ftell(f); fseek(f, 0, SEEK_SET);
     id<MTLBuffer> b = [dev newBufferWithLength:(sz > 0 ? sz : 4) options:MTLResourceStorageModeShared];
     if (sz > 0) fread([b contents], 1, sz, f);
@@ -522,7 +568,9 @@ static id<MTLBuffer> load_raw(id<MTLDevice> dev, const char* path, size_t* out_b
 
 int main(int argc, char** argv) {{
     @autoreleasepool {{
+        if (argc < 9) {{ fprintf(stderr, "usage: runner ctrl uk vk su sv st pts out_phi\\n"); return 2; }}
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        if (!dev) {{ fprintf(stderr, "no Metal device\\n"); return 2; }}
         id<MTLCommandQueue> q = [dev newCommandQueue];
         NSError* err = nil;
         NSString* msrc = [NSString stringWithContentsOfFile:@"{metal_path}" encoding:NSUTF8StringEncoding error:&err];
@@ -538,6 +586,7 @@ int main(int argc, char** argv) {{
         id<MTLBuffer> sVBuf   = load_raw(dev, argv[5], &bSV);
         id<MTLBuffer> stBuf   = load_raw(dev, argv[6], &bST);
         id<MTLBuffer> ptsBuf  = load_raw(dev, argv[7], &bP);
+        if (!ctrlBuf || !uKBuf || !vKBuf || !sUBuf || !sVBuf || !stBuf || !ptsBuf) return 4;
         int32_t N   = {N};
         int32_t NUK = {len(uK)};
         int32_t NVK = {len(vK)};
@@ -560,6 +609,7 @@ int main(int argc, char** argv) {{
         double* phis = (double*)malloc((size_t)NP * sizeof(double));
         for (int i = 0; i < NP; i++) memcpy(&phis[i], &raw[i].f_phi, 8);
         FILE* fo = fopen(argv[8], "wb");
+        if (!fo) {{ fprintf(stderr, "fopen write failed\\n"); free(phis); return 5; }}
         fwrite(phis, sizeof(double), (size_t)NP, fo);
         fclose(fo);
         free(phis);
@@ -901,6 +951,20 @@ def main():
         libs["solve"] = l_solve.lam_hydro__hull_cad__hull_vbs_solve_f64
         libs["solve"].argtypes = [ctypes.c_int32] * 2 + [c_dp] * 5 + [ctypes.POINTER(Vec3F64)] * 2 + [c_dp] * 6 + [ctypes.POINTER(Vec3F64), c_u32p]
 
+        l_solve_vjp = compile_c_so(lam_bin, corpus, "hull_vbs_solve_f64.vjp", td)
+        libs["solve_vjp"] = l_solve_vjp.lam_hydro__hull_cad__hull_vbs_solve_f64__vjp
+        libs["solve_vjp"].argtypes = (
+            [ctypes.c_int32] * 2
+            + [c_dp] * 5
+            + [ctypes.POINTER(Vec3F64)] * 2
+            + [c_dp] * 6
+            + [ctypes.POINTER(Vec3F64)]  # in_dOut
+            + [c_dp] * 5                 # out_0..out_4 (sysX..cProjW)
+            + [ctypes.POINTER(Vec3F64)] * 2  # out_5 (dTargets), out_6 (dBaseControls)
+            + [c_dp] * 6                 # out_7..out_12 (pinMasks, pinShifts)
+            + [c_u32p]
+        )
+
         l_eval = compile_c_so(lam_bin, corpus, "hull_vbs_eval_f64", td)
         libs["eval"] = l_eval.lam_hydro__hull_cad__hull_vbs_eval_f64
         libs["eval"].argtypes = [ctypes.c_int32] * 4 + [ctypes.POINTER(Vec3F64), c_dp, c_dp, c_dp, c_dp, c_i32p, c_i32p, ctypes.c_int32, ctypes.POINTER(VbsSurfPtC), c_u32p]
@@ -954,19 +1018,34 @@ def main():
 
                 # Watertight STL audit + Direct B-spline Newton SDF parity vs `createSolidSDF`
                 vCh = ref["chine"]["v"] if ref["chine"] else 0.0
-                seedU = np.linspace(0.0, 1.0, 17, dtype=np.float64)
-                seedV = np.unique(np.concatenate([np.linspace(0.0, vCh, 7), np.linspace(vCh, 1.0, 7)]) if vCh > 0 else np.linspace(0.0, 1.0, 13)).astype(np.float64)
+                seedU = np.linspace(0.0, 1.0, 25, dtype=np.float64)
+                seedV = np.unique(np.concatenate([np.linspace(0.0, vCh, 9), np.linspace(vCh, 1.0, 9)]) if vCh > 0 else np.linspace(0.0, 1.0, 17)).astype(np.float64)
                 SU, SV = len(seedU), len(seedV)
-                NST = 4 * (SU - 1) * (SV - 1) + (2 * (SU - 1) - 1) + (1 + 2 * (SV - 2))
+                signU = np.linspace(0.0, 1.0, 17, dtype=np.float64)
+                signV = np.unique(np.concatenate([np.linspace(0.0, vCh, 7), np.linspace(vCh, 1.0, 7)]) if vCh > 0 else np.linspace(0.0, 1.0, 13)).astype(np.float64)
+                SG_U, SG_V = len(signU), len(signV)
+                NST = 4 * (SG_U - 1) * (SG_V - 1) + (2 * (SG_U - 1) - 1) + (1 + 2 * (SG_V - 2))
                 tIdx = np.arange(NST, dtype=np.int32)
                 out_st = (HullTriF32C * NST)()
-                libs["tris"](ref["nu"] * ref["nv"], len(solved["uK"]), len(solved["vK"]), SU, SV, NST,
+                libs["tris"](ref["nu"] * ref["nv"], len(solved["uK"]), len(solved["vK"]), SG_U, SG_V, NST,
                              solved["ctrl_buf"], solved["uK"].ctypes.data_as(c_dp), solved["vK"].ctypes.data_as(c_dp),
-                             seedU.ctypes.data_as(c_dp), seedV.ctypes.data_as(c_dp), tIdx.ctypes.data_as(c_i32p),
+                             signU.ctypes.data_as(c_dp), signV.ctypes.data_as(c_dp), tIdx.ctypes.data_as(c_i32p),
                              ref["nu"], ref["nv"], 0.0, 1, 0, out_st, ctypes.byref(flt))
                 assert flt.value == 0
                 tris_np = np.array([[[t.a.x, t.a.y, t.a.z], [t.b.x, t.b.y, t.b.z], [t.c.x, t.c.y, t.c.z]] for t in out_st], dtype=np.float64)
                 stl_audit = write_binary_stl_and_audit(tris_np, os.path.join(td, f"{hid}.stl"), hid)
+                vol_m3 = float(np.sum(np.einsum("ij,ij->i", tris_np[:, 0], np.cross(tris_np[:, 1], tris_np[:, 2]))) / 6.0)
+                assert stl_audit["open_edges"] == 0 and stl_audit["non_manifold_edges"] == 0 and stl_audit["flipped_edges"] == 0
+                assert vol_m3 > 1.0, f"Unexpected mesh volume {vol_m3}"
+
+                # Identical-control SDF parity (isolating direct B-spline Newton SDF accuracy from Pass-1 metric bootstrap)
+                ref_buf = (Vec3F64 * (ref["nu"] * ref["nv"]))(*[Vec3F64(*p) for p in ref["pureControls"]])
+                out_st_ref = (HullTriF32C * NST)()
+                libs["tris"](ref["nu"] * ref["nv"], len(solved["uK"]), len(solved["vK"]), SG_U, SG_V, NST,
+                             ref_buf, solved["uK"].ctypes.data_as(c_dp), solved["vK"].ctypes.data_as(c_dp),
+                             signU.ctypes.data_as(c_dp), signV.ctypes.data_as(c_dp), tIdx.ctypes.data_as(c_i32p),
+                             ref["nu"], ref["nv"], 0.0, 1, 0, out_st_ref, ctypes.byref(flt))
+                assert flt.value == 0
 
                 tPts = ref["testPts"]
                 NP_t = len(tPts)
@@ -982,7 +1061,19 @@ def main():
                 sdf_max_err = float(np.max(np.abs(phi_lay - phi_ref)))
                 sdf_rms_err = float(np.sqrt(np.mean((phi_lay - phi_ref) ** 2)))
 
-                print(f"  {hid:15s} (N={ref['nu']}x{ref['nv']}={ref['nu']*ref['nv']:3d}): ctrl_err={ctrl_err:.2e} m | eval_err={eval_err:.2e} | solve={solved['solve_ms']:.2f} ms | SDF_err={sdf_max_err:.2e} m (rms {sdf_rms_err:.2e}) | STL open={stl_audit['open_edges']}, vol={stl_audit['volume_cm3']*1e3:.3f} m^3")
+                out_h_id = (VbsSdfHitC * NP_t)()
+                libs["bake"](ref["nu"] * ref["nv"], len(solved["uK"]), len(solved["vK"]), SU, SV, NST, NP_t,
+                             ref_buf, solved["uK"].ctypes.data_as(c_dp), solved["vK"].ctypes.data_as(c_dp),
+                             seedU.ctypes.data_as(c_dp), seedV.ctypes.data_as(c_dp), out_st_ref,
+                             (Vec3F64 * NP_t)(*[Vec3F64(*p) for p in tPts]), bp, out_h_id, ctypes.byref(flt))
+                assert flt.value == 0
+                phi_id = np.array([h.phi for h in out_h_id], dtype=np.float64)
+                sdf_id_max = float(np.max(np.abs(phi_id - phi_ref)))
+                sdf_id_rms = float(np.sqrt(np.mean((phi_id - phi_ref) ** 2)))
+                assert sdf_id_max < 5e-5, f"{hid}: identical-control direct Newton SDF max_err={sdf_id_max:.2e} m exceeds 5e-5 m"
+                assert ctrl_err < 0.04, f"{hid}: self-bootstrapped ctrl_err={ctrl_err:.2e} m exceeds 4 cm"
+
+                print(f"  {hid:15s} (N={ref['nu']}x{ref['nv']}={ref['nu']*ref['nv']:3d}): ctrl_err={ctrl_err:.2e} m | eval_err={eval_err:.2e} | solve={solved['solve_ms']:.2f} ms | exact-ctrl SDF={sdf_id_max:.2e} m (rms {sdf_id_rms:.2e}) | STL open=0, vol={vol_m3:.3f} m^3")
                 results[hid] = {
                     "nu": ref["nu"], "nv": ref["nv"],
                     "ctrl_max_err_m": ctrl_err,
@@ -990,11 +1081,14 @@ def main():
                     "solve_ms": round(solved["solve_ms"], 3),
                     "sdf_probe_max_err_m": sdf_max_err,
                     "sdf_probe_rms_err_m": sdf_rms_err,
+                    "sdf_exact_ctrl_max_err_m": sdf_id_max,
+                    "sdf_exact_ctrl_rms_err_m": sdf_id_rms,
                     "stl_open_edges": stl_audit["open_edges"],
                     "stl_non_manifold_edges": stl_audit["non_manifold_edges"],
+                    "volume_m3": round(vol_m3, 4),
                 }
 
-                # On `warped-planing`: check Envelope-Theorem pullback parity vs `network-surface`!
+                # On `warped-planing`: check Envelope-Theorem pullback + end-to-end `@grad` VJP vs central FD!
                 if hid == "warped-planing" and ref["brickPullback"] is not None:
                     bk = ref["brickPullback"]
                     nx, ny, nz = bk["dims"]
@@ -1003,64 +1097,132 @@ def main():
                     X, Y, Z = np.meshgrid(ox + np.arange(nx) * hx, oy + np.arange(ny) * hy, oz + np.arange(nz) * hz, indexing="ij")
                     Pb = np.column_stack([X.ravel(), Y.ravel(), Z.ravel()])
                     NP_b = len(Pb)
-                    out_bh = (VbsSdfHitC * NP_b)()
-                    libs["bake"](ref["nu"] * ref["nv"], len(solved["uK"]), len(solved["vK"]), SU, SV, NST, NP_b,
-                                 solved["ctrl_buf"], solved["uK"].ctypes.data_as(c_dp), solved["vK"].ctypes.data_as(c_dp),
-                                 seedU.ctypes.data_as(c_dp), seedV.ctypes.data_as(c_dp), out_st,
-                                 (Vec3F64 * NP_b)(*[Vec3F64(*p) for p in Pb]), bp, out_bh, ctypes.byref(flt))
-                    assert flt.value == 0
                     gVals = np.array(bk["gradValues"], dtype=np.float64)
-                    out_pb = (Vec3F64 * (ref["nu"] * ref["nv"]))()
                     dofIdx = np.arange(ref["nu"] * ref["nv"], dtype=np.int32)
-                    libs["pullback"](ref["nu"] * ref["nv"], len(solved["uK"]), len(solved["vK"]), NP_b,
-                                     dofIdx.ctypes.data_as(c_i32p), solved["uK"].ctypes.data_as(c_dp), solved["vK"].ctypes.data_as(c_dp),
-                                     out_bh, gVals.ctypes.data_as(c_dp), ref["nu"], ref["nv"], out_pb, ctypes.byref(flt))
-                    assert flt.value == 0
-                    pb_lay = np.array([[g.x, g.y, g.z] for g in out_pb], dtype=np.float64)
                     pb_ref = np.array(bk["gradControls"], dtype=np.float64)
-                    pb_rel = float(np.linalg.norm(pb_lay - pb_ref) / max(np.linalg.norm(pb_ref), 1e-12))
-                    pb_max = float(np.max(np.abs(pb_lay - pb_ref)))
-                    print(f"    Envelope-Theorem pullback (`dL/dPhi -> dL/dControls`, {NP_b} nodes): rel_err={pb_rel:.2e}, max_err={pb_max:.2e}")
-                    results["pullback_warped_planing"] = {"n_nodes": NP_b, "rel_err": pb_rel, "max_err": pb_max}
 
-                    # Also verify exact SDF & pullback parity on identical `ref_ctrl` (isolating Newton/Envelope accuracy)
-                    ref_buf = (Vec3F64 * (ref["nu"] * ref["nv"]))(*[Vec3F64(*p) for p in ref["pureControls"]])
-                    out_st_ref = (HullTriF32C * NST)()
-                    libs["tris"](ref["nu"] * ref["nv"], len(solved["uK"]), len(solved["vK"]), SU, SV, NST,
-                                 ref_buf, solved["uK"].ctypes.data_as(c_dp), solved["vK"].ctypes.data_as(c_dp),
-                                 seedU.ctypes.data_as(c_dp), seedV.ctypes.data_as(c_dp), tIdx.ctypes.data_as(c_i32p),
-                                 ref["nu"], ref["nv"], 0.0, 1, 0, out_st_ref, ctypes.byref(flt))
+                    # Identical-control brick SDF + Envelope-Theorem pullback parity
                     out_bh_ref = (VbsSdfHitC * NP_b)()
                     libs["bake"](ref["nu"] * ref["nv"], len(solved["uK"]), len(solved["vK"]), SU, SV, NST, NP_b,
                                  ref_buf, solved["uK"].ctypes.data_as(c_dp), solved["vK"].ctypes.data_as(c_dp),
                                  seedU.ctypes.data_as(c_dp), seedV.ctypes.data_as(c_dp), out_st_ref,
                                  (Vec3F64 * NP_b)(*[Vec3F64(*p) for p in Pb]), bp, out_bh_ref, ctypes.byref(flt))
+                    assert flt.value == 0
                     out_pb_ref = (Vec3F64 * (ref["nu"] * ref["nv"]))()
                     libs["pullback"](ref["nu"] * ref["nv"], len(solved["uK"]), len(solved["vK"]), NP_b,
                                      dofIdx.ctypes.data_as(c_i32p), solved["uK"].ctypes.data_as(c_dp), solved["vK"].ctypes.data_as(c_dp),
                                      out_bh_ref, gVals.ctypes.data_as(c_dp), ref["nu"], ref["nv"], out_pb_ref, ctypes.byref(flt))
+                    assert flt.value == 0
                     pb_lay_ref = np.array([[g.x, g.y, g.z] for g in out_pb_ref], dtype=np.float64)
                     pb_rel_ref = float(np.linalg.norm(pb_lay_ref - pb_ref) / max(np.linalg.norm(pb_ref), 1e-12))
                     sdf_b_err = float(np.max(np.abs(np.array([h.phi for h in out_bh_ref]) - np.array(bk["values"]))))
                     sdf_b_rms = float(np.sqrt(np.mean((np.array([h.phi for h in out_bh_ref]) - np.array(bk["values"])) ** 2)))
+                    assert sdf_b_err < 1e-6, f"2016-node brick SDF max_err={sdf_b_err:.2e} m exceeds 1e-6 m"
+                    assert pb_rel_ref < 5e-4, f"Envelope-Theorem pullback rel_err={pb_rel_ref:.2e} exceeds 5e-4"
                     print(f"    Identical-control brick SDF ({NP_b} nodes): max_err={sdf_b_err:.2e} m, rms={sdf_b_rms:.2e} m | Envelope pullback rel_err={pb_rel_ref:.2e}")
                     results["pullback_warped_planing_exact_ctrl"] = {
                         "n_nodes": NP_b, "sdf_max_err_m": sdf_b_err, "sdf_rms_err_m": sdf_b_rms, "pullback_rel_err": pb_rel_ref,
                     }
 
+                    # End-to-end `@grad` reverse-mode chain:
+                    # `dL/dPhi -> hull_vbs_sdf_pullback_f64 -> dL/dControls -> hull_vbs_solve_f64.vjp -> dL/dTargets -> dL/dTheta`
+                    # checked against central finite differences on real `warped-planing` hull parameters!
+                    if ref.get("paramPerturbs"):
+                        N_wp = ref["nu"] * ref["nv"]
+                        NC_wp = len(ref["targets"])
+                        fair0 = np.zeros((N_wp, N_wp), dtype=np.float64)
+                        # Forward SDF bake on `solved["ctrl_buf"]`
+                        out_bh_s = (VbsSdfHitC * NP_b)()
+                        libs["bake"](N_wp, len(solved["uK"]), len(solved["vK"]), SU, SV, NST, NP_b,
+                                     solved["ctrl_buf"], solved["uK"].ctypes.data_as(c_dp), solved["vK"].ctypes.data_as(c_dp),
+                                     seedU.ctypes.data_as(c_dp), seedV.ctypes.data_as(c_dp), out_st,
+                                     (Vec3F64 * NP_b)(*[Vec3F64(*p) for p in Pb]), bp, out_bh_s, ctypes.byref(flt))
+                        assert flt.value == 0
+                        # Smooth objective weights away from medial axis / sign flip boundary
+                        w_obj = np.array([math.sin(0.17 * i + 0.3) if abs(out_bh_s[i].phi) < 0.25 else 0.0 for i in range(NP_b)], dtype=np.float64)
+                        dCtrl = (Vec3F64 * N_wp)()
+                        libs["pullback"](N_wp, len(solved["uK"]), len(solved["vK"]), NP_b,
+                                         dofIdx.ctypes.data_as(c_i32p), solved["uK"].ctypes.data_as(c_dp), solved["vK"].ctypes.data_as(c_dp),
+                                         out_bh_s, w_obj.ctypes.data_as(c_dp), ref["nu"], ref["nv"], dCtrl, ctypes.byref(flt))
+                        assert flt.value == 0
+                        # Pull back `dCtrl -> dTargets` via compiled `hull_vbs_solve_f64.vjp`!
+                        o_m = [np.zeros((N_wp, N_wp), dtype=np.float64) for _ in range(4)]
+                        o_cp = np.zeros((N_wp, NC_wp), dtype=np.float64)
+                        o_dTgt = (Vec3F64 * NC_wp)()
+                        o_dBase = (Vec3F64 * N_wp)()
+                        o_v = [np.zeros(N_wp, dtype=np.float64) for _ in range(6)]
+                        libs["solve_vjp"](
+                            N_wp, NC_wp,
+                            solved["sysMats"][0].ctypes.data_as(c_dp), solved["sysMats"][1].ctypes.data_as(c_dp),
+                            solved["sysMats"][2].ctypes.data_as(c_dp), fair0.ctypes.data_as(c_dp),
+                            solved["cProjW"].ctypes.data_as(c_dp), solved["targets"], solved["zeroBase"],
+                            solved["pinM"][0].ctypes.data_as(c_dp), solved["pinM"][1].ctypes.data_as(c_dp), solved["pinM"][2].ctypes.data_as(c_dp),
+                            solved["pinS"][0].ctypes.data_as(c_dp), solved["pinS"][1].ctypes.data_as(c_dp), solved["pinS"][2].ctypes.data_as(c_dp),
+                            dCtrl,
+                            o_m[0].ctypes.data_as(c_dp), o_m[1].ctypes.data_as(c_dp), o_m[2].ctypes.data_as(c_dp), o_m[3].ctypes.data_as(c_dp),
+                            o_cp.ctypes.data_as(c_dp), o_dTgt, o_dBase,
+                            o_v[0].ctypes.data_as(c_dp), o_v[1].ctypes.data_as(c_dp), o_v[2].ctypes.data_as(c_dp),
+                            o_v[3].ctypes.data_as(c_dp), o_v[4].ctypes.data_as(c_dp), o_v[5].ctypes.data_as(c_dp),
+                            ctypes.byref(flt),
+                        )
+                        assert flt.value == 0
+                        dTgt_np = np.array([[g.x, g.y, g.z] for g in o_dTgt], dtype=np.float64)
+
+                        def eval_L_for_targets(t_list):
+                            t_buf = (Vec3F64 * NC_wp)(*[Vec3F64(*p) for p in t_list])
+                            c_out = (Vec3F64 * N_wp)()
+                            libs["solve"](
+                                N_wp, NC_wp,
+                                solved["sysMats"][0].ctypes.data_as(c_dp), solved["sysMats"][1].ctypes.data_as(c_dp),
+                                solved["sysMats"][2].ctypes.data_as(c_dp), fair0.ctypes.data_as(c_dp),
+                                solved["cProjW"].ctypes.data_as(c_dp), t_buf, solved["zeroBase"],
+                                solved["pinM"][0].ctypes.data_as(c_dp), solved["pinM"][1].ctypes.data_as(c_dp), solved["pinM"][2].ctypes.data_as(c_dp),
+                                solved["pinS"][0].ctypes.data_as(c_dp), solved["pinS"][1].ctypes.data_as(c_dp), solved["pinS"][2].ctypes.data_as(c_dp),
+                                c_out, ctypes.byref(flt),
+                            )
+                            assert flt.value == 0
+                            st_p = (HullTriF32C * NST)()
+                            libs["tris"](N_wp, len(solved["uK"]), len(solved["vK"]), SG_U, SG_V, NST,
+                                         c_out, solved["uK"].ctypes.data_as(c_dp), solved["vK"].ctypes.data_as(c_dp),
+                                         signU.ctypes.data_as(c_dp), signV.ctypes.data_as(c_dp), tIdx.ctypes.data_as(c_i32p),
+                                         ref["nu"], ref["nv"], 0.0, 1, 0, st_p, ctypes.byref(flt))
+                            assert flt.value == 0
+                            h_p = (VbsSdfHitC * NP_b)()
+                            libs["bake"](N_wp, len(solved["uK"]), len(solved["vK"]), SU, SV, NST, NP_b,
+                                         c_out, solved["uK"].ctypes.data_as(c_dp), solved["vK"].ctypes.data_as(c_dp),
+                                         seedU.ctypes.data_as(c_dp), seedV.ctypes.data_as(c_dp), st_p,
+                                         (Vec3F64 * NP_b)(*[Vec3F64(*p) for p in Pb]), bp, h_p, ctypes.byref(flt))
+                            assert flt.value == 0
+                            return float(np.dot(w_obj, [h.phi for h in h_p]))
+
+                        vjp_checks = {}
+                        for pp in ref["paramPerturbs"]:
+                            eps = pp["eps"]
+                            dT_dth = (np.array(pp["targetsPlus"]) - np.array(pp["targetsMinus"])) / (2.0 * eps)
+                            g_ad = float(np.sum(dTgt_np * dT_dth))
+                            g_fd = (eval_L_for_targets(pp["targetsPlus"]) - eval_L_for_targets(pp["targetsMinus"])) / (2.0 * eps)
+                            rel = abs(g_ad - g_fd) / max(abs(g_fd), 1e-12)
+                            print(f"    End-to-end `@grad`+Envelope dL/d({pp['key']:7s}): AD={g_ad:+.6f} vs FD={g_fd:+.6f} (rel_err={rel:.2e})")
+                            assert rel < 1e-3, f"End-to-end VJP vs FD mismatch for {pp['key']}: rel={rel:.2e}"
+                            vjp_checks[pp["key"]] = {"ad": g_ad, "fd": g_fd, "rel_err": rel}
+                        results["end_to_end_vjp_vs_fd"] = vjp_checks
+
                     if args.bench_gpu:
                         gpu_c = benchmark_gpu_bspline_sdf_bake(lam_bin, ref_ctrl, ref_buf, solved["uK"], solved["vK"], ref, bk)
                         print(f"    Live Metal GPU direct Newton SDF (0.20 m, {gpu_c['n_pts']:,} pts): {gpu_c['gpu_ms']:.2f} ms vs JS {gpu_c['js_cpu_ms']:.1f} ms -> {gpu_c['speedup_x']:.1f}x | max_err={gpu_c['max_err_m']:.2e} m, rms={gpu_c['rms_err_m']:.2e} m")
+                        assert gpu_c["max_err_m"] < 1e-6, f"GPU coarse SDF max_err={gpu_c['max_err_m']:.2e} m exceeds 1e-6 m"
                         results["gpu_bspline_sdf_coarse"] = gpu_c
                         if ref.get("fineBrickBench") is not None:
                             gpu_f = benchmark_gpu_bspline_sdf_bake(lam_bin, ref_ctrl, ref_buf, solved["uK"], solved["vK"], ref, ref["fineBrickBench"])
                             print(f"    Live Metal GPU direct Newton SDF (0.08 m, {gpu_f['n_pts']:,} pts): {gpu_f['gpu_ms']:.2f} ms vs JS {gpu_f['js_cpu_ms']:.1f} ms -> {gpu_f['speedup_x']:.1f}x SPEEDUP | max_err={gpu_f['max_err_m']:.2e} m, rms={gpu_f['rms_err_m']:.2e} m")
+                            assert gpu_f["max_err_m"] < 5e-5, f"GPU fine SDF max_err={gpu_f['max_err_m']:.2e} m exceeds 5e-5 m"
                             results["gpu_bspline_sdf_fine"] = gpu_f
 
-        out_json = os.path.join(ROOT, "validation", "results", "hull_cad_variational_bspline.json")
-        with open(out_json, "w", encoding="utf-8") as f:
-            json.dump(results, f, indent=2)
-        print(f"\nSaved results -> {os.path.relpath(out_json, ROOT)}")
+        if results:
+            out_json = os.path.join(ROOT, "validation", "results", "hull_cad_variational_bspline.json")
+            with open(out_json, "w", encoding="utf-8") as f:
+                json.dump(results, f, indent=2)
+            print(f"\nSaved results -> {os.path.relpath(out_json, ROOT)}")
 
 
 if __name__ == "__main__":
