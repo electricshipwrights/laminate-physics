@@ -1,0 +1,131 @@
+{
+  "operating_point": {
+    "u_inf_ms": 18.0,
+    "rho_kgm3": 1025.0,
+    "nu_cst": 1.19,
+    "sigma_surf": 0.596127672387835,
+    "x_ref_m": -0.28,
+    "z_ref_m": -0.1
+  },
+  "grad_opt": {
+    "n_iters": 200,
+    "elapsed_s": 62.608498958,
+    "baseline": {
+      "lift_N": 14840.009545327368,
+      "drag_i_N": 260.38046480126513,
+      "drag_v_N": 937.5067803891242,
+      "drag_tot_N": 1197.8872451903894,
+      "L_over_D": 12.388486149185711,
+      "pitch_m_Nm": -9204.617766228836,
+      "dMy_dAlpha_Nm_rad": 41266.54844198881,
+      "m_root_Nm": 4246.56871759298,
+      "cav_pen": 0.012289916006443167,
+      "s_ref_m2": 0.50879114942267
+    },
+    "optimized": {
+      "lift_N": 14836.996809480683,
+      "drag_i_N": 217.66938667220276,
+      "drag_v_N": 707.8947579015437,
+      "drag_tot_N": 925.5641445737465,
+      "L_over_D": 16.030219943657844,
+      "pitch_m_Nm": 0.0990757826625952,
+      "dMy_dAlpha_Nm_rad": 35711.970470160406,
+      "m_root_Nm": 3599.501663348418,
+      "cav_pen": 5.644191175263001e-08,
+      "s_ref_m2": 0.4217307204635421
+    }
+  },
+  "cad_export": {
+    "step_file": "validation/cad/hydrofoil_tfoil_grad_opt.step",
+    "stl_file": "validation/cad/hydrofoil_tfoil_grad_opt.stl",
+    "step_audit": {
+      "file_bytes": 290346,
+      "n_entities": 3957,
+      "n_solids": 3,
+      "solids": [
+        {
+          "solid_id": 1629,
+          "V": 6,
+          "E": 9,
+          "F": 5,
+          "chi": 2
+        },
+        {
+          "solid_id": 2838,
+          "V": 6,
+          "E": 9,
+          "F": 5,
+          "chi": 2
+        },
+        {
+          "solid_id": 3937,
+          "V": 6,
+          "E": 9,
+          "F": 5,
+          "chi": 2
+        }
+      ],
+      "max_bspline_seam_dev_mm": 9.270881054305897e-13
+    },
+    "stl_bytes": 275984,
+    "stl_total_tris": 5518,
+    "stl_solids": [
+      {
+        "name": "main_foil",
+        "n_tris": 2390,
+        "open_edges": 0,
+        "non_manifold_edges": 0,
+        "volume_cm3": 2661.4995171451487,
+        "surface_area_m2": 0.5376058865186194
+      },
+      {
+        "name": "aft_stabilizer",
+        "n_tris": 1662,
+        "open_edges": 0,
+        "non_manifold_edges": 0,
+        "volume_cm3": 464.55058980961,
+        "surface_area_m2": 0.1553032625239407
+      },
+      {
+        "name": "vertical_strut",
+        "n_tris": 1466,
+        "open_edges": 0,
+        "non_manifold_edges": 0,
+        "volume_cm3": 1253.5327791354862,
+        "surface_area_m2": 0.20531197324800013
+      }
+    ]
+  },
+  "m7_unsteady_vlm_crosscheck": {
+    "baseline": {
+      "lift_N": 14824.86095485929,
+      "drag_i_N": 260.46125797452305,
+      "side_f_N": -4.405364961712621e-13,
+      "pitch_m_circ_Nm": -9529.575905554757,
+      "dgamma_final": 4.601857513275576e-06
+    },
+    "optimized": {
+      "lift_N": 14816.980422321918,
+      "drag_i_N": 217.49190949481383,
+      "side_f_N": -2.2737367544323206e-13,
+      "pitch_m_circ_Nm": -250.5052564153618,
+      "dgamma_final": 3.786586470044817e-06
+    }
+  },
+  "metal_gpu_nonlinear_fs_crosscheck": {
+    "baseline": {
+      "lift_N": 79.98952356974284,
+      "drag_i_N": 1.4819860458374023,
+      "pitch_m_circ_Nm": -16.055084705352783,
+      "kelvin_eta_max_mm": 10.59625786729157,
+      "wall_s": 12.852115916999992
+    },
+    "optimized": {
+      "lift_N": 79.2212766011556,
+      "drag_i_N": 1.1849894225597382,
+      "pitch_m_circ_Nm": -0.11316817440092564,
+      "kelvin_eta_max_mm": 11.393054233243069,
+      "wall_s": 12.420589082999982
+    }
+  }
+}
