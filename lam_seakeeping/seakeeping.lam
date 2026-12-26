@@ -817,6 +817,95 @@ def sk2MomSaCell(st1, xm2, xp2, ym2, yp2, zm2, zp2, cfg, sea) = {
   }
 }
 
+def sk2ViscFace(velC, nbr1, opFace, muC) = {
+  if (opFace > 0.0) {
+    val aNbr = nbr1._1._1._1.re
+    val rhoN = rhoOf(aNbr)
+    val muN = muOf(aNbr) + rhoN * nbr1._1._1._1.im
+    val muf = harmMean(muC, muN) * opFace
+    (nbr1._2._2._1 - velC) * muf
+  } else {
+    Vec3(0.0, 0.0, 0.0)
+  }
+}
+
+// Viscous + SA/Vreman SGS + Spalding wall-shear predictor (NO non-conservative velocity advection),
+// paired with consistent PLIC mass-momentum advection inside `sk5_plic_vof_vel_step`.
+def sk2MomSaViscCell(st1, cfg, sea) = {
+  val c = st1.c
+  val alpha = c._1._1._1.re
+  val bc = c._1._1._2
+  val pos = c._2._1
+  val xm1 = st1.xm
+  val xp1 = st1.xp
+  val ym1 = st1.ym
+  val yp1 = st1.yp
+  val zm1 = st1.zm
+  val zp1 = st1.zp
+  if (bc <= -1.125) {
+    val velOut = select(bc < -1.75, zm1._2._2._1, Vec3(0.0, 0.0, 0.0))
+    (((Complex(alpha, 0.0), bc), c._1._2), (pos, (velOut, c._2._2._2)))
+  } else {
+    val sim6 = cfg._1._1
+    val dx = sim6._1.im
+    val negCut = -0.45 * dx
+    val phi = c._1._2.re
+    if (phi <= negCut) {
+      val velOut = applyVelSponge(hullBodyVel(pos, cfg), bc, pos, cfg, sea)
+      (((Complex(alpha, 0.0), bc), c._1._2), (pos, (velOut, c._2._2._2)))
+    } else {
+      val dt = sim6._1.re
+      val invDx = 1.0 / dx
+      val inv2Dx = 0.5 * invDx
+      val invDx2 = invDx.sq
+      val dxSq = dx.sq
+
+      val nuT = c._1._1._1.im
+      val chi = c._1._2.im
+      val velC = c._2._2._1
+      val openC = c._2._2._2._2
+      val pore = (1.0 - chi).clamp(0.0, 1.0)
+      val rhoC = rhoOf(alpha)
+      val invRhoC = 1.0 / rhoC
+      val muMol = muOf(alpha)
+      val nuMol = muMol * invRhoC
+
+      val opXm = skActP(xm1, negCut) * xm1._2._2._2._2.x
+      val opXp = skActP(xp1, negCut) * openC.x
+      val opYm = skActP(ym1, negCut) * ym1._2._2._2._2.y
+      val opYp = skActP(yp1, negCut) * openC.y
+      val opZm = skActP(zm1, negCut) * zm1._2._2._2._2.z
+      val opZp = skActP(zp1, negCut) * openC.z
+
+      val (st0, g0) = sk2SaAxisStat(alpha, nuT, velC, xm1, xp1, velC.x, opXm, opXp, inv2Dx)
+      val (st1Ax, g1) = sk2SaAxisStat(alpha, nuT, velC, ym1, yp1, velC.y, opYm, opYp, inv2Dx)
+      val (st2, g2) = sk2SaAxisStat(alpha, nuT, velC, zm1, zp1, velC.z, opZm, opZp, inv2Dx)
+      val stSum = st0 + st1Ax + st2
+      val gradU = Mat3(g0, g1, g2)
+      val s2 = strainS2(gradU)
+      val sMag = (s2 + 1e-12).sqrt
+      val nuVreman = dxSq * vremanRatio(gradU)
+      val fsDamp = egorovFsDamp(stSum.x, 0.125)
+      val nuCap = (0.08 * dxSq / dt - nuMol).posPart
+      val (utNut, (dArea, (_, tHat))) = skSpaldingWall(st1, cfg, nuMol)
+      val nuDest = 0.0625 * nuT.sq * invDx2
+      val nuRaw = nuT + dt * (0.1355 * sMag * nuT * fsDamp + 1.5 * (nuMol + nuT) * (stSum.y * invDx2) - stSum.z * invDx - nuDest)
+      val sgsFloor = (1e-6).max(nuVreman.max(utNut.im) * fsDamp).min(nuCap)
+      val nuNew = nuRaw.clamp(sgsFloor, nuCap) * pore
+
+      val muC = muMol + rhoC * nuNew
+      val vf0 = sk2ViscFace(velC, xm1, opXm, muC) + sk2ViscFace(velC, xp1, opXp, muC)
+      val vf1 = sk2ViscFace(velC, ym1, opYm, muC) + sk2ViscFace(velC, yp1, opYp, muC)
+      val vf2 = sk2ViscFace(velC, zm1, opZm, muC) + sk2ViscFace(velC, zp1, opZp, muC)
+      val velPred = velC + (vf0 + vf1 + vf2) * (invDx2 * invRhoC * dt)
+      val velWall = if (dArea > 0.0) velPred + tHat * (-utNut.re.sq * dArea * dt / (dx * dxSq)) else velPred
+      val velOut = applyVelSponge(velWall, bc, pos, cfg, sea)
+
+      (((Complex(alpha, nuNew), bc), c._1._2), (pos, (velOut, c._2._2._2)))
+    }
+  }
+}
+
 def sk3FaceFluidFlux(alphaC, rhoC, gzC, vc, nbr, op, ax, dtOverDx, isEast) = {
   if (op > 0.0) {
     val aN = nbr._1._1._1.re

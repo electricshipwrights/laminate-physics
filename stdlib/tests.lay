@@ -280,3 +280,19 @@ kernel def std21_cutcell_mg_sized[N, N1, N2, N3, N4](
 ): Buf[F64, N] = {
   cutMgSolvePeriodic5S(active, (betaX, betaY, betaZ), diagExtra, b0, p0, dims, s1, s2, s3, s4)
 }
+
+// 3D Geometric VOF (MYC-PLIC + dilatation-cancelled Weymouth-Yue + consistent mass-momentum transport):
+// verifies Scardovelli-Zaleski cube inversion, MYC normals, exact freestream velocity preservation across
+// 833:1 density jumps, cut-cell `volFrac`, and exact 3rd-sweep dilatation cancellation.
+kernel def std22_plic_vof[N](
+  alpha:    Buf[F64, N],
+  vel:      Buf[Vec3[F64], N],
+  volFracs: Buf[F64, N],
+  opPhiX:   Buf[Complex[F64], N],
+  opPhiY:   Buf[Complex[F64], N],
+  opPhiZ:   Buf[Complex[F64], N],
+  dims:     (I32, I32, I32),
+  uCap:     F64,
+): (Buf[F64, N], Buf[Vec3[F64], N]) = {
+  plicMomWeymouthYueStepVolFracXyz(alpha, vel, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, uCap)
+}

@@ -389,6 +389,128 @@ def if2MomLesCell(s1, nbr6_2, cfg) = {
   }
 }
 
+// Viscous + Vreman SGS + Spalding wall-shear predictor (NO non-conservative velocity advection),
+// paired with consistent PLIC mass-momentum advection inside `if5_plic_vof_vel_step`.
+def if2MomLesViscCell(s1, cfg) = {
+  val c = s1.c
+  val bc = c._1._2.im
+  if (bc <= -0.5) {
+    val velOut = if (bc < -1.75) s1.zm._2._1 else Vec3(0.0, 0.0, 0.0)
+    ((Complex(c._1._1.re, 0.0), c._1._2), (velOut, c._2._2))
+  } else {
+    val dt = cfg._1.re
+    val dx = cfg._1.im
+    val uInf = cfg._2._1.re
+    val invDx = 1.0 / dx
+    val inv2Dx = 0.5 * invDx
+    val dx2 = dx.sq
+
+    val alpha = c._1._1.re
+    val velC = c._2._1
+    val rhoC = rhoOf(alpha)
+    val muMol = muOf(alpha)
+    val invRhoC = 1.0 / rhoC
+    val nuMol = muMol * invRhoC
+    val nuCap = (0.08 * dx2 / dt - nuMol).posPart
+
+    val xm1 = s1.xm
+    val xp1 = s1.xp
+    val ym1 = s1.ym
+    val yp1 = s1.yp
+    val zm1 = s1.zm
+    val zp1 = s1.zp
+
+    val opXm1 = notSolidOf(xm1._1._2.im)
+    val opXp1 = notSolidOf(xp1._1._2.im)
+    val opYm1 = notSolidOf(ym1._1._2.im)
+    val opYp1 = notSolidOf(yp1._1._2.im)
+    val opZm1 = notSolidOf(zm1._1._2.im)
+    val opZp1 = notSolidOf(zp1._1._2.im)
+
+    val (da0, g0) = ifLesGradAxis(alpha, velC, xm1, xp1, opXm1, opXp1, inv2Dx)
+    val (da1, g1) = ifLesGradAxis(alpha, velC, ym1, yp1, opYm1, opYp1, inv2Dx)
+    val (da2, g2) = ifLesGradAxis(alpha, velC, zm1, zp1, opZm1, opZp1, inv2Dx)
+    val gradASq = da0 + da1 + da2
+    val nuVreman = dx2 * vremanRatio(Mat3(g0, g1, g2))
+    val fFs = egorovFsDamp(gradASq, 4.0 * dx2)
+    val nuSgs = (nuVreman * fFs).min(nuCap)
+
+    val muC = muMol + rhoC * nuSgs
+    val vf0 = ifSaAxisVisc(velC, xm1, xp1, opXm1, opXp1, 0, rhoC, nuMol, muC, dx, invDx)
+    val vf1 = ifSaAxisVisc(velC, ym1, yp1, opYm1, opYp1, 1, rhoC, nuMol, muC, dx, invDx)
+    val vf2 = ifSaAxisVisc(velC, zm1, zp1, opZm1, opZp1, 2, rhoC, nuMol, muC, dx, invDx)
+    val viscAcc = (vf0 + vf1 + vf2) * (invDx * invRhoC)
+    val qPred = velC + viscAcc * dt
+    val velOut = if (bc > 0.0) qPred.lerpTo(Vec3(uInf, 0.0, 0.0), bc) else qPred
+
+    ((Complex(alpha, nuSgs), c._1._2), (velOut, c._2._2))
+  }
+}
+
+// Viscous + SA eddy-viscosity + Spalding wall-shear predictor (NO non-conservative velocity advection),
+// paired with consistent PLIC mass-momentum advection inside `if5_plic_vof_vel_step`.
+def if2MomSaViscCell(s, cfg) = {
+  val c = s.c
+  val bc = c._1._2.im
+  if (bc <= -0.5) {
+    val velOut = if (bc < -1.75) s.zm._2._1 else Vec3(0.0, 0.0, 0.0)
+    ((Complex(c._1._1.re, 0.0), c._1._2), (velOut, c._2._2))
+  } else {
+    val dt = cfg._1.re
+    val dx = cfg._1.im
+    val uInf = cfg._2._1.re
+    val invDx = 1.0 / dx
+    val inv2Dx = 0.5 * invDx
+    val dx2 = dx.sq
+    val invDx2 = invDx.sq
+
+    val alpha = c._1._1.re
+    val nuT = c._1._1.im
+    val velC = c._2._1
+    val rhoC = rhoOf(alpha)
+    val muMol = muOf(alpha)
+    val invRhoC = 1.0 / rhoC
+    val nuMol = muMol * invRhoC
+
+    val xm = s.xm
+    val xp = s.xp
+    val ym = s.ym
+    val yp = s.yp
+    val zm = s.zm
+    val zp = s.zp
+    val opXm = notSolidOf(xm._1._2.im)
+    val opXp = notSolidOf(xp._1._2.im)
+    val opYm = notSolidOf(ym._1._2.im)
+    val opYp = notSolidOf(yp._1._2.im)
+    val opZm = notSolidOf(zm._1._2.im)
+    val opZp = notSolidOf(zp._1._2.im)
+
+    val ((st0, g0), _) = ifSaAxisStat(alpha, nuT, velC, xm, xp, opXm, opXp, velC.x, invDx, inv2Dx, invDx2)
+    val ((st1, g1), _) = ifSaAxisStat(alpha, nuT, velC, ym, yp, opYm, opYp, velC.y, invDx, inv2Dx, invDx2)
+    val ((st2, g2), _) = ifSaAxisStat(alpha, nuT, velC, zm, zp, opZm, opZp, velC.z, invDx, inv2Dx, invDx2)
+    val stSum = st0 + st1 + st2
+    val s2 = strainS2(Mat3(g0, g1, g2))
+    val sMag = (s2 + 1e-12).sqrt
+    val fsDamp = egorovFsDamp(stSum.x, 0.5 * dx2)
+
+    val nuCap = (0.08 * dx2 / dt - nuMol).posPart
+    val nuDest = 0.0625 * nuT.sq * invDx2
+    val nuRaw = nuT + dt * (0.1355 * sMag * nuT * fsDamp + 1.5 * (nuMol + nuT) * stSum.y - stSum.z - nuDest)
+    val sgsFloor = ((0.16 * dx).sq * sMag * fsDamp).max(1e-6).min(nuCap)
+    val nuNew = nuRaw.clamp(sgsFloor, nuCap)
+
+    val muC = muMol + rhoC * nuNew
+    val vf0 = ifSaAxisVisc(velC, xm, xp, opXm, opXp, 0, rhoC, nuMol, muC, dx, invDx)
+    val vf1 = ifSaAxisVisc(velC, ym, yp, opYm, opYp, 1, rhoC, nuMol, muC, dx, invDx)
+    val vf2 = ifSaAxisVisc(velC, zm, zp, opZm, opZp, 2, rhoC, nuMol, muC, dx, invDx)
+    val viscAcc = (vf0 + vf1 + vf2) * (invDx * invRhoC)
+    val qPred = velC + viscAcc * dt
+    val velOut = if (bc > 0.0) qPred.lerpTo(Vec3(uInf, 0.0, 0.0), bc) else qPred
+
+    ((Complex(alpha, nuNew), c._1._2), (velOut, c._2._2))
+  }
+}
+
 def if3AxisDiv(rhoC, gz, vc, cm, vm, cp, vp, dtOverDx) = {
   val ufEast = if (cp._1._2.im > -0.5 || cp._1._2.im < -1.75) {
     val rhoP = rhoOf(cp._1._1.re)

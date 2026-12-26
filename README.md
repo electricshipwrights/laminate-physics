@@ -42,7 +42,7 @@ The solvers progress from fast inviscid approximations to full 3D viscous and tw
 
 | Package | Modules | Description |
 |---|---|---|
-| [`lam_vof/`](lam_vof/) | `vof3d` | 3D 2-pass Zalesak–MULES flux-limited Volume-of-Fluid advection with Iso-Weller and CICSAM interface compression, plus `@grad` differentiable two-level evolution. |
+| [`lam_vof/`](lam_vof/) | `vof3d` | 3D Geometric VOF (MYC-PLIC + Strang-symmetric Weymouth–Yue split, `0.60%` $128^3$ LeVeque $L_1$ error at `p = 1.59`, `1,056 MCUPS`), 2-pass Zalesak–MULES + Iso-Weller/CICSAM, and `@grad` differentiable two-level evolution. |
 | [`lam_interfoam/`](lam_interfoam/) | `interfoam` | 3D air–water (`833:1` density ratio) `interFoam`-style solver with 4-level Exact-Galerkin multigrid PCG pressure projection, coupled CICSAM–MULES VOF stepping, switchable SA-URANS or Vreman LES, and Spalding wall-law shear (voxel masks or SDF cut-cells). |
 | [`lam_seakeeping/`](lam_seakeeping/) | `seakeeping` | 3D two-phase 6-DOF vessel-in-waves seakeeping with smooth cut-cell apertures (analytic `SE(3)`, two-level SDF bricks, and H105 foils), multigrid-PCG pressure projection, regular Stokes and JONSWAP irregular seas, and differentiable in-kernel 6-DOF FSI rollouts (`@grad`). |
 
@@ -140,7 +140,7 @@ Full scorecards, reference citations, and caveats live in [`docs/SOLVERS.md`](do
 - **Wave resistance and AD (`lam_kochin`, `lam_ad`):** Matches the thin-ship Michell integral within `0.38%`, NPL 4b catamaran interference within `10.3%` of towing-tank data, and 64-bit central finite differences within `5.1e-7` across 8,064 vertex coordinates.
 - **Panel influences (`lam_froude`):** Matches exact Katz–Plotkin near-field potentials to `7.5e-14`.
 - **Turbulence (`lam_les`):** Tracks `256³` spectral DNS kinetic-energy decay on the $Re = 1600$ 3D Taylor–Green Vortex (`0.0011–0.0017` RMSE).
-- **Two-phase free surface (`lam_interfoam`):** Matches the SPHERIC Test 2 / MARIN dam-break wave gauges (`H4`/`H2` within `5.5–15.0 mm` RMSE; 25 ms-averaged `P1` slamming peak `8.93` LES / `8.44` SA vs. `9.76 kPa` lab average) and conserves volume within `~0.16%` over 480 steps on `102k` cells.
+- **Two-phase free surface (`lam_interfoam`):** Matches the SPHERIC Test 2 / MARIN dam-break wave gauges (`H4`/`H2` `5.36`/`13.28 mm` RMSE & `0.468 kPa` plateau w/ consistent Geometric PLIC, `5.5–5.9`/`13.9–15.0 mm` w/ CICSAM; 25 ms-averaged `P1` peak `8.93` CICSAM-LES / `8.44` SA vs. `9.76 kPa` lab average), retains **`98.2%` (`+1.80%` loss)** 3-period progressive Stokes wave amplitude with consistent mass-momentum PLIC (`97.9%` SA, `7.3×` less damping than CICSAM), and conserves volume within `7.1e-4` on MARIN 573k.
 
 **Partial or still uncalibrated:**
 - `lam_rankine` and `lam_wave_ib` are inviscid and non-lifting; wave dispersion matches theory, but bare potential $C_w$ and high-Froude dynamic trim still show gaps against towing-tank measurements.

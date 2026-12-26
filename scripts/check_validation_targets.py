@@ -29,11 +29,12 @@ def rel(got, ref):
 def vof(root, gates):
     g = gates["A1_vof_advection"]
     d = load(root, "lam_vof/convergence_results.json")
-    r = d["runs"]["128"]["cicsam_3d_sub3"]
-    yield "swirl: shape error", r["rel_l1_pct"] / 100, "<=", g["swirl_shape_error_rel"]
-    yield "swirl: interface thickness (cells)", r["end_thickness_cells"], "<=", g["swirl_interface_thickness_cells"]
-    yield "swirl: volume drift", abs(r["rel_vol_drift"]), "<=", g["volume_drift_rel"]
-    yield "swirl: convergence order", d["convergence"]["cicsam_3d_sub3"]["order_fit"], ">=", g["swirl_convergence_order_min"]
+    scheme = "plic_myc_wy" if "plic_myc_wy" in d["runs"]["128"] else "cicsam_3d_sub3"
+    r = d["runs"]["128"][scheme]
+    yield f"swirl ({scheme}): shape error", r["rel_l1_pct"] / 100, "<=", g["swirl_shape_error_rel"]
+    yield f"swirl ({scheme}): interface thickness (cells)", r["end_thickness_cells"], "<=", g["swirl_interface_thickness_cells"]
+    yield f"swirl ({scheme}): volume drift", abs(r["rel_vol_drift"]), "<=", g["volume_drift_rel"]
+    yield f"swirl ({scheme}): convergence order", d["convergence"][scheme]["order_fit"], ">=", g["swirl_convergence_order_min"]
 
 
 def les(root, gates):
@@ -53,10 +54,13 @@ def interfoam(root, gates):
     g = gates["V1_vof_stage3"]
     d = load(root, "lam_interfoam/les_validation_results.json")
     p1_ref = load(REPO, "lam_interfoam/marin_spheric_test2_exp.json")["P1_25ms_avg_peak_kPa"]
-    for name, stokes, marin in (("SA", "sa_upwind", "baseline_sa_upwind"), ("LES", "vreman_les", "vreman_les")):
-        w = d["stokes_wave_31k"]["models"][stokes]
+    stokes_models = d["stokes_wave_31k"]["models"]
+    sa_stokes = "sa_plic" if "sa_plic" in stokes_models else "sa_upwind"
+    les_stokes = "vreman_les_plic" if "vreman_les_plic" in stokes_models else "vreman_les"
+    for name, stokes, marin in (("SA", sa_stokes, "baseline_sa_upwind"), ("LES", les_stokes, "vreman_les")):
+        w = stokes_models[stokes]
         m = d["marin_573k"][marin]
-        yield f"{name}: Stokes amplitude loss", 1 - w["amplitude_retention"], "<=", g["stokes_3period_amplitude_loss_rel"]
+        yield f"{name} ({stokes}): Stokes amplitude loss", 1 - w["amplitude_retention"], "<=", g["stokes_3period_amplitude_loss_rel"]
         yield f"{name}: MARIN P1 peak error (25 ms average)", rel(m["P1_25ms_avg_peak_kPa"], p1_ref), "<=", g["marin_p1_peak_rel"]
         yield f"{name}: MARIN H4 RMSE (mm)", 1e3 * m["H4_rmse_m"], "<=", g["marin_h4_rmse_mm"]
         yield f"{name}: MARIN H2 RMSE (mm)", 1e3 * m["H2_rmse_m"], "<=", g["marin_h2_rmse_mm"]

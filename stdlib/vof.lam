@@ -128,3 +128,292 @@ def tvdLwFace(qL, qR, dqPos, dqNeg, phi) = {
   val qFace = qDon + 0.5 * (1.0 - phi.abs) * sUp * limiter
   phi * qFace
 }
+
+// ============================================================================
+// 3D Geometric VOF (PLIC / Scardovelli-Zaleski 2000 + MYC Normal) Primitives
+// ============================================================================
+
+// Cube root for non-negative `x` with 2 Newton polish steps (0.5-ULP accuracy in F32 & F64).
+def plicCbrtPos(x) = {
+  if (x <= 0.0) {
+    0.0
+  } else {
+    val xSafe = x.max(selectPrec(1.0e-20, 1.0e-28))
+    val r0 = (xSafe.ln * (1.0 / 3.0)).exp
+    val r1 = (2.0 * r0 + xSafe / r0.sq) * (1.0 / 3.0)
+    (2.0 * r1 + xSafe / r1.sq) * (1.0 / 3.0)
+  }
+}
+
+// Sort `(|nx|, |ny|, |nz|)` into `0 <= m1 <= m2 <= m3` normalized to `m1 + m2 + m3 = 1`.
+def plicSort3L1(nx, ny, nz) = {
+  val a0 = nx.abs
+  val b0 = ny.abs
+  val c0 = nz.abs
+  val a1 = a0.min(b0)
+  val b1 = a0.max(b0)
+  val b2 = b1.min(c0)
+  val c2 = b1.max(c0)
+  val m1r = a1.min(b2)
+  val m2r = a1.max(b2)
+  val m3r = c2
+  val s = m1r + m2r + m3r
+  if (s <= 0.0) {
+    Vec3(0.0, 0.0, 1.0)
+  } else {
+    val inv = 1.0 / s
+    Vec3(m1r * inv, m2r * inv, m3r * inv)
+  }
+}
+
+// Cancellation-free Scardovelli & Zaleski (2000) unit-cube truncated volume for `0 <= ap <= 0.5`,
+// `0 <= m1 <= m2 <= m3`, `m1 + m2 + m3 = 1`. Every divided ratio `ap/m1`, `t/m1`, `u/m1` is in `[0, 1]`.
+def plicCubeVolHalf(ap, m1, m2, m3) = {
+  if (ap <= 0.0) {
+    0.0
+  } else {
+    val m12 = m1 + m2
+    val eps = selectPrec(1.0e-6, 1.0e-12)
+    if (m12 <= eps) {
+      (ap / m3).min(0.5)
+    } else if (ap <= m1) {
+      (ap.sq * (ap / m1)) / (6.0 * m2 * m3)
+    } else if (ap <= m2) {
+      (ap.sq - m1 * ap + (1.0 / 3.0) * m1.sq) / (2.0 * m2 * m3)
+    } else {
+      val mLim = m12.min(m3)
+      if (ap <= mLim) {
+        val t = ap - m2
+        (3.0 * ap.sq - 3.0 * ap * m1 + m1.sq - t.sq * (t / m1)) / (6.0 * m2 * m3)
+      } else if (m12 <= m3) {
+        (2.0 * ap - m12) / (2.0 * m3)
+      } else {
+        val t = ap - m2
+        val u = ap - m3
+        (3.0 * ap.sq - 3.0 * ap * m1 + m1.sq - t.sq * (t / m1) - u.sq * (u / m1)) / (6.0 * m2 * m3)
+      }
+    }
+  }
+}
+
+// Exact derivative `dV / d(ap)` (cross-sectional polygon area) of `plicCubeVolHalf` for `0 <= ap <= 0.5`.
+def plicCubeAreaHalf(ap, m1, m2, m3) = {
+  if (ap <= 0.0) {
+    0.0
+  } else {
+    val m12 = m1 + m2
+    val eps = selectPrec(1.0e-6, 1.0e-12)
+    if (m12 <= eps) {
+      1.0 / m3
+    } else if (ap <= m1) {
+      (ap * (ap / m1)) / (2.0 * m2 * m3)
+    } else if (ap <= m2) {
+      (2.0 * ap - m1) / (2.0 * m2 * m3)
+    } else {
+      val mLim = m12.min(m3)
+      if (ap <= mLim) {
+        val t = ap - m2
+        (2.0 * ap - m1 - t * (t / m1)) / (2.0 * m2 * m3)
+      } else if (m12 <= m3) {
+        1.0 / m3
+      } else {
+        val t = ap - m2
+        val u = ap - m3
+        (2.0 * ap - m1 - t * (t / m1) - u * (u / m1)) / (2.0 * m2 * m3)
+      }
+    }
+  }
+}
+
+// Exact truncated unit-cube volume `V(ap; m1, m2, m3)` in `[0, 1]` for arbitrary `ap`.
+def plicCubeVol(ap, m1, m2, m3) = {
+  if (ap <= 0.0) {
+    0.0
+  } else if (ap >= 1.0) {
+    1.0
+  } else if (ap <= 0.5) {
+    plicCubeVolHalf(ap, m1, m2, m3).clamp(0.0, 0.5)
+  } else {
+    (1.0 - plicCubeVolHalf(1.0 - ap, m1, m2, m3)).clamp(0.5, 1.0)
+  }
+}
+
+def plicNewtonStep(ah, vh, m1, m2, m3, lo, hi) = {
+  val fv = plicCubeVolHalf(ah, m1, m2, m3) - vh
+  val dv = plicCubeAreaHalf(ah, m1, m2, m3).max(selectPrec(1.0e-6, 1.0e-12))
+  (ah - fv / dv).clamp(lo, hi)
+}
+
+// Exact Scardovelli & Zaleski (2000) inverse: plane constant `ap in [0, 1]` matching volume `v in [0, 1]`.
+// Analytical in Regions I (cubic root), II (quadratic), IVa (linear), and 1D limit; 4 safeguarded
+// Newton iterations in the smooth monotone cubic Regions III / IVb (exact to 0.5 ULP in F32 & 2 ULP in F64).
+def plicPlaneAlpha(v, m1, m2, m3) = {
+  if (v <= 0.0) {
+    0.0
+  } else if (v >= 1.0) {
+    1.0
+  } else {
+    val vh = select(v <= 0.5, v, 1.0 - v)
+    val m12 = m1 + m2
+    val eps = selectPrec(1.0e-6, 1.0e-12)
+    val ah = if (m12 <= eps) {
+      vh * m3
+    } else {
+      val v1 = (m1.sq) / (6.0 * m2 * m3)
+      val v2 = (m2.sq - m1 * m2 + (1.0 / 3.0) * m1.sq) / (2.0 * m2 * m3)
+      if (vh <= v1) {
+        plicCbrtPos(6.0 * m1 * m2 * m3 * vh)
+      } else if (vh <= v2) {
+        val disc = (8.0 * m2 * m3 * vh - (1.0 / 3.0) * m1.sq).posPart
+        0.5 * (m1 + disc.sqrt)
+      } else {
+        val mLim = m12.min(m3)
+        val v3 = plicCubeVolHalf(mLim, m1, m2, m3)
+        if (vh > v3 && m12 <= m3) {
+          m3 * vh + 0.5 * m12
+        } else {
+          val inR3 = vh <= v3
+          val lo = select(inR3, m2, mLim)
+          val hi = select(inR3, mLim, 0.5)
+          val vlo = select(inR3, v2, v3)
+          val vhi = select(inR3, v3, 0.5)
+          val dvBr = (vhi - vlo).max(selectPrec(1.0e-6, 1.0e-12))
+          val a0 = (lo + ((vh - vlo) / dvBr) * (hi - lo)).clamp(lo, hi)
+          val a1 = plicNewtonStep(a0, vh, m1, m2, m3, lo, hi)
+          val a2 = plicNewtonStep(a1, vh, m1, m2, m3, lo, hi)
+          val a3 = plicNewtonStep(a2, vh, m1, m2, m3, lo, hi)
+          plicNewtonStep(a3, vh, m1, m2, m3, lo, hi)
+        }
+      }
+    }
+    select(v <= 0.5, ah, 1.0 - ah)
+  }
+}
+
+// Average liquid volume fraction in a face-adjacent sub-slab of thickness `cEff in [0, 1]`
+// cut from donor cell `[0, 1]^3` with plane `|nx| u + |ny| v + |nz| w <= ap` (L1-normalized).
+// `highEnd == true` selects `x_d in [1 - cEff, 1]` (+axis outflow); `false` selects `x_d in [0, cEff]`.
+def plicSlabFrac(ap, ndSigned, ndAbs, nb, nc, cEff, highEnd) = {
+  val inHighU = select(highEnd, ndSigned >= 0.0, ndSigned < 0.0)
+  val apS = select(inHighU, ap - (1.0 - cEff) * ndAbs, ap)
+  val mdS = cEff * ndAbs
+  val sumS = mdS + nb + nc
+  if (sumS <= 0.0) {
+    select(apS >= 0.0, 1.0, 0.0)
+  } else {
+    val mS = plicSort3L1(mdS, nb, nc)
+    plicCubeVol(apS / sumS, mS.x, mS.y, mS.z)
+  }
+}
+
+// Donor-cell outgoing liquid volumes `Complex(fOutPos, fOutNeg)` across the `+ax` and `-ax` faces
+// for face Courant outflows `cPos = max(phiE, 0)` and `cNeg = max(-phiW, 0)`, dividing swept slab
+// depth by cut-cell fluid volume fraction `volFrac` (`volFrac = 1.0` on full Cartesian cells).
+def plicCellOutFluxes(a, nVec, ax, cPos, cNeg, volFrac) = {
+  if (a <= 0.0 || (cPos <= 0.0 && cNeg <= 0.0)) {
+    Complex(0.0, 0.0)
+  } else if (a >= 1.0) {
+    Complex(cPos, cNeg)
+  } else {
+    val s = nVec.x.abs + nVec.y.abs + nVec.z.abs
+    val invS = if (s > 0.0) 1.0 / s else 0.0
+    val axN = nVec.x.abs * invS
+    val ayN = nVec.y.abs * invS
+    val azN = nVec.z.abs * invS
+    val m = plicSort3L1(nVec.x, nVec.y, nVec.z)
+    val ap = plicPlaneAlpha(a, m.x, m.y, m.z)
+
+    val ndSigned = select(ax == 0, nVec.x, select(ax == 1, nVec.y, nVec.z))
+    val ndAbs = select(ax == 0, axN, select(ax == 1, ayN, azN))
+    val nb = select(ax == 0, ayN, axN)
+    val nc = select(ax == 2, ayN, azN)
+    val invVf = 1.0 / volFrac
+
+    val fPos = if (cPos > 0.0) {
+      val cEff = (cPos * invVf).min(1.0)
+      cPos * plicSlabFrac(ap, ndSigned, ndAbs, nb, nc, cEff, true)
+    } else {
+      0.0
+    }
+    val fNeg = if (cNeg > 0.0) {
+      val cEff = (cNeg * invVf).min(1.0)
+      cNeg * plicSlabFrac(ap, ndSigned, ndAbs, nb, nc, cEff, false)
+    } else {
+      0.0
+    }
+    Complex(fPos, fNeg)
+  }
+}
+
+// Mixed Youngs-Centered (MYC, Aulisa et al. 2007) 3D unit interface normal `n = -grad(alpha)/|grad(alpha)|`
+// pointing from liquid (`alpha = 1`) into air (`alpha = 0`), computed from the 3 axis-column sums
+// `h3 = Vec3(hX, hY, hZ)` and 6 axial neighbor `alpha` values. Exact on arbitrary 3D planes and 2nd-order
+// on curved interfaces using only two `.stencil6` passes (27-point footprint).
+def plicMycNormalFromDiffs(aXm, aXp, aYm, aYp, aZm, aZp, dHzDx, dHzDy, dHyDx, dHyDz, dHxDy, dHxDz) = {
+  val sxDir = select(aXm >= aXp, 1.0, -1.0)
+  val syDir = select(aYm >= aYp, 1.0, -1.0)
+  val szDir = select(aZm >= aZp, 1.0, -1.0)
+
+  val mxZ = -0.5 * dHzDx
+  val myZ = -0.5 * dHzDy
+  val invZ = (mxZ.sq + myZ.sq + 1.0).rsqrt
+
+  val mxY = -0.5 * dHyDx
+  val mzY = -0.5 * dHyDz
+  val invY = (mxY.sq + mzY.sq + 1.0).rsqrt
+
+  val myX = -0.5 * dHxDy
+  val mzX = -0.5 * dHxDz
+  val invX = (myX.sq + mzX.sq + 1.0).rsqrt
+
+  val useX = invX >= invY && invX >= invZ
+  val useY = !useX && invY >= invZ
+  val ncx = select(useX, sxDir * invX, select(useY, mxY * invY, mxZ * invZ))
+  val ncy = select(useX, myX * invX, select(useY, syDir * invY, myZ * invZ))
+  val ncz = select(useX, mzX * invX, select(useY, mzY * invY, szDir * invZ))
+  val cDom = invX.max(invY.max(invZ))
+
+  // 15-point isotropic Youngs normal (`mxZ + mxY` has weight 2 at face center and 1 on 4 face edges).
+  val yx = mxZ + mxY
+  val yy = myZ + myX
+  val yz = mzY + mzX
+  val yNormSq = yx.sq + yy.sq + yz.sq
+  val epsSq = selectPrec(1.0e-12, 1.0e-24)
+  if (yNormSq <= epsSq) {
+    Vec3(ncx, ncy, ncz)
+  } else {
+    val yInv = yNormSq.rsqrt
+    val nyx = yx * yInv
+    val nyy = yy * yInv
+    val nyz = yz * yInv
+    val yDom = nyx.abs.max(nyy.abs.max(nyz.abs))
+    if (yDom > cDom) {
+      Vec3(nyx, nyy, nyz)
+    } else {
+      Vec3(ncx, ncy, ncz)
+    }
+  }
+}
+
+// 2nd-order TVD Van Leer face velocity scalar for consistent PLIC mass-momentum advection.
+// Limits face value strictly between donor and acceptor using upwind slope `dUp` and jump `dDn`.
+def plicVanLeerScalar(qLL, qL, qR, qRR, opW, opEE, phi) = {
+  val pos = phi >= 0.0
+  val don = select(pos, qL, qR)
+  val acc = select(pos, qR, qL)
+  val dUp = select(pos, (qL - qLL) * opW, (qR - qRR) * opEE)
+  val dDn = acc - don
+  val sUp = select(dUp >= 0.0, 1.0, -1.0)
+  val u = sUp * dUp
+  val d = (sUp * dDn).posPart
+  val eps = selectPrec(1.0e-6, 1.0e-12)
+  val lim = (2.0 * u * d) / (u + d + eps)
+  val c = phi.abs.min(1.0)
+  don + 0.5 * (1.0 - c) * sUp * lim
+}
+
+def plicVanLeerFaceVec3(vLL, vL, vR, vRR, opW, opEE, phi) = Vec3(
+  plicVanLeerScalar(vLL.x, vL.x, vR.x, vRR.x, opW, opEE, phi),
+  plicVanLeerScalar(vLL.y, vL.y, vR.y, vRR.y, opW, opEE, phi),
+  plicVanLeerScalar(vLL.z, vL.z, vR.z, vRR.z, opW, opEE, phi),
+)

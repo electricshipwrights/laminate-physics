@@ -78,6 +78,22 @@ kernel def if2_mom_les_predict[N](
   }.toBuf
 }
 
+kernel def if2_mom_les_visc[N](
+  grid: Buf[IfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): Buf[IfCell, N] = {
+  grid.stencil6(dims, Halo.Periodic).map { s => if2MomLesViscCell(s, cfg) }.toBuf
+}
+
+kernel def if2_mom_sa_visc[N](
+  grid: Buf[IfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): Buf[IfCell, N] = {
+  grid.stencil6(dims, Halo.Periodic).map { s => if2MomSaViscCell(s, cfg) }.toBuf
+}
+
 kernel def if3_prgh_rhs_init[N](
   grid: Buf[IfCell, N],
   dims: (I32, I32, I32),
@@ -276,6 +292,69 @@ kernel def if5_vof_vel_step[N](
   }
   View.map(grid.stencil6(dims, Halo.Periodic), a2) { (s, aNew) =>
     if5VofVelCombineCell(s, aNew, cfg)
+  }.toBuf
+}
+
+// Consistent coupled Geometric VOF (MYC-PLIC + Strang-symmetric Weymouth-Yue) 2-subcycle advance
+// + consistent conservative mass-momentum transport (`m_f = rho_a*phi_f + drho*F_PLIC`) + matched
+// velocity projection from post-Poisson state `(alpha^n, u*, p_rgh^n)`. Pair with `if2_mom_*_visc`.
+kernel def if5_plic_vof_vel_step[N](
+  grid: Buf[IfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): Buf[IfCell, N] = {
+  val dt = cfg._1.re
+  val dx = cfg._1.im
+  val uInf = cfg._2._1.re
+  val uCap = 0.5 * dx / dt.max(1e-12)
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val (opPhiX, opPhiY, opPhiZ, a0, v0) = gSt.map { s =>
+    val c = s.c
+    val bc = c._1._2.im
+    val vProj = if (bc <= -0.5) {
+      if (bc < -1.75) s.zm._2._1 else Vec3(0.0, 0.0, 0.0)
+    } else {
+      if5VelCorrectFluid(s, rhoOf(c._1._1.re), cfg)
+    }
+    (
+      ifEastOpenAndPhi(c, s.xp, 0, cfg),
+      ifEastOpenAndPhi(c, s.yp, 1, cfg),
+      ifEastOpenAndPhi(c, s.zp, 2, cfg),
+      c._1._1.re,
+      vProj,
+    )
+  }.toBufs
+
+  val (a1Raw, v1Raw) = plicMomWeymouthYueStepOpenXyz(a0, v0, opPhiX, opPhiY, opPhiZ, dims, uCap)
+  val (a1, v1) = View.map(grid, a1Raw, v1Raw) { (c, a, v) =>
+    val bc = c._1._2.im
+    val aOut = ifAlphaSubstep(a, c._1._2.re, bc, 0.0)
+    val vOut = if (bc <= -0.5) {
+      if (bc < -1.75) v else Vec3(0.0, 0.0, 0.0)
+    } else if (bc > 0.0) {
+      v.lerpTo(Vec3(uInf, 0.0, 0.0), bc)
+    } else {
+      v
+    }
+    (aOut, vOut)
+  }.toBufs
+
+  val (a2Raw, v2Raw) = plicMomWeymouthYueStepOpenZyx(a1, v1, opPhiX, opPhiY, opPhiZ, dims, uCap)
+  val v2Zm = v2Raw.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  View.map(grid, a2Raw, v2Raw, v2Zm) { (c, a, v, vzm) =>
+    val bc = c._1._2.im
+    val nuT = c._1._1.im
+    val pOld = c._2._2.x
+    val aNew = ifAlphaSubstep(a, c._1._2.re, bc, 0.0)
+    if (bc <= -0.5) {
+      val vNew = if (bc < -1.75) vzm else Vec3(0.0, 0.0, 0.0)
+      ((Complex(aNew, nuT), c._1._2), (vNew, Vec3(0.0, pOld, c._2._2.z)))
+    } else {
+      val rhoOld = rhoOf(c._1._1.re)
+      val vNew = if (bc > 0.0) v.lerpTo(Vec3(uInf, 0.0, 0.0), bc) else v
+      val pWarm = pOld + (rhoOf(aNew) - rhoOld) * c._1._2.re
+      ((Complex(aNew, nuT), c._1._2), (vNew, Vec3(pWarm, pOld, c._2._2.z)))
+    }
   }.toBuf
 }
 
@@ -2499,6 +2578,29 @@ kernel def if5_sdf_vof_vel_step[N](
     }.toBuf
   }
   View.map(grid.stencil6(dims, Halo.Periodic), a2) { (s, aNew) =>
+    if5SdfVofVelCombineCell(s, aNew, cfg)
+  }.toBuf
+}
+
+// Consistent coupled SDF cut-cell Geometric VOF (MYC-PLIC + Strang-symmetric Weymouth-Yue)
+// 2-subcycle advance + matched velocity correction from post-Poisson state `(alpha^n, u*, p_rgh^n)`.
+kernel def if5_sdf_plic_vof_vel_step[N](
+  grid: Buf[IfSdfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): Buf[IfSdfCell, N] = {
+  val dx = cfg._1.im
+  val (opPhiX, opPhiY, opPhiZ, a0, volFracs) = ifSdfEastOpPhiAlphaVf(grid, dims, cfg)
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val a1Raw = plicWeymouthYueStepVolFracXyz(a0, volFracs.view, opPhiX, opPhiY, opPhiZ, dims)
+  val a1 = View.map(a1Raw.stencil6(dims, Halo.Periodic), gSt) { (aSt, s) =>
+    if1bSdfAlphaSubstep(aSt, s, 0.0, dx)
+  }.toBuf
+  val a2Raw = plicWeymouthYueStepVolFracZyx(a1, volFracs.view, opPhiX, opPhiY, opPhiZ, dims)
+  val a2 = View.map(a2Raw.stencil6(dims, Halo.Periodic), gSt) { (aSt, s) =>
+    if1bSdfAlphaSubstep(aSt, s, 0.0, dx)
+  }
+  View.map(gSt, a2) { (s, aNew) =>
     if5SdfVofVelCombineCell(s, aNew, cfg)
   }.toBuf
 }

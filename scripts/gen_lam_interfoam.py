@@ -449,6 +449,79 @@ def oracle_if2_mom_sa_predict(grid, dims, cfg):
     return out
 
 
+def oracle_if2_mom_sa_visc(grid, dims, cfg):
+    """Viscous + SA + Spalding wall-shear predictor (NO velocity advection), paired with `if5_plic_vof_vel_step`."""
+    dt, dx, u_inf, _, _, _ = cfg
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
+    inv_dx, inv_2dx, inv_dx2 = 1.0 / dx, 0.5 / dx, 1.0 / (dx * dx)
+    out = []
+    for idx, c in enumerate(grid):
+        alpha, nu_t, gz, bc, u, v, w, p_rgh, p_prev, rhs = c
+        fl = is_fluid_of(bc)
+        atm = is_atm_of(bc)
+        ns_c = not_solid_of(bc)
+        sp = sponge_of(bc)
+        rho_c = rho_of(alpha)
+        vel_c = (u, v, w)
+        cm = [nbr_m[ax][idx] for ax in range(3)]
+        cp = [nbr_p[ax][idx] for ax in range(3)]
+        op_m = [ns_c * not_solid_of(cm[ax][3]) for ax in range(3)]
+        op_p = [ns_c * not_solid_of(cp[ax][3]) for ax in range(3)]
+        wall_m = [ns_c - op_m[ax] for ax in range(3)]
+        wall_p = [ns_c - op_p[ax] for ax in range(3)]
+        du_d = []
+        grad_a_sq = lap_nu = adv_nu = 0.0
+        for ax in range(3):
+            a_m = cm[ax][0] if op_m[ax] > 0.5 else alpha
+            a_p = cp[ax][0] if op_p[ax] > 0.5 else alpha
+            da_d = (a_p - a_m) * inv_2dx
+            grad_a_sq += da_d * da_d
+            nu_m = cm[ax][1] if op_m[ax] > 0.5 else nu_t
+            nu_p = cp[ax][1] if op_p[ax] > 0.5 else nu_t
+            lap_nu += (nu_p + nu_m - 2.0 * nu_t) * inv_dx2
+            va = vel_c[ax]
+            dnu_upw = (nu_t - nu_m) if va >= 0.0 else (nu_p - nu_t)
+            adv_nu += va * dnu_upw * inv_dx
+            vm_vec = (cm[ax][4], cm[ax][5], cm[ax][6])
+            vp_vec = (cp[ax][4], cp[ax][5], cp[ax][6])
+            du_d.append(tuple(((vp_vec[ci] if op_p[ax] > 0.5 else vel_c[ci]) - (vm_vec[ci] if op_m[ax] > 0.5 else vel_c[ci])) * inv_2dx for ci in range(3)))
+        dudx, dvdx, dwdx = du_d[0]
+        dudy, dvdy, dwdy = du_d[1]
+        dudz, dvdz, dwdz = du_d[2]
+        s2 = 2.0 * (dudx * dudx + dvdy * dvdy + dwdz * dwdz) + (dudy + dvdx) ** 2 + (dudz + dwdx) ** 2 + (dvdz + dwdy) ** 2
+        s_mag = math.sqrt(s2 + 1e-12)
+        fs_damp = 1.0 / (1.0 + 0.5 * (dx * dx) * grad_a_sq)
+        nu_mol = mu_of(alpha) / rho_c
+        nu_cap = max(0.0, 0.08 * (dx * dx) / dt - nu_mol)
+        nu_dest = 0.0625 * (nu_t * nu_t) * inv_dx2
+        nu_raw = nu_t + dt * (0.1355 * s_mag * nu_t * fs_damp + 1.5 * (nu_mol + nu_t) * lap_nu - adv_nu - nu_dest)
+        sgs_floor = min(max(1e-6, (0.16 * dx) ** 2 * s_mag * fs_damp), nu_cap)
+        nu_new = clamp_py(nu_raw, sgs_floor, nu_cap) * fl
+        mu_c = mu_of(alpha) + rho_c * nu_new
+        mu_m = [(mu_of(cm[ax][0]) + rho_of(cm[ax][0]) * cm[ax][1]) for ax in range(3)]
+        mu_p = [(mu_of(cp[ax][0]) + rho_of(cp[ax][0]) * cp[ax][1]) for ax in range(3)]
+        wall_tau = [spalding_axis_wall_stress_py(vel_c, ax, rho_c, nu_mol, dx, wall_p[ax] + wall_m[ax]) for ax in range(3)]
+        vel_out = []
+        targets = (u_inf, 0.0, 0.0)
+        cz_m_vel = (cm[2][4], cm[2][5], cm[2][6])
+        for ci in range(3):
+            qc = vel_c[ci]
+            visc_f = 0.0
+            for ax in range(3):
+                muf_p = ((2.0 * mu_c * mu_p[ax]) / (mu_c + mu_p[ax] + 1e-12)) * op_p[ax]
+                muf_m = ((2.0 * mu_c * mu_m[ax]) / (mu_c + mu_m[ax] + 1e-12)) * op_m[ax]
+                fp = muf_p * (cp[ax][4 + ci] - qc) * inv_dx
+                fm = muf_m * (qc - cm[ax][4 + ci]) * inv_dx
+                visc_f += (fp - fm) - wall_tau[ax][ci]
+            q_pred = qc + dt * (visc_f * inv_dx / rho_c)
+            q_sp = (1.0 - sp) * q_pred + sp * targets[ci]
+            vel_out.append(fl * q_sp + atm * cz_m_vel[ci])
+        out.append((alpha, nu_new, gz, bc, vel_out[0], vel_out[1], vel_out[2], p_rgh, p_prev, rhs))
+    return out
+
+
 def tvd_lw_face_py(q_l, q_r, dup_pos, dup_neg, u_fn, w_f):
     if u_fn >= 0.0:
         q_d = q_l
@@ -626,6 +699,77 @@ def oracle_if2_mom_les_predict(grid, dims, cfg):
             q_final = fl * q_sp + atm * cz_m_vel[c_i]
             vel_out.append(q_final)
 
+        out.append((alpha, nu_sgs, gz, bc, vel_out[0], vel_out[1], vel_out[2], p_rgh, p_prev, rhs))
+    return out
+
+
+def oracle_if2_mom_les_visc(grid, dims, cfg):
+    """Viscous + Vreman SGS + Spalding wall-shear predictor (NO velocity advection), paired with `if5_plic_vof_vel_step`."""
+    dt, dx, u_inf, _, _, _ = cfg
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_m1 = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    nbr_p1 = [shift3d_grid(grid, dims, d) for d in axes]
+    inv_dx, inv_2dx, dx2 = 1.0 / dx, 0.5 / dx, dx * dx
+    out = []
+    for idx, c in enumerate(grid):
+        alpha, _, gz, bc, u, v, w, p_rgh, p_prev, rhs = c
+        fl = is_fluid_of(bc)
+        atm = is_atm_of(bc)
+        ns_c = not_solid_of(bc)
+        sp = sponge_of(bc)
+        rho_c = rho_of(alpha)
+        nu_mol = mu_of(alpha) / rho_c
+        nu_cap = max(0.0, 0.08 * dx2 / dt - nu_mol)
+        vel_c = (u, v, w)
+        cm1 = [nbr_m1[ax][idx] for ax in range(3)]
+        cp1 = [nbr_p1[ax][idx] for ax in range(3)]
+        op_m1 = [ns_c * not_solid_of(cm1[ax][3]) for ax in range(3)]
+        op_p1 = [ns_c * not_solid_of(cp1[ax][3]) for ax in range(3)]
+        wall_m1 = [ns_c - op_m1[ax] for ax in range(3)]
+        wall_p1 = [ns_c - op_p1[ax] for ax in range(3)]
+        du_d = []
+        grad_a_sq = 0.0
+        for ax in range(3):
+            a_m = cm1[ax][0] if op_m1[ax] > 0.5 else alpha
+            a_p = cp1[ax][0] if op_p1[ax] > 0.5 else alpha
+            da_d = (a_p - a_m) * inv_2dx
+            grad_a_sq += da_d * da_d
+            vm_vec = (cm1[ax][4], cm1[ax][5], cm1[ax][6])
+            vp_vec = (cp1[ax][4], cp1[ax][5], cp1[ax][6])
+            du_d.append(tuple(((vp_vec[ci] if op_p1[ax] > 0.5 else vel_c[ci]) - (vm_vec[ci] if op_m1[ax] > 0.5 else vel_c[ci])) * inv_2dx for ci in range(3)))
+        c0 = (du_d[0][0], du_d[1][0], du_d[2][0])
+        c1 = (du_d[0][1], du_d[1][1], du_d[2][1])
+        c2 = (du_d[0][2], du_d[1][2], du_d[2][2])
+        b11 = c0[0] * c0[0] + c0[1] * c0[1] + c0[2] * c0[2]
+        b22 = c1[0] * c1[0] + c1[1] * c1[1] + c1[2] * c1[2]
+        b33 = c2[0] * c2[0] + c2[1] * c2[1] + c2[2] * c2[2]
+        b12 = c0[0] * c1[0] + c0[1] * c1[1] + c0[2] * c1[2]
+        b13 = c0[0] * c2[0] + c0[1] * c2[1] + c0[2] * c2[2]
+        b23 = c1[0] * c2[0] + c1[1] * c2[1] + c1[2] * c2[2]
+        a_frob = b11 + b22 + b33
+        b_inv = max(0.0, (b11 * b22 - b12 * b12) + (b11 * b33 - b13 * b13) + (b22 * b33 - b23 * b23))
+        nu_vreman = 0.07225 * dx2 * math.sqrt(b_inv / (a_frob + 1e-12))
+        f_fs = 1.0 / (1.0 + 4.0 * dx2 * grad_a_sq)
+        nu_sgs = min(nu_vreman * f_fs, nu_cap) * fl
+        mu_c = mu_of(alpha) + rho_c * nu_sgs
+        mu_m = [(mu_of(cm1[ax][0]) + rho_of(cm1[ax][0]) * cm1[ax][1]) for ax in range(3)]
+        mu_p = [(mu_of(cp1[ax][0]) + rho_of(cp1[ax][0]) * cp1[ax][1]) for ax in range(3)]
+        wall_tau = [spalding_axis_wall_stress_py(vel_c, ax, rho_c, nu_mol, dx, wall_p1[ax] + wall_m1[ax]) for ax in range(3)]
+        vel_out = []
+        targets = (u_inf, 0.0, 0.0)
+        cz_m_vel = (cm1[2][4], cm1[2][5], cm1[2][6])
+        for ci in range(3):
+            qc = vel_c[ci]
+            visc_f = 0.0
+            for ax in range(3):
+                muf_e = ((2.0 * mu_c * mu_p[ax]) / (mu_c + mu_p[ax] + 1e-12)) * op_p1[ax]
+                muf_w = ((2.0 * mu_m[ax] * mu_c) / (mu_m[ax] + mu_c + 1e-12)) * op_m1[ax]
+                fp = muf_e * (cp1[ax][4 + ci] - qc) * inv_dx
+                fm = muf_w * (qc - cm1[ax][4 + ci]) * inv_dx
+                visc_f += (fp - fm) - wall_tau[ax][ci]
+            q_pred = qc + dt * (visc_f * inv_dx / rho_c)
+            q_sp = (1.0 - sp) * q_pred + sp * targets[ci]
+            vel_out.append(fl * q_sp + atm * cz_m_vel[ci])
         out.append((alpha, nu_sgs, gz, bc, vel_out[0], vel_out[1], vel_out[2], p_rgh, p_prev, rhs))
     return out
 
@@ -1272,6 +1416,68 @@ def oracle_if5_vof_vel_step(grid, dims, cfg):
         _, _, _, _, u_n, v_n, w_n, _, _, _ = c_vel
         p_warm = (p_old + (rho_of(a_new) - rho_of(a_old)) * gz) * is_fluid_of(bc)
         out.append((a_new, nu_t, gz, bc, u_n, v_n, w_n, p_warm, p_old, rhs))
+    return out
+
+
+def oracle_if5_plic_vof_vel_step(grid, dims, cfg):
+    import plic_vof_oracle as pvo
+    dt, dx, u_inf, _, _, _ = cfg
+    u_cap = 0.5 * dx / max(dt, 1e-12)
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_p1 = [shift3d_grid(grid, dims, d) for d in axes]
+    vel_cells = oracle_if5_vel_correct(grid, dims, cfg)
+    op_x, op_y, op_z = [], [], []
+    a0, v0 = [], []
+    for idx, (cL, cv) in enumerate(zip(grid, vel_cells)):
+        aL, _, gzL, bcL, uL, vL, wL, pL, _, _ = cL
+        for ax, lst in ((0, op_x), (1, op_y), (2, op_z)):
+            cR = nbr_p1[ax][idx]
+            aR, _, gzR, bcR, uR, vR, wR, pR, _, _ = cR
+            if bcL <= -0.5 or bcR <= -0.5:
+                lst.append((0.0, 0.0))
+            else:
+                rhoL, rhoR = rho_of(aL), rho_of(aR)
+                betaF = 2.0 / (rhoL + rhoR)
+                gzF = 0.5 * (gzL + gzR)
+                dpBf = (pR - pL) - gzF * (rhoR - rhoL)
+                phiRaw = 0.5 * ((uL, vL, wL)[ax] + (uR, vR, wR)[ax]) - (dt / dx) * betaF * dpBf
+                phiLam = clamp_py(((0.5 * dt) / dx) * phiRaw, -0.165, 0.165)
+                lst.append((1.0, phiLam))
+        a0.append(aL)
+        v0.append((cv[4], cv[5], cv[6]))
+
+    ones = [1.0] * len(grid)
+    a1_raw, v1_raw = pvo.plic_mom_wy_step_volfrac_xyz(a0, v0, ones, op_x, op_y, op_z, dims, u_cap, f32=True)
+    a1, v1 = [], []
+    for c, a, v in zip(grid, a1_raw, v1_raw):
+        gz, bc = c[2], c[3]
+        if bc <= -0.5:
+            a1.append(0.0)
+            v1.append(v if bc < -1.75 else (0.0, 0.0, 0.0))
+        else:
+            a_adv = clamp_py(a, 0.0, 1.0)
+            a_inf = 1.0 if gz < 0.0 else 0.0
+            a1.append(clamp_py(lerp_py(a_adv, a_inf, sponge_of(bc)), 0.0, 1.0))
+            if bc > 0.0:
+                v1.append((lerp_py(v[0], u_inf, bc), lerp_py(v[1], 0.0, bc), lerp_py(v[2], 0.0, bc)))
+            else:
+                v1.append(v)
+
+    a2_raw, v2_raw = pvo.plic_mom_wy_step_volfrac_zyx(a1, v1, ones, op_x, op_y, op_z, dims, u_cap, f32=True)
+    v2_zm = shift3d_grid(v2_raw, dims, (0, 0, -1))
+    out = []
+    for c, a, v, vzm in zip(grid, a2_raw, v2_raw, v2_zm):
+        a_old, nu_t, gz, bc, _, _, _, p_old, _, rhs = c
+        if bc <= -0.5:
+            v_new = vzm if bc < -1.75 else (0.0, 0.0, 0.0)
+            out.append((0.0, nu_t, gz, bc, v_new[0], v_new[1], v_new[2], 0.0, p_old, rhs))
+        else:
+            a_adv = clamp_py(a, 0.0, 1.0)
+            a_inf = 1.0 if gz < 0.0 else 0.0
+            a_new = clamp_py(lerp_py(a_adv, a_inf, sponge_of(bc)), 0.0, 1.0)
+            v_new = (lerp_py(v[0], u_inf, bc), lerp_py(v[1], 0.0, bc), lerp_py(v[2], 0.0, bc)) if bc > 0.0 else v
+            p_warm = p_old + (rho_of(a_new) - rho_of(a_old)) * gz
+            out.append((a_new, nu_t, gz, bc, v_new[0], v_new[1], v_new[2], p_warm, p_old, rhs))
     return out
 
 
@@ -2358,6 +2564,68 @@ def oracle_if5_sdf_vof_vel_step(grid, dims, cfg):
     return out
 
 
+def oracle_if5_sdf_plic_vof_vel_step(grid, dims, cfg):
+    import plic_vof_oracle as pvo
+    dt, dx, _, _, _, _ = cfg
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
+    op_x, op_y, op_z = [], [], []
+    a0, vfs = [], []
+    for idx, cL in enumerate(grid):
+        for ax, lst in ((0, op_x), (1, op_y), (2, op_z)):
+            cR = nbr_p[ax][idx]
+            open_vof = sdf_face_open_vof_py(cL, cR, dx, ax)
+            if open_vof <= 0.0:
+                lst.append((0.0, 0.0))
+            else:
+                rhoL, rhoR = rho_of(cL[0]), rho_of(cR[0])
+                betaF = 2.0 / (rhoL + rhoR)
+                gzF = 0.5 * (cL[2] + cR[2])
+                dpBf = (cR[9] - cL[9]) - gzF * (rhoR - rhoL)
+                phiRaw = (0.5 * (cL[6 + ax] + cR[6 + ax]) - (dt / dx) * betaF * dpBf) * open_vof
+                phiLam = clamp_py(((0.5 * dt) / dx) * phiRaw, -0.165, 0.165)
+                lst.append((min(open_vof, 1.0), phiLam))
+        a0.append(cL[0])
+        vfs.append(sdf_cell_vol_frac_py(cL[5]))
+
+    def sdf_substep(a_raw):
+        am1 = [shift3d_grid(a_raw, dims, (-d[0], -d[1], -d[2])) for d in axes]
+        ap1 = [shift3d_grid(a_raw, dims, d) for d in axes]
+        res = []
+        for idx, (ac, c) in enumerate(zip(a_raw, grid)):
+            gz, bc, phi, _ = c[2], c[3], c[4], c[5]
+            a_adv = clamp_py(ac, 0.0, 1.0)
+            a_inf = 1.0 if gz < 0.0 else 0.0
+            ws_nb = wa_nb = 0.0
+            for ax in range(3):
+                cm1, cp1 = nbr_m[ax][idx], nbr_p[ax][idx]
+                wm = is_fluid_of(cm1[3]) * sdf_is_act_phi_py(cm1[4], cm1[3], dx) * sdf_fluid_ap_py(cm1[5])
+                wp = is_fluid_of(cp1[3]) * sdf_is_act_phi_py(cp1[4], cp1[3], dx) * sdf_fluid_ap_py(cp1[5])
+                ws_nb += wm + wp
+                wa_nb += wm * am1[ax][idx] + wp * ap1[ax][idx]
+            a_wet_ext = (wa_nb / max(ws_nb, 1e-5)) if ws_nb > 1e-5 else a_inf
+            a_ext = a_wet_ext if phi <= -0.65 * dx else a_adv
+            a_sp = lerp_py(a_ext, a_inf, sponge_of(bc))
+            res.append(clamp_py(a_sp, 0.0, 1.0) * is_fluid_of(bc))
+        return res
+
+    a1_raw = pvo.plic_wy_step_volfrac_xyz(a0, vfs, op_x, op_y, op_z, dims, f32=True)
+    a1 = sdf_substep(a1_raw)
+    a2_raw = pvo.plic_wy_step_volfrac_zyx(a1, vfs, op_x, op_y, op_z, dims, f32=True)
+    a2 = sdf_substep(a2_raw)
+
+    vel_cells = oracle_if5_sdf_vel_correct(grid, dims, cfg)
+    out = []
+    for c_old, c_vel, a_new in zip(grid, vel_cells, a2):
+        a_old, nu_t, gz, bc, phi, chi = c_old[0], c_old[1], c_old[2], c_old[3], c_old[4], c_old[5]
+        p_old, rhs = c_old[9], c_old[11]
+        fl_act = is_fluid_of(bc) * (1.0 if phi > -0.65 * dx else 0.0)
+        p_warm = (p_old + (rho_of(a_new) - rho_of(a_old)) * gz) * fl_act
+        out.append((a_new, nu_t, gz, bc, phi, chi, c_vel[6], c_vel[7], c_vel[8], p_warm, p_old, rhs, *c_old[12:15]))
+    return out
+
+
 def oracle_if6_sdf_two_phase_forces(grid, dims, cfg):
     _, dx, _, _, _, _ = cfg
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
@@ -2680,6 +2948,20 @@ def generate_problems():
             "tests": make_tc(oracle_if2_mom_les_predict),
         },
         {
+            "id": "if2_mom_les_visc",
+            "title": "3D Viscous + Free-Surface-Damped Vreman SGS + Spalding Wall-Shear Predictor (Consistent PLIC)",
+            "effect": "( StateGrid Dims Cfg -- StateGrid )",
+            "description": "Viscous and Vreman SGS momentum predictor without non-conservative velocity advection, paired with consistent PLIC mass-momentum transport in if5_plic_vof_vel_step.",
+            "tests": make_tc(oracle_if2_mom_les_visc),
+        },
+        {
+            "id": "if2_mom_sa_visc",
+            "title": "3D Viscous + Free-Surface-Damped SA + Spalding Wall-Shear Predictor (Consistent PLIC)",
+            "effect": "( StateGrid Dims Cfg -- StateGrid )",
+            "description": "Viscous and SA momentum predictor without non-conservative velocity advection, paired with consistent PLIC mass-momentum transport in if5_plic_vof_vel_step.",
+            "tests": make_tc(oracle_if2_mom_sa_visc),
+        },
+        {
             "id": "if3_prgh_rhs_init",
             "title": "3D Balanced-Force Buoyancy + Velocity Divergence Poisson RHS Assembly (pEqn.H)",
             "effect": "( StateGrid Dims Cfg -- StateGrid )",
@@ -2735,6 +3017,15 @@ def generate_problems():
             "tol": 5e-6,
             "g3_budget": "F32 hydrostatic warm-start shift p_old + (rho(a_new) - rho(a_old)) * gz amplifies 1-ULP F32 alpha quantization by ~245 Pa (~1.6e-6 rel vs 64-bit C99 oracle)",
             "tests": make_tc(oracle_if5_vof_vel_step, grids=if5_grids),
+        },
+        {
+            "id": "if5_plic_vof_vel_step",
+            "title": "3D Coupled Geometric VOF (MYC-PLIC + Weymouth-Yue) + Consistent Mass-Momentum Transport",
+            "effect": "( StateGrid Dims Cfg -- StateGrid )",
+            "description": "Computes solenoidal projected face Courant flux ONCE, runs 2 Strang-symmetric (XYZ/ZYX) dilatation-cancelled MYC-PLIC sweeps advecting both alpha and velocity with exact geometric mass flux m_f = rho_a*phi_f + drho*F_PLIC, and shifts p_rgh continuously.",
+            "tol": 1e-5,
+            "g3_budget": "F32 3D PLIC slab plane inversion + 833:1 hydrostatic warm-start shift p_old + (rho(a_new) - rho(a_old)) * gz amplifies F32 alpha rounding",
+            "tests": make_tc(oracle_if5_plic_vof_vel_step, grids=if5_grids),
         },
     ]
 
@@ -2925,6 +3216,15 @@ def generate_problems():
             "tests": make_sdf_tc(oracle_if5_sdf_vof_vel_step),
         },
         {
+            "id": "if5_sdf_plic_vof_vel_step",
+            "title": "SDF Cut-Cell Coupled Geometric VOF (MYC-PLIC + Weymouth-Yue) + Matched Velocity Projection",
+            "effect": "( SdfGrid Dims Cfg -- SdfGrid )",
+            "description": "Freezes solenoidal projected face Courant flux ONCE with cut-cell aperture, runs 2 Strang-symmetric (XYZ/ZYX) volFrac-scaled MYC-PLIC sweeps with solid-core extrapolation, corrects velocity using alpha^n, and shifts p_rgh continuously.",
+            "tol": 1e-5,
+            "g3_budget": "F32 cut-cell PLIC slab plane inversion + 833:1 hydrostatic warm-start shift amplifies F32 alpha rounding",
+            "tests": make_sdf_tc(oracle_if5_sdf_plic_vof_vel_step),
+        },
+        {
             "id": "if6_sdf_two_phase_forces",
             "title": "SDF Cut-Cell Conservation + Divergence-Exact Pressure & Spalding Wall-Shear Forces",
             "effect": "( SdfGrid Dims Cfg -- Diag6 )",
@@ -2938,6 +3238,8 @@ def generate_problems():
         "if1b_cicsam_advance": (4, 165.0),
         "if2_mom_sa_predict": (2, 300.0),
         "if2_mom_les_predict": (2, 516.0),
+        "if2_mom_les_visc": (2, 275.0),
+        "if2_mom_sa_visc": (2, 285.0),
         "if3_prgh_rhs_init": (2, 51.0),
         "if4_prgh_poisson": (2, 39.0),
         "if4_prgh_poisson_pcg": (350, 3100.0),
@@ -2945,6 +3247,7 @@ def generate_problems():
         "if5_vel_correct": (2, 77.0),
         "if6_two_phase_forces": (3, 59.0),
         "if5_vof_vel_step": (14, 890.0),
+        "if5_plic_vof_vel_step": (31, 1770.0),
         "if0_sdf_two_level_geom": (40, 13360.0),
         "if0_sdf_two_level_craft_geom": (40, 39150.0),
         "if1a_sdf_cicsam_limiters": (4, 300.0),
@@ -2957,6 +3260,7 @@ def generate_problems():
         "if4_sdf_prgh_mg": (181, 865.0),
         "if5_sdf_vel_correct": (2, 85.0),
         "if5_sdf_vof_vel_step": (14, 945.0),
+        "if5_sdf_plic_vof_vel_step": (25, 1320.0),
         "if6_sdf_two_phase_forces": (4, 156.0),
     }
     for prob in problems:
