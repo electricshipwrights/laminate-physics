@@ -679,16 +679,28 @@ def stf_6dof_oblique_rao(
 # 2. Vectorized 3D SE(3) Wave-Tank / Basin Initializer & 6-DOF SDF Cut-Cell Benchmark
 # =============================================================================
 
+def _grid_schedule(grid):
+    n_p = int(grid.get("n_poisson", N_POISSON_SWEEPS))
+    if n_p == N_POISSON_SWEEPS:
+        return SCHEDULE, DISPATCHES_PER_STEP
+    sched = (
+        "sk0_sdf_hull:1,sk2_mom_sa_predict:1,sk3_prgh_rhs_init:1,"
+        f"sk4_prgh_poisson:{n_p},sk5_vof_vel_step:1"
+    )
+    return sched, 4 + n_p
+
+
 def make_grid_coords_and_bc(grid=GRID_HEAD, bc_mode="channel_head"):
     nx, ny, nz = grid["nx"], grid["ny"], grid["nz"]
+    dx = float(grid.get("dx", DX))
     ix = np.arange(nx, dtype=np.float64)[:, None, None]
     iy = np.arange(ny, dtype=np.float64)[None, :, None]
     iz = np.arange(nz, dtype=np.float64)[None, None, :]
 
     z_min_cell = grid.get("z_min_cell", Z_MIN_CELL)
-    x = np.broadcast_to(grid["x_min_cell"] + ix * DX, (nx, ny, nz)).copy()
-    y = np.broadcast_to(grid["y_min_cell"] + iy * DX, (nx, ny, nz)).copy()
-    z = np.broadcast_to(z_min_cell + iz * DX, (nx, ny, nz)).copy()
+    x = np.broadcast_to(grid["x_min_cell"] + ix * dx, (nx, ny, nz)).copy()
+    y = np.broadcast_to(grid["y_min_cell"] + iy * dx, (nx, ny, nz)).copy()
+    z = np.broadcast_to(z_min_cell + iz * dx, (nx, ny, nz)).copy()
 
     if bc_mode == "channel_head":
         # Narrow head-wave towing tank: inlet Stokes wave-maker on -x, calm absorbing beach on +x, slip side walls
@@ -707,8 +719,8 @@ def make_grid_coords_and_bc(grid=GRID_HEAD, bc_mode="channel_head"):
         # Wide 6-DOF basin: 4-wall perimeter relaxation frame (16 cells = 0.80m on +-x, 12 cells = 0.60m on +-y)
         wx = np.zeros(nx, dtype=np.float64)
         wy = np.zeros(ny, dtype=np.float64)
-        nx_sp = 16
-        ny_sp = 12
+        nx_sp = int(grid.get("nx_sp", 16))
+        ny_sp = int(grid.get("ny_sp", 12))
         for i in range(nx):
             if i <= 1:
                 wx[i] = 1.0
@@ -842,7 +854,7 @@ def build_initial_tank_buffer(
     u_inf=U_INF,
     B_h=B_WIGLEY,
     chine=0.0,
-    eps_sdf=EPS_SDF,
+    eps_sdf=None,
     x_cg=0.0,
     y_cg=0.0,
     z_cg=0.0,
@@ -855,10 +867,14 @@ def build_initial_tank_buffer(
     check_tank=True,
 ):
     nx, ny, nz = grid["nx"], grid["ny"], grid["nz"]
+    dx = float(grid.get("dx", DX))
+    dt = float(grid.get("dt", DT))
+    if eps_sdf is None:
+        eps_sdf = float(grid.get("eps_sdf", EPS_SDF))
     x, y, z, bc = make_grid_coords_and_bc(grid=grid, bc_mode=bc_mode)
     fl = (bc > -1.125).astype(np.float64)
     phi, chi, open_xyz = eval_hull_geom_6dof_np(
-        x, y, z, bc, L_HULL, B_h, T_DRAFT, F_DECK, chine, eps_sdf, dx=DX,
+        x, y, z, bc, L_HULL, B_h, T_DRAFT, F_DECK, chine, eps_sdf, dx=dx,
         x_cg=x_cg, y_cg=y_cg, z_cg=z_cg, roll=roll, pitch=pitch, yaw=yaw,
     )
 
@@ -874,8 +890,8 @@ def build_initial_tank_buffer(
     # Optional linearly superposed irregular sea at t = 0 (phase_i = eps_i), stretched by the total surface:
     eta = eta_p + (irregular_sea.eta_linear(sea, x, y, 0.0) if sea is not None else 0.0)
 
-    a_wave = np.clip(0.5 + (eta - z) / DX, 0.0, 1.0)
-    a_calm = np.clip(0.5 - z / DX, 0.0, 1.0)
+    a_wave = np.clip(0.5 + (eta - z) / dx, 0.0, 1.0)
+    a_calm = np.clip(0.5 - z / dx, 0.0, 1.0)
     alpha = ((1.0 - sp_out) * a_wave + sp_out * a_calm) * fl
 
     water_depth = grid.get("water_depth_m", WATER_DEPTH_H)
@@ -941,7 +957,7 @@ def build_initial_tank_buffer(
 
     qw, qx, qy, qz = oracle.euler_zyx_to_quat(roll, pitch, yaw)
     cfg31 = [
-        DT, DX, u_inf, 1.0, 0.78, 0.42,
+        dt, dx, u_inf, 1.0, 0.78, 0.42,
         w_amp, w_kx, w_ky, w_om0, 0.0, water_depth,
         L_HULL, B_h, T_DRAFT, F_DECK, chine, eps_sdf,
         x_cg, y_cg, z_cg, qw, qx, qy, qz,
@@ -959,7 +975,7 @@ def build_initial_tank_buffer(
             else None
         )
         check_tank_size(
-            cells, DX, layout="seakeeping", u_inf=u_inf, body_length_m=L_HULL,
+            cells, dx, layout="seakeeping", u_inf=u_inf, body_length_m=L_HULL,
             allow_confined=opt_out, label=f"seakeeping/{grid['tag']}",
         )
     with open(path, "wb") as f:
@@ -1580,12 +1596,13 @@ def make_fsi_host_c_src(grid, craft=False):
     n_cells = grid["n_cells"]
     state_floats = CELL_FLOATS * n_cells
     in_floats = state_floats + TAIL_FLOATS
-    unique_stages, sched_pairs = parse_schedule(SCHEDULE)
+    sched_str, n_disp = _grid_schedule(grid)
+    unique_stages, sched_pairs = parse_schedule(sched_str)
     sched_flat = []
     for uidx, rep in sched_pairs:
         sched_flat.extend([uidx] * rep)
-    if len(sched_flat) != DISPATCHES_PER_STEP or (len(sched_flat) % 2) != 0:
-        raise RuntimeError(f"Seakeeping schedule must have even length {DISPATCHES_PER_STEP}, got {len(sched_flat)}")
+    if len(sched_flat) != n_disp or (len(sched_flat) % 2) != 0:
+        raise RuntimeError(f"Seakeeping schedule must have even length {n_disp}, got {len(sched_flat)}")
     n_stages = len(unique_stages)
     sk6_idx = n_stages
     c_decls = "\n".join(
@@ -1621,7 +1638,7 @@ typedef void (*stage_fn)(int32_t, const float*, const float*, float*, uint32_t*)
 static const stage_fn kStages[{n_stages}] = {{
     {c_stages}
 }};
-static const int kSchedule[{DISPATCHES_PER_STEP}] = {{
+static const int kSchedule[{n_disp}] = {{
     {c_sched}
 }};
 
@@ -1701,7 +1718,7 @@ int main(int argc, char** argv) {{
     for (int step = 0; step < steps; step++) {{
         float* src = bA;
         float* dst = bB;
-        for (int d = 0; d < {DISPATCHES_PER_STEP}; d++) {{
+        for (int d = 0; d < {n_disp}; d++) {{
             kStages[kSchedule[d]]({n_cells}, src, tailA, dst, &fault_bits);
             float* tmp = src; src = dst; dst = tmp;
         }}
@@ -1760,9 +1777,9 @@ int main(int argc, char** argv) {{
     double wall_ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) * 1e-6;
     double ms_per_step = wall_ms / (steps_run > 0 ? steps_run : 1);
     double mcups = ((double){n_cells} * steps_run) / (wall_ms * 1e3);
-    double mdups = ((double){n_cells} * steps_run * {DISPATCHES_PER_STEP}) / (wall_ms * 1e3);
+    double mdups = ((double){n_cells} * steps_run * {n_disp}) / (wall_ms * 1e3);
     printf("steps=%d max_steps=%d dispatches_per_step=%d cells=%d wall_ms=%.3f ms_per_step=%.3f MCUPS=%.2f MDUPS=%.2f fault=0x%x clamp_hits_x=%d clamp_hits_y=%d clamp_hits_z=%d clamp_hits_roll=%d clamp_hits_pitch=%d clamp_hits_yaw=%d clamp_hits_total=%d settled=%d settled_periods=%d wall_hits=%d\\n",
-           steps_run, steps, {DISPATCHES_PER_STEP}, {n_cells}, wall_ms, ms_per_step, mcups, mdups, fault_bits,
+           steps_run, steps, {n_disp}, {n_cells}, wall_ms, ms_per_step, mcups, mdups, fault_bits,
            st.clamp_hits[0], st.clamp_hits[1], st.clamp_hits[2],
            st.clamp_hits[3], st.clamp_hits[4], st.clamp_hits[5], clamp_hits_total,
            settle.settled, settle.settled_periods, wall_hits);
@@ -1779,12 +1796,13 @@ def make_fsi_host_metal_src(grid, craft=False):
     n_cells = grid["n_cells"]
     state_floats = CELL_FLOATS * n_cells
     in_floats = state_floats + TAIL_FLOATS
-    unique_stages, sched_pairs = parse_schedule(SCHEDULE)
+    sched_str, n_disp = _grid_schedule(grid)
+    unique_stages, sched_pairs = parse_schedule(sched_str)
     sched_flat = []
     for uidx, rep in sched_pairs:
         sched_flat.extend([uidx] * rep)
-    if len(sched_flat) != DISPATCHES_PER_STEP or (len(sched_flat) % 2) != 0:
-        raise RuntimeError(f"Seakeeping schedule must have even length {DISPATCHES_PER_STEP}, got {len(sched_flat)}")
+    if len(sched_flat) != n_disp or (len(sched_flat) % 2) != 0:
+        raise RuntimeError(f"Seakeeping schedule must have even length {n_disp}, got {len(sched_flat)}")
     n_stages = len(unique_stages)
     sk6_idx = n_stages
     m_init_decls = "\n".join(f"extern void lam_mod_m_init_{i}(id<MTLDevice>);" for i in range(n_stages + 1))
@@ -1827,7 +1845,7 @@ static lam_m_enc_fn_t kMFns[{n_stages}] = {{
     {m_fns}
 }};
 
-static const int kSchedule[{DISPATCHES_PER_STEP}] = {{
+static const int kSchedule[{n_disp}] = {{
     {m_sched}
 }};
 
@@ -1924,7 +1942,7 @@ int main(int argc, char** argv) {{
             id<MTLComputeCommandEncoder> enc = nil;
             id<MTLBuffer> src = bufA;
             id<MTLBuffer> dst = bufB;
-            for (int d = 0; d < {DISPATCHES_PER_STEP}; d++) {{
+            for (int d = 0; d < {n_disp}; d++) {{
                 kMFns[kSchedule[d]](dev, q, &cmd, &enc, fault_buf, {n_cells}, src, tailA, dst, &fault_bits);
                 id<MTLBuffer> tmp = src; src = dst; dst = tmp;
             }}
@@ -1990,9 +2008,9 @@ int main(int argc, char** argv) {{
         double wall_ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) * 1e-6;
         double ms_per_step = gpu_ms_total / (steps_run > 0 ? steps_run : 1);
         double mcups = ((double){n_cells} * steps_run) / (gpu_ms_total * 1e3);
-        double mdups = ((double){n_cells} * steps_run * {DISPATCHES_PER_STEP}) / (gpu_ms_total * 1e3);
+        double mdups = ((double){n_cells} * steps_run * {n_disp}) / (gpu_ms_total * 1e3);
         printf("steps=%d max_steps=%d dispatches_per_step=%d cells=%d gpu_ms=%.3f wall_ms=%.3f ms_per_step=%.3f MCUPS=%.2f MDUPS=%.2f fault=0x%x clamp_hits_x=%d clamp_hits_y=%d clamp_hits_z=%d clamp_hits_roll=%d clamp_hits_pitch=%d clamp_hits_yaw=%d clamp_hits_total=%d settled=%d settled_periods=%d wall_hits=%d\\n",
-               steps_run, steps, {DISPATCHES_PER_STEP}, {n_cells}, gpu_ms_total, wall_ms, ms_per_step, mcups, mdups, fault_bits,
+               steps_run, steps, {n_disp}, {n_cells}, gpu_ms_total, wall_ms, ms_per_step, mcups, mdups, fault_bits,
                st.clamp_hits[0], st.clamp_hits[1], st.clamp_hits[2],
                st.clamp_hits[3], st.clamp_hits[4], st.clamp_hits[5], clamp_hits_total,
                settle.settled, settle.settled_periods, wall_hits);
@@ -4083,9 +4101,12 @@ int main(int argc, char** argv) {{
     }
 
 
-def _craft_digest(lam_bin, tag):
+def _craft_digest(lam_bin, grid):
+    tag = grid["tag"]
+    n_p = int(grid.get("n_poisson", N_POISSON_SWEEPS))
+    ctx = f"seakeeping_craft_fsi:{tag}" if n_p == N_POISSON_SWEEPS else f"seakeeping_craft_fsi:{tag}:p{n_p}"
     extra = [os.path.abspath(__file__), os.path.join(SCRIPT_DIR, "lam_sim.py")]
-    return compute_source_digest(lam_bin, CORPUS, f"seakeeping_craft_fsi:{tag}", extra_files=extra)
+    return compute_source_digest(lam_bin, CORPUS, ctx, extra_files=extra)
 
 
 def compile_craft_fsi_binaries_for_grid(grid):
@@ -4103,7 +4124,8 @@ def compile_craft_fsi_binaries_for_grid(grid):
     print(f"[1/4] Compiling @sk0_sdf_two_level_craft [{tag}: {grid['nx']}x{grid['ny']}x{grid['nz']} = {n_cells:,} cells]...")
     sk0_info = compile_craft_sk0_module(lam_bin, n_cells, sk0_dir)
     print(f"[2/4] Compiling pipeline stages [{tag}_craft]...")
-    unique_stages, _ = parse_schedule(SCHEDULE)
+    sched_str, _ = _grid_schedule(grid)
+    unique_stages, _ = parse_schedule(sched_str)
     mod_info = compile_kernel_modules(lam_bin, CORPUS, unique_stages + ["sk6_forces_moments"], n_cells, stages_dir)
     print(f"[3/4] Compiling @sk6_forces_moments reducer [{tag}_craft]...")
     compile_kernel(lam_bin, CORPUS, "sk6_forces_moments", sk6_dir, dims=f"N={n_cells}")
@@ -4131,7 +4153,7 @@ def compile_craft_fsi_binaries_for_grid(grid):
         ],
         check=True,
     )
-    write_work_digest(gdir, _craft_digest(lam_bin, tag), context=f"seakeeping_craft_fsi:{tag}")
+    write_work_digest(gdir, _craft_digest(lam_bin, grid), context=f"seakeeping_craft_fsi:{tag}")
     return bins
 
 
@@ -4151,10 +4173,11 @@ def load_existing_craft_bins(grid=GRID_HEAD):
 def craft_bins_match_digest(craft_bins):
     if not all(os.path.isfile(craft_bins[k]) for k in ("sk0_eval_c", "sk6_bench_c", "fsi_c", "fsi_metal")):
         return False
-    tag = craft_bins["grid"]["tag"]
+    grid = craft_bins["grid"]
+    tag = grid["tag"]
     try:
         verify_work_digest(
-            craft_bins["gdir"], _craft_digest(find_lam_bin(ROOT), tag), context=f"seakeeping_craft_fsi:{tag}"
+            craft_bins["gdir"], _craft_digest(find_lam_bin(ROOT), grid), context=f"seakeeping_craft_fsi:{tag}"
         )
         return True
     except Exception as exc:
@@ -4162,7 +4185,10 @@ def craft_bins_match_digest(craft_bins):
         return False
 
 
-def eval_craft_calm_tare(craft_bins, craft_bin_path, u_inf=U_INF, bc_mode="channel_head"):
+def eval_craft_calm_tare(
+    craft_bins, craft_bin_path, u_inf=U_INF, bc_mode="channel_head",
+    z_cg=0.0, roll=0.0, pitch=0.0,
+):
     """Computes exact calm hydrostatic tare `(fz_tare, my_tare)` using compiled `sk0_sdf_two_level_craft` + `sk6`."""
     grid = craft_bins["grid"]
     tmp_raw = os.path.join(get_build_dir(), "craft_tare_raw.bin")
@@ -4170,7 +4196,9 @@ def eval_craft_calm_tare(craft_bins, craft_bin_path, u_inf=U_INF, bc_mode="chann
     tmp_out = os.path.join(get_build_dir(), "craft_tare_out.bin")
     build_initial_tank_buffer(
         tmp_raw, w_amp=0.0, w_kx=2.0, w_ky=0.0, w_om0=4.4, u_inf=u_inf,
-        B_h=B_WIGLEY, chine=0.0, eps_sdf=EPS_SDF, grid=grid, bc_mode=bc_mode, check_tank=False,
+        B_h=B_WIGLEY, chine=0.0, eps_sdf=None,
+        z_cg=z_cg, roll=roll, pitch=pitch,
+        grid=grid, bc_mode=bc_mode, check_tank=False,
     )
     subprocess.run([craft_bins["sk0_eval_c"], craft_bin_path, tmp_raw, tmp_chi], check=True)
     subprocess.run([craft_bins["sk6_bench_c"], tmp_chi, tmp_out, "1"], check=True, capture_output=True)
@@ -4184,10 +4212,11 @@ def eval_craft_calm_tare(craft_bins, craft_bin_path, u_inf=U_INF, bc_mode="chann
 def build_craft_initial_buffer(craft_bins, craft_bin_path, out_path, w_amp, w_kx, w_ky, w_om0, u_inf=U_INF, bc_mode="channel_head"):
     """Initializes tank buffer with exact `chi` evaluated by compiled `sk0_sdf_two_level_craft`."""
     grid = craft_bins["grid"]
+    dx = float(grid.get("dx", DX))
     tmp_raw = out_path + ".raw"
     build_initial_tank_buffer(
         tmp_raw, w_amp=w_amp, w_kx=w_kx, w_ky=w_ky, w_om0=w_om0, u_inf=u_inf,
-        B_h=B_WIGLEY, chine=0.0, eps_sdf=EPS_SDF, grid=grid, bc_mode=bc_mode, check_tank=False,
+        B_h=B_WIGLEY, chine=0.0, eps_sdf=None, grid=grid, bc_mode=bc_mode, check_tank=False,
     )
     subprocess.run([craft_bins["sk0_eval_c"], craft_bin_path, tmp_raw, out_path], check=True)
     # Re-apply zero-velocity pore mask where craft chi == 1 (including foil + strut cells)
@@ -4202,7 +4231,7 @@ def build_craft_initial_buffer(craft_bins, craft_bin_path, out_path, w_amp, w_kx
             else None
         )
         check_tank_size(
-            cells, DX, layout="seakeeping", u_inf=u_inf,
+            cells, dx, layout="seakeeping", u_inf=u_inf,
             allow_confined=opt_out, label=f"seakeeping_craft/{grid['tag']}",
         )
     fl = (cells[..., 2] > -1.125).astype(np.float32)

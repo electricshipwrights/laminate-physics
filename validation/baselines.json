@@ -400,5 +400,30 @@
     "freesurface_ppw_ratio_rel_max": 0.10,
     "freesurface_ratio_rel_max": 0.14,
     "freesurface_dvol_pct_max": 1.5
+  },
+  "s1_journee_regression_bounds": {
+    "description": "Metal GPU regression bounds for scripts/validate_seakeeping_journee.py --strict (S1_seakeeping: Journee 1992 DUT Report 0909 Table 8-IV Wigley Model IV deep-water head waves at Fn = 0.20, Group 2 amplitudes, dx = 3.75 cm, T/dx = 5.00, h = 2.40 m, 224x144x76 = 2.45M cells, eps_sdf = 0.60*dx, window-matched calm drag tare). Enforces S1_seakeeping targets (buoyancy <= 1%, stiffness <= 5%, 7/8 motions <= 10%, 3/3 sigma_aw <= 20%) and tightly bounds the grid-converged lam/L = 2.00 pitch RAO (-10.8% vs Table 8-IV, -3.6% vs Tables 2+3+6 linear EFD).",
+    "buoyancy_rel_max": 0.01,
+    "c33_rel_max": 0.05,
+    "c55_rel_max": 0.05,
+    "calm_drag_min_N": 5.0,
+    "calm_drag_max_N": 7.2,
+    "heave_rao_rel_max": {
+      "1.00": 0.10,
+      "1.25": 0.10,
+      "1.50": 0.10,
+      "2.00": 0.10
+    },
+    "pitch_rao_rel_max": {
+      "1.00": 0.10,
+      "1.25": 0.10,
+      "1.50": 0.10,
+      "2.00": 0.12
+    },
+    "sigma_aw_rel_max": {
+      "1.00": 0.20,
+      "1.25": 0.20,
+      "1.50": 0.20
+    }
   }
 }
