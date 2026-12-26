@@ -125,7 +125,7 @@ EXACT_C33_M4 = rsw.RHO_W * rsw.GRAV * AWP_M4    # 12242.88 N/m
 #   int (xi^2 - (1-a2)*xi^4 - a2*xi^6) dxi = 2*(1/3 - (1-a2)/5 - a2/7) = 2*(2/15 + 2*a2/35) = 4/15 + 4*a2/35.
 #   With x = (L/2)*xi, dx = (L/2)*dxi, 2*y = B*(...): IL = B * (L/2)^3 * (4/15 + 4*a2/35) = B*L^3*(1/30 + a2/70).
 _IL_M4 = B_M4 * (L_M4 ** 3) * (1.0 / 30.0 + A2_M4 / 70.0)
-EXACT_C55_M4 = rsw.RHO_W * rsw.GRAV * (_IL_M4 - VOL_M4 * (0.375 * T_M4))  # 5643.82 N*m/rad (zB = -3/8 T, zG = 0)
+EXACT_C55_M4 = rsw.RHO_W * rsw.GRAV * (_IL_M4 - VOL_M4 * (0.375 * T_M4))  # 5643.86 N*m/rad (zB = -3/8 T, zG = 0)
 FN_TARGET = 0.20
 U_M4 = FN_TARGET * math.sqrt(rsw.GRAV * L_M4)   # 1.084988 m/s
 
@@ -293,8 +293,10 @@ def evaluate_strict_bounds(out: dict, baselines: dict) -> list[str]:
     h_max = bounds["heave_rao_rel_max"]
     p_max = bounds["pitch_rao_rel_max"]
     s_max = bounds["sigma_aw_rel_max"]
+    seen_keys = set()
     for row in out["wigley_head_wave_sweep"]:
         key = f"{row['lambda_over_L']:.2f}"
+        seen_keys.add(key)
         vof = row["vof_cfd"]
         if not vof.get("settled", False):
             failures.append(f"lam/L={key}: motion not settled")
@@ -306,6 +308,10 @@ def evaluate_strict_bounds(out: dict, baselines: dict) -> list[str]:
             failures.append(f"lam/L={key}: pitch rel err {row['pitch_rel_err']:.4f} > {p_max[key]:.4f}")
         if key in s_max and row["sigma_aw_rel_err"] is not None and row["sigma_aw_rel_err"] > s_max[key]:
             failures.append(f"lam/L={key}: sigma_aw rel err {row['sigma_aw_rel_err']:.4f} > {s_max[key]:.4f}")
+    required_keys = sorted(set(h_max) | set(p_max) | set(s_max))
+    for req in required_keys:
+        if req not in seen_keys:
+            failures.append(f"lam/L={req}: missing from sweep (required by --strict regression bounds)")
     return failures
 
 

@@ -1054,7 +1054,7 @@ const SOLVERS = [
       regw:     ["ok", "Regular 2nd-order Stokes waves at any heading (180° head, 135° oblique, 90° beam)."],
       irrw:     ["ok", "Long- & short-crested JONSWAP irregular seas (up to 32 linear Airy components)."],
       turb:     ["pt", "Egorov-damped SA surrogate (no Vreman-LES option wired in seakeeping yet)."],
-      hydr:     ["ok", "Smooth cut-cell F_z (+2.0%), roll C_44 (-1.9%), & pitch C_55 (-2.7%); free roll T_n (+1.9% with gamma=1.0)."],
+      hydr:     ["ok", "Smooth cut-cell Model IV fine dx=3.75 cm F_z (+0.66%), C_33 (-0.40%), C_55 (-0.84%); coarse 5 cm roll C_44 (-1.9%) & free roll T_n (+1.9% with gamma=1.0)."],
       rw:       ["tr", "Deep-water Journée IV σ_aw matches within 1.8–8.6% (3/3 scored, window-matched calm tare at dx=3.75 cm); calm drag is 1.23× EFD."],
       sqtr:     ["tr", "Dynamic calm squat/trim & wave pitch (fine Delft draft T/Δx = 5.00 at dx=3.75 cm; coarse 6-DOF basin T/Δx ≈ 3.75)."],
       drag:     ["tr", "Calm resistance 6.53 vs 5.30 N Journée EFD (1.23×) + accurate added wave drag; coarse BL & Egorov-SA surrogate."],
