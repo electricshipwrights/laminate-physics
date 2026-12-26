@@ -129,65 +129,6 @@ kernel def u5_hydrofoil_diagnostics[N](
 // SDF-Brick & Hybrid Craft Curved-Wall Bouzidi (2001) D3Q19 + SA-URANS Kernels
 // ============================================================================
 
-def uransBuildSdfGeomFromPhi[N](
-  phiLatBuf:  Buf[F32, N],
-  spongeMask: Buf[I32, N],
-  dims:       (I32, I32, I32),
-): Buf[UransGeomCell, N] = {
-  val (nx, ny, nz) = dims
-  val yz = ny * nz
-  val nxM1 = nx - 1
-  val nyM1 = ny - 1
-  val nzM1 = nz - 1
-  View.map(0 until N, phiLatBuf.stencil6(dims, Halo.Periodic), spongeMask) { (idx, ps, sp) =>
-    val phiC = ps.c
-    if (phiC <= 0.0) {
-      (1, phiC)
-    } else {
-      val ix = idx / yz
-      val rem = idx - ix * yz
-      val iy = rem / nz
-      val iz = rem - iy * nz
-      val interior = ix > 0 && ix < nxM1 && iy > 0 && iy < nyM1 && iz > 0 && iz < nzM1
-      val isSponge = sp == 2
-      if (interior && phiC > 2.2) {
-        (select(isSponge, 2, 0), phiC)
-      } else {
-        val minAx = ps.xm.min(ps.xp).min(ps.ym.min(ps.yp)).min(ps.zm.min(ps.zp))
-        val hasSolidNbr = if (minAx <= 0.0) {
-          true
-        } else {
-          val xm = select(ix > 0, ix - 1, nxM1) * yz
-          val x0 = ix * yz
-          val xp = select(ix < nxM1, ix + 1, 0) * yz
-          val ym = select(iy > 0, iy - 1, nyM1) * nz
-          val y0 = iy * nz
-          val yp = select(iy < nyM1, iy + 1, 0) * nz
-          val zm = select(iz > 0, iz - 1, nzM1)
-          val zp = select(iz < nzM1, iz + 1, 0)
-          val pXypM = phiLatBuf(xm + ym + iz)
-          val pXypP = phiLatBuf(xp + yp + iz)
-          val pXymM = phiLatBuf(xm + yp + iz)
-          val pXymP = phiLatBuf(xp + ym + iz)
-          val pXzpM = phiLatBuf(xm + y0 + zm)
-          val pXzpP = phiLatBuf(xp + y0 + zp)
-          val pXzmM = phiLatBuf(xm + y0 + zp)
-          val pXzmP = phiLatBuf(xp + y0 + zm)
-          val pYzpM = phiLatBuf(x0 + ym + zm)
-          val pYzpP = phiLatBuf(x0 + yp + zp)
-          val pYzmM = phiLatBuf(x0 + ym + zp)
-          val pYzmP = phiLatBuf(x0 + yp + zm)
-          val minEd1 = pXypM.min(pXypP).min(pXymM.min(pXymP)).min(pXzpM.min(pXzpP))
-          val minEd2 = pXzmM.min(pXzmP).min(pYzpM.min(pYzpP)).min(pYzmM.min(pYzmP))
-          minEd1.min(minEd2) <= 0.0
-        }
-        val bc = select(hasSolidNbr, select(isSponge, 4, 3), select(isSponge, 2, 0))
-        (bc, phiC)
-      }
-    }
-  }.toBuf
-}
-
 // Samples a format-v2 two-level sparse-fine + coarse `SDFBrick` into `Buf[UransGeomCell, N]` (`(bc, phiLat)`).
 kernel def u0_sdf_two_level_geom[N, P, S, C](
   pool:       Buf[F32, P],
@@ -201,12 +142,7 @@ kernel def u0_sdf_two_level_geom[N, P, S, C](
   dxPhys:     F32,
   spongeMask: Buf[I32, N],
 ): Buf[UransGeomCell, N] = {
-  val invDx = 1.0 / dxPhys
-  val pts = lbmGridPtsView[N](dims, gridOrigin, dxPhys)
-  val phiLatBuf = sampleTwoLevelPhiView(pool, slots, coarse, pts, brickDims, brickGeom, pose)
-    .map { phi => phi * invDx }
-    .toBuf
-  uransBuildSdfGeomFromPhi(phiLatBuf, spongeMask, dims)
+  lbmSdfTwoLevelGeom(pool, slots, coarse, brickDims, brickGeom, pose, dims, gridOrigin, dxPhys, spongeMask)
 }
 
 // Samples a hybrid two-level `SDFBrick` hull + up to 4 analytic 3D H105 foils/struts into `Buf[UransGeomCell, N]`.
@@ -223,12 +159,7 @@ kernel def u0_sdf_two_level_craft_geom[N, P, S, C](
   dxPhys:     F32,
   spongeMask: Buf[I32, N],
 ): Buf[UransGeomCell, N] = {
-  val invDx = 1.0 / dxPhys
-  val pts = lbmGridPtsView[N](dims, gridOrigin, dxPhys)
-  val phiLatBuf = sampleTwoLevelCraftPhiViewPrimal(pool, slots, coarse, pts, brickDims, brickGeom, pose, foils)
-    .map { phi => phi * invDx }
-    .toBuf
-  uransBuildSdfGeomFromPhi(phiLatBuf, spongeMask, dims)
+  lbmSdfTwoLevelCraftGeom(pool, slots, coarse, brickDims, brickGeom, pose, foils, dims, gridOrigin, dxPhys, spongeMask)
 }
 
 // Fused 3D GPU Hybrid Regularized (HRR) D3Q19 + Spalart-Allmaras (1992, vorticity-driven) URANS step
@@ -254,6 +185,8 @@ kernel def u4_sdf_d3q19_sa_urans_step[N](
   val eqInf = d3q19Eq(oneF, uInf)
   val eqZero = d3q19Eq(oneF, zeroV3)
 
+  // Bind `stateGrid` directly in `View.map`: `c19View`/`nuView` already unpack `_ib0[gid]` at Metal entry
+  // (unused population SSA scalars DCE on `bc < 3`), whereas `stateGrid(idx)` inside `bc >= 3` emits a duplicate clamped load (`PERF_AFFINE_GATHER`).
   View.map(0 until N, stateGrid, fStreamed, nuStView, uStView, geomGrid) { (idx, stLoc, fStr, nuSt, uSt, gm) =>
     val (bc, phi) = gm
     if (bc == 1) {
@@ -283,7 +216,7 @@ kernel def u4_sdf_d3q19_sa_urans_step[N](
         val nHat = sdfNormalFromPhi6(pAx)
         val (uRef, yRef) = sdfOutwardProbeFromNbr6(uN6, uSelf, phi, pAx, nHat)
         val (_, uTanMag) = wallTanComponentUnit(uRef, nHat)
-        val (utTgt, nuBm) = uransSpaldingLbmWallState(uTanMag, yRef, phi, nu0)
+        val (utTgt, nuBm) = lbmSpaldingWallState(uTanMag, yRef, phi, nu0)
         val uSlip = spaldingNavierSlipVel(uSelf, nHat, utTgt.re, utTgt.im, phi, nu0 + nuBm.re, nuBm.im)
         val fB = bouzidiCell19NavierSlip(fStr, cLoc, phi, pAx, pEd, rhoSelf, uSlip)
         val (rhoWm, uLocWm) = d3q19Moments(fB)
@@ -404,7 +337,7 @@ kernel def u5_sdf_diagnostics[N](
           ),
         )
         val (_, uTanMag) = wallTanComponentUnit(uRef, nHat)
-        val (utTgt, nuBm) = uransSpaldingLbmWallState(uTanMag, yRef, phi, nu0)
+        val (utTgt, nuBm) = lbmSpaldingWallState(uTanMag, yRef, phi, nu0)
         val uSlip = spaldingNavierSlipVel(u, nHat, utTgt.re, utTgt.im, phi, nu0 + nuBm.re, nuBm.im)
         bouzidiForceCell19SlipDeltaP(fStr, c19, phi, pAx, pEd, rho, uSlip)
       } else {

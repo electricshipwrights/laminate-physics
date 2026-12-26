@@ -600,3 +600,131 @@ def bouzidiForceCell19DeltaP(fStr, cLoc, phiC, phiAx, phiEd) = {
     fzAx + fXzp - fXzm + fYzp - fYzm,
   )
 }
+
+// Hardware-`.ln` Spalding (1961) LBM equilibrium wall-model helpers (`kappa = 0.41`, `E = 9.8`).
+// Kept in `stdlib.lbm` rather than `stdlib.turbulence` so `lam_les` / `lam_urans` avoid `Float.lnPos`
+// (`PERF_F32_SUB_ULP_TOL`) without churning `lam_interfoam` / `lam_seakeeping` Metal snapshots in PR #158.
+def lbmSpaldingYPlusDeriv(uPlus) = {
+  val kappa = 0.41
+  val invE = 1.0 / 9.8
+  val up = uPlus.posPart
+  val ku = (kappa * up).min(25.0)
+  val ku2 = ku.sq
+  val ku3 = ku * ku2
+  val (excess, dExcess) = if (ku < 0.1) {
+    val ku4 = ku2.sq
+    val excTaylor = (ku4 * (1.0 / 24.0)) * (1.0 + ku * (0.2 + ku * (1.0 / 30.0)))
+    val dExcTaylor = (ku3 * (1.0 / 6.0)) * (1.0 + ku * (0.25 + ku * 0.05))
+    (excTaylor, dExcTaylor)
+  } else {
+    val eku = ku.exp
+    val poly2 = 1.0 + ku + 0.5 * ku2
+    val excExp = (eku - (poly2 + (1.0 / 6.0) * ku3)).posPart
+    val dExcExp = (eku - poly2).posPart
+    (excExp, dExcExp)
+  }
+  (up + invE * excess, 1.0 + (kappa * invE) * dExcess)
+}
+
+def lbmSpaldingSolveRey(reyIn) = {
+  val rey = reyIn.posPart
+  if (rey <= 0.0) {
+    Complex(0.0, 0.0)
+  } else {
+    val kappa = 0.41
+    val eVal = 9.8
+    val invK = 1.0 / kappa
+    val uVisc = rey.sqrt
+    val u0 = if (uVisc <= 1.0 || kappa * uVisc <= 4.0) {
+      uVisc
+    } else {
+      val lnERey = (1.0 + eVal * rey).ln
+      val uRough = ((lnERey - 3.0) * invK).max(1.0)
+      val lnURough = 2.995732273553991 + 2.0 * (uRough - 20.0) / (uRough + 20.0)
+      val uLog = ((lnERey - lnURough) * invK).max(1.0)
+      val uLo = uVisc.min(uLog)
+      val uHi = uVisc.max(uLog)
+      val r2 = (uLo / uHi).sq
+      uLo * (1.0 - 0.14 * r2.sq)
+    }
+    val init = (Complex(u0, 0.0), false)
+    val fin = (0 until 6).foldLeft(init) { (st, _) =>
+      val (uyp, done) = st
+      if (done) {
+        st
+      } else {
+        val u = uyp.re
+        val (yp0, dyp0) = lbmSpaldingYPlusDeriv(u)
+        val g = u * yp0 - rey
+        val dg = yp0 + u * dyp0
+        val du = g / dg.max(1e-12)
+        val uNew = (u - du).clamp(0.0, 60.0)
+        val ypNew = yp0 - dyp0 * (u - uNew)
+        val nowDone = du.abs <= 1e-6 * uNew.max(1.0)
+        (Complex(uNew, ypNew), nowDone)
+      }
+    }
+    fin._1
+  }
+}
+
+def lbmSpaldingUPlusDeriv(yPlusIn) = {
+  val ypTarget = yPlusIn.posPart
+  if (ypTarget <= 0.0) {
+    Complex(0.0, 1.0)
+  } else {
+    val kappa = 0.41
+    val eVal = 9.8
+    val invK = 1.0 / kappa
+    val u0 = if (ypTarget <= 1.0 || kappa * ypTarget <= 4.0) {
+      ypTarget
+    } else {
+      val uLog = (invK * (1.0 + eVal * ypTarget).ln).max(1.0)
+      val uLo = ypTarget.min(uLog)
+      val uHi = ypTarget.max(uLog)
+      val r2 = (uLo / uHi).sq
+      uLo * (1.0 - 0.18 * r2.sq)
+    }
+    val init = (Complex(u0, 1.0), false)
+    val fin = (0 until 6).foldLeft(init) { (st, _) =>
+      val (ud, done) = st
+      if (done) {
+        st
+      } else {
+        val u = ud.re
+        val (yp, dyp) = lbmSpaldingYPlusDeriv(u)
+        val du = (yp - ypTarget) / dyp.max(1e-12)
+        val uNew = (u - du).clamp(0.0, 60.0)
+        val nowDone = du.abs <= 1e-6 * uNew.max(1.0)
+        (Complex(uNew, dyp), nowDone)
+      }
+    }
+    fin._1
+  }
+}
+
+def lbmSpaldingWallState(uTanRef, yRef, y1, nuMol) = {
+  if (uTanRef <= 0.0) {
+    (Complex(0.0, 0.0), Complex(0.0, 0.0))
+  } else {
+    val nuSafe = nuMol.max(1e-12)
+    val ySafe = yRef.max(1e-12)
+    val rey = (uTanRef * ySafe) / nuSafe
+    val uyp = lbmSpaldingSolveRey(rey)
+    val uRefPlus = uyp.re
+    val yRefPlus = uyp.im
+    val uTau = (nuSafe * yRefPlus) / ySafe
+    val y1Pos = y1.max(1e-6)
+    val y1Plus = (y1Pos * uTau) / nuSafe
+    val ud1 = lbmSpaldingUPlusDeriv(y1Plus)
+    val u1Plus = ud1.re
+    val df1 = ud1.im.max(1.0)
+    val uTan1Target = (uTau * u1Plus).min(uTanRef).min(0.25)
+    val dyPlus = (yRefPlus - y1Plus).posPart
+    val duPlus = (uRefPlus - u1Plus).posPart
+    val dfMean = select(dyPlus > 1e-3 && duPlus > 1e-3, (dyPlus / duPlus.max(1e-3)).max(df1), df1)
+    val nuTWallLoc = (nuSafe * (dfMean - 1.0).posPart).min(0.12)
+    val wmBlend = (1.0 - 1.0 / df1).clamp01
+    (Complex(uTau, uTan1Target), Complex(nuTWallLoc, wmBlend))
+  }
+}

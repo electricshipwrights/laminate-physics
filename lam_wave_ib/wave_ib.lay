@@ -63,7 +63,7 @@ case class WaveEqCfg[T: Float](
 )
 
 // Pre-extracted static per-cell grid arrays that depend only on `metrics` and `fsMap`.
-// Extracted in 1 fused 3D `.unzipToBuf` + 1 2D pass, and hoisted outside `Solver.converge` in `wave_ib_equilibrium_f64`.
+// Extracted in 1 fused 3D `.toBufs` + 1 2D pass, and hoisted outside `Solver.converge` in `wave_ib_equilibrium_f64`.
 // `cellKind` packs all 4 mutually-exclusive cell states into 1 `I32` buffer (4 B/cell vs 16 B/cell for two `F64` masks):
 //   +2 = active FS, +1 = interior Red, -1 = interior Black, -2 = Dirichlet inlet (0 = Halo.Zero out-of-bounds).
 case class WaveStaticGrid[N, NF](

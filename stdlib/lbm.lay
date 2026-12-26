@@ -46,20 +46,13 @@ def streamC19Grid[T: Float, N](
   val yzPP = streamPair(grid.map { c => c._2._2.z.p }, dims, (0, 1, 1))
   val yzPM = streamPair(grid.map { c => c._2._2.z.m }, dims, (0, 1, -1))
 
-  val axView = axX.zip(axY).zip(axZ).map { (xy, z) =>
-    val (x, y) = xy
-    LbmAxis3(x, y, z)
-  }
-  val edX = xyPP.zip(xyPM).map { (p, m) => ComplexPair(p, m) }
-  val edY = xzPP.zip(xzPM).map { (p, m) => ComplexPair(p, m) }
-  val edZ = yzPP.zip(yzPM).map { (p, m) => ComplexPair(p, m) }
-  val edView = edX.zip(edY).zip(edZ).map { (xy, z) =>
-    val (x, y) = xy
-    LbmAxis3(x, y, z)
-  }
+  val axView = View.map(axX, axY, axZ) { (x, y, z) => LbmAxis3(x, y, z) }
+  val edX = View.map(xyPP, xyPM) { (p, m) => ComplexPair(p, m) }
+  val edY = View.map(xzPP, xzPM) { (p, m) => ComplexPair(p, m) }
+  val edZ = View.map(yzPP, yzPM) { (p, m) => ComplexPair(p, m) }
+  val edView = View.map(edX, edY, edZ) { (x, y, z) => LbmAxis3(x, y, z) }
 
-  f0View.zip(axView).zip(edView).map { (f0Ax, ed) =>
-    val (f0, ax) = f0Ax
+  View.map(f0View, axView, edView) { (f0, ax, ed) =>
     (f0, (ax, ed))
   }
 }
@@ -109,8 +102,8 @@ def lbmBuildSdfGeomFromPhi[N](
   val nxM1 = nx - 1
   val nyM1 = ny - 1
   val nzM1 = nz - 1
-  (0 until N).map { idx =>
-    val phiC = phiLatBuf(idx)
+  View.map(0 until N, phiLatBuf.stencil6(dims, Halo.Periodic), spongeMask) { (idx, ps, sp) =>
+    val phiC = ps.c
     if (phiC <= 0.0) {
       (1, phiC)
     } else {
@@ -119,28 +112,22 @@ def lbmBuildSdfGeomFromPhi[N](
       val iy = rem / nz
       val iz = rem - iy * nz
       val interior = ix > 0 && ix < nxM1 && iy > 0 && iy < nyM1 && iz > 0 && iz < nzM1
-      val isSponge = spongeMask(idx) == 2
+      val isSponge = sp == 2
       if (interior && phiC > 2.2) {
         (select(isSponge, 2, 0), phiC)
       } else {
-        val xm = select(ix > 0, ix - 1, nxM1) * yz
-        val x0 = ix * yz
-        val xp = select(ix < nxM1, ix + 1, 0) * yz
-        val ym = select(iy > 0, iy - 1, nyM1) * nz
-        val y0 = iy * nz
-        val yp = select(iy < nyM1, iy + 1, 0) * nz
-        val zm = select(iz > 0, iz - 1, nzM1)
-        val zp = select(iz < nzM1, iz + 1, 0)
-        val pXm = phiLatBuf(xm + y0 + iz)
-        val pXp = phiLatBuf(xp + y0 + iz)
-        val pYm = phiLatBuf(x0 + ym + iz)
-        val pYp = phiLatBuf(x0 + yp + iz)
-        val pZm = phiLatBuf(x0 + y0 + zm)
-        val pZp = phiLatBuf(x0 + y0 + zp)
-        val minAx = pXm.min(pXp).min(pYm.min(pYp)).min(pZm.min(pZp))
+        val minAx = ps.xm.min(ps.xp).min(ps.ym.min(ps.yp)).min(ps.zm.min(ps.zp))
         val hasSolidNbr = if (minAx <= 0.0) {
           true
         } else {
+          val xm = select(ix > 0, ix - 1, nxM1) * yz
+          val x0 = ix * yz
+          val xp = select(ix < nxM1, ix + 1, 0) * yz
+          val ym = select(iy > 0, iy - 1, nyM1) * nz
+          val y0 = iy * nz
+          val yp = select(iy < nyM1, iy + 1, 0) * nz
+          val zm = select(iz > 0, iz - 1, nzM1)
+          val zp = select(iz < nzM1, iz + 1, 0)
           val pXypM = phiLatBuf(xm + ym + iz)
           val pXypP = phiLatBuf(xp + yp + iz)
           val pXymM = phiLatBuf(xm + yp + iz)
