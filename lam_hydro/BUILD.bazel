@@ -39,4 +39,23 @@ lam_corpus(
     ]
 ]
 
-exports_files(["problems.json"])
+lam_corpus(
+    name = "hull_cad",
+    lay = "hull_cad.lay",
+    problems = "problems_hull_cad.json",
+    deps = [
+        "//stdlib:core",
+        "//stdlib:vec",
+    ],
+    has_grad = True,
+    vm_size = "medium",
+    c_size = "large",
+    c_timeout = "long",
+    grad_size = "medium",
+    grad_timeout = "moderate",
+)
+
+exports_files([
+    "problems.json",
+    "problems_hull_cad.json",
+])
