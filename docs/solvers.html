@@ -1053,7 +1053,7 @@ const SOLVERS = [
       ph2:      ["ok", "833:1 air–water VOF + interior-only Brinkman 6-DOF FSI."],
       regw:     ["ok", "Regular 2nd-order Stokes waves at any heading (180° head, 135° oblique, 90° beam)."],
       irrw:     ["ok", "Long- & short-crested JONSWAP irregular seas (up to 32 linear Airy components)."],
-      turb:     ["ok", "Full Menter (2003) k-ω SST (sk2_mom_sst_predict, persistent (k,ω) ping-pong buffer, automatic wall functions, Larsen–Fuhrman 2018 wave-stability limiter + Egorov 2004 B=100 free-surface damping: 60 s JONSWAP Hs retention 99.7% with ν_t,fs = 7.3e-12 m²/s vs SA 8.4e-4 m²/s) plus SA surrogate."],
+      turb:     ["ok", "Full Menter (2003) k-ω SST (sk2_mom_sst_predict, persistent (k,ω) ping-pong buffer, automatic wall functions, Larsen–Fuhrman 2018 wave-stability limiter + Egorov 2004 B=100 free-surface damping: 60 s JONSWAP Hs retention 99.6% with ν_t,fs = 3.16e-7 → 9.55e-6 m²/s vs SA 8.38e-4 m²/s) plus SA surrogate."],
       hydr:     ["ok", "Smooth cut-cell Model IV fine dx=3.75 cm F_z (+0.66%), C_33 (-0.40%), C_55 (-0.84%); coarse 5 cm roll C_44 (-1.9%) & free roll T_n (+1.9% with gamma=1.0)."],
       rw:       ["tr", "Deep-water Journée IV σ_aw matches within 1.8–8.6% (3/3 scored, window-matched calm tare at dx=3.75 cm); calm drag is 1.23× EFD."],
       sqtr:     ["tr", "Dynamic calm squat/trim & wave pitch (fine Delft draft T/Δx = 5.00 at dx=3.75 cm; coarse 6-DOF basin T/Δx ≈ 3.75)."],
