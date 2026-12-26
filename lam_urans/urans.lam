@@ -9,7 +9,7 @@ import stdlib.turbulence.*
 // Single-cell 2nd-order Hermite Regularized D3Q19 collision with SA eddy viscosity.
 // Returns (Complex(omega, |S|), fCol), where |S| is the local strain-rate magnitude from Pi_neq
 // (exposed as a diagnostic by `u2_sa_eddy_and_rlbm_collide`; SA production in `saCellUpdate` uses
-// true 3D vorticity magnitude |Omega| = |curl(u)| from `vortMagNbr6`).
+// true 3D vorticity magnitude |Omega| = |curl(u)| from `vortMagStencil6`).
 def rlbmCollide(c19, nuTilde, nu0) = {
   val (rho, u) = d3q19Moments(c19)
   val feq = d3q19Eq(rho, u)
@@ -23,9 +23,8 @@ def rlbmCollide(c19, nuTilde, nu0) = {
 }
 
 // 3D velocity-gradient rows (dudx, dudy, dudz) from 6-neighbor central differences (dx = 1).
-def velGradRowsNbr6(uNbr6) = {
-  val ((uxm, uxp), ((uym, uyp), (uzm, uzp))) = uNbr6
-  ((uxp - uxm) * 0.5, ((uyp - uym) * 0.5, (uzp - uzm) * 0.5))
+def velGradRowsStencil6(uSt) = {
+  ((uSt.xp - uSt.xm) * 0.5, ((uSt.yp - uSt.ym) * 0.5, (uSt.zp - uSt.zm) * 0.5))
 }
 
 // 3D vorticity magnitude |Omega| = sqrt(2 * W_ij * W_ij) = |curl(u)| from central-difference
@@ -37,8 +36,8 @@ def vortMagFromGradRows(dudx, dudy, dudz) = {
   (wx.sq + wy.sq + wz.sq).sqrt
 }
 
-def vortMagNbr6(uNbr6) = {
-  val (dudx, (dudy, dudz)) = velGradRowsNbr6(uNbr6)
+def vortMagStencil6(uSt) = {
+  val (dudx, (dudy, dudz)) = velGradRowsStencil6(uSt)
   vortMagFromGradRows(dudx, dudy, dudz)
 }
 
@@ -125,37 +124,48 @@ def saFw(r) = {
 //       2. LBM acoustic/relaxation conditioning: `tau = 3*(nu0 + nu_t) + 0.5 <= 0.65 + 3*nu0`
 //          (`omega = 1/tau >= ~1.54`), staying well inside the accurate low-Mach hydrodynamic
 //          regime without high-`tau` bounce-back slip artifacts.
-def saCellUpdate(nuC, nbr6, u, vortMag, bcCode, wallDist, nu0) = {
-  val ((nxm, nxp), ((nym, nyp), (nzm, nzp))) = nbr6
-  val nt = nuC.max(0.0)
+def saCellUpdate(nuSt, u, vortMag, bcCode, wallDist, nu0) = {
+  if (bcCode == 1) {
+    0.0
+  } else if (bcCode == 2) {
+    3.0 * nu0
+  } else {
+    val nxm = nuSt.xm
+    val nxp = nuSt.xp
+    val nym = nuSt.ym
+    val nyp = nuSt.yp
+    val nzm = nuSt.zm
+    val nzp = nuSt.zp
+    val nt = nuSt.c.max(0.0)
 
-  val ax = u.x * select(u.x > 0.0, nt - nxm, nxp - nt)
-  val ay = u.y * select(u.y > 0.0, nt - nym, nyp - nt)
-  val az = u.z * select(u.z > 0.0, nt - nzm, nzp - nt)
-  val adv = -(ax + ay + az)
+    val ax = u.x * select(u.x > 0.0, nt - nxm, nxp - nt)
+    val ay = u.y * select(u.y > 0.0, nt - nym, nyp - nt)
+    val az = u.z * select(u.z > 0.0, nt - nzm, nzp - nt)
+    val adv = -(ax + ay + az)
 
-  val lap = (nxm + nxp + nym + nyp + nzm + nzp) - 6.0 * nt
-  val grad2 = (0.5 * (nxp - nxm)).sq + (0.5 * (nyp - nym)).sq + (0.5 * (nzp - nzm)).sq
-  val diff = 1.5 * ((nu0 + nt) * lap + 1.622 * grad2)
+    val lap = (nxm + nxp + nym + nyp + nzm + nzp) - 6.0 * nt
+    val grad2 = (0.5 * (nxp - nxm)).sq + (0.5 * (nyp - nym)).sq + (0.5 * (nzp - nzm)).sq
+    val diff = 1.5 * ((nu0 + nt) * lap + 1.622 * grad2)
 
-  val cf = saChiFv1(nt, nu0)
-  val fv2 = 1.0 - cf.re / (1.0 + cf.re * cf.im)
-  val d2 = wallDist.sq.max(0.25)
-  val k2d2 = 0.1681 * d2
-  val omegaMag = vortMag.max(0.0)
-  val sTilde = (omegaMag + (nt / k2d2) * fv2).max(0.3 * omegaMag)
-  val prod = 0.1355 * sTilde * nt
+    val cf = saChiFv1(nt, nu0)
+    val fv2 = 1.0 - cf.re / (1.0 + cf.re * cf.im)
+    val d2 = wallDist.sq.max(0.25)
+    val k2d2 = 0.1681 * d2
+    val omegaMag = vortMag.max(0.0)
+    val sTilde = (omegaMag + (nt / k2d2) * fv2).max(0.3 * omegaMag)
+    val prod = 0.1355 * sTilde * nt
 
-  val rDenom = sTilde * k2d2
-  val rCapped = nt >= 10.0 * rDenom
-  val rSafeDenom = select(rCapped, 1.0, rDenom)
-  val r = select(nt <= 0.0, 0.0, select(rCapped, 10.0, nt / rSafeDenom))
-  val fw = saFw(r)
-  val cw1 = 3.2390678167757287
-  val denom = 1.0 + cw1 * fw * (nt / d2)
-  // Explicit 3D SA diffusive + LBM relaxation ceiling in lattice units (dx = dt = 1):
-  // 6*(1+cb2)*nu/sigma < 1 => nu_max ~ 0.0685; cap at 0.05 (tau = 3*(nu0+nu_t) + 0.5 <= 0.65 + 3*nu0).
-  val cand = ((nt + adv + diff + prod).max(0.0) / denom).min(0.05)
-
-  select(bcCode == 1, 0.0, select(bcCode == 2, 3.0 * nu0, cand))
+    val rDenom = sTilde * k2d2
+    val fw = if (nt <= 0.0) {
+      0.0
+    } else {
+      val r = if (nt >= 10.0 * rDenom) 10.0 else nt / rDenom
+      saFw(r)
+    }
+    val cw1 = 3.2390678167757287
+    val denom = 1.0 + cw1 * fw * (nt / d2)
+    // Explicit 3D SA diffusive + LBM relaxation ceiling in lattice units (dx = dt = 1):
+    // 6*(1+cb2)*nu/sigma < 1 => nu_max ~ 0.0685; cap at 0.05 (tau = 3*(nu0+nu_t) + 0.5 <= 0.65 + 3*nu0).
+    ((nt + adv + diff + prod).max(0.0) / denom).min(0.05)
+  }
 }

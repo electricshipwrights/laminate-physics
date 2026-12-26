@@ -36,23 +36,20 @@ kernel def h105_sdf2_f32[N](
 }
 
 // Smoothed near-surface area functional: `lam check -grad` verifies reverse mode with respect to every
-// section parameter (through `.solves` at the foot point) and the query points.
-// Stage `phis` with `.toBuf` before `.sum` (matching `h105_foil3d_volume_f64` / `h105_craft_volume_f64`)
-// so `.solves` reverse-mode codegen stays bounded instead of blowing up inside a fused map-reduce.
+// section parameter (through `@grad(remat)` + `.solves` at the foot point) and the query points.
+// Stages `phis` with `.toBuf` before `.sum` so `.solves` reverse-mode codegen stays out of the 2-pass fold tree.
 @grad
 kernel def h105_band_area_f64[N](
   pts:    Buf[Complex[F64], N],
   params: H105Params[F64],
   epsSdf: F64,
 ): F64 = {
-  val c = h105Resolve(params)
+  val seedsI = foil2dQuantSeedsOf(params)
   val phis = pts.view.map { q =>
-    val (phi, _) = h105Sdf2(c, q)
-    phi
+    evalFoil2dPhiQuant(params, seedsI, q)
   }.toBuf
-  phis.view.zip(pts.view).map { (phi, q) =>
-    val t = (0.5 - phi / (2.0 * epsSdf)).clamp01
-    t * t * (3.0 - 2.0 * t) * (1.0 + 0.3 * q.re)
+  View.map(phis, pts) { (phi, q) =>
+    evalSmoothstepChi(phi, epsSdf) * (1.0 + 0.3 * q.re)
   }.sum
 }
 
@@ -86,7 +83,7 @@ kernel def h105_foil3d_volume_f64[N](
   epsSdf: F64,
 ): F64 = {
   val chis = sampleFoilChi(pts, foil, pose, epsSdf)
-  chis.view.zip(pts.view).map { (chi, p) =>
+  View.map(chis, pts) { (chi, p) =>
     chi * (1.0 + 0.2 * p.x - 0.1 * p.z)
   }.sum
 }
@@ -135,8 +132,9 @@ kernel def h105_craft_volume_f64[P, S, C, N](
   foils:  Arr[SdfFoil3D[F64], 4],
   epsSdf: F64,
 ): F64 = {
-  val chis = sampleTwoLevelCraftChi(pool, slots, coarse, pts, dims, geom, pose, foils, epsSdf)
-  chis.view.zip(pts.view).map { (chi, p) =>
+  val phis = sampleTwoLevelCraftBandPhi(pool, slots, coarse, pts, dims, geom, pose, foils, epsSdf)
+  View.map(phis, pts) { (phi, p) =>
+    val chi = evalSmoothstepChi(phi, epsSdf)
     val subW = (0.5 - p.z / (2.0 * epsSdf)).clamp01
     chi * subW * (1.0 + 0.15 * p.x)
   }.sum

@@ -509,9 +509,9 @@ def build_fixtures():
     print(f"brick_g: active={active_g}/{len(brick_g['slots'])}, pool={len(brick_g['pool_f64'])}, coarse={len(brick_g['coarse_f64'])}, regimes={regimes_g}, vol={vol_out:.12f}")
 
     return [
-        {"id": "two_level_sample_f64", "tol": 1e-11, "tests": sample_tests},
-        {"id": "two_level_chi_f32", "tol": 1e-6, "tests": chi_tests},
-        {"id": "two_level_cutcell_volume_f64", "tol": 1e-11, "tests": [grad_test]},
+        {"id": "two_level_sample_f64", "tol": 1e-11, "max_dispatches": 1, "max_w_dyn": 2105, "tests": sample_tests},
+        {"id": "two_level_chi_f32", "tol": 1e-6, "max_dispatches": 1, "max_w_dyn": 350, "tests": chi_tests},
+        {"id": "two_level_cutcell_volume_f64", "tol": 1e-11, "max_dispatches": 3, "max_w_dyn": 31, "tests": [grad_test]},
     ]
 
 

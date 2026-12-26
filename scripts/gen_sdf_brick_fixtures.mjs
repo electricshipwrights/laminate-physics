@@ -475,6 +475,8 @@ const probs = [
   {
     id: "brick_sample_f64",
     tol: 1e-11,
+    max_dispatches: 1,
+    max_w_dyn: 1925,
     tests: [
       {
         in: [
@@ -503,6 +505,8 @@ const probs = [
   {
     id: "brick_chi_f32",
     tol: 1e-6,
+    max_dispatches: 1,
+    max_w_dyn: 315,
     tests: [
       {
         in: [
@@ -533,6 +537,8 @@ const probs = [
   {
     id: "brick_cutcell_volume_f64",
     tol: 1e-11,
+    max_dispatches: 3,
+    max_w_dyn: 25,
     tests: [
       {
         in: [
@@ -551,6 +557,8 @@ const probs = [
   {
     id: "craft_csg_phi_f64",
     tol: 1e-11,
+    max_dispatches: 1,
+    max_w_dyn: 5100,
     tests: [
       {
         in: [atlasF64, ptsCraft.map(vec3), craftCompsEncoded, vec3(craftCg), quat2x2(craftQuat)],
@@ -561,6 +569,8 @@ const probs = [
   {
     id: "craft_csg_chi_f32",
     tol: 1e-6,
+    max_dispatches: 1,
+    max_w_dyn: 1020,
     tests: [
       {
         in: [atlasF32, ptsCraft.map(vec3), craftCompsEncoded, vec3(craftCg), quat2x2(craftQuat), epsMed],
@@ -579,6 +589,8 @@ const probs = [
   {
     id: "csg_smooth_union_volume_f64",
     tol: 1e-11,
+    max_dispatches: 3,
+    max_w_dyn: 26,
     tests: [
       {
         in: [

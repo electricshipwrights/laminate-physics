@@ -28,6 +28,14 @@ kernel def brick_chi_f32[B, N](
   coeffs.sampleChiView(pts.view, dims, symAxis, geom, pose, epsSdf).toBuf
 }
 
+// Rematerialized per-point cut-cell buoyancy weight (`Tape = (F64, Vec3[F64], F64)`).
+@grad(remat)
+def cutCellBuoyancyTerm(phi: F64, p: Vec3[F64], epsSdf: F64): F64 = {
+  val chi = evalSmoothstepChi(phi, epsSdf)
+  val subW = (0.5 - p.z / (2.0 * epsSdf)).clamp01
+  chi * subW * (1.0 + 0.1 * p.x)
+}
+
 // Differentiable submerged cut-cell volume / buoyancy weighted functional:
 // verifies exact reverse-mode AD wrt ALL brick coefficients `coeffs`, query points `pts`,
 // brick `geom` (origin, spacing, symValue), 6-DOF + catamaran `pose` (cg, pivot, quat, demihullOffset),
@@ -43,10 +51,8 @@ kernel def brick_cutcell_volume_f64[B, N](
   epsSdf:  F64,
 ): F64 = {
   val phis = sampleBrickPhi(coeffs, pts, dims, symAxis, geom, pose)
-  phis.view.zip(pts.view).map { (phi, p) =>
-    val chi = sdfSmoothstepChi(phi, epsSdf)
-    val subW = (0.5 - p.z / (2.0 * epsSdf)).clamp01
-    chi * subW * (1.0 + 0.1 * p.x)
+  View.map(phis, pts) { (phi, p) =>
+    cutCellBuoyancyTerm(phi, p, epsSdf)
   }.sum
 }
 
@@ -91,13 +97,14 @@ kernel def csg_smooth_union_volume_f64[B, N](
   smoothK:  F64,
   epsSdf:   F64,
 ): F64 = {
-  val phiHull = sampleAtlasBrickPhi(atlas, hullOff, pts, hullDims, hullSym, hullGeom, hullPose)
-  val phiDeck = sampleAtlasBrickPhi(atlas, deckOff, pts, deckDims, deckSym, deckGeom, deckPose)
-  phiHull.view.zip(phiDeck.view).zip(pts.view).map { (ab, p) =>
-    val phi = sdfSmoothUnion(ab._1, ab._2, smoothK)
-    val chi = sdfSmoothstepChi(phi, epsSdf)
-    val subW = (0.5 - p.z / (2.0 * epsSdf)).clamp01
-    chi * subW * (1.0 + 0.1 * p.x)
+  val (phiHull, phiDeck) = sampleAtlasBrickPairPhi(
+    atlas,
+    hullOff, hullDims, hullSym, hullGeom, hullPose,
+    deckOff, deckDims, deckSym, deckGeom, deckPose,
+    pts,
+  )
+  View.map(phiHull, phiDeck, pts) { (pH, pD, p) =>
+    cutCellBuoyancyTerm(evalCsgOp(1, pH, pD, smoothK), p, epsSdf)
   }.sum
 }
 
@@ -145,9 +152,7 @@ kernel def two_level_cutcell_volume_f64[P, S, C, N](
   epsSdf: F64,
 ): F64 = {
   val phis = sampleTwoLevelBrickPhi(pool, slots, coarse, pts, dims, geom, pose)
-  phis.view.zip(pts.view).map { (phi, p) =>
-    val chi = sdfSmoothstepChi(phi, epsSdf)
-    val subW = (0.5 - p.z / (2.0 * epsSdf)).clamp01
-    chi * subW * (1.0 + 0.1 * p.x)
+  View.map(phis, pts) { (phi, p) =>
+    cutCellBuoyancyTerm(phi, p, epsSdf)
   }.sum
 }

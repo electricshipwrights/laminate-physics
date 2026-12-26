@@ -859,6 +859,8 @@ def main():
             "description": "4-image Froude-blended far-field body influence matrix (r^2 >= 42.25*diag^2, zero near-field divergence).",
             "tol": 2e-05,
             "g3_budget": "docs/froude_precision_budget.md",
+            "max_dispatches": 2,
+            "max_w_dyn": 130,
             "tests": [
                 {
                     "in": [
@@ -878,6 +880,8 @@ def main():
             "description": "Exact Katz-Plotkin source/doublet assembly over host-provided NearPairIdx list (isSelf || r^2 < 42.25*diag^2).",
             "tol": 2e-05,
             "g3_budget": "docs/froude_precision_budget.md",
+            "max_dispatches": 2,
+            "max_w_dyn": 680,
             "tests": [
                 {
                     "in": [
@@ -898,6 +902,8 @@ def main():
             "description": "Forward-mode Dual2 far-field body matrix verified against independent 64-bit central FD.",
             "tol": 2e-05,
             "g3_budget": "docs/froude_precision_budget.md",
+            "max_dispatches": 2,
+            "max_w_dyn": 240,
             "tests": [
                 {
                     "in": [
@@ -917,6 +923,8 @@ def main():
             "description": "Forward-mode Dual2 exact Katz-Plotkin near-pair assembly verified against independent 64-bit central FD.",
             "tol": 2e-05,
             "g3_budget": "docs/froude_precision_budget.md",
+            "max_dispatches": 2,
+            "max_w_dyn": 2315,
             "tests": [
                 {
                     "in": [
@@ -937,6 +945,8 @@ def main():
             "description": "4-image regularized trailing-wake doublet influence matrix across upstream, blend, and core regimes.",
             "tol": 2e-05,
             "g3_budget": "docs/froude_precision_budget.md",
+            "max_dispatches": 2,
+            "max_w_dyn": 645,
             "tests": [
                 {
                     "in": [
@@ -956,6 +966,8 @@ def main():
             "description": "Forward-mode Dual2 4-image wake doublet matrix verified against independent 64-bit central FD.",
             "tol": 2e-05,
             "g3_budget": "docs/froude_precision_budget.md",
+            "max_dispatches": 2,
+            "max_w_dyn": 1830,
             "tests": [
                 {
                     "in": [

@@ -559,6 +559,8 @@ def main():
             "title": "F64 Katz-Plotkin Rigid-Lid Streamwise Derivatives (dBx, dCx)",
             "effect": "pts panels ySym -- Buf2D[Complex(dBx, dCx), M, N]",
             "description": "Evaluates analytical streamwise derivatives (dB/dx, dC/dx) on z = surfaceZ with rigid-lid (2x) and optional y-symmetry images (exact 2-triangle Katz-Plotkin for rho <= 4.5, smooth5-blended to far-field monopole/dipole over 4.5..6.5 diagonals), verified against central FD of quadSd.",
+            "max_dispatches": 3,
+            "max_w_dyn": 4965.0,
             "tests": r1_tests,
         },
         {
@@ -566,6 +568,8 @@ def main():
             "title": "Curvilinear 4-Point Dawson Upstream Free-Surface Stencil + Rayleigh Sponge",
             "effect": "yGrid dampW nx ny dx uInf grav centerlineSym -- Buf[DawsonRow, NF]",
             "description": "Builds sparse 6-tap curvilinear Dawson upstream finite-difference rows with inflow radiation BC (i=0), Rayleigh lateral sponge, signed -dy/dx * df/dy metric correction, and nx*ny == NF FAULT_DOMAIN guard.",
+            "max_dispatches": 1,
+            "max_w_dyn": 270.0,
             "tests": [
                 {"in": [y2, d2, nx2, ny2, dx2, u2, g2, True], "out": r2_out_sym},
                 {"in": [y2, d2, nx2, ny2, dx2, u2, g2, False], "out": r2_out_nosym},
@@ -577,6 +581,8 @@ def main():
             "title": "Coupled Morino + Dawson Free-Surface Rankine BEM Solver (Solver.luSolve)",
             "effect": "body fs dawson coupledIdx uInf grav surfaceZ ySym -- (mu, sigmaFS, zetaFS)",
             "description": "Assembles coupled (NB+NF)x(NB+NF) rigid-lid Morino + Dawson linearized free-surface system via tabulate2d -> Buf2D and solves via Solver.luSolve.",
+            "max_dispatches": 21,
+            "max_w_dyn": 53600.0,
             "tests": [
                 {
                     "in": [[panel_to_json(p) for p in body3], [fs_panel_to_json(f) for f in fs3], daw3, cidx3, u3, g3, 0.0, True],
@@ -589,6 +595,8 @@ def main():
             "title": "Free-Surface Rankine BEM Wave Resistance, Dynamic Pressure Loads, & Waterline Lip",
             "effect": "body gradSt fs dawson wlSegs coupledIdx uInf rho grav surfaceZ xRef ySym -- RankineForces",
             "description": "End-to-end coupled Rankine BEM + rigid-lid tare subtraction + Bernoulli dynamic pressure + second-order waterline lip drag.",
+            "max_dispatches": 25,
+            "max_w_dyn": 72700.0,
             "tests": [
                 {
                     "in": [[panel_to_json(p) for p in body3], st3, [fs_panel_to_json(f) for f in fs3], daw3, wl3, cidx3, u3, rho3, g3, 0.0, 0.0, True],
@@ -605,6 +613,8 @@ def main():
             "title": "Dynamic 2-DOF Sinkage-Trim Rankine Equilibrium (Solver.converge + Solver.luSolve + IFT @grad)",
             "effect": "body0 gradSt0 fs dawson wlSegs coupledIdx uInf rho grav surfaceZ xRef ySym kHeave kPitch kCross sink0 trim0 -- (sinkEq, trimEq)",
             "description": "Balances coupled Rankine BEM dynamic lift & pitching moment against hydrostatic restoring stiffness using Solver.converge with exact IFT reverse-mode AD.",
+            "max_dispatches": 96,
+            "max_w_dyn": 170000.0,
             "tests": [
                 {
                     "in": [

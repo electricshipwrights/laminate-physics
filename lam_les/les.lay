@@ -43,18 +43,17 @@ kernel def les4_d3q19_les_step[N](
   val c19View = stateGrid.view.map { s => s._1 }
   val uView = stateGrid.view.map { s => s._2._1 }
   val fStreamed = streamC19Grid(c19View, dims)
-  val uNbr6 = pullNbr6(uView, dims)
+  val uSt = uView.stencil6(dims, Halo.Periodic)
   val oneF: F32 = 1.0
   val eqInf = d3q19Eq(oneF, uInf)
   val zeroV3: Vec3[F32] = Vec3(0.0, 0.0, 0.0)
 
-  fStreamed.zip(uNbr6).zip(bcGrid.view).map { (fu, bc) =>
-    val (fStr, nbr6) = fu
+  View.map(fStreamed, uSt, bcGrid) { (fStr, us, bc) =>
     if (bc == 1) {
       val solidCell: LesStateCell = (bounceBack(fStr), (zeroV3, 0.0))
       solidCell
     } else {
-      val gradU = nbr6ToGradU(nbr6)
+      val gradU = stencil6ToGradU(us)
       val (rhoLoc, uLoc) = d3q19Moments(fStr)
       val (omNu, fCol) = hrrCollideMoments(fStr, rhoLoc, uLoc, gradU, colCfg)
       if (bc == 2) {
@@ -80,7 +79,7 @@ kernel def les5_flow_diagnostics[N](
   val epsF: F32 = 1e-12
   val invNu0 = 1.0 / nu0.max(epsF)
   val zeroDiag: ((F32, Complex[F32]), Vec3[F32]) = ((0.0, Complex(0.0, 0.0)), Vec3(0.0, 0.0, 0.0))
-  stateGrid.view.zip(bcGrid.view).map { (st, bc) =>
+  View.map(stateGrid, bcGrid) { (st, bc) =>
     if (bc == 1) {
       zeroDiag
     } else {
@@ -149,14 +148,15 @@ kernel def les4_sdf_d3q19_les_step[N](
   val c19View = stateGrid.view.map { s => s._1 }
   val uView = stateGrid.view.map { s => s._2._1 }
   val fStreamed = streamC19Grid(c19View, dims)
-  val uNbr6 = pullNbr6(uView, dims)
+  val uSt = uView.stencil6(dims, Halo.Periodic)
   val oneF: F32 = 1.0
   val zeroV3: Vec3[F32] = Vec3(0.0, 0.0, 0.0)
   val eqInf = d3q19Eq(oneF, uInf)
   val eqZero = d3q19Eq(oneF, zeroV3)
 
-  (0 until N).zip(fStreamed).zip(uNbr6).zip(geomGrid.view).map { (rest, gm) =>
-    val ((idx, fStr), nbr6) = rest
+  // Bind `stateGrid` directly in `View.map`: `c19View`/`uView` already unpack `_ib0[gid]` at Metal entry
+  // (unused population SSA scalars DCE on `bc < 3`), whereas `stateGrid(idx)` inside `bc >= 3` emits a duplicate clamped load (`PERF_AFFINE_GATHER`).
+  View.map(0 until N, stateGrid, fStreamed, uSt, geomGrid) { (idx, stLoc, fStr, us, gm) =>
     val (bc, phi) = gm
     if (bc == 1) {
       (eqZero, (zeroV3, 0.0))
@@ -177,19 +177,19 @@ kernel def les4_sdf_d3q19_les_step[N](
             ((geomGrid(iYzpM)._2, geomGrid(iYzpP)._2), (geomGrid(iYzmM)._2, geomGrid(iYzmP)._2)),
           ),
         )
-        val stLoc = stateGrid(idx)
+        val nbr6 = ((us.xm, us.xp), ((us.ym, us.yp), (us.zm, us.zp)))
         val (rhoSelf, uSelf) = d3q19Moments(stLoc._1)
         val nHat = sdfNormalFromPhi6(pAx)
         val (uRef, yRef) = sdfOutwardProbeFromNbr6(nbr6, uSelf, phi, pAx, nHat)
         val (_, uTanMag) = wallTanComponentUnit(uRef, nHat)
-        val (utTgt, nuBm) = spaldingLbmWallState(uTanMag, yRef, phi, nu0)
+        val (utTgt, nuBm) = lbmSpaldingWallState(uTanMag, yRef, phi, nu0)
         val uSlip = spaldingNavierSlipVel(uSelf, nHat, utTgt.re, utTgt.im, phi, nu0 + nuBm.re, nuBm.im)
         val fB = bouzidiCell19NavierSlip(fStr, stLoc._1, phi, pAx, pEd, rhoSelf, uSlip)
         val gradU = nbr6ToGradUSdfSlip(nbr6, phi, pAx, uSlip)
         val ((omNu, uLocWm), fColWm) = hrrCollideWallModel(fB, gradU, colCfg, nuBm.re)
         ((uLocWm, omNu.im), fColWm)
       } else {
-        val gradU = nbr6ToGradU(nbr6)
+        val gradU = stencil6ToGradU(us)
         val (rhoInt, uInt) = d3q19Moments(fStr)
         val (omNu, fColInt) = hrrCollideMoments(fStr, rhoInt, uInt, gradU, colCfg)
         ((uInt, omNu.im), fColInt)
@@ -225,8 +225,7 @@ kernel def les5_sdf_diagnostics[N](
     ((0.0, Complex(0.0, 0.0)), zeroV3),
     zeroV3,
   )
-  (0 until N).zip(stateGrid.view).zip(geomGrid.view).map { (rest, gm) =>
-    val (idx, st) = rest
+  View.map(0 until N, stateGrid, geomGrid) { (idx, st, gm) =>
     val (bc, phi) = gm
     if (bc == 1) {
       zeroDiag
@@ -296,7 +295,7 @@ kernel def les5_sdf_diagnostics[N](
         val nHat = sdfNormalFromPhi6(pAx)
         val (uRef, yRef) = sdfOutwardProbeFromNbr6(nbr6, u, phi, pAx, nHat)
         val (_, uTanMag) = wallTanComponentUnit(uRef, nHat)
-        val (utTgt, nuBm) = spaldingLbmWallState(uTanMag, yRef, phi, nu0)
+        val (utTgt, nuBm) = lbmSpaldingWallState(uTanMag, yRef, phi, nu0)
         val uSlip = spaldingNavierSlipVel(u, nHat, utTgt.re, utTgt.im, phi, nu0 + nuBm.re, nuBm.im)
         bouzidiForceCell19SlipDeltaP(fStr, c19, phi, pAx, pEd, rho, uSlip)
       } else {
