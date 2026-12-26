@@ -1072,7 +1072,7 @@ const SOLVERS = [
     shortSub: "6-DOF @grad",
     name: "sk_ad (sk_evolve_two_level_{fsi,6dof}_{f64,f32})",
     sub: "Differentiable finite-Re cut-cell FSI",
-    files: "lam_seakeeping/seakeeping.lay (sk_evolve_two_level_fsi_{f64,f32}, sk_step/sk_evolve_two_level_6dof_{f64,f32})",
+    files: "lam_seakeeping/seakeeping_fsi_grad.lay (sk_evolve_two_level_fsi_{f64,f32}, sk_step/sk_evolve_two_level_6dof_{f64,f32})",
     runTime: "~15 s",
     runWhat: "8-iter opt (C99)",
     speedDetail: "Apple M4 Max 1-core C99 (F64, cached dylib): 14.7 s for 8-iter free-form 3D SDFBrick shape opt at 24×12×12 (194 ms primal, 0.78 s full @grad VJP, 4.03× overhead), 12.4 s multi-threaded; 24.2 s for 8-iter two-phase 1000:1 Wigley trim opt, 21.3 s multi-threaded.",
