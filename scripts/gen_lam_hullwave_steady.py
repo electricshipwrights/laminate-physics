@@ -255,6 +255,18 @@ def main():
             problems.append(p_wpf)
 
     out_path = os.path.join(ROOT, "lam_hullwave", "problems_steady.json")
+    perf_budgets = {
+        "hw_steady_residual_f32": (2, 7.81),
+        "hw_kelvin_precond_apply_f32": (15, 974.12),
+        "hw_wp_fill_from_mask_f32": (42, 256.16),
+        "hw_steady_residual_f64": (2, 35.32),
+        "hw_kelvin_precond_apply_f64": (15, 1833.65),
+        "hw_wp_fill_from_mask_f64": (42, 613.47),
+    }
+    for prob in problems:
+        md, mw = perf_budgets[prob["id"]]
+        prob["max_dispatches"] = md
+        prob["max_w_dyn"] = mw
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(problems, f, separators=(",", ":"))
     print(f"Wrote {len(problems)} fixtures to {out_path} ({os.path.getsize(out_path) / 1024:.1f} KiB)")

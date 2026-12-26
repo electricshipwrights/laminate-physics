@@ -94,12 +94,49 @@ case class HwGhostFluidOp[T: Float](
 // Coarse operators: series-combined normal conductance + exact 1D full-weighting transverse sum.
 // Right-sized SoA storage on exact compressed level sizes `[N0, N1, N2, N3, N4]` (~8x smaller per level).
 
-type HwMgLevel[T: Float, N] = (
+type HwMgSmoothLevel[T: Float, N] = (
   (I32, I32, I32),
-  ((Buf[Complex[T], N], Buf[Complex[T], N], Buf[Complex[T], N]), (Buf[T, N], Buf[T, N], Buf[T, N])),
+  ((Buf[Complex[T], N], Buf[Complex[T], N], Buf[Complex[T], N]), (Buf[T, N], Buf[T, N])),
 )
 
-// Unpacks a pre-built right-sized `Buf[HwMgCell[T], N]` into pure coalesced SoA `HwMgLevel[T, N]`,
+type HwMgLevel[T: Float, N] = (
+  HwMgSmoothLevel[T, N],
+  Buf[T, N],
+)
+
+// Unpacks a coarsest-grid `Buf[HwMgCell[T], N]` (`L4`) into `HwMgSmoothLevel[T, N]` WITHOUT writing an unused
+// `dex` buffer to DRAM (`hwMgResidualAfterRB` is never called on `L4`).
+def hwMgUnpackSmoothLevel[T: Float, N](
+  cells: Buf[HwMgCell[T], N],
+  dims:  (I32, I32, I32),
+): HwMgSmoothLevel[T, N] = {
+  val (nx, ny, nz) = dims
+  val nyz = ny * nz
+  val nc = nx * nyz
+  val zeroT: T = 0.0
+  val oneT: T = 1.0
+  val zeroC = Complex(zeroT, zeroT)
+  val (cX, cY, cZ, invD, actSign) = View.map(0 until N, cells) { (idx, c) =>
+    if (idx < nc) {
+      val ix = idx / nyz
+      val rem = idx - ix * nyz
+      val iy = rem / nz
+      val iz = rem - iy * nz
+      val s = ix + iy + iz
+      val parity = s - (s / 2) * 2
+      val aSgn = if (c.act > 0.5) { select(parity == 0, oneT, -oneT) } else { zeroT }
+      val bx = Complex(select(ix > 0, c.cx.re, zeroT), select(ix + 1 < nx, c.cx.im, zeroT))
+      val by = Complex(select(iy > 0, c.cy.re, zeroT), select(iy + 1 < ny, c.cy.im, zeroT))
+      val bz = Complex(select(iz > 0, c.cz.re, zeroT), select(iz + 1 < nz, c.cz.im, zeroT))
+      (bx, by, bz, c.invDiag, aSgn)
+    } else {
+      (zeroC, zeroC, zeroC, zeroT, zeroT)
+    }
+  }.unzipToBuf
+  (dims, ((cX, cY, cZ), (invD, actSign)))
+}
+
+// Unpacks a pre-built right-sized `Buf[HwMgCell[T], N]` (`L1..L3`) into pure coalesced SoA `HwMgLevel[T, N]`,
 // encoding Red (+1.0) / Black (-1.0) / Inactive (0.0) into `actSign` and clamping outer boundary faces to 0.0
 // so every RB-GS sweep and residual pass runs with ZERO integer divisions.
 def hwMgUnpackLevel[T: Float, N](
@@ -112,9 +149,8 @@ def hwMgUnpackLevel[T: Float, N](
   val zeroT: T = 0.0
   val oneT: T = 1.0
   val zeroC = Complex(zeroT, zeroT)
-  val (cX, cY, cZ, invD, dex, actSign) = (0 until N).map { idx =>
+  val (cX, cY, cZ, invD, dex, actSign) = View.map(0 until N, cells) { (idx, c) =>
     if (idx < nc) {
-      val c = cells(idx)
       val ix = idx / nyz
       val rem = idx - ix * nyz
       val iy = rem / nz
@@ -130,7 +166,7 @@ def hwMgUnpackLevel[T: Float, N](
       (zeroC, zeroC, zeroC, zeroT, oneT, zeroT)
     }
   }.unzipToBuf
-  (dims, ((cX, cY, cZ), (invD, dex, actSign)))
+  ((dims, ((cX, cY, cZ), (invD, actSign))), dex)
 }
 
 // Coarsens a `Buf[HwMgCell[T], NF]` by 2x along each axis into right-sized `Buf[HwMgCell[T], NC]`.
@@ -148,16 +184,17 @@ def hwMgCoarsenTrilinearCore[T: Float, NF, NC](
   val nz2 = (nz + 1) / 2
   val nyz2 = ny2 * nz2
   val nc2 = nx2 * nyz2
+  val coarseDims = (nx2, ny2, nz2)
   val zeroT: T = 0.0
   val halfT: T = 0.5
   val oneT: T = 1.0
   val zeroC = Complex(zeroT, zeroT)
-  val keepShape = coarseShape(0)
+  val keepShape = coarseShape.size
 
   // Pass 1: Restrict active mask and Dirichlet diagonal `dex` via exact P^T onto exact size NC
   // (nested 3x3x3 loops hoist weight/index work and eliminate integer divisions & Arr allocations).
   val actDex2 = (0 until NC).map { idx =>
-    if (idx < nc2 && keepShape >= -2147483647) {
+    if (idx < nc2 && keepShape >= 0) {
       val cx = idx / nyz2
       val rem = idx - cx * nyz2
       val cy = rem / nz2
@@ -165,15 +202,15 @@ def hwMgCoarsenTrilinearCore[T: Float, NF, NC](
 
       val fx0 = 2 * cx
       val wxm = select(cx > 0, halfT, zeroT)
-      val wxp = select(fx0 + 1 < nx, select(cx + 1 < nx2, halfT, oneT), zeroT)
+      val wxp = if (fx0 + 1 < nx) { if (cx + 1 < nx2) { halfT } else { oneT } } else { zeroT }
 
       val fy0 = 2 * cy
       val wym = select(cy > 0, halfT, zeroT)
-      val wyp = select(fy0 + 1 < ny, select(cy + 1 < ny2, halfT, oneT), zeroT)
+      val wyp = if (fy0 + 1 < ny) { if (cy + 1 < ny2) { halfT } else { oneT } } else { zeroT }
 
       val fz0 = 2 * cz
       val wzm = select(cz > 0, halfT, zeroT)
-      val wzp = select(fz0 + 1 < nz, select(cz + 1 < nz2, halfT, oneT), zeroT)
+      val wzp = if (fz0 + 1 < nz) { if (cz + 1 < nz2) { halfT } else { oneT } } else { zeroT }
 
       val acc = (0 until 3).foldLeft(zeroC) { (stX, a) =>
         val wx = if (a == 0) { wxm } else if (a == 1) { oneT } else { wxp }
@@ -218,9 +255,9 @@ def hwMgCoarsenTrilinearCore[T: Float, NF, NC](
 
   // Pass 2: Coarsen symmetric face conductances via series average along normal + 1D P^T full-weighting transversely.
   // Fuses minus/plus face pairs per axis so transverse weights & indices are computed once per axis.
-  (0 until NC).map { idx =>
+  View.map(0 until NC, actDex2.stencil6(coarseDims, Halo.Zero)) { (idx, adS) =>
     if (idx < nc2) {
-      val ad = actDex2(idx)
+      val ad = adS.c
       val actC = ad.re
       val dexC = ad.im
       if (actC > 0.5) {
@@ -231,18 +268,18 @@ def hwMgCoarsenTrilinearCore[T: Float, NF, NC](
 
         val fx0 = 2 * cx
         val wxm = select(cx > 0, halfT, zeroT)
-        val wxp = select(fx0 + 1 < nx, select(cx + 1 < nx2, halfT, oneT), zeroT)
+        val wxp = if (fx0 + 1 < nx) { if (cx + 1 < nx2) { halfT } else { oneT } } else { zeroT }
 
         val fy0 = 2 * cy
         val wym = select(cy > 0, halfT, zeroT)
-        val wyp = select(fy0 + 1 < ny, select(cy + 1 < ny2, halfT, oneT), zeroT)
+        val wyp = if (fy0 + 1 < ny) { if (cy + 1 < ny2) { halfT } else { oneT } } else { zeroT }
 
         val fz0 = 2 * cz
         val wzm = select(cz > 0, halfT, zeroT)
-        val wzp = select(fz0 + 1 < nz, select(cz + 1 < nz2, halfT, oneT), zeroT)
+        val wzp = if (fz0 + 1 < nz) { if (cz + 1 < nz2) { halfT } else { oneT } } else { zeroT }
 
-        val doXm = cx > 0 && actDex2(idx - nyz2).re > 0.5
-        val doXp = cx + 1 < nx2 && actDex2(idx + nyz2).re > 0.5
+        val doXm = cx > 0 && adS.xm.re > 0.5
+        val doXp = cx + 1 < nx2 && adS.xp.re > 0.5
         val txPair = if (doXm || doXp) {
           val xAm = (fx0 - 2) * nyz
           val xBm = (fx0 - 1) * nyz
@@ -266,8 +303,8 @@ def hwMgCoarsenTrilinearCore[T: Float, NF, NC](
           }
         } else { zeroC }
 
-        val doYm = cy > 0 && actDex2(idx - nz2).re > 0.5
-        val doYp = cy + 1 < ny2 && actDex2(idx + nz2).re > 0.5
+        val doYm = cy > 0 && adS.ym.re > 0.5
+        val doYp = cy + 1 < ny2 && adS.yp.re > 0.5
         val tyPair = if (doYm || doYp) {
           val yAm = (fy0 - 2) * nz
           val yBm = (fy0 - 1) * nz
@@ -291,8 +328,8 @@ def hwMgCoarsenTrilinearCore[T: Float, NF, NC](
           }
         } else { zeroC }
 
-        val doZm = cz > 0 && actDex2(idx - 1).re > 0.5
-        val doZp = cz + 1 < nz2 && actDex2(idx + 1).re > 0.5
+        val doZm = cz > 0 && adS.zm.re > 0.5
+        val doZp = cz + 1 < nz2 && adS.zp.re > 0.5
         val tzPair = if (doZm || doZp) {
           val zAm = fz0 - 2
           val zBm = fz0 - 1
@@ -317,7 +354,7 @@ def hwMgCoarsenTrilinearCore[T: Float, NF, NC](
         } else { zeroC }
 
         val diagC = txPair.re + txPair.im + tyPair.re + tyPair.im + tzPair.re + tzPair.im + dexC
-        val invDC = select(diagC > zeroT, oneT / diagC.max(1.0e-24), zeroT)
+        val invDC = if (diagC > zeroT) { oneT / diagC.max(1.0e-24) } else { zeroT }
         HwMgCell(txPair, tyPair, tzPair, invDC, dexC, actC)
       } else {
         HwMgCell(zeroC, zeroC, zeroC, oneT, dexC, actC)
@@ -328,103 +365,72 @@ def hwMgCoarsenTrilinearCore[T: Float, NF, NC](
   }.toBuf
 }
 
-// Initial Red(from 0) -> Black Gauss-Seidel sweep on a right-sized `HwMgLevel[T, N]` using `shift3d`.
+// Initial Red(from 0) -> Black Gauss-Seidel sweep on a right-sized `HwMgSmoothLevel[T, N]` using `stencil6`.
 // Uses pre-encoded `actSign` (+1=active Red, -1=active Black, 0=inactive) and boundary-zeroed conductances
 // for ZERO integer divisions, ZERO random buffer indexing, and coalesced stencil reads.
 def hwMgRbInitRedBlack[T: Float, N](
-  lvl: HwMgLevel[T, N],
+  lvl: HwMgSmoothLevel[T, N],
   r:   Buf[T, N],
 ): Buf[T, N] = {
-  val (dims, ((cX, cY, cZ), (invD, _, actSign))) = lvl
+  val (dims, ((cX, cY, cZ), (invD, actSign))) = lvl
   val zeroT: T = 0.0
-  val z0 = r.view.zip(invD.view.zip(actSign.view)).map { (rv, ia) =>
-    val (id, aSgn) = ia
+  val z0 = View.map(r, invD, actSign) { (rv, id, aSgn) =>
     if (aSgn > 0.5) { rv * id } else { zeroT }
   }.toBuf
-  val zXm = z0.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val zXp = z0.view.shift3d(dims, (1, 0, 0), Halo.Zero)
-  val zYm = z0.view.shift3d(dims, (0, -1, 0), Halo.Zero)
-  val zYp = z0.view.shift3d(dims, (0, 1, 0), Halo.Zero)
-  val zZm = z0.view.shift3d(dims, (0, 0, -1), Halo.Zero)
-  val zZp = z0.view.shift3d(dims, (0, 0, 1), Halo.Zero)
-  z0.view.zip(r.view).zip(invD.view.zip(actSign.view))
-    .zip(cX.view.zip(cY.view).zip(cZ.view))
-    .zip(zXm.zip(zXp).zip(zYm.zip(zYp)).zip(zZm.zip(zZp)))
-    .map { (left, zn) =>
-      val (((zC, rC), (id, aSgn)), ((bx, by), bz)) = left
+  View.map(z0.stencil6(dims, Halo.Zero), r, invD, actSign, cX, cY, cZ) {
+    (zs, rC, id, aSgn, bx, by, bz) =>
       if (aSgn < -0.5) {
-        val (((xm, xp), (ym, yp)), (zm, zp)) = zn
-        val off = bx.re * xm + bx.im * xp + by.re * ym + by.im * yp + bz.re * zm + bz.im * zp
+        val off = bx.re * zs.xm + bx.im * zs.xp + by.re * zs.ym + by.im * zs.yp + bz.re * zs.zm + bz.im * zs.zp
         (rC + off) * id
       } else {
-        zC
+        zs.c
       }
-    }.toBuf
+  }.toBuf
 }
 
-// One Red (`targetParity == 0`) or Black (`targetParity == 1`) Gauss-Seidel half-sweep via `shift3d`.
+// One Red (`targetParity == 0`) or Black (`targetParity == 1`) Gauss-Seidel half-sweep via `stencil6`.
 def hwMgRbHalfSweep[T: Float, N](
-  lvl:          HwMgLevel[T, N],
+  lvl:          HwMgSmoothLevel[T, N],
   z:            Buf[T, N],
   r:            Buf[T, N],
   targetParity: I32,
 ): Buf[T, N] = {
-  val (dims, ((cX, cY, cZ), (invD, _, actSign))) = lvl
+  val (dims, ((cX, cY, cZ), (invD, actSign))) = lvl
   val zeroT: T = 0.0
   val isRedPass = targetParity == 0
-  val zXm = z.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val zXp = z.view.shift3d(dims, (1, 0, 0), Halo.Zero)
-  val zYm = z.view.shift3d(dims, (0, -1, 0), Halo.Zero)
-  val zYp = z.view.shift3d(dims, (0, 1, 0), Halo.Zero)
-  val zZm = z.view.shift3d(dims, (0, 0, -1), Halo.Zero)
-  val zZp = z.view.shift3d(dims, (0, 0, 1), Halo.Zero)
-  z.view.zip(r.view).zip(invD.view.zip(actSign.view))
-    .zip(cX.view.zip(cY.view).zip(cZ.view))
-    .zip(zXm.zip(zXp).zip(zYm.zip(zYp)).zip(zZm.zip(zZp)))
-    .map { (left, zn) =>
-      val (((zC, rC), (id, aSgn)), ((bx, by), bz)) = left
+  View.map(z.stencil6(dims, Halo.Zero), r, invD, actSign, cX, cY, cZ) {
+    (zs, rC, id, aSgn, bx, by, bz) =>
       val isTarget = if (isRedPass) { aSgn > 0.5 } else { aSgn < -0.5 }
       if (isTarget) {
-        val (((xm, xp), (ym, yp)), (zm, zp)) = zn
-        val off = bx.re * xm + bx.im * xp + by.re * ym + by.im * yp + bz.re * zm + bz.im * zp
+        val off = bx.re * zs.xm + bx.im * zs.xp + by.re * zs.ym + by.im * zs.yp + bz.re * zs.zm + bz.im * zs.zp
         (rC + off) * id
       } else if (aSgn != zeroT) {
-        zC
+        zs.c
       } else {
         zeroT
       }
-    }.toBuf
+  }.toBuf
 }
 
-// Active-masked residual immediately after `hwMgRbInitRedBlack` via `shift3d`:
+// Active-masked residual immediately after `hwMgRbInitRedBlack` via `stencil6`:
 // Because Black nodes were just updated on the bipartite 7-pt stencil, their residual is identically 0!
 def hwMgResidualAfterRB[T: Float, N](
   lvl: HwMgLevel[T, N],
   r:   Buf[T, N],
   z:   Buf[T, N],
 ): Buf[T, N] = {
-  val (dims, ((cX, cY, cZ), (_, dex, actSign))) = lvl
+  val ((dims, ((cX, cY, cZ), (_, actSign))), dex) = lvl
   val zeroT: T = 0.0
-  val zXm = z.view.shift3d(dims, (-1, 0, 0), Halo.Zero)
-  val zXp = z.view.shift3d(dims, (1, 0, 0), Halo.Zero)
-  val zYm = z.view.shift3d(dims, (0, -1, 0), Halo.Zero)
-  val zYp = z.view.shift3d(dims, (0, 1, 0), Halo.Zero)
-  val zZm = z.view.shift3d(dims, (0, 0, -1), Halo.Zero)
-  val zZp = z.view.shift3d(dims, (0, 0, 1), Halo.Zero)
-  z.view.zip(r.view).zip(dex.view.zip(actSign.view))
-    .zip(cX.view.zip(cY.view).zip(cZ.view))
-    .zip(zXm.zip(zXp).zip(zYm.zip(zYp)).zip(zZm.zip(zZp)))
-    .map { (left, zn) =>
-      val (((zC, rC), (dexC, aSgn)), ((bx, by), bz)) = left
+  View.map(z.stencil6(dims, Halo.Zero), r, dex, actSign, cX, cY, cZ) {
+    (zs, rC, dexC, aSgn, bx, by, bz) =>
       if (aSgn > 0.5) {
-        val (((xm, xp), (ym, yp)), (zm, zp)) = zn
         val diag = bx.re + bx.im + by.re + by.im + bz.re + bz.im + dexC
-        val az = diag * zC - (bx.re * xm + bx.im * xp + by.re * ym + by.im * yp + bz.re * zm + bz.im * zp)
+        val az = diag * zs.c - (bx.re * zs.xm + bx.im * zs.xp + by.re * zs.ym + by.im * zs.yp + bz.re * zs.zm + bz.im * zs.zp)
         rC - az
       } else {
         zeroT
       }
-    }.toBuf
+  }.toBuf
 }
 
 // Exact algebraic transpose `R = P^T` restriction from fine `NF` onto right-sized coarse `NC`.
@@ -517,12 +523,12 @@ def hwMgRestrictTrilinearT[T: Float, NF, NC](
 // Uses pre-encoded `actSign` (+1=active Red) so Black & inactive nodes exit immediately with ZERO integer divisions,
 // and active Red nodes only ever need 1 (even-even-even) or 4 (2-odd, 1-even) coarse lookups instead of 8.
 def hwMgProlongAdd[T: Float, NF, NC](
-  lvl:        HwMgLevel[T, NF],
+  lvl:        HwMgSmoothLevel[T, NF],
   z:          Buf[T, NF],
   ec:         Buf[T, NC],
   coarseDims: (I32, I32, I32),
 ): Buf[T, NF] = {
-  val (dims, (_, (_, _, actSign))) = lvl
+  val (dims, (_, (_, actSign))) = lvl
   val (_, ny, nz) = dims
   val (nx2, ny2, nz2) = coarseDims
   val nyz = ny * nz
@@ -530,8 +536,8 @@ def hwMgProlongAdd[T: Float, NF, NC](
   val zeroT: T = 0.0
   val halfT: T = 0.5
   val oneT: T = 1.0
-  (0 until NF).map { idx =>
-    if (actSign(idx) > 0.5) {
+  View.map(0 until NF, actSign, z) { (idx, aSgn, zC) =>
+    if (aSgn > 0.5) {
       val fx = idx / nyz
       val rem = idx - fx * nyz
       val fy = rem / nz
@@ -590,7 +596,7 @@ def hwMgProlongAdd[T: Float, NF, NC](
         val v1 = wz0 * ec(b1 + cz0) + wz1 * ec(b1 + cz1)
         wy0 * v0 + wy1 * v1
       }
-      z(idx) + pVal
+      zC + pVal
     } else {
       zeroT
     }
@@ -600,27 +606,21 @@ def hwMgProlongAdd[T: Float, NF, NC](
 // Symmetric coarsest-grid RB-GS solve on tiny right-sized L4 (~200 nodes): `InitRB -> (R -> B)^11 -> R`.
 // Short-circuits to exact 1-dispatch diagonal solve when `nc <= 1`.
 def hwMgCoarseSolve12[T: Float, N](
-  lvl: HwMgLevel[T, N],
+  lvl: HwMgSmoothLevel[T, N],
   r:   Buf[T, N],
 ): Buf[T, N] = {
-  val (dims, (_, (invD, _, actSign))) = lvl
+  val (dims, (_, (invD, actSign))) = lvl
   val nc = dims._1 * dims._2 * dims._3
   if (nc <= 1) {
     val zeroT: T = 0.0
-    (0 until N).map { idx => if (idx < nc && actSign(idx) != zeroT) { r(idx) * invD(idx) } else { zeroT } }.toBuf
+    View.map(0 until N, actSign, r, invD) { (idx, aSgn, rv, id) =>
+      if (idx < nc && aSgn != zeroT) { rv * id } else { zeroT }
+    }.toBuf
   } else {
     val z0 = hwMgRbInitRedBlack(lvl, r)
-    val z1 = hwMgRbHalfSweep(lvl, hwMgRbHalfSweep(lvl, z0, r, 0), r, 1)
-    val z2 = hwMgRbHalfSweep(lvl, hwMgRbHalfSweep(lvl, z1, r, 0), r, 1)
-    val z3 = hwMgRbHalfSweep(lvl, hwMgRbHalfSweep(lvl, z2, r, 0), r, 1)
-    val z4 = hwMgRbHalfSweep(lvl, hwMgRbHalfSweep(lvl, z3, r, 0), r, 1)
-    val z5 = hwMgRbHalfSweep(lvl, hwMgRbHalfSweep(lvl, z4, r, 0), r, 1)
-    val z6 = hwMgRbHalfSweep(lvl, hwMgRbHalfSweep(lvl, z5, r, 0), r, 1)
-    val z7 = hwMgRbHalfSweep(lvl, hwMgRbHalfSweep(lvl, z6, r, 0), r, 1)
-    val z8 = hwMgRbHalfSweep(lvl, hwMgRbHalfSweep(lvl, z7, r, 0), r, 1)
-    val z9 = hwMgRbHalfSweep(lvl, hwMgRbHalfSweep(lvl, z8, r, 0), r, 1)
-    val z10 = hwMgRbHalfSweep(lvl, hwMgRbHalfSweep(lvl, z9, r, 0), r, 1)
-    val z11 = hwMgRbHalfSweep(lvl, hwMgRbHalfSweep(lvl, z10, r, 0), r, 1)
+    val z11 = Solver.loop(z0, 11) { (zCur, _) =>
+      hwMgRbHalfSweep(lvl, hwMgRbHalfSweep(lvl, zCur, r, 0), r, 1)
+    }
     hwMgRbHalfSweep(lvl, z11, r, 0)
   }
 }
@@ -633,47 +633,225 @@ def hwMgVcycle5[T: Float, N0, N1, N2, N3, N4](
   l1: HwMgLevel[T, N1],
   l2: HwMgLevel[T, N2],
   l3: HwMgLevel[T, N3],
-  l4: HwMgLevel[T, N4],
+  l4: HwMgSmoothLevel[T, N4],
   r0: Buf[T, N0],
 ): Buf[T, N0] = {
+  val s0 = l0._1
+  val s1 = l1._1
+  val s2 = l2._1
+  val s3 = l3._1
+
   // Downward leg: pre-smooth (R -> B), Red-only residual, exact 13-pt Red-only P^T restriction
-  val z0a = hwMgRbInitRedBlack(l0, r0)
-  val r1 = hwMgRestrictTrilinearT[T, N0, N1](hwMgResidualAfterRB(l0, r0, z0a), l0._1, l1._1)
+  val z0a = hwMgRbInitRedBlack(s0, r0)
+  val r1 = hwMgRestrictTrilinearT[T, N0, N1](hwMgResidualAfterRB(l0, r0, z0a), s0._1, s1._1)
 
-  val z1a = hwMgRbInitRedBlack(l1, r1)
-  val r2 = hwMgRestrictTrilinearT[T, N1, N2](hwMgResidualAfterRB(l1, r1, z1a), l1._1, l2._1)
+  val z1a = hwMgRbInitRedBlack(s1, r1)
+  val r2 = hwMgRestrictTrilinearT[T, N1, N2](hwMgResidualAfterRB(l1, r1, z1a), s1._1, s2._1)
 
-  val z2a = hwMgRbInitRedBlack(l2, r2)
-  val r3 = hwMgRestrictTrilinearT[T, N2, N3](hwMgResidualAfterRB(l2, r2, z2a), l2._1, l3._1)
+  val z2a = hwMgRbInitRedBlack(s2, r2)
+  val r3 = hwMgRestrictTrilinearT[T, N2, N3](hwMgResidualAfterRB(l2, r2, z2a), s2._1, s3._1)
 
   // If L3 is already a 1x1x1 trivial grid, exact diagonal solve has zero residual (skip L4 descent/ascent).
-  val nc3 = l3._1._1 * l3._1._2 * l3._1._3
+  val nc3 = s3._1._1 * s3._1._2 * s3._1._3
   val e3 = if (nc3 <= 1) {
-    val (_, (_, (invD3, _, actSign3))) = l3
+    val (_, (_, (invD3, actSign3))) = s3
     val zeroT: T = 0.0
-    (0 until N3).map { idx => if (idx < nc3 && actSign3(idx) != zeroT) { r3(idx) * invD3(idx) } else { zeroT } }.toBuf
+    View.map(0 until N3, actSign3, r3, invD3) { (idx, aSgn, rv, id) =>
+      if (idx < nc3 && aSgn != zeroT) { rv * id } else { zeroT }
+    }.toBuf
   } else {
-    val z3a = hwMgRbInitRedBlack(l3, r3)
-    val r4 = hwMgRestrictTrilinearT[T, N3, N4](hwMgResidualAfterRB(l3, r3, z3a), l3._1, l4._1)
+    val z3a = hwMgRbInitRedBlack(s3, r3)
+    val r4 = hwMgRestrictTrilinearT[T, N3, N4](hwMgResidualAfterRB(l3, r3, z3a), s3._1, l4._1)
     val e4 = hwMgCoarseSolve12(l4, r4)
-    val e3p = hwMgProlongAdd(l3, z3a, e4, l4._1)
-    hwMgRbHalfSweep(l3, hwMgRbHalfSweep(l3, e3p, r3, 1), r3, 0)
+    val e3p = hwMgProlongAdd(s3, z3a, e4, l4._1)
+    hwMgRbHalfSweep(s3, hwMgRbHalfSweep(s3, e3p, r3, 1), r3, 0)
   }
 
   // Upward leg: Red-only trilinear prolongation + post-smooth (B -> R)
-  val e2p = hwMgProlongAdd(l2, z2a, e3, l3._1)
-  val e2 = hwMgRbHalfSweep(l2, hwMgRbHalfSweep(l2, e2p, r2, 1), r2, 0)
+  val e2p = hwMgProlongAdd(s2, z2a, e3, s3._1)
+  val e2 = hwMgRbHalfSweep(s2, hwMgRbHalfSweep(s2, e2p, r2, 1), r2, 0)
 
-  val e1p = hwMgProlongAdd(l1, z1a, e2, l2._1)
-  val e1 = hwMgRbHalfSweep(l1, hwMgRbHalfSweep(l1, e1p, r1, 1), r1, 0)
+  val e1p = hwMgProlongAdd(s1, z1a, e2, s2._1)
+  val e1 = hwMgRbHalfSweep(s1, hwMgRbHalfSweep(s1, e1p, r1, 1), r1, 0)
 
-  val e0p = hwMgProlongAdd(l0, z0a, e1, l1._1)
-  hwMgRbHalfSweep(l0, hwMgRbHalfSweep(l0, e0p, r0, 1), r0, 0)
+  val e0p = hwMgProlongAdd(s0, z0a, e1, s1._1)
+  hwMgRbHalfSweep(s0, hwMgRbHalfSweep(s0, e0p, r0, 1), r0, 0)
 }
 
 // ============================================================================
 // WALL TREATMENT 1: Conservative GCL-Exact Cut-Cell Sigma-Laplace (SPD + PCG)
 // ============================================================================
+
+// Value-only zero-DRAM `View[T, N]` evaluating scalar `phi` on a two-level SDF brick with lazy `if-else`
+// clamping (eliminating eager nested `select` work in F64 while staying bit-identical to `sampleTwoLevelPhiView`).
+def hwSampleTwoLevelPhiView[T: Float, P, S, C, N](
+  pool:   Buf[T, P],
+  slots:  Buf[I32, S],
+  coarse: Buf[T, C],
+  pts:    View[Vec3[T], N],
+  dims:   SdfTwoLevelDims,
+  geom:   SdfTwoLevelGeom[T],
+  pose:   SdfPose[T],
+): View[T, N] = {
+  val fineDims = (dims.nx, dims.ny, dims.nz)
+  val coarseDims = (dims.cnx, dims.cny, dims.cnz)
+  val fmx = dims.nx - 1
+  val fmy = dims.ny - 1
+  val fmz = dims.nz - 1
+  val fmfX: T = fmx * 1.0
+  val fmfY: T = fmy * 1.0
+  val fmfZ: T = fmz * 1.0
+  val cmx = dims.cnx - 1
+  val cmy = dims.cny - 1
+  val cmz = dims.cnz - 1
+  val cmfX: T = cmx * 1.0
+  val cmfY: T = cmy * 1.0
+  val cmfZ: T = cmz * 1.0
+  val zeroT: T = 0.0
+  val halfT: T = 0.5
+  val threeQtrT: T = 0.75
+  val oneT: T = 1.0
+  val invFineSp = Vec3(oneT / geom.fineSpacing.x, oneT / geom.fineSpacing.y, oneT / geom.fineSpacing.z)
+  val invCoarseSp = Vec3(oneT / geom.coarseSpacing.x, oneT / geom.coarseSpacing.y, oneT / geom.coarseSpacing.z)
+  val coarseMaxBox = sdfBrickMaxBox(coarseDims, geom.coarseOrigin, geom.coarseSpacing)
+  val bSz = dims.blockSize
+  val (dimsOk, (loU, hiU)): (Bool, (Vec3[T], Vec3[T])) = sdfFineBoxBounds(fineDims, bSz)
+  val safeB = select(bSz > 0, bSz, 1)
+  val edge = select(bSz > 0, bSz + 2, 2)
+  val edge2 = edge * edge
+  val edge2x2 = 2 * edge2
+  val edge2x = 2 * edge
+  val blkStride = edge * edge2
+  val maxSlots = P / blkStride
+  val cpy = dims.cny + 2
+  val cpz = dims.cnz + 2
+  val cpz2 = 2 * cpz
+  val csx = cpy * cpz
+  val csx2 = 2 * csx
+  val rotT = pose.quat.toRotTranspose
+
+  pts.map { p =>
+    val bRaw = pose.pivot + rotT.mulVec(p - pose.cg)
+    val bPt = sdfFoldBodyPointPhi(bRaw, dims.symAxis, geom.symValue, pose.demihullOffset)
+    val uxF = (bPt.x - geom.fineOrigin.x) * invFineSp.x
+    val uyF = (bPt.y - geom.fineOrigin.y) * invFineSp.y
+    val uzF = (bPt.z - geom.fineOrigin.z) * invFineSp.z
+    val inFineBox = dimsOk
+      && uxF >= loU.x && uxF <= hiU.x
+      && uyF >= loU.y && uyF <= hiU.y
+      && uzF >= loU.z && uzF <= hiU.z
+    val (useFine, phiFine) = if (inFineBox) {
+      val uxC = if (uxF < zeroT) { zeroT } else if (uxF > fmfX) { fmfX } else { uxF }
+      val ixR = floorNonNegFast(uxC + halfT, dims.nx)
+      val ix0 = select(ixR > fmx, fmx, ixR)
+      val uyC = if (uyF < zeroT) { zeroT } else if (uyF > fmfY) { fmfY } else { uyF }
+      val iyR = floorNonNegFast(uyC + halfT, dims.ny)
+      val iy0 = select(iyR > fmy, fmy, iyR)
+      val uzC = if (uzF < zeroT) { zeroT } else if (uzF > fmfZ) { fmfZ } else { uzF }
+      val izR = floorNonNegFast(uzC + halfT, dims.nz)
+      val iz0 = select(izR > fmz, fmz, izR)
+      val bxi = ix0 / safeB
+      val byi = iy0 / safeB
+      val bzi = iz0 / safeB
+      val slotIdx = (bxi * dims.bdy + byi) * dims.bdz + bzi
+      val rs = if (slotIdx >= 0 && slotIdx < S) { slots(slotIdx) } else { -1 }
+      if (rs >= 0 && rs < maxSlots) {
+        val lx = ix0 - bxi * bSz
+        val ly = iy0 - byi * bSz
+        val lz = iz0 - bzi * bSz
+        val b0 = rs * blkStride + (lx * edge + ly) * edge + lz
+        val b1 = b0 + edge2
+        val b2 = b0 + edge2x2
+        val sxF = uxC - ix0
+        val axF = halfT - sxF
+        val bxF = halfT + sxF
+        val wx0 = halfT * (axF * axF)
+        val wx1 = threeQtrT - sxF * sxF
+        val wx2 = halfT * (bxF * bxF)
+        val syF = uyC - iy0
+        val ayF = halfT - syF
+        val byF = halfT + syF
+        val wy0 = halfT * (ayF * ayF)
+        val wy1 = threeQtrT - syF * syF
+        val wy2 = halfT * (byF * byF)
+        val szF = uzC - iz0
+        val azF = halfT - szF
+        val bzF = halfT + szF
+        val wz0 = halfT * (azF * azF)
+        val wz1 = threeQtrT - szF * szF
+        val wz2 = halfT * (bzF * bzF)
+        val s0 = wy0 * (wz0 * pool(b0) + wz1 * pool(b0 + 1) + wz2 * pool(b0 + 2))
+          + wy1 * (wz0 * pool(b0 + edge) + wz1 * pool(b0 + edge + 1) + wz2 * pool(b0 + edge + 2))
+          + wy2 * (wz0 * pool(b0 + edge2x) + wz1 * pool(b0 + edge2x + 1) + wz2 * pool(b0 + edge2x + 2))
+        val s1 = wy0 * (wz0 * pool(b1) + wz1 * pool(b1 + 1) + wz2 * pool(b1 + 2))
+          + wy1 * (wz0 * pool(b1 + edge) + wz1 * pool(b1 + edge + 1) + wz2 * pool(b1 + edge + 2))
+          + wy2 * (wz0 * pool(b1 + edge2x) + wz1 * pool(b1 + edge2x + 1) + wz2 * pool(b1 + edge2x + 2))
+        val s2 = wy0 * (wz0 * pool(b2) + wz1 * pool(b2 + 1) + wz2 * pool(b2 + 2))
+          + wy1 * (wz0 * pool(b2 + edge) + wz1 * pool(b2 + edge + 1) + wz2 * pool(b2 + edge + 2))
+          + wy2 * (wz0 * pool(b2 + edge2x) + wz1 * pool(b2 + edge2x + 1) + wz2 * pool(b2 + edge2x + 2))
+        (true, wx0 * s0 + wx1 * s1 + wx2 * s2)
+      } else {
+        (false, zeroT)
+      }
+    } else {
+      (false, zeroT)
+    }
+    if (useFine) {
+      phiFine
+    } else {
+      val ux = (bPt.x - geom.coarseOrigin.x) * invCoarseSp.x
+      val uxC = if (ux < zeroT) { zeroT } else if (ux > cmfX) { cmfX } else { ux }
+      val ixR = floorNonNegFast(uxC + halfT, dims.cnx)
+      val cix = select(ixR > cmx, cmx, ixR)
+      val sx = uxC - cix
+      val ax = halfT - sx
+      val bx = halfT + sx
+      val cwx0 = halfT * (ax * ax)
+      val cwx1 = threeQtrT - sx * sx
+      val cwx2 = halfT * (bx * bx)
+
+      val uy = (bPt.y - geom.coarseOrigin.y) * invCoarseSp.y
+      val uyC = if (uy < zeroT) { zeroT } else if (uy > cmfY) { cmfY } else { uy }
+      val iyR = floorNonNegFast(uyC + halfT, dims.cny)
+      val ciy = select(iyR > cmy, cmy, iyR)
+      val sy = uyC - ciy
+      val ay = halfT - sy
+      val by = halfT + sy
+      val cwy0 = halfT * (ay * ay)
+      val cwy1 = threeQtrT - sy * sy
+      val cwy2 = halfT * (by * by)
+
+      val uz = (bPt.z - geom.coarseOrigin.z) * invCoarseSp.z
+      val uzC = if (uz < zeroT) { zeroT } else if (uz > cmfZ) { cmfZ } else { uz }
+      val izR = floorNonNegFast(uzC + halfT, dims.cnz)
+      val ciz = select(izR > cmz, cmz, izR)
+      val sz = uzC - ciz
+      val az = halfT - sz
+      val bz = halfT + sz
+      val cwz0 = halfT * (az * az)
+      val cwz1 = threeQtrT - sz * sz
+      val cwz2 = halfT * (bz * bz)
+
+      val c0 = cix * csx + ciy * cpz + ciz
+      val c1 = c0 + csx
+      val c2 = c0 + csx2
+      val s0 = cwy0 * (cwz0 * coarse(c0) + cwz1 * coarse(c0 + 1) + cwz2 * coarse(c0 + 2))
+        + cwy1 * (cwz0 * coarse(c0 + cpz) + cwz1 * coarse(c0 + cpz + 1) + cwz2 * coarse(c0 + cpz + 2))
+        + cwy2 * (cwz0 * coarse(c0 + cpz2) + cwz1 * coarse(c0 + cpz2 + 1) + cwz2 * coarse(c0 + cpz2 + 2))
+      val s1 = cwy0 * (cwz0 * coarse(c1) + cwz1 * coarse(c1 + 1) + cwz2 * coarse(c1 + 2))
+        + cwy1 * (cwz0 * coarse(c1 + cpz) + cwz1 * coarse(c1 + cpz + 1) + cwz2 * coarse(c1 + cpz + 2))
+        + cwy2 * (cwz0 * coarse(c1 + cpz2) + cwz1 * coarse(c1 + cpz2 + 1) + cwz2 * coarse(c1 + cpz2 + 2))
+      val s2 = cwy0 * (cwz0 * coarse(c2) + cwz1 * coarse(c2 + 1) + cwz2 * coarse(c2 + 2))
+        + cwy1 * (cwz0 * coarse(c2 + cpz) + cwz1 * coarse(c2 + cpz + 1) + cwz2 * coarse(c2 + cpz + 2))
+        + cwy2 * (cwz0 * coarse(c2 + cpz2) + cwz1 * coarse(c2 + cpz2 + 1) + cwz2 * coarse(c2 + cpz2 + 2))
+      val ex = if (bPt.x < geom.coarseOrigin.x) { bPt.x - geom.coarseOrigin.x } else if (bPt.x > coarseMaxBox.x) { bPt.x - coarseMaxBox.x } else { zeroT }
+      val ey = if (bPt.y < geom.coarseOrigin.y) { bPt.y - geom.coarseOrigin.y } else if (bPt.y > coarseMaxBox.y) { bPt.y - coarseMaxBox.y } else { zeroT }
+      val ez = if (bPt.z < geom.coarseOrigin.z) { bPt.z - geom.coarseOrigin.z } else if (bPt.z > coarseMaxBox.z) { bPt.z - coarseMaxBox.z } else { zeroT }
+      val ext2 = ex * ex + ey * ey + ez * ez
+      cwx0 * s0 + cwx1 * s1 + cwx2 * s2 + (if (ext2 > zeroT) { ext2.sqrt } else { zeroT })
+    }
+  }
+}
 
 // Single-pass zero-DRAM View performing thin-bow-guarded sideways step + 2 Newton steps + unit normal
 // ONLY on elements where `tag == targetTag` (skipping ~95-98% of grid nodes with 0 brick reads),
@@ -744,7 +922,7 @@ def hwProjectPointsTaggedView[T: Float, N, P, S, C](
             val lx = ix0 - bxi * bSz
             val ly = iy0 - byi * bSz
             val lz = iz0 - bzi * bSz
-            val base = select(hit, rs * blkStride + (lx * edge + ly) * edge + lz, 0)
+            val base = if (hit) { rs * blkStride + (lx * edge + ly) * edge + lz } else { 0 }
             (hit, (base, ((ix0, uxc0), ((iy0, uyc0), (iz0, uzc0)))))
           } else {
             (false, (0, ((0, zeroT), ((0, zeroT), (0, zeroT)))))
@@ -856,7 +1034,8 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
   val zeroT: T = 0.0
   val oneT: T = 1.0
   val halfT: T = 0.5
-  val keepGrid = gridShape(0)
+  val faceTol: T = selectPrec(1.0e-6, 1.0e-14)
+  val keepGrid = gridShape.size
 
   // Pass 1: Evaluate vertex SDF from zero-DRAM world-point View.
   val ptsView = (0 until N).map { idx =>
@@ -865,10 +1044,10 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
     val iy = rem / nz
     val iz = rem - iy * nz
     val d2 = eta(ix * ny + iy) + h
-    val zPos = select(keepGrid >= -2147483647, -h + (sig(iz) + oneT) * d2, zeroT)
+    val zPos = if (keepGrid >= 0) { -h + (sig(iz) + oneT) * d2 } else { zeroT }
     Vec3(x(ix), y(iy), zPos)
   }
-  val phiSdf = sampleTwoLevelPhiView(pool, slots, coarse, ptsView, brickDims, brickGeom, pose).toBuf
+  val phiSdf = hwSampleTwoLevelPhiView(pool, slots, coarse, ptsView, brickDims, brickGeom, pose).toBuf
 
   // Pass 2: Fused single-dispatch 2x2 sub-quad face aperture evaluator for all 3 minus faces
   // (plus domain-max boundary faces only on ix+1==nx, iy+1==ny, iz+1==nz).
@@ -890,13 +1069,13 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
   val cpz2 = 2 * cpz
   val csx = (brickDims.cny + 2) * cpz
   val rotT = pose.quat.toRotTranspose
+  val zeroV = Vec3(zeroT, zeroT, zeroT)
 
-  val (axM, ayM, azM, axMax, ayMax, azMax) = (0 until N).map { idx =>
+  val (axM, ayM, azM, aMax) = View.map(0 until N, phiSdf) { (idx, phiC) =>
     val ix = idx / nyz
     val rem = idx - ix * nyz
     val iy = rem / nz
     val iz = rem - iy * nz
-    val phiC = phiSdf(idx)
     val xm = if (ix > 0) { halfT * (x(ix - 1) + x(ix)) } else { x(0) }
     val xp = if (ix + 1 < nx) { halfT * (x(ix) + x(ix + 1)) } else { x(nx - 1) }
     val ym = if (iy > 0) { halfT * (y(iy - 1) + y(iy)) } else { y(0) }
@@ -910,16 +1089,16 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
     val needXMax = ix + 1 == nx
     val needYMax = iy + 1 == ny
     val needZMax = iz + 1 == nz
+    val maxOnes = Vec3(
+      select(needXMax, oneT, zeroT),
+      select(needYMax, oneT, zeroT),
+      select(needZMax, oneT, zeroT),
+    )
 
     if (phiC > thresh) {
-      (
-        oneT, oneT, oneT,
-        select(needXMax, oneT, zeroT),
-        select(needYMax, oneT, zeroT),
-        select(needZMax, oneT, zeroT),
-      )
+      (oneT, oneT, oneT, maxOnes)
     } else if (phiC < -thresh) {
-      (zeroT, zeroT, zeroT, zeroT, zeroT, zeroT)
+      (zeroT, zeroT, zeroT, zeroV)
     } else {
       val iL = select(ix > 0, ix - 1, 0)
       val iR = select(ix + 1 < nx, ix + 1, nx - 1)
@@ -952,14 +1131,9 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
       val phiC2 = phiC * phiC
 
       if (phiC > zeroT && phiC2 > 2.25 * rDiag2) {
-        (
-          oneT, oneT, oneT,
-          select(needXMax, oneT, zeroT),
-          select(needYMax, oneT, zeroT),
-          select(needZMax, oneT, zeroT),
-        )
+        (oneT, oneT, oneT, maxOnes)
       } else if (phiC < zeroT && phiC2 > 1.44 * rDiag2) {
-        (zeroT, zeroT, zeroT, zeroT, zeroT, zeroT)
+        (zeroT, zeroT, zeroT, zeroV)
       } else {
         val xMid = halfT * (xm + xp)
         val yMid = halfT * (ym + yp)
@@ -982,7 +1156,7 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
           val si0 = (bx0 * brickDims.bdy + by0) * brickDims.bdz + bz0
           val rs0 = if (si0 >= 0 && si0 < S) { slots(si0) } else { -1 }
           val h0 = rs0 >= 0 && rs0 < maxSlots
-          (hx, hy, hz, xl, xl + bSz, yl, yl + bSz, zl, zl + bSz, h0, select(h0, rs0 * blkStride, 0))
+          (hx, hy, hz, xl, xl + bSz, yl, yl + bSz, zl, zl + bSz, h0, if (h0) { rs0 * blkStride } else { 0 })
         } else {
           (0, 0, 0, 0, 0, 0, 0, 0, 0, false, 0)
         }
@@ -991,9 +1165,9 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
         val (cHintZ, _) = sdfNodeIdxClampedFast((bPtC.z - brickGeom.coarseOrigin.z) * invCoarseSp.z, brickDims.cnz)
 
         val fs = (0 until 27).map { m =>
-          val a = select(m < 9, 0, select(m < 18, 1, 2))
+          val a = if (m < 9) { 0 } else if (m < 18) { 1 } else { 2 }
           val r = m - a * 9
-          val b = select(r < 3, 0, select(r < 6, 1, 2))
+          val b = if (r < 3) { 0 } else if (r < 6) { 1 } else { 2 }
           val c = r - b * 3
           val need = (a == 0) || (b == 0) || (c == 0) ||
             (needXMax && a == 2) || (needYMax && b == 2) || (needZMax && c == 2)
@@ -1014,7 +1188,7 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
               val (niy, fWy) = hwQuadBasis1DPhiHint(uFine.y, brickDims.ny, iHintY)
               val (niz, fWz) = hwQuadBasis1DPhiHint(uFine.z, brickDims.nz, iHintZ)
               if (nix >= xLo && nix < xHi && niy >= yLo && niy < yHi && niz >= zLo && niz < zHi) {
-                val base = select(hit0, slotBase0 + ((nix - xLo) * edge + (niy - yLo)) * edge + (niz - zLo), 0)
+                val base = if (hit0) { slotBase0 + ((nix - xLo) * edge + (niy - yLo)) * edge + (niz - zLo) } else { 0 }
                 (hit0, (base, (fWx, (fWy, fWz))))
               } else {
                 val bxi = nix / safeB
@@ -1026,12 +1200,11 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
                 val lx = nix - bxi * bSz
                 val ly = niy - byi * bSz
                 val lz = niz - bzi * bSz
-                val base = select(hit, rs * blkStride + (lx * edge + ly) * edge + lz, 0)
+                val base = if (hit) { rs * blkStride + (lx * edge + ly) * edge + lz } else { 0 }
                 (hit, (base, (fWx, (fWy, fWz))))
               }
             } else {
-              val zV: Vec3[T] = Vec3(zeroT, zeroT, zeroT)
-              (false, (0, (zV, (zV, zV))))
+              (false, (0, (zeroV, (zeroV, zeroV))))
             }
             if (useFine) {
               val b0 = fBase
@@ -1076,14 +1249,24 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
         val oXMax = if (needXMax) { hwFaceOpen2x2(fs(18), fs(21), fs(24), fs(19), fs(22), fs(25), fs(20), fs(23), fs(26)) } else { zeroT }
         val oYMax = if (needYMax) { hwFaceOpen2x2(fs(6), fs(15), fs(24), fs(7), fs(16), fs(25), fs(8), fs(17), fs(26)) } else { zeroT }
         val oZMax = if (needZMax) { hwFaceOpen2x2(fs(2), fs(11), fs(20), fs(5), fs(14), fs(23), fs(8), fs(17), fs(26)) } else { zeroT }
-        (oXm, oYm, oZm, oXMax, oYMax, oZMax)
+        (oXm, oYm, oZm, Vec3(oXMax, oYMax, oZMax))
       }
     }
   }.unzipToBuf
 
   // Pass 3: Compute raw face conductances, Dirichlet/active/cut masks, cross-term coefficients, and GCL-exact hull area vector S_i.
-  // Reads plus-faces directly from neighbor minus-faces (`axM(idx + nyz)` etc.) without intermediate `axP/ayP/azP` buffers!
-  val (rawCx, rawCy, rawCz, cXYBuf, actBuf, dirBuf, cutTag, hullS) = (0 until N).map { idx =>
+  // Reads plus-faces and diagonal cross-face apertures directly via zero-DRAM `shift3d` views!
+  val axXp = axM.shift3d(dims, (1, 0, 0), Halo.Zero)
+  val ayYp = ayM.shift3d(dims, (0, 1, 0), Halo.Zero)
+  val azZp = azM.shift3d(dims, (0, 0, 1), Halo.Zero)
+  val axXpZp = axM.shift3d(dims, (1, 0, 1), Halo.Zero)
+  val azXpZp = azM.shift3d(dims, (1, 0, 1), Halo.Zero)
+  val ayYpZp = ayM.shift3d(dims, (0, 1, 1), Halo.Zero)
+  val azYpZp = azM.shift3d(dims, (0, 1, 1), Halo.Zero)
+
+  val (rawCx, rawCy, rawCz, cXYBuf, actBuf, dirBuf, cutTag, hullS) = View.map(
+    0 until N, phiSdf, axM, ayM, azM, aMax, axXp, ayYp, azZp, axXpZp, azXpZp, ayYpZp, azYpZp,
+  ) { (idx, phiC, axm, aym, azm, amax, axXpV, ayYpV, azZpV, axUp, azRtX, ayUp, azRtY) =>
     val ix = idx / nyz
     val rem = idx - ix * nyz
     val iy = rem / nz
@@ -1114,12 +1297,9 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
     val etaXv = if (ix > 0 && ix + 1 < nx) { (eXp - eXm) / (x(ix + 1) - x(ix - 1)) } else { zeroT }
     val etaYv = if (iy > 0 && iy + 1 < ny) { (eYp - eYm) / (y(iy + 1) - y(iy - 1)) } else { zeroT }
 
-    val axm = axM(idx)
-    val axp = if (ix + 1 < nx) { axM(idx + nyz) } else { axMax(idx) }
-    val aym = ayM(idx)
-    val ayp = if (iy + 1 < ny) { ayM(idx + nz) } else { ayMax(idx) }
-    val azm = azM(idx)
-    val azp = if (iz + 1 < nz) { azM(idx + 1) } else { azMax(idx) }
+    val axp = if (ix + 1 < nx) { axXpV } else { amax.x }
+    val ayp = if (iy + 1 < ny) { ayYpV } else { amax.y }
+    val azp = if (iz + 1 < nz) { azZpV } else { amax.z }
 
     val txM = if (ix > 0) { axm * (wy * ws * dFxM) / (x(ix) - x(ix - 1)) } else { zeroT }
     val txP = if (ix + 1 < nx) { axp * (wy * ws * dFxP) / (x(ix + 1) - x(ix)) } else { zeroT }
@@ -1147,9 +1327,7 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
 
     // Symmetric quad cross-term coeffs at (i+1/2, j, k+1/2) and (i, j+1/2, k+1/2)
     val cXs = if (ix + 1 < nx && iz + 1 < nz) {
-      val axUp = axM(idx + nyz + 1)
-      val azRt = azM(idx + nyz + 1)
-      val acXs = axp.min(axUp).min(azp.min(azRt))
+      val acXs = axp.min(axUp).min(azp.min(azRtX))
       val etaXfx = (eXp - eC) / (x(ix + 1) - x(ix))
       val sxC = -(sp + oneT) * etaXfx / dFxP
       0.25 * wy * dFxP * sxC * acXs
@@ -1157,9 +1335,7 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
       zeroT
     }
     val cYs = if (iy + 1 < ny && iz + 1 < nz) {
-      val ayUp = ayM(idx + nz + 1)
-      val azRt = azM(idx + nz + 1)
-      val acYs = ayp.min(ayUp).min(azp.min(azRt))
+      val acYs = ayp.min(ayUp).min(azp.min(azRtY))
       val etaYfy = (eYp - eC) / (y(iy + 1) - y(iy))
       val syC = -(sp + oneT) * etaYfy / dFyP
       0.25 * wx * dFyP * syC * acYs
@@ -1167,10 +1343,10 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
       zeroT
     }
 
-    val isDir = (iz + 1 == nz) && (phiSdf(idx) > zeroT || tzM > zeroT)
+    val isDir = (iz + 1 == nz) && (phiC > zeroT || tzM > zeroT)
     val faceSum = txM + txP + tyM + tyP + tzM + tzP
-    val isAct = (!isDir) && (faceSum > 1.0e-14)
-    val isTopCut = (iz + 1 == nz) && (faceSum > 1.0e-14)
+    val isAct = (!isDir) && (faceSum > faceTol)
+    val isTopCut = (iz + 1 == nz) && (faceSum > faceTol)
     val isCut = (isAct || isTopCut) && (
       axm < oneT - 1.0e-6 || axp < oneT - 1.0e-6 ||
       aym < oneT - 1.0e-6 || ayp < oneT - 1.0e-6 ||
@@ -1195,7 +1371,7 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
         azAreaP - azAreaM,
       )
     } else {
-      Vec3(zeroT, zeroT, zeroT)
+      zeroV
     }
 
     (
@@ -1211,12 +1387,11 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
   }.unzipToBuf
 
   // Pass 4: Fused surface projection (cut cells only) + active-active coupling masking + HwCutCellData pack.
-  val projSeedAndTag = (0 until N).map { idx =>
+  val projSeedAndTag = View.map(0 until N, cutTag) { (idx, tag) =>
     val ix = idx / nyz
     val rem = idx - ix * nyz
     val iy = rem / nz
     val iz = rem - iy * nz
-    val tag = cutTag(idx)
     val d2 = eta(ix * ny + iy) + h
     val sigUse = if (iz + 1 == nz && nz >= 2 && tag == 1) {
       0.25 * sig(nz - 2) + 0.75 * sig(nz - 1)
@@ -1226,112 +1401,90 @@ def hwCutCellAssembleCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
     (Vec3(x(ix), y(iy), -h + (sigUse + oneT) * d2), tag)
   }
   val projOut = hwProjectPointsTaggedView(projSeedAndTag, 1, pool, slots, coarse, brickDims, brickGeom, pose)
-  val actNbr = pullNbr6Zero(actBuf.view, dims)
-  val dirZp = dirBuf.view.shift3d(dims, (0, 0, 1), Halo.Zero)
+  val actSt = actBuf.stencil6(dims, Halo.Zero)
+  val dirZp = dirBuf.shift3d(dims, (0, 0, 1), Halo.Zero)
 
-  rawCx.view.zip(rawCy.view).zip(rawCz.view)
-    .zip(cXYBuf.view.zip(actBuf.view))
-    .zip(actNbr.zip(dirZp))
-    .zip(phiSdf.view.zip(hullS.view).zip(projOut))
-    .map { (rest, geomOut) =>
-      val (((((cx0, cy0), cz0), (cXY, ac)), (aNbr, dzp))) = rest
-      val (((axm, axp), ((aym, ayp), (azm, azp)))) = aNbr
-      val ((phi, sV), (_, (xB, nB))) = geomOut
-      val cx = Complex(cx0.re * ac * axm, cx0.im * ac * axp)
-      val cy = Complex(cy0.re * ac * aym, cy0.im * ac * ayp)
-      val cz = Complex(cz0.re * ac * azm, cz0.im * ac * azp)
-      val dex = select(ac > 0.5, cz0.im * dzp * ac, oneT)
+  View.map(rawCx, rawCy, rawCz, cXYBuf, actSt, dirZp, phiSdf, hullS, projOut) {
+    (cx0, cy0, cz0, cXY, aSt, dzp, phi, sV, tagXN) =>
+      val ac = aSt.c
+      val (_, (xB, nB)) = tagXN
+      val cx = Complex(cx0.re * ac * aSt.xm, cx0.im * ac * aSt.xp)
+      val cy = Complex(cy0.re * ac * aSt.ym, cy0.im * ac * aSt.yp)
+      val cz = Complex(cz0.re * ac * aSt.zm, cz0.im * ac * aSt.zp)
+      val dex = if (ac > 0.5) { cz0.im * dzp * ac } else { oneT }
       HwCutCellData(cx, cy, cz, cXY.re, cXY.im, dex, ac, phi, sV, xB, nB)
-    }.toBuf
+  }.toBuf
 }
 
 // Matrix-free symmetric 15-point cut-cell operator `y = A(v)` (7-pt face conductances + 8-pt diagonal springs).
 // Strictly symmetric (`A = A^T` to machine precision) on arbitrary stretched grids, wavy eta, and cut cells.
-// Uses boundary-zeroed conductances & `actSign` (+1/-1 active, 0 inactive) for ZERO integer divisions when `useCross == 0`.
+// Uses boundary-zeroed conductances & `actSign` (+1/-1 active, 0 inactive) via `stencil6` + `shift3d` with ZERO integer divisions!
 def hwCutCellApplyOp[T: Float, N](
   v:        Buf[T, N],
   cX:       Buf[Complex[T], N],
   cY:       Buf[Complex[T], N],
   cZ:       Buf[Complex[T], N],
-  cXs:      Buf[T, N],
-  cYs:      Buf[T, N],
+  cXY:      Buf[Complex[T], N],
   dex:      Buf[T, N],
   actSign:  Buf[T, N],
   dims:     (I32, I32, I32),
   useCross: I32,
 ): Buf[T, N] = {
-  val (nx, ny, nz) = dims
-  val nyz = ny * nz
   val zeroT: T = 0.0
   val twoT: T = 2.0
-  (0 until N).map { idx =>
-    val vc = v(idx)
-    if (actSign(idx) != zeroT) {
-      val bx = cX(idx)
-      val by = cY(idx)
-      val bz = cZ(idx)
-      val dEx = dex(idx)
-      val vxm = if (bx.re != zeroT) { v(idx - nyz) } else { zeroT }
-      val vxp = if (bx.im != zeroT) { v(idx + nyz) } else { zeroT }
-      val vym = if (by.re != zeroT) { v(idx - nz) } else { zeroT }
-      val vyp = if (by.im != zeroT) { v(idx + nz) } else { zeroT }
-      val vzm = if (bz.re != zeroT) { v(idx - 1) } else { zeroT }
-      val vzp = if (bz.im != zeroT) { v(idx + 1) } else { zeroT }
-      val diag = bx.re + bx.im + by.re + by.im + bz.re + bz.im + dEx
-      val base7 = diag * vc - (bx.re * vxm + bx.im * vxp + by.re * vym + by.im * vyp + bz.re * vzm + bz.im * vzp)
-
-      if (useCross != 0) {
-        val ix = idx / nyz
-        val rem = idx - ix * nyz
-        val iy = rem / nz
-        val iz = rem - iy * nz
-
-        val xpp = if (ix + 1 < nx && iz + 1 < nz) {
-          val n = idx + nyz + 1
-          twoT * cXs(idx) * (vc - select(actSign(n) != zeroT, v(n), zeroT))
-        } else { zeroT }
-        val xmm = if (ix > 0 && iz > 0) {
-          val n = idx - nyz - 1
-          twoT * cXs(n) * (vc - select(actSign(n) != zeroT, v(n), zeroT))
-        } else { zeroT }
-        val xmp = if (ix > 0 && iz + 1 < nz) {
-          val q = idx - nyz
-          val n = q + 1
-          twoT * cXs(q) * (select(actSign(n) != zeroT, v(n), zeroT) - vc)
-        } else { zeroT }
-        val xpm = if (ix + 1 < nx && iz > 0) {
-          val q = idx - 1
-          val n = q + nyz
-          twoT * cXs(q) * (select(actSign(n) != zeroT, v(n), zeroT) - vc)
-        } else { zeroT }
-
-        val ypp = if (iy + 1 < ny && iz + 1 < nz) {
-          val n = idx + nz + 1
-          twoT * cYs(idx) * (vc - select(actSign(n) != zeroT, v(n), zeroT))
-        } else { zeroT }
-        val ymm = if (iy > 0 && iz > 0) {
-          val n = idx - nz - 1
-          twoT * cYs(n) * (vc - select(actSign(n) != zeroT, v(n), zeroT))
-        } else { zeroT }
-        val ymp = if (iy > 0 && iz + 1 < nz) {
-          val q = idx - nz
-          val n = q + 1
-          twoT * cYs(q) * (select(actSign(n) != zeroT, v(n), zeroT) - vc)
-        } else { zeroT }
-        val ypm = if (iy + 1 < ny && iz > 0) {
-          val q = idx - 1
-          val n = q + nz
-          twoT * cYs(q) * (select(actSign(n) != zeroT, v(n), zeroT) - vc)
-        } else { zeroT }
-
-        base7 + (xpp + xmm + xmp + xpm) + (ypp + ymm + ymp + ypm)
-      } else {
-        base7
-      }
-    } else {
-      vc
-    }
-  }.toBuf
+  if (useCross == 0) {
+    View.map(v.stencil6(dims, Halo.Zero), actSign, cX, cY, cZ, dex) {
+      (vs, aSgn, bx, by, bz, dEx) =>
+        if (aSgn != zeroT) {
+          val diag = bx.re + bx.im + by.re + by.im + bz.re + bz.im + dEx
+          diag * vs.c - (bx.re * vs.xm + bx.im * vs.xp + by.re * vs.ym + by.im * vs.yp + bz.re * vs.zm + bz.im * vs.zp)
+        } else {
+          vs.c
+        }
+    }.toBuf
+  } else {
+    val vAct = View.map(v, actSign) { (vv, aSgn) => if (aSgn != zeroT) { vv } else { zeroT } }
+    val vxDiag = View.zip(
+      vAct.shift3d(dims, (1, 0, 1), Halo.Zero),
+      vAct.shift3d(dims, (-1, 0, -1), Halo.Zero),
+      vAct.shift3d(dims, (-1, 0, 1), Halo.Zero),
+      vAct.shift3d(dims, (1, 0, -1), Halo.Zero),
+    )
+    val vyDiag = View.zip(
+      vAct.shift3d(dims, (0, 1, 1), Halo.Zero),
+      vAct.shift3d(dims, (0, -1, -1), Halo.Zero),
+      vAct.shift3d(dims, (0, -1, 1), Halo.Zero),
+      vAct.shift3d(dims, (0, 1, -1), Halo.Zero),
+    )
+    val cShifts = View.zip(
+      cXY,
+      cXY.shift3d(dims, (-1, 0, -1), Halo.Zero),
+      cXY.shift3d(dims, (-1, 0, 0), Halo.Zero),
+      cXY.shift3d(dims, (0, -1, -1), Halo.Zero),
+      cXY.shift3d(dims, (0, -1, 0), Halo.Zero),
+      cXY.shift3d(dims, (0, 0, -1), Halo.Zero),
+    )
+    View.map(v.stencil6(dims, Halo.Zero), actSign, cX, cY, cZ, dex, vxDiag, vyDiag, cShifts) {
+      (vs, aSgn, bx, by, bz, dEx, vxd, vyd, cs) =>
+        val vc = vs.c
+        if (aSgn != zeroT) {
+          val diag = bx.re + bx.im + by.re + by.im + bz.re + bz.im + dEx
+          val base7 = diag * vc - (bx.re * vs.xm + bx.im * vs.xp + by.re * vs.ym + by.im * vs.yp + bz.re * vs.zm + bz.im * vs.zp)
+          val (vxPP, vxMM, vxMP, vxPM) = vxd
+          val (vyPP, vyMM, vyMP, vyPM) = vyd
+          val (c00, cXmm, cXm0, cYmm, cYm0, c00m) = cs
+          val xCross = twoT * (
+            c00.re * (vc - vxPP) + cXmm.re * (vc - vxMM) + cXm0.re * (vxMP - vc) + c00m.re * (vxPM - vc)
+          )
+          val yCross = twoT * (
+            c00.im * (vc - vyPP) + cYmm.im * (vc - vyMM) + cYm0.im * (vyMP - vc) + c00m.im * (vyPM - vc)
+          )
+          base7 + xCross + yCross
+        } else {
+          vc
+        }
+    }.toBuf
+  }
 }
 
 // Direct 1-dispatch cut-cell apply for standalone `hw1_cutcell_apply` (eliminates SoA unpacking pass).
@@ -1345,72 +1498,71 @@ def hwCutCellApplyDirect[T: Float, N](
   val nyz = ny * nz
   val zeroT: T = 0.0
   val twoT: T = 2.0
-  (0 until N).map { idx =>
-    val o = op(idx)
-    val vc = v(idx)
-    if (o.act > 0.5) {
-      val ix = idx / nyz
-      val rem = idx - ix * nyz
-      val iy = rem / nz
-      val iz = rem - iy * nz
-      val bx = o.cx
-      val by = o.cy
-      val bz = o.cz
-      val vxm = if (ix > 0) { v(idx - nyz) } else { zeroT }
-      val vxp = if (ix + 1 < nx) { v(idx + nyz) } else { zeroT }
-      val vym = if (iy > 0) { v(idx - nz) } else { zeroT }
-      val vyp = if (iy + 1 < ny) { v(idx + nz) } else { zeroT }
-      val vzm = if (iz > 0) { v(idx - 1) } else { zeroT }
-      val vzp = if (iz + 1 < nz) { v(idx + 1) } else { zeroT }
-      val diag = bx.re + bx.im + by.re + by.im + bz.re + bz.im + o.dex
-      val base7 = diag * vc - (bx.re * vxm + bx.im * vxp + by.re * vym + by.im * vyp + bz.re * vzm + bz.im * vzp)
-      if (useCross != 0) {
-        val xpp = if (ix + 1 < nx && iz + 1 < nz) {
-          val n = idx + nyz + 1
-          twoT * o.cXs * (vc - v(n) * op(n).act)
-        } else { zeroT }
-        val xmm = if (ix > 0 && iz > 0) {
-          val n = idx - nyz - 1
-          twoT * op(n).cXs * (vc - v(n) * op(n).act)
-        } else { zeroT }
-        val xmp = if (ix > 0 && iz + 1 < nz) {
-          val q = idx - nyz
-          val n = q + 1
-          twoT * op(q).cXs * (v(n) * op(n).act - vc)
-        } else { zeroT }
-        val xpm = if (ix + 1 < nx && iz > 0) {
-          val q = idx - 1
-          val n = q + nyz
-          twoT * op(q).cXs * (v(n) * op(n).act - vc)
-        } else { zeroT }
-
-        val ypp = if (iy + 1 < ny && iz + 1 < nz) {
-          val n = idx + nz + 1
-          twoT * o.cYs * (vc - v(n) * op(n).act)
-        } else { zeroT }
-        val ymm = if (iy > 0 && iz > 0) {
-          val n = idx - nz - 1
-          twoT * op(n).cYs * (vc - v(n) * op(n).act)
-        } else { zeroT }
-        val ymp = if (iy > 0 && iz + 1 < nz) {
-          val q = idx - nz
-          val n = q + 1
-          twoT * op(q).cYs * (v(n) * op(n).act - vc)
-        } else { zeroT }
-        val ypm = if (iy + 1 < ny && iz > 0) {
-          val q = idx - 1
-          val n = q + nz
-          twoT * op(q).cYs * (v(n) * op(n).act - vc)
-        } else { zeroT }
-
-        base7 + (xpp + xmm + xmp + xpm) + (ypp + ymm + ymp + ypm)
+  if (useCross == 0) {
+    View.map(v.stencil6(dims, Halo.Zero), op) { (vs, o) =>
+      val vc = vs.c
+      if (o.act > 0.5) {
+        val bx = o.cx
+        val by = o.cy
+        val bz = o.cz
+        val diag = bx.re + bx.im + by.re + by.im + bz.re + bz.im + o.dex
+        diag * vc - (bx.re * vs.xm + bx.im * vs.xp + by.re * vs.ym + by.im * vs.yp + bz.re * vs.zm + bz.im * vs.zp)
       } else {
-        base7
+        vc
       }
-    } else {
-      vc
-    }
-  }.toBuf
+    }.toBuf
+  } else {
+    val vAct = View.map(v, op) { (vv, oo) => vv * oo.act }
+    val cXYView = op.view.map { oo => Complex(oo.cXs, oo.cYs) }
+    val vxDiag = View.zip(
+      vAct.shift3d(dims, (1, 0, 1), Halo.Zero),
+      vAct.shift3d(dims, (-1, 0, -1), Halo.Zero),
+      vAct.shift3d(dims, (-1, 0, 1), Halo.Zero),
+      vAct.shift3d(dims, (1, 0, -1), Halo.Zero),
+    )
+    val vyDiag = View.zip(
+      vAct.shift3d(dims, (0, 1, 1), Halo.Zero),
+      vAct.shift3d(dims, (0, -1, -1), Halo.Zero),
+      vAct.shift3d(dims, (0, -1, 1), Halo.Zero),
+      vAct.shift3d(dims, (0, 1, -1), Halo.Zero),
+    )
+    val cShifts = View.zip(
+      cXYView.shift3d(dims, (-1, 0, -1), Halo.Zero),
+      cXYView.shift3d(dims, (-1, 0, 0), Halo.Zero),
+      cXYView.shift3d(dims, (0, -1, -1), Halo.Zero),
+      cXYView.shift3d(dims, (0, -1, 0), Halo.Zero),
+      cXYView.shift3d(dims, (0, 0, -1), Halo.Zero),
+    )
+    View.map(0 until N, v.stencil6(dims, Halo.Zero), op, vxDiag, vyDiag, cShifts) {
+      (idx, vs, o, vxd, vyd, cs) =>
+        val vc = vs.c
+        if (o.act > 0.5) {
+          val ix = idx / nyz
+          val rem = idx - ix * nyz
+          val iy = rem / nz
+          val iz = rem - iy * nz
+          val bx = o.cx
+          val by = o.cy
+          val bz = o.cz
+          val diag = bx.re + bx.im + by.re + by.im + bz.re + bz.im + o.dex
+          val base7 = diag * vc - (bx.re * vs.xm + bx.im * vs.xp + by.re * vs.ym + by.im * vs.yp + bz.re * vs.zm + bz.im * vs.zp)
+          val (vxPP, vxMM, vxMP, vxPM) = vxd
+          val (vyPP, vyMM, vyMP, vyPM) = vyd
+          val (cXmm, cXm0, cYmm, cYm0, c00m) = cs
+          val xpp = if (ix + 1 < nx && iz + 1 < nz) { twoT * o.cXs * (vc - vxPP) } else { zeroT }
+          val xmm = if (ix > 0 && iz > 0) { twoT * cXmm.re * (vc - vxMM) } else { zeroT }
+          val xmp = if (ix > 0 && iz + 1 < nz) { twoT * cXm0.re * (vxMP - vc) } else { zeroT }
+          val xpm = if (ix + 1 < nx && iz > 0) { twoT * c00m.re * (vxPM - vc) } else { zeroT }
+          val ypp = if (iy + 1 < ny && iz + 1 < nz) { twoT * o.cYs * (vc - vyPP) } else { zeroT }
+          val ymm = if (iy > 0 && iz > 0) { twoT * cYmm.im * (vc - vyMM) } else { zeroT }
+          val ymp = if (iy > 0 && iz + 1 < nz) { twoT * cYm0.im * (vyMP - vc) } else { zeroT }
+          val ypm = if (iy + 1 < ny && iz > 0) { twoT * c00m.im * (vyPM - vc) } else { zeroT }
+          base7 + (xpp + xmm + xmp + xpm) + (ypp + ymm + ymp + ypm)
+        } else {
+          vc
+        }
+    }.toBuf
+  }
 }
 
 // Solves `A * phi = rhs` via right-sized 5-level Trilinear-GMG preconditioned `Solver.pcg` (unit-RHS normalized).
@@ -1431,8 +1583,7 @@ def hwCutCellSolveCore[T: Float, N, N1, N2, N3, N4](
   val nyz = ny * nz
   val zeroT: T = 0.0
   val oneT: T = 1.0
-  val (cX, cY, cZ, cXs, cYs, dex, actSign, invD) = (0 until N).map { idx =>
-    val o = op(idx)
+  val (cX, cY, cZ, cXY, dex, actSign, invD) = View.map(0 until N, op) { (idx, o) =>
     val ix = idx / nyz
     val rem = idx - ix * nyz
     val iy = rem / nz
@@ -1443,9 +1594,13 @@ def hwCutCellSolveCore[T: Float, N, N1, N2, N3, N4](
     val bx = Complex(select(ix > 0, o.cx.re, zeroT), select(ix + 1 < nx, o.cx.im, zeroT))
     val by = Complex(select(iy > 0, o.cy.re, zeroT), select(iy + 1 < ny, o.cy.im, zeroT))
     val bz = Complex(select(iz > 0, o.cz.re, zeroT), select(iz + 1 < nz, o.cz.im, zeroT))
+    val cxy = Complex(
+      select(ix + 1 < nx && iz + 1 < nz, o.cXs, zeroT),
+      select(iy + 1 < ny && iz + 1 < nz, o.cYs, zeroT),
+    )
     val d = bx.re + bx.im + by.re + by.im + bz.re + bz.im + o.dex
-    val id = select(d > zeroT, oneT / d.max(1.0e-24), zeroT)
-    (bx, by, bz, o.cXs, o.cYs, o.dex, aSgn, id)
+    val id = if (d > zeroT) { oneT / d.max(1.0e-24) } else { zeroT }
+    (bx, by, bz, cxy, o.dex, aSgn, id)
   }.unzipToBuf
 
   val d1 = ((nx + 1) / 2, (ny + 1) / 2, (nz + 1) / 2)
@@ -1453,25 +1608,25 @@ def hwCutCellSolveCore[T: Float, N, N1, N2, N3, N4](
   val d3 = ((d2._1 + 1) / 2, (d2._2 + 1) / 2, (d2._3 + 1) / 2)
   val d4 = ((d3._1 + 1) / 2, (d3._2 + 1) / 2, (d3._3 + 1) / 2)
 
-  val l0: HwMgLevel[T, N] = (dims, ((cX, cY, cZ), (invD, dex, actSign)))
+  val l0: HwMgLevel[T, N] = ((dims, ((cX, cY, cZ), (invD, actSign))), dex)
   val l1 = hwMgUnpackLevel(mg1, d1)
   val l2 = hwMgUnpackLevel(mg2, d2)
   val l3 = hwMgUnpackLevel(mg3, d3)
-  val l4 = hwMgUnpackLevel(mg4, d4)
+  val l4 = hwMgUnpackSmoothLevel(mg4, d4)
 
-  val bNormSq = rhs.view.zip(actSign.view).map { (r, aSgn) => val ra = select(aSgn != zeroT, r, zeroT); ra * ra }.sum
+  val bNormSq = View.map(rhs, actSign) { (r, aSgn) => val ra = select(aSgn != zeroT, r, zeroT); ra * ra }.sum
   val bSafe = bNormSq.sqrt.max(1.0e-24)
   val invB: T = oneT / bSafe
-  val (rhsUnit, x0Unit) = rhs.view.zip(x0.view).zip(actSign.view).map { (rx, aSgn) =>
-    if (aSgn != zeroT) { (rx._1 * invB, rx._2 * invB) } else { (zeroT, zeroT) }
+  val (rhsUnit, x0Unit) = View.map(rhs, x0, actSign) { (rv, xv, aSgn) =>
+    if (aSgn != zeroT) { (rv * invB, xv * invB) } else { (zeroT, zeroT) }
   }.unzipToBuf
 
   val phiUnit = Solver.pcg(rhsUnit, x0Unit, tol, maxIt)(
-    operator = { v => hwCutCellApplyOp(v, cX, cY, cZ, cXs, cYs, dex, actSign, dims, useCross) },
+    operator = { v => hwCutCellApplyOp(v, cX, cY, cZ, cXY, dex, actSign, dims, useCross) },
     precond = { r => hwMgVcycle5(l0, l1, l2, l3, l4, r) },
   )
 
-  phiUnit.view.zip(actSign.view).map { (p, aSgn) => select(aSgn != zeroT, p * bSafe, zeroT) }.toBuf
+  View.map(phiUnit, actSign) { (p, aSgn) => select(aSgn != zeroT, p * bSafe, zeroT) }.toBuf
 }
 
 // ============================================================================
@@ -1499,7 +1654,7 @@ def hwGhostClassifyProjectCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
   val nyz = ny * nz
   val zeroT: T = 0.0
   val oneT: T = 1.0
-  val keepGrid = gridShape(0)
+  val keepGrid = gridShape.size
 
   val ptsView = (0 until N).map { idx =>
     val ix = idx / nyz
@@ -1507,22 +1662,21 @@ def hwGhostClassifyProjectCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
     val iy = rem / nz
     val iz = rem - iy * nz
     val d2 = eta(ix * ny + iy) + h
-    val zPos = select(keepGrid >= -2147483647, -h + (sig(iz) + oneT) * d2, zeroT)
+    val zPos = if (keepGrid >= 0) { -h + (sig(iz) + oneT) * d2 } else { zeroT }
     Vec3(x(ix), y(iy), zPos)
   }
 
-  val phiSdf = sampleTwoLevelPhiView(pool, slots, coarse, ptsView, brickDims, brickGeom, pose).toBuf
+  val phiSdf = hwSampleTwoLevelPhiView(pool, slots, coarse, ptsView, brickDims, brickGeom, pose).toBuf
 
   // Classify nodes with 0 neighbor reads on ~95% outside/fluid cells; only interior (`phi <= 0`)
   // nodes scan their 3x3x3 neighborhood with early exit to identify GHOST (`c == 3`) vs INACTIVE (`c == 0`).
-  val ptsAndCls = (0 until N).map { idx =>
+  val ptsAndCls = View.map(0 until N, phiSdf) { (idx, phi) =>
     val ix = idx / nyz
     val rem = idx - ix * nyz
     val iy = rem / nz
     val iz = rem - iy * nz
     val d2 = eta(ix * ny + iy) + h
     val pt = Vec3(x(ix), y(iy), -h + (sig(iz) + oneT) * d2)
-    val phi = phiSdf(idx)
     val c: I32 = if (phi > zeroT) {
       select(iz + 1 == nz, 2, 1)
     } else {
@@ -1560,21 +1714,20 @@ def hwGhostClassifyProjectCore[T: Float, N, NX, NY, NZ, NF, P, S, C](
   }
 
   val projOut = hwProjectPointsTaggedView(ptsAndCls, 3, pool, slots, coarse, brickDims, brickGeom, pose)
-  projOut.zip(phiSdf.view).map { (tagXN, phi) =>
+  View.map(projOut, phiSdf) { (tagXN, phi) =>
     val (c, (xB, nB)) = tagXN
     HwGhostGeom(c, phi, xB, nB)
   }.toBuf
 }
 
 // Lean SoA 15-point fluid sigma-Laplacian + fixed-width (K=48) ghost-row gather operator.
-// Uses boundary-zeroed conductances for ZERO integer divisions when `useCross == 0`.
+// Uses boundary-zeroed conductances & cross-terms via `stencil6` + `shift3d` with ZERO integer divisions!
 def hwGhostApplySoA[T: Float, N, NG, NGK](
   u:         Buf[T, N],
   fCx:       Buf[Complex[T], N],
   fCy:       Buf[Complex[T], N],
   fCz:       Buf[Complex[T], N],
-  fCxs:      Buf[T, N],
-  fCys:      Buf[T, N],
+  fCxy:      Buf[Complex[T], N],
   fDiag:     Buf[T, N],
   fCls:      Buf[I32, N],
   fGhostRow: Buf[I32, N],
@@ -1585,61 +1738,68 @@ def hwGhostApplySoA[T: Float, N, NG, NGK](
   kMax:      I32,
   useCross:  I32,
 ): Buf[T, N] = {
-  val (nx, ny, nz) = dims
-  val nyz = ny * nz
   val zeroT: T = 0.0
-  (0 until N).map { idx =>
-    val c = fCls(idx)
-    if (c == 1) {
-      val bx = fCx(idx)
-      val by = fCy(idx)
-      val bz = fCz(idx)
-      val uxm = if (bx.re != zeroT) { u(idx - nyz) } else { zeroT }
-      val uxp = if (bx.im != zeroT) { u(idx + nyz) } else { zeroT }
-      val uym = if (by.re != zeroT) { u(idx - nz) } else { zeroT }
-      val uyp = if (by.im != zeroT) { u(idx + nz) } else { zeroT }
-      val uzm = if (bz.re != zeroT) { u(idx - 1) } else { zeroT }
-      val uzp = if (bz.im != zeroT) { u(idx + 1) } else { zeroT }
-      val off7 = bx.re * uxm + bx.im * uxp + by.re * uym + by.im * uyp + bz.re * uzm + bz.im * uzp
-      val offCross = if (useCross != 0) {
-        val ix = idx / nyz
-        val rem = idx - ix * nyz
-        val iy = rem / nz
-        val iz = rem - iy * nz
-        if (iz > 0 && iz + 1 < nz) {
-          val xCross = if (ix > 0 && ix + 1 < nx) {
-            fCxs(idx) * (u(idx + nyz + 1) - u(idx + nyz - 1) - u(idx - nyz + 1) + u(idx - nyz - 1))
-          } else { zeroT }
-          val yCross = if (iy > 0 && iy + 1 < ny) {
-            fCys(idx) * (u(idx + nz + 1) - u(idx + nz - 1) - u(idx - nz + 1) + u(idx - nz - 1))
-          } else { zeroT }
-          xCross + yCross
+  if (useCross == 0) {
+    View.map(u.stencil6(dims, Halo.Zero), fCx, fCy, fCz, fDiag, fCls, fGhostRow) {
+      (us, bx, by, bz, fd, c, gr) =>
+        if (c == 1) {
+          val off7 = bx.re * us.xm + bx.im * us.xp + by.re * us.ym + by.im * us.yp + bz.re * us.zm + bz.im * us.zp
+          fd * us.c - off7
+        } else if (c == 3) {
+          val base = gr * kMax
+          val offG = (0 until 48).foldLeft(zeroT) { (acc, m) =>
+            if (m < kMax) {
+              val w = gVal(base + m)
+              if (w != zeroT) { acc + w * u(gIdx(base + m)) } else { acc }
+            } else {
+              acc
+            }
+          }
+          gDiag(gr) * us.c + offG
         } else {
-          zeroT
+          us.c
         }
-      } else {
-        zeroT
-      }
-      fDiag(idx) * u(idx) - (off7 + offCross)
-    } else if (c == 3) {
-      val gr = fGhostRow(idx)
-      val base = gr * kMax
-      val offG = (0 until 48).foldLeft(zeroT) { (acc, m) =>
-        if (m < kMax) {
-          val w = gVal(base + m)
-          if (w != zeroT) { acc + w * u(gIdx(base + m)) } else { acc }
+    }.toBuf
+  } else {
+    val uxDiag = View.zip(
+      u.shift3d(dims, (1, 0, 1), Halo.Zero),
+      u.shift3d(dims, (1, 0, -1), Halo.Zero),
+      u.shift3d(dims, (-1, 0, 1), Halo.Zero),
+      u.shift3d(dims, (-1, 0, -1), Halo.Zero),
+    )
+    val uyDiag = View.zip(
+      u.shift3d(dims, (0, 1, 1), Halo.Zero),
+      u.shift3d(dims, (0, 1, -1), Halo.Zero),
+      u.shift3d(dims, (0, -1, 1), Halo.Zero),
+      u.shift3d(dims, (0, -1, -1), Halo.Zero),
+    )
+    View.map(u.stencil6(dims, Halo.Zero), fCx, fCy, fCz, fCxy, fDiag, fCls, fGhostRow, uxDiag, uyDiag) {
+      (us, bx, by, bz, cxy, fd, c, gr, uxd, uyd) =>
+        if (c == 1) {
+          val off7 = bx.re * us.xm + bx.im * us.xp + by.re * us.ym + by.im * us.yp + bz.re * us.zm + bz.im * us.zp
+          val (uxPP, uxPM, uxMP, uxMM) = uxd
+          val (uyPP, uyPM, uyMP, uyMM) = uyd
+          val offCross = cxy.re * (uxPP - uxPM - uxMP + uxMM) + cxy.im * (uyPP - uyPM - uyMP + uyMM)
+          fd * us.c - (off7 + offCross)
+        } else if (c == 3) {
+          val base = gr * kMax
+          val offG = (0 until 48).foldLeft(zeroT) { (acc, m) =>
+            if (m < kMax) {
+              val w = gVal(base + m)
+              if (w != zeroT) { acc + w * u(gIdx(base + m)) } else { acc }
+            } else {
+              acc
+            }
+          }
+          gDiag(gr) * us.c + offG
         } else {
-          acc
+          us.c
         }
-      }
-      gDiag(gr) * u(idx) + offG
-    } else {
-      u(idx)
-    }
-  }.toBuf
+    }.toBuf
+  }
 }
 
-// Standalone entry wrapper for `hw2_ghost_apply` (masks arbitrary input `u` on non-unknowns).
+// Standalone 2-dispatch entry wrapper for `hw2_ghost_apply` (masks arbitrary input `u` on non-unknowns, then applies direct).
 def hwGhostApplyOp[T: Float, N, NG, NGK](
   u:        Buf[T, N],
   fOp:      Buf[HwGhostFluidOp[T], N],
@@ -1653,20 +1813,84 @@ def hwGhostApplyOp[T: Float, N, NG, NGK](
   val (nx, ny, nz) = dims
   val nyz = ny * nz
   val zeroT: T = 0.0
-  val (fCx, fCy, fCz, fCxs, fCys, fDiag, fCls, fGhostRow) = (0 until N).map { idx =>
-    val o = fOp(idx)
-    val ix = idx / nyz
-    val rem = idx - ix * nyz
-    val iy = rem / nz
-    val iz = rem - iy * nz
-    val bx = Complex(select(ix > 0, o.cx.re, zeroT), select(ix + 1 < nx, o.cx.im, zeroT))
-    val by = Complex(select(iy > 0, o.cy.re, zeroT), select(iy + 1 < ny, o.cy.im, zeroT))
-    val bz = Complex(select(iz > 0, o.cz.re, zeroT), select(iz + 1 < nz, o.cz.im, zeroT))
-    (bx, by, bz, o.cXs, o.cYs, o.diag, o.cls, o.ghostRowOf)
-  }.unzipToBuf
-  val uUnk = u.view.zip(fCls.view).map { (uv, c) => select(c == 1 || c == 3, uv, zeroT) }.toBuf
-  val yRaw = hwGhostApplySoA(uUnk, fCx, fCy, fCz, fCxs, fCys, fDiag, fCls, fGhostRow, gDiag, gIdx, gVal, dims, kMax, useCross)
-  yRaw.view.zip(u.view).zip(fCls.view).map { (yu, c) => select(c == 1 || c == 3, yu._1, yu._2) }.toBuf
+  val uUnk = View.map(u, fOp) { (uv, o) => select(o.cls == 1 || o.cls == 3, uv, zeroT) }.toBuf
+  if (useCross == 0) {
+    View.map(uUnk.stencil6(dims, Halo.Zero), u, fOp) { (us, uOrig, o) =>
+      val c = o.cls
+      if (c == 1) {
+        val bx = o.cx
+        val by = o.cy
+        val bz = o.cz
+        val off7 = bx.re * us.xm + bx.im * us.xp + by.re * us.ym + by.im * us.yp + bz.re * us.zm + bz.im * us.zp
+        o.diag * us.c - off7
+      } else if (c == 3) {
+        val gr = o.ghostRowOf
+        val base = gr * kMax
+        val offG = (0 until 48).foldLeft(zeroT) { (acc, m) =>
+          if (m < kMax) {
+            val w = gVal(base + m)
+            if (w != zeroT) { acc + w * uUnk(gIdx(base + m)) } else { acc }
+          } else {
+            acc
+          }
+        }
+        gDiag(gr) * us.c + offG
+      } else {
+        uOrig
+      }
+    }.toBuf
+  } else {
+    val uxDiag = View.zip(
+      uUnk.shift3d(dims, (1, 0, 1), Halo.Zero),
+      uUnk.shift3d(dims, (1, 0, -1), Halo.Zero),
+      uUnk.shift3d(dims, (-1, 0, 1), Halo.Zero),
+      uUnk.shift3d(dims, (-1, 0, -1), Halo.Zero),
+    )
+    val uyDiag = View.zip(
+      uUnk.shift3d(dims, (0, 1, 1), Halo.Zero),
+      uUnk.shift3d(dims, (0, 1, -1), Halo.Zero),
+      uUnk.shift3d(dims, (0, -1, 1), Halo.Zero),
+      uUnk.shift3d(dims, (0, -1, -1), Halo.Zero),
+    )
+    View.map(0 until N, uUnk.stencil6(dims, Halo.Zero), u, fOp, uxDiag, uyDiag) {
+      (idx, us, uOrig, o, uxd, uyd) =>
+        val c = o.cls
+        if (c == 1) {
+          val ix = idx / nyz
+          val rem = idx - ix * nyz
+          val iy = rem / nz
+          val iz = rem - iy * nz
+          val bx = o.cx
+          val by = o.cy
+          val bz = o.cz
+          val off7 = bx.re * us.xm + bx.im * us.xp + by.re * us.ym + by.im * us.yp + bz.re * us.zm + bz.im * us.zp
+          val offCross = if (iz > 0 && iz + 1 < nz) {
+            val (uxPP, uxPM, uxMP, uxMM) = uxd
+            val (uyPP, uyPM, uyMP, uyMM) = uyd
+            val xCross = if (ix > 0 && ix + 1 < nx) { o.cXs * (uxPP - uxPM - uxMP + uxMM) } else { zeroT }
+            val yCross = if (iy > 0 && iy + 1 < ny) { o.cYs * (uyPP - uyPM - uyMP + uyMM) } else { zeroT }
+            xCross + yCross
+          } else {
+            zeroT
+          }
+          o.diag * us.c - (off7 + offCross)
+        } else if (c == 3) {
+          val gr = o.ghostRowOf
+          val base = gr * kMax
+          val offG = (0 until 48).foldLeft(zeroT) { (acc, m) =>
+            if (m < kMax) {
+              val w = gVal(base + m)
+              if (w != zeroT) { acc + w * uUnk(gIdx(base + m)) } else { acc }
+            } else {
+              acc
+            }
+          }
+          gDiag(gr) * us.c + offG
+        } else {
+          uOrig
+        }
+    }.toBuf
+  }
 }
 
 // Lean SoA exact ghost-row Jacobi update: touches ONLY `fGhostRow` (4B/node) on 99% non-ghost cells!
@@ -1680,8 +1904,7 @@ def hwGhostSyncRowsSoA[T: Float, N, NG, NGK](
   kMax:      I32,
 ): Buf[T, N] = {
   val zeroT: T = 0.0
-  (0 until N).map { idx =>
-    val gr = fGhostRow(idx)
+  View.map(fGhostRow, r, z) { (gr, rv, zv) =>
     if (gr >= 0) {
       val base = gr * kMax
       val offG = (0 until 48).foldLeft(zeroT) { (acc, m) =>
@@ -1692,9 +1915,9 @@ def hwGhostSyncRowsSoA[T: Float, N, NG, NGK](
           acc
         }
       }
-      (r(idx) - offG) * gInvDiag(gr)
+      (rv - offG) * gInvDiag(gr)
     } else {
-      z(idx)
+      zv
     }
   }.toBuf
 }
@@ -1707,8 +1930,7 @@ def hwGhostBandStepSoA[T: Float, N, NG, NGK](
   fCx:           Buf[Complex[T], N],
   fCy:           Buf[Complex[T], N],
   fCz:           Buf[Complex[T], N],
-  fCxs:          Buf[T, N],
-  fCys:          Buf[T, N],
+  fCxy:          Buf[Complex[T], N],
   fDiag:         Buf[T, N],
   fOmegaInvDiag: Buf[T, N],
   fGhostRow:     Buf[I32, N],
@@ -1721,45 +1943,46 @@ def hwGhostBandStepSoA[T: Float, N, NG, NGK](
   useCross:      I32,
 ): Buf[T, N] = {
   val zG = hwGhostSyncRowsSoA(z, r, fGhostRow, gInvDiag, gIdx, gVal, kMax)
-  val (nx, ny, nz) = dims
-  val nyz = ny * nz
-  val zeroT: T = 0.0
-  (0 until N).map { idx =>
-    val zc = zG(idx)
-    if (fBand(idx) > 0.5) {
-      val ix = idx / nyz
-      val rem = idx - ix * nyz
-      val iy = rem / nz
-      val iz = rem - iy * nz
-      val bx = fCx(idx)
-      val by = fCy(idx)
-      val bz = fCz(idx)
-      val uxm = if (ix > 0) { zG(idx - nyz) } else { zeroT }
-      val uxp = if (ix + 1 < nx) { zG(idx + nyz) } else { zeroT }
-      val uym = if (iy > 0) { zG(idx - nz) } else { zeroT }
-      val uyp = if (iy + 1 < ny) { zG(idx + nz) } else { zeroT }
-      val uzm = if (iz > 0) { zG(idx - 1) } else { zeroT }
-      val uzp = if (iz + 1 < nz) { zG(idx + 1) } else { zeroT }
-      val off7 = bx.re * uxm + bx.im * uxp + by.re * uym + by.im * uyp + bz.re * uzm + bz.im * uzp
-      val offCross = if (useCross != 0 && ix > 0 && ix + 1 < nx && iz > 0 && iz + 1 < nz) {
-        val xCross = fCxs(idx) * (zG(idx + nyz + 1) - zG(idx + nyz - 1) - zG(idx - nyz + 1) + zG(idx - nyz - 1))
-        val yCross = if (iy > 0 && iy + 1 < ny) {
-          fCys(idx) * (zG(idx + nz + 1) - zG(idx + nz - 1) - zG(idx - nz + 1) + zG(idx - nz - 1))
+  if (useCross == 0) {
+    View.map(zG.stencil6(dims, Halo.Zero), r, fBand, fCx, fCy, fCz, fDiag, fOmegaInvDiag) {
+      (zs, rv, band, bx, by, bz, fd, oid) =>
+        val zc = zs.c
+        if (band > 0.5) {
+          val off7 = bx.re * zs.xm + bx.im * zs.xp + by.re * zs.ym + by.im * zs.yp + bz.re * zs.zm + bz.im * zs.zp
+          val res = rv - (fd * zc - off7)
+          zc + res * oid
         } else {
-          zeroT
+          zc
         }
-        xCross + yCross
-      } else if (useCross != 0 && iy > 0 && iy + 1 < ny && iz > 0 && iz + 1 < nz) {
-        fCys(idx) * (zG(idx + nz + 1) - zG(idx + nz - 1) - zG(idx - nz + 1) + zG(idx - nz - 1))
-      } else {
-        zeroT
-      }
-      val res = r(idx) - (fDiag(idx) * zc - (off7 + offCross))
-      zc + res * fOmegaInvDiag(idx)
-    } else {
-      zc
-    }
-  }.toBuf
+    }.toBuf
+  } else {
+    val zxDiag = View.zip(
+      zG.shift3d(dims, (1, 0, 1), Halo.Zero),
+      zG.shift3d(dims, (1, 0, -1), Halo.Zero),
+      zG.shift3d(dims, (-1, 0, 1), Halo.Zero),
+      zG.shift3d(dims, (-1, 0, -1), Halo.Zero),
+    )
+    val zyDiag = View.zip(
+      zG.shift3d(dims, (0, 1, 1), Halo.Zero),
+      zG.shift3d(dims, (0, 1, -1), Halo.Zero),
+      zG.shift3d(dims, (0, -1, 1), Halo.Zero),
+      zG.shift3d(dims, (0, -1, -1), Halo.Zero),
+    )
+    View.map(zG.stencil6(dims, Halo.Zero), r, fBand, fCx, fCy, fCz, fCxy, fDiag, fOmegaInvDiag, zxDiag, zyDiag) {
+      (zs, rv, band, bx, by, bz, cxy, fd, oid, zxd, zyd) =>
+        val zc = zs.c
+        if (band > 0.5) {
+          val off7 = bx.re * zs.xm + bx.im * zs.xp + by.re * zs.ym + by.im * zs.yp + bz.re * zs.zm + bz.im * zs.zp
+          val (zxPP, zxPM, zxMP, zxMM) = zxd
+          val (zyPP, zyPM, zyMP, zyMM) = zyd
+          val offCross = cxy.re * (zxPP - zxPM - zxMP + zxMM) + cxy.im * (zyPP - zyPM - zyMP + zyMM)
+          val res = rv - (fd * zc - (off7 + offCross))
+          zc + res * oid
+        } else {
+          zc
+        }
+    }.toBuf
+  }
 }
 
 // Solves the fixed-size ghost-row system via `Solver.bicgstab` + right-sized 5-level Staircase Trilinear GMG
@@ -1786,8 +2009,7 @@ def hwGhostSolveCore[T: Float, N, N1, N2, N3, N4, NG, NGK](
   val zeroT: T = 0.0
   val oneT: T = 1.0
   val omega: T = 0.75
-  val (fCx, fCy, fCz, fCxs, fCys, fDiag, fOmegaInvDiag, fCls) = (0 until N).map { idx =>
-    val o = fOp(idx)
+  val (fCx, fCy, fCz, fCxy, fDiag, fOmegaInvDiag, fCls) = View.map(0 until N, fOp) { (idx, o) =>
     val ix = idx / nyz
     val rem = idx - ix * nyz
     val iy = rem / nz
@@ -1795,16 +2017,20 @@ def hwGhostSolveCore[T: Float, N, N1, N2, N3, N4, NG, NGK](
     val bx = Complex(select(ix > 0, o.cx.re, zeroT), select(ix + 1 < nx, o.cx.im, zeroT))
     val by = Complex(select(iy > 0, o.cy.re, zeroT), select(iy + 1 < ny, o.cy.im, zeroT))
     val bz = Complex(select(iz > 0, o.cz.re, zeroT), select(iz + 1 < nz, o.cz.im, zeroT))
+    val inZ = iz > 0 && iz + 1 < nz
+    val cxy = Complex(
+      select(inZ && ix > 0 && ix + 1 < nx, o.cXs, zeroT),
+      select(inZ && iy > 0 && iy + 1 < ny, o.cYs, zeroT),
+    )
     val oid = if (o.bandFluid > 0.5) { omega / o.diag } else { zeroT }
-    (bx, by, bz, o.cXs, o.cYs, o.diag, oid, o.cls)
+    (bx, by, bz, cxy, o.diag, oid, o.cls)
   }.unzipToBuf
   val (fGhostRow, fBand, unkMask, wVolFlu) = fOp.view.map { o =>
     val isUnk = select(o.cls == 1 || o.cls == 3, oneT, zeroT)
     val wf = select(o.cls == 1, o.wVol, zeroT)
     (o.ghostRowOf, o.bandFluid, isUnk, wf)
   }.unzipToBuf
-  val (mgCx, mgCy, mgCz, mgDex, mgInvD, fluSign) = (0 until N).map { idx =>
-    val o = fOp(idx)
+  val (mgCx, mgCy, mgCz, mgDex, mgInvD, fluSign) = View.map(0 until N, fOp) { (idx, o) =>
     val ix = idx / nyz
     val rem = idx - ix * nyz
     val iy = rem / nz
@@ -1816,7 +2042,7 @@ def hwGhostSolveCore[T: Float, N, N1, N2, N3, N4, NG, NGK](
     val by = Complex(select(iy > 0, o.mgCy.re, zeroT), select(iy + 1 < ny, o.mgCy.im, zeroT))
     val bz = Complex(select(iz > 0, o.mgCz.re, zeroT), select(iz + 1 < nz, o.mgCz.im, zeroT))
     val d = bx.re + bx.im + by.re + by.im + bz.re + bz.im + o.mgDex
-    val id = select(d > zeroT, oneT / d.max(1.0e-24), zeroT)
+    val id = if (d > zeroT) { oneT / d.max(1.0e-24) } else { zeroT }
     (bx, by, bz, o.mgDex, id, fs)
   }.unzipToBuf
   val gInvDiag = gDiag.view.map { d => if (d != zeroT) { oneT / d } else { zeroT } }.toBuf
@@ -1826,32 +2052,32 @@ def hwGhostSolveCore[T: Float, N, N1, N2, N3, N4, NG, NGK](
   val d3 = ((d2._1 + 1) / 2, (d2._2 + 1) / 2, (d2._3 + 1) / 2)
   val d4 = ((d3._1 + 1) / 2, (d3._2 + 1) / 2, (d3._3 + 1) / 2)
 
-  val l0: HwMgLevel[T, N] = (dims, ((mgCx, mgCy, mgCz), (mgInvD, mgDex, fluSign)))
+  val l0: HwMgLevel[T, N] = ((dims, ((mgCx, mgCy, mgCz), (mgInvD, fluSign))), mgDex)
   val l1 = hwMgUnpackLevel(mg1, d1)
   val l2 = hwMgUnpackLevel(mg2, d2)
   val l3 = hwMgUnpackLevel(mg3, d3)
-  val l4 = hwMgUnpackLevel(mg4, d4)
+  val l4 = hwMgUnpackSmoothLevel(mg4, d4)
 
-  val bNormSq = rhs.view.zip(unkMask.view).map { (r, u) => val ru = r * u; ru * ru }.sum
+  val bNormSq = View.map(rhs, unkMask) { (r, u) => val ru = r * u; ru * ru }.sum
   val bSafe = bNormSq.sqrt.max(1.0e-24)
   val invB: T = oneT / bSafe
-  val (rhsUnit, x0Unit) = rhs.view.zip(x0.view).zip(unkMask.view).map { (rx, u) =>
-    (rx._1 * u * invB, rx._2 * u * invB)
+  val (rhsUnit, x0Unit) = View.map(rhs, x0, unkMask) { (rv, xv, u) =>
+    (rv * u * invB, xv * u * invB)
   }.unzipToBuf
 
   val phiUnit = Solver.bicgstab(rhsUnit, x0Unit, tol, maxIt)(
-    operator = { v => hwGhostApplySoA(v, fCx, fCy, fCz, fCxs, fCys, fDiag, fCls, fGhostRow, gDiag, gIdx, gVal, dims, kMax, useCross) },
+    operator = { v => hwGhostApplySoA(v, fCx, fCy, fCz, fCxy, fDiag, fCls, fGhostRow, gDiag, gIdx, gVal, dims, kMax, useCross) },
     precond = { r =>
-      val rMg = r.view.zip(wVolFlu.view).map { (rv, wf) => rv * wf }.toBuf
+      val rMg = View.map(r, wVolFlu) { (rv, wf) => rv * wf }.toBuf
       val zMg = hwMgVcycle5(l0, l1, l2, l3, l4, rMg)
-      val z1 = hwGhostBandStepSoA(zMg, r, fCx, fCy, fCz, fCxs, fCys, fDiag, fOmegaInvDiag, fGhostRow, fBand, gInvDiag, gIdx, gVal, dims, kMax, useCross)
-      val z2 = hwGhostBandStepSoA(z1, r, fCx, fCy, fCz, fCxs, fCys, fDiag, fOmegaInvDiag, fGhostRow, fBand, gInvDiag, gIdx, gVal, dims, kMax, useCross)
-      val z3 = hwGhostBandStepSoA(z2, r, fCx, fCy, fCz, fCxs, fCys, fDiag, fOmegaInvDiag, fGhostRow, fBand, gInvDiag, gIdx, gVal, dims, kMax, useCross)
+      val z3 = Solver.loop(zMg, 3) { (zCur, _) =>
+        hwGhostBandStepSoA(zCur, r, fCx, fCy, fCz, fCxy, fDiag, fOmegaInvDiag, fGhostRow, fBand, gInvDiag, gIdx, gVal, dims, kMax, useCross)
+      }
       hwGhostSyncRowsSoA(z3, r, fGhostRow, gInvDiag, gIdx, gVal, kMax)
     },
   )
 
-  phiUnit.view.zip(unkMask.view).map { (p, u) => p * u * bSafe }.toBuf
+  View.map(phiUnit, unkMask) { (p, u) => p * u * bSafe }.toBuf
 }
 
 // ============================================================================

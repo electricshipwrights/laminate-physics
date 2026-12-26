@@ -495,6 +495,32 @@ def main():
             )
 
     out_path = os.path.join(ROOT, "lam_hullwave", "problems_surface.json")
+    perf_budgets = {
+        "hw_surf_clip_f32": (3, 429.04),
+        "hw_surf_hydrostatics_f32": (3, 48.14),
+        "hw_surf_wls_queries_f32": (2, 13.89),
+        "hw_cutcell_wls_queries_f32": (2, 39.97),
+        "hw_wls_eval_f32": (2, 97109.74),
+        "hw_surf_forces_f32": (4, 10.79),
+        "hw_surf_modal_wrench_f32": (4, 19.20),
+        "hw_surf_modal_wls_queries_f32": (2, 14.95),
+        "hw_surf_modal_wrench_wls_f32": (3, 51.02),
+        "hw_wls_psi0_rhs_f32": (2, 24.68),
+        "hw_surf_clip_f64": (3, 1096.94),
+        "hw_surf_hydrostatics_f64": (3, 276.00),
+        "hw_surf_wls_queries_f64": (2, 77.55),
+        "hw_cutcell_wls_queries_f64": (2, 196.65),
+        "hw_wls_eval_f64": (2, 97459.05),
+        "hw_surf_forces_f64": (4, 31.24),
+        "hw_surf_modal_wrench_f64": (4, 49.18),
+        "hw_surf_modal_wls_queries_f64": (2, 55.20),
+        "hw_surf_modal_wrench_wls_f64": (3, 289.15),
+        "hw_wls_psi0_rhs_f64": (2, 74.90),
+    }
+    for prob in problems:
+        md, mw = perf_budgets[prob["id"]]
+        prob["max_dispatches"] = md
+        prob["max_w_dyn"] = mw
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(problems, f, separators=(",", ":"))
         f.write("\n")
