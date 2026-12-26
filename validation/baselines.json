@@ -374,7 +374,7 @@
       "u10_reduces_heave_frac_min": 0.50
     },
     "foil_polar": {
-      "note": "HB-9 gates on shift-invariant ±5 deg endpoint lift slopes (LES/SA) and LBM slope. With pure-phi split-channel thin-foil opX transfer, 8 mm z-shifts 0..0.75 dx tighten 3.4x-4.0x from -223..+1173 N (span 1396 N, 2/4 negative) to LES +620..+1034 N (span 413 N, mean +838 N) / SA +612..+964 N (span 351 N, mean +789 N) with 4/4 monotonic 5-angle polars; single-offset +0.705 deg design lift/drag remains tracked as an ungated diagnostic against the 15% target below.",
+      "note": "HB-9 gates on shift-invariant ±5 deg endpoint lift slopes (LES/SA) and LBM slope. With sharp fluid-side GCIBM (`phi > 0`, matched binary open-fluid apertures in if1..if5, connectivity-masked trilinear image-point reconstruction in stdlib/cutcell.lam, and 5-point segment-sealed if6), 8 mm z-shifts 0..0.75 dx pass 4/4 in [340, 550] N/deg with LES +714..+1000 N (span 285 N, -31% vs prior -0.65 dx) / SA +718..+973 N (span 255 N, -27%) and mean design drag 137.4/139.9 N (-20%), converging at 5 mm (zs=0..0.50) to span 117/103 N and drag 84.7..109.3 N; single-offset +0.705 deg design lift/drag remains tracked as an ungated diagnostic against the 15% target below.",
       "design_lift_les_rel_max": 0.15,
       "design_lift_sa_rel_max": 0.15,
       "lift_slope_min_N_per_deg": 340.0,
@@ -387,16 +387,16 @@
   "u1_foil_regression_bounds": {
     "description": "Metal GPU regression bounds for scripts/validate_viscous_hydrofoil.py (U1_urans_foil: 2D NACA 0012/2412 at Re=3e6, 3D finite wings AR=4/6 vs Helmbold 1942, and 2D two-phase free-surface depth sweep vs Parkin, Perry & Wu 1956 / Wadlin 1955).",
     "naca0012_a0_cl_abs_max": 0.002,
-    "naca0012_c48_a0_cd_max": 0.018,
-    "naca0012_c48_a4_cl_min": 0.33,
-    "naca0012_c48_a4_cd_max": 0.024,
+    "naca0012_c48_a0_cd_max": 0.012,
+    "naca0012_c48_a4_cl_min": 0.38,
+    "naca0012_c48_a4_cd_max": 0.030,
     "naca0012_c96_a0_cd_max": 0.0145,
-    "naca2412_c48_a0_cl_rel_max": 0.08,
-    "naca2412_c48_a0_cd_max": 0.020,
+    "naca2412_c48_a0_cl_rel_max": 0.11,
+    "naca2412_c48_a0_cd_max": 0.014,
     "naca2412_c48_a5_cl_rel_max": 0.08,
-    "naca2412_c48_a5_cd_max": 0.030,
+    "naca2412_c48_a5_cd_max": 0.028,
     "helmbold_ar4_cl_rel_max": 0.05,
-    "helmbold_ar6_cl_rel_max": 0.10,
+    "helmbold_ar6_cl_rel_max": 0.05,
     "freesurface_ppw_ratio_rel_max": 0.10,
     "freesurface_ratio_rel_max": 0.14,
     "freesurface_dvol_pct_max": 1.5

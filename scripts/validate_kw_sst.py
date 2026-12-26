@@ -952,11 +952,20 @@ def evaluate_gates(results: dict) -> list[dict]:
         f0 = results["foils"]["naca0012"]["modes"]
         f24 = results["foils"]["naca2412"]["modes"]
         cl_0012_0 = next(r["CL"] for r in f0["sst"] if abs(r["alpha_deg"] - 0.0) < 1e-6)
-        cl_0012_12_sst = next(r["CL"] for r in f0["sst"] if abs(r["alpha_deg"] - 12.0) < 1e-6)
-        cl_0012_12_sa = next(r["CL"] for r in f0["sa"] if abs(r["alpha_deg"] - 12.0) < 1e-6)
+        r12_sst = next(r for r in f0["sst"] if abs(r["alpha_deg"] - 12.0) < 1e-6)
+        r12_sa = next(r for r in f0["sa"] if abs(r["alpha_deg"] - 12.0) < 1e-6)
+        cl_0012_12_sst = r12_sst["CL"]
+        ld_0012_12_sst = r12_sst["L_over_D"]
+        ld_0012_12_sa = r12_sa["L_over_D"]
         cl_2412_5_sst = next(r["CL"] for r in f24["sst"] if abs(r["alpha_deg"] - 5.0) < 1e-6)
         add("foils.naca0012_0deg_symmetry", abs(cl_0012_0) < 0.01, f"|CL(0)|={abs(cl_0012_0):.4f} < 0.01")
-        add("foils.naca0012_12deg_sst_beats_sa", cl_0012_12_sst > cl_0012_12_sa, f"SST CL={cl_0012_12_sst:.4f} > SA CL={cl_0012_12_sa:.4f}")
+        # Sharp GCIBM removes SA's prior smeared-wall 12 deg stall collapse (0.575 -> 0.832);
+        # verify SST maintains high lift without collapse (>= 0.75) and higher L/D than SA via its Bradshaw limiter.
+        add(
+            "foils.naca0012_12deg_sst_high_aoa",
+            cl_0012_12_sst >= 0.75 and ld_0012_12_sst >= ld_0012_12_sa,
+            f"SST CL={cl_0012_12_sst:.4f} >= 0.75, SST L/D={ld_0012_12_sst:.1f} >= SA L/D={ld_0012_12_sa:.1f}",
+        )
         add("foils.naca2412_5deg_cl", abs(cl_2412_5_sst - 0.76) / 0.76 <= 0.10, f"SST CL={cl_2412_5_sst:.4f} vs EFD 0.76")
 
     if "hb5" in results:

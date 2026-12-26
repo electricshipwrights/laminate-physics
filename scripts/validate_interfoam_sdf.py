@@ -189,12 +189,9 @@ def sdf_to_voxel_state(sdf_state: np.ndarray, u_inf: float) -> tuple[np.ndarray,
 
 
 def apply_solid_vel_init(sdf_state: np.ndarray, dx: float | None = None) -> np.ndarray:
-    """Zeros initial velocity and nu_t inside inactive solid cells (`phi <= -0.65 * dx`)."""
+    """Zeros initial velocity and nu_t inside inactive solid cells (`phi <= 0`)."""
     st = sdf_state.copy()
-    if dx is not None:
-        act = (st[..., 4] > -0.65 * dx).astype(np.float32)
-    else:
-        act = (st[..., 5] < 0.5).astype(np.float32)
+    act = (st[..., 4] > 0.0).astype(np.float32)
     st[..., 1] *= act
     st[..., 6] *= act
     st[..., 7] *= act

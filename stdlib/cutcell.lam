@@ -1,0 +1,162 @@
+// Pure scalar/vector sharp 2nd-order fluid-side virtual Ghost-Cell Immersed Boundary
+// (GCIBM) primitives (Mittal et al. 2008 / Berthelsen & Faltinsen 2008) for package
+// `stdlib.cutcell` (importable from both `.lam` and `.lay` modules, and `@grad`-safe):
+//   - Works on arbitrary 3D curved bodies AND wafer-thin foils (`t <= 1 dx`) with zero
+//     upper/lower ghost collision (virtual ghost evaluated per cut face from the fluid
+//     cell's own side).
+//   - Exact mirror reflection `dIp = max(dIpMin, -dG)` guarantees `|x_IP - x_C| <= dx`,
+//     so 2nd-order axial `stencil6` interpolation requires zero diagonal loads and zero
+//     random gathers, remaining `@grad`-differentiable everywhere.
+package stdlib.cutcell
+
+import stdlib.core.*
+import stdlib.vec.*
+
+// Medial-axis-aware fluid-side 1D SDF derivative along one grid axis: uses central
+// difference when both neighbors stay on the same fluid/surface branch, and falls back
+// to one-sided fluid difference when a neighbor crosses a thin-foil medial pinch.
+def gcibmAxisGradFluid(phiC, phiM, phiP, badM, badP) = {
+  val gCen = 0.5 * (phiP - phiM)
+  if (!badM && !badP) {
+    gCen
+  } else if (badM && !badP) {
+    phiP - phiC
+  } else if (!badM && badP) {
+    phiC - phiM
+  } else {
+    gCen
+  }
+}
+
+// 3D outward unit fluid-side SDF normal from axial `phi` stencil without crossing thin-foil medial axes.
+def gcibmFluidNormal(phiC, phiXm, phiXp, phiYm, phiYp, phiZm, phiZp, badXm, badXp, badYm, badYp, badZm, badZp) = {
+  val gx = gcibmAxisGradFluid(phiC, phiXm, phiXp, badXm, badXp)
+  val gy = gcibmAxisGradFluid(phiC, phiYm, phiYp, badYm, badYp)
+  val gz = gcibmAxisGradFluid(phiC, phiZm, phiZp, badZm, badZp)
+  val invMag = (gx * gx + gy * gy + gz * gz + 1.0e-12).rsqrt
+  Vec3(gx * invMag, gy * invMag, gz * invMag)
+}
+
+// Exact mirror image-point offset `(ox, oy, oz) in [-1, 1]^3`, normal reflection ratio `alphaN = dG / dIp`
+// in `[-1, 0)`, and dimensionless normal distances `(dG, dIp)` across cut-face step `(rx, ry, rz)` from
+// fluid cell `C` (`phiC > 0`). Enforcing `dIp = max(-dG, max(dC, dIpMin))` guarantees BOTH `|alphaN| <= 1`
+// and `(x_IP - x_C) · n >= 0` (image point never retreats behind `C` toward the wall), so linear
+// interpolation between `G` and `IP` satisfies `u_n(phi = 0) == 0` with zero extrapolation instability.
+def gcibmGhostMirror(phiC, dx, rx, ry, rz, nHat, dIpMin) = {
+  val dC = phiC / dx
+  val dGRaw = dC + rx * nHat.x + ry * nHat.y + rz * nHat.z
+  val dG = dGRaw.min(-0.02)
+  val dIp = (-dG).max(dC).max(dIpMin)
+  val shift = dIp - dG
+  val ox = (rx + shift * nHat.x).clamp(-1.0, 1.0)
+  val oy = (ry + shift * nHat.y).clamp(-1.0, 1.0)
+  val oz = (rz + shift * nHat.z).clamp(-1.0, 1.0)
+  (Vec3(ox, oy, oz), (dG / dIp, (dG, dIp)))
+}
+
+// Convex-hull-safe 1D axial gradient for fluid-only `stencil6` linear interpolation (Vec3):
+// never extrapolates backward into a cut face (strict discrete maximum principle `|G| <= 1`).
+def gcibmAxisSlopeV3(uC, uM, uP, openM, openP, off) = {
+  val zeroV = Vec3(0.0, 0.0, 0.0)
+  if (off >= 0.0) {
+    if (openP) { uP - uC } else { zeroV }
+  } else {
+    if (openM) { uC - uM } else { zeroV }
+  }
+}
+
+// Convex-hull-safe 1D axial gradient for fluid-only `stencil6` linear interpolation (scalar).
+def gcibmAxisSlopeS(qC, qM, qP, openM, openP, off) = {
+  if (off >= 0.0) {
+    if (openP) { qP - qC } else { 0.0 }
+  } else {
+    if (openM) { qC - qM } else { 0.0 }
+  }
+}
+
+// Zero-diagonal-load 2nd-order fluid-side velocity interpolation at `x_C + off * dx` (`off in [-1, 1]^3`).
+def gcibmInterpFluid6Vec3(uC, uXm, uXp, uYm, uYp, uZm, uZp, openXm, openXp, openYm, openYp, openZm, openZp, off) = {
+  val sx = gcibmAxisSlopeV3(uC, uXm, uXp, openXm, openXp, off.x)
+  val sy = gcibmAxisSlopeV3(uC, uYm, uYp, openYm, openYp, off.y)
+  val sz = gcibmAxisSlopeV3(uC, uZm, uZp, openZm, openZp, off.z)
+  uC + sx * off.x + sy * off.y + sz * off.z
+}
+
+// Zero-diagonal-load 2nd-order fluid-side scalar interpolation at `x_C + off * dx` (`off in [-1, 1]^3`).
+def gcibmInterpFluid6Scalar(qC, qXm, qXp, qYm, qYp, qZm, qZp, openXm, openXp, openYm, openYp, openZm, openZp, off) = {
+  val sx = gcibmAxisSlopeS(qC, qXm, qXp, openXm, openXp, off.x)
+  val sy = gcibmAxisSlopeS(qC, qYm, qYp, openYm, openYp, off.y)
+  val sz = gcibmAxisSlopeS(qC, qZm, qZp, openZm, openZp, off.z)
+  qC + sx * off.x + sy * off.y + sz * off.z
+}
+
+// Connectivity-masked 2x2x2 trilinear fluid-only interpolation at `x_C + off * dx` (`off in [-1, 1]^3`)
+// on the sign octant of `off`: strictly convex-hull-safe (`sum w == 1`), `@grad`-differentiable,
+// and never bleeds across solid walls or sub-cell thin foils (`ok***` encodes 2-step open-face reachability).
+def gcibmInterpFluid8Vec3(
+  u000, u100, u010, u001, u110, u101, u011, u111,
+  ok100, ok010, ok001, ok110, ok101, ok011, ok111,
+  off,
+) = {
+  val ax = off.x.abs.min(1.0)
+  val ay = off.y.abs.min(1.0)
+  val az = off.z.abs.min(1.0)
+  val mx = 1.0 - ax
+  val my = 1.0 - ay
+  val mz = 1.0 - az
+  val w000 = mx * my * mz
+  val w100 = select(ok100, ax * my * mz, 0.0)
+  val w010 = select(ok010, mx * ay * mz, 0.0)
+  val w001 = select(ok001, mx * my * az, 0.0)
+  val w110 = select(ok110, ax * ay * mz, 0.0)
+  val w101 = select(ok101, ax * my * az, 0.0)
+  val w011 = select(ok011, mx * ay * az, 0.0)
+  val w111 = select(ok111, ax * ay * az, 0.0)
+  val invW = 1.0 / (w000 + w100 + w010 + w001 + w110 + w101 + w011 + w111).max(1.0e-12)
+  (
+    u000 * w000 + u100 * w100 + u010 * w010 + u001 * w001 +
+    u110 * w110 + u101 * w101 + u011 * w011 + u111 * w111
+  ) * invW
+}
+
+// Connectivity-masked 2x2x2 trilinear fluid-only scalar interpolation at `x_C + off * dx`.
+def gcibmInterpFluid8Scalar(
+  q000, q100, q010, q001, q110, q101, q011, q111,
+  ok100, ok010, ok001, ok110, ok101, ok011, ok111,
+  off,
+) = {
+  val ax = off.x.abs.min(1.0)
+  val ay = off.y.abs.min(1.0)
+  val az = off.z.abs.min(1.0)
+  val mx = 1.0 - ax
+  val my = 1.0 - ay
+  val mz = 1.0 - az
+  val w000 = mx * my * mz
+  val w100 = select(ok100, ax * my * mz, 0.0)
+  val w010 = select(ok010, mx * ay * mz, 0.0)
+  val w001 = select(ok001, mx * my * az, 0.0)
+  val w110 = select(ok110, ax * ay * mz, 0.0)
+  val w101 = select(ok101, ax * my * az, 0.0)
+  val w011 = select(ok011, mx * ay * az, 0.0)
+  val w111 = select(ok111, ax * ay * az, 0.0)
+  val invW = 1.0 / (w000 + w100 + w010 + w001 + w110 + w101 + w011 + w111).max(1.0e-12)
+  (
+    q000 * w000 + q100 * w100 + q010 * w010 + q001 * w001 +
+    q110 * w110 + q101 * w101 + q011 * w011 + q111 * w111
+  ) * invW
+}
+
+// Sharp-interface virtual ghost velocity enforcing `u(phi = 0) · n = uBody · n` identically,
+// with continuous tangential slip control `slipFrac in [0, 1]` (`0` = 2nd-order no-slip,
+// `1` = free-slip / wall-modeled outer flow paired with Spalding wall shear).
+def gcibmGhostVel(uIp, uBody, nHat, alphaN, slipFrac) = {
+  val uRel = uIp - uBody
+  val uN = uRel.dot(nHat)
+  val uT = uRel - nHat * uN
+  val alphaT = alphaN + (1.0 - alphaN) * slipFrac
+  uBody + nHat * (alphaN * uN) + uT * alphaT
+}
+
+// Sharp-interface virtual ghost pressure enforcing curved-surface Neumann `dp/dn(phi = 0) = -rho * (aBody · n)`.
+def gcibmGhostPres(pIp, rhoC, aBodyDotN, dG, dIp, dx) =
+  pIp - rhoC * aBodyDotN * (dIp - dG) * dx

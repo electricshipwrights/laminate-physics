@@ -355,3 +355,59 @@ kernel def std27_cav_mules_nonsol[N](
     (aNew, km)
   }.toBufs
 }
+
+// `@grad` sharp 2nd-order fluid-side virtual ghost-cell immersed boundary (GCIBM) primitives
+// (`gcibmFluidNormal`, `gcibmGhostMirror`, `gcibmInterpFluid6Vec3`, `gcibmInterpFluid6Scalar`,
+// `gcibmGhostVel`, `gcibmGhostPres`).
+@grad
+kernel def std28_gcibm(
+  phi7:     (F64, ((F64, F64), ((F64, F64), (F64, F64)))),
+  vel7:     (Vec3[F64], ((Vec3[F64], Vec3[F64]), ((Vec3[F64], Vec3[F64]), (Vec3[F64], Vec3[F64])))),
+  p7:       (F64, ((F64, F64), ((F64, F64), (F64, F64)))),
+  stepDir:  Vec3[F64],
+  uBody:    Vec3[F64],
+  params:   ((F64, F64), ((F64, F64), F64)),
+  flags:    ((Bool, Bool), ((Bool, Bool), (Bool, Bool))),
+): (Vec3[F64], (Vec3[F64], (Vec3[F64], F64))) = {
+  val (phiC, ((phiXm, phiXp), ((phiYm, phiYp), (phiZm, phiZp)))) = phi7
+  val (uC, ((uXm, uXp), ((uYm, uYp), (uZm, uZp)))) = vel7
+  val (pC, ((pXm, pXp), ((pYm, pYp), (pZm, pZp)))) = p7
+  val ((dx, dIpMin), ((slipFrac, rhoC), aBodyDotN)) = params
+  val ((openXm, openXp), ((openYm, openYp), (openZm, openZp))) = flags
+  val nHat = gcibmFluidNormal(
+    phiC, phiXm, phiXp, phiYm, phiYp, phiZm, phiZp,
+    !openXm, !openXp, !openYm, !openYp, !openZm, !openZp,
+  )
+  val (off, (alphaN, (dG, dIp))) = gcibmGhostMirror(phiC, dx, stepDir.x, stepDir.y, stepDir.z, nHat, dIpMin)
+  val uIp = gcibmInterpFluid6Vec3(
+    uC, uXm, uXp, uYm, uYp, uZm, uZp,
+    openXm, openXp, openYm, openYp, openZm, openZp,
+    off,
+  )
+  val pIp = gcibmInterpFluid6Scalar(
+    pC, pXm, pXp, pYm, pYp, pZm, pZp,
+    openXm, openXp, openYm, openYp, openZm, openZp,
+    off,
+  )
+  val uG = gcibmGhostVel(uIp, uBody, nHat, alphaN, slipFrac)
+  val pG = gcibmGhostPres(pIp, rhoC, aBodyDotN, dG, dIp, dx)
+  (nHat, (off, (uG, pG)))
+}
+
+// `@grad` connectivity-masked 2x2x2 trilinear fluid-only GCIBM interpolation
+// (`gcibmInterpFluid8Vec3`, `gcibmInterpFluid8Scalar`).
+@grad
+kernel def std29_gcibm_trilin(
+  u8:    ((Vec3[F64], Vec3[F64]), ((Vec3[F64], Vec3[F64]), ((Vec3[F64], Vec3[F64]), (Vec3[F64], Vec3[F64])))),
+  q8:    ((F64, F64), ((F64, F64), ((F64, F64), (F64, F64)))),
+  ok7:   ((Bool, Bool), ((Bool, Bool), ((Bool, Bool), Bool))),
+  off:   Vec3[F64],
+): (Vec3[F64], F64) = {
+  val ((u000, u100), ((u010, u001), ((u110, u101), (u011, u111)))) = u8
+  val ((q000, q100), ((q010, q001), ((q110, q101), (q011, q111)))) = q8
+  val ((ok100, ok010), ((ok001, ok110), ((ok101, ok011), ok111))) = ok7
+  (
+    gcibmInterpFluid8Vec3(u000, u100, u010, u001, u110, u101, u011, u111, ok100, ok010, ok001, ok110, ok101, ok011, ok111, off),
+    gcibmInterpFluid8Scalar(q000, q100, q010, q001, q110, q101, q011, q111, ok100, ok010, ok001, ok110, ok101, ok011, ok111, off),
+  )
+}

@@ -2,10 +2,12 @@
 """
 U1_urans_foil Viscous Hydrofoil EFD Validation Suite (Metal GPU, `lam_interfoam` SDF).
 
-Validates the SDF cut-cell + Spalding wall-law `lam_interfoam` solver (bounded QUICK/LUST +
-TVD-MC momentum advection, `-0.65 * dx` cut-cell support, pure-phi split-channel thin-foil
-aperture transfer) against the four `future_phase_gates.U1_urans_foil` benchmarks in
-`validation/baselines.json` and `validation/literature/literature_validation.json`:
+Validates the sharp fluid-side GCIBM (`phi > 0`) + Spalding wall-law `lam_interfoam` solver
+(bounded QUICK/LUST + TVD-MC momentum advection, matched binary open-fluid apertures in
+`if1..if5`, connectivity-masked trilinear image-point reconstruction from `stdlib/cutcell.lam`,
+and 5-point segment-sealed smooth aperture integration in `if6`) against the four
+`future_phase_gates.U1_urans_foil` benchmarks in `validation/baselines.json` and
+`validation/literature/literature_validation.json`:
 
   [naca0012]    U1-1. 2D symmetric NACA 0012 (Re_c = 3e6, alpha = 0, 4, 8 deg; c = 48,
                       optional `--fine` c = 96) vs Abbott & von Doenhoff (1959) &
@@ -84,16 +86,22 @@ def naca4_contour(m: float, p: float, t: float, n_side: int = 160) -> tuple[np.n
         + 0.2843 * xc**3
         - 0.1036 * xc**4
     )
+    # Clamp exact LE/TE half-thickness so float64 rounding (~-1.67e-17 at xc=1)
+    # never flips the ray-caster sign along the exact z = z_qc centerline.
+    yt[0] = 0.0
+    yt[-1] = 0.0
     if m > 0.0 and p > 0.0:
         yc = np.where(xc < p, (m / p**2) * (2 * p * xc - xc**2), (m / (1 - p) ** 2) * ((1 - 2 * p) + 2 * p * xc - xc**2))
         dyc = np.where(xc < p, (2 * m / p**2) * (p - xc), (2 * m / (1 - p) ** 2) * (p - xc))
+        yc[0] = 0.0
+        yc[-1] = 0.0
     else:
         yc = np.zeros_like(xc)
         dyc = np.zeros_like(xc)
     th = np.arctan(dyc)
     xu, zu = xc - yt * np.sin(th), yc + yt * np.cos(th)
     xl, zl = xc + yt * np.sin(th), yc - yt * np.cos(th)
-    return np.concatenate([xu[::-1], xl[1:]]), np.concatenate([zu[::-1], zl[1:]])
+    return np.concatenate([xu[::-1], xl[1:], xu[-1:]]), np.concatenate([zu[::-1], zl[1:], zu[-1:]])
 
 
 def naca4_sdf_2d(

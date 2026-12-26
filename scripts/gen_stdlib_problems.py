@@ -2017,6 +2017,167 @@ def main():
         _build_cav27_case((4, 4, 4), const_alpha=None, c_v=1.0, c_c=1.0, dt_s=2.0e-4),
         _build_cav27_case((4, 4, 4), const_alpha=0.73, c_v=0.0, c_c=0.0, dt_s=2.0e-4),
     ]
+    # ------------------------------------------------------------------
+    # std28_gcibm: Sharp 2nd-order fluid-side virtual GCIBM primitives
+    # ------------------------------------------------------------------
+    def _gcibm_axis_grad(pc, pm, pp, bad_m, bad_p):
+        if (not bad_m) and (not bad_p):
+            return 0.5 * (pp - pm)
+        if bad_m and (not bad_p):
+            return pp - pc
+        if (not bad_m) and bad_p:
+            return pc - pm
+        return 0.5 * (pp - pm)
+
+    def _gcibm_axis_slope_v3(uc, um, up, open_m, open_p, off):
+        if off >= 0.0:
+            if open_p:
+                return tuple(up[i] - uc[i] for i in range(3))
+            return (0.0, 0.0, 0.0)
+        if open_m:
+            return tuple(uc[i] - um[i] for i in range(3))
+        return (0.0, 0.0, 0.0)
+
+    def _gcibm_axis_slope_s(qc, qm, qp, open_m, open_p, off):
+        if off >= 0.0:
+            if open_p:
+                return qp - qc
+            return 0.0
+        if open_m:
+            return qc - qm
+        return 0.0
+
+    def _eval_std23(phi7, vel7, p7, step_dir, u_body, params, flags):
+        pc, pxm, pxp, pym, pyp, pzm, pzp = phi7
+        uc, uxm, uxp, uym, uyp, uzm, uzp = vel7
+        prc, prxm, prxp, prym, pryp, przm, przp = p7
+        dx, d_ip_min, slip_frac, rho_c, a_body_n = params
+        oxm, oxp, oym, oyp, ozm, ozp = flags
+        gx = _gcibm_axis_grad(pc, pxm, pxp, not oxm, not oxp)
+        gy = _gcibm_axis_grad(pc, pym, pyp, not oym, not oyp)
+        gz = _gcibm_axis_grad(pc, pzm, pzp, not ozm, not ozp)
+        inv_m = 1.0 / math.sqrt(gx * gx + gy * gy + gz * gz + 1.0e-12)
+        nhat = (gx * inv_m, gy * inv_m, gz * inv_m)
+        dc = pc / dx
+        dg = min(dc + step_dir[0] * nhat[0] + step_dir[1] * nhat[1] + step_dir[2] * nhat[2], -0.02)
+        dip = max(-dg, max(dc, d_ip_min))
+        sh = dip - dg
+        off = (
+            max(-1.0, min(1.0, step_dir[0] + sh * nhat[0])),
+            max(-1.0, min(1.0, step_dir[1] + sh * nhat[1])),
+            max(-1.0, min(1.0, step_dir[2] + sh * nhat[2])),
+        )
+        alpha_n = dg / dip
+        sx = _gcibm_axis_slope_v3(uc, uxm, uxp, oxm, oxp, off[0])
+        sy = _gcibm_axis_slope_v3(uc, uym, uyp, oym, oyp, off[1])
+        sz = _gcibm_axis_slope_v3(uc, uzm, uzp, ozm, ozp, off[2])
+        u_ip = tuple(uc[i] + sx[i] * off[0] + sy[i] * off[1] + sz[i] * off[2] for i in range(3))
+        psx = _gcibm_axis_slope_s(prc, prxm, prxp, oxm, oxp, off[0])
+        psy = _gcibm_axis_slope_s(prc, prym, pryp, oym, oyp, off[1])
+        psz = _gcibm_axis_slope_s(prc, przm, przp, ozm, ozp, off[2])
+        p_ip = prc + psx * off[0] + psy * off[1] + psz * off[2]
+        u_rel = tuple(u_ip[i] - u_body[i] for i in range(3))
+        un = sum(u_rel[i] * nhat[i] for i in range(3))
+        ut = tuple(u_rel[i] - nhat[i] * un for i in range(3))
+        alpha_t = alpha_n + (1.0 - alpha_n) * slip_frac
+        u_g = tuple(u_body[i] + nhat[i] * (alpha_n * un) + ut[i] * alpha_t for i in range(3))
+        p_g = p_ip - rho_c * a_body_n * (dip - dg) * dx
+        return nhat, off, u_g, p_g
+
+    std23_cases = [
+        # 1. Wafer-thin horizontal foil upper surface (bottom z-face cut, free-slip wall-modeled, static)
+        (
+            (0.0024, 0.0030, 0.0019, 0.0024, 0.0024, 0.0032, 0.0104),
+            ((5.6, 0.1, -0.35), (5.8, 0.1, -0.30), (5.4, 0.1, -0.40), (5.6, 0.08, -0.35), (5.6, 0.12, -0.35), (0.0, 0.0, 0.0), (6.0, 0.1, -0.15)),
+            (-920.0, -860.0, -980.0, -920.0, -920.0, 0.0, -640.0),
+            (0.0, 0.0, -1.0),
+            (0.0, 0.0, 0.0),
+            (0.008, 0.25, 1.0, 1000.0, 0.0),
+            (True, True, True, True, False, True),
+        ),
+        # 2. Tilted curved leading-edge shoulder (both +x and -z cut, partial slip, moving accelerating body)
+        (
+            (0.0042, 0.0110, -0.0025, 0.0040, 0.0044, -0.0030, 0.0108),
+            ((4.2, -0.2, 0.85), (4.6, -0.15, 0.65), (0.0, 0.0, 0.0), (4.1, -0.25, 0.82), (4.3, -0.15, 0.88), (0.0, 0.0, 0.0), (4.9, -0.2, 0.55)),
+            (1450.0, 980.0, 0.0, 1420.0, 1480.0, 0.0, 820.0),
+            (1.0, 0.0, 0.0),
+            (0.25, -0.05, 0.12),
+            (0.010, 0.25, 0.35, 1025.0, -1.8),
+            (True, False, True, True, False, True),
+        ),
+        # 3. Exact no-slip curved hull wall (-y face cut, d_G shallow so d_Ip hits dIpMin = 0.25)
+        (
+            (0.0085, 0.0082, 0.0088, -0.0010, 0.0184, 0.0086, 0.0084),
+            ((2.8, 0.18, -0.05), (2.7, 0.16, -0.04), (2.9, 0.20, -0.06), (0.0, 0.0, 0.0), (3.4, 0.35, -0.08), (2.8, 0.17, -0.03), (2.8, 0.19, -0.07)),
+            (310.0, 295.0, 325.0, 0.0, 260.0, 315.0, 305.0),
+            (0.0, -1.0, 0.0),
+            (0.0, 0.0, 0.0),
+            (0.010, 0.25, 0.0, 1000.0, 0.5),
+            (True, True, False, True, True, True),
+        ),
+    ]
+    std28_tests = []
+    for phi7, vel7, p7, sdir, ub, prm, flg in std23_cases:
+        nh, of, ug, pg = _eval_std23(phi7, vel7, p7, sdir, ub, prm, flg)
+        assert max(abs(x) for x in of) <= 1.0 + 1e-12, f"Mirror offset escaped 3x3x3 stencil: {of}"
+        phi7_j = jpair(phi7[0], jpair(jpair(phi7[1], phi7[2]), jpair(jpair(phi7[3], phi7[4]), jpair(phi7[5], phi7[6]))))
+        vel7_j = jpair(j_v3(vel7[0]), jpair(jpair(j_v3(vel7[1]), j_v3(vel7[2])), jpair(jpair(j_v3(vel7[3]), j_v3(vel7[4])), jpair(j_v3(vel7[5]), j_v3(vel7[6])))))
+        p7_j = jpair(p7[0], jpair(jpair(p7[1], p7[2]), jpair(jpair(p7[3], p7[4]), jpair(p7[5], p7[6]))))
+        prm_j = jpair(jpair(prm[0], prm[1]), jpair(jpair(prm[2], prm[3]), prm[4]))
+        flg_j = jpair(jpair(flg[0], flg[1]), jpair(jpair(flg[2], flg[3]), jpair(flg[4], flg[5])))
+        std28_tests.append({
+            "in": [phi7_j, vel7_j, p7_j, j_v3(sdir), j_v3(ub), prm_j, flg_j],
+            "out": jpair(j_v3(nh), jpair(j_v3(of), jpair(j_v3(ug), pg))),
+        })
+
+    def _eval_std24(u8, q8, ok7, off):
+        ax = min(abs(off[0]), 1.0)
+        ay = min(abs(off[1]), 1.0)
+        az = min(abs(off[2]), 1.0)
+        mx, my, mz = 1.0 - ax, 1.0 - ay, 1.0 - az
+        w = [
+            mx * my * mz,
+            ax * my * mz if ok7[0] else 0.0,
+            mx * ay * mz if ok7[1] else 0.0,
+            mx * my * az if ok7[2] else 0.0,
+            ax * ay * mz if ok7[3] else 0.0,
+            ax * my * az if ok7[4] else 0.0,
+            mx * ay * az if ok7[5] else 0.0,
+            ax * ay * az if ok7[6] else 0.0,
+        ]
+        inv_w = 1.0 / max(sum(w), 1.0e-12)
+        u_out = tuple(sum(u8[k][j] * w[k] for k in range(8)) * inv_w for j in range(3))
+        q_out = sum(q8[k] * w[k] for k in range(8)) * inv_w
+        return u_out, q_out
+
+    std24_cases = [
+        # 1. Full 8-corner fluid octant (exact trilinear)
+        (
+            ((4.0, 0.1, -0.2), (4.4, 0.15, -0.1), (4.1, 0.2, -0.25), (4.5, 0.1, 0.05),
+             (4.5, 0.25, -0.15), (4.9, 0.15, 0.15), (4.6, 0.2, 0.0), (5.0, 0.25, 0.10)),
+            (100.0, 120.0, 105.0, 80.0, 125.0, 95.0, 85.0, 100.0),
+            (True, True, True, True, True, True, True),
+            (0.35, -0.25, 0.60),
+        ),
+        # 2. Thin-foil masked corner (only x and z + xz open, y-plane masked out)
+        (
+            ((5.2, -0.1, 0.4), (5.6, -0.05, 0.25), (0.0, 0.0, 0.0), (5.8, -0.1, 0.10),
+             (0.0, 0.0, 0.0), (6.1, -0.05, -0.05), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+            (-450.0, -320.0, 0.0, -280.0, 0.0, -190.0, 0.0, 0.0),
+            (True, False, True, False, True, False, False),
+            (-0.45, 0.30, 0.70),
+        ),
+    ]
+    std29_tests = []
+    for u8, q8, ok7, off in std24_cases:
+        uo, qo = _eval_std24(u8, q8, ok7, off)
+        u8_j = jpair(jpair(j_v3(u8[0]), j_v3(u8[1])), jpair(jpair(j_v3(u8[2]), j_v3(u8[3])), jpair(jpair(j_v3(u8[4]), j_v3(u8[5])), jpair(j_v3(u8[6]), j_v3(u8[7])))))
+        q8_j = jpair(jpair(q8[0], q8[1]), jpair(jpair(q8[2], q8[3]), jpair(jpair(q8[4], q8[5]), jpair(q8[6], q8[7]))))
+        ok7_j = jpair(jpair(ok7[0], ok7[1]), jpair(jpair(ok7[2], ok7[3]), jpair(jpair(ok7[4], ok7[5]), ok7[6])))
+        std29_tests.append({
+            "in": [u8_j, q8_j, ok7_j, j_v3(off)],
+            "out": jpair(j_v3(uo), qo),
+        })
 
     problems = [
         {"id": "std1_math_transcend", "max_dispatches": 1, "max_w_dyn": 385.0, "tests": std1_tests},
@@ -2085,6 +2246,8 @@ def main():
         {"id": "std25_roll_damping_bk_speed", "max_dispatches": 1, "max_w_dyn": 2650.0, "tests": std25_tests},
         {"id": "std26_cav_schnerr_sauer", "max_dispatches": 1, "max_w_dyn": 1825.0, "tests": std26_tests},
         {"id": "std27_cav_mules_nonsol", "max_dispatches": 6, "max_w_dyn": 2450.0, "tests": std27_tests},
+        {"id": "std28_gcibm", "max_dispatches": 1, "max_w_dyn": 840.0, "tests": std28_tests},
+        {"id": "std29_gcibm_trilin", "max_dispatches": 1, "max_w_dyn": 680.0, "tests": std29_tests},
     ]
 
     total_vecs = sum(len(p["tests"]) for p in problems)
