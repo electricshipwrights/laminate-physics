@@ -280,3 +280,15 @@ kernel def std21_cutcell_mg_sized[N, N1, N2, N3, N4](
 ): Buf[F64, N] = {
   cutMgSolvePeriodic5S(active, (betaX, betaY, betaZ), diagExtra, b0, p0, dims, s1, s2, s3, s4)
 }
+
+// `@grad` Menter (2003) k-omega SST closure: F1/F2 blending, Bradshaw limiter, automatic wall blending,
+// Larsen & Fuhrman (2018) irrotational wave-stability limiter, and positivity-preserving cell step.
+@grad
+kernel def std22_kw_sst(
+  in22: (
+    (Complex[F64], (F64, F64)),
+    ((Mat3[Vec3[F64]], (F64, F64)), (((F64, F64), (F64, F64)), ((F64, F64), ((F64, F64), (F64, (F64, (F64, F64))))))),
+  ),
+): (Complex[F64], (Complex[F64], F64)) = {
+  evalStd22KwSst(in22)
+}

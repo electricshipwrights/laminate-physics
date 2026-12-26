@@ -2284,6 +2284,23 @@ kernel def if2_sdf_mom_les_predict[N](
   }.toBuf
 }
 
+// Menter (2003) k-omega SST momentum predictor with persistent auxiliary `(k, omega)` buffer
+// (auto-initialized to `sstFreestreamInit` on zero entries; zero ABI change to `IfSdfCell`).
+kernel def if2_sdf_mom_sst_predict[N](
+  grid: Buf[IfSdfCell, N],
+  kw:   Buf[Complex[F32], N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): (Buf[IfSdfCell, N], Buf[Complex[F32], N]) = {
+  View.map(
+    grid.stencil6(dims, Halo.Periodic),
+    kw.stencil6(dims, Halo.Periodic),
+    pullNbr6K(grid.view, dims, 2),
+  ) { (s1, kw1, n2) =>
+    if2SdfMomSstCell(s1, kw1, n2, cfg)
+  }.toBufs
+}
+
 kernel def if3_sdf_prgh_rhs_init[N](
   grid: Buf[IfSdfCell, N],
   dims: (I32, I32, I32),

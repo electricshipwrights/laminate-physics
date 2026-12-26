@@ -25,6 +25,14 @@ def strainS2(g) = {
   diagTerm + off1 + off2 + off3
 }
 
+// Vorticity invariant `2 * Omega_ij * Omega_ij` (equals `strainS2` in simple shear, `0` in irrotational waves).
+def vortOmega2(g) = {
+  val w1 = (g.r1.x - g.r0.y).sq
+  val w2 = (g.r2.x - g.r0.z).sq
+  val w3 = (g.r2.y - g.r1.z).sq
+  w1 + w2 + w3
+}
+
 def egorovFsDamp(gradAlphaSq, coeff) = 1.0 / (1.0 + gradAlphaSq * coeff)
 
 def pairDet2(a, b) = a.normSq * b.normSq - a.dot(b).sq
@@ -298,4 +306,163 @@ def spaldingNavierSlipVel(uSelf, nHat, uTau, uTan1Target, phi, nuTotWall, wmBlen
     val uSlipMag = (wmBlend * (uTanMag - duWall).posPart).min(0.95 * uTanMag).min(uTan1Target).min(0.25)
     uTanVec * select(uTanMag > 1e-12, uSlipMag / uTanMag.max(1e-12), 0.0)
   }
+}
+
+// ============================================================================
+// Menter (2003) k-omega SST Two-Equation Turbulence Closure
+// with Automatic Wall-Function Blending (omega_wall = sqrt(omega_vis^2 + omega_log^2)),
+// Larsen & Fuhrman (2018) Irrotational Wave-Stability Limiter, and Egorov (2004)
+// Free-Surface Turbulence Damping.
+// Shared across `lam_interfoam` SDF cut-cell URANS and `lam_seakeeping` 6-DOF.
+// ============================================================================
+
+val SstBetaStar = 0.09
+val SstSqrtBetaStar = 0.3
+val SstA1 = 0.31
+val SstKappa = 0.41
+val SstSigmaK1 = 0.85
+val SstSigmaK2 = 1.0
+val SstSigmaW1 = 0.5
+val SstSigmaW2 = 0.856
+val SstBeta1 = 0.075
+val SstBeta2 = 0.0828
+val SstGamma1 = 5.0 / 9.0
+val SstGamma2 = 0.44
+
+// Overflow-free `tanh(x)` for non-negative `x >= 0` (`F32` & `F64` safe).
+def sstTanhPos(x) = {
+  val em = (-2.0 * x.clamp(0.0, 12.0)).exp
+  (1.0 - em) / (1.0 + em)
+}
+
+// Menter (2003) smooth blending functions `Complex(F1, F2)`.
+def sstBlendingF1F2(k, omega, yWall, nuMol, gradKDotGradW) = {
+  val y = yWall.max(1e-6)
+  val y2 = y.sq
+  val kPos = k.max(1e-12)
+  val wPos = omega.max(1e-6)
+  val nuPos = nuMol.max(1e-12)
+  val sqrtK = kPos.sqrt
+  val cdKw = (2.0 * SstSigmaW2 * gradKDotGradW / wPos).max(1e-10)
+  val termVisc = 500.0 * nuPos / (y2 * wPos)
+  val arg1a = (sqrtK / (SstBetaStar * wPos * y)).max(termVisc)
+  val arg1 = arg1a.min(4.0 * SstSigmaW2 * kPos / (cdKw * y2)).min(10.0)
+  val a1Sq = arg1.sq
+  val f1 = sstTanhPos(a1Sq * a1Sq)
+  val arg2 = (2.0 * sqrtK / (SstBetaStar * wPos * y)).max(termVisc).min(10.0)
+  val f2 = sstTanhPos(arg2.sq)
+  Complex(f1, f2)
+}
+
+// Bradshaw (1967) / Menter (2003) eddy viscosity with optional Larsen & Fuhrman (2018) Eq. (3.9)
+// irrotational wave-stability limiter (`lam2 > 0`, e.g. `0.05`): leaves shear layers & wakes
+// (`p0 / pOmega ~ 1`) untouched while driving `nu_t -> 0` in irrotational surface waves (`pOmega -> 0`).
+// Returns `Complex(nuT, wEff)`.
+def sstEddyVisc(k, omega, s2, om2, f2, lam2) = {
+  val kPos = k.posPart
+  val wPos = omega.max(1e-6)
+  val sMag = (s2 + 1e-12).sqrt
+  val wLf = if (lam2 > 0.0 && s2 > 1e-10) {
+    val pRatio = (s2 / (om2 + 1e-10 * s2 + 1e-16)).min(1e6)
+    (lam2 * (SstBeta2 / (SstBetaStar * SstGamma2))) * pRatio * wPos
+  } else {
+    0.0
+  }
+  val wEff = wPos.max(wLf)
+  val denom = (SstA1 * wEff).max(sMag * f2).max(1e-12)
+  val nuT = (SstA1 * kPos) / denom
+  Complex(nuT, wEff)
+}
+
+// Automatic wall-function blending (`omega_wall = sqrt(omega_vis^2 + omega_log^2)`, `k_wall = u_tau^2 / sqrt(beta*)`),
+// compatible with SDF cut-cell wall distances `yWall` across viscous sublayer, buffer, and log-law regimes.
+// Returns `Complex(kWall, wWall)`.
+def sstAutoWallState(uTau, yWall, nuMol) = {
+  val y = yWall.max(1e-6)
+  val nuPos = nuMol.max(1e-12)
+  val ut = uTau.posPart
+  val wVis = 6.0 * nuPos / (SstBeta1 * y.sq)
+  val wLog = ut / (SstSqrtBetaStar * SstKappa * y)
+  val wWall = (wVis.sq + wLog.sq).sqrt
+  val kWall = ut.sq / SstSqrtBetaStar
+  Complex(kWall, wWall)
+}
+
+// Ambient marine CFD freestream initialization (`I_inf = 1%`, `nu_t_inf / nu_mol = 0.1`):
+// returns `Complex(kInf, wInf)`.
+def sstFreestreamInit(uRef, nuMol) = {
+  val uEff = uRef.abs.max(0.25)
+  val kInf = (1.5 * (0.01 * uEff).sq).max(1e-6)
+  val wInf = (kInf / (0.1 * nuMol.max(1e-12))).clamp(1.0, 1e5)
+  Complex(kInf, wInf)
+}
+
+// Unconditionally positivity-preserving semi-implicit Menter (2003) k-omega SST cell update:
+//   - Patankar-linearized implicit destruction (`beta* omega k` and `beta omega^2`) + split cross-diffusion
+//   - Automatic wall-function boundary treatment (`hasWall > 0.5`)
+//   - Larsen & Fuhrman (2018) irrotational wave-stability limiter (`lam2`) + Egorov (2004) free-surface damping
+//   - Explicit 3D diffusive CFL safety cap `nuCap`
+// Returns `(Complex(kNew, wNew), nuTNew)`.
+def sstStepCell(
+  kIn, wIn, yWall, gradU, gradAlphaSq,
+  lapK, lapW, advK, advW, gradKDotGradW,
+  nuMol, uTauWall, nuTWall, hasWall,
+  dx, dt, nuCap, lam2, fsDampCoeff,
+) = {
+  val kMin = 1e-8
+  val wMin = 1e-3
+  val wMax = 1e6
+  val kCur = kIn.max(kMin)
+  val wCur = wIn.clamp(wMin, wMax)
+  val s2 = strainS2(gradU)
+  val om2 = vortOmega2(gradU)
+  val sMag = (s2 + 1e-12).sqrt
+  val f12 = sstBlendingF1F2(kCur, wCur, yWall, nuMol, gradKDotGradW)
+  val f1 = f12.re
+  val f2 = f12.im
+  val sigmaK = lerp(SstSigmaK2, SstSigmaK1, f1)
+  val sigmaW = lerp(SstSigmaW2, SstSigmaW1, f1)
+  val beta = lerp(SstBeta2, SstBeta1, f1)
+  val gamma = lerp(SstGamma2, SstGamma1, f1)
+  val evCur = sstEddyVisc(kCur, wCur, s2, om2, f2, lam2)
+  val nuTCur = evCur.re.min(nuCap)
+  val wEff = evCur.im
+
+  val dx2 = dx.sq
+  val fFs = if (fsDampCoeff > 0.0) egorovFsDamp(gradAlphaSq, fsDampCoeff * dx2) else 1.0
+  // Egorov (2004) / OpenFOAM free-surface turbulence damping (`A_int = clamp(4 * dx^2 * |grad alpha|^2, 0, 1)`,
+  // `B = 100`, `C_B = 0.07`): exact `0` in single-phase boundary layers/wakes (`|grad alpha| = 0`), while
+  // driving `omega -> B * 6 * nu / (beta1 * (C_B * dx)^2)` across the sharp 1-cell air-water interface.
+  val aInt = (4.0 * gradAlphaSq * dx2).clamp(0.0, 1.0)
+  val sFsW = if (fsDampCoeff > 0.0 && aInt > 1e-6) {
+    val wFsTgt = (600.0 * nuMol.max(1e-12) / (SstBeta1 * (0.07 * dx).sq.max(1e-12))).min(1e4)
+    aInt * SstBeta1 * wFsTgt.sq
+  } else {
+    0.0
+  }
+
+  val pk = (nuTCur * s2 * fFs).min(10.0 * SstBetaStar * kCur * wCur)
+  val wDenomRatio = wEff.max(sMag * f2 / SstA1)
+  val pw = gamma * (s2 * fFs).min(10.0 * SstBetaStar * wCur * wDenomRatio)
+
+  val cdTerm = (2.0 * (1.0 - f1) * SstSigmaW2 * gradKDotGradW) / wCur
+  val cdPos = cdTerm.posPart
+  val cdNeg = (-cdTerm).posPart
+
+  val nuDiffK = (nuMol + sigmaK * nuTCur).min(nuCap)
+  val nuDiffW = (nuMol + sigmaW * nuTCur).min(nuCap)
+  val kFree = ((kCur + dt * (pk + nuDiffK * lapK - advK)).max(kMin) / (1.0 + dt * SstBetaStar * wCur)).clamp(kMin, 100.0)
+  val wFree = ((wCur + dt * (pw + cdPos + nuDiffW * lapW - advW + sFsW)).max(wMin) / (1.0 + dt * (beta * wCur + cdNeg / wCur))).clamp(wMin, wMax)
+
+  val (kNew, wNew) = if (hasWall > 0.5) {
+    val kwWall = sstAutoWallState(uTauWall, yWall, nuMol)
+    (kwWall.re.clamp(kMin, 100.0), kwWall.im.clamp(wMin, wMax))
+  } else {
+    (kFree, wFree)
+  }
+
+  val evNew = sstEddyVisc(kNew, wNew, s2, om2, f2, lam2)
+  val nuTRaw = select(hasWall > 0.5, evNew.re.max(nuTWall), evNew.re)
+  val nuTNew = (nuTRaw * fFs).clamp(0.0, nuCap)
+  (Complex(kNew, wNew), nuTNew)
 }

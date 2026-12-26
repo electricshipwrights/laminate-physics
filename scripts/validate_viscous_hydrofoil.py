@@ -692,7 +692,7 @@ def evaluate_gates(results: dict, baselines: dict) -> tuple[list[str], list[str]
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--only", default="naca0012,naca2412,helmbold,freesurface", help="Comma-separated suites to run")
-    ap.add_argument("--mode", choices=("les", "sa", "both"), default="both", help="Turbulence model(s) for 2D polars (default: both)")
+    ap.add_argument("--mode", choices=("les", "sa", "sst", "both", "all"), default="both", help="Turbulence model(s) for 2D polars (default: both)")
     ap.add_argument("--fine", action="store_true", help="Also run c=96 2D convergence cases")
     ap.add_argument("--strict", action="store_true", help="Exit 2 on regression bound failure")
     ap.add_argument("--json-out", default="", help="Optional JSON output path")
@@ -709,7 +709,7 @@ def main() -> int:
     lit = load_json(LIT_PATH)
     ladson = load_json(LADSON_PATH)
     baselines = load_json(BASELINES_PATH)
-    modes = ("les", "sa") if args.mode == "both" else (args.mode,)
+    modes = ("les", "sa", "sst") if args.mode == "all" else (("les", "sa") if args.mode == "both" else (args.mode,))
 
     print(f"Using lam CLI: {lam_bin}")
     print(f"Cache dir:     {work_root}")
