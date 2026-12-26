@@ -23,12 +23,8 @@ _GRAD_KERNEL_DEF_RE = re.compile(r"@grad\b(?:\s*\([^)]*\))?(?:\s+@\w+(?:\s*\([^)
 _GRAD_PASS_RE = re.compile(r"^\s+PASS\s+(\w+)\s+->\s+")
 _GRAD_SKIP_RE = re.compile(r"^\s+SKIP\s+(\w+)\s+\((.+)\)\s*$")
 
-# Temporarily exempt until in-flight PR #158 (cutcell / interfoam / seakeeping) lands and migrates.
-_STRICT_PERF_EXEMPT_CORPORA = frozenset({
-    "stdlib/tests.lay",
-    "lam_interfoam/interfoam.lay",
-    "lam_seakeeping/seakeeping.lay",
-})
+# All corpora in laminate-physics enforce -strict-perf (zero exemptions).
+_STRICT_PERF_EXEMPT_CORPORA: frozenset[str] = frozenset()
 
 
 def _is_strict_perf_corpus(corpus_path: str) -> bool:
