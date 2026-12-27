@@ -12,6 +12,8 @@ periodic lattices on live Apple M1 Metal GPU against 256^3-equivalent float64 sp
   3. `vreman_les` : `lam_les/les.lam` (`@les4_d3q19_les_step`, sigma_hrr = 0.98, c_vreman = 0.036 [C_S = 0.12])
   4. `wale_les`   : `lam_les/les.lam` (`@les4_d3q19_les_step`, sigma_hrr = 0.98, c_wale = 0.105625 [C_w = 0.325])
 """
+from __future__ import annotations
+
 import argparse
 import glob
 import hashlib
