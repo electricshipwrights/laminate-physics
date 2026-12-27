@@ -108,6 +108,10 @@ public enum Bspline {
     /// Largest coordinate or knot magnitude accepted. Squares of anything smaller stay finite.
     public static let maxMagnitude = 1e100
 
+    /// Positive, and within `1 / maxMagnitude ... maxMagnitude`: a weight of `1e300` on a large
+    /// control point overflows the weighted sum, and one of `1e-300` vanishes from the divisor.
+    @inlinable public static func isUsableWeight(_ w: Double) -> Bool { w >= 1 / maxMagnitude && w <= maxMagnitude }
+
     static func validate(knots: [Double], degree p: Int, count n: Int, what: String) throws {
         guard p >= 1 else { throw CadError.invalidGeometry("\(what): degree \(p) < 1") }
         guard p <= maxDegree else { throw CadError.invalidGeometry("\(what): degree \(p) > \(maxDegree)") }
@@ -137,7 +141,7 @@ public struct NurbsCurve: Sendable {
         try Bspline.validate(knots: knots, degree: degree, count: ctrl.count, what: "curve")
         let w = weights ?? [Double](repeating: 1, count: ctrl.count)
         guard w.count == ctrl.count else { throw CadError.invalidGeometry("curve: weight count mismatch") }
-        guard w.allSatisfy({ $0 > 0 && $0.isFinite }) else { throw CadError.invalidGeometry("curve: non-positive weight") }
+        guard w.allSatisfy(Bspline.isUsableWeight) else { throw CadError.invalidGeometry("curve: weight that is not positive, or out of range") }
         guard ctrl.allSatisfy({ $0.isWithin(Bspline.maxMagnitude) }) else {
             throw CadError.invalidGeometry("curve: control point that is not finite")
         }
@@ -242,7 +246,7 @@ public struct NurbsSurface: Sendable {
         guard ctrl.count == nu * nv else { throw CadError.invalidGeometry("surface: control net size mismatch") }
         let w = weights ?? [Double](repeating: 1, count: ctrl.count)
         guard w.count == ctrl.count else { throw CadError.invalidGeometry("surface: weight count mismatch") }
-        guard w.allSatisfy({ $0 > 0 && $0.isFinite }) else { throw CadError.invalidGeometry("surface: non-positive weight") }
+        guard w.allSatisfy(Bspline.isUsableWeight) else { throw CadError.invalidGeometry("surface: weight that is not positive, or out of range") }
         guard ctrl.allSatisfy({ $0.isWithin(Bspline.maxMagnitude) }) else {
             throw CadError.invalidGeometry("surface: control point that is not finite")
         }

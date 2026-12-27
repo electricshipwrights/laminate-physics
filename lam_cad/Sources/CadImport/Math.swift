@@ -151,8 +151,9 @@ public struct Frame: Sendable {
     let period = hi - lo
     if !(period > 0) || (x >= lo && x <= hi) { return x }
     // Not a number, or so far out that the quotient is not: there is no meaningful wrap.
-    guard x.isFinite, period.isFinite else { return lo }
-    return x - ((x - lo) / period).rounded(.down) * period
+    let turns = ((x - lo) / period).rounded(.down)
+    guard turns.isFinite else { return lo }
+    return x - turns * period
 }
 
 /// Axis-aligned bounding box.

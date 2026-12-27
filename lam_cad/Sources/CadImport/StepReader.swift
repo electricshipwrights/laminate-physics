@@ -587,13 +587,15 @@ struct StepReader {
         guard let p = core[0].int, let q = core[1].int, let rows = core[2].list, !rows.isEmpty else {
             throw CadError.malformed("B-spline surface without degrees or control points")
         }
-        let nu = rows.count
-        let nv = rows[0].refs.count
+        // Every row is counted before room is set aside for the net: the first row's length times
+        // the number of rows is only a size once the rows are known to be that long.
+        let rowIds = rows.map { $0.refs }
+        let nu = rowIds.count
+        let nv = rowIds[0].count
+        guard nv > 0, rowIds.allSatisfy({ $0.count == nv }) else { throw CadError.malformed("B-spline surface control net is not rectangular") }
         var ctrl: [V3] = []
         ctrl.reserveCapacity(nu * nv)
-        for row in rows {
-            let ids = row.refs
-            guard ids.count == nv else { throw CadError.malformed("B-spline surface control net is not rectangular") }
+        for ids in rowIds {
             for pid in ids {
                 guard let pt = point(pid) else { throw CadError.malformed("B-spline surface control point #\(pid) is missing") }
                 ctrl.append(pt)

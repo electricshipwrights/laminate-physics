@@ -174,6 +174,42 @@ final class RobustnessTests: XCTestCase {
         XCTAssertGreaterThan(mesh.bounds.hi.y, 1e9)
     }
 
+    func testStepControlNetWithRowsOfDifferentLength() throws {
+        // Ten thousand points in the first row, then a hundred thousand empty rows: the product
+        // is a billion control points that the file does not have.
+        let first = [String](repeating: "#1", count: 10_000).joined(separator: ",")
+        let empty = [String](repeating: "()", count: 100_000).joined(separator: ",")
+        let file = step(
+            """
+            #1=CARTESIAN_POINT('',(0.,0.,0.));
+            #2=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((\(first)),\(empty)),.UNSPECIFIED.,.F.,.F.,.F.,(2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);
+            #3=ADVANCED_FACE('',(),#2,.T.);
+            #4=OPEN_SHELL('',(#3));
+            #5=SHELL_BASED_SURFACE_MODEL('',(#4));
+            """)
+        let started = Date()
+        let model = try CadImporter.read(file)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 30)
+        XCTAssertTrue(model.faces.isEmpty)
+        XCTAssertTrue((Array(model.skipped.keys) + model.warnings).contains { $0.contains("not rectangular") }, "\(model.skipped) \(model.warnings)")
+    }
+
+    func testWeightsOutOfRangeAreRefused() throws {
+        let line = [V3(0, 0, 0), V3(1, 0, 0), V3(2, 1, 0)]
+        let net = [V3(0, 0, 0), V3(0, 1, 0), V3(1, 0, 0), V3(1, 1, 0)]
+        // Too large overflows the weighted sum; too small vanishes from the divisor.
+        for w in [1e300, 1e-300, 1e101, 1e-101, Double.infinity, .nan, 0, -1] {
+            XCTAssertThrowsError(try NurbsCurve(degree: 2, knots: [0, 0, 0, 1, 1, 1], ctrl: line, weights: [1, w, 1]), "\(w)")
+            XCTAssertThrowsError(
+                try NurbsSurface(degU: 1, degV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], nu: 2, nv: 2, ctrl: net, weights: [1, w, 1, 1]), "\(w)")
+        }
+        let curve = try NurbsCurve(degree: 2, knots: [0, 0, 0, 1, 1, 1], ctrl: line, weights: [1e-100, 1, 1e100])
+        XCTAssertTrue(curve.evaluate(0.5).isWithin(10))
+        // Wrapping a parameter whose distance from the interval is itself out of range.
+        XCTAssertTrue(wrapPeriodic(1.7e308, -1e308, 0).isFinite)
+        XCTAssertEqual(wrapPeriodic(7, 0, 2), 1)
+    }
+
     func testStepSharedCompositeCurveIsBounded() throws {
         // Twelve levels of a composite curve that lists the level below ten times: 10^12 pieces.
         var lines = [
@@ -356,6 +392,10 @@ final class RobustnessTests: XCTestCase {
     func testTextThatOnlyLooksLikeIgesIsUnrecognized() throws {
         let prose = Array((String(repeating: "x", count: 72) + "Something else entirely\n").utf8)
         XCTAssertNil(CadImporter.detectFormat(prose))
+        // A line that ends at the section letter, or has it followed by blanks only, has no sequence number.
+        XCTAssertNil(CadImporter.detectFormat(Array((String(repeating: "x", count: 72) + "S\nmore\n").utf8)))
+        XCTAssertNil(CadImporter.detectFormat(Array((String(repeating: "x", count: 72) + "S       \nmore\n").utf8)))
+        XCTAssertEqual(CadImporter.detectFormat(Array((String(repeating: " ", count: 72) + "S      1\n").utf8)), .iges)
         XCTAssertThrowsError(try CadImporter.read(prose)) { error in
             guard case CadError.unsupportedFormat = error else { return XCTFail("\(error)") }
         }
@@ -891,7 +931,7 @@ final class RobustnessTests: XCTestCase {
                     for k in 0..<8 { d[at + k] = UInt8(truncatingIfNeeded: v >> UInt64(8 * k)) }
                 case 4:
                     // A stretch of the file copied somewhere else (chunks land inside other chunks).
-                    let n = 4 + rng.below(64)
+                    let n = min(4 + rng.below(64), d.count - 33)
                     let from = 32 + rng.below(d.count - 32 - n), to = 32 + rng.below(d.count - 32 - n)
                     d.replaceSubrange(to..<(to + n), with: Array(d[from..<(from + n)]))
                 default: d.removeLast(1 + rng.below(min(d.count - 40, 400)))

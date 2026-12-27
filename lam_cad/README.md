@@ -119,7 +119,8 @@ overflow or an allocation sized by a number the file merely states:
 | Pieces of one STEP edge or profile curve | 20,000 | the edge or profile is skipped |
 | Nesting of Rhino chunks | 64 levels | the object is skipped |
 | Compressed Rhino buffer | 1 GiB, and at most 1032 times its compressed size | the object is skipped |
-| Coordinate, knot or weight magnitude | `1e100` | the face or triangle is skipped |
+| Coordinate or knot magnitude | `1e100` | the face or triangle is skipped |
+| Spline weight | `1e-100` to `1e100` | the curve or surface is skipped |
 | Spline degree | 255 | the curve or surface is skipped |
 | Output triangles | 4,000,000 | `tol` and `maxEdge` are loosened |
 

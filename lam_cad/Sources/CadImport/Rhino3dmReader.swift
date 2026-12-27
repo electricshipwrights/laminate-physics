@@ -871,9 +871,11 @@ enum Rhino3dmReader {
             // Every object is held until the model is put together, so the ceiling on mesh
             // triangles has to apply here: compressed vertex buffers expand a thousandfold.
             if case .mesh(let triangles) = item.object {
-                meshTriangles += triangles.count
-                if meshTriangles > CadModel.maxMeshTriangles {
+                // A mesh that is turned away does not count against the ones that follow it.
+                if triangles.count > CadModel.maxMeshTriangles - meshTriangles {
                     item.object = .unreadable("mesh beyond the limit of \(CadModel.maxMeshTriangles) triangles")
+                } else {
+                    meshTriangles += triangles.count
                 }
             }
             byId[item.id] = items.count

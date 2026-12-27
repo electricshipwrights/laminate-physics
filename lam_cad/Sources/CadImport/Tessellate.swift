@@ -102,11 +102,11 @@ public enum Tessellator {
             let t = tol, me = maxEdge
             forEachFace { i in box.set(i, SurfaceSampling(surface: model.faces[i].surface, tol: t, maxEdge: me)) }
             samplings = box.values()
-            let estimate = samplings.reduce(0) { $0 + 2 * $1.cellCount }
-            if estimate <= options.maxTriangles || attempt == attempts - 1 { break }
+            let estimate = samplings.reduce(0.0) { $0 + 2 * $1.cellCount }
+            if estimate <= Double(options.maxTriangles) || attempt == attempts - 1 { break }
             // The count goes with 1 / tol where curvature sets the size and with 1 / maxEdge^2
             // where the edge limit does, so both give way.
-            let grow = 1.25 * Double(estimate) / Double(max(options.maxTriangles, 1))
+            let grow = 1.25 * estimate / Double(max(options.maxTriangles, 1))
             tol *= grow
             maxEdge *= grow.squareRoot()
             if attempt == 0 {
@@ -117,7 +117,7 @@ public enum Tessellator {
         // at its division limit whatever the tolerance, so loosening it never gets there. The
         // limit itself then gives way.
         var divisionLimit = SurfaceSampling.defaultMaxDivisions
-        while divisionLimit > 1, samplings.reduce(0, { $0 + 2 * $1.cellCount }) > options.maxTriangles {
+        while divisionLimit > 1, samplings.reduce(0.0, { $0 + 2 * $1.cellCount }) > Double(options.maxTriangles) {
             divisionLimit /= 2
             let box = Slots<SurfaceSampling>(count: nf)
             let t = tol, me = maxEdge, limit = divisionLimit

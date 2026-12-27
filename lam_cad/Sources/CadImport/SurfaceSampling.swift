@@ -202,7 +202,8 @@ final class SurfaceSampling: @unchecked Sendable {
     }
 
     /// Grid cells of the untrimmed surface at the current divisions.
-    var cellCount: Int { uDiv.reduce(0, +) * vDiv.reduce(0, +) }
+    /// A floating-point number: summed over the faces of a large model it can pass any integer.
+    var cellCount: Double { Double(uDiv.reduce(0, +)) * Double(vDiv.reduce(0, +)) }
 
     private static func lines(_ br: [Double], _ div: [Int]) -> [Double] {
         var out: [Double] = []

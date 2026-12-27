@@ -16,9 +16,11 @@ public enum CadImporter {
         // IGES: fixed 80-column records with the section letter in column 73.
         var eol = 0
         while eol < data.count && data[eol] != 0x0A && data[eol] != 0x0D { eol += 1 }
-        // The start section's sequence number fills columns 74 to 80.
-        if eol >= 73 && data[72] == 0x53 && data[73..<min(eol, 80)].allSatisfy({ $0 == 0x20 || ($0 >= 0x30 && $0 <= 0x39) }) {
-            return .iges
+        // The start section's sequence number fills columns 74 to 80: blanks, then digits.
+        if eol >= 74 && data[72] == 0x53 {
+            let sequence = data[73..<min(eol, 80)]
+            func isDigit(_ c: UInt8) -> Bool { c >= 0x30 && c <= 0x39 }
+            if sequence.allSatisfy({ $0 == 0x20 || isDigit($0) }) && sequence.contains(where: isDigit) { return .iges }
         }
         switch (fileName ?? "").split(separator: ".").last.map({ $0.lowercased() }) {
         case "step", "stp", "p21": return .step
