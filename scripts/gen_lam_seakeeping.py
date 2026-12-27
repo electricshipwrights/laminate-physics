@@ -2499,8 +2499,8 @@ if __name__ == "__main__":
             },
             {
                 "id": "sk5_stretched_vof_vel_step",
-                "tol": 1e-5,
-                "g3_budget": "F32 833:1 stretched air-water p_rgh density shift (rho(alpha_new) - rho(alpha_old))*g*z amplifies F32 alpha rounding",
+                "tol": 5e-5,
+                "g3_budget": "F32 833:1 stretched air-water p_rgh density shift (rho(alpha_new) - rho(alpha_old))*g*z amplifies ~4e-8 F32 alpha rounding to ~4e-5 Pa (~3.6e-5 rel on ~1 Pa cells)",
                 "max_dispatches": 45,
                 "max_w_dyn": 3070.0,
                 "tests": wrap_sk_s_tests(so.oracle_sk5_stretched_vof_vel_step, sg_a3, sg_b3, with_sea=True),
