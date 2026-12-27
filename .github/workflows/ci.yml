@@ -28,7 +28,7 @@ jobs:
 
       - name: Verify Bazel build-graph sync & @grad CI matrix
         run: |
-          bazel test //bazel:build_graph_sync_test
+          bazel test //bazel:build_graph_sync_test //bazel:lamp_guides_test
           python3 - <<'PY'
           import re, subprocess, sys
           detected = sorted(

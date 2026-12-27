@@ -1,10 +1,13 @@
 exports_files([
+    "BUILD.bazel",
     "laminate.toml",
     "requirements.txt",
 ])
 
 # All 25 Lam Studio .lamp plugins (cached per-target by Bazel disk/remote cache).
 # Build with: bazel build --repo_env=LAM_BIN=/path/to/lam //:studio_lamps
+# Every bundle listed here needs a sibling `<pkg>/<name>.guide.md`, which ships inside the plugin as `guide.md`
+# and is what Lam Studio's `describe_solver` shows to MCP agents (checked by `//bazel:lamp_guides_test`).
 filegroup(
     name = "studio_lamps",
     srcs = [
