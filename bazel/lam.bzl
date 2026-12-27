@@ -123,7 +123,14 @@ lam_swift_compile = rule(
 
 def _lam_lamp_compile_impl(ctx):
     bundle_name = ctx.attr.bundle_name or ctx.label.name
-    out_dir = ctx.actions.declare_directory(bundle_name + ".lamp")
+    guide = ctx.file.guide
+
+    # The shipped bundle is always `<pkg>/<bundle>.lamp`. With a guide, kernels compile into a private tree and a
+    # second, cheap action adds `guide.md`, so editing the guide never recompiles the kernels.
+    if guide:
+        out_dir = ctx.actions.declare_directory("_%s_kernels/%s.lamp" % (ctx.label.name, bundle_name))
+    else:
+        out_dir = ctx.actions.declare_directory(bundle_name + ".lamp")
     lam_bin = ctx.executable._lam
     corpus = ctx.file.corpus
     inputs = depset(
@@ -156,13 +163,30 @@ def _lam_lamp_compile_impl(ctx):
             ctx.attr.metallib,
         ),
     )
-    return [DefaultInfo(files = depset([out_dir]))]
+    if not guide:
+        return [DefaultInfo(files = depset([out_dir]))]
+
+    bundle_dir = ctx.actions.declare_directory(bundle_name + ".lamp")
+    ctx.actions.run_shell(
+        inputs = [out_dir, guide],
+        outputs = [bundle_dir],
+        arguments = [out_dir.path, guide.path, bundle_dir.path],
+        # -L: sandboxed inputs are symlinks, and the bundle must hold real files so it can be copied into Lam Studio.app.
+        command = 'set -eu; mkdir -p "$3"; cp -RL "$1"/. "$3"/; cp -L "$2" "$3"/guide.md',
+        mnemonic = "LamLampGuide",
+        progress_message = "Adding guide.md to %s.lamp" % bundle_name,
+    )
+    return [DefaultInfo(files = depset([bundle_dir]))]
 
 lam_lamp_compile = rule(
     implementation = _lam_lamp_compile_impl,
     attrs = {
         "bundle_name": attr.string(default = ""),
         "corpus": attr.label(allow_single_file = [".lay"], mandatory = True),
+        "guide": attr.label(
+            allow_single_file = [".md"],
+            doc = "Agent-facing guide, shipped in the bundle as `guide.md` and served by Lam Studio's `describe_solver`.",
+        ),
         "deps": attr.label_list(providers = [LamLibraryInfo]),
         "metallib": attr.string(default = "auto", values = ["auto", "require", "off"]),
         "gomemlimit": attr.string(default = "5GiB"),
@@ -766,7 +790,11 @@ def lam_corpus(
         grad_timeout = "long",
         lamp_metallib = "auto",
         extra_tags = []):
-    """Declares a Laminate corpus library and its VM, C99, Metal, @grad, and Swift targets."""
+    """Declares a Laminate corpus library and its VM, C99, Metal, @grad, Swift, and `.lamp` plugin targets.
+
+    A sibling `<lay stem>.guide.md` is picked up automatically and shipped inside the `.lamp` plugin as `guide.md`.
+    `bazel/check_lamp_guides.py` requires one for every bundle in `//:studio_lamps`.
+    """
     srcs = [lay] + ([lam] if lam else [])
     lib_name = name + "_lib"
 
@@ -872,10 +900,16 @@ def lam_corpus(
         tags = ["swift"] + extra_tags,
         size = "small",
     )
+    lay_file = lay[1:] if lay.startswith(":") else lay
+    guides = [] if "//" in lay_file else native.glob(
+        [lay_file[:-len(".lay")] + ".guide.md"],
+        allow_empty = True,
+    )
     lam_lamp_compile(
         name = name + "_lamp",
         bundle_name = name,
         corpus = lay,
+        guide = guides[0] if guides else None,
         deps = [":" + lib_name],
         metallib = lamp_metallib,
         tags = ["manual"] + extra_tags,
