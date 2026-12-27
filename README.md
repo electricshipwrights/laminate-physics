@@ -30,6 +30,12 @@ The solvers progress from fast inviscid approximations to full 3D viscous and tw
 | [`lam_sdf_brick/`](lam_sdf_brick/) | `sdf_brick_test.lay`, `sdf_raymarch.{lam,lay}` | Verification and `@grad` tests for $C^1$ quadratic B-spline SDF bricks and two-level sparse-fine/coarse hull atlases, plus 3 GPU sphere-tracing / cut-cell / adjoint renderers. |
 | [`lam_sdf_foil/`](lam_sdf_foil/) | `sdf_foil_test.lay` | Analytic 2D/3D H105 hydrofoil section and finite-span planform SDFs, hybrid hull-brick + foil CSG composition, and `@grad` verification kernels. |
 
+### CAD import
+
+| Package | Modules | Description |
+|---|---|---|
+| [`lam_cad/`](lam_cad/) | `cad_import.lamp` (Swift) | Native plugin that reads STEP, IGES, and Rhino 3DM files and returns outward-oriented `MeshTri[F32]` triangles within a requested chordal tolerance, ready for `lam_sdf_brick/sdf_mesh_bake.lay`. Pure Swift (no Open CASCADE / openNURBS); kernels `cad_scan`, `cad_tris`, `cad_faces` run on the CPU. |
+
 ### Single-phase viscous flow (Lattice Boltzmann)
 
 | Package | Modules | Description |
