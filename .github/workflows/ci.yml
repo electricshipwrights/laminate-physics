@@ -182,6 +182,12 @@ jobs:
           cache-scope: focused
           install-python-deps: "true"
 
+      - name: Verify the validation scorecard matches its recorded runs
+        run: |
+          python3 scripts/scorecard.py check
+          # Informational: suites whose inputs changed since they were measured (re-measuring needs Apple Metal).
+          python3 scripts/scorecard.py stale
+
       - name: Run all focused scripts/test_*.py suites
         run: bazel test --config=focused //...
 

@@ -31,7 +31,33 @@ Electric Shipwrights is a **non-commercial** open-research effort. To guarantee 
 
 ---
 
+## Scorecard
+
+[`SCORECARD.md`](SCORECARD.md) is the measured-versus-reference state of every active solver: which suites ran, which accuracy targets are met, and the misses ranked by size. It is generated from recorded runs and is never edited by hand. Where a hand-written table further down this page or under `docs/` disagrees with it, the scorecard is the current measurement.
+
+```bash
+python3 scripts/scorecard.py all                 # run every suite, score, render (about 8 h on an M4 Max, 3 h of it `hullwave_seakeeping`; needs Apple Metal and the baked bricks)
+python3 scripts/scorecard.py all --stale         # only the suites whose inputs changed since they were measured
+python3 scripts/scorecard.py all --tier fast     # the suites that need no GPU
+python3 scripts/scorecard.py all --only journee  # one suite (ids: `python3 scripts/scorecard.py list`)
+python3 scripts/scorecard.py stale               # what is out of date, and why
+python3 scripts/scorecard.py diff OLD.json       # checks that moved or flipped against an earlier validation/scorecard.json
+python3 scripts/scorecard.py rescan              # re-read pass / fail lines from the kept logs after changing the log scraper
+git add $(python3 scripts/scorecard.py files)    # stage a refreshed scorecard: the two generated files, the run records, the result files
+python3 scripts/scorecard.py check               # CI: registry complete; scorecard.json and SCORECARD.md match the recorded runs
+```
+
+- **Suites** are declared in [`scripts/scorecard_suites.py`](../scripts/scorecard_suites.py): the runner, its arguments, the bricks it needs, and a function that turns its result JSON into checks. Every `scripts/validate_*.py` and `scripts/run_*.py` must be a suite or be listed in `EXCLUDED` with a reason, so a new runner cannot be left out silently. Runners for the archived solvers are excluded.
+- **`run`** is the only command that executes a solver. For each suite it records the exit code, wall time, commit, compiler pin, a hash of the suite's inputs, and the `[PASS]` / `[FAIL]` lines of the log in `validation/results/scorecard/runs/`. A runner that takes `--json-out` writes to `validation/results/scorecard/raw/`; the others keep writing their own result file (for example `lam_seakeeping/seakeeping_results.json`), whose hash is recorded.
+- **Committing a run.** `scorecard.py files` lists what a refreshed scorecard consists of. Runners also rewrite a few tracked files it does not use (the version stamp in `lam_vof/generated_vof3d_pipeline.metal`, timing figures in `docs/self_propulsion_lamp.svg` and `validation/results/lamp_prop_cad_sdf_bake_bench.json`); discard those with `git checkout --` unless you mean to update them.
+- **`score`** and **`render`** read only those recorded files, so they and `check` run on any machine. A result file that no longer matches its recorded hash is refused: re-run the suite through `scorecard.py run` instead of calling the runner directly.
+- **Targets** are accuracy goals, not regression bounds. They come from `future_phase_gates` in [`baselines.json`](baselines.json), and from `scorecard_targets` there for quantities with no gate of their own. Missing a target never fails a runner. Regression bounds stay where they were, enforced by each runner and visible in the scorecard as its exit status and log lines.
+- **Stale** means the content of a suite's inputs has changed since it was measured: its solver `.lam` / `.lay` sources, the runner and every script it imports, the compiler pin, the literature files it names, and the `baselines.json` sections it reads. The scorecard keeps showing the last measurement until the suite is re-run.
+- **Closures.** The hull-drag runners report every case with SA, Vreman LES, k-ω SST, and k-ω SST with geometric PLIC side by side, so the pipeline `AGENTS.md` prefers is measured next to the ones it replaced.
+
 ## Running the Validation Suite
+
+Each runner can also be called on its own:
 
 ```bash
 # Full Phase 1 (M1) validation on both 64-bit C99 oracle and live Apple Silicon Metal GPU
@@ -43,20 +69,8 @@ python3 scripts/run_validation.py --backend c
 # Run targeted subset(s): analytic, hydro, kochin, ad
 python3 scripts/run_validation.py --only analytic,hydro
 
-# Full Phase 2 (M2) Free-Surface Rankine BEM & Coupled Sinkage-Trim Equilibrium validation
-# Enforces `future_phase_gates.M2_rankine_fs` AND `m2_regression_bounds` from `validation/baselines.json`
-# Exit codes: 2 on regression vs recorded baseline bounds, 1 on roadmap-gate gap only, 0 on all pass
-python3 scripts/validate_rankine_m2.py
-python3 scripts/validate_rankine_m2.py --mode regression   # CI regression-only gate (0 if no regressions, 2 on regression)
-python3 scripts/validate_rankine_m2.py --backend metal --only kelvin,wigley
-
-# 3D Cut-Cell SDFBrick Wave Solver validation (`future_phase_gates.W1_wave_ib` in `validation/baselines.json`)
-# Runs all 7 benchmarks including `eq` by default; fails if baked bricks for benchmarks 4-7 are absent unless `--skip-missing-bricks` is passed
-python3 scripts/validate_wave_ib.py
-python3 scripts/validate_wave_ib.py --only michell,kajitani,cat --skip-missing-bricks
-
-# Score recorded GPU results (VOF, LES, interfoam, seakeeping, Journée EFD) against `future_phase_gates` in `validation/baselines.json`.
-# Runs no solver: re-run the benchmark scripts first, or it scores the checked-in result JSONs, some of which are archived.
+# Score six recorded result files (VOF, LES, interfoam, seakeeping, Journée EFD) against `future_phase_gates`.
+# The scorecard includes these targets; this prints them on their own. Runs no solver.
 # Exit codes: 1 if any target is missed, 2 if results cannot be read, 0 if all targets are met
 python3 scripts/check_validation_targets.py
 
@@ -70,7 +84,7 @@ python3 scripts/validate_viscous_hydrofoil.py --fine --strict  # adds c=96 2D co
 
 # Hummingbird (NACRA F18) OpenFOAM v2512 cross-code benchmark (`HB-1`..`HB-9`)
 # Requires baked brick `validation/bricks/hummingbird` (`python3 scripts/bake_reference_bricks.py --only hummingbird`) for HB-4..HB-8
-python3 scripts/validate_hummingbird.py                        # HB-1..4,6 (C99: hydro, kochin, rankine, wave_ib, 2-DOF trim)
+python3 scripts/validate_hummingbird.py                        # HB-1..2 (C99: hydro, kochin)
 python3 scripts/validate_hummingbird.py --all --backend metal  # HB-1..8 (adds GPU interfoam, seakeeping & 14-case parametric sweep)
 python3 scripts/validate_hummingbird.py --only parametric --backend metal  # HB-8 only (~36 s cached GPU)
 
@@ -98,21 +112,6 @@ Measured with Laminate v2 (`lam` C99 64-bit oracle + Apple Silicon Metal `df64`/
 | **K3** | Wigley Catamaran interference $\tau$ (Insel & Molland 1992 geometry, 15 cases) | Port-regression vs Chine | `k1_quad_gauss9`, `k4_wave_resistance` | `0.043%` max vs Chine baseline (gate `<= 0.50%`, all 15 match to 3 decimals) | `1.12e-14` (`df64`) |
 | **K4** | Digitized Southampton NPL 4b Catamaran sweep (Report 71, 5 cases) | Port-regression vs Chine + EFD (Report 71) | `k1_quad_gauss9`, `k4_wave_resistance` | `1.865%` max vs Chine (gate `<= 2.0%`); **`10.31%`** max vs EFD (gate `<= 15.0%`: `-2.83%` s0.2, `+6.32%` s0.3, `+10.31%` s0.4, `+5.82%` s0.5, `-1.26%` $F_n=0.80$) | `7.24e-15` (`df64`) |
 | **AD1** | Thin Wigley end-to-end mesh wave-drag & 8,064-coord reverse AD | Self-consistency + central FD | `kochinMeshRw`, `ad0`/`ad1`/`ad2` | `0.00` primal parity vs `k4`; `5.07e-7` central-FD max rel (gate `< 1e-5`) | `9.04e-15` / `6.04e-11` (`df64`) |
-
----
-
-## Phase 2 (M2) Verification Scorecard (`scripts/validate_rankine_m2.py`)
-
-`scripts/validate_rankine_m2.py` reads and enforces both the roadmap gates in `validation/baselines.json` (`future_phase_gates.M2_rankine_fs`) and tighter per-point regression bounds (`m2_regression_bounds`), distinguishing new regressions (exit `2`) from known gaps to the roadmap gates (exit `1`, or exit `0` under `--mode regression`). Measured on 64-bit C99 against current sources (overall status: **FAIL — 16 roadmap gate gaps, 0 regressions**):
-
-| ID | Benchmark | Recorded Gate (`baselines.json`) | Measured Result (64-bit C99) | Gate Status |
-|---|---|---|---|---|
-| **M2-1** | Lord Kelvin (1887) 3D ship-wave dispersion & bow/midship signature ($L=4\text{ m}$, `M=1,088`) | $\lambda$ rel err `<= 3.0%` | $F_n=0.289$: `2.40%` (`PASS`); $F_n=0.354$: `3.40%` (`GAP`); bow crest `+28.5/+37.4 mm`, midship trough `-14.0/-26.2 mm` | **FAIL** (1/2) |
-| **M2-2** | Kajitani et al. (1983) / 17th ITTC Wigley wave resistance ($L=2.5\text{ m}$, 6 $F_n$, `M=784`) | $C_w$ vs EFD `<= 15.0%` / pt | $C_w \times 10^3 = 0.693 \to 2.234$ (`0.673–0.855×` EFD; rel err `14.51%`–`32.72%`; only $F_n=0.354$ within 15%), squat `-13.3..-43.3 N` | **FAIL** (5/6) |
-| **M2-3** | Lamb (1932) / Duncan (1983) submerged NACA0012 trailing wave train ($h/c=1.034$) | $\lambda \le 3.0\%$, amplitude $\le 10.0\%$ (2D Lamb ref) | $\lambda=0.4094$ vs $0.4101\text{ m}$ (`0.15%`, `PASS`); 3D centerline $A=2.207\text{ mm}$ vs 2D infinite-span Lamb $3.143\text{ mm}$ (`29.79%`, `GAP` — includes known 3D lateral-spreading offset vs 2D reference) | **FAIL** (amp) |
-| **M2-4** | Southampton NPL 4b Catamaran multi-block interference $\tau(S/L)$ at $F_n=0.50$ (Report 71) | $\tau$ vs EFD `<= 10.0%` / pt | `s0.2`: `1.359` vs `1.563` (`13.04%`, `GAP`); `s0.3`: `1.396` vs `1.423` (`1.91%`, `PASS`); `s0.4`: `1.163` vs `1.285` (`9.49%`, `PASS`); `s0.5`: `1.001` vs `1.221` (`18.05%`, `GAP`) | **FAIL** (2/4) |
-| **M2-5** | R/V Athena Model 5365 (Jenkins 1984) hydrostatics & Rankine resistance/trim | $C_T$ vs EFD `<= 2.0%` / pt | Hydrostatics `PASS` ($C_{b,\text{mid}}=0.4632$ vs $0.4775$, `2.99%`; `m2` equilibrium state `(zwl=9.6e-14, theta=2.6e-14, GZ=-2.1e-18)`); $C_T$ err `34.95%` ($F_n=0.28$), `15.81%` ($0.48$), `14.70%` ($0.65$); trim `-0.061° -> +1.139°` vs EFD `+0.069° -> +2.017°` | **FAIL** (3/3 $C_T$) |
-| **M2-6** | Series 64 Model 5s (Wellicome et al. 1999, Report 106) coupled sinkage–trim equilibrium | Trim vs EFD `<= 0.05°` / pt | Coupled `m2` sinkage: `+3.61%`, `-1.14%`, `-9.31%`, `-8.35% T` vs EFD `+1.80%`, `+6.76%`, `+6.86%`, `+6.03% T` (wrong sign at 3/4 speeds; no recorded sinkage gate, regression-bounded); `m2` trim `-0.068°`, `+0.300°`, `+0.681°`, `+0.583°` vs EFD `+0.499°`, `+1.254°`, `+1.468°`, `+1.684°` (`|dTrim| = 0.567°–1.101°`); `r5` at $F_n=0.30$: sink `+1.84% T`, trim `-0.054°` | **FAIL** (4/4 trim) |
 
 ---
 
@@ -159,3 +158,37 @@ Live Apple Silicon Metal GPU & `@grad` validation benchmarks recorded in `valida
 - **DSYHS Added Resistance in Head Seas (`validation/literature/dsyhs_raw_added_resistance.json`, `Fn = 0.25, λ/Lwl = 1.5, A = 14 mm`):** 100% WLS across both yachts; preserves the `Sysser16 > Sysser01` hull-form ranking (`Sysser01 Raw_nd = 0.2444` vs TU Delft `0.1935`; `Sysser16 Raw_nd = 0.5246` vs `0.2815`).
 - **ACE Southern Ocean Equal-Energy JONSWAP 6-DOF Resonant Roll (`validation/literature/ace_full_scale_sea_state.json`, `q = 0.50 @ 1:46.6`, `Hs = 41.8 mm, Tp = 1.471 s`, `24` equal-energy components, `β = 65°, Fr = 0.069`):** Monotonic resonant roll suppression with invariant heave (`5.4 mm`) and pitch (`0.42°`) — `pot_only`: `4.21°` RMS (`8.94°` max) → `BH + Kato/Ikeda`: `3.84°` (`8.03°` max) → `BK + Kato/Ikeda`: `3.58°` (`-15.0%` RMS, `7.40°` max).
 - **End-to-End `@grad` Variational B-Spline Hull + Bilge-Keel Co-Design (`lam_hydro/hull_roll_opt.lay`, `scripts/gen_hull_roll_opt.py`):** Verified across VM, C99, Swift 6, and exhaustive 1,331-coord central-FD `@grad` tests (`med_rel = 2.26e-10`, `max_rel = 8.38e-08`); live compiled C99 `@grad` VJP optimization (`VJP vs FD max_rel = 3.35e-10`) raises live hydrostatic roll damping ratio 3.8× (`ζ: 0.0224 → 0.0844` vs target `0.085`, `BM_T: 0.2775 → 0.1938 m`) while preserving displacement (`+0.20%`).
+
+---
+
+## Archived Solvers
+
+`lam_rankine`, `lam_wave_ib` and `lam_urans` live under `archive/` and are superseded (see [`AGENTS.md`](../AGENTS.md)). Their runners still work and are kept as a record, but they are not part of the scorecard, and the numbers below are not re-measured.
+
+```bash
+# Phase 2 (M2) free-surface Rankine BEM and coupled sinkage-trim equilibrium (`future_phase_gates.M2_rankine_fs`, `m2_regression_bounds`)
+# Exit codes: 2 on regression vs recorded baseline bounds, 1 on roadmap-gate gap only, 0 on all pass
+python3 scripts/validate_rankine_m2.py
+python3 scripts/validate_rankine_m2.py --mode regression
+python3 scripts/validate_rankine_m2.py --backend metal --only kelvin,wigley
+
+# 3D cut-cell SDF brick wave solver (`future_phase_gates.W1_wave_ib`)
+python3 scripts/validate_wave_ib.py
+python3 scripts/validate_wave_ib.py --only michell,kajitani,cat --skip-missing-bricks
+
+# Hummingbird HB-3, HB-4 and HB-6
+python3 scripts/validate_hummingbird.py --include-archived
+```
+
+### Phase 2 (M2) Verification Scorecard (`scripts/validate_rankine_m2.py`)
+
+`scripts/validate_rankine_m2.py` reads and enforces both the roadmap gates in `validation/baselines.json` (`future_phase_gates.M2_rankine_fs`) and tighter per-point regression bounds (`m2_regression_bounds`), distinguishing new regressions (exit `2`) from known gaps to the roadmap gates (exit `1`, or exit `0` under `--mode regression`). Measured on 64-bit C99 against current sources (overall status: **FAIL — 16 roadmap gate gaps, 0 regressions**):
+
+| ID | Benchmark | Recorded Gate (`baselines.json`) | Measured Result (64-bit C99) | Gate Status |
+|---|---|---|---|---|
+| **M2-1** | Lord Kelvin (1887) 3D ship-wave dispersion & bow/midship signature ($L=4\text{ m}$, `M=1,088`) | $\lambda$ rel err `<= 3.0%` | $F_n=0.289$: `2.40%` (`PASS`); $F_n=0.354$: `3.40%` (`GAP`); bow crest `+28.5/+37.4 mm`, midship trough `-14.0/-26.2 mm` | **FAIL** (1/2) |
+| **M2-2** | Kajitani et al. (1983) / 17th ITTC Wigley wave resistance ($L=2.5\text{ m}$, 6 $F_n$, `M=784`) | $C_w$ vs EFD `<= 15.0%` / pt | $C_w \times 10^3 = 0.693 \to 2.234$ (`0.673–0.855×` EFD; rel err `14.51%`–`32.72%`; only $F_n=0.354$ within 15%), squat `-13.3..-43.3 N` | **FAIL** (5/6) |
+| **M2-3** | Lamb (1932) / Duncan (1983) submerged NACA0012 trailing wave train ($h/c=1.034$) | $\lambda \le 3.0\%$, amplitude $\le 10.0\%$ (2D Lamb ref) | $\lambda=0.4094$ vs $0.4101\text{ m}$ (`0.15%`, `PASS`); 3D centerline $A=2.207\text{ mm}$ vs 2D infinite-span Lamb $3.143\text{ mm}$ (`29.79%`, `GAP` — includes known 3D lateral-spreading offset vs 2D reference) | **FAIL** (amp) |
+| **M2-4** | Southampton NPL 4b Catamaran multi-block interference $\tau(S/L)$ at $F_n=0.50$ (Report 71) | $\tau$ vs EFD `<= 10.0%` / pt | `s0.2`: `1.359` vs `1.563` (`13.04%`, `GAP`); `s0.3`: `1.396` vs `1.423` (`1.91%`, `PASS`); `s0.4`: `1.163` vs `1.285` (`9.49%`, `PASS`); `s0.5`: `1.001` vs `1.221` (`18.05%`, `GAP`) | **FAIL** (2/4) |
+| **M2-5** | R/V Athena Model 5365 (Jenkins 1984) hydrostatics & Rankine resistance/trim | $C_T$ vs EFD `<= 2.0%` / pt | Hydrostatics `PASS` ($C_{b,\text{mid}}=0.4632$ vs $0.4775$, `2.99%`; `m2` equilibrium state `(zwl=9.6e-14, theta=2.6e-14, GZ=-2.1e-18)`); $C_T$ err `34.95%` ($F_n=0.28$), `15.81%` ($0.48$), `14.70%` ($0.65$); trim `-0.061° -> +1.139°` vs EFD `+0.069° -> +2.017°` | **FAIL** (3/3 $C_T$) |
+| **M2-6** | Series 64 Model 5s (Wellicome et al. 1999, Report 106) coupled sinkage–trim equilibrium | Trim vs EFD `<= 0.05°` / pt | Coupled `m2` sinkage: `+3.61%`, `-1.14%`, `-9.31%`, `-8.35% T` vs EFD `+1.80%`, `+6.76%`, `+6.86%`, `+6.03% T` (wrong sign at 3/4 speeds; no recorded sinkage gate, regression-bounded); `m2` trim `-0.068°`, `+0.300°`, `+0.681°`, `+0.583°` vs EFD `+0.499°`, `+1.254°`, `+1.468°`, `+1.684°` (`|dTrim| = 0.567°–1.101°`); `r5` at $F_n=0.30$: sink `+1.84% T`, trim `-0.054°` | **FAIL** (4/4 trim) |

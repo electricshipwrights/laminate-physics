@@ -1,0 +1,95 @@
+name: Validation scorecard
+
+# Re-measures the validation suites on Apple Metal and proposes the refreshed scorecard as a pull
+# request. GitHub-hosted runners have no Metal GPU, so this needs a self-hosted Apple Silicon runner
+# with Xcode, Bazel, Go, numpy, and OpenCASCADE (`DRAWEXE`, for the CAD bricks).
+#
+# It is opt-in: the job is skipped until the repository variable SCORECARD_RUNNER is "true". There is
+# no schedule; to keep the scorecard current, add one below once a runner is registered, for example
+#
+#   schedule:
+#     - cron: "0 9 * * *"
+#
+# A scheduled run re-measures only the suites `scorecard.py stale` lists.
+
+on:
+  workflow_dispatch:
+    inputs:
+      suites:
+        description: "'stale' (inputs changed since measured), 'all', or comma-separated suite ids"
+        required: false
+        default: stale
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: validation-scorecard
+  cancel-in-progress: false
+
+jobs:
+  scorecard:
+    name: Re-measure the validation scorecard (Apple Metal)
+    if: vars.SCORECARD_RUNNER == 'true'
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 720
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the pinned lam compiler
+        run: bazel build @lam_compiler//:lam
+
+      - name: Bake the reference and CAD bricks
+        run: |
+          python3 scripts/bake_reference_bricks.py
+          python3 scripts/bake_cad_bricks.py
+
+      - name: Run, score and render
+        env:
+          SUITES: ${{ inputs.suites || 'stale' }}
+        run: |
+          cp validation/scorecard.json "$RUNNER_TEMP/scorecard_before.json"
+          case "$SUITES" in
+            stale) selection=(--stale) ;;
+            all)   selection=() ;;
+            *)     selection=(--only "$SUITES") ;;
+          esac
+          # A suite that fails is a result to record, not a reason to drop the others.
+          python3 scripts/scorecard.py all "${selection[@]}" || echo "::warning::at least one suite failed or could not be scored; see validation/SCORECARD.md"
+          python3 scripts/scorecard.py check
+
+      - name: Summarize what moved
+        run: |
+          {
+            echo '### Scorecard changes'
+            echo '```'
+            python3 scripts/scorecard.py diff "$RUNNER_TEMP/scorecard_before.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open a pull request with the refreshed scorecard
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Only the scorecard and the result files it is scored from. Runners also rewrite a few tracked
+          # files it does not use (a generated Metal snapshot's version stamp, timing figures); those stay out.
+          python3 scripts/scorecard.py files | xargs git add --
+          if git diff --cached --quiet; then
+            echo "Nothing changed."
+            exit 0
+          fi
+          branch="scorecard/run-${GITHUB_RUN_ID}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -m "Refresh validation scorecard"
+          git push origin "$branch"
+          {
+            echo "Re-measured on a self-hosted Apple Silicon runner by the Validation scorecard workflow (run ${GITHUB_RUN_ID})."
+            echo
+            echo '```'
+            python3 scripts/scorecard.py diff "$RUNNER_TEMP/scorecard_before.json"
+            echo '```'
+          } > "$RUNNER_TEMP/pr_body.md"
+          gh pr create --base "$GITHUB_REF_NAME" --head "$branch" --title "Refresh validation scorecard" --body-file "$RUNNER_TEMP/pr_body.md"

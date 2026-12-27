@@ -494,5 +494,26 @@
       "bh_kato_ikeda":  { "roll_rms_deg": 3.84, "roll_max_deg": 8.03, "heave_rms_mm": 5.4, "pitch_rms_deg": 0.42 },
       "bk_kato_ikeda":  { "roll_rms_deg": 3.58, "roll_max_deg": 7.40, "heave_rms_mm": 5.4, "pitch_rms_deg": 0.42 }
     }
+  },
+  "scorecard_targets": {
+    "description": "Default accuracy targets applied by scripts/scorecard_suites.py to benchmarks that have no dedicated gate under future_phase_gates. They are goals for the generated validation/SCORECARD.md, not regression bounds: missing one never fails a runner. A benchmark with its own gate (M1, A1, L1, V1, S1, U1) keeps that gate.",
+    "resistance_rel": 0.15,
+    "force_rel": 0.15,
+    "lift_rel": 0.10,
+    "motion_rao_rel": 0.10,
+    "added_resistance_rel": 0.20,
+    "period_rel": 0.05,
+    "hydrostatics_rel": 0.05,
+    "rest_buoyancy_rel": 0.01,
+    "_rationales": {
+      "resistance_rel": "Calm-water resistance or drag vs towing tank. Same 15% as K2_kochin_efd.wigley_kajitani_cw_rel and U1_urans_foil.naca_cd_rel, and the figure validation/LITERATURE_VALIDATION_REPORT.md has used informally for hull drag.",
+      "force_rel": "Side force, yaw moment and other steady forces vs captive-model data; held to the resistance target.",
+      "lift_rel": "Lift of 3D wings, rudders and foils vs wind-tunnel or towing-tank data. Looser than U1_urans_foil.naca_cl_rel (3%, 2D sections) because the references carry thickness and viscous effects an inviscid lattice omits; same 10% as U1_urans_foil.parkin_perry_wu_lift_ratio_rel.",
+      "motion_rao_rel": "Heave and pitch RAOs vs towing tank. Same 10% as S1_seakeeping.wigley_journee_rao_rel.",
+      "added_resistance_rel": "Added resistance in waves vs towing tank. Same 20% as S1_seakeeping.wigley_journee_added_res_rel.",
+      "period_rel": "Natural periods vs tank or analytic values. Same 5% as S1_seakeeping.roll_period_rel.",
+      "hydrostatics_rel": "Displaced volume and centroids from station polygons vs published hull tables. Same 5% as hummingbird_openfoam_bounds.hydro.vol_rel_max; 8-vertex sections alone cost 2-4.5%.",
+      "rest_buoyancy_rel": "Still-water buoyancy of an SDF body on the solver grid vs its exact displacement. Same 1% as S1_seakeeping.buoyancy_rel."
+    }
   }
 }

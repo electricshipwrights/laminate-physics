@@ -1,0 +1,919 @@
+#!/usr/bin/env python3
+"""Suite registry and result extractors for `scripts/scorecard.py`.
+
+Every validation runner under `scripts/` is either registered in `SUITES` or listed in
+`EXCLUDED` with the reason it is left out; `scorecard.py check` fails when a new
+`validate_*.py` / `run_*.py` appears in neither, so the scorecard cannot silently fall behind.
+
+A suite contributes three layers of evidence, each cheaper to add than the next:
+
+  1. run status   exit code and wall time of the runner (every suite).
+  2. status lines `[PASS]` / `[FAIL]` / `[MET ]` / `[MISS]` lines scraped from its log
+                  (every suite that prints them; no change to the runner).
+  3. checks       measured-vs-reference numbers read from the runner's result JSON by an
+                  `extract` function here (suites that write structured results).
+
+Only layer 3 is scored against accuracy targets. Targets come from `validation/baselines.json`
+(`future_phase_gates`, plus the per-quantity defaults in `scorecard_targets`); a check with no
+target is reported as `info` and never counted as met or missed.
+
+This module imports nothing outside the standard library so that `score`, `render` and
+`check` run on a machine with no compiler and no GPU.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+from dataclasses import dataclass, field
+from typing import Callable, Iterable, Iterator
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# Reference types, strongest evidence first. The renderer keeps them apart because "within 5% of
+# a towing tank" and "within 5% of where it was last week" are different claims.
+REF_EFD = "efd"  # towing tank, wind tunnel, water tunnel, drop test, full-scale trial
+REF_ANALYTIC = "analytic"  # exact solution, DNS, or a published semi-analytic table
+REF_CROSS = "cross-code"  # another code: OpenFOAM, Capytaine, strip theory, a sibling solver
+REF_KINDS = (REF_EFD, REF_ANALYTIC, REF_CROSS)
+REF_LABEL = {REF_EFD: "Lab data", REF_ANALYTIC: "Analytic / DNS", REF_CROSS: "Cross-code"}
+
+# Sources whose edits make a recorded run stale, per solver group (`scorecard.py stale`).
+_SHARED = ("stdlib", "scripts/lam_sim.py", "laminate.toml")
+SOLVER_SOURCES = {
+    "hydro": ("lam_hydro",),
+    "kochin": ("lam_kochin", "lam_ad", "lam_froude"),
+    "hullwave": ("lam_hullwave", "lam_sdf_brick"),
+    "hw_ad": ("lam_hullwave", "lam_hydro"),
+    "prop": ("lam_hullwave",),
+    "strip": ("lam_seakeeping/seakeeping_strip.lay", "lam_seakeeping/seakeeping_strip.lam"),
+    "vof": ("lam_vof",),
+    "les": ("lam_les", "lam_sdf_brick", "lam_sdf_foil"),
+    "interfoam": ("lam_interfoam", "lam_sdf_brick", "lam_sdf_foil"),
+    "seakeeping": ("lam_seakeeping", "lam_sdf_brick", "lam_sdf_foil"),
+    "sk_ad": ("lam_seakeeping",),
+    "geometry": ("lam_hydro", "lam_hullwave", "lam_sdf_brick"),
+    "multi": ("lam_hydro", "lam_kochin", "lam_hullwave", "lam_interfoam", "lam_seakeeping", "lam_les"),
+}
+SOLVER_TITLE = {
+    "hydro": "`lam_hydro` — hydrostatics",
+    "kochin": "`lam_kochin` / `lam_ad` / `lam_froude` — thin-ship and panel kernels",
+    "hullwave": "`lam_hullwave` — nonlinear potential flow, 6-DOF, lifting foils",
+    "hw_ad": "`lam_hullwave` `@grad` — differentiable steady drag and foil design",
+    "prop": "`lam_hullwave` propeller and self-propulsion",
+    "strip": "`lam_seakeeping` strip theory",
+    "vof": "`lam_vof` — interface advection",
+    "les": "`lam_les` — single-phase LBM",
+    "interfoam": "`lam_interfoam` — two-phase viscous",
+    "seakeeping": "`lam_seakeeping` — two-phase 6-DOF",
+    "sk_ad": "`lam_seakeeping` `@grad` FSI",
+    "geometry": "CAD and SDF geometry",
+    "multi": "Multi-solver campaigns",
+}
+
+
+@dataclass(frozen=True)
+class Check:
+    """One measured-vs-reference number. `error` is signed; `target` bounds its magnitude."""
+
+    id: str
+    label: str
+    measured: float | None
+    reference: float | None = None
+    units: str = ""
+    error: float | None = None  # signed relative error, or signed absolute error when kind == "abs"
+    kind: str = "rel"  # "rel" | "abs" | "bound" (measured compared directly with target)
+    op: str = "<="
+    target: float | None = None
+    ref: str = REF_EFD
+    variant: str = ""  # which pipeline produced it, e.g. "SST", "LES", "PLIC"
+    target_source: str = ""
+    solver: str = ""  # overrides the suite's solver group for multi-solver campaigns
+
+    @property
+    def status(self) -> str:
+        if self.target is None:
+            return "info"
+        got = self.measured if self.kind == "bound" else self.error
+        if got is None or not math.isfinite(got):
+            return "miss"
+        mag = got if self.kind == "bound" else abs(got)
+        tie = math.isclose(mag, self.target, rel_tol=1e-9)
+        ok = tie or (mag <= self.target if self.op == "<=" else mag >= self.target)
+        return "met" if ok else "miss"
+
+    def to_json(self) -> dict:
+        d = {"id": self.id, "label": self.label, "status": self.status, "ref": self.ref, "kind": self.kind}
+        for key in ("measured", "reference", "error", "target"):
+            val = getattr(self, key)
+            if val is not None:
+                d[key] = _round(val)
+        for key in ("units", "variant", "target_source", "solver"):
+            if getattr(self, key):
+                d[key] = getattr(self, key)
+        if self.target is not None:
+            d["op"] = self.op
+        return d
+
+
+def _round(x: float) -> float:
+    """Six significant figures: enough to track a solver, coarse enough to keep diffs readable."""
+    if x == 0 or not math.isfinite(x):
+        return x
+    return round(x, 5 - int(math.floor(math.log10(abs(x)))))
+
+
+def _rel(measured: float, reference: float | None) -> float | None:
+    """Signed relative error. Dividing by the signed reference makes +x% mean "x% too large in
+    magnitude" for negative quantities too (a side force of -37 N against -66 N reads -44%)."""
+    return (measured - reference) / reference if reference else None
+
+
+def rel(cid, label, measured, reference, target=None, **kw) -> Check:
+    """Relative error of `measured` against a nonzero `reference`."""
+    return Check(cid, label, measured, reference, error=_rel(measured, reference), kind="rel", target=target, **kw)
+
+
+def absolute(cid, label, measured, reference, target=None, **kw) -> Check:
+    """Absolute error, for quantities where a ratio is meaningless (trim in degrees, a near-zero force)."""
+    return Check(cid, label, measured, reference, error=measured - reference, kind="abs", target=target, **kw)
+
+
+def bound(cid, label, value, op, target, **kw) -> Check:
+    """A value compared directly with its target (an RMSE, a drift, a convergence order)."""
+    return Check(cid, label, value, kind="bound", op=op, target=target, **kw)
+
+
+def info(cid, label, measured, reference=None, **kw) -> Check:
+    """Reported but not scored: there is no agreed target for this quantity yet."""
+    return Check(cid, label, measured, reference, error=_rel(measured, reference), **kw)
+
+
+@dataclass(frozen=True)
+class Ctx:
+    """What an extractor may read besides its own raw result."""
+
+    gates: dict  # baselines.json `future_phase_gates`
+    targets: dict  # baselines.json `scorecard_targets`
+    baselines: dict  # the whole of baselines.json
+    root: str = REPO
+
+    def load(self, rel_path: str):
+        with open(os.path.join(self.root, rel_path), encoding="utf-8") as f:
+            return json.load(f)
+
+
+@dataclass(frozen=True)
+class Suite:
+    id: str
+    title: str
+    solver: str
+    script: str
+    args: tuple[str, ...] = ()
+    no_metal_args: tuple[str, ...] | None = None  # args to use where Metal is unavailable; None = cannot run there
+    json_flag: str = ""  # the runner's "write results here" flag; scorecard supplies the path
+    result_path: str = ""  # or: the fixed repo-relative path the runner writes
+    bricks: tuple[str, ...] = ()  # baked SDF bricks the runner needs under validation/bricks/
+    tier: str = "full"  # "fast" suites finish in a few minutes and run without Metal
+    timeout_s: int = 3 * 3600
+    extract: Callable[[dict, Ctx], Iterable[Check]] | None = None
+    notes: str = ""
+    extra_sources: tuple[str, ...] = field(default=())
+
+    @property
+    def raw_path(self) -> str:
+        """Repo-relative path of the structured result this suite is scored from ("" if none)."""
+        if self.json_flag:
+            return f"validation/results/scorecard/raw/{self.id}.json"
+        return self.result_path
+
+    @property
+    def sources(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys((*SOLVER_SOURCES[self.solver], *_SHARED, f"scripts/{self.script}", *self.extra_sources)))
+
+
+# ---------------------------------------------------------------------------------------------
+# Extractors
+# ---------------------------------------------------------------------------------------------
+
+
+def _legacy(group: str, ref_for: Callable[[str], str], prefix: str) -> Callable[[dict, Ctx], Iterator[Check]]:
+    """Wrap a `check_validation_targets.py` group, which already knows its own result layout."""
+
+    def extract(_raw: dict, ctx: Ctx) -> Iterator[Check]:
+        import check_validation_targets as cvt
+
+        for label, got, op, target in getattr(cvt, group)(ctx.root, ctx.gates):
+            yield bound(f"{prefix}.{_slug(label)}", label, got, op, target, ref=ref_for(label), target_source="future_phase_gates")
+
+    return extract
+
+
+def _slug(text: str) -> str:
+    out = "".join(c.lower() if c.isalnum() else "_" for c in text)
+    while "__" in out:
+        out = out.replace("__", "_")
+    return out.strip("_")
+
+
+def _interfoam_ref(label: str) -> str:
+    return REF_EFD if "MARIN" in label else REF_ANALYTIC
+
+
+def _seakeeping_ref(label: str) -> str:
+    return REF_CROSS if "strip theory" in label else REF_ANALYTIC
+
+
+def rel_err(cid, label, err, target=None, **kw) -> Check:
+    """A relative error the runner already computed, where the two operands are not both recorded."""
+    return Check(cid, label, None, error=err, kind="rel", target=target, **kw)
+
+
+# Closures the viscous runners report side by side (result-key tag, display name).
+_CLOSURES = (("SA", "SA"), ("LES", "LES"), ("SST", "SST"), ("SST_PLIC", "SST + PLIC"))
+
+
+RUN_FAILED = " — run failed"
+
+
+def _per_closure(prefix: str, label: str, row: dict, value_key: str, reference: float, target: float, **kw) -> Iterator[Check]:
+    """One check per closure present in `row` (`value_key` has a `{tag}` slot); a closure that diverged is a miss."""
+    for tag, name in _CLOSURES:
+        cid = f"{prefix}.{tag.lower()}"
+        key = value_key.format(tag=tag)
+        if key in row:
+            yield rel(cid, label, row[key], reference, target, variant=name, **kw)
+        elif f"error_{tag}" in row:
+            yield Check(cid, f"{label}{RUN_FAILED}: {row[f'error_{tag}']}", None, reference, target=target, variant=name, **kw)
+
+
+def _p(value: float, fmt: str = "g") -> str:
+    """A number as it appears inside a dotted check id: 2.5 -> 2p5."""
+    return format(value, fmt).replace(".", "p")
+
+
+def _fn_tag(fn: float) -> str:
+    return f"fn{fn:.3f}".replace(".", "")
+
+
+def lit_potential(raw: dict, ctx: Ctx) -> Iterator[Check]:
+    t = ctx.targets
+    suites = raw["suites"]
+    res_t = dict(target=t["resistance_rel"], target_source="scorecard_targets.resistance_rel")
+
+    hy = suites.get("hydro")
+    if hy:
+        vol_t = dict(target=t["hydrostatics_rel"], units="m³", solver="hydro", target_source="scorecard_targets.hydrostatics_rel")
+        yield rel("hydro.series60.vol", "Series 60 C_B = 0.60 displaced volume", hy["series60_cb060"]["vol_m3"], hy["series60_cb060"]["ref_vol_m3"], **vol_t)
+        yield rel("hydro.s175.vol", "ITTC S-175 displaced volume (reference: Capytaine mesh)", hy["s175"]["vol_m3"], hy["s175"]["ref_vol_m3"], ref=REF_CROSS, **vol_t)
+        yield rel("hydro.fridsma_a.vol", "Fridsma model A displaced volume at C_Δ = 0.608", hy["fridsma_a"]["vol_m3"], hy["fridsma_a"]["ref_vol_m3"], **vol_t)
+        for bname, row in hy["dsyhs"].items():
+            sid = bname.rsplit("sysser", 1)[-1].lstrip("_") or bname
+            yield rel(f"hydro.dsyhs{sid}.vol", f"DSYHS Sysser {sid} canoe-body volume", row["vol0_m3"], row["ref_vol0_m3"], **vol_t)
+            yield absolute(f"hydro.dsyhs{sid}.lcb", f"DSYHS Sysser {sid} upright LCB", row["lcb0_dsyhs_m"], row["ref_lcb0_m"], units="m", solver="hydro")
+            for h in row["heeled"]:
+                if not h["heel_deg"]:
+                    continue  # same as the upright row above
+                yield absolute(f"hydro.dsyhs{sid}.lcb_heel{h['heel_deg']:g}", f"DSYHS Sysser {sid} LCB at {h['heel_deg']:g}° heel, free to trim and sink",
+                               h["lcb_dsyhs_m"], h["lcb_ref_m"], units="m", solver="hydro")
+
+    ko = suites.get("kochin")
+    if ko:
+        for row in ko["series60_cb060"]:
+            fn = row["Fn"]
+            yield rel(f"kochin.series60.ct.{_fn_tag(fn)}", f"Series 60 C_B = 0.60 C_T ×10³ at Fn = {fn:g} (thin-ship C_W + ITTC-57 C_F)", row["Ct_est_e3"], row["Ct_efd_e3"],
+                      solver="kochin", **res_t)
+        for row in ko["athena_5365_2007"]:
+            if row.get("Rt_rel_err") is None:
+                continue
+            fn = row["Fn"]
+            yield rel(f"kochin.athena.rt.{_fn_tag(fn)}", f"R/V Athena 5365 total resistance at Fn = {fn:g} (thin-ship C_W + ITTC-57 C_F)", row["Rt_est_N"], row["Rt_efd_N"],
+                      units="N", solver="kochin", **res_t)
+        for bname, rows in ko["dsyhs"].items():
+            sid = bname.rsplit("sysser", 1)[-1].lstrip("_") or bname
+            for row in rows:
+                fn = row["Fn"]
+                yield info(f"kochin.dsyhs{sid}.rw.{_fn_tag(fn)}", f"DSYHS Sysser {sid} wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = {fn:g}",
+                           row["Rw_over_W_kochin_e3"], row["Rr_over_W_efd_e3"], solver="kochin")
+
+    hw = suites.get("hullwave")
+    if hw:
+        for row in hw["wigley_kajitani_profiles"]:
+            fn = row["Fn"]
+            yield info(f"hullwave.wigley.profile_r.{_fn_tag(fn)}", f"Wigley hull-side wave profile correlation r vs Kajitani (1983) at Fn = {fn:g}", row["wave_profile_r"],
+                       solver="hullwave")
+        for row in hw["series60_cb060"]:
+            fn = row["Fn"]
+            tag = _fn_tag(fn)
+            yield rel(f"hullwave.series60.ct.{tag}", f"Series 60 C_B = 0.60 C_T ×10³ at Fn = {fn:g} (surface-pressure C_W + ITTC-57 C_F, free sink and trim)",
+                      row["Ct_surf_e3"], row["Ct_efd_e3"], solver="hullwave", **res_t)
+            yield absolute(f"hullwave.series60.sink.{tag}", f"Series 60 C_B = 0.60 sinkage h/L ×10³ at Fn = {fn:g}", row["sink_hL_e3"], row["sink_efd_e3"], solver="hullwave")
+            yield absolute(f"hullwave.series60.trim.{tag}", f"Series 60 C_B = 0.60 trim at Fn = {fn:g}", row["trim_deg"], row["trim_efd_deg"], units="deg", solver="hullwave")
+        for bname, rows in hw["dsyhs"].items():
+            sid = bname.rsplit("sysser", 1)[-1].lstrip("_") or bname
+            for row in rows:
+                fn = row["Fn"]
+                yield info(f"hullwave.dsyhs{sid}.rw.{_fn_tag(fn)}", f"DSYHS Sysser {sid} wave R_W/W ×10³ vs measured residuary R_R/W ×10³ at Fn = {fn:g}",
+                           row["Rw_sw_W_e3"], row["Rr_W_efd_e3"], solver="hullwave")
+        jbc = hw["jbc_case_1_3a_wave_profile"]
+        yield info("hullwave.jbc.profile_r", "JBC Case 1.3a hull-side wave profile correlation r, Fn = 0.142", jbc["r"], solver="hullwave")
+        for row in hw["athena_5365_2007"]:
+            fn = row["Fn"]
+            tag = _fn_tag(fn)
+            if row.get("Rt_rel_err") is not None:
+                yield rel(f"hullwave.athena.rt.{tag}", f"R/V Athena 5365 total resistance at Fn = {fn:g} (dry transom, free sink and trim)", row["Rt_pred_N"], row["Rt_efd_N"],
+                          units="N", solver="hullwave", **res_t)
+            if row.get("trim_efd_deg") is not None:
+                yield absolute(f"hullwave.athena.trim.{tag}", f"R/V Athena 5365 trim at Fn = {fn:g}", row["trim_pred_deg"], row["trim_efd_deg"], units="deg", solver="hullwave")
+
+
+def strip(raw: dict, ctx: Ctx) -> Iterator[Check]:
+    s1 = ctx.gates["S1_seakeeping"]
+    rao_t = dict(target=s1["wigley_journee_rao_rel"], solver="strip", target_source="future_phase_gates.S1_seakeeping.wigley_journee_rao_rel")
+    for row in raw["journee_wigley_iv_fn020"]["points"]:
+        lam = row["lamL"]
+        tag = f"l{lam:.2f}".replace(".", "p")
+        yield rel(f"wigley.{tag}.heave", f"Wigley IV heave RAO, Fn = 0.20, λ/L = {lam:g}", row["heave_stf"], row["heave_efd"], **rao_t)
+        yield rel(f"wigley.{tag}.pitch", f"Wigley IV pitch RAO, Fn = 0.20, λ/L = {lam:g}", row["pitch_stf"], row["pitch_efd"], **rao_t)
+        if row.get("sigma_aw_efd"):
+            yield rel(f"wigley.{tag}.sigma_aw", f"Wigley IV added resistance coefficient σ_aw, Fn = 0.20, λ/L = {lam:g}", row["sigma_aw_stf"], row["sigma_aw_efd"],
+                      s1["wigley_journee_added_res_rel"], solver="strip", target_source="future_phase_gates.S1_seakeeping.wigley_journee_added_res_rel")
+    for row in raw["s175_fn0275"]["points"]:
+        lam = row["lamL"]
+        tag = f"l{lam:.2f}".replace(".", "p")
+        yield rel(f"s175.{tag}.heave", f"ITTC S-175 heave RAO, Fn = 0.275, λ/L = {lam:g}", row["heave_stf"], row["heave_efd"], **rao_t)
+        yield rel(f"s175.{tag}.pitch", f"ITTC S-175 pitch RAO, Fn = 0.275, λ/L = {lam:g}", row["pitch_stf"], row["pitch_efd"], **rao_t)
+    lim = raw["physics_limit_checks"]
+    lin = dict(target=s1["small_amplitude_linear_limit_rel"], ref=REF_ANALYTIC, solver="strip", target_source="future_phase_gates.S1_seakeeping.small_amplitude_linear_limit_rel")
+    yield rel("limit.beam_heave", "Long beam-sea limit: heave RAO → 1", lim["beam_long_heave_rao"], 1.0, **lin)
+    yield rel("limit.beam_sway", "Long beam-sea limit: sway / orbital amplitude → 1", lim["beam_long_sway_over_orbital"], 1.0, **lin)
+    yield rel("limit.beam_roll", "Long beam-sea limit: roll / wave slope → 1", lim["beam_long_roll_rao_nonzero_zG"], 1.0, **lin)
+
+
+def self_propulsion(raw: dict, ctx: Ctx) -> Iterator[Check]:
+    jbc = raw["jbc_case_1_5a"]
+    force_t = dict(target=ctx.targets["force_rel"], solver="prop", target_source="scorecard_targets.force_rel")
+    yield rel("jbc15a.n", "JBC Case 1.5a self-propulsion point: shaft speed", jbc["n_rps"], jbc["efd_n_rps"], units="rps", **force_t)
+    yield rel("jbc15a.kt", "JBC Case 1.5a self-propulsion point: K_T", jbc["KT"], jbc["efd_KT"], **force_t)
+    disk = raw["actuator_disk_conservation"]
+    yield bound("disk.thrust", "Actuator-disk body force integrates to the commanded thrust (relative error)", disk["thrust_rel_err"], "<=", 1e-6, ref=REF_ANALYTIC, solver="prop")
+    yield bound("disk.torque", "Actuator-disk body force integrates to the commanded torque (relative error)", disk["torque_rel_err"], "<=", 1e-6, ref=REF_ANALYTIC, solver="prop")
+
+
+def hullwave_cad_seakeeping(raw: dict, ctx: Ctx) -> Iterator[Check]:
+    t = ctx.targets
+    roll = raw.get("test_c2_dtmb5415_roll_decay")
+    if roll:
+        yield rel("dtmb5415.roll_period", "DTMB 5415 free roll period, Fn = 0.138", roll["T_phi_sim_s"], roll["T_phi_efd_s"], t["period_rel"], units="s", solver="hullwave",
+                  target_source="scorecard_targets.period_rel")
+    kcs = raw.get("test_c1_kcs_case_2_10")
+    if kcs:
+        rao_t = dict(target=t["motion_rao_rel"], solver="hullwave", target_source="scorecard_targets.motion_rao_rel")
+        for row in kcs["cases"]:
+            case, lam = row["case"], row["lambda_over_Lpp"]
+            yield rel(f"kcs210.{case.lower()}.heave", f"KCS Case 2.10 {case} heave RAO, λ/L = {lam:g}", row["rao_heave"], row["efd_heave"], **rao_t)
+            yield rel(f"kcs210.{case.lower()}.pitch", f"KCS Case 2.10 {case} pitch RAO, λ/L = {lam:g}", row["rao_pitch"], row["efd_pitch"], **rao_t)
+            yield rel(f"kcs210.{case.lower()}.dct", f"KCS Case 2.10 {case} added resistance ΔC_T ×10³", row["dCT_e3"], row["efd_dCT_e3"], t["added_resistance_rel"],
+                      solver="hullwave", target_source="scorecard_targets.added_resistance_rel")
+
+
+_MODE_NAME = {"sa": "SA", "les": "LES", "sst": "SST"}
+
+
+def u1_foil(raw: dict, ctx: Ctx) -> Iterator[Check]:
+    g = ctx.gates["U1_urans_foil"]
+    src = "future_phase_gates.U1_urans_foil."
+    for key, name in (("naca0012", "NACA 0012"), ("naca2412", "NACA 2412")):
+        for grid, sec in sorted((raw.get(key) or {}).items()):
+            if not isinstance(sec, dict) or "modes" not in sec:
+                continue
+            cells = f"{sec.get('c_cells', grid.lstrip('c'))} cells per chord"
+            for mode, rows in sec["modes"].items():
+                variant = _MODE_NAME.get(mode, mode)
+                for row in rows:
+                    a = row["alpha_deg"]
+                    tag = f"{key}.{grid}.a{a:g}.{mode}"
+                    if abs(row["CL_efd"]) > 0.05:
+                        yield rel(f"{tag}.cl", f"{name} section C_L at α = {a:g}°, {cells}", row["CL"], row["CL_efd"], g["naca_cl_rel"], variant=variant,
+                                  solver="interfoam", target_source=src + "naca_cl_rel")
+                    else:  # a symmetric section at zero incidence: the reference is zero, so report the absolute value
+                        yield absolute(f"{tag}.cl", f"{name} section C_L at α = {a:g}°, {cells}", row["CL"], row["CL_efd"], variant=variant, solver="interfoam")
+                    yield rel(f"{tag}.cd", f"{name} section C_D at α = {a:g}°, {cells}", row["CD"], row["CD_efd"], g["naca_cd_rel"], variant=variant,
+                              solver="interfoam", target_source=src + "naca_cd_rel")
+    for w in (raw.get("helmbold") or {}).get("wings", []):
+        ar = w["AR"]
+        yield rel(f"helmbold.ar{ar:g}.cl", f"Rectangular NACA 0012 wing, AR = {ar:g}: C_L at α = 5° vs Helmbold", w["CL_a5"], w["CL_helmbold"], g["helmbold_wing_cl_rel"],
+                  ref=REF_ANALYTIC, solver="interfoam", target_source=src + "helmbold_wing_cl_rel")
+    for row in (raw.get("freesurface") or {}).get("depths", []):
+        h = row["h_over_c"]
+        yield rel(f"ppw.h{_p(h)}", f"Submerged foil lift ratio C_L/C_L,deep at h/c = {h:g} vs Parkin, Perry and Wu / Wadlin", row["CL_ratio"],
+                  row["biplane_ratio"], g["parkin_perry_wu_lift_ratio_rel"], ref=REF_ANALYTIC, solver="interfoam",
+                  target_source=src + "parkin_perry_wu_lift_ratio_rel")
+
+
+def kw_sst(raw: dict, ctx: Ctx) -> Iterator[Check]:
+    t = ctx.targets
+    res = raw["results"]
+    waves = res.get("waves60s")
+    if waves:
+        floor = 1.0 - ctx.gates["S1_seakeeping"]["irregular_hs_rel"]
+        for mode in ("sa", "sst"):
+            if mode in waves:
+                yield bound(f"waves60s.hs_retention.{mode}", "Irregular head sea, 60 s: significant wave height kept at midship", waves[mode]["Hs_retention"], ">=", floor,
+                            ref=REF_ANALYTIC, variant=_MODE_NAME[mode], solver="seakeeping", target_source="future_phase_gates.S1_seakeeping.irregular_hs_rel")
+    hb = res.get("hb5")
+    if hb:
+        for mode, m in hb["models"].items():
+            yield rel(f"hb5.fx.{mode}", "Hummingbird catamaran drag at 6 m/s vs OpenFOAM v2512 (HB-5)", m["Fx_boat_1025_N"], hb["openfoam_w6_m2_N"], t["resistance_rel"],
+                      units="N", ref=REF_CROSS, variant=_MODE_NAME.get(mode, mode), solver="interfoam", target_source="scorecard_targets.resistance_rel")
+    dt = res.get("dtmb5415")
+    if dt:
+        efd = dt["efd_insean_Fn0280_beta10"]
+        force_t = dict(target=t["force_rel"], solver="seakeeping", target_source="scorecard_targets.force_rel")
+        for mode, m in dt["models"].items():
+            variant = _MODE_NAME.get(mode, mode)
+            head = "DTMB 5415 static drift β = 10°, Fn = 0.28 (INSEAN):"
+            yield rel(f"dtmb5415.fx.{mode}", f"{head} surge force", m["FX_body_N"], efd["FX_N"], units="N", variant=variant, **force_t)
+            yield rel(f"dtmb5415.fy.{mode}", f"{head} side force", m["FY_body_N"], efd["FY_N"], units="N", variant=variant, **force_t)
+            yield rel(f"dtmb5415.mz.{mode}", f"{head} yaw moment", m["MZ_Nm"], efd["MZ_Nm"], units="N·m", variant=variant, **force_t)
+
+
+def hummingbird(raw: dict, ctx: Ctx) -> Iterator[Check]:
+    t = ctx.targets
+    suites = raw["suites"]
+    of = ctx.load("validation/literature/hummingbird_openfoam.json")
+    cross = dict(ref=REF_CROSS)
+
+    hy = suites.get("hydro")
+    if hy:
+        yield bound("hb1.vol", "HB-1 demihull displaced volume, relative error vs OpenFOAM mesh", hy["err_vol_rel"], "<=", t["hydrostatics_rel"], solver="hydro",
+                    target_source="scorecard_targets.hydrostatics_rel", **cross)
+        yield bound("hb1.lcb", "HB-1 LCB, relative error vs OpenFOAM mesh", hy["err_lcb_rel"], "<=", t["hydrostatics_rel"], solver="hydro",
+                    target_source="scorecard_targets.hydrostatics_rel", **cross)
+    ko = suites.get("kochin")
+    if ko:
+        yield rel("hb2.rt", "HB-2 catamaran total resistance at 6 m/s (thin-ship R_W + ITTC-57 friction)", ko["Rt_est_N"], ko["of_w6_m2_Fx_total_N"], t["resistance_rel"],
+                  units="N", solver="kochin", target_source="scorecard_targets.resistance_rel", **cross)
+        yield info("hb2.rw", "HB-2 catamaran wave resistance vs OpenFOAM pressure drag", ko["Rw_cat_N"], ko["of_w6_m2_Fx_pressure_N"], units="N", solver="kochin", **cross)
+    vi = suites.get("interfoam")
+    if vi:
+        yield rel("hb5.rest_buoyancy", "HB-5 demihull rest buoyancy on the 8 cm grid", vi["rest_buoy_demi_N"], vi["rest_buoy_exact_1000_N"], t["rest_buoyancy_rel"], units="N",
+                  ref=REF_ANALYTIC, solver="interfoam", target_source="scorecard_targets.rest_buoyancy_rel")
+        of_fx = of["calm_water_openfoam"]["bare_hull_fixed"][0]["Fx_total_N"]
+        for name, m in vi["models"].items():
+            variant = name.split()[-1]
+            yield rel(f"hb5.fx.{variant.lower()}", "HB-5 catamaran drag at 6 m/s, fixed attitude", m["Fx_boat_1025_N"], of_fx, t["resistance_rel"], units="N",
+                      variant=variant, solver="interfoam", target_source="scorecard_targets.resistance_rel", **cross)
+    sk = suites.get("seakeeping")
+    if sk:
+        of_free = next(c for c in of["calm_water_openfoam"]["bare_hull_free_2dof"] if c["case"] == "w6_free")
+        of_bare = of["head_waves_openfoam"]["bare_hull_2dof"]
+        rao_t = dict(target=t["motion_rao_rel"], solver="seakeeping", target_source="scorecard_targets.motion_rao_rel", **cross)
+        yield absolute("hb7.calm_pitch", "HB-7 calm free-running trim at 6 m/s", sk["calm_2dof"]["w6_free_pitch_deg"], of_free["pitch_deg"], units="deg", solver="seakeeping", **cross)
+        bare = sk["bare_hull_waves"]
+        yield rel("hb7.heave_rao", "HB-7 bare hull in head waves (H = 0.36 m, T = 2.4 s): heave RAO", bare["heave_rao"], of_bare["heave_rao"], **rao_t)
+        yield rel("hb7.pitch_rao", "HB-7 bare hull in head waves (H = 0.36 m, T = 2.4 s): pitch RAO", bare["pitch_rao_slope"], of_bare["pitch_rao_slope"], **rao_t)
+        yield rel("hb7.added_res", "HB-7 bare hull in head waves: added resistance", bare["added_res_N"], of_bare["added_resistance_hull_N"], t["added_resistance_rel"],
+                  units="N", solver="seakeeping", target_source="scorecard_targets.added_resistance_rel", **cross)
+    pa = suites.get("parametric")
+    if pa:
+        yield info("hb8.trim_slope", "HB-8 calm trim sensitivity to foil LCG, ×1.25 foil", pa["x125_trim_slope_deg_per_m"], pa["of_x125_trim_slope_deg_per_m"], units="deg/m",
+                   solver="seakeeping", **cross)
+        for key, row in pa["wave_parametric"].items():
+            yield rel(f"hb8.{key}.pitch", f"HB-8 foil-stabilized head waves `{key}`: pitch peak to peak", row["pitch_p2p_deg"], row["of_pitch_p2p_deg"], t["motion_rao_rel"],
+                      units="deg", solver="seakeeping", target_source="scorecard_targets.motion_rao_rel", **cross)
+            yield rel(f"hb8.{key}.heave", f"HB-8 foil-stabilized head waves `{key}`: heave peak to peak", row["heave_p2p_mm"], row["of_heave_p2p_mm"], t["motion_rao_rel"],
+                      units="mm", solver="seakeeping", target_source="scorecard_targets.motion_rao_rel", **cross)
+    fp = suites.get("foil_polar")
+    if fp:
+        for key, variant in (("interfoam_sdf_les", "LES"), ("interfoam_sdf_sa", "SA")):
+            if key in fp:
+                yield rel(f"hb9.lift_slope.{variant.lower()}", f"HB-9 isolated T-foil lift slope, {fp['foil_res']} grid", fp[key]["lift_slope_N_per_deg"], fp["of_lift_slope_N_per_deg"],
+                          t["lift_rel"], units="N/deg", variant=variant, solver="interfoam", target_source="scorecard_targets.lift_rel", **cross)
+
+
+def cavitation(raw: dict, ctx: Ctx) -> Iterator[Check]:
+    """No tank data is wired to this runner yet. The one quantitative law it can be held to is exact:
+    inside a developed sheet cavity the pressure sits at vapour pressure, so -C_p equals sigma. The
+    tolerance is the runner's own (3%, or 10% for a cavity shorter than 0.15 chord)."""
+    for key, variant in (("naca0015_les_sweep", "LES"), ("naca0015_sst_check", "SST")):
+        sec = raw.get(key)
+        if not sec:
+            continue
+        base = sec["baseline_noncav"]
+        yield info(f"naca0015.wet_cl.{variant.lower()}", f"NACA 0015 at α = {sec['alpha_deg']:g}°, non-cavitating C_L, {sec['c_cells']} cells per chord", base["CL"],
+                   variant=variant, solver="interfoam")
+        for row in sec["sweep"]:
+            sigma = row["sigma"]
+            tag = f"naca0015.s{_p(sigma, '.1f')}.{variant.lower()}"
+            if row["Cp_cav_mean"] is None:
+                continue  # fully wetted at this cavitation number
+            yield rel(f"{tag}.cp", f"NACA 0015 sheet cavity at σ = {sigma:g}: cavity pressure −C_p vs σ", -row["Cp_cav_mean"], sigma,
+                      0.03 if row["Lc_over_c_10_mean"] >= 0.15 else 0.10, variant=variant, ref=REF_ANALYTIC, solver="interfoam",
+                      target_source="validate_cavitation.py sweep_pressure_pinning")
+            yield info(f"{tag}.lc", f"NACA 0015 sheet cavity at σ = {sigma:g}: cavity length / chord", row["Lc_over_c_10_mean"], variant=variant, solver="interfoam")
+
+
+def hullwave_foiling_efd(raw: dict, ctx: Ctx) -> Iterator[Check]:
+    t = ctx.targets
+    for row in (raw.get("wadlin_1955") or {}).get("depths", []):
+        h = row["h_over_c"]
+        # the sigma-split ratio is calibrated to the same table, so only the image-method ratio is a prediction
+        yield rel(f"wadlin1955.h{_p(h, '.2f')}", f"Wadlin (1955) submerged foil lift ratio C_L/C_L,∞ at h/c = {h:g} (image method)", row["CL_over_CL_inf_image"],
+                  row["wadlin_1955_ref_ratio"], t["lift_rel"], solver="hullwave", target_source="scorecard_targets.lift_rel")
+    cat = raw.get("catamaran_hull_vane_2026") or {}
+    for row in cat.get("speed_sweep", []):
+        fn = row["Fn"]
+        tag, at = f"hullvane.{_fn_tag(fn)}", f"Catamaran with Hull Vane, Fn = {fn:.3f}"
+        yield rel(f"{tag}.hv0.rt", f"{at}: bare hull (HV0) total resistance", row["HV0_Rt_pred_N"], row["HV0_Rt_efd_N"], t["resistance_rel"], units="N", solver="hullwave",
+                  target_source="scorecard_targets.resistance_rel")
+        yield absolute(f"{tag}.hv0.trim", f"{at}: bare hull (HV0) trim", row["HV0_trim_pred_deg"], row["HV0_trim_efd_deg"], units="deg", solver="hullwave")
+        for cfg in ("HV3", "HV7"):
+            yield absolute(f"{tag}.{cfg.lower()}.drt", f"{at}: {cfg} change in resistance vs bare hull", row[f"{cfg}_dRt_pred_pct"], row[f"{cfg}_dRt_efd_pct"], units="% pts",
+                           solver="hullwave")
+            yield absolute(f"{tag}.{cfg.lower()}.trim", f"{at}: {cfg} trim", row[f"{cfg}_trim_pred_deg"], row[f"{cfg}_trim_efd_deg"], units="deg", solver="hullwave")
+    for row in cat.get("hump_matrix", []):
+        cfg = row["config"]
+        yield absolute(f"hullvane.hump.{cfg.lower()}.drt", f"Catamaran with Hull Vane at the wave hump (Fn = 0.457): {cfg} change in resistance vs bare hull", row["dRt_pred_pct"],
+                       row["dRt_efd_pct"], units="% pts", solver="hullwave")
+
+
+def lit_viscous(raw: dict, ctx: Ctx) -> Iterator[Check]:
+    t = ctx.targets
+    res_t = dict(target_source="scorecard_targets.resistance_rel", units="N")
+    suites = raw["suites"]
+
+    sub = suites.get("suboff")
+    if sub:
+        yield rel("suboff.rest_buoyancy", "DARPA SUBOFF AFF-1 rest buoyancy", sub["rest_buoy_N"], sub["rest_buoy_exact_N"], t["rest_buoyancy_rel"],
+                  units="N", ref=REF_ANALYTIC, solver="interfoam", target_source="scorecard_targets.rest_buoyancy_rel")
+        for row in sub["speeds"]:
+            kn = row["speed_kn"]
+            yield from _per_closure(f"suboff.drag.{_p(kn, '.2f')}kn", f"DARPA SUBOFF AFF-1 drag at {kn:.2f} kn (single phase)", row, "R_{tag}_N",
+                                    row["R_efd_N"], t["resistance_rel"], solver="interfoam", **res_t)
+
+    for label, row in (suites.get("interfoam") or {}).items():
+        name = label.replace("_", " ").replace("Fn0", "Fn 0.").replace("FridsmaA V4", "Fridsma A V/√L = 4, fixed +4° trim")
+        slug = _slug(label)
+        if label != "FridsmaA_V4":  # pitched at the static waterline, so its rest buoyancy is not the upright displacement
+            yield rel_err(f"hulls.{slug}.rest_buoyancy", f"{name} rest buoyancy", row["rest_buoy_err"], t["rest_buoyancy_rel"],
+                          ref=REF_ANALYTIC, solver="interfoam", target_source="scorecard_targets.rest_buoyancy_rel")
+        yield from _per_closure(f"hulls.{slug}.rt", f"{name} total resistance", row, "R_{tag}_N", row["R_efd_N"], t["resistance_rel"], solver="interfoam", **res_t)
+
+    wad = suites.get("wadlin")
+    if wad:
+        for row in wad["depths"][1:]:  # the first depth is the deep reference the ratio is formed against
+            h = row["h_over_c"]
+            yield rel(f"wadlin.cl_ratio.h{_p(h, '.2f')}", f"Wadlin NACA 64₁A412 lift ratio C_L/C_L,deep at h/c = {h:g} (LES, dx = 20 mm)", row["CL_ratio"],
+                      row["biplane_theory_ratio"], ctx.gates["U1_urans_foil"]["parkin_perry_wu_lift_ratio_rel"], ref=REF_ANALYTIC, solver="interfoam",
+                      target_source="future_phase_gates.U1_urans_foil.parkin_perry_wu_lift_ratio_rel")
+
+    sk = suites.get("seakeeping")
+    if sk:
+        rao_t = dict(target=t["motion_rao_rel"], solver="seakeeping", target_source="scorecard_targets.motion_rao_rel")
+        kcs = sk["kcs_case_2_10"]
+        if "CT_e3" in kcs[0]:
+            yield rel("kcs210.c0.ct", "KCS Case 2.10 C0 calm C_T ×10³", kcs[0]["CT_e3"], kcs[0]["efd_CT_e3"], t["resistance_rel"], solver="seakeeping",
+                      target_source="scorecard_targets.resistance_rel")
+        for row in kcs[1:]:
+            case = row["tag"].split("_")[-1]
+            lam = row["lam_over_L"]
+            yield rel(f"kcs210.{case.lower()}.heave", f"KCS Case 2.10 {case} heave RAO, λ/L = {lam:g}", row["rao_heave"], row["efd_heave_rao"], **rao_t)
+            yield rel(f"kcs210.{case.lower()}.pitch", f"KCS Case 2.10 {case} pitch RAO, λ/L = {lam:g}", row["rao_pitch"], row["efd_pitch_rao"], **rao_t)
+            yield rel(f"kcs210.{case.lower()}.dct", f"KCS Case 2.10 {case} added resistance ΔC_T ×10³", row["pred_dCT_e3"], row["efd_dCT_e3"], t["added_resistance_rel"],
+                      solver="seakeeping", target_source="scorecard_targets.added_resistance_rel")
+        for row in sk["s175_head_waves"]:
+            lam = row["lam_over_L"]
+            tag = f"l{lam:.1f}".replace(".", "p")
+            yield rel(f"s175.{tag}.heave", f"ITTC S-175 heave RAO, λ/L = {lam:g}", row["rao_heave"], row["ittc_ref_heave"], **rao_t)
+            yield rel(f"s175.{tag}.pitch", f"ITTC S-175 pitch RAO, λ/L = {lam:g}", row["rao_pitch"], row["ittc_ref_pitch"], **rao_t)
+        fr = sk["fridsma_a_waves"]
+        if "R_over_Delta" in fr[0]:
+            yield rel("fridsma.calm.r_over_delta", "Fridsma A smooth-water R/Δ, V/√L = 4, free to trim", fr[0]["R_over_Delta"], fr[0]["efd_R_over_Delta"], t["resistance_rel"],
+                      solver="seakeeping", target_source="scorecard_targets.resistance_rel")
+            yield absolute("fridsma.calm.trim", "Fridsma A smooth-water trim", fr[0]["mean_pitch_deg"], fr[0]["efd_trim_deg"], units="deg", solver="seakeeping")
+        for row in fr[1:]:
+            lam = row["lam_over_L"]
+            tag = f"l{lam:.0f}"
+            yield rel(f"fridsma.{tag}.heave", f"Fridsma A heave RAO, λ/L = {lam:g}", row["rao_heave"], row["efd_heave_rao"], **rao_t)
+            yield rel(f"fridsma.{tag}.pitch", f"Fridsma A pitch RAO, λ/L = {lam:g}", row["rao_pitch"], row["efd_pitch_rao"], **rao_t)
+            yield rel(f"fridsma.{tag}.rw", f"Fridsma A resistance in waves R_w/Δ, λ/L = {lam:g}", row["Rw_over_Delta"], row["efd_Rw_over_Delta"], t["resistance_rel"],
+                      solver="seakeeping", target_source="scorecard_targets.resistance_rel")
+
+
+def lit_pass2(raw: dict, ctx: Ctx) -> Iterator[Check]:
+    t = ctx.targets
+    suites = raw["suites"]
+    lift_t = dict(target=t["lift_rel"], solver="hullwave", target_source="scorecard_targets.lift_rel")
+
+    vlm = suites.get("vlm")
+    if vlm:
+        wing = vlm["mcalister_naca0015_ar6p6"]
+        for row in wing["polar"]:
+            a = row["alpha_deg"]
+            yield rel(f"mcalister.cl.a{a:g}", f"NASA TP-3151 NACA 0015 wing (AR 6.6) C_L at α = {a:g}°", row["CL_vlm"], row["CL_efd"], **lift_t)
+        for key, sp in wing["spanwise"].items():
+            yield info(f"mcalister.span_r.{key}", f"NASA TP-3151 spanwise c_l correlation r, inboard 10 stations, {key.replace('alpha', 'α = ')}°", sp["r_inboard10"], solver="hullwave")
+        rud = vlm["molland_naca0020_ar3"]
+        for row in rud["polar"]:
+            d = row["delta_deg"]
+            yield rel(f"molland.cl.d{d:g}", f"Molland and Turnock NACA 0020 rudder C_L at δ = {d:g}°", row["CL_vlm"], row["CL_efd"], **lift_t)
+            yield rel(f"molland.cd.d{d:g}", f"Molland and Turnock NACA 0020 rudder C_D at δ = {d:g}°", row["CD_est"], row["CD_efd"], t["resistance_rel"], solver="hullwave",
+                      target_source="scorecard_targets.resistance_rel")
+        lad = vlm["ladson_naca0012_slope"]
+        yield rel("ladson.cl_slope", "Ladson NACA 0012 lift slope per degree (AR 40 lattice)", lad["vlm_ar40_per_deg"], lad["ladson_per_deg"], **lift_t)
+
+    seen_hulls: set[str] = set()
+    for key, row in ((suites.get("swath") or {}).get("interfoam") or {}).items():
+        hull, cond, fn = key.split("_")
+        name = f"Glasgow {hull[:5]} {hull[5:]} ({cond}) Fn = {fn[2:]}"
+        slug = _slug(key)
+        if hull not in seen_hulls:  # the rest state does not depend on speed
+            seen_hulls.add(hull)
+            yield rel_err(f"swath.{_slug(hull)}.rest_buoyancy", f"Glasgow {hull[:5]} {hull[5:]} rest buoyancy", row["rest_buoy_err"], t["rest_buoyancy_rel"],
+                          ref=REF_ANALYTIC, solver="interfoam", target_source="scorecard_targets.rest_buoyancy_rel")
+        yield from _per_closure(f"swath.{slug}.rt", f"{name} total resistance", row, "RT_{tag}_N", row["RT_efd_N"], t["resistance_rel"], solver="interfoam",
+                                units="N", target_source="scorecard_targets.resistance_rel")
+
+    dr = suites.get("drift_roll")
+    if dr:
+        force_t = dict(target=t["force_rel"], solver="seakeeping", target_source="scorecard_targets.force_rel")
+        for row in dr["dtmb5415_static_drift"]:
+            fn = row["Fn"]
+            tag = f"fn{fn:.3f}".replace(".", "")
+            head = f"SIMMAN 2008 DTMB 5415 static drift β = 10°, Fn = {fn:g}:"
+            yield rel(f"simman.{tag}.fx", f"{head} surge force", row["FX_body_N"], row["FX_efd_N"], units="N", **force_t)
+            yield rel(f"simman.{tag}.fy", f"{head} side force", row["FY_body_N"], row["FY_efd_N"], units="N", **force_t)
+            yield rel(f"simman.{tag}.mz", f"{head} yaw moment", row["MZ_body_Nm"], row["MZ_efd_Nm"], units="N·m", **force_t)
+        roll = dr["dtmb5415_roll_decay"]
+        yield rel("dtmb5415.roll.period", "DTMB 5415 free roll period, Fn = 0.138", roll["T_phi_pred_s"], roll["T_phi_efd_wet_scaled_s"], t["period_rel"], units="s",
+                  solver="seakeeping", target_source="scorecard_targets.period_rel")
+        yield info("dtmb5415.roll.zeta", "DTMB 5415 roll damping ratio, bare hull vs tank with bilge keels", roll["zeta_pred"], roll["zeta_efd_with_bk"], solver="seakeeping")
+        onrt = dr["onrt_5613"]
+        rao_t = dict(target=t["motion_rao_rel"], solver="seakeeping", target_source="scorecard_targets.motion_rao_rel")
+        yield rel("onrt.heave", "ONRT 5613 heave RAO, head waves λ/L = 1, Fn = 0.20", onrt["head_000"]["rao_heave"], onrt["efd_heave_rao_rms"], **rao_t)
+        yield rel("onrt.pitch", "ONRT 5613 pitch RAO, head waves λ/L = 1, Fn = 0.20", onrt["head_000"]["rao_pitch"], onrt["efd_pitch_rao_rms"], **rao_t)
+
+    pl = suites.get("planing")
+    if pl:
+        for row in pl["dtmb_series62_4667"]:
+            fnv = row["Fn_nabla"]
+            tag = f"fnv{fnv:.2f}".replace(".", "p")
+            head = f"DTMB Series 62 4667-1, Fn∇ = {fnv:.2f} (depth Froude {row['Fnh_sim']:.2f}):"
+            yield rel(f"series62.{tag}.r_over_w", f"{head} R/Δ vs deep-water Clement and Blount", row["R_over_W"], row["CB1963_R_over_W"], t["resistance_rel"],
+                      solver="seakeeping", target_source="scorecard_targets.resistance_rel")
+            yield absolute(f"series62.{tag}.trim", f"{head} trim", row["trim_deg"], row["tank_trim_deg"], units="deg", solver="seakeeping")
+        n15 = pl["usna_n15_fr4"]
+        yield info("usna_n15.fx", "USNA N15 double-stepped hull drag at Fn∇ = 4 (no reference yet)", n15["mean_fx_N"], units="N", solver="seakeeping")
+
+
+def stretched_grid(raw: dict, ctx: Ctx) -> Iterator[Check]:
+    """Issue #176 stretched grids: the same SUBOFF and Series 62 cases as the uniform-grid suites, at the same cell count."""
+    t = ctx.targets
+    res_t = dict(target=t["resistance_rel"], target_source="scorecard_targets.resistance_rel")
+
+    sub = raw.get("suboff")
+    if sub:
+        volume = ctx.load("validation/literature/darpa_suboff.json")["bare_hull_particulars"]["volume_m3"]
+        yield rel("suboff.rest_buoyancy", "DARPA SUBOFF AFF-1 rest buoyancy, stretched grid", sub["rest_buoy_N"], 1000.0 * 9.81 * volume, t["rest_buoyancy_rel"],
+                  units="N", ref=REF_ANALYTIC, solver="interfoam", target_source="scorecard_targets.rest_buoyancy_rel")
+        for row in sub["speeds"]:
+            kn = row["speed_kn"]
+            yield from _per_closure(f"suboff.drag.{_p(kn, '.2f')}kn", f"DARPA SUBOFF AFF-1 drag at {kn:.2f} kn (single phase, stretched grid)", row, "R_{tag}_N",
+                                    row["R_efd_N"], solver="interfoam", units="N", **res_t)
+
+    s62 = raw.get("series62")
+    if s62:
+        for row in s62["speeds"]:
+            fnv = row["Fn_nabla"]
+            tag = f"fnv{_p(fnv, '.2f')}"
+            head = f"DTMB Series 62 4667-1, Fn∇ = {fnv:.2f}, stretched grid (depth Froude {row['Fnh']:.2f}):"
+            yield rel(f"series62.{tag}.r_over_w", f"{head} R/Δ vs deep-water Clement and Blount", row["R_over_W"], row["CB1963_R_over_W"], solver="seakeeping", **res_t)
+            # The tank trim on file was measured in 1.05 m of water (depth Froude 0.5 to 1.14 at these speeds),
+            # so it is not a reference for this deep-water run.
+            yield info(f"series62.{tag}.trim", f"{head} trim (no deep-water reference on file)", row["trim_deg"], units="deg", solver="seakeeping")
+
+
+# ---------------------------------------------------------------------------------------------
+# Registry
+# ---------------------------------------------------------------------------------------------
+
+_HULL_BRICKS = ("series60_cb060", "dsyhs_sysser01", "kcs", "dtc", "kvlcc2", "fridsma_a")
+
+SUITES: tuple[Suite, ...] = (
+    # --- Rung 1: hydrostatics, thin-ship, panel kernels -------------------------------------
+    Suite(
+        "m1",
+        "M1 analytic, hydrostatics, Kochin and AD gates",
+        "kochin",
+        "run_validation.py",
+        no_metal_args=("--backend", "c"),
+        tier="fast",
+    ),
+    Suite(
+        "kelvin_wake",
+        "Kelvin wake elevation vs stationary phase and Green's function",
+        "kochin",
+        "validate_kelvin_wake.py",
+        no_metal_args=("--backend", "c"),
+        tier="fast",
+    ),
+    Suite(
+        "lit_potential",
+        "Literature pass 1: hydrostatics, thin-ship and nonlinear potential flow vs towing tanks",
+        "multi",
+        "validate_literature_suite.py",
+        args=("--only", "hydro,kochin,hullwave", "--backend", "metal"),
+        json_flag="--json-out",
+        bricks=("series60_cb060", "dsyhs_sysser01", "jbc", "athena_5365", "wigley_kajitani"),
+        extract=lit_potential,
+    ),
+    Suite(
+        "hummingbird",
+        "Hummingbird (NACRA F18) vs OpenFOAM v2512",
+        "multi",
+        "validate_hummingbird.py",
+        args=("--all", "--backend", "metal"),
+        json_flag="--json-out",
+        bricks=("hummingbird",),
+        extract=hummingbird,
+    ),
+    # --- Rung 2: nonlinear potential flow ---------------------------------------------------
+    Suite("hullwave_m1", "M1 cut-cell Laplace solve", "hullwave", "validate_hullwave_m1.py"),
+    Suite("hullwave_rk4", "M2-M3 RK4 free surface and forces", "hullwave", "validate_hullwave_rk4.py"),
+    Suite("hullwave_coupled", "M3 coupled 6-DOF acceleration potential", "hullwave", "validate_hullwave_coupled.py"),
+    Suite("hullwave_steady", "M4 direct steady solve", "hullwave", "validate_hullwave_steady.py"),
+    Suite("hullwave_surface", "M6 clipped-surface quadrature, WLS and dry transom", "hullwave", "validate_hullwave_surface.py"),
+    Suite("hullwave_vlm", "M7 vortex-lattice foils", "hullwave", "validate_hullwave_vlm.py", tier="fast", no_metal_args=()),
+    Suite("hullwave_seakeeping", "M8 seakeeping: GZ, roll decay, oblique and irregular seas", "hullwave", "validate_hullwave_seakeeping.py", timeout_s=6 * 3600),
+    Suite(
+        "hullwave_cad_seakeeping",
+        "M8 CAD hulls: KCS Case 2.10, DTMB 5512 roll decay, DTMB 5415 oblique",
+        "hullwave",
+        "validate_hullwave_cad_seakeeping.py",
+        result_path="validation/results/hullwave_m8_cad_seakeeping_efd.json",
+        bricks=("kcs", "dtmb5415"),
+        extract=hullwave_cad_seakeeping,
+    ),
+    Suite(
+        "hullwave_foiling_efd",
+        "Wadlin 1955 submerged foil and 2026 catamaran Hull Vane",
+        "hullwave",
+        "validate_hullwave_foiling_efd.py",
+        json_flag="--json-out",
+        extract=hullwave_foiling_efd,
+    ),
+    Suite("roll_hulme", "Hulme hemisphere radiation, DTMB 5512 roll damping, DSYHS added resistance", "hullwave", "validate_roll_damping_and_hulme.py"),
+    Suite("hullwave_grad", "`@grad` steady wave drag vs finite differences", "hw_ad", "validate_hullwave_grad.py", tier="fast", no_metal_args=()),
+    Suite("hullwave_vlm_grad", "`@grad` vortex-lattice foil optimization", "hw_ad", "validate_hullwave_vlm_grad.py", tier="fast", no_metal_args=()),
+    # --- Propulsion, strip theory, geometry -------------------------------------------------
+    Suite(
+        "self_propulsion",
+        "JBC Case 1.5a self-propulsion point and actuator disk",
+        "prop",
+        "validate_self_propulsion.py",
+        args=("--bench-gpu",),
+        no_metal_args=(),
+        result_path="validation/results/self_propulsion_lamp.json",
+        tier="fast",
+        extract=self_propulsion,
+    ),
+    Suite(
+        "strip",
+        "6-DOF strip theory vs Journée Wigley IV and ITTC S-175",
+        "strip",
+        "validate_seakeeping_strip.py",
+        args=("--bench-gpu",),
+        no_metal_args=(),
+        result_path="validation/results/seakeeping_strip_validation.json",
+        tier="fast",
+        extract=strip,
+    ),
+    Suite("hull_cad", "Variational B-spline hull CAD and GPU SDF bake", "geometry", "validate_hull_cad.py", args=("--bench-gpu",), no_metal_args=(), tier="fast"),
+    Suite("prop_cad", "Propeller CAD fit and GPU mesh-to-SDF bake", "geometry", "validate_prop_cad_and_sdf_bake.py", args=("--bench-gpu",), no_metal_args=(), tier="fast"),
+    # --- Rung 3: single-phase and advection testbeds ----------------------------------------
+    Suite(
+        "vof_swirl",
+        "LeVeque 3D swirl advection, 64-128 cubed",
+        "vof",
+        "run_vof_convergence.py",
+        result_path="lam_vof/convergence_results.json",
+        extract=_legacy("vof", lambda _l: REF_ANALYTIC, "vof"),
+    ),
+    Suite(
+        "les_tgv",
+        "Taylor-Green vortex Re=1600 vs spectral DNS",
+        "les",
+        "run_les_taylor_green.py",
+        result_path="lam_les/tgv_validation_results.json",
+        extract=_legacy("les", lambda _l: REF_ANALYTIC, "les"),
+    ),
+    Suite("les_tandem", "Tandem foil tip-vortex wake", "les", "run_les_tandem_wake.py", result_path="lam_les/tandem_wake_results.json"),
+    Suite("lbm_sdf", "LBM on SDF cut cells: sphere drag, H105 foil", "les", "validate_lbm_sdf.py"),
+    # --- Rung 4: two-phase viscous ----------------------------------------------------------
+    Suite(
+        "interfoam_les",
+        "Stokes wave retention and SPHERIC Test 2 / MARIN dam break",
+        "interfoam",
+        "run_interfoam_les_validation.py",
+        args=("--suite", "all"),
+        result_path="lam_interfoam/les_validation_results.json",
+        extract=_legacy("interfoam", _interfoam_ref, "interfoam"),
+    ),
+    Suite("interfoam_dambreak", "Dam break with column vs Martin and Moyce", "interfoam", "run_interfoam_dambreak.py", result_path="lam_interfoam/dambreak_results.json"),
+    Suite("interfoam_sdf", "SDF cut-cell pipeline: buoyancy, Wigley drag, H105 foil", "interfoam", "validate_interfoam_sdf.py", args=("--strict",)),
+    Suite("sdf_grid", "SDF grid-convergence studies A-F", "interfoam", "validate_sdf_grid_convergence.py", args=("--strict",)),
+    Suite(
+        "u1_foil",
+        "U1 viscous hydrofoils: NACA 0012/2412, Helmbold wings, submerged foil",
+        "interfoam",
+        "validate_viscous_hydrofoil.py",
+        args=("--mode", "all", "--strict"),
+        json_flag="--json-out",
+        extract=u1_foil,
+    ),
+    Suite("kw_sst", "k-omega SST: parity, 60 s irregular sea, foils, HB-5, DTMB 5415", "interfoam", "validate_kw_sst.py", json_flag="--json-out", extract=kw_sst),
+    Suite("cavitation", "Schnerr-Sauer cavitation on NACA 0015", "interfoam", "validate_cavitation.py", json_flag="--json-out", extract=cavitation),
+    Suite("high_speed_cfl", "Adaptive-CFL stepping at 10-15 m/s", "interfoam", "validate_high_speed_cfl.py"),
+    Suite(
+        "lit_viscous",
+        "Literature pass 1: SUBOFF, six ship hulls, Wadlin foil, KCS / S-175 / Fridsma in waves",
+        "multi",
+        "validate_literature_viscous.py",
+        args=("--only", "suboff,interfoam,wadlin,seakeeping"),
+        json_flag="--json-out",
+        bricks=(*_HULL_BRICKS, "s175"),
+        extract=lit_viscous,
+    ),
+    Suite(
+        "lit_pass2",
+        "Literature pass 2: wings and rudders, SWATH, roll decay and drift, planing",
+        "multi",
+        "validate_literature_pass2.py",
+        json_flag="--json-out",
+        bricks=("glasgow_swath1", "glasgow_swath3", "dtmb5415", "onrt_5613", "dtmb_series62_4667", "usna_n15"),
+        extract=lit_pass2,
+    ),
+    Suite(
+        "stretched_grid",
+        "Stretched grids: C99/Metal parity, hydrostatics, SUBOFF drag, Series 62 in deep water",
+        "multi",
+        "validate_stretched_grid.py",
+        json_flag="--json-out",
+        bricks=("dtmb_series62_4667",),
+        extract=stretched_grid,
+    ),
+    # --- Rung 5: two-phase 6-DOF ------------------------------------------------------------
+    Suite(
+        "journee",
+        "Journée 1992 Wigley IV head waves, deep water, dx = 3.75 cm",
+        "seakeeping",
+        "validate_seakeeping_journee.py",
+        args=("--strict",),
+        result_path="lam_seakeeping/journee_efd_results.json",
+        extract=_legacy("journee_efd", lambda _l: REF_EFD, "journee"),
+    ),
+    Suite(
+        "seakeeping_waves",
+        "Hydrostatics, roll decay and coarse Wigley IV sweep vs strip theory",
+        "seakeeping",
+        "run_seakeeping_waves.py",
+        args=("--run-gpu",),
+        result_path="lam_seakeeping/seakeeping_results.json",
+        extract=_legacy("seakeeping", _seakeeping_ref, "seakeeping"),
+    ),
+    Suite(
+        "irregular_head",
+        "JONSWAP head sea, 60 s",
+        "seakeeping",
+        "run_seakeeping_irregular.py",
+        args=("--tank", "head"),
+        result_path="lam_seakeeping/irregular_results.json",
+    ),
+    Suite(
+        "irregular_basin",
+        "JONSWAP oblique and short-crested seas, 4-wall basin",
+        "seakeeping",
+        "run_seakeeping_irregular.py",
+        args=("--tank", "basin"),
+        result_path="lam_seakeeping/irregular_basin_results.json",
+        extract=_legacy("irregular", lambda _l: REF_ANALYTIC, "irregular"),
+        notes="Scored together with the head-sea tank, so run `irregular_head` first.",
+    ),
+    Suite("seakeeping_6dof", "6-DOF rigid body: roll decay, oblique waves, buoy spectra", "seakeeping", "validate_seakeeping_6dof.py", args=("--backend", "metal"), no_metal_args=("--backend", "c")),
+    Suite("seakeeping_fsi", "Differentiable FSI rollout vs finite differences", "sk_ad", "validate_seakeeping_fsi.py", no_metal_args=(), tier="fast"),
+)
+
+# Runners deliberately left out, with the reason. `scorecard.py check` reads this.
+EXCLUDED: dict[str, str] = {
+    "validate_rankine_m2.py": "archived solver (archive/lam_rankine)",
+    "validate_wave_ib.py": "archived solver (archive/lam_wave_ib)",
+    "run_urans_hydrofoil.py": "archived solver (archive/lam_urans)",
+    "run_interfoam_marin.py": "MARIN is scored from run_interfoam_les_validation.py; this is its high-resolution profiling driver",
+    "run_interfoam_hydrofoil.py": "throughput showcase with no reference data",
+    "run_interfoam_ventilation.py": "throughput showcase with no reference data",
+}
+
+
+def by_id() -> dict[str, Suite]:
+    return {s.id: s for s in SUITES}

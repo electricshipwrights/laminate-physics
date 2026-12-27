@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""
+Tests for the validation scorecard (`scripts/scorecard.py`, `scripts/scorecard_suites.py`).
+
+No solver or compiler is run. Verifies:
+  1. `Check` scoring: relative, absolute and bound checks, sign convention, ties, non-finite values.
+  2. Every `scripts/validate_*.py` / `run_*.py` is a registered suite or an explained exclusion.
+  3. Log scraping and result scrubbing.
+  4. Extractors turn a diverged closure into a missed target instead of dropping it.
+  5. An end-to-end run of a stand-in runner in a temporary tree: record, score, render, check,
+     and detection of a result file or a source file that changed after it was recorded.
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import math
+import os
+import sys
+import tempfile
+import textwrap
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, SCRIPT_DIR)
+# The stand-in runner's helper is rewritten within one second at the same size, which a cached .pyc would mask.
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+
+import scorecard as sc  # noqa: E402
+import scorecard_suites as reg  # noqa: E402
+
+
+def test_check_scoring() -> None:
+    assert reg.rel("a", "a", 110.0, 100.0, 0.15).status == "met"
+    assert reg.rel("a", "a", 120.0, 100.0, 0.15).status == "miss"
+    assert reg.rel("a", "a", 115.0, 100.0, 0.15).status == "met", "a value on the target counts as met"
+    assert reg.rel("a", "a", 120.0, 100.0).status == "info", "no target means reported only"
+    # Negative quantities: the sign says whether the magnitude is too large or too small.
+    low = reg.rel("a", "a", -37.0, -66.0, 0.15)
+    assert low.status == "miss" and low.error < 0, low.error
+    assert reg.rel("a", "a", -70.0, -66.0, 0.15).error > 0
+    assert reg.rel("a", "a", float("nan"), 1.0, 0.15).status == "miss"
+    assert reg.Check("a", "a", None, 1.0, target=0.15).status == "miss", "a run with no number misses its target"
+    assert reg.absolute("a", "a", 2.2, 2.0, 0.25).status == "met"
+    assert reg.absolute("a", "a", 2.2, 2.0, 0.1).status == "miss"
+    assert reg.bound("a", "a", 0.9, ">=", 1.0).status == "miss"
+    assert reg.bound("a", "a", 1.2, ">=", 1.0).status == "met"
+    assert reg.bound("a", "a", 0.04, "<=", 0.05).status == "met"
+    j = reg.rel("x.y", "label", 1.23456789, 1.0, 0.1, variant="SST", units="N").to_json()
+    assert j["measured"] == 1.23457 and j["status"] == "miss" and j["variant"] == "SST" and j["op"] == "<="
+    assert "target" not in reg.info("i", "i", 1.0).to_json()
+    print("  [PASS] check scoring: rel / abs / bound, sign convention, ties, missing values")
+
+
+def test_registry_is_complete() -> None:
+    problems = sc.registry_problems()
+    assert not problems, "\n".join(problems)
+    for suite in reg.SUITES:
+        assert suite.tier in ("fast", "full"), suite.id
+        assert not (suite.json_flag and suite.result_path), f"{suite.id}: give json_flag or result_path, not both"
+        if suite.tier == "fast":
+            assert suite.no_metal_args is not None, f"{suite.id}: a fast suite must run without Metal"
+    for script, why in reg.EXCLUDED.items():
+        assert why.strip(), f"{script} is excluded without a reason"
+    print(f"  [PASS] registry: {len(reg.SUITES)} suites, {len(reg.EXCLUDED)} explained exclusions, every runner accounted for")
+
+
+def test_log_scraping_and_scrub() -> None:
+    log = "\n".join([
+        "  [PASS] buoyancy within 1%",
+        "\x1b[32m[ MET ]\x1b[0m   drag   within  15%",
+        "  [FAIL] pitch RAO 19.7% > 15%",
+        "[GAP] roadmap gate not met",
+        "[MISS] target",
+        "[SKIP] no bricks",
+        "nothing [here]",
+        "  -> Test 6.1 PASSED",
+        "  >> TEST 4.1 PASSED (exact discrete FV Jacobian inverse on GPU)!",
+        "  PASS Test 7.4 (max error = 2.47%)",
+        "  -> Test 8.2 FAILED",
+        "  -> PASS Wadlin (1955) EFD gate: max_rel_err = 3.95% (<= 8%)",
+        "  >> ALL LEVEL 2 BODY-FREE WAVE TESTS PASSED!",
+        "ALL MILESTONE 6 SURFACE + WLS VALIDATION TESTS PASSED!",
+        "  Green water test: GW sub-tris = 126 (> 0 PASS)",
+    ])
+    lines = sc.parse_status_lines(log)
+    assert [ln["status"] for ln in lines] == ["pass", "met", "fail", "gap", "miss", "skip", "pass", "pass", "pass", "fail", "pass"], lines
+    assert lines[1]["text"] == "drag within 15%"
+    assert [ln["text"] for ln in lines[6:]] == ["Test 6.1", "TEST 4.1 (exact discrete FV Jacobian inverse on GPU)", "Test 7.4 (max error = 2.47%)", "Test 8.2",
+                                            "Wadlin (1955) EFD gate: max_rel_err = 3.95% (<= 8%)"], lines[6:]
+    raw = {"a": 1.5, "stdout": "steps=3", "trace_csv": "/var/folders/x/trace.csv", "rows": [{"p": "/Users/someone/x", "v": 2}], "rel": "lam_vof/x.json"}
+    assert sc.scrub(raw) == {"a": 1.5, "rows": [{"v": 2}], "rel": "lam_vof/x.json"}
+    print("  [PASS] log status lines parsed; machine-local paths and raw stdout scrubbed from results")
+
+
+def test_failure_tail_is_fit_to_commit() -> None:
+    log = "\n".join([
+        "lam: compiling",
+        "  C99 header:   /var/folders/xx/T/cache/kernel.h",
+        "  wrote /Users/someone/scratch/out.bin",
+        "Traceback (most recent call last):",
+        f'  File "{os.path.join(sc.REPO, "scripts", "x.py")}", line 3, in <module>',
+        "",
+        "gate FAILED:",
+        "  drift 1.19% > 0.50%",
+    ])
+    tail = sc.failure_tail(log)
+    assert tail == ["Traceback (most recent call last):", '  File "scripts/x.py", line 3, in <module>', "gate FAILED:", "  drift 1.19% > 0.50%"], tail
+    assert len(sc.failure_tail("\n".join(f"line {i}" for i in range(100)))) == sc.MAX_TAIL_LINES
+    print("  [PASS] a failed run's closing lines: compiler chatter and machine-local paths left out, repo paths relative")
+
+
+def test_failed_closure_is_a_miss() -> None:
+    row = {"R_efd_N": 100.0, "R_SA_N": 120.0, "R_SST_N": 104.0, "error_SST_PLIC": "pipeline exited 1: fault=0x4"}
+    checks = {c.id: c for c in reg._per_closure("hull.rt", "Hull resistance", row, "R_{tag}_N", row["R_efd_N"], 0.15)}
+    assert set(checks) == {"hull.rt.sa", "hull.rt.sst", "hull.rt.sst_plic"}, sorted(checks)
+    assert checks["hull.rt.sa"].status == "miss" and checks["hull.rt.sst"].status == "met"
+    failed = checks["hull.rt.sst_plic"]
+    assert failed.status == "miss" and failed.measured is None and "fault=0x4" in failed.label
+    assert failed.variant == "SST + PLIC"
+
+    # Side by side: the failed pipeline counts as run but not met, and the median uses only the case all three finished.
+    other = {"R_efd_N": 50.0, "R_SA_N": 51.0, "R_SST_N": 60.0, "R_SST_PLIC_N": 45.0}
+    both = [c.to_json() for r, tag in ((row, "a"), (other, "b")) for c in reg._per_closure(f"hull.{tag}.rt", f"Hull {tag}", r, "R_{tag}_N", r["R_efd_N"], 0.15)]
+    (cmp_row,) = sc.closure_comparison([{"id": "hulls", "checks": both}])
+    assert cmp_row["variants"] == ["SA", "SST", "SST + PLIC"] and cmp_row["cases"] == 2 and cmp_row["compared"] == 1, cmp_row
+    assert cmp_row["by_variant"]["SST + PLIC"] == {"met": 1, "failed": 1, "median_abs_error": 0.1}, cmp_row
+    assert cmp_row["by_variant"]["SA"]["met"] == 1 and abs(cmp_row["by_variant"]["SA"]["median_abs_error"] - 0.02) < 1e-12
+    print("  [PASS] a closure that diverged is scored as a missed target, not dropped, and is compared like for like")
+
+
+def test_render_orders_gaps_and_is_stable() -> None:
+    def suite(sid, checks):
+        return {"id": sid, "title": "T", "solver": "interfoam", "script": "scripts/x.py", "run": {"status": "ok", "command": "python3 scripts/x.py", "wall_s": 12.0},
+                "status_lines": {"pass": 1, "fail": 0, "failing": []}, "checks": [c.to_json() for c in checks]}
+
+    suites = [
+        suite("one", [reg.rel("small", "small miss", 117.0, 100.0, 0.15), reg.rel("ok", "fine", 101.0, 100.0, 0.15)]),
+        suite("two", [reg.rel("big", "big miss", 190.0, 100.0, 0.15), reg.bound("b", "order", 0.5, ">=", 1.0, ref=reg.REF_ANALYTIC), reg.info("i", "note", 3.0)]),
+    ]
+    card = {"schema": sc.SCHEMA, "summary": sc.summarize(suites), "suites": suites}
+    assert card["summary"]["targets"][reg.REF_EFD] == {"met": 1, "total": 3}
+    assert card["summary"]["targets"][reg.REF_ANALYTIC] == {"met": 0, "total": 1}
+    md = sc.render(card)
+    assert md == sc.render(json.loads(json.dumps(card))), "render must be a pure function of the JSON"
+    gaps = md[md.index("## Missed targets"):md.index("## Results by suite")]
+    assert gaps.index("big miss") < gaps.index("order") < gaps.index("small miss"), gaps
+    assert "fine" not in gaps and "note" not in gaps
+    assert "+17.0%" in md and "±15%" in md and "≥ 1" in md
+    # A miss that would round onto its target is printed with enough digits to show it is a miss.
+    near = suite("near", [reg.rel("n", "near", 115.02, 100.0, 0.15)])
+    assert "+15.02%" in sc.render({"schema": sc.SCHEMA, "summary": sc.summarize([near]), "suites": [near]})
+    print("  [PASS] render: deterministic, gap list sorted by overshoot, info rows excluded from totals")
+
+
+_FAKE_RUNNER = '''
+import json, sys
+import fake_helper
+print("  [PASS] first gate")
+print("  [FAIL] second gate")
+out = sys.argv[sys.argv.index("--json-out") + 1]
+json.dump({"drag_N": fake_helper.DRAG, "efd_N": 100.0, "stdout": "noise", "trace": "/tmp/t.csv"}, open(out, "w"))
+sys.exit(int(sys.argv[1]))
+'''
+
+
+def _fake_extract(raw, ctx):
+    yield reg.rel("fake.drag", "Fake hull drag", raw["drag_N"], raw["efd_N"], ctx.targets["resistance_rel"], units="N")
+
+
+def test_end_to_end_in_a_temporary_tree() -> None:
+    saved = (sc.REPO, reg.SUITES, reg.EXCLUDED)
+    with tempfile.TemporaryDirectory(prefix="test_scorecard_") as tmp:
+        for d in ("scripts", "validation", "lam_hydro", "stdlib"):
+            os.makedirs(os.path.join(tmp, d))
+        with open(os.path.join(tmp, "scripts", "validate_fake.py"), "w") as f:
+            f.write(textwrap.dedent(_FAKE_RUNNER))
+        with open(os.path.join(tmp, "scripts", "fake_helper.py"), "w") as f:
+            f.write("DRAG = 112.0\n")
+        with open(os.path.join(tmp, "lam_hydro", "hydro.lay"), "w") as f:
+            f.write("// solver source\n")
+        with open(os.path.join(tmp, "lam_hydro", "results.json"), "w") as f:
+            f.write("{}\n")  # result files next to the solver are not sources
+        with open(os.path.join(tmp, "laminate.toml"), "w") as f:
+            f.write('laminate @ "' + "0" * 40 + '"\n')
+        with open(os.path.join(tmp, "validation", "baselines.json"), "w") as f:
+            json.dump({"future_phase_gates": {}, "scorecard_targets": {"resistance_rel": 0.15}}, f)
+        fake = reg.Suite("fake", "Stand-in runner", "hydro", "validate_fake.py", args=("0",), no_metal_args=("0",), json_flag="--json-out", tier="fast", extract=_fake_extract)
+        try:
+            sc.REPO, reg.SUITES, reg.EXCLUDED = tmp, [fake], {}
+            assert not sc.registry_problems(), sc.registry_problems()
+            files = sc.source_files(fake)
+            assert sorted(files) == ["lam_hydro/hydro.lay", "laminate.toml", "scripts/fake_helper.py", "scripts/validate_fake.py"], files
+
+            meta = sc.run_suite(fake, lam_bin="unused", pinned=False, host={})
+            assert meta["status"] == "ok" and meta["exit_code"] == 0, meta
+            assert [ln["status"] for ln in meta["status_lines"]] == ["pass", "fail"]
+            assert meta["sources_digest"] == sc.sources_digest(fake)
+            sc._dump(f"{sc.RUNS_DIR}/fake.json", meta)
+            raw = sc._load(fake.raw_path)
+            assert raw == {"drag_N": 112.0, "efd_N": 100.0}, raw
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                assert sc.cmd_score(None) == 0 and sc.cmd_render(None) == 0
+                assert sc.cmd_check(None) == 0
+            card = sc._load(sc.SCORECARD_JSON)
+            (check,) = card["suites"][0]["checks"]
+            assert check["status"] == "met" and math.isclose(check["error"], 0.12), check
+            assert card["suites"][0]["status_lines"] == {"pass": 1, "fail": 1, "failing": ["second gate"]}
+            assert "Fake hull drag" in open(os.path.join(tmp, sc.SCORECARD_MD), encoding="utf-8").read()
+            assert sc.stale_suites() == []
+
+            # A source edit makes the suite stale without touching the recorded score.
+            with open(os.path.join(tmp, "scripts", "fake_helper.py"), "w") as f:
+                f.write("DRAG = 140.0\n")
+            stale = sc.stale_suites()
+            assert [sid for sid, _ in stale] == ["fake"], stale
+            with contextlib.redirect_stdout(io.StringIO()):
+                assert sc.cmd_check(None) == 0
+
+            # A result file edited behind the scorecard's back is refused rather than scored.
+            sc._dump(fake.raw_path, {"drag_N": 100.0, "efd_N": 100.0})
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                assert sc.cmd_check(None) == 1
+            assert "has changed since this suite was recorded" in err.getvalue(), err.getvalue()
+
+            # Re-running records the new sources; a failing exit code is kept alongside the numbers.
+            failing = reg.Suite("fake", "Stand-in runner", "hydro", "validate_fake.py", args=("3",), no_metal_args=("3",), json_flag="--json-out", tier="fast", extract=_fake_extract)
+            reg.SUITES = [failing]
+            meta = sc.run_suite(failing, lam_bin="unused", pinned=False, host={})
+            assert meta["status"] == "failed" and meta["exit_code"] == 3 and meta["log_tail"], meta
+            sc._dump(f"{sc.RUNS_DIR}/fake.json", meta)
+            entry = sc.build_scorecard()["suites"][0]
+            assert entry["run"]["status"] == "failed" and entry["checks"][0]["status"] == "miss", entry
+            assert sc.stale_suites() == []
+        finally:
+            sc.REPO, reg.SUITES, reg.EXCLUDED = saved
+    print("  [PASS] end to end: run, score, render, check; stale sources and edited results are detected")
+
+
+def main() -> int:
+    test_check_scoring()
+    test_registry_is_complete()
+    test_log_scraping_and_scrub()
+    test_failure_tail_is_fit_to_commit()
+    test_failed_closure_is_a_miss()
+    test_render_orders_gaps_and_is_stable()
+    test_end_to_end_in_a_temporary_tree()
+    print("ALL scorecard TESTS PASSED!")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
