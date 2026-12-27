@@ -128,19 +128,31 @@ def vofAdaptivePlicPairs(maxPhiFull) = {
   }
 }
 
-// Targeted air-phase interface eddy viscosity floor strictly in low-alpha air cells (`alpha < 0.25`):
-//   - Exactly `0.0` for all water & water-side interface cells (`alpha >= 0.25`), preserving
-//     water wave dispersion, hydrofoil lift/drag, and boundary layers to 0 ULP.
-//   - In pure air (`rho = 1.2 kg/m^3`), supplies physically scaled kinematic damping
-//     `nuAirStab = wAir * 0.04 * dx * |velC|` (`mu = rho_air * nuAirStab`, 833x smaller than
-//     water dynamic viscosity) to suppress spurious 833:1 density-jump air spikes at high speed.
+// Targeted air-phase interface eddy viscosity floor strictly in high-speed low-alpha air cells
+// (`alpha < 0.25` and `|velC| > 3.5 m/s`):
+//   - Exactly `0.0` for all water & water-side interface cells (`alpha >= 0.25`) AND for all
+//     low-speed/laminar air flows (`|velC| <= 3.5 m/s`, e.g. laminar air channels, MARIN, Journée),
+//     preserving water wave dispersion, hydrofoil lift/drag, and laminar boundary layers to 0 ULP.
+//   - Ramps smoothly over `|velC| in [3.5, 6.0] m/s` to `wAir * 0.04 * dx * |velC|` in high-speed
+//     pure air (`rho = 1.2 kg/m^3`) to suppress spurious 833:1 density-jump air spikes at 10-25 m/s.
 def vofAirStabNu(alpha, velC, dx) = {
   if (alpha < 0.25) {
+    val uMag = (velC.normSq + 1e-12).sqrt
+    val wSpd = ((uMag - 3.5) * 0.4).clamp(0.0, 1.0)
     val wAir = ((0.25 - alpha) * 4.0).clamp(0.0, 1.0).sq
-    wAir * 0.04 * dx * (velC.normSq + 1e-12).sqrt
+    wAir * wSpd * 0.04 * dx * uMag
   } else {
     0.0
   }
+}
+
+// Point-implicit diffusive stability denominator:
+//   - Strictly `1.0` (0-ULP exact explicit diffusion) whenever total 6-face diffusive CFL
+//     `dDiff = (sum_f mu_f) * dt / (rho * dx^2) <= 0.5`.
+//   - Smoothly grows as `1 + (dDiff - 0.5)` above `0.5` so stiff high-nu_t or light-air cells
+//     stay unconditionally stable without under-relaxing well-resolved laminar diffusion.
+def vofMomViscDenom(dDiff) = {
+  1.0 + (dDiff - 0.5).posPart
 }
 
 // Point-implicit high-CFL advective diagonal denominator:

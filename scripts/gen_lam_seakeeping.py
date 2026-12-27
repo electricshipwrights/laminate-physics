@@ -695,10 +695,16 @@ def tvd_lw_face_scalar_py(q_l, q_r, dup_pos, dup_neg, u_fn, w_f):
 
 def vof_air_stab_nu_py(alpha, vel, dx):
     if alpha < 0.25:
+        u_mag = math.sqrt(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2] + 1e-12)
+        w_spd = clamp_py((u_mag - 3.5) * 0.4, 0.0, 1.0)
         w_air = clamp_py((0.25 - alpha) * 4.0, 0.0, 1.0)
         w_air *= w_air
-        return w_air * 0.04 * dx * math.sqrt(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2] + 1e-12)
+        return w_air * w_spd * 0.04 * dx * u_mag
     return 0.0
+
+
+def vof_mom_visc_denom_py(d_diff):
+    return 1.0 + max(d_diff - 0.5, 0.0)
 
 
 def vof_mom_adv_denom_py(vel, dt_over_dx):
@@ -810,7 +816,7 @@ def oracle_sk2_mom_sa_predict(grid, dims, cfg, sea=SEA_OFF):
                 adv_tot[ci] += ((qe - vel_c[ci]) * u_en + (vel_c[ci] - qw) * u_wn) * inv_dx
                 visc_tot[ci] += ((qp1[ci] - vel_c[ci]) * muf_p - (vel_c[ci] - qm1[ci]) * muf_m) * inv_dx
 
-        denom_visc = 1.0 + (diag_muf * inv_dx2 / rho_c) * dt
+        denom_visc = vof_mom_visc_denom_py((diag_muf * inv_dx2 / rho_c) * dt)
         denom_adv = vof_mom_adv_denom_py(vel_c, dt_over_dx)
         vel_pred = [
             vel_c[ci] + dt * (visc_tot[ci] * inv_dx / (rho_c * denom_visc) - adv_tot[ci] / denom_adv) + t_hat[ci] * (-(u_tau * u_tau) * d_area * dt / dv)
@@ -1033,7 +1039,7 @@ def oracle_sk2_mom_sst_predict(grid, kw_in, dims, cfg, sea=SEA_OFF):
                 adv_tot[ci] += ((qe - vel_c[ci]) * u_en + (vel_c[ci] - qw) * u_wn) * inv_dx
                 visc_tot[ci] += ((qp1[ci] - vel_c[ci]) * muf_p - (vel_c[ci] - qm1[ci]) * muf_m) * inv_dx
 
-        denom_visc = 1.0 + (diag_muf * inv_dx2 / rho_c) * dt
+        denom_visc = vof_mom_visc_denom_py((diag_muf * inv_dx2 / rho_c) * dt)
         denom_adv = vof_mom_adv_denom_py(vel_c, dt_over_dx)
         vel_pred = [
             vel_c[ci] + dt * (visc_tot[ci] * inv_dx / (rho_c * denom_visc) - adv_tot[ci] / denom_adv) + t_hat[ci] * (-(u_tau * u_tau) * d_area * dt / dv)
@@ -1117,7 +1123,7 @@ def oracle_sk2_mom_sa_visc(grid, dims, cfg, sea=SEA_OFF):
             diag_muf += muf_p + muf_m
             for ci in range(3):
                 visc_tot[ci] += ((qp1[ci] - vel_c[ci]) * muf_p - (vel_c[ci] - qm1[ci]) * muf_m) * inv_dx
-        denom_visc = 1.0 + (diag_muf * inv_dx2 / rho_c) * dt
+        denom_visc = vof_mom_visc_denom_py((diag_muf * inv_dx2 / rho_c) * dt)
         vel_pred = [
             vel_c[ci] + dt * (visc_tot[ci] * inv_dx / (rho_c * denom_visc)) + (t_hat[ci] * (-(u_tau * u_tau) * d_area * dt / dv) if d_area > 0.0 else 0.0)
             for ci in range(3)
@@ -1697,17 +1703,7 @@ def oracle_sk6_cfl_diag(grid, dims, cfg):
         for ax in range(3):
             c_r = nbr_p[ax][idx]
             open_vof = sk_face_open_vof(c, c_r, dx, ax)
-            if open_vof <= 0.0:
-                pf = 0.0
-            else:
-                a_l, a_r = c[0], c_r[0]
-                if a_l == a_r:
-                    grad_term = (c_r[11] - c[11]) / rho_of(a_l)
-                else:
-                    rho_l, rho_r = rho_of(a_l), rho_of(a_r)
-                    gz_f = 0.5 * (gz_of(c[7]) + gz_of(c_r[7]))
-                    grad_term = (2.0 / (rho_l + rho_r)) * ((c_r[11] - c[11]) - gz_f * (rho_r - rho_l))
-                pf = abs(dt_over_dx * (0.5 * (c[8 + ax] + c_r[8 + ax]) - dt_over_dx * grad_term) * open_vof)
+            pf = abs(0.5 * (c[8 + ax] + c_r[8 + ax]) * open_vof * dt_over_dx)
             max_phi = max(max_phi, pf)
             if pf > 2.64:
                 vof_hits += 1.0

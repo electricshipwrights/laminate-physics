@@ -415,7 +415,7 @@ def run_suite_seakeeping_hulls(lam_bin: str, work_dir: str, use_metal: bool, n_s
             [(10.0, 0.42), (15.0, 0.50)],
         ),
         (
-            "USNA_N15", "usna_n15", 0.036, False, 0.0, 0.967, 0.02,
+            "USNA_N15", "usna_n15", 0.04, False, 0.0, 0.967, 0.02,
             1.560, 0.34, 0.085, 0.12,
             [(10.0, 0.42), (15.0, 0.50)],
         ),

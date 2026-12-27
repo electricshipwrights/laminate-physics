@@ -876,7 +876,7 @@ def sk2MomSaCell(st1, xm2, xp2, ym2, yp2, zm2, zp2, cfg, sea) = {
       val ((adv0, vf0), dv0) = sk2AxisMom(alpha, velC, velRhoC, xm2, xm1, xp1, xp2, 0, opXm, opXp, aXm, aXp, rhoC, muC, dx, dtOverDx)
       val ((adv1, vf1), dv1) = sk2AxisMom(alpha, velC, velRhoC, ym2, ym1, yp1, yp2, 1, opYm, opYp, aYm, aYp, rhoC, muC, dx, dtOverDx)
       val ((adv2, vf2), dv2) = sk2AxisMom(alpha, velC, velRhoC, zm2, zm1, zp1, zp2, 2, opZm, opZp, aZm, aZp, rhoC, muC, dx, dtOverDx)
-      val denomVisc = 1.0 + ((dv0 + dv1 + dv2) * invDx2 * invRhoC) * dt
+      val denomVisc = vofMomViscDenom(((dv0 + dv1 + dv2) * invDx2 * invRhoC) * dt)
       val denomAdv = vofMomAdvDenom(velC, dtOverDx)
       val velPred = velC + ((vf0 + vf1 + vf2) * (invDx2 * invRhoC / denomVisc) - (adv0 + adv1 + adv2) * (invDx / denomAdv)) * dt
       val velWall = if (dArea > 0.0) velPred + tHat * (-utNut.re.sq * dArea * dt / (dx * dxSq)) else velPred
@@ -1011,7 +1011,7 @@ def sk2MomSstCell(st1, kw1, xm2, xp2, ym2, yp2, zm2, zp2, cfg, sea) = {
       val ((adv0, vf0), dv0) = sk2AxisMom(alpha, velC, velRhoC, xm2, xm1, xp1, xp2, 0, opXm, opXp, aXm, aXp, rhoC, muC, dx, dtOverDx)
       val ((adv1, vf1), dv1) = sk2AxisMom(alpha, velC, velRhoC, ym2, ym1, yp1, yp2, 1, opYm, opYp, aYm, aYp, rhoC, muC, dx, dtOverDx)
       val ((adv2, vf2), dv2) = sk2AxisMom(alpha, velC, velRhoC, zm2, zm1, zp1, zp2, 2, opZm, opZp, aZm, aZp, rhoC, muC, dx, dtOverDx)
-      val denomVisc = 1.0 + ((dv0 + dv1 + dv2) * invDx2 * invRhoC) * dt
+      val denomVisc = vofMomViscDenom(((dv0 + dv1 + dv2) * invDx2 * invRhoC) * dt)
       val denomAdv = vofMomAdvDenom(velC, dtOverDx)
       val velPred = velC + ((vf0 + vf1 + vf2) * (invDx2 * invRhoC / denomVisc) - (adv0 + adv1 + adv2) * (invDx / denomAdv)) * dt
       val velWall = if (dArea > 0.0) velPred + tHat * (-utNut.re.sq * dArea * dt / (dx * dxSq)) else velPred
@@ -1106,7 +1106,7 @@ def sk2MomSaViscCell(st1, cfg, sea) = {
       val (vfYp, dYp) = sk2ViscFace(velC, yp1, opYp, muC, dx)
       val (vfZm, dZm) = sk2ViscFace(velC, zm1, opZm, muC, dx)
       val (vfZp, dZp) = sk2ViscFace(velC, zp1, opZp, muC, dx)
-      val denomVisc = 1.0 + ((dXm + dXp + dYm + dYp + dZm + dZp) * invDx2 * invRhoC) * dt
+      val denomVisc = vofMomViscDenom(((dXm + dXp + dYm + dYp + dZm + dZp) * invDx2 * invRhoC) * dt)
       val velPred = velC + (vfXm + vfXp + vfYm + vfYp + vfZm + vfZp) * (invDx2 * invRhoC * dt / denomVisc)
       val velWall = if (dArea > 0.0) velPred + tHat * (-utNut.re.sq * dArea * dt / (dx * dxSq)) else velPred
       val velOut = applyVelSponge(velWall, bc, pos, cfg, sea)
@@ -1349,6 +1349,9 @@ def sk5VofVelCombineCell(st, aNew, cfg, sea) = {
   (((Complex(aNew, nuT), bc), c._1._2), (pos, (velCell._2._2._1, (Vec3(pWarm, pOld, c._2._2._2._1.z), c._2._2._2._2))))
 }
 
+// Single-pass post-projection seakeeping CFL & clipping diagnostic per cell.
+// Uses post-projection cell velocities `0.5*(u_L^{n+1}+u_R^{n+1})*openVof*dt/dx` (omitting the
+// Rhie-Chow checkerboard correction rather than double-subtracting `grad(p_rgh)` on `u^{n+1}`).
 def sk6CflCell(st, cfg) = {
   val c = st.c
   val bc = c._1._1._2
@@ -1371,9 +1374,12 @@ def sk6CflCell(st, cfg) = {
     val uW = select(alpha >= 0.5, uMax, 0.0)
     val uA = select(alpha < 0.5, uMax, 0.0)
     val velHits = select(vx >= uClipThr, 1.0, 0.0) + select(vy >= uClipThr, 1.0, 0.0) + select(vz >= uClipThr, 1.0, 0.0)
-    val pX = skEastOpenAndPhi(c, st.xp, 0, cfg).im.abs
-    val pY = skEastOpenAndPhi(c, st.yp, 1, cfg).im.abs
-    val pZ = skEastOpenAndPhi(c, st.zp, 2, cfg).im.abs
+    val opX = skFaceOpenVof(c, st.xp, dx, 0)
+    val opY = skFaceOpenVof(c, st.yp, dx, 1)
+    val opZ = skFaceOpenVof(c, st.zp, dx, 2)
+    val pX = (0.5 * (v.x + st.xp._2._2._1.x) * opX * dtOverDx).abs
+    val pY = (0.5 * (v.y + st.yp._2._2._1.y) * opY * dtOverDx).abs
+    val pZ = (0.5 * (v.z + st.zp._2._2._1.z) * opZ * dtOverDx).abs
     val phiMax = pX.max(pY).max(pZ)
     val vofHits = select(pX > 2.64, 1.0, 0.0) + select(pY > 2.64, 1.0, 0.0) + select(pZ > 2.64, 1.0, 0.0)
     (Complex(coMax, uW), (Complex(uA, velHits), Complex(vofHits, phiMax)))

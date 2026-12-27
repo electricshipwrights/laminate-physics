@@ -296,7 +296,7 @@ def if2MomSaCell(s, cfg) = {
     val ((vd1, wf1), dv1) = ifSaAxisVisc(velC, ym, yp, opYm, opYp, 1, rhoC, nuMol, muC, dx, invDx)
     val ((vd2, wf2), dv2) = ifSaAxisVisc(velC, zm, zp, opZm, opZp, 2, rhoC, nuMol, muC, dx, invDx)
     val advTot = adv0 + adv1 + adv2
-    val denomVisc = 1.0 + ((dv0 + dv1 + dv2) * invDx2 * invRhoC) * dt
+    val denomVisc = vofMomViscDenom(((dv0 + dv1 + dv2) * invDx2 * invRhoC) * dt)
     val denomAdv = vofMomAdvDenom(velC, dt * invDx)
     val viscAcc = ((vd0 + vd1 + vd2) * (1.0 / denomVisc) - (wf0 + wf1 + wf2)) * (invDx * invRhoC)
     val qPred = velC + (viscAcc - advTot * (1.0 / denomAdv)) * dt
@@ -452,7 +452,7 @@ def if2MomLesCell(s1, nbr6_2, cfg) = {
     val ((adv2, vd2), (wf2, dv2)) = ifLesMomAxis(velC, zm2, zm1, zp1, zp2, opZm1, opZp1, 2, rhoC, nuMol, muC, dx, dtOverDx, invDx)
 
     val advTot = adv0 + adv1 + adv2
-    val denomVisc = 1.0 + ((dv0 + dv1 + dv2) * invDx2 * invRhoC) * dt
+    val denomVisc = vofMomViscDenom(((dv0 + dv1 + dv2) * invDx2 * invRhoC) * dt)
     val denomAdv = vofMomAdvDenom(velC, dtOverDx)
     val viscAcc = ((vd0 + vd1 + vd2) * (1.0 / denomVisc) - (wf0 + wf1 + wf2)) * (invDx * invRhoC)
     val qPred = velC + (viscAcc - advTot * (1.0 / denomAdv)) * dt
@@ -513,7 +513,7 @@ def if2MomLesViscCell(s1, cfg) = {
     val ((vd0, wf0), dv0) = ifSaAxisVisc(velC, xm1, xp1, opXm1, opXp1, 0, rhoC, nuMol, muC, dx, invDx)
     val ((vd1, wf1), dv1) = ifSaAxisVisc(velC, ym1, yp1, opYm1, opYp1, 1, rhoC, nuMol, muC, dx, invDx)
     val ((vd2, wf2), dv2) = ifSaAxisVisc(velC, zm1, zp1, opZm1, opZp1, 2, rhoC, nuMol, muC, dx, invDx)
-    val denomVisc = 1.0 + ((dv0 + dv1 + dv2) * invDx2 * invRhoC) * dt
+    val denomVisc = vofMomViscDenom(((dv0 + dv1 + dv2) * invDx2 * invRhoC) * dt)
     val viscAcc = ((vd0 + vd1 + vd2) * (1.0 / denomVisc) - (wf0 + wf1 + wf2)) * (invDx * invRhoC)
     val qPred = velC + viscAcc * dt
     val velOut = if (bc > 0.0) qPred.lerpTo(Vec3(uInf, 0.0, 0.0), bc) else qPred
@@ -578,7 +578,7 @@ def if2MomSaViscCell(s, cfg) = {
     val ((vd0, wf0), dv0) = ifSaAxisVisc(velC, xm, xp, opXm, opXp, 0, rhoC, nuMol, muC, dx, invDx)
     val ((vd1, wf1), dv1) = ifSaAxisVisc(velC, ym, yp, opYm, opYp, 1, rhoC, nuMol, muC, dx, invDx)
     val ((vd2, wf2), dv2) = ifSaAxisVisc(velC, zm, zp, opZm, opZp, 2, rhoC, nuMol, muC, dx, invDx)
-    val denomVisc = 1.0 + ((dv0 + dv1 + dv2) * invDx2 * invRhoC) * dt
+    val denomVisc = vofMomViscDenom(((dv0 + dv1 + dv2) * invDx2 * invRhoC) * dt)
     val viscAcc = ((vd0 + vd1 + vd2) * (1.0 / denomVisc) - (wf0 + wf1 + wf2)) * (invDx * invRhoC)
     val qPred = velC + viscAcc * dt
     val velOut = if (bc > 0.0) qPred.lerpTo(Vec3(uInf, 0.0, 0.0), bc) else qPred
@@ -798,6 +798,9 @@ def if6ForceCell(s, cfg) = {
   }
 }
 
+// Single-pass post-projection CFL & clipping diagnostic per cell.
+// Note: face Courant uses post-projection cell velocities `0.5*(u_L^{n+1}+u_R^{n+1})*openVof*dt/dx`
+// (omitting the Rhie-Chow checkerboard term rather than double-subtracting `grad(p_rgh)` on `u^{n+1}`).
 def if6CflCell(s, cfg) = {
   val c = s.c
   val bc = c._1._2.im
@@ -819,9 +822,9 @@ def if6CflCell(s, cfg) = {
     val uW = select(alpha >= 0.5, uMax, 0.0)
     val uA = select(alpha < 0.5, uMax, 0.0)
     val velHits = select(vx >= uClipThr, 1.0, 0.0) + select(vy >= uClipThr, 1.0, 0.0) + select(vz >= uClipThr, 1.0, 0.0)
-    val pX = ifEastOpenAndPhi(c, s.xp, 0, cfg).im.abs
-    val pY = ifEastOpenAndPhi(c, s.yp, 1, cfg).im.abs
-    val pZ = ifEastOpenAndPhi(c, s.zp, 2, cfg).im.abs
+    val pX = select(s.xp._1._2.im > -0.5, (0.5 * (v.x + s.xp._2._1.x) * dtOverDx).abs, 0.0)
+    val pY = select(s.yp._1._2.im > -0.5, (0.5 * (v.y + s.yp._2._1.y) * dtOverDx).abs, 0.0)
+    val pZ = select(s.zp._1._2.im > -0.5, (0.5 * (v.z + s.zp._2._1.z) * dtOverDx).abs, 0.0)
     val phiMax = pX.max(pY).max(pZ)
     val vofHits = select(pX > 2.64, 1.0, 0.0) + select(pY > 2.64, 1.0, 0.0) + select(pZ > 2.64, 1.0, 0.0)
     (Complex(coMax, uW), (Complex(uA, velHits), Complex(vofHits, phiMax)))
@@ -1387,7 +1390,7 @@ def if2SdfMomSaCell(s1, nbr6_2, gcibm, cfg) = {
       val ((adv1, vd1), (wf1, dv1)) = ifSdfMomAxis(velC, uInf, ym2, ym1, yp1, yp2, uYmE, uYpE, opYm1, opYp1, cutYm1, cutYp1, 1, rhoC, nuMol, muC, dx, dtOverDx, invDx, wQuick)
       val ((adv2, vd2), (wf2, dv2)) = ifSdfMomAxis(velC, uInf, zm2, zm1, zp1, zp2, uZmE, uZpE, opZm1, opZp1, cutZm1, cutZp1, 2, rhoC, nuMol, muC, dx, dtOverDx, invDx, wQuick)
       val advTot = adv0 + adv1 + adv2
-      val denomVisc = 1.0 + ((dv0 + dv1 + dv2) * invDx2 * invRhoC) * dt
+      val denomVisc = vofMomViscDenom(((dv0 + dv1 + dv2) * invDx2 * invRhoC) * dt)
       val denomAdv = vofMomAdvDenom(velC, dtOverDx)
       val viscAcc = ((vd0 + vd1 + vd2) * (1.0 / denomVisc) - (wf0 + wf1 + wf2)) * (invDx * invRhoC)
       val qPred = velC + (viscAcc - advTot * (1.0 / denomAdv)) * dt
@@ -1522,7 +1525,7 @@ def if2SdfMomSstCellCore(s1, kw1, nbr6_2, gcibm, cfg, useCav) = {
       val ((adv1, vd1), (wf1, dv1)) = ifSdfMomAxisCore(velC, uInf, ym2, ym1, yp1, yp2, uYmE, uYpE, opYm1, opYp1, cutYm1, cutYp1, 1, rhoC, nuMol, muC, dx, dtOverDx, invDx, wQuick, useCav)
       val ((adv2, vd2), (wf2, dv2)) = ifSdfMomAxisCore(velC, uInf, zm2, zm1, zp1, zp2, uZmE, uZpE, opZm1, opZp1, cutZm1, cutZp1, 2, rhoC, nuMol, muC, dx, dtOverDx, invDx, wQuick, useCav)
       val advTot = adv0 + adv1 + adv2
-      val denomVisc = 1.0 + ((dv0 + dv1 + dv2) * invDx2 * invRhoC) * dt
+      val denomVisc = vofMomViscDenom(((dv0 + dv1 + dv2) * invDx2 * invRhoC) * dt)
       val denomAdv = vofMomAdvDenom(velC, dtOverDx)
       val viscAcc = ((vd0 + vd1 + vd2) * (1.0 / denomVisc) - (wf0 + wf1 + wf2)) * (invDx * invRhoC)
       val qPred = velC + (viscAcc - advTot * (1.0 / denomAdv)) * dt
@@ -1610,7 +1613,7 @@ def if2SdfMomLesCellCore(s1, nbr6_2, gcibm, cfg, useCav) = {
 
       val advTot = adv0 + adv1 + adv2
       val invDx2 = invDx * invDx
-      val denomVisc = 1.0 + ((dv0 + dv1 + dv2) * invDx2 * invRhoC) * dt
+      val denomVisc = vofMomViscDenom(((dv0 + dv1 + dv2) * invDx2 * invRhoC) * dt)
       val denomAdv = vofMomAdvDenom(velC, dtOverDx)
       val viscAcc = ((vd0 + vd1 + vd2) * (1.0 / denomVisc) - (wf0 + wf1 + wf2)) * (invDx * invRhoC)
       val qPred = velC + (viscAcc - advTot * (1.0 / denomAdv)) * dt
@@ -1818,6 +1821,9 @@ def if5SdfVofVelCombineCell(s, aNew, cfg) = {
   }
 }
 
+// Single-pass post-projection SDF CFL & clipping diagnostic per cell.
+// Uses post-projection cell velocities `0.5*(u_L^{n+1}+u_R^{n+1})*openVof*dt/dx` (omitting the
+// Rhie-Chow checkerboard correction rather than double-subtracting `grad(p_rgh)` on `u^{n+1}`).
 def if6SdfCflCell(s, cfg) = {
   val c = s.c
   if (!sdfIsFluid(c)) {
@@ -1838,9 +1844,10 @@ def if6SdfCflCell(s, cfg) = {
     val uW = select(alpha >= 0.5, uMax, 0.0)
     val uA = select(alpha < 0.5, uMax, 0.0)
     val velHits = select(vx >= uClipThr, 1.0, 0.0) + select(vy >= uClipThr, 1.0, 0.0) + select(vz >= uClipThr, 1.0, 0.0)
-    val pX = ifSdfEastOpenAndPhi(c, s.xp, 0, cfg).im.abs
-    val pY = ifSdfEastOpenAndPhi(c, s.yp, 1, cfg).im.abs
-    val pZ = ifSdfEastOpenAndPhi(c, s.zp, 2, cfg).im.abs
+    val openC = c._2._2._2
+    val pX = select(sdfIsFluid(s.xp) && openC.x > 0.0, (0.5 * (v.x + s.xp._2._1.x) * dtOverDx).abs, 0.0)
+    val pY = select(sdfIsFluid(s.yp) && openC.y > 0.0, (0.5 * (v.y + s.yp._2._1.y) * dtOverDx).abs, 0.0)
+    val pZ = select(sdfIsFluid(s.zp) && openC.z > 0.0, (0.5 * (v.z + s.zp._2._1.z) * dtOverDx).abs, 0.0)
     val phiMax = pX.max(pY).max(pZ)
     val vofHits = select(pX > 2.64, 1.0, 0.0) + select(pY > 2.64, 1.0, 0.0) + select(pZ > 2.64, 1.0, 0.0)
     (Complex(coMax, uW), (Complex(uA, velHits), Complex(vofHits, phiMax)))

@@ -589,14 +589,15 @@ def _patch_metal_driver_for_batching(driver_src: str, fn_name: str) -> str:
     body = body.replace("lam_flush_gpu(&cb, &enc);", "lam_flush_gpu(_cb_ptr, _enc_ptr);")
 
     # Track hardware GPU time across any mid-kernel flushes (e.g. PCG / adaptive-CFL fold reductions).
-    prefix = prefix.replace(
-        "if (*cb != nil) { [*cb commit]; [*cb waitUntilCompleted]; *cb = nil; }",
-        "if (*cb != nil) { [*cb commit]; [*cb waitUntilCompleted]; _lam_internal_gpu_ms += ((*cb).GPUEndTime - (*cb).GPUStartTime) * 1e3; *cb = nil; }",
-    )
-    prefix = prefix.replace(
-        "static inline void lam_flush_gpu(",
-        "static double _lam_internal_gpu_ms = 0.0;\nstatic inline void lam_flush_gpu(",
-    )
+    prefix = "static double _lam_internal_gpu_ms = 0.0;\n" + prefix
+    _flush_pat = "if (*cb != nil) { [*cb commit]; [*cb waitUntilCompleted]; *cb = nil; }"
+    if "lam_flush_gpu(" in prefix:
+        if _flush_pat not in prefix:
+            raise RuntimeError("lam_flush_gpu body changed; update _patch_metal_driver_for_batching timing hook")
+        prefix = prefix.replace(
+            _flush_pat,
+            "if (*cb != nil) { [*cb commit]; [*cb waitUntilCompleted]; _lam_internal_gpu_ms += ((*cb).GPUEndTime - (*cb).GPUStartTime) * 1e3; *cb = nil; }",
+        )
 
     # Also keep a helper that records GPU time when flushing
     return prefix + f"static void {fn_name}_metal_encode({new_params}) {{" + body
@@ -990,22 +991,25 @@ def _build_metal_bench_or_sim(
             "        id<MTLBuffer> _cur_in = _in_0;",
             "        id<MTLBuffer> _cur_out = _out_0;",
             *m_aux_decl,
+            "        _lam_internal_gpu_ms = 0.0;",
             "        for (int _s = 0; _s < steps; _s++) {",
             f"            {abi.fn_name}_metal_encode({', '.join(sim_args)});",
             "            id<MTLBuffer> _tmp = _cur_in; _cur_in = _cur_out; _cur_out = _tmp;",
             *m_aux_swap,
             "            if (((_s + 1) % 64) == 0) { gpu_ms += lam_flush_timed(&cb, &enc); }",
             "        }",
-            "        gpu_ms += lam_flush_timed(&cb, &enc);",
+            "        gpu_ms += lam_flush_timed(&cb, &enc) + _lam_internal_gpu_ms; _lam_internal_gpu_ms = 0.0;",
             "        _out_0 = _cur_in;",
             *m_aux_fini,
         ])
     else:
         lines.extend([
+            "        _lam_internal_gpu_ms = 0.0;",
             "        for (int _s = 0; _s < steps; _s++) {",
             f"            {abi.fn_name}_metal_encode({', '.join(call_args)});",
             "            gpu_ms += lam_flush_timed(&cb, &enc);",
             "        }",
+            "        gpu_ms += _lam_internal_gpu_ms; _lam_internal_gpu_ms = 0.0;",
         ])
 
     lines.extend([

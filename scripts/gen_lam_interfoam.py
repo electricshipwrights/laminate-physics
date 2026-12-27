@@ -321,10 +321,16 @@ def eff_mu_cell_py(alpha, nu_t, s_mag_est_or_0=0.0):
 
 def vof_air_stab_nu_py(alpha, vel, dx):
     if alpha < 0.25:
+        u_mag = math.sqrt(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2] + 1e-12)
+        w_spd = clamp_py((u_mag - 3.5) * 0.4, 0.0, 1.0)
         w_air = clamp_py((0.25 - alpha) * 4.0, 0.0, 1.0)
         w_air *= w_air
-        return w_air * 0.04 * dx * math.sqrt(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2] + 1e-12)
+        return w_air * w_spd * 0.04 * dx * u_mag
     return 0.0
+
+
+def vof_mom_visc_denom_py(d_diff):
+    return 1.0 + max(d_diff - 0.5, 0.0)
 
 
 def vof_mom_adv_denom_py(vel, dt_over_dx):
@@ -445,7 +451,7 @@ def oracle_if2_mom_sa_predict(grid, dims, cfg):
         ]
         muf_p_ax = [((2.0 * mu_c * mu_p[ax]) / (mu_c + mu_p[ax] + 1e-12)) * op_p[ax] for ax in range(3)]
         muf_m_ax = [((2.0 * mu_c * mu_m[ax]) / (mu_c + mu_m[ax] + 1e-12)) * op_m[ax] for ax in range(3)]
-        denom_visc = 1.0 + (sum(muf_p_ax) + sum(muf_m_ax)) * inv_dx2 / rho_c * dt
+        denom_visc = vof_mom_visc_denom_py((sum(muf_p_ax) + sum(muf_m_ax)) * inv_dx2 / rho_c * dt)
         denom_adv = vof_mom_adv_denom_py(vel_c, dt * inv_dx)
 
         vel_out = []
@@ -533,7 +539,7 @@ def oracle_if2_mom_sa_visc(grid, dims, cfg):
         wall_tau = [spalding_axis_wall_stress_py(vel_c, ax, rho_c, nu_mol, dx, wall_p[ax] + wall_m[ax]) for ax in range(3)]
         muf_p_ax = [((2.0 * mu_c * mu_p[ax]) / (mu_c + mu_p[ax] + 1e-12)) * op_p[ax] for ax in range(3)]
         muf_m_ax = [((2.0 * mu_c * mu_m[ax]) / (mu_c + mu_m[ax] + 1e-12)) * op_m[ax] for ax in range(3)]
-        denom_visc = 1.0 + (sum(muf_p_ax) + sum(muf_m_ax)) * inv_dx2 / rho_c * dt
+        denom_visc = vof_mom_visc_denom_py((sum(muf_p_ax) + sum(muf_m_ax)) * inv_dx2 / rho_c * dt)
         vel_out = []
         targets = (u_inf, 0.0, 0.0)
         cz_m_vel = (cm[2][4], cm[2][5], cm[2][6])
@@ -692,7 +698,7 @@ def oracle_if2_mom_les_predict(grid, dims, cfg):
             for ax in range(3)
         ]
 
-        denom_visc = 1.0 + (sum(muf_w) + sum(muf_e)) * (inv_dx * inv_dx) / rho_c * dt
+        denom_visc = vof_mom_visc_denom_py((sum(muf_w) + sum(muf_e)) * (inv_dx * inv_dx) / rho_c * dt)
         denom_adv = vof_mom_adv_denom_py(vel_c, dt_over_dx)
 
         vel_out = []
@@ -792,7 +798,7 @@ def oracle_if2_mom_les_visc(grid, dims, cfg):
         wall_tau = [spalding_axis_wall_stress_py(vel_c, ax, rho_c, nu_mol, dx, wall_p1[ax] + wall_m1[ax]) for ax in range(3)]
         muf_e_ax = [((2.0 * mu_c * mu_p[ax]) / (mu_c + mu_p[ax] + 1e-12)) * op_p1[ax] for ax in range(3)]
         muf_w_ax = [((2.0 * mu_m[ax] * mu_c) / (mu_m[ax] + mu_c + 1e-12)) * op_m1[ax] for ax in range(3)]
-        denom_visc = 1.0 + (sum(muf_e_ax) + sum(muf_w_ax)) * (inv_dx * inv_dx) / rho_c * dt
+        denom_visc = vof_mom_visc_denom_py((sum(muf_e_ax) + sum(muf_w_ax)) * (inv_dx * inv_dx) / rho_c * dt)
         vel_out = []
         targets = (u_inf, 0.0, 0.0)
         cz_m_vel = (cm1[2][4], cm1[2][5], cm1[2][6])
@@ -1591,9 +1597,7 @@ def oracle_if6_cfl_diag(grid, dims, cfg):
             if cR[3] <= -0.5:
                 pf = 0.0
             else:
-                rhoL, rhoR = rho_of(c[0]), rho_of(cR[0])
-                dp_bf = (cR[7] - c[7]) - 0.5 * (c[2] + cR[2]) * (rhoR - rhoL)
-                pf = abs(dt_over_dx * (0.5 * (c[4 + ax] + cR[4 + ax]) - dt_over_dx * (2.0 / (rhoL + rhoR)) * dp_bf))
+                pf = abs(0.5 * (c[4 + ax] + cR[4 + ax]) * dt_over_dx)
             max_phi = max(max_phi, pf)
             if pf > 2.64:
                 vof_hits += 1.0
@@ -2353,7 +2357,7 @@ def oracle_if2_sdf_mom_sa_predict(grid, dims, cfg):
 
         mu_c = mu_of(alpha) + rho_c * (nu_new + vof_air_stab_nu_py(alpha, vel_c, dx))
         adv_tot, vd_tot, wf_tot, diag_muf = if_sdf_mom_axes_py(c, u_inf, cm1, cp1, cm2, cp2, u_m_eff, u_p_eff, rho_c, nu_mol, mu_c, dx, dt_over_dx, inv_dx, w_quick)
-        denom_visc = 1.0 + (diag_muf * inv_dx2 / rho_c) * dt
+        denom_visc = vof_mom_visc_denom_py((diag_muf * inv_dx2 / rho_c) * dt)
         denom_adv = vof_mom_adv_denom_py(vel_c, dt_over_dx)
         q_pred = [vel_c[j] + ((vd_tot[j] / denom_visc - wf_tot[j]) * (inv_dx / rho_c) - adv_tot[j] / denom_adv) * dt for j in range(3)]
         vel_out = if_sdf_apply_wall_bc_active_py(q_pred, bc, u_tau, d_area, t_hat, u_inf, dt, dx)
@@ -2554,7 +2558,7 @@ def oracle_if2_sdf_mom_sst_predict(grid, kw_in, dims, cfg, use_cav=False):
 
         mu_c = mu_of(alpha) + rho_c * (nu_new + (0.0 if use_cav else vof_air_stab_nu_py(alpha, vel_c, dx)))
         adv_tot, vd_tot, wf_tot, diag_muf = if_sdf_mom_axes_py(c, u_inf, cm1, cp1, cm2, cp2, u_m_eff, u_p_eff, rho_c, nu_mol, mu_c, dx, dt_over_dx, inv_dx, w_quick, zero_wall_slope=use_cav)
-        denom_visc = 1.0 + (diag_muf * inv_dx2 / rho_c) * dt
+        denom_visc = vof_mom_visc_denom_py((diag_muf * inv_dx2 / rho_c) * dt)
         denom_adv = vof_mom_adv_denom_py(vel_c, dt_over_dx)
         q_pred = [vel_c[j] + ((vd_tot[j] / denom_visc - wf_tot[j]) * (inv_dx / rho_c) - adv_tot[j] / denom_adv) * dt for j in range(3)]
         vel_out = if_sdf_apply_wall_bc_active_py(q_pred, bc, u_tau, d_area, t_hat, u_inf, dt, dx)
@@ -2639,7 +2643,7 @@ def oracle_if2_sdf_mom_les_predict(grid, dims, cfg, use_cav=False):
 
         mu_c = mu_of(alpha) + rho_c * (nu_sgs + (0.0 if use_cav else vof_air_stab_nu_py(alpha, vel_c, dx)))
         adv_tot, vd_tot, wf_tot, diag_muf = if_sdf_mom_axes_py(c, u_inf, cm1, cp1, cm2, cp2, u_m_eff, u_p_eff, rho_c, nu_mol, mu_c, dx, dt_over_dx, inv_dx, w_quick, zero_wall_slope=use_cav)
-        denom_visc = 1.0 + (diag_muf * (inv_dx * inv_dx) / rho_c) * dt
+        denom_visc = vof_mom_visc_denom_py((diag_muf * (inv_dx * inv_dx) / rho_c) * dt)
         denom_adv = vof_mom_adv_denom_py(vel_c, dt_over_dx)
         q_pred = [vel_c[j] + ((vd_tot[j] / denom_visc - wf_tot[j]) * (inv_dx / rho_c) - adv_tot[j] / denom_adv) * dt for j in range(3)]
         vel_out = if_sdf_apply_wall_bc_active_py(q_pred, bc, u_tau, d_area, t_hat, u_inf, dt, dx)
@@ -3511,9 +3515,7 @@ def oracle_if6_sdf_cfl_diag(grid, dims, cfg):
             if not sdf_is_fluid_py(cR) or op <= 0.0:
                 pf = 0.0
             else:
-                rhoL, rhoR = rho_of(c[0]), rho_of(cR[0])
-                dp_bf = (cR[9] - c[9]) - 0.5 * (c[2] + cR[2]) * (rhoR - rhoL)
-                pf = abs(dt_over_dx * (0.5 * (c[6 + ax] + cR[6 + ax]) - dt_over_dx * (2.0 / (rhoL + rhoR)) * dp_bf))
+                pf = abs(0.5 * (c[6 + ax] + cR[6 + ax]) * dt_over_dx)
             max_phi = max(max_phi, pf)
             if pf > 2.64:
                 vof_hits += 1.0
