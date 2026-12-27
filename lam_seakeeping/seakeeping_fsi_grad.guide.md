@@ -377,8 +377,9 @@ Repeating `run_grad` and that `step_optimizer` call gave 184.07, 179.63, 174.01 
   the next step. `open_view_field(buffer=<alpha>, dims=[nx, ny, nz], layout='xyz', mode='slice2d',
   axis='y', colormap='ocean', min=0, max=1)` shows the water in a vertical cut with `x` across and
   `z` up; `slice` is a fraction from 0 to 1 and defaults to the middle. The pressure buffer works
-  the same way with `colormap='coolwarm'`. The velocity buffer has three numbers per cell, which
-  the field view does not split; read cells with `read_buffer(element_offset=3*cell, count=3)`.
+  the same way with `colormap='coolwarm'`. The velocity buffer has three numbers per cell: add
+  `components=3` and `component='magnitude'`, `'x'`, `'y'` or `'z'` to show the speed or one
+  component.
 - **Shape gradient.** `open_view_field(buffer=<gCoarse>, dims=[cnx+2, cny+2, cnz+2], layout='xyz',
   mode='slice2d', axis='z', colormap='coolwarm', min=-m, max=m)`. Descent removes material where
   the value is negative and adds it where it is positive. `buffer_stats` gives its range.

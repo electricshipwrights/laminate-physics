@@ -2,18 +2,22 @@
 """
 Checks the agent-facing guides that ship inside Lam Studio `.lamp` plugins.
 
-Every bundle in `//:studio_lamps` is compiled from `<pkg>/<name>.lay` and must have a sibling
-`<pkg>/<name>.guide.md`. `lam_corpus` copies that file into the built bundle as `guide.md`, and
-Lam Studio serves it to MCP agents through `describe_solver`. The guide is the only place an agent
-learns what each kernel means, which order to call them in, and what a correct call looks like, so
-it has to stay in step with the source.
+Every bundle in `//:studio_lamps` must have a guide beside its source. A bundle compiled from
+`<pkg>/<name>.lay` by `lam_corpus` has `<pkg>/<name>.guide.md`, which `lam_corpus` copies into the
+built bundle as `guide.md`. A plugin built another way (a rule with `bundle_name`, such as a native
+Swift plugin) has `<pkg>/<bundle_name>.guide.md` and packs it itself. Lam Studio serves the guide
+to MCP agents through `describe_solver`. It is the only place an agent learns what each kernel
+means, which order to call them in, and what a correct call looks like, so it has to stay in step
+with the source.
 
 Static checks (default; needs no compiler, GPU or Lam Studio):
   1. Every studio bundle has a guide with `title`, `category` and `summary` front matter.
   2. The guide has every required section.
-  3. Its `## Kernels` table lists exactly the kernels that the `.lay` defines.
+  3. Its `## Kernels` table lists exactly the kernels that the `.lay` defines. A plugin with no
+     `.lay` has no list to compare with, so its table must name at least one kernel.
   4. Every worked example is a well-formed list of MCP tool calls: known tools, bundles and
-     kernels that exist, and no `$name` used before an earlier step saved it.
+     kernels that exist, no `$name` used before an earlier step saved it, and `expect` values
+     that are a literal, `{"approx", "rel", "abs"}` or `{"min", "max"}`.
   5. The guide stays small enough to read in one tool result: at most 48 KB, and no inline array
      of more than 512 numbers. Bulk example data goes in a sibling `<name>.guide.data.json`
      (`{"grid": [...], ...}`) and a step refers to it as `"values": "@data:grid"`. The data file
@@ -32,6 +36,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import math
 import os
 import re
 import select
@@ -59,11 +64,13 @@ EXAMPLE_TOOLS = {
 }
 KERNEL_TOOLS = {"run_kernel", "run_grad"}
 STEP_KEYS = {"tool", "arguments", "save", "expect", "note"}
+EXPECT_KEYS = {"approx", "rel", "abs", "min", "max"}
 
-_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
-_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+# One pass over a `.lay`: a string literal or a comment, whichever starts first, so that `/*` inside a
+# line comment (or `//` inside a string) cannot hide the kernels that follow it.
+_LAY_NOISE_RE = re.compile(r'"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*.*?\*/', re.DOTALL)
 _KERNEL_DEF_RE = re.compile(r"\bkernel\s+def\s+(\w+)")
-_STUDIO_LAMP_RE = re.compile(r'"//([A-Za-z0-9_/]+):([A-Za-z0-9_]+)_lamp"')
+_LABEL_RE = re.compile(r"^//([A-Za-z0-9_/]+):([A-Za-z0-9_]+)$")
 _HEADING_RE = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
 _KERNEL_ROW_RE = re.compile(r"^\|\s*`([A-Za-z_][A-Za-z0-9_]*)`\s*\|", re.MULTILINE)
 _FENCE_RE = re.compile(r"^```([^\n]*)\n(.*?)^```\s*$", re.MULTILINE | re.DOTALL)
@@ -74,34 +81,66 @@ _VAR_RE = re.compile(r"^\$([A-Za-z_][A-Za-z0-9_]*)$")
 # Bundles and kernels
 # ---------------------------------------------------------------------------
 
+def read_text(path: str) -> str:
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def build_calls(build_path: str):
+    """(rule name, literal keyword arguments) of each top-level call in a BUILD file."""
+    tree = ast.parse(read_text(build_path), filename=build_path)
+    for node in tree.body:
+        if not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)):
+            continue
+        kw = {}
+        for k in node.value.keywords:
+            try:
+                kw[k.arg] = ast.literal_eval(k.value)
+            except Exception:
+                pass  # not a literal (a glob, a select); nothing here needs it
+        yield getattr(node.value.func, "id", ""), kw
+
+
 def studio_bundles() -> list[dict]:
-    """Bundles listed in `//:studio_lamps`, each with its package, `.lay` path and guide path."""
-    root_build = open(os.path.join(ROOT, "BUILD.bazel"), encoding="utf-8").read()
+    """Bundles listed in `//:studio_lamps`, each with its package, guide path and `.lay` path (None if it has none)."""
+    labels = next(
+        (kw.get("srcs") for rule, kw in build_calls(os.path.join(ROOT, "BUILD.bazel"))
+         if rule == "filegroup" and kw.get("name") == "studio_lamps"),
+        None,
+    )
+    if not isinstance(labels, list):
+        raise SystemExit('BUILD.bazel: filegroup(name = "studio_lamps") must list its srcs as plain string labels')
     bundles = []
-    for pkg, name in _STUDIO_LAMP_RE.findall(root_build):
+    for label in labels:
+        m = _LABEL_RE.match(label) if isinstance(label, str) else None
+        if not m or not m.group(2).endswith("_lamp"):
+            raise SystemExit(f"BUILD.bazel: //:studio_lamps entry {label!r} is not a `//pkg:name_lamp` label")
+        pkg, target = m.groups()
         build_path = os.path.join(ROOT, pkg, "BUILD.bazel")
-        tree = ast.parse(open(build_path, encoding="utf-8").read(), filename=build_path)
-        lay = None
-        for node in tree.body:
-            if not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)):
-                continue
-            if getattr(node.value.func, "id", "") != "lam_corpus":
-                continue
-            kw = {}
-            for k in node.value.keywords:
-                try:
-                    kw[k.arg] = ast.literal_eval(k.value)
-                except Exception:
-                    pass
-            if kw.get("name") == name:
-                lay = kw.get("lay")
-        if not isinstance(lay, str):
-            raise SystemExit(f"//{pkg}:{name}_lamp is in //:studio_lamps but {pkg}/BUILD.bazel has no lam_corpus(name = {name!r})")
-        stem = lay[:-len(".lay")]
+        if not os.path.isfile(build_path):
+            raise SystemExit(
+                f"{pkg}/BUILD.bazel is not readable. Under Bazel, add //{pkg}:build_sync_srcs "
+                f"(with the package's *.guide.md files) to the data of //bazel:lamp_guides_test"
+            )
+        name = stem = lay = None
+        for rule, kw in build_calls(build_path):
+            if rule == "lam_corpus" and kw.get("name") == target[:-len("_lamp")] and isinstance(kw.get("lay"), str):
+                # lam_corpus(name = "x", lay = "x.lay") defines //pkg:x_lamp, compiled from the .lay.
+                lay = kw["lay"][1:] if kw["lay"].startswith(":") else kw["lay"]
+                name, stem = kw["name"], lay[:-len(".lay")]
+            elif rule != "lam_corpus" and kw.get("name") == target and isinstance(kw.get("bundle_name"), str):
+                # A plugin built another way, such as swift_lamp: no .lay, and the guide is named after the bundle.
+                name = stem = kw["bundle_name"]
+        if name is None:
+            raise SystemExit(
+                f"//{pkg}:{target} is in //:studio_lamps but {pkg}/BUILD.bazel has neither "
+                f"lam_corpus(name = {target[:-len('_lamp')]!r}, lay = ...) nor a rule named {target!r} with bundle_name"
+            )
         bundles.append({
             "name": name,
             "pkg": pkg,
-            "lay": os.path.join(ROOT, pkg, lay),
+            "lay": os.path.join(ROOT, pkg, lay) if lay else None,
+            "lay_rel": f"{pkg}/{lay}" if lay else None,
             "guide": os.path.join(ROOT, pkg, stem + ".guide.md"),
             "guide_rel": f"{pkg}/{stem}.guide.md",
             "data": os.path.join(ROOT, pkg, stem + ".guide.data.json"),
@@ -111,8 +150,17 @@ def studio_bundles() -> list[dict]:
 
 
 def lay_kernels(lay_path: str) -> set[str]:
-    src = open(lay_path, encoding="utf-8").read()
-    return set(_KERNEL_DEF_RE.findall(_LINE_COMMENT_RE.sub("", _BLOCK_COMMENT_RE.sub("", src))))
+    return set(_KERNEL_DEF_RE.findall(_LAY_NOISE_RE.sub(" ", read_text(lay_path))))
+
+
+def bundle_kernels(bundle: dict) -> set[str]:
+    """The kernels a bundle defines: from its `.lay`, or for a plugin without one, from its guide's own table."""
+    if bundle["lay"]:
+        return lay_kernels(bundle["lay"])
+    if not os.path.isfile(bundle["guide"]):
+        return set()
+    _, body = parse_front_matter(read_text(bundle["guide"]))
+    return set(_KERNEL_ROW_RE.findall(sections(body).get("Kernels", "")))
 
 
 # ---------------------------------------------------------------------------
@@ -120,24 +168,32 @@ def lay_kernels(lay_path: str) -> set[str]:
 # ---------------------------------------------------------------------------
 
 def parse_front_matter(text: str) -> tuple[dict[str, str], str]:
-    """Returns (`key: value` front matter, body). Front matter is the block between leading `---` lines."""
+    """Returns (`key: value` front matter, body), read the way Lam Studio's StagePluginGuide reads it:
+    keys in lower case, outer quotes removed, CRLF and a leading byte-order mark ignored."""
+    text = text.replace("\r\n", "\n").lstrip("\ufeff")
     if not text.startswith("---\n"):
         return {}, text
-    end = text.find("\n---\n", 4)
+    end = text.find("\n---\n", 3)
     if end < 0:
         return {}, text
     meta = {}
     for line in text[4:end].splitlines():
         if ":" in line:
             key, value = line.split(":", 1)
-            meta[key.strip()] = value.strip()
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                quote, value = value[0], value[1:-1]
+                if quote == '"':
+                    value = value.replace('\\"', '"').replace("\\\\", "\\")
+            meta[key.strip().lower()] = value.strip()
     return meta, text[end + len("\n---\n"):]
 
 
 def sections(body: str) -> dict[str, str]:
-    """Maps each `## Heading` to the text below it, up to the next `## ` heading."""
+    """Maps each `## Heading` to the text below it, up to the next `## ` heading. Fenced code is not scanned."""
+    fenced = [(m.start(), m.end()) for m in _FENCE_RE.finditer(body)]
+    matches = [m for m in _HEADING_RE.finditer(body) if not any(a <= m.start() < b for a, b in fenced)]
     out = {}
-    matches = list(_HEADING_RE.finditer(body))
     for i, m in enumerate(matches):
         end = matches[i + 1].start() if i + 1 < len(matches) else len(body)
         out[m.group(1)] = body[m.end():end]
@@ -183,7 +239,7 @@ def load_data(bundle: dict) -> tuple[dict, list[str]]:
         return {}, []
     rel = bundle["data_rel"]
     try:
-        data = json.load(open(bundle["data"], encoding="utf-8"))
+        data = json.loads(read_text(bundle["data"]))
     except json.JSONDecodeError as e:
         return {}, [f"{rel}: not valid JSON ({e})"]
     if not isinstance(data, dict):
@@ -196,15 +252,32 @@ def load_data(bundle: dict) -> tuple[dict, list[str]]:
 
 
 def kernel_calls(step: dict):
-    """(bundle, kernel) for each kernel a step runs."""
+    """(bundle, kernel) for each kernel a step runs. Only a backward `run_grad`, which replays a tape, may name neither."""
     args = step.get("arguments") or {}
-    if step.get("tool") in KERNEL_TOOLS:
-        if "bundle" in args or "kernel" in args:
+    tool = step.get("tool")
+    if tool in KERNEL_TOOLS:
+        replay = tool == "run_grad" and args.get("mode") == "bwd" and "bundle" not in args and "kernel" not in args
+        if not replay:
             yield args.get("bundle"), args.get("kernel")
-    elif step.get("tool") == "run_batch":
+    elif tool == "run_batch":
         for call in args.get("calls") or []:
             if isinstance(call, dict):
                 yield call.get("bundle"), call.get("kernel")
+
+
+def expectation_shape_problem(want) -> str | None:
+    """Catches a mistyped numeric expectation; any other value is a literal to compare for equality."""
+    if not isinstance(want, dict) or not (set(want) & EXPECT_KEYS):
+        return None
+    unknown = set(want) - EXPECT_KEYS
+    if unknown:
+        return f"unknown key(s) {sorted(unknown)}; allowed: {sorted(EXPECT_KEYS)}"
+    if ("rel" in want or "abs" in want) and "approx" not in want:
+        return "`rel` and `abs` only apply with `approx`"
+    for key, value in want.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            return f"`{key}` must be a finite number"
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -217,7 +290,7 @@ def check_guide(bundle: dict, kernels_by_bundle: dict[str, set[str]]) -> tuple[l
     if not os.path.isfile(bundle["guide"]):
         return [f"{rel}: missing. //:studio_lamps ships `{bundle['name']}`, so it needs a guide (see lam_hydro/hydrostatics.guide.md)"], [], {}
 
-    text = open(bundle["guide"], encoding="utf-8").read()
+    text = read_text(bundle["guide"])
     data, failures = load_data(bundle)
     size = len(text.encode("utf-8"))
     if size > GUIDE_MAX_BYTES:
@@ -238,12 +311,15 @@ def check_guide(bundle: dict, kernels_by_bundle: dict[str, set[str]]) -> tuple[l
             failures.append(f"{rel}: missing section `## {name}`")
 
     # The kernel table must match the source exactly, so a new or renamed kernel cannot ship undocumented.
-    defined = kernels_by_bundle[bundle["name"]]
     listed = _KERNEL_ROW_RE.findall(secs.get("Kernels", ""))
-    for k in sorted(defined - set(listed)):
-        failures.append(f"{rel}: `## Kernels` does not list `{k}`, which {bundle['pkg']}/{os.path.basename(bundle['lay'])} defines")
-    for k in sorted(set(listed) - defined):
-        failures.append(f"{rel}: `## Kernels` lists `{k}`, which {bundle['pkg']}/{os.path.basename(bundle['lay'])} does not define")
+    if bundle["lay"]:
+        defined = kernels_by_bundle[bundle["name"]]
+        for k in sorted(defined - set(listed)):
+            failures.append(f"{rel}: `## Kernels` does not list `{k}`, which {bundle['lay_rel']} defines")
+        for k in sorted(set(listed) - defined):
+            failures.append(f"{rel}: `## Kernels` lists `{k}`, which {bundle['lay_rel']} does not define")
+    elif not listed:
+        failures.append(f"{rel}: `## Kernels` names no kernel (each table row starts with the kernel name in backticks)")
     for k in sorted({k for k in listed if listed.count(k) > 1}):
         failures.append(f"{rel}: `## Kernels` lists `{k}` more than once")
 
@@ -299,11 +375,15 @@ def check_guide(bundle: dict, kernels_by_bundle: dict[str, set[str]]) -> tuple[l
                     )
                     ok = False
             for b, k in kernel_calls(step):
+                if not isinstance(b, str) or not isinstance(k, str):
+                    failures.append(f"{at}: a kernel call needs both `bundle` and `kernel`")
+                    ok = False
+                    continue
                 if b not in kernels_by_bundle:
                     failures.append(f"{at} runs bundle `{b}`, which is not in //:studio_lamps")
                     ok = False
                     continue
-                short = (k or "").rsplit(".", 1)[-1]
+                short = k.rsplit(".", 1)[-1]
                 if short not in kernels_by_bundle[b]:
                     failures.append(f"{at} runs `{k}`, which bundle `{b}` does not define")
                     ok = False
@@ -313,6 +393,12 @@ def check_guide(bundle: dict, kernels_by_bundle: dict[str, set[str]]) -> tuple[l
                 if not isinstance(step.get(group, {}), dict):
                     failures.append(f"{at}: `{group}` must be an object")
                     ok = False
+            if isinstance(step.get("expect"), dict):
+                for path, want in step["expect"].items():
+                    problem = expectation_shape_problem(want)
+                    if problem:
+                        failures.append(f"{at}: expect `{path}`: {problem}")
+                        ok = False
             saved.update((step.get("save") or {}).keys())
         all_used_data |= used_data
         if ok:
@@ -340,35 +426,67 @@ class HeadlessStage:
         for d in plugin_dirs:
             argv += ["--plugin", d]
         self.step_timeout = step_timeout
-        self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.next_id = 0
         self.buf = b""
-        self.request("initialize", {"protocolVersion": "2024-11-05", "clientInfo": {"name": "check_lamp_guides"}})
+        # stderr goes to a file, so start-up and plugin-load errors can be quoted when a call fails.
+        fd, self.stderr_path = tempfile.mkstemp(prefix="lam_stage_stderr_")
+        try:
+            self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=fd)
+        except OSError as e:
+            os.close(fd)
+            os.unlink(self.stderr_path)
+            raise StageError(f"cannot start {lam_stage}: {e}")
+        os.close(fd)
+        try:
+            self.request("initialize", {"protocolVersion": "2024-11-05", "clientInfo": {"name": "check_lamp_guides"}})
+            self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        except StageError:
+            self.close()
+            raise
+
+    def diagnostics(self) -> str:
+        """The end of what lam-stage wrote to stderr, as a suffix for an error message."""
+        try:
+            with open(self.stderr_path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                f.seek(max(0, f.tell() - 1500))
+                tail = f.read().decode("utf-8", "replace").strip()
+        except OSError:
+            return ""
+        return f" (lam-stage stderr: {tail})" if tail else ""
+
+    def send(self, msg: dict):
+        try:
+            self.proc.stdin.write(json.dumps(msg).encode() + b"\n")
+            self.proc.stdin.flush()
+        except (OSError, ValueError) as e:
+            raise StageError(f"lam-stage is not reading (status {self.proc.poll()}): {e}{self.diagnostics()}")
 
     def request(self, method: str, params: dict) -> dict:
         self.next_id += 1
-        msg = {"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params}
-        self.proc.stdin.write(json.dumps(msg).encode() + b"\n")
-        self.proc.stdin.flush()
+        self.send({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params})
         deadline = time.time() + self.step_timeout
         while True:
             while b"\n" in self.buf:
                 line, self.buf = self.buf.split(b"\n", 1)
                 if not line.strip():
                     continue
-                reply = json.loads(line)
-                if reply.get("id") == self.next_id:
+                try:
+                    reply = json.loads(line)
+                except ValueError:
+                    raise StageError(f"lam-stage wrote a line that is not JSON during {method}: {line[:200]!r}")
+                if isinstance(reply, dict) and reply.get("id") == self.next_id:
                     if "error" in reply:
                         raise StageError(f"{method}: {reply['error'].get('message')}")
                     return reply["result"]
             remaining = deadline - time.time()
             if remaining <= 0:
-                raise StageError(f"{method} timed out after {self.step_timeout:.0f}s")
+                raise StageError(f"{method} timed out after {self.step_timeout:.0f}s{self.diagnostics()}")
             ready, _, _ = select.select([self.proc.stdout], [], [], remaining)
             if ready:
                 chunk = os.read(self.proc.stdout.fileno(), 1 << 16)
                 if not chunk:
-                    raise StageError(f"lam-stage exited (status {self.proc.poll()}) during {method}")
+                    raise StageError(f"lam-stage exited (status {self.proc.poll()}) during {method}{self.diagnostics()}")
                 self.buf += chunk
 
     def call(self, tool: str, arguments: dict):
@@ -382,11 +500,24 @@ class HeadlessStage:
             return text
 
     def close(self):
+        """Stops lam-stage and reaps it; safe to call more than once."""
         try:
             self.proc.stdin.close()
+        except OSError:
+            pass
+        try:
             self.proc.wait(timeout=10)
-        except Exception:
+        except subprocess.TimeoutExpired:
             self.proc.kill()
+            self.proc.wait()
+        try:
+            self.proc.stdout.close()
+        except OSError:
+            pass
+        try:
+            os.unlink(self.stderr_path)
+        except OSError:
+            pass
 
 
 def substitute(value, env: dict, data: dict | None = None):
@@ -418,9 +549,12 @@ def lookup(result, path: str):
 
 def expectation_failure(actual, want) -> str | None:
     """`want` is a literal, or {"approx": x, "rel": r, "abs": a}, or {"min": lo, "max": hi}."""
-    if isinstance(want, dict) and ("approx" in want or "min" in want or "max" in want):
-        if not isinstance(actual, (int, float)) or isinstance(actual, bool):
+    if isinstance(want, dict) and (set(want) & EXPECT_KEYS):
+        if isinstance(actual, bool) or not isinstance(actual, (int, float)):
             return f"expected a number, got {actual!r}"
+        if not math.isfinite(actual):
+            # Every comparison with NaN is false, so it would pass each test below.
+            return f"expected a finite number, got {actual!r}"
         if "approx" in want:
             tol = max(want.get("abs", 0.0), abs(want["approx"]) * want.get("rel", 1e-6))
             if abs(actual - want["approx"]) > tol:
@@ -430,6 +564,8 @@ def expectation_failure(actual, want) -> str | None:
         if "max" in want and actual > want["max"]:
             return f"expected <= {want['max']}, got {actual!r}"
         return None
+    if isinstance(actual, bool) != isinstance(want, bool):
+        return f"expected {want!r}, got {actual!r}"  # in Python False == 0 and True == 1
     return None if actual == want else f"expected {want!r}, got {actual!r}"
 
 
@@ -502,7 +638,7 @@ def main() -> int:
     if unknown:
         print(f"Not in //:studio_lamps: {', '.join(unknown)}", file=sys.stderr)
         return 2
-    kernels_by_bundle = {b["name"]: lay_kernels(b["lay"]) for b in bundles}
+    kernels_by_bundle = {b["name"]: bundle_kernels(b) for b in bundles}
     selected = [b for b in bundles if not args.bundles or b["name"] in args.bundles]
 
     failures: list[str] = []

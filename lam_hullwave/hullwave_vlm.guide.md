@@ -265,7 +265,8 @@ kernels; those need a `hullwave` grid and are described above.
   components with `open_view_plot(series=[...])`.
 - Free-surface disturbance of a foil: `hw_vlm_eval_fs_*` returns 4 values per node. Copy values
   `4k` (`phi`) or `4k + 3` (`vz`) into an `f64` buffer of `nx * ny` values and show it with
-  `open_view_field(buffer=..., dims=[nx, ny])`.
+  `open_view_field(buffer=..., dims=[nx, ny], layout='xyz')`. Without `layout='xyz'` the picture
+  is transposed.
 
 ## Pitfalls
 

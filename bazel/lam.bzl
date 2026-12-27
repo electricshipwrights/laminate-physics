@@ -172,7 +172,7 @@ def _lam_lamp_compile_impl(ctx):
         outputs = [bundle_dir],
         arguments = [out_dir.path, guide.path, bundle_dir.path],
         # -L: sandboxed inputs are symlinks, and the bundle must hold real files so it can be copied into Lam Studio.app.
-        command = 'set -eu; mkdir -p "$3"; cp -RL "$1"/. "$3"/; cp -L "$2" "$3"/guide.md',
+        command = 'set -eu; mkdir -p "$3"; cp -RL "$1"/. "$3"/; cp -fL "$2" "$3"/guide.md',
         mnemonic = "LamLampGuide",
         progress_message = "Adding guide.md to %s.lamp" % bundle_name,
     )
