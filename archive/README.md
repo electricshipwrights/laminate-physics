@@ -7,3 +7,24 @@ These solver packages are preserved for historical reference but have been super
 - **`archive/lam_rankine`** — Linearized Dawson free-surface panel BEM (`r1..r5`). Superseded by `lam_hullwave` + `hullwave_grad{,_2dof}.lay` (nonlinear free surface directly on CAD/SDF bricks without surface-panel meshing, better Wigley/CAD EFD, no `Fn ≥ 0.45` trim/sinkage breakdown).
 
 `archive/` is listed in `.bazelignore` so Bazel `//...` ignores these packages cleanly.
+
+## Archived Standalone Scripts (`archive/scripts/`)
+
+Standalone fixture generators and render exporters belonging solely to archived solvers have also been moved here:
+
+- `archive/scripts/gen_lam_urans.py`
+- `archive/scripts/gen_lam_wave_ib.py`
+- `archive/scripts/gen_lam_rankine.py`
+- `archive/scripts/export_wave_ib_render_fields.py`
+
+*(Validation helpers `scripts/validate_rankine_m2.py`, `scripts/validate_wave_ib.py`, and `scripts/run_urans_hydrofoil.py` remain in `scripts/` for now because active multi-solver literature/tandem-wake scripts import utility functions from them.)*
+
+## Superseded Internal Kernels Still in Active `.lay` Files
+
+A few legacy kernels remain in `lam_interfoam/interfoam.lay`, `lam_seakeeping/seakeeping.lay`, and `lam_vof/vof3d.lay` solely as golden parity oracles or historical regression baselines (annotated inline with `// LEGACY / PREFER` comments and documented in [`AGENTS.md`](../AGENTS.md) and [`docs/SOLVERS.md`](../docs/SOLVERS.md#7-superseded-solvers--internal-kernels-do-not-use-for-new-work)):
+
+- **Jacobi Poisson** (`if4_prgh_poisson`, `if4_sdf_prgh_poisson`, `sk4_prgh_poisson`) → prefer `*_prgh_mg` or `*_prgh_poisson_pcg`.
+- **Split-step CICSAM–MULES / algebraic MULES** (`if1a/if1b_*cicsam*`, `sk1a/sk1b_cicsam*`, `vof1/vof2_mules*`) → prefer consistent Geometric MYC-PLIC (`if1_plic_advect`, `sk1_plic_advect`, `if5_sdf_plic_vof_vel_step`, `vof4_plic_xyz`/`vof4_plic_zyx`) or coupled `if5_*vof_vel_step` / `sk5_vof_vel_step`.
+- **Whole-cell block-mask `lam_interfoam`** (`if1..if6`) on curved hulls/foils → prefer sharp GCIBM SDF (`if0_sdf..if6_sdf`).
+- **Single-level dense SDF brick init** (`sk0_sdf_brick_{hull,craft}`) → prefer format-v2 two-level (`sk0_sdf_two_level_{hull,craft}`).
+- **SA turbulence predictors** (`if2_sdf_mom_sa_predict`, `sk2_mom_sa_predict`) on irregular seas / separating foils → prefer Menter `k-ω SST` (`if2_sdf_mom_sst_predict`, `sk2_mom_sst_predict`).

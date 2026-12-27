@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Deterministic generator and staleness checker for all 9 checked-in Apple Metal
+Deterministic generator and staleness checker for all 8 checked-in Apple Metal
 shader snapshots (`*/generated_*.metal`) from current Laminate v2 `.lay` sources.
 
 Modes:
@@ -15,7 +15,7 @@ Modes:
     shader-body diff against `lam compile` output.
 
 Usage:
-  # Regenerate all 9 checked-in Metal snapshots and verify Source-Closure hashes:
+  # Regenerate all 8 checked-in Metal snapshots and verify Source-Closure hashes:
   LAM_BIN=/path/to/lam python3 scripts/regen_metal_snapshots.py
 
   # Verify all checked-in generated_*.metal files match current .lam/.lay sources:
@@ -52,7 +52,7 @@ class SnapshotSpec:
         return len(self.entries) > 1
 
 
-# Authoritative manifest of all 9 checked-in Metal shader snapshots.
+# Authoritative manifest of all 8 checked-in Metal shader snapshots.
 SNAPSHOT_SPECS: tuple[SnapshotSpec, ...] = (
     SnapshotSpec(
         output_rel="lam_ad/generated_ad2_vertex_grad.metal",
@@ -151,7 +151,7 @@ def build_source_index(root: str) -> dict[str, tuple[str, str]]:
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(
             d for d in dirnames
-            if d not in {".git", ".worktrees", "docs", "__pycache__"} and not d.startswith(".")
+            if d not in {".git", ".worktrees", "archive", "docs", "__pycache__"} and not d.startswith(".")
         )
         for fn in sorted(filenames):
             if not (fn.endswith(".lam") or fn.endswith(".lay")):
@@ -175,7 +175,7 @@ def discover_repo_metal_snapshots(root: str) -> list[str]:
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(
             d for d in dirnames
-            if d not in {".git", ".worktrees", "__pycache__"} and not d.startswith(".")
+            if d not in {".git", ".worktrees", "archive", "__pycache__"} and not d.startswith(".")
         )
         for fn in sorted(filenames):
             if fn.startswith("generated_") and fn.endswith(".metal"):

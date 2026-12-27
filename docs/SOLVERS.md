@@ -143,3 +143,20 @@ Reflects **`main`** (including `lam_hullwave` M1–M8 nonlinear σ-grid potentia
 | `interfoam` | **`~3.3 s`** | Metal (`f32`) | `1.11M` breaking hydrofoil (`480` st, `2,745 MDUPS`; `~6.4 s` `573k` MARIN `2k` st); 8-level FV MG-PCG (PR #162) runs `576×4×480` `1.11M` `c=96` Poisson in `498 ms` (`9 it`, `12.1×` faster) & `1.37M` 3D `833:1` in `504 ms` (`7 it`, `5.3×` faster) |
 | `seakeep` | **`~46 s`** | Metal (`f32`) | Full 60 s irregular sea (`12k` st, `164k` 4-wall basin `45–47 s` GPU on 17-float TVD/5×5-aperture pipeline; `~3–4 s` regular) |
 | `sk_ad` | **`~15 s`** | 1c C99 (`F64`) | 8-iter `@grad` 3D shape opt (`24×12×12`, `194 ms` primal / `0.78 s` VJP; `12.4 s` multi-threaded); 2-phase trim opt `24.2 s` (`21.3 s` multi-threaded) |
+
+---
+
+## 7. Superseded Solvers & Internal Kernels (Do Not Use for New Work)
+
+Superseded solver packages are preserved under [`archive/`](../archive/README.md) (excluded from Bazel and `//:studio_lamps`). Within active `.lay` packages, a small set of legacy kernels remain solely as golden parity oracles or historical regression baselines; see [`AGENTS.md`](../AGENTS.md) for contributor routing rules.
+
+| Legacy Kernel(s) / Package | Status | Preferred Replacement |
+|---|---|---|
+| `archive/lam_urans` | Archived solver | `lam_les` (single-phase 3D wakes/TGV) or `lam_interfoam` SDF + `if2_sdf_mom_sst_predict` |
+| `archive/lam_wave_ib`, `archive/lam_rankine` | Archived solvers | `lam_hullwave` (3D nonlinear σ-grid + 6-DOF + WLS + VLM) & `lam_hullwave/hullwave_grad{,_2dof}.lay` |
+| `if4_prgh_poisson`, `if4_sdf_prgh_poisson`, `sk4_prgh_poisson` | Parity oracle / legacy regression (5×–80× slower Jacobi) | Sync-free 5-level MG (`if4_prgh_mg`, `if4_sdf_prgh_mg`, `sk4_prgh_mg`) or 8-level FV MG-PCG (`if4_prgh_poisson_pcg`, `if4_sdf_prgh_poisson_pcg`, `sk4_prgh_poisson_pcg`) |
+| `if1a/if1b_cicsam_*`, `if1a/if1b_sdf_cicsam_*`, `sk1a/sk1b_cicsam_*` | Legacy split-step CICSAM–MULES (4.2×–5.6× more wave damping) | Consistent Geometric MYC-PLIC (`if1_plic_advect`, `sk1_plic_advect`, `if5_sdf_plic_vof_vel_step`) or coupled `if5_*vof_vel_step` / `sk5_vof_vel_step` |
+| `vof1_mules_limiters`, `vof2_mules_advance` | Legacy algebraic MULES testbed | 3D Geometric MYC-PLIC Strang pair (`vof4_plic_xyz` + `vof4_plic_zyx`); keep `vof3_evolve_two_level_f64` only for `@grad` VOF differentiation |
+| Block-mask `if1..if6` on curved hulls/foils | Staircase geometry (14–20% sphere buoyancy error) | Sharp fluid-side GCIBM SDF pipeline (`if0_sdf..if6_sdf`); keep block-mask `if1..if6` only for axis-aligned tanks/boxes |
+| `sk0_sdf_brick_hull`, `sk0_sdf_brick_craft` | Legacy format-v1 single-level dense brick | Format-v2 two-level sparse-fine + coarse (`sk0_sdf_two_level_hull`, `sk0_sdf_two_level_craft`) |
+| `if2_sdf_mom_sa_predict`, `sk2_mom_sa_predict` on irregular waves / high-AoA foils | Faster attached-flow baseline (~2.5×/step, zero aux buffer) | Menter (2003) `k-ω SST` with Larsen–Fuhrman wave limiter & Egorov free-surface damping (`if2_sdf_mom_sst_predict`, `sk2_mom_sst_predict`) |
