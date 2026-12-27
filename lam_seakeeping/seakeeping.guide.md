@@ -1,7 +1,7 @@
 ---
 title: Two-Phase Seakeeping Wave Tank
 category: 2-Phase & Viscous CFD
-summary: Water-and-air viscous flow around a rigid craft in a wave tank on a uniform grid, with a wave maker, beaches, forward speed, and force and moment output for 6-DOF motion.
+summary: Water-and-air viscous flow around a rigid craft in a wave tank on a uniform or stretched grid, with a wave maker, beaches, forward speed, and force and moment output for 6-DOF motion.
 ---
 
 # Two-Phase Seakeeping Wave Tank (`seakeeping`)
@@ -13,7 +13,8 @@ speed, and regular or irregular waves. One time step is a chain of four kernels,
 `sk6_forces_moments` returns the force and moment of the fluid on the craft. The bundle does not
 move the craft: the caller integrates the rigid-body motion and passes each new pose and velocity
 in `cfg`. The `seakeeping_fsi_grad` bundle has a related solver with a built-in 6-DOF integrator
-and gradients.
+and gradients. The `*_stretched_*` kernels run the same step on a grid whose cell widths vary
+along each axis.
 
 ## Conventions
 
@@ -45,6 +46,14 @@ and gradients.
   | 13 | `rhs` | - | Right-hand side of the pressure equation, solver scratch. Start at 0. |
   | 14-16 | `openX, openY, openZ` | - | Open fraction (0 to 1) of the cell's `+x`, `+y` and `+z` face. Written by `sk0_*`. |
 
+- **Stretched grid (`grid` in every `*_stretched_*` kernel).** `f32`, length `20 * N`: the 17
+  values above, then the cell's own widths `dx, dy, dz` (m) as values 17-19. The grid is
+  rectilinear: `dx` depends only on `ix`, `dy` only on `iy`, `dz` only on `iz`, and the centres in
+  values 5-7 must agree with the widths. The kernels never change the widths. Keep `z = 0` on a
+  cell face. The repository's grid generator keeps neighbouring widths within a ratio of 1.15.
+  For these kernels `dx` in `cfg` is a reference width, for which the validation runs pass the
+  width of the finest cells, and the `chi` band of a cell is `epsSdf` times its smallest width
+  divided by that reference.
 - **`bc` codes.**
 
   | Value | Cell type |
@@ -154,6 +163,14 @@ and gradients.
 | `sk5_vof_vel_step` | 5 | Moves the water (`alpha`) with 2 to 16 sub-steps chosen from the face Courant number, then corrects the velocity with the new pressure. |
 | `sk6_forces_moments` | diagnostic | Water volume, kinetic energy, and force and moment on the craft. Inputs `grid`, `dims`, `cfg`. |
 | `sk6_cfl_diag` | diagnostic | Courant numbers, largest speeds and the two clip counters. Inputs `grid`, `dims`, `cfg`. |
+| `sk0_sdf_stretched_two_level_hull` | 1, stretched | `sk0_sdf_two_level_hull` for the 20-value grid, with the same inputs. |
+| `sk2_stretched_mom_sa_predict` | 2, stretched | `sk2_mom_sa_predict` for the 20-value grid. |
+| `sk3_stretched_prgh_rhs_init` | 3, stretched | `sk3_prgh_rhs_init` for the 20-value grid. |
+| `sk4_stretched_prgh_mg` | 4, stretched | `sk4_prgh_mg` for the 20-value grid. Extra inputs `s1..s4`. |
+| `sk4_stretched_prgh_poisson_pcg` | 4, stretched, optional | `sk4_prgh_poisson_pcg` for the 20-value grid. |
+| `sk5_stretched_vof_vel_step` | 5, stretched | `sk5_vof_vel_step` for the 20-value grid. |
+| `sk5_stretched_vel_correct` | stretched, optional | `sk5_vel_correct` for the 20-value grid. |
+| `sk6_stretched_forces_moments` | diagnostic, stretched | `sk6_forces_moments` for the 20-value grid. |
 | `sk1_plic_advect` | optional | Geometric (PLIC) transport of `alpha` and momentum at the start of a step, for the alternative step order below. |
 | `sk2_mom_sa_visc` | optional | Viscous and wall-friction part of the predictor, used after `sk1_plic_advect`. |
 | `sk5_vel_correct` | optional | Velocity correction with the new pressure, the last kernel of a step that began with `sk1_plic_advect`. |
@@ -187,6 +204,12 @@ grid.
 The alternative step order with geometric transport is `sk1_plic_advect`, `sk2_mom_sa_visc`,
 `sk3_prgh_rhs_init`, `sk4_prgh_mg`, `sk5_vel_correct`. The repository's validation runs use the
 order in step 3.
+
+On a stretched grid write the 20-value grid, stamp the craft with
+`sk0_sdf_stretched_two_level_hull`, step with `sk2_stretched_mom_sa_predict`,
+`sk3_stretched_prgh_rhs_init`, `sk4_stretched_prgh_mg`, `sk5_stretched_vof_vel_step`, and read
+`sk6_stretched_forces_moments`. There is no stretched form of the analytic hull, the foil craft,
+the SST predictor, the PLIC transport or `sk6_cfl_diag`.
 
 Choosing `dt`: the validation tanks use `dx = 0.05` m and `dt = 0.005` s at speeds near 1 m/s
 (Courant number 0.11), and the high-speed checks run 10 and 15 m/s at Courant numbers 0.45 and
@@ -223,7 +246,11 @@ all 18 kg of water moving at 0.049 m/s, 0.02 J.
 
 The example covers the main step with no hull, no waves and no stream. It does not check forces on
 a craft, the wave maker or beaches, the brick kernels, or a moving craft. Those need grids too
-large to write out here; the Pitfalls list what was measured for them. The `sea` value is long
+large to write out here; the Pitfalls list what was measured for them. It does not run the
+stretched kernels either. In a check for this guide they gave the same kinetic energy and
+velocities as the uniform `sk2_mom_sa_predict` step on this tank when every width was 0.1 m, and
+with water layers 0.05 m and 0.15 m thick still water stayed still and the raised slab kept its
+volume to 0.01 %. The `sea` value is long
 because all 32 components must be present.
 
 ```json lamp-example
@@ -489,6 +516,11 @@ kernel def sk_eta[N17, NXY](
 - **Element types are not checked.** `grid` and `kw` must be `f32`, `slots` and `s1..s4` `i32`,
   and the brick `pool` and `coarse` `f32`. A buffer of another type is read as raw bytes without
   an error.
+- **Stretched and uniform grids do not mix.** A 17-value grid passed to a `*_stretched_*` kernel,
+  or a 20-value grid to any other kernel, is read with the wrong stride and no error.
+  `sk6_cfl_diag` and the `sk_field` helper above read 17 values per cell; for a stretched grid
+  work out the Courant number from the velocities and each cell's own widths, and change 17 to 20
+  in the helper.
 - **Every number must be present.** `sea` needs all 32 components and `cfg` every field; a short
   array or a missing field is rejected ("Expected array of length 32", "Expected numeric value").
 - **The moment is about `cg`, and the brick origin sits at `cg`.** If the brick origin is not the

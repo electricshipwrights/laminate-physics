@@ -1,18 +1,20 @@
 ---
 title: Two-Phase Free-Surface Flow (VOF Navier-Stokes)
 category: 2-Phase & Viscous CFD
-summary: Air-water Navier-Stokes on a uniform 3D grid with a VOF free surface, pressure projection and LES or RANS turbulence, around block-mask tanks or SDF-brick hulls and foils, with force and CFL diagnostics.
+summary: Air-water Navier-Stokes on a uniform or stretched 3D grid with a VOF free surface, pressure projection and LES or RANS turbulence, around block-mask tanks or SDF-brick hulls and foils, with force and CFL diagnostics.
 ---
 
 # Two-Phase Free-Surface Flow (VOF Navier-Stokes) (`interfoam`)
 
-Solves the incompressible air-water Navier-Stokes equations on a uniform Cartesian grid with a
+Solves the incompressible air-water Navier-Stokes equations on a Cartesian grid with a
 volume-of-fluid (VOF) free surface: dam breaks, sloshing, slamming, and wave and viscous forces on
 fixed hulls and foils, with optional cavitation. One time step is a short sequence of kernels, each
 taking the whole grid and returning a new one. There are two families with the same stages:
 block-mask kernels (`if1`..`if6`), where a solid is a set of whole cells, for axis-aligned tanks
 and boxes; and SDF kernels (`if0_sdf_*`, `if2_sdf_*`..`if6_sdf_*`), where a hull or foil is a
-smooth surface sampled from an SDF brick, for every curved body.
+smooth surface sampled from an SDF brick, for every curved body. The `*_sdf_stretched_*` kernels
+are the SDF stages for a grid whose cell widths vary along each axis, so cells can be small near
+the body and large far from it.
 
 The body does not move. For a hull moving in waves use `seakeeping`; for a single-fluid wake with
 no free surface use `les`; to test interface advection alone use `vof3d`.
@@ -35,6 +37,15 @@ no free surface use `les`; to test interface advection alone use `vof3d`.
 - **SDF cell (`grid` in every `*_sdf_*` kernel).** 15 `f32` per cell:
   `alpha, nuT, gz, bc, phi, chi, u, v, w, p_rgh, p_prev, rhs, open.x, open.y, open.z`. Allocate
   `alloc_buffer(dtype='f32', length=15*N)`.
+- **Stretched cell (`grid` in every `*_sdf_stretched_*` kernel).** 18 `f32` per cell: the 15 SDF
+  values, then the cell's own widths `dx, dy, dz` in metres. Allocate `alloc_buffer(dtype='f32',
+  length=18*N)`. The grid is rectilinear: `dx` depends only on `ix`, `dy` only on `iy` and `dz`
+  only on `iz`. You write the widths and the kernels never change them. Compute `gz` at each
+  cell's own centre and put the still-water level on a cell face. For these kernels `dx` in `cfg`
+  is a reference width, not the cell size: the validation runs pass the width of the finest
+  cells, and the still tank of the worked example gives the same result with 0.05 and 0.1. The
+  limits below use each cell's own widths: a velocity component is cut to `2.5/dt` times the
+  width along its axis, and eddy viscosity to `0.08/dt` times the square of the smallest width.
 - **Cell fields.**
   - `alpha`: water volume fraction, 1 = water, 0 = air. Use 0 in wall cells.
   - `nuT`: eddy viscosity in m^2/s. The LES and SST predictors overwrite it, so start it at 0.
@@ -82,8 +93,8 @@ no free surface use `les`; to test interface advection alone use `vof3d`.
   - `omegaJ`, `betaHb` are the relaxation and momentum factors of the legacy Jacobi pressure
     sweep. The multigrid and PCG kernels use them only for the pressure damping in sponge cells.
     Keep `0.78` and `0.58`.
-- **Multigrid scratch (`s1`..`s4`)** for `if4_prgh_mg`, `if4_sdf_prgh_mg` and
-  `if4_sdf_prgh_mg_cav`: four `i32` buffers whose lengths give the cell counts of the four coarser
+- **Multigrid scratch (`s1`..`s4`)** for `if4_prgh_mg`, `if4_sdf_prgh_mg`, `if4_sdf_prgh_mg_cav`
+  and `if4_sdf_stretched_prgh_mg`: four `i32` buffers whose lengths give the cell counts of the four coarser
   grid levels. Their contents are never read. Each level halves every dimension, rounding up. For
   `80 x 32 x 40` the lengths are `40*16*20 = 12800`, `20*8*10 = 1600`, `10*4*5 = 200` and
   `5*2*3 = 30`.
@@ -92,8 +103,8 @@ no free surface use `les`; to test interface advection alone use `vof3d`.
   entries are replaced by a free-stream value on first use. These kernels return two buffers,
   `out_0` (the grid) and `out_1` (`kw`); pass both back in on the next step.
 - **Diagnostics** come back as `{"_1": {re, im}, "_2": {"_1": {re, im}, "_2": {re, im}}}`.
-  - `if6_two_phase_forces`, `if6_sdf_two_phase_forces`: `_1.re` water volume (m^3), `_1.im`
-    kinetic energy of air and water (J), `_2._1.re` and `_2._1.im` total `x` and `z` momentum
+  - `if6_two_phase_forces`, `if6_sdf_two_phase_forces`, `if6_sdf_stretched_two_phase_forces`:
+    `_1.re` water volume (m^3), `_1.im` kinetic energy of air and water (J), `_2._1.re` and `_2._1.im` total `x` and `z` momentum
     (kg m/s), `_2._2.re` and `_2._2.im` the force of the fluid on the body along `x` and `z` (N).
     The force includes buoyancy.
   - `if6_cfl_diag`, `if6_sdf_cfl_diag`: `_1.re` largest Courant number (largest velocity component
@@ -125,6 +136,10 @@ no free surface use `les`; to test interface advection alone use `vof3d`.
   `demihullOffset = 0`. A brick that stores half a body is mirrored by the kernel: `symAxis` (0,
   1 or 2 for `x`, `y`, `z`; any other value for no mirror) and `symValue` in the brick's own
   `dims` and `geom` reflect points below that plane onto the stored side.
+  `if0_sdf_stretched_two_level_geom` takes neither `gridOrigin` nor `dxPhys`. It takes `pos`, an
+  `f32` buffer of `3*N` values holding `x, y, z` of every cell centre in the same coordinates, and
+  `epsScale`, the half-width of the `chi` band as a multiple of each cell's smallest width (0.65
+  in the validation runs).
 - **`foils`** (`if0_sdf_two_level_craft_geom`) is an array of exactly 4 records; fill unused ones
   with zeros and `active: false`. An active record is one analytic H105 foil or strut in the
   brick's coordinates. `section` is the 2D profile for unit chord. `planform` gives the span range
@@ -141,7 +156,7 @@ no free surface use `les`; to test interface advection alone use `vof3d`.
 ## Kernels
 
 Rows are in the order the stages run. "Block" kernels take the 10-float grid, "SDF" kernels the
-15-float grid. Unless noted, inputs are `grid`, `dims`, `cfg` and the result is the new grid.
+15-float grid, "stretched" kernels the 18-float grid. Unless noted, inputs are `grid`, `dims`, `cfg` and the result is the new grid.
 
 | Kernel | Use | What it does |
 |---|---|---|
@@ -173,6 +188,15 @@ Rows are in the order the stages run. "Block" kernels take the 10-float grid, "S
 | `if5_sdf_vel_correct` | SDF, step stage 4 | Velocity correction only; `alpha` does not change. Use it when the free surface should stay frozen or the whole grid is one fluid. |
 | `if6_sdf_two_phase_forces` | SDF, diagnostics | Returns water volume, kinetic energy, `x` and `z` momentum, and the pressure and friction force on the SDF body. |
 | `if6_sdf_cfl_diag` | SDF, diagnostics | Returns the Courant number, peak velocities and the two clip counters. |
+| `if0_sdf_stretched_two_level_geom` | stretched, setup | `if0_sdf_two_level_geom` for a stretched grid: samples the brick at the cell centres in `pos` and fills `phi`, `chi` and `open` from each cell's own widths. Inputs: `grid`, `pos`, brick, `pose`, `dims`, `epsScale`. Run once before stepping. |
+| `if2_sdf_stretched_mom_sa_predict` | stretched, step stage 1 | `if2_sdf_mom_sa_predict` for the 18-float grid. |
+| `if2_sdf_stretched_mom_les_predict` | stretched, step stage 1 | `if2_sdf_mom_les_predict` for the 18-float grid. |
+| `if3_sdf_stretched_prgh_rhs_init` | stretched, step stage 2 | `if3_sdf_prgh_rhs_init` for the 18-float grid. |
+| `if4_sdf_stretched_prgh_mg` | stretched, step stage 3 | `if4_sdf_prgh_mg` for the 18-float grid. Extra inputs `s1`..`s4`. |
+| `if4_sdf_stretched_prgh_poisson_pcg` | stretched, step stage 3 | `if4_sdf_prgh_poisson_pcg` for the 18-float grid. |
+| `if5_sdf_stretched_vof_vel_step` | stretched, step stage 4 | `if5_sdf_vof_vel_step` (CICSAM and MULES) for the 18-float grid. |
+| `if5_sdf_stretched_vel_correct` | stretched, step stage 4 | `if5_sdf_vel_correct` for the 18-float grid. |
+| `if6_sdf_stretched_two_phase_forces` | stretched, diagnostics | `if6_sdf_two_phase_forces` for the 18-float grid. |
 | `if4_sdf_prgh_poisson` | SDF, legacy | One Jacobi pressure sweep. Use `if4_sdf_prgh_mg` or `if4_sdf_prgh_poisson_pcg`. |
 | `if1a_sdf_cicsam_limiters` | SDF, legacy | First pass of split-step CICSAM-MULES advection. Use `if5_sdf_plic_vof_vel_step` or `if5_sdf_vof_vel_step`. |
 | `if1b_sdf_cicsam_advance` | SDF, legacy | Second pass of split-step CICSAM-MULES advection. Use `if5_sdf_plic_vof_vel_step` or `if5_sdf_vof_vel_step`. |
@@ -212,6 +236,15 @@ Hull or foil from an SDF brick:
    `if5_sdf_plic_vof_vel_step`.
 6. Read forces with `if6_sdf_two_phase_forces` and watch `if6_sdf_cfl_diag`.
 
+Hull on a stretched grid: the same with the 18-float grid. Choose the widths along each axis,
+small near the body and the free surface and growing by at most about 15 % per cell toward the
+tank walls. Write the widths and the matching `gz` into every cell and the cell centres into `pos`,
+then run `if0_sdf_stretched_two_level_geom` once. Each time step:
+`if2_sdf_stretched_mom_sa_predict` (or `if2_sdf_stretched_mom_les_predict`),
+`if3_sdf_stretched_prgh_rhs_init`, `if4_sdf_stretched_prgh_mg`, `if5_sdf_stretched_vof_vel_step`.
+Read forces with `if6_sdf_stretched_two_phase_forces`. There is no stretched form of the SST
+predictor, the PLIC step, the foil and cavitation kernels or the CFL diagnostic.
+
 For cavitation on a fully submerged body, replace the stages in step 5 by
 `if2_sdf_mom_les_cav_predict` (or `if2_sdf_mom_sst_cav_predict`), `if3_sdf_prgh_rhs_init`,
 `if4_sdf_prgh_mg_cav`, `if5_sdf_cav_vof_vel_step`.
@@ -241,6 +274,12 @@ rest and the force unchanged. The brick is written by hand here to keep the exam
 self-contained: it has no fine level (`blockSize = 0`, `slots = [-1]`), and its coarse level is a
 `4 x 4 x 4` lattice of quadratic B-spline coefficients holding the linear distance `x - 0.41`,
 mirrored about `x = 0.35` by `symAxis = 0`. A real hull comes from `load_sdf_brick` instead.
+
+Stretched part. The same tank, bulkhead and brick on a stretched grid: the two water layers are
+0.05 m and 0.15 m thick instead of 0.1 m each. That is far steeper than the 15 % per cell
+advised above, which does not matter for water at rest. The water is still 0.2 m deep
+with its surface on a cell face, so the volume and the force on the bulkhead must be the same as
+on the uniform grid, and one step must leave the water at rest.
 
 ```json lamp-example
 [
@@ -480,15 +519,107 @@ mirrored about `x = 0.35` by `symAxis = 0`. A real hull comes from `load_sdf_bri
      "bundle": "interfoam", "kernel": "if6_sdf_cfl_diag",
      "inputs": {"grid": "$sdf", "dims": [6, [1, 4]],
        "cfg": [{"re": 0.002, "im": 0.1}, [{"re": 0, "im": 1}, {"re": 0.78, "im": 0.58}]]}},
-   "expect": {"outputs.out._1.re": {"approx": 0.0, "abs": 1e-6}, "outputs.out._2._1.im": 0}}
+   "expect": {"outputs.out._1.re": {"approx": 0.0, "abs": 1e-6}, "outputs.out._2._1.im": 0}},
+
+  {"note": "Stretched grid: the same 6 x 1 x 4 tank, 18 floats per cell.",
+   "tool": "alloc_buffer", "arguments": {"dtype": "f32", "length": 432},
+   "save": {"sgrid": "id"}},
+
+  {"note": "The 15 SDF values, then dx, dy, dz. Layers are 0.1, 0.05, 0.15, 0.1 m thick; gz is taken at each centre.",
+   "tool": "write_buffer", "arguments": {"id": "$sgrid", "values": [
+  0, 0, -2.4525, -1, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0.1, 0.1, 0.1,
+  0, 0, -1.71675, -1, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0.1, 0.1, 0.05,
+  0, 0, -0.73575, -1, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0.1, 0.1, 0.15,
+  0, 0, 0.4905, -1, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0.1, 0.1, 0.1,
+  0, 0, -2.4525, -1, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0.1, 0.1, 0.1,
+  1, 0, -1.71675, 0, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0.1, 0.1, 0.05,
+  1, 0, -0.73575, 0, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0.1, 0.1, 0.15,
+  0, 0, 0.4905, 0, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0.1, 0.1, 0.1,
+  0, 0, -2.4525, -1, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0.1, 0.1, 0.1,
+  1, 0, -1.71675, 0, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0.1, 0.1, 0.05,
+  1, 0, -0.73575, 0, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0.1, 0.1, 0.15,
+  0, 0, 0.4905, 0, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0.1, 0.1, 0.1,
+  0, 0, -2.4525, -1, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0.1, 0.1, 0.1,
+  0, 0, -1.71675, 0, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0.1, 0.1, 0.05,
+  0, 0, -0.73575, 0, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0.1, 0.1, 0.15,
+  0, 0, 0.4905, 0, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0.1, 0.1, 0.1,
+  0, 0, -2.4525, -1, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0.1, 0.1, 0.1,
+  0, 0, -1.71675, 0, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0.1, 0.1, 0.05,
+  0, 0, -0.73575, 0, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0.1, 0.1, 0.15,
+  0, 0, 0.4905, 0, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0.1, 0.1, 0.1,
+  0, 0, -2.4525, -1, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0.1, 0.1, 0.1,
+  0, 0, -1.71675, 0, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0.1, 0.1, 0.05,
+  0, 0, -0.73575, 0, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0.1, 0.1, 0.15,
+  0, 0, 0.4905, 0, 10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0.1, 0.1, 0.1]}},
+
+  {"note": "Cell centres x, y, z, one column of 4 cells per line.",
+   "tool": "alloc_buffer", "arguments": {"dtype": "f32", "length": 72},
+   "save": {"pos": "id"}},
+
+  {"tool": "write_buffer", "arguments": {"id": "$pos", "values": [
+  0.05, 0.05, 0.05, 0.05, 0.05, 0.125, 0.05, 0.05, 0.225, 0.05, 0.05, 0.35,
+  0.15, 0.05, 0.05, 0.15, 0.05, 0.125, 0.15, 0.05, 0.225, 0.15, 0.05, 0.35,
+  0.25, 0.05, 0.05, 0.25, 0.05, 0.125, 0.25, 0.05, 0.225, 0.25, 0.05, 0.35,
+  0.35, 0.05, 0.05, 0.35, 0.05, 0.125, 0.35, 0.05, 0.225, 0.35, 0.05, 0.35,
+  0.45, 0.05, 0.05, 0.45, 0.05, 0.125, 0.45, 0.05, 0.225, 0.45, 0.05, 0.35,
+  0.55, 0.05, 0.05, 0.55, 0.05, 0.125, 0.55, 0.05, 0.225, 0.55, 0.05, 0.35]}},
+
+  {"note": "Sample the same brick at the cell centres.",
+   "tool": "run_kernel", "arguments": {
+     "bundle": "interfoam", "kernel": "if0_sdf_stretched_two_level_geom",
+     "out": {"out": "$sgrid"},
+     "inputs": {"grid": "$sgrid", "pos": "$pos", "pool": "$pool", "slots": "$slots", "coarse": "$coarse",
+       "brickDims": {"nx": 1, "ny": 1, "nz": 1, "blockSize": 0, "bdx": 1, "bdy": 1, "bdz": 1,
+         "cnx": 2, "cny": 2, "cnz": 2, "symAxis": 0},
+       "brickGeom": {"fineOrigin": {"x": 0, "y": 0, "z": 0}, "fineSpacing": {"x": 1, "y": 1, "z": 1},
+         "coarseOrigin": {"x": 0.35, "y": 0, "z": 0}, "coarseSpacing": {"x": 0.4, "y": 1, "z": 1},
+         "symValue": 0.35},
+       "pose": {"cg": {"x": 0, "y": 0, "z": 0}, "pivot": {"x": 0, "y": 0, "z": 0},
+         "quat": {"wx": {"re": 1, "im": 0}, "yz": {"re": 0, "im": 0}}, "demihullOffset": 0},
+       "dims": [6, [1, 4]], "epsScale": 0.65}},
+   "expect": {"faultBits": 0}},
+
+  {"note": "Cell (ix 2, iz 1) starts at value 162: phi 0.04, chi 0 (the band is 0.65 * 0.05 m), dz 0.05. Cell (ix 3, iz 1) starts at 234.",
+   "tool": "read_buffer", "arguments": {"id": "$sgrid"},
+   "expect": {"values.166": {"approx": 0.04, "abs": 1e-5},
+              "values.167": {"approx": 0.0, "abs": 1e-6},
+              "values.179": {"approx": 0.05, "abs": 1e-6},
+              "values.238": {"approx": -0.06, "abs": 1e-5},
+              "values.239": {"min": 0.99, "max": 1.0}}},
+
+  {"note": "One time step of the stretched pipeline; dx in cfg is the finest width.",
+   "tool": "run_batch", "arguments": {"calls": [
+    {"bundle": "interfoam", "kernel": "if2_sdf_stretched_mom_sa_predict", "out": {"out": "$sgrid"},
+     "inputs": {"grid": "$sgrid", "dims": [6, [1, 4]],
+       "cfg": [{"re": 0.002, "im": 0.05}, [{"re": 0, "im": 1}, {"re": 0.78, "im": 0.58}]]}},
+    {"bundle": "interfoam", "kernel": "if3_sdf_stretched_prgh_rhs_init", "out": {"out": "$sgrid"},
+     "inputs": {"grid": "$sgrid", "dims": [6, [1, 4]],
+       "cfg": [{"re": 0.002, "im": 0.05}, [{"re": 0, "im": 1}, {"re": 0.78, "im": 0.58}]]}},
+    {"bundle": "interfoam", "kernel": "if4_sdf_stretched_prgh_mg", "out": {"out": "$sgrid"},
+     "inputs": {"grid": "$sgrid", "dims": [6, [1, 4]],
+       "s1": "$s1", "s2": "$s2", "s3": "$s3", "s4": "$s4",
+       "cfg": [{"re": 0.002, "im": 0.05}, [{"re": 0, "im": 1}, {"re": 0.78, "im": 0.58}]]}},
+    {"bundle": "interfoam", "kernel": "if5_sdf_stretched_vof_vel_step", "out": {"out": "$sgrid"},
+     "inputs": {"grid": "$sgrid", "dims": [6, [1, 4]],
+       "cfg": [{"re": 0.002, "im": 0.05}, [{"re": 0, "im": 1}, {"re": 0.78, "im": 0.58}]]}}]},
+   "expect": {"faultBits": 0}},
+
+  {"note": "Same volume and force as on the uniform grid, and the water is still at rest.",
+   "tool": "run_kernel", "arguments": {
+     "bundle": "interfoam", "kernel": "if6_sdf_stretched_two_phase_forces",
+     "inputs": {"grid": "$sgrid", "dims": [6, [1, 4]],
+       "cfg": [{"re": 0.002, "im": 0.05}, [{"re": 0, "im": 1}, {"re": 0.78, "im": 0.58}]]}},
+   "expect": {"outputs.out._1.re": {"approx": 0.004, "rel": 1e-5},
+              "outputs.out._1.im": {"approx": 0.0, "abs": 1e-9},
+              "outputs.out._2._2.re": {"approx": 19.5965, "rel": 1e-4}}}
 ]
 ```
 
 ## Viewing results
 
-- `open_view_field` needs one scalar per cell, and the grid has 10 or 15. Copy the field out
-  first: read the grid with `read_buffer`, keep every 10th (or 15th) value starting at the field's
-  position (0 for `alpha`; 7 for `p_rgh` in a block-mask grid, 9 in an SDF grid), and
+- `open_view_field` needs one scalar per cell, and the grid has 10, 15 or 18. Copy the field out
+  first: read the grid with `read_buffer`, keep every 10th (15th, 18th) value starting at the
+  field's position (0 for `alpha`; 7 for `p_rgh` in a block-mask grid, 9 in the others), and
   `write_buffer` them into a new `f32` buffer of length `N`. `read_buffer` returns at most 64 KB
   per call, so read large grids in pieces with `element_offset` and `count`, or `save_buffer` the
   grid and slice the file.
@@ -539,6 +670,10 @@ mirrored about `x = 0.35` by `symAxis = 0`. A real hull comes from `load_sdf_bri
   them only for a fully submerged body with no air in the grid.
 - **Unreadable output buffer.** Without `out`, a kernel returns a new struct buffer that
   `read_buffer` refuses. It can still be passed to the next kernel. To read values, send results
-  into an `f32` buffer of length `10*N` or `15*N` through `out`.
+  into an `f32` buffer of length `10*N`, `15*N` or `18*N` through `out`.
+- **Stretched and uniform grids do not mix.** A 15-float grid passed to a `*_sdf_stretched_*`
+  kernel, or an 18-float grid to any other kernel, is read with the wrong stride and no error.
+  `if6_sdf_cfl_diag` cannot read the 18-float grid, so a stretched run has no clip counters:
+  work out the Courant number from the velocities and each cell's own widths.
 - **`dx` in three places.** `cfg`, `dxPhys` of `if0_sdf_*` and the `gz` values must all use the
   same cell size.
