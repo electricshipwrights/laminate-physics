@@ -31,7 +31,7 @@ from lam_cache import ensure_cached_kernel, user_work_dir
 from lam_cli import find_lam_bin
 
 LES_DIR = os.path.join(ROOT, "lam_les")
-URANS_DIR = os.path.join(ROOT, "lam_urans")
+URANS_DIR = os.path.join(ROOT, "archive", "lam_urans")
 STDLIB_DIR = os.path.join(ROOT, "stdlib")
 DNS_REF_JSON = os.path.join(LES_DIR, "tgv_dns_re1600_ref.json")
 OUT_JSON = os.path.join(LES_DIR, "tgv_validation_results.json")
@@ -489,6 +489,7 @@ def build_same_grid_comparisons(runs: dict) -> dict:
 def main():
     ap = argparse.ArgumentParser(description="Run Re=1600 3D Taylor-Green Vortex LBM-LES vs. Spectral DNS validation.")
     ap.add_argument("--grids", default="all", choices=["64", "128", "all"])
+    ap.add_argument("--include-urans", action="store_true", help="Also run archived `archive/lam_urans` SA baseline")
     ap.add_argument("--lam-bin", default=None, help="Optional explicit path to lam binary")
     args = ap.parse_args()
 
@@ -532,15 +533,16 @@ def main():
     }
 
     if args.grids in ("64", "all"):
-        print("\n=== Phase 1A: 64^3 (262,144 cells) 4-Way Same-Grid SGS Turbulence Ablation ===")
+        print("\n=== Phase 1A: 64^3 (262,144 cells) Same-Grid SGS Turbulence Ablation ===")
         les4_64, les5_64 = compile_les_targets(64, lam_bin)
-        u4_64 = compile_urans_target(64, lam_bin)
         f19_64, u3_64, nu0_64, L_64 = build_tgv_initial_fields(64)
 
-        results["runs"]["64_sa_urans"] = run_model_tgv(
-            64, "sa_urans", u4_64, None, f19_64, u3_64, nu0_64, L_64, dns_series,
-            is_urans=True, parity_steps=25,
-        )
+        if args.include_urans:
+            u4_64 = compile_urans_target(64, lam_bin)
+            results["runs"]["64_sa_urans"] = run_model_tgv(
+                64, "sa_urans", u4_64, None, f19_64, u3_64, nu0_64, L_64, dns_series,
+                is_urans=True, parity_steps=25,
+            )
         results["runs"]["64_hrr_nosgs"] = run_model_tgv(
             64, "hrr_nosgs", les4_64, les5_64, f19_64, u3_64, nu0_64, L_64, dns_series,
             sigma_hrr=0.98, c_vreman=0.0, c_wale=0.0,
@@ -555,15 +557,16 @@ def main():
         )
 
     if args.grids in ("128", "all"):
-        print("\n=== Phase 1B: 128^3 (2,097,152 cells = 48.23M DOFs/step) 4-Way Same-Grid Mesh-Refinement ===")
+        print("\n=== Phase 1B: 128^3 (2,097,152 cells = 48.23M DOFs/step) Same-Grid Mesh-Refinement ===")
         les4_128, les5_128 = compile_les_targets(128, lam_bin)
-        u4_128 = compile_urans_target(128, lam_bin)
         f19_128, u3_128, nu0_128, L_128 = build_tgv_initial_fields(128)
 
-        results["runs"]["128_sa_urans"] = run_model_tgv(
-            128, "sa_urans", u4_128, None, f19_128, u3_128, nu0_128, L_128, dns_series,
-            is_urans=True, parity_steps=5,
-        )
+        if args.include_urans:
+            u4_128 = compile_urans_target(128, lam_bin)
+            results["runs"]["128_sa_urans"] = run_model_tgv(
+                128, "sa_urans", u4_128, None, f19_128, u3_128, nu0_128, L_128, dns_series,
+                is_urans=True, parity_steps=5,
+            )
         results["runs"]["128_hrr_nosgs"] = run_model_tgv(
             128, "hrr_nosgs", les4_128, les5_128, f19_128, u3_128, nu0_128, L_128, dns_series,
             sigma_hrr=0.98, c_vreman=0.0, c_wale=0.0,

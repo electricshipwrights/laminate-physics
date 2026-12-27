@@ -22,8 +22,8 @@ import os
 import random
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-URANS_DIR = os.path.join(ROOT, "lam_urans")
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+URANS_DIR = os.path.join(ROOT, "archive", "lam_urans")
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from lbm_sdf_py import (
     bouzidi_cell_navier_slip_py,

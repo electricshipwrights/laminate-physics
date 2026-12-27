@@ -15,7 +15,7 @@ import os
 import sys
 import numpy as np
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from gen_two_level_sdf_fixtures import (
     encode_pose,
@@ -569,7 +569,7 @@ def build_problems():
 
 
 def main() -> int:
-    out_path = os.path.join(ROOT, "lam_wave_ib", "problems.json")
+    out_path = os.path.join(ROOT, "archive", "lam_wave_ib", "problems.json")
     probs = build_problems()
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(probs, f)

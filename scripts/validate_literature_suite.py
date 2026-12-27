@@ -434,7 +434,7 @@ def run_rankine_monohull(rcache: RankineKernelCache, xs, zs, grid, L: float, B: 
         + [U, RHO_FW, G, 0.0, 0.5 * L, 1.0]
     )
     out, flt, dt_ms = rcache.run(
-        "lam_rankine/rankine.lay",
+        "archive/lam_rankine/rankine.lay",
         "r4_rankine_fs_loads",
         vals,
         {"NB": nb, "NF": nf, "M": nb + nf, "NW": nw},
@@ -506,7 +506,7 @@ def run_wave_ib_suite(lam_bin: str, work_dir: str, backend: str) -> dict:
     kdir = os.path.join(work_dir, "lam_wave_ib__wave_ib_forces_f64")
     compile_kernel(
         lam_bin,
-        os.path.join(ROOT, "lam_wave_ib", "wave_ib.lay"),
+        os.path.join(ROOT, "archive", "lam_wave_ib", "wave_ib.lay"),
         "wave_ib_forces_f64",
         kdir,
         dims="",
@@ -821,7 +821,7 @@ def run_hullwave_suite(lam_bin: str, work_dir: str) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--only", default="hydro,kochin,rankine", help="comma-separated suites to run")
+    ap.add_argument("--only", default="hydro,kochin", help="comma-separated suites to run (active: hydro,kochin,hullwave; archived opt-in: rankine,wave_ib)")
     ap.add_argument("--backend", choices=["c", "metal"], default="c")
     ap.add_argument("--json-out", default=None)
     args = ap.parse_args()

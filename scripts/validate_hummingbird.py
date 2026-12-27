@@ -321,7 +321,7 @@ def run_rankine(cache: RankineKernelCache, hb: dict, bounds: dict, backend: str)
         + [float(i) for i in range(nb_m + nf_m)]
         + [U, rho, g, 0.0, 0.5 * L, 1.0]
     )
-    out_m, flt_m, _ = cache.run("lam_rankine/rankine.lay", "r4_rankine_fs_loads", vals_m, {"NB": nb_m, "NF": nf_m, "M": nb_m + nf_m, "NW": nw_m}, backend=backend)
+    out_m, flt_m, _ = cache.run("archive/lam_rankine/rankine.lay", "r4_rankine_fs_loads", vals_m, {"NB": nb_m, "NF": nf_m, "M": nb_m + nf_m, "NW": nw_m}, backend=backend)
     require(flt_m == 0, f"HB-3 Rankine monohull fault=0x{flt_m:x}")
     rw_mono, fz_mono = out_m[0], out_m[1]
 
@@ -340,7 +340,7 @@ def run_rankine(cache: RankineKernelCache, hb: dict, bounds: dict, backend: str)
         + [float(i) for i in range(nb_c + nf_c)]
         + [U, rho, g, 0.0, 0.5 * L, 1.0]
     )
-    out_c, flt_c, dt_ms = cache.run("lam_rankine/rankine.lay", "r4_rankine_fs_loads", vals_c, {"NB": nb_c, "NF": nf_c, "M": nb_c + nf_c, "NW": nw_c}, backend=backend)
+    out_c, flt_c, dt_ms = cache.run("archive/lam_rankine/rankine.lay", "r4_rankine_fs_loads", vals_c, {"NB": nb_c, "NF": nf_c, "M": nb_c + nf_c, "NW": nw_c}, backend=backend)
     require(flt_c == 0, f"HB-3 Rankine catamaran fault=0x{flt_c:x}")
     rw_cat, fz_cat, my_cat = out_c[0], out_c[1], out_c[2]
     tau = rw_cat / (2.0 * rw_mono) if rw_mono > 1e-12 else 0.0
@@ -414,7 +414,7 @@ def run_wave_ib(lam_bin: str, work_dir: str, hb: dict, bounds: dict, backend: st
     kdir = os.path.join(work_dir, "wave_ib_forces_f64")
     compile_kernel(
         lam_bin,
-        os.path.join(ROOT, "lam_wave_ib", "wave_ib.lay"),
+        os.path.join(ROOT, "archive", "lam_wave_ib", "wave_ib.lay"),
         "wave_ib_forces_f64",
         kdir,
         dims="",
@@ -775,7 +775,7 @@ def run_trim2dof(
         m_ext = _thrust_moment_full(c)
         t_c = time.perf_counter()
         out_r, flt_r, _ = rcache.run(
-            "lam_rankine/rankine.lay",
+            "archive/lam_rankine/rankine.lay",
             "r4_rankine_fs_loads",
             rk_prefix + [U, rho, g, 0.0, lcg, 1.0],
             {"NB": nb_c, "NF": nf_c, "M": nb_c + nf_c, "NW": nw_c},
@@ -818,7 +818,7 @@ def run_trim2dof(
     if not os.path.isfile(bin_path):
         compile_kernel(
             lam_bin,
-            os.path.join(ROOT, "lam_wave_ib", "wave_ib.lay"),
+            os.path.join(ROOT, "archive", "lam_wave_ib", "wave_ib.lay"),
             "wave_ib_forces_f64",
             kdir,
             dims="",
@@ -2205,20 +2205,23 @@ def main() -> int:
     ap.add_argument("--backend", choices=["c", "metal"], default="c", help="Backend for HB-1..4,6 (default: c)")
     ap.add_argument(
         "--only",
-        default="hydro,kochin,rankine,wave_ib,trim2dof",
-        help="Comma-separated suites to run: hydro,kochin,rankine,wave_ib,interfoam,trim2dof,seakeeping,parametric,foil_polar",
+        default="hydro,kochin",
+        help="Comma-separated suites to run: hydro,kochin,interfoam,seakeeping,parametric,foil_polar (archived opt-in: rankine,wave_ib,trim2dof)",
     )
     ap.add_argument("--foil-res", choices=["8mm", "5mm", "3.5mm"], default="8mm", help="HB-9a single-phase SDF grid preset (default: 8mm)")
     ap.add_argument("--foil-z-shift", type=float, default=0.0, help="HB-9a vertical grid origin shift in cells (default: 0.0; e.g. 0.25, 0.50, 0.75)")
-    ap.add_argument("--all", action="store_true", help="Run all suites HB-1..9 including GPU interfoam, seakeeping, parametric & foil_polar")
+    ap.add_argument("--all", action="store_true", help="Run all active suites (hydro,kochin,interfoam,seakeeping,parametric,foil_polar)")
+    ap.add_argument("--include-archived", action="store_true", help="Also run archived solver suites (rankine,wave_ib,trim2dof) when using --all or default --only")
     ap.add_argument("--json-out", default="", help="Optional path to write structured JSON results")
     args = ap.parse_args()
 
     only = (
-        {"hydro", "kochin", "rankine", "wave_ib", "interfoam", "trim2dof", "seakeeping", "parametric", "foil_polar"}
+        {"hydro", "kochin", "interfoam", "seakeeping", "parametric", "foil_polar"}
         if args.all
         else {s.strip() for s in args.only.split(",") if s.strip()}
     )
+    if args.include_archived:
+        only |= {"rankine", "wave_ib", "trim2dof"}
     hb = load_hummingbird_data()
     bounds = load_hb_bounds()
     lam_bin = find_lam_bin(ROOT)

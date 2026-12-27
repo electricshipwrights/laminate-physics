@@ -31,7 +31,7 @@ from lam_cache import (
     write_work_digest,
 )
 from lam_cli import find_lam_bin
-URANS_DIR = os.path.join(ROOT, "lam_urans")
+URANS_DIR = os.path.join(ROOT, "archive", "lam_urans")
 CORPUS = os.path.join(URANS_DIR, "urans.lay")
 
 NX, NY, NZ = 96, 48, 48
