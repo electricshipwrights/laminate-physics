@@ -40,6 +40,17 @@ struct TrimBuilder {
         self.maxEdge = maxEdge
     }
 
+    /// The most points one edge is sampled at, beyond those at its curve's own knots, and the
+    /// most for all edges of a face together: the trim polygon is triangulated by ear clipping,
+    /// which takes time with the square of its size when the polygon is a tangle.
+    static let maxSamples = 1 << 13
+    static let maxFaceSamples = 1 << 15
+    private var samplesLeft = TrimBuilder.maxFaceSamples
+    private var edgeLimit: Int { min(TrimBuilder.maxSamples, max(samplesLeft, 0)) }
+    /// The most off-surface points of one face that are searched for from every seed.
+    static let maxSearches = 1 << 12
+    private var searchesLeft = TrimBuilder.maxSearches
+
     private struct Sample {
         var uv: V2
         var xyz: V3
@@ -64,9 +75,17 @@ struct TrimBuilder {
     /// Samples `f` over the spans in `breaks` so that chords stay within `tol` of the curve and are
     /// no longer than `maxEdge`. The result depends only on the curve, so two faces that share an
     /// edge get identical points.
-    static func sampleCurve(breaks: [Double], degree: Int, tol: Double, maxEdge: Double, _ f: (Double) -> V3) -> ([Double], [V3]) {
+    static func sampleCurve(
+        breaks: [Double], degree: Int, tol: Double, maxEdge: Double, limit: Int = TrimBuilder.maxSamples, _ f: (Double) -> V3
+    ) -> ([Double], [V3]) {
         var ts: [Double] = []
         var ps: [V3] = []
+        // Each piece is halved until it is within tolerance, but only so often that the whole
+        // curve stays within `limit`: a curve out of all proportion to the tolerance (a control
+        // point a billion model sizes away) would otherwise be cut 65,536 times a piece.
+        let pieces = degree <= 1 ? 1 : min(degree, 4)
+        var maxDepth = 0
+        while maxDepth < 16, (pieces * max(breaks.count - 1, 1)) << (maxDepth + 1) <= limit { maxDepth += 1 }
         func chordDistance(_ p: V3, _ a: V3, _ b: V3) -> Double {
             let ab = b - a
             let l2 = dot(ab, ab)
@@ -78,14 +97,13 @@ struct TrimBuilder {
             let tm = 0.5 * (ta + tb)
             let pm = f(tm)
             let tooLong = maxEdge > 0 && length(pb - pa) > maxEdge
-            if depth < 16 && (tooLong || chordDistance(pm, pa, pb) > tol) {
+            if depth < maxDepth && (tooLong || chordDistance(pm, pa, pb) > tol) {
                 refine(ta, pa, tm, pm, depth + 1)
                 ts.append(tm)
                 ps.append(pm)
                 refine(tm, pm, tb, pb, depth + 1)
             }
         }
-        let pieces = degree <= 1 ? 1 : min(degree, 4)
         var ta = breaks[0]
         var pa = f(ta)
         ts.append(ta)
@@ -108,7 +126,12 @@ struct TrimBuilder {
     private var poleTolerance: Double { max(1e-7 * sp.scale, 1e-3 * tol) }
 
     private mutating func located(_ p: V3, hint: V2?) -> Sample {
-        let (uv, dist) = sp.invert(p, hint: hint)
+        // A point that is not on the surface costs a search from every seed. Trim curves of real
+        // files run a little off their surface often enough, but a face whose curves are nowhere
+        // near it (a damaged file) would pay that for every sample; past `maxSearches` such
+        // points, the rest are followed from the previous sample alone.
+        let (uv, dist) = sp.invert(p, hint: hint, searching: searchesLeft > 0)
+        if dist > 1e-7 * sp.scale { searchesLeft -= 1 }
         var out = Sample(uv: uv, xyz: p, gap: dist)
         let nv = sp.latV.count
         let eps = poleTolerance
@@ -159,10 +182,11 @@ struct TrimBuilder {
             let ta = e.t0 ?? lo, tb = e.t1 ?? hi
             if ta > tb { backwards.toggle() }
             let surf = s
-            let (ts, ps) = TrimBuilder.sampleCurve(breaks: c.breaks(ta, tb), degree: max(c.degree, 2), tol: tol, maxEdge: maxEdge) { t in
+            let (ts, ps) = TrimBuilder.sampleCurve(breaks: c.breaks(ta, tb), degree: max(c.degree, 2), tol: tol, maxEdge: maxEdge, limit: edgeLimit) { t in
                 let q = c.evaluate(t)
                 return surf.evaluate(q.x, q.y)
             }
+            samplesLeft -= ts.count
             for (t, p) in zip(ts, ps) {
                 let q = c.evaluate(t)
                 out.append(Sample(uv: V2(q.x, q.y), xyz: p))
@@ -172,7 +196,8 @@ struct TrimBuilder {
             let (lo, hi) = c.domain
             let ta = e.t0 ?? lo, tb = e.t1 ?? hi
             if ta > tb { backwards.toggle() }
-            var (ts, ps) = TrimBuilder.sampleCurve(breaks: c.breaks(ta, tb), degree: c.degree, tol: tol, maxEdge: maxEdge) { c.evaluate($0) }
+            var (ts, ps) = TrimBuilder.sampleCurve(breaks: c.breaks(ta, tb), degree: c.degree, tol: tol, maxEdge: maxEdge, limit: edgeLimit) { c.evaluate($0) }
+            samplesLeft -= ts.count
             snapEnds(&ps)
             if backwards {
                 ts.reverse()
@@ -188,7 +213,7 @@ struct TrimBuilder {
             if backwards { ps.reverse() }
             let pv = ps
             out = followInParameterSpace(locateAll(ps), ps.indices.map { Double($0) }) { t in
-                let i = min(pv.count - 2, max(0, Int(t)))
+                let i = clampedInt(t, 0, pv.count - 2)
                 return pv[i] + (pv[i + 1] - pv[i]) * (t - Double(i))
             }
         }
@@ -206,8 +231,12 @@ struct TrimBuilder {
         guard samples.count >= 2, samples.count == ts.count else { return samples }
         let tu = sp.periodU, tv = sp.periodV
         var out: [Sample] = [samples[0]]
+        // Corners that need this are few. A curve that lies nowhere near the surface has an image
+        // that jumps about between any two samples, and would be refined everywhere.
+        var extra = 256 + samples.count
         func refine(_ a: Sample, _ ta: Double, _ b: Sample, _ tb: Double, _ depth: Int) {
-            if depth >= 6 || a.freeU || a.freeV || b.freeU || b.freeV { return }
+            if depth >= 6 || extra <= 0 || a.freeU || a.freeV || b.freeU || b.freeV { return }
+            extra -= 1
             let tm = 0.5 * (ta + tb)
             var mid = located(curve(tm), hint: a.uv)
             if mid.freeU || mid.freeV { return }
@@ -372,8 +401,8 @@ struct TrimBuilder {
             path.uv.removeLast()
             path.xyz.removeLast()
         } else {
-            if s.closedU { path.windU = Int(((last.x - first.x) / tu).rounded()) }
-            if s.closedV { path.windV = Int(((last.y - first.y) / tv).rounded()) }
+            if s.closedU { path.windU = clampedInt(((last.x - first.x) / tu).rounded(), -4096, 4096) }
+            if s.closedV { path.windV = clampedInt(((last.y - first.y) / tv).rounded(), -4096, 4096) }
             // The last sample repeats the first (shifted by the winding).
             let repeats = length(path.xyz[path.xyz.count - 1] - path.xyz[0]) <= max(joinTol, 1e-6 * sp.scale)
             if (repeats || path.windU != 0 || path.windV != 0) && path.uv.count > 2 {
@@ -400,7 +429,7 @@ struct TrimBuilder {
         let fromXYZ = path.xyz[path.xyz.count - 1]
         let d = q - from
         let h = sp.spacing((from + q) * 0.5)
-        let n = min(4096, max(1, Int(max(abs(d.x) / h.x, abs(d.y) / h.y).rounded(.up))))
+        let n = clampedInt(max(abs(d.x) / h.x, abs(d.y) / h.y).rounded(.up), 1, 4096)
         let collapsed = length(fromXYZ - xyz) <= poleTolerance
         if n > 1 {
             for k in 1..<n {
@@ -773,7 +802,7 @@ struct TrimBuilder {
             pair += 2
             // Seam from the start of the upper boundary down to the start of the lower one.
             let top = highAB[0], bottom = lowAB[0]
-            let steps = min(4096, max(1, Int(metric(top, bottom).rounded(.up))))
+            let steps = clampedInt(metric(top, bottom).rounded(.up), 1, 4096)
             var seamAB: [V2] = []
             var seamXYZ: [V3] = []
             if steps > 1 {

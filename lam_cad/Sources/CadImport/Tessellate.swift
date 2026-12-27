@@ -37,7 +37,9 @@ public struct CadTessellation: Sendable {
     public var triangles: [Triangle] = []
     /// Per triangle: index into `CadModel.faces`, or `faces.count + i` for pass-through mesh `i`.
     public var faceIndex: [Int32] = []
-    /// Triangles of each face: `triangles[faceRanges[f]]`.
+    /// Triangles of each face, then of each pass-through mesh: `triangles[faceRanges[f]]`. The
+    /// ranges are contiguous and cover every triangle; with `mirrorY` a face's range holds its
+    /// own triangles followed by their mirror images.
     public var faceRanges: [Range<Int>] = []
     /// Faces whose triangles were reversed to make the model consistently oriented.
     public var reversedFaces: [Int] = []
@@ -68,8 +70,21 @@ public enum Tessellator {
         let diag = model.controlBounds.diagonal
         let limits = options.inFileUnits(model)
         var tol = limits.tolerance
-        let maxEdge = limits.maxEdge
+        var maxEdge = limits.maxEdge
         let nf = model.faces.count
+        // Finer than the mesh can show: the output is single precision, and the triangle limit
+        // rules out edges this short. Left as asked, the sizing below would saturate and the
+        // limit could not rein it in.
+        let finestTolerance = 1e-7 * max(diag, 1e-300)
+        if !(tol >= finestTolerance) {
+            tol = finestTolerance
+            out.warnings.append("tolerance raised to 1e-7 of the model's size, the resolution of the output")
+        }
+        let shortestEdge = max(diag, 1e-300) / Double(TrimBuilder.maxSamples)
+        if maxEdge > 0, maxEdge < shortestEdge {
+            maxEdge = shortestEdge
+            out.warnings.append("edge limit raised to 1/\(TrimBuilder.maxSamples) of the model's size")
+        }
 
         func forEachFace(_ body: @Sendable @escaping (Int) -> Void) {
             if options.parallel && nf > 1 {
@@ -81,26 +96,42 @@ public enum Tessellator {
 
         // Size every surface; loosen the tolerance if the mesh would be too large.
         var samplings: [SurfaceSampling] = []
-        for attempt in 0..<5 {
+        let attempts = 8
+        for attempt in 0..<attempts {
             let box = Slots<SurfaceSampling>(count: nf)
             let t = tol, me = maxEdge
             forEachFace { i in box.set(i, SurfaceSampling(surface: model.faces[i].surface, tol: t, maxEdge: me)) }
             samplings = box.values()
             let estimate = samplings.reduce(0) { $0 + 2 * $1.cellCount }
-            if estimate <= options.maxTriangles || attempt == 4 { break }
-            let grow = 1.25 * Double(estimate) / Double(options.maxTriangles)
+            if estimate <= options.maxTriangles || attempt == attempts - 1 { break }
+            // The count goes with 1 / tol where curvature sets the size and with 1 / maxEdge^2
+            // where the edge limit does, so both give way.
+            let grow = 1.25 * Double(estimate) / Double(max(options.maxTriangles, 1))
             tol *= grow
+            maxEdge *= grow.squareRoot()
             if attempt == 0 {
                 out.warnings.append("tolerance loosened to stay under \(options.maxTriangles) triangles")
             }
         }
+        // Geometry far out of scale (a control point a billion model sizes away) keeps every span
+        // at its division limit whatever the tolerance, so loosening it never gets there. The
+        // limit itself then gives way.
+        var divisionLimit = SurfaceSampling.defaultMaxDivisions
+        while divisionLimit > 1, samplings.reduce(0, { $0 + 2 * $1.cellCount }) > options.maxTriangles {
+            divisionLimit /= 2
+            let box = Slots<SurfaceSampling>(count: nf)
+            let t = tol, me = maxEdge, limit = divisionLimit
+            forEachFace { i in box.set(i, SurfaceSampling(surface: model.faces[i].surface, tol: t, maxEdge: me, maxDivisions: limit)) }
+            samplings = box.values()
+        }
+        let maxEdgeUsed = maxEdge
 
         let results = Slots<FaceMesh>(count: nf)
         let tolUsed = tol
         let perFaceBudget = max(20_000, options.maxTriangles)
         let frozen = samplings
         forEachFace { i in
-            results.set(i, tessellateFace(model.faces[i], sampling: frozen[i], tol: tolUsed, maxEdge: maxEdge, vertexBudget: perFaceBudget))
+            results.set(i, tessellateFace(model.faces[i], sampling: frozen[i], tol: tolUsed, maxEdge: maxEdgeUsed, vertexBudget: perFaceBudget))
         }
         var meshes = results.values()
 
@@ -141,16 +172,44 @@ public enum Tessellator {
             }
             let near = 2 * tolUsed
             var dropped: [String] = []
+            // Candidates come from a grid over the centroids, so a model of many faces (which
+            // block instances can produce from a short file) is not compared pair by pair.
+            struct Cell: Hashable {
+                var x: Int
+                var y: Int
+                var z: Int
+            }
+            let size = max(near, 1e-300)
+            func cell(_ p: V3) -> Cell {
+                func index(_ v: Double) -> Int { clampedInt((v / size).rounded(.down), -(1 << 62), 1 << 62) }
+                return Cell(x: index(p.x), y: index(p.y), z: index(p.z))
+            }
+            var grid: [Cell: [Int]] = [:]
             for j in 0..<nf where sigs[j].area > 0 {
-                for i in 0..<j where sigs[i].area > 0 && !meshes[i].triangles.isEmpty {
-                    let a = sigs[i], b = sigs[j]
-                    if abs(a.area - b.area) <= 1e-5 * a.area && length(a.centroid - b.centroid) <= near
-                        && length(a.box.lo - b.box.lo) <= near && length(a.box.hi - b.box.hi) <= near
-                    {
-                        meshes[j].triangles = []
-                        dropped.append("\(model.faces[j].sourceId) (same as \(model.faces[i].sourceId))")
-                        break
+                let b = sigs[j]
+                let home = cell(b.centroid)
+                var duplicateOf: Int? = nil
+                search: for dx in -1...1 {
+                    for dy in -1...1 {
+                        for dz in -1...1 {
+                            for i in grid[Cell(x: home.x &+ dx, y: home.y &+ dy, z: home.z &+ dz)] ?? [] {
+                                let a = sigs[i]
+                                if abs(a.area - b.area) <= 1e-5 * a.area && length(a.centroid - b.centroid) <= near
+                                    && length(a.box.lo - b.box.lo) <= near && length(a.box.hi - b.box.hi) <= near
+                                {
+                                    duplicateOf = duplicateOf.map { min($0, i) } ?? i
+                                }
+                            }
+                        }
                     }
+                }
+                if let i = duplicateOf {
+                    meshes[j].triangles = []
+                    dropped.append("\(model.faces[j].sourceId) (same as \(model.faces[i].sourceId))")
+                } else if grid[home]?.count ?? 0 < 64 {
+                    // Dozens of distinct faces within one tolerance of each other are not worth
+                    // telling apart, and without the limit a pile of them is compared pair by pair.
+                    grid[home, default: []].append(j)
                 }
             }
             if !dropped.isEmpty {
@@ -165,51 +224,51 @@ public enum Tessellator {
             out.warnings.append(contentsOf: healed.notes)
         }
 
-        for (i, m) in meshes.enumerated() {
+        // One contiguous run of triangles per face, then per pass-through mesh, so `faceRanges`
+        // and `faceIndex` describe the same partition whatever the options.
+        let scale = options.toMetres && model.unitScale != 1 ? model.unitScale : 1.0
+        func mirrored(_ p: V3) -> V3 { V3(p.x, -p.y, p.z) }
+        func append(_ source: [Triangle], as index: Int) {
             let start = out.triangles.count
-            out.triangles.append(contentsOf: m.triangles)
-            out.faceIndex.append(contentsOf: [Int32](repeating: Int32(i), count: m.triangles.count))
+            for t0 in source {
+                let t = options.flipAll ? t0.flipped : t0
+                out.triangles.append(Triangle(t.a * scale, t.b * scale, t.c * scale))
+            }
+            if options.mirrorY {
+                for k in start..<out.triangles.count {
+                    let t = out.triangles[k]
+                    out.triangles.append(Triangle(mirrored(t.a), mirrored(t.c), mirrored(t.b)))
+                }
+            }
+            out.faceIndex.append(contentsOf: [Int32](repeating: Int32(clamping: index), count: out.triangles.count - start))
             out.faceRanges.append(start..<out.triangles.count)
         }
-        for (i, m) in model.meshes.enumerated() {
-            out.triangles.append(contentsOf: m.triangles)
-            out.faceIndex.append(contentsOf: [Int32](repeating: Int32(nf + i), count: m.triangles.count))
-        }
-
-        if options.flipAll {
-            for i in out.triangles.indices { out.triangles[i] = out.triangles[i].flipped }
-        }
-        if options.mirrorY {
-            let n = out.triangles.count
-            out.triangles.reserveCapacity(2 * n)
-            for i in 0..<n {
-                let t = out.triangles[i]
-                func m(_ p: V3) -> V3 { V3(p.x, -p.y, p.z) }
-                out.triangles.append(Triangle(m(t.a), m(t.c), m(t.b)))
-                out.faceIndex.append(out.faceIndex[i])
-            }
-        }
-        var scale = 1.0
-        if options.toMetres && model.unitScale != 1 {
-            scale = model.unitScale
-            for i in out.triangles.indices {
-                out.triangles[i] = Triangle(out.triangles[i].a * scale, out.triangles[i].b * scale, out.triangles[i].c * scale)
-            }
-        }
+        let total = meshes.reduce(0) { $0 + $1.triangles.count } + model.meshes.reduce(0) { $0 + $1.triangles.count }
+        out.triangles.reserveCapacity(options.mirrorY ? 2 * total : total)
+        for (i, m) in meshes.enumerated() { append(m.triangles, as: i) }
+        for (i, m) in model.meshes.enumerated() { append(m.triangles, as: nf + i) }
         out.tolerance = tolUsed * scale
         out.maxTrimGap *= scale
 
+        // The volume is that of the cones from the origin to each triangle. It is summed about a
+        // point of the mesh and moved back to the origin through the total area vector, which is
+        // zero for a closed mesh. A small body far from the origin then no longer cancels to
+        // noise, and an open mesh still reports the value about the origin.
         var area = 0.0, vol = 0.0
+        var areaVector = V3(0, 0, 0)
         var bb = Bounds3()
+        let ref = out.triangles.first?.a ?? V3(0, 0, 0)
         for t in out.triangles {
-            area += length(t.areaVector)
-            vol += dot(t.a, cross(t.b, t.c))
+            let n = t.areaVector
+            area += length(n)
+            areaVector += n
+            vol += dot(t.a - ref, cross(t.b - ref, t.c - ref))
             bb.add(t.a)
             bb.add(t.b)
             bb.add(t.c)
         }
         out.area = area
-        out.signedVolume = vol / 6
+        out.signedVolume = vol / 6 + dot(ref, areaVector) / 3
         out.bounds = bb
         out.warnings.append(contentsOf: model.warnings)
         return out

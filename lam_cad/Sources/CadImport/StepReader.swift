@@ -69,6 +69,14 @@ struct StepReader {
     private var layerOf: [Int: Int] = [:]
     private var emitted = Set<Int>()
     private var nextBody = 0
+    /// Curve expansions left for the edge being read. A composite curve can share its segments,
+    /// so without a budget a short file could ask for any number of pieces.
+    private var spanBudget = 0
+    private static let spanBudgetPerEdge = 20_000
+    /// Wrappers (`ORIENTED_FACE`, `ORIENTED_CLOSED_SHELL`) allowed around a face or shell.
+    private static let maxWrapperDepth = 8
+    /// Component placements one file may expand to.
+    private static let maxPlacements = 200_000
 
     private init(file: StepFile) {
         self.file = file
@@ -282,7 +290,7 @@ struct StepReader {
 
     /// Knots of the B-spline subtypes that do not list them.
     private static func impliedKnots(_ kind: String, count n: Int, degree p: Int) throws -> [Double] {
-        guard p >= 1, n >= p + 1 else { throw CadError.invalidGeometry("\(n) control points for degree \(p)") }
+        guard p >= 1, p <= Bspline.maxDegree, n > p else { throw CadError.invalidGeometry("\(n) control points for degree \(p)") }
         switch kind {
         case "UNIFORM":
             return (0..<(n + p + 1)).map { Double($0 - p) }
@@ -337,9 +345,10 @@ struct StepReader {
         return try NurbsCurve(degree: degree, knots: knots, ctrl: ctrl, weights: weights)
     }
 
-    private static func reversed(_ c: NurbsCurve) -> NurbsCurve {
+    /// `nil` when rounding collapses the reversed knot vector (a domain far narrower than its offset).
+    private static func reversed(_ c: NurbsCurve) -> NurbsCurve? {
         let (lo, hi) = c.domain
-        return try! NurbsCurve(
+        return try? NurbsCurve(
             degree: c.degree, knots: c.knots.reversed().map { lo + hi - $0 }, ctrl: c.ctrl.reversed(), weights: c.weights.reversed(), dim: c.dim)
     }
 
@@ -472,14 +481,20 @@ struct StepReader {
     /// The stretch of `c` that an edge covers from `a` to `b`, as pieces in travel order.
     /// `sameSense`: the edge runs in the direction of the curve's parameter.
     private mutating func span(_ c: Curve, from a: V3?, to b: V3?, sameSense: Bool) -> [Piece] {
+        guard spanBudget > 0 else {
+            if spanBudget == 0 { model.skip("STEP curve with more than \(StepReader.spanBudgetPerEdge) pieces") }
+            spanBudget = -1
+            return []
+        }
+        spanBudget -= 1
         switch c {
         case .line(let o, let d):
             guard let a = a, let b = b else { return [] }
             let l2 = dot(d, d)
             guard l2 > 0 else { return [] }
             let pa = o + d * (dot(a - o, d) / l2), pb = o + d * (dot(b - o, d) / l2)
-            guard pa != pb else { return [] }
-            return [Piece(curve: Analytic.line(pa, pb), t0: 0, t1: 1)]
+            guard pa != pb, let segment = try? Analytic.line(pa, pb) else { return [] }
+            return [Piece(curve: segment, t0: 0, t1: 1)]
         case .ellipse(let f, let ra, let rb):
             func at(_ p: V3) -> Double {
                 let l = f.local(p)
@@ -613,9 +628,10 @@ struct StepReader {
         guard let c = curve(id) else { return nil }
         if case .line(let o, let d) = c {
             guard let (t0, t1) = lineRange(o, d), t1 > t0 else { return nil }
-            return Analytic.line(o + d * t0, o + d * t1)
+            return try? Analytic.line(o + d * t0, o + d * t1)
         }
         // A trimmed stretch is taken as its whole basis curve: the face's own boundary trims it.
+        spanBudget = StepReader.spanBudgetPerEdge
         let pieces = span(c, from: nil, to: nil, sameSense: true)
         guard pieces.count == 1 else {
             model.skip("STEP swept surface with a composite or unbounded profile")
@@ -756,18 +772,20 @@ struct StepReader {
         if let vid = a[1].ref { start = vertex(vid) }
         if let vid = a[2].ref { end = a[1].ref == vid ? start : vertex(vid) }
         guard let c = curve(gid) else { return nil }
+        spanBudget = StepReader.spanBudgetPerEdge
         let g = EdgeGeometry(pieces: span(c, from: start, to: end, sameSense: a[4].bool ?? true), start: start, end: end)
         edgeCache[id] = g
         return g
     }
 
     /// - Parameter reversed: the shell uses the face against its own orientation.
-    private mutating func face(_ id: Int, reversed: Bool, oriented: Bool) -> CadFace? {
+    private mutating func face(_ id: Int, reversed: Bool, oriented: Bool, depth: Int = 0) -> CadFace? {
         guard let r = file.record(id), r.parts.count == 1 else { return nil }
         let a = r.parts[0].args
         if r.name == "ORIENTED_FACE" {
-            guard a.count >= 4, let inner = a[2].ref else { return nil }
-            return face(inner, reversed: reversed != !(a[3].bool ?? true), oriented: oriented)
+            // A wrapper that (directly or not) wraps itself would otherwise never end.
+            guard depth < StepReader.maxWrapperDepth, a.count >= 4, let inner = a[2].ref else { return nil }
+            return face(inner, reversed: reversed != !(a[3].bool ?? true), oriented: oriented, depth: depth + 1)
         }
         guard r.name == "ADVANCED_FACE" || r.name == "FACE_SURFACE", a.count >= 4, let sid = a[2].ref else { return nil }
         let same = a[3].bool ?? true
@@ -828,13 +846,13 @@ struct StepReader {
         return f
     }
 
-    private mutating func shell(_ id: Int, reversed: Bool, inSolid: Bool) -> [CadFace] {
+    private mutating func shell(_ id: Int, reversed: Bool, inSolid: Bool, depth: Int = 0) -> [CadFace] {
         guard let r = file.record(id), r.parts.count == 1 else { return [] }
         let a = r.parts[0].args
         switch r.name {
         case "ORIENTED_CLOSED_SHELL", "ORIENTED_OPEN_SHELL":
-            guard a.count >= 4, let inner = a[2].ref else { return [] }
-            return shell(inner, reversed: reversed != !(a[3].bool ?? true), inSolid: inSolid)
+            guard depth < StepReader.maxWrapperDepth, a.count >= 4, let inner = a[2].ref else { return [] }
+            return shell(inner, reversed: reversed != !(a[3].bool ?? true), inSolid: inSolid, depth: depth + 1)
         case "CLOSED_SHELL", "OPEN_SHELL":
             guard a.count >= 2 else { return [] }
             var out: [CadFace] = []
@@ -912,7 +930,7 @@ struct StepReader {
             var g = f.transformed(transform)
             g.body = body
             if g.name.isEmpty || g.name == "NONE" { g.name = product }
-            model.faces.append(g)
+            model.add(g)
         }
     }
 
@@ -1077,8 +1095,16 @@ struct StepReader {
             return f.affine
         }
         var visiting = Set<Int>()
+        // An assembly is a graph: a component used twice at every level doubles the placements
+        // per level, so the nesting limit alone bounds nothing.
+        var placements = 0
         func place(_ g: Int, _ transform: Affine, _ depth: Int, _ this: inout StepReader) {
             guard depth < 64, !visiting.contains(g) else { return }
+            guard placements < StepReader.maxPlacements, !this.model.isFull else {
+                this.model.skip("STEP component placement beyond the limit of \(StepReader.maxPlacements) placements or \(CadModel.maxFaces) faces")
+                return
+            }
+            placements += 1
             visiting.insert(g)
             let product = productOfRep[g] ?? ""
             var seen = Set<Int>()
@@ -1147,9 +1173,6 @@ struct StepReader {
         }
         if model.faces.isEmpty {
             model.warn("no surfaces found in the STEP file")
-        }
-        for (kind, n) in model.skipped.sorted(by: { $0.key < $1.key }) {
-            model.warn("skipped \(n) x \(kind)")
         }
     }
 }

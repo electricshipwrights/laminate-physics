@@ -447,6 +447,7 @@ struct StepFile {
             }
             v = buf.withUnsafeMutableBufferPointer { strtod($0.baseAddress!, nil) }
         }
-        return .real(v)
+        // `1E999` overflows to infinity: not a value any entity can use.
+        return v.isFinite ? .real(v) : .null
     }
 }

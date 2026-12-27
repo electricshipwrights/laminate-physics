@@ -2,9 +2,16 @@ load(":defs.bzl", "swift_lamp")
 
 package(default_visibility = ["//visibility:public"])
 
+# The guide and its data are listed here, as in every plugin package, so the guide check sees them.
 filegroup(
     name = "build_sync_srcs",
-    srcs = ["BUILD.bazel"],
+    srcs = ["BUILD.bazel"] + glob(
+        [
+            "*.guide.md",
+            "*.guide.data.json",
+        ],
+        allow_empty = True,
+    ),
     visibility = ["//bazel:__pkg__"],
 )
 

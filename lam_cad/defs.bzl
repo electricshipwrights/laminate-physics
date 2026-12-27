@@ -12,7 +12,7 @@ set -eu
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 export SCRATCH="$scratch/build"
-export SWIFT_BUILD_FLAGS="--disable-sandbox --cache-path $scratch/cache --config-path $scratch/config --security-path $scratch/security"
+export SWIFT_STATE="$scratch"
 export CLANG_MODULE_CACHE_PATH="$scratch/clang-module-cache"
 sh "{script}" "$PWD/{out}" > "$scratch/log" 2>&1 || {{ cat "$scratch/log"; exit 1; }}
 """.format(script = script.path, out = out_dir.path)

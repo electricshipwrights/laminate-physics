@@ -91,6 +91,46 @@ enum Healing {
         return out
     }
 
+    /// The most probe points placed along free boundaries, and the most looked at in one grid cell.
+    static let maxProbes = 1 << 21
+    static let maxCellProbes = 64
+
+    /// Contacts between faces waiting to be followed: a binary heap ordered by strength, then by
+    /// the order they were added in.
+    private struct ContactHeap {
+        private var items: [(strength: Double, order: Int, weight: Double, from: Int, to: Int)] = []
+        private var added = 0
+
+        private func before(_ a: Int, _ b: Int) -> Bool {
+            items[a].strength > items[b].strength || (items[a].strength == items[b].strength && items[a].order < items[b].order)
+        }
+
+        mutating func push(weight: Double, from: Int, to: Int) {
+            items.append((abs(weight), added, weight, from, to))
+            added += 1
+            var i = items.count - 1
+            while i > 0, before(i, (i - 1) / 2) {
+                items.swapAt(i, (i - 1) / 2)
+                i = (i - 1) / 2
+            }
+        }
+
+        mutating func pop() -> (weight: Double, from: Int, to: Int)? {
+            guard let top = items.first else { return nil }
+            items.swapAt(0, items.count - 1)
+            items.removeLast()
+            var i = 0
+            while true {
+                var best = i
+                for child in [2 * i + 1, 2 * i + 2] where child < items.count && before(child, best) { best = child }
+                if best == i { break }
+                items.swapAt(i, best)
+                i = best
+            }
+            return (top.weight, top.from, top.to)
+        }
+    }
+
     /// - Parameter mirrorY: the model is one half of a shape that is symmetric about `y = 0`.
     static func orient(_ meshes: inout [Tessellator.FaceMesh], faces: [CadFace], tol: Double, scale: Double, mirrorY: Bool) -> Result {
         var result = Result()
@@ -99,15 +139,30 @@ enum Healing {
 
         // Probe points along every free boundary, a search radius apart.
         let radius = max(4 * tol, 1e-6 * scale)
+        let free = (0..<nf).map { freeEdgesWithNormals(meshes[$0].triangles) }
+        // A boundary can be out of all proportion to the model (a damaged file whose trimming
+        // curve runs off to a point billions of model sizes away). No sound edge is longer than
+        // the model, so one that is gets the probes of an edge that long and no more; and if
+        // the probes still number more than `maxProbes`, they are spaced further apart.
+        var wanted = 0.0
+        var lo = V3(repeating: .infinity), hi = V3(repeating: -.infinity)
+        for edges in free {
+            for (p, q, _) in edges {
+                wanted += max(1, (min(length(q - p), scale) / radius).rounded(.up))
+                lo = pointwiseMin(lo, pointwiseMin(p, q))
+                hi = pointwiseMax(hi, pointwiseMax(p, q))
+            }
+        }
+        let spacing = radius * max(1, wanted / Double(maxProbes))
         var probes: [Probe] = []
         var boundaryLength = [Double](repeating: 0, count: nf)
         for f in 0..<nf {
-            for (p, q, normal) in freeEdgesWithNormals(meshes[f].triangles) {
+            for (p, q, normal) in free[f] {
                 let d = q - p
                 let len = length(d)
-                if len <= 0 { continue }
+                if !(len > 0) || !len.isFinite { continue }
                 boundaryLength[f] += len
-                let n = max(1, Int((len / radius).rounded(.up)))
+                let n = clampedInt((min(len, scale) / spacing).rounded(.up), 1, maxProbes)
                 let dir = d / len
                 let inward = cross(normal, dir)
                 for k in 0..<n {
@@ -116,9 +171,13 @@ enum Healing {
                 }
             }
         }
+        // Cells are counted from the corner of the boundaries' bounding box and are never smaller
+        // than its size / 2^30, so no two distant probes share a cell because an index ran out.
+        let extent = probes.isEmpty ? 0 : max(hi.x - lo.x, max(hi.y - lo.y, hi.z - lo.z))
+        let cellSize = max(radius, extent / Double(1 << 30))
         func key(_ p: V3) -> Key {
-            Key(x: Int32(clamping: Int((p.x / radius).rounded(.down))), y: Int32(clamping: Int((p.y / radius).rounded(.down))),
-                z: Int32(clamping: Int((p.z / radius).rounded(.down))))
+            func cell(_ v: Double) -> Int32 { Int32(clampedInt((v / cellSize).rounded(.down), 0, 1 << 30)) }
+            return Key(x: cell(p.x - lo.x), y: cell(p.y - lo.y), z: cell(p.z - lo.z))
         }
         var grid: [Key: [Int32]] = [:]
         for (i, pr) in probes.enumerated() { grid[key(pr.p), default: []].append(Int32(i)) }
@@ -138,7 +197,9 @@ enum Healing {
                 for dy in -1...1 {
                     for dz in -1...1 {
                         guard let cell = grid[Key(x: k.x &+ Int32(dx), y: k.y &+ Int32(dy), z: k.z &+ Int32(dz))] else { continue }
-                        for j in cell where Int(j) != self_ {
+                        // A crowded cell means boundaries much shorter than the radius, where
+                        // matching says little; looking at only some of them keeps the work linear.
+                        for j in cell.prefix(maxCellProbes) where Int(j) != self_ {
                             let o = probes[Int(j)]
                             // A face can meet itself along a seam: that closes it, but says
                             // nothing about its orientation.
@@ -184,17 +245,15 @@ enum Healing {
             let g = groups.count
             var members = [seed]
             group[seed] = g
-            var frontier: [(Double, Int, Int)] = adjacency[seed].map { (abs($0.1), seed, $0.0) }
-            while !frontier.isEmpty {
-                var bi = 0
-                for i in 1..<frontier.count where frontier[i].0 > frontier[bi].0 { bi = i }
-                let (_, from, to) = frontier.remove(at: bi)
+            // Strongest contact first, and among equals the one found first.
+            var frontier = ContactHeap()
+            for (next, w) in adjacency[seed] { frontier.push(weight: w, from: seed, to: next) }
+            while let (w, from, to) = frontier.pop() {
                 if group[to] >= 0 { continue }
-                let w = adjacency[from].first { $0.0 == to }!.1
                 group[to] = g
                 flip[to] = w > 0 ? flip[from] : !flip[from]
                 members.append(to)
-                for (next, wn) in adjacency[to] where group[next] < 0 { frontier.append((abs(wn), to, next)) }
+                for (next, wn) in adjacency[to] where group[next] < 0 { frontier.push(weight: wn, from: to, to: next) }
             }
             groups.append(members)
         }
@@ -239,10 +298,19 @@ enum Healing {
                 }
                 let closed = total == 0 || open <= 0.02 * total
                 if closed {
+                    // About a point of the group, not the origin: a small body far away would
+                    // otherwise lose its sign to cancellation.
                     var vol = 0.0
+                    var ref = V3(0, 0, 0)
+                    for f in members {
+                        if let first = meshes[f].triangles.first {
+                            ref = first.a
+                            break
+                        }
+                    }
                     for f in members {
                         let sign = flip[f] ? -1.0 : 1.0
-                        for t in meshes[f].triangles { vol += sign * dot(t.a, cross(t.b, t.c)) }
+                        for t in meshes[f].triangles { vol += sign * dot(t.a - ref, cross(t.b - ref, t.c - ref)) }
                     }
                     reverseGroup = vol < 0
                 } else {

@@ -35,7 +35,9 @@ with or without `backend: 'c'`.
   and the vertex buffer of `open_view_mesh` and `export_stl`.
 - **Faces.** Triangles are grouped by the CAD face they came from. `face` (`i32`, length `NT`)
   gives that face for each triangle. `faces` has 4 `i32` per face: layer index (`-1` when the file
-  has no layers), body index, first triangle, triangle count.
+  has no layers), body index, first triangle, triangle count. A mesh stored in the file counts as
+  one face. With flag `2` a face's mirror image follows it in the same row, so the rows always
+  cover triangles `0 .. info.triangles - 1` in order.
 - **Capacity.** `cad_tris` needs `NT >= info.triangles` and `cad_faces` needs `NF >= info.faces`;
   pass them in `dims`. Spare triangles are filled with zeros and face `-1`, spare face rows with
   `-1`. `count` is the number actually written.
@@ -150,8 +152,10 @@ the file as an array of 4,777 byte values. With a file on disk, the first two st
 - **Check `status` and `warnings`.** A file the plugin cannot read still returns normally, with
   `status` not `0` and zero triangles. `warnings > 0` means something was left out or assumed:
   an unsupported entity (AP242 tessellated geometry, IGES subfigure instances, Rhino SubD), a
-  hidden Rhino object, or a missing unit. The kernels return only the count. Compare `area`,
-  `faces` and the bounds with what you expect from the model.
+  hidden Rhino object or blanked IGES entity, geometry with coordinates that are not finite, a
+  file past the size limits (250,000 faces, 16,000,000 stored mesh triangles), or a missing unit.
+  The kernels return only the count. Compare `area`, `faces` and the bounds with what you expect
+  from the model.
 - **Units.** Most CAD files are in millimetres and the hull solvers work in metres. Set flag `1`,
   or scale by `unitScale` yourself. With flag `1`, `tol` and `maxEdge` are in metres too.
 - **`Kernel error (5)`** from `cad_tris` or `cad_faces` means `NT` or `NF` is smaller than the
@@ -162,7 +166,8 @@ the file as an array of 4,777 byte values. With a file on disk, the first two st
   other, not necessarily outward: if the model looks inside out, or a closed body reports a
   negative `volume`, add flag `4`.
 - **Tolerance drives the triangle count.** Halving `relTol` roughly doubles it. Above 4,000,000
-  triangles the tolerance is loosened and a warning is counted; `info.tolerance` reports the value
-  actually used.
+  triangles the tolerance and `maxEdge` are loosened and a warning is counted; `info.tolerance`
+  reports the value actually used. A `tol`, `relTol` or `maxEdge` that is negative or not a number
+  counts as `0`.
 - **Small features.** `relTol` is relative to the whole model. To resolve a detail that is small
   next to the model, give an absolute `tol` or a `maxEdge`.

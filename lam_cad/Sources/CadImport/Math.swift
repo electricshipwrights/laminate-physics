@@ -16,6 +16,21 @@ public typealias V3 = SIMD3<Double>
     return l > 0 ? a / l : a
 }
 
+/// `x` rounded toward zero and clamped to `lo...hi`; NaN gives `lo`. `Int(x)` traps on a value
+/// that is not finite or out of range, and every number here can come from a file.
+@inlinable public func clampedInt(_ x: Double, _ lo: Int, _ hi: Int) -> Int {
+    if !(x > Double(lo)) { return lo }
+    if x >= Double(hi) { return hi }
+    return Int(x)
+}
+
+extension SIMD3 where Scalar == Double {
+    /// All three components are finite and no larger than `limit` in magnitude.
+    @inlinable public func isWithin(_ limit: Double) -> Bool {
+        abs(x) <= limit && abs(y) <= limit && abs(z) <= limit
+    }
+}
+
 /// Affine map `x -> m * x + t` (rows of `m` are `r0`, `r1`, `r2`).
 public struct Affine: Sendable, Equatable {
     public var r0: V3
@@ -55,6 +70,11 @@ public struct Affine: Sendable, Equatable {
 
     public var isIdentity: Bool { self == .identity }
 
+    /// Every entry is finite and no larger than `limit` in magnitude.
+    public func isWithin(_ limit: Double) -> Bool {
+        r0.isWithin(limit) && r1.isWithin(limit) && r2.isWithin(limit) && t.isWithin(limit)
+    }
+
     public var determinant: Double { dot(r0, cross(r1, r2)) }
 
     /// `self * other`: apply `other` first, then `self`.
@@ -71,7 +91,7 @@ public struct Affine: Sendable, Equatable {
 
     public var inverse: Affine? {
         let d = determinant
-        guard abs(d) > 1e-300 else { return nil }
+        guard d.isFinite, abs(d) > 1e-300 else { return nil }
         let c0 = cross(r1, r2) / d
         let c1 = cross(r2, r0) / d
         let c2 = cross(r0, r1) / d
@@ -130,6 +150,8 @@ public struct Frame: Sendable {
 @inlinable public func wrapPeriodic(_ x: Double, _ lo: Double, _ hi: Double) -> Double {
     let period = hi - lo
     if !(period > 0) || (x >= lo && x <= hi) { return x }
+    // Not a number, or so far out that the quotient is not: there is no meaningful wrap.
+    guard x.isFinite, period.isFinite else { return lo }
     return x - ((x - lo) / period).rounded(.down) * period
 }
 

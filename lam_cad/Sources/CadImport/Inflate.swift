@@ -2,24 +2,56 @@ import Foundation
 
 /// zlib (RFC 1950) / DEFLATE (RFC 1951) decompression, for the compressed buffers inside 3DM files.
 enum Inflate {
-    /// Decompresses the zlib stream in `data[range]`. The output must be exactly `expectedSize` bytes.
+    /// Largest buffer that will be inflated. The declared size is read from the file before a
+    /// single byte is decoded, so it has to be believable before memory is set aside for it.
+    static let maxOutput = 1 << 30
+    /// DEFLATE cannot expand its input by more than this factor (a run of 258-byte matches at
+    /// two bits each).
+    static let maxRatio = 1032
+
+    /// Decompresses the zlib stream in `data[range]`: two header bytes, the DEFLATE data and an
+    /// Adler-32 checksum of the result. The output must be exactly `expectedSize` bytes.
     static func zlib(_ data: [UInt8], _ range: Range<Int>, expectedSize: Int) throws -> [UInt8] {
         guard range.count >= 6, range.lowerBound >= 0, range.upperBound <= data.count else {
             throw CadError.malformed("compressed buffer is too short")
         }
+        guard expectedSize >= 0, expectedSize <= maxOutput, expectedSize / maxRatio <= range.count else {
+            throw CadError.malformed("compressed buffer declares \(expectedSize) bytes, more than its \(range.count) bytes can hold")
+        }
         let cmf = Int(data[range.lowerBound])
         let flg = Int(data[range.lowerBound + 1])
-        guard cmf & 0x0F == 8, (cmf << 8 | flg) % 31 == 0, flg & 0x20 == 0 else {
+        guard cmf & 0x0F == 8, cmf >> 4 <= 7, (cmf << 8 | flg) % 31 == 0, flg & 0x20 == 0 else {
             throw CadError.malformed("compressed buffer is not a zlib stream")
         }
         return try data.withUnsafeBufferPointer { buf in
-            var d = Decoder(input: buf, pos: range.lowerBound + 2, end: range.upperBound, expectedSize: expectedSize)
+            let trailer = range.upperBound - 4
+            var d = Decoder(input: buf, pos: range.lowerBound + 2, end: trailer, expectedSize: expectedSize)
             try d.run()
             guard d.out.count == expectedSize else {
                 throw CadError.malformed("compressed buffer inflates to \(d.out.count) bytes, expected \(expectedSize)")
             }
+            let stored = UInt32(buf[trailer]) << 24 | UInt32(buf[trailer + 1]) << 16 | UInt32(buf[trailer + 2]) << 8 | UInt32(buf[trailer + 3])
+            guard adler32(d.out) == stored else { throw CadError.malformed("compressed buffer fails its checksum") }
             return d.out
         }
+    }
+
+    static func adler32(_ bytes: [UInt8]) -> UInt32 {
+        var a: UInt32 = 1
+        var b: UInt32 = 0
+        var i = 0
+        // 5552 bytes is the most that can be summed before the 32-bit sums need reducing.
+        while i < bytes.count {
+            let stop = min(bytes.count, i + 5552)
+            while i < stop {
+                a &+= UInt32(bytes[i])
+                b &+= a
+                i += 1
+            }
+            a %= 65521
+            b %= 65521
+        }
+        return b << 16 | a
     }
 
     /// Canonical Huffman code as a direct lookup table indexed by the next `maxBits` input bits
@@ -144,6 +176,7 @@ enum Inflate {
                     let len = try bits(16)
                     let nlen = try bits(16)
                     guard len == (~nlen & 0xFFFF) else { throw CadError.malformed("compressed buffer: bad stored block") }
+                    guard out.count + len <= expectedSize else { throw CadError.malformed("compressed buffer is larger than declared") }
                     for _ in 0..<len { out.append(UInt8(try bits(8))) }
                 case 1:
                     var lit = [UInt8](repeating: 8, count: 288)
@@ -195,6 +228,7 @@ enum Inflate {
             while true {
                 let s = try symbol(lit)
                 if s < 256 {
+                    guard out.count < expectedSize else { throw CadError.malformed("compressed buffer is larger than declared") }
                     out.append(UInt8(s))
                     continue
                 }

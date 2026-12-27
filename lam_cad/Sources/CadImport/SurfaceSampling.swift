@@ -23,7 +23,10 @@ final class SurfaceSampling: @unchecked Sendable {
     var periodU: Double { u1 - u0 }
     var periodV: Double { v1 - v0 }
 
-    init(surface s: NurbsSurface, tol: Double, maxEdge: Double, maxDivisions: Int = 4096) {
+    /// The most divisions one knot span is cut into.
+    static let defaultMaxDivisions = 4096
+
+    init(surface s: NurbsSurface, tol: Double, maxEdge: Double, maxDivisions: Int = SurfaceSampling.defaultMaxDivisions) {
         surface = s
         (u0, u1) = s.domainU
         (v0, v1) = s.domainV
@@ -89,9 +92,9 @@ final class SurfaceSampling: @unchecked Sendable {
         // about |S''| (span / n)^2 / 8, and |S''| (span / m)^2 is the second difference `d`.
         let tolSafe = max(tol, 1e-12 * diag)
         func divisions(_ d: Double, _ len: Double, _ m: Int) -> Int {
-            var n = Int((Double(m) * (d / (8 * tolSafe)).squareRoot()).rounded(.up))
-            if maxEdge > 0 { n = max(n, Int((len / maxEdge).rounded(.up))) }
-            return min(max(n, 1), maxDivisions)
+            var n = clampedInt((Double(m) * (d / (8 * tolSafe)).squareRoot()).rounded(.up), 1, maxDivisions)
+            if maxEdge > 0 { n = max(n, clampedInt((len / maxEdge).rounded(.up), 1, maxDivisions)) }
+            return n
         }
         // Only the part of a second difference along the surface normal is a chord error; the
         // rest is the parameterization sliding within the surface. On the surface's own boundary
@@ -169,8 +172,8 @@ final class SurfaceSampling: @unchecked Sendable {
                 let have = Double(du[i] * dv[j])
                 if need > have {
                     let f = (need / have).squareRoot()
-                    du[i] = min(maxDivisions, Int((Double(du[i]) * f).rounded(.up)))
-                    dv[j] = min(maxDivisions, Int((Double(dv[j]) * f).rounded(.up)))
+                    du[i] = clampedInt((Double(du[i]) * f).rounded(.up), 1, maxDivisions)
+                    dv[j] = clampedInt((Double(dv[j]) * f).rounded(.up), 1, maxDivisions)
                 }
             }
         }
@@ -192,8 +195,8 @@ final class SurfaceSampling: @unchecked Sendable {
                 }
             }
         }
-        for i in 0..<su where growU[i] > 1 { du[i] = min(maxDivisions, Int((Double(du[i]) * growU[i]).rounded(.up))) }
-        for j in 0..<sv where growV[j] > 1 { dv[j] = min(maxDivisions, Int((Double(dv[j]) * growV[j]).rounded(.up))) }
+        for i in 0..<su where growU[i] > 1 { du[i] = clampedInt((Double(du[i]) * growU[i]).rounded(.up), 1, maxDivisions) }
+        for j in 0..<sv where growV[j] > 1 { dv[j] = clampedInt((Double(dv[j]) * growV[j]).rounded(.up), 1, maxDivisions) }
         uDiv = du
         vDiv = dv
     }
@@ -366,12 +369,15 @@ final class SurfaceSampling: @unchecked Sendable {
     }
 
     /// Parameters of the surface point closest to `p`; `hint` is tried first (curve continuation).
-    func invert(_ p: V3, hint: V2?) -> (V2, Double) {
+    ///
+    /// - Parameter searching: when the projection from `hint` does not land on `p`, look from
+    ///   every other seed as well. Without it the hint's projection is the answer.
+    func invert(_ p: V3, hint: V2?, searching: Bool = true) -> (V2, Double) {
         let good = 1e-7 * scale
         var best: (V2, Double)? = nil
         if let h = hint {
             let r = project(p, from: h)
-            if r.1 <= good { return r }
+            if r.1 <= good || !searching { return r }
             best = r
         }
         for seed in seeds(p) {

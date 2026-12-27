@@ -71,6 +71,7 @@ public struct CadInfo: Equatable {
     static let doubleFields = ["minX", "minY", "minZ", "maxX", "maxY", "maxZ", "area", "volume", "unitScale", "tolerance"]
     static let intFields = ["triangles", "faces", "layers", "bodies", "format", "warnings", "reversedFaces", "status"]
 
+    /// Writes the 112 bytes. `storeBytes` copies, so `p` needs no particular alignment.
     func write(to p: UnsafeMutableRawPointer) {
         let d = [bboxMin.x, bboxMin.y, bboxMin.z, bboxMax.x, bboxMax.y, bboxMax.z, area, volume, unitScale, tolerance]
         for (i, v) in d.enumerated() { p.storeBytes(of: v, toByteOffset: 8 * i, as: Double.self) }
@@ -153,46 +154,80 @@ private struct Loaded {
     var faceRows: [Int32] = []
 }
 
-private struct CacheKey: Equatable {
-    var hash: UInt64
-    var length: Int
+/// What a load depends on besides the file itself. Options that mean "use the default" (zero,
+/// negative, not a number) are folded to zero, so they share one cache entry and never reach
+/// the tessellator.
+private struct LoadOptions: Equatable {
     var tol: Double
     var relTol: Double
     var maxEdge: Double
     var flags: Int32
+
+    init(tol: Double, relTol: Double, maxEdge: Double, flags: Int32) {
+        func usable(_ v: Double) -> Double { v.isFinite && v > 0 ? v : 0 }
+        self.tol = usable(tol)
+        self.relTol = usable(relTol)
+        self.maxEdge = usable(maxEdge)
+        self.flags = flags & 15
+    }
 }
 
+/// The last two loads. A scan is followed by its fills, so the file is read once per load; a
+/// hit is decided by comparing the bytes themselves, not a hash of them.
 private final class Cache: @unchecked Sendable {
-    private let lock = NSLock()
-    private var entries: [(CacheKey, Loaded)] = []
+    private struct Entry {
+        var id: Int
+        var options: LoadOptions
+        var bytes: [UInt8]
+        /// `nil` while another thread is still reading the file.
+        var value: Loaded?
+    }
 
-    func load(_ key: CacheKey, _ make: () -> Loaded) -> Loaded {
-        lock.lock()
-        defer { lock.unlock() }
-        if let i = entries.firstIndex(where: { $0.0 == key }) { return entries[i].1 }
-        let value = make()
-        entries.append((key, value))
-        // A scan is followed by its fills; a couple of files at most are in flight at once.
-        if entries.count > 2 { entries.removeFirst() }
+    private let condition = NSCondition()
+    private var entries: [Entry] = []
+    private var nextId = 0
+
+    func load(_ bytes: UnsafeRawBufferPointer, _ options: LoadOptions, _ make: ([UInt8]) -> Loaded) -> Loaded {
+        condition.lock()
+        while let i = entries.firstIndex(where: { e in
+            e.options == options && e.bytes.count == bytes.count
+                && e.bytes.withUnsafeBytes { bytes.count == 0 || memcmp($0.baseAddress!, bytes.baseAddress!, bytes.count) == 0 }
+        }) {
+            if let value = entries[i].value {
+                condition.unlock()
+                return value
+            }
+            condition.wait()
+        }
+        let id = nextId
+        nextId += 1
+        let copy = [UInt8](bytes)
+        entries.append(Entry(id: id, options: options, bytes: copy, value: nil))
+        condition.unlock()
+
+        // Reading and meshing run outside the lock, so loads of different files do not queue.
+        let value = make(copy)
+
+        condition.lock()
+        if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].value = value }
+        while entries.filter({ $0.value != nil }).count > 2, let oldest = entries.firstIndex(where: { $0.value != nil }) {
+            entries.remove(at: oldest)
+        }
+        condition.broadcast()
+        condition.unlock()
         return value
     }
 }
 
 private let cache = Cache()
 
-private func fnv1a(_ bytes: UnsafeRawBufferPointer) -> UInt64 {
-    var h: UInt64 = 0xcbf2_9ce4_8422_2325
-    for b in bytes { h = (h ^ UInt64(b)) &* 0x0000_0100_0000_01b3 }
-    return h
-}
-
 private func load(_ bytes: UnsafeRawBufferPointer, tol: Double, relTol: Double, maxEdge: Double, flags: Int32) -> Loaded {
-    let key = CacheKey(hash: fnv1a(bytes), length: bytes.count, tol: tol, relTol: relTol, maxEdge: maxEdge, flags: flags)
-    return cache.load(key) {
+    let wanted = LoadOptions(tol: tol, relTol: relTol, maxEdge: maxEdge, flags: flags)
+    return cache.load(bytes, wanted) { data in
         var out = Loaded()
         let model: CadModel
         do {
-            model = try CadImporter.read([UInt8](bytes))
+            model = try CadImporter.read(data)
         } catch CadError.unsupportedFormat {
             out.info.status = 1
             return out
@@ -201,13 +236,13 @@ private func load(_ bytes: UnsafeRawBufferPointer, tol: Double, relTol: Double, 
             return out
         }
         var options = TessellationOptions()
-        if tol > 0 { options.tolerance = tol }
-        if relTol > 0 { options.relativeTolerance = relTol }
-        if maxEdge > 0 { options.maxEdge = maxEdge }
-        options.toMetres = flags & 1 != 0
-        options.mirrorY = flags & 2 != 0
-        options.flipAll = flags & 4 != 0
-        options.heal = flags & 8 == 0
+        if wanted.tol > 0 { options.tolerance = wanted.tol }
+        if wanted.relTol > 0 { options.relativeTolerance = wanted.relTol }
+        if wanted.maxEdge > 0 { options.maxEdge = wanted.maxEdge }
+        options.toMetres = wanted.flags & 1 != 0
+        options.mirrorY = wanted.flags & 2 != 0
+        options.flipAll = wanted.flags & 4 != 0
+        options.heal = wanted.flags & 8 == 0
         let mesh = Tessellator.tessellate(model, options: options)
         var info = CadInfo()
         switch model.format {
@@ -229,6 +264,7 @@ private func load(_ bytes: UnsafeRawBufferPointer, tol: Double, relTol: Double, 
             info.bboxMax = mesh.bounds.hi
         }
         if mesh.triangles.isEmpty { info.status = 3 }
+        // One row per face, then one per mesh object: the order of `mesh.faceRanges`.
         var bodies = Set<Int>()
         var rows: [Int32] = []
         rows.reserveCapacity(4 * mesh.faceRanges.count)
@@ -276,60 +312,96 @@ private func callC(
     case .tris:
         let capacity = Int(dims[1])
         let n = loaded.mesh.triangles.count
-        guard let outBufs, capacity >= n, let trisP = outBufs[0], let faceP = outBufs[1] else { return statusInvalid }
-        let tris = trisP.bindMemory(to: Float.self, capacity: 9 * capacity)
-        let face = faceP.bindMemory(to: Int32.self, capacity: capacity)
+        guard let outBufs, capacity >= n, let tris = outBufs[0], let face = outBufs[1] else { return statusInvalid }
         for (i, t) in loaded.mesh.triangles.enumerated() {
-            for (k, p) in [t.a, t.b, t.c].enumerated() {
-                tris[9 * i + 3 * k] = Float(p.x)
-                tris[9 * i + 3 * k + 1] = Float(p.y)
-                tris[9 * i + 3 * k + 2] = Float(p.z)
-            }
-            face[i] = loaded.mesh.faceIndex[i]
+            let corners = (t.a, t.b, t.c)
+            withUnsafeBytes(of: (
+                Float(corners.0.x), Float(corners.0.y), Float(corners.0.z), Float(corners.1.x), Float(corners.1.y), Float(corners.1.z),
+                Float(corners.2.x), Float(corners.2.y), Float(corners.2.z)
+            )) { (tris + 36 * i).copyMemory(from: $0.baseAddress!, byteCount: 36) }
+            face.storeBytes(of: loaded.mesh.faceIndex[i], toByteOffset: 4 * i, as: Int32.self)
         }
         // Unused capacity becomes zero-area triangles that belong to no face.
-        for i in n..<capacity {
-            for k in 0..<9 { tris[9 * i + k] = 0 }
-            face[i] = -1
+        if capacity > n {
+            (tris + 36 * n).initializeMemory(as: UInt8.self, repeating: 0, count: 36 * (capacity - n))
+            for i in n..<capacity { face.storeBytes(of: Int32(-1), toByteOffset: 4 * i, as: Int32.self) }
         }
         firstOut.storeBytes(of: Int32(clamping: n), as: Int32.self)
         return statusOK
     case .faces:
         let capacity = Int(dims[1])
         let n = loaded.faceRows.count / 4
-        guard let outBufs, capacity >= n, let rowsP = outBufs[0] else { return statusInvalid }
-        let rows = rowsP.bindMemory(to: Int32.self, capacity: 4 * capacity)
-        for i in 0..<(4 * capacity) { rows[i] = i < 4 * n ? loaded.faceRows[i] : -1 }
+        guard let outBufs, capacity >= n, let rows = outBufs[0] else { return statusInvalid }
+        for i in 0..<(4 * capacity) { rows.storeBytes(of: i < 4 * n ? loaded.faceRows[i] : Int32(-1), toByteOffset: 4 * i, as: Int32.self) }
         firstOut.storeBytes(of: Int32(clamping: n), as: Int32.self)
         return statusOK
     }
 }
 
+/// Host memory a kernel instance owns: where the scalar / struct output goes when the caller
+/// passes no host slab of its own (the ABI's fallback).
+private let scratchBytes = 128
+
 /// A host's default (Metal) path. Nothing is encoded on the command buffer: the kernels are CPU
 /// work, done here straight into the buffers' host memory. The values have the same layout on
 /// both backends (`f64` and `i32` only), and the scalar / struct output goes to the host slab,
-/// where the host reads it once the call returns.
+/// where the host reads it once the call returns. The manifest marks every kernel `hostSync`, so
+/// a host finishes GPU work on the input buffer before the call and picks up the outputs after.
 private func encodeMetal(
-    _ kernelIndex: UInt32, _ hostSlab: UnsafeMutableRawPointer?, _ hostOffset: Int, _ dims: UnsafePointer<Int32>?,
-    _ inBufs: UnsafePointer<UnsafeRawPointer?>?, _ inVals: UnsafePointer<UnsafeRawPointer?>?,
+    _ kernelIndex: UInt32, _ hostSlab: UnsafeMutableRawPointer?, _ hostOffset: Int, _ scratch: UnsafeMutableRawPointer?,
+    _ dims: UnsafePointer<Int32>?, _ inBufs: UnsafePointer<UnsafeRawPointer?>?, _ inVals: UnsafePointer<UnsafeRawPointer?>?,
     _ outBufs: UnsafePointer<UnsafeMutableRawPointer?>?
 ) -> Int32 {
     #if canImport(Metal)
-    func contents(_ object: UnsafeRawPointer?) -> UnsafeMutableRawPointer? {
-        guard let object, let buffer = Unmanaged<AnyObject>.fromOpaque(object).takeUnretainedValue() as? MTLBuffer,
-            buffer.storageMode != .private
-        else { return nil }
-        return buffer.contents()
+    func buffer(_ object: UnsafeRawPointer?) -> MTLBuffer? {
+        guard let object, let b = Unmanaged<AnyObject>.fromOpaque(object).takeUnretainedValue() as? MTLBuffer, b.storageMode != .private else {
+            return nil
+        }
+        return b
+    }
+    /// Tells Metal the CPU wrote to a buffer that keeps a separate GPU copy (Intel and external GPUs).
+    func wrote(_ b: MTLBuffer, _ range: Range<Int>) {
+        #if os(macOS)
+        if b.storageMode == .managed, !range.isEmpty { b.didModifyRange(range) }
+        #endif
     }
     guard let kernel = CadImportKernel(rawValue: kernelIndex) else { return statusBadKernel }
-    guard let inBufs, let file = contents(inBufs[0]), let slab = contents(hostSlab) else { return statusInvalid }
-    var outputs: [UnsafeMutableRawPointer?] = []
-    for i in 0..<kernel.outputBuffers {
-        guard let outBufs, let p = contents(outBufs[i]) else { return statusInvalid }
-        outputs.append(p)
+    guard let dims, let inBufs, dims[0] >= 0, let file = buffer(inBufs[0]), file.length >= Int(dims[0]) else { return statusInvalid }
+
+    // Every output buffer must hold what its dimension promises before anything is written.
+    let capacity = kernel == .scan ? 0 : max(0, Int(dims[1]))
+    let needed: [Int]
+    switch kernel {
+    case .scan: needed = []
+    case .tris: needed = [36 * capacity, 4 * capacity]
+    case .faces: needed = [16 * capacity]
     }
+    var outputs: [MTLBuffer] = []
+    for (i, bytes) in needed.enumerated() {
+        guard let outBufs, let b = buffer(outBufs[i]), b.length >= bytes else { return statusInvalid }
+        outputs.append(b)
+    }
+    let valueBytes = kernel == .scan ? CadInfo.byteSize : 4
+    var slab: MTLBuffer? = nil
+    let value: UnsafeMutableRawPointer
+    if hostSlab != nil {
+        guard let b = buffer(hostSlab), hostOffset >= 0, hostOffset <= b.length - valueBytes else { return statusInvalid }
+        slab = b
+        value = b.contents() + hostOffset
+    } else if let scratch {
+        value = scratch
+    } else {
+        return statusInvalid
+    }
+
     var fault: UInt32 = 0
-    return callC(kernelIndex, dims, [UnsafeRawPointer(file)], inVals, outputs, [slab + hostOffset], &fault)
+    let pointers: [UnsafeMutableRawPointer?] = outputs.map { $0.contents() }
+    let status = callC(kernelIndex, dims, [UnsafeRawPointer(file.contents())], inVals, pointers, [value], &fault)
+    if status == statusOK {
+        for (b, bytes) in zip(outputs, needed) { wrote(b, 0..<bytes) }
+        if let slab { wrote(slab, hostOffset..<(hostOffset + valueBytes)) }
+    }
+    return status
     #else
     return statusUnsupported
     #endif
@@ -342,10 +414,14 @@ private let descriptor: UnsafeMutablePointer<LamBundleDesc> = {
             abi_version: UInt32(LAM_BUNDLE_ABI_VERSION),
             struct_size: UInt32(MemoryLayout<LamBundleDesc>.size),
             manifest_json: UnsafePointer(strdup(CadImportBundle.manifest)),
-            create_scratch: { _ in UnsafeMutableRawPointer.allocate(byteCount: 16, alignment: 16) },
+            create_scratch: { _ in
+                let p = UnsafeMutableRawPointer.allocate(byteCount: scratchBytes, alignment: 16)
+                p.initializeMemory(as: UInt8.self, repeating: 0, count: scratchBytes)
+                return p
+            },
             destroy_scratch: { $0?.deallocate() },
-            encode_metal: { kernel, _, _, _, _, slab, offset, _, _, _, dims, inBufs, inVals, outBufs, _ in
-                encodeMetal(kernel, slab, offset, dims, inBufs, inVals, outBufs)
+            encode_metal: { kernel, _, _, _, _, slab, offset, _, scratch, _, dims, inBufs, inVals, outBufs, _ in
+                encodeMetal(kernel, slab, offset, scratch, dims, inBufs, inVals, outBufs)
             },
             call_c: { callC($0, $1, $2, $3, $4, $5, $6) },
             encode_fwd: { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ in statusNoGrad },

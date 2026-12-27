@@ -43,6 +43,19 @@ public struct CadEdge: Sendable {
         case .xyzCurve, .xyzPoints: return false
         }
     }
+
+    /// The geometry and vertices are finite and of a sane size.
+    var isUsable: Bool {
+        let limit = Bspline.maxMagnitude
+        guard startVertex?.isWithin(limit) ?? true, endVertex?.isWithin(limit) ?? true, t0?.isFinite ?? true, t1?.isFinite ?? true else {
+            return false
+        }
+        switch geometry {
+        case .uvCurve(let c), .xyzCurve(let c): return c.isUsable
+        case .uvPoints(let p): return p.allSatisfy { abs($0.x) <= limit && abs($0.y) <= limit }
+        case .xyzPoints(let p): return p.allSatisfy { $0.isWithin(limit) }
+        }
+    }
 }
 
 extension CadEdge {
@@ -189,6 +202,60 @@ public struct CadModel: Sendable {
 
     public mutating func skip(_ kind: String) {
         skipped[kind, default: 0] += 1
+    }
+
+    /// Most faces and pass-through triangles one model may hold. Block instances and assembly
+    /// placements multiply geometry, so without a ceiling a few hundred bytes of file can ask
+    /// for any amount of memory. Both are far above what the tessellator can usefully mesh.
+    public static let maxFaces = 250_000
+    public static let maxMeshTriangles = 16_000_000
+
+    /// Triangles added through `add(_:)`, kept as a count so the check stays cheap.
+    private var meshTrianglesAdded = 0
+
+    /// No more geometry fits: a reader can stop expanding instances.
+    public var isFull: Bool { faces.count >= CadModel.maxFaces }
+
+    /// Adds a face unless the model is full; what does not fit is counted as skipped.
+    public mutating func add(_ face: CadFace) {
+        guard faces.count < CadModel.maxFaces else {
+            skip("face beyond the limit of \(CadModel.maxFaces) faces")
+            return
+        }
+        faces.append(face)
+    }
+
+    public mutating func add(_ mesh: CadMesh) {
+        guard meshTrianglesAdded + mesh.triangles.count <= CadModel.maxMeshTriangles else {
+            skip("mesh beyond the limit of \(CadModel.maxMeshTriangles) triangles")
+            return
+        }
+        meshTrianglesAdded += mesh.triangles.count
+        meshes.append(mesh)
+    }
+
+    /// Last step of every reader: drops geometry whose coordinates are not finite (a transform or
+    /// a coordinate in the file was not), then turns the skip counts into warnings.
+    mutating func finish() {
+        let limit = Bspline.maxMagnitude
+        if !(unitScale > 0 && unitScale.isFinite) {
+            warn("the file's length unit is not usable; assuming millimetres")
+            unitScale = 1e-3
+            unitName = "mm"
+        }
+        let kept = faces.filter { f in f.surface.isUsable && f.loops.allSatisfy { $0.allSatisfy { $0.isUsable } } }
+        for _ in kept.count..<faces.count { skip("face with coordinates that are not finite") }
+        faces = kept
+        for i in meshes.indices {
+            let ok = meshes[i].triangles.filter { $0.a.isWithin(limit) && $0.b.isWithin(limit) && $0.c.isWithin(limit) }
+            if ok.count < meshes[i].triangles.count {
+                skip("mesh triangles with coordinates that are not finite")
+                meshes[i].triangles = ok
+            }
+        }
+        for (kind, n) in skipped.sorted(by: { $0.key < $1.key }) {
+            warn("skipped \(n) x \(kind)")
+        }
     }
 
     /// Bounds of all control nets and meshes: a superset of the trimmed geometry.

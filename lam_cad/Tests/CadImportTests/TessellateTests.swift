@@ -92,7 +92,7 @@ final class TessellateTests: XCTestCase {
         let bottom = try Analytic.circle(zFrame, radius: r)
         let topFrame = Frame(origin: V3(0, 0, h), axis: V3(0, 0, 1), refDir: V3(1, 0, 0))
         let top = try Analytic.circle(topFrame, radius: r)
-        let seamLine = Analytic.line(V3(r, 0, 0), V3(r, 0, h))
+        let seamLine = try Analytic.line(V3(r, 0, 0), V3(r, 0, h))
         let side = try Analytic.cylinder(zFrame, radius: r, hRange: (-1, h + 1))
         var lateral = CadFace(surface: side, oriented: true, sourceId: 1)
         lateral.trimSide = .leftInUV

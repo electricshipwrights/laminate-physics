@@ -102,12 +102,20 @@ public enum Bspline {
         return out
     }
 
+    /// Highest degree accepted. Far above anything a CAD system writes; it bounds the scratch
+    /// space an evaluation takes and keeps the count arithmetic below from overflowing.
+    public static let maxDegree = 255
+    /// Largest coordinate or knot magnitude accepted. Squares of anything smaller stay finite.
+    public static let maxMagnitude = 1e100
+
     static func validate(knots: [Double], degree p: Int, count n: Int, what: String) throws {
         guard p >= 1 else { throw CadError.invalidGeometry("\(what): degree \(p) < 1") }
+        guard p <= maxDegree else { throw CadError.invalidGeometry("\(what): degree \(p) > \(maxDegree)") }
         guard n >= p + 1 else { throw CadError.invalidGeometry("\(what): \(n) control points for degree \(p)") }
         guard knots.count == n + p + 1 else {
             throw CadError.invalidGeometry("\(what): \(knots.count) knots, expected n + p + 1 = \(n + p + 1)")
         }
+        guard knots.allSatisfy({ abs($0) <= maxMagnitude }) else { throw CadError.invalidGeometry("\(what): knot that is not finite") }
         for i in 1..<knots.count where !(knots[i] >= knots[i - 1]) {
             throw CadError.invalidGeometry("\(what): knots are not non-decreasing")
         }
@@ -130,8 +138,8 @@ public struct NurbsCurve: Sendable {
         let w = weights ?? [Double](repeating: 1, count: ctrl.count)
         guard w.count == ctrl.count else { throw CadError.invalidGeometry("curve: weight count mismatch") }
         guard w.allSatisfy({ $0 > 0 && $0.isFinite }) else { throw CadError.invalidGeometry("curve: non-positive weight") }
-        guard ctrl.allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }) else {
-            throw CadError.invalidGeometry("curve: non-finite control point")
+        guard ctrl.allSatisfy({ $0.isWithin(Bspline.maxMagnitude) }) else {
+            throw CadError.invalidGeometry("curve: control point that is not finite")
         }
         self.degree = degree
         self.knots = knots
@@ -176,10 +184,25 @@ public struct NurbsCurve: Sendable {
         }
     }
 
+    /// Memberwise, for maps of a curve that is already valid. The control points are not checked:
+    /// `isUsable` says whether they are still finite.
+    private init(unchecked c: NurbsCurve, ctrl: [V3]) {
+        degree = c.degree
+        knots = c.knots
+        self.ctrl = ctrl
+        weights = c.weights
+        dim = c.dim
+        isRational = c.isRational
+    }
+
+    /// Every control point is finite and of a sane size. Always true of a curve made by `init`;
+    /// a transform read from a file can break it.
+    public var isUsable: Bool { ctrl.allSatisfy { $0.isWithin(Bspline.maxMagnitude) } }
+
     public func transformed(_ m: Affine) -> NurbsCurve {
         if m.isIdentity { return self }
         // Affine maps commute with rational B-splines: map the control points, keep the weights.
-        return try! NurbsCurve(degree: degree, knots: knots, ctrl: ctrl.map { m.point($0) }, weights: weights, dim: dim)
+        return NurbsCurve(unchecked: self, ctrl: ctrl.map { m.point($0) })
     }
 
     /// Distinct knot values of `[t0, t1]` (default: the whole domain), including both ends.
@@ -220,8 +243,8 @@ public struct NurbsSurface: Sendable {
         let w = weights ?? [Double](repeating: 1, count: ctrl.count)
         guard w.count == ctrl.count else { throw CadError.invalidGeometry("surface: weight count mismatch") }
         guard w.allSatisfy({ $0 > 0 && $0.isFinite }) else { throw CadError.invalidGeometry("surface: non-positive weight") }
-        guard ctrl.allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }) else {
-            throw CadError.invalidGeometry("surface: non-finite control point")
+        guard ctrl.allSatisfy({ $0.isWithin(Bspline.maxMagnitude) }) else {
+            throw CadError.invalidGeometry("surface: control point that is not finite")
         }
         self.degU = degU
         self.degV = degV
@@ -310,11 +333,27 @@ public struct NurbsSurface: Sendable {
         }
     }
 
+    /// Memberwise, for maps of a surface that is already valid (see `NurbsCurve`).
+    private init(unchecked s: NurbsSurface, ctrl: [V3]) {
+        degU = s.degU
+        degV = s.degV
+        knotsU = s.knotsU
+        knotsV = s.knotsV
+        nu = s.nu
+        nv = s.nv
+        self.ctrl = ctrl
+        weights = s.weights
+        isRational = s.isRational
+        closedU = s.closedU
+        closedV = s.closedV
+    }
+
+    /// Every control point is finite and of a sane size (see `NurbsCurve.isUsable`).
+    public var isUsable: Bool { ctrl.allSatisfy { $0.isWithin(Bspline.maxMagnitude) } }
+
     public func transformed(_ m: Affine) -> NurbsSurface {
         if m.isIdentity { return self }
-        return try! NurbsSurface(
-            degU: degU, degV: degV, knotsU: knotsU, knotsV: knotsV, nu: nu, nv: nv,
-            ctrl: ctrl.map { m.point($0) }, weights: weights, closedU: closedU, closedV: closedV)
+        return NurbsSurface(unchecked: self, ctrl: ctrl.map { m.point($0) })
     }
 
     public var breaksU: [Double] { Bspline.breaks(knotsU, degree: degU, count: nu) }

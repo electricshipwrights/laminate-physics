@@ -11,6 +11,8 @@ struct EarClip {
     private var vert: [Int32] = []
     private var prev: [Int32] = []
     private var next: [Int32] = []
+    /// Nodes taken out of their ring. They keep their links, which go stale as the ring changes.
+    private var removed: [Bool] = []
     private(set) var triangles: [Int32] = []
     /// `false` when part of the polygon could not be triangulated (degenerate or self-crossing input).
     private(set) var complete = true
@@ -56,12 +58,14 @@ struct EarClip {
         vert.append(v)
         prev.append(-1)
         next.append(-1)
+        removed.append(false)
         return Int32(vert.count - 1)
     }
 
     private mutating func remove(_ n: Int32) {
         next[Int(pv(n))] = nx(n)
         prev[Int(nx(n))] = pv(n)
+        removed[Int(n)] = true
     }
 
     /// Builds a circular list for `ring` in the requested direction, dropping repeated points.
@@ -103,7 +107,11 @@ struct EarClip {
             return outer
         }
         let bridgeReverse = splitPolygon(bridge, hole)
-        _ = dropRepeats(bridgeReverse, nx(bridgeReverse))
+        let kept = dropRepeats(bridgeReverse, nx(bridgeReverse))
+        // A pass that removes anything goes all the way round, and where the hole touches the
+        // outer ring it takes `bridge` with it. Starting another pass from a removed node would
+        // write its stale links back into the ring.
+        if removed[Int(bridge)] { return kept }
         return dropRepeats(bridge, nx(bridge))
     }
 

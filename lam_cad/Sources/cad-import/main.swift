@@ -85,6 +85,9 @@ do {
         }
         exit(0)
     }
+    for f in [onlyFace, debugFace].compactMap({ $0 }) where !model.faces.indices.contains(f) {
+        fail("face \(f) is out of range: the file has \(model.faces.count) face(s)")
+    }
     if let f = onlyFace, debugFace == nil { model.faces = [model.faces[f]] }
     if let f = debugFace {
         let (natural, rings, notes) = Tessellator.trimPolygons(model, face: f, options: options)

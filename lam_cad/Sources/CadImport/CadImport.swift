@@ -16,7 +16,10 @@ public enum CadImporter {
         // IGES: fixed 80-column records with the section letter in column 73.
         var eol = 0
         while eol < data.count && data[eol] != 0x0A && data[eol] != 0x0D { eol += 1 }
-        if eol >= 73 && data[72] == 0x53 { return .iges }
+        // The start section's sequence number fills columns 74 to 80.
+        if eol >= 73 && data[72] == 0x53 && data[73..<min(eol, 80)].allSatisfy({ $0 == 0x20 || ($0 >= 0x30 && $0 <= 0x39) }) {
+            return .iges
+        }
         switch (fileName ?? "").split(separator: ".").last.map({ $0.lowercased() }) {
         case "step", "stp", "p21": return .step
         case "iges", "igs": return .iges
@@ -29,11 +32,14 @@ public enum CadImporter {
         guard let f = format ?? detectFormat(data, fileName: fileName) else {
             throw CadError.unsupportedFormat("not a STEP, IGES or Rhino 3DM file")
         }
+        var model: CadModel
         switch f {
-        case .iges: return try IgesReader.read(data)
-        case .step: return try StepReader.read(data)
-        case .rhino3dm: return try Rhino3dmReader.read(data)
+        case .iges: model = try IgesReader.read(data)
+        case .step: model = try StepReader.read(data)
+        case .rhino3dm: model = try Rhino3dmReader.read(data)
         }
+        model.finish()
+        return model
     }
 
     public static func read(path: String) throws -> CadModel {

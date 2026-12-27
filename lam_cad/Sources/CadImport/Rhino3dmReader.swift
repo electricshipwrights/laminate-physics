@@ -204,6 +204,7 @@ enum Rhino3dmReader {
 
     private static func attributes(_ a: inout Rhino3dmArchive, _ item: inout Item) throws {
         let v = try a.classVersion()
+        // openNURBS's own test: archives from early in Rhino 5's development carry version 5, not 50.
         if a.version >= 5 && a.writerAtLeast(200_712_190) {
             guard v.major == 2 else { throw CadError.unsupportedFormat("3DM attributes version \(v.major)") }
             item.id = try a.uuid()
@@ -303,7 +304,9 @@ enum Rhino3dmReader {
             guard v.major == 1 else { throw CadError.unsupportedFormat("3DM block instance version \(v.major)") }
             let definition = try a.uuid()
             let m = try a.doubles(16)
-            return .instance(definition, Affine(r0: V3(m[0], m[1], m[2]), r1: V3(m[4], m[5], m[6]), r2: V3(m[8], m[9], m[10]), t: V3(m[3], m[7], m[11])))
+            let placement = Affine(r0: V3(m[0], m[1], m[2]), r1: V3(m[4], m[5], m[6]), r2: V3(m[8], m[9], m[10]), t: V3(m[3], m[7], m[11]))
+            guard placement.isWithin(Bspline.maxMagnitude) else { throw CadError.invalidGeometry("3DM: block instance with a transform that is not finite") }
+            return .instance(definition, placement)
         default: return .unknownClass
         }
     }
@@ -562,13 +565,21 @@ enum Rhino3dmReader {
             let from = try a.point()
             let to = try a.point()
             let angle = try a.interval()
-            if v.major == 2 { _ = try a.interval() }
+            // Version 2 stores the domain of the angular parameter apart from the angle itself.
+            let domain = v.major == 2 ? try a.interval() : angle
             try a.skip(48)
             let isTransposed = try a.i32() != 0
             guard try a.u8() != 0 else { throw CadError.invalidGeometry("3DM: surface of revolution without a profile") }
             let profile = try curveObject(&a).single()
             guard angle.1 > angle.0, length(to - from) > 0 else { throw CadError.invalidGeometry("3DM: degenerate surface of revolution") }
-            let s = try Analytic.revolved(profile: profile, axisPoint: from, axisDir: to - from, angle.0, angle.1)
+            var s = try Analytic.revolved(profile: profile, axisPoint: from, axisDir: to - from, angle.0, angle.1)
+            if domain.0.isFinite, domain.1.isFinite, domain.1 > domain.0, domain.0 != angle.0 || domain.1 != angle.1 {
+                // Same surface, with the parameter the file's trimming curves are written in.
+                let k = (domain.1 - domain.0) / (angle.1 - angle.0)
+                s = try NurbsSurface(
+                    degU: s.degU, degV: s.degV, knotsU: s.knotsU.map { domain.0 + ($0 - angle.0) * k }, knotsV: s.knotsV, nu: s.nu, nv: s.nv,
+                    ctrl: s.ctrl, weights: s.weights, closedU: s.closedU, closedV: s.closedV)
+            }
             return isTransposed ? try transposed(s) : s
         case Class.sumSurface:
             guard v.major == 1 else { throw CadError.unsupportedFormat("3DM sum surface version \(v.major)") }
@@ -630,7 +641,7 @@ enum Rhino3dmReader {
         _ a: inout Rhino3dmArchive, _ problems: inout [String], _ read: (inout Rhino3dmArchive, Rhino3dmUuid) throws -> T
     ) throws -> [T?] {
         var notes: [String] = []
-        let out = try a.arrayChunk { a, n, _ -> [T?] in
+        let out = try a.arrayChunk(elementSize: 4) { a, n, _ -> [T?] in
             var out: [T?] = []
             for _ in 0..<n {
                 guard try a.i32() == 1 else {
@@ -657,7 +668,7 @@ enum Rhino3dmReader {
         b.curves2d = try objectArray(&a, &b.problems) { a, id in try curve(&a, id) }
         b.curves3d = try objectArray(&a, &b.problems) { a, id in try curve(&a, id) }
         b.surfaces = try objectArray(&a, &b.problems) { a, id in try surface(&a, id) }
-        b.vertices = try a.arrayChunk { a, n, _ in
+        b.vertices = try a.arrayChunk(elementSize: 40) { a, n, _ in
             try (0..<n).map { _ in
                 try a.skip(4)
                 let p = try a.point()
@@ -667,7 +678,7 @@ enum Rhino3dmReader {
             }
         }
         let modern = a.version >= 3 && a.writerAtLeast(200_206_180)
-        b.edges = try a.arrayChunk { a, n, _ in
+        b.edges = try a.arrayChunk(elementSize: 48) { a, n, _ in
             try (0..<n).map { _ in
                 try a.skip(4)
                 let curve = try a.i32()
@@ -680,7 +691,7 @@ enum Rhino3dmReader {
                 return Brep.Edge(curve: curve, reversed: reversed, range: range, vertices: vertices)
             }
         }
-        b.trims = try a.arrayChunk { a, n, _ in
+        b.trims = try a.arrayChunk(elementSize: 132) { a, n, _ in
             try (0..<n).map { _ in
                 try a.skip(4)
                 let curve = try a.i32()
@@ -702,7 +713,7 @@ enum Rhino3dmReader {
                 return t
             }
         }
-        b.loops = try a.arrayChunk { a, n, _ in
+        b.loops = try a.arrayChunk(elementSize: 16) { a, n, _ in
             try (0..<n).map { _ in
                 try a.skip(4)
                 let trims = try a.intArray()
@@ -711,7 +722,7 @@ enum Rhino3dmReader {
                 return Brep.Loop(trims: trims, type: type)
             }
         }
-        b.faces = try a.arrayChunk { a, n, _ in
+        b.faces = try a.arrayChunk(elementSize: 20) { a, n, _ in
             try (0..<n).map { _ in
                 try a.skip(4)
                 let loops = try a.intArray()
@@ -852,9 +863,19 @@ enum Rhino3dmReader {
         var items: [Item] = []
         var byId: [Rhino3dmUuid: Int] = [:]
         var damage: String? = nil
+        private var meshTriangles = 0
 
-        mutating func add(_ item: Item) {
+        mutating func add(_ itemIn: Item) {
+            var item = itemIn
             if case .other = item.object { return }
+            // Every object is held until the model is put together, so the ceiling on mesh
+            // triangles has to apply here: compressed vertex buffers expand a thousandfold.
+            if case .mesh(let triangles) = item.object {
+                meshTriangles += triangles.count
+                if meshTriangles > CadModel.maxMeshTriangles {
+                    item.object = .unreadable("mesh beyond the limit of \(CadModel.maxMeshTriangles) triangles")
+                }
+            }
             byId[item.id] = items.count
             items.append(item)
         }
@@ -878,9 +899,6 @@ enum Rhino3dmReader {
             m = emitter.model
             if hidden > 0 { m.warn("\(hidden) hidden object\(hidden == 1 ? "" : "s") (or on hidden layers) left out") }
             if let d = damage { m.warn("file is damaged or truncated; kept what was read before: \(d)") }
-            for (kind, n) in m.skipped.sorted(by: { $0.key < $1.key }) {
-                m.warn("skipped \(n) x \(kind)")
-            }
             return m
         }
 
@@ -890,23 +908,42 @@ enum Rhino3dmReader {
             switch item.object {
             case .brep(let b): e.add(b, item.name, layer, index, transform)
             case .surface(let s):
-                e.model.faces.append(CadFace(surface: s, name: item.name, layer: layer, body: -1, sourceId: index).transformed(transform))
+                e.model.add(CadFace(surface: s, name: item.name, layer: layer, body: -1, sourceId: index).transformed(transform))
             case .extrusion(let x): e.add(x, item.name, layer, index, transform)
             case .mesh(let triangles):
+                // Checked before the copy is made: an instanced mesh is copied once per instance.
+                guard e.meshTriangles + triangles.count <= CadModel.maxMeshTriangles else {
+                    e.model.skip("mesh beyond the limit of \(CadModel.maxMeshTriangles) triangles")
+                    return
+                }
+                e.meshTriangles += triangles.count
                 let mirrored = transform.determinant < 0
                 let moved = transform.isIdentity ? triangles : triangles.map { t -> Triangle in
                     let q = Triangle(transform.point(t.a), transform.point(t.b), transform.point(t.c))
                     return mirrored ? q.flipped : q
                 }
-                e.model.meshes.append(CadMesh(triangles: moved, name: item.name, layer: layer, body: e.nextBody()))
+                e.model.add(CadMesh(triangles: moved, name: item.name, layer: layer, body: e.nextBody()))
             case .instance(let definition, let placement):
-                guard depth < 32, let members = definitions[definition], !members.isEmpty else {
+                guard let members = definitions[definition], !members.isEmpty else {
                     e.model.skip("3DM block instance without a readable definition (linked file?)")
                     return
                 }
+                guard depth < 32, !e.open.contains(definition) else {
+                    e.model.skip("3DM block instance inside its own definition")
+                    return
+                }
+                // Blocks form a graph: one used twice at every level doubles the instances per
+                // level, so the nesting limit alone bounds nothing.
+                guard e.instances < Emitter.maxInstances, !e.model.isFull else {
+                    e.model.skip("3DM block instance beyond the limit of \(Emitter.maxInstances) instances or \(CadModel.maxFaces) faces")
+                    return
+                }
+                e.instances += 1
+                e.open.insert(definition)
                 for member in members {
                     if let k = byId[member] { emit(k, transform.composed(placement), depth: depth + 1, into: &e) }
                 }
+                e.open.remove(definition)
             case .unreadable(let why): e.model.skip("3DM object: \(why)")
             case .unknownClass: e.model.skip("3DM object of an unsupported class")
             case .other: break
@@ -918,6 +955,11 @@ enum Rhino3dmReader {
         var model: CadModel
         var layerSlot: [Int: Int]
         var bodies = 0
+        /// Block definitions being expanded, innermost last.
+        var open = Set<Rhino3dmUuid>()
+        var instances = 0
+        var meshTriangles = 0
+        static let maxInstances = 200_000
 
         mutating func nextBody() -> Int {
             bodies += 1
@@ -947,7 +989,7 @@ enum Rhino3dmReader {
                         surface: surface, loops: loops, flip: f.reversed != (b.solid == 2), name: name, layer: layer, body: body,
                         oriented: b.solid != 0, sourceId: index)
                     face.trimSide = .leftInUV
-                    model.faces.append(face.transformed(transform))
+                    model.add(face.transformed(transform))
                 } catch {
                     model.skip("3DM face: \(error)")
                 }
@@ -986,9 +1028,13 @@ enum Rhino3dmReader {
             let body = nextBody()
             do {
                 let axis = x.to - x.from
-                guard length(axis) > 0, length(x.up) > 0 else { throw CadError.invalidGeometry("3DM: degenerate extrusion path") }
+                guard length(axis) > 0, length(x.up) > 0, x.t.0.isFinite, x.t.1.isFinite, x.t.0 != x.t.1 else {
+                    throw CadError.invalidGeometry("3DM: degenerate extrusion path")
+                }
                 let tangent = normalize(axis)
                 let up = normalize(x.up)
+                // An up direction along the path leaves the profile plane undefined.
+                guard length(cross(up, tangent)) > 1e-9 else { throw CadError.invalidGeometry("3DM: extrusion whose up direction runs along its path") }
                 let side = normalize(cross(up, tangent))
                 /// Map from the profile's xy-plane to one end of the path, mitred when the end has a normal.
                 func placement(_ t: Double, _ normal: V3?) -> Affine {
@@ -1030,7 +1076,7 @@ enum Rhino3dmReader {
                         var s = try Analytic.ruled(c0, c1)
                         s.detectClosure()
                         if x.isTransposed { s = try Rhino3dmReader.transposed(s) }
-                        model.faces.append(CadFace(surface: s, name: name, layer: layer, body: body, sourceId: index).transformed(transform))
+                        model.add(CadFace(surface: s, name: name, layer: layer, body: body, sourceId: index).transformed(transform))
                         loop0.append(CadEdge(.xyzCurve(c0), t0: t0, t1: t1))
                         loop1.append(CadEdge(.xyzCurve(c1), t0: t0, t1: t1))
                         capPoints.0.append(contentsOf: c0.ctrl)
@@ -1051,7 +1097,7 @@ enum Rhino3dmReader {
                     let frame = Frame(origin: m.point(V3(0, 0, 0)), axis: cross(ex, ey), refDir: ex)
                     let s = try Analytic.boundedPlane(frame, boundary: k == 0 ? capPoints.0 : capPoints.1)
                     let face = CadFace(surface: s, loops: k == 0 ? caps.0 : caps.1, name: name, layer: layer, body: body, sourceId: index)
-                    model.faces.append(face.transformed(transform))
+                    model.add(face.transformed(transform))
                 }
             } catch {
                 model.skip("3DM extrusion: \(error)")

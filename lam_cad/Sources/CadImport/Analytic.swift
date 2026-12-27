@@ -6,8 +6,8 @@ public enum Analytic {
     // MARK: Curves
 
     /// Degree-1 segment from `a` to `b` on `[0, 1]`.
-    public static func line(_ a: V3, _ b: V3, dim: Int = 3) -> NurbsCurve {
-        try! NurbsCurve(degree: 1, knots: [0, 0, 1, 1], ctrl: [a, b], dim: dim)
+    public static func line(_ a: V3, _ b: V3, dim: Int = 3) throws -> NurbsCurve {
+        try NurbsCurve(degree: 1, knots: [0, 0, 1, 1], ctrl: [a, b], dim: dim)
     }
 
     /// Degree-1 curve through `points`, parameterized by `params` (default: chord length).
@@ -37,7 +37,7 @@ public enum Analytic {
         guard sweep > 0, sweep <= 2 * Double.pi * (1 + 1e-9) else {
             throw CadError.invalidGeometry("conic arc sweep \(sweep) outside (0, 2*pi]")
         }
-        let nSeg = max(1, Int((sweep / (0.5 * Double.pi) - 1e-9).rounded(.up)))
+        let nSeg = clampedInt((sweep / (0.5 * Double.pi) - 1e-9).rounded(.up), 1, 8)
         let da = sweep / Double(nSeg)
         let wMid = cos(0.5 * da)
         func at(_ a: Double, _ scale: Double = 1) -> V3 { center + (xAxis * cos(a) + yAxis * sin(a)) * scale }
@@ -227,36 +227,6 @@ public enum Analytic {
             ctrl.append(c1.evaluate(c1.domain.0 + s * (c1.domain.1 - c1.domain.0)))
         }
         return try NurbsSurface(degU: 1, degV: 1, knotsU: [0] + t + [1], knotsV: [0, 0, 1, 1], nu: n, nv: 2, ctrl: ctrl)
-    }
-
-    /// Bicubic surface from a grid of bicubic Bezier patches: `patches[i][j]` holds 16 control
-    /// points `b[r * 4 + s]` (`r` along `u`). Used for IGES entity 114.
-    public static func bezierPatches(breaksU: [Double], breaksV: [Double], patches: [[[V3]]]) throws -> NurbsSurface {
-        let m = breaksU.count - 1
-        let n = breaksV.count - 1
-        guard m >= 1, n >= 1, patches.count == m, patches.allSatisfy({ $0.count == n && $0.allSatisfy { $0.count == 16 } }) else {
-            throw CadError.invalidGeometry("bezier patch grid size mismatch")
-        }
-        let nu = 3 * m + 1
-        let nv = 3 * n + 1
-        var ctrl = [V3](repeating: V3(0, 0, 0), count: nu * nv)
-        for i in 0..<m {
-            for j in 0..<n {
-                for r in 0..<4 {
-                    for s in 0..<4 {
-                        ctrl[(3 * i + r) * nv + (3 * j + s)] = patches[i][j][r * 4 + s]
-                    }
-                }
-            }
-        }
-        func knots(_ br: [Double]) -> [Double] {
-            var k = [Double](repeating: br[0], count: 4)
-            for i in 1..<br.count {
-                k.append(contentsOf: [Double](repeating: br[i], count: i == br.count - 1 ? 4 : 3))
-            }
-            return k
-        }
-        return try NurbsSurface(degU: 3, degV: 3, knotsU: knots(breaksU), knotsV: knots(breaksV), nu: nu, nv: nv, ctrl: ctrl)
     }
 
     // MARK: Unbounded analytic surfaces sized to a boundary

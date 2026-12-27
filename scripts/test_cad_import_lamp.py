@@ -6,7 +6,9 @@ End-to-end checks of `cad_import.lamp`, the native (Swift) STEP / IGES / Rhino 3
   1. `cad_scan` on one file of each format reports the closed-form volume and area.
   2. `cad_tris` / `cad_faces` fill buffers that agree with the scan, pad spare capacity with
      zero-area triangles, and refuse buffers that are too small.
-  3. The triangle buffer feeds `lam_sdf_brick/sdf_mesh_bake.lay` (`sdf_mesh_eval_f32`) zero-copy,
+  3. Face rows cover every triangle, also for mesh objects and with the mirror flag.
+  4. The Metal entry point (the one Lam Studio calls by default) returns the same bytes as the C one.
+  5. The triangle buffer feeds `lam_sdf_brick/sdf_mesh_bake.lay` (`sdf_mesh_eval_f32`) zero-copy,
      and the signed distance of a Rhino sphere matches the exact one to the mesh tolerance.
 
 macOS only (the bundle holds a Swift dylib). Run with
@@ -37,17 +39,23 @@ def options(tol: float = 0.0, rel_tol: float = 1e-4, max_edge: float = 0.0, flag
     return [np.float64(tol), np.float64(rel_tol), np.float64(max_edge), np.int32(flags)]
 
 
-def scan(plugin: LampPlugin, data: np.ndarray, **kw) -> dict:
-    _, vals, fault, _ = plugin.call("cad_scan", {"NB": data.size}, [data], options(**kw))
+def scan(plugin: LampPlugin, data: np.ndarray, backend: str = "c", **kw) -> dict:
+    _, vals, fault, _ = plugin.call("cad_scan", {"NB": data.size}, [data], options(**kw), backend=backend)
     assert fault == 0
     rec = vals[0][0]
     return {k: rec[k].item() for k in rec.dtype.names}
 
 
-def triangles(plugin: LampPlugin, data: np.ndarray, capacity: int, **kw):
-    bufs, vals, fault, _ = plugin.call("cad_tris", {"NB": data.size, "NT": capacity}, [data], options(**kw))
+def triangles(plugin: LampPlugin, data: np.ndarray, capacity: int, backend: str = "c", **kw):
+    bufs, vals, fault, _ = plugin.call("cad_tris", {"NB": data.size, "NT": capacity}, [data], options(**kw), backend=backend)
     assert fault == 0
     return np.asarray(bufs[0]), np.asarray(bufs[1]), int(np.asarray(vals[0]).ravel()[0])
+
+
+def face_rows(plugin: LampPlugin, data: np.ndarray, capacity: int, backend: str = "c", **kw):
+    bufs, vals, fault, _ = plugin.call("cad_faces", {"NB": data.size, "NF": capacity}, [data], options(**kw), backend=backend)
+    assert fault == 0
+    return np.asarray(bufs[0]).reshape(-1, 4), int(np.asarray(vals[0]).ravel()[0])
 
 
 def mesh_measures(raw: np.ndarray) -> tuple[float, float]:
@@ -110,6 +118,56 @@ def test_fill_buffers(cad: LampPlugin, fixtures: str) -> None:
     print(f"  [PASS] cad_tris / cad_faces: {nt} triangles in {nf} faces agree with cad_scan; short buffers are refused")
 
 
+def test_faces_cover_every_triangle(cad: LampPlugin, fixtures: str) -> None:
+    # A mesh object is a face of its own, and a mirrored face keeps both halves in one row.
+    cases = [("meshbig.3dm", 0), ("meshbig.3dm", 2), ("cylinder.3dm", 2), ("boxhole.step", 2 | 4), ("blocks.3dm", 2)]
+    for name, flags in cases:
+        data = np.fromfile(os.path.join(fixtures, name), dtype=np.uint8)
+        info = scan(cad, data, flags=flags)
+        nt, nf = info["triangles"], info["faces"]
+        assert info["status"] == 0 and nt > 0 and nf > 0, (name, flags, info)
+        _, face, count = triangles(cad, data, nt, flags=flags)
+        rows, rows_count = face_rows(cad, data, nf, flags=flags)
+        assert count == nt and rows_count == nf, (name, flags, count, rows_count)
+        assert sorted(set(face.tolist())) == list(range(nf)), (name, flags)
+        start = 0
+        for i, (_, _, first, n) in enumerate(rows):
+            assert first == start, f"{name} flags={flags}: face {i} starts at {first}, expected {start}"
+            assert (face[first : first + n] == i).all(), f"{name} flags={flags}: face {i} does not own its triangles"
+            start += n
+        assert start == nt, f"{name} flags={flags}: face rows cover {start} of {nt} triangles"
+        if flags & 2:
+            plain = scan(cad, data, flags=flags & ~2)
+            assert nt == 2 * plain["triangles"] and nf == plain["faces"], (name, info, plain)
+    print(f"  [PASS] cad_faces: rows cover every triangle for {len(cases)} cases (mesh objects, mirror, flip)")
+
+
+def test_metal_entry_matches_c(cad: LampPlugin, fixtures: str) -> None:
+    if not cad.has_metal:
+        print(f"  [SKIP] Metal entry point: no Metal device ({cad.metal_init_error})")
+        return
+    for name, flags in [("boxhole.step", 0), ("boxhole_brep.igs", 1), ("meshbig.3dm", 2)]:
+        data = np.fromfile(os.path.join(fixtures, name), dtype=np.uint8)
+        info = scan(cad, data, flags=flags)
+        assert scan(cad, data, backend="metal", flags=flags) == info, name
+        nt, nf = info["triangles"], info["faces"]
+        raw, face, count = triangles(cad, data, nt + 5, flags=flags)
+        raw_m, face_m, count_m = triangles(cad, data, nt + 5, backend="metal", flags=flags)
+        assert count_m == count == nt and raw_m.tobytes() == raw.tobytes() and face_m.tobytes() == face.tobytes(), name
+        rows, rows_count = face_rows(cad, data, nf, flags=flags)
+        rows_m, rows_count_m = face_rows(cad, data, nf, backend="metal", flags=flags)
+        assert rows_count_m == rows_count == nf and rows_m.tobytes() == rows.tobytes(), name
+    data = np.fromfile(os.path.join(fixtures, "boxhole.step"), dtype=np.uint8)
+    try:
+        triangles(cad, data, scan(cad, data)["triangles"] - 1, backend="metal")
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("cad_tris (Metal entry) must refuse a buffer smaller than the mesh")
+    assert scan(cad, np.frombuffer(b"not a CAD file", dtype=np.uint8), backend="metal")["status"] == 1
+    print("  [PASS] Metal entry point: cad_scan / cad_tris / cad_faces return the same bytes as the C entry point")
+
+
 def test_feeds_sdf_mesh_bake(cad: LampPlugin, bake_dir: str, fixtures: str) -> None:
     centre, radius = np.array([1.0, 2.0, 3.0]), 2.0
     data = np.fromfile(os.path.join(fixtures, "sphere.3dm"), dtype=np.uint8)
@@ -156,10 +214,12 @@ def main() -> int:
             print(f"ERROR: {path} not found; run `bazel build //lam_cad:cad_import_lamp //lam_sdf_brick:sdf_mesh_bake_lamp`", file=sys.stderr)
             return 1
     print("Running cad_import.lamp end-to-end checks...")
-    with LampPlugin(os.path.abspath(args.cad_lamp), use_metal=False) as cad:
+    with LampPlugin(os.path.abspath(args.cad_lamp), use_metal=True) as cad:
         assert sorted(cad.kernels) == ["cad.cad_faces", "cad.cad_scan", "cad.cad_tris"], sorted(cad.kernels)
         test_scan_all_formats(cad, args.fixtures)
         test_fill_buffers(cad, args.fixtures)
+        test_faces_cover_every_triangle(cad, args.fixtures)
+        test_metal_entry_matches_c(cad, args.fixtures)
         test_feeds_sdf_mesh_bake(cad, os.path.abspath(args.bake_lamp), args.fixtures)
     print("ALL cad_import.lamp CHECKS PASSED!")
     return 0

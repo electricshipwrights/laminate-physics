@@ -81,6 +81,10 @@ struct Rhino3dmArchive {
     var version: Int
     /// Version of openNURBS that wrote the file (0: not stated).
     var writer: UInt32 = 0
+    /// Chunks open around the cursor. Objects nest (a polycurve holds curves, which may be
+    /// polycurves), and every level of the file is a level of recursion in the reader.
+    var depth = 0
+    static let maxDepth = 64
 
     struct Header {
         var code: UInt32
@@ -194,10 +198,13 @@ struct Rhino3dmArchive {
             guard h.value >= 0, h.value <= Int64(saved - pos) else { throw CadError.malformed("3DM: chunk runs past its container") }
             end = pos + Int(h.value)
         }
+        guard depth < Rhino3dmArchive.maxDepth else { throw CadError.malformed("3DM: chunks nested more than \(Rhino3dmArchive.maxDepth) deep") }
         limit = end
+        depth += 1
         defer {
             pos = end
             limit = saved
+            depth -= 1
         }
         return try body(&self, h)
     }
@@ -219,13 +226,15 @@ struct Rhino3dmArchive {
     }
 
     /// An anonymous chunk holding an array: one-byte version, element count, elements.
-    mutating func arrayChunk<R>(_ body: (inout Rhino3dmArchive, Int, Int) throws -> R) throws -> R {
+    /// `elementSize` is the fewest bytes one element takes, so that the count (and whatever the
+    /// caller sets aside for it) is bounded by the bytes that are really there.
+    mutating func arrayChunk<R>(elementSize: Int = 1, _ body: (inout Rhino3dmArchive, Int, Int) throws -> R) throws -> R {
         try chunk { a, h -> R in
             guard h.code == Rhino3dmCode.anonymous else { throw CadError.malformed("3DM: expected an array chunk") }
             let v = try a.classVersion()
             guard v.major == 1 else { throw CadError.unsupportedFormat("3DM array version \(v.major)") }
             let n = try a.i32()
-            guard n >= 0, n <= a.remaining else { throw CadError.malformed("3DM: array count \(n) does not fit its chunk") }
+            guard n >= 0, n <= a.remaining / max(elementSize, 1) else { throw CadError.malformed("3DM: array count \(n) does not fit its chunk") }
             return try body(&a, n, v.minor)
         }
     }
