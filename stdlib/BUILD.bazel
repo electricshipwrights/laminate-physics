@@ -68,7 +68,7 @@ lam_library(
 
 lam_library(
     name = "cutcell",
-    srcs = ["cutcell.lay"],
+    srcs = ["cutcell.lam", "cutcell.lay"],
     deps = [":core", ":stencil3d", ":vec"],
 )
 

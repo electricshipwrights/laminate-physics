@@ -267,7 +267,7 @@ def analyze_cavity(st: np.ndarray, g: dict) -> dict:
     p_rgh = st[..., 9]
     vel = st[..., 6:9]
 
-    interior = (bc == 0.0) & (phi > -0.65 * dx)
+    interior = (bc == 0.0) & (phi > 0.0)
     vf = np.maximum(1.0 - chi, 0.10)
     alpha_v = np.where(interior, np.clip(1.0 - alpha_l, 0.0, 1.0), 0.0)
     rho = alpha_l * 998.8 + 1.2
@@ -319,7 +319,8 @@ def analyze_cavity(st: np.ndarray, g: dict) -> dict:
 
 
 def run_c99_metal_parity(lam_bin: str, work_root: str) -> dict:
-    print("\n=== 1. C99 vs Metal GPU Cavitation Parity (NACA 0015, c/dx=24, alpha=6 deg, sigma=1.0; MG & MG-PCG) ===", flush=True)
+    sigma_par = 0.70
+    print(f"\n=== 1. C99 vs Metal GPU Cavitation Parity (NACA 0015, c/dx=24, alpha=6 deg, sigma={sigma_par}; MG & MG-PCG) ===", flush=True)
     g = build_naca0015_grid(c_cells=24, alpha_deg=6.0, co_liq=0.10)
     sched_mg = "if2_sdf_mom_les_cav_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_mg_cav:1,if5_sdf_cav_vof_vel_step:1"
     sched_pcg = "if2_sdf_mom_les_cav_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_poisson_pcg_cav:1,if5_sdf_cav_vof_vel_step:1"
@@ -327,12 +328,12 @@ def run_c99_metal_parity(lam_bin: str, work_root: str) -> dict:
     pdir_pcg = _ensure_pipeline(lam_bin, work_root, "pipe_cav_c24_les_pcg", sched_pcg, g["n_cells"], build_metal=True)
     ddir = _ensure_if6(lam_bin, work_root, build_metal=True)
 
-    tail_off = make_tail(g, sigma=1.0, c_v=0.0, c_c=0.0)
+    tail_off = make_tail(g, sigma=sigma_par, c_v=0.0, c_c=0.0)
     st_warm, _, _ = _run_pipe(pdir_mg, "metal", g["st0"], tail_off, 160, "warm_c24")
     st_off, fault_off, _ = _run_pipe(pdir_mg, "metal", st_warm, tail_off, 40, "off_c24")
     diag_off = analyze_cavity(st_off, g)
 
-    tail_cav = make_tail(g, sigma=1.0, c_v=1.0, c_c=1.0)
+    tail_cav = make_tail(g, sigma=sigma_par, c_v=1.0, c_c=1.0)
     st_c, fault_c, t_c = _run_pipe(pdir_mg, "c", st_warm, tail_cav, 60, "cav_c24_mg_c")
     st_m, fault_m, t_m = _run_pipe(pdir_mg, "metal", st_warm, tail_cav, 60, "cav_c24_mg_m")
     st_pcg_c, fault_pcg_c, t_pcg_c = _run_pipe(pdir_pcg, "c", st_warm, tail_cav, 60, "cav_c24_pcg_c")
@@ -381,7 +382,7 @@ def run_c99_metal_parity(lam_bin: str, work_root: str) -> dict:
     )
     return {
         "c_cells": 24,
-        "sigma": 1.0,
+        "sigma": sigma_par,
         "steps": 60,
         "disabled_cav": {
             "fault": fault_off,
@@ -591,11 +592,12 @@ def main() -> int:
     checks.append(("sweep_high_sigma_noncav", sw[0]["Lc_over_c_10_mean"] == 0.0 and sw[0]["vapor_area_c2_mean"] == 0.0))
     checks.append(("sweep_low_sigma_long_cavity", sw[-1]["Lc_over_c_10_mean"] > 1.0))
     checks.append(("sweep_lc_monotone", all(sw[i + 1]["Lc_over_c_10_mean"] >= sw[i]["Lc_over_c_10_mean"] - 0.02 for i in range(len(sw) - 1))))
-    checks.append(("sweep_pressure_pinning", all(
+    cav_pts = [r for r in sw if r["sigma"] < -cp_base]
+    checks.append(("sweep_pressure_pinning", len(cav_pts) >= 5 and all(
         r["Cp_cav_mean"] is not None
         and abs(r["Cp_cav_mean"] + r["sigma"]) <= (0.03 if r["Lc_over_c_10_mean"] >= 0.15 else 0.10) * r["sigma"]
         and r["Cp_min_mean"] > cp_base - 0.15
-        for r in sw[1:]
+        for r in cav_pts
     )))
     checks.append(("sweep_no_lift_spike_and_breakdown", max(r["CL_mean"] for r in sw) < 1.35 * sw[0]["CL_mean"] and sw[-1]["CL_mean"] < 0.50 * sw[0]["CL_mean"]))
     if sst_check is not None:

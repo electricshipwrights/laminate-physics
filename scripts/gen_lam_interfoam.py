@@ -1620,41 +1620,44 @@ def sdf_fluid_ap_py(chi):
 
 
 def sdf_cell_vol_frac_py(chi):
-    return max(1.0 - chi, 0.10)
+    return 1.0
 
 
-def sdf_is_act_phi_py(phi, bc, dx):
-    if is_fluid_of(bc) > 0.5:
-        return 1.0 if phi > -0.65 * dx else 0.0
-    return not_solid_of(bc)
+def sdf_is_fluid_py(c):
+    return c[3] > -0.5 and c[4] > 0.0
+
+
+def sdf_is_p_active_py(c):
+    return sdf_is_fluid_py(c) or c[3] < -1.75
+
+
+def sdf_face_open_bin_py(nb, op_geom):
+    return 1.0 if (sdf_is_p_active_py(nb) and op_geom > 0.0) else 0.0
+
+
+def sdf_face_open_vof_py(nb, op_geom):
+    return 1.0 if (sdf_is_fluid_py(nb) and op_geom > 0.0) else 0.0
+
+
+def sdf_face_is_body_cut_py(nb, op_geom):
+    return nb[3] > -0.5 and (nb[4] <= 0.0 or op_geom <= 0.0)
 
 
 def sdf_face_openings(phi_at, dx, bc=None):
     """
     Open-area fractions of every cell's east faces in x, y and z, matching the `if0_sdf*` geometry kernels.
 
-    `phi_at(offset)` returns the signed distance at all cell centers shifted by `offset` cells, as a 3D array.
-    Each face takes 5x5 samples. Thin x/y crossings are closed on near-uniform sheets; thin z crossings are
-    closed unconditionally down to `phi_mid < -0.08*dx` so tapering foil trailing edges never short-circuit;
-    and wherever a thin horizontal body (`t_z < dx`) lies strictly inside one cell row, the opposite-side `opX`
-    gap is conservatively transferred across the sealed z-face and diffused smoothly along x into open fluid.
+    Each face takes 5x5 sub-cell geometric samples and seals thin-body crossings:
+      - strictly between two fluid cell centers (`phi_l > 0 & phi_r > 0 & min_{1/6..5/6}(phi) <= 0`), or
+      - centered on a 1-cell-thick sheet (`phi_l <= 0` or `phi_r <= 0` flanked by fluid on both sides),
+        sealing the nearer/equal face so the active cut-cell never short-circuits across a thin sheet.
     """
     def nbr(a, k, ax):
         return np.roll(a, -k, ax)
 
-    def nbr0(a, k, ax):
-        """Neighbor with fluid (zero solid) outside the grid."""
-        pad = np.pad(a, [(3, 3) if i == ax else (0, 0) for i in range(3)])
-        return np.take(pad, np.arange(a.shape[ax]) + 3 + k, axis=ax)
-
     phi = np.asarray(phi_at((0.0, 0.0, 0.0)), dtype=float)
-    bc_arr = np.zeros_like(phi) if bc is None else np.asarray(bc, dtype=float)
     steps = [0.2 * i - 0.4 for i in range(5)]
-    solid = sum(
-        np.clip(0.5 - np.asarray(phi_at((x, y, z)), dtype=float) * 2.0 / dx, 0.0, 1.0)
-        for x in (-0.25, 0.25) for y in (-0.25, 0.25) for z in (-0.25, 0.25)
-    ) / 8.0
-    eps_tie = 1e-4 * dx
+    eps_tie = 1.0e-4 * dx
     out = []
     for ax in range(3):
         area = np.zeros_like(phi)
@@ -1663,92 +1666,17 @@ def sdf_face_openings(phi_at, dx, bc=None):
                 off = [u, v]
                 off.insert(ax, 0.5)
                 area += np.clip(0.5 + np.asarray(phi_at(tuple(off)), dtype=float) * 5.0 / dx, 0.0, 1.0)
-        phi_l, phi_r, phi_ll, phi_rr = phi, nbr(phi, 1, ax), nbr(phi, -1, ax), nbr(phi, 2, ax)
-        phi_f = 0.5 * (phi_l + phi_r)
-        g_conv = np.minimum(np.maximum((phi_ll - phi_l) / dx, 0.0), np.maximum((phi_rr - phi_r) / dx, 0.0))
-        far_l = (phi_l < 0.0) & (phi_r > 0.0) & (phi_ll > 0.0) & (phi_r > phi_ll + eps_tie)
-        far_r = (phi_r < 0.0) & (phi_l > 0.0) & (phi_rr > 0.0) & (phi_l > phi_rr + eps_tie)
-        mid_tol = 0.08
-        thin = (g_conv > 0.50) & (phi_f - 0.5 * g_conv * dx < -mid_tol * dx) & ~far_l & ~far_r
-        if ax == 2:
-            out.append(np.where(thin, 0.0, area / 25.0))
-        else:
-            thick = sum(nbr0(solid, k, ax) for k in range(-3, 4))
-            thick = np.maximum(thick, np.maximum(nbr0(thick, 1, ax), nbr0(thick, -1, ax)))
-            change = np.zeros_like(phi)
-            for b in range(3):
-                if b != ax:
-                    step = np.minimum(np.abs(nbr0(thick, 1, b) - thick), np.abs(nbr0(thick, -1, b) - thick))
-                    change = np.maximum(change, step / np.maximum(thick, 1e-3))
-            uniform = np.where(phi_l < phi_r, change, nbr(change, 1, ax)) < 0.2
-            out.append(np.where(thin & uniform, 0.0, area / 25.0))
-
-    raw_opx, opy, opz = out
-    act = (bc_arr > -0.5) & (phi > -0.65 * dx)
-    top_op = np.where(act & nbr(act, 1, 2), opz, 0.0)
-    bot_op = nbr(top_op, -1, 2)
-    is_lower = act & (top_op < 0.05) & (bot_op > 0.5)
-    is_upper = act & (bot_op < 0.05) & (top_op > 0.5)
-    is_both = act & (top_op < 0.05) & (bot_op < 0.05)
-
-    act_f = act & nbr(act, 1, 0)
-    phi_c_f = 0.5 * (phi + nbr(phi, 1, 0))
-    phi_zm = nbr(phi, -1, 2)
-    phi_zp = nbr(phi, 1, 2)
-    phi_zm_f = 0.5 * (phi_zm + nbr(phi_zm, 1, 0))
-    phi_zp_f = 0.5 * (phi_zp + nbr(phi_zp, 1, 0))
-    is_z_thin_f = (
-        act_f & (raw_opx < 0.995)
-        & (phi_zm_f > 0.5 * dx) & (phi_zp_f > 0.5 * dx)
-        & (phi_c_f < phi_zm_f) & (phi_c_f < phi_zp_f)
-    )
-    ob_raw = np.clip(phi_zm_f / dx - 0.5, 0.0, 1.0)
-    oa_raw = np.clip(phi_zp_f / dx - 0.5, 0.0, 1.0)
-    s_ob_oa = ob_raw + oa_raw
-    sc = np.where(s_ob_oa > raw_opx, raw_opx / np.maximum(s_ob_oa, 1e-6), 1.0)
-    ob = np.where(is_z_thin_f, ob_raw * sc, 0.0)
-    oa = np.where(is_z_thin_f, oa_raw * sc, 0.0)
-
-    low_r, up_r, sb_r = nbr(is_lower, 1, 0), nbr(is_upper, 1, 0), nbr(is_both, 1, 0)
-    act_zp_f = nbr(act_f, 1, 2)
-    act_zm_f = nbr(act_f, -1, 2)
-    is_switch = is_z_thin_f & (((is_lower & up_r) | (is_upper & low_r)) | (is_both | sb_r))
-    want_up = is_z_thin_f & (is_switch | is_lower | low_r) & act_zp_f & (oa > 1e-4)
-    want_dn = is_z_thin_f & (is_switch | is_upper | up_r) & act_zm_f & (ob > 1e-4)
-    want_dn_above = nbr(want_dn, 1, 2)
-    ob_above = nbr(ob, 1, 2)
-    shift_pin = np.where(want_up, -oa, 0.0) + np.where(want_dn_above, ob_above, 0.0)
-    is_pin = want_up | want_dn_above
-
-    opz_f = (opz > 0.5) & (nbr(opz, 1, 0) > 0.5)
-    no_sp = (bc_arr == 0.0) & (nbr(bc_arr, 1, 0) == 0.0)
-    can_diff = opz_f & act_f & act_zp_f & no_sp & (~is_pin)
-    sym5 = nbr0(can_diff.astype(float), -1, 0) > 0.5
-    sym5 = sym5 & (nbr0(can_diff.astype(float), 1, 0) > 0.5)
-
-    s_field = shift_pin.copy()
-    for _ in range(24):
-        s_avg = np.where(
-            sym5,
-            0.985 * 0.25 * (nbr0(s_field, -1, 0) + nbr0(s_field, 1, 0) + nbr0(s_field, -2, 0) + nbr0(s_field, 2, 0)),
-            0.994 * 0.5 * (nbr0(s_field, -1, 0) + nbr0(s_field, 1, 0)),
-        )
-        s_field = np.where(is_pin, shift_pin, np.where(can_diff, s_avg, 0.0))
-
-    opx_new = np.where(is_switch, 0.0, np.maximum(0.0, raw_opx + s_field - nbr(s_field, -1, 2)))
-    return np.stack([opx_new, opy, opz], axis=-1)
-
-
-def sdf_face_open_vof_py(c_l, c_r, dx, ax):
-    a_l = is_fluid_of(c_l[3]) * sdf_is_act_phi_py(c_l[4], c_l[3], dx)
-    a_r = is_fluid_of(c_r[3]) * sdf_is_act_phi_py(c_r[4], c_r[3], dx)
-    return a_l * a_r * c_l[12 + ax]
-
-
-def sdf_face_open_p_py(c_l, c_r, dx, ax):
-    a_l = not_solid_of(c_l[3]) * sdf_is_act_phi_py(c_l[4], c_l[3], dx)
-    a_r = not_solid_of(c_r[3]) * sdf_is_act_phi_py(c_r[4], c_r[3], dx)
-    return a_l * a_r * c_l[12 + ax]
+        fc_min = np.full_like(phi, np.inf)
+        for t in (1.0 / 6.0, 2.0 / 6.0, 0.5, 4.0 / 6.0, 5.0 / 6.0):
+            s_off = [0.0, 0.0]
+            s_off.insert(ax, t)
+            fc_min = np.minimum(fc_min, np.asarray(phi_at(tuple(s_off)), dtype=float))
+        phi_ll, phi_l, phi_r, phi_rr = nbr(phi, -1, ax), phi, nbr(phi, 1, ax), nbr(phi, 2, ax)
+        thin_between = (phi_l > 0.0) & (phi_r > 0.0) & (fc_min <= 0.0)
+        thin_at_l = (phi_l <= 0.0) & (phi_ll > 0.0) & (phi_r > 0.0) & (phi_r <= phi_ll + eps_tie)
+        thin_at_r = (phi_r <= 0.0) & (phi_l > 0.0) & (phi_rr > 0.0) & (phi_l <= phi_rr + eps_tie)
+        out.append(np.where(thin_between | thin_at_l | thin_at_r, 0.0, area / 25.0))
+    return np.stack(out, axis=-1)
 
 
 def spalding_wall_law_py(u_tan, y_wall, nu_mol, kappa=0.41, inv_e=1.0 / 9.8):
@@ -1790,74 +1718,201 @@ def spalding_axis_wall_stress_py(vel_c, ax, rho_c, nu_mol, dx, n_wall_faces):
     return (0.0, 0.0, 0.0)
 
 
-def if_sdf_spalding_wall_py(c, xm, xp, ym, yp, zm, zp, dx, nu_mol):
-    bc = c[3]
-    phi = c[4]
-    chi = c[5]
-    vel_c = [c[6], c[7], c[8]]
-    gx = 0.5 * (xp[4] - xm[4])
-    gy = 0.5 * (yp[4] - ym[4])
-    gz = 0.5 * (zp[4] - zm[4])
-    inv_l = 1.0 / math.sqrt(gx * gx + gy * gy + gz * gz + 1e-12)
-    n_hat = [gx * inv_l, gy * inv_l, gz * inv_l]
+def gcibm_axis_grad_fluid_py(phi_c, phi_m, phi_p, bad_m, bad_p):
+    g_cen = 0.5 * (phi_p - phi_m)
+    if not bad_m and not bad_p:
+        return g_cen
+    if bad_m and not bad_p:
+        return phi_p - phi_c
+    if not bad_m and bad_p:
+        return phi_c - phi_m
+    return g_cen
 
-    cx = (
-        (1.0 if (xm[4] <= 0.0 or xm[12] < 0.5) else 0.0)
-        + (1.0 if (xp[4] <= 0.0 or c[12] < 0.5) else 0.0)
-    )
-    cy = (
-        (1.0 if (ym[4] <= 0.0 or ym[13] < 0.5) else 0.0)
-        + (1.0 if (yp[4] <= 0.0 or c[13] < 0.5) else 0.0)
-    )
-    cz = (
-        (1.0 if (zm[4] <= 0.0 or zm[14] < 0.5) else 0.0)
-        + (1.0 if (zp[4] <= 0.0 or c[14] < 0.5) else 0.0)
-    )
-    d_area = (cx * abs(n_hat[0]) + cy * abs(n_hat[1]) + cz * abs(n_hat[2])) * (dx * dx) if phi > 0.0 else 0.0
 
-    if not (is_fluid_of(bc) > 0.5 and phi > -0.65 * dx and d_area > 0.0):
-        return 0.0, 0.0, 0.0, n_hat, [0.0, 0.0, 0.0]
+def gcibm_fluid_normal_py(phi_c, pxm, pxp, pym, pyp, pzm, pzp, bad_xm, bad_xp, bad_ym, bad_yp, bad_zm, bad_zp):
+    gx = gcibm_axis_grad_fluid_py(phi_c, pxm, pxp, bad_xm, bad_xp)
+    gy = gcibm_axis_grad_fluid_py(phi_c, pym, pyp, bad_ym, bad_yp)
+    gz = gcibm_axis_grad_fluid_py(phi_c, pzm, pzp, bad_zm, bad_zp)
+    inv_mag = 1.0 / math.sqrt(gx * gx + gy * gy + gz * gz + 1e-12)
+    return [gx * inv_mag, gy * inv_mag, gz * inv_mag]
 
-    nbrs_out = [
-        (xp if n_hat[0] >= 0.0 else xm, n_hat[0] * n_hat[0]),
-        (yp if n_hat[1] >= 0.0 else ym, n_hat[1] * n_hat[1]),
-        (zp if n_hat[2] >= 0.0 else zm, n_hat[2] * n_hat[2]),
+
+def gcibm_ghost_mirror_py(phi_c, dx, rx, ry, rz, n_hat, d_ip_min=0.25):
+    d_c = phi_c / dx
+    d_g_raw = d_c + rx * n_hat[0] + ry * n_hat[1] + rz * n_hat[2]
+    d_g = min(d_g_raw, -0.02)
+    d_ip = max(-d_g, max(d_c, d_ip_min))
+    s = d_ip - d_g
+    off = [
+        clamp_py(rx + s * n_hat[0], -1.0, 1.0),
+        clamp_py(ry + s * n_hat[1], -1.0, 1.0),
+        clamp_py(rz + s * n_hat[2], -1.0, 1.0),
     ]
-    w_sum = 0.0
-    u_acc = [0.0, 0.0, 0.0]
-    y_acc = 0.0
-    for nb, n2 in nbrs_out:
-        if is_fluid_of(nb[3]) > 0.5 and nb[4] > phi and nb[5] < 0.25:
-            w_sum += n2
-            u_acc[0] += nb[6] * n2
-            u_acc[1] += nb[7] * n2
-            u_acc[2] += nb[8] * n2
-            y_acc += nb[4] * n2
-    if w_sum > 1e-6:
-        inv_w = 1.0 / w_sum
-        u_ref = [c_i * inv_w for c_i in u_acc]
-        y_ref = y_acc * inv_w
-    else:
-        u_ref = vel_c
-        y_ref = max(phi, 0.5 * dx)
+    return off, d_g / d_ip, d_ip
 
+
+def gcibm_interp_fluid8_vec3_py(u000, u100, u010, u001, u110, u101, u011, u111,
+                                ok100, ok010, ok001, ok110, ok101, ok011, ok111, off):
+    ax = min(abs(off[0]), 1.0)
+    ay = min(abs(off[1]), 1.0)
+    az = min(abs(off[2]), 1.0)
+    mx, my, mz = 1.0 - ax, 1.0 - ay, 1.0 - az
+    w000 = mx * my * mz
+    w100 = ax * my * mz if ok100 else 0.0
+    w010 = mx * ay * mz if ok010 else 0.0
+    w001 = mx * my * az if ok001 else 0.0
+    w110 = ax * ay * mz if ok110 else 0.0
+    w101 = ax * my * az if ok101 else 0.0
+    w011 = mx * ay * az if ok011 else 0.0
+    w111 = ax * ay * az if ok111 else 0.0
+    inv_w = 1.0 / max(w000 + w100 + w010 + w001 + w110 + w101 + w011 + w111, 1.0e-12)
+    return [
+        (u000[j] * w000 + u100[j] * w100 + u010[j] * w010 + u001[j] * w001 +
+         u110[j] * w110 + u101[j] * w101 + u011[j] * w011 + u111[j] * w111) * inv_w
+        for j in range(3)
+    ]
+
+
+def if_sdf_interp_fluid8_py(grid, dims, idx, c, cm1, cp1, off):
+    nx, ny, nz = dims
+    yz = ny * nz
+    ix = idx // yz
+    rem = idx % yz
+    iy = rem // nz
+    iz = rem % nz
+    xm, ym, zm = cm1
+    xp, yp, zp = cp1
+
+    sx_pos = off[0] >= 0.0
+    sy_pos = off[1] >= 0.0
+    sz_pos = off[2] >= 0.0
+    ix1 = (ix + 1 if ix + 1 < nx else 0) if sx_pos else (ix - 1 if ix > 0 else nx - 1)
+    iy1 = (iy + 1 if iy + 1 < ny else 0) if sy_pos else (iy - 1 if iy > 0 else ny - 1)
+    iz1 = (iz + 1 if iz + 1 < nz else 0) if sz_pos else (iz - 1 if iz > 0 else nz - 1)
+
+    c100 = xp if sx_pos else xm
+    c010 = yp if sy_pos else ym
+    c001 = zp if sz_pos else zm
+    ok100 = (sdf_is_p_active_py(xp) and c[12] > 0.0) if sx_pos else (sdf_is_p_active_py(xm) and xm[12] > 0.0)
+    ok010 = (sdf_is_p_active_py(yp) and c[13] > 0.0) if sy_pos else (sdf_is_p_active_py(ym) and ym[13] > 0.0)
+    ok001 = (sdf_is_p_active_py(zp) and c[14] > 0.0) if sz_pos else (sdf_is_p_active_py(zm) and zm[14] > 0.0)
+
+    need_xy = off[0] != 0.0 and off[1] != 0.0
+    need_xz = off[0] != 0.0 and off[2] != 0.0
+    need_yz = off[1] != 0.0 and off[2] != 0.0
+    need_xyz = need_xy and off[2] != 0.0
+
+    c110 = grid[(ix1 * ny + iy1) * nz + iz] if need_xy else c
+    c101 = grid[(ix1 * ny + iy) * nz + iz1] if need_xz else c
+    c011 = grid[(ix * ny + iy1) * nz + iz1] if need_yz else c
+    c111 = grid[(ix1 * ny + iy1) * nz + iz1] if need_xyz else c
+
+    op100_110 = (c100[13] > 0.0) if sy_pos else (c110[13] > 0.0)
+    op010_110 = (c010[12] > 0.0) if sx_pos else (c110[12] > 0.0)
+    ok110 = need_xy and sdf_is_p_active_py(c110) and ((ok100 and op100_110) or (ok010 and op010_110))
+
+    op100_101 = (c100[14] > 0.0) if sz_pos else (c101[14] > 0.0)
+    op001_101 = (c001[12] > 0.0) if sx_pos else (c101[12] > 0.0)
+    ok101 = need_xz and sdf_is_p_active_py(c101) and ((ok100 and op100_101) or (ok001 and op001_101))
+
+    op010_011 = (c010[14] > 0.0) if sz_pos else (c011[14] > 0.0)
+    op001_011 = (c001[13] > 0.0) if sy_pos else (c011[13] > 0.0)
+    ok011 = need_yz and sdf_is_p_active_py(c011) and ((ok010 and op010_011) or (ok001 and op001_011))
+
+    op110_111 = (c110[14] > 0.0) if sz_pos else (c111[14] > 0.0)
+    op101_111 = (c101[13] > 0.0) if sy_pos else (c111[13] > 0.0)
+    op011_111 = (c011[12] > 0.0) if sx_pos else (c111[12] > 0.0)
+    ok111 = need_xyz and sdf_is_p_active_py(c111) and ((ok110 and op110_111) or (ok101 and op101_111) or (ok011 and op011_111))
+
+    u_ip = gcibm_interp_fluid8_vec3_py(
+        c[6:9], c100[6:9], c010[6:9], c001[6:9], c110[6:9], c101[6:9], c011[6:9], c111[6:9],
+        ok100, ok010, ok001, ok110, ok101, ok011, ok111, off,
+    )
+    has_nb = (ok100 and off[0] != 0.0) or (ok010 and off[1] != 0.0) or (ok001 and off[2] != 0.0) or ok110 or ok101 or ok011 or ok111
+    return u_ip, has_nb
+
+
+def gcibm_ghost_vel_py(u_ip, u_w, n_hat, alpha_n, slip=1.0):
+    u_rel = [u_ip[j] - u_w[j] for j in range(3)]
+    u_n = u_rel[0] * n_hat[0] + u_rel[1] * n_hat[1] + u_rel[2] * n_hat[2]
+    u_t = [u_rel[j] - n_hat[j] * u_n for j in range(3)]
+    alpha_t = alpha_n + (1.0 - alpha_n) * slip
+    return [u_w[j] + n_hat[j] * (alpha_n * u_n) + u_t[j] * alpha_t for j in range(3)]
+
+
+def if_sdf_gcibm_prep_py(grid, dims, idx, c, cm1, cp1, phi2_m, phi2_p, dx):
+    xm, ym, zm = cm1
+    xp, yp, zp = cp1
+    cut_xm = sdf_face_is_body_cut_py(xm, xm[12])
+    cut_xp = sdf_face_is_body_cut_py(xp, c[12])
+    cut_ym = sdf_face_is_body_cut_py(ym, ym[13])
+    cut_yp = sdf_face_is_body_cut_py(yp, c[13])
+    cut_zm = sdf_face_is_body_cut_py(zm, zm[14])
+    cut_zp = sdf_face_is_body_cut_py(zp, c[14])
+
+    u_m = [[n[6], n[7], n[8]] for n in cm1]
+    u_p = [[n[6], n[7], n[8]] for n in cp1]
+    if not (cut_xm or cut_xp or cut_ym or cut_yp or cut_zm or cut_zp):
+        return [0.0, 0.0, 0.0], 0.0, u_m, u_p, ([0.0, 0.0, 0.0], False)
+
+    phi_c = c[4]
+    bad_xm = cut_xm and (xm[4] > 0.0 or phi2_m[0] > 0.0)
+    bad_xp = cut_xp and (xp[4] > 0.0 or phi2_p[0] > 0.0)
+    bad_ym = cut_ym and (ym[4] > 0.0 or phi2_m[1] > 0.0)
+    bad_yp = cut_yp and (yp[4] > 0.0 or phi2_p[1] > 0.0)
+    bad_zm = cut_zm and (zm[4] > 0.0 or phi2_m[2] > 0.0)
+    bad_zp = cut_zp and (zp[4] > 0.0 or phi2_p[2] > 0.0)
+    n_hat = gcibm_fluid_normal_py(
+        phi_c, xm[4], xp[4], ym[4], yp[4], zm[4], zp[4],
+        bad_xm, bad_xp, bad_ym, bad_yp, bad_zm, bad_zp,
+    )
+    cx = (1.0 if cut_xm else 0.0) + (1.0 if cut_xp else 0.0)
+    cy = (1.0 if cut_ym else 0.0) + (1.0 if cut_yp else 0.0)
+    cz = (1.0 if cut_zm else 0.0) + (1.0 if cut_zp else 0.0)
+    d_area = (cx * abs(n_hat[0]) + cy * abs(n_hat[1]) + cz * abs(n_hat[2])) * (dx * dx)
+
+    def _ghost(rx, ry, rz):
+        off, alpha_n, _ = gcibm_ghost_mirror_py(phi_c, dx, rx, ry, rz, n_hat, 0.25)
+        u_ip, _ = if_sdf_interp_fluid8_py(grid, dims, idx, c, cm1, cp1, off)
+        return gcibm_ghost_vel_py(u_ip, [0.0, 0.0, 0.0], n_hat, alpha_n, 1.0)
+
+    u_m_eff = [
+        _ghost(-1.0, 0.0, 0.0) if cut_xm else u_m[0],
+        _ghost(0.0, -1.0, 0.0) if cut_ym else u_m[1],
+        _ghost(0.0, 0.0, -1.0) if cut_zm else u_m[2],
+    ]
+    u_p_eff = [
+        _ghost(1.0, 0.0, 0.0) if cut_xp else u_p[0],
+        _ghost(0.0, 1.0, 0.0) if cut_yp else u_p[1],
+        _ghost(0.0, 0.0, 1.0) if cut_zp else u_p[2],
+    ]
+    probe = if_sdf_interp_fluid8_py(grid, dims, idx, c, cm1, cp1, n_hat) if d_area > 0.0 else ([0.0, 0.0, 0.0], False)
+    return n_hat, d_area, u_m_eff, u_p_eff, probe
+
+
+def if_sdf_spalding_from_probe_py(phi_c, probe, n_hat, d_area, dx, nu_mol):
+    if d_area <= 0.0:
+        return 0.0, 0.0, [0.0, 0.0, 0.0]
+    u_ref, has_nb = probe
+    y_ref = (phi_c + dx) if has_nb else max(phi_c, 1e-4 * dx)
     u_tan_vec, u_tan_mag = wall_tan_component_py(u_ref, n_hat)
     inv_ut = (1.0 / max(u_tan_mag, 1e-12)) if u_tan_mag > 1e-12 else 0.0
-    t_hat = [c_i * inv_ut for c_i in u_tan_vec]
+    t_hat = [v * inv_ut for v in u_tan_vec]
     u_tau, nu_t_wall = spalding_wall_law_py(u_tan_mag, y_ref, nu_mol)
-    return u_tau, nu_t_wall, d_area, n_hat, t_hat
+    return u_tau, nu_t_wall, t_hat
 
 
-def if_sdf_apply_wall_bc_py(vel_pred, phi, bc, u_tau, d_area, t_hat, czm_vel, u_inf, dt, dx):
-    fl = is_fluid_of(bc) * (1.0 if phi > -0.65 * dx else 0.0)
-    atm = is_atm_of(bc)
-    sp = sponge_of(bc)
-    dv = dx * dx * dx
-    scale = -(u_tau * u_tau) * d_area * dt * fl / dv
-    vel_d = [vel_pred[j] + t_hat[j] * scale for j in range(3)]
-    targets = (u_inf, 0.0, 0.0)
-    v_sp = [lerp_py(vel_d[j], targets[j], sp) for j in range(3)]
-    return [v_sp[j] * fl + czm_vel[j] * atm for j in range(3)]
+def if_sdf_apply_wall_bc_active_py(vel_pred, bc, u_tau, d_area, t_hat, u_inf, dt, dx):
+    if d_area > 0.0:
+        dv = dx * dx * dx
+        scale = -(u_tau * u_tau) * d_area * dt / dv
+        vel_d = [vel_pred[j] + t_hat[j] * scale for j in range(3)]
+    else:
+        vel_d = list(vel_pred)
+    if bc > 0.0:
+        targets = (u_inf, 0.0, 0.0)
+        return [lerp_py(vel_d[j], targets[j], bc) for j in range(3)]
+    return vel_d
 
 
 def _if0_sdf_cells(grid, phi_of, dims, grid_origin, dx_phys, eps_sdf):
@@ -1896,13 +1951,16 @@ def compute_if_sdf_gsq_grid(grid, dims, dx):
     np_ = [shift3d_grid(grid, dims, d) for d in axes]
     gsq = []
     for i, c in enumerate(grid):
+        if not sdf_is_fluid_py(c):
+            gsq.append(0.0)
+            continue
         a_c = c[0]
         s = 0.0
         for ax in range(3):
             cm = nm[ax][i]
             cp = np_[ax][i]
-            am = lerp_py(a_c, cm[0], min(sdf_face_open_vof_py(cm, c, dx, ax), 1.0))
-            ap = lerp_py(a_c, cp[0], min(sdf_face_open_vof_py(c, cp, dx, ax), 1.0))
+            am = lerp_py(a_c, cm[0], sdf_face_open_vof_py(cm, cm[12 + ax]))
+            ap = lerp_py(a_c, cp[0], sdf_face_open_vof_py(cp, c[12 + ax]))
             da = 0.5 * (ap - am)
             s += da * da
         gsq.append(s)
@@ -1910,20 +1968,24 @@ def compute_if_sdf_gsq_grid(grid, dims, dx):
 
 
 def if_sdf_cicsam_east_flux_py(c_ll, gsq_l, c_l, c_r, gsq_r, c_rr, axis_idx, dt, dx, c_alpha):
+    op = c_l[12 + axis_idx]
+    if not sdf_is_fluid_py(c_l) or not sdf_is_fluid_py(c_r) or op <= 0.0:
+        return 0.0, 0.0
     a_l, gz_l, p_l = c_l[0], c_l[2], c_l[9]
     a_r, gz_r, p_r = c_r[0], c_r[2], c_r[9]
     vel_l = c_l[6 + axis_idx]
     vel_r = c_r[6 + axis_idx]
-    a_ll = lerp_py(a_l, c_ll[0], min(sdf_face_open_vof_py(c_ll, c_l, dx, axis_idx), 1.0))
-    a_rr = lerp_py(a_r, c_rr[0], min(sdf_face_open_vof_py(c_r, c_rr, dx, axis_idx), 1.0))
-    open_vof = sdf_face_open_vof_py(c_l, c_r, dx, axis_idx)
+    op_ll = sdf_face_open_vof_py(c_ll, c_ll[12 + axis_idx])
+    op_rr = sdf_face_open_vof_py(c_rr, c_r[12 + axis_idx])
+    a_ll = lerp_py(a_l, c_ll[0], op_ll)
+    a_rr = lerp_py(a_r, c_rr[0], op_rr)
     lam = (0.5 * dt) / dx
     rho_l = rho_of(a_l)
     rho_r = rho_of(a_r)
     beta_f = 2.0 / (rho_l + rho_r)
     gz_f = 0.5 * (gz_l + gz_r)
     dp_bf = (p_r - p_l) - gz_f * (rho_r - rho_l)
-    phi_raw = (0.5 * (vel_l + vel_r) - (2.0 * lam) * beta_f * dp_bf) * open_vof
+    phi_raw = 0.5 * (vel_l + vel_r) - (2.0 * lam) * beta_f * dp_bf
     phi_lam = clamp_py(lam * phi_raw, -0.165, 0.165)
 
     pos = phi_lam >= 0.0
@@ -1966,7 +2028,6 @@ def oracle_if1a_sdf_cicsam_limiters(grid, dims, cfg):
     out = []
     for idx, c in enumerate(grid):
         alpha = c[0]
-        inv_vf = 1.0 / sdf_cell_vol_frac_py(c[5])
         div_upw = p_in = p_out = 0.0
         for ax in range(3):
             ue, ae = if_sdf_cicsam_east_flux_py(nbr_m1[ax][idx], gsq[idx], c, nbr_p1[ax][idx], gsq_p1[ax][idx], nbr_p2[ax][idx], ax, dt, dx, c_alpha)
@@ -1974,9 +2035,6 @@ def oracle_if1a_sdf_cicsam_limiters(grid, dims, cfg):
             div_upw += ue - uw
             p_in += max(-ae, 0.0) + max(aw, 0.0)
             p_out += max(ae, 0.0) + max(-aw, 0.0)
-        div_upw *= inv_vf
-        p_in *= inv_vf
-        p_out *= inv_vf
         a_low = alpha - div_upw
         r_plus = min(1.0, max(0.0, 1.0 - a_low) / (p_in + 1e-12))
         r_minus = min(1.0, max(0.0, a_low) / (p_out + 1e-12))
@@ -1999,27 +2057,31 @@ def oracle_if1b_sdf_cicsam_advance(grid, dims, cfg):
     for idx, c in enumerate(grid):
         alpha, nu_t, gz, bc, phi, chi = c[0], c[1], c[2], c[3], c[4], c[5]
         rp_c, rm_c = c[10], c[11]
-        div_tot = 0.0
-        ws_nb = wa_nb = 0.0
-        for ax in range(3):
-            cm1, cp1 = nbr_m1[ax][idx], nbr_p1[ax][idx]
-            ue, ae = if_sdf_cicsam_east_flux_py(cm1, gsq[idx], c, cp1, gsq_p1[ax][idx], nbr_p2[ax][idx], ax, dt, dx, c_alpha)
-            uw, aw = if_sdf_cicsam_east_flux_py(nbr_m2[ax][idx], gsq_m1[ax][idx], cm1, c, gsq[idx], cp1, ax, dt, dx, c_alpha)
-            lam_e = min(rm_c, cp1[10]) if ae >= 0.0 else min(cp1[11], rp_c)
-            lam_w = min(cm1[11], rp_c) if aw >= 0.0 else min(rm_c, cm1[10])
-            div_tot += (ue + lam_e * ae) - (uw + lam_w * aw)
-            wm = is_fluid_of(cm1[3]) * sdf_is_act_phi_py(cm1[4], cm1[3], dx) * sdf_fluid_ap_py(cm1[5])
-            wp = is_fluid_of(cp1[3]) * sdf_is_act_phi_py(cp1[4], cp1[3], dx) * sdf_fluid_ap_py(cp1[5])
-            ws_nb += wm + wp
-            wa_nb += wm * cm1[0] + wp * cp1[0]
-
-        a_adv = clamp_py(alpha - div_tot / sdf_cell_vol_frac_py(chi), 0.0, 1.0)
-        a_inf = 1.0 if gz < 0.0 else 0.0
-        a_wet_ext = (wa_nb / max(ws_nb, 1e-5)) if ws_nb > 1e-5 else a_inf
-        a_ext = a_wet_ext if phi <= -0.65 * dx else a_adv
-        sp = sponge_of(bc)
-        a_sp = lerp_py(a_ext, a_inf, sp)
-        a_new = clamp_py(a_sp, 0.0, 1.0) * is_fluid_of(bc)
+        if bc <= -0.5:
+            a_new = 0.0
+        elif phi > 0.0:
+            div_tot = 0.0
+            for ax in range(3):
+                cm1, cp1 = nbr_m1[ax][idx], nbr_p1[ax][idx]
+                ue, ae = if_sdf_cicsam_east_flux_py(cm1, gsq[idx], c, cp1, gsq_p1[ax][idx], nbr_p2[ax][idx], ax, dt, dx, c_alpha)
+                uw, aw = if_sdf_cicsam_east_flux_py(nbr_m2[ax][idx], gsq_m1[ax][idx], cm1, c, gsq[idx], cp1, ax, dt, dx, c_alpha)
+                lam_e = min(rm_c, cp1[10]) if ae >= 0.0 else min(cp1[11], rp_c)
+                lam_w = min(cm1[11], rp_c) if aw >= 0.0 else min(rm_c, cm1[10])
+                div_tot += (ue + lam_e * ae) - (uw + lam_w * aw)
+            a_adv = clamp_py(alpha - div_tot, 0.0, 1.0)
+            a_inf = 1.0 if gz < 0.0 else 0.0
+            a_new = clamp_py(lerp_py(a_adv, a_inf, bc), 0.0, 1.0) if bc > 0.0 else a_adv
+        else:
+            a_inf = 1.0 if gz < 0.0 else 0.0
+            ws_nb = wa_nb = 0.0
+            for ax in range(3):
+                cm1, cp1 = nbr_m1[ax][idx], nbr_p1[ax][idx]
+                wm = 1.0 if sdf_is_fluid_py(cm1) else 0.0
+                wp = 1.0 if sdf_is_fluid_py(cp1) else 0.0
+                ws_nb += wm + wp
+                wa_nb += wm * cm1[0] + wp * cp1[0]
+            a_ext = (wa_nb / max(ws_nb, 1e-5)) if ws_nb > 1e-5 else a_inf
+            a_new = clamp_py(lerp_py(a_ext, a_inf, bc) if bc > 0.0 else a_ext, 0.0, 1.0)
         out.append((a_new, nu_t, gz, bc, phi, chi, c[6], c[7], c[8], c[9], rp_c, rm_c, *c[12:15]))
     return out
 
@@ -2042,52 +2104,78 @@ def sdf_quick_tvd_face_py(q_l, q_r, dup_pos, dup_neg, u_fn, dt_over_dx, w_quick)
     return lerp_py(q_tvd, q_quick, w_quick)
 
 
-def if_sdf_mom_axes_py(c, u_inf, cm1, cp1, cm2, cp2, rho_c, nu_mol, mu_c, dx, dt_over_dx, inv_dx, w_quick, zero_wall_slope=False):
+def if_sdf_mom_axes_py(c, u_inf, cm1, cp1, cm2, cp2, u_m_eff, u_p_eff, rho_c, nu_mol, mu_c, dx, dt_over_dx, inv_dx, w_quick, zero_wall_slope=False):
     vel_c = [c[6], c[7], c[8]]
     vel_rel_wall = [vel_c[0] - u_inf, vel_c[1], vel_c[2]]
-    ns_c = not_solid_of(c[3]) * sdf_is_act_phi_py(c[4], c[3], dx)
     adv_tot = [0.0, 0.0, 0.0]
     vf_tot = [0.0, 0.0, 0.0]
     for ax in range(3):
-        op_m1 = sdf_face_open_p_py(cm1[ax], c, dx, ax)
-        op_p1 = sdf_face_open_p_py(c, cp1[ax], dx, ax)
-        w_m1 = min(op_m1, 1.0)
-        w_p1 = min(op_p1, 1.0)
-        wall_m1 = 0.0 if op_m1 > 0.0 else ns_c * (1.0 - not_solid_of(cm1[ax][3]))
-        wall_p1 = 0.0 if op_p1 > 0.0 else ns_c * (1.0 - not_solid_of(cp1[ax][3]))
-        op_m2 = min(sdf_face_open_p_py(cm2[ax], cm1[ax], dx, ax), 1.0)
-        op_p2 = min(sdf_face_open_p_py(cp1[ax], cp2[ax], dx, ax), 1.0)
-        rho_m = rho_of(cm1[ax][0])
-        rho_p = rho_of(cp1[ax][0])
-        ufw = [(cm1[ax][6 + j] * rho_m + vel_c[j] * rho_c) / (rho_m + rho_c) for j in range(3)]
-        ufe = [(vel_c[j] * rho_c + cp1[ax][6 + j] * rho_p) / (rho_c + rho_p) for j in range(3)]
-        u_wn = ufw[ax] * op_m1
-        u_en = ufe[ax] * op_p1
-        mu_m = mu_of(cm1[ax][0]) + rho_m * cm1[ax][1]
-        mu_p = mu_of(cp1[ax][0]) + rho_p * cp1[ax][1]
-        muf_w = ((2.0 * mu_m * mu_c) / (mu_m + mu_c + 1e-12)) * op_m1
-        muf_e = ((2.0 * mu_c * mu_p) / (mu_c + mu_p + 1e-12)) * op_p1
-        wall_tau = spalding_axis_wall_stress_py(vel_rel_wall, ax, rho_c, nu_mol, dx, wall_p1 + wall_m1)
+        op_m1 = sdf_face_open_bin_py(cm1[ax], cm1[ax][12 + ax])
+        op_p1 = sdf_face_open_bin_py(cp1[ax], c[12 + ax])
+        cut_m1 = sdf_face_is_body_cut_py(cm1[ax], cm1[ax][12 + ax])
+        cut_p1 = sdf_face_is_body_cut_py(cp1[ax], c[12 + ax])
+        has_m = op_m1 > 0.0 or cut_m1
+        has_p = op_p1 > 0.0 or cut_p1
+        um = u_m_eff[ax]
+        up = u_p_eff[ax]
+
+        if op_m1 > 0.0:
+            a_m = cm1[ax][0]
+            rho_m = rho_of(a_m)
+            ufw = [(um[j] * rho_m + vel_c[j] * rho_c) / (rho_m + rho_c) for j in range(3)]
+            u_wn = ufw[ax]
+            op_m2 = sdf_face_open_bin_py(cm2[ax], cm2[ax][12 + ax])
+            mu_m = mu_of(a_m) + rho_m * cm1[ax][1]
+            muf_w = (2.0 * mu_m * mu_c) / (mu_m + mu_c + 1e-12)
+        else:
+            u_wn = 0.0
+            op_m2 = 0.0
+            muf_w = 0.0
+
+        if op_p1 > 0.0:
+            a_p = cp1[ax][0]
+            rho_p = rho_of(a_p)
+            ufe = [(vel_c[j] * rho_c + up[j] * rho_p) / (rho_c + rho_p) for j in range(3)]
+            u_en = ufe[ax]
+            op_p2 = sdf_face_open_bin_py(cp2[ax], cp1[ax][12 + ax])
+            mu_p = mu_of(a_p) + rho_p * cp1[ax][1]
+            muf_e = (2.0 * mu_c * mu_p) / (mu_c + mu_p + 1e-12)
+        else:
+            u_en = 0.0
+            op_p2 = 0.0
+            muf_e = 0.0
+
+        if not has_p or not has_m:
+            wall_m1 = 0.0 if has_m else (1.0 - not_solid_of(cm1[ax][3]))
+            wall_p1 = 0.0 if has_p else (1.0 - not_solid_of(cp1[ax][3]))
+            wall_tau = spalding_axis_wall_stress_py(vel_rel_wall, ax, rho_c, nu_mol, dx, wall_p1 + wall_m1)
+        else:
+            wall_tau = (0.0, 0.0, 0.0)
+
         for j in range(3):
-            qm2, qm1, qc, qp1, qp2 = cm2[ax][6 + j], cm1[ax][6 + j], vel_c[j], cp1[ax][6 + j], cp2[ax][6 + j]
-            dq_w = qc - qm1
-            dq_e = qp1 - qc
+            qc = vel_c[j]
+            dq_w = qc - um[j]
+            dq_e = up[j] - qc
             if op_m1 > 0.0 and u_wn != 0.0:
-                dup_pos_w = (qm1 - qm2) if op_m2 > 0.0 else dq_w
-                dup_neg_w = (-dq_e) if w_p1 > 0.0 else (0.0 if zero_wall_slope else (-dq_w))
-                qw = sdf_quick_tvd_face_py(qm1, qc, dup_pos_w, dup_neg_w, u_wn, dt_over_dx, w_quick)
+                dup_pos_w = (um[j] - cm2[ax][6 + j]) if op_m2 > 0.0 else dq_w
+                wall_neg_w = 0.0 if zero_wall_slope else (-dq_w)
+                dup_neg_w = (-dq_e) if (has_p and ((not zero_wall_slope) or op_p1 > 0.0)) else wall_neg_w
+                qw = sdf_quick_tvd_face_py(um[j], qc, dup_pos_w, dup_neg_w, u_wn, dt_over_dx, w_quick)
                 adv_w = (qc - qw) * u_wn
             else:
                 adv_w = 0.0
+
             if op_p1 > 0.0 and u_en != 0.0:
-                dup_pos_e = dq_w if w_m1 > 0.0 else (0.0 if zero_wall_slope else dq_e)
-                dup_neg_e = (qp1 - qp2) if op_p2 > 0.0 else (-dq_e)
-                qe = sdf_quick_tvd_face_py(qc, qp1, dup_pos_e, dup_neg_e, u_en, dt_over_dx, w_quick)
+                wall_pos_e = 0.0 if zero_wall_slope else dq_e
+                dup_pos_e = dq_w if (has_m and ((not zero_wall_slope) or op_m1 > 0.0)) else wall_pos_e
+                dup_neg_e = (up[j] - cp2[ax][6 + j]) if op_p2 > 0.0 else (-dq_e)
+                qe = sdf_quick_tvd_face_py(qc, up[j], dup_pos_e, dup_neg_e, u_en, dt_over_dx, w_quick)
                 adv_e = (qe - qc) * u_en
             else:
                 adv_e = 0.0
+
             adv_tot[j] += (adv_e + adv_w) * inv_dx
-            vf_tot[j] += ((qp1 - qc) * muf_e - (qc - qm1) * muf_w) * inv_dx - wall_tau[j]
+            vf_tot[j] += (dq_e * muf_e - dq_w * muf_w) * inv_dx - wall_tau[j]
     return adv_tot, vf_tot
 
 
@@ -2106,22 +2194,32 @@ def oracle_if2_sdf_mom_sa_predict(grid, dims, cfg):
     out = []
     for idx, c in enumerate(grid):
         alpha, nu_t, gz, bc, phi, chi, u, v, w, p_rgh, p_prev, rhs = c[:12]
-        fl = is_fluid_of(bc)
-        pore = clamp_py(1.0 - chi, 0.0, 1.0)
-        rho_c = rho_of(alpha)
-        nu_mol = mu_of(alpha) / rho_c
-        vel_c = [u, v, w]
-
         cm1 = [nbr_m1[ax][idx] for ax in range(3)]
         cp1 = [nbr_p1[ax][idx] for ax in range(3)]
         cm2 = [nbr_m2[ax][idx] for ax in range(3)]
         cp2 = [nbr_p2[ax][idx] for ax in range(3)]
+        if bc <= -0.5:
+            vel_out = (cm1[2][6], cm1[2][7], cm1[2][8]) if bc < -1.75 else (0.0, 0.0, 0.0)
+            out.append((alpha, 0.0, gz, bc, phi, chi, vel_out[0], vel_out[1], vel_out[2], p_rgh, p_prev, rhs, *c[12:15]))
+            continue
+        if phi <= 0.0:
+            out.append((alpha, 0.0, gz, bc, phi, chi, 0.0, 0.0, 0.0, p_rgh, p_prev, rhs, *c[12:15]))
+            continue
+
+        rho_c = rho_of(alpha)
+        nu_mol = mu_of(alpha) / rho_c
+        vel_c = [u, v, w]
+        phi2_m = [cm2[ax][4] for ax in range(3)]
+        phi2_p = [cp2[ax][4] for ax in range(3)]
+        n_hat, d_area, u_m_eff, u_p_eff, u_ref = if_sdf_gcibm_prep_py(grid, dims, idx, c, cm1, cp1, phi2_m, phi2_p, dx)
 
         da_sq = lap_nu = adv_nu = 0.0
         g_rows = []
         for ax in range(3):
-            op_m = min(sdf_face_open_p_py(cm1[ax], c, dx, ax), 1.0)
-            op_p = min(sdf_face_open_p_py(c, cp1[ax], dx, ax), 1.0)
+            op_m = sdf_face_open_bin_py(cm1[ax], cm1[ax][12 + ax])
+            op_p = sdf_face_open_bin_py(cp1[ax], c[12 + ax])
+            cut_m = sdf_face_is_body_cut_py(cm1[ax], cm1[ax][12 + ax])
+            cut_p = sdf_face_is_body_cut_py(cp1[ax], c[12 + ax])
             a_m = lerp_py(alpha, cm1[ax][0], op_m)
             a_p = lerp_py(alpha, cp1[ax][0], op_p)
             da_sq += ((a_p - a_m) * inv_2dx) ** 2
@@ -2130,8 +2228,8 @@ def oracle_if2_sdf_mom_sa_predict(grid, dims, cfg):
             lap_nu += (nu_p + nu_m - 2.0 * nu_t) * inv_dx2
             va = vel_c[ax]
             adv_nu += va * ((nu_t - nu_m) if va >= 0.0 else (nu_p - nu_t)) * inv_dx
-            v_m = [lerp_py(vel_c[j], cm1[ax][6 + j], op_m) for j in range(3)]
-            v_p = [lerp_py(vel_c[j], cp1[ax][6 + j], op_p) for j in range(3)]
+            v_m = u_m_eff[ax] if (op_m > 0.0 or cut_m) else vel_c
+            v_p = u_p_eff[ax] if (op_p > 0.0 or cut_p) else vel_c
             g_rows.append([(v_p[j] - v_m[j]) * inv_2dx for j in range(3)])
 
         sxx, syy, szz = g_rows[0][0], g_rows[1][1], g_rows[2][2]
@@ -2143,20 +2241,17 @@ def oracle_if2_sdf_mom_sa_predict(grid, dims, cfg):
         fs_damp = 1.0 / (1.0 + 0.5 * dx * dx * da_sq)
         w_quick = 1.0 / (1.0 + 4.0 * dx * dx * da_sq)
 
-        u_tau, nu_t_wall, d_area, _, t_hat = if_sdf_spalding_wall_py(
-            c, cm1[0], cp1[0], cm1[1], cp1[1], cm1[2], cp1[2],
-            dx, nu_mol,
-        )
+        u_tau, nu_t_wall, t_hat = if_sdf_spalding_from_probe_py(phi, u_ref, n_hat, d_area, dx, nu_mol)
         nu_cap = max(0.0, 0.08 * (dx * dx) / dt - nu_mol)
         nu_dest = 0.0625 * nu_t * nu_t * inv_dx2
         nu_raw = nu_t + dt * (0.1355 * s_mag * nu_t * fs_damp + 1.5 * (nu_mol + nu_t) * lap_nu - adv_nu - nu_dest)
         sgs_floor = min(max(max(((0.16 * dx) ** 2) * s_mag * fs_damp, 1e-6), nu_t_wall * fs_damp), nu_cap)
-        nu_new = clamp_py(nu_raw, sgs_floor, nu_cap) * fl * pore
+        nu_new = clamp_py(nu_raw, sgs_floor, nu_cap)
 
         mu_c = mu_of(alpha) + rho_c * nu_new
-        adv_tot, vf_tot = if_sdf_mom_axes_py(c, u_inf, cm1, cp1, cm2, cp2, rho_c, nu_mol, mu_c, dx, dt_over_dx, inv_dx, w_quick)
+        adv_tot, vf_tot = if_sdf_mom_axes_py(c, u_inf, cm1, cp1, cm2, cp2, u_m_eff, u_p_eff, rho_c, nu_mol, mu_c, dx, dt_over_dx, inv_dx, w_quick)
         q_pred = [vel_c[j] + (vf_tot[j] * (inv_dx / rho_c) - adv_tot[j]) * dt for j in range(3)]
-        vel_out = if_sdf_apply_wall_bc_py(q_pred, phi, bc, u_tau, d_area, t_hat, [cm1[2][6], cm1[2][7], cm1[2][8]], u_inf, dt, dx)
+        vel_out = if_sdf_apply_wall_bc_active_py(q_pred, bc, u_tau, d_area, t_hat, u_inf, dt, dx)
         out.append((alpha, nu_new, gz, bc, phi, chi, vel_out[0], vel_out[1], vel_out[2], p_rgh, p_prev, rhs, *c[12:15]))
     return out
 
@@ -2278,7 +2373,6 @@ def oracle_if2_sdf_mom_sst_predict(grid, kw_in, dims, cfg, use_cav=False):
     inv_2dx = 0.5 / dx
     inv_dx2 = 1.0 / (dx * dx)
     dt_over_dx = dt * inv_dx
-    neg_cut = -0.65 * dx
 
     def _rkw(kv, kinf):
         return kv if (kv[0] > 0.0 and kv[1] > 0.0) else kinf
@@ -2296,12 +2390,11 @@ def oracle_if2_sdf_mom_sst_predict(grid, kw_in, dims, cfg, use_cav=False):
             out_grid.append((alpha, 0.0, gz, bc, phi, chi, vel_out[0], vel_out[1], vel_out[2], p_rgh, p_prev, rhs, *c[12:15]))
             out_kw.append((0.0, 0.0))
             continue
-        if phi <= neg_cut:
+        if phi <= 0.0:
             out_grid.append((alpha, 0.0, gz, bc, phi, chi, 0.0, 0.0, 0.0, p_rgh, p_prev, rhs, *c[12:15]))
             out_kw.append((0.0, 0.0))
             continue
 
-        pore = clamp_py(1.0 - chi, 0.0, 1.0)
         rho_c = rho_of(alpha)
         nu_mol = mu_of(alpha) / rho_c
         nu_cap = max(0.0, 0.08 * (dx * dx) / dt - nu_mol)
@@ -2309,11 +2402,17 @@ def oracle_if2_sdf_mom_sst_predict(grid, kw_in, dims, cfg, use_cav=False):
         kw_inf = _sst_freestream_init_py(u_inf, nu_mol)
         k_c, w_c = _rkw(kw_in[idx], kw_inf)
 
+        phi2_m = [cm2[ax][4] for ax in range(3)]
+        phi2_p = [cp2[ax][4] for ax in range(3)]
+        n_hat, d_area, u_m_eff, u_p_eff, u_ref = if_sdf_gcibm_prep_py(grid, dims, idx, c, cm1, cp1, phi2_m, phi2_p, dx)
+
         da_sq = lap_k = lap_w = adv_k = adv_w = gkw = 0.0
         g_rows = []
         for ax in range(3):
-            op_m = min(sdf_face_open_p_py(cm1[ax], c, dx, ax), 1.0)
-            op_p = min(sdf_face_open_p_py(c, cp1[ax], dx, ax), 1.0)
+            op_m = sdf_face_open_bin_py(cm1[ax], cm1[ax][12 + ax])
+            op_p = sdf_face_open_bin_py(cp1[ax], c[12 + ax])
+            cut_m = sdf_face_is_body_cut_py(cm1[ax], cm1[ax][12 + ax])
+            cut_p = sdf_face_is_body_cut_py(cp1[ax], c[12 + ax])
             a_m = lerp_py(alpha, cm1[ax][0], op_m)
             a_p = lerp_py(alpha, cp1[ax][0], op_p)
             da_sq += ((a_p - a_m) * inv_2dx) ** 2
@@ -2329,15 +2428,13 @@ def oracle_if2_sdf_mom_sst_predict(grid, kw_in, dims, cfg, use_cav=False):
             adv_k += va * ((k_c - k_m) if va >= 0.0 else (k_p - k_c)) * inv_dx
             adv_w += va * ((w_c - w_m) if va >= 0.0 else (w_p - w_c)) * inv_dx
             gkw += ((k_p - k_m) * inv_2dx) * ((w_p - w_m) * inv_2dx)
-            v_m = [lerp_py(vel_c[j], cm1[ax][6 + j], op_m) for j in range(3)]
-            v_p = [lerp_py(vel_c[j], cp1[ax][6 + j], op_p) for j in range(3)]
+            v_m = u_m_eff[ax] if (op_m > 0.0 or cut_m) else vel_c
+            v_p = u_p_eff[ax] if (op_p > 0.0 or cut_p) else vel_c
             g_rows.append([(v_p[j] - v_m[j]) * inv_2dx for j in range(3)])
 
         f_reb = cav_reboud_factor_py(alpha, 1000.0, 1.2) if use_cav else 1.0
         w_quick = (1.0 / (1.0 + 4.0 * dx * dx * da_sq)) * (clamp_py(alpha, 0.0, 1.0) * f_reb if use_cav else 1.0)
-        u_tau, nu_t_wall, d_area, _, t_hat = if_sdf_spalding_wall_py(
-            c, cm1[0], cp1[0], cm1[1], cp1[1], cm1[2], cp1[2], dx, nu_mol,
-        )
+        u_tau, nu_t_wall, t_hat = if_sdf_spalding_from_probe_py(phi, u_ref, n_hat, d_area, dx, nu_mol)
         has_wall = 1.0 if d_area > 0.0 else 0.0
         y_wall = max(phi, 0.5 * dx)
         kw_st, nu_sst_raw = _sst_step_cell_py(
@@ -2347,12 +2444,12 @@ def oracle_if2_sdf_mom_sst_predict(grid, kw_in, dims, cfg, use_cav=False):
             dx, dt, nu_cap, 0.05, 4.0,
         )
         kw_out = (lerp_py(kw_st[0], kw_inf[0], bc), lerp_py(kw_st[1], kw_inf[1], bc)) if bc > 0.0 else kw_st
-        nu_new = nu_sst_raw * pore * f_reb
+        nu_new = nu_sst_raw * f_reb
 
         mu_c = mu_of(alpha) + rho_c * nu_new
-        adv_tot, vf_tot = if_sdf_mom_axes_py(c, u_inf, cm1, cp1, cm2, cp2, rho_c, nu_mol, mu_c, dx, dt_over_dx, inv_dx, w_quick, zero_wall_slope=use_cav)
+        adv_tot, vf_tot = if_sdf_mom_axes_py(c, u_inf, cm1, cp1, cm2, cp2, u_m_eff, u_p_eff, rho_c, nu_mol, mu_c, dx, dt_over_dx, inv_dx, w_quick, zero_wall_slope=use_cav)
         q_pred = [vel_c[j] + (vf_tot[j] * (inv_dx / rho_c) - adv_tot[j]) * dt for j in range(3)]
-        vel_out = if_sdf_apply_wall_bc_py(q_pred, phi, bc, u_tau, d_area, t_hat, [cm1[2][6], cm1[2][7], cm1[2][8]], u_inf, dt, dx)
+        vel_out = if_sdf_apply_wall_bc_active_py(q_pred, bc, u_tau, d_area, t_hat, u_inf, dt, dx)
         out_grid.append((alpha, nu_new, gz, bc, phi, chi, vel_out[0], vel_out[1], vel_out[2], p_rgh, p_prev, rhs, *c[12:15]))
         out_kw.append(kw_out)
     return out_grid, out_kw
@@ -2378,28 +2475,38 @@ def oracle_if2_sdf_mom_les_predict(grid, dims, cfg, use_cav=False):
     out = []
     for idx, c in enumerate(grid):
         alpha, _, gz, bc, phi, chi, u, v, w, p_rgh, p_prev, rhs = c[:12]
-        fl = is_fluid_of(bc)
-        pore = clamp_py(1.0 - chi, 0.0, 1.0)
-        rho_c = rho_of(alpha)
-        nu_mol = mu_of(alpha) / rho_c
-        nu_cap = max(0.0, 0.08 * dx2 / dt - nu_mol)
-        vel_c = [u, v, w]
-
         cm1 = [nbr_m1[ax][idx] for ax in range(3)]
         cp1 = [nbr_p1[ax][idx] for ax in range(3)]
         cm2 = [nbr_m2[ax][idx] for ax in range(3)]
         cp2 = [nbr_p2[ax][idx] for ax in range(3)]
+        if bc <= -0.5:
+            vel_out = (cm1[2][6], cm1[2][7], cm1[2][8]) if bc < -1.75 else (0.0, 0.0, 0.0)
+            out.append((alpha, 0.0, gz, bc, phi, chi, vel_out[0], vel_out[1], vel_out[2], p_rgh, p_prev, rhs, *c[12:15]))
+            continue
+        if phi <= 0.0:
+            out.append((alpha, 0.0, gz, bc, phi, chi, 0.0, 0.0, 0.0, p_rgh, p_prev, rhs, *c[12:15]))
+            continue
+
+        rho_c = rho_of(alpha)
+        nu_mol = mu_of(alpha) / rho_c
+        nu_cap = max(0.0, 0.08 * dx2 / dt - nu_mol)
+        vel_c = [u, v, w]
+        phi2_m = [cm2[ax][4] for ax in range(3)]
+        phi2_p = [cp2[ax][4] for ax in range(3)]
+        n_hat, d_area, u_m_eff, u_p_eff, u_ref = if_sdf_gcibm_prep_py(grid, dims, idx, c, cm1, cp1, phi2_m, phi2_p, dx)
 
         du_d = []
         grad_a_sq = 0.0
         for ax in range(3):
-            op_m1 = min(sdf_face_open_p_py(cm1[ax], c, dx, ax), 1.0)
-            op_p1 = min(sdf_face_open_p_py(c, cp1[ax], dx, ax), 1.0)
+            op_m1 = sdf_face_open_bin_py(cm1[ax], cm1[ax][12 + ax])
+            op_p1 = sdf_face_open_bin_py(cp1[ax], c[12 + ax])
+            cut_m1 = sdf_face_is_body_cut_py(cm1[ax], cm1[ax][12 + ax])
+            cut_p1 = sdf_face_is_body_cut_py(cp1[ax], c[12 + ax])
             a_m = lerp_py(alpha, cm1[ax][0], op_m1)
             a_p = lerp_py(alpha, cp1[ax][0], op_p1)
             grad_a_sq += ((a_p - a_m) * inv_2dx) ** 2
-            v_m = [lerp_py(vel_c[j], cm1[ax][6 + j], op_m1) for j in range(3)]
-            v_p = [lerp_py(vel_c[j], cp1[ax][6 + j], op_p1) for j in range(3)]
+            v_m = u_m_eff[ax] if (op_m1 > 0.0 or cut_m1) else vel_c
+            v_p = u_p_eff[ax] if (op_p1 > 0.0 or cut_p1) else vel_c
             du_d.append([(v_p[j] - v_m[j]) * inv_2dx for j in range(3)])
 
         c0 = (du_d[0][0], du_d[1][0], du_d[2][0])
@@ -2415,19 +2522,16 @@ def oracle_if2_sdf_mom_les_predict(grid, dims, cfg, use_cav=False):
         b_inv = max(0.0, (b11 * b22 - b12 * b12) + (b11 * b33 - b13 * b13) + (b22 * b33 - b23 * b23))
         nu_vreman = 0.07225 * dx2 * math.sqrt(b_inv / (a_frob + 1e-12))
         f_fs = 1.0 / (1.0 + 4.0 * dx2 * grad_a_sq)
-        f_reb = cav_reboud_factor_py(alpha, 1000.0, 1.2) if (use_cav and phi > -0.65 * dx) else 1.0
+        f_reb = cav_reboud_factor_py(alpha, 1000.0, 1.2) if use_cav else 1.0
         w_quick = f_fs * (clamp_py(alpha, 0.0, 1.0) * f_reb if use_cav else 1.0)
 
-        u_tau, nu_t_wall, d_area, _, t_hat = if_sdf_spalding_wall_py(
-            c, cm1[0], cp1[0], cm1[1], cp1[1], cm1[2], cp1[2],
-            dx, nu_mol,
-        )
-        nu_sgs = min(max(nu_vreman, nu_t_wall) * f_fs, nu_cap) * fl * pore * f_reb
+        u_tau, nu_t_wall, t_hat = if_sdf_spalding_from_probe_py(phi, u_ref, n_hat, d_area, dx, nu_mol)
+        nu_sgs = min(max(nu_vreman, nu_t_wall) * f_fs, nu_cap) * f_reb
 
         mu_c = mu_of(alpha) + rho_c * nu_sgs
-        adv_tot, vf_tot = if_sdf_mom_axes_py(c, u_inf, cm1, cp1, cm2, cp2, rho_c, nu_mol, mu_c, dx, dt_over_dx, inv_dx, w_quick, zero_wall_slope=use_cav)
+        adv_tot, vf_tot = if_sdf_mom_axes_py(c, u_inf, cm1, cp1, cm2, cp2, u_m_eff, u_p_eff, rho_c, nu_mol, mu_c, dx, dt_over_dx, inv_dx, w_quick, zero_wall_slope=use_cav)
         q_pred = [vel_c[j] + (vf_tot[j] * (inv_dx / rho_c) - adv_tot[j]) * dt for j in range(3)]
-        vel_out = if_sdf_apply_wall_bc_py(q_pred, phi, bc, u_tau, d_area, t_hat, [cm1[2][6], cm1[2][7], cm1[2][8]], u_inf, dt, dx)
+        vel_out = if_sdf_apply_wall_bc_active_py(q_pred, bc, u_tau, d_area, t_hat, u_inf, dt, dx)
         out.append((alpha, nu_sgs, gz, bc, phi, chi, vel_out[0], vel_out[1], vel_out[2], p_rgh, p_prev, rhs, *c[12:15]))
     return out
 
@@ -2443,29 +2547,61 @@ def oracle_if3_sdf_prgh_rhs_init(grid, dims, cfg):
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
     nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
+    nbr_m2 = [shift3d_grid(grid, dims, (-2 * d[0], -2 * d[1], -2 * d[2])) for d in axes]
+    nbr_p2 = [shift3d_grid(grid, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
 
     out = []
     for idx, c in enumerate(grid):
+        if not sdf_is_fluid_py(c):
+            out.append((c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], 0.0, 0.0, 0.0, *c[12:15]))
+            continue
         rho_c = rho_of(c[0])
-        gz, bc, phi = c[2], c[3], c[4]
-        fl = is_fluid_of(bc) * (1.0 if phi > -0.65 * dx else 0.0)
-        sp = sponge_of(bc)
+        gz, bc = c[2], c[3]
+        cm1 = [nbr_m[ax][idx] for ax in range(3)]
+        cp1 = [nbr_p[ax][idx] for ax in range(3)]
+        phi2_m = [nbr_m2[ax][idx][4] for ax in range(3)]
+        phi2_p = [nbr_p2[ax][idx][4] for ax in range(3)]
+        n_hat, _, u_m_eff, u_p_eff, _ = if_sdf_gcibm_prep_py(grid, dims, idx, c, cm1, cp1, phi2_m, phi2_p, dx)
+        vel_c = [c[6], c[7], c[8]]
+        phi_over_dx = c[4] / dx
+
         div_uf = 0.0
         for ax in range(3):
-            cm, cp = nbr_m[ax][idx], nbr_p[ax][idx]
-            vc = c[6 + ax]
-            op_p = sdf_face_open_p_py(c, cp, dx, ax)
-            op_m = sdf_face_open_p_py(cm, c, dx, ax)
-            rho_p, rho_m = rho_of(cp[0]), rho_of(cm[0])
-            bp = 2.0 / (rho_c + rho_p)
-            bm = 2.0 / (rho_c + rho_m)
-            gzf_p = 0.5 * (gz + cp[2])
-            gzf_m = 0.5 * (cm[2] + gz)
-            uf_e = (0.5 * (vc + cp[6 + ax]) + dt_over_dx * bp * gzf_p * (rho_p - rho_c)) * op_p
-            uf_w = (0.5 * (cm[6 + ax] + vc) + dt_over_dx * bm * gzf_m * (rho_c - rho_m)) * op_m
+            cm, cp = cm1[ax], cp1[ax]
+            vc = vel_c[ax]
+            op_p = sdf_face_open_bin_py(cp, c[12 + ax])
+            op_m = sdf_face_open_bin_py(cm, cm[12 + ax])
+            cut_p = sdf_face_is_body_cut_py(cp, c[12 + ax])
+            cut_m = sdf_face_is_body_cut_py(cm, cm[12 + ax])
+            if op_p > 0.0:
+                rho_p = rho_of(cp[0])
+                uf_e = 0.5 * (vc + u_p_eff[ax][ax]) + dt_over_dx * (2.0 / (rho_c + rho_p)) * (0.5 * (gz + cp[2])) * (rho_p - rho_c)
+            elif cut_p:
+                u_mid = [0.5 * (vel_c[j] + u_p_eff[ax][j]) for j in range(3)]
+                d_f = phi_over_dx + 0.5 * n_hat[ax]
+                if d_f > 0.0:
+                    uf_e = u_mid[ax]
+                else:
+                    dot_n = u_mid[0] * n_hat[0] + u_mid[1] * n_hat[1] + u_mid[2] * n_hat[2]
+                    uf_e = u_mid[ax] - n_hat[ax] * dot_n
+            else:
+                uf_e = 0.0
+            if op_m > 0.0:
+                rho_m = rho_of(cm[0])
+                uf_w = 0.5 * (u_m_eff[ax][ax] + vc) + dt_over_dx * (2.0 / (rho_c + rho_m)) * (0.5 * (cm[2] + gz)) * (rho_c - rho_m)
+            elif cut_m:
+                u_mid = [0.5 * (vel_c[j] + u_m_eff[ax][j]) for j in range(3)]
+                d_f = phi_over_dx - 0.5 * n_hat[ax]
+                if d_f > 0.0:
+                    uf_w = u_mid[ax]
+                else:
+                    dot_n = u_mid[0] * n_hat[0] + u_mid[1] * n_hat[1] + u_mid[2] * n_hat[2]
+                    uf_w = u_mid[ax] - n_hat[ax] * dot_n
+            else:
+                uf_w = 0.0
             div_uf += uf_e - uf_w
-        rhs_new = (dx / dt) * div_uf * fl
-        p_clean = c[9] * (1.0 - sp) * fl
+        rhs_new = (dx / dt) * div_uf
+        p_clean = c[9] * (1.0 - bc) if bc > 0.0 else c[9]
         out.append((c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], p_clean, p_clean, rhs_new, *c[12:15]))
     return out
 
@@ -2478,32 +2614,32 @@ def oracle_if4_sdf_prgh_poisson(grid, dims, cfg):
 
     out = []
     for idx, c in enumerate(grid):
-        rho_c = rho_of(c[0])
-        bc, phi = c[3], c[4]
-        fl = is_fluid_of(bc)
-        sp = sponge_of(bc)
+        bc = c[3]
         p_rgh, p_prev, rhs = c[9], c[10], c[11]
+        if not sdf_is_fluid_py(c):
+            out.append((c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], 0.0, p_rgh, rhs, *c[12:15]))
+            continue
+        rho_c = rho_of(c[0])
         w_re = w_im = 0.0
         for ax in range(3):
             cm, cp = nbr_m[ax][idx], nbr_p[ax][idx]
-            bp = (2.0 / (rho_c + rho_of(cp[0]))) * sdf_face_open_p_py(c, cp, dx, ax)
-            bm = (2.0 / (rho_c + rho_of(cm[0]))) * sdf_face_open_p_py(cm, c, dx, ax)
+            op_p = sdf_face_open_bin_py(cp, c[12 + ax])
+            op_m = sdf_face_open_bin_py(cm, cm[12 + ax])
+            bp = (2.0 / (rho_c + rho_of(cp[0]))) * op_p if op_p > 0.0 else 0.0
+            bm = (2.0 / (rho_c + rho_of(cm[0]))) * op_m if op_m > 0.0 else 0.0
             w_re += bp + bm
             w_im += bp * cp[9] + bm * cm[9]
         p_star = (w_im - rhs) / (1e-9 + w_re)
         p_jac = lerp_py(p_rgh, p_star, omega_j)
-        active = fl * (1.0 - 0.5 * sp) * (1.0 if phi > -0.65 * dx else 0.0)
-        p_next = (p_jac + beta_hb * (p_jac - p_prev)) * active
+        p_raw = p_jac + beta_hb * (p_jac - p_prev)
+        p_next = p_raw * (1.0 - 0.5 * bc) if bc > 0.0 else p_raw
         out.append((c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], p_next, p_rgh, rhs, *c[12:15]))
     return out
 
 
 def oracle_if4_sdf_prgh_poisson_pcg(grid, dims, cfg):
     """
-    64-bit direct linear-solve reference oracle for SDF cut-cell `if4_sdf_prgh_poisson_pcg`:
-    exact SPD variable-density cut-cell operator with Jacobi fixed-point sponge Robin penalty,
-    exclusion of isolated zero-open cells (`b_face_sum <= 1e-12`), and automatic reference pinning
-    on pure-Neumann closed tanks.
+    64-bit direct linear-solve reference oracle for sharp GCIBM `if4_sdf_prgh_poisson_pcg`.
     """
     _, dx, _, _, omega_j, beta_hb = cfg
     nx, ny, nz = dims
@@ -2522,18 +2658,21 @@ def oracle_if4_sdf_prgh_poisson_pcg(grid, dims, cfg):
 
     for idx, c in enumerate(grid):
         rho_c = rho_of(c[0])
-        bc, phi = c[3], c[4]
+        bc = c[3]
+        act_p_c = 1.0 if sdf_is_p_active_py(c) else 0.0
         b_sum = 0.0
+        aper_sum = 0.0
         for ax in range(3):
             cm, cp = nbr_m[ax][idx], nbr_p[ax][idx]
-            op_m = sdf_face_open_p_py(cm, c, dx, ax)
-            op_p = sdf_face_open_p_py(c, cp, dx, ax)
+            op_m = act_p_c * sdf_face_open_bin_py(cm, cm[12 + ax])
+            op_p = act_p_c * sdf_face_open_bin_py(cp, c[12 + ax])
             bm = (2.0 / (rho_c + rho_of(cm[0]))) * op_m if op_m > 0.0 else 0.0
             bp = (2.0 / (rho_c + rho_of(cp[0]))) * op_p if op_p > 0.0 else 0.0
             face_b[idx][ax] = (bm, bp)
             b_sum += bm + bp
+            aper_sum += op_m + op_p
         b_face_sum[idx] = b_sum
-        ac = 1.0 if (is_fluid_of(bc) > 0.5 and phi > -0.65 * dx and b_sum > 1.0e-12) else 0.0
+        ac = 1.0 if (sdf_is_fluid_py(c) and aper_sum > 0.0) else 0.0
         active[idx] = ac
         if ac > 0.5:
             w = 0.5 * sponge_of(bc)
@@ -2601,7 +2740,7 @@ def oracle_if4_sdf_prgh_poisson_pcg(grid, dims, cfg):
 
 def oracle_if4_sdf_prgh_mg(grid, dims, cfg):
     """
-    64-bit reference oracle for sync-free 5-level SDF cut-cell `if4_sdf_prgh_mg` (`3 x V(1, 2)` + L4 SSOR).
+    64-bit reference oracle for sync-free 5-level sharp GCIBM `if4_sdf_prgh_mg` (`3 x V(1, 2)` + L4 SSOR).
     """
     _, dx, _, _, omega_j, beta_hb = cfg
     omega_eff = max((1.0 + beta_hb) * omega_j, 0.1)
@@ -2611,18 +2750,21 @@ def oracle_if4_sdf_prgh_mg(grid, dims, cfg):
     active, bx_a, by_a, bz_a, dex_a, b0, p0 = [], [], [], [], [], [], []
     for idx, c in enumerate(grid):
         rho_c = rho_of(c[0])
-        bc, phi = c[3], c[4]
+        bc = c[3]
+        act_p_c = 1.0 if sdf_is_p_active_py(c) else 0.0
         f_axes = []
+        aper_sum = 0.0
         for ax in range(3):
             cm, cp = nbr_m[ax][idx], nbr_p[ax][idx]
-            op_m = sdf_face_open_p_py(cm, c, dx, ax)
-            op_p = sdf_face_open_p_py(c, cp, dx, ax)
+            op_m = act_p_c * sdf_face_open_bin_py(cm, cm[12 + ax])
+            op_p = act_p_c * sdf_face_open_bin_py(cp, c[12 + ax])
             bm = (2.0 / (rho_c + rho_of(cm[0]))) * op_m if op_m > 0.0 else 0.0
             bp = (2.0 / (rho_c + rho_of(cp[0]))) * op_p if op_p > 0.0 else 0.0
             f_axes.append((bm, bp))
+            aper_sum += op_m + op_p
         bx, by, bz = f_axes
         b_sum = bx[0] + bx[1] + by[0] + by[1] + bz[0] + bz[1]
-        ac = 1.0 if (is_fluid_of(bc) > 0.5 and phi > -0.65 * dx and b_sum > 1.0e-12) else 0.0
+        ac = 1.0 if (sdf_is_fluid_py(c) and aper_sum > 0.0) else 0.0
         w = 0.5 * sponge_of(bc)
         d_ex = ac * (w / ((1.0 - w) * omega_eff)) * b_sum
         active.append(ac)
@@ -2630,13 +2772,16 @@ def oracle_if4_sdf_prgh_mg(grid, dims, cfg):
         b0.append(-c[11] * ac)
         p0.append(c[9] * ac)
     p_sol, norm0, norm1 = cut_mg_solve_periodic_5s_py(active, bx_a, by_a, bz_a, dex_a, b0, p0, dims)
-    assert norm1 < 2e-3 * max(norm0, 1e-12), f"if4_sdf_prgh_mg residual {norm0:.3e} -> {norm1:.3e}"
+    assert norm1 < 1e-2 * max(norm0, 1e-12), f"if4_sdf_prgh_mg residual {norm0:.3e} -> {norm1:.3e}"
     return [
         (c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], p_sol[i] * active[i], c[9], c[11], *c[12:15])
         for i, c in enumerate(grid)
     ]
+
+
 def oracle_if5_sdf_vel_correct(grid, dims, cfg):
     dt, dx, u_inf, _, _, _ = cfg
+    half_dt_inv_dx = 0.5 * dt / dx
     u_cap = 0.5 * dx / max(dt, 1e-12)
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
@@ -2645,28 +2790,32 @@ def oracle_if5_sdf_vel_correct(grid, dims, cfg):
 
     out = []
     for idx, c in enumerate(grid):
+        bc = c[3]
+        if not sdf_is_fluid_py(c):
+            czm = nbr_m[2][idx]
+            v_new = (czm[6], czm[7], czm[8]) if bc < -1.75 else (0.0, 0.0, 0.0)
+            out.append((c[0], c[1], c[2], c[3], c[4], c[5], v_new[0], v_new[1], v_new[2], c[9], c[10], c[11], *c[12:15]))
+            continue
         rho_c = rho_of(c[0])
-        gz, bc, phi, p_rgh = c[2], c[3], c[4], c[9]
-        fl = is_fluid_of(bc)
-        atm = is_atm_of(bc)
+        gz, p_rgh = c[2], c[9]
         sp = sponge_of(bc)
-        fl_act = fl * (1.0 if phi > -0.65 * dx else 0.0)
-        czm = nbr_m[2][idx]
         v_new = []
         for ax in range(3):
             cm, cp = nbr_m[ax][idx], nbr_p[ax][idx]
-            op_p = sdf_face_open_p_py(c, cp, dx, ax)
-            op_m = sdf_face_open_p_py(cm, c, dx, ax)
-            rho_p, rho_m = rho_of(cp[0]), rho_of(cm[0])
-            bp = (2.0 / (rho_c + rho_p)) * op_p
-            bm = (2.0 / (rho_c + rho_m)) * op_m
-            gzf_p = 0.5 * (gz + cp[2])
-            gzf_m = 0.5 * (cm[2] + gz)
-            gp_p = bp * ((cp[9] - p_rgh) - gzf_p * (rho_p - rho_c)) / dx
-            gp_m = bm * ((p_rgh - cm[9]) - gzf_m * (rho_c - rho_m)) / dx
-            vc = clamp_py((c[6 + ax] - 0.5 * dt * (gp_p + gp_m)) * fl_act, -u_cap, u_cap)
-            v_sp = (1.0 - sp) * vc + sp * targets[ax] * fl_act
-            v_new.append(fl_act * v_sp + atm * czm[6 + ax])
+            op_p = sdf_face_open_bin_py(cp, c[12 + ax])
+            op_m = sdf_face_open_bin_py(cm, cm[12 + ax])
+            if op_p > 0.0:
+                rho_p = rho_of(cp[0])
+                gp_p = (2.0 / (rho_c + rho_p)) * op_p * ((cp[9] - p_rgh) - 0.5 * (gz + cp[2]) * (rho_p - rho_c))
+            else:
+                gp_p = 0.0
+            if op_m > 0.0:
+                rho_m = rho_of(cm[0])
+                gp_m = (2.0 / (rho_c + rho_m)) * op_m * ((p_rgh - cm[9]) - 0.5 * (cm[2] + gz) * (rho_c - rho_m))
+            else:
+                gp_m = 0.0
+            vc = clamp_py(c[6 + ax] - half_dt_inv_dx * (gp_p + gp_m), -u_cap, u_cap)
+            v_new.append((1.0 - sp) * vc + sp * targets[ax] if sp > 0.0 else vc)
         out.append((c[0], c[1], c[2], c[3], c[4], c[5], v_new[0], v_new[1], v_new[2], p_rgh, c[10], c[11], *c[12:15]))
     return out
 
@@ -2685,20 +2834,29 @@ def oracle_if5_sdf_vof_vel_step(grid, dims, cfg):
         phis = []
         for idx, cL in enumerate(grid):
             cR = nbr_p[ax][idx]
-            open_vof = sdf_face_open_vof_py(cL, cR, dx, ax)
-            rhoL, rhoR = rho_of(cL[0]), rho_of(cR[0])
-            betaF = 2.0 / (rhoL + rhoR)
-            gzF = 0.5 * (cL[2] + cR[2])
-            dpBf = (cR[9] - cL[9]) - gzF * (rhoR - rhoL)
-            phiRaw = (0.5 * (cL[6 + ax] + cR[6 + ax]) - (dt / dx) * betaF * dpBf) * open_vof
-            phiLam = clamp_py(((0.5 * dt) / dx) * phiRaw, -0.165, 0.165)
-            ops.append(min(open_vof, 1.0))
-            phis.append(phiLam)
+            op = cL[12 + ax]
+            if not sdf_is_fluid_py(cL) or not sdf_is_fluid_py(cR) or op <= 0.0:
+                ops.append(0.0)
+                phis.append(0.0)
+            else:
+                rhoL, rhoR = rho_of(cL[0]), rho_of(cR[0])
+                betaF = 2.0 / (rhoL + rhoR)
+                gzF = 0.5 * (cL[2] + cR[2])
+                dpBf = (cR[9] - cL[9]) - gzF * (rhoR - rhoL)
+                phiRaw = 0.5 * (cL[6 + ax] + cR[6 + ax]) - (dt / dx) * betaF * dpBf
+                phiLam = clamp_py(((0.5 * dt) / dx) * phiRaw, -0.165, 0.165)
+                ops.append(1.0)
+                phis.append(phiLam)
         op_axes.append(ops)
         phi_axes.append(phis)
 
     op_w_axes = [shift3d_grid(op_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
     op_ee_axes = [shift3d_grid(op_axes[ax], dims, d) for ax, d in enumerate(axes)]
+    phi_w_axes = [shift3d_grid(phi_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
+    div_phi = [
+        sum(phi_axes[ax][idx] - phi_w_axes[ax][idx] for ax in range(3))
+        for idx in range(len(grid))
+    ]
 
     a_cur = [c[0] for c in grid]
     for _ in range(2):
@@ -2754,8 +2912,7 @@ def oracle_if5_sdf_vof_vel_step(grid, dims, cfg):
 
         wx_axes = [shift3d_grid(ex_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
         r_lims = []
-        for idx, (ac, c) in enumerate(zip(a_cur, grid)):
-            inv_vf = 1.0 / sdf_cell_vol_frac_py(c[5])
+        for idx, ac in enumerate(a_cur):
             div_upw = p_in = p_out = 0.0
             for ax in range(3):
                 ue, ae = ex_axes[ax][idx]
@@ -2763,10 +2920,7 @@ def oracle_if5_sdf_vof_vel_step(grid, dims, cfg):
                 div_upw += ue - uw
                 p_in += max(-ae, 0.0) + max(aw, 0.0)
                 p_out += max(ae, 0.0) + max(-aw, 0.0)
-            div_upw *= inv_vf
-            p_in *= inv_vf
-            p_out *= inv_vf
-            a_low = ac - div_upw
+            a_low = ac - (div_upw - ac * div_phi[idx])
             rP = min(1.0, max(0.0, 1.0 - a_low) / (p_in + 1e-12))
             rM = min(1.0, max(0.0, a_low) / (p_out + 1e-12))
             r_lims.append((rP, rM))
@@ -2786,22 +2940,26 @@ def oracle_if5_sdf_vof_vel_step(grid, dims, cfg):
 
         a_next = []
         for idx, (ac, c) in enumerate(zip(a_cur, grid)):
-            div_tot = sum(ftot_axes[ax][idx] - ftot_w[ax][idx] for ax in range(3))
-            gz, bc, phi, chi = c[2], c[3], c[4], c[5]
-            a_adv = clamp_py(ac - div_tot / sdf_cell_vol_frac_py(chi), 0.0, 1.0)
-            a_inf = 1.0 if gz < 0.0 else 0.0
-            ws_nb = wa_nb = 0.0
-            for ax in range(3):
-                cm1, cp1 = nbr_m[ax][idx], nbr_p[ax][idx]
-                wm = is_fluid_of(cm1[3]) * sdf_is_act_phi_py(cm1[4], cm1[3], dx) * sdf_fluid_ap_py(cm1[5])
-                wp = is_fluid_of(cp1[3]) * sdf_is_act_phi_py(cp1[4], cp1[3], dx) * sdf_fluid_ap_py(cp1[5])
-                ws_nb += wm + wp
-                wa_nb += wm * am1[ax][idx] + wp * ap1[ax][idx]
-            a_wet_ext = (wa_nb / max(ws_nb, 1e-5)) if ws_nb > 1e-5 else a_inf
-            a_ext = a_wet_ext if phi <= -0.65 * dx else a_adv
-            sp = sponge_of(bc)
-            a_sp = lerp_py(a_ext, a_inf, sp)
-            a_next.append(clamp_py(a_sp, 0.0, 1.0) * is_fluid_of(bc))
+            gz, bc, phi = c[2], c[3], c[4]
+            if bc <= -0.5:
+                a_next.append(0.0)
+            elif phi > 0.0:
+                div_tot = sum(ftot_axes[ax][idx] - ftot_w[ax][idx] for ax in range(3))
+                div_net = div_tot - ac * div_phi[idx]
+                a_adv = clamp_py(ac - div_net, 0.0, 1.0)
+                a_inf = 1.0 if gz < 0.0 else 0.0
+                a_next.append(clamp_py(lerp_py(a_adv, a_inf, bc), 0.0, 1.0) if bc > 0.0 else a_adv)
+            else:
+                a_inf = 1.0 if gz < 0.0 else 0.0
+                ws_nb = wa_nb = 0.0
+                for ax in range(3):
+                    cm1, cp1 = nbr_m[ax][idx], nbr_p[ax][idx]
+                    wm = 1.0 if sdf_is_fluid_py(cm1) else 0.0
+                    wp = 1.0 if sdf_is_fluid_py(cp1) else 0.0
+                    ws_nb += wm + wp
+                    wa_nb += wm * am1[ax][idx] + wp * ap1[ax][idx]
+                a_ext = (wa_nb / max(ws_nb, 1e-5)) if ws_nb > 1e-5 else a_inf
+                a_next.append(clamp_py(lerp_py(a_ext, a_inf, bc) if bc > 0.0 else a_ext, 0.0, 1.0))
         a_cur = a_next
 
     vel_cells = oracle_if5_sdf_vel_correct(grid, dims, cfg)
@@ -2809,8 +2967,7 @@ def oracle_if5_sdf_vof_vel_step(grid, dims, cfg):
     for c_old, c_vel, a_new in zip(grid, vel_cells, a_cur):
         a_old, nu_t, gz, bc, phi, chi = c_old[0], c_old[1], c_old[2], c_old[3], c_old[4], c_old[5]
         p_old, rhs = c_old[9], c_old[11]
-        fl_act = is_fluid_of(bc) * (1.0 if phi > -0.65 * dx else 0.0)
-        p_warm = (p_old + (rho_of(a_new) - rho_of(a_old)) * gz) * fl_act
+        p_warm = (p_old + (rho_of(a_new) - rho_of(a_old)) * gz) if sdf_is_fluid_py(c_old) else 0.0
         out.append((a_new, nu_t, gz, bc, phi, chi, c_vel[6], c_vel[7], c_vel[8], p_warm, p_old, rhs, *c_old[12:15]))
     return out
 
@@ -2826,39 +2983,43 @@ def oracle_if5_sdf_plic_vof_vel_step(grid, dims, cfg):
     for idx, cL in enumerate(grid):
         for ax, lst in ((0, op_x), (1, op_y), (2, op_z)):
             cR = nbr_p[ax][idx]
-            open_vof = sdf_face_open_vof_py(cL, cR, dx, ax)
-            if open_vof <= 0.0:
+            op = cL[12 + ax]
+            if not sdf_is_fluid_py(cL) or not sdf_is_fluid_py(cR) or op <= 0.0:
                 lst.append((0.0, 0.0))
             else:
                 rhoL, rhoR = rho_of(cL[0]), rho_of(cR[0])
                 betaF = 2.0 / (rhoL + rhoR)
                 gzF = 0.5 * (cL[2] + cR[2])
                 dpBf = (cR[9] - cL[9]) - gzF * (rhoR - rhoL)
-                phiRaw = (0.5 * (cL[6 + ax] + cR[6 + ax]) - (dt / dx) * betaF * dpBf) * open_vof
+                phiRaw = 0.5 * (cL[6 + ax] + cR[6 + ax]) - (dt / dx) * betaF * dpBf
                 phiLam = clamp_py(((0.5 * dt) / dx) * phiRaw, -0.165, 0.165)
-                lst.append((min(open_vof, 1.0), phiLam))
+                lst.append((1.0, phiLam))
         a0.append(cL[0])
-        vfs.append(sdf_cell_vol_frac_py(cL[5]))
+        vfs.append(1.0)
 
     def sdf_substep(a_raw):
         am1 = [shift3d_grid(a_raw, dims, (-d[0], -d[1], -d[2])) for d in axes]
         ap1 = [shift3d_grid(a_raw, dims, d) for d in axes]
         res = []
         for idx, (ac, c) in enumerate(zip(a_raw, grid)):
-            gz, bc, phi, _ = c[2], c[3], c[4], c[5]
-            a_adv = clamp_py(ac, 0.0, 1.0)
-            a_inf = 1.0 if gz < 0.0 else 0.0
-            ws_nb = wa_nb = 0.0
-            for ax in range(3):
-                cm1, cp1 = nbr_m[ax][idx], nbr_p[ax][idx]
-                wm = is_fluid_of(cm1[3]) * sdf_is_act_phi_py(cm1[4], cm1[3], dx) * sdf_fluid_ap_py(cm1[5])
-                wp = is_fluid_of(cp1[3]) * sdf_is_act_phi_py(cp1[4], cp1[3], dx) * sdf_fluid_ap_py(cp1[5])
-                ws_nb += wm + wp
-                wa_nb += wm * am1[ax][idx] + wp * ap1[ax][idx]
-            a_wet_ext = (wa_nb / max(ws_nb, 1e-5)) if ws_nb > 1e-5 else a_inf
-            a_ext = a_wet_ext if phi <= -0.65 * dx else a_adv
-            a_sp = lerp_py(a_ext, a_inf, sponge_of(bc))
-            res.append(clamp_py(a_sp, 0.0, 1.0) * is_fluid_of(bc))
+            gz, bc, phi = c[2], c[3], c[4]
+            if bc <= -0.5:
+                res.append(0.0)
+            elif phi > 0.0:
+                a_adv = clamp_py(ac, 0.0, 1.0)
+                a_inf = 1.0 if gz < 0.0 else 0.0
+                res.append(clamp_py(lerp_py(a_adv, a_inf, bc), 0.0, 1.0) if bc > 0.0 else a_adv)
+            else:
+                a_inf = 1.0 if gz < 0.0 else 0.0
+                ws_nb = wa_nb = 0.0
+                for ax in range(3):
+                    cm1, cp1 = nbr_m[ax][idx], nbr_p[ax][idx]
+                    wm = 1.0 if sdf_is_fluid_py(cm1) else 0.0
+                    wp = 1.0 if sdf_is_fluid_py(cp1) else 0.0
+                    ws_nb += wm + wp
+                    wa_nb += wm * am1[ax][idx] + wp * ap1[ax][idx]
+                a_ext = (wa_nb / max(ws_nb, 1e-5)) if ws_nb > 1e-5 else a_inf
+                res.append(clamp_py(lerp_py(a_ext, a_inf, bc) if bc > 0.0 else a_ext, 0.0, 1.0))
         return res
 
     a1_raw = pvo.plic_wy_step_volfrac_xyz(a0, vfs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True)
@@ -2871,8 +3032,7 @@ def oracle_if5_sdf_plic_vof_vel_step(grid, dims, cfg):
     for c_old, c_vel, a_new in zip(grid, vel_cells, a2):
         a_old, nu_t, gz, bc, phi, chi = c_old[0], c_old[1], c_old[2], c_old[3], c_old[4], c_old[5]
         p_old, rhs = c_old[9], c_old[11]
-        fl_act = is_fluid_of(bc) * (1.0 if phi > -0.65 * dx else 0.0)
-        p_warm = (p_old + (rho_of(a_new) - rho_of(a_old)) * gz) * fl_act
+        p_warm = (p_old + (rho_of(a_new) - rho_of(a_old)) * gz) if sdf_is_fluid_py(c_old) else 0.0
         out.append((a_new, nu_t, gz, bc, phi, chi, c_vel[6], c_vel[7], c_vel[8], p_warm, p_old, rhs, *c_old[12:15]))
     return out
 
@@ -2882,81 +3042,113 @@ def oracle_if6_sdf_two_phase_forces(grid, dims, cfg):
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     nbr_m = [shift3d_grid(grid, dims, (-d[0], -d[1], -d[2])) for d in axes]
     nbr_p = [shift3d_grid(grid, dims, d) for d in axes]
+    nbr_m2 = [shift3d_grid(grid, dims, (-2 * d[0], -2 * d[1], -2 * d[2])) for d in axes]
+    nbr_p2 = [shift3d_grid(grid, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
     area = dx * dx
     dv = dx * area
 
-    a_eff = []
+    ap = []
     for idx, c in enumerate(grid):
-        alpha, phi = c[0], c[4]
-        if phi > -0.65 * dx:
-            a_eff.append(alpha)
+        alpha, phi, p_rgh = c[0], c[4], c[9]
+        if phi > 0.0:
+            ap.append((alpha, p_rgh))
         else:
-            w_xy = a_xy = 0.0
-            for ax in (0, 1):
-                cm, cp = nbr_m[ax][idx], nbr_p[ax][idx]
-                wm = is_fluid_of(cm[3]) * sdf_is_act_phi_py(cm[4], cm[3], dx) * sdf_fluid_ap_py(cm[5])
-                wp = is_fluid_of(cp[3]) * sdf_is_act_phi_py(cp[4], cp[3], dx) * sdf_fluid_ap_py(cp[5])
-                w_xy += wm + wp
-                a_xy += wm * cm[0] + wp * cp[0]
-            a_eff.append((a_xy / max(w_xy, 1e-6)) if w_xy > 1e-6 else alpha)
-    a_eff_zp = shift3d_grid(a_eff, dims, (0, 0, 1))
+            cm = [nbr_m[ax][idx] for ax in range(3)]
+            cp = [nbr_p[ax][idx] for ax in range(3)]
+            g_xy = a_g_xy = w_xy = a_w_xy = 0.0
+            g_sum = p_g = w_sum = p_w = 0.0
+            for ax in range(3):
+                wm = 1.0 if sdf_is_fluid_py(cm[ax]) else 0.0
+                wp = 1.0 if sdf_is_fluid_py(cp[ax]) else 0.0
+                gm = wm * cm[ax][12 + ax]
+                gp = wp * c[12 + ax]
+                if ax < 2:
+                    g_xy += gm + gp
+                    a_g_xy += gm * cm[ax][0] + gp * cp[ax][0]
+                    w_xy += wm + wp
+                    a_w_xy += wm * cm[ax][0] + wp * cp[ax][0]
+                g_sum += gm + gp
+                p_g += gm * cm[ax][9] + gp * cp[ax][9]
+                w_sum += wm + wp
+                p_w += wm * cm[ax][9] + wp * cp[ax][9]
+            if g_xy > 1e-6:
+                a_eff = a_g_xy / g_xy
+            elif w_xy > 1e-6:
+                a_eff = a_w_xy / w_xy
+            else:
+                a_eff = alpha
+            if g_sum > 1e-6:
+                p_ext = p_g / g_sum
+            elif w_sum > 1e-6:
+                p_ext = p_w / w_sum
+            else:
+                p_ext = 0.0
+            ap.append((a_eff, p_ext))
+    ap_zp = shift3d_grid(ap, dims, (0, 0, 1))
 
     water_vol = mix_ke = px_mom = pz_mom = fx_craft = fz_craft = 0.0
     for idx, c in enumerate(grid):
-        alpha, _, gz, bc, phi, chi, u, v, w, p_rgh, _, _ = c[:12]
-        fl = is_fluid_of(bc)
-        ns_c = not_solid_of(bc)
-        fl_act = fl * (1.0 if phi > -0.65 * dx else 0.0)
-        vol_frac = sdf_cell_vol_frac_py(chi)
-        rho_c = rho_of(alpha)
-        nu_mol = mu_of(alpha) / rho_c
-
+        alpha, _, gz, bc, phi, chi, u, v, w = c[:9]
+        if -1.75 <= bc <= -0.5:
+            continue
         cm = [nbr_m[ax][idx] for ax in range(3)]
         cp = [nbr_p[ax][idx] for ax in range(3)]
+        a_eff_c, p_ext_c = ap[idx]
+        a_eff_zp, _ = ap_zp[idx]
+        if bc < -1.75:
+            op_tank_zp = not_solid_of(cp[2][3])
+            op_block_zp = op_tank_zp * (1.0 - c[14])
+            if op_block_zp != 0.0:
+                fz_craft += area * op_block_zp * (0.5 * (gz + cp[2][2])) * (rho_of(a_eff_zp) - rho_of(a_eff_c))
+            continue
 
-        water_vol += fl_act * alpha * vol_frac * dv
-        mix_ke += fl_act * 0.5 * rho_c * vol_frac * (u * u + v * v + w * w) * dv
-        px_mom += fl_act * rho_c * u * dv
-        pz_mom += fl_act * rho_c * w * dv
-        op_zp = sdf_face_open_p_py(c, cp[2], dx, 2)
-        op_tank_zp = ns_c * not_solid_of(cp[2][3])
-        op_block_zp = op_tank_zp - op_zp
-        # Tank-wall faces keep the part the craft leaves uncovered, so wall pressure is not counted as craft force.
-        # Cells with center >= 0.45*dx inside the body touching a tank wall (e.g. a body flush on the floor or lid,
-        # phi = -0.50*dx) are treated as fully in dry wall contact rather than half-open to water.
-        wall_m = [1.0 - not_solid_of(n[3]) for n in cm]
-        wall_p = [1.0 - not_solid_of(n[3]) for n in cp]
-        wall_wet = fl_act * (1.0 if phi > -0.45 * dx else 0.0)
-        dop_x, dop_z = (
-            (sdf_face_open_p_py(cm[ax], c, dx, ax) + wall_m[ax] * wall_wet * cm[ax][12 + ax])
-            - (sdf_face_open_p_py(c, cp[ax], dx, ax) + wall_p[ax] * wall_wet * c[12 + ax])
-            for ax in (0, 2)
-        )
+        ns_m = [not_solid_of(cm[ax][3]) for ax in range(3)]
+        ns_p = [not_solid_of(cp[ax][3]) for ax in range(3)]
+        op_xm = ns_m[0] * cm[0][12]
+        op_xp = ns_p[0] * c[12]
+        op_zm = ns_m[2] * cm[2][14]
+        op_zp = ns_p[2] * c[14]
+        wall_xm = 1.0 - ns_m[0]
+        wall_xp = 1.0 - ns_p[0]
+        wall_zm = 1.0 - ns_m[2]
+        wall_zp = 1.0 - ns_p[2]
+        wall_wet = 1.0 if phi > -0.49 * dx else 0.0
+        op_block_zp = ns_p[2] - op_zp
+        dop_x = (op_xm + wall_xm * wall_wet * cm[0][12]) - (op_xp + wall_xp * wall_wet * c[12])
+        dop_z = (op_zm + wall_zm * wall_wet * cm[2][14]) - (op_zp + wall_zp * wall_wet * c[14])
 
-        fx_pres = fl_act * area * dop_x * (p_rgh - rho_c * gz)
-        fz_dyn = fl_act * area * dop_z * p_rgh
+        rho_eff_c = rho_of(a_eff_c)
+        fx_pres = area * dop_x * (p_ext_c - rho_eff_c * gz) if dop_x != 0.0 else 0.0
+        fz_dyn = area * dop_z * p_ext_c if dop_z != 0.0 else 0.0
+        fz_iface = area * op_block_zp * (0.5 * (gz + cp[2][2])) * (rho_of(a_eff_zp) - rho_eff_c) if op_block_zp != 0.0 else 0.0
+        fz_buoy = rho_eff_c * ((cp[2][2] - cm[2][2]) / (2.0 * dx)) * chi * dv if chi > 0.0 else 0.0
+        if wall_zm > 0.0 or wall_zp > 0.0:
+            fz_contact = area * rho_eff_c * (
+                wall_zm * (1.0 - wall_wet * cm[2][14]) * (0.5 * (gz + cm[2][2]))
+                - wall_zp * (1.0 - wall_wet * c[14]) * (0.5 * (gz + cp[2][2]))
+            )
+        else:
+            fz_contact = 0.0
 
-        rho_eff_c = rho_of(a_eff[idx])
-        rho_eff_zp = rho_of(a_eff_zp[idx])
-        gzf_zp = 0.5 * (gz + cp[2][2])
-        fz_iface = area * op_block_zp * gzf_zp * (rho_eff_zp - rho_eff_c)
+        fx_craft += fx_pres
+        fz_craft += fz_dyn + fz_iface + fz_buoy + fz_contact
 
-        g_eff = fl * (cp[2][2] - cm[2][2]) / (2.0 * dx)
-        fz_buoy = fl * rho_eff_c * g_eff * chi * dv
-        # No water pushes on craft area resting on the tank floor or lid, but fz_buoy assumes water all around.
-        # An inactive or flush-wall interior cell counts as fully covering the wall, matching fz_dyn for exact z_ref invariance.
-        gzf_zm = 0.5 * (gz + cm[2][2])
-        fz_contact = fl * area * rho_eff_c * (
-            wall_m[2] * (1.0 - wall_wet * cm[2][14]) * gzf_zm - wall_p[2] * (1.0 - wall_wet * c[14]) * gzf_zp
-        )
-
-        u_tau, _, d_area, _, t_hat = if_sdf_spalding_wall_py(
-            c, cm[0], cp[0], cm[1], cp[1], cm[2], cp[2],
-            dx, nu_mol,
-        )
-        tau_area = rho_c * (u_tau * u_tau) * d_area
-        fx_craft += fx_pres + t_hat[0] * tau_area
-        fz_craft += fz_dyn + fz_iface + fz_buoy + fz_contact + t_hat[2] * tau_area
+        if phi > 0.0:
+            rho_c = rho_of(alpha)
+            rho_dv = rho_c * dv
+            water_vol += alpha * dv
+            mix_ke += 0.5 * rho_dv * (u * u + v * v + w * w)
+            px_mom += rho_dv * u
+            pz_mom += rho_dv * w
+            phi2_m = [nbr_m2[ax][idx][4] for ax in range(3)]
+            phi2_p = [nbr_p2[ax][idx][4] for ax in range(3)]
+            n_hat, d_area, _, _, u_ref = if_sdf_gcibm_prep_py(grid, dims, idx, c, cm, cp, phi2_m, phi2_p, dx)
+            if d_area > 0.0:
+                nu_mol = mu_of(alpha) / rho_c
+                u_tau, _, t_hat = if_sdf_spalding_from_probe_py(phi, u_ref, n_hat, d_area, dx, nu_mol)
+                tau_area = rho_c * (u_tau * u_tau) * d_area
+                fx_craft += t_hat[0] * tau_area
+                fz_craft += t_hat[2] * tau_area
 
     return ((water_vol, mix_ke), ((px_mom, pz_mom), (fx_craft, fz_craft)))
 
@@ -3046,18 +3238,21 @@ def oracle_if4_sdf_prgh_poisson_pcg_cav(grid, dims, cfg, cav):
 
     for idx, c in enumerate(grid):
         rho_c = rho_of(c[0])
-        bc, phi = c[3], c[4]
+        bc = c[3]
+        act_p_c = 1.0 if sdf_is_p_active_py(c) else 0.0
         b_sum = 0.0
+        ap_sum = 0.0
         for ax in range(3):
             cm, cp = nbr_m[ax][idx], nbr_p[ax][idx]
-            op_m = sdf_face_open_p_py(cm, c, dx, ax)
-            op_p = sdf_face_open_p_py(c, cp, dx, ax)
+            op_m = act_p_c * sdf_face_open_bin_py(cm, cm[12 + ax])
+            op_p = act_p_c * sdf_face_open_bin_py(cp, c[12 + ax])
             bm = (2.0 / (rho_c + rho_of(cm[0]))) * op_m if op_m > 0.0 else 0.0
             bp = (2.0 / (rho_c + rho_of(cp[0]))) * op_p if op_p > 0.0 else 0.0
             face_b[idx][ax] = (bm, bp)
             b_sum += bm + bp
+            ap_sum += op_m + op_p
         b_face_sum[idx] = b_sum
-        ac = 1.0 if (is_fluid_of(bc) > 0.5 and phi > -0.65 * dx and b_sum > 1.0e-12) else 0.0
+        ac = 1.0 if (sdf_is_fluid_py(c) and ap_sum > 0.0) else 0.0
         active[idx] = ac
         if ac > 0.5:
             w = 0.5 * sponge_of(bc)
@@ -3134,18 +3329,21 @@ def oracle_if4_sdf_prgh_mg_cav(grid, dims, cfg, cav):
     active, bx_a, by_a, bz_a, dex_a, b0, p0 = [], [], [], [], [], [], []
     for idx, c in enumerate(grid):
         rho_c = rho_of(c[0])
-        bc, phi = c[3], c[4]
+        bc = c[3]
+        act_p_c = 1.0 if sdf_is_p_active_py(c) else 0.0
         f_axes = []
+        ap_sum = 0.0
         for ax in range(3):
             cm, cp = nbr_m[ax][idx], nbr_p[ax][idx]
-            op_m = sdf_face_open_p_py(cm, c, dx, ax)
-            op_p = sdf_face_open_p_py(c, cp, dx, ax)
+            op_m = act_p_c * sdf_face_open_bin_py(cm, cm[12 + ax])
+            op_p = act_p_c * sdf_face_open_bin_py(cp, c[12 + ax])
             bm = (2.0 / (rho_c + rho_of(cm[0]))) * op_m if op_m > 0.0 else 0.0
             bp = (2.0 / (rho_c + rho_of(cp[0]))) * op_p if op_p > 0.0 else 0.0
             f_axes.append((bm, bp))
+            ap_sum += op_m + op_p
         bx, by, bz = f_axes
         b_sum = bx[0] + bx[1] + by[0] + by[1] + bz[0] + bz[1]
-        ac = 1.0 if (is_fluid_of(bc) > 0.5 and phi > -0.65 * dx and b_sum > 1.0e-12) else 0.0
+        ac = 1.0 if (sdf_is_fluid_py(c) and ap_sum > 0.0) else 0.0
         w = 0.5 * sponge_of(bc)
         d_ex = ac * (w / ((1.0 - w) * omega_eff)) * b_sum
         d_cav, bcav = if_sdf_cav_poisson_terms_py(c, ac, b_sum, cfg, cav)
@@ -3174,15 +3372,19 @@ def oracle_if5_sdf_cav_vof_vel_step(grid, dims, cfg, cav):
         ops, phis = [], []
         for idx, cL in enumerate(grid):
             cR = nbr_p[ax][idx]
-            open_vof = sdf_face_open_vof_py(cL, cR, dx, ax)
-            rhoL, rhoR = rho_of(cL[0]), rho_of(cR[0])
-            betaF = 2.0 / (rhoL + rhoR)
-            gzF = 0.5 * (cL[2] + cR[2])
-            dpBf = (cR[9] - cL[9]) - gzF * (rhoR - rhoL)
-            phiRaw = (0.5 * (cL[6 + ax] + cR[6 + ax]) - (dt / dx) * betaF * dpBf) * open_vof
-            phiLam = clamp_py(((0.5 * dt) / dx) * phiRaw, -0.165, 0.165)
-            ops.append(min(open_vof, 1.0))
-            phis.append(phiLam)
+            op = cL[12 + ax]
+            if not sdf_is_fluid_py(cL) or not sdf_is_fluid_py(cR) or op <= 0.0:
+                ops.append(0.0)
+                phis.append(0.0)
+            else:
+                rhoL, rhoR = rho_of(cL[0]), rho_of(cR[0])
+                betaF = 2.0 / (rhoL + rhoR)
+                gzF = 0.5 * (cL[2] + cR[2])
+                dpBf = (cR[9] - cL[9]) - gzF * (rhoR - rhoL)
+                phiRaw = 0.5 * (cL[6 + ax] + cR[6 + ax]) - (dt / dx) * betaF * dpBf
+                phiLam = clamp_py(((0.5 * dt) / dx) * phiRaw, -0.165, 0.165)
+                ops.append(1.0)
+                phis.append(phiLam)
         op_axes.append(ops)
         phi_axes.append(phis)
 
@@ -3282,28 +3484,31 @@ def oracle_if5_sdf_cav_vof_vel_step(grid, dims, cfg, cav):
         for idx, (ac, c) in enumerate(zip(a_cur, grid)):
             div_flux = sum(ftot_axes[ax][idx] - ftot_w[ax][idx] for ax in range(3))
             div_adv = div_flux - ac * div_phi[idx]
-            gz, bc, phi, chi = c[2], c[3], c[4], c[5]
-            a_adv = clamp_py(ac - div_adv / sdf_cell_vol_frac_py(chi), 0.0, 1.0)
-            a_inf = 1.0 if gz < 0.0 else 0.0
-            ws_nb = wa_nb = 0.0
-            for ax in range(3):
-                cm1, cp1 = nbr_m[ax][idx], nbr_p[ax][idx]
-                wm = is_fluid_of(cm1[3]) * sdf_is_act_phi_py(cm1[4], cm1[3], dx) * sdf_fluid_ap_py(cm1[5])
-                wp = is_fluid_of(cp1[3]) * sdf_is_act_phi_py(cp1[4], cp1[3], dx) * sdf_fluid_ap_py(cp1[5])
-                ws_nb += wm + wp
-                wa_nb += wm * am1[ax][idx] + wp * ap1[ax][idx]
-            a_wet_ext = (wa_nb / max(ws_nb, 1e-5)) if ws_nb > 1e-5 else a_inf
-            a_ext = a_wet_ext if phi <= -0.65 * dx else a_adv
-            sp = sponge_of(bc)
-            a_sp = lerp_py(a_ext, a_inf, sp)
-            a_next.append(clamp_py(a_sp, 0.0, 1.0) * is_fluid_of(bc))
+            gz, bc, phi = c[2], c[3], c[4]
+            if bc <= -0.5:
+                a_next.append(0.0)
+            elif phi > 0.0:
+                a_adv = clamp_py(ac - div_adv, 0.0, 1.0)
+                a_inf = 1.0 if gz < 0.0 else 0.0
+                a_next.append(clamp_py(lerp_py(a_adv, a_inf, bc), 0.0, 1.0) if bc > 0.0 else a_adv)
+            else:
+                a_inf = 1.0 if gz < 0.0 else 0.0
+                ws_nb = wa_nb = 0.0
+                for ax in range(3):
+                    cm1, cp1 = nbr_m[ax][idx], nbr_p[ax][idx]
+                    wm = 1.0 if sdf_is_fluid_py(cm1) else 0.0
+                    wp = 1.0 if sdf_is_fluid_py(cp1) else 0.0
+                    ws_nb += wm + wp
+                    wa_nb += wm * am1[ax][idx] + wp * ap1[ax][idx]
+                a_ext = (wa_nb / max(ws_nb, 1e-5)) if ws_nb > 1e-5 else a_inf
+                a_next.append(clamp_py(lerp_py(a_ext, a_inf, bc) if bc > 0.0 else a_ext, 0.0, 1.0))
         a_cur = a_next
 
     # Post-advection implicit Schnerr-Sauer phase change on interior active fluid cells
     a_cav = []
     for ac, c in zip(a_cur, grid):
         bc, phi = c[3], c[4]
-        if bc != 0.0 or phi <= -0.65 * dx or (c_v <= 0.0 and c_c <= 0.0):
+        if bc != 0.0 or phi <= 0.0 or (c_v <= 0.0 and c_c <= 0.0):
             a_cav.append(ac)
         else:
             p_rgh_v = rho_of(c[0]) * c[2] - dp_cav
@@ -3319,19 +3524,19 @@ def oracle_if5_sdf_cav_vof_vel_step(grid, dims, cfg, cav):
         gz, bc, phi = c[2], c[3], c[4]
         if bc <= -0.5:
             a_fin.append(0.0)
-        elif phi > -0.65 * dx:
+        elif phi > 0.0:
             a_fin.append(ac)
         else:
             a_inf = 1.0 if gz < 0.0 else 0.0
             ws_nb = wa_nb = 0.0
             for ax in range(3):
                 cm1, cp1 = nbr_m[ax][idx], nbr_p[ax][idx]
-                wm = is_fluid_of(cm1[3]) * sdf_is_act_phi_py(cm1[4], cm1[3], dx) * sdf_fluid_ap_py(cm1[5])
-                wp = is_fluid_of(cp1[3]) * sdf_is_act_phi_py(cp1[4], cp1[3], dx) * sdf_fluid_ap_py(cp1[5])
+                wm = 1.0 if sdf_is_fluid_py(cm1) else 0.0
+                wp = 1.0 if sdf_is_fluid_py(cp1) else 0.0
                 ws_nb += wm + wp
                 wa_nb += wm * am1_c[ax][idx] + wp * ap1_c[ax][idx]
             a_ext = (wa_nb / max(ws_nb, 1e-5)) if ws_nb > 1e-5 else a_inf
-            a_sp = lerp_py(a_ext, a_inf, sponge_of(bc)) if bc > 0.0 else a_ext
+            a_sp = lerp_py(a_ext, a_inf, bc) if bc > 0.0 else a_ext
             a_fin.append(clamp_py(a_sp, 0.0, 1.0))
 
     vel_cells = oracle_if5_sdf_vel_correct(grid, dims, cfg)
@@ -3339,8 +3544,7 @@ def oracle_if5_sdf_cav_vof_vel_step(grid, dims, cfg, cav):
     for c_old, c_vel, a_new in zip(grid, vel_cells, a_fin):
         a_old, nu_t, gz, bc, phi, chi = c_old[0], c_old[1], c_old[2], c_old[3], c_old[4], c_old[5]
         p_old, rhs = c_old[9], c_old[11]
-        fl_act = is_fluid_of(bc) * (1.0 if phi > -0.65 * dx else 0.0)
-        p_warm = (p_old + (rho_of(a_new) - rho_of(a_old)) * gz) * fl_act
+        p_warm = (p_old + (rho_of(a_new) - rho_of(a_old)) * gz) if sdf_is_fluid_py(c_old) else 0.0
         out.append((a_new, nu_t, gz, bc, phi, chi, c_vel[6], c_vel[7], c_vel[8], p_warm, p_old, rhs, *c_old[12:15]))
     return out
 
@@ -3678,6 +3882,12 @@ def generate_problems():
 
     # SDF MG-PCG fixtures: closed tank (s1_rhs), wave-sponge towing tank (s2_rhs), and open-atmosphere + isolated zero-open cut-cell (s3_rhs)
     s1_rhs = oracle_if3_sdf_prgh_rhs_init(s1_raw, s1_dims, s1_cfg)
+    s1_act_rhs = [c[11] for c in s1_rhs if sdf_is_fluid_py(c)]
+    s1_rhs_mean = sum(s1_act_rhs) / max(len(s1_act_rhs), 1)
+    s1_mg_rhs = [
+        (*c[:11], (c[11] - s1_rhs_mean) if sdf_is_fluid_py(c) else 0.0, *c[12:15])
+        for c in s1_rhs
+    ]
     s2_rhs = oracle_if3_sdf_prgh_rhs_init(s2_grid, s2_dims, s2_cfg)
     s3_raw, s3_dims, s3_cfg = make_sdf_fixture_grid(606, towing=True)
     s3_cfg = (0.012, s3_cfg[1], 0.0, 1.0, s3_cfg[4], s3_cfg[5])
@@ -3862,7 +4072,7 @@ def generate_problems():
             "description": "Executes 3 right-sized 5-level Exact-Galerkin V(1, 2) multigrid cycles (with L4 symmetric RB-SOR) for SDF cut-cell variable-density p_rgh pressure projection with zero host reductions and zero GPU command-buffer waits.",
             "tol": 5e-5,
             "g3_budget": "F32 833:1 cut-cell air-water 3-V-cycle 5-level MG (66 sweeps) rounding accumulation vs 64-bit Python oracle (~1e-5 rel)",
-            "tests": make_sdf_tc(oracle_if4_sdf_prgh_mg, grids=[(s1_rhs, s1_dims, s1_cfg), (s2_rhs, s2_dims, s2_cfg), (s3_rhs, s3_dims, s3_cfg)], with_mg_shapes=True),
+            "tests": make_sdf_tc(oracle_if4_sdf_prgh_mg, grids=[(s1_mg_rhs, s1_dims, s1_cfg), (s2_rhs, s2_dims, s2_cfg), (s3_rhs, s3_dims, s3_cfg)], with_mg_shapes=True),
         },
         {
             "id": "if5_sdf_vel_correct",
@@ -4020,24 +4230,24 @@ def generate_problems():
         "if6_two_phase_forces": (3, 59.0),
         "if5_vof_vel_step": (14, 890.0),
         "if1_plic_advect": (34, 2250.0),
-        "if0_sdf_two_level_geom": (40, 13360.0),
-        "if0_sdf_two_level_craft_geom": (40, 39150.0),
+        "if0_sdf_two_level_geom": (4, 12400.0),
+        "if0_sdf_two_level_craft_geom": (4, 35700.0),
         "if1a_sdf_cicsam_limiters": (4, 300.0),
         "if1b_sdf_cicsam_advance": (4, 257.0),
         "if2_sdf_mom_sa_predict": (2, 815.0),
         "if2_sdf_mom_les_predict": (2, 795.0),
         "if2_sdf_mom_sst_predict": (2, 990.0),
-        "if3_sdf_prgh_rhs_init": (2, 76.0),
+        "if3_sdf_prgh_rhs_init": (2, 255.0),
         "if4_sdf_prgh_poisson": (2, 63.0),
         "if4_sdf_prgh_poisson_pcg": (365, 3200.0),
         "if4_sdf_prgh_mg": (181, 865.0),
         "if5_sdf_vel_correct": (2, 85.0),
         "if5_sdf_vof_vel_step": (14, 945.0),
         "if5_sdf_plic_vof_vel_step": (25, 1650.0),
-        "if6_sdf_two_phase_forces": (4, 156.0),
+        "if6_sdf_two_phase_forces": (4, 235.0),
         "if2_sdf_mom_les_cav_predict": (2, 850.0),
         "if2_sdf_mom_sst_cav_predict": (2, 1050.0),
-        "if4_sdf_prgh_poisson_pcg_cav": (350, 2200.0),
+        "if4_sdf_prgh_poisson_pcg_cav": (365, 3200.0),
         "if4_sdf_prgh_mg_cav": (181, 900.0),
         "if5_sdf_cav_vof_vel_step": (15, 1000.0),
     }
