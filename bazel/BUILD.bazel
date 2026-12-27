@@ -17,6 +17,7 @@ lam_py_test(
     data = [
         "//stdlib:build_sync_srcs",
         "//lam_ad:build_sync_srcs",
+        "//lam_cad:build_sync_srcs",
         "//lam_froude:build_sync_srcs",
         "//lam_hullwave:build_sync_srcs",
         "//lam_hydro:build_sync_srcs",

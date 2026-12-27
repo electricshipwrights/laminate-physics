@@ -1,0 +1,31 @@
+load(":defs.bzl", "swift_lamp")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "build_sync_srcs",
+    srcs = ["BUILD.bazel"],
+    visibility = ["//bazel:__pkg__"],
+)
+
+# cad_import.lamp: native Swift plugin that reads STEP, IGES and Rhino 3DM files.
+# Unlike the other plugins it is not compiled from a .lay corpus: `package_lamp.sh` builds the
+# SwiftPM package in this directory and ships `cad_import.guide.md` in the bundle as `guide.md`.
+# Unit tests run with `swift test --package-path lam_cad`.
+swift_lamp(
+    name = "cad_import_lamp",
+    srcs = [
+        "Package.swift",
+        "cad_import.guide.md",
+    ] + glob(["Sources/**"]),
+    bundle_name = "cad_import",
+    script = "package_lamp.sh",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+# CAD files with closed-form volumes and areas (regenerate with tools/gen_fixtures.sh).
+filegroup(
+    name = "fixtures",
+    srcs = glob(["Tests/CadImportTests/Fixtures/*"]),
+)

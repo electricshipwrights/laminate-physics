@@ -27,6 +27,7 @@ New features, benchmarks, demos, and optimization workflows MUST build on the **
 
 ### Active Solver Selection Quick Map
 
+- **CAD file import (STEP / IGES / Rhino 3DM → outward `MeshTri[F32]` triangles for `lam_sdf_brick/sdf_mesh_bake.lay`):** `lam_cad` (`cad_import.lamp`, a native Swift plugin rather than a `.lay` corpus; `swift test --package-path lam_cad`)
 - **Hydrostatics, GZ, B-spline hull CAD, roll-damping co-design:** `lam_hydro` (`hydrostatics.lay`, `hull_cad.lay`, `hull_roll_opt.lay`)
 - **Fast steady/unsteady wave drag, 6-DOF inviscid seakeeping, lifting hydrofoils:** `lam_hullwave` (forward GPU) and `lam_hullwave/hullwave_grad{,_2dof}.lay` / `hullwave_vlm_grad.lay` (`@grad`)
 - **Fast 6-DOF frequency-domain RAO polars & `@grad` strip theory:** `lam_seakeeping/seakeeping_strip.lay`
