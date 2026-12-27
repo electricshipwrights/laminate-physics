@@ -1,0 +1,21 @@
+{
+ "suite": "les_tandem",
+ "started_utc": "2026-12-27T13:33:32Z",
+ "git_sha": "2f0feb42b843a49b2c6ec1c54d422bcfd03bd746",
+ "sources_dirty": true,
+ "sources_digest": "5b4dad2b47fadc5e10e6",
+ "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
+ "lam_bin_pinned": true,
+ "host": {
+  "os": "Darwin 24.6.0",
+  "machine": "arm64",
+  "cpu": "Apple M4 Max",
+  "mem_gb": 36
+ },
+ "command": "python3 scripts/run_les_tandem_wake.py",
+ "wall_s": 26.4,
+ "exit_code": 0,
+ "status": "ok",
+ "status_lines": [],
+ "result_sha256": "a5207b4a0708f542dec59ada15111dd10f2b1c311db6d3c1d7d911bdf9b83cc2"
+}

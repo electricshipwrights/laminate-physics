@@ -1,0 +1,21 @@
+{
+ "suite": "journee",
+ "started_utc": "2026-12-27T12:26:31Z",
+ "git_sha": "2f0feb42b843a49b2c6ec1c54d422bcfd03bd746",
+ "sources_dirty": false,
+ "sources_digest": "2bf5930174677217a962",
+ "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
+ "lam_bin_pinned": true,
+ "host": {
+  "os": "Darwin 24.6.0",
+  "machine": "arm64",
+  "cpu": "Apple M4 Max",
+  "mem_gb": 36
+ },
+ "command": "python3 scripts/validate_seakeeping_journee.py --strict",
+ "wall_s": 649.7,
+ "exit_code": 0,
+ "status": "ok",
+ "status_lines": [],
+ "result_sha256": "a1ca209670c0c5170a445837d46ff1f7049eda76ec34c725a4cf9381659c33ce"
+}

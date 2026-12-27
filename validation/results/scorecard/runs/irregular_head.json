@@ -1,0 +1,21 @@
+{
+ "suite": "irregular_head",
+ "started_utc": "2026-12-27T12:39:51Z",
+ "git_sha": "2f0feb42b843a49b2c6ec1c54d422bcfd03bd746",
+ "sources_dirty": false,
+ "sources_digest": "f2f02c2645a1d1394912",
+ "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
+ "lam_bin_pinned": true,
+ "host": {
+  "os": "Darwin 24.6.0",
+  "machine": "arm64",
+  "cpu": "Apple M4 Max",
+  "mem_gb": 36
+ },
+ "command": "python3 scripts/run_seakeeping_irregular.py --tank head",
+ "wall_s": 152.6,
+ "exit_code": 0,
+ "status": "ok",
+ "status_lines": [],
+ "result_sha256": "0a329585a4f53c1e840b343e98cb7663c794b49fc9a245322388a97c4f386d5d"
+}

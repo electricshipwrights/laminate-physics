@@ -1,0 +1,21 @@
+{
+ "suite": "lit_viscous",
+ "started_utc": "2026-12-27T12:10:18Z",
+ "git_sha": "2f0feb42b843a49b2c6ec1c54d422bcfd03bd746",
+ "sources_dirty": true,
+ "sources_digest": "860be0d62fce8f9babb3",
+ "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
+ "lam_bin_pinned": true,
+ "host": {
+  "os": "Darwin 24.6.0",
+  "machine": "arm64",
+  "cpu": "Apple M4 Max",
+  "mem_gb": 36
+ },
+ "command": "python3 scripts/validate_literature_viscous.py --only suboff,interfoam,wadlin,seakeeping --json-out validation/results/scorecard/raw/lit_viscous.json",
+ "wall_s": 629.9,
+ "exit_code": 0,
+ "status": "ok",
+ "status_lines": [],
+ "result_sha256": "d46c31c878858b078a3935e861535ea0c5c6f9bcceca34cc8b79826338ddeae7"
+}

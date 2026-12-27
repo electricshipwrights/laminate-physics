@@ -1,0 +1,21 @@
+{
+ "suite": "interfoam_dambreak",
+ "started_utc": "2026-12-27T11:29:52Z",
+ "git_sha": "2f0feb42b843a49b2c6ec1c54d422bcfd03bd746",
+ "sources_dirty": false,
+ "sources_digest": "e3b58ddee26f4f56a39c",
+ "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
+ "lam_bin_pinned": true,
+ "host": {
+  "os": "Darwin 24.6.0",
+  "machine": "arm64",
+  "cpu": "Apple M4 Max",
+  "mem_gb": 36
+ },
+ "command": "python3 scripts/run_interfoam_dambreak.py",
+ "wall_s": 13.6,
+ "exit_code": 0,
+ "status": "ok",
+ "status_lines": [],
+ "result_sha256": "9aa7e66e89ab17ef990c54b87f5ecaa12d2c65f433415eb96d3a590cbb6aa15d"
+}

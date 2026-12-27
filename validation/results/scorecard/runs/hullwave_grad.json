@@ -1,0 +1,41 @@
+{
+ "suite": "hullwave_grad",
+ "started_utc": "2026-12-27T11:23:29Z",
+ "git_sha": "2f0feb42b843a49b2c6ec1c54d422bcfd03bd746",
+ "sources_dirty": false,
+ "sources_digest": "8a75ebc1ad2753a4c350",
+ "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
+ "lam_bin_pinned": true,
+ "host": {
+  "os": "Darwin 24.6.0",
+  "machine": "arm64",
+  "cpu": "Apple M4 Max",
+  "mem_gb": 36
+ },
+ "command": "python3 scripts/validate_hullwave_grad.py",
+ "wall_s": 152.4,
+ "exit_code": 0,
+ "status": "ok",
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "Test 5.1 (all 4 surface-piercing Laplace & Anderson steady solves converged)"
+  },
+  {
+   "status": "pass",
+   "text": "Test 5.2 (surface-piercing Wigley d'Alembert == 0 & multi-grid Anderson convergence)"
+  },
+  {
+   "status": "pass",
+   "text": "Test 5.3 (SP 7x6x6 & Wigley 65x32x10 pose FD spot-checks passed)"
+  },
+  {
+   "status": "pass",
+   "text": "Test 5.4 (3 micro-brackets & cg.y = 16 mm regression verified)"
+  },
+  {
+   "status": "pass",
+   "text": "Test 5.5 (2-DOF free-trim equilibrium, coupled @grad FD, and constant-displacement shape opt verified)"
+  }
+ ]
+}

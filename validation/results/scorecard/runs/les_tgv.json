@@ -1,0 +1,21 @@
+{
+ "suite": "les_tgv",
+ "started_utc": "2026-12-27T13:32:23Z",
+ "git_sha": "2f0feb42b843a49b2c6ec1c54d422bcfd03bd746",
+ "sources_dirty": true,
+ "sources_digest": "75d6f4379c3e7c982672",
+ "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
+ "lam_bin_pinned": true,
+ "host": {
+  "os": "Darwin 24.6.0",
+  "machine": "arm64",
+  "cpu": "Apple M4 Max",
+  "mem_gb": 36
+ },
+ "command": "python3 scripts/run_les_taylor_green.py",
+ "wall_s": 69.1,
+ "exit_code": 0,
+ "status": "ok",
+ "status_lines": [],
+ "result_sha256": "94e5eb5b3bbc47b268f62f664702d201e664e5430f3543be670d6e2b6bc5edc6"
+}

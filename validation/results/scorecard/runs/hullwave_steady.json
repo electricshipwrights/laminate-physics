@@ -1,0 +1,25 @@
+{
+ "suite": "hullwave_steady",
+ "started_utc": "2026-12-27T05:54:24Z",
+ "git_sha": "2f0feb42b843a49b2c6ec1c54d422bcfd03bd746",
+ "sources_dirty": false,
+ "sources_digest": "573fcd45ec9d6ee7afb5",
+ "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
+ "lam_bin_pinned": true,
+ "host": {
+  "os": "Darwin 24.6.0",
+  "machine": "arm64",
+  "cpu": "Apple M4 Max",
+  "mem_gb": 36
+ },
+ "command": "python3 scripts/validate_hullwave_steady.py",
+ "wall_s": 13.7,
+ "exit_code": 0,
+ "status": "ok",
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "TEST 4.1 (exact discrete FV Jacobian inverse on GPU)"
+  }
+ ]
+}
