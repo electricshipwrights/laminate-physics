@@ -681,19 +681,29 @@ def _run_amc_naca0009_grid(
             origin = (-(0.5 + 1.8) * c_root, y0 - dx, z0 - dx + z_off * dx)
             st: np.ndarray = _bake_foil3d_state(gdir, base_st, far_hull, foil, dims, origin, dx, eps)
             cl_hist = []
-            for steps in chunk_steps:
+            aux_cur, aux_nxt = os.path.join(pdir, "aux_a.bin"), os.path.join(pdir, "aux_b.bin")
+            for k, steps in enumerate(chunk_steps):
                 with open(in_p, "wb") as f:
                     st.tofile(f)
                     tail.tofile(f)
+                # Each call starts the SST (k, omega) buffer from zero unless the previous chunk's is handed back in.
+                # LES and SA pipelines have no such buffer and read and write nothing here.
+                cmd = [os.path.join(pdir, "pipe_metal"), in_p, out_p, str(steps)]
+                if k > 0:
+                    cmd += ["--aux-in", aux_cur]
+                if k < len(chunk_steps) - 1:
+                    cmd += ["--aux-out", aux_nxt]
                 t0 = time.perf_counter()
-                subprocess.run([os.path.join(pdir, "pipe_metal"), in_p, out_p, str(steps)], check=True, capture_output=True)
+                subprocess.run(cmd, check=True, capture_output=True)
                 t_gpu += time.perf_counter() - t0
+                aux_cur, aux_nxt = aux_nxt, aux_cur
                 st = np.fromfile(out_p, dtype=np.float32)
                 _, fx, fz = _run_if6_diag(ddir, st, tail, n_cells)
                 cl_hist.append(fz / qS)
             my, fx_v, _ = _run_if6_pressure_moment_y(ddir, st, tail, dims, origin, dx)
-            os.remove(in_p)
-            os.remove(out_p)
+            for tmp_p in (in_p, out_p, aux_cur, aux_nxt):
+                if os.path.exists(tmp_p):
+                    os.remove(tmp_p)
             cls.append(fz / qS)
             cds.append(fx / qS)
             cdvs.append(fx_v / qS)
@@ -702,7 +712,7 @@ def _run_amc_naca0009_grid(
 
         cl, cd, cd_v, cm = _mean(cls), _mean(cds), _mean(cdvs), _mean(cms)
         m = efd[alpha]
-        drift = max(abs(h[-1] - h[-2]) / abs(h[-1]) for h in hists)
+        drift = max(abs(h[-1] - h[-2]) / max(abs(h[-1]), 1e-12) for h in hists)
         row = {
             "alpha_deg": alpha,
             "CL": round(cl, 5),
@@ -943,6 +953,9 @@ def evaluate_gates(results: dict, baselines: dict) -> tuple[list[str], list[str]
             # Offset 0 puts the chord plane on a cell face, so that grid is mirror-symmetric and zero-incidence lift is exact
             if abs(w["CL_a0_by_offset"][0]) > 0.002:
                 reg_fail.append(f"Helmbold AR={ar} a=0 aligned-grid |CL|={abs(w['CL_a0_by_offset'][0]):.5f} > 0.002")
+            # The offsets map onto each other under a z mirror, so their zero-incidence lifts cancel in the mean
+            if abs(w["CL_a0"]) > 0.002:
+                reg_fail.append(f"Helmbold AR={ar} a=0 offset-mean |CL|={abs(w['CL_a0']):.5f} > 0.002")
             max_rel = reg.get(f"helmbold_ar{int(ar)}_cl_rel_max", 0.12)
             if w["CL_rel_err"] > max_rel:
                 reg_fail.append(f"Helmbold AR={ar} offset-mean CL_rel={w['CL_rel_err']:.3f} > {max_rel}")
