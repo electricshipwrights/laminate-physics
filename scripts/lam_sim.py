@@ -588,6 +588,17 @@ def _patch_metal_driver_for_batching(driver_src: str, fn_name: str) -> str:
     # Any remaining mid-function flushes use _cb_ptr / _enc_ptr
     body = body.replace("lam_flush_gpu(&cb, &enc);", "lam_flush_gpu(_cb_ptr, _enc_ptr);")
 
+    # Track hardware GPU time across any mid-kernel flushes (e.g. PCG / adaptive-CFL fold reductions).
+    prefix = "static double _lam_internal_gpu_ms = 0.0;\n" + prefix
+    _flush_pat = "if (*cb != nil) { [*cb commit]; [*cb waitUntilCompleted]; *cb = nil; }"
+    if "lam_flush_gpu(" in prefix:
+        if _flush_pat not in prefix:
+            raise RuntimeError("lam_flush_gpu body changed; update _patch_metal_driver_for_batching timing hook")
+        prefix = prefix.replace(
+            _flush_pat,
+            "if (*cb != nil) { [*cb commit]; [*cb waitUntilCompleted]; _lam_internal_gpu_ms += ((*cb).GPUEndTime - (*cb).GPUStartTime) * 1e3; *cb = nil; }",
+        )
+
     # Also keep a helper that records GPU time when flushing
     return prefix + f"static void {fn_name}_metal_encode({new_params}) {{" + body
 
@@ -980,22 +991,25 @@ def _build_metal_bench_or_sim(
             "        id<MTLBuffer> _cur_in = _in_0;",
             "        id<MTLBuffer> _cur_out = _out_0;",
             *m_aux_decl,
+            "        _lam_internal_gpu_ms = 0.0;",
             "        for (int _s = 0; _s < steps; _s++) {",
             f"            {abi.fn_name}_metal_encode({', '.join(sim_args)});",
             "            id<MTLBuffer> _tmp = _cur_in; _cur_in = _cur_out; _cur_out = _tmp;",
             *m_aux_swap,
             "            if (((_s + 1) % 64) == 0) { gpu_ms += lam_flush_timed(&cb, &enc); }",
             "        }",
-            "        gpu_ms += lam_flush_timed(&cb, &enc);",
+            "        gpu_ms += lam_flush_timed(&cb, &enc) + _lam_internal_gpu_ms; _lam_internal_gpu_ms = 0.0;",
             "        _out_0 = _cur_in;",
             *m_aux_fini,
         ])
     else:
         lines.extend([
+            "        _lam_internal_gpu_ms = 0.0;",
             "        for (int _s = 0; _s < steps; _s++) {",
             f"            {abi.fn_name}_metal_encode({', '.join(call_args)});",
             "            gpu_ms += lam_flush_timed(&cb, &enc);",
             "        }",
+            "        gpu_ms += _lam_internal_gpu_ms; _lam_internal_gpu_ms = 0.0;",
         ])
 
     lines.extend([
@@ -1605,6 +1619,7 @@ def compile_kernel_modules(
                     *[f"    _aux_m_flip_{pair_id} ^= 1;" for pair_id in range(len(aux_pairs))],
                     "    if (fault_out) *fault_out |= _flt;",
                     "}",
+                    f"double lam_mod_m_take_gpu_ms_{idx}(void) {{ double v = _lam_internal_gpu_ms; _lam_internal_gpu_ms = 0.0; return v; }}",
                 ])
             else:
                 m_mod.append(
@@ -1640,6 +1655,7 @@ def compile_kernel_modules(
                 ])
                 m_mod.extend(emit_write_val(m_abi.outputs[0].c_type, "_out_s", "_wp", m_abi.structs, "    "))
                 m_mod.append("}")
+                m_mod.append(f"double lam_mod_m_take_gpu_ms_{idx}(void) {{ double v = _lam_internal_gpu_ms; _lam_internal_gpu_ms = 0.0; return v; }}")
 
             m_mod_src = os.path.join(kdir, "mod_m.m")
             m_mod_obj = os.path.join(kdir, "mod_m.o")
@@ -1812,6 +1828,8 @@ int main(int argc, char** argv) {{
         return pipe_c_bin, ""
 
     m_init_decls = [f"extern void lam_mod_m_init_{i}(id<MTLDevice>);" for i in range(len(unique))]
+    m_gpu_decls = [f"extern double lam_mod_m_take_gpu_ms_{i}(void);" for i in range(len(unique))]
+    m_gpu_adds = "\n        ".join(f"gpu_ms += lam_mod_m_take_gpu_ms_{i}();" for i in range(len(unique)))
     m_load_decls = [f"extern int lam_mod_m_load_aux_{i}(id<MTLDevice>, int32_t, const float*, FILE*);" for i in range(len(unique))]
     m_save_decls = [f"extern int lam_mod_m_save_aux_{i}(int32_t, const float*, FILE*);" for i in range(len(unique))]
     m_enc_decls = [
@@ -1839,6 +1857,7 @@ int main(int argc, char** argv) {{
 #include <string.h>
 
 {chr(10).join(m_init_decls)}
+{chr(10).join(m_gpu_decls)}
 {chr(10).join(m_load_decls)}
 {chr(10).join(m_save_decls)}
 {chr(10).join(m_enc_decls)}
@@ -1921,6 +1940,7 @@ int main(int argc, char** argv) {{
             }}
         }}
         gpu_ms += flush_timed(&cb, &enc);
+        {m_gpu_adds}
         fault_bits |= *(const uint32_t*)[fault_buf contents];
         if (fault_bits != 0u) {{
             fprintf(stderr, "FATAL: pipeline Metal runtime fault at step %d (fault=0x%x)\\n", steps, fault_bits);
@@ -2054,38 +2074,42 @@ def check_cfl_limits(
     state,
     dx: float,
     dt: float,
-    n_subcycles: int = 2,
+    n_subcycles: int = 16,
     vel_slice: tuple[int, int] = (4, 7),
     bc_index: int | None = 3,
     bc_fluid_min: float = -0.5,
+    co_vel_limit: float = 2.5,
     label: str = "",
     warn: bool = True,
     raise_on_vel_cap: bool = False,
 ) -> tuple[float, int, int]:
     """
     Inspects active fluid-cell velocity components against BOTH two-phase CFL ceilings
-    so silent clamping is made observable to hosts and tests (REVIEW.md P1-2):
-      1. VOF face-Courant ceiling (`stdlib/vof.lam` `projectedFaceCourant`):
-         `Co_vof = 0.165 * n_subcycles` (`0.33 * dx / dt` for `n_subcycles=2`).
-         Entering the band `Co_vof <= Co < 0.5` silently caps interface transport speed
-         and breaks discrete face-flux divergence even while cell velocities remain unclamped.
-      2. Velocity projection safety guard (`lam_interfoam/interfoam.lam` `if5VelCorrectCell`):
-         `Co_vel = 0.5` (`uCap = 0.5 * dx / max(dt, 1e-12)`).
-         Components at/above `0.99 * Co_vel` hit the safety guard and violate discrete `div(u) = 0`.
+    so silent clamping is made observable to hosts and tests (REVIEW.md P1-2 / #174):
+      1. Adaptive VOF face-Courant ceiling (`stdlib/vof.lam` `vofAdaptiveSubcycles`):
+         `Co_vof = 0.165 * n_subcycles` (`2.64 * dx / dt` for the adaptive `n_subcycles=16`
+         ceiling; pass `n_subcycles=2` to check the legacy 2-subcycle `0.33 * dx / dt` band).
+      2. Velocity projection overflow safety guard (`lam_interfoam` / `lam_seakeeping`):
+         `Co_vel = 2.5` (`uCap = 2.5 * dx / max(dt, 1e-12)` by default, aligned with the
+         16-subcycle adaptive VOF range). Components at/above `0.99 * Co_vel` hit the
+         overflow guard and violate discrete `div(u) = 0`.
 
     Accepts either a full cell-state tensor `(..., C)` (default `interFoam` 10-float layout with
     `bc` at `bc_index=3` and `(u, v, w)` at `vel_slice=(4, 7)`) or a raw velocity array `(..., 3)`.
 
     Returns `(max_co, n_vof_capped, n_vel_capped)` and emits a loud `WARNING` to `stderr`
-    whenever either band (`Co_vof <= Co < 0.5` or `Co >= 0.5`) is entered.
+    whenever either ceiling is reached.
     """
     import numpy as np
 
     arr = np.asarray(state, dtype=np.float64)
     if arr.ndim == 0 or arr.size == 0:
         return 0.0, 0, 0
-    if dx <= 0.0 or dt <= 0.0 or n_subcycles <= 0:
-        raise ValueError(f"dx, dt, and n_subcycles must be positive: dx={dx}, dt={dt}, n_subcycles={n_subcycles}")
+    if dx <= 0.0 or dt <= 0.0 or n_subcycles <= 0 or co_vel_limit <= 0.0:
+        raise ValueError(
+            f"dx, dt, n_subcycles, and co_vel_limit must be positive: "
+            f"dx={dx}, dt={dt}, n_subcycles={n_subcycles}, co_vel_limit={co_vel_limit}"
+        )
 
     if arr.shape[-1] == 3:
         vel = arr
@@ -2101,7 +2125,6 @@ def check_cfl_limits(
         return 0.0, 0, 0
 
     co_vof_limit = 0.165 * float(n_subcycles)
-    co_vel_limit = 0.5
     vel_abs = np.abs(vel)
     co = vel_abs * (dt / dx)
     max_co = float(np.max(co))
@@ -2120,13 +2143,13 @@ def check_cfl_limits(
             f"max_Co={max_co:.4f} (max|u_i|={u_max:.4f} m/s vs uCap={u_vel_cap:.4f} m/s), "
             f"n_vel_capped={n_vel_capped}, n_vof_capped={n_vof_capped} "
             f"(VOF limit Co={co_vof_limit:.3f}, u={u_vof_cap:.4f} m/s). "
-            f"Clamped cells violate discrete div(u)=0; reduce dt for Co < 0.30.",
+            f"Clamped cells violate discrete div(u)=0; reduce dt.",
             file=sys.stderr,
         )
     elif warn and n_vof_capped > 0:
         print(
             f"WARNING {prefix}CFL VOF face-Courant ceiling exceeded "
-            f"({co_vof_limit:.3f} <= Co < {co_vel_limit:.2f}): "
+            f"(Co >= {co_vof_limit:.3f}): "
             f"max_Co={max_co:.4f} (max|u_i|={u_max:.4f} m/s vs VOF cap={u_vof_cap:.4f} m/s), "
             f"n_vof_capped={n_vof_only}, n_vel_capped=0. "
             f"Interface speed is capped and discrete flux divergence is broken; "

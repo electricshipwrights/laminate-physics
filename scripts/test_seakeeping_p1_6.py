@@ -471,12 +471,12 @@ def test_sa_diffusive_cfl_cap_and_stability(lam_bin, work_dir):
 
 
 def test_sk5_cfl_velocity_cap(lam_bin, work_dir):
-    print("\n=== [Test 5] P1-2 sk5_vel_correct CFL-derived velocity ceiling (uCap = 0.5*dx/dt) ===")
+    print("\n=== [Test 5] #174 sk5_vel_correct CFL-derived overflow ceiling (uCap = 2.5*dx/dt) ===")
     nx, ny, nz = 6, 4, 4
     dims = (nx, ny, nz)
     n_cells = nx * ny * nz
-    dx, dt = 0.10, 0.002  # uCap = 0.5 * 0.10 / 0.002 = 25.0 m/s > 7.5 m/s
-    u_cap_expected = 0.5 * dx / dt
+    dx, dt = 0.10, 0.002  # uCap = 2.5 * 0.10 / 0.002 = 125.0 m/s (>> legacy 7.5 m/s & 25.0 m/s)
+    u_cap_expected = 2.5 * dx / dt
 
     pdir = os.path.join(work_dir, "t5_sk5")
     pipe_c, _ = compile_pipeline(lam_bin, SK_CORPUS, "sk5_vel_correct:1", n_cells, pdir, build_metal=False)
@@ -488,7 +488,8 @@ def test_sk5_cfl_velocity_cap(lam_bin, work_dir):
 
     for tag, u_in, u_expected in [
         ("high_speed_12ms", 12.0, 12.0),
-        ("extreme_spike_100ms", 100.0, u_cap_expected),
+        ("high_speed_100ms", 100.0, 100.0),
+        ("extreme_spike_500ms", 500.0, u_cap_expected),
     ]:
         alpha = np.ones((nx, ny, nz), dtype=np.float32)
         nu_t = np.full((nx, ny, nz), 1e-5, dtype=np.float32)

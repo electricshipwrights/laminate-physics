@@ -947,9 +947,11 @@ def _make_hb_seakeeping_metal_src(
 
     m_init_decls = "\n".join(f"extern void lam_mod_m_init_{i}(id<MTLDevice>);" for i in range(n_stages + 1))
     m_enc_decls = "\n".join(
-        f"extern void lam_mod_m_encode_{i}(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);"
+        f"extern void lam_mod_m_encode_{i}(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);\n"
+        f"extern double lam_mod_m_take_gpu_ms_{i}(void);"
         for i in range(n_stages)
     )
+    m_take_gpu = " + ".join(f"lam_mod_m_take_gpu_ms_{i}()" for i in range(1, n_stages))
     m_red_decl = f"extern void lam_mod_m_reduce_{sk6_idx}(id<MTLDevice>, id<MTLCommandQueue>, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, float*, uint32_t*);"
     m_stage_fns = ["lam_mod_craft_m_encode_0"] + [f"lam_mod_m_encode_{i}" for i in range(1, n_stages)]
     m_init_calls = "\n        ".join(f"lam_mod_m_init_{i}(dev);" for i in range(n_stages + 1))
@@ -1092,6 +1094,7 @@ int main(int argc, char** argv) {{
                 [cmd waitUntilCompleted];
                 gpu_ms += (cmd.GPUEndTime - cmd.GPUStartTime) * 1e3;
             }}
+            gpu_ms += ({m_take_gpu});
             flt |= *(const uint32_t*)[fault_buf contents];
             if (src != bufA) {{
                 id<MTLBuffer> tmp = bufA; bufA = bufB; bufB = tmp;

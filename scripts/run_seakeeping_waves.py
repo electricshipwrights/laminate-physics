@@ -1820,9 +1820,11 @@ def make_fsi_host_metal_src(grid, craft=False):
     sk6_idx = n_stages
     m_init_decls = "\n".join(f"extern void lam_mod_m_init_{i}(id<MTLDevice>);" for i in range(n_stages + 1))
     m_enc_decls = "\n".join(
-        f"extern void lam_mod_m_encode_{i}(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);"
+        f"extern void lam_mod_m_encode_{i}(id<MTLDevice>, id<MTLCommandQueue>, id<MTLCommandBuffer>*, id<MTLComputeCommandEncoder>*, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, id<MTLBuffer>, uint32_t*);\n"
+        f"extern double lam_mod_m_take_gpu_ms_{i}(void);"
         for i in range(n_stages)
     )
+    m_take_gpu = " + ".join(f"lam_mod_m_take_gpu_ms_{i}()" for i in range(1 if craft else 0, n_stages))
     m_red_decl = f"extern void lam_mod_m_reduce_{sk6_idx}(id<MTLDevice>, id<MTLCommandQueue>, id<MTLBuffer>, int32_t, id<MTLBuffer>, const float*, float*, uint32_t*);"
     m_stage_fns = [f"lam_mod_m_encode_{i}" for i in range(n_stages)]
     craft_check = craft_init = ""
@@ -1965,6 +1967,7 @@ int main(int argc, char** argv) {{
                 [cmd waitUntilCompleted];
                 gpu_ms_total += (cmd.GPUEndTime - cmd.GPUStartTime) * 1e3;
             }}
+            gpu_ms_total += ({m_take_gpu});
             fault_bits |= *(const uint32_t*)[fault_buf contents];
 
             // Zero-copy unified-memory 6-wrench integration + quaternion Newton-Euler step:
