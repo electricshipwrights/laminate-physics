@@ -2226,3 +2226,112 @@ def cutPrghVelCorrect[T: Float, N](
 ): Buf[Vec3[T], N] = {
   cutPrghVelCorrectView(velStar, pNext, gScale, beta, buoy, fm, dims, inv2Dx, dt).toBuf
 }
+
+// ============================================================================
+// Rectilinear Stretched-Grid Cut-Cell Operators (`dx(i), dy(j), dz(k)`, `@grad`-safe)
+// ============================================================================
+
+// Per-axis symmetric FV geometric face conductance `(A_f / dist_f) / dxRef` on a rectilinear
+// stretched grid (`dxyz = Vec3(dx_i, dy_j, dz_k)`). Multiplying standard uniform-grid face
+// mobilities `beta_f` by `cutStretchedFaceGeom` produces an exact symmetric FV Poisson matrix
+// (`L_h = L_h^T`) directly solvable by `cutMgSolvePeriodic5S` and `cutMgPcgSolvePeriodic`.
+def cutStretchedFaceGeom[T: Float, N](
+  dxyz:  Buf[Vec3[T], N],
+  dims:  (I32, I32, I32),
+  dxRef: T,
+): CutFace3[T, N] = {
+  dxyz.stencil6(dims, Halo.Periodic).map { d =>
+    val dc = d.c
+    val ax = dc.y * dc.z
+    val ay = dc.x * dc.z
+    val az = dc.x * dc.y
+    (
+      Complex(cutFaceGeomFactor(ax, cutFaceDist(d.xm.x, dc.x), dxRef), cutFaceGeomFactor(ax, cutFaceDist(dc.x, d.xp.x), dxRef)),
+      Complex(cutFaceGeomFactor(ay, cutFaceDist(d.ym.y, dc.y), dxRef), cutFaceGeomFactor(ay, cutFaceDist(dc.y, d.yp.y), dxRef)),
+      Complex(cutFaceGeomFactor(az, cutFaceDist(d.zm.z, dc.z), dxRef), cutFaceGeomFactor(az, cutFaceDist(dc.z, d.zp.z), dxRef)),
+    )
+  }.toBufs
+}
+
+// 3D rectilinear stretched-grid cut-cell FV Laplacian `(1 / V_c) * sum_f A_f * ap_f * (f_nb - f_c) / dist_f`.
+// Exact `0` on linear functions `f = a*x + b*y + c*z` in the interior and reduces identically
+// to `cutLapFromApView` on uniform grids (`dx = dy = dz`).
+def cutStretchedLapFromApView[T: Float, N](
+  f:    Buf[T, N],
+  ap:   CutFace3[T, N],
+  dxyz: Buf[Vec3[T], N],
+  dims: (I32, I32, I32),
+): View[T, N] = {
+  View.map(f.stencil6(dims, Halo.Zero), dxyz.stencil6(dims, Halo.Periodic), ap._1, ap._2, ap._3) { (fs, ds, ax, ay, az) =>
+    val dc = ds.c
+    val lx = (ax.im * (fs.xp - fs.c) / cutFaceDist(dc.x, ds.xp.x) - ax.re * (fs.c - fs.xm) / cutFaceDist(ds.xm.x, dc.x)) / dc.x
+    val ly = (ay.im * (fs.yp - fs.c) / cutFaceDist(dc.y, ds.yp.y) - ay.re * (fs.c - fs.ym) / cutFaceDist(ds.ym.y, dc.y)) / dc.y
+    val lz = (az.im * (fs.zp - fs.c) / cutFaceDist(dc.z, ds.zp.z) - az.re * (fs.c - fs.zm) / cutFaceDist(ds.zm.z, dc.z)) / dc.z
+    lx + ly + lz
+  }
+}
+
+// 3D rectilinear stretched-grid smooth-upwind advection `(u · grad) q` directly over `vel` and `dxyz`.
+def cutStretchedAdvectUpwindView[T: Float, N](
+  q:    Buf[T, N],
+  vel:  Buf[Vec3[T], N],
+  ap:   CutFace3[T, N],
+  dxyz: Buf[Vec3[T], N],
+  dims: (I32, I32, I32),
+): View[T, N] = {
+  View.map(
+    q.stencil6(dims, Halo.Zero),
+    vel.stencil6(dims, Halo.Zero),
+    dxyz.stencil6(dims, Halo.Periodic),
+    ap._1,
+    ap._2,
+    ap._3,
+  ) { (qs, us, ds, ax, ay, az) =>
+    val dc = ds.c
+    val advX = ax.re * cutPosSmooth(cutFaceInterp(us.xm.x, us.c.x, ds.xm.x, dc.x)) * (qs.c - qs.xm) / cutFaceDist(ds.xm.x, dc.x) +
+      ax.im * cutNegSmooth(cutFaceInterp(us.c.x, us.xp.x, dc.x, ds.xp.x)) * (qs.xp - qs.c) / cutFaceDist(dc.x, ds.xp.x)
+    val advY = ay.re * cutPosSmooth(cutFaceInterp(us.ym.y, us.c.y, ds.ym.y, dc.y)) * (qs.c - qs.ym) / cutFaceDist(ds.ym.y, dc.y) +
+      ay.im * cutNegSmooth(cutFaceInterp(us.c.y, us.yp.y, dc.y, ds.yp.y)) * (qs.yp - qs.c) / cutFaceDist(dc.y, ds.yp.y)
+    val advZ = az.re * cutPosSmooth(cutFaceInterp(us.zm.z, us.c.z, ds.zm.z, dc.z)) * (qs.c - qs.zm) / cutFaceDist(ds.zm.z, dc.z) +
+      az.im * cutNegSmooth(cutFaceInterp(us.c.z, us.zp.z, dc.z, ds.zp.z)) * (qs.zp - qs.c) / cutFaceDist(dc.z, ds.zp.z)
+    advX + advY + advZ
+  }
+}
+
+// Stretched-grid balanced-force `p_rgh` velocity correction view (`u_corr = fm * (u* - dt * grad_beta(p_rgh - buoy))`).
+def cutStretchedPrghVelCorrectView[T: Float, N](
+  velStar: Buf[Vec3[T], N],
+  pNext:   Buf[T, N],
+  gScale:  Buf[Vec3[T], N],
+  beta:    CutFace3[T, N],
+  buoy:    CutFace3[T, N],
+  dxyz:    Buf[Vec3[T], N],
+  fm:      Buf[T, N],
+  dims:    (I32, I32, I32),
+  dt:      T,
+): View[Vec3[T], N] = {
+  View.map(
+    velStar,
+    pNext.stencil6(dims, Halo.Zero),
+    gScale,
+    beta._1,
+    beta._2,
+    beta._3,
+    buoy._1,
+    buoy._2,
+    buoy._3,
+    dxyz.stencil6(dims, Halo.Periodic),
+    fm,
+  ) { (ui, p, gs, bx, by, bz, qx, qy, qz, ds, fi) =>
+    val pi = p.c
+    val dc = ds.c
+    val gpx = 0.5 * gs.x * (bx.im * ((p.xp - pi) - qx.im) / cutFaceDist(dc.x, ds.xp.x) + bx.re * ((pi - p.xm) - qx.re) / cutFaceDist(ds.xm.x, dc.x))
+    val gpy = 0.5 * gs.y * (by.im * ((p.yp - pi) - qy.im) / cutFaceDist(dc.y, ds.yp.y) + by.re * ((pi - p.ym) - qy.re) / cutFaceDist(ds.ym.y, dc.y))
+    val gpz = 0.5 * gs.z * (bz.im * ((p.zp - pi) - qz.im) / cutFaceDist(dc.z, ds.zp.z) + bz.re * ((pi - p.zm) - qz.re) / cutFaceDist(ds.zm.z, dc.z))
+    Vec3(
+      fi * (ui.x - dt * gpx),
+      fi * (ui.y - dt * gpy),
+      fi * (ui.z - dt * gpz),
+    )
+  }
+}

@@ -2282,6 +2282,236 @@ if __name__ == "__main__":
             build_sk0_two_level_tests(problems),
             build_sk0_two_level_craft_tests(problems),
         ])
+
+        # =====================================================================
+        # Rectilinear Stretched-Grid 6-DOF Seakeeping Milestones (`sk0..sk6_stretched_*`)
+        # =====================================================================
+        import stretched_oracles as so
+        from sdf_brick_py import analytic_wigley_phi_body, build_two_level_brick_py, sample_two_level_brick_py
+        from gen_two_level_sdf_fixtures import encode_two_level_dims, encode_two_level_geom
+
+        def j_sk_scell(sc):
+            return jpair(j_cell(sc[0]), j_vec3(sc[1]))
+
+        def j_wrench8(w8):
+            wv, ke, fx, fy, fz, mx, my, mz = w8
+            return jpair(
+                jpair(float(wv), float(ke)),
+                jpair(
+                    jpair(float(fx), jpair(float(fy), float(fz))),
+                    jpair(float(mx), jpair(float(my), float(mz))),
+                ),
+            )
+
+        def _stokes_eta_py(x, y, cfg_cur, sea_cur):
+            w_amp, w_kx, w_ky, _, w_phase, w_h = cfg_cur[6:12]
+            w_k = math.sqrt(w_kx * w_kx + w_ky * w_ky)
+            cp = math.cos(w_kx * x + w_ky * y - w_phase)
+            eta_p = wave_eta_finite_depth_py(cp, w_amp, w_k, w_h)
+            if sea_cur[0] > 0.5:
+                eta_p += sum(c[0] * math.cos(c[1] * x + c[2] * y - c[4]) for c in sea_cur[1])
+            return eta_p
+
+        sk_s_helpers = {
+            "quat_to_rot_transpose": lambda q: quat_to_rot_transpose(q[0], q[1], q[2], q[3]),
+            "sample_two_level_brick_py": sample_two_level_brick_py,
+            "smoothstep_chi": sk_smoothstep_chi,
+            "is_fluid_dom_of": is_fluid_dom_of,
+            "not_wall_of": not_wall_of,
+            "sp_in_of": sp_in_of,
+            "sp_out_of": sp_out_of,
+            "gz_of": gz_of,
+            "sk_cell_vol_frac": sk_cell_vol_frac,
+            "apply_vel_bc_py": apply_vel_bc_py,
+            "hull_body_vel_py": hull_body_vel_py,
+            "stokes_wave_py": stokes_wave_py,
+            "stokes_eta_py": _stokes_eta_py,
+            "spalding_wall_law_py": spalding_wall_law_py,
+            "vreman_ratio_py": vreman_ratio_py,
+            "cut_mg_solve_periodic_5s_py": cut_mg_solve_periodic_5s_py,
+        }
+
+        def _sk_axis_centers(widths, origin):
+            cs = []
+            acc = origin
+            for w in widths:
+                cs.append(acc + 0.5 * w)
+                acc += w
+            return cs
+
+        wx_sk = [0.068, 0.075, 0.082, 0.089, 0.097, 0.106]
+        wy_sk = [0.070, 0.080, 0.091, 0.102]
+        wz_sk = [0.062, 0.070, 0.079, 0.089, 0.100]
+        cx_sk = _sk_axis_centers(wx_sk, -0.5 * sum(wx_sk))
+        cy_sk = _sk_axis_centers(wy_sk, -0.5 * sum(wy_sk))
+        cz_sk = _sk_axis_centers(wz_sk, -0.20)
+
+        def wrap_sk_stretched(g_base):
+            sg = []
+            for ix in range(nx):
+                for iy in range(ny):
+                    for iz in range(nz):
+                        idx = (ix * ny + iy) * nz + iz
+                        c = g_base[idx]
+                        c_s = (*c[:5], cx_sk[ix], cy_sk[iy], cz_sk[iz], *c[8:])
+                        sg.append((c_s, (wx_sk[ix], wy_sk[iy], wz_sk[iz])))
+            return sg
+
+        # Two-level Wigley hull brick for `sk0_sdf_stretched_two_level_hull`
+        def _sk_wigley_fn(x, y, z):
+            return analytic_wigley_phi_body(x, y, z, 0.36, 0.18, 0.12, 0.08, 0.15)
+
+        bk_sk = build_two_level_brick_py(
+            exact_fn=_sk_wigley_fn,
+            fine_dims=(6, 4, 4),
+            fine_origin=(-0.30, 0.0, -0.20),
+            fine_spacing=(0.12, 0.07, 0.10),
+            coarse_dims=(4, 3, 3),
+            coarse_origin=(-0.55, 0.0, -0.40),
+            coarse_spacing=(0.36, 0.18, 0.28),
+            block_size=2,
+            band=0.08,
+            sym_axis=1,
+            sym_value=0.0,
+        )
+        bk_sk32 = dict(bk_sk)
+        bk_sk32["pool_f64"] = bk_sk["pool_f32"].astype(np.float64)
+        bk_sk32["coarse_f64"] = bk_sk["coarse_f32"].astype(np.float64)
+        bk_sk32["fine_origin"] = tuple(float(np.float32(x)) for x in bk_sk["fine_origin"])
+        bk_sk32["fine_spacing"] = tuple(float(np.float32(x)) for x in bk_sk["fine_spacing"])
+        bk_sk32["coarse_origin"] = tuple(float(np.float32(x)) for x in bk_sk["coarse_origin"])
+        bk_sk32["coarse_spacing"] = tuple(float(np.float32(x)) for x in bk_sk["coarse_spacing"])
+        bk_sk32["sym_value"] = float(np.float32(bk_sk["sym_value"]))
+
+        sg_a0 = wrap_sk_stretched(g_a_nochi)
+        sg_b0 = wrap_sk_stretched(g_b_nochi)
+        sg_a = so.oracle_sk0_sdf_stretched_two_level_hull(sg_a0, bk_sk32, 0.0, cfg_a, sk_s_helpers)
+        sg_b = so.oracle_sk0_sdf_stretched_two_level_hull(sg_b0, bk_sk32, 0.06, cfg_b, sk_s_helpers)
+        sg_a3 = so.oracle_sk3_stretched_prgh_rhs_init(sg_a, dims, cfg_a, sea_a, sk_s_helpers)
+        sg_b3 = so.oracle_sk3_stretched_prgh_rhs_init(sg_b, dims, cfg_b, SEA_OFF, sk_s_helpers)
+        sg_c0 = wrap_sk_stretched(make_closed_grid(3, cfg_b))
+        sg_c = so.oracle_sk0_sdf_stretched_two_level_hull(sg_c0, bk_sk32, 0.0, cfg_b, sk_s_helpers)
+        sg_c3 = so.oracle_sk3_stretched_prgh_rhs_init(sg_c, dims, cfg_b, SEA_OFF, sk_s_helpers)
+
+        def wrap_sk_s_tests(fn, ga_in, gb_in, out_is_grid=True, with_sea=False, with_mg_shapes=False):
+            shapes = cut_mg_coarse_shapes_j(dims) if with_mg_shapes else []
+            if with_sea:
+                oa = fn(ga_in, dims, cfg_a, sea_a, sk_s_helpers)
+                ob = fn(gb_in, dims, cfg_b, SEA_OFF, sk_s_helpers)
+                ex_a, ex_b = [j_sea(sea_a), *shapes], [j_sea(SEA_OFF), *shapes]
+            else:
+                oa = fn(ga_in, dims, cfg_a, sk_s_helpers)
+                ob = fn(gb_in, dims, cfg_b, sk_s_helpers)
+                ex_a, ex_b = [*shapes], [*shapes]
+            return [
+                {
+                    "in": [[j_sk_scell(sc) for sc in ga_in], j_dims(dims), j_cfg(cfg_a), *ex_a],
+                    "out": [j_sk_scell(sc) for sc in oa] if out_is_grid else j_wrench8(oa),
+                },
+                {
+                    "in": [[j_sk_scell(sc) for sc in gb_in], j_dims(dims), j_cfg(cfg_b), *ex_b],
+                    "out": [j_sk_scell(sc) for sc in ob] if out_is_grid else j_wrench8(ob),
+                },
+            ]
+
+        out_sk_s_pcg_c = so.oracle_sk4_stretched_prgh_poisson_pcg(sg_c3, dims, cfg_b, SEA_OFF, sk_s_helpers)
+        out_sk_s_mg_c = so.oracle_sk4_stretched_prgh_mg(sg_c3, dims, cfg_b, SEA_OFF, sk_s_helpers)
+
+        problems.extend([
+            {
+                "id": "sk0_sdf_stretched_two_level_hull",
+                "max_dispatches": 3,
+                "max_w_dyn": 18900.0,
+                "tests": [
+                    {
+                        "in": [
+                            [j_sk_scell(sc) for sc in sg_a0],
+                            [float(x) for x in bk_sk["pool_f32"]],
+                            [jint(int(x)) for x in bk_sk["slots"]],
+                            [float(x) for x in bk_sk["coarse_f32"]],
+                            encode_two_level_dims(bk_sk),
+                            encode_two_level_geom(bk_sk),
+                            0.0,
+                            j_cfg(cfg_a),
+                        ],
+                        "out": [j_sk_scell(sc) for sc in sg_a],
+                    },
+                    {
+                        "in": [
+                            [j_sk_scell(sc) for sc in sg_b0],
+                            [float(x) for x in bk_sk["pool_f32"]],
+                            [jint(int(x)) for x in bk_sk["slots"]],
+                            [float(x) for x in bk_sk["coarse_f32"]],
+                            encode_two_level_dims(bk_sk),
+                            encode_two_level_geom(bk_sk),
+                            0.06,
+                            j_cfg(cfg_b),
+                        ],
+                        "out": [j_sk_scell(sc) for sc in sg_b],
+                    },
+                ],
+            },
+            {
+                "id": "sk2_stretched_mom_sa_predict",
+                "max_dispatches": 2,
+                "max_w_dyn": 1380.0,
+                "tests": wrap_sk_s_tests(so.oracle_sk2_stretched_mom_sa_predict, sg_a, sg_b, with_sea=True),
+            },
+            {
+                "id": "sk3_stretched_prgh_rhs_init",
+                "tol": 5e-6,
+                "g3_budget": "F32 833:1 stretched air-water Rhie-Chow volumetric divergence scaling (~1.5e-6 rel vs 64-bit oracle)",
+                "max_dispatches": 2,
+                "max_w_dyn": 350.0,
+                "tests": wrap_sk_s_tests(so.oracle_sk3_stretched_prgh_rhs_init, sg_a, sg_b, with_sea=True),
+            },
+            {
+                "id": "sk4_stretched_prgh_mg",
+                "tol": 5e-5,
+                "g3_budget": "F32 833:1 stretched cut-cell 3-V-cycle 5-level MG rounding accumulation vs 64-bit Python oracle",
+                "max_dispatches": 185,
+                "max_w_dyn": 1020.0,
+                "tests": wrap_sk_s_tests(so.oracle_sk4_stretched_prgh_mg, sg_a3, sg_b3, with_sea=True, with_mg_shapes=True) + [
+                    {
+                        "in": [[j_sk_scell(sc) for sc in sg_c3], j_dims(dims), j_cfg(cfg_b), j_sea(SEA_OFF), *cut_mg_coarse_shapes_j(dims)],
+                        "out": [j_sk_scell(sc) for sc in out_sk_s_mg_c],
+                    },
+                ],
+            },
+            {
+                "id": "sk4_stretched_prgh_poisson_pcg",
+                "tol": 2e-4,
+                "g3_budget": "F32 833:1 stretched cut-cell MG-PCG iterative solve to 5e-7 relative residual vs 64-bit direct LU oracle",
+                "max_dispatches": 540,
+                "max_w_dyn": 4450.0,
+                "tests": wrap_sk_s_tests(so.oracle_sk4_stretched_prgh_poisson_pcg, sg_a3, sg_b3, with_sea=True) + [
+                    {
+                        "in": [[j_sk_scell(sc) for sc in sg_c3], j_dims(dims), j_cfg(cfg_b), j_sea(SEA_OFF)],
+                        "out": [j_sk_scell(sc) for sc in out_sk_s_pcg_c],
+                    },
+                ],
+            },
+            {
+                "id": "sk5_stretched_vel_correct",
+                "max_dispatches": 2,
+                "max_w_dyn": 365.0,
+                "tests": wrap_sk_s_tests(so.oracle_sk5_stretched_vel_correct, sg_a3, sg_b3, with_sea=True),
+            },
+            {
+                "id": "sk5_stretched_vof_vel_step",
+                "tol": 5e-5,
+                "g3_budget": "F32 833:1 stretched air-water p_rgh density shift (rho(alpha_new) - rho(alpha_old))*g*z amplifies ~4e-8 F32 alpha rounding to ~4e-5 Pa (~3.6e-5 rel on ~1 Pa cells)",
+                "max_dispatches": 45,
+                "max_w_dyn": 3070.0,
+                "tests": wrap_sk_s_tests(so.oracle_sk5_stretched_vof_vel_step, sg_a3, sg_b3, with_sea=True),
+            },
+            {
+                "id": "sk6_stretched_forces_moments",
+                "max_dispatches": 4,
+                "max_w_dyn": 295.0,
+                "tests": wrap_sk_s_tests(so.oracle_sk6_stretched_forces_moments, sg_a, sg_b, out_is_grid=False),
+            },
+        ])
         default_out = os.path.join(sk_dir, "problems.json")
 
     out_path = pos_args[0] if pos_args else default_out

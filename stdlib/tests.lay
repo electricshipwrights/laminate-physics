@@ -411,3 +411,79 @@ kernel def std29_gcibm_trilin(
     gcibmInterpFluid8Scalar(q000, q100, q010, q001, q110, q101, q011, q111, ok100, ok010, ok001, ok110, ok101, ok011, ok111, off),
   )
 }
+
+// Rectilinear stretched-grid FV operators (`cutStretchedFaceGeom`, `cutStretchedLapFromApView`,
+// `projectedStretchedFaceFluxFull`, `vofMaxStretchedCoFull3`, `cicsamStretchedMulesDivFrozenVolFracScaled`):
+// verifies exact stretched-grid Laplacian, exact hydrostatic balance with `gz_f`, and conservative volumetric VOF.
+kernel def std30_stretched_cutcell[N](
+  alpha: Buf[F64, N],
+  vel:   Buf[Vec3[F64], N],
+  p:     Buf[F64, N],
+  gz:    Buf[F64, N],
+  dxyz:  Buf[Vec3[F64], N],
+  dims:  (I32, I32, I32),
+  pars:  Vec3[F64],
+): (Buf[F64, N], Buf[F64, N]) = {
+  val dt = pars.x
+  val dxRef = pars.y
+  val wCic = pars.z
+  val dxRef3 = dxRef * dxRef * dxRef
+  val (ones, zeros) = alpha.view.map { _ => (1.0, 0.0) }.toBufs
+  val ap = cutFaceApertures(zeros, ones, dims)
+
+  val aSt = alpha.stencil6(dims, Halo.Periodic)
+  val uSt = vel.stencil6(dims, Halo.Periodic)
+  val pSt = p.stencil6(dims, Halo.Periodic)
+  val gzSt = gz.stencil6(dims, Halo.Periodic)
+  val dSt = dxyz.stencil6(dims, Halo.Periodic)
+  val lapView = cutStretchedLapFromApView(p, ap, dxyz, dims)
+  val (lapP, volCell, opQX, opQY, opQZ) = View.map(lapView, aSt, uSt, pSt, gzSt, dSt, ap._1, ap._2, ap._3) {
+    (lp, a, u, ps, gzs, ds, apx, apy, apz) =>
+      val dc = ds.c
+      val vc = cutCellVol(dc) / dxRef3
+      val qx = projectedStretchedFaceFluxFull(a.c, a.xp, u.c.x, u.xp.x, ps.c, ps.xp, gzs.c, gzs.xp, dc.x, ds.xp.x, dc.y * dc.z, apx.im, dt, dxRef)
+      val qy = projectedStretchedFaceFluxFull(a.c, a.yp, u.c.y, u.yp.y, ps.c, ps.yp, gzs.c, gzs.yp, dc.y, ds.yp.y, dc.x * dc.z, apy.im, dt, dxRef)
+      val qz = projectedStretchedFaceFluxFull(a.c, a.zp, u.c.z, u.zp.z, ps.c, ps.zp, gzs.c, gzs.zp, dc.z, ds.zp.z, dc.x * dc.y, apz.im, dt, dxRef)
+      (lp, vc, Complex(apx.im, qx), Complex(apy.im, qy), Complex(apz.im, qz))
+  }.toBufs
+
+  val maxCo = vofMaxStretchedCoFull3(opQX, opQY, opQZ, volCell, dims)
+  val nSub = vofAdaptiveSubcycles(maxCo)
+  val invN = 1.0 / (nSub * 1.0)
+  val aNew = Solver.loop(alpha, nSub) { (aCur, _) =>
+    val divV = cicsamStretchedMulesDivFrozenVolFracScaled(aCur, dxyz, volCell, volCell.view, opQX, opQY, opQZ, dims, wCic, invN)
+    View.map(aCur, divV, volCell) { (ac, dv, vc) =>
+      (ac - dv / vc).clamp(0.0, 1.0)
+    }.toBuf
+  }
+  (lapP, aNew)
+}
+
+// `@grad` stretched-grid metric & anisotropic GCIBM primitives (`cutFaceDist`, `cutFaceInterp`,
+// `cutFaceGeomFactor`, `cutWallNormalWidth`, `gcibmFluidNormalStretched`, `gcibmGhostMirrorStretched`).
+@grad
+kernel def std31_gcibm_stretched(
+  phi7:    (F64, ((F64, F64), ((F64, F64), (F64, F64)))),
+  dists:   ((F64, F64), ((F64, F64), (F64, F64))),
+  dxyz:    Vec3[F64],
+  stepDir: Vec3[F64],
+  pars:    Vec3[F64],
+  flags:   ((Bool, Bool), ((Bool, Bool), (Bool, Bool))),
+): (Vec3[F64], (Vec3[F64], Vec3[F64])) = {
+  val (phiC, ((phiXm, phiXp), ((phiYm, phiYp), (phiZm, phiZp)))) = phi7
+  val ((dXm, dXp), ((dYm, dYp), (dZm, dZp))) = dists
+  val ((openXm, openXp), ((openYm, openYp), (openZm, openZp))) = flags
+  val nHat = gcibmFluidNormalStretched(
+    phiC, phiXm, phiXp, phiYm, phiYp, phiZm, phiZp,
+    dXm, dXp, dYm, dYp, dZm, dZp,
+    !openXm, !openXp, !openYm, !openYp, !openZm, !openZp,
+  )
+  val (off, (alphaN, (dG, dIp))) = gcibmGhostMirrorStretched(
+    phiC, dXm, dXp, dYm, dYp, dZm, dZp,
+    stepDir.x, stepDir.y, stepDir.z, nHat, pars.x,
+  )
+  val gFac = cutFaceGeomFactor(cutFaceArea(dxyz, 0), cutFaceDist(dxyz.x, pars.y), pars.z)
+  val wNorm = cutWallNormalWidth(nHat, dxyz)
+  val fInterp = cutFaceInterp(phiZm, phiZp, dZm, dZp)
+  (nHat, (off, Vec3(alphaN + 0.0 * (dG + dIp), gFac + fInterp, wNorm)))
+}

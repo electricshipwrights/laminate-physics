@@ -2179,6 +2179,327 @@ def main():
             "out": jpair(j_v3(uo), qo),
         })
 
+    # --- std30_stretched_cutcell: stretched FV Laplacian + hydrostatic balance + conservative volumetric VOF ---
+    def clamp(x, lo, hi):
+        return max(lo, min(hi, x))
+
+    def _eval_std30(alpha_g, vel_g, p_g, gz_g, dxyz_g, dims_3, pars_3):
+        nx3, ny3, nz3 = dims_3
+        dt3, dx_ref, w_cic = pars_3
+        dx_ref3 = dx_ref ** 3
+        n3 = nx3 * ny3 * nz3
+        def idx3(i, j, k):
+            return ((i % nx3) * ny3 + (j % ny3)) * nz3 + (k % nz3)
+        def rho_of(a):
+            return a * 998.8 + 1.2
+        def inv_rho_avg(r1, r2):
+            return 2.0 / (r1 + r2)
+        def cicsam_stretched_face(aLL, aL, aR, aRR, gl, gr, qv, vl, vr, dist_f, wc):
+            pos = qv >= 0.0
+            don = aL if pos else aR
+            acc = aR if pos else aL
+            upr = aLL if pos else aRR
+            vd = max(vl if pos else vr, 1e-12)
+            phi_co = clamp(qv / vd, -0.165, 0.165)
+            f_upw = phi_co * don
+            c = min(abs(phi_co), 1.0)
+            omc = 1.0 - c
+            pc = c * omc
+            d_up = don - upr
+            d_dn = acc - don
+            da_phys_sq = ((aR - aL) / max(dist_f, 1e-12)) ** 2
+            g3d = max(da_phys_sq, 0.5 * (gl + gr))
+            gam = min(1.5 * da_phys_sq / (g3d + 1e-8), 1.0)
+            s_up = 1.0 if d_up >= 0.0 else -1.0
+            s_ph = 1.0 if pos else -1.0
+            u_v = s_up * d_up
+            d_v = max(s_up * d_dn, 0.0)
+            m_vl = (pc * u_v * d_v) / (u_v + d_v + 1e-6)
+            chi_c = min(c * d_v, omc * u_v)
+            cuq = min(chi_c, pc * (u_v + 3.0 * d_v) * 0.125)
+            m_cic = cuq + gam * (chi_c - cuq)
+            a_anti = (s_ph * s_up) * (m_vl + wc * (m_cic - m_vl))
+            return (f_upw * vd, a_anti * vd)
+
+        lap_p = [0.0] * n3
+        vol_c = [0.0] * n3
+        qx_f = [0.0] * n3
+        qy_f = [0.0] * n3
+        qz_f = [0.0] * n3
+        for i in range(nx3):
+            for j in range(ny3):
+                for k in range(nz3):
+                    id_c = idx3(i, j, k)
+                    dx_c, dy_c, dz_c = dxyz_g[id_c]
+                    vol_c[id_c] = (dx_c * dy_c * dz_c) / dx_ref3
+                    pc_v = p_g[id_c]
+                    # Halo.Zero apertures for cutStretchedLapFromApView
+                    ax_m = 1.0 if i > 0 else 0.0
+                    ax_p = 1.0 if i + 1 < nx3 else 0.0
+                    ay_m = 1.0 if j > 0 else 0.0
+                    ay_p = 1.0 if j + 1 < ny3 else 0.0
+                    az_m = 1.0 if k > 0 else 0.0
+                    az_p = 1.0 if k + 1 < nz3 else 0.0
+                    pxm = p_g[idx3(i - 1, j, k)] if i > 0 else 0.0
+                    pxp = p_g[idx3(i + 1, j, k)] if i + 1 < nx3 else 0.0
+                    pym = p_g[idx3(i, j - 1, k)] if j > 0 else 0.0
+                    pyp = p_g[idx3(i, j + 1, k)] if j + 1 < ny3 else 0.0
+                    pzm = p_g[idx3(i, j, k - 1)] if k > 0 else 0.0
+                    pzp = p_g[idx3(i, j, k + 1)] if k + 1 < nz3 else 0.0
+                    dxm = dxyz_g[idx3(i - 1, j, k)][0]
+                    dxp = dxyz_g[idx3(i + 1, j, k)][0]
+                    dym = dxyz_g[idx3(i, j - 1, k)][1]
+                    dyp = dxyz_g[idx3(i, j + 1, k)][1]
+                    dzm = dxyz_g[idx3(i, j, k - 1)][2]
+                    dzp = dxyz_g[idx3(i, j, k + 1)][2]
+                    lx = (ax_p * (pxp - pc_v) / (0.5 * (dx_c + dxp)) - ax_m * (pc_v - pxm) / (0.5 * (dxm + dx_c))) / dx_c
+                    ly = (ay_p * (pyp - pc_v) / (0.5 * (dy_c + dyp)) - ay_m * (pc_v - pym) / (0.5 * (dym + dy_c))) / dy_c
+                    lz = (az_p * (pzp - pc_v) / (0.5 * (dz_c + dzp)) - az_m * (pc_v - pzm) / (0.5 * (dzm + dz_c))) / dz_c
+                    lap_p[id_c] = lx + ly + lz
+
+                    def proj_q(id_r, ax_i, area_f, op_vof):
+                        dL = dxyz_g[id_c][ax_i]
+                        dR = dxyz_g[id_r][ax_i]
+                        dsum = max(dL + dR, 1e-12)
+                        dist_f = 0.5 * dsum
+                        rL, rR = rho_of(alpha_g[id_c]), rho_of(alpha_g[id_r])
+                        gz_f = (dR * gz_g[id_c] + dL * gz_g[id_r]) / dsum
+                        u_f = (dR * vel_g[id_c][ax_i] + dL * vel_g[id_r][ax_i]) / dsum
+                        dp_bf = (p_g[id_r] - p_g[id_c]) - gz_f * (rR - rL)
+                        u_proj = (u_f - (dt3 / dist_f) * inv_rho_avg(rL, rR) * dp_bf) * op_vof
+                        return (dt3 * area_f / max(dx_ref3, 1e-18)) * u_proj
+
+                    qx_f[id_c] = proj_q(idx3(i + 1, j, k), 0, dy_c * dz_c, ax_p)
+                    qy_f[id_c] = proj_q(idx3(i, j + 1, k), 1, dx_c * dz_c, ay_p)
+                    qz_f[id_c] = proj_q(idx3(i, j, k + 1), 2, dx_c * dy_c, az_p)
+
+        max_co = 0.0
+        for i in range(nx3):
+            for j in range(ny3):
+                for k in range(nz3):
+                    id_c = idx3(i, j, k)
+                    vc = vol_c[id_c]
+                    max_co = max(
+                        max_co,
+                        abs(qx_f[id_c]) / max(min(vc, vol_c[idx3(i + 1, j, k)]), 1e-12),
+                        abs(qy_f[id_c]) / max(min(vc, vol_c[idx3(i, j + 1, k)]), 1e-12),
+                        abs(qz_f[id_c]) / max(min(vc, vol_c[idx3(i, j, k + 1)]), 1e-12),
+                    )
+        n_sub = 2 if max_co <= 0.33 else int(math.floor(clamp((max_co / 0.16) + 0.99999, 3.0, 16.0)))
+        inv_n = 1.0 / float(n_sub)
+        a_cur = list(alpha_g)
+        for _ in range(n_sub):
+            gsq = [0.0] * n3
+            for i in range(nx3):
+                for j in range(ny3):
+                    for k in range(nz3):
+                        id_c = idx3(i, j, k)
+                        dx_c, dy_c, dz_c = dxyz_g[id_c]
+                        dX = max(0.5 * (dxyz_g[idx3(i - 1, j, k)][0] + dxyz_g[idx3(i + 1, j, k)][0]) + dx_c, 1e-12)
+                        dY = max(0.5 * (dxyz_g[idx3(i, j - 1, k)][1] + dxyz_g[idx3(i, j + 1, k)][1]) + dy_c, 1e-12)
+                        dZ = max(0.5 * (dxyz_g[idx3(i, j, k - 1)][2] + dxyz_g[idx3(i, j, k + 1)][2]) + dz_c, 1e-12)
+                        ac_v = a_cur[id_c]
+                        ax_m_o = 1.0 if i > 0 else 0.0
+                        ax_p_o = 1.0 if i + 1 < nx3 else 0.0
+                        ay_m_o = 1.0 if j > 0 else 0.0
+                        ay_p_o = 1.0 if j + 1 < ny3 else 0.0
+                        az_m_o = 1.0 if k > 0 else 0.0
+                        az_p_o = 1.0 if k + 1 < nz3 else 0.0
+                        ax_p_r = ac_v + ax_p_o * (a_cur[idx3(i + 1, j, k)] - ac_v)
+                        ax_m_r = ac_v + ax_m_o * (a_cur[idx3(i - 1, j, k)] - ac_v)
+                        ay_p_r = ac_v + ay_p_o * (a_cur[idx3(i, j + 1, k)] - ac_v)
+                        ay_m_r = ac_v + ay_m_o * (a_cur[idx3(i, j - 1, k)] - ac_v)
+                        az_p_r = ac_v + az_p_o * (a_cur[idx3(i, j, k + 1)] - ac_v)
+                        az_m_r = ac_v + az_m_o * (a_cur[idx3(i, j, k - 1)] - ac_v)
+                        gx = ((ax_p_r - ax_m_r) / dX) ** 2
+                        gy = ((ay_p_r - ay_m_r) / dY) ** 2
+                        gz_v = ((az_p_r - az_m_r) / dZ) ** 2
+                        gsq[id_c] = gx + gy + gz_v
+            ex = [None] * n3
+            ey = [None] * n3
+            ez = [None] * n3
+            for i in range(nx3):
+                for j in range(ny3):
+                    for k in range(nz3):
+                        id_c = idx3(i, j, k)
+                        aL = a_cur[id_c]
+                        # X east
+                        aR_x = a_cur[idx3(i + 1, j, k)]
+                        aLL_x = aL + (1.0 if i > 0 else 0.0) * (a_cur[idx3(i - 1, j, k)] - aL)
+                        aRR_x = aR_x + (1.0 if i + 2 < nx3 else 0.0) * (a_cur[idx3(i + 2, j, k)] - aR_x)
+                        ex[id_c] = cicsam_stretched_face(
+                            aLL_x, aL, aR_x, aRR_x,
+                            gsq[id_c], gsq[idx3(i + 1, j, k)], qx_f[id_c] * inv_n, vol_c[id_c], vol_c[idx3(i + 1, j, k)],
+                            0.5 * (dxyz_g[id_c][0] + dxyz_g[idx3(i + 1, j, k)][0]), w_cic,
+                        )
+                        # Y east
+                        aR_y = a_cur[idx3(i, j + 1, k)]
+                        aLL_y = aL + (1.0 if j > 0 else 0.0) * (a_cur[idx3(i, j - 1, k)] - aL)
+                        aRR_y = aR_y + (1.0 if j + 2 < ny3 else 0.0) * (a_cur[idx3(i, j + 2, k)] - aR_y)
+                        ey[id_c] = cicsam_stretched_face(
+                            aLL_y, aL, aR_y, aRR_y,
+                            gsq[id_c], gsq[idx3(i, j + 1, k)], qy_f[id_c] * inv_n, vol_c[id_c], vol_c[idx3(i, j + 1, k)],
+                            0.5 * (dxyz_g[id_c][1] + dxyz_g[idx3(i, j + 1, k)][1]), w_cic,
+                        )
+                        # Z east
+                        aR_z = a_cur[idx3(i, j, k + 1)]
+                        aLL_z = aL + (1.0 if k > 0 else 0.0) * (a_cur[idx3(i, j, k - 1)] - aL)
+                        aRR_z = aR_z + (1.0 if k + 2 < nz3 else 0.0) * (a_cur[idx3(i, j, k + 2)] - aR_z)
+                        ez[id_c] = cicsam_stretched_face(
+                            aLL_z, aL, aR_z, aRR_z,
+                            gsq[id_c], gsq[idx3(i, j, k + 1)], qz_f[id_c] * inv_n, vol_c[id_c], vol_c[idx3(i, j, k + 1)],
+                            0.5 * (dxyz_g[id_c][2] + dxyz_g[idx3(i, j, k + 1)][2]), w_cic,
+                        )
+            r_lims = [None] * n3
+            for i in range(nx3):
+                for j in range(ny3):
+                    for k in range(nz3):
+                        id_c = idx3(i, j, k)
+                        eX, wX = ex[id_c], ex[idx3(i - 1, j, k)]
+                        eY, wY = ey[id_c], ey[idx3(i, j - 1, k)]
+                        eZ, wZ = ez[id_c], ez[idx3(i, j, k - 1)]
+                        inv_vf = 1.0 / vol_c[id_c]
+                        div_u = ((eX[0] - wX[0]) + (eY[0] - wY[0]) + (eZ[0] - wZ[0])) * inv_vf
+                        p_in = (max(-eX[1], 0.0) + max(wX[1], 0.0) + max(-eY[1], 0.0) + max(wY[1], 0.0) + max(-eZ[1], 0.0) + max(wZ[1], 0.0)) * inv_vf
+                        p_out = (max(eX[1], 0.0) + max(-wX[1], 0.0) + max(eY[1], 0.0) + max(-wY[1], 0.0) + max(eZ[1], 0.0) + max(-wZ[1], 0.0)) * inv_vf
+                        a_lo = a_cur[id_c] - div_u
+                        r_lims[id_c] = (min(max(1.0 - a_lo, 0.0) / (p_in + 1e-12), 1.0), min(max(a_lo, 0.0) / (p_out + 1e-12), 1.0))
+            def zflux(fp, rl, rr):
+                lim = min(rl[1], rr[0]) if fp[1] >= 0.0 else min(rl[0], rr[1])
+                return fp[0] + fp[1] * lim
+            fx_t = [zflux(ex[idx3(i, j, k)], r_lims[idx3(i, j, k)], r_lims[idx3(i + 1, j, k)]) for i in range(nx3) for j in range(ny3) for k in range(nz3)]
+            fy_t = [zflux(ey[idx3(i, j, k)], r_lims[idx3(i, j, k)], r_lims[idx3(i, j + 1, k)]) for i in range(nx3) for j in range(ny3) for k in range(nz3)]
+            fz_t = [zflux(ez[idx3(i, j, k)], r_lims[idx3(i, j, k)], r_lims[idx3(i, j, k + 1)]) for i in range(nx3) for j in range(ny3) for k in range(nz3)]
+            a_next = [0.0] * n3
+            for i in range(nx3):
+                for j in range(ny3):
+                    for k in range(nz3):
+                        id_c = idx3(i, j, k)
+                        div_v = (fx_t[id_c] - fx_t[idx3(i - 1, j, k)]) + (fy_t[id_c] - fy_t[idx3(i, j - 1, k)]) + (fz_t[id_c] - fz_t[idx3(i, j, k - 1)])
+                        a_next[id_c] = clamp(a_cur[id_c] - div_v / vol_c[id_c], 0.0, 1.0)
+            a_cur = a_next
+        return lap_p, a_cur
+
+    dx_s = [0.04, 0.06, 0.09, 0.12]
+    dy_s = [0.05, 0.07, 0.08, 0.10]
+    dz_s = [0.02, 0.03, 0.05, 0.08]
+    xs_c, ys_c, zs_c = [], [], []
+    acc = 0.0
+    for w in dx_s:
+        xs_c.append(acc + 0.5 * w)
+        acc += w
+    acc = 0.0
+    for w in dy_s:
+        ys_c.append(acc + 0.5 * w)
+        acc += w
+    acc = -0.05  # z_f between k=1 and k=2 sits at z = 0.0!
+    for w in dz_s:
+        zs_c.append(acc + 0.5 * w)
+        acc += w
+    dxyz_s = [(dx_s[i], dy_s[j], dz_s[k]) for i in range(4) for j in range(4) for k in range(4)]
+    gz_s = [9.81 * zs_c[k] for i in range(4) for j in range(4) for k in range(4)]
+    # Test 1: Exact hydrostatic equilibrium on stretched z-grid (p_rgh = 0, u = 0 -> aNew == alpha identically!)
+    alpha_hyd = [1.0 if k < 2 else 0.0 for i in range(4) for j in range(4) for k in range(4)]
+    vel_zero = [(0.0, 0.0, 0.0)] * 64
+    p_lin = [2.5 * xs_c[i] - 1.3 * ys_c[j] + 0.7 * zs_c[k] for i in range(4) for j in range(4) for k in range(4)]
+    p_zero = [0.0] * 64
+    lap0, a0_out = _eval_std30(alpha_hyd, vel_zero, p_zero, gz_s, dxyz_s, (4, 4, 4), (0.005, 0.05, 1.0))
+    assert max(abs(a0_out[m] - alpha_hyd[m]) for m in range(64)) < 1e-14, "Stretched hydrostatic equilibrium failed!"
+    # Test 2: Linear p_g (exact 0 interior Laplacian!) + high-speed advecting VOF droplet (exact mass conservation!)
+    alpha_drop = [1.0 if (i in (1, 2) and j in (1, 2) and k < 2) else 0.0 for i in range(4) for j in range(4) for k in range(4)]
+    vel_adv = [(3.2, -1.5, 0.4)] * 64
+    lap1, a1_out = _eval_std30(alpha_drop, vel_adv, p_lin, gz_s, dxyz_s, (4, 4, 4), (0.006, 0.05, 1.0))
+    # Verify exact 0 interior Laplacian on linear field p_lin
+    for i in (1, 2):
+        for j in (1, 2):
+            for k in (1, 2):
+                assert abs(lap1[(i * 4 + j) * 4 + k]) < 1e-12, "Stretched FV Laplacian non-zero on linear field!"
+    # Verify exact machine-precision volumetric mass conservation on stretched grid
+    vol_s = [d[0] * d[1] * d[2] for d in dxyz_s]
+    m_before = sum(vol_s[m] * alpha_drop[m] for m in range(64))
+    m_after = sum(vol_s[m] * a1_out[m] for m in range(64))
+    assert abs(m_after - m_before) < 1e-14, f"Stretched VOF mass drift {abs(m_after - m_before)}"
+    dims4_j = jpair(jint(4), jpair(jint(4), jint(4)))
+    std30_tests = [
+        {
+            "in": [alpha_hyd, [j_v3(v) for v in vel_zero], p_zero, gz_s, [j_v3(d) for d in dxyz_s], dims4_j, j_v3((0.005, 0.05, 1.0))],
+            "out": jpair(lap0, a0_out),
+        },
+        {
+            "in": [alpha_drop, [j_v3(v) for v in vel_adv], p_lin, gz_s, [j_v3(d) for d in dxyz_s], dims4_j, j_v3((0.006, 0.05, 1.0))],
+            "out": jpair(lap1, a1_out),
+        },
+    ]
+
+    # --- std31_gcibm_stretched (`@grad` anisotropic GCIBM & stretched metrics) ---
+    def _eval_std31(phi7, dists, dxyz, step_dir, pars, flags):
+        phiC, phiXm, phiXp, phiYm, phiYp, phiZm, phiZp = phi7
+        dXm, dXp, dYm, dYp, dZm, dZp = dists
+        openXm, openXp, openYm, openYp, openZm, openZp = flags
+        def axis_grad(pc, pm, pp, dm, dp, bm, bp):
+            gc = (pp - pm) / max(dm + dp, 1e-12)
+            if (not bm) and (not bp):
+                return gc
+            if bm and (not bp):
+                return (pp - pc) / max(dp, 1e-12)
+            if (not bm) and bp:
+                return (pc - pm) / max(dm, 1e-12)
+            return gc
+        gx = axis_grad(phiC, phiXm, phiXp, dXm, dXp, not openXm, not openXp)
+        gy = axis_grad(phiC, phiYm, phiYp, dYm, dYp, not openYm, not openYp)
+        gz = axis_grad(phiC, phiZm, phiZp, dZm, dZp, not openZm, not openZp)
+        inv_m = 1.0 / math.sqrt(gx * gx + gy * gy + gz * gz + 1e-12)
+        nh = (gx * inv_m, gy * inv_m, gz * inv_m)
+        rx, ry, rz = step_dir
+        sx = dXp if rx > 0.0 else (-dXm if rx < 0.0 else 0.0)
+        sy = dYp if ry > 0.0 else (-dYm if ry < 0.0 else 0.0)
+        sz = dZp if rz > 0.0 else (-dZm if rz < 0.0 else 0.0)
+        slen = max(abs(sx) + abs(sy) + abs(sz), 1e-12)
+        dG = min(phiC + sx * nh[0] + sy * nh[1] + sz * nh[2], -0.02 * slen)
+        dIp = max(-dG, phiC, pars[0] * slen)
+        sh = dIp - dG
+        dx_ip = sx + sh * nh[0]
+        dy_ip = sy + sh * nh[1]
+        dz_ip = sz + sh * nh[2]
+        off = (
+            clamp(dx_ip / max(dXp if dx_ip >= 0.0 else dXm, 1e-12), -1.0, 1.0),
+            clamp(dy_ip / max(dYp if dy_ip >= 0.0 else dYm, 1e-12), -1.0, 1.0),
+            clamp(dz_ip / max(dZp if dz_ip >= 0.0 else dZm, 1e-12), -1.0, 1.0),
+        )
+        g_fac = (dxyz[1] * dxyz[2]) / max(0.5 * (dxyz[0] + pars[1]) * pars[2], 1e-18)
+        w_norm = abs(nh[0]) * dxyz[0] + abs(nh[1]) * dxyz[1] + abs(nh[2]) * dxyz[2]
+        f_interp = (dZp * phiZm + dZm * phiZp) / max(dZm + dZp, 1e-12)
+        return nh, off, (dG / dIp, g_fac + f_interp, w_norm)
+
+    std31_cases = [
+        (
+            (0.012, -0.028, 0.056, 0.005, 0.021, -0.008, 0.036),
+            (0.04, 0.05, 0.025, 0.03, 0.015, 0.02),
+            (0.045, 0.028, 0.018),
+            (-1.0, 0.0, 0.0),
+            (0.55, 0.055, 0.04),
+            (False, True, True, True, True, True),
+        ),
+        (
+            (0.008, 0.025, -0.010, -0.018, 0.032, 0.004, 0.014),
+            (0.06, 0.05, 0.02, 0.025, 0.012, 0.015),
+            (0.055, 0.022, 0.013),
+            (0.0, -1.0, 0.0),
+            (0.55, 0.045, 0.03),
+            (True, False, False, True, True, True),
+        ),
+    ]
+    std31_tests = []
+    for phi7, dists, dxyz_v, sdir, pars_v, flags_v in std31_cases:
+        nh, off, vec3_o = _eval_std31(phi7, dists, dxyz_v, sdir, pars_v, flags_v)
+        phi7_j = jpair(phi7[0], jpair(jpair(phi7[1], phi7[2]), jpair(jpair(phi7[3], phi7[4]), jpair(phi7[5], phi7[6]))))
+        dists_j = jpair(jpair(dists[0], dists[1]), jpair(jpair(dists[2], dists[3]), jpair(dists[4], dists[5])))
+        flags_j = jpair(jpair(flags_v[0], flags_v[1]), jpair(jpair(flags_v[2], flags_v[3]), jpair(flags_v[4], flags_v[5])))
+        std31_tests.append({
+            "in": [phi7_j, dists_j, j_v3(dxyz_v), j_v3(sdir), j_v3(pars_v), flags_j],
+            "out": jpair(j_v3(nh), jpair(j_v3(off), j_v3(vec3_o))),
+        })
+
     problems = [
         {"id": "std1_math_transcend", "max_dispatches": 1, "max_w_dyn": 385.0, "tests": std1_tests},
         {"id": "std2_vec_quat", "max_dispatches": 1, "max_w_dyn": 560.0, "tests": std2_tests},
@@ -2248,6 +2569,8 @@ def main():
         {"id": "std27_cav_mules_nonsol", "max_dispatches": 6, "max_w_dyn": 2450.0, "tests": std27_tests},
         {"id": "std28_gcibm", "max_dispatches": 1, "max_w_dyn": 840.0, "tests": std28_tests},
         {"id": "std29_gcibm_trilin", "max_dispatches": 1, "max_w_dyn": 680.0, "tests": std29_tests},
+        {"id": "std30_stretched_cutcell", "max_dispatches": 28, "max_w_dyn": 8000.0, "tests": std30_tests},
+        {"id": "std31_gcibm_stretched", "max_dispatches": 1, "max_w_dyn": 1200.0, "tests": std31_tests},
     ]
 
     total_vecs = sum(len(p["tests"]) for p in problems)

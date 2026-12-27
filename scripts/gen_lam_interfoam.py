@@ -4398,6 +4398,187 @@ def generate_problems():
         },
     ])
 
+    # =========================================================================
+    # Rectilinear Stretched-Grid Sharp-GCIBM SDF Milestones (`if0..if6_sdf_stretched_*`)
+    # =========================================================================
+    import stretched_oracles as so
+
+    def j_vec3_s(v):
+        return jpair(float(v[0]), jpair(float(v[1]), float(v[2])))
+
+    def j_sdf_scell(sc):
+        return jpair(j_sdf_cell(sc[0]), j_vec3_s(sc[1]))
+
+    if_s_helpers = {
+        "quat_to_rot_transpose": quat_to_rot_transpose,
+        "sample_two_level_brick_py": sample_two_level_brick_py,
+        "sdf_smoothstep_chi_py": sdf_smoothstep_chi_py,
+        "is_fluid_of": is_fluid_of,
+        "not_solid_of": not_solid_of,
+        "sponge_of": sponge_of,
+        "sdf_is_fluid_py": sdf_is_fluid_py,
+        "sdf_act_p_py": lambda c: 1.0 if sdf_is_p_active_py(c) else 0.0,
+        "sdf_act_vof_py": lambda c: 1.0 if sdf_is_fluid_py(c) else 0.0,
+        "sdf_face_open_bin_py": sdf_face_open_bin_py,
+        "sdf_face_is_body_cut_py": sdf_face_is_body_cut_py,
+        "if_sdf_interp_fluid8_py": if_sdf_interp_fluid8_py,
+        "gcibm_ghost_vel_py": gcibm_ghost_vel_py,
+        "if_sdf_spalding_from_probe_py": if_sdf_spalding_from_probe_py,
+        "if_sdf_adv_face_py": sdf_quick_tvd_face_py,
+        "spalding_axis_wall_stress_py": spalding_axis_wall_stress_py,
+        "cut_mg_solve_periodic_5s_py": cut_mg_solve_periodic_5s_py,
+    }
+
+    def _axis_centers(widths, origin):
+        cs = []
+        acc = origin
+        for w in widths:
+            cs.append(acc + 0.5 * w)
+            acc += w
+        return cs
+
+    def wrap_stretched_sdf(grid, dims, wx, wy, wz, orig=(-0.28, -0.22, -0.26)):
+        nx_s, ny_s, nz_s = dims
+        cx = _axis_centers(wx, orig[0])
+        cy = _axis_centers(wy, orig[1])
+        cz = _axis_centers(wz, orig[2])
+        sgrid = []
+        pos_list = []
+        for ix in range(nx_s):
+            for iy in range(ny_s):
+                for iz in range(nz_s):
+                    idx = (ix * ny_s + iy) * nz_s + iz
+                    c = grid[idx]
+                    gz_s = 9.81 * cz[iz]
+                    c_s = (c[0], c[1], gz_s, *c[3:])
+                    sgrid.append((c_s, (wx[ix], wy[iy], wz[iz])))
+                    pos_list.append((cx[ix], cy[iy], cz[iz]))
+        return sgrid, pos_list
+
+    wx_s = [0.080, 0.091, 0.104, 0.118, 0.132]
+    wy_s = [0.075, 0.085, 0.097, 0.110]
+    wz_s = [0.065, 0.074, 0.084, 0.096]
+
+    sg0_in, sg0_pos = wrap_stretched_sdf(g0_in, g0_dims, wx_s, wy_s, wz_s, g0_origin)
+    sg0_eps_scale = 0.65
+    sg0_out = so.oracle_if0_sdf_stretched_two_level_geom(sg0_in, sg0_pos, bk, pose, g0_dims, sg0_eps_scale, if_s_helpers)
+
+    ss1_raw, _ = wrap_stretched_sdf(s1_raw, s1_dims, wx_s, wy_s, wz_s)
+    ss1_rhs = so.oracle_if3_sdf_stretched_prgh_rhs_init(ss1_raw, s1_dims, s1_cfg, if_s_helpers)
+    ss1_act_rhs = [sc[0][11] for sc in ss1_rhs if sdf_is_fluid_py(sc[0])]
+    ss1_rhs_mean = sum(ss1_act_rhs) / max(len(ss1_act_rhs), 1)
+    ss1_mg_rhs = [
+        ((*sc[0][:11], (sc[0][11] - ss1_rhs_mean) if sdf_is_fluid_py(sc[0]) else 0.0, *sc[0][12:15]), sc[1])
+        for sc in ss1_rhs
+    ]
+    ss1_grid = so.oracle_if4_sdf_stretched_prgh_poisson_pcg(ss1_rhs, s1_dims, s1_cfg, if_s_helpers)
+
+    ss2_raw, _ = wrap_stretched_sdf(s2_grid, s2_dims, wx_s, wy_s, wz_s)
+    ss2_rhs = so.oracle_if3_sdf_stretched_prgh_rhs_init(ss2_raw, s2_dims, s2_cfg, if_s_helpers)
+    ss2_grid = so.oracle_if4_sdf_stretched_prgh_poisson_pcg(ss2_rhs, s2_dims, s2_cfg, if_s_helpers)
+
+    ss3_raw, _ = wrap_stretched_sdf([tuple(c) for c in s3_mod], s3_dims, wx_s, wy_s, wz_s)
+    ss3_rhs = so.oracle_if3_sdf_stretched_prgh_rhs_init(ss3_raw, s3_dims, s3_cfg, if_s_helpers)
+
+    def make_stretched_sdf_tc(fn, is_diag=False, grids=None, with_mg_shapes=False):
+        src = grids if grids is not None else [(ss1_grid, s1_dims, s1_cfg), (ss2_grid, s2_dims, s2_cfg)]
+        tcs = []
+        for g, d, c in src:
+            res = fn(g, d, c, if_s_helpers)
+            extra = cut_mg_coarse_shapes_j(d) if with_mg_shapes else []
+            j_in = [[j_sdf_scell(sc) for sc in g], j_dims(d), j_cfg(c), *extra]
+            j_out = j_diag6(res) if is_diag else [j_sdf_scell(sc) for sc in res]
+            tcs.append({"in": j_in, "out": j_out})
+        return tcs
+
+    problems.extend([
+        {
+            "id": "if0_sdf_stretched_two_level_geom",
+            "title": "Rectilinear Stretched-Grid Two-Level SDFBrick Cut-Cell Sampler (phi, chi, open)",
+            "effect": "( SdfSGrid Pos Pool Slots Coarse BrickDims BrickGeom Pose Dims EpsScale -- SdfSGrid )",
+            "description": "Samples a format-v2 two-level SDFBrick directly onto rectilinear stretched cells (pos, dxyz) with anisotropic 5x5 east-face open areas and thin-wall sealing.",
+            "tests": [{
+                "in": [
+                    [j_sdf_scell(sc) for sc in sg0_in],
+                    [j_vec3_s(p) for p in sg0_pos],
+                    [float(x) for x in bk["pool_f32"]],
+                    [jint(int(x)) for x in bk["slots"]],
+                    [float(x) for x in bk["coarse_f32"]],
+                    pack_two_level_dims(bk),
+                    pack_two_level_geom(bk),
+                    pack_pose(*pose),
+                    j_dims(g0_dims),
+                    float(sg0_eps_scale),
+                ],
+                "out": [j_sdf_scell(sc) for sc in sg0_out],
+            }],
+        },
+        {
+            "id": "if2_sdf_stretched_mom_sa_predict",
+            "title": "Stretched-Grid SDF Cut-Cell Two-Phase Momentum + Spalding Wall-Modelled SA Predictor",
+            "effect": "( SdfSGrid Dims Cfg -- SdfSGrid )",
+            "description": "Rectilinear stretched-grid SA momentum predictor with anisotropic GC-IBM ghost mirroring, non-uniform face interpolation, and Spalding wall-shear sink.",
+            "tests": make_stretched_sdf_tc(so.oracle_if2_sdf_stretched_mom_sa_predict),
+        },
+        {
+            "id": "if2_sdf_stretched_mom_les_predict",
+            "title": "Stretched-Grid SDF Cut-Cell Favre TVD-LW Momentum + Spalding Wall-Modelled Vreman LES Predictor",
+            "effect": "( SdfSGrid Dims Cfg -- SdfSGrid )",
+            "description": "Rectilinear stretched-grid Vreman LES momentum predictor with anisotropic GC-IBM ghost mirroring, non-uniform face interpolation, and Spalding wall-shear sink.",
+            "tests": make_stretched_sdf_tc(so.oracle_if2_sdf_stretched_mom_les_predict),
+        },
+        {
+            "id": "if3_sdf_stretched_prgh_rhs_init",
+            "title": "Stretched-Grid SDF Cut-Cell Balanced-Force Buoyancy + Divergence Poisson RHS Assembly",
+            "effect": "( SdfSGrid Dims Cfg -- SdfSGrid )",
+            "description": "Assembles the exact volumetric flux-divergence p_rgh RHS on rectilinear stretched cells with tangential immersed cut-face velocity projection.",
+            "tol": 5e-6,
+            "g3_budget": "F32 stretched-cell area-weighted divergence and balanced-force buoyancy scaling (~1e-6 rel vs 64-bit oracle)",
+            "tests": make_stretched_sdf_tc(so.oracle_if3_sdf_stretched_prgh_rhs_init, grids=[(ss1_raw, s1_dims, s1_cfg), (ss2_raw, s2_dims, s2_cfg)]),
+        },
+        {
+            "id": "if4_sdf_stretched_prgh_mg",
+            "title": "Stretched-Grid SDF Cut-Cell Sync-Free 5-Level Exact-Galerkin Multigrid p_rgh Projection",
+            "effect": "( SdfSGrid Dims Cfg S1 S2 S3 S4 -- SdfSGrid )",
+            "description": "Executes 3 right-sized 5-level Exact-Galerkin V(1, 2) multigrid cycles with exact stretched FV face conductance (A_f / dist_f) / dxRef and zero GPU-CPU waits.",
+            "tol": 5e-5,
+            "g3_budget": "F32 833:1 stretched cut-cell 3-V-cycle 5-level MG rounding accumulation vs 64-bit Python oracle",
+            "tests": make_stretched_sdf_tc(so.oracle_if4_sdf_stretched_prgh_mg, grids=[(ss1_mg_rhs, s1_dims, s1_cfg), (ss2_rhs, s2_dims, s2_cfg), (ss3_rhs, s3_dims, s3_cfg)], with_mg_shapes=True),
+        },
+        {
+            "id": "if4_sdf_stretched_prgh_poisson_pcg",
+            "title": "Stretched-Grid SDF Cut-Cell 8-Level FV MG-Preconditioned Solver.pcg p_rgh Projection",
+            "effect": "( SdfSGrid Dims Cfg -- SdfSGrid )",
+            "description": "Solves the strictly SPD stretched-grid cut-cell variable-density p_rgh elliptic system to 5e-7 relative residual via 8-level FV MG-preconditioned Solver.pcg.",
+            "tol": 2e-4,
+            "g3_budget": "F32 833:1 stretched cut-cell MG-PCG iterative solve to 5e-7 relative residual vs 64-bit direct LU oracle",
+            "tests": make_stretched_sdf_tc(so.oracle_if4_sdf_stretched_prgh_poisson_pcg, grids=[(ss1_rhs, s1_dims, s1_cfg), (ss2_rhs, s2_dims, s2_cfg), (ss3_rhs, s3_dims, s3_cfg)]),
+        },
+        {
+            "id": "if5_sdf_stretched_vel_correct",
+            "title": "Stretched-Grid SDF Cut-Cell Balanced-Force Velocity Reconstruction & Sponge Projection",
+            "effect": "( SdfSGrid Dims Cfg -- SdfSGrid )",
+            "description": "Corrects cell velocities using non-uniform stretched face distances dist_f and per-axis CFL safety cap 2.5*d_ax/dt.",
+            "tests": make_stretched_sdf_tc(so.oracle_if5_sdf_stretched_vel_correct),
+        },
+        {
+            "id": "if5_sdf_stretched_vof_vel_step",
+            "title": "Stretched-Grid SDF Cut-Cell Coupled Conservative VOF (CICSAM/MULES) + Velocity Projection",
+            "effect": "( SdfSGrid Dims Cfg -- SdfSGrid )",
+            "description": "Advances strictly conservative volumetric-flux CICSAM/MULES VOF across non-uniform stretched cells, corrects velocity, and shifts p_rgh continuously.",
+            "tol": 1e-5,
+            "g3_budget": "F32 stretched-cell volumetric flux + hydrostatic warm-start shift p_old + (rho(a_new) - rho(a_old)) * gz amplifies F32 alpha rounding",
+            "tests": make_stretched_sdf_tc(so.oracle_if5_sdf_stretched_vof_vel_step),
+        },
+        {
+            "id": "if6_sdf_stretched_two_phase_forces",
+            "title": "Stretched-Grid SDF Cut-Cell Conservation + Exact Pressure & Spalding Wall-Shear Forces",
+            "effect": "( SdfSGrid Dims Cfg -- Diag6 )",
+            "description": "Reduces stretched-cell water volume, mixture KE, momentum, divergence-exact cut-cell pressure force, and Spalding wall shear.",
+            "tests": make_stretched_sdf_tc(so.oracle_if6_sdf_stretched_two_phase_forces, is_diag=True),
+        },
+    ])
+
     perf_budgets = {
         "if1a_cicsam_limiters": (4, 200.0),
         "if1b_cicsam_advance": (4, 165.0),
@@ -4435,6 +4616,15 @@ def generate_problems():
         "if4_sdf_prgh_poisson_pcg_cav": (365, 3200.0),
         "if4_sdf_prgh_mg_cav": (181, 900.0),
         "if5_sdf_cav_vof_vel_step": (48, 1900.0),
+        "if0_sdf_stretched_two_level_geom": (4, 14500.0),
+        "if2_sdf_stretched_mom_sa_predict": (2, 1060.0),
+        "if2_sdf_stretched_mom_les_predict": (2, 1040.0),
+        "if3_sdf_stretched_prgh_rhs_init": (2, 340.0),
+        "if4_sdf_stretched_prgh_mg": (181, 865.0),
+        "if4_sdf_stretched_prgh_poisson_pcg": (365, 3200.0),
+        "if5_sdf_stretched_vel_correct": (2, 115.0),
+        "if5_sdf_stretched_vof_vel_step": (32, 1650.0),
+        "if6_sdf_stretched_two_phase_forces": (4, 275.0),
     }
     for prob in problems:
         md, mw = perf_budgets[prob["id"]]
