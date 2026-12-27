@@ -1,7 +1,7 @@
 # Validation Sources — Comprehensive License & Provenance Audit
 
 **Audit date:** 2026-12-25 (verified live against upstream Zenodo, 4TU.ResearchData, GitHub, UCI, OpenFOAM, Tokyo 2015 NMRI, SIMMAN 2008, SVA Potsdam, DTIC/Archive.org, HAL, MDPI, Strathprints, Glasgow Enlighten, and Wayback Machine endpoints)  
-**Scope:** Every dataset referenced across all **35 JSON files** in [`validation/literature/`](../literature/), [`validation/literature/CATALOG.md`](../literature/CATALOG.md), [`validation/remote_sources.json`](../remote_sources.json), [`validation/README.md`](../README.md), and [`scripts/bake_cad_bricks.py`](../../scripts/bake_cad_bricks.py) (**37 datasets total**, including KVLCC2, DTC, PPTC VP1304, DTNSRDC CPP Suite, Wageningen B-Series, DSYHS RAW, Hulme 1982, ACE Sea State, and Modern S-175).
+**Scope:** Every dataset referenced across all **36 JSON files** in [`validation/literature/`](../literature/), [`validation/literature/CATALOG.md`](../literature/CATALOG.md), [`validation/remote_sources.json`](../remote_sources.json), [`validation/README.md`](../README.md), and [`scripts/bake_cad_bricks.py`](../../scripts/bake_cad_bricks.py) (**38 datasets total**, including KVLCC2, DTC, PPTC VP1304, DTNSRDC CPP Suite, Wageningen B-Series, DSYHS RAW, Hulme 1982, ACE Sea State, Modern S-175, and the AMC NACA 0009 hydrofoil).
 
 ---
 
@@ -100,7 +100,7 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
 
 ---
 
-## 3. Dataset-by-Dataset License & Provenance Audit (All 33 Datasets)
+## 3. Dataset-by-Dataset License & Provenance Audit (All 34 Datasets)
 
 ### A. Benchmark Ship Hulls (ITTC / Tokyo 2015 / Gothenburg 2010 / SIMMAN 2008)
 
@@ -294,14 +294,21 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
   - Liu & Hekkenberg (2016), ICMT 2016 (`https://repository.tudelft.nl/file/File_17fe004c-06f0-44b1-a573-941c10b91e63`, author/conference PDF in TU Delft Repository).
 - **Excluded:** Conference PDF is NOT archived; factual wind-tunnel rudder polar lives in `molland_turnock_naca0020_rudder.json`.
 
-#### 30. Master Literature Summary (`literature_validation.json`)
+#### 30. AMC Tapered NACA 0009 Hydrofoil — Zarruk et al. (2014) (`zarruk_2014_amc_naca0009.json`)
+- **Upstream Sources:**
+  - Zarruk, Brandner, Pearce & Phillips (2014), *Journal of Fluids and Structures* 51:326–343 (`https://doi.org/10.1016/j.jfluidstructs.2014.09.009`, **paywalled Elsevier journal**).
+  - Brandner & Pearce (2012), 18th Australasian Fluid Mechanics Conference (author/conference-copyrighted PDF; model geometry, test section and balance).
+  - Plot readings by Brador Technologies, "CFD validation data for hydrofoils" (December 2026, `amc-hydrofoil/measured-forces.csv`, SHA-256 `4a0ec74113e76586b3aa41e8523fa2bb3dae94a4af52f180c8b2640d94496d1b`, retrieved 2026-12-26 from a shared folder with **no license statement**).
+- **Excluded:** Neither PDF nor any Brador file (CSV, STEP/STL, OpenFOAM results) is archived; only the 128 factual plot-read force-coefficient points, with citation, live in `zarruk_2014_amc_naca0009.json`. The foil geometry is regenerated analytically.
+
+#### 31. Master Literature Summary (`literature_validation.json`)
 - **Scope:** Summarizes factual published numbers from Kajitani et al. (1983, PD), Molland et al. (1994), Duncan (1983, *JFM* 126 — paywalled, factual points only), Wadlin et al. (1955, NACA PD), Abbott & von Doenhoff (1959, NACA TR 824 PD / Dover), Hoerner (1965, copyrighted textbook — factual constants only), Harwood et al. (2016, *JFM* 800 — paywalled, factual points only), plus the 5 CAD hull benchmarks (`dtmb5415`, `kcs`, `jbc`, `dtc`, `dsyhs`) whose raw CADs are all archived above.
 
 ---
 
 ### F. Marine Propellers & Controllable-Pitch Propellers (CPP)
 
-#### 31. SVA Potsdam Propeller Test Case — PPTC `VP1304` (`pptc_vp1304_propeller.json`)
+#### 32. SVA Potsdam Propeller Test Case — PPTC `VP1304` (`pptc_vp1304_propeller.json`)
 - **Upstream URLs:**
   - SVA Potsdam PPTC portal: `https://www.sva-potsdam.de/en/potsdam-propeller-test-case-pptc/` and SMP'15 workshop `https://www.sva-potsdam.de/en/smp15-propeller-workshop/`
   - CAD & geometry: `case2-1_open_water_test_geometry.zip`, `case2_PPTC.PFF_.zip`, `case2-1_PPTC_hubcap2D.dat_.zip`, `ITTC_Benchmark_PPTC_results12.xlsx` (note: SMP'15 `PPTC-2015-OWT.{igs,stp}` are byte-identical to `closed hub fillets/case2-1_PPTC_geo_no_gap.{igs,stp}` inside `case2-1_open_water_test_geometry.zip`, so omitted as duplicates).
@@ -309,7 +316,7 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
 - **Verified License / Terms:** SVA Potsdam explicitly states *"The data are free to download and free to use. However, we only kindly request that the SVA is mentioned as source of the data."* Zenodo Record `22702638` is **verified `CC-BY-4.0`** via Zenodo REST API.
 - **Archived in `validation/sources/pptc_vp1304/`:** All 8 files (`10.39 MB` total). Reference PDFs (`SVA_report_3752.pdf`, `2_PPTC-OWT-smp15.pdf`, `PPTC15_opendata.pdf`) are NOT archived as binary PDFs; all factual tables, polynomials, and SHA-256 provenance are embedded in `pptc_vp1304_propeller.json`.
 
-#### 32. US Navy DTNSRDC Controllable-Pitch Propeller Suite — Propellers 4837, 4739 & 4402 (`dtnsrdc_cpp_4837_4739_4402.json`)
+#### 33. US Navy DTNSRDC Controllable-Pitch Propeller Suite — Propellers 4837, 4739 & 4402 (`dtnsrdc_cpp_4837_4739_4402.json`)
 - **Upstream URLs:**
   - Propeller 4837 (Queen 1981, DTNSRDC/SPD-0983-04): `https://archive.org/download/DTIC_ADA105316/DTIC_ADA105316.pdf`
   - Propeller 4739 (Hampton 1980, DTNSRDC/SPD-0049-12): `https://archive.org/download/DTIC_ADA082843/DTIC_ADA082843.pdf`
@@ -317,7 +324,7 @@ Electric Shipwrights is a **non-commercial** open-research effort. To protect lo
 - **Verified License / Terms:** **US Government Public Domain** (all three DTNSRDC/NSRDC reports stamped *"APPROVED FOR PUBLIC RELEASE: DISTRIBUTION UNLIMITED"*).
 - **Archived in `validation/sources/`:** None required (scanned PDF reports only; all 32 four-quadrant tables, verified computer polynomials, Table 1 radial geometry, and spindle-moment curves are embedded directly in `dtnsrdc_cpp_4837_4739_4402.json` with pinned URLs and SHA-256 hashes).
 
-#### 33. Wageningen B-Series Continuous-Pitch Regression (`wageningen_b_series.json`)
+#### 34. Wageningen B-Series Continuous-Pitch Regression (`wageningen_b_series.json`)
 - **Upstream URL:** `https://github.com/cybergalactic/MSS` (`LIBRARY/modeling/utiles/WageningData.txt`, `LIBRARY/modeling/wageningen.m`, `LICENSE`), implementing Oosterveld & van Oossanen (1975) / Barnitsas et al. (1981).
 - **Verified License / Terms:** **MIT License** (verified via GitHub `cybergalactic/MSS/master/LICENSE`).
 - **Archived in `validation/sources/wageningen_b_series/`:** `WageningData.txt`, `wageningen.m`, and `LICENSE` (`6.7 KB` total).
