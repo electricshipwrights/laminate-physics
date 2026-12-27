@@ -23,13 +23,10 @@ lam_py_test(
         "//lam_interfoam:build_sync_srcs",
         "//lam_kochin:build_sync_srcs",
         "//lam_les:build_sync_srcs",
-        "//lam_rankine:build_sync_srcs",
         "//lam_sdf_brick:build_sync_srcs",
         "//lam_sdf_foil:build_sync_srcs",
         "//lam_seakeeping:build_sync_srcs",
-        "//lam_urans:build_sync_srcs",
         "//lam_vof:build_sync_srcs",
-        "//lam_wave_ib:build_sync_srcs",
         "//scripts:build_sync_srcs",
     ],
 )

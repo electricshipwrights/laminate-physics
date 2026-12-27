@@ -16,7 +16,7 @@ Usage:
   python3 scripts/check_all.py --grad                   # Primal + auto-detected exhaustive G4 central-FD gradient & VJP parity
   python3 scripts/check_all.py --backend c --grad-only  # Exhaustive G4 central-FD gradient & VJP parity only
   python3 scripts/check_all.py --swift-only             # Compile Swift 6 Metal bindings for all 20 corpora only
-  python3 scripts/check_all.py --only lam_rankine       # Restrict to one or more corpora (subdir or subdir/file.lay)
+  python3 scripts/check_all.py --only lam_kochin        # Restrict to one or more corpora (subdir or subdir/file.lay)
   python3 scripts/check_all.py --validate               # Also run Python SDF oracle, reference bricks, M1/G7/M2 & focused physics tests
 """
 from __future__ import annotations
@@ -49,9 +49,6 @@ CORPORA: list[tuple[str, str, str]] = [
     ("lam_ad", "kochin_ad.lay", "problems.json"),
     ("lam_froude", "froude.lay", "problems.json"),
     ("lam_froude", "froude_stage1.lay", "problems_stage1.json"),
-    ("lam_rankine", "rankine.lay", "problems.json"),
-    ("lam_wave_ib", "wave_ib.lay", "problems.json"),
-    ("lam_urans", "urans.lay", "problems.json"),
     ("lam_les", "les.lay", "problems.json"),
     ("lam_vof", "vof3d.lay", "problems.json"),
     ("lam_interfoam", "interfoam.lay", "problems.json"),
@@ -396,8 +393,6 @@ def run_validation_scripts(lam_bin: str) -> list[str]:
         failures.append("scripts/test_*.py (no focused test scripts discovered)")
     focused_checks: list[tuple[str, list[str]]] = [
         *[(s, []) for s in test_scripts],
-        ("scripts/gen_lam_urans.py", ["--verify-only"]),
-        ("scripts/validate_rankine_m2.py", ["--mode", "regression"]),
     ]
     for script_rel, script_args in focused_checks:
         label = " ".join([script_rel, *script_args])

@@ -29,6 +29,9 @@ def ifEastFluxView[N](
   }
 }
 
+// LEGACY / PREFER: split-step CICSAM-MULES (Pass 1) on whole-cell block masks.
+// For new work, prefer start-of-step consistent MYC-PLIC (`if1_plic_advect`) or coupled
+// `if5_vof_vel_step` (and the `if0_sdf..if6_sdf` sharp-GCIBM pipeline for curved hulls/foils).
 kernel def if1a_cicsam_limiters[N](
   grid: Buf[IfCell, N],
   dims: (I32, I32, I32),
@@ -45,6 +48,8 @@ kernel def if1a_cicsam_limiters[N](
   View.map(grid, rLims) { (c, rl) => if1aUpdateCell(c, rl) }.toBuf
 }
 
+// LEGACY / PREFER: split-step CICSAM-MULES (Pass 2) on whole-cell block masks.
+// Prefer `if1_plic_advect` or coupled `if5_vof_vel_step` (and `if*_sdf_*` for curved bodies).
 kernel def if1b_cicsam_advance[N](
   grid: Buf[IfCell, N],
   dims: (I32, I32, I32),
@@ -103,6 +108,9 @@ kernel def if3_prgh_rhs_init[N](
   grid.stencil6(dims, Halo.Periodic).map { s => if3PrghRhsCell(s, cfg) }.toBuf
 }
 
+// LEGACY / PREFER: Heavy-Ball Jacobi variable-density Poisson sweep (kept as parity oracle).
+// For new work, prefer `if4_prgh_mg` (5-level Exact-Galerkin MG) or `if4_prgh_poisson_pcg`
+// (8-level FV-scaled MG-PCG), which are 5x-80x faster on production grids.
 kernel def if4_prgh_poisson[N](
   grid: Buf[IfCell, N],
   dims: (I32, I32, I32),
@@ -2006,6 +2014,8 @@ def ifSdfEastFluxView[N](
   }
 }
 
+// LEGACY / PREFER: split-step SDF CICSAM-MULES (Pass 1).
+// For new work, prefer coupled `if5_sdf_plic_vof_vel_step` (Geometric MYC-PLIC) or `if5_sdf_vof_vel_step`.
 kernel def if1a_sdf_cicsam_limiters[N](
   grid: Buf[IfSdfCell, N],
   dims: (I32, I32, I32),
@@ -2023,6 +2033,8 @@ kernel def if1a_sdf_cicsam_limiters[N](
   View.map(grid, rLims) { (c, rl) => if1aSdfUpdateCell(c, rl) }.toBuf
 }
 
+// LEGACY / PREFER: split-step SDF CICSAM-MULES (Pass 2).
+// For new work, prefer coupled `if5_sdf_plic_vof_vel_step` (Geometric MYC-PLIC) or `if5_sdf_vof_vel_step`.
 kernel def if1b_sdf_cicsam_advance[N](
   grid: Buf[IfSdfCell, N],
   dims: (I32, I32, I32),
@@ -2123,6 +2135,9 @@ def ifSdfGcibmPrepView[N](
   }
 }
 
+// NOTE / PREFER: single-equation Spalart-Allmaras predictor (faster ~2.5x/step attached-flow
+// baseline with zero aux buffer). For separating/high-AoA foils or long free-surface wave runs,
+// prefer Menter (2003) two-equation `k-omega SST` (`if2_sdf_mom_sst_predict`).
 kernel def if2_sdf_mom_sa_predict[N](
   grid: Buf[IfSdfCell, N],
   dims: (I32, I32, I32),
@@ -2175,6 +2190,9 @@ kernel def if3_sdf_prgh_rhs_init[N](
   }.toBuf
 }
 
+// LEGACY / PREFER: Heavy-Ball Jacobi variable-density SDF Poisson sweep (kept as parity oracle).
+// For new work, prefer `if4_sdf_prgh_mg` (5-level Exact-Galerkin MG) or `if4_sdf_prgh_poisson_pcg`
+// (8-level FV-scaled MG-PCG).
 kernel def if4_sdf_prgh_poisson[N](
   grid: Buf[IfSdfCell, N],
   dims: (I32, I32, I32),

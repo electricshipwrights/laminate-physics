@@ -41,13 +41,9 @@ SAFE_GENERATORS: list[tuple[str, tuple[str, ...], str, float]] = [
     #   - gen_lam_ad.py (ad2_mesh_vertex_grad central-FD eps=1e-6 -> ~2.2e-10)
     #   - gen_froude_problems.py (eps=1e-6 -> ~1e-10)
     #   - gen_froude_stage1_problems.py (central-FD Dual2 -> ~3e-11)
-    #   - gen_lam_rankine.py (quad_sd_dx_fd h=1e-7 -> ~1e-9)
     ("scripts/gen_lam_ad.py", ("--skip-fixtures",), "lam_ad/problems.json", 1e-8),
     ("scripts/gen_froude_problems.py", (), "lam_froude/problems.json", 1e-9),
     ("scripts/gen_froude_stage1_problems.py", (), "lam_froude/problems_stage1.json", 1e-9),
-    ("scripts/gen_lam_rankine.py", (), "lam_rankine/problems.json", 1e-8),
-    ("scripts/gen_lam_wave_ib.py", (), "lam_wave_ib/problems.json", 1e-12),
-    ("scripts/gen_lam_urans.py", (), "lam_urans/problems.json", 1e-12),
     ("scripts/gen_lam_les.py", (), "lam_les/problems.json", 1e-12),
     ("scripts/gen_lam_vof.py", (), "lam_vof/problems.json", 1e-12),
     ("scripts/gen_lam_interfoam.py", (), "lam_interfoam/problems.json", 1e-12),

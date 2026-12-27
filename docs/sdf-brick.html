@@ -250,7 +250,7 @@ pre{background:var(--pale);border-radius:8px;padding:14px 16px;font:13.5px/1.5 u
     <div>
       <h2>In the solvers</h2>
       <p><b>Pose.</b> The solver maps each world point into the body frame, <code>x_b = pivot + Rᵀ(x_w − x_cg)</code>, then folds it onto the stored side. A catamaran is one demihull brick with a second fold at the demihull offset, so spacing can change without re-baking.</p>
-      <p><b>Cut cells.</b> φ becomes a solid fraction through a smooth step of half-width ε: with <code>σ = clamp(½ − φ/2ε, 0, 1)</code>, <code>χ = σ²(3 − 2σ)</code>. χ is 1 inside, 0 outside and ½ on the hull. <code>lam_urans</code> and <code>lam_les</code> skip this step and use φ itself to find where the flow meets the wall.</p>
+      <p><b>Cut cells.</b> φ becomes a solid fraction through a smooth step of half-width ε: with <code>σ = clamp(½ − φ/2ε, 0, 1)</code>, <code>χ = σ²(3 − 2σ)</code>. χ is 1 inside, 0 outside and ½ on the hull. <code>lam_les</code> skips this step and uses φ itself to find where the flow meets the wall.</p>
       <p><b>Gradients.</b> φ is linear in the coefficients and has a continuous slope in position, so <code>@grad</code> gives derivatives with respect to both the hull's shape and its pose.</p>
     </div>
     <div>
@@ -259,10 +259,9 @@ pre{background:var(--pale);border-radius:8px;padding:14px 16px;font:13.5px/1.5 u
         <tbody>
           <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/stdlib/sdf_brick.lam">stdlib/sdf_brick</a></td><td>sampler, pose and folds, χ, CSG, pullbacks</td></tr>
           <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_seakeeping/seakeeping.lay">lam_seakeeping</a></td><td>two-phase seakeeping around a brick hull</td></tr>
-          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_wave_ib/wave_ib.lay">lam_wave_ib</a></td><td>immersed-boundary potential flow around a brick hull</td></tr>
+          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_hullwave/hullwave.lay">lam_hullwave</a></td><td>3D nonlinear σ-grid potential flow &amp; 6-DOF seakeeping around a brick hull</td></tr>
           <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_interfoam/interfoam.lay">lam_interfoam</a></td><td>two-phase flow around a fixed brick hull and foils</td></tr>
-          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_urans/urans.lay">lam_urans</a></td><td>single-phase turbulent flow (Spalart–Allmaras) around a brick hull and foils</td></tr>
-          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_les/les.lay">lam_les</a></td><td>the same, with large-eddy turbulence models</td></tr>
+          <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_les/les.lay">lam_les</a></td><td>single-phase turbulent flow (Vreman/WALE LES) around a brick hull and foils</td></tr>
           <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_sdf_brick/sdf_mesh_bake.lay">sdf_mesh_bake (.lamp)</a></td><td>GPU triangle-mesh to two-level SDF brick baker (36.2&times; vs 14-core Python)</td></tr>
           <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_hydro/hull_cad.lay">hull_cad (.lamp)</a></td><td>direct GPU 2&times;2 Newton B-spline SDF baker (0.4 &mu;m, zero mesh) + Envelope pullback</td></tr>
           <tr><td><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_sdf_brick/sdf_raymarch.lay">sdf_raymarch</a></td><td>GPU sphere-tracing renderers</td></tr>

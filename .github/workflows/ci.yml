@@ -110,10 +110,6 @@ jobs:
             target: //lam_ad:kochin_ad_grad_test
           - name: lam_froude
             target: //lam_froude:froude_grad_test
-          - name: lam_rankine
-            target: //lam_rankine:rankine_grad_test
-          - name: lam_wave_ib
-            target: //lam_wave_ib:wave_ib_grad_test
           - name: lam_hullwave-grad
             target: //lam_hullwave:hullwave_grad_grad_test
           - name: lam_hullwave-grad-2dof
@@ -170,11 +166,11 @@ jobs:
           cache-scope: validation
           install-python-deps: "true"
 
-      - name: Run H105 SDF oracle, reference bricks, M1, Stage-1 G7 & M2 validation suites
+      - name: Run H105 SDF oracle, reference bricks, M1 & Stage-1 G7 validation suites
         run: bazel test --config=validation //...
 
   focused-tests:
-    name: Focused physics, tooling & M2 regression tests
+    name: Focused physics & tooling tests
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -186,7 +182,7 @@ jobs:
           cache-scope: focused
           install-python-deps: "true"
 
-      - name: Run all focused scripts/test_*.py, URANS verify & M2 regression suites
+      - name: Run all focused scripts/test_*.py suites
         run: bazel test --config=focused //...
 
   seakeeping-revolve-grad:

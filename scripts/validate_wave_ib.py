@@ -500,7 +500,7 @@ def main() -> int:
         kdir = os.path.join(work_dir, "wave_ib_forces")
         compile_kernel(
             lam_bin,
-            os.path.join(ROOT, "lam_wave_ib", "wave_ib.lay"),
+            os.path.join(ROOT, "archive", "lam_wave_ib", "wave_ib.lay"),
             "wave_ib_forces_f64",
             kdir,
             dims="",
@@ -838,7 +838,7 @@ def main() -> int:
                 eq_dir = os.path.join(work_dir, "wave_ib_eq")
                 compile_kernel(
                     lam_bin,
-                    os.path.join(ROOT, "lam_wave_ib", "wave_ib.lay"),
+                    os.path.join(ROOT, "archive", "lam_wave_ib", "wave_ib.lay"),
                     "wave_ib_equilibrium_f64",
                     eq_dir,
                     dims="",

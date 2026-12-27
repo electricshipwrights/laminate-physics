@@ -68,6 +68,8 @@ def computeEastLimitedFluxes3[N](
   }.toBufs
 }
 
+// LEGACY / PREFER: algebraic CICSAM/MULES VOF (Pass 1).
+// For forward sharp-interface VOF advection, prefer 3D Geometric MYC-PLIC (`vof4_plic_xyz` + `vof4_plic_zyx`).
 kernel def vof1_mules_limiters[N](
   grid: Buf[VofCell, N],
   dims: (I32, I32, I32),
@@ -90,6 +92,8 @@ kernel def vof1_mules_limiters[N](
   }.toBuf
 }
 
+// LEGACY / PREFER: algebraic CICSAM/MULES VOF (Pass 2).
+// For forward sharp-interface VOF advection, prefer 3D Geometric MYC-PLIC (`vof4_plic_xyz` + `vof4_plic_zyx`).
 kernel def vof2_mules_advance[N](
   grid: Buf[VofCell, N],
   dims: (I32, I32, I32),

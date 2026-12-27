@@ -20,8 +20,8 @@ import time
 import numpy as np
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(SCRIPT_DIR)
-sys.path.insert(0, SCRIPT_DIR)
+ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from lam_cache import compute_source_digest, user_cache_root, user_work_dir
 from lam_cli import find_lam_bin
 from lam_sim import compile_kernel
@@ -202,7 +202,7 @@ def main() -> int:
     )
     print(f"Building wave_ib export for {name}: L={L:.3f} m, Fn={args.fn:.2f}, U={U:.3f} m/s, grid={grid['dims']}")
 
-    corpus = os.path.join(ROOT, "lam_wave_ib", "wave_ib.lay")
+    corpus = os.path.join(ROOT, "archive", "lam_wave_ib", "wave_ib.lay")
     base_src = open(corpus, "r", encoding="utf-8").read()
     has_fsmap = "fsMap:" in base_src
     lam_bin = find_lam_bin(ROOT)
@@ -223,9 +223,9 @@ def main() -> int:
         and open(stamp_path, "r", encoding="utf-8").read().strip() == digest
     )
     if need_build:
-        wrapper_lay = os.path.join(ROOT, "lam_wave_ib", "_tmp_wave_ib_export.lay")
-        wrapper_lam = os.path.join(ROOT, "lam_wave_ib", "_tmp_wave_ib_export.lam")
-        src_lam = os.path.join(ROOT, "lam_wave_ib", "wave_ib.lam")
+        wrapper_lay = os.path.join(ROOT, "archive", "lam_wave_ib", "_tmp_wave_ib_export.lay")
+        wrapper_lam = os.path.join(ROOT, "archive", "lam_wave_ib", "_tmp_wave_ib_export.lam")
+        src_lam = os.path.join(ROOT, "archive", "lam_wave_ib", "wave_ib.lam")
         extra = _EXTRA_FSMAP if has_fsmap else _EXTRA_MAIN
         try:
             with open(wrapper_lay, "w", encoding="utf-8") as wf:

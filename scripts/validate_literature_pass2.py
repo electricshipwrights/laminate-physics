@@ -596,73 +596,74 @@ def run_vlm_suite(lam_bin: str, work_dir: str) -> dict:
 # SUITE 2: GLASGOW SWATH 3 (SINGLE STRUT) VS SWATH 1 (TANDEM STRUT)
 # =============================================================================
 
-def run_swath_suite(lam_bin: str, work_dir: str) -> dict:
+def run_swath_suite(lam_bin: str, work_dir: str, include_archived: bool = False) -> dict:
     print("\n" + "=" * 78)
-    print("PASS 2 SUITE 2: GLASGOW SWATH 3 & SWATH 1 (Chun 1988) — `lam_wave_ib` & `lam_interfoam`")
+    print("PASS 2 SUITE 2: GLASGOW SWATH 3 & SWATH 1 (Chun 1988) — `lam_interfoam`" + (" & archived `lam_wave_ib`" if include_archived else ""))
     print("=" * 78)
     sw = load_lit("glasgow_swath_chun1988.json")
     out = {"wave_ib": {}, "interfoam": {}}
 
-    # 2a. `lam_wave_ib` (Metal df64) twin-hull wave resistance across Fn = 0.26..0.52
-    kdir_wib = os.path.join(work_dir, "lam_wave_ib__wave_ib_forces_f64")
-    compile_kernel(
-        lam_bin,
-        os.path.join(ROOT, "lam_wave_ib", "wave_ib.lay"),
-        "wave_ib_forces_f64",
-        kdir_wib,
-        dims="",
-        io_dtype="f64",
-        allow_cli_dims=True,
-        build_metal=True,
-    )
-    wib_bin = os.path.join(kdir_wib, "bench_metal")
-    fn_targets = [0.260, 0.312, 0.365, 0.443, 0.519]
+    # 2a. Archived `lam_wave_ib` (Metal df64) twin-hull wave resistance across Fn = 0.26..0.52 (opt-in)
+    if include_archived:
+        kdir_wib = os.path.join(work_dir, "lam_wave_ib__wave_ib_forces_f64")
+        compile_kernel(
+            lam_bin,
+            os.path.join(ROOT, "archive", "lam_wave_ib", "wave_ib.lay"),
+            "wave_ib_forces_f64",
+            kdir_wib,
+            dims="",
+            io_dtype="f64",
+            allow_cli_dims=True,
+            build_metal=True,
+        )
+        wib_bin = os.path.join(kdir_wib, "bench_metal")
+        fn_targets = [0.260, 0.312, 0.365, 0.443, 0.519]
 
-    for bname, cond_key, mkey in [("glasgow_swath3", "SWATH3_C1", "SWATH3"), ("glasgow_swath1", "SWATH1_C5", "SWATH1")]:
-        cond = sw["towing_tank_resistance"][cond_key]
-        mod = sw["models"][mkey]
-        Lb = cond["Lb_m"]
-        S_tot = cond["S_total_m2"]
-        T_m = cond["T_m"]
-        D_ib = mod["D_ib_m"]
-        struts = mod.get("struts") or mod["struts_baseline_Lb1p51"]
-        Ls_each = struts[0]["Ls_m"]
-        Ls_sum = sum(s["Ls_m"] for s in struts)
-        # Separate lower-hull (Lb) + strut (Ls_each) wetted areas matching Chun (1988) ITTC-57 RF decomposition
-        S_strut_tot = min(S_tot, 4.0 * (T_m - 0.5 * D_ib) * Ls_sum)
-        S_hull_tot = S_tot - S_strut_tot
-        demi_off = 0.5 * cond["spacing_2b_m"]  # 0.2875 m
-        bk, _ = load_reference_brick(BRICKS_DIR, bname)
-        runs = cond["runs"]
-        fns_efd = [r["Fn"] for r in runs]
-        crs_efd = [r["CR_S"] * 1e3 for r in runs]
-        cts_efd = [r["CT_S"] * 1e3 for r in runs]
-        rows = []
-        print(f"  [{cond_key} via `lam_wave_ib` Metal df64] Lb={Lb} m, Ls={Ls_each} m (S_strut/S={S_strut_tot/S_tot:.3f}), 2b={cond['spacing_2b_m']} m, S_tot={S_tot:.4f} m^2:")
-        for fn in fn_targets:
-            U = fn * math.sqrt(G * Lb)
-            grid = build_wave_ib_grid(Lb, 0.0892, 0.1784, U, g=G, demi_off=demi_off, dx_core=0.036 * Lb, dy_core=0.020 * Lb, dz_core=0.014 * Lb)
-            flow = dict(uInf=U, g=G, rho=RHO_FW, symFactor=2.0, epsScale=0.55, aMin=1e-5, diagReg=0.0, bicgTol=1e-7, bicgMaxIt=1200)
-            vals, dims = pack_wave_ib_forces_input(grid, flow, bk, demi_off=demi_off, pivot=(0.5 * Lb, 0.0, 0.0), cg=(0.0, 0.0, 0.0), trim_rad=0.0)
-            in_b, out_b = os.path.join(kdir_wib, "in.bin"), os.path.join(kdir_wib, "out.bin")
-            wave_ib_write_f64(in_b, vals)
-            t0 = time.perf_counter()
-            r_sub = subprocess.run([wib_bin, in_b, out_b, "1"] + [f"{k}={v}" for k, v in dims.items()], check=True, capture_output=True, text=True)
-            ms = (time.perf_counter() - t0) * 1000.0
-            flt = wave_ib_parse_fault(r_sub.stdout, r_sub.stderr, f"wave_ib_{cond_key}")
-            if flt != 0:
-                raise RuntimeError(f"wave_ib fault=0x{flt:x}")
-            res = wave_ib_read_f64(out_b)
-            rw_full, rp_full = res[0], res[1]
-            qS = 0.5 * RHO_FW * U * U * S_tot
-            cw_rw = (rw_full / qS) * 1e3
-            cw_rp = (rp_full / qS) * 1e3
-            cr_efd = float(np.interp(fn, fns_efd, crs_efd))
-            ct_efd = float(np.interp(fn, fns_efd, cts_efd))
-            cf_e3 = ((S_hull_tot * ittc57_cf(U * Lb / NU_FW) + S_strut_tot * ittc57_cf(U * Ls_each / NU_FW)) / S_tot) * 1e3
-            rows.append({"Fn": fn, "U": U, "Cw_Rw_e3": cw_rw, "Cw_Rp_e3": cw_rp, "Cf_split_e3": cf_e3, "Ct_Rp_e3": cw_rp + cf_e3, "CR_S_efd_e3": cr_efd, "CT_S_efd_e3": ct_efd, "ms": ms})
-            print(f"    Fn={fn:.3f} {grid['dims']}: Cw_Rw={cw_rw:6.3f} Cw_Rp={cw_rp:+6.3f} (EFD CR_S={cr_efd:5.3f}) | Cf={cf_e3:4.2f} Ct_Rp={cw_rp+cf_e3:5.2f} vs EFD CT_S={ct_efd:5.2f} ({(cw_rp+cf_e3-ct_efd)/ct_efd:+.1%}) | {ms:.0f} ms")
-        out["wave_ib"][cond_key] = rows
+        for bname, cond_key, mkey in [("glasgow_swath3", "SWATH3_C1", "SWATH3"), ("glasgow_swath1", "SWATH1_C5", "SWATH1")]:
+            cond = sw["towing_tank_resistance"][cond_key]
+            mod = sw["models"][mkey]
+            Lb = cond["Lb_m"]
+            S_tot = cond["S_total_m2"]
+            T_m = cond["T_m"]
+            D_ib = mod["D_ib_m"]
+            struts = mod.get("struts") or mod["struts_baseline_Lb1p51"]
+            Ls_each = struts[0]["Ls_m"]
+            Ls_sum = sum(s["Ls_m"] for s in struts)
+            # Separate lower-hull (Lb) + strut (Ls_each) wetted areas matching Chun (1988) ITTC-57 RF decomposition
+            S_strut_tot = min(S_tot, 4.0 * (T_m - 0.5 * D_ib) * Ls_sum)
+            S_hull_tot = S_tot - S_strut_tot
+            demi_off = 0.5 * cond["spacing_2b_m"]  # 0.2875 m
+            bk, _ = load_reference_brick(BRICKS_DIR, bname)
+            runs = cond["runs"]
+            fns_efd = [r["Fn"] for r in runs]
+            crs_efd = [r["CR_S"] * 1e3 for r in runs]
+            cts_efd = [r["CT_S"] * 1e3 for r in runs]
+            rows = []
+            print(f"  [{cond_key} via `archive/lam_wave_ib` Metal df64] Lb={Lb} m, Ls={Ls_each} m (S_strut/S={S_strut_tot/S_tot:.3f}), 2b={cond['spacing_2b_m']} m, S_tot={S_tot:.4f} m^2:")
+            for fn in fn_targets:
+                U = fn * math.sqrt(G * Lb)
+                grid = build_wave_ib_grid(Lb, 0.0892, 0.1784, U, g=G, demi_off=demi_off, dx_core=0.036 * Lb, dy_core=0.020 * Lb, dz_core=0.014 * Lb)
+                flow = dict(uInf=U, g=G, rho=RHO_FW, symFactor=2.0, epsScale=0.55, aMin=1e-5, diagReg=0.0, bicgTol=1e-7, bicgMaxIt=1200)
+                vals, dims = pack_wave_ib_forces_input(grid, flow, bk, demi_off=demi_off, pivot=(0.5 * Lb, 0.0, 0.0), cg=(0.0, 0.0, 0.0), trim_rad=0.0)
+                in_b, out_b = os.path.join(kdir_wib, "in.bin"), os.path.join(kdir_wib, "out.bin")
+                wave_ib_write_f64(in_b, vals)
+                t0 = time.perf_counter()
+                r_sub = subprocess.run([wib_bin, in_b, out_b, "1"] + [f"{k}={v}" for k, v in dims.items()], check=True, capture_output=True, text=True)
+                ms = (time.perf_counter() - t0) * 1000.0
+                flt = wave_ib_parse_fault(r_sub.stdout, r_sub.stderr, f"wave_ib_{cond_key}")
+                if flt != 0:
+                    raise RuntimeError(f"wave_ib fault=0x{flt:x}")
+                res = wave_ib_read_f64(out_b)
+                rw_full, rp_full = res[0], res[1]
+                qS = 0.5 * RHO_FW * U * U * S_tot
+                cw_rw = (rw_full / qS) * 1e3
+                cw_rp = (rp_full / qS) * 1e3
+                cr_efd = float(np.interp(fn, fns_efd, crs_efd))
+                ct_efd = float(np.interp(fn, fns_efd, cts_efd))
+                cf_e3 = ((S_hull_tot * ittc57_cf(U * Lb / NU_FW) + S_strut_tot * ittc57_cf(U * Ls_each / NU_FW)) / S_tot) * 1e3
+                rows.append({"Fn": fn, "U": U, "Cw_Rw_e3": cw_rw, "Cw_Rp_e3": cw_rp, "Cf_split_e3": cf_e3, "Ct_Rp_e3": cw_rp + cf_e3, "CR_S_efd_e3": cr_efd, "CT_S_efd_e3": ct_efd, "ms": ms})
+                print(f"    Fn={fn:.3f} {grid['dims']}: Cw_Rw={cw_rw:6.3f} Cw_Rp={cw_rp:+6.3f} (EFD CR_S={cr_efd:5.3f}) | Cf={cf_e3:4.2f} Ct_Rp={cw_rp+cf_e3:5.2f} vs EFD CT_S={ct_efd:5.2f} ({(cw_rp+cf_e3-ct_efd)/ct_efd:+.1%}) | {ms:.0f} ms")
+            out["wave_ib"][cond_key] = rows
 
     # 2b. `lam_interfoam` (Metal GPU SA & LES) full twin-hull calm drag at Fn=0.312 hump & Fn=0.519 cruise
     dims = (132, 48, 30)
@@ -972,6 +973,7 @@ def run_planing_suite(lam_bin: str, work_dir: str) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--only", default="vlm,swath,drift_roll,planing")
+    ap.add_argument("--include-archived", action="store_true", help="Also run archived `archive/lam_wave_ib` inside the swath suite")
     ap.add_argument("--json-out", default=None)
     args = ap.parse_args()
 
@@ -990,7 +992,7 @@ def main() -> int:
     if "vlm" in suites:
         out["suites"]["vlm"] = run_vlm_suite(lam_bin, work_dir)
     if "swath" in suites:
-        out["suites"]["swath"] = run_swath_suite(lam_bin, work_dir)
+        out["suites"]["swath"] = run_swath_suite(lam_bin, work_dir, include_archived=args.include_archived)
     if "drift_roll" in suites:
         out["suites"]["drift_roll"] = run_drift_and_onrt_suite(lam_bin, work_dir)
     if "planing" in suites:

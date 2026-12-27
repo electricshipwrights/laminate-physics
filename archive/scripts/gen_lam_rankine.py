@@ -10,7 +10,7 @@ import math
 import os
 import numpy as np
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 INV4PI = 1.0 / (4.0 * math.pi)
 
 
@@ -628,7 +628,7 @@ def main():
         },
     ]
 
-    out_path = os.path.join(ROOT, "lam_rankine", "problems.json")
+    out_path = os.path.join(ROOT, "archive", "lam_rankine", "problems.json")
     with open(out_path, "w") as f:
         json.dump(probs, f, indent=2)
     print(f"Wrote {out_path}")

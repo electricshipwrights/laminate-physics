@@ -21,8 +21,7 @@ The solvers progress from fast inviscid approximations to full 3D viscous and tw
 | [`lam_kochin/`](lam_kochin/) | `kochin_core`, `kochin` | `F64` 9-point Gauss–Legendre panel quadrature, Kochin/Havelock wave-resistance spectrum (`reduce2d`), and 2D Kelvin ship wake. Supports `@grad`. |
 | [`lam_ad/`](lam_ad/) | `kochin_ad` | Reverse-mode shape gradients (`@grad`) from Havelock wave drag back to all 3D quad panel vertices via transposed 2D reductions. |
 | [`lam_froude/`](lam_froude/) | `froude`, `froude_stage1` | 1-image and 4-image Katz–Plotkin quad source/doublet panel and trailing-wake influence kernels, `@grad` Jacobians, and split far-field/near-field BEM assembly. |
-| [`lam_rankine/`](lam_rankine/) | `rankine` | Free-surface Rankine BEM (`F64`) with Dawson upstream differencing, dense LU solve (`Solver.luSolve`), wave resistance, and coupled 2-DOF equilibrium. Supports `@grad`. |
-| [`lam_wave_ib/`](lam_wave_ib/) | `wave_ib` | 3D stretched-grid cut-cell immersed-boundary potential flow over two-level SDF bricks, solved with preconditioned `Solver.bicgstab`, with wave-cut $R_W$, adjoints (`@grad`), and 2-DOF equilibrium. |
+| [`lam_hullwave/`](lam_hullwave/) | `hullwave*`, `hullwave_grad*`, `prop_vlm_grad`, `self_propulsion` | 3D nonlinear σ-grid potential flow, 6-DOF seakeeping, dry-transom BC, WLS, VLM hydrofoils & propellers, self-propulsion, and `@grad` shape co-design directly on two-level SDF bricks. |
 
 ### Signed-distance geometry
 
@@ -35,8 +34,9 @@ The solvers progress from fast inviscid approximations to full 3D viscous and tw
 
 | Package | Modules | Description |
 |---|---|---|
-| [`lam_urans/`](lam_urans/) | `urans` | 3D hybrid regularized `D3Q19` LBM coupled with Spalart–Allmaras (`SA-noft2`) vorticity-driven URANS. |
 | [`lam_les/`](lam_les/) | `les` | 3D hybrid regularized `D3Q19` LBM with scale-normalized Vreman (2004) and WALE (1999) algebraic subgrid-scale LES closures. |
+
+*(Superseded solvers [`archive/lam_urans/`](archive/lam_urans/), [`archive/lam_wave_ib/`](archive/lam_wave_ib/), and [`archive/lam_rankine/`](archive/lam_rankine/) are preserved under [`archive/`](archive/README.md) and excluded from Bazel / `//:studio_lamps`; see [`AGENTS.md`](AGENTS.md) for preferred vs. superseded pipelines and kernels.)*
 
 ### Two-phase free-surface flow and seakeeping
 
@@ -114,11 +114,8 @@ python3 scripts/check_all.py --backend c --grad --target-swift
 # Analytic, hydrostatics, Kochin, and AD validation suite (M1)
 python3 scripts/run_validation.py
 
-# Free-surface Rankine BEM and coupled equilibrium suite (M2)
-python3 scripts/validate_rankine_m2.py
-
-# Cut-cell SDFBrick wave solver validation (W1)
-python3 scripts/validate_wave_ib.py
+# Multi-solver towing-tank & wind-tunnel literature validation suite
+python3 scripts/validate_literature_suite.py
 ```
 
 ### 4. Profile or compile individual solvers
@@ -143,9 +140,8 @@ Full scorecards, reference citations, and caveats live in [`docs/SOLVERS.md`](do
 - **Two-phase free surface (`lam_interfoam`):** Matches the SPHERIC Test 2 / MARIN dam-break wave gauges (`H4`/`H2` `5.57`/`14.48 mm` RMSE & `0.393 kPa` plateau w/ consistent Geometric PLIC, `5.5–5.9`/`13.9–15.0 mm` w/ CICSAM; 25 ms-averaged `P1` peak `8.93` CICSAM-LES / `8.44` SA / `10.86` PLIC-LES vs. `9.76 kPa` lab average, raw PLIC `P1` `10.68 kPa` `+9.4%`), retains **`96.9%` (`3.15%` loss)** 3-period progressive Stokes wave amplitude with start-of-step consistent mass-momentum PLIC (`96.6%` / `3.38%` loss SA, `4.2×` less damping than CICSAM LES under matched Jacobi-16), conserves volume within `4.3e-4` on MARIN 573k, and validates optional Schnerr–Sauer + Reboud cavitation on a submerged 2D NACA 0015 hydrofoil (`α = 6°`, `Re = 1.6e6`, `c/Δx = 48`, `17/17` checks on Metal GPU + C99 with zero faults and unclipped `max_Co_axis = 0.133–0.183 << 0.33`; live MG `4.57e-5` & MG-PCG `2.73e-5` pressure parity): monotonic cavity growth `Lc/c = 0.000 → 0.066 → 0.165 → 0.842 → 1.348 → 2.053 → 2.741` across `σ = 3.5 → 0.6`, cavity-core pressure pinned within `0.13%–1.35%` of `-σ` across developed cavities (`Cp_cav = -1.520..-0.601` LES, `-1.002` persisted-aux SST at `σ = 1.0`), and physical lift camber bump (`CL = 0.691 → 0.796` at `σ = 1.2`) followed by supercavitation lift breakdown (`0.471 → 0.231 → 0.013`).
 
 **Partial or still uncalibrated:**
-- `lam_rankine` and `lam_wave_ib` are inviscid and non-lifting; wave dispersion matches theory, but bare potential $C_w$ and high-Froude dynamic trim still show gaps against towing-tank measurements.
-- `lam_urans` and `lam_les` severely under-predict absolute hydrofoil lift on coarse staircase grids; the newer SDF cut-cell + Spalding wall-model kernels are not yet drag-calibrated against lab data.
-- `lam_seakeeping` matches analytic Wigley hydrostatics ($C_{44}$ within `-4.8%`) and calm free-roll period (`-4.5%`), and regular-wave RAOs agree within `~15%` of an in-repo strip-theory reference for $\lambda/L \ge 1$, but has not yet been benchmarked against towing-tank seakeeping EFD.
+- `lam_les` severely under-predicts absolute hydrofoil lift on coarse staircase grids; the newer SDF cut-cell + Spalding wall-model kernels are not yet drag-calibrated against lab data.
+- `lam_seakeeping` matches Journée (1992) Table 8-IV Wigley IV EFD on 10/11 `--strict` targets at `dx = 3.75 cm`, analytic hydrostatics, and 4/4 irregular JONSWAP `H_s` targets, while broader hull/heading EFD remains in progress.
 
 **Representative run times** (measured on `origin/main`, Apple M4 Max; see [`docs/SOLVERS.md`](docs/SOLVERS.md) §6 for details):
 
@@ -155,11 +151,11 @@ Full scorecards, reference citations, and caveats live in [`docs/SOLVERS.md`](do
 | `lam_kochin` | `~5 ms` | Metal (`df64`) | 256 panels × 1,024 modes + 4,096-pt Kelvin wake |
 | `lam_ad` | `~14 ms` | Metal (`df64`) | 3,072-vertex `@grad` wave-drag pullback |
 | `lam_froude` | `~1.3 ms` | Metal (`f32`) | `806×806` far-field + `19.5k` near-field + wake assembly |
-| `lam_rankine` | `~0.23 s` | C99 (`F64`) | Steady Wigley solve (`M = 784`) |
-| `lam_wave_ib` | `~1.5 s` | Metal (`df64`) | Stretched-grid SDF solve (`62k–69k` cells) |
-| `lam_urans` / `lam_les` | `~0.3–0.5 s` | Metal (`f32`) | 1,800–2,600 LBM steps (`221k–332k` cells, `1,300–1,900 MLUPS`) |
+| `lam_hullwave` | `~0.25 s` | Metal (`f32`/`df64`) | Direct steady nonlinear Wigley solve (`180k` nodes `40 mm`) |
+| `lam_les` | `~0.5 s` | Metal (`f32`) | 2,600-step tandem foil wake (`332k` cells, `1,906 MLUPS`) |
 | `lam_interfoam` | `~3.3 s` | Metal (`f32`) | `1.11M`-cell breaking hydrofoil (480 steps) |
-| `lam_seakeeping` | `~12 s` | Metal (`f32`) | 60 s irregular sea (`12k` steps, `164k` basin) |
+| `lam_seakeeping` (`seakeeping_strip`) | `~2.9 ms` | Metal (`df64`) | 1,024-query 6-DOF RAO polar (`179.9×` GPU speedup) |
+| `lam_seakeeping` | `~46 s` | Metal (`f32`) | 60 s irregular sea (`12k` steps, `164k` 4-wall basin) |
 | `lam_seakeeping` (`@grad`) | `~15 s` | C99 (`F64`) | 8-iteration differentiable 3D shape optimization (`24×12×12`) |
 
 ## License

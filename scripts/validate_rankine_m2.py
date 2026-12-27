@@ -407,7 +407,7 @@ def build_dawson_rows_via_kernel(kcache: KernelCache, blocks, u_inf: float, grav
     for nx, ny, dx, y_grid, damp_w, cl_sym in blocks:
         nf_b = nx * ny
         vals = list(y_grid) + list(damp_w) + [float(nx), float(ny), float(dx), float(u_inf), float(grav), 1.0 if cl_sym else 0.0]
-        out, flt, _ = kcache.run("lam_rankine/rankine.lay", "r2_build_dawson_block", vals, {"NF": nf_b}, backend=backend)
+        out, flt, _ = kcache.run("archive/lam_rankine/rankine.lay", "r2_build_dawson_block", vals, {"NF": nf_b}, backend=backend)
         require_no_fault(flt, "r2_build_dawson_block")
         for k in range(nf_b):
             b = out[12 * k : 12 * (k + 1)]
@@ -538,7 +538,7 @@ def run_kelvin_benchmark(
         daw = build_dawson_rows_via_kernel(kcache, blocks, u, g, backend="c")
         daw_flat = [x for d in daw for x in pack_dawson(d)]
         vals = body_flat + fs_flat + daw_flat + cidx + [u, g, 0.0, 1.0]
-        out, flt, dt_ms = kcache.run("lam_rankine/rankine.lay", "r3_rankine_fs_solve", vals, {"NB": nb, "NF": nf, "M": m_tot}, backend="c")
+        out, flt, dt_ms = kcache.run("archive/lam_rankine/rankine.lay", "r3_rankine_fs_solve", vals, {"NB": nb, "NF": nf, "M": m_tot}, backend="c")
         require_no_fault(flt, f"M2-1 r3_rankine_fs_solve Fn={fn:.3f}")
         zeta = out[nb + nf : nb + 2 * nf]
 
@@ -575,7 +575,7 @@ def run_kelvin_benchmark(
             failures.append(f"M2-1 Kelvin Fn={fn:.3f}: lambda rel_err={rel:.2%} > {gate_lam:.1%} (or bow/mid sign)")
 
         if backend == "metal" and fn == 0.289:
-            out_m, flt_m, dt_m = kcache.run("lam_rankine/rankine.lay", "r3_rankine_fs_solve", vals, {"NB": nb, "NF": nf, "M": m_tot}, backend="metal")
+            out_m, flt_m, dt_m = kcache.run("archive/lam_rankine/rankine.lay", "r3_rankine_fs_solve", vals, {"NB": nb, "NF": nf, "M": m_tot}, backend="metal")
             require_no_fault(flt_m, "M2-1 r3_rankine_fs_solve Metal Fn=0.289")
             max_diff = max(abs(a - b) for a, b in zip(out, out_m)) / max(max(abs(a) for a in out), 1e-12)
             par_ok = max_diff <= g2_tol
@@ -623,7 +623,7 @@ def run_wigley_kajitani_benchmark(
         daw = build_dawson_rows_via_kernel(kcache, blocks, u, g, backend="c")
         daw_flat = [x for d in daw for x in pack_dawson(d)]
         vals = body_flat + gs_flat + fs_flat + daw_flat + wl_flat + cidx + [u, rho, g, 0.0, 0.0, 1.0]
-        out, flt, dt_ms = kcache.run("lam_rankine/rankine.lay", "r4_rankine_fs_loads", vals, {"NB": nb, "NF": nf, "M": m_tot, "NW": nw}, backend="c")
+        out, flt, dt_ms = kcache.run("archive/lam_rankine/rankine.lay", "r4_rankine_fs_loads", vals, {"NB": nb, "NF": nf, "M": m_tot, "NW": nw}, backend="c")
         require_no_fault(flt, f"M2-2 r4_rankine_fs_loads Fn={fn:.3f}")
         d_wave, fz_dyn = out[0], out[1]
         q_s = 0.5 * rho * u * u * s_wet
@@ -644,7 +644,7 @@ def run_wigley_kajitani_benchmark(
             failures.append(f"M2-2 Wigley Fn={fn:.3f}: Cw rel_err={rel:.2%} > {gate_cw:.1%} (ratio={ratio:.3f}, fZ={fz_dyn:+.2f}N)")
 
         if backend == "metal" and abs(fn - 0.316) < 1e-3:
-            out_m, flt_m, dt_m = kcache.run("lam_rankine/rankine.lay", "r4_rankine_fs_loads", vals, {"NB": nb, "NF": nf, "M": m_tot, "NW": nw}, backend="metal")
+            out_m, flt_m, dt_m = kcache.run("archive/lam_rankine/rankine.lay", "r4_rankine_fs_loads", vals, {"NB": nb, "NF": nf, "M": m_tot, "NW": nw}, backend="metal")
             require_no_fault(flt_m, "M2-2 r4_rankine_fs_loads Metal Fn=0.316")
             rel_m = abs(out[0] - out_m[0]) / max(abs(out[0]), 1e-12)
             par_ok = rel_m <= g2_tol
@@ -720,7 +720,7 @@ def run_duncan_submerged_benchmark(
         + [float(i) for i in range(m_tot)]
         + [u, g, 0.0, 1.0]
     )
-    out, flt, dt_ms = kcache.run("lam_rankine/rankine.lay", "r3_rankine_fs_solve", vals, {"NB": nb, "NF": nf, "M": m_tot}, backend="c")
+    out, flt, dt_ms = kcache.run("archive/lam_rankine/rankine.lay", "r3_rankine_fs_solve", vals, {"NB": nb, "NF": nf, "M": m_tot}, backend="c")
     require_no_fault(flt, "M2-3 Duncan r3_rankine_fs_solve")
     zeta = out[nb + nf : nb + 2 * nf]
     x_cl = [float(fs_panels[i * ny]["cent"][0]) for i in range(nx)]
@@ -806,7 +806,7 @@ def run_npl4b_catamaran_benchmark(
         + [float(i) for i in range(nb_m + nf_m)]
         + [u, rho, g, 0.0, 0.5 * L, 1.0]
     )
-    out_m, flt_m, dt_m = kcache.run("lam_rankine/rankine.lay", "r4_rankine_fs_loads", vals_m, {"NB": nb_m, "NF": nf_m, "M": nb_m + nf_m, "NW": nw_m})
+    out_m, flt_m, dt_m = kcache.run("archive/lam_rankine/rankine.lay", "r4_rankine_fs_loads", vals_m, {"NB": nb_m, "NF": nf_m, "M": nb_m + nf_m, "NW": nw_m})
     require_no_fault(flt_m, "M2-4 NPL4b monohull r4_rankine_fs_loads")
     d_mono = out_m[0]
 
@@ -836,7 +836,7 @@ def run_npl4b_catamaran_benchmark(
             + [float(i) for i in range(nb_c + nf_c)]
             + [u, rho, g, 0.0, 0.5 * L, 1.0]
         )
-        out_c, flt_c, dt_c = kcache.run("lam_rankine/rankine.lay", "r4_rankine_fs_loads", vals_c, {"NB": nb_c, "NF": nf_c, "M": nb_c + nf_c, "NW": nw_c})
+        out_c, flt_c, dt_c = kcache.run("archive/lam_rankine/rankine.lay", "r4_rankine_fs_loads", vals_c, {"NB": nb_c, "NF": nf_c, "M": nb_c + nf_c, "NW": nw_c})
         require_no_fault(flt_c, f"M2-4 NPL4b {sl_key} r4_rankine_fs_loads")
         # body_c models ONE full demihull with ySym=True -> total catamaran dWave; divide by 2 for per-demihull
         d_cat_per_hull = 0.5 * out_c[0]
@@ -923,7 +923,7 @@ def run_athena_benchmark(
         daw_a = build_dawson_rows_via_kernel(kcache, blk_a, u, g)
         daw_a_f = [x for d in daw_a for x in pack_dawson(d)]
         vals_r4 = body_a_f + gs_a_f + fs_a_f + daw_a_f + wl_a_f + cidx_a + [u, rho, g, 0.0, xcb_ath, 1.0]
-        ld_a, flt_l, dt_a = kcache.run("lam_rankine/rankine.lay", "r4_rankine_fs_loads", vals_r4, {"NB": nb_a, "NF": nf_a, "M": nb_a + nf_a, "NW": nw_a})
+        ld_a, flt_l, dt_a = kcache.run("archive/lam_rankine/rankine.lay", "r4_rankine_fs_loads", vals_r4, {"NB": nb_a, "NF": nf_a, "M": nb_a + nf_a, "NW": nw_a})
         require_no_fault(flt_l, f"M2-5 Athena Fn={target_fn:.2f} r4_rankine_fs_loads")
         # Couple Rankine hydrodynamic (fZDyn, mYDyn) into lam_hydro m2_hull_equilibrium (Solver.converge)
         target_vol_a = vol_ath - ld_a[1] / (rho * g)
@@ -933,7 +933,7 @@ def run_athena_benchmark(
         # Also verify in-kernel r5_rankine_equilibrium (Solver.converge + Solver.luSolve) at displacement speed Fn=0.28
         if abs(target_fn - 0.28) < 1e-3:
             vals_r5 = body_a_f + gs_a_f + fs_a_f + daw_a_f + wl_a_f + cidx_a + [u, rho, g, 0.0, xcb_ath, 1.0, k_heave_a, k_pitch_a, 0.0, 0.0, 0.0]
-            eq_a5, flt_a5, dt_a5 = kcache.run("lam_rankine/rankine.lay", "r5_rankine_equilibrium", vals_r5, {"NB": nb_a, "NF": nf_a, "M": nb_a + nf_a, "NW": nw_a})
+            eq_a5, flt_a5, dt_a5 = kcache.run("archive/lam_rankine/rankine.lay", "r5_rankine_equilibrium", vals_r5, {"NB": nb_a, "NF": nf_a, "M": nb_a + nf_a, "NW": nw_a})
             require_no_fault(flt_a5, "M2-5 Athena Fn=0.28 r5_rankine_equilibrium")
             print(f"    Athena Fn=0.28 in-kernel r5_rankine_equilibrium: sink={eq_a5[0]*1e3:+.3f}mm, trim={math.degrees(eq_a5[1]):+.4f}deg ({dt_a5:.1f} ms)")
         cf = ittc57_cf(u * L_ath / nu_visc)
@@ -1006,7 +1006,7 @@ def run_series64_benchmark(
         daw_6 = build_dawson_rows_via_kernel(kcache, blk_6, u, g)
         daw_6_f = [x for d in daw_6 for x in pack_dawson(d)]
         vals_r4 = body_6_f + gs_6_f + fs_6_f + daw_6_f + wl_6_f + cidx_6 + [u, rho, g, 0.0, xcb64, 1.0]
-        ld_6, flt_l6, dt_6 = kcache.run("lam_rankine/rankine.lay", "r4_rankine_fs_loads", vals_r4, {"NB": nb_6, "NF": nf_6, "M": nb_6 + nf_6, "NW": nw_6})
+        ld_6, flt_l6, dt_6 = kcache.run("archive/lam_rankine/rankine.lay", "r4_rankine_fs_loads", vals_r4, {"NB": nb_6, "NF": nf_6, "M": nb_6 + nf_6, "NW": nw_6})
         require_no_fault(flt_l6, f"M2-6 Series64 Fn={target_fn:.2f} r4_rankine_fs_loads")
         target_vol_dyn = vol64 - ld_6[1] / (rho * g)
         my_ext_vol = ld_6[2] / (rho * g)
@@ -1014,7 +1014,7 @@ def run_series64_benchmark(
         require_no_fault(flt_h6, f"M2-6 Series64 Fn={target_fn:.2f} m2_hull_equilibrium")
         if abs(target_fn - 0.30) < 1e-3:
             vals_r5 = body_6_f + gs_6_f + fs_6_f + daw_6_f + wl_6_f + cidx_6 + [u, rho, g, 0.0, xcb64, 1.0, k_heave_6, k_pitch_6, 0.0, 0.0, 0.0]
-            eq_65, flt_65, dt_65 = kcache.run("lam_rankine/rankine.lay", "r5_rankine_equilibrium", vals_r5, {"NB": nb_6, "NF": nf_6, "M": nb_6 + nf_6, "NW": nw_6})
+            eq_65, flt_65, dt_65 = kcache.run("archive/lam_rankine/rankine.lay", "r5_rankine_equilibrium", vals_r5, {"NB": nb_6, "NF": nf_6, "M": nb_6 + nf_6, "NW": nw_6})
             require_no_fault(flt_65, "M2-6 Series64 Fn=0.30 r5_rankine_equilibrium")
             print(f"    Series64 Fn=0.30 in-kernel r5_rankine_equilibrium: sink={eq_65[0]/T_64*100:+.2f}%T, trim={math.degrees(eq_65[1]):+.4f}deg ({dt_65:.1f} ms)")
 

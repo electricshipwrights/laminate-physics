@@ -74,54 +74,6 @@
 </tr>
 </tbody></table></div>
 </article>
-<article><h3><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_rankine/rankine.lay">rankine</a></h3><p>Free-surface panel method with sinkage and trim.</p>
-<div class="scroll"><table class="t">
-<thead>
-<tr><th>Checked against</th><th>Result</th><th>Target</th><th>Verdict</th>
-</tr></thead>
-<tbody>
-<tr><td>Ship-wave length at two speeds (Kelvin 1887)</td><td>2.4% and 3.4% off</td><td>3%</td><td><span class="s part">◐ Meets 1 of 2</span></td>
-</tr>
-<tr><td>Waves behind a submerged foil (Lamb 1932)</td><td>Length within 0.15%. Height 30% low, partly because a 3D foil is compared with 2D theory.</td><td>Length 3%, height 10%</td><td><span class="s part">◐ Meets 1 of 2</span></td>
-</tr>
-<tr><td>Wigley wave drag in the tank (Kajitani et al. 1983)</td><td>0.67 to 0.86 times measured at six speeds</td><td>15%</td><td><span class="s part">◐ Meets 1 of 6</span></td>
-</tr>
-<tr><td>NPL 4b catamaran interference (Molland et al. 1994)</td><td>1.9% to 18% off at four spacings</td><td>10%</td><td><span class="s part">◐ Meets 2 of 4</span></td>
-</tr>
-<tr><td>Athena total resistance (Jenkins 1984)</td><td>15% to 35% low at three speeds</td><td>2%</td><td><span class="s miss">✕ Meets 0 of 3</span></td>
-</tr>
-<tr><td>Series 64 trim (Wellicome et al. 1999)</td><td>0.6–1.1° off at four speeds. Sinkage has no target, but has the wrong sign at three of them.</td><td>0.05°</td><td><span class="s miss">✕ Meets 0 of 4</span></td>
-</tr>
-<tr><td>Series 60 C<sub>B</sub> = 0.60 wave drag (SRI towing tank, 27 ms/speed)</td><td>Four speeds (Fn 0.250–0.350). Matches measured C<sub>wp</sub> within +2.6% at Fn 0.280 (1.076 vs 1.049) and +2.5% at Fn 0.316 (1.707 vs 1.666); runs high at Fn 0.250 and 0.350.</td><td>15%</td><td><span class="s part">◐ Meets 2 of 4</span></td>
-</tr>
-<tr><td>DSYHS Sysser 01 yacht residuary drag (UCI #1, 5 speeds)</td><td>Captures 0.62–0.77× of measured R<sub>r</sub>/W at Fn 0.35–0.45 (0.11–0.29× at Fn 0.25–0.30, omitting viscous form drag and wave breaking).</td><td>15% (against R<sub>r</sub>)</td><td><span class="s miss">✕ Meets 0 of 5</span></td>
-</tr>
-</tbody></table></div>
-</article>
-<article><h3><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_wave_ib/wave_ib.lay">wave_ib</a></h3><p>Potential flow on a grid around an <a href="../sdf-brick.html">SDF brick</a> hull. Drag is computed two ways: from pressure on the hull and from the wake.</p>
-<div class="scroll"><table class="t">
-<thead>
-<tr><th>Checked against</th><th>Result</th><th>Target</th><th>Verdict</th>
-</tr></thead>
-<tbody>
-<tr><td>Thin Wigley hull (Michell 1898)</td><td>Four speeds. Pressure drag within 9.1%; wake drag 17% to 40% low.</td><td>15%</td><td><span class="s part">◐ Meets 4 of 8</span></td>
-</tr>
-<tr><td>Wigley wave drag in the tank (Kajitani et al. 1983)</td><td>Three speeds. Pressure drag 13% to 25% low; wake drag 35% to 68% low.</td><td>15%</td><td><span class="s part">◐ Meets 1 of 6</span></td>
-</tr>
-<tr><td>NPL 4b catamaran, measured wave-pattern drag (Molland et al. 1994)</td><td>Interference 35% to 54% too strong at four spacings</td><td>10%</td><td><span class="s miss">✕ Meets 0 of 4</span></td>
-</tr>
-<tr><td>Athena wave-pattern drag, fixed attitude (Jenkins 1984)</td><td>10% to 29% high at three speeds</td><td>15%</td><td><span class="s part">◐ Meets 1 of 3</span></td>
-</tr>
-<tr><td>Trim of Athena and Series 64</td><td>0.12–0.82° off across six cases. The two faster Athena runs also raised a numerical fault flag.</td><td>0.1° and 0.05°</td><td><span class="s miss">✕ Meets 0 of 6</span></td>
-</tr>
-<tr><td>DSYHS Sysser 01 &amp; 16 sailing yachts, CAD bricks (UCI #1 &amp; #16)</td><td>Eight runs (Fn 0.30–0.45, Metal GPU). Wake drag R<sub>w</sub>/W matches UCI #1 within +8.3%, +10.5% and −5.9% at Fn 0.35–0.45 on Sysser 01, and within +0.8% (Fn 0.30) and +8.4% (Fn 0.45) on Sysser 16.</td><td>15% (R<sub>w</sub> vs R<sub>r</sub>)</td><td><span class="s part">◐ Meets 5 of 8</span></td>
-</tr>
-<tr><td>Series 60, KCS &amp; DTC merchant CAD bricks (SRI / T2015 / SVA)</td><td>KCS total drag −13.7% at Fn 0.260 (3.07 vs 3.56 × 10<sup>−3</sup>); Series 60 wake C<sub>w</sub> +8.8% at Fn 0.350 (3 other speeds off); blunt DTC at Fn 0.218 gives slightly negative cut-cell pressure drag (−0.40 × 10<sup>−3</sup>, total −27.1%) while wake C<sub>w</sub> stays positive (+0.045 × 10<sup>−3</sup>).</td><td>15%</td><td><span class="s part">◐ Meets 2 of 6</span></td>
-</tr>
-<tr><td>Glasgow SWATH 3 (single strut, C1) &amp; SWATH 1 (tandem strut, C5) twin-hull interference (Chun 1988, 5 speeds Fn 0.26–0.52)</td><td>Metal <code>df64</code> with <code>demiOff = 0.2875 m</code> and separate lower-hull + strut ITTC-57 friction (0.9–5.4 s/speed). SWATH 3 total drag C<sub>t,Rp</sub> matches all 5 speeds within +6.4%, −9.1%, +2.6% (Fn 0.365 hollow), −11.6% and −12.8%. Tandem-strut SWATH 1 matches Fn 0.260 within +1.4% (+5.0% C<sub>r</sub>) and reproduces the 4.0–4.3× wave-drag hump amplification over SWATH 3 at Fn 0.312 (vs 4.27× measured), running 15.4%–20.4% low at Fn 0.31–0.52.</td><td>15% total drag</td><td><span class="s part">◐ Meets 6 of 10</span></td>
-</tr>
-</tbody></table></div>
-</article>
 <article><h3><a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_hullwave/hullwave_steady.lay">hullwave</a></h3><p>Nonlinear potential flow on a surface-following grid around an <a href="../sdf-brick.html">SDF brick</a> hull, with a direct steady solver (0.2–0.4 s per speed on GPU at 40 mm), two grid wall methods (cut cells and ghost rows), and a newer GPU waterline-clipped surface quadrature with degree-3 harmonic WLS and a dry-transom boundary condition (<a href="https://github.com/electricshipwrights/laminate-physics/blob/main/lam_hullwave/hullwave_surface.lay"><code>hullwave_surface.lay</code></a>) for real CAD hulls.</p>
 <div class="scroll"><table class="t">
 <thead>
@@ -217,23 +169,18 @@
 <figure><h4>Closed-loop <code>@grad</code> variational B-spline hull optimization: convergence, planform, body plan &amp; profile</h4><img src="../hull_vbs_grad_opt.svg" alt="4-panel @grad variational B-spline hull optimization showing fixed-displacement drag convergence, baseline vs optimized equilibrium waterline planform, body plan sections, and keel/sheer profiles" width="1200" height="740"><figcaption><b>Top-left:</b> Fixed-displacement R<sub>T</sub> (&minus;17.8%) &amp; 2-DOF wave drag R<sub>w</sub> (&minus;46.6%) over 14 exact 4-stage <code>@grad</code> BFGS steps (PR #99 confirms &minus;17.4% R<sub>T</sub> / &minus;41.6% R<sub>w</sub>). <b>Top-right &amp; Bottom:</b> Finer low-prismatic bow entrance &amp; stern run with fuller midship bilge (GM<sub>T</sub> 18.8 &rarr; 31.4 mm, z<sub>wl,eq</sub> = &minus;0.44 mm) staying strictly inside the C<sup>2</sup> variational B-spline manifold (0.0 mm STEP seam).</figcaption>
 </figure></div>
 <div class="figs">
-<figure><h4>Wigley hull wave drag: hullwave tracks the tank closely; thin-ship runs high, panels low</h4><div class="key" id="wigk"></div><div class="plot"><svg id="wig" role="img" aria-label="Wigley hull wave drag: hullwave tracks the tank closely; thin-ship runs high, panels low"></svg><div class="tip" hidden></div></div><figcaption>Wave drag coefficient × 1,000 against Froude number. Tank data from Kajitani et al. (1983). Solid green is <code>hullwave</code> free to sink and trim at 40 mm; dashed green is held fixed.</figcaption>
+<figure><h4>Wigley hull wave drag: hullwave tracks the tank closely; thin-ship runs high</h4><div class="key" id="wigk"></div><div class="plot"><svg id="wig" role="img" aria-label="Wigley hull wave drag: hullwave tracks the tank closely; thin-ship runs high"></svg><div class="tip" hidden></div></div><figcaption>Wave drag coefficient × 1,000 against Froude number. Tank data from Kajitani et al. (1983). Solid green is <code>hullwave</code> free to sink and trim at 40 mm; dashed green is held fixed.</figcaption>
 <details><summary>Data table</summary><div class="scroll" id="wigt"></div>
 </details>
 </figure>
-<figure><h4>Series 60 (C<sub>B</sub> = 0.60) wave drag: panels nail the design hump; thin-ship breaks down</h4><div class="key" id="s60k"></div><div class="plot"><svg id="s60" role="img" aria-label="Series 60 (CB = 0.60) wave drag: panels nail the design hump; thin-ship breaks down"></svg><div class="tip" hidden></div></div><figcaption>Wave drag coefficient × 1,000 against Froude number (SRI tank EFD). <code>rankine</code> hits +2.5%–2.6% at Fn 0.28–0.316; <code>kochin</code> runs 2.5–6.6 and is omitted from the axis for clarity.</figcaption>
+<figure><h4>Series 60 (C<sub>B</sub> = 0.60) wave drag: stern-safe WLS hullwave restores positive drag across all four speeds</h4><div class="key" id="s60k"></div><div class="plot"><svg id="s60" role="img" aria-label="Series 60 (CB = 0.60) wave drag: stern-safe WLS hullwave restores positive drag across all four speeds"></svg><div class="tip" hidden></div></div><figcaption>Wave drag coefficient × 1,000 against Froude number (SRI tank EFD). Stern-safe WLS <code>hullwave</code> matches Fn 0.316 within −10.0%; thin-ship <code>kochin</code> runs 2.5–6.6 and is omitted from the axis for clarity.</figcaption>
 <details><summary>Data table</summary><div class="scroll" id="s60t"></div>
 </details>
 </figure></div>
-<div class="figs">
-<figure><h4>Glasgow SWATH twin-hull interference: wave_ib tracks SWATH 3 and captures the 4× tandem-strut hump</h4><div class="key" id="swathk"></div><div class="plot"><svg id="swath" role="img" aria-label="Glasgow SWATH twin-hull interference: wave_ib tracks SWATH 3 and captures the 4× tandem-strut hump"></svg><div class="tip" hidden></div></div><figcaption>Total drag coefficient C<sub>T,S</sub> × 1,000 against Froude number (Chun 1988). Solid lines are single-strut SWATH 3; dashed lines are tandem-strut SWATH 1.</figcaption>
-<details><summary>Data table</summary><div class="scroll" id="swatht"></div>
-</details>
-</figure>
 <figure><h4>R/V Athena 5365 total drag: dry-transom hullwave tracks the high-speed curve except at Fn 0.62</h4><div class="key" id="athenak"></div><div class="plot"><svg id="athena" role="img" aria-label="R/V Athena 5365 total drag: dry-transom hullwave tracks the high-speed curve except at Fn 0.62"></svg><div class="tip" hidden></div></div><figcaption>Total resistance R<sub>T</sub> in newtons against Froude number (Ratcliffe et al. 2007). <code>hullwave</code> uses clipped-surface WLS with dry-transom ventilation.</figcaption>
 <details><summary>Data table</summary><div class="scroll" id="athenat"></div>
 </details>
-</figure></div>
+</figure>
 <div class="figs">
 <figure><h4>3D NACA 0015 wing (AR = 6.6): flat-plate VLM tracks the linear lift slope ~10% below the thick wing</h4><div class="key" id="vlm_wingk"></div><div class="plot"><svg id="vlm_wing" role="img" aria-label="3D NACA 0015 wing (AR = 6.6): flat-plate VLM tracks the linear lift slope ~10% below the thick wing"></svg><div class="tip" hidden></div></div><figcaption>Full-span lift coefficient C<sub>L</sub> against angle of attack (McAlister &amp; Takahashi 1991, NASA TP-3151). The ~10% offset matches zero-thickness theory vs 15% thickness augmentation.</figcaption>
 <details><summary>Data table</summary><div class="scroll" id="vlm_wingt"></div>
@@ -250,7 +197,7 @@
   <a href="turbulence.html">Rung 3: Eddies and wing stall &rarr;</a>
 </nav>
 </main>
-<script>window.VALIDATION_CHARTS = {"wig":{"x":"Froude number","dot":1,"s":[["Tank",[[0.25,1.03],[0.267,1.12],[0.289,1.47],[0.316,1.75],[0.354,1.72],[0.408,2.69]],0,0,1],["kochin",[[0.25,1.209],[0.267,1.142],[0.289,2.172],[0.316,2.06],[0.354,1.564],[0.408,3.308]],1],["rankine",[[0.25,0.693],[0.267,0.824],[0.289,1.065],[0.316,1.341],[0.354,1.47],[0.408,2.234]],2],["hullwave (40 mm, free trim)",[[0.25,1.0],[0.267,0.99],[0.289,1.54],[0.316,1.88],[0.354,1.8],[0.408,2.7]],3],["hullwave (40 mm, fixed)",[[0.25,0.98],[0.267,0.99],[0.289,1.49],[0.316,1.76],[0.354,1.65],[0.408,2.2]],3,1]]},"s60":{"x":"Froude number","dot":1,"s":[["SRI tank C_wp",[[0.25,0.232],[0.28,1.049],[0.316,1.666],[0.35,1.736]],0,0,1],["rankine",[[0.25,0.574],[0.28,1.076],[0.316,1.707],[0.35,2.61]],2],["hullwave (stern-safe WLS)",[[0.25,0.442],[0.28,1.312],[0.316,1.5],[0.35,2.519]],3],["hullwave (cut-cell)",[[0.25,0.045],[0.28,0.834],[0.316,1.234],[0.35,1.943]],3,1],["wave_ib (wake)",[[0.25,0.379],[0.28,0.589],[0.316,0.79],[0.35,1.888]],1,1]]},"swath":{"x":"Froude number","dot":1,"s":[["SWATH 3 tank (single strut)",[[0.26,6.0],[0.312,7.0],[0.365,5.6],[0.443,8.0],[0.519,8.2]],0,0,1],["wave_ib SWATH 3",[[0.26,6.38],[0.312,6.36],[0.365,5.75],[0.443,7.07],[0.519,7.15]],3],["SWATH 1 tank (tandem strut)",[[0.26,11.16],[0.312,16.1],[0.365,10.5],[0.443,8.78],[0.519,8.27]],0,1,1],["wave_ib SWATH 1",[[0.26,11.32],[0.312,12.82],[0.365,8.87],[0.443,7.43],[0.519,6.99]],2,1]]},"athena":{"x":"Froude number","dot":1,"s":[["Tank (Ratcliffe 2007)",[[0.29,57.9],[0.36,85.6],[0.43,136.2],[0.53,200.0],[0.62,245.5],[0.72,296.5],[0.83,366.2]],0,0,1],["hullwave (dry-transom)",[[0.29,44.3],[0.36,69.1],[0.43,122.6],[0.53,146.8],[0.62,286.5],[0.72,262.2],[0.83,299.6]],3],["kochin",[[0.29,31.4],[0.36,49.3],[0.43,91.3],[0.53,149.8],[0.62,192.1],[0.72,234.0],[0.83,284.1]],1]]},"vlm_wing":{"x":"Angle of attack \u03b1 (deg)","dot":1,"s":[["Wind tunnel (NASA TP-3151)",[[2,0.17],[4,0.34],[6,0.52],[8,0.69],[10,0.87],[12,1.04],[14,1.2]],0,0,1],["hullwave VLM",[[2,0.155],[4,0.31],[6,0.464],[8,0.618],[10,0.771],[12,0.924],[14,1.075]],3]]},"vlm_rudder":{"x":"Rudder angle \u03b4 (deg)","dot":1,"s":[["Wind tunnel C_L",[[5,0.258],[10,0.516],[15,0.782],[20,1.001]],0,0,1],["hullwave VLM C_L",[[5,0.285],[10,0.567],[15,0.844],[20,1.113]],3],["Wind tunnel 5\u00d7C_D",[[5,0.11],[10,0.225],[15,0.43],[20,0.765]],0,1,1],["hullwave VLM 5\u00d7(C_D0+C_Di)",[[5,0.126],[10,0.249],[15,0.452],[20,0.732]],2,1]]}};</script>
+<script>window.VALIDATION_CHARTS = {"wig":{"x":"Froude number","dot":1,"s":[["Tank",[[0.25,1.03],[0.267,1.12],[0.289,1.47],[0.316,1.75],[0.354,1.72],[0.408,2.69]],0,0,1],["kochin",[[0.25,1.209],[0.267,1.142],[0.289,2.172],[0.316,2.06],[0.354,1.564],[0.408,3.308]],1],["hullwave (40 mm, free trim)",[[0.25,1.0],[0.267,0.99],[0.289,1.54],[0.316,1.88],[0.354,1.8],[0.408,2.7]],3],["hullwave (40 mm, fixed)",[[0.25,0.98],[0.267,0.99],[0.289,1.49],[0.316,1.76],[0.354,1.65],[0.408,2.2]],3,1]]},"s60":{"x":"Froude number","dot":1,"s":[["SRI tank C_wp",[[0.25,0.232],[0.28,1.049],[0.316,1.666],[0.35,1.736]],0,0,1],["hullwave (stern-safe WLS)",[[0.25,0.442],[0.28,1.312],[0.316,1.5],[0.35,2.519]],3],["hullwave (cut-cell)",[[0.25,0.045],[0.28,0.834],[0.316,1.234],[0.35,1.943]],3,1]]},"athena":{"x":"Froude number","dot":1,"s":[["Tank (Ratcliffe 2007)",[[0.29,57.9],[0.36,85.6],[0.43,136.2],[0.53,200.0],[0.62,245.5],[0.72,296.5],[0.83,366.2]],0,0,1],["hullwave (dry-transom)",[[0.29,44.3],[0.36,69.1],[0.43,122.6],[0.53,146.8],[0.62,286.5],[0.72,262.2],[0.83,299.6]],3],["kochin",[[0.29,31.4],[0.36,49.3],[0.43,91.3],[0.53,149.8],[0.62,192.1],[0.72,234.0],[0.83,284.1]],1]]},"vlm_wing":{"x":"Angle of attack \u03b1 (deg)","dot":1,"s":[["Wind tunnel (NASA TP-3151)",[[2,0.17],[4,0.34],[6,0.52],[8,0.69],[10,0.87],[12,1.04],[14,1.2]],0,0,1],["hullwave VLM",[[2,0.155],[4,0.31],[6,0.464],[8,0.618],[10,0.771],[12,0.924],[14,1.075]],3]]},"vlm_rudder":{"x":"Rudder angle \u03b4 (deg)","dot":1,"s":[["Wind tunnel C_L",[[5,0.258],[10,0.516],[15,0.782],[20,1.001]],0,0,1],["hullwave VLM C_L",[[5,0.285],[10,0.567],[15,0.844],[20,1.113]],3],["Wind tunnel 5\u00d7C_D",[[5,0.11],[10,0.225],[15,0.43],[20,0.765]],0,1,1],["hullwave VLM 5\u00d7(C_D0+C_Di)",[[5,0.126],[10,0.249],[15,0.452],[20,0.732]],2,1]]}};</script>
 <script src="validation-charts.js"></script>
 </body>
 </html>

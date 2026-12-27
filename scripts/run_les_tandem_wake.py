@@ -37,7 +37,7 @@ from run_les_taylor_green import compile_cached_target
 from run_urans_hydrofoil import eq19_flat, foil_signed_dist
 
 LES_DIR = os.path.join(ROOT, "lam_les")
-URANS_DIR = os.path.join(ROOT, "lam_urans")
+URANS_DIR = os.path.join(ROOT, "archive", "lam_urans")
 OUT_JSON = os.path.join(LES_DIR, "tandem_wake_results.json")
 
 U_INF = 0.085
@@ -161,14 +161,14 @@ def decode_macro_fields(state_f32: np.ndarray, dims: tuple[int, int, int], is_ur
     return rho, ux, uy, uz, nu_t
 
 
-def run_suite_speed221k(lam_bin: str) -> dict:
-    """1-to-1 speed, bandwidth & parity benchmark on exact 96x48x48 = 221,184-cell urans.lam setup."""
+def run_suite_speed221k(lam_bin: str, include_urans: bool = False) -> dict:
+    """1-to-1 speed, bandwidth & parity benchmark on exact 96x48x48 = 221,184-cell setup."""
     nx, ny, nz = 96, 48, 48
     n_cells = nx * ny * nz
     steps = 1800
     print(f"\n=== Phase 2A: 96x48x48 ({n_cells:,} cells, Re=10^6, alpha=14 deg) Speed & Parity Benchmark ===")
 
-    u4_dir = compile_solver(lam_bin, True, n_cells, "lam_p2_u4_221k")
+    u4_dir = compile_solver(lam_bin, True, n_cells, "lam_p2_u4_221k") if include_urans else None
     les_dir = compile_solver(lam_bin, False, n_cells, "lam_p2_les4_221k")
 
     # Precompute SDF on 96x48x48
@@ -207,10 +207,11 @@ def run_suite_speed221k(lam_bin: str) -> dict:
 
     out = {}
     configs = [
-        ("sa_urans", True, u4_dir, 1.0, 0.0, 0.0),
         ("vreman_les", False, les_dir, 0.98, 0.07225, 0.0),
         ("wale_les", False, les_dir, 0.98, 0.0, 0.105625),
     ]
+    if include_urans:
+        configs.insert(0, ("sa_urans", True, u4_dir, 1.0, 0.0, 0.0))
     work_dir = user_work_dir("les_tandem_wake")
     for name, is_u, bdir, sig, cv, cw in configs:
         in_bin = os.path.join(work_dir, f"lam_p2_221k_{name}_in.bin")
@@ -811,12 +812,12 @@ def momentum_exchange_forces(state_f32: np.ndarray, dims: tuple[int, int, int], 
     return fx, fy, fz
 
 
-def run_suite_wake_and_tandem(lam_bin: str) -> dict:
+def run_suite_wake_and_tandem(lam_bin: str, include_urans: bool = False) -> dict:
     dims = (144, 48, 48)
     n_cells = dims[0] * dims[1] * dims[2]
     total_steps = WAKE_SPINUP_STEPS + WAKE_AVG_SAMPLES * WAKE_AVG_INTERVAL
 
-    u4_dir = compile_solver(lam_bin, True, n_cells, "lam_p2_u4_332k")
+    u4_dir = compile_solver(lam_bin, True, n_cells, "lam_p2_u4_332k") if include_urans else None
     les_dir = compile_solver(lam_bin, False, n_cells, "lam_p2_les4_332k")
 
     re_wake = 1.0e5
@@ -830,11 +831,13 @@ def run_suite_wake_and_tandem(lam_bin: str) -> dict:
 
     q_s_main = 0.5 * (U_INF ** 2) * (CHORD * 27.0)
     wake_models = {}
-    for name, is_u, bdir, sig, cv, cw in [
-        ("sa_urans", True, u4_dir, 1.0, 0.0, 0.0),
+    wake_cfgs = [
         ("vreman_les", False, les_dir, 0.98, 0.036, 0.0),
         ("wale_les", False, les_dir, 0.98, 0.0, 0.105625),
-    ]:
+    ]
+    if include_urans:
+        wake_cfgs.insert(0, ("sa_urans", True, u4_dir, 1.0, 0.0, 0.0))
+    for name, is_u, bdir, sig, cv, cw in wake_cfgs:
         info, (_rho, ux, uy, uz, nu_t), fstats = execute_time_averaged_domain_run(
             bdir, dims, WAKE_SPINUP_STEPS, WAKE_AVG_SAMPLES, WAKE_AVG_INTERVAL,
             f19_m, u3_m, bc_m, dw_m, nt_m, is_u, sig, cv, cw,
@@ -937,11 +940,13 @@ def run_suite_wake_and_tandem(lam_bin: str) -> dict:
             "CD_stab_std": round(cd_iso_std, 4),
         },
     }
-    for name, is_u, bdir, sig, cv, cw in [
-        ("sa_urans", True, u4_dir, 1.0, 0.0, 0.0),
+    wake_cfgs = [
         ("vreman_les", False, les_dir, 0.98, 0.036, 0.0),
         ("wale_les", False, les_dir, 0.98, 0.0, 0.105625),
-    ]:
+    ]
+    if include_urans:
+        wake_cfgs.insert(0, ("sa_urans", True, u4_dir, 1.0, 0.0, 0.0))
+    for name, is_u, bdir, sig, cv, cw in wake_cfgs:
         info, _, fstats_td = execute_time_averaged_domain_run(
             bdir, dims, WAKE_SPINUP_STEPS, WAKE_AVG_SAMPLES, WAKE_AVG_INTERVAL,
             f19_td, u3_td, bc_td, dw_td, nt_td, is_u, sig, cv, cw,
@@ -990,6 +995,7 @@ def run_suite_wake_and_tandem(lam_bin: str) -> dict:
 def main():
     ap = argparse.ArgumentParser(description="Run Phase 2 Hydrofoil Tip-Vortex & Tandem Wake Study.")
     ap.add_argument("--suite", default="all", choices=["speed", "wake", "all"])
+    ap.add_argument("--include-urans", action="store_true", help="Also run archived `archive/lam_urans` SA baseline")
     ap.add_argument("--lam-bin", default=None, help="Optional explicit path to lam binary")
     args = ap.parse_args()
 
@@ -1007,9 +1013,9 @@ def main():
             results = {}
 
     if args.suite in ("speed", "all"):
-        results["speed_benchmark_221k"] = run_suite_speed221k(lam_bin)
+        results["speed_benchmark_221k"] = run_suite_speed221k(lam_bin, include_urans=args.include_urans)
     if args.suite in ("wake", "all"):
-        results.update(run_suite_wake_and_tandem(lam_bin))
+        results.update(run_suite_wake_and_tandem(lam_bin, include_urans=args.include_urans))
 
     with open(OUT_JSON, "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2)

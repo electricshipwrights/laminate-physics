@@ -119,6 +119,8 @@ def sk0BrickHullBasis1DHint(
   (iNode, Vec3(0.5 * a.sq, 0.75 - s.sq, 0.5 * b.sq))
 }
 
+// LEGACY / PREFER: format-v1 single-level dense SDF brick init.
+// For new work, prefer format-v2 two-level sparse-fine + coarse `sk0_sdf_two_level_hull`.
 // Drop-in C1 quadratic B-spline SDF brick cut-cell stage supporting arbitrary variational B-spline
 // monohulls and twin-hull catamarans (`demiOff > 0`) from a single compact starboard half-brick.
 // Uses hoisted body-frame steps & AABB bounds, node-hinted 1D B-spline lookup, peeled cell/face-center
@@ -388,6 +390,8 @@ kernel def sk0_sdf_brick_hull[N, B](
   }
 }
 
+// LEGACY / PREFER: format-v1 single-level dense CSG brick atlas init.
+// For new work, prefer format-v2 two-level sparse-fine + coarse `sk0_sdf_two_level_craft`.
 // Multi-brick CSG craft cut-cell stage (up to 4 packed component bricks with sharp or C2 cubic smooth
 // union/subtract/intersect + bit-preserving AABB early-out — supports catamaran bridgedeck tunnels,
 // stepped hulls, bulbous bows, hydrofoils/struts, and recessed cutouts in 1 fused GPU dispatch).
@@ -1874,6 +1878,8 @@ def skFaceQuadStep(rRaw: I32): ((F32, F32), ((F32, F32), Bool)) = {
   }
 }
 
+// LEGACY / PREFER: split-step CICSAM-MULES (Pass 1).
+// For new work, prefer start-of-step consistent Geometric MYC-PLIC (`sk1_plic_advect`) or coupled `sk5_vof_vel_step`.
 kernel def sk1a_cicsam_limiters[N](
   grid: Buf[SkCell, N],
   dims: (I32, I32, I32),
@@ -1893,6 +1899,8 @@ kernel def sk1a_cicsam_limiters[N](
   View.map(grid, rLims) { (c, rl) => sk1aUpdateCell(c, rl) }.toBuf
 }
 
+// LEGACY / PREFER: split-step CICSAM-MULES (Pass 2).
+// For new work, prefer start-of-step consistent Geometric MYC-PLIC (`sk1_plic_advect`) or coupled `sk5_vof_vel_step`.
 kernel def sk1b_cicsam_advance[N](
   grid: Buf[SkCell, N],
   dims: (I32, I32, I32),
@@ -1913,6 +1921,9 @@ kernel def sk1b_cicsam_advance[N](
   }.toBuf
 }
 
+// NOTE / PREFER: single-equation SA surrogate predictor (faster attached-flow baseline, zero aux buffer).
+// For long irregular wave trains or separating flows, prefer Menter (2003) `k-omega SST` with
+// Larsen-Fuhrman wave limiter & Egorov free-surface damping (`sk2_mom_sst_predict`).
 kernel def sk2_mom_sa_predict[N](
   grid: Buf[SkCell, N],
   dims: (I32, I32, I32),
@@ -1973,6 +1984,8 @@ kernel def sk3_prgh_rhs_init[N](
 ): Buf[SkCell, N] =
   grid.stencil6(dims, Halo.Periodic).map { st => sk3PrghRhsCell(st, cfg, sea) }.toBuf
 
+// LEGACY / PREFER: Heavy-Ball Jacobi variable-density Poisson sweep (kept as parity oracle).
+// For new work, prefer `sk4_prgh_mg` (5-level Exact-Galerkin MG) or `sk4_prgh_poisson_pcg` (8-level FV MG-PCG).
 kernel def sk4_prgh_poisson[N](
   grid: Buf[SkCell, N],
   dims: (I32, I32, I32),

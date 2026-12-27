@@ -1,22 +1,16 @@
 #!/usr/bin/env python3
 """
 CI-Discovered Physics Verification Suite for SDF Cut-Cell + Shared Spalding Wall-Law Solvers
-(`lam_les`, `lam_urans`, `lam_interfoam`) and the Shared MARIN Accuracy Gate.
+(`lam_les`, `lam_interfoam`) and the Shared MARIN Accuracy Gate.
 
 Runs purely on CPU C99 (`build_metal=False`) so `.github/workflows/ci.yml` executes every guard
 on Ubuntu Linux runners as well as macOS:
 
   1. LBM SDF Exact Momentum Exchange (`F_diag == -(P^{n+1} - P^n)`) & Rest Zero-Force:
-     Verifies exact Newton's-3rd-law identity on a periodic immersed SDF sphere for BOTH
-     `les4_sdf_d3q19_les_step`/`les5_sdf_diagnostics` and `u4_sdf_d3q19_sa_urans_step`/
-     `u5_sdf_diagnostics` at laminar Re = 20 and turbulent wall-modeled Re = 1e5.
-  2. URANS SDF High-Re Stability & Vorticity-Driven SA Production:
-     - Verifies HRR-SA stability (`max |rho^{n+1} - rho^n| < 0.015`, zero NaNs) over 80 steps
-       past an SDF sphere at Re = 1e5.
-     - Verifies SA production uses true 3D vorticity (`|Omega|`) rather than strain (`|S|`):
-       pure 1D irrotational longitudinal strain (`|S| > 0, |Omega| = 0`) produces zero SA growth,
-       while transverse shear (`|Omega| > 0`) produces strictly positive SA growth.
-  3. `interFoam` SDF Exact Newton's 3rd Law (Wall Friction + Full-Schedule Pressure Force):
+     Verifies exact Newton's-3rd-law identity on a periodic immersed SDF sphere for
+     `les4_sdf_d3q19_les_step`/`les5_sdf_diagnostics` at laminar Re = 20 and turbulent
+     wall-modeled Re = 1e5.
+  2. `interFoam` SDF Exact Newton's 3rd Law (Wall Friction + Full-Schedule Pressure Force):
      - 3a (Wall friction): verifies exact consistency between BOTH `if2_sdf_mom_sa_predict` and
        `if2_sdf_mom_les_predict` vs `if6_sdf_two_phase_forces` on an immersed SDF sphere (`p_rgh = 0`).
      - 3b (Full-schedule pressure lift & drag): runs the full SA schedule past a 20 deg inclined
@@ -66,7 +60,6 @@ from lam_sim import compile_kernel, compile_pipeline, eval_marin_accuracy_gate
 from lbm_sdf_py import build_sdf_geom_from_phi_py
 
 LES_CORPUS = os.path.join(ROOT, "lam_les", "les.lay")
-URANS_CORPUS = os.path.join(ROOT, "lam_urans", "urans.lay")
 IF_CORPUS = os.path.join(ROOT, "lam_interfoam", "interfoam.lay")
 
 GRAV = 9.81
@@ -113,17 +106,6 @@ def pack_les_state(dims, is_solid, ux_arr, uy_arr=None, uz_arr=None) -> np.ndarr
     return state
 
 
-def pack_urans_state(dims, is_solid, ux_arr, nu0: float, uy_arr=None, uz_arr=None) -> np.ndarray:
-    rho = np.ones(dims, dtype=np.float32)
-    ux = np.where(is_solid, 0.0, ux_arr).astype(np.float32)
-    uy = np.zeros(dims, dtype=np.float32) if uy_arr is None else np.where(is_solid, 0.0, uy_arr).astype(np.float32)
-    uz = np.zeros(dims, dtype=np.float32) if uz_arr is None else np.where(is_solid, 0.0, uz_arr).astype(np.float32)
-    state = np.zeros(dims + (20,), dtype=np.float32)
-    state[..., :19] = eq19_grid(rho, ux, uy, uz)
-    state[..., 19] = np.where(is_solid, 0.0, 3.0 * nu0).astype(np.float32)
-    return state
-
-
 def lbm_total_momentum(state_flat: np.ndarray, dims, stride: int, is_solid: np.ndarray) -> np.ndarray:
     f = state_flat.reshape(dims + (stride,))[..., :19].astype(np.float64)
     fl = ~is_solid
@@ -133,14 +115,11 @@ def lbm_total_momentum(state_flat: np.ndarray, dims, stride: int, is_solid: np.n
     return np.array([float(np.sum(px[fl])), float(np.sum(py[fl])), float(np.sum(pz[fl]))], dtype=np.float64)
 
 
-def run_lbm_c(bdir: str, state0: np.ndarray, geom_f32: np.ndarray, dims, steps: int, nu0: float, u_inf: float, sponge_rate: float, is_urans: bool):
+def run_lbm_c(bdir: str, state0: np.ndarray, geom_f32: np.ndarray, dims, steps: int, nu0: float, u_inf: float, sponge_rate: float):
     n_cells = dims[0] * dims[1] * dims[2]
     in_bin = os.path.join(bdir, "in.bin")
     out_bin = os.path.join(bdir, "out.bin")
-    if is_urans:
-        tail = np.array([dims[0], dims[1], dims[2], nu0, u_inf, 0.0, 0.0, sponge_rate], dtype=np.float32)
-    else:
-        tail = np.array([dims[0], dims[1], dims[2], nu0, 0.98, 0.036, 0.0, u_inf, 0.0, 0.0, sponge_rate], dtype=np.float32)
+    tail = np.array([dims[0], dims[1], dims[2], nu0, 0.98, 0.036, 0.0, u_inf, 0.0, 0.0, sponge_rate], dtype=np.float32)
     np.concatenate([state0.reshape(-1), geom_f32.reshape(-1), tail]).tofile(in_bin)
     subprocess.run(
         [os.path.join(bdir, "sim_c"), in_bin, out_bin, str(steps), f"N={n_cells}"],
@@ -149,7 +128,7 @@ def run_lbm_c(bdir: str, state0: np.ndarray, geom_f32: np.ndarray, dims, steps: 
     return np.fromfile(out_bin, dtype=np.float32)
 
 
-def run_lbm_diag_c(diag_dir: str, state_f32: np.ndarray, geom_f32: np.ndarray, dims, nu0: float, is_urans: bool) -> dict:
+def run_lbm_diag_c(diag_dir: str, state_f32: np.ndarray, geom_f32: np.ndarray, dims, nu0: float) -> dict:
     n_cells = dims[0] * dims[1] * dims[2]
     in_bin = os.path.join(diag_dir, "in.bin")
     out_bin = os.path.join(diag_dir, "out.bin")
@@ -160,8 +139,6 @@ def run_lbm_diag_c(diag_dir: str, state_f32: np.ndarray, geom_f32: np.ndarray, d
         capture_output=True, text=True, check=True,
     )
     out = np.fromfile(out_bin, dtype=np.float32)
-    if is_urans:
-        return dict(mass=float(out[0]), max_ratio=float(out[1]), mom=out[2:5].astype(np.float64), force=out[5:8].astype(np.float64))
     return dict(mass=float(out[0]), ke=float(out[1]), max_ratio=float(out[2]), mom=out[3:6].astype(np.float64), force=out[6:9].astype(np.float64))
 
 
@@ -197,7 +174,7 @@ def run_if_sdf_diag_c(diag_dir: str, cells: np.ndarray, dims, cfg) -> dict:
 # =============================================================================
 
 def test_lbm_sdf_momentum_exchange(lam_bin: str, work_dir: str) -> dict:
-    print("=== Test 1: LBM SDF Exact Momentum Exchange (LES & URANS, Re=20 & Re=1e5) ===")
+    print("=== Test 1: LBM SDF Exact Momentum Exchange (LES, Re=20 & Re=1e5) ===")
     dims = (24, 20, 20)
     nx, ny, nz = dims
     r_sph = 3.85
@@ -214,128 +191,44 @@ def test_lbm_sdf_momentum_exchange(lam_bin: str, work_dir: str) -> dict:
     for key, corpus, entry, is_sim in [
         ("les4", LES_CORPUS, "les4_sdf_d3q19_les_step", True),
         ("les5", LES_CORPUS, "les5_sdf_diagnostics", False),
-        ("u4", URANS_CORPUS, "u4_sdf_d3q19_sa_urans_step", True),
-        ("u5", URANS_CORPUS, "u5_sdf_diagnostics", False),
     ]:
         d = os.path.join(work_dir, key)
         compile_kernel(lam_bin, corpus, entry, d, dims="N=1", build_sim=is_sim, build_metal=False, allow_cli_dims=True)
         dirs[key] = d
 
     # Quiescent rest zero-force
-    for label, dkey, is_u in [("LES", "les5", False), ("URANS", "u5", True)]:
-        st0 = pack_urans_state(dims, is_solid, 0.0, 1e-3) if is_u else pack_les_state(dims, is_solid, 0.0)
-        dr = run_lbm_diag_c(dirs[dkey], st0, geom_f32, dims, 1e-3, is_u)
-        rest_mag = float(np.linalg.norm(dr["force"]))
-        print(f"  [{label:5s}] Rest |F| = {rest_mag:.3e}")
-        assert rest_mag < 1e-5, f"{label} rest zero-force violated: |F|={rest_mag}"
+    st0 = pack_les_state(dims, is_solid, 0.0)
+    dr = run_lbm_diag_c(dirs["les5"], st0, geom_f32, dims, 1e-3)
+    rest_mag = float(np.linalg.norm(dr["force"]))
+    print(f"  [LES  ] Rest |F| = {rest_mag:.3e}")
+    assert rest_mag < 1e-5, f"LES rest zero-force violated: |F|={rest_mag}"
 
     # Exact 1-step momentum exchange at Re=20 (laminar) and Re=1e5 (turbulent wall-modelled)
     u_flow = 0.05
+    stride = 23
     for re_val in (20.0, 1.0e5):
         nu0 = u_flow * (2.0 * r_sph) / re_val
-        for label, skey, dkey, is_u in [("LES", "les4", "les5", False), ("URANS", "u4", "u5", True)]:
-            stride = 20 if is_u else 23
-            st0 = (
-                pack_urans_state(dims, is_solid, u_flow, nu0, uy_arr=0.012, uz_arr=-0.008)
-                if is_u
-                else pack_les_state(dims, is_solid, u_flow, uy_arr=0.012, uz_arr=-0.008)
-            )
-            # Spin up 12 periodic steps (sponge=0) to build real non-equilibrium + wall-slip field
-            st_n = run_lbm_c(dirs[skey], st0, geom_f32, dims, 12, nu0, u_flow, 0.0, is_u)
-            diag_n = run_lbm_diag_c(dirs[dkey], st_n, geom_f32, dims, nu0, is_u)
-            p_n = lbm_total_momentum(st_n, dims, stride, is_solid)
+        st0 = pack_les_state(dims, is_solid, u_flow, uy_arr=0.012, uz_arr=-0.008)
+        # Spin up 12 periodic steps (sponge=0) to build real non-equilibrium + wall-slip field
+        st_n = run_lbm_c(dirs["les4"], st0, geom_f32, dims, 12, nu0, u_flow, 0.0)
+        diag_n = run_lbm_diag_c(dirs["les5"], st_n, geom_f32, dims, nu0)
+        p_n = lbm_total_momentum(st_n, dims, stride, is_solid)
 
-            st_np1 = run_lbm_c(dirs[skey], st_n, geom_f32, dims, 1, nu0, u_flow, 0.0, is_u)
-            p_np1 = lbm_total_momentum(st_np1, dims, stride, is_solid)
+        st_np1 = run_lbm_c(dirs["les4"], st_n, geom_f32, dims, 1, nu0, u_flow, 0.0)
+        p_np1 = lbm_total_momentum(st_np1, dims, stride, is_solid)
 
-            f_exact = -(p_np1 - p_n)
-            f_rep = diag_n["force"]
-            rel_err = float(np.linalg.norm(f_rep - f_exact) / max(np.linalg.norm(f_exact), 1e-8))
-            print(
-                f"  [{label:5s} Re={re_val:7.0f}] F_diag=({f_rep[0]:+.5f},{f_rep[1]:+.5f},{f_rep[2]:+.5f}) vs "
-                f"-dP=({f_exact[0]:+.5f},{f_exact[1]:+.5f},{f_exact[2]:+.5f}) | rel_err={rel_err:.3e}"
-            )
-            assert np.linalg.norm(f_exact) > 1e-4, f"{label} Re={re_val}: unexpected zero drag"
-            assert rel_err < 1e-3, f"{label} Re={re_val}: F_diag != -dP (rel_err={rel_err:.3e})"
+        f_exact = -(p_np1 - p_n)
+        f_rep = diag_n["force"]
+        rel_err = float(np.linalg.norm(f_rep - f_exact) / max(np.linalg.norm(f_exact), 1e-8))
+        print(
+            f"  [LES   Re={re_val:7.0f}] F_diag=({f_rep[0]:+.5f},{f_rep[1]:+.5f},{f_rep[2]:+.5f}) vs "
+            f"-dP=({f_exact[0]:+.5f},{f_exact[1]:+.5f},{f_exact[2]:+.5f}) | rel_err={rel_err:.3e}"
+        )
+        assert np.linalg.norm(f_exact) > 1e-4, f"LES Re={re_val}: unexpected zero drag"
+        assert rel_err < 1e-3, f"LES Re={re_val}: F_diag != -dP (rel_err={rel_err:.3e})"
 
     print("  PASS: LBM SDF exact momentum exchange & quiescent zero-force verified!\n")
     return dirs
-
-
-# =============================================================================
-# Test 2: URANS SDF High-Re Stability & Vorticity-Driven SA Production
-# =============================================================================
-
-def test_urans_sdf_stability_and_vorticity(dirs: dict) -> None:
-    print("=== Test 2: URANS SDF High-Re Stability & Vorticity-Driven SA Production ===")
-
-    # 2a. High-Re sphere stability (Re = 1e5, 80 steps)
-    dims = (24, 20, 20)
-    nx, ny, nz = dims
-    r_sph = 3.85
-    cx, cy, cz = 9.73, 9.61, 9.47
-    phi_list = [
-        math.sqrt((ix + 0.5 - cx) ** 2 + (iy + 0.5 - cy) ** 2 + (iz + 0.5 - cz) ** 2) - r_sph
-        for ix in range(nx) for iy in range(ny) for iz in range(nz)
-    ]
-    sponge = [
-        2 if (ix < 3 or ix >= nx - 4) else 0
-        for ix in range(nx) for iy in range(ny) for iz in range(nz)
-    ]
-    geom_f32 = np.array(build_sdf_geom_from_phi_py(phi_list, sponge, dims), dtype=np.float32).reshape(dims + (2,))
-    is_solid = geom_f32[..., 0] == 1.0
-    u_inf = 0.06
-    nu0 = u_inf * (2.0 * r_sph) / 1.0e5
-
-    st = pack_urans_state(dims, is_solid, u_inf, nu0)
-    st = run_lbm_c(dirs["u4"], st, geom_f32, dims, 70, nu0, u_inf, 0.15, is_urans=True)
-    max_drho = 0.0
-    rho_prev = st.reshape(dims + (20,))[..., :19].sum(axis=-1)
-    for _ in range(10):
-        st = run_lbm_c(dirs["u4"], st, geom_f32, dims, 1, nu0, u_inf, 0.15, is_urans=True)
-        arr = st.reshape(dims + (20,))
-        assert np.all(np.isfinite(arr)), "URANS SDF produced NaN/Inf at Re=1e5"
-        rho = arr[..., :19].sum(axis=-1)
-        fl = ~is_solid
-        drho = float(np.max(np.abs(rho[fl] - rho_prev[fl])))
-        max_drho = max(max_drho, drho)
-        rho_prev = rho
-    rho_min = float(np.min(rho_prev[~is_solid]))
-    rho_max = float(np.max(rho_prev[~is_solid]))
-    nu_min = float(np.min(st.reshape(dims + (20,))[~is_solid, 19]))
-    print(f"  [2a Stability Re=1e5] rho in [{rho_min:.4f}, {rho_max:.4f}], max|d_rho/step|={max_drho:.4e}, min(nu_t)={nu_min:.3e}")
-    assert max_drho < 0.015, f"URANS SDF density unstable: max|d_rho|={max_drho:.4e}"
-    assert 0.90 <= rho_min and rho_max <= 1.15, f"URANS SDF density out of bounds: [{rho_min}, {rho_max}]"
-    assert nu_min >= 0.0, f"Negative nu_tilde: {nu_min}"
-
-    # 2b. Vorticity vs pure irrotational strain SA production check (12x12x12 periodic box, no walls)
-    bdims = (12, 12, 12)
-    bnx, bny, bnz = bdims
-    geom_open = np.zeros(bdims + (2,), dtype=np.float32)
-    geom_open[..., 1] = 20.0  # phi >> 0 everywhere (interior fluid)
-    no_sol = np.zeros(bdims, dtype=bool)
-    nu_sa = 1.0e-4
-    ix, iy, iz = np.meshgrid(np.arange(bnx), np.arange(bny), np.arange(bnz), indexing="ij")
-    amp = 0.04
-    k = 2.0 * math.pi / bnx
-
-    # Pure 1D irrotational longitudinal strain: u = (amp * sin(k*x), 0, 0) -> |S| > 0, |Omega| == 0
-    ux_irrot = (amp * np.sin(k * ix)).astype(np.float32)
-    st_irrot0 = pack_urans_state(bdims, no_sol, ux_irrot, nu_sa)
-    st_irrot1 = run_lbm_c(dirs["u4"], st_irrot0, geom_open, bdims, 1, nu_sa, 0.0, 0.0, is_urans=True).reshape(bdims + (20,))
-    dnu_irrot = float(np.max(st_irrot1[..., 19] - st_irrot0[..., 19]))
-
-    # Pure 1D transverse vortical shear: u = (amp * sin(k*z), 0, 0) -> |Omega| = |du/dz| > 0
-    ux_vort = (amp * np.sin(k * iz)).astype(np.float32)
-    st_vort0 = pack_urans_state(bdims, no_sol, ux_vort, nu_sa)
-    st_vort1 = run_lbm_c(dirs["u4"], st_vort0, geom_open, bdims, 1, nu_sa, 0.0, 0.0, is_urans=True).reshape(bdims + (20,))
-    dnu_vort = float(np.max(st_vort1[..., 19] - st_vort0[..., 19]))
-
-    print(f"  [2b SA Vorticity] max d(nu_tilde): irrotational strain={dnu_irrot:+.3e} vs vortical shear={dnu_vort:+.3e}")
-    assert dnu_irrot <= 1e-8, f"Spurious SA production in pure irrotational strain: dnu={dnu_irrot:.3e}"
-    # Analytic SA production in 1 step: c_b1 * |du/dz| * nu_tilde ~ 0.1355 * (amp * sin(k)) * (3 * nu_sa) ~ 8.1e-7
-    assert dnu_vort > 5e-7, f"Missing SA production in vortical shear: dnu={dnu_vort:.3e}"
-    print("  PASS: URANS SDF high-Re stability & vorticity-driven SA production verified!\n")
 
 
 # =============================================================================
@@ -1238,8 +1131,7 @@ def main() -> None:
     lam_bin = find_lam_bin(ROOT)
     print(f"Using lam CLI: {lam_bin}\n")
     with tempfile.TemporaryDirectory(prefix="lam_sdf_spalding_phys_") as work_dir:
-        lbm_dirs = test_lbm_sdf_momentum_exchange(lam_bin, work_dir)
-        test_urans_sdf_stability_and_vorticity(lbm_dirs)
+        test_lbm_sdf_momentum_exchange(lam_bin, work_dir)
         if_diag_dir = test_interfoam_sdf_newtons_third_law(lam_bin, work_dir)
         test_interfoam_sdf_coupled_conservation_and_stillwater(lam_bin, work_dir, if_diag_dir)
         test_shared_marin_accuracy_gate()
