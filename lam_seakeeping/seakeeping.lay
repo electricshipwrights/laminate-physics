@@ -10,6 +10,7 @@ import stdlib.sdf_brick.*
 import stdlib.sdf_foil.*
 
 type SkCell = (((Complex[F32], F32), Complex[F32]), (Vec3[F32], (Vec3[F32], (Vec3[F32], Vec3[F32]))))
+type SkSCell = (SkCell, Vec3[F32])
 type SkSim6 = (Complex[F32], (Complex[F32], Complex[F32]))
 type SkWave6 = (((F32, Complex[F32]), Complex[F32]), F32)
 type SkGeom6 = ((Complex[F32], Complex[F32]), Complex[F32])
@@ -2355,4 +2356,456 @@ kernel def sk1_plic_advect[N](
     }
     (((Complex(aNew, nuT), bc), c._1._2), (pos, (vNew, (Vec3(pWarm, pOld, c._2._2._2._1.z), c._2._2._2._2))))
   }.toBuf
+}
+
+// ============================================================================
+// Rectilinear Stretched-Grid 6-DOF Seakeeping Pipeline (`SkSCell = (SkCell, dxyz)`)
+// ============================================================================
+
+// Samples a format-v2 two-level `SDFBrick` hull onto a rectilinear stretched 6-DOF grid (`SkSCell`).
+// Reads both `pos` and `dxyz` directly from `grid` (zero extra buffers), uses `sampleTwoLevelPhiView`
+// for cell-center `phi`, and evaluates narrow-band anisotropic 5x5 east-face open areas.
+kernel def sk0_sdf_stretched_two_level_hull[N, P, S, C](
+  grid:      Buf[SkSCell, N],
+  pool:      Buf[F32, P],
+  slots:     Buf[I32, S],
+  coarse:    Buf[F32, C],
+  brickDims: SdfTwoLevelDims,
+  brickGeom: SdfTwoLevelGeom[F32],
+  demiOff:   F32,
+  cfg:       SkCfg,
+): Buf[SkSCell, N] = {
+  val dxRef = cfg._1._1._1.im.max(1.0e-6)
+  val hull19 = cfg._2
+  val epsSdf = hull19._1._2.im
+  val pose7 = hull19._2._1
+  val cg = pose7._1
+  val quat = Quat2x2(pose7._2._1, pose7._2._2)
+  val pose = SdfPose(cg, Vec3(0.0, 0.0, 0.0), quat, demiOff)
+  val rotT = quat.toRotTranspose
+  val invFineSp = Vec3(1.0 / brickGeom.fineSpacing.x, 1.0 / brickGeom.fineSpacing.y, 1.0 / brickGeom.fineSpacing.z)
+  val invCoarseSp = Vec3(1.0 / brickGeom.coarseSpacing.x, 1.0 / brickGeom.coarseSpacing.y, 1.0 / brickGeom.coarseSpacing.z)
+  val fineBounds = sdfFineBoxBounds((brickDims.nx, brickDims.ny, brickDims.nz), brickDims.blockSize)
+  val coarseMax = sdfBrickMaxBox((brickDims.cnx, brickDims.cny, brickDims.cnz), brickGeom.coarseOrigin, brickGeom.coarseSpacing)
+  val rX = rotT.mulVec(Vec3(1.0, 0.0, 0.0))
+  val rY = rotT.mulVec(Vec3(0.0, 1.0, 0.0))
+  val rZ = rotT.mulVec(Vec3(0.0, 0.0, 1.0))
+
+  val bSz = brickDims.blockSize
+  val safeB = select(bSz > 0, bSz, 1)
+  val edge = select(bSz > 0, bSz + 2, 2)
+  val edge2 = edge * edge
+  val edge2x = 2 * edge
+  val blkStride = edge * edge2
+  val maxSlots = P / blkStride
+  val fmx = brickDims.nx - 1
+  val fmy = brickDims.ny - 1
+  val fmz = brickDims.nz - 1
+  val fmfX: F32 = (fmx * 1.0).clamp(0.0, 65535.0)
+  val fmfY: F32 = (fmy * 1.0).clamp(0.0, 65535.0)
+  val fmfZ: F32 = (fmz * 1.0).clamp(0.0, 65535.0)
+  val cmx = brickDims.cnx - 1
+  val cmy = brickDims.cny - 1
+  val cmz = brickDims.cnz - 1
+  val cmfX: F32 = (cmx * 1.0).clamp(0.0, 65535.0)
+  val cmfY: F32 = (cmy * 1.0).clamp(0.0, 65535.0)
+  val cmfZ: F32 = (cmz * 1.0).clamp(0.0, 65535.0)
+  val cpz = brickDims.cnz + 2
+  val cpz2 = 2 * cpz
+  val csx = (brickDims.cny + 2) * cpz
+
+  val posView = grid.view.map { sc => sc._1._2._1 }
+  val phiBuf = sampleTwoLevelPhiView(pool, slots, coarse, posView, brickDims, brickGeom, pose).toBuf
+
+  View.map(grid, phiBuf) { (sc, phi) =>
+    val c = sc._1
+    val dC = sc._2
+    val pos = c._2._1
+    val dMin = cutCellMinWidth(dC).max(1.0e-6)
+    val dMax = cutCellMaxWidth(dC)
+    val epsLoc = epsSdf * (dMin / dxRef)
+    val chiNew = skSmoothstepChi(phi, epsLoc) * isFluidDomOf(c._1._1._2)
+    val bandOut = 1.65 * dMax
+    val openNew = if (phi >= bandOut) {
+      Vec3(1.0, 1.0, 1.0)
+    } else if (phi <= -bandOut) {
+      Vec3(0.0, 0.0, 0.0)
+    } else {
+      val bCenter = rotT.mulVec(pos - cg)
+      val stepX = rX * dC.x
+      val stepY = rY * dC.y
+      val stepZ = rZ * dC.z
+      (0 until 3).foldLeft(Vec3(0.0, 0.0, 0.0)) { (openAcc, ax) =>
+        val stepN = v3Select(ax == 0, stepX, v3Select(ax == 1, stepY, stepZ))
+        val stepT1 = v3Select(ax == 0, stepY, v3Select(ax == 1, stepX, stepX))
+        val stepT2 = v3Select(ax == 0, stepZ, v3Select(ax == 1, stepZ, stepY))
+        val dFace = select(ax == 0, dC.y.min(dC.z), select(ax == 1, dC.x.min(dC.z), dC.x.min(dC.y))).max(1.0e-6)
+        val invD5 = 5.0 / dFace
+        val faceBand = 1.15 * dMax
+        val bFc = bCenter + stepN * 0.5
+        val (fSum, _) = (0 until 25).foldLeft((0.0, false)) { (st, k) =>
+          val (sAcc, done) = st
+          if (done) {
+            st
+          } else {
+            val kMap = select(k == 0, 12, select(k <= 12, k - 1, k))
+            val iu = kMap / 5
+            val iv = kMap - iu * 5
+            val su = (iu - 2) * 0.2
+            val sv = (iv - 2) * 0.2
+            val bRaw = bFc + stepT1 * su + stepT2 * sv
+            val bPt = sdfFoldBodyPointPhi(bRaw, brickDims.symAxis, brickGeom.symValue, demiOff)
+            val (inFine, uFine) = sdfInFineBoxInvBounds(fineBounds, brickGeom.fineOrigin, invFineSp, bPt)
+            val (useFine, phiFine) = if (inFine) {
+              val uxC = uFine.x.clamp(0.0, fmfX)
+              val ixR = (uxC + 0.5).floorI32
+              val ix0 = select(ixR > fmx, fmx, ixR)
+              val uyC = uFine.y.clamp(0.0, fmfY)
+              val iyR = (uyC + 0.5).floorI32
+              val iy0 = select(iyR > fmy, fmy, iyR)
+              val uzC = uFine.z.clamp(0.0, fmfZ)
+              val izR = (uzC + 0.5).floorI32
+              val iz0 = select(izR > fmz, fmz, izR)
+              val bxi = ix0 / safeB
+              val byi = iy0 / safeB
+              val bzi = iz0 / safeB
+              val slotIdx = (bxi * brickDims.bdy + byi) * brickDims.bdz + bzi
+              val rs = if (slotIdx >= 0 && slotIdx < S) { slots(slotIdx) } else { -1 }
+              if (rs >= 0 && rs < maxSlots) {
+                val b0 = rs * blkStride + ((ix0 - bxi * bSz) * edge + (iy0 - byi * bSz)) * edge + (iz0 - bzi * bSz)
+                val b1 = b0 + edge2
+                val b2 = b1 + edge2
+                val wx = skQuadWeightsFromS(uxC - ix0 * 1.0)
+                val wy = skQuadWeightsFromS(uyC - iy0 * 1.0)
+                val wz = skQuadWeightsFromS(uzC - iz0 * 1.0)
+                val s0 = wy.x * (wz.x * pool(b0) + wz.y * pool(b0 + 1) + wz.z * pool(b0 + 2))
+                  + wy.y * (wz.x * pool(b0 + edge) + wz.y * pool(b0 + edge + 1) + wz.z * pool(b0 + edge + 2))
+                  + wy.z * (wz.x * pool(b0 + edge2x) + wz.y * pool(b0 + edge2x + 1) + wz.z * pool(b0 + edge2x + 2))
+                val s1 = wy.x * (wz.x * pool(b1) + wz.y * pool(b1 + 1) + wz.z * pool(b1 + 2))
+                  + wy.y * (wz.x * pool(b1 + edge) + wz.y * pool(b1 + edge + 1) + wz.z * pool(b1 + edge + 2))
+                  + wy.z * (wz.x * pool(b1 + edge2x) + wz.y * pool(b1 + edge2x + 1) + wz.z * pool(b1 + edge2x + 2))
+                val s2 = wy.x * (wz.x * pool(b2) + wz.y * pool(b2 + 1) + wz.z * pool(b2 + 2))
+                  + wy.y * (wz.x * pool(b2 + edge) + wz.y * pool(b2 + edge + 1) + wz.z * pool(b2 + edge + 2))
+                  + wy.z * (wz.x * pool(b2 + edge2x) + wz.y * pool(b2 + edge2x + 1) + wz.z * pool(b2 + edge2x + 2))
+                (true, wx.x * s0 + wx.y * s1 + wx.z * s2)
+              } else {
+                (false, 0.0)
+              }
+            } else {
+              (false, 0.0)
+            }
+            val ph = if (useFine) {
+              phiFine
+            } else {
+              val uxC = ((bPt.x - brickGeom.coarseOrigin.x) * invCoarseSp.x).clamp(0.0, cmfX)
+              val cixR = (uxC + 0.5).floorI32
+              val cix = select(cixR > cmx, cmx, cixR)
+              val uyC = ((bPt.y - brickGeom.coarseOrigin.y) * invCoarseSp.y).clamp(0.0, cmfY)
+              val ciyR = (uyC + 0.5).floorI32
+              val ciy = select(ciyR > cmy, cmy, ciyR)
+              val uzC = ((bPt.z - brickGeom.coarseOrigin.z) * invCoarseSp.z).clamp(0.0, cmfZ)
+              val cizR = (uzC + 0.5).floorI32
+              val ciz = select(cizR > cmz, cmz, cizR)
+              val cwx = skQuadWeightsFromS(uxC - cix * 1.0)
+              val cwy = skQuadWeightsFromS(uyC - ciy * 1.0)
+              val cwz = skQuadWeightsFromS(uzC - ciz * 1.0)
+              val c0 = cix * csx + ciy * cpz + ciz
+              val c1 = c0 + csx
+              val c2 = c1 + csx
+              val s0 = cwy.x * (cwz.x * coarse(c0) + cwz.y * coarse(c0 + 1) + cwz.z * coarse(c0 + 2))
+                + cwy.y * (cwz.x * coarse(c0 + cpz) + cwz.y * coarse(c0 + cpz + 1) + cwz.z * coarse(c0 + cpz + 2))
+                + cwy.z * (cwz.x * coarse(c0 + cpz2) + cwz.y * coarse(c0 + cpz2 + 1) + cwz.z * coarse(c0 + cpz2 + 2))
+              val s1 = cwy.x * (cwz.x * coarse(c1) + cwz.y * coarse(c1 + 1) + cwz.z * coarse(c1 + 2))
+                + cwy.y * (cwz.x * coarse(c1 + cpz) + cwz.y * coarse(c1 + cpz + 1) + cwz.z * coarse(c1 + cpz + 2))
+                + cwy.z * (cwz.x * coarse(c1 + cpz2) + cwz.y * coarse(c1 + cpz2 + 1) + cwz.z * coarse(c1 + cpz2 + 2))
+              val s2 = cwy.x * (cwz.x * coarse(c2) + cwz.y * coarse(c2 + 1) + cwz.z * coarse(c2 + 2))
+                + cwy.y * (cwz.x * coarse(c2 + cpz) + cwz.y * coarse(c2 + cpz + 1) + cwz.z * coarse(c2 + cpz + 2))
+                + cwy.z * (cwz.x * coarse(c2 + cpz2) + cwz.y * coarse(c2 + cpz2 + 1) + cwz.z * coarse(c2 + cpz2 + 2))
+              (cwx.x * s0 + cwx.y * s1 + cwx.z * s2) + skAabbDistBox(brickGeom.coarseOrigin, coarseMax, bPt)
+            }
+            if (k == 0 && ph >= faceBand) {
+              (25.0, true)
+            } else if (k == 0 && ph <= -faceBand) {
+              (0.0, true)
+            } else {
+              (sAcc + (0.5 + ph * invD5).clamp(0.0, 1.0), false)
+            }
+          }
+        }
+        val faceOpen = fSum * 0.04
+        openAcc + Vec3(select(ax == 0, faceOpen, 0.0), select(ax == 1, faceOpen, 0.0), select(ax == 2, faceOpen, 0.0))
+      }
+    }
+    (((c._1._1, Complex(phi, chiNew)), (pos, (c._2._2._1, (c._2._2._2._1, openNew)))), dC)
+  }.toBuf
+}
+
+kernel def sk2_stretched_mom_sa_predict[N](
+  grid: Buf[SkSCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+  sea:  SkSea,
+): Buf[SkSCell, N] = {
+  val thin = grid.view.map { sc =>
+    val c = sc._1
+    (c._2._2._1, (skSActP(sc), c._2._2._2._2))
+  }
+  val xm2 = thin.shift3d(dims, (-2, 0, 0), Halo.Periodic)
+  val xp2 = thin.shift3d(dims, (2, 0, 0), Halo.Periodic)
+  val ym2 = thin.shift3d(dims, (0, -2, 0), Halo.Periodic)
+  val yp2 = thin.shift3d(dims, (0, 2, 0), Halo.Periodic)
+  val zm2 = thin.shift3d(dims, (0, 0, -2), Halo.Periodic)
+  val zp2 = thin.shift3d(dims, (0, 0, 2), Halo.Periodic)
+  View.map(grid.stencil6(dims, Halo.Periodic), xm2, xp2, ym2, yp2, zm2, zp2) { (st1, x2m, x2p, y2m, y2p, z2m, z2p) =>
+    sk2StretchedMomSaCell(st1, x2m, x2p, y2m, y2p, z2m, z2p, cfg, sea)
+  }.toBuf
+}
+
+kernel def sk3_stretched_prgh_rhs_init[N](
+  grid: Buf[SkSCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+  sea:  SkSea,
+): Buf[SkSCell, N] = {
+  grid.stencil6(dims, Halo.Periodic).map { st => sk3StretchedPrghRhsCell(st, cfg, sea) }.toBuf
+}
+
+kernel def sk4_stretched_prgh_mg[N, N1, N2, N3, N4](
+  grid: Buf[SkSCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+  sea:  SkSea,
+  s1:   Buf[I32, N1],
+  s2:   Buf[I32, N2],
+  s3:   Buf[I32, N3],
+  s4:   Buf[I32, N4],
+): Buf[SkSCell, N] = {
+  val dxRef = cfg._1._1._1.im
+  val omegaEff: F32 = ((1.0 + cfg._1._1._2._2.im) * cfg._1._1._2._2.re).max(0.1)
+  val (active, betaX, betaY, betaZ, diagExtra, rhsWave) = grid.stencil6(dims, Halo.Periodic).map { st =>
+    val c = st.c._1
+    val dC = st.c._2
+    val bc = c._1._1._2
+    val alphaC = c._1._1._1.re
+    val rhoC = rhoOf(alphaC)
+    val invRhoC = 1.0 / rhoC
+    val actP = skSActP(st.c)
+    val openC = c._2._2._2._2
+    val ax = dC.y * dC.z
+    val ay = dC.x * dC.z
+    val az = dC.x * dC.y
+    val bx = Complex(
+      sk4FaceBeta(alphaC, rhoC, invRhoC, st.xm._1, actP * skSActP(st.xm) * st.xm._1._2._2._2._2.x) * cutFaceGeomFactor(ax, cutFaceDist(st.xm._2.x, dC.x), dxRef),
+      sk4FaceBeta(alphaC, rhoC, invRhoC, st.xp._1, actP * skSActP(st.xp) * openC.x) * cutFaceGeomFactor(ax, cutFaceDist(dC.x, st.xp._2.x), dxRef),
+    )
+    val by = Complex(
+      sk4FaceBeta(alphaC, rhoC, invRhoC, st.ym._1, actP * skSActP(st.ym) * st.ym._1._2._2._2._2.y) * cutFaceGeomFactor(ay, cutFaceDist(st.ym._2.y, dC.y), dxRef),
+      sk4FaceBeta(alphaC, rhoC, invRhoC, st.yp._1, actP * skSActP(st.yp) * openC.y) * cutFaceGeomFactor(ay, cutFaceDist(dC.y, st.yp._2.y), dxRef),
+    )
+    val bz = Complex(
+      sk4FaceBeta(alphaC, rhoC, invRhoC, st.zm._1, actP * skSActP(st.zm) * st.zm._1._2._2._2._2.z) * cutFaceGeomFactor(az, cutFaceDist(st.zm._2.z, dC.z), dxRef),
+      sk4FaceBeta(alphaC, rhoC, invRhoC, st.zp._1, actP * skSActP(st.zp) * openC.z) * cutFaceGeomFactor(az, cutFaceDist(dC.z, st.zp._2.z), dxRef),
+    )
+    val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
+    val ac: F32 = select(bc > -1.125 && c._1._2.re > -0.45 * cutCellMinWidth(dC) && bFaceSum > 0.0, 1.0, 0.0)
+    val wIn = 0.5 * spInOf(bc)
+    val wOut = 0.5 * spOutOf(bc)
+    val w = wIn + wOut
+    val dEx = ac * (w / ((1.0 - w) * omegaEff)) * bFaceSum
+    val rWav = if (ac > 0.5 && wIn > 0.0) dEx * stokesWavePrgh(c._2._1, cfg, sea, bc.min(1.0)) else 0.0
+    (ac, bx, by, bz, dEx, rWav)
+  }.toBufs
+  val (b0, p0) = View.map(grid, active, rhsWave) { (sc, ac, rw) =>
+    val c = sc._1
+    ((-c._2._2._2._1.z + rw) * ac, c._2._2._2._1.x * ac)
+  }.toBufs
+  val pSolved = cutMgSolvePeriodic5S(active, (betaX, betaY, betaZ), diagExtra, b0, p0, dims, s1, s2, s3, s4)
+  View.map(grid, pSolved, active) { (sc, pSol, ac) =>
+    val c = sc._1
+    val pNext = pSol * ac
+    ((c._1, (c._2._1, (c._2._2._1, (Vec3(pNext, c._2._2._2._1.x, c._2._2._2._1.z), c._2._2._2._2)))), sc._2)
+  }.toBuf
+}
+
+kernel def sk4_stretched_prgh_poisson_pcg[N](
+  grid: Buf[SkSCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+  sea:  SkSea,
+): Buf[SkSCell, N] = {
+  val dxRef = cfg._1._1._1.im
+  val omegaEff: F32 = ((1.0 + cfg._1._1._2._2.im) * cfg._1._1._2._2.re).max(0.1)
+  val epsReg: F32 = 1.0e-12
+  val dPin: F32 = 1.0
+  val (active, betaX, betaY, betaZ, diagExtra, rhsWave) = grid.stencil6(dims, Halo.Periodic).map { st =>
+    val c = st.c._1
+    val dC = st.c._2
+    val bc = c._1._1._2
+    val alphaC = c._1._1._1.re
+    val rhoC = rhoOf(alphaC)
+    val invRhoC = 1.0 / rhoC
+    val actP = skSActP(st.c)
+    val openC = c._2._2._2._2
+    val ax = dC.y * dC.z
+    val ay = dC.x * dC.z
+    val az = dC.x * dC.y
+    val bx = Complex(
+      sk4FaceBeta(alphaC, rhoC, invRhoC, st.xm._1, actP * skSActP(st.xm) * st.xm._1._2._2._2._2.x) * cutFaceGeomFactor(ax, cutFaceDist(st.xm._2.x, dC.x), dxRef),
+      sk4FaceBeta(alphaC, rhoC, invRhoC, st.xp._1, actP * skSActP(st.xp) * openC.x) * cutFaceGeomFactor(ax, cutFaceDist(dC.x, st.xp._2.x), dxRef),
+    )
+    val by = Complex(
+      sk4FaceBeta(alphaC, rhoC, invRhoC, st.ym._1, actP * skSActP(st.ym) * st.ym._1._2._2._2._2.y) * cutFaceGeomFactor(ay, cutFaceDist(st.ym._2.y, dC.y), dxRef),
+      sk4FaceBeta(alphaC, rhoC, invRhoC, st.yp._1, actP * skSActP(st.yp) * openC.y) * cutFaceGeomFactor(ay, cutFaceDist(dC.y, st.yp._2.y), dxRef),
+    )
+    val bz = Complex(
+      sk4FaceBeta(alphaC, rhoC, invRhoC, st.zm._1, actP * skSActP(st.zm) * st.zm._1._2._2._2._2.z) * cutFaceGeomFactor(az, cutFaceDist(st.zm._2.z, dC.z), dxRef),
+      sk4FaceBeta(alphaC, rhoC, invRhoC, st.zp._1, actP * skSActP(st.zp) * openC.z) * cutFaceGeomFactor(az, cutFaceDist(dC.z, st.zp._2.z), dxRef),
+    )
+    val bFaceSum = bx.re + bx.im + by.re + by.im + bz.re + bz.im
+    val ac: F32 = select(bc > -1.125 && c._1._2.re > -0.45 * cutCellMinWidth(dC) && bFaceSum > 0.0, 1.0, 0.0)
+    val wIn = 0.5 * spInOf(bc)
+    val wOut = 0.5 * spOutOf(bc)
+    val w = wIn + wOut
+    val dEx = ac * (w / ((1.0 - w) * omegaEff)) * (bFaceSum + epsReg)
+    val rWav = if (ac > 0.5 && wIn > 0.0) dEx * stokesWavePrgh(c._2._1, cfg, sea, bc.min(1.0)) else 0.0
+    (ac, bx, by, bz, dEx, rWav)
+  }.toBufs
+  val beta: CutFace3[F32, N] = (betaX, betaY, betaZ)
+  val (activeEff, (isClosed, pinIdx)) = cutPinClosedDomainPeriodic(active, beta, diagExtra, dims)
+  val mgL0 = cutMgBuildLevel0Periodic(activeEff, beta, diagExtra, dims, epsReg, dPin)
+  val mgL1 = cutMgCoarsenFV(mgL0)
+  val mgL2 = cutMgCoarsenFV(mgL1)
+  val mgL3 = cutMgCoarsenFV(mgL2)
+  val mgL4 = cutMgCoarsenFV(mgL3)
+  val mgL5 = cutMgCoarsenFV(mgL4)
+  val mgL6 = cutMgCoarsenFV(mgL5)
+  val mgL7 = cutMgCoarsenFV(mgL6)
+  val (rhsVec, p0) = if (isClosed > 0.5) {
+    val zeroF: F32 = 0.0
+    val zeroV = Vec3(zeroF, zeroF, zeroF)
+    val stats = View.map(0 until N, active, grid, rhsWave) { (i, ac, sc, rw) =>
+      val c = sc._1
+      Vec3(ac, (-c._2._2._2._1.z + rw) * ac, select(i == pinIdx, c._2._2._2._1.x, zeroF))
+    }.fold(zeroV) { (a, b) => a + b }
+    val rhsMean = stats.y / stats.x.max(1.0)
+    val pPin = stats.z
+    View.map(grid, activeEff, rhsWave) { (sc, ae, rw) =>
+      val c = sc._1
+      (((-c._2._2._2._1.z + rw) - rhsMean) * ae, (c._2._2._2._1.x - pPin) * ae)
+    }.toBufs
+  } else {
+    View.map(grid, activeEff, rhsWave) { (sc, ae, rw) =>
+      val c = sc._1
+      ((-c._2._2._2._1.z + rw) * ae, c._2._2._2._1.x * ae)
+    }.toBufs
+  }
+  val pSolved = Solver.pcg(rhsVec, p0, 5.0e-7d, 150)(
+    operator = { v => cutMgApplyLevel0Periodic(mgL0, v) },
+    precond = { r => cutMgVcycle8(mgL0, mgL1, mgL2, mgL3, mgL4, mgL5, mgL6, mgL7, r, 1) },
+  )
+  View.map(grid, pSolved, activeEff) { (sc, pSol, ae) =>
+    val c = sc._1
+    val pNext = pSol * ae
+    ((c._1, (c._2._1, (c._2._2._1, (Vec3(pNext, c._2._2._2._1.x, c._2._2._2._1.z), c._2._2._2._2)))), sc._2)
+  }.toBuf
+}
+
+kernel def sk5_stretched_vel_correct[N](
+  grid: Buf[SkSCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+  sea:  SkSea,
+): Buf[SkSCell, N] = {
+  grid.stencil6(dims, Halo.Periodic).map { st => sk5StretchedVelCorrectCell(st, cfg, sea) }.toBuf
+}
+
+kernel def sk5_stretched_vof_vel_step[N](
+  grid: Buf[SkSCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+  sea:  SkSea,
+): Buf[SkSCell, N] = {
+  val dt = cfg._1._1._1.re
+  val dxRef = cfg._1._1._1.im
+  val dxRef3 = (dxRef * dxRef * dxRef).max(1.0e-18)
+  val wCic = cfg._1._1._2._1.im.clamp(0.0, 1.0)
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val (opQX, opQY, opQZ, a0, volCell, volEff, dxyzBuf) = gSt.map { st =>
+    val cL = st.c._1
+    val dL = st.c._2
+    val actL = skSActVof(st.c)
+    val aL = cL._1._1._1.re
+    val gzL = gzOf(cL._2._1.z)
+    val vL = cL._2._2._1
+    val pL = cL._2._2._2._1.x
+    val opC = cL._2._2._2._2
+
+    val cX = st.xp._1
+    val opX = actL * skSActVof(st.xp) * opC.x
+    val qX = if (opX > 0.0) {
+      projectedStretchedFaceFluxFull(aL, cX._1._1._1.re, vL.x, cX._2._2._1.x, pL, cX._2._2._2._1.x, gzL, gzOf(cX._2._1.z), dL.x, st.xp._2.x, dL.y * dL.z, opX, dt, dxRef)
+    } else {
+      0.0
+    }
+
+    val cY = st.yp._1
+    val opY = actL * skSActVof(st.yp) * opC.y
+    val qY = if (opY > 0.0) {
+      projectedStretchedFaceFluxFull(aL, cY._1._1._1.re, vL.y, cY._2._2._1.y, pL, cY._2._2._2._1.x, gzL, gzOf(cY._2._1.z), dL.y, st.yp._2.y, dL.x * dL.z, opY, dt, dxRef)
+    } else {
+      0.0
+    }
+
+    val cZ = st.zp._1
+    val opZ = actL * skSActVof(st.zp) * opC.z
+    val qZ = if (opZ > 0.0) {
+      projectedStretchedFaceFluxFull(aL, cZ._1._1._1.re, vL.z, cZ._2._2._1.z, pL, cZ._2._2._2._1.x, gzL, gzOf(cZ._2._1.z), dL.z, st.zp._2.z, dL.x * dL.y, opZ, dt, dxRef)
+    } else {
+      0.0
+    }
+
+    val vc = cutCellVol(dL) / dxRef3
+    val ve = skCellVolFrac(cL._1._2.im) * vc
+    (Complex(opX, qX), Complex(opY, qY), Complex(opZ, qZ), aL, vc, ve, dL)
+  }.toBufs
+
+  val maxCo = vofMaxStretchedCoFull3(opQX, opQY, opQZ, volCell, dims)
+  val nSub: I32 = vofAdaptiveSubcycles(maxCo)
+  val invN: F32 = 1.0 / (nSub * 1.0)
+
+  val qW = opQX.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val qS = opQY.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val qB = opQZ.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  val divQ = View.map(opQX, qW, opQY, qS, opQZ, qB) { (ex, wx, ny, sy, tz, bz) =>
+    ((ex.im - wx.im) + (ny.im - sy.im) + (tz.im - bz.im)) * invN
+  }
+
+  val aNewBuf = Solver.loop(a0, nSub) { (aCur, _) =>
+    val aSt = aCur.stencil6(dims, Halo.Periodic)
+    val divVol = cicsamStretchedMulesDivFrozenVolFracScaled(aCur, dxyzBuf, volCell, volEff.view, opQX, opQY, opQZ, dims, wCic, invN)
+    View.map(gSt, aSt, divVol, divQ, volEff) { (st, ast, dv, dq, ve) =>
+      skStretchedAlphaSubstep(ast, st, dv, dq, ve, cfg, sea)
+    }.toBuf
+  }
+
+  View.map(gSt, aNewBuf) { (st, aNew) =>
+    sk5StretchedVofVelCombineCell(st, aNew, cfg, sea)
+  }.toBuf
+}
+
+kernel def sk6_stretched_forces_moments[N](
+  grid: Buf[SkSCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+): SkWrench8 = {
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val aEff = gSt.map { st => sk6StretchedAlphaEffCell(st) }.toBuf
+  val aEffZp = aEff.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val zeroV = Vec3(0.0, 0.0, 0.0)
+  val zeroW: SkWrench8 = (Complex(0.0, 0.0), (zeroV, zeroV))
+  View.map(gSt, aEff, aEffZp) { (st, aeC, aeZp) =>
+    sk6StretchedForceCell(st, aeC, aeZp, cfg)
+  }.fold(zeroW) { (a, b) =>
+    (a._1 + b._1, (a._2._1 + b._2._1, a._2._2 + b._2._2))
+  }
 }

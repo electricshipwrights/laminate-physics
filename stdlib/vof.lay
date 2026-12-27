@@ -358,6 +358,115 @@ def cicsamMulesDivFrozenVolFracScaled[T: Float, N](
   mulesDivFromEast(rLims.view, exB.view, eyB.view, ezB.view, dims)
 }
 
+// Peak local full-step donor Courant `max(|Q_f| / min(vol_L, vol_R))` on a rectilinear stretched grid
+// (`opQ*` holds `Complex(openVof, qVolFull)`, `volCell` holds `dx*dy*dz / dxRef^3`).
+def vofMaxStretchedCoFull3[T: Float, N](
+  opQX:    Buf[Complex[T], N],
+  opQY:    Buf[Complex[T], N],
+  opQZ:    Buf[Complex[T], N],
+  volCell: Buf[T, N],
+  dims:    (I32, I32, I32),
+): T = {
+  val zeroT: T = 0.0
+  val epsT: T = 1.0e-12
+  val vXp = volCell.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val vYp = volCell.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val vZp = volCell.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  View.map(opQX, opQY, opQZ, volCell, vXp, vYp, vZp) { (qx, qy, qz, vc, vxp, vyp, vzp) =>
+    val cx = qx.im.abs / vc.min(vxp).max(epsT)
+    val cy = qy.im.abs / vc.min(vyp).max(epsT)
+    val cz = qz.im.abs / vc.min(vzp).max(epsT)
+    cx.max(cy).max(cz)
+  }.fold(zeroT) { (a, b) => a.max(b) }
+}
+
+// Physical-metric 3D `|grad_phys(alpha)|^2` buffer on a rectilinear stretched grid (`dxyz = Vec3(dx, dy, dz)`).
+def cicsamStretchedGsqFromOpen3[T: Float, N](
+  alpha:  Buf[T, N],
+  dxyz:   Buf[Vec3[T], N],
+  opQX:   Buf[Complex[T], N],
+  opQY:   Buf[Complex[T], N],
+  opQZ:   Buf[Complex[T], N],
+  dims:   (I32, I32, I32),
+): Buf[T, N] = {
+  val aSt = alpha.stencil6(dims, Halo.Periodic)
+  val dSt = dxyz.stencil6(dims, Halo.Periodic)
+  val oxW = opQX.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val oyW = opQY.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val ozW = opQZ.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  val epsT: T = 1.0e-12
+  View.map(aSt, dSt, oxW, opQX, oyW, opQY, ozW, opQZ) { (a, ds, wx, ex, wy, ey, wz, ez) =>
+    val dc = ds.c
+    val dX = (0.5 * (ds.xm.x + ds.xp.x) + dc.x).max(epsT)
+    val dY = (0.5 * (ds.ym.y + ds.yp.y) + dc.y).max(epsT)
+    val dZ = (0.5 * (ds.zm.z + ds.zp.z) + dc.z).max(epsT)
+    val gx = ((lerp(a.c, a.xp, ex.re) - lerp(a.c, a.xm, wx.re)) / dX).sq
+    val gy = ((lerp(a.c, a.yp, ey.re) - lerp(a.c, a.ym, wy.re)) / dY).sq
+    val gz = ((lerp(a.c, a.zp, ez.re) - lerp(a.c, a.zm, wz.re)) / dZ).sq
+    gx + gy + gz
+  }.toBuf
+}
+
+// East-face rectilinear stretched-grid conservative volumetric 3D CICSAM `(fUpw_vol, aAnti_vol)` flux view.
+def cicsamStretchedEastFluxViewScaled[T: Float, N](
+  alpha:   Buf[T, N],
+  gsq:     Buf[T, N],
+  volCell: Buf[T, N],
+  dAxis:   View[T, N],
+  opQE:    Buf[Complex[T], N],
+  dims:    (I32, I32, I32),
+  delta:   (I32, I32, I32),
+  wCic:    T,
+  invN:    T,
+): View[Complex[T], N] = {
+  val neg1 = (-delta._1, -delta._2, -delta._3)
+  val pos2 = (2 * delta._1, 2 * delta._2, 2 * delta._3)
+  val aLL = alpha.shift3d(dims, neg1, Halo.Periodic)
+  val aR = alpha.shift3d(dims, delta, Halo.Periodic)
+  val aRR = alpha.shift3d(dims, pos2, Halo.Periodic)
+  val gsqR = gsq.shift3d(dims, delta, Halo.Periodic)
+  val volR = volCell.shift3d(dims, delta, Halo.Periodic)
+  val dR = dAxis.shift3d(dims, delta, Halo.Periodic)
+  val opW = opQE.shift3d(dims, neg1, Halo.Periodic)
+  val opEE = opQE.shift3d(dims, delta, Halo.Periodic)
+  View.map(alpha, aLL, aR, aRR, gsq, gsqR, volCell, volR, dAxis, dR, opW, opEE, opQE) {
+    (aL, all, ar, arr, gl, gr, vl, vr, dl, dr, ow, oee, oe) =>
+      val aLLRef = lerp(aL, all, ow.re)
+      val aRRRef = lerp(ar, arr, oee.re)
+      val distF = 0.5 * (dl + dr)
+      cicsamStretchedFaceFlux(aLLRef, aL, ar, aRRRef, gl, gr, oe.im * invN, vl, vr, distF, wCic)
+  }
+}
+
+// Adaptive-subcycle rectilinear stretched-grid conservative Zalesak-MULES + 3D CICSAM divergence view:
+// `volEff` is dimensionless effective fluid volume `volFrac * (dx * dy * dz / dxRef^3)`, so
+// `alpha_new = alpha - divVol / volEff` conserves `sum_c volEff_c * alpha_c` to machine precision.
+def cicsamStretchedMulesDivFrozenVolFracScaled[T: Float, N](
+  alpha:   Buf[T, N],
+  dxyz:    Buf[Vec3[T], N],
+  volCell: Buf[T, N],
+  volEff:  View[T, N],
+  opQX:    Buf[Complex[T], N],
+  opQY:    Buf[Complex[T], N],
+  opQZ:    Buf[Complex[T], N],
+  dims:    (I32, I32, I32),
+  wCic:    T,
+  invN:    T,
+): View[T, N] = {
+  val gsq = cicsamStretchedGsqFromOpen3(alpha, dxyz, opQX, opQY, opQZ, dims)
+  val ex = cicsamStretchedEastFluxViewScaled(alpha, gsq, volCell, dxyz.view.map { d => d.x }, opQX, dims, (1, 0, 0), wCic, invN)
+  val ey = cicsamStretchedEastFluxViewScaled(alpha, gsq, volCell, dxyz.view.map { d => d.y }, opQY, dims, (0, 1, 0), wCic, invN)
+  val ez = cicsamStretchedEastFluxViewScaled(alpha, gsq, volCell, dxyz.view.map { d => d.z }, opQZ, dims, (0, 0, 1), wCic, invN)
+  val (exB, eyB, ezB) = View.toBufs(ex, ey, ez)
+
+  val wx = exB.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val wy = eyB.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val wz = ezB.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  val rLims = mulesLimitersFromEwVolFrac(alpha.view, volEff, exB.view, wx, eyB.view, wy, ezB.view, wz).toBuf
+
+  mulesDivFromEast(rLims.view, exB.view, eyB.view, ezB.view, dims)
+}
+
 // Cut-cell volume-fraction-aware frozen-flux Zalesak-MULES + 3D CICSAM divergence view.
 def cicsamMulesDivFrozenVolFrac[T: Float, N](
   alpha:    Buf[T, N],

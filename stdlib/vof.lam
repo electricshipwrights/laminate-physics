@@ -104,6 +104,61 @@ def projectedFaceCourantFull(aL, aR, velL, velR, pL, pR, gzL, gzR, openVof, dtPr
   (dtProj / dx) * phiRaw
 }
 
+// Rectilinear stretched-grid unclipped full-step balanced-force volumetric face flux `Q_f / dxRef^3`:
+//   - Uses exact linear face elevation `gz_f = (dR * gzL + dL * gzR) / (dL + dR)` so still-water
+//     hydrostatic equilibrium (`(pR - pL) - gz_f * (rhoR - rhoL) == 0`) holds to machine precision
+//     on arbitrarily stretched `dz(k)` grids.
+//   - Returns dimensionless volumetric flux `(dtProj * areaF / dxRef^3) * u_f^proj`, identical on
+//     both sides of face `(L, R)` for exact mass conservation `sum_c V_c * alpha_c = const`.
+def projectedStretchedFaceFluxFull(aL, aR, velL, velR, pL, pR, gzL, gzR, dL, dR, areaF, openVof, dtProj, dxRef) = {
+  val dSum = (dL + dR).max(1.0e-12)
+  val distF = 0.5 * dSum
+  val rhoL = rhoOf(aL)
+  val rhoR = rhoOf(aR)
+  val betaF = invRhoAvg(rhoL, rhoR)
+  val gzF = (dR * gzL + dL * gzR) / dSum
+  val uF = (dR * velL + dL * velR) / dSum
+  val dpBf = (pR - pL) - gzF * (rhoR - rhoL)
+  val uProj = (uF - (dtProj / distF) * betaF * dpBf) * openVof
+  val dxRef3 = (dxRef * dxRef * dxRef).max(1.0e-18)
+  (dtProj * areaF / dxRef3) * uProj
+}
+
+// Rectilinear stretched-grid conservative volumetric 3D isotropic CICSAM / Van Leer TVD face flux
+// `(fUpw_vol, aAnti_vol)` in dimensionless `V / dxRef^3` units:
+//   - Uses physical-metric interface orientation `daPhysSq = ((aR - aL) / distF)^2` against
+//     physical `gsq = |grad_phys(alpha)|^2` so interface sharpening stays geometrically isotropic
+//     on high-aspect-ratio stretched cells.
+//   - Evaluates bounded CICSAM/TVD at local donor Courant `phiCo = clamp(qVolSub / volDon, -0.165, 0.165)`
+//     and scales by `volDon` so `fUpw_vol = qVolSub * a_don` is identically conserved across face `(L, R)`.
+def cicsamStretchedFaceFlux(aLL, aL, aR, aRR, gsqL, gsqR, qVolSub, volL, volR, distF, wCic) = {
+  val pos = qVolSub >= 0.0
+  val don = select(pos, aL, aR)
+  val acc = select(pos, aR, aL)
+  val upr = select(pos, aLL, aRR)
+  val volDon = select(pos, volL, volR).max(1.0e-12)
+  val phiCo = (qVolSub / volDon).clamp(-0.165, 0.165)
+  val fUpw = phiCo * don
+  val c = phiCo.abs.min(1.0)
+  val omc = 1.0 - c
+  val pc = c * omc
+  val dUp = don - upr
+  val dDn = acc - don
+  val daPhysSq = ((aR - aL) / distF.max(1.0e-12)).sq
+  val g3d = daPhysSq.max(0.5 * (gsqL + gsqR))
+  val gam = (1.5 * daPhysSq / (g3d + 1.0e-8)).min(1.0)
+  val sUp = select(dUp >= 0.0, 1.0, -1.0)
+  val sPh = select(pos, 1.0, -1.0)
+  val uV = sUp * dUp
+  val dV = (sUp * dDn).posPart
+  val mVl = (pc * uV * dV) / (uV + dV + 1.0e-6)
+  val chiC = (c * dV).min(omc * uV)
+  val cuq = chiC.min(pc * (uV + 3.0 * dV) * 0.125)
+  val mCic = lerp(cuq, chiC, gam)
+  val aAnti = (sPh * sUp) * lerp(mVl, mCic, wCic)
+  Complex(fUpw * volDon, aAnti * volDon)
+}
+
 // Adaptive MULES VOF subcycle count from peak unclipped full-step face Courant `maxPhiFull`:
 //   - `maxPhiFull <= 0.33`: returns `2` (0-ULP identical to legacy 2-subcycle `0.165` path).
 //   - `maxPhiFull > 0.33`: returns `ceil(maxPhiFull / 0.16)` clamped to `[3, 16]` so every
