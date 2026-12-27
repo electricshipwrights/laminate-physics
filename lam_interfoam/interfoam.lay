@@ -262,6 +262,19 @@ kernel def if6_two_phase_forces[N](
   }
 }
 
+// On-GPU CFL & velocity/VOF-clipping diagnostic reducer:
+// returns `(Complex(maxCoAxis, maxUWater), (Complex(maxUAir, velClipHits), Complex(vofClipHits, maxPhiFull)))`.
+kernel def if6_cfl_diag[N](
+  grid: Buf[IfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): IfDiag6 = {
+  val zero6: IfDiag6 = (Complex(0.0, 0.0), (Complex(0.0, 0.0), Complex(0.0, 0.0)))
+  grid.stencil6(dims, Halo.Periodic).map { s => if6CflCell(s, cfg) }.fold(zero6) { (a, b) =>
+    ifCflCombine(a, b)
+  }
+}
+
 def ifEastOpPhiAlpha[N](
   grid: Buf[IfCell, N],
   dims: (I32, I32, I32),
@@ -280,12 +293,12 @@ def ifEastOpPhiAlpha[N](
   }.toBufs
 }
 
-// Consistent coupled VOF 2-subcycle advance + matched velocity correction from post-Poisson
-// state `(alpha^n, u*, p_rgh^n)`: computes the solenoidal projected face Courant flux ONCE
-// from `(alpha^n, u*, p_rgh^n)`, runs 2 Zalesak-MULES + 3D CICSAM subcycles on `alpha` with
-// that frozen flux, corrects velocity `u* -> u^{n+1}` with the same `alpha^n` used by `if3`/`if4`,
-// and updates `p_rgh` continuously across the density change. Invariant to `z_ref` in the absence
-// of sponge cells (where `bc > 0` defines `gz = 0` as the still-water level).
+// Consistent coupled VOF CFL-adaptive subcycle advance (`nSub = 2..16`) + matched velocity
+// correction from post-Poisson state `(alpha^n, u*, p_rgh^n)`: computes the unclipped solenoidal
+// full-step projected face Courant flux ONCE, chooses `nSub = vofAdaptiveSubcycles(maxPhiFull)`
+// (`nSub = 2` bit-identically when `maxPhiFull <= 0.33`, scaling up to `16` subcycles for
+// `Co_face <= 2.64` without clipping), runs `nSub` Zalesak-MULES + 3D CICSAM subcycles with
+// `phiSub = phiFull / nSub`, corrects velocity `u* -> u^{n+1}`, and shifts `p_rgh` continuously.
 kernel def if5_vof_vel_step[N](
   grid: Buf[IfCell, N],
   dims: (I32, I32, I32),
@@ -293,23 +306,23 @@ kernel def if5_vof_vel_step[N](
 ): Buf[IfCell, N] = {
   val wCic = cfg._2._1.im.clamp(0.0, 1.0)
   val (opPhiX, opPhiY, opPhiZ, a0) = ifEastOpPhiAlpha(grid, dims, cfg)
-  val a2 = Solver.loop(a0, 2) { (aCur, _) =>
-    val div = cicsamMulesDivFrozen(aCur, opPhiX, opPhiY, opPhiZ, dims, wCic)
+  val maxPhi = vofMaxPhiFull3(opPhiX, opPhiY, opPhiZ)
+  val nSub: I32 = vofAdaptiveSubcycles(maxPhi)
+  val invN: F32 = 1.0 / (nSub * 1.0)
+  val aNewBuf = Solver.loop(a0, nSub) { (aCur, _) =>
+    val div = cicsamMulesDivFrozenScaled(aCur, opPhiX, opPhiY, opPhiZ, dims, wCic, invN)
     View.map(grid, aCur, div) { (c, a, dtot) =>
       ifAlphaSubstep(a, c._1._2.re, c._1._2.im, dtot)
     }.toBuf
   }
-  View.map(grid.stencil6(dims, Halo.Periodic), a2) { (s, aNew) =>
+  View.map(grid.stencil6(dims, Halo.Periodic), aNewBuf) { (s, aNew) =>
     if5VofVelCombineCell(s, aNew, cfg)
   }.toBuf
 }
 
-// Start-of-step consistent Geometric VOF (MYC-PLIC + Strang-symmetric Weymouth-Yue) 2-subcycle
-// advance + consistent conservative mass-momentum transport (`m_f = rho_a*phi_f + drho*F_PLIC`)
-// from projected state `(alpha^n, u^n, p_rgh^n)` to `(alpha^{n+1}, u^{adv}, p_rgh^{warm})`.
-// Pair with `if2_mom_*_visc -> if3_prgh_rhs_init -> if4_prgh_{poisson,mg} -> if5_vel_correct`
-// so end-of-step `vel` is strictly divergence-free, `p_rgh` is synchronized with `alpha^{n+1}`,
-// and velocity sponge damping runs exactly 2x/step (`if2_mom_*_visc` + `if5_vel_correct`).
+// Start-of-step consistent Geometric VOF (MYC-PLIC + Strang-symmetric Weymouth-Yue) CFL-adaptive
+// (`nPairs = 1..8`, `2..16` subcycles) advance + consistent conservative mass-momentum transport
+// (`m_f = rho_a*phi_f + drho*F_PLIC`) from projected state `(alpha^n, u^n, p_rgh^n)`.
 kernel def if1_plic_advect[N](
   grid: Buf[IfCell, N],
   dims: (I32, I32, I32),
@@ -317,7 +330,7 @@ kernel def if1_plic_advect[N](
 ): Buf[IfCell, N] = {
   val dt = cfg._1.re
   val dx = cfg._1.im
-  val uCap = 0.5 * dx / dt.max(1e-12)
+  val uCap = 2.5 * dx / dt.max(1e-12)
   val gPres = grid.stencil6(dims, Halo.Periodic).map { s => ifPresCorrCell(s, cfg) }.toBuf
   val cRx = grid.shift3d(dims, (1, 0, 0), Halo.Periodic)
   val cRy = grid.shift3d(dims, (0, 1, 0), Halo.Periodic)
@@ -325,7 +338,7 @@ kernel def if1_plic_advect[N](
   val gRx = gPres.shift3d(dims, (1, 0, 0), Halo.Periodic)
   val gRy = gPres.shift3d(dims, (0, 1, 0), Halo.Periodic)
   val gRz = gPres.shift3d(dims, (0, 0, 1), Halo.Periodic)
-  val (opPhiX, opPhiY, opPhiZ, a0, v0) = View.map(grid, cRx, cRy, cRz, gPres, gRx, gRy, gRz) {
+  val (opPhiFullX, opPhiFullY, opPhiFullZ, a0, v0) = View.map(grid, cRx, cRy, cRz, gPres, gRx, gRy, gRz) {
     (c, crx, cry, crz, gc, grx, gry, grz) =>
       (
         ifEastOpenAndPhiRc(c, crx, gc, grx, 0, cfg),
@@ -336,32 +349,47 @@ kernel def if1_plic_advect[N](
       )
   }.toBufs
 
-  val (a1Raw, v1Raw) = plicMomWeymouthYueStepOpenXyz(a0, v0, opPhiX, opPhiY, opPhiZ, dims, uCap)
-  val (a1, v1) = View.map(grid, a1Raw, v1Raw) { (c, a, v) =>
-    val bc = c._1._2.im
-    val aOut = ifAlphaSubstep(a, c._1._2.re, bc, 0.0)
-    val vOut = if (bc <= -0.5) {
-      if (bc < -1.75) v else Vec3(0.0, 0.0, 0.0)
-    } else {
-      v
-    }
-    (aOut, vOut)
-  }.toBufs
+  val maxPhi = vofMaxPhiFull3(opPhiFullX, opPhiFullY, opPhiFullZ)
+  val nPairs: I32 = vofAdaptivePlicPairs(maxPhi)
+  val invN: F32 = 0.5 / (nPairs * 1.0)
+  val (opPhiX, opPhiY, opPhiZ) = vofScaleOpPhiSub3(opPhiFullX, opPhiFullY, opPhiFullZ, invN)
 
-  val (a2Raw, v2Raw) = plicMomWeymouthYueStepOpenZyx(a1, v1, opPhiX, opPhiY, opPhiZ, dims, uCap)
-  val v2Zm = v2Raw.shift3d(dims, (0, 0, -1), Halo.Periodic)
-  View.map(grid, a2Raw, v2Raw, v2Zm) { (c, a, v, vzm) =>
+  val (aEnd, vEnd) = Solver.loop((a0, v0), nPairs) { (st, _) =>
+    val (aIn, vIn) = st
+    val (a1Raw, v1Raw) = plicMomWeymouthYueStepOpenXyz(aIn, vIn, opPhiX, opPhiY, opPhiZ, dims, uCap)
+    val (a1, v1) = View.map(grid, a1Raw, v1Raw) { (c, a, v) =>
+      val bc = c._1._2.im
+      val aOut = ifAlphaSubstep(a, c._1._2.re, bc, 0.0)
+      val vOut = if (bc <= -0.5) {
+        if (bc < -1.75) v else Vec3(0.0, 0.0, 0.0)
+      } else {
+        v
+      }
+      (aOut, vOut)
+    }.toBufs
+    val (a2Raw, v2Raw) = plicMomWeymouthYueStepOpenZyx(a1, v1, opPhiX, opPhiY, opPhiZ, dims, uCap)
+    val v2Zm = v2Raw.shift3d(dims, (0, 0, -1), Halo.Periodic)
+    View.map(grid, a2Raw, v2Raw, v2Zm) { (c, a, v, vzm) =>
+      val bc = c._1._2.im
+      val aOut = ifAlphaSubstep(a, c._1._2.re, bc, 0.0)
+      val vOut = if (bc <= -0.5) {
+        if (bc < -1.75) vzm else Vec3(0.0, 0.0, 0.0)
+      } else {
+        v
+      }
+      (aOut, vOut)
+    }.toBufs
+  }
+  View.map(grid, aEnd, vEnd) { (c, aNew, vNew) =>
     val bc = c._1._2.im
     val nuT = c._1._1.im
     val pOld = c._2._2.x
-    val aNew = ifAlphaSubstep(a, c._1._2.re, bc, 0.0)
     if (bc <= -0.5) {
-      val vNew = if (bc < -1.75) vzm else Vec3(0.0, 0.0, 0.0)
       ((Complex(aNew, nuT), c._1._2), (vNew, Vec3(0.0, pOld, c._2._2.z)))
     } else {
       val rhoOld = rhoOf(c._1._1.re)
       val pWarm = pOld + (rhoOf(aNew) - rhoOld) * c._1._2.re
-      ((Complex(aNew, nuT), c._1._2), (v, Vec3(pWarm, pOld, c._2._2.z)))
+      ((Complex(aNew, nuT), c._1._2), (vNew, Vec3(pWarm, pOld, c._2._2.z)))
     }
   }.toBuf
 }
@@ -2360,11 +2388,11 @@ def ifSdfEastOpPhiAlphaVf[N](
   }.toBufs
 }
 
-// Consistent coupled SDF cut-cell VOF 2-subcycle advance + matched velocity correction from
-// post-Poisson state `(alpha^n, u*, p_rgh^n)`. Uses `cicsamMulesAdvDivFrozenVolFrac` so both
-// Pass-1 Zalesak-MULES limiters and Pass-2 divergence consistently subtract `a * divPhi` on
-// sharp-GCIBM cut cells (reducing bit-identically to solenoidal `cicsamMulesDivFrozenVolFrac`
-// on interior cells where `divPhi == 0`).
+// Consistent coupled SDF cut-cell VOF CFL-adaptive subcycle advance (`nSub = 2..16`) + matched
+// velocity correction from post-Poisson state `(alpha^n, u*, p_rgh^n)`. Uses
+// `cicsamMulesAdvDivFrozenVolFracScaled` so both Pass-1 Zalesak-MULES limiters and Pass-2
+// divergence consistently subtract `a * divPhi` on sharp-GCIBM cut cells while dividing full-step
+// face Courant `phiFull` by `nSub` before bounding (`Co_face <= 2.64` without clipping).
 kernel def if5_sdf_vof_vel_step[N](
   grid: Buf[IfSdfCell, N],
   dims: (I32, I32, I32),
@@ -2373,38 +2401,60 @@ kernel def if5_sdf_vof_vel_step[N](
   val dx = cfg._1.im
   val wCic = cfg._2._1.im.clamp(0.0, 1.0)
   val (opPhiX, opPhiY, opPhiZ, a0, volFracs) = ifSdfEastOpPhiAlphaVf(grid, dims, cfg)
-  val a2 = Solver.loop(a0, 2) { (aCur, _) =>
-    val div = cicsamMulesAdvDivFrozenVolFrac(aCur, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, wCic)
+  val maxPhi = vofMaxPhiFull3(opPhiX, opPhiY, opPhiZ)
+  val nSub: I32 = vofAdaptiveSubcycles(maxPhi)
+  val invN: F32 = 1.0 / (nSub * 1.0)
+  val aNewBuf = Solver.loop(a0, nSub) { (aCur, _) =>
+    val div = cicsamMulesAdvDivFrozenVolFracScaled(aCur, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, wCic, invN)
     View.map(aCur.stencil6(dims, Halo.Periodic), grid.stencil6(dims, Halo.Periodic), div) { (aSt, s, dtot) =>
       if1bSdfAlphaSubstep(aSt, s, dtot, dx)
     }.toBuf
   }
-  View.map(grid.stencil6(dims, Halo.Periodic), a2) { (s, aNew) =>
+  View.map(grid.stencil6(dims, Halo.Periodic), aNewBuf) { (s, aNew) =>
     if5SdfVofVelCombineCell(s, aNew, cfg)
   }.toBuf
 }
 
 // Consistent coupled SDF cut-cell Geometric VOF (MYC-PLIC + Strang-symmetric Weymouth-Yue)
-// 2-subcycle advance + matched velocity correction from post-Poisson state `(alpha^n, u*, p_rgh^n)`.
+// CFL-adaptive (`nPairs = 1..8`, `2..16` subcycles) advance + matched velocity correction.
 kernel def if5_sdf_plic_vof_vel_step[N](
   grid: Buf[IfSdfCell, N],
   dims: (I32, I32, I32),
   cfg:  IfCfg,
 ): Buf[IfSdfCell, N] = {
   val dx = cfg._1.im
-  val (opPhiX, opPhiY, opPhiZ, a0, volFracs) = ifSdfEastOpPhiAlphaVf(grid, dims, cfg)
+  val (opPhiFullX, opPhiFullY, opPhiFullZ, a0, volFracs) = ifSdfEastOpPhiAlphaVf(grid, dims, cfg)
+  val maxPhi = vofMaxPhiFull3(opPhiFullX, opPhiFullY, opPhiFullZ)
+  val nPairs: I32 = vofAdaptivePlicPairs(maxPhi)
+  val invN: F32 = 0.5 / (nPairs * 1.0)
+  val (opPhiX, opPhiY, opPhiZ) = vofScaleOpPhiSub3(opPhiFullX, opPhiFullY, opPhiFullZ, invN)
   val gSt = grid.stencil6(dims, Halo.Periodic)
-  val a1Raw = plicWeymouthYueStepVolFracXyz(a0, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, true)
-  val a1 = View.map(a1Raw.stencil6(dims, Halo.Periodic), gSt) { (aSt, s) =>
-    if1bSdfAlphaSubstep(aSt, s, 0.0, dx)
-  }.toBuf
-  val a2Raw = plicWeymouthYueStepVolFracZyx(a1, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, true)
-  val a2 = View.map(a2Raw.stencil6(dims, Halo.Periodic), gSt) { (aSt, s) =>
-    if1bSdfAlphaSubstep(aSt, s, 0.0, dx)
+  val aEnd = Solver.loop(a0, nPairs) { (aIn, _) =>
+    val a1Raw = plicWeymouthYueStepVolFracXyz(aIn, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, true)
+    val a1 = View.map(a1Raw.stencil6(dims, Halo.Periodic), gSt) { (aSt, s) =>
+      if1bSdfAlphaSubstep(aSt, s, 0.0, dx)
+    }.toBuf
+    val a2Raw = plicWeymouthYueStepVolFracZyx(a1, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, true)
+    View.map(a2Raw.stencil6(dims, Halo.Periodic), gSt) { (aSt, s) =>
+      if1bSdfAlphaSubstep(aSt, s, 0.0, dx)
+    }.toBuf
   }
-  View.map(gSt, a2) { (s, aNew) =>
+  View.map(gSt, aEnd) { (s, aNew) =>
     if5SdfVofVelCombineCell(s, aNew, cfg)
   }.toBuf
+}
+
+// On-GPU SDF cut-cell CFL & velocity/VOF-clipping diagnostic reducer:
+// returns `(Complex(maxCoAxis, maxUWater), (Complex(maxUAir, velClipHits), Complex(vofClipHits, maxPhiFull)))`.
+kernel def if6_sdf_cfl_diag[N](
+  grid: Buf[IfSdfCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): IfDiag6 = {
+  val zero6: IfDiag6 = (Complex(0.0, 0.0), (Complex(0.0, 0.0), Complex(0.0, 0.0)))
+  grid.stencil6(dims, Halo.Periodic).map { s => if6SdfCflCell(s, cfg) }.fold(zero6) { (a, b) =>
+    ifCflCombine(a, b)
+  }
 }
 
 kernel def if6_sdf_two_phase_forces[N](
@@ -2625,14 +2675,17 @@ kernel def if5_sdf_cav_vof_vel_step[N](
   val dx = cfg._1.im
   val wCic = cfg._2._1.im.clamp(0.0, 1.0)
   val (opPhiX, opPhiY, opPhiZ, a0, volFracs) = ifSdfEastOpPhiAlphaVf(grid, dims, cfg)
+  val maxPhi = vofMaxPhiFull3(opPhiX, opPhiY, opPhiZ)
+  val nSub: I32 = vofAdaptiveSubcycles(maxPhi)
+  val invN: F32 = 1.0 / (nSub * 1.0)
   val gSt = grid.stencil6(dims, Halo.Periodic)
-  val a2 = Solver.loop(a0, 2) { (aCur, _) =>
-    val div = cicsamMulesAdvDivFrozenVolFrac(aCur, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, wCic)
+  val aAdvBuf = Solver.loop(a0, nSub) { (aCur, _) =>
+    val div = cicsamMulesAdvDivFrozenVolFracScaled(aCur, volFracs.view, opPhiX, opPhiY, opPhiZ, dims, wCic, invN)
     View.map(aCur.stencil6(dims, Halo.Periodic), gSt, div) { (aSt, s, dtot) =>
       if1bSdfAlphaSubstep(aSt, s, dtot, dx)
     }.toBuf
   }
-  val aCav = View.map(grid, a2) { (c, aAdv) =>
+  val aCav = View.map(grid, aAdvBuf) { (c, aAdv) =>
     ifSdfCavAlphaPost(c, aAdv, cfg, cav)
   }.toBuf
   View.map(aCav.stencil6(dims, Halo.Periodic), gSt) { (aSt, s) =>

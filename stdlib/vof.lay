@@ -184,6 +184,66 @@ def cicsamGsqFromOpen3[T: Float, N](
   }.toBuf
 }
 
+// Peak unclipped full-step face Courant `max(|phiFull_x|, |phiFull_y|, |phiFull_z|)` across the 3D grid.
+def vofMaxPhiFull3[T: Float, N](
+  opPhiX: Buf[Complex[T], N],
+  opPhiY: Buf[Complex[T], N],
+  opPhiZ: Buf[Complex[T], N],
+): T = {
+  val zeroT: T = 0.0
+  View.map(opPhiX, opPhiY, opPhiZ) { (px, py, pz) =>
+    px.im.abs.max(py.im.abs).max(pz.im.abs)
+  }.fold(zeroT) { (a, b) => a.max(b) }
+}
+
+// Scales full-step face Courant buffers `Complex(openVof, phiFull)` to subcycle fluxes
+// `Complex(openVof, clamp(phiFull * invN, -0.165, 0.165))` in a single fused `.toBufs` pass.
+def vofScaleOpPhiSub3[T: Float, N](
+  opPhiX: Buf[Complex[T], N],
+  opPhiY: Buf[Complex[T], N],
+  opPhiZ: Buf[Complex[T], N],
+  invN:   T,
+): (Buf[Complex[T], N], Buf[Complex[T], N], Buf[Complex[T], N]) = {
+  val lo: T = -0.165
+  val hi: T = 0.165
+  View.map(opPhiX, opPhiY, opPhiZ) { (px, py, pz) =>
+    (
+      Complex(px.re, (px.im * invN).clamp(lo, hi)),
+      Complex(py.re, (py.im * invN).clamp(lo, hi)),
+      Complex(pz.re, (pz.im * invN).clamp(lo, hi)),
+    )
+  }.toBufs
+}
+
+// East-face 3D CICSAM `(fUpw, aAnti)` flux view driven by frozen `opPhiE = Complex(openVof, phiFull)`
+// scaled lazily per subcycle by `invN` and guarded at `[-0.165, 0.165]` (zero extra DRAM buffers).
+def cicsamEastFluxFromOpPhiViewScaled[T: Float, N](
+  alpha:  Buf[T, N],
+  gsq:    Buf[T, N],
+  opPhiE: Buf[Complex[T], N],
+  dims:   (I32, I32, I32),
+  delta:  (I32, I32, I32),
+  wCic:   T,
+  invN:   T,
+): View[Complex[T], N] = {
+  val neg1 = (-delta._1, -delta._2, -delta._3)
+  val pos2 = (2 * delta._1, 2 * delta._2, 2 * delta._3)
+  val aLL = alpha.shift3d(dims, neg1, Halo.Periodic)
+  val aR = alpha.shift3d(dims, delta, Halo.Periodic)
+  val aRR = alpha.shift3d(dims, pos2, Halo.Periodic)
+  val gsqR = gsq.shift3d(dims, delta, Halo.Periodic)
+  val opW = opPhiE.shift3d(dims, neg1, Halo.Periodic)
+  val opEE = opPhiE.shift3d(dims, delta, Halo.Periodic)
+  val lo: T = -0.165
+  val hi: T = 0.165
+  View.map(alpha, aLL, aR, aRR, gsq, gsqR, opW, opEE, opPhiE) { (aL, all, ar, arr, gl, gr, ow, oee, oe) =>
+    val aLLRef = lerp(aL, all, ow.re)
+    val aRRRef = lerp(ar, arr, oee.re)
+    val phiSub = (oe.im * invN).clamp(lo, hi)
+    cicsamFaceFlux(aLLRef, aL, ar, aRRRef, gl, gr, phiSub, wCic)
+  }
+}
+
 // East-face 3D CICSAM `(fUpw, aAnti)` flux view driven by frozen `opPhiE = Complex(openVof, phiLam)`.
 def cicsamEastFluxFromOpPhiView[T: Float, N](
   alpha:  Buf[T, N],
@@ -220,6 +280,31 @@ def cicsamEastFluxFromOpPhi[T: Float, N](
   cicsamEastFluxFromOpPhiView(alpha, gsq, opPhiE, dims, delta, wCic).toBuf
 }
 
+// Adaptive-subcycle scaled 2-pass Zalesak-MULES + 3D isotropic CICSAM divergence view.
+def cicsamMulesDivFrozenScaled[T: Float, N](
+  alpha:  Buf[T, N],
+  opPhiX: Buf[Complex[T], N],
+  opPhiY: Buf[Complex[T], N],
+  opPhiZ: Buf[Complex[T], N],
+  dims:   (I32, I32, I32),
+  wCic:   T,
+  invN:   T,
+): View[T, N] = {
+  val gsq = cicsamGsqFromOpen3(alpha, opPhiX, opPhiY, opPhiZ, dims)
+
+  val ex = cicsamEastFluxFromOpPhiViewScaled(alpha, gsq, opPhiX, dims, (1, 0, 0), wCic, invN)
+  val ey = cicsamEastFluxFromOpPhiViewScaled(alpha, gsq, opPhiY, dims, (0, 1, 0), wCic, invN)
+  val ez = cicsamEastFluxFromOpPhiViewScaled(alpha, gsq, opPhiZ, dims, (0, 0, 1), wCic, invN)
+  val (exB, eyB, ezB) = View.toBufs(ex, ey, ez)
+
+  val wx = exB.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val wy = eyB.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val wz = ezB.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  val rLims = mulesLimitersFromEw(alpha.view, exB.view, wx, eyB.view, wy, ezB.view, wz).toBuf
+
+  mulesDivFromEast(rLims.view, exB.view, eyB.view, ezB.view, dims)
+}
+
 // One 2-pass Zalesak-MULES + 3D isotropic CICSAM flux-limited divergence view driven by
 // precomputed, frozen east-face `Complex(openVof, phiLam)` buffers `(opPhiX, opPhiY, opPhiZ)`.
 // Reuses the materialized east-face fluxes across both MULES passes and keeps face fluxes
@@ -243,6 +328,32 @@ def cicsamMulesDivFrozen[T: Float, N](
   val wy = eyB.shift3d(dims, (0, -1, 0), Halo.Periodic)
   val wz = ezB.shift3d(dims, (0, 0, -1), Halo.Periodic)
   val rLims = mulesLimitersFromEw(alpha.view, exB.view, wx, eyB.view, wy, ezB.view, wz).toBuf
+
+  mulesDivFromEast(rLims.view, exB.view, eyB.view, ezB.view, dims)
+}
+
+// Adaptive-subcycle scaled cut-cell volume-fraction-aware Zalesak-MULES + 3D CICSAM divergence view.
+def cicsamMulesDivFrozenVolFracScaled[T: Float, N](
+  alpha:    Buf[T, N],
+  volFracs: View[T, N],
+  opPhiX:   Buf[Complex[T], N],
+  opPhiY:   Buf[Complex[T], N],
+  opPhiZ:   Buf[Complex[T], N],
+  dims:     (I32, I32, I32),
+  wCic:     T,
+  invN:     T,
+): View[T, N] = {
+  val gsq = cicsamGsqFromOpen3(alpha, opPhiX, opPhiY, opPhiZ, dims)
+
+  val ex = cicsamEastFluxFromOpPhiViewScaled(alpha, gsq, opPhiX, dims, (1, 0, 0), wCic, invN)
+  val ey = cicsamEastFluxFromOpPhiViewScaled(alpha, gsq, opPhiY, dims, (0, 1, 0), wCic, invN)
+  val ez = cicsamEastFluxFromOpPhiViewScaled(alpha, gsq, opPhiZ, dims, (0, 0, 1), wCic, invN)
+  val (exB, eyB, ezB) = View.toBufs(ex, ey, ez)
+
+  val wx = exB.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val wy = eyB.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val wz = ezB.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  val rLims = mulesLimitersFromEwVolFrac(alpha.view, volFracs, exB.view, wx, eyB.view, wy, ezB.view, wz).toBuf
 
   mulesDivFromEast(rLims.view, exB.view, eyB.view, ezB.view, dims)
 }
@@ -299,6 +410,55 @@ def mulesLimitersFromEwVolFracAdv[T: Float, N](
     val divUpw = (stX._1 + stY._1 + stZ._1 - a * dp) * invVf
     val pInOut = stX._2 + stY._2 + stZ._2
     zalesakRLims(a, divUpw, pInOut.re * invVf, pInOut.im * invVf)
+  }
+}
+
+// Adaptive-subcycle scaled cut-cell volume-fraction-aware non-solenoidal advective MULES + 3D CICSAM divergence.
+def cicsamMulesAdvDivFrozenVolFracScaled[T: Float, N](
+  alpha:    Buf[T, N],
+  volFracs: View[T, N],
+  opPhiX:   Buf[Complex[T], N],
+  opPhiY:   Buf[Complex[T], N],
+  opPhiZ:   Buf[Complex[T], N],
+  dims:     (I32, I32, I32),
+  wCic:     T,
+  invN:     T,
+): View[T, N] = {
+  val aSt = alpha.stencil6(dims, Halo.Periodic)
+  val oxW = opPhiX.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val oyW = opPhiY.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val ozW = opPhiZ.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  val lo: T = -0.165
+  val hi: T = 0.165
+  val (gsq, divPhi) = View.map(aSt, oxW, opPhiX, oyW, opPhiY, ozW, opPhiZ) { (a, wx, ex, wy, ey, wz, ez) =>
+    val gx = (0.5 * (lerp(a.c, a.xp, ex.re) - lerp(a.c, a.xm, wx.re))).sq
+    val gy = (0.5 * (lerp(a.c, a.yp, ey.re) - lerp(a.c, a.ym, wy.re))).sq
+    val gz = (0.5 * (lerp(a.c, a.zp, ez.re) - lerp(a.c, a.zm, wz.re))).sq
+    val pxE = (ex.im * invN).clamp(lo, hi)
+    val pxW = (wx.im * invN).clamp(lo, hi)
+    val pyE = (ey.im * invN).clamp(lo, hi)
+    val pyW = (wy.im * invN).clamp(lo, hi)
+    val pzE = (ez.im * invN).clamp(lo, hi)
+    val pzW = (wz.im * invN).clamp(lo, hi)
+    val dp = (pxE - pxW) + (pyE - pyW) + (pzE - pzW)
+    (gx + gy + gz, dp)
+  }.toBufs
+
+  val ex = cicsamEastFluxFromOpPhiViewScaled(alpha, gsq, opPhiX, dims, (1, 0, 0), wCic, invN)
+  val ey = cicsamEastFluxFromOpPhiViewScaled(alpha, gsq, opPhiY, dims, (0, 1, 0), wCic, invN)
+  val ez = cicsamEastFluxFromOpPhiViewScaled(alpha, gsq, opPhiZ, dims, (0, 0, 1), wCic, invN)
+  val (exB, eyB, ezB) = View.toBufs(ex, ey, ez)
+
+  val wx = exB.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val wy = eyB.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val wz = ezB.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  val rLims = mulesLimitersFromEwVolFracAdv(
+    alpha.view, volFracs, divPhi.view, exB.view, wx, eyB.view, wy, ezB.view, wz,
+  ).toBuf
+
+  val divFlux = mulesDivFromEast(rLims.view, exB.view, eyB.view, ezB.view, dims)
+  View.map(divFlux, alpha, divPhi) { (df, a, dp) =>
+    df - a * dp
   }
 }
 

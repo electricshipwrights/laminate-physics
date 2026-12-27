@@ -88,6 +88,70 @@ def cicsamFaceFlux(aLL, aL, aR, aRR, gsqL, gsqR, phiLam, wCic) = {
 // the same time-level `alpha^n` used to assemble the pressure-Poisson operator.
 // `dtProj` is the full momentum/pressure projection time step `dt`; `dtSub` is the VOF subcycle
 // time step (e.g., `0.5 * dt` for 2 MULES subcycles).
+// Unclipped full-step balanced-force projected face Courant number `phiFull = (dtProj / dx) * u_f^proj`:
+//   u_f^proj = (0.5 * (velL + velR) - (dtProj / dx) * beta_f * ((pR - pL) - gz_f * (rhoR - rhoL))) * openVof
+// Used by CFL-adaptive VOF sub-stepping (`vofAdaptiveSubcycles` / `vofAdaptivePlicPairs`) so
+// high-speed flows (`U = 10-25 m/s`, planing spray jets, slamming) divide `phiFull` by `nSub`
+// BEFORE applying the `[-0.165, 0.165]` 3D 6-face boundedness ceiling instead of silently clipping
+// interface transport at `0.33 * dx / dt`.
+def projectedFaceCourantFull(aL, aR, velL, velR, pL, pR, gzL, gzR, openVof, dtProj, dx) = {
+  val rhoL = rhoOf(aL)
+  val rhoR = rhoOf(aR)
+  val betaF = invRhoAvg(rhoL, rhoR)
+  val gzF = 0.5 * (gzL + gzR)
+  val dpBf = (pR - pL) - gzF * (rhoR - rhoL)
+  val phiRaw = (0.5 * (velL + velR) - (dtProj / dx) * betaF * dpBf) * openVof
+  (dtProj / dx) * phiRaw
+}
+
+// Adaptive MULES VOF subcycle count from peak unclipped full-step face Courant `maxPhiFull`:
+//   - `maxPhiFull <= 0.33`: returns `2` (0-ULP identical to legacy 2-subcycle `0.165` path).
+//   - `maxPhiFull > 0.33`: returns `ceil(maxPhiFull / 0.16)` clamped to `[3, 16]` so every
+//     subcycle face Courant `|phiFull / nSub| <= 0.16 < 0.165 < 1/6`, keeping 3D 6-face
+//     Zalesak-MULES strictly bounded and solenoidal up to `Co_face = 2.64` without clipping.
+def vofAdaptiveSubcycles(maxPhiFull) = {
+  if (maxPhiFull <= 0.33) {
+    2
+  } else {
+    ((maxPhiFull / 0.16) + 0.99999).clamp(3.0, 16.0).floorI32
+  }
+}
+
+// Adaptive Strang-symmetric `(XYZ, ZYX)` PLIC pair count (`2 * nPairs` total subcycles):
+//   - `maxPhiFull <= 0.33`: returns `1` pair (`2` subcycles, 0-ULP identical to legacy PLIC).
+//   - `maxPhiFull > 0.33`: returns `ceil(maxPhiFull / 0.32)` clamped to `[2, 8]` pairs (`4..16` subcycles).
+def vofAdaptivePlicPairs(maxPhiFull) = {
+  if (maxPhiFull <= 0.33) {
+    1
+  } else {
+    ((maxPhiFull / 0.32) + 0.99999).clamp(2.0, 8.0).floorI32
+  }
+}
+
+// Targeted air-phase interface eddy viscosity floor strictly in low-alpha air cells (`alpha < 0.25`):
+//   - Exactly `0.0` for all water & water-side interface cells (`alpha >= 0.25`), preserving
+//     water wave dispersion, hydrofoil lift/drag, and boundary layers to 0 ULP.
+//   - In pure air (`rho = 1.2 kg/m^3`), supplies physically scaled kinematic damping
+//     `nuAirStab = wAir * 0.04 * dx * |velC|` (`mu = rho_air * nuAirStab`, 833x smaller than
+//     water dynamic viscosity) to suppress spurious 833:1 density-jump air spikes at high speed.
+def vofAirStabNu(alpha, velC, dx) = {
+  if (alpha < 0.25) {
+    val wAir = ((0.25 - alpha) * 4.0).clamp(0.0, 1.0).sq
+    wAir * 0.04 * dx * (velC.normSq + 1e-12).sqrt
+  } else {
+    0.0
+  }
+}
+
+// Point-implicit high-CFL advective diagonal denominator:
+//   - Strictly `1.0` (0-ULP unchanged) whenever 3D cell Courant `(|u|+|v|+|w|)*dt/dx <= 0.55`.
+//   - Smoothly grows as `1 + (Co_3D - 0.55)` above `0.55` so high-speed jets and slamming sprays
+//     stay monotone and non-oscillatory (`Co_eff < 1`) without shrinking global `dt` or clipping.
+def vofMomAdvDenom(velC, dtOverDx) = {
+  val co3d = (velC.x.abs + velC.y.abs + velC.z.abs) * dtOverDx
+  1.0 + (co3d - 0.55).posPart
+}
+
 def projectedFaceCourant(aL, aR, velL, velR, pL, pR, gzL, gzR, openVof, dtProj, dtSub, dx) = {
   val rhoL = rhoOf(aL)
   val rhoR = rhoOf(aR)
