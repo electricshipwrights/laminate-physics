@@ -32,19 +32,14 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
-from gen_lam_interfoam import pack_sdf_input_binary
 from lam_cache import compute_source_digest, user_work_dir, verify_work_digest, write_work_digest
 from lam_cli import find_lam_bin
 from lam_sim import _clang_cmd, compile_kernel, compile_kernel_modules, compile_pipeline, parse_schedule
-from run_interfoam_dambreak import parse_pipe_metrics
 from sdf_brick_py import read_two_level_brick_laminate
 from validate_hullwave_vlm import VlmKernelLib, make_foil_mesh, solve_steady_vlm
 from validate_interfoam_sdf import (
     CORPUS as IF_CORPUS,
     INACTIVE_FOIL,
-    SCHED_SDF_LES,
-    SCHED_SDF_SA,
-    append_tail,
     apply_solid_vel_init,
     build_base_tank_sdf,
     pack_pose_f32,
@@ -52,7 +47,7 @@ from validate_interfoam_sdf import (
     pack_two_level_geom_f32,
     run_diag_metal,
 )
-from validate_literature_viscous import G, SK_SCHEDULE, _shift_brick_origin, ittc57_cf, load_lit
+from validate_literature_viscous import G, SK_SCHEDULE, TWO_PHASE_VARIANTS, _shift_brick_origin, ittc57_cf, load_lit, settle_and_sample_fx
 from validate_wave_ib import (
     build_wave_ib_grid,
     load_reference_brick,
@@ -671,11 +666,10 @@ def run_swath_suite(lam_bin: str, work_dir: str, include_archived: bool = False)
     n_cells = nx * ny * nz
     idir = os.path.join(work_dir, "if_swath_132x48x30")
     ddir = os.path.join(idir, "if6")
-    pdir_sa = os.path.join(idir, "pipe_sa")
-    pdir_les = os.path.join(idir, "pipe_les")
+    pdirs = {tag: os.path.join(idir, f"pipe_{tag.lower()}") for tag, _ in TWO_PHASE_VARIANTS}
     compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_two_phase_forces", ddir, dims="N=1", allow_cli_dims=True)
-    compile_pipeline(lam_bin, IF_CORPUS, SCHED_SDF_SA, n_cells, pdir_sa)
-    compile_pipeline(lam_bin, IF_CORPUS, SCHED_SDF_LES, n_cells, pdir_les)
+    for tag, sched in TWO_PHASE_VARIANTS:
+        compile_pipeline(lam_bin, IF_CORPUS, sched, n_cells, pdirs[tag])
 
     for bname, cond_key in [("glasgow_swath3", "SWATH3_C1"), ("glasgow_swath1", "SWATH1_C5")]:
         cond = sw["towing_tank_resistance"][cond_key]
@@ -718,27 +712,18 @@ def run_swath_suite(lam_bin: str, work_dir: str, include_archived: bool = False)
             buoy_err = (d_rest["fz"] - 1000.0 * 9.81 * Vol_tot) / (1000.0 * 9.81 * Vol_tot)
 
             row_if = {"Fn": fn, "U": U, "dx_mm": dx * 1e3, "rest_buoy_err": buoy_err, "RT_efd_N": rt_efd}
-            for tag, pdir in [("SA", pdir_sa), ("LES", pdir_les)]:
-                ip, op = os.path.join(pdir, "in.bin"), os.path.join(pdir, "out.bin")
-                pack_sdf_input_binary(ip, st0.reshape(-1).tolist(), dims, cfg)
-                r_run = subprocess.run([os.path.join(pdir, "pipe_metal"), ip, op, "360"], capture_output=True, text=True, check=True)
-                met = parse_pipe_metrics(r_run.stdout)
-                cur_in, cur_out = os.path.join(pdir, "cur.bin"), os.path.join(pdir, "cur_out.bin")
-                append_tail(op, cur_in, dims, cfg)
-                fxs = []
-                for _ in range(4):
-                    subprocess.run([os.path.join(pdir, "pipe_metal"), cur_in, cur_out, "10"], capture_output=True, text=True, check=True)
-                    d = run_diag_metal(ddir, np.fromfile(cur_out, dtype=np.float32), dims, cfg, is_sdf=True)
-                    fxs.append(d["fx"])
-                    append_tail(cur_out, cur_in, dims, cfg)
-                fx_mean = float(np.mean(fxs))
-                row_if[f"RT_{tag}_N"] = fx_mean
-                row_if[f"rel_{tag}"] = (fx_mean - rt_efd) / rt_efd
-                row_if[f"mcups_{tag}"] = met["mcups"]
-            print(
-                f"  [{cond_key} `lam_interfoam` Fn={fn:.3f}] buoy={buoy_err:+.1%} | EFD={rt_efd:6.2f} N | "
-                f"SA={row_if['RT_SA_N']:6.2f} N ({row_if['rel_SA']:+.1%}) | LES={row_if['RT_LES_N']:6.2f} N ({row_if['rel_LES']:+.1%}) | {row_if['mcups_SA']:.0f} MCUPS"
-            )
+            parts = []
+            for tag, _ in TWO_PHASE_VARIANTS:
+                run = settle_and_sample_fx(pdirs[tag], ddir, st0, dims, cfg, n_spin=360)
+                if "error" in run:
+                    row_if[f"error_{tag}"] = run["error"]
+                    parts.append(f"{tag}=FAILED ({run['error']})")
+                    continue
+                row_if[f"RT_{tag}_N"] = run["fx"]
+                row_if[f"rel_{tag}"] = (run["fx"] - rt_efd) / rt_efd
+                row_if[f"mcups_{tag}"] = run["mcups"]
+                parts.append(f"{tag}={run['fx']:6.2f} N ({row_if[f'rel_{tag}']:+.1%})")
+            print(f"  [{cond_key} `lam_interfoam` Fn={fn:.3f}] buoy={buoy_err:+.1%} | EFD={rt_efd:6.2f} N | " + " | ".join(parts), flush=True)
             out["interfoam"][f"{cond_key}_Fn{fn:.3f}"] = row_if
     return out
 
