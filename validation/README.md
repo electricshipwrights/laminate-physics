@@ -33,7 +33,7 @@ Electric Shipwrights is a **non-commercial** open-research effort. To guarantee 
 
 ## Scorecard
 
-[`SCORECARD.md`](SCORECARD.md) is the measured-versus-reference state of every active solver: which suites ran, which accuracy targets are met, and the misses ranked by size. It is generated from recorded runs and is never edited by hand. Where a hand-written table further down this page or under `docs/` disagrees with it, the scorecard is the current measurement.
+[`SCORECARD.md`](SCORECARD.md) is the measured-versus-reference state of every active solver: which suites ran, which accuracy targets are met, and the misses ranked by size. It is generated from recorded runs and is never edited by hand. Where a hand-written table further down this page or under `docs/` disagrees with it, the scorecard is the current measurement. For the dedicated 3D water-tunnel & viscous hydrofoil comparison study (`U1_urans_foil` & Zarruk et al. 2014 AMC NACA 0009 vs. body-fitted OpenFOAM `k-ω SST`), see [`HYDROFOIL_VALIDATION_REPORT.md`](HYDROFOIL_VALIDATION_REPORT.md).
 
 ```bash
 python3 scripts/scorecard.py all                 # run every suite, score, render (about 8 h on an M4 Max, 3 h of it `hullwave_seakeeping`; needs Apple Metal and the baked bricks)

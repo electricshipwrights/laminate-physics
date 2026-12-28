@@ -51,8 +51,12 @@ from lam_sim import (
 )
 from run_interfoam_dambreak import parse_pipe_metrics
 from sdf_brick_py import read_two_level_brick_laminate
+from sdf_foil_py import Foil3D
 from stretched_grid import make_dual_focus_axis, make_stretched_axis, make_stretched_grid_3d
 from validate_interfoam_sdf import (
+    INACTIVE_FOIL,
+    far_away_hull,
+    pack_foil3d_f32,
     pack_pose_f32,
     pack_two_level_dims_f32,
     pack_two_level_geom_f32,
@@ -257,6 +261,57 @@ def run_suite_parity(lam_bin: str, work_dir: str, use_metal: bool) -> None:
             rel = float(np.max(np.abs(vc - vm)) / max(float(np.max(np.abs(vc))), 1.0))
             print(f"  [PASS] {kname:38s} | C99 vs Metal max_rel={rel:.3e}")
             assert rel < 1e-4, f"{kname} C99/Metal mismatch: {rel}"
+
+    # Stretched craft SDF sampler (`if0_sdf_stretched_two_level_craft_geom`) C99 vs Metal parity
+    fh_par = far_away_hull()
+    fp_p, fs_p, fc_p = len(fh_par["pool_f32"]), len(fh_par["slots"]), len(fh_par["coarse_f32"])
+    foil_par = Foil3D(
+        section_kwargs=dict(thickness=0.12, xThickness=0.30, camber=0.02, xCamber=0.40),
+        span_min=-0.12, span_max=0.12,
+        chord_root=0.18, chord_tip=0.12,
+        sweep_tip=0.02, dihedral_tip=0.0,
+        twist_root=math.radians(4.0), twist_tip=math.radians(4.0),
+        d_thickness_tip=0.0, d_camber_tip=0.0,
+        tip_radius=0.004, cap_min=True,
+        mount_origin=(-0.06, 0.0, -0.02),
+        mount_quat=(1.0, 0.0, 0.0, 0.0),
+        sym_axis=-1, sym_value=0.0, demi_off=0.0,
+        csg_op=0, smooth_k=0.0, active=True,
+    )
+    foils_par_f32 = np.array(
+        [x for fo in (foil_par, INACTIVE_FOIL, INACTIVE_FOIL, INACTIVE_FOIL) for x in pack_foil3d_f32(fo)],
+        dtype=np.float32,
+    )
+    pose_par_f32 = np.array(pack_pose_f32((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), 0.0), dtype=np.float32)
+    kdir_if0c = os.path.join(work_dir, "par_if0_sdf_stretched_two_level_craft_geom")
+    compile_kernel(
+        lam_bin, IF_CORPUS, "if0_sdf_stretched_two_level_craft_geom", kdir_if0c,
+        dims=f"N={n_cells},P={fp_p},S={fs_p},C={fc_p}", build_sim=False, build_metal=use_metal,
+    )
+    ip_if0c = os.path.join(kdir_if0c, "in.bin")
+    oc_if0c = os.path.join(kdir_if0c, "out_c.bin")
+    om_if0c = os.path.join(kdir_if0c, "out_m.bin")
+    with open(ip_if0c, "wb") as f:
+        if_st.ravel().tofile(f)
+        pos.astype(np.float32).ravel().tofile(f)
+        fh_par["pool_f32"].tofile(f)
+        fh_par["slots"].astype(np.float32).tofile(f)
+        fh_par["coarse_f32"].tofile(f)
+        np.array(pack_two_level_dims_f32(fh_par), dtype=np.float32).tofile(f)
+        np.array(pack_two_level_geom_f32(fh_par), dtype=np.float32).tofile(f)
+        pose_par_f32.tofile(f)
+        foils_par_f32.tofile(f)
+        np.array([*dims, 0.65], dtype=np.float32).tofile(f)
+    _run([os.path.join(kdir_if0c, "bench_c"), ip_if0c, oc_if0c, "1"], "if0_sdf_stretched_two_level_craft_geom_c")
+    vc_if0c = np.fromfile(oc_if0c, dtype=np.float32)
+    assert np.all(np.isfinite(vc_if0c)), "if0_sdf_stretched_two_level_craft_geom C99 non-finite"
+    if use_metal:
+        _run([os.path.join(kdir_if0c, "bench_metal"), ip_if0c, om_if0c, "1"], "if0_sdf_stretched_two_level_craft_geom_m")
+        vm_if0c = np.fromfile(om_if0c, dtype=np.float32)
+        assert np.all(np.isfinite(vm_if0c)), "if0_sdf_stretched_two_level_craft_geom Metal non-finite"
+        rel_if0c = float(np.max(np.abs(vc_if0c - vm_if0c)) / max(float(np.max(np.abs(vc_if0c))), 1.0))
+        print(f"  [PASS] {'if0_sdf_stretched_two_level_craft_geom':38s} | C99 vs Metal max_rel={rel_if0c:.3e}")
+        assert rel_if0c < 1e-4, f"if0_sdf_stretched_two_level_craft_geom C99/Metal mismatch: {rel_if0c}"
 
     # Seakeeping stretched kernels parity
     sk_cfg31 = [
@@ -483,6 +538,44 @@ def run_suite_parity(lam_bin: str, work_dir: str, use_metal: bool) -> None:
             rel_u = max(rel_u, float(np.max(np.abs(kw_u - kw_s)) / max(float(np.max(np.abs(kw_u))), 1.0)))
         print(f"  [PASS] Uniform-limit {s_name:32s} | max_rel={rel_u:.3e}")
         assert rel_u < tol_u, f"Uniform-limit mismatch on {s_name}: {rel_u}"
+
+    # Uniform-limit equivalence for `if0_sdf_stretched_two_level_craft_geom` vs `if0_sdf_two_level_craft_geom`
+    orig_u = (-0.5 * nx * dx_u, -0.5 * ny * dx_u, -(nz // 2) * dx_u)
+    k_if0c_uni = os.path.join(work_dir, "uni_if0_sdf_two_level_craft_geom")
+    compile_kernel(
+        lam_bin, IF_CORPUS, "if0_sdf_two_level_craft_geom", k_if0c_uni,
+        dims=f"N={n_cells},P={fp_p},S={fs_p},C={fc_p}", build_sim=False, build_metal=False,
+    )
+    ip_cu, op_cu = os.path.join(k_if0c_uni, "in.bin"), os.path.join(k_if0c_uni, "out.bin")
+    with open(ip_cu, "wb") as f:
+        if_u_plain.ravel().tofile(f)
+        fh_par["pool_f32"].tofile(f)
+        fh_par["slots"].astype(np.float32).tofile(f)
+        fh_par["coarse_f32"].tofile(f)
+        np.array(pack_two_level_dims_f32(fh_par), dtype=np.float32).tofile(f)
+        np.array(pack_two_level_geom_f32(fh_par), dtype=np.float32).tofile(f)
+        pose_par_f32.tofile(f)
+        foils_par_f32.tofile(f)
+        np.array([*dims, *orig_u, dx_u, 0.65 * dx_u], dtype=np.float32).tofile(f)
+    _run([os.path.join(k_if0c_uni, "bench_c"), ip_cu, op_cu, "1"], "uni_if0_craft")
+    ip_cs, op_cs = os.path.join(kdir_if0c, "in_u.bin"), os.path.join(kdir_if0c, "out_u.bin")
+    with open(ip_cs, "wb") as f:
+        if_u_s.ravel().tofile(f)
+        pos_u.astype(np.float32).ravel().tofile(f)
+        fh_par["pool_f32"].tofile(f)
+        fh_par["slots"].astype(np.float32).tofile(f)
+        fh_par["coarse_f32"].tofile(f)
+        np.array(pack_two_level_dims_f32(fh_par), dtype=np.float32).tofile(f)
+        np.array(pack_two_level_geom_f32(fh_par), dtype=np.float32).tofile(f)
+        pose_par_f32.tofile(f)
+        foils_par_f32.tofile(f)
+        np.array([*dims, 0.65], dtype=np.float32).tofile(f)
+    _run([os.path.join(kdir_if0c, "bench_c"), ip_cs, op_cs, "1"], "str_if0_craft_u")
+    cu_arr = np.fromfile(op_cu, dtype=np.float32).reshape((nx, ny, nz, 15))
+    cs_arr = np.fromfile(op_cs, dtype=np.float32).reshape((nx, ny, nz, 18))[..., :15]
+    rel_if0c_u = float(np.max(np.abs(cu_arr - cs_arr)) / max(float(np.max(np.abs(cu_arr))), 1.0))
+    print(f"  [PASS] Uniform-limit {'if0_sdf_stretched_two_level_craft_geom':32s} | max_rel={rel_if0c_u:.3e}")
+    assert rel_if0c_u < 1e-6, f"Uniform-limit mismatch on if0_sdf_stretched_two_level_craft_geom: {rel_if0c_u}"
 
     r_sph_u = (np.sqrt(pos_u[..., 0] ** 2 + pos_u[..., 1] ** 2 + (pos_u[..., 2] + 0.02) ** 2) - 0.075).astype(np.float32)
     sig_sph_u = np.clip(0.5 - r_sph_u / (2.0 * 0.85 * dx_u), 0.0, 1.0)

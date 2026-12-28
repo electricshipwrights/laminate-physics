@@ -782,9 +782,10 @@ def plicMycHeightsOpen[T: Float, N](
 
 // One wall/cut-cell-aware 1D Weymouth-Yue geometric PLIC sweep along axis `ax` (`0=x, 1=y, 2=z`)
 // driven by frozen east-face `Complex(openVof, phiLam)` buffers and cell fluid volume fraction `volFracs`.
-// When `cancelDil` is true (3rd sweep of a 3D XYZ/ZYX split), replaces `+cc * dphi_ax` with
-// `-cc * (dphi_other1 + dphi_other2)` so the net dilatation across all 3 sweeps is identically zero
-// even when the Poisson solve leaves finite `div(phi) != 0` (matching Weymouth-Yue identically when `div(phi) == 0`).
+// When `cancelDil` is true (3rd sweep of a 3D XYZ/ZYX split), interior full-open cells (`allOpen`)
+// replace `+cc * dphi_ax` with `-cc * (dphi_other1 + dphi_other2)` for exact flux-form conservation
+// under finite Poisson residuals, while cut/wall-adjacent cells keep `-cc * dphi_ax` so submerged
+// pure-liquid cells (`alpha == 1`) with non-zero cut-face slip divergence never cavitate spuriously.
 def plicAxisSweepVolFrac[T: Float, N](
   alpha:     Buf[T, N],
   cc:        View[T, N],
@@ -857,8 +858,9 @@ def plicAxisSweepVolFrac[T: Float, N](
         val pw = ow.im
         val fe = select(pe >= 0.0, fo.re, -fop.im)
         val fw = select(pw >= 0.0, fom.re, -fo.im)
-        val otherDiv = (o1e.im - o1w.im) + (o2e.im - o2w.im)
-        val dAlpha = ((fe - fw) + cInd * otherDiv) / vf
+        val allOpen = (oe.re * ow.re * o1e.re * o1w.re * o2e.re * o2w.re) > 0.999
+        val dilTerm = if (allOpen) (o1e.im - o1w.im) + (o2e.im - o2w.im) else -(pe - pw)
+        val dAlpha = ((fe - fw) + cInd * dilTerm) / vf
         (a - dAlpha).clamp01
     }.toBuf
   } else {
@@ -1063,7 +1065,8 @@ def plicMomAxisSweepVolFrac[T: Float, N](
       (a, vc, v0, cInd, vf, feMe, fwMw, ue, uw, oe, ow, o1e, o1w, o2e, o2w) =>
         val invVf = 1.0 / vf
         val dphiAx = oe.im - ow.im
-        val dphiDil = -((o1e.im - o1w.im) + (o2e.im - o2w.im))
+        val allOpen = (oe.re * ow.re * o1e.re * o1w.re * o2e.re * o2w.re) > 0.999
+        val dphiDil = if (allOpen) -((o1e.im - o1w.im) + (o2e.im - o2w.im)) else dphiAx
         val dAlpha = ((feMe.re - fwMw.re) - cInd * dphiDil) * invVf
         val aNext = (a - dAlpha).clamp01
         val rhoNext = rhoOf(aNext)
@@ -1318,8 +1321,9 @@ def plicStretchedAxisSweepVolFrac[T: Float, N](
         val qw = ow.im
         val fe = select(qe >= 0.0, fo.re, -fop.im)
         val fw = select(qw >= 0.0, fom.re, -fo.im)
-        val otherDiv = (o1e.im - o1w.im) + (o2e.im - o2w.im)
-        val dAlpha = ((fe - fw) + cInd * otherDiv) / (vf * vc).max(epsV)
+        val allOpen = (oe.re * ow.re * o1e.re * o1w.re * o2e.re * o2w.re) > 0.999
+        val dilTerm = if (allOpen) (o1e.im - o1w.im) + (o2e.im - o2w.im) else -(qe - qw)
+        val dAlpha = ((fe - fw) + cInd * dilTerm) / (vf * vc).max(epsV)
         (a - dAlpha).clamp01
     }.toBuf
   } else {
@@ -1508,7 +1512,8 @@ def plicStretchedMomAxisSweepVolFrac[T: Float, N](
       (a, vCur, v0, cInd, dc, vp, feMe, fwMw, ue, uw, oe, ow, o1e, o1w, o2e, o2w) =>
         val invVe = 1.0 / (vp.im * vp.re).max(epsV)
         val dqAx = oe.im - ow.im
-        val dqDil = -((o1e.im - o1w.im) + (o2e.im - o2w.im))
+        val allOpen = (oe.re * ow.re * o1e.re * o1w.re * o2e.re * o2w.re) > 0.999
+        val dqDil = if (allOpen) -((o1e.im - o1w.im) + (o2e.im - o2w.im)) else dqAx
         val dAlpha = ((feMe.re - fwMw.re) - cInd * dqDil) * invVe
         val aNext = (a - dAlpha).clamp01
         val rhoNext = rhoOf(aNext)

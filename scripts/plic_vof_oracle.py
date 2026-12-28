@@ -423,10 +423,12 @@ def plic_axis_sweep_volfrac(alpha, cc, vol_fracs, op_x, op_y, op_z, dims, ax, ca
         fe = f_out[i][0] if pe >= 0.0 else -f_out_p[i][1]
         fw = f_out_m[i][0] if pw >= 0.0 else -f_out[i][1]
         if cancel_dil:
-            o1e, o1w = (op_z[i][1], oz_w[i][1]) if ax == 0 else (op_x[i][1], ox_w[i][1])
-            o2e, o2w = (op_z[i][1], oz_w[i][1]) if ax == 1 else (op_y[i][1], oy_w[i][1])
-            other_div = (o1e - o1w) + (o2e - o2w)
-            d_alpha = ((fe - fw) + cc[i] * other_div) / vol_fracs[i]
+            op1_e, op1_w = (op_z[i], oz_w[i]) if ax == 0 else (op_x[i], ox_w[i])
+            op2_e, op2_w = (op_z[i], oz_w[i]) if ax == 1 else (op_y[i], oy_w[i])
+            all_open = (op_ax[i][0] * op_ax_w[i][0] * op1_e[0] * op1_w[0] * op2_e[0] * op2_w[0]) > 0.999
+            other_div = (op1_e[1] - op1_w[1]) + (op2_e[1] - op2_w[1])
+            dil_term = other_div if all_open else -(pe - pw)
+            d_alpha = ((fe - fw) + cc[i] * dil_term) / vol_fracs[i]
         else:
             d_alpha = ((fe - fw) - cc[i] * (pe - pw)) / vol_fracs[i]
         out.append(clamp01(alpha[i] - d_alpha))
@@ -498,9 +500,10 @@ def plic_mom_axis_sweep_volfrac(alpha, vel, vel0, cc, vol_fracs, op_x, op_y, op_
         fw, mw = m_west[i]
         dphi_ax = op_ax[i][1] - op_ax_w[i][1]
         if cancel_dil:
-            o1e, o1w = (op_z[i][1], oz_w[i][1]) if ax == 0 else (op_x[i][1], ox_w[i][1])
-            o2e, o2w = (op_z[i][1], oz_w[i][1]) if ax == 1 else (op_y[i][1], oy_w[i][1])
-            dphi_dil = -((o1e - o1w) + (o2e - o2w))
+            op1_e, op1_w = (op_z[i], oz_w[i]) if ax == 0 else (op_x[i], ox_w[i])
+            op2_e, op2_w = (op_z[i], oz_w[i]) if ax == 1 else (op_y[i], oy_w[i])
+            all_open = (op_ax[i][0] * op_ax_w[i][0] * op1_e[0] * op1_w[0] * op2_e[0] * op2_w[0]) > 0.999
+            dphi_dil = -((op1_e[1] - op1_w[1]) + (op2_e[1] - op2_w[1])) if all_open else dphi_ax
             d_alpha = ((fe - fw) - cc[i] * dphi_dil) * inv_vf
             m_dil = 1.2 * dphi_ax + 998.8 * cc[i] * dphi_dil
         else:
@@ -729,10 +732,12 @@ def plic_stretched_axis_sweep_volfrac(alpha, cc, dxyz, vol_cell, vol_fracs, op_x
         fw = f_out_m[i][0] if qw >= 0.0 else -f_out[i][1]
         ve = max(vol_fracs[i] * vol_cell[i], eps_v)
         if cancel_dil:
-            o1e, o1w = (op_z[i][1], oz_w[i][1]) if ax == 0 else (op_x[i][1], ox_w[i][1])
-            o2e, o2w = (op_z[i][1], oz_w[i][1]) if ax == 1 else (op_y[i][1], oy_w[i][1])
-            other_div = (o1e - o1w) + (o2e - o2w)
-            d_alpha = ((fe - fw) + cc[i] * other_div) / ve
+            op1_e, op1_w = (op_z[i], oz_w[i]) if ax == 0 else (op_x[i], ox_w[i])
+            op2_e, op2_w = (op_z[i], oz_w[i]) if ax == 1 else (op_y[i], oy_w[i])
+            all_open = (op_ax[i][0] * op_ax_w[i][0] * op1_e[0] * op1_w[0] * op2_e[0] * op2_w[0]) > 0.999
+            other_div = (op1_e[1] - op1_w[1]) + (op2_e[1] - op2_w[1])
+            dil_term = other_div if all_open else -(qe - qw)
+            d_alpha = ((fe - fw) + cc[i] * dil_term) / ve
         else:
             d_alpha = ((fe - fw) - cc[i] * (qe - qw)) / ve
         out.append(clamp01(alpha[i] - d_alpha))
@@ -806,9 +811,10 @@ def plic_stretched_mom_axis_sweep_volfrac(alpha, vel, vel0, cc, dxyz, vol_cell, 
         fw, mw = m_west[i]
         dq_ax = op_ax[i][1] - op_ax_w[i][1]
         if cancel_dil:
-            o1e, o1w = (op_z[i][1], oz_w[i][1]) if ax == 0 else (op_x[i][1], ox_w[i][1])
-            o2e, o2w = (op_z[i][1], oz_w[i][1]) if ax == 1 else (op_y[i][1], oy_w[i][1])
-            dq_dil = -((o1e - o1w) + (o2e - o2w))
+            op1_e, op1_w = (op_z[i], oz_w[i]) if ax == 0 else (op_x[i], ox_w[i])
+            op2_e, op2_w = (op_z[i], oz_w[i]) if ax == 1 else (op_y[i], oy_w[i])
+            all_open = (op_ax[i][0] * op_ax_w[i][0] * op1_e[0] * op1_w[0] * op2_e[0] * op2_w[0]) > 0.999
+            dq_dil = -((op1_e[1] - op1_w[1]) + (op2_e[1] - op2_w[1])) if all_open else dq_ax
             d_alpha = ((fe - fw) - cc[i] * dq_dil) * inv_ve
             m_dil = 1.2 * dq_ax + 998.8 * cc[i] * dq_dil
         else:
