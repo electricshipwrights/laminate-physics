@@ -1,0 +1,1110 @@
+//! Differentiable 3D cut-cell potential-flow hull wave resistance at fixed attitude (`hullwave_grad`)
+//! and coupled 2-DOF free sinkage + trim equilibrium (`hullwave_grad_2dof`).
+
+use std::collections::BTreeMap;
+
+use lam_artifacts::{SdfBrickArtifact, TableArtifact};
+use lam_rt::{ActiveBackend, Backend, Runtime};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::grid::{
+    BrickBuffersF64, HullBrickMetrics, KelvinTables, TankGridSpec, pack_grid_cells_0dof,
+    pack_grid_cells_2dof,
+};
+use crate::hullwave_grad_2dof_gen as g2;
+use crate::hullwave_grad_gen as g0;
+
+/// Hull reference attitude in world tank coordinates (`+x` bow, `+y` port, `+z` up).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct HullPoseSpec {
+    #[serde(default)]
+    pub cg: [f64; 3],
+    #[serde(default)]
+    pub pivot: [f64; 3],
+    /// Pitch trim angle about `+y` through `cg` [rad] (`> 0` bow-down).
+    #[serde(default)]
+    pub trim_rad: f64,
+    /// Roll heel angle about `+x` through `cg` [rad].
+    #[serde(default)]
+    pub heel_rad: f64,
+    #[serde(default)]
+    pub demihull_offset: f64,
+}
+
+impl Default for HullPoseSpec {
+    fn default() -> Self {
+        Self {
+            cg: [0.0, 0.0, 0.0],
+            pivot: [0.0, 0.0, 0.0],
+            trim_rad: 0.0,
+            heel_rad: 0.0,
+            demihull_offset: 0.0,
+        }
+    }
+}
+
+impl HullPoseSpec {
+    fn unit_quat(&self) -> (f64, f64, f64, f64) {
+        let (st, ct) = (0.5 * self.trim_rad).sin_cos();
+        let (sh, ch) = (0.5 * self.heel_rad).sin_cos();
+        // q = q_trim(y) * q_heel(x)
+        let w = ct * ch;
+        let x = ct * sh;
+        let y = st * ch;
+        let z = -st * sh;
+        (w, x, y, z)
+    }
+
+    pub(crate) fn to_pose0(&self) -> g0::SdfPose_lay_F64 {
+        let (w, x, y, z) = self.unit_quat();
+        g0::SdfPose_lay_F64 {
+            cg: g0::Vec3_F64 {
+                x: self.cg[0],
+                y: self.cg[1],
+                z: self.cg[2],
+            },
+            pivot: g0::Vec3_F64 {
+                x: self.pivot[0],
+                y: self.pivot[1],
+                z: self.pivot[2],
+            },
+            quat: g0::Quat2x2_F64 {
+                wx: g0::Complex_F64 { re: w, im: x },
+                yz: g0::Complex_F64 { re: y, im: z },
+            },
+            demihullOffset: self.demihull_offset,
+        }
+    }
+
+    pub(crate) fn to_pose2(&self) -> g2::SdfPose_lay_F64 {
+        let (w, x, y, z) = self.unit_quat();
+        g2::SdfPose_lay_F64 {
+            cg: g2::Vec3_F64 {
+                x: self.cg[0],
+                y: self.cg[1],
+                z: self.cg[2],
+            },
+            pivot: g2::Vec3_F64 {
+                x: self.pivot[0],
+                y: self.pivot[1],
+                z: self.pivot[2],
+            },
+            quat: g2::Quat2x2_F64 {
+                wx: g2::Complex_F64 { re: w, im: x },
+                yz: g2::Complex_F64 { re: y, im: z },
+            },
+            demihullOffset: self.demihull_offset,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SteadyWaveConfig {
+    /// Forward hull speed `u_frame` [m/s].
+    pub speed: f64,
+    #[serde(default = "default_rho")]
+    pub rho: f64,
+    #[serde(default = "default_grav")]
+    pub grav: f64,
+    #[serde(default = "default_upwind")]
+    pub upwind: f64,
+    #[serde(default = "default_beta_mix")]
+    pub beta_mix: f64,
+    #[serde(default = "default_pcg_tol")]
+    pub pcg_tol: f64,
+    #[serde(default = "default_pcg_max_it")]
+    pub pcg_max_it: i32,
+    #[serde(default = "default_conv_tol")]
+    pub conv_tol: f64,
+    #[serde(default = "default_conv_max_it")]
+    pub conv_max_it: i32,
+    #[serde(default)]
+    pub pose: HullPoseSpec,
+    /// Solve coupled 2-DOF free sinkage + trim equilibrium (`hullwave_grad_2dof`).
+    #[serde(default)]
+    pub free_2dof: bool,
+    /// Vessel mass [kg] for 2-DOF equilibrium (`None` auto-resolves rest buoyancy `Fz(U=0)/g` on the grid).
+    #[serde(default)]
+    pub mass_kg: Option<f64>,
+    /// Optional waterplane area scale `A_wp` [m^2] for 2-DOF step conditioning.
+    #[serde(default)]
+    pub a_wp: Option<f64>,
+    /// Optional longitudinal waterplane inertia `I_L` [m^4] for 2-DOF step conditioning.
+    #[serde(default)]
+    pub i_l: Option<f64>,
+    /// Optional wetted surface area `S_w` [m^2] for ITTC-57 viscous friction resistance estimate.
+    #[serde(default)]
+    pub wetted_area_m2: Option<f64>,
+    /// Optional waterline length `L_wl` [m] for Froude number & ITTC-57 Reynolds number.
+    #[serde(default)]
+    pub waterline_length_m: Option<f64>,
+    /// Kinematic viscosity [m^2/s] for ITTC-57 friction line (default fresh water `1.004e-6`).
+    #[serde(default = "default_nu_m2_s")]
+    pub nu_m2_s: f64,
+}
+
+fn default_rho() -> f64 {
+    1000.0
+}
+fn default_grav() -> f64 {
+    9.81
+}
+fn default_upwind() -> f64 {
+    1.0
+}
+fn default_beta_mix() -> f64 {
+    0.50
+}
+fn default_pcg_tol() -> f64 {
+    1.0e-9
+}
+fn default_pcg_max_it() -> i32 {
+    4000
+}
+fn default_conv_tol() -> f64 {
+    1.0e-8
+}
+fn default_conv_max_it() -> i32 {
+    180
+}
+fn default_nu_m2_s() -> f64 {
+    1.004e-6
+}
+
+impl Default for SteadyWaveConfig {
+    fn default() -> Self {
+        Self {
+            speed: 1.5,
+            rho: default_rho(),
+            grav: default_grav(),
+            upwind: default_upwind(),
+            beta_mix: default_beta_mix(),
+            pcg_tol: default_pcg_tol(),
+            pcg_max_it: default_pcg_max_it(),
+            conv_tol: default_conv_tol(),
+            conv_max_it: default_conv_max_it(),
+            pose: HullPoseSpec::default(),
+            free_2dof: false,
+            mass_kg: None,
+            a_wp: None,
+            i_l: None,
+            wetted_area_m2: None,
+            waterline_length_m: None,
+            nu_m2_s: default_nu_m2_s(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct LaplaceForceResult {
+    pub backend: String,
+    pub drag_rx_n: f64,
+    pub fz_n: f64,
+    pub my_nm: f64,
+    pub d_cg: Option<[f64; 3]>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SteadyWaveResult {
+    pub backend: String,
+    pub speed_mps: f64,
+    pub froude_number: f64,
+    pub wave_drag_n: f64,
+    pub friction_drag_n: f64,
+    pub total_drag_n: f64,
+    pub eff_power_w: f64,
+    pub fz_n: f64,
+    pub my_nm: f64,
+    pub sinkage_m: f64,
+    pub trim_rad: f64,
+    pub trim_deg: f64,
+    pub mass_kg: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SteadyWaveGradResult {
+    pub primal: SteadyWaveResult,
+    pub d_cg: [f64; 3],
+    pub d_mass: Option<f64>,
+    pub d_pool: Vec<f64>,
+    pub d_coarse: Vec<f64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct WavePolarConfig {
+    pub speeds: Vec<f64>,
+    #[serde(flatten)]
+    pub base: SteadyWaveConfig,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct WavePolarSummary {
+    pub backend: String,
+    pub n_speeds: usize,
+    pub resolved_mass_kg: f64,
+    pub peak_wave_drag_n: f64,
+    pub max_total_drag_n: f64,
+    pub max_eff_power_w: f64,
+}
+
+/// Solver bundle for `hullwave_grad` and `hullwave_grad_2dof`.
+///
+/// Automatically routes `@grad` reverse-mode backward passes onto `Backend::Cpu` when the primary
+/// runtime uses `Backend::Metal` (avoiding Metal's `faultBits = 17` steady-adjoint cap and
+/// `faultBits = 1` sticky div-by-zero flag while executing forward passes on the configured backend).
+pub struct HullwaveGradSolver {
+    kernels0: g0::HullwaveGradKernels,
+    kernels2: g2::HullwaveGrad2dofKernels,
+    cpu_fallback: Option<(g0::HullwaveGradKernels, g2::HullwaveGrad2dofKernels)>,
+}
+
+impl HullwaveGradSolver {
+    pub fn new(rt: &Runtime) -> Result<Self, String> {
+        let kernels0 = g0::HullwaveGradKernels::new(rt).map_err(|e| e.to_string())?;
+        let kernels2 = g2::HullwaveGrad2dofKernels::new(rt).map_err(|e| e.to_string())?;
+        let cpu_fallback = if rt.backend() != ActiveBackend::Cpu {
+            let cpu_rt = Runtime::new(Backend::Cpu).map_err(|e| e.to_string())?;
+            let k0 = g0::HullwaveGradKernels::new(&cpu_rt).map_err(|e| e.to_string())?;
+            let k2 = g2::HullwaveGrad2dofKernels::new(&cpu_rt).map_err(|e| e.to_string())?;
+            Some((k0, k2))
+        } else {
+            None
+        };
+        Ok(Self {
+            kernels0,
+            kernels2,
+            cpu_fallback,
+        })
+    }
+
+    pub fn runtime(&self) -> &Runtime {
+        self.kernels0.runtime()
+    }
+
+    fn ad_kernels(&self) -> (&g0::HullwaveGradKernels, &g2::HullwaveGrad2dofKernels) {
+        if let Some((k0, k2)) = &self.cpu_fallback {
+            (k0, k2)
+        } else {
+            (&self.kernels0, &self.kernels2)
+        }
+    }
+
+    /// Evaluates flat-free-surface Cut-Cell Laplace objective `J = Rx + w_fz * Fz + w_my * My`.
+    pub fn eval_laplace_objective(
+        &self,
+        tank: &TankGridSpec,
+        brick: &SdfBrickArtifact,
+        u_frame: f64,
+        rho: f64,
+        grav: f64,
+        pose: HullPoseSpec,
+        pcg_tol: f64,
+        pcg_max_it: i32,
+        w_fz: f64,
+        w_my: f64,
+    ) -> Result<f64, String> {
+        tank.validate()?;
+        let rt = self.runtime();
+        let (nx, ny, nz) = tank.dims();
+        let n = nx * ny * nz;
+        let cells = pack_grid_cells_0dof(tank);
+        let grid_buf = rt.buffer_from_slice(&cells).map_err(|e| e.to_string())?;
+        let zero_n = rt.alloc_zeroed::<f64>(n).map_err(|e| e.to_string())?;
+        let bb = BrickBuffersF64::from_artifact(rt, brick)?;
+        let dims_tuple = g0::Tuple2::new(
+            nx as i32,
+            g0::Tuple2_2::new(ny as i32, nz as i32),
+        );
+        self.kernels0
+            .hw_grad_laplace_drag_f64(
+                &grid_buf,
+                &zero_n,
+                &zero_n,
+                tank.h_depth,
+                rho,
+                grav,
+                u_frame,
+                dims_tuple,
+                pcg_tol,
+                pcg_max_it,
+                w_fz,
+                w_my,
+                &bb.pool,
+                &bb.slots,
+                &bb.coarse,
+                bb.dims0,
+                bb.geom0,
+                pose.to_pose0(),
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    /// Evaluates flat-free-surface `(Rx, Fz, My)` plus optional `@grad` VJP gradients of `Rx + w_fz*Fz + w_my*My`.
+    pub fn eval_laplace_forces_and_grad(
+        &self,
+        tank: &TankGridSpec,
+        brick: &SdfBrickArtifact,
+        u_frame: f64,
+        rho: f64,
+        grav: f64,
+        pose: HullPoseSpec,
+        pcg_tol: f64,
+        pcg_max_it: i32,
+        w_fz: f64,
+        w_my: f64,
+    ) -> Result<(LaplaceForceResult, Vec<f64>, Vec<f64>), String> {
+        tank.validate()?;
+        let (k0, _) = self.ad_kernels();
+        let rt = k0.runtime();
+        let (nx, ny, nz) = tank.dims();
+        let n = nx * ny * nz;
+        let cells = pack_grid_cells_0dof(tank);
+        let grid_buf = rt.buffer_from_slice(&cells).map_err(|e| e.to_string())?;
+        let zero_n = rt.alloc_zeroed::<f64>(n).map_err(|e| e.to_string())?;
+        let bb = BrickBuffersF64::from_artifact(rt, brick)?;
+        let dims_tuple = g0::Tuple2::new(
+            nx as i32,
+            g0::Tuple2_2::new(ny as i32, nz as i32),
+        );
+        let (j_val, grad) = k0
+            .hw_grad_laplace_drag_f64_vjp(
+                &grid_buf,
+                &zero_n,
+                &zero_n,
+                tank.h_depth,
+                rho,
+                grav,
+                u_frame,
+                dims_tuple,
+                pcg_tol,
+                pcg_max_it,
+                w_fz,
+                w_my,
+                &bb.pool,
+                &bb.slots,
+                &bb.coarse,
+                bb.dims0,
+                bb.geom0,
+                pose.to_pose0(),
+                1.0,
+            )
+            .map_err(|e| e.to_string())?;
+
+        // Exact ABI mapping from `HwGradLaplaceDragF64Grad`:
+        // `d_pcg_tol` = dJ/d(wFz) = Fz, `d_pcg_max_it` = dJ/d(wMy) = My,
+        // `d_w_fz` = dJ/d(pool), `d_w_my` = dJ/d(coarse), `d_slots` = dJ/d(pose)!
+        let fz = grad.d_pcg_tol;
+        let my = grad.d_pcg_max_it;
+        let rx = j_val - w_fz * fz - w_my * my;
+        let d_cg = [grad.d_slots.cg.x, grad.d_slots.cg.y, grad.d_slots.cg.z];
+
+        Ok((
+            LaplaceForceResult {
+                backend: rt.backend().to_string(),
+                drag_rx_n: rx,
+                fz_n: fz,
+                my_nm: my,
+                d_cg: Some(d_cg),
+            },
+            grad.d_w_fz.to_vec(),
+            grad.d_w_my.to_vec(),
+        ))
+    }
+
+    /// Evaluates calm-water rest buoyancy `Fz(U=0)` [N] on `tank`.
+    pub fn calm_water_buoyancy(
+        &self,
+        tank: &TankGridSpec,
+        brick: &SdfBrickArtifact,
+        rho: f64,
+        grav: f64,
+        pose: HullPoseSpec,
+    ) -> Result<f64, String> {
+        self.eval_laplace_objective(tank, brick, 0.0, rho, grav, pose, 1.0e-11, 800, 1.0, 0.0)
+    }
+
+    /// Solves nonlinear steady wave resistance at `cfg.speed` (either fixed attitude or 2-DOF free sinkage+trim).
+    pub fn eval_steady(
+        &self,
+        tank: &TankGridSpec,
+        brick: &SdfBrickArtifact,
+        cfg: &SteadyWaveConfig,
+    ) -> Result<SteadyWaveResult, String> {
+        let kelvin = KelvinTables::build(tank, cfg.speed, cfg.upwind, cfg.grav)?;
+        self.eval_steady_with_kelvin(tank, &kelvin, brick, cfg)
+    }
+
+    pub fn eval_steady_with_kelvin(
+        &self,
+        tank: &TankGridSpec,
+        kelvin: &KelvinTables,
+        brick: &SdfBrickArtifact,
+        cfg: &SteadyWaveConfig,
+    ) -> Result<SteadyWaveResult, String> {
+        let l_wl = cfg
+            .waterline_length_m
+            .unwrap_or_else(|| estimate_brick_length(brick));
+        let fn_num = cfg.speed.abs() / (cfg.grav * l_wl.max(1.0e-6)).sqrt();
+        let r_fric = cfg.wetted_area_m2.map_or(0.0, |s_w| {
+            ittc57_friction_drag(cfg.speed, l_wl, s_w, cfg.rho, cfg.nu_m2_s)
+        });
+
+        let rt = self.runtime();
+        let (nx, ny, nz) = tank.dims();
+        let nf = nx * ny;
+        let bb = BrickBuffersF64::from_artifact(rt, brick)?;
+
+        if cfg.free_2dof {
+            let mass = match cfg.mass_kg {
+                Some(m) if m > 0.0 => m,
+                _ => {
+                    let fz0 = self.calm_water_buoyancy(tank, brick, cfg.rho, cfg.grav, cfg.pose)?;
+                    if fz0 <= 1.0e-6 {
+                        return Err(
+                            "hull has zero submerged buoyancy at reference pose; lower pose.cg.z or check brick"
+                                .to_string(),
+                        );
+                    }
+                    fz0 / cfg.grav
+                }
+            };
+            let (awp_est, il_est) = estimate_awp_il(brick);
+            let a_wp = cfg.a_wp.unwrap_or(awp_est).max(1.0e-4);
+            let i_l = cfg.i_l.unwrap_or(il_est).max(1.0e-6);
+
+            let grid_cells = pack_grid_cells_2dof(tank);
+            let fs_cells = kelvin.pack_fs_cells_2dof(tank);
+            let grid_buf = rt.buffer_from_slice(&grid_cells).map_err(|e| e.to_string())?;
+            let fs_buf = rt.buffer_from_slice(&fs_cells).map_err(|e| e.to_string())?;
+            let u0 = rt
+                .alloc_zeroed::<g2::Complex_F64>(nf)
+                .map_err(|e| e.to_string())?;
+            let x_shape = rt.buffer_from_slice(&tank.x).map_err(|e| e.to_string())?;
+            let a_mat = rt.buffer_from_slice(&kelvin.a_mat).map_err(|e| e.to_string())?;
+            let k_inv = rt.buffer_from_slice(&kelvin.k_inv).map_err(|e| e.to_string())?;
+            let vy = rt.buffer_from_slice(&kelvin.vy).map_err(|e| e.to_string())?;
+            let vy_inv = rt.buffer_from_slice(&kelvin.vy_inv).map_err(|e| e.to_string())?;
+            let nu_m = rt.buffer_from_slice(&kelvin.nu_m).map_err(|e| e.to_string())?;
+
+            let wsig = pack_wsig2(&kelvin.wsig);
+            let dims2 = g2::Tuple2_5::new(
+                nx as i32,
+                g2::Tuple2_6::new(ny as i32, nz as i32),
+            );
+            let att0 = g2::Complex_F64 { re: 0.0, im: 0.0 };
+
+            // Forward drag (wZ=0, wTh=0), plus two auxiliary weight probes to extract exact (sinkage, trim)
+            // on ANY backend (including Metal GPU!) without needing backward tape execution.
+            let rx = self
+                .kernels2
+                .hw_grad_steady_2dof_wave_drag_f64(
+                    &grid_buf,
+                    &fs_buf,
+                    &u0,
+                    att0,
+                    &x_shape,
+                    wsig,
+                    &a_mat,
+                    &k_inv,
+                    &vy,
+                    &vy_inv,
+                    &nu_m,
+                    tank.h_depth,
+                    cfg.rho,
+                    cfg.grav,
+                    cfg.speed,
+                    cfg.upwind,
+                    cfg.beta_mix,
+                    mass,
+                    a_wp,
+                    i_l,
+                    dims2,
+                    cfg.pcg_tol,
+                    cfg.pcg_max_it,
+                    cfg.conv_tol,
+                    cfg.conv_max_it,
+                    0.0,
+                    0.0,
+                    &bb.pool,
+                    &bb.slots,
+                    &bb.coarse,
+                    bb.dims2,
+                    bb.geom2,
+                    cfg.pose.to_pose2(),
+                )
+                .map_err(|e| e.to_string())?;
+
+            let j_z = self
+                .kernels2
+                .hw_grad_steady_2dof_wave_drag_f64(
+                    &grid_buf,
+                    &fs_buf,
+                    &u0,
+                    att0,
+                    &x_shape,
+                    wsig,
+                    &a_mat,
+                    &k_inv,
+                    &vy,
+                    &vy_inv,
+                    &nu_m,
+                    tank.h_depth,
+                    cfg.rho,
+                    cfg.grav,
+                    cfg.speed,
+                    cfg.upwind,
+                    cfg.beta_mix,
+                    mass,
+                    a_wp,
+                    i_l,
+                    dims2,
+                    cfg.pcg_tol,
+                    cfg.pcg_max_it,
+                    cfg.conv_tol,
+                    cfg.conv_max_it,
+                    1.0,
+                    0.0,
+                    &bb.pool,
+                    &bb.slots,
+                    &bb.coarse,
+                    bb.dims2,
+                    bb.geom2,
+                    cfg.pose.to_pose2(),
+                )
+                .map_err(|e| e.to_string())?;
+
+            let j_th = self
+                .kernels2
+                .hw_grad_steady_2dof_wave_drag_f64(
+                    &grid_buf,
+                    &fs_buf,
+                    &u0,
+                    att0,
+                    &x_shape,
+                    wsig,
+                    &a_mat,
+                    &k_inv,
+                    &vy,
+                    &vy_inv,
+                    &nu_m,
+                    tank.h_depth,
+                    cfg.rho,
+                    cfg.grav,
+                    cfg.speed,
+                    cfg.upwind,
+                    cfg.beta_mix,
+                    mass,
+                    a_wp,
+                    i_l,
+                    dims2,
+                    cfg.pcg_tol,
+                    cfg.pcg_max_it,
+                    cfg.conv_tol,
+                    cfg.conv_max_it,
+                    0.0,
+                    1.0,
+                    &bb.pool,
+                    &bb.slots,
+                    &bb.coarse,
+                    bb.dims2,
+                    bb.geom2,
+                    cfg.pose.to_pose2(),
+                )
+                .map_err(|e| e.to_string())?;
+
+            let sinkage = j_z - rx;
+            let trim_rad = j_th - rx;
+            let r_tot = rx + r_fric;
+            Ok(SteadyWaveResult {
+                backend: rt.backend().to_string(),
+                speed_mps: cfg.speed,
+                froude_number: fn_num,
+                wave_drag_n: rx,
+                friction_drag_n: r_fric,
+                total_drag_n: r_tot,
+                eff_power_w: r_tot * cfg.speed.abs(),
+                fz_n: mass * cfg.grav,
+                my_nm: 0.0,
+                sinkage_m: sinkage,
+                trim_rad,
+                trim_deg: trim_rad.to_degrees(),
+                mass_kg: mass,
+            })
+        } else {
+            let grid_cells = pack_grid_cells_0dof(tank);
+            let fs_cells = kelvin.pack_fs_cells_0dof(tank);
+            let grid_buf = rt.buffer_from_slice(&grid_cells).map_err(|e| e.to_string())?;
+            let fs_buf = rt.buffer_from_slice(&fs_cells).map_err(|e| e.to_string())?;
+            let u0 = rt
+                .alloc_zeroed::<g0::Complex_F64>(nf)
+                .map_err(|e| e.to_string())?;
+            let x_shape = rt.buffer_from_slice(&tank.x).map_err(|e| e.to_string())?;
+            let a_mat = rt.buffer_from_slice(&kelvin.a_mat).map_err(|e| e.to_string())?;
+            let k_inv = rt.buffer_from_slice(&kelvin.k_inv).map_err(|e| e.to_string())?;
+            let vy = rt.buffer_from_slice(&kelvin.vy).map_err(|e| e.to_string())?;
+            let vy_inv = rt.buffer_from_slice(&kelvin.vy_inv).map_err(|e| e.to_string())?;
+            let nu_m = rt.buffer_from_slice(&kelvin.nu_m).map_err(|e| e.to_string())?;
+
+            let wsig = pack_wsig0(&kelvin.wsig);
+            let dims0 = g0::Tuple2::new(
+                nx as i32,
+                g0::Tuple2_2::new(ny as i32, nz as i32),
+            );
+
+            let rx = self
+                .kernels0
+                .hw_grad_steady_wave_drag_f64(
+                    &grid_buf,
+                    &fs_buf,
+                    &u0,
+                    &x_shape,
+                    wsig,
+                    &a_mat,
+                    &k_inv,
+                    &vy,
+                    &vy_inv,
+                    &nu_m,
+                    tank.h_depth,
+                    cfg.rho,
+                    cfg.grav,
+                    cfg.speed,
+                    cfg.upwind,
+                    cfg.beta_mix,
+                    dims0,
+                    cfg.pcg_tol,
+                    cfg.pcg_max_it,
+                    cfg.conv_tol,
+                    cfg.conv_max_it,
+                    0.0,
+                    0.0,
+                    &bb.pool,
+                    &bb.slots,
+                    &bb.coarse,
+                    bb.dims0,
+                    bb.geom0,
+                    cfg.pose.to_pose0(),
+                )
+                .map_err(|e| e.to_string())?;
+
+            let j_fz = self
+                .kernels0
+                .hw_grad_steady_wave_drag_f64(
+                    &grid_buf,
+                    &fs_buf,
+                    &u0,
+                    &x_shape,
+                    wsig,
+                    &a_mat,
+                    &k_inv,
+                    &vy,
+                    &vy_inv,
+                    &nu_m,
+                    tank.h_depth,
+                    cfg.rho,
+                    cfg.grav,
+                    cfg.speed,
+                    cfg.upwind,
+                    cfg.beta_mix,
+                    dims0,
+                    cfg.pcg_tol,
+                    cfg.pcg_max_it,
+                    cfg.conv_tol,
+                    cfg.conv_max_it,
+                    1.0,
+                    0.0,
+                    &bb.pool,
+                    &bb.slots,
+                    &bb.coarse,
+                    bb.dims0,
+                    bb.geom0,
+                    cfg.pose.to_pose0(),
+                )
+                .map_err(|e| e.to_string())?;
+
+            let j_my = self
+                .kernels0
+                .hw_grad_steady_wave_drag_f64(
+                    &grid_buf,
+                    &fs_buf,
+                    &u0,
+                    &x_shape,
+                    wsig,
+                    &a_mat,
+                    &k_inv,
+                    &vy,
+                    &vy_inv,
+                    &nu_m,
+                    tank.h_depth,
+                    cfg.rho,
+                    cfg.grav,
+                    cfg.speed,
+                    cfg.upwind,
+                    cfg.beta_mix,
+                    dims0,
+                    cfg.pcg_tol,
+                    cfg.pcg_max_it,
+                    cfg.conv_tol,
+                    cfg.conv_max_it,
+                    0.0,
+                    1.0,
+                    &bb.pool,
+                    &bb.slots,
+                    &bb.coarse,
+                    bb.dims0,
+                    bb.geom0,
+                    cfg.pose.to_pose0(),
+                )
+                .map_err(|e| e.to_string())?;
+
+            let fz = j_fz - rx;
+            let my = j_my - rx;
+            let r_tot = rx + r_fric;
+            Ok(SteadyWaveResult {
+                backend: rt.backend().to_string(),
+                speed_mps: cfg.speed,
+                froude_number: fn_num,
+                wave_drag_n: rx,
+                friction_drag_n: r_fric,
+                total_drag_n: r_tot,
+                eff_power_w: r_tot * cfg.speed.abs(),
+                fz_n: fz,
+                my_nm: my,
+                sinkage_m: 0.0,
+                trim_rad: cfg.pose.trim_rad,
+                trim_deg: cfg.pose.trim_rad.to_degrees(),
+                mass_kg: fz / cfg.grav,
+            })
+        }
+    }
+
+    /// Evaluates full implicit-function-theorem `@grad` reverse-mode gradients of steady wave drag
+    /// wrt hull `SDFBrick` (`pool`, `coarse`), `pose.cg`, and (in 2-DOF mode) `mass`.
+    pub fn eval_steady_vjp(
+        &self,
+        tank: &TankGridSpec,
+        brick: &SdfBrickArtifact,
+        cfg: &SteadyWaveConfig,
+    ) -> Result<SteadyWaveGradResult, String> {
+        let kelvin = KelvinTables::build(tank, cfg.speed, cfg.upwind, cfg.grav)?;
+        let (k0, k2) = self.ad_kernels();
+        let rt = k0.runtime();
+        let (nx, ny, nz) = tank.dims();
+        let nf = nx * ny;
+        let bb = BrickBuffersF64::from_artifact(rt, brick)?;
+        let l_wl = cfg
+            .waterline_length_m
+            .unwrap_or_else(|| estimate_brick_length(brick));
+        let fn_num = cfg.speed.abs() / (cfg.grav * l_wl.max(1.0e-6)).sqrt();
+        let r_fric = cfg.wetted_area_m2.map_or(0.0, |s_w| {
+            ittc57_friction_drag(cfg.speed, l_wl, s_w, cfg.rho, cfg.nu_m2_s)
+        });
+
+        if cfg.free_2dof {
+            let mass = match cfg.mass_kg {
+                Some(m) if m > 0.0 => m,
+                _ => self.calm_water_buoyancy(tank, brick, cfg.rho, cfg.grav, cfg.pose)? / cfg.grav,
+            };
+            let (awp_est, il_est) = estimate_awp_il(brick);
+            let a_wp = cfg.a_wp.unwrap_or(awp_est).max(1.0e-4);
+            let i_l = cfg.i_l.unwrap_or(il_est).max(1.0e-6);
+
+            let grid_cells = pack_grid_cells_2dof(tank);
+            let fs_cells = kelvin.pack_fs_cells_2dof(tank);
+            let grid_buf = rt.buffer_from_slice(&grid_cells).map_err(|e| e.to_string())?;
+            let fs_buf = rt.buffer_from_slice(&fs_cells).map_err(|e| e.to_string())?;
+            let u0 = rt
+                .alloc_zeroed::<g2::Complex_F64>(nf)
+                .map_err(|e| e.to_string())?;
+            let x_shape = rt.buffer_from_slice(&tank.x).map_err(|e| e.to_string())?;
+            let a_mat = rt.buffer_from_slice(&kelvin.a_mat).map_err(|e| e.to_string())?;
+            let k_inv = rt.buffer_from_slice(&kelvin.k_inv).map_err(|e| e.to_string())?;
+            let vy = rt.buffer_from_slice(&kelvin.vy).map_err(|e| e.to_string())?;
+            let vy_inv = rt.buffer_from_slice(&kelvin.vy_inv).map_err(|e| e.to_string())?;
+            let nu_m = rt.buffer_from_slice(&kelvin.nu_m).map_err(|e| e.to_string())?;
+            let wsig = pack_wsig2(&kelvin.wsig);
+            let dims2 = g2::Tuple2_5::new(
+                nx as i32,
+                g2::Tuple2_6::new(ny as i32, nz as i32),
+            );
+            let (rx, grad) = k2
+                .hw_grad_steady_2dof_wave_drag_f64_vjp(
+                    &grid_buf,
+                    &fs_buf,
+                    &u0,
+                    g2::Complex_F64 { re: 0.0, im: 0.0 },
+                    &x_shape,
+                    wsig,
+                    &a_mat,
+                    &k_inv,
+                    &vy,
+                    &vy_inv,
+                    &nu_m,
+                    tank.h_depth,
+                    cfg.rho,
+                    cfg.grav,
+                    cfg.speed,
+                    cfg.upwind,
+                    cfg.beta_mix,
+                    mass,
+                    a_wp,
+                    i_l,
+                    dims2,
+                    cfg.pcg_tol,
+                    cfg.pcg_max_it,
+                    cfg.conv_tol,
+                    cfg.conv_max_it,
+                    0.0,
+                    0.0,
+                    &bb.pool,
+                    &bb.slots,
+                    &bb.coarse,
+                    bb.dims2,
+                    bb.geom2,
+                    cfg.pose.to_pose2(),
+                    1.0,
+                )
+                .map_err(|e| e.to_string())?;
+
+            // Exact ABI mapping from `HwGradSteady2dofWaveDragF64Grad`:
+            // `d_pcg_max_it` = dJ/dwZ = sinkage, `d_conv_tol` = dJ/dwTh = trim,
+            // `d_conv_max_it` = dJ/d(pool), `d_w_z` = dJ/d(coarse), `d_pool` = dJ/d(pose)!
+            let sinkage = grad.d_pcg_max_it;
+            let trim_rad = grad.d_conv_tol;
+            let r_tot = rx + r_fric;
+            Ok(SteadyWaveGradResult {
+                primal: SteadyWaveResult {
+                    backend: rt.backend().to_string(),
+                    speed_mps: cfg.speed,
+                    froude_number: fn_num,
+                    wave_drag_n: rx,
+                    friction_drag_n: r_fric,
+                    total_drag_n: r_tot,
+                    eff_power_w: r_tot * cfg.speed.abs(),
+                    fz_n: mass * cfg.grav,
+                    my_nm: 0.0,
+                    sinkage_m: sinkage,
+                    trim_rad,
+                    trim_deg: trim_rad.to_degrees(),
+                    mass_kg: mass,
+                },
+                d_cg: [grad.d_pool.cg.x, grad.d_pool.cg.y, grad.d_pool.cg.z],
+                d_mass: Some(grad.d_mass),
+                d_pool: grad.d_conv_max_it.to_vec(),
+                d_coarse: grad.d_w_z.to_vec(),
+            })
+        } else {
+            let grid_cells = pack_grid_cells_0dof(tank);
+            let fs_cells = kelvin.pack_fs_cells_0dof(tank);
+            let grid_buf = rt.buffer_from_slice(&grid_cells).map_err(|e| e.to_string())?;
+            let fs_buf = rt.buffer_from_slice(&fs_cells).map_err(|e| e.to_string())?;
+            let u0 = rt
+                .alloc_zeroed::<g0::Complex_F64>(nf)
+                .map_err(|e| e.to_string())?;
+            let x_shape = rt.buffer_from_slice(&tank.x).map_err(|e| e.to_string())?;
+            let a_mat = rt.buffer_from_slice(&kelvin.a_mat).map_err(|e| e.to_string())?;
+            let k_inv = rt.buffer_from_slice(&kelvin.k_inv).map_err(|e| e.to_string())?;
+            let vy = rt.buffer_from_slice(&kelvin.vy).map_err(|e| e.to_string())?;
+            let vy_inv = rt.buffer_from_slice(&kelvin.vy_inv).map_err(|e| e.to_string())?;
+            let nu_m = rt.buffer_from_slice(&kelvin.nu_m).map_err(|e| e.to_string())?;
+            let wsig = pack_wsig0(&kelvin.wsig);
+            let dims0 = g0::Tuple2::new(
+                nx as i32,
+                g0::Tuple2_2::new(ny as i32, nz as i32),
+            );
+            let (rx, grad) = k0
+                .hw_grad_steady_wave_drag_f64_vjp(
+                    &grid_buf,
+                    &fs_buf,
+                    &u0,
+                    &x_shape,
+                    wsig,
+                    &a_mat,
+                    &k_inv,
+                    &vy,
+                    &vy_inv,
+                    &nu_m,
+                    tank.h_depth,
+                    cfg.rho,
+                    cfg.grav,
+                    cfg.speed,
+                    cfg.upwind,
+                    cfg.beta_mix,
+                    dims0,
+                    cfg.pcg_tol,
+                    cfg.pcg_max_it,
+                    cfg.conv_tol,
+                    cfg.conv_max_it,
+                    0.0,
+                    0.0,
+                    &bb.pool,
+                    &bb.slots,
+                    &bb.coarse,
+                    bb.dims0,
+                    bb.geom0,
+                    cfg.pose.to_pose0(),
+                    1.0,
+                )
+                .map_err(|e| e.to_string())?;
+
+            // Exact ABI mapping from `HwGradSteadyWaveDragF64Grad`:
+            // `d_pcg_max_it` = dJ/dwFz = Fz, `d_conv_tol` = dJ/dwMy = My,
+            // `d_conv_max_it` = dJ/d(pool), `d_w_fz` = dJ/d(coarse), `d_pool` = dJ/d(pose)!
+            let fz = grad.d_pcg_max_it;
+            let my = grad.d_conv_tol;
+            let r_tot = rx + r_fric;
+            Ok(SteadyWaveGradResult {
+                primal: SteadyWaveResult {
+                    backend: rt.backend().to_string(),
+                    speed_mps: cfg.speed,
+                    froude_number: fn_num,
+                    wave_drag_n: rx,
+                    friction_drag_n: r_fric,
+                    total_drag_n: r_tot,
+                    eff_power_w: r_tot * cfg.speed.abs(),
+                    fz_n: fz,
+                    my_nm: my,
+                    sinkage_m: 0.0,
+                    trim_rad: cfg.pose.trim_rad,
+                    trim_deg: cfg.pose.trim_rad.to_degrees(),
+                    mass_kg: fz / cfg.grav,
+                },
+                d_cg: [grad.d_pool.cg.x, grad.d_pool.cg.y, grad.d_pool.cg.z],
+                d_mass: None,
+                d_pool: grad.d_conv_max_it.to_vec(),
+                d_coarse: grad.d_w_fz.to_vec(),
+            })
+        }
+    }
+
+    /// Sweeps a steady resistance polar across `cfg.speeds` and emits a [`TableArtifact`] compatible with `self_prop.solve`.
+    pub fn sweep_speed_polar(
+        &self,
+        tank: &TankGridSpec,
+        brick: &SdfBrickArtifact,
+        cfg: &WavePolarConfig,
+    ) -> Result<(WavePolarSummary, TableArtifact), String> {
+        if cfg.speeds.is_empty() {
+            return Err("WavePolarConfig.speeds must contain at least one speed".to_string());
+        }
+        let mut step_cfg = cfg.base.clone();
+        if step_cfg.free_2dof && step_cfg.mass_kg.is_none() {
+            let fz0 = self.calm_water_buoyancy(
+                tank,
+                brick,
+                step_cfg.rho,
+                step_cfg.grav,
+                step_cfg.pose,
+            )?;
+            step_cfg.mass_kg = Some(fz0 / step_cfg.grav);
+        }
+
+        let mut rows = Vec::with_capacity(cfg.speeds.len());
+        let mut peak_rw = 0.0f64;
+        let mut max_rt = 0.0f64;
+        let mut max_pe = 0.0f64;
+        let mut resolved_mass = step_cfg.mass_kg.unwrap_or(0.0);
+
+        for &u in &cfg.speeds {
+            step_cfg.speed = u;
+            let res = self.eval_steady(tank, brick, &step_cfg)?;
+            resolved_mass = res.mass_kg;
+            peak_rw = peak_rw.max(res.wave_drag_n);
+            max_rt = max_rt.max(res.total_drag_n);
+            max_pe = max_pe.max(res.eff_power_w);
+            rows.push(vec![
+                res.speed_mps,
+                res.froude_number,
+                res.wave_drag_n,
+                res.friction_drag_n,
+                res.total_drag_n,
+                res.eff_power_w,
+                res.sinkage_m * 1000.0,
+                res.trim_deg,
+            ]);
+        }
+
+        let mut summary_map = BTreeMap::new();
+        summary_map.insert("resolved_mass_kg".to_string(), resolved_mass);
+        summary_map.insert("peak_wave_drag_n".to_string(), peak_rw);
+        summary_map.insert("max_total_drag_n".to_string(), max_rt);
+        summary_map.insert("max_eff_power_w".to_string(), max_pe);
+
+        let summary = WavePolarSummary {
+            backend: self.runtime().backend().to_string(),
+            n_speeds: cfg.speeds.len(),
+            resolved_mass_kg: resolved_mass,
+            peak_wave_drag_n: peak_rw,
+            max_total_drag_n: max_rt,
+            max_eff_power_w: max_pe,
+        };
+        let table = TableArtifact {
+            title: "Steady Hull Resistance Polar".to_string(),
+            columns: vec![
+                "u_mps".to_string(),
+                "froude_number".to_string(),
+                "r_wave_n".to_string(),
+                "r_fric_n".to_string(),
+                "r_total_n".to_string(),
+                "p_eff_w".to_string(),
+                "sinkage_mm".to_string(),
+                "trim_deg".to_string(),
+            ],
+            units: vec![
+                "m/s".to_string(),
+                "-".to_string(),
+                "N".to_string(),
+                "N".to_string(),
+                "N".to_string(),
+                "W".to_string(),
+                "mm".to_string(),
+                "deg".to_string(),
+            ],
+            rows,
+            summary: summary_map,
+        };
+        Ok((summary, table))
+    }
+}
+
+fn pack_wsig0(w: &[f64; 5]) -> g0::Tuple2_10 {
+    g0::Tuple2_10::new(
+        w[0],
+        g0::Tuple2_11::new(
+            w[1],
+            g0::Tuple2_12::new(w[2], g0::Tuple2_13::new(w[3], w[4])),
+        ),
+    )
+}
+
+fn pack_wsig2(w: &[f64; 5]) -> g2::Tuple2 {
+    g2::Tuple2::new(
+        w[0],
+        g2::Tuple2_2::new(
+            w[1],
+            g2::Tuple2_3::new(w[2], g2::Tuple2_4::new(w[3], w[4])),
+        ),
+    )
+}
+
+fn estimate_brick_length(brick: &SdfBrickArtifact) -> f64 {
+    HullBrickMetrics::from_brick(brick).length
+}
+
+fn estimate_awp_il(brick: &SdfBrickArtifact) -> (f64, f64) {
+    let hm = HullBrickMetrics::from_brick(brick);
+    // Slightly conservative stiffness scale (~1.25x exact A_wp, I_L) prevents attitude overshoot on coarse grids
+    (1.25 * hm.a_wp, 1.25 * hm.i_l)
+}
+
+/// ITTC-1957 model-ship correlation line skin-friction drag `R_f = 0.5 * rho * U^2 * S_w * C_f`.
+pub fn ittc57_friction_drag(u: f64, l_wl: f64, s_w: f64, rho: f64, nu_m2_s: f64) -> f64 {
+    let u_abs = u.abs();
+    if u_abs <= 1.0e-6 || s_w <= 0.0 || l_wl <= 0.0 {
+        return 0.0;
+    }
+    let re = (u_abs * l_wl / nu_m2_s.max(1.0e-9)).max(1.0e4);
+    let denom = re.log10() - 2.0;
+    let cf = 0.075 / (denom * denom);
+    0.5 * rho * u_abs * u_abs * s_w * cf
+}

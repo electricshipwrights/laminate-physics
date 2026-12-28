@@ -10,6 +10,13 @@ use lam_artifacts::{
     MeshArtifact, SdfBrickArtifact, SdfBrickMeta, StationsSpec, TableArtifact, VbsHullSpec,
 };
 use lam_cad::{CAD_GUIDE_MD, CadImportSummary, CadImporter, TessellationOptions};
+use lam_hullwave::{
+    FOIL_GUIDE_MD, FoilFlowConfig, FoilOptConfig, FoilSystemSpec, FoilVlmSolver, FoilWingSpec,
+    HULLWAVE_GUIDE_MD, HullPoseSpec, HullwaveGradSolver, PROP_GUIDE_MD, PropEvalConfig,
+    PropOptConfig, PropPolarConfig, PropQuadraticCurve, PropSpec, PropVlmSolver,
+    SELF_PROP_GUIDE_MD, SelfPropSpeedInput, SelfPropulsionSolver, SteadyWaveConfig, TankGridSpec,
+    WavePolarConfig,
+};
 use lam_hydro::{
     EquilibriumConfig, GzSweepConfig, HULL_GUIDE_MD, HYDRO_GUIDE_MD, HydroOptConfig,
     HydrostaticsSolver, VbsHullSolver,
@@ -72,14 +79,14 @@ struct Cli {
 enum TopCmd {
     /// List available solver domains, commands, and active hardware backend.
     List,
-    /// Print the embedded CLI & physics guide for a solver domain (`workflow`, `cad`, `hydro`, `hull`, `sdf`, `view`, or `all`).
+    /// Print the embedded CLI & physics guide for a solver domain (`workflow`, `cad`, `hydro`, `hull`, `sdf`, `hullwave`, `foil`, `prop`, `self-prop`, `view`, or `all`).
     Guide {
         #[arg(default_value = "all")]
         domain: String,
     },
     /// Emit JSON Schema for canonical artifact, workflow, and solver configuration types.
     Schema {
-        /// Schema name (`workflow`, `cad-summary`, `stations`, `vbs-hull`, `sdf-meta`, `sdf-bake`, `table`, `hydro-eq`, `hydro-gz`, `hydro-opt`), or omit to list.
+        /// Schema name (`workflow`, `cad-summary`, `stations`, `vbs-hull`, `sdf-meta`, `sdf-bake`, `table`, `hydro-eq`, `hydro-gz`, `hydro-opt`, `tank-grid`, `hullwave-steady`, `foil-wing`, `foil-opt`, `prop-spec`, `prop-opt`, `prop-curve`, `self-prop-speed`), or omit to list.
         target: Option<String>,
     },
     /// Execute a multi-step declarative `.toml` workflow (or `-` for stdin) in a single process with in-memory `$step_id` chaining.
@@ -113,7 +120,28 @@ enum TopCmd {
         #[command(subcommand)]
         cmd: HydroCmd,
     },
-    /// Inspect and audit canonical on-disk artifacts (`.stl`, `.sdf`, `.stations.json`, `.vbs.json`, `.table.json`).
+    /// Nonlinear 3D cut-cell hull wave resistance & `@grad` steady/2-DOF equilibrium (`lam_hullwave/hullwave_grad{,_2dof}.lay`).
+    Hullwave {
+        #[command(subcommand)]
+        cmd: HullwaveCmd,
+    },
+    /// Differentiable 3D hydrofoil & multi-surface T-foil vortex-lattice (`lam_hullwave/hullwave_vlm_grad.lay`).
+    Foil {
+        #[command(subcommand)]
+        cmd: FoilCmd,
+    },
+    /// Differentiable marine propeller VLM & watertight 3D blade CAD (`lam_hullwave/{prop_vlm_grad,prop_cad}.lay`).
+    Prop {
+        #[command(subcommand)]
+        cmd: PropCmd,
+    },
+    /// ITTC-78 hull self-propulsion operating curve & actuator-disk coupling (`lam_hullwave/self_propulsion.lay`).
+    #[command(name = "self-prop")]
+    SelfProp {
+        #[command(subcommand)]
+        cmd: SelfPropCmd,
+    },
+    /// Inspect and audit canonical on-disk artifacts (`.stl`, `.sdf`, `.stations.json`, `.vbs.json`, `.foil.json`, `.prop.json`, `.table.json`).
     Artifact {
         #[command(subcommand)]
         cmd: ArtifactCmd,
@@ -332,6 +360,264 @@ enum HydroCmd {
 }
 
 #[derive(Subcommand)]
+enum HullwaveCmd {
+    /// Solve steady nonlinear wave resistance (and optional 2-DOF sinkage/trim + `@grad` adjoint) at one speed.
+    Steady {
+        /// Input format-v2 `SDFBrick` base or `.json` path.
+        brick: PathBuf,
+        /// Forward speed [m/s].
+        #[arg(long, default_value_t = 1.5)]
+        speed: f64,
+        /// Solve coupled 2-DOF free sinkage + trim equilibrium (`hullwave_grad_2dof`).
+        #[arg(long)]
+        free_2dof: bool,
+        /// Vessel mass [kg] for `--free-2dof` (omit to auto-resolve from calm-water buoyancy on the grid).
+        #[arg(long)]
+        mass: Option<f64>,
+        /// Longitudinal core cells across the brick length.
+        #[arg(long, default_value_t = 10)]
+        cells_per_len: usize,
+        /// Number of vertical sigma levels (`>= 5`).
+        #[arg(long, default_value_t = 6)]
+        nz: usize,
+        /// Optional tank depth [m].
+        #[arg(long)]
+        depth: Option<f64>,
+        /// Optional wetted area [m^2] for ITTC-57 friction drag estimate.
+        #[arg(long)]
+        wetted_area: Option<f64>,
+        /// Optional waterline length [m] for Froude & Reynolds numbers.
+        #[arg(long)]
+        length: Option<f64>,
+        /// Evaluate reverse-mode `@grad` steady adjoint gradients (`d_cg`, `d_mass`, SDF gradient norm).
+        #[arg(long)]
+        grad: bool,
+    },
+    /// Sweep steady wave resistance (and optional ITTC-57 friction + 2-DOF squat/trim) across speeds.
+    Polar {
+        brick: PathBuf,
+        /// Comma-separated forward speeds [m/s] (e.g. `1.0,1.4,1.8,2.2`).
+        #[arg(long, default_value = "1.0,1.4,1.8,2.2")]
+        speeds: String,
+        #[arg(long)]
+        free_2dof: bool,
+        #[arg(long)]
+        mass: Option<f64>,
+        #[arg(long, default_value_t = 10)]
+        cells_per_len: usize,
+        #[arg(long, default_value_t = 6)]
+        nz: usize,
+        #[arg(long)]
+        depth: Option<f64>,
+        #[arg(long)]
+        wetted_area: Option<f64>,
+        #[arg(long)]
+        length: Option<f64>,
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        csv: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum FoilCmd {
+    /// Evaluate 3D vortex-lattice lift, drag, moments, and pitch stability for a wing or T-foil system.
+    Eval {
+        /// Built-in preset (`rectangular`, `tapered`, `t-foil`).
+        #[arg(long)]
+        preset: Option<String>,
+        /// Optional input `.foil.json` wing specification.
+        #[arg(long)]
+        spec: Option<PathBuf>,
+        #[arg(long, default_value_t = 1.6)]
+        span: f64,
+        #[arg(long, default_value_t = 0.2)]
+        chord: f64,
+        #[arg(long, default_value_t = 2.864788975654116, allow_hyphen_values = true)]
+        twist_deg: f64,
+        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        camber: f64,
+        #[arg(long, default_value_t = 0.4)]
+        depth: f64,
+        #[arg(long, default_value_t = 3.0)]
+        speed: f64,
+        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        alpha_deg: f64,
+        #[arg(long, default_value_t = 12)]
+        ns: usize,
+        #[arg(long, default_value_t = 4)]
+        nc: usize,
+        #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
+        image_mode: i32,
+        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        x_ref: f64,
+    },
+    /// Optimize spanwise wing twist via `@grad` L-BFGS-B to minimize induced drag at target lift.
+    Opt {
+        #[arg(long)]
+        spec: Option<PathBuf>,
+        #[arg(long, default_value_t = 1.6)]
+        span: f64,
+        #[arg(long, default_value_t = 0.2)]
+        chord: f64,
+        #[arg(long, default_value_t = 0.4)]
+        depth: f64,
+        #[arg(long, default_value_t = 3.0)]
+        speed: f64,
+        #[arg(long, default_value_t = 350.0)]
+        target_lift: f64,
+        #[arg(long, default_value_t = 12)]
+        ns: usize,
+        #[arg(long, default_value_t = 2)]
+        nc: usize,
+        #[arg(long, default_value_t = 25)]
+        max_iters: usize,
+        #[arg(long)]
+        check_fd: bool,
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+    },
+    /// Sweep multi-surface hydrofoil angle of attack polar (`lift`, `drag_i`, `drag_v`, `L/D`, `dMy/dalpha`, `cav_pen`).
+    Polar {
+        #[arg(long, default_value = "t-foil")]
+        preset: String,
+        #[arg(long)]
+        spec: Option<PathBuf>,
+        #[arg(long, default_value_t = 10.0)]
+        speed: f64,
+        #[arg(long, default_value_t = -2.0, allow_hyphen_values = true)]
+        alpha_min: f64,
+        #[arg(long, default_value_t = 8.0, allow_hyphen_values = true)]
+        alpha_max: f64,
+        #[arg(long, default_value_t = 11)]
+        n_alphas: usize,
+        #[arg(long, default_value_t = 0.15, allow_hyphen_values = true)]
+        x_ref: f64,
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        csv: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum PropCmd {
+    /// Evaluate open-water thrust `KT`, torque `10KQ`, and efficiency `eta_O` at one advance ratio `J`.
+    Eval {
+        #[arg(long)]
+        preset: Option<String>,
+        #[arg(long)]
+        spec: Option<PathBuf>,
+        #[arg(long, default_value_t = 0.25)]
+        diam: f64,
+        #[arg(long, default_value_t = 5)]
+        blades: usize,
+        #[arg(long, default_value_t = 15.0)]
+        rps: f64,
+        #[arg(long, default_value_t = 0.90)]
+        j_adv: f64,
+        #[arg(long)]
+        out_spec: Option<PathBuf>,
+    },
+    /// Sweep open-water curve across `J` and fit quadratic `KT(J)`, `10KQ(J)` polynomials for `self-prop`.
+    Polar {
+        #[arg(long)]
+        preset: Option<String>,
+        #[arg(long)]
+        spec: Option<PathBuf>,
+        #[arg(long, default_value_t = 0.25)]
+        diam: f64,
+        #[arg(long, default_value_t = 5)]
+        blades: usize,
+        #[arg(long, default_value_t = 15.0)]
+        rps: f64,
+        #[arg(long, default_value_t = 0.40)]
+        j_min: f64,
+        #[arg(long, default_value_t = 1.20)]
+        j_max: f64,
+        #[arg(long, default_value_t = 9)]
+        n_points: usize,
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        csv: Option<PathBuf>,
+    },
+    /// Optimize radial blade `pitch_d` (and optional `camber_c`) via `@grad` L-BFGS-B at target `KT`.
+    Opt {
+        #[arg(long)]
+        preset: Option<String>,
+        #[arg(long)]
+        spec: Option<PathBuf>,
+        #[arg(long, default_value_t = 0.25)]
+        diam: f64,
+        #[arg(long, default_value_t = 5)]
+        blades: usize,
+        #[arg(long, default_value_t = 15.0)]
+        rps: f64,
+        #[arg(long, default_value_t = 1.0)]
+        j_adv: f64,
+        #[arg(long, default_value_t = 0.28)]
+        kt_target: f64,
+        #[arg(long)]
+        vary_camber: bool,
+        #[arg(long, default_value_t = 20)]
+        max_iters: usize,
+        #[arg(long)]
+        check_fd: bool,
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+    },
+    /// Wrap radial schedules into a closed outward-CCW 3D propeller blade `.stl` mesh (`prop_cad`).
+    Mesh {
+        /// `.prop.json` file path or preset name (`vp1304`, `guide-3b`, `wageningen`).
+        input: String,
+        #[arg(short, long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 0.25)]
+        diam: f64,
+        #[arg(long, default_value_t = 21)]
+        nu: usize,
+        #[arg(long, default_value_t = 15)]
+        nv: usize,
+        #[arg(long, default_value_t = 0.25)]
+        te_min_mm: f64,
+        /// Emit only blade 0 instead of all `Z` blades.
+        #[arg(long)]
+        single_blade: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SelfPropCmd {
+    /// Solve ITTC-78 FPP self-propulsion operating points (`n_rps`, `J`, `KT`, `10KQ`, `P_E`, `P_D`, `P_B`, `eta_D`).
+    Solve {
+        /// Input bare-hull resistance polar `.table.json` (`u_mps` + `r_total_n` or `r_wave_n`).
+        #[arg(long)]
+        polar: PathBuf,
+        /// Optional open-water propeller `.table.json` from `lamx prop polar` (defaults to Wageningen B4-70).
+        #[arg(long)]
+        prop_table: Option<PathBuf>,
+        #[arg(long, default_value_t = 0.25)]
+        diam: f64,
+        #[arg(long, default_value_t = 1000.0)]
+        rho: f64,
+        #[arg(long, default_value_t = 0.12)]
+        wake_frac: f64,
+        #[arg(long, default_value_t = 0.08)]
+        thrust_ded: f64,
+        #[arg(long, default_value_t = 1.01)]
+        eta_r: f64,
+        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        sfc: f64,
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        csv: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
 enum ArtifactCmd {
     /// Inspect any canonical artifact file (`.stl`, `.sdf`/`.json`, `.stations.json`, `.vbs.json`, `.table.json`).
     Inspect { path: PathBuf },
@@ -417,6 +703,10 @@ fn run(cli: Cli) -> Result<(), String> {
                 json!({"domain": "hull", "commands": ["presets", "solve"], "summary": "Variational bicubic B-spline hull CAD -> watertight STL, stations & direct SDFBrick"}),
                 json!({"domain": "sdf", "commands": ["bake", "inspect"], "summary": "GPU/CPU closed triangle-mesh to format-v2 two-level SDFBrick baker & sampler"}),
                 json!({"domain": "hydro", "commands": ["preset", "bml", "eq", "gz", "opt"], "summary": "Station hydrostatics, 2-DOF equilibrium, GZ curves & @grad shape optimization"}),
+                json!({"domain": "hullwave", "commands": ["steady", "polar"], "summary": "Nonlinear 3D cut-cell potential-flow hull wave resistance, 2-DOF squat/trim & @grad adjoint"}),
+                json!({"domain": "foil", "commands": ["eval", "opt", "polar"], "summary": "Differentiable 3D hydrofoil & multi-surface T-foil vortex-lattice + @grad twist optimization"}),
+                json!({"domain": "prop", "commands": ["eval", "polar", "opt", "mesh"], "summary": "Differentiable propeller VLM, @grad blade optimization & watertight 5-face blade STL CAD"}),
+                json!({"domain": "self-prop", "commands": ["solve"], "summary": "ITTC-78 nonlinear hull self-propulsion operating curve & Hough-Ordway actuator disk"}),
                 json!({"domain": "artifact", "commands": ["inspect"], "summary": "Zero-Python inspection and topological audit of canonical on-disk artifacts"}),
                 json!({"domain": "view", "commands": ["status", "mesh", "sdf", "plot", "snapshot", "close"], "summary": "Unix-socket bridge to Lam Studio interactive Metal 3D/2D windows"}),
             ];
@@ -454,13 +744,17 @@ fn run(cli: Cli) -> Result<(), String> {
                 "hydro" | "hydrostatics" => HYDRO_GUIDE_MD.to_string(),
                 "hull" | "hull_cad" => HULL_GUIDE_MD.to_string(),
                 "sdf" | "sdf_mesh_bake" => SDF_GUIDE_MD.to_string(),
+                "hullwave" | "hullwave_grad" | "hullwave_grad_2dof" => HULLWAVE_GUIDE_MD.to_string(),
+                "foil" | "vlm" | "hullwave_vlm_grad" => FOIL_GUIDE_MD.to_string(),
+                "prop" | "prop_vlm_grad" | "prop_cad" => PROP_GUIDE_MD.to_string(),
+                "self-prop" | "self_prop" | "self_propulsion" => SELF_PROP_GUIDE_MD.to_string(),
                 "view" | "studio" => VIEW_GUIDE_MD.to_string(),
                 "all" => format!(
-                    "{WORKFLOW_GUIDE_MD}\n---\n\n{CAD_GUIDE_MD}\n---\n\n{HYDRO_GUIDE_MD}\n---\n\n{HULL_GUIDE_MD}\n---\n\n{SDF_GUIDE_MD}\n---\n\n{VIEW_GUIDE_MD}"
+                    "{WORKFLOW_GUIDE_MD}\n---\n\n{CAD_GUIDE_MD}\n---\n\n{HYDRO_GUIDE_MD}\n---\n\n{HULL_GUIDE_MD}\n---\n\n{SDF_GUIDE_MD}\n---\n\n{HULLWAVE_GUIDE_MD}\n---\n\n{FOIL_GUIDE_MD}\n---\n\n{PROP_GUIDE_MD}\n---\n\n{SELF_PROP_GUIDE_MD}\n---\n\n{VIEW_GUIDE_MD}"
                 ),
                 other => {
                     return Err(format!(
-                        "unknown guide domain `{other}` (expected `workflow`, `cad`, `hydro`, `hull`, `sdf`, `view`, or `all`)"
+                        "unknown guide domain `{other}` (expected `workflow`, `cad`, `hydro`, `hull`, `sdf`, `hullwave`, `foil`, `prop`, `self-prop`, `view`, or `all`)"
                     ));
                 }
             };
@@ -484,6 +778,14 @@ fn run(cli: Cli) -> Result<(), String> {
                 "hydro-eq",
                 "hydro-gz",
                 "hydro-opt",
+                "tank-grid",
+                "hullwave-steady",
+                "foil-wing",
+                "foil-opt",
+                "prop-spec",
+                "prop-opt",
+                "prop-curve",
+                "self-prop-speed",
             ];
             let Some(t) = target else {
                 if json_mode {
@@ -503,6 +805,14 @@ fn run(cli: Cli) -> Result<(), String> {
                 "hydro-eq" => serde_json::to_value(schema_for!(EquilibriumConfig)),
                 "hydro-gz" => serde_json::to_value(schema_for!(GzSweepConfig)),
                 "hydro-opt" => serde_json::to_value(schema_for!(HydroOptConfig)),
+                "tank-grid" => serde_json::to_value(schema_for!(TankGridSpec)),
+                "hullwave-steady" => serde_json::to_value(schema_for!(SteadyWaveConfig)),
+                "foil-wing" => serde_json::to_value(schema_for!(FoilWingSpec)),
+                "foil-opt" => serde_json::to_value(schema_for!(FoilOptConfig)),
+                "prop-spec" => serde_json::to_value(schema_for!(PropSpec)),
+                "prop-opt" => serde_json::to_value(schema_for!(PropOptConfig)),
+                "prop-curve" => serde_json::to_value(schema_for!(PropQuadraticCurve)),
+                "self-prop-speed" => serde_json::to_value(schema_for!(SelfPropSpeedInput)),
                 other => {
                     return Err(format!(
                         "unknown schema `{other}` (available: {})",
@@ -523,6 +833,10 @@ fn run(cli: Cli) -> Result<(), String> {
         TopCmd::Hull { cmd } => run_hull(cli.backend, json_mode, cmd),
         TopCmd::Sdf { cmd } => run_sdf(cli.backend, json_mode, cmd),
         TopCmd::Hydro { cmd } => run_hydro(cli.backend, json_mode, cmd),
+        TopCmd::Hullwave { cmd } => run_hullwave(cli.backend, json_mode, cmd),
+        TopCmd::Foil { cmd } => run_foil(cli.backend, json_mode, cmd),
+        TopCmd::Prop { cmd } => run_prop(cli.backend, json_mode, cmd),
+        TopCmd::SelfProp { cmd } => run_self_prop(cli.backend, json_mode, cmd),
         TopCmd::Artifact { cmd } => run_artifact(json_mode, cmd),
         TopCmd::View { code, cmd } => run_view(json_mode, code.as_deref(), cmd),
     }
@@ -1083,6 +1397,24 @@ fn run_artifact(json_mode: bool, cmd: ArtifactCmd) -> Result<(), String> {
                     "n_constraints": spec.constraints.len(),
                     "has_chine": spec.chine.is_some(),
                 })
+            } else if s.ends_with(".foil.json") {
+                let spec = FoilWingSpec::load_json(&path)?;
+                json!({
+                    "kind": "foil_wing",
+                    "name": spec.name,
+                    "nc": spec.nc,
+                    "n_stations": spec.y_stat.len(),
+                    "span_m": spec.y_stat.last().unwrap_or(&0.0) - spec.y_stat.first().unwrap_or(&0.0),
+                })
+            } else if s.ends_with(".prop.json") {
+                let spec = PropSpec::load_json(&path)?;
+                json!({
+                    "kind": "prop_spec",
+                    "name": spec.name,
+                    "diam_m": spec.diam_m,
+                    "z_blades": spec.z_blades,
+                    "n_stations": spec.r_nodes.len(),
+                })
             } else if s.ends_with(".table.json") {
                 let tbl = TableArtifact::load_json(&path)?;
                 json!({
@@ -1348,6 +1680,592 @@ fn is_cad_extension(p: &Path) -> bool {
                 "step" | "stp" | "p21" | "iges" | "igs" | "3dm"
             )
         })
+}
+
+pub(crate) fn resolve_prop_spec(
+    preset: Option<&str>,
+    spec_path: Option<&Path>,
+    diam_m: f64,
+    z_blades: usize,
+) -> Result<PropSpec, String> {
+    match (preset, spec_path) {
+        (Some(_), Some(_)) => Err("specify either `preset` or `spec`, not both".to_string()),
+        (None, Some(p)) => PropSpec::load_json(p),
+        (Some(name), None) => match name {
+            "vp1304" => Ok(PropSpec::vp1304_like(diam_m)),
+            "guide-3b" | "guide" => Ok(PropSpec::guide_3blade_coarse()),
+            "wageningen" | "b-series" => Ok(PropSpec::wageningen_b_like(diam_m, z_blades, 1.05)),
+            other => Err(format!(
+                "unknown propeller preset `{other}` (expected `vp1304`, `guide-3b`, or `wageningen`)"
+            )),
+        },
+        (None, None) => Ok(PropSpec::vp1304_like(diam_m)),
+    }
+}
+
+fn parse_csv_f64(s: &str) -> Result<Vec<f64>, String> {
+    let mut out = Vec::new();
+    for tok in s.split(',') {
+        let t = tok.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let v: f64 = t
+            .parse()
+            .map_err(|e| format!("invalid float `{t}` in `{s}`: {e}"))?;
+        out.push(v);
+    }
+    if out.is_empty() {
+        return Err("expected at least one numeric value".to_string());
+    }
+    Ok(out)
+}
+
+fn run_hullwave(backend: BackendArg, json_mode: bool, cmd: HullwaveCmd) -> Result<(), String> {
+    let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
+    let solver = HullwaveGradSolver::new(&rt)?;
+    match cmd {
+        HullwaveCmd::Steady {
+            brick,
+            speed,
+            free_2dof,
+            mass,
+            cells_per_len,
+            nz,
+            depth,
+            wetted_area,
+            length,
+            grad,
+        } => {
+            let art = SdfBrickArtifact::read_laminate(&brick)?;
+            let tank = TankGridSpec::auto_for_brick(&art, cells_per_len, nz, depth);
+            let cfg = SteadyWaveConfig {
+                speed,
+                free_2dof,
+                mass_kg: mass,
+                wetted_area_m2: wetted_area,
+                waterline_length_m: length,
+                pose: HullPoseSpec::default(),
+                ..SteadyWaveConfig::default()
+            };
+            if grad {
+                let g = solver.eval_steady_vjp(&tank, &art, &cfg)?;
+                let coarse_l2: f64 = g.d_coarse.iter().map(|v| v * v).sum::<f64>().sqrt();
+                let pool_l2: f64 = g.d_pool.iter().map(|v| v * v).sum::<f64>().sqrt();
+                let payload = json!({
+                    "result": g.primal,
+                    "d_cg": g.d_cg,
+                    "d_mass": g.d_mass,
+                    "d_coarse_l2": coarse_l2,
+                    "d_pool_l2": pool_l2,
+                });
+                if json_mode {
+                    emit_json(&payload)
+                } else {
+                    println!(
+                        "Hullwave Steady + @grad ({}) @ U={:.2} m/s (Fn={:.3}): Rw={:.3} N, Rt={:.3} N, sinkage={:.2} mm, trim={:.3} deg, |dJ/dCoarse|={:.3e}",
+                        g.primal.backend,
+                        g.primal.speed_mps,
+                        g.primal.froude_number,
+                        g.primal.wave_drag_n,
+                        g.primal.total_drag_n,
+                        g.primal.sinkage_m * 1000.0,
+                        g.primal.trim_deg,
+                        coarse_l2
+                    );
+                    Ok(())
+                }
+            } else {
+                let res = solver.eval_steady(&tank, &art, &cfg)?;
+                if json_mode {
+                    emit_json(&res)
+                } else {
+                    println!(
+                        "Hullwave Steady ({}) @ U={:.2} m/s (Fn={:.3}): Rw={:.3} N, Rf={:.3} N, Rt={:.3} N, sinkage={:.2} mm, trim={:.3} deg",
+                        res.backend,
+                        res.speed_mps,
+                        res.froude_number,
+                        res.wave_drag_n,
+                        res.friction_drag_n,
+                        res.total_drag_n,
+                        res.sinkage_m * 1000.0,
+                        res.trim_deg
+                    );
+                    Ok(())
+                }
+            }
+        }
+
+        HullwaveCmd::Polar {
+            brick,
+            speeds,
+            free_2dof,
+            mass,
+            cells_per_len,
+            nz,
+            depth,
+            wetted_area,
+            length,
+            out,
+            csv,
+        } => {
+            let art = SdfBrickArtifact::read_laminate(&brick)?;
+            let tank = TankGridSpec::auto_for_brick(&art, cells_per_len, nz, depth);
+            let spd_vec = parse_csv_f64(&speeds)?;
+            let (summary, table) = solver.sweep_speed_polar(
+                &tank,
+                &art,
+                &WavePolarConfig {
+                    speeds: spd_vec,
+                    base: SteadyWaveConfig {
+                        free_2dof,
+                        mass_kg: mass,
+                        wetted_area_m2: wetted_area,
+                        waterline_length_m: length,
+                        ..SteadyWaveConfig::default()
+                    },
+                },
+            )?;
+            if let Some(p) = &out {
+                table.save_json(p)?;
+            }
+            if let Some(p) = &csv {
+                table.save_csv(p)?;
+            }
+            if json_mode {
+                emit_json(&json!({
+                    "summary": summary,
+                    "table_json": out,
+                    "csv": csv,
+                    "rows": table.rows,
+                }))
+            } else {
+                println!(
+                    "Hullwave Resistance Polar ({}) — {} speeds, peak Rw={:.3} N, max Rt={:.3} N, max P_E={:.1} W",
+                    summary.backend,
+                    summary.n_speeds,
+                    summary.peak_wave_drag_n,
+                    summary.max_total_drag_n,
+                    summary.max_eff_power_w
+                );
+                Ok(())
+            }
+        }
+    }
+}
+
+fn run_foil(backend: BackendArg, json_mode: bool, cmd: FoilCmd) -> Result<(), String> {
+    let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
+    let solver = FoilVlmSolver::new(&rt)?;
+    match cmd {
+        FoilCmd::Eval {
+            preset,
+            spec,
+            span,
+            chord,
+            twist_deg,
+            camber,
+            depth,
+            speed,
+            alpha_deg,
+            ns,
+            nc,
+            image_mode,
+            x_ref,
+        } => {
+            let flow = FoilFlowConfig {
+                u_inf: speed,
+                alpha_deg,
+                image_mode,
+                x_ref,
+                ..FoilFlowConfig::default()
+            };
+            if preset.as_deref() == Some("t-foil") {
+                let sys = FoilSystemSpec::t_foil(
+                    span,
+                    chord,
+                    0.45 * span,
+                    0.6 * chord,
+                    0.85 * span,
+                    depth,
+                );
+                let m = solver.eval_multifoil(&sys, &flow)?;
+                if json_mode {
+                    return emit_json(&m);
+                }
+                println!(
+                    "Multi-Surface T-Foil ({}) @ U={:.2} m/s, alpha={:.2} deg: L={:.2} N, Di={:.2} N, Dv={:.2} N, L/D={:.2}, dMy/da={:.1} N*m/rad",
+                    m.backend, m.alpha_deg, flow.u_inf, m.lift_n, m.drag_i_n, m.drag_v_n, m.l_over_d, m.d_my_d_alpha_nm_rad
+                );
+                return Ok(());
+            }
+            let wing = if let Some(p) = spec {
+                FoilWingSpec::load_json(&p)?
+            } else if preset.as_deref() == Some("tapered") {
+                FoilWingSpec::tapered(
+                    span,
+                    1.25 * chord,
+                    0.75 * chord,
+                    twist_deg.to_radians(),
+                    camber,
+                    0.05 * span,
+                    depth,
+                    ns,
+                    nc,
+                )
+            } else {
+                FoilWingSpec::rectangular(span, chord, twist_deg.to_radians(), camber, depth, ns, nc)
+            };
+            let m = solver.eval_wing(&wing, &flow)?;
+            if json_mode {
+                emit_json(&m)
+            } else {
+                println!(
+                    "Hydrofoil Wing `{}` ({}) @ U={:.2} m/s: L={:.3} N (CL={:.3}), Di={:.3} N, L/Di={:.1}, M_root={:.2} N*m",
+                    wing.name, flow.u_inf, m.backend, m.lift_n, m.cl, m.drag_i_n, m.l_over_d_i, m.m_root_nm
+                );
+                Ok(())
+            }
+        }
+
+        FoilCmd::Opt {
+            spec,
+            span,
+            chord,
+            depth,
+            speed,
+            target_lift,
+            ns,
+            nc,
+            max_iters,
+            check_fd,
+            out,
+        } => {
+            let wing = if let Some(p) = spec {
+                FoilWingSpec::load_json(&p)?
+            } else {
+                FoilWingSpec::rectangular(span, chord, 0.05, 0.0, depth, ns, nc)
+            };
+            let flow = FoilFlowConfig {
+                u_inf: speed,
+                ..FoilFlowConfig::default()
+            };
+            let (opt_wing, report) = solver.optimize_wing_twist(
+                &wing,
+                &flow,
+                &FoilOptConfig {
+                    target_lift_n: target_lift,
+                    min_twist_deg: -4.0,
+                    max_twist_deg: 10.0,
+                    lift_penalty_weight: 2000.0,
+                    smoothness_weight: 0.5,
+                    check_fd,
+                    lbfgs: LbfgsConfig {
+                        max_iters,
+                        ..LbfgsConfig::default()
+                    },
+                },
+            )?;
+            if let Some(p) = &out {
+                opt_wing.save_json(p)?;
+            }
+            if json_mode {
+                emit_json(&json!({ "report": report, "optimized_wing": out }))
+            } else {
+                println!(
+                    "@grad Hydrofoil Twist Optimization ({}) — L={:.2} N (target {:.2} N), Di: {:.3} -> {:.3} N (e={:.3})",
+                    report.backend,
+                    report.final_lift_n,
+                    report.target_lift_n,
+                    report.initial_drag_i_n,
+                    report.final_drag_i_n,
+                    report.span_efficiency_e
+                );
+                Ok(())
+            }
+        }
+
+        FoilCmd::Polar {
+            preset,
+            spec,
+            speed,
+            alpha_min,
+            alpha_max,
+            n_alphas,
+            x_ref,
+            out,
+            csv,
+        } => {
+            let sys = if let Some(p) = spec {
+                let w = FoilWingSpec::load_json(&p)?;
+                FoilSystemSpec::from_wing(&w, 0.12)?
+            } else if preset == "rectangular" {
+                let w = FoilWingSpec::rectangular(1.6, 0.2, 0.03, 0.015, 0.4, 12, 6);
+                FoilSystemSpec::from_wing(&w, 0.12)?
+            } else {
+                FoilSystemSpec::t_foil(1.4, 0.18, 0.65, 0.11, 1.35, 0.55)
+            };
+            let flow = FoilFlowConfig {
+                u_inf: speed,
+                x_ref,
+                ..FoilFlowConfig::default()
+            };
+            let table = solver.sweep_multifoil_polar(&sys, &flow, alpha_min, alpha_max, n_alphas)?;
+            if let Some(p) = &out {
+                table.save_json(p)?;
+            }
+            if let Some(p) = &csv {
+                table.save_csv(p)?;
+            }
+            if json_mode {
+                emit_json(&json!({
+                    "summary": table.summary,
+                    "table_json": out,
+                    "csv": csv,
+                    "rows": table.rows,
+                }))
+            } else {
+                println!(
+                    "Hydrofoil Polar `{}` — {} alphas, max L/D = {:.2} @ {:.2} deg",
+                    sys.name,
+                    table.rows.len(),
+                    table.summary.get("max_l_over_d").copied().unwrap_or(0.0),
+                    table.summary.get("best_alpha_deg").copied().unwrap_or(0.0)
+                );
+                Ok(())
+            }
+        }
+    }
+}
+
+fn run_prop(backend: BackendArg, json_mode: bool, cmd: PropCmd) -> Result<(), String> {
+    let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
+    let solver = PropVlmSolver::new(&rt)?;
+    match cmd {
+        PropCmd::Eval {
+            preset,
+            spec,
+            diam,
+            blades,
+            rps,
+            j_adv,
+            out_spec,
+        } => {
+            let prop_spec = resolve_prop_spec(preset.as_deref(), spec.as_deref(), diam, blades)?;
+            if let Some(p) = &out_spec {
+                prop_spec.save_json(p)?;
+            }
+            let m = solver.eval_open_water(
+                &prop_spec,
+                &PropEvalConfig {
+                    n_rps: rps,
+                    j_adv,
+                    ..PropEvalConfig::default()
+                },
+            )?;
+            if json_mode {
+                emit_json(&m)
+            } else {
+                println!(
+                    "Propeller `{}` ({}) @ J={:.3}, n={:.1} rps: KT={:.4}, 10KQ={:.4}, eta_O={:.4}, T={:.2} N, Q={:.2} N*m",
+                    prop_spec.name, m.backend, m.j_adv, rps, m.kt, m.kq10, m.eta_o, m.thrust_n, m.torque_nm
+                );
+                Ok(())
+            }
+        }
+
+        PropCmd::Polar {
+            preset,
+            spec,
+            diam,
+            blades,
+            rps,
+            j_min,
+            j_max,
+            n_points,
+            out,
+            csv,
+        } => {
+            let prop_spec = resolve_prop_spec(preset.as_deref(), spec.as_deref(), diam, blades)?;
+            let (summary, table) = solver.sweep_open_water_curve(
+                &prop_spec,
+                &PropPolarConfig {
+                    j_min,
+                    j_max,
+                    n_points,
+                    eta_shaft: 0.98,
+                    eval: PropEvalConfig {
+                        n_rps: rps,
+                        ..PropEvalConfig::default()
+                    },
+                },
+            )?;
+            if let Some(p) = &out {
+                table.save_json(p)?;
+            }
+            if let Some(p) = &csv {
+                table.save_csv(p)?;
+            }
+            if json_mode {
+                emit_json(&json!({
+                    "summary": summary,
+                    "table_json": out,
+                    "csv": csv,
+                    "rows": table.rows,
+                }))
+            } else {
+                println!(
+                    "Propeller Open-Water Polar `{}` ({}) — peak eta_O={:.4} @ J={:.3} (AE/A0={:.3})",
+                    prop_spec.name, summary.backend, summary.peak_eta_o, summary.best_j, summary.ae_a0
+                );
+                Ok(())
+            }
+        }
+
+        PropCmd::Opt {
+            preset,
+            spec,
+            diam,
+            blades,
+            rps,
+            j_adv,
+            kt_target,
+            vary_camber,
+            max_iters,
+            check_fd,
+            out,
+        } => {
+            let prop_spec = resolve_prop_spec(preset.as_deref(), spec.as_deref(), diam, blades)?;
+            let (opt_spec, report) = solver.optimize_blade_schedules(
+                &prop_spec,
+                &PropOptConfig {
+                    kt_target,
+                    eval: PropEvalConfig {
+                        n_rps: rps,
+                        j_adv,
+                        ..PropEvalConfig::default()
+                    },
+                    kt_penalty: 300.0,
+                    cl_weight: 35.0,
+                    smoothness_weight: 0.05,
+                    vary_camber,
+                    check_fd,
+                    lbfgs: LbfgsConfig {
+                        max_iters,
+                        ..LbfgsConfig::default()
+                    },
+                },
+            )?;
+            if let Some(p) = &out {
+                opt_spec.save_json(p)?;
+            }
+            if json_mode {
+                emit_json(&json!({ "report": report, "optimized_prop": out }))
+            } else {
+                println!(
+                    "@grad Propeller Optimization ({}) — KT: {:.4} -> {:.4} (target {:.4}), eta_O: {:.4} -> {:.4}",
+                    report.backend,
+                    report.initial_kt,
+                    report.final_kt,
+                    report.kt_target,
+                    report.initial_eta_o,
+                    report.final_eta_o
+                );
+                Ok(())
+            }
+        }
+
+        PropCmd::Mesh {
+            input,
+            out,
+            diam,
+            nu,
+            nv,
+            te_min_mm,
+            single_blade,
+        } => {
+            let p_in = Path::new(&input);
+            let prop_spec = if p_in.is_file() || input.ends_with(".json") {
+                PropSpec::load_json(p_in)?
+            } else {
+                resolve_prop_spec(Some(input.as_str()), None, diam, 5)?
+            };
+            let mesh = solver.build_blade_mesh(&prop_spec, nu, nv, te_min_mm, !single_blade)?;
+            let audit = mesh.audit();
+            mesh.write_binary_stl(&out)?;
+            if json_mode {
+                emit_json(&json!({
+                    "stl": out,
+                    "prop_name": prop_spec.name,
+                    "mesh_audit": audit,
+                }))
+            } else {
+                println!(
+                    "Wrote propeller blade mesh {} ({} tris, vol={:.6} m^3, watertight={})",
+                    out.display(),
+                    audit.triangle_count,
+                    audit.enclosed_volume,
+                    audit.is_watertight
+                );
+                Ok(())
+            }
+        }
+    }
+}
+
+fn run_self_prop(backend: BackendArg, json_mode: bool, cmd: SelfPropCmd) -> Result<(), String> {
+    let rt = Runtime::new(backend.resolve(false)).map_err(|e| e.to_string())?;
+    let solver = SelfPropulsionSolver::new(&rt)?;
+    match cmd {
+        SelfPropCmd::Solve {
+            polar,
+            prop_table,
+            diam,
+            rho,
+            wake_frac,
+            thrust_ded,
+            eta_r,
+            sfc,
+            out,
+            csv,
+        } => {
+            let res_tbl = TableArtifact::load_json(&polar)?;
+            let speeds = SelfPropulsionSolver::speeds_from_resistance_table(
+                &res_tbl,
+                wake_frac,
+                thrust_ded,
+                eta_r,
+                sfc,
+            )?;
+            let curve = if let Some(pt) = &prop_table {
+                let pt_art = TableArtifact::load_json(pt)?;
+                PropQuadraticCurve::from_prop_table(&pt_art)?
+            } else {
+                PropQuadraticCurve::wageningen_b4_70(diam, rho)
+            };
+            let (summary, points, table) = solver.solve_operating_points(&speeds, curve)?;
+            if let Some(p) = &out {
+                table.save_json(p)?;
+            }
+            if let Some(p) = &csv {
+                table.save_csv(p)?;
+            }
+            if json_mode {
+                emit_json(&json!({
+                    "summary": summary,
+                    "operating_points": points,
+                    "table_json": out,
+                    "csv": csv,
+                }))
+            } else {
+                println!(
+                    "ITTC-78 Self-Propulsion ({}) — {} speeds, max={:.1} RPM, max P_B={:.1} W, peak eta_D={:.4}",
+                    summary.backend, summary.n_speeds, summary.max_rpm, summary.max_pb_w, summary.peak_eta_d
+                );
+                Ok(())
+            }
+        }
+    }
 }
 
 fn emit_json<T: serde::Serialize>(val: &T) -> Result<(), String> {
