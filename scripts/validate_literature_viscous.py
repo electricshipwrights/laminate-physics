@@ -105,6 +105,8 @@ def settle_and_sample_fx(pdir: str, ddir: str, st0: np.ndarray, dims: tuple, cfg
             if not np.all(np.isfinite(st_cur)):
                 raise RuntimeError("non-finite state")
             d_last = run_diag_metal(ddir, st_cur, dims, cfg, is_sdf=True)
+            if not math.isfinite(d_last["fx"]):
+                raise RuntimeError(f"non-finite fx: {d_last['fx']}")
             fxs.append(d_last["fx"])
             append_tail(cur_out, cur_in, dims, cfg)
     except subprocess.CalledProcessError as e:

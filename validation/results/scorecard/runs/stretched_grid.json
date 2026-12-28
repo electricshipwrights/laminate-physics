@@ -1,9 +1,9 @@
 {
  "suite": "stretched_grid",
- "started_utc": "2026-12-27T16:16:54Z",
- "git_sha": "de5334d24cf387f2c54affbc3bc363c4f5641acf",
- "sources_dirty": true,
- "sources_digest": "dbc7ebcd405e9258119f",
+ "started_utc": "2026-12-28T01:47:33Z",
+ "git_sha": "775cb907989e6ea23d02b3a5a04a9ae7eeb272c8",
+ "sources_dirty": false,
+ "sources_digest": "bfe95619549e3aa7f116",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,10 +13,14 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_stretched_grid.py --json-out validation/results/scorecard/raw/stretched_grid.json",
- "wall_s": 329.9,
+ "wall_s": 416.8,
  "exit_code": 0,
  "status": "ok",
  "status_lines": [
+  {
+   "status": "pass",
+   "text": "if1_sdf_stretched_plic_advect | C99 vs Metal max_rel=7.819e-06"
+  },
   {
    "status": "pass",
    "text": "if2_sdf_stretched_mom_sa_predict | C99 vs Metal max_rel=4.748e-09"
@@ -24,6 +28,14 @@
   {
    "status": "pass",
    "text": "if2_sdf_stretched_mom_les_predict | C99 vs Metal max_rel=4.748e-09"
+  },
+  {
+   "status": "pass",
+   "text": "if2_sdf_stretched_mom_sst_predict | C99 vs Metal max_rel=2.083e-07"
+  },
+  {
+   "status": "pass",
+   "text": "if2_sdf_stretched_mom_sst_visc | C99 vs Metal max_rel=2.083e-07"
   },
   {
    "status": "pass",
@@ -47,11 +59,27 @@
   },
   {
    "status": "pass",
+   "text": "if5_sdf_stretched_plic_vof_vel_step | C99 vs Metal max_rel=5.139e-06"
+  },
+  {
+   "status": "pass",
    "text": "if6_sdf_stretched_two_phase_forces | C99 vs Metal max_rel=4.738e-09"
   },
   {
    "status": "pass",
+   "text": "sk1_stretched_plic_advect | C99 vs Metal max_rel=2.066e-06"
+  },
+  {
+   "status": "pass",
    "text": "sk2_stretched_mom_sa_predict | C99 vs Metal max_rel=4.748e-09"
+  },
+  {
+   "status": "pass",
+   "text": "sk2_stretched_mom_sst_predict | C99 vs Metal max_rel=2.083e-07"
+  },
+  {
+   "status": "pass",
+   "text": "sk2_stretched_mom_sst_visc | C99 vs Metal max_rel=2.083e-07"
   },
   {
    "status": "pass",
@@ -79,8 +107,40 @@
   },
   {
    "status": "pass",
-   "text": "Uniform-limit stretched(dx,dx,dx)==uniform(dx) | max_rel=0.000e+00"
+   "text": "IF-Stretched-SST | 10+10 aux-checkpoint diff=0.000e+00"
+  },
+  {
+   "status": "pass",
+   "text": "SK-Stretched-SST | 10+10 aux-checkpoint diff=0.000e+00"
+  },
+  {
+   "status": "pass",
+   "text": "Newton-3rd oblique wall shear if2_sdf_stretched_mom_sst_predict | sink=0.20559 N vs if6=0.20559 N (rel=3.981e-06)"
+  },
+  {
+   "status": "pass",
+   "text": "Newton-3rd oblique wall shear if2_sdf_stretched_mom_sst_visc | sink=0.20559 N vs if6=0.20559 N (rel=3.981e-06)"
+  },
+  {
+   "status": "pass",
+   "text": "Uniform-limit if5_sdf_stretched_vel_correct | max_rel=0.000e+00"
+  },
+  {
+   "status": "pass",
+   "text": "Uniform-limit if5_sdf_stretched_plic_vof_vel_step | max_rel=7.230e-26"
+  },
+  {
+   "status": "pass",
+   "text": "Uniform-limit if2_sdf_stretched_mom_sst_predict | max_rel=1.078e-13"
+  },
+  {
+   "status": "pass",
+   "text": "Uniform-limit sk2_stretched_mom_sst_predict | max_rel=0.000e+00"
+  },
+  {
+   "status": "pass",
+   "text": "Uniform-limit sk1_stretched_plic_advect | max_rel=0.000e+00"
   }
  ],
- "result_sha256": "07b7c17cb2562d5942dc424f6b267480656eaf11e94f9068239cf9ae779bd898"
+ "result_sha256": "a80706ce958bc338566c791fa8ecc2f62c9350d4758730ded129a4d4b23273dc"
 }

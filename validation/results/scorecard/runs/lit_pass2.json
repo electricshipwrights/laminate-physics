@@ -1,9 +1,9 @@
 {
  "suite": "lit_pass2",
- "started_utc": "2026-12-28T00:49:48Z",
- "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
+ "started_utc": "2026-12-28T01:38:32Z",
+ "git_sha": "775cb907989e6ea23d02b3a5a04a9ae7eeb272c8",
  "sources_dirty": false,
- "sources_digest": "209b1ce7818b3e7e5cd2",
+ "sources_digest": "f23615490f075404c6b5",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,26 +13,9 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_literature_pass2.py --json-out validation/results/scorecard/raw/lit_pass2.json",
- "wall_s": 348.4,
+ "wall_s": 539.9,
  "exit_code": 0,
  "status": "ok",
- "status_lines": [
-  {
-   "status": "pass",
-   "text": "2 SUITE 1: 3D WINGS & MARINE RUDDERS (`lam_hullwave` VLM C99)"
-  },
-  {
-   "status": "pass",
-   "text": "2 SUITE 2: GLASGOW SWATH 3 & SWATH 1 (Chun 1988) — `lam_interfoam`"
-  },
-  {
-   "status": "pass",
-   "text": "2 SUITE 3: DTMB 5415 STATIC DRIFT & ROLL DECAY + ONRT 5613 (`lam_seakeeping`)"
-  },
-  {
-   "status": "pass",
-   "text": "2 SUITE 4: DTMB SERIES 62 (4667-1) & USNA N15 STEPPED PLANING (`lam_seakeeping`)"
-  }
- ],
- "result_sha256": "e933556daca6779950d4371ebe49d832025a15e12ec618c44c22528688cf3e0c"
+ "status_lines": [],
+ "result_sha256": "adbe670f4087c3568d858cb0858ebaf935ec4d96edd61cd9f373ecd8cd009010"
 }

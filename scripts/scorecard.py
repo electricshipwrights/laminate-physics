@@ -32,6 +32,7 @@ import platform
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -50,7 +51,7 @@ SCHEMA = 1
 
 _STATUS_RE = re.compile(r"\[\s*(PASS|FAIL|MET|MISS|GAP|SKIP)\s*\]\s*(.*)")
 _ARROW_RE = re.compile(r"\s*(?:->|>>)\s*(\S.*?)\s+(PASSED|FAILED)\b(.*)")
-_WORD_RE = re.compile(r"\s*(?:(?:->|>>)\s*)?(PASS|FAIL):?\s+(\S.*)")
+_WORD_RE = re.compile(r"\s*(?:(?:->|>>)\s*)?(PASS|FAIL)(?!\s+\d+\s+SUITE\b):?\s+(\S.*)")
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 _GOOD = {"PASS", "MET"}
 _BAD = {"FAIL", "MISS", "GAP"}
@@ -68,11 +69,23 @@ def _load(rel_path: str):
         return json.load(f)
 
 
+def _write_text_atomic(rel_path: str, text: str) -> None:
+    dst = _abs(rel_path)
+    parent = os.path.dirname(dst)
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".tmp_", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp_path, dst)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+
 def _dump(rel_path: str, obj) -> None:
-    os.makedirs(os.path.dirname(_abs(rel_path)), exist_ok=True)
-    with open(_abs(rel_path), "w", encoding="utf-8") as f:
-        json.dump(obj, f, indent=1, ensure_ascii=False)
-        f.write("\n")
+    _write_text_atomic(rel_path, json.dumps(obj, indent=1, ensure_ascii=False) + "\n")
 
 
 def _git(*args: str) -> str:
@@ -100,7 +113,8 @@ def resolve_lam_bin() -> tuple[str, bool]:
     env = os.environ.get("LAM_BIN", "")
     if env:
         return env, bool(pin) and pin in os.path.basename(env)
-    cached = sorted(glob.glob(os.path.expanduser(f"~/.cache/laminate-physics-bazel/lam-bin/lam-*-{pin}"))) if pin else []
+    bin_cache = os.environ.get("LAM_BAZEL_BIN_CACHE", "").strip() or os.path.expanduser("~/.cache/laminate-physics-bazel/lam-bin")
+    cached = sorted(glob.glob(os.path.join(bin_cache, f"lam-*-{pin}"))) if pin else []
     if cached:
         return cached[0], True
     from lam_cli import find_lam_bin
@@ -167,10 +181,16 @@ def source_files(suite: Suite) -> list[str]:
             files.add(src)
     closure = script_closure(suite.script)
     files.update(closure)
-    text = "".join(open(_abs(p), encoding="utf-8").read() for p in closure)
-    for lit in sorted(glob.glob(_abs("validation/literature/*.json"))):
-        if f'"{os.path.basename(lit)}"' in text:
-            files.add(os.path.relpath(lit, REPO))
+    chunks = []
+    for p in closure:
+        with open(_abs(p), encoding="utf-8") as f:
+            chunks.append(f.read())
+    text = "".join(chunks)
+    for pat in ("validation/literature/*.json", "lam_*/*_ref.json", "lam_*/*_exp.json"):
+        for ref_file in sorted(glob.glob(_abs(pat))):
+            bname = os.path.basename(ref_file)
+            if f'"{bname}"' in text or f"'{bname}'" in text:
+                files.add(os.path.relpath(ref_file, REPO))
     return sorted(f.replace(os.sep, "/") for f in files)
 
 
@@ -183,10 +203,13 @@ def _sha256(rel_path: str) -> str:
 
 
 def baseline_sections(suite: Suite) -> list[str]:
-    """Top-level sections of validation/baselines.json the runner names (its gates and regression bounds).
+    """Top-level sections of validation/baselines.json the runner (or its imported helpers) names.
     Hashing only these keeps an unrelated edit to that file from marking every suite stale."""
-    with open(_abs(f"scripts/{suite.script}"), encoding="utf-8") as f:
-        text = f.read()
+    chunks = []
+    for p in script_closure(suite.script):
+        with open(_abs(p), encoding="utf-8") as f:
+            chunks.append(f.read())
+    text = "".join(chunks)
     return sorted(k for k, v in _load(BASELINES).items() if isinstance(v, dict) and k != "scorecard_targets" and (f'"{k}"' in text or f"'{k}'" in text))
 
 
@@ -207,6 +230,8 @@ def sources_digest(suite: Suite) -> str:
 def sources_dirty(suite: Suite) -> bool:
     """Whether what the suite measures differs from the commit in `git_sha`: an uncommitted edit to one of
     its source files, or to one of the baselines.json sections it reads."""
+    if _git("rev-parse", "--is-inside-work-tree") != "true":
+        return False
     if _git("status", "--porcelain", "--", *source_files(suite)):
         return True
     sections = baseline_sections(suite)
@@ -441,7 +466,7 @@ def result_problem(suite: Suite, meta: dict) -> str:
     if not suite.raw_path or meta["status"] not in ("ok", "failed"):
         return ""
     if meta.get("result_unwritten") or not os.path.isfile(_abs(suite.raw_path)):
-        return f"the run did not write {suite.raw_path}" if suite.extract or meta["status"] == "ok" else ""
+        return f"the run did not write {suite.raw_path}" if meta["status"] == "ok" else ""
     if meta.get("result_sha256") and _sha256(suite.raw_path) != meta["result_sha256"]:
         return f"{suite.raw_path} has changed since this suite was recorded; re-run it with `python3 scripts/scorecard.py run --only {suite.id}`"
     return ""
@@ -469,7 +494,7 @@ def score_suite(suite: Suite, ctx: Ctx) -> dict:
     problem = result_problem(suite, meta)
     if problem:
         entry["extract_error"] = problem
-    elif suite.extract and run["status"] in ("ok", "failed"):
+    elif suite.extract and run["status"] in ("ok", "failed") and not meta.get("result_unwritten") and os.path.isfile(_abs(suite.raw_path)):
         try:
             checks = list(suite.extract(_load(suite.raw_path), ctx))
         except (OSError, ValueError, KeyError, TypeError, IndexError) as e:
@@ -579,6 +604,10 @@ def _variant_groups(checks: list[dict]) -> list[list[dict]]:
     return list(groups.values())
 
 
+def _md_cell(text: str) -> str:
+    return " ".join(text.splitlines()).replace("|", r"\|")
+
+
 def _check_table(checks: list[dict]) -> list[str]:
     out: list[str] = []
     plain = [c for c in checks if not c.get("variant")]
@@ -586,7 +615,7 @@ def _check_table(checks: list[dict]) -> list[str]:
         out += ["| Check | Measured | Reference | Error | Target | |", "|---|---:|---:|---:|---:|---|"]
         for c in plain:
             units = f" {c['units']}" if c.get("units") else ""
-            out.append(f"| {c['label']} | {_num(c.get('measured'))}{units} | {_num(c.get('reference'))} | {_err(c)} | {_target(c)} | {_MARK[c['status']]} |")
+            out.append(f"| {_md_cell(c['label'])} | {_num(c.get('measured'))}{units} | {_num(c.get('reference'))} | {_err(c)} | {_target(c)} | {_MARK[c['status']]} |")
     groups = _variant_groups(checks)
     if groups:
         variants = list(dict.fromkeys(c["variant"] for g in groups for c in g))
@@ -594,7 +623,7 @@ def _check_table(checks: list[dict]) -> list[str]:
             out.append("")
         out.append("One row per case, one column per pipeline: measured value and error against the reference. Bold misses the target.")
         out.append("")
-        out.append("| Case | Reference | Target | " + " | ".join(variants) + " |")
+        out.append("| Case | Reference | Target | " + " | ".join(_md_cell(v) for v in variants) + " |")
         out.append("|---|---:|---:|" + "---:|" * len(variants))
         for g in groups:
             by_variant = {c["variant"]: c for c in g}
@@ -611,7 +640,7 @@ def _check_table(checks: list[dict]) -> list[str]:
                     text = f"{_num(c['measured'])} ({_err(c)})" if _err(c) else _num(c["measured"])
                     cells.append(f"**{text}**" if c["status"] == "miss" else text)
             label = first["label"].split(RUN_FAILED)[0]
-            out.append(f"| {label} | {_num(first.get('reference'))}{units} | {_target(first)} | " + " | ".join(cells) + " |")
+            out.append(f"| {_md_cell(label)} | {_num(first.get('reference'))}{units} | {_target(first)} | " + " | ".join(cells) + " |")
     return out
 
 
@@ -754,7 +783,7 @@ def render(card: dict) -> str:
         add("|---|---|---:|---:|---:|---:|---:|")
         ranked = sorted(misses, key=lambda sc: -_miss_size(sc[1]))
         for s, c in ranked[:MAX_GAP_ROWS]:
-            label = c["label"] + (f" ({c['variant']})" if c.get("variant") else "")
+            label = _md_cell(c["label"] + (f" ({c['variant']})" if c.get("variant") else ""))
             add(f"| [{s['id']}](#{s['id']}) | {label} | {_num(c.get('measured'))} | {_num(c.get('reference'))} | {_err(c)} | {_target(c)} | {_miss_size(c):.1f} |")
         if len(ranked) > MAX_GAP_ROWS:
             add("")
@@ -811,8 +840,7 @@ def render(card: dict) -> str:
 
 def cmd_render(_args) -> int:
     text = render(_load(SCORECARD_JSON))
-    with open(_abs(SCORECARD_MD), "w", encoding="utf-8") as f:
-        f.write(text)
+    _write_text_atomic(SCORECARD_MD, text)
     print(f"wrote {SCORECARD_MD}")
     return 0
 
@@ -848,7 +876,11 @@ def cmd_check(_args) -> int:
         fresh = build_scorecard()
         if recorded != json.loads(json.dumps(fresh)):
             problems.append(f"{SCORECARD_JSON} does not match the recorded results; run `python3 scripts/scorecard.py score render`")
-        md = open(_abs(SCORECARD_MD), encoding="utf-8").read() if os.path.isfile(_abs(SCORECARD_MD)) else ""
+        if os.path.isfile(_abs(SCORECARD_MD)):
+            with open(_abs(SCORECARD_MD), encoding="utf-8") as f:
+                md = f.read()
+        else:
+            md = ""
         if md != render(recorded):
             problems.append(f"{SCORECARD_MD} does not match {SCORECARD_JSON}; run `python3 scripts/scorecard.py render`")
         for s in fresh["suites"]:
@@ -900,8 +932,13 @@ def cmd_stale(args) -> int:
 
 
 def cmd_diff(args) -> int:
-    old = json.load(open(args.old, encoding="utf-8"))
-    new = json.load(open(args.new, encoding="utf-8")) if args.new else _load(SCORECARD_JSON)
+    with open(args.old, encoding="utf-8") as f:
+        old = json.load(f)
+    if args.new:
+        with open(args.new, encoding="utf-8") as f:
+            new = json.load(f)
+    else:
+        new = _load(SCORECARD_JSON)
     # Check ids are unique within a suite only (two suites may both report `suboff.rest_buoyancy`).
     old_checks = {f"{s['id']}/{c['id']}": c for s in old["suites"] for c in s["checks"]}
     new_checks = {f"{s['id']}/{c['id']}": c for s in new["suites"] for c in s["checks"]}

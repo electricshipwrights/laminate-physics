@@ -53,7 +53,7 @@ SOLVER_SOURCES = {
     "seakeeping": ("lam_seakeeping", "lam_sdf_brick", "lam_sdf_foil"),
     "sk_ad": ("lam_seakeeping",),
     "geometry": ("lam_hydro", "lam_hullwave", "lam_sdf_brick"),
-    "multi": ("lam_hydro", "lam_kochin", "lam_hullwave", "lam_interfoam", "lam_seakeeping", "lam_les"),
+    "multi": ("lam_hydro", "lam_kochin", "lam_hullwave", "lam_interfoam", "lam_seakeeping", "lam_les", "lam_sdf_brick", "lam_sdf_foil"),
 }
 SOLVER_TITLE = {
     "hydro": "`lam_hydro` — hydrostatics",
@@ -396,7 +396,7 @@ def u1_foil(raw: dict, ctx: Ctx) -> Iterator[Check]:
                     if abs(row["CL_efd"]) > 0.05:
                         yield rel(f"{tag}.cl", f"{name} section C_L at α = {a:g}°, {cells}", row["CL"], row["CL_efd"], g["naca_cl_rel"], variant=variant,
                                   solver="interfoam", target_source=src + "naca_cl_rel")
-                    else:  # a symmetric section at zero incidence: the reference is zero, so report the absolute value
+                    else:  # near-zero reference lift (e.g. symmetric section at 0° or cambered section near zero-lift angle): report absolute error
                         yield absolute(f"{tag}.cl", f"{name} section C_L at α = {a:g}°, {cells}", row["CL"], row["CL_efd"], variant=variant, solver="interfoam")
                     yield rel(f"{tag}.cd", f"{name} section C_D at α = {a:g}°, {cells}", row["CD"], row["CD_efd"], g["naca_cd_rel"], variant=variant,
                               solver="interfoam", target_source=src + "naca_cd_rel")
@@ -404,7 +404,16 @@ def u1_foil(raw: dict, ctx: Ctx) -> Iterator[Check]:
         ar = w["AR"]
         yield rel(f"helmbold.ar{ar:g}.cl", f"Rectangular NACA 0012 wing, AR = {ar:g}: C_L at α = 5° vs Helmbold", w["CL_a5"], w["CL_helmbold"], g["helmbold_wing_cl_rel"],
                   ref=REF_ANALYTIC, solver="interfoam", target_source=src + "helmbold_wing_cl_rel")
-    for row in (raw.get("freesurface") or {}).get("depths", []):
+    for grid, sec in sorted((raw.get("amc0009") or {}).items()):
+        for row in sec.get("points", []):
+            a = row["alpha_deg"]
+            tag = f"amc0009.{grid}.a{a:g}"
+            head = f"AMC tapered NACA 0009 hydrofoil (Zarruk et al. 2014), α = {a:g}°, {sec['c_mean_cells']:g} cells per mean chord:"
+            yield rel(f"{tag}.cl", f"{head} C_L", row["CL"], row["CL_efd"], g["amc_naca0009_cl_rel"], solver="interfoam", target_source=src + "amc_naca0009_cl_rel")
+            yield rel(f"{tag}.cm", f"{head} C_M", row["CM"], row["CM_efd"], g["amc_naca0009_cm_rel"], solver="interfoam", target_source=src + "amc_naca0009_cm_rel")
+            yield rel(f"{tag}.cd", f"{head} C_D with the mounting disk", row["CD_plus_disk"], row["CD_efd"], ctx.targets["resistance_rel"], solver="interfoam",
+                      target_source="scorecard_targets.resistance_rel")
+    for row in ((raw.get("freesurface") or {}).get("depths") or [])[1:]:  # the first depth (h/c = 2.5) is the deep reference the ratio is formed against
         h = row["h_over_c"]
         yield rel(f"ppw.h{_p(h)}", f"Submerged foil lift ratio C_L/C_L,deep at h/c = {h:g} vs Parkin, Perry and Wu / Wadlin", row["CL_ratio"],
                   row["biplane_ratio"], g["parkin_perry_wu_lift_ratio_rel"], ref=REF_ANALYTIC, solver="interfoam",
@@ -416,11 +425,11 @@ def kw_sst(raw: dict, ctx: Ctx) -> Iterator[Check]:
     res = raw["results"]
     waves = res.get("waves60s")
     if waves:
-        floor = 1.0 - ctx.gates["S1_seakeeping"]["irregular_hs_rel"]
+        tol = ctx.gates["S1_seakeeping"]["irregular_hs_rel"]
         for mode in ("sa", "sst"):
             if mode in waves:
-                yield bound(f"waves60s.hs_retention.{mode}", "Irregular head sea, 60 s: significant wave height kept at midship", waves[mode]["Hs_retention"], ">=", floor,
-                            ref=REF_ANALYTIC, variant=_MODE_NAME[mode], solver="seakeeping", target_source="future_phase_gates.S1_seakeeping.irregular_hs_rel")
+                yield rel(f"waves60s.hs_retention.{mode}", "Irregular head sea, 60 s: significant wave height kept at midship", waves[mode]["Hs_retention"], 1.0, tol,
+                          ref=REF_ANALYTIC, variant=_MODE_NAME[mode], solver="seakeeping", target_source="future_phase_gates.S1_seakeeping.irregular_hs_rel")
     hb = res.get("hb5")
     if hb:
         for mode, m in hb["models"].items():
@@ -552,11 +561,21 @@ def lit_viscous(raw: dict, ctx: Ctx) -> Iterator[Check]:
             yield from _per_closure(f"suboff.drag.{_p(kn, '.2f')}kn", f"DARPA SUBOFF AFF-1 drag at {kn:.2f} kn (single phase)", row, "R_{tag}_N",
                                     row["R_efd_N"], t["resistance_rel"], solver="interfoam", **res_t)
 
+    hull_names = {
+        "series60_cb060": "Series 60 C_B = 0.60",
+        "dsyhs_sysser01": "DSYHS Sysser 01",
+        "kcs": "KCS",
+        "dtc": "DTC",
+        "kvlcc2": "KVLCC2",
+    }
+    seen_bricks: set[str] = set()
     for label, row in (suites.get("interfoam") or {}).items():
         name = label.replace("_", " ").replace("Fn0", "Fn 0.").replace("FridsmaA V4", "Fridsma A V/√L = 4, fixed +4° trim")
         slug = _slug(label)
-        if label != "FridsmaA_V4":  # pitched at the static waterline, so its rest buoyancy is not the upright displacement
-            yield rel_err(f"hulls.{slug}.rest_buoyancy", f"{name} rest buoyancy", row["rest_buoy_err"], t["rest_buoyancy_rel"],
+        brick = row.get("brick", slug)
+        if label != "FridsmaA_V4" and brick not in seen_bricks:  # rest state does not depend on speed; Fridsma A is pitched +4°
+            seen_bricks.add(brick)
+            yield rel_err(f"hulls.{_slug(brick)}.rest_buoyancy", f"{hull_names.get(brick, name)} rest buoyancy", row["rest_buoy_err"], t["rest_buoyancy_rel"],
                           ref=REF_ANALYTIC, solver="interfoam", target_source="scorecard_targets.rest_buoyancy_rel")
         yield from _per_closure(f"hulls.{slug}.rt", f"{name} total resistance", row, "R_{tag}_N", row["R_efd_N"], t["resistance_rel"], solver="interfoam", **res_t)
 
@@ -694,6 +713,20 @@ def stretched_grid(raw: dict, ctx: Ctx) -> Iterator[Check]:
             yield info(f"series62.{tag}.trim", f"{head} trim (no deep-water reference on file)", row["trim_deg"], units="deg", solver="seakeeping")
 
 
+def irregular_head(raw: dict, ctx: Ctx) -> Iterator[Check]:
+    tol = ctx.gates["S1_seakeeping"]["irregular_hs_rel"]
+    hs_ratio = raw["wave_only"]["probes"]["mid"]["hs_ratio"]
+    yield rel("head_sea_tank.midship_hs", "Head-sea tank: midship H_s / target H_s", hs_ratio, 1.0, tol, ref=REF_ANALYTIC,
+              solver="seakeeping", target_source="future_phase_gates.S1_seakeeping.irregular_hs_rel")
+
+
+def irregular_basin(raw: dict, ctx: Ctx) -> Iterator[Check]:
+    tol = ctx.gates["S1_seakeeping"]["irregular_hs_rel"]
+    for name, sea in raw["wave_only"].items():
+        yield rel(f"{_slug(name)}.midship_hs", f"{name}: midship H_s / target H_s", sea["probes"]["mid"]["hs_ratio"], 1.0, tol, ref=REF_ANALYTIC,
+                  solver="seakeeping", target_source="future_phase_gates.S1_seakeeping.irregular_hs_rel")
+
+
 # ---------------------------------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------------------------------
@@ -709,6 +742,7 @@ SUITES: tuple[Suite, ...] = (
         "run_validation.py",
         no_metal_args=("--backend", "c"),
         tier="fast",
+        extra_sources=("lam_hydro",),
     ),
     Suite(
         "kelvin_wake",
@@ -816,13 +850,13 @@ SUITES: tuple[Suite, ...] = (
         "Stokes wave retention and SPHERIC Test 2 / MARIN dam break",
         "interfoam",
         "run_interfoam_les_validation.py",
-        args=("--suite", "all"),
+        args=("--suite", "all", "--include-plic"),
         result_path="lam_interfoam/les_validation_results.json",
         extract=_legacy("interfoam", _interfoam_ref, "interfoam"),
     ),
     Suite("interfoam_dambreak", "Dam break with column vs Martin and Moyce", "interfoam", "run_interfoam_dambreak.py", result_path="lam_interfoam/dambreak_results.json"),
     Suite("interfoam_sdf", "SDF cut-cell pipeline: buoyancy, Wigley drag, H105 foil", "interfoam", "validate_interfoam_sdf.py", args=("--strict",)),
-    Suite("sdf_grid", "SDF grid-convergence studies A-F", "interfoam", "validate_sdf_grid_convergence.py", args=("--strict",)),
+    Suite("sdf_grid", "SDF grid-convergence studies A-F", "interfoam", "validate_sdf_grid_convergence.py", args=("--strict",), extra_sources=("lam_les",)),
     Suite(
         "u1_foil",
         "U1 viscous hydrofoils: NACA 0012/2412, Helmbold wings, submerged foil",
@@ -832,9 +866,25 @@ SUITES: tuple[Suite, ...] = (
         json_flag="--json-out",
         extract=u1_foil,
     ),
-    Suite("kw_sst", "k-omega SST: parity, 60 s irregular sea, foils, HB-5, DTMB 5415", "interfoam", "validate_kw_sst.py", json_flag="--json-out", extract=kw_sst),
+    Suite(
+        "kw_sst",
+        "k-omega SST: parity, 60 s irregular sea, foils, HB-5, DTMB 5415",
+        "interfoam",
+        "validate_kw_sst.py",
+        json_flag="--json-out",
+        bricks=("hummingbird", "dtmb5415"),
+        extract=kw_sst,
+        extra_sources=("lam_seakeeping",),
+    ),
     Suite("cavitation", "Schnerr-Sauer cavitation on NACA 0015", "interfoam", "validate_cavitation.py", json_flag="--json-out", extract=cavitation),
-    Suite("high_speed_cfl", "Adaptive-CFL stepping at 10-15 m/s", "interfoam", "validate_high_speed_cfl.py"),
+    Suite(
+        "high_speed_cfl",
+        "Adaptive-CFL stepping at 10-15 m/s",
+        "interfoam",
+        "validate_high_speed_cfl.py",
+        bricks=("hummingbird", "usna_n15"),
+        extra_sources=("lam_seakeeping",),
+    ),
     Suite(
         "lit_viscous",
         "Literature pass 1: SUBOFF, six ship hulls, Wadlin foil, KCS / S-175 / Fridsma in waves",
@@ -889,6 +939,7 @@ SUITES: tuple[Suite, ...] = (
         "run_seakeeping_irregular.py",
         args=("--tank", "head"),
         result_path="lam_seakeeping/irregular_results.json",
+        extract=irregular_head,
     ),
     Suite(
         "irregular_basin",
@@ -897,11 +948,10 @@ SUITES: tuple[Suite, ...] = (
         "run_seakeeping_irregular.py",
         args=("--tank", "basin"),
         result_path="lam_seakeeping/irregular_basin_results.json",
-        extract=_legacy("irregular", lambda _l: REF_ANALYTIC, "irregular"),
-        notes="Scored together with the head-sea tank, so run `irregular_head` first.",
+        extract=irregular_basin,
     ),
     Suite("seakeeping_6dof", "6-DOF rigid body: roll decay, oblique waves, buoy spectra", "seakeeping", "validate_seakeeping_6dof.py", args=("--backend", "metal"), no_metal_args=("--backend", "c")),
-    Suite("seakeeping_fsi", "Differentiable FSI rollout vs finite differences", "sk_ad", "validate_seakeeping_fsi.py", no_metal_args=(), tier="fast"),
+    Suite("seakeeping_fsi", "Differentiable FSI rollout vs finite differences", "sk_ad", "validate_seakeeping_fsi.py", no_metal_args=(), tier="fast", extra_sources=("lam_vof",)),
 )
 
 # Runners deliberately left out, with the reason. `scorecard.py check` reads this.

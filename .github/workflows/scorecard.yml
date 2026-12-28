@@ -53,7 +53,7 @@ jobs:
           case "$SUITES" in
             stale) selection=(--stale) ;;
             all)   selection=() ;;
-            *)     selection=(--only "$SUITES") ;;
+            *)     selection=(--only="$SUITES") ;;
           esac
           # A suite that fails is a result to record, not a reason to drop the others.
           python3 scripts/scorecard.py all "${selection[@]}" || echo "::warning::at least one suite failed or could not be scored; see validation/SCORECARD.md"

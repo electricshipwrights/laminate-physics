@@ -643,6 +643,11 @@ def main():
         action="store_true",
         help="Append consistent mass-momentum Geometric PLIC (sa_plic, vreman_les_plic) results to existing JSON.",
     )
+    ap.add_argument(
+        "--include-plic",
+        action="store_true",
+        help="Also run consistent mass-momentum Geometric PLIC (sa_plic, vreman_les_plic) in the same pass.",
+    )
     args = ap.parse_args()
 
     lam_bin = find_lam_bin(ROOT)
@@ -650,7 +655,7 @@ def main():
     vol_violations = []
     accuracy_violations = []
 
-    if args.append_plic:
+    def run_plic_into(target):
         if args.suite in ("stokes", "fast", "all"):
             st_plic = run_stokes_suite(
                 lam_bin,
@@ -661,7 +666,7 @@ def main():
                     ("vreman_les_plic", "if1_plic_advect:1,if2_mom_les_visc:1,if3_prgh_rhs_init:1,if4_prgh_poisson:16,if5_vel_correct:1"),
                 ],
             )
-            data.setdefault("stokes_wave_31k", {}).setdefault("models", {}).update(st_plic["models"])
+            target.setdefault("stokes_wave_31k", {}).setdefault("models", {}).update(st_plic["models"])
         if args.suite in ("marin573k", "all"):
             m_plic = run_marin573k_les(
                 lam_bin,
@@ -673,7 +678,10 @@ def main():
                 cache_tag="lam_les_marin573k_plic",
                 model_label="marin573k/vreman_les_plic",
             )
-            data.setdefault("marin_573k", {})["vreman_les_plic"] = m_plic["vreman_les"]
+            target.setdefault("marin_573k", {})["vreman_les_plic"] = m_plic["vreman_les"]
+
+    if args.append_plic:
+        run_plic_into(data)
         with open(OUT_JSON, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
         print(f"\nAppended PLIC results to {OUT_JSON}!")
@@ -697,6 +705,8 @@ def main():
         )
     if args.suite in ("foil1m", "all"):
         data["foil_breaking_1m"] = run_foil1m_les(lam_bin, max_vol_drift=args.max_open_vol_drift, violations=vol_violations)
+    if args.include_plic:
+        run_plic_into(data)
 
     data["volume_drift_gate"] = {
         "max_rel_drift": args.max_vol_drift,

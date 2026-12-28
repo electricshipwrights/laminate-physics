@@ -83,6 +83,7 @@ def test_log_scraping_and_scrub() -> None:
         "  -> PASS Wadlin (1955) EFD gate: max_rel_err = 3.95% (<= 8%)",
         "  >> ALL LEVEL 2 BODY-FREE WAVE TESTS PASSED!",
         "ALL MILESTONE 6 SURFACE + WLS VALIDATION TESTS PASSED!",
+        "  PASS 2 SUITE 1: 3D WINGS & MARINE RUDDERS",
         "  Green water test: GW sub-tris = 126 (> 0 PASS)",
     ])
     lines = sc.parse_status_lines(log)
@@ -149,9 +150,10 @@ def test_render_orders_gaps_and_is_stable() -> None:
     assert gaps.index("big miss") < gaps.index("order") < gaps.index("small miss"), gaps
     assert "fine" not in gaps and "note" not in gaps
     assert "+17.0%" in md and "±15%" in md and "≥ 1" in md
-    # A miss that would round onto its target is printed with enough digits to show it is a miss.
-    near = suite("near", [reg.rel("n", "near", 115.02, 100.0, 0.15)])
-    assert "+15.02%" in sc.render({"schema": sc.SCHEMA, "summary": sc.summarize([near]), "suites": [near]})
+    # A miss that would round onto its target is printed with enough digits to show it is a miss, and pipes are escaped.
+    near = suite("near", [reg.rel("n", "near | pipe", 115.02, 100.0, 0.15)])
+    near_md = sc.render({"schema": sc.SCHEMA, "summary": sc.summarize([near]), "suites": [near]})
+    assert "+15.02%" in near_md and r"near \| pipe" in near_md, near_md
     print("  [PASS] render: deterministic, gap list sorted by overshoot, info rows excluded from totals")
 
 
@@ -201,7 +203,9 @@ def test_end_to_end_in_a_temporary_tree() -> None:
         with open(os.path.join(tmp, "scripts", "validate_fake.py"), "w") as f:
             f.write(textwrap.dedent(_FAKE_RUNNER))
         with open(os.path.join(tmp, "scripts", "fake_helper.py"), "w") as f:
-            f.write("DRAG = 112.0\n")
+            f.write("DRAG = 112.0\nREF = 'fake_ref.json'\nGATE = 'future_phase_gates'\n")
+        with open(os.path.join(tmp, "lam_hydro", "fake_ref.json"), "w") as f:
+            f.write('{"ref": 100.0}\n')
         with open(os.path.join(tmp, "lam_hydro", "hydro.lay"), "w") as f:
             f.write("// solver source\n")
         with open(os.path.join(tmp, "lam_hydro", "results.json"), "w") as f:
@@ -215,7 +219,8 @@ def test_end_to_end_in_a_temporary_tree() -> None:
             sc.REPO, reg.SUITES, reg.EXCLUDED = tmp, [fake], {}
             assert not sc.registry_problems(), sc.registry_problems()
             files = sc.source_files(fake)
-            assert sorted(files) == ["lam_hydro/hydro.lay", "laminate.toml", "scripts/fake_helper.py", "scripts/validate_fake.py"], files
+            assert sorted(files) == ["lam_hydro/fake_ref.json", "lam_hydro/hydro.lay", "laminate.toml", "scripts/fake_helper.py", "scripts/validate_fake.py"], files
+            assert sc.baseline_sections(fake) == ["future_phase_gates"]
 
             meta = sc.run_suite(fake, lam_bin="unused", pinned=False, host={})
             assert meta["status"] == "ok" and meta["exit_code"] == 0, meta
@@ -259,6 +264,17 @@ def test_end_to_end_in_a_temporary_tree() -> None:
             entry = sc.build_scorecard()["suites"][0]
             assert entry["run"]["status"] == "failed" and entry["checks"][0]["status"] == "miss", entry
             assert sc.stale_suites() == []
+
+            # A failed runner that crashes before writing its result file is recorded without an extract_error.
+            with open(os.path.join(tmp, "scripts", "validate_fake.py"), "w") as f:
+                f.write("import sys\nprint('[FAIL] crashed early')\nsys.exit(2)\n")
+            meta = sc.run_suite(failing, lam_bin="unused", pinned=False, host={})
+            assert meta["status"] == "failed" and "result_sha256" not in meta, meta
+            sc._dump(f"{sc.RUNS_DIR}/fake.json", meta)
+            with contextlib.redirect_stdout(io.StringIO()):
+                assert sc.cmd_score(None) == 0 and sc.cmd_render(None) == 0 and sc.cmd_check(None) == 0
+            crashed_entry = sc._load(sc.SCORECARD_JSON)["suites"][0]
+            assert crashed_entry["run"]["status"] == "failed" and "extract_error" not in crashed_entry and crashed_entry["checks"] == []
         finally:
             sc.REPO, reg.SUITES, reg.EXCLUDED = saved
     print("  [PASS] end to end: run, score, render, check; stale sources and edited results are detected")
