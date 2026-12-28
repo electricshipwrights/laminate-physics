@@ -1,9 +1,9 @@
 {
  "suite": "u1_foil",
- "started_utc": "2026-12-28T01:54:30Z",
- "git_sha": "775cb907989e6ea23d02b3a5a04a9ae7eeb272c8",
+ "started_utc": "2026-12-28T19:06:46Z",
+ "git_sha": "e16d838baa1691285398ed50e105e55c2abde06a",
  "sources_dirty": false,
- "sources_digest": "9131b691faa68a146ba0",
+ "sources_digest": "d3a7c7747541922e4d44",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,23 +13,9 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_viscous_hydrofoil.py --mode all --strict --json-out validation/results/scorecard/raw/u1_foil.json",
- "wall_s": 1262.4,
- "exit_code": 2,
- "status": "failed",
+ "wall_s": 1476.4,
+ "exit_code": 0,
+ "status": "ok",
  "status_lines": [],
- "result_sha256": "74912834649868e8b8225c1857e4da59884726280566c224691e5f055f8bcad3",
- "log_tail": [
-  "  h/c=1.000 (6.9s) | CL=+0.3675 (ratio=0.930 vs PPW/Wadlin 0.954, -2.5%) | CD=0.0329 | L/D= 11.2 | dVol=0.559%",
-  "  h/c=0.500 (7.0s) | CL=+0.3155 (ratio=0.798 vs PPW/Wadlin 0.842, -5.2%) | CD=0.0297 | L/D= 10.6 | dVol=0.392%",
-  "  h/c=0.375 (7.0s) | CL=+0.2881 (ratio=0.729 vs PPW/Wadlin 0.772, -5.6%) | CD=0.0281 | L/D= 10.2 | dVol=0.305%",
-  "=== U1_urans_foil Roadmap Gate Scorecard ===",
-  "  U1-2 NACA2412 c48: a=0 CL_err=9.2%, a=5 CL_err=8.5% (roadmap <= 3%; CD=0.0114 vs EFD 0.0062; use --fine for c=96)",
-  "  U1-3 Helmbold AR=4: CL_err=6.7% on the mean of 3 grid offsets (roadmap <= 3%, GAP); offset spread 10.7%; a=0 |CL| up to 0.100 on the shifted grids",
-  "  U1-3 Helmbold AR=6: CL_err=8.3% on the mean of 3 grid offsets (roadmap <= 3%, GAP); offset spread 12.9%; a=0 |CL| up to 0.113 on the shifted grids",
-  "  U1-5 AMC NACA 0009 (Re=1e6, a=2..6, mean of 3 grid offsets): CL max_rel=24.8% (roadmap <= 6%, GAP), CM max_rel=19.0% (roadmap <= 4%, GAP); offset spread up to CL 16.3%, CM 4.5%; CD+disk vs EFD +109%, +118%, +108% (reported, not gated)",
-  "  U1-4 Free-surface PPW/Wadlin (h/c=2.50..0.50): max_rel=5.2% (roadmap <= 10%, MET); h/c=0.375 diag=5.6%",
-  "Wrote JSON report: validation/results/scorecard/raw/u1_foil.json",
-  "U1_urans_foil regression gate FAILED:",
-  "  - NACA2412 c48 les a=5 CL_rel=0.085 > 0.08"
- ]
+ "result_sha256": "2b13c5aa5842aa3b123fb16a019c8eabbe56e24c9833130d04d852a70570ef54"
 }

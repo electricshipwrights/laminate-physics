@@ -1,9 +1,9 @@
 {
  "suite": "lit_viscous",
- "started_utc": "2026-12-28T08:02:07Z",
- "git_sha": "5adae7c76a17ff151abe9cd646b642956d2de19d",
- "sources_dirty": true,
- "sources_digest": "65d09e0a40fbcd1c7422",
+ "started_utc": "2026-12-28T19:31:23Z",
+ "git_sha": "e16d838baa1691285398ed50e105e55c2abde06a",
+ "sources_dirty": false,
+ "sources_digest": "70e58bfac3b0c3fa4f84",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,9 +13,9 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_literature_viscous.py --only suboff,interfoam,wet_transom,wadlin,seakeeping --json-out validation/results/scorecard/raw/lit_viscous.json",
- "wall_s": 2687.3,
+ "wall_s": 3160.7,
  "exit_code": 0,
  "status": "ok",
  "status_lines": [],
- "result_sha256": "fee772d3d816021873136fa8ab886f9958b34c8134503359d62349920dbea956"
+ "result_sha256": "a6f7cb28f8cde0342b6864115c6c8b017c8582d071c8e7a1352f2eb405d5c55b"
 }
