@@ -140,7 +140,7 @@ no free surface use `les`; to test interface advection alone use `vof3d`.
   `f32` buffer of `3*N` values holding `x, y, z` of every cell centre in the same coordinates, and
   `epsScale`, the half-width of the `chi` band as a multiple of each cell's smallest width (0.65
   in the validation runs).
-- **`foils`** (`if0_sdf_two_level_craft_geom`) is an array of exactly 4 records; fill unused ones
+- **`foils`** (`if0_sdf_two_level_craft_geom`, `if0_sdf_stretched_two_level_craft_geom`) is an array of exactly 4 records; fill unused ones
   with zeros and `active: false`. An active record is one analytic H105 foil or strut in the
   brick's coordinates. `section` is the 2D profile for unit chord. `planform` gives the span range
   and the root and tip chord in foil-local axes (`+x` chord aft, `+y` span, `+z` thickness), with
@@ -189,6 +189,7 @@ Rows are in the order the stages run. "Block" kernels take the 10-float grid, "S
 | `if6_sdf_two_phase_forces` | SDF, diagnostics | Returns water volume, kinetic energy, `x` and `z` momentum, and the pressure and friction force on the SDF body. |
 | `if6_sdf_cfl_diag` | SDF, diagnostics | Returns the Courant number, peak velocities and the two clip counters. |
 | `if0_sdf_stretched_two_level_geom` | stretched, setup | `if0_sdf_two_level_geom` for a stretched grid: samples the brick at the cell centres in `pos` and fills `phi`, `chi` and `open` from each cell's own widths. Inputs: `grid`, `pos`, brick, `pose`, `dims`, `epsScale`. Run once before stepping. |
+| `if0_sdf_stretched_two_level_craft_geom` | stretched, setup | `if0_sdf_two_level_craft_geom` for a stretched grid: samples the brick hull and up to 4 analytic H105 foils or struts (`foils`) at `pos`, with anisotropic 5x5 face quadrature and 5-point segment thin-foil sealing. Inputs: `grid`, `pos`, brick, `pose`, `foils`, `dims`, `epsScale`. |
 | `if1_sdf_stretched_plic_advect` | stretched, PLIC stage 1 | Start-of-step consistent geometric MYC-PLIC transport of `alpha` and momentum on the 18-float grid, paired with `if2_sdf_stretched_mom_sst_visc` and `if5_sdf_stretched_vel_correct`. |
 | `if2_sdf_stretched_mom_sst_predict` | stretched, step stage 1 | `if2_sdf_mom_sst_predict` for the 18-float grid. Extra input `kw`; returns `out_0` (grid) and `out_1` (`kw`). The default for hulls on stretched grids. |
 | `if2_sdf_stretched_mom_sst_visc` | stretched, PLIC stage 2 | Viscous, wall-friction and k-omega SST update without velocity advection, used after `if1_sdf_stretched_plic_advect`. Extra input `kw`; returns `out_0` and `out_1`. |
@@ -243,7 +244,7 @@ Hull or foil from an SDF brick:
 Hull on a stretched grid: the same with the 18-float grid. Choose the widths along each axis,
 small near the body and the free surface and growing by at most about 15 % per cell toward the
 tank walls. Write the widths and the matching `gz` into every cell and the cell centres into `pos`,
-then run `if0_sdf_stretched_two_level_geom` once. Allocate `kw` for SST. Each time step either run
+then run `if0_sdf_stretched_two_level_geom` (or `if0_sdf_stretched_two_level_craft_geom` with `foils`) once. Allocate `kw` for SST. Each time step either run
 `if2_sdf_stretched_mom_sst_predict` (or `sa` / `les`), `if3_sdf_stretched_prgh_rhs_init`,
 `if4_sdf_stretched_prgh_mg`, `if5_sdf_stretched_plic_vof_vel_step` (or `if5_sdf_stretched_vof_vel_step`),
 or start with consistent PLIC: `if1_sdf_stretched_plic_advect`, `if2_sdf_stretched_mom_sst_visc`,

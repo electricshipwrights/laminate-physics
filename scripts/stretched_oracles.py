@@ -498,6 +498,76 @@ def oracle_if0_sdf_stretched_two_level_geom(sgrid, pos_list, bk, pose, dims, eps
     return out
 
 
+def oracle_if0_sdf_stretched_two_level_craft_geom(sgrid, pos_list, bk, pose, foils, dims, eps_scale, helpers):
+    cg, piv, quat, demi = pose
+    eval_craft = helpers["eval_two_level_craft_py"]
+    smoothstep = helpers["sdf_smoothstep_chi_py"]
+    is_fluid = helpers["is_fluid_of"]
+
+    def phi_world(pt):
+        return eval_craft(bk, cg, piv, quat, demi, foils, pt, use_obb_skip=True)[0]
+
+    phis = [phi_world(p) for p in pos_list]
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    d_list = [sc[1] for sc in sgrid]
+    dp_axes = [shift3d_grid(d_list, dims, d) for d in axes]
+    t_pairs = [(1, 2), (0, 2), (0, 1)]
+
+    open_sums = []
+    fc_mins = []
+    for i, ((_, d_c), p_w) in enumerate(zip(sgrid, pos_list)):
+        os_vec = [0.0, 0.0, 0.0]
+        fc_vec = [0.0, 0.0, 0.0]
+        for ax in range(3):
+            t1, t2 = t_pairs[ax]
+            d_n = d_c[ax]
+            d_np = dp_axes[ax][i][ax]
+            d_face = max(min(d_c[t1], d_c[t2]), 1.0e-6)
+            inv_d5 = 5.0 / d_face
+            p_fc = list(p_w)
+            p_fc[ax] += 0.5 * d_n
+            s_acc = 0.0
+            for iu in range(5):
+                su = (iu - 2) * 0.2
+                for iv in range(5):
+                    sv = (iv - 2) * 0.2
+                    p_s = list(p_fc)
+                    p_s[t1] += su * d_c[t1]
+                    p_s[t2] += sv * d_c[t2]
+                    s_acc += clamp_py(0.5 + phi_world(tuple(p_s)) * inv_d5, 0.0, 1.0)
+            os_vec[ax] = s_acc
+            fc_m = float("inf")
+            for seg_shift in (-d_n / 3.0, -d_n / 6.0, 0.0, d_np / 6.0, d_np / 3.0):
+                p_seg = list(p_fc)
+                p_seg[ax] += seg_shift
+                fc_m = min(fc_m, phi_world(tuple(p_seg)))
+            fc_vec[ax] = fc_m
+        open_sums.append(tuple(os_vec))
+        fc_mins.append(tuple(fc_vec))
+
+    pm1 = [shift3d_grid(phis, dims, (-d[0], -d[1], -d[2])) for d in axes]
+    pp1 = [shift3d_grid(phis, dims, d) for d in axes]
+    pp2 = [shift3d_grid(phis, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
+
+    def _axis_open(raw_op, fc_m, p_ll, p_l, p_r, p_rr, eps_tie):
+        thin_between = (p_l > 0.0) and (p_r > 0.0) and (fc_m <= 0.0)
+        thin_at_l = (p_l <= 0.0) and (p_ll > 0.0) and (p_r > 0.0) and (p_r <= p_ll + eps_tie)
+        thin_at_r = (p_r <= 0.0) and (p_l > 0.0) and (p_rr > 0.0) and (p_l <= p_rr + eps_tie)
+        return 0.0 if (thin_between or thin_at_l or thin_at_r) else raw_op
+
+    out = []
+    for i, ((c, d_c), os_v, fc_v, phi_c) in enumerate(zip(sgrid, open_sums, fc_mins, phis)):
+        d_min = max(min(d_c), 1.0e-6)
+        eps_tie = 1.0e-4 * d_min
+        ox = _axis_open(os_v[0] * 0.04, fc_v[0], pm1[0][i], phi_c, pp1[0][i], pp2[0][i], eps_tie)
+        oy = _axis_open(os_v[1] * 0.04, fc_v[1], pm1[1][i], phi_c, pp1[1][i], pp2[1][i], eps_tie)
+        oz = _axis_open(os_v[2] * 0.04, fc_v[2], pm1[2][i], phi_c, pp1[2][i], pp2[2][i], eps_tie)
+        chi = smoothstep(phi_c, eps_scale * d_min) * is_fluid(c[3])
+        c_new = (*c[:4], phi_c, chi, *c[6:12], ox, oy, oz)
+        out.append((c_new, d_c))
+    return out
+
+
 def oracle_if2_sdf_stretched_mom_sa_predict(sgrid, dims, cfg, helpers):
     dt, _, u_inf, _, _, _ = cfg
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
