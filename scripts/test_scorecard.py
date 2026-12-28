@@ -7,11 +7,13 @@ No solver or compiler is run. Verifies:
   2. Every `scripts/validate_*.py` / `run_*.py` is a registered suite or an explained exclusion.
   3. Log scraping and result scrubbing.
   4. Extractors turn a diverged closure into a missed target instead of dropping it.
-  5. An end-to-end run of a stand-in runner in a temporary tree: record, score, render, check,
+  5. `diff` compares checks suite by suite, since two suites may reuse a check id.
+  6. An end-to-end run of a stand-in runner in a temporary tree: record, score, render, check,
      and detection of a result file or a source file that changed after it was recorded.
 """
 from __future__ import annotations
 
+import argparse
 import contextlib
 import io
 import json
@@ -153,6 +155,29 @@ def test_render_orders_gaps_and_is_stable() -> None:
     print("  [PASS] render: deterministic, gap list sorted by overshoot, info rows excluded from totals")
 
 
+def test_diff_keeps_suites_apart() -> None:
+    """Two suites may report a check under the same id; a change in one must not be read off the other."""
+    def card(two_measured):
+        def suite(sid, measured):
+            return {"id": sid, "run": {"status": "ok"}, "checks": [reg.rel("shared", "drag", measured, 100.0, 0.15).to_json()]}
+        return {"suites": [suite("one", 101.0), suite("two", two_measured)]}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = []
+        for name, measured in (("old.json", 102.0), ("new.json", 130.0)):
+            paths.append(os.path.join(tmp, name))
+            with open(paths[-1], "w", encoding="utf-8") as f:
+                json.dump(card(measured), f)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            sc.cmd_diff(argparse.Namespace(old=paths[0], new=paths[1], min_move=0.01, flips_only=False))
+    text = out.getvalue()
+    assert "checks: 2 -> 2" in text, text
+    assert " met -> miss two/shared" in text and "moved two/shared: +2.0% -> +30.0%" in text, text
+    assert "one/shared" not in text, text
+    print("  [PASS] diff: checks with the same id in two suites are compared separately")
+
+
 _FAKE_RUNNER = '''
 import json, sys
 import fake_helper
@@ -246,6 +271,7 @@ def main() -> int:
     test_failure_tail_is_fit_to_commit()
     test_failed_closure_is_a_miss()
     test_render_orders_gaps_and_is_stable()
+    test_diff_keeps_suites_apart()
     test_end_to_end_in_a_temporary_tree()
     print("ALL scorecard TESTS PASSED!")
     return 0

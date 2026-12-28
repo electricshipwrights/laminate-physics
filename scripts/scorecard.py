@@ -902,8 +902,9 @@ def cmd_stale(args) -> int:
 def cmd_diff(args) -> int:
     old = json.load(open(args.old, encoding="utf-8"))
     new = json.load(open(args.new, encoding="utf-8")) if args.new else _load(SCORECARD_JSON)
-    old_checks = {c["id"]: c for s in old["suites"] for c in s["checks"]}
-    new_checks = {c["id"]: c for s in new["suites"] for c in s["checks"]}
+    # Check ids are unique within a suite only (two suites may both report `suboff.rest_buoyancy`).
+    old_checks = {f"{s['id']}/{c['id']}": c for s in old["suites"] for c in s["checks"]}
+    new_checks = {f"{s['id']}/{c['id']}": c for s in new["suites"] for c in s["checks"]}
     flips, moves = [], []
     for cid, c in new_checks.items():
         o = old_checks.get(cid)
