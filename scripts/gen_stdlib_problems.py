@@ -2500,6 +2500,113 @@ def main():
             "out": jpair(j_v3(nh), jpair(j_v3(off), j_v3(vec3_o))),
         })
 
+    # --- std32_stretched_plic_vof: stretched-grid 3D MYC-PLIC + consistent mass-momentum transport ---
+    def _build_plic32_case(wx_32, wy_32, wz_32, dx_ref_32, uniform_vel, add_div):
+        nx32, ny32, nz32 = len(wx_32), len(wy_32), len(wz_32)
+        d3 = (nx32, ny32, nz32)
+        n32 = nx32 * ny32 * nz32
+        dx_ref3 = dx_ref_32 ** 3
+        ez = [[[0.06 * math.sin(0.9 * ix + 1.3 * iy + 0.5 * iz) for iz in range(nz32)] for iy in range(ny32)] for ix in range(nx32)]
+        ey = [[[0.05 * math.cos(0.7 * ix - 1.1 * iy + 1.4 * iz) for iz in range(nz32)] for iy in range(ny32)] for ix in range(nx32)]
+        alphas, vels, dxyz_l, vfs, op_x, op_y, op_z = [], [], [], [], [], [], []
+        for ix in range(nx32):
+            ixp = (ix + 1) % nx32
+            for iy in range(ny32):
+                iyp = (iy + 1) % ny32
+                for iz in range(nz32):
+                    izp = (iz + 1) % nz32
+                    r = math.sqrt((ix - 1.5) ** 2 + (iy - 1.4) ** 2 + (iz - 1.6) ** 2)
+                    a = pvo.clamp01(1.15 - 0.52 * r)
+                    vf = 0.65 if (ix == 0 and iy == 0 and iz == 0) else 1.0
+                    # Discrete curl in dimensionless V / dxRef^3 units (identically solenoidal on any stretched grid!)
+                    qx = (ez[ixp][iyp][iz] - ez[ixp][iy][iz]) - (ey[ixp][iy][izp] - ey[ixp][iy][iz])
+                    qy = -(ez[ixp][iyp][iz] - ez[ix][iyp][iz])
+                    qz = +(ey[ixp][iy][izp] - ey[ix][iy][izp])
+                    if add_div:
+                        qx = 0.0 if ix == nx32 - 1 else qx + 0.012 * math.sin(ix + iy + iz)
+                        ox = 0.0 if ix == nx32 - 1 else 1.0
+                    else:
+                        ox = 1.0
+                    oy, oz = 1.0, 1.0
+                    if uniform_vel:
+                        v = (1.5, -0.7, 0.4)
+                    else:
+                        v = (
+                            1.2 + 0.4 * math.sin(0.8 * ix + 0.5 * iz),
+                            -0.6 + 0.3 * math.cos(0.9 * iy - 0.4 * ix),
+                            0.3 + 0.5 * math.sin(0.7 * iz + 0.6 * iy),
+                        )
+                    alphas.append(a)
+                    vels.append(v)
+                    dxyz_l.append((wx_32[ix], wy_32[iy], wz_32[iz]))
+                    vfs.append(vf)
+                    op_x.append((ox, qx))
+                    op_y.append((oy, qy))
+                    op_z.append((oz, qz))
+
+        vol_cell = [(d[0] * d[1] * d[2]) / dx_ref3 for d in dxyz_l]
+        axes32 = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+        vp1 = [pvo._shift3d(vol_cell, d3, da) for da in axes32]
+        max_co = 0.0
+        for i in range(n32):
+            max_co = max(
+                max_co,
+                abs(op_x[i][1]) / max(min(vol_cell[i], vp1[0][i]), 1.0e-12),
+                abs(op_y[i][1]) / max(min(vol_cell[i], vp1[1][i]), 1.0e-12),
+                abs(op_z[i][1]) / max(min(vol_cell[i], vp1[2][i]), 1.0e-12),
+            )
+        n_pairs = pvo.vof_adaptive_plic_pairs(max_co)
+        inv_n = 0.5 / float(n_pairs)
+        qx_s, qy_s, qz_s = pvo.vof_scale_stretched_opq_sub3(op_x, op_y, op_z, vol_cell, d3, inv_n)
+        u_cap_scale = 200.0
+        a_cur, v_cur = alphas, vels
+        for _ in range(n_pairs):
+            a1, v1 = pvo.plic_stretched_mom_wy_step_volfrac_xyz(
+                a_cur, v_cur, dxyz_l, vol_cell, vfs, qx_s, qy_s, qz_s, d3, u_cap_scale, cancel_dil3=True, f32=False,
+            )
+            a_cur, v_cur = pvo.plic_stretched_mom_wy_step_volfrac_zyx(
+                a1, v1, dxyz_l, vol_cell, vfs, qx_s, qy_s, qz_s, d3, u_cap_scale, cancel_dil3=True, f32=False,
+            )
+        if uniform_vel:
+            max_dv = max(abs(v_cur[i][k] - vels[i][k]) for i in range(n32) for k in range(3))
+            assert max_dv < 1.0e-13, f"Stretched PLIC freestream velocity drift: {max_dv}"
+        if not add_div and max_co <= 0.33:
+            m0 = sum(vfs[i] * vol_cell[i] * alphas[i] for i in range(n32))
+            m1 = sum(vfs[i] * vol_cell[i] * a_cur[i] for i in range(n32))
+            assert abs(m1 - m0) < 1.0e-13, f"Stretched PLIC mass drift: {m0} -> {m1}"
+            p0 = [sum(vfs[i] * vol_cell[i] * pvo.rho_of(alphas[i]) * vels[i][c] for i in range(n32)) for c in range(3)]
+            p1 = [sum(vfs[i] * vol_cell[i] * pvo.rho_of(a_cur[i]) * v_cur[i][c] for i in range(n32)) for c in range(3)]
+            mom_rel = max(abs(p1[c] - p0[c]) / max(abs(p0[c]), 1.0) for c in range(3))
+            assert mom_rel < 1.0e-13, f"Stretched PLIC momentum drift: {mom_rel}"
+        if all(abs(d[k] - dx_ref_32) < 1.0e-15 for d in dxyz_l for k in range(3)):
+            # Verify exact equivalence with non-stretched PLIC in the uniform limit!
+            au0, vu0 = alphas, vels
+            for _ in range(n_pairs):
+                au1, vu1 = pvo.plic_mom_wy_step_volfrac_xyz(au0, vu0, vfs, qx_s, qy_s, qz_s, d3, u_cap_scale * dx_ref_32, cancel_dil3=True, f32=False)
+                au0, vu0 = pvo.plic_mom_wy_step_volfrac_zyx(au1, vu1, vfs, qx_s, qy_s, qz_s, d3, u_cap_scale * dx_ref_32, cancel_dil3=True, f32=False)
+            assert max(abs(a_cur[i] - au0[i]) for i in range(n32)) < 1.0e-14, "Stretched PLIC uniform-limit alpha mismatch!"
+            assert max(abs(v_cur[i][k] - vu0[i][k]) for i in range(n32) for k in range(3)) < 1.0e-14, "Stretched PLIC uniform-limit vel mismatch!"
+        return {
+            "in": [
+                alphas,
+                [j_v3(v) for v in vels],
+                [j_v3(d) for d in dxyz_l],
+                vfs,
+                [jpair(*c) for c in op_x],
+                [jpair(*c) for c in op_y],
+                [jpair(*c) for c in op_z],
+                jpair(jint(nx32), jpair(jint(ny32), jint(nz32))),
+                j_v3((dx_ref_32, u_cap_scale, 0.0)),
+            ],
+            "out": jpair(a_cur, [j_v3(v) for v in v_cur]),
+        }
+
+    std32_tests = [
+        _build_plic32_case([0.05] * 4, [0.05] * 4, [0.05] * 4, 0.05, uniform_vel=False, add_div=False),
+        _build_plic32_case([0.04, 0.05, 0.06, 0.07], [0.045, 0.055, 0.065, 0.075], [0.035, 0.045, 0.055, 0.065], 0.05, uniform_vel=True, add_div=False),
+        _build_plic32_case([0.04, 0.05, 0.06, 0.07], [0.045, 0.055, 0.065, 0.075], [0.035, 0.045, 0.055, 0.065], 0.05, uniform_vel=False, add_div=True),
+    ]
+
     problems = [
         {"id": "std1_math_transcend", "max_dispatches": 1, "max_w_dyn": 385.0, "tests": std1_tests},
         {"id": "std2_vec_quat", "max_dispatches": 1, "max_w_dyn": 560.0, "tests": std2_tests},
@@ -2571,6 +2678,7 @@ def main():
         {"id": "std29_gcibm_trilin", "max_dispatches": 1, "max_w_dyn": 680.0, "tests": std29_tests},
         {"id": "std30_stretched_cutcell", "max_dispatches": 28, "max_w_dyn": 8000.0, "tests": std30_tests},
         {"id": "std31_gcibm_stretched", "max_dispatches": 1, "max_w_dyn": 1200.0, "tests": std31_tests},
+        {"id": "std32_stretched_plic_vof", "max_dispatches": 32, "max_w_dyn": 23500.0, "tests": std32_tests},
     ]
 
     total_vecs = sum(len(p["tests"]) for p in problems)

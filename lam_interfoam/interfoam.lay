@@ -2998,6 +2998,191 @@ kernel def if2_sdf_stretched_mom_les_predict[N](
   }.toBuf
 }
 
+// Menter (2003) k-omega SST momentum predictor on rectilinear stretched grids (`IfSdfSCell`)
+// with persistent auxiliary `(k, omega)` buffer (zero ABI change to `IfSdfSCell`).
+kernel def if2_sdf_stretched_mom_sst_predict[N](
+  grid: Buf[IfSdfSCell, N],
+  kw:   Buf[Complex[F32], N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): (Buf[IfSdfSCell, N], Buf[Complex[F32], N]) = {
+  val gcibmView = ifSdfStretchedGcibmPrepView(grid, dims, true)
+  View.map(
+    grid.stencil6(dims, Halo.Periodic),
+    kw.stencil6(dims, Halo.Periodic),
+    pullNbr6K(grid.view, dims, 2),
+    gcibmView,
+  ) { (s1, kw1, n2, gcibm) =>
+    if2SdfStretchedMomSstCell(s1, kw1, n2, gcibm, cfg)
+  }.toBufs
+}
+
+// Viscous + Menter (2003) k-omega SST + GCIBM wall-shear predictor (NO velocity advection),
+// paired with start-of-step consistent mass-momentum PLIC in `if1_sdf_stretched_plic_advect`.
+kernel def if2_sdf_stretched_mom_sst_visc[N](
+  grid: Buf[IfSdfSCell, N],
+  kw:   Buf[Complex[F32], N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): (Buf[IfSdfSCell, N], Buf[Complex[F32], N]) = {
+  val gcibmView = ifSdfStretchedGcibmPrepView(grid, dims, true)
+  View.map(
+    grid.stencil6(dims, Halo.Periodic),
+    kw.stencil6(dims, Halo.Periodic),
+    gcibmView,
+  ) { (s1, kw1, gcibm) =>
+    if2SdfStretchedMomSstViscCell(s1, kw1, gcibm, cfg)
+  }.toBufs
+}
+
+// Start-of-step consistent Geometric VOF (MYC-PLIC + Strang-symmetric Weymouth-Yue) CFL-adaptive
+// (`nPairs = 1..8`, `2..16` subcycles) advance + consistent conservative mass-momentum transport
+// (`m_f = rho_a * q_f + drho * F_PLIC`) on rectilinear stretched SDF cut-cell grids (`IfSdfSCell`).
+kernel def if1_sdf_stretched_plic_advect[N](
+  grid: Buf[IfSdfSCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): Buf[IfSdfSCell, N] = {
+  val dt = cfg._1.re
+  val dxRef = cfg._1.im
+  val dxRef3 = (dxRef * dxRef * dxRef).max(1.0e-18)
+  val uCapScale = 2.5 / dt.max(1.0e-12)
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val gPres = gSt.map { s => ifSdfStretchedPresCorrCell(s, cfg) }.toBuf
+  val gRx = gPres.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val gRy = gPres.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val gRz = gPres.shift3d(dims, (0, 0, 1), Halo.Periodic)
+
+  val (opQXFull, opQYFull, opQZFull, a0, volCell, dxyzBuf, v0) = View.map(gSt, gPres, gRx, gRy, gRz) {
+    (s, gc, grx, gry, grz) =>
+      val cL = s.c._1
+      val dL = s.c._2
+      val actL = sdfActVof(cL)
+      val aL = cL._1._1._1.re
+      val gzL = cL._1._1._2.re
+      val vStarL = cL._2._1 + gc
+      val pL = cL._2._2._1.x
+      val opC = cL._2._2._2
+
+      val cX = s.xp._1
+      val opX = actL * sdfActVof(cX) * select(opC.x > 0.0, 1.0, 0.0)
+      val qX = if (opX > 0.0) {
+        projectedStretchedFaceFluxFull(aL, cX._1._1._1.re, vStarL.x, (cX._2._1 + grx).x, pL, cX._2._2._1.x, gzL, cX._1._1._2.re, dL.x, s.xp._2.x, dL.y * dL.z, opX, dt, dxRef)
+      } else {
+        0.0
+      }
+
+      val cY = s.yp._1
+      val opY = actL * sdfActVof(cY) * select(opC.y > 0.0, 1.0, 0.0)
+      val qY = if (opY > 0.0) {
+        projectedStretchedFaceFluxFull(aL, cY._1._1._1.re, vStarL.y, (cY._2._1 + gry).y, pL, cY._2._2._1.x, gzL, cY._1._1._2.re, dL.y, s.yp._2.y, dL.x * dL.z, opY, dt, dxRef)
+      } else {
+        0.0
+      }
+
+      val cZ = s.zp._1
+      val opZ = actL * sdfActVof(cZ) * select(opC.z > 0.0, 1.0, 0.0)
+      val qZ = if (opZ > 0.0) {
+        projectedStretchedFaceFluxFull(aL, cZ._1._1._1.re, vStarL.z, (cZ._2._1 + grz).z, pL, cZ._2._2._1.x, gzL, cZ._1._1._2.re, dL.z, s.zp._2.z, dL.x * dL.y, opZ, dt, dxRef)
+      } else {
+        0.0
+      }
+
+      (Complex(opX, qX), Complex(opY, qY), Complex(opZ, qZ), aL, cutCellVol(dL) / dxRef3, dL, cL._2._1)
+  }.toBufs
+
+  val maxCo = vofMaxStretchedCoFull3(opQXFull, opQYFull, opQZFull, volCell, dims)
+  val nPairs: I32 = vofAdaptivePlicPairs(maxCo)
+  val invN: F32 = 0.5 / (nPairs * 1.0)
+  val (opQX, opQY, opQZ) = vofScaleStretchedOpQSub3(opQXFull, opQYFull, opQZFull, volCell, dims, invN)
+  val oneF: F32 = 1.0
+  val onesVf = a0.view.map { _ => oneF }
+
+  val (aEnd, vEnd) = Solver.loop((a0, v0), nPairs) { (pair, _) =>
+    val (aIn, vIn) = pair
+    val (a1Raw, v1Raw) = plicStretchedMomWeymouthYueStepVolFracXyz(aIn, vIn, dxyzBuf, volCell, onesVf, opQX, opQY, opQZ, dims, uCapScale, true)
+    val (a1, v1) = View.map(gSt, a1Raw, v1Raw) { (s, a, v) =>
+      val c = s.c._1
+      val bc = c._1._1._2.im
+      val phi = c._1._2.re
+      val aOut = if (bc <= -0.5) {
+        if (bc < -1.75) 0.0 else c._1._1._1.re
+      } else if (phi <= 0.0) {
+        c._1._1._1.re
+      } else if (bc > 0.0) {
+        lerp(a, select(c._1._1._2.re < 0.0, 1.0, 0.0), bc)
+      } else {
+        a
+      }
+      val vOut = if (bc <= -0.5) {
+        if (bc < -1.75) v else Vec3(0.0, 0.0, 0.0)
+      } else if (phi <= 0.0) {
+        Vec3(0.0, 0.0, 0.0)
+      } else {
+        v
+      }
+      (aOut, vOut)
+    }.toBufs
+    val (a2Raw, v2Raw) = plicStretchedMomWeymouthYueStepVolFracZyx(a1, v1, dxyzBuf, volCell, onesVf, opQX, opQY, opQZ, dims, uCapScale, true)
+    val v2Zm = v2Raw.shift3d(dims, (0, 0, -1), Halo.Periodic)
+    View.map(gSt, a2Raw, v2Raw, v2Zm) { (s, a, v, vzm) =>
+      val c = s.c._1
+      val bc = c._1._1._2.im
+      val phi = c._1._2.re
+      val aOut = if (bc <= -0.5) {
+        if (bc < -1.75) 0.0 else c._1._1._1.re
+      } else if (phi <= 0.0) {
+        c._1._1._1.re
+      } else if (bc > 0.0) {
+        lerp(a, select(c._1._1._2.re < 0.0, 1.0, 0.0), bc)
+      } else {
+        a
+      }
+      val vOut = if (bc <= -0.5) {
+        if (bc < -1.75) vzm else Vec3(0.0, 0.0, 0.0)
+      } else if (phi <= 0.0) {
+        Vec3(0.0, 0.0, 0.0)
+      } else {
+        v
+      }
+      (aOut, vOut)
+    }.toBufs
+  }
+
+  View.map(aEnd.stencil6(dims, Halo.Periodic), gSt, vEnd) { (aSt, s, vNew) =>
+    val c = s.c._1
+    val dC = s.c._2
+    val bc = c._1._1._2.im
+    val nuT = c._1._1._1.im
+    val pOld = c._2._2._1.x
+    val aNew = if (bc <= -0.5 || c._1._2.re > 0.0) {
+      aSt.c
+    } else {
+      val xm = s.xm._1
+      val xp = s.xp._1
+      val ym = s.ym._1
+      val yp = s.yp._1
+      val wxm = sdfActVof(xm)
+      val wxp = sdfActVof(xp)
+      val wym = sdfActVof(ym)
+      val wyp = sdfActVof(yp)
+      val wXY = wxm + wxp + wym + wyp
+      if (wXY > 0.5) {
+        (wxm * aSt.xm + wxp * aSt.xp + wym * aSt.ym + wyp * aSt.yp) / wXY
+      } else {
+        aSt.c
+      }
+    }
+    if (!sdfIsFluid(c)) {
+      ((((Complex(aNew, nuT), c._1._1._2), c._1._2), (vNew, (Vec3(0.0, pOld, c._2._2._1.z), c._2._2._2))), dC)
+    } else {
+      val rhoOld = rhoOf(c._1._1._1.re)
+      val pWarm = pOld + (rhoOf(aNew) - rhoOld) * c._1._1._2.re
+      ((((Complex(aNew, nuT), c._1._1._2), c._1._2), (vNew, (Vec3(pWarm, pOld, c._2._2._1.z), c._2._2._2))), dC)
+    }
+  }.toBuf
+}
+
 kernel def if3_sdf_stretched_prgh_rhs_init[N](
   grid: Buf[IfSdfSCell, N],
   dims: (I32, I32, I32),
@@ -3228,6 +3413,116 @@ kernel def if5_sdf_stretched_vof_vel_step[N](
       }
     }.toBuf
   }
+  View.map(aAdvBuf.stencil6(dims, Halo.Periodic), gSt) { (aSt, s) =>
+    val c = s.c._1
+    val aNew = if (c._1._1._2.im <= -0.5 || c._1._2.re > 0.0) {
+      aSt.c
+    } else {
+      val xm = s.xm._1
+      val xp = s.xp._1
+      val ym = s.ym._1
+      val yp = s.yp._1
+      val wxm = sdfActVof(xm)
+      val wxp = sdfActVof(xp)
+      val wym = sdfActVof(ym)
+      val wyp = sdfActVof(yp)
+      val wXY = wxm + wxp + wym + wyp
+      if (wXY > 0.5) {
+        (wxm * aSt.xm + wxp * aSt.xp + wym * aSt.ym + wyp * aSt.yp) / wXY
+      } else {
+        aSt.c
+      }
+    }
+    if5SdfStretchedVofVelCombineCell(s, aNew, cfg)
+  }.toBuf
+}
+
+// Coupled post-Poisson stretched-grid Geometric VOF (MYC-PLIC + Strang-symmetric Weymouth-Yue)
+// CFL-adaptive (`nPairs = 1..8`, `2..16` subcycles) advance + matched stretched velocity correction.
+kernel def if5_sdf_stretched_plic_vof_vel_step[N](
+  grid: Buf[IfSdfSCell, N],
+  dims: (I32, I32, I32),
+  cfg:  IfCfg,
+): Buf[IfSdfSCell, N] = {
+  val dt = cfg._1.re
+  val dxRef = cfg._1.im
+  val dxRef3 = (dxRef * dxRef * dxRef).max(1.0e-18)
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val (opQXFull, opQYFull, opQZFull, a0, volCell, dxyzBuf) = gSt.map { s =>
+    val cL = s.c._1
+    val dL = s.c._2
+    val actL = sdfActVof(cL)
+    val aL = cL._1._1._1.re
+    val gzL = cL._1._1._2.re
+    val vL = cL._2._1
+    val pL = cL._2._2._1.x
+    val opC = cL._2._2._2
+
+    val cX = s.xp._1
+    val opX = actL * sdfActVof(cX) * select(opC.x > 0.0, 1.0, 0.0)
+    val qX = if (opX > 0.0) {
+      projectedStretchedFaceFluxFull(aL, cX._1._1._1.re, vL.x, cX._2._1.x, pL, cX._2._2._1.x, gzL, cX._1._1._2.re, dL.x, s.xp._2.x, dL.y * dL.z, opX, dt, dxRef)
+    } else {
+      0.0
+    }
+
+    val cY = s.yp._1
+    val opY = actL * sdfActVof(cY) * select(opC.y > 0.0, 1.0, 0.0)
+    val qY = if (opY > 0.0) {
+      projectedStretchedFaceFluxFull(aL, cY._1._1._1.re, vL.y, cY._2._1.y, pL, cY._2._2._1.x, gzL, cY._1._1._2.re, dL.y, s.yp._2.y, dL.x * dL.z, opY, dt, dxRef)
+    } else {
+      0.0
+    }
+
+    val cZ = s.zp._1
+    val opZ = actL * sdfActVof(cZ) * select(opC.z > 0.0, 1.0, 0.0)
+    val qZ = if (opZ > 0.0) {
+      projectedStretchedFaceFluxFull(aL, cZ._1._1._1.re, vL.z, cZ._2._1.z, pL, cZ._2._2._1.x, gzL, cZ._1._1._2.re, dL.z, s.zp._2.z, dL.x * dL.y, opZ, dt, dxRef)
+    } else {
+      0.0
+    }
+
+    (Complex(opX, qX), Complex(opY, qY), Complex(opZ, qZ), aL, cutCellVol(dL) / dxRef3, dL)
+  }.toBufs
+
+  val maxCo = vofMaxStretchedCoFull3(opQXFull, opQYFull, opQZFull, volCell, dims)
+  val nPairs: I32 = vofAdaptivePlicPairs(maxCo)
+  val invN: F32 = 0.5 / (nPairs * 1.0)
+  val (opQX, opQY, opQZ) = vofScaleStretchedOpQSub3(opQXFull, opQYFull, opQZFull, volCell, dims, invN)
+  val oneF: F32 = 1.0
+  val onesVf = a0.view.map { _ => oneF }
+
+  val aAdvBuf = Solver.loop(a0, nPairs) { (aIn, _) =>
+    val a1Raw = plicStretchedWeymouthYueStepVolFracXyz(aIn, dxyzBuf, volCell, onesVf, opQX, opQY, opQZ, dims, true)
+    val a1 = View.map(gSt, a1Raw) { (s, a) =>
+      val c = s.c._1
+      val bc = c._1._1._2.im
+      if (bc <= -0.5) {
+        if (bc < -1.75) 0.0 else c._1._1._1.re
+      } else if (c._1._2.re <= 0.0) {
+        c._1._1._1.re
+      } else if (bc > 0.0) {
+        lerp(a, select(c._1._1._2.re < 0.0, 1.0, 0.0), bc)
+      } else {
+        a
+      }
+    }.toBuf
+    val a2Raw = plicStretchedWeymouthYueStepVolFracZyx(a1, dxyzBuf, volCell, onesVf, opQX, opQY, opQZ, dims, true)
+    View.map(gSt, a2Raw) { (s, a) =>
+      val c = s.c._1
+      val bc = c._1._1._2.im
+      if (bc <= -0.5) {
+        if (bc < -1.75) 0.0 else c._1._1._1.re
+      } else if (c._1._2.re <= 0.0) {
+        c._1._1._1.re
+      } else if (bc > 0.0) {
+        lerp(a, select(c._1._1._2.re < 0.0, 1.0, 0.0), bc)
+      } else {
+        a
+      }
+    }.toBuf
+  }
+
   View.map(aAdvBuf.stencil6(dims, Halo.Periodic), gSt) { (aSt, s) =>
     val c = s.c._1
     val aNew = if (c._1._1._2.im <= -0.5 || c._1._2.re > 0.0) {

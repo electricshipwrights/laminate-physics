@@ -189,13 +189,17 @@ Rows are in the order the stages run. "Block" kernels take the 10-float grid, "S
 | `if6_sdf_two_phase_forces` | SDF, diagnostics | Returns water volume, kinetic energy, `x` and `z` momentum, and the pressure and friction force on the SDF body. |
 | `if6_sdf_cfl_diag` | SDF, diagnostics | Returns the Courant number, peak velocities and the two clip counters. |
 | `if0_sdf_stretched_two_level_geom` | stretched, setup | `if0_sdf_two_level_geom` for a stretched grid: samples the brick at the cell centres in `pos` and fills `phi`, `chi` and `open` from each cell's own widths. Inputs: `grid`, `pos`, brick, `pose`, `dims`, `epsScale`. Run once before stepping. |
+| `if1_sdf_stretched_plic_advect` | stretched, PLIC stage 1 | Start-of-step consistent geometric MYC-PLIC transport of `alpha` and momentum on the 18-float grid, paired with `if2_sdf_stretched_mom_sst_visc` and `if5_sdf_stretched_vel_correct`. |
+| `if2_sdf_stretched_mom_sst_predict` | stretched, step stage 1 | `if2_sdf_mom_sst_predict` for the 18-float grid. Extra input `kw`; returns `out_0` (grid) and `out_1` (`kw`). The default for hulls on stretched grids. |
+| `if2_sdf_stretched_mom_sst_visc` | stretched, PLIC stage 2 | Viscous, wall-friction and k-omega SST update without velocity advection, used after `if1_sdf_stretched_plic_advect`. Extra input `kw`; returns `out_0` and `out_1`. |
 | `if2_sdf_stretched_mom_sa_predict` | stretched, step stage 1 | `if2_sdf_mom_sa_predict` for the 18-float grid. |
 | `if2_sdf_stretched_mom_les_predict` | stretched, step stage 1 | `if2_sdf_mom_les_predict` for the 18-float grid. |
 | `if3_sdf_stretched_prgh_rhs_init` | stretched, step stage 2 | `if3_sdf_prgh_rhs_init` for the 18-float grid. |
 | `if4_sdf_stretched_prgh_mg` | stretched, step stage 3 | `if4_sdf_prgh_mg` for the 18-float grid. Extra inputs `s1`..`s4`. |
 | `if4_sdf_stretched_prgh_poisson_pcg` | stretched, step stage 3 | `if4_sdf_prgh_poisson_pcg` for the 18-float grid. |
+| `if5_sdf_stretched_plic_vof_vel_step` | stretched, step stage 4 | `if5_sdf_plic_vof_vel_step` (coupled post-Poisson MYC-PLIC + velocity correction) for the 18-float grid. |
 | `if5_sdf_stretched_vof_vel_step` | stretched, step stage 4 | `if5_sdf_vof_vel_step` (CICSAM and MULES) for the 18-float grid. |
-| `if5_sdf_stretched_vel_correct` | stretched, step stage 4 | `if5_sdf_vel_correct` for the 18-float grid. |
+| `if5_sdf_stretched_vel_correct` | stretched, step stage 4 | `if5_sdf_vel_correct` for the 18-float grid (last stage when starting with `if1_sdf_stretched_plic_advect`). |
 | `if6_sdf_stretched_two_phase_forces` | stretched, diagnostics | `if6_sdf_two_phase_forces` for the 18-float grid. |
 | `if4_sdf_prgh_poisson` | SDF, legacy | One Jacobi pressure sweep. Use `if4_sdf_prgh_mg` or `if4_sdf_prgh_poisson_pcg`. |
 | `if1a_sdf_cicsam_limiters` | SDF, legacy | First pass of split-step CICSAM-MULES advection. Use `if5_sdf_plic_vof_vel_step` or `if5_sdf_vof_vel_step`. |
@@ -239,11 +243,13 @@ Hull or foil from an SDF brick:
 Hull on a stretched grid: the same with the 18-float grid. Choose the widths along each axis,
 small near the body and the free surface and growing by at most about 15 % per cell toward the
 tank walls. Write the widths and the matching `gz` into every cell and the cell centres into `pos`,
-then run `if0_sdf_stretched_two_level_geom` once. Each time step:
-`if2_sdf_stretched_mom_sa_predict` (or `if2_sdf_stretched_mom_les_predict`),
-`if3_sdf_stretched_prgh_rhs_init`, `if4_sdf_stretched_prgh_mg`, `if5_sdf_stretched_vof_vel_step`.
-Read forces with `if6_sdf_stretched_two_phase_forces`. There is no stretched form of the SST
-predictor, the PLIC step, the foil and cavitation kernels or the CFL diagnostic.
+then run `if0_sdf_stretched_two_level_geom` once. Allocate `kw` for SST. Each time step either run
+`if2_sdf_stretched_mom_sst_predict` (or `sa` / `les`), `if3_sdf_stretched_prgh_rhs_init`,
+`if4_sdf_stretched_prgh_mg`, `if5_sdf_stretched_plic_vof_vel_step` (or `if5_sdf_stretched_vof_vel_step`),
+or start with consistent PLIC: `if1_sdf_stretched_plic_advect`, `if2_sdf_stretched_mom_sst_visc`,
+`if3_sdf_stretched_prgh_rhs_init`, `if4_sdf_stretched_prgh_mg`, `if5_sdf_stretched_vel_correct`.
+Read forces with `if6_sdf_stretched_two_phase_forces`. There is no stretched form of the foil
+and cavitation kernels or the CFL diagnostic.
 
 For cavitation on a fully submerged body, replace the stages in step 5 by
 `if2_sdf_mom_les_cav_predict` (or `if2_sdf_mom_sst_cav_predict`), `if3_sdf_prgh_rhs_init`,

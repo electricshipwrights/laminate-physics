@@ -92,30 +92,30 @@
   <a class="rung-card" href="validation/splashes.html">
     <div class="rc-top">
       <span class="rc-num">Rung 4</span>
-      <span class="rc-meta">24 checks &middot; 4 charts &middot; 1 video</span>
+      <span class="rc-meta">25 checks &middot; 4 charts &middot; 1 video</span>
     </div>
     <h3>Water, air and splashes</h3>
     <p class="rc-q">What happens when a wall of water hits a deck box, or a foil runs so shallow that the wave above it breaks?</p>
-    <p class="rc-sum">128³ 3D Geometric MYC-PLIC vortex reversal at 0.41% L1 error &amp; p=2.03 (10.5× cleaner than 3× CICSAM, 4/4 A1 targets at 1,074 MCUPS on M4 Max), Stokes 3-period amplitude loss cut 4.2× to 3.15% LES / 3.38% SA w/ start-of-step consistent PLIC, MARIN dam-break gauges &amp; P1 slamming (H4 5.57 mm / H2 14.48 mm / 0.393 kPa plateau PLIC; 8.99 kPa MG / 3.62 ms/step CICSAM), sharp fluid-side GCIBM (HB-5 −1.0%..−1.9% vs OF, HB-9 8 mm shift span −31%/−27%, SUBOFF cut 4.5–5× to +28%–36%, single-wing Helmbold AR=4/6 −6.7%/−8.3% on 3-offset means, PPW/Wadlin 5.5%), CFL-adaptive VOF &amp; lifted ±2.5 Δx/Δt guard (U=10–15 m/s hydrofoil |dVol|≤0.028%, 0 clip hits), optional Schnerr–Sauer + Reboud cavitation (17/17 PASS, Cp,cav within 0.00%–0.17% of −σ, monotonic Lc/c = 0 → 2.30), sync-free 5-level MG + 8-level FV MG-PCG, and Menter 2003 k-ω SST closure.</p>
+    <p class="rc-sum">128³ 3D Geometric MYC-PLIC vortex reversal at 0.41% L1 error &amp; p=2.03 (10.5× cleaner than 3× CICSAM, 4/4 A1 targets at 1,074 MCUPS on M4 Max), Stokes 3-period amplitude loss cut 4.2× to 3.15% LES / 3.38% SA w/ start-of-step consistent PLIC, MARIN dam-break gauges &amp; P1 slamming (H4 5.57 mm / H2 14.48 mm / 0.393 kPa plateau PLIC; 8.99 kPa MG / 3.62 ms/step CICSAM), sharp fluid-side GCIBM (HB-5 −1.0%..−1.9% vs OF, HB-9 8 mm shift span −31%/−27%, single-wing Helmbold AR=4/6 −6.7%/−8.3% on 3-offset means, PPW/Wadlin 5.5%), rectilinear stretched k-ω SST + MYC-PLIC (DARPA SUBOFF 9/9 met at +3.8%–9.4% SST on 230k cells, Glasgow SWATH 3 &amp; 1 13/16 met &amp; 4/4 w/ SST+PLIC, Fridsma A +6.8%–11.8%, 0.0 uniform-limit parity), CFL-adaptive VOF &amp; lifted ±2.5 Δx/Δt guard (U=10–15 m/s hydrofoil |dVol|≤0.028%, 0 clip hits), optional Schnerr–Sauer + Reboud cavitation (17/17 PASS, Cp,cav within 0.00%–0.17% of −σ, monotonic Lc/c = 0 → 2.30), and sync-free 5-level MG + 8-level FV MG-PCG.</p>
     <div class="rc-solvers"><span>vof</span><span>interfoam (block)</span><span>interfoam (SDF)</span></div>
-    <div class="bar" aria-hidden="true"><i class="bp" style="width:54.2%"></i><i class="ba" style="width:16.7%"></i><i class="bm" style="width:25.0%"></i><i class="bi" style="width:4.2%"></i></div>
+    <div class="bar" aria-hidden="true"><i class="bp" style="width:60.0%"></i><i class="ba" style="width:20.0%"></i><i class="bm" style="width:16.0%"></i><i class="bi" style="width:4.0%"></i></div>
     <div class="rc-foot">
-      <div class="rc-tallies"><span class="tp">✓ 13 pass</span><span class="ta">◐ 4 partial</span><span class="tm">✕ 6 miss</span><span>• 1 other</span></div>
+      <div class="rc-tallies"><span class="tp">✓ 15 pass</span><span class="ta">◐ 5 partial</span><span class="tm">✕ 4 miss</span><span>• 1 other</span></div>
       <span class="rc-go">Inspect &rarr;</span>
     </div>
   </a>
   <a class="rung-card" href="validation/seakeeping.html">
     <div class="rc-top">
       <span class="rc-num">Rung 5</span>
-      <span class="rc-meta">36 checks &middot; 8 charts &middot; 3 videos</span>
+      <span class="rc-meta">37 checks &middot; 8 charts &middot; 3 videos</span>
     </div>
     <h3>A free vessel in waves</h3>
     <p class="rc-q">How far does a ship heave, pitch and roll in real seas, and how quickly does the rolling die out?</p>
-    <p class="rc-sum">10/11 Journée Wigley IV targets at dx = 3.75 cm (+0.66% buoyancy, 4/4 heave ≤4.6%, 3/4 pitch ≤8.3%, 3/3 added drag ≤8.6%), Menter 2003 k-ω SST closure (60 s JONSWAP H_s 99.6%, ~90× cleaner ν_t,fs than SA, DTMB 5415 drift FX +4.9%), high-speed CFL-adaptive VOF &amp; lifted ±2.5 Δx/Δt guard (Hummingbird &amp; USNA N15 U=10–15 m/s, 0 clip hits, |dVol|≤0.5%), Hulme 1982 hemisphere radiation (14/14 gates), @grad Kato/Ikeda+BK roll damping (DTMB 5512 Fr=0.069 BK−BH +0.5%, ACE roll_rms −15.0%, DSYHS ranking), 7/9 Fridsma planing wave targets, KCS heave within 1–7%, DTMB 5415 wet roll period −0.1% (VOF) &amp; −0.81% (hullwave M8), Series 62 planing drag, hullwave 6-wavelength σ_aw / JONSWAP / tandem-foiling seas, plus .lamp 6-DOF STF strip theory with @grad (179.9× GPU polar speedup, S-175 MGF &amp; Ochi slamming).</p>
+    <p class="rc-sum">10/11 Journée Wigley IV targets at dx = 3.75 cm (+0.66% buoyancy, 4/4 heave ≤4.6%, 3/3 added drag ≤8.6%, 3/4 pitch ≤8.3%), Menter 2003 k-ω SST closure (60 s JONSWAP H_s 99.6%, ~90× cleaner ν_t,fs than SA), rectilinear stretched k-ω SST + MYC-PLIC (SIMMAN 2008 DTMB 5415 static drift upgraded 2/10 → 5/10 at identical 207k cells with Fn=0.41 FY −4.5% &amp; MZ −11.8% and Fn=0.28 FX +11.8%, Series 62 deep-water h=6.01 m, 0.0 uniform-limit parity), high-speed CFL-adaptive VOF &amp; lifted ±2.5 Δx/Δt guard (Hummingbird &amp; USNA N15 U=10–15 m/s, 0 clip hits, |dVol|≤0.5%), Hulme 1982 hemisphere radiation (14/14 gates), @grad Kato/Ikeda+BK roll damping (DTMB 5512 Fr=0.069 BK−BH +0.5%, ACE roll_rms −15.0%, DSYHS ranking), 7/9 Fridsma planing wave targets, KCS heave within 1–7%, DTMB 5415 wet roll period −0.1% (VOF) &amp; −0.81% (hullwave M8), hullwave 6-wavelength σ_aw / JONSWAP / tandem-foiling seas, plus .lamp 6-DOF STF strip theory with @grad (179.9× GPU polar speedup, S-175 MGF &amp; Ochi slamming).</p>
     <div class="rc-solvers"><span>seakeeping</span><span>seakeeping_ad</span><span>seakeeping_strip (.lamp)</span><span>hullwave 6-DOF</span></div>
-    <div class="bar" aria-hidden="true"><i class="bp" style="width:50.0%"></i><i class="ba" style="width:30.6%"></i><i class="bm" style="width:11.1%"></i><i class="bi" style="width:8.3%"></i></div>
+    <div class="bar" aria-hidden="true"><i class="bp" style="width:51.4%"></i><i class="ba" style="width:29.7%"></i><i class="bm" style="width:10.8%"></i><i class="bi" style="width:8.1%"></i></div>
     <div class="rc-foot">
-      <div class="rc-tallies"><span class="tp">✓ 18 pass</span><span class="ta">◐ 11 partial</span><span class="tm">✕ 4 miss</span><span>• 3 other</span></div>
+      <div class="rc-tallies"><span class="tp">✓ 19 pass</span><span class="ta">◐ 11 partial</span><span class="tm">✕ 4 miss</span><span>• 3 other</span></div>
       <span class="rc-go">Inspect &rarr;</span>
     </div>
   </a>

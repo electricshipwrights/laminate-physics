@@ -68,6 +68,11 @@ python3 scripts/validate_seakeeping_journee.py --grid coarse  # fast 5 cm smoke 
 python3 scripts/validate_viscous_hydrofoil.py --strict
 python3 scripts/validate_viscous_hydrofoil.py --fine --strict  # adds c=96 2D and finer-grid AMC convergence runs
 
+# Rectilinear stretched-grid k-ω SST + 3D Geometric MYC-PLIC parity, hydrostatics, DARPA SUBOFF (230k) & deep-water Series 62 (Metal GPU)
+python3 scripts/validate_stretched_grid.py --backend both
+python3 scripts/validate_literature_viscous.py --only interfoam
+python3 scripts/validate_literature_pass2.py --only swath,drift_roll
+
 # Hummingbird (NACRA F18) OpenFOAM v2512 cross-code benchmark (`HB-1`..`HB-9`)
 # Requires baked brick `validation/bricks/hummingbird` (`python3 scripts/bake_reference_bricks.py --only hummingbird`) for HB-4..HB-8
 python3 scripts/validate_hummingbird.py                        # HB-1..4,6 (C99: hydro, kochin, rankine, wave_ib, 2-DOF trim)

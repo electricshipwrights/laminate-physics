@@ -2458,6 +2458,74 @@ if __name__ == "__main__":
                 "tests": wrap_sk_s_tests(so.oracle_sk2_stretched_mom_sa_predict, sg_a, sg_b, with_sea=True),
             },
             {
+                "id": "sk2_stretched_mom_sst_predict",
+                "tol": 5e-5,
+                "g3_budget": "F32 stretched k-omega SST stiff omega_vis & Patankar reciprocal division across hull-wall and free-surface cells",
+                "max_dispatches": 2,
+                "max_w_dyn": 1620.0,
+                "tests": [
+                    {
+                        "in": [
+                            [j_sk_scell(sc) for sc in g_cur],
+                            [jpair(float(k), float(w)) for k, w in kw_cur],
+                            j_dims(dims),
+                            j_cfg(cfg_cur),
+                            j_sea(sea_cur),
+                        ],
+                        "out": jpair(
+                            [j_sk_scell(sc) for sc in og],
+                            [jpair(float(k), float(w)) for k, w in okw],
+                        ),
+                    }
+                    for (g_cur, cfg_cur, sea_cur), kw_cur in [
+                        ((sg_a, cfg_a, sea_a), [(0.0, 0.0)] * len(sg_a)),
+                        (
+                            (sg_b, cfg_b, SEA_OFF),
+                            [(0.008 + 0.003 * ((i * 5) % 4), 40.0 + 12.0 * ((i * 7) % 6)) for i in range(len(sg_b))],
+                        ),
+                    ]
+                    for og, okw in [so.oracle_sk2_stretched_mom_sst_predict(g_cur, kw_cur, dims, cfg_cur, sea_cur, sk_s_helpers)]
+                ],
+            },
+            {
+                "id": "sk2_stretched_mom_sst_visc",
+                "tol": 5e-5,
+                "g3_budget": "F32 stretched k-omega SST stiff omega_vis & Patankar reciprocal division across hull-wall and free-surface cells",
+                "max_dispatches": 2,
+                "max_w_dyn": 1220.0,
+                "tests": [
+                    {
+                        "in": [
+                            [j_sk_scell(sc) for sc in g_cur],
+                            [jpair(float(k), float(w)) for k, w in kw_cur],
+                            j_dims(dims),
+                            j_cfg(cfg_cur),
+                            j_sea(sea_cur),
+                        ],
+                        "out": jpair(
+                            [j_sk_scell(sc) for sc in og],
+                            [jpair(float(k), float(w)) for k, w in okw],
+                        ),
+                    }
+                    for (g_cur, cfg_cur, sea_cur), kw_cur in [
+                        ((sg_a, cfg_a, sea_a), [(0.0, 0.0)] * len(sg_a)),
+                        (
+                            (sg_b, cfg_b, SEA_OFF),
+                            [(0.008 + 0.003 * ((i * 5) % 4), 40.0 + 12.0 * ((i * 7) % 6)) for i in range(len(sg_b))],
+                        ),
+                    ]
+                    for og, okw in [so.oracle_sk2_stretched_mom_sst_visc(g_cur, kw_cur, dims, cfg_cur, sea_cur, sk_s_helpers)]
+                ],
+            },
+            {
+                "id": "sk1_stretched_plic_advect",
+                "tol": 5e-5,
+                "g3_budget": "F32 3D stretched cut-cell MYC-PLIC + Rhie-Chow volumetric flux + 833:1 hydrostatic warm-start p_rgh shift amplifies F32 alpha rounding",
+                "max_dispatches": 95,
+                "max_w_dyn": 5600.0,
+                "tests": wrap_sk_s_tests(so.oracle_sk1_stretched_plic_advect, sg_a3, sg_b3, with_sea=True),
+            },
+            {
                 "id": "sk3_stretched_prgh_rhs_init",
                 "tol": 5e-6,
                 "g3_budget": "F32 833:1 stretched air-water Rhie-Chow volumetric divergence scaling (~1.5e-6 rel vs 64-bit oracle)",
