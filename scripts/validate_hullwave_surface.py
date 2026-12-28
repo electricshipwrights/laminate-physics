@@ -3982,14 +3982,13 @@ def test_6_7_npl4b_transom(lib: ctypes.CDLL):
         U = fn * math.sqrt(GRAV * L)
         fr_t = U / math.sqrt(GRAV * Ttr0)
         q_dyn = 0.5 * RHO * U * U * S0
-        x_s, y_s, sig_s, h_s, nu_s = build_scaled_isotropic_grid(L, delta_over_L=0.02, fn=fn)
 
-        sol_w = MetalSurfaceSteadySolver(lib, x_s, y_s, sig_s, h_s, nu_s, brick, tris, U=U, use_surface_forces=True)
+        sol_w = MetalSurfaceSteadySolver(lib, x, y, sig, h_d, nu_sp, brick, tris, U=U, use_surface_forces=True)
         solve_steady_active_set_anderson(sol_w, free_heave_pitch=False, transom_mode="wet", maxiter_inner=35)
         cw_wet = (-sol_w.last_surf_forces[0] / q_dyn) * 1e3
         sol_w.close()
 
-        sol = MetalSurfaceSteadySolver(lib, x_s, y_s, sig_s, h_s, nu_s, brick, tris, U=U, use_surface_forces=True)
+        sol = MetalSurfaceSteadySolver(lib, x, y, sig, h_d, nu_sp, brick, tris, U=U, use_surface_forces=True)
         res = solve_steady_active_set_anderson(sol, free_heave_pitch=False, transom_mode="auto", maxiter_inner=35)
         cw_cc = (-sol.last_cut_forces[0] / q_dyn) * 1e3
         cw_auto = (-sol.last_surf_forces[0] / q_dyn) * 1e3
