@@ -1,9 +1,9 @@
 {
  "suite": "hullwave_vlm_grad",
- "started_utc": "2026-12-27T11:26:02Z",
- "git_sha": "2f0feb42b843a49b2c6ec1c54d422bcfd03bd746",
+ "started_utc": "2026-12-27T23:50:33Z",
+ "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
  "sources_dirty": false,
- "sources_digest": "cc41911773940856e354",
+ "sources_digest": "68d661e17554fadd8e81",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,7 +13,7 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_hullwave_vlm_grad.py",
- "wall_s": 30.0,
+ "wall_s": 39.1,
  "exit_code": 0,
  "status": "ok",
  "status_lines": [

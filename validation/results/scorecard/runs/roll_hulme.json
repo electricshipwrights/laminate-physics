@@ -1,9 +1,9 @@
 {
  "suite": "roll_hulme",
- "started_utc": "2026-12-27T10:19:53Z",
- "git_sha": "2f0feb42b843a49b2c6ec1c54d422bcfd03bd746",
+ "started_utc": "2026-12-27T22:44:36Z",
+ "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
  "sources_dirty": false,
- "sources_digest": "6a25e4a3d365c979ee5c",
+ "sources_digest": "77ba7e476c25ae80928c",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,7 +13,7 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_roll_damping_and_hulme.py",
- "wall_s": 3816.1,
+ "wall_s": 3767.3,
  "exit_code": 0,
  "status": "ok",
  "status_lines": []

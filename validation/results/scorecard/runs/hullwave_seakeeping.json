@@ -1,9 +1,9 @@
 {
  "suite": "hullwave_seakeeping",
- "started_utc": "2026-12-27T06:14:40Z",
- "git_sha": "2f0feb42b843a49b2c6ec1c54d422bcfd03bd746",
+ "started_utc": "2026-12-27T17:05:13Z",
+ "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
  "sources_dirty": false,
- "sources_digest": "76946b65c5a1997b540e",
+ "sources_digest": "7af474d4bb9173674aa9",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,7 +13,7 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_hullwave_seakeeping.py",
- "wall_s": 10652.6,
+ "wall_s": 14949.2,
  "exit_code": 0,
  "status": "ok",
  "status_lines": [

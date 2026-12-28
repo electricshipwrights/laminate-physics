@@ -1,9 +1,9 @@
 {
  "suite": "hullwave_cad_seakeeping",
- "started_utc": "2026-12-27T09:12:13Z",
- "git_sha": "2f0feb42b843a49b2c6ec1c54d422bcfd03bd746",
+ "started_utc": "2026-12-27T21:14:23Z",
+ "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
  "sources_dirty": false,
- "sources_digest": "5186230a9862e96f7024",
+ "sources_digest": "506fcfd4dff1b8408226",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,7 +13,7 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_hullwave_cad_seakeeping.py",
- "wall_s": 3894.0,
+ "wall_s": 5251.7,
  "exit_code": 0,
  "status": "ok",
  "status_lines": [
@@ -30,5 +30,5 @@
    "text": "Test C3"
   }
  ],
- "result_sha256": "fcfcc0b606e4a9922f94647e90860329f93a22a43a211a781e13191e81a33f42"
+ "result_sha256": "1c9e677270b579b38fb5633290a904b0eb750ff7998de390bbb2c389c061a7e6"
 }

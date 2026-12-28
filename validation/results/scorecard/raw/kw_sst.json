@@ -15,8 +15,8 @@
     "aux_cont_diff": 0.0,
     "aux_cold_nut_diff": 0.0007926017278805375,
     "fault": 0,
-    "c_stdout": "steps=20 dispatches_per_step=4 cells=1920 total_ms=39.205 ms_per_step=1.9602 MCUPS=0.98 MDUPS=3.92 fault=0x0",
-    "m_stdout": "steps=20 dispatches_per_step=4 cells=1920 gpu_ms=25.141 wall_ms=170.194 ms_per_step=1.2571 MCUPS=1.53 MDUPS=6.11 fault=0x0"
+    "c_stdout": "steps=20 dispatches_per_step=4 cells=1920 total_ms=37.508 ms_per_step=1.8754 MCUPS=1.02 MDUPS=4.10 fault=0x0",
+    "m_stdout": "steps=20 dispatches_per_step=4 cells=1920 gpu_ms=28.615 wall_ms=177.172 ms_per_step=1.4308 MCUPS=1.34 MDUPS=5.37 fault=0x0"
    },
    "sk_sst": {
     "vel_rel": 4.860175408794021e-07,
@@ -70,7 +70,7 @@
        "CD_efd": 0.007,
        "CL_rel_err": 0.0,
        "CD_rel_err": 0.366,
-       "gpu_s": 11.33
+       "gpu_s": 11.3
       },
       {
        "alpha_deg": 4.0,
@@ -83,7 +83,7 @@
        "CD_efd": 0.008,
        "CL_rel_err": 0.0884,
        "CD_rel_err": 2.4802,
-       "gpu_s": 10.74
+       "gpu_s": 10.72
       },
       {
        "alpha_deg": 8.0,
@@ -96,7 +96,7 @@
        "CD_efd": 0.011,
        "CL_rel_err": 0.178,
        "CD_rel_err": 4.6096,
-       "gpu_s": 10.71
+       "gpu_s": 10.68
       },
       {
        "alpha_deg": 12.0,
@@ -109,7 +109,7 @@
        "CD_efd": 0.0165,
        "CL_rel_err": 0.2535,
        "CD_rel_err": 5.2246,
-       "gpu_s": 10.75
+       "gpu_s": 10.66
       }
      ],
      "sst": [
@@ -124,7 +124,7 @@
        "CD_efd": 0.007,
        "CL_rel_err": 0.0,
        "CD_rel_err": 0.311,
-       "gpu_s": 11.89
+       "gpu_s": 11.87
       },
       {
        "alpha_deg": 4.0,
@@ -137,7 +137,7 @@
        "CD_efd": 0.008,
        "CL_rel_err": 0.0849,
        "CD_rel_err": 2.4017,
-       "gpu_s": 11.11
+       "gpu_s": 11.07
       },
       {
        "alpha_deg": 8.0,
@@ -150,7 +150,7 @@
        "CD_efd": 0.011,
        "CL_rel_err": 0.1787,
        "CD_rel_err": 4.4504,
-       "gpu_s": 11.11
+       "gpu_s": 11.05
       },
       {
        "alpha_deg": 12.0,
@@ -163,7 +163,7 @@
        "CD_efd": 0.0165,
        "CL_rel_err": 0.2775,
        "CD_rel_err": 4.9075,
-       "gpu_s": 11.1
+       "gpu_s": 11.08
       }
      ]
     }
@@ -186,7 +186,7 @@
        "CD_efd": 0.006,
        "CL_rel_err": 0.0018,
        "CD_rel_err": 1.8701,
-       "gpu_s": 10.75
+       "gpu_s": 10.71
       },
       {
        "alpha_deg": 0.0,
@@ -212,7 +212,7 @@
        "CD_efd": 0.0065,
        "CL_rel_err": 0.161,
        "CD_rel_err": 2.1011,
-       "gpu_s": 10.75
+       "gpu_s": 10.73
       },
       {
        "alpha_deg": 5.0,
@@ -225,7 +225,7 @@
        "CD_efd": 0.0073,
        "CL_rel_err": 0.0753,
        "CD_rel_err": 2.5066,
-       "gpu_s": 10.74
+       "gpu_s": 10.73
       }
      ],
      "sst": [
@@ -240,7 +240,7 @@
        "CD_efd": 0.006,
        "CL_rel_err": 0.0009,
        "CD_rel_err": 1.8118,
-       "gpu_s": 11.11
+       "gpu_s": 11.05
       },
       {
        "alpha_deg": 0.0,
@@ -253,7 +253,7 @@
        "CD_efd": 0.0062,
        "CL_rel_err": 0.0932,
        "CD_rel_err": 0.8075,
-       "gpu_s": 11.11
+       "gpu_s": 11.04
       },
       {
        "alpha_deg": 2.0,
@@ -279,7 +279,7 @@
        "CD_efd": 0.0073,
        "CL_rel_err": 0.0727,
        "CD_rel_err": 2.4441,
-       "gpu_s": 11.07
+       "gpu_s": 11.09
       }
      ]
     }
@@ -293,16 +293,16 @@
      "CT_e3": 3.361,
      "rel_vs_of": -0.0112,
      "dvol_pct": 0.4087,
-     "mcups": 64.77,
-     "ms_per_step": 2.3343
+     "mcups": 65.17,
+     "ms_per_step": 2.3202
     },
     "sst": {
      "Fx_boat_1025_N": 368.07,
      "CT_e3": 3.338,
      "rel_vs_of": -0.0179,
      "dvol_pct": 0.4112,
-     "mcups": 58.77,
-     "ms_per_step": 2.5725
+     "mcups": 59.21,
+     "ms_per_step": 2.5535
     }
    }
   },
@@ -320,8 +320,8 @@
      "X_prime_A0": -0.0247,
      "Y_prime_A0": -0.0344,
      "N_prime_A0": -0.0193,
-     "mcups": 75.46,
-     "ms_per_step": 2.0897
+     "mcups": 74.17,
+     "ms_per_step": 2.1261
     },
     "sst": {
      "FX_body_N": -76.54,
@@ -330,8 +330,8 @@
      "X_prime_A0": -0.0246,
      "Y_prime_A0": -0.0349,
      "N_prime_A0": -0.0193,
-     "mcups": 69.01,
-     "ms_per_step": 2.2852
+     "mcups": 68.83,
+     "ms_per_step": 2.2909
     }
    }
   }

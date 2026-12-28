@@ -1,9 +1,9 @@
 {
  "suite": "irregular_basin",
- "started_utc": "2026-12-27T12:42:24Z",
- "git_sha": "2f0feb42b843a49b2c6ec1c54d422bcfd03bd746",
+ "started_utc": "2026-12-28T01:11:38Z",
+ "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
  "sources_dirty": false,
- "sources_digest": "f2f02c2645a1d1394912",
+ "sources_digest": "fa30a266939139cd778b",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,9 +13,9 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/run_seakeeping_irregular.py --tank basin",
- "wall_s": 344.1,
+ "wall_s": 420.0,
  "exit_code": 0,
  "status": "ok",
  "status_lines": [],
- "result_sha256": "750069ad9182362b5a852f568d53448040b6977069beb47c916f99574f7b54a7"
+ "result_sha256": "efbe7dd0a392474cc589079eec5569feafd1e044d93dedd7e49a8635cfd9889a"
 }

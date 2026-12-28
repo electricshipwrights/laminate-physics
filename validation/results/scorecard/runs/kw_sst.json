@@ -1,9 +1,9 @@
 {
  "suite": "kw_sst",
- "started_utc": "2026-12-27T11:55:10Z",
- "git_sha": "2f0feb42b843a49b2c6ec1c54d422bcfd03bd746",
- "sources_dirty": true,
- "sources_digest": "6be574c1571a7f7d1312",
+ "started_utc": "2026-12-28T00:23:51Z",
+ "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
+ "sources_dirty": false,
+ "sources_digest": "f28b3b1d205aa85b1a1b",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,7 +13,7 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_kw_sst.py --json-out validation/results/scorecard/raw/kw_sst.json",
- "wall_s": 492.0,
+ "wall_s": 497.8,
  "exit_code": 0,
  "status": "ok",
  "status_lines": [
@@ -62,5 +62,5 @@
    "text": "dtmb5415.sst_signed_sname_wrench: FX=-76.5 (EFD -72.9), FY=-108.7, MZ=-343.8"
   }
  ],
- "result_sha256": "398d93e144a9e15ee8a908a07c8d7ce2b84266681d944c16ff6eddbe4fe82750"
+ "result_sha256": "b45fa05c860d722e3ec62f9e6927adb6faf50d9519b9ba5ec1704877a72a7514"
 }

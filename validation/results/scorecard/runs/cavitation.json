@@ -1,9 +1,9 @@
 {
  "suite": "cavitation",
- "started_utc": "2026-12-27T12:03:23Z",
- "git_sha": "2f0feb42b843a49b2c6ec1c54d422bcfd03bd746",
- "sources_dirty": true,
- "sources_digest": "5e72239cfd96c219043b",
+ "started_utc": "2026-12-28T00:32:09Z",
+ "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
+ "sources_dirty": false,
+ "sources_digest": "ddff9c0f98e2d425191b",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,7 +13,7 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_cavitation.py --json-out validation/results/scorecard/raw/cavitation.json",
- "wall_s": 304.7,
+ "wall_s": 305.7,
  "exit_code": 0,
  "status": "ok",
  "status_lines": [
@@ -86,5 +86,5 @@
    "text": "sst_aux_persisted_and_cavitates"
   }
  ],
- "result_sha256": "670e6cea3e33eefcf0768a54efc9fb08175309c5537dee20c263dd525862d23c"
+ "result_sha256": "1a1a1d19fafd9c5b7271ad92f20bffec67a252dc286345361d75c18c62535629"
 }

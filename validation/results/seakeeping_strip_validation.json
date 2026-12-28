@@ -110,7 +110,7 @@
   },
   "s175_irregular_ss6": {
     "n_bins": 432,
-    "c99_ms": 3.421,
+    "c99_ms": 2.913,
     "spectral_python_parity_err": 4.440892098500626e-16,
     "hs_check_m": 5.0,
     "rms_heave_m": 1.2282,
@@ -125,11 +125,11 @@
     "n_stations": 100,
     "n_queries": 1024,
     "grid": "128 freq x 8 headings",
-    "gpu_ms": 6.486,
-    "c99_ms": 33.374,
-    "python_ms_est": 484.69,
-    "gpu_speedup_vs_python": 74.7,
-    "c99_speedup_vs_python": 14.5,
+    "gpu_ms": 7.2,
+    "c99_ms": 32.517,
+    "python_ms_est": 473.83,
+    "gpu_speedup_vs_python": 65.8,
+    "c99_speedup_vs_python": 14.6,
     "max_gpu_vs_c99_diff": 3.710738383233547e-10
   }
 }

@@ -42,7 +42,7 @@
    "fault": 0,
    "CL": 0.375,
    "CD": 0.0687,
-   "wall_s": 0.62
+   "wall_s": 0.59
   },
   "pcg_c99": {
    "all_finite": true,
@@ -57,7 +57,7 @@
    "n_vap_cells_10": 24,
    "n_vap_cells_50": 20,
    "fault": 0,
-   "wall_s": 1.24
+   "wall_s": 1.3
   },
   "pcg_metal": {
    "all_finite": true,
@@ -74,7 +74,7 @@
    "fault": 0,
    "CL": 0.38209,
    "CD": 0.07001,
-   "wall_s": 1.39
+   "wall_s": 1.26
   },
   "max_alpha_diff": 0.0003069937229156494,
   "max_p_rel_diff": 0.000565609778277576,
@@ -104,7 +104,7 @@
    "max_Co_axis": 0.1462,
    "fault": 0,
    "all_finite": true,
-   "gpu_s": 25.28
+   "gpu_s": 24.98
   },
   "sweep": [
    {
@@ -123,7 +123,7 @@
     "max_Co_axis": 0.1477,
     "fault": 0,
     "all_finite": true,
-    "gpu_s": 21.9
+    "gpu_s": 21.88
    },
    {
     "sigma": 2.0,
@@ -141,7 +141,7 @@
     "max_Co_axis": 0.1477,
     "fault": 0,
     "all_finite": true,
-    "gpu_s": 22.07
+    "gpu_s": 22.08
    },
    {
     "sigma": 1.5,
@@ -159,7 +159,7 @@
     "max_Co_axis": 0.1508,
     "fault": 0,
     "all_finite": true,
-    "gpu_s": 22.0
+    "gpu_s": 22.08
    },
    {
     "sigma": 1.2,
@@ -177,7 +177,7 @@
     "max_Co_axis": 0.1465,
     "fault": 0,
     "all_finite": true,
-    "gpu_s": 22.08
+    "gpu_s": 21.92
    },
    {
     "sigma": 1.0,
@@ -195,7 +195,7 @@
     "max_Co_axis": 0.1528,
     "fault": 0,
     "all_finite": true,
-    "gpu_s": 22.11
+    "gpu_s": 21.83
    },
    {
     "sigma": 0.8,
@@ -213,7 +213,7 @@
     "max_Co_axis": 0.152,
     "fault": 0,
     "all_finite": true,
-    "gpu_s": 21.83
+    "gpu_s": 22.11
    },
    {
     "sigma": 0.6,
@@ -231,7 +231,7 @@
     "max_Co_axis": 0.1497,
     "fault": 0,
     "all_finite": true,
-    "gpu_s": 22.2
+    "gpu_s": 21.79
    }
   ]
  },
@@ -257,7 +257,7 @@
    "max_Co_axis": 0.1463,
    "fault": 0,
    "all_finite": true,
-   "gpu_s": 23.24
+   "gpu_s": 22.82
   },
   "sweep": [
    {
@@ -276,7 +276,7 @@
     "max_Co_axis": 0.1483,
     "fault": 0,
     "all_finite": true,
-    "gpu_s": 19.89
+    "gpu_s": 19.72
    },
    {
     "sigma": 1.0,
@@ -294,7 +294,7 @@
     "max_Co_axis": 0.1446,
     "fault": 0,
     "all_finite": true,
-    "gpu_s": 19.88
+    "gpu_s": 19.89
    }
   ]
  }

@@ -30,7 +30,7 @@
       "CD_efd": 0.0062,
       "CL_rel_err": 0.0,
       "CD_rel_err": 0.5118,
-      "gpu_s": 11.49
+      "gpu_s": 11.34
      },
      {
       "alpha_deg": 4.0,
@@ -43,7 +43,7 @@
       "CD_efd": 0.0068,
       "CL_rel_err": 0.106,
       "CD_rel_err": 2.9782,
-      "gpu_s": 10.77
+      "gpu_s": 10.72
      },
      {
       "alpha_deg": 8.0,
@@ -56,7 +56,7 @@
       "CD_efd": 0.0085,
       "CL_rel_err": 0.2176,
       "CD_rel_err": 5.9082,
-      "gpu_s": 10.77
+      "gpu_s": 10.76
      }
     ],
     "sa": [
@@ -71,7 +71,7 @@
       "CD_efd": 0.0062,
       "CL_rel_err": 0.0,
       "CD_rel_err": 0.5423,
-      "gpu_s": 11.47
+      "gpu_s": 11.44
      },
      {
       "alpha_deg": 4.0,
@@ -84,7 +84,7 @@
       "CD_efd": 0.0068,
       "CL_rel_err": 0.0885,
       "CD_rel_err": 3.0944,
-      "gpu_s": 10.74
+      "gpu_s": 10.73
      },
      {
       "alpha_deg": 8.0,
@@ -97,7 +97,7 @@
       "CD_efd": 0.0085,
       "CL_rel_err": 0.1781,
       "CD_rel_err": 6.2594,
-      "gpu_s": 10.7
+      "gpu_s": 10.73
      }
     ],
     "sst": [
@@ -112,7 +112,7 @@
       "CD_efd": 0.0062,
       "CL_rel_err": 0.0,
       "CD_rel_err": 0.4802,
-      "gpu_s": 12.28
+      "gpu_s": 11.74
      },
      {
       "alpha_deg": 4.0,
@@ -138,7 +138,7 @@
       "CD_efd": 0.0085,
       "CL_rel_err": 0.1788,
       "CD_rel_err": 6.0535,
-      "gpu_s": 11.12
+      "gpu_s": 11.1
      }
     ]
    }
@@ -164,7 +164,7 @@
       "CD_efd": 0.006,
       "CL_rel_err": 0.0039,
       "CD_rel_err": 1.8356,
-      "gpu_s": 10.76
+      "gpu_s": 10.71
      },
      {
       "alpha_deg": 0.0,
@@ -177,7 +177,7 @@
       "CD_efd": 0.0062,
       "CL_rel_err": 0.0918,
       "CD_rel_err": 0.8392,
-      "gpu_s": 10.73
+      "gpu_s": 10.75
      },
      {
       "alpha_deg": 2.0,
@@ -190,7 +190,7 @@
       "CD_efd": 0.0065,
       "CL_rel_err": 0.1586,
       "CD_rel_err": 2.0712,
-      "gpu_s": 10.76
+      "gpu_s": 10.75
      },
      {
       "alpha_deg": 5.0,
@@ -203,7 +203,7 @@
       "CD_efd": 0.0073,
       "CL_rel_err": 0.0847,
       "CD_rel_err": 2.4095,
-      "gpu_s": 10.74
+      "gpu_s": 10.76
      }
     ],
     "sa": [
@@ -231,7 +231,7 @@
       "CD_efd": 0.0062,
       "CL_rel_err": 0.1024,
       "CD_rel_err": 0.8615,
-      "gpu_s": 10.73
+      "gpu_s": 10.74
      },
      {
       "alpha_deg": 2.0,
@@ -244,7 +244,7 @@
       "CD_efd": 0.0065,
       "CL_rel_err": 0.161,
       "CD_rel_err": 2.1011,
-      "gpu_s": 10.74
+      "gpu_s": 10.73
      },
      {
       "alpha_deg": 5.0,
@@ -257,7 +257,7 @@
       "CD_efd": 0.0073,
       "CL_rel_err": 0.0753,
       "CD_rel_err": 2.5066,
-      "gpu_s": 10.74
+      "gpu_s": 10.73
      }
     ],
     "sst": [
@@ -272,7 +272,7 @@
       "CD_efd": 0.006,
       "CL_rel_err": 0.0009,
       "CD_rel_err": 1.8118,
-      "gpu_s": 11.11
+      "gpu_s": 11.1
      },
      {
       "alpha_deg": 0.0,
@@ -285,7 +285,7 @@
       "CD_efd": 0.0062,
       "CL_rel_err": 0.0932,
       "CD_rel_err": 0.8075,
-      "gpu_s": 11.13
+      "gpu_s": 11.06
      },
      {
       "alpha_deg": 2.0,
@@ -298,7 +298,7 @@
       "CD_efd": 0.0065,
       "CL_rel_err": 0.1579,
       "CD_rel_err": 2.0475,
-      "gpu_s": 11.11
+      "gpu_s": 11.09
      },
      {
       "alpha_deg": 5.0,
@@ -311,7 +311,7 @@
       "CD_efd": 0.0073,
       "CL_rel_err": 0.0727,
       "CD_rel_err": 2.4441,
-      "gpu_s": 11.11
+      "gpu_s": 11.06
      }
     ]
    }
@@ -336,7 +336,7 @@
     "CL_rel_err": 0.0236,
     "dCDi": 0.00673,
     "CDi_elliptic": 0.00871,
-    "gpu_s": 64.16
+    "gpu_s": 64.13
    },
    {
     "AR": 6.0,
@@ -353,7 +353,7 @@
     "CL_rel_err": 0.0171,
     "dCDi": 0.00566,
     "CDi_elliptic": 0.00857,
-    "gpu_s": 83.12
+    "gpu_s": 83.09
    }
   ]
  },
@@ -370,7 +370,7 @@
     "biplane_ratio": 1.0,
     "ratio_rel_err": 0.0,
     "dVol_pct": 0.407,
-    "gpu_s": 6.98
+    "gpu_s": 6.95
    },
    {
     "h_over_c": 2.0,
@@ -380,7 +380,7 @@
     "biplane_ratio": 0.9946,
     "ratio_rel_err": 0.0059,
     "dVol_pct": 0.496,
-    "gpu_s": 6.67
+    "gpu_s": 6.71
    },
    {
     "h_over_c": 1.5,
@@ -390,7 +390,7 @@
     "biplane_ratio": 0.9833,
     "ratio_rel_err": 0.013,
     "dVol_pct": 0.561,
-    "gpu_s": 6.73
+    "gpu_s": 6.72
    },
    {
     "h_over_c": 1.0,
@@ -400,7 +400,7 @@
     "biplane_ratio": 0.9538,
     "ratio_rel_err": 0.0253,
     "dVol_pct": 0.559,
-    "gpu_s": 6.72
+    "gpu_s": 6.73
    },
    {
     "h_over_c": 0.5,
@@ -410,7 +410,7 @@
     "biplane_ratio": 0.8416,
     "ratio_rel_err": 0.0517,
     "dVol_pct": 0.392,
-    "gpu_s": 6.71
+    "gpu_s": 6.66
    },
    {
     "h_over_c": 0.375,

@@ -1,9 +1,9 @@
 {
  "suite": "sdf_grid",
- "started_utc": "2026-12-27T11:32:27Z",
- "git_sha": "2f0feb42b843a49b2c6ec1c54d422bcfd03bd746",
- "sources_dirty": true,
- "sources_digest": "2bf6ddfb60e5a9e043bc",
+ "started_utc": "2026-12-28T00:00:42Z",
+ "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
+ "sources_dirty": false,
+ "sources_digest": "bb813c5b8c0433e2efd4",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,7 +13,7 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_sdf_grid_convergence.py --strict",
- "wall_s": 677.1,
+ "wall_s": 699.0,
  "exit_code": 2,
  "status": "failed",
  "status_lines": [],

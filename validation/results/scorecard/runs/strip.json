@@ -1,9 +1,9 @@
 {
  "suite": "strip",
- "started_utc": "2026-12-27T11:26:36Z",
- "git_sha": "2f0feb42b843a49b2c6ec1c54d422bcfd03bd746",
+ "started_utc": "2026-12-27T23:51:17Z",
+ "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
  "sources_dirty": false,
- "sources_digest": "b166e952fe6c23656750",
+ "sources_digest": "8782839e6c0659745821",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,9 +13,9 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_seakeeping_strip.py --bench-gpu",
- "wall_s": 10.8,
+ "wall_s": 11.2,
  "exit_code": 0,
  "status": "ok",
  "status_lines": [],
- "result_sha256": "10ef230e41562287b0eb62bc9bee5b3c2cd848c08300fdc88fe1bbfb9554d33b"
+ "result_sha256": "cfbd53bb8939d773e5b1ac428f2b8d7406681d95064f677cb30790db8509c345"
 }

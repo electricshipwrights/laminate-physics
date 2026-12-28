@@ -1,9 +1,9 @@
 {
  "suite": "seakeeping_6dof",
- "started_utc": "2026-12-27T12:48:08Z",
- "git_sha": "2f0feb42b843a49b2c6ec1c54d422bcfd03bd746",
+ "started_utc": "2026-12-28T01:18:38Z",
+ "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
  "sources_dirty": false,
- "sources_digest": "698bfa012ba53ce4397e",
+ "sources_digest": "e87eddd9c5e33534ebf0",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,7 +13,7 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_seakeeping_6dof.py --backend metal",
- "wall_s": 107.9,
+ "wall_s": 108.2,
  "exit_code": 0,
  "status": "ok",
  "status_lines": [

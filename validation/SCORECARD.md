@@ -31,47 +31,47 @@ Suites: 39 ran clean, 2 failed.
 
 | Suite | Runner | Run | Wall time | Log lines pass / fail | Targets met | Measured at |
 |---|---|---|---:|---:|---:|---|
-| [m1](#m1) | `scripts/run_validation.py` | ran | 60 s | 31 / 0 |  | 2026-12-27 at `2f0feb4` |
-| [kelvin_wake](#kelvin_wake) | `scripts/validate_kelvin_wake.py` | ran | 14 s | 6 / 0 |  | 2026-12-27 at `2f0feb4` |
-| [lit_potential](#lit_potential) | `scripts/validate_literature_suite.py` | ran | 1324 s |  | 11 / 35 | 2026-12-27 at `2f0feb4` |
-| [hummingbird](#hummingbird) | `scripts/validate_hummingbird.py` | ran | 894 s | 24 / 0 | 14 / 27 | 2026-12-27 at `2f0feb4`+ |
-| [hullwave_m1](#hullwave_m1) | `scripts/validate_hullwave_m1.py` | ran | 41 s |  |  | 2026-12-27 at `2f0feb4` |
-| [hullwave_rk4](#hullwave_rk4) | `scripts/validate_hullwave_rk4.py` | ran | 66 s |  |  | 2026-12-27 at `2f0feb4` |
-| [hullwave_coupled](#hullwave_coupled) | `scripts/validate_hullwave_coupled.py` | ran | 17 s |  |  | 2026-12-27 at `2f0feb4` |
-| [hullwave_steady](#hullwave_steady) | `scripts/validate_hullwave_steady.py` | ran | 14 s | 1 / 0 |  | 2026-12-27 at `2f0feb4` |
-| [hullwave_surface](#hullwave_surface) | `scripts/validate_hullwave_surface.py` | ran | 1190 s | 6 / 0 |  | 2026-12-27 at `2f0feb4` |
-| [hullwave_vlm](#hullwave_vlm) | `scripts/validate_hullwave_vlm.py` | ran | 13 s | 7 / 0 |  | 2026-12-27 at `2f0feb4` |
-| [hullwave_seakeeping](#hullwave_seakeeping) | `scripts/validate_hullwave_seakeeping.py` | ran | 10653 s | 9 / 0 |  | 2026-12-27 at `2f0feb4` |
-| [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | `scripts/validate_hullwave_cad_seakeeping.py` | ran | 3894 s | 3 / 0 | 5 / 16 | 2026-12-27 at `2f0feb4` |
-| [hullwave_foiling_efd](#hullwave_foiling_efd) | `scripts/validate_hullwave_foiling_efd.py` | ran | 166 s | 2 / 0 | 4 / 9 | 2026-12-27 at `2f0feb4` |
-| [roll_hulme](#roll_hulme) | `scripts/validate_roll_damping_and_hulme.py` | ran | 3816 s |  |  | 2026-12-27 at `2f0feb4` |
-| [hullwave_grad](#hullwave_grad) | `scripts/validate_hullwave_grad.py` | ran | 152 s | 5 / 0 |  | 2026-12-27 at `2f0feb4` |
-| [hullwave_vlm_grad](#hullwave_vlm_grad) | `scripts/validate_hullwave_vlm_grad.py` | ran | 30 s | 7 / 0 |  | 2026-12-27 at `2f0feb4` |
-| [self_propulsion](#self_propulsion) | `scripts/validate_self_propulsion.py` | ran | 4 s |  | 4 / 4 | 2026-12-27 at `2f0feb4` |
-| [strip](#strip) | `scripts/validate_seakeeping_strip.py` | ran | 11 s |  | 10 / 30 | 2026-12-27 at `2f0feb4` |
-| [hull_cad](#hull_cad) | `scripts/validate_hull_cad.py` | ran | 12 s |  |  | 2026-12-27 at `2f0feb4`+ |
-| [prop_cad](#prop_cad) | `scripts/validate_prop_cad_and_sdf_bake.py` | ran | 2 s |  |  | 2026-12-27 at `2f0feb4`+ |
-| [vof_swirl](#vof_swirl) | `scripts/run_vof_convergence.py` | ran | 42 s |  | 4 / 4 | 2026-12-27 at `2f0feb4` |
-| [les_tgv](#les_tgv) | `scripts/run_les_taylor_green.py` | ran | 69 s |  | 4 / 6 | 2026-12-27 at `2f0feb4`+ |
-| [les_tandem](#les_tandem) | `scripts/run_les_tandem_wake.py` | ran | 26 s |  |  | 2026-12-27 at `2f0feb4`+ |
-| [lbm_sdf](#lbm_sdf) | `scripts/validate_lbm_sdf.py` | ran | 37 s |  |  | 2026-12-27 at `2f0feb4` |
-| [interfoam_les](#interfoam_les) | `scripts/run_interfoam_les_validation.py` | ran | 90 s |  | 1 / 8 | 2026-12-27 at `2f0feb4` |
-| [interfoam_dambreak](#interfoam_dambreak) | `scripts/run_interfoam_dambreak.py` | ran | 14 s |  |  | 2026-12-27 at `2f0feb4` |
-| [interfoam_sdf](#interfoam_sdf) | `scripts/validate_interfoam_sdf.py` | ran | 141 s |  |  | 2026-12-27 at `2f0feb4`+ |
-| [sdf_grid](#sdf_grid) | `scripts/validate_sdf_grid_convergence.py` | **failed** | 677 s |  |  | 2026-12-27 at `2f0feb4`+ |
-| [u1_foil](#u1_foil) | `scripts/validate_viscous_hydrofoil.py` | **failed** | 686 s |  | 8 / 44 | 2026-12-27 at `2f0feb4`+ |
-| [kw_sst](#kw_sst) | `scripts/validate_kw_sst.py` | ran | 492 s | 11 / 0 | 6 / 10 | 2026-12-27 at `2f0feb4`+ |
-| [cavitation](#cavitation) | `scripts/validate_cavitation.py` | ran | 305 s | 17 / 0 | 6 / 6 | 2026-12-27 at `2f0feb4`+ |
-| [high_speed_cfl](#high_speed_cfl) | `scripts/validate_high_speed_cfl.py` | ran | 110 s | 18 / 0 |  | 2026-12-27 at `2f0feb4` |
-| [lit_viscous](#lit_viscous) | `scripts/validate_literature_viscous.py` | ran | 630 s |  | 22 / 81 | 2026-12-27 at `2f0feb4`+ |
-| [lit_pass2](#lit_pass2) | `scripts/validate_literature_pass2.py` | ran | 343 s | 4 / 0 | 14 / 51 | 2026-12-27 at `2f0feb4`+ |
+| [m1](#m1) | `scripts/run_validation.py` | ran | 35 s | 31 / 0 |  | 2026-12-27 at `7c46fb1` |
+| [kelvin_wake](#kelvin_wake) | `scripts/validate_kelvin_wake.py` | ran | 9 s | 6 / 0 |  | 2026-12-27 at `7c46fb1` |
+| [lit_potential](#lit_potential) | `scripts/validate_literature_suite.py` | ran | 356 s |  | 11 / 35 | 2026-12-27 at `7c46fb1` |
+| [hummingbird](#hummingbird) | `scripts/validate_hummingbird.py` | ran | 565 s | 24 / 0 | 14 / 27 | 2026-12-27 at `7c46fb1` |
+| [hullwave_m1](#hullwave_m1) | `scripts/validate_hullwave_m1.py` | ran | 39 s |  |  | 2026-12-27 at `7c46fb1` |
+| [hullwave_rk4](#hullwave_rk4) | `scripts/validate_hullwave_rk4.py` | ran | 55 s |  |  | 2026-12-27 at `7c46fb1` |
+| [hullwave_coupled](#hullwave_coupled) | `scripts/validate_hullwave_coupled.py` | ran | 4 s |  |  | 2026-12-27 at `7c46fb1` |
+| [hullwave_steady](#hullwave_steady) | `scripts/validate_hullwave_steady.py` | ran | 0 s | 1 / 0 |  | 2026-12-27 at `7c46fb1` |
+| [hullwave_surface](#hullwave_surface) | `scripts/validate_hullwave_surface.py` | ran | 1301 s | 6 / 0 |  | 2026-12-27 at `7c46fb1` |
+| [hullwave_vlm](#hullwave_vlm) | `scripts/validate_hullwave_vlm.py` | ran | 14 s | 7 / 0 |  | 2026-12-27 at `7c46fb1` |
+| [hullwave_seakeeping](#hullwave_seakeeping) | `scripts/validate_hullwave_seakeeping.py` | ran | 14949 s | 9 / 0 |  | 2026-12-27 at `7c46fb1` |
+| [hullwave_cad_seakeeping](#hullwave_cad_seakeeping) | `scripts/validate_hullwave_cad_seakeeping.py` | ran | 5252 s | 3 / 0 | 5 / 16 | 2026-12-27 at `7c46fb1` |
+| [hullwave_foiling_efd](#hullwave_foiling_efd) | `scripts/validate_hullwave_foiling_efd.py` | ran | 161 s | 2 / 0 | 4 / 9 | 2026-12-27 at `7c46fb1` |
+| [roll_hulme](#roll_hulme) | `scripts/validate_roll_damping_and_hulme.py` | ran | 3767 s |  |  | 2026-12-27 at `7c46fb1` |
+| [hullwave_grad](#hullwave_grad) | `scripts/validate_hullwave_grad.py` | ran | 189 s | 5 / 0 |  | 2026-12-27 at `7c46fb1` |
+| [hullwave_vlm_grad](#hullwave_vlm_grad) | `scripts/validate_hullwave_vlm_grad.py` | ran | 39 s | 7 / 0 |  | 2026-12-27 at `7c46fb1` |
+| [self_propulsion](#self_propulsion) | `scripts/validate_self_propulsion.py` | ran | 5 s |  | 4 / 4 | 2026-12-27 at `7c46fb1` |
+| [strip](#strip) | `scripts/validate_seakeeping_strip.py` | ran | 11 s |  | 10 / 30 | 2026-12-27 at `7c46fb1` |
+| [hull_cad](#hull_cad) | `scripts/validate_hull_cad.py` | ran | 15 s |  |  | 2026-12-27 at `7c46fb1` |
+| [prop_cad](#prop_cad) | `scripts/validate_prop_cad_and_sdf_bake.py` | ran | 2 s |  |  | 2026-12-27 at `7c46fb1` |
+| [vof_swirl](#vof_swirl) | `scripts/run_vof_convergence.py` | ran | 54 s |  | 4 / 4 | 2026-12-27 at `7c46fb1` |
+| [les_tgv](#les_tgv) | `scripts/run_les_taylor_green.py` | ran | 102 s |  | 4 / 6 | 2026-12-27 at `7c46fb1` |
+| [les_tandem](#les_tandem) | `scripts/run_les_tandem_wake.py` | ran | 38 s |  |  | 2026-12-27 at `7c46fb1` |
+| [lbm_sdf](#lbm_sdf) | `scripts/validate_lbm_sdf.py` | ran | 48 s |  |  | 2026-12-27 at `7c46fb1` |
+| [interfoam_les](#interfoam_les) | `scripts/run_interfoam_les_validation.py` | ran | 112 s |  | 1 / 8 | 2026-12-27 at `7c46fb1` |
+| [interfoam_dambreak](#interfoam_dambreak) | `scripts/run_interfoam_dambreak.py` | ran | 16 s |  |  | 2026-12-27 at `7c46fb1` |
+| [interfoam_sdf](#interfoam_sdf) | `scripts/validate_interfoam_sdf.py` | ran | 161 s |  |  | 2026-12-27 at `7c46fb1` |
+| [sdf_grid](#sdf_grid) | `scripts/validate_sdf_grid_convergence.py` | **failed** | 699 s |  |  | 2026-12-28 at `7c46fb1` |
+| [u1_foil](#u1_foil) | `scripts/validate_viscous_hydrofoil.py` | **failed** | 690 s |  | 8 / 44 | 2026-12-28 at `7c46fb1` |
+| [kw_sst](#kw_sst) | `scripts/validate_kw_sst.py` | ran | 498 s | 11 / 0 | 6 / 10 | 2026-12-28 at `7c46fb1` |
+| [cavitation](#cavitation) | `scripts/validate_cavitation.py` | ran | 306 s | 17 / 0 | 6 / 6 | 2026-12-28 at `7c46fb1` |
+| [high_speed_cfl](#high_speed_cfl) | `scripts/validate_high_speed_cfl.py` | ran | 114 s | 18 / 0 |  | 2026-12-28 at `7c46fb1` |
+| [lit_viscous](#lit_viscous) | `scripts/validate_literature_viscous.py` | ran | 638 s |  | 22 / 81 | 2026-12-28 at `7c46fb1` |
+| [lit_pass2](#lit_pass2) | `scripts/validate_literature_pass2.py` | ran | 348 s | 4 / 0 | 14 / 51 | 2026-12-28 at `7c46fb1` |
 | [stretched_grid](#stretched_grid) | `scripts/validate_stretched_grid.py` | ran | 330 s | 16 / 0 | 9 / 12 | 2026-12-27 at `de5334d`+ |
-| [journee](#journee) | `scripts/validate_seakeeping_journee.py` | ran | 650 s |  | 10 / 11 | 2026-12-27 at `2f0feb4` |
-| [seakeeping_waves](#seakeeping_waves) | `scripts/run_seakeeping_waves.py` | ran | 150 s |  | 10 / 12 | 2026-12-27 at `2f0feb4` |
-| [irregular_head](#irregular_head) | `scripts/run_seakeeping_irregular.py` | ran | 153 s |  |  | 2026-12-27 at `2f0feb4` |
-| [irregular_basin](#irregular_basin) | `scripts/run_seakeeping_irregular.py` | ran | 344 s |  | 4 / 4 | 2026-12-27 at `2f0feb4` |
-| [seakeeping_6dof](#seakeeping_6dof) | `scripts/validate_seakeeping_6dof.py` | ran | 108 s | 5 / 0 |  | 2026-12-27 at `2f0feb4` |
-| [seakeeping_fsi](#seakeeping_fsi) | `scripts/validate_seakeeping_fsi.py` | ran | 25 s | 6 / 0 |  | 2026-12-27 at `2f0feb4` |
+| [journee](#journee) | `scripts/validate_seakeeping_journee.py` | ran | 652 s |  | 10 / 11 | 2026-12-28 at `7c46fb1` |
+| [seakeeping_waves](#seakeeping_waves) | `scripts/run_seakeeping_waves.py` | ran | 151 s |  | 10 / 12 | 2026-12-28 at `7c46fb1` |
+| [irregular_head](#irregular_head) | `scripts/run_seakeeping_irregular.py` | ran | 155 s |  |  | 2026-12-28 at `7c46fb1` |
+| [irregular_basin](#irregular_basin) | `scripts/run_seakeeping_irregular.py` | ran | 420 s |  | 4 / 4 | 2026-12-28 at `7c46fb1` |
+| [seakeeping_6dof](#seakeeping_6dof) | `scripts/validate_seakeeping_6dof.py` | ran | 108 s | 5 / 0 |  | 2026-12-28 at `7c46fb1` |
+| [seakeeping_fsi](#seakeeping_fsi) | `scripts/validate_seakeeping_fsi.py` | ran | 27 s | 6 / 0 |  | 2026-12-28 at `7c46fb1` |
 
 ## Pipelines compared
 

@@ -1,14 +1,14 @@
 {
   "speed_benchmark_221k": {
     "vreman_les": {
-      "cpu_c99_ms_per_step": 1.4824,
-      "cpu_c99_mlups": 149.21,
-      "gpu_ms_1800": 187.852,
-      "gpu_ms_per_step": 0.1044,
-      "gpu_mlups": 2119.39,
-      "logical_bw_gbs": 517.13,
-      "dram_bw_share_pct": 757.7,
-      "gpu_speedup_over_1core_c99": 14.2,
+      "cpu_c99_ms_per_step": 2.1154,
+      "cpu_c99_mlups": 104.56,
+      "gpu_ms_1800": 278.484,
+      "gpu_ms_per_step": 0.1547,
+      "gpu_mlups": 1429.64,
+      "logical_bw_gbs": 348.83,
+      "dram_bw_share_pct": 511.1,
+      "gpu_speedup_over_1core_c99": 13.67,
       "parity_25step_max_diff": 3.2782554626464844e-07,
       "final_fluid_mass": 219005.78,
       "final_mom_x": 18695.251,
@@ -17,14 +17,14 @@
       "nut_over_nu0_max": 1004.98
     },
     "wale_les": {
-      "cpu_c99_ms_per_step": 1.4489,
-      "cpu_c99_mlups": 152.65,
-      "gpu_ms_1800": 188.315,
-      "gpu_ms_per_step": 0.1046,
-      "gpu_mlups": 2114.18,
-      "logical_bw_gbs": 515.86,
-      "dram_bw_share_pct": 755.8,
-      "gpu_speedup_over_1core_c99": 13.85,
+      "cpu_c99_ms_per_step": 2.3373,
+      "cpu_c99_mlups": 94.63,
+      "gpu_ms_1800": 278.417,
+      "gpu_ms_per_step": 0.1547,
+      "gpu_mlups": 1429.98,
+      "logical_bw_gbs": 348.92,
+      "dram_bw_share_pct": 511.2,
+      "gpu_speedup_over_1core_c99": 15.11,
       "parity_25step_max_diff": 3.5762786865234375e-07,
       "final_fluid_mass": 219001.85,
       "final_mom_x": 18701.243,
@@ -40,9 +40,9 @@
       "spinup_steps": 2000,
       "avg_window_steps": 600,
       "avg_samples": 24,
-      "gpu_ms": 507.96,
-      "ms_per_step": 0.1954,
-      "mlups": 1698.21,
+      "gpu_ms": 612.23,
+      "ms_per_step": 0.2355,
+      "mlups": 1408.98,
       "main_foil_CL": 0.0988,
       "main_foil_CL_std": 0.0085,
       "main_foil_CD": 0.2083,
@@ -329,9 +329,9 @@
       "spinup_steps": 2000,
       "avg_window_steps": 600,
       "avg_samples": 24,
-      "gpu_ms": 515.29,
-      "ms_per_step": 0.1982,
-      "mlups": 1674.03,
+      "gpu_ms": 557.38,
+      "ms_per_step": 0.2144,
+      "mlups": 1547.62,
       "main_foil_CL": 0.0984,
       "main_foil_CL_std": 0.0091,
       "main_foil_CD": 0.2065,
@@ -715,7 +715,7 @@
       "CD_stab": 0.2039,
       "CD_stab_std": 0.012,
       "downwash_lift_reduction_pct": 33.1,
-      "gpu_ms": 508.2
+      "gpu_ms": 527.63
     },
     "wale_les": {
       "CL_main": 0.0971,
@@ -725,7 +725,7 @@
       "CD_stab": 0.2008,
       "CD_stab_std": 0.0129,
       "downwash_lift_reduction_pct": 28.8,
-      "gpu_ms": 517.37
+      "gpu_ms": 579.76
     }
   }
 }

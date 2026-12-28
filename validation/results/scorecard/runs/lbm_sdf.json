@@ -1,9 +1,9 @@
 {
  "suite": "lbm_sdf",
- "started_utc": "2026-12-27T11:27:44Z",
- "git_sha": "2f0feb42b843a49b2c6ec1c54d422bcfd03bd746",
+ "started_utc": "2026-12-27T23:55:04Z",
+ "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
  "sources_dirty": false,
- "sources_digest": "d64c94bdb8c6b6bb8fd3",
+ "sources_digest": "88d12824bf719eb53c4f",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,7 +13,7 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_lbm_sdf.py",
- "wall_s": 37.4,
+ "wall_s": 48.3,
  "exit_code": 0,
  "status": "ok",
  "status_lines": []

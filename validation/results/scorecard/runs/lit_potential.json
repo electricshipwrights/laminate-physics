@@ -1,9 +1,9 @@
 {
  "suite": "lit_potential",
- "started_utc": "2026-12-27T05:15:21Z",
- "git_sha": "2f0feb42b843a49b2c6ec1c54d422bcfd03bd746",
+ "started_utc": "2026-12-27T16:26:17Z",
+ "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
  "sources_dirty": false,
- "sources_digest": "26fb02b0c23c529ffa5a",
+ "sources_digest": "1099e75c0f67b0d62c4b",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,9 +13,9 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_literature_suite.py --only hydro,kochin,hullwave --backend metal --json-out validation/results/scorecard/raw/lit_potential.json",
- "wall_s": 1323.7,
+ "wall_s": 355.8,
  "exit_code": 0,
  "status": "ok",
  "status_lines": [],
- "result_sha256": "d4dc13a59cf072cb4fb4885f339d81fa1714485069c603fffe06d3334e931731"
+ "result_sha256": "07cfaa5ab4ca90c17213ddbfa092d144b66e2c91cd751bee387da49da70e4da8"
 }
