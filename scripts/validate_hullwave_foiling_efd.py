@@ -48,6 +48,7 @@ from validate_hullwave_surface import (
     MetalSurfaceSteadySolver,
     build_metal_surface_lib,
     build_scaled_isotropic_grid,
+    ittc78_form_factor_1pk,
     make_offset_hull_tris,
     transom_dry_frac_doctors,
 )
@@ -659,13 +660,15 @@ def solve_coupled_catamaran_2dof(
     I_L: float,
     lcb_x: float,
     vcg_tow_arm: float,
+    s_wet_0: float = 1.920,
+    k1_cat: float = 1.353,
     vlm_lib: VlmKernelLib | None = None,
     hv_params: dict | None = None,
     nu_water: float = 1.09e-6,
     u_init: np.ndarray | None = None,
-    max_outer: int = 2,
-    maxiter_inner: int = 22,
-    mixing: float = 0.60,
+    max_outer: int = 3,
+    maxiter_inner: int = 26,
+    mixing: float = 0.50,
     tol: float = 3e-5,
     rtol: float = 4e-3,
 ) -> dict:
@@ -710,19 +713,18 @@ def solve_coupled_catamaran_2dof(
     u = u_init.copy() if u_init is not None else np.zeros(2 * NF + 2, dtype=np.float64)
     last_hv_info = None
 
-    def eval_u(u_vec: np.ndarray, freeze_mask: bool):
+    def eval_u(u_vec: np.ndarray, freeze_mask: bool, lock_att: bool = False):
         nonlocal last_hv_info
         eta = u_vec[:NF]
         phiS = u_vec[NF:2 * NF] * U
-        z_off = float(u_vec[2 * NF])
-        pitch = float(u_vec[2 * NF + 1] / L_th)
+        z_off = float(u_vec[2 * NF]) if not lock_att else 0.0
+        pitch = float(u_vec[2 * NF + 1] / L_th) if not lock_att else 0.0
         re, rp, de, dp, frc = solver.eval_and_precond(
             eta, phiS, z_off=z_off, pitch_rad=pitch,
             do_forces=True, do_precond=True, freeze_wp_mask=freeze_mask,
         )
-        S_wet_cur = max(float(solver.last_hyd[7]), 1.50)
-        rf_hull = ittc57_cf(U * 2.811 / nu_water) * (0.5 * 998.8 * U * U * S_wet_cur)
-        rw_hull = -float(frc[0])
+        rf_hull = k1_cat * ittc57_cf(U * 2.811 / nu_water) * (0.5 * 998.8 * U * U * s_wet_0)
+        rw_hull = -float(frc[0]) * (998.8 / 1000.0)
 
         fz_foil, my_foil, drag_foil = 0.0, 0.0, 0.0
         if vlm_lib is not None and hv_params is not None:
@@ -735,20 +737,48 @@ def solve_coupled_catamaran_2dof(
             my_foil = last_hv_info["my_hw_Nm"]
             drag_foil = last_hv_info["drag_foil_N"]
 
-        # Towing-post / VCG above-waterline bow-up trim moment (-vcg_tow_arm * R_total, bow-up is -My in HullWave)
-        r_tot_est = max(0.0, rw_hull + rf_hull + drag_foil)
-        my_tow = -vcg_tow_arm * r_tot_est
+        if lock_att:
+            rb = np.zeros(2, dtype=np.float64)
+            db = np.zeros(2, dtype=np.float64)
+        else:
+            # Towing-post / VCG above-waterline bow-up trim moment (-vcg_tow_arm * R_total, bow-up is -My in HullWave)
+            r_tot_est = max(0.0, rw_hull + rf_hull + drag_foil)
+            my_tow = -vcg_tow_arm * r_tot_est
 
-        rb = np.array([
-            (frc[2] + fz_foil - mass * GRAV) / (rho_g * math.sqrt(A_wp)),
-            (frc[4] + my_foil + my_tow) / (rho_g * math.sqrt(I_L)),
-        ], dtype=np.float64)
-        db = C_inv @ rb
+            rb = np.array([
+                (frc[2] * (998.8 / 1000.0) + fz_foil - mass * GRAV) / (rho_g * math.sqrt(A_wp)),
+                (frc[4] * (998.8 / 1000.0) + my_foil + my_tow) / (rho_g * math.sqrt(I_L)),
+            ], dtype=np.float64)
+            db = C_inv @ rb
+            if abs(db[0]) > 0.008:
+                db[0] = math.copysign(0.008, db[0])
+            if abs(db[1]) > math.radians(0.6) * L_th:
+                db[1] = math.copysign(math.radians(0.6) * L_th, db[1])
         r = np.concatenate([re, rp, rb])
         f = -np.concatenate([de, dp, db])
         return r, f, rw_hull, rf_hull, drag_foil
 
     t0 = time.perf_counter()
+    dz_top = solver.h * float(solver.sig[-1] - solver.sig[-2])
+    eta_warm_cap = min(0.25 * solver.h, 1.5 * dz_top)
+    eta_max_cap = min(0.35 * solver.h, 3.0 * dz_top)
+    deta_cap = 0.65 * dz_top
+    dphi_cap = 0.35 * solver.h
+    phi_max_cap = 1.25 * solver.h
+    dz_cap = 0.012
+    dth_cap = math.radians(0.8) * L_th
+    if u_init is None:
+        _, f_w, _, _, _ = eval_u(u, freeze_mask=False, lock_att=True)
+        for _ in range(6):
+            sc_w = min(
+                1.0,
+                (0.45 * dz_top) / max(float(np.max(np.abs(0.35 * f_w[:NF]))), 1e-30),
+                (0.20 * solver.h) / max(float(np.max(np.abs(0.35 * f_w[NF:2 * NF]))), 1e-30),
+            )
+            u[:NF] = np.clip(u[:NF] + (0.35 * sc_w) * f_w[:NF], -eta_warm_cap, eta_warm_cap)
+            u[NF:2 * NF] = np.clip(u[NF:2 * NF] + (0.35 * sc_w) * f_w[NF:2 * NF], -phi_max_cap, phi_max_cap)
+            _, f_w, _, _, _ = eval_u(u, freeze_mask=True, lock_att=True)
+
     rms0 = None
     best_any = (float("inf"), u.copy())
     for outer in range(max_outer):
@@ -788,10 +818,32 @@ def solve_coupled_catamaran_2dof(
                     G_mat[np.arange(m), np.arange(m)] += 1e-10 * max(float(np.trace(G_mat)) / m, 1e-30)
                     try:
                         gam = np.linalg.solve(G_mat, Fm.T @ fw)
+                        if not np.all(np.isfinite(gam)):
+                            raise np.linalg.LinAlgError("non-finite gam")
                         unew = u + beta * f - (np.column_stack(X_hist) + beta * np.column_stack(F_hist)) @ gam
+                        if not np.all(np.isfinite(unew)):
+                            raise np.linalg.LinAlgError("non-finite unew")
                     except np.linalg.LinAlgError:
                         unew = u + beta * f
                         X_hist.clear(); F_hist.clear(); fresh = True
+            sc_tr = min(
+                1.0,
+                deta_cap / max(float(np.max(np.abs(unew[:NF] - u[:NF]))), 1e-30),
+                dphi_cap / max(float(np.max(np.abs(unew[NF:2 * NF] - u[NF:2 * NF]))), 1e-30),
+            )
+            if sc_tr < 1.0:
+                unew[:2 * NF] = u[:2 * NF] + sc_tr * (unew[:2 * NF] - u[:2 * NF])
+                if sc_tr < 0.5:
+                    X_hist.clear(); F_hist.clear(); fresh = True
+            unew[:NF] = np.clip(unew[:NF], -eta_max_cap, eta_max_cap)
+            unew[NF:2 * NF] = np.clip(unew[NF:2 * NF], -phi_max_cap, phi_max_cap)
+            sc_att = min(1.0, dz_cap / max(abs(unew[2 * NF] - u[2 * NF]), 1e-30), dth_cap / max(abs(unew[2 * NF + 1] - u[2 * NF + 1]), 1e-30))
+            if sc_att < 1.0:
+                unew[2 * NF:] = u[2 * NF:] + sc_att * (unew[2 * NF:] - u[2 * NF:])
+            z_box = max(0.04, 3.0 * dz_top)
+            th_box = math.radians(3.5) * L_th
+            unew[2 * NF] = float(np.clip(unew[2 * NF], -z_box, z_box))
+            unew[2 * NF + 1] = float(np.clip(unew[2 * NF + 1], -th_box, th_box))
             xprev, fprev = u.copy(), f.copy()
             u = unew
             r, f, rw_h, rf_h, d_f = eval_u(u, freeze_mask=True)
@@ -850,9 +902,10 @@ def run_catamaran_hull_vane_2026_suite(vlm_lib: VlmKernelLib, metal_lib: ctypes.
     T_tr0 = float(sol0.last_hyd[10])
     sol0.close()
     M_cat = 998.8 * V_cat
+    k1_cat = ittc78_form_factor_1pk(L_wl, 0.252, 0.136, V_cat, n_hulls=2)
     print(
         f"  Twin-Demihull Catamaran (LWL={L_wl:.3f} m): V={V_cat:.5f} m^3 (M={M_cat:.2f} kg), "
-        f"S_wet={S_cat:.4f} m^2 (EFD ref 1.709 m^2), T_tr={T_tr0*1e3:.1f} mm, tris={len(tris_cat)}"
+        f"S_wet={S_cat:.4f} m^2 (EFD ref 1.709 m^2), T_tr={T_tr0*1e3:.1f} mm, 1+beta*k={k1_cat:.3f}, tris={len(tris_cat)}"
     )
 
     # Eight Hull Vane configurations from Zenodo 18459868 parametric matrix:
@@ -889,33 +942,44 @@ def run_catamaran_hull_vane_2026_suite(vlm_lib: VlmKernelLib, metal_lib: ctypes.
     cached_hv0 = {}
     for U in speeds:
         fn = U / math.sqrt(GRAV * L_wl)
+        x_s, y_s, sig_s, h_s, nu_s = build_scaled_isotropic_grid(L_wl, delta_over_L=0.022, fn=fn)
+        upw = max(1.0, (fn / 0.45) ** 2)
+        use_cr = 0 if fn >= 0.65 else 1
         sol_b = MetalSurfaceSteadySolver(
-            metal_lib, x_g, y_g, sig_g, h_g, nu_g, brick_cat, tris_cat,
-            U=U, xG0=(LCB_cat, 0.0, 0.0), pivot=(LCB_cat, 0.0, 0.0), use_surface_forces=True,
+            metal_lib, x_s, y_s, sig_s, h_s, nu_s, brick_cat, tris_cat,
+            U=U, xG0=(LCB_cat, 0.0, 0.0), pivot=(LCB_cat, 0.0, 0.0),
+            upwind=upw, max_it=200, use_cross=use_cr, use_surface_forces=True,
         )
-        r_hv0 = solve_coupled_catamaran_2dof(sol_b, M_cat, A_wp, I_L, LCB_cat, vcg_tow_arm)
+        r_hv0 = solve_coupled_catamaran_2dof(
+            sol_b, M_cat, A_wp, I_L, LCB_cat, vcg_tow_arm,
+            s_wet_0=S_cat, k1_cat=k1_cat, mixing=0.45 if fn >= 0.65 else 0.50,
+        )
         sol_b.close()
         cached_hv0[U] = r_hv0
 
         sol_3 = MetalSurfaceSteadySolver(
-            metal_lib, x_g, y_g, sig_g, h_g, nu_g, brick_cat, tris_cat,
-            U=U, xG0=(LCB_cat, 0.0, 0.0), pivot=(LCB_cat, 0.0, 0.0), use_surface_forces=True,
+            metal_lib, x_s, y_s, sig_s, h_s, nu_s, brick_cat, tris_cat,
+            U=U, xG0=(LCB_cat, 0.0, 0.0), pivot=(LCB_cat, 0.0, 0.0),
+            upwind=upw, max_it=200, use_cross=use_cr, use_surface_forces=True,
         )
         r_hv3 = solve_coupled_catamaran_2dof(
             sol_3, M_cat, A_wp, I_L, LCB_cat, vcg_tow_arm,
+            s_wet_0=S_cat, k1_cat=k1_cat,
             vlm_lib=vlm_lib, hv_params=hv_matrix["HV3"], u_init=r_hv0["u_sol"],
-            max_outer=2, maxiter_inner=16,
+            max_outer=2, maxiter_inner=16, mixing=0.45 if fn >= 0.65 else 0.50,
         )
         sol_3.close()
 
         sol_7 = MetalSurfaceSteadySolver(
-            metal_lib, x_g, y_g, sig_g, h_g, nu_g, brick_cat, tris_cat,
-            U=U, xG0=(LCB_cat, 0.0, 0.0), pivot=(LCB_cat, 0.0, 0.0), use_surface_forces=True,
+            metal_lib, x_s, y_s, sig_s, h_s, nu_s, brick_cat, tris_cat,
+            U=U, xG0=(LCB_cat, 0.0, 0.0), pivot=(LCB_cat, 0.0, 0.0),
+            upwind=upw, max_it=200, use_cross=use_cr, use_surface_forces=True,
         )
         r_hv7 = solve_coupled_catamaran_2dof(
             sol_7, M_cat, A_wp, I_L, LCB_cat, vcg_tow_arm,
+            s_wet_0=S_cat, k1_cat=k1_cat,
             vlm_lib=vlm_lib, hv_params=hv_matrix["HV7"], u_init=r_hv0["u_sol"],
-            max_outer=2, maxiter_inner=16,
+            max_outer=2, maxiter_inner=16, mixing=0.45 if fn >= 0.65 else 0.50,
         )
         sol_7.close()
 
@@ -945,6 +1009,9 @@ def run_catamaran_hull_vane_2026_suite(vlm_lib: VlmKernelLib, metal_lib: ctypes.
 
     # Part B2: Full 8-Configuration Matrix (HV1..HV8) at Primary Wave Hump Fn = 0.457 (V = 2.401 m/s)
     U_hump = 2.401
+    fn_hump = U_hump / math.sqrt(GRAV * L_wl)
+    xh_g, yh_g, sigh_g, hh_g, nuh_g = build_scaled_isotropic_grid(L_wl, delta_over_L=0.022, fn=fn_hump)
+    upw_hump = max(1.0, (fn_hump / 0.45) ** 2)
     r0_hump = cached_hv0[U_hump]
     rt0_hump_e, tr0_hump_e = interp_efd("HV0", U_hump)
     print(f"\n  [Part B2] All 8 Hull Vane Configurations (HV1-HV8) at Wave Hump V={U_hump:.3f} m/s (Fn=0.457):")
@@ -952,11 +1019,13 @@ def run_catamaran_hull_vane_2026_suite(vlm_lib: VlmKernelLib, metal_lib: ctypes.
     matrix_rows = []
     for hv_id, hvp in hv_matrix.items():
         sol_c = MetalSurfaceSteadySolver(
-            metal_lib, x_g, y_g, sig_g, h_g, nu_g, brick_cat, tris_cat,
-            U=U_hump, xG0=(LCB_cat, 0.0, 0.0), pivot=(LCB_cat, 0.0, 0.0), use_surface_forces=True,
+            metal_lib, xh_g, yh_g, sigh_g, hh_g, nuh_g, brick_cat, tris_cat,
+            U=U_hump, xG0=(LCB_cat, 0.0, 0.0), pivot=(LCB_cat, 0.0, 0.0),
+            upwind=upw_hump, max_it=200, use_surface_forces=True,
         )
         rc = solve_coupled_catamaran_2dof(
             sol_c, M_cat, A_wp, I_L, LCB_cat, vcg_tow_arm,
+            s_wet_0=S_cat, k1_cat=k1_cat,
             vlm_lib=vlm_lib, hv_params=hvp, u_init=r0_hump["u_sol"],
             max_outer=2, maxiter_inner=14,
         )

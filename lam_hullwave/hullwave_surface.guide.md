@@ -73,8 +73,12 @@ pose under any surface shape.
   `p = -rho * (psi0 - uFrame * phi_x + |grad phi|^2 / 2 + grav * z)`, where `psi0` is the time
   derivative of the potential (see `hullwave_coupled`). `HwWrench` has `force` and `moment`.
 - **Transom fractions.** `transomDryFrac` in 0..1 removes that fraction of the hydrostatic pressure
-  from transom triangles; `transomSepFrac` removes that fraction of the velocity and `psi0` terms.
-  Both 0 is a fully wet transom. In its automatic mode the reference driver computes
+  from transom triangles; `transomSepFrac` removes that fraction of the inviscid velocity and `psi0`
+  terms and replaces them on the still-submerged transom fraction `1 - transomDryFrac` with the
+  separated recirculating base suction `-0.14 * transomSepFrac * (1 - transomDryFrac) * rho * uFrame^2 / 2`
+  (counted in `fxSteady`). Both 0 is an unseparated potential-flow transom; `transomSepFrac = 1`
+  with `transomDryFrac = 0` is a separated wet transom, and `transomDryFrac = 1` is a fully
+  ventilated atmospheric transom. In its automatic mode the reference driver computes
   `FrT = U / sqrt(grav * transomDepth)`, `s = clamp(FrT - 1.5, 0, 1)` and
   `transomDryFrac = s^2 * (3 - 2 s)` (wet below `FrT = 1.5`, dry above 2.5), with
   `transomSepFrac = 1`.

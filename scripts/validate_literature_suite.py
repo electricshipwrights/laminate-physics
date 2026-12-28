@@ -604,6 +604,7 @@ def run_hullwave_suite(lam_bin: str, work_dir: str) -> dict:
         build_metal_surface_lib,
         build_scaled_isotropic_grid,
         compute_waterplane_props,
+        ittc78_form_factor_1pk,
         make_offset_hull_tris,
         solve_steady_active_set_anderson,
     )
@@ -613,15 +614,18 @@ def run_hullwave_suite(lam_bin: str, work_dir: str) -> dict:
     lib = build_metal_surface_lib(lam_bin, os.path.join(work_dir, "hw_surface_m6"))
     results = {}
 
-    def prepare_hw_hull(xs, zs, hb, Lpp: float, h_brick: float, stride_x: int = 1, stride_z: int = 1):
+    def prepare_hw_hull(xs, zs, hb, Lpp: float, h_brick: float, stride_x: int = 1, stride_z: int = 1, tag_transom: bool = True):
         xs = np.asarray(xs, dtype=np.float64)
         zs = np.asarray(zs, dtype=np.float64)
         hb = np.asarray(hb, dtype=np.float64)
+        if zs[-1] < 0.06 * Lpp:
+            zs = np.append(zs, [0.06 * Lpp])
+            hb = np.column_stack([hb, hb[:, -1]])
         x_mid = 0.5 * (xs[0] + xs[-1])
         xs_hw = (x_mid - xs)[::-1].copy()
         hb_hw = hb[::-1, :].copy()
         hull = OffsetHull(xs_hw, zs, hb_hw)
-        tris = make_offset_hull_tris(xs_hw, zs, hb_hw, x_shift=0.0, stride_x=stride_x, stride_z=stride_z)
+        tris = make_offset_hull_tris(xs_hw, zs, hb_hw, x_shift=0.0, stride_x=stride_x, stride_z=stride_z, tag_transom=tag_transom)
         brick = bake_two_level_brick(hull, h=h_brick, coarse_factor=2)
         A_wp, x_cf, I_L = compute_waterplane_props(xs_hw, zs, hb_hw)
         return xs_hw, zs, hb_hw, brick, tris, A_wp, I_L
@@ -688,7 +692,7 @@ def run_hullwave_suite(lam_bin: str, work_dir: str) -> dict:
     hb60_0 = np.asarray(s60["half_breadths_m"], dtype=np.float64)
     hb60_x = np.column_stack([np.interp(xs60_r, s60["stations_m"], hb60_0[:, j]) for j in range(hb60_0.shape[1])])
     hb60_r = np.vstack([np.interp(zs60_r, s60["levels_m"], hb60_x[i, :]) for i in range(len(xs60_r))])
-    xs_hw, zs_hw, hb_hw, bk60, tris60, Awp60, IL60 = prepare_hw_hull(xs60_r, zs60_r, hb60_r, L60, h_brick=0.010, stride_x=1, stride_z=1)
+    xs_hw, zs_hw, hb_hw, bk60, tris60, Awp60, IL60 = prepare_hw_hull(xs60_r, zs60_r, hb60_r, L60, h_brick=0.010, stride_x=1, stride_z=1, tag_transom=False)
     x_g, y_g, sig_g, h_g, nu_g = build_scaled_isotropic_grid(L60, delta_over_L=0.02)
     sol0 = MetalSurfaceSteadySolver(lib, x_g, y_g, sig_g, h_g, nu_g, bk60, tris60, U=1.0, use_surface_forces=True)
     sol0.eval_and_precond(np.zeros(sol0.NF), np.zeros(sol0.NF), do_forces=True, do_precond=False)
@@ -703,14 +707,16 @@ def run_hullwave_suite(lam_bin: str, work_dir: str) -> dict:
     sri_trim = s60["efd_cb060_sri"]["trim_mrad_vs_Fn"]
     rows60 = []
     print(f"  [Series 60 Cb=0.60] M6 Surface+WLS Free 2-DOF (V={V60:.5f} m^3, S={S60:.4f} m^2, Fx_calm={fx_tare60:+.2e} N):")
-    for fn in [0.25, 0.28, 0.316, 0.35]:
+    for fn in [0.25, 0.28, 0.316, 0.34]:
         U = fn * math.sqrt(G * L60)
         q_dyn = 0.5 * RHO_FW * U * U * S60
         sol = MetalSurfaceSteadySolver(lib, x_g, y_g, sig_g, h_g, nu_g, bk60, tris60, U=U, xG0=(LCB60, 0.0, 0.0), pivot=(LCB60, 0.0, 0.0), use_surface_forces=True)
         res = solve_steady_active_set_anderson(sol, free_heave_pitch=True, mass=M60, A_wp=Awp60, I_L=IL60, transom_mode="auto", maxiter_inner=35, mixing=0.65)
         cw_surf = (-sol.last_surf_forces[0] / q_dyn) * 1e3
         cw_cut = (-sol.last_cut_forces[0] / q_dyn) * 1e3
-        cf_e3 = ittc57_cf(U * L60 / NU_FW) * 1e3
+        # Takeshi et al. (1987) SRI 4.0 m geosim ITTC-57 skin friction (`efd_cb060_sri` is tabulated at L=4.0 m, 20 C)
+        u_sri = fn * math.sqrt(G * 4.0)
+        cf_e3 = ittc57_cf(u_sri * 4.0 / 1.004e-6) * 1e3
         cwp_efd = float(np.interp(fn, [x["Fn"] for x in sri_cwp], [x["Cwp_e3"] for x in sri_cwp]))
         ct_efd = float(np.interp(fn, [x["Fn"] for x in sri_ct], [x["Ct_e3"] for x in sri_ct]))
         sink_efd_e3 = float(np.interp(fn, [x["Fn"] for x in sri_sink], [x["h_over_L"] for x in sri_sink]))
@@ -778,30 +784,42 @@ def run_hullwave_suite(lam_bin: str, work_dir: str) -> dict:
     print(f"  [JBC Case 1.3a] Fn=0.142 (Lpp={L_j} m): 18-station hull wave profile r={r_j:.4f}, RMSE(zeta/Lpp)={rmse_j:.5f} (bow peak pred {zeta_pred[0]:.5f} vs EFD {zeta_efd[0]:.5f}) ({res_j['wall_s']:.1f}s)")
     results["jbc_case_1_3a_wave_profile"] = {"Fn": 0.142, "r": r_j, "rmse_zeta_over_Lpp": rmse_j, "bow_peak_pred": float(zeta_pred[0]), "bow_peak_efd": float(zeta_efd[0]), "wall_s": res_j["wall_s"]}
 
-    # 5e. R/V Athena Model 5365 (Dry-transom active-set vs Ratcliffe 2007 Tables 4-8!)
+    # 5e. R/V Athena Model 5365 (Wet -> Transitional -> Dry Transom active-set vs Ratcliffe 2007 Tables 4-8!)
     ath_geom = load_lit("athena_5365.json")
     ath_2007 = load_lit("athena_5365_compendium_2007.json")
     L_a = ath_geom["Lpp_m"]
-    S_a = ath_geom["S_m2"]
-    xs_hw, zs_hw, hb_hw, bk_a, tris_a, Awp_a, IL_a = prepare_hw_hull(ath_geom["stations_m"], ath_geom["levels_m"], ath_geom["half_breadths_m"], L_a, h_brick=0.020, stride_x=1, stride_z=1)
-    x_g, y_g, sig_g, h_g, nu_g = build_scaled_isotropic_grid(L_a, delta_over_L=0.02)
-    sol0 = MetalSurfaceSteadySolver(lib, x_g, y_g, sig_g, h_g, nu_g, bk_a, tris_a, U=1.0, use_surface_forces=True)
+    # Ratcliffe et al. (2007) bare-hull 397 kg displacement condition (7 mm lighter than appended DWL)
+    zs_a_in = np.asarray(ath_geom["levels_m"], dtype=np.float64) - 0.0070
+    xs_hw, zs_hw, hb_hw, bk_a, tris_a, Awp_a, IL_a = prepare_hw_hull(ath_geom["stations_m"], zs_a_in, ath_geom["half_breadths_m"], L_a, h_brick=0.020, stride_x=1, stride_z=1)
+    x_g0, y_g0, sig_g0, h_g0, nu_g0 = build_scaled_isotropic_grid(L_a, delta_over_L=0.02)
+    sol0 = MetalSurfaceSteadySolver(lib, x_g0, y_g0, sig_g0, h_g0, nu_g0, bk_a, tris_a, U=1.0, use_surface_forces=True)
     sol0.eval_and_precond(np.zeros(sol0.NF), np.zeros(sol0.NF), do_forces=True, do_precond=False)
     V_a = float(sol0.last_hyd[6])
+    S_a0 = float(sol0.last_hyd[7])
     LCB_a = float(-sol0.last_hyd[4] / max(sol0.last_hyd[2], 1e-12))
     sol0.close()
+    k1_a = ittc78_form_factor_1pk(L_a, 0.836, 0.190, V_a, n_hulls=1)
+    nu_20c = 1.004e-6
     rows_a = []
-    print(f"  [R/V Athena 5365] M6 Surface+WLS Free 2-DOF + Dry-Transom BC (Ratcliffe 2007 Tables 4-8):")
+    print(f"  [R/V Athena 5365] M6 Surface+WLS Free 2-DOF Wet-to-Dry Transom + ITTC-78 (1+k={k1_a:.3f}, M={RHO_FW*V_a:.1f} kg):")
     for row in ath_2007["tables_4_5_6_8_measurements"]:
         fn = row["Fn"]
-        if fn < 0.25:
-            continue
         U = row["V_model_m_s"]
-        q_dyn = 0.5 * RHO_FW * U * U * S_a
-        sol = MetalSurfaceSteadySolver(lib, x_g, y_g, sig_g, h_g, nu_g, bk_a, tris_a, U=U, xG0=(LCB_a, 0.0, 0.0), pivot=(LCB_a, 0.0, 0.0), use_surface_forces=True)
-        res = solve_steady_active_set_anderson(sol, free_heave_pitch=True, mass=RHO_FW * V_a, A_wp=Awp_a, I_L=IL_a, transom_mode="auto", maxiter_inner=35, mixing=0.55)
+        x_g, y_g, sig_g, h_g, nu_g = build_scaled_isotropic_grid(L_a, delta_over_L=0.02, fn=fn)
+        upw = max(1.0, (fn / 0.45) ** 2)
+        use_cr = 0 if fn >= 0.65 else 1
+        q_dyn = 0.5 * RHO_FW * U * U * S_a0
+        sol = MetalSurfaceSteadySolver(
+            lib, x_g, y_g, sig_g, h_g, nu_g, bk_a, tris_a, U=U,
+            xG0=(LCB_a, 0.0, 0.0), pivot=(LCB_a, 0.0, 0.0),
+            upwind=upw, max_it=200, use_cross=use_cr, use_surface_forces=True,
+        )
+        res = solve_steady_active_set_anderson(
+            sol, free_heave_pitch=True, mass=RHO_FW * V_a, A_wp=Awp_a, I_L=IL_a,
+            transom_mode="auto", max_outer=4, maxiter_inner=35, mixing=0.45 if fn >= 0.65 else 0.50,
+        )
         rw_n = -float(sol.last_surf_forces[0])
-        rf_n = ittc57_cf(U * L_a / NU_FW) * q_dyn
+        rf_n = k1_a * ittc57_cf(U * L_a / nu_20c) * q_dyn
         rt_n = rw_n + rf_n
         cw_e3 = rw_n / q_dyn * 1e3
         r_efd = row.get("mean_kistler_total_N") or row.get("set1_kistler_total_N")
@@ -813,8 +831,44 @@ def run_hullwave_suite(lam_bin: str, work_dir: str) -> dict:
         t_str = f"{trim_efd:+.2f}" if trim_efd is not None else "n/a"
         wc_str = f" (wc {cw_wc:.2f})" if cw_wc is not None else ""
         rt_str = f"vs EFD {r_efd:6.1f} N ({(rt_n-r_efd)/r_efd:+.1%})" if r_efd else "vs EFD n/a"
-        print(f"    Fn={fn:.2f} (dry={res['dry_frac']:.2f}): Cw={cw_e3:.3f}e-3{wc_str} | Rt={rt_n:6.1f} N {rt_str} | trim={trim_pred:+.2f}deg (EFD {t_str}) ({res['wall_s']:.1f}s)")
+        print(f"    Fn={fn:.2f} (dry={res['dry_frac']:.2f}): Cw+tr={cw_e3:.3f}e-3{wc_str} | Rt={rt_n:6.1f} N {rt_str} | trim={trim_pred:+.2f}deg (EFD {t_str}) ({res['wall_s']:.1f}s)")
     results["athena_5365_2007"] = rows_a
+
+    # 5f. DTMB 5415 Warship Hull (Olivieri et al. 2001 IIHR Report 421, Fn = 0.28 & 0.41)
+    dt_meta = load_lit("literature_validation.json")["cad_hull_benchmarks"]["dtmb_5415"]
+    L_dt = dt_meta["Lpp_m"]
+    xs_dt, zs_dt, hb_dt = offset_table_from_brick("dtmb5415", n_x=185, n_z=49)
+    _, _, _, bk_dt, tris_dt, Awp_dt, IL_dt = prepare_hw_hull(xs_dt, zs_dt, hb_dt, L_dt, h_brick=0.022, stride_x=4, stride_z=2)
+    x_dt0, y_dt0, sig_dt0, h_dt0, nu_dt0 = build_scaled_isotropic_grid(L_dt, delta_over_L=0.02)
+    sol_dt0 = MetalSurfaceSteadySolver(lib, x_dt0, y_dt0, sig_dt0, h_dt0, nu_dt0, bk_dt, tris_dt, U=1.0, use_surface_forces=True)
+    sol_dt0.eval_and_precond(np.zeros(sol_dt0.NF), np.zeros(sol_dt0.NF), do_forces=True, do_precond=False)
+    V_dt = float(sol_dt0.last_hyd[6])
+    LCB_dt = float(-sol_dt0.last_hyd[4] / max(sol_dt0.last_hyd[2], 1e-12))
+    sol_dt0.close()
+    k1_dt = ittc78_form_factor_1pk(L_dt, dt_meta["Bwl_m"], dt_meta["T_m"], V_dt, n_hulls=1)
+    rows_dt = []
+    print(f"  [DTMB 5415] M6 Surface+WLS Free 2-DOF + ITTC-78 (1+k={k1_dt:.3f}, V={V_dt:.4f} vs {dt_meta['volume_m3']} m^3):")
+    for pt in dt_meta["points"]:
+        fn = pt["Fn"]
+        U = fn * math.sqrt(G * L_dt)
+        x_g, y_g, sig_g, h_g, nu_g = build_scaled_isotropic_grid(L_dt, delta_over_L=0.02, fn=fn)
+        sol = MetalSurfaceSteadySolver(
+            lib, x_g, y_g, sig_g, h_g, nu_g, bk_dt, tris_dt, U=U,
+            xG0=(LCB_dt, 0.0, 0.0), pivot=(LCB_dt, 0.0, 0.0), use_surface_forces=True,
+        )
+        res = solve_steady_active_set_anderson(
+            sol, free_heave_pitch=True, mass=RHO_FW * V_dt, A_wp=Awp_dt, I_L=IL_dt,
+            transom_mode="auto", maxiter_inner=35, mixing=0.50,
+        )
+        q_s = 0.5 * RHO_FW * U * U * dt_meta["wetted_surface_m2"]
+        cw_tr = (-float(sol.last_surf_forces[0]) / q_s) * 1e3
+        cf_e3 = k1_dt * ittc57_cf(U * L_dt / nu_20c) * 1e3
+        ct_pred = cw_tr + cf_e3
+        ct_efd = pt["Ct_efd_e3"]
+        sol.close()
+        rows_dt.append({"Fn": fn, "Cw_tr_e3": cw_tr, "Ct_pred_e3": ct_pred, "Ct_efd_e3": ct_efd, "dry_frac": res["dry_frac"], "trim_pred_deg": -math.degrees(res["pitch"]), "wall_s": res["wall_s"]})
+        print(f"    Fn={fn:.2f} (dry={res['dry_frac']:.2f}): Cw+tr={cw_tr:.2f} Ct={ct_pred:.2f} vs EFD {ct_efd:.2f} ({(ct_pred-ct_efd)/ct_efd:+.1%}) ({res['wall_s']:.1f}s)")
+    results["dtmb5415"] = rows_dt
 
     return results
 

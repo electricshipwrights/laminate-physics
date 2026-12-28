@@ -1415,8 +1415,12 @@ def hwSurfForcesCore[T: Float, NT2, N, NX, NY, NZ, NF](
   val thirdT: T = 1.0 / 3.0
   val quarterT: T = 0.25
   val threeQuarterT: T = 0.75
-  val trHydroScale: T = oneT - transomDryFrac.clamp01
-  val trDynScale: T = oneT - transomSepFrac.clamp01
+  val cBaseWet: T = 0.14
+  val dryClamped: T = transomDryFrac.clamp01
+  val sepClamped: T = transomSepFrac.clamp01
+  val trHydroScale: T = oneT - dryClamped
+  val trDynScale: T = oneT - sepClamped
+  val trBaseS: T = halfT * (uFrame * uFrame) * cBaseWet * sepClamped * trHydroScale
   val rhoThird = rho * thirdT
   val rgThird = rho * grav * thirdT
   val zV = Vec3(zeroT, zeroT, zeroT)
@@ -1429,8 +1433,10 @@ def hwSurfForcesCore[T: Float, NT2, N, NX, NY, NZ, NF](
         val q0 = (wt.p0 + wt.p1) * halfT
         val q1 = (wt.p1 + wt.p2) * halfT
         val q2 = (wt.p2 + wt.p0) * halfT
-        val hScale = if (wt.transom > 0.5) { trHydroScale } else { oneT }
-        val dScale = if (wt.transom > 0.5) { trDynScale } else { oneT }
+        val isTr = wt.transom > 0.5
+        val hScale = if (isTr) { trHydroScale } else { oneT }
+        val dScale = if (isTr) { trDynScale } else { oneT }
+        val sBase = if (isTr) { trBaseS } else { zeroT }
         val n = wt.n
         val g = wr.gradPhi
         val hdg = wr.hessDiag
@@ -1445,13 +1451,15 @@ def hwSurfForcesCore[T: Float, NT2, N, NX, NY, NZ, NF](
         val pDyn1 = -uFrame * g1.x + halfT * (g1.x * g1.x + g1.y * g1.y + g1.z * g1.z)
         val pDyn2 = -uFrame * g2.x + halfT * (g2.x * g2.x + g2.y * g2.y + g2.z * g2.z)
         // HullWave eq. 8.8 with 3-pt midpoint Gauss quadratic Bernoulli & separated/ventilated transom BC:
-        //   - `transomSepFrac = 1` suppresses unphysical inviscid stagnation thrust (`pDyn`, `psi0`)
-        //     behind sharp-edged transoms while keeping exact zero calm-water drag at U = 0.
-        //   - `transomDryFrac` vents hydrostatic pressure (`1 - transomDryFrac`) yielding exact
-        //     hydrostatic transom drag `R_tr_h = rho g int (-z) (-n_x) dS` when dry.
-        val s0 = dScale * (pg.x + pDyn0) + hScale * grav * q0.z
-        val s1 = dScale * (pg.y + pDyn1) + hScale * grav * q1.z
-        val s2 = dScale * (pg.z + pDyn2) + hScale * grav * q2.z
+        //   - `transomSepFrac` suppresses unphysical inviscid stagnation thrust (`pDyn`, `psi0`)
+        //     behind sharp-edged transoms and applies separated recirculating base suction
+        //     `p_base = -0.5 * rho * uFrame^2 * 0.14 * transomSepFrac * (1 - transomDryFrac)`
+        //     (Hoerner 1965 Ch. 3 / Doctors 2003), while keeping exact zero calm-water drag at U = 0.
+        //   - `transomDryFrac` vents both hydrostatic pressure and wet-transom base suction
+        //     (`1 - transomDryFrac`), yielding exact atmospheric dry-transom drag when dry.
+        val s0 = dScale * (pg.x + pDyn0) + sBase + hScale * grav * q0.z
+        val s1 = dScale * (pg.y + pDyn1) + sBase + hScale * grav * q1.z
+        val s2 = dScale * (pg.z + pDyn2) + sBase + hScale * grav * q2.z
         val sSum = s0 + s1 + s2
         val rhoWq = rhoThird * wt.area
         val fTot = n * (rhoWq * sSum)
@@ -1461,7 +1469,7 @@ def hwSurfForcesCore[T: Float, NT2, N, NX, NY, NZ, NF](
         val rgWq = hScale * rgThird * wt.area
         val fxH = rgWq * zSum * n.x
         val fzH = rgWq * zSum * n.z
-        val fxS = dScale * rhoWq * (pDyn0 + pDyn1 + pDyn2) * n.x
+        val fxS = rhoWq * (dScale * (pDyn0 + pDyn1 + pDyn2) + (sBase + sBase + sBase)) * n.x
         val fxU = dScale * rhoWq * (pg.x + pg.y + pg.z) * n.x
         HwForceBreakdown(fTot, mTot, fxH, fxS, fxU, fzH)
       } else {
@@ -1488,8 +1496,10 @@ def hwSurfForcesCore[T: Float, NT2, N, NX, NY, NZ, NF](
         val q0 = (p0 + p1) * halfT
         val q1 = (p1 + p2) * halfT
         val q2 = (p2 + p0) * halfT
-        val hScale = if (wt.transom > 0.5) { trHydroScale } else { oneT }
-        val dScale = if (wt.transom > 0.5) { trDynScale } else { oneT }
+        val isTr = wt.transom > 0.5
+        val hScale = if (isTr) { trHydroScale } else { oneT }
+        val dScale = if (isTr) { trDynScale } else { oneT }
+        val sBase3 = if (isTr) { trBaseS + trBaseS + trBaseS } else { zeroT }
         val n = wt.n
         val g = wr.gradPhi
         val hdg = wr.hessDiag
@@ -1504,17 +1514,17 @@ def hwSurfForcesCore[T: Float, NT2, N, NX, NY, NZ, NF](
         val pDyn1 = -uFrame * g1.x + halfT * (g1.x * g1.x + g1.y * g1.y + g1.z * g1.z)
         val pDyn2 = -uFrame * g2.x + halfT * (g2.x * g2.x + g2.y * g2.y + g2.z * g2.z)
         val pDynSum = pDyn0 + pDyn1 + pDyn2
+        val dynTotSum = dScale * pDynSum + sBase3
         val zSum = p0.z + p1.z + p2.z
         val rhoWq = rhoThird * wt.area
-        val rhoADyn = dScale * rhoWq
         val rgWq = hScale * rgThird * wt.area
-        val fTot = n * (rhoADyn * pDynSum + rgWq * zSum)
+        val fTot = n * (rhoWq * dynTotSum + rgWq * zSum)
         val hydroArm = (p0 * p0.z + p1 * p1.z + p2 * p2.z) * quarterT + (wt.xc * threeQuarterT - xG) * zSum
-        val dynArm = (q0 * pDyn0 + q1 * pDyn1 + q2 * pDyn2) - xG * pDynSum
-        val mTot = (hydroArm * (hScale * grav) + dynArm * dScale).cross(n * rhoWq)
+        val dynArm = ((q0 * pDyn0 + q1 * pDyn1 + q2 * pDyn2) - xG * pDynSum) * dScale + (wt.xc - xG) * sBase3
+        val mTot = (hydroArm * (hScale * grav) + dynArm).cross(n * rhoWq)
         val fxH = rgWq * zSum * n.x
         val fzH = rgWq * zSum * n.z
-        val fxS = rhoADyn * pDynSum * n.x
+        val fxS = rhoWq * dynTotSum * n.x
         HwForceBreakdown(fTot, mTot, fxH, fxS, zeroT, fzH)
       } else {
         zeroF
