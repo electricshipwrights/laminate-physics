@@ -1,76 +1,56 @@
 ---
 title: Two-Phase Seakeeping Wave Tank
 category: 2-Phase & Viscous CFD
-summary: Water-and-air viscous flow around a rigid craft in a wave tank on a uniform or stretched grid, with a wave maker, beaches, forward speed, and force and moment output for 6-DOF motion.
+summary: Water-and-air viscous flow around a rigid craft in a wave tank on a uniform or stretched grid, with a wave maker, beaches, forward speed, and chunked 6-DOF motion traces.
 ---
 
 # Two-Phase Seakeeping Wave Tank (`seakeeping`)
 
-`seakeeping` steps an incompressible flow of water and air on a uniform grid of cubic cells around
-a rigid craft. The craft is an analytic hull or a two-level SDF brick, optionally with up to four
-foils. The tank can have a wave maker, absorbing beaches, a uniform stream that stands for forward
-speed, and regular or irregular waves. One time step is a chain of four kernels, and
-`sk6_forces_moments` returns the force and moment of the fluid on the craft. The bundle does not
-move the craft: the caller integrates the rigid-body motion and passes each new pose and velocity
-in `cfg`. The `seakeeping_fsi_grad` bundle has a related solver with a built-in 6-DOF integrator
-and gradients. The `*_stretched_*` kernels run the same step on a grid whose cell widths vary
-along each axis.
+`seakeeping` steps an incompressible flow of water and air around a rigid craft in a wave tank.
+The craft is an analytic hull or a two-level SDF brick, optionally with up to four foils. The tank
+can have a wave maker, absorbing beaches, a uniform stream that stands for forward speed, and
+regular or irregular waves. You can either run `sk_evolve_craft_6dof_trace_f32` to step the fluid,
+waves, and 6-DOF rigid-body motion together in chunks and collect a 32-column per-step trace
+buffer, or chain the single-step kernels (`sk0_*` through `sk6_*`) yourself. The `seakeeping_fsi_grad`
+bundle has a related differentiable solver (`@grad`), and the `*_stretched_*` kernels run the
+single-step pipeline on a grid whose cell widths vary along each axis.
 
 ## Conventions
 
-- **Units and axes.** SI units. `z` is up and gravity is 9.81 m/s^2 toward `-z`. The still water
-  level is `z = 0`: the beaches and the wave maker assume it. The grid travels with the craft, so
-  the water flows past it toward `+x` at speed `uInf`. Point the bow toward `-x`.
-- **Fluids.** Density is `1.2 + 998.8 * alpha` kg/m^3 and viscosity `1.8e-5 + 0.000982 * alpha`
-  Pa s, where `alpha` is the water volume fraction of a cell (1 water, 0 air). These are fixed.
-- **Grid.** `N = nx * ny * nz` cubic cells of side `dx`. Cell `(ix, iy, iz)` has index
-  `(ix * ny + iy) * nz + iz`, so `iz` runs fastest. The `dims` input is `[nx, [ny, nz]]`. You write
-  the cell-centre positions yourself; they must lie on a lattice of spacing `dx` along the axes.
-  The reference tanks put a cell face at `z = 0`.
-- **The grid wraps around.** Every neighbour lookup is periodic in all three directions: the cell
-  after `ix = nx - 1` is `ix = 0`, and the same in `y` and `z`. Close the tank with wall cells, the
-  atmosphere layer and the sponge zones described under `bc`.
-- **`grid` buffer.** `f32`, length `17 * N`, 17 values per cell in this order:
+- **Units and axes.** SI units. `z` is up, gravity is 9.81 m/s^2 toward `-z`, and still water is
+  `z = 0`. The grid travels with the craft: water streams toward `+x` at `uInf` (bow toward `-x`).
+- **Fluids.** Density `1.2 + 998.8 * alpha` kg/m^3 and viscosity `1.8e-5 + 0.000982 * alpha` Pa s,
+  with water fraction `alpha` in `[0, 1]`.
+- **Grid.** `N = nx * ny * nz` cubic cells of side `dx`, `dims = [nx, [ny, nz]]`, cell `(ix, iy,
+  iz)` at `(ix * ny + iy) * nz + iz` (`iz` fastest). Write lattice cell centres yourself (put a
+  cell face on `z = 0`). All neighbour lookups wrap periodically in `x, y, z`; close the tank with
+  wall, atmosphere, and sponge `bc` layers.
+- **`grid` buffer.** `f32`, length `17 * N`, 17 values per cell:
 
   | # | Name | Unit | Meaning |
   |---|---|---|---|
   | 0 | `alpha` | - | Water volume fraction, 0 to 1. |
-  | 1 | `nuT` | m^2/s | Turbulent viscosity state. The reference drivers start it at `1e-5` in fluid cells. |
-  | 2 | `bc` | - | Cell type code, see below. Never changed by the kernels. |
-  | 3 | `phi` | m | Signed distance to the craft surface, positive in the fluid. Written by `sk0_*`. |
-  | 4 | `chi` | - | Solid fraction: 1 where `phi <= -epsSdf`, 0.5 at the surface, 0 where `phi >= epsSdf`. Written by `sk0_*`. |
-  | 5-7 | `x, y, z` | m | Cell centre. Never changed by the kernels. |
+  | 1 | `nuT` | m^2/s | Turbulent viscosity state (start at `1e-5` in fluid cells). |
+  | 2 | `bc` | - | Cell type code (below); never modified by kernels. |
+  | 3 | `phi` | m | Signed distance to craft (`> 0` in fluid), written by `sk0_*`. |
+  | 4 | `chi` | - | Solid fraction (`1` inside `-epsSdf`, `0` outside `+epsSdf`), written by `sk0_*`. |
+  | 5-7 | `x, y, z` | m | Cell centre; never modified. |
   | 8-10 | `u, v, w` | m/s | Velocity. |
-  | 11 | `pRgh` | Pa | Pressure without its hydrostatic part: the pressure is `pRgh - rho * 9.81 * z`. It is 0 everywhere in still water. |
-  | 12 | `pPrev` | Pa | Previous pressure, solver state. Start it equal to `pRgh`. |
-  | 13 | `rhs` | - | Right-hand side of the pressure equation, solver scratch. Start at 0. |
-  | 14-16 | `openX, openY, openZ` | - | Open fraction (0 to 1) of the cell's `+x`, `+y` and `+z` face. Written by `sk0_*`. |
+  | 11 | `pRgh` | Pa | Dynamic pressure (`p = pRgh - rho * 9.81 * z`, `0` in still water). |
+  | 12 | `pPrev` | Pa | Previous `pRgh` (start equal to `pRgh`). |
+  | 13 | `rhs` | - | Pressure RHS scratch (start at `0`). |
+  | 14-16 | `openX, openY, openZ` | - | Open fractions `[0, 1]` of `+x, +y, +z` faces, written by `sk0_*`. |
 
-- **Stretched grid (`grid` in every `*_stretched_*` kernel).** `f32`, length `20 * N`: the 17
-  values above, then the cell's own widths `dx, dy, dz` (m) as values 17-19. The grid is
-  rectilinear: `dx` depends only on `ix`, `dy` only on `iy`, `dz` only on `iz`, and the centres in
-  values 5-7 must agree with the widths. The kernels never change the widths. Keep `z = 0` on a
-  cell face. The repository's grid generator keeps neighbouring widths within a ratio of 1.15.
-  For these kernels `dx` in `cfg` is a reference width, for which the validation runs pass the
-  width of the finest cells, and the `chi` band of a cell is `epsSdf` times its smallest width
-  divided by that reference.
-- **`bc` codes.**
-
-  | Value | Cell type |
-  |---|---|
-  | `0` | Interior fluid cell (water or air). |
-  | `0 < bc <= 1` | Wave-maker zone with weight `bc`. Every step the velocity, `alpha` and pressure are blended toward the incident wave plus the stream `uInf`; weight 1 replaces them. |
-  | `-1 <= bc < 0` | Beach zone with weight `-bc`. Every step the cell is blended toward still water at `z = 0` moving at `(uInf, 0, 0)`. |
-  | `-1.25` | Solid wall, no flow through it (any value from -1.75 to -1.125). |
-  | `-2` | Open atmosphere, held at `pRgh = 0` (any value below -1.75). |
-
-  The reference tanks use a wall layer at `iz = 0` (the bed) and an atmosphere layer at
-  `iz = nz - 1`, with air cells between the water and the atmosphere. Their head-sea channel has
-  the wave maker at low `x` (`bc = 1` for `ix <= 3`, then `((28 - ix) / 24)^2` down to 0 at
-  `ix = 28`) and a beach at high `x` (weight `((ix - (nx - 33)) / 29)^2` over 28 cells, then 1 for
-  the last 4). Their basin has a frame of the same kind on all four sides, 16 cells wide in `x` and
-  12 in `y`. A side without wall or sponge cells wraps around to the opposite side.
-- **`cfg`.** One nested value with 31 numbers, passed to every kernel:
+- **Stretched grid (`*_stretched_*` kernels).** `f32`, length `20 * N`: the 17 values above plus
+  cell widths `dx, dy, dz` (m) in 17-19 (`dx` varies only with `ix`, `dy` with `iy`, `dz` with `iz`,
+  adjacent ratio `<= 1.15`, face on `z = 0`). Pass the finest width as `dx` in `cfg`; each cell's
+  `chi` band scales by `min(dx, dy, dz) / cfg.dx`.
+- **`bc` codes.** `0` interior fluid; `0 < bc <= 1` wave-maker blend weight toward incident wave +
+  `uInf`; `-1 <= bc < 0` beach blend weight `-bc` toward calm water at `(uInf, 0, 0)`; `-1.25`
+  (`-1.75..-1.125`) no-flow wall; `-2` (`< -1.75`) open atmosphere (`pRgh = 0`). Reference tanks put
+  bed wall at `iz = 0`, atmosphere at `iz = nz - 1`, air gap below atmosphere, and quadratic sponge
+  ramps on open lateral boundaries (16 cells in `x`, 12 in `y` for 4-wall basins).
+- **`cfg`.** Nested 31-number tuple passed to every kernel:
 
   ```
   [[[{"re": dt, "im": dx}, [{"re": uInf, "im": cAlpha}, {"re": omegaJ, "im": betaHb}]],
@@ -79,82 +59,59 @@ along each axis.
     [[cg, [{"re": qw, "im": qx}, {"re": qy, "im": qz}]], [vCg, omega]]]]
   ```
 
-  `cg`, `vCg` and `omega` are `{"x": .., "y": .., "z": ..}`.
-  - `dt` (s), `dx` (m): time step and cell size.
-  - `uInf` (m/s): speed of the stream toward `+x`, the forward speed of the craft.
-  - `cAlpha`: interface-sharpening weight from 0 to 1 used by `sk5_vof_vel_step`. The reference
-    runs use 1.
-  - `omegaJ`, `betaHb`: relaxation factors of the legacy Jacobi solver. The multigrid and PCG
-    solvers use `(1 + betaHb) * omegaJ` to scale the pressure blending in sponge cells. Use the
-    reference values 0.78 and 0.42.
-  - `waveAmp` (m), `kx`, `ky` (rad/m), `omega0` (rad/s), `phase` (rad): the regular incident wave.
-    Its surface height is `waveAmp * cos(kx * x + ky * y - phase)` plus a second-order Stokes
-    term. `omega0` is the wave frequency in still water; compute it from
-    `omega0^2 = 9.81 * k * tanh(k * waterDepth)`, with `k` the length of `(kx, ky)`. The kernels
-    do not check it. `waveAmp = 0` means no regular wave.
-  - `waterDepth` (m): distance from the bed surface to `z = 0`, used by the wave formulas.
-  - `L`, `B`, `T`, `F` (m), `chine`: the analytic hull of `sk0_sdf_hull` (length, beam, draft,
-    freeboard, section shape). The other `sk0_*` kernels ignore them.
-  - `epsSdf` (m): half-width of the smooth band of `chi`. The reference runs use `0.85 * dx`.
-  - `cg` (m): where the craft's reference point is in the tank. Moments are taken about it.
-  - `qw, qx, qy, qz`: unit quaternion that rotates craft axes to tank axes. `(1, 0, 0, 0)` is no
-    rotation and `(cos(a/2), sin(a/2), 0, 0)` rolls the craft by `a` about the tank `x` axis by
-    the right-hand rule.
-  - `vCg` (m/s), `omega` (rad/s): velocity of the reference point and angular velocity, both in
-    tank axes. The craft surface moves the fluid with velocity `vCg + omega x (r - cg)`.
-- **Time-dependent waves.** The kernels do not know the time. Before each step set
-  `phase = (omega0 + kx * uInf) * t`, the encounter frequency times the time, in `cfg` and in
-  every `sea` component (add a constant per component for random phases).
-- **`sea`.** `[enable, [c0, .., c31]]` with exactly 32 components
-  `[[amp, {"re": kx, "im": ky}], {"re": omega0, "im": phase}]`, the same quantities as the regular
-  wave. `enable > 0.5` adds every component with `amp != 0` to the incident wave. Components are
-  added linearly. For no irregular sea pass `enable = 0` and 32 zero components.
-- **Craft geometry.** Craft coordinates `p` map to tank coordinates `cg + R(q) p`, so the origin
-  of the craft coordinates is the point that sits at `cg`.
-  - `sk0_sdf_hull`: half-breadth `(B / 2) * (1 - (2x / L)^2) * f(z)` for `-L/2 <= x <= L/2` and
-    `-T <= z <= F`, where `f = 1` above `z = 0` and below it
-    `f = (1 - chine) * (1 - s^2) + chine * (1 - s)` with `s = -z / T`. `chine = 0` is a Wigley
-    hull. The origin is amidships on the design waterline.
-  - `sk0_sdf_two_level_hull`, `sk0_sdf_two_level_craft`: a two-level SDF brick, `pool` (`f32`),
-    `slots` (`i32`), `coarse` (`f32`), `brickDims` and `brickGeom`, as produced by `load_sdf_brick`,
-    `provide_from_file` or the `sdf_mesh_bake` bundle, whose guide gives the layout. The brick
-    origin sits at `cg`. To use another reference point `c`, subtract `c` from `fineOrigin` and
-    `coarseOrigin` in `brickGeom`.
-  - `demiOff` (m): with a half brick mirrored in `y` (`symAxis = 1`), a value above 0 gives a
-    catamaran with hulls centred on `y = +demiOff` and `y = -demiOff` in craft coordinates. It is
-    ignored for a brick with `symAxis = -1`.
-  - `foils`: exactly 4 entries of the foil record used by `sdf_raymarch`; its guide lists the
-    fields. An entry with `active: false` is ignored and may be all zeros. Active foils are in
-    craft coordinates and move with the craft.
-- **Other buffers.** `kw` for `sk2_mom_sst_predict`, `sk2_stretched_mom_sst_predict` and
-  `sk2_stretched_mom_sst_visc`: `f32`, length `2 * N`, the turbulence energy `k` (m^2/s^2) and
-  frequency `omega` (1/s) of each cell. Start with zeros; the kernel fills in free-stream values.
-  `s1..s4` for `sk4_prgh_mg` and `sk4_stretched_prgh_mg`: zero `i32` buffers that only carry the
-  sizes of the coarser grids. Halve each of `nx, ny, nz`, rounding up, once for `s1`, twice for
-  `s2`, and so on; the length is the product. For 160 x 32 x 20 the lengths are 12800, 1600, 240
-  and 40.
-- **Outputs.** Pass `"out": {"out": "<grid id>"}` so the result is written back into your `f32`
-  buffer. Naming the input buffer as the output is safe. Without `out` the result is a new buffer
-  with a struct element type, which `read_buffer`, `buffer_stats` and `open_view_field` reject.
-  `sk2_mom_sst_predict`, `sk2_stretched_mom_sst_predict` and `sk2_stretched_mom_sst_visc` have two
-  outputs, `out_0` (grid) and `out_1` (`kw`).
-- **`sk6_forces_moments` result.**
-  `{"_1": {"re": waterVol, "im": kinEnergy}, "_2": {"_1": F, "_2": M}}`. `waterVol` (m^3) is the
-  water volume in fluid cells and `kinEnergy` (J) the kinetic energy of water and air. `F` (N) is
-  the force of the fluid on the craft in tank axes: pressure, buoyancy and wall friction. `M`
-  (N m) is its moment about `cg`. The weight of the craft is not included.
-- **`sk6_cfl_diag` result.**
-  `{"_1": {"re": maxCo, "im": maxUWater}, "_2": {"_1": {"re": maxUAir, "im": velClipHits},
-  "_2": {"re": vofClipHits, "im": maxFaceCo}}}`. `maxCo` is the largest `|velocity component| *
-  dt / dx`. `maxUWater` and `maxUAir` (m/s) are the largest velocity components in cells with
-  `alpha >= 0.5` and `alpha < 0.5`. `velClipHits` counts velocity components at the limit
-  `2.5 * dx / dt`. `vofClipHits` counts faces whose Courant number is above 2.64, and `maxFaceCo`
-  is the largest face Courant number.
+  `cg`, `vCg`, `omega` are `{"x": .., "y": .., "z": ..}`. `cAlpha = 1` sharpens `sk5_vof_vel_step`;
+  `omegaJ = 0.78, betaHb = 0.42` set sponge pressure damping `(1 + betaHb) * omegaJ`. Regular
+  Stokes wave (`waveAmp = 0` disables) uses `omega0^2 = 9.81 * k * tanh(k * waterDepth)` with
+  `waterDepth` from bed to `z = 0`. `L, B, T, F, chine` parameterize `sk0_sdf_hull` only;
+  `epsSdf` is `0.85 * dx`. `(qw, qx, qy, qz)` rotates craft axes to tank axes; surface velocity is
+  `vCg + omega x (r - cg)`.
+- **Time-dependent waves.** Single-step kernels (`sk2_*..sk5_*`) take instantaneous `phase =
+  (omega0 + kx * uInf) * t + phase0`. `sk_evolve_craft_6dof_trace_f32` advances phases internally
+  from `t = 0` offsets in `cfgBase` and `seaBase`: at step `s = stepStart + k` (`t = tOrigin + s *
+  dt`) it wraps `(omega0 + kx * uInf) * t + phase0` into `[0, 2*pi)` and multiplies amplitudes by
+  `0.5 * (1 - cos(pi * t / tRamp))` while `0 < t < tRamp`.
+- **`sea`.** `[enable, [c0, .., c31]]` with 32 linear components `[[amp, {"re": kx, "im": ky}],
+  {"re": omega0, "im": phase}]`, active when `enable > 0.5`.
+- **Craft geometry.** Craft point `p` maps to `cg + R(q) p` (origin at `cg`).
+  - `sk0_sdf_hull`: half-breadth `(B/2) * (1 - (2x/L)^2) * f(z)` on `|x| <= L/2, -T <= z <= F`,
+    `f = 1` for `z >= 0` and `(1 - chine)*(1 - s^2) + chine*(1 - s)` for `s = -z/T` (`chine = 0`
+    is Wigley).
+  - `sk0_sdf_two_level_hull`, `sk0_sdf_two_level_craft`: two-level brick (`pool` `f32`, `slots`
+    `i32`, `coarse` `f32`, `brickDims`, `brickGeom`; shift `fineOrigin`/`coarseOrigin` by `-c` to
+    place reference point `c` at `cg`). `demiOff > 0` with `symAxis = 1` mirrors demihulls at
+    `y = +-demiOff`. `foils` is 4 `SdfFoil3D` records (`active: false` ignored; see `sdf_raymarch`).
+- **Auxiliary buffers & outputs.** `kw` (`f32`, `2 * N`, zero-init; kernels seed free-stream `k,
+  omega`). `s1..s4` (`i32`, zero-filled shape carriers of sizes `ceil(nx/2^l)*ceil(ny/2^l)*ceil(nz/2^l)`
+  for `l = 1..4`). Pass `"out": {"out": "$grid"}` (or `out_0`/`out_1` on SST kernels) so outputs
+  stay flat `f32` buffers.
+- **`sk6_forces_moments` & `sk6_cfl_diag`.** `sk6_forces_moments` returns `{"_1": {"re": waterVol,
+  "im": kinEnergy}, "_2": {"_1": F, "_2": M}}` (fluid pressure + buoyancy + wall shear on craft in
+  tank axes about `cg`, excluding weight). `sk6_cfl_diag` returns `{"_1": {"re": maxCo, "im":
+  maxUWater}, "_2": {"_1": {"re": maxUAir, "im": velClipHits}, "_2": {"re": vofClipHits, "im":
+  maxFaceCo}}}` (limits `2.5 * dx / dt` and `Co_face <= 2.64`).
+- **Chunked 6-DOF (`sk_evolve_craft_6dof_trace_f32`).** Steps uniform-grid fluid, waves, and rigid
+  body together, writing `traceIn` (`f32`, `32 * steps` when `opts.traceRowOffset = 0`, or
+  `32 * totalSteps` when `opts.traceRowOffset < 0` so row `stepStart + k` is written):
+  - `rigid0`: `{"cg", "quat": {"wx": {"re", "im"}, "yz": {"re", "im"}}, "vel", "omega", "accEff",
+    "alphaBEff", "limitHits"}` (overrides pose/velocity in `cfgBase`).
+  - `rigidCfg`: `{"mass", "inertiaB", "gravity", "gammaRelax", "omegaMoor", "fTare", "mTare",
+    "posLim", "cgRef", "dofMask"}` (`dofMask` bits `0..5` = surge..yaw: `4` heave, `20` heave+pitch,
+    `28` heave+roll+pitch, `63` all 6; pass `gravity = 9.81, fTare.z = 0` or `gravity = 0, fTare.z =
+    Fz_calm`; `gammaRelax = 1` unfiltered; `omegaMoor > 0` soft surge/sway/yaw mooring).
+  - `probes`: `{"ix0", "iy0", .., "ix3", "iy3"}` column indices (`< 0` disables -> `0.0`).
+  - `opts`: `{"tOrigin", "tRamp", "tFree", "kMunk", "useSst", "usePcg", "traceRowOffset"}` (`tFree =
+    0` free from step 0, `< 0` captive; `useSst = 1` SST / `0` SA; `usePcg = 0` MG / `1` PCG).
+  - Outputs: `"out": {"out_0": "$grid", "out_1_0": "$kw", "out_1_1_0": "$trace"}` plus summary
+    `outputs.out_1_1_1 = {"rigid", "tCur", "stepNext", "limitHits", "wallHits"}`.
+  - **32-float trace row** (`32 * row`): `0` `t`, `1..3` `cg`, `4..6` `roll,pitch,yaw` (rad, ZYX),
+    `7..9` `vel`, `10..12` `omega`, `13..15` `accEff`, `16..18` `alphaBEff` (body axes), `19..21`
+    `F`, `22..24` `M`, `25` `waterVol`, `26` `kinEnergy`, `27..30` `eta0..3`, `31` `limitHit + 2*wallHit`.
 
 ## Kernels
 
 | Kernel | Use | What it does |
 |---|---|---|
+| `sk_evolve_craft_6dof_trace_f32` | 6-DOF chunked | Runs `steps` coupled fluid + wave + 6-DOF steps (`sk0_sdf_two_level_{hull,craft}` -> `sk2_mom_{sst,sa}_predict` -> `sk3` -> `sk4_prgh_{mg,poisson_pcg}` -> `sk5_vof_vel_step` -> `sk6_forces_moments` + `rigid6Step`) and writes `steps x 32` floats into `traceIn`. Outputs `out_0` (`grid`), `out_1_0` (`kw`), `out_1_1_0` (`trace`), `out_1_1_1` (summary). |
 | `sk0_sdf_hull` | 1 | Writes `phi`, `chi` and `open` for the analytic hull in `cfg`. Inputs `grid`, `dims`, `cfg`. |
 | `sk0_sdf_two_level_hull` | 1 | The same for a two-level SDF brick. Inputs `grid`, `pool`, `slots`, `coarse`, `brickDims`, `brickGeom`, `demiOff`, `cfg`; no `dims`. |
 | `sk0_sdf_two_level_craft` | 1 | The same for a brick plus up to 4 foils (extra input `foils`). |
@@ -191,7 +148,9 @@ grid.
 
 ## Pipeline
 
-1. Write the grid: positions, `bc`, and the starting state. The reference drivers start from
+1. Write the grid: positions, `bc`, and the starting state. (`write_buffer` takes at most 64 KB
+   per call, 963 cells, so write larger grids in pieces with `element_offset` or load a `.npy`
+   file with `load_file`.) The reference drivers start from
    `alpha = clamp(0.5 - z / dx, 0, 1)` in fluid cells and 0 in wall cells, velocity `(uInf, 0, 0)`
    in fluid and atmosphere cells, `pRgh = pPrev = rhs = 0` and `nuT = 1e-5` in fluid cells.
    `phi`, `chi` and `open` can be 0. Allocate `kw` and `s1..s4`.
@@ -203,9 +162,13 @@ grid.
    second.
 4. Every few steps call `sk6_cfl_diag`. Both clip counters must stay 0. Call
    `sk6_forces_moments` for the water volume and the force.
-5. For a moving craft, after each step: get `F` and `M`, add the weight and any other outside
-   force, integrate the rigid-body equations over `dt` in your own code, write the new `cg`,
-   quaternion, `vCg` and `omega` into `cfg`, and run the `sk0_*` kernel again.
+5. For a moving craft on a uniform grid, prefer `sk_evolve_craft_6dof_trace_f32`: allocate `trace`
+   of length `32 * totalSteps`, set `opts.traceRowOffset = -1`, and call the kernel in chunks of
+   50 to 250 steps so you can report progress and inspect `sk6_cfl_diag` between chunks. Pass
+   `outputs.out_1_1_1.rigid` as `rigid0` and `outputs.out_1_1_1.stepNext` as `stepStart` of the
+   next chunk; `N` steps in one call and `N` steps split across chunks give bit-identical results.
+   (If you use the analytic hull or a stretched grid, integrate the rigid-body equations in your
+   own loop between steps and re-run `sk0_*` with the updated `cfg`.)
 
 The alternative step order with geometric transport is `sk1_plic_advect`, `sk2_mom_sa_visc`,
 `sk3_prgh_rhs_init`, `sk4_prgh_mg`, `sk5_vel_correct`. The repository's validation runs use the
@@ -232,217 +195,181 @@ on the cell face at `z = 0` and the water is 0.2 m deep. The analytic hull is pa
 the tank (`cg.z = 100`), so `sk0_sdf_hull` marks every cell as open: `phi` is about 100, `chi` is
 0 and the three `open` values are 1.
 
-The grid values are `@data:grid`. `@data:` arrays live in `seakeeping.guide.data.json` beside this
-guide in laminate-physics and are not shipped with the plugin, so build your own: 17 values per
-cell in the order of the cell table, cell `(ix, iy, iz)` at index `(ix * 2 + iy) * 6 + iz`, with
-`x = 0.05 + 0.1 * ix`, `y = -0.05 + 0.1 * iy`, `z = -0.25 + 0.1 * iz`; `bc = -1.25` for `iz = 0`,
-`-2` for `iz = 5` and 0 otherwise; `alpha = 1` for `iz = 1` and `iz = 2` and 0 otherwise;
-`nuT = 1e-5` where `bc = 0`; all other values 0.
+The `@data:` arrays (`@data:grid`, `@data:coarse_box`) live in `seakeeping.guide.data.json` beside
+this guide in laminate-physics and are not shipped with the plugin, so build your own:
+- `@data:grid` (816 values): 17 values per cell in cell-table order, cell `(ix, iy, iz)` at index
+  `(ix * 2 + iy) * 6 + iz`, `x = 0.05 + 0.1 * ix`, `y = -0.05 + 0.1 * iy`, `z = -0.25 + 0.1 * iz`;
+  `bc = -1.25` for `iz = 0`, `-2` for `iz = 5`, else 0; `alpha = 1` for `iz = 1, 2`, else 0;
+  `nuT = 1e-5` where `bc = 0`; all other values 0.
+- `@data:coarse_box` (125 values): coarse-only box brick (`cnx = cny = cnz = 3`,
+  `coarseOrigin = (-0.1, -0.1, -0.1)`, `coarseSpacing = (0.1, 0.1, 0.1)`) with
+  `max(|px|, |py|, |pz|) - 0.08` for `px, py, pz` in `[-0.2, -0.1, 0, 0.1, 0.2]`.
 
-First check, still water stays still. Water at rest under gravity is an exact solution, so after
-one step every velocity must still be 0. The water volume is 16 cells of 0.001 m^3, 0.016 m^3,
-and with no hull the force is 0.
+First check, manual step and mass conservation. With the analytic hull parked 100 m above the
+tank, still water has volume `16 * 0.001 = 0.016` m^3 and zero force. Raising `alpha = 1` in cells
+`(0, 0, 3)` and `(0, 1, 3)` adds 0.002 m^3 over `ix = 0`; after one `sk2..sk5` step the volume
+stays 0.018 m^3, cell `(0, 0, 3)` falls slower than free fall (`g * dt = 0.049` m/s), and water
+spreads into `ix = 1` (`+x`) and `ix = 3` (`-x` via periodic wrap).
 
-Second check, mass conservation. Setting `alpha = 1` in the two cells `(0, 0, 3)` and `(0, 1, 3)`
-raises the water by one cell over the slab `ix = 0`, which adds 0.002 m^3. After one step the
-volume must still be 0.018 m^3. The raised water starts to fall, and it cannot fall faster than
-free fall, `9.81 * 0.005 = 0.049` m/s, so the largest water speed and the downward velocity of
-cell `(0, 0, 3)` lie between 0.01 and 0.049 m/s. The water below is pushed sideways and leaves
-the slab in both directions: toward `+x` into `ix = 1`, and toward `-x` into `ix = 3`, which is
-the neighbour of `ix = 0` because the grid wraps. The kinetic energy is positive and below that of
-all 18 kg of water moving at 0.049 m/s, 0.02 J.
-
-The example covers the main step with no hull, no waves and no stream. It does not check forces on
-a craft, the wave maker or beaches, the brick kernels, or a moving craft. Those need grids too
-large to write out here; the Pitfalls list what was measured for them. It does not run the
-stretched kernels either. In a check for this guide they gave the same kinetic energy and
-velocities as the uniform `sk2_mom_sa_predict` step on this tank when every width was 0.1 m, and
-with water layers 0.05 m and 0.15 m thick still water stayed still and the raised slab kept its
-volume to 0.01 %. The `sea` value is long
-because all 32 components must be present.
+Second check, chunked 6-DOF motion and trace output (`sk_evolve_craft_6dof_trace_f32`). Placing
+`@data:coarse_box` at `cg = (0.2, 0, 0)` on a fresh still-water tank with `mass = 1` kg,
+`gravity = 9.81` m/s^2, and `dofMask = 4` (heave), upward buoyancy `Fz = 17.30` N exceeds weight
+`9.81` N. Running two 2-step chunks (`stepStart = 0` then `stepStart = 2` continuing from
+`outputs.out_1_1_1.rigid`) writes rows 0..1 then 2..3 into one 128-float trace buffer and reaches
+`z = 0.0015565` m (`stepNext = 4`), matching a single 4-step call to 0 ULP.
 
 ```json lamp-example
 [
   {"note": "Tank grid: 4 x 2 x 6 cells of 0.1 m, 17 floats each.",
-   "tool": "alloc_buffer", "arguments": {"dtype": "f32", "length": 816},
-   "save": {"grid": "id"}},
+   "tool": "alloc_buffer", "arguments": {"dtype": "f32", "length": 816}, "save": {"grid": "id"}},
+  {"tool": "write_buffer", "arguments": {"id": "$grid", "values": "@data:grid"}},
+  {"tool": "alloc_buffer", "arguments": {"dtype": "f32", "length": 96}, "save": {"kw": "id"}},
+  {"tool": "alloc_buffer", "arguments": {"dtype": "i32", "length": 6}, "save": {"s1": "id"}},
+  {"tool": "alloc_buffer", "arguments": {"dtype": "i32", "length": 2}, "save": {"s2": "id"}},
+  {"tool": "alloc_buffer", "arguments": {"dtype": "i32", "length": 1}, "save": {"s3": "id"}},
+  {"tool": "alloc_buffer", "arguments": {"dtype": "i32", "length": 1}, "save": {"s4": "id"}},
 
-  {"note": "@data:grid is 816 values, 17 per cell in the order of the cell table, cell (ix, iy, iz) at index (ix * 2 + iy) * 6 + iz. x = 0.05 + 0.1 * ix, y = -0.05 + 0.1 * iy, z = -0.25 + 0.1 * iz. bc = -1.25 for iz = 0, -2 for iz = 5, else 0. alpha = 1 for iz = 1 and 2, else 0. nuT = 1e-5 where bc = 0. Every other value is 0.",
-   "tool": "write_buffer", "arguments": {"id": "$grid", "values": "@data:grid"}},
-
-  {"note": "Turbulence state for sk2_mom_sst_predict: 2 floats per cell, zeros.",
-   "tool": "alloc_buffer", "arguments": {"dtype": "f32", "length": 96},
-   "save": {"kw": "id"}},
-
-  {"note": "Multigrid shape buffers for levels (2,1,3), (1,1,2), (1,1,1), (1,1,1).",
-   "tool": "alloc_buffer", "arguments": {"dtype": "i32", "length": 6},
-   "save": {"s1": "id"}},
-
-  {"tool": "alloc_buffer", "arguments": {"dtype": "i32", "length": 2},
-   "save": {"s2": "id"}},
-
-  {"tool": "alloc_buffer", "arguments": {"dtype": "i32", "length": 1},
-   "save": {"s3": "id"}},
-
-  {"tool": "alloc_buffer", "arguments": {"dtype": "i32", "length": 1},
-   "save": {"s4": "id"}},
-
-  {"note": "Stamp the hull. It is parked 100 m above the tank (cg.z = 100), so every cell is open water or air.",
+  {"note": "Stamp the analytic hull parked 100 m above the tank (cg.z = 100), so every cell is open.",
    "tool": "run_kernel", "arguments": {
      "bundle": "seakeeping", "kernel": "sk0_sdf_hull", "out": {"out": "$grid"},
      "inputs": {"grid": "$grid", "dims": [4, [2, 6]],
-       "cfg": [[[{"re": 0.005, "im": 0.1}, [{"re": 0, "im": 1}, {"re": 0.78, "im": 0.42}]],
-                [[[0, {"re": 0, "im": 0}], {"re": 0, "im": 0}], 0.2]],
-               [[[{"re": 3, "im": 0.6}, {"re": 0.1875, "im": 0.16}], {"re": 0, "im": 0.085}],
-                [[{"x": 0, "y": 0, "z": 100}, [{"re": 1, "im": 0}, {"re": 0, "im": 0}]],
-                 [{"x": 0, "y": 0, "z": 0}, {"x": 0, "y": 0, "z": 0}]]]]}},
+       "cfg": [[[{"re":0.005,"im":0.1},[{"re":0,"im":1},{"re":0.78,"im":0.42}]],[[[0,{"re":0,"im":0}],{"re":0,"im":0}],0.2]],[[[{"re":3,"im":0.6},{"re":0.1875,"im":0.16}],{"re":0,"im":0.085}],[[{"x":0,"y":0,"z":100},[{"re":1,"im":0},{"re":0,"im":0}]],[{"x":0,"y":0,"z":0},{"x":0,"y":0,"z":0}]]]]}},
    "expect": {"faultBits": 0, "outputBufs.out.length": 816}},
 
-  {"note": "Cell (ix 1, iy 0, iz 2) is cell 14, values 238..254: phi is about 100 m, chi is 0, all three faces are open.",
+  {"note": "Cell (1, 0, 2) is cell 14, values 238..254: phi ~ 100 m, chi = 0, all three faces open.",
    "tool": "read_buffer", "arguments": {"id": "$grid", "element_offset": 238, "count": 17},
    "expect": {"values.0": 1, "values.3": {"min": 99.0, "max": 101.0}, "values.4": 0,
               "values.14": 1, "values.15": 1, "values.16": 1}},
 
-  {"note": "Time step 1 on still water. The pose is fixed, so sk0 is not repeated.",
-   "tool": "run_batch", "arguments": {"calls": [
-    {"bundle": "seakeeping", "kernel": "sk2_mom_sst_predict", "out": {"out_0": "$grid", "out_1": "$kw"},
-     "inputs": {"grid": "$grid", "kw": "$kw", "dims": [4, [2, 6]],
-       "cfg": [[[{"re": 0.005, "im": 0.1}, [{"re": 0, "im": 1}, {"re": 0.78, "im": 0.42}]],
-                [[[0, {"re": 0, "im": 0}], {"re": 0, "im": 0}], 0.2]],
-               [[[{"re": 3, "im": 0.6}, {"re": 0.1875, "im": 0.16}], {"re": 0, "im": 0.085}],
-                [[{"x": 0, "y": 0, "z": 100}, [{"re": 1, "im": 0}, {"re": 0, "im": 0}]],
-                 [{"x": 0, "y": 0, "z": 0}, {"x": 0, "y": 0, "z": 0}]]]],
-       "sea": [0, [[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}]]]}},
-    {"bundle": "seakeeping", "kernel": "sk3_prgh_rhs_init", "out": {"out": "$grid"},
+  {"note": "16 still-water cells of 0.001 m^3; zero kinetic energy and zero hull force.",
+   "tool": "run_kernel", "arguments": {"bundle": "seakeeping", "kernel": "sk6_forces_moments",
      "inputs": {"grid": "$grid", "dims": [4, [2, 6]],
-       "cfg": [[[{"re": 0.005, "im": 0.1}, [{"re": 0, "im": 1}, {"re": 0.78, "im": 0.42}]],
-                [[[0, {"re": 0, "im": 0}], {"re": 0, "im": 0}], 0.2]],
-               [[[{"re": 3, "im": 0.6}, {"re": 0.1875, "im": 0.16}], {"re": 0, "im": 0.085}],
-                [[{"x": 0, "y": 0, "z": 100}, [{"re": 1, "im": 0}, {"re": 0, "im": 0}]],
-                 [{"x": 0, "y": 0, "z": 0}, {"x": 0, "y": 0, "z": 0}]]]],
-       "sea": [0, [[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}]]]}},
-    {"bundle": "seakeeping", "kernel": "sk4_prgh_mg", "out": {"out": "$grid"},
-     "inputs": {"grid": "$grid", "dims": [4, [2, 6]],
-       "s1": "$s1", "s2": "$s2", "s3": "$s3", "s4": "$s4",
-       "cfg": [[[{"re": 0.005, "im": 0.1}, [{"re": 0, "im": 1}, {"re": 0.78, "im": 0.42}]],
-                [[[0, {"re": 0, "im": 0}], {"re": 0, "im": 0}], 0.2]],
-               [[[{"re": 3, "im": 0.6}, {"re": 0.1875, "im": 0.16}], {"re": 0, "im": 0.085}],
-                [[{"x": 0, "y": 0, "z": 100}, [{"re": 1, "im": 0}, {"re": 0, "im": 0}]],
-                 [{"x": 0, "y": 0, "z": 0}, {"x": 0, "y": 0, "z": 0}]]]],
-       "sea": [0, [[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}]]]}},
-    {"bundle": "seakeeping", "kernel": "sk5_vof_vel_step", "out": {"out": "$grid"},
-     "inputs": {"grid": "$grid", "dims": [4, [2, 6]],
-       "cfg": [[[{"re": 0.005, "im": 0.1}, [{"re": 0, "im": 1}, {"re": 0.78, "im": 0.42}]],
-                [[[0, {"re": 0, "im": 0}], {"re": 0, "im": 0}], 0.2]],
-               [[[{"re": 3, "im": 0.6}, {"re": 0.1875, "im": 0.16}], {"re": 0, "im": 0.085}],
-                [[{"x": 0, "y": 0, "z": 100}, [{"re": 1, "im": 0}, {"re": 0, "im": 0}]],
-                 [{"x": 0, "y": 0, "z": 0}, {"x": 0, "y": 0, "z": 0}]]]],
-       "sea": [0, [[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}]]]}}]},
-   "expect": {"faultBits": 0, "count": 4}},
-
-  {"note": "Still water stayed still: Courant number, water speed and air speed are all zero.",
-   "tool": "run_kernel", "arguments": {
-     "bundle": "seakeeping", "kernel": "sk6_cfl_diag",
-     "inputs": {"grid": "$grid", "dims": [4, [2, 6]],
-       "cfg": [[[{"re": 0.005, "im": 0.1}, [{"re": 0, "im": 1}, {"re": 0.78, "im": 0.42}]],
-                [[[0, {"re": 0, "im": 0}], {"re": 0, "im": 0}], 0.2]],
-               [[[{"re": 3, "im": 0.6}, {"re": 0.1875, "im": 0.16}], {"re": 0, "im": 0.085}],
-                [[{"x": 0, "y": 0, "z": 100}, [{"re": 1, "im": 0}, {"re": 0, "im": 0}]],
-                 [{"x": 0, "y": 0, "z": 0}, {"x": 0, "y": 0, "z": 0}]]]]}},
-   "expect": {"outputs.out._1.re": {"approx": 0.0, "abs": 1e-9},
-              "outputs.out._1.im": {"approx": 0.0, "abs": 1e-9},
-              "outputs.out._2._1.re": {"approx": 0.0, "abs": 1e-9}}},
-
-  {"note": "16 water cells of 0.001 m^3; no kinetic energy; no hull, so no force.",
-   "tool": "run_kernel", "arguments": {
-     "bundle": "seakeeping", "kernel": "sk6_forces_moments",
-     "inputs": {"grid": "$grid", "dims": [4, [2, 6]],
-       "cfg": [[[{"re": 0.005, "im": 0.1}, [{"re": 0, "im": 1}, {"re": 0.78, "im": 0.42}]],
-                [[[0, {"re": 0, "im": 0}], {"re": 0, "im": 0}], 0.2]],
-               [[[{"re": 3, "im": 0.6}, {"re": 0.1875, "im": 0.16}], {"re": 0, "im": 0.085}],
-                [[{"x": 0, "y": 0, "z": 100}, [{"re": 1, "im": 0}, {"re": 0, "im": 0}]],
-                 [{"x": 0, "y": 0, "z": 0}, {"x": 0, "y": 0, "z": 0}]]]]}},
+       "cfg": [[[{"re":0.005,"im":0.1},[{"re":0,"im":1},{"re":0.78,"im":0.42}]],[[[0,{"re":0,"im":0}],{"re":0,"im":0}],0.2]],[[[{"re":3,"im":0.6},{"re":0.1875,"im":0.16}],{"re":0,"im":0.085}],[[{"x":0,"y":0,"z":100},[{"re":1,"im":0},{"re":0,"im":0}]],[{"x":0,"y":0,"z":0},{"x":0,"y":0,"z":0}]]]]}},
    "expect": {"outputs.out._1.re": {"approx": 0.016, "rel": 1e-5},
               "outputs.out._1.im": {"approx": 0.0, "abs": 1e-9},
               "outputs.out._2._1.z": {"approx": 0.0, "abs": 1e-9}}},
 
   {"note": "Raise the water by one cell in the slab ix = 0: alpha of cells 3 and 9 (iz = 3).",
    "tool": "write_buffer", "arguments": {"id": "$grid", "element_offset": 51, "values": [1]}},
-
   {"tool": "write_buffer", "arguments": {"id": "$grid", "element_offset": 153, "values": [1]}},
 
-  {"note": "Time step 2: the raised slab starts to collapse.",
+  {"note": "Manual single-step chain: the raised slab starts to collapse.",
    "tool": "run_batch", "arguments": {"calls": [
     {"bundle": "seakeeping", "kernel": "sk2_mom_sst_predict", "out": {"out_0": "$grid", "out_1": "$kw"},
      "inputs": {"grid": "$grid", "kw": "$kw", "dims": [4, [2, 6]],
-       "cfg": [[[{"re": 0.005, "im": 0.1}, [{"re": 0, "im": 1}, {"re": 0.78, "im": 0.42}]],
-                [[[0, {"re": 0, "im": 0}], {"re": 0, "im": 0}], 0.2]],
-               [[[{"re": 3, "im": 0.6}, {"re": 0.1875, "im": 0.16}], {"re": 0, "im": 0.085}],
-                [[{"x": 0, "y": 0, "z": 100}, [{"re": 1, "im": 0}, {"re": 0, "im": 0}]],
-                 [{"x": 0, "y": 0, "z": 0}, {"x": 0, "y": 0, "z": 0}]]]],
+       "cfg": [[[{"re":0.005,"im":0.1},[{"re":0,"im":1},{"re":0.78,"im":0.42}]],[[[0,{"re":0,"im":0}],{"re":0,"im":0}],0.2]],[[[{"re":3,"im":0.6},{"re":0.1875,"im":0.16}],{"re":0,"im":0.085}],[[{"x":0,"y":0,"z":100},[{"re":1,"im":0},{"re":0,"im":0}]],[{"x":0,"y":0,"z":0},{"x":0,"y":0,"z":0}]]]],
        "sea": [0, [[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}]]]}},
     {"bundle": "seakeeping", "kernel": "sk3_prgh_rhs_init", "out": {"out": "$grid"},
      "inputs": {"grid": "$grid", "dims": [4, [2, 6]],
-       "cfg": [[[{"re": 0.005, "im": 0.1}, [{"re": 0, "im": 1}, {"re": 0.78, "im": 0.42}]],
-                [[[0, {"re": 0, "im": 0}], {"re": 0, "im": 0}], 0.2]],
-               [[[{"re": 3, "im": 0.6}, {"re": 0.1875, "im": 0.16}], {"re": 0, "im": 0.085}],
-                [[{"x": 0, "y": 0, "z": 100}, [{"re": 1, "im": 0}, {"re": 0, "im": 0}]],
-                 [{"x": 0, "y": 0, "z": 0}, {"x": 0, "y": 0, "z": 0}]]]],
+       "cfg": [[[{"re":0.005,"im":0.1},[{"re":0,"im":1},{"re":0.78,"im":0.42}]],[[[0,{"re":0,"im":0}],{"re":0,"im":0}],0.2]],[[[{"re":3,"im":0.6},{"re":0.1875,"im":0.16}],{"re":0,"im":0.085}],[[{"x":0,"y":0,"z":100},[{"re":1,"im":0},{"re":0,"im":0}]],[{"x":0,"y":0,"z":0},{"x":0,"y":0,"z":0}]]]],
        "sea": [0, [[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}]]]}},
     {"bundle": "seakeeping", "kernel": "sk4_prgh_mg", "out": {"out": "$grid"},
-     "inputs": {"grid": "$grid", "dims": [4, [2, 6]],
-       "s1": "$s1", "s2": "$s2", "s3": "$s3", "s4": "$s4",
-       "cfg": [[[{"re": 0.005, "im": 0.1}, [{"re": 0, "im": 1}, {"re": 0.78, "im": 0.42}]],
-                [[[0, {"re": 0, "im": 0}], {"re": 0, "im": 0}], 0.2]],
-               [[[{"re": 3, "im": 0.6}, {"re": 0.1875, "im": 0.16}], {"re": 0, "im": 0.085}],
-                [[{"x": 0, "y": 0, "z": 100}, [{"re": 1, "im": 0}, {"re": 0, "im": 0}]],
-                 [{"x": 0, "y": 0, "z": 0}, {"x": 0, "y": 0, "z": 0}]]]],
+     "inputs": {"grid": "$grid", "dims": [4, [2, 6]], "s1": "$s1", "s2": "$s2", "s3": "$s3", "s4": "$s4",
+       "cfg": [[[{"re":0.005,"im":0.1},[{"re":0,"im":1},{"re":0.78,"im":0.42}]],[[[0,{"re":0,"im":0}],{"re":0,"im":0}],0.2]],[[[{"re":3,"im":0.6},{"re":0.1875,"im":0.16}],{"re":0,"im":0.085}],[[{"x":0,"y":0,"z":100},[{"re":1,"im":0},{"re":0,"im":0}]],[{"x":0,"y":0,"z":0},{"x":0,"y":0,"z":0}]]]],
        "sea": [0, [[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}]]]}},
     {"bundle": "seakeeping", "kernel": "sk5_vof_vel_step", "out": {"out": "$grid"},
      "inputs": {"grid": "$grid", "dims": [4, [2, 6]],
-       "cfg": [[[{"re": 0.005, "im": 0.1}, [{"re": 0, "im": 1}, {"re": 0.78, "im": 0.42}]],
-                [[[0, {"re": 0, "im": 0}], {"re": 0, "im": 0}], 0.2]],
-               [[[{"re": 3, "im": 0.6}, {"re": 0.1875, "im": 0.16}], {"re": 0, "im": 0.085}],
-                [[{"x": 0, "y": 0, "z": 100}, [{"re": 1, "im": 0}, {"re": 0, "im": 0}]],
-                 [{"x": 0, "y": 0, "z": 0}, {"x": 0, "y": 0, "z": 0}]]]],
+       "cfg": [[[{"re":0.005,"im":0.1},[{"re":0,"im":1},{"re":0.78,"im":0.42}]],[[[0,{"re":0,"im":0}],{"re":0,"im":0}],0.2]],[[[{"re":3,"im":0.6},{"re":0.1875,"im":0.16}],{"re":0,"im":0.085}],[[{"x":0,"y":0,"z":100},[{"re":1,"im":0},{"re":0,"im":0}]],[{"x":0,"y":0,"z":0},{"x":0,"y":0,"z":0}]]]],
        "sea": [0, [[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}]]]}}]},
    "expect": {"faultBits": 0, "count": 4}},
 
-  {"note": "18 water cells: the volume is unchanged, and the water now has kinetic energy.",
-   "tool": "run_kernel", "arguments": {
-     "bundle": "seakeeping", "kernel": "sk6_forces_moments",
+  {"note": "18 water cells: volume conserved at 0.018 m^3, positive kinetic energy.",
+   "tool": "run_kernel", "arguments": {"bundle": "seakeeping", "kernel": "sk6_forces_moments",
      "inputs": {"grid": "$grid", "dims": [4, [2, 6]],
-       "cfg": [[[{"re": 0.005, "im": 0.1}, [{"re": 0, "im": 1}, {"re": 0.78, "im": 0.42}]],
-                [[[0, {"re": 0, "im": 0}], {"re": 0, "im": 0}], 0.2]],
-               [[[{"re": 3, "im": 0.6}, {"re": 0.1875, "im": 0.16}], {"re": 0, "im": 0.085}],
-                [[{"x": 0, "y": 0, "z": 100}, [{"re": 1, "im": 0}, {"re": 0, "im": 0}]],
-                 [{"x": 0, "y": 0, "z": 0}, {"x": 0, "y": 0, "z": 0}]]]]}},
+       "cfg": [[[{"re":0.005,"im":0.1},[{"re":0,"im":1},{"re":0.78,"im":0.42}]],[[[0,{"re":0,"im":0}],{"re":0,"im":0}],0.2]],[[[{"re":3,"im":0.6},{"re":0.1875,"im":0.16}],{"re":0,"im":0.085}],[[{"x":0,"y":0,"z":100},[{"re":1,"im":0},{"re":0,"im":0}]],[{"x":0,"y":0,"z":0},{"x":0,"y":0,"z":0}]]]]}},
    "expect": {"outputs.out._1.re": {"approx": 0.018, "rel": 1e-3},
               "outputs.out._1.im": {"min": 1e-4, "max": 0.02}}},
 
-  {"note": "The largest water speed is below free fall, g * dt = 0.049 m/s; neither clip counter fired.",
-   "tool": "run_kernel", "arguments": {
-     "bundle": "seakeeping", "kernel": "sk6_cfl_diag",
+  {"note": "Water speed below free fall (0.049 m/s); neither clip counter fired.",
+   "tool": "run_kernel", "arguments": {"bundle": "seakeeping", "kernel": "sk6_cfl_diag",
      "inputs": {"grid": "$grid", "dims": [4, [2, 6]],
-       "cfg": [[[{"re": 0.005, "im": 0.1}, [{"re": 0, "im": 1}, {"re": 0.78, "im": 0.42}]],
-                [[[0, {"re": 0, "im": 0}], {"re": 0, "im": 0}], 0.2]],
-               [[[{"re": 3, "im": 0.6}, {"re": 0.1875, "im": 0.16}], {"re": 0, "im": 0.085}],
-                [[{"x": 0, "y": 0, "z": 100}, [{"re": 1, "im": 0}, {"re": 0, "im": 0}]],
-                 [{"x": 0, "y": 0, "z": 0}, {"x": 0, "y": 0, "z": 0}]]]]}},
+       "cfg": [[[{"re":0.005,"im":0.1},[{"re":0,"im":1},{"re":0.78,"im":0.42}]],[[[0,{"re":0,"im":0}],{"re":0,"im":0}],0.2]],[[[{"re":3,"im":0.6},{"re":0.1875,"im":0.16}],{"re":0,"im":0.085}],[[{"x":0,"y":0,"z":100},[{"re":1,"im":0},{"re":0,"im":0}]],[{"x":0,"y":0,"z":0},{"x":0,"y":0,"z":0}]]]]}},
    "expect": {"outputs.out._1.im": {"min": 0.01, "max": 0.049},
               "outputs.out._2._1.im": 0, "outputs.out._2._2.re": 0}},
 
-  {"note": "w of cell (0, 0, 3), the raised water: it falls, slower than free fall (g * dt = 0.049 m/s).",
+  {"note": "w of cell (0, 0, 3), u of (1, 0, 2), and u of (3, 0, 2) through the periodic wrap.",
    "tool": "read_buffer", "arguments": {"id": "$grid", "element_offset": 61, "count": 1},
    "expect": {"values.0": {"min": -0.049, "max": -0.01}}},
-
-  {"note": "u of cell (1, 0, 2), the +x neighbour of the slab: water leaves toward +x.",
-   "tool": "read_buffer", "arguments": {"id": "$grid", "element_offset": 246, "count": 1},
+  {"tool": "read_buffer", "arguments": {"id": "$grid", "element_offset": 246, "count": 1},
    "expect": {"values.0": {"min": 0.001, "max": 0.02}}},
+  {"tool": "read_buffer", "arguments": {"id": "$grid", "element_offset": 654, "count": 1},
+   "expect": {"values.0": {"min": -0.02, "max": -0.001}}},
 
-  {"note": "u of cell (3, 0, 2), the -x neighbour through the periodic wrap: water leaves toward -x.",
-   "tool": "read_buffer", "arguments": {"id": "$grid", "element_offset": 654, "count": 1},
-   "expect": {"values.0": {"min": -0.02, "max": -0.001}}}
+  {"note": "Chunked 6-DOF check: coarse-only floating box brick (@data:coarse_box) on a fresh still-water tank.",
+   "tool": "alloc_buffer", "arguments": {"dtype": "f32", "length": 1}, "save": {"pool": "id"}},
+  {"tool": "alloc_buffer", "arguments": {"dtype": "i32", "length": 1}, "save": {"slots": "id"}},
+  {"tool": "write_buffer", "arguments": {"id": "$slots", "values": [-1]}},
+  {"tool": "alloc_buffer", "arguments": {"dtype": "f32", "length": 125}, "save": {"coarse": "id"}},
+  {"tool": "write_buffer", "arguments": {"id": "$coarse", "values": "@data:coarse_box"}},
+  {"tool": "write_buffer", "arguments": {"id": "$grid", "values": "@data:grid"}},
+  {"tool": "alloc_buffer", "arguments": {"dtype": "f32", "length": 96}, "save": {"kwB": "id"}},
+  {"tool": "alloc_buffer", "arguments": {"dtype": "f32", "length": 128}, "save": {"trB": "id"}},
+
+  {"note": "Chunk 1: steps 0..1 (free heave dofMask = 4).",
+   "tool": "run_kernel", "arguments": {
+     "bundle": "seakeeping", "kernel": "sk_evolve_craft_6dof_trace_f32",
+     "out": {"out_0": "$grid", "out_1_0": "$kwB", "out_1_1_0": "$trB"},
+     "inputs": {"grid": "$grid", "kw": "$kwB", "traceIn": "$trB",
+       "pool": "$pool", "slots": "$slots", "coarse": "$coarse",
+       "s1": "$s1", "s2": "$s2", "s3": "$s3", "s4": "$s4", "dims": [4, [2, 6]],
+       "brickDims": {"nx":0,"ny":0,"nz":0,"blockSize":0,"bdx":0,"bdy":0,"bdz":0,"cnx":3,"cny":3,"cnz":3,"symAxis":-1},
+       "brickGeom": {"fineOrigin":{"x":0,"y":0,"z":0},"fineSpacing":{"x":1,"y":1,"z":1},"coarseOrigin":{"x":-0.1,"y":-0.1,"z":-0.1},"coarseSpacing":{"x":0.1,"y":0.1,"z":0.1},"symValue":0},
+       "foils": [
+         {"section":{"thickness":0,"xThickness":0,"camber":0,"xCamber":0,"leRadius":0,"teWedge":0,"leCamberAngle":0,"teCamberAngle":0,"teThickness":0,"hasLeRadius":false,"hasTeWedge":false,"hasLeCamberAngle":false,"hasTeCamberAngle":false},"planform":{"spanMin":0,"spanMax":0,"chordRoot":0,"chordTip":0,"sweepTip":0,"dihedralTip":0,"twistRoot":0,"twistTip":0,"dThicknessTip":0,"dCamberTip":0,"tipRadius":0,"capMin":false},"mountOrigin":{"x":0,"y":0,"z":0},"mountQuat":{"wx":{"re":1,"im":0},"yz":{"re":0,"im":0}},"symAxis":-1,"symValue":0,"demiOff":0,"csgOp":0,"smoothK":0,"active":false},
+         {"section":{"thickness":0,"xThickness":0,"camber":0,"xCamber":0,"leRadius":0,"teWedge":0,"leCamberAngle":0,"teCamberAngle":0,"teThickness":0,"hasLeRadius":false,"hasTeWedge":false,"hasLeCamberAngle":false,"hasTeCamberAngle":false},"planform":{"spanMin":0,"spanMax":0,"chordRoot":0,"chordTip":0,"sweepTip":0,"dihedralTip":0,"twistRoot":0,"twistTip":0,"dThicknessTip":0,"dCamberTip":0,"tipRadius":0,"capMin":false},"mountOrigin":{"x":0,"y":0,"z":0},"mountQuat":{"wx":{"re":1,"im":0},"yz":{"re":0,"im":0}},"symAxis":-1,"symValue":0,"demiOff":0,"csgOp":0,"smoothK":0,"active":false},
+         {"section":{"thickness":0,"xThickness":0,"camber":0,"xCamber":0,"leRadius":0,"teWedge":0,"leCamberAngle":0,"teCamberAngle":0,"teThickness":0,"hasLeRadius":false,"hasTeWedge":false,"hasLeCamberAngle":false,"hasTeCamberAngle":false},"planform":{"spanMin":0,"spanMax":0,"chordRoot":0,"chordTip":0,"sweepTip":0,"dihedralTip":0,"twistRoot":0,"twistTip":0,"dThicknessTip":0,"dCamberTip":0,"tipRadius":0,"capMin":false},"mountOrigin":{"x":0,"y":0,"z":0},"mountQuat":{"wx":{"re":1,"im":0},"yz":{"re":0,"im":0}},"symAxis":-1,"symValue":0,"demiOff":0,"csgOp":0,"smoothK":0,"active":false},
+         {"section":{"thickness":0,"xThickness":0,"camber":0,"xCamber":0,"leRadius":0,"teWedge":0,"leCamberAngle":0,"teCamberAngle":0,"teThickness":0,"hasLeRadius":false,"hasTeWedge":false,"hasLeCamberAngle":false,"hasTeCamberAngle":false},"planform":{"spanMin":0,"spanMax":0,"chordRoot":0,"chordTip":0,"sweepTip":0,"dihedralTip":0,"twistRoot":0,"twistTip":0,"dThicknessTip":0,"dCamberTip":0,"tipRadius":0,"capMin":false},"mountOrigin":{"x":0,"y":0,"z":0},"mountQuat":{"wx":{"re":1,"im":0},"yz":{"re":0,"im":0}},"symAxis":-1,"symValue":0,"demiOff":0,"csgOp":0,"smoothK":0,"active":false}
+       ],
+       "demiOff": 0.0,
+       "cfgBase": [[[{"re":0.005,"im":0.1},[{"re":0,"im":1},{"re":0.78,"im":0.42}]],[[[0,{"re":0,"im":0}],{"re":0,"im":0}],0.2]],[[[{"re":3,"im":0.6},{"re":0.1875,"im":0.16}],{"re":0,"im":0.085}],[[{"x":0.2,"y":0,"z":0},[{"re":1,"im":0},{"re":0,"im":0}]],[{"x":0,"y":0,"z":0},{"x":0,"y":0,"z":0}]]]],
+       "seaBase": [0, [[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}]]],
+       "rigid0": {"cg":{"x":0.2,"y":0,"z":0},"quat":{"wx":{"re":1,"im":0},"yz":{"re":0,"im":0}},"vel":{"x":0,"y":0,"z":0},"omega":{"x":0,"y":0,"z":0},"accEff":{"x":0,"y":0,"z":0},"alphaBEff":{"x":0,"y":0,"z":0},"limitHits":0},
+       "rigidCfg": {"mass":1.0,"inertiaB":{"x":0.01,"y":0.01,"z":0.01},"gravity":9.81,"gammaRelax":1.0,"omegaMoor":0.0,"fTare":{"x":0,"y":0,"z":0},"mTare":{"x":0,"y":0,"z":0},"posLim":{"x":0.1,"y":0.1,"z":0.1},"cgRef":{"x":0.2,"y":0,"z":0},"dofMask":4},
+       "probes": {"ix0":0,"iy0":0,"ix1":3,"iy1":1,"ix2":-1,"iy2":-1,"ix3":-1,"iy3":-1},
+       "opts": {"tOrigin":0.0,"tRamp":0.0,"tFree":0.0,"kMunk":0.0,"useSst":1,"usePcg":0,"traceRowOffset":-1},
+       "stepStart": 0, "steps": 2}},
+   "save": {"rig2": "outputs.out_1_1_1.rigid", "next2": "outputs.out_1_1_1.stepNext"},
+   "expect": {"faultBits": 0, "outputs.out_1_1_1.stepNext": 2,
+              "outputs.out_1_1_1.limitHits": 0, "outputs.out_1_1_1.wallHits": 0}},
+
+  {"note": "Chunk 2: steps 2..3 continuing from Chunk 1 rigid state and stepNext.",
+   "tool": "run_kernel", "arguments": {
+     "bundle": "seakeeping", "kernel": "sk_evolve_craft_6dof_trace_f32",
+     "out": {"out_0": "$grid", "out_1_0": "$kwB", "out_1_1_0": "$trB"},
+     "inputs": {"grid": "$grid", "kw": "$kwB", "traceIn": "$trB",
+       "pool": "$pool", "slots": "$slots", "coarse": "$coarse",
+       "s1": "$s1", "s2": "$s2", "s3": "$s3", "s4": "$s4", "dims": [4, [2, 6]],
+       "brickDims": {"nx":0,"ny":0,"nz":0,"blockSize":0,"bdx":0,"bdy":0,"bdz":0,"cnx":3,"cny":3,"cnz":3,"symAxis":-1},
+       "brickGeom": {"fineOrigin":{"x":0,"y":0,"z":0},"fineSpacing":{"x":1,"y":1,"z":1},"coarseOrigin":{"x":-0.1,"y":-0.1,"z":-0.1},"coarseSpacing":{"x":0.1,"y":0.1,"z":0.1},"symValue":0},
+       "foils": [
+         {"section":{"thickness":0,"xThickness":0,"camber":0,"xCamber":0,"leRadius":0,"teWedge":0,"leCamberAngle":0,"teCamberAngle":0,"teThickness":0,"hasLeRadius":false,"hasTeWedge":false,"hasLeCamberAngle":false,"hasTeCamberAngle":false},"planform":{"spanMin":0,"spanMax":0,"chordRoot":0,"chordTip":0,"sweepTip":0,"dihedralTip":0,"twistRoot":0,"twistTip":0,"dThicknessTip":0,"dCamberTip":0,"tipRadius":0,"capMin":false},"mountOrigin":{"x":0,"y":0,"z":0},"mountQuat":{"wx":{"re":1,"im":0},"yz":{"re":0,"im":0}},"symAxis":-1,"symValue":0,"demiOff":0,"csgOp":0,"smoothK":0,"active":false},
+         {"section":{"thickness":0,"xThickness":0,"camber":0,"xCamber":0,"leRadius":0,"teWedge":0,"leCamberAngle":0,"teCamberAngle":0,"teThickness":0,"hasLeRadius":false,"hasTeWedge":false,"hasLeCamberAngle":false,"hasTeCamberAngle":false},"planform":{"spanMin":0,"spanMax":0,"chordRoot":0,"chordTip":0,"sweepTip":0,"dihedralTip":0,"twistRoot":0,"twistTip":0,"dThicknessTip":0,"dCamberTip":0,"tipRadius":0,"capMin":false},"mountOrigin":{"x":0,"y":0,"z":0},"mountQuat":{"wx":{"re":1,"im":0},"yz":{"re":0,"im":0}},"symAxis":-1,"symValue":0,"demiOff":0,"csgOp":0,"smoothK":0,"active":false},
+         {"section":{"thickness":0,"xThickness":0,"camber":0,"xCamber":0,"leRadius":0,"teWedge":0,"leCamberAngle":0,"teCamberAngle":0,"teThickness":0,"hasLeRadius":false,"hasTeWedge":false,"hasLeCamberAngle":false,"hasTeCamberAngle":false},"planform":{"spanMin":0,"spanMax":0,"chordRoot":0,"chordTip":0,"sweepTip":0,"dihedralTip":0,"twistRoot":0,"twistTip":0,"dThicknessTip":0,"dCamberTip":0,"tipRadius":0,"capMin":false},"mountOrigin":{"x":0,"y":0,"z":0},"mountQuat":{"wx":{"re":1,"im":0},"yz":{"re":0,"im":0}},"symAxis":-1,"symValue":0,"demiOff":0,"csgOp":0,"smoothK":0,"active":false},
+         {"section":{"thickness":0,"xThickness":0,"camber":0,"xCamber":0,"leRadius":0,"teWedge":0,"leCamberAngle":0,"teCamberAngle":0,"teThickness":0,"hasLeRadius":false,"hasTeWedge":false,"hasLeCamberAngle":false,"hasTeCamberAngle":false},"planform":{"spanMin":0,"spanMax":0,"chordRoot":0,"chordTip":0,"sweepTip":0,"dihedralTip":0,"twistRoot":0,"twistTip":0,"dThicknessTip":0,"dCamberTip":0,"tipRadius":0,"capMin":false},"mountOrigin":{"x":0,"y":0,"z":0},"mountQuat":{"wx":{"re":1,"im":0},"yz":{"re":0,"im":0}},"symAxis":-1,"symValue":0,"demiOff":0,"csgOp":0,"smoothK":0,"active":false}
+       ],
+       "demiOff": 0.0,
+       "cfgBase": [[[{"re":0.005,"im":0.1},[{"re":0,"im":1},{"re":0.78,"im":0.42}]],[[[0,{"re":0,"im":0}],{"re":0,"im":0}],0.2]],[[[{"re":3,"im":0.6},{"re":0.1875,"im":0.16}],{"re":0,"im":0.085}],[[{"x":0.2,"y":0,"z":0},[{"re":1,"im":0},{"re":0,"im":0}]],[{"x":0,"y":0,"z":0},{"x":0,"y":0,"z":0}]]]],
+       "seaBase": [0, [[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}],[[0,{"re":0,"im":0}],{"re":0,"im":0}]]],
+       "rigid0": "$rig2",
+       "rigidCfg": {"mass":1.0,"inertiaB":{"x":0.01,"y":0.01,"z":0.01},"gravity":9.81,"gammaRelax":1.0,"omegaMoor":0.0,"fTare":{"x":0,"y":0,"z":0},"mTare":{"x":0,"y":0,"z":0},"posLim":{"x":0.1,"y":0.1,"z":0.1},"cgRef":{"x":0.2,"y":0,"z":0},"dofMask":4},
+       "probes": {"ix0":0,"iy0":0,"ix1":3,"iy1":1,"ix2":-1,"iy2":-1,"ix3":-1,"iy3":-1},
+       "opts": {"tOrigin":0.0,"tRamp":0.0,"tFree":0.0,"kMunk":0.0,"useSst":1,"usePcg":0,"traceRowOffset":-1},
+       "stepStart": "$next2", "steps": 2}},
+   "expect": {"faultBits": 0, "outputs.out_1_1_1.stepNext": 4,
+              "outputs.out_1_1_1.rigid.cg.z": {"approx": 0.001556486, "abs": 1e-7}}},
+
+  {"note": "Trace row 0 (written by Chunk 1) and row 3 (written by Chunk 2) in the shared trace buffer.",
+   "tool": "read_buffer", "arguments": {"id": "$trB", "element_offset": 0, "count": 32},
+   "expect": {"values.0": {"approx": 0.005, "abs": 1e-6},
+              "values.3": {"approx": 0.0001873, "rel": 2e-3},
+              "values.21": {"approx": 17.3028, "rel": 2e-3},
+              "values.25": {"approx": 0.014238, "rel": 2e-3},
+              "values.31": 0}},
+  {"tool": "read_buffer", "arguments": {"id": "$trB", "element_offset": 96, "count": 32},
+   "expect": {"values.0": {"approx": 0.02, "abs": 1e-6},
+              "values.3": {"approx": 0.001556486, "abs": 1e-7},
+              "values.21": {"approx": 14.4701, "rel": 2e-3},
+              "values.27": {"approx": -0.000138, "abs": 1e-5}}}
 ]
 ```
 
@@ -487,53 +414,33 @@ kernel def sk_eta[N17, NXY](
   the layout of `waveEta` in `sdf_raymarch`, with `originX`, `originY` the centre of cell
   `(0, 0)` and spacing `dx`. Under the craft the value is not a surface height.
 - A few cells: `read_buffer(id=<grid>, element_offset=17 * cell + field, count=...)`.
-- Histories: collect `F`, `M` and `waterVol` from `sk6_forces_moments` and plot them with
-  `open_view_plot`, or stream them with `append_plot_points`.
+- Histories: `sk_evolve_craft_6dof_trace_f32` writes a `steps x 32` `f32` buffer (`out_1_1_0`)
+  that `read_buffer`, `save_buffer(shape=[totalSteps, 32])`, and `open_view_plot` /
+  `append_plot_points` read directly. With the single-step kernels, collect `F`, `M` and `waterVol`
+  from `sk6_forces_moments`.
 - The craft: `sdf_raymarch` renders the same brick. Its pose with `pivot = 0` and the same `cg`
   and quaternion places the brick as `sk0_sdf_two_level_hull` does.
 
 ## Pitfalls
 
-- **The grid wraps around.** Without wall, atmosphere or sponge cells, water that leaves one side
-  comes back on the other. In the worked example the slab at `ix = 0` drains into `ix = 3`.
-- **Run an `sk0_*` kernel before the first step.** With `open` still 0 every face is closed:
-  nothing moves and `faultBits` stays 0.
-- **Check `faultBits` after `sk4_prgh_mg`.** With `s1..s4` of the wrong lengths the call returns
-  `faultBits = 8` and a wrong pressure; in a check the water volume drifted by 1% in 5 steps.
-- **Clip counters mean the run is wrong.** When `velClipHits` or `vofClipHits` is not 0, reduce
-  `dt`. In a check with `uInf * dt / dx = 3` both counters fired and the water volume grew by 9%
-  in 200 steps.
-- **`phase` must advance.** With a constant `phase` the wave maker holds a frozen wave. The same
-  holds for every `sea` component.
-- **Waves lose height on the way.** In an empty channel (`dx = 0.05` m, wave length 2 m,
-  amplitude 0.04 m) the wave reached the middle of the tank with 80% of the requested amplitude
-  after 6 s, as a regular wave and as a single `sea` component alike. Measure the incident wave
-  ahead of the craft instead of trusting `waveAmp`. The repository's results show that waves about
-  10 cells long are damped strongly, and that responses are poor when the wave is shorter than
-  the hull.
-- **Grid buoyancy is not exactly `rho * g * V`.** The Wigley hull of the validation runs (draft
-  3.75 cells) gives 1500.7 N where the exact value is 1471.5 N, and a 1 x 0.5 x 0.5 m box brick
-  floating half submerged on `dx = 0.0625` m gives 1218.9 N against 1226.3 N. When integrating
-  motion, the reference drivers subtract the calm-water force at the starting pose instead of
-  the weight, so the craft starts in equilibrium.
-- **Tank size changes the answer.** In the repository's results the calm-water drag of the Wigley
-  hull is 1.14 times the experiment in an 8 x 4.8 x 1.8 m tank and 1.66 times in the shallow
-  6.4 x 3.2 x 1.0 m basin, and a 1.6 m wide channel with wrap-around sides overshot the motions
-  in head waves because of a standing wave across the tank. Use sponge zones on all four sides
-  for motion in waves.
-- **Element types are not checked.** `grid` and `kw` must be `f32`, `slots` and `s1..s4` `i32`,
-  and the brick `pool` and `coarse` `f32`. A buffer of another type is read as raw bytes without
-  an error.
-- **Stretched and uniform grids do not mix.** A 17-value grid passed to a `*_stretched_*` kernel,
-  or a 20-value grid to any other kernel, is read with the wrong stride and no error.
-  `sk6_cfl_diag` and the `sk_field` helper above read 17 values per cell; for a stretched grid
-  work out the Courant number from the velocities and each cell's own widths, and change 17 to 20
-  in the helper.
-- **Every number must be present.** `sea` needs all 32 components and `cfg` every field; a short
-  array or a missing field is rejected ("Expected array of length 32", "Expected numeric value").
-- **The moment is about `cg`, and the brick origin sits at `cg`.** If the brick origin is not the
-  centre of gravity, shift `fineOrigin` and `coarseOrigin` as described under Conventions; for a
-  mirrored half brick keep the reference point on the mirror plane.
-- **Cost through MCP.** The solver takes about 2 ms per step on grids of 100,000 to 160,000 cells
-  (repository results, M4 Max). Each call also carries `cfg` and `sea` as JSON: in the checks for
-  this guide a 12,800-cell channel took about 40 ms per step with 20 steps per `run_batch`.
+- **Periodic wrap.** Without wall, atmosphere, or sponge cells, flow leaving one side re-enters the
+  opposite side (in the worked example `ix = 0` drains into `ix = 3`). Use sponge zones on all four
+  sides for motion in waves.
+- **Run `sk0_*` before manual stepping.** With `open = 0` every face stays closed (`faultBits = 0`,
+  zero motion). `sk_evolve_craft_6dof_trace_f32` runs `sk0_sdf_two_level_{hull,craft}` every step.
+- **Check `faultBits` and CFL clip counters.** Wrong `s1..s4` lengths return `faultBits = 8` on
+  `sk4_prgh_mg`; `velClipHits > 0` or `vofClipHits > 0` in `sk6_cfl_diag` means `dt` is too large.
+- **Wave phase & numeric damping.** In single-step kernels `phase` must advance every step. Short
+  waves (~10 cells per wavelength) damp along the tank (~20 % over 3 wavelengths at `dx = 0.05` m,
+  `lambda = 2` m); sample incident wave probes (`probes` in `sk_evolve_craft_6dof_trace_f32`) ahead
+  of the craft rather than trusting `waveAmp`.
+- **Calm-water tare.** Discrete cut-cell buoyancy differs from `rho * g * V` by ~0.5–2 % on coarse
+  drafts; either pass `gravity = 0` with `fTare.z = Fz_calm` (and `mTare` from calm equilibrium) or
+  let heave/trim settle before wave arrival.
+- **Buffer dtypes & grid strides are unchecked.** `grid`, `kw`, `traceIn`, `pool`, `coarse` must be
+  `f32`; `slots` and `s1..s4` must be `i32`. Never mix 17-value uniform and 20-value stretched grids.
+- **Complete JSON inputs.** `sea` requires all 32 components and `foils` all 4 entries. Moments are
+  about `cg`, and the brick origin sits at `cg` unless shifted in `brickGeom`.
+- **MCP batching.** On 100k–160k cells a GPU step takes ~2 ms (M4 Max); calling
+  `sk_evolve_craft_6dof_trace_f32` with `steps = 100..250` avoids per-step JSON overhead while
+  keeping live progress and field views responsive between chunks.

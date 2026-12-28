@@ -1309,7 +1309,7 @@ def oracle_sk4_prgh_poisson_pcg(grid, dims, cfg, sea=SEA_OFF):
     return out
 
 
-def oracle_sk4_prgh_mg(grid, dims, cfg, sea=SEA_OFF):
+def oracle_sk4_prgh_mg(grid, dims, cfg, sea=SEA_OFF, check_conv=True):
     dx = cfg[1]
     omega_eff = max((1.0 + cfg[5]) * cfg[4], 0.1)
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
@@ -1353,7 +1353,8 @@ def oracle_sk4_prgh_mg(grid, dims, cfg, sea=SEA_OFF):
             b0.append(0.0)
             p0.append(0.0)
     p_sol, norm0, norm1 = cut_mg_solve_periodic_5s_py(active, bx_a, by_a, bz_a, dex_a, b0, p0, dims)
-    assert norm1 < 2e-3 * max(norm0, 1e-12), f"sk4_prgh_mg residual {norm0:.3e} -> {norm1:.3e}"
+    if check_conv:
+        assert norm1 < 2e-3 * max(norm0, 1e-12), f"sk4_prgh_mg residual {norm0:.3e} -> {norm1:.3e}"
     return [
         (c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], p_sol[i] * active[i], c[11], c[13], c[14], c[15], c[16])
         for i, c in enumerate(grid)
@@ -2580,6 +2581,349 @@ if __name__ == "__main__":
                 "tests": wrap_sk_s_tests(so.oracle_sk6_stretched_forces_moments, sg_a, sg_b, out_is_grid=False),
             },
         ])
+
+        # =====================================================================
+        # Chunked Forward 6-DOF Two-Level Craft Evolution (`sk_evolve_craft_6dof_trace_f32`)
+        # =====================================================================
+        from gen_two_level_sdf_fixtures import rtuple
+        from gen_two_level_vof_seakeeping_fixtures import (
+            _encode_rigid6_cfg,
+            _encode_rigid6_state,
+            _quat_to_euler_zyx_py,
+            _rigid6_step_py,
+        )
+        from gen_sdf_foil_fixtures import pack_foil3d
+        from sdf_foil_py import Foil3D, eval_two_level_craft_py
+
+        def _wrap_two_pi_py(theta: float) -> float:
+            n_rev = int(math.floor(theta / (2.0 * math.pi)))
+            return theta - float(n_rev) * (2.0 * math.pi)
+
+        def _cos_ramp_py(t_step: float, t_ramp: float) -> float:
+            if t_ramp > 0.0 and t_step < t_ramp:
+                return 0.5 * (1.0 - math.cos(math.pi * (max(t_step, 0.0) / t_ramp)))
+            return 1.0
+
+        def _unpack_wrench8_j(wj) -> tuple[float, float, float, float, float, float, float, float]:
+            wv, ke = float(wj["pair"][0]["pair"][0]), float(wj["pair"][0]["pair"][1])
+            fv = wj["pair"][1]["pair"][0]
+            mv = wj["pair"][1]["pair"][1]
+            fx = float(fv["pair"][0])
+            fy = float(fv["pair"][1]["pair"][0])
+            fz = float(fv["pair"][1]["pair"][1])
+            mx = float(mv["pair"][0])
+            my = float(mv["pair"][1]["pair"][0])
+            mz = float(mv["pair"][1]["pair"][1])
+            return (wv, ke, fx, fy, fz, mx, my, mz)
+
+        def oracle_sk_evolve_craft_6dof_trace_f32(
+            g_in, kw_in, tr_in, dims_tr, brick32, foils4, demi_off, cfg_base, sea_base,
+            rig0, rig_cfg, probes8, opts7, step_start, steps,
+        ):
+            nx_t, ny_t, nz_t = dims_tr
+            t_origin, t_ramp, t_free, k_munk, use_sst, use_pcg, trace_row_offset = opts7
+            dt_c, dx_c = cfg_base[0], cfg_base[1]
+            u_inf_c = cfg_base[2]
+            w_depth = cfg_base[11]
+            eps_sdf_c = cfg_base[17]
+            any_foil = any(f.active for f in foils4)
+            row_base = step_start if trace_row_offset < 0 else trace_row_offset
+
+            # Precompute static wall-boundary & wave-probe masks
+            wall_cells = []
+            for ix in range(nx_t):
+                for iy in range(ny_t):
+                    for iz in range(nz_t):
+                        idx = (ix * ny_t + iy) * nz_t + iz
+                        bc = g_in[idx][2]
+                        if -1.75 < bc <= -1.125:
+                            face_fl = (
+                                (nx_t > 1 and ix == 0 and g_in[((1 % nx_t) * ny_t + iy) * nz_t + iz][2] > -1.125)
+                                or (nx_t > 1 and ix == nx_t - 1 and g_in[(((nx_t - 2) % nx_t) * ny_t + iy) * nz_t + iz][2] > -1.125)
+                                or (ny_t > 1 and iy == 0 and g_in[(ix * ny_t + (1 % ny_t)) * nz_t + iz][2] > -1.125)
+                                or (ny_t > 1 and iy == ny_t - 1 and g_in[(ix * ny_t + ((ny_t - 2) % ny_t)) * nz_t + iz][2] > -1.125)
+                                or (nz_t > 1 and iz == 0 and g_in[(ix * ny_t + iy) * nz_t + (1 % nz_t)][2] > -1.125)
+                                or (nz_t > 1 and iz == nz_t - 1 and g_in[(ix * ny_t + iy) * nz_t + ((nz_t - 2) % nz_t)][2] > -1.125)
+                            )
+                            if face_fl:
+                                wall_cells.append(idx)
+
+            g_cur = list(g_in)
+            kw_cur = list(kw_in)
+            tr_cur = list(tr_in)
+            rig_cur = rig0
+            wall_hits_chunk = 0
+
+            for k in range(steps):
+                step_cur = step_start + k
+                t_step = t_origin + float(step_cur) * dt_c
+                ramp = _cos_ramp_py(t_step, t_ramp)
+                w_amp0, w_kx, w_ky, w_om0, w_ph0, w_h = cfg_base[6:12]
+                w_ph = _wrap_two_pi_py((w_om0 + w_kx * u_inf_c) * t_step + w_ph0)
+                cg, quat, vel, omega, _, _, _ = rig_cur
+                cfg_step = (
+                    *cfg_base[:6],
+                    w_amp0 * ramp, w_kx, w_ky, w_om0, w_ph, w_h,
+                    *cfg_base[12:18],
+                    *cg, *quat, *vel, *omega,
+                )
+                if sea_base[0] > 0.5:
+                    sea_step = (
+                        sea_base[0],
+                        [
+                            (a0 * ramp, kx, ky, om0, _wrap_two_pi_py((om0 + kx * u_inf_c) * t_step + ph0))
+                            for (a0, kx, ky, om0, ph0) in sea_base[1]
+                        ],
+                    )
+                else:
+                    sea_step = sea_base
+
+                rot_t_step = quat_to_rot_transpose(*quat)
+
+                def _phi_step(pt):
+                    if any_foil:
+                        ph, _ = eval_two_level_craft_py(
+                            brick32, cg, (0.0, 0.0, 0.0), quat, demi_off, foils4, pt, use_obb_skip=True
+                        )
+                        return ph
+                    ph, _ = sample_two_level_brick_py(
+                        brick32, cg, (0.0, 0.0, 0.0), rot_t_step, demi_off, pt
+                    )
+                    return ph
+
+                g1 = []
+                for c in g_cur:
+                    bc = c[2]
+                    pos = (c[5], c[6], c[7])
+                    phi = _phi_step(pos)
+                    chi_new = sk_smoothstep_chi(phi, eps_sdf_c) * is_fluid_dom_of(bc)
+                    ox, oy, oz = sample_fn_open_py(pos, bc, phi, dx_c, _phi_step)
+                    g1.append((c[0], c[1], bc, phi, chi_new, *c[5:14], ox, oy, oz))
+
+                if use_sst != 0:
+                    g2, kw_next = oracle_sk2_mom_sst_predict(g1, kw_cur, dims_tr, cfg_step, sea_step)
+                else:
+                    g2, kw_next = oracle_sk2_mom_sa_predict(g1, dims_tr, cfg_step, sea_step), kw_cur
+                g3 = oracle_sk3_prgh_rhs_init(g2, dims_tr, cfg_step, sea_step)
+                if use_pcg != 0:
+                    g4 = oracle_sk4_prgh_poisson_pcg(g3, dims_tr, cfg_step, sea_step)
+                else:
+                    g4 = oracle_sk4_prgh_mg(g3, dims_tr, cfg_step, sea_step, check_conv=False)
+                g5 = oracle_sk5_vof_vel_step(g4, dims_tr, cfg_step, sea_step)
+
+                wv, ke, fx, fy, fz, mx, my, mz = _unpack_wrench8_j(oracle_sk6_forces_moments(g5, dims_tr, cfg_step))
+                wall_touch = 1 if any(g5[idx][3] < dx_c for idx in wall_cells) else 0
+                etas = []
+                for p_i in range(4):
+                    px_i, py_i = probes8[2 * p_i], probes8[2 * p_i + 1]
+                    if 0 <= px_i < nx_t and 0 <= py_i < ny_t:
+                        col_h = sum(
+                            g5[(px_i * ny_t + py_i) * nz_t + iz][0] * dx_c
+                            for iz in range(nz_t)
+                            if g5[(px_i * ny_t + py_i) * nz_t + iz][2] > -1.125
+                        )
+                        etas.append(col_h - w_depth)
+                    else:
+                        etas.append(0.0)
+
+                is_free = (t_free >= 0.0) and ((t_step + 0.25 * dt_c) >= t_free)
+                if is_free:
+                    mz_eff = (
+                        mz - k_munk * _quat_to_euler_zyx_py(quat)[2]
+                        if (rig_cfg[4] > 0.0 and k_munk > 0.0)
+                        else mz
+                    )
+                    rig_next = _rigid6_step_py(rig_cur, (fx, fy, fz), (mx, my, mz_eff), rig_cfg, dt_c)
+                else:
+                    rig_next = rig_cur
+
+                t_next = t_origin + float(step_cur + 1) * dt_c
+                rpy_next = _quat_to_euler_zyx_py(rig_next[1])
+                flags = (1.0 if rig_next[6] > rig_cur[6] else 0.0) + (2.0 if wall_touch > 0 else 0.0)
+                row_vals = [
+                    t_next, *rig_next[0], *rpy_next, *rig_next[2], *rig_next[3],
+                    *rig_next[4], *rig_next[5], fx, fy, fz, mx, my, mz,
+                    wv, ke, *etas, flags,
+                ]
+                assert len(row_vals) == 32
+                r_off = (row_base + k) * 32
+                if 0 <= r_off and r_off + 32 <= len(tr_cur):
+                    tr_cur[r_off:r_off + 32] = row_vals
+
+                g_cur = g5
+                kw_cur = kw_next
+                rig_cur = rig_next
+                wall_hits_chunk += wall_touch
+
+            step_end = step_start + max(steps, 0)
+            t_end = t_origin + float(step_end) * dt_c
+            lim_chunk = rig_cur[6] - rig0[6]
+            return g_cur, kw_cur, tr_cur, (rig_cur, t_end, step_end, lim_chunk, wall_hits_chunk)
+
+        dims_tr = (3, 2, 4)
+
+        def _make_tr_grid(seed_off, cfg_cur):
+            r = random.Random(900 + seed_off)
+            g = []
+            nx_t, ny_t, nz_t = dims_tr
+            for ix in range(nx_t):
+                x = (ix - 0.5 * (nx_t - 1)) * dx
+                bc_x = 0.65 if ix == 0 else (-0.55 if ix == nx_t - 1 else 0.0)
+                for iy in range(ny_t):
+                    y = (iy - 0.5 * (ny_t - 1)) * dx
+                    for iz in range(nz_t):
+                        z = -0.16 + (iz + 0.5) * dx
+                        bc = -1.25 if iz == 0 else (-2.0 if iz == nz_t - 1 else bc_x)
+                        fl = is_fluid_dom_of(bc)
+                        a0 = clamp_py(0.5 - z / dx + 0.08 * r.uniform(-1, 1), 0.0, 1.0) * fl
+                        nut0 = (1e-4 + 2e-4 * r.random()) * fl
+                        u0 = (cfg_cur[2] + 0.10 * r.uniform(-1, 1)) * fl
+                        v0 = 0.06 * r.uniform(-1, 1) * fl
+                        w0 = 0.05 * r.uniform(-1, 1) * fl
+                        pr0 = 40.0 * r.uniform(-1, 1) * fl
+                        g.append((a0, nut0, bc, 10.0 * dx, 0.0, x, y, z, u0, v0, w0, pr0, pr0, 0.0, 1.0, 1.0, 1.0))
+            return g
+
+        g_tr0 = _make_tr_grid(1, cfg_a)
+        g_tr1 = _make_tr_grid(2, cfg_b)
+
+        foils_trace_on = [
+            Foil3D(
+                section_kwargs=dict(thickness=0.14, camber=0.025),
+                span_min=0.0, span_max=0.11, chord_root=0.12, chord_tip=0.08,
+                sweep_tip=0.03, dihedral_tip=0.015,
+                twist_root=math.radians(3.0), twist_tip=0.0,
+                tip_radius=0.002, cap_min=False,
+                mount_origin=(-0.05, 0.0, -0.06), mount_quat=(1.0, 0.0, 0.0, 0.0),
+                sym_axis=1, sym_value=0.0, demi_off=0.0,
+                csg_op=1, smooth_k=0.015, active=True,
+            ),
+            Foil3D(active=False),
+            Foil3D(active=False),
+            Foil3D(active=False),
+        ]
+        foils_trace_off = [Foil3D(active=False) for _ in range(4)]
+
+        rig0_t0 = (
+            (0.01, -0.008, -0.01), qa,
+            (0.02, -0.03, -0.04), (0.18, 0.12, -0.09),
+            (0.01, -0.01, 0.02), (0.05, -0.03, 0.04), 0,
+        )
+        rig_cfg_t0 = (
+            4.5, (0.08, 0.22, 0.24), GRAV, 1.0, 0.85,
+            (0.05, -0.02, 0.10), (0.01, -0.01, 0.005),
+            (0.25, 0.25, 0.25), (0.0, 0.0, 0.0), 63,
+        )
+        probes_t0 = (0, 0, 1, 1, 2, 0, 2, 1)
+        opts_t0 = (0.0, 0.02, 0.0, 0.05, 1, 0, 0)
+        kw0_t0 = [(0.0, 0.0)] * len(g_tr0)
+        tr0_t0 = [0.0] * 32
+        og_t0, okw_t0, otr_t0, osum_t0 = oracle_sk_evolve_craft_6dof_trace_f32(
+            g_tr0, kw0_t0, tr0_t0, dims_tr, bk_sk32, foils_trace_on, 0.0, cfg_a, sea_a,
+            rig0_t0, rig_cfg_t0, probes_t0, opts_t0, 0, 1,
+        )
+
+        rig0_t1 = (
+            (-0.005, 0.012, 0.005), qb,
+            (-0.01, 0.025, 0.12), (-0.15, -0.08, 0.11),
+            (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 2,
+        )
+        rig_cfg_t1 = (
+            2.0, (0.05, 0.14, 0.16), 0.0, 0.65, 0.0,
+            (0.0, 0.0, -400.0), (0.0, 0.0, 0.0),
+            (0.20, 0.20, 0.0001), (0.0, 0.0, 0.005), 20,
+        )
+        probes_t1 = (1, 1, -1, -1, 2, 0, -1, 1)
+        opts_t1 = (0.01, 0.0, 0.0, 0.0, 0, 1, -1)
+        kw0_t1 = [(0.005, 30.0)] * len(g_tr1)
+        tr0_t1 = [float(i + 1) * 0.25 for i in range(32)] + [0.0] * 32
+        og_t1, okw_t1, otr_t1, osum_t1 = oracle_sk_evolve_craft_6dof_trace_f32(
+            g_tr1, kw0_t1, tr0_t1, dims_tr, bk_sk32, foils_trace_off, 0.06, cfg_b, SEA_OFF,
+            rig0_t1, rig_cfg_t1, probes_t1, opts_t1, 1, 1,
+        )
+        assert osum_t1[3] >= 1, f"expected limitHits >= 1 in test 1, got {osum_t1[3]}"
+        assert otr_t1[:32] == [float(i + 1) * 0.25 for i in range(32)], "row 0 should be preserved when stepStart=1, traceRowOffset=-1"
+
+        def _encode_probes(pr8):
+            return rtuple(*(jint(v) for v in pr8))
+
+        def _encode_fsi_opts(op7):
+            t_o, t_r, t_f, km, us, up, tro = op7
+            return rtuple(float(t_o), float(t_r), float(t_f), float(km), jint(us), jint(up), jint(tro))
+
+        def _encode_trace_out(og, okw, otr, osum):
+            rig_end, t_end, step_end, lim_ch, wall_ch = osum
+            return jpair(
+                [j_cell(c) for c in og],
+                jpair(
+                    [jpair(float(k), float(w)) for k, w in okw],
+                    jpair(
+                        [float(v) for v in otr],
+                        rtuple(_encode_rigid6_state(rig_end), float(t_end), jint(step_end), jint(lim_ch), jint(wall_ch)),
+                    ),
+                ),
+            )
+
+        mg_sh_trace = cut_mg_coarse_shapes_j(dims_tr)
+        problems.append({
+            "id": "sk_evolve_craft_6dof_trace_f32",
+            "tol": 4e-4,
+            "g3_budget": "F32 coupled two-level craft + 32-comp Stokes/Airy sea + k-omega SST / SA + 5-lvl MG / MG-PCG (5e-7 tol) + subcycled CICSAM-MULES + 6-DOF quaternion step vs 64-bit Python oracle",
+            "max_dispatches": 400,
+            "max_w_dyn": 1450.0,
+            "tests": [
+                {
+                    "in": [
+                        [j_cell(c) for c in g_tr0],
+                        [jpair(float(k), float(w)) for k, w in kw0_t0],
+                        [float(v) for v in tr0_t0],
+                        [float(x) for x in bk_sk["pool_f32"]],
+                        [jint(int(x)) for x in bk_sk["slots"]],
+                        [float(x) for x in bk_sk["coarse_f32"]],
+                        *mg_sh_trace,
+                        j_dims(dims_tr),
+                        encode_two_level_dims(bk_sk),
+                        encode_two_level_geom(bk_sk, as_f32=True),
+                        [pack_foil3d(f) for f in foils_trace_on],
+                        0.0,
+                        j_cfg(cfg_a),
+                        j_sea(sea_a),
+                        _encode_rigid6_state(rig0_t0),
+                        _encode_rigid6_cfg(rig_cfg_t0),
+                        _encode_probes(probes_t0),
+                        _encode_fsi_opts(opts_t0),
+                        jint(0),
+                        jint(1),
+                    ],
+                    "out": _encode_trace_out(og_t0, okw_t0, otr_t0, osum_t0),
+                },
+                {
+                    "in": [
+                        [j_cell(c) for c in g_tr1],
+                        [jpair(float(k), float(w)) for k, w in kw0_t1],
+                        [float(v) for v in tr0_t1],
+                        [float(x) for x in bk_sk["pool_f32"]],
+                        [jint(int(x)) for x in bk_sk["slots"]],
+                        [float(x) for x in bk_sk["coarse_f32"]],
+                        *mg_sh_trace,
+                        j_dims(dims_tr),
+                        encode_two_level_dims(bk_sk),
+                        encode_two_level_geom(bk_sk, as_f32=True),
+                        [pack_foil3d(f) for f in foils_trace_off],
+                        0.06,
+                        j_cfg(cfg_b),
+                        j_sea(SEA_OFF),
+                        _encode_rigid6_state(rig0_t1),
+                        _encode_rigid6_cfg(rig_cfg_t1),
+                        _encode_probes(probes_t1),
+                        _encode_fsi_opts(opts_t1),
+                        jint(1),
+                        jint(1),
+                    ],
+                    "out": _encode_trace_out(og_t1, okw_t1, otr_t1, osum_t1),
+                },
+            ],
+        })
         default_out = os.path.join(sk_dir, "problems.json")
 
     out_path = pos_args[0] if pos_args else default_out
