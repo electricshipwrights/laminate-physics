@@ -2974,13 +2974,20 @@ def oracle_if5_sdf_vof_vel_step(grid, dims, cfg):
     op_w_axes = [shift3d_grid(op_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
     op_ee_axes = [shift3d_grid(op_axes[ax], dims, d) for ax, d in enumerate(axes)]
     phi_w_axes = [shift3d_grid(phi_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
-    div_phi = [
+    import plic_vof_oracle as pvo
+    body_cut = pvo.sdf_body_cut_mask_grid(grid, nbr_m, nbr_p, sdf_is_fluid_py, sdf_face_is_body_cut_py)
+    op_x_pairs = list(zip(op_axes[0], phi_axes[0]))
+    op_y_pairs = list(zip(op_axes[1], phi_axes[1]))
+    op_z_pairs = list(zip(op_axes[2], phi_axes[2]))
+    div_phi_raw = [
         sum(phi_axes[ax][idx] - phi_w_axes[ax][idx] for ax in range(3))
         for idx in range(len(grid))
     ]
 
     a_cur = [c[0] for c in grid]
     for _ in range(n_sub):
+        dm_dyn = pvo.plic_dynamic_dil_mask(a_cur, body_cut, op_x_pairs, op_y_pairs, op_z_pairs, dims)
+        div_phi = [dm_dyn[idx] * div_phi_raw[idx] for idx in range(len(grid))]
         am1 = [shift3d_grid(a_cur, dims, (-d[0], -d[1], -d[2])) for d in axes]
         ap1 = [shift3d_grid(a_cur, dims, d) for d in axes]
         ap2 = [shift3d_grid(a_cur, dims, (2 * d[0], 2 * d[1], 2 * d[2])) for d in axes]
@@ -3151,11 +3158,12 @@ def oracle_if5_sdf_plic_vof_vel_step(grid, dims, cfg):
                 res.append(clamp_py(lerp_py(a_ext, a_inf, bc) if bc > 0.0 else a_ext, 0.0, 1.0))
         return res
 
+    body_cut = pvo.sdf_body_cut_mask_grid(grid, nbr_m, nbr_p, sdf_is_fluid_py, sdf_face_is_body_cut_py)
     a2 = a0
     for _ in range(n_pairs):
-        a1_raw = pvo.plic_wy_step_volfrac_xyz(a2, vfs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True)
+        a1_raw = pvo.plic_wy_step_volfrac_xyz(a2, vfs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True, body_cut=body_cut)
         a1 = sdf_substep(a1_raw)
-        a2_raw = pvo.plic_wy_step_volfrac_zyx(a1, vfs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True)
+        a2_raw = pvo.plic_wy_step_volfrac_zyx(a1, vfs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True, body_cut=body_cut)
         a2 = sdf_substep(a2_raw)
 
     vel_cells = oracle_if5_sdf_vel_correct(grid, dims, cfg)
@@ -3560,10 +3568,7 @@ def oracle_if5_sdf_cav_vof_vel_step(grid, dims, cfg, cav):
     op_w_axes = [shift3d_grid(op_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
     op_ee_axes = [shift3d_grid(op_axes[ax], dims, d) for ax, d in enumerate(axes)]
     phi_w_axes = [shift3d_grid(phi_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
-    div_phi = [
-        sum(phi_axes[ax][idx] - phi_w_axes[ax][idx] for ax in range(3))
-        for idx in range(len(grid))
-    ]
+    div_phi = [sum(phi_axes[ax][idx] - phi_w_axes[ax][idx] for ax in range(3)) for idx in range(len(grid))]
 
     a_cur = [c[0] for c in grid]
     for _ in range(n_sub):

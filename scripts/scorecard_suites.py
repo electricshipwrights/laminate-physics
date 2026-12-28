@@ -579,6 +579,25 @@ def lit_viscous(raw: dict, ctx: Ctx) -> Iterator[Check]:
                           ref=REF_ANALYTIC, solver="interfoam", target_source="scorecard_targets.rest_buoyancy_rel")
         yield from _per_closure(f"hulls.{slug}.rt", f"{name} total resistance", row, "R_{tag}_N", row["R_efd_N"], t["resistance_rel"], solver="interfoam", **res_t)
 
+    transom_names = {
+        "athena_5365": "R/V Athena 5365",
+        "npl4b": "Southampton NPL 4b",
+        "dtmb5415": "DTMB 5415",
+    }
+    seen_transom_bricks: set[str] = set()
+    for label, row in (suites.get("wet_transom") or {}).items():
+        brick = row["brick"]
+        hname = transom_names.get(brick, brick)
+        if brick not in seen_transom_bricks:
+            seen_transom_bricks.add(brick)
+            yield rel_err(f"transom.{_slug(brick)}.rest_buoyancy", f"{hname} rest buoyancy", row["rest_buoy_err"], t["rest_buoyancy_rel"],
+                          ref=REF_ANALYTIC, solver="interfoam", target_source="scorecard_targets.rest_buoyancy_rel")
+        slug = _slug(label)
+        regime = row.get("regime", "")
+        reg_str = f" ({regime} transom)" if regime else ""
+        yield from _per_closure(f"transom.{slug}.rt", f"{hname} Fn = {row['Fn']:.2f}{reg_str} total resistance", row, "R_{tag}_N",
+                                row["R_efd_N"], t["resistance_rel"], solver="interfoam", **res_t)
+
     wad = suites.get("wadlin")
     if wad:
         for row in wad["depths"][1:]:  # the first depth is the deep reference the ratio is formed against
@@ -887,12 +906,12 @@ SUITES: tuple[Suite, ...] = (
     ),
     Suite(
         "lit_viscous",
-        "Literature pass 1: SUBOFF, six ship hulls, Wadlin foil, KCS / S-175 / Fridsma in waves",
+        "Literature pass 1: SUBOFF, six ship hulls, wet-to-dry transoms, Wadlin foil, KCS / S-175 / Fridsma in waves",
         "multi",
         "validate_literature_viscous.py",
-        args=("--only", "suboff,interfoam,wadlin,seakeeping"),
+        args=("--only", "suboff,interfoam,wet_transom,wadlin,seakeeping"),
         json_flag="--json-out",
-        bricks=(*_HULL_BRICKS, "s175"),
+        bricks=(*_HULL_BRICKS, "athena_5365", "npl4b", "dtmb5415", "s175"),
         extract=lit_viscous,
     ),
     Suite(

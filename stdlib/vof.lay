@@ -571,6 +571,190 @@ def cicsamMulesAdvDivFrozenVolFracScaled[T: Float, N](
   }
 }
 
+// Continuous Lipschitz 7-point bulk single-phase ramp in `[0, 1]`:
+//   - `0.0` across the free-surface band (`aMin <= 0.99` and `aMax >= 0.01`), preserving exact
+//     flux-form volume conservation (`div(phi_eff) == 0`);
+//   - `1.0` inside pure liquid (`aMin >= 0.9999`) or pure gas (`aMax <= 0.0001`), preserving
+//     `alpha = 1` and `alpha = 0` under finite-iteration Poisson residuals;
+//   - smooth linear transition across `[0.99, 0.9999]` and `[0.0001, 0.01]`, eliminating
+//     discontinuous step jumps at floating-point thresholds across backends.
+def vofBulkPhaseRamp7[T: Float](
+  ac:  T,
+  axm: T,
+  axp: T,
+  aym: T,
+  ayp: T,
+  azm: T,
+  azp: T,
+  wx:  T,
+  ex:  T,
+  wy:  T,
+  ey:  T,
+  wz:  T,
+  ez:  T,
+): T = {
+  val nXm = lerp(ac, axm, wx)
+  val nXp = lerp(ac, axp, ex)
+  val nYm = lerp(ac, aym, wy)
+  val nYp = lerp(ac, ayp, ey)
+  val nZm = lerp(ac, azm, wz)
+  val nZp = lerp(ac, azp, ez)
+  val aMin = ac.min(nXm).min(nXp).min(nYm).min(nYp).min(nZm).min(nZp)
+  val aMax = ac.max(nXm).max(nXp).max(nYm).max(nYp).max(nZm).max(nZp)
+  val invSpan: T = 1.0 / 0.0099
+  val wLiq = ((aMin - 0.99) * invSpan).clamp01
+  val wGas = ((0.01 - aMax) * invSpan).clamp01
+  wLiq.max(wGas)
+}
+
+// Cut-cell & dynamic bulk-phase masked adaptive-subcycle MULES + 3D CICSAM divergence:
+// combines static `bodyCut` with live per-substep `vofBulkPhaseRamp7(alpha)` inside the existing
+// `(gsq, divPhi)` pass (zero extra dispatches), subtracting `alpha * divPhi` on body-cut / pure
+// single-phase cells while turning off dilatation cancellation immediately if an interface enters
+// a cell mid-subcycle.
+def cicsamMulesMaskDivFrozenVolFracScaled[T: Float, N](
+  alpha:    Buf[T, N],
+  volFracs: View[T, N],
+  bodyCut:  View[T, N],
+  opPhiX:   Buf[Complex[T], N],
+  opPhiY:   Buf[Complex[T], N],
+  opPhiZ:   Buf[Complex[T], N],
+  dims:     (I32, I32, I32),
+  wCic:     T,
+  invN:     T,
+): View[T, N] = {
+  val aSt = alpha.stencil6(dims, Halo.Periodic)
+  val oxW = opPhiX.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val oyW = opPhiY.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val ozW = opPhiZ.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  val lo: T = -0.165
+  val hi: T = 0.165
+  val (gsq, divPhi) = View.map(aSt, bodyCut, oxW, opPhiX, oyW, opPhiY, ozW, opPhiZ) {
+    (a, bc, wx, ex, wy, ey, wz, ez) =>
+      val ac = a.c
+      val gx = (0.5 * (lerp(ac, a.xp, ex.re) - lerp(ac, a.xm, wx.re))).sq
+      val gy = (0.5 * (lerp(ac, a.yp, ey.re) - lerp(ac, a.ym, wy.re))).sq
+      val gz = (0.5 * (lerp(ac, a.zp, ez.re) - lerp(ac, a.zm, wz.re))).sq
+      val dm = bc.max(vofBulkPhaseRamp7(ac, a.xm, a.xp, a.ym, a.yp, a.zm, a.zp, wx.re, ex.re, wy.re, ey.re, wz.re, ez.re))
+      val pxE = (ex.im * invN).clamp(lo, hi)
+      val pxW = (wx.im * invN).clamp(lo, hi)
+      val pyE = (ey.im * invN).clamp(lo, hi)
+      val pyW = (wy.im * invN).clamp(lo, hi)
+      val pzE = (ez.im * invN).clamp(lo, hi)
+      val pzW = (wz.im * invN).clamp(lo, hi)
+      val dp = dm * ((pxE - pxW) + (pyE - pyW) + (pzE - pzW))
+      (gx + gy + gz, dp)
+  }.toBufs
+
+  val ex = cicsamEastFluxFromOpPhiViewScaled(alpha, gsq, opPhiX, dims, (1, 0, 0), wCic, invN)
+  val ey = cicsamEastFluxFromOpPhiViewScaled(alpha, gsq, opPhiY, dims, (0, 1, 0), wCic, invN)
+  val ez = cicsamEastFluxFromOpPhiViewScaled(alpha, gsq, opPhiZ, dims, (0, 0, 1), wCic, invN)
+  val (exB, eyB, ezB) = View.toBufs(ex, ey, ez)
+
+  val wx = exB.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val wy = eyB.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val wz = ezB.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  val rLims = mulesLimitersFromEwVolFracAdv(
+    alpha.view, volFracs, divPhi.view, exB.view, wx, eyB.view, wy, ezB.view, wz,
+  ).toBuf
+
+  val divFlux = mulesDivFromEast(rLims.view, exB.view, eyB.view, ezB.view, dims)
+  View.map(divFlux, alpha, divPhi) { (df, a, dp) =>
+    df - a * dp
+  }
+}
+
+// Hoisted pre-loop unmasked volumetric flux divergence `divQRaw` matching `cicsamStretchedFaceFlux`
+// (`fUpw_vol = qEff * alpha_don`) in 2 fused dispatches outside `Solver.loop`.
+def vofStretchedDivQSub[T: Float, N](
+  volCell: Buf[T, N],
+  opQX:    Buf[Complex[T], N],
+  opQY:    Buf[Complex[T], N],
+  opQZ:    Buf[Complex[T], N],
+  dims:    (I32, I32, I32),
+  invN:    T,
+): Buf[T, N] = {
+  val vXp = volCell.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val vYp = volCell.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val vZp = volCell.shift3d(dims, (0, 0, 1), Halo.Periodic)
+  val epsT: T = 1.0e-12
+  val lo: T = -0.165
+  val hi: T = 0.165
+  val (qEx, qEy, qEz) = View.map(volCell, vXp, vYp, vZp, opQX, opQY, opQZ) {
+    (vc, vxp, vyp, vzp, ox, oy, oz) =>
+      val qx = ox.im * invN
+      val vdx = select(qx >= 0.0, vc, vxp).max(epsT)
+      val qy = oy.im * invN
+      val vdy = select(qy >= 0.0, vc, vyp).max(epsT)
+      val qz = oz.im * invN
+      val vdz = select(qz >= 0.0, vc, vzp).max(epsT)
+      ((qx / vdx).clamp(lo, hi) * vdx, (qy / vdy).clamp(lo, hi) * vdy, (qz / vdz).clamp(lo, hi) * vdz)
+  }.toBufs
+  val qWx = qEx.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val qWy = qEy.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val qWz = qEz.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  View.map(qEx, qWx, qEy, qWy, qEz, qWz) { (ex, wx, ey, wy, ez, wz) =>
+    (ex - wx) + (ey - wy) + (ez - wz)
+  }.toBuf
+}
+
+// Cut-cell & dynamic bulk-phase masked rectilinear stretched-grid adaptive-subcycle MULES + 3D CICSAM
+// volumetric divergence: takes hoisted `divQRaw` (`vofStretchedDivQSub`) and static `bodyCut`, fusing
+// live per-substep `vofBulkPhaseRamp7(alpha)` directly into the `(gsq, divQ)` pass (zero extra dispatches
+// and zero loop-invariant dispatches inside `Solver.loop`).
+def cicsamStretchedMulesAdvDivFrozenVolFracScaled[T: Float, N](
+  alpha:   Buf[T, N],
+  dxyz:    Buf[Vec3[T], N],
+  volCell: Buf[T, N],
+  volEff:  View[T, N],
+  bodyCut: View[T, N],
+  divQRaw: Buf[T, N],
+  opQX:    Buf[Complex[T], N],
+  opQY:    Buf[Complex[T], N],
+  opQZ:    Buf[Complex[T], N],
+  dims:    (I32, I32, I32),
+  wCic:    T,
+  invN:    T,
+): View[T, N] = {
+  val aSt = alpha.stencil6(dims, Halo.Periodic)
+  val dSt = dxyz.stencil6(dims, Halo.Periodic)
+  val oxW = opQX.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val oyW = opQY.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val ozW = opQZ.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  val epsT: T = 1.0e-12
+  val (gsq, divQ) = View.map(aSt, dSt, bodyCut, divQRaw, oxW, opQX, oyW, opQY, ozW, opQZ) {
+    (a, ds, bc, dqRaw, wx, ex, wy, ey, wz, ez) =>
+      val ac = a.c
+      val dc = ds.c
+      val dX = (0.5 * (ds.xm.x + ds.xp.x) + dc.x).max(epsT)
+      val dY = (0.5 * (ds.ym.y + ds.yp.y) + dc.y).max(epsT)
+      val dZ = (0.5 * (ds.zm.z + ds.zp.z) + dc.z).max(epsT)
+      val gx = ((lerp(ac, a.xp, ex.re) - lerp(ac, a.xm, wx.re)) / dX).sq
+      val gy = ((lerp(ac, a.yp, ey.re) - lerp(ac, a.ym, wy.re)) / dY).sq
+      val gz = ((lerp(ac, a.zp, ez.re) - lerp(ac, a.zm, wz.re)) / dZ).sq
+      val dm = bc.max(vofBulkPhaseRamp7(ac, a.xm, a.xp, a.ym, a.yp, a.zm, a.zp, wx.re, ex.re, wy.re, ey.re, wz.re, ez.re))
+      (gx + gy + gz, dm * dqRaw)
+  }.toBufs
+  val ex = cicsamStretchedEastFluxViewScaled(alpha, gsq, volCell, dxyz.view.map { d => d.x }, opQX, dims, (1, 0, 0), wCic, invN)
+  val ey = cicsamStretchedEastFluxViewScaled(alpha, gsq, volCell, dxyz.view.map { d => d.y }, opQY, dims, (0, 1, 0), wCic, invN)
+  val ez = cicsamStretchedEastFluxViewScaled(alpha, gsq, volCell, dxyz.view.map { d => d.z }, opQZ, dims, (0, 0, 1), wCic, invN)
+  val (exB, eyB, ezB) = View.toBufs(ex, ey, ez)
+
+  val wx = exB.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val wy = eyB.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val wz = ezB.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  val epsV: T = 1.0e-12
+  val vfSafe = volEff.map { v => v.max(epsV) }
+  val rLims = mulesLimitersFromEwVolFracAdv(
+    alpha.view, vfSafe, divQ.view, exB.view, wx, eyB.view, wy, ezB.view, wz,
+  ).toBuf
+
+  val divFlux = mulesDivFromEast(rLims.view, exB.view, eyB.view, ezB.view, dims)
+  View.map(divFlux, alpha, divQ) { (df, a, dq) =>
+    df - a * dq
+  }
+}
+
 // Cut-cell volume-fraction-aware non-solenoidal advective MULES + 3D CICSAM divergence
 // `div(F_MULES) - alpha * div(phi)` for cavitating flows (`div(u) != 0`). Preserves constant
 // fields (`alpha = const`) identically under arbitrary expansion/contraction and reduces
@@ -780,26 +964,53 @@ def plicMycHeightsOpen[T: Float, N](
   }.toBuf
 }
 
-// One wall/cut-cell-aware 1D Weymouth-Yue geometric PLIC sweep along axis `ax` (`0=x, 1=y, 2=z`)
-// driven by frozen east-face `Complex(openVof, phiLam)` buffers and cell fluid volume fraction `volFracs`.
-// When `cancelDil` is true (3rd sweep of a 3D XYZ/ZYX split), interior full-open cells (`allOpen`)
-// replace `+cc * dphi_ax` with `-cc * (dphi_other1 + dphi_other2)` for exact flux-form conservation
-// under finite Poisson residuals, while cut/wall-adjacent cells keep `-cc * dphi_ax` so submerged
-// pure-liquid cells (`alpha == 1`) with non-zero cut-face slip divergence never cavitate spuriously.
-def plicAxisSweepVolFrac[T: Float, N](
+// Fused sweep-1 MYC height columns + dynamic `(cc, dilMask)` builder (`vofBulkPhaseRamp7` + `bodyCut`):
+// reuses the open-face reflected stencil values in a single dispatch (zero extra GPU dispatches).
+def plicMycHeightsAndMaskOpen[T: Float, N](
+  alpha:   Buf[T, N],
+  bodyCut: View[T, N],
+  opPhiX:  Buf[Complex[T], N],
+  opPhiY:  Buf[Complex[T], N],
+  opPhiZ:  Buf[Complex[T], N],
+  dims:    (I32, I32, I32),
+): (Buf[Vec3[T], N], Buf[Complex[T], N]) = {
+  val aSt = alpha.stencil6(dims, Halo.Periodic)
+  val oxW = opPhiX.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val oyW = opPhiY.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val ozW = opPhiZ.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  val invSpan: T = 1.0 / 0.0099
+  View.map(aSt, bodyCut, oxW, opPhiX, oyW, opPhiY, ozW, opPhiZ) { (a, bc, wx, ex, wy, ey, wz, ez) =>
+    val ac = a.c
+    val axm = lerp(ac, a.xm, wx.re)
+    val axp = lerp(ac, a.xp, ex.re)
+    val aym = lerp(ac, a.ym, wy.re)
+    val ayp = lerp(ac, a.yp, ey.re)
+    val azm = lerp(ac, a.zm, wz.re)
+    val azp = lerp(ac, a.zp, ez.re)
+    val aMin = ac.min(axm).min(axp).min(aym).min(ayp).min(azm).min(azp)
+    val aMax = ac.max(axm).max(axp).max(aym).max(ayp).max(azm).max(azp)
+    val dm = bc.max(((aMin - 0.99) * invSpan).clamp01.max(((0.01 - aMax) * invSpan).clamp01))
+    val cInd: T = select(ac >= 0.5, 1.0, 0.0)
+    (Vec3(axm + ac + axp, aym + ac + ayp, azm + ac + azp), Complex(cInd, dm))
+  }.toBufs
+}
+
+def plicAxisSweepVolFracFromH[T: Float, N](
   alpha:     Buf[T, N],
+  h3:        Buf[Vec3[T], N],
   cc:        View[T, N],
   volFracs:  View[T, N],
+  dilMask:   View[T, N],
   opPhiX:    Buf[Complex[T], N],
   opPhiY:    Buf[Complex[T], N],
   opPhiZ:    Buf[Complex[T], N],
   dims:      (I32, I32, I32),
   ax:        I32,
   cancelDil: Bool,
+  useMask:   Bool,
 ): Buf[T, N] = {
   val delta = if (ax == 0) (1, 0, 0) else if (ax == 1) (0, 1, 0) else (0, 0, 1)
   val neg1 = (-delta._1, -delta._2, -delta._3)
-  val h3 = plicMycHeightsOpen(alpha, opPhiX, opPhiY, opPhiZ, dims)
   val aSt = alpha.stencil6(dims, Halo.Periodic)
   val hSt = h3.stencil6(dims, Halo.Periodic)
   val cDiffs = plicCornerDiffsOpen(alpha, opPhiX, opPhiY, opPhiZ, dims)
@@ -845,7 +1056,25 @@ def plicAxisSweepVolFrac[T: Float, N](
   val opAxW = opAx.shift3d(dims, neg1, Halo.Periodic)
   val fOutP = fOut.shift3d(dims, delta, Halo.Periodic)
   val fOutM = fOut.shift3d(dims, neg1, Halo.Periodic)
-  if (cancelDil) {
+  if (useMask) {
+    val opA1 = if (ax == 0) opPhiZ else opPhiX
+    val negA1 = if (ax == 0) (0, 0, -1) else (-1, 0, 0)
+    val opA1W = opA1.shift3d(dims, negA1, Halo.Periodic)
+    val opA2 = if (ax == 1) opPhiZ else opPhiY
+    val negA2 = if (ax == 1) (0, 0, -1) else (0, -1, 0)
+    val opA2W = opA2.shift3d(dims, negA2, Halo.Periodic)
+    View.map(alpha, cc, volFracs, dilMask, fOut, fOutP, fOutM, opAx, opAxW, opA1, opA1W, opA2, opA2W) {
+      (a, cInd, vf, dm, fo, fop, fom, oe, ow, o1e, o1w, o2e, o2w) =>
+        val pe = oe.im
+        val pw = ow.im
+        val fe = select(pe >= 0.0, fo.re, -fop.im)
+        val fw = select(pw >= 0.0, fom.re, -fo.im)
+        val otherDiv = (o1e.im - o1w.im) + (o2e.im - o2w.im)
+        val dilTerm = lerp(otherDiv, -(pe - pw), dm)
+        val dAlpha = ((fe - fw) + cInd * dilTerm) / vf
+        (a - dAlpha).clamp01
+    }.toBuf
+  } else if (cancelDil) {
     val opA1 = if (ax == 0) opPhiZ else opPhiX
     val negA1 = if (ax == 0) (0, 0, -1) else (-1, 0, 0)
     val opA1W = opA1.shift3d(dims, negA1, Halo.Periodic)
@@ -873,6 +1102,37 @@ def plicAxisSweepVolFrac[T: Float, N](
       (a - dAlpha).clamp01
     }.toBuf
   }
+}
+
+def plicAxisSweepVolFracCore[T: Float, N](
+  alpha:     Buf[T, N],
+  cc:        View[T, N],
+  volFracs:  View[T, N],
+  dilMask:   View[T, N],
+  opPhiX:    Buf[Complex[T], N],
+  opPhiY:    Buf[Complex[T], N],
+  opPhiZ:    Buf[Complex[T], N],
+  dims:      (I32, I32, I32),
+  ax:        I32,
+  cancelDil: Bool,
+  useMask:   Bool,
+): Buf[T, N] = {
+  val h3 = plicMycHeightsOpen(alpha, opPhiX, opPhiY, opPhiZ, dims)
+  plicAxisSweepVolFracFromH(alpha, h3, cc, volFracs, dilMask, opPhiX, opPhiY, opPhiZ, dims, ax, cancelDil, useMask)
+}
+
+def plicAxisSweepVolFrac[T: Float, N](
+  alpha:     Buf[T, N],
+  cc:        View[T, N],
+  volFracs:  View[T, N],
+  opPhiX:    Buf[Complex[T], N],
+  opPhiY:    Buf[Complex[T], N],
+  opPhiZ:    Buf[Complex[T], N],
+  dims:      (I32, I32, I32),
+  ax:        I32,
+  cancelDil: Bool,
+): Buf[T, N] = {
+  plicAxisSweepVolFracCore(alpha, cc, volFracs, volFracs, opPhiX, opPhiY, opPhiZ, dims, ax, cancelDil, false)
 }
 
 // Full 3D conservative Weymouth-Yue MYC-PLIC step (`X -> Y -> Z`) on open/cut-cell grids.
@@ -907,6 +1167,41 @@ def plicWeymouthYueStepVolFracZyx[T: Float, N](
   val az = plicAxisSweepVolFrac(alpha, cc, volFracs, opPhiX, opPhiY, opPhiZ, dims, 2, false)
   val ay = plicAxisSweepVolFrac(az, cc, volFracs, opPhiX, opPhiY, opPhiZ, dims, 1, false)
   plicAxisSweepVolFrac(ay, cc, volFracs, opPhiX, opPhiY, opPhiZ, dims, 0, cancelDil3)
+}
+
+// Cut-cell & dynamic bulk-phase masked 3D Weymouth-Yue MYC-PLIC step (`X -> Y -> Z`).
+def plicWeymouthYueStepVolFracMaskXyz[T: Float, N](
+  alpha:    Buf[T, N],
+  volFracs: View[T, N],
+  bodyCut:  View[T, N],
+  opPhiX:   Buf[Complex[T], N],
+  opPhiY:   Buf[Complex[T], N],
+  opPhiZ:   Buf[Complex[T], N],
+  dims:     (I32, I32, I32),
+): Buf[T, N] = {
+  val (h0, cmBuf) = plicMycHeightsAndMaskOpen(alpha, bodyCut, opPhiX, opPhiY, opPhiZ, dims)
+  val cc = cmBuf.view.map { cm => cm.re }
+  val dm = cmBuf.view.map { cm => cm.im }
+  val ax = plicAxisSweepVolFracFromH(alpha, h0, cc, volFracs, dm, opPhiX, opPhiY, opPhiZ, dims, 0, false, false)
+  val ay = plicAxisSweepVolFracCore(ax, cc, volFracs, dm, opPhiX, opPhiY, opPhiZ, dims, 1, false, false)
+  plicAxisSweepVolFracCore(ay, cc, volFracs, dm, opPhiX, opPhiY, opPhiZ, dims, 2, false, true)
+}
+
+def plicWeymouthYueStepVolFracMaskZyx[T: Float, N](
+  alpha:    Buf[T, N],
+  volFracs: View[T, N],
+  bodyCut:  View[T, N],
+  opPhiX:   Buf[Complex[T], N],
+  opPhiY:   Buf[Complex[T], N],
+  opPhiZ:   Buf[Complex[T], N],
+  dims:     (I32, I32, I32),
+): Buf[T, N] = {
+  val (h0, cmBuf) = plicMycHeightsAndMaskOpen(alpha, bodyCut, opPhiX, opPhiY, opPhiZ, dims)
+  val cc = cmBuf.view.map { cm => cm.re }
+  val dm = cmBuf.view.map { cm => cm.im }
+  val az = plicAxisSweepVolFracFromH(alpha, h0, cc, volFracs, dm, opPhiX, opPhiY, opPhiZ, dims, 2, false, false)
+  val ay = plicAxisSweepVolFracCore(az, cc, volFracs, dm, opPhiX, opPhiY, opPhiZ, dims, 1, false, false)
+  plicAxisSweepVolFracCore(ay, cc, volFracs, dm, opPhiX, opPhiY, opPhiZ, dims, 0, false, true)
 }
 
 // Full 3D conservative Weymouth-Yue MYC-PLIC step (`X -> Y -> Z`) on uniform full-cell open grids (`volFrac == 1.0`).
@@ -1227,26 +1522,64 @@ def plicStretchedMycHeightsOpen[T: Float, N](
   }.toBufs
 }
 
-// One conservative rectilinear stretched-grid 1D Weymouth-Yue MYC-PLIC sweep along axis `ax` (`0=x, 1=y, 2=z`).
-// Exchanges volumetric liquid flux `F_vol = volCell_don * fFrac` (`V_liq / dxRef^3`) across faces and divides
-// by `volEff = volFrac * volCell`, conserving `sum_c volEff_c * alpha_c` to machine precision on arbitrary
-// stretched grids and reducing identically to `plicAxisSweepVolFrac` in the uniform limit `volCell == 1`.
-def plicStretchedAxisSweepVolFrac[T: Float, N](
+// Fused sweep-1 stretched MYC height columns + dynamic `(cc, dilMask)` builder in 1 dispatch.
+def plicStretchedMycHeightsAndMaskOpen[T: Float, N](
+  alpha:   Buf[T, N],
+  dxyz:    Buf[Vec3[T], N],
+  bodyCut: View[T, N],
+  opQX:    Buf[Complex[T], N],
+  opQY:    Buf[Complex[T], N],
+  opQZ:    Buf[Complex[T], N],
+  dims:    (I32, I32, I32),
+): (Buf[Vec3[T], N], Buf[Vec3[T], N], Buf[Complex[T], N]) = {
+  val aSt = alpha.stencil6(dims, Halo.Periodic)
+  val dSt = dxyz.stencil6(dims, Halo.Periodic)
+  val oxW = opQX.shift3d(dims, (-1, 0, 0), Halo.Periodic)
+  val oyW = opQY.shift3d(dims, (0, -1, 0), Halo.Periodic)
+  val ozW = opQZ.shift3d(dims, (0, 0, -1), Halo.Periodic)
+  val invSpan: T = 1.0 / 0.0099
+  View.map(aSt, dSt, bodyCut, oxW, opQX, oyW, opQY, ozW, opQZ) { (a, ds, bc, wx, ex, wy, ey, wz, ez) =>
+    val ac = a.c
+    val dc = ds.c
+    val axm = lerp(ac, a.xm, wx.re)
+    val axp = lerp(ac, a.xp, ex.re)
+    val aym = lerp(ac, a.ym, wy.re)
+    val ayp = lerp(ac, a.yp, ey.re)
+    val azm = lerp(ac, a.zm, wz.re)
+    val azp = lerp(ac, a.zp, ez.re)
+    val hPhys = Vec3(
+      ds.xm.x * axm + dc.x * ac + ds.xp.x * axp,
+      ds.ym.y * aym + dc.y * ac + ds.yp.y * ayp,
+      ds.zm.z * azm + dc.z * ac + ds.zp.z * azp,
+    )
+    val hNorm = Vec3(axm + ac + axp, aym + ac + ayp, azm + ac + azp)
+    val aMin = ac.min(axm).min(axp).min(aym).min(ayp).min(azm).min(azp)
+    val aMax = ac.max(axm).max(axp).max(aym).max(ayp).max(azm).max(azp)
+    val dm = bc.max(((aMin - 0.99) * invSpan).clamp01.max(((0.01 - aMax) * invSpan).clamp01))
+    val cInd: T = select(ac >= 0.5, 1.0, 0.0)
+    (hPhys, hNorm, Complex(cInd, dm))
+  }.toBufs
+}
+
+def plicStretchedAxisSweepVolFracFromH[T: Float, N](
   alpha:     Buf[T, N],
+  hPhys:     Buf[Vec3[T], N],
+  hNorm:     Buf[Vec3[T], N],
   cc:        View[T, N],
   dxyz:      Buf[Vec3[T], N],
   volCell:   Buf[T, N],
   volFracs:  View[T, N],
+  dilMask:   View[T, N],
   opQX:      Buf[Complex[T], N],
   opQY:      Buf[Complex[T], N],
   opQZ:      Buf[Complex[T], N],
   dims:      (I32, I32, I32),
   ax:        I32,
   cancelDil: Bool,
+  useMask:   Bool,
 ): Buf[T, N] = {
   val delta = if (ax == 0) (1, 0, 0) else if (ax == 1) (0, 1, 0) else (0, 0, 1)
   val neg1 = (-delta._1, -delta._2, -delta._3)
-  val (hPhys, hNorm) = plicStretchedMycHeightsOpen(alpha, dxyz, opQX, opQY, opQZ, dims)
   val aSt = alpha.stencil6(dims, Halo.Periodic)
   val dSt = dxyz.stencil6(dims, Halo.Periodic)
   val hpSt = hPhys.stencil6(dims, Halo.Periodic)
@@ -1308,7 +1641,25 @@ def plicStretchedAxisSweepVolFrac[T: Float, N](
   val opAxW = opAx.shift3d(dims, neg1, Halo.Periodic)
   val fOutP = fOut.shift3d(dims, delta, Halo.Periodic)
   val fOutM = fOut.shift3d(dims, neg1, Halo.Periodic)
-  if (cancelDil) {
+  if (useMask) {
+    val opA1 = if (ax == 0) opQZ else opQX
+    val negA1 = if (ax == 0) (0, 0, -1) else (-1, 0, 0)
+    val opA1W = opA1.shift3d(dims, negA1, Halo.Periodic)
+    val opA2 = if (ax == 1) opQZ else opQY
+    val negA2 = if (ax == 1) (0, 0, -1) else (0, -1, 0)
+    val opA2W = opA2.shift3d(dims, negA2, Halo.Periodic)
+    View.map(alpha, cc, volCell, volFracs, dilMask, fOut, fOutP, fOutM, opAx, opAxW, opA1, opA1W, opA2, opA2W) {
+      (a, cInd, vc, vf, dm, fo, fop, fom, oe, ow, o1e, o1w, o2e, o2w) =>
+        val qe = oe.im
+        val qw = ow.im
+        val fe = select(qe >= 0.0, fo.re, -fop.im)
+        val fw = select(qw >= 0.0, fom.re, -fo.im)
+        val otherDiv = (o1e.im - o1w.im) + (o2e.im - o2w.im)
+        val dilTerm = lerp(otherDiv, -(qe - qw), dm)
+        val dAlpha = ((fe - fw) + cInd * dilTerm) / (vf * vc).max(epsV)
+        (a - dAlpha).clamp01
+    }.toBuf
+  } else if (cancelDil) {
     val opA1 = if (ax == 0) opQZ else opQX
     val negA1 = if (ax == 0) (0, 0, -1) else (-1, 0, 0)
     val opA1W = opA1.shift3d(dims, negA1, Halo.Periodic)
@@ -1337,6 +1688,41 @@ def plicStretchedAxisSweepVolFrac[T: Float, N](
         (a - dAlpha).clamp01
     }.toBuf
   }
+}
+
+def plicStretchedAxisSweepVolFracCore[T: Float, N](
+  alpha:     Buf[T, N],
+  cc:        View[T, N],
+  dxyz:      Buf[Vec3[T], N],
+  volCell:   Buf[T, N],
+  volFracs:  View[T, N],
+  dilMask:   View[T, N],
+  opQX:      Buf[Complex[T], N],
+  opQY:      Buf[Complex[T], N],
+  opQZ:      Buf[Complex[T], N],
+  dims:      (I32, I32, I32),
+  ax:        I32,
+  cancelDil: Bool,
+  useMask:   Bool,
+): Buf[T, N] = {
+  val (hPhys, hNorm) = plicStretchedMycHeightsOpen(alpha, dxyz, opQX, opQY, opQZ, dims)
+  plicStretchedAxisSweepVolFracFromH(alpha, hPhys, hNorm, cc, dxyz, volCell, volFracs, dilMask, opQX, opQY, opQZ, dims, ax, cancelDil, useMask)
+}
+
+def plicStretchedAxisSweepVolFrac[T: Float, N](
+  alpha:     Buf[T, N],
+  cc:        View[T, N],
+  dxyz:      Buf[Vec3[T], N],
+  volCell:   Buf[T, N],
+  volFracs:  View[T, N],
+  opQX:      Buf[Complex[T], N],
+  opQY:      Buf[Complex[T], N],
+  opQZ:      Buf[Complex[T], N],
+  dims:      (I32, I32, I32),
+  ax:        I32,
+  cancelDil: Bool,
+): Buf[T, N] = {
+  plicStretchedAxisSweepVolFracCore(alpha, cc, dxyz, volCell, volFracs, volFracs, opQX, opQY, opQZ, dims, ax, cancelDil, false)
 }
 
 def plicStretchedWeymouthYueStepVolFracXyz[T: Float, N](
@@ -1373,18 +1759,59 @@ def plicStretchedWeymouthYueStepVolFracZyx[T: Float, N](
   plicStretchedAxisSweepVolFrac(ay, cc, dxyz, volCell, volFracs, opQX, opQY, opQZ, dims, 0, cancelDil3)
 }
 
+def plicStretchedWeymouthYueStepVolFracMaskXyz[T: Float, N](
+  alpha:    Buf[T, N],
+  dxyz:     Buf[Vec3[T], N],
+  volCell:  Buf[T, N],
+  volFracs: View[T, N],
+  bodyCut:  View[T, N],
+  opQX:     Buf[Complex[T], N],
+  opQY:     Buf[Complex[T], N],
+  opQZ:     Buf[Complex[T], N],
+  dims:     (I32, I32, I32),
+): Buf[T, N] = {
+  val (hp0, hn0, cmBuf) = plicStretchedMycHeightsAndMaskOpen(alpha, dxyz, bodyCut, opQX, opQY, opQZ, dims)
+  val cc = cmBuf.view.map { cm => cm.re }
+  val dm = cmBuf.view.map { cm => cm.im }
+  val ax = plicStretchedAxisSweepVolFracFromH(alpha, hp0, hn0, cc, dxyz, volCell, volFracs, dm, opQX, opQY, opQZ, dims, 0, false, false)
+  val ay = plicStretchedAxisSweepVolFracCore(ax, cc, dxyz, volCell, volFracs, dm, opQX, opQY, opQZ, dims, 1, false, false)
+  plicStretchedAxisSweepVolFracCore(ay, cc, dxyz, volCell, volFracs, dm, opQX, opQY, opQZ, dims, 2, false, true)
+}
+
+def plicStretchedWeymouthYueStepVolFracMaskZyx[T: Float, N](
+  alpha:    Buf[T, N],
+  dxyz:     Buf[Vec3[T], N],
+  volCell:  Buf[T, N],
+  volFracs: View[T, N],
+  bodyCut:  View[T, N],
+  opQX:     Buf[Complex[T], N],
+  opQY:     Buf[Complex[T], N],
+  opQZ:     Buf[Complex[T], N],
+  dims:     (I32, I32, I32),
+): Buf[T, N] = {
+  val (hp0, hn0, cmBuf) = plicStretchedMycHeightsAndMaskOpen(alpha, dxyz, bodyCut, opQX, opQY, opQZ, dims)
+  val cc = cmBuf.view.map { cm => cm.re }
+  val dm = cmBuf.view.map { cm => cm.im }
+  val az = plicStretchedAxisSweepVolFracFromH(alpha, hp0, hn0, cc, dxyz, volCell, volFracs, dm, opQX, opQY, opQZ, dims, 2, false, false)
+  val ay = plicStretchedAxisSweepVolFracCore(az, cc, dxyz, volCell, volFracs, dm, opQX, opQY, opQZ, dims, 1, false, false)
+  plicStretchedAxisSweepVolFracCore(ay, cc, dxyz, volCell, volFracs, dm, opQX, opQY, opQZ, dims, 0, false, true)
+}
+
 // Consistent Mass-Momentum 3D Geometric VOF sweep on a rectilinear stretched cut-cell grid:
 // transports both `alpha` and `vel` with the exact same volumetric mass flux `m_e = 1.2 * q_e + 998.8 * f_e`,
 // preserving uniform freestream velocity to 0 ULP across 833:1 density jumps and conserving total
 // physical momentum `sum_c volEff_c * rho_c * vel_c` to machine precision when `div(q) == 0`.
-def plicStretchedMomAxisSweepVolFrac[T: Float, N](
+def plicStretchedMomAxisSweepVolFracFromH[T: Float, N](
   alpha:     Buf[T, N],
+  hPhys:     Buf[Vec3[T], N],
+  hNorm:     Buf[Vec3[T], N],
   vel:       Buf[Vec3[T], N],
   vel0:      Buf[Vec3[T], N],
   cc:        View[T, N],
   dxyz:      Buf[Vec3[T], N],
   volCell:   Buf[T, N],
   volFracs:  View[T, N],
+  dilMask:   View[T, N],
   opQX:      Buf[Complex[T], N],
   opQY:      Buf[Complex[T], N],
   opQZ:      Buf[Complex[T], N],
@@ -1392,12 +1819,12 @@ def plicStretchedMomAxisSweepVolFrac[T: Float, N](
   ax:        I32,
   uCapScale: T,
   cancelDil: Bool,
+  useMask:   Bool,
 ): (Buf[T, N], Buf[Vec3[T], N]) = {
   val delta = if (ax == 0) (1, 0, 0) else if (ax == 1) (0, 1, 0) else (0, 0, 1)
   val neg1 = (-delta._1, -delta._2, -delta._3)
   val pos2 = (2 * delta._1, 2 * delta._2, 2 * delta._3)
 
-  val (hPhys, hNorm) = plicStretchedMycHeightsOpen(alpha, dxyz, opQX, opQY, opQZ, dims)
   val aSt = alpha.stencil6(dims, Halo.Periodic)
   val dSt = dxyz.stencil6(dims, Halo.Periodic)
   val hpSt = hPhys.stencil6(dims, Halo.Periodic)
@@ -1486,12 +1913,15 @@ def plicStretchedMomAxisSweepVolFrac[T: Float, N](
     val rAcc = rhoOf(aAcc)
     val rMin = rUp.min(rDon).min(rAcc)
     val rMax = rUp.max(rDon).max(rAcc)
-    val smoothRho = (rMin >= 0.5 * rMax) && (aDon <= 0.0 || aDon >= 0.35) && (phiDon.abs <= 0.25 * vfDon)
+    val wPhase: T = if (aDon >= 0.35) 1.0 else (1.0 - aDon * 1.0e6).clamp01
+    val smoothRho = (rMin >= 0.5 * rMax) && (wPhase > 0.0) && (phiDon.abs <= 0.25 * vfDon)
     val ue = if (qe != 0.0) {
+      val uUpw = v3Select(pos, vl, vr)
       if (smoothRho) {
-        plicVanLeerFaceVec3(vll, vl, vr, vrr, ow.re, oee.re, phiDon)
+        val uVl = plicVanLeerFaceVec3(vll, vl, vr, vrr, ow.re, oee.re, phiDon)
+        if (wPhase >= 1.0) uVl else uUpw.lerpTo(uVl, wPhase)
       } else {
-        v3Select(pos, vl, vr)
+        uUpw
       }
     } else {
       vl
@@ -1501,7 +1931,37 @@ def plicStretchedMomAxisSweepVolFrac[T: Float, N](
 
   val mWest = mEast.shift3d(dims, neg1, Halo.Periodic)
   val uWest = uEast.shift3d(dims, neg1, Halo.Periodic)
-  if (cancelDil) {
+  if (useMask) {
+    val opA1 = if (ax == 0) opQZ else opQX
+    val negA1 = if (ax == 0) (0, 0, -1) else (-1, 0, 0)
+    val opA1W = opA1.shift3d(dims, negA1, Halo.Periodic)
+    val opA2 = if (ax == 1) opQZ else opQY
+    val negA2 = if (ax == 1) (0, 0, -1) else (0, -1, 0)
+    val opA2W = opA2.shift3d(dims, negA2, Halo.Periodic)
+    val ccMask = View.map(cc, dilMask) { (cInd, dm) => Complex(cInd, dm) }
+    View.map(alpha, vel, vel0, ccMask, dxyz, volPair, mEast, mWest, uEast, uWest, opAx, opAxW, opA1, opA1W, opA2, opA2W) {
+      (a, vCur, v0, cm, dc, vp, feMe, fwMw, ue, uw, oe, ow, o1e, o1w, o2e, o2w) =>
+        val invVe = 1.0 / (vp.im * vp.re).max(epsV)
+        val dqAx = oe.im - ow.im
+        val otherDiv = (o1e.im - o1w.im) + (o2e.im - o2w.im)
+        val dqDil = lerp(-otherDiv, dqAx, cm.im)
+        val dAlpha = ((feMe.re - fwMw.re) - cm.re * dqDil) * invVe
+        val mDil = 1.2 * dqAx + 998.8 * cm.re * dqDil
+        val aNext = (a - dAlpha).clamp01
+        val rhoNext = rhoOf(aNext)
+        val dv = (ue - vCur) * feMe.im - (uw - vCur) * fwMw.im + (vCur - v0) * mDil
+        val vRaw = vCur - dv * (invVe / rhoNext)
+        val capX = uCapScale * dc.x
+        val capY = uCapScale * dc.y
+        val capZ = uCapScale * dc.z
+        val vNext = Vec3(
+          vRaw.x.clamp(-capX, capX),
+          vRaw.y.clamp(-capY, capY),
+          vRaw.z.clamp(-capZ, capZ),
+        )
+        (aNext, vNext)
+    }.toBufs
+  } else if (cancelDil) {
     val opA1 = if (ax == 0) opQZ else opQX
     val negA1 = if (ax == 0) (0, 0, -1) else (-1, 0, 0)
     val opA1W = opA1.shift3d(dims, negA1, Halo.Periodic)
@@ -1554,6 +2014,47 @@ def plicStretchedMomAxisSweepVolFrac[T: Float, N](
   }
 }
 
+def plicStretchedMomAxisSweepVolFracCore[T: Float, N](
+  alpha:     Buf[T, N],
+  vel:       Buf[Vec3[T], N],
+  vel0:      Buf[Vec3[T], N],
+  cc:        View[T, N],
+  dxyz:      Buf[Vec3[T], N],
+  volCell:   Buf[T, N],
+  volFracs:  View[T, N],
+  dilMask:   View[T, N],
+  opQX:      Buf[Complex[T], N],
+  opQY:      Buf[Complex[T], N],
+  opQZ:      Buf[Complex[T], N],
+  dims:      (I32, I32, I32),
+  ax:        I32,
+  uCapScale: T,
+  cancelDil: Bool,
+  useMask:   Bool,
+): (Buf[T, N], Buf[Vec3[T], N]) = {
+  val (hPhys, hNorm) = plicStretchedMycHeightsOpen(alpha, dxyz, opQX, opQY, opQZ, dims)
+  plicStretchedMomAxisSweepVolFracFromH(alpha, hPhys, hNorm, vel, vel0, cc, dxyz, volCell, volFracs, dilMask, opQX, opQY, opQZ, dims, ax, uCapScale, cancelDil, useMask)
+}
+
+def plicStretchedMomAxisSweepVolFrac[T: Float, N](
+  alpha:     Buf[T, N],
+  vel:       Buf[Vec3[T], N],
+  vel0:      Buf[Vec3[T], N],
+  cc:        View[T, N],
+  dxyz:      Buf[Vec3[T], N],
+  volCell:   Buf[T, N],
+  volFracs:  View[T, N],
+  opQX:      Buf[Complex[T], N],
+  opQY:      Buf[Complex[T], N],
+  opQZ:      Buf[Complex[T], N],
+  dims:      (I32, I32, I32),
+  ax:        I32,
+  uCapScale: T,
+  cancelDil: Bool,
+): (Buf[T, N], Buf[Vec3[T], N]) = {
+  plicStretchedMomAxisSweepVolFracCore(alpha, vel, vel0, cc, dxyz, volCell, volFracs, volFracs, opQX, opQY, opQZ, dims, ax, uCapScale, cancelDil, false)
+}
+
 def plicStretchedMomWeymouthYueStepVolFracXyz[T: Float, N](
   alpha:      Buf[T, N],
   vel:        Buf[Vec3[T], N],
@@ -1590,4 +2091,46 @@ def plicStretchedMomWeymouthYueStepVolFracZyx[T: Float, N](
   val (az, vz) = plicStretchedMomAxisSweepVolFrac(alpha, vel, vel, cc, dxyz, volCell, volFracs, opQX, opQY, opQZ, dims, 2, uCapScale, false)
   val (ay, vy) = plicStretchedMomAxisSweepVolFrac(az, vz, vel, cc, dxyz, volCell, volFracs, opQX, opQY, opQZ, dims, 1, uCapScale, false)
   plicStretchedMomAxisSweepVolFrac(ay, vy, vel, cc, dxyz, volCell, volFracs, opQX, opQY, opQZ, dims, 0, uCapScale, cancelDil3)
+}
+
+def plicStretchedMomWeymouthYueStepVolFracMaskXyz[T: Float, N](
+  alpha:     Buf[T, N],
+  vel:       Buf[Vec3[T], N],
+  dxyz:      Buf[Vec3[T], N],
+  volCell:   Buf[T, N],
+  volFracs:  View[T, N],
+  bodyCut:   View[T, N],
+  opQX:      Buf[Complex[T], N],
+  opQY:      Buf[Complex[T], N],
+  opQZ:      Buf[Complex[T], N],
+  dims:      (I32, I32, I32),
+  uCapScale: T,
+): (Buf[T, N], Buf[Vec3[T], N]) = {
+  val (hp0, hn0, cmBuf) = plicStretchedMycHeightsAndMaskOpen(alpha, dxyz, bodyCut, opQX, opQY, opQZ, dims)
+  val cc = cmBuf.view.map { cm => cm.re }
+  val dm = cmBuf.view.map { cm => cm.im }
+  val (ax, vx) = plicStretchedMomAxisSweepVolFracFromH(alpha, hp0, hn0, vel, vel, cc, dxyz, volCell, volFracs, dm, opQX, opQY, opQZ, dims, 0, uCapScale, false, false)
+  val (ay, vy) = plicStretchedMomAxisSweepVolFracCore(ax, vx, vel, cc, dxyz, volCell, volFracs, dm, opQX, opQY, opQZ, dims, 1, uCapScale, false, false)
+  plicStretchedMomAxisSweepVolFracCore(ay, vy, vel, cc, dxyz, volCell, volFracs, dm, opQX, opQY, opQZ, dims, 2, uCapScale, false, true)
+}
+
+def plicStretchedMomWeymouthYueStepVolFracMaskZyx[T: Float, N](
+  alpha:     Buf[T, N],
+  vel:       Buf[Vec3[T], N],
+  dxyz:      Buf[Vec3[T], N],
+  volCell:   Buf[T, N],
+  volFracs:  View[T, N],
+  bodyCut:   View[T, N],
+  opQX:      Buf[Complex[T], N],
+  opQY:      Buf[Complex[T], N],
+  opQZ:      Buf[Complex[T], N],
+  dims:      (I32, I32, I32),
+  uCapScale: T,
+): (Buf[T, N], Buf[Vec3[T], N]) = {
+  val (hp0, hn0, cmBuf) = plicStretchedMycHeightsAndMaskOpen(alpha, dxyz, bodyCut, opQX, opQY, opQZ, dims)
+  val cc = cmBuf.view.map { cm => cm.re }
+  val dm = cmBuf.view.map { cm => cm.im }
+  val (az, vz) = plicStretchedMomAxisSweepVolFracFromH(alpha, hp0, hn0, vel, vel, cc, dxyz, volCell, volFracs, dm, opQX, opQY, opQZ, dims, 2, uCapScale, false, false)
+  val (ay, vy) = plicStretchedMomAxisSweepVolFracCore(az, vz, vel, cc, dxyz, volCell, volFracs, dm, opQX, opQY, opQZ, dims, 1, uCapScale, false, false)
+  plicStretchedMomAxisSweepVolFracCore(ay, vy, vel, cc, dxyz, volCell, volFracs, dm, opQX, opQY, opQZ, dims, 0, uCapScale, false, true)
 }

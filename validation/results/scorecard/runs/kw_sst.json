@@ -1,9 +1,9 @@
 {
  "suite": "kw_sst",
- "started_utc": "2026-12-28T00:23:51Z",
- "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
- "sources_dirty": false,
- "sources_digest": "f28b3b1d205aa85b1a1b",
+ "started_utc": "2026-12-28T07:37:08Z",
+ "git_sha": "5adae7c76a17ff151abe9cd646b642956d2de19d",
+ "sources_dirty": true,
+ "sources_digest": "a297f15c8a2deed76298",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,7 +13,7 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_kw_sst.py --json-out validation/results/scorecard/raw/kw_sst.json",
- "wall_s": 497.8,
+ "wall_s": 501.7,
  "exit_code": 0,
  "status": "ok",
  "status_lines": [
@@ -55,12 +55,12 @@
   },
   {
    "status": "pass",
-   "text": "hb5.sst_drag_and_dvol: rel=-1.8%, dVol=0.411%"
+   "text": "hb5.sst_drag_and_dvol: rel=-1.9%, dVol=0.363%"
   },
   {
    "status": "pass",
    "text": "dtmb5415.sst_signed_sname_wrench: FX=-76.5 (EFD -72.9), FY=-108.7, MZ=-343.8"
   }
  ],
- "result_sha256": "b45fa05c860d722e3ec62f9e6927adb6faf50d9519b9ba5ec1704877a72a7514"
+ "result_sha256": "47e76f20b3d0f47a99b5501a799ceae437b095697b1f5274efb0348ff2c241d8"
 }

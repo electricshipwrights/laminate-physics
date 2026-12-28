@@ -184,7 +184,7 @@ Rows are in the order the stages run. "Block" kernels take the 10-float grid, "S
 | `if4_sdf_prgh_mg` | SDF, step stage 3 | As `if4_prgh_mg`. Extra inputs `s1`..`s4`. The default solver. |
 | `if4_sdf_prgh_poisson_pcg` | SDF, step stage 3 | As `if4_prgh_poisson_pcg`. |
 | `if5_sdf_plic_vof_vel_step` | SDF, step stage 4 | Advances `alpha` with geometric PLIC using the flux from the fresh pressure, then corrects the velocity. The sharpest interface. |
-| `if5_sdf_vof_vel_step` | SDF, step stage 4 | The same with CICSAM and MULES limiting instead of PLIC. This is the variant the hull and foil validation runs use. |
+| `if5_sdf_vof_vel_step` | SDF, step stage 4 | The same with CICSAM and MULES limiting instead of PLIC. |
 | `if5_sdf_vel_correct` | SDF, step stage 4 | Velocity correction only; `alpha` does not change. Use it when the free surface should stay frozen or the whole grid is one fluid. |
 | `if6_sdf_two_phase_forces` | SDF, diagnostics | Returns water volume, kinetic energy, `x` and `z` momentum, and the pressure and friction force on the SDF body. |
 | `if6_sdf_cfl_diag` | SDF, diagnostics | Returns the Courant number, peak velocities and the two clip counters. |
@@ -242,15 +242,25 @@ Hull or foil from an SDF brick:
 6. Read forces with `if6_sdf_two_phase_forces` and watch `if6_sdf_cfl_diag`.
 
 Hull on a stretched grid: the same with the 18-float grid. Choose the widths along each axis,
-small near the body and the free surface and growing by at most about 15 % per cell toward the
-tank walls. Write the widths and the matching `gz` into every cell and the cell centres into `pos`,
-then run `if0_sdf_stretched_two_level_geom` (or `if0_sdf_stretched_two_level_craft_geom` with `foils`) once. Allocate `kw` for SST. Each time step either run
+small near the body and the free surface and growing by at most about 15 to 25 % per cell toward
+the tank walls. For open-water hull resistance, make the water deep enough that the depth Froude
+number `uInf / sqrt(9.81 * depth)` stays below about 0.45, put the side walls at least `0.75 * L`
+from the centreline so the Kelvin wake clears the stern before reflecting, and ramp `bc` smoothly
+(for example cubically to `0.65`) in the upstream and downstream sponges. Write the widths and
+the matching `gz` into every cell and the cell centres into `pos`, then run
+`if0_sdf_stretched_two_level_geom` (or `if0_sdf_stretched_two_level_craft_geom` with `foils`) once.
+When starting impulsively at `uInf`, zero `u, v, w` where `phi <= 0`, run about 12 frozen-surface
+projection sweeps (`if3_sdf_stretched_prgh_rhs_init`, `if4_sdf_stretched_prgh_mg`,
+`if5_sdf_stretched_vel_correct`) and reset `p_rgh` and `p_prev` to zero so the initial flow diverts
+around the hull without throwing a startup wave. Allocate `kw` for SST. Each time step either run
 `if2_sdf_stretched_mom_sst_predict` (or `sa` / `les`), `if3_sdf_stretched_prgh_rhs_init`,
-`if4_sdf_stretched_prgh_mg`, `if5_sdf_stretched_plic_vof_vel_step` (or `if5_sdf_stretched_vof_vel_step`),
-or start with consistent PLIC: `if1_sdf_stretched_plic_advect`, `if2_sdf_stretched_mom_sst_visc`,
+`if4_sdf_stretched_prgh_mg`, `if5_sdf_stretched_plic_vof_vel_step` (or
+`if5_sdf_stretched_vof_vel_step`), or start with consistent PLIC: `if1_sdf_stretched_plic_advect`,
+`if2_sdf_stretched_mom_sst_visc`,
 `if3_sdf_stretched_prgh_rhs_init`, `if4_sdf_stretched_prgh_mg`, `if5_sdf_stretched_vel_correct`.
-Read forces with `if6_sdf_stretched_two_phase_forces`. There is no stretched form of the foil
-and cavitation kernels or the CFL diagnostic.
+Read forces with `if6_sdf_stretched_two_phase_forces` and average over a full wave period once
+the wake settles (about `3 * L / uInf`). There is no stretched form of the cavitation kernels or
+the CFL diagnostic.
 
 For cavitation on a fully submerged body, replace the stages in step 5 by
 `if2_sdf_mom_les_cav_predict` (or `if2_sdf_mom_sst_cav_predict`), `if3_sdf_prgh_rhs_init`,
@@ -283,7 +293,7 @@ self-contained: it has no fine level (`blockSize = 0`, `slots = [-1]`), and its 
 mirrored about `x = 0.35` by `symAxis = 0`. A real hull comes from `load_sdf_brick` instead.
 
 Stretched part. The same tank, bulkhead and brick on a stretched grid: the two water layers are
-0.05 m and 0.15 m thick instead of 0.1 m each. That is far steeper than the 15 % per cell
+0.05 m and 0.15 m thick instead of 0.1 m each. That is far steeper than the 15 to 25 % per cell
 advised above, which does not matter for water at rest. The water is still 0.2 m deep
 with its surface on a cell face, so the volume and the force on the bulkhead must be the same as
 on the uniform grid, and one step must leave the water at rest.

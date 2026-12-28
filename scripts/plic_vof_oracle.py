@@ -408,7 +408,64 @@ def _cell_out_fluxes_open(alpha, vol_fracs, op_x, op_y, op_z, dims, ax, f32=True
     return f_out, (ox_w, oy_w, oz_w)
 
 
-def plic_axis_sweep_volfrac(alpha, cc, vol_fracs, op_x, op_y, op_z, dims, ax, cancel_dil=False, f32=True):
+def vof_bulk_phase_ramp7(ac, axm, axp, aym, ayp, azm, azp, wx, ex, wy, ey, wz, ez):
+    """Continuous Lipschitz 7-point bulk single-phase ramp matching `stdlib.vof.vofBulkPhaseRamp7`."""
+    nxm = lerp(ac, axm, wx)
+    nxp = lerp(ac, axp, ex)
+    nym = lerp(ac, aym, wy)
+    nyp = lerp(ac, ayp, ey)
+    nzm = lerp(ac, azm, wz)
+    nzp = lerp(ac, azp, ez)
+    a_min = min(ac, nxm, nxp, nym, nyp, nzm, nzp)
+    a_max = max(ac, nxm, nxp, nym, nyp, nzm, nzp)
+    inv_span = 1.0 / 0.0099
+    w_liq = clamp01((a_min - 0.99) * inv_span)
+    w_gas = clamp01((0.01 - a_max) * inv_span)
+    return max(w_liq, w_gas)
+
+
+def sdf_body_cut_mask_grid(cells, nbr_m, nbr_p, sdf_is_fluid, sdf_face_is_body_cut):
+    """Shared static immersed-body cut-cell indicator `sdfBodyCutMask` / `sdfStretchedBodyCutMask`."""
+    out = []
+    for i, c in enumerate(cells):
+        if not sdf_is_fluid(c):
+            out.append(0.0)
+        elif any(
+            sdf_face_is_body_cut(nbr_m[ax][i], nbr_m[ax][i][12 + ax])
+            or sdf_face_is_body_cut(nbr_p[ax][i], c[12 + ax])
+            for ax in range(3)
+        ):
+            out.append(1.0)
+        else:
+            out.append(0.0)
+    return out
+
+
+def plic_dynamic_dil_mask(alpha, body_cut, op_x, op_y, op_z, dims):
+    """Shared dynamic `max(bodyCut, vofBulkPhaseRamp7(alpha))` per 3D sweep / substep."""
+    a_xm = _shift3d(alpha, dims, (-1, 0, 0))
+    a_xp = _shift3d(alpha, dims, (1, 0, 0))
+    a_ym = _shift3d(alpha, dims, (0, -1, 0))
+    a_yp = _shift3d(alpha, dims, (0, 1, 0))
+    a_zm = _shift3d(alpha, dims, (0, 0, -1))
+    a_zp = _shift3d(alpha, dims, (0, 0, 1))
+    ox_w = _shift3d(op_x, dims, (-1, 0, 0))
+    oy_w = _shift3d(op_y, dims, (0, -1, 0))
+    oz_w = _shift3d(op_z, dims, (0, 0, -1))
+    return [
+        max(
+            body_cut[i],
+            vof_bulk_phase_ramp7(
+                alpha[i],
+                a_xm[i], a_xp[i], a_ym[i], a_yp[i], a_zm[i], a_zp[i],
+                ox_w[i][0], op_x[i][0], oy_w[i][0], op_y[i][0], oz_w[i][0], op_z[i][0],
+            ),
+        )
+        for i in range(len(alpha))
+    ]
+
+
+def plic_axis_sweep_volfrac(alpha, cc, vol_fracs, op_x, op_y, op_z, dims, ax, cancel_dil=False, f32=True, dil_mask=None):
     delta = (1, 0, 0) if ax == 0 else ((0, 1, 0) if ax == 1 else (0, 0, 1))
     neg1 = (-delta[0], -delta[1], -delta[2])
     n = len(alpha)
@@ -422,7 +479,13 @@ def plic_axis_sweep_volfrac(alpha, cc, vol_fracs, op_x, op_y, op_z, dims, ax, ca
         pe, pw = op_ax[i][1], op_ax_w[i][1]
         fe = f_out[i][0] if pe >= 0.0 else -f_out_p[i][1]
         fw = f_out_m[i][0] if pw >= 0.0 else -f_out[i][1]
-        if cancel_dil:
+        if dil_mask is not None and cancel_dil:
+            o1e, o1w = (op_z[i][1], oz_w[i][1]) if ax == 0 else (op_x[i][1], ox_w[i][1])
+            o2e, o2w = (op_z[i][1], oz_w[i][1]) if ax == 1 else (op_y[i][1], oy_w[i][1])
+            other_div = (o1e - o1w) + (o2e - o2w)
+            dil_term = lerp(other_div, -(pe - pw), dil_mask[i])
+            d_alpha = ((fe - fw) + cc[i] * dil_term) / vol_fracs[i]
+        elif cancel_dil:
             op1_e, op1_w = (op_z[i], oz_w[i]) if ax == 0 else (op_x[i], ox_w[i])
             op2_e, op2_w = (op_z[i], oz_w[i]) if ax == 1 else (op_y[i], oy_w[i])
             all_open = (op_ax[i][0] * op_ax_w[i][0] * op1_e[0] * op1_w[0] * op2_e[0] * op2_w[0]) > 0.999
@@ -435,18 +498,20 @@ def plic_axis_sweep_volfrac(alpha, cc, vol_fracs, op_x, op_y, op_z, dims, ax, ca
     return out
 
 
-def plic_wy_step_volfrac_xyz(alpha, vol_fracs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True):
+def plic_wy_step_volfrac_xyz(alpha, vol_fracs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True, body_cut=None):
     cc = [1.0 if a >= 0.5 else 0.0 for a in alpha]
+    dm = plic_dynamic_dil_mask(alpha, body_cut, op_x, op_y, op_z, dims) if body_cut is not None else None
     ax = plic_axis_sweep_volfrac(alpha, cc, vol_fracs, op_x, op_y, op_z, dims, 0, False, f32=f32)
     ay = plic_axis_sweep_volfrac(ax, cc, vol_fracs, op_x, op_y, op_z, dims, 1, False, f32=f32)
-    return plic_axis_sweep_volfrac(ay, cc, vol_fracs, op_x, op_y, op_z, dims, 2, cancel_dil3, f32=f32)
+    return plic_axis_sweep_volfrac(ay, cc, vol_fracs, op_x, op_y, op_z, dims, 2, cancel_dil3, f32=f32, dil_mask=dm)
 
 
-def plic_wy_step_volfrac_zyx(alpha, vol_fracs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True):
+def plic_wy_step_volfrac_zyx(alpha, vol_fracs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True, body_cut=None):
     cc = [1.0 if a >= 0.5 else 0.0 for a in alpha]
+    dm = plic_dynamic_dil_mask(alpha, body_cut, op_x, op_y, op_z, dims) if body_cut is not None else None
     az = plic_axis_sweep_volfrac(alpha, cc, vol_fracs, op_x, op_y, op_z, dims, 2, False, f32=f32)
     ay = plic_axis_sweep_volfrac(az, cc, vol_fracs, op_x, op_y, op_z, dims, 1, False, f32=f32)
-    return plic_axis_sweep_volfrac(ay, cc, vol_fracs, op_x, op_y, op_z, dims, 0, cancel_dil3, f32=f32)
+    return plic_axis_sweep_volfrac(ay, cc, vol_fracs, op_x, op_y, op_z, dims, 0, cancel_dil3, f32=f32, dil_mask=dm)
 
 
 def plic_mom_axis_sweep_volfrac(alpha, vel, vel0, cc, vol_fracs, op_x, op_y, op_z, dims, ax, u_cap, cancel_dil=False, f32=True):
@@ -715,7 +780,7 @@ def _cell_out_fluxes_stretched_open(alpha, dxyz, vol_cell, vol_fracs, op_x, op_y
     return f_out, (ox_w, oy_w, oz_w)
 
 
-def plic_stretched_axis_sweep_volfrac(alpha, cc, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, ax, cancel_dil=False, f32=True):
+def plic_stretched_axis_sweep_volfrac(alpha, cc, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, ax, cancel_dil=False, f32=True, dil_mask=None):
     delta = (1, 0, 0) if ax == 0 else ((0, 1, 0) if ax == 1 else (0, 0, 1))
     neg1 = (-delta[0], -delta[1], -delta[2])
     eps_v = 1.0e-12 if f32 else 1.0e-18
@@ -731,7 +796,13 @@ def plic_stretched_axis_sweep_volfrac(alpha, cc, dxyz, vol_cell, vol_fracs, op_x
         fe = f_out[i][0] if qe >= 0.0 else -f_out_p[i][1]
         fw = f_out_m[i][0] if qw >= 0.0 else -f_out[i][1]
         ve = max(vol_fracs[i] * vol_cell[i], eps_v)
-        if cancel_dil:
+        if dil_mask is not None and cancel_dil:
+            o1e, o1w = (op_z[i][1], oz_w[i][1]) if ax == 0 else (op_x[i][1], ox_w[i][1])
+            o2e, o2w = (op_z[i][1], oz_w[i][1]) if ax == 1 else (op_y[i][1], oy_w[i][1])
+            other_div = (o1e - o1w) + (o2e - o2w)
+            dil_term = lerp(other_div, -(qe - qw), dil_mask[i])
+            d_alpha = ((fe - fw) + cc[i] * dil_term) / ve
+        elif cancel_dil:
             op1_e, op1_w = (op_z[i], oz_w[i]) if ax == 0 else (op_x[i], ox_w[i])
             op2_e, op2_w = (op_z[i], oz_w[i]) if ax == 1 else (op_y[i], oy_w[i])
             all_open = (op_ax[i][0] * op_ax_w[i][0] * op1_e[0] * op1_w[0] * op2_e[0] * op2_w[0]) > 0.999
@@ -744,21 +815,23 @@ def plic_stretched_axis_sweep_volfrac(alpha, cc, dxyz, vol_cell, vol_fracs, op_x
     return out
 
 
-def plic_stretched_wy_step_volfrac_xyz(alpha, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True):
+def plic_stretched_wy_step_volfrac_xyz(alpha, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True, body_cut=None):
     cc = [1.0 if a >= 0.5 else 0.0 for a in alpha]
+    dm = plic_dynamic_dil_mask(alpha, body_cut, op_x, op_y, op_z, dims) if body_cut is not None else None
     ax = plic_stretched_axis_sweep_volfrac(alpha, cc, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, 0, False, f32=f32)
     ay = plic_stretched_axis_sweep_volfrac(ax, cc, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, 1, False, f32=f32)
-    return plic_stretched_axis_sweep_volfrac(ay, cc, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, 2, cancel_dil3, f32=f32)
+    return plic_stretched_axis_sweep_volfrac(ay, cc, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, 2, cancel_dil3, f32=f32, dil_mask=dm)
 
 
-def plic_stretched_wy_step_volfrac_zyx(alpha, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True):
+def plic_stretched_wy_step_volfrac_zyx(alpha, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True, body_cut=None):
     cc = [1.0 if a >= 0.5 else 0.0 for a in alpha]
+    dm = plic_dynamic_dil_mask(alpha, body_cut, op_x, op_y, op_z, dims) if body_cut is not None else None
     az = plic_stretched_axis_sweep_volfrac(alpha, cc, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, 2, False, f32=f32)
     ay = plic_stretched_axis_sweep_volfrac(az, cc, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, 1, False, f32=f32)
-    return plic_stretched_axis_sweep_volfrac(ay, cc, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, 0, cancel_dil3, f32=f32)
+    return plic_stretched_axis_sweep_volfrac(ay, cc, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, 0, cancel_dil3, f32=f32, dil_mask=dm)
 
 
-def plic_stretched_mom_axis_sweep_volfrac(alpha, vel, vel0, cc, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, ax, u_cap_scale, cancel_dil=False, f32=True):
+def plic_stretched_mom_axis_sweep_volfrac(alpha, vel, vel0, cc, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, ax, u_cap_scale, cancel_dil=False, f32=True, dil_mask=None):
     delta = (1, 0, 0) if ax == 0 else ((0, 1, 0) if ax == 1 else (0, 0, 1))
     neg1 = (-delta[0], -delta[1], -delta[2])
     pos2 = (2 * delta[0], 2 * delta[1], 2 * delta[2])
@@ -792,12 +865,15 @@ def plic_stretched_mom_axis_sweep_volfrac(alpha, vel, vel0, cc, dxyz, vol_cell, 
         r_up, r_don, r_acc = rho_of(a_up), rho_of(a_don), rho_of(a_acc)
         r_min = min(r_up, r_don, r_acc)
         r_max = max(r_up, r_don, r_acc)
-        smooth_rho = (r_min >= 0.5 * r_max) and (a_don <= 0.0 or a_don >= 0.35) and (abs(phi_don) <= 0.25 * vf_don)
+        w_phase = 1.0 if a_don >= 0.35 else clamp01(1.0 - a_don * 1.0e6)
+        smooth_rho = (r_min >= 0.5 * r_max) and (w_phase > 0.0) and (abs(phi_don) <= 0.25 * vf_don)
         if qe != 0.0:
+            u_upw = vel[i] if pos else v_p1[i]
             if smooth_rho:
-                ue = plic_van_leer_face_vec3(v_m1[i], vel[i], v_p1[i], v_p2[i], op_ax_w[i][0], op_ax_e[i][0], phi_don, f32=f32)
+                u_vl = plic_van_leer_face_vec3(v_m1[i], vel[i], v_p1[i], v_p2[i], op_ax_w[i][0], op_ax_e[i][0], phi_don, f32=f32)
+                ue = u_vl if w_phase >= 1.0 else tuple(lerp(u_upw[j], u_vl[j], w_phase) for j in range(3))
             else:
-                ue = vel[i] if pos else v_p1[i]
+                ue = u_upw
         else:
             ue = vel[i]
         m_east.append((fe, me))
@@ -810,7 +886,14 @@ def plic_stretched_mom_axis_sweep_volfrac(alpha, vel, vel0, cc, dxyz, vol_cell, 
         fe, me = m_east[i]
         fw, mw = m_west[i]
         dq_ax = op_ax[i][1] - op_ax_w[i][1]
-        if cancel_dil:
+        if dil_mask is not None and cancel_dil:
+            o1e, o1w = (op_z[i][1], oz_w[i][1]) if ax == 0 else (op_x[i][1], ox_w[i][1])
+            o2e, o2w = (op_z[i][1], oz_w[i][1]) if ax == 1 else (op_y[i][1], oy_w[i][1])
+            other_div = (o1e - o1w) + (o2e - o2w)
+            dq_dil = lerp(-other_div, dq_ax, dil_mask[i])
+            d_alpha = ((fe - fw) - cc[i] * dq_dil) * inv_ve
+            m_dil = 1.2 * dq_ax + 998.8 * cc[i] * dq_dil
+        elif cancel_dil:
             op1_e, op1_w = (op_z[i], oz_w[i]) if ax == 0 else (op_x[i], ox_w[i])
             op2_e, op2_w = (op_z[i], oz_w[i]) if ax == 1 else (op_y[i], oy_w[i])
             all_open = (op_ax[i][0] * op_ax_w[i][0] * op1_e[0] * op1_w[0] * op2_e[0] * op2_w[0]) > 0.999
@@ -838,15 +921,17 @@ def plic_stretched_mom_axis_sweep_volfrac(alpha, vel, vel0, cc, dxyz, vol_cell, 
     return a_out, v_out
 
 
-def plic_stretched_mom_wy_step_volfrac_xyz(alpha, vel, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, u_cap_scale, cancel_dil3=True, f32=True):
+def plic_stretched_mom_wy_step_volfrac_xyz(alpha, vel, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, u_cap_scale, cancel_dil3=True, f32=True, body_cut=None):
     cc = [1.0 if a >= 0.5 else 0.0 for a in alpha]
+    dm = plic_dynamic_dil_mask(alpha, body_cut, op_x, op_y, op_z, dims) if body_cut is not None else None
     ax, vx = plic_stretched_mom_axis_sweep_volfrac(alpha, vel, vel, cc, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, 0, u_cap_scale, False, f32=f32)
     ay, vy = plic_stretched_mom_axis_sweep_volfrac(ax, vx, vel, cc, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, 1, u_cap_scale, False, f32=f32)
-    return plic_stretched_mom_axis_sweep_volfrac(ay, vy, vel, cc, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, 2, u_cap_scale, cancel_dil3, f32=f32)
+    return plic_stretched_mom_axis_sweep_volfrac(ay, vy, vel, cc, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, 2, u_cap_scale, cancel_dil3, f32=f32, dil_mask=dm)
 
 
-def plic_stretched_mom_wy_step_volfrac_zyx(alpha, vel, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, u_cap_scale, cancel_dil3=True, f32=True):
+def plic_stretched_mom_wy_step_volfrac_zyx(alpha, vel, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, u_cap_scale, cancel_dil3=True, f32=True, body_cut=None):
     cc = [1.0 if a >= 0.5 else 0.0 for a in alpha]
+    dm = plic_dynamic_dil_mask(alpha, body_cut, op_x, op_y, op_z, dims) if body_cut is not None else None
     az, vz = plic_stretched_mom_axis_sweep_volfrac(alpha, vel, vel, cc, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, 2, u_cap_scale, False, f32=f32)
     ay, vy = plic_stretched_mom_axis_sweep_volfrac(az, vz, vel, cc, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, 1, u_cap_scale, False, f32=f32)
-    return plic_stretched_mom_axis_sweep_volfrac(ay, vy, vel, cc, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, 0, u_cap_scale, cancel_dil3, f32=f32)
+    return plic_stretched_mom_axis_sweep_volfrac(ay, vy, vel, cc, dxyz, vol_cell, vol_fracs, op_x, op_y, op_z, dims, 0, u_cap_scale, cancel_dil3, f32=f32, dil_mask=dm)

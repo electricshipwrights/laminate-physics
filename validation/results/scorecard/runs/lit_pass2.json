@@ -1,9 +1,9 @@
 {
  "suite": "lit_pass2",
- "started_utc": "2026-12-28T01:38:32Z",
- "git_sha": "775cb907989e6ea23d02b3a5a04a9ae7eeb272c8",
- "sources_dirty": false,
- "sources_digest": "f23615490f075404c6b5",
+ "started_utc": "2026-12-28T07:20:57Z",
+ "git_sha": "5adae7c76a17ff151abe9cd646b642956d2de19d",
+ "sources_dirty": true,
+ "sources_digest": "5a814959ee6447bb855d",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,9 +13,9 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_literature_pass2.py --json-out validation/results/scorecard/raw/lit_pass2.json",
- "wall_s": 539.9,
+ "wall_s": 448.4,
  "exit_code": 0,
  "status": "ok",
  "status_lines": [],
- "result_sha256": "adbe670f4087c3568d858cb0858ebaf935ec4d96edd61cd9f373ecd8cd009010"
+ "result_sha256": "9d4a9a6e0020eecd4d138f5975d344355bc1ef4f11624b92e6a4f02c3742bb40"
 }

@@ -1,9 +1,9 @@
 {
  "suite": "stretched_grid",
- "started_utc": "2026-12-28T01:47:33Z",
- "git_sha": "775cb907989e6ea23d02b3a5a04a9ae7eeb272c8",
- "sources_dirty": false,
- "sources_digest": "bfe95619549e3aa7f116",
+ "started_utc": "2026-12-28T07:28:26Z",
+ "git_sha": "5adae7c76a17ff151abe9cd646b642956d2de19d",
+ "sources_dirty": true,
+ "sources_digest": "ed29db0d932752a45dd0",
  "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
  "lam_bin_pinned": true,
  "host": {
@@ -13,13 +13,13 @@
   "mem_gb": 36
  },
  "command": "python3 scripts/validate_stretched_grid.py --json-out validation/results/scorecard/raw/stretched_grid.json",
- "wall_s": 416.8,
+ "wall_s": 401.7,
  "exit_code": 0,
  "status": "ok",
  "status_lines": [
   {
    "status": "pass",
-   "text": "if1_sdf_stretched_plic_advect | C99 vs Metal max_rel=7.819e-06"
+   "text": "if1_sdf_stretched_plic_advect | C99 vs Metal max_rel=9.355e-05"
   },
   {
    "status": "pass",
@@ -55,11 +55,11 @@
   },
   {
    "status": "pass",
-   "text": "if5_sdf_stretched_vof_vel_step | C99 vs Metal max_rel=1.154e-06"
+   "text": "if5_sdf_stretched_vof_vel_step | C99 vs Metal max_rel=2.279e-07"
   },
   {
    "status": "pass",
-   "text": "if5_sdf_stretched_plic_vof_vel_step | C99 vs Metal max_rel=5.139e-06"
+   "text": "if5_sdf_stretched_plic_vof_vel_step | C99 vs Metal max_rel=3.491e-05"
   },
   {
    "status": "pass",
@@ -127,7 +127,7 @@
   },
   {
    "status": "pass",
-   "text": "Uniform-limit if5_sdf_stretched_plic_vof_vel_step | max_rel=7.230e-26"
+   "text": "Uniform-limit if5_sdf_stretched_plic_vof_vel_step | max_rel=0.000e+00"
   },
   {
    "status": "pass",
@@ -142,5 +142,5 @@
    "text": "Uniform-limit sk1_stretched_plic_advect | max_rel=0.000e+00"
   }
  ],
- "result_sha256": "a80706ce958bc338566c791fa8ecc2f62c9350d4758730ded129a4d4b23273dc"
+ "result_sha256": "a10d4da9cd0a098c26a459d09f9ca0d84d1966cfcea5a9e2de1c4bf4bb85d14e"
 }

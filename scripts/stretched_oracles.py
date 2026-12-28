@@ -122,7 +122,8 @@ def projected_stretched_face_flux_full_py(a_l, a_r, v_l, v_r, p_l, p_r, gz_l, gz
     return (dt * area_f / dx_ref3) * u_proj
 
 
-def cicsam_stretched_mules_div_py(alpha, dxyz_list, vol_cell, vol_eff, opq_axes, dims, w_cic, inv_n):
+def cicsam_stretched_mules_div_py(alpha, dxyz_list, vol_cell, vol_eff, opq_axes, dims, w_cic, inv_n, body_cut=None):
+    import plic_vof_oracle as pvo
     axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
     n = len(alpha)
     a_m1 = [shift3d_grid(alpha, dims, (-d[0], -d[1], -d[2])) for d in axes]
@@ -149,8 +150,10 @@ def cicsam_stretched_mules_div_py(alpha, dxyz_list, vol_cell, vol_eff, opq_axes,
     gsq_p1 = [shift3d_grid(gsq, dims, d) for d in axes]
 
     ef_axes = []
+    q_eff_e = []
     for ax in range(3):
         ef = []
+        qe_ax = []
         for i in range(n):
             a_l = alpha[i]
             a_ll = lerp_py(a_l, a_m1[ax][i], opq_w[ax][i][0])
@@ -164,6 +167,7 @@ def cicsam_stretched_mules_div_py(alpha, dxyz_list, vol_cell, vol_eff, opq_axes,
             upr = a_ll if pos else a_rr
             vol_don = max(vol_cell[i] if pos else v_p1[ax][i], 1.0e-12)
             phi_co = clamp_py(q_sub / vol_don, -0.165, 0.165)
+            qe_ax.append(phi_co * vol_don)
             f_upw = phi_co * don
             c = min(abs(phi_co), 1.0)
             omc = 1.0 - c
@@ -184,8 +188,15 @@ def cicsam_stretched_mules_div_py(alpha, dxyz_list, vol_cell, vol_eff, opq_axes,
             a_anti = (s_ph * s_up) * lerp_py(m_vl, m_cic, w_cic)
             ef.append((f_upw * vol_don, a_anti * vol_don))
         ef_axes.append(ef)
+        q_eff_e.append(qe_ax)
 
     wf_axes = [shift3d_grid(ef_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
+    if body_cut is not None:
+        dm_dyn = pvo.plic_dynamic_dil_mask(alpha, body_cut, opq_axes[0], opq_axes[1], opq_axes[2], dims)
+        q_eff_w = [shift3d_grid(q_eff_e[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
+        div_q = [dm_dyn[i] * sum(q_eff_e[ax][i] - q_eff_w[ax][i] for ax in range(3)) for i in range(n)]
+    else:
+        div_q = [0.0] * n
     r_lims = []
     for i in range(n):
         div_upw = p_in = p_out = 0.0
@@ -196,7 +207,7 @@ def cicsam_stretched_mules_div_py(alpha, dxyz_list, vol_cell, vol_eff, opq_axes,
             p_in += max(-ae, 0.0) + max(aw, 0.0)
             p_out += max(ae, 0.0) + max(-aw, 0.0)
         vf = max(vol_eff[i], 1.0e-12)
-        a_low = alpha[i] - div_upw / vf
+        a_low = alpha[i] - (div_upw - alpha[i] * div_q[i]) / vf
         r_p = min(1.0, max(0.0, (1.0 - a_low) * vf) / (p_in + 1.0e-12))
         r_m = min(1.0, max(0.0, a_low * vf) / (p_out + 1.0e-12))
         r_lims.append((r_p, r_m))
@@ -212,7 +223,7 @@ def cicsam_stretched_mules_div_py(alpha, dxyz_list, vol_cell, vol_eff, opq_axes,
             ft.append(ue + ae * lim)
         ft_axes.append(ft)
     ft_w = [shift3d_grid(ft_axes[ax], dims, (-d[0], -d[1], -d[2])) for ax, d in enumerate(axes)]
-    return [sum(ft_axes[ax][i] - ft_w[ax][i] for ax in range(3)) for i in range(n)]
+    return [sum(ft_axes[ax][i] - ft_w[ax][i] for ax in range(3)) - alpha[i] * div_q[i] for i in range(n)]
 
 
 # ============================================================================
@@ -1007,9 +1018,15 @@ def oracle_if5_sdf_stretched_vof_vel_step(sgrid, dims, cfg, helpers):
     n_sub = vof_adaptive_subcycles_py(max_co)
     inv_n = 1.0 / float(n_sub)
 
+    import plic_vof_oracle as pvo
+    sdf_is_cut = helpers["sdf_face_is_body_cut_py"]
+    cells_only = [c for c, _ in sgrid]
+    nm1_c = [[sc[0] for sc in nm1[ax]] for ax in range(3)]
+    np1_c = [[sc[0] for sc in np1[ax]] for ax in range(3)]
+    body_cut = pvo.sdf_body_cut_mask_grid(cells_only, nm1_c, np1_c, sdf_is_fluid, sdf_is_cut)
     a_cur = [sc[0][0] for sc in sgrid]
     for _ in range(n_sub):
-        div_v = cicsam_stretched_mules_div_py(a_cur, dxyz_list, vol_cell, vol_cell, opq_axes, dims, w_cic, inv_n)
+        div_v = cicsam_stretched_mules_div_py(a_cur, dxyz_list, vol_cell, vol_cell, opq_axes, dims, w_cic, inv_n, body_cut=body_cut)
         a_next = []
         for i, (c, _) in enumerate(sgrid):
             bc = c[3]
@@ -2166,10 +2183,15 @@ def oracle_if1_sdf_stretched_plic_advect(sgrid, dims, cfg, helpers):
     inv_n = 0.5 / float(n_pairs)
     qx_s, qy_s, qz_s = pvo.vof_scale_stretched_opq_sub3(opq_full[0], opq_full[1], opq_full[2], vol_cell, dims, inv_n)
 
+    sdf_is_cut = helpers["sdf_face_is_body_cut_py"]
+    cells_only = [c for c, _ in sgrid]
+    nm1_c = [[sc[0] for sc in nm1[ax]] for ax in range(3)]
+    np1_c = [[sc[0] for sc in np1[ax]] for ax in range(3)]
+    body_cut = pvo.sdf_body_cut_mask_grid(cells_only, nm1_c, np1_c, sdf_is_fluid, sdf_is_cut)
     a_cur, v_cur = a0, v0
     for _ in range(n_pairs):
         a1_raw, v1_raw = pvo.plic_stretched_mom_wy_step_volfrac_xyz(
-            a_cur, v_cur, dxyz_list, vol_cell, ones_vf, qx_s, qy_s, qz_s, dims, u_cap_scale, cancel_dil3=True, f32=True,
+            a_cur, v_cur, dxyz_list, vol_cell, ones_vf, qx_s, qy_s, qz_s, dims, u_cap_scale, cancel_dil3=True, f32=True, body_cut=body_cut,
         )
         a1, v1 = [], []
         for (c, _), a, v in zip(sgrid, a1_raw, v1_raw):
@@ -2187,7 +2209,7 @@ def oracle_if1_sdf_stretched_plic_advect(sgrid, dims, cfg, helpers):
             v1.append(v_o)
 
         a2_raw, v2_raw = pvo.plic_stretched_mom_wy_step_volfrac_zyx(
-            a1, v1, dxyz_list, vol_cell, ones_vf, qx_s, qy_s, qz_s, dims, u_cap_scale, cancel_dil3=True, f32=True,
+            a1, v1, dxyz_list, vol_cell, ones_vf, qx_s, qy_s, qz_s, dims, u_cap_scale, cancel_dil3=True, f32=True, body_cut=body_cut,
         )
         v2_zm = shift3d_grid(v2_raw, dims, (0, 0, -1))
         a_next, v_next = [], []
@@ -2265,9 +2287,14 @@ def oracle_if5_sdf_stretched_plic_vof_vel_step(sgrid, dims, cfg, helpers):
     inv_n = 0.5 / float(n_pairs)
     qx_s, qy_s, qz_s = pvo.vof_scale_stretched_opq_sub3(opq_full[0], opq_full[1], opq_full[2], vol_cell, dims, inv_n)
 
+    sdf_is_cut = helpers["sdf_face_is_body_cut_py"]
+    cells_only = [c for c, _ in sgrid]
+    nm1_c = [[sc[0] for sc in nm1[ax]] for ax in range(3)]
+    np1_c = [[sc[0] for sc in np1[ax]] for ax in range(3)]
+    body_cut = pvo.sdf_body_cut_mask_grid(cells_only, nm1_c, np1_c, sdf_is_fluid, sdf_is_cut)
     a_cur = [sc[0][0] for sc in sgrid]
     for _ in range(n_pairs):
-        a1_raw = pvo.plic_stretched_wy_step_volfrac_xyz(a_cur, dxyz_list, vol_cell, ones_vf, qx_s, qy_s, qz_s, dims, cancel_dil3=True, f32=True)
+        a1_raw = pvo.plic_stretched_wy_step_volfrac_xyz(a_cur, dxyz_list, vol_cell, ones_vf, qx_s, qy_s, qz_s, dims, cancel_dil3=True, f32=True, body_cut=body_cut)
         a1 = []
         for (c, _), a in zip(sgrid, a1_raw):
             bc = c[3]
@@ -2277,7 +2304,7 @@ def oracle_if5_sdf_stretched_plic_vof_vel_step(sgrid, dims, cfg, helpers):
                 a1.append(c[0])
             else:
                 a1.append(lerp_py(a, 1.0 if c[2] < 0.0 else 0.0, bc) if bc > 0.0 else a)
-        a2_raw = pvo.plic_stretched_wy_step_volfrac_zyx(a1, dxyz_list, vol_cell, ones_vf, qx_s, qy_s, qz_s, dims, cancel_dil3=True, f32=True)
+        a2_raw = pvo.plic_stretched_wy_step_volfrac_zyx(a1, dxyz_list, vol_cell, ones_vf, qx_s, qy_s, qz_s, dims, cancel_dil3=True, f32=True, body_cut=body_cut)
         a_next = []
         for (c, _), a in zip(sgrid, a2_raw):
             bc = c[3]
