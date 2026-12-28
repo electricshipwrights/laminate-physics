@@ -1,0 +1,45 @@
+{
+ "suite": "hullwave_surface",
+ "started_utc": "2026-12-27T16:43:18Z",
+ "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
+ "sources_dirty": false,
+ "sources_digest": "ab1b18561725ba2638c3",
+ "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
+ "lam_bin_pinned": true,
+ "host": {
+  "os": "Darwin 24.6.0",
+  "machine": "arm64",
+  "cpu": "Apple M4 Max",
+  "mem_gb": 36
+ },
+ "command": "python3 scripts/validate_hullwave_surface.py",
+ "wall_s": 1301.0,
+ "exit_code": 0,
+ "status": "ok",
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "Test 6.1"
+  },
+  {
+   "status": "pass",
+   "text": "Test 6.2"
+  },
+  {
+   "status": "pass",
+   "text": "Test 6.3"
+  },
+  {
+   "status": "pass",
+   "text": "Test 6.4"
+  },
+  {
+   "status": "pass",
+   "text": "Test 6.5"
+  },
+  {
+   "status": "pass",
+   "text": "Test 6.7"
+  }
+ ]
+}

@@ -1,0 +1,45 @@
+{
+ "suite": "kelvin_wake",
+ "started_utc": "2026-12-27T16:26:08Z",
+ "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
+ "sources_dirty": false,
+ "sources_digest": "22527d00d754417e0013",
+ "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
+ "lam_bin_pinned": true,
+ "host": {
+  "os": "Darwin 24.6.0",
+  "machine": "arm64",
+  "cpu": "Apple M4 Max",
+  "mem_gb": 36
+ },
+ "command": "python3 scripts/validate_kelvin_wake.py",
+ "wall_s": 9.1,
+ "exit_code": 0,
+ "status": "ok",
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "K5-1a. Point source energy flux (c): R_w(Lagally)=33.641380 N, R_w(k4)=33.641380 N (err=0.00e+00), R_w(k5 cut)=33.641380 N (ratio=1.000000, err=7.71e-10)"
+  },
+  {
+   "status": "pass",
+   "text": "K5-1b. Point source phase/sign vs Wehausen & Laitone stationary phase: max_rel=0.431% (gate < 1%), upstream_env_max=6.78e-11"
+  },
+  {
+   "status": "pass",
+   "text": "K5-2a. Asymmetric 3D source+doublet+wake energy flux: R_w(k4)=20.697856 N, R_w(k5 cut)=20.697856 N (ratio=1.000000, err=1.15e-09)"
+  },
+  {
+   "status": "pass",
+   "text": "K5-2b. Asymmetric 3D source+doublet phase/radiation vs 2D Fourier Green's fn: far(2.4-3.4 lam0) max_rel=1.85% (<3%), mid(1.14 lam0) rel=3.62% (<10%)"
+  },
+  {
+   "status": "pass",
+   "text": "K5-3a. Thin Wigley (y_sym=True) wave-cut vs k4 & Michell: Michell=4.8149 N, k4=4.8038 N (0.23%), k4_filt=4.7553 N, k5_cut=4.7553 N (vs k4_filt err=3.30e-09, ratio_raw=0.98990)"
+  },
+  {
+   "status": "pass",
+   "text": "K5-3b. Thin Wigley transverse symmetry |zeta(x,+y) - zeta(x,-y)| = 0.00e+00"
+  }
+ ]
+}

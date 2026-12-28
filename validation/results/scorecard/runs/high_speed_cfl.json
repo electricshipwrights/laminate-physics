@@ -1,0 +1,93 @@
+{
+ "suite": "high_speed_cfl",
+ "started_utc": "2026-12-28T00:37:15Z",
+ "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
+ "sources_dirty": false,
+ "sources_digest": "ea2530b53b0d58f946d8",
+ "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
+ "lam_bin_pinned": true,
+ "host": {
+  "os": "Darwin 24.6.0",
+  "machine": "arm64",
+  "cpu": "Apple M4 Max",
+  "mem_gb": 36
+ },
+ "command": "python3 scripts/validate_high_speed_cfl.py",
+ "wall_s": 113.9,
+ "exit_code": 0,
+ "status": "ok",
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "if5_vof_vel_step C99 vs Metal rel_err = 2.005e-06 (tol 1e-04)"
+  },
+  {
+   "status": "pass",
+   "text": "if1_plic_advect C99 vs Metal rel_err = 8.285e-06 (tol 1e-04)"
+  },
+  {
+   "status": "pass",
+   "text": "if6_cfl_diag C99 vs Metal rel_err = 0.000e+00 (tol 1e-05)"
+  },
+  {
+   "status": "pass",
+   "text": "if5_sdf_vof_vel_step C99 vs Metal rel_err = 2.469e-06 (tol 1e-04)"
+  },
+  {
+   "status": "pass",
+   "text": "if6_sdf_cfl_diag C99 vs Metal rel_err = 0.000e+00 (tol 1e-05)"
+  },
+  {
+   "status": "pass",
+   "text": "sk5_vof_vel_step C99 vs Metal rel_err = 2.212e-06 (tol 1e-04)"
+  },
+  {
+   "status": "pass",
+   "text": "sk1_plic_advect C99 vs Metal rel_err = 1.687e-06 (tol 1e-04)"
+  },
+  {
+   "status": "pass",
+   "text": "sk6_cfl_diag C99 vs Metal rel_err = 0.000e+00 (tol 1e-05)"
+  },
+  {
+   "status": "pass",
+   "text": "IF_vox_foil_U10_Co0.45 | U=10.0 Co_max=0.475 u_wat=10.56 u_air=10.15 m/s | clip=(vel:0, vof:0) | dVol=-0.0200% | steps=200 dispatches_per_step=4 cells=61440 gpu_ms=297.665 wall_ms=1538.142 ms_per_step=1.4883 MCUPS=41.28 MDUPS=165.13 fault=0x0"
+  },
+  {
+   "status": "pass",
+   "text": "IF_vox_foil_U15_Co0.45 | U=15.0 Co_max=0.476 u_wat=15.86 u_air=15.20 m/s | clip=(vel:0, vof:0) | dVol=-0.0200% | steps=200 dispatches_per_step=4 cells=61440 gpu_ms=312.243 wall_ms=1632.812 ms_per_step=1.5612 MCUPS=39.35 MDUPS=157.42 fault=0x0"
+  },
+  {
+   "status": "pass",
+   "text": "IF_vox_foil_U15_Co0.65 | U=15.0 Co_max=0.682 u_wat=15.75 u_air=15.20 m/s | clip=(vel:0, vof:0) | dVol=-0.0279% | steps=200 dispatches_per_step=4 cells=61440 gpu_ms=313.936 wall_ms=1555.724 ms_per_step=1.5697 MCUPS=39.14 MDUPS=156.57 fault=0x0"
+  },
+  {
+   "status": "pass",
+   "text": "IF_sdf_foil_U10_Co0.45 | U=10.0 Co_max=0.552 u_wat=12.28 u_air=10.23 m/s | clip=(vel:0, vof:0) | dVol=+2.2411% | steps=200 dispatches_per_step=4 cells=61440 gpu_ms=351.898 wall_ms=1622.832 ms_per_step=1.7595 MCUPS=34.92 MDUPS=139.68 fault=0x0"
+  },
+  {
+   "status": "pass",
+   "text": "IF_sdf_foil_U15_Co0.45 | U=15.0 Co_max=0.554 u_wat=18.46 u_air=15.30 m/s | clip=(vel:0, vof:0) | dVol=+2.2426% | steps=200 dispatches_per_step=4 cells=61440 gpu_ms=356.840 wall_ms=1581.616 ms_per_step=1.7842 MCUPS=34.44 MDUPS=137.74 fault=0x0"
+  },
+  {
+   "status": "pass",
+   "text": "IF_sdf_foil_U15_Co0.65 | U=15.0 Co_max=0.789 u_wat=18.21 u_air=15.37 m/s | clip=(vel:0, vof:0) | dVol=+2.9889% | steps=200 dispatches_per_step=4 cells=61440 gpu_ms=363.246 wall_ms=1599.129 ms_per_step=1.8162 MCUPS=33.83 MDUPS=135.31 fault=0x0"
+  },
+  {
+   "status": "pass",
+   "text": "SK_Hummingbird_U10_Co0.42 | U=10.0 Co_max=0.446 u_wat=10.21 u_air=10.62 m/s | clip=(vel:0, vof:0) | dVol=+0.156% | Fx=+1130.6 N | steps=200 dispatches_per_step=4 cells=202752 gpu_ms=511.891 wall_ms=2116.237 ms_per_step=2.5595 MCUPS=79.22 MDUPS=316.87 fault=0x0"
+  },
+  {
+   "status": "pass",
+   "text": "SK_Hummingbird_U15_Co0.50 | U=15.0 Co_max=0.522 u_wat=15.18 u_air=15.67 m/s | clip=(vel:0, vof:0) | dVol=+0.264% | Fx=+2379.6 N | steps=200 dispatches_per_step=4 cells=202752 gpu_ms=556.778 wall_ms=2191.803 ms_per_step=2.7839 MCUPS=72.83 MDUPS=291.32 fault=0x0"
+  },
+  {
+   "status": "pass",
+   "text": "SK_USNA_N15_U10_Co0.42 | U=10.0 Co_max=0.486 u_wat=10.61 u_air=11.57 m/s | clip=(vel:0, vof:0) | dVol=+0.237% | Fx=+146.8 N | steps=200 dispatches_per_step=4 cells=202752 gpu_ms=512.089 wall_ms=2144.659 ms_per_step=2.5604 MCUPS=79.19 MDUPS=316.74 fault=0x0"
+  },
+  {
+   "status": "pass",
+   "text": "SK_USNA_N15_U15_Co0.50 | U=15.0 Co_max=0.626 u_wat=16.02 u_air=18.77 m/s | clip=(vel:0, vof:0) | dVol=+0.384% | Fx=+335.3 N | steps=200 dispatches_per_step=4 cells=202752 gpu_ms=542.055 wall_ms=2175.204 ms_per_step=2.7103 MCUPS=74.81 MDUPS=299.23 fault=0x0"
+  }
+ ]
+}

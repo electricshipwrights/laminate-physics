@@ -1,0 +1,21 @@
+{
+ "suite": "irregular_basin",
+ "started_utc": "2026-12-28T01:11:38Z",
+ "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
+ "sources_dirty": false,
+ "sources_digest": "fa30a266939139cd778b",
+ "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
+ "lam_bin_pinned": true,
+ "host": {
+  "os": "Darwin 24.6.0",
+  "machine": "arm64",
+  "cpu": "Apple M4 Max",
+  "mem_gb": 36
+ },
+ "command": "python3 scripts/run_seakeeping_irregular.py --tank basin",
+ "wall_s": 420.0,
+ "exit_code": 0,
+ "status": "ok",
+ "status_lines": [],
+ "result_sha256": "efbe7dd0a392474cc589079eec5569feafd1e044d93dedd7e49a8635cfd9889a"
+}

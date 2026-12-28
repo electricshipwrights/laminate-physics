@@ -229,6 +229,15 @@ lam_py_test(
 )
 
 lam_py_test(
+    name = "test_scorecard",
+    script = "test_scorecard.py",
+    data = [":all_scripts"],
+    needs_lam = False,
+    size = "small",
+    tags = ["fast", "focused"],
+)
+
+lam_py_test(
     name = "test_surface_nets_3d",
     script = "test_surface_nets_3d.py",
     data = [

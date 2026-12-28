@@ -1,0 +1,20 @@
+{
+ "suite": "hullwave_m1",
+ "started_utc": "2026-12-27T16:41:39Z",
+ "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
+ "sources_dirty": false,
+ "sources_digest": "117481d197d9f9e2357e",
+ "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
+ "lam_bin_pinned": true,
+ "host": {
+  "os": "Darwin 24.6.0",
+  "machine": "arm64",
+  "cpu": "Apple M4 Max",
+  "mem_gb": 36
+ },
+ "command": "python3 scripts/validate_hullwave_m1.py",
+ "wall_s": 39.4,
+ "exit_code": 0,
+ "status": "ok",
+ "status_lines": []
+}

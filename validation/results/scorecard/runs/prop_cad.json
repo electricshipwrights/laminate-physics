@@ -1,0 +1,20 @@
+{
+ "suite": "prop_cad",
+ "started_utc": "2026-12-27T23:51:46Z",
+ "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
+ "sources_dirty": false,
+ "sources_digest": "8ce980281af9ee7dd75a",
+ "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
+ "lam_bin_pinned": true,
+ "host": {
+  "os": "Darwin 24.6.0",
+  "machine": "arm64",
+  "cpu": "Apple M4 Max",
+  "mem_gb": 36
+ },
+ "command": "python3 scripts/validate_prop_cad_and_sdf_bake.py --bench-gpu",
+ "wall_s": 2.5,
+ "exit_code": 0,
+ "status": "ok",
+ "status_lines": []
+}

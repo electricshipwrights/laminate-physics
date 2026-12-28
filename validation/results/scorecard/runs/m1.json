@@ -1,0 +1,145 @@
+{
+ "suite": "m1",
+ "started_utc": "2026-12-27T16:25:33Z",
+ "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
+ "sources_dirty": false,
+ "sources_digest": "2a181e2746d4ec3bdf82",
+ "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
+ "lam_bin_pinned": true,
+ "host": {
+  "os": "Darwin 24.6.0",
+  "machine": "arm64",
+  "cpu": "Apple M4 Max",
+  "mem_gb": 36
+ },
+ "command": "python3 scripts/run_validation.py",
+ "wall_s": 34.7,
+ "exit_code": 0,
+ "status": "ok",
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "A1 single-panel Kochin exact integral (c ): max_rel=3.248e-08, fault=0x0"
+  },
+  {
+   "status": "pass",
+   "text": "A1 single-panel Kochin exact integral (metal): max_rel=3.248e-08, fault=0x0"
+  },
+  {
+   "status": "pass",
+   "text": "A1 Metal df64 vs C99 parity: max_rel=2.708e-13"
+  },
+  {
+   "status": "pass",
+   "text": "A2 Hess-Smith square-panel exact B,C (C99): near_rel=2.163e-16, far_rel=1.111e-03"
+  },
+  {
+   "status": "pass",
+   "text": "A2 Hess-Smith square-panel (Metal vs C99): max_rel=1.497e-07"
+  },
+  {
+   "status": "pass",
+   "text": "A3 Method-of-Images analytic BCs (c ): gnd_rel=5.19e-16, fs_rel=1.46e-15, fs_z0=0.00e+00, lid_dphi/dz=0.00e+00, ySym_rel=0.00e+00"
+  },
+  {
+   "status": "pass",
+   "text": "A3 Method-of-Images analytic BCs (metal): gnd_rel=4.65e-08, fs_rel=5.11e-08, fs_z0=0.00e+00, lid_dphi/dz=0.00e+00, ySym_rel=0.00e+00"
+  },
+  {
+   "status": "pass",
+   "text": "A4 G2 extreme geometry 'near_waterline': fault_c=0x0, metal_vs_c=1.844e-07"
+  },
+  {
+   "status": "pass",
+   "text": "A4 G2 extreme geometry 'thin_foil_AR50': fault_c=0x0, metal_vs_c=5.389e-07"
+  },
+  {
+   "status": "pass",
+   "text": "A4 G2 extreme geometry 'transom_corner': fault_c=0x0, metal_vs_c=6.609e-07"
+  },
+  {
+   "status": "pass",
+   "text": "H1 Wigley M1 hydrostatics (c , S=101, 7-vtx poly): V=2.700347 (vs 7-vtx exact 2.700617: 1.00e-04; vs smooth analytic 2.7778: -2.79%), zCB=-0.232143 (poly_err=9.61e-08), BM_L=12.3420 (poly_err=6.71e-05)"
+  },
+  {
+   "status": "pass",
+   "text": "H1 Wigley M1 hydrostatics (metal, S=101, 7-vtx poly): V=2.700347 (vs 7-vtx exact 2.700617: 1.00e-04; vs smooth analytic 2.7778: -2.79%), zCB=-0.232143 (poly_err=9.61e-08), BM_L=12.3420 (poly_err=6.71e-05)"
+  },
+  {
+   "status": "pass",
+   "text": "H1 Wigley M1 Metal df64 vs C99 parity: max_rel=5.258e-07"
+  },
+  {
+   "status": "pass",
+   "text": "H2a Scribanti Box M1 (c ): V=6.000000, zCB=-0.250000, BM_L=6.000000 (max_err=0.00e+00)"
+  },
+  {
+   "status": "pass",
+   "text": "H2a Scribanti Box M1 (metal): V=6.000000, zCB=-0.250000, BM_L=6.000000 (max_err=2.66e-15)"
+  },
+  {
+   "status": "pass",
+   "text": "H2b Scribanti Box GZ(5..25 deg) (c ): max_rel=2.685e-16"
+  },
+  {
+   "status": "pass",
+   "text": "H2b Scribanti Box GZ(5..25 deg) (metal): max_rel=6.058e-14"
+  },
+  {
+   "status": "pass",
+   "text": "H2b Scribanti GZ Metal df64 vs C99 parity: max_rel=6.792e-10"
+  },
+  {
+   "status": "pass",
+   "text": "H3 Southampton NPL 10-model series (m1_hull_hydro_bml): max_Cb_rel=2.017%, max_slend_rel=0.968%"
+  },
+  {
+   "status": "pass",
+   "text": "K1 Thin Wigley vs Michell: max_err=0.380% (gate <= 0.60%), Metal_vs_C=8.625e-15"
+  },
+  {
+   "status": "pass",
+   "text": "K2 Kajitani Wigley [port-regression]: hump_ok=True, max_vs_Chine=1.062% (gate <= 2.0%), EFD_ratio_range=[0.91, 1.48], Metal_vs_C=1.638e-14"
+  },
+  {
+   "status": "pass",
+   "text": "K3 Wigley Catamaran interference [port-regression]: max_vs_Chine=0.043% (gate <= 0.50%), Metal_vs_C=1.543e-14"
+  },
+  {
+   "status": "pass",
+   "text": "K4 NPL 4b Catamaran: monotonic_decay=True, max_vs_Chine=1.865% (gate <= 2.0%), max_vs_EFD=10.31% (gate <= 15.0%), Metal_vs_C=5.145e-15"
+  },
+  {
+   "status": "pass",
+   "text": "K5-1a. Point source energy flux (c): R_w(Lagally)=33.641380 N, R_w(k4)=33.641380 N (err=0.00e+00), R_w(k5 cut)=33.641380 N (ratio=1.000000, err=7.71e-10)"
+  },
+  {
+   "status": "pass",
+   "text": "K5-1b. Point source phase/sign vs Wehausen & Laitone stationary phase: max_rel=0.431% (gate < 1%), upstream_env_max=6.78e-11, Metal_vs_C=1.51e-13"
+  },
+  {
+   "status": "pass",
+   "text": "K5-2a. Asymmetric 3D source+doublet+wake energy flux: R_w(k4)=20.697856 N, R_w(k5 cut)=20.697856 N (ratio=1.000000, err=1.15e-09)"
+  },
+  {
+   "status": "pass",
+   "text": "K5-2b. Asymmetric 3D source+doublet phase/radiation vs 2D Fourier Green's fn: far(2.4-3.4 lam0) max_rel=1.85% (<3%), mid(1.14 lam0) rel=3.62% (<10%)"
+  },
+  {
+   "status": "pass",
+   "text": "K5-3a. Thin Wigley (y_sym=True) wave-cut vs k4 & Michell: Michell=4.8149 N, k4=4.8038 N (0.23%), k4_filt=4.7553 N, k5_cut=4.7553 N (vs k4_filt err=3.30e-09, ratio_raw=0.98990)"
+  },
+  {
+   "status": "pass",
+   "text": "K5-3b. Thin Wigley transverse symmetry |zeta(x,+y) - zeta(x,-y)| = 0.00e+00"
+  },
+  {
+   "status": "pass",
+   "text": "AD1a Thin Wigley kochinMeshRw=4.816778 N vs k4=4.816778 N (rel=1.84e-16, Metal_vs_C=2.95e-15)"
+  },
+  {
+   "status": "pass",
+   "text": "AD1b Thin Wigley reverse AD (672 panels, 8,064 coords): sample_FD_max_rel=1.122e-07, Metal_vs_C=3.215e-11"
+  }
+ ]
+}

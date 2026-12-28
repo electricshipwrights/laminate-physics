@@ -1,5 +1,7 @@
 # Multi-Solver Empirical Literature Validation Report
 
+> **Snapshot of 25 December 2026.** The numbers below were measured once, by hand, before the k-ω SST closure (#196), geometric PLIC advection (#197), the sharp GCIBM wall treatment (#200) and adaptive CFL stepping (#202) were merged, and they include the since-archived `lam_rankine` and `lam_wave_ib`. They are kept for the analysis and the findings. For current numbers on the same benchmarks, re-measured from the runners and scored against targets, see [`SCORECARD.md`](SCORECARD.md) (suites `lit_potential`, `lit_viscous` and `lit_pass2`).
+
 Comprehensive live validation of all **7 Laminate hydrodynamic solvers** (`lam_hydro`, `lam_kochin`, `lam_rankine`, `lam_wave_ib`, `lam_hullwave` M6 Surface+WLS & VLM, `lam_interfoam` SA/LES, and `lam_seakeeping`) against the **28 primary empirical datasets** in [`validation/literature/CATALOG.md`](literature/CATALOG.md) (43 raw source archives preserved in [`validation/sources/`](sources/LICENSE_AUDIT.md)) and all **24 baked two-level SDF bricks** (`validation/bricks/`).
 
 Reproduced on Apple Silicon (C99 `-O3` + Metal GPU) via [`scripts/validate_literature_suite.py`](../scripts/validate_literature_suite.py), [`scripts/validate_literature_viscous.py`](../scripts/validate_literature_viscous.py), and [`scripts/validate_literature_pass2.py`](../scripts/validate_literature_pass2.py).

@@ -1,0 +1,57 @@
+{
+ "suite": "hullwave_seakeeping",
+ "started_utc": "2026-12-27T17:05:13Z",
+ "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
+ "sources_dirty": false,
+ "sources_digest": "7af474d4bb9173674aa9",
+ "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
+ "lam_bin_pinned": true,
+ "host": {
+  "os": "Darwin 24.6.0",
+  "machine": "arm64",
+  "cpu": "Apple M4 Max",
+  "mem_gb": 36
+ },
+ "command": "python3 scripts/validate_hullwave_seakeeping.py",
+ "wall_s": 14949.2,
+ "exit_code": 0,
+ "status": "ok",
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "Test 8.1"
+  },
+  {
+   "status": "pass",
+   "text": "Test 8.2"
+  },
+  {
+   "status": "pass",
+   "text": "Test 8.3"
+  },
+  {
+   "status": "pass",
+   "text": "Test 8.4"
+  },
+  {
+   "status": "pass",
+   "text": "Test 8.5"
+  },
+  {
+   "status": "pass",
+   "text": "Test 8.6"
+  },
+  {
+   "status": "pass",
+   "text": "Test 8.7"
+  },
+  {
+   "status": "pass",
+   "text": "Test 8.8"
+  },
+  {
+   "status": "pass",
+   "text": "Test 8.9"
+  }
+ ]
+}

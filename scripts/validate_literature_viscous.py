@@ -41,7 +41,7 @@ from gen_lam_interfoam import pack_sdf_input_binary
 from hull_sdf_baker import bake_two_level_brick
 from lam_cache import compute_source_digest, user_work_dir, verify_work_digest, write_work_digest
 from lam_cli import find_lam_bin
-from lam_sim import _clang_cmd, compile_kernel, compile_kernel_modules, compile_pipeline, parse_schedule
+from lam_sim import _clang_cmd, compile_kernel, compile_kernel_modules, compile_pipeline, parse_fault_bits, parse_schedule
 from lbm_sdf_py import euler_to_quat
 from run_interfoam_dambreak import parse_pipe_metrics
 from sdf_brick_py import build_two_level_brick_py, read_two_level_brick_laminate
@@ -66,6 +66,55 @@ from validate_interfoam_sdf import (
 LIT_DIR = os.path.join(ROOT, "validation", "literature")
 BRICKS_DIR = os.path.join(ROOT, "validation", "bricks")
 G = 9.80665
+
+# Closures the uniform-grid SUBOFF suite runs. SA and LES are the attached-flow baselines; SST is the
+# closure AGENTS.md names as preferred for viscous hulls. The surface-hull and SWATH suites run their
+# own four closures (SA, LES, SST, SST + PLIC) on stretched grids.
+_SP_TAIL = "if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_mg:1,if5_sdf_vel_correct:1"
+SINGLE_PHASE_VARIANTS = (
+    ("SA", f"if2_sdf_mom_sa_predict:1,{_SP_TAIL}"),
+    ("LES", f"if2_sdf_mom_les_predict:1,{_SP_TAIL}"),
+    ("SST", f"if2_sdf_mom_sst_predict:1,{_SP_TAIL}"),
+)
+
+
+def settle_and_sample_fx(pdir: str, ddir: str, st0: np.ndarray, dims: tuple, cfg: tuple, n_spin: int, n_samples: int = 4, chunk: int = 10) -> dict:
+    """Spin up for `n_spin` steps, then average hull `Fx` over `n_samples` chunks of `chunk` steps.
+
+    The persistent `(k, omega)` buffer is checkpointed across pipe invocations (`--aux-in` /
+    `--aux-out`), so SST is not cold-restarted between sampling chunks; closures without an
+    auxiliary buffer ignore the flags. A runtime fault or non-finite state is returned as
+    `{"error": ...}` instead of raised, so one diverging closure does not hide the others.
+    """
+    pipe = os.path.join(pdir, "pipe_metal")
+    ip, op = os.path.join(pdir, "in.bin"), os.path.join(pdir, "out.bin")
+    cur_in, cur_out = os.path.join(pdir, "cur.bin"), os.path.join(pdir, "cur_out.bin")
+    aux_cur, aux_nxt = os.path.join(pdir, "aux_cur.bin"), os.path.join(pdir, "aux_nxt.bin")
+    pack_sdf_input_binary(ip, st0.reshape(-1).tolist(), dims, cfg)
+    try:
+        r_run = subprocess.run([pipe, ip, op, str(n_spin), "--aux-out", aux_cur], capture_output=True, text=True, check=True)
+        parse_fault_bits(r_run.stdout, "spin-up")
+        met = parse_pipe_metrics(r_run.stdout)
+        append_tail(op, cur_in, dims, cfg)
+        fxs, d_last = [], None
+        for _ in range(n_samples):
+            r_chunk = subprocess.run([pipe, cur_in, cur_out, str(chunk), "--aux-in", aux_cur, "--aux-out", aux_nxt], capture_output=True, text=True, check=True)
+            parse_fault_bits(r_chunk.stdout, "sample")
+            os.replace(aux_nxt, aux_cur)
+            st_cur = np.fromfile(cur_out, dtype=np.float32)
+            if not np.all(np.isfinite(st_cur)):
+                raise RuntimeError("non-finite state")
+            d_last = run_diag_metal(ddir, st_cur, dims, cfg, is_sdf=True)
+            if not math.isfinite(d_last["fx"]):
+                raise RuntimeError(f"non-finite fx: {d_last['fx']}")
+            fxs.append(d_last["fx"])
+            append_tail(cur_out, cur_in, dims, cfg)
+    except subprocess.CalledProcessError as e:
+        tail = (e.stderr or e.stdout or "").strip().splitlines()[-1:] or [""]
+        return {"error": f"pipeline exited {e.returncode}: {tail[0][:160]}"}
+    except RuntimeError as e:
+        return {"error": str(e).splitlines()[0][:160]}
+    return {"fx": float(np.mean(fxs)), "mcups": met["mcups"], "ms_per_step": met["ms_per_step"], "diag": d_last}
 
 
 def load_lit(name: str) -> dict:
@@ -191,15 +240,12 @@ def run_suboff_suite(lam_bin: str, work_dir: str) -> dict:
     sdir = os.path.join(work_dir, "suboff_sp")
     ddir = os.path.join(sdir, "if6")
     bp, bs, bc_len = len(bk["pool_f32"]), len(bk["slots"]), len(bk["coarse_f32"])
-    sched_sp_sa = "if2_sdf_mom_sa_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_mg:1,if5_sdf_vel_correct:1"
-    sched_sp_les = "if2_sdf_mom_les_predict:1,if3_sdf_prgh_rhs_init:1,if4_sdf_prgh_mg:1,if5_sdf_vel_correct:1"
     gdir = os.path.join(sdir, "if0_full")
-    pdir_sa = os.path.join(sdir, "pipe_sa_full")
-    pdir_les = os.path.join(sdir, "pipe_les_full")
+    pdirs = {tag: os.path.join(sdir, f"pipe_{tag.lower()}_full") for tag, _ in SINGLE_PHASE_VARIANTS}
     compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_two_phase_forces", ddir, dims="N=1", allow_cli_dims=True)
     compile_kernel(lam_bin, IF_CORPUS, "if0_sdf_two_level_geom", gdir, dims=f"N={n_cells},P={bp},S={bs},C={bc_len}", build_sim=False)
-    compile_pipeline(lam_bin, IF_CORPUS, sched_sp_sa, n_cells, pdir_sa)
-    compile_pipeline(lam_bin, IF_CORPUS, sched_sp_les, n_cells, pdir_les)
+    for tag, sched in SINGLE_PHASE_VARIANTS:
+        compile_pipeline(lam_bin, IF_CORPUS, sched, n_cells, pdirs[tag])
 
     # Check rest buoyancy & rest Fx first
     base_0 = build_base_tank_sdf(dims, origin, dx, z_ref=100.0, u_inf=0.0)
@@ -241,32 +287,20 @@ def run_suboff_suite(lam_bin: str, work_dir: str) -> dict:
         st0 = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims + (15,)), dx)
 
         res_speed = {"speed_kn": pt["speed_kn"], "U_m_s": U, "R_efd_N": r_efd, "CT_efd_e3": r_efd / (0.5 * 999.0 * U * U * S_ref) * 1e3}
-        for tag, pdir in [("SA", pdir_sa), ("LES", pdir_les)]:
-            ip, op = os.path.join(pdir, "in.bin"), os.path.join(pdir, "out.bin")
-            pack_sdf_input_binary(ip, st0.reshape(-1).tolist(), dims, cfg)
-            n_steps = 450  # ~1.6 hull lengths flow-through
-            r_run = subprocess.run([os.path.join(pdir, "pipe_metal"), ip, op, str(n_steps)], capture_output=True, text=True, check=True)
-            met = parse_pipe_metrics(r_run.stdout)
-            cur_in, cur_out = os.path.join(pdir, "cur.bin"), os.path.join(pdir, "cur_out.bin")
-            append_tail(op, cur_in, dims, cfg)
-            fxs = []
-            for _ in range(4):
-                subprocess.run([os.path.join(pdir, "pipe_metal"), cur_in, cur_out, "10"], capture_output=True, text=True, check=True)
-                d = run_diag_metal(ddir, np.fromfile(cur_out, dtype=np.float32), dims, cfg, is_sdf=True)
-                fxs.append(d["fx"])
-                append_tail(cur_out, cur_in, dims, cfg)
-            fx_mean = float(np.mean(fxs))
-            ct_e3 = fx_mean / (0.5 * 1000.0 * U * U * S_ref) * 1e3
-            rel = (fx_mean - r_efd) / r_efd
+        parts = []
+        for tag, _ in SINGLE_PHASE_VARIANTS:
+            run = settle_and_sample_fx(pdirs[tag], ddir, st0, dims, cfg, n_spin=450)  # ~1.6 hull lengths flow-through
+            if "error" in run:
+                res_speed[f"error_{tag}"] = run["error"]
+                parts.append(f"{tag}=FAILED ({run['error']})")
+                continue
+            fx_mean = run["fx"]
             res_speed[f"R_{tag}_N"] = fx_mean
-            res_speed[f"CT_{tag}_e3"] = ct_e3
-            res_speed[f"rel_{tag}"] = rel
-            res_speed[f"mcups_{tag}"] = met["mcups"]
-        print(
-            f"  V={pt['speed_kn']:5.2f} kt (U={U:.2f} m/s, EFD={r_efd:6.1f} N, CT={res_speed['CT_efd_e3']:.3f}e-3): "
-            f"SA={res_speed['R_SA_N']:6.1f} N ({res_speed['rel_SA']:+.1%}, {res_speed['mcups_SA']:.0f} MCUPS) | "
-            f"LES={res_speed['R_LES_N']:6.1f} N ({res_speed['rel_LES']:+.1%}, {res_speed['mcups_LES']:.0f} MCUPS)"
-        )
+            res_speed[f"CT_{tag}_e3"] = fx_mean / (0.5 * 1000.0 * U * U * S_ref) * 1e3
+            res_speed[f"rel_{tag}"] = (fx_mean - r_efd) / r_efd
+            res_speed[f"mcups_{tag}"] = run["mcups"]
+            parts.append(f"{tag}={fx_mean:6.1f} N ({res_speed[f'rel_{tag}']:+.1%}, {run['mcups']:.0f} MCUPS)")
+        print(f"  V={pt['speed_kn']:5.2f} kt (U={U:.2f} m/s, EFD={r_efd:6.1f} N, CT={res_speed['CT_efd_e3']:.3f}e-3): " + " | ".join(parts), flush=True)
         rows.append(res_speed)
     return {"rest_buoy_N": d_rest["fz"], "rest_buoy_exact_N": exact_buoy, "rest_fx_N": d_rest["fx"], "speeds": rows}
 
@@ -992,6 +1026,7 @@ def run_seakeeping_suite(lam_bin: str, work_dir: str) -> dict:
     U_k = 0.261 * math.sqrt(G * L_k)
     q_k = 0.5 * 1000.0 * U_k * U_k * S_k
     c0_k = run_hull_wave_case("kcs_C0", "kcs", L_k, B_k, T_k, F_k, 0.5148 * L_k, 0.0, 1000.0 * V_k, 0.252 * L_k, U_k, None, 0.0)
+    c0_k.update({"CT_e3": c0_k["mean_fx_N"] / q_k * 1e3, "efd_CT_e3": 3.835})
     print(f"  [KCS Case 2.10] C0 calm: Fx={c0_k['mean_fx_N']:.1f} N (CT={c0_k['mean_fx_N']/q_k*1e3:.3f}e-3 vs FORCE 3.835e-3) | {c0_k['stdout']}")
     kcs_rows = [c0_k]
     for cname in ["C2", "C3", "C4", "C5"]:
@@ -1034,6 +1069,7 @@ def run_seakeeping_suite(lam_bin: str, work_dir: str) -> dict:
     U_f = 3.985  # V/sqrt(L_ft) = 4.0
     W_f = 1000.0 * G * V_f
     c0_f = run_hull_wave_case("fridsma_calm", "fridsma_a", L_f, B_f, T_f, F_f, 0.59 * L_f, 0.02, 1000.0 * V_f, 0.251 * L_f, U_f, None, 0.0)
+    c0_f.update({"R_over_Delta": c0_f["mean_fx_N"] / W_f, "efd_R_over_Delta": 0.158, "efd_trim_deg": 4.0})
     print(f"  [Fridsma Model A] Smooth water (C_Delta=0.608, 7.26 kg, V/sqrt(L)=4): R/Delta={c0_f['mean_fx_N']/W_f:.3f} (EFD 0.158) | trim={c0_f['mean_pitch_deg']:+.2f} deg (EFD +4.0 deg) | rise={c0_f['mean_heave_mm']:+.1f} mm | {c0_f['stdout']}")
     fr_rows = [c0_f]
     t2_a = {r["lambda_over_L"]: r for r in fr_lit["table2_regular_head_waves"] if r["config"] == "A" and abs(r["H_over_b"] - 0.111) < 0.01}

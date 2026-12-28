@@ -1,0 +1,1034 @@
+#!/usr/bin/env python3
+"""Validation scorecard: re-run the validation suites, score them, and render the result.
+
+  python3 scripts/scorecard.py all                  # run every suite, score, render (hours, needs Metal)
+  python3 scripts/scorecard.py all --tier fast      # the suites that need no GPU (minutes)
+  python3 scripts/scorecard.py run --only journee,lit_viscous
+  python3 scripts/scorecard.py all --stale          # only what changed since it was last measured
+  python3 scripts/scorecard.py score                # recorded results -> validation/scorecard.json
+  python3 scripts/scorecard.py render               # validation/scorecard.json -> validation/SCORECARD.md
+  python3 scripts/scorecard.py check                # CI: both files match the recorded results and the registry
+  python3 scripts/scorecard.py stale                # suites whose solver sources changed since they were run
+  python3 scripts/scorecard.py diff OLD.json        # what moved between two scorecards
+  python3 scripts/scorecard.py list
+
+`run` is the only command that executes a solver. It records, per suite, the exit code, wall
+time, commit, compiler pin and the `[PASS]`/`[FAIL]` lines of the log under
+`validation/results/scorecard/runs/`, next to the runner's own result JSON. `score` and `render`
+are pure functions of those recorded files, so they (and `check`) run anywhere.
+
+Suites are declared in `scripts/scorecard_suites.py`.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import datetime as dt
+import glob
+import hashlib
+import json
+import os
+import platform
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import scorecard_suites as reg  # noqa: E402
+from scorecard_suites import REPO, Check, Ctx, Suite  # noqa: E402
+
+SC_DIR = "validation/results/scorecard"
+RUNS_DIR = f"{SC_DIR}/runs"
+RAW_DIR = f"{SC_DIR}/raw"
+LOGS_DIR = f"{SC_DIR}/logs"  # not committed
+SCORECARD_JSON = "validation/scorecard.json"
+SCORECARD_MD = "validation/SCORECARD.md"
+BASELINES = "validation/baselines.json"
+SCHEMA = 1
+
+_STATUS_RE = re.compile(r"\[\s*(PASS|FAIL|MET|MISS|GAP|SKIP)\s*\]\s*(.*)")
+_ARROW_RE = re.compile(r"\s*(?:->|>>)\s*(\S.*?)\s+(PASSED|FAILED)\b(.*)")
+_WORD_RE = re.compile(r"\s*(?:(?:->|>>)\s*)?(PASS|FAIL)(?!\s+\d+\s+SUITE\b):?\s+(\S.*)")
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+_GOOD = {"PASS", "MET"}
+_BAD = {"FAIL", "MISS", "GAP"}
+MAX_STATUS_LINES = 400
+RUN_FAILED = reg.RUN_FAILED  # label suffix of a check whose pipeline produced no number
+MAX_GAP_ROWS = 60  # rows in the "Missed targets" table; the per-suite tables always list every check
+
+
+def _abs(rel_path: str) -> str:
+    return os.path.join(REPO, rel_path)
+
+
+def _load(rel_path: str):
+    with open(_abs(rel_path), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _write_text_atomic(rel_path: str, text: str) -> None:
+    dst = _abs(rel_path)
+    parent = os.path.dirname(dst)
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".tmp_", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp_path, dst)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+
+def _dump(rel_path: str, obj) -> None:
+    _write_text_atomic(rel_path, json.dumps(obj, indent=1, ensure_ascii=False) + "\n")
+
+
+def _git(*args: str) -> str:
+    return subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True).stdout.strip()
+
+
+def _has_metal() -> bool:
+    return sys.platform == "darwin"
+
+
+# ---------------------------------------------------------------------------------------------
+# run
+# ---------------------------------------------------------------------------------------------
+
+
+def lam_pin() -> str:
+    with open(_abs("laminate.toml"), encoding="utf-8") as f:
+        m = re.search(r"laminate\s*@\s*([0-9a-f]{40})", f.read())
+    return m.group(1) if m else ""
+
+
+def resolve_lam_bin() -> tuple[str, bool]:
+    """Return (path, is_pinned). Prefer $LAM_BIN, then the pinned binary Bazel caches, then lam_cli's search."""
+    pin = lam_pin()
+    env = os.environ.get("LAM_BIN", "")
+    if env:
+        return env, bool(pin) and pin in os.path.basename(env)
+    bin_cache = os.environ.get("LAM_BAZEL_BIN_CACHE", "").strip() or os.path.expanduser("~/.cache/laminate-physics-bazel/lam-bin")
+    cached = sorted(glob.glob(os.path.join(bin_cache, f"lam-*-{pin}"))) if pin else []
+    if cached:
+        return cached[0], True
+    from lam_cli import find_lam_bin
+
+    return find_lam_bin(REPO), False
+
+
+def cache_dir() -> str:
+    """Compile cache and work directories for scorecard runs. Runners keep their scratch buffers under
+    fixed names in the per-user cache, so a scorecard run sharing it with an ad-hoc run of the same
+    runner would overwrite that run's buffers; a root of its own keeps the two apart."""
+    if os.environ.get("LAMINATE_CACHE_DIR", "").strip():
+        return os.environ["LAMINATE_CACHE_DIR"]
+    from lam_cache import user_cache_root
+
+    return os.path.join(user_cache_root(), "scorecard")
+
+
+def host_info() -> dict:
+    info = {"os": f"{platform.system()} {platform.release()}", "machine": platform.machine()}
+    if sys.platform == "darwin":
+        for key, name in (("cpu", "machdep.cpu.brand_string"), ("mem_bytes", "hw.memsize")):
+            out = subprocess.run(["sysctl", "-n", name], capture_output=True, text=True).stdout.strip()
+            if out:
+                info[key] = out
+        if "mem_bytes" in info:
+            info["mem_gb"] = round(int(info.pop("mem_bytes")) / 2**30)
+    return info
+
+
+def script_closure(script: str) -> list[str]:
+    """`scripts/<script>` plus every module under scripts/ it imports, transitively (function-level imports included)."""
+    seen: dict[str, None] = {}
+    todo = [script]
+    while todo:
+        name = todo.pop()
+        path = f"scripts/{name}"
+        if path in seen or not os.path.isfile(_abs(path)):
+            continue
+        seen[path] = None
+        with open(_abs(path), encoding="utf-8") as f:
+            tree = ast.parse(f.read(), filename=path)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                todo += [f"{a.name.split('.')[0]}.py" for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                todo.append(f"{node.module.split('.')[0]}.py")
+    return sorted(seen)
+
+
+_SOLVER_EXTS = (".lam", ".lay")
+
+
+def source_files(suite: Suite) -> list[str]:
+    """Repo-relative files a suite's numbers depend on: solver sources, the runner and the modules it
+    imports, the compiler pin, and the literature files the runner names."""
+    files: set[str] = set()
+    for src in suite.sources:
+        if os.path.isdir(_abs(src)):
+            for root, dirs, names in os.walk(_abs(src)):
+                dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_")))
+                files.update(os.path.relpath(os.path.join(root, n), REPO) for n in names if n.endswith(_SOLVER_EXTS))
+        elif os.path.isfile(_abs(src)):
+            files.add(src)
+    closure = script_closure(suite.script)
+    files.update(closure)
+    chunks = []
+    for p in closure:
+        with open(_abs(p), encoding="utf-8") as f:
+            chunks.append(f.read())
+    text = "".join(chunks)
+    for pat in ("validation/literature/*.json", "lam_*/*_ref.json", "lam_*/*_exp.json"):
+        for ref_file in sorted(glob.glob(_abs(pat))):
+            bname = os.path.basename(ref_file)
+            if f'"{bname}"' in text or f"'{bname}'" in text:
+                files.add(os.path.relpath(ref_file, REPO))
+    return sorted(f.replace(os.sep, "/") for f in files)
+
+
+def _sha256(rel_path: str) -> str:
+    h = hashlib.sha256()
+    with open(_abs(rel_path), "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def baseline_sections(suite: Suite) -> list[str]:
+    """Top-level sections of validation/baselines.json the runner (or its imported helpers) names.
+    Hashing only these keeps an unrelated edit to that file from marking every suite stale."""
+    chunks = []
+    for p in script_closure(suite.script):
+        with open(_abs(p), encoding="utf-8") as f:
+            chunks.append(f.read())
+    text = "".join(chunks)
+    return sorted(k for k, v in _load(BASELINES).items() if isinstance(v, dict) and k != "scorecard_targets" and (f'"{k}"' in text or f"'{k}'" in text))
+
+
+def sources_digest(suite: Suite) -> str:
+    """One hash over the content of `source_files(suite)` and `baseline_sections(suite)`. It, not the
+    commit, says what a run measured, so it holds for uncommitted edits and in shallow clones."""
+    h = hashlib.sha256()
+    for path in source_files(suite):
+        h.update(f"{path}\0{_sha256(path)}\n".encode())
+    sections = baseline_sections(suite)
+    if sections:
+        baselines = _load(BASELINES)
+        for key in sections:
+            h.update(f"{BASELINES}#{key}\0{json.dumps(baselines[key], sort_keys=True)}\n".encode())
+    return h.hexdigest()[:20]
+
+
+def sources_dirty(suite: Suite) -> bool:
+    """Whether what the suite measures differs from the commit in `git_sha`: an uncommitted edit to one of
+    its source files, or to one of the baselines.json sections it reads."""
+    if _git("rev-parse", "--is-inside-work-tree") != "true":
+        return False
+    if _git("status", "--porcelain", "--", *source_files(suite)):
+        return True
+    sections = baseline_sections(suite)
+    if not sections:
+        return False
+    try:
+        committed = json.loads(_git("show", f"HEAD:{BASELINES}"))
+    except ValueError:
+        return True
+    now = _load(BASELINES)
+    return any(committed.get(k) != now.get(k) for k in sections)
+
+
+def parse_status_lines(log_text: str) -> list[dict]:
+    """Per-check verdict lines in the three forms the runners print:
+    `[PASS] text`, `-> Test 6.1 PASSED` / `>> TEST 4.1 PASSED (...)`, and `PASS Test 7.1 (...)` / `-> PASS text`.
+    Closing banners ("ALL ... TESTS PASSED") are not checks and are skipped."""
+    lines = []
+    for raw in log_text.splitlines():
+        line = _ANSI_RE.sub("", raw)
+        m = _STATUS_RE.search(line)
+        if m:
+            status, text = m.group(1), m.group(2)
+        else:
+            m = _WORD_RE.match(line)
+            if m:
+                status, text = m.group(1), m.group(2)
+            else:
+                m = _ARROW_RE.match(line)
+                if not m:
+                    continue
+                status, text = m.group(2)[:4], f"{m.group(1)} {m.group(3)}"
+        text = " ".join(text.split()).strip(" !")
+        if text.upper().startswith("ALL "):
+            continue
+        lines.append({"status": status.lower(), "text": text[:300]})
+    return lines[:MAX_STATUS_LINES]
+
+
+_LOCAL_PATH_RE = re.compile(r"^(/var/|/private/|/tmp/|/Users/|/home/|[A-Za-z]:\\)")
+
+
+def scrub(obj):
+    """Drop machine-local paths and raw runner stdout from a result before it is committed."""
+    if isinstance(obj, dict):
+        return {k: scrub(v) for k, v in obj.items() if k != "stdout" and not (isinstance(v, str) and _LOCAL_PATH_RE.match(v))}
+    if isinstance(obj, list):
+        return [scrub(v) for v in obj]
+    return obj
+
+
+_NOISE_RE = re.compile(r"\s*(lam:|Compiled runtime|Runtime Dims|C99 header|C99 source|Metal source)")
+_ANY_LOCAL_PATH_RE = re.compile(r"(/var/|/private/|/tmp/|/Users/|/home/|[A-Za-z]:\\)")
+MAX_TAIL_LINES = 12
+
+
+def failure_tail(log_text: str) -> list[str]:
+    """The end of a failed run's log, fit to commit: compiler chatter dropped, repo paths made relative,
+    and any line still naming a machine-local path left out."""
+    kept = []
+    for raw in log_text.splitlines():
+        line = _ANSI_RE.sub("", raw).rstrip().replace(REPO + os.sep, "")
+        if not line.strip() or _NOISE_RE.match(line) or _ANY_LOCAL_PATH_RE.search(line):
+            continue
+        kept.append(line[:300])
+    return kept[-MAX_TAIL_LINES:]
+
+
+def suite_command(suite: Suite) -> list[str] | None:
+    """argv relative to the repo root, or None when the suite cannot run on this machine."""
+    if _has_metal():
+        args = suite.args
+    elif suite.no_metal_args is not None:
+        args = suite.no_metal_args
+    else:
+        return None
+    cmd = [sys.executable, f"scripts/{suite.script}", *args]
+    if suite.json_flag:
+        cmd += [suite.json_flag, suite.raw_path]
+    return cmd
+
+
+def missing_bricks(suite: Suite) -> list[str]:
+    return [b for b in suite.bricks if not os.path.isfile(_abs(f"validation/bricks/{b}.json"))]
+
+
+def run_suite(suite: Suite, lam_bin: str, pinned: bool, host: dict) -> dict:
+    meta = {
+        "suite": suite.id,
+        "started_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "git_sha": _git("rev-parse", "HEAD"),
+        "sources_dirty": sources_dirty(suite),
+        "sources_digest": sources_digest(suite),
+        "lam_pin": lam_pin(),
+        "lam_bin_pinned": pinned,
+        "host": host,
+    }
+    cmd = suite_command(suite)
+    if cmd is None:
+        return {**meta, "status": "skipped", "skip_reason": "needs Apple Metal"}
+    lacking = missing_bricks(suite)
+    if lacking:
+        return {**meta, "status": "skipped", "skip_reason": f"missing baked bricks: {', '.join(lacking)} (see validation/bricks/README.md)"}
+
+    meta["command"] = " ".join(["python3", *cmd[1:]])
+    os.makedirs(_abs(LOGS_DIR), exist_ok=True)
+    os.makedirs(_abs(RAW_DIR), exist_ok=True)
+    if suite.json_flag and os.path.exists(_abs(suite.raw_path)):
+        os.remove(_abs(suite.raw_path))  # a failed run must not be scored from the previous run's file
+    wall_start = time.time()
+    log_path = _abs(f"{LOGS_DIR}/{suite.id}.log")
+    env = {**os.environ, "LAM_BIN": lam_bin, "PYTHONUNBUFFERED": "1", "LAMINATE_CACHE_DIR": cache_dir()}
+    t0 = time.monotonic()
+    with open(log_path, "w", encoding="utf-8") as log:
+        try:
+            rc = subprocess.run(cmd, cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=suite.timeout_s).returncode
+            status = "ok" if rc == 0 else "failed"
+        except subprocess.TimeoutExpired:
+            rc, status = None, "timeout"
+    meta["wall_s"] = round(time.monotonic() - t0, 1)
+    meta["exit_code"] = rc
+    meta["status"] = status
+    with open(log_path, encoding="utf-8", errors="replace") as log:
+        text = log.read()
+    meta["status_lines"] = parse_status_lines(text)
+    if suite.json_flag and os.path.isfile(_abs(suite.raw_path)):
+        try:
+            _dump(suite.raw_path, scrub(_load(suite.raw_path)))
+        except ValueError as e:
+            meta["raw_error"] = f"result file is not valid JSON: {e}"
+    if suite.raw_path and os.path.isfile(_abs(suite.raw_path)):
+        if os.path.getmtime(_abs(suite.raw_path)) < wall_start - 2.0:
+            meta["result_unwritten"] = True  # the file on disk is from an earlier run, so it is not this run's result
+        else:
+            meta["result_sha256"] = _sha256(suite.raw_path)
+    if status != "ok":
+        meta["log_tail"] = failure_tail(text)
+    return meta
+
+
+def _log_is_from(meta: dict, log_path: str) -> bool:
+    """Whether the kept log is the one this record's run wrote: it was last written when that run ended."""
+    try:
+        started = dt.datetime.strptime(meta["started_utc"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp()
+    except (KeyError, ValueError):
+        return False
+    return abs(os.path.getmtime(log_path) - (started + meta.get("wall_s", 0.0))) <= 60.0
+
+
+def cmd_rescan(_args) -> int:
+    """Re-read each recorded run's verdict lines, and a failed run's closing lines, from its kept log.
+    For use after a change to the scraper; a log that is not from the recorded run is left alone."""
+    for suite in reg.SUITES:
+        run_path, log_path = f"{RUNS_DIR}/{suite.id}.json", _abs(f"{LOGS_DIR}/{suite.id}.log")
+        if not (os.path.isfile(_abs(run_path)) and os.path.isfile(log_path)):
+            continue
+        meta = _load(run_path)
+        if "status_lines" not in meta:
+            continue  # the suite was skipped
+        if not _log_is_from(meta, log_path):
+            print(f"{suite.id}: kept log is not from the recorded run; left as recorded")
+            continue
+        with open(log_path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+        update = {"status_lines": parse_status_lines(text)}
+        if meta.get("status") != "ok":
+            update["log_tail"] = failure_tail(text)
+        if any(meta.get(k) != v for k, v in update.items()):
+            print(f"{suite.id}: {len(meta['status_lines'])} -> {len(update['status_lines'])} verdict lines" + ("; closing lines refreshed" if "log_tail" in update else ""))
+            _dump(run_path, {**meta, **update})
+    return 0
+
+
+def select_suites(only: str, tier: str, stale_only: bool = False) -> list[Suite]:
+    suites = list(reg.SUITES)
+    if stale_only:
+        stale = {sid for sid, _ in stale_suites()}
+        suites = [s for s in suites if s.id in stale]
+    if only:
+        wanted = [s.strip() for s in only.split(",") if s.strip()]
+        known = reg.by_id()
+        unknown = [w for w in wanted if w not in known]
+        if unknown:
+            raise SystemExit(f"unknown suite(s): {', '.join(unknown)}; see `scorecard.py list`")
+        suites = [known[w] for w in wanted]
+    if tier == "fast":
+        suites = [s for s in suites if s.tier == "fast"]
+    return suites
+
+
+def cmd_run(args) -> int:
+    suites = select_suites(args.only, args.tier, args.stale)
+    if not suites:
+        print("nothing to run")
+        return 0
+    lam_bin, pinned = resolve_lam_bin()
+    host = host_info()
+    print(f"lam: {lam_bin}{'' if pinned else '  (WARNING: not the commit pinned in laminate.toml)'}")
+    failed = 0
+    for i, suite in enumerate(suites, 1):
+        print(f"[{i}/{len(suites)}] {suite.id}: {suite.title} ...", flush=True)
+        meta = run_suite(suite, lam_bin, pinned, host)
+        _dump(f"{RUNS_DIR}/{suite.id}.json", meta)
+        if meta["status"] == "skipped":
+            print(f"      skipped: {meta['skip_reason']}")
+            continue
+        lines = meta["status_lines"]
+        good = sum(ln["status"].upper() in _GOOD for ln in lines)
+        bad = sum(ln["status"].upper() in _BAD for ln in lines)
+        print(f"      {meta['status']} in {meta['wall_s']:.0f} s; status lines: {good} pass, {bad} fail/gap")
+        if meta["status"] != "ok":
+            failed += 1
+            for ln in meta.get("log_tail", [])[-8:]:
+                print(f"      | {ln}")
+            if args.fail_fast:
+                break
+    return 1 if failed else 0
+
+
+# ---------------------------------------------------------------------------------------------
+# score
+# ---------------------------------------------------------------------------------------------
+
+
+def make_ctx() -> Ctx:
+    baselines = _load(BASELINES)
+    return Ctx(gates=baselines["future_phase_gates"], targets=baselines.get("scorecard_targets", {}), baselines=baselines, root=REPO)
+
+
+def result_problem(suite: Suite, meta: dict) -> str:
+    """Why this suite's result file cannot be scored as the recorded run's output ("" if it can)."""
+    if not suite.raw_path or meta["status"] not in ("ok", "failed"):
+        return ""
+    if meta.get("result_unwritten") or not os.path.isfile(_abs(suite.raw_path)):
+        return f"the run did not write {suite.raw_path}" if meta["status"] == "ok" else ""
+    if meta.get("result_sha256") and _sha256(suite.raw_path) != meta["result_sha256"]:
+        return f"{suite.raw_path} has changed since this suite was recorded; re-run it with `python3 scripts/scorecard.py run --only {suite.id}`"
+    return ""
+
+
+def score_suite(suite: Suite, ctx: Ctx) -> dict:
+    entry = {"id": suite.id, "title": suite.title, "solver": suite.solver, "script": f"scripts/{suite.script}"}
+    run_path = f"{RUNS_DIR}/{suite.id}.json"
+    if not os.path.isfile(_abs(run_path)):
+        return {**entry, "run": {"status": "not_run"}, "status_lines": {}, "checks": []}
+    meta = _load(run_path)
+    run = {k: meta[k] for k in ("status", "started_utc", "git_sha", "sources_dirty", "sources_digest", "lam_pin", "lam_bin_pinned", "wall_s", "exit_code", "command", "skip_reason") if k in meta}
+    if "host" in meta and meta["host"].get("cpu"):
+        run["host"] = meta["host"]["cpu"]
+    lines = meta.get("status_lines", [])
+    entry["run"] = run
+    entry["status_lines"] = {
+        "pass": sum(ln["status"].upper() in _GOOD for ln in lines),
+        "fail": sum(ln["status"].upper() in _BAD for ln in lines),
+        "failing": [ln["text"] for ln in lines if ln["status"].upper() in _BAD],
+    }
+    if run["status"] != "ok" and meta.get("log_tail"):
+        entry["log_tail"] = meta["log_tail"]
+    checks: list[Check] = []
+    problem = result_problem(suite, meta)
+    if problem:
+        entry["extract_error"] = problem
+    elif suite.extract and run["status"] in ("ok", "failed") and not meta.get("result_unwritten") and os.path.isfile(_abs(suite.raw_path)):
+        try:
+            checks = list(suite.extract(_load(suite.raw_path), ctx))
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as e:
+            entry["extract_error"] = f"{type(e).__name__}: {e}"
+    ids = [c.id for c in checks]
+    dupes = sorted({i for i in ids if ids.count(i) > 1})
+    if dupes:
+        entry["extract_error"] = f"duplicate check ids: {', '.join(dupes[:5])}"
+    entry["checks"] = [c.to_json() for c in checks]
+    return entry
+
+
+def summarize(suites: list[dict]) -> dict:
+    by_solver: dict[str, dict] = {}
+    for s in suites:
+        for c in s["checks"]:
+            if c["status"] == "info":
+                continue
+            cell = by_solver.setdefault(c.get("solver", s["solver"]), {}).setdefault(c["ref"], {"met": 0, "total": 0})
+            cell["total"] += 1
+            cell["met"] += c["status"] == "met"
+    totals = {ref: {"met": 0, "total": 0} for ref in reg.REF_KINDS}
+    for cells in by_solver.values():
+        for ref, cell in cells.items():
+            totals[ref]["met"] += cell["met"]
+            totals[ref]["total"] += cell["total"]
+    runs = [s["run"]["status"] for s in suites]
+    return {
+        "targets": totals,
+        "targets_by_solver": by_solver,
+        "suites": {st: runs.count(st) for st in ("ok", "failed", "timeout", "skipped", "not_run")},
+    }
+
+
+def build_scorecard() -> dict:
+    ctx = make_ctx()
+    suites = [score_suite(s, ctx) for s in reg.SUITES]
+    return {"schema": SCHEMA, "summary": summarize(suites), "suites": suites}
+
+
+def cmd_score(_args) -> int:
+    card = build_scorecard()
+    _dump(SCORECARD_JSON, card)
+    t = card["summary"]["targets"]
+    print("targets met: " + ", ".join(f"{reg.REF_LABEL[r]} {t[r]['met']}/{t[r]['total']}" for r in reg.REF_KINDS))
+    print("suites: " + ", ".join(f"{n} {st}" for st, n in card["summary"]["suites"].items() if n))
+    errors = [(s["id"], s["extract_error"]) for s in card["suites"] if "extract_error" in s]
+    for sid, err in errors:
+        print(f"  extract error in {sid}: {err}", file=sys.stderr)
+    print(f"wrote {SCORECARD_JSON}")
+    return 2 if errors else 0
+
+
+# ---------------------------------------------------------------------------------------------
+# render
+# ---------------------------------------------------------------------------------------------
+
+
+def _num(x) -> str:
+    if x is None:
+        return ""
+    if x == 0:
+        return "0"
+    ax = abs(x)
+    if ax >= 1e5 or ax < 1e-3:
+        return f"{x:.3g}"
+    return f"{x:.4g}"
+
+
+def _err(c: dict) -> str:
+    e = c.get("error")
+    if e is None:
+        return ""
+    if c["kind"] == "abs":
+        return f"{e:+.3g}"
+    # A miss that rounds onto its target is shown with one more digit, so the row does not read as met.
+    digits = 2 if c["status"] == "miss" and "target" in c and round(abs(100 * e), 1) <= 100 * c["target"] else 1
+    return f"{100 * e:+.{digits}f}%"
+
+
+def _target(c: dict) -> str:
+    if "target" not in c:
+        return ""
+    t = c["target"]
+    if c["kind"] == "rel":
+        return f"±{100 * t:g}%"
+    if c["kind"] == "abs":
+        return f"±{t:g}"
+    return f"{'≤' if c['op'] == '<=' else '≥'} {t:g}"
+
+
+_MARK = {"met": "met", "miss": "**miss**", "info": "—"}
+_RUN_MARK = {"ok": "ran", "failed": "**failed**", "timeout": "**timed out**", "skipped": "skipped", "not_run": "not run"}
+
+
+def _case_key(c: dict) -> tuple:
+    """Checks that are the same case run by different pipelines share this key."""
+    return (c["label"].split(RUN_FAILED)[0], c.get("reference"), c.get("units", ""), c.get("target"), c["kind"])
+
+
+def _variant_groups(checks: list[dict]) -> list[list[dict]]:
+    """Checks carrying a `variant`, grouped by case, in first-seen order."""
+    groups: dict[tuple, list[dict]] = {}
+    for c in checks:
+        if c.get("variant"):
+            groups.setdefault(_case_key(c), []).append(c)
+    return list(groups.values())
+
+
+def _md_cell(text: str) -> str:
+    return " ".join(text.splitlines()).replace("|", r"\|")
+
+
+def _check_table(checks: list[dict]) -> list[str]:
+    out: list[str] = []
+    plain = [c for c in checks if not c.get("variant")]
+    if plain:
+        out += ["| Check | Measured | Reference | Error | Target | |", "|---|---:|---:|---:|---:|---|"]
+        for c in plain:
+            units = f" {c['units']}" if c.get("units") else ""
+            out.append(f"| {_md_cell(c['label'])} | {_num(c.get('measured'))}{units} | {_num(c.get('reference'))} | {_err(c)} | {_target(c)} | {_MARK[c['status']]} |")
+    groups = _variant_groups(checks)
+    if groups:
+        variants = list(dict.fromkeys(c["variant"] for g in groups for c in g))
+        if out:
+            out.append("")
+        out.append("One row per case, one column per pipeline: measured value and error against the reference. Bold misses the target.")
+        out.append("")
+        out.append("| Case | Reference | Target | " + " | ".join(_md_cell(v) for v in variants) + " |")
+        out.append("|---|---:|---:|" + "---:|" * len(variants))
+        for g in groups:
+            by_variant = {c["variant"]: c for c in g}
+            first = g[0]
+            units = f" {first['units']}" if first.get("units") else ""
+            cells = []
+            for v in variants:
+                c = by_variant.get(v)
+                if c is None:
+                    cells.append("")
+                elif c.get("measured") is None:
+                    cells.append("**failed**")
+                else:
+                    text = f"{_num(c['measured'])} ({_err(c)})" if _err(c) else _num(c["measured"])
+                    cells.append(f"**{text}**" if c["status"] == "miss" else text)
+            label = first["label"].split(RUN_FAILED)[0]
+            out.append(f"| {_md_cell(label)} | {_num(first.get('reference'))}{units} | {_target(first)} | " + " | ".join(cells) + " |")
+    return out
+
+
+_PIPELINE_ORDER = ("SA", "LES", "SST", "SST + PLIC")
+
+
+def _pipeline_rank(variant: str) -> tuple:
+    return (_PIPELINE_ORDER.index(variant) if variant in _PIPELINE_ORDER else len(_PIPELINE_ORDER), variant)
+
+
+def closure_comparison(suites: list[dict]) -> list[dict]:
+    """Per suite and per set of pipelines run on the same cases: how many cases each pipeline brings
+    within target, and its median absolute error over the cases every pipeline of the set produced a
+    number for. Like for like, so a pipeline that only finished the easy cases cannot look better."""
+    rows = []
+    for s in suites:
+        sets: dict[tuple, list[list[dict]]] = {}
+        for g in _variant_groups(s["checks"]):
+            if len(g) > 1 and all(c["kind"] == "rel" and "target" in c for c in g):
+                sets.setdefault(tuple(sorted({c["variant"] for c in g}, key=_pipeline_rank)), []).append(g)
+        for variants, groups in sets.items():
+            complete = [g for g in groups if all(c.get("error") is not None for c in g)]
+            by_variant = {}
+            for v in variants:
+                errs = sorted(abs(c["error"]) for g in complete for c in g if c["variant"] == v)
+                mid = len(errs) // 2
+                by_variant[v] = {
+                    "met": sum(1 for g in groups for c in g if c["variant"] == v and c["status"] == "met"),
+                    "failed": sum(1 for g in groups for c in g if c["variant"] == v and c.get("error") is None),
+                    "median_abs_error": (errs[mid] if len(errs) % 2 else 0.5 * (errs[mid - 1] + errs[mid])) if errs else None,
+                }
+            rows.append({"suite": s["id"], "variants": list(variants), "cases": len(groups), "compared": len(complete), "by_variant": by_variant})
+    return rows
+
+
+def _miss_size(c: dict) -> float:
+    """How far past its target a missed check is, as a ratio, for sorting the gap list."""
+    got = c.get("measured") if c["kind"] == "bound" else abs(c.get("error") or 0.0)
+    t = c["target"]
+    if got is None or not t:
+        return float("inf")
+    return got / t if c["op"] == "<=" else t / max(got, 1e-300)
+
+
+def render(card: dict) -> str:
+    L: list[str] = []
+    add = L.append
+    add("# Validation scorecard")
+    add("")
+    add("<!-- Generated by `python3 scripts/scorecard.py render` from validation/scorecard.json. Do not edit by hand. -->")
+    add("")
+    add(
+        "Every number here was measured by a runner under `scripts/` and scored against a reference. "
+        "Re-run with `python3 scripts/scorecard.py all` (see [README](README.md#scorecard)); "
+        "`python3 scripts/scorecard.py stale` lists suites whose solver sources have changed since they were measured."
+    )
+    add("")
+    add("A target is an accuracy goal, not a regression bound: a miss means the solver is not yet within the goal for that benchmark. "
+        "Targets come from `validation/baselines.json`. Rows marked — are reported without a target.")
+    add("")
+
+    # --- summary ---
+    summary = card["summary"]
+    add("## Summary")
+    add("")
+    add("Accuracy targets met, by what the solver is compared against:")
+    add("")
+    add("| Solver | " + " | ".join(reg.REF_LABEL[r] for r in reg.REF_KINDS) + " |")
+    add("|---|" + "---:|" * len(reg.REF_KINDS))
+    for solver in reg.SOLVER_TITLE:
+        cells = summary["targets_by_solver"].get(solver)
+        if not cells or solver == "multi":
+            continue
+        row = [f"{cells[r]['met']} / {cells[r]['total']}" if r in cells else "" for r in reg.REF_KINDS]
+        add(f"| {reg.SOLVER_TITLE[solver]} | " + " | ".join(row) + " |")
+    t = summary["targets"]
+    add("| **All** | " + " | ".join(f"**{t[r]['met']} / {t[r]['total']}**" for r in reg.REF_KINDS) + " |")
+    add("")
+    counts = summary["suites"]
+    parts = [f"{counts[st]} {label}" for st, label in (("ok", "ran clean"), ("failed", "failed"), ("timeout", "timed out"), ("skipped", "skipped"), ("not_run", "not yet run")) if counts.get(st)]
+    add(f"Suites: {', '.join(parts)}.")
+    add("")
+
+    # --- suite status ---
+    add("## Suites")
+    add("")
+    add("`+` after a commit: the suite's runner or solver sources had edits not yet in that commit when it was measured. "
+        "`scorecard.py stale` compares content, not commits, so it stays correct either way.")
+    add("")
+    add("| Suite | Runner | Run | Wall time | Log lines pass / fail | Targets met | Measured at |")
+    add("|---|---|---|---:|---:|---:|---|")
+    for s in card["suites"]:
+        run = s["run"]
+        scored = [c for c in s["checks"] if c["status"] != "info"]
+        met = sum(c["status"] == "met" for c in scored)
+        when = ""
+        if run.get("git_sha"):
+            when = f"{run.get('started_utc', '')[:10]} at `{run['git_sha'][:7]}`{'+' if run.get('sources_dirty') else ''}"
+        wall = f"{run['wall_s']:.0f} s" if "wall_s" in run else ""
+        lines = s.get("status_lines") or {}
+        line_cell = f"{lines.get('pass', 0)} / {lines.get('fail', 0)}" if lines.get("pass") or lines.get("fail") else ""
+        add(f"| [{s['id']}](#{s['id']}) | `{s['script']}` | {_RUN_MARK[run['status']]} | {wall} | {line_cell} | {f'{met} / {len(scored)}' if scored else ''} | {when} |")
+    add("")
+
+    # --- pipelines side by side ---
+    comparison = closure_comparison(card["suites"])
+    if comparison:
+        add("## Pipelines compared")
+        add("")
+        add("Cases a suite ran with more than one turbulence closure or interface scheme. Each cell is targets met out of the cases run, "
+            "then the median absolute error over the cases where every pipeline in that row produced a number.")
+        add("")
+        columns = sorted({v for r in comparison for v in r["variants"]}, key=_pipeline_rank)
+        add(f"| Suite | Cases | {' | '.join(columns)} |")
+        add(f"|---|---:|{'---:|' * len(columns)}")
+        for r in comparison:
+            cells = []
+            for v in columns:
+                b = r["by_variant"].get(v)
+                if b is None:
+                    cells.append("")
+                    continue
+                cell = f"{b['met']} / {r['cases']}"
+                if b["median_abs_error"] is not None:
+                    cell += f" · {100 * b['median_abs_error']:.1f}%"
+                if b["failed"]:
+                    cell += f" · {b['failed']} failed"
+                cells.append(cell)
+            add(f"| [{r['suite']}](#{r['suite']}) | {r['cases']} | {' | '.join(cells)} |")
+        add("")
+
+    # --- gap list ---
+    misses = [(s, c) for s in card["suites"] for c in s["checks"] if c["status"] == "miss"]
+    add("## Missed targets")
+    add("")
+    if misses:
+        add(f"{len(misses)} in all, largest overshoot first. The ratio is how many times past its target the measurement is.")
+        add("")
+        add("| Suite | Check | Measured | Reference | Error | Target | × target |")
+        add("|---|---|---:|---:|---:|---:|---:|")
+        ranked = sorted(misses, key=lambda sc: -_miss_size(sc[1]))
+        for s, c in ranked[:MAX_GAP_ROWS]:
+            label = _md_cell(c["label"] + (f" ({c['variant']})" if c.get("variant") else ""))
+            add(f"| [{s['id']}](#{s['id']}) | {label} | {_num(c.get('measured'))} | {_num(c.get('reference'))} | {_err(c)} | {_target(c)} | {_miss_size(c):.1f} |")
+        if len(ranked) > MAX_GAP_ROWS:
+            add("")
+            add(f"{len(ranked) - MAX_GAP_ROWS} smaller misses are not listed here; each is marked in its suite's table below.")
+    else:
+        add("None.")
+    add("")
+
+    # --- per suite ---
+    add("## Results by suite")
+    for s in card["suites"]:
+        run = s["run"]
+        add("")
+        add(f"### {s['id']}")
+        add("")
+        add(f"{s['title']}.")
+        add("")
+        if run["status"] == "not_run":
+            add("Not yet run.")
+            continue
+        if run["status"] == "skipped":
+            add(f"Skipped: {run.get('skip_reason', '')}.")
+            continue
+        add(f"`{run.get('command', '')}`")
+        add("")
+        if run["status"] != "ok":
+            add(f"**The runner {_RUN_MARK[run['status']].strip('*')}** (exit code {run.get('exit_code')}), so the numbers below may be incomplete.")
+            add("")
+            if s.get("log_tail"):
+                add("```text")
+                L.extend(s["log_tail"])
+                add("```")
+                add("")
+        if "extract_error" in s:
+            add(f"**Results could not be read:** {s['extract_error']}")
+            add("")
+        failing = (s.get("status_lines") or {}).get("failing") or []
+        if failing:
+            add("Log lines the runner marked as failing:")
+            add("")
+            for text in failing:
+                add(f"- {text}")
+            add("")
+        lines = s.get("status_lines") or {}
+        if s["checks"]:
+            L.extend(_check_table(s["checks"]))
+        elif lines.get("pass") or lines.get("fail"):
+            add(f"No structured results yet; this suite is tracked by its exit code and its log: {lines.get('pass', 0)} checks passed, {lines.get('fail', 0)} failed.")
+        else:
+            add("No structured results yet; this suite is tracked by its exit code only.")
+    add("")
+    return "\n".join(L)
+
+
+def cmd_render(_args) -> int:
+    text = render(_load(SCORECARD_JSON))
+    _write_text_atomic(SCORECARD_MD, text)
+    print(f"wrote {SCORECARD_MD}")
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------
+# check, stale, diff, list
+# ---------------------------------------------------------------------------------------------
+
+
+def registry_problems() -> list[str]:
+    problems = []
+    registered = {s.script for s in reg.SUITES}
+    on_disk = {os.path.basename(p) for pat in ("validate_*.py", "run_*.py") for p in glob.glob(_abs(f"scripts/{pat}"))}
+    for script in sorted(on_disk - registered - set(reg.EXCLUDED)):
+        problems.append(f"scripts/{script} is neither a suite in scorecard_suites.SUITES nor listed in EXCLUDED")
+    for script in sorted((registered | set(reg.EXCLUDED)) - on_disk):
+        problems.append(f"scorecard_suites.py names scripts/{script}, which does not exist")
+    ids = [s.id for s in reg.SUITES]
+    for dup in sorted({i for i in ids if ids.count(i) > 1}):
+        problems.append(f"duplicate suite id {dup}")
+    for s in reg.SUITES:
+        if s.solver not in reg.SOLVER_SOURCES or s.solver not in reg.SOLVER_TITLE:
+            problems.append(f"suite {s.id} has unknown solver group {s.solver}")
+        if s.extract and not s.raw_path:
+            problems.append(f"suite {s.id} has an extractor but no result file")
+    return problems
+
+
+def cmd_check(_args) -> int:
+    problems = registry_problems()
+    if os.path.isfile(_abs(SCORECARD_JSON)):
+        recorded = _load(SCORECARD_JSON)
+        fresh = build_scorecard()
+        if recorded != json.loads(json.dumps(fresh)):
+            problems.append(f"{SCORECARD_JSON} does not match the recorded results; run `python3 scripts/scorecard.py score render`")
+        if os.path.isfile(_abs(SCORECARD_MD)):
+            with open(_abs(SCORECARD_MD), encoding="utf-8") as f:
+                md = f.read()
+        else:
+            md = ""
+        if md != render(recorded):
+            problems.append(f"{SCORECARD_MD} does not match {SCORECARD_JSON}; run `python3 scripts/scorecard.py render`")
+        for s in fresh["suites"]:
+            if "extract_error" in s:
+                problems.append(f"suite {s['id']}: {s['extract_error']}")
+    else:
+        problems.append(f"{SCORECARD_JSON} is missing; run `python3 scripts/scorecard.py score render`")
+    for p in problems:
+        print(f"ERROR: {p}", file=sys.stderr)
+    if not problems:
+        print(f"scorecard OK: {len(reg.SUITES)} suites registered, {len(reg.EXCLUDED)} runners excluded, {SCORECARD_JSON} and {SCORECARD_MD} in sync.")
+    return 1 if problems else 0
+
+
+def stale_suites() -> list[tuple[str, str]]:
+    """(suite id, reason) for every suite whose recorded run no longer describes the current sources."""
+    out = []
+    for suite in reg.SUITES:
+        run_path = f"{RUNS_DIR}/{suite.id}.json"
+        if not os.path.isfile(_abs(run_path)):
+            out.append((suite.id, "never run"))
+            continue
+        meta = _load(run_path)
+        if meta["status"] == "skipped":
+            out.append((suite.id, f"skipped ({meta.get('skip_reason', '')})"))
+            continue
+        if meta.get("sources_digest") == sources_digest(suite):
+            continue
+        # The digest decides; git, where the recorded commit is available, names the files.
+        sha = meta.get("git_sha", "")
+        changed = _git("diff", "--name-only", sha, "--", *source_files(suite)).splitlines() if sha else []
+        if changed:
+            shown = ", ".join(changed[:3]) + (f" and {len(changed) - 3} more" if len(changed) > 3 else "")
+            out.append((suite.id, f"sources changed since it was measured at {sha[:7]}: {shown}"))
+        else:
+            out.append((suite.id, f"sources changed since it was measured ({meta.get('started_utc', '')[:10]})"))
+    return out
+
+
+def cmd_stale(args) -> int:
+    stale = stale_suites()
+    for sid, why in stale:
+        print(f"{sid}: {why}")
+    if not stale:
+        print("every suite was measured on the current solver sources")
+    if args.ids:
+        print(",".join(sid for sid, _ in stale))
+    return 1 if stale and args.strict else 0
+
+
+def cmd_diff(args) -> int:
+    with open(args.old, encoding="utf-8") as f:
+        old = json.load(f)
+    if args.new:
+        with open(args.new, encoding="utf-8") as f:
+            new = json.load(f)
+    else:
+        new = _load(SCORECARD_JSON)
+    # Check ids are unique within a suite only (two suites may both report `suboff.rest_buoyancy`).
+    old_checks = {f"{s['id']}/{c['id']}": c for s in old["suites"] for c in s["checks"]}
+    new_checks = {f"{s['id']}/{c['id']}": c for s in new["suites"] for c in s["checks"]}
+    flips, moves = [], []
+    for cid, c in new_checks.items():
+        o = old_checks.get(cid)
+        if o is None:
+            continue
+        if o["status"] != c["status"]:
+            flips.append((cid, o, c))
+        a, b = o.get("error", o.get("measured")), c.get("error", c.get("measured"))
+        if a is not None and b is not None and abs(b - a) > args.min_move * max(abs(a), abs(b), 1e-12):
+            moves.append((cid, a, b, c))
+    print(f"checks: {len(old_checks)} -> {len(new_checks)}; added {len(new_checks.keys() - old_checks.keys())}, removed {len(old_checks.keys() - new_checks.keys())}")
+    for cid, o, c in flips:
+        print(f"  {o['status']:>4} -> {c['status']:<4} {cid}  ({_err(o) or _num(o.get('measured'))} -> {_err(c) or _num(c.get('measured'))})")
+    if not args.flips_only:
+        for cid, a, b, c in sorted(moves, key=lambda m: -abs(m[2] - m[1])):
+            if c["kind"] == "rel" and "error" in c:
+                print(f"  moved {cid}: {100 * a:+.1f}% -> {100 * b:+.1f}%")
+            else:
+                print(f"  moved {cid}: {_num(a)} -> {_num(b)}")
+    for sid in sorted({s["id"] for s in new["suites"]}):
+        o = next((s for s in old["suites"] if s["id"] == sid), None)
+        n = next(s for s in new["suites"] if s["id"] == sid)
+        if o and o["run"]["status"] != n["run"]["status"]:
+            print(f"  suite {sid}: {o['run']['status']} -> {n['run']['status']}")
+    return 0
+
+
+def cmd_list(_args) -> int:
+    for s in reg.SUITES:
+        needs = []
+        if s.no_metal_args is None:
+            needs.append("Metal")
+        if s.bricks:
+            needs.append(f"bricks: {', '.join(s.bricks)}")
+        scored = "scored" if s.extract else "status only"
+        print(f"{s.id:24s} {s.tier:5s} {scored:12s} scripts/{s.script} {' '.join(s.args)}" + (f"   [{'; '.join(needs)}]" if needs else ""))
+    print(f"\n{len(reg.SUITES)} suites; {len(reg.EXCLUDED)} runners excluded:")
+    for script, why in reg.EXCLUDED.items():
+        print(f"  scripts/{script}: {why}")
+    return 0
+
+
+def scorecard_files() -> list[str]:
+    """Everything a refreshed scorecard consists of, as repo-relative paths to commit together."""
+    fixed = sorted({s.result_path for s in reg.SUITES if s.result_path and os.path.isfile(_abs(s.result_path))})
+    return [SCORECARD_JSON, SCORECARD_MD, RUNS_DIR, RAW_DIR, *fixed]
+
+
+def cmd_files(_args) -> int:
+    print("\n".join(scorecard_files()))
+    return 0
+
+
+def cmd_all(args) -> int:
+    rc = cmd_run(args)
+    return max(rc, cmd_score(args), cmd_render(args))
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def add_run_args(p):
+        p.add_argument("--only", default="", help="comma-separated suite ids (default: all)")
+        p.add_argument("--tier", choices=("fast", "full"), default="full", help="`fast` keeps to suites that need no GPU")
+        p.add_argument("--stale", action="store_true", help="only suites that `stale` lists: never run, skipped, or measured on different sources")
+        p.add_argument("--fail-fast", action="store_true", help="stop at the first suite that fails")
+
+    add_run_args(sub.add_parser("run", help="run suites and record their results"))
+    add_run_args(sub.add_parser("all", help="run, then score, then render"))
+    sub.add_parser("score", help="score recorded results into validation/scorecard.json")
+    sub.add_parser("render", help="render validation/SCORECARD.md")
+    sub.add_parser("check", help="verify the registry, scorecard.json and SCORECARD.md are consistent")
+    p = sub.add_parser("stale", help="list suites whose solver sources changed since they were run")
+    p.add_argument("--strict", action="store_true", help="exit 1 if any suite is stale")
+    p.add_argument("--ids", action="store_true", help="also print the stale ids as one comma-separated line, for `run --only`")
+    p = sub.add_parser("diff", help="compare two scorecards")
+    p.add_argument("old")
+    p.add_argument("new", nargs="?", default="")
+    p.add_argument("--min-move", type=float, default=0.05, help="report checks whose error moved by more than this fraction")
+    p.add_argument("--flips-only", action="store_true")
+    sub.add_parser("list", help="list registered suites")
+    sub.add_parser("files", help="list the files a refreshed scorecard consists of, to stage after a run")
+    sub.add_parser("rescan", help="re-read verdict lines from the logs kept under validation/results/scorecard/logs/")
+    args = ap.parse_args()
+    return globals()[f"cmd_{args.cmd}"](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,146 @@
+{
+ "suite": "stretched_grid",
+ "started_utc": "2026-12-28T01:47:33Z",
+ "git_sha": "775cb907989e6ea23d02b3a5a04a9ae7eeb272c8",
+ "sources_dirty": false,
+ "sources_digest": "bfe95619549e3aa7f116",
+ "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
+ "lam_bin_pinned": true,
+ "host": {
+  "os": "Darwin 24.6.0",
+  "machine": "arm64",
+  "cpu": "Apple M4 Max",
+  "mem_gb": 36
+ },
+ "command": "python3 scripts/validate_stretched_grid.py --json-out validation/results/scorecard/raw/stretched_grid.json",
+ "wall_s": 416.8,
+ "exit_code": 0,
+ "status": "ok",
+ "status_lines": [
+  {
+   "status": "pass",
+   "text": "if1_sdf_stretched_plic_advect | C99 vs Metal max_rel=7.819e-06"
+  },
+  {
+   "status": "pass",
+   "text": "if2_sdf_stretched_mom_sa_predict | C99 vs Metal max_rel=4.748e-09"
+  },
+  {
+   "status": "pass",
+   "text": "if2_sdf_stretched_mom_les_predict | C99 vs Metal max_rel=4.748e-09"
+  },
+  {
+   "status": "pass",
+   "text": "if2_sdf_stretched_mom_sst_predict | C99 vs Metal max_rel=2.083e-07"
+  },
+  {
+   "status": "pass",
+   "text": "if2_sdf_stretched_mom_sst_visc | C99 vs Metal max_rel=2.083e-07"
+  },
+  {
+   "status": "pass",
+   "text": "if3_sdf_stretched_prgh_rhs_init | C99 vs Metal max_rel=1.709e-07"
+  },
+  {
+   "status": "pass",
+   "text": "if4_sdf_stretched_prgh_mg | C99 vs Metal max_rel=1.899e-08"
+  },
+  {
+   "status": "pass",
+   "text": "if4_sdf_stretched_prgh_poisson_pcg | C99 vs Metal max_rel=2.371e-07"
+  },
+  {
+   "status": "pass",
+   "text": "if5_sdf_stretched_vel_correct | C99 vs Metal max_rel=9.497e-09"
+  },
+  {
+   "status": "pass",
+   "text": "if5_sdf_stretched_vof_vel_step | C99 vs Metal max_rel=1.154e-06"
+  },
+  {
+   "status": "pass",
+   "text": "if5_sdf_stretched_plic_vof_vel_step | C99 vs Metal max_rel=5.139e-06"
+  },
+  {
+   "status": "pass",
+   "text": "if6_sdf_stretched_two_phase_forces | C99 vs Metal max_rel=4.738e-09"
+  },
+  {
+   "status": "pass",
+   "text": "sk1_stretched_plic_advect | C99 vs Metal max_rel=2.066e-06"
+  },
+  {
+   "status": "pass",
+   "text": "sk2_stretched_mom_sa_predict | C99 vs Metal max_rel=4.748e-09"
+  },
+  {
+   "status": "pass",
+   "text": "sk2_stretched_mom_sst_predict | C99 vs Metal max_rel=2.083e-07"
+  },
+  {
+   "status": "pass",
+   "text": "sk2_stretched_mom_sst_visc | C99 vs Metal max_rel=2.083e-07"
+  },
+  {
+   "status": "pass",
+   "text": "sk3_stretched_prgh_rhs_init | C99 vs Metal max_rel=1.709e-07"
+  },
+  {
+   "status": "pass",
+   "text": "sk4_stretched_prgh_mg | C99 vs Metal max_rel=2.374e-08"
+  },
+  {
+   "status": "pass",
+   "text": "sk4_stretched_prgh_poisson_pcg | C99 vs Metal max_rel=2.365e-07"
+  },
+  {
+   "status": "pass",
+   "text": "sk5_stretched_vel_correct | C99 vs Metal max_rel=9.497e-09"
+  },
+  {
+   "status": "pass",
+   "text": "sk5_stretched_vof_vel_step | C99 vs Metal max_rel=5.698e-07"
+  },
+  {
+   "status": "pass",
+   "text": "sk6_stretched_forces_moments | C99 vs Metal max_rel=7.588e-08"
+  },
+  {
+   "status": "pass",
+   "text": "IF-Stretched-SST | 10+10 aux-checkpoint diff=0.000e+00"
+  },
+  {
+   "status": "pass",
+   "text": "SK-Stretched-SST | 10+10 aux-checkpoint diff=0.000e+00"
+  },
+  {
+   "status": "pass",
+   "text": "Newton-3rd oblique wall shear if2_sdf_stretched_mom_sst_predict | sink=0.20559 N vs if6=0.20559 N (rel=3.981e-06)"
+  },
+  {
+   "status": "pass",
+   "text": "Newton-3rd oblique wall shear if2_sdf_stretched_mom_sst_visc | sink=0.20559 N vs if6=0.20559 N (rel=3.981e-06)"
+  },
+  {
+   "status": "pass",
+   "text": "Uniform-limit if5_sdf_stretched_vel_correct | max_rel=0.000e+00"
+  },
+  {
+   "status": "pass",
+   "text": "Uniform-limit if5_sdf_stretched_plic_vof_vel_step | max_rel=7.230e-26"
+  },
+  {
+   "status": "pass",
+   "text": "Uniform-limit if2_sdf_stretched_mom_sst_predict | max_rel=1.078e-13"
+  },
+  {
+   "status": "pass",
+   "text": "Uniform-limit sk2_stretched_mom_sst_predict | max_rel=0.000e+00"
+  },
+  {
+   "status": "pass",
+   "text": "Uniform-limit sk1_stretched_plic_advect | max_rel=0.000e+00"
+  }
+ ],
+ "result_sha256": "a80706ce958bc338566c791fa8ecc2f62c9350d4758730ded129a4d4b23273dc"
+}

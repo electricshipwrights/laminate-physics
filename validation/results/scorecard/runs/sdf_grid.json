@@ -1,0 +1,34 @@
+{
+ "suite": "sdf_grid",
+ "started_utc": "2026-12-28T00:00:42Z",
+ "git_sha": "7c46fb121fcfc213726e382c55bc971794c10d90",
+ "sources_dirty": false,
+ "sources_digest": "bb813c5b8c0433e2efd4",
+ "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
+ "lam_bin_pinned": true,
+ "host": {
+  "os": "Darwin 24.6.0",
+  "machine": "arm64",
+  "cpu": "Apple M4 Max",
+  "mem_gb": 36
+ },
+ "command": "python3 scripts/validate_sdf_grid_convergence.py --strict",
+ "wall_s": 699.0,
+ "exit_code": 2,
+ "status": "failed",
+ "status_lines": [],
+ "log_tail": [
+  "==============================================================================================",
+  "STUDY E: Settled interFoam SDF H105 + Piercing T-Strut, 3x grid, SA (takes several minutes)",
+  "==============================================================================================",
+  "Foil resolution: 48.0 cells per chord",
+  "3.0x SA/12p | drag  185.74 N (halves 186.17 / 185.30) | lift  348.94 N | L/D 1.879 | dVol 1.19%",
+  "==============================================================================================",
+  "STUDY F: Settled interFoam SDF Wigley Hull (Fn = 0.25) in a wide, deep tank, 1x grid, SA",
+  "==============================================================================================",
+  "1.0x SA/12p | drag   2.76 N (halves 2.78 / 2.74) | Ct 0.00387 (reference about 0.0049) | dVol 0.01%",
+  "SDF grid-convergence gate FAILED:",
+  "  Study E 3.0x_sa_12p dVol=1.19% > 0.50%",
+  "  Study F 1.0x_sa_12p settled Ct=0.00387 outside [0.0047, 0.0056]"
+ ]
+}

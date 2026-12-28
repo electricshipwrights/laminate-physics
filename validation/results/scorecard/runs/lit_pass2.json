@@ -1,0 +1,21 @@
+{
+ "suite": "lit_pass2",
+ "started_utc": "2026-12-28T01:38:32Z",
+ "git_sha": "775cb907989e6ea23d02b3a5a04a9ae7eeb272c8",
+ "sources_dirty": false,
+ "sources_digest": "f23615490f075404c6b5",
+ "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
+ "lam_bin_pinned": true,
+ "host": {
+  "os": "Darwin 24.6.0",
+  "machine": "arm64",
+  "cpu": "Apple M4 Max",
+  "mem_gb": 36
+ },
+ "command": "python3 scripts/validate_literature_pass2.py --json-out validation/results/scorecard/raw/lit_pass2.json",
+ "wall_s": 539.9,
+ "exit_code": 0,
+ "status": "ok",
+ "status_lines": [],
+ "result_sha256": "adbe670f4087c3568d858cb0858ebaf935ec4d96edd61cd9f373ecd8cd009010"
+}
