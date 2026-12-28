@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use lam_artifacts::{MeshArtifact, SdfBrickArtifact, StationsSpec, TableArtifact, VbsHullSpec};
+use lam_cad::{CadImporter, TessellationOptions};
 use lam_hydro::{EquilibriumConfig, GzSweepConfig, HydroOptConfig, HydrostaticsSolver, VbsHullSolver};
 use lam_opt::LbfgsConfig;
 use lam_rt::Runtime;
@@ -186,10 +187,42 @@ fn default_ssaa() -> u32 {
 fn default_true() -> bool {
     true
 }
+fn default_cad_rel_tol() -> f64 {
+    5e-4
+}
+fn default_cad_max_tris() -> usize {
+    4_000_000
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op")]
 pub enum WorkflowStep {
+    /// Import a STEP (`.step`/`.stp`), IGES (`.iges`/`.igs`), or Rhino 3DM (`.3dm`) CAD file; binds `MeshArtifact` under `id`.
+    #[serde(rename = "cad.import")]
+    CadImport {
+        #[serde(default)]
+        id: Option<String>,
+        path: PathBuf,
+        #[serde(default)]
+        out: Option<PathBuf>,
+        #[serde(default)]
+        tol: f64,
+        #[serde(default = "default_cad_rel_tol")]
+        rel_tol: f64,
+        #[serde(default)]
+        max_edge: f64,
+        #[serde(default = "default_cad_max_tris")]
+        max_triangles: usize,
+        #[serde(default)]
+        to_metres: bool,
+        #[serde(default)]
+        mirror_y: bool,
+        #[serde(default)]
+        flip_all: bool,
+        #[serde(default = "default_true")]
+        heal: bool,
+    },
+
     /// Generate a reference `.stations.json` hull (`barge` or `wigley`) in memory and/or on disk.
     #[serde(rename = "hydro.preset")]
     HydroPreset {
@@ -420,6 +453,7 @@ pub enum WorkflowStep {
 impl WorkflowStep {
     pub fn op_name(&self) -> &'static str {
         match self {
+            Self::CadImport { .. } => "cad.import",
             Self::HydroPreset { .. } => "hydro.preset",
             Self::HullSolve { .. } => "hull.solve",
             Self::SdfBake { .. } => "sdf.bake",
@@ -437,7 +471,8 @@ impl WorkflowStep {
 
     pub fn step_id(&self) -> Option<&str> {
         match self {
-            Self::HydroPreset { id, .. }
+            Self::CadImport { id, .. }
+            | Self::HydroPreset { id, .. }
             | Self::HullSolve { id, .. }
             | Self::SdfBake { id, .. }
             | Self::SdfInspect { id, .. }
@@ -584,7 +619,8 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
             WorkflowStep::ViewPlot { table, .. } => {
                 check_ref(table, "table")?;
             }
-            WorkflowStep::HydroPreset { .. }
+            WorkflowStep::CadImport { .. }
+            | WorkflowStep::HydroPreset { .. }
             | WorkflowStep::HullSolve { .. }
             | WorkflowStep::ViewSnapshot { .. } => {}
         }
@@ -687,7 +723,16 @@ pub fn run_workflow(
                 .and_then(|s| s.mesh.clone())
                 .ok_or_else(|| format!("step `${id}` did not produce a MeshArtifact"))
         } else {
-            MeshArtifact::read_stl(&resolve_in(Path::new(src)))
+            let p = resolve_in(Path::new(src));
+            if crate::is_cad_extension(&p) {
+                let mut opts = TessellationOptions::default();
+                opts.to_metres = true;
+                CadImporter::import_mesh_artifact(&p, &opts)
+                    .map_err(|e| e.to_string())
+                    .map(|(m, _)| m)
+            } else {
+                MeshArtifact::read_stl(&p)
+            }
         }
     };
 
@@ -734,6 +779,50 @@ pub fn run_workflow(
         let mut slot = ArtifactSlot::default();
 
         let result_json: Value = match step {
+            WorkflowStep::CadImport {
+                path,
+                out,
+                tol,
+                rel_tol,
+                max_edge,
+                max_triangles,
+                to_metres,
+                mirror_y,
+                flip_all,
+                heal,
+                ..
+            } => {
+                let mut opts = TessellationOptions::default();
+                opts.tolerance = *tol;
+                opts.relative_tolerance = *rel_tol;
+                opts.max_edge = *max_edge;
+                opts.max_triangles = *max_triangles;
+                opts.to_metres = *to_metres;
+                opts.mirror_y = *mirror_y;
+                opts.flip_all = *flip_all;
+                opts.heal = *heal;
+
+                let src_path = resolve_in(path);
+                let (mesh, summary) = CadImporter::import_mesh_artifact(&src_path, &opts)
+                    .map_err(|e| format!("step #{idx} (`{op}`): {e}"))?;
+                let audit = mesh.audit();
+                let stl_out = if let Some(p) = out {
+                    let dst = resolve_out(p);
+                    mesh.write_binary_stl(&dst)?;
+                    slot.mesh_path = Some(dst.clone());
+                    Some(dst)
+                } else {
+                    None
+                };
+                slot.mesh = Some(mesh);
+                json!({
+                    "input": src_path,
+                    "stl": stl_out,
+                    "summary": summary,
+                    "mesh_audit": audit,
+                })
+            }
+
             WorkflowStep::HydroPreset {
                 kind,
                 length,

@@ -507,6 +507,90 @@ if_connected = true
     assert!(steps[4]["result"]["summary"]["max_gz_m"].as_f64().unwrap() > 0.05);
     assert!(wf_out.join("gz_opt.table.json").is_file());
 
+    // 8. Pure-Rust CAD import (`cad.import` -> `sdf.bake` -> `sdf.inspect`) on STEP + Rhino 3DM fixtures!
+    let step_fixture = PathBuf::from("lam_cad/Tests/CadImportTests/Fixtures/nsph.step");
+    let rhino_fixture = PathBuf::from("lam_cad/Tests/CadImportTests/Fixtures/cylinder.3dm");
+    if step_fixture.is_file() && rhino_fixture.is_file() {
+        let cad_stl = tmp.join("cylinder.stl");
+        let cad_out = Command::new(&bin)
+            .args([
+                "--json",
+                "cad",
+                "import",
+                rhino_fixture.to_str().unwrap(),
+                "-o",
+                cad_stl.to_str().unwrap(),
+                "--rel-tol",
+                "1e-3",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            cad_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&cad_out.stderr)
+        );
+        let cad_json: serde_json::Value = serde_json::from_slice(&cad_out.stdout).unwrap();
+        let cyl_vol = std::f64::consts::PI * 2.25 * 4.0;
+        let got_vol = cad_json["summary"]["signed_volume"].as_f64().unwrap();
+        assert!(
+            (got_vol / cyl_vol - 1.0).abs() < 5e-3,
+            "cylinder.3dm vol={got_vol} expected {cyl_vol}"
+        );
+        assert_eq!(cad_json["mesh_audit"]["is_watertight"], true);
+
+        let cad_wf = tmp.join("cad_to_sdf.workflow.toml");
+        let abs_step = fs::canonicalize(&step_fixture).unwrap();
+        fs::write(
+            &cad_wf,
+            format!(
+                r#"
+name = "cad_step_to_sdf"
+
+[[step]]
+op = "cad.import"
+id = "cad_sphere"
+path = {:?}
+rel_tol = 1e-3
+
+[[step]]
+op = "sdf.bake"
+id = "sphere_sdf"
+mesh = "$cad_sphere"
+resolution = 32
+
+[[step]]
+op = "sdf.inspect"
+id = "sphere_probes"
+brick = "$sphere_sdf"
+probes = [[0.0, 0.0, 0.0], [7.0, 0.0, 0.0]]
+"#,
+                abs_step.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let cad_wf_out = Command::new(&bin)
+            .args(["--json", "run", cad_wf.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            cad_wf_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&cad_wf_out.stderr)
+        );
+        let cad_wf_json: serde_json::Value = serde_json::from_slice(&cad_wf_out.stdout).unwrap();
+        let csteps = cad_wf_json["steps"].as_array().unwrap();
+        // nsph.step is a rational NURBS sphere of radius 5 centered at origin:
+        // phi(0,0,0) < -1.0 (inside), phi(7,0,0) ~ +2.0 (outside)
+        let phi_center = csteps[2]["result"]["probes"][0]["phi"].as_f64().unwrap();
+        let phi_outside = csteps[2]["result"]["probes"][1]["phi"].as_f64().unwrap();
+        assert!(phi_center < -1.0, "expected inside sphere, got {phi_center}");
+        assert!(
+            (phi_outside - 2.0).abs() < 0.2,
+            "expected ~2.0 outside r=5 sphere, got {phi_outside}"
+        );
+    }
+
     let _ = fs::remove_dir_all(&tmp);
     let _ = HullStation {
         x: 0.0,

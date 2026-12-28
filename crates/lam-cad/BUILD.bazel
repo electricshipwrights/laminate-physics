@@ -1,0 +1,30 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "lam_cad",
+    srcs = glob(["src/*.rs"]),
+    crate_name = "lam_cad",
+    edition = "2024",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//crates/lam-artifacts:lam_artifacts",
+        "@crates//:schemars",
+        "@crates//:serde",
+    ],
+)
+
+rust_test(
+    name = "lam_cad_test",
+    size = "medium",
+    srcs = ["tests/cad_import_tests.rs"],
+    data = ["//lam_cad:fixtures"],
+    edition = "2024",
+    tags = [
+        "fast",
+        "rust",
+    ],
+    deps = [
+        ":lam_cad",
+        "//crates/lam-artifacts:lam_artifacts",
+    ],
+)
