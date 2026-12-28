@@ -1,13 +1,37 @@
-load("//bazel:lam.bzl", "lam_py_test")
+load("@rules_rust//rust:defs.bzl", "rust_library")
+load("//bazel:lam.bzl", "lam_objc_static_lib", "lam_py_test")
 
 exports_files([
     "lam.bzl",
     "lam_repo.bzl",
     "lam_build_tool.py",
+    "lam_rust_archive.py",
     "lam_test_runner.py",
     "check_build_sync.py",
     "check_lamp_guides.py",
 ])
+
+lam_objc_static_lib(
+    name = "lam_rt_metal_host",
+    src = "@lam_compiler//:lam_rt_metal_host.m",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+rust_library(
+    name = "lam_rt",
+    srcs = ["@lam_compiler//:lam_rt_lib.rs"],
+    crate_name = "lam_rt",
+    edition = "2024",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@crates//:serde",
+        "@crates//:serde_json",
+    ] + select({
+        "@platforms//os:macos": [":lam_rt_metal_host"],
+        "//conditions:default": [],
+    }),
+)
 
 lam_py_test(
     name = "build_graph_sync_test",

@@ -68,6 +68,21 @@ jobs:
       - name: Compile Swift 6 + Metal bindings for all 16 corpora
         run: bazel test --config=swift //...
 
+  rust:
+    name: Rust CLI, workflow runner & solver crates (rules_rust + C99)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+          cache-scope: rust
+
+      - name: Build lamx and run Rust solver & workflow.toml E2E tests
+        run: bazel test --compilation_mode=opt --config=rust //...
+
   check-seakeeping-c-emu:
     name: Seakeeping primal checks (emulated F32)
     runs-on: ubuntu-latest

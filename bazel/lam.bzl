@@ -1,4 +1,8 @@
-"""Starlark build & test rules for Laminate v2 solvers, kernels, pipelines, and Python tests."""
+"""Starlark build & test rules for Laminate v2 solvers, kernels, pipelines, Rust crates, and Python tests."""
+
+load("@rules_cc//cc:defs.bzl", "CcInfo", "cc_common")
+load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolchain")
+load("@rules_rust//rust:defs.bzl", "rust_library")
 
 LamLibraryInfo = provider(
     doc = "Transitive Laminate `.lam`/`.lay` source files.",
@@ -203,6 +207,238 @@ lam_lamp_compile = rule(
         "_host_fingerprint": attr.label(
             default = Label("@lam_host_toolchain//:fingerprint.txt"),
             allow_single_file = True,
+        ),
+    },
+)
+
+# ---------------------------------------------------------------------------
+# 2c. lam_rust_codegen & lam_rust_native_lib (hermetic Rust + C99/Metal rules)
+# ---------------------------------------------------------------------------
+
+LamRustGenInfo = provider(
+    doc = "Generated `-target rust` directory and typed `bindings.rs` file.",
+    fields = {
+        "gen_dir": "TreeArtifact directory produced by `lam compile -target rust`.",
+        "bindings_rs": "Extracted `bindings.rs` File for `rust_library`.",
+    },
+)
+
+def _lam_rust_codegen_impl(ctx):
+    bundle_name = ctx.attr.bundle_name or ctx.label.name
+    gen_dir = ctx.actions.declare_directory(ctx.label.name + "_dir")
+    bindings_rs = ctx.actions.declare_file(ctx.label.name + "_bindings.rs")
+    lam_bin = ctx.executable._lam
+    corpus = ctx.file.corpus
+    inputs = depset(
+        direct = [ctx.file._laminate_toml, lam_bin, corpus],
+        transitive = [_collect_lam_srcs(ctx.attr.deps)],
+    )
+    args = ctx.actions.args()
+    args.add("compile")
+    args.add("-target", "rust")
+    args.add("-bundle", bundle_name)
+    if ctx.attr.rust_type:
+        args.add("-rust-type", ctx.attr.rust_type)
+    args.add("-out", gen_dir.path)
+    args.add(corpus.path)
+
+    env = {}
+    if ctx.attr.gomemlimit:
+        env["GOMEMLIMIT"] = ctx.attr.gomemlimit
+
+    ctx.actions.run(
+        executable = lam_bin,
+        arguments = [args],
+        inputs = inputs,
+        outputs = [gen_dir],
+        env = env,
+        use_default_shell_env = True,
+        mnemonic = "LamRustCompile",
+        progress_message = "Compiling Rust/C99/Metal bundle %s from %s" % (bundle_name, corpus.short_path),
+    )
+    ctx.actions.run_shell(
+        inputs = [gen_dir],
+        outputs = [bindings_rs],
+        arguments = [gen_dir.path, bindings_rs.path],
+        command = 'cp -f "$1/bindings.rs" "$2"',
+        mnemonic = "LamRustExtractBindings",
+    )
+    return [
+        DefaultInfo(files = depset([bindings_rs])),
+        LamRustGenInfo(gen_dir = gen_dir, bindings_rs = bindings_rs),
+    ]
+
+lam_rust_codegen = rule(
+    implementation = _lam_rust_codegen_impl,
+    attrs = {
+        "bundle_name": attr.string(default = ""),
+        "rust_type": attr.string(default = ""),
+        "corpus": attr.label(allow_single_file = [".lay"], mandatory = True),
+        "deps": attr.label_list(providers = [LamLibraryInfo]),
+        "gomemlimit": attr.string(default = "5GiB"),
+        "_lam": attr.label(
+            default = Label("@lam_compiler//:lam"),
+            allow_single_file = True,
+            executable = True,
+            cfg = "exec",
+        ),
+        "_laminate_toml": attr.label(
+            default = Label("//:laminate.toml"),
+            allow_single_file = True,
+        ),
+    },
+)
+
+def _lam_rust_native_lib_impl(ctx):
+    gen_info = ctx.attr.gen[LamRustGenInfo]
+    gen_dir = gen_info.gen_dir
+    archive = ctx.actions.declare_file("lib%s.a" % ctx.label.name)
+    cc_toolchain = find_cc_toolchain(ctx)
+    feature_configuration = cc_common.configure_features(
+        ctx = ctx,
+        cc_toolchain = cc_toolchain,
+        requested_features = ctx.features,
+        unsupported_features = ctx.disabled_features,
+    )
+
+    args = ctx.actions.args()
+    args.add(ctx.file._archiver_script.path)
+    args.add("--gen-dir", gen_dir.path)
+    args.add("--out-archive", archive.path)
+    if cc_toolchain.compiler_executable:
+        args.add("--cc", cc_toolchain.compiler_executable)
+    if cc_toolchain.ar_executable:
+        args.add("--ar", cc_toolchain.ar_executable)
+    if ctx.attr.is_macos:
+        args.add("--macos")
+
+    ctx.actions.run(
+        executable = ctx.executable._python3,
+        arguments = [args],
+        inputs = depset(
+            direct = [gen_dir, ctx.file._archiver_script, ctx.file._host_fingerprint],
+            transitive = [cc_toolchain.all_files],
+        ),
+        outputs = [archive],
+        use_default_shell_env = True,
+        mnemonic = "LamRustNativeArchive",
+        progress_message = "Compiling C99/Metal static library for %s" % ctx.label.name,
+    )
+
+    lib_to_link = cc_common.create_library_to_link(
+        actions = ctx.actions,
+        cc_toolchain = cc_toolchain,
+        feature_configuration = feature_configuration,
+        static_library = archive,
+        alwayslink = False,
+    )
+    link_flags = ["-framework", "Foundation", "-framework", "Metal"] if ctx.attr.is_macos else ["-lm", "-lpthread"]
+    linker_input = cc_common.create_linker_input(
+        owner = ctx.label,
+        libraries = depset([lib_to_link]),
+        user_link_flags = link_flags,
+    )
+    linking_context = cc_common.create_linking_context(
+        linker_inputs = depset([linker_input]),
+    )
+    return [
+        DefaultInfo(files = depset([archive])),
+        CcInfo(linking_context = linking_context),
+    ]
+
+lam_rust_native_lib = rule(
+    implementation = _lam_rust_native_lib_impl,
+    toolchains = use_cc_toolchain(),
+    fragments = ["cpp"],
+    attrs = {
+        "gen": attr.label(providers = [LamRustGenInfo], mandatory = True),
+        "is_macos": attr.bool(default = False),
+        "_cc_toolchain": attr.label(default = Label("@bazel_tools//tools/cpp:current_cc_toolchain")),
+        "_archiver_script": attr.label(
+            default = Label("//bazel:lam_rust_archive.py"),
+            allow_single_file = True,
+        ),
+        "_host_fingerprint": attr.label(
+            default = Label("@lam_host_toolchain//:fingerprint.txt"),
+            allow_single_file = True,
+        ),
+        "_python3": attr.label(
+            default = Label("@lam_host_toolchain//:python3.sh"),
+            allow_single_file = True,
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+)
+
+def _lam_objc_static_lib_impl(ctx):
+    archive = ctx.actions.declare_file("lib%s.a" % ctx.label.name)
+    cc_toolchain = find_cc_toolchain(ctx)
+    feature_configuration = cc_common.configure_features(
+        ctx = ctx,
+        cc_toolchain = cc_toolchain,
+        requested_features = ctx.features,
+        unsupported_features = ctx.disabled_features,
+    )
+    args = ctx.actions.args()
+    args.add(ctx.file._archiver_script.path)
+    args.add("--objc-src", ctx.file.src.path)
+    args.add("--out-archive", archive.path)
+    args.add("--macos")
+    if cc_toolchain.compiler_executable:
+        args.add("--cc", cc_toolchain.compiler_executable)
+    if cc_toolchain.ar_executable:
+        args.add("--ar", cc_toolchain.ar_executable)
+
+    ctx.actions.run(
+        executable = ctx.executable._python3,
+        arguments = [args],
+        inputs = depset(
+            direct = [ctx.file.src, ctx.file._archiver_script, ctx.file._host_fingerprint],
+            transitive = [cc_toolchain.all_files],
+        ),
+        outputs = [archive],
+        use_default_shell_env = True,
+        mnemonic = "LamObjCArchive",
+        progress_message = "Compiling Objective-C Metal host archive for %s" % ctx.label.name,
+    )
+    lib_to_link = cc_common.create_library_to_link(
+        actions = ctx.actions,
+        cc_toolchain = cc_toolchain,
+        feature_configuration = feature_configuration,
+        static_library = archive,
+        alwayslink = False,
+    )
+    linker_input = cc_common.create_linker_input(
+        owner = ctx.label,
+        libraries = depset([lib_to_link]),
+        user_link_flags = ["-framework", "Foundation", "-framework", "Metal"],
+    )
+    return [
+        DefaultInfo(files = depset([archive])),
+        CcInfo(linking_context = cc_common.create_linking_context(linker_inputs = depset([linker_input]))),
+    ]
+
+lam_objc_static_lib = rule(
+    implementation = _lam_objc_static_lib_impl,
+    toolchains = use_cc_toolchain(),
+    fragments = ["cpp"],
+    attrs = {
+        "src": attr.label(allow_single_file = [".m"], mandatory = True),
+        "_cc_toolchain": attr.label(default = Label("@bazel_tools//tools/cpp:current_cc_toolchain")),
+        "_archiver_script": attr.label(
+            default = Label("//bazel:lam_rust_archive.py"),
+            allow_single_file = True,
+        ),
+        "_host_fingerprint": attr.label(
+            default = Label("@lam_host_toolchain//:fingerprint.txt"),
+            allow_single_file = True,
+        ),
+        "_python3": attr.label(
+            default = Label("@lam_host_toolchain//:python3.sh"),
+            allow_single_file = True,
+            executable = True,
+            cfg = "exec",
         ),
     },
 )
@@ -915,4 +1151,34 @@ def lam_corpus(
         tags = ["manual"] + extra_tags,
         target_compatible_with = ["@platforms//os:macos"],
         visibility = ["//visibility:public"],
+    )
+
+    rust_crate_stem = name.replace("-", "_")
+    lam_rust_codegen(
+        name = name + "_rust_gen",
+        bundle_name = rust_crate_stem,
+        corpus = lay,
+        deps = [":" + lib_name],
+        tags = ["manual"] + extra_tags,
+    )
+    lam_rust_native_lib(
+        name = name + "_rust_native",
+        gen = ":" + name + "_rust_gen",
+        is_macos = select({
+            "@platforms//os:macos": True,
+            "//conditions:default": False,
+        }),
+        tags = ["manual"] + extra_tags,
+    )
+    rust_library(
+        name = name + "_rust",
+        srcs = [":" + name + "_rust_gen"],
+        crate_name = "lam_gen_" + rust_crate_stem,
+        edition = "2024",
+        tags = ["manual"] + extra_tags,
+        visibility = ["//visibility:public"],
+        deps = [
+            "//bazel:lam_rt",
+            ":" + name + "_rust_native",
+        ],
     )

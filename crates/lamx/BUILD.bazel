@@ -1,0 +1,74 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+rust_binary(
+    name = "lamx",
+    srcs = [
+        "src/main.rs",
+        "src/stage_client.rs",
+        "src/workflow.rs",
+    ],
+    edition = "2024",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//bazel:lam_rt",
+        "//crates/lam-artifacts:lam_artifacts",
+        "//crates/lam-hydro:lam_hydro",
+        "//crates/lam-opt:lam_opt",
+        "//crates/lam-sdf:lam_sdf",
+        "@crates//:clap",
+        "@crates//:schemars",
+        "@crates//:serde",
+        "@crates//:serde_json",
+        "@crates//:toml",
+    ],
+)
+
+rust_test(
+    name = "e2e_slice_test",
+    size = "medium",
+    srcs = ["tests/e2e_slice.rs"],
+    data = [":lamx"],
+    edition = "2024",
+    env = {
+        "LAMX_BIN": "$(rootpath :lamx)",
+    },
+    tags = [
+        "fast",
+        "rust",
+    ],
+    deps = [
+        "//bazel:lam_rt",
+        "//crates/lam-artifacts:lam_artifacts",
+        "//crates/lam-hydro:lam_hydro",
+        "//crates/lam-opt:lam_opt",
+        "//crates/lam-sdf:lam_sdf",
+        "@crates//:serde_json",
+    ],
+)
+
+rust_test(
+    name = "e2e_slice_metal_test",
+    size = "medium",
+    srcs = ["tests/e2e_slice.rs"],
+    data = [":lamx"],
+    edition = "2024",
+    env = {
+        "LAMX_BIN": "$(rootpath :lamx)",
+        "LAMX_REQUIRE_METAL": "1",
+    },
+    tags = [
+        "exclusive-if-local",
+        "metal",
+        "no-remote-cache",
+        "no-sandbox",
+    ],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        "//bazel:lam_rt",
+        "//crates/lam-artifacts:lam_artifacts",
+        "//crates/lam-hydro:lam_hydro",
+        "//crates/lam-opt:lam_opt",
+        "//crates/lam-sdf:lam_sdf",
+        "@crates//:serde_json",
+    ],
+)

@@ -21,6 +21,7 @@ test:c99 --test_tag_filters=c99
 test:metal --test_tag_filters=metal
 test:grad --test_tag_filters=grad,-slow
 test:swift --test_tag_filters=swift
+test:rust --test_tag_filters=rust,-metal
 test:focused --test_tag_filters=focused,-slow
 test:validation --test_tag_filters=validation,-slow
 test:fixtures --test_tag_filters=fixtures

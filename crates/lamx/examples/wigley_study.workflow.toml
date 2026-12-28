@@ -1,0 +1,82 @@
+# End-to-end Wigley monohull CAD -> two-level SDFBrick -> hydrostatics -> @grad optimization study.
+# Run with:
+#   lamx --json run crates/lamx/examples/wigley_study.workflow.toml --out-dir /tmp/wigley_study
+
+name = "wigley_design_study"
+
+[[step]]
+op = "hull.solve"
+id = "hull"
+preset = "wigley"
+length = 4.0
+beam = 0.8
+draft = 0.25
+freeboard = 0.20
+u_samples = 33
+v_samples = 21
+n_stations = 11
+stl = "wigley.stl"
+stations = "wigley.stations.json"
+
+[[step]]
+op = "sdf.bake"
+id = "sdf"
+mesh = "$hull"
+resolution = 64
+sym_y = true
+out = "wigley_mesh.sdf"
+
+[[step]]
+op = "sdf.inspect"
+id = "sdf_probes"
+brick = "$sdf"
+probes = [[0.0, 0.0, -0.05], [0.0, 0.6, 0.0]]
+
+[[step]]
+op = "hydro.eq"
+id = "eq_baseline"
+stations = "$hull"
+disp = 0.22
+lcg = 0.0
+kg = -0.05
+
+[[step]]
+op = "hydro.opt"
+id = "opt"
+stations = "$hull"
+zwl = 0.0
+min_scale = 0.75
+max_scale = 1.25
+smoothness = 0.05
+max_iters = 20
+check_fd = true
+out = "wigley_opt.stations.json"
+
+[[step]]
+op = "hydro.gz"
+id = "gz_optimized"
+stations = "$opt"
+disp = 0.22
+lcg = 0.0
+kg = -0.05
+heel_min = 0.0
+heel_max = 60.0
+n_heels = 25
+out = "wigley_opt_gz.table.json"
+csv = "wigley_opt_gz.csv"
+
+[[step]]
+op = "view.mesh"
+mesh = "$hull"
+window_id = "wigley_3d"
+title = "Wigley Variational B-Spline Hull"
+if_connected = true
+
+[[step]]
+op = "view.plot"
+table = "$gz_optimized"
+x = "heel_deg"
+y = "gz_m"
+window_id = "wigley_gz"
+title = "Optimized Wigley Free-Trim GZ"
+if_connected = true

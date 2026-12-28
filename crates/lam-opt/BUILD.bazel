@@ -1,0 +1,13 @@
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+rust_library(
+    name = "lam_opt",
+    srcs = ["src/lib.rs"],
+    crate_name = "lam_opt",
+    edition = "2024",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@crates//:schemars",
+        "@crates//:serde",
+    ],
+)
