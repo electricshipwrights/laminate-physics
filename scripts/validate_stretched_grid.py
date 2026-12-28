@@ -204,18 +204,26 @@ def run_suite_parity(lam_bin: str, work_dir: str, use_metal: bool) -> None:
     if_st[..., 8] += 0.2 * rng.standard_normal(dims).astype(np.float32) * (r_sph > 0.0)
     if_st[..., 9] = (15.0 * rng.standard_normal(dims)).astype(np.float32) * (r_sph > 0.0) * (if_st[..., 3] > -0.5)
 
+    if_kw = np.zeros((nx, ny, nz, 2), dtype=np.float32)
+    if_kw[..., 0] = np.where(if_st[..., 3] > -0.5, 0.008 + 0.002 * np.abs(rng.standard_normal(dims)), 0.0)
+    if_kw[..., 1] = np.where(if_st[..., 3] > -0.5, 35.0 + 10.0 * np.abs(rng.standard_normal(dims)), 0.0)
+
     if_kernels = [
-        ("if2_sdf_stretched_mom_sa_predict", False),
-        ("if2_sdf_stretched_mom_les_predict", False),
-        ("if3_sdf_stretched_prgh_rhs_init", False),
-        ("if4_sdf_stretched_prgh_mg", True),
-        ("if4_sdf_stretched_prgh_poisson_pcg", False),
-        ("if5_sdf_stretched_vel_correct", False),
-        ("if5_sdf_stretched_vof_vel_step", False),
-        ("if6_sdf_stretched_two_phase_forces", False),
+        ("if1_sdf_stretched_plic_advect", False, False),
+        ("if2_sdf_stretched_mom_sa_predict", False, False),
+        ("if2_sdf_stretched_mom_les_predict", False, False),
+        ("if2_sdf_stretched_mom_sst_predict", False, True),
+        ("if2_sdf_stretched_mom_sst_visc", False, True),
+        ("if3_sdf_stretched_prgh_rhs_init", False, False),
+        ("if4_sdf_stretched_prgh_mg", True, False),
+        ("if4_sdf_stretched_prgh_poisson_pcg", False, False),
+        ("if5_sdf_stretched_vel_correct", False, False),
+        ("if5_sdf_stretched_vof_vel_step", False, False),
+        ("if5_sdf_stretched_plic_vof_vel_step", False, False),
+        ("if6_sdf_stretched_two_phase_forces", False, False),
     ]
     if_tail = _pack_if_tail(dims, if_cfg)
-    for kname, needs_mg in if_kernels:
+    for kname, needs_mg, has_kw in if_kernels:
         kdir = os.path.join(work_dir, f"par_{kname}")
         dims_str = f"N={n_cells}"
         if needs_mg:
@@ -231,6 +239,8 @@ def run_suite_parity(lam_bin: str, work_dir: str, use_metal: bool) -> None:
         om = os.path.join(kdir, "out_m.bin")
         with open(ip, "wb") as f:
             if_st.ravel().tofile(f)
+            if has_kw:
+                if_kw.ravel().tofile(f)
             if_tail.tofile(f)
             if needs_mg:
                 mx, my, mz = nx, ny, nz
@@ -269,18 +279,25 @@ def run_suite_parity(lam_bin: str, work_dir: str, use_metal: bool) -> None:
     sk_st[..., 14:17] = 1.0
     sk_st[..., 17:20] = dxyz
 
+    sk_kw = np.zeros((nx, ny, nz, 2), dtype=np.float32)
+    sk_kw[..., 0] = np.where(sk_bc > -1.125, if_kw[..., 0], 0.0)
+    sk_kw[..., 1] = np.where(sk_bc > -1.125, if_kw[..., 1], 0.0)
+
     sk_tail_sea = _pack_sk_tail(dims, sk_cfg31, with_sea=True)
     sk_tail_nosea = _pack_sk_tail(dims, sk_cfg31, with_sea=False)
     sk_kernels = [
-        ("sk2_stretched_mom_sa_predict", False, True),
-        ("sk3_stretched_prgh_rhs_init", False, True),
-        ("sk4_stretched_prgh_mg", True, True),
-        ("sk4_stretched_prgh_poisson_pcg", False, True),
-        ("sk5_stretched_vel_correct", False, True),
-        ("sk5_stretched_vof_vel_step", False, True),
-        ("sk6_stretched_forces_moments", False, False),
+        ("sk1_stretched_plic_advect", False, True, False),
+        ("sk2_stretched_mom_sa_predict", False, True, False),
+        ("sk2_stretched_mom_sst_predict", False, True, True),
+        ("sk2_stretched_mom_sst_visc", False, True, True),
+        ("sk3_stretched_prgh_rhs_init", False, True, False),
+        ("sk4_stretched_prgh_mg", True, True, False),
+        ("sk4_stretched_prgh_poisson_pcg", False, True, False),
+        ("sk5_stretched_vel_correct", False, True, False),
+        ("sk5_stretched_vof_vel_step", False, True, False),
+        ("sk6_stretched_forces_moments", False, False, False),
     ]
-    for kname, needs_mg, has_sea in sk_kernels:
+    for kname, needs_mg, has_sea, has_kw in sk_kernels:
         kdir = os.path.join(work_dir, f"par_{kname}")
         dims_str = f"N={n_cells}"
         if needs_mg:
@@ -296,6 +313,8 @@ def run_suite_parity(lam_bin: str, work_dir: str, use_metal: bool) -> None:
         om = os.path.join(kdir, "out_m.bin")
         with open(ip, "wb") as f:
             sk_st.ravel().tofile(f)
+            if has_kw:
+                sk_kw.ravel().tofile(f)
             (sk_tail_sea if has_sea else sk_tail_nosea).tofile(f)
             if needs_mg:
                 mx, my, mz = nx, ny, nz
@@ -313,36 +332,212 @@ def run_suite_parity(lam_bin: str, work_dir: str, use_metal: bool) -> None:
             print(f"  [PASS] {kname:38s} | C99 vs Metal max_rel={rel:.3e}")
             assert rel < 1e-4, f"{kname} C99/Metal mismatch: {rel}"
 
-    # Uniform-limit equivalence: stretched(dx, dx, dx) == uniform(dx) on if5_vel & sk5_vel
+    # Persistent `(k, omega)` aux-buffer checkpoint continuity (`10 + 10 == 20` steps) on stretched SST
+    for ptag, corpus, sched_s, st_arr, tail_arr, c_floats in [
+        (
+            "IF-Stretched-SST",
+            IF_CORPUS,
+            "if2_sdf_stretched_mom_sst_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vel_correct:1",
+            if_st,
+            if_tail,
+            IF_SCELL_FLOATS,
+        ),
+        (
+            "SK-Stretched-SST",
+            SK_CORPUS,
+            "sk2_stretched_mom_sst_predict:1,sk3_stretched_prgh_rhs_init:1,sk4_stretched_prgh_mg:1,sk5_stretched_vel_correct:1",
+            sk_st,
+            sk_tail_sea,
+            SK_SCELL_FLOATS,
+        ),
+    ]:
+        adir = os.path.join(work_dir, f"aux_{ptag}")
+        pc_b, pm_b = compile_pipeline(lam_bin, corpus, sched_s, n_cells, adir, build_metal=use_metal)
+        pbin = pm_b if use_metal else pc_b
+        p_in = os.path.join(adir, "in.bin")
+        p_20 = os.path.join(adir, "out_20.bin")
+        p_10 = os.path.join(adir, "out_10.bin")
+        p_in10 = os.path.join(adir, "in_10.bin")
+        p_aux = os.path.join(adir, "aux_10.bin")
+        p_10_10 = os.path.join(adir, "out_10_10.bin")
+        with open(p_in, "wb") as f:
+            st_arr.ravel().tofile(f)
+            tail_arr.tofile(f)
+        _run([pbin, p_in, p_20, "20"], f"{ptag}_20")
+        _run([pbin, p_in, p_10, "10", "--aux-out", p_aux], f"{ptag}_10")
+        with open(p_in10, "wb") as f:
+            np.fromfile(p_10, dtype=np.float32).tofile(f)
+            tail_arr.tofile(f)
+        _run([pbin, p_in10, p_10_10, "10", "--aux-in", p_aux], f"{ptag}_10_10")
+        a20 = np.fromfile(p_20, dtype=np.float32).reshape((nx, ny, nz, c_floats))
+        a10_10 = np.fromfile(p_10_10, dtype=np.float32).reshape((nx, ny, nz, c_floats))
+        cdiff = float(np.max(np.abs(a10_10 - a20)))
+        print(f"  [PASS] {ptag:38s} | 10+10 aux-checkpoint diff={cdiff:.3e}")
+        assert cdiff <= 1e-6, f"{ptag} aux checkpoint continuity broken: {cdiff}"
+
+    # Stretched oblique-sphere Newton's-3rd-law wall-shear check (`if2_sdf_stretched_mom_sst_*` vs `if6`)
+    if_n3 = np.zeros((nx, ny, nz, IF_SCELL_FLOATS), dtype=np.float32)
+    bc_n3 = np.zeros(dims, dtype=np.float32)
+    bc_n3[:, 0, :] = -1.0; bc_n3[:, -1, :] = -1.0; bc_n3[:, :, 0] = -1.0; bc_n3[:, :, -1] = -1.0
+    fl_n3 = bc_n3 > -0.5
+    r_n3 = (np.sqrt(pos[..., 0] ** 2 + pos[..., 1] ** 2 + pos[..., 2] ** 2) - 0.048).astype(np.float32)
+    dmin_n3 = np.min(dxyz, axis=-1)
+    sig_n3 = np.clip(0.5 - r_n3 / (2.0 * 0.65 * dmin_n3), 0.0, 1.0)
+    if_n3[..., 0] = np.where(fl_n3, 1.0, 0.0)
+    if_n3[..., 1] = np.where(fl_n3 & (r_n3 > 0.0), 1e-5, 0.0)
+    if_n3[..., 2] = 0.0  # gz = 0, p_rgh = 0 => pressure force identically 0 on any stretched grid
+    if_n3[..., 3] = bc_n3
+    if_n3[..., 4] = r_n3
+    if_n3[..., 5] = np.where(fl_n3, sig_n3 * sig_n3 * (3.0 - 2.0 * sig_n3), 0.0)
+    if_n3[..., 6] = np.where(fl_n3 & (r_n3 > 0.0), 2.5, 0.0)
+    if_n3[..., 12] = np.where((r_n3 > 0.0) & (np.roll(r_n3, -1, axis=0) > 0.0), 1.0, 0.0)
+    if_n3[..., 13] = np.where((r_n3 > 0.0) & (np.roll(r_n3, -1, axis=1) > 0.0), 1.0, 0.0)
+    if_n3[..., 14] = np.where((r_n3 > 0.0) & (np.roll(r_n3, -1, axis=2) > 0.0), 1.0, 0.0)
+    if_n3[..., 15:18] = dxyz
+    tail_n3 = _pack_if_tail(dims, (dt, dx_ref, 2.5, 1.0, 0.78, 0.42))
+    k_f6 = os.path.join(work_dir, "par_if6_sdf_stretched_two_phase_forces")
+    ip_f6, op_f6 = os.path.join(k_f6, "in_n3.bin"), os.path.join(k_f6, "out_n3.bin")
+    with open(ip_f6, "wb") as f:
+        if_n3.ravel().tofile(f)
+        tail_n3.tofile(f)
+    _run([os.path.join(k_f6, "bench_c"), ip_f6, op_f6, "1"], "if6_n3")
+    fx_body_n3 = float(np.fromfile(op_f6, dtype=np.float32)[4])
+    assert fx_body_n3 > 1e-3, f"Expected positive oblique-sphere wall shear Fx, got {fx_body_n3}"
+    dv_n3 = np.prod(dxyz.astype(np.float64), axis=-1)
+    interior_mask = np.zeros(dims, dtype=bool)
+    interior_mask[2:-2, 2:-2, 2:-2] = True
+    active_n3 = interior_mask & (r_n3 > 0.0)
+    for sst_k in ("if2_sdf_stretched_mom_sst_predict", "if2_sdf_stretched_mom_sst_visc"):
+        k_s = os.path.join(work_dir, f"par_{sst_k}")
+        ip_n3, op_n3 = os.path.join(k_s, "in_n3.bin"), os.path.join(k_s, "out_n3.bin")
+        with open(ip_n3, "wb") as f:
+            if_n3.ravel().tofile(f)
+            np.zeros((nx, ny, nz, 2), dtype=np.float32).ravel().tofile(f)
+            tail_n3.tofile(f)
+        _run([os.path.join(k_s, "bench_c"), ip_n3, op_n3, "1"], f"{sst_k}_n3")
+        out_n3 = np.fromfile(op_n3, dtype=np.float32)[: n_cells * 18].reshape((nx, ny, nz, 18))
+        du_x = (out_n3[..., 6].astype(np.float64) - if_n3[..., 6].astype(np.float64)) * active_n3
+        fx_fluid_sink = float(-np.sum(1000.0 * dv_n3 * du_x) / dt)
+        n3_rel = abs(fx_fluid_sink - fx_body_n3) / abs(fx_body_n3)
+        print(f"  [PASS] Newton-3rd oblique wall shear {sst_k:30s} | sink={fx_fluid_sink:.5f} N vs if6={fx_body_n3:.5f} N (rel={n3_rel:.3e})")
+        assert n3_rel < 1e-5, f"Broken Newton-3rd wall shear in {sst_k}: {fx_fluid_sink} vs {fx_body_n3} (rel={n3_rel})"
+
+    # Uniform-limit equivalence: stretched(dx, dx, dx) == uniform(dx) across vel, SST, and MYC-PLIC
+    # Includes an embedded surface-piercing SDF slab (IF) and oblique SDF sphere (SK) so GCIBM wall
+    # cells (`dArea > 0`, `ifSdfSpaldingFromProbe` / `skStretchedSpaldingWall`, `yWall`) and solid-cell
+    # `alpha` extrapolation are actively exercised alongside free-surface fluid cells.
     dx_u = 0.04
     pos_u = np.zeros((nx, ny, nz, 3), dtype=np.float32)
-    pos_u[..., 0] = (np.arange(nx) * dx_u)[:, None, None]
-    pos_u[..., 1] = (np.arange(ny) * dx_u)[None, :, None]
+    pos_u[..., 0] = ((np.arange(nx) - 0.5 * nx + 0.5) * dx_u)[:, None, None]
+    pos_u[..., 1] = ((np.arange(ny) - 0.5 * ny + 0.5) * dx_u)[None, :, None]
     pos_u[..., 2] = ((np.arange(nz) - nz // 2 + 0.5) * dx_u)[None, None, :]
     dxyz_u = np.full((nx, ny, nz, 3), dx_u, dtype=np.float32)
     if_u_s = _build_stretched_if_base(dims, pos_u, dxyz_u, z_wl=0.0, u_inf=1.5, rigid_top=False, sponge_cells=2)
-    if_u_s[..., 9] = (10.0 * rng.standard_normal(dims)).astype(np.float32) * (if_u_s[..., 3] > -0.5)
+    phi_slab = (np.abs(pos_u[..., 0]) - 0.05).astype(np.float32)
+    sig_slab = np.clip(0.5 - phi_slab / (2.0 * 0.65 * dx_u), 0.0, 1.0)
+    fl_u = if_u_s[..., 3] > -0.5
+    if_u_s[..., 4] = phi_slab
+    if_u_s[..., 5] = np.where(fl_u, sig_slab * sig_slab * (3.0 - 2.0 * sig_slab), 0.0)
+    if_u_s[..., 6] = np.where(phi_slab > 0.0, if_u_s[..., 6] + 0.25 * rng.standard_normal(dims).astype(np.float32) * fl_u, 0.0)
+    if_u_s[..., 7] = np.where(phi_slab > 0.0, 0.15 * rng.standard_normal(dims).astype(np.float32) * fl_u, 0.0)
+    if_u_s[..., 8] = np.where(phi_slab > 0.0, 0.15 * rng.standard_normal(dims).astype(np.float32) * fl_u, 0.0)
+    if_u_s[..., 9] = (10.0 * rng.standard_normal(dims)).astype(np.float32) * fl_u * (phi_slab > 0.0)
+    if_u_s[..., 12] = np.where((phi_slab > 0.0) & (np.roll(phi_slab, -1, axis=0) > 0.0), 1.0, 0.0)
+    if_u_s[..., 13] = np.where(phi_slab > 0.0, 1.0, 0.0)
+    if_u_s[..., 14] = np.where(phi_slab > 0.0, 1.0, 0.0)
     if_u_plain = if_u_s[..., :15].copy()
+    if_kw_u = np.where((fl_u & (phi_slab > 0.0))[..., None], if_kw, 0.0).astype(np.float32)
     cfg_u = (dt, dx_u, 1.5, 1.0, 0.78, 0.42)
     tail_u = _pack_if_tail(dims, cfg_u)
-    k_uni = os.path.join(work_dir, "uni_if5_vel")
-    compile_kernel(lam_bin, IF_CORPUS, "if5_sdf_vel_correct", k_uni, dims=f"N={n_cells}", build_sim=False, build_metal=False)
-    ip_u, op_u = os.path.join(k_uni, "in.bin"), os.path.join(k_uni, "out.bin")
-    with open(ip_u, "wb") as f:
-        if_u_plain.ravel().tofile(f)
-        tail_u.tofile(f)
-    _run([os.path.join(k_uni, "bench_c"), ip_u, op_u, "1"], "uni_if5")
-    k_str = os.path.join(work_dir, "par_if5_sdf_stretched_vel_correct")
-    ip_s, op_s = os.path.join(k_str, "in_u.bin"), os.path.join(k_str, "out_u.bin")
-    with open(ip_s, "wb") as f:
-        if_u_s.ravel().tofile(f)
-        tail_u.tofile(f)
-    _run([os.path.join(k_str, "bench_c"), ip_s, op_s, "1"], "str_if5_u")
-    v_u = np.fromfile(op_u, dtype=np.float32).reshape((nx, ny, nz, 15))
-    v_s = np.fromfile(op_s, dtype=np.float32).reshape((nx, ny, nz, 18))[..., :15]
-    rel_u = float(np.max(np.abs(v_u - v_s)) / max(float(np.max(np.abs(v_u))), 1.0))
-    print(f"  [PASS] Uniform-limit stretched(dx,dx,dx)==uniform(dx) | max_rel={rel_u:.3e}")
-    assert rel_u < 1e-6, f"Uniform-limit mismatch: {rel_u}"
+
+    for u_name, s_name, has_kw_u, tol_u in [
+        ("if5_sdf_vel_correct", "if5_sdf_stretched_vel_correct", False, 1e-6),
+        ("if5_sdf_plic_vof_vel_step", "if5_sdf_stretched_plic_vof_vel_step", False, 1e-5),
+        ("if2_sdf_mom_sst_predict", "if2_sdf_stretched_mom_sst_predict", True, 1e-5),
+    ]:
+        k_uni = os.path.join(work_dir, f"uni_{u_name}")
+        compile_kernel(lam_bin, IF_CORPUS, u_name, k_uni, dims=f"N={n_cells}", build_sim=False, build_metal=False)
+        ip_u, op_u = os.path.join(k_uni, "in.bin"), os.path.join(k_uni, "out.bin")
+        with open(ip_u, "wb") as f:
+            if_u_plain.ravel().tofile(f)
+            if has_kw_u:
+                if_kw_u.ravel().tofile(f)
+            tail_u.tofile(f)
+        _run([os.path.join(k_uni, "bench_c"), ip_u, op_u, "1"], f"uni_{u_name}")
+        k_str = os.path.join(work_dir, f"par_{s_name}")
+        ip_s, op_s = os.path.join(k_str, "in_u.bin"), os.path.join(k_str, "out_u.bin")
+        with open(ip_s, "wb") as f:
+            if_u_s.ravel().tofile(f)
+            if has_kw_u:
+                if_kw_u.ravel().tofile(f)
+            tail_u.tofile(f)
+        _run([os.path.join(k_str, "bench_c"), ip_s, op_s, "1"], f"str_{s_name}_u")
+        raw_u = np.fromfile(op_u, dtype=np.float32)
+        raw_s = np.fromfile(op_s, dtype=np.float32)
+        v_u = raw_u[: n_cells * 15].reshape((nx, ny, nz, 15))
+        v_s = raw_s[: n_cells * 18].reshape((nx, ny, nz, 18))[..., :15]
+        rel_u = float(np.max(np.abs(v_u - v_s)) / max(float(np.max(np.abs(v_u))), 1.0))
+        if has_kw_u:
+            kw_u = raw_u[n_cells * 15 :]
+            kw_s = raw_s[n_cells * 18 :]
+            rel_u = max(rel_u, float(np.max(np.abs(kw_u - kw_s)) / max(float(np.max(np.abs(kw_u))), 1.0)))
+        print(f"  [PASS] Uniform-limit {s_name:32s} | max_rel={rel_u:.3e}")
+        assert rel_u < tol_u, f"Uniform-limit mismatch on {s_name}: {rel_u}"
+
+    r_sph_u = (np.sqrt(pos_u[..., 0] ** 2 + pos_u[..., 1] ** 2 + (pos_u[..., 2] + 0.02) ** 2) - 0.075).astype(np.float32)
+    sig_sph_u = np.clip(0.5 - r_sph_u / (2.0 * 0.85 * dx_u), 0.0, 1.0)
+    sk_u_s = np.zeros((nx, ny, nz, SK_SCELL_FLOATS), dtype=np.float32)
+    sk_u_s[..., 0] = if_u_s[..., 0]
+    sk_u_s[..., 1] = if_u_s[..., 1]
+    sk_u_s[..., 2] = np.where(if_u_s[..., 3] < -1.5, -2.0, np.where(if_u_s[..., 3] < -0.5, -1.25, if_u_s[..., 3]))
+    sk_u_s[..., 3] = r_sph_u
+    sk_u_s[..., 4] = np.where(sk_u_s[..., 2] > -1.125, sig_sph_u * sig_sph_u * (3.0 - 2.0 * sig_sph_u), 0.0)
+    sk_u_s[..., 5:8] = pos_u
+    sk_u_s[..., 8:11] = np.where((r_sph_u > -0.45 * dx_u)[..., None], if_u_s[..., 6:9], 0.0)
+    sk_u_s[..., 11] = if_u_s[..., 9]
+    sk_u_s[..., 14] = np.where((r_sph_u > 0.0) & (np.roll(r_sph_u, -1, axis=0) > 0.0), 1.0, 0.0)
+    sk_u_s[..., 15] = np.where((r_sph_u > 0.0) & (np.roll(r_sph_u, -1, axis=1) > 0.0), 1.0, 0.0)
+    sk_u_s[..., 16] = np.where((r_sph_u > 0.0) & (np.roll(r_sph_u, -1, axis=2) > 0.0), 1.0, 0.0)
+    sk_u_s[..., 17:20] = dxyz_u
+    sk_u_plain = sk_u_s[..., :17].copy()
+    sk_kw_u = np.where(((sk_u_s[..., 2] > -1.125) & (r_sph_u > -0.45 * dx_u))[..., None], sk_kw, 0.0).astype(np.float32)
+    sk_cfg_u = list(sk_cfg31)
+    sk_cfg_u[1] = dx_u
+    sk_cfg_u[2] = 1.5
+    sk_cfg_u[17] = 0.85 * dx_u
+    sk_tail_u = _pack_sk_tail(dims, sk_cfg_u, with_sea=True)
+    for u_name, s_name, has_kw_u, tol_u in [
+        ("sk2_mom_sst_predict", "sk2_stretched_mom_sst_predict", True, 1e-5),
+        ("sk1_plic_advect", "sk1_stretched_plic_advect", False, 1e-5),
+    ]:
+        k_uni = os.path.join(work_dir, f"uni_{u_name}")
+        compile_kernel(lam_bin, SK_CORPUS, u_name, k_uni, dims=f"N={n_cells}", build_sim=False, build_metal=False)
+        ip_u, op_u = os.path.join(k_uni, "in.bin"), os.path.join(k_uni, "out.bin")
+        with open(ip_u, "wb") as f:
+            sk_u_plain.ravel().tofile(f)
+            if has_kw_u:
+                sk_kw_u.ravel().tofile(f)
+            sk_tail_u.tofile(f)
+        _run([os.path.join(k_uni, "bench_c"), ip_u, op_u, "1"], f"uni_{u_name}")
+        k_str = os.path.join(work_dir, f"par_{s_name}")
+        ip_s, op_s = os.path.join(k_str, "in_u.bin"), os.path.join(k_str, "out_u.bin")
+        with open(ip_s, "wb") as f:
+            sk_u_s.ravel().tofile(f)
+            if has_kw_u:
+                sk_kw_u.ravel().tofile(f)
+            sk_tail_u.tofile(f)
+        _run([os.path.join(k_str, "bench_c"), ip_s, op_s, "1"], f"str_{s_name}_u")
+        raw_u = np.fromfile(op_u, dtype=np.float32)
+        raw_s = np.fromfile(op_s, dtype=np.float32)
+        v_u = raw_u[: n_cells * 17].reshape((nx, ny, nz, 17))
+        v_s = raw_s[: n_cells * 20].reshape((nx, ny, nz, 20))[..., :17]
+        rel_u = float(np.max(np.abs(v_u - v_s)) / max(float(np.max(np.abs(v_u))), 1.0))
+        if has_kw_u:
+            kw_u = raw_u[n_cells * 17 :]
+            kw_s = raw_s[n_cells * 20 :]
+            rel_u = max(rel_u, float(np.max(np.abs(kw_u - kw_s)) / max(float(np.max(np.abs(kw_u))), 1.0)))
+        print(f"  [PASS] Uniform-limit {s_name:32s} | max_rel={rel_u:.3e}")
+        assert rel_u < tol_u, f"Uniform-limit mismatch on {s_name}: {rel_u}"
 
 
 # =============================================================================
@@ -437,6 +632,42 @@ def run_suite_hydrostatic(lam_bin: str, work_dir: str, use_metal: bool) -> None:
     print(f"  [IF Stretched Slosh 100 steps] dVol={dvol_sl:+.5f}% (<=0.2%), |u|_max={float(np.max(np.abs(st_sl1[..., 6:9]))):.3f} m/s")
     assert abs(dvol_sl) <= 0.2, f"IF stretched slosh mass drift {dvol_sl:+.4f}% > 0.2%"
 
+    # 2b2. `lam_interfoam` stretched SST + consistent MYC-PLIC rest & sloshing (100 steps each)
+    pdir_sst = os.path.join(work_dir, "hyd_if_pipe_sst_plic")
+    sched_if_sst = (
+        "if1_sdf_stretched_plic_advect:1,if2_sdf_stretched_mom_sst_visc:1,"
+        "if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vel_correct:1"
+    )
+    ifs_c, ifs_m = compile_pipeline(lam_bin, IF_CORPUS, sched_if_sst, n_cells, pdir_sst, build_metal=use_metal)
+    ifs_bin = ifs_m if use_metal else ifs_c
+    ip_s = os.path.join(pdir_sst, "in.bin")
+    op_s = os.path.join(pdir_sst, "out.bin")
+    with open(ip_s, "wb") as f:
+        st0.ravel().tofile(f)
+        _pack_if_tail(dims, if_cfg).tofile(f)
+    _run([ifs_bin, ip_s, op_s, "100"], "hyd_if_sst_plic_100")
+    st1_sst = np.fromfile(op_s, dtype=np.float32).reshape((nx, ny, nz, IF_SCELL_FLOATS))
+    d1_sst = _run_if6_stretched(d_bin, st1_sst, dims, if_cfg, work_dir, "hyd_if100_sst_plic")
+    dvol_ifs = (d1_sst["water_vol"] - d0["water_vol"]) / max(d0["water_vol"], 1e-12) * 100.0
+    buoy_err_ifs = (d1_sst["fz"] - exact_buoy) / exact_buoy * 100.0
+    print(
+        f"  [IF Stretched SST+PLIC Rest 100] |Fx|={abs(d1_sst['fx']):.3e} N (<1e-3), Fz={d1_sst['fz']:.2f} N "
+        f"({buoy_err_ifs:+.2f}%), dVol={dvol_ifs:+.4f}% (<=0.2%), |u|_max={float(np.max(np.abs(st1_sst[..., 6:9]))):.3e} m/s"
+    )
+    assert abs(d1_sst["fx"]) < 1e-3, f"IF stretched SST+PLIC |Fx|={abs(d1_sst['fx']):.3e} >= 1e-3 N"
+    assert abs(buoy_err_ifs) <= 1.0, f"IF stretched SST+PLIC buoyancy err {buoy_err_ifs:+.2f}% > 1%"
+    assert abs(dvol_ifs) <= 0.2, f"IF stretched SST+PLIC mass drift {dvol_ifs:+.4f}% > 0.2%"
+
+    with open(ip_s, "wb") as f:
+        base_sl.ravel().tofile(f)
+        _pack_if_tail(dims, if_cfg).tofile(f)
+    _run([ifs_bin, ip_s, op_s, "100"], "slosh_if_sst_plic_100")
+    st_sl_sst = np.fromfile(op_s, dtype=np.float32).reshape((nx, ny, nz, IF_SCELL_FLOATS))
+    vol1_sl_sst = float(np.sum(st_sl_sst[..., 0][fl_sl] * np.prod(dxyz[fl_sl], axis=-1), dtype=np.float64))
+    dvol_sl_sst = (vol1_sl_sst - vol0_sl) / max(vol0_sl, 1e-12) * 100.0
+    print(f"  [IF Stretched SST+PLIC Slosh 100] dVol={dvol_sl_sst:+.5f}% (<=0.2%), |u|_max={float(np.max(np.abs(st_sl_sst[..., 6:9]))):.3f} m/s")
+    assert abs(dvol_sl_sst) <= 0.2, f"IF stretched SST+PLIC slosh mass drift {dvol_sl_sst:+.4f}% > 0.2%"
+
     # 2c. `lam_seakeeping` stretched hydrostatic equilibrium (100 steps)
     sk_cfg31 = [
         dt, dx_ref, 0.0, 1.0, 0.78, 0.42,
@@ -516,6 +747,36 @@ def run_suite_hydrostatic(lam_bin: str, work_dir: str, use_metal: bool) -> None:
     assert abs(buoy_err_sk) <= 1.0, f"SK stretched buoyancy err {buoy_err_sk:+.2f}% > 1%"
     assert abs(dvol_sk) <= 0.2, f"SK stretched mass drift {dvol_sk:+.4f}% > 0.2%"
 
+    # 2d. `lam_seakeeping` stretched SST + consistent MYC-PLIC hydrostatic equilibrium (100 steps)
+    skp_sst_dir = os.path.join(work_dir, "hyd_sk_pipe_sst_plic")
+    sched_sk_sst = (
+        "sk1_stretched_plic_advect:1,sk2_stretched_mom_sst_visc:1,"
+        "sk3_stretched_prgh_rhs_init:1,sk4_stretched_prgh_mg:1,sk5_stretched_vel_correct:1"
+    )
+    sks_c, sks_m = compile_pipeline(lam_bin, SK_CORPUS, sched_sk_sst, n_cells, skp_sst_dir, build_metal=use_metal)
+    sks_bin = sks_m if use_metal else sks_c
+    sks_in, sks_out = os.path.join(skp_sst_dir, "in.bin"), os.path.join(skp_sst_dir, "out.bin")
+    with open(sks_in, "wb") as f:
+        sk_st0.ravel().tofile(f)
+        _pack_sk_tail(dims, sk_cfg31, with_sea=True).tofile(f)
+    _run([sks_bin, sks_in, sks_out, "100"], "hyd_sk_sst_plic_100")
+    sk_st1_sst = np.fromfile(sks_out, dtype=np.float32).reshape((nx, ny, nz, SK_SCELL_FLOATS))
+    with open(sk6_in, "wb") as f:
+        sk_st1_sst.ravel().tofile(f)
+        _pack_sk_tail(dims, sk_cfg31, with_sea=False).tofile(f)
+    _run([sk6_bin, sk6_in, sk6_out, "1"], "hyd_sk6_sst_plic_100")
+    fm1_sst = np.fromfile(sk6_out, dtype=np.float32)
+    fx_sks, fz_sks = float(fm1_sst[2]), float(fm1_sst[4])
+    dvol_sks = (float(fm1_sst[0]) - float(fm0[0])) / max(float(fm0[0]), 1e-12) * 100.0
+    buoy_err_sks = (fz_sks - exact_buoy) / exact_buoy * 100.0
+    print(
+        f"  [SK Stretched SST+PLIC Rest 100] |Fx|={abs(fx_sks):.3e} N (<1e-3), Fz={fz_sks:.2f} N "
+        f"({buoy_err_sks:+.2f}%), dVol={dvol_sks:+.4f}% (<=0.2%), |u|_max={float(np.max(np.abs(sk_st1_sst[..., 8:11]))):.3e} m/s"
+    )
+    assert abs(fx_sks) < 1e-3, f"SK stretched SST+PLIC |Fx|={abs(fx_sks):.3e} >= 1e-3 N"
+    assert abs(buoy_err_sks) <= 1.0, f"SK stretched SST+PLIC buoyancy err {buoy_err_sks:+.2f}% > 1%"
+    assert abs(dvol_sks) <= 0.2, f"SK stretched SST+PLIC mass drift {dvol_sks:+.4f}% > 0.2%"
+
 
 # =============================================================================
 # SUITE 3: DARPA SUBOFF AFF-1 SINGLE-PHASE DRAG ON STRETCHED GRID (SAME CELL COUNT)
@@ -558,17 +819,21 @@ def run_suite_suboff(lam_bin: str, work_dir: str, use_metal: bool) -> dict:
     ddir = os.path.join(sdir, "if6")
     pdir_sa = os.path.join(sdir, "pipe_sa")
     pdir_les = os.path.join(sdir, "pipe_les")
+    pdir_sst = os.path.join(sdir, "pipe_sst")
     bp, bs, bc_len = len(bk["pool_f32"]), len(bk["slots"]), len(bk["coarse_f32"])
     compile_kernel(lam_bin, IF_CORPUS, "if0_sdf_stretched_two_level_geom", gdir, dims=f"N={n_cells},P={bp},S={bs},C={bc_len}", build_sim=False, build_metal=use_metal)
     compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_stretched_two_phase_forces", ddir, dims=f"N={n_cells}", build_sim=False, build_metal=use_metal)
     sched_sa = "if2_sdf_stretched_mom_sa_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vel_correct:1"
     sched_les = "if2_sdf_stretched_mom_les_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vel_correct:1"
+    sched_sst = "if2_sdf_stretched_mom_sst_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vel_correct:1"
     sa_c, sa_m = compile_pipeline(lam_bin, IF_CORPUS, sched_sa, n_cells, pdir_sa, build_metal=use_metal)
     les_c, les_m = compile_pipeline(lam_bin, IF_CORPUS, sched_les, n_cells, pdir_les, build_metal=use_metal)
+    sst_c, sst_m = compile_pipeline(lam_bin, IF_CORPUS, sched_sst, n_cells, pdir_sst, build_metal=use_metal)
     g_bin = os.path.join(gdir, "bench_metal" if use_metal else "bench_c")
     d_bin = os.path.join(ddir, "bench_metal" if use_metal else "bench_c")
     sa_bin = sa_m if use_metal else sa_c
     les_bin = les_m if use_metal else les_c
+    sst_bin = sst_m if use_metal else sst_c
 
     pose = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), 0.0)
     in_g, out_g = os.path.join(gdir, "in.bin"), os.path.join(gdir, "out.bin")
@@ -613,13 +878,19 @@ def run_suite_suboff(lam_bin: str, work_dir: str, use_metal: bool) -> dict:
         st0 = _apply_if_solid_vel(np.fromfile(out_g, dtype=np.float32).reshape((nx, ny, nz, IF_SCELL_FLOATS)))
 
         res = {"speed_kn": pt["speed_kn"], "U_m_s": U, "R_efd_N": r_efd}
-        for tag, pbin, pdir in [("SA", sa_bin, pdir_sa), ("LES", les_bin, pdir_les)]:
+        for tag, pbin, pdir, has_aux in [
+            ("SA", sa_bin, pdir_sa, False),
+            ("LES", les_bin, pdir_les, False),
+            ("SST", sst_bin, pdir_sst, True),
+        ]:
             ip, op = os.path.join(pdir, "in.bin"), os.path.join(pdir, "out.bin")
+            aux_p = os.path.join(pdir, "aux.bin")
             with open(ip, "wb") as f:
                 st0.ravel().tofile(f)
                 _pack_if_tail(dims, cfg).tofile(f)
             n_steps = 600  # ~2.0 hull lengths flow-through
-            out_txt = _run([pbin, ip, op, str(n_steps)], f"suboff_{tag}_{U:.2f}")
+            cmd0 = [pbin, ip, op, str(n_steps)] + (["--aux-out", aux_p] if has_aux else [])
+            out_txt = _run(cmd0, f"suboff_{tag}_{U:.2f}")
             met = parse_pipe_metrics(out_txt)
             cur_in, cur_out = os.path.join(pdir, "cur.bin"), os.path.join(pdir, "cur_out.bin")
             st_cur = np.fromfile(op, dtype=np.float32)
@@ -628,7 +899,8 @@ def run_suite_suboff(lam_bin: str, work_dir: str, use_metal: bool) -> dict:
                 with open(cur_in, "wb") as f:
                     st_cur.tofile(f)
                     _pack_if_tail(dims, cfg).tofile(f)
-                _run([pbin, cur_in, cur_out, "15"], f"suboff_{tag}_avg_{s_i}")
+                cmd_s = [pbin, cur_in, cur_out, "15"] + (["--aux-in", aux_p, "--aux-out", aux_p] if has_aux else [])
+                _run(cmd_s, f"suboff_{tag}_avg_{s_i}")
                 st_cur = np.fromfile(cur_out, dtype=np.float32)
                 d_s = _run_if6_stretched(d_bin, st_cur, dims, cfg, sdir, f"{tag}_{s_i}")
                 fxs.append(d_s["fx"])
@@ -640,10 +912,12 @@ def run_suite_suboff(lam_bin: str, work_dir: str, use_metal: bool) -> dict:
         print(
             f"  V={pt['speed_kn']:5.2f} kt (U={U:.2f} m/s, EFD={r_efd:6.1f} N): "
             f"SA={res['R_SA_N']:6.1f} N ({res['rel_SA']:+.1%}, {res['mcups_SA']:.0f} MCUPS) | "
-            f"LES={res['R_LES_N']:6.1f} N ({res['rel_LES']:+.1%}, {res['mcups_LES']:.0f} MCUPS)"
+            f"LES={res['R_LES_N']:6.1f} N ({res['rel_LES']:+.1%}, {res['mcups_LES']:.0f} MCUPS) | "
+            f"SST={res['R_SST_N']:6.1f} N ({res['rel_SST']:+.1%}, {res['mcups_SST']:.0f} MCUPS)"
         )
         assert abs(res["rel_SA"]) <= 0.15, f"SUBOFF SA drag error {res['rel_SA']:+.1%} exceeds +-15% at {pt['speed_kn']} kt"
         assert abs(res["rel_LES"]) <= 0.15, f"SUBOFF LES drag error {res['rel_LES']:+.1%} exceeds +-15% at {pt['speed_kn']} kt"
+        assert abs(res["rel_SST"]) <= 0.15, f"SUBOFF SST drag error {res['rel_SST']:+.1%} exceeds +-15% at {pt['speed_kn']} kt"
         rows.append(res)
     return {"rest_buoy_N": d_rest["fz"], "rest_fx_N": d_rest["fx"], "speeds": rows}
 

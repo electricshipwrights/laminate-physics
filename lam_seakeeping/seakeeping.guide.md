@@ -126,15 +126,18 @@ along each axis.
   - `foils`: exactly 4 entries of the foil record used by `sdf_raymarch`; its guide lists the
     fields. An entry with `active: false` is ignored and may be all zeros. Active foils are in
     craft coordinates and move with the craft.
-- **Other buffers.** `kw` for `sk2_mom_sst_predict`: `f32`, length `2 * N`, the turbulence energy
-  `k` (m^2/s^2) and frequency `omega` (1/s) of each cell. Start with zeros; the kernel fills in
-  free-stream values. `s1..s4` for `sk4_prgh_mg`: zero `i32` buffers that only carry the sizes of
-  the coarser grids. Halve each of `nx, ny, nz`, rounding up, once for `s1`, twice for `s2`, and
-  so on; the length is the product. For 160 x 32 x 20 the lengths are 12800, 1600, 240 and 40.
+- **Other buffers.** `kw` for `sk2_mom_sst_predict`, `sk2_stretched_mom_sst_predict` and
+  `sk2_stretched_mom_sst_visc`: `f32`, length `2 * N`, the turbulence energy `k` (m^2/s^2) and
+  frequency `omega` (1/s) of each cell. Start with zeros; the kernel fills in free-stream values.
+  `s1..s4` for `sk4_prgh_mg` and `sk4_stretched_prgh_mg`: zero `i32` buffers that only carry the
+  sizes of the coarser grids. Halve each of `nx, ny, nz`, rounding up, once for `s1`, twice for
+  `s2`, and so on; the length is the product. For 160 x 32 x 20 the lengths are 12800, 1600, 240
+  and 40.
 - **Outputs.** Pass `"out": {"out": "<grid id>"}` so the result is written back into your `f32`
   buffer. Naming the input buffer as the output is safe. Without `out` the result is a new buffer
   with a struct element type, which `read_buffer`, `buffer_stats` and `open_view_field` reject.
-  `sk2_mom_sst_predict` has two outputs, `out_0` (grid) and `out_1` (`kw`).
+  `sk2_mom_sst_predict`, `sk2_stretched_mom_sst_predict` and `sk2_stretched_mom_sst_visc` have two
+  outputs, `out_0` (grid) and `out_1` (`kw`).
 - **`sk6_forces_moments` result.**
   `{"_1": {"re": waterVol, "im": kinEnergy}, "_2": {"_1": F, "_2": M}}`. `waterVol` (m^3) is the
   water volume in fluid cells and `kinEnergy` (J) the kinetic energy of water and air. `F` (N) is
@@ -164,12 +167,15 @@ along each axis.
 | `sk6_forces_moments` | diagnostic | Water volume, kinetic energy, and force and moment on the craft. Inputs `grid`, `dims`, `cfg`. |
 | `sk6_cfl_diag` | diagnostic | Courant numbers, largest speeds and the two clip counters. Inputs `grid`, `dims`, `cfg`. |
 | `sk0_sdf_stretched_two_level_hull` | 1, stretched | `sk0_sdf_two_level_hull` for the 20-value grid, with the same inputs. |
-| `sk2_stretched_mom_sa_predict` | 2, stretched | `sk2_mom_sa_predict` for the 20-value grid. |
+| `sk2_stretched_mom_sst_predict` | 2, stretched | `sk2_mom_sst_predict` for the 20-value grid. Inputs `grid`, `kw`, `dims`, `cfg`, `sea`; outputs `out_0`, `out_1`. |
+| `sk2_stretched_mom_sa_predict` | 2, stretched, optional | `sk2_mom_sa_predict` for the 20-value grid. |
 | `sk3_stretched_prgh_rhs_init` | 3, stretched | `sk3_prgh_rhs_init` for the 20-value grid. |
 | `sk4_stretched_prgh_mg` | 4, stretched | `sk4_prgh_mg` for the 20-value grid. Extra inputs `s1..s4`. |
 | `sk4_stretched_prgh_poisson_pcg` | 4, stretched, optional | `sk4_prgh_poisson_pcg` for the 20-value grid. |
 | `sk5_stretched_vof_vel_step` | 5, stretched | `sk5_vof_vel_step` for the 20-value grid. |
-| `sk5_stretched_vel_correct` | stretched, optional | `sk5_vel_correct` for the 20-value grid. |
+| `sk5_stretched_vel_correct` | stretched, optional | `sk5_vel_correct` for the 20-value grid (last stage when starting with `sk1_stretched_plic_advect`). |
+| `sk1_stretched_plic_advect` | stretched, optional | Start-of-step consistent geometric MYC-PLIC transport of `alpha` and momentum on the 20-value grid. |
+| `sk2_stretched_mom_sst_visc` | stretched, optional | Viscous, wall-friction and k-omega SST update without velocity advection, used after `sk1_stretched_plic_advect`. Inputs `grid`, `kw`, `dims`, `cfg`, `sea`; outputs `out_0`, `out_1`. |
 | `sk6_stretched_forces_moments` | diagnostic, stretched | `sk6_forces_moments` for the 20-value grid. |
 | `sk1_plic_advect` | optional | Geometric (PLIC) transport of `alpha` and momentum at the start of a step, for the alternative step order below. |
 | `sk2_mom_sa_visc` | optional | Viscous and wall-friction part of the predictor, used after `sk1_plic_advect`. |
@@ -206,10 +212,12 @@ The alternative step order with geometric transport is `sk1_plic_advect`, `sk2_m
 order in step 3.
 
 On a stretched grid write the 20-value grid, stamp the craft with
-`sk0_sdf_stretched_two_level_hull`, step with `sk2_stretched_mom_sa_predict`,
-`sk3_stretched_prgh_rhs_init`, `sk4_stretched_prgh_mg`, `sk5_stretched_vof_vel_step`, and read
-`sk6_stretched_forces_moments`. There is no stretched form of the analytic hull, the foil craft,
-the SST predictor, the PLIC transport or `sk6_cfl_diag`.
+`sk0_sdf_stretched_two_level_hull`, step with `sk2_stretched_mom_sst_predict` (or
+`sk2_stretched_mom_sa_predict`), `sk3_stretched_prgh_rhs_init`, `sk4_stretched_prgh_mg`,
+`sk5_stretched_vof_vel_step` (or start each step with `sk1_stretched_plic_advect`,
+`sk2_stretched_mom_sst_visc`, `sk3_stretched_prgh_rhs_init`, `sk4_stretched_prgh_mg`,
+`sk5_stretched_vel_correct`), and read `sk6_stretched_forces_moments`. There is no stretched form
+of the analytic hull, the foil craft, or `sk6_cfl_diag`.
 
 Choosing `dt`: the validation tanks use `dx = 0.05` m and `dt = 0.005` s at speeds near 1 m/s
 (Courant number 0.11), and the high-speed checks run 10 and 15 m/s at Courant numbers 0.45 and
