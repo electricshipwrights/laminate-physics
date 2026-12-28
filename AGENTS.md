@@ -27,6 +27,7 @@ New features, benchmarks, demos, and optimization workflows MUST build on the **
 
 ### Active Solver Selection Quick Map
 
+- **CAD file import (STEP / IGES / Rhino 3DM → outward `MeshTri[F32]` triangles for `lam_sdf_brick/sdf_mesh_bake.lay`):** `lam_cad` (`cad_import.lamp`, a native Swift plugin rather than a `.lay` corpus; `swift test --package-path lam_cad`)
 - **Hydrostatics, GZ, B-spline hull CAD, roll-damping co-design:** `lam_hydro` (`hydrostatics.lay`, `hull_cad.lay`, `hull_roll_opt.lay`)
 - **Fast steady/unsteady wave drag, 6-DOF inviscid seakeeping, lifting hydrofoils:** `lam_hullwave` (forward GPU) and `lam_hullwave/hullwave_grad{,_2dof}.lay` / `hullwave_vlm_grad.lay` (`@grad`)
 - **Fast 6-DOF frequency-domain RAO polars & `@grad` strip theory:** `lam_seakeeping/seakeeping_strip.lay`
@@ -38,5 +39,6 @@ New features, benchmarks, demos, and optimization workflows MUST build on the **
 ## Repo Conventions & Verification
 
 - **Build graph sync:** Run `python3 bazel/check_build_sync.py` (or `bazel test //bazel:build_graph_sync_test`) after adding/moving/removing `.lam`, `.lay`, `BUILD.bazel`, or `scripts/test_*.py` files.
+- **Plugin guides:** Every bundle in `//:studio_lamps` ships its sibling `<pkg>/<name>.guide.md` inside the `.lamp` as `guide.md`; Lam Studio's `describe_solver` shows it to MCP agents, and it is the only documentation they get. Whenever you add, rename, or remove a kernel, or change a kernel's inputs, buffer layouts, units, or conventions, update the guide in the same change and run `python3 bazel/check_lamp_guides.py` (or `bazel test //bazel:lamp_guides_test`). After changing a worked example or the behaviour it checks, also execute it: `bazel build //:studio_lamps && python3 bazel/check_lamp_guides.py --run --lam-stage /path/to/lam-stage <bundle>`. Format reference: `lam_hydro/hydrostatics.guide.md`.
 - **Metal shader snapshots:** Whenever any `.lam` or `.lay` file in a snapshotted corpus changes (including comments), regenerate with the CI-pinned `lam` compiler from `laminate.toml` (`python3 scripts/regen_metal_snapshots.py`) and verify `python3 scripts/regen_metal_snapshots.py --check`.
 - **Docs parity:** Keep `docs/SOLVERS.md` and `docs/solvers.html` in exact 1-to-1 symbol parity, and keep the hub cards in `docs/validation.html` synchronized with the 6 rung pages in `docs/validation/*.html`.

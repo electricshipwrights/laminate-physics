@@ -28,7 +28,7 @@ jobs:
 
       - name: Verify Bazel build-graph sync & @grad CI matrix
         run: |
-          bazel test //bazel:build_graph_sync_test
+          bazel test //bazel:build_graph_sync_test //bazel:lamp_guides_test
           python3 - <<'PY'
           import re, subprocess, sys
           detected = sorted(
@@ -190,6 +190,18 @@ jobs:
 
       - name: Run all focused scripts/test_*.py suites
         run: bazel test --config=focused //...
+
+  cad-import:
+    name: CAD import plugin (Swift unit tests)
+    runs-on: ubuntu-latest
+    # Pinned toolchain: the Swift 6.0 compiler fails on the test target ("circular reference").
+    container: swift:6.2-noble
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and test the STEP / IGES / Rhino 3DM readers, tessellator and plugin ABI
+        run: swift test --package-path lam_cad
 
   seakeeping-revolve-grad:
     name: Seakeeping Revolve (>12-step) @grad test

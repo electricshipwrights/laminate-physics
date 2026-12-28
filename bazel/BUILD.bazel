@@ -6,6 +6,7 @@ exports_files([
     "lam_build_tool.py",
     "lam_test_runner.py",
     "check_build_sync.py",
+    "check_lamp_guides.py",
 ])
 
 lam_py_test(
@@ -17,6 +18,7 @@ lam_py_test(
     data = [
         "//stdlib:build_sync_srcs",
         "//lam_ad:build_sync_srcs",
+        "//lam_cad:build_sync_srcs",
         "//lam_froude:build_sync_srcs",
         "//lam_hullwave:build_sync_srcs",
         "//lam_hydro:build_sync_srcs",
@@ -28,5 +30,29 @@ lam_py_test(
         "//lam_seakeeping:build_sync_srcs",
         "//lam_vof:build_sync_srcs",
         "//scripts:build_sync_srcs",
+    ],
+)
+
+# Every plugin in //:studio_lamps ships an agent-facing guide that matches its `.lay` (static check only;
+# `python3 bazel/check_lamp_guides.py --run` also executes the worked examples in headless Lam Studio).
+lam_py_test(
+    name = "lamp_guides_test",
+    script = "check_lamp_guides.py",
+    needs_lam = False,
+    size = "small",
+    tags = ["fast"],
+    data = [
+        "//:BUILD.bazel",
+        "//lam_ad:build_sync_srcs",
+        "//lam_cad:build_sync_srcs",
+        "//lam_froude:build_sync_srcs",
+        "//lam_hullwave:build_sync_srcs",
+        "//lam_hydro:build_sync_srcs",
+        "//lam_interfoam:build_sync_srcs",
+        "//lam_kochin:build_sync_srcs",
+        "//lam_les:build_sync_srcs",
+        "//lam_sdf_brick:build_sync_srcs",
+        "//lam_seakeeping:build_sync_srcs",
+        "//lam_vof:build_sync_srcs",
     ],
 )

@@ -4528,6 +4528,69 @@ def generate_problems():
             "tests": make_stretched_sdf_tc(so.oracle_if2_sdf_stretched_mom_les_predict),
         },
         {
+            "id": "if2_sdf_stretched_mom_sst_predict",
+            "title": "Stretched-Grid SDF Cut-Cell Two-Phase Momentum + Menter k-omega SST Predictor",
+            "effect": "( SdfSGrid KwBuf Dims Cfg -- (SdfSGrid, KwBuf) )",
+            "description": "Rectilinear stretched-grid Menter (2003) k-omega SST momentum predictor with anisotropic GC-IBM ghost mirroring, Larsen-Fuhrman (2018) wave limiter, and directional Egorov (2004) free-surface damping.",
+            "tol": 5e-5,
+            "g3_budget": "F32 stretched k-omega SST stiff omega_vis & Patankar reciprocal division across wall-adjacent and free-surface cells",
+            "tests": [
+                {
+                    "in": [
+                        [j_sdf_scell(sc) for sc in g],
+                        [jpair(float(k), float(w)) for k, w in kw_g],
+                        j_dims(d),
+                        j_cfg(c),
+                    ],
+                    "out": jpair(
+                        [j_sdf_scell(sc) for sc in og],
+                        [jpair(float(k), float(w)) for k, w in okw],
+                    ),
+                }
+                for (g, d, c), kw_g in [
+                    ((ss1_grid, s1_dims, s1_cfg), [(0.0, 0.0)] * len(ss1_grid)),
+                    ((ss2_grid, s2_dims, s2_cfg), _kw_s2),
+                ]
+                for og, okw in [so.oracle_if2_sdf_stretched_mom_sst_predict(g, kw_g, d, c, if_s_helpers)]
+            ],
+        },
+        {
+            "id": "if2_sdf_stretched_mom_sst_visc",
+            "title": "Stretched-Grid SDF Cut-Cell Viscous + Menter k-omega SST Predictor (for Consistent PLIC)",
+            "effect": "( SdfSGrid KwBuf Dims Cfg -- (SdfSGrid, KwBuf) )",
+            "description": "Viscous + Menter (2003) k-omega SST + GCIBM Spalding wall-shear predictor without velocity advection, paired with start-of-step consistent mass-momentum PLIC in if1_sdf_stretched_plic_advect.",
+            "tol": 5e-5,
+            "g3_budget": "F32 stretched k-omega SST stiff omega_vis & Patankar reciprocal division across wall-adjacent and free-surface cells",
+            "tests": [
+                {
+                    "in": [
+                        [j_sdf_scell(sc) for sc in g],
+                        [jpair(float(k), float(w)) for k, w in kw_g],
+                        j_dims(d),
+                        j_cfg(c),
+                    ],
+                    "out": jpair(
+                        [j_sdf_scell(sc) for sc in og],
+                        [jpair(float(k), float(w)) for k, w in okw],
+                    ),
+                }
+                for (g, d, c), kw_g in [
+                    ((ss1_grid, s1_dims, s1_cfg), [(0.0, 0.0)] * len(ss1_grid)),
+                    ((ss2_grid, s2_dims, s2_cfg), _kw_s2),
+                ]
+                for og, okw in [so.oracle_if2_sdf_stretched_mom_sst_visc(g, kw_g, d, c, if_s_helpers)]
+            ],
+        },
+        {
+            "id": "if1_sdf_stretched_plic_advect",
+            "title": "Stretched-Grid SDF Cut-Cell Start-of-Step Consistent Mass-Momentum MYC-PLIC Advance",
+            "effect": "( SdfSGrid Dims Cfg -- SdfSGrid )",
+            "description": "Advances alpha and momentum together with physical-metric MYC-PLIC + Strang-symmetric Weymouth-Yue volumetric mass flux across stretched SDF cut-cells.",
+            "tol": 2e-5,
+            "g3_budget": "F32 stretched cut-cell PLIC slab plane inversion + 833:1 hydrostatic warm-start shift amplifies F32 alpha rounding",
+            "tests": make_stretched_sdf_tc(so.oracle_if1_sdf_stretched_plic_advect),
+        },
+        {
             "id": "if3_sdf_stretched_prgh_rhs_init",
             "title": "Stretched-Grid SDF Cut-Cell Balanced-Force Buoyancy + Divergence Poisson RHS Assembly",
             "effect": "( SdfSGrid Dims Cfg -- SdfSGrid )",
@@ -4569,6 +4632,15 @@ def generate_problems():
             "tol": 1e-5,
             "g3_budget": "F32 stretched-cell volumetric flux + hydrostatic warm-start shift p_old + (rho(a_new) - rho(a_old)) * gz amplifies F32 alpha rounding",
             "tests": make_stretched_sdf_tc(so.oracle_if5_sdf_stretched_vof_vel_step),
+        },
+        {
+            "id": "if5_sdf_stretched_plic_vof_vel_step",
+            "title": "Stretched-Grid SDF Cut-Cell Coupled Geometric VOF (MYC-PLIC + Weymouth-Yue) + Velocity Projection",
+            "effect": "( SdfSGrid Dims Cfg -- SdfSGrid )",
+            "description": "Advances strictly conservative physical-metric MYC-PLIC + Strang-symmetric Weymouth-Yue VOF across stretched SDF cut-cells, corrects velocity, and shifts p_rgh continuously.",
+            "tol": 2e-5,
+            "g3_budget": "F32 stretched cut-cell PLIC slab plane inversion + 833:1 hydrostatic warm-start shift amplifies F32 alpha rounding",
+            "tests": make_stretched_sdf_tc(so.oracle_if5_sdf_stretched_plic_vof_vel_step),
         },
         {
             "id": "if6_sdf_stretched_two_phase_forces",
@@ -4617,13 +4689,17 @@ def generate_problems():
         "if4_sdf_prgh_mg_cav": (181, 900.0),
         "if5_sdf_cav_vof_vel_step": (48, 1900.0),
         "if0_sdf_stretched_two_level_geom": (4, 14500.0),
+        "if1_sdf_stretched_plic_advect": (120, 9500.0),
         "if2_sdf_stretched_mom_sa_predict": (2, 1060.0),
         "if2_sdf_stretched_mom_les_predict": (2, 1040.0),
+        "if2_sdf_stretched_mom_sst_predict": (2, 1260.0),
+        "if2_sdf_stretched_mom_sst_visc": (2, 1080.0),
         "if3_sdf_stretched_prgh_rhs_init": (2, 340.0),
         "if4_sdf_stretched_prgh_mg": (181, 865.0),
         "if4_sdf_stretched_prgh_poisson_pcg": (365, 3200.0),
         "if5_sdf_stretched_vel_correct": (2, 115.0),
         "if5_sdf_stretched_vof_vel_step": (32, 1650.0),
+        "if5_sdf_stretched_plic_vof_vel_step": (110, 5200.0),
         "if6_sdf_stretched_two_phase_forces": (4, 275.0),
     }
     for prob in problems:

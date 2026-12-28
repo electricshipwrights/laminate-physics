@@ -2561,6 +2561,168 @@ kernel def sk2_stretched_mom_sa_predict[N](
   }.toBuf
 }
 
+// Menter (2003) k-omega SST momentum predictor on rectilinear stretched 6-DOF grids (`SkSCell`)
+// with persistent auxiliary `(k, omega)` buffer (zero ABI change to `SkSCell`).
+kernel def sk2_stretched_mom_sst_predict[N](
+  grid: Buf[SkSCell, N],
+  kw:   Buf[Complex[F32], N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+  sea:  SkSea,
+): (Buf[SkSCell, N], Buf[Complex[F32], N]) = {
+  val st1 = grid.stencil6(dims, Halo.Periodic)
+  val kw1 = kw.stencil6(dims, Halo.Periodic)
+  val thin = grid.view.map { sc =>
+    val c = sc._1
+    (c._2._2._1, (skSActP(sc), c._2._2._2._2))
+  }
+  val xm2 = thin.shift3d(dims, (-2, 0, 0), Halo.Periodic)
+  val xp2 = thin.shift3d(dims, (2, 0, 0), Halo.Periodic)
+  val ym2 = thin.shift3d(dims, (0, -2, 0), Halo.Periodic)
+  val yp2 = thin.shift3d(dims, (0, 2, 0), Halo.Periodic)
+  val zm2 = thin.shift3d(dims, (0, 0, -2), Halo.Periodic)
+  val zp2 = thin.shift3d(dims, (0, 0, 2), Halo.Periodic)
+  View.map(st1, kw1, xm2, xp2, ym2, yp2, zm2, zp2) { (s1, k1, x2m, x2p, y2m, y2p, z2m, z2p) =>
+    sk2StretchedMomSstCell(s1, k1, x2m, x2p, y2m, y2p, z2m, z2p, cfg, sea)
+  }.toBufs
+}
+
+// Viscous + Menter (2003) k-omega SST + Spalding hull wall-shear predictor (NO velocity advection),
+// paired with start-of-step consistent mass-momentum PLIC in `sk1_stretched_plic_advect`.
+kernel def sk2_stretched_mom_sst_visc[N](
+  grid: Buf[SkSCell, N],
+  kw:   Buf[Complex[F32], N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+  sea:  SkSea,
+): (Buf[SkSCell, N], Buf[Complex[F32], N]) = {
+  View.map(grid.stencil6(dims, Halo.Periodic), kw.stencil6(dims, Halo.Periodic)) { (s1, k1) =>
+    sk2StretchedMomSstViscCell(s1, k1, cfg, sea)
+  }.toBufs
+}
+
+// Start-of-step 6-DOF Geometric VOF (MYC-PLIC + Strang-symmetric Weymouth-Yue) CFL-adaptive
+// (`nPairs = 1..8`, `2..16` subcycles) advance + consistent conservative mass-momentum transport
+// (`m_f = rho_a * q_f + drho * F_PLIC`) on rectilinear stretched grids (`SkSCell`).
+kernel def sk1_stretched_plic_advect[N](
+  grid: Buf[SkSCell, N],
+  dims: (I32, I32, I32),
+  cfg:  SkCfg,
+  sea:  SkSea,
+): Buf[SkSCell, N] = {
+  val dt = cfg._1._1._1.re
+  val dxRef = cfg._1._1._1.im
+  val dxRef3 = (dxRef * dxRef * dxRef).max(1.0e-18)
+  val uCapScale = 2.5 / dt.max(1.0e-12)
+  val gSt = grid.stencil6(dims, Halo.Periodic)
+  val gPres = gSt.map { st => skStretchedPresCorrCell(st, cfg) }.toBuf
+  val gRx = gPres.shift3d(dims, (1, 0, 0), Halo.Periodic)
+  val gRy = gPres.shift3d(dims, (0, 1, 0), Halo.Periodic)
+  val gRz = gPres.shift3d(dims, (0, 0, 1), Halo.Periodic)
+
+  val (opQXFull, opQYFull, opQZFull, a0, volCell, volFracs, dxyzBuf, v0) = View.map(gSt, gPres, gRx, gRy, gRz) {
+    (st, gc, grx, gry, grz) =>
+      val cL = st.c._1
+      val dL = st.c._2
+      val actL = skSActVof(st.c)
+      val aL = cL._1._1._1.re
+      val gzL = gzOf(cL._2._1.z)
+      val vStarL = cL._2._2._1 + gc
+      val pL = cL._2._2._2._1.x
+      val opC = cL._2._2._2._2
+
+      val cX = st.xp._1
+      val opX = actL * skSActVof(st.xp) * opC.x
+      val qX = if (opX > 0.0) {
+        projectedStretchedFaceFluxFull(aL, cX._1._1._1.re, vStarL.x, (cX._2._2._1 + grx).x, pL, cX._2._2._2._1.x, gzL, gzOf(cX._2._1.z), dL.x, st.xp._2.x, dL.y * dL.z, opX, dt, dxRef)
+      } else {
+        0.0
+      }
+
+      val cY = st.yp._1
+      val opY = actL * skSActVof(st.yp) * opC.y
+      val qY = if (opY > 0.0) {
+        projectedStretchedFaceFluxFull(aL, cY._1._1._1.re, vStarL.y, (cY._2._2._1 + gry).y, pL, cY._2._2._2._1.x, gzL, gzOf(cY._2._1.z), dL.y, st.yp._2.y, dL.x * dL.z, opY, dt, dxRef)
+      } else {
+        0.0
+      }
+
+      val cZ = st.zp._1
+      val opZ = actL * skSActVof(st.zp) * opC.z
+      val qZ = if (opZ > 0.0) {
+        projectedStretchedFaceFluxFull(aL, cZ._1._1._1.re, vStarL.z, (cZ._2._2._1 + grz).z, pL, cZ._2._2._2._1.x, gzL, gzOf(cZ._2._1.z), dL.z, st.zp._2.z, dL.x * dL.y, opZ, dt, dxRef)
+      } else {
+        0.0
+      }
+
+      (Complex(opX, qX), Complex(opY, qY), Complex(opZ, qZ), aL, cutCellVol(dL) / dxRef3, skCellVolFrac(cL._1._2.im), dL, cL._2._2._1)
+  }.toBufs
+
+  val maxCo = vofMaxStretchedCoFull3(opQXFull, opQYFull, opQZFull, volCell, dims)
+  val nPairs: I32 = vofAdaptivePlicPairs(maxCo)
+  val invN: F32 = 0.5 / (nPairs * 1.0)
+  val (opQX, opQY, opQZ) = vofScaleStretchedOpQSub3(opQXFull, opQYFull, opQZFull, volCell, dims, invN)
+
+  val (aEnd, vEnd) = Solver.loop((a0, v0), nPairs) { (pair, _) =>
+    val (aIn, vIn) = pair
+    val (a1Raw, v1Raw) = plicStretchedMomWeymouthYueStepVolFracXyz(aIn, vIn, dxyzBuf, volCell, volFracs.view, opQX, opQY, opQZ, dims, uCapScale, false)
+    val (a1, v1) = View.map(gSt, a1Raw.stencil6(dims, Halo.Periodic), v1Raw) { (st, ast, v) =>
+      val c = st.c._1
+      val dC = st.c._2
+      val bc = c._1._1._2
+      val pos = c._2._1
+      val negCut = -0.45 * cutCellMinWidth(dC)
+      val aOut = skStretchedAlphaSubstep(ast, st, 0.0, 0.0, 1.0, cfg, sea)
+      val vOut = if (bc <= -1.125) {
+        if (bc < -1.75) v else Vec3(0.0, 0.0, 0.0)
+      } else if (c._1._2.re <= negCut) {
+        hullBodyVel(pos, cfg)
+      } else {
+        v
+      }
+      (aOut, vOut)
+    }.toBufs
+    val (a2Raw, v2Raw) = plicStretchedMomWeymouthYueStepVolFracZyx(a1, v1, dxyzBuf, volCell, volFracs.view, opQX, opQY, opQZ, dims, uCapScale, false)
+    val v2Zm = v2Raw.shift3d(dims, (0, 0, -1), Halo.Periodic)
+    View.map(gSt, a2Raw.stencil6(dims, Halo.Periodic), v2Raw, v2Zm) { (st, ast, v, vzm) =>
+      val c = st.c._1
+      val dC = st.c._2
+      val bc = c._1._1._2
+      val pos = c._2._1
+      val negCut = -0.45 * cutCellMinWidth(dC)
+      val aOut = skStretchedAlphaSubstep(ast, st, 0.0, 0.0, 1.0, cfg, sea)
+      val vOut = if (bc <= -1.125) {
+        if (bc < -1.75) vzm else Vec3(0.0, 0.0, 0.0)
+      } else if (c._1._2.re <= negCut) {
+        hullBodyVel(pos, cfg)
+      } else {
+        v
+      }
+      (aOut, vOut)
+    }.toBufs
+  }
+
+  View.map(gSt, aEnd, vEnd) { (st, aNew, vNew) =>
+    val c = st.c._1
+    val dC = st.c._2
+    val aOld = c._1._1._1.re
+    val nuT = c._1._1._1.im
+    val bc = c._1._1._2
+    val phi = c._1._2.re
+    val pos = c._2._1
+    val pOld = c._2._2._2._1.x
+    val negCut = -0.45 * cutCellMinWidth(dC)
+    val pWarm = if (bc <= -1.125 || phi <= negCut) {
+      0.0
+    } else if (aNew != aOld) {
+      pOld + (rhoOf(aNew) - rhoOf(aOld)) * gzOf(pos.z)
+    } else {
+      pOld
+    }
+    ((((Complex(aNew, nuT), bc), c._1._2), (pos, (vNew, (Vec3(pWarm, pOld, c._2._2._2._1.z), c._2._2._2._2)))), dC)
+  }.toBuf
+}
+
 kernel def sk3_stretched_prgh_rhs_init[N](
   grid: Buf[SkSCell, N],
   dims: (I32, I32, I32),

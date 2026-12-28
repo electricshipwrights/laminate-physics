@@ -32,14 +32,20 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
+from gen_lam_interfoam import pack_sdf_input_binary
 from lam_cache import compute_source_digest, user_work_dir, verify_work_digest, write_work_digest
 from lam_cli import find_lam_bin
 from lam_sim import _clang_cmd, compile_kernel, compile_kernel_modules, compile_pipeline, parse_schedule
+from run_interfoam_dambreak import parse_pipe_metrics
 from sdf_brick_py import read_two_level_brick_laminate
+from stretched_grid import make_dual_focus_axis, make_stretched_axis, make_stretched_grid_3d
 from validate_hullwave_vlm import VlmKernelLib, make_foil_mesh, solve_steady_vlm
 from validate_interfoam_sdf import (
     CORPUS as IF_CORPUS,
     INACTIVE_FOIL,
+    SCHED_SDF_LES,
+    SCHED_SDF_SA,
+    append_tail,
     apply_solid_vel_init,
     build_base_tank_sdf,
     pack_pose_f32,
@@ -47,7 +53,7 @@ from validate_interfoam_sdf import (
     pack_two_level_geom_f32,
     run_diag_metal,
 )
-from validate_literature_viscous import G, SK_SCHEDULE, TWO_PHASE_VARIANTS, _shift_brick_origin, ittc57_cf, load_lit, settle_and_sample_fx
+from validate_literature_viscous import G, SK_SCHEDULE, _shift_brick_origin, ittc57_cf, load_lit
 from validate_wave_ib import (
     build_wave_ib_grid,
     load_reference_brick,
@@ -660,16 +666,53 @@ def run_swath_suite(lam_bin: str, work_dir: str, include_archived: bool = False)
                 print(f"    Fn={fn:.3f} {grid['dims']}: Cw_Rw={cw_rw:6.3f} Cw_Rp={cw_rp:+6.3f} (EFD CR_S={cr_efd:5.3f}) | Cf={cf_e3:4.2f} Ct_Rp={cw_rp+cf_e3:5.2f} vs EFD CT_S={ct_efd:5.2f} ({(cw_rp+cf_e3-ct_efd)/ct_efd:+.1%}) | {ms:.0f} ms")
             out["wave_ib"][cond_key] = rows
 
-    # 2b. `lam_interfoam` (Metal GPU SA & LES) full twin-hull calm drag at Fn=0.312 hump & Fn=0.519 cruise
-    dims = (132, 48, 30)
+    # 2b. `lam_interfoam` rectilinear stretched grid (96 x 66 x 36 = 228,096 cells; Metal GPU SA, LES, SST & SST+PLIC):
+    #     Dual-focus y packs dy = 9.45 mm across both twin demihulls at y = +-0.2875 m (5.3 cells across the 50 mm
+    #     strut, 9.4 cells across D_ib = 89.2 mm vs 2.0/3.6 on legacy uniform 25 mm) and stretches to y = +-0.73 m;
+    #     z packs dz = 14.0 mm across [-0.195, +0.041] m (exact z = 0 face, T/dz = 12.7) and stretches to h = 1.41 m.
+    Lb_ref = 1.510
+    demi_ref = 0.2875
+    cx_sw, wx_sw, fx_sw = make_stretched_axis(96, -0.05 * Lb_ref, 1.08 * Lb_ref, Lb_ref / 60.0, n_lo=12, max_ratio=1.15)
+    cy_sw, wy_sw, fy_sw = make_dual_focus_axis(
+        -demi_ref - 0.052, -demi_ref + 0.052, 11,
+        demi_ref - 0.052, demi_ref + 0.052, 11,
+        20, 12, 12, max_ratio=1.18,
+    )
+    cz_sw, wz_sw, fz_sw = make_stretched_axis(36, -0.195, 0.041, 0.014, n_hi=4, max_ratio=1.20, snap_face=0.0)
+    pos_sw, dxyz_sw = make_stretched_grid_3d(cx_sw, wx_sw, cy_sw, wy_sw, cz_sw, wz_sw)
+    dims = (len(wx_sw), len(wy_sw), len(wz_sw))
     nx, ny, nz = dims
     n_cells = nx * ny * nz
-    idir = os.path.join(work_dir, "if_swath_132x48x30")
-    ddir = os.path.join(idir, "if6")
-    pdirs = {tag: os.path.join(idir, f"pipe_{tag.lower()}") for tag, _ in TWO_PHASE_VARIANTS}
-    compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_two_phase_forces", ddir, dims="N=1", allow_cli_dims=True)
-    for tag, sched in TWO_PHASE_VARIANTS:
-        compile_pipeline(lam_bin, IF_CORPUS, sched, n_cells, pdirs[tag])
+    sp_sw = 8
+    if_scell_floats = 18
+    dx_ref_sw = float(np.cbrt(wx_sw.min() * wy_sw.min() * wz_sw.min()))
+
+    idir = os.path.join(work_dir, f"if_swath_stretched_{nx}x{ny}x{nz}")
+    ddir = os.path.join(idir, "if6_s")
+    pdir_sa = os.path.join(idir, "pipe_sa_s")
+    pdir_les = os.path.join(idir, "pipe_les_s")
+    pdir_sst = os.path.join(idir, "pipe_sst_s")
+    pdir_sst_plic = os.path.join(idir, "pipe_sst_plic_s")
+    sched_sa = "if2_sdf_stretched_mom_sa_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vof_vel_step:1"
+    sched_les = "if2_sdf_stretched_mom_les_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vof_vel_step:1"
+    sched_sst = "if2_sdf_stretched_mom_sst_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_vof_vel_step:1"
+    sched_sst_plic = "if2_sdf_stretched_mom_sst_predict:1,if3_sdf_stretched_prgh_rhs_init:1,if4_sdf_stretched_prgh_mg:1,if5_sdf_stretched_plic_vof_vel_step:1"
+    compile_kernel(lam_bin, IF_CORPUS, "if6_sdf_stretched_two_phase_forces", ddir, dims=f"N={n_cells}", build_sim=False)
+    compile_pipeline(lam_bin, IF_CORPUS, sched_sa, n_cells, pdir_sa)
+    compile_pipeline(lam_bin, IF_CORPUS, sched_les, n_cells, pdir_les)
+    compile_pipeline(lam_bin, IF_CORPUS, sched_sst, n_cells, pdir_sst)
+    compile_pipeline(lam_bin, IF_CORPUS, sched_sst_plic, n_cells, pdir_sst_plic)
+    diag_bin = os.path.join(ddir, "bench_metal")
+
+    def _run_if6_sw(st_arr: np.ndarray, cfg6: tuple[float, ...], tag_s: str) -> dict:
+        ip_d = os.path.join(idir, f"diag_{tag_s}_in.bin")
+        op_d = os.path.join(idir, f"diag_{tag_s}_out.bin")
+        with open(ip_d, "wb") as f:
+            st_arr.astype(np.float32).ravel().tofile(f)
+            np.array([float(nx), float(ny), float(nz), *[float(v) for v in cfg6]], dtype=np.float32).tofile(f)
+        subprocess.run([diag_bin, ip_d, op_d, "1"], capture_output=True, text=True, check=True)
+        vals = np.fromfile(op_d, dtype=np.float32)
+        return {"water_vol": float(vals[0]), "fx": float(vals[4]), "fz": float(vals[5])}
 
     for bname, cond_key in [("glasgow_swath3", "SWATH3_C1"), ("glasgow_swath1", "SWATH1_C5")]:
         cond = sw["towing_tank_resistance"][cond_key]
@@ -678,12 +721,8 @@ def run_swath_suite(lam_bin: str, work_dir: str, include_archived: bool = False)
         demi_off = 0.5 * cond["spacing_2b_m"]
         bk = read_two_level_brick_laminate(os.path.join(BRICKS_DIR, bname))
         bp, bs, bc_len = len(bk["pool_f32"]), len(bk["slots"]), len(bk["coarse_f32"])
-        gdir = os.path.join(idir, f"if0_{bname}")
-        compile_kernel(lam_bin, IF_CORPUS, "if0_sdf_two_level_geom", gdir, dims=f"N={n_cells},P={bp},S={bs},C={bc_len}", build_sim=False)
-
-        dx = Lb / 60.0  # 25.0 mm -> 48*dx = 1.20 m wide (> 2*demi_off + B_max = 0.67 m)
-        origin = (-24.0 * dx, -0.5 * ny * dx, -18.0 * dx)
-        eps = 0.65 * dx
+        gdir = os.path.join(idir, f"if0_s_{bname}")
+        compile_kernel(lam_bin, IF_CORPUS, "if0_sdf_stretched_two_level_geom", gdir, dims=f"N={n_cells},P={bp},S={bs},C={bc_len}", build_sim=False)
         pose = ((0.5 * Lb, 0.0, 0.0), (0.5 * Lb, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), demi_off)
 
         runs = cond["runs"]
@@ -692,38 +731,98 @@ def run_swath_suite(lam_bin: str, work_dir: str, include_archived: bool = False)
         for fn in [0.312, 0.519]:
             U = fn * math.sqrt(G * Lb)
             rt_efd = float(np.interp(fn, fns_efd, rts_efd))
-            dt = 0.25 * dx / U
-            cfg = (dt, dx, U, 1.0, 0.78, 0.58)
-            base_st = build_base_tank_sdf(dims, origin, dx, z_ref=0.0, u_inf=U)
-            arr_in = np.concatenate([
-                base_st.reshape(-1), bk["pool_f32"], bk["slots"].astype(np.float32), bk["coarse_f32"],
-                np.array(pack_two_level_dims_f32(bk), dtype=np.float32),
-                np.array(pack_two_level_geom_f32(bk), dtype=np.float32),
-                np.array(pack_pose_f32(*pose), dtype=np.float32),
-                np.array([nx, ny, nz, *origin, dx, eps], dtype=np.float32),
-            ])
+            dt = min(0.24 * float(wx_sw.min()) / U, 0.50 * float(min(wy_sw.min(), wz_sw.min())) / U)
+            n_steps = max(360, min(600, int(round(1.50 * Lb / (U * dt)))))
+            cfg = (dt, dx_ref_sw, U, 1.0, 0.78, 0.58)
+
+            base_st = np.zeros((nx, ny, nz, if_scell_floats), dtype=np.float32)
+            z_c = pos_sw[..., 2].astype(np.float64)
+            dz_c = dxyz_sw[..., 2].astype(np.float64)
+            alpha_c = np.clip(0.5 - z_c / np.maximum(dz_c, 1e-6), 0.0, 1.0)
+            bc_c = np.zeros(dims, dtype=np.float64)
+            for i in range(nx):
+                if i == 0:
+                    bc_c[i, :, :] = 1.0
+                elif i < sp_sw:
+                    bc_c[i, :, :] = ((sp_sw - i) / float(sp_sw)) ** 2
+                elif i == nx - 1:
+                    bc_c[i, :, :] = 1.0
+                elif i >= nx - sp_sw:
+                    bc_c[i, :, :] = ((i - (nx - 1 - sp_sw)) / float(sp_sw)) ** 2
+            bc_c[:, 0, :] = -1.0; bc_c[:, -1, :] = -1.0; bc_c[:, :, 0] = -1.0; bc_c[:, 1:-1, -1] = -2.0
+            fl_c = bc_c > -0.5
+            base_st[..., 0] = np.where(fl_c, alpha_c, 0.0)
+            base_st[..., 1] = np.where(fl_c, 1e-5, 0.0)
+            base_st[..., 2] = 9.81 * z_c
+            base_st[..., 3] = bc_c
+            base_st[..., 4] = 1.0
+            base_st[..., 6] = np.where(fl_c | (bc_c < -1.75), U, 0.0)
+            base_st[..., 12:15] = 1.0
+            base_st[..., 15:18] = dxyz_sw
+
             in_b, out_b = os.path.join(gdir, "in.bin"), os.path.join(gdir, "out.bin")
-            arr_in.tofile(in_b)
+            with open(in_b, "wb") as f:
+                base_st.ravel().tofile(f)
+                pos_sw.ravel().tofile(f)
+                bk["pool_f32"].tofile(f)
+                bk["slots"].astype(np.float32).tofile(f)
+                bk["coarse_f32"].tofile(f)
+                np.array(pack_two_level_dims_f32(bk), dtype=np.float32).tofile(f)
+                np.array(pack_two_level_geom_f32(bk), dtype=np.float32).tofile(f)
+                np.array(pack_pose_f32(*pose), dtype=np.float32).tofile(f)
+                np.array([nx, ny, nz, 0.65], dtype=np.float32).tofile(f)
             subprocess.run([os.path.join(gdir, "bench_metal"), in_b, out_b, "1"], capture_output=True, text=True, check=True)
-            st0 = apply_solid_vel_init(np.fromfile(out_b, dtype=np.float32).reshape(dims + (15,)), dx)
+            st0 = np.fromfile(out_b, dtype=np.float32).reshape((nx, ny, nz, if_scell_floats))
+            solid = st0[..., 4] <= 0.0
+            st0[..., 6][solid] = 0.0; st0[..., 7][solid] = 0.0; st0[..., 8][solid] = 0.0
 
             st_rest = st0.copy(); st_rest[..., 6:9] = 0.0
-            d_rest = run_diag_metal(ddir, st_rest, dims, cfg, is_sdf=True)
+            d_rest = _run_if6_sw(st_rest, cfg, f"{cond_key}_fn{fn:.3f}_rest")
             buoy_err = (d_rest["fz"] - 1000.0 * 9.81 * Vol_tot) / (1000.0 * 9.81 * Vol_tot)
 
-            row_if = {"Fn": fn, "U": U, "dx_mm": dx * 1e3, "rest_buoy_err": buoy_err, "RT_efd_N": rt_efd}
-            parts = []
-            for tag, _ in TWO_PHASE_VARIANTS:
-                run = settle_and_sample_fx(pdirs[tag], ddir, st0, dims, cfg, n_spin=360)
-                if "error" in run:
-                    row_if[f"error_{tag}"] = run["error"]
-                    parts.append(f"{tag}=FAILED ({run['error']})")
-                    continue
-                row_if[f"RT_{tag}_N"] = run["fx"]
-                row_if[f"rel_{tag}"] = (run["fx"] - rt_efd) / rt_efd
-                row_if[f"mcups_{tag}"] = run["mcups"]
-                parts.append(f"{tag}={run['fx']:6.2f} N ({row_if[f'rel_{tag}']:+.1%})")
-            print(f"  [{cond_key} `lam_interfoam` Fn={fn:.3f}] buoy={buoy_err:+.1%} | EFD={rt_efd:6.2f} N | " + " | ".join(parts), flush=True)
+            tail_arr = np.array([float(nx), float(ny), float(nz), *[float(v) for v in cfg]], dtype=np.float32)
+            row_if = {
+                "Fn": fn, "U": U, "grid": f"{nx}x{ny}x{nz}", "cells": n_cells,
+                "dx_fine_mm": float(wx_sw.min() * 1e3), "dy_fine_mm": float(wy_sw.min() * 1e3), "dz_fine_mm": float(wz_sw.min() * 1e3),
+                "rest_buoy_err": buoy_err, "RT_efd_N": rt_efd,
+            }
+            for tag, pdir, has_aux in [
+                ("SA", pdir_sa, False),
+                ("LES", pdir_les, False),
+                ("SST", pdir_sst, True),
+                ("SST_PLIC", pdir_sst_plic, True),
+            ]:
+                ip, op = os.path.join(pdir, "in.bin"), os.path.join(pdir, "out.bin")
+                aux_p = os.path.join(pdir, "aux.bin")
+                with open(ip, "wb") as f:
+                    st0.ravel().tofile(f)
+                    tail_arr.tofile(f)
+                cmd0 = [os.path.join(pdir, "pipe_metal"), ip, op, str(n_steps)] + (["--aux-out", aux_p] if has_aux else [])
+                r_run = subprocess.run(cmd0, capture_output=True, text=True, check=True)
+                met = parse_pipe_metrics(r_run.stdout)
+                cur_in, cur_out = os.path.join(pdir, "cur.bin"), os.path.join(pdir, "cur_out.bin")
+                st_cur = np.fromfile(op, dtype=np.float32)
+                fxs = []
+                for s_i in range(4):
+                    with open(cur_in, "wb") as f:
+                        st_cur.tofile(f)
+                        tail_arr.tofile(f)
+                    cmd_s = [os.path.join(pdir, "pipe_metal"), cur_in, cur_out, "10"] + (["--aux-in", aux_p, "--aux-out", aux_p] if has_aux else [])
+                    subprocess.run(cmd_s, capture_output=True, text=True, check=True)
+                    st_cur = np.fromfile(cur_out, dtype=np.float32)
+                    d = _run_if6_sw(st_cur, cfg, f"{cond_key}_fn{fn:.3f}_{tag}_{s_i}")
+                    fxs.append(d["fx"])
+                fx_mean = float(np.mean(fxs))
+                row_if[f"RT_{tag}_N"] = fx_mean
+                row_if[f"rel_{tag}"] = (fx_mean - rt_efd) / rt_efd
+                row_if[f"mcups_{tag}"] = met["mcups"]
+            print(
+                f"  [{cond_key} Stretched {nx}x{ny}x{nz} Fn={fn:.3f}] buoy={buoy_err:+.1%} | EFD={rt_efd:6.2f} N | "
+                f"SA={row_if['RT_SA_N']:6.2f} ({row_if['rel_SA']:+.1%}) | "
+                f"LES={row_if['RT_LES_N']:6.2f} ({row_if['rel_LES']:+.1%}) | "
+                f"SST={row_if['RT_SST_N']:6.2f} ({row_if['rel_SST']:+.1%}) | "
+                f"SST+PLIC={row_if['RT_SST_PLIC_N']:6.2f} ({row_if['rel_SST_PLIC']:+.1%})"
+            )
             out["interfoam"][f"{cond_key}_Fn{fn:.3f}"] = row_if
     return out
 
@@ -738,8 +837,12 @@ def run_drift_and_onrt_suite(lam_bin: str, work_dir: str) -> dict:
     print("=" * 78)
     out = {}
 
-    # 3a. SIMMAN 2008 INSEAN C. 2340 DTMB 5415 Static Drift (beta = 10 deg) on wider 144x48x30 tank
-    bdir_w, bin_w = compile_sk_runner(lam_bin, work_dir, 144, 48, 30)
+    # 3a. SIMMAN 2008 INSEAN C. 2340 DTMB 5415 Static Drift (beta = 10 deg) on stretched 120x48x36 = 207,360
+    #     (EXACT same cell count as legacy uniform 144x48x30 = 207,360, upgrading T/dz from 2.08 to 7.1 cells
+    #     across the sonar dome + bilge keels and stretching to h = 4.02 m deep water with Fnh <= 0.49!)
+    import irregular_sea
+    from run_seakeeping_waves import CORPUS as SK_CORPUS
+
     pmm = load_lit("dtmb5415_roll_decay_pmm.json")
     ins = pmm["dtmb5415_insean_c2340_pmm_bare_plus_bk"]
     L5 = ins["Lpp_m"]     # 5.720 m
@@ -747,55 +850,158 @@ def run_drift_and_onrt_suite(lam_bin: str, work_dir: str) -> dict:
     T5 = ins["Tm_m"]      # 0.248 m
     m5 = ins["mass_kg"]   # 554.0 kg
     A0 = ins["A0_Lpp_Tm_m2"]
-    drift_rows = []
     beta_deg = 10.0
-    cb, sb = math.cos(math.radians(beta_deg)), math.sin(math.radians(beta_deg))
-    print(f"  [SIMMAN 2008 INSEAN C. 2340 DTMB 5415 Static Drift, beta=+{beta_deg:.0f} deg (body-axis projected)] Lpp={L5} m, A0={A0:.4f} m^2:")
+    beta_rad = math.radians(beta_deg)
+    cb, sb = math.cos(beta_rad), math.sin(beta_rad)
+    qw_y, qz_y = math.cos(0.5 * beta_rad), math.sin(0.5 * beta_rad)
+
+    nx_d, ny_d, nz_d = 120, 48, 36
+    n_cells_d = nx_d * ny_d * nz_d
+    assert n_cells_d == 144 * 48 * 30, "Must match uniform 207,360 cell count!"
+    cx_d, wx_d, fx_d = make_stretched_axis(nx_d, -3.50, 3.20, 0.078, n_lo=16, max_ratio=1.14)
+    cy_d, wy_d, fy_d = make_stretched_axis(ny_d, -0.96, 0.96, 0.064, max_ratio=1.16, snap_face=0.0)
+    cz_d, wz_d, fz_d = make_stretched_axis(nz_d, -0.419, 0.104, 0.035, n_hi=4, max_ratio=1.18, snap_face=0.0)
+    pos_d, dxyz_d = make_stretched_grid_3d(cx_d, wx_d, cy_d, wy_d, cz_d, wz_d)
+    water_depth_d = float(-fz_d[0])
+    dx_ref_d = float(np.cbrt(wx_d.min() * wy_d.min() * wz_d.min()))
+
+    ddir_sk = os.path.join(work_dir, f"sk_drift_stretched_{nx_d}x{ny_d}x{nz_d}")
+    sk0_d = os.path.join(ddir_sk, "sk0_s")
+    sk6_d = os.path.join(ddir_sk, "sk6_s")
+    skp_sst_d = os.path.join(ddir_sk, "pipe_sst_s")
+    skp_sa_d = os.path.join(ddir_sk, "pipe_sa_s")
+    bk_5415 = _shift_brick_origin(read_two_level_brick_laminate(os.path.join(BRICKS_DIR, "dtmb5415")), 0.50 * L5, 0.0)
+    bp5, bs5, bc5 = len(bk_5415["pool_f32"]), len(bk_5415["slots"]), len(bk_5415["coarse_f32"])
+    compile_kernel(lam_bin, SK_CORPUS, "sk0_sdf_stretched_two_level_hull", sk0_d, dims=f"N={n_cells_d},P={bp5},S={bs5},C={bc5}", build_sim=False)
+    compile_kernel(lam_bin, SK_CORPUS, "sk6_stretched_forces_moments", sk6_d, dims=f"N={n_cells_d}", build_sim=False)
+    sched_sk_sst = "sk2_stretched_mom_sst_predict:1,sk3_stretched_prgh_rhs_init:1,sk4_stretched_prgh_mg:1,sk5_stretched_vof_vel_step:1"
+    sched_sk_sa = "sk2_stretched_mom_sa_predict:1,sk3_stretched_prgh_rhs_init:1,sk4_stretched_prgh_mg:1,sk5_stretched_vof_vel_step:1"
+    compile_pipeline(lam_bin, SK_CORPUS, sched_sk_sst, n_cells_d, skp_sst_d)
+    compile_pipeline(lam_bin, SK_CORPUS, sched_sk_sa, n_cells_d, skp_sa_d)
+    sk0_bin_d = os.path.join(sk0_d, "bench_metal")
+    sk6_bin_d = os.path.join(sk6_d, "bench_metal")
+
+    sk_bc_x = np.zeros(nx_d, dtype=np.float64)
+    for i in range(nx_d):
+        if i <= 1:
+            sk_bc_x[i] = 1.0
+        elif i <= 12:
+            sk_bc_x[i] = ((13.0 - i) / 11.0) ** 2
+        elif i >= nx_d - 2:
+            sk_bc_x[i] = -1.0
+        elif i >= nx_d - 14:
+            sk_bc_x[i] = -(((i - (nx_d - 15.0)) / 13.0) ** 2)
+    sk_bc = np.broadcast_to(sk_bc_x[:, None, None], (nx_d, ny_d, nz_d)).copy()
+    sk_bc[:, 0, :] = -1.25; sk_bc[:, -1, :] = -1.25; sk_bc[:, :, 0] = -1.25; sk_bc[:, :, -1] = -2.00
+    sk_fl = sk_bc > -1.125
+
+    drift_rows = []
+    print(
+        f"  [SIMMAN 2008 INSEAN C. 2340 DTMB 5415 Static Drift, beta=+{beta_deg:.0f} deg, Stretched {nx_d}x{ny_d}x{nz_d}={n_cells_d:,} cells "
+        f"(dz={wz_d.min()*1e3:.1f}mm, T/dz={T5/wz_d.min():.1f}, h={water_depth_d:.2f}m)]:"
+    )
     for row in ins["static_drift_beta10deg_tables8_4_to_8_6"]:
         fn = row["Fn"]
         U = row["Uc_m_s"]
-        # Yaw hull +10 deg around +Z (up) so incoming +X stream strikes starboard bow at drift beta = +10 deg.
-        # Transform Chine body axes (-X bow, +Y stbd, +Z up) -> SNAME/INSEAN ship axes (+X bow, +Y stbd, +Z down),
-        # a 180-deg rotation about +Y:
-        #   FX_SNAME = -(Fx_w*cos b + Fy_w*sin b), FY_SNAME = -Fx_w*sin b + Fy_w*cos b, MZ_SNAME = -Mz_w.
-        res = run_sk_case(
-            bdir_w, bin_w, 144, 48, 30,
-            f"dtmb5415_drift_fn{fn:.3f}", "dtmb5415",
-            L5, B5, T5, 0.30, 0.50 * L5, 0.0, m5, 0.2965, 0.25 * L5, U,
-            dof_mask=0, init_yaw_deg=beta_deg, dx_override=L5 / 48.0, n_steps_override=520,
-        )
-        fx_w, fy_w, mz_w = res["mean_fx_N"], res["mean_fy_N"], res["mean_mz_Nm"]
-        fx_body = -(fx_w * cb + fy_w * sb)
-        fy_body = -fx_w * sb + fy_w * cb
-        mz_body = -mz_w
+        dt_d = min(0.24 * float(wx_d.min()) / U, 0.45 * float(min(wy_d.min(), wz_d.min())) / U)
+        n_steps_d = max(440, min(680, int(round(2.0 * L5 / (U * dt_d)))))
+        cfg31_d = [
+            dt_d, dx_ref_d, U, 1.0, 0.78, 0.42,
+            0.0, 1.0, 0.0, 1.0, 0.0, water_depth_d,
+            L5, B5, T5, 0.30, 0.0, 0.85 * dx_ref_d,
+            0.0, 0.0, 0.0, qw_y, 0.0, 0.0, qz_y,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ]
+        sk_base = np.zeros((nx_d, ny_d, nz_d, 20), dtype=np.float32)
+        sk_base[..., 0] = np.where(sk_fl, np.clip(0.5 - pos_d[..., 2] / np.maximum(dxyz_d[..., 2], 1e-6), 0.0, 1.0), 0.0)
+        sk_base[..., 1] = np.where(sk_fl, 1e-5, 0.0)
+        sk_base[..., 2] = sk_bc
+        sk_base[..., 3] = 1.0
+        sk_base[..., 5:8] = pos_d
+        sk_base[..., 8] = np.where(sk_fl | (sk_bc < -1.75), U, 0.0)
+        sk_base[..., 14:17] = 1.0
+        sk_base[..., 17:20] = dxyz_d
+
+        sk0_in, sk0_out = os.path.join(sk0_d, "in.bin"), os.path.join(sk0_d, "out.bin")
+        with open(sk0_in, "wb") as f:
+            sk_base.ravel().tofile(f)
+            bk_5415["pool_f32"].tofile(f)
+            bk_5415["slots"].astype(np.float32).tofile(f)
+            bk_5415["coarse_f32"].tofile(f)
+            np.array(pack_two_level_dims_f32(bk_5415), dtype=np.float32).tofile(f)
+            np.array(pack_two_level_geom_f32(bk_5415), dtype=np.float32).tofile(f)
+            np.array([0.0], dtype=np.float32).tofile(f)
+            np.array([float(x) for x in cfg31_d], dtype=np.float32).tofile(f)
+        subprocess.run([sk0_bin_d, sk0_in, sk0_out, "1"], capture_output=True, text=True, check=True)
+        st0_d_arr = np.fromfile(sk0_out, dtype=np.float32).reshape((nx_d, ny_d, nz_d, 20))
+        solid_d = st0_d_arr[..., 3] <= 0.0
+        st0_d_arr[..., 8][solid_d] = 0.0; st0_d_arr[..., 9][solid_d] = 0.0; st0_d_arr[..., 10][solid_d] = 0.0
+        st0_d = st0_d_arr.ravel()
+
+        tail_sea = np.array([float(nx_d), float(ny_d), float(nz_d), *[float(x) for x in cfg31_d], *irregular_sea.sea_tail_floats(None)], dtype=np.float32)
+        tail_nosea = np.array([float(nx_d), float(ny_d), float(nz_d), *[float(x) for x in cfg31_d]], dtype=np.float32)
+
+        model_res = {}
+        for mtag, pdir_m, has_aux in [("SST", skp_sst_d, True), ("SA", skp_sa_d, False)]:
+            ip_m, op_m = os.path.join(pdir_m, "in.bin"), os.path.join(pdir_m, "out.bin")
+            aux_m = os.path.join(pdir_m, "aux.bin")
+            with open(ip_m, "wb") as f:
+                st0_d.tofile(f)
+                tail_sea.tofile(f)
+            cmd0 = [os.path.join(pdir_m, "pipe_metal"), ip_m, op_m, str(n_steps_d)] + (["--aux-out", aux_m] if has_aux else [])
+            r_sim = subprocess.run(cmd0, capture_output=True, text=True, check=True)
+            cur_in, cur_out = os.path.join(pdir_m, "cur.bin"), os.path.join(pdir_m, "cur_out.bin")
+            st_cur = np.fromfile(op_m, dtype=np.float32)
+            wrenches = []
+            for _ in range(4):
+                with open(cur_in, "wb") as f:
+                    st_cur.tofile(f)
+                    tail_sea.tofile(f)
+                cmd_s = [os.path.join(pdir_m, "pipe_metal"), cur_in, cur_out, "12"] + (["--aux-in", aux_m, "--aux-out", aux_m] if has_aux else [])
+                subprocess.run(cmd_s, capture_output=True, text=True, check=True)
+                st_cur = np.fromfile(cur_out, dtype=np.float32)
+                sk6_in, sk6_out = os.path.join(sk6_d, "in.bin"), os.path.join(sk6_d, "out.bin")
+                with open(sk6_in, "wb") as f:
+                    st_cur.tofile(f)
+                    tail_nosea.tofile(f)
+                subprocess.run([sk6_bin_d, sk6_in, sk6_out, "1"], capture_output=True, text=True, check=True)
+                wrenches.append(np.fromfile(sk6_out, dtype=np.float32))
+            wm = np.mean(wrenches, axis=0)
+            fx_w_m, fy_w_m, mz_w_m = float(wm[2]), float(wm[3]), float(wm[7])
+            fx_b_m = -(fx_w_m * cb + fy_w_m * sb)
+            fy_b_m = -fx_w_m * sb + fy_w_m * cb
+            mz_b_m = -mz_w_m
+            model_res[mtag] = (fx_w_m, fy_w_m, mz_w_m, fx_b_m, fy_b_m, mz_b_m, r_sim.stdout.strip())
+
+        fx_w, fy_w, mz_w, fx_body, fy_body, mz_body, stdout_sst = model_res["SST"]
+        _, _, _, fx_sa, fy_sa, mz_sa, _ = model_res["SA"]
         qA = 0.5 * ins["rho_kg_m3"] * U * U * A0
         xp = fx_body / qA
         yp = fy_body / qA
         np_v = mz_body / (qA * L5)
-        # Signed relative error: (pred - efd) / efd — preserves sign mismatches instead of masking with abs()!
         fx_err = (fx_body - row["FX_N"]) / row["FX_N"]
         fy_err = (fy_body - row["FY_N"]) / row["FY_N"]
         mz_err = (mz_body - row["MZ_Nm"]) / row["MZ_Nm"]
         drift_rows.append({
-            "Fn": fn, "U_m_s": U,
+            "Fn": fn, "U_m_s": U, "grid": f"{nx_d}x{ny_d}x{nz_d}", "cells": n_cells_d,
             "FX_world_N": fx_w, "FY_world_N": fy_w,
-            "FX_body_N": fx_body, "FX_efd_N": row["FX_N"], "FX_rel_err": fx_err,
-            "FY_body_N": fy_body, "FY_efd_N": row["FY_N"], "FY_rel_err": fy_err,
-            "MZ_body_Nm": mz_body, "MZ_efd_Nm": row["MZ_Nm"], "MZ_rel_err": mz_err,
+            "FX_body_N": fx_body, "FX_SA_body_N": fx_sa, "FX_efd_N": row["FX_N"], "FX_rel_err": fx_err, "FX_SA_rel_err": (fx_sa - row["FX_N"]) / row["FX_N"],
+            "FY_body_N": fy_body, "FY_SA_body_N": fy_sa, "FY_efd_N": row["FY_N"], "FY_rel_err": fy_err, "FY_SA_rel_err": (fy_sa - row["FY_N"]) / row["FY_N"],
+            "MZ_body_Nm": mz_body, "MZ_SA_body_Nm": mz_sa, "MZ_efd_Nm": row["MZ_Nm"], "MZ_rel_err": mz_err, "MZ_SA_rel_err": (mz_sa - row["MZ_Nm"]) / row["MZ_Nm"],
             "X_prime_pred": xp, "X_prime_efd": row["X_prime_A0"],
             "Y_prime_pred": yp, "Y_prime_efd": row["Y_prime_A0"],
             "N_prime_pred": np_v, "N_prime_efd": row["N_prime_A0"],
-            "stdout": res["stdout"],
+            "stdout": stdout_sst,
         })
         print(
-            f"    Fn={fn:.3f} (world Fx={fx_w:+.1f}, Fy={fy_w:+.1f}): "
-            f"FX_b={fx_body:+7.1f} vs {row['FX_N']:+6.1f} N ({fx_err:+.1%}) | "
-            f"FY_b={fy_body:+7.1f} vs {row['FY_N']:+6.1f} N ({fy_err:+.1%}) | "
-            f"MZ={mz_body:+8.1f} vs {row['MZ_Nm']:+7.1f} Nm ({mz_err:+.1%})"
+            f"    Fn={fn:.3f}: SST FX_b={fx_body:+7.1f} vs {row['FX_N']:+6.1f} N ({fx_err:+.1%}, SA {fx_sa:+7.1f}) | "
+            f"FY_b={fy_body:+7.1f} vs {row['FY_N']:+6.1f} N ({fy_err:+.1%}, SA {fy_sa:+7.1f}) | "
+            f"MZ={mz_body:+8.1f} vs {row['MZ_Nm']:+7.1f} Nm ({mz_err:+.1%}, SA {mz_sa:+8.1f})"
         )
     out["dtmb5415_static_drift"] = drift_rows
 
     # 3b. DTMB 5415 / 5512 Free Roll Decay (Irvine/Longo/Stern 2004 / Bekhit 2021, Froude-scaled to Lpp=5.720 m)
+    bdir_w, bin_w = compile_sk_runner(lam_bin, work_dir, 144, 48, 30)
     rd = pmm["dtmb5512_iihr_roll_decay_bilge_keels"]
     scale_ratio = L5 / rd["Lpp_m"]
     T_phi_efd_wet = rd["T_phi_wet_table5_mean_s"] * math.sqrt(scale_ratio)  # 1.6783 * sqrt(5.720/3.048) = 2.299 s

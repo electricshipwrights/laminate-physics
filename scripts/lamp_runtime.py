@@ -704,6 +704,7 @@ _SCALAR_DTYPES_METAL: dict[str, np.dtype] = {
     "f32": np.dtype("<f4"),
     "f64": np.dtype("<f8"),
     "i32": np.dtype("<i4"),
+    "u8": np.dtype("u1"),  # raw file bytes (native plugins such as cad_import.lamp)
     "bool": np.dtype("<?"),
     "zero": np.dtype("V0"),
 }
@@ -713,6 +714,7 @@ _SCALAR_DTYPES_C: dict[str, np.dtype] = {
     "f32": np.dtype("<f8"),
     "f64": np.dtype("<f8"),
     "i32": np.dtype("<i4"),
+    "u8": np.dtype("u1"),
     "bool": np.dtype("<?"),
     "zero": np.dtype("V0"),
 }

@@ -487,3 +487,34 @@ kernel def std31_gcibm_stretched(
   val fInterp = cutFaceInterp(phiZm, phiZp, dZm, dZp)
   (nHat, (off, Vec3(alphaN + 0.0 * (dG + dIp), gFac + fInterp, wNorm)))
 }
+
+// Rectilinear stretched-grid 3D Geometric MYC-PLIC + consistent mass-momentum transport
+// (`plicStretchedMomWeymouthYueStepVolFracXyz`, `plicStretchedMomWeymouthYueStepVolFracZyx`,
+// `vofScaleStretchedOpQSub3`): verifies physical-metric MYC normals on anisotropic stretched cells,
+// exact volumetric mass & momentum conservation, freestream preservation across 833:1 density jumps,
+// and exact equivalence with `std23_plic_vof` in the uniform limit `dxyz = (dxRef, dxRef, dxRef)`.
+kernel def std32_stretched_plic_vof[N](
+  alpha:    Buf[F64, N],
+  vel:      Buf[Vec3[F64], N],
+  dxyz:     Buf[Vec3[F64], N],
+  volFracs: Buf[F64, N],
+  opQX:     Buf[Complex[F64], N],
+  opQY:     Buf[Complex[F64], N],
+  opQZ:     Buf[Complex[F64], N],
+  dims:     (I32, I32, I32),
+  pars:     Vec3[F64],
+): (Buf[F64, N], Buf[Vec3[F64], N]) = {
+  val dxRef = pars.x
+  val uCapScale = pars.y
+  val dxRef3 = dxRef * dxRef * dxRef
+  val volCell = dxyz.view.map { d => (d.x * d.y * d.z) / dxRef3 }.toBuf
+  val maxCo = vofMaxStretchedCoFull3(opQX, opQY, opQZ, volCell, dims)
+  val nPairs = vofAdaptivePlicPairs(maxCo)
+  val invN = 0.5 / (nPairs * 1.0)
+  val (qxS, qyS, qzS) = vofScaleStretchedOpQSub3(opQX, opQY, opQZ, volCell, dims, invN)
+  Solver.loop((alpha, vel), nPairs) { (st, _) =>
+    val (a0, v0) = st
+    val (a1, v1) = plicStretchedMomWeymouthYueStepVolFracXyz(a0, v0, dxyz, volCell, volFracs.view, qxS, qyS, qzS, dims, uCapScale, true)
+    plicStretchedMomWeymouthYueStepVolFracZyx(a1, v1, dxyz, volCell, volFracs.view, qxS, qyS, qzS, dims, uCapScale, true)
+  }
+}

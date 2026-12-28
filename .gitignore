@@ -5,3 +5,4 @@ __pycache__/
 active_problems.json
 bazel-*
 .bazelrc.user
+.build/
