@@ -162,6 +162,24 @@ lam_py_test(
 )
 
 lam_py_test(
+    name = "test_seakeeping_6dof_trace_lamp",
+    script = "test_seakeeping_6dof_trace_lamp.py",
+    script_args = [
+        "--seakeeping-lamp=lam_seakeeping/seakeeping.lamp",
+    ],
+    data = [
+        ":all_scripts",
+        "//bazel:check_lamp_guides.py",
+        "//lam_seakeeping:seakeeping_lamp",
+    ],
+    lam_deps = ["//lam_seakeeping:seakeeping_lib"],
+    size = "large",
+    timeout = "long",
+    tags = ["local_only", "metal"],
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+lam_py_test(
     name = "test_p2_7_cache_and_wake",
     script = "test_p2_7_cache_and_wake.py",
     data = [
