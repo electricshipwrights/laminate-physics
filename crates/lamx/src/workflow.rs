@@ -22,6 +22,12 @@ use lam_hydro::{EquilibriumConfig, GzSweepConfig, HydroOptConfig, HydrostaticsSo
 use lam_opt::LbfgsConfig;
 use lam_rt::Runtime;
 use lam_sdf::{MeshSdfBaker, SdfBakeConfig};
+use lam_seakeeping::{
+    FsiDomainKind, FsiPhysSpec, FsiRigidSpec, FsiTankSpec, FsiWaveSpec, HullRollOptSolver,
+    IrregularSeaConfig, RollOptConfig, RollPhysConfig, SeakeepingFsiSolver,
+    SeakeepingWaveTankSolver, StripOptConfig, StripPolarConfig, StripSeakeepingSolver,
+    WaveTankConfig, WaveTankHullKind, WaveTankWaveSpec, seakeeping_strip_gen as strip_gen,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -286,6 +292,81 @@ fn default_eta_r() -> f64 {
 fn default_rho_water() -> f64 {
     1000.0
 }
+fn default_rho_seawater() -> f64 {
+    1025.0
+}
+fn default_sk_speed() -> f64 {
+    1.085
+}
+fn default_sk_headings() -> Vec<f64> {
+    vec![90.0, 135.0, 180.0]
+}
+fn default_lam_min() -> f64 {
+    0.50
+}
+fn default_lam_max() -> f64 {
+    2.50
+}
+fn default_n_freqs() -> usize {
+    25
+}
+fn default_sk_depth() -> f64 {
+    100.0
+}
+fn default_hs_m() -> f64 {
+    2.5
+}
+fn default_tp_s() -> f64 {
+    8.0
+}
+fn default_gamma() -> f64 {
+    3.3
+}
+fn default_heading_deg() -> f64 {
+    135.0
+}
+fn default_spread_s() -> f64 {
+    8.0
+}
+fn default_exposure_hr() -> f64 {
+    2.0
+}
+fn default_zeta_target() -> f64 {
+    0.085
+}
+fn default_og_m() -> f64 {
+    0.04
+}
+fn default_b_bk_m() -> f64 {
+    0.02
+}
+fn default_l_bk_m() -> f64 {
+    0.80
+}
+fn default_fsi_domain() -> FsiDomainKind {
+    FsiDomainKind::ClosedWaveTank
+}
+fn default_cab() -> usize {
+    6
+}
+fn default_fsi_steps() -> usize {
+    10
+}
+fn default_fsi_dt() -> f64 {
+    0.01
+}
+fn default_fsi_mass() -> f64 {
+    32.0
+}
+fn default_wave_len() -> f64 {
+    2.0
+}
+fn default_tank_dx() -> f64 {
+    0.15
+}
+fn default_tank_steps() -> usize {
+    8
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op")]
@@ -343,6 +424,9 @@ pub enum WorkflowStep {
         id: Option<String>,
         #[serde(default)]
         preset: Option<String>,
+        /// Optional in-memory `$<step_id>` or disk path to a `.vbs.json` specification.
+        #[serde(default)]
+        vbs: Option<String>,
         #[serde(default)]
         spec: Option<PathBuf>,
         #[serde(default = "default_hull_length")]
@@ -721,6 +805,210 @@ pub enum WorkflowStep {
         csv: Option<PathBuf>,
     },
 
+    /// Evaluate 6-DOF STF strip-theory RAO polar & added resistance; binds `TableArtifact` under `id`.
+    #[serde(rename = "seakeeping.rao")]
+    SeakeepingRao {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        preset: Option<String>,
+        #[serde(default)]
+        stations: Option<String>,
+        #[serde(default)]
+        zwl: f64,
+        #[serde(default = "default_rho_seawater")]
+        rho: f64,
+        #[serde(default)]
+        kg: Option<f64>,
+        #[serde(default)]
+        chine: f64,
+        #[serde(default = "default_sk_speed")]
+        speed_mps: f64,
+        #[serde(default = "default_sk_headings")]
+        headings_deg: Vec<f64>,
+        #[serde(default = "default_lam_min")]
+        lambda_over_l_min: f64,
+        #[serde(default = "default_lam_max")]
+        lambda_over_l_max: f64,
+        #[serde(default = "default_n_freqs")]
+        n_freqs: usize,
+        #[serde(default = "default_sk_depth")]
+        depth_m: f64,
+        #[serde(default)]
+        omega_moor: f64,
+        #[serde(default)]
+        out: Option<PathBuf>,
+        #[serde(default)]
+        csv: Option<PathBuf>,
+    },
+
+    /// Evaluate directional JONSWAP irregular-sea 6-DOF RMS motions, bow accel (g), MSI (%) & Ochi slamming.
+    #[serde(rename = "seakeeping.irregular")]
+    SeakeepingIrregular {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        preset: Option<String>,
+        #[serde(default)]
+        stations: Option<String>,
+        #[serde(default)]
+        zwl: f64,
+        #[serde(default = "default_rho_seawater")]
+        rho: f64,
+        #[serde(default)]
+        kg: Option<f64>,
+        #[serde(default)]
+        chine: f64,
+        #[serde(default = "default_hs_m")]
+        hs_m: f64,
+        #[serde(default = "default_tp_s")]
+        tp_s: f64,
+        #[serde(default = "default_gamma")]
+        gamma: f64,
+        #[serde(default = "default_heading_deg")]
+        heading_deg: f64,
+        #[serde(default = "default_spread_s")]
+        spread_s: f64,
+        #[serde(default)]
+        speed_mps: f64,
+        #[serde(default = "default_sk_depth")]
+        depth_m: f64,
+        #[serde(default = "default_exposure_hr")]
+        exposure_hours: f64,
+        #[serde(default)]
+        with_grad: bool,
+    },
+
+    /// Optimize longitudinal station beams via `@grad` L-BFGS-B for irregular-sea seakeeping; binds `StationsSpec` under `id`.
+    #[serde(rename = "seakeeping.strip_opt")]
+    SeakeepingStripOpt {
+        #[serde(default)]
+        id: Option<String>,
+        stations: String,
+        #[serde(default)]
+        zwl: f64,
+        #[serde(default = "default_rho_seawater")]
+        rho: f64,
+        #[serde(default = "default_hs_m")]
+        hs_m: f64,
+        #[serde(default = "default_tp_s")]
+        tp_s: f64,
+        #[serde(default = "default_gamma")]
+        gamma: f64,
+        #[serde(default = "default_heading_deg")]
+        heading_deg: f64,
+        #[serde(default = "default_spread_s")]
+        spread_s: f64,
+        #[serde(default)]
+        speed_mps: f64,
+        #[serde(default = "default_sk_depth")]
+        depth_m: f64,
+        #[serde(default = "default_max_iters")]
+        max_iters: usize,
+        #[serde(default)]
+        check_fd: bool,
+        #[serde(default)]
+        out: Option<PathBuf>,
+    },
+
+    /// Jointly optimize B-spline hull targets & bilge keels via `@grad` L-BFGS-B (`hull_roll_opt`); binds `VbsHullSpec` under `id`.
+    #[serde(rename = "seakeeping.roll_opt")]
+    SeakeepingRollOpt {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        preset: Option<String>,
+        #[serde(default)]
+        vbs: Option<String>,
+        #[serde(default = "default_hull_length")]
+        length: f64,
+        #[serde(default = "default_hull_beam")]
+        beam: f64,
+        #[serde(default = "default_hull_draft")]
+        draft: f64,
+        #[serde(default = "default_hull_freeboard")]
+        freeboard: f64,
+        #[serde(default = "default_zeta_target")]
+        zeta_target: f64,
+        #[serde(default = "default_sk_speed")]
+        u_fwd_mps: f64,
+        #[serde(default = "default_og_m")]
+        og_m: f64,
+        #[serde(default = "default_b_bk_m")]
+        b_bk_m: f64,
+        #[serde(default = "default_l_bk_m")]
+        l_bk_m: f64,
+        #[serde(default = "default_max_iters")]
+        max_iters: usize,
+        #[serde(default)]
+        check_fd: bool,
+        #[serde(default)]
+        out: Option<PathBuf>,
+    },
+
+    /// Run differentiable 3D cut-cell two-phase FSI drag or 6-DOF wave-tank rollout (`seakeeping_fsi_grad`).
+    #[serde(rename = "seakeeping.fsi")]
+    SeakeepingFsi {
+        #[serde(default)]
+        id: Option<String>,
+        brick: String,
+        #[serde(default = "default_fsi_domain")]
+        domain: FsiDomainKind,
+        #[serde(default = "default_cab")]
+        cells_across_beam: usize,
+        #[serde(default = "default_fsi_steps")]
+        steps: usize,
+        #[serde(default = "default_fsi_dt")]
+        dt: f64,
+        #[serde(default)]
+        u_inf: f64,
+        #[serde(default)]
+        wave_amp_m: f64,
+        #[serde(default = "default_wave_len")]
+        wavelength_m: f64,
+        #[serde(default)]
+        dof_mask: i32,
+        #[serde(default = "default_fsi_mass")]
+        mass_kg: f64,
+        #[serde(default)]
+        use_f32: bool,
+        #[serde(default)]
+        with_grad: bool,
+        #[serde(default)]
+        out: Option<PathBuf>,
+    },
+
+    /// Run forward two-phase `k-omega SST` + 5-level MG wave-basin simulation (`seakeeping`); binds `TableArtifact`.
+    #[serde(rename = "seakeeping.tank")]
+    SeakeepingTank {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        brick: Option<String>,
+        #[serde(default = "default_hull_length")]
+        length: f64,
+        #[serde(default = "default_hull_beam")]
+        beam: f64,
+        #[serde(default = "default_hull_draft")]
+        draft: f64,
+        #[serde(default = "default_tank_dx")]
+        dx: f64,
+        #[serde(default = "default_tank_steps")]
+        steps: usize,
+        #[serde(default)]
+        u_inf: f64,
+        #[serde(default)]
+        wave_amp_m: f64,
+        #[serde(default = "default_wave_len")]
+        wavelength_m: f64,
+        #[serde(default)]
+        use_pcg: bool,
+        #[serde(default)]
+        out: Option<PathBuf>,
+        #[serde(default)]
+        csv: Option<PathBuf>,
+    },
+
     /// Open or update a 3D mesh window in `Lam Studio` (`if_connected = true` skips cleanly when headless).
     #[serde(rename = "view.mesh")]
     ViewMesh {
@@ -811,6 +1099,12 @@ impl WorkflowStep {
             Self::PropPolar { .. } => "prop.polar",
             Self::PropMesh { .. } => "prop.mesh",
             Self::SelfPropSolve { .. } => "self_prop.solve",
+            Self::SeakeepingRao { .. } => "seakeeping.rao",
+            Self::SeakeepingIrregular { .. } => "seakeeping.irregular",
+            Self::SeakeepingStripOpt { .. } => "seakeeping.strip_opt",
+            Self::SeakeepingRollOpt { .. } => "seakeeping.roll_opt",
+            Self::SeakeepingFsi { .. } => "seakeeping.fsi",
+            Self::SeakeepingTank { .. } => "seakeeping.tank",
             Self::ViewMesh { .. } => "view.mesh",
             Self::ViewSdf { .. } => "view.sdf",
             Self::ViewPlot { .. } => "view.plot",
@@ -838,6 +1132,12 @@ impl WorkflowStep {
             | Self::PropPolar { id, .. }
             | Self::PropMesh { id, .. }
             | Self::SelfPropSolve { id, .. }
+            | Self::SeakeepingRao { id, .. }
+            | Self::SeakeepingIrregular { id, .. }
+            | Self::SeakeepingStripOpt { id, .. }
+            | Self::SeakeepingRollOpt { id, .. }
+            | Self::SeakeepingFsi { id, .. }
+            | Self::SeakeepingTank { id, .. }
             | Self::ViewMesh { id, .. }
             | Self::ViewSdf { id, .. }
             | Self::ViewPlot { id, .. }
@@ -850,6 +1150,7 @@ impl WorkflowStep {
 struct ArtifactSlot {
     mesh: Option<MeshArtifact>,
     mesh_path: Option<PathBuf>,
+    vbs: Option<VbsHullSpec>,
     stations: Option<StationsSpec>,
     brick: Option<SdfBrickArtifact>,
     brick_json_path: Option<PathBuf>,
@@ -871,6 +1172,10 @@ struct SolverSession {
     foil_solver: Option<FoilVlmSolver>,
     prop_solver: Option<PropVlmSolver>,
     self_prop_solver: Option<SelfPropulsionSolver>,
+    strip_solver: Option<StripSeakeepingSolver>,
+    roll_opt_solver: Option<HullRollOptSolver>,
+    fsi_solver: Option<SeakeepingFsiSolver>,
+    wave_tank_solver: Option<SeakeepingWaveTankSolver>,
 }
 
 impl SolverSession {
@@ -886,6 +1191,10 @@ impl SolverSession {
             foil_solver: None,
             prop_solver: None,
             self_prop_solver: None,
+            strip_solver: None,
+            roll_opt_solver: None,
+            fsi_solver: None,
+            wave_tank_solver: None,
         }
     }
 
@@ -960,6 +1269,38 @@ impl SolverSession {
         }
         Ok(self.self_prop_solver.as_ref().unwrap())
     }
+
+    fn strip(&mut self) -> Result<&StripSeakeepingSolver, String> {
+        if self.strip_solver.is_none() {
+            let rt = self.ensure_fast_f64_rt()?.clone();
+            self.strip_solver = Some(StripSeakeepingSolver::new(&rt)?);
+        }
+        Ok(self.strip_solver.as_ref().unwrap())
+    }
+
+    fn roll_opt(&mut self) -> Result<&HullRollOptSolver, String> {
+        if self.roll_opt_solver.is_none() {
+            let rt = self.ensure_fast_f64_rt()?.clone();
+            self.roll_opt_solver = Some(HullRollOptSolver::new(&rt)?);
+        }
+        Ok(self.roll_opt_solver.as_ref().unwrap())
+    }
+
+    fn fsi(&mut self) -> Result<&SeakeepingFsiSolver, String> {
+        if self.fsi_solver.is_none() {
+            let rt = self.ensure_fast_f64_rt()?.clone();
+            self.fsi_solver = Some(SeakeepingFsiSolver::new(&rt)?);
+        }
+        Ok(self.fsi_solver.as_ref().unwrap())
+    }
+
+    fn wave_tank(&mut self) -> Result<&SeakeepingWaveTankSolver, String> {
+        if self.wave_tank_solver.is_none() {
+            let rt = self.ensure_gpu_field_rt()?.clone();
+            self.wave_tank_solver = Some(SeakeepingWaveTankSolver::new(&rt)?);
+        }
+        Ok(self.wave_tank_solver.as_ref().unwrap())
+    }
 }
 
 pub fn load_workflow_toml(path: &Path) -> Result<(WorkflowSpec, PathBuf), String> {
@@ -1008,11 +1349,28 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
             WorkflowStep::SdfBake { mesh, .. } | WorkflowStep::ViewMesh { mesh, .. } => {
                 check_ref(mesh, "mesh")?;
             }
+            WorkflowStep::HullSolve { vbs, .. } | WorkflowStep::SeakeepingRollOpt { vbs, .. } => {
+                if let Some(v) = vbs {
+                    check_ref(v, "vbs")?;
+                }
+            }
             WorkflowStep::SdfInspect { brick, .. }
             | WorkflowStep::HullwaveSteady { brick, .. }
             | WorkflowStep::HullwavePolar { brick, .. }
+            | WorkflowStep::SeakeepingFsi { brick, .. }
             | WorkflowStep::ViewSdf { brick, .. } => {
                 check_ref(brick, "brick")?;
+            }
+            WorkflowStep::SeakeepingTank { brick, .. } => {
+                if let Some(b) = brick {
+                    check_ref(b, "brick")?;
+                }
+            }
+            WorkflowStep::SeakeepingRao { stations, .. }
+            | WorkflowStep::SeakeepingIrregular { stations, .. } => {
+                if let Some(st) = stations {
+                    check_ref(st, "stations")?;
+                }
             }
             WorkflowStep::FoilEval { wing, .. }
             | WorkflowStep::FoilOpt { wing, .. }
@@ -1039,7 +1397,8 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
             WorkflowStep::HydroBml { stations, .. }
             | WorkflowStep::HydroEq { stations, .. }
             | WorkflowStep::HydroGz { stations, .. }
-            | WorkflowStep::HydroOpt { stations, .. } => {
+            | WorkflowStep::HydroOpt { stations, .. }
+            | WorkflowStep::SeakeepingStripOpt { stations, .. } => {
                 check_ref(stations, "stations")?;
             }
             WorkflowStep::ViewPlot { table, .. } => {
@@ -1047,7 +1406,6 @@ fn validate_step_refs(spec: &WorkflowSpec) -> Result<(), String> {
             }
             WorkflowStep::CadImport { .. }
             | WorkflowStep::HydroPreset { .. }
-            | WorkflowStep::HullSolve { .. }
             | WorkflowStep::ViewSnapshot { .. } => {}
         }
 
@@ -1222,6 +1580,18 @@ pub fn run_workflow(
             }
         };
 
+    let get_vbs =
+        |src: &str, slots: &HashMap<String, ArtifactSlot>| -> Result<VbsHullSpec, String> {
+            if let Some(id) = src.strip_prefix('$') {
+                slots
+                    .get(id)
+                    .and_then(|s| s.vbs.clone())
+                    .ok_or_else(|| format!("step `${id}` did not produce a VbsHullSpec"))
+            } else {
+                VbsHullSpec::load_json(&resolve_in(Path::new(src)))
+            }
+        };
+
     for (idx, step) in spec.steps.iter().enumerate() {
         let t_step = Instant::now();
         let op = step.op_name();
@@ -1311,6 +1681,7 @@ pub fn run_workflow(
 
             WorkflowStep::HullSolve {
                 preset,
+                vbs,
                 spec: spec_path,
                 length,
                 beam,
@@ -1328,29 +1699,36 @@ pub fn run_workflow(
                 sdf,
                 ..
             } => {
-                let vbs_spec = match (preset.as_deref(), spec_path.as_deref()) {
-                    (Some(p), None) => match p {
-                        "wedge" => VbsHullSpec::wedge(*length, 0.5 * *beam, *draft),
-                        "wigley" => VbsHullSpec::wigley(*length, *beam, *draft, *freeboard),
-                        "warped-planing" | "planing" => {
-                            VbsHullSpec::warped_planing(*length, *beam, *draft, *freeboard, 18.0)
+                let vbs_spec = if let Some(v_src) = vbs {
+                    get_vbs(v_src, &slots)?
+                } else {
+                    match (preset.as_deref(), spec_path.as_deref()) {
+                        (Some(p), None) => match p {
+                            "wedge" => VbsHullSpec::wedge(*length, 0.5 * *beam, *draft),
+                            "wigley" => VbsHullSpec::wigley(*length, *beam, *draft, *freeboard),
+                            "warped-planing" | "planing" => {
+                                VbsHullSpec::warped_planing(*length, *beam, *draft, *freeboard, 18.0)
+                            }
+                            other => {
+                                return Err(format!(
+                                    "step #{idx} (`{op}`): unknown preset `{other}`"
+                                ));
+                            }
+                        },
+                        (None, Some(path)) => VbsHullSpec::load_json(&resolve_in(path))?,
+                        (Some(_), Some(_)) => {
+                            return Err(format!(
+                                "step #{idx} (`{op}`): specify `preset` or `spec`, not both"
+                            ));
                         }
-                        other => {
-                            return Err(format!("step #{idx} (`{op}`): unknown preset `{other}`"));
-                        }
-                    },
-                    (None, Some(path)) => VbsHullSpec::load_json(&resolve_in(path))?,
-                    (Some(_), Some(_)) => {
-                        return Err(format!(
-                            "step #{idx} (`{op}`): specify `preset` or `spec`, not both"
-                        ));
+                        (None, None) => VbsHullSpec::wigley(*length, *beam, *draft, *freeboard),
                     }
-                    (None, None) => VbsHullSpec::wigley(*length, *beam, *draft, *freeboard),
                 };
 
                 if let Some(p) = out_spec {
                     vbs_spec.save_json(&resolve_out(p))?;
                 }
+                slot.vbs = Some(vbs_spec.clone());
 
                 let solver = session.vbs()?;
                 let solved = solver.solve(&vbs_spec)?;
@@ -2050,6 +2428,418 @@ pub fn run_workflow(
                 json!({
                     "summary": summary,
                     "operating_points": points,
+                    "table_json": json_out,
+                    "csv": csv_out,
+                })
+            }
+
+            WorkflowStep::SeakeepingRao {
+                preset,
+                stations,
+                zwl,
+                rho,
+                kg,
+                chine,
+                speed_mps,
+                headings_deg,
+                lambda_over_l_min,
+                lambda_over_l_max,
+                n_freqs,
+                depth_m,
+                omega_moor,
+                out,
+                csv,
+                ..
+            } => {
+                let vessel = if let Some(st_src) = stations {
+                    let st = get_stations(st_src, &slots)?;
+                    lam_seakeeping::StripVesselSpec::from_stations_spec(
+                        &st, *zwl, *rho, *kg, *chine, false,
+                    )?
+                } else {
+                    crate::resolve_strip_vessel(preset.as_deref(), None, *zwl, *rho, *kg, *chine)?
+                };
+                let solver = session.strip()?;
+                let (summary, table) = solver.eval_rao_polar(
+                    &vessel,
+                    &StripPolarConfig {
+                        speed_mps: *speed_mps,
+                        headings_deg: headings_deg.clone(),
+                        lambda_over_l_min: *lambda_over_l_min,
+                        lambda_over_l_max: *lambda_over_l_max,
+                        n_freqs: *n_freqs,
+                        depth_m: *depth_m,
+                        omega_moor: *omega_moor,
+                    },
+                )?;
+                let json_out = if let Some(p) = out {
+                    let dst = resolve_out(p);
+                    table.save_json(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                let csv_out = if let Some(p) = csv {
+                    let dst = resolve_out(p);
+                    table.save_csv(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                slot.table = Some(table);
+                json!({
+                    "summary": summary,
+                    "table_json": json_out,
+                    "csv": csv_out,
+                })
+            }
+
+            WorkflowStep::SeakeepingIrregular {
+                preset,
+                stations,
+                zwl,
+                rho,
+                kg,
+                chine,
+                hs_m,
+                tp_s,
+                gamma,
+                heading_deg,
+                spread_s,
+                speed_mps,
+                depth_m,
+                exposure_hours,
+                with_grad,
+                ..
+            } => {
+                let vessel = if let Some(st_src) = stations {
+                    let st = get_stations(st_src, &slots)?;
+                    lam_seakeeping::StripVesselSpec::from_stations_spec(
+                        &st, *zwl, *rho, *kg, *chine, false,
+                    )?
+                } else {
+                    crate::resolve_strip_vessel(preset.as_deref(), None, *zwl, *rho, *kg, *chine)?
+                };
+                let sea = IrregularSeaConfig {
+                    hs_m: *hs_m,
+                    tp_s: *tp_s,
+                    gamma: *gamma,
+                    heading_deg: *heading_deg,
+                    spread_s: *spread_s,
+                    speed_mps: *speed_mps,
+                    depth_m: *depth_m,
+                    omega_moor: 0.0,
+                    n_omega: 32,
+                    n_beta: 7,
+                    exposure_hours: *exposure_hours,
+                };
+                let solver = session.strip()?;
+                if *with_grad {
+                    let mut seed = strip_gen::StripSpectralResp::default();
+                    seed.rmsBowAccelG = 1.0;
+                    let g = solver.eval_irregular_sea_vjp(&vessel, &sea, seed)?;
+                    serde_json::to_value(&g).map_err(|e| e.to_string())?
+                } else {
+                    let res = solver.eval_irregular_sea(&vessel, &sea)?;
+                    serde_json::to_value(&res).map_err(|e| e.to_string())?
+                }
+            }
+
+            WorkflowStep::SeakeepingStripOpt {
+                stations,
+                zwl,
+                rho,
+                hs_m,
+                tp_s,
+                gamma,
+                heading_deg,
+                spread_s,
+                speed_mps,
+                depth_m,
+                max_iters,
+                check_fd,
+                out,
+                ..
+            } => {
+                let base_st = get_stations(stations, &slots)?;
+                let solver = session.strip()?;
+                let (opt_st, report) = solver.optimize_stations_irregular_sea(
+                    &base_st,
+                    *zwl,
+                    *rho,
+                    &StripOptConfig {
+                        sea: IrregularSeaConfig {
+                            hs_m: *hs_m,
+                            tp_s: *tp_s,
+                            gamma: *gamma,
+                            heading_deg: *heading_deg,
+                            spread_s: *spread_s,
+                            speed_mps: *speed_mps,
+                            depth_m: *depth_m,
+                            ..IrregularSeaConfig::default()
+                        },
+                        accel_weight: 10.0,
+                        added_drag_weight: 1.0,
+                        pitch_weight: 0.25,
+                        min_beam_scale: 0.75,
+                        max_beam_scale: 1.25,
+                        smoothness_weight: 0.05,
+                        check_fd: *check_fd,
+                        lbfgs: LbfgsConfig {
+                            max_iters: *max_iters,
+                            ..LbfgsConfig::default()
+                        },
+                    },
+                )?;
+                let saved = if let Some(p) = out {
+                    let dst = resolve_out(p);
+                    opt_st.save_json(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                slot.stations = Some(opt_st);
+                json!({
+                    "report": report,
+                    "optimized_stations": saved,
+                })
+            }
+
+            WorkflowStep::SeakeepingRollOpt {
+                preset,
+                vbs,
+                length,
+                beam,
+                draft,
+                freeboard,
+                zeta_target,
+                u_fwd_mps,
+                og_m,
+                b_bk_m,
+                l_bk_m,
+                max_iters,
+                check_fd,
+                out,
+                ..
+            } => {
+                let base_vbs = if let Some(v_src) = vbs {
+                    get_vbs(v_src, &slots)?
+                } else {
+                    match preset.as_deref().unwrap_or("wigley") {
+                        "wedge" => VbsHullSpec::wedge(*length, 0.5 * *beam, *draft),
+                        "wigley" => VbsHullSpec::wigley(*length, *beam, *draft, *freeboard),
+                        "warped-planing" | "planing" => {
+                            VbsHullSpec::warped_planing(*length, *beam, *draft, *freeboard, 18.0)
+                        }
+                        other => {
+                            return Err(format!(
+                                "step #{idx} (`{op}`): unknown hull preset `{other}`"
+                            ));
+                        }
+                    }
+                };
+                let solver = session.roll_opt()?;
+                let (opt_vbs, opt_phys, report) = solver.optimize_codesign(
+                    &base_vbs,
+                    &RollOptConfig {
+                        phys: RollPhysConfig {
+                            u_fwd_mps: *u_fwd_mps,
+                            og_m: *og_m,
+                            b_bk_m: *b_bk_m,
+                            l_bk_m: *l_bk_m,
+                            ..RollPhysConfig::default()
+                        },
+                        zeta_target: *zeta_target,
+                        b_bk_min_m: 0.005,
+                        b_bk_max_m: 0.080,
+                        l_bk_min_m: 0.30,
+                        l_bk_max_m: (0.60 * *length).max(1.0),
+                        max_hull_beam_frac: 0.12,
+                        ns_quad: 13,
+                        ng_quad: 15,
+                        check_fd: *check_fd,
+                        lbfgs: LbfgsConfig {
+                            max_iters: *max_iters,
+                            ..LbfgsConfig::default()
+                        },
+                    },
+                )?;
+                let saved = if let Some(p) = out {
+                    let dst = resolve_out(p);
+                    opt_vbs.save_json(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                slot.vbs = Some(opt_vbs);
+                json!({
+                    "report": report,
+                    "optimized_bilge_keel": {
+                        "b_bk_m": opt_phys.b_bk_m,
+                        "l_bk_m": opt_phys.l_bk_m,
+                    },
+                    "optimized_vbs": saved,
+                })
+            }
+
+            WorkflowStep::SeakeepingFsi {
+                brick,
+                domain,
+                cells_across_beam,
+                steps,
+                dt,
+                u_inf,
+                wave_amp_m,
+                wavelength_m,
+                dof_mask,
+                mass_kg,
+                use_f32,
+                with_grad,
+                out,
+                ..
+            } => {
+                let art = get_brick(brick, &slots)?;
+                let tank = FsiTankSpec::auto_for_brick(&art, *cells_across_beam, *domain);
+                let phys = FsiPhysSpec {
+                    u_inf: *u_inf,
+                    grav_z: if *domain == FsiDomainKind::StreamChannel && *wave_amp_m == 0.0 {
+                        0.0
+                    } else {
+                        9.81
+                    },
+                    ..FsiPhysSpec::default()
+                };
+                let wave = FsiWaveSpec {
+                    amp_m: *wave_amp_m,
+                    wavelength_m: *wavelength_m,
+                    ..FsiWaveSpec::default()
+                };
+                let rigid = FsiRigidSpec {
+                    mass_kg: *mass_kg,
+                    dof_mask: *dof_mask,
+                    ..FsiRigidSpec::default()
+                };
+                let solver = session.fsi()?;
+                slot.brick = Some(art.clone());
+                if out.is_some() || (*dof_mask != 0 && !*with_grad) {
+                    let (res, tbl) = solver.rollout_6dof_timeseries(
+                        &tank,
+                        &art,
+                        &rigid,
+                        &phys,
+                        &wave,
+                        *dt,
+                        *steps,
+                        None,
+                    )?;
+                    let saved = if let Some(p) = out {
+                        let dst = resolve_out(p);
+                        tbl.save_json(&dst)?;
+                        Some(dst)
+                    } else {
+                        None
+                    };
+                    slot.table = Some(tbl);
+                    json!({ "result": res, "timeseries": saved })
+                } else if *with_grad {
+                    let g = solver.eval_fsi_drag_vjp(
+                        &tank,
+                        &art,
+                        &rigid,
+                        &phys,
+                        &wave,
+                        *dt,
+                        *steps as i32,
+                        None,
+                    )?;
+                    json!({
+                        "result": g.primal,
+                        "d_rho_water": g.d_rho_water,
+                        "d_u_inf": g.d_u_inf,
+                        "d_cg": g.d_cg,
+                        "d_pivot": g.d_pivot,
+                        "d_coarse_l2": g.d_coarse_l2,
+                    })
+                } else {
+                    let res = solver.eval_fsi_drag(
+                        &tank,
+                        &art,
+                        &rigid,
+                        &phys,
+                        &wave,
+                        *dt,
+                        *steps as i32,
+                        None,
+                        *use_f32,
+                    )?;
+                    serde_json::to_value(&res).map_err(|e| e.to_string())?
+                }
+            }
+
+            WorkflowStep::SeakeepingTank {
+                brick,
+                length,
+                beam,
+                draft,
+                dx,
+                steps,
+                u_inf,
+                wave_amp_m,
+                wavelength_m,
+                use_pcg,
+                out,
+                csv,
+                ..
+            } => {
+                let (hull_kind, l_ref) = if let Some(b_src) = brick {
+                    let art = get_brick(b_src, &slots)?;
+                    let lx =
+                        ((art.meta.dims[0].saturating_sub(1)) as f64) * art.meta.spacing[0];
+                    slot.brick = Some(art.clone());
+                    (WaveTankHullKind::Brick(art), lx.max(1.0))
+                } else {
+                    (
+                        WaveTankHullKind::Analytic {
+                            length_m: *length,
+                            beam_m: *beam,
+                            draft_m: *draft,
+                            freeboard_m: 0.85 * *draft,
+                            chine: 0.0,
+                        },
+                        *length,
+                    )
+                };
+                let mut cfg = WaveTankConfig::auto_head_sea_channel(
+                    l_ref,
+                    *dx,
+                    *u_inf,
+                    WaveTankWaveSpec {
+                        amp_m: *wave_amp_m,
+                        wavelength_m: *wavelength_m,
+                        direction_deg: 0.0,
+                        ramp_s: 0.25,
+                    },
+                );
+                cfg.use_pcg = *use_pcg;
+                let solver = session.wave_tank()?;
+                let (res, tbl) = solver.run_simulation(&hull_kind, &cfg, *steps)?;
+                let json_out = if let Some(p) = out {
+                    let dst = resolve_out(p);
+                    tbl.save_json(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                let csv_out = if let Some(p) = csv {
+                    let dst = resolve_out(p);
+                    tbl.save_csv(&dst)?;
+                    Some(dst)
+                } else {
+                    None
+                };
+                slot.table = Some(tbl);
+                json!({
+                    "result": res,
                     "table_json": json_out,
                     "csv": csv_out,
                 })

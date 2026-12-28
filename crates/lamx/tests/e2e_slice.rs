@@ -735,6 +735,133 @@ resolution = 24
     assert!(codesign_out.join("self_prop.table.json").is_file());
     assert!(codesign_out.join("prop_blades.stl").is_file());
 
+    // 10. Seakeeping + roll-damping co-design `workflow.toml` (`seakeeping.roll_opt` -> `hull.solve`
+    //     -> `seakeeping.strip_opt` -> `seakeeping.irregular` -> `seakeeping.rao` -> `seakeeping.tank`)!
+    let sk_wf = tmp.join("seakeeping.workflow.toml");
+    let sk_out = tmp.join("seakeeping_outputs");
+    fs::write(
+        &sk_wf,
+        r#"
+name = "e2e_seakeeping_roll_codesign"
+
+[[step]]
+op = "seakeeping.roll_opt"
+id = "roll_hull"
+preset = "wigley"
+length = 3.0
+beam = 0.60
+draft = 0.1875
+freeboard = 0.16
+zeta_target = 0.085
+u_fwd_mps = 1.0
+max_iters = 15
+check_fd = true
+out = "roll_opt.vbs.json"
+
+[[step]]
+op = "hull.solve"
+id = "hull"
+vbs = "$roll_hull"
+bake_direct_sdf = true
+h_fine = 0.12
+
+[[step]]
+op = "seakeeping.strip_opt"
+id = "opt_sta"
+stations = "$hull"
+rho = 1000.0
+hs_m = 0.10
+tp_s = 1.45
+heading_deg = 135.0
+speed_mps = 1.085
+depth_m = 1.80
+max_iters = 12
+check_fd = true
+out = "seakeep_opt.stations.json"
+
+[[step]]
+op = "seakeeping.irregular"
+id = "irreg"
+stations = "$opt_sta"
+rho = 1000.0
+hs_m = 0.10
+tp_s = 1.45
+heading_deg = 135.0
+speed_mps = 1.085
+depth_m = 1.80
+with_grad = true
+
+[[step]]
+op = "seakeeping.rao"
+id = "rao_polar"
+stations = "$opt_sta"
+rho = 1000.0
+speed_mps = 1.085
+headings_deg = [90.0, 180.0]
+n_freqs = 5
+out = "rao.table.json"
+
+[[step]]
+op = "seakeeping.tank"
+id = "wave_tank"
+brick = "$hull"
+dx = 0.25
+steps = 3
+u_inf = 0.5
+wave_amp_m = 0.015
+wavelength_m = 1.8
+out = "tank_hist.table.json"
+"#,
+    )
+    .unwrap();
+
+    let sk_run = Command::new(&bin)
+        .args([
+            "--json",
+            "run",
+            sk_wf.to_str().unwrap(),
+            "--out-dir",
+            sk_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        sk_run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sk_run.stderr)
+    );
+    let sk_json: serde_json::Value = serde_json::from_slice(&sk_run.stdout).unwrap();
+    let sk_steps = sk_json["steps"].as_array().unwrap();
+    assert_eq!(sk_steps.len(), 6);
+    assert!(
+        sk_steps[0]["result"]["report"]["fd_check"]["max_rel_err"]
+            .as_f64()
+            .unwrap()
+            < 1.0e-5
+    );
+    assert!(
+        sk_steps[2]["result"]["report"]["fd_check"]["max_rel_err"]
+            .as_f64()
+            .unwrap()
+            < 1.0e-5
+    );
+    assert!(
+        sk_steps[3]["result"]["primal"]["rms_bow_accel_g"]
+            .as_f64()
+            .unwrap()
+            > 0.005
+    );
+    assert_eq!(sk_steps[4]["result"]["summary"]["n_queries"].as_u64().unwrap(), 10);
+    assert_eq!(
+        sk_steps[5]["result"]["result"]["total_clip_hits"]
+            .as_f64()
+            .unwrap(),
+        0.0
+    );
+    assert!(sk_out.join("roll_opt.vbs.json").is_file());
+    assert!(sk_out.join("rao.table.json").is_file());
+    assert!(sk_out.join("tank_hist.table.json").is_file());
+
     let _ = fs::remove_dir_all(&tmp);
     let _ = HullStation {
         x: 0.0,
