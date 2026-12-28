@@ -465,7 +465,7 @@ def plic_dynamic_dil_mask(alpha, body_cut, op_x, op_y, op_z, dims):
     ]
 
 
-def plic_axis_sweep_volfrac(alpha, cc, vol_fracs, op_x, op_y, op_z, dims, ax, cancel_dil=False, f32=True, dil_mask=None):
+def plic_axis_sweep_volfrac(alpha, cc, vol_fracs, op_x, op_y, op_z, dims, ax, cancel_dil=False, f32=True, dil_mask=None, gate_open=True):
     delta = (1, 0, 0) if ax == 0 else ((0, 1, 0) if ax == 1 else (0, 0, 1))
     neg1 = (-delta[0], -delta[1], -delta[2])
     n = len(alpha)
@@ -488,7 +488,7 @@ def plic_axis_sweep_volfrac(alpha, cc, vol_fracs, op_x, op_y, op_z, dims, ax, ca
         elif cancel_dil:
             op1_e, op1_w = (op_z[i], oz_w[i]) if ax == 0 else (op_x[i], ox_w[i])
             op2_e, op2_w = (op_z[i], oz_w[i]) if ax == 1 else (op_y[i], oy_w[i])
-            all_open = (op_ax[i][0] * op_ax_w[i][0] * op1_e[0] * op1_w[0] * op2_e[0] * op2_w[0]) > 0.999
+            all_open = (not gate_open) or ((op_ax[i][0] * op_ax_w[i][0] * op1_e[0] * op1_w[0] * op2_e[0] * op2_w[0]) > 0.999)
             other_div = (op1_e[1] - op1_w[1]) + (op2_e[1] - op2_w[1])
             dil_term = other_div if all_open else -(pe - pw)
             d_alpha = ((fe - fw) + cc[i] * dil_term) / vol_fracs[i]
@@ -498,23 +498,23 @@ def plic_axis_sweep_volfrac(alpha, cc, vol_fracs, op_x, op_y, op_z, dims, ax, ca
     return out
 
 
-def plic_wy_step_volfrac_xyz(alpha, vol_fracs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True, body_cut=None):
+def plic_wy_step_volfrac_xyz(alpha, vol_fracs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True, body_cut=None, gate_open=True):
     cc = [1.0 if a >= 0.5 else 0.0 for a in alpha]
     dm = plic_dynamic_dil_mask(alpha, body_cut, op_x, op_y, op_z, dims) if body_cut is not None else None
     ax = plic_axis_sweep_volfrac(alpha, cc, vol_fracs, op_x, op_y, op_z, dims, 0, False, f32=f32)
     ay = plic_axis_sweep_volfrac(ax, cc, vol_fracs, op_x, op_y, op_z, dims, 1, False, f32=f32)
-    return plic_axis_sweep_volfrac(ay, cc, vol_fracs, op_x, op_y, op_z, dims, 2, cancel_dil3, f32=f32, dil_mask=dm)
+    return plic_axis_sweep_volfrac(ay, cc, vol_fracs, op_x, op_y, op_z, dims, 2, cancel_dil3, f32=f32, dil_mask=dm, gate_open=gate_open)
 
 
-def plic_wy_step_volfrac_zyx(alpha, vol_fracs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True, body_cut=None):
+def plic_wy_step_volfrac_zyx(alpha, vol_fracs, op_x, op_y, op_z, dims, cancel_dil3=True, f32=True, body_cut=None, gate_open=True):
     cc = [1.0 if a >= 0.5 else 0.0 for a in alpha]
     dm = plic_dynamic_dil_mask(alpha, body_cut, op_x, op_y, op_z, dims) if body_cut is not None else None
     az = plic_axis_sweep_volfrac(alpha, cc, vol_fracs, op_x, op_y, op_z, dims, 2, False, f32=f32)
     ay = plic_axis_sweep_volfrac(az, cc, vol_fracs, op_x, op_y, op_z, dims, 1, False, f32=f32)
-    return plic_axis_sweep_volfrac(ay, cc, vol_fracs, op_x, op_y, op_z, dims, 0, cancel_dil3, f32=f32, dil_mask=dm)
+    return plic_axis_sweep_volfrac(ay, cc, vol_fracs, op_x, op_y, op_z, dims, 0, cancel_dil3, f32=f32, dil_mask=dm, gate_open=gate_open)
 
 
-def plic_mom_axis_sweep_volfrac(alpha, vel, vel0, cc, vol_fracs, op_x, op_y, op_z, dims, ax, u_cap, cancel_dil=False, f32=True):
+def plic_mom_axis_sweep_volfrac(alpha, vel, vel0, cc, vol_fracs, op_x, op_y, op_z, dims, ax, u_cap, cancel_dil=False, f32=True, gate_open=True):
     delta = (1, 0, 0) if ax == 0 else ((0, 1, 0) if ax == 1 else (0, 0, 1))
     neg1 = (-delta[0], -delta[1], -delta[2])
     pos2 = (2 * delta[0], 2 * delta[1], 2 * delta[2])
@@ -567,7 +567,7 @@ def plic_mom_axis_sweep_volfrac(alpha, vel, vel0, cc, vol_fracs, op_x, op_y, op_
         if cancel_dil:
             op1_e, op1_w = (op_z[i], oz_w[i]) if ax == 0 else (op_x[i], ox_w[i])
             op2_e, op2_w = (op_z[i], oz_w[i]) if ax == 1 else (op_y[i], oy_w[i])
-            all_open = (op_ax[i][0] * op_ax_w[i][0] * op1_e[0] * op1_w[0] * op2_e[0] * op2_w[0]) > 0.999
+            all_open = (not gate_open) or ((op_ax[i][0] * op_ax_w[i][0] * op1_e[0] * op1_w[0] * op2_e[0] * op2_w[0]) > 0.999)
             dphi_dil = -((op1_e[1] - op1_w[1]) + (op2_e[1] - op2_w[1])) if all_open else dphi_ax
             d_alpha = ((fe - fw) - cc[i] * dphi_dil) * inv_vf
             m_dil = 1.2 * dphi_ax + 998.8 * cc[i] * dphi_dil
@@ -590,18 +590,18 @@ def plic_mom_axis_sweep_volfrac(alpha, vel, vel0, cc, vol_fracs, op_x, op_y, op_
     return a_out, v_out
 
 
-def plic_mom_wy_step_volfrac_xyz(alpha, vel, vol_fracs, op_x, op_y, op_z, dims, u_cap, cancel_dil3=True, f32=True):
+def plic_mom_wy_step_volfrac_xyz(alpha, vel, vol_fracs, op_x, op_y, op_z, dims, u_cap, cancel_dil3=True, f32=True, gate_open=True):
     cc = [1.0 if a >= 0.5 else 0.0 for a in alpha]
     ax, vx = plic_mom_axis_sweep_volfrac(alpha, vel, vel, cc, vol_fracs, op_x, op_y, op_z, dims, 0, u_cap, False, f32=f32)
     ay, vy = plic_mom_axis_sweep_volfrac(ax, vx, vel, cc, vol_fracs, op_x, op_y, op_z, dims, 1, u_cap, False, f32=f32)
-    return plic_mom_axis_sweep_volfrac(ay, vy, vel, cc, vol_fracs, op_x, op_y, op_z, dims, 2, u_cap, cancel_dil3, f32=f32)
+    return plic_mom_axis_sweep_volfrac(ay, vy, vel, cc, vol_fracs, op_x, op_y, op_z, dims, 2, u_cap, cancel_dil3, f32=f32, gate_open=gate_open)
 
 
-def plic_mom_wy_step_volfrac_zyx(alpha, vel, vol_fracs, op_x, op_y, op_z, dims, u_cap, cancel_dil3=True, f32=True):
+def plic_mom_wy_step_volfrac_zyx(alpha, vel, vol_fracs, op_x, op_y, op_z, dims, u_cap, cancel_dil3=True, f32=True, gate_open=True):
     cc = [1.0 if a >= 0.5 else 0.0 for a in alpha]
     az, vz = plic_mom_axis_sweep_volfrac(alpha, vel, vel, cc, vol_fracs, op_x, op_y, op_z, dims, 2, u_cap, False, f32=f32)
     ay, vy = plic_mom_axis_sweep_volfrac(az, vz, vel, cc, vol_fracs, op_x, op_y, op_z, dims, 1, u_cap, False, f32=f32)
-    return plic_mom_axis_sweep_volfrac(ay, vy, vel, cc, vol_fracs, op_x, op_y, op_z, dims, 0, u_cap, cancel_dil3, f32=f32)
+    return plic_mom_axis_sweep_volfrac(ay, vy, vel, cc, vol_fracs, op_x, op_y, op_z, dims, 0, u_cap, cancel_dil3, f32=f32, gate_open=gate_open)
 
 
 def vof_adaptive_plic_pairs(max_co):

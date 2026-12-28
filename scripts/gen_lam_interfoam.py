@@ -1533,7 +1533,7 @@ def oracle_if1_plic_advect(grid, dims, cfg):
     ones = [1.0] * len(grid)
     a_cur, v_cur = a0, v0
     for _ in range(n_pairs):
-        a1_raw, v1_raw = pvo.plic_mom_wy_step_volfrac_xyz(a_cur, v_cur, ones, op_x, op_y, op_z, dims, u_cap, cancel_dil3=True, f32=True)
+        a1_raw, v1_raw = pvo.plic_mom_wy_step_volfrac_xyz(a_cur, v_cur, ones, op_x, op_y, op_z, dims, u_cap, cancel_dil3=True, f32=True, gate_open=False)
         a1, v1 = [], []
         for c, a, v in zip(grid, a1_raw, v1_raw):
             gz, bc = c[2], c[3]
@@ -1546,7 +1546,7 @@ def oracle_if1_plic_advect(grid, dims, cfg):
                 a1.append(clamp_py(lerp_py(a_adv, a_inf, sponge_of(bc)), 0.0, 1.0))
                 v1.append(v)
 
-        a2_raw, v2_raw = pvo.plic_mom_wy_step_volfrac_zyx(a1, v1, ones, op_x, op_y, op_z, dims, u_cap, cancel_dil3=True, f32=True)
+        a2_raw, v2_raw = pvo.plic_mom_wy_step_volfrac_zyx(a1, v1, ones, op_x, op_y, op_z, dims, u_cap, cancel_dil3=True, f32=True, gate_open=False)
         v2_zm = shift3d_grid(v2_raw, dims, (0, 0, -1))
         a_next, v_next = [], []
         for c, a, v, vzm in zip(grid, a2_raw, v2_raw, v2_zm):

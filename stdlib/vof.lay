@@ -1008,6 +1008,7 @@ def plicAxisSweepVolFracFromH[T: Float, N](
   ax:        I32,
   cancelDil: Bool,
   useMask:   Bool,
+  gateOpen:  Bool,
 ): Buf[T, N] = {
   val delta = if (ax == 0) (1, 0, 0) else if (ax == 1) (0, 1, 0) else (0, 0, 1)
   val neg1 = (-delta._1, -delta._2, -delta._3)
@@ -1087,7 +1088,7 @@ def plicAxisSweepVolFracFromH[T: Float, N](
         val pw = ow.im
         val fe = select(pe >= 0.0, fo.re, -fop.im)
         val fw = select(pw >= 0.0, fom.re, -fo.im)
-        val allOpen = (oe.re * ow.re * o1e.re * o1w.re * o2e.re * o2w.re) > 0.999
+        val allOpen = !gateOpen || ((oe.re * ow.re * o1e.re * o1w.re * o2e.re * o2w.re) > 0.999)
         val dilTerm = if (allOpen) (o1e.im - o1w.im) + (o2e.im - o2w.im) else -(pe - pw)
         val dAlpha = ((fe - fw) + cInd * dilTerm) / vf
         (a - dAlpha).clamp01
@@ -1116,9 +1117,10 @@ def plicAxisSweepVolFracCore[T: Float, N](
   ax:        I32,
   cancelDil: Bool,
   useMask:   Bool,
+  gateOpen:  Bool,
 ): Buf[T, N] = {
   val h3 = plicMycHeightsOpen(alpha, opPhiX, opPhiY, opPhiZ, dims)
-  plicAxisSweepVolFracFromH(alpha, h3, cc, volFracs, dilMask, opPhiX, opPhiY, opPhiZ, dims, ax, cancelDil, useMask)
+  plicAxisSweepVolFracFromH(alpha, h3, cc, volFracs, dilMask, opPhiX, opPhiY, opPhiZ, dims, ax, cancelDil, useMask, gateOpen)
 }
 
 def plicAxisSweepVolFrac[T: Float, N](
@@ -1132,7 +1134,7 @@ def plicAxisSweepVolFrac[T: Float, N](
   ax:        I32,
   cancelDil: Bool,
 ): Buf[T, N] = {
-  plicAxisSweepVolFracCore(alpha, cc, volFracs, volFracs, opPhiX, opPhiY, opPhiZ, dims, ax, cancelDil, false)
+  plicAxisSweepVolFracCore(alpha, cc, volFracs, volFracs, opPhiX, opPhiY, opPhiZ, dims, ax, cancelDil, false, true)
 }
 
 // Full 3D conservative Weymouth-Yue MYC-PLIC step (`X -> Y -> Z`) on open/cut-cell grids.
@@ -1182,9 +1184,9 @@ def plicWeymouthYueStepVolFracMaskXyz[T: Float, N](
   val (h0, cmBuf) = plicMycHeightsAndMaskOpen(alpha, bodyCut, opPhiX, opPhiY, opPhiZ, dims)
   val cc = cmBuf.view.map { cm => cm.re }
   val dm = cmBuf.view.map { cm => cm.im }
-  val ax = plicAxisSweepVolFracFromH(alpha, h0, cc, volFracs, dm, opPhiX, opPhiY, opPhiZ, dims, 0, false, false)
-  val ay = plicAxisSweepVolFracCore(ax, cc, volFracs, dm, opPhiX, opPhiY, opPhiZ, dims, 1, false, false)
-  plicAxisSweepVolFracCore(ay, cc, volFracs, dm, opPhiX, opPhiY, opPhiZ, dims, 2, false, true)
+  val ax = plicAxisSweepVolFracFromH(alpha, h0, cc, volFracs, dm, opPhiX, opPhiY, opPhiZ, dims, 0, false, false, false)
+  val ay = plicAxisSweepVolFracCore(ax, cc, volFracs, dm, opPhiX, opPhiY, opPhiZ, dims, 1, false, false, false)
+  plicAxisSweepVolFracCore(ay, cc, volFracs, dm, opPhiX, opPhiY, opPhiZ, dims, 2, false, true, false)
 }
 
 def plicWeymouthYueStepVolFracMaskZyx[T: Float, N](
@@ -1199,12 +1201,13 @@ def plicWeymouthYueStepVolFracMaskZyx[T: Float, N](
   val (h0, cmBuf) = plicMycHeightsAndMaskOpen(alpha, bodyCut, opPhiX, opPhiY, opPhiZ, dims)
   val cc = cmBuf.view.map { cm => cm.re }
   val dm = cmBuf.view.map { cm => cm.im }
-  val az = plicAxisSweepVolFracFromH(alpha, h0, cc, volFracs, dm, opPhiX, opPhiY, opPhiZ, dims, 2, false, false)
-  val ay = plicAxisSweepVolFracCore(az, cc, volFracs, dm, opPhiX, opPhiY, opPhiZ, dims, 1, false, false)
-  plicAxisSweepVolFracCore(ay, cc, volFracs, dm, opPhiX, opPhiY, opPhiZ, dims, 0, false, true)
+  val az = plicAxisSweepVolFracFromH(alpha, h0, cc, volFracs, dm, opPhiX, opPhiY, opPhiZ, dims, 2, false, false, false)
+  val ay = plicAxisSweepVolFracCore(az, cc, volFracs, dm, opPhiX, opPhiY, opPhiZ, dims, 1, false, false, false)
+  plicAxisSweepVolFracCore(ay, cc, volFracs, dm, opPhiX, opPhiY, opPhiZ, dims, 0, false, true, false)
 }
 
-// Full 3D conservative Weymouth-Yue MYC-PLIC step (`X -> Y -> Z`) on uniform full-cell open grids (`volFrac == 1.0`).
+// Full 3D conservative Weymouth-Yue MYC-PLIC step (`X -> Y -> Z`) on uniform full-cell open grids (`volFrac == 1.0`),
+// where closed wall faces carry exact zero normal flux (`phi == 0`) and no GCIBM tangential slip.
 def plicWeymouthYueStepOpenXyz[T: Float, N](
   alpha:  Buf[T, N],
   opPhiX: Buf[Complex[T], N],
@@ -1214,10 +1217,14 @@ def plicWeymouthYueStepOpenXyz[T: Float, N](
 ): Buf[T, N] = {
   val oneT: T = 1.0
   val ones = alpha.view.map { _ => oneT }
-  plicWeymouthYueStepVolFracXyz(alpha, ones, opPhiX, opPhiY, opPhiZ, dims, true)
+  val cc = alpha.view.map { a => select(a >= 0.5, 1.0, 0.0) }
+  val ax = plicAxisSweepVolFracCore(alpha, cc, ones, ones, opPhiX, opPhiY, opPhiZ, dims, 0, false, false, false)
+  val ay = plicAxisSweepVolFracCore(ax, cc, ones, ones, opPhiX, opPhiY, opPhiZ, dims, 1, false, false, false)
+  plicAxisSweepVolFracCore(ay, cc, ones, ones, opPhiX, opPhiY, opPhiZ, dims, 2, true, false, false)
 }
 
-// Full 3D conservative Weymouth-Yue MYC-PLIC step (`Z -> Y -> X`) on uniform full-cell open grids (`volFrac == 1.0`).
+// Full 3D conservative Weymouth-Yue MYC-PLIC step (`Z -> Y -> X`) on uniform full-cell open grids (`volFrac == 1.0`),
+// where closed wall faces carry exact zero normal flux (`phi == 0`) and no GCIBM tangential slip.
 def plicWeymouthYueStepOpenZyx[T: Float, N](
   alpha:  Buf[T, N],
   opPhiX: Buf[Complex[T], N],
@@ -1227,7 +1234,10 @@ def plicWeymouthYueStepOpenZyx[T: Float, N](
 ): Buf[T, N] = {
   val oneT: T = 1.0
   val ones = alpha.view.map { _ => oneT }
-  plicWeymouthYueStepVolFracZyx(alpha, ones, opPhiX, opPhiY, opPhiZ, dims, true)
+  val cc = alpha.view.map { a => select(a >= 0.5, 1.0, 0.0) }
+  val az = plicAxisSweepVolFracCore(alpha, cc, ones, ones, opPhiX, opPhiY, opPhiZ, dims, 2, false, false, false)
+  val ay = plicAxisSweepVolFracCore(az, cc, ones, ones, opPhiX, opPhiY, opPhiZ, dims, 1, false, false, false)
+  plicAxisSweepVolFracCore(ay, cc, ones, ones, opPhiX, opPhiY, opPhiZ, dims, 0, true, false, false)
 }
 
 // ============================================================================
@@ -1243,7 +1253,7 @@ def plicWeymouthYueStepOpenZyx[T: Float, N](
 //       1) uniform freestream velocity is preserved to 0 ULP even under clamping / `div(phi) != 0`;
 //       2) total 3D momentum `sum_i volFrac_i * rho_i * vel_i` is strictly conserved across all 3
 //          split sweeps when `div(phi) == 0` (exact telescoping of `m_e u_e - m_w u_w`).
-def plicMomAxisSweepVolFrac[T: Float, N](
+def plicMomAxisSweepVolFracCore[T: Float, N](
   alpha:     Buf[T, N],
   vel:       Buf[Vec3[T], N],
   vel0:      Buf[Vec3[T], N],
@@ -1256,6 +1266,7 @@ def plicMomAxisSweepVolFrac[T: Float, N](
   ax:        I32,
   uCap:      T,
   cancelDil: Bool,
+  gateOpen:  Bool,
 ): (Buf[T, N], Buf[Vec3[T], N]) = {
   val delta = if (ax == 0) (1, 0, 0) else if (ax == 1) (0, 1, 0) else (0, 0, 1)
   val neg1 = (-delta._1, -delta._2, -delta._3)
@@ -1360,7 +1371,7 @@ def plicMomAxisSweepVolFrac[T: Float, N](
       (a, vc, v0, cInd, vf, feMe, fwMw, ue, uw, oe, ow, o1e, o1w, o2e, o2w) =>
         val invVf = 1.0 / vf
         val dphiAx = oe.im - ow.im
-        val allOpen = (oe.re * ow.re * o1e.re * o1w.re * o2e.re * o2w.re) > 0.999
+        val allOpen = !gateOpen || ((oe.re * ow.re * o1e.re * o1w.re * o2e.re * o2w.re) > 0.999)
         val dphiDil = if (allOpen) -((o1e.im - o1w.im) + (o2e.im - o2w.im)) else dphiAx
         val dAlpha = ((feMe.re - fwMw.re) - cInd * dphiDil) * invVf
         val aNext = (a - dAlpha).clamp01
@@ -1394,6 +1405,23 @@ def plicMomAxisSweepVolFrac[T: Float, N](
         (aNext, vNext)
     }.toBufs
   }
+}
+
+def plicMomAxisSweepVolFrac[T: Float, N](
+  alpha:     Buf[T, N],
+  vel:       Buf[Vec3[T], N],
+  vel0:      Buf[Vec3[T], N],
+  cc:        View[T, N],
+  volFracs:  View[T, N],
+  opPhiX:    Buf[Complex[T], N],
+  opPhiY:    Buf[Complex[T], N],
+  opPhiZ:    Buf[Complex[T], N],
+  dims:      (I32, I32, I32),
+  ax:        I32,
+  uCap:      T,
+  cancelDil: Bool,
+): (Buf[T, N], Buf[Vec3[T], N]) = {
+  plicMomAxisSweepVolFracCore(alpha, vel, vel0, cc, volFracs, opPhiX, opPhiY, opPhiZ, dims, ax, uCap, cancelDil, true)
 }
 
 def plicMomWeymouthYueStepVolFracXyz[T: Float, N](
@@ -1441,7 +1469,10 @@ def plicMomWeymouthYueStepOpenXyz[T: Float, N](
 ): (Buf[T, N], Buf[Vec3[T], N]) = {
   val oneT: T = 1.0
   val ones = alpha.view.map { _ => oneT }
-  plicMomWeymouthYueStepVolFracXyz(alpha, vel, ones, opPhiX, opPhiY, opPhiZ, dims, uCap, true)
+  val cc = alpha.view.map { a => select(a >= 0.5, 1.0, 0.0) }
+  val (ax, vx) = plicMomAxisSweepVolFracCore(alpha, vel, vel, cc, ones, opPhiX, opPhiY, opPhiZ, dims, 0, uCap, false, false)
+  val (ay, vy) = plicMomAxisSweepVolFracCore(ax, vx, vel, cc, ones, opPhiX, opPhiY, opPhiZ, dims, 1, uCap, false, false)
+  plicMomAxisSweepVolFracCore(ay, vy, vel, cc, ones, opPhiX, opPhiY, opPhiZ, dims, 2, uCap, true, false)
 }
 
 def plicMomWeymouthYueStepOpenZyx[T: Float, N](
@@ -1455,7 +1486,10 @@ def plicMomWeymouthYueStepOpenZyx[T: Float, N](
 ): (Buf[T, N], Buf[Vec3[T], N]) = {
   val oneT: T = 1.0
   val ones = alpha.view.map { _ => oneT }
-  plicMomWeymouthYueStepVolFracZyx(alpha, vel, ones, opPhiX, opPhiY, opPhiZ, dims, uCap, true)
+  val cc = alpha.view.map { a => select(a >= 0.5, 1.0, 0.0) }
+  val (az, vz) = plicMomAxisSweepVolFracCore(alpha, vel, vel, cc, ones, opPhiX, opPhiY, opPhiZ, dims, 2, uCap, false, false)
+  val (ay, vy) = plicMomAxisSweepVolFracCore(az, vz, vel, cc, ones, opPhiX, opPhiY, opPhiZ, dims, 1, uCap, false, false)
+  plicMomAxisSweepVolFracCore(ay, vy, vel, cc, ones, opPhiX, opPhiY, opPhiZ, dims, 0, uCap, true, false)
 }
 
 // ============================================================================
