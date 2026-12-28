@@ -582,14 +582,16 @@ def eval_hull_vane_vlm(
     wake = make_long_steady_wake(wp, te_idx, length=30.0 * chord_hv)
 
     # Sample catamaran stern-wave elevation & slope across the Hull Vane span from M6 `eta_2d`
-    ix = int(np.clip(np.searchsorted(x_g, x_hw) - 1, 1, len(x_g) - 3))
+    # Clamp `xp_sample <= -0.5*L_wl - 1.5*dx_core` so `ix_p + 1` stays strictly aft of the hull/transom
+    # waterplane mask boundary (never differentiating across the dry-transom hollow step).
+    dx_core = float(np.min(np.diff(x_g)))
     k_wave = GRAV / max(U * U, 0.25)
     u_ext = np.zeros(nb, dtype=NP_VEC3)
     eta_samples = []
     w_samples = []
     for p_idx in range(nb):
         # Convert VLM downstream x_vlm back to HullWave x_hw
-        xp_hw = x_hw - float(wp[p_idx]["xc"]["x"])
+        xp_hw = min(x_hw - float(wp[p_idx]["xc"]["x"]), -0.5 * L_wl - 1.5 * dx_core)
         yp = float(wp[p_idx]["xc"]["y"])
         zp = float(wp[p_idx]["xc"]["z"])
         ix_p = int(np.clip(np.searchsorted(x_g, xp_hw) - 1, 1, len(x_g) - 3))
