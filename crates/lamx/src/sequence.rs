@@ -2,11 +2,12 @@
 //! unsteady CFD (`seakeeping tank`, `interfoam dambreak`, `interfoam tank`), `lamx render sequence`,
 //! and `lamx view play`.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use lam_artifacts::{SdfBrickArtifact, VolumeFieldArtifact, WaveFieldArtifact};
+use lam_artifacts::{SdfBrickArtifact, VolumeFieldArtifact, WaveFieldArtifact, WaveFieldMeta};
 use lam_render::{
     FrameLayout, SdfRaymarchRenderer, SdfRenderOptions, SliceRenderOptions, VideoOutputConfig,
     VideoSequenceSummary, VideoSequenceWriter, render_volume_slice_rgb, stack_frames_vertical,
@@ -52,6 +53,7 @@ pub struct DiscoveredFrame {
     pub pitch_rad: f64,
     pub field_json: Option<PathBuf>,
     pub wave_json: Option<PathBuf>,
+    pub from_manifest: bool,
 }
 
 /// Writes numbered `step_XXXXX.field.json` (+ `.field.bin`) and `step_XXXXX.wave.json`
@@ -148,10 +150,22 @@ fn trailing_number(s: &str) -> Option<u64> {
 }
 
 fn resolve_manifest_child(dir: &Path, rel: &str) -> Result<PathBuf, String> {
+    if rel.trim().is_empty() {
+        return Err(format!(
+            "sequence manifest entry path must not be empty in {}",
+            dir.display()
+        ));
+    }
     let p = Path::new(rel);
     if p.is_absolute()
-        || p.components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
+        || p.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
     {
         return Err(format!(
             "sequence manifest entry `{rel}` must be a relative path inside {}",
@@ -159,6 +173,44 @@ fn resolve_manifest_child(dir: &Path, rel: &str) -> Result<PathBuf, String> {
         ));
     }
     Ok(dir.join(p))
+}
+
+/// Reads only the lightweight `.wave.json` metadata (`WaveFieldMeta.max_abs_eta`) without
+/// loading the sibling `.wave.bin` payload.
+pub fn read_wave_meta_max_abs(path: &Path) -> Option<f64> {
+    let raw = fs::read_to_string(path).ok()?;
+    let meta: WaveFieldMeta = serde_json::from_str(&raw).ok()?;
+    let v = meta.max_abs_eta as f64;
+    v.is_finite().then_some(v)
+}
+
+/// Returns `true` iff the volume field has an actual air-water free-surface interface in `alpha`
+/// (both air cells `< 0.25` and water cells `> 0.75`), preventing bogus ceiling wave sheets on
+/// single-phase (`SinglePhaseFrozen` / submerged cavitation) volumes.
+pub fn has_air_water_interface(vf: &VolumeFieldArtifact) -> bool {
+    let Some(alpha) = vf.scalars.get("alpha") else {
+        return false;
+    };
+    let bc_opt = vf.scalars.get("bc");
+    let mut has_air = false;
+    let mut has_water = false;
+    for (i, &a) in alpha.iter().enumerate() {
+        if let Some(bc) = bc_opt
+            && bc.get(i).copied().unwrap_or(0.0) <= -0.5
+        {
+            continue;
+        }
+        if a < 0.25 {
+            has_air = true;
+        }
+        if a > 0.75 {
+            has_water = true;
+        }
+        if has_air && has_water {
+            return true;
+        }
+    }
+    false
 }
 
 /// Discovers an ordered list of CFD frames from a snapshot directory:
@@ -177,6 +229,13 @@ pub fn discover_sequence_frames(dir: &Path) -> Result<Vec<DiscoveredFrame>, Stri
             .map_err(|e| format!("failed reading {}: {e}", manifest_path.display()))?;
         let manifest: SequenceManifest = serde_json::from_str(&raw)
             .map_err(|e| format!("invalid sequence manifest {}: {e}", manifest_path.display()))?;
+        if manifest.version != 1 {
+            return Err(format!(
+                "unsupported sequence manifest version {} in {} (expected 1)",
+                manifest.version,
+                manifest_path.display()
+            ));
+        }
         if manifest.frames.is_empty() {
             return Err(format!(
                 "sequence manifest {} contains zero frames",
@@ -201,6 +260,7 @@ pub fn discover_sequence_frames(dir: &Path) -> Result<Vec<DiscoveredFrame>, Stri
                 pitch_rad: f.pitch_rad,
                 field_json,
                 wave_json,
+                from_manifest: true,
             });
         }
         return Ok(out);
@@ -235,9 +295,12 @@ pub fn discover_sequence_frames(dir: &Path) -> Result<Vec<DiscoveredFrame>, Stri
         .into_iter()
         .map(|(stem, (f, w))| (trailing_number(&stem), stem, f, w))
         .collect();
+    // Strict total order: numbered stems sort numerically first, followed by unnumbered stems lexicographically.
     keyed.sort_by(|a, b| match (a.0, b.0) {
         (Some(na), Some(nb)) => na.cmp(&nb).then_with(|| a.1.cmp(&b.1)),
-        _ => a.1.cmp(&b.1),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => a.1.cmp(&b.1),
     });
 
     Ok(keyed
@@ -251,6 +314,7 @@ pub fn discover_sequence_frames(dir: &Path) -> Result<Vec<DiscoveredFrame>, Stri
             pitch_rad: 0.0,
             field_json,
             wave_json,
+            from_manifest: false,
         })
         .collect())
 }
@@ -340,16 +404,17 @@ pub fn render_snapshot_sequence(
         ));
     }
 
-    // Pre-scan wave fields when 3D raymarching so `wave_max_amp_ref` stays globally consistent
-    // across frames (no per-frame shading flicker).
+    // Pre-scan lightweight `.wave.json` metadata when 3D water rendering is enabled so
+    // `wave_max_amp_ref` stays globally consistent across frames without reading `.wave.bin` twice.
     let mut eff_sdf_opts = base_sdf_opts.clone();
-    if need_3d && eff_sdf_opts.wave_max_amp_ref.is_none() {
+    let want_3d_water = need_3d && eff_sdf_opts.show_water;
+    if want_3d_water && eff_sdf_opts.wave_max_amp_ref.is_none() {
         let mut global_max = 0.0f64;
         for f in &frames {
             if let Some(wp) = &f.wave_json
-                && let Ok(wf) = WaveFieldArtifact::read_laminate(wp)
+                && let Some(m) = read_wave_meta_max_abs(wp)
             {
-                global_max = global_max.max(wf.max_abs_eta() as f64);
+                global_max = global_max.max(m);
             }
         }
         if global_max > 1.0e-6 {
@@ -359,7 +424,11 @@ pub fn render_snapshot_sequence(
 
     let mut writer = VideoSequenceWriter::new(vid_cfg)?;
     for f in &frames {
-        let vf = if need_slice || (need_3d && f.wave_json.is_none() && f.field_json.is_some()) {
+        // Respect explicit `wave_json: None` in `sequence.json` (e.g. single-phase frozen / cavitation)
+        // unless caller explicitly overrides `z_ref`.
+        let allow_field_wave_fallback =
+            want_3d_water && f.wave_json.is_none() && (!f.from_manifest || z_ref_override.is_some());
+        let vf = if need_slice || (allow_field_wave_fallback && f.field_json.is_some()) {
             match &f.field_json {
                 Some(fp) => Some(VolumeFieldArtifact::read_laminate(fp)?),
                 None => None,
@@ -367,10 +436,13 @@ pub fn render_snapshot_sequence(
         } else {
             None
         };
-        let wf = if need_3d {
+        let wf = if want_3d_water {
             if let Some(wp) = &f.wave_json {
                 Some(WaveFieldArtifact::read_laminate(wp)?)
-            } else if let Some(field) = &vf {
+            } else if allow_field_wave_fallback
+                && let Some(field) = &vf
+                && has_air_water_interface(field)
+            {
                 let zr = z_ref_override.unwrap_or(f.z_ref);
                 field.extract_wave_field(zr, false).ok()
             } else {

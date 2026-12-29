@@ -54,8 +54,8 @@ use schemars::schema_for;
 use serde_json::{Value, json};
 
 use sequence::{
-    SequenceManifest, SnapshotRecorder, discover_sequence_frames, render_frame_rgb,
-    render_snapshot_sequence,
+    SequenceManifest, SnapshotRecorder, discover_sequence_frames, has_air_water_interface,
+    render_frame_rgb, render_snapshot_sequence,
 };
 use stage_client::{SdfViewOptions, StageClient, VIEW_GUIDE_MD};
 use workflow::{WORKFLOW_GUIDE_MD, WorkflowSpec, run_workflow};
@@ -148,7 +148,7 @@ enum TopCmd {
     },
     /// Emit JSON Schema for canonical artifact, workflow, and solver configuration types.
     Schema {
-        /// Schema name (`workflow`, `cad-summary`, `stations`, `vbs-hull`, `sdf-meta`, `sdf-bake`, `table`, `hydro-eq`, `hydro-gz`, `hydro-opt`, `tank-grid`, `hullwave-steady`, `foil-wing`, `foil-opt`, `prop-spec`, `prop-opt`, `prop-curve`, `self-prop-speed`, `strip-vessel`, `irregular-sea`, `roll-opt`, `fsi-tank`), or omit to list.
+        /// Schema name (`workflow`, `cad-summary`, `stations`, `vbs-hull`, `sdf-meta`, `sdf-bake`, `table`, `hydro-eq`, `hydro-gz`, `hydro-opt`, `tank-grid`, `hullwave-steady`, `foil-wing`, `foil-opt`, `prop-spec`, `prop-opt`, `prop-curve`, `self-prop-speed`, `strip-vessel`, `irregular-sea`, `roll-opt`, `fsi-tank`, `sequence-manifest`), or omit to list.
         target: Option<String>,
     },
     /// Execute a multi-step declarative `.toml` workflow (or `-` for stdin) in a single process with in-memory `$step_id` chaining.
@@ -2496,27 +2496,33 @@ fn run_view(json_mode: bool, code: Option<&str>, cmd: ViewCmd) -> Result<(), Str
             let loaded = SdfBrickArtifact::read_laminate(&brick)?;
             let parsed_mode: SdfRenderMode = mode.parse()?;
             let discovered = discover_sequence_frames(&waves_dir)?;
-            let mut frames: Vec<(usize, f64, [f64; 3], f64, WaveFieldArtifact)> =
+            let mut frames: Vec<(usize, f64, [f64; 3], f64, Option<WaveFieldArtifact>)> =
                 Vec::with_capacity(discovered.len());
             let mut global_max_amp = 0.0f64;
             for f in &discovered {
                 let wf = if let Some(wp) = &f.wave_json {
-                    WaveFieldArtifact::read_laminate(wp)?
-                } else if let Some(fp) = &f.field_json {
+                    let w = WaveFieldArtifact::read_laminate(wp)?;
+                    global_max_amp = global_max_amp.max(w.max_abs_eta() as f64);
+                    Some(w)
+                } else if (!f.from_manifest || z_ref.is_some())
+                    && let Some(fp) = &f.field_json
+                {
                     let vf = VolumeFieldArtifact::read_laminate(fp)?;
-                    vf.extract_wave_field(z_ref.unwrap_or(f.z_ref), false)?
+                    if has_air_water_interface(&vf) {
+                        let w = vf.extract_wave_field(z_ref.unwrap_or(f.z_ref), false)?;
+                        global_max_amp = global_max_amp.max(w.max_abs_eta() as f64);
+                        Some(w)
+                    } else {
+                        None
+                    }
                 } else {
-                    return Err(format!(
-                        "sequence entry step={} has neither `.wave.json` nor `.field.json`",
-                        f.step
-                    ));
+                    None
                 };
-                global_max_amp = global_max_amp.max(wf.max_abs_eta() as f64);
                 frames.push((f.step, f.t_s, f.cg, f.pitch_rad, wf));
             }
             if frames.is_empty() {
                 return Err(format!(
-                    "no playable wave frames found in {}",
+                    "no playable frames found in {}",
                     waves_dir.display()
                 ));
             }
@@ -2527,7 +2533,7 @@ fn run_view(json_mode: bool, code: Option<&str>, cmd: ViewCmd) -> Result<(), Str
             let first = &frames[0];
             let opts = SdfViewOptions {
                 mode: parsed_mode.as_i32(),
-                show_water: true,
+                show_water: first.4.is_some(),
                 show_lines,
                 azimuth_deg: azimuth,
                 elevation_deg: elevation,
@@ -2537,18 +2543,25 @@ fn run_view(json_mode: bool, code: Option<&str>, cmd: ViewCmd) -> Result<(), Str
                 pitch_rad: first.3,
             };
             let win_id_default = id.as_deref().unwrap_or("lamx_play");
+            let eff_fps = fps.clamp(1, 120);
+            let frame_dur = Duration::from_secs_f64(1.0 / (eff_fps as f64));
+            let open_tick = Instant::now();
             let mut handle = client.open_sdf_brick_view_handle(
                 Path::new(&abs_json),
                 &loaded.meta,
-                Some(&first.4),
+                first.4.as_ref(),
                 &opts,
                 Some(win_id_default),
                 title.as_deref(),
                 focus,
             )?;
+            if frames.len() > 1 || loops != 1 {
+                let elapsed = open_tick.elapsed();
+                if elapsed < frame_dur {
+                    std::thread::sleep(frame_dur - elapsed);
+                }
+            }
 
-            let eff_fps = fps.clamp(1, 120);
-            let frame_dur = Duration::from_secs_f64(1.0 / (eff_fps as f64));
             let mut total_updates = 1usize;
             let mut loop_idx = 0usize;
             loop {
@@ -2557,7 +2570,7 @@ fn run_view(json_mode: bool, code: Option<&str>, cmd: ViewCmd) -> Result<(), Str
                     let tick = Instant::now();
                     client.update_sdf_view_frame(
                         &mut handle,
-                        Some(&f.4),
+                        f.4.as_ref(),
                         f.2,
                         f.3,
                         wave_max_amp_ref,
@@ -4731,11 +4744,13 @@ fn run_interfoam(backend: BackendArg, json_mode: bool, cmd: InterfoamCmd) -> Res
                 } else {
                     None
                 };
+                let closed_submerged =
+                    matches!(vof_scheme, InterfoamVofScheme::SinglePhaseFrozen) || cav_sigma.is_some();
                 let sdf_opts = SdfRenderOptions {
                     width: video_width,
                     height: video_height,
                     ssaa,
-                    show_water: !matches!(vof_scheme, InterfoamVofScheme::SinglePhaseFrozen),
+                    show_water: !closed_submerged,
                     show_lines: true,
                     wave_amp_scale,
                     lock_camera_to_rest_pose: true,

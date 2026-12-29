@@ -1777,16 +1777,149 @@ apng = "tow_3d_rerender.apng"
     assert_eq!(seq_json["frame_count"].as_u64(), Some(2));
     assert!(fs::read(&cli_seq_apng).unwrap().windows(4).any(|w| w == b"acTL"));
 
-    // 4. Live Lam Studio `lamx view play` tested end-to-end against a local mock Unix socket server
+    // 3b. Regression: mixed numbered + unnumbered stems in filename-based discovery must sort
+    //     under a strict total order without panicking.
+    let mixed_snaps = tmp.join("mixed_snaps");
+    fs::create_dir_all(&mixed_snaps).unwrap();
+    let copy_field_pair = |src_stem: &str, dst_stem: &str| {
+        let json_txt = fs::read_to_string(tow_snaps.join(format!("{src_stem}.field.json")))
+            .unwrap()
+            .replace(src_stem, dst_stem);
+        fs::write(mixed_snaps.join(format!("{dst_stem}.field.json")), json_txt).unwrap();
+        fs::copy(
+            tow_snaps.join(format!("{src_stem}.field.bin")),
+            mixed_snaps.join(format!("{dst_stem}.field.bin")),
+        )
+        .unwrap();
+    };
+    copy_field_pair("step_00002", "a_10");
+    copy_field_pair("step_00004", "final");
+    copy_field_pair("step_00002", "c_2");
+    let mixed_apng = tmp.join("mixed.apng");
+    let mixed_run = Command::new(&bin)
+        .args([
+            "--json",
+            "render",
+            "sequence",
+            mixed_snaps.to_str().unwrap(),
+            "--layout",
+            "slice",
+            "--width",
+            "96",
+            "--apng",
+            mixed_apng.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        mixed_run.status.success(),
+        "mixed numbered/unnumbered render sequence failed:\n{}",
+        String::from_utf8_lossy(&mixed_run.stderr)
+    );
+    let mixed_json: serde_json::Value = serde_json::from_slice(&mixed_run.stdout).unwrap();
+    assert_eq!(mixed_json["frame_count"].as_u64(), Some(3));
+    assert!(fs::read(&mixed_apng).unwrap().windows(4).any(|w| w == b"acTL"));
+
+    // 3c. Regression: single-phase (`--vof frozen`) snapshot sequence records `wave_json: null`
+    //     and `lamx render sequence --layout 3d` respects that without synthesizing a ceiling wave.
+    let frozen_snaps = tmp.join("frozen_snaps");
+    let frozen_run = Command::new(&bin)
+        .args([
+            "--json",
+            "interfoam",
+            "tank",
+            "--brick",
+            wf_out.join("hull.sdf.json").to_str().unwrap(),
+            "--dx",
+            "0.25",
+            "--steps",
+            "2",
+            "--vof",
+            "frozen",
+            "--frame-every",
+            "1",
+            "--snapshots-dir",
+            frozen_snaps.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        frozen_run.status.success(),
+        "frozen single-phase interfoam tank failed:\n{}",
+        String::from_utf8_lossy(&frozen_run.stderr)
+    );
+    let frozen_manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(frozen_snaps.join("sequence.json")).unwrap()).unwrap();
+    let frozen_frames = frozen_manifest["frames"].as_array().unwrap();
+    assert_eq!(frozen_frames.len(), 2);
+    assert!(frozen_frames[0]["wave_json"].is_null());
+    let frozen_3d_apng = tmp.join("frozen_3d.apng");
+    let frozen_seq = Command::new(&bin)
+        .args([
+            "--json",
+            "render",
+            "sequence",
+            frozen_snaps.to_str().unwrap(),
+            "--brick",
+            wf_out.join("hull.sdf.json").to_str().unwrap(),
+            "--layout",
+            "3d",
+            "--width",
+            "96",
+            "--height",
+            "64",
+            "--apng",
+            frozen_3d_apng.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        frozen_seq.status.success(),
+        "frozen render sequence 3d failed:\n{}",
+        String::from_utf8_lossy(&frozen_seq.stderr)
+    );
+    assert!(fs::read(&frozen_3d_apng).unwrap().windows(4).any(|w| w == b"acTL"));
+
+    // 4. Live Lam Studio `lamx view play` tested end-to-end against a local mock Unix socket server,
+    //    including a sequence manifest with non-zero frame-1 `cg`/`pitch_rad` verifying transformed
+    //    world raymarch bounds (`rcfg.boxMin`/`boxMax`).
     #[cfg(unix)]
     {
         use std::io::{BufRead, BufReader, Write};
         use std::os::unix::net::UnixListener;
         use std::sync::{Arc, Mutex};
 
+        let play_manifest = serde_json::json!({
+            "version": 1,
+            "solver": "interfoam.tank",
+            "fps": 120.0,
+            "frames": [
+                {
+                    "step": 2,
+                    "t_s": 0.02,
+                    "wave_json": "step_00002.wave.json",
+                    "cg": [0.0, 0.0, 0.0],
+                    "pitch_rad": 0.0
+                },
+                {
+                    "step": 4,
+                    "t_s": 0.04,
+                    "wave_json": "step_00004.wave.json",
+                    "cg": [0.0, 0.0, 0.25],
+                    "pitch_rad": 0.30
+                }
+            ]
+        });
+        fs::write(
+            tow_snaps.join("sequence.json"),
+            serde_json::to_vec_pretty(&play_manifest).unwrap(),
+        )
+        .unwrap();
+
         let sock_path = tmp.join("mock_stage.sock");
         let listener = UnixListener::bind(&sock_path).expect("bind mock stage.sock");
-        let seen_tools: Arc<Mutex<Vec<(String, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_tools: Arc<Mutex<Vec<(String, bool, Option<(f64, f64)>)>>> =
+            Arc::new(Mutex::new(Vec::new()));
         let seen_bg = Arc::clone(&seen_tools);
         let server = std::thread::spawn(move || {
             let mut next_buf = 1usize;
@@ -1800,7 +1933,15 @@ apng = "tow_3d_rerender.apng"
                 let req: serde_json::Value = serde_json::from_str(&line).unwrap();
                 let tool = req["tool"].as_str().unwrap_or("").to_string();
                 let has_camera = req["arguments"].get("camera").is_some();
-                seen_bg.lock().unwrap().push((tool.clone(), has_camera));
+                let box_z = req["arguments"]
+                    .pointer("/params/rcfg/boxMin/z")
+                    .and_then(|v| v.as_f64())
+                    .zip(
+                        req["arguments"]
+                            .pointer("/params/rcfg/boxMax/z")
+                            .and_then(|v| v.as_f64()),
+                    );
+                seen_bg.lock().unwrap().push((tool.clone(), has_camera, box_z));
                 let payload = match tool.as_str() {
                     "load_sdf_brick" => serde_json::json!({
                         "pool": "b_pool",
@@ -1866,14 +2007,22 @@ apng = "tow_3d_rerender.apng"
         assert_eq!(play_json["total_frames_streamed"].as_u64(), Some(4));
 
         let tools = seen_tools.lock().unwrap();
-        let open_calls: Vec<bool> = tools
+        let open_calls: Vec<(bool, Option<(f64, f64)>)> = tools
             .iter()
-            .filter(|(t, _)| t == "open_view_kernel")
-            .map(|(_, cam)| *cam)
+            .filter(|(t, _, _)| t == "open_view_kernel")
+            .map(|(_, cam, bz)| (*cam, *bz))
             .collect();
         // Frame 0 sets initial camera; subsequent 3 updates omit `camera` so orbit state is preserved!
-        assert_eq!(open_calls, vec![true, false, false, false]);
-        let write_calls = tools.iter().filter(|(t, _)| t == "write_buffer").count();
+        let cam_flags: Vec<bool> = open_calls.iter().map(|(c, _)| *c).collect();
+        assert_eq!(cam_flags, vec![true, false, false, false]);
+        // Frame 1 has shifted cg.z (+0.25) and pitch (+0.30 rad), so world raymarch boxMax.z must grow!
+        let (_, zmax0) = open_calls[0].1.expect("frame 0 box_z");
+        let (_, zmax1) = open_calls[1].1.expect("frame 1 box_z");
+        assert!(
+            zmax1 > zmax0 + 0.15,
+            "expected rotated/heaved world boxMax.z to grow: frame0={zmax0}, frame1={zmax1}"
+        );
+        let write_calls = tools.iter().filter(|(t, _, _)| t == "write_buffer").count();
         assert_eq!(write_calls, 4);
     }
 

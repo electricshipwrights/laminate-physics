@@ -115,7 +115,7 @@ lamx schema workflow
 - **Hydrostatics:** `hydro.preset`, `hydro.bml`, `hydro.eq`, `hydro.gz`, `hydro.opt`
 - **HullWave, Foils, Propellers & Self-Propulsion:** `hullwave.steady`, `hullwave.polar`, `foil.eval`, `foil.opt`, `foil.polar`, `prop.opt`, `prop.polar`, `prop.mesh`, `self_prop.solve`
 - **Seakeeping, LES & InterFoam CFD:** `seakeeping.rao`, `seakeeping.irregular`, `seakeeping.strip_opt`, `seakeeping.roll_opt`, `seakeeping.fsi`, `seakeeping.tank`, `les.tgv`, `les.wake`, `interfoam.dambreak`, `interfoam.tank`, `interfoam.foil_polar`
-- **Headless Rendering & Post-Processing:** `render.sdf`, `render.slice`, `render.wave`, `render.isosurface`
+- **Headless Rendering & Post-Processing:** `render.sdf`, `render.slice`, `render.wave`, `render.isosurface`, `render.sequence`
 - **Lam Studio Views:** `view.mesh`, `view.sdf`, `view.plot`, `view.snapshot`
 "#;
 
@@ -4503,11 +4503,13 @@ pub fn run_workflow(
                         None
                     };
                     let solver = session.interfoam_solver.as_ref().unwrap();
+                    let closed_submerged =
+                        matches!(vof_scheme, InterfoamVofScheme::SinglePhaseFrozen) || cav_sigma.is_some();
                     let sdf_opts = SdfRenderOptions {
                         width: *video_width,
                         height: *video_height,
                         ssaa: *ssaa,
-                        show_water: !matches!(vof_scheme, InterfoamVofScheme::SinglePhaseFrozen),
+                        show_water: !closed_submerged,
                         show_lines: true,
                         wave_amp_scale: *wave_amp_scale,
                         lock_camera_to_rest_pose: true,
@@ -4566,7 +4568,11 @@ pub fn run_workflow(
                         Some(rec) => Some(rec.finish()?),
                         None => None,
                     };
-                    let wf_opt = vf.extract_wave_field(cfg.z_ref, false).ok();
+                    let wf_opt = if closed_submerged {
+                        None
+                    } else {
+                        vf.extract_wave_field(cfg.z_ref, false).ok()
+                    };
                     let ex = if want_field {
                         let vtr_p = vtr.as_ref().map(|p| resolve_out(p));
                         let f_p = field_out.as_ref().map(|p| resolve_out(p));
@@ -4594,7 +4600,13 @@ pub fn run_workflow(
                     let f_p = field_out.as_ref().map(|p| resolve_out(p));
                     let w_p = wave_out.as_ref().map(|p| resolve_out(p));
                     let iso_p = iso_stl.as_ref().map(|p| resolve_out(p));
-                    let wf_opt = vf.extract_wave_field(cfg.z_ref, false).ok();
+                    let closed_submerged =
+                        matches!(vof_scheme, InterfoamVofScheme::SinglePhaseFrozen) || cav_sigma.is_some();
+                    let wf_opt = if closed_submerged {
+                        None
+                    } else {
+                        vf.extract_wave_field(cfg.z_ref, false).ok()
+                    };
                     let ex = crate::export_volume_field(
                         &vf,
                         wf_opt.as_ref(),
