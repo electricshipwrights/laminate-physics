@@ -112,8 +112,8 @@
    }
   },
   "suites": {
-   "ok": 40,
-   "failed": 1,
+   "ok": 41,
+   "failed": 0,
    "timeout": 0,
    "skipped": 0,
    "not_run": 0
@@ -5091,15 +5091,15 @@
    "solver": "interfoam",
    "script": "scripts/validate_sdf_grid_convergence.py",
    "run": {
-    "status": "failed",
-    "started_utc": "2026-12-28T18:50:47Z",
-    "git_sha": "e16d838baa1691285398ed50e105e55c2abde06a",
+    "status": "ok",
+    "started_utc": "2026-12-29T20:21:15Z",
+    "git_sha": "4003cfabbf136e5967ee3b0f19d8a26d2ab2c4e4",
     "sources_dirty": false,
-    "sources_digest": "c71226e2f5083a23c94e",
-    "lam_pin": "9a633e46a813b681e41c7cedbbdff94bf7ccdf1e",
+    "sources_digest": "5c79b7c2ae2a5dc3aef9",
+    "lam_pin": "d37c2b06bcdfb1a6bf1537e3dcf165fcda9e23fb",
     "lam_bin_pinned": true,
-    "wall_s": 790.0,
-    "exit_code": 2,
+    "wall_s": 868.9,
+    "exit_code": 0,
     "command": "python3 scripts/validate_sdf_grid_convergence.py --strict",
     "host": "Apple M4 Max"
    },
@@ -5108,20 +5108,6 @@
     "fail": 0,
     "failing": []
    },
-   "log_tail": [
-    "==============================================================================================",
-    "STUDY E: Settled interFoam SDF H105 + Piercing T-Strut, 3x grid, SA (takes several minutes)",
-    "==============================================================================================",
-    "Foil resolution: 48.0 cells per chord",
-    "3.0x SA/12p | drag  185.76 N (halves 186.22 / 185.30) | lift  349.75 N | L/D 1.883 | dVol 1.18%",
-    "==============================================================================================",
-    "STUDY F: Settled interFoam SDF Wigley Hull (Fn = 0.25) in a wide, deep tank, 1x grid, SA",
-    "==============================================================================================",
-    "1.0x SA/12p | drag   2.71 N (halves 2.73 / 2.69) | Ct 0.00380 (reference about 0.0049) | dVol 0.01%",
-    "SDF grid-convergence gate FAILED:",
-    "  Study E 3.0x_sa_12p dVol=1.18% > 0.50%",
-    "  Study F 1.0x_sa_12p settled Ct=0.00380 outside [0.0047, 0.0056]"
-   ],
    "checks": []
   },
   {

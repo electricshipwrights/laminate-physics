@@ -23,7 +23,7 @@ Accuracy targets met, by what the solver is compared against:
 | `lam_seakeeping` — two-phase 6-DOF | 35 / 68 | 9 / 10 | 13 / 27 |
 | **All** | **203 / 376** | **51 / 61** | **29 / 43** |
 
-Suites: 40 ran clean, 1 failed.
+Suites: 41 ran clean.
 
 ## Suites
 
@@ -58,7 +58,7 @@ Suites: 40 ran clean, 1 failed.
 | [interfoam_les](#interfoam_les) | `scripts/run_interfoam_les_validation.py` | ran | 198 s |  | 2 / 12 | 2026-12-28 at `e16d838` |
 | [interfoam_dambreak](#interfoam_dambreak) | `scripts/run_interfoam_dambreak.py` | ran | 16 s |  |  | 2026-12-27 at `7c46fb1` |
 | [interfoam_sdf](#interfoam_sdf) | `scripts/validate_interfoam_sdf.py` | ran | 159 s |  |  | 2026-12-28 at `e16d838` |
-| [sdf_grid](#sdf_grid) | `scripts/validate_sdf_grid_convergence.py` | **failed** | 790 s |  |  | 2026-12-28 at `e16d838` |
+| [sdf_grid](#sdf_grid) | `scripts/validate_sdf_grid_convergence.py` | ran | 869 s |  |  | 2026-12-29 at `4003cfa` |
 | [u1_foil](#u1_foil) | `scripts/validate_viscous_hydrofoil.py` | ran | 1476 s |  | 9 / 52 | 2026-12-28 at `e16d838` |
 | [kw_sst](#kw_sst) | `scripts/validate_kw_sst.py` | ran | 569 s | 11 / 0 | 6 / 10 | 2026-12-28 at `e16d838` |
 | [cavitation](#cavitation) | `scripts/validate_cavitation.py` | ran | 306 s | 17 / 0 | 6 / 6 | 2026-12-28 at `7c46fb1` |
@@ -722,23 +722,6 @@ No structured results yet; this suite is tracked by its exit code only.
 SDF grid-convergence studies A-F.
 
 `python3 scripts/validate_sdf_grid_convergence.py --strict`
-
-**The runner failed** (exit code 2), so the numbers below may be incomplete.
-
-```text
-==============================================================================================
-STUDY E: Settled interFoam SDF H105 + Piercing T-Strut, 3x grid, SA (takes several minutes)
-==============================================================================================
-Foil resolution: 48.0 cells per chord
-3.0x SA/12p | drag  185.76 N (halves 186.22 / 185.30) | lift  349.75 N | L/D 1.883 | dVol 1.18%
-==============================================================================================
-STUDY F: Settled interFoam SDF Wigley Hull (Fn = 0.25) in a wide, deep tank, 1x grid, SA
-==============================================================================================
-1.0x SA/12p | drag   2.71 N (halves 2.73 / 2.69) | Ct 0.00380 (reference about 0.0049) | dVol 0.01%
-SDF grid-convergence gate FAILED:
-  Study E 3.0x_sa_12p dVol=1.18% > 0.50%
-  Study F 1.0x_sa_12p settled Ct=0.00380 outside [0.0047, 0.0056]
-```
 
 No structured results yet; this suite is tracked by its exit code only.
 
