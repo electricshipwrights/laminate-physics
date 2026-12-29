@@ -348,6 +348,7 @@ footer.band {
       <a href="validation.html">Validation</a>
       <a href="hummingbird.html">Hummingbird CFD</a>
       <a href="sdf-brick.html">SDF Bricks</a>
+      <a href="hydro-architecture.html">Architecture</a>
       <a href="lamx.html" class="active" aria-current="page">Rust CLI &amp; Workflows</a>
       <a href="https://github.com/electricshipwrights/laminate-physics">GitHub &nearr;</a>
     </nav>
@@ -481,7 +482,7 @@ footer.band {
       <p>A workflow file is an ordered list of <code>[[step]]</code> tables. Any step can assign <code>id = "hull"</code>, and downstream steps reference its typed in-memory output with <code>"$hull"</code> — no temporary files required unless you ask for <code>out = "..."</code>, <code>stl = "..."</code>, or <code>csv = "..."</code>.</p>
       <p>Multi-output steps expose all relevant views under the same <code>$id</code>: for example, <code>hull.solve</code> with <code>bake_direct_sdf = true</code> simultaneously registers a watertight <code>MeshArtifact</code> (for <code>sdf.bake</code> or <code>view.mesh</code>), a <code>StationsSpec</code> (for <code>hydro.*</code> and <code>seakeeping.*</code>), a <code>VbsHullSpec</code>, and a direct analytical <code>SdfBrickArtifact</code> (for <code>hullwave.*</code>, <code>seakeeping.tank</code>, <code>les.wake</code>, and <code>interfoam.tank</code>).</p>
       <h3>Smart Backend Resolution (<code>--backend auto</code>)</h3>
-      <p>3D field, voxel, and VLM sweeps default to <strong>Apple Metal GPU</strong> on macOS (falling back cleanly to multi-threaded C99 CPU on Linux), whereas tiny <code>f64</code> station hydrostatics and spline fits run directly on native IEEE-754 CPU in &lt;5 ms unless <code>--backend metal</code> is explicitly passed.</p>
+      <p>3D field and voxel solvers (<code>sdf.bake</code>, <code>seakeeping.tank</code>, <code>seakeeping.fsi</code> with <code>use_f32</code>, <code>les.*</code>, and <code>interfoam.*</code>) default to <strong>Apple Metal GPU</strong> on macOS (falling back cleanly to multi-threaded C99 CPU on Linux), whereas <code>f64</code> station hydrostatics, B-spline fits, HullWave, and VLM solvers run directly on native IEEE-754 CPU unless <code>--backend metal</code> is explicitly passed.</p>
     </div>
     <div>
       <h3>Agent &amp; CLI Ergonomics</h3>
@@ -507,7 +508,7 @@ bake_direct_sdf = true
 [[step]]
 op = "hullwave.steady"
 brick = "$hull"
-speed_mps = 1.6
+speed = 1.6
 free_2dof = true
 TOML</code></pre>
     </div>
@@ -586,7 +587,7 @@ wetted_area_m2 = 3.10
 waterline_length_m = 4.0
 out = "05_drag_polar.table.json"
 
-# 6. Optimize a 5-blade VLM propeller and solve ITTC-78 self-propulsion operating RPM &amp; delivered power
+# 6. Solve ITTC-78 self-propulsion operating RPM &amp; delivered power (using the default Wageningen B4-70 curve)
 [[step]]
 op = "self_prop.solve"
 id = "self_prop"
@@ -609,8 +610,8 @@ csv = "06_self_prop.csv"</code></pre>
 [[step]]
 op = "cad.import"
 id = "cad_mesh"
-input = "inputs/catamaran_demihull.step"
-metres = true
+path = "inputs/catamaran_demihull.step"
+to_metres = true
 mirror_y = true
 rel_tol = 0.0005
 out = "hull_healed.stl"
@@ -629,8 +630,8 @@ out = "hull_brick"
 op = "les.wake"
 id = "wake"
 brick = "$hull_sdf"
-dx_m = 0.04
-re = 120000.0
+dx = 0.04
+reynolds = 120000.0
 sgs = "vreman"
 steps = 200
 out = "les_wake.table.json"
@@ -640,11 +641,11 @@ out = "les_wake.table.json"
 op = "interfoam.tank"
 id = "viscous_tank"
 brick = "$hull_sdf"
-dx_m = 0.04
-speed_mps = 2.5
+dx = 0.04
+u_inf = 2.5
 stretched = true
 turbulence = "sst"
-vof = "plic"
+vof_scheme = "myc-plic"
 steps = 400
 out = "interfoam_forces.table.json"
 csv = "interfoam_forces.csv"</code></pre>
@@ -664,7 +665,7 @@ csv = "interfoam_forces.csv"</code></pre>
 op = "interfoam.foil_polar"
 id = "amc_polar"
 preset = "amc-naca0009"
-re = 1000000.0
+reynolds = 1000000.0
 alphas_deg = [0.0, 2.0, 4.0, 6.0, 8.0]
 cells_per_chord = 32.0
 transits = 6.0
@@ -679,7 +680,7 @@ csv = "amc_naca0009_re1e6.csv"
 # op = "view.plot"
 # table = "$amc_polar"
 # x = "alpha_deg"
-# y = "cd_with_disk"
+# y = "cd_plus_disk"
 # title = "AMC NACA 0009 (Re = 1e6) — CD incl. fairing disk"</code></pre>
     </div>
 
@@ -1179,11 +1180,24 @@ function pickTab(key) {
 
 function copyCode(id, btn) {
   const txt = document.getElementById(id).textContent;
-  navigator.clipboard.writeText(txt).then(() => {
-    const prev = btn.textContent;
+  const flash = () => {
+    if (!btn.dataset.origLabel) btn.dataset.origLabel = btn.textContent;
     btn.textContent = 'Copied!';
-    setTimeout(() => { btn.textContent = prev; }, 1400);
-  });
+    clearTimeout(btn._copyTimer);
+    btn._copyTimer = setTimeout(() => { btn.textContent = btn.dataset.origLabel; }, 1400);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).then(flash).catch(() => {});
+  } else {
+    const ta = document.createElement('textarea');
+    ta.value = txt;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); flash(); } catch (_) {}
+    document.body.removeChild(ta);
+  }
 }
 
 let activeDom = 'all';
