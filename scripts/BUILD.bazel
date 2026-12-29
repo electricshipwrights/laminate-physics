@@ -52,7 +52,7 @@ _ALL_PROBLEMS = [
     "//lam_froude:problems.json",
     "//lam_froude:problems_stage1.json",
     "//lam_hydro:problems.json",
-    "//lam_hydro:problems_hull_cad.json",
+    "//lam_cad:problems_hull_cad.json",
     "//lam_hydro:problems_hull_roll_opt.json",
     "//lam_hullwave:problems.json",
     "//lam_hullwave:problems_rk4.json",
@@ -205,7 +205,7 @@ lam_py_test(
     script = "test_roll_damping_and_closure.py",
     data = [
         ":all_scripts",
-        "//lam_hydro:problems_hull_cad.json",
+        "//lam_cad:problems_hull_cad.json",
         "//validation:literature",
         "//validation:remote_manifest_and_sources",
     ],
@@ -462,7 +462,7 @@ lam_py_test(
         "//validation:all_data",
     ],
     lam_deps = [
-        "//lam_hydro:hull_cad_lib",
+        "//lam_cad:hull_cad_lib",
         "//lam_hullwave:hullwave_grad_2dof_lib",
         "//lam_hullwave:hullwave_grad_foiling_lib",
     ],
@@ -508,7 +508,7 @@ lam_py_binary(
         "//validation:all_data",
     ],
     lam_deps = [
-        "//lam_hydro:hull_cad_lib",
+        "//lam_cad:hull_cad_lib",
         "//lam_hullwave:hullwave_grad_2dof_lib",
         "//lam_hullwave:hullwave_grad_foiling_lib",
         "//lam_hullwave:hullwave_surface_lib",

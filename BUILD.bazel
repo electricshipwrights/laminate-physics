@@ -33,6 +33,8 @@ filegroup(
     name = "studio_lamps",
     srcs = [
         "//lam_cad:cad_import_lamp",
+        "//lam_cad:hull_cad_lamp",
+        "//lam_cad:prop_cad_lamp",
         "//lam_froude:froude_lamp",
         "//lam_hullwave:hullwave_coupled_lamp",
         "//lam_hullwave:hullwave_grad_2dof_lamp",
@@ -44,9 +46,7 @@ filegroup(
         "//lam_hullwave:hullwave_surface_lamp",
         "//lam_hullwave:hullwave_vlm_grad_lamp",
         "//lam_hullwave:hullwave_vlm_lamp",
-        "//lam_hullwave:prop_cad_lamp",
         "//lam_hullwave:prop_vlm_grad_lamp",
-        "//lam_hydro:hull_cad_lamp",
         "//lam_hydro:hydrostatics_lamp",
         "//lam_interfoam:interfoam_lamp",
         "//lam_les:les_lamp",

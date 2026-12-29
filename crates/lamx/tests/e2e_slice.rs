@@ -4,7 +4,7 @@
 //!      station healing and unreachable-displacement safety.
 //!   2. Analytic 4x4 flat-sided wedge variational B-spline solve, surface eval, watertight STL audit,
 //!      direct Newton SDF, and full Envelope-Theorem + `@grad` `hull_vbs_solve_f64_bwd` target pullback
-//!      matching `lam_hydro/hull_cad.guide.md` and central finite differences.
+//!      matching `lam_cad/hull_cad.guide.md` and central finite differences.
 //!   3. Closed-mesh -> format-v2 two-level `SDFBrick` baking (`lam-sdf`) on CPU vs Metal, plus disk
 //!      round-trip and quadratic B-spline probe accuracy.
 //!   4. `@grad` L-BFGS-B station-beam optimization (`lam-hydro` + `lam-opt`) conserving displacement

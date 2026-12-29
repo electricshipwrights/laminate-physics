@@ -77,7 +77,7 @@ pub const PROP_GUIDE_MD: &str = r#"# Differentiable Propeller VLM & Watertight B
 Computes open-water thrust `KT`, torque `10KQ`, and efficiency `eta_O` of a `Z`-bladed marine
 propeller (`lam_hullwave/prop_vlm_grad.lay`), optimizes radial blade pitch & camber via `@grad`
 L-BFGS-B at target thrust, fits quadratic `SpPropCurve` coefficients for self-propulsion, and wraps
-watertight 5-face `.stl` solid blades (`lam_hullwave/prop_cad.lay`).
+watertight 5-face `.stl` solid blades (`lam_cad/prop_cad.lay`).
 
 ## Commands
 

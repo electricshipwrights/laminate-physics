@@ -161,7 +161,7 @@ enum TopCmd {
         #[command(subcommand)]
         cmd: CadCmd,
     },
-    /// Variational bicubic B-spline hull CAD (`lam_hydro/hull_cad.lay`).
+    /// Variational bicubic B-spline hull CAD (`lam_cad/hull_cad.lay`).
     Hull {
         #[command(subcommand)]
         cmd: HullCmd,
@@ -186,7 +186,7 @@ enum TopCmd {
         #[command(subcommand)]
         cmd: FoilCmd,
     },
-    /// Differentiable marine propeller VLM & watertight 3D blade CAD (`lam_hullwave/{prop_vlm_grad,prop_cad}.lay`).
+    /// Differentiable marine propeller VLM & watertight 3D blade CAD (`lam_hullwave/prop_vlm_grad.lay`, `lam_cad/prop_cad.lay`).
     Prop {
         #[command(subcommand)]
         cmd: PropCmd,
